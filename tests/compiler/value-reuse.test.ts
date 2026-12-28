@@ -509,6 +509,12 @@ describe("a proven own data slot keeps its value until something can change it",
 			1,
 		],
 		[
+			"a computed key of the literal, which may be the name",
+			"export function f(g, k, a, b) { const p = { x: a, [k]: b }; const s = p.x; g(p); return s }",
+			"GetNamed",
+			1,
+		],
+		[
 			"a receiver nothing is known about",
 			"export function f(p) { return p.x + p.x }",
 			"GetNamed",

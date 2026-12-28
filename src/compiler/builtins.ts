@@ -1,126 +1,209 @@
-import { Effect, UNKNOWN } from "./runtime-operations.ts";
+import { ANY_OPERAND, Effect, Operand, UNKNOWN, useOf } from "./runtime-operations.ts";
+import type { OperandUses, OperationRow } from "./runtime-operations.ts";
 import { ANY, Type } from "./value-types.ts";
 
-/** The `owner` of the methods of strings. */
 const STRING_METHODS = "String.prototype";
-
-/** The `owner` of the functions that the global object holds. */
 export const GLOBAL_FUNCTIONS = "globalThis";
 
-/**
- * The built-in functions that code calls without reading them. A method of strings gets the
- * string as its receiver, and no other function in here uses the one it is called with.
- */
-export const BUILTINS = [
-	number("sqrt", 1),
-	number("floor", 1),
-	number("ceil", 1),
-	number("trunc", 1),
-	number("round", 1),
-	number("abs", 1),
-	number("sign", 1),
-	number("imul", 2),
-	number("max"),
-	number("min"),
+const CONVERTED =
+	Operand.converts | Operand.reads | Operand.changes | Operand.keeps | Operand.calls;
+const RAISES = Effect.throws | Effect.collects;
+const CONVERTS = RAISES | Effect.reads | Effect.reenters;
+
+export interface Builtin extends OperationRow {
+	readonly owner: string;
+	readonly name: string;
+	/** The minimum arity accepted by the direct builtin lowering. */
+	readonly arity: number;
+	readonly returns: number;
+	/** Whether the callback has a fast String leaf in the runtime pack. */
+	readonly leaf?: true;
+	/** Whether any operand may be converted. */
+	readonly converts: boolean;
+}
+
+function builtin<Owner extends string, Name extends string>(
+	owner: Owner,
+	name: Name,
+	arity: number,
+	returns: number,
+	effects: number,
+	use: OperandUses,
 	{
-		owner: "Array",
-		name: "isArray",
-		arity: 1,
-		converts: false,
-		returns: Type.boolean,
-		// A revoked Proxy throws, and no other object runs code.
-		effects: Effect.reads | Effect.throws | Effect.collects,
-	},
+		leaf,
+		primitive,
+		exception = "possible",
+	}: Partial<Pick<Builtin, "leaf" | "primitive" | "exception">> = {},
+) {
+	return {
+		owner,
+		name,
+		arity,
+		returns,
+		effects,
+		exception,
+		// The collector stays off while a known native runs, also for the conversions that
+		// run code of the program in it. A poll of the function that calls one, as it
+		// returns, would collect nothing sooner than the poll of its own caller.
+		polls: (effects & Effect.reenters) !== 0,
+		use,
+		fresh: (returns & Type.object) === 0,
+		converts: [...use.prefix, ...(use.repeat ?? [])].some(
+			(bits) => (bits & Operand.converts) !== 0,
+		),
+		...(leaf === undefined ? {} : { leaf }),
+		...(primitive === undefined ? {} : { primitive }),
+	} satisfies Builtin;
+}
+
+function math<Name extends string>(name: Name, arity = 0) {
+	const use =
+		arity === 0
+			? { prefix: [], repeat: [CONVERTED] }
+			: { prefix: Array<number>(arity).fill(CONVERTED) };
+	return builtin("Math", name, arity, Type.number, CONVERTS, use, {
+		primitive: {
+			when: "each converted input has a non-throwing ToNumber",
+			effects: Effect.collects,
+			exception: "never",
+			use: { prefix: [] },
+		},
+	});
+}
+
+function numberTest<Name extends string>(name: Name) {
+	// The stress call seam may collect even when the callback just inspects the tag.
+	return builtin(
+		"Number",
+		name,
+		1,
+		Type.boolean,
+		Effect.collects,
+		{ prefix: [0] },
+		{
+			exception: "never",
+		},
+	);
+}
+
+function method<Name extends string>(
+	name: Name,
+	returns: number,
+	argumentsUsed: number | ReadonlyArray<number>,
+	leaf?: true,
+) {
+	const prefix = [
+		CONVERTED,
+		...(typeof argumentsUsed === "number"
+			? Array<number>(argumentsUsed).fill(CONVERTED)
+			: argumentsUsed),
+	];
+	return builtin(
+		STRING_METHODS,
+		name,
+		0,
+		returns,
+		CONVERTS,
+		{ prefix },
+		leaf === undefined ? {} : { leaf },
+	);
+}
+
+/** A symbol method can return any value outright, before String conversion. */
+function symbolMethod<Name extends string>(name: Name, args: ReadonlyArray<number>) {
+	return builtin(STRING_METHODS, name, 0, ANY, UNKNOWN, {
+		prefix: [ANY_OPERAND, ...args],
+	});
+}
+
+/** Direct callback indices shared with the runtime pack and portable executor. */
+export const BUILTINS = [
+	math("sqrt", 1),
+	math("floor", 1),
+	math("ceil", 1),
+	math("trunc", 1),
+	math("round", 1),
+	math("abs", 1),
+	math("sign", 1),
+	math("imul", 2),
+	math("max"),
+	math("min"),
+	// IsArray follows proxy targets and throws on revocation without calling a trap.
+	builtin("Array", "isArray", 1, Type.boolean, RAISES | Effect.reads, {
+		prefix: [Operand.reads],
+	}),
 	numberTest("isFinite"),
 	numberTest("isInteger"),
 	numberTest("isNaN"),
-	{
-		owner: GLOBAL_FUNCTIONS,
-		name: "String",
-		arity: 1,
-		converts: true,
-		returns: Type.string,
-		effects: UNKNOWN,
-	},
-	method("at"),
-	method("charAt"),
-	method("charCodeAt"),
-	method("codePointAt"),
-	method("concat"),
-	method("endsWith"),
-	method("includes"),
-	method("indexOf"),
-	method("lastIndexOf"),
-	method("localeCompare"),
-	method("match"),
-	method("matchAll"),
-	method("normalize"),
-	method("padEnd"),
-	method("padStart"),
-	method("repeat"),
-	method("replace"),
-	method("replaceAll"),
-	method("search"),
-	method("slice"),
-	method("split"),
-	method("startsWith"),
-	method("substring"),
-	method("toLowerCase"),
-	method("toString"),
-	method("toUpperCase"),
-	method("trim"),
-	method("trimEnd"),
-	method("trimStart"),
+	builtin(
+		GLOBAL_FUNCTIONS,
+		"String",
+		1,
+		Type.string,
+		CONVERTS,
+		{ prefix: [CONVERTED] },
+		{
+			primitive: {
+				when: "the input has a non-throwing ToString",
+				effects: Effect.collects,
+				exception: "possible",
+				use: { prefix: [] },
+			},
+		},
+	),
+	method("at", Type.string | Type.undefined, 1, true),
+	method("charAt", Type.string, 1, true),
+	method("charCodeAt", Type.number, 1, true),
+	method("codePointAt", Type.number | Type.undefined, 1, true),
+	builtin(STRING_METHODS, "concat", 0, Type.string, CONVERTS, {
+		prefix: [CONVERTED],
+		repeat: [CONVERTED],
+	}),
+	method("endsWith", Type.boolean, 2, true),
+	method("includes", Type.boolean, 2, true),
+	method("indexOf", Type.number, 2, true),
+	method("lastIndexOf", Type.number, 2),
+	method("localeCompare", Type.number, 3),
+	symbolMethod("match", [ANY_OPERAND]),
+	symbolMethod("matchAll", [ANY_OPERAND]),
+	method("normalize", Type.string, 1),
+	method("padEnd", Type.string, 2, true),
+	method("padStart", Type.string, 2, true),
+	method("repeat", Type.string, 1, true),
+	symbolMethod("replace", [ANY_OPERAND, ANY_OPERAND]),
+	symbolMethod("replaceAll", [ANY_OPERAND, ANY_OPERAND]),
+	symbolMethod("search", [ANY_OPERAND]),
+	method("slice", Type.string, 2, true),
+	symbolMethod("split", [ANY_OPERAND, ANY_OPERAND]),
+	method("startsWith", Type.boolean, 2, true),
+	method("substring", Type.string, 2, true),
+	method("toLowerCase", Type.string, 0),
+	// thisStringValue unwraps a String object directly and rejects other objects.
+	builtin(STRING_METHODS, "toString", 0, Type.string, RAISES | Effect.reads, {
+		prefix: [Operand.reads],
+	}),
+	method("toUpperCase", Type.string, 0),
+	method("trim", Type.string, 0, true),
+	method("trimEnd", Type.string, 0, true),
+	method("trimStart", Type.string, 0, true),
 ] as const satisfies ReadonlyArray<Builtin>;
-
-export interface Builtin {
-	/** The global object that holds it, a path from one, or `GLOBAL_FUNCTIONS`. */
-	readonly owner: string;
-	readonly name: string;
-	/** How many arguments a call has at least. It ignores the ones after those, unless this is 0. */
-	readonly arity: number;
-	/** Whether it converts its arguments, in order. */
-	readonly converts: boolean;
-	/** The `Type` bits of its result. */
-	readonly returns: number;
-	/** `Effect` bits for arguments of any kind. */
-	readonly effects: number;
-}
 
 export type BuiltinName = (typeof BUILTINS)[number]["name"];
 
-function number<Name extends string>(name: Name, arity = 0) {
-	return {
-		owner: "Math",
-		name,
-		arity,
-		converts: true,
-		returns: Type.number,
-		effects: UNKNOWN,
-	} as const;
+/** String method receiver is operand zero. Surplus arguments can be ignored. */
+export function builtinOperandUse(index: number, operand: number): number {
+	const builtin = BUILTINS[index];
+	return builtin === undefined || !Number.isInteger(operand) || operand < 0
+		? ANY_OPERAND
+		: useOf(builtin.use, operand, 0);
 }
 
-/** Tells something about a Number, and gives false for any other value. */
-function numberTest<Name extends string>(name: Name) {
-	return {
-		owner: "Number",
-		name,
-		arity: 1,
-		converts: false,
-		returns: Type.boolean,
-		effects: 0,
-	} as const;
+export function builtinResultIsFresh(index: number): boolean {
+	return BUILTINS[index]?.fresh ?? false;
 }
 
-function method<Name extends string>(name: Name) {
-	return {
-		owner: STRING_METHODS,
-		name,
-		arity: 0,
-		converts: true,
-		returns: ANY,
-		effects: UNKNOWN,
-	} as const;
+export function builtinMayThrow(index: number): boolean {
+	return BUILTINS[index]?.exception !== "never";
 }
 
 /** By name, the indices in `BUILTINS` of the methods of strings. */

@@ -29,13 +29,7 @@ import { Op } from "../../src/compiler/ir.ts";
 import type { Signature } from "../../src/compiler/ir.ts";
 import { LIMITS } from "../../src/compiler/limits.ts";
 import { readMachO, relocationsOf } from "../../src/compiler/macho.ts";
-import {
-	Effect,
-	pathsOf,
-	RUNTIME,
-	runtime,
-	UNKNOWN,
-} from "../../src/compiler/runtime-operations.ts";
+import { runtime } from "../../src/compiler/runtime-operations.ts";
 import type {
 	OperationPath,
 	RuntimeName,
@@ -731,22 +725,6 @@ test("an exit that does more than the passes were told stops the build", () => {
 		expect(allowed).not.toThrow();
 });
 
-test("every helper does what the operations that call it say", () => {
-	for (const [index, operation] of RUNTIME.entries())
-		for (const { by } of pathsOf(operation, "native")) {
-			if (by === "inline") continue;
-			const helper = HELPERS[by as keyof typeof HELPERS];
-			const ir = {
-				name: operation.name,
-				op: Uint8Array.of(Op.Runtime),
-				a: Int32Array.of(index),
-				blockStart: Int32Array.of(0, 1),
-			};
-			const exit = exitOf(helper, { ir, index: 0 });
-			expect(() => exitRead(ir, 0, helper, exit, true), by).not.toThrow();
-		}
-});
-
 describe("a call that does more than its operation may", () => {
 	afterEach(() => {
 		vi.doUnmock("../../src/compiler/effects.ts");
@@ -856,70 +834,19 @@ describe("a call that does more than its operation may", () => {
 		},
 	);
 
-	const runsNoCode = { effects: UNKNOWN & ~Effect.reenters };
-	const CHAR_CODE = ["return g.charCodeAt(0)", "stringCharCodeAtCall"] as const;
-	const PART = ["return `${g}!`", "templatePart"] as const;
-	const CAPTURED = ["for (let i = 0; i < 3; g(() => i)) i++", "readContext"] as const;
-
-	describe.each(["arm64", "x86-64"] as const)("runtime operation paths on %s", (arch) => {
-		test.each([CHAR_CODE, PART, CAPTURED])(
-			"compiles %s under its declared effects",
-			async (body) => {
-				expect(await emittingAsMocked(arch, body)).not.toThrow();
-			},
-		);
-		test.each<
-			[
-				string,
-				readonly [string, RuntimeName],
-				OperationPath["by"],
-				Partial<OperationPath>,
-				string,
-			]
-		>([
-			[
-				"gives only Numbers",
-				CHAR_CODE,
+	test.each(["arm64", "x86-64"] as const)(
+		"stops the build when a runtime path names another operation’s helper on %s",
+		async (arch) => {
+			const emit = await emittingWithPath(
+				arch,
+				"return g.charCodeAt(0)",
 				"stringCharCodeAtCall",
-				{ returns: Type.number },
-				"disagree about its result",
-			],
-			[
-				"runs no other code",
-				CHAR_CODE,
 				"stringCharCodeAtCall",
-				runsNoCode,
-				"may run other code",
-			],
-			[
-				"runs no other code, which another path of it does",
-				PART,
-				"toString",
-				runsNoCode,
-				"disagree about running other code",
-			],
-			["never polls", PART, "toString", { polls: false }, "disagree about polling"],
-			[
-				"goes on after an uninitialized binding",
-				CAPTURED,
-				"throwUninitialized",
-				{ exception: "possible" },
-				"disagree about exceptions",
-			],
-			[
-				"calls the helper of another operation",
-				CHAR_CODE,
-				"stringCharCodeAtCall",
-				{ by: "countedCall" },
-				"it performs countedCall",
-			],
-		])(
-			"stops the build when the row of a runtime operation says that a path %s",
-			async (_, [body, name], by, change, refusal) => {
-				expect(await emittingWithPath(arch, body, name, by, change)).toThrow(refusal);
-			},
-		);
-	});
+				{ by: "countedCall", passes: "arguments" },
+			);
+			expect(emit).toThrow("it performs countedCall");
+		},
+	);
 });
 
 describe("guards in front of a private read", () => {

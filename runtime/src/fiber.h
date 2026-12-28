@@ -1,5 +1,6 @@
 #pragma once
 
+#include "operation_scope.h"
 #include "./defaults.h"
 #include "gc.h"
 #include "vm.h"
@@ -98,6 +99,10 @@ typedef struct MalFiber {
     struct MalFiber *next;
     /* Scheduler run-queue link (intrusive, singly-linked FIFO). */
     struct MalFiber *rq_next;
+
+#if MAL_OPERATION_ASSERTIONS
+    MalOperationScope *operation_scope;
+#endif
 } MalFiber;
 
 /* Default owned C-stack size for a spawned fiber. Lazy-committed on 64-bit

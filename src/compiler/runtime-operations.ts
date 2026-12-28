@@ -1,4 +1,4 @@
-import type { HELPERS } from "./abi.ts";
+import { HELPERS } from "./abi.ts";
 import { ANY, Type } from "./value-types.ts";
 
 /**
@@ -41,39 +41,87 @@ export const Effect = {
 export const UNKNOWN =
 	Effect.throws | Effect.writes | Effect.reenters | Effect.reads | Effect.collects;
 
+/**
+ * Uses of one operand beyond taking its value. Reentry can affect anything that
+ * program code can already reach, even an operand with no use bits.
+ */
+export const Operand = {
+	/** Reads properties, elements or internal slots. */
+	reads: 1,
+	/** May convert it or obtain and consume its iterator. */
+	converts: 2,
+	/** Writes properties, elements or internal slots. */
+	changes: 4,
+	/** May keep it past the operation. */
+	keeps: 8,
+	/** May return this very object. */
+	returns: 16,
+	/** May invoke it or hand it to code that can invoke it. */
+	calls: 32,
+} as const;
+
+export const ANY_OPERAND = 63;
+
+/** Operand uses in order, followed by a repeating group for variadic operations. */
+export interface OperandUses {
+	readonly prefix: ReadonlyArray<number>;
+	readonly repeat?: ReadonlyArray<number>;
+}
+
+/** How generated code observes the runtime's completion. */
+export type ExitAnswer = "none" | "test" | "leave" | "flag" | "terminated" | "return";
+
 /** The types an operation gives, or how they follow from those of its first operand. */
 export type ResultRule = number | ((input: number) => number);
 
-/**
- * One way in which an operation is performed. Its description covers this way alone; what
- * holds for the operation is the union over all of them.
- */
-export interface OperationPath {
-	/** Machine code without a call, or the function of the pack that is called, by role. */
-	readonly by:
-		| "inline"
-		| keyof typeof HELPERS
-		| "evalDeclarations"
-		| "registeredNamespace";
-	/** What it is taken for. The path without one, if any, covers the rest. */
-	readonly when?: string;
-	/** The only engine that takes it. */
-	readonly engine?: "native" | "portable";
-	/**
-	 * How the function gets the operands, when it takes all of them as they are: as
-	 * arguments, or as the operation's index, a vector and a count.
-	 */
-	readonly passes?: "arguments" | "vector";
+export interface OperationRow {
 	readonly returns: ResultRule;
-	/** `Effect` bits: what the program or the collector can notice. */
 	readonly effects: number;
-	/**
-	 * Whether an exception is pending afterwards. A failed allocation leaves one too, which
-	 * `effects` leaves out: an unread allocation need not run.
-	 */
+	/** Unlike `Effect.throws`, includes exceptions from allocation failure. */
 	readonly exception: "never" | "possible" | "always";
-	/** The runtime polls for a collection once code of the program returned to it. */
+	/**
+	 * The function that makes the call needs no poll of its own for it as it returns: the
+	 * runtime polls once code of the program returned to it, or no poll could collect then.
+	 */
 	readonly polls: boolean;
+	readonly use: OperandUses;
+	/** Every successful result is primitive or a newly allocated, unpublished object. */
+	readonly fresh: boolean;
+	/** The caller has no live values to publish, or the helper roots them itself. */
+	readonly rooted?: boolean;
+	/** Whether the caller stores a source position for a possible stack trace. */
+	readonly traces?: boolean;
+	readonly answer?: ExitAnswer;
+	/**
+	 * A refinement of this implementation. The outer row still describes calls
+	 * whose operands haven't been proven to meet the condition.
+	 */
+	readonly primitive?: {
+		readonly when: string;
+		readonly effects: number;
+		readonly exception: OperationRow["exception"];
+		readonly use: OperandUses;
+	};
+}
+
+/**
+ * One implementation of an operation. Passes use the union of paths unless they
+ * have proved a stronger condition at the operation.
+ */
+export interface OperationPath extends OperationRow {
+	readonly by: "inline" | HelperRole | "evalDeclarations" | "registeredNamespace";
+	readonly when?: string;
+	readonly engine?: "native" | "portable";
+	readonly passes?: "arguments" | "vector";
+	/** The helper assists a path but its own result is not the SSA result. */
+	readonly auxiliary?: true;
+}
+
+/** How a row's completion is handled unless its calling convention says otherwise. */
+const EXCEPTION_ANSWERS = { never: "none", possible: "test", always: "leave" } as const;
+
+export function operationAnswer(row: OperationRow): ExitAnswer {
+	return row.answer ?? EXCEPTION_ANSWERS[row.exception];
 }
 
 /** How many operands an operation takes: `least`, then whole groups up to `most`. */
@@ -106,147 +154,175 @@ interface RuntimeOperation {
 	readonly paths: Paths;
 }
 
-/** What a path may do that nobody narrowed down: anything, and it need not poll. */
-const ANYTHING = {
-	returns: ANY,
-	effects: UNKNOWN,
-	exception: "possible",
-	polls: false,
-} as const;
+export type HelperRole = keyof typeof HELPERS;
 
-/** The dispatcher of the pack, `mal_poc_runtime`. */
-const DISPATCHER = { ...ANYTHING, by: "runtime", passes: "vector" } as const;
+const R = Operand.reads;
+const M = Operand.changes;
+const K = Operand.keeps;
+const A = Operand.returns;
+const C = Operand.converts;
+const F = Operand.calls;
+const U = ANY_OPERAND;
 
-function dispatched(returns: ResultRule): Paths {
-	return [{ ...DISPATCHER, returns }];
-}
-
-/** A helper of its own, in both engines. */
-function direct(by: keyof typeof HELPERS, returns: ResultRule): Paths {
-	return [{ ...ANYTHING, by, passes: "arguments", returns }];
-}
-
-/** Creating an error runs no code of the program. */
+// An object used as the receiver of a conversion or accessor can observe itself in user code.
+const EXPOSED = R | M | K | F;
+const COERCED = EXPOSED | C;
 const RAISES = Effect.throws | Effect.collects;
+const READS = Effect.reads;
+const WRITES = Effect.writes;
+const ALLOCATES = Effect.collects;
+const LOOKUP = RAISES | READS | Effect.reenters;
+const MUTATION = LOOKUP | WRITES;
 
-/**
- * An access of a private field. Neither a proxy nor an accessor answers for one, so it
- * runs no code of the program.
- */
-function privateField(
-	by: keyof typeof HELPERS,
+function uses(
+	prefix: ReadonlyArray<number> = [],
+	repeat?: ReadonlyArray<number>,
+): OperandUses {
+	return repeat === undefined ? { prefix } : { prefix, repeat };
+}
+
+export function useOf(
+	{ prefix, repeat }: OperandUses,
+	operand: number,
+	otherwise: number,
+): number {
+	return (
+		prefix[operand] ?? repeat?.[(operand - prefix.length) % repeat.length] ?? otherwise
+	);
+}
+
+function row(
 	returns: ResultRule,
-	effect: number,
+	effects: number,
+	use: OperandUses,
+	options: Partial<OperationRow> = {},
+): OperationRow {
+	return {
+		returns,
+		effects,
+		exception:
+			(effects & (Effect.throws | Effect.reenters | Effect.collects)) !== 0
+				? "possible"
+				: "never",
+		polls: false,
+		use,
+		fresh: ((typeof returns === "number" ? returns : returns(ANY)) & Type.object) === 0,
+		...options,
+	};
+}
+
+function dispatch(behavior: OperationRow): OperationPath {
+	return {
+		...behavior,
+		by: "runtime",
+		passes: "vector",
+		// Native dispatcher sites handle the shared completion protocol.
+		answer: "test",
+	};
+}
+
+function dispatched(
+	returns: ResultRule,
+	effects: number,
+	use: OperandUses,
+	options?: Partial<OperationRow>,
 ): Paths {
-	return [{ ...ANYTHING, by, passes: "arguments", returns, effects: RAISES | effect }];
+	return [dispatch(row(returns, effects, use, options))];
 }
 
-/** A new object, which runs no code of the program. */
-function created(by: keyof typeof HELPERS): Paths {
-	return [
-		{
-			...ANYTHING,
-			by,
-			passes: "arguments",
-			returns: Type.object,
-			effects: Effect.collects,
-		},
-	];
+function helper(
+	by: HelperRole,
+	behavior: OperationRow,
+	passes: "arguments" | "vector" = "arguments",
+): OperationPath {
+	return { ...behavior, by, passes };
 }
 
-/** Machine code that answers the common case itself. */
+function direct(
+	by: HelperRole,
+	returns: ResultRule,
+	effects: number,
+	use: OperandUses,
+	options?: Partial<OperationRow>,
+): Paths {
+	return [helper(by, row(returns, effects, use, options))];
+}
+
 function inline(
 	when: string,
 	returns: ResultRule,
-	effects: number = Effect.reads,
+	effects: number,
+	use: OperandUses,
+	fresh?: boolean,
 ): OperationPath {
 	return {
+		...row(returns, effects, use, fresh === undefined ? undefined : { fresh }),
 		by: "inline",
 		when,
 		engine: "native",
-		returns,
-		effects,
-		exception: "never",
-		polls: false,
 	};
 }
 
-/** A call of its own helper by machine code, and the dispatcher in the portable engine. */
-function allocated(
-	by: "newContext" | "copyContext" | "newReceiver",
-	effects: number,
+function acrossEngines(
+	by: HelperRole,
+	behavior: OperationRow,
+	passes: "arguments" | "vector" = "arguments",
 ): Paths {
-	const makes = { ...ANYTHING, returns: Type.object, effects };
 	return [
-		{ ...makes, by, engine: "native", passes: "arguments" },
-		{ ...makes, by: "runtime", engine: "portable", passes: "vector" },
+		{ ...helper(by, behavior, passes), engine: "native" },
+		{ ...dispatch(behavior), engine: "portable" },
 	];
 }
 
-/** A construction, which has a short path of its own in machine code. */
-function constructed(by: "arrayFrom" | "construct" | "superConstruct"): Paths {
-	const makes = { ...ANYTHING, passes: "vector", returns: Type.object } as const;
-	return [
-		{ ...makes, by, engine: "native" },
-		{ ...makes, by: "runtime", engine: "portable" },
-	];
+function constructed(by: "construct" | "superConstruct", use: OperandUses): Paths {
+	// Even a base constructor may return an existing object.
+	return acrossEngines(by, row(Type.object, UNKNOWN, use), "vector");
 }
 
-/** An operation whose last argument is a spread, for which machine code has its own helpers. */
-function spread(returns: ResultRule): Paths {
-	return [
-		{ ...ANYTHING, by: "spread", passes: "vector", returns, engine: "native" },
-		{ ...ANYTHING, by: "runtime", passes: "vector", returns, engine: "portable" },
-		spreadRest(returns),
-	];
+function spread(returns: ResultRule, use: OperandUses): Paths {
+	const behavior = row(returns, UNKNOWN, use);
+	return [...acrossEngines("spread", behavior, "vector"), spreadRest(behavior)];
 }
 
-function spreadRest(returns: ResultRule): OperationPath {
+function spreadRest(behavior: OperationRow): OperationPath {
 	return {
-		...ANYTHING,
+		...behavior,
 		by: "spreadRest",
 		when: "it passes on a rest array that nothing else needs",
 		engine: "native",
-		returns,
 	};
 }
 
-/** A definition, for which a key that is a constant gets a cache of its own in machine code. */
-function defined(): Paths {
+function defined(literal: boolean): Paths {
 	return [
 		{
-			...ANYTHING,
+			...row(Type.undefined, MUTATION, uses([EXPOSED, 0, EXPOSED]), { polls: true }),
 			by: "define",
 			when: "plain data under a constant key",
 			engine: "native",
-			returns: Type.undefined,
-			polls: true,
 		},
-		...dispatched(Type.undefined),
+		...dispatched(
+			Type.undefined,
+			literal ? RAISES | READS | WRITES : MUTATION,
+			literal ? uses([R | M, 0, M | K, 0]) : uses([EXPOSED, 0, EXPOSED]),
+		),
 	];
 }
 
-/** The slot of a capture context, which is no JavaScript object: only operations see it. */
 const KNOWN_SLOT = "the index of the slot is a constant";
-/** A store that has to tell the collector. */
+const CAPTURE_STORE = row(Type.undefined, WRITES, uses([M, 0, K]));
 const BARRIER: OperationPath = {
+	...CAPTURE_STORE,
 	by: "captureStore",
 	when: "the collector has to know about the store",
 	engine: "native",
-	returns: Type.undefined,
-	effects: Effect.writes,
-	exception: "never",
-	polls: false,
 };
-/** Reading or assigning an uninitialized binding throws a new ReferenceError. */
+const THROW_UNINITIALIZED = row(0, RAISES, uses([0]), { exception: "always" });
 const UNINITIALIZED: OperationPath = {
+	...THROW_UNINITIALIZED,
 	by: "throwUninitialized",
 	when: "the binding is uninitialized",
 	engine: "native",
-	returns: 0,
-	effects: RAISES,
-	exception: "always",
-	polls: false,
 };
 
 /** ToNumeric gives a BigInt only for a BigInt, or for what an object converts to. */
@@ -265,40 +341,68 @@ function sameNumeric(input: number): number {
 /** The operands of a declaration: its kind, its name and what it declares. */
 const DECLARATION = 3;
 
+const STRING_CONVERSION = row(Type.string, LOOKUP, uses([COERCED]), { polls: true });
+
 const OPERATIONS = [
 	/** `new callee(...arguments)`: callee, source spelling, then the arguments. */
-	{ name: "construct", operands: atLeast(2), paths: constructed("construct") },
+	{
+		name: "construct",
+		operands: atLeast(2),
+		paths: constructed("construct", uses([U, 0], [U])),
+	},
 	/** `new callee(...array)`: callee, source spelling, then the argument array. */
-	{ name: "constructSpread", operands: exactly(3), paths: dispatched(Type.object) },
+	{
+		name: "constructSpread",
+		operands: exactly(3),
+		paths: dispatched(Type.object, UNKNOWN, uses([U, 0, U])),
+	},
 	/** A call with an argument array: callee, receiver, argument array, source spelling. */
-	{ name: "callSpread", operands: exactly(4), paths: dispatched(ANY) },
+	{
+		name: "callSpread",
+		operands: exactly(4),
+		paths: dispatched(ANY, UNKNOWN, uses([U, U, U, 0])),
+	},
 	/**
 	 * `callee(...leading, ...iterable)`: callee, receiver, source spelling, iterable, then the
 	 * leading arguments.
 	 */
-	{ name: "callIterable", operands: atLeast(4), paths: spread(ANY) },
+	{
+		name: "callIterable",
+		operands: atLeast(4),
+		paths: spread(ANY, uses([U, U, 0, U], [U])),
+	},
 	/** As `callIterable` for `new`: callee, source spelling, iterable, the leading arguments. */
-	{ name: "constructIterable", operands: atLeast(3), paths: spread(Type.object) },
+	{
+		name: "constructIterable",
+		operands: atLeast(3),
+		paths: spread(Type.object, uses([U, 0, U], [U])),
+	},
 	/** As `callIterable` for `super()`: parent, new.target, receiver, iterable, the leading arguments. */
-	{ name: "superConstructIterable", operands: atLeast(4), paths: spread(Type.object) },
+	{
+		name: "superConstructIterable",
+		operands: atLeast(4),
+		paths: spread(Type.object, uses([U, U, U, U], [U])),
+	},
 	/** Appends each value after the array's last element: the array, then the values. */
 	{
 		name: "arrayAppend",
 		operands: atLeast(1),
 		paths: [
-			...dispatched(Type.undefined),
+			...dispatched(Type.undefined, RAISES | READS | WRITES, uses([R | M], [K])),
 			{
-				...ANYTHING,
+				...row(Type.undefined, RAISES | READS | WRITES, uses([R | M, K])),
 				by: "arrayAppend",
 				when: "it is one value",
 				engine: "native",
-				returns: Type.undefined,
-				effects: RAISES,
 			},
 		],
 	},
 	/** Appends what iterating a value yields after the array's last element: array, iterable, source spelling or undefined for an argument list. */
-	{ name: "arraySpread", operands: exactly(3), paths: dispatched(Type.undefined) },
+	{
+		name: "arraySpread",
+		operands: exactly(3),
+		paths: dispatched(Type.undefined, MUTATION, uses([R | M, COERCED, 0])),
+	},
 	/**
 	 * GetIterator(iterable, sync): an iterator record, the iterator and its `next`
 	 * method, which only the other iterator operations read.
@@ -307,11 +411,12 @@ const OPERATIONS = [
 		name: "getIterator",
 		operands: exactly(1),
 		paths: [
-			inline("an Array is iterated as it was made", ANY),
-			...direct("getIterator", Type.object),
+			inline("an Array is iterated as it was made", ANY, READS, uses([R | K])),
+			...direct("getIterator", Type.object, LOOKUP, uses([COERCED]), { fresh: true }),
 			{
-				...ANYTHING,
+				...row(Type.undefined, LOOKUP, uses([COERCED])),
 				by: "openIterator",
+				auxiliary: true,
 				when: "the frame holds the record",
 				engine: "native",
 			},
@@ -326,10 +431,10 @@ const OPERATIONS = [
 		name: "iteratorStep",
 		operands: exactly(1),
 		paths: [
-			inline("an array iterator is active", ANY, Effect.reads | Effect.writes),
-			...direct("iteratorStep", ANY),
+			inline("an array iterator is active", ANY, READS | WRITES, uses([R | M])),
+			...direct("iteratorStep", ANY, MUTATION, uses([R | M])),
 			{
-				...ANYTHING,
+				...row(ANY, MUTATION, uses([R | M])),
 				by: "iteratorStepEntry",
 				when: "an array pattern with its record in the frame is the only reader",
 				engine: "native",
@@ -341,8 +446,8 @@ const OPERATIONS = [
 		name: "iteratorClose",
 		operands: exactly(1),
 		paths: [
-			inline("no `return` can be found", Type.undefined, Effect.reads),
-			...direct("iteratorClose", Type.undefined),
+			inline("no `return` can be found", Type.undefined, READS, uses([R])),
+			...direct("iteratorClose", Type.undefined, LOOKUP, uses([R])),
 		],
 	},
 	/**
@@ -353,7 +458,7 @@ const OPERATIONS = [
 	{
 		name: "iteratorCloseQuietly",
 		operands: exactly(1),
-		paths: direct("iteratorCloseQuietly", Type.undefined),
+		paths: direct("iteratorCloseQuietly", Type.undefined, MUTATION, uses([R])),
 	},
 	/**
 	 * RequireObjectCoercible for a destructuring pattern: the value, the first
@@ -364,254 +469,433 @@ const OPERATIONS = [
 		name: "requireDestructurable",
 		operands: exactly(3),
 		paths: [
-			inline("the value is neither undefined nor null", Type.undefined, 0),
-			{ ...DISPATCHER, returns: Type.undefined, effects: RAISES },
+			inline(
+				"the value is neither undefined nor null",
+				Type.undefined,
+				0,
+				uses([0, 0, 0]),
+			),
+			...dispatched(Type.undefined, RAISES, uses([0, 0, 0])),
 		],
 	},
 	/**
 	 * CopyDataProperties into a new object, for a rest property: the source, then
 	 * the names the pattern listed before the rest, which it leaves out.
 	 */
-	{ name: "objectRest", operands: atLeast(1), paths: dispatched(Type.object) },
+	{
+		name: "objectRest",
+		operands: atLeast(1),
+		paths: dispatched(Type.object, LOOKUP, uses([EXPOSED], [0]), { fresh: true }),
+	},
 	{
 		name: "instanceOf",
 		operands: exactly(2),
 		paths: [
-			inline("the constructor tests the ordinary way", Type.boolean),
-			{ ...ANYTHING, by: "instanceOf", engine: "native", returns: Type.boolean },
-			{ ...DISPATCHER, engine: "portable", returns: Type.boolean },
+			inline("the constructor tests the ordinary way", Type.boolean, READS, uses([R, R])),
+			{
+				...row(Type.boolean, LOOKUP, uses([EXPOSED, EXPOSED])),
+				by: "instanceOf",
+				engine: "native",
+			},
+			{
+				...dispatch(row(Type.boolean, LOOKUP, uses([EXPOSED, EXPOSED]))),
+				engine: "portable",
+			},
 		],
 	},
 	{
 		name: "classHeritage",
 		operands: exactly(1),
-		paths: dispatched(Type.object | Type.null),
+		paths: dispatched(Type.object | Type.null, LOOKUP, uses([EXPOSED | A])),
 	},
-	{ name: "classLink", operands: exactly(4), paths: dispatched(Type.undefined) },
-	{ name: "defineMethod", operands: exactly(3), paths: dispatched(Type.undefined) },
-	{ name: "defineGetter", operands: exactly(3), paths: dispatched(Type.undefined) },
-	{ name: "defineSetter", operands: exactly(3), paths: dispatched(Type.undefined) },
-	{ name: "defineField", operands: exactly(3), paths: defined() },
-	{ name: "superConstruct", operands: atLeast(3), paths: constructed("superConstruct") },
+	{
+		name: "classLink",
+		operands: exactly(4),
+		paths: dispatched(
+			Type.undefined,
+			READS | WRITES | ALLOCATES,
+			uses([R | M, R | M, R | K, R | K]),
+			{ exception: "never" },
+		),
+	},
+	{
+		name: "defineMethod",
+		operands: exactly(3),
+		paths: dispatched(Type.undefined, RAISES | READS | WRITES, uses([R | M, 0, M | K])),
+	},
+	{
+		name: "defineGetter",
+		operands: exactly(3),
+		paths: dispatched(Type.undefined, RAISES | READS | WRITES, uses([R | M, 0, M | K])),
+	},
+	{
+		name: "defineSetter",
+		operands: exactly(3),
+		paths: dispatched(Type.undefined, RAISES | READS | WRITES, uses([R | M, 0, M | K])),
+	},
+	{ name: "defineField", operands: exactly(3), paths: defined(false) },
+	{
+		name: "superConstruct",
+		operands: atLeast(3),
+		paths: constructed("superConstruct", uses([U, U, 0], [U])),
+	},
 	/** `super(...array)`: parent, new.target, receiver, then the argument array. */
 	{
 		name: "superConstructSpread",
 		operands: exactly(4),
-		paths: [...dispatched(Type.object), spreadRest(Type.object)],
+		paths: [
+			...dispatched(Type.object, UNKNOWN, uses([U, U, 0, U])),
+			spreadRest(row(Type.object, UNKNOWN, uses([U, U, 0, U]))),
+		],
 	},
-	{ name: "superGet", operands: exactly(3), paths: dispatched(ANY) },
-	{ name: "superSet", operands: exactly(5), paths: dispatched(Type.undefined) },
-	{ name: "requireThis", operands: exactly(1), paths: dispatched(ANY) },
-	{ name: "uninitialized", operands: exactly(1), paths: dispatched(Type.undefined) },
+	{
+		name: "superGet",
+		operands: exactly(3),
+		paths: dispatched(ANY, LOOKUP, uses([EXPOSED | A, COERCED, EXPOSED | A])),
+	},
+	{
+		name: "superSet",
+		operands: exactly(5),
+		paths: dispatched(
+			Type.undefined,
+			MUTATION,
+			uses([EXPOSED, COERCED, EXPOSED, COERCED, 0]),
+		),
+	},
+	{
+		name: "requireThis",
+		operands: exactly(1),
+		paths: dispatched(ANY, RAISES, uses([A])),
+	},
+	{
+		name: "uninitialized",
+		operands: exactly(1),
+		paths: dispatched(0, RAISES, uses([0]), { exception: "always" }),
+	},
 	/** A derived constructor's raw result: the value, else for undefined the receiver, empty before super(). */
-	{ name: "derivedReturn", operands: exactly(2), paths: dispatched(ANY) },
+	{
+		name: "derivedReturn",
+		operands: exactly(2),
+		paths: dispatched(ANY, 0, uses([A, A])),
+	},
 	{
 		name: "key",
 		operands: exactly(1),
-		paths: dispatched(Type.string | Type.symbol | Type.number),
+		paths: dispatched(Type.string | Type.symbol | Type.number, LOOKUP, uses([COERCED]), {
+			primitive: {
+				when: "the input is known to have non-throwing primitive conversions",
+				effects: ALLOCATES,
+				exception: "possible",
+				use: uses([0]),
+			},
+		}),
 	},
 	{
 		name: "getPrototype",
 		operands: exactly(1),
-		paths: [
-			{
-				by: "getPrototype",
-				passes: "arguments",
-				engine: "native",
-				returns: Type.object | Type.null,
-				effects: Effect.reads,
-				exception: "never",
-				polls: false,
-			},
-			{
-				...DISPATCHER,
-				engine: "portable",
-				returns: Type.object | Type.null,
-				effects: Effect.reads,
-				exception: "never",
-			},
-		],
+		paths: acrossEngines("getPrototype", row(Type.object | Type.null, READS, uses([R]))),
 	},
-	{ name: "privateName", operands: exactly(0), paths: dispatched(Type.symbol) },
+	{
+		name: "privateName",
+		operands: exactly(0),
+		paths: dispatched(Type.symbol, ALLOCATES, uses()),
+	},
 	{
 		name: "definePrivate",
 		operands: exactly(3),
-		paths: privateField("definePrivate", Type.undefined, Effect.writes),
+		paths: direct("definePrivate", Type.undefined, RAISES | WRITES, uses([R | M, 0, K])),
 	},
 	{
 		name: "loadPrivate",
 		operands: exactly(2),
 		paths: [
-			inline("the object has a slot for the name", ANY),
-			...privateField("loadPrivate", ANY, Effect.reads),
+			inline("the object has a slot for the name", ANY, READS, uses([R | A, 0])),
+			...direct("loadPrivate", ANY, RAISES | READS, uses([R | A, 0])),
 		],
 	},
 	{
 		name: "storePrivate",
 		operands: exactly(3),
 		paths: [
-			inline("the object has a slot for the name", Type.undefined, Effect.writes),
+			inline(
+				"the object has a slot for the name",
+				Type.undefined,
+				WRITES,
+				uses([M, 0, K]),
+			),
 			{
-				...inline("a store that marks", Type.undefined, Effect.writes),
+				...inline("a store that marks", Type.undefined, WRITES, uses([M, 0, K])),
 				by: "storeField",
 			},
-			...privateField("storePrivate", Type.undefined, Effect.writes),
+			...direct(
+				"storePrivate",
+				Type.undefined,
+				RAISES | READS | WRITES,
+				uses([R | M, 0, K]),
+			),
 		],
 	},
 	{
 		name: "hasPrivate",
 		operands: exactly(2),
 		paths: [
-			inline("the object has a slot for the name", Type.boolean),
-			...privateField("hasPrivate", Type.boolean, Effect.reads),
+			inline("the object has a slot for the name", Type.boolean, READS, uses([R, 0])),
+			...direct("hasPrivate", Type.boolean, RAISES | READS, uses([R, 0])),
 		],
 	},
 	{
 		name: "newContext",
 		operands: exactly(1),
-		paths: allocated("newContext", Effect.collects),
+		paths: acrossEngines(
+			"newContext",
+			row(Type.object, ALLOCATES, uses([0]), { fresh: true }),
+		),
 	},
 	{
 		name: "rawContext",
 		operands: exactly(2),
 		paths: [
-			inline(KNOWN_SLOT, ANY),
-			{ ...DISPATCHER, effects: Effect.reads, exception: "never" },
+			inline(KNOWN_SLOT, ANY, READS, uses([R | A, 0])),
+			...dispatched(ANY, READS, uses([R | A, 0])),
 		],
 	},
 	{
 		name: "readContext",
 		operands: exactly(3),
 		paths: [
-			inline(KNOWN_SLOT, ANY),
+			inline(KNOWN_SLOT, ANY, READS, uses([R | A, 0, 0])),
 			UNINITIALIZED,
-			{ ...DISPATCHER, effects: Effect.reads | Effect.throws | Effect.collects },
+			...dispatched(ANY, RAISES | READS, uses([R | A, 0, 0])),
 		],
 	},
 	{
 		name: "initializeContext",
 		operands: exactly(3),
 		paths: [
-			inline(KNOWN_SLOT, Type.undefined, Effect.writes),
+			inline(KNOWN_SLOT, Type.undefined, WRITES, uses([M, 0, K])),
 			BARRIER,
-			{
-				...DISPATCHER,
-				returns: Type.undefined,
-				effects: Effect.writes,
-				exception: "never",
-			},
+			dispatch(CAPTURE_STORE),
 		],
 	},
 	{
 		name: "assignContext",
 		operands: exactly(4),
 		paths: [
-			inline(KNOWN_SLOT, Type.undefined, Effect.reads | Effect.writes),
+			inline(KNOWN_SLOT, Type.undefined, READS | WRITES, uses([R | M, 0, K, 0])),
 			BARRIER,
 			UNINITIALIZED,
-			{
-				...DISPATCHER,
-				returns: Type.undefined,
-				effects: Effect.reads | Effect.throws | Effect.writes | Effect.collects,
-			},
+			...dispatched(Type.undefined, RAISES | READS | WRITES, uses([R | M, 0, K, 0])),
 		],
 	},
 	{
 		name: "copyContext",
 		operands: exactly(1),
-		paths: allocated("copyContext", Effect.reads | Effect.collects),
+		paths: acrossEngines(
+			"copyContext",
+			row(Type.object, READS | ALLOCATES, uses([R | K]), { fresh: true }),
+		),
 	},
 	/**
 	 * The object that a constructor fills in, for one that `IsCallee` found to have settled
-	 * its size. Finding the prototype runs no code.
+	 * its size. An accessor-backed prototype can run code on the fallback.
 	 */
 	{
 		name: "newReceiver",
 		operands: exactly(1),
 		paths: [
-			...(["newInstance", "learnInstance"] as const).map((by): OperationPath => ({
-				by,
-				when: "the constructor goes on to store fields that its sites know",
+			{
+				...row(Type.object, READS, uses([R | K]), { fresh: true }),
+				by: "newInstance",
+				when: "the constructor's prototype and shape match the site",
 				engine: "native",
-				returns: Type.object,
-				effects: 0,
-				exception: "never",
-				polls: false,
-			})),
-			...allocated("newReceiver", Effect.collects),
+			},
+			{
+				...row(Type.undefined, READS, uses([R | K])),
+				by: "learnInstance",
+				auxiliary: true,
+				when: "the site has no matching shape",
+				engine: "native",
+			},
+			...acrossEngines(
+				"newReceiver",
+				row(Type.object, LOOKUP, uses([EXPOSED]), { fresh: true }),
+			),
 		],
 	},
-	{ name: "bigintLiteral", operands: exactly(1), paths: dispatched(Type.bigint) },
+	{
+		name: "bigintLiteral",
+		operands: exactly(1),
+		paths: dispatched(Type.bigint, ALLOCATES, uses([0])),
+	},
 	/** Defines a property of an object literal: the object, a key, a value and the kind, 0 for plain data. */
-	{ name: "literalDefine", operands: exactly(4), paths: defined() },
-	{ name: "literalProto", operands: exactly(2), paths: dispatched(Type.undefined) },
+	{ name: "literalDefine", operands: exactly(4), paths: defined(true) },
+	{
+		name: "literalProto",
+		operands: exactly(2),
+		paths: dispatched(Type.undefined, READS | ALLOCATES | WRITES, uses([R | M, R | K]), {
+			exception: "never",
+		}),
+	},
 	/** Throws for a use of a private method or accessor: its name, and a `PrivateRefusal`. */
-	{ name: "refusePrivate", operands: exactly(2), paths: dispatched(Type.undefined) },
-	{ name: "hostRead", operands: exactly(1), paths: dispatched(ANY) },
+	{
+		name: "refusePrivate",
+		operands: exactly(2),
+		paths: dispatched(0, RAISES, uses([0, 0]), { exception: "always" }),
+	},
+	{ name: "hostRead", operands: exactly(1), paths: dispatched(ANY, READS, uses([0])) },
 	{
 		name: "moduleNamespace",
 		operands: exactly(1),
 		paths: [
-			...dispatched(Type.object),
+			...dispatched(Type.object, RAISES | READS | WRITES, uses([0])),
 			{
-				...ANYTHING,
+				...row(Type.object, RAISES | READS | WRITES, uses([0])),
 				by: "registeredNamespace",
 				when: "code registered at run time names a module of its own",
 				engine: "portable",
-				returns: Type.object,
 			},
 		],
 	},
-	{ name: "populateNamespace", operands: exactly(2), paths: dispatched(Type.undefined) },
-	{ name: "requireCommonJS", operands: exactly(1), paths: dispatched(ANY) },
-	{ name: "requireFunction", operands: exactly(2), paths: dispatched(Type.object) },
-	{ name: "snapshotCommonJSExport", operands: exactly(2), paths: dispatched(ANY) },
-	{ name: "evaluateModule", operands: exactly(1), paths: dispatched(Type.undefined) },
+	{
+		name: "populateNamespace",
+		operands: exactly(2),
+		paths: dispatched(Type.undefined, RAISES | READS | WRITES, uses([M, R | K])),
+	},
+	{
+		name: "requireCommonJS",
+		operands: exactly(1),
+		paths: dispatched(ANY, UNKNOWN, uses([U])),
+	},
+	{
+		name: "requireFunction",
+		operands: exactly(2),
+		paths: dispatched(Type.object, LOOKUP, uses([R | K, EXPOSED]), { fresh: true }),
+	},
+	{
+		name: "snapshotCommonJSExport",
+		operands: exactly(2),
+		paths: dispatched(ANY, MUTATION, uses([EXPOSED | A, 0])),
+	},
+	{
+		name: "evaluateModule",
+		operands: exactly(1),
+		paths: dispatched(Type.undefined, UNKNOWN, uses([U])),
+	},
 	/** Imports a namespace with its initializer array, or undefined when the host already installed it. */
-	{ name: "importModule", operands: exactly(3), paths: dispatched(Type.object) },
-	{ name: "objectSpread", operands: exactly(2), paths: dispatched(Type.undefined) },
+	{
+		name: "importModule",
+		operands: exactly(3),
+		paths: dispatched(Type.object, UNKNOWN, uses([U, U, U])),
+	},
+	{
+		name: "objectSpread",
+		operands: exactly(2),
+		paths: dispatched(Type.undefined, MUTATION, uses([M, EXPOSED])),
+	},
 	{
 		name: "toNumeric",
 		operands: exactly(1),
-		paths: [inline("the operand is a Number", numeric, 0), ...dispatched(numeric)],
+		paths: [
+			inline("the operand is a Number", numeric, 0, uses([0])),
+			...dispatched(numeric, LOOKUP, uses([COERCED]), {
+				primitive: {
+					when: "the input is known to have non-throwing primitive conversions",
+					effects: ALLOCATES,
+					exception: "possible",
+					use: uses([0]),
+				},
+			}),
+		],
 	},
 	{
 		name: "numericUpdate",
 		operands: exactly(2),
-		paths: [inline("an int32 stays one", sameNumeric, 0), ...dispatched(sameNumeric)],
+		paths: [
+			inline("an int32 stays one", sameNumeric, 0, uses([0, 0])),
+			...dispatched(sameNumeric, RAISES, uses([0, 0])),
+		],
 	},
 	/** Throws unless an object has a private name: the object, the name, and whether for a write. */
 	{
 		name: "requirePrivate",
 		operands: exactly(3),
 		paths: [
-			inline("the object has a slot for the name", Type.undefined),
-			...privateField("requirePrivate", Type.undefined, Effect.reads),
+			inline(
+				"the object has a slot for the name",
+				Type.undefined,
+				READS,
+				uses([R, 0, 0]),
+			),
+			...direct("requirePrivate", Type.undefined, RAISES | READS, uses([R, 0, 0])),
 		],
 	},
-	{ name: "sloppyThis", operands: exactly(1), paths: dispatched(Type.object) },
+	{
+		name: "sloppyThis",
+		operands: exactly(1),
+		paths: dispatched(Type.object, READS | ALLOCATES, uses([A])),
+	},
 	{
 		name: "argumentsObject",
 		operands: atLeast(3),
 		paths: [
-			// Leaves a placeholder. A use that needs the object after all builds it there.
-			inline("the uses can read the incoming arguments", Type.object, 0),
-			...dispatched(Type.object),
+			// A use that needs the object after all builds it there.
+			inline(
+				"the uses can read the incoming arguments",
+				Type.object,
+				0,
+				uses([0, 0, 0], [0]),
+				true,
+			),
+			...dispatched(Type.object, READS | ALLOCATES, uses([R | K, 0, K], [K]), {
+				fresh: true,
+			}),
 		],
 	},
-	{ name: "assignConstant", operands: exactly(0), paths: dispatched(Type.undefined) },
-	{ name: "bindThis", operands: exactly(3), paths: dispatched(Type.undefined) },
+	{
+		name: "assignConstant",
+		operands: exactly(0),
+		paths: dispatched(0, RAISES, uses([]), { exception: "always" }),
+	},
+	{
+		name: "bindThis",
+		operands: exactly(3),
+		paths: dispatched(Type.undefined, RAISES | READS | WRITES, uses([R | M, 0, K])),
+	},
 	{
 		name: "hasProperty",
 		operands: exactly(2),
-		paths: direct("hasProperty", Type.boolean),
+		paths: direct("hasProperty", Type.boolean, LOOKUP, uses([COERCED, EXPOSED])),
 	},
-	{ name: "deleteProperty", operands: exactly(3), paths: dispatched(Type.boolean) },
-	{ name: "deleteSuper", operands: exactly(0), paths: dispatched(Type.undefined) },
-	{ name: "globalObject", operands: exactly(0), paths: dispatched(Type.object) },
-	{ name: "arrayAppendHoles", operands: exactly(2), paths: dispatched(Type.undefined) },
-	{ name: "stringCodeUnits", operands: exactly(1), paths: dispatched(Type.string) },
-	{ name: "regexpLiteral", operands: exactly(2), paths: dispatched(Type.object) },
+	{
+		name: "deleteProperty",
+		operands: exactly(3),
+		paths: dispatched(Type.boolean, MUTATION, uses([EXPOSED, COERCED, 0])),
+	},
+	{
+		name: "deleteSuper",
+		operands: exactly(0),
+		paths: dispatched(0, RAISES, uses([]), { exception: "always" }),
+	},
+	{
+		name: "globalObject",
+		operands: exactly(0),
+		paths: dispatched(Type.object, READS, uses([])),
+	},
+	{
+		name: "arrayAppendHoles",
+		operands: exactly(2),
+		paths: dispatched(Type.undefined, RAISES | READS | WRITES, uses([R | M, 0])),
+	},
+	{
+		name: "stringCodeUnits",
+		operands: exactly(1),
+		paths: dispatched(Type.string, RAISES, uses([0])),
+	},
+	{
+		name: "regexpLiteral",
+		operands: exactly(2),
+		paths: dispatched(Type.object, RAISES, uses([0, 0]), { fresh: true }),
+	},
 	/**
 	 * A RegExp literal that no program code can get hold of, when its last operand is a
 	 * string: every evaluation then gives one object. Otherwise as `regexpLiteral`.
@@ -619,44 +903,84 @@ const OPERATIONS = [
 	{
 		name: "regexpShared",
 		operands: exactly(3),
-		paths: [
-			{
-				...ANYTHING,
-				by: "regexpShared",
-				passes: "arguments",
-				returns: Type.object,
-				effects: RAISES,
-			},
-		],
+		paths: direct("regexpShared", Type.object, RAISES | READS | WRITES, uses([0, 0, 0])),
 	},
-	{ name: "forInKeys", operands: exactly(1), paths: dispatched(Type.object) },
-	{ name: "forInHas", operands: exactly(3), paths: direct("forInHas", Type.boolean) },
-	{ name: "templateObject", operands: exactly(2), paths: dispatched(Type.object) },
+	{
+		name: "forInKeys",
+		operands: exactly(1),
+		paths: dispatched(Type.object, LOOKUP, uses([EXPOSED])),
+	},
+	{
+		name: "forInHas",
+		operands: exactly(3),
+		paths: direct("forInHas", Type.boolean, LOOKUP, uses([EXPOSED, R, 0])),
+	},
+	{
+		name: "templateObject",
+		operands: exactly(2),
+		paths: dispatched(
+			Type.object,
+			ALLOCATES | READS | WRITES,
+			uses([R | M | A, R | M | K]),
+		),
+	},
 	{
 		name: "importMeta",
 		operands: atLeast(2, { group: 3, most: 5 }),
-		paths: dispatched(Type.object),
+		paths: dispatched(Type.object, LOOKUP, uses([R, 0], [U, U, U]), { fresh: true }),
 	},
 	/** The result promise of an async function call, before its body runs. */
-	{ name: "asyncStart", operands: exactly(0), paths: dispatched(Type.object) },
+	{
+		name: "asyncStart",
+		operands: exactly(0),
+		paths: dispatched(Type.object, ALLOCATES, uses([]), { fresh: true }),
+	},
 	/** Settles an async function's result promise: the promise, then the returned value. */
-	{ name: "asyncResolve", operands: exactly(2), paths: dispatched(Type.undefined) },
+	{
+		name: "asyncResolve",
+		operands: exactly(2),
+		paths: dispatched(Type.undefined, MUTATION, uses([R | M | K, EXPOSED])),
+	},
 	/** Rejects an async function's result promise: the promise, then the thrown value. */
-	{ name: "asyncReject", operands: exactly(2), paths: dispatched(Type.undefined) },
-	{ name: "jsonModule", operands: exactly(1), paths: dispatched(ANY) },
-	{ name: "getAsyncIterator", operands: exactly(1), paths: dispatched(Type.object) },
-	{ name: "iteratorInvoke", operands: exactly(4), paths: dispatched(ANY) },
-	{ name: "iteratorResult", operands: exactly(1), paths: dispatched(Type.object) },
+	{
+		name: "asyncReject",
+		operands: exactly(2),
+		paths: dispatched(Type.undefined, UNKNOWN, uses([R | M | K, U])),
+	},
+	{
+		name: "jsonModule",
+		operands: exactly(1),
+		paths: dispatched(ANY, UNKNOWN, uses([0])),
+	},
+	{
+		name: "getAsyncIterator",
+		operands: exactly(1),
+		paths: dispatched(Type.object, LOOKUP, uses([COERCED]), { fresh: true }),
+	},
+	{
+		name: "iteratorInvoke",
+		operands: exactly(4),
+		paths: dispatched(ANY, MUTATION, uses([R | M, 0, U, 0])),
+	},
+	{
+		name: "iteratorResult",
+		operands: exactly(1),
+		paths: dispatched(Type.object, RAISES, uses([A])),
+	},
 	{
 		name: "missingIteratorThrow",
 		operands: exactly(0),
-		paths: dispatched(Type.undefined),
+		paths: dispatched(0, RAISES, uses([]), { exception: "always" }),
 	},
 	/**
 	 * Makes a CommonJS entry's `module` the main module, before its body runs:
 	 * `process.mainModule`, and `require.main` for every `require` created afterwards.
 	 */
-	{ name: "setMainModule", operands: exactly(1), paths: dispatched(Type.undefined) },
+	{
+		name: "setMainModule",
+		operands: exactly(1),
+		paths: dispatched(Type.undefined, RAISES | READS | WRITES, uses([K])),
+	},
 	/**
 	 * Evaluates the program's modules through module records, in the evaluation
 	 * order of top-level await and deferred imports. The first operand holds each
@@ -669,34 +993,74 @@ const OPERATIONS = [
 	{
 		name: "evaluateModuleGraph",
 		operands: exactly(3),
-		paths: dispatched(Type.undefined),
+		paths: dispatched(Type.undefined, UNKNOWN, uses([U, U, U])),
 	},
-	{ name: "attachCreatedRequire", operands: exactly(2), paths: dispatched(ANY) },
+	{
+		name: "attachCreatedRequire",
+		operands: exactly(2),
+		paths: dispatched(ANY, UNKNOWN, uses([U, U])),
+	},
 	/** The deferred namespace of a module, which evaluates it on first property access. */
-	{ name: "deferredNamespace", operands: exactly(1), paths: dispatched(Type.object) },
-	{ name: "newDisposeCapability", operands: exactly(0), paths: dispatched(Type.object) },
-	{ name: "addDisposableResource", operands: exactly(3), paths: dispatched(ANY) },
-	{ name: "disposeScope", operands: exactly(3), paths: dispatched(Type.undefined) },
-	{ name: "disposeScopeStep", operands: exactly(3), paths: dispatched(ANY) },
+	{
+		name: "deferredNamespace",
+		operands: exactly(1),
+		paths: dispatched(Type.object, RAISES | READS | WRITES, uses([0])),
+	},
+	{
+		name: "newDisposeCapability",
+		operands: exactly(0),
+		paths: dispatched(Type.object, ALLOCATES, uses([]), { fresh: true }),
+	},
+	{
+		name: "addDisposableResource",
+		operands: exactly(3),
+		paths: dispatched(ANY, MUTATION, uses([R | M, U, 0])),
+	},
+	{
+		name: "disposeScope",
+		operands: exactly(3),
+		paths: dispatched(Type.undefined, UNKNOWN, uses([R | M, 0, U])),
+	},
+	{
+		name: "disposeScopeStep",
+		operands: exactly(3),
+		paths: dispatched(ANY, UNKNOWN, uses([R | M, 0, U])),
+	},
 	{
 		name: "assetHandle",
 		operands: exactly(1),
 		// In an object of its own, which only a program with assets links.
-		paths: [{ ...ANYTHING, by: "assetHandle", passes: "vector", returns: Type.object }],
+		paths: [helper("assetHandle", row(Type.object, MUTATION, uses([0])), "vector")],
 	},
 	{
 		name: "importRegisteredModule",
 		operands: exactly(2),
-		paths: dispatched(Type.object),
+		paths: dispatched(Type.object, UNKNOWN, uses([COERCED, 0])),
 	},
-	{ name: "withObject", operands: exactly(1), paths: dispatched(Type.object) },
-	{ name: "withHasBinding", operands: exactly(2), paths: dispatched(Type.boolean) },
-	{ name: "withGetBinding", operands: exactly(3), paths: dispatched(ANY) },
-	{ name: "withSetBinding", operands: exactly(4), paths: dispatched(Type.undefined) },
+	{
+		name: "withObject",
+		operands: exactly(1),
+		paths: dispatched(Type.object, RAISES, uses([A])),
+	},
+	{
+		name: "withHasBinding",
+		operands: exactly(2),
+		paths: dispatched(Type.boolean, LOOKUP, uses([EXPOSED, 0])),
+	},
+	{
+		name: "withGetBinding",
+		operands: exactly(3),
+		paths: dispatched(ANY, LOOKUP, uses([EXPOSED | A, 0, 0])),
+	},
+	{
+		name: "withSetBinding",
+		operands: exactly(4),
+		paths: dispatched(Type.undefined, MUTATION, uses([EXPOSED, 0, EXPOSED, 0])),
+	},
 	{
 		name: "publishSourceBuiltin",
 		operands: exactly(2),
-		paths: dispatched(Type.undefined),
+		paths: dispatched(Type.undefined, RAISES | WRITES, uses([0, K])),
 	},
 	/**
 	 * GlobalDeclarationInstantiation of a script: the module body's function value,
@@ -706,54 +1070,79 @@ const OPERATIONS = [
 	{
 		name: "scriptDeclarations",
 		operands: atLeast(1, { group: DECLARATION }),
-		paths: dispatched(Type.undefined),
+		paths: dispatched(Type.undefined, UNKNOWN, uses([U], [0, 0, U])),
 	},
 	/** Sloppy `delete name` of a free identifier, which a global lexical binding refuses. */
-	{ name: "deleteGlobal", operands: exactly(1), paths: dispatched(Type.boolean) },
-	{ name: "hasModuleNamespace", operands: exactly(1), paths: dispatched(Type.boolean) },
-	{ name: "importModuleRequest", operands: exactly(4), paths: dispatched(Type.object) },
+	{
+		name: "deleteGlobal",
+		operands: exactly(1),
+		paths: dispatched(Type.boolean, MUTATION, uses([0])),
+	},
+	{
+		name: "hasModuleNamespace",
+		operands: exactly(1),
+		paths: dispatched(Type.boolean, READS | ALLOCATES, uses([0])),
+	},
+	{
+		name: "importModuleRequest",
+		operands: exactly(4),
+		paths: dispatched(Type.object, UNKNOWN, uses([COERCED, U, 0, 0])),
+	},
 	/** Converts a substitution with the string hint and leaves Numbers in their unformatted form. */
 	{
 		name: "templatePart",
 		operands: exactly(1),
 		paths: [
-			inline("the operand is a String or a Number", Type.string | Type.number, 0),
+			inline(
+				"the operand is a String or a Number",
+				Type.string | Type.number,
+				0,
+				uses([0]),
+			),
 			{
-				...ANYTHING,
-				by: "toString",
+				...helper("toString", STRING_CONVERSION),
 				when: "anything else is converted",
 				engine: "native",
-				passes: "arguments",
-				returns: Type.string,
-				polls: true,
 			},
-			{ ...DISPATCHER, engine: "portable", returns: Type.string | Type.number },
+			{
+				...dispatch({ ...STRING_CONVERSION, returns: Type.string | Type.number }),
+				engine: "portable",
+			},
 		],
 	},
 	/** Checks the prefix length after a substitution and its following quasi. */
-	{ name: "templateLength", operands: exactly(3), paths: dispatched(Type.number) },
+	{
+		name: "templateLength",
+		operands: exactly(3),
+		paths: dispatched(Type.number, RAISES, uses([0, 0, 0])),
+	},
 	/** Builds text from already coerced String or Number parts. */
 	{
 		name: "templateConcat",
 		operands: atLeast(2, { most: MAX_STRING_CONCAT_INPUTS }),
-		paths: dispatched(Type.string),
+		paths: dispatched(Type.string, RAISES, uses([], [0])),
 	},
-	{ name: "regexpExecCall", operands: exactly(3), paths: direct("regexpExecCall", ANY) },
-	{ name: "regexpTestCall", operands: exactly(3), paths: direct("regexpTestCall", ANY) },
+	{
+		name: "regexpExecCall",
+		operands: exactly(3),
+		paths: direct("regexpExecCall", ANY, UNKNOWN, uses([U, U, U])),
+	},
+	{
+		name: "regexpTestCall",
+		operands: exactly(3),
+		paths: direct("regexpTestCall", ANY, UNKNOWN, uses([U, U, U])),
+	},
 	{
 		name: "stringCharCodeAtCall",
 		operands: exactly(3),
 		paths: [
-			...direct("stringCharCodeAtCall", ANY),
-			inline("a string has a unit at the index", Type.number, 0),
+			...direct("stringCharCodeAtCall", ANY, UNKNOWN, uses([U, U, U])),
+			inline("a string has a unit at the index", Type.number, 0, uses([0, 0, 0])),
 			{
+				...row(Type.number, 0, uses([0, 0, 0])),
 				by: "codeUnit",
 				when: "the string has no storage of its own",
 				engine: "native",
-				returns: ANY,
-				effects: 0,
-				exception: "never",
-				polls: false,
 			},
 		],
 	},
@@ -767,23 +1156,54 @@ const OPERATIONS = [
 		operands: atLeast(1, { group: DECLARATION }),
 		paths: [
 			{
-				...ANYTHING,
+				...row(Type.undefined, UNKNOWN, uses([R | M], [0, 0, K])),
 				by: "evalDeclarations",
 				engine: "portable",
-				returns: Type.undefined,
 			},
 		],
 	},
-	{ name: "isEvalIntrinsic", operands: exactly(1), paths: dispatched(Type.boolean) },
-	{ name: "directEval", operands: exactly(4), paths: dispatched(ANY) },
-	{ name: "evalModuleRead", operands: exactly(3), paths: dispatched(ANY) },
-	{ name: "evalModuleAssign", operands: exactly(4), paths: dispatched(Type.undefined) },
+	{
+		name: "isEvalIntrinsic",
+		operands: exactly(1),
+		paths: dispatched(Type.boolean, READS, uses([0])),
+	},
+	{
+		name: "directEval",
+		operands: exactly(4),
+		paths: dispatched(ANY, UNKNOWN, uses([U, 0, U, U])),
+	},
+	{
+		name: "evalModuleRead",
+		operands: exactly(3),
+		paths: dispatched(ANY, RAISES | READS, uses([R, 0, 0])),
+	},
+	{
+		name: "evalModuleAssign",
+		operands: exactly(4),
+		paths: dispatched(Type.undefined, RAISES | READS | WRITES, uses([R, 0, 0, K])),
+	},
 	/** Whether the global environment binds a name, an uninitialized lexical binding included. */
-	{ name: "hasGlobal", operands: exactly(1), paths: dispatched(Type.boolean) },
-	{ name: "referenceError", operands: exactly(1), paths: dispatched(Type.undefined) },
-	{ name: "syntaxError", operands: exactly(1), paths: dispatched(Type.undefined) },
+	{
+		name: "hasGlobal",
+		operands: exactly(1),
+		paths: dispatched(Type.boolean, LOOKUP, uses([0])),
+	},
+	{
+		name: "referenceError",
+		operands: exactly(1),
+		paths: dispatched(0, RAISES, uses([0]), { exception: "always" }),
+	},
+	{
+		name: "syntaxError",
+		operands: exactly(1),
+		paths: dispatched(0, RAISES, uses([0]), { exception: "always" }),
+	},
 	/** CreateBytesModule: the `Uint8Array` of a bytes module, from the file's bytes as base64. */
-	{ name: "bytesModule", operands: exactly(1), paths: dispatched(Type.object) },
+	{
+		name: "bytesModule",
+		operands: exactly(1),
+		paths: dispatched(Type.object, RAISES, uses([0]), { fresh: true }),
+	},
 	/**
 	 * IteratorStep on a record, for a value nobody reads: undefined, or the empty
 	 * marker once the iterator is done. It never reads the result's `value`.
@@ -792,8 +1212,8 @@ const OPERATIONS = [
 		name: "iteratorSkip",
 		operands: exactly(1),
 		paths: [
-			inline("an array iterator is active", ANY, Effect.reads | Effect.writes),
-			...direct("iteratorSkip", ANY),
+			inline("an array iterator is active", ANY, READS | WRITES, uses([R | M])),
+			...direct("iteratorSkip", ANY, MUTATION, uses([R | M])),
 		],
 	},
 	/**
@@ -801,31 +1221,49 @@ const OPERATIONS = [
 	 * read. `Object.keys` and `Object.values` of an object they can count without running
 	 * code give a marker that holds the count, and `GetNamed` reads its length.
 	 */
-	{ name: "countedCall", operands: exactly(3), paths: direct("countedCall", ANY) },
+	{
+		name: "countedCall",
+		operands: exactly(3),
+		paths: direct("countedCall", ANY, UNKNOWN, uses([U, U, U])),
+	},
 	/**
 	 * The call of a member with one argument, for a result that the next operation takes an
 	 * iterator of and nothing else reads. `Object.keys` gives a list it shares between calls.
 	 */
-	{ name: "iteratedCall", operands: exactly(3), paths: direct("iteratedCall", ANY) },
+	{
+		name: "iteratedCall",
+		operands: exactly(3),
+		paths: direct("iteratedCall", ANY, UNKNOWN, uses([U, U, U])),
+	},
 	/**
 	 * An object literal that starts with a spread: the source, then how many properties
 	 * the literal goes on with, for which the copy leaves room.
 	 */
-	{ name: "cloneObject", operands: exactly(2), paths: dispatched(Type.object) },
+	{
+		name: "cloneObject",
+		operands: exactly(2),
+		paths: dispatched(Type.object, LOOKUP, uses([EXPOSED, 0]), { fresh: true }),
+	},
 	/** An array of all values that the iterator of a record has left. */
 	{
 		name: "iteratorRest",
 		operands: exactly(1),
-		paths: direct("iteratorRest", Type.object),
+		paths: direct("iteratorRest", Type.object, MUTATION, uses([R | M]), { fresh: true }),
 	},
 	/** `getIterator` of what the original `Object.entries` gives for its operand. */
 	{
 		name: "entriesIterator",
 		operands: exactly(1),
-		paths: direct("entriesIterator", Type.object),
+		paths: direct("entriesIterator", Type.object, LOOKUP, uses([EXPOSED]), {
+			fresh: true,
+		}),
 	},
 	/** A new array that takes a count of elements without growing. */
-	{ name: "arrayReserve", operands: exactly(1), paths: created("arrayReserve") },
+	{
+		name: "arrayReserve",
+		operands: exactly(1),
+		paths: direct("arrayReserve", Type.object, ALLOCATES, uses([0]), { fresh: true }),
+	},
 	/**
 	 * How many elements a loop in the place of a call goes over: the function that was read
 	 * from the receiver, the receiver, and the callback method of arrays that the loop stands
@@ -835,23 +1273,22 @@ const OPERATIONS = [
 	{
 		name: "arrayLoop",
 		operands: exactly(3),
-		paths: [
-			{
-				by: "arrayLoop",
-				passes: "arguments",
-				returns: Type.number,
-				effects: Effect.reads,
-				exception: "never",
-				polls: false,
-			},
-		],
+		paths: direct("arrayLoop", Type.number, READS, uses([0, R, 0])),
 	},
 	/**
 	 * The start of an array literal up to its first spread: what is spread, its source
 	 * spelling, how many elements the literal goes on with, for which the array leaves room,
 	 * then the elements before the spread.
 	 */
-	{ name: "arrayFrom", operands: atLeast(3), paths: constructed("arrayFrom") },
+	{
+		name: "arrayFrom",
+		operands: atLeast(3),
+		paths: acrossEngines(
+			"arrayFrom",
+			row(Type.object, LOOKUP, uses([COERCED, 0, 0], [K]), { fresh: true }),
+			"vector",
+		),
+	},
 ] as const satisfies ReadonlyArray<RuntimeOperation>;
 
 export type RuntimeName = (typeof OPERATIONS)[number]["name"];
@@ -905,4 +1342,256 @@ export function pathsOf(
 	engine: "native" | "portable",
 ): ReadonlyArray<OperationPath> {
 	return paths.filter((path) => (path.engine ?? engine) === engine);
+}
+
+const joinedEffects = Uint8Array.from(RUNTIME, ({ paths }) =>
+	paths.reduce((effects, path) => effects | path.effects, 0),
+);
+
+export function runtimeEffects(operation: number): number {
+	const effects = joinedEffects[operation] ?? UNKNOWN;
+	runtimeObserver?.(operation, "effects", effects === UNKNOWN);
+	return effects;
+}
+
+const primitiveEffects = RUNTIME.map(({ paths }) =>
+	paths.some((path) => path.primitive !== undefined)
+		? paths.reduce((all, path) => all | (path.primitive?.effects ?? path.effects), 0)
+		: undefined,
+);
+
+/** The effects with a proof of non-throwing primitive conversions, if a row refines them. */
+export function primitiveRuntimeEffects(operation: number): number | undefined {
+	return primitiveEffects[operation];
+}
+
+const joinedResults: ReadonlyArray<ResultRule> = RUNTIME.map(({ paths }) => {
+	let kinds = 0;
+	const rules = new Set<(input: number) => number>();
+	for (const { returns, auxiliary } of paths) {
+		if (auxiliary) continue;
+		if (typeof returns === "number") kinds |= returns;
+		else rules.add(returns);
+	}
+	const byInput = [...rules];
+	if (byInput.length === 0) return kinds;
+	return (input) => byInput.reduce((all, rule) => all | rule(input), kinds);
+});
+
+export function runtimeResultRule(operation: number): ResultRule {
+	return joinedResults[operation] ?? ANY;
+}
+
+const runtimeThrows = RUNTIME.map(({ paths }) =>
+	paths.some(({ exception }) => exception !== "never"),
+);
+
+export function runtimeMayThrow(operation: number): boolean {
+	return runtimeThrows[operation] ?? true;
+}
+
+const freshResults = RUNTIME.map(({ paths }) =>
+	paths.every(({ fresh, auxiliary }) => auxiliary || fresh),
+);
+
+export function resultIsFresh(operation: number): boolean {
+	return freshResults[operation] ?? false;
+}
+
+const joinedUses = RUNTIME.map(({ operands: { least, most, group }, paths }) => {
+	const fixed = Math.max(least, ...paths.map((path) => path.use.prefix.length));
+	const count = Math.min(fixed, most);
+	const at = (operand: number) =>
+		paths.reduce((bits, path) => bits | useOf(path.use, operand, 0), 0);
+	return uses(
+		Array.from({ length: count }, (_, operand) => at(operand)),
+		count < most
+			? Array.from({ length: group }, (_, operand) => at(count + operand))
+			: undefined,
+	);
+});
+
+/** Union of the paths for a zero-based operand. Reentry still affects reachable objects. */
+export function operandUse(operation: number, operand: number): number {
+	const entry = RUNTIME[operation];
+	if (
+		entry === undefined ||
+		!Number.isInteger(operand) ||
+		operand < 0 ||
+		operand >= entry.operands.most
+	)
+		return ANY_OPERAND;
+	const use = useOf(joinedUses[operation]!, operand, 0);
+	runtimeObserver?.(operation, "operand", use === ANY_OPERAND);
+	return use;
+}
+
+let runtimeObserver:
+	| ((operation: number, question: "effects" | "operand", conservative: boolean) => void)
+	| undefined;
+
+/** Counts row answers only while a compiler diagnostic is observing this worker. */
+export function observeRuntimeOperations(observe: typeof runtimeObserver): void {
+	runtimeObserver = observe;
+}
+
+/** A general call can run any callee, including code reachable through a proxy. */
+export const UNKNOWN_CALL = row(ANY, UNKNOWN, uses([], [U]));
+
+const POLLING_LOOKUP = { polls: true } as const;
+const RETURNS_TO_CALLER = { answer: "return" } as const;
+
+/**
+ * Helpers whose semantics are shared with an opcode or an ABI seam with no runtime
+ * operation. Operand entries follow the semantic arguments, with vectors expanded
+ * and VM, site, output-buffer and count arguments omitted.
+ */
+// An object literal has the `toString` it inherits, which the type would read as the row of
+// that helper. Its row is a path of a runtime operation.
+const STANDALONE_HELPERS: Partial<Record<Exclude<HelperRole, "toString">, OperationRow>> =
+	{
+		binary: row(ANY & ~Type.object, LOOKUP, uses([COERCED, COERCED]), POLLING_LOOKUP),
+		strictEquals: row(Type.boolean, 0, uses([0, 0])),
+		typeof: row(Type.string, ALLOCATES, uses([0]), { exception: "never" }),
+		stringEqualsCodeUnit: row(Type.boolean, 0, uses([0, 0])),
+		cachedCodeUnit: row(Type.string, 0, uses([0])),
+		negate: row(Type.number | Type.bigint, LOOKUP, uses([COERCED]), POLLING_LOOKUP),
+		unary: row(
+			Type.number | Type.bigint | Type.string,
+			LOOKUP,
+			uses([COERCED]),
+			POLLING_LOOKUP,
+		),
+		toNumber: row(Type.number, LOOKUP, uses([COERCED]), POLLING_LOOKUP),
+		number: row(Type.number, LOOKUP, uses([COERCED]), POLLING_LOOKUP),
+		exceptionPending: row(Type.boolean, READS, uses(), {
+			exception: "possible",
+			answer: "none",
+			traces: false,
+		}),
+		closure: row(Type.object, ALLOCATES, uses([K]), { fresh: true }),
+		captures: row(Type.object, ALLOCATES, uses(), { fresh: true }),
+		array: row(Type.object, ALLOCATES, uses([], [K]), { fresh: true }),
+		destructure: row(Type.undefined, LOOKUP, uses([COERCED]), POLLING_LOOKUP),
+		destructureSkipping: row(Type.undefined, LOOKUP, uses([COERCED]), POLLING_LOOKUP),
+		global: row(ANY, LOOKUP, uses(), POLLING_LOOKUP),
+		globalTypeof: row(ANY, LOOKUP, uses(), POLLING_LOOKUP),
+		setGlobal: row(Type.undefined, MUTATION, uses([COERCED]), POLLING_LOOKUP),
+		setGlobalSloppy: row(Type.undefined, MUTATION, uses([COERCED]), POLLING_LOOKUP),
+		// A getter that the read finds in its cache returns without a poll. A poll would
+		// collect what the activations of such getters allocate without a call of their
+		// own, which is little: a call makes the getter poll as it returns.
+		getNamed: row(ANY, LOOKUP, uses([EXPOSED | A]), POLLING_LOOKUP),
+		setNamed: row(Type.undefined, MUTATION, uses([EXPOSED, COERCED]), POLLING_LOOKUP),
+		setNamedSloppy: row(
+			Type.undefined,
+			MUTATION,
+			uses([EXPOSED, COERCED]),
+			POLLING_LOOKUP,
+		),
+		getElement: row(ANY, LOOKUP, uses([EXPOSED | A, COERCED | A]), POLLING_LOOKUP),
+		presentElement: row(ANY, LOOKUP, uses([EXPOSED | A, COERCED | A, 0]), POLLING_LOOKUP),
+		setElement: row(
+			Type.undefined,
+			MUTATION,
+			uses([EXPOSED, COERCED, COERCED]),
+			POLLING_LOOKUP,
+		),
+		setElementSloppy: row(
+			Type.undefined,
+			MUTATION,
+			uses([EXPOSED, COERCED, COERCED]),
+			POLLING_LOOKUP,
+		),
+		propertyKey: row(
+			Type.string | Type.symbol | Type.number,
+			LOOKUP,
+			uses([0, COERCED]),
+			POLLING_LOOKUP,
+		),
+		object: row(Type.object, ALLOCATES, uses([], [K]), { fresh: true }),
+		callDispatched: UNKNOWN_CALL,
+		callMethod: UNKNOWN_CALL,
+		argumentsElement: row(ANY, LOOKUP, uses([EXPOSED | A, COERCED | A]), POLLING_LOOKUP),
+		applyArguments: UNKNOWN_CALL,
+		applyRest: UNKNOWN_CALL,
+		callWithArguments: UNKNOWN_CALL,
+		throw: row(0, WRITES, uses([K]), { exception: "always", traces: false }),
+		catch: row(ANY, READS | WRITES, uses(), {
+			exception: "possible",
+			answer: "terminated",
+			traces: false,
+		}),
+		enter: row(Type.boolean, RAISES, uses(), { answer: "flag", traces: false }),
+		stackOverflow: row(0, RAISES, uses(), {
+			exception: "always",
+			rooted: true,
+			traces: false,
+		}),
+		leave: row(ANY, READS | ALLOCATES, uses([A]), {
+			...RETURNS_TO_CALLER,
+			rooted: true,
+			traces: false,
+		}),
+		leaveFields: row(ANY, READS | ALLOCATES, uses([A], [R]), {
+			...RETURNS_TO_CALLER,
+			rooted: true,
+			traces: false,
+		}),
+		string: row(Type.string, ALLOCATES, uses(), { exception: "never" }),
+		moduleRead: row(ANY, RAISES | READS, uses(), { answer: "leave" }),
+		functionValue: row(Type.object, ALLOCATES, uses(), { exception: "never" }),
+		await: row(Type.object | Type.undefined, MUTATION, uses([], [U]), {
+			...RETURNS_TO_CALLER,
+			polls: true,
+		}),
+		generatorComplete: row(Type.undefined, MUTATION, uses([R | M, U]), {
+			...RETURNS_TO_CALLER,
+			polls: true,
+		}),
+		yield: row(Type.undefined, WRITES, uses([R | M], [K]), RETURNS_TO_CALLER),
+		resume: row(Type.number, READS | WRITES, uses([R | M])),
+	};
+
+/** These helpers get their operation's index and perform exactly its selected path. */
+export const RUNTIME_DISPATCHERS: ReadonlySet<HelperRole> = new Set([
+	"runtime",
+	"spread",
+	"spreadRest",
+]);
+
+/**
+ * Helper contracts indexed by ABI role. Dispatcher and builtin claims use the
+ * per-operation index in their ABIs, so there is no unconditional helper claim.
+ */
+export const HELPER_ROWS: ReadonlyMap<HelperRole, OperationRow> = (() => {
+	const rows = new Map<HelperRole, OperationRow>();
+	for (const { paths } of RUNTIME) {
+		for (const path of paths) {
+			const { by } = path;
+			if (
+				by === "inline" ||
+				by === "evalDeclarations" ||
+				by === "registeredNamespace" ||
+				RUNTIME_DISPATCHERS.has(by)
+			)
+				continue;
+			if (!rows.has(by)) rows.set(by, path);
+		}
+	}
+	for (const [role, behavior] of Object.entries(STANDALONE_HELPERS))
+		rows.set(role as HelperRole, behavior);
+	for (const role of Object.keys(HELPERS) as Array<HelperRole>)
+		if (!rows.has(role) && !RUNTIME_DISPATCHERS.has(role) && role !== "builtin")
+			throw new Error(`Missing operation row for helper ${role}`);
+	return rows;
+})();
+
+/** Bits consumed by the C assertion scope. Kept in the pack's generated header. */
+export function operationAssertionFlags({ effects, exception }: OperationRow): number {
+	return (
+		((effects & Effect.collects) === 0 ? 1 : 0) |
+		((effects & Effect.reenters) === 0 ? 2 : 0) |
+		(exception === "never" ? 4 : exception === "always" ? 8 : 0)
+	);
 }

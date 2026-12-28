@@ -3,6 +3,7 @@
 #include "module_graph.h"
 #include "pack_state.h"
 #include "pack_installers.h"
+#include "pack_operation_scope.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -264,6 +265,27 @@ static_assert(MAL_POC_EMPTY == MAL_VALUE_EMPTY, "mal_poc.h empty encoding");
 
 static_assert(MAL_POC_CONSTRUCTOR_FRAME == MAL_NATIVE_CONSTRUCTOR_FRAME, "constructor frame tag");
 #include "compiler_abi.h"
+
+#if MAL_OPERATION_ASSERTIONS
+static const MalOperationClaim builtin_claims[MAL_POC_BUILTIN_COUNT] = {
+    MAL_POC_ASSERT_BUILTIN_ROWS
+};
+
+static const MalOperationClaim runtime_claims[][MAL_POC_RUNTIME_FUNCTION_COUNT] = {
+    [MAL_POC_ASSERT_RUNTIME] = {MAL_POC_ASSERT_RUNTIME_ROWS},
+    [MAL_POC_ASSERT_SPREAD] = {MAL_POC_ASSERT_SPREAD_ROWS},
+    [MAL_POC_ASSERT_SPREAD_REST] = {MAL_POC_ASSERT_SPREAD_REST_ROWS},
+    [MAL_POC_ASSERT_PORTABLE_SPECIAL] = {MAL_POC_ASSERT_PORTABLE_ROWS},
+};
+
+MalOperationClaim mal_poc_operation_claim(MalPocAssertionPath path, int32_t operation) {
+    if (operation < 0 || operation >= MAL_POC_RUNTIME_FUNCTION_COUNT) abort();
+    MalOperationClaim claim = runtime_claims[path][operation];
+    if (claim.name == nullptr) abort();
+    return claim;
+}
+#endif
+
 
 __attribute__((used, section(MAL_POC_FRAMES_SECTION))) MalPocFrameDescriptor mal_poc_frames = {
     .record_offset = -(int32_t) sizeof(MalPocFrame),
@@ -1221,6 +1243,7 @@ MalValue mal_poc_process_argv(MalVm *vm, int32_t index) {
 }
 
 MalValue mal_poc_number(MalVm *vm, MalValue value) {
+    MAL_POC_HELPER_SCOPE(vm, number);
     MalValue numeric;
     if (!mal_vm_to_numeric(vm, value, &numeric)) return MAL_VALUE_UNDEFINED;
     return mal_value_is_bigint(numeric)
@@ -1229,6 +1252,7 @@ MalValue mal_poc_number(MalVm *vm, MalValue value) {
 }
 
 MalValue mal_poc_to_number(MalVm *vm, MalValue value) {
+    MAL_POC_HELPER_SCOPE(vm, toNumber);
     if (mal_ops_is_number(value)) return value;
     f64 number;
     if (!mal_vm_to_number(vm, value, &number)) return mal_value_new_undefined();
@@ -1274,6 +1298,7 @@ static const MalStringLeaf known_leaves[MAL_POC_BUILTIN_COUNT] = {MAL_POC_BUILTI
 
 MalValue mal_poc_builtin(
     MalVm *vm, int32_t builtin, MalValue receiver, const MalValue *args, int32_t count) {
+    MAL_POC_BUILTIN_SCOPE(vm, builtin);
     MalNativeFunctionCallback callback = known_builtins[builtin];
     MalStringLeaf leaf = known_leaves[builtin];
     // A leaf reaches no safepoint, so a stressed collector takes the other way.
@@ -1282,6 +1307,7 @@ MalValue mal_poc_builtin(
 }
 
 MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
+    MAL_POC_HELPER_SCOPE(vm, binary);
     if (op == MAL_POC_STRICT_EQ || op == MAL_POC_STRICT_NE) {
         bool equal = mal_ops_strict_equal_boxed(left, right);
         return mal_value_new_boolean(equal == (op == MAL_POC_STRICT_EQ));
@@ -1307,11 +1333,13 @@ MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
 }
 
 bool mal_poc_strict_equals(MalVm *vm, MalValue left, MalValue right) {
+    MAL_POC_HELPER_SCOPE(vm, strictEquals);
     (void) vm;
     return mal_ops_strict_equal_boxed(left, right);
 }
 
 MalValue mal_poc_string_equals_code_unit(MalVm *vm, MalValue value, uint32_t unit) {
+    MAL_POC_HELPER_SCOPE(vm, stringEqualsCodeUnit);
     (void) vm;
     if (!mal_value_is_string(value)) return MAL_VALUE_FALSE;
     MalString *string = mal_value_to_string(value);
@@ -1321,6 +1349,7 @@ MalValue mal_poc_string_equals_code_unit(MalVm *vm, MalValue value, uint32_t uni
 }
 
 int32_t mal_poc_code_unit(MalVm *vm, MalValue object, MalValue key) {
+    MAL_POC_HELPER_SCOPE(vm, codeUnit);
     (void) vm;
     if (!mal_value_is_string(object) || !mal_value_is_int32(key)) return -1;
     MalString *string = mal_value_to_string(object);
@@ -1332,20 +1361,24 @@ int32_t mal_poc_code_unit(MalVm *vm, MalValue object, MalValue key) {
 }
 
 MalValue mal_poc_cached_code_unit(MalVm *vm, int32_t unit) {
+    MAL_POC_HELPER_SCOPE(vm, cachedCodeUnit);
     MalString *cached = mal_vm_cached_code_unit(vm, (c16) unit);
     return cached != nullptr ? mal_value_from_string(cached) : 0;
 }
 
 MalValue mal_poc_negate(MalVm *vm, MalValue value) {
+    MAL_POC_HELPER_SCOPE(vm, negate);
     return mal_vm_unary_op(vm, MAL_UNARY_NEGATE, value);
 }
 
 MalValue mal_poc_unary(MalVm *vm, int32_t op, MalValue value) {
+    MAL_POC_HELPER_SCOPE(vm, unary);
     if (op < 0 || op >= (int32_t) countof(unary_ops)) abort();
     return mal_vm_unary_op(vm, unary_ops[op], value);
 }
 
 MalValue mal_poc_typeof(MalVm *vm, MalValue value) {
+    MAL_POC_HELPER_SCOPE(vm, typeof);
     return mal_vm_unary_op(vm, MAL_UNARY_TYPEOF, value);
 }
 
@@ -1594,6 +1627,7 @@ static inline __attribute__((always_inline)) MalValue mal_poc_invoke_any(
                 return mal_poc_invoke_fallback(vm, callee, receiver, args, count);
             MAL_PERF_COUNT(call_cache_probes);
             MAL_PERF_COUNT(call_cache_compiled_dispatches);
+            MAL_OPERATION_PROGRAM_ENTRY(vm);
             MalValue result = ((MalPocEntry) definition->entry)(
                 vm, receiver, args, count, MAL_VALUE_UNDEFINED, closure->creation_env, callee, nullptr);
             mal_vm_realm_switch_to(vm, realm);
@@ -1602,6 +1636,7 @@ static inline __attribute__((always_inline)) MalValue mal_poc_invoke_any(
             // The entry binds its inputs and returns undefined on the exception edge.
             MAL_PERF_COUNT(call_cache_probes);
             MAL_PERF_COUNT(call_cache_compiled_dispatches);
+            MAL_OPERATION_PROGRAM_ENTRY(vm);
             return ((MalPocEntry) definition->entry)(
                 vm, receiver, args, count, MAL_VALUE_UNDEFINED, closure->creation_env, callee, nullptr);
 #endif
@@ -1642,6 +1677,7 @@ static inline __attribute__((always_inline)) MalValue mal_poc_invoke(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
     MalPocEntry entry = mal_poc_plain_entry(vm, callee);
     if (__builtin_expect(entry == nullptr, 0)) return mal_poc_invoke_resolved(vm, callee, receiver, args, count);
+    MAL_OPERATION_PROGRAM_ENTRY(vm);
     return entry(vm, receiver, args, count, MAL_VALUE_UNDEFINED,
         mal_value_to_function_object(callee)->creation_env, callee, nullptr);
 }
@@ -1666,6 +1702,7 @@ static MalValue mal_poc_call_script(
         return mal_poc_call_dispatched(vm, receiver, count > 0 ? args[0] : MAL_VALUE_UNDEFINED, ~count,
             count > 1 ? args[1] : MAL_VALUE_UNDEFINED, nullptr, callee, nullptr);
     }
+    MAL_OPERATION_PROGRAM_ENTRY(vm);
     return entry(vm, receiver, args, count, MAL_VALUE_UNDEFINED,
         mal_value_to_function_object(callee)->creation_env, callee, nullptr);
 }
@@ -1679,11 +1716,13 @@ static MalEnv *mal_poc_new_captures(MalVm *vm, int32_t count) {
 }
 
 MalEnv *mal_poc_captures_new(MalVm *vm, int32_t count) {
+    MAL_POC_HELPER_SCOPE(vm, captures);
     mal_poc_stress_effect(vm);
     return mal_poc_new_captures(vm, count);
 }
 
 void mal_poc_captures_store(MalVm *vm, MalEnv *captures, int32_t slot, MalValue value) {
+    MAL_POC_HELPER_SCOPE(vm, captureStore);
     (void) vm;
     if (slot < 0 || slot >= captures->slot_count) abort();
     mal_vm_replace_capture(captures, slot, value);
@@ -1707,6 +1746,7 @@ static void mal_poc_note_closure(const MalFunctionObject *closure, MalPocClosure
 MalValue mal_poc_closure_new(
     MalVm *vm, const MalPocDefinition *definition, MalEnv *captures, MalPocClosureState *state
 ) {
+    MAL_POC_HELPER_SCOPE(vm, closure);
     mal_poc_stress_effect(vm);
     i32 function = definition->function;
     if (mal_poc_definition_at(vm, function) != definition) abort();
@@ -1722,6 +1762,7 @@ const MalPocDefinition *mal_poc_callee_definition(MalVm *vm, MalValue callee) {
 }
 
 MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count) {
+    MAL_POC_HELPER_SCOPE(vm, array);
     mal_poc_stress_effect(vm);
     MalArrayObject *array = mal_array_object_new_from_values(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), values,
@@ -1730,6 +1771,7 @@ MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count) {
 }
 
 MalValue mal_poc_array_reserve(MalVm *vm, MalValue count) {
+    MAL_POC_HELPER_SCOPE(vm, arrayReserve);
     mal_poc_stress_effect(vm);
     MalArrayObject *array = mal_intrinsic_new_array(vm, 0);
     // Without the memory it grows as it fills, which reports what fails.
@@ -1949,6 +1991,7 @@ static __attribute__((noinline)) MalValue mal_poc_load_global_slow(
 }
 
 MalValue mal_poc_global(MalVm *vm, const MalPocName *name, MalPocSite *site) {
+    MAL_POC_HELPER_SCOPE(vm, global);
 #if !MAL_REALMS
     // A cached value without a global-object guard is valid only in a single realm.
     if (site->constant != 0) return site->constant;
@@ -1960,6 +2003,7 @@ MalValue mal_poc_global(MalVm *vm, const MalPocName *name, MalPocSite *site) {
 }
 
 MalValue mal_poc_global_typeof(MalVm *vm, const MalPocName *name, MalPocSite *site) {
+    MAL_POC_HELPER_SCOPE(vm, globalTypeof);
     MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
     MalTableEntry *row = mal_poc_global_data_row(global, mal_poc_cache(site));
     if (row != nullptr) return row->payload.value;
@@ -2003,12 +2047,14 @@ static __attribute__((noinline)) void mal_poc_store_global_slow(
 }
 
 void mal_poc_set_global(MalVm *vm, const MalPocName *name, MalPocSite *site, MalValue value) {
+    MAL_POC_HELPER_SCOPE(vm, setGlobal);
     MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
     if (mal_poc_try_store_global_data(vm, global, mal_poc_cache(site), value)) return;
     mal_poc_store_global_slow(vm, global, name, site, value, true);
 }
 
 void mal_poc_set_global_sloppy(MalVm *vm, const MalPocName *name, MalPocSite *site, MalValue value) {
+    MAL_POC_HELPER_SCOPE(vm, setGlobalSloppy);
     MalValue global = vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS];
     if (mal_poc_try_store_global_data(vm, global, mal_poc_cache(site), value)) return;
     mal_poc_store_global_slow(vm, global, name, site, value, false);
@@ -2388,11 +2434,12 @@ static __attribute__((noinline)) MalValue mal_poc_get_inheriting(
 }
 
 MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site) {
+    MAL_POC_HELPER_SCOPE(vm, getNamed);
     const MalInlineCache *cache = mal_poc_cache(site);
     if (__builtin_expect(cache->mode != MAL_IC_MODE_SHAPE, 0))
-        MAL_TAIL_RETURN mal_poc_get_inheriting(vm, object, name, site);
+        MAL_SCOPED_TAIL_RETURN mal_poc_get_inheriting(vm, object, name, site);
     if (__builtin_expect(!mal_value_is_object(object), 0))
-        MAL_TAIL_RETURN mal_poc_get_lacking(vm, object, name, site);
+        MAL_SCOPED_TAIL_RETURN mal_poc_get_lacking(vm, object, name, site);
     const MalObject *own = (const MalObject *) mal_value_to_heap(object);
     const MalShape *shape = own->shape;
     u32 slot = cache->slot;
@@ -2404,7 +2451,7 @@ MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocS
             goto found;
         }
         if (!mal_shape_slot_holds_data_key(shape, slot, cache->key))
-            MAL_TAIL_RETURN mal_poc_get_shared(vm, object, name, site);
+            MAL_SCOPED_TAIL_RETURN mal_poc_get_shared(vm, object, name, site);
         MAL_PERF_COUNT(ic_load_slot_key_hits);
     } else mal_perf_ic_load_mono_hit();
 found:
@@ -2416,7 +2463,7 @@ found:
         mal_poc_note_own_field(site, shape, slot);
         return ((const MalValue *) own)[site->own_field];
     }
-    if (!mal_vm_has_own_slots(object)) MAL_TAIL_RETURN mal_poc_get_slow(vm, object, name, site);
+    if (!mal_vm_has_own_slots(object)) MAL_SCOPED_TAIL_RETURN mal_poc_get_slow(vm, object, name, site);
     mal_poc_note_own_field(site, shape, slot);
     return mal_object_field_load_shaped(own, slot);
 }
@@ -2451,14 +2498,17 @@ static inline void mal_poc_store_named(
 }
 
 void mal_poc_store_field(MalVm *vm, MalValue object, MalValue *field, MalValue value) {
+    MAL_POC_HELPER_SCOPE(vm, storeField);
     mal_vm_object_store_data_hit(vm, mal_value_to_object(object), field, value);
 }
 
 void mal_poc_set(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value) {
+    MAL_POC_HELPER_SCOPE(vm, setNamed);
     mal_poc_store_named(vm, object, name, site, value, true);
 }
 
 void mal_poc_set_sloppy(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value) {
+    MAL_POC_HELPER_SCOPE(vm, setNamedSloppy);
     mal_poc_store_named(vm, object, name, site, value, false);
 }
 
@@ -2496,8 +2546,9 @@ static __attribute__((noinline)) MalValue mal_poc_get_other_element(
 // The keys of a computed read vary, so it asks the stub before the site's own row. All else
 // leaves through a tail call, which spares a hit the frame.
 MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key, MalPocSite *site) {
+    MAL_POC_HELPER_SCOPE(vm, getElement);
     if (!mal_value_is_string(key) || !mal_value_is_heap_type(object, MAL_HEAP_OBJECT))
-        MAL_TAIL_RETURN mal_poc_get_other_element(vm, object, key, site);
+        MAL_SCOPED_TAIL_RETURN mal_poc_get_other_element(vm, object, key, site);
     const MalPropertyStubEntry *stub = vm->property_stub;
     if (__builtin_expect(stub != nullptr, 1)) {
         const MalObject *own = (const MalObject *) mal_value_to_heap(object);
@@ -2510,10 +2561,11 @@ MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key, MalPocSit
         if (own->storage_kind == MAL_OBJECT_COMPACT &&
             mal_vm_stub_answer(vm, own, key, row) == MAL_STUB_ABSENT) return MAL_VALUE_UNDEFINED;
     }
-    MAL_TAIL_RETURN mal_poc_get_computed(vm, object, key, site);
+    MAL_SCOPED_TAIL_RETURN mal_poc_get_computed(vm, object, key, site);
 }
 
 MalValue mal_poc_present_element(MalVm *vm, MalValue array, MalValue index, int32_t reads) {
+    MAL_POC_HELPER_SCOPE(vm, presentElement);
     MalValue element;
     if (reads != 0) return mal_vm_op_load_property(vm, array, index);
     if (mal_builtin_array_try_get(vm, array, (u32) mal_ops_number_as_f64(index), &element)) return element;
@@ -2522,6 +2574,7 @@ MalValue mal_poc_present_element(MalVm *vm, MalValue array, MalValue index, int3
 
 /* The loop counts with int32 values, so a longer array takes the call. */
 MalValue mal_poc_array_loop(MalVm *vm, MalValue method, MalValue receiver, MalValue id) {
+    MAL_POC_HELPER_SCOPE(vm, arrayLoop);
     // The compiler only asks for a callback it knows to be a function.
     if (!mal_builtin_array_iteration_eligible_known(vm, method, receiver, id, method))
         return mal_value_from_i32(-1);
@@ -2547,10 +2600,12 @@ static inline void mal_poc_store_element(
 }
 
 void mal_poc_set_element(MalVm *vm, MalValue object, MalValue key, MalValue value) {
+    MAL_POC_HELPER_SCOPE(vm, setElement);
     mal_poc_store_element(vm, object, key, value, true);
 }
 
 void mal_poc_set_element_sloppy(MalVm *vm, MalValue object, MalValue key, MalValue value) {
+    MAL_POC_HELPER_SCOPE(vm, setElementSloppy);
     mal_poc_store_element(vm, object, key, value, false);
 }
 
@@ -2588,6 +2643,7 @@ static void mal_poc_note_define(
 }
 
 MalValue mal_poc_define(MalVm *vm, MalValue target, MalValue key, MalValue value, MalPocSite *site) {
+    MAL_POC_HELPER_SCOPE(vm, define);
     mal_poc_stress_effect(vm);
     MalInlineCache *cache = mal_poc_cache(site);
     if (!mal_value_is_heap_type(target, MAL_HEAP_OBJECT)) {
@@ -2608,6 +2664,7 @@ MalValue mal_poc_define(MalVm *vm, MalValue target, MalValue key, MalValue value
 }
 
 MalValue mal_poc_instance_of(MalVm *vm, MalValue value, MalValue target, MalPocSite *site) {
+    MAL_POC_HELPER_SCOPE(vm, instanceOf);
     mal_poc_stress_effect(vm);
     MalInlineCache *cache = mal_poc_cache(site);
     MalValue result;
@@ -2626,6 +2683,7 @@ MalValue mal_poc_instance_of(MalVm *vm, MalValue value, MalValue target, MalPocS
 }
 
 MalValue mal_poc_property_key(MalVm *vm, MalValue object, MalValue key) {
+    MAL_POC_HELPER_SCOPE(vm, propertyKey);
     return mal_vm_op_to_property_key(vm, object, key);
 }
 
@@ -2712,6 +2770,7 @@ static __attribute__((noinline)) MalValue mal_poc_object_new_by_definition(
 MalValue mal_poc_object_new(
     MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state, const MalValue *values, i32 count
 ) {
+    MAL_POC_HELPER_SCOPE(vm, object);
     mal_poc_stress_effect(vm);
     if (count != literal->count) abort();
     if (count == 0) return mal_vm_op_create_object(vm);
@@ -2734,6 +2793,7 @@ MalValue mal_poc_call_method(
     void *environment,
     MalValue callee
 ) {
+    MAL_POC_HELPER_SCOPE(vm, callMethod);
     (void) new_target;
     (void) environment;
     return mal_poc_call_script(vm, callee, receiver, args, count);
@@ -2750,16 +2810,17 @@ static __attribute__((noinline)) MalValue mal_poc_call_undirected(MAL_NATIVE_DIR
 }
 
 MalValue mal_poc_call_dispatched(MAL_NATIVE_DIRECT_PARAMETERS) {
+    MAL_POC_HELPER_SCOPE(vm, callDispatched);
     // A direct entry reaches no safepoint, so a stressed collector takes the other way.
     if (mal_value_is_native_function_object(callee) && !vm->gc_stress_enabled) {
         const MalNativeFunctionObject *native = mal_value_to_native_function_object(callee);
         if (native->has_direct) {
             MalNativeDirect direct;
             memcpy(&direct, native->trailing, sizeof(direct));
-            MAL_TAIL_RETURN direct(vm, receiver, first, count, second, env, callee, entry_state);
+            MAL_SCOPED_TAIL_RETURN direct(vm, receiver, first, count, second, env, callee, entry_state);
         }
     }
-    MAL_TAIL_RETURN mal_poc_call_undirected(vm, receiver, first, count, second, env, callee, entry_state);
+    MAL_SCOPED_TAIL_RETURN mal_poc_call_undirected(vm, receiver, first, count, second, env, callee, entry_state);
 }
 
 // Keep the ordinary call's argument vector out of the guarded entries' frames.
@@ -2770,6 +2831,7 @@ static __attribute__((noinline)) MalValue mal_poc_call_single_argument(
 }
 
 MalValue mal_poc_regexp_exec_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument) {
+    MAL_POC_HELPER_SCOPE(vm, regexpExecCall);
     mal_poc_stress_effect(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     MalValue result = mal_regexp_try_exec_call(vm, callee, receiver, argument);
@@ -2777,6 +2839,7 @@ MalValue mal_poc_regexp_exec_call(MalVm *vm, MalValue callee, MalValue receiver,
 }
 
 MalValue mal_poc_regexp_test_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument) {
+    MAL_POC_HELPER_SCOPE(vm, regexpTestCall);
     mal_poc_stress_effect(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     MalValue result = mal_regexp_try_test_call(vm, callee, receiver, argument);
@@ -2784,6 +2847,7 @@ MalValue mal_poc_regexp_test_call(MalVm *vm, MalValue callee, MalValue receiver,
 }
 
 MalValue mal_poc_regexp_shared(MalVm *vm, MalValue pattern, MalValue flags, MalValue receiver) {
+    MAL_POC_HELPER_SCOPE(vm, regexpShared);
     mal_poc_stress_effect(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     MalString *source = mal_value_to_string(pattern);
@@ -2793,6 +2857,7 @@ MalValue mal_poc_regexp_shared(MalVm *vm, MalValue pattern, MalValue flags, MalV
 }
 
 MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument) {
+    MAL_POC_HELPER_SCOPE(vm, stringCharCodeAtCall);
     mal_poc_stress_effect(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     bool known = callee == MAL_POC_EMPTY;
@@ -2810,6 +2875,7 @@ MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue r
 }
 
 MalValue mal_poc_counted_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument) {
+    MAL_POC_HELPER_SCOPE(vm, countedCall);
     mal_poc_stress_effect(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     u32 count;
@@ -2820,6 +2886,7 @@ MalValue mal_poc_counted_call(MalVm *vm, MalValue callee, MalValue receiver, Mal
 }
 
 MalValue mal_poc_iterated_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument) {
+    MAL_POC_HELPER_SCOPE(vm, iteratedCall);
     mal_poc_stress_effect(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     MalArrayObject *keys = mal_builtin_object_keys_shared(vm, callee, argument);
@@ -2847,6 +2914,7 @@ MalValue mal_poc_arguments_element(
     MalVm *vm, MalValue *object, MalValue key, const MalPocArguments *incoming,
     MalValue callee, MalPocSite *site
 ) {
+    MAL_POC_HELPER_SCOPE(vm, argumentsElement);
     MalRootSpan object_span, key_span;
     mal_gc_root(&object_span, object, 1);
     mal_gc_root(&key_span, &key, 1);
@@ -2876,6 +2944,7 @@ MalValue mal_poc_apply_arguments(
     MalVm *vm, MalValue callee, MalValue receiver, MalValue *operands,
     const MalPocArguments *incoming
 ) {
+    MAL_POC_HELPER_SCOPE(vm, applyArguments);
     if (mal_value_is_undefined(operands[1]) &&
         callee == vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_APPLY] &&
         mal_value_is_callable(receiver))
@@ -2888,6 +2957,7 @@ MalValue mal_poc_apply_rest(
     MalVm *vm, MalValue callee, MalValue receiver, MalValue *operands,
     const MalPocArguments *incoming, int32_t first
 ) {
+    MAL_POC_HELPER_SCOPE(vm, applyRest);
     if (!mal_value_is_undefined(operands[1]))
         return mal_poc_call_script(vm, callee, receiver, operands, 2);
     int32_t count = incoming->count > first ? incoming->count - first : 0;
@@ -2907,6 +2977,7 @@ MalValue mal_poc_call_with_arguments(
     MalVm *vm, MalValue callee, MalValue receiver, MalValue *operands,
     const MalPocArguments *incoming, int32_t count
 ) {
+    MAL_POC_HELPER_SCOPE(vm, callWithArguments);
     MalValue copy;
     mal_poc_stress_effect(vm);
     if (mal_value_is_undefined(operands[0]) &&
@@ -2918,14 +2989,17 @@ MalValue mal_poc_call_with_arguments(
 }
 
 bool mal_poc_exception_pending(MalVm *vm) {
+    MAL_POC_HELPER_SCOPE(vm, exceptionPending);
     return vm->completion.kind == MAL_COMPLETION_THROW;
 }
 
 void mal_poc_throw(MalVm *vm, MalValue value) {
+    MAL_POC_HELPER_SCOPE(vm, throw);
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_THROW, .value = value};
 }
 
 MalValue mal_poc_catch(MalVm *vm) {
+    MAL_POC_HELPER_SCOPE(vm, catch);
     if (mal_gc_terminating()) return MAL_VALUE_UNDEFINED;
     MalValue value = vm->completion.value;
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
@@ -2943,14 +3017,17 @@ void mal_poc_pop_root_frame(MalVm *vm, MalRootFrame *frame) {
 }
 
 bool mal_poc_enter(MalVm *vm) {
+    MAL_POC_HELPER_SCOPE(vm, enter);
     return mal_vm_enter_compiled_limit(vm);
 }
 
 MalValue mal_poc_leave(MalVm *vm, MalValue result) {
+    MAL_POC_HELPER_SCOPE(vm, leave);
     return mal_vm_leave_with_result(vm, result);
 }
 
 MalValue mal_poc_leave_fields(MalVm *vm, MalValue result, MalValue *fields, int32_t count) {
+    MAL_POC_HELPER_SCOPE(vm, leaveFields);
     MalRootSpan span;
     mal_gc_root(&span, fields, count);
     result = mal_poc_leave(vm, result);
@@ -2959,6 +3036,7 @@ MalValue mal_poc_leave_fields(MalVm *vm, MalValue result, MalValue *fields, int3
 }
 
 void mal_poc_stack_overflow(MalVm *vm) {
+    MAL_POC_HELPER_SCOPE(vm, stackOverflow);
     mal_vm_throw_stack_overflow(vm);
 }
 
@@ -2970,6 +3048,7 @@ static void mal_poc_require_memory(MalVm *vm, const char *what) {
 }
 
 MalValue mal_poc_string(MalVm *vm, const MalPocName *name, MalValue *key) {
+    MAL_POC_HELPER_SCOPE(vm, string);
     // Compiled code reads an interned string without this call, so the portable executor does not collect for one.
     if (*key != 0) return *key;
     mal_poc_stress_effect(vm);
@@ -2979,6 +3058,7 @@ MalValue mal_poc_string(MalVm *vm, const MalPocName *name, MalValue *key) {
 }
 
 MalValue mal_poc_to_string(MalVm *vm, MalValue value) {
+    MAL_POC_HELPER_SCOPE(vm, toString);
     if (mal_value_is_string(value)) return value;
     MalString *string;
     if (!mal_vm_to_string(vm, value, &string)) return MAL_VALUE_UNDEFINED;
@@ -2986,6 +3066,7 @@ MalValue mal_poc_to_string(MalVm *vm, MalValue value) {
 }
 
 MalValue mal_poc_function_value(MalVm *vm, const MalPocDefinition *definition) {
+    MAL_POC_HELPER_SCOPE(vm, functionValue);
     i32 function = definition->function;
     if (mal_poc_definition_at(vm, function) != definition) abort();
     MalHeapHeader *owner;
@@ -3018,6 +3099,7 @@ static inline __attribute__((always_inline)) void mal_poc_save_snapshot(
 MalValue mal_poc_yield(
     MalVm *vm, void *entry_state, const MalValue *words, int32_t references, int32_t count, int32_t suspension
 ) {
+    MAL_POC_HELPER_SCOPE(vm, yield);
     MalGeneratorObject *generator = entry_state;
     mal_poc_save_snapshot(&generator->activation.frame, words + 2, references, count);
     int32_t kind = suspension & ((1 << MAL_POC_SUSPENSION_KIND_BITS) - 1);
@@ -3029,6 +3111,7 @@ MalValue mal_poc_yield(
 MalValue mal_poc_await(
     MalVm *vm, const MalValue *words, int32_t count, int32_t suspension, int32_t capacity,
     const MalPocDefinition *definition) {
+    MAL_POC_HELPER_SCOPE(vm, await);
     const MalValue *operands = words + MAL_POC_AWAIT_OPERANDS;
     int32_t saved = count - 2;
     if (saved < 0 || saved > capacity || suspension < 0) abort();
@@ -3078,6 +3161,7 @@ MalValue mal_poc_await(
 }
 
 MalValue mal_poc_generator_complete(MalVm *vm, void *entry_state, MalValue value) {
+    MAL_POC_HELPER_SCOPE(vm, generatorComplete);
     MalGeneratorObject *generator = entry_state;
     if (generator == nullptr) return MAL_VALUE_UNDEFINED;
     if (vm->completion.kind == MAL_COMPLETION_THROW)
@@ -3088,6 +3172,7 @@ MalValue mal_poc_generator_complete(MalVm *vm, void *entry_state, MalValue value
 }
 
 int32_t mal_poc_resume(MalVm *vm, void *entry_state, MalValue *out, int32_t capacity) {
+    MAL_POC_HELPER_SCOPE(vm, resume);
     (void) vm;
     MalHeapHeader *owner = entry_state;
     if (owner == nullptr ||
@@ -3114,6 +3199,7 @@ static void mal_poc_append(MalVm *vm, MalValue array, MalValue value) {
 }
 
 MalValue mal_poc_array_append(MalVm *vm, MalValue array, MalValue value) {
+    MAL_POC_HELPER_SCOPE(vm, arrayAppend);
     // Only the code that fills the array has it, so nothing froze it or fixed its length.
     MalArrayObject *filled = mal_value_to_array_object(array);
     if (!filled->dense_deopted && filled->length == filled->dense_count && filled->dense_count < filled->capacity)
@@ -3322,6 +3408,7 @@ static bool mal_poc_acquire_iterator(MalVm *vm, MalValue iterable, MalValue *wor
 }
 
 MalValue mal_poc_get_iterator(MalVm *vm, MalValue iterable) {
+    MAL_POC_HELPER_SCOPE(vm, getIterator);
     mal_poc_stress_effect(vm);
     MalValue words[MAL_POC_ITERATOR_RECORD_WORDS];
     if (!mal_poc_acquire_iterator(vm, iterable, words, false)) return MAL_VALUE_UNDEFINED;
@@ -3329,6 +3416,7 @@ MalValue mal_poc_get_iterator(MalVm *vm, MalValue iterable) {
 }
 
 MalValue mal_poc_open_iterator(MalVm *vm, MalValue iterable, MalValue *words) {
+    MAL_POC_HELPER_SCOPE(vm, openIterator);
     mal_poc_stress_effect(vm);
     (void) mal_poc_acquire_iterator(vm, iterable, words, true);
     return MAL_VALUE_UNDEFINED;
@@ -3436,6 +3524,7 @@ static bool mal_poc_record_of_entries(MalValue record) {
 }
 
 MalValue mal_poc_iterator_step(MalVm *vm, MalValue record_value) {
+    MAL_POC_HELPER_SCOPE(vm, iteratorStep);
     mal_poc_stress_effect(vm);
     if (mal_poc_record_deferred(record_value)) {
         MalValue *pinned_words = mal_poc_pinned_record(record_value);
@@ -3492,6 +3581,7 @@ MalValue mal_poc_iterator_step(MalVm *vm, MalValue record_value) {
 }
 
 MalValue mal_poc_iterator_step_entry(MalVm *vm, MalValue record_value, MalValue *entry) {
+    MAL_POC_HELPER_SCOPE(vm, iteratorStepEntry);
     mal_poc_stress_effect(vm);
     // Taking an entry apart looks up what iterates an Array, before anything else runs.
     if (mal_vm_array_iteration_intact(vm)) {
@@ -3532,6 +3622,7 @@ MalValue mal_poc_iterator_step_entry(MalVm *vm, MalValue record_value, MalValue 
 }
 
 MalValue mal_poc_iterator_skip(MalVm *vm, MalValue record_value) {
+    MAL_POC_HELPER_SCOPE(vm, iteratorSkip);
     // A builtin iterator's result has no getter to observe.
     if (mal_poc_record_deferred(record_value)) return mal_poc_iterator_step(vm, record_value);
     mal_poc_stress_effect(vm);
@@ -3562,6 +3653,7 @@ static MalArrayObject *mal_poc_dense_rest(MalVm *vm, MalValue record) {
 }
 
 MalValue mal_poc_iterator_rest(MalVm *vm, MalValue record_value) {
+    MAL_POC_HELPER_SCOPE(vm, iteratorRest);
     mal_poc_stress_effect(vm);
     MalValue roots[2] = {record_value, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
@@ -3591,6 +3683,7 @@ MalValue mal_poc_iterator_rest(MalVm *vm, MalValue record_value) {
  * values are read ahead either way, and nothing else has the array that would hold them.
  */
 MalValue mal_poc_entries_iterator(MalVm *vm, MalValue object) {
+    MAL_POC_HELPER_SCOPE(vm, entriesIterator);
     mal_poc_stress_effect(vm);
     MalValue cells[MAL_POC_ENTRY_CELLS];
     for (i32 cell = 0; cell < MAL_POC_ENTRY_CELLS; cell++) cells[cell] = MAL_VALUE_UNDEFINED;
@@ -3650,12 +3743,14 @@ static void mal_poc_iterator_close_record(MalVm *vm, MalValue record_value, bool
 }
 
 MalValue mal_poc_iterator_close(MalVm *vm, MalValue record_value) {
+    MAL_POC_HELPER_SCOPE(vm, iteratorClose);
     mal_poc_stress_effect(vm);
     mal_poc_iterator_close_record(vm, record_value, true);
     return MAL_VALUE_UNDEFINED;
 }
 
 MalValue mal_poc_iterator_close_quietly(MalVm *vm, MalValue record_value) {
+    MAL_POC_HELPER_SCOPE(vm, iteratorCloseQuietly);
     mal_poc_stress_effect(vm);
     mal_poc_iterator_close_record(vm, record_value, false);
     // A termination is no exception the close may discard.
@@ -3693,10 +3788,12 @@ static inline __attribute__((always_inline)) void mal_poc_destructure_steps(
 }
 
 void mal_poc_destructure(MalVm *vm, MalValue iterable, MalValue *out, int32_t count) {
+    MAL_POC_HELPER_SCOPE(vm, destructure);
     mal_poc_destructure_steps(vm, iterable, out, count, 0);
 }
 
 void mal_poc_destructure_skipping(MalVm *vm, MalValue iterable, MalValue *out, int32_t count, int32_t skipped) {
+    MAL_POC_HELPER_SCOPE(vm, destructureSkipping);
     mal_poc_destructure_steps(vm, iterable, out, count, skipped);
 }
 
@@ -3866,6 +3963,7 @@ static inline __attribute__((always_inline)) MalValue mal_poc_spread_of(
 }
 
 MalValue mal_poc_spread(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
+    MAL_POC_OPERATION_SCOPE(vm, MAL_POC_ASSERT_SPREAD, function);
     if (count <= mal_poc_spread_prefix(function)) abort();
     if (function == MAL_POC_RUNTIME_CALL_ITERABLE)
         return mal_poc_spread_of(vm, MAL_POC_RUNTIME_CALL_ITERABLE, operands, count);
@@ -3889,6 +3987,7 @@ static __attribute__((noinline)) MalValue mal_poc_spread_built(
 MalValue mal_poc_spread_rest(
     MalVm *vm, int32_t function, MalValue *operands, int32_t count, const MalPocArguments *incoming, int32_t first
 ) {
+    MAL_POC_OPERATION_SCOPE(vm, MAL_POC_ASSERT_SPREAD_REST, function);
     int32_t prefix = mal_poc_spread_prefix(function);
     int32_t leading = count - prefix - 1;
     int32_t further = incoming->count > first ? incoming->count - first : 0;
@@ -3920,12 +4019,14 @@ build:
 }
 
 MalValue mal_poc_get_prototype(MalVm *vm, MalValue object) {
+    MAL_POC_HELPER_SCOPE(vm, getPrototype);
     (void) vm;
     return mal_vm_op_load_prototype(object);
 }
 
 
 MalValue mal_poc_array_from(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
+    MAL_POC_HELPER_SCOPE(vm, arrayFrom);
     (void) function;
     mal_poc_stress_effect(vm);
     if (count < 3 || !mal_value_is_int32(operands[2])) abort();
@@ -3972,10 +4073,12 @@ static void mal_poc_require_destructurable(MalVm *vm, MalValue value, MalValue n
 }
 
 void mal_poc_throw_uninitialized(MalVm *vm, MalValue name) {
+    MAL_POC_HELPER_SCOPE(vm, throwUninitialized);
     mal_error_throw_words(vm, MAL_INTRINSIC_REFERENCE_ERROR_PROTOTYPE, "Cannot access '%1' before initialization", name, name);
 }
 
 MalValue mal_poc_module_read(MalVm *vm, const MalPocDefinition *row, const MalPocName *name, int32_t slot) {
+    MAL_POC_HELPER_SCOPE(vm, moduleRead);
     bool var = slot < 0;
     if (var) slot = ~slot;
     if (slot >= mal_poc_module_cells(row)) abort();
@@ -4064,11 +4167,13 @@ static MalValue mal_poc_context_clone(MalVm *vm, MalValue value) {
 }
 
 MalValue mal_poc_new_context(MalVm *vm, MalValue count) {
+    MAL_POC_HELPER_SCOPE(vm, newContext);
     mal_poc_stress_effect(vm);
     return mal_poc_context_allocate(vm, count);
 }
 
 MalValue mal_poc_copy_context(MalVm *vm, MalValue context) {
+    MAL_POC_HELPER_SCOPE(vm, copyContext);
     mal_poc_stress_effect(vm);
     return mal_poc_context_clone(vm, context);
 }
@@ -6334,6 +6439,7 @@ static MalValue mal_poc_private_name(MalVm *vm) {
 }
 
 MalValue mal_poc_has_private(MalVm *vm, MalValue object, MalValue key) {
+    MAL_POC_HELPER_SCOPE(vm, hasPrivate);
     if (mal_value_is_object(object)) return mal_vm_op_has_private(vm, object, key);
     MalValue name = mal_poc_private_name(vm);
     if (vm->completion.kind != MAL_COMPLETION_THROW) mal_error_throw_in(vm, name, object);
@@ -6358,12 +6464,14 @@ static MalValue mal_poc_private_member(MalVm *vm, MalValue object, MalValue key,
 }
 
 MalValue mal_poc_load_private(MalVm *vm, MalValue object, MalValue key) {
+    MAL_POC_HELPER_SCOPE(vm, loadPrivate);
     MalValue value;
     if (mal_vm_private_try_load(object, key, &value)) return value;
     return mal_poc_private_member(vm, object, key, false);
 }
 
 MalValue mal_poc_store_private(MalVm *vm, MalValue object, MalValue key, MalValue value) {
+    MAL_POC_HELPER_SCOPE(vm, storePrivate);
     if (mal_vm_private_try_store(object, key, value)) return MAL_VALUE_UNDEFINED;
     (void) mal_poc_private_member(vm, object, key, true);
     if (vm->completion.kind != MAL_COMPLETION_THROW) mal_vm_op_store_private(vm, object, key, value);
@@ -6371,27 +6479,31 @@ MalValue mal_poc_store_private(MalVm *vm, MalValue object, MalValue key, MalValu
 }
 
 MalValue mal_poc_require_private(MalVm *vm, MalValue object, MalValue key, MalValue write) {
+    MAL_POC_HELPER_SCOPE(vm, requirePrivate);
     MalValue ignored;
     if (!mal_vm_private_try_load(object, key, &ignored)) (void) mal_poc_private_member(vm, object, key, write == MAL_VALUE_TRUE);
     return MAL_VALUE_UNDEFINED;
 }
 
 MalValue mal_poc_define_private(MalVm *vm, MalValue object, MalValue key, MalValue value) {
+    MAL_POC_HELPER_SCOPE(vm, definePrivate);
     mal_poc_stress_effect(vm);
     mal_vm_op_define_private(vm, object, key, value);
     return MAL_VALUE_UNDEFINED;
 }
 
 MalValue mal_poc_has_property(MalVm *vm, MalValue key, MalValue object) {
+    MAL_POC_HELPER_SCOPE(vm, hasProperty);
     mal_poc_stress_effect(vm);
     const MalStubAnswer answer = mal_vm_stub_find(vm, object, key);
     if (__builtin_expect(answer == MAL_STUB_UNKNOWN, 0))
-        MAL_TAIL_RETURN mal_vm_in_operator(vm, key, object);
+        MAL_SCOPED_TAIL_RETURN mal_vm_in_operator(vm, key, object);
     MAL_PERF_COUNT(has_cache_hits);
     return mal_value_new_boolean(answer != MAL_STUB_ABSENT);
 }
 
 MalValue mal_poc_for_in_has(MalVm *vm, MalValue source, MalValue keys, MalValue key) {
+    MAL_POC_HELPER_SCOPE(vm, forInHas);
     mal_poc_stress_effect(vm);
     return mal_value_new_boolean(
         mal_for_in_snapshot_holds(source, keys) || mal_for_in_has(vm, source, key));
@@ -6429,11 +6541,13 @@ static inline __attribute__((always_inline)) MalValue mal_poc_receiver_of(
 }
 
 MalValue mal_poc_new_receiver(MalVm *vm, MalValue constructor) {
+    MAL_POC_HELPER_SCOPE(vm, newReceiver);
     mal_poc_stress_effect(vm);
     return mal_poc_receiver_of(vm, mal_value_to_function_object(constructor));
 }
 
 MalValue mal_poc_new_instance(MalVm *vm, MalValue constructor, const MalPocLayout *layout) {
+    MAL_POC_HELPER_SCOPE(vm, newInstance);
     const MalFunctionObject *target = mal_value_to_function_object(constructor);
     MalObject *prototype;
     if (!mal_vm_try_constructor_prototype_object(vm, constructor, &prototype) ||
@@ -6468,6 +6582,7 @@ void mal_poc_learn_instance(
     MalVm *vm, MalValue constructor, MalPocLayout *layout, const MalPocSite *defined,
     const MalPocSite *assigned, int32_t counts
 ) {
+    MAL_POC_HELPER_SCOPE(vm, learnInstance);
     u8 slots = mal_value_to_function_object(constructor)->construct_slack.slots;
     MalObject *prototype;
     MalInlineCache *known = (MalInlineCache *) layout->cache;
@@ -6520,6 +6635,7 @@ static inline __attribute__((always_inline)) bool mal_poc_construct_compiled(
     }
     MalCalleeRoots roots;
     mal_gc_callee_roots_begin(vm, &roots, receiver, new_target, callee, args, count);
+    MAL_OPERATION_PROGRAM_ENTRY(vm);
     MalValue value = function->compiled(
         vm, receiver, args, count, new_target, object->creation_env, callee, nullptr);
     mal_gc_callee_roots_end(vm, &roots);
@@ -6538,24 +6654,27 @@ static MAL_CONSTRUCT_TEXT bool mal_poc_construct_compiled_out_of_line(
 MAL_CONSTRUCT_TEXT MalValue mal_poc_construct(
     MalVm *vm, int32_t function, const MalValue *operands, int32_t count
 ) {
+    MAL_POC_HELPER_SCOPE(vm, construct);
     mal_poc_stress_effect(vm);
     MalValue result;
     if (mal_poc_construct_compiled(vm, operands[0], operands + 2, count - 2, operands[0], &result)) return result;
-    MAL_TAIL_RETURN mal_poc_runtime(vm, function, operands, count);
+    MAL_SCOPED_TAIL_RETURN mal_poc_runtime(vm, function, operands, count);
 }
 
 MAL_CONSTRUCT_TEXT MalValue mal_poc_super_construct(
     MalVm *vm, int32_t function, const MalValue *operands, int32_t count
 ) {
+    MAL_POC_HELPER_SCOPE(vm, superConstruct);
     mal_poc_stress_effect(vm);
     MalValue result;
     // A receiver that is bound already makes the runtime throw after it constructed.
     if (mal_value_is_empty(operands[2]) &&
         mal_poc_construct_compiled(vm, operands[0], operands + 3, count - 3, operands[1], &result)) return result;
-    MAL_TAIL_RETURN mal_poc_runtime(vm, function, operands, count);
+    MAL_SCOPED_TAIL_RETURN mal_poc_runtime(vm, function, operands, count);
 }
 
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
+    MAL_POC_OPERATION_SCOPE(vm, MAL_POC_ASSERT_RUNTIME, function);
     if (!mal_poc_runtime_accesses_slot(function)) mal_poc_stress_effect(vm);
     switch ((MalPocRuntimeFunction) function) {
     case MAL_POC_RUNTIME_CONSTRUCT:

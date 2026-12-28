@@ -2826,6 +2826,7 @@ static void stream_flow_deliver(MalVm *vm, MalValue receiver, StreamView *view, 
             MalValue listener = route->pins[STREAM_FLOW_LISTENER];
             if (route->leaf_entry != nullptr) {
                 MalHostCallback probe = {.probe_only=true};
+                MAL_OPERATION_PROGRAM_ENTRY(vm);
                 MalValue result = route->leaf_entry(vm, receiver, chunk, 1, MAL_VALUE_UNDEFINED,
                     mal_value_to_function_object(listener)->creation_env, listener, &probe);
                 if (!mal_value_is_empty(result)) {
@@ -4102,6 +4103,7 @@ static __attribute__((noinline)) void stream_flow_sync(MalVm *vm, MalValue recei
         pull.scope.handled = false;
         if (repeat) {
             MalValue read = route.pins[STREAM_FLOW_PRODUCER];
+            MAL_OPERATION_PROGRAM_ENTRY(vm);
             producer(vm, receiver, &size, 1, MAL_VALUE_UNDEFINED, mal_value_to_function_object(read)->creation_env, read, &pull.scope);
         } else if (own_read) {
             mal_vm_call_host_callback(vm, frame.values[4], receiver, &size, 1, &pull.scope);
@@ -5527,6 +5529,7 @@ static MalValue stream_route_call(MalVm *vm, StreamFlowRoute *route, const MalVa
     if (stable && mal_value_is_function_object(route->pins[STREAM_FLOW_CONSUMER])) {
         MalValue leaf = route->pins[STREAM_FLOW_CONSUMER];
         MalHostCallback probe = {.probe_only=true};
+        MAL_OPERATION_PROGRAM_ENTRY(vm);
         MalValue value = route->leaf_entry(vm, MAL_VALUE_UNDEFINED, args + route->first_argument, route->argument_count,
             MAL_VALUE_UNDEFINED, mal_value_to_function_object(leaf)->creation_env, leaf, &probe);
         if (!mal_value_is_empty(value)) {
@@ -5702,6 +5705,7 @@ static bool stream_probe_transform_stage(MalVm *vm, StreamFlowRoute *route, u32 
             .route = route, .input = chunk, .next = index + 1, .bytes = bytes,
         };
         MalCompiledFunction entry = terminal ? route->leaf_entry : route->middle_entries[index];
+        MAL_OPERATION_PROGRAM_ENTRY(vm);
         entry(vm, side->owner, args, countof(args), MAL_VALUE_UNDEFINED,
             mal_value_to_function_object(function)->creation_env, function, &offer.scope);
         complete = offer.scope.handled;

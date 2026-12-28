@@ -65,6 +65,13 @@ for (const name of [
 	"storePrivate",
 ] as const)
 	GIVES_PRIVATE[runtime(name)] = 1;
+/**
+ * The runtime operations whose writes leave every fact standing: the walk follows a
+ * private field itself, and keeps no fact about a slot of a context.
+ */
+const WRITES_APART = Uint8Array.from(GIVES_PRIVATE);
+for (const name of ["initializeContext", "assignContext"] as const)
+	WRITES_APART[runtime(name)] = 1;
 
 type MemoryObserver = (op: number, a: number) => void;
 
@@ -119,8 +126,9 @@ function accessesName(op: number): boolean {
  *   two loads, cheaper than a register held across blocks.
  * - The value of a module cell ends like that of a property, unless the cell is settled.
  * - An own data property ends with its layout at the first operation that may run
- *   other code. A proven write to the same name through any reference ends only its
- *   value, since the reference may be the same object.
+ *   other code, or that writes for the runtime without running any: which object such
+ *   a write reaches is not followed. A proven write to the same name through any
+ *   reference ends only its value, since the reference may be the same object.
  * - A private field ends like such a value, but a private name never leaves an object
  *   that has it.
  *
@@ -551,7 +559,12 @@ export function reuseAvailableValues(rewriting: Rewriting): void {
 			}
 			const found = rewriting.effectsOf(index, own);
 			effects[index] = found;
-			if ((found & Effect.reenters) !== 0) {
+			if (
+				(found & Effect.reenters) !== 0 ||
+				(op === Op.Runtime &&
+					(found & Effect.writes) !== 0 &&
+					WRITES_APART[graph.a[index]!] === 0)
+			) {
 				memory = ++tick;
 				observer?.(op, graph.a[index]!);
 			} else if (isPure(op)) compute(index, block);

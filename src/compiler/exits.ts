@@ -13,27 +13,21 @@ import {
 	liveRootCandidates,
 } from "./root-map.ts";
 import type { RootInputs } from "./root-map.ts";
-import { Effect, pathsOf, RUNTIME } from "./runtime-operations.ts";
-import type { OperationPath } from "./runtime-operations.ts";
-import { ANY, Type } from "./value-types.ts";
-
-/** What the code after a call does about an exception that is pending then. */
-type Answer =
-	/** Nothing: a call of this kind leaves none behind. */
-	| "none"
-	/** It tests for one and leaves for the site's own handler. */
-	| "test"
-	/** There always is one, so it leaves for the handler without a test. */
-	| "leave"
-	/**
-	 * The call returned a flag. When that is false, the program is being stopped or the
-	 * function had no stack to start on, and it ends past every handler of its own.
-	 */
-	| "flag"
-	/** It tests, but only the end of the program is pending, which passes every handler. */
-	| "terminated"
-	/** The function returns with what the call made of it, and its caller tests. */
-	| "return";
+import {
+	Effect,
+	HELPER_ROWS,
+	operationAnswer,
+	pathsOf,
+	RUNTIME,
+	UNKNOWN_CALL,
+} from "./runtime-operations.ts";
+import type {
+	HelperRole,
+	OperationPath,
+	OperationRow,
+	ExitAnswer,
+} from "./runtime-operations.ts";
+import { ANY } from "./value-types.ts";
 
 /**
  * What a call out of compiled code does and asks of the code that makes it. Both backends
@@ -46,8 +40,8 @@ export interface Exit {
 	/** Code of the program may run during the call and change every object it reaches. */
 	readonly reenters: boolean;
 	/**
-	 * The runtime polls for a collection once that code returned to it. Otherwise the
-	 * function that makes the call has to, as it returns.
+	 * The runtime polls for a collection once that code returned to it, or no poll could
+	 * collect then. Otherwise the function that makes the call has to, as it returns.
 	 */
 	readonly polls: boolean;
 	/**
@@ -60,7 +54,7 @@ export interface Exit {
 	 * frame has to name the site's position.
 	 */
 	readonly traces: boolean;
-	readonly answer: Answer;
+	readonly answer: ExitAnswer;
 	/** The types of the value it returns, or `ANY` when no operation goes by them. */
 	readonly returns: number;
 }
@@ -71,223 +65,80 @@ export interface TakenExit {
 	readonly exit: Exit;
 }
 
-const LEAF: Exit = {
-	collects: false,
-	reenters: false,
-	polls: false,
-	rooted: false,
-	traces: false,
-	answer: "none",
-	returns: ANY,
-};
-/** What a call nobody described asks, and so does every call of a function. */
-const ANYTHING: Exit = {
-	collects: true,
-	reenters: true,
-	polls: false,
-	rooted: false,
-	traces: true,
-	answer: "test",
-	returns: ANY,
-};
-/** Runs code of the program only through `mal_vm_call_value` or a poll of its own. */
-const POLLS: Exit = { ...ANYTHING, polls: true };
-/** Makes an object, or an error when that fails, and runs no code of the program. */
-const CREATES: Exit = { ...ANYTHING, reenters: false };
-/** Interns or creates a value the program does not see being made. */
-const INTERNS: Exit = { ...LEAF, collects: true };
-
-const HELPER_EXITS: ReadonlyMap<string, Exit> = new Map([
-	// Flattening a string takes memory that the collector does not hand out.
-	[HELPERS.strictEquals, LEAF],
-	[HELPERS.stringEqualsCodeUnit, LEAF],
-	[HELPERS.getPrototype, { ...LEAF, returns: Type.object | Type.null }],
-	[HELPERS.codeUnit, LEAF],
-	[HELPERS.cachedCodeUnit, LEAF],
-	[HELPERS.captureStore, { ...LEAF, returns: Type.undefined }],
-	[HELPERS.storeField, { ...LEAF, returns: Type.undefined }],
-	[HELPERS.catch, { ...LEAF, answer: "terminated" }],
-	[HELPERS.resume, LEAF],
-	// The value it throws has its trace already.
-	[HELPERS.throw, { ...LEAF, answer: "leave" }],
-	// Code asks for these once it found the binding empty.
-	[HELPERS.throwUninitialized, { ...CREATES, answer: "leave", returns: 0 }],
-	[HELPERS.moduleRead, { ...CREATES, answer: "leave" }],
-	[HELPERS.string, INTERNS],
-	[HELPERS.functionValue, INTERNS],
-	[HELPERS.typeof, INTERNS],
-	[HELPERS.captures, CREATES],
-	[HELPERS.closure, CREATES],
-	[HELPERS.array, CREATES],
-	[HELPERS.arrayAppend, { ...CREATES, returns: Type.undefined }],
-	[HELPERS.arrayReserve, { ...CREATES, returns: Type.object }],
-	[HELPERS.arrayFrom, { ...ANYTHING, returns: Type.object }],
-	[HELPERS.object, CREATES],
-	[HELPERS.newContext, { ...CREATES, returns: Type.object }],
-	[HELPERS.copyContext, { ...CREATES, returns: Type.object }],
-	[HELPERS.newReceiver, { ...CREATES, returns: Type.object }],
-	// Without a cell at hand it leaves the collection to `newReceiver`.
-	[HELPERS.newInstance, { ...LEAF, returns: Type.object }],
-	[HELPERS.learnInstance, { ...LEAF, returns: Type.object }],
-	[HELPERS.binary, POLLS],
-	[HELPERS.negate, POLLS],
-	[HELPERS.unary, POLLS],
-	[HELPERS.toNumber, POLLS],
-	[HELPERS.number, POLLS],
-	[HELPERS.toString, { ...POLLS, returns: Type.string }],
-	[HELPERS.propertyKey, POLLS],
-	[HELPERS.global, POLLS],
-	[HELPERS.globalTypeof, POLLS],
-	[HELPERS.setGlobal, POLLS],
-	[HELPERS.setGlobalSloppy, POLLS],
-	[HELPERS.getNamed, POLLS],
-	[HELPERS.setNamed, POLLS],
-	[HELPERS.setNamedSloppy, POLLS],
-	[HELPERS.getElement, POLLS],
-	[HELPERS.presentElement, POLLS],
-	[HELPERS.arrayLoop, { ...LEAF, returns: Type.number }],
-	[HELPERS.argumentsElement, POLLS],
-	[HELPERS.setElement, POLLS],
-	[HELPERS.define, { ...POLLS, returns: Type.undefined }],
-	[HELPERS.instanceOf, { ...ANYTHING, returns: Type.boolean }],
-	[HELPERS.setElementSloppy, POLLS],
-	[HELPERS.destructure, POLLS],
-	[HELPERS.destructureSkipping, POLLS],
-	// The prologue stored the position that an overflow at the entry is traced to.
-	[HELPERS.enter, { ...INTERNS, answer: "flag" }],
-	// Runs before the function has a frame, and nothing of it is live then.
-	[HELPERS.stackOverflow, { ...INTERNS, rooted: true, answer: "leave" }],
-	// Only the result is left, which these root themselves.
-	[HELPERS.leave, { ...INTERNS, rooted: true, answer: "return" }],
-	[HELPERS.leaveFields, { ...INTERNS, rooted: true, answer: "return" }],
-	// Resolving a promise reads `constructor` or `then`, which can be getters.
-	[HELPERS.await, { ...POLLS, answer: "return" }],
-	[HELPERS.generatorComplete, { ...POLLS, answer: "return" }],
-	[HELPERS.yield, { ...LEAF, answer: "return" }],
-	[HELPERS.getIterator, { ...ANYTHING, returns: Type.object }],
-	[HELPERS.entriesIterator, { ...ANYTHING, returns: Type.object }],
-	[HELPERS.openIterator, { ...ANYTHING, returns: Type.undefined }],
-	[HELPERS.iteratorRest, { ...ANYTHING, returns: Type.object }],
-	[HELPERS.iteratorClose, { ...ANYTHING, returns: Type.undefined }],
-	[HELPERS.iteratorCloseQuietly, { ...ANYTHING, returns: Type.undefined }],
-	[HELPERS.regexpShared, { ...CREATES, returns: Type.object }],
-	[HELPERS.loadPrivate, CREATES],
-	[HELPERS.storePrivate, { ...CREATES, returns: Type.undefined }],
-	[HELPERS.definePrivate, { ...CREATES, returns: Type.undefined }],
-	[HELPERS.requirePrivate, { ...CREATES, returns: Type.undefined }],
-	[HELPERS.hasPrivate, { ...CREATES, returns: Type.boolean }],
-	[HELPERS.hasProperty, { ...ANYTHING, returns: Type.boolean }],
-	[HELPERS.forInHas, { ...ANYTHING, returns: Type.boolean }],
-	[HELPERS.construct, { ...ANYTHING, returns: Type.object }],
-	[HELPERS.superConstruct, { ...ANYTHING, returns: Type.object }],
-	[HELPERS.assetHandle, { ...ANYTHING, returns: Type.object }],
-]);
-
-/**
- * What the runtime's dispatcher does for each operation it performs. It has no description
- * of its own, as that depends on the operation. The code that calls it always tests for an
- * exception, also after an operation that leaves none.
- */
-const DISPATCHER_EXITS: ReadonlyArray<Exit | undefined> = RUNTIME.map(({ paths }) => {
-	const path = paths.find(({ by }) => by === "runtime");
-	if (path === undefined) return undefined;
-	const { collects, reenters } = effectsOfPath(path);
+function exitFromRow(row: OperationRow): Exit {
+	const collects = (row.effects & Effect.collects) !== 0;
+	const reenters = (row.effects & Effect.reenters) !== 0;
 	return {
 		collects,
 		reenters,
-		polls: path.polls,
-		rooted: false,
-		traces: reenters || path.exception !== "never",
-		answer: "test",
-		returns: ANY,
-	};
-});
-
-/** What the runtime does for each function of `BUILTINS`, of which some run code of the program. */
-const BUILTIN_EXITS: ReadonlyArray<Exit> = BUILTINS.map((builtin) =>
-	effectsOfPath(builtin).reenters ? POLLS : CREATES,
-);
-
-function effectsOfPath({ effects }: Pick<OperationPath, "effects">) {
-	return {
-		collects: (effects & Effect.collects) !== 0,
-		reenters: (effects & Effect.reenters) !== 0,
+		polls: row.polls,
+		rooted: row.rooted ?? false,
+		traces: row.traces ?? (reenters || row.exception !== "never"),
+		answer: operationAnswer(row),
+		returns: typeof row.returns === "number" ? row.returns : row.returns(ANY),
 	};
 }
 
-/** The helpers that take the operation to perform as their first argument. */
-const DISPATCHERS: ReadonlySet<string> = new Set([
-	HELPERS.runtime,
-	HELPERS.spread,
-	HELPERS.spreadRest,
-]);
+const ANYTHING = exitFromRow(UNKNOWN_CALL);
+const HELPERS_BY_SYMBOL = new Map(
+	(Object.keys(HELPERS) as Array<HelperRole>).map(
+		(role) => [HELPERS[role], role] as const,
+	),
+);
+const HELPER_EXITS = new Map(
+	[...HELPER_ROWS].map(([role, row]) => [role, exitFromRow(row)] as const),
+);
 
-/**
- * The description of a call of `symbol`, which is a helper or a function. For a
- * dispatcher and for a built-in function it depends on the operation that `caller` names.
- */
+// The native builtin call always tests completion, including after a tag test.
+const BUILTIN_EXITS = BUILTINS.map((row) => exitFromRow({ ...row, answer: "test" }));
+
+function isHelper(by: OperationPath["by"]): by is HelperRole {
+	return Object.hasOwn(HELPERS, by);
+}
+
+/** By operation, paths through helpers that machine code may call, by ABI role. */
+const NATIVE_HELPERS = RUNTIME.map((operation) => {
+	const helpers = new Map<HelperRole, OperationPath>();
+	for (const path of pathsOf(operation, "native"))
+		if (isHelper(path.by)) helpers.set(path.by, path);
+	return helpers;
+});
+
+const RUNTIME_EXITS = NATIVE_HELPERS.map(
+	(paths) => new Map([...paths].map(([role, row]) => [role, exitFromRow(row)] as const)),
+);
+
+/** Describes a native exit, with the operation index for indexed helper ABIs. */
 export function exitOf(
 	symbol: string,
 	caller?: { readonly ir: Pick<FamilyIr, "op" | "a">; readonly index: number },
 ): Exit {
-	if (DISPATCHERS.has(symbol) && caller?.ir.op[caller.index] === Op.Runtime) {
-		const exit = DISPATCHER_EXITS[caller.ir.a[caller.index]!];
-		if (exit !== undefined) return exit;
+	const role = HELPERS_BY_SYMBOL.get(symbol as (typeof HELPERS)[HelperRole]);
+	if (role === undefined) return ANYTHING;
+	if (caller !== undefined) {
+		const { ir, index } = caller;
+		const op = ir.op[index]!;
+		const argument = ir.a[index]!;
+		if (op === Op.Runtime) {
+			const exit = RUNTIME_EXITS[argument]?.get(role);
+			if (exit !== undefined) return exit;
+		}
+		if (role === "builtin" && op === Op.BuiltinCall)
+			return BUILTIN_EXITS[argument] ?? ANYTHING;
 	}
-	if (symbol === HELPERS.builtin && caller?.ir.op[caller.index] === Op.BuiltinCall)
-		return BUILTIN_EXITS[caller.ir.a[caller.index]!]!;
-	return HELPER_EXITS.get(symbol) ?? ANYTHING;
+	return HELPER_EXITS.get(role) ?? ANYTHING;
 }
 
 const OPERATION_NAMES: ReadonlySet<string> = new Set(RUNTIME.map(({ name }) => name));
 
-/** How a path says that its exceptions are answered. */
-const ANSWERS = { never: "none", possible: "test", always: "leave" } as const;
-
-/**
- * Refuses a call of `symbol` that the row of runtime operation `operation` does not have.
- * The helper's own description decides: the passes went by the row, so where the two
- * differ one of them is wrong.
- */
-function requirePath(where: string, operation: number, symbol: string, exit: Exit): void {
+function requirePath(where: string, operation: number, symbol: string): void {
 	const { name } = RUNTIME[operation]!;
-	const path = NATIVE_HELPERS[operation]!.get(symbol);
-	const call = `${where} calls ${symbol} for ${name}`;
-	if (path === undefined) throw new Error(`${call}, which has no such path`);
-	// A dispatcher does what the row says.
-	if (DISPATCHERS.has(symbol)) return;
-	if (path.by !== name && OPERATION_NAMES.has(path.by))
-		throw new Error(`${call}, but it performs ${path.by}`);
-	const { collects, reenters } = effectsOfPath(path);
-	const differs =
-		collects !== exit.collects
-			? "collection"
-			: reenters !== exit.reenters
-				? "running other code"
-				: path.polls !== exit.polls
-					? "polling"
-					: ANSWERS[path.exception] !== exit.answer
-						? "exceptions"
-						: typeof path.returns === "number" && (exit.returns & ~path.returns) !== 0
-							? "its result"
-							: undefined;
-	if (differs !== undefined)
-		throw new Error(`${call}, but the two disagree about ${differs}`);
+	const role = HELPERS_BY_SYMBOL.get(symbol as (typeof HELPERS)[HelperRole]);
+	if (role === undefined || !NATIVE_HELPERS[operation]!.has(role))
+		throw new Error(`${where} calls ${symbol} for ${name}, which has no such path`);
+	if (role !== name && OPERATION_NAMES.has(role))
+		throw new Error(`${where} calls ${symbol} for ${name}, but it performs ${role}`);
 }
-
-function isHelper(by: OperationPath["by"]): by is keyof typeof HELPERS {
-	return by in HELPERS;
-}
-
-/** By operation, the paths through helpers that machine code may call, by their symbol. */
-const NATIVE_HELPERS: ReadonlyArray<ReadonlyMap<string, OperationPath>> = RUNTIME.map(
-	(operation) => {
-		const helpers = new Map<string, OperationPath>();
-		for (const path of pathsOf(operation, "native"))
-			if (isHelper(path.by)) helpers.set(HELPERS[path.by], path);
-		return helpers;
-	},
-);
 
 /** The helper that performs runtime operation `operation` whole, and how it gets the operands. */
 export function nativeCall(operation: number) {
@@ -390,7 +241,7 @@ export function exitRead(
 			`${ir.name}: v${taker} calls a helper that may run other code, but nothing polls after it`,
 		);
 	if (ir.op[taker] === Op.Runtime)
-		requirePath(`${ir.name}: v${taker}`, ir.a[taker]!, symbol, exit);
+		requirePath(`${ir.name}: v${taker}`, ir.a[taker]!, symbol);
 	return 2 * taker;
 }
 

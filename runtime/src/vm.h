@@ -1,5 +1,6 @@
 #pragma once
 
+#include "operation_scope.h"
 #include "./defaults.h"
 #include "gc.h"
 #include "async_context.h"
@@ -2056,6 +2057,7 @@ static inline __attribute__((always_inline)) MalCompletion mal_vm_call_prepared(
     if (entry != nullptr) {
         MAL_PERF_COUNT(call_cache_probes);
         MAL_PERF_COUNT(call_cache_compiled_dispatches);
+        MAL_OPERATION_PROGRAM_ENTRY(vm);
         value = entry(vm, this_value, args, arg_count, mal_value_new_undefined(),
             mal_value_to_function_object(callee)->creation_env, callee, nullptr);
     } else
@@ -2108,6 +2110,7 @@ static inline MalCompletion mal_vm_call_host_callback(MalVm *vm, MalValue callee
     i32 index = vm->completion.kind == MAL_COMPLETION_THROW ? -1 : mal_vm_compiled_call_index(vm, callee);
 #if !MAL_REALMS && !MAL_PROFILE
     if (index >= 0 && vm->call_entries[index] != nullptr && mal_vm_function(vm, index)->kind == MAL_FUNCTION_KIND_NORMAL) {
+        MAL_OPERATION_PROGRAM_ENTRY(vm);
         MalValue value = vm->call_entries[index](vm, receiver, args, argc, MAL_VALUE_UNDEFINED,
             mal_value_to_function_object(callee)->creation_env, callee, scope);
         return vm->completion.kind == MAL_COMPLETION_THROW ? vm->completion
@@ -2279,6 +2282,7 @@ mal_vm_call_exact_script_compiled_callback(
     mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, exact->callee));
 #endif
 
+    MAL_OPERATION_PROGRAM_ENTRY(vm);
     MalValue value = exact->compiled_callback(
         vm,
         mal_vm_callee_this(vm, mal_vm_function(vm, exact->function_index), this_value),
@@ -2362,6 +2366,7 @@ static inline __attribute__((always_inline)) bool mal_vm_call_prepared_callback(
 ) {
     if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
     if (prepared->arg_count < 0) {
+        MAL_OPERATION_PROGRAM_ENTRY(vm);
         *result = prepared->entry(
             vm, prepared->this_value, (const MalValue *) (uintptr_t) first, prepared->arg_count, second,
             prepared->env, prepared->callee, (void *) (uintptr_t) third);
@@ -2372,6 +2377,7 @@ static inline __attribute__((always_inline)) bool mal_vm_call_prepared_callback(
     prepared->args[2] = third;
     prepared->args[3] = fourth;
     if (prepared->entry != nullptr) {
+        MAL_OPERATION_PROGRAM_ENTRY(vm);
         *result = prepared->entry(
             vm, prepared->this_value, prepared->args, prepared->arg_count, MAL_VALUE_UNDEFINED,
             prepared->env, prepared->callee, nullptr);

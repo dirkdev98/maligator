@@ -1,26 +1,38 @@
-import { BUILTINS } from "./builtins.ts";
-import { isBinary, isGuardedCall, LAST_OP, Op } from "./ir.ts";
+import { BUILTINS, builtinMayThrow, builtinOperandUse } from "./builtins.ts";
+import { isBinary, isGuardedCall, LAST_OP, mayThrow, Op } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
-import { Effect, RUNTIME, runtime, UNKNOWN } from "./runtime-operations.ts";
+import {
+	Effect,
+	HELPER_ROWS,
+	Operand,
+	primitiveRuntimeEffects,
+	runtime,
+	runtimeEffects,
+	runtimeMayThrow,
+	UNKNOWN,
+} from "./runtime-operations.ts";
+import type { HelperRole } from "./runtime-operations.ts";
+import { ANY, Type } from "./value-types.ts";
 
 /** The effects a program can observe. Without them an unread operation need not run. */
 export const OBSERVABLE = Effect.throws | Effect.writes | Effect.reenters;
 
 const NONE = 0;
-/** In `EFFECTS`: a conversion of its operands, which `effectsOf` looks at. */
+/** Next to the effects of an operation: a conversion of its operands, which `effectsOf` looks at. */
 const CONVERTS = 0x80;
 
-/** Per runtime operation, whichever path it takes. */
-const runtimeEffects = Uint8Array.from(RUNTIME, ({ paths }) =>
-	paths.reduce((effects, path) => effects | path.effects, NONE),
-);
+/** Next to them: equal operands always give an equal value. `isPure` says what that allows. */
+const PURE = 0x100;
+const EFFECT_MASK = UNKNOWN | CONVERTS;
 
 /**
- * Per operation, whatever its operands are. The list is closed, so an operation added
- * later may do anything. `runtimeEffects` tells the ones of `Op.Runtime` apart.
+ * Per operation, whatever its operands are: its effects with the bits above, and the
+ * types of its value. The list is closed, so an operation added later may do anything and give
+ * anything. The rows of `Op.Runtime` and `Op.BuiltinCall` tell theirs apart.
  */
-const EFFECTS = (() => {
-	const effects = new Uint8Array(LAST_OP + 1).fill(UNKNOWN);
+const OPERATIONS = (() => {
+	const effects = new Uint16Array(LAST_OP + 1).fill(UNKNOWN);
+	const kinds = new Uint8Array(LAST_OP + 1).fill(ANY);
 	for (const op of [
 		Op.Param,
 		Op.Phi,
@@ -49,22 +61,38 @@ const EFFECTS = (() => {
 		effects[op] = NONE;
 	for (const op of [Op.CaptureRead, Op.Element, Op.Restore, Op.ResumeMode])
 		effects[op] = Effect.reads;
-	for (const op of [
-		// These intern or create their value once, so every later read gets the same one.
-		Op.String,
-		Op.TypeOf,
-		Op.FunctionValue,
-		// Allocations nobody has seen yet.
-		Op.Captures,
-		Op.Closure,
-		Op.Array,
-		Op.Object,
-		Op.Rest,
-	])
-		effects[op] = Effect.collects;
-	effects[Op.CaptureStore] = Effect.writes;
-	// Reading or assigning an uninitialized binding throws a new ReferenceError.
-	effects[Op.ModuleRead] = Effect.reads | Effect.throws | Effect.collects;
+	for (const [op, role] of [
+		[Op.String, "string"],
+		[Op.TypeOf, "typeof"],
+		[Op.FunctionValue, "functionValue"],
+		[Op.Captures, "captures"],
+		[Op.Closure, "closure"],
+		[Op.Array, "array"],
+		[Op.Object, "object"],
+		[Op.Rest, "array"],
+		[Op.Neg, "negate"],
+		[Op.BitNot, "unary"],
+		[Op.ToNumber, "toNumber"],
+		[Op.ToString, "toString"],
+		[Op.CaptureStore, "captureStore"],
+		[Op.ModuleRead, "moduleRead"],
+		[Op.GetNamed, "getNamed"],
+		[Op.GetElement, "getElement"],
+		[Op.SetGlobal, "setGlobal"],
+		[Op.SetNamed, "setNamed"],
+		[Op.SetNamedSloppy, "setNamedSloppy"],
+		[Op.SetElement, "setElement"],
+		[Op.SetElementSloppy, "setElementSloppy"],
+	] as const satisfies ReadonlyArray<readonly [number, HelperRole]>) {
+		const row = HELPER_ROWS.get(role)!;
+		// Lowering ends a protected block by `mayThrow`, and the backends test for an
+		// exception by the row.
+		if ((row.exception !== "never") !== mayThrow(op))
+			throw new Error(`the row of ${role} and its operation disagree about exceptions`);
+		effects[op] = row.effects;
+		if (typeof row.returns === "number") kinds[op] = row.returns;
+	}
+	// Assigning an uninitialized binding throws a new ReferenceError.
 	effects[Op.ModuleAssign] =
 		Effect.reads | Effect.throws | Effect.writes | Effect.collects;
 	effects[Op.ModuleInitialize] = Effect.writes;
@@ -75,17 +103,122 @@ const EFFECTS = (() => {
 	effects[Op.Resumed] = Effect.reads | Effect.throws;
 	// A block always runs its end. `Return` and `Suspend` call the runtime for theirs.
 	for (const op of [Op.Jump, Op.Branch, Op.Check, Op.Throw]) effects[op] = OBSERVABLE;
-	for (let op = Op.Add; op <= Op.Ne; op++) effects[op] = UNKNOWN | CONVERTS;
+	const binary = HELPER_ROWS.get("binary")!;
+	for (let op = Op.Add; op <= Op.Ne; op++) effects[op] = binary.effects | CONVERTS;
 	for (const op of [Op.Neg, Op.BitNot, Op.ToNumber, Op.ToString])
-		effects[op] = UNKNOWN | CONVERTS;
-	return effects;
+		effects[op] = effects[op]! | CONVERTS;
+	for (let op = Op.Add; op <= Op.StrictNe; op++) effects[op] = effects[op]! | PURE;
+	for (const op of [
+		Op.Neg,
+		Op.BitNot,
+		Op.ToNumber,
+		Op.ToString,
+		Op.Not,
+		Op.TypeOf,
+		Op.IsEmpty,
+		Op.IsNullish,
+		Op.TypeofIs,
+		// Strings are immutable, so a unit stays valid for its object and key.
+		Op.CodeUnit,
+	])
+		effects[op] = effects[op]! | PURE;
+
+	for (const [given, ops] of [
+		[
+			0,
+			[
+				Op.Phi,
+				Op.Runtime,
+				Op.Neg,
+				Op.BitNot,
+				Op.Add,
+				Op.Sub,
+				Op.Mul,
+				Op.Div,
+				Op.Mod,
+				Op.Pow,
+				Op.BitAnd,
+				Op.BitOr,
+				Op.BitXor,
+				Op.ShiftLeft,
+				Op.ShiftRight,
+				Op.ConstantRead,
+				Op.MathCall,
+				Op.BuiltinCall,
+				Op.Call,
+				Op.Param,
+				Op.Element,
+				Op.GuardedCallValue,
+				Op.GuardedCallMethod,
+				Op.GetNamed,
+				Op.GetElement,
+				Op.CallMethod,
+				Op.ModuleRead,
+			],
+		],
+		[
+			Type.number,
+			[
+				Op.Number,
+				Op.Resume,
+				Op.ResumeMode,
+				Op.CodeUnit,
+				Op.Int32Of,
+				Op.ShiftRightUnsigned,
+			],
+		],
+		[
+			Type.boolean,
+			[
+				Op.Boolean,
+				Op.Not,
+				Op.Resuming,
+				Op.IsEmpty,
+				Op.IsNullish,
+				Op.Lt,
+				Op.Le,
+				Op.Gt,
+				Op.Ge,
+				Op.Eq,
+				Op.Ne,
+				Op.StrictEq,
+				Op.StrictNe,
+				Op.UnitEq,
+				Op.UnitNe,
+				Op.IsCallee,
+				Op.TypeofIs,
+			],
+		],
+		[Type.undefined, [Op.Undefined, Op.ModuleInitialize, Op.ModuleAssign]],
+		[Type.null, [Op.Null]],
+	] as const)
+		for (const op of ops) kinds[op] = given;
+
+	return { effects, kinds };
 })();
+
+export function opcodeResultKinds(op: number): number {
+	return OPERATIONS.kinds[op] ?? ANY;
+}
+
+/**
+ * `mayThrow` for one operation: whether its code may leave an exception pending, also
+ * for lack of memory. A runtime operation and a builtin answer by their own row, which
+ * `argument` names.
+ */
+export function opcodeMayThrow(op: number, argument?: number): boolean {
+	if (argument !== undefined && op === Op.Runtime) return runtimeMayThrow(argument);
+	if (argument !== undefined && op === Op.BuiltinCall) return builtinMayThrow(argument);
+	return mayThrow(op);
+}
 
 /** What the code of operation `index` may do, whatever its operands are. */
 function codeEffects(ir: Pick<FamilyIr, "op" | "a">, index: number): number {
 	const op = ir.op[index]!;
-	if (op === Op.Runtime) return runtimeEffects[ir.a[index]!]!;
-	return op === Op.BuiltinCall ? BUILTINS[ir.a[index]!]!.effects : EFFECTS[op]!;
+	if (op === Op.Runtime) return runtimeEffects(ir.a[index]!);
+	return op === Op.BuiltinCall
+		? BUILTINS[ir.a[index]!]!.effects
+		: OPERATIONS.effects[op]! & UNKNOWN;
 }
 
 /**
@@ -152,31 +285,43 @@ export function effectsOf(
 	facts: EffectFacts,
 ): number {
 	const op = ir.op[index]!;
-	const effects = EFFECTS[op]!;
+	const effects = OPERATIONS.effects[op]! & EFFECT_MASK;
 	if (effects === NONE) return NONE;
 	const a = ir.a[index]!;
 	if ((effects & CONVERTS) !== 0) {
-		if (!facts.isPrimitive(a)) return UNKNOWN;
+		if (!facts.isPrimitive(a)) return effects & UNKNOWN;
 		if (!isBinary(op)) return Effect.collects;
 		const b = ir.b[index]!;
-		if (!facts.isPrimitive(b)) return UNKNOWN;
+		if (!facts.isPrimitive(b)) return effects & UNKNOWN;
 		// A concatenation past the string length limit throws a RangeError.
 		return op === Op.Add && (facts.mayBeString(a) || facts.mayBeString(b))
 			? Effect.throws | Effect.collects
 			: Effect.collects;
 	}
-	if (op === Op.Runtime) return runtimeEffects[a]!;
-	if (op === Op.BuiltinCall) {
+	if (op === Op.Runtime) {
 		const start = ir.b[index]!;
-		for (let entry = start; entry < start + ir.c[index]!; entry++)
-			if (!facts.isPrimitive(ir.operands[entry]!)) return BUILTINS[a]!.effects;
-		return BUILTINS[a]!.effects & Effect.collects;
+		const primitive = primitiveRuntimeEffects(a);
+		if (primitive !== undefined && facts.isPrimitive(ir.operands[start]!))
+			return primitive;
+		return runtimeEffects(a);
+	}
+	if (op === Op.BuiltinCall) {
+		const builtin = BUILTINS[a]!;
+		if (builtin.primitive === undefined) return builtin.effects;
+		const start = ir.b[index]!;
+		for (let operand = 0; operand < ir.c[index]!; operand++)
+			if (
+				(builtinOperandUse(a, operand) & Operand.converts) !== 0 &&
+				!facts.isPrimitive(ir.operands[start + operand]!)
+			)
+				return builtin.effects;
+		return builtin.primitive.effects;
 	}
 	// The inline cache of an own data property may still be cold, and filling it allocates.
 	if (op === Op.GetNamed)
-		return facts.isOwnData?.(index) === true ? Effect.reads | Effect.collects : UNKNOWN;
+		return facts.isOwnData?.(index) === true ? Effect.reads | Effect.collects : effects;
 	if (op === Op.SetNamed || op === Op.SetNamedSloppy)
-		return facts.isOwnData?.(index) === true ? Effect.writes | Effect.collects : UNKNOWN;
+		return facts.isOwnData?.(index) === true ? Effect.writes | Effect.collects : effects;
 	// An empty cell of a `var` reads as undefined.
 	if (op === Op.ModuleRead && ir.c[index]! < 0) return Effect.reads;
 	// A constant of the same module is initialized before any code reads it.
@@ -186,31 +331,12 @@ export function effectsOf(
 
 /**
  * Whether equal operands always give an equal value, so that an earlier result can
- * stand in for a later one: no fresh object, and nothing it `reads`.
+ * stand in for a later one: no fresh object, and nothing it `reads`. A conversion among
+ * them may still run code, which `effectsOf` answers at the use.
  */
 export function isPure(op: number): boolean {
-	return PURE[op] === 1;
+	return (OPERATIONS.effects[op]! & PURE) !== 0;
 }
-
-const PURE = (() => {
-	const pure = new Uint8Array(LAST_OP + 1);
-	for (let op = Op.Add; op <= Op.StrictNe; op++) pure[op] = 1;
-	for (const op of [
-		Op.Neg,
-		Op.BitNot,
-		Op.ToNumber,
-		Op.ToString,
-		Op.Not,
-		Op.TypeOf,
-		Op.IsEmpty,
-		Op.IsNullish,
-		Op.TypeofIs,
-		// Strings are immutable, so a unit stays valid for its object and key.
-		Op.CodeUnit,
-	])
-		pure[op] = 1;
-	return pure;
-})();
 
 const CONSTRUCT = runtime("construct");
 

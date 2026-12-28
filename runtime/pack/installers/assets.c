@@ -1,4 +1,5 @@
 #include "../pack_installers.h"
+#include "../pack_operation_scope.h"
 #include "runtime/maligator_assets.h"
 
 #include <limits.h>
@@ -121,6 +122,7 @@ bool mal_poc_prepare_assets(void) {
 }
 
 MalValue mal_poc_asset_handle(MalVm *vm, i32 function, const MalValue *operands, i32 count) {
+    MAL_POC_OPERATION_SCOPE(vm, MAL_POC_ASSERT_PORTABLE_SPECIAL, function);
     (void) function;
     if (count != 1 || !mal_value_is_string(operands[0]) || !mal_poc_prepare_assets()) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,

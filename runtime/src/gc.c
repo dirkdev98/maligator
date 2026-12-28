@@ -4202,6 +4202,7 @@ static void mal_gc_memory_sample(MalVm *vm, const char *moment, bool major) {
 }
 
 static u64 mal_gc_pause_begin(MalVm *vm, bool major) {
+    MAL_OPERATION_COLLECTION(vm);
     if (g_gc->memory_trace_interval != 0) {
         g_gc->memory_sample++;
         if ((g_gc->memory_sample - 1) % g_gc->memory_trace_interval == 0) {

@@ -667,6 +667,7 @@ const packSources = [
 	"mal_poc.h",
 	"module_graph.h",
 	"pack_installers.h",
+	"pack_operation_scope.h",
 	"pack_main.c",
 	"pack_state.h",
 	"portable_executor.h",
@@ -759,6 +760,10 @@ function stagePack(store: string, identity: string): string {
 	writeFileSync(
 		path.join(staging, "include", "gc_root_frame.h"),
 		readFileSync(path.join(runtimeDirectory, "src/gc_root_frame.h")),
+	);
+	writeFileSync(
+		path.join(staging, "include", "operation_scope.h"),
+		readFileSync(path.join(runtimeDirectory, "src/operation_scope.h")),
 	);
 	return staging;
 }

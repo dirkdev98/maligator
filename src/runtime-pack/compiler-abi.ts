@@ -1,5 +1,5 @@
+import { compilerOperationAssertions } from "../../contracts/runtime/operation-assertions.ts";
 import * as abi from "../compiler/abi.ts";
-import type { BuiltinName } from "../compiler/builtins.ts";
 import { BUILTINS, GLOBAL_FUNCTIONS } from "../compiler/builtins.ts";
 import { Op, ResumeMode, Suspension } from "../compiler/ir.ts";
 import {
@@ -48,29 +48,12 @@ function builtinSymbol(owner: string, name: string): string {
 	return `${owner.toLowerCase().replace(".", "_")}_${upperSnake(name.replace("NaN", "Nan")).toLowerCase()}`;
 }
 
-/** The methods of strings that have a `MalStringLeaf` in `builtin_string.h`. */
-const LEAF_METHODS: ReadonlySet<BuiltinName> = new Set([
-	"at",
-	"charAt",
-	"charCodeAt",
-	"codePointAt",
-	"endsWith",
-	"includes",
-	"indexOf",
-	"padEnd",
-	"padStart",
-	"repeat",
-	"slice",
-	"startsWith",
-	"substring",
-	"trim",
-	"trimEnd",
-	"trimStart",
-]);
-
-/** The entry of a built-in function in a C array of leaves, or nothing when it has none. */
-function builtinLeaf({ owner, name }: (typeof BUILTINS)[number], index: number): string {
-	return LEAF_METHODS.has(name)
+/** The entry of a built-in function with a fast String leaf. */
+function builtinLeaf(
+	{ owner, name, leaf }: (typeof BUILTINS)[number],
+	index: number,
+): string {
+	return leaf === true
 		? `[${index}] = mal_builtin_${builtinSymbol(owner, name)}_leaf,`
 		: "";
 }
@@ -255,13 +238,14 @@ function dispatcherPath({ paths }: RuntimeOperation) {
 	return paths.find(({ by }) => by === "runtime");
 }
 
-/** Whether machine code performs the operation without a call and it runs no other code. */
+/** Whether the dispatcher avoids adding a GC-stress allocation boundary. */
 function accessesSlot(operation: RuntimeOperation): boolean {
 	const path = dispatcherPath(operation);
+	if (path === undefined) return false;
 	return (
-		path !== undefined &&
-		(path.effects & Effect.reenters) === 0 &&
-		operation.paths.some(({ by }) => by === "inline")
+		(path.effects & Effect.collects) === 0 ||
+		((path.effects & Effect.reenters) === 0 &&
+			operation.paths.some(({ by }) => by === "inline"))
 	);
 }
 
@@ -383,6 +367,9 @@ export function compilerAbiAssertions(header: string): string {
 		...always,
 		"#if MAL_REALMS",
 		...realms,
+		"#endif",
+		"#if MAL_OPERATION_ASSERTIONS",
+		...compilerOperationAssertions(),
 		"#endif",
 		`#define MAL_POC_BUILTINS ${BUILTIN_CALLBACK_SYMBOLS.map((symbol, index) => `[${index}] = ${knownNativeEntry(symbol)},`).join(" ")}`,
 		`#define MAL_POC_BUILTIN_LEAVES ${BUILTINS.map(builtinLeaf).join(" ")}`,

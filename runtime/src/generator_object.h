@@ -197,6 +197,7 @@ static inline bool mal_vm_enter_compiled_coroutine(
     suspended->function = function;
     activation->state = MAL_GENERATOR_EXECUTING;
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+    MAL_OPERATION_PROGRAM_ENTRY(vm);
     function->compiled(vm, suspended->this_value, nullptr, resume_mode,
         sent_value, suspended->env, suspended->callee, owner);
     if (vm->completion.kind != MAL_COMPLETION_THROW) return true;

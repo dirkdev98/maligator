@@ -1,3 +1,4 @@
+#include "pack_operation_scope.h"
 #include "portable_executor.h"
 #include "gc_root_frame.h"
 #include "portable_ops.h"
@@ -1552,6 +1553,7 @@ static __attribute__((noinline)) MalValue execute(
     MalVm *vm, const MalPortableBinding *binding, const Family *family, MalValue this_value, MalEnv *captures, const MalValue *args, int32_t argc,
     MalValue new_target, MalValue callee, void *entry_state, volatile MalPocFrame *record,
     MalRootFrame *roots, bool poll_entry) {
+    MAL_OPERATION_PROGRAM_ENTRY(vm);
     // One array, which the family's root rows index and the compiler probes the stack for once.
     MalValue values[frame_values(family)];
     MalValue *const inputs = values + family->slots;
@@ -1805,11 +1807,13 @@ static __attribute__((noinline)) MalValue execute(
 #pragma GCC diagnostic error "-Wswitch"
             switch ((MalPocRuntimeFunction) a) {
             MAL_RUNNER_RUNTIME_CALLS(RUNTIME_OPERAND)
-            case MAL_POC_RUNTIME_EVAL_DECLARATIONS:
+            case MAL_POC_RUNTIME_EVAL_DECLARATIONS: {
+                MAL_POC_OPERATION_SCOPE(vm, MAL_POC_ASSERT_PORTABLE_SPECIAL, a);
                 gather(list, values, family->operands, b, c);
                 mal_poc_eval_declarations(vm, list[0], list + 1, (c - 1) / 3);
                 result = MAL_POC_UNDEFINED;
                 break;
+            }
             case MAL_POC_RUNTIME_ASSET_HANDLE:
 #if MAL_RUNNER_ASSETS
                 gather(list, values, family->operands, b, c);
@@ -1823,6 +1827,7 @@ static __attribute__((noinline)) MalValue execute(
 #if MAL_RUNNER_REALMS
                 // Only a module registration's code creates namespaces outside startup.
                 if (binding->vm != nullptr) {
+                    MAL_POC_OPERATION_SCOPE(vm, MAL_POC_ASSERT_PORTABLE_SPECIAL, a);
                     result = mal_poc_registered_namespace(vm, binding->owner, RUNTIME_OPERAND(0), true);
                     break;
                 }
