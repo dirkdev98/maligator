@@ -52,7 +52,7 @@ import {
 	TokenFlag,
 	wordToken,
 } from "./tokens.ts";
-import { TypeEdits, TypeSyntax } from "./type-syntax.ts";
+import { MemberModifier, TypeEdits, TypeSyntax } from "./type-syntax.ts";
 import type { ErasedExpression, TypeResult, TypeTask } from "./type-syntax.ts";
 import { BodyWriter, limit } from "./writer.ts";
 
@@ -200,6 +200,12 @@ const CallFlag = {
 	method: 1, async: 2, construct: 4, regExpArgument: 8, spread: 16, itemSpread: 32,
 	arrayMethod: 64, optional: 128, directEval: 256, fastMethod: 512,
 } as const;
+
+/** Whether `mode`, which is that of `#objectFieldKind`, is of a getter or a setter. */
+function isAccessor(mode: number): boolean {
+	const kind = mode & 7;
+	return kind === FieldKind.getter || kind === FieldKind.setter;
+}
 
 /** Whether an expression of `shape` can't be assigned, whatever the mode. */
 function isValue(shape: Shape): boolean {
@@ -376,6 +382,8 @@ class OpenFunction {
 	/** Whether it is a constructor or method of a class, which can use `super`. */
 	isMember = false;
 	isConstructor = false;
+	/** The `FieldKind` of the member that it is, if that is an accessor. */
+	accessor = 0;
 	/** Its `BodyFlag` bits for what it has to do with classes. */
 	classFlags = 0;
 	/** What the code at the current token runs for, if it is of a class and not of a call. */
@@ -444,6 +452,7 @@ class OpenFunction {
 		this.isMethod = false;
 		this.isMember = false;
 		this.isConstructor = false;
+		this.accessor = 0;
 		this.classFlags = 0;
 		this.initializer = Initializer.none;
 		this.kind = kind;
@@ -490,8 +499,10 @@ const ERASED_GRAMMAR = {
 	assignment: 0,
 	heritage: 1,
 	"arrow-body": 2,
+	"async-arrow-body": 3,
 } satisfies Record<ErasedExpression, number>;
 
+/** Erases the declarations of a module that leave no code. Each says whether there was one. */
 interface ModuleErasures extends ModuleTypeSyntax {
 	tryImportDeclaration(start: number, prologue?: boolean): boolean;
 	tryExportDeclaration(start: number, isDefault: boolean, prologue?: boolean): boolean;
@@ -705,9 +716,10 @@ class Parser {
 				edits.rewind(checkpoints.pop());
 			},
 			commit: () => (checkpoints.length = checkpoints.pop()),
-			erase: (start, end, replacement) => edits.add(start, end, replacement),
+			erase: (start, end, replacement, before) => edits.add(start, end, replacement, before),
 			parenFollower: () => patterns.afterParen(scanner, checkpoints, this.#skimMode()),
-			skipBrackets: () => patterns.skipBrackets(scanner, this.#skimMode()),
+			skipBrackets: (block) => patterns.skipBrackets(scanner, block === undefined
+				? this.#skimMode() : block === "async-arrow-body" ? SkimMode.await : 0),
 			rememberReturnType: (start) => (this.#returnTypes ??= new Map()).set(start, this.#cursor()),
 			resumeReturnType: (start) => {
 				const returns = this.#returnTypes;
@@ -780,7 +792,11 @@ class Parser {
 		}
 		suspended.key = key;
 		suspended.restore = this.#enterErasedContext(newTarget, patterns);
-		this.#openFunction(this.#emptyName, scanner.tokenStart, suspended.expression === "arrow-body", strict);
+		const isAsync = suspended.expression === "async-arrow-body";
+		this.#openFunction(
+			this.#emptyName, scanner.tokenStart, isAsync || suspended.expression === "arrow-body", strict,
+			isAsync ? BodyFlag.async : 0,
+		);
 		// The committed parse checks the actual class context for a speculative arrow body.
 		this.#current.isMember = true;
 		this.#current.classFlags = BodyFlag.derivedConstructor;
@@ -1208,7 +1224,7 @@ class Parser {
 		const types = this.#types!;
 		if (this.#at(Token.At)) types.rejectRuntimeSyntax();
 		return this.#at(Token.Function) || this.#at(Token.Async)
-			? types.tryFunctionOverload(undefined, false, prologue)
+			? types.tryFunctionOverload()
 			: types.tryDeclaration(prologue);
 	}
 
@@ -1241,8 +1257,10 @@ class Parser {
 		return erased;
 	}
 
+	/** Has a scope start after the types from `start` on, unless a semicolon is left of those. */
 	#advanceErasedStatement(start: number): void {
-		const next = this.#scanner.tokenStart;
+		const { tokenStart: next, previousEnd } = this.#scanner;
+		if (!this.#typeEdits!.erases(start, previousEnd)) return;
 		if (this.#current.entry === start) this.#current.entry = next;
 		const scopes = this.#current.resourceScopes;
 		if (scopes !== undefined && scopes.at(-2) === start)
@@ -1351,7 +1369,8 @@ class Parser {
 		const start = scanner.tokenStart;
 		const kind = this.#functionKeyword();
 		const { token, tokenStart: nameStart, tokenEnd: nameEnd } = scanner;
-		const anonymous = defaultName !== NO_NAME && this.#at(Token.OpenParen);
+		const anonymous = defaultName !== NO_NAME && (this.#at(Token.OpenParen) ||
+			(this.#types !== undefined && this.#at(Token.LessThan)));
 		const name = anonymous ? this.#names.intern(DEFAULT_LOCAL) : this.#bindingName();
 		if (this.#module) {
 			const slot = this.#writer.local(name, LocalKind.function, nameStart);
@@ -1469,8 +1488,9 @@ class Parser {
 	}
 
 	/**
-	 * Takes an arrow function from its parameters on, which are only names. Without parentheses
-	 * the caller has taken the only one already: `name`, which was the token from `from` to `end`.
+	 * Has an arrow function be read, from the type parameters or `(` at the current token on. For
+	 * one without parentheses the caller has taken its parameter: `name`, the `token` that is from
+	 * `from` to `end`.
 	 */
 	#queueArrow(start: number, token?: Token, name = NO_NAME, end = 0, from = start, kind = 0): number {
 		this.#arrowStart = start;
@@ -1483,7 +1503,6 @@ class Parser {
 	}
 
 	#arrow(): number {
-		const scanner = this.#scanner;
 		const start = this.#arrowStart;
 		const token = this.#arrowToken;
 		const kind = this.#arrowKind;
@@ -1495,16 +1514,18 @@ class Parser {
 		this.#current.inParameters = true;
 		if (token === undefined) {
 			this.#continuations.push(start, Number(isInHead), Grammar.arrowHead);
-			const types = this.#types;
-			if (types !== undefined && this.#at(Token.LessThan))
-				return this.#typeStep(
-					types.arrowTypeParameters((kind & BodyFlag.async) !== 0 ? scanner.previousEnd : undefined),
-					() => this.#startFormals(),
-				);
-			return this.#startFormals();
+			return this.#types !== undefined && this.#at(Token.LessThan)
+				? this.#typedFormals(this.#types)
+				: this.#startFormals((kind & BodyFlag.async) === 0 ? start : undefined);
 		}
 		this.#parameter(token, this.#arrowName, this.#arrowFrom, this.#arrowEnd);
 		return this.#arrowBody(start, isInHead, 1);
+	}
+
+	#typedFormals(types: TypeSyntax): number {
+		const { tokenStart } = this.#scanner;
+		return this.#typeStep(types.arrowTypeParameters(), (isMoved) =>
+			this.#startFormals(isMoved ? tokenStart : undefined));
 	}
 
 	#arrowBody(start: number, isInHead: boolean, parameters: number): number {
@@ -1571,7 +1592,9 @@ class Parser {
 			default: {
 				const { pops, symbol } = OPERATIONS[op]!;
 				if (symbol === undefined || pops !== 2) return this.#start;
-				const isChain = writer.op(writer.startOf(last - 1) - 1) === op;
+				const before = OPERATIONS[writer.op(writer.startOf(last - 1) - 1)]!;
+				// `#name in value` has an operation of its own, but the operator is the same.
+				const isChain = before.pops === 2 && before.symbol === symbol;
 				return isChain ? this.#start : this.#lastPosition();
 			}
 		}
@@ -1684,7 +1707,8 @@ class Parser {
 	/** Takes a function, which is open, after its name. `self` is that of an expression. */
 	#startRestOfFunction(start: number, self: number): number {
 		const types = this.#types;
-		if (types !== undefined && this.#at(Token.LessThan))
+		if (types !== undefined && this.#at(Token.LessThan) && !this.#current.isConstructor &&
+			this.#current.accessor === 0)
 			return this.#typeStep(types.typeParameters(), () => this.#openFormals(start, self));
 		return this.#openFormals(start, self);
 	}
@@ -1700,7 +1724,8 @@ class Parser {
 		const parameters = this.#formalCount;
 		this.#current.inParameters = false;
 		const types = this.#types;
-		const typed = types !== undefined && this.#at(Token.Colon) && types.annotation("return");
+		const typed = types !== undefined && this.#at(Token.Colon) && !this.#current.isConstructor &&
+			this.#current.accessor !== FieldKind.setter && types.annotation("return");
 		return typeof typed === "boolean"
 			? this.#openFunctionBody(start, self, parametersStart, parameters)
 			: this.#typedFunctionBody(typed, start, self, parametersStart, parameters);
@@ -1774,6 +1799,7 @@ class Parser {
 
 	#recordStatement(list: number, start: number, from: number): void {
 		const writer = this.#writer;
+		if (from === writer.length && this.#typeEdits?.erases(start, this.#scanner.previousEnd)) return;
 		const origin = writer.start;
 		(this.#current.statementBoundaries ??= []).push([
 			list === -1 ? -1 : list - origin, start - origin, this.#scanner.previousEnd - origin,
@@ -1942,12 +1968,12 @@ class Parser {
 		open.writer.emit(HirOp.Function, index, start);
 	}
 
-	/** Declares the parameters, from `(` to `)`, and returns how many there are. */
-	#startFormals(): number {
-		const start = this.#scanner.tokenStart;
+	/** Declares the parameters, from `(` to `)`. Without its types the `(` is at `start`. */
+	#startFormals(start = this.#scanner.tokenStart): number {
 		this.#expect(Token.OpenParen);
 		const types = this.#types;
-		if (types !== undefined && !this.#current.isArrow && this.#at(Token.This))
+		if (types !== undefined && this.#at(Token.This) && !this.#current.isArrow &&
+			!this.#current.isConstructor && this.#current.accessor === 0)
 			return this.#typeStep(types.tryThisParameter(), () => this.#formals(start, 0, -1, -1));
 		return this.#formals(start, 0, -1, -1);
 	}
@@ -1970,7 +1996,7 @@ class Parser {
 			if (!this.#isIdentifier()) throw this.#unexpected();
 			scanner.scan();
 			const types = this.#types;
-			const optional = types?.tryOptional() === true;
+			const optional = current.accessor === 0 && types?.tryOptional() === true;
 			const typed = types !== undefined && this.#at(Token.Colon) && types.annotation();
 			if (typeof typed !== "boolean")
 				return this.#typedFormal(typed, token, name, tokenStart, tokenEnd, position, rest, optional, start, count, prologue, arity);
@@ -2033,7 +2059,7 @@ class Parser {
 
 	#formalPattern(start: number, count: number, prologue: number, arity: number, position: number, rest: boolean): number {
 		const types = this.#types;
-		const optional = types?.tryOptional() === true;
+		const optional = this.#current.accessor === 0 && types?.tryOptional() === true;
 		if (types !== undefined && this.#at(Token.Colon))
 			return this.#typeStep(types.annotation(),
 				() => this.#formalPatternInput(start, count, prologue, arity, position, rest, optional));
@@ -2153,15 +2179,19 @@ class Parser {
 
 	#functionDirective(): number {
 		const start = this.#scanner.tokenStart;
-		const erased = this.#mayEraseDeclaration() && this.#skipTypeDeclaration(true);
-		return erased === false ? this.#stringDirective() : this.#erasedDirective(erased, start);
+		// Where the parameters don't allow a directive, a string behind a type isn't one.
+		const inPrologue = this.#current.parameterFlags === 0;
+		const erased = this.#mayEraseDeclaration() && this.#skipTypeDeclaration(inPrologue);
+		return erased === false ? this.#stringDirective() : this.#erasedDirective(erased, start, inPrologue);
 	}
 
-	#erasedDirective(result: TypeResult<boolean>, start: number): number {
+	#erasedDirective(result: TypeResult<boolean>, start: number, inPrologue: boolean): number {
 		return this.#typeStep(result, (erased) => {
 			if (!erased) return this.#stringDirective();
 			this.#advanceErasedStatement(start);
-			return Grammar.functionDirectiveTypes;
+			if (this.#statementBoundaries !== undefined)
+				this.#recordStatement(this.#statementListAt, start, this.#writer.length);
+			return inPrologue ? Grammar.functionDirectiveTypes : this.#afterDirectives();
 		});
 	}
 
@@ -2946,13 +2976,9 @@ class Parser {
 			this.#scanner.text[this.#scanner.previousEnd - 1] === ")";
 		const types = this.#types;
 		if (name === NO_NAME && types?.atAssertion())
-			return this.#typeStep(this.#patternAssertions(types), () =>
+			return this.#typeStep(types.tryAssertion(), () =>
 				this.#assertedPatternReference(shape, load, at, targetAt, name, parenthesized, true));
 		return this.#assertedPatternReference(shape, load, at, targetAt, name, parenthesized, false);
-	}
-
-	*#patternAssertions(types: TypeSyntax): TypeTask {
-		while (types.atAssertion()) yield* types.tryAssertion();
 	}
 
 	#assertedPatternReference(shape: Shape, load: HirOp, at: number, targetAt: number, name: number, parenthesized: boolean, asserted: boolean): number {
@@ -3904,8 +3930,8 @@ class Parser {
 				const count = frames.pop();
 				this.#endMemberKey(frames.pop(), count);
 				const mode = frames.pop();
-				const isStatic = frames.pop() !== 0;
-				return this.#classElementAfterKey(frames.pop(), isStatic, mode, Token.OpenBracket, NO_NAME, 0, 0);
+				const modifiers = frames.pop();
+				return this.#classElementAfterKey(frames.pop(), modifiers, mode, Token.OpenBracket, NO_NAME, 0, 0);
 			}
 			case Grammar.classMethod: {
 				const privateMethod = frames.pop();
@@ -4331,10 +4357,7 @@ class Parser {
 			case Token.LessThanLessThan: {
 				const types = this.#types;
 				if (types === undefined || mode >= ExpressionMode.constructor) break;
-				const step = this.#typeStep(this.#genericArrow(types, conditionalArm, canBeArrow));
-				return step === Grammar.done
-					? this.#openGenericArrow()
-					: this.#suspend(ExpressionResume.genericArrow, step);
+				return this.#probeGenericArrow(this.#genericArrow(types, conditionalArm, canBeArrow));
 			}
 			case Token.PrivateName: {
 				if (mode >= ExpressionMode.constructor) break;
@@ -4368,8 +4391,21 @@ class Parser {
 		return this.#suspend(ExpressionResume.group);
 	}
 
+	#probeGenericArrow(isMoved: TypeTask<boolean>): number {
+		const step = this.#typeStep(isMoved, (verdict) => {
+			this.#typeVerdict = verdict;
+			return Grammar.done;
+		});
+		return step === Grammar.done
+			? this.#openGenericArrow()
+			: this.#suspend(ExpressionResume.genericArrow, step);
+	}
+
 	#openGenericArrow(): number {
-		this.#formStart = this.#scanner.tokenStart;
+		if (!this.#typeVerdict) {
+			this.#advanceErasedStatement(this.#formStart);
+			this.#formStart = this.#scanner.tokenStart;
+		}
 		return this.#queueArrow(this.#formStart);
 	}
 
@@ -4519,7 +4555,7 @@ class Parser {
 			this.#chain = 1;
 			return stage;
 		}
-		this.#link(isChain, this.#typeEdits?.endWithout(this.#scanner.text, this.#end) ?? this.#end);
+		this.#link(isChain, this.#typeEdits?.endWithout(this.#end) ?? this.#end);
 		this.#chain = 1;
 		if (token === Token.OpenBracket) return this.#openElement(this.#shape, start);
 		if (token === Token.NoSubstitutionTemplate || token === Token.TemplateHead)
@@ -4631,7 +4667,7 @@ class Parser {
 		return ExpressionStage.suffix;
 	}
 
-	/** Erases an `as` or `satisfies` and its type. */
+	/** Erases each `as` and `satisfies` after a value, with its type. */
 	#assertion(outer: number, end: number): number {
 		this.#formFlags = this.#groupTypeAssertion(outer, this.#shape, this.#formStart, end);
 		if (this.#formFlags !== Precedence.none) {
@@ -4794,11 +4830,11 @@ class Parser {
 		}
 	}
 
-	*#genericArrow(types: TypeSyntax, conditionalArm: boolean, canBeArrow: boolean): TypeTask {
+	*#genericArrow(types: TypeSyntax, conditionalArm: boolean, canBeArrow: boolean): TypeTask<boolean> {
 		const found = canBeArrow && types.looksLikeArrow(conditionalArm);
 		const arrow = typeof found === "boolean" ? found : yield* found;
 		if (!arrow) yield* types.angleAssertion();
-		yield* types.arrowTypeParameters();
+		return yield* types.arrowTypeParameters();
 	}
 
 	#groupTypeAssertion(outer: number, shape: Shape, start: number, end: number): number {
@@ -5412,6 +5448,7 @@ class Parser {
 			case Token.Super:
 				return this.#suspend(ExpressionResume.operand, constructorOperand ? Grammar.superConstructor : Grammar.super);
 			default:
+				this.#types?.rejectRuntimeSyntax();
 				throw this.#unexpected();
 		}
 		this.#keyword();
@@ -5828,6 +5865,7 @@ class Parser {
 		const writer = this.#writer;
 		const binder = this.#binder;
 		const privateNames = this.#privateNames!;
+		this.#typeEdits?.startMember(false);
 		if (!open.hasConstructor) this.#implicitConstructor(open);
 		writer.settle(body, open.flags | (privateNames.seesEval ? ClassFlag.containsDirectEval : 0));
 		if (name !== NO_NAME) {
@@ -5857,64 +5895,69 @@ class Parser {
 		const { tokenStart: written } = scanner;
 		// Where it starts without the type syntax in front of it.
 		let start = written;
-		let isStatic = false;
-		let isReadonly = false;
-		let erased: typeof Token.Abstract | typeof Token.Declare | undefined;
+		let modifiers = 0;
 		for (;;) {
-			const modifier = types?.tryMemberModifier();
-			if (modifier === Token.Readonly) isReadonly = true;
-			else if (modifier === Token.Abstract || modifier === Token.Declare) erased = modifier;
-			else if (modifier === undefined) {
-				if (isStatic || !this.#atStatic()) break;
-				isStatic = true;
+			const modifier = types === undefined ? 0 : types.tryMemberModifier(modifiers);
+			modifiers |= modifier;
+			if (modifier === 0) {
+				if ((modifiers & MemberModifier.static) !== 0 || !this.#atStatic()) break;
+				types?.checkStatic(modifiers);
+				modifiers |= MemberModifier.static;
 				scanner.scan();
 			}
-			if (!isStatic) start = scanner.tokenStart;
+			if ((modifiers & MemberModifier.static) === 0) start = scanner.tokenStart;
 		}
-		types?.rejectRuntimeSyntax();
-		if (erased !== undefined)
-			return this.#typeStep(types!.eraseMember(written, erased, isReadonly));
-		if (isStatic && this.#at(Token.OpenBrace)) return this.#staticBlock(start);
+		if (types !== undefined && modifiers !== 0) types.checkMemberOf(this.#openClass.start, modifiers);
+		// No code is made for the accessor that an abstract one asks for.
+		if ((modifiers & MemberModifier.abstract) === 0) types?.rejectRuntimeSyntax();
+		if ((modifiers & (MemberModifier.abstract | MemberModifier.declare)) !== 0)
+			return this.#typeStep(types!.eraseMember(written, modifiers));
+		if (modifiers !== 0 && this.#at(Token.OpenBrace)) return this.#staticBlock(start);
 		const skipped = types !== undefined && (this.#at(Token.OpenBracket)
-			? this.#computedMemberTypes(types, written)
-			: types.tryMemberOverload(written));
+			? this.#computedMemberTypes(types, written, modifiers)
+			: types.tryMemberOverload(written, modifiers));
 		return skipped === false
-			? this.#runtimeClassElement(start, isStatic)
-			: this.#erasedClassElement(skipped, start, isStatic);
+			? this.#runtimeClassElement(start, modifiers)
+			: this.#erasedClassElement(skipped, start, modifiers);
 	}
 
-	#erasedClassElement(result: TypeResult<boolean>, start: number, isStatic: boolean): number {
+	#erasedClassElement(result: TypeResult<boolean>, start: number, modifiers: number): number {
 		return this.#typeStep(result, (skipped) =>
-			skipped ? Grammar.done : this.#runtimeClassElement(start, isStatic));
+			skipped ? Grammar.done : this.#runtimeClassElement(start, modifiers));
 	}
 
-	*#computedMemberTypes(types: TypeSyntax, start: number): TypeTask<boolean> {
+	*#computedMemberTypes(types: TypeSyntax, start: number, modifiers: number): TypeTask<boolean> {
 		if (yield* types.tryIndexSignature(start)) return true;
-		const found = types.tryMemberOverload(start);
+		const found = types.tryMemberOverload(start, modifiers);
 		return typeof found === "boolean" ? found : yield* found;
 	}
 
-	#runtimeClassElement(start: number, isStatic: boolean): number {
+	/** Reads an element of which `start` is the first token that stays. `modifiers` are ahead of its name. */
+	#runtimeClassElement(start: number, modifiers: number): number {
 		const scanner = this.#scanner;
+		this.#typeEdits?.startMember((modifiers & MemberModifier.static) === 0 && (this.#at(Token.OpenBracket) ||
+			this.#at(Token.Asterisk) || this.#at(Token.In) || this.#at(Token.Instanceof)));
 		const mode = this.#objectFieldKind();
 
 		const { token, tokenStart: keyStart, tokenEnd: keyEnd } = scanner;
 		if (token === Token.OpenBracket) {
-			this.#continuations.push(start, Number(isStatic), mode);
+			this.#continuations.push(start, modifiers, mode);
 			return this.#memberKey();
 		}
 		const key = token === Token.PrivateName ? this.#privateName() : this.#objectKeyName();
 		if (token === Token.PrivateName) scanner.scan();
-		return this.#classElementAfterKey(start, isStatic, mode, token, key, keyStart, keyEnd);
+		return this.#classElementAfterKey(start, modifiers, mode, token, key, keyStart, keyEnd);
 	}
 
-	#classElementAfterKey(start: number, isStatic: boolean, mode: number, token: Token, key: number, keyStart: number, keyEnd: number): number {
+	#classElementAfterKey(start: number, modifiers: number, mode: number, token: Token, key: number, keyStart: number, keyEnd: number): number {
 		const open = this.#openClass;
 		const writer = this.#writer;
 		const types = this.#types;
 		const isPrivate = token === Token.PrivateName;
-		const { previousEnd } = this.#scanner;
-		types?.tryOptional();
+		const { previousEnd, tokenStart: optionalAt } = this.#scanner;
+		const isStatic = (modifiers & MemberModifier.static) !== 0;
+		const isOptional = token !== Token.Constructor && !isAccessor(mode) &&
+			types?.tryOptional() === true;
 		const isPlain = (mode & 7) === FieldKind.data;
 		const isMethod = !isPlain || this.#at(Token.OpenParen) ||
 			(types !== undefined && this.#at(Token.LessThan));
@@ -5954,7 +5997,8 @@ class Parser {
 					keyStart,
 				);
 		}
-		if (!isMethod) return this.#classField(start, isStatic, previousEnd);
+		if (!isMethod) return this.#classField(start, isStatic, previousEnd, isOptional ? optionalAt : -1);
+		types?.checkMethod(modifiers, kind === MemberKind.constructor);
 		return this.#classMethod(start, mode, kind | (isStatic ? MemberFlag.static : 0),
 			isPrivate && kind === MemberKind.method ? key : NO_NAME);
 	}
@@ -5999,7 +6043,8 @@ class Parser {
 	/** Takes a method from its parameters on. `mode` is that of `#objectFieldKind`. */
 	#classMethod(start: number, mode: number, member: number, privateMethod: number): number {
 		const types = this.#types;
-		if (types !== undefined && this.#at(Token.LessThan))
+		if (types !== undefined && this.#at(Token.LessThan) &&
+			member !== MemberKind.constructor && !isAccessor(mode))
 			return this.#typeStep(types.typeParameters(), () => this.#openClassMethod(start, mode, member, privateMethod));
 		return this.#openClassMethod(start, mode, member, privateMethod);
 	}
@@ -6018,6 +6063,7 @@ class Parser {
 			const method = this.#current;
 			method.isMember = true;
 			method.isConstructor = isConstructor;
+			method.accessor = isAccessor(mode) ? mode & 7 : 0;
 			method.isMethod = !isConstructor;
 			method.classFlags = classFlags;
 			this.#continuations.push(at, start, mode, member);
@@ -6056,32 +6102,36 @@ class Parser {
 		this.#member(open, written, start, MemberKind.constructor, start);
 	}
 
-	/** Takes a field from after its name on, which ends at `nameEnd`. */
-	#classField(start: number, isStatic: boolean, nameEnd: number): number {
+	/** Takes a field from after its name on, which ends at `nameEnd`, and its `?` at `optionalAt`. */
+	#classField(start: number, isStatic: boolean, nameEnd: number, optionalAt: number): number {
 		const scanner = this.#scanner;
 		const types = this.#types;
-		types?.tryDefiniteAssignment();
-		const { tokenStart: annotationAt } = scanner;
+		const isDefinite = !isStatic && optionalAt < 0 && types?.tryDefiniteAssignment() === true;
+		const isAnnotated = types !== undefined && this.#at(Token.Colon);
+		const annotationAt = isAnnotated ? scanner.tokenStart : optionalAt;
 		// Without its type, a field that is spelled like a modifier would be one of the next member.
-		const isModifier = types !== undefined && this.#at(Token.Colon) &&
+		const isModifier = annotationAt >= 0 &&
 			/(?<![\p{ID_Continue}$])(?:get|set|static)$/u.test(
 				scanner.text.slice(Math.max(start, nameEnd - "$static".length), nameEnd),
 			);
-		const typed = types !== undefined && this.#at(Token.Colon) &&
-			types.annotation(isModifier ? "field" : "type");
+		if (isModifier && !isAnnotated) types!.endOptionalField(optionalAt);
+		const typed = isAnnotated && types.annotation(isModifier ? "field" : "type");
 		return typeof typed === "boolean"
-			? this.#classFieldValue(start, isStatic, nameEnd, annotationAt, isModifier)
-			: this.#typedClassField(typed, start, isStatic, nameEnd, annotationAt, isModifier);
+			? this.#classFieldValue(start, isStatic, nameEnd, annotationAt, isModifier, isDefinite)
+			: this.#typedClassField(typed, start, isStatic, nameEnd, annotationAt, isModifier, isDefinite);
 	}
 
-	#typedClassField(type: TypeTask<boolean>, start: number, isStatic: boolean, nameEnd: number, annotationAt: number, isModifier: boolean): number {
-		return this.#typeStep(type, () => this.#classFieldValue(start, isStatic, nameEnd, annotationAt, isModifier));
+	#typedClassField(type: TypeTask<boolean>, start: number, isStatic: boolean, nameEnd: number, annotationAt: number, isModifier: boolean, isDefinite: boolean): number {
+		return this.#typeStep(type, () =>
+			this.#classFieldValue(start, isStatic, nameEnd, annotationAt, isModifier, isDefinite));
 	}
 
-	#classFieldValue(start: number, isStatic: boolean, nameEnd: number, annotationAt: number, isModifier: boolean): number {
+	#classFieldValue(start: number, isStatic: boolean, nameEnd: number, annotationAt: number, isModifier: boolean, isDefinite: boolean): number {
 		const scanner = this.#scanner;
 		const writer = this.#writer;
 		const current = this.#current;
+		if (isDefinite && this.#at(Token.Equals))
+			throw this.#invalid("Unexpected definite assignment assertion");
 		const hasValue = this.#accept(Token.Equals);
 		const { tokenStart: valueStart } = scanner;
 		if (isStatic) {
@@ -6118,7 +6168,10 @@ class Parser {
 		if (!this.#endsStatement()) throw this.#unexpected();
 		if (this.#accept(Token.Semicolon)) return scanner.previousEnd;
 		const { previousEnd: end } = scanner;
-		if (hasValue) return this.#typeEdits?.endWithout(scanner.text, end) ?? end;
+		if (hasValue) {
+			this.#typeEdits?.endValue();
+			return this.#typeEdits?.endWithout(end) ?? end;
+		}
 		// There a semicolon takes the place of the annotation.
 		return isModifier && !this.#at(Token.CloseBrace) ? annotationAt + 1 : nameEnd;
 	}
@@ -6132,7 +6185,7 @@ class Parser {
 	#endInstanceField(start: number, valueStart: number, nameEnd: number, annotationAt: number, isModifier: boolean): number {
 		this.#writer.emit(HirOp.FieldValue, 0, this.#start);
 		const written = this.#closeFunction(0, this.#fieldEnd(nameEnd, annotationAt, isModifier, true));
-		// The control looks for these in all that a function has around it.
+		// Its code is in that of the class, and so in what the function around that can depend on.
 		if ((written.body[Header.flags]! & BodyFlag.readsInvocation) !== 0)
 			this.#current.readsInvocation = true;
 		this.#member(this.#openClass, written, valueStart, MemberKind.field, start);
@@ -6145,6 +6198,7 @@ class Parser {
 		const writer = this.#writer;
 		const binder = this.#binder;
 		const current = this.#current;
+		this.#typeEdits?.startMember(false);
 		const { initializer, targets, labels, inParameters } = current;
 		(this.#staticBlocks ??= []).push({ initializer, targets, labels, inParameters, shared: this.#shared, completes: this.#completes });
 		current.classFlags |= BodyFlag.staticBlocks;
@@ -6208,6 +6262,7 @@ class Parser {
 			this.#openFunction(this.#emptyName, start, false, undefined, flags);
 			this.#current.isMethod = true;
 			this.#current.isMember = true;
+			this.#current.accessor = isAccessor(mode) ? mode & 7 : 0;
 			this.#continuations.push(start, mode, Grammar.endObjectMethod);
 			return this.#startRestOfFunction(start, NO_NAME);
 		}
@@ -6297,7 +6352,7 @@ class Parser {
 			const isHead =
 				this.#at(Token.OpenParen) || (this.#types !== undefined && this.#at(Token.LessThan));
 			if (isHead) {
-				const found = this.#types?.looksLikeArrow(conditionalArm) ?? this.#startsArrow();
+				const found = this.#types?.looksLikeArrow(conditionalArm, true) ?? this.#startsArrow();
 				if (found === true)
 					return this.#queueArrow(tokenStart, undefined, NO_NAME, 0, tokenStart, BodyFlag.async);
 				if (found !== false) {

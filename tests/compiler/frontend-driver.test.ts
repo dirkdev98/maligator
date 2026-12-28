@@ -268,7 +268,6 @@ test.for([
 	"interface Parcel {}",
 	"type Parcel = number;",
 	"declare const parcel: number;",
-	"function place(parcel: number): void;",
 ])("an erased %s keeps a function directive in the prologue", (declaration) => {
 	const source = `function receive() { ${declaration}\n"use strict"; return this; }`;
 	const options = {

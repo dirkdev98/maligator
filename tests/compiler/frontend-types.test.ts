@@ -1,17 +1,32 @@
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
+import { differenceOf, exclusionOf } from "../../scripts/frontend-differential.ts";
 import { Checkpoints } from "../../src/compiler/frontend/columns.ts";
+import { BodyFlag, Header } from "../../src/compiler/frontend/hir.ts";
+import type { FunctionHir } from "../../src/compiler/frontend/hir.ts";
 import { NameTable } from "../../src/compiler/frontend/names.ts";
+import type {
+	ParsedFunction,
+	ParsedProgram,
+} from "../../src/compiler/frontend/parser.ts";
+import { parseProgram } from "../../src/compiler/frontend/parser.ts";
+import { printHir } from "../../src/compiler/frontend/print-hir.ts";
 import { Rejection } from "../../src/compiler/frontend/rejection.ts";
 import { Scanner } from "../../src/compiler/frontend/scanner.ts";
 import { PatternProbe } from "../../src/compiler/frontend/statements-scan.ts";
 import { Token } from "../../src/compiler/frontend/tokens.ts";
-import { TypeEdits, TypeSyntax } from "../../src/compiler/frontend/type-syntax.ts";
+import {
+	MemberModifier,
+	TypeEdits,
+	TypeSyntax,
+} from "../../src/compiler/frontend/type-syntax.ts";
 import type { TypeResult } from "../../src/compiler/frontend/type-syntax.ts";
+import { MODULE, parsed, SLOPPY } from "./frontend-testing.ts";
 
 function complete<T extends boolean | void>(answer: TypeResult<T>): T {
 	if (typeof answer !== "object") return answer;
 	const result = answer.next();
-	if (!result.done) throw new Error("Expected type syntax without an embedded expression");
+	if (!result.done)
+		throw new Error("Expected type syntax without an embedded expression");
 	return result.value;
 }
 
@@ -59,6 +74,40 @@ function input(text: string) {
 	return { scanner, types, edits, stripped: () => edits.render(text) };
 }
 
+/** All functions of a program, with their places in the text if those are to be the same. */
+function operationsOf({ program, functions, names }: ParsedProgram, withPlaces: boolean) {
+	const all: Array<FunctionHir> = [program, ...functions];
+	for (const { functions } of all) all.push(...functions);
+	return all.map(({ body }) => {
+		const text = printHir(body, names);
+		if (!withPlaces) return text.replace(/ @-?\d+$/gm, "");
+		// Any other function goes on through its last type, as a later parse skips it as a whole.
+		const isField = (body[Header.flags]! & BodyFlag.fieldInitializer) !== 0;
+		return `${body[Header.entry]} ${isField ? body[Header.length] : ""} ${text}`;
+	});
+}
+
+/**
+ * The JavaScript that is left of a source, which has to be the program that was read, and in the
+ * same places unless a semicolon that is left of a type counts for the code before it.
+ */
+function erased(source: string, options = MODULE, keepsPlaces = true): string {
+	const program = parsed(source, { ...options, dialect: "typescript" });
+	const left = program.typeEdits!.render(source);
+	const isInPlace = keepsPlaces && left.length === source.length;
+	expect(operationsOf(parsed(left, options), isInPlace), left).toEqual(
+		operationsOf(program, isInPlace),
+	);
+	return left;
+}
+
+/** Why a source is no program, and what of it is why. */
+function rejected(source: string, options = MODULE) {
+	const program = parseProgram(source, { ...options, dialect: "typescript" });
+	if (!(program instanceof Rejection)) return undefined;
+	return { kind: program.kind, at: source.slice(program.start, program.end) };
+}
+
 test("replaying erasures keeps their original ranges after the parser rewinds", () => {
 	const text = "parcel: Cargo";
 	const { scanner, types, edits } = input(text);
@@ -85,7 +134,7 @@ test("ends an assertion before a bracket on the next line", () => {
 
 test("preserves a line break before a potentially contextual modifier", () => {
 	const { scanner, types, stripped } = input("readonly\nparcel = 1");
-	expect(types.tryMemberModifier()).toBeUndefined();
+	expect(types.tryMemberModifier()).toBe(0);
 	expect(scanner.token).toBe(Token.Readonly);
 	expect(stripped()).toBe("readonly\nparcel = 1");
 });
@@ -100,9 +149,9 @@ test("keeps a field named get separate from the following computed method", () =
 
 test("removes the whole declared member even when its modifier was already erased", () => {
 	const { types, stripped } = input("public declare parcel?: Parcel;\nnext() {}");
-	expect(types.tryMemberModifier()).toBe(Token.Public);
-	expect(types.tryMemberModifier()).toBe(Token.Declare);
-	complete(types.eraseMember(0, Token.Declare));
+	expect(types.tryMemberModifier()).toBe(MemberModifier.public);
+	expect(types.tryMemberModifier()).toBe(MemberModifier.declare);
+	complete(types.eraseMember(0, MemberModifier.public | MemberModifier.declare));
 	expect(stripped().trimStart()).toBe("next() {}");
 });
 
@@ -172,7 +221,7 @@ test("keeps the surviving close paren on the arrow's line", () => {
 test("keeps the surviving open paren beside async across a multiline generic head", () => {
 	const { scanner, types, stripped } = input("async <Parcel,\n>(cargo) => cargo");
 	scanner.scan();
-	complete(types.arrowTypeParameters(scanner.previousEnd));
+	complete(types.arrowTypeParameters());
 	expect(scanner.token).toBe(Token.OpenParen);
 	expect(stripped()).toMatch(/^async \( +\n +cargo\) => cargo$/);
 });
@@ -250,13 +299,12 @@ test("requires an options object after an import type's comma", () => {
 	);
 });
 
-test("preserves byte and UTF-16 offsets when blanking a declaration", () => {
+test("keeps each character and byte in place behind a declaration that it blanks", () => {
 	const source = 'type 荷 = "📦";\r\nparcel()';
-	const { types, stripped } = input(source);
-	complete(types.tryDeclaration());
-	expect(stripped().indexOf("parcel")).toBe(source.indexOf("parcel"));
-	expect(Buffer.byteLength(stripped())).toBe(Buffer.byteLength(source));
-	expect(stripped()).toContain("\r\nparcel()");
+	const left = erased(source);
+	expect(left.trim()).toBe("parcel()");
+	expect(left.indexOf("\r\nparcel()")).toBe(source.indexOf("\r\nparcel()"));
+	expect(Buffer.byteLength(left)).toBe(Buffer.byteLength(source));
 });
 
 test("leaves a separator when erasure would join adjacent statements", () => {
@@ -309,26 +357,25 @@ test("rejects a bracket-style assertion in the erasable dialect", () => {
 });
 
 test.each([
-	["enum Parcel { Small }", "enum"],
-	["namespace Depot { const cargo = 1 }", "namespace"],
-	["namespace Depot { declare const cargo: number }", "instantiated namespace"],
-	["import Parcel = require('depot');", "import assignment"],
-	["import type Parcel = require('depot');", "import assignment"],
-	["export = Parcel;", "export assignment"],
-	["@wrap class Parcel {}", "decorator"],
-])("rejects runtime syntax in %s", (source, construct) => {
-	const { scanner, types } = input(source);
-	const parse = () => {
-		types.rejectRuntimeSyntax();
-		if (scanner.token === Token.Import) {
-			scanner.scan();
-			types.tryImportDeclaration(0);
-		} else if (scanner.token === Token.Export) {
-			scanner.scan();
-			complete(types.tryExportDeclaration(0));
-		} else complete(types.tryDeclaration());
-	};
-	expect(parse, construct).toThrow(expect.objectContaining({ kind: "unsupported" }));
+	"enum Parcel { Small }",
+	"namespace Depot { const cargo = 1 }",
+	"namespace Depot { declare const cargo: number }",
+	"import Parcel = require('depot');",
+	"import type Parcel = require('depot');",
+	"export = Parcel;",
+	"@wrap class Parcel {}",
+])("doesn't support the code that `%s` stands for", (source) => {
+	expect(rejected(source)?.kind).toBe("unsupported");
+});
+
+test("knows a call by a name with an escape from the text without types", () => {
+	const powers = "void [-2 as number ** 2]; ".repeat(3);
+	const source = `${powers}export function pack(kilos) { return kilos ? \\u0070ack(0) : pack }`;
+	expect(erased(source)).toBe(
+		`${"void [(-2 )         ** 2]; ".repeat(3)}export function pack(kilos) { return kilos ? \\u0070ack(0) : pack }`,
+	);
+	const program = parsed(source, { ...MODULE, dialect: "typescript" });
+	expect(operationsOf(program, false).join("\n")).toContain("CalleeBinding");
 });
 
 test("rejects a constructor parameter property when a binding follows its modifier", () => {
@@ -344,4 +391,757 @@ test("points a value namespace rejection at the export prefix", () => {
 	expect(() => complete(types.tryExportDeclaration(0))).toThrow(
 		expect.objectContaining({ kind: "unsupported", start: 0 }),
 	);
+});
+
+test.each([
+	[
+		"return",
+		"function pick() { return <T,\n>(parcel: T) => parcel }",
+		"function pick() { return (  \n  parcel   ) => parcel }",
+	],
+	[
+		"yield",
+		"function* pick() { yield <T,\n>(parcel: T) => parcel }",
+		"function* pick() { yield (  \n  parcel   ) => parcel }",
+	],
+	[
+		"throw",
+		"function pick() { throw <T,\n>(parcel: T) => parcel }",
+		"function pick() { throw (  \n  parcel   ) => parcel }",
+	],
+	[
+		"async",
+		"const pick = async <T,\n>(parcel: T) => parcel;",
+		"const pick = async (  \n  parcel   ) => parcel;",
+	],
+])(
+	"keeps a generic arrow function on the line of the %s before it",
+	(_, source, left) => {
+		expect(erased(source)).toBe(left);
+	},
+);
+
+test.each([
+	[
+		"power",
+		"const area = 2 ** 3 as number as any ** 2;",
+		"const area =(2 ** 3 )                ** 2;",
+	],
+	[
+		"negation",
+		"const area = -2 as number as any ** 2;",
+		"const area =(-2 )                ** 2;",
+	],
+	[
+		"negation, line by line",
+		"const area = -2 as\n\tnumber as any ** 2;",
+		"const area =(-2 ) \n\t              ** 2;",
+	],
+])(
+	"groups a %s that has more than one assertion ahead of another power",
+	(_, source, left) => {
+		expect(erased(source)).toBe(left);
+	},
+);
+
+test.each(["1 + 2 as number as any * 3", "a << 1 as number satisfies number + 3"])(
+	"rejects `%s`, where an operator after the assertions binds tighter than one before them",
+	(source) => {
+		expect(rejected(`const area = ${source};`)).toEqual({
+			kind: "syntax",
+			at: source.at(-3),
+		});
+	},
+);
+
+test.each([
+	["abstract accessor size: number;"],
+	["protected abstract accessor size: number;"],
+	["abstract override accessor size: number;"],
+])("erases `%s`, as nothing of it runs", (member) => {
+	expect(erased(`abstract class Crate { ${member} }`)).toBe(
+		`         class Crate { ${" ".repeat(member.length)} }`,
+	);
+});
+
+test.each(["accessor size = 1;", "static accessor size: number;"])(
+	"doesn't support `%s`",
+	(member) => {
+		expect(rejected(`class Crate { ${member} }`)?.kind).toBe("unsupported");
+	},
+);
+
+test.each([
+	["get?\nsize() {}", "get;\nsize() {}"],
+	["set?\nsize(kilos) {}", "set;\nsize(kilos) {}"],
+	["static?\nsize = 1", "static;\nsize = 1"],
+	["static static?\nsize = 1", "static static;\nsize = 1"],
+	["get?;\nsize() {}", "get ;\nsize() {}"],
+	["get? = 1\nsize() {}", "get  = 1\nsize() {}"],
+])("keeps the optional field of `%s` a field", (members, left) => {
+	expect(erased(`class Crate { ${members} }`)).toBe(`class Crate { ${left} }`);
+});
+
+test.each([
+	[
+		"const weigh = function (this, crate: Crate) { return crate };",
+		"const weigh = function (      crate       ) { return crate };",
+	],
+	["function weigh(this) {}", "function weigh(    ) {}"],
+	["type Weigh = (this, crate: Crate) => number;", " ".repeat(44)],
+])("takes a `this` without a type in `%s`", (source, left) => {
+	expect(erased(source)).toBe(left);
+});
+
+test.each([
+	["function weigh(this: Scale crate: Crate) {}", "crate"],
+	["function weigh(this crate) {}", "crate"],
+	["type Weigh = (this: Scale crate: Crate) => number;", "crate"],
+])("rejects a parameter right after `this` in `%s`", (source, at) => {
+	expect(rejected(source)).toEqual({ kind: "syntax", at });
+});
+
+test.each([
+	"declare const\nenum Size { Small }",
+	"declare namespace Depot { const\nenum Size { Small } }",
+])("erases a constant enum on more lines in `%s`", (source) => {
+	expect(erased(source).trim()).toBe("");
+});
+
+test.each([
+	"const\nenum Size { Small }",
+	"export const\nenum Size { Small }",
+	'export import type Crate = require("depot");',
+	'export import Crate = require("depot");',
+	"export import Crate = Depot.Crate;",
+	'namespace Depot { import type Crate = require("crate"); }',
+	"namespace Depot { import type Crate = Yard.Crate; }",
+])("doesn't support `%s`, which TypeScript has code for", (source) => {
+	expect(rejected(source)?.kind).toBe("unsupported");
+});
+
+test.each([
+	'declare module "depot" { import type Crate = require("crate"); }',
+	"declare namespace Depot { import Crate = Yard.Crate; export import Box = Yard.Box; }",
+])("erases the import assignments of `%s`", (source) => {
+	expect(erased(source).trim()).toBe("");
+});
+
+test.each([
+	"export default import.meta;",
+	'export default import("depot");',
+	'export default import("depot").then;',
+])("exports the value of `%s`", (source) => {
+	expect(erased(source)).toBe(source);
+});
+
+test("rejects a type-only import of what is in a namespace", () => {
+	expect(rejected("declare namespace Depot { import type Crate = Yard.Crate; }")).toEqual(
+		{
+			kind: "syntax",
+			at: "Yard",
+		},
+	);
+});
+
+test.each([
+	[
+		'function pack(size = 1) { type Kilos = number; "use strict"; return size }',
+		'function pack(size = 1) { ;                    "use strict"; return size }',
+	],
+	[
+		'const pack = ({ size }) => { interface Crate {} "use strict"; return size };',
+		'const pack = ({ size }) => { ;                  "use strict"; return size };',
+	],
+	[
+		'function pack(...sizes) { "aisle"; declare const kilos: number; "use strict" }',
+		'function pack(...sizes) { "aisle"; ;                            "use strict" }',
+	],
+])(
+	"has no directive behind a type where parameters don't allow one: `%s`",
+	(source, left) => {
+		expect(erased(source, SLOPPY)).toBe(left);
+	},
+);
+
+test("rejects a directive that parameters don't allow", () => {
+	expect(rejected('function pack(size = 1) { "use strict"; return size }')).toEqual({
+		kind: "syntax",
+		at: '"use strict"',
+	});
+});
+
+test.each([
+	[
+		"class Crate { size = 1 /* kg */ as number }",
+		"class Crate { size = 1 /* kg */           }",
+	],
+	[
+		"class Crate { static size = 1 /* kg */ ! }",
+		"class Crate { static size = 1 /* kg */   }",
+	],
+	[
+		"class Crate { size = weigh /* kg */ <number>\n}",
+		"class Crate { size = weigh /* kg */         \n}",
+	],
+	[
+		"const size = ((crate: any) => crate /* open */ as any)?.length;",
+		"const size = ((crate     ) => crate /* open */       )?.length;",
+	],
+	[
+		"const size = ((crate: any) => crate /* open */ ! /* full */ as any)?.length;",
+		"const size = ((crate     ) => crate /* open */   /* full */       )?.length;",
+	],
+])("has a value end ahead of a comment and a type in `%s`", (source, left) => {
+	expect(erased(source)).toBe(left);
+});
+
+test.each([
+	["class Crate implements Box\n<number> {}", "class Crate               \n         {}"],
+	[
+		"class Crate implements Box, Lid\n<number> {}",
+		"class Crate                    \n         {}",
+	],
+	[
+		"interface Crate extends Box\n<number> {}",
+		"                           \n           ",
+	],
+	[
+		"declare class Crate implements Box\n<number> {}",
+		"                                  \n           ",
+	],
+	["class Crate extends Box\n<number> {}", "class Crate extends Box\n         {}"],
+])(
+	"takes the type arguments of a clause on a line of their own in `%s`",
+	(source, left) => {
+		expect(erased(source)).toBe(left);
+	},
+);
+
+describe("a field with a value at the end of its line stays apart from", () => {
+	test.each([
+		["a modifier of a computed field", "readonly [kind] = 2", ";        [kind] = 2"],
+		["a modifier of a generator method", "public *items() {}", ";      *items() {}"],
+		["a modifier of a field that is called `in`", "public in = 2", ";      in = 2"],
+		[
+			"two modifiers of a computed method",
+			"protected override [kind]() {}",
+			";                  [kind]() {}",
+		],
+		[
+			"a declared field",
+			"declare label: string;\n[kind]() {}",
+			";                     \n[kind]() {}",
+		],
+		[
+			"an index signature",
+			"readonly [name: string]: any;\n*items() {}",
+			";                            \n*items() {}",
+		],
+		[
+			"an overload",
+			"public [kind](): void;\n[kind]() {}",
+			";                     \n[kind]() {}",
+		],
+		[
+			"two of those",
+			"declare label: string;\nreadonly [kind] = 2",
+			";                     \n         [kind] = 2",
+		],
+	])("%s", (_, member, left) => {
+		for (const field of ["size = 1", "static size = weigh()", "size = (crate) => crate"])
+			expect(erased(`class Crate { ${field}\n${member} }`, MODULE, false)).toBe(
+				`class Crate { ${field}\n${left} }`,
+			);
+	});
+
+	test("a modifier behind a value with a type", () => {
+		expect(
+			erased("class Crate { size = 1 as number\nreadonly [kind] = 2 }", MODULE, false),
+		).toBe("class Crate { size = 1          \n;        [kind] = 2 }");
+	});
+});
+
+test.each([
+	[
+		"class Crate { size = 1\npublic items() {} }",
+		"class Crate { size = 1\n       items() {} }",
+	],
+	[
+		"class Crate { size = 1;\npublic *items() {} }",
+		"class Crate { size = 1;\n       *items() {} }",
+	],
+	[
+		"class Crate { size = 1\npublic static *items() {} }",
+		"class Crate { size = 1\n       static *items() {} }",
+	],
+	[
+		"class Crate { size\nreadonly [kind] = 2 }",
+		"class Crate { size\n         [kind] = 2 }",
+	],
+	[
+		"class Crate { size = 1\ndeclare label: string }",
+		"class Crate { size = 1\n                      }",
+	],
+	[
+		"const crate = class { size = 1\ndeclare label: string };\nclass Box { *items() {} }",
+		"const crate = class { size = 1\n                      };\nclass Box { *items() {} }",
+	],
+])("adds nothing where no value could go on: `%s`", (source, left) => {
+	expect(erased(source)).toBe(left);
+});
+
+test.each([
+	[
+		"const load = open ? async (): Promise<number> => await 1 : null;",
+		"const load = open ? async ()                  => await 1 : null;",
+	],
+	[
+		"const load = open ? async <T>(crate: T): Promise<T> => await crate : null;",
+		"const load = open ? async    (crate   )             => await crate : null;",
+	],
+	[
+		"const load = open ? async (): Promise<RegExp> => { return await /}/ } : null;",
+		"const load = open ? async ()                  => { return await /}/ } : null;",
+	],
+])(
+	"reads the body of an async arrow function between `?` and `:` in `%s`",
+	(source, left) => {
+		expect(erased(source)).toBe(left);
+	},
+);
+
+test("has `await` be a name in an arrow function that isn't async", () => {
+	const source = "const load = open ? (): number => await : null;";
+	expect(erased(source, SLOPPY)).toBe("const load = open ? ()         => await : null;");
+});
+
+test.each([
+	["type Kilos = number", ";                  "],
+	["interface Crate {}", ";                 "],
+	["declare const size: number", ";                         "],
+	["namespace Depot {}", ";                 "],
+])(
+	"ends the statement ahead of `%s` where a generic arrow function comes after it",
+	(type, left) => {
+		expect(
+			erased(`const size = 1; size\n${type}\n<T>(crate: T) => crate;`, MODULE, false),
+		).toBe(`const size = 1; size\n${left}\n   (crate   ) => crate;`);
+	},
+);
+
+test.each([
+	"declare const [size, , ...sizes]: Array<number>;",
+	"declare let { size, box: { lid }, ...others }: Crate;",
+	"declare var { [kind]: size = 1 }: Crate, [lid]: Lids;",
+	"export declare const { size }: Crate;",
+	"declare namespace Depot { export const [size]: Sizes; let { lid }: Crate; }",
+])("erases the patterns of `%s`", (source) => {
+	expect(erased(source).trim()).toBe("");
+});
+
+test.each([
+	[
+		"export default function <T>(crate: T) { return crate }",
+		"export default function    (crate   ) { return crate }",
+	],
+	[
+		"export default async function<T>(crate: T) {}",
+		"export default async function   (crate   ) {}",
+	],
+	[
+		"export default function*<T>(crate: T) {}",
+		"export default function*   (crate   ) {}",
+	],
+	[
+		"export default function <T>(crate: T): T;\nexport default function <T>(crate: T) {}",
+		`${" ".repeat(41)}\nexport default function    (crate   ) {}`,
+	],
+])("exports a generic function without a name in `%s`", (source, left) => {
+	expect(erased(source)).toBe(left);
+});
+
+/** The statements right in the only function of a source. */
+function statementsOf(source: string): Array<string> {
+	const { functions, statementBoundaries } = parsed(source, {
+		...MODULE,
+		dialect: "typescript",
+		statementBoundaries: true,
+	});
+	const [{ body, start }] = functions as [ParsedFunction];
+	return statementBoundaries!
+		.get(body)!
+		.map(([, from, to]) => source.slice(start + from, start + to));
+}
+
+test("counts a type that leaves nothing as no statement", () => {
+	expect(
+		statementsOf(
+			"function pack(crate) { interface Crate {} crate.size = 1; type Kilos = number; ; return crate }",
+		),
+	).toEqual(["crate.size = 1;", ";", "return crate"]);
+});
+
+test("counts a type that leaves a semicolon as an empty statement", () => {
+	expect(
+		statementsOf("function pack(crate) { crate.size = 1; interface Crate {} (crate) }"),
+	).toEqual(["crate.size = 1;", "interface Crate {}", "(crate)"]);
+});
+
+test.each([
+	"export @wrap class Crate {}",
+	"export default @wrap class Crate {}",
+	"export default @wrap abstract class Crate {}",
+	"const crate = @wrap class {};",
+	"const crate = new @wrap() class {};",
+	"@wrap declare class Crate {}",
+	"class Crate { @wrap size = 1 }",
+])("doesn't support the decorator of `%s`", (source) => {
+	expect(rejected(source)?.kind).toBe("unsupported");
+});
+
+test.each([
+	"declare class Crate { @wrap size: number }",
+	"declare class Crate { @wrap() @yard.wrap(1) static size: number; @(wrap) label: string }",
+	"declare class Crate { static { } size: number }",
+])("erases `%s`", (source) => {
+	expect(erased(source).trim()).toBe("");
+});
+
+test.each([
+	"interface\nCrate {}",
+	"export interface\nCrate {}",
+	"declare interface\nCrate {}",
+	"declare namespace Depot { interface\nCrate {} }",
+])("has `interface` be a name at the end of a line in `%s`", (source) => {
+	expect(rejected(source)?.kind).toBe("syntax");
+});
+
+test("takes the name of a default interface from the next line", () => {
+	expect(erased("export default interface\nCrate {}").trim()).toBe("");
+});
+
+test.each([
+	["constructor<T>(crate: T) {}", "<"],
+	["constructor(): Crate {}", ":"],
+	["constructor(this: Crate) {}", "this"],
+	["constructor(size: number): Crate; constructor(size: any) {}", ":"],
+	["get size<T>() { return 1 }", "<"],
+	["get size(this: Crate) { return 1 }", "this"],
+	["get size?() { return 1 }", "?"],
+	["set size<T>(kilos: T) {}", "<"],
+	["set size(kilos: number): void {}", ":"],
+	["set size(this: Crate, kilos: number) {}", "this"],
+	["set size(kilos?: number) {}", "?"],
+	["static set size(kilos: number): void {}", ":"],
+])("rejects the type of `%s`, which such a member can't have", (member, at) => {
+	expect(rejected(`class Crate { ${member} }`)).toEqual({ kind: "syntax", at });
+});
+
+test.each([
+	["class Crate { constructor?() {} }", "constructor"],
+	["class Crate { constructor?(): void; constructor() {} }", "constructor"],
+	["declare class Crate { constructor?(); }", "constructor"],
+	["declare class Crate { constructor: number }", "constructor"],
+])("rejects an optional or typed constructor in `%s`", (source, at) => {
+	expect(rejected(source)).toEqual({ kind: "syntax", at });
+});
+
+test.each([
+	"abstract class Crate { abstract accessor size?: number }",
+	"abstract class Crate { abstract accessor #size: number }",
+	"abstract class Crate { readonly abstract accessor size: number }",
+	"declare class Crate { readonly accessor size: number }",
+	"declare class Crate { declare accessor size: number }",
+	"declare class Crate { accessor pack(): void }",
+])("rejects the accessor of `%s`", (source) => {
+	expect(rejected(source)?.kind).toBe("syntax");
+});
+
+test.each([
+	["abstract get\nsize(): number", "            \n              "],
+	["abstract set\nsize(kilos: number)", "            \n                   "],
+	["static pack(): void; static\npack() {}", "                     static\npack() {}"],
+])("reads the word of JavaScript at the end of a line in `%s`", (members, left) => {
+	expect(erased(`export abstract class Crate { ${members} }`)).toBe(
+		`export          class Crate { ${left} }`,
+	);
+});
+
+test("erases a field that an ambient class declares", () => {
+	expect(erased("declare class Crate { declare private size: number }").trim()).toBe("");
+});
+
+test.each([
+	["{ get size<T>() { return 1 } }", "<"],
+	["{ get size(this: Crate) { return 1 } }", "this"],
+	["{ set size(kilos: number): void {} }", ":"],
+	["{ set size(kilos?: number) {} }", "?"],
+])("rejects the type of an accessor in `%s`", (value, at) => {
+	expect(rejected(`const crate = ${value};`)).toEqual({ kind: "syntax", at });
+});
+
+test.each([
+	["get size(): number { return 1 }", "get size()         { return 1 }"],
+	["set size(kilos: number) {}", "set size(kilos        ) {}"],
+	["get<T>(this: Crate): void {}", "get   (           )       {}"],
+	["set?(kilos?: T): void {}", "set (kilos    )       {}"],
+	["'constructor'(crate: T) {}", "'constructor'(crate   ) {}"],
+])("erases the types that `%s` can have", (member, left) => {
+	expect(erased(`class Crate { ${member} }`)).toBe(`class Crate { ${left} }`);
+});
+
+describe("rejects a modifier", () => {
+	test.each([
+		"readonly pack() {}",
+		"readonly get size() { return 1 }",
+		"readonly constructor() {}",
+		"declare pack(): void;",
+		"declare get size(): number;",
+	])("that a method can't have in `%s`", (member) => {
+		expect(rejected(`class Crate { ${member} }`)?.kind).toBe("syntax");
+	});
+
+	test.each([
+		"private #size = 1",
+		"public static #size = 1",
+		"declare #size: number",
+		"protected #pack() {}",
+		"private async *#pack() {}",
+		"public get #size() { return 1 }",
+	])("that a private name can't have in `%s`", (member) => {
+		expect(rejected(`class Crate { ${member} }`)?.kind).toBe("syntax");
+	});
+
+	test.each([
+		"static public size = 1",
+		"readonly static size = 1",
+		"readonly private size = 1",
+		"override static size = 1",
+		"readonly override size = 1",
+		"public private size = 1",
+		"public public size = 1",
+		"readonly readonly size = 1",
+		"override declare size: number",
+		"declare override size: number",
+	])("that is out of place in `%s`", (member) => {
+		expect(rejected(`class Crate extends Box { ${member} }`)?.kind).toBe("syntax");
+	});
+
+	test.each([
+		"abstract private size: number",
+		"private abstract size: number",
+		"static abstract size: number",
+		"abstract static size: number",
+		"override abstract size: number",
+		"abstract public size: number",
+		"abstract #size: number",
+		"abstract async pack(): Promise<void>",
+	])("that goes with nothing abstract in `%s`", (member) => {
+		expect(rejected(`abstract class Crate extends Box { ${member} }`)?.kind).toBe(
+			"syntax",
+		);
+	});
+
+	test.each([
+		"public [name: string]: any",
+		"declare [name: string]: any",
+		"public static {}",
+		"readonly static {}",
+	])("of what has no name in `%s`", (member) => {
+		expect(rejected(`class Crate { ${member} }`)?.kind).toBe("syntax");
+	});
+});
+
+test.each([
+	"class Crate { abstract size: number }",
+	"class Crate { abstract pack(): void }",
+	"const crate = class { abstract size: number };",
+])("rejects the abstract member of `%s`, which isn't abstract itself", (source) => {
+	expect(rejected(source)?.kind).toBe("syntax");
+});
+
+test.each([
+	[
+		"public static override readonly size = 1",
+		"       static                   size = 1",
+	],
+	["protected override async pack() {}", "                   async pack() {}"],
+	["declare public readonly size: number", "                                    "],
+	["public declare static size: number", "                                  "],
+	["static readonly [name: string]: any", "                                   "],
+	["readonly #size = 1", "         #size = 1"],
+	["static override #pack() {}", "static          #pack() {}"],
+	["protected abstract override readonly size: number", " ".repeat(49)],
+	["abstract get size(): number", " ".repeat(27)],
+])("erases the modifiers of `%s`", (member, left) => {
+	expect(erased(`export abstract class Crate extends Box { ${member} }`)).toBe(
+		`export          class Crate extends Box { ${left} }`,
+	);
+});
+
+test.each([
+	"function pack(size: number): void; const size = 1; function pack(size: any) {}",
+	"function pack(size: number): void; function unpack(size: any) {}",
+	"function pack(size: number): void;",
+	"function outer() { function pack(size: number): void; }",
+	"export function pack(size: number): void; type Kilos = number; export function pack(size: any) {}",
+	"class Crate { pack(): void; }",
+	"class Crate { pack(): void; size = 1; pack() {} }",
+	"class Crate { pack(): void; unpack() {} }",
+	"class Crate { constructor(size: number); }",
+	"class Crate { constructor(size: number); pack() {} }",
+	"class Crate { [Symbol.iterator](): void; pack() {} }",
+	"class Crate { #pack(): void; pack() {} }",
+])("rejects a signature without a function right after it in `%s`", (source) => {
+	expect(rejected(source)?.kind).toBe("syntax");
+});
+
+test.each([
+	"function pack(size: number): void; function pack(size: string): void; function pack(size: any) {}",
+	"async function pack(size: number): Promise<void>; async function pack(size: any) {}",
+	"export default function pack(size: number): void; export default function pack(size: any) {}",
+	"export default function (size: number): void; export default function (size: any) {}",
+])("erases only the signatures of `%s`", (source) => {
+	const last = source.lastIndexOf(";") + 1;
+	expect(erased(source)).toBe(
+		" ".repeat(last) + source.slice(last).replace(": any", "     "),
+	);
+});
+
+test.each([
+	["constructor(size: number); constructor(size: any) {}", "constructor(size) {}"],
+	["public static pack(): void; public static pack() {}", "static pack() {}"],
+	["[Symbol.iterator](): any; *[Symbol.iterator]() {}", "*[Symbol.iterator]() {}"],
+	["#pack(): void; #pack() {}", "#pack() {}"],
+	["'pack'(): void; pack() {}", "pack() {}"],
+	["pack?(): void; size = 1", "size = 1"],
+	["async(): void; async() {}", "async() {}"],
+	["static(): void; static() {}", "static() {}"],
+])("erases only the signatures of the members `%s`", (members, left) => {
+	expect(erased(`class Crate { ${members} }`).replace(/\s+(?=[ )])/g, "")).toBe(
+		`class Crate { ${left} }`,
+	);
+});
+
+test.each([
+	"class Crate { size?!: number }",
+	"class Crate { size!: number = 1 }",
+	"class Crate { static size!: number }",
+	"class Crate { declare size!: number }",
+	"abstract class Crate { abstract size!: number }",
+	"declare class Crate { size!: number }",
+])("rejects the definite assignment of `%s`", (source) => {
+	expect(rejected(source)?.kind).toBe("syntax");
+});
+
+test("takes an optional field with a value", () => {
+	expect(erased("class Crate { size?: number = 1 }")).toBe(
+		"class Crate { size          = 1 }",
+	);
+});
+
+test.each(["weigh<number>?.name", "weigh<number>?.#name", "weigh<number>.name"])(
+	"rejects a property of the instantiation in `%s`",
+	(value) => {
+		expect(rejected(`class Crate { #name; size = ${value} }`)?.kind).toBe("syntax");
+	},
+);
+
+test.each([
+	["weigh<number>?.()", "weigh        ?.()"],
+	['weigh<number>?.["name"]', 'weigh        ?.["name"]'],
+	["weigh<number>?.<string>()", "weigh        ?.        ()"],
+	["(weigh<number>)?.name", "(weigh        )?.name"],
+])("goes on after the instantiation in `%s`", (value, left) => {
+	expect(erased(`const size = ${value};`)).toBe(`const size = ${left};`);
+});
+
+test.each([
+	"declare function pack(...sizes: number[],): void;",
+	"declare class Crate { pack(...sizes: number[],): void }",
+	"declare const pack: (...sizes: number[],) => void;",
+	"declare namespace Depot { interface Crate { pack(...sizes: number[],): void } }",
+])("takes the comma behind a rest parameter in `%s`", (source) => {
+	expect(erased(source).trim()).toBe("");
+});
+
+test.each([
+	"type Pack = (...sizes: number[],) => void;",
+	"interface Crate { pack(...sizes: number[],): void }",
+	"function pack(...sizes: number[],): void; function pack(...sizes: any) {}",
+	"declare function pack(...sizes: number[], crate: Crate): void;",
+	"declare const size: number; type Pack = (...sizes: number[],) => void;",
+])("rejects what comes behind a rest parameter in `%s`", (source) => {
+	expect(rejected(source)?.kind).toBe("syntax");
+});
+
+test.each(["type Sizes = [number\n?];", "declare function pack(): void\n{ }"])(
+	"rejects `%s`, where a type ends at the end of the line",
+	(source) => {
+		expect(rejected(source)?.kind).toBe("syntax");
+	},
+);
+
+test.each([
+	[
+		"what has an assertion is one operand of the operator after it",
+		"const weight = 2 ** 3 as number as number ** 2;",
+	],
+	[
+		"what has an assertion is one operand of the operator after it",
+		"const weight = 1 + 2 as number as number * 3;",
+	],
+	[
+		"what has an assertion is one operand of the operator after it",
+		"const weight = -2 as number as number ** 2;",
+	],
+	[
+		"a string after a type is no directive",
+		'function pack(size = 1) { type Kilos = number; "use strict"; return size }',
+	],
+	[
+		"a type that goes away from between statements or members leaves a semicolon if they need one",
+		"class Crate { size = 1\nreadonly [Symbol.toStringTag] = 'crate' }",
+	],
+])("%s: `%s` is a known difference, unless the candidate fails", (name, text) => {
+	const input = { file: "crate.ts", goal: "module", text } as const;
+	const found = differenceOf(input)!;
+	expect(exclusionOf(input, found)).toBe(name);
+	const failed = { ...found, candidate: "crashes: the types", control: "accepts" };
+	expect(exclusionOf(input, failed)).toBeUndefined();
+});
+
+describe("a signature without its function, which only the old eraser takes,", () => {
+	const KNOWN =
+		"a signature without its function is no TypeScript, though it can be erased";
+	const inputOf = (text: string) => ({ file: "crate.ts", goal: "module", text }) as const;
+
+	test.each([
+		"function pack(size: number): void;",
+		"function* pack(): void;",
+		"class Crate { pack(): void; size = 1 }",
+		"class Crate { get size(): number }",
+		"class Crate { constructor(size: number) }",
+		"{ function pack(size: number): void; pack }",
+	])("is a known difference in `%s`", (source) => {
+		const input = inputOf(source);
+		expect(exclusionOf(input, differenceOf(input)!)).toBe(KNOWN);
+	});
+
+	test.each([
+		"function pack(size: number): void; function pack(size: any) {}",
+		"class Crate { static pack(): void; static async pack() {} }",
+		"class Crate { constructor(size: number); constructor(size: any) {} }",
+		"declare function pack(size: number): void;",
+		"abstract class Crate { abstract pack(): void }",
+	])("covers no rejection of `%s`", (source) => {
+		const failed = {
+			path: "$",
+			group: "candidate rejects as syntax, control accepts",
+			candidate: "rejects as syntax: Unexpected token ';'",
+			control: "accepts",
+		};
+		expect(exclusionOf(inputOf(source), failed)).not.toBe(KNOWN);
+	});
 });

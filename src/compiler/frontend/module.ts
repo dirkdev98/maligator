@@ -63,7 +63,7 @@ import {
 } from "../node-host.ts";
 import { stageTimer } from "../profile.ts";
 import { moduleFile, requestKey, sourceFile } from "../request-names.ts";
-import { lineStarts } from "../source-locations.ts";
+import { lineStarts, spelledIn } from "../source-locations.ts";
 import { SsaBuilder } from "../ssa.ts";
 import { ANY, Type } from "../value-types.ts";
 import { rejectDynamicCode } from "./entries-audit.ts";
@@ -157,6 +157,8 @@ export interface CandidateOptions {
 }
 
 const encoder = new TextEncoder();
+/** What a module has that gives a worker a file without `import.meta`. */
+const WORKER_BASES = ["worker_threads", "__dirname", "__filename"];
 const NO_NAMES: ReadonlyMap<number, string> = new Map();
 
 /**
@@ -165,13 +167,22 @@ const NO_NAMES: ReadonlyMap<number, string> = new Map();
  */
 function withoutReplaced(
 	{ program, functions }: ParsedProgram,
-	kept: ReadonlyArray<ParsedFunction> = functions,
+	kept: ReadonlyArray<ParsedFunction>,
 ): ParsedProgram["program"] {
 	const { dynamicImports, templates } = program;
 	if (kept.length === functions.length) return program;
-	const replaced = functions.filter((each) => !kept.includes(each));
-	const isKept = (at: number) =>
-		!replaced.some(({ start, end }) => start <= at && at < end);
+	const needed = new Set(kept);
+	const replaced = functions.filter((each) => !needed.has(each));
+	const isKept = (at: number) => {
+		let low = 0;
+		let high = replaced.length;
+		while (low < high) {
+			const middle = (low + high) >>> 1;
+			if (replaced[middle]!.end <= at) low = middle + 1;
+			else high = middle;
+		}
+		return low === replaced.length || at < replaced[low]!.start;
+	};
 	return {
 		...program,
 		dynamicImports: dynamicImports?.filter(({ start }) => isKept(start)),
@@ -252,10 +263,11 @@ export function lowerCandidateModule(
 	const written = script
 		? scriptBody(parsed, options.evalCode !== undefined, layout)
 		: undefined;
-	const program = withoutReplaced(parsed, written?.functions);
+	const writtenFunctions = written?.functions ?? parsed.functions;
+	const program = withoutReplaced(parsed, writtenFunctions);
 	const functions: ReadonlyArray<ParsedFunction> =
 		commonJS === undefined
-			? (written?.functions ?? parsed.functions)
+			? writtenFunctions
 			: [
 					{
 						body: program.body,
@@ -322,7 +334,7 @@ export function lowerCandidateModule(
 	let declarations = named();
 	const repeatedSlots = new Set(program.repeatedVariables?.map(({ slot }) => slot));
 	const possibleEnums =
-		declarations.length > 0 && options.evalPolicy !== true && !runtimeSource
+		declarations.length > 0
 			? moduleEnums(
 					program,
 					names,
@@ -341,15 +353,20 @@ export function lowerCandidateModule(
 		const byStatement = new Map<ModuleStatement, ModuleStatement>();
 		const consumed = new Set<ModuleStatement>();
 		const accepted = new Map<number, number>();
+		const hasEval = provisional.directEval || facts.some(({ directEval }) => directEval);
+		const writtenByFunctions = new Set<string>();
+		for (const { writes } of facts)
+			for (const name of writes ?? []) writtenByFunctions.add(name);
 		for (const literal of possibleEnums) {
 			const { slot } = literal.declaration;
 			const name = reader.bindingName(slot);
 			if (
+				hasEval ||
 				bySlot.get(slot)?.length !== 1 ||
 				repeatedSlots.has(slot) ||
 				provisional.writes.has(name) ||
 				provisional.nestedWrites.has(name) ||
-				facts.some(({ writes }) => writes?.has(name))
+				writtenByFunctions.has(name)
 			)
 				continue;
 			enumLiterals.set(literal.from, literal);
@@ -441,7 +458,15 @@ export function lowerCandidateModule(
 		else
 			reexport(specifier === "node:module" ? "createRequire" : "getBuiltinModule", start);
 	}
-	const loaders = moduleLoaders(program, parsed.functions, names, scope, lines, {
+	/** Whether code of the module has `word`, which an escape can hide in a name or a string. */
+	const spells = (word: string) =>
+		(input.includes(word) && text().includes(word)) ||
+		(names.has(word) &&
+			input.includes("\\") &&
+			spelledIn(text(), [word], candidate.frontend, "loader-name-screen").has(word));
+	let lookup: boolean | undefined;
+	const spellsLookup = () => (lookup ??= spells("getBuiltinModule"));
+	const loaders = moduleLoaders(program, writtenFunctions, names, scope, lines, {
 		commonJS: options.commonJS !== undefined,
 		runtimeSource,
 		script,
@@ -457,15 +482,19 @@ export function lowerCandidateModule(
 				({ specifier }) => specifier !== undefined && canLoad(specifier),
 			) === true ||
 			// The name can come from a variable, and then no property has it.
-			(input.includes("getBuiltinModule") && text().includes("getBuiltinModule")),
+			spellsLookup(),
 		meta: program.importMeta !== undefined,
 		workers:
 			options.aliases !== undefined ||
 			program.importMeta !== undefined ||
-			(mentionsWorkerBase(input) && mentionsWorkerBase(text())),
+			WORKER_BASES.some(spells),
 		aliases: options.aliases,
+		computedImports:
+			program.dynamicImports?.some(({ specifier }) => specifier === undefined) === true,
 		source: text,
+		spellsLookup,
 		computed: options.evalPolicy === true ? () => {} : links.recordBuiltins,
+		onImport: links.recordImport,
 		onHost: (specifier) => hostInitializers.add(specifier),
 		linkedImports,
 		work: candidate.loaderWork,
@@ -524,13 +553,17 @@ export function lowerCandidateModule(
 	const filled = (name: string) => isAlone && single.has(name) && readLater.has(name);
 	const isFilled = ({ slot, name }: Declarator) =>
 		slot === NO_SLOT ? isAlone : filled(name);
+	const filledGroups = new Map<ReadonlyArray<Declarator>, boolean>();
 	const effectiveKind = (item: Declarator) => {
 		if (item.statement.classDeclaration || !isFilled(item)) return item.kind;
 		// What an `export` holds stays one declaration, so its names change together.
 		const group = item.statement.exported
 			? declaratorsByStatement.get(item.statement)
 			: patternBindings.get(item.start);
-		return group === undefined || group.every(isFilled) ? LocalKind.const : item.kind;
+		if (group === undefined) return LocalKind.const;
+		let isWhole = filledGroups.get(group);
+		if (isWhole === undefined) filledGroups.set(group, (isWhole = group.every(isFilled)));
+		return isWhole ? LocalKind.const : item.kind;
 	};
 	const objectInitializers = new Map<Declarator, ModuleObject>();
 	const tableOf = new Map<string, string>();
@@ -1098,6 +1131,7 @@ export function lowerCandidateModule(
 		}
 		exports.push({ name: exported, interface: entry });
 	}
+	const placedNames = new Set(constants.map(({ name }) => name));
 	const optionalInitializer =
 		role === "dependency" &&
 		options.sourceBuiltin === undefined &&
@@ -1107,7 +1141,7 @@ export function lowerCandidateModule(
 		constants.every(({ cell }) => cell === true) &&
 		lifted.size === 0 &&
 		bodyStatements.every((statement) => staticStatements.has(statement)) &&
-		facts.every(({ names }) => !constants.some((constant) => names.has(constant.name)));
+		facts.every(({ names }) => placedNames.isDisjointFrom(names));
 	const initializesImports =
 		options.sourceBuiltin !== undefined ||
 		imports.some(
@@ -1369,14 +1403,7 @@ export function lowerCandidateModule(
 		// With its type, `let found: Found | undefined = first()` looks like it assigns `undefined`.
 		(typeEdits !== undefined && !mayWriteLocked(text()))
 			? []
-			: moduleLockedWrites(
-					input,
-					program,
-					parsed.functions,
-					names,
-					scope,
-					parsed,
-				);
+			: moduleLockedWrites(input, program, parsed.functions, names, scope, parsed);
 	const shape: ModuleShape = {
 		id,
 		role,
@@ -1429,7 +1456,10 @@ export function lowerCandidateModule(
 		if (lowered.has(MODULE_BODY) && commonJS === undefined)
 			for (const stored of program.functions) verifyRestored(stored);
 		if (candidate.frontend !== undefined)
-			candidate.frontend.bodies().reboundBodies += reboundAmong(candidate.before, written);
+			candidate.frontend.bodies().reboundBodies += reboundAmong(
+				candidate.before,
+				written,
+			);
 	}
 	options.onShape?.(shape);
 	lap?.("identify");
@@ -1843,12 +1873,4 @@ function operationAt(reader: BodyReader, pc: number): number {
 function canLoad(specifier: string): boolean {
 	const host = canonicalHostSpecifier(specifier);
 	return host === "node:module" || host === "node:process";
-}
-
-function mentionsWorkerBase(source: string): boolean {
-	return (
-		source.includes("worker_threads") ||
-		source.includes("__dirname") ||
-		source.includes("__filename")
-	);
 }

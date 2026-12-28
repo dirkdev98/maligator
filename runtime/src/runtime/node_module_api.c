@@ -218,7 +218,8 @@ static bool node_module_table_lookup(MalValue require, i32 slot, MalValue id, Ma
 
 // Static edges arrive through the compiler-attached table: CommonJS modules by registry
 // id, ES modules as a one-element array holding their evaluation thunk, built-ins as
-// their exports. Native builtins use the shared lazy loader after that table.
+// their exports, and built-ins that the program has an alias for as their name. Native
+// builtins use the shared lazy loader after that table.
 static MalValue node_module_require(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
@@ -237,6 +238,7 @@ static MalValue node_module_require(
     }
     MalValue target;
     if (node_module_table_lookup(callee, REQUIRE_TABLE, id, &target)) {
+        if (mal_value_is_string(target)) return mal_node_module_get_builtin(vm, mal_value_to_string(target));
         if (mal_ops_is_number(target)) return mal_vm_cjs_require(vm, (i32) mal_ops_number_as_f64(target));
         if (!mal_value_is_array_object(target)) return target;
         MalValue evaluate = mal_value_new_undefined();

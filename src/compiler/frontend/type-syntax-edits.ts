@@ -37,50 +37,97 @@ function blank(source: string, start: number, end: number): string {
 
 interface TypeEditColumns {
 	readonly ranges: ReadonlyArray<number>;
+	/** Where the last token before each range ends, for one that comes after a value. */
+	readonly before: ReadonlyArray<number>;
 	readonly replacements: ReadonlyArray<string | undefined>;
 }
 
 /** Original-offset ranges and their optional ASCII replacement, stored only on TS inputs. */
 export class TypeEdits {
 	readonly #ranges: Array<number> = [];
+	readonly #before: Array<number> = [];
 	readonly #replacements: Array<string | undefined> = [];
+	/** How many edits there were where a line break ended the value of a field, or -1. */
+	#sinceValue = -1;
 
 	get length(): number {
 		return this.#replacements.length;
 	}
 
 	get columns(): TypeEditColumns {
-		return { ranges: this.#ranges, replacements: this.#replacements };
+		return {
+			ranges: this.#ranges,
+			before: this.#before,
+			replacements: this.#replacements,
+		};
 	}
 
-	static of({ ranges, replacements }: TypeEditColumns): TypeEdits {
+	static of({ ranges, before, replacements }: TypeEditColumns): TypeEdits {
 		const edits = new TypeEdits();
 		for (let index = 0; index < replacements.length; index++)
-			edits.add(ranges[index * 2]!, ranges[index * 2 + 1]!, replacements[index]);
+			edits.add(
+				ranges[index * 2]!,
+				ranges[index * 2 + 1]!,
+				replacements[index],
+				before[index],
+			);
 		return edits;
 	}
 
-	add(start: number, end: number, replacement?: string): void {
+	add(start: number, end: number, replacement?: string, before = start): void {
 		if (start === end && replacement === undefined) return;
 		this.#ranges.push(start, end);
+		this.#before.push(before);
 		this.#replacements.push(replacement);
 	}
 
-	/** Where code of `source` that ends at `end` ends without the types that it ends with. */
-	endWithout(source: string, end: number): number {
+	/** Where a value that ends at `end` ends without the types that it ends with. */
+	endWithout(end: number): number {
 		const ranges = this.#ranges;
 		for (let index = this.length - 1; ranges[index * 2 + 1] === end; index--) {
-			const start = ranges[index * 2]!;
 			// A type can leave a semicolon.
 			const { length } = this.#replacements[index] ?? "";
-			if (length > 0) return start + length;
-			end = source.slice(0, start).trimEnd().length;
+			if (length > 0) return ranges[index * 2]! + length;
+			end = this.#before[index]!;
 		}
 		return end;
 	}
 
+	/** Whether the last edit is that of all code from `start` to `end`, which leaves nothing. */
+	erases(start: number, end: number): boolean {
+		return (
+			this.#ranges.at(-2) === start &&
+			this.#ranges.at(-1) === end &&
+			this.#replacements.at(-1) === undefined
+		);
+	}
+
+	/** Says that a line break ended the value of a field. */
+	endValue(): void {
+		this.#sinceValue = this.length;
+	}
+
+	/**
+	 * Says that a member starts which stays. A value ahead of it could go on with that if it
+	 * `continues` one, now that no type is between them. The first of those leaves a semicolon then.
+	 */
+	startMember(continues: boolean): void {
+		const from = this.#sinceValue;
+		this.#sinceValue = -1;
+		if (from < 0 || from === this.length || !continues) return;
+		const ranges = this.#ranges;
+		let first = from;
+		for (let index = from + 1; index < this.length; index++) {
+			const later = ranges[index * 2]! - ranges[first * 2]!;
+			if (later < 0 || (later === 0 && ranges[index * 2 + 1]! >= ranges[first * 2 + 1]!))
+				first = index;
+		}
+		this.#replacements[first] ??= ";";
+	}
+
 	rewind(length: number): void {
 		this.#ranges.length = length * 2;
+		this.#before.length = length;
 		this.#replacements.length = length;
 	}
 

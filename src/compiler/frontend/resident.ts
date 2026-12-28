@@ -297,7 +297,7 @@ export class ResidentBodies {
 	): void {
 		const { typeEdits } = this.#before.parsed;
 		if (typeEdits === undefined || typeEdits.length === 0) return;
-		const { ranges, replacements } = typeEdits.columns;
+		const { ranges, before, replacements } = typeEdits.columns;
 		const to = from + written.body[Header.length]!;
 		const shift = start - from;
 		for (const edit of this.#typeEdits.within(from, to)) {
@@ -305,7 +305,12 @@ export class ResidentBodies {
 			const editEnd = ranges[2 * edit + 1]!;
 			// One that only adds something at its start is of the code around it.
 			if (editEnd <= to && (editStart > from || editEnd > editStart))
-				edits.add(editStart + shift, editEnd + shift, replacements[edit]);
+				edits.add(
+					editStart + shift,
+					editEnd + shift,
+					replacements[edit],
+					before[edit]! + shift,
+				);
 		}
 	}
 

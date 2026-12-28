@@ -12,9 +12,9 @@ const ORDINARY = {
 } as const;
 /** An `await` or `yield` that has nothing to work on, so that it can only be a name. */
 const NAMED_WORD =
-	/(?<=\b(?:function|class|let|const|var)\s+)(?:await|yield)\b|\b(?:await|yield)\b(?=\s*(?:[;,)\]}:?.=*%&|^<>/]|(?:\+\+|--|!)(?!\s*[\w$([{])|(?:of|in|instanceof|as|satisfies)\b|$))/g;
+	/\bawait\b(?=\s*\(\s*\))|(?<=\b(?:function|class|let|const|var)\s+)(?:await|yield)\b|\b(?:await|yield)\b(?=\s*(?:[;,)\]}:?.=*%&|^<>/]|(?:\+\+|--|!)(?!\s*[\w$([{])|(?:of|in|instanceof|as|satisfies)\b|$))/g;
 const NAMED_LET =
-	/\blet\b(?=\s*[)\],;.=:?&|+*/%^<>!-]|\s+(?:as|satisfies|in|instanceof)\b)/g;
+	/\blet\b(?=\s*[)\],;.=:?&|+*/%^<>!-]|\s+(?:(?:as|satisfies)\b(?!\s*(?:(?:of|in)\b|[=;,]))|in\b|instanceof\b))/g;
 const KEY_PATTERN =
 	/(?<=\bfor\s*\((?:\s*(?:var|let|const)\b)?\s*)[[{][^;]*?[\]}](?=\s*in\b)/g;
 /** An `in` of a typed parameter's default, and the `=` that gives a call something in sloppy code. */
@@ -29,13 +29,17 @@ export function withoutTypes(
 ): { readonly text?: string } | undefined {
 	// Node takes `async as const` for the head of an arrow, can miss the name in `let of of` and
 	// `var of in`, and has no pattern in the head of a `for-in` loop.
-	const readable = text
+	const plainHeads = text.replaceAll(KEY_PATTERN, (pattern) =>
+		(erase(goal, `(${pattern} = 0)`)?.text ?? `(${pattern}`).slice(1, 1 + pattern.length),
+	);
+	const readable = plainHeads
 		.replaceAll(KEY_PATTERN, (pattern) => "_".repeat(pattern.length))
 		.replaceAll(/\basync(?=\s+(?:as|satisfies)\b)/g, ORDINARY.async)
 		.replaceAll(/(?<=\b(?:let|const|var)\s+)of(?=\s+(?:of|in)\b)/g, "o_");
 	const erased = erase(goal, readable);
 	if (erased === undefined) return undefined;
-	if (erased.text !== undefined) return { text: blanksOf(readable, erased.text, text) };
+	if (erased.text !== undefined)
+		return { text: blanksOf(readable, erased.text, plainHeads) };
 	if (goal === "module") return erased;
 	// Node takes types out as in a module, where `await`, `let` and `yield` are no names, there is
 	// no `with`, and an `if` has no function for its body.
@@ -54,7 +58,7 @@ export function withoutTypes(
 		...reads.map((read) => read.replaceAll(REFUSED_OPERATORS, "==")),
 	])) {
 		const found = erase(goal, read)?.text;
-		if (found?.length === text.length) return { text: blanksOf(read, found, text) };
+		if (found?.length === text.length) return { text: blanksOf(read, found, plainHeads) };
 	}
 	return {};
 }

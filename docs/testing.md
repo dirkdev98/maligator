@@ -1136,6 +1136,21 @@ keeps a fixed sample in the driver lane.
 node bench/poc/regalloc-fuzz/run.ts --seed 42 --count 200
 ```
 
+A program that ends by itself has one right answer, which the engine that runs the tests
+also gives. The running differential writes such programs, runs each there and as the
+records that the frontend makes of it before any optimization, and compares what both
+record, throw and return. Run it after a change to the parser, the binder or the lowering.
+
+```sh
+node --experimental-vm-modules scripts/frontend-running.ts --seed 42 --goal suspending
+```
+
+The goals are `function`, `suspending` for generators and `async` functions, `module`,
+`commonjs` and `script`; without `--goal` it takes turns. A finding is reduced and the run
+exits with 1. [`frontend-running.test.ts`](../tests/compiler/frontend-running.test.ts)
+keeps a fixed sample of each goal in the unit tests. The records come from an evaluator in
+the tests, so the optimizer and native code are left to other suites.
+
 A build after an edit takes over functions and records from the previous version of a
 module, and a stale one never shows in a clean build. The edit differential looks for
 those. It writes modules, edits each a few times and compiles every version in the

@@ -4,7 +4,11 @@ import type { RejectionKind } from "./rejection.ts";
 import type { Scanner } from "./scanner.ts";
 import { isIdentifierOrKeyword, Token, TokenFlag } from "./tokens.ts";
 
-export type ErasedExpression = "assignment" | "heritage" | "arrow-body";
+export type ErasedExpression =
+	| "assignment"
+	| "heritage"
+	| "arrow-body"
+	| "async-arrow-body";
 /** What is left of an entry of the type grammar when an expression has to be parsed first. */
 export type TypeTask<T = void> = Generator<ErasedExpression, T, void>;
 /**
@@ -35,10 +39,11 @@ export interface TypeSyntaxHost {
 	mark(): void;
 	reset(): void;
 	commit(): void;
-	erase(start: number, end: number, replacement?: string): void;
+	erase(start: number, end: number, replacement?: string, before?: number): void;
 	reject(kind: RejectionKind, message: string, start: number, end: number): never;
 	parenFollower(): Token | undefined;
-	skipBrackets(): boolean;
+	/** Skips what the current bracket is around, which can be the block of an arrow function. */
+	skipBrackets(block?: "arrow-body" | "async-arrow-body"): boolean;
 	rememberReturnType?(start: number): void;
 	resumeReturnType?(start: number): boolean;
 }
@@ -87,6 +92,26 @@ const TypeFrame = {
 	computedPropertyEnd: 40,
 	bindingAfterDefault: 41,
 } as const;
+
+/** What a signature is of, and then what the parameter is that is read. */
+export const SignatureFlag = {
+	/** It can have a return type, which a function type has behind an arrow instead. */
+	returns: 1,
+	constructor: 2,
+	accessor: 4,
+	first: 8,
+	rest: 16,
+	receiver: 32,
+} as const;
+const SIGNATURE_KIND =
+	SignatureFlag.returns | SignatureFlag.constructor | SignatureFlag.accessor;
+
+const NOT_GENERIC = SignatureFlag.constructor | SignatureFlag.accessor;
+const NOT_OPTIONAL = SignatureFlag.rest | SignatureFlag.receiver | SignatureFlag.accessor;
+
+/** What a member without a body turned out to be. */
+export const MemberShape = { bare: 0, annotated: 1, method: 2, constructor: 3 } as const;
+export type MemberShape = (typeof MemberShape)[keyof typeof MemberShape];
 
 /** A type is outside any async function for TypeScript, so `await` names one everywhere. */
 export function isTypeName(token: Token): boolean {
@@ -138,7 +163,9 @@ export class TypeGrammar {
 	protected readonly host: TypeSyntaxHost;
 	readonly #frames = new ExpressionStack();
 	readonly #inferMarks = new ExpressionStack();
-	#annotated = false;
+	#memberShape: MemberShape = MemberShape.bare;
+	/** Whether the current token is in a declaration of code that is elsewhere. */
+	protected isAmbient = false;
 	#guessing = 0;
 	#probingReturn = false;
 	#skippedReturnExpression = false;
@@ -314,8 +341,14 @@ export class TypeGrammar {
 		return error === noMatch || (error instanceof Rejection && error.kind === "syntax");
 	}
 
-	protected erase(start: number, end = this.end, replacement?: string): void {
-		this.host.erase(start, end, replacement);
+	/** Erases what can come after a value, which `before` is the end of then. */
+	protected erase(
+		start: number,
+		end = this.end,
+		replacement?: string,
+		before?: number,
+	): void {
+		this.host.erase(start, end, replacement, before);
 	}
 
 	protected name(message = "Expected a TypeScript identifier"): void {
@@ -347,8 +380,8 @@ export class TypeGrammar {
 		return this.#run(TypeFrame.parameters);
 	}
 
-	protected readType(conditional = true, predicate = false): TypeTask | undefined {
-		return this.#run(TypeFrame.type, Number(conditional) | (predicate ? 2 : 0));
+	protected readType(predicate = false): TypeTask | undefined {
+		return this.#run(TypeFrame.type, predicate ? 3 : 1);
 	}
 
 	protected probeReturnType(end: Token): TypeTask | undefined {
@@ -357,7 +390,7 @@ export class TypeGrammar {
 		this.#skippedReturnExpression = false;
 		let rest: TypeTask | undefined;
 		try {
-			rest = this.readType(true, true);
+			rest = this.readType(true);
 			if (rest === undefined) this.#rememberReturnType(start, end);
 		} finally {
 			if (rest === undefined) this.#probingReturn = false;
@@ -375,20 +408,22 @@ export class TypeGrammar {
 	}
 
 	#rememberReturnType(start: number, end: Token): void {
-		if (!this.#skippedReturnExpression && this.at(end)) this.host.rememberReturnType?.(start);
+		if (!this.#skippedReturnExpression && this.at(end))
+			this.host.rememberReturnType?.(start);
 	}
 
 	protected returnType(): TypeTask | undefined {
 		return this.host.resumeReturnType?.(this.start) === true
 			? undefined
-			: this.readType(true, true);
+			: this.readType(true);
 	}
 
-	protected signature(returnAnnotation = true, constructor = false): TypeTask | undefined {
-		return this.#run(
-			TypeFrame.signature,
-			(returnAnnotation ? 1 : 0) | (constructor ? 2 : 0),
-		);
+	protected signature(kind: number = SignatureFlag.returns): TypeTask | undefined {
+		return this.#run(TypeFrame.signature, kind);
+	}
+
+	protected binding(): TypeTask | undefined {
+		return this.#run(TypeFrame.binding);
 	}
 
 	protected typeMembers(): TypeTask | undefined {
@@ -399,13 +434,14 @@ export class TypeGrammar {
 		return this.#run(TypeFrame.index);
 	}
 
-	protected propertyName(privateAllowed = false): TypeTask | undefined {
-		return this.#run(TypeFrame.propertyName, Number(privateAllowed));
+	/** Reads the name of a class member. */
+	protected memberName(): TypeTask | undefined {
+		return this.#run(TypeFrame.propertyName, 1);
 	}
 
-	protected *propertySignature(classMember = false): TypeTask<boolean> {
-		yield* this.#run(TypeFrame.property, Number(classMember)) ?? NOTHING;
-		return this.#annotated;
+	protected *memberSignature(): TypeTask<MemberShape> {
+		yield* this.#run(TypeFrame.property, 1) ?? NOTHING;
+		return this.#memberShape;
 	}
 
 	/** Reads all of `step`, or up to the first expression in it, and then returns the rest. */
@@ -423,7 +459,11 @@ export class TypeGrammar {
 		return erased && this.#restOfRun(erased, base, guessBase);
 	}
 
-	*#restOfRun(erased: ErasedExpression | undefined, base: number, guessBase: number): TypeTask {
+	*#restOfRun(
+		erased: ErasedExpression | undefined,
+		base: number,
+		guessBase: number,
+	): TypeTask {
 		try {
 			while (erased !== undefined) {
 				try {
@@ -459,7 +499,8 @@ export class TypeGrammar {
 
 	/** Goes back to the last guess about an `infer`, if `error` can be of that. */
 	#retry(error: unknown, guessBase: number): void {
-		if (this.#inferMarks.length === guessBase || !this.#isSyntaxFailure(error)) throw error;
+		if (this.#inferMarks.length === guessBase || !this.#isSyntaxFailure(error))
+			throw error;
 		this.#frames.length = this.#inferMarks.pop();
 		this.#guessing--;
 		this.host.reset();
@@ -554,6 +595,8 @@ export class TypeGrammar {
 				frames.push(3, TypeFrame.type);
 				return;
 			case TypeFrame.signature:
+				if (this.at(Token.LessThan) && (flags & NOT_GENERIC) !== 0)
+					this.fail("Unexpected type parameters");
 				if (this.at(Token.LessThan))
 					frames.push(flags, TypeFrame.signatureStart, 0, TypeFrame.parameters);
 				else this.#signatureStart(flags);
@@ -598,7 +641,7 @@ export class TypeGrammar {
 				this.#bindingDefault(flags);
 				return;
 			case TypeFrame.tupleItemEnd:
-				if ((flags & 2) === 0 && this.take(Token.Question)) flags |= 4;
+				if ((flags & 2) === 0 && !this.lineBreak && this.take(Token.Question)) flags |= 4;
 				if ((flags & 5) === 5) this.fail("A tuple rest element cannot be optional");
 				if (this.take(Token.Comma)) this.#tupleItem();
 				else this.expect(Token.CloseBracket, "Expected ']' after tuple type");
@@ -649,7 +692,7 @@ export class TypeGrammar {
 				this.#propertyAnnotation(flags);
 				return;
 			case TypeFrame.propertyEnd:
-				this.#annotated = true;
+				this.#memberShape = flags as MemberShape;
 				return;
 			default:
 				throw new Error("Unknown TypeScript grammar continuation");
@@ -851,7 +894,7 @@ export class TypeGrammar {
 
 	#signatureStart(flags: number): void {
 		this.expect(Token.OpenParen, "Expected '(' before signature parameters");
-		this.#signatureParameter(flags | 4);
+		this.#signatureParameter(flags | SignatureFlag.first);
 	}
 
 	#signatureParameter(flags: number): void {
@@ -859,41 +902,44 @@ export class TypeGrammar {
 			this.#signatureClose(flags);
 			return;
 		}
-		if (this.take(Token.DotDotDot)) flags |= 8;
+		if (this.take(Token.DotDotDot)) flags |= SignatureFlag.rest;
 		if (isTypeModifier(this.token) && this.modifierFollower()) {
-			if ((flags & 2) !== 0) this.rejectParameterProperty();
+			if ((flags & SignatureFlag.constructor) !== 0) this.rejectParameterProperty();
 			this.fail("Unexpected modifier on a type signature parameter");
 		}
 		if (this.takeWord(Token.This)) {
-			if ((flags & 14) !== 4) this.fail("Unexpected 'this' parameter");
-			this.#signatureAnnotation(flags | 16);
+			if ((flags & ~SignatureFlag.returns) !== SignatureFlag.first)
+				this.fail("Unexpected 'this' parameter");
+			this.#signatureAnnotation(flags | SignatureFlag.receiver);
 		} else this.#frames.push(flags, TypeFrame.signatureAnnotation, 0, TypeFrame.binding);
 	}
 
 	#signatureAnnotation(flags: number): void {
-		if (this.take(Token.Question) && (flags & 24) !== 0)
+		if (this.take(Token.Question) && (flags & NOT_OPTIONAL) !== 0)
 			this.fail("Unexpected optional signature parameter");
 		if (this.take(Token.Colon))
 			this.#frames.push(flags, TypeFrame.signatureParameterEnd, 1, TypeFrame.type);
-		else {
-			if ((flags & 16) !== 0)
-				this.fail("Expected a type annotation on the 'this' parameter");
-			this.#signatureParameterEnd(flags);
-		}
+		else this.#signatureParameterEnd(flags);
 	}
 
 	#signatureParameterEnd(flags: number): void {
 		if (this.at(Token.Equals))
 			this.fail("A signature parameter cannot have an initializer");
 		if (this.take(Token.Comma)) {
-			if ((flags & 8) !== 0) this.fail("A rest parameter must be last");
-			this.#frames.push(flags & 3, TypeFrame.signatureParameter);
+			// TypeScript lets the comma behind it be in a declaration of code that is elsewhere.
+			if (
+				(flags & SignatureFlag.rest) !== 0 &&
+				!(this.isAmbient && this.at(Token.CloseParen))
+			)
+				this.fail("A rest parameter must be last");
+			this.#frames.push(flags & SIGNATURE_KIND, TypeFrame.signatureParameter);
 		} else this.#signatureClose(flags);
 	}
 
 	#signatureClose(flags: number): void {
 		this.expect(Token.CloseParen, "Expected ')' after signature parameters");
-		if ((flags & 1) !== 0 && this.take(Token.Colon)) this.#frames.push(3, TypeFrame.type);
+		if ((flags & SignatureFlag.returns) !== 0 && this.take(Token.Colon))
+			this.#frames.push(3, TypeFrame.type);
 	}
 
 	#bindingItem(flags: number): void {
@@ -902,6 +948,7 @@ export class TypeGrammar {
 		while (!object && this.take(Token.Comma));
 		if (this.take(close)) return;
 		if (this.take(Token.DotDotDot)) {
+			if (object && !isTypeName(this.token)) this.fail("Expected a name after '...'");
 			this.#frames.push(flags | 2, TypeFrame.bindingDefault, 0, TypeFrame.binding);
 		} else if (object) {
 			const shorthand = isTypeName(this.token);
@@ -1040,7 +1087,7 @@ export class TypeGrammar {
 			(this.word(Token.New) && this.signatureFollower())
 		) {
 			this.takeWord(Token.New);
-			frames.push(1, TypeFrame.signature);
+			frames.push(SignatureFlag.returns, TypeFrame.signature);
 		} else {
 			if (this.word(Token.Readonly) && this.modifierFollower()) this.scan();
 			frames.push(0, this.indexSignatureStart() ? TypeFrame.index : TypeFrame.property);
@@ -1058,7 +1105,10 @@ export class TypeGrammar {
 	}
 
 	protected modifierFollower(): boolean {
-		const next = this.peek(true);
+		// Only the words of TypeScript itself have to be on the line of what they are for.
+		const isJavaScript =
+			this.at(Token.Static) || this.at(Token.Get) || this.at(Token.Set);
+		const next = this.peek(!isJavaScript);
 		return (
 			next !== undefined &&
 			(isPropertyName(next) ||
@@ -1106,35 +1156,36 @@ export class TypeGrammar {
 	}
 
 	#property(classMember: boolean): void {
-		const accessor =
-			(this.word(Token.Get) || this.word(Token.Set)) && this.modifierFollower();
-		if (accessor) this.scan();
-		const constructor =
-			classMember &&
-			!accessor &&
-			this.word(Token.Constructor) &&
-			this.signatureFollower();
+		const isSetter = this.word(Token.Set);
+		let kind: number = SignatureFlag.returns;
+		if ((isSetter || this.word(Token.Get)) && this.modifierFollower()) {
+			kind = SignatureFlag.accessor | (isSetter ? 0 : SignatureFlag.returns);
+			this.scan();
+		} else if (classMember && this.word(Token.Constructor)) {
+			if (!this.signatureFollower()) this.fail("Expected '(' after 'constructor'");
+			kind = SignatureFlag.constructor;
+		}
 		this.#frames.push(
-			Number(classMember) | (accessor ? 2 : 0) | (constructor ? 4 : 0),
+			kind,
 			TypeFrame.propertyAnnotation,
 			Number(classMember),
 			TypeFrame.propertyName,
 		);
 	}
 
-	#propertyAnnotation(flags: number): void {
-		const optional = this.take(Token.Question);
-		if ((flags & 1) !== 0 && !optional) this.take(Token.Exclamation);
-		if ((flags & 2) !== 0 || this.at(Token.OpenParen) || this.at(Token.LessThan)) {
+	#propertyAnnotation(kind: number): void {
+		const isAccessor = (kind & SignatureFlag.accessor) !== 0;
+		if (!isAccessor) this.take(Token.Question);
+		if (isAccessor || this.at(Token.OpenParen) || this.at(Token.LessThan)) {
 			this.#frames.push(
-				0,
+				kind === SignatureFlag.constructor ? MemberShape.constructor : MemberShape.method,
 				TypeFrame.propertyEnd,
-				1 | ((flags & 4) >> 1),
+				kind,
 				TypeFrame.signature,
 			);
 		} else if (this.take(Token.Colon)) {
-			this.#frames.push(0, TypeFrame.propertyEnd, 1, TypeFrame.type);
-		} else this.#annotated = false;
+			this.#frames.push(MemberShape.annotated, TypeFrame.propertyEnd, 1, TypeFrame.type);
+		} else this.#memberShape = MemberShape.bare;
 	}
 
 	protected memberEnd(): void {

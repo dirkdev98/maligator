@@ -3029,7 +3029,7 @@ class BuildRun {
 						this.#locate(
 							node,
 							at,
-							record.resolveOnly ? record.specifier : record.require,
+							record.require ?? (record.resolveOnly ? record.specifier : undefined),
 							record.dynamicOnly,
 							record.createdRequireBase,
 						),
@@ -3353,8 +3353,20 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			}
 			const file =
 				candidate === undefined ? null : this.#observer.resolve(candidate).real;
-			if (file === null || (optional && data[1] === "json" && !file.endsWith(".json"))) {
+			if (file === null) {
 				if (!optional) node.loadErrors.push(notFound(at, message));
+				return undefined;
+			}
+			if (data[1] === "json" && !file.endsWith(".json")) {
+				if (!optional)
+					node.loadErrors.push({
+						...notFound(at, `module ${this.#describe(request)} is not of type "json"`),
+						earlyError: {
+							phase: "resolution",
+							name: "TypeError",
+							code: "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE",
+						},
+					});
 				return undefined;
 			}
 			return dataModuleId(data[1] as DataType, this.#importedId(node, file));
@@ -6463,6 +6475,7 @@ function createdRequirePath(
 	base: string | undefined,
 ): string | undefined {
 	if (!base) return importer;
+	if (base.startsWith(".")) return path.join(importer, base);
 	try {
 		const filename = base.startsWith("file:") ? fileURLToPath(base) : base;
 		if (path.isAbsolute(filename))

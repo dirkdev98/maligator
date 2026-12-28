@@ -66,6 +66,8 @@ test("reuses a lifted default export when an edit changes only the preceding sta
 	expect(rebuilt.family(DEFAULT_LOCAL).functionName).toBe("default");
 });
 
+// The files of a worker share their modules, so one before this can have loaded what is mocked.
+vi.hoisted(() => vi.resetModules());
 // Only so that a test can take the check away.
 vi.mock("../../src/compiler/frontend/verify-hir.ts", { spy: true });
 const { verifyFunction } = verification;
@@ -800,7 +802,10 @@ export { crane };
 		test("with the summaries of the version before only", () => {
 			const analyze = (text: string, previous?: Compiled["outline"]["families"]) =>
 				analyzeLoweredModule(
-					lowerCandidateModule("harbour.ts", "dependency", text, { digest: sha256, previous }),
+					lowerCandidateModule("harbour.ts", "dependency", text, {
+						digest: sha256,
+						previous,
+					}),
 				);
 			const old = analyze(before);
 			const edit = analyze(after, old.outline.families);

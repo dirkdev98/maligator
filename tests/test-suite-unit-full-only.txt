@@ -34,6 +34,7 @@ tests/poc/frontend-trace.test.ts
 tests/compiler/cli-language.test.ts
 tests/compiler/declaration-runner.test.ts
 tests/compiler/frontend-run.test.ts
+tests/compiler/frontend-loaders-run.test.ts
 tests/compiler/frontend-locality-builds.test.ts
 tests/compiler/frontend-self-host.test.ts
 tests/compiler/inline-paths.test.ts

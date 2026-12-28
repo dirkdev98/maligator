@@ -92,8 +92,17 @@ export interface ImportRecord {
 	readonly names: ReadonlyArray<string>;
 	readonly namespace?: true;
 	readonly require?: string;
+	/**
+	 * The text that the code asks for `require` with, where that isn't the same: `require` is what
+	 * an alias stands for, and a call that can also be that of another function keeps its text.
+	 */
+	readonly written?: string;
 	/** A CommonJS filename lookup with no module evaluation edge. */
 	readonly resolveOnly?: true;
+	/**
+	 * The file that a created `require` finds others from: the module's own if it's empty, and
+	 * one that starts with a `.` is a path from that file as if it were a directory.
+	 */
 	readonly createdRequireBase?: string;
 	/** The function called may be the program's own, so only a file that holds a module counts. */
 	readonly guessed?: true;

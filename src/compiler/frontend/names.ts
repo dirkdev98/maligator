@@ -126,6 +126,21 @@ export class NameTable {
 		return name;
 	}
 
+	has(text: string): boolean {
+		const slots = this.#slots;
+		const hash = hashOf(text, 0, text.length);
+		let slot = firstSlot(slots, hash);
+		while (slots[slot] !== 0) {
+			if (
+				slots[slot + 1] === hash &&
+				this.#spells(slots[slot]! - 1, text, 0, text.length)
+			)
+				return true;
+			slot = (slot + SLOT_LENGTH) & (slots.length - 1);
+		}
+		return false;
+	}
+
 	text(name: number): string {
 		const text = this.#texts[name];
 		if (text === undefined) throw new Error(`no name ${name}`);
