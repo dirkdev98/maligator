@@ -518,10 +518,10 @@ export class JobHandler {
 				blob: digest,
 				texts: version.texts,
 			});
-			return { bytes: bytes.length };
+			return { bytes: bytes.length, traceGeneration: version.traceGeneration };
 		} catch {
 			// Such as a full disk. The build has all it needs, so this is no reason for it to fail.
-			return { bytes: undefined };
+			return { bytes: undefined, traceGeneration: version.traceGeneration };
 		}
 	}
 

@@ -7,6 +7,7 @@ import { EntryContradiction } from "../compiler/entries.ts";
 import { VerificationError } from "../compiler/verify-ssa.ts";
 import { DiskFullError } from "../disk-full.ts";
 import type { StagedSegments } from "../store/store.ts";
+import type { FrontendTrace } from "./frontend-trace.ts";
 import { describeError } from "./helper-host.ts";
 import type { HelperInbound, HelperOutbound, HelperThread } from "./helper-host.ts";
 import type { JobHandler } from "./job.ts";
@@ -282,6 +283,7 @@ export class Scheduler {
 	#pumpWaits = false;
 	#closing = false;
 	#trace: Trace | undefined;
+	#saveTraces?: Map<number, WeakRef<FrontendTrace>>;
 	#generation = 0;
 	#workStarted = false;
 	#nextJob = 0;
@@ -323,6 +325,14 @@ export class Scheduler {
 		this.#generation++;
 		this.#workStarted = false;
 		this.#trace = trace;
+		const saves = this.#saveTraces;
+		if (saves !== undefined) {
+			for (const [generation, reference] of saves)
+				if (reference.deref() === undefined) saves.delete(generation);
+		}
+		// Saving can cross build boundaries. A session must not retain traces that nobody reads.
+		if (trace.frontend !== undefined)
+			(this.#saveTraces ??= new Map()).set(this.#generation, new WeakRef(trace.frontend));
 		trace.frontend?.noteResidency(this.#residentSourceCodeUnits);
 		// `--workers auto` resolves its helper limit from the host and the machine.
 		const { helpers, coordinatorCompiles, spawn } = this.#options.policy;
@@ -489,7 +499,8 @@ export class Scheduler {
 
 	#saved(saved: SavedVersion): void {
 		this.#savedBytes += saved.bytes ?? 0;
-		this.#trace?.frontend?.saved(saved);
+		if (saved.traceGeneration !== undefined)
+			this.#saveTraces?.get(saved.traceGeneration)?.deref()?.saved(saved);
 	}
 
 	async close(): Promise<void> {

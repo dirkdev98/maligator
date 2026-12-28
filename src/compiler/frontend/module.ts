@@ -217,7 +217,7 @@ export function lowerCandidateModule(
 		candidate.parsed ??
 		runGrammar(
 			candidate.frontend,
-			"candidate-module",
+			"module",
 			script ? "script" : options.commonJS ? "commonjs" : "module",
 			json ? "" : input,
 			parseProgram,

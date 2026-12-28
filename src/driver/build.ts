@@ -3495,7 +3495,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	 * has an id with its name.
 	 */
 	#residentRequest(node: Node): ResidentRequest | undefined {
-		const { compiler, durable, keepModuleRecords, previous } = this.#c;
+		const { compiler, durable, keepModuleRecords, previous, scheduler, trace } = this.#c;
 		if (durable === undefined || node.id.startsWith("maligator:")) return undefined;
 		const compiled =
 			this.#moduleRecord(node) !== undefined
@@ -3508,6 +3508,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			...(compiled === undefined ? {} : { stored: bodiesKey(compiler, compiled) }),
 			...(keepModuleRecords && previous !== undefined ? { keep: true as const } : {}),
 			store: bodiesKey(compiler, node),
+			...(trace.frontend === undefined ? {} : { traceGeneration: scheduler.generation }),
 		};
 	}
 

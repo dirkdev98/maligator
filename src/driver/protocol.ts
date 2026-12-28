@@ -136,6 +136,8 @@ export interface CompileRequest {
  * does without one, and with the version it is about to parse.
  */
 export interface ResidentRequest {
+	/** The build trace that owns a later save of this version. */
+	readonly traceGeneration?: number;
 	/** The key of an earlier version in the store, which may not have it. */
 	readonly stored?: string;
 	/** A later build of the same session can need the version. */
@@ -204,6 +206,7 @@ export interface SaveMessage {
 
 /** What became of one version of a module that a job left for the store. */
 export interface SavedVersion {
+	readonly traceGeneration?: number;
 	/** How many bytes it takes, or undefined if it couldn't be stored. */
 	readonly bytes: number | undefined;
 }

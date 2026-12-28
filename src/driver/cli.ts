@@ -57,7 +57,7 @@ const usage = `usage: node src/driver/cli.ts build <entry> -o <exe> [options]
   --trace <file.json>      write the build trace as JSON
   --trace-brief            leave the family list out of the trace; listing reads the
                            record of every reused module
-  --trace-frontend         count source passes, erasure, syntax walks and resident text
+  --trace-frontend         count parses, parsed and reused bodies and resident text
                            in the trace; for diagnostic runs
   --trace-installers       name the use that selects each runtime installer of a linked
                            product; reads the records of the modules it names
@@ -299,7 +299,7 @@ async function main(): Promise<number> {
 	) => {
 		const { marks } = trace;
 		return {
-			schema: 2,
+			schema: 3,
 			argv: process.argv.slice(1),
 			workers,
 			...extra,

@@ -32,6 +32,7 @@ export function isCrowded(texts: number): boolean {
 
 /** What has to become of an accepted version. */
 export interface Retention {
+	readonly traceGeneration?: number;
 	/** Whether it stays in memory for the next build of the session. */
 	readonly keep?: boolean;
 	/** The key to store it under. */
@@ -39,6 +40,7 @@ export interface Retention {
 }
 
 interface Held {
+	readonly traceGeneration?: number;
 	version: EarlierVersion;
 	/** Whether it stays when the store has it. */
 	readonly isKept: boolean;
@@ -105,7 +107,11 @@ export class ResidentSources {
 	}
 
 	/** Takes an accepted version in place of the one before it, and drops others that don't fit. */
-	keep(moduleId: string, version: EarlierVersion, { keep, store }: Retention): void {
+	keep(
+		moduleId: string,
+		version: EarlierVersion,
+		{ keep, store, traceGeneration }: Retention,
+	): void {
 		const isUnsaved = store !== undefined && version.storedAs !== store;
 		if (!keep && !isUnsaved) return;
 		const { size } = version.module.parsed.names;
@@ -115,6 +121,7 @@ export class ResidentSources {
 		this.drop(moduleId);
 		const held: Held = {
 			version,
+			traceGeneration,
 			isKept: keep === true,
 			bytes: 0,
 			names: size,
@@ -144,7 +151,12 @@ export class ResidentSources {
 	 * From now on it counts as one that the store has.
 	 */
 	takeUnsaved():
-		| { readonly key: string; readonly module: ResidentModule; readonly texts: number }
+		| {
+				readonly key: string;
+				readonly module: ResidentModule;
+				readonly texts: number;
+				readonly traceGeneration?: number;
+		  }
 		| undefined {
 		for (const [moduleId, key] of this.#unsaved) {
 			this.#unsaved.delete(moduleId);
@@ -154,6 +166,7 @@ export class ResidentSources {
 			return {
 				key,
 				module: held.version.module,
+				traceGeneration: held.traceGeneration,
 				texts: held.texts + Number(held.gaveNames),
 			};
 		}

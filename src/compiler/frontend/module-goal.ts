@@ -112,7 +112,7 @@ export function parseModuleGoal(
 		const work = options.frontend?.bodies();
 		const parsed = runGrammar(
 			options.frontend,
-			"candidate-module",
+			"module",
 			format,
 			text,
 			parseProgram,

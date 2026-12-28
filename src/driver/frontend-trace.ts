@@ -5,8 +5,6 @@ import type {
 	GrammarEntry,
 	GrammarGoal,
 	ScreenWork,
-	SyntaxWalkRole,
-	WalkWork,
 } from "../compiler/frontend-profile.ts";
 import { addParseWork, noParseWork } from "../compiler/frontend/parse-work.ts";
 import type { ParseWork } from "../compiler/frontend/parse-work.ts";
@@ -25,11 +23,8 @@ export class SourceProfile implements FrontendProfile {
 			source,
 			grammar: [],
 			screens: {},
-			syntaxWalks: {},
 			analyzeStageMs: {},
 			deferredLoweringStageMs: {},
-			erasureRecognition: { entries: 0, inputBytes: 0, outputBytes: 0, ms: 0 },
-			erasureRendering: { entries: 0, inputBytes: 0, outputBytes: 0, ms: 0 },
 			retainedSourceCodeUnits: 0,
 		};
 	}
@@ -73,18 +68,6 @@ export class SourceProfile implements FrontendProfile {
 		this.#deferred = true;
 	}
 
-	visit<T extends Array<unknown>, R>(
-		role: SyntaxWalkRole,
-		visit: (...args: T) => R,
-	): (...args: T) => R {
-		const work = (this.data.syntaxWalks[role] ??= { walks: 0, nodes: 0 });
-		work.walks++;
-		return (...args) => {
-			work.nodes++;
-			return visit(...args);
-		};
-	}
-
 	retainSource(input: string, lowered: string): void {
 		this.data.retainedSourceCodeUnits =
 			input.length + (input === lowered ? 0 : lowered.length);
@@ -92,25 +75,6 @@ export class SourceProfile implements FrontendProfile {
 
 	bodies(): ParseWork {
 		return (this.data.bodies ??= noParseWork());
-	}
-
-	get erasureMs(): number {
-		return this.data.erasureRecognition.ms + this.data.erasureRendering.ms;
-	}
-
-	recognized(bytes: number, ms: number): void {
-		const phase = this.data.erasureRecognition;
-		phase.entries++;
-		phase.inputBytes += bytes;
-		phase.ms += ms;
-	}
-
-	rendered(bytes: number, result: string, ms: number): void {
-		const phase = this.data.erasureRendering;
-		phase.entries++;
-		phase.inputBytes += bytes;
-		phase.outputBytes += Buffer.byteLength(result);
-		phase.ms += ms;
 	}
 }
 
@@ -147,16 +111,7 @@ function addGrammar(work: GrammarWork, bytes: number, rescannedBytes: number): v
 function sourceWork(profiles: ReadonlyArray<FrontendSourceStats>) {
 	const bySource = new Map<string, Array<GrammarEntry>>();
 	const screens: Record<string, ScreenWork> = {};
-	const syntaxWalks: Record<SyntaxWalkRole, WalkWork> = {
-		"syntax-analysis": { walks: 0, nodes: 0 },
-		"parent-aware-inspection": { walks: 0, nodes: 0 },
-	};
-	for (const {
-		source,
-		grammar,
-		screens: sourceScreens,
-		syntaxWalks: walks,
-	} of profiles) {
+	for (const { source, grammar, screens: sourceScreens } of profiles) {
 		let entries = bySource.get(source);
 		if (entries === undefined) bySource.set(source, (entries = []));
 		for (const entry of grammar) entries.push(entry);
@@ -164,12 +119,6 @@ function sourceWork(profiles: ReadonlyArray<FrontendSourceStats>) {
 			const work = (screens[cause] ??= { entries: 0, offeredBytes: 0 });
 			work.entries += entries;
 			work.offeredBytes += offeredBytes;
-		}
-		for (const role of ["syntax-analysis", "parent-aware-inspection"] as const) {
-			const work = walks[role];
-			if (work === undefined) continue;
-			syntaxWalks[role].walks += work.walks;
-			syntaxWalks[role].nodes += work.nodes;
 		}
 	}
 	const grammarEntries = goalTable(emptyGrammar);
@@ -186,7 +135,7 @@ function sourceWork(profiles: ReadonlyArray<FrontendSourceStats>) {
 			addGrammar(grammarEntries[goal], bytes, rescanned);
 		}
 	}
-	return { grammarEntries, sources, screens, syntaxWalks };
+	return { grammarEntries, sources, screens };
 }
 
 function bodyWork(
@@ -194,38 +143,28 @@ function bodyWork(
 	saved: ParseWork,
 ): ParseWork | undefined {
 	const total = { ...saved };
-	let isParsed = false;
+	let hasWork = saved.savedVersions !== 0 || saved.unsavedVersions !== 0;
 	for (const { bodies } of profiles) {
 		if (bodies === undefined) continue;
-		isParsed = true;
+		hasWork = true;
 		addParseWork(total, bodies);
 	}
-	return isParsed ? total : undefined;
+	return hasWork ? total : undefined;
 }
 
 function phaseWork(profiles: ReadonlyArray<FrontendSourceStats>) {
 	const grammarTimeMs = goalTable(() => 0);
 	const analyzeStageMs: Record<string, number> = {};
 	const deferredLoweringStageMs: Record<string, number> = {};
-	const recognition = { entries: 0, inputBytes: 0, ms: 0 };
-	const rendering = { entries: 0, inputBytes: 0, outputBytes: 0, ms: 0 };
 	for (const stats of profiles) {
 		for (const { goal, ms } of stats.grammar) grammarTimeMs[goal] += ms;
 		addTimes(analyzeStageMs, stats.analyzeStageMs);
 		addTimes(deferredLoweringStageMs, stats.deferredLoweringStageMs);
-		recognition.entries += stats.erasureRecognition.entries;
-		recognition.inputBytes += stats.erasureRecognition.inputBytes;
-		recognition.ms += stats.erasureRecognition.ms;
-		rendering.entries += stats.erasureRendering.entries;
-		rendering.inputBytes += stats.erasureRendering.inputBytes;
-		rendering.outputBytes += stats.erasureRendering.outputBytes;
-		rendering.ms += stats.erasureRendering.ms;
 	}
 	return {
 		grammarTimeMs,
 		analyzeStageMs,
 		deferredLoweringStageMs,
-		erasure: { recognition, rendering },
 	};
 }
 
@@ -307,11 +246,6 @@ export class FrontendTrace {
 			deferredLoweringStageMs: {
 				inline: phases.inline.deferredLoweringStageMs,
 				helper: phases.helper.deferredLoweringStageMs,
-			},
-			erasure: {
-				discovery: phases.discovery.erasure,
-				inline: phases.inline.erasure,
-				helper: phases.helper.erasure,
 			},
 			peakResidentSourceCodeUnits: this.#peakResidentSourceCodeUnits,
 			discovery,
