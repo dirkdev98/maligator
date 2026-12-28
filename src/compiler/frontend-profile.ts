@@ -1,3 +1,4 @@
+import type { FamilyWork } from "./frontend/family.ts";
 import type { ParseWork } from "./frontend/parse-work.ts";
 import type { StageProfile } from "./profile.ts";
 
@@ -34,6 +35,8 @@ export interface FrontendSourceStats {
 	retainedSourceCodeUnits: number;
 	/** Work on function bodies during parsing and reuse. */
 	bodies?: ParseWork;
+	/** Work on the families that the function bodies were lowered to. */
+	families?: FamilyWork;
 }
 
 /** Host-supplied observation of synchronous frontend work. */
@@ -44,4 +47,6 @@ export interface FrontendProfile extends StageProfile {
 	retainSource(input: string, lowered: string): void;
 	/** What each parse of the source adds its work on functions to. */
 	bodies(): ParseWork;
+	/** What each declaration of the source adds the work on its families to, if that is of use. */
+	families?(): FamilyWork;
 }

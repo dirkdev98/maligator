@@ -868,8 +868,6 @@ export const BodyFlag = {
 	parameterPatterns: 2048,
 	chainedMethod: 4096,
 	arrayMethods: 8192,
-	/** It uses its `this`, `new.target` or `arguments`, itself or in an arrow function. */
-	readsInvocation: 16384,
 	/** This body or one nested inside it makes a call that can be direct eval. */
 	containsDirectEval: 32768,
 	/** This body or one nested inside it opens a with environment. */
@@ -878,6 +876,10 @@ export const BodyFlag = {
 	evalParameterVariables: 131072,
 	/** A direct eval in the body can add names to its variable record. */
 	evalBodyVariables: 262144,
+	/** One of `INVOCATION_FLAGS`: it has `this`. */
+	readsReceiver: 524288,
+	/** Another one: it has `new.target`. */
+	readsNewTarget: 1048576,
 	/** The constructor of a class that extends another one, whose `this` is a local. */
 	derivedConstructor: 2097152,
 	/** The constructor of a class that the source has none for. It has no operations. */
@@ -886,9 +888,22 @@ export const BodyFlag = {
 	fieldInitializer: 8388608,
 	/** It has a static block of a class, whose `var`s are locals of that. */
 	staticBlocks: 16777216,
-	/** This body or one nested inside it uses `super`. */
-	containsSuper: 33554432,
+	/** Another one: it has a property of `super`. */
+	superProperty: 67108864,
+	/** Another one: it calls `super`. */
+	superCall: 134217728,
 } as const;
+
+/**
+ * What a function uses of the call that runs it, itself or in an arrow function in it, as the
+ * code of a direct `eval` can use all of it. So each says what an arrow function takes from the
+ * function around it. A static element of a class has its own, which don't count here.
+ */
+export const INVOCATION_FLAGS =
+	BodyFlag.readsReceiver |
+	BodyFlag.readsNewTarget |
+	BodyFlag.superProperty |
+	BodyFlag.superCall;
 
 /** The flags that are of one function only, as far as `verifyHir` knows them. */
 export const BODY_FLAGS = Object.values(BodyFlag).reduce((all, flag) => all | flag, 0);

@@ -29,6 +29,7 @@ import {
 	FieldKind,
 	Header,
 	HirOp,
+	INVOCATION_FLAGS,
 	isControlFlow,
 	LocalKind,
 	MAX_OPERAND,
@@ -519,14 +520,12 @@ class OpenFunction {
 	receiverAround = 0;
 	/** Whether the current token is one of its parameters. */
 	inParameters = false;
-	/** Whether it uses `this` or `super`, itself, in an arrow function or in the code of `eval`. */
-	usesReceiver = false;
+	/** Its `BodyFlag` bits for what it uses of its call, itself or in an arrow function in it. */
+	invocation = 0;
 	/** `Context` bits: of the code around it, and of what is in it. */
 	context = 0;
 	/** What it was in the version before. */
 	before: ResidentFunction | undefined;
-	/** Whether it uses `new.target`, itself or in an arrow function. */
-	readsInvocation = false;
 	/** How many parameters it has so far, which are its first locals. */
 	parameters = 0;
 	/** How many `with` statements in it are around the current token. */
@@ -592,10 +591,9 @@ class OpenFunction {
 		this.initializer = Initializer.none;
 		this.kind = kind;
 		this.inParameters = false;
-		this.usesReceiver = false;
+		this.invocation = 0;
 		this.context = 0;
 		this.before = undefined;
-		this.readsInvocation = false;
 		this.parameters = 0;
 		this.usesArguments = false;
 		this.declaresArguments = false;
@@ -2110,17 +2108,21 @@ class Parser {
 	#passOn({ body, context = 0 }: FunctionHir): void {
 		const current = this.#current;
 		const flags = body[Header.flags]!;
-		current.kind |=
-			flags &
-			(BodyFlag.containsDirectEval | BodyFlag.containsWith | BodyFlag.containsSuper);
+		current.kind |= flags & (BodyFlag.containsDirectEval | BodyFlag.containsWith);
 		if ((flags & BodyFlag.containsDirectEval) !== 0) this.#binder.markEval();
 		current.context |= context & WITHIN;
-		// What initializes a class has a `this` of its own, and no `arguments`.
-		if ((flags & BodyFlag.arrow) === 0 || current.initializer !== Initializer.none)
-			return;
-		if ((context & Context.receiver) !== 0) current.usesReceiver = true;
-		if ((context & Context.arguments) !== 0) current.usesArguments = true;
-		if ((flags & BodyFlag.readsInvocation) !== 0) current.readsInvocation = true;
+		if ((flags & BodyFlag.arrow) === 0) return;
+		this.#usesOfCall(flags & INVOCATION_FLAGS);
+		// What initializes a class has no `arguments`.
+		if ((context & Context.arguments) !== 0 && current.initializer === Initializer.none)
+			current.usesArguments = true;
+	}
+
+	/** Says that the code here uses what the `BodyFlag` bits `uses` stand for. */
+	#usesOfCall(uses: number): void {
+		const current = this.#current;
+		// A static element has the class for its `this`, and nothing of the call around that.
+		if (current.initializer <= Initializer.field) current.invocation |= uses;
 	}
 
 	/** Goes on in a function from `start`, whose code is strict if that around it is. */
@@ -2275,7 +2277,7 @@ class Parser {
 		start = 0,
 	): FunctionHir {
 		const { writer, functions = NO_FUNCTIONS, isArrow, strict, entry } = this.#current;
-		const { isMethod, kind, usesReceiver, usesArguments } = this.#current;
+		const { isMethod, kind, invocation, usesArguments } = this.#current;
 		const binder = this.#binder;
 		if (this.#current.declaresArguments && this.#replacesArguments())
 			binder.replaceFirst(ARGUMENTS);
@@ -2294,12 +2296,12 @@ class Parser {
 		const selfSlot = self === NO_NAME ? 0 : addLocal(writer, self, LocalKind.self, start);
 		binder.closeFunction(writer, self, selfSlot);
 
-		const readsInvocation = this.#current.readsInvocation || usesReceiver || hasArguments;
-		const boxesReceiver = !isArrow && !strict && usesReceiver;
+		const boxesReceiver =
+			!isArrow && !strict && (invocation & BodyFlag.readsReceiver) !== 0;
 		const body = sealBody(writer, {
 			flags:
 				(strict ? BodyFlag.strict : 0) |
-				(readsInvocation ? BodyFlag.readsInvocation : 0) |
+				invocation |
 				(isArrow ? BodyFlag.arrow : 0) |
 				(isMethod ? BodyFlag.method : 0) |
 				(boxesReceiver ? BodyFlag.boxesReceiver : 0) |
@@ -2320,10 +2322,7 @@ class Parser {
 			functions: functions.length,
 		});
 		const { before } = this.#current;
-		const context =
-			this.#current.context |
-			(usesReceiver ? Context.receiver : 0) |
-			(usesArguments ? Context.arguments : 0);
+		const context = this.#current.context | (usesArguments ? Context.arguments : 0);
 		const written = { body, functions, context };
 		// The first one stays, so that there always is one.
 		if (--this.#functionDepth > 0) this.#enter(this.#open[this.#functionDepth - 1]!);
@@ -5255,7 +5254,6 @@ class Parser {
 			}
 			case Grammar.super:
 			case Grammar.superConstructor:
-				this.#current.kind |= BodyFlag.containsSuper;
 				return this.#superReference(step === Grammar.superConstructor);
 			case Grammar.superKey: {
 				const accessAt = popFrom(frames);
@@ -6383,7 +6381,7 @@ class Parser {
 				start,
 				scanner.previousEnd,
 			);
-		if (!isOfClass) this.#current.readsInvocation = true;
+		if (!isOfClass) this.#usesOfCall(BodyFlag.readsNewTarget);
 		emit(this.#writer, HirOp.NewTarget, isOfClass ? 1 : 0, start);
 		this.#start = start;
 		this.#end = scanner.previousEnd;
@@ -6744,10 +6742,9 @@ class Parser {
 				flipLast(writer, HirOp.EvalCallee, position);
 				this.#binder.markEval();
 				this.#current.kind |= BodyFlag.containsDirectEval;
-				if (this.#current.initializer === Initializer.none) {
-					this.#current.usesReceiver = true;
+				this.#usesOfCall(INVOCATION_FLAGS);
+				if (this.#current.initializer === Initializer.none)
 					this.#current.usesArguments = true;
-				}
 				if (this.#strict) return CallFlag.directEval;
 				if (!this.#evals) throw new WrongPremise({ evals: true });
 				this.#current.context |= Context.evals;
@@ -7134,7 +7131,7 @@ class Parser {
 	/** Emits `this`, which only `super()` gives a derived constructor. */
 	#receiver(position: number): void {
 		const { classFlags, initializer } = this.#open[this.#receiverDepth]!;
-		if (this.#current.initializer === Initializer.none) this.#current.usesReceiver = true;
+		this.#usesOfCall(BodyFlag.readsReceiver);
 		if (
 			initializer === Initializer.none &&
 			(classFlags & BodyFlag.derivedConstructor) !== 0
@@ -7166,6 +7163,7 @@ class Parser {
 		if (!isOfClass && !isMember && !caller?.superProperty) throw unexpected();
 		const { tokenStart: accessAt } = scanner;
 		const at = writer.length;
+		this.#usesOfCall(BodyFlag.superProperty);
 		this.#receiver(start);
 		if (this.#accept(Token.Dot)) {
 			const { token, name, tokenStart } = scanner;
@@ -7213,7 +7211,9 @@ class Parser {
 	#superCall(start: number, isOfConstructor: boolean): number {
 		const scanner = this.#scanner;
 		const writer = this.#writer;
-		this.#current.usesReceiver = true;
+		this.#usesOfCall(
+			BodyFlag.superCall | BodyFlag.readsReceiver | BodyFlag.readsNewTarget,
+		);
 		emit(writer, HirOp.SuperTarget, 0, start);
 		this.#enterNesting();
 		openRegion(writer, HirOp.Array, scanner.tokenStart);

@@ -1,14 +1,13 @@
-import type { CaptureBinding } from "../capture-transport.ts";
+import type { CapturedBinding, CaptureTransport } from "../capture-transport.ts";
 import { mapPrivateFunctions } from "../class-emission.ts";
 import type { EvalScopeBinding, EvalScopeLayout } from "../eval-scope.ts";
 import { readReceiverContext, requireReceiver } from "../invocation-emission.ts";
-import { NO_SOURCE, Op } from "../ir.ts";
+import { Op } from "../ir.ts";
 import type { ModuleTarget } from "../module-names.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
 import { emitString } from "../string-emission.ts";
-import type { PrivateName } from "./classes-hidden.ts";
-import type { Locals, OuterLocal } from "./locals.ts";
+import type { OuterLocal, PrivateName } from "./family.ts";
 
 /** A name that the code of a direct `eval` finds with the code that calls it. */
 export interface CallerName {
@@ -22,7 +21,7 @@ export interface CallerName {
  */
 export interface NameRecord {
 	/** In the function that has it, or where the caller of `eval` keeps it. */
-	readonly at: CaptureBinding | number;
+	readonly at: CapturedBinding | number;
 	/** Whether it is of a `with`, whose methods are called on it. */
 	readonly isObject: boolean;
 }
@@ -71,31 +70,34 @@ export function lexicalConflicts({
 /** The function that uses a name. */
 export interface NameUser {
 	readonly builder: SsaBuilder;
-	readonly locals: Locals;
+	readonly captures: CaptureTransport;
 	readonly strict: boolean;
 	readonly reject: (position: number, message: string) => void;
+}
+
+/** Where the caller of `eval` keeps a constant of a class around it. */
+export interface CallerConstant {
+	/** What an error calls it. */
+	readonly name: string;
+	readonly index: number;
+	/** Which one it is in the context that is there, if it is in one. */
+	readonly slot?: number;
 }
 
 /** What the code of a direct `eval` gets from the code that calls it, by its place in there. */
 export class CallerEnvironment {
 	readonly layout: EvalScopeLayout;
-	readonly #environment: CaptureBinding;
+	readonly #environment: CapturedBinding;
 
-	/** Takes it out of the only argument of the program that `builder` is of. */
-	constructor(builder: SsaBuilder, layout: EvalScopeLayout) {
+	/** `environment` has the values that `layout` describes. */
+	constructor(layout: EvalScopeLayout, environment: CapturedBinding) {
 		this.layout = layout;
-		const variable = builder.newVariable();
-		builder.write(variable, builder.emit(Op.Param, NO_SOURCE, 0));
-		this.#environment = { owner: builder, variable, key: "<eval environment>" };
+		this.#environment = environment;
 	}
 
-	at(
-		{ builder, locals }: Pick<NameUser, "builder" | "locals">,
-		index: number,
-		position: number,
-	): number {
+	at({ builder, captures }: NameUser, index: number, position: number): number {
 		return emitRuntime(builder, "rawContext", position, [
-			locals.take(this.#environment, position),
+			captures.read(this.#environment, position),
 			builder.number(index, position),
 		]);
 	}
@@ -122,26 +124,31 @@ export class CallerEnvironment {
 	}
 
 	/** What `name`, with its `#`, stands for in the classes around the caller. */
-	privateName(name: string): PrivateName | undefined {
+	privateName(name: string): PrivateName<CallerConstant> | undefined {
 		const found = this.layout.privateNames?.find((each) => `#${each.name}` === name);
 		if (found === undefined) return undefined;
 		const { index, methods } = found;
 		return {
-			key: {
-				read: (builder, locals, position) =>
-					this.at({ builder, locals }, index, position),
-			},
+			key: { name, index },
 			...(methods && {
-				functions: mapPrivateFunctions(methods, (cell) => ({
-					read: (builder, locals, position) =>
-						emitRuntime(builder, "readContext", position, [
-							this.at({ builder, locals }, cell.index, position),
-							builder.number(cell.slot, position),
-							emitString(builder, name, position),
-						]),
-				})),
+				functions: mapPrivateFunctions(methods, (cell) => ({ name, ...cell })),
 			}),
 		};
+	}
+
+	readConstant(
+		user: NameUser,
+		{ name, index, slot }: CallerConstant,
+		position: number,
+	): number {
+		const value = this.at(user, index, position);
+		if (slot === undefined) return value;
+		const { builder } = user;
+		return emitRuntime(builder, "readContext", position, [
+			value,
+			builder.number(slot, position),
+			emitString(builder, name, position),
+		]);
 	}
 
 	read(user: NameUser, { name, location }: EvalScopeBinding, position: number): number {

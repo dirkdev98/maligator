@@ -19,6 +19,8 @@ import { Rejection } from "./rejection.ts";
 
 export interface EmbedRead {
 	readonly end: number;
+	/** The offset in the module of the name of the function that it calls. */
+	readonly use: number;
 	readonly request: BoundEmbedRequest;
 }
 
@@ -73,6 +75,7 @@ export function bindModuleEmbeds(
 		readonly body: SealedBody;
 		readonly from: number;
 		readonly to: number;
+		readonly use: number;
 		readonly call: EmbedCall;
 	}> = [];
 	const pending: Array<{
@@ -183,6 +186,7 @@ export function bindModuleEmbeds(
 						body: written.body,
 						from: pc,
 						to: callPC + 1,
+						use,
 						call: {
 							kind,
 							start: span.start,
@@ -211,13 +215,13 @@ export function bindModuleEmbeds(
 	);
 	if (firstInvalid !== undefined) fail(firstInvalid.start, firstInvalid.message);
 	const reads = new Map<SealedBody, Map<number, EmbedRead>>();
-	for (const [index, { body, from, to }] of found.entries()) {
+	for (const [index, { body, from, to, use }] of found.entries()) {
 		let bodyReads = reads.get(body);
 		if (!bodyReads) {
 			bodyReads = new Map();
 			reads.set(body, bodyReads);
 		}
-		bodyReads.set(from, { end: to, request: requests[index]! });
+		bodyReads.set(from, { end: to, use, request: requests[index]! });
 	}
 	return { requests, reads };
 

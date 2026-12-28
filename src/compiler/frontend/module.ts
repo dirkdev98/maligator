@@ -78,6 +78,7 @@ import type {
 	GeneratedModule,
 	ModuleBodyPlacement,
 	ModulePlacement,
+	PlacedEmbed,
 } from "./module-emission.ts";
 import { enumFields, isEnumTable, moduleEnums } from "./module-enums.ts";
 import type { ModuleEnum } from "./module-enums.ts";
@@ -103,7 +104,7 @@ import {
 	modulePrimitive,
 } from "./module-object.ts";
 import type { ModuleObject } from "./module-object.ts";
-import { moduleRequires } from "./module-require.ts";
+import { moduleRequires, projectRequires } from "./module-require.ts";
 import { DEFAULT_LOCAL, NO_SLOT } from "./module-syntax.ts";
 import type { ModuleStatement } from "./module-syntax.ts";
 import { NameTable } from "./names.ts";
@@ -865,33 +866,6 @@ export function lowerModule(
 			: library !== undefined
 				? { kind: "ffi", library }
 				: undefined;
-	const placement: ModulePlacement = {
-		source: sourceFile(id),
-		runtimeImports: runtimeSource,
-		entry: isEntryRole(role) && !options.loaded,
-		meta,
-		templates,
-		generated,
-		requestLiterals: loaders.literals.size > 0 ? loaders.literals : undefined,
-		requireSites,
-		embeds:
-			embeds.reads.size > 0 ? { reads: embeds.reads, target: moduleTarget } : undefined,
-		validateJson:
-			generated?.kind === "data"
-				? (text) => {
-						const error = jsonErrorOffset(text, context.frontend);
-						if (error === undefined) return;
-						const { line, column } = locate(lineStarts(text), error);
-						diagnostics.push({
-							file: id,
-							line,
-							column: column + 1,
-							earlyError: { phase: "parse", name: "SyntaxError" },
-							message: "syntax error: invalid JSON",
-						});
-					}
-				: undefined,
-	};
 	const { createdRequires, literals } = loaders;
 	const sitesIn = declarationSites({
 		templates,
@@ -945,6 +919,25 @@ export function lowerModule(
 			continue;
 		targets.set(slot, moduleTarget(name));
 	}
+	const placedEmbeds = new Map<number, PlacedEmbed>();
+	for (const reads of embeds.reads.values())
+		for (const { end, use, request } of reads.values())
+			placedEmbeds.set(use, {
+				end,
+				name: request.local,
+				target: moduleTarget(request.local),
+				at: request.origin.start,
+			});
+	const placement: ModulePlacement = {
+		source: sourceFile(id),
+		runtimeImports: runtimeSource,
+		entry: isEntryRole(role) && !options.loaded,
+		meta,
+		templates,
+		generated,
+		requestLiterals: loaders.literals.size > 0 ? loaders.literals : undefined,
+		embeds: placedEmbeds.size > 0 ? placedEmbeds : undefined,
+	};
 
 	const constants: Array<ModuleConstant> = [];
 	for (const [item, expression] of constantData) {
@@ -1701,7 +1694,11 @@ export function lowerModule(
 	): LoweredFunction {
 		for (const stored of moduleBody === undefined ? [written] : written.functions)
 			verifyRestored(stored);
-		return lowerFunction(written, names, {
+		const projected =
+			requireSites === undefined
+				? written
+				: projectRequires(written, names, requireSites);
+		return lowerFunction(projected, names, {
 			family: name,
 			origin,
 			exported,
@@ -1714,10 +1711,26 @@ export function lowerModule(
 			),
 			createdRequires: loaders.createdRequires,
 			reject,
+			validateJson,
 			module: placement,
 			evalModuleScope: evalScope,
 			moduleBody,
 			functionName,
+			work: context.frontend?.families?.(),
+		});
+	}
+
+	/** Reports what is wrong with a text that a module with data has. */
+	function validateJson(text: string): void {
+		const error = jsonErrorOffset(text, context.frontend);
+		if (error === undefined) return;
+		const { line, column } = locate(lineStarts(text), error);
+		diagnostics.push({
+			file: id,
+			line,
+			column: column + 1,
+			earlyError: { phase: "parse", name: "SyntaxError" },
+			message: "syntax error: invalid JSON",
 		});
 	}
 

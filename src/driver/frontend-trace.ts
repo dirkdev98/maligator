@@ -6,6 +6,8 @@ import type {
 	GrammarGoal,
 	ScreenWork,
 } from "../compiler/frontend-profile.ts";
+import { addWork, newWork } from "../compiler/frontend/family.ts";
+import type { FamilyWork } from "../compiler/frontend/family.ts";
 import { addParseWork, noParseWork } from "../compiler/frontend/parse-work.ts";
 import type { ParseWork } from "../compiler/frontend/parse-work.ts";
 import type { SavedVersion } from "./protocol.ts";
@@ -75,6 +77,10 @@ export class SourceProfile implements FrontendProfile {
 
 	bodies(): ParseWork {
 		return (this.data.bodies ??= noParseWork());
+	}
+
+	families(): FamilyWork {
+		return (this.data.families ??= newWork());
 	}
 }
 
@@ -150,6 +156,15 @@ function bodyWork(
 		addParseWork(total, bodies);
 	}
 	return hasWork ? total : undefined;
+}
+
+function familyWork(
+	profiles: ReadonlyArray<FrontendSourceStats>,
+): FamilyWork | undefined {
+	const total = newWork();
+	for (const { families } of profiles)
+		if (families !== undefined) addWork(total, families);
+	return total.families > 0 ? total : undefined;
 }
 
 function phaseWork(profiles: ReadonlyArray<FrontendSourceStats>) {
@@ -234,6 +249,7 @@ export class FrontendTrace {
 		return {
 			...sourceWork([...discovery, ...jobs]),
 			bodies: bodyWork(jobs, this.#saved),
+			families: familyWork(jobs),
 			grammarTimeMs: {
 				discovery: phases.discovery.grammarTimeMs,
 				inline: phases.inline.grammarTimeMs,

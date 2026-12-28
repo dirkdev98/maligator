@@ -10,9 +10,7 @@ import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
 import { emitString } from "../string-emission.ts";
 import { HirOp } from "./hir.ts";
-import type { ModuleEmbeds } from "./module-embed.ts";
 import type { ModuleEnum } from "./module-enums.ts";
-import type { ModuleRequires } from "./module-require.ts";
 import type { ProgramBody } from "./module-syntax.ts";
 import type { ScriptPlacement } from "./script.ts";
 
@@ -24,12 +22,18 @@ export interface ModulePlacement {
 	readonly meta?: ModuleCell;
 	readonly generated?: GeneratedModule;
 	readonly requestLiterals?: ReadonlyMap<number, string>;
-	readonly requireSites?: ModuleRequires;
-	readonly validateJson?: (text: string) => void;
-	readonly embeds?: {
-		readonly reads: ModuleEmbeds["reads"];
-		readonly target: (name: string) => ModuleTarget;
-	};
+	/** The calls that the build answers, by where the name of the function in them is. */
+	readonly embeds?: ReadonlyMap<number, PlacedEmbed>;
+}
+
+/** A read of the file that such a call asked for, which takes the place of the call. */
+export interface PlacedEmbed {
+	/** The operation after the call. */
+	readonly end: number;
+	readonly name: string;
+	readonly target: ModuleTarget;
+	/** Where the call starts. */
+	readonly at: number;
 }
 
 export type GeneratedModule =

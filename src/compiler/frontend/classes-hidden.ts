@@ -1,68 +1,54 @@
-import type { CaptureBinding } from "../capture-transport.ts";
-import type { PrivateFunctions } from "../class-emission.ts";
-import { NO_SOURCE, Op } from "../ir.ts";
+import { directSource } from "../capture-transport.ts";
+import type { CaptureTransport, OwnBinding } from "../capture-transport.ts";
+import { NO_SOURCE } from "../ir.ts";
 import type { LoweredFamily } from "../lowered-declaration.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
-import type { EvalCell, EvalLayout } from "./dynamic-scope.ts";
+import { emitString } from "../string-emission.ts";
+import type { HiddenBinding, PrivateName } from "./family.ts";
+import { BodyReader, HirOp, operationSet } from "./hir.ts";
 import type { FunctionHir } from "./hir.ts";
-import type { Locals, OuterLocal } from "./locals.ts";
-import type { OuterAnswer } from "./outer-uses.ts";
+import type { NameTable } from "./names.ts";
 
-/** A constant that only code of the compiler can name. */
-export interface HiddenValue {
-	/** Reads it in the function of `locals`, which can be one in that which has it. */
-	read(builder: SsaBuilder, locals: Locals, position: number): number;
+/** Reads a constant that this function has, or that it holds. */
+export function readHidden(
+	builder: SsaBuilder,
+	captures: CaptureTransport,
+	{ name, binding, place }: HiddenBinding,
+	position: number,
+): number {
+	const value = captures.read(binding, position);
+	return place === undefined
+		? value
+		: emitRuntime(builder, "readContext", position, [
+				value,
+				builder.number(place, position),
+				emitString(builder, name, position),
+			]);
 }
 
-/**
- * A constant that a class or an object has for the functions in it and that the source has no
- * name for, such as a computed key or the object that `super` starts from.
- */
-export class HiddenBinding implements HiddenValue {
-	readonly name: string;
-	/** Its variable, or the one that holds the context with it. */
-	readonly variable: CaptureBinding;
-	/** Which one it is in that context. */
-	readonly #place: number | undefined;
+/** Such a constant in the function that has it. */
+export interface OwnHidden {
+	readonly hidden: HiddenBinding;
+	/** What gets the value, for one that isn't in a cell. */
+	readonly own: OwnBinding | undefined;
+}
 
-	constructor(name: string, variable: CaptureBinding, place?: number) {
-		this.name = name;
-		this.variable = variable;
-		this.#place = place;
-	}
-
-	/** Whether code can use it before it has a value, which that code then finds out. */
-	get isCell(): boolean {
-		return this.#place !== undefined;
-	}
-
-	/** Where one that is in a cell is. */
-	get cell(): EvalCell {
-		if (this.#place === undefined) throw new Error(`${this.name} has no cell`);
-		return { context: this.variable, slot: this.#place };
-	}
-
-	initialize(builder: SsaBuilder, value: number): void {
-		const { variable } = this.variable;
-		if (this.#place === undefined) builder.write(variable, value);
-		else
-			emitRuntime(builder, "initializeContext", NO_SOURCE, [
-				builder.read(variable, NO_SOURCE),
-				builder.number(this.#place, NO_SOURCE),
-				value,
-			]);
-	}
-
-	read(builder: SsaBuilder, locals: Locals, position: number): number {
-		if (this.#place === undefined) return locals.take(this.variable, position);
-		const name = builder.emit(Op.String, position, builder.propertyName(this.name));
-		return emitRuntime(builder, "readContext", position, [
-			locals.take(this.variable, position),
-			builder.number(this.#place, position),
-			name,
+/** Gives a constant its value, ahead of all code that reads it other than from a cell. */
+export function initializeHidden(
+	builder: SsaBuilder,
+	captures: CaptureTransport,
+	{ hidden, own }: OwnHidden,
+	value: number,
+): void {
+	const { binding, place } = hidden;
+	if (own !== undefined) own.source = directSource(value);
+	else
+		emitRuntime(builder, "initializeContext", NO_SOURCE, [
+			captures.read(binding, NO_SOURCE),
+			builder.number(place!, NO_SOURCE),
+			value,
 		]);
-	}
 }
 
 /** What a function has of its own for all classes in it, and what those say of it. */
@@ -80,74 +66,69 @@ export class ClassNames {
 	}
 }
 
-/** What a private name of a class stands for. */
-export interface PrivateName<Value extends HiddenValue = HiddenValue> {
-	/** The name of a field, or the brand of the objects that have the functions. */
-	readonly key: Value;
-	readonly functions?: PrivateFunctions<Value>;
-}
-
 /** The private names of a class for the code that is in it. */
 export interface PrivateNamesOf {
 	/** Where the class starts in its function. */
 	readonly start: number;
 	/** Whether the class has a name, which has a scope that starts there too. */
 	readonly hasName: boolean;
-	readonly privates: ReadonlyMap<string, PrivateName<HiddenBinding>>;
+	readonly privates: ReadonlyMap<string, PrivateName>;
 }
 
-/** What a function is to the class or object that has it. */
-export interface ClassFunction {
-	readonly constructorKind?: "base" | "derived";
-	/** The object that `super` starts from. A constructor finds it by itself. */
-	readonly home?: HiddenBinding;
-	/** The brand that all objects have that the function is called on. */
-	readonly brand?: HiddenBinding | undefined;
-	/** What a constructor gives its object besides what its own code does. */
-	readonly instance?: InstanceElements;
-	/** The name of its class for the code in that, which a constructor can also find by itself. */
-	readonly ownClass?: OuterLocal | undefined;
+const NO_NAMES: ReadonlySet<string> = new Set();
+const PRIVATE_NAMES = operationSet([
+	HirOp.ClassBody,
+	HirOp.EndClass,
+	HirOp.PrivateMember,
+	HirOp.PrivateKey,
+	HirOp.Function,
+]);
+const freeNames = new WeakMap<FunctionHir, ReadonlySet<string>>();
+
+/** The private names, each with its `#`, that a function takes from the classes around it. */
+export function freePrivateNames(
+	written: FunctionHir,
+	names: NameTable,
+): ReadonlySet<string> {
+	const pending = [written];
+	for (let at = pending.at(-1); at !== undefined; at = pending.at(-1)) {
+		const { length } = pending;
+		if (!freeNames.has(at))
+			for (const each of at.functions) if (!freeNames.has(each)) pending.push(each);
+		if (pending.length > length) continue;
+		if (!freeNames.has(at)) freeNames.set(at, findFreeNames(at, names));
+		pending.pop();
+	}
+	return freeNames.get(written)!;
 }
 
-export interface InstanceElements {
-	/** Where the class starts. */
-	readonly position: number;
-	/** What says that the object has the private methods. */
-	readonly brand: HiddenBinding | undefined;
-	readonly fields: ReadonlyArray<ClassField>;
-}
-
-/** A field of a class. Its positions are those in the module. */
-export interface ClassField {
-	readonly start: number;
-	readonly end: number;
-	/** What an anonymous function in it is called, which for a computed key only running it tells. */
-	readonly name: string | undefined;
-	/** The value of a computed key, or a private name. */
-	readonly key: HiddenBinding | undefined;
-	readonly isPrivate: boolean;
-	/** The code of its value, for one that each object has. */
-	readonly value: FieldCode | undefined;
-}
-
-/** The code of a value that each new object gets, which a constructor runs as a part of itself. */
-export interface FieldCode {
-	readonly written: FunctionHir;
-	readonly origin: number;
-	readonly answers: ReadonlyArray<OuterAnswer>;
-	/** The code that has the class, and not that of the constructor. */
-	readonly scope: PrivateScope;
-	/** The operation there that has the value. */
-	readonly pc: number;
-}
-
-/** Where the private names of the classes around some code are. */
-export interface PrivateScope {
-	/** The classes that are open in it, from the outside in. */
-	readonly classes: ReadonlyArray<PrivateNamesOf>;
-	readonly privatesAround: PrivateScope | undefined;
-	/** The operation there that has this code, if that or code in it has a direct `eval`. */
-	readonly madeAt: number | undefined;
-	/** Adds to `layout` what an `eval` at its operation `at` can name of it. */
-	show(layout: EvalLayout, at: number, isCurrent: boolean): void;
+/** Does so for a function whose own functions are known. */
+function findFreeNames(
+	{ body, functions }: FunctionHir,
+	names: NameTable,
+): ReadonlySet<string> {
+	const reader = new BodyReader(body, names);
+	let used: Set<string> | undefined;
+	/** For each class that is open: its names, and those that the code around it uses. */
+	const classes: Array<{ declared: Set<string>; around: Set<string> | undefined }> = [];
+	while (reader.nextOf(PRIVATE_NAMES)) {
+		const { op, operand } = reader;
+		if (op === HirOp.ClassBody) {
+			classes.push({ declared: new Set(), around: used });
+			used = undefined;
+		} else if (op === HirOp.EndClass) {
+			const { declared, around } = classes.pop()!;
+			const inside: Set<string> | undefined = used;
+			used = around;
+			// A class can use a name ahead of its declaration.
+			for (const name of inside ?? NO_NAMES)
+				if (!declared.has(name)) (used ??= new Set()).add(name);
+		} else if (op === HirOp.PrivateMember)
+			classes.at(-1)!.declared.add(reader.name(operand));
+		else if (op === HirOp.PrivateKey) (used ??= new Set()).add(reader.name(operand));
+		else
+			for (const name of freeNames.get(functions[operand]!)!)
+				(used ??= new Set()).add(name);
+	}
+	return used ?? NO_NAMES;
 }

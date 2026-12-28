@@ -1,23 +1,30 @@
-import type { CaptureBinding } from "../capture-transport.ts";
-import { emitClassPrototype } from "../class-emission.ts";
+import { directSource } from "../capture-transport.ts";
+import type { CapturedBinding, CaptureTransport } from "../capture-transport.ts";
+import { bindSuperReceiver, emitClassPrototype } from "../class-emission.ts";
 import {
 	captureInvocation,
 	emitInvocationValue,
 	emitReceiver,
+	readReceiverContext,
 	requireReceiver,
 } from "../invocation-emission.ts";
 import { Op } from "../ir.ts";
 import type { SsaBuilder } from "../ssa.ts";
-import type { ClassFunction, HiddenBinding } from "./classes-hidden.ts";
-import type { EvalCell } from "./dynamic-scope.ts";
-import { BodyFlag } from "./hir.ts";
+import { readHidden } from "./classes-hidden.ts";
+import type {
+	CapturedCell,
+	Constructed,
+	FamilyMember,
+	HiddenBinding,
+	InheritedInvocation,
+} from "./family.ts";
+import { BodyFlag, INVOCATION_FLAGS } from "./hir.ts";
 import type { Locals } from "./locals.ts";
 
 /** What `Invocation` has to know of the function that it is of. */
 export interface Invoked {
-	/** That of the function around it. */
-	readonly around: Invocation | undefined;
 	readonly builder: SsaBuilder;
+	readonly captures: CaptureTransport;
 	readonly locals: Locals;
 	/** Its `BodyFlag` bits. */
 	readonly flags: number;
@@ -25,14 +32,18 @@ export interface Invoked {
 	readonly isProgram: boolean;
 	readonly script: boolean;
 	/** What it is to a class or to an object with methods. */
-	readonly member?: ClassFunction | undefined;
+	readonly member: FamilyMember | undefined;
+	/** What an arrow function has of the function around it. */
+	readonly inherited: InheritedInvocation | undefined;
 	/** The local with the `this` of a derived constructor. */
-	readonly receiverSlot?: number | undefined;
+	readonly receiverSlot: number | undefined;
 	/** For the code of a direct `eval`: what it has of the function that calls it. */
-	readonly caller?: {
-		readonly receiver: (position: number) => number | undefined;
-		readonly newTarget: (position: number) => number;
-	};
+	readonly caller:
+		| {
+				readonly receiver: (position: number) => number | undefined;
+				readonly newTarget: (position: number) => number;
+		  }
+		| undefined;
 }
 
 /** The class whose static elements run, which is their `this`. */
@@ -42,19 +53,27 @@ export interface StaticReceiver {
 	readonly binding: HiddenBinding;
 }
 
+/** What a binding for the functions in this one is called, by what it has of the call. */
+const KEYS = {
+	receiver: "this",
+	newTarget: "<new.target>",
+	callee: "<callee>",
+} as const;
+
 /**
  * What a function reads of the call that runs it: `this`, `new.target`, the function itself and
  * where `super` looks. An arrow function has those of the function around it, which takes them
- * out of its call at its entry once something in it needs them. Only a function that uses any of
- * it has one.
+ * out of its call at its entry for the ones that need them. Only a function that uses any of it
+ * has one.
  */
 export class Invocation {
 	readonly #invoked: Invoked;
 	/** Whether its `this` is what it is called on. */
 	readonly #hasOwn: boolean;
-	#receiver: CaptureBinding | undefined;
-	#target: CaptureBinding | undefined;
-	#callee: CaptureBinding | undefined;
+	/** The object that sloppy code has made of its `this`. */
+	#boxed: CapturedBinding | undefined;
+	/** What the functions in this one take of the call. */
+	readonly #kept = new Map<keyof typeof KEYS, CapturedBinding>();
 	/** Set while the code of a static element runs as a part of the function. */
 	#static: StaticReceiver | undefined;
 
@@ -65,31 +84,26 @@ export class Invocation {
 
 	/** Makes `this` an object once, at the start, for all of the code that shares it. */
 	box(position: number): void {
-		const { builder } = this.#invoked;
-		const variable = builder.newVariable();
-		builder.write(variable, emitReceiver(builder, "sloppy", position));
-		this.#receiver = { owner: builder, variable, key: "<receiver>" };
+		const { builder, captures } = this.#invoked;
+		const value = emitReceiver(builder, "sloppy", position);
+		this.#boxed = captures.declare("<receiver>", directSource(value)).reference;
 	}
 
 	receiver(position: number): number {
-		const { builder, locals, script, caller } = this.#invoked;
+		const { builder, captures, script, caller, inherited, receiverSlot } = this.#invoked;
 		if (this.#static !== undefined) return this.#static.value;
-		const owner = this.#hasOwn ? this : this.#owner();
-		if (owner === undefined)
+		if (!this.#hasOwn && inherited === undefined)
 			return (
 				caller?.receiver(position) ??
 				emitReceiver(builder, script ? "global" : "absent", position)
 			);
-		if (owner.#static !== undefined)
-			return owner.#static.binding.read(builder, locals, position);
-		if (owner.#isDerived)
+		if (receiverSlot !== undefined || inherited?.receiver?.kind === "derived")
 			return requireReceiver(builder, this.rawReceiver(position), position);
-		if (owner === this && this.#receiver === undefined)
-			return emitReceiver(builder, "direct", position);
-		return locals.take(
-			(owner.#receiver ??= owner.#captured("this", "receiver")),
-			position,
-		);
+		if (inherited !== undefined)
+			return captures.read(needed(inherited.receiver, "`this`").binding, position);
+		return this.#boxed === undefined
+			? emitReceiver(builder, "direct", position)
+			: captures.read(this.#boxed, position);
 	}
 
 	/** Has the code that comes next run with a class for its `this`. Returns what it had before. */
@@ -99,124 +113,183 @@ export class Invocation {
 		return before;
 	}
 
-	/** Whether the code that runs now is that of a static element. */
-	get isStatic(): boolean {
-		return this.#static !== undefined;
+	/** Whether the code that runs now is the value of a field or a static element of a class. */
+	get isInitializer(): boolean {
+		return this.#static !== undefined || this.#invoked.inherited?.isInitializer === true;
 	}
 
 	/** Whether the `this` here is one that code of the program has, and not that of its caller. */
 	get isOwned(): boolean {
-		return this.#receiverOwner !== undefined;
+		return (
+			this.#hasOwn || this.#static !== undefined || this.#invoked.inherited !== undefined
+		);
 	}
 
 	/** Whether `super.name` has an object to look in. */
 	get hasSuperHome(): boolean {
-		const owner = this.#receiverOwner;
-		if (owner === undefined) return false;
-		const { member } = owner.#invoked;
+		const { member, inherited } = this.#invoked;
 		return (
-			owner.#static !== undefined ||
+			this.#static !== undefined ||
 			member?.home !== undefined ||
-			member?.constructorKind !== undefined
+			member?.constructorKind !== undefined ||
+			inherited?.home !== undefined
 		);
 	}
 
 	/** The cell with the `this` of a derived constructor, which `super()` still has to give one. */
-	get receiverCell(): EvalCell | undefined {
-		const owner = this.#receiverOwner;
-		if (owner === undefined || owner.#static !== undefined) return undefined;
-		const { locals, receiverSlot } = owner.#invoked;
-		return receiverSlot === undefined ? undefined : locals.cell(receiverSlot);
-	}
-
-	/** The constructor around this code that `super()` is a call of, which can be this function. */
-	get constructed(): ClassFunction {
-		return this.#derived().#invoked.member!;
+	get receiverCell(): CapturedCell | undefined {
+		const { locals, receiverSlot, inherited } = this.#invoked;
+		if (this.#static !== undefined) return undefined;
+		if (receiverSlot !== undefined) return locals.cell(receiverSlot);
+		const receiver = inherited?.receiver;
+		return receiver?.kind === "derived" && receiver.place !== undefined
+			? { context: receiver.binding, place: receiver.place }
+			: undefined;
 	}
 
 	/** The `this` of a derived constructor as it is, also while it has none yet. */
 	rawReceiver(position: number): number {
-		const { locals, receiverSlot } = this.#derived().#invoked;
-		return this.#invoked.locals.readReceiver(locals, receiverSlot!, position);
+		const { builder, captures, locals, receiverSlot, inherited } = this.#invoked;
+		if (receiverSlot !== undefined) return locals.readReceiver(receiverSlot, position);
+		const { binding, place } = derived(inherited);
+		const value = captures.read(binding, position);
+		return place === undefined
+			? value
+			: readReceiverContext(builder, value, place, position);
 	}
 
 	/** Gives the derived constructor the object that `super()` returned. */
 	bindReceiver(value: number, position: number): void {
-		const { locals, receiverSlot } = this.#derived().#invoked;
-		this.#invoked.locals.bindReceiver(locals, receiverSlot!, value, position);
+		const { builder, captures, locals, receiverSlot, inherited } = this.#invoked;
+		if (receiverSlot !== undefined) {
+			locals.bindReceiver(receiverSlot, value, position);
+			return;
+		}
+		const { binding, place } = derived(inherited);
+		if (place === undefined)
+			throw new Error("An arrow function with a `super()` has a copy of `this`");
+		bindSuperReceiver(builder, captures.read(binding, position), place, value, position);
 	}
 
 	/** The object that a `super` here reads the prototype of. */
 	superHome(position: number): number {
-		const { builder, locals } = this.#invoked;
+		const { builder, captures, member, inherited } = this.#invoked;
 		if (this.#static !== undefined) return this.#static.value;
-		const owner = this.#hasOwn ? this : this.#owner();
-		if (owner === undefined) throw new Error("A `super` has no function that it is of");
-		const home = owner.#static?.binding ?? owner.#invoked.member?.home;
-		return home === undefined
+		const home =
+			inherited === undefined
+				? (member?.home ?? "prototype")
+				: needed(inherited.home, "`super`");
+		return home === "prototype"
 			? emitClassPrototype(builder, this.callee(position), position)
-			: home.read(builder, locals, position);
+			: readHidden(builder, captures, home, position);
 	}
 
 	/** The brand that `this` has wherever the code here runs, if any. */
 	get brand(): HiddenBinding | undefined {
-		if (this.#static !== undefined) return undefined;
-		const owner = this.#hasOwn ? this : this.#owner();
-		if (owner === undefined || owner.#static !== undefined) return undefined;
-		return owner.#invoked.member?.brand;
+		const { member, inherited } = this.#invoked;
+		return this.#static === undefined ? (inherited ?? member)?.brand : undefined;
 	}
 
 	/** The function that is called, which for an arrow function is the one around it. */
 	callee(position: number): number {
-		const { builder, locals } = this.#invoked;
-		if (this.#hasOwn) return emitInvocationValue(builder, "callee", position);
-		const owner = this.#owner()!;
-		return locals.take(
-			(owner.#callee ??= owner.#captured("<callee>", "callee")),
-			position,
-		);
+		const { builder, captures, inherited } = this.#invoked;
+		return this.#hasOwn
+			? emitInvocationValue(builder, "callee", position)
+			: captures.read(needed(inherited?.callee, "the constructor"), position);
+	}
+
+	/** Where the functions in this one find what `callee` gives. */
+	get sharedCallee(): CapturedBinding {
+		return this.#hasOwn
+			? this.#keep("callee")
+			: needed(this.#invoked.inherited?.callee, "the constructor");
 	}
 
 	newTarget(position: number): number {
-		const { builder, locals, flags, caller } = this.#invoked;
+		const { builder, captures, flags, caller, inherited } = this.#invoked;
+		if (!this.#hasOwn)
+			return inherited === undefined
+				? (caller?.newTarget(position) ?? builder.emit(Op.Undefined, position))
+				: captures.read(needed(inherited.newTarget, "`new.target`"), position);
 		// What resumes a function passes the value that it sends where `new.target` was.
 		const isLost = (flags & (BodyFlag.async | BodyFlag.generator)) !== 0;
-		if (this.#hasOwn && !isLost)
-			return emitInvocationValue(builder, "newTarget", position);
-		const owner = this.#hasOwn ? this : this.#owner();
-		return owner === undefined
-			? (caller?.newTarget(position) ?? builder.emit(Op.Undefined, position))
-			: locals.take(
-					(owner.#target ??= owner.#captured("<new.target>", "newTarget")),
-					position,
-				);
+		return isLost
+			? captures.read(this.#keep("newTarget"), position)
+			: emitInvocationValue(builder, "newTarget", position);
 	}
 
-	get #receiverOwner(): Invocation | undefined {
-		return this.#hasOwn || this.#static !== undefined ? this : this.#owner();
+	/**
+	 * What an arrow function with the `BodyFlag` bits `flags` has of this, or undefined if that is
+	 * the `this` of the program. The flags say what it uses, itself or in an arrow function in it.
+	 * `constructed` is what a `super()` in this function does, for one that can have it, and the
+	 * code that makes the arrow function can be a part of a class that `isInitializer`.
+	 */
+	inherit(
+		flags: number,
+		constructed: Constructed | undefined,
+		isInitializer: boolean,
+	): InheritedInvocation | undefined {
+		if (!this.isOwned) return undefined;
+		const { locals, receiverSlot, member, inherited } = this.#invoked;
+		const found: {
+			-readonly [Field in keyof InheritedInvocation]: InheritedInvocation[Field];
+		} = {};
+		if (isInitializer && (flags & BodyFlag.containsDirectEval) !== 0)
+			found.isInitializer = true;
+		if ((flags & INVOCATION_FLAGS) === 0) return found;
+		if (this.#static !== undefined) {
+			const { binding } = this.#static;
+			if ((flags & BodyFlag.readsReceiver) !== 0)
+				found.receiver = { kind: "value", binding: binding.binding };
+			if ((flags & BodyFlag.superProperty) !== 0) found.home = binding;
+			return found;
+		}
+		const callsSuper = (flags & BodyFlag.superCall) !== 0 && constructed !== undefined;
+		if (callsSuper) found.constructed = constructed;
+		if (callsSuper || (flags & BodyFlag.readsReceiver) !== 0) {
+			found.receiver =
+				inherited === undefined
+					? receiverSlot === undefined
+						? { kind: "value", binding: this.#boxed ?? this.#keep("receiver") }
+						: { kind: "derived", ...locals.shareReceiver(receiverSlot) }
+					: inherited.receiver;
+			const { brand } = this;
+			if (brand !== undefined) found.brand = brand;
+		}
+		if (callsSuper || (flags & BodyFlag.readsNewTarget) !== 0)
+			found.newTarget =
+				inherited === undefined ? this.#keep("newTarget") : inherited.newTarget;
+		if (callsSuper || (flags & BodyFlag.superProperty) !== 0)
+			found.home =
+				inherited === undefined
+					? (member?.home ??
+						(member?.constructorKind === undefined ? undefined : "prototype"))
+					: inherited.home;
+		if (callsSuper || found.home === "prototype") found.callee = this.sharedCallee;
+		return found;
 	}
 
-	/** The function around this one that has a `this`, which for one with static elements is theirs. */
-	#owner(): Invocation | undefined {
-		let { around } = this.#invoked;
-		while (around !== undefined && !around.#hasOwn && around.#static === undefined)
-			around = around.#invoked.around;
-		return around;
+	#keep(field: keyof typeof KEYS): CapturedBinding {
+		const known = this.#kept.get(field);
+		if (known !== undefined) return known;
+		const { builder, captures } = this.#invoked;
+		const value = captureInvocation(builder, field);
+		const { reference } = captures.declare(KEYS[field], directSource(value));
+		this.#kept.set(field, reference);
+		return reference;
 	}
+}
 
-	get #isDerived(): boolean {
-		return this.#invoked.receiverSlot !== undefined;
-	}
+/** What the function around an arrow function gave it, as it says that it uses that. */
+function needed<Value>(value: Value | undefined, name: string): Value {
+	if (value === undefined)
+		throw new Error(`An arrow function uses ${name} and doesn't have it`);
+	return value;
+}
 
-	#derived(): Invocation {
-		const owner = this.#hasOwn ? this : this.#owner();
-		if (owner === undefined || !owner.#isDerived)
-			throw new Error("A `super()` has no derived constructor around it");
-		return owner;
-	}
-
-	#captured(key: string, field: "receiver" | "newTarget" | "callee"): CaptureBinding {
-		const { builder } = this.#invoked;
-		return { owner: builder, variable: captureInvocation(builder, field), key };
-	}
+function derived(inherited: InheritedInvocation | undefined) {
+	const receiver = inherited?.receiver;
+	if (receiver?.kind !== "derived")
+		throw new Error("A `super()` has no derived constructor around it");
+	return receiver;
 }

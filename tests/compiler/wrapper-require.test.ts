@@ -93,6 +93,18 @@ test("captures module.require for typeof and new without linking a request", () 
 	expect(inputs.imports).toEqual([]);
 });
 
+test("a function around the one that reads module.require holds only require for that", () => {
+	const source =
+		"exports.open = function open() { return () => typeof module.require; };";
+	const wrapper = lower(source).declarations.find(({ name }) => name === "<commonjs>")!;
+	for (const family of ["<commonjs>/open", "<commonjs>/open/<arrow 1>"]) {
+		const { bindings } = wrapper.families.get(family)!.ir;
+		// What comes from further out has the function that it is of ahead of its name.
+		const held = new Set(bindings.map((binding) => binding.split("\0").at(-1)));
+		expect([...held]).toEqual(["require"]);
+	}
+});
+
 test("an optional module.require links its request without a control-flow join", () => {
 	const { declarations, inputs } = lower("module?.require('parcel');");
 	const wrapper = declarations.find(({ name }) => name === "<commonjs>")!;

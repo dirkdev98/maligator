@@ -689,6 +689,20 @@ test.for([
 	},
 );
 
+test.for<[string, () => unknown, () => unknown, string]>([
+	["the value from before if what it gets next throws", fail, () => {}, "old"],
+	["its new value if what comes after that throws", () => "new", fail, "new"],
+])("a handler finds in a variable %s", ([, make, use, expected]) => {
+	const source =
+		'function f(make, use) { let lid = "old"; try { lid = make(); use(); } catch { return lid; } }';
+	const [fn] = loweredFunctions(source);
+	expect(evaluated(fn!, [make, use])).toBe(expected);
+});
+
+function fail(): never {
+	throw new Error("full");
+}
+
 test("a default that a `with` has as `undefined` is read before the next element", () => {
 	const source = `function f(shelf, crates) {
 		with (shelf) { const [lid = undefined, crate] = crates; return lid }

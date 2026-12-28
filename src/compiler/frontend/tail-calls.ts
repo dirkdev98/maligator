@@ -1,4 +1,14 @@
-import { BodyFlag, BodyReader, Header, HirOp, LocalKind } from "./hir.ts";
+import {
+	BodyFlag,
+	BodyReader,
+	Header,
+	HirOp,
+	INVOCATION_FLAGS,
+	LocalKind,
+	OperandKind,
+	OPERATIONS,
+	operationSet,
+} from "./hir.ts";
 import type { FunctionHir } from "./hir.ts";
 import type { NameTable } from "./names.ts";
 import { Consumers } from "./outer-uses.ts";
@@ -14,18 +24,18 @@ export type TailCalls = ReadonlyMap<number, number>;
  * The tail calls of a strict function that is an expression, or undefined if it has none. `isSelf`
  * says whether the binding that a use has for its operand always is the function itself.
  */
-export function tailCalls(
+function tailCalls(
 	written: FunctionHir,
 	names: NameTable,
 	isSelf: (operand: number) => boolean,
 ): TailCalls | undefined {
 	const reader = new BodyReader(written.body, names);
-	// What it reads of its invocation has to stay that of the first call. An arrow function has
-	// none of its own.
-	const invocation =
-		reader.header(Header.flags) & (BodyFlag.readsInvocation | BodyFlag.arrow);
-	if (invocation === BodyFlag.readsInvocation || !mayCallItself(reader, isSelf))
-		return undefined;
+	// What it reads of its call has to stay that of the first one. An arrow function has none.
+	const flags = reader.header(Header.flags);
+	const readsCall =
+		(flags & BodyFlag.arrow) === 0 &&
+		(flags & (INVOCATION_FLAGS | BodyFlag.arguments)) !== 0;
+	if (readsCall || !mayCallItself(reader, isSelf)) return undefined;
 	/** By the index of a call of the function: where it has the name of that. */
 	const calls = new Map<number, number>();
 	/** By the operation that ends a region of a value: the one that starts it. */
@@ -86,6 +96,62 @@ export function tailCalls(
 		}
 	}
 	return tails.size > 0 ? tails : undefined;
+}
+
+/** What only starting the function anew gets right. */
+const NEEDS_CALL =
+	BodyFlag.async |
+	BodyFlag.generator |
+	BodyFlag.restParameter |
+	BodyFlag.containsDirectEval;
+
+/**
+ * The tail calls of a function that finds itself by its own name, or by the constant `self`
+ * around it that always is this function. Everything else can call it by a name that changes.
+ */
+export function selfTails(
+	written: FunctionHir,
+	names: NameTable,
+	self: { readonly name: string; readonly slot?: number } | undefined,
+): TailCalls | undefined {
+	const flags = written.body[Header.flags]!;
+	if ((flags & BodyFlag.strict) === 0 || (flags & NEEDS_CALL) !== 0) return undefined;
+	const reader = new BodyReader(written.body, names);
+	return tailCalls(written, names, (operand) =>
+		operand < 0 ? ~operand === self?.slot : reader.localKind(operand) === LocalKind.self,
+	);
+}
+
+/** The operations that have something to do once a call after them returns. */
+const PROTECTS = operationSet([
+	HirOp.Try,
+	HirOp.ForIn,
+	HirOp.ForOf,
+	HirOp.ForAwaitOf,
+	HirOp.Using,
+	HirOp.AwaitUsing,
+]);
+
+/** Whether only the calls among `tails` use the name of the outer `slot`, so nothing reads it. */
+export function isOnlyTail(
+	{ body }: FunctionHir,
+	names: NameTable,
+	slot: number,
+	tails: TailCalls,
+): boolean {
+	const reader = new BodyReader(body, names);
+	while (reader.next()) {
+		const { op, operand, pc } = reader;
+		// A call in one of these stays a call.
+		if (PROTECTS[op] === 1) return false;
+		if (
+			operand === ~slot &&
+			OPERATIONS[op]!.operand === OperandKind.binding &&
+			!tails.has(pc)
+		)
+			return false;
+	}
+	return true;
 }
 
 /** Whether the function has itself for one of its bindings, which saves the look at its code. */

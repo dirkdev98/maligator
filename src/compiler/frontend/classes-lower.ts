@@ -1,4 +1,5 @@
-import { settleCapture, tieCapture } from "../capture-transport.ts";
+import { directSource } from "../capture-transport.ts";
+import type { CapturedBinding, CaptureTransport } from "../capture-transport.ts";
 import {
 	beginClass,
 	emitClassBrand,
@@ -16,38 +17,60 @@ import { NO_SOURCE, Op } from "../ir.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
 import { emitString } from "../string-emission.ts";
-import { HiddenBinding } from "./classes-hidden.ts";
-import type {
-	ClassField,
-	ClassFunction,
-	ClassNames,
-	FieldCode,
-	InstanceElements,
-	PrivateName,
-	PrivateScope,
-} from "./classes-hidden.ts";
+import { initializeHidden, readHidden } from "./classes-hidden.ts";
+import type { ClassNames, OwnHidden } from "./classes-hidden.ts";
 import type { Invocation } from "./classes-invocation.ts";
 import { ArrayEmission, arrayEntries } from "./expressions-array.ts";
-import { ClassFlag, Header, HirOp, MemberFlag, MemberKind } from "./hir.ts";
+import type {
+	FamilyMember,
+	FieldCode,
+	HiddenBinding,
+	InstanceElements,
+	InstanceField,
+	PrivateName,
+} from "./family.ts";
+import { ClassFlag, HirOp, MemberFlag, MemberKind } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
 import type { Locals } from "./locals.ts";
 
 /** Stands for an operation or a local where there is none. */
 const NONE = -1;
 
-/** The function that a class is a part of. `Made` is a function that it starts to make. */
-export interface ClassCode<Made> {
+/** What the constructor of a class has of that besides being a member of it. */
+export interface OwnClass {
+	/** The local that has the class for the code in it, or -1. The constructor is that itself. */
+	readonly local: number;
+	/** Which functions have the values of its fields, by `FieldCode.index`. */
+	readonly fields: ReadonlyArray<number>;
+}
+
+/** The function that a class is a part of. */
+export interface ClassCode {
 	readonly builder: SsaBuilder;
 	readonly reader: BodyReader;
+	readonly captures: CaptureTransport;
 	readonly locals: Locals;
 	/** The offset in the module that its positions count from. */
 	readonly origin: number;
+	/** The same for a `ParentOffset` of its functions. */
+	readonly parentOrigin: number;
 	readonly invocation: Invocation;
 	readonly names: ClassNames;
-	/** Starts with the function of the operation at `pc`, called `name` in a family of that `label`. */
-	member(pc: number, label: string, name: string, member: ClassFunction): Made;
-	/** The code of the operation at `pc`, which a constructor makes a part of itself. */
-	field(pc: number): FieldCode;
+	/**
+	 * Makes a closure of the function of the operation at `pc`, called `name` in a family of that
+	 * `label`.
+	 */
+	member(
+		pc: number,
+		label: string,
+		name: string,
+		member: FamilyMember,
+		ownClass?: OwnClass,
+	): number;
+	/** The index of the function that the operation at `pc` makes. */
+	writtenAt(pc: number): number;
+	/** What the code of that function gets, which is a field of the class in the local `ownClass`. */
+	field(pc: number, index: number, ownClass: number): FieldCode;
 	/** Whether the function at index `written` of those in the function has no name of its own. */
 	isAnonymous(written: number): boolean;
 	/** Gives the `var`s of the static block that starts at `start` in the function their first value. */
@@ -55,11 +78,10 @@ export interface ClassCode<Made> {
 }
 
 /**
- * What the lowering of a class or of the elements of an object waits for: a function that has to
- * be there, whose value comes back, or the code from an operation on, up to the end of its
- * region, whose value comes back too.
+ * The definition of a class, which stops for the code from an operation on, up to the end of its
+ * region, and goes on with the value of that.
  */
-export type ClassTask<Made> = Generator<Made | number, void, number>;
+export type ClassTask = Generator<number, void, number>;
 
 /** What a function or class without a name of its own is called. */
 export interface InferredName {
@@ -88,7 +110,7 @@ interface Element {
 
 interface PrivateFunction {
 	readonly element: Element;
-	readonly binding: HiddenBinding;
+	readonly binding: OwnHidden;
 	readonly brand: HiddenBinding | undefined;
 }
 
@@ -97,9 +119,9 @@ interface PrivateFunction {
  * them in: all computed keys first, then the constructor and the methods, then the static
  * elements. The fields of its objects are left to the constructor.
  */
-export class OpenClass<Made> {
+export class OpenClass {
 	/** What a private name in the class stands for. What it extends doesn't have those yet. */
-	readonly privates = new Map<string, PrivateName<HiddenBinding>>();
+	readonly privates = new Map<string, PrivateName>();
 	/** Where it starts in the function. */
 	readonly start: number;
 	/** The operation that ends the class. */
@@ -112,18 +134,18 @@ export class OpenClass<Made> {
 	field: InferredName | undefined;
 	/** The class itself, once it is there. */
 	value = NONE;
-	readonly #code: ClassCode<Made>;
+	readonly #code: ClassCode;
 	readonly #start: number;
 	readonly #index: number;
 	readonly #inferred: InferredName;
 	/** The local with its name for the code in it. */
 	#local = NONE;
 	/** The binding that holds the context of the hidden ones without a class name to share that of. */
-	#context: { readonly holder: HiddenBinding; readonly size: number } | undefined;
+	#context: { readonly binding: CapturedBinding; readonly size: number } | undefined;
 	#places = 0;
 
 	/** Starts at the `Class` that the reader is at. */
-	constructor(code: ClassCode<Made>, inferred: InferredName, isInStrict: boolean) {
+	constructor(code: ClassCode, inferred: InferredName, isInStrict: boolean) {
 		const { reader, origin } = code;
 		this.#code = code;
 		this.start = reader.position;
@@ -140,9 +162,9 @@ export class OpenClass<Made> {
 	}
 
 	/** Defines the class from its `ClassBody` on, which the reader is at. */
-	*define(): ClassTask<Made> {
+	*define(): ClassTask {
 		const code = this.#code;
-		const { builder, reader, locals, origin, invocation, names } = code;
+		const { builder, reader, captures, locals, origin, invocation, names } = code;
 		const index = this.#index;
 		const start = this.#start;
 		const isShared =
@@ -165,8 +187,9 @@ export class OpenClass<Made> {
 			if (keyAt !== NONE) {
 				const key = this.#declare(`<class ${index} key ${count}>`);
 				const value = yield keyAt + 1;
-				key.initialize(builder, emitClassKey(builder, value, origin + reader.position));
-				element.key = key;
+				const converted = emitClassKey(builder, value, origin + reader.position);
+				initializeHidden(builder, captures, key, converted);
+				element.key = key.hidden;
 			}
 			count++;
 		}
@@ -179,37 +202,49 @@ export class OpenClass<Made> {
 				? this.#inferred
 				: { name: reader.bindingName(local), key: undefined };
 		const label = inferred.name ?? "";
-		const value = yield code.member(
+		const functionsOfFields: Array<number> = [];
+		const fields = elements
+			.filter(isInstanceField)
+			.map((element) => this.#instanceField(element, functionsOfFields));
+		const value = code.member(
 			ownConstructor.at,
 			`<class ${label || index}>`,
 			label,
 			{
 				constructorKind: definition.constructorKind,
-				ownClass: local === NONE ? undefined : locals.share(local),
 				instance: {
-					position: start,
+					position: start - code.parentOrigin,
 					brand: instanceBrand,
-					fields: elements.filter(isInstanceField).map((element) => this.#field(element)),
+					fields,
 				},
 			},
+			{ local, fields: functionsOfFields },
 		);
 		this.value = value;
 		const prototype = linkClass(builder, definition, value, inferred.key);
 		if (local !== NONE) locals.initialize(local, value);
-		const home = this.#declare(`<class ${index} prototype>`);
-		home.initialize(builder, prototype);
-		const itself = this.#declare(`<class ${index} constructor>`);
-		itself.initialize(builder, value);
+		const declareHome = (part: string, object: number) => {
+			const home = this.#declare(`<class ${index} ${part}>`);
+			initializeHidden(builder, captures, home, object);
+			return home.hidden;
+		};
+		const home = declareHome("prototype", prototype);
+		const itself = declareHome("constructor", value);
 		for (const { element, binding, brand } of functions) {
 			const name = accessorName(element);
-			const method = yield code.member(element.at, `<${name}>`, name, {
+			const method = code.member(element.at, `<${name}>`, name, {
 				home: element.isStatic ? itself : home,
 				brand,
 			});
-			binding.initialize(builder, method);
+			initializeHidden(builder, captures, binding, method);
 		}
 		if (staticBrand !== undefined)
-			emitClassBrand(builder, value, staticBrand.read(builder, locals, start), start);
+			emitClassBrand(
+				builder,
+				value,
+				readHidden(builder, captures, staticBrand, start),
+				start,
+			);
 		settle();
 
 		for (const element of elements) {
@@ -222,7 +257,7 @@ export class OpenClass<Made> {
 			)
 				continue;
 			const name = accessorName(element);
-			const method = yield code.member(
+			const method = code.member(
 				element.at,
 				`<${element.name === undefined ? element.key!.name : name}>`,
 				name,
@@ -248,25 +283,25 @@ export class OpenClass<Made> {
 				recordClassInitializer(names.initializers, element.start, element.end, true);
 				code.enterBlock(element.start - origin);
 				yield element.at + 1;
-			} else if (element.kind === MemberKind.field)
-				yield* this.#defineStatic(this.#field(element), element.at);
+			} else if (element.kind === MemberKind.field) yield* this.#defineStatic(element);
 		}
 		invocation.enterStatic(before);
 		yield this.end;
 	}
 
-	*#defineStatic(field: ClassField, at: number): ClassTask<Made> {
+	*#defineStatic(element: Element): ClassTask {
 		const code = this.#code;
-		recordClassInitializer(code.names.initializers, field.start, field.end, true);
-		const key = readKey(code, field);
+		const { name, start, end, at } = element;
+		recordClassInitializer(code.names.initializers, start, end, true);
+		const key = readKey(code, element);
 		const around = this.field;
-		this.field = { name: field.name, key: field.name === undefined ? key : undefined };
+		this.field = { name, key: name === undefined ? key : undefined };
 		const value = yield at + 1;
 		this.field = around;
 		// The reader is at the end of the value.
 		const { reader } = code;
 		const anonymous = anonymousValue(reader, (written) => code.isAnonymous(written));
-		defineField(code.builder, field, this.value, key, value, anonymous);
+		defineField(code.builder, element, this.value, key, value, anonymous);
 	}
 
 	/** The elements from after the `ClassBody` on, in the order of the source. */
@@ -382,7 +417,7 @@ export class OpenClass<Made> {
 				`<class ${index} ${accessorName(element)}>`,
 				isShared,
 			);
-			known[part] = binding;
+			known[part] = binding.hidden;
 			functions.push({
 				element,
 				binding,
@@ -393,41 +428,36 @@ export class OpenClass<Made> {
 	}
 
 	#declareName(name: string, position: number): HiddenBinding {
-		const { builder } = this.#code;
+		const { builder, captures } = this.#code;
 		const binding = this.#declare(name);
-		binding.initialize(builder, emitPrivateName(builder, position));
-		return binding;
+		initializeHidden(builder, captures, binding, emitPrivateName(builder, position));
+		return binding.hidden;
 	}
 
 	/** A binding for the class alone, with the name of that in one context if it is in a cell. */
-	#declare(name: string, isCell = false): HiddenBinding {
-		const { builder, names, locals } = this.#code;
-		const variable = {
-			owner: builder,
-			variable: builder.newVariable(),
-			key: names.keyOf(name),
-		};
-		if (!isCell) return new HiddenBinding(name, variable);
+	#declare(name: string, isCell = false): OwnHidden {
+		const { builder, names, captures, locals } = this.#code;
+		const key = names.keyOf(name);
+		if (!isCell) {
+			const own = captures.declare(key);
+			return { hidden: { name, binding: own.reference }, own };
+		}
 		const local = this.#local;
 		const shared = local === NONE ? undefined : locals.cell(local)?.context;
 		if (shared !== undefined) {
 			// The name of the class is the first in it.
 			const place = ++this.#places;
 			locals.resize(local, place + 1);
-			return new HiddenBinding(name, shared, place);
+			return { hidden: { name, binding: shared, place }, own: undefined };
 		}
 		const place = this.#places++;
 		if (this.#context === undefined) {
 			const size = builder.number(1, NO_SOURCE);
-			this.#context = { holder: new HiddenBinding(name, variable, place), size };
-			builder.write(
-				variable.variable,
-				emitRuntime(builder, "newContext", NO_SOURCE, [size]),
-			);
-			return this.#context.holder;
-		}
-		builder.setNumber(this.#context.size, this.#places);
-		return new HiddenBinding(name, this.#context.holder.variable, place);
+			const context = emitRuntime(builder, "newContext", NO_SOURCE, [size]);
+			const { reference } = captures.declare(key, directSource(context));
+			this.#context = { binding: reference, size };
+		} else builder.setNumber(this.#context.size, this.#places);
+		return { hidden: { name, binding: this.#context.binding, place }, own: undefined };
 	}
 
 	/**
@@ -435,28 +465,25 @@ export class OpenClass<Made> {
 	 * as none of them runs until then. What this returns hands them out.
 	 */
 	#tie(functions: ReadonlyArray<PrivateFunction>): () => void {
-		const { locals } = this.#code;
+		const { captures, locals } = this.#code;
 		const local = this.#local;
 		const isTied = local !== NONE && locals.tie(local);
-		const tied = functions.filter(({ binding }) => !binding.isCell);
-		for (const { binding } of tied) tieCapture(binding.variable);
+		const tied = functions.flatMap(({ binding: { own } }) => own ?? []);
+		for (const own of tied) captures.tie(own);
 		return () => {
 			if (isTied) locals.settle(local);
-			for (const { binding } of tied) settleCapture(binding.variable);
+			for (const own of tied) captures.settle(own);
 		};
 	}
 
-	#field(element: Element): ClassField {
-		const { start, end, name, key, isPrivate, isStatic, at } = element;
-		const value = isStatic || at === NONE ? undefined : this.#code.field(at);
-		return {
-			start,
-			end: value === undefined ? end : value.origin + value.written.body[Header.length]!,
-			name,
-			key,
-			isPrivate,
-			value,
-		};
+	/** Adds the function with the value of a field, if it has one, to `functions`. */
+	#instanceField(element: Element, functions: Array<number>): InstanceField {
+		const { start, end, name, key, isPrivate, at } = element;
+		const code = this.#code;
+		const field = { start: start - code.parentOrigin, name, key, isPrivate };
+		if (at === NONE) return { ...field, end: end - code.parentOrigin };
+		const index = functions.push(code.writtenAt(at)) - 1;
+		return { ...field, value: code.field(at, index, this.#local) };
 	}
 }
 
@@ -476,13 +503,16 @@ function accessorName({ name, kind }: Element): string {
 			: name;
 }
 
+/** What a field is given with. Its `start` is the offset in the module. */
+type GivenField = Pick<InstanceField, "name" | "key" | "start" | "isPrivate">;
+
 function readKey(
-	{ builder, locals }: Pick<ClassCode<unknown>, "builder" | "locals">,
-	{ name, key, start }: Pick<ClassField, "name" | "key" | "start">,
+	{ builder, captures }: Pick<ClassCode, "builder" | "captures">,
+	{ name, key, start }: Omit<GivenField, "isPrivate">,
 ): number {
 	return key === undefined
 		? emitString(builder, name!, start)
-		: key.read(builder, locals, start);
+		: readHidden(builder, captures, key, start);
 }
 
 /** What the value of a field is if it takes its name from the key: `anonymousValue` tells. */
@@ -508,7 +538,7 @@ export function anonymousValue(
 
 function defineField(
 	builder: SsaBuilder,
-	{ name, isPrivate, start }: ClassField,
+	{ name, isPrivate, start }: GivenField,
 	receiver: number,
 	key: number,
 	value: number,
@@ -520,47 +550,50 @@ function defineField(
 }
 
 /** The function that gives a new object what its class says that it has. */
-export interface InstanceCode<Made> {
+export interface InstanceCode {
 	readonly builder: SsaBuilder;
-	readonly locals: Locals;
+	readonly captures: CaptureTransport;
 	readonly names: ClassNames;
-	/** Starts with the value of `field`, whose key is `key` in this function. */
-	value(field: ClassField, key: number): Made;
-	/** What the value that came back from there is. */
-	readonly anonymous: AnonymousValue;
-}
-
-/** What `name`, with its `#`, stands for in `scope`, if a class of the program declares it. */
-export function privateNameIn(
-	scope: PrivateScope,
-	name: string,
-): PrivateName | undefined {
-	for (let at: PrivateScope | undefined = scope; at !== undefined; at = at.privatesAround)
-		for (let index = at.classes.length - 1; index >= 0; index--) {
-			const found = at.classes[index]!.privates.get(name);
-			if (found !== undefined) return found;
-		}
-	return undefined;
+	/** The offset in the module that the positions of the elements count from. */
+	readonly parentOrigin: number;
+	/** The offset in the module where the source of a value ends. */
+	endOf(value: FieldCode): number;
+	/** Runs the value of a field that is called `inferred` if it is a function without a name. */
+	run(
+		value: FieldCode,
+		inferred: InferredName,
+	): { readonly value: number; readonly anonymous: AnonymousValue };
 }
 
 /** Gives the object `receiver` the brand and the fields that its class has for it. */
-export function* initializeInstance<Made>(
-	code: InstanceCode<Made>,
+export function initializeInstance(
+	code: InstanceCode,
 	{ position, brand, fields }: InstanceElements,
 	receiver: number,
-): ClassTask<Made> {
-	const { builder, locals, names } = code;
+): void {
+	const { builder, captures, names, parentOrigin } = code;
+	const at = parentOrigin + position;
 	if (brand !== undefined)
-		emitClassBrand(builder, receiver, brand.read(builder, locals, position), position);
+		emitClassBrand(builder, receiver, readHidden(builder, captures, brand, at), at);
 	for (const field of fields) {
-		recordClassInitializer(names.initializers, field.start, field.end, false);
-		const key = readKey(code, field);
-		const value =
-			field.value === undefined
-				? builder.emit(Op.Undefined, field.start)
-				: yield code.value(field, key);
-		const anonymous = field.value === undefined ? undefined : code.anonymous;
-		defineField(builder, field, receiver, key, value, anonymous);
+		const start = parentOrigin + field.start;
+		const end =
+			field.value === undefined ? parentOrigin + field.end! : code.endOf(field.value);
+		recordClassInitializer(names.initializers, start, end, false);
+		const { name } = field;
+		const given = { name, key: field.key, start, isPrivate: field.isPrivate };
+		const key = readKey(code, given);
+		if (field.value === undefined) {
+			const value = builder.emit(Op.Undefined, start);
+			defineField(builder, given, receiver, key, value, undefined);
+			continue;
+		}
+		const isComputed = name === undefined && field.key !== undefined;
+		const { value, anonymous } = code.run(field.value, {
+			name,
+			key: isComputed ? key : undefined,
+		});
+		defineField(builder, given, receiver, key, value, anonymous);
 	}
 }
 

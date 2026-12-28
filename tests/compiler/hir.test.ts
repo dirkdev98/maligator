@@ -14,6 +14,7 @@ import {
 	NameTableError,
 	OperandKind,
 	OPERATIONS,
+	OuterFlag,
 	popsOf,
 	verifyLayout,
 	withOperations,
@@ -28,6 +29,7 @@ import {
 	addConstant,
 	addLocal,
 	addOuter,
+	assignLocal,
 	beginBody,
 	closeRegion,
 	describeOuter,
@@ -486,6 +488,12 @@ describe("the names of a body", () => {
 });
 
 describe("the lowerer takes what the validator accepts:", () => {
+	const ASSIGNMENTS: ReadonlySet<number> = new Set([
+		HirOp.WriteBinding,
+		HirOp.SetBinding,
+		HirOp.UpdateBinding,
+	]);
+
 	/**
 	 * A function that evaluates `operation` on as many numbers as it takes, and little else but
 	 * `use`, which takes one value and leaves one. A binding is a local or an outer name.
@@ -537,6 +545,8 @@ describe("the lowerer takes what the validator accepts:", () => {
 		}
 		if (code === HirOp.Function) makeFunction(false);
 		else emit(writer, code as HirOp, operand, 1);
+		// The binder says which locals have another value than their first.
+		if (!isOuter && ASSIGNMENTS.has(code)) assignLocal(writer, local);
 		if (code === HirOp.Link) {
 			makeFunction(true);
 			emit(writer, HirOp.Drop, 0, 1);
@@ -557,7 +567,9 @@ describe("the lowerer takes what the validator accepts:", () => {
 		const writer = newWriter(names);
 		beginBody(writer, names.intern(""), 0);
 		for (const name of outers) {
-			emit(writer, HirOp.ReadBinding, addOuter(writer, names.intern(name), 1), 1);
+			const outer = addOuter(writer, names.intern(name), 1);
+			describeOuter(writer, outer, 1, OuterFlag.used);
+			emit(writer, HirOp.ReadBinding, outer, 1);
 			emit(writer, HirOp.Drop, 0, 1);
 		}
 		return { body: sealBody(writer, FACTS), functions: [] };
@@ -1549,11 +1561,10 @@ test("a function with any one word damaged is rejected or still lowers", () => {
 				const moduleTarget = () => GLOBAL_MODULE_TARGET;
 				lowered(damaged, names, start, { ...module, moduleTarget });
 			} catch (error) {
-				// Lowering discovers a missing cell when it follows the captured binding.
+				// Lowering finds out that a flag or the plan contradicts what the body does.
 				if (
 					error instanceof VerificationError &&
-					error.subject.startsWith("the closure plan of ") &&
-					/(?:needs a cell|changes after a function took it)$/.test(error.rule)
+					error.subject.startsWith("the closure plan of ")
 				)
 					continue;
 				wrong.push(`${start} ${damage}: lowering throws ${String(error)}`);

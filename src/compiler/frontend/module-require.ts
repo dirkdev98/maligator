@@ -1,5 +1,15 @@
 import { CommonJSParameter } from "../graph.ts";
-import { BodyReader, Header, HirOp, withOperations } from "./hir.ts";
+import {
+	BodyReader,
+	Header,
+	HirOp,
+	OperandKind,
+	OPERATIONS,
+	Outer,
+	OUTER_LENGTH,
+	OuterFlag,
+	withOperations,
+} from "./hir.ts";
 import type { ChangedOperation, FunctionHir, SealedBody } from "./hir.ts";
 import { moduleOpAt, ModuleOperands } from "./module-operands.ts";
 import type { NameTable } from "./names.ts";
@@ -183,6 +193,7 @@ function scanRequireFacts(
 }
 
 const projections = new WeakMap<ReadonlyMap<number, ModuleRequireSite>, SealedBody>();
+const WRAPPER_NAMES: ReadonlySet<string> = new Set(["module", "require"]);
 
 /** Projects only reads whose two names resolve to the original, unwritten wrapper parameters. */
 export function requireReader(
@@ -197,6 +208,79 @@ export function requireReader(
 		projections.set(sites, projection);
 	}
 	return new BodyReader(projection, names);
+}
+
+/**
+ * The wrapper of a CommonJS module with each access of `sites` as a read of `require`. That can
+ * be the first use of that name in a function, and the last one of `module`, so the functions
+ * around it say anew which of the two they use. A function without any stays the same.
+ */
+export function projectRequires(
+	wrapper: FunctionHir,
+	names: NameTable,
+	sites: ModuleRequires,
+): FunctionHir {
+	const done = new Map<FunctionHir, FunctionHir>();
+	const pending = [wrapper];
+	for (let at = pending.at(-1); at !== undefined; at = pending.at(-1)) {
+		const { length } = pending;
+		for (const each of at.functions) if (!done.has(each)) pending.push(each);
+		if (pending.length > length) continue;
+		pending.pop();
+		done.set(at, projectFunction(at, names, sites.get(at.body), done));
+	}
+	return done.get(wrapper)!;
+}
+
+/** Does so for a function given what became of those in it. */
+function projectFunction(
+	written: FunctionHir,
+	names: NameTable,
+	sites: ReadonlyMap<number, ModuleRequireSite> | undefined,
+	done: ReadonlyMap<FunctionHir, FunctionHir>,
+): FunctionHir {
+	const functions = written.functions.map((each) => done.get(each)!);
+	if (
+		sites === undefined &&
+		functions.every((each, index) => each === written.functions[index])
+	)
+		return written;
+	const { body } = requireReader(written.body, names, sites);
+	return { ...written, body: withUses(body, functions, names), functions };
+}
+
+/** A copy of `body` that says for `module` and `require` whether it still has a use of them. */
+function withUses(
+	body: SealedBody,
+	functions: ReadonlyArray<FunctionHir>,
+	names: NameTable,
+): SealedBody {
+	const reader = new BodyReader(body, names);
+	const used = new Set<number>();
+	let links: Array<number> = [];
+	while (reader.next()) {
+		const { op, operand } = reader;
+		if (op === HirOp.Link) links.push(operand);
+		else if (op === HirOp.Function) {
+			const child = new BodyReader(functions[operand]!.body, names);
+			for (const [slot, link] of links.entries())
+				if ((child.outerFlags(slot) & OuterFlag.used) !== 0) used.add(link);
+			links = [];
+		} else if (op !== HirOp.RequireName && takesBinding(op)) used.add(operand);
+	}
+	const changed = Int32Array.from(body);
+	for (let slot = 0; slot < reader.header(Header.outers); slot++) {
+		if (!WRAPPER_NAMES.has(reader.bindingName(~slot))) continue;
+		const at = reader.outers + OUTER_LENGTH * slot + Outer.name;
+		changed[at] = used.has(~slot)
+			? changed[at]! | OuterFlag.used
+			: changed[at]! & ~OuterFlag.used;
+	}
+	return changed;
+}
+
+function takesBinding(op: number): boolean {
+	return OPERATIONS[op]!.operand === OperandKind.binding;
 }
 
 /** The body with its indices kept, as the closure plan and other facts of the body name those. */

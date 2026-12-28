@@ -2,6 +2,7 @@ import { builtinOf } from "../builtins.ts";
 import { isImmutableGlobal } from "../module-names.ts";
 import type { ModuleTarget } from "../module-names.ts";
 import type { CallerName, DynamicName } from "./eval-context.ts";
+import type { OuterLocal } from "./family.ts";
 import {
 	BodyReader,
 	FieldKind,
@@ -12,7 +13,6 @@ import {
 	popsOf,
 } from "./hir.ts";
 import type { FunctionHir } from "./hir.ts";
-import type { OuterLocal } from "./locals.ts";
 
 /** What a name from outside a function stands for. */
 export type OuterAnswer = ModuleTarget | OuterLocal | CallerName | DynamicName;

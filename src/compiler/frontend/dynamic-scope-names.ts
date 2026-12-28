@@ -1,4 +1,5 @@
-import type { CaptureBinding } from "../capture-transport.ts";
+import { directSource } from "../capture-transport.ts";
+import type { CapturedBinding } from "../capture-transport.ts";
 import {
 	deleteEnvironmentReference,
 	readEnvironmentReference,
@@ -19,7 +20,7 @@ import type { SpreadCall } from "./expressions-spread.ts";
 import type { BodyReader } from "./hir.ts";
 
 export interface ActiveNameRecord {
-	readonly record: NameRecord & { readonly at: CaptureBinding };
+	readonly record: NameRecord & { readonly at: CapturedBinding };
 	readonly start: number;
 }
 
@@ -57,13 +58,11 @@ export class DynamicNames {
 	}
 
 	#enter(value: number, start: number, isObject: boolean): void {
-		const { builder } = this.#user;
-		const variable = builder.newVariable();
-		builder.write(variable, value);
 		const name = isObject ? "<with object>" : "<eval variables>";
 		const count = isObject ? ++this.#objectsMade : ++this.#variablesMade;
 		const key = count === 1 ? name : `${name}#${count}`;
-		const at = { owner: builder, variable, key };
+		// Only the code after this, up to where it is left, has the record.
+		const { reference: at } = this.#user.captures.declare(key, directSource(value));
 		this.#records.push({ record: { at, isObject }, start });
 	}
 
@@ -97,7 +96,7 @@ export class DynamicNames {
 
 	/** Looks for `name` before the rest of the expression at `position` runs. */
 	#find({ records }: DynamicName, text: string, position: number): EnvironmentReference {
-		const { builder, locals } = this.#user;
+		const { builder, captures } = this.#user;
 		return resolveEnvironmentReference(
 			builder,
 			records,
@@ -106,7 +105,7 @@ export class DynamicNames {
 			(at) =>
 				typeof at === "number"
 					? this.#caller!.at(this.#user, at, position)
-					: locals.take(at, position),
+					: captures.read(at, position),
 		);
 	}
 

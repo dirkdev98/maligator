@@ -12,18 +12,14 @@ export function emitInvocationValue(
 	return builder.emit(Op.Invocation, position, field === "newTarget" ? 0 : 1);
 }
 
-/** A late-discovered capture still has to save its initial value before any suspension. */
+/** Reads a part of the call at the entry, ahead of any suspension and wherever it is asked for. */
 export function captureInvocation(
 	builder: SsaBuilder,
 	field: "receiver" | InvocationValue,
 ): number {
-	const variable = builder.newVariable();
-	const value =
-		field === "receiver"
-			? builder.atEntry(Op.This, NO_SOURCE)
-			: builder.atEntry(Op.Invocation, NO_SOURCE, field === "newTarget" ? 0 : 1);
-	builder.writeAtEntry(variable, value);
-	return variable;
+	return field === "receiver"
+		? builder.atEntry(Op.This, NO_SOURCE)
+		: builder.atEntry(Op.Invocation, NO_SOURCE, field === "newTarget" ? 0 : 1);
 }
 
 export function emitReceiver(

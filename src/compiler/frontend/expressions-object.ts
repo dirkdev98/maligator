@@ -1,3 +1,5 @@
+import { directSource } from "../capture-transport.ts";
+import type { CaptureTransport } from "../capture-transport.ts";
 import { emitNamedField } from "../class-emission.ts";
 import type { LiteralProperty } from "../ir.ts";
 import {
@@ -9,8 +11,8 @@ import {
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
 import { emitString } from "../string-emission.ts";
-import { HiddenBinding } from "./classes-hidden.ts";
-import type { ClassFunction, ClassNames } from "./classes-hidden.ts";
+import type { ClassNames } from "./classes-hidden.ts";
+import type { HiddenBinding } from "./family.ts";
 import { BodyFlag, FieldKind, Header, HirOp } from "./hir.ts";
 import type { BodyReader, FunctionHir } from "./hir.ts";
 
@@ -22,14 +24,15 @@ export function isMethod(kind: number): boolean {
 /** The spelling of a known field is retained until its complete value has been evaluated. */
 export class ObjectLiteral {
 	readonly needsHome: boolean;
-	member: ClassFunction | undefined;
+	/** What `super` starts from in its methods, once the object is there. */
+	home: HiddenBinding | undefined;
 	readonly #builder: SsaBuilder;
 	readonly #position: number;
 	readonly #properties: Array<LiteralProperty> = [];
 	readonly #values: Array<number> = [];
 	readonly #reserve: number;
 	readonly #prefixEnd: number;
-	#homeNames: ClassNames | undefined;
+	#declareHome: ((value: number) => HiddenBinding) | undefined;
 	#object: number | undefined;
 	#name: string | undefined;
 	#key: number | undefined;
@@ -58,8 +61,7 @@ export class ObjectLiteral {
 			if (!needsHome && isMethod(kind)) {
 				reader.seek(last - 1);
 				const flags = functions[reader.operand]!.body[Header.flags]!;
-				needsHome =
-					(flags & (BodyFlag.containsSuper | BodyFlag.containsDirectEval)) !== 0;
+				needsHome = (flags & BodyFlag.superProperty) !== 0;
 			}
 			reader.seek(field + 1);
 			const name =
@@ -75,8 +77,11 @@ export class ObjectLiteral {
 		this.#reserve = reserve;
 	}
 
-	enableHome(names: ClassNames): void {
-		this.#homeNames = names;
+	enableHome(names: ClassNames, captures: CaptureTransport): void {
+		this.#declareHome = (value) => ({
+			name: OBJECT_HOME,
+			binding: captures.declare(names.keyOf(OBJECT_HOME), directSource(value)).reference,
+		});
 	}
 
 	beginField(reader: BodyReader): void {
@@ -168,17 +173,8 @@ export class ObjectLiteral {
 
 	#create(value: number): void {
 		this.#object = value;
-		const names = this.#homeNames;
-		if (names === undefined) return;
-		const builder = this.#builder;
-		const home = new HiddenBinding(OBJECT_HOME, {
-			owner: builder,
-			variable: builder.newVariable(),
-			key: names.keyOf(OBJECT_HOME),
-		});
-		// A method closure can capture the literal as soon as its prefix creates it.
-		home.initialize(builder, value);
-		this.member = { home };
+		// The closure of a method can hold the literal as soon as its prefix creates it.
+		this.home = this.#declareHome?.(value);
 	}
 
 	#fixed(): number {

@@ -304,12 +304,6 @@ export class SsaBuilder {
 		return this.emit(literal.op, position, literal.immediate);
 	}
 
-	/** Repeats a constant or string of another function here, unless `value` is something else. */
-	constantOf(owner: SsaBuilder, value: number, position: number): number | undefined {
-		const literal = owner.literalOf(value);
-		return literal === undefined ? undefined : this.emitLiteral(literal, position);
-	}
-
 	/** Completes a layout size whose slot count is discovered during lowering. */
 	setNumber(instruction: number, value: number): void {
 		const { rows, constants } = this.#draft;
@@ -418,14 +412,6 @@ export class SsaBuilder {
 			blockRows[row + BuilderRow.isEntered] === 0 &&
 			blockRows[row + BuilderRow.isDead] === 0;
 		this.#variables.wrote(variable, ++this.#now, isUnordered);
-	}
-
-	/**
-	 * Defines a variable nothing has read yet in the entry block, from anywhere in
-	 * the lowering: every later read finds this definition through the entry block.
-	 */
-	writeAtEntry(variable: number, value: number): void {
-		this.#variables.define(0, variable, value);
 	}
 
 	read(variable: number, position: number): number {

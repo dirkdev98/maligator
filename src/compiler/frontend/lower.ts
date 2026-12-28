@@ -1,4 +1,6 @@
-import type { CaptureBinding } from "../capture-transport.ts";
+import { PositionName } from "../abi.ts";
+import { directSource } from "../capture-transport.ts";
+import type { CapturedBinding } from "../capture-transport.ts";
 import {
 	emitDerivedReturn,
 	emitPrivateHas,
@@ -8,14 +10,15 @@ import {
 import { emitWithObject } from "../dynamic-name-emission.ts";
 import { emitDirectEvalCall, testEvalIntrinsic } from "../eval-call-emission.ts";
 import { COMMONJS_WRAPPER, CommonJSParameter } from "../graph.ts";
-import { emitParameterInput, emitReceiver } from "../invocation-emission.ts";
 import {
 	appendArgumentMapping,
 	beginArguments,
+	emitParameterInput,
+	emitReceiver,
 	finishArguments,
 } from "../invocation-emission.ts";
 import { GlobalRead, NO_SOURCE, Op } from "../ir.ts";
-import type { FamilyIr } from "../ir.ts";
+import type { FamilyHeader, FamilyIr } from "../ir.ts";
 import type { LoweredDeclaration, LoweredFamily } from "../lowered-declaration.ts";
 import { emitEvalRecord, emitSourceBuiltinPublication } from "../module-body-emission.ts";
 import {
@@ -28,7 +31,7 @@ import {
 	isImmutableGlobal,
 	preparePlainModuleCall,
 } from "../module-names.ts";
-import type { ModuleBinding, RejectName } from "../module-names.ts";
+import type { RejectName } from "../module-names.ts";
 import { emitThrow } from "../protected-regions.ts";
 import { singleArgumentMethodCall } from "../runtime-operations.ts";
 import type { RuntimeName } from "../runtime-operations.ts";
@@ -43,35 +46,27 @@ import {
 } from "../suspension-emission.ts";
 import type { AsyncEntry } from "../suspension-emission.ts";
 import { sharesParameters } from "./arguments-mapping.ts";
-import { ClassNames } from "./classes-hidden.ts";
-import type {
-	ClassField,
-	ClassFunction,
-	FieldCode,
-	PrivateScope,
-} from "./classes-hidden.ts";
+import { freePrivateNames, readHidden } from "./classes-hidden.ts";
 import { Invocation } from "./classes-invocation.ts";
 import {
 	anonymousValue,
 	initializeInstance,
 	OpenClass,
-	privateNameIn,
 	SuperArguments,
 } from "./classes-lower.ts";
 import type {
-	AnonymousValue,
 	ClassCode,
 	ClassTask,
 	InferredName,
 	InstanceCode,
+	OwnClass,
 } from "./classes-lower.ts";
 import { HeldKeys } from "./classes-members.ts";
 import { planInModule, planOf } from "./closure-plan.ts";
 import type { Cell, ClosurePlan, PlanStep } from "./closure-plan.ts";
 import { ControlFlow, UNREAD } from "./control-flow.ts";
 import { DynamicNames } from "./dynamic-scope-names.ts";
-import { EvalLayout } from "./dynamic-scope.ts";
-import { CallerEnvironment } from "./eval-context.ts";
+import { evalFrame, EvalLayout } from "./dynamic-scope.ts";
 import type { CallerName, DynamicName, NameUser } from "./eval-context.ts";
 import { emitArrayRead } from "./expressions-array-methods.ts";
 import { ArrayLiteral } from "./expressions-array.ts";
@@ -81,32 +76,56 @@ import type { FormalParameters } from "./expressions-parameters.ts";
 import { planSpreadCalls, SpreadArguments } from "./expressions-spread.ts";
 import type { SpreadCalls } from "./expressions-spread.ts";
 import { emitTemplateSite, TemplateLiteral } from "./expressions-template.ts";
+import { addText, FamilyState } from "./family-state.ts";
+import {
+	addWork,
+	capturesOf,
+	familyInput,
+	isSameHidden,
+	rebaseInstance,
+} from "./family.ts";
+import type {
+	CodeSurroundings,
+	Constructed,
+	EvalFrame,
+	FamilyInput,
+	FamilyInterface,
+	FamilyMember,
+	FamilyPart,
+	FamilyProduct,
+	FamilyWork,
+	FieldCode,
+	InheritedInvocation,
+	InstanceElements,
+	MadeFamily,
+	ModuleContext,
+	OuterLocal,
+	OuterPlace,
+	PrivateName,
+	PrivateNames,
+} from "./family.ts";
 import {
 	BodyFlag,
 	BodyReader,
 	functionName,
 	Header,
 	HirOp,
+	INVOCATION_FLAGS,
 	isControlFlow,
 	LocalKind,
 	OPERATIONS,
+	OuterFlag,
 } from "./hir.ts";
 import type { FunctionHir } from "./hir.ts";
 import { Locals } from "./locals.ts";
-import type { OuterLocal } from "./locals.ts";
 import {
 	emitComputedImport,
 	emitGeneratedCall,
 	emitLiteralImport,
 	generatedCall,
 } from "./module-emission.ts";
-import type {
-	GeneratedCall,
-	ModuleBodyPlacement,
-	ModulePlacement,
-} from "./module-emission.ts";
+import type { GeneratedCall, ModuleBodyPlacement } from "./module-emission.ts";
 import { emitModuleEnum } from "./module-enums.ts";
-import { requireReader } from "./module-require.ts";
 import { DEFAULT_LOCAL } from "./module-syntax.ts";
 import type { NameTable } from "./names.ts";
 import {
@@ -119,51 +138,48 @@ import {
 import type { OuterAnswer } from "./outer-uses.ts";
 import { patternedFormals, PatternLowering } from "./patterns.ts";
 import { Rejection } from "./rejection.ts";
-import { Context } from "./resident.ts";
 import { ScriptBody } from "./script.ts";
 import { Resources } from "./statements.ts";
-import { tailCalls } from "./tail-calls.ts";
+import { isOnlyTail, selfTails } from "./tail-calls.ts";
 import type { TailCalls } from "./tail-calls.ts";
 import { ValueTexts } from "./value-text.ts";
-import { beginBody, newWriter, sealBody } from "./writer.ts";
 
-/** What a function doesn't say of what it becomes, as it depends on the code around it. */
-export interface Placement {
+/** What a declaration doesn't say of what it becomes, as it depends on the code around it. */
+export interface Placement extends Pick<
+	ModuleContext,
+	"module" | "evalModuleScope" | "fixedBuiltins" | "script" | "createdRequires"
+> {
 	/** The inferred function name of a lifted module constant. */
-	readonly functionName?: string;
-	readonly module?: ModulePlacement;
-	readonly moduleBody?: ModuleBodyPlacement;
-	/** Module state, in declaration order, when it is addressable by a direct eval. */
-	readonly evalModuleScope?: ReadonlyMap<string, ModuleBinding>;
+	readonly functionName?: string | undefined;
+	readonly moduleBody?: ModuleBodyPlacement | undefined;
 	/** The name of its own family, which those of the functions in it start with. */
 	readonly family: string;
 	/** The offset in the module that the positions of the body count from. */
 	readonly origin: number;
 	/** Whether the module exports it. */
 	readonly exported: boolean;
-	/** Whether the program can't replace a built-in function in the object that has it. */
-	readonly fixedBuiltins: boolean;
-	/** Whether the module is a script, whose `var`s and functions `delete` can find. */
-	readonly script: boolean;
 	/** By outer slot of the body: what its name stands for. See `outerNames`. */
 	readonly answers: ReadonlyArray<OuterAnswer>;
-	/**
-	 * By the offset in the module of a call that makes a `require` function: the file that this
-	 * one looks from.
-	 */
-	readonly createdRequires: ReadonlyMap<number, string>;
 	/** Hears of each use of a name that has no lowering, whose SSA then means nothing. */
 	readonly reject: RejectName;
+	/** Hears of each text that the declaration hands to the parser of JSON modules. */
+	readonly validateJson?: (text: string) => void;
+	/** What to add the work to. */
+	readonly work?: FamilyWork | undefined;
 }
 
 /** What a function and those in it lower to: a family each, after those that it makes. */
 export type LoweredFunction = Pick<LoweredDeclaration, "families" | "names">;
 
-const NO_NAMES: ReadonlyMap<number, string> = new Map();
-const NO_INITIALIZERS: LoweredFamily["initializers"] = [];
+const NO_NAMES: ReadonlyMap<number, string | undefined> = new Map();
 const NO_SLOTS: ReadonlyArray<number> = [];
 const NO_CELLS: ReadonlyArray<Cell> = [];
-const NO_CLASSES: ReadonlyArray<OpenClass<FunctionLowering>> = [];
+const NO_CLASSES: ReadonlyArray<OpenClass> = [];
+const NO_ANSWERS: ReadonlyArray<OuterAnswer> = [];
+const NO_PRIVATES: PrivateNames = [];
+const NO_FIELDS: ReadonlyArray<number> = [];
+/** What a slot stands for in a function that never uses it. */
+const UNREAD_PLACE: OuterPlace = { kind: "unread" };
 
 /** Per opcode: the SSA operation of one that is nothing else. */
 const DIRECT = OPERATIONS.map((operation) => operation?.ssa && Op[operation.ssa]);
@@ -176,143 +192,242 @@ const NONE = -1;
 const NOT_CONSTRUCTIBLE =
 	BodyFlag.arrow | BodyFlag.async | BodyFlag.generator | BodyFlag.method;
 
-/**
- * Turns a function into SSA, with those in it. Code that makes a function waits until that is
- * lowered, as what it takes from the code around it decides what comes next. They wait without
- * calls inside calls, so functions can nest as deep as the parser lets them.
- */
+/** How many parameters a look at each other one still is less work for than a map of them. */
+const FEW_PARAMETERS = 16;
+
+/** Turns a function into SSA, with those in it. */
 export function lowerFunction(
 	root: FunctionHir,
 	names: NameTable,
 	placement: Placement,
 ): LoweredFunction {
-	const { family, origin, exported, answers } = placement;
-	const outers = root.body[Header.outers]!;
+	const context = moduleContext(placement);
+	const products = new Map<string, FamilyProduct>();
+	const pending = [declaredFamily(root, names, placement)];
+	for (let input = pending.pop(); input !== undefined; input = pending.pop()) {
+		const { family } = input.interface;
+		if (products.has(family)) throw new Error(`Two functions have the family ${family}`);
+		const product = lowerFamily(input, context, names);
+		products.set(family, product);
+		for (const made of product.made) pending.push(familyInput(input, made, names));
+	}
+	return joinFamilies(products, placement);
+}
+
+/** What all families of a declaration read of the module around it. */
+export function moduleContext(placement: Placement): ModuleContext {
+	const { module, evalModuleScope, fixedBuiltins, script, createdRequires, moduleBody } =
+		placement;
+	return {
+		module,
+		evalModuleScope,
+		fixedBuiltins,
+		script,
+		callerLayout: moduleBody?.script?.layout,
+		isEval: moduleBody?.script?.isEval,
+		createdRequires,
+	};
+}
+
+/** The family that a declaration starts with, which no other one makes. */
+export function declaredFamily(
+	written: FunctionHir,
+	names: NameTable,
+	{ family, origin, answers, functionName, moduleBody }: Placement,
+): FamilyInput {
+	const outers = written.body[Header.outers]!;
 	if (answers.length !== outers)
 		throw new Error(`${family}: ${answers.length} answers for ${outers} names`);
-	const families = new Map<string, LoweredFamily>();
-	const declaration: Declaration = {
-		family,
-		names,
-		placement,
-		families,
-		numbers: new Map([[family, 1]]),
-		called: undefined,
-		iterated: undefined,
-		privates: undefined,
-		caller: undefined,
+	return {
+		interface: {
+			family,
+			declaration: family,
+			captures: [],
+			name: "",
+			isMethod: false,
+			self:
+				functionName === undefined
+					? undefined
+					: { name: family, slot: constantSlot(written, names, family, answers) },
+			copies: 1,
+			answers,
+			privates: NO_PRIVATES,
+		},
+		written,
+		fields: [],
+		origin,
+		parentOrigin: origin,
+		program: moduleBody,
+		functionName,
 	};
-	lowerAll(
-		new FunctionLowering(declaration, root, { family, origin, answers }),
-		families,
-		exported,
-	);
-	const { called, iterated, privates } = declaration;
+}
+
+/** The outer slot with the lifted constant `family`, if the function that is its value uses that. */
+function constantSlot(
+	{ body }: FunctionHir,
+	names: NameTable,
+	family: string,
+	answers: ReadonlyArray<OuterAnswer>,
+): number | undefined {
+	const reader = new BodyReader(body, names);
+	const slot = answers.findIndex((_, index) => reader.bindingName(~index) === family);
+	const answer = answers[slot];
+	const isConstant =
+		answer?.kind === "family"
+			? answer.immutable && answer.family === family
+			: answer?.kind === "moduleCell" && !answer.mutable && answer.family === family;
+	return isConstant ? slot : undefined;
+}
+
+/** Turns one function into SSA. It says what the functions in it get, and lowers none of them. */
+export function lowerFamily(
+	input: FamilyInput,
+	context: ModuleContext,
+	names: NameTable,
+): FamilyProduct {
+	const { interface: surroundings, written, origin } = input;
+	const reader = new BodyReader(written.body, names);
+	const formals = formalsOf(reader);
+	const builder = new SsaBuilder(headerOf(input, context, reader, formals));
+	const family = new FamilyState(input, context, names, builder);
+	const code = { written, reader, formals, origin, surroundings };
+	return family.finish(new FunctionLowering(family, code).lower());
+}
+
+/**
+ * Puts the families of a declaration together by what each one makes, so the order in which they
+ * were lowered doesn't matter: each comes after those that it makes, in the order of its code.
+ */
+export function joinFamilies(
+	products: ReadonlyMap<string, FamilyProduct>,
+	{ family: root, exported, reject, validateJson, work }: Placement,
+): LoweredFunction {
+	const found: Array<{ family: string; owner: string | null; product: FamilyProduct }> =
+		[];
+	const pending: Array<{ family: string; owner: string | null }> = [
+		{ family: root, owner: null },
+	];
+	for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+		const { family, owner } = next;
+		const product = products.get(family);
+		if (product === undefined) throw new Error(`The family ${family} isn't lowered`);
+		found.push({ family, owner, product });
+		for (const made of product.made)
+			pending.push({ family: made.interface.family, owner: family });
+	}
+	found.reverse();
+	const families = new Map<string, LoweredFamily>();
+	for (const { family, owner, product } of found) {
+		const { ir, initializers, rejections, jsonTexts } = product;
+		families.set(family, {
+			ir,
+			owner,
+			exported: owner === null && exported,
+			initializers,
+		});
+		for (const { offset, message } of rejections) reject(offset, message);
+		if (validateJson !== undefined) for (const text of jsonTexts) validateJson(text);
+		if (work !== undefined) addWork(work, product.work);
+	}
+	const textsOf = (kind: keyof LoweredDeclaration["names"]) =>
+		joinTexts(found.map(({ product: { names } }) => names[kind]));
 	return {
 		families,
-		names: [called ?? NO_NAMES, iterated ?? NO_NAMES, privates ?? NO_NAMES],
+		names: {
+			[PositionName.called]: textsOf(PositionName.called),
+			[PositionName.iterated]: textsOf(PositionName.iterated),
+			[PositionName.private]: textsOf(PositionName.private),
+		},
 	};
 }
 
-/** Lowers `first` and all functions in it to `families`. */
-function lowerAll(
-	first: FunctionLowering,
-	families: Map<string, LoweredFamily>,
-	exported: boolean,
-): void {
-	let current = first;
-	for (;;) {
-		const made = current.run();
-		if (made !== undefined) {
-			current = made;
-			continue;
-		}
-		const { around, host } = current;
-		if (host !== undefined) {
-			current = host;
-			continue;
-		}
-		families.set(current.family, {
-			ir: current.finish(),
-			owner: around?.family ?? null,
-			exported: around === undefined && exported,
-			initializers: current.initializers,
-		});
-		if (current === first) return;
-		around!.close(current);
-		current = around!;
-	}
+/** One map of all `texts`, which most functions have none in. */
+function joinTexts(
+	texts: ReadonlyArray<ReadonlyMap<number, string | undefined>>,
+): ReadonlyMap<number, string | undefined> {
+	const [first = NO_NAMES, ...others] = texts.filter(({ size }) => size > 0);
+	if (others.length === 0) return first;
+	const joined = new Map(first);
+	for (const each of others)
+		for (const [position, text] of each) addText(joined, position, text);
+	return joined;
 }
 
-/** What a function has in common with those in it. */
-interface Declaration {
-	readonly family: string;
-	readonly names: NameTable;
-	readonly placement: Placement;
-	/** Those that are done. */
-	readonly families: Map<string, LoweredFamily>;
-	/** By the name of each that was started: the last number that another one called so got. */
-	readonly numbers: Map<string, number>;
-	/**
-	 * By the position of a call: the text of its function. Optimization keeps nearly every call,
-	 * so putting this off until something asks would save no texts.
-	 */
-	called: Map<number, string | undefined> | undefined;
-	iterated: Map<number, string | undefined> | undefined;
-	/** By the position of an access that can fail: the private name that is its key. */
-	privates: Map<number, string | undefined> | undefined;
-	/** What the code of a direct `eval` gets from the code that calls it. */
-	caller: CallerEnvironment | undefined;
+/** The inputs of a function whose parameters aren't just names. */
+type Formals = FormalParameters & { readonly bindingEnds?: ReadonlyArray<number> };
+
+function formalsOf(reader: BodyReader): Formals | undefined {
+	const flags = reader.header(Header.flags);
+	if ((flags & BodyFlag.parameterPatterns) !== 0) return patternedFormals(reader);
+	return (flags & (BodyFlag.parameterDefaults | BodyFlag.restParameter)) !== 0
+		? formalParameters(reader)
+		: undefined;
 }
 
-/** What the code that makes a function says of it. */
-interface Making {
-	readonly family: string;
+function headerOf(
+	{ interface: given, origin, program, functionName: constantName }: FamilyInput,
+	{ fixedBuiltins }: ModuleContext,
+	reader: BodyReader,
+	formals: Formals | undefined,
+): FamilyHeader {
+	const { family, owner, name, isMethod, member } = given;
+	const flags = reader.header(Header.flags);
+	const parameters = formals?.positions.length ?? reader.header(Header.parameters);
+	const isWrapper = family === COMMONJS_WRAPPER;
+	const declaredName = reader.name(reader.header(Header.name));
+	return {
+		name: family,
+		kind: program ? "module" : owner === undefined ? "function" : "closure",
+		params: program?.script?.layout === undefined ? parameters : 1,
+		functionName: isWrapper
+			? ""
+			: declaredName === DEFAULT_LOCAL
+				? "default"
+				: declaredName || constantName || name,
+		functionLength: formals?.length ?? parameters,
+		constructible:
+			!isWrapper && !program && !isMethod && (flags & NOT_CONSTRUCTIBLE) === 0,
+		async: (flags & BodyFlag.async) !== 0,
+		generator: (flags & BodyFlag.generator) !== 0,
+		classConstructor: member?.constructorKind,
+		fixedBuiltins,
+		entry: isWrapper
+			? NO_SOURCE
+			: (program?.entry ?? origin + reader.header(Header.entry)),
+	};
+}
+
+/** The operations that one walk goes over: those of the function, or of the value of a field. */
+interface FamilyCode {
+	readonly written: FunctionHir;
+	readonly reader: BodyReader;
+	readonly formals?: Formals | undefined;
+	/** The offset in the module that the positions of the body count from. */
 	readonly origin: number;
-	readonly answers: ReadonlyArray<OuterAnswer>;
-	/** The name that it gets from what it is assigned to, if it has none itself. */
-	readonly name?: string;
-	readonly method?: boolean;
-	/** The slot of the `const` around it that always is this function. */
-	readonly constant?: number;
-	readonly around?: FunctionLowering;
-	readonly parentPc?: number | undefined;
-	/** What it is to the class or object that it is of. */
-	readonly member?: ClassFunction;
-	readonly value?: FieldValue;
-	/**
-	 * What it does for the constructor around it: a `super()` in the code of an `eval`, or giving
-	 * the object that a `super()` returned its fields.
-	 */
-	readonly part?: "super" | "fields";
+	readonly surroundings: CodeSurroundings;
+	readonly field?: RunningField;
 }
 
-/** The code of the fields that a constructor and the arrow functions in it give an object. */
-interface FieldCopies {
-	/** How many times it is lowered in the declaration. */
-	readonly count: number;
-	/** Whether each `super()` calls one function with it, instead of having it as its own code. */
-	readonly isShared: boolean;
-	shared?: CaptureBinding;
-}
-
-/**
- * How many times the code of a field with functions can be there. Each class in a field of
- * another one multiplies by the number of its `super()`s, which is only little code at first.
- */
-const MAX_FIELD_COPIES = 4;
-/**
- * How long the name of a family can be for those in it to start with it. With all of the names
- * around it in each, the names would grow with the square of how deep functions are nested.
- */
-const LONGEST_PATH = 1000;
-
-/** What the value of a field has besides its code, which is a part of a constructor. */
-interface FieldValue {
+/** The field that some code is the value of, which is a part of the function that gives it. */
+interface RunningField {
+	/** Its index in `FamilyInput.fields`. */
+	readonly index: number;
 	readonly host: FunctionLowering;
-	/** The code with the class. */
-	readonly scope: PrivateScope;
 	readonly inferred: InferredName;
+}
+
+/** What the code that makes a function says of it besides what its own HIR does. */
+interface Making {
+	/** What to call its family. */
+	readonly label: string;
+	/** The name that it gets from what it is assigned to, if it has none itself. */
+	readonly name?: string | undefined;
+	readonly isMethod: boolean;
+	readonly member?: FamilyMember | undefined;
+	/** For a constructor. */
+	readonly ownClass?: OwnClass | undefined;
+	/** The slot of the `const` that always is this function. */
+	readonly constant?: number;
 }
 
 /** What the function of a tagged template gets. */
@@ -333,14 +448,11 @@ interface Loop {
 
 /**
  * Lowers one function in one walk over its operations, with the SSA value of each operand on a
- * stack. The walk stops at each function that the code makes, and goes on once `close` has that.
+ * stack. A function that the code makes is a closure over bindings that are there then, and an
+ * interface that says the rest to whoever lowers it.
  */
-class FunctionLowering implements PrivateScope {
-	readonly family: string;
-	readonly around: FunctionLowering | undefined;
-	/** The constructor, or the arrow function in it, that this code of a field is a part of. */
-	readonly host: FunctionLowering | undefined;
-	readonly #declaration: Declaration;
+class FunctionLowering {
+	readonly #family: FamilyState;
 	readonly #written: FunctionHir;
 	readonly #plan: ClosurePlan;
 	/** The steps of the plan by the operation that they come before. */
@@ -350,13 +462,14 @@ class FunctionLowering implements PrivateScope {
 	readonly #locals: Locals;
 	/** The offset in the module that the positions of the body count from. */
 	readonly #origin: number;
+	readonly #surroundings: CodeSurroundings;
 	readonly #answers: ReadonlyArray<OuterAnswer>;
 	#strict: boolean;
 	/** Its `BodyFlag` bits. */
 	readonly #flags: number;
 	readonly #stack: Int32Array;
 	#height = 0;
-	#invocation: Invocation | undefined;
+	#ownInvocation: Invocation | undefined;
 	/** Whether each parameter has a context of its own that its `arguments` points to. */
 	readonly #isMapped: boolean;
 	#async: AsyncEntry | undefined;
@@ -368,24 +481,16 @@ class FunctionLowering implements PrivateScope {
 	#spreadArguments: Array<SpreadArguments> | undefined;
 	#methodReceivers: Map<number, number> | undefined;
 	#readArrays: Map<number, ReadonlyArray<number>> | undefined;
-	readonly #formals:
-		| (FormalParameters & { readonly bindingEnds?: ReadonlyArray<number> })
-		| undefined;
+	readonly #formals: Formals | undefined;
 	#formalValues: ReadonlyArray<number> | undefined;
 	#control: ControlFlow | undefined;
 	#patterns: PatternLowering | undefined;
+	/** What a function with `using` declarations has of those. */
 	#resources: Resources | undefined;
 	/** By the method that a call is about to use: the operation to use for that instead. */
 	#fastCalls: Map<number, RuntimeName> | undefined;
 	/** What to call for each `UNREAD` on the stack that is the function of a call. */
 	#known: Array<number | GeneratedCall> | undefined;
-	/** By operation: whether something comes before it. See `#dueOperations`. */
-	#due: Uint8Array | undefined;
-	/** How many of the steps before the next operation are done, and which one waits for functions. */
-	#stepsDone = 0;
-	#stepping: PlanStep | undefined;
-	/** How many of the functions of that step are there. */
-	#batched = 0;
 	/** The local that functions wait for until its declaration gives it the last one. */
 	#tied = NONE;
 	#texts: ValueTexts | undefined;
@@ -394,122 +499,45 @@ class FunctionLowering implements PrivateScope {
 	#blockVariables: ReadonlyMap<number, Array<number>> | undefined;
 	/** What a function that calls itself last goes back to, instead of calling itself. */
 	#loop: Loop | undefined;
-	/** How many functions it has made, and how many of those have no name. */
-	#made = 0;
-	#anonymous = 0;
 	readonly #moduleBody: ModuleBodyPlacement | undefined;
 	#script: ScriptBody | undefined;
 	#dynamic: DynamicNames | undefined;
 	/** Intrinsic tests paired with the callee values still on the operand stack. */
 	#evalTests: Array<number> | undefined;
-	readonly #parentPc: number | undefined;
 	#user: NameUser | undefined;
-	readonly #member: ClassFunction | undefined;
-	readonly #value: FieldValue | undefined;
-	/** How many times the declaration has the same code as this. */
-	readonly #copies: number;
-	readonly #fields: FieldCopies | undefined;
+	readonly #field: RunningField | undefined;
+	/** What the code is worth if it is that of a field. */
+	#fieldResult: ReturnType<InstanceCode["run"]> | undefined;
 	/** The local with the `this` of a derived constructor. */
 	readonly #receiverSlot: number | undefined;
-	/** For the code of a constructor: the name that its class has for the code in it. */
-	readonly #ownClass: OuterLocal | undefined;
-	#names: ClassNames | undefined;
-	#classes: Array<OpenClass<FunctionLowering>> | undefined;
-	#classCode: ClassCode<FunctionLowering> | undefined;
-	#instanceCode: InstanceCode<FunctionLowering> | undefined;
-	/** What defines the open classes, and what gives an object its fields, innermost last. */
-	#tasks: Array<ClassTask<FunctionLowering>> | undefined;
-	/** Whether the innermost of those waits for a function or for the value of a field. */
-	#isWaiting = false;
-	/** That value, and whether it is a function without a name. */
-	#received = 0;
-	#receivedKind: AnonymousValue;
+	#classes: Array<OpenClass> | undefined;
+	#classCode: ClassCode | undefined;
+	#instanceCode: InstanceCode | undefined;
+	/** What defines the open classes, innermost last. */
+	#tasks: Array<ClassTask> | undefined;
 	#heldKeys: HeldKeys | undefined;
 	#superArguments: Array<SuperArguments> | undefined;
 
 	constructor(
-		declaration: Declaration,
-		written: FunctionHir,
-		{
-			family,
-			origin,
-			answers,
-			name = "",
-			method = false,
-			constant = NONE,
-			around,
-			parentPc,
-			member,
-			value,
-			part,
-		}: Making,
+		family: FamilyState,
+		{ written, reader, formals, origin, surroundings, field }: FamilyCode,
 	) {
-		const reader = requireReader(
-			written.body,
-			declaration.names,
-			declaration.placement.module?.requireSites?.get(written.body),
-		);
+		const { input, context, builder, captures, work } = family;
+		const { member } = input.interface;
+		const { program } = input;
 		const flags = reader.header(Header.flags);
-		const formals =
-			(flags & BodyFlag.parameterPatterns) !== 0
-				? patternedFormals(reader)
-				: (flags & (BodyFlag.parameterDefaults | BodyFlag.restParameter)) !== 0
-					? formalParameters(reader)
-					: undefined;
-		const parameters = formals?.positions.length ?? reader.header(Header.parameters);
+		this.#family = family;
+		this.#written = written;
+		this.#reader = reader;
+		this.#builder = builder;
 		this.#formals = formals;
-		const moduleBody =
-			around === undefined ? declaration.placement.moduleBody : undefined;
-		this.#moduleBody = moduleBody;
-		const declaredName = reader.name(reader.header(Header.name));
-		const wrapper = family === COMMONJS_WRAPPER && around === undefined;
-		const builder =
-			value !== undefined
-				? value.host.#builder
-				: new SsaBuilder({
-						name: family,
-						kind: moduleBody ? "module" : around === undefined ? "function" : "closure",
-						params: moduleBody?.script?.layout === undefined ? parameters : 1,
-						functionName: wrapper
-							? ""
-							: declaredName === DEFAULT_LOCAL
-								? "default"
-								: declaredName ||
-									(around === undefined
-										? declaration.placement.functionName
-										: undefined) ||
-									name,
-						functionLength: formals?.length ?? parameters,
-						constructible:
-							!wrapper && !moduleBody && !method && (flags & NOT_CONSTRUCTIBLE) === 0,
-						async: (flags & BodyFlag.async) !== 0,
-						generator: (flags & BodyFlag.generator) !== 0,
-						classConstructor: member?.constructorKind,
-						fixedBuiltins: declaration.placement.fixedBuiltins,
-						entry: wrapper
-							? NO_SOURCE
-							: (moduleBody?.entry ?? origin + reader.header(Header.entry)),
-					});
-		this.family = family;
-		this.around = around;
-		this.host = value?.host;
-		this.#member = member;
-		this.#value = value;
-		this.#ownClass = (value === undefined ? member : value.host.#member)?.ownClass;
+		this.#origin = origin;
+		this.#surroundings = surroundings;
+		this.#answers = surroundings.answers;
+		this.#field = field;
+		this.#moduleBody = program;
 		this.#receiverSlot =
 			(flags & BodyFlag.derivedConstructor) === 0 ? undefined : receiverOf(reader);
-		const from = value?.host ?? around;
-		const inherited = from === undefined ? undefined : from.#fields;
-		const copies =
-			value !== undefined ? inherited!.count : from === undefined ? 1 : from.#copies;
-		this.#copies = copies;
-		this.#fields =
-			member?.instance === undefined
-				? inherited
-				: copiesOf(member, written, declaration.names, copies);
-		this.#parentPc = parentPc;
-		this.#declaration = declaration;
-		this.#written = written;
 		const plan =
 			this.#receiverSlot === undefined
 				? planOf(reader)
@@ -517,128 +545,99 @@ class FunctionLowering implements PrivateScope {
 						planOf(reader),
 						reader,
 						this.#receiverSlot,
-						member,
-						this.#fields?.isShared === true,
+						input.fields,
+						family.sharesFields,
 					);
 		this.#plan =
-			moduleBody === undefined
+			program === undefined
 				? plan
 				: planInModule(
 						plan,
 						reader,
-						moduleBody.skip,
-						moduleBody.lexicalVariables,
-						moduleBody.script?.isEval === true,
+						program.skip,
+						program.lexicalVariables,
+						program.script?.isEval === true,
 					);
 		this.#steps = stepsByOperation(this.#plan);
-		this.#reader = reader;
 		this.#spreadCalls =
 			(flags &
 				(BodyFlag.spreadArguments | BodyFlag.chainedMethod | BodyFlag.arrayMethods)) !==
 			0
-				? planSpreadCalls(reader, declaration.placement.fixedBuiltins)
+				? planSpreadCalls(reader, context.fixedBuiltins)
 				: undefined;
-		this.#builder = builder;
-		this.#locals = new Locals(
-			builder,
-			reader,
-			around === undefined ? undefined : around.#builder,
-			moduleBody?.script?.declarations !== undefined,
-			value && {
-				locals: value.host.#locals,
-				isAhead: value.host.#member?.constructorKind === "base",
+		this.#locals = new Locals(builder, reader, captures, work, {
+			sharesVariables: program?.script?.declarations !== undefined,
+			host: field && {
+				locals: field.host.#locals,
+				isAhead: member?.constructorKind === "base",
 			},
-			moduleBody?.targets,
-		);
-
-		this.#origin = origin;
-		this.#answers = answers;
+			elsewhere: program?.targets,
+			hoistedTo: new Set(this.#plan.hoisted.values()),
+		});
 		this.#strict = (flags & BodyFlag.strict) !== 0;
 		this.#flags = flags;
 		this.#stack = new Int32Array(reader.header(Header.stack));
 		this.#isMapped = this.#sharesParameters();
-		if (value !== undefined) return;
-		if (part !== undefined) {
-			this.#tasks = [part === "super" ? this.#invokeSuper() : this.#giveFields()];
-			this.#isWaiting = true;
-		} else if (member?.instance === undefined) this.#start(constant);
-		else {
-			this.#tasks = [this.#construct(member)];
-			this.#isWaiting = true;
-		}
 	}
 
-	/** Runs what a constructor does around its own code. */
-	*#construct({ constructorKind, instance }: ClassFunction): ClassTask<FunctionLowering> {
+	/** Lowers the function as a whole. */
+	lower(): FamilyIr {
+		const { part, member } = this.#family.input.interface;
+		if (part === "super") this.#invokeSuper();
+		else if (part === "fields") this.#giveFields();
+		else if (member?.instance !== undefined) this.#construct(member.instance);
+		else this.#start();
+		this.#run();
+		return this.#finish();
+	}
+
+	/** Does what a constructor does around its own code. */
+	#construct(instance: InstanceElements): void {
+		const family = this.#family;
+		const { member } = family.input.interface;
 		const position = this.#origin;
-		if (constructorKind === "base")
-			yield* initializeInstance(
-				this.#instance,
-				instance!,
-				this.invocation.receiver(position),
-			);
-		this.#start(NONE);
-		const fields = this.#fields!;
-		if (fields.isShared) {
-			const builder = this.#builder;
-			const variable = builder.newVariable();
-			builder.write(variable, yield this.#partOf("fields", 1, position));
-			fields.shared = { owner: builder, variable, key: "<fields>" };
+		if (member!.constructorKind === "base")
+			initializeInstance(this.#instance, instance, this.#invocation.receiver(position));
+		this.#start();
+		if (family.sharesFields) {
+			const give = this.#makePart("fields", position);
+			const { reference } = family.captures.declare("<fields>", directSource(give));
+			family.constructed = { copies: family.constructed!.copies, shared: reference };
 		}
 		const isForwarding = BodyFlag.implicitConstructor | BodyFlag.derivedConstructor;
 		if ((this.#flags & isForwarding) !== isForwarding) return;
 		const { parent, target } = this.#superTarget(position);
 		const values = [this.#builder.emit(Op.Rest, position, 0)];
-		const receiver = this.#constructSuper(parent, target, values, "spread", position);
-		yield* initializeInstance(this.#instance, instance!, receiver);
+		this.#constructSuper(parent, target, values, "spread", position);
 	}
 
 	/** Calls the parent that it gets with an array of arguments, for the constructor around it. */
-	*#invokeSuper(): ClassTask<FunctionLowering> {
-		const { invocation } = this;
+	#invokeSuper(): void {
 		const builder = this.#builder;
 		const position = this.#origin;
 		const parent = builder.emit(Op.Param, position, 0);
 		const values = [builder.emit(Op.Param, position, 1)];
-		const target = invocation.newTarget(position);
+		const target = this.#invocation.newTarget(position);
 		const receiver = this.#constructSuper(parent, target, values, "spread", position);
-		yield* this.#finishSuper(receiver, position);
 		ControlFlow.returnValue(undefined, builder, receiver, position);
 	}
 
 	/** Gives the object that it gets the fields of the class of the constructor around it. */
-	*#giveFields(): ClassTask<FunctionLowering> {
+	#giveFields(): void {
 		const receiver = this.#builder.emit(Op.Param, this.#origin, 0);
-		yield* initializeInstance(
-			this.#instance,
-			this.invocation.constructed.instance!,
-			receiver,
-		);
-	}
-
-	/** Gives the object that the `super()` at `position` returned the fields of its class. */
-	*#finishSuper(receiver: number, position: number): ClassTask<FunctionLowering> {
-		const shared = this.#fields?.shared;
-		if (shared === undefined) {
-			yield* initializeInstance(
-				this.#instance,
-				this.invocation.constructed.instance!,
-				receiver,
-			);
-			return;
-		}
-		const builder = this.#builder;
-		const give = this.#locals.take(shared, position);
-		builder.emit(Op.CallValue, position, give, builder.operandList([receiver]), 1);
+		initializeInstance(this.#instance, this.#family.constructed!.instance!, receiver);
 	}
 
 	#superTarget(position: number): { readonly parent: number; readonly target: number } {
-		const { invocation } = this;
+		const invocation = this.#invocation;
 		const parent = emitSuperBase(this.#builder, invocation.callee(position), position);
 		return { parent, target: invocation.newTarget(position) };
 	}
 
-	/** Calls the constructor that a class extends, and has `this` be what that returns. */
+	/**
+	 * Calls the constructor that a class extends, has `this` be what that returns and gives it the
+	 * fields of the class.
+	 */
 	#constructSuper(
 		parent: number,
 		target: number,
@@ -646,9 +645,11 @@ class FunctionLowering implements PrivateScope {
 		mode: SuperArguments["mode"],
 		position: number,
 	): number {
-		const { invocation } = this;
+		const invocation = this.#invocation;
+		const { captures, constructed } = this.#family;
+		const builder = this.#builder;
 		const receiver = emitSuperCall(
-			this.#builder,
+			builder,
 			parent,
 			target,
 			invocation.rawReceiver(position),
@@ -657,11 +658,18 @@ class FunctionLowering implements PrivateScope {
 			position,
 		);
 		invocation.bindReceiver(receiver, position);
+		const { shared, instance } = constructed!;
+		if (shared === undefined) initializeInstance(this.#instance, instance!, receiver);
+		else {
+			const give = captures.read(shared, position);
+			builder.emit(Op.CallValue, position, give, builder.operandList([receiver]), 1);
+		}
 		return receiver;
 	}
 
 	/** Gives the locals their values that have one before any code of the body runs. */
-	#start(constant: number): void {
+	#start(): void {
+		const { input, caller, context } = this.#family;
 		const reader = this.#reader;
 		const builder = this.#builder;
 		const locals = this.#locals;
@@ -677,12 +685,11 @@ class FunctionLowering implements PrivateScope {
 			if (this.#plan.visible.length > 0) locals.enter([{ slot: last, captured: 0 }]);
 			locals.initialize(
 				last,
-				this.around === undefined &&
-					this.#declaration.placement.functionName !== undefined
+				input.functionName !== undefined
 					? builder.emit(
 							Op.FunctionValue,
 							this.#origin,
-							builder.callee({ kind: "local", family: this.family }),
+							builder.callee({ kind: "local", family: input.interface.family }),
 						)
 					: builder.emit(Op.Invocation, this.#origin, 1),
 			);
@@ -697,24 +704,17 @@ class FunctionLowering implements PrivateScope {
 				emitDerivedReturn(
 					builder,
 					value,
-					this.invocation.rawReceiver(position),
+					this.#invocation.rawReceiver(position),
 					position,
 				);
 		}
-		if ((this.#flags & BodyFlag.boxesReceiver) !== 0) this.invocation.box(this.#origin);
+		if ((this.#flags & BodyFlag.boxesReceiver) !== 0) this.#invocation.box(this.#origin);
 		if (this.#moduleBody?.script !== undefined) {
-			const { layout } = this.#moduleBody.script;
-			if (layout !== undefined)
-				this.#declaration.caller = new CallerEnvironment(builder, layout);
-			this.#script = new ScriptBody(
-				this.#nameUser,
-				this.#moduleBody.script,
-				this.#declaration.caller,
-			);
+			this.#script = new ScriptBody(this.#nameUser, this.#moduleBody.script, caller);
 			if (this.#script.completion !== undefined)
 				this.#controlFlow.completion = this.#script.completion;
 		}
-		if (this.family === COMMONJS_WRAPPER && this.#declaration.placement.module?.entry)
+		if (this.#isWrapper && context.module?.entry)
 			emitRuntime(builder, "setMainModule", NO_SOURCE, [
 				builder.emit(Op.Param, NO_SOURCE, CommonJSParameter.module),
 			]);
@@ -724,7 +724,7 @@ class FunctionLowering implements PrivateScope {
 				BodyFlag.evalBodyVariables
 		)
 			this.#openEvalVariables(0);
-		const loop = this.#startLoop(constant);
+		const loop = this.#startLoop();
 		const values = new Array<number>(parameters);
 		const bindingEnds = this.#formals?.bindingEnds;
 		const mapped = this.#isMapped
@@ -760,8 +760,9 @@ class FunctionLowering implements PrivateScope {
 			this.#formalValues = values;
 			return;
 		}
+		// Of parameters with one name the last one is the local, which gets one value.
 		for (let slot = 0; slot < parameters; slot++)
-			locals.initialize(this.#parameterSlot(slot), values[slot]!);
+			if (this.#parameterSlot(slot) === slot) locals.initialize(slot, values[slot]!);
 		if (!isGenerator) this.#hoist();
 	}
 
@@ -778,10 +779,16 @@ class FunctionLowering implements PrivateScope {
 		const array = this.#answers.findIndex(
 			(_, slot) => reader.bindingName(~slot) === "Array",
 		);
-		return sharesParameters(this.#written, this.#declaration.names, {
-			fixed: this.#declaration.placement.fixedBuiltins,
+		const { names, context } = this.#family;
+		return sharesParameters(this.#written, names, {
+			fixed: context.fixedBuiltins,
 			hasArray: array < 0 || this.#answers[array]!.kind === "global",
 		});
+	}
+
+	/** Whether it is what runs a CommonJS module. */
+	get #isWrapper(): boolean {
+		return this.#family.input.interface.family === COMMONJS_WRAPPER;
 	}
 
 	/** Only sloppy code with nothing but names for parameters can have those in `arguments`. */
@@ -807,7 +814,7 @@ class FunctionLowering implements PrivateScope {
 			builder,
 			this.#hasSloppyArguments,
 			position,
-			this.family === COMMONJS_WRAPPER ? formals : undefined,
+			this.#isWrapper ? formals : undefined,
 		);
 		if (this.#isMapped)
 			for (let slot = 0; slot < reader.header(Header.parameters); slot++) {
@@ -841,6 +848,12 @@ class FunctionLowering implements PrivateScope {
 		if (this.#script?.isShared) return;
 		const builder = this.#builder;
 		const locals = this.#locals;
+		const { work } = this.#family;
+		if (!locals.hasHoisted) {
+			work.skippedHoistSearches++;
+			return;
+		}
+		work.hoistSearches++;
 		const { variables, innerVariables } = this.#plan;
 		const cells = this.#ownCells(
 			bodyScope === 0 ? variables : (innerVariables.get(bodyScope) ?? NO_CELLS),
@@ -853,6 +866,14 @@ class FunctionLowering implements PrivateScope {
 				this.#moduleBody?.lexicalVariables?.has(slot)
 			)
 				continue;
+			if (cells[0]?.slot === slot && !locals.hasCell(slot)) locals.enter(cells);
+			// The plan makes a function ahead of all that can use it, which is then all there is.
+			if (
+				reader.localKind(slot) === LocalKind.function &&
+				locals.isSingle(slot) &&
+				!locals.hasCell(slot)
+			)
+				continue;
 			// A function in a block that is called `arguments` leaves that the object until it runs.
 			const parameter =
 				bodyScope === 0 ||
@@ -863,8 +884,7 @@ class FunctionLowering implements PrivateScope {
 			const value =
 				parameter === undefined
 					? builder.emit(Op.Undefined, NO_SOURCE)
-					: locals.read(locals, parameter, NO_SOURCE);
-			if (cells[0]?.slot === slot && !locals.hasCell(slot)) locals.enter(cells);
+					: locals.read(parameter, NO_SOURCE);
 			locals.initialize(slot, value);
 		}
 	}
@@ -902,36 +922,21 @@ class FunctionLowering implements PrivateScope {
 	}
 
 	/** What it reads of the call that runs it. */
-	get invocation(): Invocation {
-		if (this.host !== undefined) return this.host.invocation;
-		if (this.#invocation !== undefined) return this.#invocation;
-		// Each has that of the function around it, and functions nest deeper than calls can.
-		const missing: Array<FunctionLowering> = [];
-		let known: Invocation | undefined;
-		for (let { around } = this; around !== undefined && known === undefined;) {
-			const owner: FunctionLowering = around.host ?? around;
-			known = owner.#invocation;
-			if (known === undefined) missing.push(owner);
-			({ around } = owner);
-		}
-		for (const each of missing.reverse()) known = each.#invocationIn(known);
-		return this.#invocationIn(known);
-	}
-
-	#invocationIn(around: Invocation | undefined): Invocation {
-		const {
-			placement: { script },
-			caller,
-		} = this.#declaration;
-		return (this.#invocation = new Invocation({
-			around,
-			builder: this.#builder,
+	get #invocation(): Invocation {
+		if (this.#field !== undefined) return this.#field.host.#invocation;
+		if (this.#ownInvocation !== undefined) return this.#ownInvocation;
+		const { input, context, builder, captures, caller } = this.#family;
+		const { member, invocation } = input.interface;
+		return (this.#ownInvocation = new Invocation({
+			builder,
+			captures,
 			locals: this.#locals,
 			flags: this.#flags,
-			member: this.#member,
+			isProgram: input.program !== undefined,
+			script: context.script,
+			member,
+			inherited: invocation,
 			receiverSlot: this.#receiverSlot,
-			isProgram: this.#moduleBody !== undefined,
-			script,
 			caller: caller && {
 				receiver: (position) => caller.receiver(this.#nameUser, position),
 				newTarget: (position) => caller.newTarget(this.#nameUser, position),
@@ -941,53 +946,13 @@ class FunctionLowering implements PrivateScope {
 
 	/**
 	 * Has the calls of itself that a function ends with, if any, go on from here with other
-	 * parameters. Strict code can do so any number of times. A function has its own name or that of
-	 * the `constant` around it, and everything else can call it by a name that changes.
+	 * parameters. Strict code can do so any number of times.
 	 */
-	#startLoop(constant: number): Loop | undefined {
+	#startLoop(): Loop | undefined {
 		const reader = this.#reader;
 		const builder = this.#builder;
-		const answers = this.#answers;
-		const { around } = this;
-		const last = reader.header(Header.locals) - 1;
-		const hasOwnName = last >= 0 && reader.localKind(last) === LocalKind.self;
-		const moduleConstant =
-			around === undefined && this.#declaration.placement.functionName !== undefined
-				? this.family
-				: undefined;
-		if (
-			!this.#strict ||
-			(!hasOwnName && constant === NONE && moduleConstant === undefined)
-		)
-			return undefined;
-		if (
-			(this.#flags &
-				(BodyFlag.async |
-					BodyFlag.generator |
-					BodyFlag.restParameter |
-					BodyFlag.containsDirectEval)) !==
-			0
-		)
-			return undefined;
-		const tails = tailCalls(this.#written, this.#declaration.names, (operand) => {
-			if (operand >= 0) return reader.localKind(operand) === LocalKind.self;
-			const answer = answers[~operand]!;
-			if (moduleConstant !== undefined && reader.bindingName(operand) === moduleConstant)
-				return (
-					(answer.kind === "family" &&
-						answer.immutable &&
-						answer.family === moduleConstant) ||
-					(answer.kind === "moduleCell" &&
-						!answer.mutable &&
-						answer.family === moduleConstant)
-				);
-			return (
-				constant !== NONE &&
-				answer.kind === "local" &&
-				answer.locals === around!.#locals &&
-				answer.slot === constant
-			);
-		});
+		const { names, input } = this.#family;
+		const tails = selfTails(this.#written, names, input.interface.self);
 		if (tails === undefined) return undefined;
 		const parameters: Array<number> = [];
 		const inputs = this.#formals?.positions;
@@ -1008,9 +973,14 @@ class FunctionLowering implements PrivateScope {
 
 	/** The local of a parameter: that of the last one with the same name, in sloppy code. */
 	#parameterSlot(slot: number): number {
-		const reader = this.#reader;
 		if (this.#strict) return slot;
-		return this.#parameters.get(reader.localName(slot)) ?? slot;
+		const reader = this.#reader;
+		const count = reader.header(Header.parameters);
+		const name = reader.localName(slot);
+		if (count > FEW_PARAMETERS) return this.#parameters.get(name) ?? slot;
+		for (let last = count - 1; last > slot; last--)
+			if (reader.isOwnLocal(last) && reader.localName(last) === name) return last;
+		return slot;
 	}
 
 	/** By name: the last parameter that is called so. */
@@ -1026,44 +996,32 @@ class FunctionLowering implements PrivateScope {
 	}
 
 	/**
-	 * Goes on up to the end, or until a function has to be there. Returns that one, which `close`
-	 * needs before this can go on again.
+	 * Lowers all operations.
 	 *
 	 * The loop itself only has what most functions do. V8 drops the optimized code of a function when
 	 * a part of it runs for the first time, so the rest is in methods, each with a kind of operations.
 	 */
-	run(): FunctionLowering | undefined {
+	#run(): void {
 		const reader = this.#reader;
 		const builder = this.#builder;
 		const origin = this.#origin;
 		const stack = this.#stack;
-		if (this.#isWaiting) {
-			const next = this.#goOn(this.#received);
-			if (next !== undefined) return next;
-		}
-		if (this.#stepping !== undefined) {
-			const next = this.#nextOf(this.#stepping);
-			if (next !== undefined) return next;
-		}
-		const resources =
-			(reader.header(Header.flags) & BodyFlag.resources) === 0
-				? undefined
-				: (this.#resources ??= new Resources(
-						builder,
-						this.#controlFlow,
-						reader,
-						origin,
-						this.#moduleBody,
-					));
-		const due = (this.#due ??= this.#dueOperations(resources));
-		let height = this.#height;
+		if ((this.#flags & BodyFlag.resources) !== 0)
+			this.#resources = new Resources(
+				builder,
+				this.#controlFlow,
+				reader,
+				origin,
+				this.#moduleBody,
+			);
+		const due = this.#dueOperations();
+		let height = 0;
 		while (reader.next()) {
 			if (due !== undefined && due[reader.pc] !== 0) {
 				this.#height = height;
-				const next = this.#comeBefore(resources);
+				const hasTurn = this.#comeBefore();
 				height = this.#height;
-				if (next === false) continue;
-				if (next !== true) return next;
+				if (!hasTurn) continue;
 			}
 			const { op, operand } = reader;
 			const position = origin + reader.position;
@@ -1082,20 +1040,16 @@ class FunctionLowering implements PrivateScope {
 					break;
 				case HirOp.This:
 				case HirOp.DerivedThis:
-					stack[height++] = this.invocation.receiver(position);
+					stack[height++] = this.#invocation.receiver(position);
 					break;
-				case HirOp.PrivateKey: {
-					const name = reader.name(operand);
-					stack[height] = this.#held.holdPrivate(
+				case HirOp.PrivateKey:
+					stack[height] = this.#holdPrivateKey(
 						stack[height - 1] ?? 0,
-						name,
-						privateNameIn(this, name) ?? this.#declaration.caller!.privateName(name)!,
-						isReceiver(reader) ? this.invocation.brand : undefined,
+						reader.name(operand),
 						position,
 					);
 					height++;
 					break;
-				}
 				case HirOp.RepeatParameter:
 					break;
 				case HirOp.BeginParameters:
@@ -1189,10 +1143,8 @@ class FunctionLowering implements PrivateScope {
 				case HirOp.Link:
 					break;
 				case HirOp.Function: {
-					this.#height = height;
-					const next = this.#lowerFunction(position);
-					if (next !== undefined) return next;
-					height = this.#height;
+					const value = this.#lowerFunction(position);
+					if (value !== undefined) stack[height++] = value;
 					break;
 				}
 				case HirOp.SpreadArgument:
@@ -1324,13 +1276,9 @@ class FunctionLowering implements PrivateScope {
 				case HirOp.InheritedSuperCall:
 				case HirOp.SuperKey:
 				case HirOp.DeleteSuper:
-				case HirOp.HasPrivate: {
-					this.#height = height;
-					const next = this.#lowerClass(op, operand, position);
-					if (next !== undefined) return next;
-					height = this.#height;
+				case HirOp.HasPrivate:
+					height = this.#lowerClass(op, operand, position, height);
 					break;
-				}
 				case HirOp.ImportLiteral:
 				case HirOp.DynamicImport:
 				case HirOp.SourceImport:
@@ -1374,7 +1322,6 @@ class FunctionLowering implements PrivateScope {
 				}
 			}
 		}
-		return undefined;
 	}
 
 	/** Reads a name, or leaves what a call of it needs to `#known`. */
@@ -1382,11 +1329,18 @@ class FunctionLowering implements PrivateScope {
 		const reader = this.#reader;
 		const builder = this.#builder;
 		const locals = this.#locals;
-		const { fixedBuiltins, module, reject } = this.#declaration.placement;
+		const { context, reject } = this.#family;
+		const { fixedBuiltins, module } = context;
+		const embed = module?.embeds?.get(position);
+		if (embed !== undefined) {
+			reader.seek(embed.end - 1);
+			const { target, name, at } = embed;
+			return emitModuleNameRead(builder, target, name, at, GlobalRead.strict, reject);
+		}
 		if (!this.#control?.protections?.length && this.#loop?.tails.has(reader.pc))
 			return UNREAD;
 		const target = this.#answerOf(operand);
-		if (target === undefined) return locals.read(locals, operand, position);
+		if (target === undefined) return locals.read(operand, position);
 		if (target.kind === "local") return this.#readOuter(target, position);
 		if (target.kind === "dynamic" || target.kind === "caller")
 			return this.#readDynamic(target, operand, position);
@@ -1439,7 +1393,7 @@ class FunctionLowering implements PrivateScope {
 		const builder = this.#builder;
 		const locals = this.#locals;
 		const origin = this.#origin;
-		const { reject } = this.#declaration.placement;
+		const { reject } = this.#family;
 		const storeAt = this.#patterns?.storePosition(position) ?? position;
 		const moduleCell = this.#moduleBody?.cells.get(operand);
 		// A loop assigns its `var` in each round, like any code after the declaration.
@@ -1472,7 +1426,7 @@ class FunctionLowering implements PrivateScope {
 				!this.#moduleBody?.lexicalVariables?.has(operand)) ||
 			reader.localKind(operand) === LocalKind.arguments
 		)
-			locals.assign(locals, operand, value, storeAt, this.#strict);
+			locals.assign(operand, value, storeAt, this.#strict);
 		else locals.initialize(operand, value);
 		this.#settle(operand);
 	}
@@ -1484,17 +1438,17 @@ class FunctionLowering implements PrivateScope {
 		const locals = this.#locals;
 		const origin = this.#origin;
 		const stack = this.#stack;
-		const { reject } = this.#declaration.placement;
+		const { reject, caller } = this.#family;
 		const value = stack[height - 1]!;
 		const storeAt = this.#patterns?.storePosition(position) ?? position;
 		const target = this.#answerOf(operand);
 		if (target === undefined) {
-			locals.assign(locals, operand, value, storeAt, this.#strict);
+			locals.assign(operand, value, storeAt, this.#strict);
 			this.#settle(operand);
 		} else if (target.kind === "dynamic")
 			this.#writeDynamic(target, operand, value, position, storeAt, stack[height - 2]!);
 		else if (target.kind === "caller")
-			this.#declaration.caller!.write(
+			caller!.write(
 				this.#nameUser,
 				target.binding,
 				value,
@@ -1502,7 +1456,7 @@ class FunctionLowering implements PrivateScope {
 				storeAt,
 			);
 		else if (target.kind === "local")
-			locals.assign(target.locals, target.slot, value, storeAt, this.#strict);
+			locals.assignOuter(target, value, storeAt, this.#strict);
 		else {
 			const name = reader.bindingName(operand);
 			if (op === HirOp.SetBinding && stack[height - 2] !== UNCHECKED)
@@ -1542,22 +1496,20 @@ class FunctionLowering implements PrivateScope {
 		);
 	}
 
-	/** Returns the function at the current operation, unless something else makes it. */
-	#lowerFunction(position: number): FunctionLowering | undefined {
+	/** Makes the closure of the function at the current operation, unless something else does. */
+	#lowerFunction(position: number): number | undefined {
 		const reader = this.#reader;
 		const builder = this.#builder;
 		const locals = this.#locals;
 		const origin = this.#origin;
 		const { pc } = reader;
 		const lifted = this.#moduleBody?.lifted.get(pc);
-		if (lifted !== undefined) {
-			this.#stack[this.#height++] = builder.emit(
+		if (lifted !== undefined)
+			return builder.emit(
 				Op.FunctionValue,
 				lifted.position,
 				builder.callee({ kind: "local", family: lifted.family }),
 			);
-			return undefined;
-		}
 		reader.next();
 		// The plan says when that of a declaration is made, if it ever is.
 		if (reader.op === HirOp.DeclareFunction) {
@@ -1568,11 +1520,11 @@ class FunctionLowering implements PrivateScope {
 					reader.bindingName(local),
 					origin + reader.localPosition(local),
 					position,
-					() => locals.read(locals, local, position),
+					() => locals.read(local, position),
 				);
 			} else if (variable !== undefined) {
-				const value = locals.read(locals, reader.operand, position);
-				locals.assign(locals, variable, value, position, this.#strict);
+				const value = locals.read(reader.operand, position);
+				locals.assign(variable, value, position, this.#strict);
 			}
 			return undefined;
 		}
@@ -1608,13 +1560,12 @@ class FunctionLowering implements PrivateScope {
 		const builder = this.#builder;
 		const origin = this.#origin;
 		const stack = this.#stack;
-		const { fixedBuiltins } = this.#declaration.placement;
+		const { fixedBuiltins, module } = this.#family.context;
 		switch (op) {
 			case HirOp.String:
 				stack[height++] = emitString(
 					builder,
-					this.#declaration.placement.module?.requestLiterals?.get(position) ??
-						reader.name(operand),
+					module?.requestLiterals?.get(position) ?? reader.name(operand),
 					position,
 				);
 				break;
@@ -1670,7 +1621,7 @@ class FunctionLowering implements PrivateScope {
 				const array = this.#arrays!.at(-1)!;
 				const value = stack[--height]!;
 				if (array instanceof SuperArguments && array.spreadsItem)
-					this.#nameIterated(array.iteratedAt(position), this.#textOf(0));
+					this.#family.nameIterated(array.iteratedAt(position), this.#textOf(0));
 				if (array.spreadsItem) array.spreadItem(value, position, this.#textOf(0));
 				else array.value(value);
 				array.advance(reader);
@@ -1697,7 +1648,10 @@ class FunctionLowering implements PrivateScope {
 					position,
 					this.#written.functions,
 				);
-				if (object.needsHome) object.enableHome(this.#classNames);
+				if (object.needsHome) {
+					const { classNames, captures } = this.#family;
+					object.enableHome(classNames, captures);
+				}
 				(this.#objects ??= []).push(object);
 				stack[height++] = 0;
 				break;
@@ -1729,7 +1683,7 @@ class FunctionLowering implements PrivateScope {
 				reader.next();
 				const quasi = origin + reader.position - 1;
 				reader.seek(pc);
-				const cell = this.#declaration.placement.module?.templates?.get(quasi);
+				const cell = module?.templates?.get(quasi);
 				if (cell === undefined)
 					throw new Rejection(
 						"unsupported",
@@ -1759,12 +1713,12 @@ class FunctionLowering implements PrivateScope {
 				const text = this.#calleeText(1);
 				// A call in the tag can have the same position, which has one name. V8 has every tag
 				// where its template starts.
-				const known = this.#declaration.called;
+				const known = this.#family.called;
 				const calledAt =
 					known?.has(position) === true && known.get(position) !== text
 						? start
 						: position;
-				this.#nameCalled(calledAt, text);
+				this.#family.nameCalled(calledAt, text);
 				height--;
 				const callee = stack[height - 1]!;
 				const method = op === HirOp.EndTaggedMethod;
@@ -1786,17 +1740,15 @@ class FunctionLowering implements PrivateScope {
 		return height;
 	}
 
-	/** Lowers a part of a class, up to the next function that has to be there for it. */
-	#lowerClass(
-		op: number,
-		operand: number,
-		position: number,
-	): FunctionLowering | undefined {
+	/**
+	 * Lowers a part of a class, which can move the reader to its next one. Returns the height of
+	 * the stack after that.
+	 */
+	#lowerClass(op: number, operand: number, position: number, height: number): number {
 		const reader = this.#reader;
 		const builder = this.#builder;
 		const stack = this.#stack;
-		const { fixedBuiltins } = this.#declaration.placement;
-		let height = this.#height;
+		const { fixedBuiltins } = this.#family.context;
 		switch (op) {
 			case HirOp.Class: {
 				const open = new OpenClass(
@@ -1820,10 +1772,8 @@ class FunctionLowering implements PrivateScope {
 				if (op === HirOp.ClassBody)
 					(this.#tasks ??= []).push(this.#classes!.at(-1)!.define());
 				else if (op !== HirOp.EndStaticBlock) value = stack[--height]!;
-				// A class or function that has to be there first comes back to this height.
-				this.#height = height;
-				const next = this.#goOn(value);
-				if (next !== undefined) return next;
+				const { value: next } = this.#tasks!.at(-1)!.next(value);
+				if (typeof next === "number") reader.seek(next - 1);
 				break;
 			}
 			case HirOp.EndClass: {
@@ -1833,12 +1783,12 @@ class FunctionLowering implements PrivateScope {
 				stack[height - 1] = value;
 				break;
 			}
-			case HirOp.FieldValue: {
-				const host = this.host!;
-				host.#received = stack[--height]!;
-				host.#receivedKind = anonymousValue(reader, (index) => this.#isAnonymous(index));
+			case HirOp.FieldValue:
+				this.#fieldResult = {
+					value: stack[--height]!,
+					anonymous: anonymousValue(reader, (index) => this.#isAnonymous(index)),
+				};
 				break;
-			}
 			case HirOp.SuperTarget: {
 				const inherited = this.#inheritedSuper(position);
 				const { parent, target } = inherited ?? this.#superTarget(position);
@@ -1861,18 +1811,13 @@ class FunctionLowering implements PrivateScope {
 			case HirOp.SuperCall: {
 				height -= 2;
 				const { values, mode } = this.#superArguments!.pop()!;
-				const receiver = this.#constructSuper(
+				stack[height - 1] = this.#constructSuper(
 					stack[height - 1]!,
 					stack[height]!,
 					values,
 					mode,
 					position,
 				);
-				stack[height - 1] = receiver;
-				(this.#tasks ??= []).push(this.#finishSuper(receiver, position));
-				this.#height = height;
-				const next = this.#goOn(0);
-				if (next !== undefined) return next;
 				break;
 			}
 			case HirOp.InheritedSuperCall: {
@@ -1909,8 +1854,7 @@ class FunctionLowering implements PrivateScope {
 				break;
 			}
 		}
-		this.#height = height;
-		return undefined;
+		return height;
 	}
 
 	/**
@@ -1923,7 +1867,6 @@ class FunctionLowering implements PrivateScope {
 		const origin = this.#origin;
 		const answers = this.#answers;
 		const stack = this.#stack;
-		const { script } = this.#declaration.placement;
 		switch (op) {
 			case HirOp.EvalCallee: {
 				const target = this.#answerOf(operand);
@@ -1968,7 +1911,7 @@ class FunctionLowering implements PrivateScope {
 								reader.bindingName(operand),
 								origin + positionBefore(reader, 1),
 								position,
-								script,
+								this.#family.context.script,
 							);
 				const found = this.#dynamic?.targetOf(stack[height - 1]!)?.found;
 				stack[height - 1] = found
@@ -2114,7 +2057,7 @@ class FunctionLowering implements PrivateScope {
 			}
 			case HirOp.FastMethodName:
 				if (operand !== 0 && this.#fastCalls?.has(stack[height - 1]!))
-					this.#nameCalled(position, this.#textOf(0));
+					this.#family.nameCalled(position, this.#textOf(0));
 				break;
 		}
 		return height;
@@ -2125,7 +2068,7 @@ class FunctionLowering implements PrivateScope {
 		const reader = this.#reader;
 		const builder = this.#builder;
 		const stack = this.#stack;
-		const { fixedBuiltins } = this.#declaration.placement;
+		const { fixedBuiltins, module: placement } = this.#family.context;
 		switch (op) {
 			case HirOp.ImportLiteral:
 				stack[height++] = emitLiteralImport(builder, reader.name(operand), position);
@@ -2134,7 +2077,6 @@ class FunctionLowering implements PrivateScope {
 			case HirOp.SourceImport:
 			case HirOp.DeferImport:
 			case HirOp.JsonImport: {
-				const placement = this.#declaration.placement.module;
 				if (placement === undefined) throw new Error("Missing module import placement");
 				const options = operand === 0 ? undefined : stack[--height]!;
 				stack[height - 1] = emitComputedImport(
@@ -2147,8 +2089,7 @@ class FunctionLowering implements PrivateScope {
 				);
 				break;
 			}
-			case HirOp.ImportMeta: {
-				const placement = this.#declaration.placement.module;
+			case HirOp.ImportMeta:
 				if (placement?.meta === undefined)
 					throw new Error("Missing import.meta module cell");
 				stack[height++] = emitImportMeta(
@@ -2158,12 +2099,11 @@ class FunctionLowering implements PrivateScope {
 					position,
 				);
 				break;
-			}
 			case HirOp.NewTarget:
 				stack[height++] =
 					operand === 1
 						? builder.emit(Op.Undefined, position)
-						: this.invocation.newTarget(position);
+						: this.#invocation.newTarget(position);
 				break;
 			case HirOp.StartGenerator: {
 				const control = this.#controlFlow;
@@ -2215,7 +2155,7 @@ class FunctionLowering implements PrivateScope {
 				break;
 			case HirOp.LoopBody:
 				if (this.#controlFlow.namesIteration)
-					this.#nameIterated(position, this.#textOf(0));
+					this.#family.nameIterated(position, this.#textOf(0));
 				this.#controlFlow.enterIteration(stack[--height]!);
 				break;
 			case HirOp.CallAssignment:
@@ -2262,11 +2202,11 @@ class FunctionLowering implements PrivateScope {
 				origin: this.#origin,
 				locals: this.#locals,
 				flow: this.#controlFlow,
-				fixedBuiltins: this.#declaration.placement.fixedBuiltins,
+				fixedBuiltins: this.#family.context.fixedBuiltins,
 				answers: this.#answers,
 				functions: this.#written.functions,
 				isDynamic: (operand) => this.#answerOf(operand)?.kind === "dynamic",
-				nameIterated: (at, text) => this.#nameIterated(at, text),
+				nameIterated: (at, text) => this.#family.nameIterated(at, text),
 			},
 		));
 	}
@@ -2275,39 +2215,30 @@ class FunctionLowering implements PrivateScope {
 	 * Marks the operations that something comes before which the operation itself doesn't say. Most
 	 * functions have none, and one that has some looks only there.
 	 */
-	#dueOperations(resources: Resources | undefined): Uint8Array | undefined {
+	#dueOperations(): Uint8Array | undefined {
 		const steps = this.#steps;
+		const resources = this.#resources;
 		const module = this.#moduleBody;
-		const embeds = this.#declaration.placement.module?.embeds?.reads.get(
-			this.#written.body,
-		);
 		if (
 			steps === undefined &&
 			this.#spreadCalls === undefined &&
 			resources === undefined &&
-			module === undefined &&
-			embeds === undefined
+			module === undefined
 		)
 			return undefined;
 		const due = new Uint8Array(this.#reader.header(Header.operations));
 		// An open call compares each operation to where its next argument starts or ends.
 		if (this.#spreadCalls !== undefined) return due.fill(1);
-		for (const at of [steps, module?.skip, module?.enums, embeds, resources?.starts])
+		for (const at of [steps, module?.skip, module?.enums, resources?.starts])
 			if (at !== undefined) for (const pc of at.keys()) due[pc] = 1;
 		return due;
 	}
 
-	/**
-	 * Does what comes before the current operation. Returns the next function that has to be there
-	 * for it, or else whether the operation still has its turn.
-	 */
-	#comeBefore(resources: Resources | undefined): FunctionLowering | boolean {
+	/** Does what comes before the current operation. Returns whether that still has its turn. */
+	#comeBefore(): boolean {
 		const reader = this.#reader;
+		const resources = this.#resources;
 		const builder = this.#builder;
-		const locals = this.#locals;
-		const origin = this.#origin;
-		const stack = this.#stack;
-		const { reject } = this.#declaration.placement;
 		const skip = this.#moduleBody?.skip.get(reader.pc);
 		if (skip !== undefined) {
 			reader.seek(skip - 1);
@@ -2316,15 +2247,15 @@ class FunctionLowering implements PrivateScope {
 		const foldedEnum = this.#moduleBody?.enums?.get(reader.pc);
 		if (foldedEnum !== undefined) {
 			resources?.enter(reader.pc);
-			const value = emitModuleEnum(builder, foldedEnum, this.#declaration.names);
+			const value = emitModuleEnum(builder, foldedEnum, this.#family.names);
 			if (foldedEnum.following === undefined) {
-				stack[this.#height++] = value;
+				this.#stack[this.#height++] = value;
 				reader.seek(foldedEnum.to - 1);
 			} else {
 				const slot = foldedEnum.declaration.slot;
 				const cell = this.#moduleBody?.cells.get(slot);
 				if (cell === undefined)
-					locals.assign(locals, slot, value, foldedEnum.position, this.#strict);
+					this.#locals.assign(slot, value, foldedEnum.position, this.#strict);
 				else emitModuleCellInitialize(builder, cell, NO_SOURCE, value);
 				reader.seek(foldedEnum.following.to - 1);
 			}
@@ -2332,15 +2263,7 @@ class FunctionLowering implements PrivateScope {
 		}
 		if (this.#spreadCalls !== undefined && !this.#passArgument(this.#spreadCalls))
 			return false;
-		const due = this.#steps?.get(reader.pc);
-		if (due !== undefined) {
-			const next = this.#step(due, resources);
-			if (next !== undefined) {
-				// The operation has its turn after its last step.
-				reader.seek(reader.pc - 1);
-				return next;
-			}
-		}
+		for (const step of this.#steps?.get(reader.pc) ?? []) this.#take(step);
 		// A block opens before the call that is its first statement does.
 		resources?.enter(reader.pc);
 		const chains = this.#spreadCalls?.methodChains.get(reader.pc);
@@ -2349,24 +2272,9 @@ class FunctionLowering implements PrivateScope {
 			for (let index = chains.length - 1; index >= 0; index--) {
 				const { end, position } = chains[index]!;
 				const receiver = builder.newVariable();
-				builder.write(receiver, builder.emit(Op.Undefined, origin + position));
+				builder.write(receiver, builder.emit(Op.Undefined, this.#origin + position));
 				receivers.set(end, receiver);
 			}
-		}
-		const embeds = this.#declaration.placement.module?.embeds;
-		const embed = embeds?.reads.get(this.#written.body)?.get(reader.pc);
-		if (embed !== undefined && embeds !== undefined) {
-			const name = embed.request.local;
-			stack[this.#height++] = emitModuleNameRead(
-				builder,
-				embeds.target(name),
-				name,
-				embed.request.origin.start,
-				GlobalRead.strict,
-				reject,
-			);
-			reader.seek(embed.end - 1);
-			return false;
 		}
 		return true;
 	}
@@ -2383,7 +2291,7 @@ class FunctionLowering implements PrivateScope {
 		if (args?.after === reader.pc) {
 			const spread = args.spreadAt;
 			if (spread !== undefined)
-				this.#nameIterated(
+				this.#family.nameIterated(
 					origin +
 						(!args.plan.directEval &&
 						args.plan.firstSpread === args.plan.arguments.length - 1
@@ -2410,7 +2318,7 @@ class FunctionLowering implements PrivateScope {
 				plan.arguments.length === 1 &&
 				this.#fastCalls?.has(stack[height - 1]!)
 			)
-				this.#nameCalled(origin + plan.position, this.#textOf(0));
+				this.#family.nameCalled(origin + plan.position, this.#textOf(0));
 			args = new SpreadArguments(
 				this.#builder,
 				plan,
@@ -2448,37 +2356,9 @@ class FunctionLowering implements PrivateScope {
 			);
 	}
 
-	/**
-	 * Goes on with the innermost thing that waits, given the `value` that it waits for. Returns the
-	 * next function that it needs. Without one, the operations go on from where the reader is.
-	 */
-	#goOn(value: number): FunctionLowering | undefined {
-		const tasks = this.#tasks!;
-		const { done, value: wait } = tasks.at(-1)!.next(value);
-		this.#isWaiting = false;
-		if (done) tasks.pop();
-		else if (typeof wait === "number") this.#reader.seek(wait - 1);
-		else if (wait !== undefined) {
-			this.#isWaiting = true;
-			return wait;
-		}
-		return undefined;
-	}
-
-	get classes(): ReadonlyArray<OpenClass<FunctionLowering>> {
-		return this.#classes ?? NO_CLASSES;
-	}
-
-	get privatesAround(): PrivateScope | undefined {
-		return this.#value?.scope ?? this.around;
-	}
-
-	get madeAt(): number | undefined {
-		return this.#parentPc;
-	}
-
-	show(layout: EvalLayout, at: number, isCurrent: boolean): void {
-		layout.frame(
+	/** What a direct `eval` in the operation at `at`, or in a function that it makes, can name here. */
+	#frame(at: number, isCurrent: boolean): EvalFrame {
+		return evalFrame(
 			{
 				reader: this.#reader,
 				scopes: this.#plan.visible,
@@ -2486,7 +2366,7 @@ class FunctionLowering implements PrivateScope {
 				locals: this.#locals,
 				projected: this.#moduleBody?.targets,
 				separateParameterVariables: (this.#flags & BodyFlag.parameterDefaults) !== 0,
-				classes: this.classes,
+				classes: this.#classes ?? NO_CLASSES,
 			},
 			at,
 			isCurrent,
@@ -2495,18 +2375,18 @@ class FunctionLowering implements PrivateScope {
 
 	/** The object that `super` starts from, which the code of an `eval` can have from its caller. */
 	#superHome(position: number): number {
-		const { invocation } = this;
+		const invocation = this.#invocation;
 		return invocation.isOwned
 			? invocation.superHome(position)
-			: this.#ofCaller(this.#declaration.caller!.layout.superHome!, position);
+			: this.#ofCaller(this.#family.caller!.layout.superHome!, position);
 	}
 
 	/** What a `super()` in the code of an `eval` calls: the constructor and what goes on after it. */
 	#inheritedSuper(
 		position: number,
 	): { readonly parent: number; readonly target: number } | undefined {
-		if (this.invocation.isOwned) return undefined;
-		const { constructor, invoke } = this.#declaration.caller!.layout.superCall!;
+		if (this.#invocation.isOwned) return undefined;
+		const { constructor, invoke } = this.#family.caller!.layout.superCall!;
 		const parent = emitSuperBase(
 			this.#builder,
 			this.#ofCaller(constructor, position),
@@ -2516,95 +2396,109 @@ class FunctionLowering implements PrivateScope {
 	}
 
 	#ofCaller(index: number, position: number): number {
-		return this.#declaration.caller!.at(this.#nameUser, index, position);
-	}
-
-	/** What the classes in it say of its positions, in the order in which it gets to them. */
-	get initializers(): LoweredFamily["initializers"] {
-		return this.#names?.initializers ?? NO_INITIALIZERS;
-	}
-
-	get #classNames(): ClassNames {
-		const owner = this.host ?? this;
-		return (owner.#names ??= new ClassNames());
+		return this.#family.caller!.at(this.#nameUser, index, position);
 	}
 
 	get #held(): HeldKeys {
-		return (this.#heldKeys ??= new HeldKeys(this.#builder, this.#locals, (at, name) => {
-			this.#nameValue(
-				(this.#declaration.privates ??= new Map<number, string | undefined>()),
-				at,
+		return (this.#heldKeys ??= new HeldKeys(this.#builder, (at, name) =>
+			this.#family.namePrivate(at, name),
+		));
+	}
+
+	/** Holds the private `name` as the key of an access to `object`, for that access. */
+	#holdPrivateKey(object: number, name: string, position: number): number {
+		const { builder, captures, caller } = this.#family;
+		const held = this.#held;
+		const found = this.#privateName(name);
+		if (found === undefined)
+			return held.holdPrivate(
+				object,
 				name,
+				caller!.privateName(name)!,
+				(constant) => caller!.readConstant(this.#nameUser, constant, position),
+				false,
+				position,
 			);
-		}));
+		const brand = isReceiver(this.#reader) ? this.#invocation.brand : undefined;
+		return held.holdPrivate(
+			object,
+			name,
+			found,
+			(hidden) => readHidden(builder, captures, hidden, position),
+			brand !== undefined && isSameHidden(brand, found.key),
+			position,
+		);
+	}
+
+	/** What a private name stands for, unless only the caller of an `eval` has a class with it. */
+	#privateName(name: string): PrivateName | undefined {
+		const classes = this.#classes ?? NO_CLASSES;
+		for (let index = classes.length - 1; index >= 0; index--) {
+			const found = classes[index]!.privates.get(name);
+			if (found !== undefined) return found;
+		}
+		return this.#surroundings.privates.find(([known]) => known === name)?.[1];
 	}
 
 	/** What a class in this function needs of it. */
-	get #classOwner(): ClassCode<FunctionLowering> {
+	get #classOwner(): ClassCode {
+		const { builder, captures, classNames, input } = this.#family;
 		return (this.#classCode ??= {
-			builder: this.#builder,
+			builder,
 			reader: this.#reader,
+			captures,
 			locals: this.#locals,
 			origin: this.#origin,
-			invocation: this.invocation,
-			names: this.#classNames,
-			member: (pc, label, name, member) =>
-				new FunctionLowering(this.#declaration, this.#writtenAt(pc), {
-					...this.#codeAt(pc),
-					family: this.#familyCalled(label),
-					name,
-					method: member.constructorKind === undefined,
-					around: this,
-					parentPc: pc,
-					member,
-				}),
-			field: (pc) => ({
-				written: this.#writtenAt(pc),
-				...this.#codeAt(pc),
-				scope: this,
-				pc,
-			}),
+			parentOrigin: input.origin,
+			invocation: this.#invocation,
+			names: classNames,
+			member: (pc, label, name, member, ownClass) => {
+				const isMethod = member.constructorKind === undefined;
+				return this.#makeFunction(pc, { label, name, isMethod, member, ownClass });
+			},
+			writtenAt: (pc) => this.#writtenAt(pc),
+			field: (pc, index, ownClass) => {
+				const written = this.#written.functions[this.#writtenAt(pc)]!;
+				const start = this.#positionAt(pc) - input.origin;
+				return { index, start, ...this.#surroundingsAt(pc, written, ownClass) };
+			},
 			isAnonymous: (written) => this.#isAnonymous(written),
 			enterBlock: (start) => this.#enterStaticBlock(start),
 		});
 	}
 
 	/** What the fields of an object need of the code that gives it those. */
-	get #instance(): InstanceCode<FunctionLowering> {
-		if (this.#instanceCode !== undefined) return this.#instanceCode;
-		const value = ({ value, name, key }: ClassField, read: number) => {
-			const { written, origin, answers, scope, pc } = value as FieldCode;
-			return new FunctionLowering(this.#declaration, written, {
-				family: this.family,
-				origin,
-				answers,
-				...(this.around === undefined ? {} : { around: this.around }),
-				parentPc: pc,
-				value: {
-					host: this,
-					scope,
-					inferred: {
-						name,
-						key: name === undefined && key !== undefined ? read : undefined,
-					},
-				},
-			});
-		};
-		const kind = () => this.#receivedKind;
-		return (this.#instanceCode = {
-			builder: this.#builder,
-			locals: this.#locals,
-			names: this.#classNames,
-			value,
-			get anonymous() {
-				return kind();
-			},
+	get #instance(): InstanceCode {
+		const { builder, captures, classNames, input } = this.#family;
+		const { fields, parentOrigin } = input;
+		return (this.#instanceCode ??= {
+			builder,
+			captures,
+			names: classNames,
+			parentOrigin,
+			endOf: ({ index, start }) =>
+				parentOrigin + start + fields[index]!.body[Header.length]!,
+			run: (value, inferred) => this.#runField(value, inferred),
 		});
+	}
+
+	#runField(value: FieldCode, inferred: InferredName): ReturnType<InstanceCode["run"]> {
+		const { input, names } = this.#family;
+		const written = input.fields[value.index]!;
+		const code = new FunctionLowering(this.#family, {
+			written,
+			reader: new BodyReader(written.body, names),
+			origin: input.parentOrigin + value.start,
+			surroundings: value,
+			field: { index: value.index, host: this, inferred },
+		});
+		code.#run();
+		return code.#fieldResult!;
 	}
 
 	/** The name of the field whose value ends with the operation `op`, if that is one. */
 	#fieldName(op: number): InferredName | undefined {
-		if (op === HirOp.FieldValue) return this.#value!.inferred;
+		if (op === HirOp.FieldValue) return this.#field!.inferred;
 		return op === HirOp.EndStaticField ? this.#classes!.at(-1)!.field : undefined;
 	}
 
@@ -2631,11 +2525,7 @@ class FunctionLowering implements PrivateScope {
 	}
 
 	#isAnonymous(index: number): boolean {
-		const child = new BodyReader(
-			this.#written.functions[index]!.body,
-			this.#declaration.names,
-		);
-		return child.name(child.header(Header.name)) === "";
+		return functionName(this.#written.functions[index]!.body, this.#family.names) === "";
 	}
 
 	/** Gives the `var`s of the static block that starts at `start` their first value. */
@@ -2651,8 +2541,8 @@ class FunctionLowering implements PrivateScope {
 		}
 	}
 
-	/** Ends the function, after its last operation, and returns its family. */
-	finish(): FamilyIr {
+	/** Ends the function, after its last operation. */
+	#finish(): FamilyIr {
 		const builder = this.#builder;
 		const publication = this.#moduleBody?.publication;
 		if (publication !== undefined && !builder.terminated)
@@ -2664,9 +2554,9 @@ class FunctionLowering implements PrivateScope {
 							publication.name,
 							NO_SOURCE,
 							GlobalRead.strict,
-							this.#declaration.placement.reject,
+							this.#family.reject,
 						)
-					: this.#locals.read(this.#locals, publication.local, NO_SOURCE),
+					: this.#locals.read(publication.local, NO_SOURCE),
 			);
 		if (this.#async !== undefined)
 			finishAsync(builder, this.#control!.protections!, this.#async);
@@ -2675,7 +2565,7 @@ class FunctionLowering implements PrivateScope {
 			emitDerivedReturn(
 				builder,
 				undefined,
-				this.invocation.rawReceiver(NO_SOURCE),
+				this.#invocation.rawReceiver(NO_SOURCE),
 				NO_SOURCE,
 			);
 		if (!builder.terminated)
@@ -2689,64 +2579,32 @@ class FunctionLowering implements PrivateScope {
 		return builder.finish(this.#strict);
 	}
 
-	/** Takes a function that `run` asked for, once that is lowered. */
-	close(made: FunctionLowering): void {
-		const value = this.#locals.close(made.#locals, made.#origin);
-		if (this.#isWaiting) {
-			this.#received = value;
-			return;
+	/** Does what the plan has ahead of an operation. */
+	#take({ cells: planned, functions, isStart }: PlanStep): void {
+		const locals = this.#locals;
+		const resources = this.#resources;
+		const { pc } = this.#reader;
+		// What a scope disposes of comes after its cells and what is there from its start, and
+		// before the functions of its first statement.
+		const start =
+			resources === undefined
+				? 0
+				: this.#reader.localScope(planned[0]?.slot ?? this.#declaredBy(functions[0]!));
+		resources?.enter(pc, start - 1);
+		const cells = this.#ownCells(planned);
+		if (cells.length > 0) locals.enter(cells);
+		if (functions.length === 0) return;
+		if (!isStart) resources?.enter(pc, start);
+		for (const each of functions) locals.tie(this.#declaredBy(each));
+		this.#script?.startFunctions();
+		for (const each of functions) {
+			const value = this.#make(each);
+			const slot = this.#declaredBy(each);
+			if (this.#script?.isShared && this.#reader.isOwnLocal(slot))
+				this.#script.addFunction(value, this.#origin + this.#reader.localPosition(slot));
+			else locals.declareFunction(slot, value, this.#strict);
 		}
-		if (this.#stepping === undefined) {
-			this.#stack[this.#height++] = value;
-			return;
-		}
-		const slot = this.#declaredBy(this.#stepping.functions[this.#batched++]!);
-		if (this.#script?.isShared && this.#reader.isOwnLocal(slot)) {
-			this.#script.addFunction(value, this.#origin + this.#reader.localPosition(slot));
-			return;
-		}
-		this.#locals.declareFunction(slot, value, this.#strict);
-	}
-
-	/** Does the steps before an operation. Returns the next function that has to be there for it. */
-	#step(
-		due: ReadonlyArray<PlanStep>,
-		resources: Resources | undefined,
-	): FunctionLowering | undefined {
-		while (this.#stepsDone < due.length) {
-			const step = due[this.#stepsDone++]!;
-			// What a scope disposes of comes after its cells and what is there from its start, and
-			// before the functions of its first statement.
-			const start =
-				resources === undefined
-					? 0
-					: this.#reader.localScope(
-							step.cells[0]?.slot ?? this.#declaredBy(step.functions[0]!),
-						);
-			resources?.enter(this.#reader.pc, start - 1);
-			const cells = this.#ownCells(step.cells);
-			if (cells.length > 0) this.#locals.enter(cells);
-			if (step.functions.length > 0 && !step.isStart)
-				resources?.enter(this.#reader.pc, start);
-			for (const pc of step.functions) this.#locals.tie(this.#declaredBy(pc));
-			if (step.functions.length > 0) this.#script?.startFunctions();
-			this.#stepping = step;
-			this.#batched = 0;
-			const next = this.#nextOf(step);
-			if (next !== undefined) return next;
-		}
-		// Code that is written once can be lowered twice.
-		this.#stepsDone = 0;
-		return undefined;
-	}
-
-	/** The next function that a step needs. Without another one the step is done. */
-	#nextOf({ functions }: PlanStep): FunctionLowering | undefined {
-		const next = functions[this.#batched];
-		if (next !== undefined) return this.#make(next);
-		for (const pc of functions) this.#locals.settle(this.#declaredBy(pc));
-		this.#stepping = undefined;
-		return undefined;
+		for (const each of functions) locals.settle(this.#declaredBy(each));
 	}
 
 	/** The local of the declaration whose `Function` is the operation at `pc`. */
@@ -2780,19 +2638,20 @@ class FunctionLowering implements PrivateScope {
 	get #nameUser(): NameUser {
 		if (this.#user !== undefined) return this.#user;
 		const isStrict = () => this.#strict;
+		const { builder, captures, reject } = this.#family;
 		return (this.#user = {
-			builder: this.#builder,
-			locals: this.#locals,
+			builder,
+			captures,
 			// A class is strict in the middle of code that isn't.
 			get strict() {
 				return isStrict();
 			},
-			reject: this.#declaration.placement.reject,
+			reject,
 		});
 	}
 
 	get #dynamicNames(): DynamicNames {
-		return (this.#dynamic ??= new DynamicNames(this.#nameUser, this.#declaration.caller));
+		return (this.#dynamic ??= new DynamicNames(this.#nameUser, this.#family.caller));
 	}
 
 	#openEvalVariables(start: number): void {
@@ -2827,109 +2686,108 @@ class FunctionLowering implements PrivateScope {
 
 	#evalScope(position: number): readonly [number, number] {
 		const layout = new EvalLayout(this.#nameUser, position);
-		const { caller, placement } = this.#declaration;
-		if (
-			!placement.script &&
-			placement.module !== undefined &&
-			placement.evalModuleScope === undefined
-		)
+		const { caller, context } = this.#family;
+		const { script, module, evalModuleScope, isEval } = context;
+		const invocation = this.#invocation;
+		if (!script && module !== undefined && evalModuleScope === undefined)
 			throw new Rejection(
 				"unsupported",
 				"Direct eval requires the module's live scope",
 				position,
 				position + 1,
 			);
-		this.show(layout, this.#reader.pc, true);
-		let at = this.madeAt ?? 0;
-		for (let scope = this.privatesAround; scope; scope = scope.privatesAround) {
-			scope.show(layout, at, false);
-			at = scope.madeAt ?? 0;
-		}
+		layout.frame(this.#frame(this.#reader.pc, true));
+		for (const frame of this.#surroundings.eval ?? []) layout.frame(frame);
 		return layout.finish(
-			placement.moduleBody?.script?.isEval
+			isEval
 				? "dynamic"
 				: layout.hasWith
 					? "with"
 					: this.#moduleBody === undefined
 						? "function"
-						: placement.script
+						: script
 							? "script"
 							: "module",
-			placement.script ? undefined : placement.evalModuleScope,
+			script ? undefined : evalModuleScope,
 			caller,
 			this.#moduleBody !== undefined,
 			{
-				invocation: this.invocation,
-				isInitializer: FunctionLowering.#runsForClass(this),
-				superInvoker: () => this.#superInvoker(position),
+				invocation,
+				isInitializer: this.#runsForClass,
+				// Only code of the constructor can give an object its fields.
+				superInvoker: () => this.#makePart("super", position),
 			},
 		);
 	}
 
-	/** Whether `code` runs as the value of a field or as a static element. */
-	static #runsForClass(code: FunctionLowering): boolean {
-		for (let at: FunctionLowering | undefined = code; at; at = at.around) {
-			if (at.host !== undefined || at.invocation.isStatic) return true;
-			if ((at.#flags & BodyFlag.arrow) === 0) return false;
+	/** Whether the code runs as the value of a field or as a static element. */
+	get #runsForClass(): boolean {
+		return this.#field !== undefined || this.#invocation.isInitializer;
+	}
+
+	/** Makes the closure of a function without code in the source, for the constructor around it. */
+	#makePart(part: FamilyPart, position: number): number {
+		const family = this.#family;
+		const { input, made, constructed } = family;
+		const { fields } = input;
+		const invocation = this.#invocation;
+		let invocationOfPart: InheritedInvocation | undefined;
+		if (part === "super")
+			invocationOfPart = invocation.inherit(
+				INVOCATION_FLAGS,
+				this.#constructedFor(INVOCATION_FLAGS),
+				false,
+			);
+		else {
+			const { copies, instance } = constructed!;
+			let flags = 0;
+			for (const { body } of fields) flags |= body[Header.flags]! & INVOCATION_FLAGS;
+			const usesClass = instance!.fields.some(({ value }) =>
+				value?.answers.some((answer) => placeOf(answer)?.kind === "callee"),
+			);
+			invocationOfPart = {
+				...invocation.inherit(flags, undefined, false),
+				...(usesClass ? { callee: invocation.sharedCallee } : {}),
+				constructed: {
+					copies,
+					instance: rebaseInstance(instance!, input.parentOrigin, input.origin),
+				},
+			};
 		}
-		return false;
-	}
-
-	/**
-	 * The function that the code of an `eval` calls for a `super()` in it, as only code of the
-	 * constructor can give an object its fields.
-	 */
-	#superInvoker(position: number): number {
-		const invoker = this.#partOf("super", 2, position);
-		lowerAll(invoker, this.#declaration.families, false);
-		return this.#locals.close(invoker.#locals, position);
-	}
-
-	/** A function without code in the source, which does a part of what a constructor does. */
-	#partOf(
-		part: "super" | "fields",
-		parameters: number,
-		position: number,
-	): FunctionLowering {
-		const { names } = this.#declaration;
-		const writer = newWriter(names);
-		beginBody(writer, names.intern(""), position);
-		const body = sealBody(writer, {
-			flags: BodyFlag.arrow | BodyFlag.strict,
-			parameters,
-			entry: position,
-			end: position,
-			functions: 0,
-		});
-		return new FunctionLowering(
-			this.#declaration,
-			{ body, functions: [] },
+		return this.#close(
 			{
-				family: this.#familyCalled(
-					part === "super" ? `<eval super ${(this.host ?? this).#made}>` : "<fields>",
-				),
-				origin: position,
-				answers: [],
-				around: this,
-				part,
+				label: part === "super" ? `<eval super ${made.length}>` : "<fields>",
+				isMethod: false,
 			},
+			{
+				part,
+				invocation: invocationOfPart,
+				callerEnvironment: this.#callerFor(
+					undefined,
+					invocationOfPart?.constructed?.instance,
+					fields,
+				),
+				answers: NO_ANSWERS,
+				privates: NO_PRIVATES,
+			},
+			{},
+			position,
 		);
 	}
 
-	/** Reads a local of a function around this one. A constructor knows its own class without that. */
+	/** Reads a local of a function around this one. A constructor is the class of that name itself. */
 	#readOuter(target: OuterLocal, position: number): number {
-		return target === this.#ownClass
-			? this.invocation.callee(position)
-			: this.#locals.read(target.locals, target.slot, position);
+		return target.at.kind === "callee"
+			? this.#invocation.callee(position)
+			: this.#locals.readOuter(target, position);
 	}
 
 	/** Reads the name of the current operation, wherever it is without a look at the objects. */
 	#readStatic(target: DynamicName["target"], operand: number, position: number): number {
-		const locals = this.#locals;
-		if (target === undefined) return locals.read(locals, operand, position);
+		if (target === undefined) return this.#locals.read(operand, position);
 		if (target.kind === "local") return this.#readOuter(target, position);
 		if (target.kind === "caller")
-			return this.#declaration.caller!.read(this.#nameUser, target.binding, position);
+			return this.#family.caller!.read(this.#nameUser, target.binding, position);
 		const reader = this.#reader;
 		return emitModuleNameRead(
 			this.#builder,
@@ -2937,7 +2795,7 @@ class FunctionLowering implements PrivateScope {
 			reader.bindingName(operand),
 			position,
 			reader.op === HirOp.ProbeBinding ? GlobalRead.typeof : GlobalRead.strict,
-			this.#declaration.placement.reject,
+			this.#family.reject,
 		);
 	}
 
@@ -3011,12 +2869,11 @@ class FunctionLowering implements PrivateScope {
 			storeAt,
 			{ found: held?.found, isNew, nameAt },
 			() => {
-				if (target === undefined)
-					locals.assign(locals, operand, value, storeAt, this.#strict);
+				if (target === undefined) locals.assign(operand, value, storeAt, this.#strict);
 				else if (target.kind === "local")
-					locals.assign(target.locals, target.slot, value, storeAt, this.#strict);
+					locals.assignOuter(target, value, storeAt, this.#strict);
 				else if (target.kind === "caller")
-					this.#declaration.caller!.write(
+					this.#family.caller!.write(
 						this.#nameUser,
 						target.binding,
 						value,
@@ -3032,50 +2889,169 @@ class FunctionLowering implements PrivateScope {
 						storeAt,
 						value,
 						this.#strict,
-						this.#declaration.placement.reject,
+						this.#family.reject,
 					);
 			},
 		);
 	}
 
 	/**
-	 * Starts with the function of the operation at `pc`, which can get its `name` from here, or
-	 * all of what the `constant` in that slot ever is.
+	 * Makes the closure of the function of the operation at `pc`, which can get its `name` from
+	 * here, or all of what the `constant` in that slot ever is.
 	 */
-	#make(pc: number, name?: string, constant = NONE): FunctionLowering {
+	#make(pc: number, name?: string, constant = NONE): number {
 		const reader = this.#reader;
 		const at = reader.pc;
-		const written = this.#writtenAt(pc);
-		let method = false;
-		let member: ClassFunction | undefined;
+		const { body } = this.#written.functions[this.#writtenAt(pc)]!;
+		const ownName = functionName(body, this.#family.names);
+		let isMethod = false;
+		let member: FamilyMember | undefined;
 		if (this.#objects?.length) {
 			reader.seek(pc + 1);
 			if (reader.op === HirOp.EndObjectField) {
 				const object = this.#objects.at(-1)!;
-				method = isObjectMethod(reader.operand);
-				if (method) member = object.member;
-				name = object.functionName(
-					reader.operand,
-					functionName(written.body, this.#declaration.names) === "",
-				);
+				isMethod = isObjectMethod(reader.operand);
+				if (isMethod) member = { home: object.home };
+				name = object.functionName(reader.operand, ownName === "");
 			}
 		}
 		reader.seek(at);
-		const { origin, answers } = this.#codeAt(pc);
-		return new FunctionLowering(this.#declaration, written, {
-			family: this.#familyOf(written, name, method),
-			origin,
-			answers,
+		const isArrow = (body[Header.flags]! & BodyFlag.arrow) !== 0;
+		const inferred = isArrow ? name : name || undefined;
+		const label = isMethod
+			? `<${name ?? ""}>`
+			: ((ownName || inferred) ??
+				`<${isArrow ? "arrow" : "function"} ${this.#family.nextAnonymous()}>`);
+		return this.#makeFunction(pc, { label, name, isMethod, member, constant });
+	}
+
+	/** Makes the closure of the function of the operation at `pc`, which `making` tells more of. */
+	#makeFunction(pc: number, making: Making): number {
+		const { input, names } = this.#family;
+		const { ownClass, constant = NONE } = making;
+		const index = this.#writtenAt(pc);
+		const { functions } = this.#written;
+		const written = functions[index]!;
+		const flags = written.body[Header.flags]!;
+		const surroundings = this.#surroundingsAt(pc, written, ownClass?.local ?? NONE);
+		const invocation =
+			(flags & BodyFlag.arrow) === 0
+				? undefined
+				: this.#invocation.inherit(
+						flags,
+						this.#constructedFor(flags),
+						this.#runsForClass,
+					);
+		let self: FamilyInterface["self"];
+		if (constant !== NONE) {
+			const slot = this.#linkTo(constant, pc, surroundings.answers);
+			self = { name: this.#reader.bindingName(constant), slot };
+			if (slot !== undefined) {
+				// Without calls of itself but for those that become a jump, it needs no copy of itself.
+				const tails = selfTails(written, names, self);
+				if (tails !== undefined && isOnlyTail(written, names, slot, tails))
+					surroundings.answers[slot] = unread(this.#reader, constant);
+			}
+		}
+		const member = memberOf(making.member, flags);
+		// A constructor without a `super()` never has an object to give the fields to.
+		const fields = member?.instance?.fields.length === 0 ? NO_FIELDS : ownClass?.fields;
+		const isOutside =
+			(flags & BodyFlag.arrow) !== 0 &&
+			invocation === undefined &&
+			(flags & INVOCATION_FLAGS) !== 0;
+		const instance = member?.instance ?? invocation?.constructed?.instance;
+		const fieldsOfInstance =
+			member?.instance === undefined
+				? input.fields
+				: (fields ?? NO_FIELDS).map((each) => functions[each]!);
+		return this.#close(
+			making,
+			{
+				self,
+				member,
+				invocation,
+				callerEnvironment: isOutside
+					? this.#family.callerBinding
+					: this.#callerFor({ written, surroundings }, instance, fieldsOfInstance),
+				...surroundings,
+			},
+			{ function: index, field: this.#field?.index, fields },
+			this.#positionAt(pc),
+		);
+	}
+
+	/** Makes the closure of a family at `position`, and has the rest of it wait for a lowering. */
+	#close(
+		{ label, name = "", isMethod }: Pick<Making, "label" | "name" | "isMethod">,
+		given: Omit<
+			FamilyInterface,
+			"family" | "declaration" | "owner" | "captures" | "name" | "isMethod" | "copies"
+		>,
+		source: Pick<MadeFamily, "function" | "field" | "fields">,
+		position: number,
+	): number {
+		const { input, captures, constructed, made } = this.#family;
+		const { family: owner, declaration, copies } = input.interface;
+		const family = this.#family.nameOf(label);
+		const interfaceOf = {
+			family,
+			declaration,
+			owner,
 			name,
-			method,
-			member,
-			constant,
-			around: this,
-			parentPc:
-				(written.body[Header.flags]! & BodyFlag.containsDirectEval) !== 0
-					? pc
-					: undefined,
+			isMethod,
+			copies: this.#field === undefined ? copies : constructed!.copies,
+			...given,
+		};
+		const held = capturesOf(interfaceOf);
+		made.push({
+			interface: { ...interfaceOf, captures: held },
+			...source,
+			start: position - input.origin,
 		});
+		return captures.close(family, held, position);
+	}
+
+	/**
+	 * What a `super()` in an arrow function with the `BodyFlag` bits `flags` does with the object
+	 * that it gets, if it has one and the constructor around it is that of a class that has a parent.
+	 */
+	#constructedFor(flags: number): Constructed | undefined {
+		const { input, constructed } = this.#family;
+		if (
+			(flags & BodyFlag.superCall) === 0 ||
+			this.#runsForClass ||
+			constructed === undefined ||
+			input.interface.member?.constructorKind === "base"
+		)
+			return undefined;
+		const { instance } = constructed;
+		return instance === undefined
+			? constructed
+			: {
+					...constructed,
+					instance: rebaseInstance(instance, input.parentOrigin, input.origin),
+				};
+	}
+
+	/**
+	 * How a function gets to the caller of the `eval` that has it, if its own code or that of the
+	 * fields that it gives has a use for that.
+	 */
+	#callerFor(
+		code: { written: FunctionHir; surroundings: CodeSurroundings } | undefined,
+		instance: InstanceElements | undefined,
+		fields: ReadonlyArray<FunctionHir>,
+	): CapturedBinding | undefined {
+		const { callerBinding, names } = this.#family;
+		if (callerBinding === undefined) return undefined;
+		const isNeeded =
+			(code !== undefined && usesCaller(code.written, code.surroundings, names)) ||
+			instance?.fields.some(
+				({ value }) =>
+					value !== undefined && usesCaller(fields[value.index]!, value, names),
+			);
+		return isNeeded ? callerBinding : undefined;
 	}
 
 	/**
@@ -3085,72 +3061,127 @@ class FunctionLowering implements PrivateScope {
 	#isOfParameter(pc: number): boolean {
 		const reader = this.#reader;
 		const at = reader.pc;
-		reader.seek(pc - this.#writtenAt(pc).body[Header.outers]! - 2);
+		const { body } = this.#written.functions[this.#writtenAt(pc)]!;
+		reader.seek(pc - body[Header.outers]! - 2);
 		const { op } = reader;
 		reader.seek(at);
 		return op === HirOp.ParameterInput;
 	}
 
-	#writtenAt(pc: number): FunctionHir {
+	/** The index of the function that the operation at `pc` makes. */
+	#writtenAt(pc: number): number {
 		const reader = this.#reader;
 		const at = reader.pc;
 		reader.seek(pc);
 		const { operand } = reader;
 		reader.seek(at);
-		return this.#written.functions[operand]!;
+		return operand;
 	}
 
-	/** Where the function of the operation at `pc` is, and what the names in it stand for. */
-	#codeAt(pc: number): Pick<Making, "origin" | "answers"> {
+	/** Where the operation at `pc` is in the module. */
+	#positionAt(pc: number): number {
 		const reader = this.#reader;
 		const at = reader.pc;
 		reader.seek(pc);
-		const origin = this.#origin + reader.position;
-		const count = this.#written.functions[reader.operand]!.body[Header.outers]!;
+		const { position } = reader;
+		reader.seek(at);
+		return this.#origin + position;
+	}
+
+	/**
+	 * What the function `written` of the operation at `pc` gets from the code around it. It is the
+	 * constructor of the class in the local `ownClass`, or the value of a field of that.
+	 */
+	#surroundingsAt(
+		pc: number,
+		written: FunctionHir,
+		ownClass: number,
+	): CodeSurroundings & { readonly answers: Array<OuterAnswer> } {
+		const { names, caller } = this.#family;
+		const reader = this.#reader;
+		const at = reader.pc;
+		const child = new BodyReader(written.body, names);
+		const count = child.header(Header.outers);
 		const answers = new Array<OuterAnswer>(count);
 		// Its links are right before it.
 		reader.seek(pc - count);
 		for (let slot = 0; slot < count; slot++) {
-			const { operand } = reader;
-			const answer = this.#answerOf(operand) ?? this.#locals.share(operand);
-			answers[slot] =
-				answer.kind === "dynamic" && answer.target === undefined
-					? { ...answer, target: this.#locals.share(operand) }
-					: answer;
+			const isUsed = (child.outerFlags(slot) & OuterFlag.used) !== 0;
+			answers[slot] = this.#answerFor(reader.operand, isUsed, ownClass);
 			reader.next();
 		}
 		reader.seek(at);
-		return { origin, answers };
+		const hasEval = (child.header(Header.flags) & BodyFlag.containsDirectEval) !== 0;
+		const { privates: around, eval: frames = [] } = this.#surroundings;
+		const isInClass =
+			this.#classes !== undefined || around.length > 0 || caller !== undefined;
+		return {
+			answers,
+			privates: isInClass ? this.#privatesFor(written) : NO_PRIVATES,
+			eval: hasEval ? [this.#frame(pc, false), ...frames] : undefined,
+		};
 	}
 
-	/** A new family for a function in this one. */
-	#familyOf({ body }: FunctionHir, name: string | undefined, method: boolean): string {
-		const isArrow = (body[Header.flags]! & BodyFlag.arrow) !== 0;
-		const explicit = functionName(body, this.#declaration.names);
-		const inferred = isArrow ? name : name || undefined;
-		const label = method
-			? `<${name ?? ""}>`
-			: ((explicit || inferred) ??
-				`<${isArrow ? "arrow" : "function"} ${++(this.host ?? this).#anonymous}>`);
-		return this.#familyCalled(label);
+	/** What the binding `operand` of this code is for a function that is made now. */
+	#answerFor(operand: number, isUsed: boolean, ownClass: number): OuterAnswer {
+		const answer = this.#answerOf(operand);
+		if (!isUsed) {
+			const isLocal =
+				answer === undefined ||
+				answer.kind === "local" ||
+				answer.kind === "dynamic" ||
+				answer.kind === "caller";
+			return isLocal ? unread(this.#reader, operand) : answer;
+		}
+		if (answer === undefined) return this.#shareLocal(operand, ownClass);
+		if (answer.kind === "local") return this.#passOn(answer);
+		if (answer.kind !== "dynamic") return answer;
+		const { target } = answer;
+		if (target === undefined)
+			return { ...answer, target: this.#shareLocal(operand, ownClass) };
+		return target.kind === "local" ? { ...answer, target: this.#passOn(target) } : answer;
 	}
 
-	/**
-	 * Names a family that the declaration has none of yet. What a function is called can be any
-	 * text, so one named `a/b` starts out with the name of the function `b` in its neighbor `a`.
-	 */
-	#familyCalled(label: string): string {
-		(this.host ?? this).#made++;
-		const { family: root, numbers } = this.#declaration;
-		const path = this.family.length > LONGEST_PATH ? `${root}/...` : this.family;
-		const first = `${path}/${label}`;
-		let family = first;
-		let number = numbers.get(first) ?? 1;
-		while (numbers.has(family)) family = `${first}#${++number}`;
-		numbers.set(family, 1);
-		// A table of functions can have thousands with one name, and every number before is taken.
-		if (family !== first) numbers.set(first, number);
-		return family;
+	#shareLocal(slot: number, ownClass: number): OuterLocal {
+		if (slot !== ownClass)
+			return this.#locals.share(slot, this.#origin + this.#reader.position);
+		return { ...unread(this.#reader, slot), at: { kind: "callee" } };
+	}
+
+	/** The same local for a function in this one, which isn't the class that this one is. */
+	#passOn(outer: OuterLocal): OuterLocal {
+		return outer.at.kind === "callee"
+			? { ...outer, at: { kind: "value", binding: this.#invocation.sharedCallee } }
+			: outer;
+	}
+
+	/** The outer slot in which the function made at `pc` has the local `slot`, if it uses that. */
+	#linkTo(
+		slot: number,
+		pc: number,
+		answers: ReadonlyArray<OuterAnswer>,
+	): number | undefined {
+		const reader = this.#reader;
+		const at = reader.pc;
+		let found: number | undefined;
+		reader.seek(pc - answers.length);
+		for (const [index, answer] of answers.entries()) {
+			// An object of a `with` around it can have the name instead.
+			if (reader.operand === slot && answer.kind === "local") found = index;
+			reader.next();
+		}
+		reader.seek(at);
+		return found;
+	}
+
+	/** The private names of the classes here that a function uses. Any others are the caller's. */
+	#privatesFor(written: FunctionHir): PrivateNames {
+		const found: Array<readonly [string, PrivateName]> = [];
+		for (const name of freePrivateNames(written, this.#family.names)) {
+			const known = this.#privateName(name);
+			if (known !== undefined) found.push([name, known]);
+		}
+		return found.length === 0 ? NO_PRIVATES : found;
 	}
 
 	get #controlFlow(): ControlFlow {
@@ -3164,7 +3195,8 @@ class FunctionLowering implements PrivateScope {
 			this.#loop?.tails,
 		);
 		// What a constructor has around a `super()` is around the fields that come of that too.
-		if (this.host !== undefined) control.protections = this.host.#control?.protections;
+		if (this.#field !== undefined)
+			control.protections = this.#field.host.#control?.protections;
 		return (this.#control = control);
 	}
 
@@ -3172,7 +3204,7 @@ class FunctionLowering implements PrivateScope {
 	#textOf(depth: number): string {
 		return (this.#texts ??= new ValueTexts(this.#reader, this.#origin)).at(
 			depth,
-			this.#declaration.called,
+			this.#family.called,
 		);
 	}
 
@@ -3180,21 +3212,8 @@ class FunctionLowering implements PrivateScope {
 	#calleeText(depth: number): string {
 		return (this.#texts ??= new ValueTexts(this.#reader, this.#origin)).ofCallee(
 			depth,
-			this.#declaration.called,
+			this.#family.called,
 		);
-	}
-
-	#nameIterated(at: number, text: string): void {
-		this.#nameValue(
-			(this.#declaration.iterated ??= new Map<number, string | undefined>()),
-			at,
-			text,
-		);
-	}
-
-	#nameValue(names: Map<number, string | undefined>, at: number, text: string): void {
-		if (!names.has(at)) names.set(at, text);
-		else if (names.get(at) !== text) names.set(at, undefined);
 	}
 
 	/** Calls a function that nothing had to read, with `count` arguments from `height` on. */
@@ -3207,7 +3226,7 @@ class FunctionLowering implements PrivateScope {
 				const { pc } = reader;
 				reader.seek(pc - 1);
 				if (count === 1 && reader.op === HirOp.String)
-					this.#declaration.placement.module?.validateJson?.(reader.name(reader.operand));
+					this.#family.jsonTexts.push(reader.name(reader.operand));
 				reader.seek(pc);
 			}
 			return emitGeneratedCall(
@@ -3243,7 +3262,7 @@ class FunctionLowering implements PrivateScope {
 	): number {
 		const builder = this.#builder;
 		const stack = this.#stack;
-		this.#nameCalled(position, name);
+		this.#family.nameCalled(position, name);
 		const object = isMethod ? undefined : this.#dynamic?.receiver(stack[height - 1]!);
 		if (object !== undefined)
 			return builder.emit(
@@ -3278,14 +3297,6 @@ class FunctionLowering implements PrivateScope {
 			method,
 			builder.operandList(valuesOf(stack, height, count + 1)),
 			count + 1,
-		);
-	}
-
-	#nameCalled(position: number, name: string): void {
-		const names = (this.#declaration.called ??= new Map());
-		names.set(
-			position,
-			!names.has(position) || names.get(position) === name ? name : undefined,
 		);
 	}
 
@@ -3326,7 +3337,7 @@ class FunctionLowering implements PrivateScope {
 				values.length,
 			);
 		}
-		this.#nameCalled(position, text);
+		this.#family.nameCalled(position, text);
 		if (receiver !== undefined) {
 			const fastCall = values.length === 1 ? this.#fastCalls?.get(callee) : undefined;
 			if (fastCall)
@@ -3367,7 +3378,7 @@ class FunctionLowering implements PrivateScope {
 
 	/** Has the result of a call look for files from the right place, if it is a `require`. */
 	#requiring(value: number, position: number): number {
-		const base = this.#declaration.placement.createdRequires.get(position);
+		const base = this.#family.context.createdRequires.get(position);
 		return base === undefined
 			? value
 			: emitCreatedRequire(this.#builder, position, value, base);
@@ -3390,21 +3401,18 @@ function planWithReceiver(
 	plan: ClosurePlan,
 	reader: BodyReader,
 	slot: number,
-	member: ClassFunction | undefined,
+	fields: ReadonlyArray<FunctionHir>,
 	sharesFields: boolean,
 ): ClosurePlan {
 	const { variables } = plan;
 	if (variables.some((cell) => cell.slot === slot)) return plan;
+	const taken = BodyFlag.arrow | BodyFlag.readsReceiver;
 	const isTaken =
 		sharesFields ||
-		member?.instance?.fields.some(({ value }) =>
-			value?.written.functions.some(
-				({ body, context = 0 }) =>
-					(body[Header.flags]! & BodyFlag.arrow) !== 0 &&
-					(context & Context.receiver) !== 0,
-			),
+		fields.some(({ functions }) =>
+			functions.some(({ body }) => (body[Header.flags]! & taken) === taken),
 		);
-	if (isTaken !== true) return plan;
+	if (!isTaken) return plan;
 	const { pc } = reader;
 	let calls = 0;
 	reader.seek(-1);
@@ -3415,33 +3423,59 @@ function planWithReceiver(
 	return { ...plan, variables: cells.sort((left, right) => left.slot - right.slot) };
 }
 
-/** What becomes of the fields of a class whose constructor `written` is lowered `copies` times. */
-function copiesOf(
-	{ constructorKind, instance }: ClassFunction,
-	written: FunctionHir,
-	names: NameTable,
-	copies: number,
-): FieldCopies {
-	const hasFunctions = instance!.fields.some(
-		({ value }) => value !== undefined && value.written.functions.length > 0,
-	);
-	if (constructorKind !== "derived" || !hasFunctions)
-		return { count: copies, isShared: false };
-	let calls = 0;
-	const pending = [written];
-	for (const { body, functions } of pending) {
-		const reader = new BodyReader(body, names);
-		do {
-			const { op } = reader;
-			if (op === HirOp.SuperCall || op === HirOp.EvalCall || op === HirOp.EvalSpreadCall)
-				calls++;
-		} while (reader.next());
-		for (const inner of functions)
-			if ((inner.body[Header.flags]! & BodyFlag.arrow) !== 0) pending.push(inner);
+/** The binding `operand` of the function of `reader` for one in it that has no use of it. */
+function unread(reader: BodyReader, operand: number): OuterLocal {
+	return {
+		kind: "local",
+		name: reader.bindingName(operand),
+		local: operand < 0 ? LocalKind.variable : reader.localKind(operand),
+		at: UNREAD_PLACE,
+	};
+}
+
+/** Where the local is that an outer name stands for, unless an object has the name. */
+function placeOf(answer: OuterAnswer): OuterPlace | undefined {
+	const target = answer.kind === "dynamic" ? answer.target : answer;
+	return target?.kind === "local" ? target.at : undefined;
+}
+
+/** What a function with the `BodyFlag` bits `flags` has of what it is to its class or object. */
+function memberOf(
+	member: FamilyMember | undefined,
+	flags: number,
+): FamilyMember | undefined {
+	if (member === undefined) return undefined;
+	const { constructorKind, home, brand, instance } = member;
+	if (constructorKind === "derived") {
+		const constructs = BodyFlag.superCall | BodyFlag.implicitConstructor;
+		return (flags & constructs) !== 0
+			? member
+			: { ...member, instance: { position: instance!.position, fields: [] } };
 	}
-	const count = copies * Math.max(calls, 1);
-	const isShared = calls > 1 && count > MAX_FIELD_COPIES;
-	return { count: isShared ? copies : count, isShared };
+	if (constructorKind !== undefined) return member;
+	const usesHome = (flags & BodyFlag.superProperty) !== 0;
+	return usesHome || brand !== undefined
+		? { home: usesHome ? home : undefined, brand }
+		: undefined;
+}
+
+/** Whether the code of an `eval` in `written` gets something from the caller of that. */
+function usesCaller(
+	written: FunctionHir,
+	{ answers, privates }: CodeSurroundings,
+	names: NameTable,
+): boolean {
+	return (
+		(written.body[Header.flags]! & BodyFlag.containsDirectEval) !== 0 ||
+		freePrivateNames(written, names).size > privates.length ||
+		answers.some(
+			(answer) =>
+				answer.kind === "caller" ||
+				(answer.kind === "dynamic" &&
+					(answer.target?.kind === "caller" ||
+						answer.records.some(({ at }) => typeof at === "number"))),
+		)
+	);
 }
 
 /** Whether the object of the access whose key is the current operation is `this`. */
@@ -3477,7 +3511,6 @@ function isLeftOut(reader: BodyReader): boolean {
 }
 
 /** Whether an operation that takes a function gives it its name, if it has none. */
-
 function assignsFunction(op: number): boolean {
 	return (
 		op === HirOp.InitializeBinding || op === HirOp.WriteBinding || op === HirOp.SetBinding

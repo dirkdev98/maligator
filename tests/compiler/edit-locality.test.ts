@@ -1408,13 +1408,13 @@ export function sound(x) {
 				const { outline, parses } = sounded(op, operand);
 				expect({ outline, parses }).toEqual({ outline: clean(after), parses: 2 });
 			});
+		});
 
-			test("doesn't notice without a check of it", () => {
-				vi.mocked(verification.verifyFunction).mockReturnValue(undefined);
-				const { outline, parses } = sounded(op, operand);
-				restoreChecks();
-				expect({ outline, parses }).not.toEqual({ outline: clean(after), parses: 2 });
-			});
+		test("doesn't notice a region that ends elsewhere without a check of it", () => {
+			vi.mocked(verification.verifyFunction).mockReturnValue(undefined);
+			const { parses } = sounded(HirOp.If, (distance) => distance - 1);
+			restoreChecks();
+			expect(parses).toBe(1);
 		});
 	});
 });

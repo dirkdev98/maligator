@@ -47,16 +47,15 @@ export const Context = {
 	derived: 128,
 	/** Its body is in braces, so nothing that follows can become a part of it. */
 	braces: 1 << 8,
-	/** An arrow function that uses `this`, or an `eval` that can use `arguments`. */
-	receiver: 1 << 9,
-	arguments: 1 << 10,
+	/** An `eval` in it, or in an arrow function in it, can use its `arguments`. */
+	arguments: 1 << 9,
 	/** It or a function in it has `import.meta`, or a call that may be of a loader. */
-	importMeta: 1 << 11,
-	loader: 1 << 12,
+	importMeta: 1 << 10,
+	loader: 1 << 11,
 	/** It or a function in it has a private name, which a class around it may have to declare. */
-	privateNames: 1 << 13,
+	privateNames: 1 << 12,
 	/** It or a function in it has a direct `eval` in sloppy code. */
-	evals: 1 << 14,
+	evals: 1 << 13,
 } as const;
 const SURROUNDINGS = Context.braces - 1;
 /** What goes for the code around a function if it does for the function. */
