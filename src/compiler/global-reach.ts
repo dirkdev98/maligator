@@ -1,7 +1,7 @@
 import type { ModuleOutline } from "./analyzed-module.ts";
 import { EXPORTS, importOf, Root, rootOf } from "./calls.ts";
 import type { Origin } from "./calls.ts";
-import { resolveExport } from "./exports.ts";
+import { exportedNames, resolveExport } from "./exports.ts";
 import type { ExportScope } from "./exports.ts";
 import { decodeConstant } from "./facts.ts";
 import { localeMethods } from "./locale-methods.ts";
@@ -36,7 +36,10 @@ import type { At, FunctionFlow, Place, Use, Uses } from "./value-flow.ts";
  * between builds, so an edit cannot leave one behind that rested on the earlier code.
  */
 
-export interface ReachScope extends Pick<ExportScope, "exportsOf" | "resolve" | "work"> {
+export interface ReachScope extends Pick<
+	ExportScope,
+	"exportsOf" | "resolve" | "memo" | "work"
+> {
 	outlineOf(id: string): ModuleOutline | undefined;
 	/** The modules whose imports or `require` calls load a module. */
 	importersOf(id: string): Iterable<string>;
@@ -640,7 +643,7 @@ class Reach {
 		if (offered === undefined) {
 			const byBinding = new Map<string, Array<string>>();
 			const unclear: Array<string> = [];
-			for (const name of this.#namesOf(module)) {
+			for (const name of exportedNames(this.#exports, module)) {
 				const found = this.#exported(module, name);
 				if (found === undefined) unclear.push(name);
 				else file(byBinding, bindingKey(found), name);
@@ -933,19 +936,6 @@ class Reach {
 
 	#isCommonJS(module: string): boolean {
 		return this.#readsOf(module, EXPORTS).length > 0;
-	}
-
-	/** Every name that a module exports, also through a star. */
-	#namesOf(module: string): ReadonlySet<string> {
-		const names = new Set<string>();
-		const offering = new Set([module]);
-		for (const offered of offering)
-			for (const { name, interface: entry } of this.#scope.exportsOf(offered) ?? [])
-				if (entry.kind === "star") {
-					const target = this.#scope.resolve(offered, entry.specifier);
-					if (target !== undefined) offering.add(target);
-				} else names.add(name);
-		return names;
 	}
 
 	/** The binding a module exports under a name, as an origin in the module that owns it. */

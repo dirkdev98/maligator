@@ -96,6 +96,20 @@ describe.skipIf(!buildsNative)("what a program links of the global object", () =
 			},
 		},
 		{
+			form: "a binding behind a star that leaves a default export out",
+			named: {
+				"root.js": "export const root = globalThis;\nexport default 1;\n",
+				"barrel.js": `export * from "./root.js";\n`,
+				"main.js": `import * as library from "./barrel.js";\n${print("typeof library.root.atob, library.default")}`,
+			},
+			prints: "function undefined",
+			unknown: {
+				"root.js": "export const root = globalThis;\nexport default 1;\n",
+				"barrel.js": `export * from "./root.js";\n`,
+				"main.js": `import * as library from "./barrel.js";\n${print("typeof library.root[process.argv[2]]")}`,
+			},
+		},
+		{
 			form: "the result of a function",
 			named: {
 				"root.js": "export function root() {\n\treturn globalThis;\n}\n",
