@@ -88,6 +88,13 @@ export interface ReachLinks extends Pick<
 	readonly imports: ReadonlyArray<Omit<ImportRecord, "line" | "column">>;
 }
 
+/**
+ * What sealing a graph reads of a module. It leaves out where the module's requests were
+ * written, so that a build can seal a graph from what it kept of modules it doesn't open.
+ */
+export interface GraphLinks
+	extends ReachLinks, Pick<ModuleLinks, "commonJS" | "topLevelAwait"> {}
+
 /** What the sealed graph says of one module, which its placement follows from. */
 export interface ModuleGraphFacts {
 	/** Whether other code can reach the module before its body has run. */
@@ -181,7 +188,7 @@ export interface SealedGraph {
  */
 export function sealGraph(
 	entry: string,
-	modules: ReadonlyMap<string, ModuleLinks>,
+	modules: ReadonlyMap<string, GraphLinks>,
 	resolve: ImportResolver,
 	{ keepAll = false }: { readonly keepAll?: boolean } = {},
 ): SealedGraph {

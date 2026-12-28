@@ -45,7 +45,7 @@ import {
 import type { ImportResolver } from "./graph.ts";
 import { BINARY_OPERATORS, numberText, Op, runtimeCell } from "./ir.ts";
 import type { Signature } from "./ir.ts";
-import type { ModuleLinks, SealedGraph } from "./module-graph.ts";
+import type { GraphLinks, SealedGraph } from "./module-graph.ts";
 import {
 	canonicalHostSpecifier,
 	hostImportSlot,
@@ -795,7 +795,7 @@ export function reachedEarly({
 	dynamic,
 	resolve,
 }: Pick<ProgramFacts, "evaluation" | "dynamic" | "resolve"> & {
-	readonly outlines: ReadonlyMap<string, ModuleLinks>;
+	readonly outlines: ReadonlyMap<string, GraphLinks>;
 }): ReadonlySet<string> {
 	const early = new Set<string>();
 	const nodes = [...evaluation.keys()];
@@ -1076,7 +1076,7 @@ function sameFact(left: ConstantLattice, right: ConstantLattice): boolean {
  */
 export function evaluationOrder(
 	entry: string,
-	outlines: ReadonlyMap<string, Pick<ModuleLinks, "imports" | "topLevelAwait">>,
+	outlines: ReadonlyMap<string, Pick<GraphLinks, "imports" | "topLevelAwait">>,
 	resolve: ImportResolver,
 	staticOnly = false,
 	includeLazyRoots = false,
@@ -1954,7 +1954,7 @@ function hasAskingModule({
 	outlines,
 	resolve,
 }: Pick<ProgramFacts, "resolve"> & {
-	readonly outlines: ReadonlyMap<string, ModuleLinks>;
+	readonly outlines: ReadonlyMap<string, GraphLinks>;
 }): boolean {
 	const scope: LaunchScope = {
 		target: (importer, { specifier }) => resolve(importer, specifier),
