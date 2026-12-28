@@ -577,6 +577,9 @@ class FlowReader {
 		return { reached, open };
 	}
 
+	/** The values that no call was found for. */
+	readonly #uncalled = new Set<Value>();
+
 	/** Whether it is called on something. Every locale method throws without a receiver. */
 	#isCalled(method: Value): boolean {
 		// Most elements are only read, which a look at their users tells without following them.
@@ -585,7 +588,7 @@ class FlowReader {
 		const { userStart, users } = this.#usesIn(body);
 		for (let at = userStart[own]!; at < userStart[own + 1]!; at++)
 			if (!isPlainRead(body.ir, users[at]!, own))
-				return this.#follow([method], isCall).some(isCall);
+				return this.#follow([method], isCall, this.#uncalled).some(isCall);
 		return false;
 	}
 
@@ -1086,15 +1089,19 @@ class FlowReader {
 
 	/**
 	 * Every use of the value that `seeds` hold, wherever the declaration moves it. The first
-	 * one that `settles` accepts stands for all.
+	 * one that `settles` accepts stands for all. `settled` has the values that led to none of
+	 * those before, which nothing has to follow again, and gets the ones that do so now.
 	 */
 	#follow(
 		seeds: ReadonlyArray<Value>,
 		settles?: (use: RawUse) => boolean,
+		settled?: Set<Value>,
 	): ReadonlyArray<RawUse> {
 		const uses: Array<RawUse> = [];
 		const seen = new Set(seeds);
-		const reach = (value: Value) => seen.add(value);
+		const reach = (value: Value) => {
+			if (settled?.has(value) !== true) seen.add(value);
+		};
 		let described = 0;
 		let body!: Body;
 		let own = 0;
@@ -1143,6 +1150,7 @@ class FlowReader {
 					if (settles(uses[described]!)) return [uses[described]!];
 			}
 		}
+		if (settled !== undefined) for (const value of seen) settled.add(value);
 		return uses;
 	}
 
