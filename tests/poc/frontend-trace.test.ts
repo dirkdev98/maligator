@@ -1,15 +1,31 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
+import type { AnalyzeOptions } from "../../src/compiler/analyzed-module.ts";
+import { CompileError } from "../../src/compiler/diagnostics.ts";
 import { BuildSession, build as buildImage } from "../../src/driver/build.ts";
 import type { BuildOptions } from "../../src/driver/build.ts";
+import { FamilyBatchClient, runFamilyAssignment } from "../../src/driver/family-batch.ts";
 import { SourceProfile } from "../../src/driver/frontend-trace.ts";
 import type { FrontendTrace } from "../../src/driver/frontend-trace.ts";
 import { JobHandler } from "../../src/driver/job.ts";
 import { Scheduler } from "../../src/driver/pool.ts";
+import {
+	FAMILY_IDLE,
+	FAMILY_SLOTS,
+	FIRST_FAMILY_SLOT,
+} from "../../src/driver/protocol.ts";
+import type { CompileRequest } from "../../src/driver/protocol.ts";
 import { Trace } from "../../src/driver/trace.ts";
 import { sha256 } from "../../src/store/store.ts";
 
@@ -436,5 +452,277 @@ test("releasing one module lowers residency for the next build and keeps the ear
 	} finally {
 		await scheduler.close();
 		clean(root);
+	}
+});
+
+/** The build makes the directory of its store before any participant writes to it. */
+function storeIn(root: string, name = "store"): string {
+	const directory = path.join(root, name);
+	mkdirSync(directory);
+	return directory;
+}
+
+function splitDeclaration(count = 64): string {
+	const arms = Array.from({ length: count }, (_, family) => {
+		const branches = Array.from(
+			{ length: 28 },
+			(_, step) =>
+				`if (x & ${step + 1}) x += salt + ${family + step}; else x ^= ${family - step};`,
+		).join("\n");
+		return `function arm${family}(x) { ${branches} return x; }`;
+	}).join(",\n");
+	return `export function split(seed) {
+		const salt = seed & 31;
+		const branches = [${arms}];
+		return branches[seed & ${count - 1}](seed);
+	}
+	console.log(split(21));`;
+}
+
+function familyRequest(scheduler: Scheduler, source: string): CompileRequest {
+	return {
+		type: "compile",
+		job: scheduler.nextJob(),
+		moduleId: "main.mjs",
+		role: "entry",
+		goal: "module",
+		digest: sha256(source),
+		source: Buffer.from(source),
+		frontendSource: "main.mjs",
+		previous: [],
+		want: null,
+		facts: {},
+		output: { kind: "portable" },
+		resident: { keep: true, traceGeneration: scheduler.generation },
+		reportShape: true,
+	};
+}
+
+function splitCost(source: string): number {
+	return 100 * (source.match(/\(/g)?.length ?? 0) + source.length / 20;
+}
+
+async function warmFamilyHelpers(scheduler: Scheduler, helpers: number): Promise<void> {
+	if (helpers === 0) return;
+	scheduler.begin(new Trace());
+	const source = "export const warmed = true;";
+	await Promise.all(
+		Array.from({ length: helpers }, (_, index) =>
+			scheduler.run(
+				{
+					...familyRequest(scheduler, source),
+					moduleId: `warm-${index}.mjs`,
+					frontendSource: undefined,
+					resident: undefined,
+					want: [],
+				},
+				{ owner: index + 1, costUs: splitCost(source) },
+			),
+		),
+	);
+	scheduler.releaseAll();
+}
+
+test("a declaration lowered on several participants emits the same records as alone", async () => {
+	const source = splitDeclaration();
+	const root = project();
+	try {
+		async function run(helpers: number, perturb?: number) {
+			const scheduler = new Scheduler({
+				storeRoot: storeIn(root, `store-${helpers}`),
+				policy: { helpers, coordinatorCompiles: true, spawn: "eager" },
+				perturb,
+			});
+			const trace = new Trace(true);
+			try {
+				await warmFamilyHelpers(scheduler, helpers);
+				scheduler.begin(trace);
+				const { reply } = await scheduler.run(familyRequest(scheduler, source), {
+					owner: helpers <= 1 ? 0 : undefined,
+					costUs: splitCost(source),
+				});
+				const worked = trace.familyBatches.filter(
+					({ declarations, families, outcome }) =>
+						declarations.includes("split") &&
+						(families ?? 0) > 0 &&
+						outcome === "returned",
+				);
+				return {
+					worked,
+					outline: reply.outline,
+					artifacts: reply.emitted.map(({ name, object, inputs }) => ({
+						name,
+						object,
+						inputs,
+					})),
+					retained: trace.frontend?.report().familyReuse?.retainedBytes,
+					lowerings: trace.counters.lowerings,
+				};
+			} finally {
+				await scheduler.close();
+			}
+		}
+
+		const { worked, ...expected } = await run(0);
+		expect(worked).toEqual([]);
+		expect(expected.artifacts.some(({ name }) => name.includes("arm"))).toBe(true);
+		expect(expected.retained).toBeGreaterThan(0);
+		for (const [helpers, seed] of [
+			[1, 1],
+			[3, 19],
+			[7, 42],
+		] as const) {
+			const { worked, ...result } = await run(helpers, seed);
+			expect(worked.some(({ participant, owner }) => participant !== owner)).toBe(true);
+			expect(result).toEqual(expected);
+		}
+	} finally {
+		clean(root);
+	}
+}, 60_000);
+
+test("a small module offers no families to waiting workers", async () => {
+	const source = 'export function read() { return "fern"; }';
+	const root = project();
+	const scheduler = new Scheduler({
+		storeRoot: storeIn(root),
+		policy: { helpers: 3, coordinatorCompiles: true, spawn: "eager" },
+	});
+	try {
+		const trace = new Trace();
+		scheduler.begin(trace);
+		const { reply } = await scheduler.run(familyRequest(scheduler, source), {
+			costUs: splitCost(source),
+		});
+		expect(reply.outline?.families.some(({ name }) => name === "read")).toBe(true);
+		expect(trace.counters.familyBatchesOffered).toBe(0);
+	} finally {
+		await scheduler.close();
+		clean(root);
+	}
+});
+
+test("cancelling while a batch returns leaves no partial family snapshot for the next build", async () => {
+	const source = splitDeclaration();
+	const root = project();
+	const scheduler = new Scheduler({
+		storeRoot: storeIn(root),
+		policy: { helpers: 3, coordinatorCompiles: true, spawn: "eager" },
+	});
+	try {
+		const trace = new Trace(true);
+		const finish = trace.finishFamilyBatch.bind(trace);
+		let cancelled = false;
+		trace.finishFamilyBatch = (identity, reply) => {
+			finish(identity, reply);
+			if (!cancelled && reply?.output !== undefined) {
+				cancelled = true;
+				scheduler.cancelFamilies();
+			}
+		};
+		await warmFamilyHelpers(scheduler, 3);
+		scheduler.begin(trace);
+		const cancelledGeneration = scheduler.generation;
+		const placement = { owner: 0, costUs: splitCost(source) };
+		await expect(
+			scheduler.run(familyRequest(scheduler, source), placement),
+		).rejects.toThrow("was cancelled");
+		expect(trace.familyBatches.some(({ outcome }) => outcome === "returned")).toBe(true);
+		const next = new Trace(true);
+		scheduler.begin(next);
+		const request = familyRequest(scheduler, source);
+		const { reply } = await scheduler.run(
+			{
+				...request,
+				// Admit the old generation as a probe. There must be no partial record to reuse.
+				resident: {
+					...request.resident,
+					acceptedFamilies: [[cancelledGeneration, cancelledGeneration]],
+				},
+			},
+			placement,
+		);
+		expect(reply.emitted.length).toBeGreaterThan(0);
+		expect(next.frontend?.report().familyReuse?.ssaReused).toBe(0);
+	} finally {
+		await scheduler.close();
+		clean(root);
+	}
+}, 60_000);
+
+test("remote diagnostic results are reported in source order", async () => {
+	const source = `function report() {
+		function first() { return lostFirst; }
+		function second() { return lostSecond; }
+		return [first, second];
+	}
+	report();`;
+	const options: AnalyzeOptions = {
+		script: "strict",
+		evalCode: {
+			strict: true,
+			context: "module",
+			environments: [
+				{
+					bindings: [
+						{ name: "lostFirst", kind: "immutable", location: { kind: "unsupported" } },
+						{ name: "lostSecond", kind: "immutable", location: { kind: "unsupported" } },
+					],
+				},
+			],
+		},
+	};
+	const slots = new Int32Array(
+		new SharedArrayBuffer(
+			(FAMILY_SLOTS + FIRST_FAMILY_SLOT) * Int32Array.BYTES_PER_ELEMENT,
+		),
+	);
+	Atomics.store(slots, FAMILY_IDLE, 2);
+	const remote: Array<string> = [];
+	const client = new FamilyBatchClient(
+		{ session: "test", generation: 1, job: 1, attempt: 1 },
+		slots,
+		1,
+		8,
+		(offer) => {
+			const request = structuredClone(
+				{
+					familyBatch: offer.familyOffer,
+					claim: offer.claim,
+					input: offer.input,
+				},
+				{ transfer: [...offer.input.buffers] },
+			);
+			const reply = runFamilyAssignment(request, slots, () => {});
+			for (const result of reply.output?.results ?? [])
+				if ("product" in result)
+					remote.push(...result.product.rejections.map(({ message }) => message));
+			// The owner can finish another family before adopting this one.
+			setImmediate(() =>
+				client.receive(
+					structuredClone(reply, { transfer: [...(reply.output?.buffers ?? [])] }),
+				),
+			);
+			return true;
+		},
+	);
+	let serial: ReadonlyArray<{ readonly message: string }> = [];
+	try {
+		analyzeModule("main.js", "entry", source, options);
+	} catch (error) {
+		if (!(error instanceof CompileError)) throw error;
+		serial = error.diagnostics;
+	}
+	try {
+		await expect(
+			analyzeModule("main.js", "entry", source, options, undefined, {}, client),
+		).rejects.toMatchObject({ diagnostics: serial });
+		expect(serial.map(({ message }) => message)).toEqual([
+			"unsupported direct eval binding `lostFirst`",
+			"unsupported direct eval binding `lostSecond`",
+		]);
+		expect(remote.length).toBeGreaterThan(0);
+	} finally {
+		client.close();
 	}
 });

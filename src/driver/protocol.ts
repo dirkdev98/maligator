@@ -15,12 +15,13 @@ import type { NodeSurfacePlatform } from "../compiler/node-host.ts";
 import type { RequestAliases } from "../compiler/request-names.ts";
 import { sha256 } from "../store/store.ts";
 import type { FileIdentity } from "../store/store.ts";
+import type { BatchInput, BatchOutput } from "./family-batch.ts";
 
 /**
  * Messages between the coordinator and the participant that owns a module's
  * families. A request carries source bytes, facts and the output it is for; a reply
- * carries only the outline, summaries and store handles of emitted records, never
- * lowered bodies or code.
+ * carries the outline, summaries and store handles of emitted records. Family
+ * batches have their own short-lived messages under the same job identity.
  */
 
 /** What a build produces: an executable linked against a runtime pack, or a portable image. */
@@ -136,6 +137,8 @@ export interface CompileRequest {
  * does without one, and with the version it is about to parse.
  */
 export interface ResidentRequest {
+	/** Only published generations can supply family snapshots. */
+	readonly acceptedFamilies?: ReadonlyArray<readonly [number, number]>;
 	/** The build trace that owns a later save of this version. */
 	readonly traceGeneration?: number;
 	/** The key of an earlier version in the store, which may not have it. */
@@ -231,6 +234,9 @@ export interface InitMessage {
 		readonly storeRoot: string;
 		/** Shared with the coordinator; see `claimJob`. */
 		readonly claims: Int32Array;
+		readonly familySlots: Int32Array;
+		readonly familyBatchUs: number;
+		readonly familySliceMs: number;
 		readonly fault?: string;
 		/** Test-only, on every participant; see `OUTPUT_FAULTS`. */
 		readonly outputFault?: OutputFault;
@@ -326,7 +332,10 @@ export type JobReply = (
 			readonly diskFull?: { readonly place: string | undefined };
 			readonly error?: string;
 	  }
-) & { frontend?: FrontendSourceStats };
+) & {
+	frontend?: FrontendSourceStats;
+	familyOwner?: { readonly remoteFamilies: number; readonly waitedMs: number };
+};
 
 /**
  * Who asked for a job. The coordinator accepts at most one reply per job, and only
@@ -362,6 +371,7 @@ export interface RequestEnvelope {
 	readonly claim?: number;
 	/** Test-only delay before the worker starts the job, to perturb completion order. */
 	readonly delayMs?: number;
+	readonly shareFamilies?: true;
 }
 
 /** A compile job's shape, posted ahead of its reply when the request asks for it. */
@@ -398,4 +408,47 @@ export interface WorkerTotals {
 	readonly jobs: number;
 	readonly cpuUs: number;
 	readonly postMs: number;
+}
+
+/** A batch can change hands only inside the same module attempt. */
+export interface BatchIdentity extends JobIdentity {
+	readonly batch: number;
+}
+
+/** All participants see cancellation, the idle hint and the bounded transport reservations. */
+export const FAMILY_CANCELLED = 0;
+export const FAMILY_IDLE = 1;
+export const FAMILY_KILL = 2;
+export const FIRST_FAMILY_SLOT = 3;
+export const FAMILY_SLOTS = 8;
+/** Reserve up to 128 MiB across relayed inputs and outputs, below the native queue limits. */
+export const FAMILY_WIRE_LIMIT = (128 * 2 ** 20) / FAMILY_SLOTS / 2;
+export const FAMILY_CANCEL = -1;
+export const FAMILY_TAKEN_BACK = -2;
+
+export interface FamilyOffer {
+	readonly familyOffer: BatchIdentity;
+	readonly slot: number;
+	readonly claim: Int32Array;
+	readonly input: BatchInput;
+	readonly costUs: number;
+}
+
+export interface FamilyAssignment {
+	readonly familyBatch: BatchIdentity;
+	readonly claim: Int32Array;
+	readonly input: BatchInput;
+	readonly delayMs?: number;
+	readonly kill?: true;
+}
+
+export interface FamilyReply {
+	readonly familyDone: BatchIdentity;
+	readonly output?: BatchOutput;
+	readonly families: number;
+	readonly operations: number;
+	readonly cpuUs: number;
+	readonly codecMs: number;
+	readonly startedAt: number;
+	readonly finishedAt: number;
 }

@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { availableParallelism, totalmem } from "node:os";
+import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { helperHost } from "#driver/helper-host";
 import type { ModuleShape } from "../compiler/analyzed-module.ts";
 import { CompileError } from "../compiler/diagnostics.ts";
@@ -7,12 +8,23 @@ import { EntryContradiction } from "../compiler/entries.ts";
 import { VerificationError } from "../compiler/verify-ssa.ts";
 import { DiskFullError } from "../disk-full.ts";
 import type { StagedSegments } from "../store/store.ts";
+import type { FamilyBatchClient } from "./family-batch.ts";
 import type { FrontendTrace } from "./frontend-trace.ts";
 import { describeError } from "./helper-host.ts";
 import type { HelperInbound, HelperOutbound, HelperThread } from "./helper-host.ts";
 import type { JobHandler } from "./job.ts";
-import { claimJob } from "./protocol.ts";
+import {
+	claimJob,
+	FAMILY_CANCEL,
+	FAMILY_CANCELLED,
+	FAMILY_IDLE,
+	FAMILY_SLOTS,
+	FIRST_FAMILY_SLOT,
+} from "./protocol.ts";
 import type {
+	FamilyAssignment,
+	FamilyOffer,
+	FamilyReply,
 	InitMessage,
 	JobIdentity,
 	JobReply,
@@ -180,6 +192,7 @@ interface PendingJob {
 	/** Receives a compile job's shape ahead of its reply, at most once. */
 	onShape: ((shape: ModuleShape) => void) | undefined;
 	participant?: number;
+	lastFamilyOffer?: number;
 }
 
 interface PostedJob {
@@ -190,11 +203,21 @@ interface PostedJob {
 
 type MutableSpan = { -readonly [K in keyof JobSpan]: JobSpan[K] };
 
+interface RunningBatch {
+	readonly identity: FamilyAssignment["familyBatch"];
+	readonly claim: Int32Array;
+	readonly slot: number;
+	readonly owner: number;
+	readonly module: string;
+	executor?: number;
+}
+
 interface Helper {
 	readonly index: number;
 	readonly thread: HelperThread;
 	readonly launch: WorkerLaunch;
 	ready: boolean;
+	family?: RunningBatch;
 	exited: boolean;
 	/** The jobs posted and not yet answered, oldest (running) first. */
 	readonly inFlight: Array<PostedJob>;
@@ -263,12 +286,22 @@ const PERTURB_DELAYS_MS = [25, 50, 100, 200];
  * coordinator, when free, takes the oldest one it can finish before any helper runs
  * out of posted work. A participant left without work takes back a job that still
  * waits in a helper's queue. Replies and early shapes are accepted through a ledger keyed
- * by job identity.
+ * by job identity. A running owner can lend ready family misses to idle hands.
+ * The broker validates an offer and its reply against that same attempt. Only
+ * the owner joins products and can keep a complete module for another build.
  */
 export class Scheduler {
 	readonly session = randomBytes(8).toString("hex");
 	readonly #options: SchedulerOptions;
 	readonly #helpers: Array<Helper> = [];
+	readonly #familySlots = new Int32Array(
+		new SharedArrayBuffer(
+			(FIRST_FAMILY_SLOT + FAMILY_SLOTS) * Int32Array.BYTES_PER_ELEMENT,
+		),
+	);
+	#inlineFamily: RunningBatch | undefined;
+	#inlineFamilyRun: Promise<void> | undefined;
+	#familyOwner: FamilyBatchClient | undefined;
 	readonly #queue: Array<PendingJob> = [];
 	readonly #coordinatorNext: Array<PendingJob> = [];
 	readonly #outstanding = new Map<number, PendingJob>();
@@ -323,6 +356,7 @@ export class Scheduler {
 	/** Starts a build generation; replies from earlier generations are rejected from now on. */
 	begin(trace: Trace): void {
 		this.#generation++;
+		Atomics.store(this.#familySlots, FAMILY_IDLE, 0);
 		this.#workStarted = false;
 		this.#trace = trace;
 		const saves = this.#saveTraces;
@@ -505,6 +539,7 @@ export class Scheduler {
 
 	async close(): Promise<void> {
 		this.#closing = true;
+		this.cancelFamilies();
 		this.#handler?.stopSaving();
 		await Promise.all(
 			this.#helpers.map(
@@ -521,10 +556,14 @@ export class Scheduler {
 		);
 		const trace = this.#trace;
 		if (trace) {
+			if (trace.marks.records === undefined) trace.markFamilyScheduling();
 			trace.details.workerTotals = this.#helpers.map((helper) => helper.totals);
 		}
 		// Joins every thread, also ones that failed to start or were lost.
-		await Promise.all(this.#helpers.map((helper) => helper.thread.terminate()));
+		await Promise.all([
+			...this.#helpers.map((helper) => helper.thread.terminate()),
+			this.#inlineFamilyRun,
+		]);
 	}
 
 	#requireTrace(): Trace {
@@ -549,9 +588,13 @@ export class Scheduler {
 	 * Admits a message to a helper, or records the host's refusal and returns its
 	 * reason. The caller decides what a refusal means for the message it sent.
 	 */
-	#post(helper: Helper, message: HelperInbound): string | undefined {
+	#post(
+		helper: Helper,
+		message: HelperInbound,
+		transfer?: ReadonlyArray<ArrayBuffer>,
+	): string | undefined {
 		try {
-			helper.thread.post(message);
+			helper.thread.post(message, transfer);
 			return undefined;
 		} catch (error) {
 			const reason = describeError(error);
@@ -608,7 +651,7 @@ export class Scheduler {
 		// at once, its helper keeps working while the coordinator is inside an inline job
 		// and cannot answer.
 		for (const helper of this.#helpers) {
-			if (!accepting(helper)) continue;
+			if (!accepting(helper) || helper.family !== undefined) continue;
 			for (let job = helper.pinned.shift(); job; job = helper.pinned.shift())
 				this.#postJob(helper, job);
 		}
@@ -650,11 +693,12 @@ export class Scheduler {
 				(this.#queue.length > 0
 					? this.#hasUnowned(this.#inlineLimit())
 					: this.#longestQueue(INLINE_LIMIT_US) !== undefined));
-		if (coordinatorHasWork && coordinatorFree) {
+		if (coordinatorHasWork && coordinatorFree && this.#inlineFamily === undefined) {
 			this.#coordinatorScheduled = true;
 			// One job per turn, so replies from helpers are handled between inline jobs.
 			setImmediate(() => {
 				this.#coordinatorScheduled = false;
+				if (this.#closing) return;
 				const job = this.#coordinatorNext.shift() ?? this.#takeForCoordinator();
 				if (!job) {
 					this.#pump();
@@ -672,6 +716,7 @@ export class Scheduler {
 					});
 			});
 		}
+		this.#advertiseFamilyRoom();
 	}
 
 	/**
@@ -769,6 +814,7 @@ export class Scheduler {
 	 * still go to whoever is free first.
 	 */
 	#wantsWork(helper: Helper, round: number, aheadUs = HELPER_QUEUE_US): boolean {
+		if (helper.family !== undefined) return false;
 		const depth = helper.inFlight.length;
 		if (round === 0) return depth === 0;
 		return depth < HELPER_MAX_DEPTH && this.#backlogUs(helper) < aheadUs;
@@ -811,9 +857,12 @@ export class Scheduler {
 		if (this.#helpers.length >= policy.helpers) return;
 		let total = 0;
 		let largest = 0;
+		let splittable = 0;
 		for (const job of this.#queue) {
 			total += job.placement.costUs;
 			largest = Math.max(largest, job.placement.costUs);
+			if (this.#shareFamilies(job))
+				splittable = Math.max(splittable, job.placement.costUs);
 		}
 		// Helpers pay off only when the work they could take, beyond the one job that
 		// bounds the build anyway, outweighs starting them. Startup is measured real
@@ -822,7 +871,11 @@ export class Scheduler {
 		// take the coordinator alone. Helpers that warm up start only once the queue
 		// also outlasts a warm-up, which they pay in parallel; their number is bounded
 		// by `automaticHelpers`, which already prices each helper's warm-up CPU.
-		const shareableUs = (total - largest) * (this.#coordinatorPace.value ?? 1);
+		// Before parsing, source cost is the available evidence about the largest
+		// job's families. Price half as potentially shareable only above the batching
+		// cutoff. The owner later offers just the misses it can actually split.
+		const shareableUs =
+			Math.max(total - largest, splittable / 2) * (this.#coordinatorPace.value ?? 1);
 		if (shareableUs < 2 * (helperHost.startupUs + helperHost.warmupUs)) return;
 		const wanted = Math.min(
 			policy.helpers,
@@ -878,6 +931,9 @@ export class Scheduler {
 				threadId: thread.id,
 				storeRoot: this.#options.storeRoot,
 				claims: helper.claims,
+				familySlots: this.#familySlots,
+				familyBatchUs: helperHost.familyBatchUs,
+				familySliceMs: INLINE_LIMIT_US / 1000,
 				...(fault === "duplicate-late-reply" ||
 				((fault === "kill-worker" || fault === "exhaust-worker-memory") &&
 					this.#spawned === 0)
@@ -919,6 +975,10 @@ export class Scheduler {
 			this.#saved(message.saved);
 		} else if ("shape" in message) {
 			this.#receiveShape(helper, message);
+		} else if ("familyOffer" in message) {
+			this.#offerFamily(helper.index, message);
+		} else if ("familyDone" in message) {
+			this.#receiveFamily(helper, message);
 		} else {
 			this.#receive(helper, message);
 		}
@@ -937,9 +997,14 @@ export class Scheduler {
 	#exited(helper: Helper, code: number): void {
 		helper.ready = false;
 		helper.exited = true;
+		helper.launch.endedMs = performance.now();
 		helper.closed?.();
 		if (this.#closing || !this.#trace) return;
 		this.#trace.count("workersLost");
+		const launch = this.#trace.workers.findLast(
+			({ threadId }) => threadId === helper.thread.id,
+		);
+		if (launch !== undefined) launch.endedMs = helper.launch.endedMs;
 		const lost = (this.#trace.details.lostWorkers ??= []) as Array<unknown>;
 		lost.push({
 			index: helper.index,
@@ -956,9 +1021,15 @@ export class Scheduler {
 	 */
 	#lose(helper: Helper, cause: string): void {
 		const index = helper.index;
+		const batch = helper.family;
+		if (batch !== undefined) {
+			helper.family = undefined;
+			this.#retireFamily(batch, undefined);
+		}
 		for (const job of [...this.#outstanding.values()]) {
 			if (job.participant !== index && job.placement.owner !== index) continue;
 			this.#outstanding.delete(job.identity.job);
+			this.#discardFamilyOffers(job);
 			job.reject(
 				new LostJob(
 					`job ${job.identity.job} for ${job.request.moduleId} was lost: worker ${index} ${cause}`,
@@ -967,6 +1038,7 @@ export class Scheduler {
 		}
 		helper.pinned.length = 0;
 		helper.inFlight.length = 0;
+		this.#advertiseFamilyRoom();
 		const profiled = this.#profiledOwners?.get(index);
 		if (profiled) {
 			for (const codeUnits of profiled.values())
@@ -989,6 +1061,7 @@ export class Scheduler {
 			identity: job.identity,
 			request: job.request,
 			postedAt: performance.timeOrigin + performance.now(),
+			...(this.#shareFamilies(job) ? { shareFamilies: true } : {}),
 			...(claim === undefined ? {} : { claim }),
 			...(this.#options.perturb === undefined ? {} : { delayMs: this.#perturbDelayMs() }),
 		};
@@ -1020,6 +1093,284 @@ export class Scheduler {
 		if (this.#options.fault === "stop-in-dispatch" && !this.#stoppedInDispatch) {
 			this.#stoppedInDispatch = true;
 			process.kill(process.pid, "SIGSTOP");
+		}
+	}
+
+	#shareFamilies(job: PendingJob): boolean {
+		return (
+			this.#options.policy.helpers > 0 &&
+			job.request.type === "compile" &&
+			job.placement.costUs >= 2 * helperHost.familyBatchUs
+		);
+	}
+
+	#idleForBatch(helper: Helper): boolean {
+		return (
+			helper.ready &&
+			accepting(helper) &&
+			helper.family === undefined &&
+			helper.inFlight.length === 0 &&
+			helper.pinned.length === 0
+		);
+	}
+
+	#idleCoordinatorForBatch(): boolean {
+		return (
+			this.#options.policy.coordinatorCompiles &&
+			!this.#coordinatorScheduled &&
+			!this.#coordinatorRunning &&
+			this.#inlineFamily === undefined &&
+			this.#coordinatorNext.length === 0
+		);
+	}
+
+	#advertiseFamilyRoom(): void {
+		if (this.#options.policy.helpers === 0) return;
+		let room = 0;
+		if (
+			!this.#closing &&
+			Atomics.load(this.#familySlots, FAMILY_CANCELLED) < this.#generation &&
+			this.#queue.length === 0
+		) {
+			for (const helper of this.#helpers) if (this.#idleForBatch(helper)) room++;
+			if (this.#idleCoordinatorForBatch()) room++;
+		}
+		Atomics.store(this.#familySlots, FAMILY_IDLE, Math.min(FAMILY_SLOTS, room));
+	}
+
+	#offerFamily(owner: number, offer: FamilyOffer): void {
+		const { familyOffer: identity, slot, claim, input, costUs } = offer;
+		const job = this.#outstanding.get(identity.job);
+		const invalid = rejection(this.session, this.#generation, job, identity, owner);
+		if (invalid !== undefined) {
+			this.#reject(identity, owner, `family offer: ${invalid}`);
+			Atomics.compareExchange(this.#familySlots, slot, identity.job, 0);
+			return;
+		}
+		if (identity.batch <= (job!.lastFamilyOffer ?? 0)) return;
+		job!.lastFamilyOffer = identity.batch;
+		const trace = this.#requireTrace();
+		trace.count("familyBatchesOffered");
+		if (owner !== 0) trace.count("familyBytesSent", input.bytes);
+		// The idle count is a hint, so an offer can arrive after a whole job
+		// took that participant. The owner keeps its input and gets a terminal
+		// reply even for a refusal. Only the helper and owner race on the claim.
+		const assignment: FamilyAssignment = {
+			familyBatch: identity,
+			claim,
+			input,
+			...(this.#options.perturb === undefined ? {} : { delayMs: this.#perturbDelayMs() }),
+			...(this.#options.fault === "kill-worker" ? { kill: true } : {}),
+		};
+		const batch: RunningBatch = {
+			identity,
+			claim,
+			slot,
+			owner,
+			module: job!.request.moduleId,
+		};
+		if (
+			this.#closing ||
+			this.#queue.length > 0 ||
+			Atomics.load(this.#familySlots, FAMILY_CANCELLED) >= identity.generation ||
+			Atomics.load(claim, 0) !== identity.batch
+		) {
+			this.#retireFamily(batch, undefined);
+			return;
+		}
+		const idle = this.#helpers.filter((helper) => this.#idleForBatch(helper));
+		const helper =
+			this.#options.perturb === undefined
+				? idle[0]
+				: idle[Math.floor(this.#random() * idle.length)];
+		if (helper === undefined) {
+			if (this.#idleCoordinatorForBatch()) {
+				// Coordinator batches yield between families just like an inline owner.
+				this.#inlineFamily = batch;
+				this.#noteFamilyAssignment(batch, assignment, 0, costUs);
+				this.#inlineFamilyRun = nextTurn()
+					.then(() => this.#runFamilyInline(batch, assignment))
+					.catch(() => undefined);
+			} else this.#retireFamily(batch, undefined);
+		} else {
+			const posting = trace.now();
+			helper.family = batch;
+			if (this.#post(helper, assignment, input.buffers) !== undefined) {
+				helper.family = undefined;
+				this.#retireFamily(batch, undefined);
+			} else {
+				this.#noteFamilyAssignment(
+					batch,
+					assignment,
+					helper.index,
+					costUs,
+					trace.now() - posting,
+				);
+			}
+		}
+		this.#advertiseFamilyRoom();
+	}
+
+	#noteFamilyAssignment(
+		batch: RunningBatch,
+		{ input }: FamilyAssignment,
+		participant: number,
+		costUs: number,
+		postMs = 0,
+	): void {
+		const { identity } = batch;
+		const trace = this.#requireTrace();
+		batch.executor = participant;
+		if (participant !== 0) trace.count("familyBytesSent", input.bytes);
+		trace.startFamilyBatch(
+			identity,
+			batch.owner,
+			participant,
+			batch.module,
+			input,
+			costUs,
+			postMs,
+		);
+	}
+
+	async #runFamilyInline(
+		batch: RunningBatch,
+		assignment: FamilyAssignment,
+	): Promise<void> {
+		let reply: FamilyReply | undefined;
+		try {
+			const { runFamilyAssignment } = await import("./family-batch.ts");
+			if (assignment.delayMs) await delay(assignment.delayMs);
+			reply = await runFamilyAssignment(
+				{ ...assignment, delayMs: undefined },
+				this.#familySlots,
+				() => {},
+				INLINE_LIMIT_US / 1000,
+			);
+		} finally {
+			this.#retireFamily(batch, reply);
+			this.#inlineFamily = undefined;
+			this.#inlineFamilyRun = undefined;
+			this.#pump();
+		}
+	}
+
+	#receiveFamily(helper: Helper, reply: FamilyReply): void {
+		const batch = helper.family;
+		const identity = reply.familyDone;
+		const assigned = batch?.identity;
+		if (
+			assigned === undefined ||
+			identity.session !== assigned.session ||
+			identity.generation !== assigned.generation ||
+			identity.job !== assigned.job ||
+			identity.attempt !== assigned.attempt ||
+			identity.batch !== assigned.batch
+		) {
+			this.#reject(identity, helper.index, "no assigned family batch");
+			return;
+		}
+		helper.family = undefined;
+		this.#retireFamily(batch!, reply);
+		this.#pump();
+	}
+
+	#retireFamily(batch: RunningBatch, reply: FamilyReply | undefined): void {
+		const { identity, claim, slot, owner } = batch;
+		const release = () =>
+			Atomics.compareExchange(this.#familySlots, slot, identity.job, 0);
+		if (identity.generation !== this.#generation) {
+			release();
+			return;
+		}
+		const trace = this.#requireTrace();
+		trace.finishFamilyBatch(identity, reply);
+		if (Atomics.load(claim, 0) === 0) trace.count("familyBatchesTaken");
+		const bytes = reply?.output?.bytes;
+		if (bytes !== undefined && batch.executor !== 0)
+			trace.count("familyBytesReturned", bytes);
+		const job = this.#outstanding.get(identity.job);
+		const usable =
+			reply?.output !== undefined &&
+			Atomics.load(this.#familySlots, FAMILY_CANCELLED) < identity.generation &&
+			Atomics.load(claim, 0) !== FAMILY_CANCEL;
+		const current =
+			rejection(this.session, this.#generation, job, identity, owner) === undefined;
+		const delivered =
+			current && this.#answerFamily(owner, usable ? reply : undefined, identity);
+		if (delivered) {
+			// A full reply still occupies transport storage until its owner reads it.
+			if (owner !== 0) trace.count("familyBytesReturned", bytes);
+		} else {
+			release();
+			trace.count("familyBatchesTakenBack");
+		}
+	}
+
+	#answerFamily(
+		owner: number,
+		reply: FamilyReply | undefined,
+		identity: FamilyReply["familyDone"],
+	): boolean {
+		const answer = reply ?? {
+			familyDone: identity,
+			families: 0,
+			operations: 0,
+			cpuUs: 0,
+			codecMs: 0,
+			startedAt: 0,
+			finishedAt: 0,
+		};
+		if (owner === 0) {
+			const client = this.#familyOwner;
+			client?.receive(answer);
+			return client !== undefined && reply?.output !== undefined;
+		}
+		const helper = this.#helpers[owner - 1]!;
+		if (this.#post(helper, answer, reply?.output?.buffers) === undefined)
+			return reply?.output !== undefined;
+		// A refused large reply falls back on the owner. If even the small
+		// terminal reply cannot reach it, losing the owner ends its job attempt.
+		if (this.#post(helper, { ...answer, output: undefined }) === undefined) {
+			this.#failed(helper, "a family batch outcome was not admitted");
+			void helper.thread.terminate();
+		}
+		return false;
+	}
+
+	#discardFamilyOffers(job: PendingJob): void {
+		const occupied = new Set<number>();
+		for (const batch of [
+			this.#inlineFamily,
+			...this.#helpers.map(({ family }) => family),
+		]) {
+			if (batch?.identity.job !== job.identity.job) continue;
+			this.#cancelFamilyClaim(batch);
+			occupied.add(batch.slot);
+		}
+		// The owner can die between reservation and post. A dispatched batch
+		// still owns its reservation until its executor joins or replies.
+		for (let slot = FIRST_FAMILY_SLOT; slot < this.#familySlots.length; slot++)
+			if (!occupied.has(slot))
+				Atomics.compareExchange(this.#familySlots, slot, job.identity.job, 0);
+	}
+
+	#cancelFamilyClaim({ claim }: RunningBatch): void {
+		Atomics.store(claim, 0, FAMILY_CANCEL);
+		Atomics.notify(claim, 0);
+	}
+
+	cancelFamilies(): void {
+		Atomics.store(this.#familySlots, FAMILY_CANCELLED, this.#generation);
+		Atomics.store(this.#familySlots, FAMILY_IDLE, 0);
+		for (const batch of [
+			this.#inlineFamily,
+			...this.#helpers.map(({ family }) => family),
+		]) {
+			if (batch === undefined) continue;
+			this.#cancelFamilyClaim(batch);
+			// Wake the owner even when the executor is in one indivisible family.
+			this.#answerFamily(batch.owner, undefined, batch.identity);
 		}
 	}
 
@@ -1087,28 +1438,45 @@ export class Scheduler {
 			);
 		}
 		job.participant = 0;
+		this.#advertiseFamilyRoom();
 		job.span.participant = 0;
 		job.span.threadId = 0;
 		job.span.dispatchedMs = trace.now();
-		if (this.#options.perturb !== undefined) {
-			const pause = new Int32Array(new SharedArrayBuffer(4));
-			Atomics.wait(pause, 0, 0, this.#perturbDelayMs());
-		}
+		if (this.#options.perturb !== undefined) await delay(this.#perturbDelayMs());
 		const startedAt = performance.timeOrigin + performance.now();
 		const cpu = process.threadCpuUsage();
-		let reply: JobReply;
+		let reply: JobReply | undefined;
 		try {
 			const onShape = job.onShape;
 			job.onShape = undefined;
 			// The job goes on after its shape, so the helpers need the imports at once.
-			reply = this.#handler.handle(
-				job.request,
+			const report =
 				onShape &&
-					((shape) => {
-						onShape(shape);
-						this.#pump();
-					}),
-			);
+				((shape: ModuleShape) => {
+					onShape(shape);
+					this.#pump();
+				});
+			if (this.#shareFamilies(job)) {
+				const { FamilyBatchClient } = await import("./family-batch.ts");
+				const owner = new FamilyBatchClient(
+					job.identity,
+					this.#familySlots,
+					helperHost.familyBatchUs,
+					INLINE_LIMIT_US / 1000,
+					(offer) => {
+						this.#offerFamily(0, offer);
+						return true;
+					},
+				);
+				this.#familyOwner = owner;
+				try {
+					reply = await this.#handler.handleShared(job.request, report, owner);
+				} finally {
+					const stats = owner.close();
+					if (reply !== undefined) reply.familyOwner = stats;
+					this.#familyOwner = undefined;
+				}
+			} else reply = this.#handler.handle(job.request, report);
 		} finally {
 			// Free before the reply settles: the build reacts to it in a microtask and may
 			// queue the next link of a chain, which should stay on this warm isolate.
@@ -1141,6 +1509,12 @@ export class Scheduler {
 			? this.#coordinatorPace
 			: this.#helpers[participant - 1]!.pace
 		).observe((envelope.finishedAt - envelope.startedAt) * 1000, job.placement.costUs);
+		if (job.lastFamilyOffer !== undefined) this.#discardFamilyOffers(job);
+		trace.noteFamilyOwner(
+			participant,
+			reply.ok ? reply.stats.lowerings : 0,
+			reply.familyOwner,
+		);
 		if (reply.ok) {
 			span.analyzeMs = reply.stats.analyzeMs;
 			span.emitMs = reply.stats.emitMs;

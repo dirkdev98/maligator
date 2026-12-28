@@ -73,18 +73,28 @@ import { moduleFile, requestKey, sourceFile } from "../request-names.ts";
 import { lineStarts, spelledIn } from "../source-locations.ts";
 import { SsaBuilder } from "../ssa.ts";
 import { ANY, Type } from "../value-types.ts";
+import { VerificationError } from "../verify-ssa.ts";
 import { rejectDynamicCode } from "./dynamic-code-audit.ts";
 import { callerAnswer, lexicalConflicts } from "./eval-context.ts";
 import { familyKey } from "./family-identity.ts";
-import { optimizationKey, openFinalFamily, runPendingFamilies } from "./family-store.ts";
+import {
+	optimizationKey,
+	openFinalFamily,
+	pendingFamilies,
+	runFamilyBatches,
+	runPendingFamilies,
+} from "./family-store.ts";
 import type {
+	FamilyBatches,
 	FamilyReuseWork,
+	FamilyWalk,
 	FamilyStore,
 	FamilyWalkOptions,
 	PreparedFamily,
 	StoredDeclaration,
 	StoredFamily,
 } from "./family-store.ts";
+import type { ModuleContext } from "./family.ts";
 import { BodyFlag, BodyReader, Header, HirOp, LocalKind, outerNames } from "./hir.ts";
 import type { FunctionHir, SealedBody } from "./hir.ts";
 import { declaredFamily, joinFamilies, moduleContext } from "./lower.ts";
@@ -127,6 +137,7 @@ import { NameTable } from "./names.ts";
 import { reboundAmong } from "./parse-work.ts";
 import { parseProgram } from "./parser.ts";
 import type { ParsedFunction, ParsedProgram } from "./parser.ts";
+import { rejectionDiagnostic } from "./rejection-diagnostics.ts";
 import { Rejection } from "./rejection.ts";
 import { Context } from "./resident.ts";
 import type { ResidentModule } from "./resident.ts";
@@ -134,12 +145,17 @@ import { evalContext, scriptBody } from "./script.ts";
 import { ErasedText } from "./type-syntax-edits.ts";
 import { verifyFunction } from "./verify-hir.ts";
 
+type LoweredUnit = LoweredFunction & Pick<LoweredDeclaration, "local">;
+
+interface PendingDeclaration {
+	readonly walk: FamilyWalk;
+	finish(ordered?: boolean): LoweredUnit | undefined;
+}
+
 interface Unit extends ModuleOutlineUnit {
 	readonly start: number;
 	readonly end: number;
-	readonly run: (
-		only?: FamilyWalkOptions["only"],
-	) => LoweredFunction & Pick<LoweredDeclaration, "local">;
+	readonly run: (only?: FamilyWalkOptions["only"]) => LoweredUnit | PendingDeclaration;
 }
 
 interface SourceSpan {
@@ -219,8 +235,24 @@ export function lowerModule(
 	role: ModuleRole,
 	input: string,
 	options: AnalyzeOptions,
+	context?: LowerModuleOptions,
+): LoweredModule;
+export function lowerModule(
+	id: string,
+	role: ModuleRole,
+	input: string,
+	options: AnalyzeOptions,
+	context: LowerModuleOptions,
+	batches: FamilyBatches,
+): Promise<LoweredModule>;
+export function lowerModule(
+	id: string,
+	role: ModuleRole,
+	input: string,
+	options: AnalyzeOptions,
 	context: LowerModuleOptions = {},
-): LoweredModule {
+	batches?: FamilyBatches,
+): LoweredModule | Promise<LoweredModule> {
 	if (context.parsed instanceof Rejection) throw context.parsed;
 	let erased: ErasedText | undefined;
 	const names = context.parsed?.names ?? context.names ?? new NameTable(0);
@@ -1449,137 +1481,174 @@ export function lowerModule(
 	options.onShape?.(shape);
 	lap?.("identify");
 	const work = { declarations: 0, families: 0 };
-	const lowered = pending.map((unit) => lowerUnit(unit));
-	lap?.("ssa");
-	return {
-		declarations: lowered,
-		moduleTarget,
-		createdRequireSites: loaders.createdRequires,
-		inputs,
-		describesCalls: describesCallsIn(runtimeSource, lowered),
-		lap,
-		reuseOptimized(declaration) {
-			const previous = prior?.declarations.get(declaration.name);
-			if (
-				previous?.result === undefined ||
-				previous.optimization !== optimizeKey ||
-				previous.start !== declaration.start ||
-				previous.end !== declaration.end ||
-				previous.lines !== declarationLines(declaration) ||
-				previous.families.size !== declaration.families.size ||
-				previous.result.summaries.some(
-					({ name, exported }) => declaration.families.get(name)?.exported !== exported,
-				)
-			)
-				return undefined;
-			const current = records.get(declaration.name);
-			if (current?.size !== declaration.families.size) return undefined;
-			for (const [name, { product, optimized }] of current) {
-				const before = previous.families.get(name);
+	const verification: Array<{
+		readonly origin: number;
+		readonly family: string;
+		readonly error: VerificationError;
+	}> = [];
+	let sharedContext: ModuleContext | undefined;
+	if (batches === undefined) {
+		const lowered = pending.map((unit) => lowerUnit(unit, undefined, true));
+		return finishModule(lowered.filter((declaration) => declaration !== undefined));
+	}
+	return lowerTogether(batches);
+
+	async function lowerTogether(batches: FamilyBatches): Promise<LoweredModule> {
+		const prepared: Array<LoweredUnit | PendingDeclaration> = [];
+		const walks: Array<FamilyWalk> = [];
+		for (const unit of pending) {
+			const declaration = unit.run();
+			prepared.push(declaration);
+			if ("walk" in declaration) walks.push(declaration.walk);
+			await batches.pause();
+		}
+		await runFamilyBatches(walks, batches);
+		batches.check();
+		const lowered: Array<LoweredDeclaration> = [];
+		for (const [index, declaration] of prepared.entries()) {
+			const result = "walk" in declaration ? declaration.finish(true) : declaration;
+			if (result !== undefined) lowered.push(describe(pending[index]!, result));
+		}
+		return finishModule(lowered);
+	}
+
+	function finishModule(lowered: ReadonlyArray<LoweredDeclaration>): LoweredModule {
+		checkLowering();
+		lap?.("ssa");
+		return {
+			declarations: lowered,
+			moduleTarget,
+			createdRequireSites: loaders.createdRequires,
+			inputs,
+			describesCalls: describesCallsIn(runtimeSource, lowered),
+			lap,
+			reuseOptimized(declaration) {
+				const previous = prior?.declarations.get(declaration.name);
 				if (
-					before === undefined ||
-					before.optimized.ir !== optimized.ir ||
-					before.product.names !== product.names ||
-					before.product.initializers !== product.initializers
+					previous?.result === undefined ||
+					previous.optimization !== optimizeKey ||
+					previous.start !== declaration.start ||
+					previous.end !== declaration.end ||
+					previous.lines !== declarationLines(declaration) ||
+					previous.families.size !== declaration.families.size ||
+					previous.result.summaries.some(
+						({ name, exported }) => declaration.families.get(name)?.exported !== exported,
+					)
 				)
 					return undefined;
-			}
-			if (familyWork !== undefined) familyWork.declarationsReused++;
-			return {
-				...previous.result,
-				summaries: previous.result.summaries.map((summary) => ({
-					...summary,
-					declaration: declaration.identity,
-				})),
-			};
-		},
-		outline(optimized) {
-			context.frontend?.retainSource(input, erased?.text ?? input);
-			const analyzed = finalizeModuleOutline(
-				{
-					shape,
-					text: input,
-					units,
-					inputs,
-					work,
-					requestCells,
-					contradicted: options.contradicted,
-					lap,
-					reopen: (unit, name, expected, summaries) => {
-						const familyWork = context.familyWork?.();
-						const earlier = exactResult(unit);
-						if (earlier?.result !== undefined) {
-							let saved = savedSummaries.get(unit);
-							if (saved === undefined) {
-								saved = new Map(
-									earlier.result.summaries.map((item) => [item.name, item]),
-								);
-								savedSummaries.set(unit, saved);
-							}
-							const summary = saved.get(name);
-							if (JSON.stringify(summary) === JSON.stringify(expected)) {
-								if (familyWork !== undefined) {
-									familyWork.ssaReused++;
-									if (earlier.start !== unit.start) familyWork.positionRebases++;
+				const current = records.get(declaration.name);
+				if (current?.size !== declaration.families.size) return undefined;
+				for (const [name, { product, optimized }] of current) {
+					const before = previous.families.get(name);
+					if (
+						before === undefined ||
+						before.optimized.ir !== optimized.ir ||
+						before.product.names !== product.names ||
+						before.product.initializers !== product.initializers
+					)
+						return undefined;
+				}
+				if (familyWork !== undefined) familyWork.declarationsReused++;
+				return {
+					...previous.result,
+					summaries: previous.result.summaries.map((summary) => ({
+						...summary,
+						declaration: declaration.identity,
+					})),
+				};
+			},
+			outline(optimized) {
+				context.frontend?.retainSource(input, erased?.text ?? input);
+				const analyzed = finalizeModuleOutline(
+					{
+						shape,
+						text: input,
+						units,
+						inputs,
+						work,
+						requestCells,
+						contradicted: options.contradicted,
+						lap,
+						reopen: (unit, name, expected, summaries) => {
+							const familyWork = context.familyWork?.();
+							const earlier = exactResult(unit);
+							if (earlier?.result !== undefined) {
+								let saved = savedSummaries.get(unit);
+								if (saved === undefined) {
+									saved = new Map(
+										earlier.result.summaries.map((item) => [item.name, item]),
+									);
+									savedSummaries.set(unit, saved);
 								}
-								return openFinalFamily(earlier.result, name, unit.start - earlier.start);
+								const summary = saved.get(name);
+								if (JSON.stringify(summary) === JSON.stringify(expected)) {
+									if (familyWork !== undefined) {
+										familyWork.ssaReused++;
+										if (earlier.start !== unit.start) familyWork.positionRebases++;
+									}
+									return openFinalFamily(
+										earlier.result,
+										name,
+										unit.start - earlier.start,
+									);
+								}
 							}
+							if (expected.reconstruction === undefined || unit.reused === undefined)
+								return undefined;
+							const path = reconstructionInputs(name, summaries);
+							if (!path.walk.has(unit.name)) return undefined;
+							const declaration = lowerUnit(unit, path);
+							const result = reconstructFamily(
+								declaration,
+								inputs,
+								expected,
+								summaries,
+								lap,
+							);
+							if (result !== undefined && familyWork !== undefined)
+								familyWork.reconstructed++;
+							return result;
+						},
+						reproduce: (unit): OptimizedDeclaration => {
+							const familyWork = context.familyWork?.();
+							const declaration = lowerUnit(unit);
+							reopened.delete(unit.name);
+							if (familyWork !== undefined)
+								familyWork.reconstructed += declaration.families.size;
+							return optimizeDeclaration(
+								declaration,
+								inputs,
+								describesCallsIn(runtimeSource, [declaration]),
+								lap,
+							);
+						},
+					},
+					optimized,
+				);
+				if (capture !== undefined) {
+					for (const unit of units) {
+						if (unit.optimized !== undefined)
+							capture.put(unit.name, {
+								start: unit.start,
+								end: unit.end,
+								lines: declarationLines(unit),
+								identity: unit.identity,
+								optimization: optimizeKey,
+								families: records.get(unit.name) ?? new Map(),
+								result: unit.optimized,
+							});
+						else {
+							const earlier = exactResult(unit);
+							if (earlier !== undefined) capture.put(unit.name, earlier);
 						}
-						if (expected.reconstruction === undefined || unit.reused === undefined)
-							return undefined;
-						const path = reconstructionInputs(name, summaries);
-						if (!path.walk.has(unit.name)) return undefined;
-						const declaration = lowerUnit(unit, path);
-						const result = reconstructFamily(
-							declaration,
-							inputs,
-							expected,
-							summaries,
-							lap,
-						);
-						if (result !== undefined && familyWork !== undefined)
-							familyWork.reconstructed++;
-						return result;
-					},
-					reproduce: (unit): OptimizedDeclaration => {
-						const familyWork = context.familyWork?.();
-						const declaration = lowerUnit(unit);
-						reopened.delete(unit.name);
-						if (familyWork !== undefined)
-							familyWork.reconstructed += declaration.families.size;
-						return optimizeDeclaration(
-							declaration,
-							inputs,
-							describesCallsIn(runtimeSource, [declaration]),
-							lap,
-						);
-					},
-				},
-				optimized,
-			);
-			if (capture !== undefined) {
-				for (const unit of units) {
-					if (unit.optimized !== undefined)
-						capture.put(unit.name, {
-							start: unit.start,
-							end: unit.end,
-							lines: declarationLines(unit),
-							identity: unit.identity,
-							optimization: optimizeKey,
-							families: records.get(unit.name) ?? new Map(),
-							result: unit.optimized,
-						});
-					else {
-						const earlier = exactResult(unit);
-						if (earlier !== undefined) capture.put(unit.name, earlier);
 					}
 				}
-			}
-			acceptingFamilies = false;
-			records.clear();
-			return analyzed;
-		},
-	};
+				acceptingFamilies = false;
+				records.clear();
+				return analyzed;
+			},
+		};
+	}
 
 	function declarationLines({
 		start,
@@ -1859,7 +1928,7 @@ export function lowerModule(
 		moduleBody?: ModuleBodyPlacement,
 		functionName?: string,
 		only?: FamilyWalkOptions["only"],
-	): ReturnType<Unit["run"]> {
+	): PendingDeclaration {
 		for (const stored of moduleBody === undefined ? [written] : written.functions)
 			verifyRestored(stored);
 		const projected =
@@ -1888,14 +1957,14 @@ export function lowerModule(
 		};
 		let opened = reopened.get(name);
 		if (only !== undefined && opened === undefined)
-			reopened.set(name, (opened = new Map()));
-		const {
-			products,
-			optimized,
-			records: kept,
-		} = runPendingFamilies(
+			reopened.set(name, (opened = new Map<string, PreparedFamily>()));
+		const contextOfFamily =
+			moduleBody?.script === undefined
+				? (sharedContext ??= moduleContext(where))
+				: moduleContext(where);
+		const walk = pendingFamilies(
 			declaredFamily(projected, names, where),
-			moduleContext(where),
+			contextOfFamily,
 			names,
 			{
 				prior,
@@ -1909,12 +1978,39 @@ export function lowerModule(
 				opened,
 			},
 		);
-		if (kept.size > 0) records.set(name, kept);
-		for (const {
-			work: { families },
-		} of products.values())
-			work.families += families;
-		return { ...joinFamilies(products, where), local: optimized };
+		return {
+			walk,
+			finish(ordered) {
+				const { products, optimized, records: kept, failures } = walk.result(ordered);
+				if (failures !== undefined) {
+					for (const [family, { origin, error }] of failures) {
+						if (error instanceof VerificationError)
+							verification.push({ origin, family, error });
+						else
+							diagnostics.push(
+								rejectionDiagnostic(error, {
+									file: id,
+									text: input,
+									commonJS: commonJS !== undefined,
+								}),
+							);
+					}
+					// A rejected maker cannot supply inputs for its children. The rest of the
+					// declaration can still report positions before those of the rejected family.
+					for (const product of products.values()) {
+						for (const { offset, message } of product.rejections) reject(offset, message);
+						for (const text of product.jsonTexts) validateJson(text);
+					}
+					return undefined;
+				}
+				if (kept.size > 0) records.set(name, kept);
+				for (const {
+					work: { families },
+				} of products.values())
+					work.families += families;
+				return { ...joinFamilies(products, where), local: optimized };
+			},
+		};
 	}
 
 	/** Reports what is wrong with a text that a module with data has. */
@@ -1977,10 +2073,50 @@ export function lowerModule(
 		return { families, names: [NO_NAMES, NO_NAMES, NO_NAMES] };
 	}
 
-	function lowerUnit(unit: Unit, only?: FamilyWalkOptions["only"]): LoweredDeclaration {
+	/** What the source does wrong comes before a failed check of the compiler, which can follow from it. */
+	function checkLowering(): void {
+		if (diagnostics.length > 0) {
+			diagnostics.sort(
+				(left, right) =>
+					left.line - right.line ||
+					left.column - right.column ||
+					(left.message < right.message ? -1 : Number(left.message !== right.message)),
+			);
+			throw new CompileError(diagnostics);
+		}
+		if (verification.length > 0) {
+			verification.sort(
+				(left, right) =>
+					left.origin - right.origin ||
+					(left.family < right.family ? -1 : Number(left.family !== right.family)),
+			);
+			throw verification[0]!.error;
+		}
+	}
+
+	function lowerUnit(unit: Unit, only?: FamilyWalkOptions["only"]): LoweredDeclaration;
+	function lowerUnit(
+		unit: Unit,
+		only: undefined,
+		deferErrors: true,
+	): LoweredDeclaration | undefined;
+	function lowerUnit(
+		unit: Unit,
+		only?: FamilyWalkOptions["only"],
+		deferErrors?: true,
+	): LoweredDeclaration | undefined {
+		const prepared = unit.run(only);
+		let record: LoweredUnit | undefined;
+		if ("walk" in prepared) {
+			runPendingFamilies(prepared.walk);
+			record = prepared.finish();
+		} else record = prepared;
+		if (!deferErrors) checkLowering();
+		return record === undefined ? undefined : describe(unit, record);
+	}
+
+	function describe(unit: Unit, record: LoweredUnit): LoweredDeclaration {
 		const { name, identity, origin, start, end } = unit;
-		const record = unit.run(only);
-		if (diagnostics.length > 0) throw new CompileError(diagnostics);
 		work.declarations++;
 		if (record.local === undefined) {
 			work.families += record.families.size;

@@ -245,7 +245,6 @@ import type {
 	ProductKind,
 	ResidentRequest,
 } from "./protocol.ts";
-import type { Retention } from "./resident-sources.ts";
 import {
 	importedBuiltins,
 	importMetaResolution,
@@ -863,6 +862,7 @@ export class BuildSession {
 	/** Nobody waits for this session's builds anymore, so the running one stops at its next checkpoint. */
 	cancel(): void {
 		this.#cancelled = true;
+		this.#scheduler?.cancelFamilies();
 	}
 
 	get cancelled(): boolean {
@@ -3509,7 +3509,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	 * memory in a session, where the first edit can use its SSA. What this command brings or
 	 * makes itself has no editable source, and has an id with its name.
 	 */
-	#residentRequest(node: Node): (ResidentRequest & Retention) | undefined {
+	#residentRequest(node: Node): ResidentRequest | undefined {
 		const { compiler, durable, keepModuleRecords, scheduler, session, trace } = this.#c;
 		if (durable === undefined || node.id.startsWith("maligator:")) return undefined;
 		const compiled =

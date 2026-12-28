@@ -1,6 +1,9 @@
 import type {
 	CloseMessage,
 	InitMessage,
+	FamilyAssignment,
+	FamilyOffer,
+	FamilyReply,
 	ReadyMessage,
 	ReleaseMessage,
 	ReplyEnvelope,
@@ -25,6 +28,8 @@ import type {
 export type HelperInbound =
 	| InitMessage
 	| RequestEnvelope
+	| FamilyAssignment
+	| FamilyReply
 	| ReleaseMessage
 	| SaveMessage
 	| CloseMessage;
@@ -33,6 +38,8 @@ export type HelperInbound =
 export type HelperOutbound =
 	| ReadyMessage
 	| ShapeEnvelope
+	| FamilyOffer
+	| FamilyReply
 	| ReplyEnvelope
 	| SavedMessage
 	| WorkerTotals;
@@ -55,7 +62,7 @@ export interface HelperThread {
 	 * a value it cannot clone or, on the native host, a message over the queue limits;
 	 * nothing is delivered then.
 	 */
-	post(message: HelperInbound): void;
+	post(message: HelperInbound, transfer?: ReadonlyArray<ArrayBuffer>): void;
 	/** Ends the thread and resolves once the host joined it; also after it exited. */
 	terminate(): Promise<void>;
 }
@@ -89,6 +96,8 @@ export interface HelperHost {
 	 * idle helper could start, since its warm isolate finishes sooner.
 	 */
 	readonly warmupUs: number;
+	/** Minimum estimated lowering work to cover a relayed family batch. */
+	readonly familyBatchUs: number;
 	/**
 	 * Helpers `--workers auto` starts at most. Each Node helper warms up its own copy
 	 * of the compiler, which costs more CPU than a fifth participant saves; a native
@@ -110,9 +119,9 @@ export interface HelperHost {
 
 /** The helper's end of its channel to the coordinator. */
 export interface ParentPort {
-	listen(receive: (message: HelperInbound) => void): void;
+	listen(receive: (message: HelperInbound) => void, failed: () => void): void;
 	/** Throws when the host refuses the message, as `HelperThread.post` does. */
-	post(message: HelperOutbound): void;
+	post(message: HelperOutbound, transfer?: ReadonlyArray<ArrayBuffer>): void;
 }
 
 /**

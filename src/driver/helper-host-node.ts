@@ -16,6 +16,9 @@ export const helperHost: HelperHost = {
 	startupUs: 30_000,
 	// 450 to 550 ms CPU per helper building Express, from about 2.5 to 3 G instructions.
 	warmupUs: 500_000,
+	// Estimate for two posts in each direction and the codecs. Check family
+	// batch CPU and codec time on this host before changing the cutoff.
+	familyBatchUs: 8_000,
 	automaticHelpers: 3,
 	start(heapLimitMb: number, events: HelperEvents): HelperThread {
 		let worker: Worker;
@@ -30,11 +33,15 @@ export const helperHost: HelperHost = {
 		worker.on("message", (message: HelperOutbound) => events.message(message));
 		// Node reports an uncaught error, a failed module evaluation and
 		// ERR_WORKER_OUT_OF_MEMORY here, always followed by 'exit'.
+		worker.on("messageerror", (error: Error) => {
+			events.failed(error.message);
+			void worker.terminate();
+		});
 		worker.on("error", (error: Error) => events.failed(error.message));
 		worker.on("exit", (code: number) => events.exited(code));
 		return {
 			id: worker.threadId,
-			post: (message) => worker.postMessage(message),
+			post: (message, transfer) => worker.postMessage(message, transfer),
 			terminate: async () => {
 				await worker.terminate();
 			},

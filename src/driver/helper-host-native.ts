@@ -35,6 +35,9 @@ export const helperHost: HelperHost = {
 	heapLimit: true,
 	startupUs: 5_000,
 	warmupUs: 0,
+	// Estimate for two posts in each direction and the codecs. Check family
+	// batch CPU and codec time on this host before changing the cutoff.
+	familyBatchUs: 4_000,
 	automaticHelpers: 7,
 	start(heapLimitMb: number, events: HelperEvents): HelperThread {
 		let worker: Worker<HelperInbound, HelperOutbound>;
@@ -55,6 +58,10 @@ export const helperHost: HelperHost = {
 			() => undefined,
 		);
 		worker.port.onmessage = (event) => events.message(event.data);
+		worker.port.onmessageerror = (event) => {
+			events.failed(describeError(event.data));
+			void worker.terminate();
+		};
 		void worker.closed.then((exit) => {
 			if (exit.reason === "error")
 				events.failed(
@@ -66,7 +73,10 @@ export const helperHost: HelperHost = {
 		});
 		return {
 			id: worker.id,
-			post: (message) => worker.port.postMessage(message),
+			post: (message, transfer) => {
+				if (worker.port.postMessage(message, transfer) === undefined)
+					throw new Error("the worker port did not admit the message");
+			},
 			terminate: async () => {
 				await worker.terminate();
 			},

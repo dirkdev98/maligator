@@ -4,8 +4,10 @@ import type { HelperInbound, ParentPort } from "./helper-host.ts";
 const port = parentPort!;
 
 export const helperPort: ParentPort = {
-	listen(receive) {
+	listen(receive, failed) {
 		port.on("message", (message: HelperInbound) => receive(message));
+		port.on("messageerror", failed);
 	},
-	post: (message) => port.postMessage(message),
+	// Node's port takes a mutable list.
+	post: (message, transfer) => port.postMessage(message, [...(transfer ?? [])]),
 };

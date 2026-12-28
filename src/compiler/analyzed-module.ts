@@ -7,6 +7,7 @@ import type { PrivateEntry } from "./entries.ts";
 import type { EvalScopeLayout } from "./eval-scope.ts";
 import type { ConstantExpression } from "./facts.ts";
 import type { FrontendProfile } from "./frontend-profile.ts";
+import type { FamilyBatches } from "./frontend/family-store.ts";
 import { lowerModule } from "./frontend/module.ts";
 import type { LowerModuleOptions } from "./frontend/module.ts";
 import { rejectionError } from "./frontend/rejection-diagnostics.ts";
@@ -316,6 +317,10 @@ export interface LoweredModule {
 	readonly outline: (optimized: ReadonlyArray<OptimizedDeclaration>) => AnalyzedModule;
 }
 
+type AnalyzeContext = Omit<LowerModuleOptions, "frontend"> & {
+	readonly commonJSGoal?: boolean;
+};
+
 /** Analyzes a module, reusing summaries of unchanged declarations when supplied. */
 export function analyzeModule(
 	id: string,
@@ -323,13 +328,27 @@ export function analyzeModule(
 	text: string,
 	options: AnalyzeOptions,
 	frontend?: FrontendProfile,
-	context?: Omit<LowerModuleOptions, "frontend"> & { readonly commonJSGoal?: boolean },
-): AnalyzedModule {
-	try {
-		return analyzeLoweredModule(
-			lowerModule(id, role, text, options, { ...context, frontend }),
-		);
-	} catch (error) {
+	context?: AnalyzeContext,
+): AnalyzedModule;
+export function analyzeModule(
+	id: string,
+	role: ModuleRole,
+	text: string,
+	options: AnalyzeOptions,
+	frontend: FrontendProfile | undefined,
+	context: AnalyzeContext,
+	batches: FamilyBatches,
+): Promise<AnalyzedModule>;
+export function analyzeModule(
+	id: string,
+	role: ModuleRole,
+	text: string,
+	options: AnalyzeOptions,
+	frontend?: FrontendProfile,
+	context?: AnalyzeContext,
+	batches?: FamilyBatches,
+): AnalyzedModule | Promise<AnalyzedModule> {
+	function failed(error: unknown): never {
 		if (error instanceof Rejection)
 			throw rejectionError(error, {
 				file: id,
@@ -338,23 +357,45 @@ export function analyzeModule(
 			});
 		throw error;
 	}
+	try {
+		const lowerOptions = { ...context, frontend };
+		return batches === undefined
+			? analyzeLoweredModule(lowerModule(id, role, text, options, lowerOptions))
+			: lowerModule(id, role, text, options, lowerOptions, batches)
+					.then((module) => analyzeInSlices(module, batches))
+					.catch(failed);
+	} catch (error) {
+		return failed(error);
+	}
 }
 
 /** The module outline expects one record per pending lowering unit, in lowering order. */
-export function analyzeLoweredModule({
-	declarations,
-	inputs,
-	describesCalls,
-	reuseOptimized,
-	lap,
-	outline,
-}: LoweredModule): AnalyzedModule {
-	const optimized = declarations.map((declaration) => {
-		const result =
-			reuseOptimized?.(declaration) ??
-			optimizeDeclaration(declaration, inputs, describesCalls, lap);
-		lap?.("summarize");
-		return result;
-	});
-	return outline(optimized);
+export function analyzeLoweredModule(module: LoweredModule): AnalyzedModule {
+	return module.outline(
+		module.declarations.map((declaration) => optimizeUnit(module, declaration)),
+	);
+}
+
+function optimizeUnit(
+	{ inputs, describesCalls, reuseOptimized, lap }: LoweredModule,
+	declaration: LoweredDeclaration,
+): OptimizedDeclaration {
+	const result =
+		reuseOptimized?.(declaration) ??
+		optimizeDeclaration(declaration, inputs, describesCalls, lap);
+	lap?.("summarize");
+	return result;
+}
+
+async function analyzeInSlices(
+	module: LoweredModule,
+	batches: FamilyBatches,
+): Promise<AnalyzedModule> {
+	const optimized: Array<OptimizedDeclaration> = [];
+	for (const declaration of module.declarations) {
+		optimized.push(optimizeUnit(module, declaration));
+		await batches.pause();
+	}
+	batches.check();
+	return module.outline(optimized);
 }

@@ -14,6 +14,7 @@ import { EntryContradiction } from "../compiler/entries.ts";
 import { familyInputs } from "../compiler/facts.ts";
 import type { FamilyInputs } from "../compiler/facts.ts";
 import { FamilyStore } from "../compiler/frontend/family-store.ts";
+import type { FamilyBatches } from "../compiler/frontend/family-store.ts";
 import { parseModuleGoal } from "../compiler/frontend/module-goal.ts";
 import { NameTable } from "../compiler/frontend/names.ts";
 import type { ParsedProgram, ParseOptions } from "../compiler/frontend/parser.ts";
@@ -41,7 +42,7 @@ import type {
 } from "./protocol.ts";
 import { decodeResident, encodeResident } from "./resident-record.ts";
 import { isCrowded, ResidentSources } from "./resident-sources.ts";
-import type { EarlierVersion, Retention } from "./resident-sources.ts";
+import type { EarlierVersion } from "./resident-sources.ts";
 
 /** A CommonJS module that is parsed, while the build looks for the names it re-exports. */
 interface AwaitingCommonJS {
@@ -103,6 +104,32 @@ export class JobHandler {
 
 	/** Runs one job; `onShape` receives a compile job's shape when the request asks for it. */
 	handle(request: JobRequest, onShape?: (shape: ModuleShape) => void): JobReply {
+		return this.#run(request, onShape);
+	}
+
+	/** Runs one job that lends families through `batches`, yielding to the event loop meanwhile. */
+	handleShared(
+		request: JobRequest,
+		onShape: ((shape: ModuleShape) => void) | undefined,
+		batches: FamilyBatches,
+	): JobReply | Promise<JobReply> {
+		return this.#run(request, onShape, batches);
+	}
+
+	#run(
+		request: JobRequest,
+		onShape: ((shape: ModuleShape) => void) | undefined,
+	): JobReply;
+	#run(
+		request: JobRequest,
+		onShape: ((shape: ModuleShape) => void) | undefined,
+		batches: FamilyBatches,
+	): JobReply | Promise<JobReply>;
+	#run(
+		request: JobRequest,
+		onShape: ((shape: ModuleShape) => void) | undefined,
+		batches?: FamilyBatches,
+	): JobReply | Promise<JobReply> {
 		this.stopSaving();
 		const key = `${request.moduleId}@${request.digest}`;
 		const module = this.#resident.get(key);
@@ -112,9 +139,18 @@ export class JobHandler {
 					? undefined
 					: new SourceProfile(request.frontendSource)
 				: module && this.#sourceProfiles?.get(module);
-		const reply = this.#handle(request, key, module, onShape, frontend);
-		if (frontend) reply.frontend = frontend.take();
-		return reply;
+		const finish = (reply: JobReply) => {
+			if (frontend) reply.frontend = frontend.take();
+			return reply;
+		};
+		try {
+			const reply = this.#handle(request, key, module, onShape, frontend, batches);
+			return reply instanceof Promise
+				? reply.catch((error: unknown) => this.#failure(request, error)).then(finish)
+				: finish(reply);
+		} catch (error) {
+			return finish(this.#failure(request, error));
+		}
 	}
 
 	#handle(
@@ -123,7 +159,8 @@ export class JobHandler {
 		module: AnalyzedModule | undefined,
 		onShape: ((shape: ModuleShape) => void) | undefined,
 		frontend: SourceProfile | undefined,
-	): JobReply {
+		batches: FamilyBatches | undefined,
+	): JobReply | Promise<JobReply> {
 		const stats: JobStats = {
 			bodyOpens: 0,
 			parses: 0,
@@ -136,99 +173,53 @@ export class JobHandler {
 			analyzeMs: 0,
 			emitMs: 0,
 		};
-		try {
-			if (request.type === "scan-commonjs") {
-				const start = performance.now();
-				if (sha256(request.source) !== request.digest)
-					throw new Error(
-						`${request.moduleId}: abandoned CommonJS scan with different source bytes`,
-					);
-				const source = new TextDecoder().decode(request.source);
-				const { format, parsed } = parseModuleGoal(
-					request.moduleId,
-					source,
-					request.goal,
-					new NameTable(0),
-					{ frontend },
+		if (request.type === "scan-commonjs") {
+			const start = performance.now();
+			if (sha256(request.source) !== request.digest)
+				throw new Error(
+					`${request.moduleId}: abandoned CommonJS scan with different source bytes`,
 				);
-				const commonJSDiscovery =
-					format === "commonjs"
-						? detectCommonJSExports(
-								request.moduleId,
-								() =>
-									parsed instanceof Rejection
-										? source
-										: (parsed.typeEdits?.render(source) ?? source),
-								frontend,
-							)
-						: undefined;
-				stats.bodyOpens++;
-				stats.parses++;
-				stats.analyzeMs = performance.now() - start;
-				return {
-					ok: true,
-					job: request.job,
-					threadId: this.#threadId,
-					commonJSDiscovery,
-					emitted: [],
-					stats,
-				};
-			}
-			// A resident module lowers declarations on demand, so emit jobs lower too.
-			const before =
-				request.type === "compile" || !module
-					? { declarations: 0, families: 0 }
-					: { ...module.work };
-			let version: EarlierVersion | undefined;
-			if (request.type === "compile") {
-				const started = performance.now();
-				const resumed = request.commonJS !== undefined && this.#awaitingCommonJS.has(key);
-				if (!resumed) stats.bodyOpens++;
-				if (sha256(request.source) !== request.digest) {
-					throw new Error(
-						`${request.moduleId}: source bytes do not match digest ${request.digest}`,
-					);
-				}
-				const options: AnalyzeOptions = {
-					digest: sha256,
-					nodeSurfacePlatform: nodeSurfacePlatform(request.output),
-					previous: request.previous,
-					aliases: request.aliases,
-					evalPolicy: request.output.evalPolicy,
-					mutablePrimordials: request.output.mutablePrimordials === true,
-					limits: request.output.limits,
-					contradicted: request.contradicted,
-					...(request.script ? { script: request.script } : {}),
-					...(request.reachedEarly ? { reachedEarly: true } : {}),
-					commonJS: request.commonJS,
-					...(request.ffiModule ? { ffiModule: true } : {}),
-					sourceBuiltin: request.sourceBuiltin,
-					...(request.reportShape && onShape ? { onShape } : {}),
-				};
-				const source = new TextDecoder().decode(request.source);
-				const compiled = this.#compileModule(key, request, source, options, frontend);
-				if ("commonJSDiscovery" in compiled) {
-					stats.parses++;
-					stats.analyzeMs = performance.now() - started;
-					return {
-						ok: true,
-						job: request.job,
-						threadId: this.#threadId,
-						emitted: [],
-						commonJSDiscovery: compiled.commonJSDiscovery,
-						stats,
-					};
-				}
-				({ module, version } = compiled);
-				if (frontend) {
-					frontend.finishAnalysis();
-					(this.#sourceProfiles ??= new WeakMap()).set(module, frontend);
-				}
-				if (!resumed) stats.parses++;
-				stats.analyzeMs = performance.now() - started;
-			} else if (!module) {
-				throw new Error(`${key} is not resident on thread ${this.#threadId}`);
-			}
+			const source = new TextDecoder().decode(request.source);
+			const { format, parsed } = parseModuleGoal(
+				request.moduleId,
+				source,
+				request.goal,
+				new NameTable(0),
+				{ frontend },
+			);
+			const commonJSDiscovery =
+				format === "commonjs"
+					? detectCommonJSExports(
+							request.moduleId,
+							() =>
+								parsed instanceof Rejection
+									? source
+									: (parsed.typeEdits?.render(source) ?? source),
+							frontend,
+						)
+					: undefined;
+			stats.bodyOpens++;
+			stats.parses++;
+			stats.analyzeMs = performance.now() - start;
+			return {
+				ok: true,
+				job: request.job,
+				threadId: this.#threadId,
+				commonJSDiscovery,
+				emitted: [],
+				stats,
+			};
+		}
+		// A resident module lowers declarations on demand, so emit jobs lower too.
+		const before =
+			request.type === "compile" || !module
+				? { declarations: 0, families: 0 }
+				: { ...module.work };
+		const emit = (
+			module: AnalyzedModule,
+			version?: EarlierVersion,
+		): JobReply | Promise<JobReply> => {
+			batches?.check();
 
 			const outline = module.outline;
 			const keepCalls = keepsCalls(request.output);
@@ -252,90 +243,168 @@ export class JobHandler {
 				names === null && wanted.some(({ inputs }) => inputs === undefined);
 			const families: Array<{ output: UnplacedOutput; object: Uint8Array }> = [];
 			const started = performance.now();
-			for (const { name, inputs } of wanted) {
-				if (deferAll || inputs === undefined) continue;
-				families.push(this.#emit(module, name, inputs, request.output, stats));
-			}
-			// One segment per job: a file per object costs more than emitting it.
-			const stored =
-				families.length === 0
-					? undefined
-					: this.#store.putSegment(
-							families.map((family) => family.object),
-							request.storePin,
-						);
-			if (stored?.written) {
-				stats.segmentWrites++;
-				stats.bytesWritten += stored.size;
-			}
-			const emitted: Array<FamilyOutput> = families.map(({ output }, index) => {
-				const { digest, offset } = stored!.entries[index]!;
-				return { ...output, object: digest, segment: stored!.segment, offset };
-			});
-			stats.emitMs = performance.now() - started;
-			stats.bodyLoads = module.work.declarations - before.declarations;
-			stats.lowerings = module.work.families - before.families;
-			if (request.type === "compile") {
-				if (version !== undefined && request.resident !== undefined)
-					this.#sources.keep(
-						request.moduleId,
-						version,
-						request.resident,
-						frontend?.reuse(),
-					);
-				this.#resident.set(key, module);
-			}
-			return {
-				ok: true,
-				job: request.job,
-				threadId: this.#threadId,
-				...(request.type === "compile" ? { outline: module.outline } : {}),
-				emitted,
-				...(stored?.identity === undefined
-					? {}
-					: { segment: { digest: stored.segment, identity: stored.identity } }),
-				stats,
+			const emitOne = ({ name, inputs }: (typeof wanted)[number]) => {
+				if (!deferAll && inputs !== undefined)
+					families.push(this.#emit(module, name, inputs, request.output, stats));
 			};
-		} catch (error) {
-			if (isCompileError(error)) {
+			const finish = (): JobReply => {
+				batches?.check();
+				// One segment per job: a file per object costs more than emitting it.
+				const stored =
+					families.length === 0
+						? undefined
+						: this.#store.putSegment(
+								families.map((family) => family.object),
+								request.storePin,
+							);
+				if (stored?.written) {
+					stats.segmentWrites++;
+					stats.bytesWritten += stored.size;
+				}
+				const emitted: Array<FamilyOutput> = families.map(({ output }, index) => {
+					const { digest, offset } = stored!.entries[index]!;
+					return { ...output, object: digest, segment: stored!.segment, offset };
+				});
+				stats.emitMs = performance.now() - started;
+				stats.bodyLoads = module.work.declarations - before.declarations;
+				stats.lowerings = module.work.families - before.families;
+				if (request.type === "compile") {
+					batches?.check();
+					if (version !== undefined && request.resident !== undefined)
+						this.#sources.keep(
+							request.moduleId,
+							version,
+							request.resident,
+							frontend?.reuse(),
+						);
+					this.#resident.set(key, module);
+				}
 				return {
-					ok: false,
+					ok: true,
 					job: request.job,
 					threadId: this.#threadId,
-					diagnostics: error.diagnostics,
+					...(request.type === "compile" ? { outline: module.outline } : {}),
+					emitted,
+					...(stored?.identity === undefined
+						? {}
+						: { segment: { digest: stored.segment, identity: stored.identity } }),
+					stats,
 				};
+			};
+			if (batches !== undefined) return emitInSlices(batches);
+			for (const family of wanted) emitOne(family);
+			return finish();
+
+			async function emitInSlices(batches: FamilyBatches): Promise<JobReply> {
+				for (const family of wanted) {
+					emitOne(family);
+					await batches.pause();
+				}
+				return finish();
 			}
-			if (error instanceof VerificationError) {
-				return {
-					ok: false,
-					job: request.job,
-					threadId: this.#threadId,
-					verification: { subject: error.subject, rule: error.rule },
-				};
+		};
+
+		if (request.type === "compile") {
+			const started = performance.now();
+			const resumed = request.commonJS !== undefined && this.#awaitingCommonJS.has(key);
+			if (!resumed) stats.bodyOpens++;
+			if (sha256(request.source) !== request.digest) {
+				throw new Error(
+					`${request.moduleId}: source bytes do not match digest ${request.digest}`,
+				);
 			}
-			if (error instanceof DiskFullError) {
-				return {
-					ok: false,
-					job: request.job,
-					threadId: this.#threadId,
-					diskFull: { place: error.place },
-				};
-			}
-			if (error instanceof EntryContradiction) {
-				return {
-					ok: false,
-					job: request.job,
-					threadId: this.#threadId,
-					contradiction: { symbol: error.symbol, message: error.message },
-				};
-			}
+			const options: AnalyzeOptions = {
+				digest: sha256,
+				nodeSurfacePlatform: nodeSurfacePlatform(request.output),
+				previous: request.previous,
+				aliases: request.aliases,
+				evalPolicy: request.output.evalPolicy,
+				mutablePrimordials: request.output.mutablePrimordials === true,
+				limits: request.output.limits,
+				contradicted: request.contradicted,
+				...(request.script ? { script: request.script } : {}),
+				...(request.reachedEarly ? { reachedEarly: true } : {}),
+				commonJS: request.commonJS,
+				...(request.ffiModule ? { ffiModule: true } : {}),
+				sourceBuiltin: request.sourceBuiltin,
+				...(request.reportShape && onShape ? { onShape } : {}),
+			};
+			const source = new TextDecoder().decode(request.source);
+			const compiled = this.#compileModule(
+				key,
+				request,
+				source,
+				options,
+				frontend,
+				batches,
+			);
+			const done = (compiled: CompiledModule): JobReply | Promise<JobReply> => {
+				if ("commonJSDiscovery" in compiled) {
+					stats.parses++;
+					stats.analyzeMs = performance.now() - started;
+					return {
+						ok: true,
+						job: request.job,
+						threadId: this.#threadId,
+						emitted: [],
+						commonJSDiscovery: compiled.commonJSDiscovery,
+						stats,
+					};
+				}
+				const { module, version } = compiled;
+				if (frontend) {
+					frontend.finishAnalysis();
+					(this.#sourceProfiles ??= new WeakMap()).set(module, frontend);
+				}
+				if (!resumed) stats.parses++;
+				stats.analyzeMs = performance.now() - started;
+				return emit(module, version);
+			};
+			return compiled instanceof Promise ? compiled.then(done) : done(compiled);
+		}
+		if (!module) throw new Error(`${key} is not resident on thread ${this.#threadId}`);
+		return emit(module);
+	}
+
+	#failure(request: JobRequest, error: unknown): JobReply {
+		if (isCompileError(error)) {
 			return {
 				ok: false,
 				job: request.job,
 				threadId: this.#threadId,
-				error: error instanceof Error ? (error.stack ?? error.message) : String(error),
+				diagnostics: error.diagnostics,
 			};
 		}
+		if (error instanceof VerificationError) {
+			return {
+				ok: false,
+				job: request.job,
+				threadId: this.#threadId,
+				verification: { subject: error.subject, rule: error.rule },
+			};
+		}
+		if (error instanceof DiskFullError) {
+			return {
+				ok: false,
+				job: request.job,
+				threadId: this.#threadId,
+				diskFull: { place: error.place },
+			};
+		}
+		if (error instanceof EntryContradiction) {
+			return {
+				ok: false,
+				job: request.job,
+				threadId: this.#threadId,
+				contradiction: { symbol: error.symbol, message: error.message },
+			};
+		}
+		return {
+			ok: false,
+			job: request.job,
+			threadId: this.#threadId,
+			error: error instanceof Error ? (error.stack ?? error.message) : String(error),
+		};
 	}
 
 	/** Compiles with the functions of an earlier version, or whole if that gives any error. */
@@ -345,13 +414,22 @@ export class JobHandler {
 		source: string,
 		options: AnalyzeOptions,
 		frontend: SourceProfile | undefined,
-	): CompiledModule {
+		batches: FamilyBatches | undefined,
+	): CompiledModule | Promise<CompiledModule> {
 		const awaiting =
 			options.commonJS === undefined ? undefined : this.#awaitingCommonJS.get(key);
 		this.#awaitingCommonJS.delete(key);
 		const before = awaiting ? awaiting.before : this.#earlierVersion(request, frontend);
 		if (before === undefined)
-			return this.#compileVersion(key, request, source, options, frontend, awaiting);
+			return this.#compileVersion(
+				key,
+				request,
+				source,
+				options,
+				frontend,
+				batches,
+				awaiting,
+			);
 		const { names } = before.module.parsed;
 		const { size } = names;
 		const { onShape } = options;
@@ -362,17 +440,9 @@ export class JobHandler {
 				isShaped = true;
 				onShape(shape);
 			});
-		try {
-			return this.#compileVersion(
-				key,
-				request,
-				source,
-				{ ...options, onShape: reportShape },
-				frontend,
-				awaiting,
-				before,
-			);
-		} catch {
+		const retry = () => {
+			batches?.cancelPending();
+			batches?.check();
 			// Only what was rejected uses the names that it added, unless it was parsed by an earlier
 			// job: others can have added theirs since.
 			if (awaiting === undefined) names.truncate(size);
@@ -384,7 +454,23 @@ export class JobHandler {
 				source,
 				{ ...options, onShape: isShaped ? undefined : onShape },
 				frontend,
+				batches,
 			);
+		};
+		try {
+			const result = this.#compileVersion(
+				key,
+				request,
+				source,
+				{ ...options, onShape: reportShape },
+				frontend,
+				batches,
+				awaiting,
+				before,
+			);
+			return result instanceof Promise ? result.catch(retry) : result;
+		} catch {
+			return retry();
 		}
 	}
 
@@ -394,9 +480,10 @@ export class JobHandler {
 		source: string,
 		options: AnalyzeOptions,
 		frontend: SourceProfile | undefined,
+		batches: FamilyBatches | undefined,
 		awaiting?: AwaitingCommonJS,
 		before?: EarlierVersion,
-	): CompiledModule {
+	): CompiledModule | Promise<CompiledModule> {
 		const id = request.moduleId;
 		let selected = awaiting?.selected;
 		let parsed: ParsedProgram | Rejection | undefined = selected?.parsed;
@@ -436,39 +523,49 @@ export class JobHandler {
 			}
 		}
 		const familyStore = request.resident?.keep ? new FamilyStore() : undefined;
-		const module = analyzeModule(
-			id,
-			request.role,
-			source,
-			{ ...options, commonJS },
-			frontend,
-			{
-				parsed,
-				names,
-				commonJSGoal,
-				before: before?.module,
-				isRestored: before?.isRestored,
-				familyStore,
-				...(frontend === undefined ? {} : { familyWork: () => frontend.reuse() }),
-				ignoresBindings: this.#fault === "ignore-bindings",
-			},
-		);
-		if (selected === undefined || request.resident === undefined) return { module };
-		return {
-			module,
-			version: {
-				module: {
-					text: source,
-					...selected,
-					...(familyStore === undefined ? {} : { families: familyStore }),
-				},
-				isRestored: before?.isRestored ?? false,
-				...(before?.texts === undefined ? {} : { texts: before.texts }),
-				...(before?.storedAs === undefined || before.storedAs !== request.resident.store
-					? {}
-					: { storedAs: before.storedAs }),
-			},
+		const context = {
+			parsed,
+			names,
+			commonJSGoal,
+			before: before?.module,
+			isRestored: before?.isRestored,
+			familyStore,
+			...(frontend === undefined ? {} : { familyWork: () => frontend.reuse() }),
+			ignoresBindings: this.#fault === "ignore-bindings",
 		};
+		const analysisOptions = { ...options, commonJS };
+		const module =
+			batches === undefined
+				? analyzeModule(id, request.role, source, analysisOptions, frontend, context)
+				: analyzeModule(
+						id,
+						request.role,
+						source,
+						analysisOptions,
+						frontend,
+						context,
+						batches,
+					);
+		return module instanceof Promise ? module.then(finish) : finish(module);
+
+		function finish(module: AnalyzedModule): CompiledModule {
+			if (selected === undefined || request.resident === undefined) return { module };
+			return {
+				module,
+				version: {
+					module: {
+						text: source,
+						...selected,
+						...(familyStore === undefined ? {} : { families: familyStore }),
+					},
+					isRestored: before?.isRestored ?? false,
+					...(before?.texts === undefined ? {} : { texts: before.texts }),
+					...(before?.storedAs === undefined || before.storedAs !== request.resident.store
+						? {}
+						: { storedAs: before.storedAs }),
+				},
+			};
+		}
 	}
 
 	/** The version of the module that this participant has, or else the stored one. */
@@ -477,7 +574,7 @@ export class JobHandler {
 		frontend: SourceProfile | undefined,
 	): EarlierVersion | undefined {
 		if (resident === undefined) return undefined;
-		const accepted = (resident as Retention).acceptedFamilies;
+		const accepted = resident.acceptedFamilies;
 		const held = this.#sources.get(moduleId, accepted, frontend?.reuse());
 		if (held !== undefined) return held;
 		const { stored: storedAs } = resident;

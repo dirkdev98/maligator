@@ -9,6 +9,7 @@ import type {
 	OptimizedFamily,
 } from "../lowered-declaration.ts";
 import type { OptimizedDeclaration } from "../module-outline.ts";
+import { VerificationError } from "../verify-ssa.ts";
 import {
 	copiedBindings,
 	familyKey,
@@ -18,10 +19,11 @@ import {
 import type { Digest, FamilyIdentity } from "./family-identity.ts";
 import { familyInput, newWork } from "./family.ts";
 import type { FamilyInput, FamilyProduct, MadeFamily, ModuleContext } from "./family.ts";
-import { BodyReader, HirOp, operationSet } from "./hir.ts";
+import { BodyReader, Header, HirOp, operationSet } from "./hir.ts";
 import type { FunctionHir } from "./hir.ts";
 import { lowerFamily } from "./lower.ts";
 import type { NameTable } from "./names.ts";
+import { Rejection } from "./rejection.ts";
 
 export const FAMILY_MISSES = [
 	"missing",
@@ -91,17 +93,15 @@ export class FamilyStore {
 	/** The source and its names have first claim on the participant's resident budget. */
 	fit(bytes: number): void {
 		if (this.bytes <= bytes) return;
-		// Charge shared buffers once for the admitted declarations, and favor recent work.
+		// Admission has to give the same answer when a transferred family loses
+		// aliases to objects in another family.
 		const entries = [...this.declarations].reverse();
-		const seen = new Set<object>();
 		this.declarations.clear();
 		let used = 64;
 		function admit(key: string, value: object): boolean {
-			const added = new Set<object>();
-			const size = entrySize + stringSize(key) + retainedSize(value, seen, added);
+			const size = entrySize + stringSize(key) + retainedSize(value);
 			if (used + size > bytes) return false;
 			used += size;
-			for (const object of added) seen.add(object);
 			return true;
 		}
 		for (const [name, declaration] of entries) {
@@ -124,41 +124,38 @@ export class FamilyStore {
 const entrySize = 48;
 const stringSize = (text: string) => 24 + 2 * text.length;
 
-/** Backing stores are charged in full. Heap headers and container entries are estimated. */
-function retainedSize(
-	root: unknown,
-	seen = new Set<object>(),
-	added = new Set<object>(),
-): number {
+/** Charges ownership by record content. Packed columns share a backing store within one IR. */
+function retainedSize(root: unknown): number {
 	let bytes = 0;
 	const pending: Array<unknown> = [root];
 	while (pending.length > 0) {
 		const value = pending.pop();
 		if (typeof value === "string") bytes += stringSize(value);
-		if (
-			typeof value !== "object" ||
-			value === null ||
-			seen.has(value) ||
-			added.has(value)
-		)
-			continue;
-		added.add(value);
+		if (typeof value !== "object" || value === null) continue;
 		if (ArrayBuffer.isView(value)) {
-			bytes += 64;
-			if (!seen.has(value.buffer) && !added.has(value.buffer)) {
-				bytes += value.buffer.byteLength + 32;
-				added.add(value.buffer);
-			}
+			bytes += 96 + value.buffer.byteLength;
 		} else if (value instanceof Map) {
 			bytes += 64 + entrySize * value.size;
 			for (const [key, item] of value) pending.push(key, item);
+		} else if (value instanceof Set) {
+			bytes += 64 + entrySize * value.size;
+			for (const item of value) pending.push(item);
 		} else if (Array.isArray(value)) {
 			bytes += 32 + 8 * value.length;
 			for (const item of value) pending.push(item);
 		} else {
 			const fields = Object.values(value);
 			bytes += 32 + 8 * fields.length;
-			for (const item of fields) pending.push(item);
+			let buffers: Set<ArrayBufferLike> | undefined;
+			for (const item of fields) {
+				if (ArrayBuffer.isView(item)) {
+					bytes += 64;
+					if (!(buffers ??= new Set()).has(item.buffer)) {
+						bytes += item.buffer.byteLength + 32;
+						buffers.add(item.buffer);
+					}
+				} else pending.push(item);
+			}
 		}
 	}
 	return bytes;
@@ -204,10 +201,62 @@ export function compileFamily(
 		: { product, optimized: optimizeFamily(product.ir, limits, lap) };
 }
 
+export type FamilyOutcome = CompiledFamily | Rejection | VerificationError;
+
+export function tryCompileFamily(
+	input: FamilyInput,
+	context: ModuleContext,
+	names: NameTable,
+	limits: LimitsProfile,
+	lap?: (stage: string) => void,
+	optimize?: boolean,
+): FamilyOutcome {
+	try {
+		return compileFamily(input, context, names, limits, lap, optimize);
+	} catch (error) {
+		if (error instanceof Rejection || error instanceof VerificationError) return error;
+		throw error;
+	}
+}
+
+export interface FamilyTask {
+	readonly input: FamilyInput;
+	readonly optimize: boolean;
+}
+
+interface ReadyFamily extends FamilyTask {
+	finish(outcome: FamilyOutcome): void;
+}
+
+export interface FamilyBatchTicket {
+	readonly result: Promise<ReadonlyArray<FamilyOutcome> | undefined>;
+	takeBack(): boolean;
+}
+
+export interface FamilyBatches {
+	readonly minimumUs: number;
+	room(): number;
+	offer(
+		tasks: ReadonlyArray<FamilyTask>,
+		context: ModuleContext,
+		names: NameTable,
+		limits: LimitsProfile,
+		costUs: number,
+	): FamilyBatchTicket | undefined;
+	/** Throws once the build was cancelled. */
+	check(): void;
+	/** Whether the owner held its event loop long enough for replies to wait on it. */
+	isSliceOver(): boolean;
+	/** Gives the event loop a turn when the slice is over, and checks for a cancellation then. */
+	pause(): Promise<void>;
+	waited(ms: number): void;
+	cancelPending(): void;
+}
+
 const FUNCTIONS = operationSet([HirOp.Function]);
 
 /** Walks children only after their maker supplied the sealed interface. */
-export function runPendingFamilies(
+export function pendingFamilies(
 	root: FamilyInput,
 	context: ModuleContext,
 	names: NameTable,
@@ -231,90 +280,287 @@ export function runPendingFamilies(
 		input: FamilyInput;
 		bindings: ReadonlyArray<string | undefined>;
 	}> = [{ input: root, bindings: [] }];
-	for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-		const { input, bindings } = next;
-		const { family } = input.interface;
-		if (products.has(family)) throw new Error(`Two functions have the family ${family}`);
-		const completed = opened?.get(family);
-		const earlier = previous?.families.get(family);
-		const identity =
-			digest !== undefined && (earlier !== undefined || capture !== undefined)
-				? identifyFamily(input, context, names, digest, bindings)
-				: undefined;
-		const record =
-			completed === undefined && earlier !== undefined && identity !== undefined
-				? reuseFamily(earlier, identity, work)
-				: undefined;
-		if (identity !== undefined) lap?.("family identity and reuse");
-		let product: FamilyProduct;
-		let own: OptimizedFamily | undefined;
-		if (completed !== undefined) {
-			product = { ...completed.product, work: newWork() };
-			if (work !== undefined) work.ssaReused++;
-			own = completed.optimized;
-			if (own === undefined && (only?.optimize.has(family) ?? true))
-				own = optimizeFamily(product.ir, limits, lap);
-		} else if (record === undefined) {
-			const miss =
-				earlier === undefined
-					? "missing"
-					: earlier.identity.body !== identity?.body
-						? "body"
-						: earlier.identity.dependencies !== identity?.dependencies
-							? "dependencies"
-							: "placement";
-			if (work !== undefined) {
-				work.misses[miss]++;
-				work.ssaBuilds++;
+	let failures:
+		| Map<
+				string,
+				{ readonly origin: number; readonly error: Rejection | VerificationError }
+		  >
+		| undefined;
+	let started: Set<string> | undefined;
+
+	function next(localOnly = false): ReadyFamily | undefined {
+		for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+			const { input, bindings } = next;
+			const { family } = input.interface;
+			if (products.has(family) || started?.has(family) || failures?.has(family))
+				throw new Error(`Two functions have the family ${family}`);
+			if (!localOnly) (started ??= new Set()).add(family);
+			const completed = opened?.get(family);
+			const earlier = previous?.families.get(family);
+			const identity =
+				digest !== undefined && (earlier !== undefined || capture !== undefined)
+					? identifyFamily(input, context, names, digest, bindings)
+					: undefined;
+			const record =
+				completed === undefined && earlier !== undefined && identity !== undefined
+					? reuseFamily(earlier, identity, work)
+					: undefined;
+			if (identity !== undefined) lap?.("family identity and reuse");
+
+			if (completed !== undefined) {
+				const product = { ...completed.product, work: newWork() };
+				if (work !== undefined) work.ssaReused++;
+				let own = completed.optimized;
+				if (own === undefined && (only?.optimize.has(family) ?? true))
+					own = optimizeFamily(product.ir, limits, lap);
+				finish(product, own);
+			} else if (record === undefined) {
+				const miss =
+					earlier === undefined
+						? "missing"
+						: earlier.identity.body !== identity?.body
+							? "body"
+							: earlier.identity.dependencies !== identity?.dependencies
+								? "dependencies"
+								: "placement";
+				if (work !== undefined) {
+					work.misses[miss]++;
+					work.ssaBuilds++;
+				}
+				const optimize = only?.optimize.has(family) ?? true;
+				if (!localOnly) return { input, optimize, finish: compiled };
+				compiled(tryCompileFamily(input, context, names, limits, lap, optimize));
+			} else {
+				const { product } = record;
+				let own = record.optimized;
+				if (
+					record.optimization !== optimization &&
+					(only?.optimize.has(family) ?? true)
+				) {
+					if (work !== undefined) work.misses.optimization++;
+					own = optimizeFamily(product.ir, limits, lap);
+				}
+				finish(product, own);
 			}
-			({ product, optimized: own } = compileFamily(
-				input,
-				context,
-				names,
-				limits,
-				lap,
-				only?.optimize.has(family),
-			));
-		} else {
-			({ product, optimized: own } = record);
-			if (record.optimization !== optimization && (only?.optimize.has(family) ?? true)) {
-				if (work !== undefined) work.misses.optimization++;
-				own = optimizeFamily(product.ir, limits, lap);
+
+			function compiled(outcome: FamilyOutcome): void {
+				if (outcome instanceof Rejection || outcome instanceof VerificationError)
+					(failures ??= new Map()).set(family, { origin: input.origin, error: outcome });
+				else finish(outcome.product, outcome.optimized);
+			}
+
+			function finish(product: FamilyProduct, own: OptimizedFamily | undefined): void {
+				const children =
+					opened === undefined
+						? undefined
+						: (completed?.children ??
+							new Map(product.made.map((child) => [child.interface.family, child])));
+				if (product.rejections.length === 0)
+					opened?.set(family, { product, optimized: own, children });
+				const needed =
+					only === undefined
+						? product.made
+						: Array.from(only.children.get(family) ?? [], (name) =>
+								children?.get(name),
+							).filter((child) => child !== undefined);
+				products.set(family, only === undefined ? product : { ...product, made: needed });
+				if (own !== undefined) optimized.set(family, own);
+				if (capture !== undefined && identity !== undefined && own !== undefined)
+					records.set(family, { identity, product, optimized: own, optimization });
+				const links = new Map<FunctionHir, Map<number, number>>();
+				if (identity !== undefined && needed.length > 0)
+					for (const written of [input.written, ...input.fields]) {
+						const found = new Map<number, number>();
+						const reader = new BodyReader(written.body, names);
+						while (reader.nextOf(FUNCTIONS)) found.set(reader.operand, reader.pc);
+						links.set(written, found);
+					}
+				for (const made of needed) {
+					pending.push({
+						input: familyInput(input, made, names),
+						bindings: copiedBindings(input, made, links, names, bindings),
+					});
+				}
 			}
 		}
-		const children =
-			opened === undefined
-				? undefined
-				: (completed?.children ??
-					new Map(product.made.map((child) => [child.interface.family, child])));
-		if (product.rejections.length === 0)
-			opened?.set(family, { product, optimized: own, children });
-		const needed =
-			only === undefined
-				? product.made
-				: Array.from(only.children.get(family) ?? [], (name) =>
-						children?.get(name),
-					).filter((child) => child !== undefined);
-		products.set(family, only === undefined ? product : { ...product, made: needed });
-		if (own !== undefined) optimized.set(family, own);
-		if (capture !== undefined && identity !== undefined && own !== undefined)
-			records.set(family, { identity, product, optimized: own, optimization });
-		const links = new Map<FunctionHir, Map<number, number>>();
-		if (identity !== undefined && needed.length > 0)
-			for (const written of [input.written, ...input.fields]) {
-				const found = new Map<number, number>();
-				const reader = new BodyReader(written.body, names);
-				while (reader.nextOf(FUNCTIONS)) found.set(reader.operand, reader.pc);
-				links.set(written, found);
+		return undefined;
+	}
+
+	function local(task: ReadyFamily): void {
+		task.finish(tryCompileFamily(task.input, context, names, limits, lap, task.optimize));
+	}
+
+	function result(ordered = false) {
+		if (!ordered) return { products, optimized, records, failures };
+		// Record admission and consumers that iterate local results see the same DFS as
+		// the serial walk, even when a sibling finished while its maker was remote.
+		const order: Array<string> = [root.interface.family];
+		const sortedProducts = new Map<string, FamilyProduct>();
+		const sortedOptimized = new Map<string, OptimizedFamily>();
+		const sortedRecords = new Map<string, StoredFamily>();
+		for (let family = order.pop(); family !== undefined; family = order.pop()) {
+			const product = products.get(family);
+			if (product === undefined) continue;
+			sortedProducts.set(family, product);
+			const own = optimized.get(family);
+			if (own !== undefined) sortedOptimized.set(family, own);
+			const record = records.get(family);
+			if (record !== undefined) sortedRecords.set(family, record);
+			for (const {
+				interface: { family: child },
+			} of product.made)
+				order.push(child);
+		}
+		return {
+			products: sortedProducts,
+			optimized: sortedOptimized,
+			records: sortedRecords,
+			failures,
+		};
+	}
+
+	return {
+		next,
+		local,
+		result,
+		context,
+		names,
+		limits,
+		hasPending: () => pending.length > 0,
+	};
+}
+
+export type FamilyWalk = ReturnType<typeof pendingFamilies>;
+
+export function runPendingFamilies(walk: FamilyWalk): void {
+	walk.next(true);
+}
+
+type Ready = {
+	readonly walk: FamilyWalk;
+	readonly task: ReadyFamily;
+	readonly costUs: number;
+};
+
+function familyCostUs({ input }: FamilyTask): number {
+	let operations = input.written.body[Header.operations]!;
+	for (const { body } of input.fields) operations += body[Header.operations]!;
+	// Estimated from the driver's 100 µs per source parenthesis, spread over a
+	// typical call/branch's HIR and excluding the driver's 40% emission share.
+	// Batch CPU, HIR operation count and codec time in the trace price this guess.
+	return 10 * operations;
+}
+
+/** Owns readiness across declarations as well as within a declaration. */
+export async function runFamilyBatches(
+	walks: ReadonlyArray<FamilyWalk>,
+	batches: FamilyBatches,
+): Promise<void> {
+	const active = new Set(walks);
+	const ready: Array<Ready> = [];
+	const replay: Array<Ready> = [];
+	const running = new Map<FamilyBatchTicket, ReadonlyArray<Ready>>();
+	const completed: Array<
+		readonly [FamilyBatchTicket, ReadonlyArray<FamilyOutcome> | undefined]
+	> = [];
+	function refill(walk: FamilyWalk): void {
+		const task = walk.next();
+		if (task !== undefined) ready.push({ walk, task, costUs: familyCostUs(task) });
+	}
+	function accept(
+		ticket: FamilyBatchTicket,
+		results: ReadonlyArray<FamilyOutcome> | undefined,
+	): void {
+		const items = running.get(ticket);
+		if (items === undefined) return;
+		running.delete(ticket);
+		for (const [index, item] of items.entries()) {
+			// A refused or lost attempt is pure work. Replay it once here
+			// without asking any other participant to try that input again.
+			if (results === undefined) replay.push(item);
+			else {
+				item.task.finish(results[index]!);
+				active.add(item.walk);
 			}
-		for (const made of needed) {
-			pending.push({
-				input: familyInput(input, made, names),
-				bindings: copiedBindings(input, made, links, names, bindings),
-			});
 		}
 	}
-	return { products, optimized, records };
+	function local({ walk, task }: Ready): void {
+		walk.local(task);
+		active.add(walk);
+	}
+
+	// All declarations are already selected in source order. The first miss of
+	// each can be sent together, and completion exposes its children immediately.
+	while (active.size > 0 || ready.length > 0 || replay.length > 0 || running.size > 0) {
+		batches.check();
+		for (const [ticket, results] of completed.splice(0)) accept(ticket, results);
+		let room = batches.room();
+		if (room > 0) {
+			// The owner keeps the first, so only what comes after that can be lent.
+			let wantUs = batches.minimumUs * room;
+			for (const { costUs } of ready.slice(1)) wantUs -= costUs;
+			for (const walk of active) {
+				if (wantUs <= 0 || batches.isSliceOver()) break;
+				active.delete(walk);
+				while (walk.hasPending()) {
+					const from = ready.length;
+					refill(walk);
+					if (from > 0 && ready.length > from) wantUs -= ready.at(-1)!.costUs;
+					if (wantUs <= 0 || batches.isSliceOver()) {
+						if (walk.hasPending()) active.add(walk);
+						break;
+					}
+				}
+			}
+			// A batch always leaves one ready miss for the owner when there is one.
+			// Keep the remainder in readiness order so a refused offer can run locally.
+			while (room-- > 0 && ready.length > 1) {
+				const first = ready.at(-1)!;
+				const items: Array<Ready> = [];
+				let costUs = 0;
+				for (let at = ready.length - 1; at > 0; at--) {
+					const item = ready[at]!;
+					if (item.walk.context !== first.walk.context) break;
+					items.push(item);
+					costUs += item.costUs;
+					if (costUs >= batches.minimumUs) break;
+				}
+				if (costUs < batches.minimumUs) break;
+				const ticket = batches.offer(
+					items.map(({ task }) => task),
+					first.walk.context,
+					first.walk.names,
+					first.walk.limits,
+					costUs,
+				);
+				if (ticket === undefined) break;
+				ready.length -= items.length;
+				running.set(ticket, items);
+				void ticket.result.then((results) => {
+					completed.push([ticket, results]);
+				});
+			}
+		}
+		const walk = active.values().next().value;
+		if (ready.length === 0 && replay.length === 0 && walk !== undefined) {
+			active.delete(walk);
+			refill(walk);
+		}
+		const item = replay.pop() ?? ready.pop();
+		if (item !== undefined) local(item);
+		else if (active.size === 0 && running.size > 0) {
+			// A posted message is immutable, but ownership is still in its claim cell.
+			// If a worker already acquired it, only its reply or loss can end the wait.
+			const ticket = [...running.keys()].find((candidate) => candidate.takeBack());
+			if (ticket !== undefined) accept(ticket, undefined);
+			else {
+				const began = performance.now();
+				await Promise.race([...running.keys()].map(({ result }) => result));
+				batches.waited(performance.now() - began);
+			}
+		}
+		await batches.pause();
+	}
 }
 
 /** A position-dependent hit needs a one-to-one, order-preserving map for the old offsets. */

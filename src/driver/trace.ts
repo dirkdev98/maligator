@@ -1,5 +1,6 @@
 import type { Store } from "../store/store.ts";
 import { FrontendTrace } from "./frontend-trace.ts";
+import type { BatchIdentity, FamilyReply, JobReply } from "./protocol.ts";
 
 /**
  * The build trace: what ran, what was skipped and how long the user waited. Times
@@ -70,6 +71,7 @@ export interface WorkerLaunch {
 	readyMs: number | undefined;
 	/** A watch session's worker that an earlier build already started. */
 	readonly reused: boolean;
+	endedMs?: number;
 }
 
 /**
@@ -106,6 +108,31 @@ export interface JobSpan {
 	readonly codecMs: number | undefined;
 	/** Coordinator time to post the request, which includes serializing it. */
 	readonly postMs: number | undefined;
+}
+
+export interface FamilyBatchSpan extends BatchIdentity {
+	readonly owner: number;
+	readonly participant: number;
+	readonly module: string;
+	readonly costUs: number;
+	readonly operations: number;
+	readonly declarations: ReadonlyArray<string>;
+	readonly inputBytes: number;
+	readonly sentMs: number;
+	readonly postMs: number;
+	codecMs: number;
+	startedMs?: number;
+	finishedMs?: number;
+	cpuUs?: number;
+	families?: number;
+	outputBytes?: number;
+	outcome?: "returned" | "local" | "lost";
+}
+
+interface ParticipantFamilies {
+	local: number;
+	remote: number;
+	waitedMs: number;
 }
 
 /**
@@ -177,6 +204,11 @@ export const COUNTERS = [
 	"rejectedOutputs",
 	"rejectedMessages",
 	"jobsTakenBack",
+	"familyBatchesOffered",
+	"familyBatchesTaken",
+	"familyBatchesTakenBack",
+	"familyBytesSent",
+	"familyBytesReturned",
 	"moduleVisits",
 	"modulesReopened",
 	"familyVisits",
@@ -259,6 +291,9 @@ export class Trace {
 	readonly families: Array<FamilyTrace> = [];
 	readonly workers: Array<WorkerLaunch> = [];
 	readonly jobs: Array<JobSpan> = [];
+	readonly familyBatches: Array<FamilyBatchSpan> = [];
+	readonly #activeFamilyBatches = new Map<string, FamilyBatchSpan>();
+	readonly #familyParticipants = new Map<number, ParticipantFamilies>();
 	readonly counters: Record<Counter, number> = Object.fromEntries(
 		COUNTERS.map((name) => [name, 0]),
 	) as Record<Counter, number>;
@@ -291,6 +326,7 @@ export class Trace {
 
 	markRecords(store: Store, resolutionWork: Readonly<Record<string, number>>): void {
 		this.mark("records");
+		this.markFamilyScheduling();
 		if (!this.frontend) return;
 		let coordinatorJobCpuUs = 0;
 		let helperJobCpuUs = 0;
@@ -307,6 +343,108 @@ export class Trace {
 			helperJobCpuUs,
 			storeCounters: { ...store.counters },
 			resolutionWork: { ...resolutionWork },
+		};
+	}
+
+	startFamilyBatch(
+		identity: BatchIdentity,
+		owner: number,
+		participant: number,
+		module: string,
+		input: {
+			readonly tasks: ReadonlyArray<{
+				readonly interface: { readonly declaration: string };
+			}>;
+			readonly operations: number;
+			readonly bytes: number;
+			readonly codecMs: number;
+		},
+		costUs: number,
+		postMs: number,
+	): void {
+		const span: FamilyBatchSpan = {
+			...identity,
+			owner,
+			participant,
+			module,
+			costUs,
+			postMs,
+			operations: input.operations,
+			declarations: [
+				...new Set(input.tasks.map(({ interface: { declaration } }) => declaration)),
+			],
+			inputBytes: input.bytes,
+			codecMs: input.codecMs,
+			sentMs: this.now(),
+		};
+		this.familyBatches.push(span);
+		this.#activeFamilyBatches.set(`${identity.job}/${identity.batch}`, span);
+	}
+
+	finishFamilyBatch(identity: BatchIdentity, reply: FamilyReply | undefined): void {
+		const key = `${identity.job}/${identity.batch}`;
+		const span = this.#activeFamilyBatches.get(key);
+		if (span === undefined) return;
+		this.#activeFamilyBatches.delete(key);
+		span.outcome =
+			reply === undefined ? "lost" : reply.output === undefined ? "local" : "returned";
+		if (reply === undefined) return;
+		span.startedMs = reply.startedAt - performance.timeOrigin;
+		span.finishedMs = reply.finishedAt - performance.timeOrigin;
+		span.cpuUs = reply.cpuUs;
+		span.codecMs += reply.codecMs;
+		span.families = reply.families;
+		span.outputBytes = reply.output?.bytes;
+		this.#participantFamilies(span.participant).remote += reply.families;
+	}
+
+	noteFamilyOwner(
+		participant: number,
+		lowerings: number,
+		owner: JobReply["familyOwner"],
+	): void {
+		const row = this.#participantFamilies(participant);
+		row.local += Math.max(0, lowerings - (owner?.remoteFamilies ?? 0));
+		row.waitedMs += owner?.waitedMs ?? 0;
+	}
+
+	#participantFamilies(participant: number): ParticipantFamilies {
+		let row = this.#familyParticipants.get(participant);
+		if (row === undefined) {
+			row = { local: 0, remote: 0, waitedMs: 0 };
+			this.#familyParticipants.set(participant, row);
+		}
+		return row;
+	}
+
+	markFamilyScheduling(): void {
+		const starts = this.jobs.map(({ readyMs }) => readyMs);
+		const start = starts.reduce((first, ms) => Math.min(first, ms), this.now());
+		const end = this.now();
+		const available = new Map([[0, end - start]]);
+		for (const { index, readyMs, endedMs } of this.workers)
+			if (readyMs !== undefined)
+				available.set(index, Math.max(0, (endedMs ?? end) - Math.max(start, readyMs)));
+		const busy = new Map<number, number>();
+		for (const { participant, startedMs, finishedMs } of [
+			...this.jobs,
+			...this.familyBatches,
+		]) {
+			if (
+				participant === undefined ||
+				startedMs === undefined ||
+				finishedMs === undefined
+			)
+				continue;
+			busy.set(participant, (busy.get(participant) ?? 0) + finishedMs - startedMs);
+		}
+		this.details.familyScheduling = {
+			batches: this.familyBatches,
+			participants: [...available].map(([participant, ms]) => ({
+				participant,
+				...this.#participantFamilies(participant),
+				idleMs: Math.max(0, ms - (busy.get(participant) ?? 0)),
+			})),
 		};
 	}
 
