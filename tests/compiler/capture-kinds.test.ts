@@ -432,6 +432,27 @@ function methodStore(graph: Graph): number {
 	return graph.op.findIndex((op, site) => op === Op.CaptureStore && site > held);
 }
 
+test("checked compilation rejects a call that gets the prototype of a closure before its captured slot is filled", () => {
+	expect(() =>
+		checkReordered(
+			`export function make(input, publish) {
+				const value = input | 0;
+				const Read = function () { return value; };
+				publish([1], Read.prototype);
+				return Read;
+			}`,
+			"make",
+			(graph) => {
+				const store = graph.op.indexOf(Op.CaptureStore);
+				const call = graph.op.indexOf(Op.CallValue);
+				const block = blockOf(graph, call);
+				block.splice(block.indexOf(store), 1);
+				block.splice(block.indexOf(call) + 1, 0, store);
+			},
+		),
+	).toThrow("before its capture store");
+});
+
 test("checked compilation rejects a call that can read a class from its context before its private method is stored", () => {
 	expect(() =>
 		checkReordered(UNPROTECTED, MODULE_BODY, (graph) => {

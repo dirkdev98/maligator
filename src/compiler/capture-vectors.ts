@@ -682,13 +682,16 @@ function checkCaptureOrder(
 					break;
 				case Op.GetNamed:
 					// A function that can construct has `prototype` as data of its own, so
-					// reading it runs no code and shows the closure to none.
+					// reading it runs no code. The object leads back to the closure through
+					// `constructor`, so whoever gets it can call the closure.
 					if (
 						ir.op[value] === Op.Closure &&
 						ir.names[ir.b[user]!] === "prototype" &&
 						families.get(ir.closures[ir.a[value]!]!)!.constructible
-					)
+					) {
+						pending.add(user);
 						break;
+					}
 					throw new Error(
 						`${ir.name}: property ${ir.names[ir.b[user]!]} of closure v${closure} read at v${user} before its capture store`,
 					);
