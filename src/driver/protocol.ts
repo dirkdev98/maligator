@@ -207,7 +207,7 @@ export interface SaveMessage {
 /** What became of one version of a module that a job left for the store. */
 export interface SavedVersion {
 	readonly traceGeneration?: number;
-	/** How many bytes it takes, or undefined if it couldn't be stored. */
+	/** How many bytes it added to the store, or undefined if it couldn't be stored. */
 	readonly bytes: number | undefined;
 }
 
