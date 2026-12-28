@@ -216,7 +216,10 @@ risk: allocator and GC lifetime, suspended or re-entrant work, untrusted byte an
 buffer boundaries, portable image execution, and native FFI services. Those files
 run under UBSan on macOS and ASan+UBSan on Linux. Sanitizer runs enable
 `MAL_GC_AT_EXIT=1` so VM teardown is exercised and leak detection checks allocations
-that survive cleanup. Every other authored native test runs once in the ordinary
+that survive cleanup. Assertion builds check runtime operations against their compiler
+rows for collection, program entry, exceptions, observed operand uses and result
+allocation. A violation aborts with a message beginning `maligator runtime contract:`.
+Every other authored native test runs once in the ordinary
 native dimension. The sanitizer runner and suite planner use the same
 [worker allocation](#worker-budgets). Files whose dominant check already
 applies maximal GC stress and verification remain in the normal dimension instead

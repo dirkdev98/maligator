@@ -63,7 +63,6 @@ function math<Name extends string>(name: Name, arity = 0) {
 			: { prefix: Array<number>(arity).fill(CONVERTED) };
 	return builtin("Math", name, arity, Type.number, CONVERTS, use, {
 		primitive: {
-			when: "each converted input has a non-throwing ToNumber",
 			effects: Effect.collects,
 			exception: "never",
 			use: { prefix: [] },
@@ -144,7 +143,6 @@ export const BUILTINS = [
 		{ prefix: [CONVERTED] },
 		{
 			primitive: {
-				when: "the input has a non-throwing ToString",
 				effects: Effect.collects,
 				exception: "possible",
 				use: { prefix: [] },

@@ -312,10 +312,10 @@ static inline bool mal_builtin_array_invoke_numbers(
 ) {
 #if MAL_NUMBERS_ARGUMENTS > 0
     if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
-    MAL_OPERATION_PROGRAM_ENTRY(vm);
-    *result = prepared->numbers(
-        vm, prepared->this_value, nullptr, 0, MAL_VALUE_UNDEFINED, prepared->env, prepared->callee,
-        nullptr, first, second, third);
+    *result = MAL_OPERATION_PROGRAM_CALL(vm, prepared->callee,
+        prepared->numbers(
+            vm, prepared->this_value, nullptr, 0, MAL_VALUE_UNDEFINED, prepared->env, prepared->callee,
+            nullptr, first, second, third));
     return vm->completion.kind != MAL_COMPLETION_THROW;
 #else
     // No function has such an entry, so no caller finds one.

@@ -1553,7 +1553,7 @@ static __attribute__((noinline)) MalValue execute(
     MalVm *vm, const MalPortableBinding *binding, const Family *family, MalValue this_value, MalEnv *captures, const MalValue *args, int32_t argc,
     MalValue new_target, MalValue callee, void *entry_state, volatile MalPocFrame *record,
     MalRootFrame *roots, bool poll_entry) {
-    MAL_OPERATION_PROGRAM_ENTRY(vm);
+    MAL_OPERATION_PROGRAM_ENTRY(vm, callee);
     // One array, which the family's root rows index and the compiler probes the stack for once.
     MalValue values[frame_values(family)];
     MalValue *const inputs = values + family->slots;
@@ -1808,8 +1808,8 @@ static __attribute__((noinline)) MalValue execute(
             switch ((MalPocRuntimeFunction) a) {
             MAL_RUNNER_RUNTIME_CALLS(RUNTIME_OPERAND)
             case MAL_POC_RUNTIME_EVAL_DECLARATIONS: {
-                MAL_POC_OPERATION_SCOPE(vm, MAL_POC_ASSERT_PORTABLE_SPECIAL, a);
                 gather(list, values, family->operands, b, c);
+                MAL_POC_OPERATION_SCOPE(vm, MAL_POC_ASSERT_PORTABLE_SPECIAL, a, list, c);
                 mal_poc_eval_declarations(vm, list[0], list + 1, (c - 1) / 3);
                 result = MAL_POC_UNDEFINED;
                 break;
@@ -1827,8 +1827,10 @@ static __attribute__((noinline)) MalValue execute(
 #if MAL_RUNNER_REALMS
                 // Only a module registration's code creates namespaces outside startup.
                 if (binding->vm != nullptr) {
-                    MAL_POC_OPERATION_SCOPE(vm, MAL_POC_ASSERT_PORTABLE_SPECIAL, a);
-                    result = mal_poc_registered_namespace(vm, binding->owner, RUNTIME_OPERAND(0), true);
+                    MAL_POC_OPERATION_SCOPE(vm, MAL_POC_ASSERT_PORTABLE_SPECIAL, a,
+                        &RUNTIME_OPERAND(0), 1);
+                    result = MAL_OPERATION_RESULT(
+                        mal_poc_registered_namespace(vm, binding->owner, RUNTIME_OPERAND(0), true));
                     break;
                 }
 #endif

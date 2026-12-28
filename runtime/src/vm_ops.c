@@ -3130,6 +3130,7 @@ bool mal_vm_to_primitive(MalVm *vm, MalValue value, MalToPrimitiveHint hint, Mal
         return true;
     }
 
+    MAL_OPERATION_CONVERT(vm, value);
     // A @@toPrimitive method, if present, takes precedence and is given the
     // hint string ("default"/"number"/"string").
     MalValue exotic;

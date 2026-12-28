@@ -90,6 +90,9 @@ struct MalGcLarge {
     u8 kind;    /* MalGcBlockKind */
     u8 accounted;
     u8 finalized; /* teardown already ran its finalizer */
+#if MAL_OPERATION_ASSERTIONS
+    u64 allocation_epoch;
+#endif
 };
 
 static inline usize mal_gc_align_up(usize value) {
@@ -105,6 +108,33 @@ static inline usize mal_gc_cell_data_offset(void) {
 static inline usize mal_gc_large_data_offset(void) {
     return mal_gc_align_up(sizeof(struct MalGcLarge));
 }
+
+#if MAL_OPERATION_ASSERTIONS
+// The stamp belongs to a cell's allocation, even when a sweep reuses its address.
+// Keeping it beside the cell preserves the layouts used by generated machine code.
+static _Atomic(u64) allocation_epoch;
+
+u64 mal_heap_allocation_epoch(void) {
+    return atomic_load_explicit(&allocation_epoch, memory_order_relaxed);
+}
+
+u64 mal_heap_next_allocation_epoch(void) {
+    u64 epoch = atomic_fetch_add_explicit(&allocation_epoch, 1, memory_order_relaxed) + 1;
+    if (epoch == 0) abort();
+    return epoch;
+}
+
+static MalGcLarge *mal_gc_large_for_cell(const MalHeapHeader *cell) {
+    return (MalGcLarge *) ((const u8 *) cell - mal_gc_large_data_offset());
+}
+
+u64 mal_heap_cell_allocation_epoch(const MalHeapHeader *cell) {
+    if (cell->storage == MAL_HEAP_STORAGE_IMMORTAL) return 0;
+    if (mal_heap_mark_load(cell) & MAL_MARK_BLOCK)
+        return mal_heap_cell_block(cell)->allocation_epochs[mal_heap_cell_unit(cell)];
+    return mal_gc_large_for_cell(cell)->allocation_epoch;
+}
+#endif
 
 /*
  * Size classes (cell sizes in bytes), 16-aligned with jemalloc-style spacing
@@ -704,6 +734,9 @@ static MalHeapHeader *mal_gc_alloc_cell(MalHeap *heap, usize size, MalHeapType t
         MalHeapHeader *cell = mal_gc_alloc_large(heap, size, MAL_GC_BLOCK_CELL);
         if (cell == nullptr) return nullptr;
         mal_heap_header_init(cell, type, MAL_HEAP_STORAGE_DYNAMIC, heap->alloc_mark, heap->layout_readers);
+#if MAL_OPERATION_ASSERTIONS
+        mal_gc_large_for_cell(cell)->allocation_epoch = mal_heap_next_allocation_epoch();
+#endif
         return cell;
     }
     u32 size_class = mal_heap_size_class(size);

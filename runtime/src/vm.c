@@ -840,11 +840,11 @@ MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValu
 
     i32 function_index = vm->runtime_image->cjs_module_function_indices[id];
     const MalFunction *function = mal_vm_function(vm, function_index);
-    MAL_OPERATION_PROGRAM_ENTRY(vm);
-    function->compiled(
-        vm, args[Exports], args, 5, mal_value_new_undefined(), nullptr,
-        wrapper, nullptr
-    );
+    MAL_OPERATION_PROGRAM_CALL(vm, wrapper,
+        function->compiled(
+            vm, args[Exports], args, 5, mal_value_new_undefined(), nullptr,
+            wrapper, nullptr
+        ));
     if (has_path && vm->completion.kind != MAL_COMPLETION_THROW) {
         MalKey loaded_key = mal_intrinsic_string_key(vm, "loaded");
         if (!mal_vm_set_property(vm, args[Module], loaded_key, MAL_VALUE_TRUE, args[Module])
@@ -1540,10 +1540,10 @@ static void mal_vm_call_image_entry(MalVm *vm, MalCallable *callable) {
     const MalFunction *entry = mal_vm_function(vm, entry_index);
     MalValue entry_this = mal_vm_callee_this(vm, entry, MAL_VALUE_UNDEFINED);
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
-    MAL_OPERATION_PROGRAM_ENTRY(vm);
-    MalValue value = entry->compiled(
-        vm, entry_this, nullptr, 0, MAL_VALUE_UNDEFINED, nullptr, MAL_VALUE_UNDEFINED, nullptr
-    );
+    MalValue value = MAL_OPERATION_PROGRAM_CALL(vm, MAL_VALUE_UNDEFINED,
+        entry->compiled(
+            vm, entry_this, nullptr, 0, MAL_VALUE_UNDEFINED, nullptr, MAL_VALUE_UNDEFINED, nullptr
+        ));
     // A top-level-await module returns a promise whose rejection fails the run.
     if (entry->kind == MAL_FUNCTION_KIND_ASYNC) vm->entry_async_promise = value;
 
@@ -1682,36 +1682,127 @@ static MalOperationScope **mal_operation_scope_head(void) {
     return mal_current_fiber == nullptr ? &unbound_operation_scope : &mal_current_fiber->operation_scope;
 }
 
-static void mal_operation_claim_failed(const MalOperationScope *scope, const char *reason) {
-    fprintf(stderr, "maligator runtime contract: %s %s\n", scope->claim.name, reason);
+static __attribute__((noreturn)) void mal_operation_claim_failed(
+    const MalOperationScope *scope, const char *reason, int32_t operand
+) {
+    fprintf(stderr, "maligator runtime contract: %s%s %s", scope->claim->name,
+        scope->primitive ? " (primitive refinement)" : "", reason);
+    if (operand >= 0) fprintf(stderr, " (operand %d)", operand);
+    fputc('\n', stderr);
     abort();
 }
 
-void mal_operation_scope_begin(MalOperationScope *scope, MalVm *vm, MalOperationClaim claim) {
-    scope->vm = vm;
-    scope->claim = claim;
-    scope->head = mal_operation_scope_head();
-    scope->parent = *scope->head;
-    *scope->head = scope;
+static unsigned mal_operation_operand_use(MalOperationUses use, int32_t operand) {
+    unsigned index = (unsigned) operand;
+    if (index < use.prefix) return use.bits[index];
+    if (use.repeat == 0) return 0;
+    return use.bits[use.prefix + (index - use.prefix) % use.repeat];
+}
+
+static MalValue mal_operation_operand(const MalOperationScope *scope, int32_t index) {
+    if (scope->receiver != nullptr)
+        return index == 0 ? *scope->receiver : scope->operands[index - 1];
+    return scope->operands[index];
+}
+
+static bool mal_operation_has_primitive_inputs(const MalOperationScope *scope) {
+    for (int32_t index = 0; index < scope->count; index++) {
+        if (!(mal_operation_operand_use(scope->use, index) & MAL_OPERATION_CONVERTS)) continue;
+        MalValue value = mal_operation_operand(scope, index);
+        if (mal_value_is_object(value) || mal_value_is_bigint(value) || mal_value_is_symbol(value))
+            return false;
+    }
+    return true;
+}
+
+void mal_operation_scope_begin(
+    MalOperationScope *scope, MalVm *vm, const MalOperationClaim *claim,
+    const MalValue *operands, int32_t count, const MalValue *receiver
+) {
+    MalOperationScope **head = mal_operation_scope_head();
+    *scope = (MalOperationScope) {
+        .vm = vm, .claim = claim, .head = head, .parent = *head,
+        .operands = operands, .count = count + (receiver != nullptr), .receiver = receiver,
+        .allocation_epoch = mal_heap_allocation_epoch(), .flags = claim->flags, .use = claim->use,
+    };
+    if (claim->refines && mal_operation_has_primitive_inputs(scope)) {
+        scope->primitive = true;
+        scope->flags = claim->primitive_flags;
+        scope->use = claim->primitive_use;
+    }
+    *head = scope;
 }
 
 void mal_operation_scope_end(MalOperationScope *scope) {
-    if (*scope->head != scope) abort();
+    if (*scope->head != scope || scope->program_entries != 0) abort();
     *scope->head = scope->parent;
-    unsigned flags = scope->claim.flags;
     bool pending = scope->vm->completion.kind == MAL_COMPLETION_THROW;
-    if ((flags & MAL_OPERATION_ALWAYS_THROWS) && !pending)
-        mal_operation_claim_failed(scope, "returned without its required exception");
-    if ((flags & MAL_OPERATION_NO_EXCEPTION) && pending)
-        mal_operation_claim_failed(scope, "left an unexpected exception");
+    if ((scope->flags & MAL_OPERATION_ALWAYS_THROWS) && !pending)
+        mal_operation_claim_failed(scope, "returned without its required exception", -1);
+    if ((scope->flags & MAL_OPERATION_NO_EXCEPTION) && pending)
+        mal_operation_claim_failed(scope, "left an unexpected exception", -1);
+}
+
+static void mal_operation_check_operand(
+    const MalOperationScope *scope, MalValue value, MalOperationUseBit action, const char *reason
+) {
+    int32_t offending = -1;
+    for (int32_t index = 0; index < scope->count; index++) {
+        if (mal_operation_operand(scope, index) != value) continue;
+        // An identity alone cannot tell which argument supplied a multiply passed object.
+        if (mal_operation_operand_use(scope->use, index) & action) return;
+        if (offending < 0) offending = index;
+    }
+    if (offending >= 0 && mal_heap_cell_allocation_epoch(mal_value_to_heap(value)) <= scope->allocation_epoch)
+        mal_operation_claim_failed(scope, reason, offending);
+}
+
+MalValue mal_operation_scope_result(const MalOperationScope *scope, MalValue result) {
+    if (scope->vm->completion.kind == MAL_COMPLETION_THROW || !mal_value_is_object(result))
+        return result;
+    if (scope->claim->fresh && mal_heap_cell_allocation_epoch(mal_value_to_heap(result)) <= scope->allocation_epoch) {
+        int32_t operand = 0;
+        while (operand < scope->count && mal_operation_operand(scope, operand) != result) operand++;
+        mal_operation_claim_failed(scope, "returned a pre-existing object as fresh",
+            operand < scope->count ? operand : -1);
+    }
+    mal_operation_check_operand(scope, result, MAL_OPERATION_RETURNS, "returned an undeclared operand");
+    return result;
 }
 
 void mal_operation_assert_allowed(MalVm *vm, MalOperationAssertion action) {
     for (const MalOperationScope *scope = *mal_operation_scope_head(); scope != nullptr; scope = scope->parent) {
-        if (scope->vm == vm && (scope->claim.flags & action))
+        if (scope->vm == vm && (scope->flags & action))
             mal_operation_claim_failed(scope, action == MAL_OPERATION_NO_COLLECTION
-                ? "entered the collector" : "entered program code");
+                ? "entered the collector" : "entered program code", -1);
     }
+}
+
+static void mal_operation_check_current_operands(
+    MalVm *vm, MalValue value, MalOperationUseBit action, const char *reason
+) {
+    if (!mal_value_is_object(value)) return;
+    for (const MalOperationScope *scope = *mal_operation_scope_head(); scope != nullptr; scope = scope->parent) {
+        // Effects still propagate across a program entry. Direct operand use stops there.
+        if (scope->program_entries != 0) break;
+        if (scope->vm == vm) mal_operation_check_operand(scope, value, action, reason);
+    }
+}
+
+void mal_operation_convert(MalVm *vm, MalValue value) {
+    mal_operation_check_current_operands(vm, value, MAL_OPERATION_CONVERTS, "converted an undeclared operand");
+}
+
+MalOperationScope *mal_operation_program_enter(MalVm *vm, MalValue callee, bool script) {
+    if (script) mal_operation_assert_allowed(vm, MAL_OPERATION_NO_REENTRY);
+    mal_operation_check_current_operands(vm, callee, MAL_OPERATION_CALLS, "called an undeclared operand");
+    MalOperationScope *scope = *mal_operation_scope_head();
+    if (scope != nullptr) scope->program_entries++;
+    return scope;
+}
+
+void mal_operation_program_leave(MalOperationScope **boundary) {
+    if (*boundary != nullptr) (*boundary)->program_entries--;
 }
 #endif
 
@@ -2439,10 +2530,10 @@ __attribute__((noinline)) MalCompletion mal_vm_call_value(
 #if MAL_REALMS
                 MalRealm *saved_realm = vm->current_realm;
 #endif
-                MAL_OPERATION_PROGRAM_ENTRY(vm);
-                MalValue value = function->compiled(
-                    vm, this_value, args, arg_count, mal_value_new_undefined(),
-                    function_object->creation_env, callee, nullptr);
+                MalValue value = MAL_OPERATION_PROGRAM_CALL(vm, callee,
+                    function->compiled(
+                        vm, this_value, args, arg_count, mal_value_new_undefined(),
+                        function_object->creation_env, callee, nullptr));
 #if MAL_REALMS
                 mal_vm_realm_switch_to(vm, saved_realm);
 #endif
@@ -2512,7 +2603,8 @@ static __attribute__((noinline)) MalCompletion mal_vm_call_value_general(
         mal_gc_callee_roots_begin(vm, &ncr, resolution.this_value, mal_value_new_undefined(),
                                   resolution.callee, resolution.args, resolution.arg_count);
         vm->gc_native_frames++;
-        MalValue value = callback(vm, resolution.this_value, resolution.args, resolution.arg_count, mal_value_new_undefined(), resolution.callee);
+        MalValue value = MAL_OPERATION_NATIVE_CALL(vm, resolution.callee,
+            callback(vm, resolution.this_value, resolution.args, resolution.arg_count, mal_value_new_undefined(), resolution.callee));
         vm->gc_native_frames--;
         mal_gc_callee_roots_end(vm, &ncr);
         completion = vm->completion.kind == MAL_COMPLETION_THROW
@@ -2527,8 +2619,8 @@ static __attribute__((noinline)) MalCompletion mal_vm_call_value_general(
             completion = vm->completion;
         } else {
             MalValue this_value = mal_vm_callee_this(vm, function, resolution.this_value);
-            MAL_OPERATION_PROGRAM_ENTRY(vm);
-            MalValue value = function->compiled(vm, this_value, resolution.args, resolution.arg_count, MAL_VALUE_UNDEFINED, env, resolution.callee, nullptr);
+            MalValue value = MAL_OPERATION_PROGRAM_CALL(vm, resolution.callee,
+                function->compiled(vm, this_value, resolution.args, resolution.arg_count, MAL_VALUE_UNDEFINED, env, resolution.callee, nullptr));
             completion = vm->completion.kind == MAL_COMPLETION_THROW
                 ? vm->completion
                 : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
@@ -2561,7 +2653,8 @@ static inline __attribute__((always_inline)) MalValue mal_vm_invoke_native(
     mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
 #endif
     vm->gc_native_frames++;
-    MalValue value = callback(vm, this_value, args, arg_count, mal_value_new_undefined(), callee);
+    MalValue value = MAL_OPERATION_NATIVE_CALL(vm, callee,
+        callback(vm, this_value, args, arg_count, mal_value_new_undefined(), callee));
     vm->gc_native_frames--;
 #if MAL_REALMS
     mal_vm_realm_switch_to(vm, saved_realm);
@@ -2746,8 +2839,8 @@ MalValue mal_vm_construct_compiled(
     MalEnv *env,
     MalValue callee
 ) {
-    MAL_OPERATION_PROGRAM_ENTRY(vm);
-    return function->compiled(vm, this_value, args, arg_count, new_target, env, callee, nullptr);
+    return MAL_OPERATION_PROGRAM_CALL(vm, callee,
+        function->compiled(vm, this_value, args, arg_count, new_target, env, callee, nullptr));
 }
 
 /** A sloppy callee's primitive or nullish receiver needs OrdinaryCallBindThis first. */
@@ -2759,11 +2852,11 @@ __attribute__((noinline)) static MalValue mal_vm_call_compiled_bound_this(
     const MalValue *args,
     i32 arg_count
 ) {
-    MAL_OPERATION_PROGRAM_ENTRY(vm);
-    return function->compiled(
-        vm, mal_vm_callee_this(vm, function, this_value), args, arg_count,
-        mal_value_new_undefined(), mal_value_to_function_object(callee)->creation_env, callee,
-        nullptr);
+    return MAL_OPERATION_PROGRAM_CALL(vm, callee,
+        function->compiled(
+            vm, mal_vm_callee_this(vm, function, this_value), args, arg_count,
+            mal_value_new_undefined(), mal_value_to_function_object(callee)->creation_env, callee,
+            nullptr));
 }
 
 void mal_vm_refresh_call_entry(MalVm *vm, i32 function_index) {
@@ -2807,10 +2900,10 @@ static inline __attribute__((always_inline)) MalValue mal_vm_dispatch_cached_val
                 MalRealm *saved_realm = vm->current_realm;
                 mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
 #endif
-                MAL_OPERATION_PROGRAM_ENTRY(vm);
-                MalValue value = function->compiled(
-                    vm, mal_vm_callee_this(vm, function, this_value), args, arg_count,
-                    mal_value_new_undefined(), function_object->creation_env, callee, nullptr);
+                MalValue value = MAL_OPERATION_PROGRAM_CALL(vm, callee,
+                    function->compiled(
+                        vm, mal_vm_callee_this(vm, function, this_value), args, arg_count,
+                        mal_value_new_undefined(), function_object->creation_env, callee, nullptr));
 #if MAL_REALMS
                 mal_vm_realm_switch_to(vm, saved_realm);
 #endif
@@ -2823,10 +2916,10 @@ static inline __attribute__((always_inline)) MalValue mal_vm_dispatch_cached_val
             MalCompiledFunction strict_entry = vm->call_entries[function_index];
             if (strict_entry != nullptr) {
                 MAL_PERF_COUNT(call_cache_compiled_dispatches);
-                MAL_OPERATION_PROGRAM_ENTRY(vm);
-                return strict_entry(
-                    vm, this_value, args, arg_count, mal_value_new_undefined(),
-                    function_object->creation_env, callee, nullptr);
+                return MAL_OPERATION_PROGRAM_CALL(vm, callee,
+                    strict_entry(
+                        vm, this_value, args, arg_count, mal_value_new_undefined(),
+                        function_object->creation_env, callee, nullptr));
             }
             const MalFunction *function = mal_vm_function(vm, function_index);
             if (function->compiled != nullptr && !function->is_class_constructor) {
@@ -2834,10 +2927,10 @@ static inline __attribute__((always_inline)) MalValue mal_vm_dispatch_cached_val
                 if (!function->strict && !mal_value_is_object(this_value))
                     return mal_vm_call_compiled_bound_this(
                         vm, function, callee, this_value, args, arg_count);
-                MAL_OPERATION_PROGRAM_ENTRY(vm);
-                return function->compiled(
-                    vm, this_value, args, arg_count, mal_value_new_undefined(),
-                    function_object->creation_env, callee, nullptr);
+                return MAL_OPERATION_PROGRAM_CALL(vm, callee,
+                    function->compiled(
+                        vm, this_value, args, arg_count, mal_value_new_undefined(),
+                        function_object->creation_env, callee, nullptr));
             }
         }
 #endif
@@ -2948,9 +3041,9 @@ MalCompletion mal_vm_call_exact_script(
         completion = vm->completion;
     } else {
         MalValue callee_this = mal_vm_callee_this(vm, function, this_value);
-        MAL_OPERATION_PROGRAM_ENTRY(vm);
-        MalValue value = function->compiled(
-            vm, callee_this, args, arg_count, MAL_VALUE_UNDEFINED, env, callee, nullptr);
+        MalValue value = MAL_OPERATION_PROGRAM_CALL(vm, callee,
+            function->compiled(
+                vm, callee_this, args, arg_count, MAL_VALUE_UNDEFINED, env, callee, nullptr));
         completion = vm->completion.kind == MAL_COMPLETION_THROW
             ? vm->completion
             : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};

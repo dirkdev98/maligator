@@ -12,6 +12,9 @@ export const MAX_STRING_CONCAT_INPUTS = 64;
  * operations out, reuses their values or keeps values alive across them goes by this one
  * definition. The bits are independent: an array literal collects and does nothing else,
  * and a closure's write to a binding never collects.
+ *
+ * An assertion build of the runtime holds an operation to `reenters` and `collects`, and
+ * to what its row says of exceptions. `reads` and `writes` rest on reading its C code.
  */
 export const Effect = {
 	/** May end in an exception without running other code first. */
@@ -43,7 +46,15 @@ export const UNKNOWN =
 
 /**
  * Uses of one operand beyond taking its value. Reentry can affect anything that
- * program code can already reach, even an operand with no use bits.
+ * program code can already reach, even an operand with no use bits. Conversions
+ * and calls performed by that code belong to its own operations. A result that
+ * can carry an operand's identity needs `returns` regardless of how the operation
+ * got that result, including from code it entered.
+ *
+ * A missing bit is a promise that passes build on. An assertion build of the runtime holds
+ * an operation to `converts`, `calls` and `returns`, and to `fresh` for its result. Reads
+ * and stores happen all over the runtime and not at one boundary, so `reads`, `changes`
+ * and `keeps` rest on reading the C code of the operation.
  */
 export const Operand = {
 	/** Reads properties, elements or internal slots. */
@@ -93,11 +104,10 @@ export interface OperationRow {
 	readonly traces?: boolean;
 	readonly answer?: ExitAnswer;
 	/**
-	 * A refinement of this implementation. The outer row still describes calls
-	 * whose operands haven't been proven to meet the condition.
+	 * A refinement when each operand marked `converts` has a type in `PRIMITIVE`.
+	 * The outer row describes calls whose operands haven't been proven to qualify.
 	 */
 	readonly primitive?: {
-		readonly when: string;
 		readonly effects: number;
 		readonly exception: OperationRow["exception"];
 		readonly use: OperandUses;
@@ -585,7 +595,6 @@ const OPERATIONS = [
 		operands: exactly(1),
 		paths: dispatched(Type.string | Type.symbol | Type.number, LOOKUP, uses([COERCED]), {
 			primitive: {
-				when: "the input is known to have non-throwing primitive conversions",
 				effects: ALLOCATES,
 				exception: "possible",
 				use: uses([0]),
@@ -805,7 +814,6 @@ const OPERATIONS = [
 			inline("the operand is a Number", numeric, 0, uses([0])),
 			...dispatched(numeric, LOOKUP, uses([COERCED]), {
 				primitive: {
-					when: "the input is known to have non-throwing primitive conversions",
 					effects: ALLOCATES,
 					exception: "possible",
 					use: uses([0]),
@@ -1356,9 +1364,7 @@ const joinedEffects = Uint8Array.from(RUNTIME, ({ paths }) =>
 );
 
 export function runtimeEffects(operation: number): number {
-	const effects = joinedEffects[operation] ?? UNKNOWN;
-	runtimeObserver?.(operation, "effects", effects === UNKNOWN);
-	return effects;
+	return joinedEffects[operation] ?? UNKNOWN;
 }
 
 const primitiveEffects = RUNTIME.map(({ paths }) =>
@@ -1428,18 +1434,7 @@ export function operandUse(operation: number, operand: number): number {
 		operand >= entry.operands.most
 	)
 		return ANY_OPERAND;
-	const use = useOf(joinedUses[operation]!, operand, 0);
-	runtimeObserver?.(operation, "operand", use === ANY_OPERAND);
-	return use;
-}
-
-let runtimeObserver:
-	| ((operation: number, question: "effects" | "operand", conservative: boolean) => void)
-	| undefined;
-
-/** Counts row answers only while a compiler diagnostic is observing this worker. */
-export function observeRuntimeOperations(observe: typeof runtimeObserver): void {
-	runtimeObserver = observe;
+	return useOf(joinedUses[operation]!, operand, 0);
 }
 
 /** A general call can run any callee, including code reachable through a proxy. */
@@ -1594,12 +1589,3 @@ export const HELPER_ROWS: ReadonlyMap<HelperRole, OperationRow> = (() => {
 			throw new Error(`Missing operation row for helper ${role}`);
 	return rows;
 })();
-
-/** Bits consumed by the C assertion scope. Kept in the pack's generated header. */
-export function operationAssertionFlags({ effects, exception }: OperationRow): number {
-	return (
-		((effects & Effect.collects) === 0 ? 1 : 0) |
-		((effects & Effect.reenters) === 0 ? 2 : 0) |
-		(exception === "never" ? 4 : exception === "always" ? 8 : 0)
-	);
-}

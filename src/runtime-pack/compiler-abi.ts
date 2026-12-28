@@ -239,7 +239,7 @@ function dispatcherPath({ paths }: RuntimeOperation) {
 }
 
 /** Whether the dispatcher avoids adding a GC-stress allocation boundary. */
-function accessesSlot(operation: RuntimeOperation): boolean {
+function dispatcherSkipsStress(operation: RuntimeOperation): boolean {
 	const path = dispatcherPath(operation);
 	if (path === undefined) return false;
 	return (
@@ -373,7 +373,7 @@ export function compilerAbiAssertions(header: string): string {
 		"#endif",
 		`#define MAL_POC_BUILTINS ${BUILTIN_CALLBACK_SYMBOLS.map((symbol, index) => `[${index}] = ${knownNativeEntry(symbol)},`).join(" ")}`,
 		`#define MAL_POC_BUILTIN_LEAVES ${BUILTINS.map(builtinLeaf).join(" ")}`,
-		`#define MAL_POC_RUNTIME_SLOT_ACCESSES ${runtimeCases(RUNTIME.filter(accessesSlot))}`,
+		`#define MAL_POC_RUNTIME_SKIP_STRESS ${runtimeCases(RUNTIME.filter(dispatcherSkipsStress))}`,
 		`#define MAL_POC_RUNTIME_ELSEWHERE ${runtimeCases(RUNTIME.filter((operation) => dispatcherPath(operation) === undefined))}`,
 		"",
 	].join("\n");

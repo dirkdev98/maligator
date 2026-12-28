@@ -373,6 +373,7 @@ bool mal_vm_get_async_iterator_with_error(
     MalVm *vm, MalValue value, MalIteratorRecord *record_out,
     MalIteratorTypeError report, MalValue context
 ) {
+    MAL_OPERATION_CONVERT(vm, value);
     MalValue method;
     if (!mal_vm_get_property(vm, value, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ASYNC_ITERATOR), &method)) {
         return false;

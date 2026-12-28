@@ -122,7 +122,7 @@ bool mal_poc_prepare_assets(void) {
 }
 
 MalValue mal_poc_asset_handle(MalVm *vm, i32 function, const MalValue *operands, i32 count) {
-    MAL_POC_OPERATION_SCOPE(vm, MAL_POC_ASSERT_PORTABLE_SPECIAL, function);
+    MAL_POC_OPERATION_SCOPE(vm, MAL_POC_ASSERT_PORTABLE_SPECIAL, function, operands, count);
     (void) function;
     if (count != 1 || !mal_value_is_string(operands[0]) || !mal_poc_prepare_assets()) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_ERROR_PROTOTYPE,
@@ -131,7 +131,7 @@ MalValue mal_poc_asset_handle(MalVm *vm, i32 function, const MalValue *operands,
     }
     vm->live_runtime_image.assets = assets;
     vm->live_runtime_image.asset_count = asset_count;
-    return mal_asset_handle(vm, operands[0]);
+    return MAL_OPERATION_RESULT(mal_asset_handle(vm, operands[0]));
 }
 
 const MalPocInstaller MAL_POC_INSTALLER_ROW = {

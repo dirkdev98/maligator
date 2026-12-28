@@ -607,6 +607,7 @@ bool mal_vm_deferred_array_values_begin(
     cursor->collection = false;
     cursor->pinned = false;
     cursor->active = true;
+    MAL_OPERATION_CONVERT(vm, source);
     mal_perf_collection_iteration_start(mal_value_to_array_object(source));
     return true;
 }
@@ -648,6 +649,7 @@ bool mal_vm_deferred_iterable_values_begin_slow(
     cursor->collection = true;
     cursor->pinned = false;
     cursor->active = true;
+    MAL_OPERATION_CONVERT(vm, source);
     mal_perf_collection_iteration_start(mal_value_to_object(source));
     return true;
 }
@@ -1219,6 +1221,7 @@ bool mal_vm_get_iterator_with_error(
         report(vm, value, context);
         return false;
     }
+    MAL_OPERATION_CONVERT(vm, value);
     if (mal_vm_generator_iterator_record(vm, value, record_out)) return true;
     // The default method only creates the builtin iterator, so skip its lookup and call.
     MalIteratorKind kind;
@@ -1247,6 +1250,7 @@ bool mal_vm_get_iterator(MalVm *vm, MalValue value, MalIteratorRecord *record_ou
 }
 
 bool mal_vm_get_iterator_method(MalVm *vm, MalValue value, MalValue *method_out) {
+    MAL_OPERATION_CONVERT(vm, value);
     MalKey key = mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR);
     if (mal_vm_try_get_iterator_method(vm, value, key, nullptr, method_out)) {
         MAL_PERF_COUNT(iterator_method_cached_lookups);
@@ -1262,6 +1266,7 @@ bool mal_vm_get_iterator_from_method(
         return false;
     }
 
+    MAL_OPERATION_CONVERT(vm, value);
     MalValue iterator = value;
     // %IteratorPrototype%[@@iterator], which generators inherit, only returns its receiver.
     if (!mal_value_is_native_function_object(method) ||

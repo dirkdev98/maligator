@@ -140,6 +140,17 @@ const cases = {
 		}
 		console.log(process.env.PATH, given.calls.join());
 	},
+	getterConvertsRestSource() {
+		const source = answering(7);
+		Object.defineProperty(source, "result", {
+			enumerable: true,
+			get() {
+				return +this;
+			},
+		});
+		const { calls, ...rest } = source;
+		console.log(rest.result, rest !== source, calls.join());
+	},
 	declaredThroughSetter() {
 		const box = vm.createContext({
 			set f(value) {

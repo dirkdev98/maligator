@@ -2384,6 +2384,7 @@ static inline __attribute__((always_inline)) bool mal_vm_deferred_array_values_t
         mal_object_prototype(object) !=
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]))
         return false;
+    MAL_OPERATION_CONVERT(vm, source);
     *cursor = (MalDeferredValuesCursor) {.index = 0, .active = true};
     mal_perf_collection_iteration_start(array);
     return true;

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "./defaults.h"
+#include "operation_scope.h"
 #if MAL_PROFILE
 #include "profile.h"
 #endif
@@ -83,6 +84,9 @@ struct MalGcBlock {
     u64 young_cells[MAL_GC_BLOCK_WORDS];
     u64 free_cells[MAL_GC_BLOCK_WORDS];
     u64 finalizable[MAL_GC_BLOCK_WORDS];
+#if MAL_OPERATION_ASSERTIONS
+    u64 allocation_epochs[MAL_GC_BLOCK_SIZE / MAL_GC_CELL_ALIGN];
+#endif
 };
 
 /* The free cells of one claimed bitmap word; allocation hands them out lowest first. */
@@ -758,7 +762,7 @@ void mal_heap_offer_cells(MalHeap *heap);
  * mal_heap_header_init, and an injected failure has to meet the allocation it is for. A
  * runtime that counts or samples allocations has to see them all. */
 static inline void mal_heap_update_fresh_mark(MalHeap *heap) {
-#if MAL_PROFILE || MAL_PERF_STATS
+#if MAL_PROFILE || MAL_PERF_STATS || MAL_OPERATION_ASSERTIONS
     heap->fresh_mark = 0;
 #else
     heap->fresh_mark =
@@ -975,6 +979,12 @@ static inline __attribute__((always_inline)) MalHeapHeader *mal_heap_block_cell(
     return mal_heap_block_cell_at(block, unit * MAL_GC_CELL_ALIGN);
 }
 
+#if MAL_OPERATION_ASSERTIONS
+u64 mal_heap_allocation_epoch(void);
+u64 mal_heap_next_allocation_epoch(void);
+u64 mal_heap_cell_allocation_epoch(const MalHeapHeader *cell);
+#endif
+
 static inline u8 mal_heap_mark_load(const MalHeapHeader *header) {
     return atomic_load_explicit(&header->mark, memory_order_relaxed);
 }
@@ -1155,6 +1165,9 @@ static inline __attribute__((always_inline)) void mal_heap_cell_init(
     if (clear_payload) mal_heap_clear_cell((u8 *) cell, cell_size);
     mal_heap_header_init(cell, type, MAL_HEAP_STORAGE_DYNAMIC,
         heap->alloc_mark | MAL_MARK_BLOCK, heap->layout_readers);
+#if MAL_OPERATION_ASSERTIONS
+    mal_heap_cell_block(cell)->allocation_epochs[mal_heap_cell_unit(cell)] = mal_heap_next_allocation_epoch();
+#endif
     if (mal_heap_type_finalizes_at_birth(type)) {
         usize unit = mal_heap_cell_unit(cell);
         mal_heap_cell_block(cell)->finalizable[unit / 64] |= UINT64_C(1) << (unit % 64);

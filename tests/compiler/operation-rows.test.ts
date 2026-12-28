@@ -43,6 +43,53 @@ test("each ABI entry supplies the claims read by its debug runtime scope", () =>
 	}
 });
 
+test("the portable declarations claim repeats the mask of each declaration value", () => {
+	const header = compilerOperationAssertions().find((line) =>
+		line.startsWith("#define MAL_POC_ASSERT_PORTABLE_ROWS "),
+	);
+	expect(header).toContain(
+		`[${runtime("evalDeclarations")}] = {"evalDeclarations", 0, {1, 3, (const uint8_t[]){0, 0, 0, MAL_OPERATION_CONVERTS | MAL_OPERATION_RETURNS | MAL_OPERATION_CALLS}}`,
+	);
+});
+
+test("the spread claim tracks the iterable's position after call metadata", () => {
+	const header = compilerOperationAssertions().find((line) =>
+		line.startsWith("#define MAL_POC_ASSERT_SPREAD_ROWS "),
+	);
+	const arbitrary =
+		"MAL_OPERATION_CONVERTS | MAL_OPERATION_RETURNS | MAL_OPERATION_CALLS";
+	expect(header).toContain(
+		`[${runtime("callIterable")}] = {"callIterable", 0, {4, 1, (const uint8_t[]){${arbitrary}, ${arbitrary}, 0, ${arbitrary}, ${arbitrary}}}`,
+	);
+});
+
+test("the object rest claim requires the runtime to allocate its result", () => {
+	const header = compilerOperationAssertions().find((line) =>
+		line.startsWith("#define MAL_POC_ASSERT_RUNTIME_ROWS "),
+	);
+	expect(header).toContain(
+		`[${runtime("objectRest")}] = {"objectRest", 0, {1, 1, (const uint8_t[]){MAL_OPERATION_CALLS, 0}}, true,`,
+	);
+});
+
+test("the numeric builtin checks the primitive conversion's completion promise", () => {
+	const header = compilerOperationAssertions().find((line) =>
+		line.startsWith("#define MAL_POC_ASSERT_BUILTIN_ROWS "),
+	);
+	expect(header).toContain(
+		`[${builtinOf("Math", "sqrt", 1)}] = {"Math.sqrt", 0, {1, 0, (const uint8_t[]){MAL_OPERATION_CONVERTS | MAL_OPERATION_CALLS}}, true, false, true, MAL_OPERATION_NO_REENTRY | MAL_OPERATION_NO_EXCEPTION, {0, 0, nullptr}}`,
+	);
+});
+
+test("a String method's claim includes its receiver before arguments", () => {
+	const header = compilerOperationAssertions().find((line) =>
+		line.startsWith("#define MAL_POC_ASSERT_BUILTIN_ROWS "),
+	);
+	expect(header).toContain(
+		`[${builtinOf("String.prototype", "toString", 0)}] = {"String.prototype.toString", MAL_OPERATION_NO_REENTRY, {1, 0, (const uint8_t[]){0}}, true, true,`,
+	);
+});
+
 test("appending multiple array literal elements retains every value", () => {
 	const append = runtime("arrayAppend");
 	expect(operandUse(append, 0)).toBe(Operand.reads | Operand.changes);
