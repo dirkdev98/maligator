@@ -301,13 +301,6 @@ typedef struct MalNodeHttpSocketState {
     struct MalNodeHttpSocketState *next;
 } MalNodeHttpSocketState;
 
-typedef struct MalNodeHttpIncomingHeader {
-    const char *name;
-    usize name_len;
-    const char *value;
-    usize value_len;
-} MalNodeHttpIncomingHeader;
-
 typedef struct MalNodeHttpResponseNameView {
     const c16 *units;
     usize length;
@@ -377,9 +370,9 @@ typedef struct MalNodeHttpRequestState {
     MalRealm *realm;
 #endif
     MalHttpConn *conn;
-    char *method;
+    const char *method;
     usize method_len;
-    char *target;
+    const char *target;
     usize target_len;
     usize header_count;
     MalValue request;
@@ -487,12 +480,13 @@ typedef struct MalNodeHttpRequestState {
     u64 ready_arrival;
     struct MalNodeHttpRequestState *previous;
     struct MalNodeHttpRequestState *next;
-    MalNodeHttpIncomingHeader headers[];
+    /* The codec's field offsets still index the arena following these descriptors. */
+    MalHttpCodecField headers[];
 } MalNodeHttpRequestState;
 
 static_assert(offsetof(MalNodeHttpRequestState, headers) == sizeof(MalNodeHttpRequestState),
               "request header descriptors must immediately follow request state");
-static_assert(offsetof(MalNodeHttpRequestState, headers) % alignof(MalNodeHttpIncomingHeader) == 0,
+static_assert(offsetof(MalNodeHttpRequestState, headers) % alignof(MalHttpCodecField) == 0,
               "request header descriptors must be aligned");
 static_assert(sizeof(MalNodeHttpRequestState) <= 512,
               "request state common case should remain at most 512 bytes");
@@ -950,25 +944,6 @@ static char *http_copy_bytes(const char *bytes, usize length) {
     return copy;
 }
 
-static bool http_request_snapshot_add_string(usize *size, usize length) {
-    if (length == SIZE_MAX) return false;
-    usize allocation_length = length + 1;
-    if (*size > SIZE_MAX - allocation_length) return false;
-    *size += allocation_length;
-    return true;
-}
-
-static char *http_request_snapshot_copy(
-    char **cursor, const char *bytes, usize length) {
-    char *copy = *cursor;
-    memcpy(copy, bytes, length);
-    copy[length] = '\0';
-    *cursor += length + 1;
-    MAL_PERF_COUNT(http_request_copy_operations);
-    MAL_PERF_ADD(http_request_copy_bytes, length + 1);
-    return copy;
-}
-
 static bool http_end_callback_queue(MalVm *vm, MalNodeHttpEndCallback **list, MalValue callback) {
     MalNodeHttpEndCallback *entry = calloc(1, sizeof(*entry));
     if (entry == nullptr) {
@@ -1384,26 +1359,11 @@ static void http_queue_request(
     const MalHttpCodecHead *head) {
     (void) vm;
     MalNodeHttpServerState *server = data;
-    usize header_count = head->field_count;
-    if (header_count > (SIZE_MAX - (usize) sizeof(MalNodeHttpRequestState))
-            / (usize) sizeof(MalNodeHttpIncomingHeader)) {
-        goto fail;
-    }
-    usize snapshot_size = (usize) sizeof(MalNodeHttpRequestState)
-        + header_count * (usize) sizeof(MalNodeHttpIncomingHeader);
-    if (!http_request_snapshot_add_string(&snapshot_size, head->method_length)
-        || !http_request_snapshot_add_string(&snapshot_size, head->target_length)) {
-        goto fail;
-    }
-    for (usize i = 0; i < header_count; i++) {
-        const MalHttpCodecField *field = &head->fields[i];
-        if (!http_request_snapshot_add_string(&snapshot_size, field->name_length)
-            || !http_request_snapshot_add_string(&snapshot_size, field->value_length)) {
-            goto fail;
-        }
-    }
-
-    MalNodeHttpRequestState *state = calloc(1, snapshot_size);
+    if (head->field_count > (SIZE_MAX - sizeof(MalNodeHttpRequestState)) / sizeof(MalHttpCodecField)) goto fail;
+    usize fields_size = head->field_count * sizeof(MalHttpCodecField);
+    usize snapshot_size = sizeof(MalNodeHttpRequestState) + fields_size;
+    if (head->arena_length > SIZE_MAX - snapshot_size) goto fail;
+    MalNodeHttpRequestState *state = calloc(1, snapshot_size + head->arena_length);
     if (state == nullptr) goto fail;
     MAL_PERF_COUNT(http_request_state_allocations);
     state->vm = server->vm;
@@ -1427,26 +1387,15 @@ static void http_queue_request(
     state->minor_version = head->minor_version;
     state->chunked_by_default = mal_http_codec_head_chunked_by_default(head);
     state->expectation = (u8) mal_http_codec_head_expectation(head);
-    state->header_count = header_count;
-    char *cursor = (char *) &state->headers[header_count];
-    state->method = http_request_snapshot_copy(
-        &cursor, (const char *) mal_http_codec_head_method(head),
-        head->method_length);
-    state->target = http_request_snapshot_copy(
-        &cursor, (const char *) mal_http_codec_head_target(head),
-        head->target_length);
-    for (usize i = 0; i < header_count; i++) {
-        const MalHttpCodecField *field = &head->fields[i];
-        const char *name = (const char *) mal_http_codec_field_name(head, field);
-        const char *value = (const char *) mal_http_codec_field_value(head, field);
-        state->headers[i].name_len = field->name_length;
-        state->headers[i].value_len = field->value_length;
-        state->headers[i].name = http_request_snapshot_copy(
-            &cursor, name, field->name_length);
-        state->headers[i].value = http_request_snapshot_copy(
-            &cursor, value, field->value_length);
-    }
-    MAL_PERF_ADD(http_request_packed_headers, header_count);
+    state->header_count = head->field_count;
+    char *bytes = (char *) (state->headers + state->header_count);
+    memcpy(state->headers, head->fields, fields_size);
+    memcpy(bytes, head->arena, head->arena_length);
+    state->method = bytes + head->method_offset;
+    state->target = bytes + head->target_offset;
+    MAL_PERF_ADD(http_request_copy_operations, 2);
+    MAL_PERF_ADD(http_request_copy_bytes, fields_size + head->arena_length);
+    MAL_PERF_ADD(http_request_packed_headers, state->header_count);
     if (http_requests_tail == nullptr) {
         http_requests = state;
     } else {
@@ -7892,15 +7841,16 @@ static MalNodeHttpHeaderLayout *http_incoming_header_layout(MalVm *vm, usize cou
 
 static bool http_incoming_headers_in_layout(
     MalVm *vm, const MalNodeHttpHeaderLayout *layout,
-    const MalNodeHttpIncomingHeader *headers, u32 count,
+    const MalHttpCodecField *headers, const char *bytes, u32 count,
     MalValue *headers_out, MalValue *raw_headers_out) {
     bool lowercase[HTTP_INCOMING_HEADER_LAYOUT_LIMIT];
     for (u32 i = 0; i < count; i++) {
         const HttpCommonName *expected = layout->names[i];
-        if (headers[i].name_len != expected->length) return false;
+        const MalHttpCodecField *field = &headers[i];
+        if (field->name_length != expected->length) return false;
         lowercase[i] = true;
         for (u32 j = 0; j < expected->length; j++) {
-            u8 wire = (u8) headers[i].name[j];
+            u8 wire = (u8) bytes[field->name_offset + j];
             u8 lower = (u8) expected->name[j];
             if (wire == lower) continue;
             if (mal_ascii_to_lower(wire) != lower) return false;
@@ -7913,10 +7863,10 @@ static bool http_incoming_headers_in_layout(
     MalRootSpan root;
     mal_gc_root(&root, values, count * 3 + 1);
     for (u32 i = 0; i < count; i++) {
-        const MalNodeHttpIncomingHeader *header = &headers[i];
+        const MalHttpCodecField *field = &headers[i];
         raw[2 * i] = lowercase[i] ? layout->shape->props[i].key
-            : http_ascii_value(vm, header->name, header->name_len);
-        values[i] = http_ascii_value(vm, header->value, header->value_len);
+            : http_ascii_value(vm, bytes + field->name_offset, field->name_length);
+        values[i] = http_ascii_value(vm, bytes + field->value_offset, field->value_length);
         raw[2 * i + 1] = values[i];
     }
     raw[2 * count] = mal_value_from_array_object(mal_array_object_new_from_values(
@@ -7929,11 +7879,12 @@ static bool http_incoming_headers_in_layout(
 }
 
 static bool http_incoming_headers(
-    MalVm *vm, const MalNodeHttpIncomingHeader *headers, usize count,
+    MalVm *vm, const MalHttpCodecField *headers, const char *bytes, usize count,
     MalValue *headers_out, MalValue *raw_headers_out, bool join_duplicate_headers) {
     MalNodeHttpHeaderLayout *layout = http_incoming_header_layout(vm, count);
     if (layout != nullptr && layout->shape != nullptr) {
-        if (http_incoming_headers_in_layout(vm, layout, headers, (u32) count, headers_out, raw_headers_out))
+        if (http_incoming_headers_in_layout(vm, layout, headers, bytes,
+                (u32) count, headers_out, raw_headers_out))
             return true;
         layout = nullptr;
     }
@@ -7952,9 +7903,9 @@ static bool http_incoming_headers(
     roots[1] = mal_value_from_array_object(raw);
     bool ok = true;
     for (usize i = 0; i < count; i++) {
-        const MalNodeHttpIncomingHeader *header = &headers[i];
+        const MalHttpCodecField *field = &headers[i];
         const HttpCommonName *name = http_incoming_header_names(
-            vm, header->name, header->name_len, &roots[2], &roots[3]);
+            vm, bytes + field->name_offset, field->name_length, &roots[2], &roots[3]);
         if (layout != nullptr) {
             if (name == nullptr || strcmp(name->name, "set-cookie") == 0) {
                 layout = nullptr;
@@ -7963,7 +7914,7 @@ static bool http_incoming_headers(
                 keys[i] = mal_value_to_string(roots[2]);
             }
         }
-        roots[4] = http_ascii_value(vm, header->value, header->value_len);
+        roots[4] = http_ascii_value(vm, bytes + field->value_offset, field->value_length);
         if (!http_incoming_header_add(vm, normalized, roots[2], roots[4], &roots[5], join_duplicate_headers)) {
             ok = false;
             break;
@@ -7989,21 +7940,11 @@ static bool http_incoming_fields(
     bool join_duplicate_headers) {
     usize count = head->field_count < HTTP_CODEC_HEADER_PAIRS_MAX
         ? head->field_count : HTTP_CODEC_HEADER_PAIRS_MAX;
-    MalNodeHttpIncomingHeader inline_headers[MAL_HTTP_CODEC_INLINE_FIELDS];
-    MalNodeHttpIncomingHeader *headers = count <= countof(inline_headers)
-        ? inline_headers : malloc(count * sizeof(*headers));
-    for (usize i = 0; headers != nullptr && i < count; i++) {
-        const MalHttpCodecField *field = &head->fields[i];
-        headers[i] = (MalNodeHttpIncomingHeader) {
-            (const char *) mal_http_codec_field_name(head, field), field->name_length,
-            (const char *) mal_http_codec_field_value(head, field), field->value_length,
-        };
-    }
     MalValue roots[] = {message, mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    bool ok = headers != nullptr
-        && http_incoming_headers(vm, headers, count, &roots[1], &roots[2], join_duplicate_headers);
+    bool ok = http_incoming_headers(vm, head->fields, (const char *) head->arena,
+        count, &roots[1], &roots[2], join_duplicate_headers);
     if (ok) {
         http_define_own(vm, roots[0], name, roots[1]);
         http_define_own(vm, roots[0], raw_name, roots[2]);
@@ -8011,17 +7952,14 @@ static bool http_incoming_fields(
         mal_vm_throw_allocation_error(vm);
     }
     mal_gc_unroot(&root);
-    if (headers != inline_headers) free(headers);
     return ok;
 }
 
 static bool http_request_has_host(const MalNodeHttpRequestState *state) {
+    const char *bytes = (const char *) (state->headers + state->header_count);
     for (usize i = 0; i < state->header_count; i++) {
-        const MalNodeHttpIncomingHeader *header = &state->headers[i];
-        if (header->name_len != 4) continue;
-        usize at = 0;
-        while (at < 4 && mal_ascii_to_lower((u8) header->name[at]) == (c16) "host"[at]) at++;
-        if (at == 4) return true;
+        const MalHttpCodecField *field = &state->headers[i];
+        if (http_header_name_equals(bytes + field->name_offset, field->name_length, "host")) return true;
     }
     return false;
 }
@@ -8043,7 +7981,8 @@ static void http_throw_upgrade_unlinked(MalVm *vm) {
  * An accepted one has no response, and without a listener its connection closes.
  */
 static bool http_request_upgrade(MalVm *vm, MalNodeHttpRequestState *state, MalValue socket) {
-    bool connect = strcmp(state->method, "CONNECT") == 0;
+    bool connect = state->method_len == sizeof("CONNECT") - 1
+        && memcmp(state->method, "CONNECT", sizeof("CONNECT") - 1) == 0;
     const char *event = connect ? "connect" : "upgrade";
     bool heard = mal_node_events_listener_count(vm, state->server_receiver, event) > 0;
     bool accept = connect || heard;
@@ -8110,8 +8049,9 @@ static void http_request_dispatch(MalVm *vm, MalNodeHttpRequestState *state) {
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     http_incoming_message_dispatch_shapes(vm);
+    const char *header_bytes = (const char *) (state->headers + state->header_count);
     if (!http_incoming_headers(
-            vm, state->headers, state->header_count, &roots[2], &roots[3], false)) {
+            vm, state->headers, header_bytes, state->header_count, &roots[2], &roots[3], false)) {
         mal_vm_throw_allocation_error(vm);
         mal_gc_unroot(&root);
         goto fail;
