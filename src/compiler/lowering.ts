@@ -2327,12 +2327,27 @@ function encode<Relocation>(
 	const recordWord = (record: number, word: number) =>
 		regionBase + regions.get(record)! + word * 8;
 	/**
-	 * A loop that ended lets go of what it went over. The conservative scan reads the record
-	 * also after its last use, and would keep the iterable alive for as long as the frame.
+	 * The iterable of a record, if the operation at `index` is the last that could need it and
+	 * nothing else took its home since, or -1. The fast version of a loop reads it all along.
 	 */
-	const forgetIterable = (record: number) => {
+	const leftBehind = (record: number, index: number): number => {
+		const iterable = ir.operands[ir.b[record]!]!;
+		const at = locationOf(iterable);
+		if (live.end[iterable]! <= 2 * record || at === NO_LOCATION || at >= DOUBLE_BASE)
+			return -1;
+		const isHome = (value: number) =>
+			locationOf(value) === at && (at !== IN_SLOT || slot(value) === slot(iterable));
+		return liveAcross(2 * index + 1).some(isHome) ? -1 : iterable;
+	};
+	/**
+	 * A loop that ended lets go of what it went over. The conservative scan reads the record
+	 * also after its last use, and so it does the home of an iterable that was left behind.
+	 * Either would keep the iterable alive for as long as the frame.
+	 */
+	const forgetIterable = (record: number, left: number) => {
 		asm.constant64(WORD, Value.undefined);
 		asm.storeFrame(WORD, recordWord(record, 0));
+		if (left >= 0) commitGeneral(left, WORD);
 	};
 	const recordAddress = (to: General, record: number) =>
 		asm.frameAddress(to, recordWord(record, 0));
@@ -5508,6 +5523,7 @@ function encode<Relocation>(
 		const done = asm.label();
 		const record = ir.operands[start]!;
 		const inFrame = body.iterators.has(record);
+		const left = inFrame ? leftBehind(record, index) : -1;
 		const loadWord = (to: General, word: number) =>
 			inFrame
 				? asm.loadFrame(to, recordWord(record, word))
@@ -5561,7 +5577,7 @@ function encode<Relocation>(
 			asm.branch32("lo", T2, WORD, miss);
 			asm.constant64(WORD, BigInt(EXHAUSTED_ARRAY_CURSOR));
 			storeWord(WORD, 2);
-			if (inFrame) forgetIterable(record);
+			if (inFrame) forgetIterable(record, left);
 			asm.constant64(LOADED, Value.empty);
 			resultBoxed(index, LOADED);
 			asm.jump(end ?? done);
@@ -7658,7 +7674,7 @@ function encode<Relocation>(
 					const inFrame = body.iterators.has(record);
 					if (inFrame && name === "iteratorClose") emitIteratorClose(index, a, b, c);
 					else callRuntime(index, a, b, c);
-					if (inFrame) forgetIterable(record);
+					if (inFrame) forgetIterable(record, leftBehind(record, index));
 					return;
 				}
 				const read = name === "rawContext" || name === "readContext";
