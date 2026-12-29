@@ -1954,6 +1954,7 @@ function encode<Relocation>(
 	 * younger than it.
 	 */
 	let fresh = -1;
+	let initializedCapturesEnd = -1;
 	/** The module cells that this block found to have a value, or gave one. None loses it. */
 	const initialized = new Set<number>();
 	/** The module whose cells `cellsSlot` points at, or -1. */
@@ -5276,6 +5277,7 @@ function encode<Relocation>(
 	let firstOpened: ReadonlyMap<number, Opened> = new Map();
 	const forget = () => {
 		fresh = -1;
+		initializedCapturesEnd = -1;
 		if (initialized.size > 0) initialized.clear();
 		cellsOf = -1;
 		lastParameterRead = -1;
@@ -7675,17 +7677,22 @@ function encode<Relocation>(
 		asm.payload(to, to);
 	};
 	/** Stores operands from `start` on in the cell in CELL, from `offset` on. Clobbers T0, T1 and TAG. */
-	const storeInCell = (start: number, count: number, offset: number) => {
+	const storeInCell = (
+		start: number,
+		count: number,
+		offset: number,
+		operands: ArrayLike<number> = ir.operands,
+	) => {
 		let entry = 0;
 		for (; entry + 1 < count; entry += 2)
 			asm.storePair64(
-				readBoxed(ir.operands[start + entry]!, T0),
-				readBoxed(ir.operands[start + entry + 1]!, T1),
+				readBoxed(operands[start + entry]!, T0),
+				readBoxed(operands[start + entry + 1]!, T1),
 				CELL,
 				offset + entry * 8,
 			);
 		if (entry < count)
-			asm.store64(readBoxed(ir.operands[start + entry]!, T0), CELL, offset + entry * 8);
+			asm.store64(readBoxed(operands[start + entry]!, T0), CELL, offset + entry * 8);
 	};
 	/** The current operation's value is the object in CELL, whose header WORD goes in last. */
 	const finishCell = (valueClass: number) => {
@@ -7828,13 +7835,44 @@ function encode<Relocation>(
 			asm.jump(done);
 		});
 	};
-	const emitCaptures = (index: number, slots: number) => {
+	/** Consecutive first stores cover a fresh vector before it can escape. Their operands
+	 * must already be available at the allocation. */
+	const initialCaptureValues = (
+		block: number,
+		index: number,
+		vector: ReadonlyArray<string>,
+	) => {
+		const end = index + vector.length;
+		if (end >= ir.blockStart[block + 1]!) return;
+		const values = new Array<number>(vector.length).fill(-1);
+		for (let store = index + 1; store <= end; store++) {
+			if (
+				ir.op[store] !== Op.CaptureStore ||
+				ir.c[store] !== index ||
+				ir.b[store]! >= index
+			)
+				return;
+			const slot = vector.indexOf(ir.bindings[ir.a[store]!]!);
+			if (slot < 0 || values[slot] !== -1) return;
+			values[slot] = ir.b[store]!;
+		}
+		return values;
+	};
+	const emitCaptures = (block: number, index: number, vector: ReadonlyArray<string>) => {
+		const slots = vector.length;
+		const bytes = CAPTURE_SLOTS_OFFSET + slots * 8;
+		const inline = bytes <= SMALL_CELL_LIMIT && once?.[index] !== 1;
+		const values = inline ? initialCaptureValues(block, index, vector) : undefined;
 		const call = () => {
 			callHelper(HELPERS.captures, (to) => asm.constant32(to, slots));
 			helperResult();
+			if (values !== undefined) {
+				readInto(CELL, index);
+				for (const [slot, value] of values.entries())
+					asm.storeRelease64(readBoxed(value, T2), CELL, captureOffset(slot));
+			}
 		};
-		const bytes = CAPTURE_SLOTS_OFFSET + slots * 8;
-		if (bytes > SMALL_CELL_LIMIT || once?.[index] === 1) {
+		if (!inline) {
 			call();
 			return;
 		}
@@ -7845,11 +7883,16 @@ function encode<Relocation>(
 		// No function owns the vector.
 		asm.constant64(T0, (BigInt(slots) << 32n) | 0xffff_ffffn);
 		asm.store64(T0, CELL, CAPTURE_COUNT_OFFSET);
-		asm.constant64(T0, Value.undefined);
-		for (let entry = 0; entry < slots; entry += 2) {
-			const offset = CAPTURE_SLOTS_OFFSET + entry * 8;
-			if (entry + 1 < slots) asm.storePair64(T0, T0, CELL, offset);
-			else asm.store64(T0, CELL, offset);
+		if (values === undefined) {
+			asm.constant64(T0, Value.undefined);
+			for (let entry = 0; entry < slots; entry += 2) {
+				const offset = CAPTURE_SLOTS_OFFSET + entry * 8;
+				if (entry + 1 < slots) asm.storePair64(T0, T0, CELL, offset);
+				else asm.store64(T0, CELL, offset);
+			}
+		} else {
+			storeInCell(0, slots, CAPTURE_SLOTS_OFFSET, values);
+			initializedCapturesEnd = index + slots;
 		}
 		asm.add64Immediate(WORD, WORD, heapType.env);
 		asm.storeRelease64(WORD, CELL, 0);
@@ -8068,14 +8111,14 @@ function encode<Relocation>(
 				return;
 			case Op.Captures: {
 				// Closures that capture nothing get no vector.
-				const slots = ir.vectors[a]!.length;
-				if (slots === 0) {
+				const vector = ir.vectors[a]!;
+				if (vector.length === 0) {
 					const at = locationOf(index);
 					if (at === IN_SLOT) asm.storeFrameZero(slot(index));
 					else if (at >= 0) asm.zero(at);
 					return;
 				}
-				emitCaptures(index, slots);
+				emitCaptures(block, index, vector);
 				return;
 			}
 			case Op.Closure: {
@@ -8090,6 +8133,7 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.CaptureStore: {
+				if (index <= initializedCapturesEnd) return;
 				const captures = ir.c[index]!;
 				const vector = ir.vectors[ir.a[captures]!]!.indexOf(ir.bindings[a]!);
 				if (vector < 0) return;
