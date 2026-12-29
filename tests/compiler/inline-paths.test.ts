@@ -662,8 +662,9 @@ export function run(mode, n) {
 }`,
 		runs: [
 			{ mode: "hit", calls: { callDispatched: noSlowPath, getNamed: noSlowPath } },
-			{ mode: "miss", calls: { callDispatched: noSlowPath } },
-			{ mode: "change", calls: { callDispatched: noSlowPath } },
+			// Each turn calls both of them.
+			{ mode: "miss", calls: { callDispatched: [2 * iterations, 2 * iterations + 4] } },
+			{ mode: "change", calls: { callDispatched: everyTime } },
 		],
 	})),
 	...[
@@ -849,11 +850,7 @@ export function run(mode, n) {
   });
   return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1, change);
 }`,
-		// A replacement that is compiled too is entered without the runtime.
-		runs: ["hit", "miss", "change"].map((mode) => ({
-			mode,
-			calls: { callDispatched: noSlowPath },
-		})),
+		runs: guarded("callDispatched"),
 	},
 	{
 		name: "guarded method call after a builtin replaces a known method",
@@ -899,7 +896,8 @@ export function run(mode, n) {
 			{
 				mode: "hit",
 				calls: {
-					callDispatched: noSlowPath,
+					// What the getter returns is called, and nothing else is dispatched.
+					callDispatched: everyTime,
 					"private.getNamed": everyTime,
 					getNamed: noSlowPath,
 				},
@@ -932,7 +930,8 @@ export function run(mode, n) {
 			{
 				mode: "hit",
 				calls: {
-					callDispatched: noSlowPath,
+					// What the getter returns is called, and nothing else is dispatched.
+					callDispatched: everyTime,
 					"private.getNamed": everyTime,
 					getNamed: noSlowPath,
 				},

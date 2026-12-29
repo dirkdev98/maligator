@@ -25,6 +25,13 @@ function inNewStore(target: Project, name: string): Project {
 	return { ...target, store: path.join(target.root, `store-${name}`) };
 }
 
+/**
+ * A helper saves the parsed bodies of its modules for a later build when it has no job, so
+ * the ones that it had not come to are lost with it.
+ */
+const recordsOf = ({ store }: Project) =>
+	canonicalRecords(store, { without: ["bodies"] });
+
 function editFirstLeaf(target: Project, file: string): void {
 	const leaf = target.graph.leaves.find((entry) => entry.file === file)!;
 	const values = leafConstants(target.options, leaf);
@@ -52,7 +59,7 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 				const reference = build(target, pack, ["--workers", "0"], driver);
 				expect(reference.status, reference.stderr).toBe(0);
 				const expected = {
-					records: canonicalRecords(target.store),
+					records: recordsOf(target),
 					executable: executableDigest(target),
 				};
 
@@ -62,7 +69,7 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 				expect(result.trace!.counters.workersLost).toBe(1);
 				expect(result.trace!.counters.jobsRetried).toBeGreaterThan(0);
 				expect({
-					records: canonicalRecords(copy.store),
+					records: recordsOf(copy),
 					executable: executableDigest(copy),
 				}).toEqual(expected);
 				expect(matchesNode(copy)).toBe(true);
@@ -89,7 +96,7 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 				});
 				const alone = build(target, pack, ["--workers", "0"], driver);
 				expect(alone.status, alone.stderr).toBe(0);
-				const records = canonicalRecords(target.store);
+				const records = recordsOf(target);
 				const executable = executableDigest(target);
 				const copy = inNewStore(target, fault);
 				const result = build(copy, pack, ["--workers", "3", "--fault", fault], driver);
@@ -119,7 +126,7 @@ describe.skipIf(!buildsNative).each(DRIVER_HOSTS)(
 						]),
 					);
 				}
-				expect(canonicalRecords(copy.store)).toEqual(records);
+				expect(recordsOf(copy)).toEqual(records);
 				expect(executableDigest(copy)).toBe(executable);
 				expect(matchesNode(copy)).toBe(true);
 			},

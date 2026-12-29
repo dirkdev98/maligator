@@ -1,7 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { HELPERS, KEEP_DOUBLE, KEEP_GENERAL, keptEntry } from "../../src/compiler/abi.ts";
+import {
+	HELPERS,
+	KEEP_DOUBLE,
+	KEEP_GENERAL,
+	keptEntry,
+	SHARED_CODE,
+} from "../../src/compiler/abi.ts";
 import { ElfTables } from "../../src/compiler/elf.ts";
 import { RUNTIME } from "../../src/compiler/runtime-operations.ts";
 import type { PackTarget } from "../../src/driver/pack.ts";
@@ -25,10 +31,14 @@ type CounterMode = "ordinary" | "private" | "poll";
 const isMachO = (target: PackTarget) => target === "aarch64-apple-darwin";
 const wrapped = (symbol: string, prefix: string) => symbol.replace("mal_poc_", prefix);
 
+/** What generated code calls for a helper, which for a dispatched call is the shared code before it. */
 const entriesOf = (helper: string) =>
-	[helper, keptEntry(helper, KEEP_GENERAL), keptEntry(helper, KEEP_DOUBLE)].filter(
-		(symbol): symbol is string => symbol !== undefined,
-	);
+	[
+		helper,
+		keptEntry(helper, KEEP_GENERAL),
+		keptEntry(helper, KEEP_DOUBLE),
+		helper === HELPERS.callDispatched ? SHARED_CODE.dispatch : undefined,
+	].filter((symbol): symbol is string => symbol !== undefined);
 
 function machSymbolNames(object: Uint8Array): Uint8Array {
 	const view = new DataView(object.buffer, object.byteOffset, object.byteLength);
@@ -209,6 +219,7 @@ unsigned long long ask_poc_get(void *vm, unsigned long long object, const void *
 
 ${shims.join("\n")}
 #define MAL_POC_KEPT_HELPERS(M) M(ask_poc_get)
+#define MAL_POC_SHARED_CODE(M)
 #include "${kept}"
 
 static void report(void) {

@@ -186,16 +186,20 @@ function compare(facets: ReadonlyArray<Facets>) {
  * removed: where an object happens to be stored depends on which job emitted it,
  * what it is does not. Records of an `unkeyed` kind are named by their value alone,
  * for builds that differ by design only in what such a key hashes, such as the
- * destination a product record is keyed by.
+ * destination a product record is keyed by. Those of a kind in `without` don't count.
  */
 export function canonicalRecords(
 	storeRoot: string,
-	options: { readonly unkeyed?: ReadonlyArray<string> } = {},
+	options: {
+		readonly unkeyed?: ReadonlyArray<string>;
+		readonly without?: ReadonlyArray<string>;
+	} = {},
 ): string {
 	const root = path.join(storeRoot, "records");
 	if (!existsSync(root)) return "";
 	const entries: Array<string> = [];
 	for (const kind of readdirSync(root).sort()) {
+		if (options.without?.includes(kind)) continue;
 		const unkeyed = options.unkeyed?.includes(kind) === true;
 		for (const file of readdirSync(path.join(root, kind)).sort()) {
 			const record = decodeRecord(readFileSync(path.join(root, kind, file)));
