@@ -308,10 +308,10 @@ function movedFields(
 }
 
 /**
- * LOADED = what a read finds at the index in ROW of the Array in CELL, whose count word is in
- * LOADED, or ELEMENTS = 0 when only the runtime can say. A hole inside the dense elements is an
- * absent property, which the prototypes answer for: the Array has the realm's prototype, and
- * neither that one nor `Object.prototype` got an element or another prototype.
+ * LOADED = the element read at ROW from the Array in CELL, or ELEMENTS = 0 when
+ * the runtime has to answer. In: the dense count in LOADED. An absent index is
+ * undefined for the realm's intrinsic Array prototype while its indexed lookup
+ * protector holds. The direct prototype word also rules out dictionary elements.
  * Clobbers TAG and ROW.
  */
 function sparseElement(
@@ -319,16 +319,18 @@ function sparseElement(
 	{ roles: { CELL, ELEMENTS, LOADED, ROW, TAG, VM }, realms }: SharedCodeTarget,
 ): void {
 	const inside = asm.label();
+	const absent = asm.label();
 	const unknown = asm.label();
 	const done = asm.label();
 	asm.branch32("hi", LOADED, ROW, asm.near(inside));
-	asm.bind(unknown);
-	asm.zero(ELEMENTS);
-	asm.jump(done);
+	// Negative integers name ordinary properties outside the indexed lookup protector.
+	asm.branchNegative32(ROW, asm.near(unknown));
+	asm.jump(absent);
 	asm.bind(inside);
 	asm.load64(ELEMENTS, CELL, ARRAY_ELEMENTS_OFFSET);
 	asm.loadIndexed64(LOADED, ELEMENTS, ROW);
 	asm.branch64Constant("ne", LOADED, Value.hole, TAG, asm.near(done));
+	asm.bind(absent);
 	asm.loadFar64(TAG, VM, (realms ? RealmVm : PlainVm).arrayElementsEpoch);
 	asm.branch64Immediate("ne", TAG, SEMANTIC_EPOCH_INITIAL, asm.near(unknown));
 	if (realms) {
@@ -336,9 +338,12 @@ function sparseElement(
 		asm.load64(TAG, TAG, RealmIntrinsic.arrayPrototype);
 	} else asm.loadFar64(TAG, VM, PlainIntrinsic.arrayPrototype);
 	asm.payload(TAG, TAG);
-	asm.load64(ROW, CELL, OBJECT_PROTOTYPE_OFFSET);
-	asm.branch64("ne", TAG, ROW, asm.near(unknown));
+	asm.load64(ELEMENTS, CELL, OBJECT_PROTOTYPE_OFFSET);
+	asm.branch64("ne", TAG, ELEMENTS, asm.near(unknown));
 	asm.constant64(LOADED, Value.undefined);
+	asm.jump(done);
+	asm.bind(unknown);
+	asm.zero(ELEMENTS);
 	asm.bind(done);
 }
 

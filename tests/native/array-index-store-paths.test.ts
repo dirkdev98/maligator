@@ -30,7 +30,9 @@ describe("array index stores through one compiled site", () => {
 		"match Node for overwrites, appends, holes, non-index keys and guarded receivers (%s)",
 		(backend) => {
 			expect(runToStdout(binaries[backend])).toBe(expected);
-			expect(runToStdout(binaries[backend], { env: STRESS_ENV })).toBe(expected);
+			expect(
+				runToStdout(binaries[backend], { env: { ...STRESS_ENV, MAL_HOST_GC: "1" } }),
+			).toBe(expected);
 		},
 	);
 });

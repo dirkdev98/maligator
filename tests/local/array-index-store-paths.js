@@ -74,6 +74,45 @@ results.readOnlyLength = [
 	fixedLength.length,
 ].join();
 
+function readAt(array, index) {
+	return array[index];
+}
+
+const missingTail = new Array(24);
+missingTail[2] = "present";
+missingTail[8] = undefined;
+results.missingTail = [0, 2, 8, 11, 24].map((index) =>
+	String(readAt(missingTail, index)),
+);
+const dictionaryElements = ["first"];
+dictionaryElements[2_000_000] = "last";
+results.dictionaryElements = [
+	readAt(dictionaryElements, 0),
+	readAt(dictionaryElements, 2_000_000),
+	String(readAt(dictionaryElements, 2_000_001)),
+];
+Object.defineProperty(Array.prototype, "-1", { value: "negative", configurable: true });
+try {
+	results.negativeName = readAt(missingTail, -1);
+} finally {
+	delete Array.prototype["-1"];
+}
+
+let inheritedReads = 0;
+Object.defineProperty(Array.prototype, "17", {
+	configurable: true,
+	get() {
+		inheritedReads++;
+		globalThis.__mal_collect_garbage?.();
+		return { label: "inherited" };
+	},
+});
+try {
+	results.inheritedTail = [readAt(missingTail, 17).label, inheritedReads];
+} finally {
+	delete Array.prototype[17];
+}
+
 const setterLog = [];
 const prototype = Object.create(Array.prototype, {
 	2: {
