@@ -494,6 +494,19 @@ const INVERSE: Readonly<Record<Relation, Relation>> = {
 	hs: "lo",
 };
 
+const SWAPPED: Readonly<Record<Relation, Relation>> = {
+	eq: "eq",
+	ne: "ne",
+	lt: "gt",
+	le: "ge",
+	gt: "lt",
+	ge: "le",
+	lo: "hi",
+	ls: "hs",
+	hi: "lo",
+	hs: "ls",
+};
+
 /** The comparison `test` of a length with the integer `other`. */
 interface LengthTest {
 	readonly test: number;
@@ -1832,10 +1845,8 @@ function encode<Relocation>(
 		asm.jump(to);
 	};
 	/** Branches to `to` when an exception is pending. Clobbers TAG. */
-	const branchIfPending = (to: Label) => {
-		asm.load8(TAG, VM, VM_COMPLETION_KIND_OFFSET);
-		asm.branchZero32(TAG, false, to);
-	};
+	const branchIfPending = (to: Label) =>
+		asm.branchByteAt(VM, VM_COMPLETION_KIND_OFFSET, true, to);
 	/** Leaves for the handler when an exception is pending. Clobbers TAG. */
 	const checkException = () => {
 		// Lowering ends a protected block only after operations that may throw, so an
@@ -2141,6 +2152,64 @@ function encode<Relocation>(
 	const locationOf = (value: number) => current.location[value]!;
 	/** What a value can be where the operation being emitted reads it. */
 	const kindsHere = (value: number) => kindsAt(analysis, current.types, value, site);
+	/** Kinds can describe JavaScript results even when a template carries an internal word. */
+	const boxedKindsHere = (value: number): number => {
+		if (current.rep[value] !== BOXED) return 0;
+		switch (ir.op[value]) {
+			case Op.Phi:
+			case Op.Restore:
+			case Op.CaptureRead:
+			case Op.Captures:
+			case Op.Invocation:
+			case Op.FieldSlot:
+			case Op.Fields:
+			case Op.SiteShape:
+			case Op.ViewBase:
+			case Op.ViewLength:
+				return 0;
+			case Op.GetNamed:
+				if (ir.c[value]! < 0 || stringReads.has(value)) return 0;
+				break;
+			case Op.Runtime: {
+				const name = RUNTIME[ir.a[value]!]!.name;
+				if (
+					name === "rawContext" ||
+					name === "derivedReturn" ||
+					name === "newContext" ||
+					name === "forInKeys" ||
+					ITERATOR_STEPS.has(ir.a[value]!) ||
+					body.iterators.has(value)
+				)
+					return 0;
+				break;
+			}
+		}
+		return argumentsIn.of.has(value) ? 0 : kindsHere(value);
+	};
+	const alreadyHeap = (value: number) => {
+		const kinds = boxedKindsHere(value);
+		return (
+			kinds !== 0 &&
+			(kinds & ~(Type.object | Type.string | Type.bigint | Type.symbol)) === 0
+		);
+	};
+	const alreadyInt32Word = (value: number) =>
+		(current.rep[value] === INT32 && current.wrapped[value] !== 1) ||
+		literalInt32(value) !== undefined ||
+		isResumeCode(ir, value) ||
+		ir.op[value] === Op.CodeUnit ||
+		ir.op[value] === Op.Int32Of;
+	const requireInt32Word = (value: number, from: General, miss: Label) => {
+		if (!alreadyInt32Word(value)) asm.branchClass(from, INT32_CLASS, false, miss);
+	};
+	const requireString = (value: number, from: General, miss: Label) => {
+		if (boxedKindsHere(value) !== Type.string)
+			asm.branchClass(from, STRING_CLASS, false, miss);
+	};
+	const requireNumber = (value: number, from: General, miss: Label) => {
+		if (boxedKindsHere(value) !== Type.number) asm.branchUnlessNumber(from, miss);
+	};
+
 	const isNumber = (value: number) => kindsHere(value) === Type.number;
 	/**
 	 * Whether the value is a Number here but may be something else elsewhere, for which it is
@@ -2634,46 +2703,93 @@ function encode<Relocation>(
 		});
 	};
 
-	/** The registers of both operands when they hold int32 values; else branches. */
-	const int32Operands = (index: number, notInt32: number): [General, General] => {
-		const operand = (value: number, temp: General) => {
-			if (current.rep[value] === INT32) return readInt(value, temp);
-			const reg = readBoxed(value, temp);
-			if (!(isConstant(ir.op[value]!) && int32Of(constantNumber(value)) !== undefined))
-				asm.branchClass(reg, INT32_CLASS, false, notInt32);
-			return reg;
-		};
-		return [operand(ir.a[index]!, T0), operand(ir.b[index]!, T1)];
+	/** A Number literal that can be used without coercion or a class test. */
+	const numericLiteral = (value: number) =>
+		ir.op[value] === Op.Number ? constantNumber(value) : undefined;
+	const literalInt32 = (value: number) => {
+		const literal = numericLiteral(value);
+		return literal !== undefined && (literal | 0) === literal && !Object.is(literal, -0)
+			? literal
+			: undefined;
+	};
+	const int32Immediate = (value: number, op: number) => {
+		const literal = literalInt32(value);
+		if (literal === undefined) return undefined;
+		if (op === Op.Mul)
+			return Math.abs(literal) <= target.int32Immediates.factor ? literal : undefined;
+		return literal >= target.int32Immediates.min && literal <= target.immediates
+			? literal
+			: undefined;
+	};
+	/** Prefer a constant on the right, reversing the comparison when its operands swap. */
+	const int32Right = (a: number, b: number, op: number) =>
+		op !== Op.Sub &&
+		op !== Op.Mod &&
+		int32Immediate(b, op) === undefined &&
+		int32Immediate(a, op) !== undefined
+			? a
+			: b;
+	const readInt32Operand = (value: number, temp: General, notInt32?: Label): General => {
+		if (
+			notInt32 === undefined ||
+			current.rep[value] === INT32 ||
+			literalInt32(value) !== undefined
+		)
+			return readInt(value, temp);
+		const reg = readBoxed(value, temp);
+		requireInt32Word(value, reg, notInt32);
+		return reg;
 	};
 	const mayBeInt32 = (value: number) =>
 		isConstant(ir.op[value]!)
-			? ir.op[value] === Op.Number && int32Of(constantNumber(value)) !== undefined
+			? literalInt32(value) !== undefined
 			: current.rep[value] === INT32 ||
 				(current.rep[value] === BOXED && (kindsHere(value) & Type.number) !== 0);
 
-	/** The divisor of a `%` when it is a nonzero integral constant `remainder` can embed. */
-	const constantDivisor = (index: number): number | undefined => {
-		const divisor = ir.b[index]!;
-		if (ir.op[divisor] !== Op.Number) return undefined;
-		const value = constantNumber(divisor);
-		return Number.isSafeInteger(value) && value !== 0 ? value : undefined;
+	/** The frame offset of an unboxed integer in a slot, where the machine can take it from there. */
+	const intFrameOperand = (value: number, rep: number) =>
+		asm.arithmeticFrame !== undefined &&
+		current.rep[value] === rep &&
+		locationOf(value) === IN_SLOT
+			? slot(value)
+			: undefined;
+	const remainderImmediate = (value: number): number | undefined => {
+		const literal = numericLiteral(value);
+		return literal && Number.isSafeInteger(literal) ? literal : undefined;
+	};
+	/** Dispatches the selected form while the checked operation still owns its operands. */
+	const addOrSubtract32 = (
+		op: number,
+		to: General,
+		left: General,
+		right: General,
+		immediate: number | undefined,
+		frame: number | undefined,
+		overflow?: Label,
+	) => {
+		if (frame !== undefined)
+			asm.arithmeticFrame!(op === Op.Add ? "add" : "sub", 32, to, left, frame, overflow);
+		else if (op === Op.Add) {
+			if (immediate === undefined) asm.add32(to, left, right, overflow);
+			else asm.add32Immediate(to, left, immediate, overflow);
+		} else if (immediate === undefined) asm.sub32(to, left, right, overflow);
+		else asm.sub32Immediate(to, left, immediate, overflow);
 	};
 
 	/**
 	 * Number % Number on int64 integers: both operands integral doubles in range, else
-	 * `slow`. The divisor is in `right`, or a constant from `constantDivisor`.
+	 * `slow`. The divisor is in `right`, or an immediate from the source.
 	 */
 	const remainder = (
 		index: number,
 		left: Double,
 		right: Double | undefined,
+		constant: number | undefined,
 		slow: number,
 	) => {
 		asm.toInt64Exact(T0, left, slow);
-		const constant = constantDivisor(index);
 		if (constant === undefined) {
-			const divisor = right ?? D1;
-			asm.toInt64Exact(T1, divisor, slow);
+			asm.toInt64Exact(T1, right ?? D1, slow);
 			asm.branch64Immediate("eq", T1, 0, slow);
 			// INT64_MIN % -1 is 0 here, the -0 the sign test below produces.
 			asm.remainder64(T2, T0, T1);
@@ -2735,12 +2851,21 @@ function encode<Relocation>(
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
 		const b = ir.b[index]!;
-		const left = readInt(a, op === Op.Mod ? DIVIDEND : T0);
-		const constant = op === Op.Mod ? constantDivisor(index) : undefined;
+		const additive = op === Op.Add || op === Op.Sub;
+		const rhs = additive || op === Op.Mul ? int32Right(a, b, op) : b;
+		const left = readInt(rhs === b ? a : b, op === Op.Mod ? DIVIDEND : T0);
 		const immediate =
-			(op === Op.Add || op === Op.Sub) && ir.op[b] === Op.Number ? constantNumber(b) : -1;
-		const small = immediate >= 0 && immediate <= target.immediates;
-		const right = op === Op.Neg || constant !== undefined || small ? T1 : readInt(b, T1);
+			op === Op.Mod
+				? remainderImmediate(b)
+				: op === Op.Neg
+					? undefined
+					: int32Immediate(rhs, op);
+		const frame =
+			additive && immediate === undefined ? intFrameOperand(rhs, INT32) : undefined;
+		const right =
+			op === Op.Neg || immediate !== undefined || frame !== undefined
+				? T1
+				: readInt(rhs, T1);
 		// The result goes straight to its register unless that holds an operand, which
 		// an exit still needs.
 		const dest = defGeneral(index);
@@ -2782,35 +2907,41 @@ function encode<Relocation>(
 					hazard(Hazard.overflow) ? int32Exit(index, exitWith(2 ** 31)) : undefined,
 				);
 				break;
-			case Op.Add: {
-				const exit = overflow((l, r) => asm.addDouble(D2, l, r));
-				if (small) asm.add32Immediate(out, left, immediate, exit);
-				else asm.add32(out, left, right, exit);
-				break;
-			}
-			case Op.Sub: {
-				const exit = overflow((l, r) => asm.subDouble(D2, l, r));
-				if (small) asm.sub32Immediate(out, left, immediate, exit);
-				else asm.sub32(out, left, right, exit);
-				break;
-			}
-			case Op.Mul:
-				asm.multiply32(
+			case Op.Add:
+			case Op.Sub:
+				addOrSubtract32(
+					op,
 					out,
 					left,
 					right,
-					overflow((l, r) => asm.multiplyDouble(D2, l, r)),
+					immediate,
+					frame,
+					overflow(
+						op === Op.Add
+							? (l, r) => asm.addDouble(D2, l, r)
+							: (l, r) => asm.subDouble(D2, l, r),
+					),
 				);
-				// A zero product with a negative factor is -0.
+				break;
+			case Op.Mul: {
+				const exit = overflow((l, r) => asm.multiplyDouble(D2, l, r));
+				if (immediate === undefined) asm.multiply32(out, left, right, exit);
+				else asm.multiply32Immediate(out, left, immediate, exit);
 				if (hazard(Hazard.negativeZero)) {
-					asm.or32(TAG, left, right);
-					negativeZeroUnless(out, TAG);
+					if (immediate === undefined) {
+						asm.or32(TAG, left, right);
+						negativeZeroUnless(out, TAG);
+					} else if (immediate === 0)
+						asm.branchNegative32(left, int32Exit(index, exitWith(-0)));
+					else if (immediate < 0)
+						asm.branchZero32(left, true, int32Exit(index, exitWith(-0)));
 				}
 				break;
+			}
 			default:
-				if (constant !== undefined) {
+				if (immediate !== undefined) {
 					// The sign follows the dividend alone, so x % -d is x % d.
-					asm.remainder32Constant(out, left, Math.abs(constant), signedDividend);
+					asm.remainder32Constant(out, left, Math.abs(immediate), signedDividend);
 				} else {
 					if (hazard(Hazard.zeroDivisor)) {
 						asm.branch32Immediate("eq", right, 0, int32Exit(index, exitWith(Number.NaN)));
@@ -2850,7 +2981,7 @@ function encode<Relocation>(
 		};
 		if (op === Op.Mod) {
 			const left = readWide(a, DIVIDEND);
-			const constant = constantDivisor(index);
+			const constant = remainderImmediate(b);
 			if (constant !== undefined)
 				// The sign follows the dividend alone, so x % -d is x % d.
 				asm.remainder64Constant(T2, left, BigInt(Math.abs(constant)));
@@ -2869,18 +3000,28 @@ function encode<Relocation>(
 			return;
 		}
 		const left = readWide(a, T0);
-		const immediate = ir.op[b] === Op.Number ? constantNumber(b) : -1;
-		const small = op !== Op.Mul && immediate >= 0 && immediate <= target.immediates;
-		const right = small ? T1 : readWide(b, T1);
+		const literal = numericLiteral(b);
+		const immediate =
+			op !== Op.Mul &&
+			literal !== undefined &&
+			literal >= 0 &&
+			literal <= target.immediates
+				? literal
+				: undefined;
+		const frame =
+			op !== Op.Mul && immediate === undefined ? intFrameOperand(b, WIDE) : undefined;
+		const right = immediate !== undefined || frame !== undefined ? T1 : readWide(b, T1);
 		const dest = defGeneral(index);
 		const out = negativeZero && (dest === left || dest === right) ? T2 : dest;
 		if (op === Op.Mul) {
 			asm.multiply64(out, left, right);
 			unlessNegativeZero(out, [left, right]);
-		} else if (op === Op.Add) {
-			if (small) asm.add64Immediate(out, left, immediate);
+		} else if (frame !== undefined)
+			asm.arithmeticFrame!(op === Op.Add ? "add" : "sub", 64, out, left, frame);
+		else if (op === Op.Add) {
+			if (immediate !== undefined) asm.add64Immediate(out, left, immediate);
 			else asm.add64(out, left, right);
-		} else if (small) asm.sub64Immediate(out, left, immediate);
+		} else if (immediate !== undefined) asm.sub64Immediate(out, left, immediate);
 		else asm.sub64(out, left, right);
 		commitGeneral(index, out);
 	};
@@ -2915,9 +3056,9 @@ function encode<Relocation>(
 		const doublePath = () => {
 			const left = readNumber(a, D0, slow, T0);
 			if (op === Op.Mod) {
-				const right =
-					constantDivisor(index) === undefined ? readNumber(b, D1, slow, T1) : undefined;
-				remainder(index, left, right, slow);
+				const immediate = remainderImmediate(b);
+				const right = immediate === undefined ? readNumber(b, D1, slow, T1) : undefined;
+				remainder(index, left, right, immediate, slow);
 			} else {
 				const right = readNumber(b, D1, slow, T1);
 				const to = current.rep[index] === DOUBLE ? defDouble(index) : D2;
@@ -2941,25 +3082,42 @@ function encode<Relocation>(
 		if (numbers && triesInt32) {
 			// Boxed int32 operands stay int32 unless the result leaves the range or is -0.
 			const notInt32 = asm.label();
-			const [left, right] = int32Operands(index, notInt32);
+			const rhs = int32Right(a, b, op);
+			const left = readInt32Operand(rhs === b ? a : b, T0, notInt32);
+			const immediate = op === Op.Mod ? undefined : int32Immediate(rhs, op);
+			const frame =
+				(op === Op.Add || op === Op.Sub) && immediate === undefined
+					? intFrameOperand(rhs, INT32)
+					: undefined;
+			const right =
+				immediate !== undefined || frame !== undefined
+					? T1
+					: readInt32Operand(rhs, T1, notInt32);
 			if (op === Op.Add || op === Op.Sub) {
-				if (op === Op.Add) asm.add32(T2, left, right, notInt32);
-				else asm.sub32(T2, left, right, notInt32);
+				addOrSubtract32(op, T2, left, right, immediate, frame, notInt32);
 			} else if (op === Op.Mul) {
-				const nonzero = asm.label();
-				asm.multiply32(T2, left, right, notInt32);
 				// A zero product with a negative factor is -0, which only a double holds.
-				asm.branchZero32(T2, false, asm.near(nonzero));
-				asm.or32(TAG, left, right);
-				asm.branchNegative32(TAG, notInt32);
-				asm.bind(nonzero);
+				if (immediate === undefined) {
+					const nonzero = asm.label();
+					asm.multiply32(T2, left, right, notInt32);
+					asm.branchZero32(T2, false, asm.near(nonzero));
+					asm.or32(TAG, left, right);
+					asm.branchNegative32(TAG, notInt32);
+					asm.bind(nonzero);
+				} else {
+					asm.multiply32Immediate(T2, left, immediate, notInt32);
+					if (immediate === 0) asm.branchNegative32(left, notInt32);
+					else if (immediate < 0) asm.branchZero32(left, true, notInt32);
+				}
 			} else {
 				// A non-negative dividend keeps the result's sign and never meets INT32_MIN / -1.
 				asm.branchNegative32(left, notInt32);
 				asm.branch32Immediate("eq", right, 0, notInt32);
 				asm.remainder32(T2, left, right);
 			}
-			asm.boxInt32(T2, T2);
+			// Only the multiply of two registers may leave something in the upper half.
+			if (op === Op.Mul && immediate === undefined) asm.boxInt32(T2, T2);
+			else asm.tagInt32(T2);
 			resultBoxed(index, T2);
 			asm.bind(done);
 			later(() => {
@@ -3055,6 +3213,19 @@ function encode<Relocation>(
 				last,
 			);
 		};
+		const finishFrame = (
+			relation: Relation,
+			bits: 32 | 64,
+			left: General,
+			offset: number,
+		) => {
+			finish(
+				(holds, to) =>
+					asm.branchFrame!(holds ? relation : INVERSE[relation], bits, left, offset, to),
+				(to) => asm.booleanFrame!(to, relation, bits, left, offset),
+				true,
+			);
+		};
 		const finishImmediate = (
 			relation: Relation,
 			bits: 32 | 64,
@@ -3147,7 +3318,7 @@ function encode<Relocation>(
 					asm.jump(no);
 					return;
 				}
-				requireCell(CELL, from, heapType.typedArray, no);
+				requireCell(CELL, from, heapType.typedArray, no, a);
 				asm.load8(TAG, CELL, TYPED_ARRAY_INLINE_KIND_OFFSET);
 				asm.branch32Immediate("ne", TAG, b, no);
 				if (state !== undefined) {
@@ -3240,30 +3411,32 @@ function encode<Relocation>(
 			const number = asm.label();
 			const slow = asm.label();
 			const fewer = (kindsHere(a) & ~kindsHere(b)) === 0 ? a : b;
-			const left = readBoxed(fewer, T0);
-			const right = readBoxed(fewer === a ? b : a, T1);
 			const kinds = kindsHere(fewer);
+			const left = readBoxed(fewer, T0);
+			const otherValue = fewer === a ? b : a;
+			const right = readBoxed(otherValue, T1);
 			const shared = kindsHere(a) & kindsHere(b);
 			const mayShare = (kind: number) => (shared & kind) !== 0;
-			const isString = (from: General) => asm.branchClass(from, STRING_CLASS, false, no);
 			const isAtom = (from: General) => {
 				asm.payload(T2, from);
 				asm.load32(TAG, T2, STRING_FLAGS_OFFSET + 4);
 				asm.branchTest32(TAG, 1 << (STRING_ATOM_BIT - 32), false, slow);
 			};
 			const compareStrings = () => {
-				if (kindsHere(fewer === a ? b : a) !== Type.string) isString(right);
+				if (kindsHere(otherValue) !== Type.string)
+					asm.branchClass(right, STRING_CLASS, false, no);
 				isAtom(left);
 				isAtom(right);
 			};
 			asm.branch64("eq", left, right, mayShare(Type.number) ? same : yes);
 			const onlyStrings = !mayShare(Type.number | Type.bigint);
 			if (onlyStrings) {
-				if (kinds !== Type.string) isString(left);
+				if (kindsHere(fewer) !== Type.string)
+					asm.branchClass(left, STRING_CLASS, false, no);
 				compareStrings();
 			} else if (mayShare(Type.number)) {
-				asm.branchClass(left, INT32_CLASS, false, others);
-				asm.branchClass(right, INT32_CLASS, false, number);
+				requireInt32Word(fewer, left, others);
+				requireInt32Word(otherValue, right, number);
 			} else asm.jump(others);
 			if (!targets) {
 				asm.bind(no);
@@ -3450,7 +3623,7 @@ function encode<Relocation>(
 			// The planner puts the branch right behind it, so no caller needs the value.
 			if (targets === undefined)
 				throw new Error(`${ir.name}: v${index} compares a callee without a branch`);
-			requireCell(T1, readBoxed(b, T0), heapType.function, targets.falsy);
+			requireCell(T1, readBoxed(b, T0), heapType.function, targets.falsy, b);
 			asm.symbolAddress(T2, inputs.calleeRow(a));
 			asm.load32(T2, T2, DefinitionField.function);
 			asm.load32(TAG, T1, FUNCTION_INDEX_OFFSET);
@@ -3484,23 +3657,33 @@ function encode<Relocation>(
 			});
 			return;
 		}
-		/** Ends a comparison of the int32 in the low half of `left` with that of `right`. */
-		const finishInt32 = (left: General, right: number) => {
-			const immediate = ir.op[right] === Op.Number ? constantNumber(right) : -1;
-			if (immediate >= 0 && immediate <= target.immediates)
-				finishImmediate(RELATIONS[op]!, 32, left, immediate, true);
-			else finishIntegers(RELATIONS[op]!, 32, left, readInt(right, T1), true);
+		/** A provided left register already holds the low word of an internal value. */
+		const finishInt32 = (a: number, b: number, miss?: Label, loaded?: General) => {
+			const rhs = loaded === undefined ? int32Right(a, b, op) : b;
+			const swapped = rhs === a && a !== b;
+			const relation = swapped ? SWAPPED[RELATIONS[op]!] : RELATIONS[op]!;
+			const left = loaded ?? readInt32Operand(swapped ? b : a, T0, miss);
+			const immediate = int32Immediate(rhs, op);
+			if (immediate !== undefined) finishImmediate(relation, 32, left, immediate, true);
+			else {
+				const frame = intFrameOperand(rhs, INT32);
+				if (frame !== undefined) finishFrame(relation, 32, left, frame);
+				else finishIntegers(relation, 32, left, readInt32Operand(rhs, T1, miss), true);
+			}
 		};
 		if (isInt32(a) && isInt32(b)) {
-			finishInt32(readInt(a, T0), b);
+			finishInt32(a, b);
 			return;
 		}
 		if (isResumeCode(ir, a)) {
-			finishInt32(readBoxed(a, T0), b);
+			finishInt32(a, b, undefined, readBoxed(a, T0));
 			return;
 		}
 		if (isInteger(a) && isInteger(b)) {
-			finishIntegers(RELATIONS[op]!, 64, readWide(a, T0), readWide(b, T1), true);
+			const left = readWide(a, T0);
+			const frame = intFrameOperand(b, WIDE);
+			if (frame !== undefined) finishFrame(RELATIONS[op]!, 64, left, frame);
+			else finishIntegers(RELATIONS[op]!, 64, left, readWide(b, T1), true);
 			return;
 		}
 		if (isNumber(a) && isNumber(b)) {
@@ -3511,9 +3694,7 @@ function encode<Relocation>(
 				return;
 			}
 			const notInt32 = asm.label();
-			const [left, right] = int32Operands(index, notInt32);
-			if (isInt32(b)) finishInt32(left, b);
-			else finishIntegers(RELATIONS[op]!, 32, left, right, true);
+			finishInt32(a, b, notInt32);
 			asm.bind(done);
 			later(() => {
 				asm.bind(notInt32);
@@ -3552,8 +3733,8 @@ function encode<Relocation>(
 			// Integers are mostly int32s, although the runtime also boxes one as a double.
 			const notInt32 = asm.label();
 			const from = readBoxed(compared, T0);
-			asm.branchClass(from, INT32_CLASS, false, notInt32);
-			finishInt32(from, literal);
+			requireInt32Word(compared, from, notInt32);
+			finishInt32(compared, literal, undefined, from);
 			asm.bind(done);
 			later(() => {
 				asm.bind(notInt32);
@@ -3601,8 +3782,7 @@ function encode<Relocation>(
 		const numbers =
 			(kindsHere(a) & Type.number) !== 0 && (kindsHere(b) & Type.number) !== 0;
 		if (numbers && mayBeInt32(a) && mayBeInt32(b)) {
-			const [left, right] = int32Operands(index, notInt32);
-			finishIntegers(RELATIONS[op]!, 32, left, right, true);
+			finishInt32(a, b, notInt32);
 			if (!targets) asm.jump(done);
 		} else asm.jump(notInt32);
 		later(() => {
@@ -3643,7 +3823,7 @@ function encode<Relocation>(
 		const other = asm.label();
 		const done = asm.label();
 		if (current.rep[index] !== INT32) {
-			asm.branchUnlessNumber(from, other);
+			requireNumber(a, from, other);
 			resultBoxed(index, from);
 			asm.bind(landing);
 			later(() => {
@@ -3653,7 +3833,7 @@ function encode<Relocation>(
 			});
 			return;
 		}
-		asm.branchClass(from, INT32_CLASS, false, other);
+		requireInt32Word(a, from, other);
 		commitGeneral(index, from);
 		asm.bind(done);
 		asm.bind(landing);
@@ -3662,7 +3842,7 @@ function encode<Relocation>(
 			const noInt32 = asm.label();
 			asm.bind(other);
 			asm.move64(RET, from);
-			asm.branchUnlessNumber(RET, noNumber);
+			requireNumber(a, RET, noNumber);
 			// What is an integer can still have the form of a double.
 			asm.unbox(D0, RET);
 			asm.truncateToInt32(T2, D0);
@@ -3694,7 +3874,7 @@ function encode<Relocation>(
 		else {
 			const from = readBoxed(a, T0);
 			const notInt32 = asm.label();
-			asm.branchClass(from, INT32_CLASS, false, notInt32);
+			requireInt32Word(a, from, notInt32);
 			asm.move32(to, from);
 			later(() => {
 				asm.bind(notInt32);
@@ -3733,11 +3913,11 @@ function encode<Relocation>(
 		if (triesInt32) {
 			const notInt32 = asm.label();
 			const from = readBoxed(a, T0);
-			asm.branchClass(from, INT32_CLASS, false, notInt32);
+			requireInt32Word(a, from, notInt32);
 			// -0 and -INT32_MIN are doubles.
 			asm.branch32Immediate("eq", from, 0, notInt32);
 			asm.negate32(T2, from, notInt32);
-			asm.boxInt32(T2, T2);
+			asm.tagInt32(T2);
 			resultBoxed(index, T2);
 			asm.jump(done);
 			asm.bind(notInt32);
@@ -3804,7 +3984,7 @@ function encode<Relocation>(
 		const boxed = readBoxed(value, temp);
 		const notInt32 = asm.label();
 		const done = asm.label();
-		asm.branchClass(boxed, INT32_CLASS, false, notInt32);
+		requireInt32Word(value, boxed, notInt32);
 		asm.move32(temp, boxed);
 		asm.bind(done);
 		later(() => {
@@ -3832,9 +4012,14 @@ function encode<Relocation>(
 				asm.shift32(SHIFTS[op]!, to, left, right);
 		}
 	};
-	/** `bitwise` with a constant on the right that an instruction can hold, or false. */
-	const bitwiseConstant = (op: number, to: General, left: General, right: number) => {
-		const bits = right | 0;
+	/** The bitwise immediate is the literal after ToInt32. */
+	const emitBitwiseImmediate = (
+		op: number,
+		to: General,
+		left: General,
+		literal: number,
+	) => {
+		const bits = literal | 0;
 		const shift = SHIFTS[op];
 		if (shift !== undefined ? (bits & 31) === 0 : op !== Op.BitAnd && bits === 0)
 			asm.move32(to, left);
@@ -3868,11 +4053,9 @@ function encode<Relocation>(
 			(kindsHere(value) & Type.number) !== 0;
 		if (inline(a) && (op === Op.BitNot || inline(b))) {
 			const left = toInt32(a, T0, slow);
+			const literal = op === Op.BitNot ? undefined : numericLiteral(b);
 			if (op === Op.BitNot) asm.not32(dest, left);
-			else if (
-				ir.op[b] !== Op.Number ||
-				!bitwiseConstant(op, dest, left, constantNumber(b))
-			)
+			else if (literal === undefined || !emitBitwiseImmediate(op, dest, left, literal))
 				bitwise(op, dest, left, toInt32(b, T1, slow));
 			if (exits && (current.hazards[index]! & Hazard.overflow) !== 0) {
 				asm.branchNegative32(
@@ -3896,7 +4079,8 @@ function encode<Relocation>(
 			commitDouble(index, to);
 		} else if (located) {
 			const to = defGeneral(index);
-			asm.boxInt32(to, dest);
+			if (to === dest) asm.tagInt32(to);
+			else asm.boxInt32(to, dest);
 			commitGeneral(index, to);
 		}
 		asm.bind(done);
@@ -4427,7 +4611,7 @@ function encode<Relocation>(
 		// The function that made this one, in this realm, made a certain callee as well.
 		if (certain) asm.payload(ARG5, CALLEE);
 		else {
-			requireCell(ARG5, CALLEE, heapType.function, miss);
+			requireCell(ARG5, CALLEE, heapType.function, miss, ir.operands[start]);
 			asm.symbolAddress(T0, inputs.calleeRow(ir.a[index]!));
 			asm.load32(T0, T0, DefinitionField.function);
 			asm.load32(TAG, ARG5, FUNCTION_INDEX_OFFSET);
@@ -4960,13 +5144,21 @@ function encode<Relocation>(
 		current.rep[value] === BOXED &&
 		!isConstant(ir.op[value]!) &&
 		(kindsHere(value) & (Type.string | Type.object | Type.bigint | Type.symbol)) !== 0;
-	/** Branches to `miss` when `reg` is a heap reference; expects `Value.heapLow` in TAG. */
-	const loadHeapLow = () => asm.constant64(TAG, Value.heapLow);
-	/** `cell` = what `value` references when that has heap type `type`; else branches to `miss`. */
-	const requireCell = (cell: General, value: General, type: number, miss: number) => {
-		loadHeapLow();
-		asm.branch64("lo", value, TAG, miss);
-		asm.payload(cell, value);
+	const loadHeapLow = (into = TAG) => asm.constant64(into, Value.heapLow);
+	/** `cell` = what `word` references when that has heap type `type`; else branches to `miss`. */
+	const requireCell = (
+		cell: General,
+		word: General,
+		type: number,
+		miss: number,
+		value?: number,
+		heapLow?: General,
+	) => {
+		if (value === undefined || !alreadyHeap(value)) {
+			if (heapLow === undefined) loadHeapLow();
+			asm.branch64("lo", word, heapLow ?? TAG, miss);
+		}
+		asm.payload(cell, word);
 		asm.load8(TAG, cell, HEAP_TYPE_OFFSET);
 		asm.branch32Immediate("ne", TAG, type, miss);
 	};
@@ -4999,13 +5191,17 @@ function encode<Relocation>(
 		asm.shiftRight64(TAG, LOADED, 8 * OBJECT_FLAGS_OFFSET);
 		storedFields();
 	};
+	const requireObject = (object: General, miss: Label, value?: number) => {
+		if (value !== undefined && boxedKindsHere(value) === Type.object) return;
+		asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
+		asm.branch64("lo", object, TAG, miss);
+	};
 	/**
 	 * CELL = the object in `object`, LOADED its first word, which ends in its flags, and
 	 * T0 its shape; otherwise branches to `miss`.
 	 */
-	const openObject = (object: General, miss: number) => {
-		asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
-		asm.branch64("lo", object, TAG, miss);
+	const openObject = (object: General, miss: Label, value?: number) => {
+		requireObject(object, miss, value);
 		asm.payload(CELL, object);
 		asm.loadPair64(LOADED, T0, CELL, OBJECT_SHAPE_OFFSET - 8);
 	};
@@ -5034,8 +5230,13 @@ function encode<Relocation>(
 		asm.jump(to);
 	};
 	/** Opens the object of a named access, unless the access right before it left it open. */
-	const openUnless = (held: Opened | undefined, object: General, miss: number) => {
-		if (held === undefined) openObject(object, miss);
+	const openUnless = (
+		held: Opened | undefined,
+		object: General,
+		miss: number,
+		value: number,
+	) => {
+		if (held === undefined) openObject(object, miss, value);
 		for (let open = held; open !== undefined && !open.used; open = open.before)
 			open.used = true;
 	};
@@ -5090,9 +5291,8 @@ function encode<Relocation>(
 		);
 	};
 	/** To `miss` unless the object keeps its properties in a table that still is as a literal made it. */
-	const branchUnlessAsMade = (object: General, miss: number) => {
-		asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
-		asm.branch64("lo", object, TAG, miss);
+	const branchUnlessAsMade = (value: number, object: General, miss: number) => {
+		requireObject(object, miss, value);
 		asm.payload(CELL, object);
 		asm.load16(LOADED, CELL, OBJECT_FLAGS_OFFSET);
 		// Both bits, the highest ones, say that the record is outside the cell.
@@ -5294,10 +5494,16 @@ function encode<Relocation>(
 	 * ROW = the index of the field in words from CELL, as `ownField` leaves it, and LOADED =
 	 * the first word of the object.
 	 */
-	const privateField = (object: General, name: number, miss: number, access: boolean) => {
+	const privateField = (
+		object: General,
+		value: number,
+		name: number,
+		miss: number,
+		access: boolean,
+	) => {
 		const again = asm.label();
 		const differ = asm.label();
-		openObject(object, miss);
+		openObject(object, miss, value);
 		asm.bind(again);
 		asm.payload(ROW, readBoxed(name, ROW));
 		asm.loadPair64(WORD, ROW, ROW, 0);
@@ -5340,7 +5546,7 @@ function encode<Relocation>(
 		}
 		const reg = readBoxed(key, ARG2);
 		if (checked) asm.branchUnlessIndex(reg, miss);
-		else asm.branchClass(reg, INT32_CLASS, false, miss);
+		else requireInt32Word(key, reg, miss);
 		return { reg, boxed: true };
 	};
 	/** ARG2 = the boxed key `elementIndex` read. */
@@ -5705,7 +5911,7 @@ function encode<Relocation>(
 			if (earlier < leader) continue;
 			const failed = asm.label();
 			const done = asm.label();
-			requireCell(CELL, readBoxed(receiver, ARG1), heapType.typedArray, failed);
+			requireCell(CELL, readBoxed(receiver, ARG1), heapType.typedArray, failed, receiver);
 			asm.load8(ROW, CELL, TYPED_ARRAY_INLINE_KIND_OFFSET);
 			asm.branch32Immediate("eq", ROW, TypedArrayKind.none, failed);
 			for (let proof = leader; proof < loopChecks.count; proof++) {
@@ -5796,7 +6002,7 @@ function encode<Relocation>(
 	) => {
 		const proof = loopChecks.proofOf[access]! - 1;
 		const check = () => {
-			requireCell(CELL, object, heapType.typedArray, miss);
+			requireCell(CELL, object, heapType.typedArray, miss, ir.a[access]);
 			fixedTypedElement(index, miss);
 			asm.branch32Immediate("ne", ROW, kind, miss);
 		};
@@ -5856,8 +6062,7 @@ function encode<Relocation>(
 		const found = asm.label();
 		const no = asm.label();
 		const answered = asm.label();
-		asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
-		asm.branch64("lo", left, TAG, asm.near(no));
+		requireObject(left, asm.near(no), value);
 		asm.payload(CELL, left);
 		asm.bind(step);
 		asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
@@ -5908,12 +6113,13 @@ function encode<Relocation>(
 	};
 	/** LOADED = the method that a receiver of heap type `type` inherits, as its site remembers it. */
 	const emitCachedMethod = (
+		value: number,
 		object: General,
 		type: number,
 		state: number,
 		miss: number,
 	) => {
-		requireCell(CELL, object, type, miss);
+		requireCell(CELL, object, type, miss, value);
 		stateAddress(ROW, state + SITE_CACHE_OFFSET);
 		asm.load8(TAG, ROW, CACHE_MODE_OFFSET);
 		asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_VALUE, miss);
@@ -5983,7 +6189,7 @@ function encode<Relocation>(
 	) => {
 		const proof = loopChecks.proofOf[access]! - 1;
 		const check = () => {
-			requireCell(CELL, object, heapType.typedArray, miss);
+			requireCell(CELL, object, heapType.typedArray, miss, ir.a[access]);
 			asm.load8(TAG, CELL, TYPED_ARRAY_FIXED_BOUNDS_OFFSET);
 			asm.branch32Immediate("eq", TAG, 0, miss);
 		};
@@ -6031,9 +6237,13 @@ function encode<Relocation>(
 		asm.branchBit(LOADED, 31, true, miss);
 	};
 	/** LOADED = the member of a built-in object that the site keeps while no built-in changed. */
-	const emitCachedBuiltinMember = (object: General, state: number, miss: number) => {
-		asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
-		asm.branch64("lo", object, TAG, miss);
+	const emitCachedBuiltinMember = (
+		value: number,
+		object: General,
+		state: number,
+		miss: number,
+	) => {
+		requireObject(object, miss, value);
 		asm.payload(CELL, object);
 		stateAddress(ROW, state + SITE_CACHE_OFFSET);
 		asm.load8(TAG, ROW, CACHE_MODE_OFFSET);
@@ -6052,7 +6262,7 @@ function encode<Relocation>(
 	) => {
 		// The callee was resolved before argument evaluation. Its identity survives
 		// any effects in those arguments, including a replacement of Math itself.
-		requireCell(CELL, readBoxed(callee, T1), heapType.nativeFunction, miss);
+		requireCell(CELL, readBoxed(callee, T1), heapType.nativeFunction, miss, callee);
 		asm.symbolAddress(WORD, MATH_CALLBACKS[name]);
 		asm.load64(TAG, CELL, NATIVE_CALLBACK_OFFSET);
 		asm.branch64("ne", TAG, WORD, miss);
@@ -6168,41 +6378,43 @@ function encode<Relocation>(
 			exitTo(generic, index, RET);
 		});
 	};
-	/** The element whose low bytes are in `from`, extended to 32 bits as its integer `kind` says. */
-	const integerResult = (index: number, kind: number, from: General) => {
+	/** LOADED holds the element extended to 32 bits as its integer `kind` says. */
+	const integerResult = (index: number, kind: number) => {
 		if (current.rep[index] === INT32) {
-			commitGeneral(index, from);
+			commitGeneral(index, LOADED);
 			return;
 		}
 		if (locationOf(index) === NO_LOCATION) return;
 		if (current.rep[index] === WIDE) {
 			const to = defGeneral(index);
-			asm.move32(to, from);
+			asm.move32(to, LOADED);
 			commitGeneral(index, to);
 			return;
 		}
 		if (current.rep[index] === DOUBLE) {
 			const to = defDouble(index);
-			if (kind === TypedArrayKind.uint32) asm.uint32ToDouble(to, from);
-			else asm.int32ToDouble(to, from);
+			if (kind === TypedArrayKind.uint32) asm.uint32ToDouble(to, LOADED);
+			else asm.int32ToDouble(to, LOADED);
 			commitDouble(index, to);
 			return;
 		}
 		if (kind !== TypedArrayKind.uint32) {
-			asm.boxInt32(LOADED, from);
+			// The cached slot is loaded as part of a pair of full words.
+			if (ir.op[index] === Op.FieldSlot) asm.boxInt32(LOADED, LOADED);
+			else asm.tagInt32(LOADED);
 			commitGeneral(index, LOADED);
 			return;
 		}
 		const large = asm.label();
 		const done = asm.label();
-		asm.branchBit(from, 31, true, large);
-		asm.boxInt32(LOADED, from);
+		asm.branchBit(LOADED, 31, true, large);
+		asm.tagInt32(LOADED);
 		commitGeneral(index, LOADED);
 		asm.bind(done);
 		later(() => {
 			asm.bind(large);
 			// This half of uint32 cannot be represented by an int32 tag.
-			asm.uint32ToDouble(D0, from);
+			asm.uint32ToDouble(D0, LOADED);
 			asm.doubleToBits(LOADED, D0);
 			commitGeneral(index, LOADED);
 			asm.jump(done);
@@ -6217,7 +6429,7 @@ function encode<Relocation>(
 			return;
 		}
 		asm.loadInteger(INTEGER_KINDS[kind]!, LOADED, base, at);
-		integerResult(index, kind, LOADED);
+		integerResult(index, kind);
 	};
 	/** Writes `value` as an element of `kind` at `at` from `base`. */
 	const storeElementOf = (
@@ -6378,11 +6590,21 @@ function encode<Relocation>(
 	) => {
 		const bytes = elementBytes(kind);
 		// The callee was resolved before argument evaluation, so its identity decides.
-		requireCell(CELL, readBoxed(callee, T1), heapType.nativeFunction, miss);
+		const receiver = ir.operands[start]!;
+		const bound = alreadyHeap(callee) || alreadyHeap(receiver) ? undefined : ROW;
+		if (bound !== undefined) loadHeapLow(bound);
+		requireCell(
+			CELL,
+			readBoxed(callee, T1),
+			heapType.nativeFunction,
+			miss,
+			callee,
+			bound,
+		);
 		asm.symbolAddress(WORD, callback);
 		asm.load64(TAG, CELL, NATIVE_CALLBACK_OFFSET);
 		asm.branch64("ne", TAG, WORD, miss);
-		requireCell(CELL, readBoxed(ir.operands[start]!, T1), heapType.dataView, miss);
+		requireCell(CELL, readBoxed(receiver, T1), heapType.dataView, miss, receiver, bound);
 		asm.load64(ROW, CELL, DATA_VIEW_BUFFER_OFFSET);
 		asm.load32(TAG, ROW, ARRAY_BUFFER_STATE_OFFSET);
 		asm.branch32Immediate("ne", TAG, 0, miss);
@@ -6422,7 +6644,7 @@ function encode<Relocation>(
 			if (!float) {
 				asm.loadInteger(INTEGER_KINDS[kind]!, LOADED, WORD, first);
 				asm.swapBytes(swapped, LOADED, LOADED);
-				integerResult(index, kind, LOADED);
+				integerResult(index, kind);
 				return;
 			}
 			const to = defDouble(index);
@@ -6888,12 +7110,12 @@ function encode<Relocation>(
 		const object = readBoxed(a, ARG1);
 		const indirect = asm.label();
 		const loaded = asm.label();
-		asm.branchClass(object, STRING_CLASS, false, miss);
+		requireString(a, object, miss);
 		// A boxed int32's low word is the int32, so the bounds check and the
 		// indexed load take either form.
 		const unboxed = current.rep[b] === INT32;
 		const key = unboxed ? readInt(b, ARG2) : readBoxed(b, ARG2);
-		if (!unboxed) asm.branchClass(key, INT32_CLASS, false, miss);
+		if (!unboxed) requireInt32Word(b, key, miss);
 		asm.payload(ARG3, object);
 		asm.load32(CELL, ARG3, STRING_LENGTH_OFFSET);
 		asm.branch32("hs", key, CELL, miss);
@@ -7642,7 +7864,7 @@ function encode<Relocation>(
 					// this needs no test of what else has a shape.
 					const missing = asm.label();
 					const done = asm.label();
-					openObject(readBoxed(ir.operands[b]!, ARG1), missing);
+					openObject(readBoxed(ir.operands[b]!, ARG1), missing, ir.operands[b]);
 					asm.load64(WORD, T0, SHAPE_FOR_IN_KEYS_OFFSET);
 					asm.payload(TAG, readBoxed(ir.operands[b + 1]!, ARG2));
 					asm.branch64("ne", WORD, TAG, missing);
@@ -7674,15 +7896,16 @@ function encode<Relocation>(
 					if (name === "toNumeric" || delta === 1 || delta === -1) {
 						const miss = asm.label();
 						const done = asm.label();
-						const input = readBoxed(ir.operands[b]!, T0);
+						const operand = ir.operands[b]!;
+						const input = readBoxed(operand, T0);
 						if (name === "toNumeric") {
-							asm.branchUnlessNumber(input, miss);
+							requireNumber(operand, input, miss);
 							resultBoxed(index, input);
 						} else {
-							asm.branchClass(input, INT32_CLASS, false, miss);
+							requireInt32Word(operand, input, miss);
 							if (delta === 1) asm.add32Immediate(LOADED, input, 1, miss);
 							else asm.sub32Immediate(LOADED, input, 1, miss);
-							asm.boxInt32(LOADED, LOADED);
+							asm.tagInt32(LOADED);
 							resultBoxed(index, LOADED);
 						}
 						asm.bind(done);
@@ -7710,12 +7933,11 @@ function encode<Relocation>(
 					return;
 				}
 				if (name === "sloppyThis") {
-					// The classes of objects, arrays and functions are the last three.
+					const value = ir.operands[b]!;
 					const other = asm.label();
 					const done = asm.label();
-					const from = readBoxed(ir.operands[b]!, T0);
-					asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
-					asm.branch64("lo", from, TAG, other);
+					const from = readBoxed(value, T0);
+					requireObject(from, other, value);
 					resultBoxed(index, from);
 					asm.bind(done);
 					later(() => {
@@ -7729,10 +7951,11 @@ function encode<Relocation>(
 					const miss = asm.label();
 					const done = asm.label();
 					const stored = a === STORE_PRIVATE ? ir.operands[b + 2]! : -1;
-					const object = readBoxed(ir.operands[b]!, ARG1);
+					const receiver = ir.operands[b]!;
+					const object = readBoxed(receiver, ARG1);
 					const value = stored < 0 ? ARG3 : readBoxed(stored, ARG3);
 					const access = a === LOAD_PRIVATE || a === STORE_PRIVATE;
-					privateField(object, ir.operands[b + 1]!, miss, access);
+					privateField(object, receiver, ir.operands[b + 1]!, miss, access);
 					if (stored >= 0) {
 						// Only the mutator changes the marking flag and the generation of a cell,
 						// and only inside a call.
@@ -7964,6 +8187,12 @@ function encode<Relocation>(
 					resultBoxed(index, LOADED);
 					return;
 				}
+				const stringMethod = stringReads.has(index);
+				if (stringMethod && boxedKindsHere(a) === Type.string) {
+					asm.constant64(LOADED, Value.empty);
+					resultBoxed(index, LOADED);
+					return;
+				}
 				const siteOffset = sites.offsets.get(named)!;
 				const stateOffset = sites.state.get(named)!;
 				const held = stillOpen()?.object === a ? opened : undefined;
@@ -7973,7 +8202,7 @@ function encode<Relocation>(
 				const done = asm.label();
 				let fused = false;
 				const name = ir.names[ir.b[named]!]!;
-				if (stringReads.has(index) && mayBeString(a)) {
+				if (stringMethod && mayBeString(a)) {
 					const text = asm.label();
 					asm.branchClass(object, STRING_CLASS, true, text);
 					later(() => {
@@ -8000,7 +8229,7 @@ function encode<Relocation>(
 				}
 				if (current.guesses && readsViewLength(ir, index)) {
 					emitCachedViewLength(index, object, stateOffset, miss);
-					integerResult(index, TypedArrayKind.int32, LOADED);
+					integerResult(index, TypedArrayKind.int32);
 					asm.bind(done);
 					later(() => {
 						asm.bind(miss);
@@ -8040,34 +8269,41 @@ function encode<Relocation>(
 				};
 				let leavesOpen = false;
 				if (given < 0) {
-					branchUnlessAsMade(object, miss);
+					branchUnlessAsMade(a, object, miss);
 					const to = defGeneral(index);
 					asm.constant64(to, Value.int32Tag | BigInt(~given));
 					resultBoxed(index, to);
 				} else if (methodOf >= 0) {
 					if (methodOf === heapType.array)
 						emitCachedArrayMethod(a, object, stateOffset, miss);
-					else emitCachedMethod(object, methodOf, stateOffset, miss);
+					else emitCachedMethod(a, object, methodOf, stateOffset, miss);
 					resultBoxed(index, LOADED);
 				} else if (builtinMember) {
-					emitCachedBuiltinMember(object, stateOffset, miss);
+					emitCachedBuiltinMember(a, object, stateOffset, miss);
 					resultBoxed(index, LOADED);
 				} else if (name === "length") {
 					// A string's length is its own property, which no prototype can shadow.
-					const measured = asm.label();
-					if (mayBeString(a)) {
-						const array = asm.label();
-						asm.branchClass(object, STRING_CLASS, false, asm.near(array));
+					const string = boxedKindsHere(a) === Type.string;
+					// Only a loop makes up for the code that the length of a typed array takes.
+					const view = !string && analysis.repeats[block] === 1 ? asm.label() : miss;
+					const readLength = () => {
 						asm.payload(CELL, object);
 						asm.load32(LOADED, CELL, STRING_LENGTH_OFFSET);
-						asm.jump(measured);
-						asm.bind(array);
+					};
+					if (string) readLength();
+					else {
+						const measured = asm.label();
+						if (mayBeString(a)) {
+							const array = asm.label();
+							asm.branchClass(object, STRING_CLASS, false, asm.near(array));
+							readLength();
+							asm.jump(measured);
+							asm.bind(array);
+						}
+						arrayReceiver(a, object, view);
+						asm.load32(LOADED, CELL, ARRAY_LENGTH_OFFSET);
+						asm.bind(measured);
 					}
-					// Only a loop makes up for the code that the length of a typed array takes.
-					const view = analysis.repeats[block] === 1 ? asm.label() : miss;
-					arrayReceiver(a, object, view);
-					asm.load32(LOADED, CELL, ARRAY_LENGTH_OFFSET);
-					asm.bind(measured);
 					asm.branchBit(LOADED, 31, true, miss);
 					const compared = comparisonOfLength(index);
 					if (compared !== undefined) {
@@ -8081,14 +8317,14 @@ function encode<Relocation>(
 							emitComparison(test, { ...targets, next: undefined });
 						});
 					} else {
-						asm.boxInt32(LOADED, LOADED);
+						asm.tagInt32(LOADED);
 						resultBoxed(index, LOADED);
 					}
 					if (view !== miss)
 						later(() => {
 							asm.bind(view);
 							emitCachedViewLength(index, object, stateOffset, miss);
-							asm.boxInt32(LOADED, LOADED);
+							asm.tagInt32(LOADED);
 							resultBoxed(index, LOADED);
 							asm.jump(done);
 						});
@@ -8097,7 +8333,7 @@ function encode<Relocation>(
 					const other = asm.label();
 					const own = asm.label();
 					const receiver = USUAL_RECEIVERS.get(name);
-					openUnless(held, object, miss);
+					openUnless(held, object, miss, a);
 					inheritedValue(stateOffset, receiver === undefined ? own : other, receiver);
 					resultBoxed(index, LOADED);
 					later(() => {
@@ -8112,7 +8348,7 @@ function encode<Relocation>(
 						asm.jump(done);
 					});
 				} else {
-					openUnless(held, object, miss);
+					openUnless(held, object, miss, a);
 					loadOwnField(miss);
 					leavesOpen = !argumentsIn.of.has(a);
 				}
@@ -8126,7 +8362,7 @@ function encode<Relocation>(
 					asm.bind(miss);
 					if (specialized) {
 						const fallback = asm.label();
-						openObject(object, fallback);
+						openObject(object, fallback, a);
 						loadOwnField(fallback);
 						asm.jump(done);
 						asm.bind(fallback);
@@ -8160,7 +8396,7 @@ function encode<Relocation>(
 				const value = readBoxed(c, ARG3);
 				const miss = asm.label();
 				const done = asm.label();
-				openUnless(held, object, miss);
+				openUnless(held, object, miss, a);
 				// Most stores into the receiver of a constructor add a field.
 				const constructed =
 					ir.op[a] === Op.This
@@ -8321,14 +8557,14 @@ function encode<Relocation>(
 				asm.bind(none);
 				asm.zero(LOADED);
 				asm.bind(known);
-				integerResult(index, TypedArrayKind.int32, LOADED);
+				integerResult(index, TypedArrayKind.int32);
 				return;
 			}
 			case Op.Fields: {
 				// The version without guesses reads through the object, as it always did.
 				if (!current.guesses) return;
 				const miss = asm.label();
-				openObject(readBoxed(a, ARG1), miss);
+				openObject(readBoxed(a, ARG1), miss, a);
 				fieldsInCell(T0, readBoxed(b, WORD), 0, miss);
 				commitGeneral(index, CELL);
 				later(() => {
@@ -8354,7 +8590,7 @@ function encode<Relocation>(
 					asm.zero(LOADED);
 					asm.bind(whole);
 				}
-				integerResult(index, TypedArrayKind.int32, LOADED);
+				integerResult(index, TypedArrayKind.int32);
 				return;
 			case Op.Object:
 				emitObject(index, b, c);
@@ -8371,10 +8607,7 @@ function encode<Relocation>(
 					const called = asm.label();
 					const builtin = stringReads.get(a);
 					if (builtin !== undefined && mayBeString(receiver)) {
-						const text = asm.label();
-						asm.branchClass(readBoxed(receiver, ARG1), STRING_CLASS, true, text);
-						later(() => {
-							asm.bind(text);
+						const callString = () => {
 							storeArguments(b + 1, c - 1);
 							asm.constant32(ARG1, builtin);
 							readInto(ARG2, receiver);
@@ -8382,6 +8615,16 @@ function encode<Relocation>(
 							asm.constant32(ARG4, c - 1);
 							callHelper(HELPERS.builtin);
 							helperResult();
+						};
+						if (boxedKindsHere(receiver) === Type.string) {
+							callString();
+							return;
+						}
+						const text = asm.label();
+						asm.branchClass(readBoxed(receiver, ARG1), STRING_CLASS, true, text);
+						later(() => {
+							asm.bind(text);
+							callString();
 							asm.jump(called);
 						});
 					} else if (name === "call" && c > 1) {

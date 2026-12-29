@@ -19,6 +19,7 @@ export const x64Elf: Target<X64Relocation> = {
 	roles,
 	stackArguments: 16,
 	immediates: 2 ** 31 - 1,
+	int32Immediates: { min: -(2 ** 31), factor: 2 ** 31 },
 	reach: { word: 2 ** 31 - 1, byte: 2 ** 31 - 1 },
 	float16: false,
 	machine: () => new X64Machine(),

@@ -89,6 +89,8 @@ function writesRm(opcode: number, reg: number, prefix: number): boolean {
 /** Whether an instruction writes the general register in ModRM.reg. */
 function writesReg(opcode: number, prefix: number): boolean {
 	switch (opcode) {
+		case 0x03:
+		case 0x2b:
 		case 0x63:
 		case 0x69:
 		case 0x6b:
@@ -234,8 +236,11 @@ const MOVSD_STORE = 0x0f11;
 const lowestBit = (mask: number) => 31 - Math.clz32(mask & -mask);
 
 /** How many bytes from its displacement on a stack operand reaches, at most. */
-const reach = ({ opcode, prefix, w }: InstructionDecoder) =>
-	w || (prefix === 0xf2 && (opcode === MOVSD_LOAD || opcode === MOVSD_STORE)) ? 8 : 4;
+function reach({ opcode, prefix, w }: InstructionDecoder): number {
+	if (w || (prefix === 0xf2 && (opcode === MOVSD_LOAD || opcode === MOVSD_STORE)))
+		return 8;
+	return opcode === 0x80 ? 1 : 4;
+}
 
 const movesRsp = ({ opcode, rm, reg }: InstructionDecoder) =>
 	rm === RSP &&

@@ -163,9 +163,10 @@ function cases(): Array<Case> {
 			add(`mov ${address(operand, width)}, ${immediate(-2, width)}`, (asm) =>
 				asm.storeImmAt(width, operand.base, operand.disp, -2),
 			);
-			add(`cmp ${name(R13, width)}, ${address(operand, width)}`, (asm) =>
-				asm.cmpLoadAt(width, R13, operand.base, operand.disp),
-			);
+			for (const op of ["add", "sub", "cmp"] as const)
+				add(`${op} ${name(R13, width)}, ${address(operand, width)}`, (asm) =>
+					asm.aluLoadAt(op, width, R13, operand.base, operand.disp),
+				);
 		}
 	}
 	for (const width of [32, 64] as const)

@@ -100,6 +100,7 @@ function arm64(format: Format, baseline: boolean): Target<Relocation> {
 		roles,
 		stackArguments: 0,
 		immediates: 0xfff,
+		int32Immediates: { min: -0xfff, factor: 1 },
 		reach: { word: DIRECT_OFFSET, byte: 0xfff },
 		float16: !baseline,
 		machine: (far) => new Arm64Machine(far, !baseline),

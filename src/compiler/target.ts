@@ -76,6 +76,8 @@ export interface Target<Relocation = unknown> extends ObjectFormat<
 	readonly stackArguments: number;
 	/** The largest immediate that the operations of the machine take. The smallest is 0. */
 	readonly immediates: number;
+	/** The smallest signed int32 immediate and the largest magnitude for multiply. */
+	readonly int32Immediates: { readonly min: number; readonly factor: number };
 	/**
 	 * The largest offsets at which the machine loads a word and a byte from a base, without
 	 * adding to the base first.

@@ -414,7 +414,10 @@ export function walkPaths(read: Disassembly) {
 					state.areas.set(area, end);
 				}
 				writeOperand(first!, OWN);
-			} else if (REPLACES.has(mnemonic)) {
+			} else if (
+				REPLACES.has(mnemonic) ||
+				(mnemonic === "imul" && operands.length === 3)
+			) {
 				operands.slice(1).forEach(readOperand);
 				writeOperand(first!, mnemonic === "mov" ? valueOf(second) : OWN);
 			} else if (UPDATES.has(mnemonic)) {

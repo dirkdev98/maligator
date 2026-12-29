@@ -376,6 +376,11 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.#branchOn(Cond.LS, to);
 	}
 
+	branchByteAt(base: General, offset: number, nonzero: boolean, to: Label): void {
+		this.load8(TAG, base, offset);
+		this.branchZero32(TAG, !nonzero, to);
+	}
+
 	branchByte(a: General, nonzero: boolean, to: Label): void {
 		this.emit(tstByte(a));
 		this.#branchOn(nonzero ? Cond.NE : Cond.EQ, to);
@@ -729,18 +734,24 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.#branchOn(Cond.NE, overflow);
 	}
 
+	multiply32Immediate(to: General, a: General, imm: number, overflow?: Label): void {
+		if (imm === -1) this.negate32(to, a, overflow);
+		else if (imm === 0 || imm === 1) this.move32(to, imm === 0 ? ZR : a);
+		else throw new Error("ARM64 int32 multiply immediate");
+	}
+
 	negate32(to: General, a: General, overflow?: Label): void {
 		this.emit(negsW(to, a));
 		if (overflow !== undefined) this.#branchOn(Cond.VS, overflow);
 	}
 
 	add32Immediate(to: General, a: General, imm: number, overflow?: Label): void {
-		this.emit(addsWImm(to, a, imm));
+		this.emit(imm < 0 ? subsWImm(to, a, -imm) : addsWImm(to, a, imm));
 		if (overflow !== undefined) this.#branchOn(Cond.VS, overflow);
 	}
 
 	sub32Immediate(to: General, a: General, imm: number, overflow?: Label): void {
-		this.emit(subsWImm(to, a, imm));
+		this.emit(imm < 0 ? addsWImm(to, a, -imm) : subsWImm(to, a, imm));
 		if (overflow !== undefined) this.#branchOn(Cond.VS, overflow);
 	}
 
@@ -1185,7 +1196,6 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	leaveSharedUnlessZero(byteOffset: number, to: Label): void {
-		this.emit(ldrb(TAG, VM, byteOffset));
-		this.branchZero32(TAG, false, to);
+		this.branchByteAt(VM, byteOffset, true, to);
 	}
 }

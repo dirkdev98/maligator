@@ -161,6 +161,8 @@ export interface Machine<Relocation = unknown> {
 	): void;
 	/** On the low byte, which is all that a C `bool` defines. */
 	branchByte(a: General, nonzero: boolean, to: Label): void;
+	/** Branches on a byte in memory. May clobber TAG. */
+	branchByteAt(base: General, offset: number, nonzero: boolean, to: Label): void;
 	branchDouble(test: DoubleTest, a: Double, b: Double, to: Label): void;
 	/** To `to` for both zeros and NaN. */
 	branchDoubleFalsy(a: Double, to: Label): void;
@@ -275,6 +277,8 @@ export interface Machine<Relocation = unknown> {
 	sub32(to: General, a: General, b: General, overflow?: Label): void;
 	/** Leaves the upper half of `to` unspecified, but zero under a product in [0, 2^31). */
 	multiply32(to: General, a: General, b: General, overflow?: Label): void;
+	/** The multiply by an immediate leaves the upper half zero. */
+	multiply32Immediate(to: General, a: General, imm: number, overflow?: Label): void;
 	negate32(to: General, a: General, overflow?: Label): void;
 	add32Immediate(to: General, a: General, imm: number, overflow?: Label): void;
 	sub32Immediate(to: General, a: General, imm: number, overflow?: Label): void;
@@ -336,6 +340,33 @@ export interface Machine<Relocation = unknown> {
 		a: General,
 		imm: number,
 		temp: General,
+	): void;
+
+	/**
+	 * Operations with their right operand in a frame slot, held as in a register. A machine
+	 * has all of these or none.
+	 */
+	arithmeticFrame?(
+		op: "add" | "sub",
+		bits: 32 | 64,
+		to: General,
+		a: General,
+		offset: number,
+		overflow?: Label,
+	): void;
+	branchFrame?(
+		relation: Relation,
+		bits: 32 | 64,
+		a: General,
+		offset: number,
+		to: Label,
+	): void;
+	booleanFrame?(
+		to: General,
+		relation: Relation,
+		bits: 32 | 64,
+		a: General,
+		offset: number,
 	): void;
 
 	// Boxed values

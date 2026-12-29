@@ -176,7 +176,9 @@ const modrm = (
 /** Every form the assembler emits. */
 const FORMS = {
 	alu: digitForms(ALU, (digit) => modrm(8 * digit + 1)),
-	cmpLoad: modrm(8 * ALU.cmp + 3),
+	aluLoad: digitForms({ add: ALU.add, sub: ALU.sub, cmp: ALU.cmp }, (digit) =>
+		modrm(8 * digit + 3),
+	),
 	aluImm8Byte: digitForms(ALU, (digit) => modrm(0x80, 1, digit)),
 	aluImm32: digitForms(ALU, (digit) => modrm(0x81, 4, digit)),
 	aluImm8: digitForms(ALU, (digit) => modrm(0x83, 1, digit)),
@@ -447,10 +449,19 @@ export class Assembler {
 		encode(this.#out, wide(FORMS.alu[ALU[op]]!, width), src, dst);
 	}
 
-	/** Compares a register with memory. */
-	cmpLoadAt(width: 32 | 64, left: Gpr, base: Gpr, disp: number): void {
-		const form = wide(FORMS.cmpLoad, width);
+	aluLoadAt(
+		op: "add" | "sub" | "cmp",
+		width: 32 | 64,
+		left: Gpr,
+		base: Gpr,
+		disp: number,
+	): void {
+		const form = wide(FORMS.aluLoad[ALU[op]]!, width);
 		encode(this.#out, form, left, base, 0, ByteRegs.none, disp);
+	}
+
+	cmpLoadAt(width: 32 | 64, left: Gpr, base: Gpr, disp: number): void {
+		this.aluLoadAt("cmp", width, left, base, disp);
 	}
 
 	aluImm(op: AluOp, width: Width, dst: Gpr, imm: number): void {

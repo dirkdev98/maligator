@@ -200,6 +200,11 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.branchTest32(TAG, set | clear, true, to);
 	}
 
+	branchByteAt(base: number, offset: number, nonzero: boolean, to: number): void {
+		this.#asm.aluImmAt("cmp", 8, base, offset, 0);
+		this.#asm.jcc(nonzero ? Cc.ne : Cc.e, to);
+	}
+
 	branchByte(a: number, nonzero: boolean, to: number): void {
 		this.#asm.test(8, a, a);
 		this.#asm.jcc(nonzero ? Cc.ne : Cc.e, to);
@@ -589,6 +594,16 @@ export class X64Machine implements Machine<X64Relocation> {
 		if (overflow !== undefined) this.#asm.jcc(Cc.o, overflow);
 	}
 
+	multiply32Immediate(to: number, a: number, imm: number, overflow?: number): void {
+		if (imm === 0) this.zero(to);
+		else if (imm === 1) this.move32(to, a);
+		else if (imm === -1) this.negate32(to, a, overflow);
+		else {
+			this.#asm.imulImm(32, to, a, imm);
+			if (overflow !== undefined) this.#asm.jcc(Cc.o, overflow);
+		}
+	}
+
 	negate32(to: number, a: number, overflow?: number): void {
 		if (to !== a) this.move32(to, a);
 		this.#asm.unary("neg", 32, to);
@@ -723,6 +738,41 @@ export class X64Machine implements Machine<X64Relocation> {
 		}
 	}
 
+	arithmeticFrame(
+		op: "add" | "sub",
+		bits: 32 | 64,
+		to: number,
+		a: number,
+		offset: number,
+		overflow?: number,
+	): void {
+		if (to !== a) this.#asm.mov(bits, to, a);
+		this.#asm.aluLoadAt(op, bits, to, RSP, this.#frameOffset(offset));
+		if (overflow !== undefined) this.#asm.jcc(Cc.o, overflow);
+	}
+
+	branchFrame(
+		relation: Relation,
+		bits: 32 | 64,
+		a: number,
+		offset: number,
+		to: number,
+	): void {
+		this.#asm.aluLoadAt("cmp", bits, a, RSP, this.#frameOffset(offset));
+		this.#asm.jcc(CONDITIONS[relation], to);
+	}
+
+	booleanFrame(
+		to: number,
+		relation: Relation,
+		bits: 32 | 64,
+		a: number,
+		offset: number,
+	): void {
+		this.#asm.aluLoadAt("cmp", bits, a, RSP, this.#frameOffset(offset));
+		this.#boolean(to, CONDITIONS[relation]);
+	}
+
 	select64(
 		to: number,
 		relation: Relation,
@@ -809,8 +859,15 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	tagInt32(to: number): void {
-		this.constant64(TAG, Value.int32Tag);
-		this.#asm.alu("or", 64, to, TAG);
+		if (to === TAG) {
+			// SPARE aliases TAG. Rotate the empty tag field into reach of an immediate OR.
+			this.#asm.shift("rol", 64, to, 16);
+			this.#asm.aluImm("or", 64, to, INT32_CLASS & 0xffff);
+			this.#asm.shift("ror", 64, to, 16);
+		} else {
+			this.constant64(TAG, Value.int32Tag);
+			this.#asm.alu("or", 64, to, TAG);
+		}
 	}
 
 	box(to: number, from: number): void {
@@ -1224,8 +1281,7 @@ export class X64Machine implements Machine<X64Relocation> {
 
 	leaveSharedUnlessZero(byteOffset: number, to: number): void {
 		const keep = this.label();
-		this.#asm.aluImmAt("cmp", 8, RBX, byteOffset, 0);
-		this.#asm.jcc(Cc.e, keep);
+		this.branchByteAt(RBX, byteOffset, false, keep);
 		this.#asm.aluImm("add", 64, RSP, 8);
 		this.jump(to);
 		this.bind(keep);

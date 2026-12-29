@@ -1398,6 +1398,81 @@ function contract(target: Target) {
 			},
 		);
 
+	for (const [value, factor] of arm
+		? [
+				[-2147483648, -1],
+				[2147483647, -1],
+				[-7, 0],
+				[-7, 1],
+			]
+		: [
+				[-2147483648, -1],
+				[2147483647, -1],
+				[-7, 0],
+				[-7, 1],
+				[65536, 65536],
+				[7, -2147483648],
+				[7, 1024],
+			]) {
+		const exact = BigInt(value!) * BigInt(factor!);
+		const overflow = i32(exact) !== exact;
+		branch(
+			`multiply32Immediate checked ${value} by ${factor}`,
+			[[left, tagged(value!)]],
+			overflow,
+			overflow ? [dest] : [],
+			(m, exit) => m.multiply32Immediate(dest, left, factor!, exit),
+			overflow ? [] : [[dest, u32(exact)]],
+		);
+	}
+
+	for (const value of [0n, 1n, 0x100n])
+		add(
+			`branchByteAt reads only the addressed byte of ${value}`,
+			[...vmInput, [marker, 0n]],
+			[[marker, (value & 255n) !== 0n ? 1n : 0n]],
+			[tag],
+			(m) => {
+				const done = m.label();
+				m.branchByteAt(roles.VM, 0, false, m.near(done));
+				m.constant64(marker, 1n);
+				m.bind(done);
+			},
+			new Map([[64, value]]),
+		);
+
+	if (!arm)
+		add(
+			"frame operands keep their slot and branch on signed overflow",
+			[
+				[left, 2147483647n],
+				[right, 1n],
+			],
+			[
+				[left, 2147483647n],
+				[right, 1n],
+				[dest, 2147483646n],
+				[marker, Value.true],
+			],
+			[],
+			(m) => {
+				const overflow = m.label();
+				const done = m.label();
+				m.enterFrame();
+				m.allocateFrame(32);
+				m.storeFrame(right, 16);
+				m.arithmeticFrame!("add", 32, dest, left, 16, overflow);
+				m.zero(marker);
+				m.jump(done);
+				m.bind(overflow);
+				m.arithmeticFrame!("sub", 32, dest, left, 16);
+				m.booleanFrame!(marker, "gt", 32, dest, 16);
+				m.loadFrame(right, 16);
+				m.bind(done);
+				m.leaveFrame();
+			},
+		);
+
 	for (const size of [64, 4096 + 64])
 		for (const shared of [false, true])
 			for (const leave of [false, true]) {
