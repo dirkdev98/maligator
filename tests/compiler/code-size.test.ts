@@ -46,3 +46,14 @@ test.each<readonly [string, string]>([
 	expect(emitted / estimated).toBeGreaterThan(0.5);
 	expect(emitted / estimated).toBeLessThan(2);
 });
+
+test("what follows a loop has its code once, also when a read in the loop may give no Number", () => {
+	const size = (read: string, after: number) =>
+		sizes(`export function f(go) {
+	const crates = new Float64Array(8);
+	for (let i = 0; i < 9; i++) go(${read});
+	${"go(1, 2);".repeat(after)}
+}`).emitted;
+	const following = (read: string) => size(read, 40) - size(read, 0);
+	expect(following("crates[i] * 2")).toBeLessThan(1.2 * following("i"));
+});

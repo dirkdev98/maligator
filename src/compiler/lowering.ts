@@ -228,7 +228,7 @@ import type {
 	Signature,
 	UseIndex,
 } from "./ir.ts";
-import { liveAfter, markedLiveIn, RegClass } from "./liveness.ts";
+import { forEachLiveIn, liveAfter, markedLiveIn, RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
 import { operationsRunOnce } from "./loops.ts";
 import { BranchRange } from "./machine.ts";
@@ -529,6 +529,11 @@ interface Plan {
 	readonly rep: Uint8Array;
 	/** Per value: a general register, `DOUBLE_BASE` + a double register, or a sentinel. */
 	readonly location: Int16Array;
+	/**
+	 * Per block: 1 when a value is live into it that the first version speculates on or knows
+	 * more about, so that a version which found otherwise needs code of its own there.
+	 */
+	readonly apart?: Uint8Array;
 }
 
 /**
@@ -849,16 +854,14 @@ function mayCalls(
  * values. The int32 and doubles versions differ only in the representation of the
  * speculated int32 values, so they share one allocation in which each such value
  * also gets a place for its double: every other value has the same place in both,
- * an exit moves only the speculated values, and the doubles version can rejoin the
- * first one wherever none of them is live.
+ * and an exit moves only the speculated values. A version can rejoin the first one
+ * wherever no value is live that they disagree on.
  */
 interface Versions {
 	readonly first: Plan;
 	readonly doubles: Plan | undefined;
 	readonly generic: Plan | undefined;
 	readonly live: Liveness;
-	/** Per block: 1 when a value that the first version speculates on is live into it. */
-	readonly speculatedInto: Uint8Array | undefined;
 	readonly savedGeneral: ReadonlyArray<number>;
 	readonly savedDouble: ReadonlyArray<number>;
 }
@@ -923,6 +926,8 @@ function planVersions(
 		}
 	}
 	const live = analysis.liveness;
+	const liveInto = (marks: Uint8Array) =>
+		markedLiveIn(ir, live, analysis.blockOf, marks, alloc);
 	// Values live across an operation that calls in either version keep a
 	// callee-saved register in both; only the doubles version's `%` adds calls.
 	const allocation = allocate(
@@ -945,7 +950,7 @@ function planVersions(
 		location: allocation.location,
 	};
 	let doubles: Plan | undefined;
-	if (shadowClass) {
+	if (shadowClass && marked) {
 		const location = alloc.int16(count);
 		location.set(allocation.location);
 		for (let value = 0; value < count; value++)
@@ -960,6 +965,7 @@ function planVersions(
 			wrapped: none,
 			rep: doublesRep,
 			location,
+			apart: liveInto(marked),
 		};
 	}
 	const savedGeneral = new Set(allocation.savedGeneral);
@@ -968,8 +974,11 @@ function planVersions(
 	if (guessesResults(ir)) {
 		const genericTypes = analysis.types;
 		const rep = alloc.uint8(count);
-		for (let value = 0; value < count; value++)
+		const guessed = alloc.uint8(count);
+		for (let value = 0; value < count; value++) {
 			rep[value] = unboxedRep(ir, body, genericTypes, value);
+			if (int32[value] === 1 || types[value] !== genericTypes[value]) guessed[value] = 1;
+		}
 		const own = allocate(
 			ir,
 			live,
@@ -990,6 +999,7 @@ function planVersions(
 			wrapped: none,
 			rep,
 			location: own.location,
+			apart: liveInto(guessed),
 		};
 	}
 	return {
@@ -997,7 +1007,6 @@ function planVersions(
 		doubles,
 		generic,
 		live,
-		speculatedInto: marked && markedLiveIn(ir, live, analysis.blockOf, marked, alloc),
 		savedGeneral: [...savedGeneral].sort((left, right) => left - right),
 		savedDouble: [...savedDouble].sort((left, right) => left - right),
 	};
@@ -1204,7 +1213,7 @@ function planFunction(
 		optional,
 		scratch,
 	);
-	const { first, doubles, generic, live, speculatedInto } = versions;
+	const { first, doubles, generic, live } = versions;
 
 	const once = ir.kind === "module" ? operationsRunOnce(analysis, scratch) : undefined;
 	const sites = layoutSites(ir, body.cellNames, once);
@@ -1398,7 +1407,6 @@ function planFunction(
 		doubles,
 		generic,
 		live,
-		speculatedInto,
 		sites,
 		once,
 		stateful,
@@ -1450,12 +1458,12 @@ function planFunction(
  * to the third, so each exit lands in a version whose assumptions still hold. A
  * version is emitted only when an exit targets it.
  *
- * The doubles version holds only the blocks an exit reaches while a speculated
- * int32 value is live. Its edges into any other block rejoin the first version
- * there: no speculated value crosses them, and every other value has the same
- * place and representation in both, so the first version's code continues as is.
- * A loop counter that may overflow thus costs a second copy of its loop, not of
- * the function.
+ * The second and third hold only the blocks that an exit reaches while a value is live
+ * that turned out to be something else than the first version takes it for, or that it
+ * could have found so. Their edges into any other block rejoin the first version there,
+ * after moving what the third has in another place. A loop counter that may overflow, or a
+ * read in a loop that may give no Number, thus costs a second copy of its loop, not of the
+ * function.
  */
 function encode<Relocation>(
 	ir: FamilyIr,
@@ -1503,7 +1511,6 @@ function encode<Relocation>(
 		doubles,
 		generic,
 		live,
-		speculatedInto,
 		sites,
 		once,
 		stateful,
@@ -4056,16 +4063,11 @@ function encode<Relocation>(
 		if (!target) throw new Error(`${ir.name}: exit from v${index} without a target`);
 		const label = asm.label();
 		exits.push({ target, after: index, label });
-		const place = (version: Plan, value: number): Place => ({
-			value,
-			at: version.location[value]!,
-			rep: version.rep[value]!,
-		});
 		const pending: Array<{ from: Place; to: Place }> = [];
 		if (target.location[index] !== NO_LOCATION)
 			pending.push({
 				from: { value: index, at: result, rep: BOXED },
-				to: place(target, index),
+				to: placeIn(target, index),
 			});
 		const here = current.location;
 		const there = target.location;
@@ -4073,7 +4075,7 @@ function encode<Relocation>(
 			if (value === index) continue;
 			if (here[value] === there[value] && current.rep[value] === target.rep[value])
 				continue;
-			pending.push({ from: place(current, value), to: place(target, value) });
+			pending.push({ from: placeIn(current, value), to: placeIn(target, value) });
 		}
 		parallelMove(pending);
 		asm.jump(label);
@@ -4106,6 +4108,11 @@ function encode<Relocation>(
 		readonly at: number;
 		readonly rep: number;
 	}
+	const placeIn = (version: Plan, value: number): Place => ({
+		value,
+		at: version.location[value]!,
+		rep: version.rep[value]!,
+	});
 	/** One move between places, converting the representation on the way. */
 	const move = (from: Place, to: Place) => {
 		if (
@@ -4376,27 +4383,21 @@ function encode<Relocation>(
 
 	/**
 	 * Emits `version`, entered at the top or through the exits that target it. With
-	 * `region`, only its blocks: a branch or jump to any other block goes to the
-	 * first version's code for it, which `firstLabels` holds.
+	 * `region`, only its blocks: a branch or jump to any other block rejoins the first
+	 * version there.
 	 */
 	let firstLabels: Array<number> = [];
+	/** What the first version has open at the start of its blocks. */
+	let firstOpened: ReadonlyMap<number, Opened> = new Map();
 	const emitVersion = (version: Plan, region?: Uint8Array) => {
 		current = version;
 		emittedBlocks = region;
 		guarded = undefined;
-		blockLabels = new Array<number>(ir.blocks);
-		for (let block = 0; block < ir.blocks; block++) {
-			if (region === undefined || region[block] === 1) blockLabels[block] = asm.label();
-			else {
-				const expected = openedIn.get(block);
-				blockLabels[block] =
-					expected?.used === true && region[expected.from!] === 1
-						? reopened(expected.object, firstLabels[block]!)
-						: firstLabels[block]!;
-			}
-		}
+		blockLabels = Array.from({ length: ir.blocks }, (_, block) =>
+			region === undefined || region[block] === 1 ? asm.label() : firstLabels[block]!,
+		);
+		if (region !== undefined) rejoin(version, region);
 		openedIn.clear();
-		if (version === first) firstLabels = blockLabels;
 		const entries = exits
 			.filter((exit) => exit.target === version)
 			.sort((left, right) => left.after - right.after);
@@ -4455,14 +4456,14 @@ function encode<Relocation>(
 	};
 
 	/**
-	 * The blocks of the doubles version: those an exit to it lands in, and every
-	 * block they reach before one no speculated int32 value is live into.
+	 * The blocks that `version` has code of its own for: those an exit to it lands in, and
+	 * every block they reach before one where it can rejoin the first version.
 	 */
-	const doublesRegion = (): Uint8Array => {
+	const regionOf = (version: Plan): Uint8Array => {
 		const region = scratch.uint8(ir.blocks);
 		const stack: Array<number> = [];
 		for (const exit of exits) {
-			if (exit.target !== doubles) continue;
+			if (exit.target !== version) continue;
 			const block = analysis.blockOf[exit.after + 1]!;
 			if (region[block] === 1) continue;
 			region[block] = 1;
@@ -4470,12 +4471,54 @@ function encode<Relocation>(
 		}
 		while (stack.length > 0) {
 			for (const next of successors(ir, stack.pop()!)) {
-				if (region[next] === 1 || speculatedInto![next] === 0) continue;
+				if (region[next] === 1 || version.apart![next] === 0) continue;
 				region[next] = 1;
 				stack.push(next);
 			}
 		}
 		return region;
+	};
+	/**
+	 * Labels the blocks outside `region` that it leads to with code that brings about what
+	 * the first version has there: its places for the values live into the block, and the
+	 * object that it left open for it.
+	 */
+	const rejoin = (version: Plan, region: Uint8Array) => {
+		const joined = new Map<number, Array<{ from: Place; to: Place }>>();
+		for (let block = 0; block < ir.blocks; block++)
+			if (region[block] === 1)
+				for (const next of successors(ir, block))
+					if (region[next] === 0) joined.set(next, []);
+		for (let value = 0; value < ir.length; value++) {
+			if (
+				version.location[value] === first.location[value] &&
+				version.rep[value] === first.rep[value]
+			)
+				continue;
+			const moves = { from: placeIn(version, value), to: placeIn(first, value) };
+			const home = analysis.blockOf[value]!;
+			if (ir.op[value] === Op.Phi) joined.get(home)?.push(moves);
+			forEachLiveIn(ir, live, value, home, (block) => joined.get(block)?.push(moves));
+		}
+		for (const [block, moves] of joined) {
+			const to = firstLabels[block]!;
+			const expected = firstOpened.get(block);
+			const reopens = expected?.used === true && region[expected.from!] === 1;
+			if (moves.length === 0 && !reopens) continue;
+			const label = (blockLabels[block] = asm.label());
+			later(() => {
+				asm.bind(label);
+				parallelMove(moves);
+				if (!reopens) {
+					asm.jump(to);
+					return;
+				}
+				// The object is where the first version has it.
+				current = first;
+				reopen(expected.object, to);
+				current = version;
+			});
+		}
 	};
 
 	const mayBeString = (value: number) =>
@@ -7810,9 +7853,11 @@ function encode<Relocation>(
 
 	// The doubles version's own exits target the generic one, so it is emitted first.
 	emitVersion(first);
-	if (doubles && exits.some((exit) => exit.target === doubles))
-		emitVersion(doubles, doublesRegion());
-	if (generic && exits.some((exit) => exit.target === generic)) emitVersion(generic);
+	firstLabels = blockLabels;
+	firstOpened = new Map(openedIn);
+	for (const version of [doubles, generic])
+		if (version && exits.some(({ target }) => target === version))
+			emitVersion(version, regionOf(version));
 
 	asm.bind(enterLimit);
 	if (inRegisters) spillParameters();

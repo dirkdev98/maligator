@@ -974,6 +974,32 @@ console.log(out)
 `);
 	});
 
+	test("code after a loop finds every value where it left it, also when a read in the loop gave no Number", async () => {
+		await agreeWithNode(
+			`
+function pack(crates, count, a, b, c, d) {
+	const lids = new Float64Array(8).fill(1.5);
+	const total = a * 2, half = b / 2, label = "crate" + c, box = { d };
+	let sum = 0, last;
+	for (let i = 0; i < count; i++) {
+		last = lids[i];
+		sum += last * 2;
+		crates.push(i);
+	}
+	const e = a + b, f = label + e;
+	for (let i = 0; i < 3; i++) crates.push(total + half * i, f, box.d);
+	return [sum, last, total, half, label, e, f, box, a, b, c, d].join();
+}
+for (const count of [0, 3, 8, 9, 12]) {
+	const crates = [];
+	console.log(pack(crates, count, count, 3, "lid", [count]), crates.join());
+}
+`,
+			[undefined, { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" }],
+			[[]],
+		);
+	});
+
 	test("the guard answers again after an overflow left the first version of the code", async () => {
 		await everywhere(`
 function rows(views, n) {
