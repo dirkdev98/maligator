@@ -93,3 +93,16 @@ console.log(
 	),
 );
 console.log(JSON.stringify(callSix(collectSix, { label: "receiver" }, 2)));
+
+// The runtime has no string yet of a unit that the program meets first.
+function unitsOfEither(first, second, skipped) {
+	let units = "";
+	for (let i = 0; i < first.length; i++) {
+		const unit = (i & 1 ? first : second)[i];
+		if (unit !== skipped && unit !== "x") units += unit;
+	}
+	return units;
+}
+
+const units = String.fromCharCode(0xe9, 0x78, 0xa7, 0x2615, 0x78, 0xe9, 0x2616);
+console.log(unitsOfEither(units, `${units.slice(0, 5)}\xf1`, "\xe9"));

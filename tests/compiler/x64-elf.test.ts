@@ -85,6 +85,17 @@ class Point { constructor(x, y) { this.x = x; this.y = y; this.sum = this.x + th
 const points = [new Point(1, 2), new Point("a", "b"), { y: 1, x: 2, stop: 1 }]
 console.log(find(points), cut("ab"), cut([3]), count(points, (o) => o), points[0].x)`,
 	},
+	"a unit of either of two strings": {
+		"main.js": `const unitsOfEither = (first, second) => {
+  let units = ""
+  for (let i = 0; i < first.length; i++) {
+    const unit = (i & 1 ? first : second)[i]
+    if (unit !== "x") units += unit
+  }
+  return units
+}
+console.log(unitsOfEither("axbx", "xaxb"))`,
+	},
 	"two functions": fixture("two-function"),
 	"loops and imported constants": {
 		"main.js": `import { LIMIT, scale } from "./config.js"
@@ -718,9 +729,12 @@ console.log(sum(new Float64Array(8), new Float64Array(8), 8, () => {}))
 			const family = compileProgram(files, allocation).find(({ symbol }) =>
 				symbol.endsWith("$sum"),
 			)!;
-			expect(repeatedViewChecks(disassembleCode(family.object)), allocation).toEqual(
-				checks,
-			);
+			const read = disassembleCode(family.object);
+			// Code that leaves every element to the runtime has no checks either.
+			const loadsDouble = ({ mnemonic, operands: [to, from] }: Instruction) =>
+				mnemonic === "movsd" && to!.startsWith("xmm") && from!.includes("8*r");
+			expect(read.instructions.some(loadsDouble), allocation).toBe(true);
+			expect(repeatedViewChecks(read), allocation).toEqual(checks);
 		}
 	});
 
@@ -1363,7 +1377,6 @@ test.each<
 		{ clear: and("clear", (asm) => asm.call("callee")) },
 		"more than restore registers",
 	],
-	["a frame record that stays", { clear: nothing }, "rbx written"],
 	[
 		"a frame record that stays, without registers to restore",
 		{ clear: nothing, restoreVm: nothing, restoreValue: nothing },

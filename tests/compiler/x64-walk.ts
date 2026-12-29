@@ -61,6 +61,7 @@ const UPDATES = new Set([
 	"rol",
 	"ror",
 	"sar",
+	"bswap",
 	"addsd",
 	"subsd",
 	"mulsd",

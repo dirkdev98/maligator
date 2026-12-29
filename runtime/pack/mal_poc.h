@@ -211,6 +211,8 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_VM_ARRAY_PUSH_OFFSET 22016
 #define MAL_POC_VM_ARRAY_POP_OFFSET 24584
 #define MAL_POC_VM_FUNCTION_CALL_OFFSET 22048
+#define MAL_POC_VM_CODE_UNIT_STRINGS_OFFSET 70096
+#define MAL_POC_CODE_UNIT_STRINGS 256
 #define MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET 75904
 #define MAL_POC_VM_ARRAY_ITERATION_EPOCH_OFFSET 75936
 #define MAL_POC_OBJECT_PROTOTYPE_OFFSET 16
@@ -1006,11 +1008,6 @@ bool mal_poc_typeof_is(MalValue value, int32_t answer);
  * allocates or throws.
  */
 int32_t mal_poc_code_unit(MalVm *vm, MalValue object, MalValue key);
-/**
- * The VM's cached one-unit string for `unit`, or 0 when none is cached yet. Never
- * runs JavaScript, allocates or throws.
- */
-MalValue mal_poc_cached_code_unit(MalVm *vm, int32_t unit);
 /** Unary `-`. */
 MalValue mal_poc_negate(MalVm *vm, MalValue value);
 /** A unary operator (MalPocUnaryOp) with the complete language semantics. */

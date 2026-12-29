@@ -1463,7 +1463,6 @@ const STANDALONE_HELPERS: Partial<Record<Exclude<HelperRole, "toString">, Operat
 		strictEquals: row(Type.boolean, 0, uses([0, 0])),
 		typeof: row(Type.string, ALLOCATES, uses([0]), { exception: "never" }),
 		stringEqualsCodeUnit: row(Type.boolean, 0, uses([0, 0])),
-		cachedCodeUnit: row(Type.string, 0, uses([0])),
 		negate: row(Type.number | Type.bigint, LOOKUP, uses([COERCED]), POLLING_LOOKUP),
 		unary: row(
 			Type.number | Type.bigint | Type.string,

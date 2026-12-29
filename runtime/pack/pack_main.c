@@ -196,6 +196,8 @@ static_assert(MAL_POC_VM_OBJECT_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[M
 static_assert(MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), "mal_poc.h vm_array_prototype_offset");
 static_assert(MAL_POC_VM_ARRAY_PUSH_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH]), "mal_poc.h vm_array_push_offset");
 static_assert(MAL_POC_VM_FUNCTION_CALL_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL]), "mal_poc.h vm_function_call_offset");
+static_assert(MAL_POC_VM_CODE_UNIT_STRINGS_OFFSET == offsetof(MalVm, code_unit_strings), "mal_poc.h vm_code_unit_strings_offset");
+static_assert(MAL_POC_CODE_UNIT_STRINGS == sizeof(((MalVm *) nullptr)->code_unit_strings) / sizeof(MalString *), "mal_poc.h code unit strings");
 static_assert(MAL_POC_VM_ARRAY_POP_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP]), "mal_poc.h vm_array_pop_offset");
 #endif
 static_assert(MAL_REALMS || MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.array_elements), "mal_poc.h vm_array_elements_epoch_offset");
@@ -1463,12 +1465,6 @@ int32_t mal_poc_code_unit(MalVm *vm, MalValue object, MalValue key) {
     // allocation-free like the string's own indexed property.
     if (index < 0 || (u32) index >= string->length) return -1;
     return mal_string_code_unit_at(string, (u32) index);
-}
-
-MalValue mal_poc_cached_code_unit(MalVm *vm, int32_t unit) {
-    MAL_POC_HELPER_VALUES(vm, cachedCodeUnit, mal_value_from_i32(unit));
-    MalString *cached = mal_vm_cached_code_unit(vm, (c16) unit);
-    return MAL_OPERATION_RESULT(cached != nullptr ? mal_value_from_string(cached) : 0);
 }
 
 MalValue mal_poc_negate(MalVm *vm, MalValue value) {

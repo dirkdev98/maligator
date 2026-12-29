@@ -23,10 +23,12 @@ import {
 	CELL_CURSOR_SIZE,
 	FUNCTION_SIZE,
 	CELL_UNIT_SHIFT,
+	CODE_UNIT_STRINGS,
 	SMALL_CELL_LIMIT,
 	VM_ARRAY_PUSH_OFFSET,
 	VM_ARRAY_POP_OFFSET,
 	VM_FUNCTION_CALL_OFFSET,
+	VM_CODE_UNIT_STRINGS_OFFSET,
 	VM_ARRAY_ELEMENTS_EPOCH_OFFSET,
 	VM_ARRAY_ITERATION_EPOCH_OFFSET,
 	OBJECT_PROTOTYPE_OFFSET,
@@ -655,6 +657,17 @@ function callsCharCodeAt(ir: FamilyIr, index: number): boolean {
 	);
 }
 
+/** Whether a `UnitElement` is only compared, which takes its `CodeUnit` where that is a unit. */
+function onlyComparesUnit(
+	ir: FamilyIr,
+	index: number,
+	{ userStart, users }: UseIndex,
+): boolean {
+	return users
+		.subarray(userStart[index], userStart[index + 1])
+		.every((use) => ir.op[use] === Op.UnitEq || ir.op[use] === Op.UnitNe);
+}
+
 /** Whether the only use of a string is to name module cells that get assigned. */
 function onlyNamesCells(
 	ir: FamilyIr,
@@ -896,7 +909,6 @@ const WORD_RESERVED: ReadonlySet<number> = new Set([
 	Op.SetNamed,
 	Op.SetNamedSloppy,
 	Op.SiteShape,
-	Op.UnitElement,
 	Op.ViewBase,
 ]);
 
@@ -1348,6 +1360,7 @@ function callClassAt(
 				? miss
 				: call;
 		case Op.PresentElement:
+		case Op.UnitElement:
 			return elementCall(kindsOf(a), kindsOf(b));
 		case Op.PropertyKey:
 			return (kindsOf(b) & Type.number) !== 0 &&
@@ -8825,15 +8838,23 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.UnitElement: {
-				// The element is read after a call. Its operands survive that, since the
-				// `CodeUnit` before it reads the same ones and is a call too.
 				const read = asm.label();
 				const done = asm.label();
 				const unit = readUnit(c, T1);
-				asm.branchNegative32(unit, read);
-				callHelper(HELPERS.cachedCodeUnit, (to) => asm.move32(to, unit));
-				asm.branchZero64(RET, true, read);
-				resultBoxed(index, RET);
+				if (onlyComparesUnit(ir, index, analysis.uses)) {
+					asm.branchNegative32(unit, read);
+					asm.constant64(LOADED, Value.undefined);
+				} else {
+					// Past them is -1 too, as an unsigned word.
+					asm.branch32Immediate("hs", unit, CODE_UNIT_STRINGS, read);
+					asm.constant32(LOADED, VM_CODE_UNIT_STRINGS_OFFSET / 8);
+					asm.add32(LOADED, LOADED, unit);
+					asm.loadIndexed64(LOADED, VM, LOADED);
+					asm.branchZero64(LOADED, true, read);
+					asm.constant64(TAG, Value.heapLow);
+					asm.add64(LOADED, LOADED, TAG);
+				}
+				resultBoxed(index, LOADED);
 				asm.bind(done);
 				later(() => {
 					asm.bind(read);

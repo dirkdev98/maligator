@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 148;
+export const PACK_ABI_VERSION = 149;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -19,7 +19,6 @@ export const HELPERS = {
 	typeof: "_mal_poc_typeof",
 	stringEqualsCodeUnit: "_mal_poc_string_equals_code_unit",
 	codeUnit: "_mal_poc_code_unit",
-	cachedCodeUnit: "_mal_poc_cached_code_unit",
 	negate: "_mal_poc_negate",
 	unary: "_mal_poc_unary",
 	toNumber: "_mal_poc_to_number",
@@ -613,6 +612,9 @@ export const VM_ARRAY_PROTOTYPE_OFFSET = 22_008;
 export const VM_ARRAY_PUSH_OFFSET = 22_016;
 export const VM_ARRAY_POP_OFFSET = 24_584;
 export const VM_FUNCTION_CALL_OFFSET = 22_048;
+/** The strings of one unit below `CODE_UNIT_STRINGS`, by that unit: null until one was asked for. */
+export const VM_CODE_UNIT_STRINGS_OFFSET = 70_096;
+export const CODE_UNIT_STRINGS = 256;
 export const VM_ARRAY_ELEMENTS_EPOCH_OFFSET = 75_904;
 /** Read when an iterator is opened: the initial epoch protects what array iteration looks up. */
 export const VM_ARRAY_ITERATION_EPOCH_OFFSET = 75_936;

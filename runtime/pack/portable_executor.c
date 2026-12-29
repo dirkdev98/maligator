@@ -1888,13 +1888,9 @@ static __attribute__((noinline)) MalValue execute(
             result = mal_poc_int32(mal_poc_code_unit(vm, values[a], values[b]));
             runtime = false;
             break;
-        case MAL_OP_UNIT_ELEMENT: {
-            int32_t unit = (int32_t) (uint32_t) values[c];
-            result = unit >= 0 ? mal_poc_cached_code_unit(vm, unit) : 0;
-            if (result == 0)
-                result = mal_poc_get_element(vm, values[a], values[b], site_at(state, operation->state));
+        case MAL_OP_UNIT_ELEMENT:
+            result = mal_poc_get_element(vm, values[a], values[b], site_at(state, operation->state));
             break;
-        }
         case MAL_OP_UNIT_EQ:
         case MAL_OP_UNIT_NE: {
             int32_t unit = (int32_t) (uint32_t) values[a];

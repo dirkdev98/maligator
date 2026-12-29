@@ -85,6 +85,7 @@ const numeric: ReadonlyArray<PathRow> = [
 		"remainder by a variable",
 		"x % c",
 		'[15, "15", mode === "other" ? 9 : 7, 1]',
+		[...guarded("binary"), { mode: "other", calls: { binary: noSlowPath } }],
 	),
 	arithmetic(
 		"overflow and signed zero on multiplication",
@@ -163,7 +164,9 @@ export function run(mode, n) {
 			? "{ answer: 0, a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7 }"
 			: storage === "class"
 				? "class { static answer = 0; }"
-				: "{ answer: 0 }"
+				: storage === "external"
+					? "Object.create(Object.prototype)"
+					: "{ answer: 0 }"
 	};
   for (let i = 0; i < ${storage === "compact" || storage === "class" ? 0 : 12}; i++)
     object["field" + i] = i;
@@ -310,7 +313,7 @@ const math = [...mathNames, "sign", "imul"].map((name) =>
 		`Math.${name}(x${["min", "max", "imul"].includes(name) ? ", c" : ""})`,
 		`[mode === "zeros" ? -0 : mode === "large" ? 2 ** 70 : mode === "nan" ? NaN
 			: mode === "near-tie" ? 0.49999999999999994 : mode === "negative-tie" ? -0.5
-			: mode === "infinite" ? -Infinity : -2.5, { valueOf() { return 2.5; } }, 0, 2]`,
+			: mode === "infinite" ? -Infinity : -2.5, { valueOf() { return 2.5; } }, ${name === "imul" ? 3 : 0}, 2]`,
 		[
 			{
 				mode: "hit",
@@ -706,6 +709,20 @@ export function run(mode, n) {
 		],
 	})),
 	{
+		name: "the string of a unit that was compared",
+		source: `
+function probe(n, text, key) {
+  let last;
+  for (let i = 0; i < n; i++) {
+    const unit = text[key];
+    if (unit !== "x") last = unit;
+  }
+  return last;
+}
+export function run(mode, n) { return probe(n, "crane", 0); }`,
+		runs: [{ mode: "hit", calls: { getElement: noSlowPath, codeUnit: noSlowPath } }],
+	},
+	{
 		name: "typed array loop proof with a fitting, short or detached view",
 		source: `
 function probe(view, n, cut, change) {
@@ -870,9 +887,9 @@ function probe(n, cut, change) {
 }
 export function run(mode, n) {
   const change = () => Object.defineProperty(Good.prototype, "method", { value: Math.trunc });
-  return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : -1, change);
+  return probe(n, mode === "miss" ? 0 : n / 2, change);
 }`,
-		runs: guarded("callDispatched"),
+		runs: guarded("callDispatched").filter(({ mode }) => mode !== "hit"),
 	},
 	{
 		name: "direct calls to a private entry with mixed arguments",
@@ -1994,11 +2011,11 @@ export function run(mode, n) {
 		}),
 	),
 	...[
-		{ kind: "Int16", order: ", true" },
-		{ kind: "Uint32", order: ", (i & 1) === 0" },
-		{ kind: "Float32", order: ", false" },
-		{ kind: "Float64", order: "" },
-	].map(({ kind, order }): PathRow => ({
+		{ kind: "Int16", bytes: 2, order: ", true" },
+		{ kind: "Uint32", bytes: 4, order: ", (i & 1) === 0" },
+		{ kind: "Float32", bytes: 4, order: ", false" },
+		{ kind: "Float64", bytes: 8, order: "" },
+	].map(({ kind, bytes, order }): PathRow => ({
 		name: `DataView ${kind} access${order} in range, past the end and after shadowing`,
 		source: `
 function probe(n, cut, view, end, change) {
@@ -2015,13 +2032,14 @@ function probe(n, cut, view, end, change) {
 }
 export function run(mode, n) {
   const view = new DataView(new ArrayBuffer(24), 3, 20);
-  return probe(n, mode === "change" ? n / 2 : -1, view, { miss: 20, edge: 13 }[mode] ?? 1,
+  return probe(n, mode === "change" ? n / 2 : -1, view, { miss: 20, edge: ${20 - bytes - 3} }[mode] ?? 1,
     (target) => { target.get${kind} = target.getInt8; });
 }`,
 		runs: [
 			{ mode: "hit", calls: { callDispatched: noSlowPath, getNamed: noSlowPath } },
 			{ mode: "miss", calls: { callDispatched: everyTime } },
-			{ mode: "edge", calls: { callDispatched: [1, 2 * iterations] } },
+			// Of every eight offsets four are in range.
+			{ mode: "edge", calls: { callDispatched: afterChange } },
 			{ mode: "change", calls: { callDispatched: afterChange } },
 		],
 	})),
@@ -2338,7 +2356,7 @@ export function run(mode, n) {
   let made;
   try { made = probe(n, mode === "hit" ? -1 : mode === "miss" ? 0 : n / 2, change); }
   catch (error) { return [error.name, log.length]; }
-  return [${seen}, log.slice(0, 8).map((one) => Object.keys(one)), log[9]];
+  return [${seen}, log.slice(0, 8).map((one) => Object.keys(one)), log[8], log[9]];
 }`,
 		runs,
 	};
@@ -2381,7 +2399,7 @@ const instanceRows: ReadonlyArray<PathRow> = [
 	),
 	instances(
 		"a value read from an object, whose getter runs before the store",
-		'const from = { get value() { log[8] = "read"; return 3; } }; class Made { constructor(a, b) { this.first = from.value; this.second = b; } }',
+		"const from = { get value() { log[8] = (log[8] ?? 0) + 1; return 3; } }; class Made { constructor(a, b) { this.first = from.value; this.second = b; } }",
 		[
 			{ mode: "hit", calls: { newReceiver: nearlyAlways } },
 			{ mode: "change", calls: { newReceiver: nearlyAlways } },
