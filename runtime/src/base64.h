@@ -13,6 +13,17 @@ extern const byte mal_base64_alphabet_url[];
 
 struct MalHeap;
 struct MalString;
+struct MalStringSegment;
+
+typedef enum MalBase64DecodeStatus {
+    MAL_BASE64_DECODE_OK,
+    MAL_BASE64_DECODE_INVALID_LENGTH,
+    MAL_BASE64_DECODE_INVALID_CHARACTER,
+} MalBase64DecodeStatus;
+
+// The destination must hold at least (input->length / 4) * 3 + 3 bytes.
+MalBase64DecodeStatus mal_base64_decode_forgiving(
+    const struct MalStringSegment *input, byte *output, usize *written);
 
 bool mal_base64_encoded_length(
     usize input_length, bool padding, usize limit, usize *out);

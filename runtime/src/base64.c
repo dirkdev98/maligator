@@ -38,6 +38,48 @@ i32 mal_base64_decode_digit(u32 unit, MalBase64Alphabet alphabet) {
     return -1;
 }
 
+MalBase64DecodeStatus mal_base64_decode_forgiving(
+    const MalStringSegment *input, byte *output, usize *written
+) {
+    if (input->length >= MAL_SIMDUTF_MIN_LENGTH) {
+        const void *units = input->latin1 ? (const void *) input->latin1_units : input->utf16_units;
+        if (mal_simdutf_from_base64(units, input->latin1, input->length, false,
+                MAL_B64_LOOSE, output, written)) {
+            return MAL_BASE64_DECODE_OK;
+        }
+    }
+
+    // Length is diagnosed before bad digits. Count all non-space units even
+    // after finding an invalid digit, and remove at most two trailing pads.
+    usize length = 0, padding = 0, size = 0;
+    u32 acc = 0, bits = 0;
+    bool valid = true;
+    for (usize i = 0; i < input->length; i++) {
+        c16 unit = mal_string_segment_code_unit_at(input, i);
+        if (mal_base64_is_ascii_whitespace(unit)) continue;
+        length++;
+        if (unit == '=') {
+            padding++;
+            continue;
+        }
+        i32 digit = mal_base64_decode_digit(unit, MAL_BASE64_ALPHABET_STANDARD);
+        if (padding != 0 || digit < 0) valid = false;
+        padding = 0;
+        if (digit < 0) continue;
+        acc = (acc << 6) | (u32) digit;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            output[size++] = (byte) ((acc >> bits) & 0xff);
+        }
+    }
+    usize removed = length % 4 == 0 ? (padding > 2 ? 2 : padding) : 0;
+    if ((length - removed) % 4 == 1) return MAL_BASE64_DECODE_INVALID_LENGTH;
+    if (!valid || removed != padding) return MAL_BASE64_DECODE_INVALID_CHARACTER;
+    *written = size;
+    return MAL_BASE64_DECODE_OK;
+}
+
 usize mal_base64_encode_block(
     const byte *input, usize input_length, MalBase64Alphabet alphabet,
     bool padding, byte output[4]

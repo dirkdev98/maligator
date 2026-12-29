@@ -697,6 +697,42 @@ static void mal_web_define_branded_method(MalVm *vm, MalObject *proto, const byt
  * btoa / atob (base64 over a Latin-1 "binary string").
  * --------------------------------------------------------------------------- */
 
+static usize mal_web_btoa_encode(const MalString *input, byte *output) {
+    usize length = mal_string_length(input);
+    MalStringSegment segment;
+    if (mal_string_try_get_segment(input, 0, length, &segment) && segment.latin1) {
+        return mal_base64_encode((const byte *) segment.latin1_units, length,
+            MAL_BASE64_ALPHABET_STANDARD, true, output);
+    }
+
+    MalStringIterator iterator;
+    byte tail[3];
+    usize pending = 0, written = 0;
+    mal_string_iterator_init(&iterator, input, 0, length);
+    while (mal_string_iterator_next(&iterator, &segment)) {
+        for (usize i = 0; i < segment.length;) {
+            if (segment.latin1 && pending == 0 && segment.length - i >= 3) {
+                usize bulk = (segment.length - i) / 3 * 3;
+                written += mal_base64_encode((const byte *) segment.latin1_units + i, bulk,
+                    MAL_BASE64_ALPHABET_STANDARD, false, output + written);
+                i += bulk;
+                continue;
+            }
+            tail[pending++] = (byte) mal_string_segment_code_unit_at(&segment, i++);
+            if (pending == countof(tail)) {
+                written += mal_base64_encode_block(tail, pending,
+                    MAL_BASE64_ALPHABET_STANDARD, false, output + written);
+                pending = 0;
+            }
+        }
+    }
+    mal_string_iterator_dispose(&iterator);
+    if (pending != 0) {
+        written += mal_base64_encode_block(tail, pending, MAL_BASE64_ALPHABET_STANDARD, true, output + written);
+    }
+    return written;
+}
+
 static MalValue mal_web_btoa(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self;
@@ -742,27 +778,12 @@ static MalValue mal_web_btoa(
         mal_gc_unroot(&root);
         return mal_value_new_undefined();
     }
-    MalTextBuffer output = {.heap = &vm->heap};
-    mal_text_buffer_hint_capacity(&output, out_len);
-    byte input[3];
-    usize input_length = 0;
-    mal_string_iterator_init(&iterator, str, 0, n);
-    while (output.status == MAL_TEXT_BUFFER_OK && mal_string_iterator_next(&iterator, &segment)) {
-        for (usize i = 0; i < segment.length; i++) {
-            input[input_length++] = (byte) mal_string_segment_code_unit_at(&segment, i);
-            if (input_length < countof(input)) continue;
-            byte encoded[4];
-            usize length = mal_base64_encode_block(input, input_length, MAL_BASE64_ALPHABET_STANDARD, true, encoded);
-            mal_text_buffer_append_latin1(&output, (const u8 *) encoded, length);
-            input_length = 0;
-            if (output.status != MAL_TEXT_BUFFER_OK) break;
-        }
-    }
-    mal_string_iterator_dispose(&iterator);
-    if (input_length > 0 && output.status == MAL_TEXT_BUFFER_OK) {
-        byte encoded[4];
-        usize length = mal_base64_encode_block(input, input_length, MAL_BASE64_ALPHABET_STANDARD, true, encoded);
-        mal_text_buffer_append_latin1(&output, (const u8 *) encoded, length);
+    c16 scratch[MAL_STRING_CELL_CODE_UNITS];
+    MalTextBuffer output = {
+        .heap = &vm->heap, .data = scratch, .capacity = sizeof(scratch), .borrowed = true,
+    };
+    if (mal_text_buffer_reserve(&output, out_len) == MAL_TEXT_BUFFER_OK) {
+        output.length = mal_web_btoa_encode(str, output.data);
     }
     MalString *finished = mal_text_buffer_finish(&vm->heap, &output);
     if (finished == nullptr) mal_vm_throw_allocation_error(vm);
@@ -783,70 +804,30 @@ static MalValue mal_web_atob(
     if (!mal_vm_to_string(vm, args[0], &str)) {
         return mal_value_new_undefined();
     }
-    const c16 *in = mal_string_code_units(str);
-    usize in_len = mal_string_length(str);
-
-    // Strip ASCII whitespace (spec: remove \t \n \f \r space) into a compact buffer.
-    c16 *cleaned = malloc(sizeof(c16) * (in_len == 0 ? 1 : in_len));
-    if (cleaned == nullptr) {
+    MalValue rooted = mal_value_from_string(str);
+    MalRootSpan root;
+    mal_gc_root(&root, &rooted, 1);
+    usize capacity = mal_string_length(str) / 4 * 3 + 3;
+    c16 scratch[MAL_STRING_CELL_CODE_UNITS];
+    MalTextBuffer output = {
+        .heap = &vm->heap, .data = scratch, .capacity = sizeof(scratch), .borrowed = true,
+    };
+    if (mal_text_buffer_reserve(&output, capacity) != MAL_TEXT_BUFFER_OK) {
+        mal_gc_unroot(&root);
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid string length");
         return mal_value_new_undefined();
     }
-    usize m = 0;
-    for (usize i = 0; i < in_len; i++) {
-        c16 c = in[i];
-        if (mal_base64_is_ascii_whitespace(c)) {
-            continue;
-        }
-        cleaned[m++] = c;
-    }
-    // Padding may only complete an otherwise four-unit block. Unpadded input is
-    // accepted, but a partial padding sequence such as "Zg=" remains invalid.
-    if (m % 4 == 0) {
-        if (m > 0 && cleaned[m - 1] == '=') {
-            m--;
-        }
-        if (m > 0 && cleaned[m - 1] == '=') {
-            m--;
-        }
-    }
-    if (m % 4 == 1) {
-        free(cleaned);
-        mal_dom_exception_throw(
-            vm, "atob: invalid base64 length", "InvalidCharacterError");
+    MalStringSegment input = mal_string_flat_segment(str);
+    MalBase64DecodeStatus status = mal_base64_decode_forgiving(&input, output.data, &output.length);
+    mal_gc_unroot(&root);
+    if (status != MAL_BASE64_DECODE_OK) {
+        mal_text_buffer_dispose(&output);
+        mal_dom_exception_throw(vm, status == MAL_BASE64_DECODE_INVALID_LENGTH
+            ? "atob: invalid base64 length" : "atob: string contains an invalid character",
+            "InvalidCharacterError");
         return mal_value_new_undefined();
     }
-
-    c16 *out = malloc(sizeof(c16) * (m == 0 ? 1 : m)); // decoded bytes <= input length
-    if (out == nullptr) {
-        free(cleaned);
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid string length");
-        return mal_value_new_undefined();
-    }
-    usize o = 0;
-    u32 acc = 0;
-    i32 bits = 0;
-    for (usize i = 0; i < m; i++) {
-        i32 v = mal_base64_decode_digit(
-            cleaned[i], MAL_BASE64_ALPHABET_STANDARD);
-        if (v < 0) {
-            free(cleaned);
-            free(out);
-            mal_dom_exception_throw(vm, "atob: string contains an invalid character",
-                "InvalidCharacterError");
-            return mal_value_new_undefined();
-        }
-        acc = (acc << 6) | (u32) v;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            out[o++] = (c16) ((acc >> bits) & 0xFF);
-        }
-    }
-    free(cleaned);
-    MalValue result = mal_value_from_string(mal_string_new_copy(&vm->heap, out, o));
-    free(out);
-    return result;
+    return mal_value_from_string(mal_text_buffer_finish(&vm->heap, &output));
 }
 
 /* ---------------------------------------------------------------------------

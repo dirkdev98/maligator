@@ -242,6 +242,29 @@ try {
 	atobPaddingThrew = isDOMException(e, "InvalidCharacterError", 5);
 }
 check("atob rejects partial padding with InvalidCharacterError", atobPaddingThrew);
+const binaryBlocks = "\0\xff\x80".repeat(96);
+const base64Blocks = "AP+A".repeat(96);
+check(
+	"btoa encodes Latin-1 bytes and a padded tail",
+	btoa(binaryBlocks + "\xff") === base64Blocks + "/w==",
+);
+check(
+	"atob decodes standard blocks with whitespace and unpadded tail",
+	atob(" \t" + base64Blocks + "\f\r\n/w") === binaryBlocks + "\xff",
+);
+let longInvalidBase64Rejected = true;
+for (const suffix of ["Zg=", "-w==", "Z\vg==", "Z\u0141=="]) {
+	try {
+		atob(base64Blocks + suffix);
+		longInvalidBase64Rejected = false;
+	} catch (error) {
+		longInvalidBase64Rejected &&= isDOMException(error, "InvalidCharacterError", 5);
+	}
+}
+check(
+	"atob validates padding and alphabet after complete blocks",
+	longInvalidBase64Rejected,
+);
 let base64MissingArgsAreTypeErrors = false;
 try {
 	btoa();
