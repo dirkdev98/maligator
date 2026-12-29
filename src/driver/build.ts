@@ -382,9 +382,8 @@ export interface BuildOptions {
 	/** Lists every family of the product in the trace, reading records of reused modules. */
 	readonly listFamilies?: boolean;
 	/**
-	 * Leaves the symbol table out of a native executable, about a tenth of its bytes. Only
-	 * a debugger or a listing of symbols reads it: the stack traces of a program have
-	 * tables of their own. `development` placement patches by those symbols and keeps them.
+	 * Omits symbols meant for native debuggers. JavaScript stack traces use their own
+	 * tables. Development links keep the symbols needed to patch code.
 	 */
 	readonly stripped?: boolean;
 	/**
@@ -5745,7 +5744,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				sourceRoot: this.#sourceRoot(),
 				store,
 				threads: options.schedule.linkerThreads,
-				stripped: options.stripped === true && !development,
+				stripped: options.stripped === true,
 				...(reserve === undefined ? {} : { reserve }),
 			});
 		};

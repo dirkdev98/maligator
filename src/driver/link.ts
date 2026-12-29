@@ -12,8 +12,14 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { HELPER_SYMBOLS, SOURCE_ROOT_SYMBOL } from "../compiler/abi.ts";
+import {
+	definitionSymbol,
+	FRAMES_SYMBOL,
+	HELPER_SYMBOLS,
+	SOURCE_ROOT_SYMBOL,
+} from "../compiler/abi.ts";
 import { EM_AARCH64, elfSymbol, writeElfObject } from "../compiler/elf.ts";
+import { ENTRY_SYMBOL } from "../compiler/graph.ts";
 import { writeObject } from "../compiler/macho.ts";
 import { DiskFullError } from "../disk-full.ts";
 import {
@@ -92,7 +98,7 @@ export interface LinkRequest extends Publication {
 	/** Verified archives, in link order, holding exactly the product's families. */
 	readonly inputs: ReadonlyArray<string>;
 	readonly linkArgs?: ReadonlyArray<string>;
-	/** Leaves the names of functions out of the executable; see `BuildOptions.stripped`. */
+	/** Keeps only the symbols the executable or patcher needs; see `BuildOptions.stripped`. */
 	readonly stripped?: boolean;
 	/** Symbols in their required text order; the linker places them first, in this order. */
 	readonly order: ReadonlyArray<string>;
@@ -121,6 +127,28 @@ export interface PublishedProduct {
 	readonly size: number;
 	/** Taken at the destination after the rename that published it. */
 	readonly identity: FileIdentity;
+}
+
+function stripArguments(
+	request: LinkRequest,
+	darwin: boolean,
+	markers: ReadonlyArray<{ readonly symbol: string }> | undefined,
+): ReadonlyArray<string> {
+	if (request.stripped !== true) return [];
+	if (!darwin) return ["--strip-all"];
+	if (markers === undefined) return ["-x", "-no_exported_symbols"];
+	// Development links retain relocation targets as private externs. The patcher
+	// can move their definitions without also updating a dynamic export trie.
+	const names = [
+		"_mal$*",
+		ENTRY_SYMBOL,
+		definitionSymbol(ENTRY_SYMBOL),
+		FRAMES_SYMBOL,
+		...HELPER_SYMBOLS,
+		...markers.map(({ symbol }) => symbol),
+	];
+	const keep = request.store.putBlob(new TextEncoder().encode(`${names.join("\n")}\n`));
+	return ["-no_exported_symbols", "-non_global_symbols_no_strip_list", keep.path];
 }
 
 /**
@@ -176,6 +204,7 @@ export function linkAndPublish(
 	const orderFile = store.putBlob(new TextEncoder().encode(`${order.join("\n")}\n`));
 	const root = store.putBlob(sourceRootObject(pack, request.sourceRoot)).path;
 	const installers = store.putBlob(installerTableObject(pack, request.installers)).path;
+	const stripping = stripArguments(request, darwin, plan?.markers);
 	const linker = intactLinker(store);
 	return publish(trace, request, async (staged) => {
 		const output = openSync(staged, "wx", 0o777);
@@ -206,11 +235,7 @@ export function linkAndPublish(
 						...pack.linkArgs,
 						// Last, because a pack strips debugging information only and LLD's ELF
 						// driver follows the last flag.
-						...(request.stripped !== true
-							? []
-							: darwin
-								? ["-x", "-no_exported_symbols"]
-								: ["--strip-all"]),
+						...stripping,
 					],
 					output,
 				);

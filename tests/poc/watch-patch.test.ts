@@ -447,6 +447,7 @@ console.log(probe(n), first());
 		store: target.store,
 		pack,
 		placement: "development",
+		stripped: true,
 		schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
 		persistence: "full",
 	});

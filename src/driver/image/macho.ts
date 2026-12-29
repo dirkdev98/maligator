@@ -22,6 +22,7 @@ const N_STAB = 0xe0;
 const N_TYPE = 0x0e;
 const N_SECT = 0x0e;
 const N_EXT = 0x01;
+const N_PEXT = 0x10;
 const S_ATTR_PURE_INSTRUCTIONS = 0x80000000;
 
 export interface ImageSegment {
@@ -220,7 +221,7 @@ export interface DefinedSymbol {
 }
 
 interface ImageSymbols {
-	/** Defined external symbols by name. */
+	/** Defined public and private external symbols by name. */
 	readonly defined: Map<string, DefinedSymbol>;
 	/**
 	 * Sorted, unique start addresses of every symbol defined in a section of code. The
@@ -241,7 +242,7 @@ export function readSymbols(source: Source, metadata: ImageMetadata): ImageSymbo
 		if ((type & N_STAB) !== 0 || (type & N_TYPE) !== N_SECT) continue;
 		const address = Number(table.readBigUInt64LE(entry + 8));
 		if (metadata.sections[table[entry + 5]! - 1]?.isCode) starts.push(address);
-		if ((type & N_EXT) === 0) continue;
+		if ((type & (N_EXT | N_PEXT)) === 0) continue;
 		const name = table.readUInt32LE(entry);
 		defined.set(strings.toString("latin1", name, strings.indexOf(0, name)), {
 			address,
