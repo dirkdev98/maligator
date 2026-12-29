@@ -2,12 +2,11 @@ import type { FamilyAnalysis } from "./analysis.ts";
 import { placeBody } from "./copies.ts";
 import type { Returned } from "./copies.ts";
 import { dominates } from "./dominators.ts";
+import { GraphWriter } from "./graph-writer.ts";
 import {
 	FamilyFlag,
 	hasFamilyFlag,
-	isConstant,
 	lacksFamilyFlag,
-	mayThrow,
 	NO_SOURCE,
 	Op,
 	PLACED_POSITIONS,
@@ -120,15 +119,12 @@ interface Given {
 }
 
 /** Adds the operations of placed bodies to the graph of their caller. */
-export class BodyWriter {
-	readonly graph: Graph;
+export class BodyWriter extends GraphWriter {
 	readonly forward: Forwarding;
 	readonly placed: Array<PlacedPosition> = [];
-	/** Per handler, the block that goes on with a value however it was thrown. */
-	readonly #caught = new Map<number, number>();
 
 	constructor(graph: Graph, forward: Forwarding) {
-		this.graph = graph;
+		super(graph);
 		this.forward = forward;
 	}
 
@@ -165,96 +161,5 @@ export class BodyWriter {
 		position = PLACED_POSITIONS + this.placed.push(from) - 1;
 		known.set(at, position);
 		return position;
-	}
-
-	/** Has everything that may throw in the blocks from `first` on, and in `body`, reach `handler`. */
-	protect(body: Array<number>, first: number, handler: number, position: number): void {
-		const { blocks } = this.graph;
-		const end = blocks.length;
-		this.#protect(body, handler, position);
-		for (let at = first; at < end; at++) this.#protect(blocks[at]!, handler, position);
-	}
-
-	/** Ends a block after each operation that may throw, for the handler around the call. */
-	#protect(body: Array<number>, handler: number, call: number): void {
-		const { op, a, blocks, position } = this.graph;
-		let from = body;
-		for (let at = 0; at < from.length; at++) {
-			const index = from[at]!;
-			if (op[index] === Op.Throw) {
-				from[at] = this.#throws(handler, position[index]!, a[index]!);
-				return;
-			}
-			if (!mayThrow(op[index]!)) continue;
-			let end = at + 1;
-			while (isConstant(op[from[end]!]!)) end++;
-			if (op[from[end]!] === Op.Check) return;
-			const next = this.newBlock();
-			const rest = blocks[next]!;
-			rest.push(...from.splice(at + 1));
-			from.push(this.operation(Op.Check, call, 0, next, handler));
-			from = rest;
-			at = -1;
-		}
-	}
-
-	/** The jump that a `throw` of `value` becomes when `handler` surrounds the call. */
-	#throws(handler: number, position: number, value: number): number {
-		const { a, b, blocks, c, op, operands } = this.graph;
-		const first = blocks[handler]![0]!;
-		if (op[first] !== Op.Jump) return this.jump(this.#takes(handler), position, [value]);
-		// The values that differ per place the handler is entered from come through a block
-		// that only passes them on.
-		const start = b[first]!;
-		const passed = operands.slice(start, start + c[first]!);
-		return this.jump(this.#takes(a[first]!), position, [value, ...passed]);
-	}
-
-	/**
-	 * Where a handler goes on with what it caught, followed by the values its own phis
-	 * give. A handler starts by taking the exception that a failed operation left, and a
-	 * `throw` in a placed body leaves none: it passes its value, as one in the function itself
-	 * does.
-	 */
-	#takes(handler: number): number {
-		const known = this.#caught.get(handler);
-		if (known !== undefined) return known;
-		const { blocks, op, position } = this.graph;
-		const target = this.newBlock();
-		const body = blocks[handler]!;
-		const at = body.findIndex((index) => op[index] === Op.Exception);
-		const exception = body[at]!;
-		const phis = body.slice(0, at);
-		const entered = phis.map((phi) => this.operation(Op.Phi, position[phi]!));
-		const taken = this.operation(Op.Exception, position[exception]!);
-		op[exception] = Op.Phi;
-		blocks[target] = [exception, ...phis, ...body.slice(at + 1)];
-		blocks[handler] = [
-			...entered,
-			taken,
-			this.jump(target, position[exception]!, [taken, ...entered]),
-		];
-		this.#caught.set(handler, target);
-		return target;
-	}
-
-	newBlock(): number {
-		this.graph.edges.push([]);
-		return this.graph.blocks.push([]) - 1;
-	}
-
-	operation(op: number, position: number, a = 0, b = 0, c = 0): number {
-		const graph = this.graph;
-		graph.a.push(a);
-		graph.b.push(b);
-		graph.c.push(c);
-		graph.position.push(position);
-		return graph.op.push(op) - 1;
-	}
-
-	jump(target: number, position: number, values: ReadonlyArray<number>): number {
-		const first = this.graph.operands.length;
-		this.graph.operands.push(...values);
-		return this.operation(Op.Jump, position, target, first, values.length);
 	}
 }

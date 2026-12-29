@@ -484,8 +484,7 @@ export function placeCalls(
 		const operations = graph.blocks[block]!;
 		const first = operations.findIndex((index) => sites.has(index));
 		if (first < 0) continue;
-		const last = operations.at(-1)!;
-		const handler = ir.op[last] === Op.Check ? ir.c[last]! : undefined;
+		const isProtected = ir.op[operations.at(-1)!] === Op.Check;
 		let body = operations.slice(0, first);
 		graph.blocks[block] = body;
 		// Splitting the entry must keep invocation reads in that block. Base class
@@ -503,16 +502,13 @@ export function placeCalls(
 				body.push(index);
 				continue;
 			}
-			// Only constants follow a call that a handler surrounds, which that may read as well.
-			if (handler !== undefined) body.push(...operations.slice(at + 1, -1));
-			const firstNew = graph.blocks.length;
-			const before = body;
-			body = placeAt(writer, sources, index, bodyOf(family), before);
-			if (handler === undefined) continue;
-			if (body === before) body.push(writer.jump(ir.b[last]!, ir.position[last]!, []));
-			writer.protect(before, firstNew, handler, ir.position[index]!);
-			if (body !== before) body.push(writer.jump(ir.b[last]!, ir.position[last]!, []));
-			break;
+			const place = (before: Array<number>) =>
+				placeAt(writer, sources, index, bodyOf(family), before);
+			if (isProtected) {
+				writer.placeProtected(block, index, operations.slice(at + 1), place);
+				break;
+			}
+			body = place(body);
 		}
 	}
 	return {

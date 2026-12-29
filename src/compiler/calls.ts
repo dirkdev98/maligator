@@ -2,7 +2,7 @@ import { FamilyAnalysis } from "./analysis.ts";
 import type { OptionalRevisits } from "./analysis.ts";
 import { familyBytes, FRAME_BYTES, MOVE_BYTES, operationBytes } from "./code-size.ts";
 import type { ContractOrigins, ContractTargets } from "./contracts.ts";
-import { refusedCopies, varyingArguments } from "./copies.ts";
+import { isProtected, refusedCopies, varyingArguments } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { argumentUse, definedNames, Demands } from "./demand.ts";
 import type { ArgumentUse, CarriedDemand, Demand, Hand } from "./demand.ts";
@@ -1735,7 +1735,7 @@ function requestsOf(
 			: (consumedResult(analysis, index, demands, late) ??
 				(records !== undefined && isUnused(analysis, index) ? NO_FIELDS : undefined));
 		const consumes =
-			(asked?.demand ?? asked?.returned) !== undefined && refuses(index) === "handler"
+			(asked?.demand ?? asked?.returned) !== undefined && isProtected(ir, index)
 				? { ...asked, handled: true as const }
 				: asked;
 		// One answer serves every call of a request, so calls share one only when all they ask

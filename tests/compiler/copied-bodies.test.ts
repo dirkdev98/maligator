@@ -333,6 +333,27 @@ export function use(enabled, y) { const p = { z: 1 }; update(p, enabled, y); ret
 	);
 });
 
+test.each<readonly [string, string]>([
+	[
+		"reads what may not be there",
+		`function end(record) { return record.end }
+export function use(record) { try { return end(record) } catch { return 0 } }`,
+	],
+	[
+		"throws a value of its own",
+		`function known(value) { if (value === null) throw value; return value }
+export function use(value) { try { return known(value) } catch (error) { return error } }`,
+	],
+	[
+		"is called for each element",
+		`function end(record) { return record.end }
+export function use(list) { let sum = 0; for (const each of list) sum += end(each); return sum }`,
+	],
+])("a body that %s is copied to where a handler catches", (_, source) => {
+	expect(outcomes(source)).toEqual(["copied"]);
+	expect(calls(main(source))).toEqual([]);
+});
+
 describe("a call stays a call, for one reason", () => {
 	test.each<readonly [string, string, CopyDecision["outcome"]]>([
 		[
@@ -348,12 +369,6 @@ describe("a call stays a call, for one reason", () => {
 }
 export function use(list) { for (let i = 0; i < 9; i++) list.push(all(list, "all")) }`,
 			"size",
-		],
-		[
-			"a handler around the call",
-			`function end(record) { return record.end }
-export function use(record) { try { return end(record) } catch { return 0 } }`,
-			"handler",
 		],
 		[
 			"a builtin that makes it for each element",

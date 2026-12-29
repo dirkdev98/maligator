@@ -16,6 +16,7 @@ import {
 	sameValue,
 } from "./folding.ts";
 import type { ConstantValue } from "./folding.ts";
+import { GraphWriter } from "./graph-writer.ts";
 import { COMMONJS_WRAPPER, MODULE_BODY } from "./graph.ts";
 import {
 	compact,
@@ -175,7 +176,7 @@ export type CopyRejection =
 	 * that the call doesn't pass.
 	 */
 	| "arguments"
-	/** The body catches, or the caller has a handler around the call. */
+	/** The body catches. */
 	| "handler"
 	/** The body can be left and resumed. */
 	| "suspension"
@@ -1150,19 +1151,21 @@ function folds(op: number): boolean {
 }
 
 /**
- * Why a call at a place in a family can take no copy, whatever it calls: a handler covers
- * it, or it runs once, since it is in a module body and no loop repeats it.
+ * Why a call at a place in a family can take no copy, whatever it calls: it runs once, since
+ * it is in a module body and no loop repeats it.
  */
 export function refusedCopies(
 	ir: FamilyIr,
 	analysis: () => FamilyAnalysis,
-): (at: number) => "handler" | "no gain" | undefined {
+): (at: number) => "no gain" | undefined {
 	const runsOnce = ir.kind === "module" || ir.name === COMMONJS_WRAPPER;
-	return (at) => {
-		const block = blockHolding(ir, at);
-		if (ir.op[ir.blockStart[block + 1]! - 1] === Op.Check) return "handler";
-		return runsOnce && analysis().repeats[block] === 0 ? "no gain" : undefined;
-	};
+	return (at) =>
+		runsOnce && analysis().repeats[blockHolding(ir, at)] === 0 ? "no gain" : undefined;
+}
+
+/** Whether a handler of the family runs when the operation at a place throws. */
+export function isProtected(ir: FamilyIr, at: number): boolean {
+	return ir.op[ir.blockStart[blockHolding(ir, at) + 1]! - 1] === Op.Check;
 }
 
 /** The block of an operation. */
@@ -1349,6 +1352,11 @@ export function copiedRecords(
 	for (const [call, { body, guarded }] of copies) {
 		// The call that a miss makes needs the object.
 		if (body.records === undefined || guarded) continue;
+		// A handler has to find in it what the body had written when it threw.
+		const writes = body.records.parameters.some(
+			(use) => use !== null && use.written.length > 0,
+		);
+		if (writes && isProtected(ir, call)) continue;
 		copied.set(call, body.records);
 		if (body.records.returns !== undefined) passed.add(call);
 		const first = firstArgument(ir, call);
@@ -1397,6 +1405,7 @@ interface ReplacedCall {
 class BodyCopier {
 	readonly positions: Array<CopiedPosition> = [];
 	readonly #ir: FamilyIr;
+	readonly #writer: GraphWriter;
 	readonly #graph: Graph;
 	readonly #copies: ReadonlyMap<number, Copy>;
 	readonly #revisits: OptionalRevisits;
@@ -1413,6 +1422,7 @@ class BodyCopier {
 	) {
 		this.#ir = ir;
 		this.#graph = toGraph(ir);
+		this.#writer = new GraphWriter(this.#graph);
 		this.#copies = copies;
 		this.#revisits = revisits;
 		this.#fields = edit?.(this.#graph, this.#forward);
@@ -1441,6 +1451,7 @@ class BodyCopier {
 		const { op } = this.#ir;
 		const { blocks } = this.#graph;
 		const source = blocks[block]!;
+		const isProtected = op[source.at(-1)!] === Op.Check;
 		// A copy splits the block, and only its first part may read parameters. A constructor
 		// with initializers reads its own behind their calls.
 		const behind = source
@@ -1451,10 +1462,14 @@ class BodyCopier {
 		source.push(...behind);
 		blocks[block] = [];
 		let last = block;
-		for (const index of source) {
+		for (const [at, index] of source.entries()) {
 			const copy = this.#copies.get(index);
 			if (copy === undefined) blocks[last]!.push(index);
-			else last = this.#replace(this.#describe(index), copy, last);
+			else if (isProtected) {
+				const place = () => blocks[this.#replace(this.#describe(index), copy, block)]!;
+				this.#writer.placeProtected(block, index, source.slice(at + 1), place);
+				break;
+			} else last = this.#replace(this.#describe(index), copy, last);
 		}
 		return last;
 	}
@@ -1467,9 +1482,9 @@ class BodyCopier {
 		const constructs = isConstruct(ir, call);
 		const start = ir.b[call]!;
 		const loaded = constructs ? ir.operands[start]! : ir.a[call]!;
-		const missing = this.#operation(Op.Undefined, position);
+		const missing = this.#writer.operation(Op.Undefined, position);
 		const receiver = constructs
-			? this.#operation(Op.Runtime, NOWHERE, NEW_RECEIVER, operands.length, 1)
+			? this.#writer.operation(Op.Runtime, NOWHERE, NEW_RECEIVER, operands.length, 1)
 			: this.#forward.find(isMethod ? ir.operands[start]! : missing);
 		if (constructs) operands.push(loaded);
 		const fields = this.#fields?.get(call) ?? NO_FIELDS;
@@ -1509,8 +1524,8 @@ class BodyCopier {
 			}
 			let miss: number | undefined;
 			if (taken.guarded) {
-				const hit = this.#newBlock();
-				miss = this.#newBlock();
+				const hit = this.#writer.newBlock();
+				miss = this.#writer.newBlock();
 				this.#guard(replaced, taken.symbol, body, hit, miss);
 				body = graph.blocks[hit]!;
 			}
@@ -1526,20 +1541,23 @@ class BodyCopier {
 			return block;
 		}
 		// The call that a miss makes is another operation, so `call` can name the result.
-		const last = this.#newBlock();
+		const last = this.#writer.newBlock();
 		if (copy.guarded) {
 			const { op, a, b, c } = this.#ir;
-			const missed = this.#operation(op[call]!, position, a[call], b[call], c[call]);
+			const missed = this.#writer.operation(
+				op[call]!,
+				position,
+				a[call],
+				b[call],
+				c[call],
+			);
 			body.push(missed);
 			returned.push({ block: body, values: [missed] });
 		}
-		for (const { block: from, values } of returned) {
-			const first = graph.operands.length;
-			graph.operands.push(...values);
-			from.push(this.#operation(Op.Jump, position, last, first, values.length));
-		}
+		for (const { block: from, values } of returned)
+			from.push(this.#writer.jump(last, position, values));
 		for (const value of results) {
-			const result = this.#operation(Op.Phi, position);
+			const result = this.#writer.operation(Op.Phi, position);
 			this.#forward.set(value, result);
 			graph.blocks[last]!.push(result);
 		}
@@ -1569,14 +1587,14 @@ class BodyCopier {
 		miss: number,
 	): void {
 		const entry = this.#graph.callees.push({ kind: "symbol", symbol }) - 1;
-		const test = this.#operation(
+		const test = this.#writer.operation(
 			Op.IsCallee,
 			position,
 			entry,
 			loaded,
 			constructs ? 1 : 0,
 		);
-		body.push(test, this.#operation(Op.Branch, position, test, hit, miss));
+		body.push(test, this.#writer.operation(Op.Branch, position, test, hit, miss));
 	}
 
 	#place(
@@ -1604,26 +1622,12 @@ class BodyCopier {
 			argument: (at) =>
 				find(at < params ? (passed[at] ?? missing) : received[at - params]!),
 			position: (row) => (row === 0 ? NOWHERE : reported + row - 1),
-			newBlock: () => this.#newBlock(),
-			operation: (op, at) => this.#operation(op, at),
+			newBlock: () => this.#writer.newBlock(),
+			operation: (op, at) => this.#writer.operation(op, at),
 			forward: this.#forward,
 			...(module === undefined ? {} : { module }),
 			constructs,
 		});
-	}
-
-	#operation(op: number, position: number, a = 0, b = 0, c = 0): number {
-		const graph = this.#graph;
-		graph.a.push(a);
-		graph.b.push(b);
-		graph.c.push(c);
-		graph.position.push(position);
-		return graph.op.push(op) - 1;
-	}
-
-	#newBlock(): number {
-		this.#graph.edges.push([]);
-		return this.#graph.blocks.push([]) - 1;
 	}
 }
 
