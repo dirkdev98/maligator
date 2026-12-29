@@ -325,6 +325,48 @@ byte *mal_node_buffer_decode_planned_string(
     return bytes;
 }
 
+static bool mal_buffer_utf16le_is_latin1(const u8 *bytes, usize length) {
+    const u64 high_bytes = UINT64_C(0xff00ff00ff00ff00);
+    usize offset = 0;
+    for (; length - offset >= 16; offset += 16) {
+        u64 first = mal_load_u64_le(bytes + offset);
+        u64 second = mal_load_u64_le(bytes + offset + 8);
+        if (((first | second) & high_bytes) != 0) return false;
+    }
+    for (; offset < length; offset += 2) {
+        if (bytes[offset + 1] != 0) return false;
+    }
+    return true;
+}
+
+static MalString *mal_buffer_string_from_utf16le(MalHeap *heap, const u8 *bytes, usize length) {
+    if (length <= MAL_STRING_INLINE_CODE_UNITS) {
+        c16 units[MAL_STRING_INLINE_CODE_UNITS];
+        for (usize i = 0; i < length; i++) units[i] = (c16) (bytes[i * 2] | ((u16) bytes[i * 2 + 1] << 8));
+        return mal_string_new_copy(heap, units, length);
+    }
+    usize byte_length = length * sizeof(c16);
+    if (mal_buffer_utf16le_is_latin1(bytes, byte_length)) {
+        MalString *cell = nullptr;
+        u8 *units;
+        if (length <= MAL_STRING_CELL_LATIN1_CODE_UNITS) {
+            cell = mal_string_new_latin1_cell(heap, length);
+            units = mal_string_inline_latin1(cell);
+        } else {
+            units = mal_heap_alloc_raw_profiled(heap, length, MAL_PROFILE_ALLOCATION_FAMILY_STRING);
+        }
+        for (usize i = 0; i < length; i++) units[i] = bytes[i * 2];
+        return cell != nullptr ? cell : mal_string_new_latin1_owned(heap, units, length);
+    }
+    c16 *units = mal_heap_alloc_raw_profiled(heap, byte_length, MAL_PROFILE_ALLOCATION_FAMILY_STRING);
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    memcpy(units, bytes, byte_length);
+#else
+    for (usize i = 0; i < length; i++) units[i] = (c16) (bytes[i * 2] | ((u16) bytes[i * 2 + 1] << 8));
+#endif
+    return mal_string_new_utf16_owned(heap, units, length);
+}
+
 static MalValue mal_buffer_string_from_bytes(
     MalVm *vm, const byte *bytes, usize length, MalBufferEncoding encoding
 ) {
@@ -395,17 +437,8 @@ static MalValue mal_buffer_string_from_bytes(
             : mal_string_new_latin1_owned(&vm->heap, units, output_length);
         return mal_value_from_string(result);
     }
-    c16 inline_units[MAL_STRING_INLINE_CODE_UNITS];
-    c16 *units = output_length <= MAL_STRING_INLINE_CODE_UNITS
-        ? inline_units : mal_heap_alloc_raw_profiled(
-            &vm->heap, sizeof(c16) * output_length, MAL_PROFILE_ALLOCATION_FAMILY_STRING);
-    for (usize i = 0; i < output_length; i++) {
-        units[i] = (c16) ((u8) bytes[i * 2] | ((u16) (u8) bytes[i * 2 + 1] << 8));
-    }
-    MalString *result = units == inline_units
-        ? mal_string_new_copy(&vm->heap, units, output_length)
-        : mal_string_new_owned(&vm->heap, units, output_length);
-    return mal_value_from_string(result);
+    return mal_value_from_string(mal_buffer_string_from_utf16le(
+        &vm->heap, (const u8 *) bytes, output_length));
 }
 
 static bool mal_buffer_to_number(MalVm *vm, MalValue value, f64 *out) {

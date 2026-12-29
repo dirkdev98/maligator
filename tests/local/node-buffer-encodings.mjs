@@ -56,3 +56,22 @@ for (const encoding of inputs) {
 		}),
 	);
 }
+
+for (const length of [8, 9, 119, 120, 121, 239, 240, 241, 1024]) {
+	for (const last of ["ÿ", "Ā", "\ud800"]) {
+		const text = "c".repeat(length - 1) + last;
+		const bytes = Buffer.concat([
+			Buffer.from([0]),
+			Buffer.from(text, "utf16le"),
+			Buffer.from([0xff]),
+		]);
+		const unaligned = bytes.subarray(1);
+		console.log(
+			JSON.stringify({
+				unalignedUtf16le: length,
+				last: last.charCodeAt(0),
+				matches: unaligned.toString("utf16le") === text,
+			}),
+		);
+	}
+}
