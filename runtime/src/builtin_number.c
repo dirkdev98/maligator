@@ -54,6 +54,41 @@ static void mal_builtin_number_input_dispose(MalBuiltinNumberInput *input) {
     if (!input->contiguous) mal_string_iterator_dispose(&input->iterator);
 }
 
+// The longest decimal prefix of the units from `start` up to `length`.
+static f64 mal_builtin_parse_decimal_units(MalBuiltinNumberInput *units, usize start, usize length) {
+    if (units->contiguous && units->segment.latin1) {
+        const byte *text = (const byte *) units->segment.latin1_units + start;
+        return mal_number_parse_decimal_prefix(text, length - start);
+    }
+
+    // Stage only the ASCII grammar characters; any other unit ends the prefix.
+    byte stack_buffer[64];
+    byte *buffer = stack_buffer;
+    usize capacity = sizeof(stack_buffer);
+    usize token_length = 0;
+    for (usize i = start; i < length; i++) {
+        c16 unit = mal_builtin_number_input_at(units, i);
+        if (!((unit >= '0' && unit <= '9') || unit == '.' || unit == 'e' || unit == 'E' ||
+              unit == '+' || unit == '-')) {
+            break;
+        }
+        if (token_length == capacity) {
+            usize grown = capacity * 2;
+            byte *next = buffer == stack_buffer ? malloc(grown) : realloc(buffer, grown);
+            if (next == nullptr) abort();
+            if (buffer == stack_buffer) memcpy(next, stack_buffer, token_length);
+            buffer = next;
+            capacity = grown;
+        }
+        buffer[token_length++] = (byte) unit;
+    }
+    f64 value = mal_number_parse_decimal_prefix(buffer, token_length);
+    if (buffer != stack_buffer) {
+        free(buffer);
+    }
+    return value;
+}
+
 static f64 mal_builtin_parse_int_units(MalBuiltinNumberInput *units, f64 raw_radix) {
     usize length = units->length;
     usize i = 0;
@@ -89,13 +124,16 @@ static f64 mal_builtin_parse_int_units(MalBuiltinNumberInput *units, f64 raw_rad
         }
     }
 
-    // Exact integer accumulation rounds once on conversion; only magnitudes
-    // beyond it continue in binary floating point.
+    // A sum that fits rounds once on conversion. What follows it in a radix that is a power
+    // of two only moves the point and can break a tie, a decimal text goes to the decimal
+    // parser, and the specification lets the other radixes approximate.
     const u64 exact_limit = (UINT64_MAX - 35) / 36;
+    const usize digits = i;
+    bool binary = (radix & (radix - 1)) == 0;
     u64 exact = 0;
     f64 value = 0;
-    bool overflowed = false;
-    bool any_digit = false;
+    u64 skipped = 0;
+    bool remainder = false;
     for (; i < length; i++) {
         c16 code_unit = mal_builtin_number_input_at(units, i);
         i32 digit;
@@ -113,17 +151,23 @@ static f64 mal_builtin_parse_int_units(MalBuiltinNumberInput *units, f64 raw_rad
             break;
         }
 
-        if (!overflowed && exact <= exact_limit) {
+        if (skipped == 0 && exact <= exact_limit) {
             exact = exact * (u64) radix + (u64) digit;
-        } else {
-            if (!overflowed) value = (f64) exact;
-            overflowed = true;
-            value = value * radix + digit;
+            continue;
         }
-        any_digit = true;
+        if (skipped++ == 0) value = (f64) exact;
+        if (binary) remainder = remainder || digit != 0;
+        else if (radix != 10) value = value * radix + digit;
     }
 
-    return any_digit ? sign * (overflowed ? value : (f64) exact) : NAN;
+    if (i == digits) return NAN;
+    if (skipped == 0) value = (f64) exact;
+    else if (radix == 10) value = mal_builtin_parse_decimal_units(units, digits, i);
+    else if (binary) {
+        u64 shift = skipped * (u64) __builtin_ctz((u32) radix);
+        value = shift > DBL_MAX_EXP ? INFINITY : ldexp((f64) (exact | remainder), (int) shift);
+    }
+    return sign * value;
 }
 
 static f64 mal_builtin_parse_float_units(MalBuiltinNumberInput *units) {
@@ -156,37 +200,7 @@ static f64 mal_builtin_parse_float_units(MalBuiltinNumberInput *units) {
         }
     }
 
-    if (units->contiguous && units->segment.latin1) {
-        const byte *text = (const byte *) units->segment.latin1_units + start;
-        return mal_number_parse_decimal_prefix(text, length - start);
-    }
-
-    // Stage only the ASCII grammar characters; any other unit ends the prefix.
-    byte stack_buffer[64];
-    byte *buffer = stack_buffer;
-    usize capacity = sizeof(stack_buffer);
-    usize token_length = 0;
-    for (usize i = start; i < length; i++) {
-        c16 unit = mal_builtin_number_input_at(units, i);
-        if (!((unit >= '0' && unit <= '9') || unit == '.' || unit == 'e' || unit == 'E' ||
-              unit == '+' || unit == '-')) {
-            break;
-        }
-        if (token_length == capacity) {
-            usize grown = capacity * 2;
-            byte *next = buffer == stack_buffer ? malloc(grown) : realloc(buffer, grown);
-            if (next == nullptr) abort();
-            if (buffer == stack_buffer) memcpy(next, stack_buffer, token_length);
-            buffer = next;
-            capacity = grown;
-        }
-        buffer[token_length++] = (byte) unit;
-    }
-    f64 value = mal_number_parse_decimal_prefix(buffer, token_length);
-    if (buffer != stack_buffer) {
-        free(buffer);
-    }
-    return value;
+    return mal_builtin_parse_decimal_units(units, start, length);
 }
 
 /**

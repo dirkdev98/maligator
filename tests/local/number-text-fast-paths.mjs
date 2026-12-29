@@ -50,6 +50,25 @@ for (const text of decimalTexts) {
 	);
 }
 
+// Past 64 bits every digit still counts for the rounding, and only once.
+const longDigits = [
+	["55555555555555555555", 10],
+	["24444604664620485000", 10],
+	["99999999999999999999999", 10],
+	["-9007199254740993" + "0".repeat(200), 10],
+	["1" + "0".repeat(400), 10],
+	["20000000000001000000", 16],
+	["20000000000001000000000000000001", 16],
+	["1" + "0".repeat(52) + "1" + "0".repeat(40), 2],
+	["1" + "0".repeat(52) + "1" + "0".repeat(39) + "1", 2],
+	["7".repeat(40), 8],
+	["v".repeat(200), 32],
+];
+for (const [digits, radix] of longDigits) {
+	const wide = `${digits}\u0663`;
+	lines.push(`${parseInt(digits, radix)} ${parseInt(wide, radix)}`);
+}
+
 // A million fraction zeros take back all but the exponent's last digit.
 const cancelledExponent = `0.${"0".repeat(999_999)}1e10000000`;
 lines.push(
