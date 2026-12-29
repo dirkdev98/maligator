@@ -406,7 +406,10 @@ static MalValue mal_agen_enqueue_and_drive(MalVm *vm, MalValue this_value, const
         promise_constructor,
         mode,
         arg_count >= 1 ? args[0] : mal_value_new_undefined());
+    // Native dispatch roots the receiver, and its queue owns the published request.
+    mal_gc_native_rooted_begin(vm);
     mal_async_generator_resume_next(vm, agen);
+    mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&promise_root);
     return promise_value;
 }

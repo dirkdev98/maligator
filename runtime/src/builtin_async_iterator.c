@@ -91,7 +91,9 @@ static MalValue mal_afs_await_value(
     if (!mal_promise_resolve_value(vm, roots[0], &roots[2])) {
         if (!done && close_on_rejection) {
             MalIteratorRecord record = {.iterator = roots[1], .next_method = mal_value_new_undefined()};
+            mal_gc_native_rooted_begin(vm);
             mal_vm_iterator_close(vm, &record);
+            mal_gc_native_rooted_end(vm);
         }
         MalValue rejected = mal_afs_reject_pending(vm, cap_promise, cap_reject);
         mal_gc_unroot(&span);
@@ -136,6 +138,20 @@ static MalValue mal_async_from_sync_continuation(
     return continued;
 }
 
+static MalCompletion mal_afs_call_sync(
+    MalVm *vm, MalValue method, MalValue iterator, const MalValue *args, i32 arg_count
+) {
+    // The adapter's slots retain the iterator and its promise capability has a root span.
+    // A method obtained from a getter may be reachable only from this call.
+    MalRootSpan method_span;
+    mal_gc_root(&method_span, &method, 1);
+    mal_gc_native_rooted_begin(vm);
+    MalCompletion result = mal_vm_call_value(vm, method, iterator, args, arg_count);
+    mal_gc_native_rooted_end(vm);
+    mal_gc_unroot(&method_span);
+    return result;
+}
+
 /** AsyncFromSyncIterator next: run the sync step, await its value, repackage. */
 static MalValue mal_async_from_sync_next(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
@@ -170,8 +186,10 @@ static MalValue mal_async_from_sync_next(MalVm *vm, MalValue this_value, const M
     if (arg_count == 0) {
         MalValue value;
         bool done;
+        mal_gc_native_rooted_begin(vm);
         int generator_step = mal_generator_try_iterator_resume(
             vm, sync_iterator, sync_next, MAL_VALUE_UNDEFINED, false, &value, &done);
+        mal_gc_native_rooted_end(vm);
         if (generator_step != 0) {
             MalValue result = generator_step == 1
                 ? mal_afs_await_value(vm, value, done, sync_iterator, true, capability.promise, capability.reject)
@@ -182,9 +200,8 @@ static MalValue mal_async_from_sync_next(MalVm *vm, MalValue this_value, const M
         }
     }
 
-    MalCompletion step = arg_count >= 1
-        ? mal_vm_call_value(vm, sync_next, sync_iterator, args, 1)
-        : mal_vm_call_value(vm, sync_next, sync_iterator, nullptr, 0);
+    MalCompletion step = mal_afs_call_sync(
+        vm, sync_next, sync_iterator, args, arg_count >= 1 ? 1 : 0);
     if (step.kind == MAL_COMPLETION_THROW) {
         MalValue rejected = mal_afs_reject_pending(
             vm, capability.promise, capability.reject);
@@ -228,9 +245,8 @@ static MalValue mal_async_from_sync_return(MalVm *vm, MalValue this_value, const
             vm, capability.promise, capability.reject);
         return mal_afs_finish(&capability, rejected);
     }
-    MalCompletion completion = arg_count >= 1
-        ? mal_vm_call_value(vm, return_method, iterator, args, 1)
-        : mal_vm_call_value(vm, return_method, iterator, nullptr, 0);
+    MalCompletion completion = mal_afs_call_sync(
+        vm, return_method, iterator, args, arg_count >= 1 ? 1 : 0);
     if (completion.kind != MAL_COMPLETION_NORMAL) {
         MalValue rejected = mal_afs_reject_pending(
             vm, capability.promise, capability.reject);
@@ -262,7 +278,10 @@ static MalValue mal_async_from_sync_throw(MalVm *vm, MalValue this_value, const 
     }
     if (mal_value_is_nil(throw_method)) {
         MalIteratorRecord record = {.iterator = iterator, .next_method = mal_value_new_undefined()};
-        if (!mal_vm_iterator_close_normal(vm, &record)) {
+        mal_gc_native_rooted_begin(vm);
+        bool closed = mal_vm_iterator_close_normal(vm, &record);
+        mal_gc_native_rooted_end(vm);
+        if (!closed) {
             MalValue rejected = mal_afs_reject_pending(
                 vm, capability.promise, capability.reject);
             return mal_afs_finish(&capability, rejected);
@@ -278,9 +297,8 @@ static MalValue mal_async_from_sync_throw(MalVm *vm, MalValue this_value, const 
             vm, capability.promise, capability.reject);
         return mal_afs_finish(&capability, rejected);
     }
-    MalCompletion completion = arg_count >= 1
-        ? mal_vm_call_value(vm, throw_method, iterator, args, 1)
-        : mal_vm_call_value(vm, throw_method, iterator, nullptr, 0);
+    MalCompletion completion = mal_afs_call_sync(
+        vm, throw_method, iterator, args, arg_count >= 1 ? 1 : 0);
     if (completion.kind != MAL_COMPLETION_NORMAL) {
         MalValue rejected = mal_afs_reject_pending(
             vm, capability.promise, capability.reject);

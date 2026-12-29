@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
+	buildNativeBinary,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
@@ -41,5 +42,36 @@ describe.each(["locked", "mutable"] as const)("with %s primordials", (primordial
 			expect(runToStdout(pair.compiled, { env }).trim()).toBe(expected);
 			expect(runToStdout(pair.interpreted, { env }).trim()).toBe(expected);
 		});
+	});
+});
+
+describe("synchronous generator resumes", () => {
+	let binary: string;
+	beforeAll(() => {
+		binary = buildNativeBinary({
+			fixture: "tests/local/generator-resume-gc.mjs",
+			name: "generator-resume-gc",
+			outDir,
+			config: resolveBuildConfig({ engine: { primordials: "locked" } }),
+			nativeStackRoots: "precise",
+			production: true,
+		});
+	});
+
+	it("bounds heap growth within a single step", () => {
+		const env = { MAL_GC_THRESHOLD: "262144" };
+		expect(runToStdout(binary, { env }).trim()).toBe(
+			"generator resume permits collection",
+		);
+	});
+
+	it("keeps the activation and its caller live through collection", () => {
+		const env = {
+			...STRESS_ENV,
+			GENERATOR_GC_ALLOCATIONS: "30",
+		};
+		expect(runToStdout(binary, { env }).trim()).toBe(
+			"generator resume permits collection",
+		);
 	});
 });

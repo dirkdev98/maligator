@@ -75,15 +75,6 @@ static bool mal_generator_resume_pair(
     return true;
 }
 
-static MalValue mal_generator_resume_result(MalVm *vm, MalGeneratorObject *generator, MalValue value, i32 mode) {
-    MalValue result_value;
-    bool done, result;
-    if (!mal_generator_resume_pair(vm, generator, value, mode, &result_value, &done, &result)) {
-        return mal_value_new_undefined();
-    }
-    return result ? result_value : mal_vm_create_iter_result(vm, result_value, done);
-}
-
 static bool mal_generator_drive_pair(
     MalVm *vm, MalGeneratorObject *generator, MalValue sent, bool closing,
     MalValue *value_out, bool *done_out, bool *result_out
@@ -109,6 +100,19 @@ static bool mal_generator_drive_pair(
         value_out, done_out, result_out);
 }
 
+static MalValue mal_generator_drive_native(
+    MalVm *vm, MalGeneratorObject *generator, MalValue sent, bool closing
+) {
+    MalValue value;
+    bool done, result;
+    // Native dispatch roots the receiver and arguments until the call returns.
+    mal_gc_native_rooted_begin(vm);
+    bool ok = mal_generator_drive_pair(vm, generator, sent, closing, &value, &done, &result);
+    mal_gc_native_rooted_end(vm);
+    if (!ok) return mal_value_new_undefined();
+    return result ? value : mal_vm_create_iter_result(vm, value, done);
+}
+
 static MalValue mal_builtin_generator_next(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) new_target;
 
@@ -119,12 +123,7 @@ static MalValue mal_builtin_generator_next(MalVm *vm, MalValue this_value, const
 
     MalValue sent = arg_count > 0 ? args[0] : mal_value_new_undefined();
 
-    MalValue value;
-    bool done, result;
-    if (!mal_generator_drive_pair(vm, generator, sent, false, &value, &done, &result)) {
-        return mal_value_new_undefined();
-    }
-    return result ? value : mal_vm_create_iter_result(vm, value, done);
+    return mal_generator_drive_native(vm, generator, sent, false);
 }
 
 static MalValue mal_builtin_generator_throw(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -153,7 +152,14 @@ static MalValue mal_builtin_generator_throw(MalVm *vm, MalValue this_value, cons
         return mal_value_new_undefined();
     }
 
-    return mal_generator_resume_result(vm, generator, exception, MAL_GENERATOR_RESUME_THROW);
+    MalValue value;
+    bool done, result;
+    mal_gc_native_rooted_begin(vm);
+    bool ok = mal_generator_resume_pair(
+        vm, generator, exception, MAL_GENERATOR_RESUME_THROW, &value, &done, &result);
+    mal_gc_native_rooted_end(vm);
+    if (!ok) return mal_value_new_undefined();
+    return result ? value : mal_vm_create_iter_result(vm, value, done);
 }
 
 static MalValue mal_builtin_generator_return(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -166,12 +172,7 @@ static MalValue mal_builtin_generator_return(MalVm *vm, MalValue this_value, con
 
     MalValue value = arg_count > 0 ? args[0] : mal_value_new_undefined();
 
-    MalValue returned;
-    bool done, result;
-    if (!mal_generator_drive_pair(vm, generator, value, true, &returned, &done, &result)) {
-        return mal_value_new_undefined();
-    }
-    return result ? returned : mal_vm_create_iter_result(vm, returned, done);
+    return mal_generator_drive_native(vm, generator, value, true);
 }
 
 int mal_generator_try_iterator_resume(
@@ -201,11 +202,9 @@ int mal_generator_try_iterator_resume(
     MalValue roots[] = {iterator, sent};
     MalRootSpan root_span;
     mal_gc_root(&root_span, roots, 2);
-    vm->gc_native_frames++;
     bool result = false;
     bool ok = mal_generator_drive_pair(
         vm, generator, sent, closing, value_out, done_out, &result);
-    vm->gc_native_frames--;
     mal_gc_unroot(&root_span);
     if (!ok) return -1;
     return result ? 2 : 1;

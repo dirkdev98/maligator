@@ -3957,10 +3957,8 @@ static __attribute__((noinline)) MalValue mal_poc_iterator_step_generator(
     MAL_POC_HELPER_VALUES(vm, iteratorStep, record_value);
     MalCoroutineActivation *activation = &generator->activation;
     // The caller's framed record roots the owner. Its compiled entry stays fixed.
-    vm->gc_native_frames++;
     mal_vm_call_compiled_coroutine(vm, &generator->object.header, activation,
         activation->frame.function, MAL_VALUE_UNDEFINED, MAL_GENERATOR_RESUME_NEXT);
-    vm->gc_native_frames--;
 
     if (activation->state == MAL_GENERATOR_SUSPENDED_YIELD &&
         !activation->terminal_yield_pending && !activation->yielded_result &&
