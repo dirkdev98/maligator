@@ -189,6 +189,18 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.jcc(any ? Cc.ne : Cc.e, to);
 	}
 
+	branch32At(
+		relation: Relation,
+		a: number,
+		base: number,
+		offset: number,
+		_temp: number,
+		to: number,
+	): void {
+		this.#asm.cmpLoadAt(32, a, base, offset);
+		this.#asm.jcc(CONDITIONS[relation], to);
+	}
+
 	branch64At(
 		relation: Relation,
 		a: number,
@@ -423,8 +435,15 @@ export class X64Machine implements Machine<X64Relocation> {
 		return TAG;
 	}
 
-	loadIndexed64(to: number, base: number, index: number): void {
-		this.#asm.loadAt(64, to, base, 0, this.#index(index, base), 8);
+	loadIndexed64(to: number, base: number, index: number, zeroExtendedIndex?: true): void {
+		this.#asm.loadAt(
+			64,
+			to,
+			base,
+			0,
+			zeroExtendedIndex ? index : this.#index(index, base),
+			8,
+		);
 	}
 
 	storeIndexed64(from: number, base: number, index: number): void {

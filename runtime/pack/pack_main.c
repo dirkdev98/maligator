@@ -3235,19 +3235,28 @@ MalValue mal_poc_to_string(MalVm *vm, MalValue value) {
     return MAL_OPERATION_RESULT(mal_value_from_string(string));
 }
 
+/* Keep the allocation's live state out of the cache hit. */
+static __attribute__((noinline)) MalValue mal_poc_create_function_value(
+    MalVm *vm, i32 index, MalValue *slot, MalHeapHeader *owner
+) {
+    MalValue created = mal_vm_op_create_function(vm, index, nullptr);
+    mal_poc_require_memory(vm, "creating a function object");
+    *slot = created;
+    mal_gc_card(owner, created);
+    return *slot;
+}
+
 MalValue mal_poc_function_value(MalVm *vm, const MalPocDefinition *definition) {
     MAL_POC_HELPER_SCOPE(vm, functionValue);
-    i32 function = definition->function;
-    if (mal_poc_definition_at(vm, function) != definition) abort();
+    i32 index = definition->function;
+    if (mal_poc_definition_at(vm, index) != definition) abort();
+    i32 function = index;
     MalHeapHeader *owner;
-    MalValue *values = mal_poc_function_state(vm, &function, &owner)->function_values;
-    if (values[function] == 0) {
-        MalValue created = mal_vm_op_create_function(vm, definition->function, nullptr);
-        mal_poc_require_memory(vm, "creating a function object");
-        values[function] = created;
-        mal_gc_card(owner, created);
-    }
-    return MAL_OPERATION_RESULT(values[function]);
+    MalPocIsolateState *state = mal_poc_function_state(vm, &function, &owner);
+    MalValue *slot = &state->function_values[function];
+    MalValue value = *slot;
+    if (value == 0) value = mal_poc_create_function_value(vm, index, slot, owner);
+    return MAL_OPERATION_RESULT(value);
 }
 
 /* Resumption shades and clears the traced prefix before the next snapshot replaces it. */

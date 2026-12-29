@@ -151,7 +151,14 @@ export interface Machine<Relocation = unknown> {
 	branchBit(a: General, bit: number, set: boolean, to: Label): void;
 	/** Whether the low 32 bits of `a` have any bit of `mask`. */
 	branchTest32(a: General, mask: number, any: boolean, to: Label): void;
-	/** Unless `a` equals `b` and `flags` has no bit of `mask`, all 64 bits each. Clobbers TAG. */
+	branch32At(
+		relation: Relation,
+		a: General,
+		base: General,
+		offset: number,
+		temp: General,
+		to: Label,
+	): void;
 	branch64At(
 		relation: Relation,
 		a: General,
@@ -160,6 +167,7 @@ export interface Machine<Relocation = unknown> {
 		temp: General,
 		to: Label,
 	): void;
+	/** Unless `a` equals the word at `base + offset` and `flags` has no bit of `mask`. Clobbers TAG. */
 	branchUnlessMatchAt(
 		flags: General,
 		mask: bigint,
@@ -238,8 +246,13 @@ export interface Machine<Relocation = unknown> {
 	// An index counts elements in its low 32 bits, unsigned. The upper half may hold a tag,
 	// since a boxed key arrives as it is. The index and a loaded result may be in TAG, and an
 	// index there keeps its low 32 bits. No other operand may be, which each machine refuses.
-	/** Clobbers TAG. */
-	loadIndexed64(to: General, base: General, index: General): void;
+	/** Clobbers TAG. `zeroExtendedIndex` promises the index's upper half is clear. */
+	loadIndexed64(
+		to: General,
+		base: General,
+		index: General,
+		zeroExtendedIndex?: true,
+	): void;
 	/** Clobbers TAG. */
 	storeIndexed64(from: General, base: General, index: General): void;
 	/** 8- and 16-bit kinds extend to 32 bits by their sign. Clobbers TAG. */

@@ -87,18 +87,16 @@ export function emitDispatch(
 		asm.branch64("ne", TAG, T0, miss);
 	}
 	asm.load32(TAG, cell, FUNCTION_INDEX_OFFSET);
-	asm.load32(T0, VM, VM_CALL_ENTRY_COUNT_OFFSET);
-	asm.branch32("hs", TAG, T0, miss);
+	asm.branch32At("hs", TAG, VM, VM_CALL_ENTRY_COUNT_OFFSET, T0, miss);
 	asm.load64(T0, VM, VM_CALL_ENTRIES_OFFSET);
-	asm.loadIndexed64(T0, T0, TAG);
+	asm.loadIndexed64(T0, T0, TAG, true);
 	asm.branchZero64(T0, true, miss);
 	asm.load64(cell, cell, FUNCTION_ENVIRONMENT_OFFSET);
 	enter();
 	asm.bind(builtin);
 	asm.branch32Immediate("ne", TAG, heapType.nativeFunction, asm.near(exotic));
 	asm.branch32Immediate("lt", count, ~NATIVE_DIRECT_ARGUMENTS, miss);
-	asm.load8(TAG, cell, NATIVE_HAS_DIRECT_OFFSET);
-	asm.branchZero32(TAG, true, miss);
+	asm.branchByteAt(cell, NATIVE_HAS_DIRECT_OFFSET, false, miss);
 	asm.load64(T0, cell, realms ? RealmNativeFunction.direct : NATIVE_DIRECT_OFFSET);
 	enter();
 	if (bound) {
@@ -151,10 +149,9 @@ function boundDispatch(
 		asm.branch64("ne", scratch, T0, miss);
 	}
 	asm.load32(scratch, TAG, FUNCTION_INDEX_OFFSET);
-	asm.load32(T0, VM, VM_CALL_ENTRY_COUNT_OFFSET);
-	asm.branch32("hs", scratch, T0, miss);
+	asm.branch32At("hs", scratch, VM, VM_CALL_ENTRY_COUNT_OFFSET, T0, miss);
 	asm.load64(T0, VM, VM_CALL_ENTRIES_OFFSET);
-	asm.loadIndexed64(T0, T0, scratch);
+	asm.loadIndexed64(T0, T0, scratch, true);
 	asm.branchZero64(T0, true, miss);
 
 	asm.load32(scratch, bound, BoundFunction.count);

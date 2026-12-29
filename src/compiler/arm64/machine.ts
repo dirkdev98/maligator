@@ -346,6 +346,18 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.#branchOn(any ? Cond.NE : Cond.EQ, to);
 	}
 
+	branch32At(
+		relation: Relation,
+		a: General,
+		base: General,
+		offset: number,
+		temp: General,
+		to: Label,
+	): void {
+		this.load32(temp, base, offset);
+		this.branch32(relation, a, temp, to);
+	}
+
 	branch64At(
 		relation: Relation,
 		a: General,
