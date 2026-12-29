@@ -286,6 +286,29 @@ function headerConstants(header: string): Set<string> {
 	return new Set(names);
 }
 
+/**
+ * Which kept helpers their entries can't call, by what `header` declares of them. An entry
+ * moves the first operand itself and leaves the others in the registers of the C convention
+ * for integers, so an operand on the stack or in another register would get lost.
+ */
+function keptProblems(header: string): Array<string> {
+	const code = header.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, "").replace(/\s+/g, " ");
+	return abi.KEPT_HELPERS.flatMap((symbol) => {
+		const name = symbol.slice(1);
+		const declared = new RegExp(`(\\w+) ${name}\\(([^()]*)\\);`).exec(code);
+		if (declared === null) return [`${name} keeps registers, but is not declared`];
+		const [vm, ...operands] = declared[2]!.trim().split(/ ?, ?/);
+		return /^(?:void|bool|int32_t|MalValue)$/.test(declared[1]!) &&
+			vm === "MalVm *vm" &&
+			operands.length <= 5 &&
+			operands.every((operand) =>
+				/^(?:(?:MalValue|int32_t|uint32_t|MalPocNative) |[\w ]+ \*)\w+$/.test(operand),
+			)
+			? []
+			: [`${name} keeps registers, but is ${declared[0]}`];
+	});
+}
+
 function difference(left: ReadonlySet<string>, right: ReadonlySet<string>) {
 	return [...left].filter((name) => !right.has(name));
 }
@@ -466,7 +489,7 @@ function keptAssembly(): ReadonlyArray<string> {
 export function compilerAbiAssertions(header: string): string {
 	const declared = headerConstants(header);
 	const asserted = new Set<string>();
-	const problems: Array<string> = [];
+	const problems = keptProblems(header);
 
 	function assertion(name: string, value: Constant, expression: string | undefined) {
 		if (expression === undefined) {

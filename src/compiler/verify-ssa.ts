@@ -353,13 +353,7 @@ function verifyBlock(
 					verifyOperand(ir, homes, tree, value, index, block);
 			}
 		}
-		verifyRule(ir, index, code, inA, inB, inC, resumption);
-		if (
-			code === Op.IsCallee &&
-			inC === CalleeTest.found &&
-			!isFound(ir, tree, index, block)
-		)
-			failure(ir, `v${index}: nothing found that v${inB} is callee ${inA}`);
+		verifyRule(ir, index, code, inA, inB, inC, resumption, tree, block);
 		for (
 			let classes = CENSUS_CLASSES[code === Op.Runtime ? LAST_OP + 1 + inA : code]!;
 			classes !== 0;
@@ -399,9 +393,41 @@ function verifyOperand(
 	failure(ir, `v${index}: operand v${value} does not dominate its use`);
 }
 
+/** Whether every way to `block` passes a test that `asks` accepts and that held. */
+function isPast(
+	ir: FamilyIr,
+	tree: DominatorTree | undefined,
+	block: number,
+	asks: (test: number) => boolean,
+): boolean {
+	const { op, a, b, blocks, blockStart } = ir;
+	for (let from = 0; from < blocks; from++) {
+		const last = blockStart[from + 1]! - 1;
+		if (
+			op[last] === Op.Branch &&
+			asks(a[last]!) &&
+			(tree === undefined || dominates(tree, b[last]!, block)) &&
+			hasOneWayIn(ir, b[last]!)
+		)
+			return true;
+	}
+	return false;
+}
+
+function hasOneWayIn({ op, a, b, c, blocks, blockStart }: FamilyIr, block: number) {
+	let ways = 0;
+	for (let from = 0; from < blocks; from++) {
+		const last = blockStart[from + 1]! - 1;
+		if (op[last] === Op.Jump) ways += a[last] === block ? 1 : 0;
+		else if (op[last] === Op.Branch || op[last] === Op.Check)
+			ways += (b[last] === block ? 1 : 0) + (c[last] === block ? 1 : 0);
+	}
+	return ways === 1;
+}
+
 /**
  * Whether what an `IsCallee` takes for granted was found on every way to it: by the read that
- * gave the function, or by a test that a block which dominates `block` was entered for.
+ * gave the function, or by a test.
  */
 function isFound(
 	ir: FamilyIr,
@@ -409,22 +435,38 @@ function isFound(
 	index: number,
 	block: number,
 ): boolean {
-	const { op, a, b, c, blockStart } = ir;
+	const { op, a, b, c } = ir;
 	const value = b[index]!;
 	if (op[value] === Op.MethodRead) return c[ir.operands[b[value]! + 2]!] === a[index];
-	for (let last = 0; last < blockStart[block]!; last++) {
-		const test = a[last]!;
-		if (
-			op[last] === Op.Branch &&
+	return isPast(
+		ir,
+		tree,
+		block,
+		(test) =>
 			op[test] === Op.IsCallee &&
 			c[test] === CalleeTest.calls &&
 			a[test] === a[index] &&
-			b[test] === value &&
-			(tree === undefined || dominates(tree, b[last]!, block))
-		)
-			return true;
-	}
-	return false;
+			b[test] === value,
+	);
+}
+
+/** Whether every way to `block` finds that `view` is of the kind and that `asks` was asked. */
+function isViewed(
+	ir: FamilyIr,
+	tree: DominatorTree | undefined,
+	block: number,
+	view: number,
+	kind: number,
+	asks: (asked: number) => boolean,
+): boolean {
+	const { op, a, b, c } = ir;
+	return isPast(
+		ir,
+		tree,
+		block,
+		(test) =>
+			op[test] === Op.IsView && a[test] === view && b[test] === kind && asks(c[test]!),
+	);
 }
 
 function isVector(ir: FamilyIr, value: number): boolean {
@@ -440,6 +482,8 @@ function verifyRule(
 	b: number,
 	c: number,
 	resumption: Resumption,
+	tree: DominatorTree | undefined,
+	block: number,
 ): void {
 	const isResumable = resumption !== NEVER_RESUMES;
 	switch (op) {
@@ -463,6 +507,8 @@ function verifyRule(
 			break;
 		case Op.IsCallee:
 			if (!inRange(c, 3)) failure(ir, `v${index}: callee test ${c}`);
+			if (c === CalleeTest.found && !isFound(ir, tree, index, block))
+				failure(ir, `v${index}: nothing found that v${b} is callee ${a}`);
 			break;
 		case Op.ModuleRead:
 			if (b === -1 ? c >= 0 : !inRange(b, ir.names.length))
@@ -587,6 +633,56 @@ function verifyRule(
 				failure(ir, `v${index}: built-in ${a} with ${c} arguments`);
 			break;
 		case Op.IsView:
+		case Op.IsCursor:
+		case Op.ViewBase:
+		case Op.ViewLength:
+		case Op.LengthRead:
+		case Op.AccessorRead:
+		case Op.AccessorCall:
+		case Op.FieldSlot:
+		case Op.Fields:
+		case Op.SiteMethod:
+		case Op.MethodHome:
+		case Op.MethodRead:
+		case Op.FieldRead:
+		case Op.FieldWrite:
+		case Op.PresentRead:
+		case Op.ViewRead:
+		case Op.ViewWrite:
+			verifyFound(ir, index, op, a, b, c, tree, block);
+			break;
+		case Op.IsEmpty:
+			// Code that guesses has no value for it, only a way to go on.
+			if (
+				b === 1 &&
+				(ir.op[ir.op[a] === Op.GuessNumber ? ir.a[a]! : a] !== Op.PresentRead ||
+					ir.op[index + 1] !== Op.Branch ||
+					ir.a[index + 1] !== index)
+			)
+				failure(ir, `v${index}: v${a} found not to be missing`);
+			break;
+		default:
+			break;
+	}
+}
+
+/**
+ * Checks the tests of the guard before a fast loop, and what is only right where they passed.
+ * Few families have any, and engines optimize a function again for each case that they meet
+ * late, so these don't share one with the operations that every family has.
+ */
+function verifyFound(
+	ir: FamilyIr,
+	index: number,
+	op: number,
+	a: number,
+	b: number,
+	c: number,
+	tree: DominatorTree | undefined,
+	block: number,
+): void {
+	switch (op) {
+		case Op.IsView:
 			if (
 				!(b === DATA_VIEW ? ir.fixedBuiltins && c === 0 : isViewKind(b)) ||
 				!inRange(c, 8) ||
@@ -609,10 +705,34 @@ function verifyRule(
 				(c !== 0 && (c !== ViewTest.holes || b !== ARRAY_VIEW))
 			)
 				failure(ir, `v${index}: what a view of kind ${b} has, with ${c}`);
+			// Where the test allowed for missing elements, a base has to say so too.
+			if (
+				!isViewed(
+					ir,
+					tree,
+					block,
+					a,
+					b,
+					(asked) => (asked & ViewTest.holes) === c || (op === Op.ViewLength && c === 0),
+				)
+			)
+				failure(ir, `v${index}: nothing found that v${a} is of kind ${b}, with ${c}`);
 			break;
 		case Op.LengthRead:
 			if (ir.op[c] !== Op.ViewLength || ir.a[c] !== a || ir.c[c] !== 0)
 				failure(ir, `v${index}: length of v${a} as v${c} found it`);
+			if (
+				ir.b[c]! > ARRAY_VIEW &&
+				!isViewed(
+					ir,
+					tree,
+					block,
+					a,
+					ir.b[c]!,
+					(asked) => (asked & ViewTest.length) !== 0,
+				)
+			)
+				failure(ir, `v${index}: nothing found of how v${a} reads its length`);
 			break;
 		case Op.AccessorRead:
 			if (
@@ -694,16 +814,6 @@ function verifyRule(
 				failure(ir, `v${index}: store to v${a} at v${slot} from v${fields}`);
 			break;
 		}
-		case Op.IsEmpty:
-			// Code that guesses has no value for it, only a way to go on.
-			if (
-				b === 1 &&
-				(ir.op[ir.op[a] === Op.GuessNumber ? ir.a[a]! : a] !== Op.PresentRead ||
-					ir.op[index + 1] !== Op.Branch ||
-					ir.a[index + 1] !== index)
-			)
-				failure(ir, `v${index}: v${a} found not to be missing`);
-			break;
 		case Op.PresentRead: {
 			const [view, , base, length] = ir.operands.subarray(b, b + c);
 			if (
@@ -745,6 +855,12 @@ function verifyRule(
 				(op === Op.ViewWrite && sparse)
 			)
 				failure(ir, `v${index}: access to v${view} of kind ${a} with ${c} operands`);
+			if (
+				op === Op.ViewWrite &&
+				a === ARRAY_VIEW &&
+				!isViewed(ir, tree, block, view, a, (asked) => (asked & ViewTest.stores) !== 0)
+			)
+				failure(ir, `v${index}: nothing found that v${view} can be stored to`);
 			break;
 		}
 		default:

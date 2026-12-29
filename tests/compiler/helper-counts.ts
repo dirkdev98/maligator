@@ -93,23 +93,37 @@ export function redirectHelpers(
 	return object;
 }
 
-const X64_LOST_IN_CALLS = {
-	general: ["rax", "r10", "r11"],
-	double: [5, 6, 7, 8, 9, 10, 11],
+/** The registers that a call may change and that hold no argument of any helper. */
+const LOST_IN_CALLS = {
+	arm64: { general: range(8, 16), double: range(16, 32) },
+	x64: { general: ["rax", "r10", "r11"], double: range(5, 12) },
 };
 /** The argument registers a helper with only the VM as its argument does not take. */
-const X64_UNUSED_BY_ENTER = {
-	general: ["rsi", "rdx", "rcx", "r8", "r9"],
-	double: [0, 1, 2, 3, 4],
+const UNUSED_BY_ENTER = {
+	arm64: { general: range(1, 8), double: range(0, 8) },
+	x64: { general: ["rsi", "rdx", "rcx", "r8", "r9"], double: range(0, 5) },
 };
+
+function range(from: number, to: number): Array<number> {
+	return Array.from({ length: to - from }, (_, index) => from + index);
+}
+
 /**
- * Overwrites registers that a call may change and that hold no argument, since a helper
- * that happens to leave one alone hides a value its caller should have saved.
+ * Overwrites registers whose values a call may lose, since a helper that happens to leave
+ * one alone hides a value its caller should have saved.
  */
-const overwrite = ({ general, double }: typeof X64_LOST_IN_CALLS) => [
-	...double.map((register) => `pcmpeqd %xmm${register}, %xmm${register}`),
-	...general.map((register) => `movq $-1, %${register}`),
-];
+function overwrite(target: "arm64" | "x64", registers: typeof LOST_IN_CALLS) {
+	const { general, double } = registers[target];
+	return target === "x64"
+		? [
+				...double.map((register) => `pcmpeqd %xmm${register}, %xmm${register}`),
+				...general.map((register) => `movq $-1, %${register}`),
+			]
+		: [
+				...double.map((register) => `movi d${register}, #0xffffffffffffffff`),
+				...general.map((register) => `mov x${register}, #-1`),
+			];
+}
 
 /** Tail trampolines preserve the helper's arguments, return address and stack alignment. */
 export function helperCountObjects(directory: string, target: PackTarget): Array<string> {
@@ -145,8 +159,15 @@ export function helperCountObjects(directory: string, target: PackTarget): Array
 					const preserving = entrySymbol !== machSymbol;
 					const entry = wrapped(symbol, prefix);
 					const offset = index * 8;
+					const machine = target === "x86_64-unknown-linux-gnu" ? "x64" : "arm64";
+					const lost = preserving
+						? []
+						: [
+								...overwrite(machine, LOST_IN_CALLS),
+								...(name === "enter" ? overwrite(machine, UNUSED_BY_ENTER) : []),
+							];
 					const increment =
-						target === "x86_64-unknown-linux-gnu"
+						machine === "x64"
 							? [
 									`incq ${table}+${offset}(%rip)`,
 									...(name === "runtime"
@@ -156,10 +177,7 @@ export function helperCountObjects(directory: string, target: PackTarget): Array
 												"incq (%r11,%r10,8)",
 											]
 										: []),
-									...(preserving ? [] : overwrite(X64_LOST_IN_CALLS)),
-									...(name === "enter" && !preserving
-										? overwrite(X64_UNUSED_BY_ENTER)
-										: []),
+									...lost,
 									`jmp ${symbol}`,
 								]
 							: [
@@ -177,6 +195,7 @@ export function helperCountObjects(directory: string, target: PackTarget): Array
 												"str x17, [x16]",
 											]
 										: []),
+									...lost,
 									`b ${symbol}`,
 								];
 					return [`.globl ${entry}`, `${entry}:`, ...increment].join("\n");

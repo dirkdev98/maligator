@@ -2221,7 +2221,7 @@ function encode<Relocation>(
 	};
 	const emitSharedBodies = () => {
 		if (shared.named.used)
-			// In: ARG1 the receiver, ARG2 the row of the name and its site.
+			// In: RET the receiver, ARG2 the row of the name and its site.
 			emitSharedCall(shared.named, () => {
 				asm.loadFrame(TAG, stateSlot);
 				asm.constant32(ARG3, SITE_SIZE);
@@ -2231,13 +2231,13 @@ function encode<Relocation>(
 				asm.add64Shifted(ARG2, TAG, ARG2, Math.log2(NAME_SIZE));
 			});
 		if (shared.element.used)
-			// In: ARG1 the receiver, ARG2 the key, ARG4 where the state of the site is.
+			// In: RET the receiver, ARG2 the key, ARG4 where the state of the site is.
 			emitSharedCall(shared.element, () => {
 				asm.loadFrame(ARG3, stateSlot);
 				asm.add64(ARG3, ARG3, ARG4);
 			});
 		if (shared.string.used)
-			// In: ARG1 which of the distinct strings.
+			// In: RET which of the distinct strings.
 			emitSharedCall(shared.string, (first) => {
 				stateAddress(ARG2, sites.strings.state);
 				siteAddress(TAG, sites.strings.offset);
@@ -2245,7 +2245,7 @@ function encode<Relocation>(
 				asm.add64Shifted(first, TAG, first, Math.log2(NAME_SIZE));
 			});
 		if (shared.uninitialized.used)
-			// In: ARG1 the name.
+			// In: RET the name.
 			emitSharedCall(shared.uninitialized, () => {});
 	};
 	/** Emits `code` after the current version's blocks, for the same operation and handler. */

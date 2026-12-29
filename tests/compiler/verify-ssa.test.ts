@@ -1,9 +1,10 @@
 import { expect, test } from "vitest";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
-import { countOf, FamilyFlag, Op } from "../../src/compiler/ir.ts";
+import { countOf, FamilyFlag, Op, ViewTest } from "../../src/compiler/ir.ts";
+import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
-import { sha256 } from "./program.ts";
+import { planUse, sha256 } from "./program.ts";
 
 function familyOf(source: string) {
 	return analyzeModule("main.js", "dependency", source, { digest: sha256 }).family("f");
@@ -65,4 +66,45 @@ test("rejects a family that nothing counted", () => {
 	expect(() => verifySsa({ ...ir, census: new Int32Array(0) })).toThrow(
 		"the census is missing",
 	);
+});
+
+const STORES = `export function use(to, n) {
+	for (let i = 0; i < n; i++) to[i] = i
+	return to
+}`;
+const MEASURES = `export function use(n) {
+	const a = new Float64Array(n)
+	for (let i = 0; i < a.length; i++) a[i] = i
+	return a
+}`;
+
+/** Makes the first guard of a fast loop ask `asked` of its view instead. */
+const asking = (asked: number) => (ir: FamilyIr) => ({
+	...ir,
+	c: ir.c.with(ir.op.indexOf(Op.IsView), asked),
+});
+
+test.each<readonly [string, string, (ir: FamilyIr) => FamilyIr, message: string]>([
+	["stores to an Array that may be frozen", STORES, asking(0), "can be stored to"],
+	[
+		"takes elements that may be missing for present",
+		STORES,
+		asking(ViewTest.holes),
+		"is of kind",
+	],
+	["reads a length that may not be the array's own", MEASURES, asking(0), "its length"],
+	[
+		"is entered when the guard fails",
+		STORES,
+		(ir) => {
+			const branch = ir.op.indexOf(Op.IsView) + 1;
+			const [passed, failed] = [ir.b[branch]!, ir.c[branch]!];
+			return { ...ir, b: ir.b.with(branch, failed), c: ir.c.with(branch, passed) };
+		},
+		"is of kind",
+	],
+])("rejects a fast loop that %s", (_, source, broken, message) => {
+	const { ir } = planUse({ "main.js": source });
+	verifySsa(ir);
+	expect(() => verifySsa(broken(ir))).toThrow(message);
 });
