@@ -148,11 +148,21 @@ export interface ModuleConstant {
  */
 export type UseAt = readonly [line: number, column: number, why?: string];
 
+/** A function and the bindings that it reads from the vector it is made with. */
+export type CapturedReads = readonly [family: string, bindings: ReadonlyArray<string>];
+
 /** Declaration answers needed to open one family from a summary hit. */
 export interface FamilyReconstruction {
 	readonly revisits: number;
 	readonly sites?: CallSites | undefined;
-	readonly callbacks?: ReadonlyArray<string> | undefined;
+	/** The calls that gave way to the body of their function. */
+	readonly placed?: ReadonlyArray<readonly [call: number, family: string]> | undefined;
+	/** What placing them left of its growth. */
+	readonly growth?: Growth | undefined;
+	/** Whether it runs in others alone, so that its own body is gone. */
+	readonly inlined?: true | undefined;
+	/** By function that it makes: what that reads from its vector. */
+	readonly reads?: ReadonlyArray<CapturedReads> | undefined;
 	/** Changed capture reads as triples of operation, final slot and excluded kinds. */
 	readonly captures?: ReadonlyArray<number> | undefined;
 	/** Successful context reads and their proven kind sets. */

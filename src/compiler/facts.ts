@@ -1119,7 +1119,7 @@ interface ResolvedTarget {
 	readonly symbol: string;
 	/** Whether code has to compare the function it loaded with the callee. */
 	readonly guarded: boolean;
-	/** The result holds on both sides of the dispatch guard. */
+	/** The value that it loads can be no other function, whose environment it still supplies. */
 	readonly certain?: true;
 	/** The part of the result the family uses, when it is known. */
 	readonly result?: ResultFact;
@@ -1272,7 +1272,7 @@ function resolveRequest(
 		// Its name and the module's role make up the symbol.
 		symbol: at.families.get(family)!.symbol,
 		guarded: exact !== true,
-		...(certain && result !== undefined ? { certain } : {}),
+		...(certain ? { certain } : {}),
 		...(result === undefined ? {} : { result }),
 		...(entry === undefined ? {} : { entry }),
 		...(copy === undefined ? {} : { copy }),

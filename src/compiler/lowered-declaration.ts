@@ -7,8 +7,7 @@ import type {
 	ImportRecord,
 	UseAt,
 } from "./analyzed-module.ts";
-import { inlineCallbacks } from "./callback-loops.ts";
-import type { CallbackPositions, WithCallbacks } from "./callback-loops.ts";
+import type { PlacedPosition, PlacedPositions, WithBodies } from "./body-writer.ts";
 import { describeCalls } from "./calls.ts";
 import type { CallSites, DeclaredFamily, FamilyCalls } from "./calls.ts";
 import {
@@ -27,6 +26,7 @@ import { COMMONJS_WRAPPER, ENTRY_LAUNCHER, familySymbol, MODULE_BODY } from "./g
 import type { ModuleRole } from "./graph.ts";
 import {
 	canonicalBytes,
+	compact,
 	familyIr,
 	FamilyFlag,
 	GlobalRead,
@@ -35,10 +35,12 @@ import {
 	isDeclaredCell,
 	mayThrow,
 	namedKind,
+	NO_SOURCE,
 	Op,
-	READ_CONTEXT,
+	PLACED_POSITIONS,
 	positionRow,
-	sourceOffsetOf,
+	READ_CONTEXT,
+	toGraph,
 	visitClosures,
 } from "./ir.ts";
 import type { FamilyIr, PositionTable } from "./ir.ts";
@@ -54,9 +56,11 @@ import {
 	NODE_HOST_NAMESPACE,
 } from "./node-host.ts";
 import { optimize } from "./optimize.ts";
+import { placeBodies, placeCalls, waitsForOthers } from "./placements.ts";
+import type { PlacedFamily } from "./placements.ts";
 import { RUNTIME } from "./runtime-operations.ts";
 import { describeFlow, positionOf } from "./value-flow.ts";
-import type { DescribedFlow, NamedUse, ValueFlow } from "./value-flow.ts";
+import type { DescribedFlow, NamedUse, Placing, ValueFlow } from "./value-flow.ts";
 import { ANY } from "./value-types.ts";
 
 export interface LoweredFamily {
@@ -115,6 +119,8 @@ export type LoweredSummary = Omit<FamilySummary, "origin">;
 
 export interface OptimizedFamily {
 	readonly ir: FamilyIr;
+	/** Whether it is still to be optimized, since other functions may run in it. */
+	readonly waits: boolean;
 	readonly revisits: number;
 	readonly growth: Growth;
 	readonly callbackGrowth: Growth;
@@ -129,7 +135,9 @@ export function optimizeFamily(
 	FamilyAnalysis.verify(ir);
 	lap?.("verify");
 	const revisits = OptionalRevisits.of(ir, limits);
-	const result = shareVectors(optimize(ir, { revisits }));
+	const waits = waitsForOthers(ir);
+	// A body can run in every function that is made with the vector of its own.
+	const result = shareVectors(waits ? ir : optimize(ir, { revisits }));
 	lap?.("optimize");
 	if (result !== ir) {
 		FamilyAnalysis.verify(result);
@@ -139,12 +147,48 @@ export function optimizeFamily(
 	const callbackGrowth =
 		ir.closures.length === 0 || hasLoop(ir) ? growth : growthLimit(ir, limits, true);
 	lap?.("optimize");
-	return { ir: result, revisits: revisits.left, growth, callbackGrowth };
+	return { ir: result, waits, revisits: revisits.left, growth, callbackGrowth };
 }
 
 const NO_FLOW: DescribedFlow = { flow: undefined, global: [], intl: [], methods: [] };
 const POSITION_KINDS = Object.values(PositionName);
-const NO_CALLBACK_POSITIONS: CallbackPositions = new Map();
+
+/** The first family, and those that it and the others make. */
+function reachableFrom(
+	first: string,
+	families: ReadonlyMap<string, FamilyIr>,
+): ReadonlySet<string> {
+	const reachable = new Set([first]);
+	for (const family of reachable) {
+		const ir = families.get(family)!;
+		visitClosures(ir, (site) => reachable.add(ir.closures[ir.a[site]!]!));
+	}
+	return reachable;
+}
+
+/**
+ * A function that no code makes or calls any more, since it runs in others. A trace of those
+ * still shows its name and reads its table, which come with its code.
+ */
+function withoutBody(ir: FamilyIr): FamilyIr {
+	const graph = toGraph(ir);
+	const nothing = graph.op.push(Op.Undefined) - 1;
+	const leaves = graph.op.push(Op.Return) - 1;
+	graph.a.push(0, nothing);
+	graph.b.push(0, 0);
+	graph.c.push(0, 0);
+	graph.position.push(NO_SOURCE, NO_SOURCE);
+	graph.blocks.splice(0, graph.blocks.length, [nothing, leaves]);
+	graph.edges.splice(0, graph.edges.length, []);
+	return compact(graph);
+}
+
+/** The source offset of a position, also of one in a body from another function. */
+function offsetAt(position: number, placed: PlacedPositions = []): number {
+	return position < PLACED_POSITIONS
+		? position
+		: placed[position - PLACED_POSITIONS]!.offset;
+}
 
 /**
  * Verifies, optimizes and describes the families of a declaration. Capture vectors
@@ -179,72 +223,75 @@ export function optimizeDeclaration(
 		optional.set(name, new OptionalRevisits(family.revisits));
 		growth.set(name, family.growth);
 	}
-	const created = new Set<string>();
-	const reachable = [unit.name];
-	for (const family of reachable) {
-		const ir = optimized.get(family)!;
-		visitClosures(ir, (index) => {
-			const child = ir.closures[ir.a[index]!]!;
-			if (created.has(child)) return;
-			created.add(child);
-			reachable.push(child);
-		});
-	}
-
-	// A closure comes after the function that makes it, and may itself take the body of a
-	// callback before it goes into that function.
-	const callbacks = new Map<string, CallbackPositions>();
-	const callbackInputs = new Map<string, ReadonlyArray<string>>();
-	for (const name of [...reachable].reverse()) {
-		let read: Set<string> | undefined;
-		const inlined = inlineCallbacks(
-			optimized.get(name)!,
-			(family) => {
-				const ir = optimized.get(family);
-				if (ir === undefined) return undefined;
-				if (recordsReconstruction) (read ??= new Set()).add(family);
-				return { ir, callbacks: callbacks.get(family) ?? NO_CALLBACK_POSITIONS };
-			},
-			{
-				callback: limits.callback,
-				// A function that runs a callback itself has the loop of the method.
-				growth: local.get(name)!.callbackGrowth,
-				revisits: optional.get(name)!,
-			},
+	let reachable = reachableFrom(unit.name, optimized);
+	let placed: ReadonlyMap<string, PlacedFamily> | undefined;
+	/** What runs in other functions alone, as it was. */
+	const inlined = new Map<string, FamilyIr>();
+	if (reachable.size > 1 || local.get(unit.name)!.waits) {
+		placed = placeBodies(
+			new Map(
+				Array.from(reachable, (name) => [
+					name,
+					{
+						ir: optimized.get(name)!,
+						waits: local.get(name)!.waits,
+						owner: unit.families.get(name)!.owner,
+						// A function that runs a callback itself has the loop of the method.
+						growth: local.get(name)!.callbackGrowth,
+						revisits: optional.get(name)!,
+					},
+				]),
+			),
+			limits,
 		);
-		if (inlined === undefined) continue;
-		callbacks.set(name, inlined.callbacks);
-		if (read !== undefined) callbackInputs.set(name, [...read]);
-		growth.set(name, inlined.growth);
 		lap?.("optimize");
-		FamilyAnalysis.verify(inlined.ir);
+		for (const [name, { ir, growth: left }] of placed) {
+			FamilyAnalysis.verify(ir);
+			optimized.set(name, ir);
+			if (left !== undefined) growth.set(name, left);
+		}
 		lap?.("verify");
-		optimized.set(name, inlined.ir);
+	}
+	if (placed !== undefined && placed.size > 0) {
+		reachable = reachableFrom(unit.name, optimized);
+		for (const name of reachable)
+			for (const { family } of placed.get(name)?.placed ?? [])
+				if (!reachable.has(family) && !inlined.has(family)) {
+					inlined.set(family, optimized.get(family)!);
+					optimized.set(family, withoutBody(optimized.get(family)!));
+				}
 	}
 	const beforeVectors = recordsReconstruction ? new Map(optimized) : undefined;
 	const ownerOf = (name: string) => unit.families.get(name)!.owner;
 	for (const name of reachable) layOutVectors(name, optimized);
 	// A maker can store what it read from a cell, so the vectors take their kinds again once
 	// the cells have theirs.
-	if (layOutContextKinds(optimized, reachable, ownerOf))
+	const makersFirst = [...reachable];
+	if (layOutContextKinds(optimized, makersFirst, ownerOf))
 		for (const name of reachable) layOutVectors(name, optimized);
-	if (checksAnswers()) checkCaptureKinds(optimized, reachable, ownerOf);
-	observeCopyKinds(optimized, reachable);
+	if (checksAnswers()) checkCaptureKinds(optimized, makersFirst, ownerOf);
+	observeCopyKinds(optimized, makersFirst);
 	lap?.("optimize");
 
 	const kept = new Map<string, DeclaredFamily>();
 	for (const [name, { owner }] of unit.families) {
 		const ir = optimized.get(name)!;
-		if (ir.kind === "closure" && !created.has(name)) continue;
+		if (ir.kind === "closure" && !reachable.has(name) && !inlined.has(name)) continue;
 		kept.set(name, { ir, owner, revisits: optional.get(name)! });
 	}
 	const described = describesCalls ? describeCalls(kept) : undefined;
 	lap?.("calls");
-	const place = (position: number) =>
-		relativePosition(lineStarts, unit.origin, sourceOffsetOf(position));
+	const placeOf: Placing = (position, family) =>
+		relativePosition(
+			lineStarts,
+			unit.origin,
+			offsetAt(position, placed?.get(family)?.placed),
+		);
 	// What a program does with the global object and `Intl` selects its installers. A
 	// running program has them already.
-	const objects = runtimeSource ? NO_FLOW : describeFlow(kept, place, mutablePrimordials);
+	const objects = runtimeSource
+		? NO_FLOW
+		: describeFlow(kept, placeOf, mutablePrimordials);
 	lap?.("flow");
 	const [standing] = kept.keys();
 
@@ -259,7 +306,14 @@ export function optimizeDeclaration(
 			optimized.delete(name);
 			continue;
 		}
-		const table = positionTable(ir, unit, family, inputs, callbacks.get(name));
+		// The trace of what runs in another function reads the names of its calls here.
+		const table = positionTable(
+			inlined.get(name) ?? ir,
+			unit,
+			family,
+			inputs,
+			placed?.get(name)?.placed,
+		);
 		positions.set(name, table);
 		lap?.("positions");
 		const calls = described?.get(name);
@@ -275,7 +329,7 @@ export function optimizeDeclaration(
 			global: objects.global.filter(({ family }) => family === name),
 			intl: objects.intl.filter(({ family }) => family === name),
 			methods: objects.methods.filter(({ family }) => family === name),
-			place,
+			place: (position: number) => placeOf(position, name),
 			flow: name === standing ? objects.flow : undefined,
 		};
 		const sites = calls?.sites ?? [];
@@ -320,7 +374,8 @@ export function optimizeDeclaration(
 				beforeVectors?.get(name) ?? family.ir,
 				left.revisits,
 				sites,
-				callbackInputs.get(name),
+				placed?.get(name),
+				inlined.has(name),
 				uses,
 			);
 		summaries.push(summary);
@@ -342,7 +397,8 @@ function reconstructionOf(
 	before: FamilyIr,
 	revisits: number,
 	sites: CallSites,
-	callbacks: ReadonlyArray<string> | undefined,
+	placed: PlacedFamily | undefined,
+	inlined: boolean,
 	uses: ObjectUses,
 ): FamilyReconstruction {
 	const captures: Array<number> = [];
@@ -368,7 +424,10 @@ function reconstructionOf(
 	return {
 		revisits,
 		sites: orNone(sites),
-		callbacks,
+		placed: orNone(placed?.calls ?? []),
+		growth: placed?.growth,
+		inlined: inlined || undefined,
+		reads: orNone(placed?.reads ?? []),
 		captures: orNone(captures),
 		contextKinds: ir.contextKinds === undefined ? undefined : [...ir.contextKinds],
 		vectors: orNone(vectors),
@@ -378,7 +437,7 @@ function reconstructionOf(
 	};
 }
 
-/** The recorded callback inputs are closed under callbacks, without the other closures of a maker. */
+/** The families whose bodies run in one, and in those, without the others that a maker has. */
 export function reconstructionInputs(
 	name: string,
 	summaries: ReadonlyMap<string, LoweredSummary>,
@@ -387,8 +446,8 @@ export function reconstructionInputs(
 	const needed = new Set<string>();
 	const children = new Map<string, Set<string>>();
 	for (const body of pending) {
-		for (const child of summaries.get(body)?.reconstruction?.callbacks ?? [])
-			pending.add(child);
+		for (const [, callee] of summaries.get(body)?.reconstruction?.placed ?? [])
+			pending.add(callee);
 		for (let family: string | null | undefined = body; family;) {
 			if (needed.has(family)) break;
 			needed.add(family);
@@ -415,34 +474,46 @@ export function reconstructFamily(
 	const { name, reconstruction } = expected;
 	const family = unit.families.get(name);
 	if (family === undefined || reconstruction === undefined) return undefined;
-	const bodies = new Map<string, WithCallbacks & { readonly growth: Growth }>();
-	// The walk joins children before makers, as callback bodies may themselves inline a child.
 	const local = unit.local?.();
-	for (const [family, own] of local ?? [])
-		if (summaries.get(family)?.reconstruction?.callbacks === undefined)
-			bodies.set(family, {
-				ir: own.ir,
-				callbacks: NO_CALLBACK_POSITIONS,
-				growth: own.growth,
-			});
-	for (const family of unit.families.keys()) {
-		if (bodies.has(family)) continue;
-		const recorded = summaries.get(family)?.reconstruction?.callbacks;
-		if (recorded === undefined) continue;
+	const bodies = new Map<string, WithBodies | undefined>();
+	/** A family after the bodies of others were placed in it, those of their own first. */
+	const bodyOf = (family: string): WithBodies | undefined => {
+		if (bodies.has(family)) return bodies.get(family);
 		const own = local?.get(family);
-		if (own === undefined || recorded.some((child) => !bodies.has(child))) continue;
-		const result = inlineCallbacks(own.ir, (child) => bodies.get(child), {
-			callback: inputs.limits.callback,
-			growth: own.callbackGrowth,
-			revisits: new OptionalRevisits(own.revisits),
-		});
-		if (result !== undefined) bodies.set(family, result);
-	}
-	const body = bodies.get(name);
+		const recorded = summaries.get(family)?.reconstruction;
+		const calls = recorded?.placed;
+		const reads = new Map(
+			recorded?.reads?.map(([made, bindings]) => [made, new Set(bindings)]),
+		);
+		if (own === undefined || calls?.some(([, callee]) => bodyOf(callee) === undefined)) {
+			bodies.set(family, undefined);
+			return undefined;
+		}
+		const body =
+			calls === undefined && !own.waits
+				? { ir: own.ir, placed: [] }
+				: placeCalls(own.ir, calls ?? [], {
+						bodyOf: (callee) => bodyOf(callee)!,
+						readsOf: (made) => reads.get(made)!,
+						revisits: new OptionalRevisits(own.revisits),
+					});
+		bodies.set(family, body);
+		return body;
+	};
+	const body = bodyOf(name);
 	if (body === undefined) return undefined;
-	const ir = reconstructVectors(body.ir, reconstruction);
+	const ir = reconstructVectors(
+		reconstruction.inlined ? withoutBody(body.ir) : body.ir,
+		reconstruction,
+	);
 	if (ir === undefined) return undefined;
-	const positions = positionTable(ir, unit, family, inputs, body.callbacks);
+	const positions = positionTable(
+		reconstruction.inlined ? body.ir : ir,
+		unit,
+		family,
+		inputs,
+		body.placed,
+	);
 	const copy = copyableBody(
 		ir,
 		positions,
@@ -453,8 +524,11 @@ export function reconstructFamily(
 	if (copy !== undefined || calls?.copy !== undefined) calls = { ...calls, copy };
 	const callSites = reconstruction.sites ?? [];
 	const place = (position: number) =>
-		relativePosition(inputs.lineStarts, unit.origin, sourceOffsetOf(position));
-	const left = { revisits: reconstruction.revisits, growth: body.growth };
+		relativePosition(inputs.lineStarts, unit.origin, offsetAt(position, body.placed));
+	const left = {
+		revisits: reconstruction.revisits,
+		growth: reconstruction.growth ?? local!.get(name)!.growth,
+	};
 	const summary = summarize(
 		ir,
 		family.exported,
@@ -544,16 +618,16 @@ function positionTable(
 	unit: LoweredDeclaration,
 	{ initializers, names: spellings }: LoweredFamily,
 	{ id, role, lineStarts }: OptimizeDeclarationInputs,
-	callbacks: CallbackPositions | undefined,
+	placed: PlacedPositions = [],
 ): PositionTable {
-	const offsets = positionsOf(ir.length + 1);
+	const offsets = positionsOf(ir.length + 1 + placed.length);
 	let count = 0;
 	let isSorted = true;
 	const named: Array<Set<number> | undefined> = [];
 	if (ir.entry >= unit.start && ir.entry < unit.end) offsets[count++] = ir.entry;
 	for (let index = 0; index < ir.length; index++) {
 		const offset = ir.position[index]!;
-		const source = sourceOffsetOf(offset);
+		const source = offsetAt(offset, placed);
 		if (mayThrow(ir.op[index]!) && source >= unit.start && source < unit.end) {
 			if (count > 0 && offset < offsets[count - 1]!) isSorted = false;
 			offsets[count++] = offset;
@@ -561,10 +635,20 @@ function positionTable(
 		const kind = namedKind(ir, index);
 		if (kind !== undefined) (named[kind] ??= new Set()).add(offset);
 	}
+	if (placed.length > 0) {
+		// A trace goes on from a body to the call it took the place of, which is gone.
+		const listed = new Set(offsets.subarray(0, count));
+		for (const position of listed)
+			if (position >= PLACED_POSITIONS)
+				listed.add(placed[position - PLACED_POSITIONS]!.call);
+		count = 0;
+		for (const position of listed) offsets[count++] = position;
+		isSorted = false;
+	}
 	const kept: Array<number> = [];
 	const rows: Array<number> = [];
 	const names: Array<PositionTable["names"][number]> = [];
-	const copied: Array<{ symbol: string; call: number }> = [];
+	const copied: Array<PlacedPosition> = [];
 	if (!isSorted) offsets.subarray(0, count).sort();
 	let previous = -1;
 	// The next position is mostly on the line of the one before.
@@ -575,7 +659,7 @@ function positionTable(
 		const position = offsets[entry]!;
 		if (position === previous) continue;
 		previous = position;
-		const offset = sourceOffsetOf(position);
+		const offset = offsetAt(position, placed);
 		if (offset < lineStart || offset >= lineEnd) {
 			const located = locate(lineStarts, offset);
 			at = located.line;
@@ -585,30 +669,36 @@ function positionTable(
 		const line = at - unit.origin.line;
 		const column = relativeColumn(unit.origin, line, offset - lineStart);
 		if (line > POSITION_LIMIT || column > POSITION_LIMIT) continue;
-		const initializer = initializers.findLast(
-			({ start, end }) => offset >= start && offset < end,
-		);
-		const callback = callbacks?.get(position);
-		// The runtime looks up what a callback calls in the callback's own table.
-		if (callback === undefined) {
+		const body =
+			position < PLACED_POSITIONS ? undefined : placed[position - PLACED_POSITIONS]!;
+		// A function that an initializer calls is a frame of its own.
+		const initializer =
+			body === undefined
+				? initializers.findLast(({ start, end }) => offset >= start && offset < end)
+				: undefined;
+		// The runtime looks up what a placed body calls in the table of its own function.
+		if (body === undefined) {
 			for (const kind of POSITION_KINDS) {
 				const text = named[kind]?.has(position) ? spellings[kind].get(offset) : undefined;
 				if (text !== undefined) names.push({ row: kept.length, kind, text });
 			}
-		} else
-			copied.push({
-				symbol: familySymbol(id, role, callback.family),
-				call: callback.call,
-			});
+		} else copied.push(body);
 		kept.push(position);
 		rows.push(line, column | (initializer?.kind ?? 0));
 	}
 	const table = { offsets: new Int32Array(kept), rows: new Int32Array(rows), names };
 	if (copied.length === 0) return table;
+	const symbols = new Map<string, string>();
+	const symbolOf = (family: string) => {
+		let symbol = symbols.get(family);
+		if (symbol === undefined)
+			symbols.set(family, (symbol = familySymbol(id, role, family)));
+		return symbol;
+	};
 	return {
 		...table,
-		copied: copied.map(({ symbol, call }) => ({
-			symbol,
+		copied: copied.map(({ family, call }) => ({
+			symbol: symbolOf(family),
 			caller: positionRow(table, call) + 1,
 			constructs: false,
 		})),

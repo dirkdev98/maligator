@@ -3,9 +3,7 @@ import { dominatorTree } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
 import {
 	blockOf,
-	CALLBACK_POSITIONS,
 	compact,
-	COPIED_POSITIONS,
 	definesValue,
 	FamilyFlag,
 	familyIr,
@@ -20,6 +18,7 @@ import {
 	NO_SOURCE,
 	observeStructuralSkips,
 	Op,
+	PLACED_POSITIONS,
 	rewrittenOperations,
 	sameEdges,
 } from "./ir.ts";
@@ -1702,10 +1701,9 @@ export function rebasePositions(
 	place: (offset: number) => number,
 ): FamilyIr {
 	const rebase = (position: number) => {
-		if (position === NO_SOURCE || position >= COPIED_POSITIONS) return position;
-		if (position < CALLBACK_POSITIONS) return place(position);
-		const offset = place(position - CALLBACK_POSITIONS);
-		return offset === NO_SOURCE ? offset : offset + CALLBACK_POSITIONS;
+		return position === NO_SOURCE || position >= PLACED_POSITIONS
+			? position
+			: place(position);
 	};
 	const entry = rebase(ir.entry);
 	let moved = entry !== ir.entry;

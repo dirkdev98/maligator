@@ -28,8 +28,8 @@ import {
 	namesCallee,
 	numberText,
 	Op,
+	PLACED_POSITIONS,
 	positionRow,
-	sourceOffsetOf,
 	symbolCallee,
 	toGraph,
 } from "./ir.ts";
@@ -118,9 +118,19 @@ export interface CopyableBody extends Size {
 	readonly module?: string;
 	/** Per row: lines after the origin's line, then the 1-based column. */
 	readonly positions: ReadonlyArray<number>;
+	/** The rows of other functions of its declaration, whose bodies run in it. */
+	readonly placed?: ReadonlyArray<PlacedRow>;
 	/** Left out when it uses no parameter as a record and returns none. */
 	readonly records?: RecordUse;
 	readonly arguments?: ArgumentReads;
+}
+
+/** A row of a function that runs in the one that a body is of. */
+interface PlacedRow {
+	readonly row: number;
+	readonly symbol: string;
+	/** The row of the call that it runs for. */
+	readonly caller: number;
 }
 
 /** What a body reads from its argument vector without exposing it. */
@@ -574,6 +584,16 @@ export function copyableBody(
 		)
 			visited.at(-1)!.push(index);
 	}
+	const placed: Array<PlacedRow> = [];
+	const { copied = [] } = positions;
+	const own = positions.offsets.length - copied.length;
+	// The rows of their callers are added on the way.
+	for (let row = 0; row < rows.entries.length; row++) {
+		const entry = rows.entries[row]!;
+		if (entry < own) continue;
+		const { symbol, caller } = copied[entry - own]!;
+		placed.push({ row, symbol, caller: rows.add(caller - 1) });
+	}
 	observer?.body?.(symbolOf(ir.name), undefined);
 	const records = recordUse(ir);
 	// An argument that its object gives is another name for the parameter.
@@ -605,6 +625,7 @@ export function copyableBody(
 			positions.rows[2 * row]!,
 			positions.rows[2 * row + 1]!,
 		]),
+		...(placed.length === 0 ? {} : { placed }),
 	};
 }
 
@@ -1306,7 +1327,7 @@ interface CopiedPosition {
 	readonly symbol: string;
 	readonly line: number;
 	readonly column: number;
-	/** The source offset of the call it replaced. */
+	/** The position of the call it replaced. */
 	readonly call: number;
 	/** Whether that call is a `new`. */
 	readonly constructs: boolean;
@@ -1419,7 +1440,7 @@ export function copyBodies(
 				taken = taken.otherwise
 			) {
 				const { symbol, constants } = taken;
-				const { params, positions: rows, module } = taken.body;
+				const { params, positions: rows, placed = [], module } = taken.body;
 				const key = JSON.stringify([
 					symbol,
 					taken.body.arguments === undefined ? 0 : taken.passed,
@@ -1461,14 +1482,16 @@ export function copyBodies(
 				if (constructs) body.push(receiver);
 				// Where the positions of this copy start among those of the family.
 				const reported = COPIED_POSITIONS + positions.length;
-				for (let at = 0; at < rows.length; at += 2)
+				for (let at = 0; at < rows.length; at += 2) {
+					const inner = placed.find(({ row }) => 2 * row === at);
 					positions.push({
-						symbol,
+						symbol: inner?.symbol ?? symbol,
 						line: rows[at]!,
 						column: rows[at + 1]!,
-						call: position,
-						constructs,
+						call: inner === undefined ? position : reported + inner.caller,
+						constructs: inner === undefined && constructs,
 					});
+				}
 				returned.push(
 					...placeBody(graph, callee, body, {
 						receiver,
@@ -1669,21 +1692,27 @@ export function withCopiedPositions(
 			...(table.copied ?? []),
 			...positions.map(({ symbol, call, constructs }) => ({
 				symbol,
-				caller: positionRow(table, call) + 1,
+				caller:
+					call < COPIED_POSITIONS
+						? positionRow(table, call) + 1
+						: table.offsets.length + call - COPIED_POSITIONS + 1,
 				constructs,
 			})),
 		],
 	};
 }
 
-/** The source offset a diagnostic about an operation names: the call, for a copied one. */
+/** The source offset a diagnostic about an operation names: the call, for one of another body. */
 export function sourcePosition(
 	position: number,
 	positions: ReadonlyArray<CopiedPosition>,
+	{ offsets, copied = [] }: PositionTable,
 ): number {
-	return sourceOffsetOf(
-		position < COPIED_POSITIONS
-			? position
-			: (positions[position - COPIED_POSITIONS]?.call ?? 0),
-	);
+	let at = position;
+	while (at >= COPIED_POSITIONS) at = positions[at - COPIED_POSITIONS]?.call ?? 0;
+	while (at >= PLACED_POSITIONS) {
+		const { caller } = copied[offsets.indexOf(at) - offsets.length + copied.length] ?? {};
+		at = caller === undefined ? 0 : (offsets[caller - 1] ?? 0);
+	}
+	return at;
 }

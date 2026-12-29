@@ -197,8 +197,11 @@ test("editing a captured callee changes its proven result while keeping the disp
 		function target() { return ${result}; }
 		return function reader() { return target() + input; };
 	}`;
-	const before = analyze(source("1"));
-	const after = analyze(source('"replacement"'), { previous: before.outline.families });
+	const before = analyze(source("1"), { limits: "apart" });
+	const after = analyze(source('"replacement"'), {
+		limits: "apart",
+		previous: before.outline.families,
+	});
 	expect(plannedCalls(before, "reader")).toEqual([
 		{ op: Op.GuardedCallValue, kinds: Type.number },
 	]);
@@ -208,21 +211,23 @@ test("editing a captured callee changes its proven result while keeping the disp
 });
 
 test("a call of a closure where it is made keeps a guarded Number result", () => {
-	const module = analyze(`export function read(input) {
+	const source = `export function read(input) {
 		const copied = input | 0;
 		return (function increment() { return copied + 1; })() + input;
-	}`);
+	}`;
+	const module = analyze(source, { limits: "apart" });
 	expect(plannedCalls(module, "read")).toEqual([
 		{ op: Op.GuardedCallValue, kinds: Type.number },
 	]);
 });
 
 test("calls of private methods and getters keep their results with the guard", () => {
-	const module = analyze(`export class Meter {
+	const source = `export class Meter {
 		#length() { return 4; }
 		get #label() { return "meter"; }
 		measure(input) { return [this.#length() + input, this.#label + input]; }
-	}`);
+	}`;
+	const module = analyze(source, { limits: "apart" });
 	expect(plannedCalls(module, "measure")).toEqual([
 		{ op: Op.GuardedCallMethod, kinds: Type.number },
 		{ op: Op.GuardedCallMethod, kinds: Type.string },
@@ -401,7 +406,7 @@ test("checked compilation accepts a class with a private method where a handler 
 
 /** Checks the family `maker` of `source` after `change` reordered what it does. */
 function checkReordered(source: string, maker: string, change: (graph: Graph) => void) {
-	const module = analyze(source);
+	const module = analyze(source, { limits: "apart" });
 	const names = module.outline.families.map(({ name }) => name);
 	const graph = toGraph(module.family(maker));
 	change(graph);

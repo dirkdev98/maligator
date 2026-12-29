@@ -3978,6 +3978,8 @@ function encode<Relocation>(
 		const start = ir.b[index]!;
 		const prefix = guardedPrefix(op);
 		const count = ir.c[index]! - prefix;
+		const target = ir.callees[ir.a[index]!]!;
+		const certain = target.kind === "symbol" && target.certain === true;
 		const returned = asm.label();
 		const speculative = current.guesses && speculatesResult(ir, index);
 		const callLoaded = () => {
@@ -3997,16 +3999,20 @@ function encode<Relocation>(
 		} else asm.constant64(ARG1, Value.undefined);
 		asm.move64(ARG0, VM);
 		const miss = asm.label();
-		requireCell(ARG5, CALLEE, heapType.function, miss);
-		asm.symbolAddress(T0, inputs.calleeRow(ir.a[index]!));
-		asm.load32(T0, T0, DefinitionField.function);
-		asm.load32(TAG, ARG5, FUNCTION_INDEX_OFFSET);
-		asm.branch32("ne", TAG, T0, miss);
-		if (realms) {
-			// Entering a function of another realm switches realms, which the runtime does.
-			asm.load64(T0, ARG5, RealmFunction.realm);
-			loadVmWord(TAG, RealmVm.currentRealm);
-			asm.branch64("ne", TAG, T0, miss);
+		// The function that made this one, in this realm, made a certain callee as well.
+		if (certain) asm.payload(ARG5, CALLEE);
+		else {
+			requireCell(ARG5, CALLEE, heapType.function, miss);
+			asm.symbolAddress(T0, inputs.calleeRow(ir.a[index]!));
+			asm.load32(T0, T0, DefinitionField.function);
+			asm.load32(TAG, ARG5, FUNCTION_INDEX_OFFSET);
+			asm.branch32("ne", TAG, T0, miss);
+			if (realms) {
+				// Entering a function of another realm switches realms, which the runtime does.
+				asm.load64(T0, ARG5, RealmFunction.realm);
+				loadVmWord(TAG, RealmVm.currentRealm);
+				asm.branch64("ne", TAG, T0, miss);
+			}
 		}
 		asm.load64(ARG5, ARG5, FUNCTION_ENVIRONMENT_OFFSET);
 		if (signature !== undefined) passArguments(signature, start + prefix, count);
@@ -4017,20 +4023,21 @@ function encode<Relocation>(
 			takeResult(index, signature);
 			asm.bind(returned);
 		}
-		later(() => {
-			asm.bind(miss);
-			if (signature !== undefined) passOrdinary(start + prefix, count);
-			// The comparison went through T0 as well.
-			if (CALLEE === T0) readInto(CALLEE, ir.operands[start]!);
-			callLoaded();
-			if (speculative) return;
-			if (unboxed) {
-				endExit(taken);
-				resultBoxed(index, RET);
-				checkException();
-			}
-			asm.jump(returned);
-		});
+		if (!certain)
+			later(() => {
+				asm.bind(miss);
+				if (signature !== undefined) passOrdinary(start + prefix, count);
+				// The comparison went through T0 as well.
+				if (CALLEE === T0) readInto(CALLEE, ir.operands[start]!);
+				callLoaded();
+				if (speculative) return;
+				if (unboxed) {
+					endExit(taken);
+					resultBoxed(index, RET);
+					checkException();
+				}
+				asm.jump(returned);
+			});
 		if (unboxed) return;
 		asm.bind(returned);
 		endExit(taken);

@@ -22,7 +22,6 @@ import type { TargetOptions } from "../../src/compiler/compile.ts";
 import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import {
 	canonicalBytes,
-	CALLBACK_POSITIONS,
 	compact,
 	COPIED_POSITIONS,
 	FamilyFlag,
@@ -30,6 +29,7 @@ import {
 	isConstant,
 	NO_SOURCE,
 	Op,
+	PLACED_POSITIONS,
 	OP_NAMES,
 	successors,
 	toGraph,
@@ -868,18 +868,18 @@ describe("answers belong to one revision and one assumption", () => {
 		},
 	);
 
-	test("position rebasing keeps callback tags, copied rows and missing locations", () => {
+	test("position rebasing keeps the positions of bodies from elsewhere and missing locations", () => {
 		const ir = family("function f(x) { return x + 1; }");
 		const positioned = {
 			...ir,
 			position: ir.position
-				.with(0, CALLBACK_POSITIONS + 5)
+				.with(0, PLACED_POSITIONS + 5)
 				.with(1, COPIED_POSITIONS + 3)
 				.with(2, NO_SOURCE),
 		};
 		const rebased = rebasePositions(positioned, (offset) => offset + 2);
 		expect(Array.from(rebased.position.subarray(0, 3))).toEqual([
-			CALLBACK_POSITIONS + 7,
+			PLACED_POSITIONS + 5,
 			COPIED_POSITIONS + 3,
 			NO_SOURCE,
 		]);

@@ -156,7 +156,9 @@ export function planFamily(
 				sites,
 				inputs.targets ?? [],
 				{
-					isGuarded: (target, at) => isGuarded(module, body, inputs, target, at),
+					// A copy doesn't use the function that a certain call loads.
+					isGuarded: (target, at) =>
+						target.certain !== true && isGuarded(module, body, inputs, target, at),
 					calleeOf: (index) => symbolOf(body.callees[index]!),
 					callbacks: () => passedCallbacks(module, name, sites),
 					largest: module.largestCopy,
@@ -253,8 +255,11 @@ export function planFamily(
 		callees: ir.callees.map(symbolOf),
 		numbers: inputs.numbers,
 		...(entry === undefined ? {} : { returns: resultsOf(entry) }),
-		positions: withCopiedPositions(shownNames(module.positions(name), ir), copied),
-		sourceOffset: (position) => sourcePosition(position, copied),
+		positions: withCopiedPositions(
+			shownNames(module.positions(name), module.family(name), ir),
+			copied,
+		),
+		sourceOffset: (position) => sourcePosition(position, copied, module.positions(name)),
 		guards: () => {
 			const left = growthLeft(module.growth(name), [
 				[linked, called],
@@ -266,9 +271,23 @@ export function planFamily(
 	};
 }
 
-/** The table with only those names that an operation of the linked body can still show. */
-function shownNames(table: PositionTable, ir: FamilyIr): PositionTable {
+/**
+ * The table without the names that only linking took from the body. One that no operation of
+ * the body had is for the functions that it runs in.
+ */
+function shownNames(table: PositionTable, before: FamilyIr, ir: FamilyIr): PositionTable {
 	if (table.names.length === 0) return table;
+	const isShown = namedBy(table, ir);
+	if (table.names.every(isShown)) return table;
+	const wasShown = namedBy(table, before);
+	return {
+		...table,
+		names: table.names.filter((name) => isShown(name) || !wasShown(name)),
+	};
+}
+
+/** Whether an operation of `ir` can show a name of its table. */
+function namedBy(table: PositionTable, ir: FamilyIr) {
 	const shown = new Map<number, Set<number>>();
 	for (let index = 0; index < ir.length; index++) {
 		const kind = namedKind(ir, index);
@@ -276,8 +295,8 @@ function shownNames(table: PositionTable, ir: FamilyIr): PositionTable {
 		const rows = shown.get(kind) ?? new Set();
 		shown.set(kind, rows.add(positionRow(table, ir.position[index]!)));
 	}
-	const names = table.names.filter(({ row, kind }) => shown.get(kind)?.has(row));
-	return { ...table, names };
+	return ({ row, kind }: PositionTable["names"][number]): boolean =>
+		shown.get(kind)?.has(row) === true;
 }
 
 /** What the callers of a private entry count on, per result. */
@@ -647,7 +666,7 @@ function linkTargets(
 						kind: "symbol",
 						symbol,
 						...(known ? { returns: returned.kinds } : {}),
-						...(known && target.certain ? { resultCertain: true } : {}),
+						...(target.certain ? { certain: true } : {}),
 						...(numeric === undefined ? {} : { entry: numeric }),
 					}) - 1;
 				entries.set(known, callee);

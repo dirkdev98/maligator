@@ -366,8 +366,8 @@ export type CalleeRef =
 			readonly symbol: string;
 			/** The `Type` bits of what a call of it returns, when they are known. */
 			readonly returns?: number;
-			/** The guard can select another entry for the same function and result. */
-			readonly resultCertain?: true;
+			/** A guarded call loads no other function, so it needs no guard and `returns` holds. */
+			readonly certain?: true;
 			/**
 			 * In a private entry: the `Type` bits of each field it returns. The first is
 			 * its value; `Element` reads the others.
@@ -623,18 +623,12 @@ export interface PositionTable {
 export const NO_SOURCE = -1;
 
 /**
- * An operation of a callback that runs in the function that passes it has its source offset
- * plus this, so that a trace can tell the two functions apart. No file is that long, and
- * positions of copies from elsewhere are higher still.
+ * From here on a position stands for an entry of the family's `PlacedPositions`: an operation
+ * of another function of the declaration, whose body runs in this one. No file is this long.
  */
-export const CALLBACK_POSITIONS = 2 ** 29;
-/** Copied bodies name a row from their own file instead of an offset here. */
+export const PLACED_POSITIONS = 2 ** 29;
+/** From here on one stands for a row of a body that was copied out of its declaration. */
 export const COPIED_POSITIONS = 2 ** 30;
-
-/** The source offset of an operation, whichever function of the declaration it is from. */
-export function sourceOffsetOf(position: number): number {
-	return position < CALLBACK_POSITIONS ? position : position - CALLBACK_POSITIONS;
-}
 
 /** The row of the position table at a source offset, or -1 when the table has none. */
 export function positionRow(table: PositionTable, offset: number): number {

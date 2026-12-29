@@ -146,7 +146,7 @@ test("a call that a module repeats gets a loop", () => {
 	).toBe(1);
 });
 
-test("only the first of two calls that share a callback gets a loop", () => {
+test("two calls that share a callback both get a loop", () => {
 	const { ir } = planUse({
 		"main.js": `export function use(list, other) {
 	const callback = (item) => item === 1
@@ -158,20 +158,8 @@ test("only the first of two calls that share a callback gets a loop", () => {
 	);
 	expect(receivers.map((receiver) => [ir.op[receiver], ir.a[receiver]])).toEqual([
 		[Op.Param, 0],
+		[Op.Param, 1],
 	]);
-	const other = ir.op.findIndex((op, at) => op === Op.Param && ir.a[at] === 1);
-	expect(other).toBeGreaterThanOrEqual(0);
-	expect(
-		ir.op.some((op, at) => {
-			const read = ir.a[at]!;
-			return (
-				op === Op.CallMethod &&
-				ir.operands[ir.b[at]!] === other &&
-				ir.op[read] === Op.GetNamed &&
-				ir.names[ir.b[read]!] === "some"
-			);
-		}),
-	).toBe(true);
 });
 
 describe("loops of callbacks and copies of functions share the growth of their caller", () => {

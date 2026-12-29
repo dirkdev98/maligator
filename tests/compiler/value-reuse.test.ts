@@ -2,14 +2,18 @@ import { describe, expect, test } from "vitest";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import { Op, OP_NAMES } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
+import type { LimitsName } from "../../src/compiler/limits.ts";
 import { runtime } from "../../src/compiler/runtime-operations.ts";
 import type { RuntimeName } from "../../src/compiler/runtime-operations.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { sha256 } from "./program.ts";
 
 /** The optimized family whose function is named `name`. */
-function optimized(source: string, name = "f"): FamilyIr {
-	const module = analyzeModule("main.js", "dependency", source, { digest: sha256 });
+function optimized(source: string, name = "f", limits?: LimitsName): FamilyIr {
+	const module = analyzeModule("main.js", "dependency", source, {
+		digest: sha256,
+		...(limits === undefined ? {} : { limits }),
+	});
 	const found = module.outline.families
 		.map((summary) => module.family(summary.name))
 		.find((ir) => ir.functionName === name || ir.name === name);
@@ -632,7 +636,11 @@ describe("a proven own data slot keeps its value until something can change it",
 
 describe("an object is checked once for the private methods of a class", () => {
 	const checks = (members: string, name?: string) => {
-		const ir = optimized(`export class C { #m() { return 1 } ${members} }`, name);
+		const ir = optimized(
+			`export class C { #m() { return 1 } ${members} }`,
+			name,
+			"apart",
+		);
 		const required = runtime("requirePrivate");
 		return ir.op.filter(
 			(code, index) => OP_NAMES[code] === "Runtime" && ir.a[index] === required,

@@ -43,6 +43,12 @@ export interface OptimizeOptions {
 	readonly constants?: ReadonlyArray<ConstantValue>;
 	/** What earlier passes left of the family's; all of it when this is its first. */
 	readonly revisits?: OptionalRevisits;
+	/**
+	 * The bindings that a function which this one makes reads from its vector, once that is
+	 * settled. A store that none of those reads goes, so functions that only hold each other
+	 * go too.
+	 */
+	readonly readsOf?: (family: string) => ReadonlySet<string>;
 }
 
 const TOP = 0;
@@ -299,7 +305,7 @@ export function propagateConstants(
 		}
 	}
 
-	return rewrite(analysis, options.revisits!, state, value, executable, phisOf);
+	return rewrite(analysis, options, state, value, executable, phisOf);
 }
 
 function isLongSum(left: ConstantValue, right: ConstantValue): boolean {
@@ -333,7 +339,7 @@ function takenEdges(
 
 function rewrite(
 	analysis: FamilyAnalysis,
-	revisits: OptionalRevisits,
+	{ revisits, readsOf }: OptimizeOptions,
 	state: Uint8Array,
 	value: ReadonlyArray<ConstantValue>,
 	executable: Uint8Array,
@@ -459,7 +465,7 @@ function rewrite(
 					analysis,
 					graph,
 					{ executable, taken, find, isConstant },
-					revisits,
+					revisits!,
 				)
 			: undefined;
 	const fieldPhis = new Map(records?.phis.map((phi) => [phi.phi, phi]));
@@ -478,8 +484,21 @@ function rewrite(
 		live[resolved] = 1;
 		work.push(resolved);
 	};
+	/** By vector and binding: the stores that wait for a function that reads them. */
+	const stores = new Map<number, Map<string, Array<number>>>();
 	for (let index = 0; index < ir.length; index++) {
 		if (!reachable(index)) continue;
+		if (readsOf !== undefined && ir.op[index] === Op.CaptureStore) {
+			const vector = find(ir.c[index]!);
+			let bindings = stores.get(vector);
+			if (bindings === undefined)
+				stores.set(vector, (bindings = new Map<string, Array<number>>()));
+			const binding = ir.bindings[ir.a[index]!]!;
+			const others = bindings.get(binding);
+			if (others === undefined) bindings.set(binding, [index]);
+			else others.push(index);
+			continue;
+		}
 		if (
 			isTerminator(ir.op[index]!) ||
 			((effects[index]! & OBSERVABLE) !== 0 && find(index) === index)
@@ -504,6 +523,12 @@ function rewrite(
 			continue;
 		}
 		if (op === Op.Branch && taken[block[index]!] !== Taken.either) continue;
+		if (op === Op.Closure && readsOf !== undefined) {
+			const bindings = stores.get(find(graph.b[index]!));
+			if (bindings !== undefined)
+				for (const binding of readsOf(ir.closures[graph.a[index]!]!))
+					bindings.get(binding)?.forEach((store) => markLive(store));
+		}
 		forEachValueOperand(graph, index, (operand) => markLive(operand));
 	}
 

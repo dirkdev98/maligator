@@ -19,8 +19,18 @@ export interface LimitsProfile {
 	readonly entry: number;
 	/** The same for an entry that returns fields, each call of which makes one small object less. */
 	readonly record: number;
-	/** The largest callback of an array method that gets a loop at its call, in operations of the usual size. */
+	/**
+	 * The largest function of a declaration that runs in the ones that call it, in operations
+	 * of the usual size. A certain call takes few itself, and most calls run too seldom to
+	 * give back what compiling a longer body once more costs.
+	 */
+	readonly placed: number;
+	/** The same for a call that a loop repeats. */
+	readonly repeated: number;
+	/** The same for the callback of an array method, which gets the loop with it. */
 	readonly callback: number;
+	/** The same, in all operations, for a function that has one call and no other use. */
+	readonly moved: number;
 }
 
 interface Share {
@@ -31,15 +41,22 @@ interface Share {
 	readonly looping: number;
 }
 
+const STANDARD: LimitsProfile = {
+	revisits: { percent: 25, least: 8, looping: 48 },
+	growth: { percent: 10, least: 48, looping: 224 },
+	copy: 20,
+	entry: 8,
+	record: 64,
+	placed: 4,
+	repeated: 16,
+	callback: 24,
+	moved: 400,
+};
+
 export const LIMITS = {
-	standard: {
-		revisits: { percent: 25, least: 8, looping: 48 },
-		growth: { percent: 10, least: 48, looping: 224 },
-		copy: 20,
-		entry: 8,
-		record: 64,
-		callback: 24,
-	},
+	standard: STANDARD,
+	/** Every function runs where a call reaches it, to look at calls and at what placing gains. */
+	apart: { ...STANDARD, placed: 0, repeated: 0, callback: 0, moved: 0 },
 	/** Twice as much of everything, to see what a program would gain before `standard` changes. */
 	wide: {
 		revisits: { percent: 50, least: 16, looping: 96 },
@@ -47,7 +64,10 @@ export const LIMITS = {
 		copy: 40,
 		entry: 16,
 		record: 128,
+		placed: 8,
+		repeated: 32,
 		callback: 48,
+		moved: 800,
 	},
 } as const satisfies Record<string, LimitsProfile>;
 

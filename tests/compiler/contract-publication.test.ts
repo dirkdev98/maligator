@@ -58,7 +58,7 @@ test("a cold reconstruction accepts the recorded declaration contract", () => {
 		"main.js",
 		"dependency",
 		source,
-		{ digest: sha256 },
+		{ digest: sha256, limits: "apart" },
 		undefined,
 		{
 			parsed,
@@ -73,7 +73,7 @@ test("a cold reconstruction accepts the recorded declaration contract", () => {
 		"main.js",
 		"dependency",
 		source,
-		{ digest: sha256, previous: recorded },
+		{ digest: sha256, limits: "apart", previous: recorded },
 		undefined,
 		{
 			parsed: before.parsed,

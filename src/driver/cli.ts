@@ -132,7 +132,7 @@ const PRODUCTS = ["native", "portable", "component"] as const;
 const PERSISTENCE = ["full", "keys", "off"] as const;
 const PLACEMENTS = ["production", "development"] as const;
 const ALLOCATIONS = ["linear-scan", "spill-only"] as const;
-const LIMIT_PROFILES = ["standard", "wide"] as const;
+const LIMIT_PROFILES = ["standard", "apart", "wide"] as const;
 
 async function main(): Promise<number> {
 	const { values, positionals } = parseArgs({

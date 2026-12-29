@@ -5,7 +5,6 @@ import {
 	OptionalRevisits,
 } from "../../src/compiler/analysis.ts";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
-import { inlineCallbacks } from "../../src/compiler/callback-loops.ts";
 import { describeCalls } from "../../src/compiler/calls.ts";
 import type { CallRequest, DeclaredFamily } from "../../src/compiler/calls.ts";
 import { privateEntries } from "../../src/compiler/entries.ts";
@@ -18,6 +17,7 @@ import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { makeObjectsLate } from "../../src/compiler/late-objects.ts";
 import { LIMITS } from "../../src/compiler/limits.ts";
 import { propagateConstants } from "../../src/compiler/optimize.ts";
+import { placeBodies } from "../../src/compiler/placements.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
 import { calleesWithin } from "../../src/compiler/program-index.ts";
 import { SOURCE_PATH_LENGTH } from "../../src/compiler/value-answers.ts";
@@ -253,15 +253,23 @@ test("running callbacks in their caller looks at each value a few times", () => 
 		const irs = loweredAll(
 			`export function use(list, g) { ${many(count, (at) => `const v${at} = g(${at}); list.forEach((item) => { g(item, v${at}) });`)} }`,
 		);
-		const bodies = new Map(irs.map((ir) => [ir.name, { ir, callbacks: new Map() }]));
-		const { ir } = bodies.get("use")!;
+		const ir = irs.find(({ name }) => name === "use")!;
 		const looks = countLooks((watch) => {
-			const inlined = inlineCallbacks(watchedIr(ir, watch), (name) => bodies.get(name), {
-				callback: 12,
-				growth: AMPLE,
-				revisits: ample(),
-			});
-			expect(inlined!.callbacks.size).toBeGreaterThanOrEqual(count);
+			const families = irs.map(
+				(each) =>
+					[
+						each.name,
+						{
+							ir: each === ir ? watchedIr(ir, watch) : each,
+							owner: each === ir ? null : "use",
+							growth: AMPLE,
+							waits: each === ir,
+							revisits: ample(),
+						},
+					] as const,
+			);
+			const placed = placeBodies(new Map(families), LIMITS.standard);
+			expect(placed.get("use")!.calls).toHaveLength(count);
 		});
 		return looks / sizeOf(ir);
 	});

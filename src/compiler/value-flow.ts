@@ -47,6 +47,11 @@ import { ANY, Type } from "./value-types.ts";
 
 /** Line and column of a use, counted from the origin of its declaration. */
 export type At = readonly [family: string, line: number, column: number];
+/** Where the source has a position of an operation of `family`, counted from the declaration. */
+export type Placing = (
+	position: number,
+	family: string,
+) => readonly [line: number, column: number];
 
 /** The name under which a CommonJS module stores a value that replaces its exports. */
 export const WHOLE = "";
@@ -434,7 +439,7 @@ const NOWHERE: Travel = { uses: { head: [] }, sites: [], closed: false, escapes:
 /** Describes what one declaration does with the values that `ValueFlow` is about. */
 export function describeFlow(
 	declaration: Declaration,
-	place: (offset: number) => readonly [line: number, column: number],
+	place: Placing,
 	/** The program can replace the built-ins, so the name of one tells nothing. */
 	mutablePrimordials: boolean,
 ): DescribedFlow {
@@ -449,7 +454,7 @@ class FlowReader {
 	);
 	/** Where the last value was, since the next one is mostly there too. */
 	#lastBody: Body | undefined;
-	readonly #place: (offset: number) => readonly [line: number, column: number];
+	readonly #place: Placing;
 	/** Per function of the declaration: the values that hold it, before anything moves them. */
 	readonly #functions = new Map<string, Array<Value>>();
 	readonly #directCalls = new Map<string, Array<Site>>();
@@ -502,11 +507,7 @@ class FlowReader {
 	/** Null when they can be any. */
 	#mappedContexts: ReadonlySet<Value> | null | undefined;
 
-	constructor(
-		declaration: Declaration,
-		place: (offset: number) => readonly [line: number, column: number],
-		mutablePrimordials: boolean,
-	) {
+	constructor(declaration: Declaration, place: Placing, mutablePrimordials: boolean) {
 		this.#place = place;
 		this.#mutable = mutablePrimordials;
 		let base = 0;
@@ -767,7 +768,7 @@ class FlowReader {
 	}
 
 	#at({ body: { name, ir }, index }: UseSite): At {
-		return [name, ...this.#place(positionOf(ir, index))];
+		return [name, ...this.#place(positionOf(ir, index), name)];
 	}
 
 	/** What a CommonJS module does with its own exports and with those of others. */

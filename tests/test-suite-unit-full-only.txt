@@ -42,6 +42,7 @@ tests/compiler/allocation-differential-facts.test.ts
 tests/compiler/allocation-differential-host.test.ts
 tests/compiler/allocation-differential-modules.test.ts
 tests/compiler/allocation-differential-native-paths.test.ts
+tests/compiler/allocation-differential-placed.test.ts
 tests/compiler/allocation-differential-records.test.ts
 tests/compiler/long-bodies.test.ts
 tests/poc/regalloc-fuzz.test.ts

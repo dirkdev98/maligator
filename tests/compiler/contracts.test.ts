@@ -323,11 +323,14 @@ test("a captured function groups multiple dispatches with the same declaration o
 		const call = () => 1;
 		return function invoke(a, b) { call(a); return call(b); };
 	}`;
-	const module = analyzeModule("main.js", "dependency", text, { digest: sha256 });
+	const module = analyzeModule("main.js", "dependency", text, {
+		digest: sha256,
+		limits: "apart",
+	});
 	const body = module.outline.families.find(
 		({ name }) => module.family(name).functionName === "invoke",
 	)!;
-	const fact = contract(text, body.name);
+	const fact = contract(text, body.name, { limits: "apart" });
 	expect(fact.callees).toEqual([
 		expect.objectContaining({
 			hands: [
@@ -511,7 +514,10 @@ test("a private reset can mutate a shared module value through its argument", ()
 		}
 		const shared = new Counter();
 	`;
-	const module = analyzeModule("main.js", "dependency", text, { digest: sha256 });
+	const module = analyzeModule("main.js", "dependency", text, {
+		digest: sha256,
+		limits: "apart",
+	});
 	const body = (name: string) =>
 		module.outline.families.find(
 			(family) => module.family(family.name).functionName === name,

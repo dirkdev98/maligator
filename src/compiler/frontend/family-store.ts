@@ -1,7 +1,7 @@
 import { PositionName } from "../abi.ts";
 import { rebasePositions } from "../analysis.ts";
 import { COMMONJS_WRAPPER, ENTRY_LAUNCHER, MODULE_BODY } from "../graph.ts";
-import { COPIED_POSITIONS, NO_SOURCE, sourceOffsetOf } from "../ir.ts";
+import { NO_SOURCE, PLACED_POSITIONS } from "../ir.ts";
 import type { FamilyIr, PositionTable } from "../ir.ts";
 import type { LimitsProfile } from "../limits.ts";
 import { optimizeFamily } from "../lowered-declaration.ts";
@@ -706,9 +706,7 @@ function reuseFamily(
 	}));
 	const canPlace = ({ entry, position }: FamilyIr) => {
 		const has = (at: number) =>
-			at === NO_SOURCE ||
-			at >= COPIED_POSITIONS ||
-			Number.isInteger(move(sourceOffsetOf(at)));
+			at === NO_SOURCE || at >= PLACED_POSITIONS || Number.isInteger(move(at));
 		return has(entry) && position.every(has);
 	};
 	if (
@@ -798,11 +796,11 @@ export function openFinalFamily(
 }
 
 function movedTable(table: PositionTable, shift: number): PositionTable {
-	// Use the same tagged-position rules as the IR, including rows of copied callbacks.
+	// As `rebasePositions` moves those of the operations.
 	return {
 		...table,
 		offsets: table.offsets.map((position) =>
-			position === NO_SOURCE || position >= COPIED_POSITIONS
+			position === NO_SOURCE || position >= PLACED_POSITIONS
 				? position
 				: position + shift,
 		),

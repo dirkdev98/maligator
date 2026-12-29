@@ -12,7 +12,7 @@ import { analyzeProgram, planUse as planUseOf } from "./program.ts";
 
 /** The helpers here are small enough to copy, and the subject is the call that is left. */
 const planUse = (files: Parameters<typeof planUseOf>[0]) =>
-	planUseOf(files, { keepCalls: true });
+	planUseOf(files, { keepCalls: true, limits: "apart" });
 
 type Files = Parameters<typeof planUse>[0];
 

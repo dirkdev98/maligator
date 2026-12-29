@@ -1852,7 +1852,7 @@ function returnedKinds(ir: FamilyIr, call: number): number {
 
 function resultCertain(ir: FamilyIr, call: number): boolean {
 	const callee = ir.callees[ir.a[call]!]!;
-	return callee.kind === "symbol" && callee.resultCertain === true;
+	return callee.kind === "symbol" && callee.certain === true;
 }
 
 /**
@@ -1865,9 +1865,7 @@ export function speculatesResult(ir: FamilyIr, index: number): boolean {
 	if (isRead(op!)) return expectedRange(ir, index) !== undefined;
 	if (!isGuardedCall(op!)) return false;
 	const callee = ir.callees[ir.a[index]!]!;
-	return (
-		callee.kind === "symbol" && callee.returns !== undefined && !callee.resultCertain
-	);
+	return callee.kind === "symbol" && callee.returns !== undefined && !callee.certain;
 }
 
 /** Whether any result of a family is a guess, so that its two kinds of types can differ. */
