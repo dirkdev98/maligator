@@ -776,7 +776,10 @@ function isCounted(ir: FamilyIr, analysis: Indices, value: number): boolean {
 			)
 				return true;
 			if (
-				(op === Op.ViewRead || op === Op.ViewWrite || op === Op.PresentRead) &&
+				(op === Op.ViewRead ||
+					op === Op.ViewWrite ||
+					op === Op.PresentRead ||
+					op === Op.AccessorCall) &&
 				ir.operands[ir.b[user]! + 1] === read
 			)
 				return true;
@@ -997,6 +1000,7 @@ function isRead(op: number): boolean {
 	return (
 		op === Op.GetElement ||
 		op === Op.CallMethod ||
+		op === Op.AccessorCall ||
 		op === Op.GetNamed ||
 		op === Op.ViewRead ||
 		op === Op.ViewLength ||
@@ -2375,6 +2379,7 @@ export function speculatesResult(ir: FamilyIr, index: number): boolean {
 		op === Op.ViewRead ||
 		op === Op.ViewWrite ||
 		op === Op.PresentRead ||
+		op === Op.AccessorCall ||
 		op === Op.Fields ||
 		op === Op.GuessNumber
 	)
@@ -2484,6 +2489,7 @@ export function typeOf(
 			return BUILTINS[ir.a[index]!]!.returns;
 		case Op.GetElement:
 		case Op.CallMethod:
+		case Op.AccessorCall:
 		case Op.ViewRead:
 		case Op.LengthRead:
 			return speculate && expectedRange(ir, index) !== undefined ? NUMBER : ANY;

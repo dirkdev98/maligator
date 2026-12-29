@@ -165,6 +165,7 @@ export function layoutSites(
 		const named =
 			op === Op.GetNamed ||
 			op === Op.LengthRead ||
+			op === Op.AccessorRead ||
 			op === Op.SetNamed ||
 			op === Op.SetNamedSloppy ||
 			(asksSite(op) && !borrowed.has(index));

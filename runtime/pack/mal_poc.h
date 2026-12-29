@@ -211,6 +211,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_VM_ARRAY_PUSH_OFFSET 22016
 #define MAL_POC_VM_ARRAY_POP_OFFSET 24584
 #define MAL_POC_VM_FUNCTION_CALL_OFFSET 22048
+#define MAL_POC_VM_DATA_VIEW_PROTOTYPE_OFFSET 22888
 #define MAL_POC_VM_CODE_UNIT_STRINGS_OFFSET 70096
 #define MAL_POC_CODE_UNIT_STRINGS 256
 #define MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET 75904
@@ -991,6 +992,13 @@ MalValue mal_poc_to_number(MalVm *vm, MalValue value);
 /** Calls the function that the compiler's `BUILTINS` has at `builtin`, and roots its operands. */
 MalValue mal_poc_builtin(
     MalVm *vm, int32_t builtin, MalValue receiver, const MalValue *args, int32_t count);
+/** The code of a built-in function. */
+typedef MalValue (*MalPocNative)(
+    MalVm *vm, MalValue this_value, const MalValue *args, int32_t arg_count, MalValue new_target,
+    MalValue callee);
+/** Calls a built-in function that needs no function object, and roots its operands. */
+MalValue mal_poc_native(
+    MalVm *vm, MalPocNative callback, MalValue receiver, const MalValue *args, int32_t count);
 /** A binary operator (MalPocBinaryOp) with the complete language semantics. */
 MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right);
 /** `value === s` for a one-unit string `s`. Never runs JavaScript, allocates or throws. */

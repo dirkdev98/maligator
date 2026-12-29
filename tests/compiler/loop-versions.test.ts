@@ -24,6 +24,12 @@ const overRows = (body: string) => `export function use(rows, given) {
 	return sum
 }`;
 
+const overBytes = (body: string) => `export function use(view, given) {
+	let sum = 0
+	for (let i = 0; i < view.byteLength; i++) { ${body} }
+	return sum + given
+}`;
+
 const filled = (body: string, before = "") => `export function use(n, given) {
 	const a = new Float64Array(n)
 	${before}
@@ -206,6 +212,8 @@ export function use(a) {
 		"adds fields of which it takes one for a Number elsewhere",
 		overRows("row.x += row.v; if (Math.trunc(row.x) > 9) sum++"),
 	],
+	["reads the bytes of a `DataView`", overBytes("sum += view.getUint16(i * 2, true)")],
+	["writes them", overBytes("view.setInt8(i, view.getInt8(i) + 1)")],
 ])("a loop that only %s gets a fast version", (_, source) => {
 	expect(versions(source)).toBe(1);
 });
@@ -314,6 +322,12 @@ export function use(rules, seen) {
 	yield a
 }`,
 	],
+	[
+		"keeps an accessor of a `DataView`",
+		overBytes("sum += view.getInt8(i); given = view.getInt8"),
+	],
+	["calls one on another object", overBytes("sum += view.getInt8.call(given, i)")],
+	["orders bytes by what may be no boolean", overBytes("sum += view.getInt16(i, given)")],
 ])("a loop that %s runs as it is", (_, source) => {
 	expect(versions(source)).toBe(0);
 });
@@ -332,12 +346,20 @@ export function use(a, given) { return distance(a, given) * 2 }`),
 	).toBe(1);
 });
 
-test("for-of gets a fast version only where no program can give iterators another end", () => {
-	const source = `export function use(a, given) {
+test.each([
+	[
+		"for-of gets a fast version only where no program can give iterators another end",
+		`export function use(a, given) {
 	let found = 0
 	for (const each of a) if (each === given) found++
 	return found
-}`;
+}`,
+	],
+	[
+		"calls of `DataView` accessors get one only where no program can replace those",
+		overBytes("sum += view.getInt8(i)"),
+	],
+])("%s", (_, source) => {
 	expect([versions(source), versions(source, { mutablePrimordials: true })]).toEqual([
 		1, 0,
 	]);

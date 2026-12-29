@@ -1,6 +1,6 @@
 import { DATA_VIEW_CALLBACKS, TypedArrayKind } from "./abi.ts";
-import { cellView, Op } from "./ir.ts";
-import type { FamilyIr } from "./ir.ts";
+import { callsMethod, cellView, Op } from "./ir.ts";
+import type { FamilyIr, UseIndex } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
 import { Type } from "./value-types.ts";
 
@@ -82,20 +82,45 @@ const ACCESSES: ReadonlyMap<string, Omit<DataViewAccess, "order">> = new Map(
 	]),
 );
 
-export function isDataViewMethod(name: string): boolean {
-	return ACCESSES.has(name);
+/** The symbol of the code of the `DataView` accessor `name`, if it is one of a Number. */
+export function dataViewMethod(name: string): string | undefined {
+	return ACCESSES.get(name)?.callback;
 }
 
-/** What the `DataView` accessor that a `CallMethod` names reads or writes. */
-function namedAccess(ir: FamilyIr, call: number) {
+/** What the `DataView` accessor that a call names reads or writes. */
+export function namedAccess(ir: FamilyIr, call: number) {
+	const op = ir.op[call];
+	if (op !== Op.CallMethod && op !== Op.AccessorCall) return undefined;
 	const method = ir.a[call]!;
-	return ir.op[method] === Op.GetNamed
+	return ir.op[method] === Op.GetNamed || ir.op[method] === Op.AccessorRead
 		? ACCESSES.get(ir.names[ir.b[method]!]!)
 		: undefined;
 }
 
+/** How many operands a call of a method has, with its receiver. */
+export function passedTo(ir: FamilyIr, call: number): number {
+	return ir.c[call]! - (ir.op[call] === Op.AccessorCall ? 2 : 0);
+}
+
 /**
- * The `DataView` accessor that a `CallMethod` names, when it has an offset and, for a
+ * Whether `read` gives a `DataView` accessor that only calls on the same object use, where
+ * the program can't put another in its place: a view that has it from the prototype is all
+ * that the calls depend on.
+ */
+export function readsAccessor(
+	ir: FamilyIr,
+	{ users, userStart }: UseIndex,
+	read: number,
+): boolean {
+	if (ir.op[read] === Op.AccessorRead) return true;
+	if (!ir.fixedBuiltins || ir.op[read] !== Op.GetNamed) return false;
+	if (!ACCESSES.has(ir.names[ir.b[read]!]!)) return false;
+	const uses = users.subarray(userStart[read], userStart[read + 1]);
+	return uses.length > 0 && uses.every((use) => callsMethod(ir, use, read));
+}
+
+/**
+ * The `DataView` accessor that a call names, when it has an offset and, for a
  * write, a value, and `types` say how it orders bytes. Without the first two the builtin
  * converts `undefined`, and any value but a boolean converts to the third.
  */
@@ -107,7 +132,7 @@ export function dataViewAccess(
 	const access = namedAccess(ir, call);
 	if (access === undefined) return undefined;
 	const flag = access.writes ? 3 : 2;
-	const count = ir.c[call]!;
+	const count = passedTo(ir, call);
 	if (count === flag) return { ...access, order: "big" };
 	if (count !== flag + 1) return undefined;
 	const order = ir.operands[ir.b[call]! + flag]!;
@@ -126,7 +151,6 @@ export function expectedElement(ir: FamilyIr, index: number): number {
 	const op = ir.op[index];
 	if (op === Op.GetElement) return expectedView(ir, ir.a[index]!);
 	if (op === Op.ViewRead) return ir.a[index]!;
-	if (op !== Op.CallMethod) return -1;
 	const access = namedAccess(ir, index);
 	return access === undefined || access.writes ? -1 : access.kind;
 }
@@ -198,10 +222,9 @@ export function expectedStore(
 			? undefined
 			: { value, kind: ir.a[index]! };
 	}
-	if (op !== Op.CallMethod) return undefined;
 	const access = namedAccess(ir, index);
+	if (access?.writes !== true || passedTo(ir, index) < 3) return undefined;
 	const given = ir.operands.subarray(ir.b[index], ir.b[index]! + ir.c[index]!);
-	if (access?.writes !== true || given.length < 3) return undefined;
 	const value = given[2]!;
 	return given.indexOf(value) === 2 && given.lastIndexOf(value) === 2
 		? { value, kind: access.kind }

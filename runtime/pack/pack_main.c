@@ -196,6 +196,7 @@ static_assert(MAL_POC_VM_OBJECT_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[M
 static_assert(MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), "mal_poc.h vm_array_prototype_offset");
 static_assert(MAL_POC_VM_ARRAY_PUSH_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH]), "mal_poc.h vm_array_push_offset");
 static_assert(MAL_POC_VM_FUNCTION_CALL_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL]), "mal_poc.h vm_function_call_offset");
+static_assert(MAL_POC_VM_DATA_VIEW_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_DATA_VIEW_PROTOTYPE]), "mal_poc.h vm_data_view_prototype_offset");
 static_assert(MAL_POC_VM_CODE_UNIT_STRINGS_OFFSET == offsetof(MalVm, code_unit_strings), "mal_poc.h vm_code_unit_strings_offset");
 static_assert(MAL_POC_CODE_UNIT_STRINGS == sizeof(((MalVm *) nullptr)->code_unit_strings) / sizeof(MalString *), "mal_poc.h code unit strings");
 static_assert(MAL_POC_VM_ARRAY_POP_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP]), "mal_poc.h vm_array_pop_offset");
@@ -1410,6 +1411,12 @@ MalValue mal_poc_builtin(
     MalStringLeaf leaf = known_leaves[builtin];
     // A leaf reaches no safepoint, so a stressed collector takes the other way.
     if (leaf != nullptr && !vm->gc_stress_enabled) return MAL_OPERATION_RESULT(leaf(vm, callback, receiver, args, count));
+    return MAL_OPERATION_RESULT(mal_vm_call_known_native(vm, callback, receiver, args, count));
+}
+
+MalValue mal_poc_native(
+    MalVm *vm, MalPocNative callback, MalValue receiver, const MalValue *args, int32_t count) {
+    MAL_POC_HELPER_VECTOR(vm, native, args, count);
     return MAL_OPERATION_RESULT(mal_vm_call_known_native(vm, callback, receiver, args, count));
 }
 

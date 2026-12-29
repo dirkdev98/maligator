@@ -283,11 +283,12 @@ export const Op = {
 	 */
 	PresentElement: 91,
 	/**
-	 * a: operand, b: a `TypedArrayKind` or `ARRAY_VIEW`, c: bits of `ViewTest`. Whether
-	 * the operand is a typed array of that kind whose bytes compiled code may access, over a
-	 * buffer that has its memory, or an Array whose dense store has a place for every index
-	 * below its length, each with an element unless `ViewTest.holes` allows for holes.
-	 * Either with fewer than 2^31 elements. Runs no code.
+	 * a: operand, b: a `TypedArrayKind`, `ARRAY_VIEW` or `DATA_VIEW`, c: bits of `ViewTest`.
+	 * Whether the operand is a typed array of that kind whose bytes compiled code may access,
+	 * over a buffer that has its memory, or an Array whose dense store has a place for every
+	 * index below its length, each with an element unless `ViewTest.holes` allows for holes,
+	 * or a `DataView` over writable memory that has every member from its prototype. Each with
+	 * fewer than 2^31 elements or bytes. Runs no code.
 	 */
 	IsView: 92,
 	/**
@@ -405,6 +406,20 @@ export const Op = {
 	 * the word at the slot. The version without guesses does what those do.
 	 */
 	FieldWrite: 108,
+	/**
+	 * a: a `DataView`, b: the index of the name of an accessor in `names`, c: the view's
+	 * `ViewBase`. `view.getInt8`, as `GetNamed` reads it, for `AccessorCall`s alone. Code that
+	 * guesses knows it from the `IsView`: only asked where the built-ins are fixed.
+	 */
+	AccessorRead: 109,
+	/**
+	 * a: an `AccessorRead`, b: first entry in `operands`: its view, the arguments, the view's
+	 * `ViewBase` and `ViewLength`, c: entry count. The call of that method, as `CallMethod` does
+	 * it. Code that guesses accesses the bytes at the base, and leaves for the version without
+	 * guesses after any other call, since that may have run code that ends what the base
+	 * stands for. That version ignores the base.
+	 */
+	AccessorCall: 110,
 } as const;
 
 /** What a loop does with a field whose site its guard asks. */
@@ -442,6 +457,8 @@ export const CalleeTest = {
 
 /** What the operations on a view have for a kind when the view is of the elements of an Array. */
 export const ARRAY_VIEW = -1;
+/** The same for the bytes of a `DataView`. */
+export const DATA_VIEW = -2;
 
 /** What an `IsView` asks besides the kind. */
 export const ViewTest = {
@@ -499,7 +516,7 @@ export const BINARY_OPERATORS: Readonly<Record<string, OpCode>> = {
 };
 
 /** The highest operation code. */
-export const LAST_OP = Op.FieldWrite;
+export const LAST_OP = Op.AccessorCall;
 
 export const Suspension = {
 	await: 0,
@@ -854,7 +871,12 @@ export function namedKind(
 ): number | undefined {
 	const op = ir.op[index]!;
 	if (op === Op.Runtime) return NAMED_RUNTIME.get(ir.a[index]!);
-	if (op === Op.CallValue || op === Op.CallMethod || isGuardedCall(op))
+	if (
+		op === Op.CallValue ||
+		op === Op.CallMethod ||
+		op === Op.AccessorCall ||
+		isGuardedCall(op)
+	)
 		return PositionName.called;
 	return op === Op.Destructure ? PositionName.iterated : undefined;
 }
@@ -1206,11 +1228,11 @@ export const OPERAND_SHAPE = (() => {
 	shape[Op.GetElement] = shape[Op.PresentElement] = shape[Op.CodeUnit] = A | B;
 	shape[Op.UnitEq] = shape[Op.UnitNe] = A | B;
 	shape[Op.UnitElement] = A | B | C;
-	shape[Op.LengthRead] = A | C;
+	shape[Op.LengthRead] = shape[Op.AccessorRead] = A | C;
 	shape[Op.PropertyKey] = A | B;
 	shape[Op.SetElement] = shape[Op.SetElementSloppy] = A | B | C;
 	shape[Op.CallValue] = A | LIST;
-	shape[Op.CallMethod] = A | LIST;
+	shape[Op.CallMethod] = shape[Op.AccessorCall] = A | LIST;
 	shape[Op.Return] = A | LIST;
 	for (const op of [
 		Op.Call,
@@ -1912,7 +1934,7 @@ export const CENSUS_CLASSES = (() => {
 		[FamilyFlag.rest, [Op.Rest]],
 		[FamilyFlag.calls, [Op.Call]],
 		[FamilyFlag.valueCalls, [Op.CallValue]],
-		[FamilyFlag.methodCalls, [Op.CallMethod]],
+		[FamilyFlag.methodCalls, [Op.CallMethod, Op.AccessorCall]],
 		[
 			FamilyFlag.guards,
 			[Op.GuardedCallValue, Op.GuardedCallMethod, Op.IsCallee, Op.GuessNumber],
@@ -1922,7 +1944,10 @@ export const CENSUS_CLASSES = (() => {
 		[FamilyFlag.objects, [Op.Object]],
 		[FamilyFlag.arrays, [Op.Array]],
 		[FamilyFlag.captures, [Op.Captures]],
-		[FamilyFlag.namedReads, [Op.GetNamed, Op.LengthRead, Op.FieldRead, Op.MethodRead]],
+		[
+			FamilyFlag.namedReads,
+			[Op.GetNamed, Op.LengthRead, Op.FieldRead, Op.MethodRead, Op.AccessorRead],
+		],
 		[FamilyFlag.namedWrites, [Op.SetNamed, Op.SetNamedSloppy, Op.FieldWrite]],
 		[
 			FamilyFlag.elementReads,
@@ -2887,6 +2912,13 @@ export function argumentVectors(
 		for (const call of forwarded) calls.set(call, producer);
 	}
 	return { of, calls };
+}
+
+/** Whether `use` does nothing with the method that `read` gives but call it on its object. */
+export function callsMethod(ir: FamilyIr, use: number, read: number): boolean {
+	if (ir.op[use] !== Op.CallMethod || ir.a[use] !== read) return false;
+	const operands = ir.operands.subarray(ir.b[use], ir.b[use]! + ir.c[use]!);
+	return operands[0] === ir.a[read] && !operands.includes(read);
 }
 
 /** How many arguments there have to be for the read of a fixed index `key` to find one. */

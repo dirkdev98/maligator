@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 149;
+export const PACK_ABI_VERSION = 150;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -23,6 +23,7 @@ export const HELPERS = {
 	unary: "_mal_poc_unary",
 	toNumber: "_mal_poc_to_number",
 	builtin: "_mal_poc_builtin",
+	native: "_mal_poc_native",
 	number: "_mal_poc_number",
 	exceptionPending: "_mal_poc_exception_pending",
 	closure: "_mal_poc_closure_new",
@@ -152,6 +153,7 @@ export const KEPT_HELPERS = [
 	HELPERS.number,
 	HELPERS.toString,
 	HELPERS.builtin,
+	HELPERS.native,
 	HELPERS.propertyKey,
 	HELPERS.codeUnit,
 	HELPERS.string,
@@ -414,6 +416,7 @@ export const RealmVm = {
 	arrayPush: 32,
 	arrayPop: 2_600,
 	functionCall: 64,
+	dataViewPrototype: 904,
 } as const;
 
 /**
@@ -612,6 +615,7 @@ export const VM_ARRAY_PROTOTYPE_OFFSET = 22_008;
 export const VM_ARRAY_PUSH_OFFSET = 22_016;
 export const VM_ARRAY_POP_OFFSET = 24_584;
 export const VM_FUNCTION_CALL_OFFSET = 22_048;
+export const VM_DATA_VIEW_PROTOTYPE_OFFSET = 22_888;
 /** The strings of one unit below `CODE_UNIT_STRINGS`, by that unit: null until one was asked for. */
 export const VM_CODE_UNIT_STRINGS_OFFSET = 70_096;
 export const CODE_UNIT_STRINGS = 256;

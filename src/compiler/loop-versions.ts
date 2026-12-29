@@ -10,6 +10,7 @@ import {
 	ARRAY_VIEW,
 	CalleeTest,
 	cellSlot,
+	DATA_VIEW,
 	FamilyFlag,
 	FieldAccess,
 	FieldsTest,
@@ -33,7 +34,13 @@ import { readReaching } from "./reaching-values.ts";
 import { Effect, primitiveRuntimeEffects, runtime } from "./runtime-operations.ts";
 import { kindsIn, Relation } from "./types.ts";
 import { PRIMITIVE, Type, TYPEOF_ANSWERS } from "./value-types.ts";
-import { expectedView } from "./views.ts";
+import {
+	dataViewAccess,
+	dataViewMethod,
+	expectedView,
+	namedAccess,
+	readsAccessor,
+} from "./views.ts";
 
 /**
  * A fast version of small inner loops over arrays. One guard before the loop asks what
@@ -57,6 +64,9 @@ import { expectedView } from "./views.ts";
  * tests the shape of an object once for all the reads of it that follow, each of which is
  * then a load. An object of another shape ends the copy as a failed guess does. A store to
  * such a field changes neither the shape nor what any other name gives.
+ *
+ * The accessors of a `DataView` read and write such memory too. The guard finds that it has
+ * them from its prototype, where the built-ins are fixed, so the copy has no method to read.
  *
  * The callbacks of array methods run in such a loop as well, which leaves out the elements
  * that are missing. The guard finds that none are, so the copy doesn't ask.
@@ -88,11 +98,11 @@ const TYPEOF_UNDEFINED = TYPEOF_ANSWERS.findIndex(({ answer }) => answer === "un
 interface Receiver {
 	readonly value: number;
 	/**
-	 * The `TypedArrayKind` that its `new` names, or `ARRAY_VIEW`: a receiver that nothing
-	 * names a kind for is taken for an Array.
+	 * The `TypedArrayKind` that its `new` names, `DATA_VIEW` for one whose accessors the loop
+	 * calls, or `ARRAY_VIEW`: a receiver that nothing names a kind for is taken for an Array.
 	 */
 	readonly kind: number;
-	/** The reads of its `length` in the loop. */
+	/** The reads of its `length` in the loop, or of the `byteLength` of a `DataView`. */
 	readonly lengths: Array<number>;
 	/** Whether the loop stores to its elements. */
 	stores: boolean;
@@ -158,6 +168,8 @@ interface Version {
 	readonly callees: ReadonlyArray<number>;
 	/** The reads in the loop of module variables that keep their value, which the guard does once. */
 	readonly cells: ReadonlySet<number>;
+	/** The reads in the loop of an accessor of a `DataView`, for the calls of it. */
+	readonly accessors: ReadonlySet<number>;
 }
 
 function isStep(ir: FamilyIr, index: number): boolean {
@@ -362,6 +374,7 @@ function mayBeQuiet(ir: FamilyIr, index: number): boolean {
 		op === Op.PropertyKey ||
 		op === Op.IsCallee ||
 		op === Op.ModuleAssign ||
+		namedAccess(ir, index) !== undefined ||
 		isLengthRead(ir, index) ||
 		fieldAccess(ir, index) >= 0 ||
 		isQuietOperation(op)
@@ -407,6 +420,7 @@ function staysQuiet(analysis: FamilyAnalysis): boolean {
 				op !== Op.ViewRead &&
 				op !== Op.ViewWrite &&
 				op !== Op.PresentRead &&
+				op !== Op.AccessorCall &&
 				op !== Op.LengthRead
 			)
 				continue;
@@ -421,6 +435,8 @@ function staysQuiet(analysis: FamilyAnalysis): boolean {
 		op === Op.ViewWrite ||
 		op === Op.PresentRead ||
 		op === Op.LengthRead ||
+		op === Op.AccessorRead ||
+		op === Op.AccessorCall ||
 		op === Op.Fields ||
 		op === Op.FieldRead ||
 		op === Op.FieldWrite;
@@ -492,6 +508,7 @@ function chooseLoops(
 				if (
 					isElementRead(ir.op[index]) ||
 					ir.op[index] === Op.SetElement ||
+					namedAccess(ir, index) !== undefined ||
 					isStep(ir, index)
 				)
 					elements++;
@@ -719,6 +736,15 @@ function chooseLoops(
 		return variable !== undefined && givenNumbers.has(variable);
 	};
 
+	/** Whether an operation reads an accessor of a `DataView` that only its own loop calls. */
+	const callsInside = (read: number): boolean => {
+		if (!readsAccessor(ir, analysis.uses, read)) return false;
+		const { userStart, users } = analysis.uses;
+		return users
+			.subarray(userStart[read], userStart[read + 1])
+			.every((call) => innermost[blockOf[call]!] === innermost[blockOf[read]!]);
+	};
+
 	const chosen: Array<Version> = [];
 	let left = growth.operations;
 	for (const [header, blocks] of members) {
@@ -738,6 +764,9 @@ function chooseLoops(
 		const receivers = new Map<number, Receiver>();
 		const accesses = new Map<number, Access>();
 		const cells = new Set<number>();
+		const accessors = new Set<number>();
+		/** The objects whose accessors those are. */
+		const views = new Set<number>();
 		/** The fields, by name, that some operation in the loop takes for a Number. */
 		const numeric = new Set<number>();
 		for (const block of blocks) {
@@ -748,6 +777,10 @@ function chooseLoops(
 				index++
 			) {
 				if (readsDeclaredCell(ir, index)) cells.add(index);
+				if (callsInside(index)) {
+					accessors.add(index);
+					views.add(ir.a[index]!);
+				}
 				if (isForNumbers(ir.op[index]!, ir.a[index]!))
 					forEachValueOperand(ir, index, (value) => {
 						if (isFieldRead(ir, value)) numeric.add(ir.b[value]!);
@@ -756,13 +789,17 @@ function chooseLoops(
 		}
 		const isInside = (value: number) =>
 			innermost[blockOf[value]!] === header + 1 && !cells.has(value);
+		const readsByteLength = (index: number) =>
+			ir.op[index] === Op.GetNamed &&
+			views.has(ir.a[index]!) &&
+			ir.names[ir.b[index]!] === "byteLength";
 		const receiverOf = (value: number): Receiver | undefined => {
 			const known = receivers.get(value);
 			if (known !== undefined) return known;
 			if (isInside(value) || readFromFrame.has(value)) return undefined;
-			const expected = expectedView(ir, value);
+			const expected = views.has(value) ? DATA_VIEW : expectedView(ir, value);
 			if (expected < 0 && (types[value]! & Type.object) === 0) return undefined;
-			const kind = expected < 0 ? ARRAY_VIEW : expected;
+			const kind = expected === -1 ? ARRAY_VIEW : expected;
 			const receiver: Receiver = {
 				value,
 				kind,
@@ -878,7 +915,8 @@ function chooseLoops(
 					const number = converted ? ir.b[b]! : b;
 					const key =
 						converted && (analysis.types[number]! & Type.object) !== 0 ? b : number;
-					if (receiver === undefined || !asNumber(number, true)) fits = false;
+					if (receiver === undefined || receiver.kind === DATA_VIEW) fits = false;
+					else if (!asNumber(number, true)) fits = false;
 					else {
 						const limit = limitOf(
 							b,
@@ -916,9 +954,19 @@ function chooseLoops(
 						accesses.set(index, { receiver, key, limit });
 						elements++;
 					}
-				} else if (isLengthRead(ir, index)) {
+				} else if (accessors.has(index)) fits = receiverOf(a) !== undefined;
+				else if (op === Op.CallMethod) {
+					const access = accessors.has(a) ? dataViewAccess(ir, index, types) : undefined;
+					fits =
+						access !== undefined &&
+						asNumber(ir.operands[b + 1]!, true) &&
+						(!access.writes || asNumber(ir.operands[b + 2]!, true));
+					elements++;
+				} else if (isLengthRead(ir, index) || readsByteLength(index)) {
 					const receiver = receiverOf(a);
-					fits = receiver !== undefined;
+					fits =
+						receiver !== undefined &&
+						(receiver.kind === DATA_VIEW) === readsByteLength(index);
 					receiver?.lengths.push(index);
 				} else if (fieldAccess(ir, index) >= 0) {
 					fits = (types[a]! & Type.object) !== 0 && fields.size < MAX_FIELDS;
@@ -1014,9 +1062,19 @@ function chooseLoops(
 			methods,
 			callees,
 			cells,
+			accessors,
 		});
 	}
 	return chosen;
+}
+
+/** Whether a family names an accessor of a `DataView` where it calls methods. */
+function namesAccessors(ir: FamilyIr): boolean {
+	return (
+		ir.fixedBuiltins === true &&
+		hasFamilyFlag(ir, FamilyFlag.methodCalls) &&
+		ir.names.some((name) => dataViewMethod(name) !== undefined)
+	);
 }
 
 /** Whether a family has a loop that a copy could count for. */
@@ -1039,6 +1097,7 @@ export function versionLoops(ir: FamilyIr, growth: Growth): FamilyIr {
 		hasFamilyFlag(ir, FamilyFlag.suspend) ||
 		(lacksFamilyFlag(ir, FamilyFlag.elementReads) &&
 			lacksFamilyFlag(ir, FamilyFlag.elementWrites) &&
+			!namesAccessors(ir) &&
 			!stepsIterations(ir))
 	)
 		return ir;
@@ -1129,6 +1188,7 @@ class Copies {
 	 * the loop as it was gets over that sooner. A callback isn't called for a missing one.
 	 */
 	#asks({ kind, lengths, stores, guessed, asked, skips }: Receiver): number {
+		if (kind === DATA_VIEW) return 0;
 		if (kind !== ARRAY_VIEW) return lengths.length > 0 ? ViewTest.length : 0;
 		if (stores) return ViewTest.stores;
 		return this.#ir.fixedBuiltins && asked && !guessed && !skips ? ViewTest.holes : 0;
@@ -1141,7 +1201,7 @@ class Copies {
 
 	#copy(number: number, version: Version) {
 		const { header, blocks, entering, receivers, accesses, numbers, cursor } = version;
-		const { taken, fields, methods, callees, cells } = version;
+		const { taken, fields, methods, callees, cells, accessors } = version;
 		const ir = this.#ir;
 		const graph = this.#graph;
 		const copyOf = this.#copyOf;
@@ -1366,7 +1426,25 @@ class Copies {
 					graph.c[copy] = operands.length;
 					continue;
 				}
-				if (isLengthRead(ir, index)) {
+				if (accessors.has(index)) {
+					graph.op[copy] = Op.AccessorRead;
+					graph.a[copy] = early(ir.a[index]!);
+					graph.c[copy] = bases.get(byValue.get(ir.a[index]!)!)!;
+					continue;
+				}
+				if (op === Op.CallMethod && accessors.has(ir.a[index]!)) {
+					const receiver = byValue.get(ir.a[ir.a[index]!]!)!;
+					const operands = [early(receiver.value)];
+					for (let entry = 1; entry < ir.c[index]!; entry++)
+						operands.push(inCopy(ir.operands[ir.b[index]! + entry]!));
+					operands.push(bases.get(receiver)!, lengths.get(receiver)!);
+					graph.op[copy] = Op.AccessorCall;
+					graph.a[copy] = copyOf[ir.a[index]!]!;
+					graph.b[copy] = this.#list(operands);
+					graph.c[copy] = operands.length;
+					continue;
+				}
+				if (byValue.get(ir.a[index]!)?.lengths.includes(index)) {
 					graph.op[copy] = Op.LengthRead;
 					graph.a[copy] = early(ir.a[index]!);
 					graph.c[copy] = lengths.get(byValue.get(ir.a[index]!)!)!;

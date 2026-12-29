@@ -182,6 +182,7 @@ const REALM_TABLES: typeof TABLES = {
 		arrayPush: realmIntrinsic("MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH"),
 		arrayPop: realmIntrinsic("MAL_INTRINSIC_ARRAY_PROTOTYPE_POP"),
 		functionCall: realmIntrinsic("MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL"),
+		dataViewPrototype: realmIntrinsic("MAL_INTRINSIC_DATA_VIEW_PROTOTYPE"),
 	}),
 	RealmFunction: expressions({ realm: "offsetof(MalFunctionObject, realm)" }),
 	RealmNativeFunction: expressions({

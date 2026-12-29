@@ -27,6 +27,7 @@ import {
 	SMALL_CELL_LIMIT,
 	VM_ARRAY_PUSH_OFFSET,
 	VM_ARRAY_POP_OFFSET,
+	VM_DATA_VIEW_PROTOTYPE_OFFSET,
 	VM_FUNCTION_CALL_OFFSET,
 	VM_CODE_UNIT_STRINGS_OFFSET,
 	VM_ARRAY_ELEMENTS_EPOCH_OFFSET,
@@ -227,6 +228,8 @@ import {
 	positionRow,
 	successors,
 	ARRAY_VIEW,
+	callsMethod,
+	DATA_VIEW,
 	ViewTest,
 } from "./ir.ts";
 import type {
@@ -293,7 +296,9 @@ import {
 	expectedRange,
 	expectedStore,
 	expectedView,
-	isDataViewMethod,
+	dataViewMethod,
+	passedTo,
+	readsAccessor,
 	readsViewLength,
 } from "./views.ts";
 import type { DataViewAccess } from "./views.ts";
@@ -620,29 +625,36 @@ function isBuiltinTest(ir: FamilyIr, index: number): boolean {
 }
 
 /**
- * The reads of a method that only calls of it on the same object use, where a string has it
- * from its prototype and the program can't put another in its place. By their index, the
- * index of that method in `BUILTINS`. Such a call needs no value of the read for a string.
+ * The reads of a method that only calls of it on the same object use, where a string or a
+ * `DataView` has it from its prototype and the program can't put another in its place. By
+ * their index, the index of that method in `BUILTINS` and the symbol of its code. For such
+ * an object the read gives `Value.empty`, which tells the call that it found that method.
  */
-function stringMethods(ir: FamilyIr, { users, userStart }: UseIndex) {
-	const methods = new Map<number, number>();
+function knownMethods(ir: FamilyIr, uses: UseIndex) {
+	const { users, userStart } = uses;
+	const ofStrings = new Map<number, number>();
+	const ofViews = new Map<number, string>();
+	const methods = { ofStrings, ofViews };
 	if (!ir.fixedBuiltins || lacksFamilyFlag(ir, FamilyFlag.namedReads)) return methods;
 	for (let read = 0; read < ir.length; read++) {
+		if (readsAccessor(ir, uses, read))
+			ofViews.set(read, dataViewMethod(ir.names[ir.b[read]!]!)!);
 		if (ir.op[read] !== Op.GetNamed) continue;
 		const builtin = STRING_BUILTINS.get(ir.names[ir.b[read]!]!);
 		if (builtin === undefined) continue;
-		const uses = users.subarray(userStart[read], userStart[read + 1]);
-		if (uses.length > 0 && uses.every((use) => callsMethod(ir, use, read)))
-			methods.set(read, builtin);
+		const used = users.subarray(userStart[read], userStart[read + 1]);
+		if (
+			used.length > 0 &&
+			used.every((use) => callsMethod(ir, use, read) || callsForUnit(ir, use, read))
+		)
+			ofStrings.set(read, builtin);
 	}
 	return methods;
 }
 
-/** Whether `use` does nothing with the method that `read` gives but call it on its object. */
-function callsMethod(ir: FamilyIr, use: number, read: number): boolean {
+/** The same as `callsMethod` for a call of `charCodeAt`, which has an operation of its own. */
+function callsForUnit(ir: FamilyIr, use: number, read: number): boolean {
 	const operands = ir.operands.subarray(ir.b[use], ir.b[use]! + ir.c[use]!);
-	if (ir.op[use] === Op.CallMethod)
-		return ir.a[use] === read && operands[0] === ir.a[read] && !operands.includes(read);
 	return (
 		callsCharCodeAt(ir, use) &&
 		operands[0] === read &&
@@ -894,6 +906,7 @@ const Rotated = { here: 1, elsewhere: 2 } as const;
 const WORD_RESERVED: ReadonlySet<number> = new Set([
 	Op.Array,
 	Op.Branch,
+	Op.AccessorCall,
 	Op.CallMethod,
 	Op.Captures,
 	Op.Closure,
@@ -1291,6 +1304,7 @@ function callClassAt(
 			return elementCall(kindsOf(a), kindsOf(b));
 		case Op.FieldRead:
 		case Op.LengthRead:
+		case Op.AccessorRead:
 			if (guesses) return none;
 			return (kindsOf(a) & Type.object) !== 0 ? miss : call;
 		case Op.MethodRead:
@@ -1305,6 +1319,8 @@ function callClassAt(
 			return (kindsOf(a) & Type.object) !== 0 ? miss : call;
 		case Op.FieldWrite:
 			return guesses || (kindsOf(a) & Type.object) !== 0 ? miss : call;
+		case Op.AccessorCall:
+			return guesses ? miss : call;
 		case Op.CallMethod:
 		case Op.Runtime:
 			return call;
@@ -1518,7 +1534,7 @@ function planFunction(
 			);
 		}),
 	);
-	const stringReads = stringMethods(ir, analysis.uses);
+	const methodsKnown = knownMethods(ir, analysis.uses);
 	const builtInPlace = (value: number) => argumentsIn.of.get(value)?.built === true;
 	const optional = new OptionalRevisits(inputs.revisits);
 	const versions = planVersions(
@@ -1572,7 +1588,11 @@ function planFunction(
 				cellsAgain.add(access);
 			access = index;
 		}
-		const dispatched = op === Op.CallValue || op === Op.CallMethod || isGuardedCall(op);
+		const dispatched =
+			op === Op.CallValue ||
+			op === Op.CallMethod ||
+			op === Op.AccessorCall ||
+			isGuardedCall(op);
 		// The fallback of a `MathCall` calls whatever took the place of the built-in.
 		if (op === Op.Call || op === Op.MathCall || dispatched) callsCompiled = true;
 		if (op === Op.Runtime && ir.a[index] === NEW_RECEIVER) {
@@ -1593,6 +1613,8 @@ function planFunction(
 				op === Op.Call ? furtherFields(ir, index) * 8 : 0,
 			);
 		else if (op === Op.CallValue) vectorBytes = Math.max(vectorBytes, ir.c[index]! * 8);
+		else if (op === Op.AccessorCall)
+			vectorBytes = Math.max(vectorBytes, (passedTo(ir, index) - 1) * 8);
 		else if (op === Op.CallMethod)
 			// One that forwards the incoming arguments passes the object's callee behind them.
 			vectorBytes = Math.max(
@@ -1708,7 +1730,7 @@ function planFunction(
 		revisits: optional.left,
 		body,
 		argumentsIn,
-		stringReads,
+		methodsKnown,
 		bitGuesses,
 		first,
 		doubles,
@@ -1814,7 +1836,7 @@ function encode<Relocation>(
 	const {
 		body,
 		argumentsIn,
-		stringReads,
+		methodsKnown: { ofStrings: stringReads, ofViews: viewReads },
 		bitGuesses,
 		first,
 		doubles,
@@ -2268,8 +2290,10 @@ function encode<Relocation>(
 			case Op.ViewBase:
 			case Op.ViewLength:
 				return 0;
+			case Op.AccessorRead:
+				return 0;
 			case Op.GetNamed:
-				if (ir.c[value]! < 0 || stringReads.has(value)) return 0;
+				if (ir.c[value]! < 0 || stringReads.has(value) || viewReads.has(value)) return 0;
 				break;
 			case Op.Runtime: {
 				const name = RUNTIME[ir.a[value]!]!.name;
@@ -3405,10 +3429,20 @@ function encode<Relocation>(
 		}
 		if (op === Op.IsView) {
 			const from = readBoxed(a, T0);
-			const reads = b !== ARRAY_VIEW && (ir.c[index]! & ViewTest.length) !== 0;
+			const reads = b >= 0 && (ir.c[index]! & ViewTest.length) !== 0;
 			const state = reads ? lengthState(a) : undefined;
 			/** Goes to `no` unless the operand is such an array. */
 			const unlessView = (no: Label) => {
+				if (b === DATA_VIEW) {
+					requireCell(CELL, from, heapType.dataView, no, a);
+					requirePrototype(RealmVm.dataViewPrototype, VM_DATA_VIEW_PROTOTYPE_OFFSET, no);
+					asm.load64(ROW, CELL, DATA_VIEW_BUFFER_OFFSET);
+					asm.load32(TAG, ROW, ARRAY_BUFFER_STATE_OFFSET);
+					asm.branch32Immediate("ne", TAG, 0, no);
+					asm.load32(LOADED, CELL, DATA_VIEW_LENGTH_OFFSET);
+					asm.branchBit(LOADED, 31, true, no);
+					return;
+				}
 				if (b === ARRAY_VIEW) {
 					// An Array that left its dense store counts none, and one that never made
 					// it or has room past the last element counts fewer than its length.
@@ -6237,18 +6271,22 @@ function encode<Relocation>(
 	};
 
 	/**
-	 * Branches to `miss` unless the Array in CELL keeps the running realm's
-	 * `Array.prototype` in the word for its prototype. Clobbers TAG and ROW.
+	 * Branches to `miss` unless the object in CELL keeps an intrinsic of the running realm in
+	 * the word for its prototype. A storage record takes the place of that word in an object
+	 * with more state than a plain one, so one that passes has no property by a name of its
+	 * own but the `length` of an Array. Clobbers TAG and ROW.
 	 */
-	const requireArrayPrototype = (miss: number) => {
+	const requirePrototype = (ofRealm: number, ofVm: number, miss: number) => {
 		if (realms) {
 			loadVmWord(TAG, RealmVm.intrinsics);
-			asm.load64(TAG, TAG, RealmVm.arrayPrototype);
-		} else loadVmWord(TAG, VM_ARRAY_PROTOTYPE_OFFSET);
+			asm.load64(TAG, TAG, ofRealm);
+		} else loadVmWord(TAG, ofVm);
 		asm.payload(TAG, TAG);
 		asm.load64(ROW, CELL, OBJECT_PROTOTYPE_OFFSET);
 		asm.branch64("ne", TAG, ROW, miss);
 	};
+	const requireArrayPrototype = (miss: number) =>
+		requirePrototype(RealmVm.arrayPrototype, VM_ARRAY_PROTOTYPE_OFFSET, miss);
 	/**
 	 * Branches to `miss` unless the Array in CELL inherits no element: it has the realm's
 	 * prototype, and neither that one nor `Object.prototype` got an element or another
@@ -6841,37 +6879,94 @@ function encode<Relocation>(
 		index: number,
 		callee: number,
 		start: number,
-		{ callback, kind, writes, order }: DataViewAccess,
+		access: DataViewAccess,
 		miss: number,
 	) => {
-		const bytes = elementBytes(kind);
+		const { callback, kind } = access;
 		// The callee was resolved before argument evaluation, so its identity decides.
 		const receiver = ir.operands[start]!;
-		const bound = alreadyHeap(callee) || alreadyHeap(receiver) ? undefined : ROW;
-		if (bound !== undefined) loadHeapLow(bound);
-		requireCell(
-			CELL,
-			readBoxed(callee, T1),
-			heapType.nativeFunction,
-			miss,
-			callee,
-			bound,
-		);
-		asm.symbolAddress(WORD, callback);
-		asm.load64(TAG, CELL, NATIVE_CALLBACK_OFFSET);
-		asm.branch64("ne", TAG, WORD, miss);
-		requireCell(CELL, readBoxed(receiver, T1), heapType.dataView, miss, receiver, bound);
+		if (viewReads.has(callee)) {
+			asm.branch64Constant("ne", readBoxed(callee, T1), Value.empty, TAG, miss);
+			asm.payload(CELL, readBoxed(receiver, T1));
+		} else {
+			const bound = alreadyHeap(callee) || alreadyHeap(receiver) ? undefined : ROW;
+			if (bound !== undefined) loadHeapLow(bound);
+			requireCell(
+				CELL,
+				readBoxed(callee, T1),
+				heapType.nativeFunction,
+				miss,
+				callee,
+				bound,
+			);
+			asm.symbolAddress(WORD, callback);
+			asm.load64(TAG, CELL, NATIVE_CALLBACK_OFFSET);
+			asm.branch64("ne", TAG, WORD, miss);
+			requireCell(
+				CELL,
+				readBoxed(receiver, T1),
+				heapType.dataView,
+				miss,
+				receiver,
+				bound,
+			);
+		}
 		asm.load64(ROW, CELL, DATA_VIEW_BUFFER_OFFSET);
 		asm.load32(TAG, ROW, ARRAY_BUFFER_STATE_OFFSET);
 		asm.branch32Immediate("ne", TAG, 0, miss);
 		const { reg } = elementIndex(ir.operands[start + 1]!, miss, true);
 		asm.load32(LOADED, CELL, DATA_VIEW_LENGTH_OFFSET);
-		asm.sub32UnlessBorrow(LOADED, LOADED, bytes, miss);
+		asm.sub32UnlessBorrow(LOADED, LOADED, elementBytes(kind), miss);
 		asm.branch32("hi", reg, LOADED, miss);
 		asm.load64(WORD, ROW, ARRAY_BUFFER_DATA_OFFSET);
 		asm.load32(LOADED, CELL, DATA_VIEW_BYTE_OFFSET);
 		asm.add64Index(WORD, WORD, LOADED);
 		asm.add64Index(WORD, WORD, reg);
+		accessBytes(index, start, access, miss);
+	};
+	/**
+	 * An `AccessorCall` in code that guesses, which came past the `IsView` of the view and ran
+	 * nothing since that could take its bytes or move them.
+	 */
+	const emitAccessorCall = (index: number) => {
+		const start = ir.b[index]!;
+		const count = passedTo(ir, index);
+		const [base, length] = ir.operands.subarray(start + count);
+		const access = dataViewAccess(ir, index, current.types);
+		const miss = asm.label();
+		later(() => {
+			asm.bind(miss);
+			callKnownMethod(viewReads.get(ir.a[index]!)!, start, count);
+			checkException();
+			exitTo(generic, index, RET);
+		});
+		if (access === undefined) {
+			asm.jump(miss);
+			return;
+		}
+		const { reg } = elementIndex(ir.operands[start + 1]!, miss);
+		const bytes = elementBytes(access.kind);
+		asm.sub32UnlessBorrow(LOADED, lengthWord(length!, LOADED), bytes, miss);
+		asm.branch32("hi", reg, LOADED, miss);
+		asm.add64Index(WORD, readBoxed(base!, WORD), reg);
+		accessBytes(index, start, access, miss);
+	};
+	/** Calls the built-in function with the code `code`, which leaves its result in RET. */
+	const callKnownMethod = (code: string, start: number, count: number) => {
+		storeArguments(start + 1, count - 1);
+		readInto(ARG2, ir.operands[start]!);
+		asm.frameAddress(ARG3, vectorBase);
+		asm.constant32(ARG4, count - 1);
+		callHelper(HELPERS.native, (to) => asm.symbolAddress(to, code));
+	};
+	/** Reads or writes the bytes at WORD as the accessor that a call at `start` names does. */
+	const accessBytes = (
+		index: number,
+		start: number,
+		{ kind, writes, order }: DataViewAccess,
+		miss: number,
+	) => {
+		const bytes = elementBytes(kind);
 		const first = ROW;
 		asm.zero(first);
 		const float = kind === TypedArrayKind.float32 || kind === TypedArrayKind.float64;
@@ -8541,7 +8636,13 @@ function encode<Relocation>(
 			case Op.FieldRead:
 			case Op.LengthRead:
 			case Op.MethodRead:
+			case Op.AccessorRead:
 			case Op.GetNamed: {
+				if (op === Op.AccessorRead && current.guesses) {
+					asm.constant64(LOADED, Value.empty);
+					resultBoxed(index, LOADED);
+					return;
+				}
 				if (op === Op.MethodRead && current.guesses) {
 					// The `Fields` are of an object that has them in itself, so they count from there.
 					const [fields, home, method] = ir.operands.subarray(b, b + c);
@@ -8662,7 +8763,7 @@ function encode<Relocation>(
 				const methodOf =
 					name === "push" || name === "pop"
 						? heapType.array
-						: isDataViewMethod(name)
+						: dataViewMethod(name) !== undefined && !viewReads.has(index)
 							? heapType.dataView
 							: -1;
 				const builtinMember = ir.op[a] === Op.Global;
@@ -8745,6 +8846,27 @@ function encode<Relocation>(
 							resultBoxed(index, LOADED);
 							asm.jump(done);
 						});
+				} else if (viewReads.has(index)) {
+					const other = asm.label();
+					requireCell(CELL, object, heapType.dataView, other, a);
+					requirePrototype(
+						RealmVm.dataViewPrototype,
+						VM_DATA_VIEW_PROTOTYPE_OFFSET,
+						other,
+					);
+					asm.constant64(LOADED, Value.empty);
+					resultBoxed(index, LOADED);
+					later(() => {
+						asm.bind(other);
+						const own = asm.label();
+						openObject(object, miss, a);
+						inheritedValue(stateOffset, own);
+						resultBoxed(index, LOADED);
+						asm.jump(done);
+						asm.bind(own);
+						loadOwnField(miss);
+						asm.jump(done);
+					});
 				} else if (calledMembers.has(index)) {
 					// Most methods are on the prototype.
 					const other = asm.label();
@@ -8904,8 +9026,16 @@ function encode<Relocation>(
 					commitGeneral(index, WORD);
 					return;
 				}
-				asm.load64(WORD, CELL, TYPED_ARRAY_BUFFER_OFFSET);
-				asm.load32(LOADED, CELL, TYPED_ARRAY_BYTE_OFFSET);
+				asm.load64(
+					WORD,
+					CELL,
+					b === DATA_VIEW ? DATA_VIEW_BUFFER_OFFSET : TYPED_ARRAY_BUFFER_OFFSET,
+				);
+				asm.load32(
+					LOADED,
+					CELL,
+					b === DATA_VIEW ? DATA_VIEW_BYTE_OFFSET : TYPED_ARRAY_BYTE_OFFSET,
+				);
 				asm.load64(WORD, WORD, ARRAY_BUFFER_DATA_OFFSET);
 				asm.add64Index(WORD, WORD, LOADED);
 				commitGeneral(index, WORD);
@@ -8996,7 +9126,11 @@ function encode<Relocation>(
 				asm.load32(
 					LOADED,
 					CELL,
-					b === ARRAY_VIEW ? ARRAY_DENSE_COUNT_OFFSET : TYPED_ARRAY_LENGTH_OFFSET,
+					b === ARRAY_VIEW
+						? ARRAY_DENSE_COUNT_OFFSET
+						: b === DATA_VIEW
+							? DATA_VIEW_LENGTH_OFFSET
+							: TYPED_ARRAY_LENGTH_OFFSET,
 				);
 				if ((c & ViewTest.holes) !== 0) {
 					const whole = asm.label();
@@ -9010,7 +9144,13 @@ function encode<Relocation>(
 			case Op.Object:
 				emitObject(index, b, c);
 				return;
+			case Op.AccessorCall:
 			case Op.CallMethod: {
+				if (op === Op.AccessorCall && current.guesses) {
+					emitAccessorCall(index);
+					return;
+				}
+				const count = passedTo(ir, index);
 				const receiver = ir.operands[b]!;
 				const forwarded = argumentsIn.calls.get(index);
 				if (forwarded !== undefined) {
@@ -9023,10 +9163,10 @@ function encode<Relocation>(
 					const builtin = stringReads.get(a);
 					if (builtin !== undefined && mayBeString(receiver)) {
 						const callString = () => {
-							storeArguments(b + 1, c - 1);
+							storeArguments(b + 1, count - 1);
 							readInto(ARG2, receiver);
 							asm.frameAddress(ARG3, vectorBase);
-							asm.constant32(ARG4, c - 1);
+							asm.constant32(ARG4, count - 1);
 							callHelper(HELPERS.builtin, (to) => asm.constant32(to, builtin));
 							helperResult();
 						};
@@ -9041,7 +9181,7 @@ function encode<Relocation>(
 							callString();
 							asm.jump(called);
 						});
-					} else if (name === "call" && c > 1) {
+					} else if (name === "call" && count > 1) {
 						// The original `Function.prototype.call` only passes on what it gets.
 						const other = asm.label();
 						const callee = readBoxed(a, T1);
@@ -9051,24 +9191,35 @@ function encode<Relocation>(
 						} else loadVmWord(TAG, VM_FUNCTION_CALL_OFFSET);
 						asm.branch64("ne", callee, TAG, other);
 						asm.branchClass(readBoxed(receiver, T1), CALLABLE_CLASS, false, other);
-						emitDispatchedCall(index, receiver, ir.operands[b + 1], b + 2, c - 2);
+						emitDispatchedCall(index, receiver, ir.operands[b + 1], b + 2, count - 2);
 						later(() => {
 							asm.bind(other);
-							emitDispatchedCall(index, a, receiver, b + 1, c - 1);
+							emitDispatchedCall(index, a, receiver, b + 1, count - 1);
 							asm.jump(called);
 						});
 						asm.bind(called);
 						return;
 					}
-					emitDispatchedCall(index, a, receiver, b + 1, c - 1);
+					const code = viewReads.get(a);
+					if (code !== undefined) {
+						const known = asm.label();
+						asm.branch64Constant("eq", readBoxed(a, T1), Value.empty, TAG, known);
+						later(() => {
+							asm.bind(known);
+							callKnownMethod(code, b, count);
+							guessedResult(index);
+							asm.jump(called);
+						});
+					}
+					emitDispatchedCall(index, a, receiver, b + 1, count - 1);
 					asm.bind(called);
 				};
-				const array = (name === "push" && c === 2) || (name === "pop" && c === 1);
+				const array = (name === "push" && count === 2) || (name === "pop" && count === 1);
 				const math =
 					ir.op[receiver] === Op.Global &&
 					ir.names[ir.a[receiver]!] === "Math" &&
-					((name === "trunc" && c === 2) ||
-						((name === "max" || name === "min") && c === 3));
+					((name === "trunc" && count === 2) ||
+						((name === "max" || name === "min") && count === 3));
 				const access = dataViewAccess(ir, index, current.types);
 				if (array || math || access !== undefined) {
 					const miss = asm.label();
@@ -9080,7 +9231,7 @@ function encode<Relocation>(
 							index,
 							receiver,
 							a,
-							c === 2 ? ir.operands[b + 1]! : undefined,
+							count === 2 ? ir.operands[b + 1]! : undefined,
 							miss,
 						);
 					asm.bind(done);

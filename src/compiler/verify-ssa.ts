@@ -4,6 +4,7 @@ import { dominates, dominatorTree } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
 import {
 	ARRAY_VIEW,
+	DATA_VIEW,
 	CalleeTest,
 	FieldAccess,
 	FieldsTest,
@@ -27,6 +28,7 @@ import type { FamilyIr } from "./ir.ts";
 import { RUNTIME, takesOperands } from "./runtime-operations.ts";
 import { Scratch } from "./scratch.ts";
 import { ANY, TYPEOF_ANSWERS } from "./value-types.ts";
+import { dataViewMethod } from "./views.ts";
 
 /**
  * Structural checks between compiler stages. A violation is a compiler defect, not a
@@ -221,6 +223,7 @@ const TABLE_OF_B = tableColumn([
 		[
 			Op.GetNamed,
 			Op.LengthRead,
+			Op.AccessorRead,
 			Op.SetNamed,
 			Op.SetNamedSloppy,
 			Op.SiteShape,
@@ -585,7 +588,7 @@ function verifyRule(
 			break;
 		case Op.IsView:
 			if (
-				!isViewKind(b) ||
+				!(b === DATA_VIEW ? ir.fixedBuiltins && c === 0 : isViewKind(b)) ||
 				!inRange(c, 8) ||
 				// A missing element is `undefined` only for an Array that nothing stores to
 				// and whose prototypes the program can't give an element.
@@ -601,13 +604,40 @@ function verifyRule(
 		// What a guard found answers only for the array it looked at.
 		case Op.ViewBase:
 		case Op.ViewLength:
-			if (!isViewKind(b) || (c !== 0 && (c !== ViewTest.holes || b !== ARRAY_VIEW)))
+			if (
+				!(b === DATA_VIEW || isViewKind(b)) ||
+				(c !== 0 && (c !== ViewTest.holes || b !== ARRAY_VIEW))
+			)
 				failure(ir, `v${index}: what a view of kind ${b} has, with ${c}`);
 			break;
 		case Op.LengthRead:
 			if (ir.op[c] !== Op.ViewLength || ir.a[c] !== a || ir.c[c] !== 0)
 				failure(ir, `v${index}: length of v${a} as v${c} found it`);
 			break;
+		case Op.AccessorRead:
+			if (
+				dataViewMethod(ir.names[b]!) === undefined ||
+				ir.op[c] !== Op.ViewBase ||
+				ir.a[c] !== a ||
+				ir.b[c] !== DATA_VIEW
+			)
+				failure(ir, `v${index}: accessor ${b} of v${a} with v${c}`);
+			break;
+		case Op.AccessorCall: {
+			const view = ir.operands[b];
+			const [base, length] = ir.operands.subarray(b + c - 2, b + c);
+			if (
+				c < 3 ||
+				ir.op[a] !== Op.AccessorRead ||
+				ir.a[a] !== view ||
+				ir.c[a] !== base ||
+				ir.op[length!] !== Op.ViewLength ||
+				ir.a[length!] !== view ||
+				ir.b[length!] !== DATA_VIEW
+			)
+				failure(ir, `v${index}: call of v${a} on v${view} with ${c} operands`);
+			break;
+		}
 		case Op.FieldSlot:
 			if (ir.op[a] !== Op.SiteShape || !inRange(c, 3))
 				failure(ir, `v${index}: slot in v${a}, which is no shape of a site, or ${c}`);

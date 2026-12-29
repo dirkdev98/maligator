@@ -1520,6 +1520,7 @@ const STANDALONE_HELPERS: Partial<Record<Exclude<HelperRole, "toString">, Operat
 		object: row(Type.object, ALLOCATES, uses([], [K]), { fresh: true }),
 		callDispatched: UNKNOWN_CALL,
 		callMethod: UNKNOWN_CALL,
+		native: UNKNOWN_CALL,
 		argumentsElement: row(ANY, LOOKUP, uses([EXPOSED | A, COERCED | A]), POLLING_LOOKUP),
 		applyArguments: UNKNOWN_CALL,
 		applyRest: UNKNOWN_CALL,

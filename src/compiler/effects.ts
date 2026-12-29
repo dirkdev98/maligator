@@ -115,7 +115,7 @@ const OPERATIONS = (() => {
 	// An access that finds no element at the base does what the plain one does.
 	effects[Op.ViewRead] = effects[Op.GetElement]!;
 	effects[Op.ViewWrite] = effects[Op.SetElement]!;
-	effects[Op.LengthRead] = effects[Op.GetNamed]!;
+	effects[Op.LengthRead] = effects[Op.AccessorRead] = effects[Op.GetNamed]!;
 	effects[Op.FieldRead] = effects[Op.GetNamed]!;
 	effects[Op.MethodRead] = effects[Op.GetNamed]!;
 	effects[Op.FieldWrite] = effects[Op.SetNamed]!;
@@ -184,6 +184,8 @@ const OPERATIONS = (() => {
 				Op.CaptureRead,
 				Op.ViewRead,
 				Op.LengthRead,
+				Op.AccessorRead,
+				Op.AccessorCall,
 				Op.FieldRead,
 				Op.MethodRead,
 				Op.GuessNumber,

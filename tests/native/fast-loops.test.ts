@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { resolveBuildConfig } from "../../src/build-config.ts";
 import { buildNativeBinary, runToStdout, STRESS_ENV } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
+
+// Some of these loops only get a fast version where the program can't replace a built-in.
+const config = resolveBuildConfig({ engine: { primordials: "locked" } });
 
 /** What the fixture prints under Node when it only runs what `STATE` names. */
 const inNode = (fixture: string, STATE: string) =>
@@ -12,12 +16,14 @@ describe.each(["conservative", "precise"] as const)(
 		it.each([
 			["call the method that each object has or inherits by then", "loop-methods.mjs"],
 			["store to the field that each object has by then", "loop-field-writes.cjs"],
+			["read and write the bytes that each view has by then", "loop-data-views.mjs"],
 		])("%s", (_, file) => {
 			const fixture = `tests/local/${file}`;
 			const binary = buildNativeBinary({
 				fixture,
 				name: `${file.replace(".", "-")}-${nativeStackRoots}`,
 				nativeStackRoots,
+				config,
 			});
 			const states = inNode(fixture, "names")
 				.split("\n")
@@ -36,6 +42,7 @@ describe.each(["conservative", "precise"] as const)(
 				fixture,
 				name: `loop-module-variables-${nativeStackRoots}`,
 				nativeStackRoots,
+				config,
 			});
 			expect(runToStdout(binary, { env: STRESS_ENV })).toBe(
 				nodeReferenceOutput([fixture]),

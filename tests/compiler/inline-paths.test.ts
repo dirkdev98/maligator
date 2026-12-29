@@ -2036,11 +2036,15 @@ export function run(mode, n) {
     (target) => { target.get${kind} = target.getInt8; });
 }`,
 		runs: [
-			{ mode: "hit", calls: { callDispatched: noSlowPath, getNamed: noSlowPath } },
-			{ mode: "miss", calls: { callDispatched: everyTime } },
+			{
+				mode: "hit",
+				calls: { native: noSlowPath, callDispatched: noSlowPath, getNamed: noSlowPath },
+			},
+			{ mode: "miss", calls: { native: everyTime } },
 			// Of every eight offsets four are in range.
-			{ mode: "edge", calls: { callDispatched: afterChange } },
-			{ mode: "change", calls: { callDispatched: afterChange } },
+			{ mode: "edge", calls: { native: afterChange } },
+			// A view with a property of its own reads both of its accessors as other objects do.
+			{ mode: "change", calls: { native: noSlowPath, callDispatched: everyTime } },
 		],
 	})),
 	{
