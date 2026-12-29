@@ -145,4 +145,29 @@ describe("maligator:http fetch server", () => {
 			await checkCommon(base);
 		});
 	});
+
+	it("retains lazily read Request fields after the connection closes", async () => {
+		await withServer(
+			syncBin,
+			{ ...STRESS_ENV, FETCH_RETAIN_REQUEST: "1" },
+			async (base) => {
+				const headers = new Headers({ connection: "close" });
+				for (let i = 0; i < 24; i++) headers.set(`x-field-${i}`, "a".repeat(64));
+				headers.set("x-original", "original value");
+				const original = `${base}/original?x=1`;
+				const saved = await fetch(original, { method: "PUT", headers });
+				expect(await saved.text()).toBe("saved");
+
+				const later = await fetch(`${base}/later`, {
+					headers: { "x-original": "different" },
+				});
+				expect(await later.json()).toEqual({
+					method: "PUT",
+					url: original,
+					header: "original value",
+					aborted: false,
+				});
+			},
+		);
+	});
 });

@@ -3372,31 +3372,21 @@ static MalValue mal_request_clone(
 /* uri-host (253 for a maximal DNS name) plus ":65535". */
 #define MAL_FETCH_HOST_MAX ((usize) 259)
 
-typedef struct MalFetchSnapshotHeader {
-    const char *name;
-    usize name_len;
-    const char *value;
-    usize value_len;
-} MalFetchSnapshotHeader;
-
-/* The parsed request line and fields. The field array comes first in the
- * `data_size` bytes it points into, followed by the NUL-terminated field bytes. */
+/* The codec's field offsets still point into the byte arena following the fields. */
 typedef struct MalFetchHead {
-    const char *method;
+    usize method_offset;
     usize method_len;
-    const char *target;
+    usize target_offset;
     usize target_len;
-    MalFetchSnapshotHeader *headers;
     usize header_count;
-    usize data_size;
-    /* In a served Request's copy: its transaction while both exist. The transaction's
-     * `served_head` points back, and whichever goes first clears the other's link. */
+    usize host_index;
+    /* The served Request and the transaction clear their weak links on release. */
     struct MalFetchRequest *transaction;
+    MalHttpCodecField headers[];
 } MalFetchHead;
 
 /*
- * Per-request host state, packed into one allocation (struct, header array, then
- * NUL-terminated field bytes). It deliberately outlives MalHttpConn: a handler's
+ * Per-request host state outlives MalHttpConn: a handler's
  * promise can settle after the peer disconnected or the response already flushed.
  * The transport reports each side of the transaction once, and `conn` is cleared
  * when both have finished or the connection failed; `refs` (the transport, the
@@ -3482,7 +3472,9 @@ typedef struct MalFetchRequest {
     struct MalFetchRequest *live_previous;
     struct MalFetchRequest *live_next;
     bool live;
-    MalFetchHead head;
+    /* Owned until the served Request takes it. Native asset routes keep it inline. */
+    MalFetchHead *head;
+    bool head_inline;
 } MalFetchRequest;
 
 /* Requests whose JavaScript state lives outside any object: a body in flight or a
@@ -3544,83 +3536,57 @@ static MalValue mal_fetch_served_signal(MalVm *vm, MalFetchHead *head) {
     return signal;
 }
 
-static bool mal_fetch_snapshot_add(usize *total, usize length) {
-    if (length == SIZE_MAX || *total > SIZE_MAX - (length + 1)) return false;
-    *total += length + 1;
-    return true;
+static const char *mal_fetch_head_bytes(const MalFetchHead *head) {
+    return (const char *) (head->headers + head->header_count);
 }
 
-static const char *mal_fetch_snapshot_copy(
-    char **cursor, const char *bytes, usize length) {
-    char *copy = *cursor;
-    if (length > 0) memcpy(copy, bytes, length);
-    copy[length] = '\0';
-    *cursor += length + 1;
-    return copy;
-}
-
-static bool mal_fetch_snapshot_header(
-    const MalFetchHead *head, const char *name, const char **value, usize *value_len) {
-    usize name_len = strlen(name);
+static const char *mal_fetch_head_header(void *context, const char *name, usize *length) {
+    const MalFetchHead *head = context;
+    const char *bytes = mal_fetch_head_bytes(head);
+    usize name_length = strlen(name);
     for (usize i = 0; i < head->header_count; i++) {
-        if (head->headers[i].name_len != name_len) continue;
-        bool equal = true;
-        for (usize j = 0; j < name_len; j++) {
-            if (mal_ascii_to_lower((u8) head->headers[i].name[j]) != (u8) name[j]) {
-                equal = false;
-                break;
-            }
-        }
-        if (equal) {
-            *value = head->headers[i].value;
-            *value_len = head->headers[i].value_len;
-            return true;
+        const MalHttpCodecField *field = &head->headers[i];
+        if (field->name_length != name_length) continue;
+        usize n = 0;
+        while (n < name_length && mal_ascii_to_lower((u8) bytes[field->name_offset + n]) == (u8) name[n]) n++;
+        if (n == name_length) {
+            *length = field->value_length;
+            return bytes + field->value_offset;
         }
     }
-    return false;
-}
-
-static const char *mal_fetch_head_rebase(
-    const MalFetchHead *from, char *to, const char *pointer) {
-    return to + (pointer - (const char *) from->headers);
-}
-
-/* Copy a head into one raw heap buffer, so the collector paces with it while a
- * served Request keeps it, and the Request finalizer frees it in one call. */
-static MalFetchHead *mal_fetch_head_copy(MalVm *vm, const MalFetchHead *from) {
-    MalFetchHead *copy = mal_heap_alloc_raw_profiled(&vm->heap,
-        sizeof(MalFetchHead) + from->data_size, MAL_PROFILE_ALLOCATION_FAMILY_HOST);
-    char *data = (char *) (copy + 1);
-    memcpy(data, from->headers, from->data_size);
-    *copy = *from;
-    copy->headers = (MalFetchSnapshotHeader *) data;
-    copy->method = mal_fetch_head_rebase(from, data, from->method);
-    copy->target = mal_fetch_head_rebase(from, data, from->target);
-    for (usize i = 0; i < from->header_count; i++) {
-        copy->headers[i].name = mal_fetch_head_rebase(from, data, from->headers[i].name);
-        copy->headers[i].value = mal_fetch_head_rebase(from, data, from->headers[i].value);
-    }
-    return copy;
+    return nullptr;
 }
 
 static MalFetchRequest *mal_fetch_request_new(
-    MalVm *vm, MalHttpConn *conn, const MalHttpCodecHead *head) {
-    usize total = (usize) sizeof(MalFetchRequest);
-    usize header_size = (usize) sizeof(MalFetchSnapshotHeader);
-    if (head->field_count > (SIZE_MAX - total) / header_size) return nullptr;
-    total += head->field_count * header_size;
-    if (!mal_fetch_snapshot_add(&total, head->method_length)
-        || !mal_fetch_snapshot_add(&total, head->target_length)) {
+    MalVm *vm, MalHttpConn *conn, const MalHttpCodecHead *head,
+    usize host_index, bool inline_head) {
+    if (head->field_count > (SIZE_MAX - sizeof(MalFetchHead)) / sizeof(MalHttpCodecField))
+        return nullptr;
+    usize fields_size = head->field_count * sizeof(MalHttpCodecField);
+    usize snapshot_size = sizeof(MalFetchHead) + fields_size;
+    if (head->arena_length > SIZE_MAX - snapshot_size) return nullptr;
+    snapshot_size += head->arena_length;
+    if (inline_head && snapshot_size > SIZE_MAX - sizeof(MalFetchRequest)) return nullptr;
+    MalFetchRequest *req = calloc(1, sizeof(MalFetchRequest) + (inline_head ? snapshot_size : 0));
+    if (req == nullptr) return nullptr;
+
+    MalFetchHead *snapshot = inline_head ? (MalFetchHead *) (req + 1)
+        : mal_heap_try_alloc_raw_profiled(&vm->heap, snapshot_size, MAL_PROFILE_ALLOCATION_FAMILY_HOST);
+    if (snapshot == nullptr) {
+        free(req);
         return nullptr;
     }
-    for (usize i = 0; i < head->field_count; i++) {
-        if (!mal_fetch_snapshot_add(&total, head->fields[i].name_length)
-            || !mal_fetch_snapshot_add(&total, head->fields[i].value_length)) {
-            return nullptr;
-        }
-    }
-    MalFetchRequest *req = calloc(1, total);
-    if (req == nullptr) return nullptr;
+    *snapshot = (MalFetchHead) {
+        .method_offset = head->method_offset,
+        .method_len = head->method_length,
+        .target_offset = head->target_offset,
+        .target_len = head->target_length,
+        .header_count = head->field_count,
+        .host_index = host_index,
+    };
+    memcpy(snapshot->headers, head->fields, fields_size);
+    memcpy(snapshot->headers + head->field_count, head->arena, head->arena_length);
+
     req->vm = vm;
     req->conn = conn;
     req->refs = 1; // the transport's reference
@@ -3633,30 +3599,10 @@ static MalFetchRequest *mal_fetch_request_new(
     req->pump_reactions[0] = mal_value_new_undefined();
     req->pump_reactions[1] = mal_value_new_undefined();
     req->signal = mal_value_new_undefined();
-    MalFetchHead *snapshot = &req->head;
-    snapshot->headers = (MalFetchSnapshotHeader *) (req + 1);
-    snapshot->header_count = head->field_count;
-    snapshot->data_size = total - sizeof(MalFetchRequest);
-    char *cursor = (char *) &snapshot->headers[head->field_count];
-    snapshot->method_len = head->method_length;
-    snapshot->method = mal_fetch_snapshot_copy(
-        &cursor, (const char *) mal_http_codec_head_method(head), head->method_length);
-    snapshot->target_len = head->target_length;
-    snapshot->target = mal_fetch_snapshot_copy(
-        &cursor, (const char *) mal_http_codec_head_target(head), head->target_length);
-    for (usize i = 0; i < head->field_count; i++) {
-        const MalHttpCodecField *field = &head->fields[i];
-        snapshot->headers[i].name_len = field->name_length;
-        snapshot->headers[i].name = mal_fetch_snapshot_copy(
-            &cursor, (const char *) mal_http_codec_field_name(head, field),
-            field->name_length);
-        snapshot->headers[i].value_len = field->value_length;
-        snapshot->headers[i].value = mal_fetch_snapshot_copy(
-            &cursor, (const char *) mal_http_codec_field_value(head, field),
-            field->value_length);
-    }
-    req->head_request =
-        snapshot->method_len == 4 && memcmp(snapshot->method, "HEAD", 4) == 0;
+    req->head = snapshot;
+    req->head_inline = inline_head;
+    req->head_request = head->method_length == 4
+        && memcmp(mal_http_codec_head_method(head), "HEAD", 4) == 0;
     return req;
 }
 
@@ -3673,13 +3619,16 @@ static void mal_fetch_request_release(MalFetchRequest *req) {
     free(req);
 }
 
-/* The transport is done with this transaction once both sides finished: drop the
- * connection pointer, which may already carry the next request, and the
- * transport's reference. */
+/* Once both sides finish, drop the transport's reference and any head it still
+ * owns. A handler that ran took the head before its JavaScript could reenter. */
 static void mal_fetch_transport_side_done(MalFetchRequest *req) {
     if (!req->request_done || !req->response_done || req->transport_released) return;
     req->transport_released = true;
     req->conn = nullptr;
+    if (req->head != nullptr && !req->head_inline) {
+        gc_free_raw(&req->vm->heap, req->head);
+        req->head = nullptr;
+    }
     mal_fetch_request_release(req);
 }
 
@@ -3717,7 +3666,8 @@ static MalValue mal_request_method(MalVm *vm, MalRequestObject *r) {
     if (!mal_value_is_undefined(r->method) || r->source == nullptr) return r->method;
     MalFetchHead *head = r->source;
     r->method = mal_value_from_string(
-        mal_string_new_ascii(&vm->heap, head->method, head->method_len));
+        mal_string_new_ascii(&vm->heap,
+            (const byte *) mal_fetch_head_bytes(head) + head->method_offset, head->method_len));
     mal_gc_card(&r->object.header, r->method);
     return r->method;
 }
@@ -3728,13 +3678,15 @@ static MalValue mal_request_url(MalVm *vm, MalRequestObject *r) {
     // url = "http://" + Host + request-target (spec wants an absolute URL string).
     // Sized exactly: snprintf reports the untruncated length, so measuring into a
     // fixed stack buffer would hand the over-long remainder to the JS string.
-    // mal_fetch_stream_handler refused duplicates, so this first match is the same
-    // field it validated as a URI authority; the fallback covers only HTTP/1.0.
-    const char *host_hdr;
-    usize host_len;
-    if (!mal_fetch_snapshot_header(head, "host", &host_hdr, &host_len)) {
-        host_hdr = "localhost";
-        host_len = 9;
+    // Use the authority validated by mal_fetch_stream_handler. Only HTTP/1.0
+    // can reach this point without one.
+    const char *bytes = mal_fetch_head_bytes(head);
+    const char *host_hdr = "localhost";
+    usize host_len = sizeof("localhost") - 1;
+    if (head->host_index != SIZE_MAX) {
+        const MalHttpCodecField *host = &head->headers[head->host_index];
+        host_hdr = bytes + host->value_offset;
+        host_len = host->value_length;
     }
     static const char scheme[] = "http://";
     usize scheme_len = sizeof(scheme) - 1;
@@ -3748,7 +3700,7 @@ static MalValue mal_request_url(MalVm *vm, MalRequestObject *r) {
     memcpy(urlbuf, scheme, scheme_len);
     if (host_len > 0) memcpy(urlbuf + scheme_len, host_hdr, host_len);
     if (head->target_len > 0) {
-        memcpy(urlbuf + scheme_len + host_len, head->target, head->target_len);
+        memcpy(urlbuf + scheme_len + host_len, bytes + head->target_offset, head->target_len);
     }
     MalString *url = mal_string_new_ascii(&vm->heap, (const byte *) urlbuf, url_len);
     free(urlbuf);
@@ -3766,9 +3718,11 @@ static MalValue mal_request_headers(MalVm *vm, MalRequestObject *r) {
     MalHeadersObject *headers = mal_headers_create(vm);
     r->headers = mal_value_from_headers_object(headers);
     mal_gc_card(&r->object.header, r->headers);
+    const char *bytes = mal_fetch_head_bytes(head);
     for (usize i = 0; i < head->header_count; i++) {
-        mal_headers_append_bytes(vm, headers, head->headers[i].name,
-            head->headers[i].name_len, head->headers[i].value, head->headers[i].value_len);
+        const MalHttpCodecField *field = &head->headers[i];
+        mal_headers_append_bytes(vm, headers, bytes + field->name_offset,
+            field->name_length, bytes + field->value_offset, field->value_length);
     }
     mal_gc_unroot(&rs);
     return r->headers;
@@ -3796,7 +3750,8 @@ static MalValue mal_fetch_make_request(MalVm *vm, MalFetchRequest *req) {
         req->body_len = 0;
         req->body_cap = 0;
     }
-    r->source = mal_fetch_head_copy(vm, &req->head);
+    r->source = req->head;
+    req->head = nullptr;
     r->source->transaction = req;
     req->served_head = r->source;
     MalValue request = mal_value_from_request_object(r);
@@ -4539,23 +4494,20 @@ static void mal_fetch_settle_job(MalVm *vm, void *data, MalValue argument, bool 
     mal_fetch_request_release(req);
 }
 
-static const char *mal_fetch_head_header(void *context, const char *name, usize *length) {
-    const char *value = nullptr;
-    return mal_fetch_snapshot_header(context, name, &value, length) ? value : nullptr;
-}
-
 /* Answer from the route's asset handle in C: no Request, Response or promise. */
 static void mal_fetch_dispatch_asset(MalVm *vm, MalFetchRequest *req) {
     MalValue handle = mal_fetch_server_field(vm, req->server, MAL_FETCH_SERVER_ASSET);
     MalRootSpan root;
     mal_gc_root(&root, &handle, 1);
+    MalFetchHead *head = req->head;
+    const char *bytes = mal_fetch_head_bytes(head);
     MalHttpAssetRequest request = {
-        .method = req->head.method,
-        .method_length = req->head.method_len,
-        .target = req->head.target,
-        .target_length = req->head.target_len,
+        .method = bytes + head->method_offset,
+        .method_length = head->method_len,
+        .target = bytes + head->target_offset,
+        .target_length = head->target_len,
         .header = mal_fetch_head_header,
-        .context = &req->head,
+        .context = head,
     };
     MalHttpAssetReply reply;
     bool replied = mal_http_asset_reply(vm, req->server->route, handle, &request, &reply);
@@ -5206,6 +5158,7 @@ static void mal_fetch_stream_handler(
     // the stream callbacks unregistered makes the transport discard the body.
     const char *host = nullptr;
     usize host_len = 0;
+    usize host_index = SIZE_MAX;
     usize host_count = 0;
     for (usize i = 0; i < head->field_count; i++) {
         const MalHttpCodecField *field = &head->fields[i];
@@ -5220,6 +5173,7 @@ static void mal_fetch_stream_handler(
         if (host_count == 0) {
             host = (const char *) mal_http_codec_field_value(head, field);
             host_len = field->value_length;
+            host_index = i;
         }
         host_count++;
     }
@@ -5262,7 +5216,7 @@ static void mal_fetch_stream_handler(
         return;
     }
 
-    MalFetchRequest *req = mal_fetch_request_new(vm, conn, head);
+    MalFetchRequest *req = mal_fetch_request_new(vm, conn, head, host_index, server->route != nullptr);
     if (req != nullptr) {
         req->server = server;
         req->body_max = server->max_request_body;

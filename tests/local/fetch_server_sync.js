@@ -1,10 +1,26 @@
 import { serve } from "maligator:http";
 
+const retainRequest = process.env.FETCH_RETAIN_REQUEST === "1";
+let retained;
+
 // Sync-handler variant (no async/await) to isolate whether the STRESS segfault is
 // in the fetch server code or the pre-existing async-frame rooting gap.
 const server = serve({
+	hostname: "127.0.0.1",
 	port: 0,
 	fetch(request) {
+		if (retainRequest) {
+			if (retained === undefined) {
+				retained = request;
+				return new Response("saved");
+			}
+			return Response.json({
+				method: retained.method,
+				url: retained.url,
+				header: retained.headers.get("x-original"),
+				aborted: retained.signal.aborted,
+			});
+		}
 		if (request.url.endsWith("/created")) {
 			return new Response("made", { status: 201 });
 		}
