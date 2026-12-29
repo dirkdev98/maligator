@@ -229,7 +229,7 @@ export function planFamily(
 	const together = ir;
 	const growth =
 		hasLoop(ir) && !hasLoop(body) ? module.growthWithLoop(name) : module.growth(name);
-	if (!keepLoops && hasLoop(ir)) {
+	if (!keepLoops) {
 		const left = growthLeft(growth, [[linked, called]]);
 		ir = versionLoops(guessNumbers(ir, left), left);
 	}

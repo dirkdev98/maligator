@@ -78,3 +78,18 @@ test("a value from before the loop is asked about there, when every turn compute
 	expect(guessesBeforeLoop(loop("sum += given * 3"))).toBe(true);
 	expect(guessesBeforeLoop(loop("if (rows[i]) sum += given * 3"))).toBe(false);
 });
+
+const straight = (body: string) =>
+	`export function use(a, b, call) { ${body}; return (a - b) * a + b * 2 - a / b }`;
+
+test("a function without a loop that mostly computes takes what it is given for Numbers", () => {
+	expect(guessed(straight(""))).toEqual([Op.Param, Op.Param]);
+});
+
+test.each([
+	["computes little", "export function use(a, b) { return (a - b) * a }"],
+	["does much else", straight("call(a.from, a.to); ".repeat(9))],
+	["builds a string", 'export function use(a, b) { return "" + a + b + a + b + a }'],
+])("a function without a loop that %s takes nothing for a Number", (_, source) => {
+	expect(guessed(source)).toEqual([]);
+});

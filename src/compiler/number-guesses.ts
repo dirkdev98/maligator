@@ -1,27 +1,45 @@
 import { FamilyAnalysis } from "./analysis.ts";
+import { operationBytes } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import { dominates } from "./dominators.ts";
+import { MODULE_BODY } from "./graph.ts";
 import { FamilyFlag, hasFamilyFlag, hasLoop, isBinary, Op, toGraph } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { kindsIn } from "./types.ts";
 import { Type } from "./value-types.ts";
 
 /**
- * Guesses which values are Numbers where a loop computes with them. A property, an element
- * or the result of a call can be anything, so a sum of them can be a string as well: each
- * step asks what its operands are, and boxes what it makes. With one check per value that
- * comes from elsewhere, the steps are arithmetic on Numbers in registers.
+ * Guesses which values are Numbers where a loop, or a function without one that does
+ * little else, computes with them. A parameter, a property, an element or the result of a
+ * call can be anything, so a sum of them can be a string as well: each step asks what its
+ * operands are, and boxes what it makes. With one check per value that comes from elsewhere,
+ * the steps are arithmetic on Numbers in registers.
  *
  * A wrong guess costs no more than the check: the code goes on without guesses from there
- * until the values are gone that the guess decided on, which the size of the loop bounds.
+ * until the values are gone that the guess decided on, which the size of the loop or the
+ * function bounds.
  */
 
 /** The operations of loops, with those around them, that may be emitted again. */
 const MAX_LOOP = 400;
 /** Of a loop, for each of its steps that becomes arithmetic on Numbers. */
 const MAX_PER_STEP = 25;
+/** The least steps for which a function without a loop is emitted again. */
+const MIN_STEPS = 4;
+/** The code of such a function, for each of its steps. */
+const MAX_BYTES_PER_STEP = 600;
 /** How often the search for chains goes over the function before it gives up. */
 const MAX_ROUNDS = 8;
+
+/** Whether a function without a loop that has so many steps does little else, and may be emitted again. */
+function fitsWhole(ir: FamilyIr, growth: Growth, steps: number): boolean {
+	if (steps < MIN_STEPS) return false;
+	const limit = Math.min(growth.bytes, MAX_BYTES_PER_STEP * steps);
+	let bytes = 0;
+	for (let index = 0; index < ir.length && bytes <= limit; index++)
+		bytes += operationBytes(ir.op[index]!, true);
+	return bytes <= limit;
+}
 
 /** Operators that give a Number when both operands are, and something else than a string if not. */
 function isArithmetic(op: number): boolean {
@@ -115,7 +133,7 @@ interface Site {
 	readonly block: number;
 }
 
-/** The operations of a loop and those around it, as far as they are in one. */
+/** The header of the outermost loop around a block. */
 function outermost(
 	{ innermost, parent }: NonNullable<FamilyAnalysis["loops"]>,
 	block: number,
@@ -126,18 +144,23 @@ function outermost(
 }
 
 /**
- * Takes values from elsewhere for Numbers where the loops of a family compute with them,
- * with an `Op.GuessNumber` for each. A loop that gets one may be emitted a second time, so
- * those that do fit in `growth`.
+ * Takes values from elsewhere for Numbers where the loops of a family compute with them, or
+ * all of one without loops, with an `Op.GuessNumber` for each. What gets one may be emitted
+ * a second time, so it fits in `growth`.
  */
 export function guessNumbers(ir: FamilyIr, growth: Growth): FamilyIr {
 	if (
-		!hasLoop(ir) ||
 		ir.async === true ||
 		ir.generator === true ||
 		hasFamilyFlag(ir, FamilyFlag.await) ||
-		hasFamilyFlag(ir, FamilyFlag.suspend) ||
-		!ir.op.some((op) => op === Op.Add || isArithmetic(op))
+		hasFamilyFlag(ir, FamilyFlag.suspend)
+	)
+		return ir;
+	let steps = 0;
+	for (const op of ir.op) if (op === Op.Add || isArithmetic(op)) steps++;
+	// Most functions end here, before anything is analyzed.
+	if (
+		hasLoop(ir) ? steps === 0 : ir.name === MODULE_BODY || !fitsWhole(ir, growth, steps)
 	)
 		return ir;
 	const analysis = FamilyAnalysis.begin(ir, "optimize");
@@ -189,8 +212,9 @@ function placeOf(
 	value: number,
 	at: number,
 ): { readonly block: number; readonly before: number } {
-	const { ir, blockOf, dominators } = analysis;
-	const { innermost, parent } = analysis.loops!;
+	const { ir, blockOf, dominators, loops } = analysis;
+	if (loops === undefined) return { block: blockOf[at]!, before: at };
+	const { innermost, parent } = loops;
 	const { predecessorStart, predecessors } = analysis.predecessors;
 	let block = blockOf[at]!;
 	let before = at;
@@ -231,15 +255,15 @@ function placeOf(
 function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
 	const { ir, blockOf } = analysis;
 	const loops = analysis.loops;
-	if (loops === undefined) return [];
-	const { innermost } = loops;
-	const inLoop = (value: number) => innermost[blockOf[value]!] !== 0;
+	/** Whether a value is made where steps get guesses. */
+	const counts = (value: number) =>
+		loops === undefined || loops.innermost[blockOf[value]!] !== 0;
 	const types = analysis.speculativeTypes;
 	const mayBeNumber = (value: number) => (types[value]! & Type.number) !== 0;
-	/** Whether a step in a loop may need a guess about an operand. Few functions have one. */
+	/** Whether a step may need a guess about an operand. Few functions have one. */
 	const needsGuess = (index: number) => {
 		const op = ir.op[index]!;
-		if ((op !== Op.Add && !isArithmetic(op)) || !inLoop(index)) return false;
+		if ((op !== Op.Add && !isArithmetic(op)) || !counts(index)) return false;
 		const [left, right] = [ir.a[index]!, ir.b[index]!];
 		return (
 			mayBeNumber(left) &&
@@ -253,7 +277,7 @@ function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
 	const { phiStart, phiValues, phiJumps } = analysis.phis;
 	const { userStart, users } = analysis.uses;
 	const { takerStart, takers } = analysis.takers;
-	/** Whether another step in a loop goes on with a result, so that it needn't be boxed. */
+	/** Whether another step goes on with a result, so that it needn't be boxed. */
 	const isUsed = (value: number) => {
 		for (let entry = userStart[value]!; entry < userStart[value + 1]!; entry++) {
 			const user = users[entry]!;
@@ -262,10 +286,10 @@ function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
 			const takesNumber =
 				isBinary(op) ||
 				((op === Op.SetElement || op === Op.SetElementSloppy) && ir.c[user] === value);
-			if (takesNumber && inLoop(user)) return true;
+			if (takesNumber && counts(user)) return true;
 		}
 		for (let entry = takerStart[value]!; entry < takerStart[value + 1]!; entry++)
-			if (chained[takers[entry]!] === 1 && inLoop(takers[entry]!)) return true;
+			if (chained[takers[entry]!] === 1 && counts(takers[entry]!)) return true;
 		return false;
 	};
 	const steps: Array<number> = [];
@@ -280,7 +304,7 @@ function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
 		if (
 			chained[index] === 1 &&
 			(op === Op.Add || isArithmetic(op)) &&
-			inLoop(index) &&
+			counts(index) &&
 			isUsed(index)
 		)
 			take(index);
@@ -296,7 +320,7 @@ function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
 		const op = ir.op[value]!;
 		if (
 			chained[value] === 1 &&
-			inLoop(value) &&
+			counts(value) &&
 			(op === Op.Phi || op === Op.Add || isArithmetic(op))
 		)
 			take(value);
@@ -314,6 +338,11 @@ function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
 			count(phiValues[entry]!, step, jump, ir.b[jump]! + place);
 		}
 	}
+	if (loops === undefined)
+		return fitsWhole(ir, growth, steps.filter((step) => ir.op[step] !== Op.Phi).length)
+			? sites.sort((one, other) => one.at - other.at)
+			: [];
+	const { innermost } = loops;
 	// What a wrong guess can have emitted again: the loops that the site is in.
 	const sizes = new Map<number, number>();
 	for (const { block } of sites) sizes.set(outermost(loops, block), 0);
