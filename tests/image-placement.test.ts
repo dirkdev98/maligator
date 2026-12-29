@@ -32,6 +32,11 @@ const RESERVE = 1 << 20;
 const GROUPED: Placement = { kind: "grouped", groupFamilies: 256, granule: 4096 };
 /** Small groups, so a small program has several. */
 const SMALL_GROUPS: Placement = { kind: "grouped", groupFamilies: 8, granule: 4096 };
+/**
+ * A granule that every group of a small program fits in, so the group with the least code has
+ * the most slack.
+ */
+const ROOMY_GROUPS: Placement = { kind: "grouped", groupFamilies: 8, granule: 16_384 };
 /** Beyond the ±128 MiB a BL reaches. */
 const FAR_BYTES = 130 * 2 ** 20;
 
@@ -188,10 +193,11 @@ describe.skipIf(!patchesMachO)("development placement", () => {
 	});
 
 	describe("with the reserve beyond branch reach of the program", () => {
+		// Groups with leaves have several times the code of the one with the entry module.
 		const fixture: FixtureOptions = {
-			modules: 6,
+			modules: 3,
 			leaves: 8,
-			shape: { heavy: 3, light: 2, seed: 0 },
+			shape: { heavy: 1, light: 2, seed: 0 },
 		};
 		let root: string;
 		let source: string;
@@ -223,12 +229,7 @@ describe.skipIf(!patchesMachO)("development placement", () => {
 		}
 
 		test("a family that overflows its group moves into another group's slack", () => {
-			const image = link(root, "grouped", base.program, SMALL_GROUPS, [filler]);
-			const slacks = new Map<number, number>();
-			for (const symbol of base.program.order) {
-				const group = image.group(symbol);
-				if (group) slacks.set(group.start, group.slack);
-			}
+			const image = link(root, "grouped", base.program, ROOMY_GROUPS, [filler]);
 			// The leaf with the least slack, grown just past it, needs the least room elsewhere.
 			const candidates = [];
 			for (let module = 0; module < fixture.modules; module++) {
@@ -245,16 +246,6 @@ describe.skipIf(!patchesMachO)("development placement", () => {
 				const change = changes.find((entry) => entry.symbol === target.symbol)!;
 				if (textSize(change.next) - textSize(change.previous) > target.group.slack) break;
 			}
-			const size = textSize(
-				changes.find((entry) => entry.symbol === target.symbol)!.next,
-			);
-			expect(
-				[...slacks].some(
-					([start, slack]) => start !== target.group.start && slack >= size,
-				),
-				"another group has room for the grown leaf",
-			).toBe(true);
-
 			const prepared = image.prepare({ changes });
 			expect(prepared.stats.moved).toEqual([target.symbol]);
 			publish(image, prepared);
