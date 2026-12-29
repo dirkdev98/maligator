@@ -2313,17 +2313,16 @@ static inline bool mal_vm_iterator_try_step_in_place(
         case MAL_ITERATOR_MAP_KEYS:
         case MAL_ITERATOR_MAP_VALUES: {
             MalMapObject *map = mal_value_to_map_object(iterator->target);
-            MalMapIter iter;
-            mal_map_iter_init(&iter, map->entries);
-            iter.index = (usize) iterator->index;
+            MalMapIter iter = {.storage = map->entries, .index = (usize) iterator->index};
             MalValue key;
             MalValue mapped;
-            if (!mal_map_iter_next(&iter, &key, &mapped)) return false;
+            bool keys = iterator->kind == MAL_ITERATOR_MAP_KEYS;
+            if (!(keys ? mal_map_iter_next(&iter, &key, &mapped)
+                       : mal_map_iter_next_value(&iter, &mapped))) return false;
             iterator->index = (u64) iter.index;
             mal_iterator_object_pin_collection(iterator);
             mal_perf_collection_iteration_step(map);
-            *value_out = iterator->kind == MAL_ITERATOR_MAP_KEYS
-                ? mal_collection_member_value(key) : mapped;
+            *value_out = keys ? mal_collection_member_value(key) : mapped;
             *done_out = false;
             return true;
         }

@@ -20,3 +20,9 @@ void mal_builtin_generator_install(MalVm *vm);
 int mal_generator_try_iterator_resume(
     MalVm *vm, MalValue iterator, MalValue method, bool closing,
     MalValue *value_out, bool *done_out);
+
+struct MalGeneratorObject;
+
+/* Collect the result of a generator that the native iterator step already resumed. */
+int mal_generator_finish_iterator_resume(
+    MalVm *vm, struct MalGeneratorObject *generator, MalValue *value_out, bool *done_out);

@@ -17,14 +17,48 @@ static MalGeneratorObject *mal_generator_this(MalVm *vm, MalValue this_value, co
     return (MalGeneratorObject *) mal_value_to_object(this_value);
 }
 
-/* After a yield, `*value_out` is the yielded value with `*done_out` false, or, when
- * `*result_out` is set, a sync yield*'s inner result object that GeneratorYield hands
- * to the caller without reading its `done` or `value`. */
+/* Yield* can leave the actual result of a delegate, whose properties are the caller's to read. */
+static inline void mal_generator_take_resume_result(
+    MalVm *vm, MalGeneratorObject *generator, MalValue *value_out, bool *done_out, bool *result_out
+) {
+    *result_out = false;
+    if (generator->activation.terminal_yield_pending ||
+        generator->activation.state == MAL_GENERATOR_SUSPENDED_YIELD) {
+        *value_out = generator->activation.yielded_value;
+        *done_out = false;
+        *result_out = generator->activation.yielded_result;
+        generator->activation.terminal_yield_pending = false;
+        generator->activation.yielded_result = false;
+        mal_gc_write_barrier(*value_out);
+        generator->activation.yielded_value = mal_value_new_undefined();
+        return;
+    }
+
+    *value_out = vm->completion.value;
+    *done_out = true;
+}
+
+int mal_generator_finish_iterator_resume(
+    MalVm *vm, MalGeneratorObject *generator, MalValue *value_out, bool *done_out
+) {
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        // A rejected entry stack check can exit before the body releases its snapshot.
+        if (generator->activation.state == MAL_GENERATOR_EXECUTING) {
+            generator->activation.state = MAL_GENERATOR_COMPLETED;
+            mal_generator_release_frame(vm, generator);
+            mal_generator_note_released_storage(generator);
+        }
+        return -1;
+    }
+    bool result;
+    mal_generator_take_resume_result(vm, generator, value_out, done_out, &result);
+    return result ? 2 : 1;
+}
+
 static bool mal_generator_resume_pair(
     MalVm *vm, MalGeneratorObject *generator, MalValue value, i32 mode,
     MalValue *value_out, bool *done_out, bool *result_out
 ) {
-    *result_out = false;
 #if !MAL_REALMS
     // The frame of a suspended generator is no root yet, and only marking has to see it
     // become one. No synchronous generator is what the awaiters of a stack trace hang from.
@@ -36,24 +70,8 @@ static bool mal_generator_resume_pair(
 #endif
         mal_vm_resume_coroutine(vm, &generator->object.header, value, mode);
 
-    if (vm->completion.kind == MAL_COMPLETION_THROW) {
-        return false;
-    }
-
-    if (generator->activation.terminal_yield_pending ||
-        generator->activation.state == MAL_GENERATOR_SUSPENDED_YIELD) {
-        *value_out = generator->activation.yielded_value;
-        *done_out = false;
-        *result_out = generator->activation.yielded_result;
-        generator->activation.terminal_yield_pending = false;
-        generator->activation.yielded_result = false;
-        mal_gc_write_barrier(*value_out);
-        generator->activation.yielded_value = mal_value_new_undefined();
-        return true;
-    }
-
-    *value_out = vm->completion.value;
-    *done_out = true;
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+    mal_generator_take_resume_result(vm, generator, value_out, done_out, result_out);
     return true;
 }
 

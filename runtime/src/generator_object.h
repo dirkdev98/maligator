@@ -185,6 +185,19 @@ static inline void mal_vm_generator_suspend_compiled(
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
 }
 
+/* The caller publishes the owner and handles completion, including an entry that fails. */
+static inline void mal_vm_call_compiled_coroutine(
+    MalVm *vm, MalHeapHeader *owner, MalCoroutineActivation *activation,
+    const MalFunction *function, MalValue sent_value, i32 resume_mode
+) {
+    const MalVmFrame *suspended = &activation->frame;
+    activation->state = MAL_GENERATOR_EXECUTING;
+    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
+    MAL_OPERATION_PROGRAM_CALL(vm, suspended->callee,
+        function->compiled(vm, suspended->this_value, nullptr, resume_mode,
+            sent_value, suspended->env, suspended->callee, owner));
+}
+
 /**
  * Runs compiled code from where its activation suspended up to its next suspension or its
  * end. False when it threw, which completes the activation.
@@ -193,13 +206,8 @@ static inline bool mal_vm_enter_compiled_coroutine(
     MalVm *vm, MalHeapHeader *owner, MalCoroutineActivation *activation,
     const MalFunction *function, MalValue sent_value, i32 resume_mode
 ) {
-    MalVmFrame *suspended = &activation->frame;
-    suspended->function = function;
-    activation->state = MAL_GENERATOR_EXECUTING;
-    vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-    MAL_OPERATION_PROGRAM_CALL(vm, suspended->callee,
-        function->compiled(vm, suspended->this_value, nullptr, resume_mode,
-            sent_value, suspended->env, suspended->callee, owner));
+    activation->frame.function = function;
+    mal_vm_call_compiled_coroutine(vm, owner, activation, function, sent_value, resume_mode);
     if (vm->completion.kind != MAL_COMPLETION_THROW) return true;
     activation->state = MAL_GENERATOR_COMPLETED;
     return false;

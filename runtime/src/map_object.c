@@ -1165,7 +1165,9 @@ void mal_map_iter_init(MalMapIter *iter, MalMapStorage *storage) {
     *iter = (MalMapIter) {.storage = storage};
 }
 
-bool mal_map_iter_next(MalMapIter *iter, MalValue *key, MalValue *value) {
+static inline __attribute__((always_inline)) bool mal_map_iter_next_projected(
+    MalMapIter *iter, MalValue *key, MalValue *value, bool project_key
+) {
     const MalMapStorage *storage = iter->storage;
     if (storage == nullptr) return false;
     usize index = iter->index;
@@ -1174,7 +1176,7 @@ bool mal_map_iter_next(MalMapIter *iter, MalValue *key, MalValue *value) {
         for (; index < count; index++) {
             MalValue mapped = storage->small_values[index];
             if (mapped == MAL_VALUE_EMPTY) continue;
-            *key = storage->small[index];
+            if (project_key) *key = storage->small[index];
             *value = mapped;
             iter->index = index + 1;
             return true;
@@ -1184,7 +1186,7 @@ bool mal_map_iter_next(MalMapIter *iter, MalValue *key, MalValue *value) {
         for (; index < count; index++) {
             MalValue mapped = storage->int32_values[index];
             if (mapped == MAL_VALUE_EMPTY) continue;
-            *key = mal_value_from_f64((f64) keys[index]);
+            if (project_key) *key = mal_value_from_f64((f64) keys[index]);
             *value = mapped;
             iter->index = index + 1;
             return true;
@@ -1194,7 +1196,7 @@ bool mal_map_iter_next(MalMapIter *iter, MalValue *key, MalValue *value) {
         for (; index < count; index++) {
             MalValue mapped = pairs[index].value;
             if (mapped == MAL_VALUE_EMPTY) continue;
-            *key = pairs[index].key;
+            if (project_key) *key = pairs[index].key;
             *value = mapped;
             iter->index = index + 1;
             return true;
@@ -1202,6 +1204,14 @@ bool mal_map_iter_next(MalMapIter *iter, MalValue *key, MalValue *value) {
     }
     iter->index = index;
     return false;
+}
+
+bool mal_map_iter_next(MalMapIter *iter, MalValue *key, MalValue *value) {
+    return mal_map_iter_next_projected(iter, key, value, true);
+}
+
+bool mal_map_iter_next_value(MalMapIter *iter, MalValue *value) {
+    return mal_map_iter_next_projected(iter, nullptr, value, false);
 }
 
 void mal_map_storage_pin(MalMapStorage *storage) {

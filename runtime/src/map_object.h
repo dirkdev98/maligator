@@ -66,6 +66,7 @@ void mal_map_object_set_borrowed(MalMapObject *map, MalValue key, MalValue value
 bool mal_map_object_reserve(MalMapObject *map, usize desired_size);
 void mal_map_iter_init(MalMapIter *iter, MalMapStorage *storage);
 bool mal_map_iter_next(MalMapIter *iter, MalValue *key, MalValue *value);
+bool mal_map_iter_next_value(MalMapIter *iter, MalValue *value);
 // A native cursor holds the Map alive for the lifetime of its storage pin.
 void mal_map_storage_pin(MalMapStorage *storage);
 void mal_map_storage_unpin(MalMapStorage *storage);

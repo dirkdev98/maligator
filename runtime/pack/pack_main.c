@@ -3509,8 +3509,13 @@ static void mal_poc_record_store(MalValue record, i32 word, MalValue value) {
     else ((MalValue *) (uptr) record)[word] = value;
 }
 
+/* Deferred cursor flags are below the marker for a checked generator. */
+#define MAL_POC_FRAME_GENERATOR (1ULL << 7)
+
+static_assert(MAL_POC_DEFERRED_ENTRIES < MAL_POC_FRAME_GENERATOR, "iterator flag ranges overlap");
+
 static bool mal_poc_record_deferred(MalValue record) {
-    return !mal_value_is_empty(mal_poc_record_load(record, 2));
+    return mal_poc_record_load(record, 2) < MAL_POC_FRAME_GENERATOR;
 }
 
 /* How many parts of a Map's entry the reader took, or -1 for a record of anything else. */
@@ -3656,6 +3661,19 @@ static bool mal_poc_acquire_iterator(MalVm *vm, MalValue iterable, MalValue *wor
     words[0] = record.iterator;
     words[1] = record.next_method;
     words[2] = MAL_VALUE_EMPTY;
+#if !MAL_REALMS
+    // The frame keeps the captured method, so this check serves every step of its loop.
+    if (in_frame && found && !vm->gc_stress_enabled &&
+        mal_value_is_heap_type(record.iterator, MAL_HEAP_GENERATOR_OBJECT) &&
+        record.next_method == vm->intrinsics[MAL_INTRINSIC_GENERATOR_PROTOTYPE_NEXT]) {
+        const MalGeneratorObject *generator = (const MalGeneratorObject *) mal_value_to_object(record.iterator);
+        const MalVmFrame *frame = &generator->activation.frame;
+        if (!generator->activation.is_async_generator && !mal_vm_is_dynamic_function(frame->function_index) &&
+            frame->function != nullptr && frame->function->compiled != nullptr) {
+            words[2] = MAL_POC_FRAME_GENERATOR;
+        }
+    }
+#endif
     return found;
 }
 
@@ -3775,10 +3793,27 @@ static bool mal_poc_record_of_entries(MalValue record) {
     return mal_poc_record_load(record, 2) == MAL_POC_DEFERRED_ENTRIES;
 }
 
-MalValue mal_poc_iterator_step(MalVm *vm, MalValue record_value) {
+static inline MalValue mal_poc_iterator_resumed_value(
+    MalVm *vm, int resumed, MalValue value, bool done
+) {
+    if (resumed < 0) return MAL_VALUE_UNDEFINED;
+    if (resumed == 2) {
+        MalValue result = value;
+        value = MAL_VALUE_UNDEFINED;
+        if (!mal_vm_iterator_read_result(vm, result, &value, &done)) return MAL_VALUE_UNDEFINED;
+    }
+    return done ? MAL_VALUE_EMPTY : value;
+}
+
+static __attribute__((noinline)) MalValue mal_poc_iterator_step_general(
+    MalVm *vm, MalValue record_value, MalValue flags
+) {
     MAL_POC_HELPER_VALUES(vm, iteratorStep, record_value);
-    mal_poc_stress_effect(vm);
-    if (mal_poc_record_deferred(record_value)) {
+    if (__builtin_expect(vm->gc_stress_enabled, 0)) {
+        mal_gc_safepoint(vm);
+        flags = mal_poc_record_load(record_value, 2);
+    }
+    if (flags < MAL_POC_FRAME_GENERATOR) {
         MalValue *pinned_words = mal_poc_pinned_record(record_value);
         MalValue member;
         if (pinned_words != nullptr && mal_poc_pinned_set_step(pinned_words, &member)) return MAL_OPERATION_RESULT(member);
@@ -3811,25 +3846,65 @@ MalValue mal_poc_iterator_step(MalVm *vm, MalValue record_value) {
     if (mal_value_is_heap_type(record.iterator, MAL_HEAP_GENERATOR_OBJECT)) {
         int resumed = mal_generator_try_iterator_resume(
             vm, record.iterator, record.next_method, false, &value, &done);
-        if (resumed == 1) return MAL_OPERATION_RESULT(done ? MAL_VALUE_EMPTY : value);
-        if (resumed < 0) return MAL_VALUE_UNDEFINED;
-        // A sync yield* hands over the result object of the iterator it delegates to.
-        if (resumed == 2) {
-            MalValue result = value;
-            value = MAL_VALUE_UNDEFINED;
-            if (!mal_vm_iterator_read_result(vm, result, &value, &done)) return MAL_VALUE_UNDEFINED;
-            return MAL_OPERATION_RESULT(done ? MAL_VALUE_EMPTY : value);
-        }
+        if (resumed != 0) return MAL_OPERATION_RESULT(mal_poc_iterator_resumed_value(vm, resumed, value, done));
     }
     // Most steps of a builtin iterator run no code and allocate nothing, so they need no roots.
     MalIteratorObject *cursor = mal_vm_iterator_exact_cursor(&record);
     if (cursor != nullptr && mal_vm_iterator_try_step_in_place(cursor, &value, &done)) return MAL_OPERATION_RESULT(value);
     MalRootSpan span;
     mal_gc_root(&span, (MalValue *) &record, 2);
-    bool stepped = mal_vm_iterator_step(vm, &record, &value, &done);
+    bool stepped;
+    if (cursor != nullptr) {
+        MAL_OPERATION_NATIVE_ENTRY(vm, record.next_method);
+        stepped = mal_vm_iterator_step_protocol_cursor(vm, cursor, &record, &value, &done);
+    } else {
+        stepped = mal_vm_iterator_step(vm, &record, &value, &done);
+    }
     mal_gc_unroot(&span);
     if (!stepped) return MAL_VALUE_UNDEFINED;
     return MAL_OPERATION_RESULT(done ? MAL_VALUE_EMPTY : value);
+}
+
+#if !MAL_REALMS
+static __attribute__((noinline)) MalValue mal_poc_iterator_step_generator(
+    MalVm *vm, MalValue record_value, MalGeneratorObject *generator
+) {
+    MAL_POC_HELPER_VALUES(vm, iteratorStep, record_value);
+    MalCoroutineActivation *activation = &generator->activation;
+    // The caller's framed record roots the owner. Its compiled entry stays fixed.
+    vm->gc_native_frames++;
+    mal_vm_call_compiled_coroutine(vm, &generator->object.header, activation,
+        activation->frame.function, MAL_VALUE_UNDEFINED, MAL_GENERATOR_RESUME_NEXT);
+    vm->gc_native_frames--;
+
+    if (activation->state == MAL_GENERATOR_SUSPENDED_YIELD &&
+        !activation->terminal_yield_pending && !activation->yielded_result &&
+        !vm->isolate->gc_marking_active) {
+        MalValue yielded = activation->yielded_value;
+        activation->yielded_value = MAL_VALUE_UNDEFINED;
+        return MAL_OPERATION_RESULT(yielded);
+    }
+
+    MalValue value = MAL_VALUE_UNDEFINED;
+    bool done = false;
+    int resumed = mal_generator_finish_iterator_resume(vm, generator, &value, &done);
+    return MAL_OPERATION_RESULT(mal_poc_iterator_resumed_value(vm, resumed, value, done));
+}
+#endif
+
+MalValue mal_poc_iterator_step(MalVm *vm, MalValue record_value) {
+    MalValue flags = mal_poc_record_load(record_value, 2);
+#if !MAL_REALMS
+    // Only the framed acquisition sets this marker.
+    if (__builtin_expect(flags == MAL_POC_FRAME_GENERATOR, 0)) {
+        const MalValue *words = (const MalValue *) (uptr) record_value;
+        MalGeneratorObject *generator = (MalGeneratorObject *) mal_value_to_object(words[0]);
+        if (generator->activation.state <= MAL_GENERATOR_SUSPENDED_YIELD &&
+            !vm->isolate->gc_marking_active && vm->completion.kind != MAL_COMPLETION_THROW)
+            return mal_poc_iterator_step_generator(vm, record_value, generator);
+    }
+#endif
+    return mal_poc_iterator_step_general(vm, record_value, flags);
 }
 
 MalValue mal_poc_iterator_step_entry(MalVm *vm, MalValue record_value, MalValue *entry) {

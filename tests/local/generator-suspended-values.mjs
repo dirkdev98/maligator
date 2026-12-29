@@ -158,6 +158,38 @@ const scenarios = {
 		for (let i = 0; i < 8; i++) steps.push(generator.next(i));
 		return [steps, collect(outer()), [...outer()]];
 	},
+	delegatedResultGetters() {
+		const calls = [];
+		const forwarded = {
+			get done() {
+				calls.push("done");
+				return false;
+			},
+			get value() {
+				calls.push("value");
+				churn();
+				return { kept: 5 };
+			},
+		};
+		const delegate = {
+			[Symbol.iterator]() {
+				let yielded = false;
+				return {
+					next() {
+						if (yielded) return { done: true };
+						yielded = true;
+						return forwarded;
+					},
+				};
+			},
+		};
+		function* outer() {
+			yield* delegate;
+		}
+		const identity = outer().next() === forwarded;
+		const seen = collect(outer());
+		return [identity, seen, calls];
+	},
 	ownNext() {
 		const make = () => {
 			const generator = two();

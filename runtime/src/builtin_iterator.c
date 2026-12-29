@@ -132,21 +132,20 @@ static inline __attribute__((always_inline)) void mal_builtin_iterator_map_take_
     bool *done_out
 ) {
     MalMapObject *map = mal_value_to_map_object(iterator->target);
-    MalMapIter map_iter;
-    mal_map_iter_init(&map_iter, map->entries);
-    map_iter.index = (usize) iterator->index;
-
-    if (!mal_map_iter_next(&map_iter, key_out, mapped_out)) {
+    MalMapIter iter = {.storage = map->entries, .index = (usize) iterator->index};
+    bool keys = key_out != nullptr;
+    if (!(keys ? mal_map_iter_next(&iter, key_out, mapped_out)
+               : mal_map_iter_next_value(&iter, mapped_out))) {
         iterator->done = true;
         mal_iterator_object_release_collection_pin(iterator);
-        *key_out = mal_value_new_undefined();
+        if (keys) *key_out = mal_value_new_undefined();
         *mapped_out = mal_value_new_undefined();
         *done_out = true;
         return;
     }
 
-    *key_out = mal_collection_member_value(*key_out);
-    iterator->index = (u64) map_iter.index;
+    if (keys) *key_out = mal_collection_member_value(*key_out);
+    iterator->index = (u64) iter.index;
     mal_iterator_object_pin_collection(iterator);
     mal_perf_collection_iteration_step(map);
     *done_out = false;
@@ -157,7 +156,8 @@ static bool mal_builtin_iterator_map_advance(
 ) {
     MalValue key;
     MalValue mapped;
-    mal_builtin_iterator_map_take_entry(iterator, &key, &mapped, done_out);
+    mal_builtin_iterator_map_take_entry(
+        iterator, iterator->kind == MAL_ITERATOR_MAP_VALUES ? nullptr : &key, &mapped, done_out);
     if (*done_out) {
         *value_out = mal_value_new_undefined();
         return true;
@@ -676,9 +676,7 @@ static inline bool mal_vm_deferred_map_take_entry(
     MalValue source, MalDeferredValuesCursor *cursor, MalValue *key_out, MalValue *value_out
 ) {
     MalMapObject *map = mal_value_to_map_object(source);
-    MalMapIter iter;
-    mal_map_iter_init(&iter, map->entries);
-    iter.index = (usize) cursor->index;
+    MalMapIter iter = {.storage = map->entries, .index = (usize) cursor->index};
     if (!mal_map_iter_next(&iter, key_out, value_out)) return false;
     *key_out = mal_collection_member_value(*key_out);
     cursor->index = (u64) iter.index;
@@ -1375,7 +1373,8 @@ bool mal_vm_iterator_drain_collection_scalars(
         MalMapIter iter;
         mal_map_iter_init(&iter, map->entries);
         MalValue key, value;
-        while (mal_map_iter_next(&iter, &key, &value)) {
+        while (keys ? mal_map_iter_next(&iter, &key, &value)
+                    : mal_map_iter_next_value(&iter, &value)) {
             mal_array_object_fresh_dense_append_reserved(array, keys ? mal_collection_member_value(key) : value);
             mal_perf_collection_iteration_step(map);
         }
