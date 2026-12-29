@@ -4031,6 +4031,16 @@ static int32_t mal_poc_spread_prefix(int32_t function) {
 /* The most arguments that a spread puts next to each other on the stack. */
 #define MAL_POC_JOINED_ARGUMENTS 8
 
+static inline __attribute__((always_inline)) MalValue mal_poc_invoke_joined_spread(
+    MalVm *vm, int32_t function, const MalValue *joined, int32_t prefix, int32_t count
+) {
+    return function == MAL_POC_RUNTIME_CALL_ITERABLE
+        ? mal_poc_call_script(vm, joined[0], joined[1], joined + prefix, count)
+        : function == MAL_POC_RUNTIME_CONSTRUCT_ITERABLE
+        ? mal_poc_construct(vm, MAL_POC_RUNTIME_CONSTRUCT, joined, prefix + count)
+        : mal_poc_super_construct(vm, MAL_POC_RUNTIME_SUPER_CONSTRUCT, joined, prefix + count);
+}
+
 /*
  * `mal_poc_spread` with `count` values in the place of the iterable. Inlined, like what calls
  * it, for an operation that is known.
@@ -4047,12 +4057,25 @@ static inline __attribute__((always_inline)) MalValue mal_poc_spread_joined(
     for (int32_t index = 0; index < count; index++) arguments[leading + index] = values[index];
     MalRootSpan span;
     mal_gc_root(&span, arguments, leading + count);
-    MalValue result = function == MAL_POC_RUNTIME_CALL_ITERABLE
-        ? mal_poc_call_script(vm, operands[0], operands[1], arguments, leading + count)
-        : function == MAL_POC_RUNTIME_CONSTRUCT_ITERABLE
-        ? mal_poc_construct(vm, MAL_POC_RUNTIME_CONSTRUCT, joined, prefix + leading + count)
-        : mal_poc_super_construct(vm, MAL_POC_RUNTIME_SUPER_CONSTRUCT, joined, prefix + leading + count);
+    MalValue result = mal_poc_invoke_joined_spread(vm, function, joined, prefix, leading + count);
     mal_gc_unroot(&span);
+    return result;
+}
+
+/* The fixed-capacity VM stack keeps these copies rooted and stable as the callee reenters. */
+static __attribute__((noinline)) MalValue mal_poc_spread_joined_wide(
+    MalVm *vm, int32_t function, const MalValue *operands, int32_t leading,
+    const MalValue *values, int32_t count
+) {
+    int32_t prefix = mal_poc_spread_prefix(function);
+    i32 base = vm->value_stack_size;
+    MalValue *joined = &vm->value_stack[base];
+    for (i32 index = 0; index < prefix; index++) joined[index] = operands[index];
+    for (i32 index = 0; index < leading; index++) joined[prefix + index] = operands[prefix + 1 + index];
+    if (count != 0) memcpy(joined + prefix + leading, values, (usize) count * sizeof(*values));
+    vm->value_stack_size = base + prefix + leading + count;
+    MalValue result = mal_poc_invoke_joined_spread(vm, function, joined, prefix, leading + count);
+    vm->value_stack_size = base;
     return result;
 }
 
@@ -4089,11 +4112,15 @@ static inline __attribute__((always_inline)) MalValue mal_poc_spread_of(
         mal_vm_deferred_array_values_try_begin(vm, operands[prefix], &cursor)) {
         // Without a hole no step of the iteration runs code.
         const MalArrayObject *source = mal_value_to_array_object(operands[prefix]);
-        if (!source->dense_maybe_holey && !source->dense_deopted &&
-            source->dense_count == source->length &&
-            (u64) leading + source->length <= MAL_POC_JOINED_ARGUMENTS)
-            return mal_poc_spread_joined(
-                vm, function, operands, leading, source->elements, (int32_t) source->length);
+        if (!source->dense_maybe_holey && !source->dense_deopted && source->dense_count == source->length) {
+            u64 count = (u64) leading + source->length;
+            if (count <= MAL_POC_JOINED_ARGUMENTS)
+                return mal_poc_spread_joined(
+                    vm, function, operands, leading, source->elements, (int32_t) source->length);
+            if (count + prefix <= (u64) (vm->value_stack_capacity - vm->value_stack_size))
+                return mal_poc_spread_joined_wide(
+                    vm, function, operands, leading, source->elements, (int32_t) source->length);
+        }
     }
     return mal_poc_spread_iterated(vm, function, operands, leading);
 }

@@ -102,6 +102,45 @@ try {
 }
 check(calls, 0, "throw prevents call");
 check(collect(heap, ...[1]), [heap, 1], "argument stack restored after throw");
+const wide = Array.from({ length: 20 }, (_, index) => ({ index }));
+function readWide(depth) {
+	if (depth !== 0) {
+		const nested = readWide(0, ...wide);
+		wide.length = 0;
+		return [nested, arguments[20].index];
+	}
+	return arguments[20].index;
+}
+check(
+	readWide(1, ...wide),
+	[19, 19],
+	"wide spread snapshots survive nesting and source mutation",
+);
+
+let constructorArgs = Array.from({ length: 20 }, (_, index) => ({ index }));
+class WideBase {
+	constructor(value) {
+		constructorArgs.length = 0;
+		this.boundary = [value, arguments[20].index, new.target.name];
+	}
+}
+class WideDerived extends WideBase {
+	constructor(values) {
+		super("super", ...values);
+	}
+}
+check(
+	new WideDerived(constructorArgs).boundary,
+	["super", 19, "WideDerived"],
+	"wide super spread keeps its new.target",
+);
+constructorArgs = Array.from({ length: 20 }, (_, index) => ({ index }));
+check(
+	new WideBase("new", ...constructorArgs).boundary,
+	["new", 19, "WideBase"],
+	"wide new spread copies its arguments",
+);
+
 const overridden = [1, 2];
 overridden[Symbol.iterator] = function* () {
 	yield 7;
