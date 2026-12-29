@@ -4649,8 +4649,8 @@ static void mal_fetch_dispatch(MalVm *vm, MalFetchRequest *req) {
     mal_gc_unroot(&rs);
 }
 
-/* Keep the first codec allocation. Later chunks join its bytes only when a consumer
- * needs a contiguous body. The caller has already checked the payload limit. */
+/* The first chunk's allocation becomes the body, and later chunks are appended to it. The
+ * caller has already checked the payload limit. */
 static bool mal_fetch_buffer_body(MalFetchRequest *req, byte *bytes, usize length, usize capacity) {
     if (req->body == nullptr) {
         req->body = bytes;

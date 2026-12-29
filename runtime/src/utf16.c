@@ -32,6 +32,9 @@ c16 *mal_utf16_decode_report(
                     i += 2;
                     continue;
                 }
+            } else {
+                // The end reports a lead surrogate and an odd byte after it as one error.
+                i = len;
             }
             out[o++] = 0xFFFD;
             *had_error = true;

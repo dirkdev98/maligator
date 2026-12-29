@@ -59,6 +59,11 @@ check(
 	be.decode(new Uint8Array([0x00, 0x61, 0xff])) === "a\uFFFD",
 );
 check(
+	"an odd byte after a lead surrogate shares its replacement",
+	le.decode(new Uint8Array([0x3d, 0xd8, 0xee])) === "\uFFFD" &&
+		be.decode(new Uint8Array([0x00, 0x61, 0xd8, 0x3d, 0xee])) === "a\uFFFD",
+);
+check(
 	"lone surrogates are replacement",
 	le.decode(new Uint8Array([0x00, 0xd8])) === "\uFFFD" &&
 		le.decode(new Uint8Array([0x00, 0xdc])) === "\uFFFD",
