@@ -614,7 +614,7 @@ export function run(mode, n) {
 		],
 	},
 	{
-		name: "array iteration after a present element becomes a hole",
+		name: "array iteration over present elements and holes",
 		source: `
 function probe(input, cut, change) {
   let total = 0, position = 0;
@@ -633,7 +633,10 @@ export function run(mode, n) {
   if (mode === "miss") change(input, 0);
   return probe(input, mode === "change" ? n / 2 - 1 : -1, change);
 }`,
-		runs: guarded("iteratorStep"),
+		runs: ["hit", "miss", "change"].map((mode) => ({
+			mode,
+			calls: { iteratorStep: noSlowPath },
+		})),
 	},
 	...storedKinds.map(({ kind, stored, read }): PathRow => ({
 		name: `${kind} push and pop on dense arrays and after shadowing both methods`,

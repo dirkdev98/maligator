@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { Op } from "../../src/compiler/ir.ts";
+import { ARRAY_VIEW, Op, ViewTest } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { planUse } from "./program.ts";
 
@@ -143,6 +143,63 @@ test("for-of gets a fast version only where no program can give iterators anothe
 	expect([versions(source), versions(source, { mutablePrimordials: true })]).toEqual([
 		1, 0,
 	]);
+});
+
+/** Per Array that a guard in `use` looks at: whether it may have holes. */
+function takesHoles(
+	source: string,
+	options?: Parameters<typeof planUse>[1],
+): ReadonlyArray<boolean> {
+	const { ir } = planUse({ "main.js": source }, options);
+	return Array.from(ir.op.keys())
+		.filter((index) => ir.op[index] === Op.IsView && ir.b[index] === ARRAY_VIEW)
+		.map((index) => (ir.c[index]! & ViewTest.holes) !== 0);
+}
+
+const overArray = (body: string) => `export function use(a, given) {
+	let sum = 0
+	for (let i = 0; i < a.length; i++) { ${body} }
+	return sum
+}`;
+
+test.each<readonly [string, source: string, holes: ReadonlyArray<boolean>]>([
+	["asks whether one is missing", overArray("if (a[i] === undefined) sum++"), [true]],
+	["takes another value for a missing one", overArray("sum += a[i] ?? 0"), [true]],
+	[
+		"skips what for-of gives for a missing one",
+		`export function use(a) {
+	let sum = 0
+	for (const each of a) if (each !== undefined) sum += each
+	return sum
+}`,
+		[true],
+	],
+	["compares them with a value", overArray("if (a[i] === given) sum++"), [false]],
+	["takes every one for a Number", overArray("sum += a[i]"), [false]],
+	[
+		"takes one for a Number before it asks",
+		overArray("sum += a[i]; if (a[i] === undefined) sum++"),
+		[false],
+	],
+	["stores to it too", overArray("if (a[i] === undefined) a[i] = 0"), [false]],
+	[
+		"copies what isn't missing to another",
+		`export function use(a, given) {
+	for (let i = 0; i < a.length; i++) if (i < given.length && a[i] !== undefined) given[i] = a[i]
+}`,
+		[true, false],
+	],
+])(
+	"whether a fast version takes an Array with holes, for a loop over its elements that %s",
+	(_, source, holes) => {
+		expect(takesHoles(source)).toEqual(holes);
+	},
+);
+
+test("no Array with holes runs a fast version where a program can give prototypes elements", () => {
+	expect(takesHoles(overArray("sum += a[i] ?? 0"), { mutablePrimordials: true })).toEqual(
+		[false],
+	);
 });
 
 test("the guard asks once whether a value from before the loop is a Number", () => {

@@ -18,6 +18,7 @@ import {
 	OperandColumn,
 	READ_CONTEXT,
 	Suspension,
+	ViewTest,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { RUNTIME, takesOperands } from "./runtime-operations.ts";
@@ -535,7 +536,14 @@ function verifyRule(
 				failure(ir, `v${index}: built-in ${a} with ${c} arguments`);
 			break;
 		case Op.IsView:
-			if (!isViewKind(b) || !inRange(c, 4))
+			if (
+				!isViewKind(b) ||
+				!inRange(c, 8) ||
+				// A missing element is `undefined` only for an Array that nothing stores to
+				// and whose prototypes the program can't give an element.
+				((c & ViewTest.holes) !== 0 &&
+					(c !== ViewTest.holes || b !== ARRAY_VIEW || !ir.fixedBuiltins))
+			)
 				failure(ir, `v${index}: test ${c} for a view of kind ${b}`);
 			break;
 		case Op.IsCursor:
@@ -545,30 +553,39 @@ function verifyRule(
 		// What a guard found answers only for the array it looked at.
 		case Op.ViewBase:
 		case Op.ViewLength:
-			if (!isViewKind(b)) failure(ir, `v${index}: what a view of kind ${b} has`);
+			if (!isViewKind(b) || (c !== 0 && (c !== ViewTest.holes || b !== ARRAY_VIEW)))
+				failure(ir, `v${index}: what a view of kind ${b} has, with ${c}`);
 			break;
 		case Op.LengthRead:
-			if (ir.op[c] !== Op.ViewLength || ir.a[c] !== a)
+			if (ir.op[c] !== Op.ViewLength || ir.a[c] !== a || ir.c[c] !== 0)
 				failure(ir, `v${index}: length of v${a} as v${c} found it`);
 			break;
 		case Op.ViewRead:
 		case Op.ViewWrite: {
-			const given = op === Op.ViewRead ? 3 : 4;
 			const view = ir.operands[b]!;
-			const base = ir.operands[b + given - 1]!;
-			const length = ir.operands[b + given]!;
+			const at = b + (op === Op.ViewRead ? 2 : 3);
+			const base = ir.operands[at]!;
+			const end = b + c;
+			// After the base: the length if the key is compared with it, then for a base
+			// that allows for holes how many elements are known to be present.
+			const sparse = ir.op[base] === Op.ViewBase && ir.c[base] !== 0;
+			const counted = end - at - 1 - (sparse ? 1 : 0);
+			const counts = (value: number, what: number) =>
+				ir.op[value] === Op.ViewLength &&
+				ir.a[value] === view &&
+				ir.b[value] === a &&
+				ir.c[value] === what;
 			if (
 				!isViewKind(a) ||
-				(c !== given && c !== given + 1) ||
 				ir.op[base] !== Op.ViewBase ||
 				ir.a[base] !== view ||
 				ir.b[base] !== a ||
-				(c > given &&
-					(ir.op[length] !== Op.ViewLength ||
-						ir.a[length] !== view ||
-						ir.b[length] !== a)) ||
-				// A store past the end of an Array is no store at a base.
-				(op === Op.ViewWrite && a === ARRAY_VIEW && c > given)
+				(counted !== 0 && counted !== 1) ||
+				(counted === 1 && !counts(ir.operands[at + 1]!, 0)) ||
+				(sparse && !counts(ir.operands[end - 1]!, ViewTest.holes)) ||
+				// A store past the end of an Array is no store at a base, and neither is one
+				// where an element may be missing.
+				(op === Op.ViewWrite && a === ARRAY_VIEW && (counted !== 0 || sparse))
 			)
 				failure(ir, `v${index}: access to v${view} of kind ${a} with ${c} operands`);
 			break;

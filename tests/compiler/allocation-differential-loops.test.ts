@@ -629,6 +629,70 @@ return [first(a, 2), first(now, 7), before(a, 2), before(now, 2), pairs(a), pair
 		}),
 		360_000,
 	);
+
+	test(
+		"a missing element reads as the prototypes of its Array answer",
+		agrees({
+			"a loop that only reads takes the Array with its holes": `
+const total = (a) => { let sum = 0; for (let i = 0; i < a.length; i++) sum += a[i] ?? 100; return sum }
+const missing = (a) => { let count = 0; for (let i = 0; i < a.length; i++) if (a[i] === undefined) count++; return count }
+const kinds = (a) => { let all = ""; for (const each of a) all += typeof each === "number" ? "n" : typeof each === "undefined" ? "u" : "o"; return all }
+const copied = (a) => { const to = new Array(a.length).fill("kept"); for (let i = 0; i < a.length; i++) to[i] = a[i]; return Object.keys(to).length + ":" + to.join() }
+const sparse = []
+for (let i = 0; i < n; i += 2) sparse[i] = i
+const removed = Array.from({ length: n + 3 }, (_, i) => i)
+delete removed[1]; delete removed[n + 2]
+const lists = [sparse, removed, [1, , 3], [, , ], [undefined, , null, , -0], new Array(n), Array.from({ length: n }, (_, i) => i)]
+return lists.map((a) => [total(a), missing(a), kinds(a), copied(a)].join(" "))`,
+			"a prototype with the index answers instead": `
+const total = (a) => { let sum = 0; for (let i = 0; i < a.length; i++) sum += a[i] ?? 100; return sum }
+const each = (a) => { let all = ""; for (const value of a) all += text(value) + ","; return all }
+const read = (a, at) => a[at]
+class Sub extends Array {}
+Object.defineProperty(Sub.prototype, 1, { get() { seen.push("sub"); return 7 }, configurable: true })
+const sub = new Sub(3); sub[0] = 1; sub[2] = 3
+const inherits = [1, , 3]; Object.setPrototypeOf(inherits, { __proto__: Array.prototype, 1: 20 })
+const fromArray = [1, , 3]; Object.setPrototypeOf(fromArray, [10, 20, 30])
+const getter = [1, , 3]; Object.setPrototypeOf(getter, Object.create(Array.prototype, { 1: { get() { seen.push("got"); return 5 } } }))
+const bare = [1, , 3]; Object.setPrototypeOf(bare, null)
+const named = [1, , 3]; named.extra = 4
+const closed = Object.freeze([1, , 3])
+const lists = [sub, inherits, fromArray, getter, named, closed, [1, , 3]]
+return [lists.map((a) => [total(a), each(a), read(a, 1), read(a, 3), 1 in a].join(" ")), total(bare), read(bare, 1)]`,
+			"the Array gets its holes or its prototype between two loops": `
+const total = (a) => { let sum = 0; for (let i = 0; i < a.length; i++) sum += a[i] ?? 100; return sum }
+const last = (a) => { let found = "none"; for (const each of a) found = each; return found }
+const a = Array.from({ length: n + 2 }, (_, i) => i)
+const results = [total(a), last(a)]
+delete a[1]
+results.push(total(a), a[1])
+a.length = n + 4
+results.push(total(a), last(a), a[n + 3])
+Object.setPrototypeOf(a, { __proto__: Array.prototype, 1: 50, get [n + 3]() { seen.push("end"); return 60 } })
+results.push(total(a), last(a), a[1])
+Object.setPrototypeOf(a, Array.prototype)
+results.push(total(a), last(a), a[1])
+a[1] = -1
+results.push(total(a), a[1])
+return results`,
+			"a guess that elements are Numbers meets a hole": `
+const total = (a) => { let sum = 0; for (let i = 0; i < a.length; i++) sum += a[i]; return sum }
+const scaled = (a, by) => { let sum = 0; for (const each of a) if (each !== undefined) sum += each * by; return sum }
+const a = Array.from({ length: n + 1 }, (_, i) => i + 0.5)
+const results = [total(a), scaled(a, 2)]
+delete a[n >> 1]
+results.push(total(a), scaled(a, 2), scaled(a, round))
+return results`,
+			"a function that calls reads holes the same way": `
+const note = (value) => { if (value === undefined) seen.push("none"); return value }
+const all = (a) => { const found = []; for (let i = 0; i < a.length; i++) found.push(note(a[i])); return found.length }
+const each = (a) => { let count = 0; for (const value of a) { note(value); count++ } return count }
+const holey = [1, , 3, , ]
+const inherits = [1, , 3]; Object.setPrototypeOf(inherits, { __proto__: Array.prototype, 1: "up" })
+return [all(holey), each(holey), all(inherits), each(inherits), holey[1], holey[7], inherits[1], holey[round], [, "x"][round & 1]]`,
+		}),
+		360_000,
+	);
 });
 
 describe.skipIf(!buildsNative)(

@@ -363,6 +363,8 @@ const UNCHECKED_FRAME = 64 * 1024;
 const MAX_INLINE_PATTERN = 8;
 /** From how many sites on a function's code out of line shares a body. */
 const SHARED_SITES = 4;
+/** The same for a read of an element, whose site is shorter with the body than without. */
+const SHARED_ELEMENT_SITES = 2;
 /** What a program mostly calls a method on, for those that keep a storage record. */
 const USUAL_RECEIVERS: ReadonlyMap<string, "function" | "regexp"> = new Map([
 	["apply", "function"],
@@ -1814,6 +1816,7 @@ function encode<Relocation>(
 	 * `viewElement` reads the elements that a site finds of a less common kind.
 	 * `privateShape` looks for a private name in a shape other than the one it remembers.
 	 * `movedFields` finds the fields of an object that doesn't have them in its cell.
+	 * `sparseElement` reads an element of an Array that may have holes.
 	 */
 	const sharedBody = (helper: string) => ({
 		helper,
@@ -1831,6 +1834,7 @@ function encode<Relocation>(
 	const dispatch = { label: asm.label(), used: false };
 	const viewElement = { label: asm.label(), used: false };
 	const movedFields = { label: asm.label(), sites: 0, used: false };
+	const sparseElement = { label: asm.label(), sites: 0, used: false };
 	const privateShape = { label: asm.label(), used: false };
 	/** Whether enough sites came before this code, which runs behind the blocks. */
 	const isShared = ({ helper, sites }: SharedBody) =>
@@ -2010,11 +2014,20 @@ function encode<Relocation>(
 		asm.bind(done);
 		asm.returnFromShared();
 	};
+	/** `locateSparseElement` for the index in ROW. */
+	const emitSparseElement = () => {
+		requireAnswered();
+		asm.bind(sparseElement.label);
+		asm.beginShared();
+		locateSparseElement(ROW);
+		asm.returnFromShared();
+	};
 	const emitSharedBodies = () => {
 		if (dispatch.used) emitDispatch();
 		if (viewElement.used) emitViewElement();
 		if (privateShape.used) emitPrivateShape();
 		if (movedFields.used) emitMovedFields();
+		if (sparseElement.used) emitSparseElement();
 		if (shared.named.used)
 			// In: ARG1 the receiver, ARG2 the row of the name and its site.
 			emitSharedCall(shared.named, () => {
@@ -3032,7 +3045,16 @@ function encode<Relocation>(
 					asm.branchClass(from, ARRAY_CLASS, false, no);
 					asm.payload(CELL, from);
 					asm.load32(TAG, CELL, ARRAY_FLAGS_OFFSET);
-					asm.branchTest32(TAG, ARRAY_HOLEY_FLAG, true, no);
+					if ((ir.c[index]! & ViewTest.holes) === 0)
+						asm.branchTest32(TAG, ARRAY_HOLEY_FLAG, true, no);
+					else {
+						// Only a missing element asks the prototypes, so an Array without one
+						// may have any, and named properties, which take the word for it.
+						const whole = asm.label();
+						asm.branchTest32(TAG, ARRAY_HOLEY_FLAG, false, whole);
+						requireArrayPrototype(no);
+						asm.bind(whole);
+					}
 					if ((ir.c[index]! & ViewTest.stores) !== 0)
 						asm.branchTest32(TAG, ARRAY_WRITABLE_FLAG, false, no);
 					asm.load32(LOADED, CELL, ARRAY_DENSE_COUNT_OFFSET);
@@ -5271,6 +5293,68 @@ function encode<Relocation>(
 		asm.loadIndexed64(to, WORD, index);
 	};
 
+	/**
+	 * LOADED = what a read finds at `index` in the Array in CELL, whose count word is in
+	 * LOADED, or WORD = 0 when only the runtime can say. A hole inside the dense elements is
+	 * an absent property, which the prototypes answer for. The program can give neither
+	 * `Array.prototype` nor `Object.prototype` an element or another prototype while the
+	 * built-ins are fixed, so for an Array that keeps the realm's prototype the answer is
+	 * `undefined`. Clobbers TAG and ROW, which may hold the index.
+	 */
+	const locateSparseElement = (index: General) => {
+		const inside = asm.label();
+		const unknown = asm.label();
+		const done = asm.label();
+		asm.branch32("hi", LOADED, index, asm.near(inside));
+		asm.bind(unknown);
+		asm.zero(WORD);
+		asm.jump(done);
+		asm.bind(inside);
+		asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
+		asm.loadIndexed64(LOADED, WORD, index);
+		asm.branch64Constant("ne", LOADED, Value.hole, TAG, asm.near(done));
+		requireArrayPrototype(asm.near(unknown));
+		asm.constant64(LOADED, Value.undefined);
+		asm.bind(done);
+	};
+	/**
+	 * `to` = the element at `index` of the Array in CELL as a read finds it, with a hole
+	 * answered as `locateSparseElement` does; otherwise branches to `outside` when the index
+	 * is past the dense elements and to `miss` when it isn't. Nothing that either reads is
+	 * overwritten before the branch.
+	 */
+	const readElement = (
+		index: General,
+		miss: number,
+		to: General = LOADED,
+		outside = miss,
+	) => {
+		if (!ir.fixedBuiltins) {
+			denseElement(index, miss, outside, to);
+			return;
+		}
+		const other = asm.label();
+		const read = asm.label();
+		sparseElement.sites++;
+		asm.load64(LOADED, CELL, ARRAY_DENSE_COUNT_OFFSET);
+		asm.branchUnlessCounted(LOADED, index, 0, ARRAY_HOLEY_FLAG, other);
+		asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
+		asm.loadIndexed64(to, WORD, index);
+		asm.bind(read);
+		later(() => {
+			asm.bind(other);
+			if (outside !== miss) asm.branch32("ls", LOADED, index, outside);
+			if (sparseElement.sites >= SHARED_ELEMENT_SITES) {
+				sparseElement.used = true;
+				asm.move32(ROW, index);
+				asm.callLocal(sparseElement.label);
+			} else locateSparseElement(index);
+			asm.branchZero64(WORD, true, miss);
+			asm.move64(to, LOADED);
+			asm.jump(read);
+		});
+	};
+
 	/** Leaves for `miss` while the collector marks, when an overwritten reference is its business. */
 	const requireNoMarking = (miss: number) => {
 		asm.load64(TAG, VM, VM_ISOLATE_OFFSET);
@@ -5407,7 +5491,7 @@ function encode<Relocation>(
 		loadWord(CELL, 0);
 		loadWord(T2, 1);
 		asm.payload(CELL, CELL);
-		denseElement(T2, miss, outside);
+		readElement(T2, miss, LOADED, outside);
 		// The unsigned index stays in range because it was below a u32 length.
 		// Both cursor writes store immediates, so tracing needs no release store.
 		asm.add64Immediate(T2, T2, 1);
@@ -6091,7 +6175,10 @@ function encode<Relocation>(
 		const value = writes ? ir.operands[start + 2]! : -1;
 		const hints = start + (writes ? 3 : 2);
 		const base = ir.operands[hints]!;
-		const length = start + count > hints + 1 ? ir.operands[hints + 1]! : -1;
+		// How many elements are known to be present comes last, for a base that allows for holes.
+		const last = start + count - 1;
+		const present = (ir.c[base]! & ViewTest.holes) !== 0 ? ir.operands[last]! : -1;
+		const length = last - (present < 0 ? 0 : 1) > hints ? ir.operands[hints + 1]! : -1;
 		if (!current.guesses) {
 			if (writes) emitElementWrite(index, true, view, key, value);
 			else emitElementRead(index, view, key);
@@ -6115,14 +6202,30 @@ function encode<Relocation>(
 			exitTo(generic, index, RET);
 		};
 		if (kind === ARRAY_VIEW) {
-			if (length >= 0) asm.branch32("hs", at.reg, lengthWord(length, LOADED), miss);
+			const sparse = asm.label();
+			// An Array without holes has all of its elements known to be present, so this is
+			// its only comparison. One with holes has none, and looks at every element.
+			if (present >= 0) asm.branch32("hs", at.reg, lengthWord(present, LOADED), sparse);
+			else if (length >= 0) asm.branch32("hs", at.reg, lengthWord(length, LOADED), miss);
 			if (!writes) {
 				const from = readBoxed(base, WORD);
 				// Nothing after the load can miss, so it may overwrite an operand.
 				const to = defGeneral(index);
 				asm.loadIndexed64(to, from, at.reg);
+				asm.bind(done);
 				commitGeneral(index, to);
-				later(leave);
+				later(() => {
+					if (present >= 0) {
+						asm.bind(sparse);
+						if (length >= 0) asm.branch32("hs", at.reg, lengthWord(length, LOADED), miss);
+						asm.loadIndexed64(to, readBoxed(base, WORD), at.reg);
+						asm.branch64Constant("ne", to, Value.hole, TAG, done);
+						// The guard found the prototypes that answer for a missing element.
+						asm.constant64(to, Value.undefined);
+						asm.jump(done);
+					}
+					leave();
+				});
 				return;
 			}
 			const barrier = asm.label();
@@ -6587,7 +6690,7 @@ function encode<Relocation>(
 		arrayReceiver(a, object, typed);
 		// Nothing after the load can miss, so it may overwrite an operand.
 		const to = defGeneral(index);
-		denseElement(key.reg, miss, miss, to);
+		readElement(key.reg, miss, to);
 		commitGeneral(index, to);
 		asm.bind(done);
 		later(() => {
@@ -8017,6 +8120,13 @@ function encode<Relocation>(
 					CELL,
 					b === ARRAY_VIEW ? ARRAY_DENSE_COUNT_OFFSET : TYPED_ARRAY_LENGTH_OFFSET,
 				);
+				if ((c & ViewTest.holes) !== 0) {
+					const whole = asm.label();
+					asm.load32(TAG, CELL, ARRAY_FLAGS_OFFSET);
+					asm.branchTest32(TAG, ARRAY_HOLEY_FLAG, false, asm.near(whole));
+					asm.zero(LOADED);
+					asm.bind(whole);
+				}
 				integerResult(index, TypedArrayKind.int32, LOADED);
 				return;
 			case Op.Object:

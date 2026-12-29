@@ -283,24 +283,32 @@ export const Op = {
 	/**
 	 * a: operand, b: a `TypedArrayKind` or `ARRAY_VIEW`, c: bits of `ViewTest`. Whether
 	 * the operand is a typed array of that kind whose bytes compiled code may access, over a
-	 * buffer that has its memory, or an Array all of whose elements are present in its dense
-	 * store. Either with fewer than 2^31 elements. Runs no code.
+	 * buffer that has its memory, or an Array whose dense store has a place for every index
+	 * below its length, each with an element unless `ViewTest.holes` allows for holes.
+	 * Either with fewer than 2^31 elements. Runs no code.
 	 */
 	IsView: 92,
 	/**
-	 * a: an array that an `IsView` on the way here held for, b: the kind it asked for. The
-	 * address of its first element, which is no value of the language. It holds until code
-	 * of the program or a built-in function runs: only those detach a buffer, move its
-	 * bytes or give an Array another store, and the collector moves nothing.
+	 * a: an array that an `IsView` on the way here held for, b: the kind it asked for,
+	 * c: `ViewTest.holes` if it asked that. The address of its first element, which is no
+	 * value of the language. It holds until code of the program or a built-in function runs:
+	 * only those detach a buffer, move its bytes, give an Array another store or another
+	 * prototype, and the collector moves nothing.
 	 */
 	ViewBase: 93,
-	/** As `ViewBase`. How many elements it has, which holds as long. */
+	/**
+	 * As `ViewBase`. How many elements it has, which holds as long. With `ViewTest.holes`
+	 * for c: how many of them, counted from the first, are known to be present, which is all
+	 * of them or none.
+	 */
 	ViewLength: 94,
 	/**
 	 * a: a `TypedArrayKind` or `ARRAY_VIEW`, b: first entry in `operands`: an array of
-	 * that kind, a key, the array's `ViewBase`, and unless the key is known to be an index
-	 * below it, its `ViewLength`, c: entry count. `array[key]`, as `GetElement` reads it.
-	 * Code that guesses reads the element at the base for a key that is an index, and
+	 * that kind, a key, the array's `ViewBase`, unless the key is known to be an index
+	 * below it, its `ViewLength`, and for a base with `ViewTest.holes` the `ViewLength`
+	 * of the elements that are known to be present, c: entry count. `array[key]`, as
+	 * `GetElement` reads it. Code that guesses reads the element at the base for a key that
+	 * is an index, where past those known to be present a missing one is `undefined`, and
 	 * leaves for the version without guesses after any other read, since that may have run
 	 * code that ends what the base stands for. That version reads as `GetElement` does and
 	 * ignores the base.
@@ -345,6 +353,12 @@ export const ViewTest = {
 	length: 1,
 	/** Of an Array: its elements can be stored to. */
 	stores: 2,
+	/**
+	 * Of an Array: elements may be missing, in which case its prototype is the realm's
+	 * `Array.prototype`. Only asked where the built-ins are fixed, so that a missing element
+	 * reads as `undefined`: no prototype of such an Array can get an element.
+	 */
+	holes: 4,
 } as const;
 
 /** How a `Global` treats a name the global object lacks. */

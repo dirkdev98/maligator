@@ -20,7 +20,7 @@ import {
 import type { FamilyIr, Graph } from "./ir.ts";
 import { readReaching } from "./reaching-values.ts";
 import { Effect, primitiveRuntimeEffects, runtime } from "./runtime-operations.ts";
-import { Relation } from "./types.ts";
+import { kindsIn, Relation } from "./types.ts";
 import { PRIMITIVE, Type, TYPEOF_ANSWERS } from "./value-types.ts";
 import { expectedView } from "./views.ts";
 
@@ -47,6 +47,7 @@ const ITERATOR_STEP = runtime("iteratorStep");
 const ITERATOR_CLOSE = runtime("iteratorClose");
 const ITERATOR_CLOSE_QUIETLY = runtime("iteratorCloseQuietly");
 const TYPEOF_NUMBER = TYPEOF_ANSWERS.findIndex(({ answer }) => answer === "number");
+const TYPEOF_UNDEFINED = TYPEOF_ANSWERS.findIndex(({ answer }) => answer === "undefined");
 
 interface Receiver {
 	readonly value: number;
@@ -59,6 +60,13 @@ interface Receiver {
 	readonly lengths: Array<number>;
 	/** Whether the loop stores to its elements. */
 	stores: boolean;
+	/**
+	 * Whether a guess in the loop takes an element of it for a Number where the element may
+	 * still be `undefined`, as a missing one reads.
+	 */
+	guessed: boolean;
+	/** Whether the loop asks of an element of it whether it is missing. */
+	asked: boolean;
 }
 
 interface Access {
@@ -107,6 +115,22 @@ function isStep(ir: FamilyIr, index: number): boolean {
 
 function isLengthRead(ir: FamilyIr, index: number): boolean {
 	return ir.op[index] === Op.GetNamed && ir.names[ir.b[index]!] === "length";
+}
+
+/** The value that an operation asks of whether it is `undefined`, or -1. */
+function askedWhetherMissing(ir: FamilyIr, index: number): number {
+	const [a, b] = [ir.a[index]!, ir.b[index]!];
+	switch (ir.op[index]) {
+		case Op.IsNullish:
+			return a;
+		case Op.TypeofIs:
+			return b === TYPEOF_UNDEFINED ? a : -1;
+		case Op.StrictEq:
+		case Op.StrictNe:
+			return ir.op[b] === Op.Undefined ? a : ir.op[a] === Op.Undefined ? b : -1;
+		default:
+			return -1;
+	}
 }
 
 /** Loops of one family that get a version. Each is searched for in all of the family. */
@@ -406,7 +430,14 @@ function chooseLoops(
 			const expected = expectedView(ir, value);
 			if (expected < 0 && (types[value]! & Type.object) === 0) return undefined;
 			const kind = expected < 0 ? ARRAY_VIEW : expected;
-			const receiver: Receiver = { value, kind, lengths: [], stores: false };
+			const receiver: Receiver = {
+				value,
+				kind,
+				lengths: [],
+				stores: false,
+				guessed: false,
+				asked: false,
+			};
 			receivers.set(value, receiver);
 			return receiver;
 		};
@@ -436,6 +467,15 @@ function chooseLoops(
 			else if (value === cursor?.step) return false;
 			return true;
 		};
+		/** The receiver that a value is an element of, as the loop reads it. */
+		const readOf = (value: number): Receiver | undefined =>
+			value < 0
+				? undefined
+				: value === cursor?.step
+					? cursor.receiver
+					: ir.op[value] === Op.GetElement
+						? receiverOf(ir.a[value]!)
+						: undefined;
 		let fits = true;
 		let elements = cursor === undefined ? 0 : 1;
 		for (const block of blocks) {
@@ -447,6 +487,8 @@ function chooseLoops(
 				const op = ir.op[index]!;
 				const [a, b, c] = [ir.a[index]!, ir.b[index]!, ir.c[index]!];
 				if (index === cursor?.step) continue;
+				const asked = readOf(askedWhetherMissing(ir, index));
+				if (asked !== undefined) asked.asked = true;
 				if (op === Op.GetElement || op === Op.SetElement) {
 					const receiver = receiverOf(a);
 					// The key of a read-modify-write was converted for this receiver.
@@ -476,7 +518,14 @@ function chooseLoops(
 				} else if (op === Op.PropertyKey)
 					// Converting a Number for an object runs no code.
 					fits = receiverOf(a) !== undefined && asNumber(b);
-				else if (!isQuiet(ir, index, facts)) {
+				else if (op === Op.GuessNumber) {
+					const read = readOf(a);
+					if (
+						read !== undefined &&
+						(kindsIn(analysis, a, types[a]!, block) & Type.undefined) !== 0
+					)
+						read.guessed = true;
+				} else if (!isQuiet(ir, index, facts)) {
 					fits = isQuietForNumbers(op, a);
 					forEachValueOperand(ir, index, (value) => {
 						fits &&= asNumber(value);
@@ -602,6 +651,20 @@ class Copies {
 		return first;
 	}
 
+	/**
+	 * The bits of `ViewTest` that the guard asks of a receiver. An Array that the loop only
+	 * reads may have holes where the loop asks whether an element is missing: its reads
+	 * then compare once more, which an Array without holes pays for too, so a loop that
+	 * shows no sign of expecting them goes without. Nor where a hole would end the copy: a
+	 * guess that an element is a Number fails for the `undefined` that a hole reads as, and
+	 * the loop as it was gets over that sooner.
+	 */
+	#asks({ kind, lengths, stores, guessed, asked }: Receiver): number {
+		if (kind !== ARRAY_VIEW) return lengths.length > 0 ? ViewTest.length : 0;
+		if (stores) return ViewTest.stores;
+		return this.#ir.fixedBuiltins && asked && !guessed ? ViewTest.holes : 0;
+	}
+
 	/** Copies every loop and puts its guard on the way in. */
 	make(): void {
 		for (const [number, version] of this.#versions.entries()) this.#copy(number, version);
@@ -623,15 +686,23 @@ class Copies {
 		// What the guard finds of each receiver, in the block after its test.
 		const bases = new Map<Receiver, number>();
 		const lengths = new Map<Receiver, number>();
+		/** Per receiver that may have holes: how many of its elements are known to be present. */
+		const presents = new Map<Receiver, number>();
 		const found = new Map<Receiver, Array<number>>();
 		const byValue = new Map<number, Receiver>();
 		for (const receiver of receivers) {
-			byValue.set(receiver.value, receiver);
-			const base = this.#add(Op.ViewBase, receiver.value, receiver.kind, 0, position);
-			const length = this.#add(Op.ViewLength, receiver.value, receiver.kind, 0, position);
+			const { value, kind } = receiver;
+			byValue.set(value, receiver);
+			const holes = this.#asks(receiver) & ViewTest.holes;
+			const base = this.#add(Op.ViewBase, value, kind, holes, position);
+			const length = this.#add(Op.ViewLength, value, kind, 0, position);
 			bases.set(receiver, base);
 			lengths.set(receiver, length);
 			found.set(receiver, [base, length]);
+			if (holes === 0) continue;
+			const present = this.#add(Op.ViewLength, value, kind, holes, position);
+			presents.set(receiver, present);
+			found.get(receiver)!.push(present);
 		}
 		// What stands for a value in the copy once the guard found it to be a Number: its
 		// conversion, which does nothing to a Number and is one for the types.
@@ -684,6 +755,7 @@ class Copies {
 						copied,
 						bases.get(cursor.receiver)!,
 						lengths.get(cursor.receiver)!,
+						presents.get(cursor.receiver),
 					);
 		const inCopy = (value: number) =>
 			value === cursor?.step
@@ -710,6 +782,8 @@ class Copies {
 					if (op === Op.SetElement) operands.push(inCopy(ir.c[index]!));
 					operands.push(bases.get(receiver)!);
 					if (limit < 0) operands.push(lengths.get(receiver)!);
+					const present = presents.get(receiver);
+					if (present !== undefined) operands.push(present);
 					graph.op[copy] = op === Op.SetElement ? Op.ViewWrite : Op.ViewRead;
 					graph.a[copy] = receiver.kind;
 					graph.b[copy] = this.#list(operands);
@@ -758,10 +832,8 @@ class Copies {
 		};
 		if (cursor !== undefined) test(this.#add(Op.IsCursor, cursor.record, 0, 0, position));
 		for (const receiver of receivers) {
-			const { value, kind, lengths: reads, stores } = receiver;
-			const asks = kind === ARRAY_VIEW ? stores : reads.length > 0;
-			const what = kind === ARRAY_VIEW ? ViewTest.stores : ViewTest.length;
-			test(this.#add(Op.IsView, value, kind, asks ? what : 0, position));
+			const { value, kind } = receiver;
+			test(this.#add(Op.IsView, value, kind, this.#asks(receiver), position));
 			body.push(...found.get(receiver)!);
 		}
 		for (const [value, number] of converted) {
@@ -834,6 +906,7 @@ class Copies {
 		copied: ReadonlyMap<number, number>,
 		base: number,
 		length: number,
+		present: number | undefined,
 	): { readonly each: number; readonly next: number } {
 		const ir = this.#ir;
 		const graph = this.#graph;
@@ -848,11 +921,13 @@ class Copies {
 		const first = graph.blocks[header]!;
 		first.splice(first.indexOf(stepped), 0, counter);
 
+		const read = [receiver.value, counter, base];
+		if (present !== undefined) read.push(present);
 		const each = this.#add(
 			Op.ViewRead,
 			ARRAY_VIEW,
-			this.#list([receiver.value, counter, base]),
-			3,
+			this.#list(read),
+			read.length,
 			position,
 		);
 		const one = this.#add(Op.Number, graph.constants.push(1) - 1, 0, 0, position);
