@@ -134,16 +134,31 @@ int mal_net_listen_address(
     return fd;
 }
 
-int mal_net_accept_connection(int listen_fd) {
+/* Close-on-exec is atomic with accept so concurrent spawns cannot inherit the socket. */
+static inline __attribute__((always_inline)) int mal_net_accept_socket(int listen_fd, bool restart) {
     int client;
-    do { client = accept(listen_fd, nullptr, nullptr); } while (client < 0 && errno == EINTR);
+    do {
+#if defined(__linux__)
+        client = accept4(listen_fd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+#else
+        client = accept(listen_fd, nullptr, nullptr);
+#endif
+    } while (restart && client < 0 && errno == EINTR);
     if (client < 0) return -1;
+#if !defined(__linux__)
     if (mal_net_prepare_fd(client) < 0) {
         int error = errno;
         close(client);
         errno = error;
         return -1;
     }
+#endif
+    return client;
+}
+
+int mal_net_accept_connection(int listen_fd) {
+    int client = mal_net_accept_socket(listen_fd, true);
+    if (client < 0) return -1;
 #if defined(SO_NOSIGPIPE)
     int one = 1;
     setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
@@ -160,16 +175,8 @@ i64 mal_net_accept_backoff_ns(int error, i64 previous_ns) {
 }
 
 int mal_net_accept(int listen_fd) {
-    int client = accept(listen_fd, nullptr, nullptr);
-    if (client < 0) {
-        return -1;
-    }
-    if (mal_net_prepare_fd(client) < 0) {
-        int error = errno;
-        close(client);
-        errno = error;
-        return -1;
-    }
+    int client = mal_net_accept_socket(listen_fd, false);
+    if (client < 0) return -1;
     int one = 1;
     setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
     return client;
