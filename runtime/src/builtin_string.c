@@ -639,6 +639,37 @@ static void mal_builtin_string_search_cursor_init(
     }
 }
 
+static inline usize mal_builtin_string_matching_prefix(
+    const MalStringSegment *segment, usize start, const c16 *needle, usize length
+) {
+    usize offset = 0;
+#if defined(__ARM_NEON) || defined(__SSE2__)
+    for (; length - offset >= 8; offset += 8) {
+        usize index = start + offset;
+#if defined(__ARM_NEON)
+        uint16x8_t left = segment->latin1
+            ? vmovl_u8(vld1_u8(segment->latin1_units + index))
+            : vld1q_u16(segment->utf16_units + index);
+        uint16x8_t right = vld1q_u16(needle + offset);
+        u64 differences = ~vget_lane_u64(vreinterpret_u64_u8(vmovn_u16(vceqq_u16(left, right))), 0);
+        if (differences != 0) return offset + (usize) __builtin_ctzll(differences) / 8;
+#else
+        __m128i left = segment->latin1
+            ? _mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i *) (segment->latin1_units + index)),
+                _mm_setzero_si128())
+            : _mm_loadu_si128((const __m128i *) (segment->utf16_units + index));
+        __m128i right = _mm_loadu_si128((const __m128i *) (needle + offset));
+        u32 differences = (u32) _mm_movemask_epi8(_mm_cmpeq_epi16(left, right)) ^ 0xffff;
+        if (differences != 0) return offset + (usize) __builtin_ctz(differences) / 2;
+#endif
+    }
+#else
+    while (offset < length &&
+        mal_string_segment_code_unit_at(segment, start + offset) == needle[offset]) offset++;
+#endif
+    return offset;
+}
+
 // Matches do not overlap: split/replace resume after the complete previous match.
 static i64 mal_builtin_string_search_cursor_next(MalBuiltinStringSearch *cursor) {
     usize matched = 0;
@@ -685,6 +716,21 @@ static i64 mal_builtin_string_search_cursor_next(MalBuiltinStringSearch *cursor)
         usize index = cursor->reverse
             ? cursor->segment.length - cursor->local - 1 : cursor->local;
         c16 unit = mal_string_segment_code_unit_at(&cursor->segment, index);
+        if (!cursor->reverse && unit == cursor->needle[matched]) {
+            usize available = cursor->segment.length - cursor->local;
+            usize remaining = cursor->length - matched;
+            if (available >= 16 && remaining >= 16) {
+                // A matching span advances exactly as repeated successful unit comparisons.
+                usize count = mal_builtin_string_matching_prefix(&cursor->segment, cursor->local,
+                    cursor->needle + matched, available < remaining ? available : remaining);
+                MAL_PERF_ADD(string_search_linear_comparisons, count);
+                cursor->local += count;
+                cursor->position += count;
+                matched += count;
+                if (matched == cursor->length) return (i64) (cursor->position - matched);
+                continue;
+            }
+        }
         cursor->local++;
         if (cursor->reverse) cursor->position--;
         else cursor->position++;
