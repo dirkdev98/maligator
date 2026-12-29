@@ -725,6 +725,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(lsr(to, a, by));
 	}
 
+	and64Immediate(to: General, a: General, mask: number): void {
+		this.emit(andImm(to, a, BigInt.asUintN(64, BigInt(mask))));
+	}
+
 	and32(to: General, a: General, b: General): void {
 		this.emit(andW(to, a, b));
 	}

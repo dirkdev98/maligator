@@ -3331,6 +3331,42 @@ function encode<Relocation>(
 		});
 	};
 
+	/** A raw array hole may reach the next test only when the non-nullish edge guards every other use. */
+	const holeFeedsNullish = (read: number): boolean => {
+		const test = read + 1;
+		if (
+			!current.guesses ||
+			ir.op[read] !== Op.ViewRead ||
+			ir.a[read] !== ARRAY_VIEW ||
+			current.rep[read] !== BOXED ||
+			ir.op[test] !== Op.IsNullish ||
+			ir.a[test] !== read ||
+			body.fused[test] !== 1
+		)
+			return false;
+		const base = ir.operands[ir.b[read]! + 2]!;
+		if ((ir.c[base]! & ViewTest.holes) === 0) return false;
+		const branch = test + 1;
+		const nonNullish = ir.c[branch]!;
+		const { predecessorStart } = analysis.predecessors;
+		if (
+			analysis.blockOf[read] !== analysis.blockOf[branch] ||
+			ir.b[branch] === nonNullish ||
+			predecessorStart[nonNullish + 1]! - predecessorStart[nonNullish]! !== 1
+		)
+			return false;
+		const { userStart, users } = analysis.uses;
+		for (let use = userStart[read]!; use < userStart[read + 1]!; use++) {
+			const user = users[use]!;
+			if (
+				user !== test &&
+				!dominates(analysis.dominators, nonNullish, analysis.blockOf[user]!)
+			)
+				return false;
+		}
+		return true;
+	};
+
 	/**
 	 * A comparison, as a branch when `targets` is given and as a boolean otherwise.
 	 * Numbers compare inline; boxed operands try int32, then Numbers, then the helper.
@@ -3679,6 +3715,11 @@ function encode<Relocation>(
 			const from = readBoxed(a, T0);
 			asm.constant64(TAG, Value.null);
 			asm.sub64(T1, from, TAG);
+			if (targets !== undefined && a === index - 1 && holeFeedsNullish(a)) {
+				// This merges the hole with null. The fourth bit pattern is a lazy named slot,
+				// which cannot occur in a dense elements vector.
+				asm.and64Immediate(T1, T1, ~Number(Value.hole - Value.null));
+			}
 			finishImmediate("ls", 64, T1, 1, true);
 			return;
 		}
@@ -6815,10 +6856,8 @@ function encode<Relocation>(
 			exitTo(generic, index, RET);
 		};
 		if (kind === ARRAY_VIEW) {
-			const sparse = asm.label();
-			// An Array without holes has all of its elements known to be present, so this is
-			// its only comparison. One with holes has none, and looks at every element.
-			if (present >= 0) asm.branch32("hs", at.reg, lengthWord(present, LOADED), sparse);
+			const sparse = present >= 0 && !holeFeedsNullish(index) ? asm.label() : -1;
+			if (sparse >= 0) asm.branch32("hs", at.reg, lengthWord(present, LOADED), sparse);
 			else if (length >= 0) asm.branch32("hs", at.reg, lengthWord(length, LOADED), miss);
 			if (!writes) {
 				const from = readBoxed(base, ELEMENTS);
@@ -6830,7 +6869,7 @@ function encode<Relocation>(
 				if (guess === undefined) commitGeneral(index, to);
 				else loadedForGuess = guess;
 				later(() => {
-					if (present >= 0) {
+					if (sparse >= 0) {
 						asm.bind(sparse);
 						if (length >= 0) asm.branch32("hs", at.reg, lengthWord(length, LOADED), miss);
 						asm.loadIndexed64(to, readBoxed(base, ELEMENTS), at.reg);

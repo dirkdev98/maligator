@@ -603,6 +603,11 @@ export class X64Machine implements Machine<X64Relocation> {
 		else this.#asm.alu(op, 32, to, b);
 	}
 
+	and64Immediate(to: number, a: number, mask: number): void {
+		this.move64(to, a);
+		this.#asm.aluImm("and", 64, to, mask);
+	}
+
 	and32(to: number, a: number, b: number): void {
 		this.#commute32("and", to, a, b);
 	}

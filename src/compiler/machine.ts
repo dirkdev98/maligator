@@ -297,6 +297,8 @@ export interface Machine<Relocation = unknown> {
 	signExtend64(to: General, from: General): void;
 	/** Shifts zeros in. */
 	shiftRight64(to: General, a: General, by: number): void;
+	/** Applies a sign-extended int32 mask that is an ARM64 logical immediate. */
+	and64Immediate(to: General, a: General, mask: number): void;
 	and32(to: General, a: General, b: General): void;
 	or32(to: General, a: General, b: General): void;
 	xor32(to: General, a: General, b: General): void;

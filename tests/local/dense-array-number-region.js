@@ -172,6 +172,15 @@ function sumNullish(values) {
 	return total;
 }
 
+function sumKeepingMissing(values) {
+	let total = 0;
+	for (let index = 0; index < values.length; index++) {
+		const value = values[index];
+		total += (value ?? 11) + (value === undefined ? 100 : 0);
+	}
+	return total;
+}
+
 function sumUndefined(values) {
 	let total = 0;
 	for (let index = 0; index < values.length; index++) {
@@ -228,6 +237,8 @@ const defaults = [2, , undefined, null, 3.5];
 show("nullish default", sumNullish(defaults));
 show("undefined default", sumUndefined(defaults));
 show("default with a string", sumNullish([1, , "s", 2]));
+show("default with false and zero", sumNullish([1, , false, 0, true]));
+show("default with missing value observed again", sumKeepingMissing(defaults));
 const bitwiseRows = [
 	0,
 	-0,
