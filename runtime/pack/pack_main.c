@@ -186,8 +186,8 @@ static_assert(MAL_POC_CAPTURE_PARENT_OFFSET == offsetof(MalEnv, parent), "mal_po
 static_assert(MAL_POC_CAPTURE_COUNT_OFFSET == offsetof(MalEnv, function_index) &&
     MAL_POC_CAPTURE_COUNT_OFFSET + 4 == offsetof(MalEnv, slot_count), "mal_poc.h capture count");
 static_assert(MAL_POC_CELL_CURSOR_SIZE == sizeof(MalHeapCellCursor) && offsetof(MalHeapCellCursor, bits) == 0 &&
-    MAL_POC_CELL_CURSOR_BLOCK_OFFSET == offsetof(MalHeapCellCursor, block) &&
-    MAL_POC_CELL_CURSOR_BLOCK_OFFSET + 8 == offsetof(MalHeapCellCursor, word_offset), "mal_poc.h cell cursor");
+    MAL_POC_CELL_CURSOR_ADDRESS_OFFSET == offsetof(MalHeapCellCursor, tagged_word_address),
+    "mal_poc.h cell cursor");
 static_assert(1 << MAL_POC_CELL_UNIT_SHIFT == MAL_GC_CELL_ALIGN, "mal_poc.h cell unit");
 static_assert(sizeof(((MalHeap *) nullptr)->fresh_mark) == 4, "mal_poc.h fresh mark size");
 static_assert(MAL_POC_FUNCTION_SIZE == sizeof(MalFunctionObject), "mal_poc.h function size");

@@ -634,7 +634,7 @@ export const ARRAY_LEAST_INLINE_CAPACITY = 4;
 
 /** Taking a cell for a new object by the cursor of its size class. */
 export const CELL_CURSOR_SIZE = 24;
-export const CELL_CURSOR_BLOCK_OFFSET = 8;
+export const CELL_CURSOR_ADDRESS_OFFSET = 16;
 export const CELL_UNIT_SHIFT = 4;
 export const SMALL_CELL_LIMIT = 128;
 /** The `MalEnv` word with its function index and slot count, below its slots. */

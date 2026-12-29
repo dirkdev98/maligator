@@ -91,14 +91,14 @@ struct MalGcBlock {
 #define MAL_GC_CELL_DATA_OFFSET \
     ((sizeof(MalGcBlock) + MAL_GC_CELL_ALIGN - 1) & ~(usize) (MAL_GC_CELL_ALIGN - 1))
 
-/* The free cells of one claimed bitmap word; allocation hands them out lowest first. */
+/* The VM can live on a conservatively scanned stack. Keep the cell address outside
+ * both the raw pointer and boxed-reference ranges until the allocator has picked a cell. */
+#define MAL_GC_CURSOR_ADDRESS_TAG (UINT64_C(1) << 63)
+
 typedef struct MalHeapCellCursor {
     u64 bits;
-    /* The claimed word's block and its byte offset there. The VM can live on a
-     * conservatively scanned stack, where a pointer to the word's first cell would
-     * retain that cell; a block header address retains nothing. */
     MalGcBlock *block;
-    usize word_offset;
+    u64 tagged_word_address;
 } MalHeapCellCursor;
 
 typedef struct MalShape MalShape;
@@ -990,6 +990,16 @@ static inline __attribute__((always_inline)) MalHeapHeader *mal_heap_block_cell(
     return mal_heap_block_cell_at(block, MAL_GC_CELL_DATA_OFFSET + index * block->cell_size);
 }
 
+/* The offset is folded into the tagged address before decoding so no intermediate
+ * pointer to another cell can spill onto the conservative stack. */
+static inline __attribute__((always_inline)) MalHeapHeader *mal_heap_cursor_cell(
+    const MalHeapCellCursor *cursor, usize offset
+) {
+    u64 address = cursor->tagged_word_address + offset;
+    __asm__("" : "+r"(address));
+    return (MalHeapHeader *) (uptr) (address & ~MAL_GC_CURSOR_ADDRESS_TAG);
+}
+
 #if MAL_OPERATION_ASSERTIONS
 u64 mal_heap_allocation_epoch(void);
 void mal_heap_cell_stamp_allocation(const MalHeapHeader *cell);
@@ -1203,8 +1213,7 @@ static inline __attribute__((always_inline)) MalHeapHeader *mal_heap_cell_take_c
     if (__builtin_expect(bits == 0, 0)) return nullptr;
     cursor->bits = bits & (bits - 1);
     u32 cell_size = mal_heap_class_cell_size(size_class);
-    MalHeapHeader *cell = mal_heap_block_cell_at(
-        cursor->block, cursor->word_offset + (usize) __builtin_ctzll(bits) * cell_size);
+    MalHeapHeader *cell = mal_heap_cursor_cell(cursor, (usize) __builtin_ctzll(bits) * cell_size);
     mal_heap_cell_init(heap, cell, type, cell_size, clear_payload);
     return cell;
 }

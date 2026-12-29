@@ -659,6 +659,9 @@ static void *mal_gc_alloc_large(MalHeap *heap, usize size, u8 kind) {
     return (u8 *) rec + offset;
 }
 
+static_assert(MAL_GC_CURSOR_ADDRESS_TAG > MAKS_PTR &&
+    (MAL_GC_CURSOR_ADDRESS_TAG | MAKS_PTR) < MAL_VALUE_STRING, "conservative cursor address tag");
+
 /* Charge and enroll one word of free cells, then hand them to the class cursor.
  * Accounting that depends on the collector's state is settled here and undone for
  * unused cells by mal_heap_retire_cursors, which runs before that state changes. */
@@ -684,17 +687,23 @@ static void mal_gc_claim_word(MalHeap *heap, MalGcBlock *block, usize word, u64 
     }
     heap->bytes_allocated += bytes;
     heap->current_usage.managed_owned_bytes += bytes;
+    u64 address = (uptr) block + MAL_GC_CELL_DATA_OFFSET + word * 64 * cell_size;
     heap->cell_cursors[block->size_class] = (MalHeapCellCursor) {
-        .bits = bits, .block = block, .word_offset = MAL_GC_CELL_DATA_OFFSET + word * 64 * cell_size,
+        .bits = bits, .block = block, .tagged_word_address = address | MAL_GC_CURSOR_ADDRESS_TAG,
     };
     mal_heap_maybe_trigger_gc(heap);
+}
+
+static inline usize mal_gc_cursor_word(const MalHeapCellCursor *cursor) {
+    usize offset = cursor->tagged_word_address & (MAL_GC_BLOCK_SIZE - 1);
+    return mal_heap_block_cell_index(cursor->block, offset) / 64;
 }
 
 /* Give `rest`, some of the cells at a class cursor, back to their block. */
 static void mal_gc_return_cells(MalHeap *heap, MalHeapCellCursor *cursor, u64 rest) {
     cursor->bits &= ~rest;
     MalGcBlock *block = cursor->block;
-    usize word = mal_heap_block_cell_index(block, cursor->word_offset) / 64;
+    usize word = mal_gc_cursor_word(cursor);
     u32 count = (u32) __builtin_popcountll(rest);
     usize bytes = (usize) count * block->cell_size;
     block->free_cells[word] |= rest;
@@ -793,8 +802,7 @@ static MalHeapHeader *mal_gc_alloc_cell(MalHeap *heap, usize size, MalHeapType t
     u64 bits = cursor->bits;
     cursor->bits = bits & (bits - 1);
     u32 cell_size = g_class_cell_size[size_class];
-    MalHeapHeader *cell = mal_heap_block_cell_at(
-        cursor->block, cursor->word_offset + (usize) __builtin_ctzll(bits) * cell_size);
+    MalHeapHeader *cell = mal_heap_cursor_cell(cursor, (usize) __builtin_ctzll(bits) * cell_size);
     mal_heap_cell_init(heap, cell, type, cell_size, true);
     return cell;
 }
@@ -1083,7 +1091,7 @@ void mal_heap_census(const MalHeap *heap, MalHeapCensus *census) {
             // A class cursor holds cells claimed from the bitmap but not handed out.
             const MalHeapCellCursor *cursor = &heap->cell_cursors[block->size_class];
             usize cursor_word = cursor->block == block
-                ? mal_heap_block_cell_index(block, cursor->word_offset) / 64 : block->word_count;
+                ? mal_gc_cursor_word(cursor) : block->word_count;
             census->class_blocks[block->size_class]++;
             for (usize word = 0; word < block->word_count; word++) {
                 u64 allocated = mal_gc_valid_cells(block, word) & ~block->free_cells[word];

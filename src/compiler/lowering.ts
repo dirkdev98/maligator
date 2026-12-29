@@ -13,7 +13,7 @@ import {
 	ARRAY_LEAST_INLINE_CAPACITY,
 	CAPTURE_COUNT_OFFSET,
 	CAPTURE_PARENT_OFFSET,
-	CELL_CURSOR_BLOCK_OFFSET,
+	CELL_CURSOR_ADDRESS_OFFSET,
 	CELL_CURSOR_SIZE,
 	FUNCTION_SIZE,
 	CELL_UNIT_SHIFT,
@@ -7632,7 +7632,7 @@ function encode<Relocation>(
 	/**
 	 * CELL = a new cell of `bytes`, at most `SMALL_CELL_LIMIT`, and WORD = the header it gets,
 	 * without its type. The cell holds what an earlier one left, so all of it has to be
-	 * written before anything can collect. ROW stays a base for `heapWord`. Goes to `miss`
+	 * written before anything can collect. `heapAddress` stays a base for `heapWord`. Goes to `miss`
 	 * without a cell when the class has none at hand, when the runtime has to see the
 	 * allocation, and for one that has to be `young` while cells are born old. Clobbers
 	 * LOADED, T1, T2 and TAG.
@@ -7641,16 +7641,22 @@ function encode<Relocation>(
 		const cellUnits = Math.ceil(bytes / 2 ** CELL_UNIT_SHIFT);
 		const cellSize = cellUnits * 2 ** CELL_UNIT_SHIFT;
 		const cursor = vm.cellCursors + (cellUnits - 1) * CELL_CURSOR_SIZE;
-		asm.addOffset64(ROW, VM, heapBase);
-		asm.load64(LOADED, ROW, cursor - heapBase);
+		if (heapBase !== 0) asm.addOffset64(heapAddress, VM, heapBase);
+		asm.load64(LOADED, heapAddress, heapWord(cursor));
 		asm.branchZero64(LOADED, true, miss);
-		asm.load32(WORD, ROW, heapWord(vm.freshMark));
+		asm.load32(WORD, heapAddress, heapWord(vm.freshMark));
 		asm.branchZero32(WORD, true, miss);
 		if (young) asm.branchTest32(WORD, HEAP_OLD << (8 * HEAP_MARK_OFFSET), true, miss);
 		asm.takeLowestBit64(T1, LOADED);
-		asm.store64(LOADED, ROW, cursor - heapBase);
-		asm.loadPair64(CELL, T2, ROW, cursor + CELL_CURSOR_BLOCK_OFFSET - heapBase);
-		asm.add64(CELL, CELL, T2);
+		asm.store64(LOADED, heapAddress, heapWord(cursor));
+		asm.load64(CELL, heapAddress, heapWord(cursor + CELL_CURSOR_ADDRESS_OFFSET));
+		// Decoding can overlap the index calculation. CELL stays in a register here.
+		asm.payload(CELL, CELL);
+		if (target.name === "x64") {
+			asm.multiply32Immediate(T1, T1, cellSize);
+			asm.add64(CELL, CELL, T1);
+			return;
+		}
 		// Most sizes are a power of two, or the sum of two, which shifted additions multiply by.
 		const lowest = cellUnits & -cellUnits;
 		const step = Math.log2(cellUnits / lowest - 1);
@@ -7665,15 +7671,16 @@ function encode<Relocation>(
 			asm.add64(CELL, CELL, T1);
 		}
 	};
-	/** A round distance into the VM, which one instruction adds. */
-	const heapBase = vm.cellCursors & ~0xfff;
+	/** A round distance into the VM for targets with short memory displacements. */
+	const heapBase = target.name === "x64" ? 0 : vm.cellCursors & ~0xfff;
+	const heapAddress = heapBase === 0 ? VM : ROW;
 	const heapWord = (offset: number) => offset - heapBase;
-	/** `to` = the prototype of a new object. ROW is the base from `takeCell`. */
+	/** `to` = the prototype of a new object. */
 	const loadPrototype = (to: General, prototype: Intrinsic) => {
 		if (realms) {
-			asm.load64(to, ROW, heapWord(RealmVm.intrinsics));
+			asm.load64(to, heapAddress, heapWord(RealmVm.intrinsics));
 			asm.load64(to, to, RealmIntrinsic[prototype]);
-		} else asm.load64(to, ROW, heapWord(PlainIntrinsic[prototype]));
+		} else asm.load64(to, heapAddress, heapWord(PlainIntrinsic[prototype]));
 		asm.payload(to, to);
 	};
 	/** Stores operands from `start` on in the cell in CELL, from `offset` on. Clobbers T0, T1 and TAG. */
@@ -7807,7 +7814,7 @@ function encode<Relocation>(
 			BigInt(heapType.array);
 		asm.constant64(T0, header);
 		asm.add64(WORD, WORD, T0);
-		asm.load64(T0, ROW, heapWord(vm.shapeRoot));
+		asm.load64(T0, heapAddress, heapWord(vm.shapeRoot));
 		loadPrototype(LOADED, "arrayPrototype");
 		asm.storePair64(T0, LOADED, CELL, OBJECT_SHAPE_OFFSET);
 		if (count === 0) asm.zero(T0);
