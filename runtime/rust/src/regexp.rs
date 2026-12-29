@@ -424,6 +424,24 @@ trait SubjectUnit: Copy {
     }
 
     #[inline(always)]
+    fn range_run(subject: &[Self], first: u16, last: u16) -> usize {
+        let width = last - first;
+        let outside = |unit: &Self| unit.code_unit().wrapping_sub(first) > width;
+        let mut position = 0;
+        if subject.get(15).is_some_and(|unit| !outside(unit)) {
+            while let Some(block) = subject[position..].first_chunk::<16>() {
+                // A fixed-width reduction lets LLVM compare every lane at once.
+                if block.iter().fold(false, |found, unit| found | outside(unit)) {
+                    break;
+                }
+                position += block.len();
+            }
+        }
+        let rest = &subject[position..];
+        position + rest.iter().position(outside).unwrap_or(rest.len())
+    }
+
+    #[inline(always)]
     fn prefix_word(_subject: &[Self]) -> Option<u64> {
         None
     }
@@ -626,14 +644,7 @@ impl FastPattern {
                     capture,
                 } => {
                     let limit = subject.len().min(position.saturating_add(*max as usize));
-                    let mut end = position;
-                    while end < limit {
-                        let unit = subject[end].code_unit();
-                        if unit < *first || unit > *last {
-                            break;
-                        }
-                        end += 1;
-                    }
+                    let end = position + U::range_run(&subject[position..limit], *first, *last);
                     if end - position < *min as usize {
                         return None;
                     }
@@ -4835,6 +4846,16 @@ mod tests {
     #[test]
     fn fast_plans_agree_with_the_backtracking_engine() {
         let cases = [
+            (
+                r"^([a-z]+)([0-9]{2})$",
+                "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz12",
+                0,
+            ),
+            (
+                r"^([\u0100-\u011f]+)([0-9]{2})$",
+                "ĀāĂăĄąĆćĈĉĊċČčĎďĐđĒēĔĕĖėĘęĚěĜĝĞğ57",
+                0,
+            ),
             (r"^(=?)\s?([v=\s]*)([0-9]+)$|^$", "= v==42", 0),
             (r"^([a-z]+)$|^([0-9]+)$", "42", 0),
             (r"^(?=$|/)", "/posts/p499", FLAG_IGNORE_CASE),
