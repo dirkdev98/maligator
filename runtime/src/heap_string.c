@@ -142,22 +142,41 @@ static u64 mal_string_hash_long_utf16(u64 hash, const c16 *units, usize length) 
     return hash;
 }
 
+// The cached prefix is reduced modulo 2^57. Unsigned multiplication commutes
+// with that reduction, so a four-unit block and four individual units agree.
+#define MAL_STRING_HASH_SHORT_SEED UINT64_C(0xcbf29ce484222325)
+#define MAL_STRING_HASH_SHORT_BASE UINT64_C(0x9e3779b185ebca87)
+#define MAL_STRING_HASH_SHORT_SQUARE (MAL_STRING_HASH_SHORT_BASE * MAL_STRING_HASH_SHORT_BASE)
+
+static inline __attribute__((always_inline)) u64 mal_string_hash_short(
+    u64 hash, const void *units, usize length, bool latin1
+) {
+    const u8 *bytes = units;
+    const c16 *wide = units;
+    usize i = 0;
+    for (; length - i >= 4; i += 4) {
+        u64 a = latin1 ? bytes[i] : wide[i];
+        u64 b = latin1 ? bytes[i + 1] : wide[i + 1];
+        u64 c = latin1 ? bytes[i + 2] : wide[i + 2];
+        u64 d = latin1 ? bytes[i + 3] : wide[i + 3];
+        u64 first = a * (MAL_STRING_HASH_SHORT_SQUARE * MAL_STRING_HASH_SHORT_BASE)
+            + b * MAL_STRING_HASH_SHORT_SQUARE;
+        u64 last = c * MAL_STRING_HASH_SHORT_BASE + d;
+        hash = hash * (MAL_STRING_HASH_SHORT_SQUARE * MAL_STRING_HASH_SHORT_SQUARE) + first + last;
+    }
+    for (; i < length; i++) {
+        hash = hash * MAL_STRING_HASH_SHORT_BASE + (latin1 ? bytes[i] : wide[i]);
+    }
+    return hash;
+}
+
 u64 mal_string_hash_code_units(const c16 *code_units, usize length) {
     MAL_PERF_ADD(string_hash_code_units, length);
     if (length >= MAL_STRING_LONG_HASH_THRESHOLD) {
         return mal_string_hash_long_utf16(MAL_STRING_HASH_LONG_SEED, code_units, length);
     }
-    u64 hash = 0xcbf29ce484222325;
-
-    for (usize i = 0; i < length; i++) {
-        c16 code_unit = code_units[i];
-        hash ^= (u8) (code_unit & 0xFF);
-        hash *= 0x100000001b3;
-        hash ^= (u8) (code_unit >> 8);
-        hash *= 0x100000001b3;
-    }
-
-    return hash & MAL_STRING_HASH_MASK;
+    return mal_string_hash_short(MAL_STRING_HASH_SHORT_SEED, code_units, length, false) &
+        MAL_STRING_HASH_MASK;
 }
 
 static MalString ***mal_string_tiny_cache_slot(MalHeap *heap) {
@@ -322,11 +341,9 @@ static MalTinyStringCacheResult mal_string_tiny_cache_get_latin1(
     mal_string_init_flat(string, MAL_STRING_STORAGE_INLINE, true, length);
     mal_string_copy_inline_latin1(mal_string_inline_latin1(string), units, length);
     MAL_PERF_COUNT(string_inline_allocations);
-    u64 hash = 0xcbf29ce484222325;
-    // Each Latin-1 unit hashes its byte followed by a zero UTF-16 high byte.
     MAL_PERF_ADD(string_hash_code_units, length);
-    for (usize i = 0; i < length; i++) hash = (hash ^ units[i]) * 0x366000002e329ULL;
-    string->hash = hash & MAL_STRING_HASH_MASK;
+    string->hash =
+        mal_string_hash_short(MAL_STRING_HASH_SHORT_SEED, units, length, true) & MAL_STRING_HASH_MASK;
     string->hash_valid = true;
     mal_string_tiny_cache_store(heap, index, string);
     return (MalTinyStringCacheResult) {.string = string, .hit = false};
@@ -1749,24 +1766,9 @@ static u64 mal_string_hash_segment(u64 hash, const MalStringSegment *segment, bo
             ? mal_string_hash_long_latin1(hash, segment->latin1_units, segment->length)
             : mal_string_hash_long_utf16(hash, segment->utf16_units, segment->length);
     }
-    if (segment->latin1) {
-        // UTF-16 FNV hashes a zero high byte after each Latin-1 unit. XORing
-        // zero is a no-op, so fold the two modular prime multiplies into one.
-        const u64 fnv_prime_squared = 0x366000002e329ULL;
-        for (usize i = 0; i < segment->length; i++) {
-            hash ^= segment->latin1_units[i];
-            hash *= fnv_prime_squared;
-        }
-    } else {
-        for (usize i = 0; i < segment->length; i++) {
-            c16 unit = segment->utf16_units[i];
-            hash ^= (u8) unit;
-            hash *= 0x100000001b3;
-            hash ^= (u8) (unit >> 8);
-            hash *= 0x100000001b3;
-        }
-    }
-    return hash;
+    return segment->latin1
+        ? mal_string_hash_short(hash, segment->latin1_units, segment->length, true)
+        : mal_string_hash_short(hash, segment->utf16_units, segment->length, false);
 }
 
 static u64 mal_string_hash_continue(u64 hash, const MalString *string, bool long_hash) {
@@ -1792,7 +1794,7 @@ u64 mal_string_hash_slow(const MalString *string) {
         return string->hash;
     }
     bool long_hash = string->length >= MAL_STRING_LONG_HASH_THRESHOLD;
-    u64 hash = long_hash ? MAL_STRING_HASH_LONG_SEED : UINT64_C(0xcbf29ce484222325);
+    u64 hash = long_hash ? MAL_STRING_HASH_LONG_SEED : MAL_STRING_HASH_SHORT_SEED;
     const MalString *suffix = string;
     if (string->storage == MAL_STRING_STORAGE_CONS && string->left->hash_valid &&
         (!long_hash || string->left->length >= MAL_STRING_LONG_HASH_THRESHOLD)) {

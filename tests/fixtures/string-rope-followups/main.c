@@ -29,10 +29,9 @@ static u64 reference_hash(const c16 *units, usize length) {
         }
         return hash;
     }
-    u64 hash = 0xcbf29ce484222325;
+    u64 hash = UINT64_C(0xcbf29ce484222325);
     for (usize i = 0; i < length; i++) {
-        hash = (hash ^ (u8) units[i]) * 0x100000001b3;
-        hash = (hash ^ (u8) (units[i] >> 8)) * 0x100000001b3;
+        hash = hash * UINT64_C(0x9e3779b185ebca87) + units[i];
     }
     return hash & MAL_STRING_HASH_MASK;
 }
@@ -49,8 +48,10 @@ static bool hash_algorithms_follow_string_length_and_encoding(MalVm *vm) {
                 : encoding == 0 ? (c16) ('a' + i % 26)
                 : (c16) (i % 3 == 0 ? 0xd800 + i : 0x100 + i);
         }
-        for (usize length = 55; length < 82; length++) {
-            for (usize split = 56; split < 66 && split < length; split++) {
+        const usize splits[] = {1, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 56, 63, 64, 65};
+        for (usize length = 7; length < 82; length++) {
+            for (usize s = 0; s < countof(splits) && splits[s] < length; s++) {
+                usize split = splits[s];
                 MalString *left = mal_string_new_copy(&vm->heap, units, split);
                 roots[0] = mal_value_from_string(left);
                 CHECK(mal_string_hash(left) == reference_hash(units, split));
