@@ -53,6 +53,34 @@ static bool physical_encodings_have_equal_content(MalVm *vm) {
     return true;
 }
 
+static bool ordinal_order_uses_first_unequal_code_unit(MalVm *vm) {
+    c16 low[33], high[33];
+    const usize lengths[] = {7, 8, 9, 15, 16, 17, 33};
+    MalValue roots[3] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
+    for (usize n = 0; n < countof(lengths); n++) {
+        usize length = lengths[n];
+        for (usize different = 0; different < length; different++) {
+            for (usize i = 0; i < length; i++) low[i] = high[i] = 0xff;
+            high[different] = 0x100;
+            if (different + 1 < length) high[different + 1] = 'a';
+            roots[0] = mal_value_from_string(mal_string_new_copy(&vm->heap, low, length));
+            roots[1] = mal_value_from_string(mal_string_new_external(&vm->heap, low, length));
+            roots[2] = mal_value_from_string(mal_string_new_external(&vm->heap, high, length));
+            const MalString *narrow = mal_value_to_string(roots[0]);
+            const MalString *wide = mal_value_to_string(roots[1]);
+            const MalString *later = mal_value_to_string(roots[2]);
+            CHECK(mal_string_compare(narrow, wide) == 0);
+            CHECK(mal_string_compare(narrow, later) < 0 && mal_string_compare(later, narrow) > 0);
+            CHECK(mal_string_compare(wide, later) < 0 && mal_string_compare(later, wide) > 0);
+            roots[1] = roots[2] = MAL_VALUE_UNDEFINED;
+        }
+    }
+    mal_gc_unroot(&span);
+    return true;
+}
+
 /** A fresh flat copy keeps units up to its encoding's cell limit in its own cell. */
 static MalStringStorage flat_copy_storage(usize length, bool latin1) {
     return length <= (latin1 ? MAL_STRING_CELL_LATIN1_CODE_UNITS : MAL_STRING_CELL_CODE_UNITS)
@@ -893,6 +921,7 @@ int main(void) {
     MalVm vm;
     mal_vm_init(&vm, &mal_runtime_image);
     bool passed = physical_encodings_have_equal_content(&vm)
+        && ordinal_order_uses_first_unequal_code_unit(&vm)
         && inline_capacity_and_eight_unit_cache(&vm)
         && tiny_cache_collisions_preserve_content(&vm)
         && numeric_ranges_preserve_storage(&vm)

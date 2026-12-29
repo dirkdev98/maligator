@@ -1816,32 +1816,40 @@ typedef struct MalStringComparePair {
     const MalString *right;
 } MalStringComparePair;
 
-static i32 mal_string_compare_code_units(
-    const c16 *left, const c16 *right, usize length
+static inline __attribute__((always_inline)) i32 mal_string_compare_wide_units(
+    const void *left, bool latin1_left, const c16 *right, usize length
 ) {
+    const u8 *bytes = left;
+    const c16 *wide = left;
     usize index = 0;
-    while (length - index >= 4) {
-        u64 left_word;
-        u64 right_word;
-        memcpy(&left_word, left + index, sizeof(left_word));
-        memcpy(&right_word, right + index, sizeof(right_word));
-        if (left_word != right_word) {
-            for (usize lane = 0; lane < 4; lane++) {
-                c16 left_unit = left[index + lane];
-                c16 right_unit = right[index + lane];
-                if (left_unit < right_unit) return -1;
-                if (left_unit > right_unit) return 1;
-            }
-            abort();
+#if (defined(__ARM_NEON) || defined(__SSE2__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    typedef u8 ByteBlock __attribute__((vector_size(8)));
+    typedef c16 WideBlock __attribute__((vector_size(16)));
+    for (; length - index >= 8; index += 8) {
+        WideBlock a, b;
+        if (latin1_left) {
+            ByteBlock narrow;
+            memcpy(&narrow, bytes + index, sizeof(narrow));
+            a = __builtin_convertvector(narrow, WideBlock);
+        } else {
+            memcpy(&a, wide + index, sizeof(a));
         }
-        index += 4;
+        memcpy(&b, right + index, sizeof(b));
+        WideBlock different = a ^ b;
+        u64 halves[2];
+        memcpy(halves, &different, sizeof(halves));
+        if ((halves[0] | halves[1]) != 0) {
+            // The first nonzero 16-bit lane decides the UTF-16 ordering.
+            usize lane = halves[0] != 0 ? (usize) __builtin_ctzll(halves[0]) / 16
+                : 4 + (usize) __builtin_ctzll(halves[1]) / 16;
+            return a[lane] < b[lane] ? -1 : 1;
+        }
     }
-    while (index < length) {
-        c16 left_unit = left[index];
-        c16 right_unit = right[index];
-        if (left_unit < right_unit) return -1;
-        if (left_unit > right_unit) return 1;
-        index++;
+#endif
+    for (; index < length; index++) {
+        c16 a = latin1_left ? bytes[index] : wide[index];
+        c16 b = right[index];
+        if (a != b) return a < b ? -1 : 1;
     }
     return 0;
 }
@@ -1859,15 +1867,14 @@ static i32 mal_string_compare_segments(
             return memcmp(left->utf16_units + left_offset, right->utf16_units + right_offset,
                 length * sizeof(c16)) != 0;
         }
-        return mal_string_compare_code_units(left->utf16_units + left_offset, right->utf16_units + right_offset, length);
+        return mal_string_compare_wide_units(left->utf16_units + left_offset, false,
+            right->utf16_units + right_offset, length);
     }
-    for (usize i = 0; i < length; i++) {
-        c16 a = mal_string_segment_code_unit_at(left, left_offset + i);
-        c16 b = mal_string_segment_code_unit_at(right, right_offset + i);
-        if (a < b) return -1;
-        if (a > b) return 1;
-    }
-    return 0;
+    return left->latin1
+        ? mal_string_compare_wide_units(left->latin1_units + left_offset, true,
+            right->utf16_units + right_offset, length)
+        : -mal_string_compare_wide_units(right->latin1_units + right_offset, true,
+            left->utf16_units + left_offset, length);
 }
 
 static i32 mal_string_compare_prefix(
@@ -1979,17 +1986,11 @@ static bool mal_string_segments_equal(
             : memcmp(left->utf16_units, right->utf16_units + right_offset,
                 length * sizeof(c16)) == 0;
     }
-    c16 difference = 0;
-    if (left->latin1) {
-        for (usize i = 0; i < length; i++) {
-            difference |= (c16) (left->latin1_units[i] ^ right->utf16_units[right_offset + i]);
-        }
-    } else {
-        for (usize i = 0; i < length; i++) {
-            difference |= (c16) (left->utf16_units[i] ^ right->latin1_units[right_offset + i]);
-        }
-    }
-    return difference == 0;
+    return left->latin1
+        ? mal_string_compare_wide_units(left->latin1_units, true,
+            right->utf16_units + right_offset, length) == 0
+        : mal_string_compare_wide_units(right->latin1_units + right_offset, true,
+            left->utf16_units, length) == 0;
 }
 
 typedef enum MalStringRopeEquality {
@@ -2081,11 +2082,17 @@ i32 mal_string_compare(const MalString *left, const MalString *right) {
         if (order != 0) return order < 0 ? -1 : 1;
         return left->length < right->length ? -1 : left->length > right->length;
     }
-    i32 structural_result;
-    if (mal_string_compare_structural(left, right, &structural_result, false)) {
-        return structural_result;
+    if (min_length == 0) return left->length < right->length ? -1 : left->length > right->length;
+    i32 result;
+    if (left->storage < MAL_STRING_STORAGE_DEPENDENT &&
+        right->storage < MAL_STRING_STORAGE_DEPENDENT) {
+        MalStringSegment a = mal_string_leaf_segment(left, 0, min_length);
+        MalStringSegment b = mal_string_leaf_segment(right, 0, min_length);
+        result = mal_string_compare_segments(&a, 0, &b, 0, min_length, false);
+    } else {
+        if (mal_string_compare_structural(left, right, &result, false)) return result;
+        result = mal_string_compare_prefix(left, right, min_length, false);
     }
-    i32 result = mal_string_compare_prefix(left, right, min_length, false);
     if (result != 0) return result;
 
     if (left->length < right->length) {
