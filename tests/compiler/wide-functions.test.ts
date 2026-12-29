@@ -607,6 +607,85 @@ describe("a captured variable that many operations store and read", () => {
 	});
 });
 
+describe("uses shared by values in a captured variable", () => {
+	const wide = [128, 512] as const;
+	const namedParameterReads: Source = (count) =>
+		`export function use(q) { let cur; ${many(count, (at) => `q((p) => { cur = p; }); q(() => { cur.x${at}; });`)} }`;
+
+	test.each<readonly [name: string, source: Source, sizes: readonly [number, number]]>([
+		[
+			"functions called through the variable",
+			(count) =>
+				`export function use(q) { let fn; ${many(count, (at) => `if (q(${at})) fn = (key) => { globalThis[key]; return ${at}; };`)} return [${many(count, (at) => (at % 4 === 0 ? "() => fn()," : `() => fn("k${at % 9}"),`))}] }`,
+			wide,
+		],
+		[
+			"results read in the caller and its closures",
+			(count) =>
+				`export function use(q) { let cur; const read = () => { cur.x; }; ${many(count, (at) => `cur = q(${at}); cur.x;`)} read(); q(() => { cur.y; }); }`,
+			wide,
+		],
+		[
+			"results read by separate closures",
+			(count) =>
+				`export function use(q) { let cur; ${many(count, (at) => `cur = q(${at}); q(() => { cur.x${at}; });`)} }`,
+			wide,
+		],
+		["parameters with distinct property reads", namedParameterReads, wide],
+		[
+			"arrays iterated through the variable",
+			(count) =>
+				`export function use(q) { let list = ["a"]; const read = () => { for (const key of list) globalThis[key]; }; ${many(count, (at) => `if (q(${at})) list = ["k${at % 5}"]; for (const key of list) globalThis[key];`)} return read; }`,
+			[12, 40],
+		],
+	])("take proportional work for %s", (_, source, sizes) => {
+		expectProportional((count) => {
+			const irs = functionsIn(source(count));
+			const looks = countLooks((watch) => void flowIn(irs, watch));
+			return looks / irs.reduce((sum, ir) => sum + sizeOf(ir), 0);
+		}, sizes);
+	});
+
+	test("take proportional stored space for parameters with distinct property reads", () => {
+		expectProportional(
+			(count) =>
+				JSON.stringify(flowIn(functionsIn(namedParameterReads(count)))).length / count,
+			wide,
+		);
+	});
+
+	test("find the same origins for each member of a cycle together or alone", () => {
+		let seed = 0x4af9;
+		const next = (bound: number) => {
+			seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+			return (seed >>> 8) % bound;
+		};
+		for (let sample = 0; sample < 40; sample++) {
+			const count = 3 + next(5);
+			const vars = Array.from({ length: count }, (_, at) => `v${at}`);
+			const order = [...vars];
+			for (let at = order.length - 1; at > 0; at--) {
+				const other = next(at + 1);
+				[order[at], order[other]] = [order[other]!, order[at]!];
+			}
+			const stores = many(count, (at) => `let ${vars[at]} = globalThis.key${at};`);
+			const move = (to: string, from: string) =>
+				`q(() => { const copy = ${from}; ${to} = copy; });`;
+			const copies = order.map((name, at) => move(name, order[(at + 1) % count]!));
+			const extra = many(next(count), () => move(vars[next(count)]!, vars[next(count)]!));
+			const source = (read: ReadonlyArray<string>) =>
+				`export function use(q) { ${stores} ${copies.join(" ")} ${extra} ${read.map((name) => `globalThis[${name}];`).join(" ")} }`;
+			const keys = (program: string) =>
+				(flowIn(functionsIn(program)).flow?.global ?? []).flatMap((use) =>
+					use[0] === "[" ? [use[1]] : [],
+				);
+			const together = source(vars);
+			const alone = vars.map((name) => keys(source([name]))[0]);
+			expect(keys(together), together).toEqual(alone);
+		}
+	});
+});
+
 describe("names that a module imports are looked up without going through the others", () => {
 	const exportedFunctions = (count: number) =>
 		many(count, (at) => `export function e${at}(a) { return a + ${at} }`);

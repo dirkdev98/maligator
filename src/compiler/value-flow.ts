@@ -295,6 +295,9 @@ for (const code of [
 const TRAVEL_DEPTH = 100;
 /** How far the results of calls are followed into further calls. */
 const NESTING = 3;
+/** The stored flow can repeat a shared list once per parameter or call result. Beyond this bound,
+ * readers have to allow every use. */
+const SHARED_PROPERTY_LIMIT = 64;
 
 interface Body {
 	readonly name: string;
@@ -315,6 +318,8 @@ interface Body {
  * step takes time that grows with their product. It goes through a group once instead.
  */
 type Value = number;
+/** A missing call argument can share a group with the supplied SSA values. */
+const MISSING_ARGUMENT: Value = -1;
 
 /** What a value can be. */
 interface Answer {
@@ -378,9 +383,29 @@ interface Sought {
 	readonly settled?: Set<Value>;
 }
 
+/**
+ * What a search found on its way, and the uses of the group it ended on. Every search that
+ * ends on that group gets the same ones, so they are kept once and not copied per search.
+ */
+interface Followed {
+	readonly head: ReadonlyArray<RawUse>;
+	readonly tail?: TerminalUses;
+}
+
+/** Uses that need no answers from either search and never pass the value on. */
+interface TerminalUses {
+	readonly members: ReadonlySet<Value>;
+	readonly uses: ReadonlyArray<RawUse>;
+	readonly sites: ReadonlyArray<Site>;
+	readonly escapes: boolean;
+	readonly lost: boolean;
+	/** The flat description when no read needs its result followed. */
+	readonly properties: Uses | undefined;
+}
+
 /** What the declaration does with one of its functions. */
 interface Travel {
-	readonly uses: ReadonlyArray<RawUse>;
+	readonly uses: Followed;
 	readonly sites: ReadonlyArray<Site>;
 	/** Whether every call of it is among `sites`. */
 	readonly closed: boolean;
@@ -404,7 +429,7 @@ interface ContextIndex {
 	readonly anywhere: ReadonlyArray<Value>;
 }
 
-const NOWHERE: Travel = { uses: [], sites: [], closed: false, escapes: true };
+const NOWHERE: Travel = { uses: { head: [] }, sites: [], closed: false, escapes: true };
 
 /** Describes what one declaration does with the values that `ValueFlow` is about. */
 export function describeFlow(
@@ -439,6 +464,13 @@ class FlowReader {
 	readonly #members: Array<ReadonlyArray<Value>> = [];
 	readonly #groups = new Map<ReadonlyArray<unknown>, Value>();
 	readonly #firstGroup: Value;
+	readonly #terminal = new Map<Value, TerminalUses | undefined>();
+	readonly #forwarded = new Map<Value, TerminalUses | undefined>();
+	readonly #arrayElements = new Map<Value, ReadonlyArray<Value> | null | undefined>();
+	readonly #callArguments = new Map<
+		ReadonlyArray<Site>,
+		ReadonlyArray<Value> | undefined
+	>();
 	readonly #lost: Sought = { accepts: isLost, leading: new Set() };
 	readonly #called: Sought = {
 		accepts: isCall,
@@ -603,7 +635,7 @@ class FlowReader {
 		const own = method - body.base;
 		for (const { site } of this.#fatesIn(body).of(own))
 			if (!isPlainRead(body.ir, site, own))
-				return this.#follow([method], this.#called) === undefined;
+				return this.#traceUses([method], this.#called) === undefined;
 		return false;
 	}
 
@@ -837,7 +869,7 @@ class FlowReader {
 		}
 		while (parameters.length > 0 && isUnread(parameters.at(-1)!)) parameters.pop();
 		const receiver = this.#fateOf(receivers, 0, false);
-		const self = this.#usesOf(this.#travelOf(name).uses, 0, true);
+		const self = this.#describedUses(this.#travelOf(name).uses, 0, true);
 		const gives = this.#resultOf(body);
 		return {
 			...(parameters.length > 0 ? { parameters } : {}),
@@ -853,15 +885,29 @@ class FlowReader {
 
 	/** What happens to the value that `seeds` hold, in the form of `#usesOf`. */
 	#fateOf(seeds: ReadonlyArray<Value>, depth: number, nested: boolean): Uses {
-		const uses = this.#follow(seeds, this.#lost);
-		return uses === undefined ? 0 : this.#usesOf(uses, depth, nested);
+		const uses = this.#traceUses(seeds, this.#lost);
+		return uses === undefined ? 0 : this.#describedUses(uses, depth, nested);
+	}
+
+	#describedUses(uses: Followed, depth: number, nested: boolean): Uses {
+		const tail = uses.tail?.properties;
+		if (tail !== undefined && !nested) {
+			if (tail === 0 || uses.head.length === 0) return tail;
+			return this.#usesOf(uses.head, depth, nested, tail);
+		}
+		return this.#usesOf(combinedUses(uses), depth, nested);
 	}
 
 	/** The form other modules see: without positions, and zero once anything is lost. */
-	#usesOf(uses: ReadonlyArray<RawUse>, depth: number, nested: boolean): Uses {
+	#usesOf(
+		uses: ReadonlyArray<RawUse>,
+		depth: number,
+		nested: boolean,
+		tail: ReadonlyArray<Use> = [],
+	): Uses {
 		const kept = new Map<string, Use>();
 		const keep = (use: Use) =>
-			kept.set(uses.length === 1 ? "" : JSON.stringify(use), use);
+			kept.set(uses.length === 1 && tail.length === 0 ? "" : JSON.stringify(use), use);
 		for (const use of uses) {
 			if (isLost(use)) return 0;
 			switch (use.kind) {
@@ -917,11 +963,13 @@ class FlowReader {
 					break;
 			}
 		}
+		for (const use of tail) keep(use);
 		return [...kept.values()];
 	}
 
 	#hasResult({ body, index }: UseSite): boolean {
-		return this.#follow([body.base + index]).length > 0;
+		const uses = this.#traceUses([body.base + index]);
+		return uses.head.length > 0 || (uses.tail?.uses.length ?? 0) > 0;
 	}
 
 	#resultUses({ body, index }: Site, depth: number, nested: boolean): Uses {
@@ -1075,61 +1123,111 @@ class FlowReader {
 		return (body.fates ??= FamilyAnalysis.answer(body.ir, "calls", "fates"));
 	}
 
+	#follow(seeds: ReadonlyArray<Value>): ReadonlyArray<RawUse> {
+		return combinedUses(this.#traceUses(seeds));
+	}
+
 	/**
-	 * Every use of the value that `seeds` hold, wherever the declaration moves it, or
-	 * undefined as soon as one of them is what is `sought`.
+	 * Every use of the value that `seeds` hold, wherever the declaration moves it, or nothing
+	 * as soon as one of them is what is `sought`.
+	 *
+	 * An `independent` search also gives nothing once a use depends on where another value
+	 * comes from. What it does give holds whoever asks and however far that search may go.
 	 */
-	#follow(seeds: ReadonlyArray<Value>): ReadonlyArray<RawUse>;
-	#follow(seeds: ReadonlyArray<Value>, sought: Sought): ReadonlyArray<RawUse> | undefined;
-	#follow(
+	#traceUses(seeds: ReadonlyArray<Value>): Followed;
+	#traceUses(seeds: ReadonlyArray<Value>, sought: Sought): Followed | undefined;
+	#traceUses(
+		seeds: ReadonlyArray<Value>,
+		sought: undefined,
+		independent: true,
+	): Followed | undefined;
+	#traceUses(
 		seeds: ReadonlyArray<Value>,
 		sought?: Sought,
-	): ReadonlyArray<RawUse> | undefined {
+		independent = false,
+	): Followed | undefined {
 		const uses: Array<RawUse> = [];
 		/** The values it reached, each with the one that led there. */
 		const seen = new Map<Value, Value | undefined>();
 		/** The value that leads to what is sought. */
 		let leading: Value | undefined;
+		/** The group at the end of the queue whose members are not in it yet. */
+		let pending: Value | undefined;
+		const expand = (group: Value) => {
+			pending = undefined;
+			for (const member of this.#membersOf(group)!) reachFrom(group, member);
+		};
 		const reachFrom = (from: Value | undefined, value: Value) => {
+			// A shared tail occupies the usual place in the queue. If another value follows
+			// it into the queue, expand it first so that each member keeps its first place.
+			if (pending !== undefined && pending !== value && !seen.has(value)) expand(pending);
 			if (sought?.leading.has(value) === true) leading ??= from ?? value;
 			if (leading !== undefined) return;
 			if (seen.has(value) || sought?.settled?.has(value) === true) return;
 			seen.set(value, from);
-			// At once and not in its turn, which keeps the uses in the order of the operations.
-			for (const member of this.#membersOf(value) ?? []) reachFrom(value, member);
+			if (this.#membersOf(value) !== undefined) {
+				const tail =
+					sought === undefined || sought === this.#lost
+						? this.#terminalUses(value)
+						: undefined;
+				if (tail !== undefined && (sought === undefined || !tail.lost)) pending = value;
+				else expand(value);
+			}
 		};
 		for (const seed of seeds) reachFrom(undefined, seed);
 		let described = 0;
 		for (const value of seen.keys()) {
 			if (leading !== undefined) break;
-			if (this.#membersOf(value) !== undefined) continue;
+			if (this.#membersOf(value) !== undefined) {
+				if (pending !== value) continue;
+				const tail = this.#terminalUses(value)!;
+				if (!overlaps(seen, tail.members)) return { head: uses, tail };
+				expand(value);
+				continue;
+			}
 			const body = this.#bodyOf(value);
 			const own = value - body.base;
 			const { ir } = body;
 			const fates = this.#fatesIn(body);
 			const reach = (next: Value) => reachFrom(value, next);
 			let isPassed = false;
-			for (const { site, slot, flags, name, operand } of fates.of(own)) {
+			for (const { site, slot, flags, operand } of fates.of(own)) {
 				const op = ir.op[site]!;
-				if ((flags & ~(Fate.identity | Fate.compares)) === 0 || op === Op.CodeUnit)
-					continue;
+				if (!followsUse(op, flags)) continue;
 				if ((flags & Fate.transfer) !== 0) {
-					if (!isPassed) for (const taker of fates.takers(own)) reach(body.base + taker);
+					if (!isPassed) {
+						if (
+							sought === undefined &&
+							!independent &&
+							seeds.length === 1 &&
+							value === seeds[0]
+						) {
+							const tail = this.#forwardedTo(value);
+							if (tail !== undefined) return { head: uses, tail };
+						}
+						for (const taker of fates.takers(own)) reach(body.base + taker);
+					}
 					isPassed = true;
 				} else if (op === Op.CaptureStore) {
 					if (slot !== "b") continue;
-					const reads = this.#captures.reads(body, ir.bindings[ir.a[site]!]!);
-					if (reads.length > 0)
-						reach(this.#groupOf(reads, ([reader, read]) => reader.base + read));
-				} else if (op === Op.GetNamed)
-					uses.push({
-						body,
-						index: site,
-						kind: ".",
-						name: name!,
-						result: body.base + site,
-					});
-				else this.#use(body, site, slot, flags, operand, uses, reach);
+					const readers = this.#captureReaders(body, site);
+					if (readers !== undefined) reach(readers);
+				} else {
+					const direct = terminalUse(body, site, slot);
+					if (direct !== undefined) uses.push(direct);
+					else {
+						if (
+							independent &&
+							!(
+								op === Op.Runtime &&
+								(ir.a[site] === Runtime.initializeContext ||
+									ir.a[site] === Runtime.assignContext)
+							)
+						)
+							return undefined;
+						this.#use(body, site, slot, flags, operand, uses, reach);
+					}
+				}
 				if (sought === undefined) continue;
 				for (; described < uses.length; described++)
 					if (sought.accepts(uses[described]!)) leading ??= value;
@@ -1143,7 +1241,103 @@ class FlowReader {
 		}
 		const settled = sought?.settled;
 		if (settled !== undefined) for (const value of seen.keys()) settled.add(value);
-		return uses;
+		return { head: uses };
+	}
+
+	#terminalUses(group: Value): TerminalUses | undefined {
+		if (!this.#terminal.has(group)) this.#terminal.set(group, this.#readTerminal(group));
+		return this.#terminal.get(group);
+	}
+
+	#readTerminal(group: Value): TerminalUses | undefined {
+		const members = new Set(this.#membersOf(group));
+		const uses: Array<RawUse> = [];
+		for (const value of members) {
+			const body = this.#bodyOf(value);
+			const { ir, base } = body;
+			for (const { site, slot, flags } of this.#fatesIn(body).of(value - base)) {
+				if (!followsUse(ir.op[site]!, flags)) continue;
+				if ((flags & Fate.transfer) !== 0) return undefined;
+				const use = terminalUse(body, site, slot);
+				if (use === undefined) return undefined;
+				uses.push(use);
+			}
+		}
+		let properties: Uses | undefined;
+		if (
+			uses.every((use) => use.kind === ".") &&
+			uses.every(({ name }) => !isFollowed(name))
+		) {
+			const names = new Set(uses.map(({ name }) => name));
+			properties =
+				names.size > SHARED_PROPERTY_LIMIT ? 0 : [...names].map((name) => [".", name, 0]);
+		}
+		return {
+			members,
+			uses,
+			properties,
+			sites: uses.flatMap((use) => (use.kind === "call" ? [use.site] : [])),
+			escapes: uses.some(
+				(use) => use.kind === "!" || (use.kind === "." && LEAKING_MEMBERS.has(use.name)),
+			),
+			lost: uses.some(isLost),
+		};
+	}
+
+	/** The same terminal uses of every value that is simply moved to the next one. */
+	#forwardedTo(seed: Value): TerminalUses | undefined {
+		if (this.#forwarded.has(seed)) return this.#forwarded.get(seed);
+		const path = new Set<Value>();
+		let at: Value | undefined = seed;
+		let tail: TerminalUses | undefined;
+		while (at !== undefined && !path.has(at)) {
+			if (this.#membersOf(at) !== undefined) {
+				tail = this.#terminalUses(at);
+				break;
+			}
+			if (this.#forwarded.has(at)) {
+				tail = this.#forwarded.get(at);
+				break;
+			}
+			path.add(at);
+			at = this.#soleDestination(at);
+		}
+		for (const value of path) this.#forwarded.set(value, tail);
+		return tail;
+	}
+
+	#soleDestination(value: Value): Value | undefined {
+		const body = this.#bodyOf(value);
+		const { ir, base } = body;
+		const fates = this.#fatesIn(body);
+		let next: Value | undefined;
+		let passed = false;
+		for (const { site, slot, flags } of fates.of(value - base)) {
+			const op = ir.op[site]!;
+			if (!followsUse(op, flags)) continue;
+			let destination: Value | undefined;
+			if ((flags & Fate.transfer) !== 0) {
+				if (passed) continue;
+				passed = true;
+				const takers = fates.takers(value - base);
+				if (takers.length > 1) return undefined;
+				if (takers.length === 1) destination = base + takers[0]!;
+			} else if (op === Op.CaptureStore) {
+				if (slot === "b") destination = this.#captureReaders(body, site);
+			} else return undefined;
+			if (destination === undefined) continue;
+			if (next !== undefined && next !== destination) return undefined;
+			next = destination;
+		}
+		return next;
+	}
+
+	#captureReaders(body: Body, site: number): Value | undefined {
+		const { ir } = body;
+		const reads = this.#captures.reads(body, ir.bindings[ir.a[site]!]!);
+		return reads.length === 0
+			? undefined
+			: this.#groupOf(reads, ([reader, read]) => reader.base + read);
 	}
 
 	/** Files one use of a value, or moves on to the values that get it. */
@@ -1230,11 +1424,6 @@ class FlowReader {
 				return;
 			}
 			case Op.CallValue: {
-				if (slot === "a") {
-					const args = listOf(ir, index, base);
-					uses.push({ ...at, kind: "call", site: { body, index, args } });
-					return;
-				}
 				if (typeof slot !== "object") return void lose("passed on");
 				this.#passed(
 					this.#originOf(base + ir.a[index]!),
@@ -1276,7 +1465,10 @@ class FlowReader {
 		if (ir.async || ir.generator || ir.classConstructor !== undefined || slot !== "a")
 			return void lose("returned");
 		const travel = this.#travelOf(body.name);
-		for (const { body: caller, index: call } of travel.sites) reach(caller.base + call);
+		for (const site of travel.sites) reach(callResult(site));
+		const shared = travel.uses.tail?.sites;
+		if (shared !== undefined && shared.length > 0)
+			reach(this.#groupOf(shared, callResult));
 		if (travel.escapes) lose("returned to unknown callers");
 		else if (!travel.closed)
 			uses.push({ body, index, kind: ">", place: RETURNED + body.name });
@@ -1323,11 +1515,6 @@ class FlowReader {
 		const { ir, base } = body;
 		const at = { body, index };
 		const method = ir.a[index]!;
-		if (slot === "a") {
-			const args = listOf(ir, index, base).slice(1);
-			uses.push({ body, index, kind: "call", site: { body, index, args } });
-			return;
-		}
 		const operandAt = (entry: number): Value | undefined =>
 			entry < ir.c[index]! ? base + ir.operands[ir.b[index]! + entry]! : undefined;
 		if (typeof slot !== "object") {
@@ -1430,7 +1617,7 @@ class FlowReader {
 		// A class can have static methods of those names, and the inherited ones can't call it.
 		if (ir.classConstructor !== undefined) return true;
 		const { uses, escapes } = this.#travelOf(name);
-		return escapes || uses.some((use) => use.kind === "=" && setsCaller(use.name));
+		return escapes || uses.head.some((use) => use.kind === "=" && setsCaller(use.name));
 	}
 
 	/**
@@ -1712,9 +1899,6 @@ class FlowReader {
 						why: ir.a[index] === Runtime.construct ? "constructed" : "passed on",
 					});
 				return;
-			case Runtime.getIterator:
-				uses.push({ ...at, kind: "!", why: ITERATED });
-				return;
 			case Runtime.callIterable:
 			case Runtime.callSpread:
 				if (position === 0)
@@ -1951,6 +2135,7 @@ class FlowReader {
 	}
 
 	#originsAt(value: Value): ReadonlyArray<Origin | Value> {
+		if (value === MISSING_ARGUMENT) return [Known.primitive];
 		const members = this.#membersOf(value);
 		if (members !== undefined) return members;
 		const body = this.#bodyOf(value);
@@ -2111,7 +2296,7 @@ class FlowReader {
 					ir.op[iterator] === Op.Runtime && ir.a[iterator] === Runtime.getIterator;
 				return (
 					(isIterator
-						? this.#elementsOf(base + ir.operands[ir.b[iterator]!]!, ELEMENT_READERS)
+						? this.#elementsOf(base + ir.operands[ir.b[iterator]!]!)
 						: undefined) ?? UNKNOWN
 				);
 			}
@@ -2146,12 +2331,21 @@ class FlowReader {
 		return values.length > 0 ? values : UNKNOWN;
 	}
 
-	/** The values an array literal holds, when nothing but `reads` gets hold of the array. */
-	#elementsOf(
-		array: Value,
-		reads: ReadonlySet<string>,
-	): ReadonlyArray<Value> | undefined {
+	/** The values an array literal holds, when whatever gets hold of the array only reads it. */
+	#elementsOf(array: Value): ReadonlyArray<Value> | undefined {
 		if (this.#mutable) return undefined;
+		const input = this.#arrayInputs(array);
+		if (
+			input?.length === 1 &&
+			typeof input[0] === "number" &&
+			this.#membersOf(input[0]) !== undefined
+		) {
+			const stores = input[0];
+			if (!this.#arrayElements.has(stores))
+				this.#arrayElements.set(stores, this.#elementsOfGroup(stores));
+			const known = this.#arrayElements.get(stores);
+			if (known !== undefined) return known ?? undefined;
+		}
 		const seen = new Set([array]);
 		const literals: Array<Value> = [];
 		for (const value of seen) {
@@ -2162,15 +2356,7 @@ class FlowReader {
 			}
 			const body = this.#bodyOf(value);
 			const index = value - body.base;
-			const inputs =
-				this.#inputsOf(body, index) ??
-				(body.ir.op[index] === Op.Runtime && body.ir.a[index] === Runtime.readContext
-					? this.#contextInputs(
-							body,
-							body.ir.operands[body.ir.b[index]!]!,
-							body.ir.operands[body.ir.b[index]! + 1]!,
-						)
-					: undefined);
+			const inputs = value === array ? input : this.#arrayInputs(value);
 			if (body.ir.op[index] === Op.Array) literals.push(value);
 			else if (inputs === undefined) return undefined;
 			else
@@ -2180,18 +2366,55 @@ class FlowReader {
 		}
 		const elements: Array<Value> = [];
 		for (const literal of literals) {
-			const isRead = this.#follow([literal]).every(
-				(use) =>
-					(use.kind === "." && (reads.has(use.name) || use.name === "length")) ||
-					(use.kind === "(" && reads.has(use.name) && this.#keepsArray(use)) ||
-					(use.kind === "!" && use.why === ITERATED && reads.has(ITERATED)),
-			);
-			if (!isRead) return undefined;
+			if (
+				!this.#follow([literal]).every(
+					(use) =>
+						readsArray(use) ||
+						(use.kind === "(" && ELEMENT_READERS.has(use.name) && this.#keepsArray(use)),
+				)
+			)
+				return undefined;
 			const body = this.#bodyOf(literal);
 			for (const element of listOf(body.ir, literal - body.base))
 				elements.push(body.base + element);
 		}
 		return elements;
+	}
+
+	#arrayInputs(value: Value): ReadonlyArray<Origin | Value> | undefined {
+		const body = this.#bodyOf(value);
+		const { ir, base } = body;
+		const index = value - base;
+		return (
+			this.#inputsOf(body, index) ??
+			(ir.op[index] === Op.Runtime && ir.a[index] === Runtime.readContext
+				? this.#contextInputs(
+						body,
+						ir.operands[ir.b[index]!]!,
+						ir.operands[ir.b[index]! + 1]!,
+					)
+				: undefined)
+		);
+	}
+
+	/** A group can share its elements when both the arrays and their uses are known from SSA. */
+	#elementsOfGroup(group: Value): ReadonlyArray<Value> | null | undefined {
+		const elements: Array<Value> = [];
+		const checked = new Set<TerminalUses>();
+		for (const literal of new Set(this.#membersOf(group))) {
+			const body = this.#bodyOf(literal);
+			const own = literal - body.base;
+			if (body.ir.op[own] !== Op.Array) return undefined;
+			const uses = this.#traceUses([literal], undefined, true);
+			if (uses === undefined) return undefined;
+			if (!uses.head.every(readsArray)) return null;
+			if (uses.tail !== undefined && !checked.has(uses.tail)) {
+				if (!uses.tail.uses.every(readsArray)) return null;
+				checked.add(uses.tail);
+			}
+			for (const element of listOf(body.ir, own)) elements.push(body.base + element);
+		}
+		return elements.length === 0 ? [] : [this.#groupOf(elements, itself)];
 	}
 
 	/** Whether a callback leaves out the array, which comes after the element and its index. */
@@ -2225,7 +2448,7 @@ class FlowReader {
 		return list[1] === own &&
 			list[0] === ir.a[ir.a[call]!] &&
 			ELEMENT_READERS.has(ir.names[ir.b[ir.a[call]!]!]!)
-			? this.#elementsOf(base + list[0]!, ELEMENT_READERS)
+			? this.#elementsOf(base + list[0]!)
 			: undefined;
 	}
 
@@ -2249,7 +2472,41 @@ class FlowReader {
 			if (args === undefined) return UNKNOWN;
 			values.push(args[parameter] ?? Known.primitive);
 		}
+		const shared = travel.uses.tail?.sites;
+		if (shared === undefined || shared.length === 0) return values;
+		if (!this.#callArguments.has(shared))
+			this.#callArguments.set(shared, this.#sharedArguments(shared));
+		const argumentsByIndex = this.#callArguments.get(shared);
+		if (argumentsByIndex === undefined) return UNKNOWN;
+		values.push(argumentsByIndex[parameter] ?? Known.primitive);
 		return values;
+	}
+
+	/**
+	 * Each argument has one group across the call sites. One missing argument per index is
+	 * enough, and it goes where the first call omitted it to preserve the order of the search.
+	 */
+	#sharedArguments(sites: ReadonlyArray<Site>): ReadonlyArray<Value> | undefined {
+		const supplied: Array<Array<Value>> = [];
+		const lastCall: Array<number> = [];
+		const omitted = new Set<number>();
+		for (const [call, { args }] of sites.entries()) {
+			if (args === undefined) return undefined;
+			for (const [at, argument] of args.entries()) {
+				const values = (supplied[at] ??= []);
+				if ((lastCall[at] ?? -1) + 1 !== call && !omitted.has(at)) {
+					values.push(MISSING_ARGUMENT);
+					omitted.add(at);
+				}
+				lastCall[at] = call;
+				values.push(argument);
+			}
+		}
+		return supplied.map((values, at) => {
+			if (lastCall[at] !== sites.length - 1 && !omitted.has(at))
+				values.push(MISSING_ARGUMENT);
+			return this.#groupOf(values, itself);
+		});
 	}
 
 	#localFunction(origin: Origin): Body | undefined {
@@ -2268,14 +2525,14 @@ class FlowReader {
 		const depth = this.#depth;
 		const reach = this.#reach;
 		this.#depth = 0;
-		const uses = this.#follow(this.#functions.get(name) ?? []);
+		const uses = this.#traceUses(this.#functions.get(name) ?? []);
 		this.#depth = depth;
 		this.#reach = reach;
 		this.#travelDepth--;
 		const sites = [...(this.#directCalls.get(name) ?? [])];
 		let closed = this.#byName.get(name)!.ir.kind === "closure";
-		let escapes = false;
-		for (const use of uses)
+		let escapes = uses.tail?.escapes ?? false;
+		for (const use of uses.head)
 			if (use.kind === "call") sites.push(use.site);
 			else if (use.kind === "." && !LEAKING_MEMBERS.has(use.name)) continue;
 			else if (use.kind === "=") continue;
@@ -2427,6 +2684,62 @@ function isLost(use: RawUse): boolean {
 		default:
 			return false;
 	}
+}
+
+function combinedUses({ head, tail }: Followed): ReadonlyArray<RawUse> {
+	return tail === undefined
+		? head
+		: head.length === 0
+			? tail.uses
+			: head.concat(tail.uses);
+}
+
+function overlaps(
+	seen: ReadonlyMap<Value, unknown>,
+	members: ReadonlySet<Value>,
+): boolean {
+	for (const value of seen.keys()) if (members.has(value)) return true;
+	return false;
+}
+
+function terminalUse(body: Body, index: number, slot: OperandSlot): RawUse | undefined {
+	const { ir, base } = body;
+	const op = ir.op[index];
+	if (op === Op.GetNamed)
+		return {
+			body,
+			index,
+			kind: ".",
+			name: ir.names[ir.b[index]!]!,
+			result: base + index,
+		};
+	if ((op === Op.CallValue || op === Op.CallMethod) && slot === "a") {
+		const list = listOf(ir, index, base);
+		return {
+			body,
+			index,
+			kind: "call",
+			site: { body, index, args: op === Op.CallMethod ? list.slice(1) : list },
+		};
+	}
+	if (op === Op.Runtime && ir.a[index] === Runtime.getIterator)
+		return { body, index, kind: "!", why: ITERATED };
+	return undefined;
+}
+
+function readsArray(use: RawUse): boolean {
+	return (
+		(use.kind === "." && (ELEMENT_READERS.has(use.name) || use.name === "length")) ||
+		(use.kind === "!" && use.why === ITERATED)
+	);
+}
+
+function followsUse(op: number, flags: number): boolean {
+	return (flags & ~(Fate.identity | Fate.compares)) !== 0 && op !== Op.CodeUnit;
+}
+
+function callResult({ body, index }: Site): Value {
+	return body.base + index;
 }
 
 /** The number of a value for a search that may go `left` values below it. */
