@@ -20,14 +20,14 @@ static inline void mal_shape_publish_fence(void) {
 }
 
 #define MAL_SHAPE_TRANSITION_INDEX_THRESHOLD 8
-// Below this width a linear scan of the props beats hashing the key.
 
-/* Open addressing over the props: an entry holds the key's 32-bit hash above the
- * prop index plus one, so zero marks an empty slot and most mismatches never load
- * the key. Shapes never change their props, so the index is built once. */
+/* The high hash bits reject mismatches before a property load. The low byte
+ * holds its index plus one and is zero for an empty row. */
+#define MAL_SHAPE_FIND_INDEX_MASK UINT32_C(0xff)
+static_assert(MAL_SHAPE_MAX_INLINE_SLOTS <= MAL_SHAPE_FIND_INDEX_MASK, "shape index entry width");
 struct MalShapeFindIndex {
     u32 mask;
-    u64 entries[];
+    u32 entries[];
 };
 
 typedef enum MalShapeTransitionKind {
@@ -50,6 +50,29 @@ struct MalShapeTransition {
     u8 attrs;
     u8 kind;
 };
+
+// Owning edges keep the shape and its immutable property vector in one allocation.
+typedef struct MalShapeChild {
+    MalShapeTransition transition;
+    MalShape shape;
+    MalShapeProp properties[];
+} MalShapeChild;
+
+static MalShapeTransition *mal_shape_new_child(MalShape *parent, u16 count) {
+    MalShapeChild *node = malloc(sizeof(*node) + sizeof(*node->properties) * count);
+    if (node == nullptr) abort();
+    node->shape = (MalShape) {
+        .header = {.type = MAL_HEAP_SHAPE, .storage = MAL_HEAP_STORAGE_DYNAMIC},
+        .inline_count = count,
+        .tree_root = parent->tree_root,
+        .props = node->properties,
+    };
+    node->transition = (MalShapeTransition) {
+        .child = &node->shape,
+        .next = parent->transitions,
+    };
+    return &node->transition;
+}
 
 typedef struct MalShapeTransitionIndexSlot {
     u64 hash;
@@ -107,14 +130,14 @@ static MalShapeFindIndex *mal_shape_find_index_build(MalShape *shape) {
     u32 capacity = 16;
     while (capacity < (u32) shape->inline_count * 2) capacity *= 2;
     MalShapeFindIndex *index =
-        calloc(1, sizeof(MalShapeFindIndex) + sizeof(u64) * capacity);
+        calloc(1, sizeof(MalShapeFindIndex) + sizeof(*index->entries) * capacity);
     if (index == nullptr) abort();
     index->mask = capacity - 1;
     for (u32 i = 0; i < shape->inline_count; i++) {
         u32 hash = mal_shape_find_key_hash(shape->props[i].key);
         u32 slot = hash & index->mask;
         while (index->entries[slot] != 0) slot = (slot + 1) & index->mask;
-        index->entries[slot] = ((u64) hash << 32) | (i + 1);
+        index->entries[slot] = (hash & ~MAL_SHAPE_FIND_INDEX_MASK) | (i + 1);
     }
     shape->find_index = index;
     return index;
@@ -280,8 +303,6 @@ static void mal_shape_free_children(MalShape *shape) {
             mal_shape_free_children(transition->child);
             free(transition->child->transition_index);
             free(transition->child->find_index);
-            free(transition->child->props);
-            free(transition->child);
         }
         free(transition);
         transition = next;
@@ -317,11 +338,12 @@ i32 mal_shape_find_wide(const MalShape *shape, MalKey key, MalShapeFindCaller ca
             : mal_shape_find_index_build((MalShape *) shape);
         u32 hash = mal_shape_find_key_hash(key.value);
         u32 slot = hash & index->mask;
+        u32 fingerprint = hash & ~MAL_SHAPE_FIND_INDEX_MASK;
         i32 result = -1;
-        for (u64 entry = index->entries[slot]; entry != 0;
+        for (u32 entry = index->entries[slot]; entry != 0;
                 slot = (slot + 1) & index->mask, entry = index->entries[slot]) {
-            if ((u32) (entry >> 32) != hash) continue;
-            i32 candidate = (i32) (u32) entry - 1;
+            if ((entry & ~MAL_SHAPE_FIND_INDEX_MASK) != fingerprint) continue;
+            i32 candidate = (i32) (entry & MAL_SHAPE_FIND_INDEX_MASK) - 1;
             if (mal_key_value_equals(shape->props[candidate].key, key.value)) {
                 result = candidate;
                 break;
@@ -390,12 +412,14 @@ MalShape *mal_shape_find_add_transition(MalShape *shape, MalKey key, u8 attrs) {
     return nullptr;
 }
 
-// Replaying the remaining keys from the tree root costs a transition lookup per
-// key, and code that deletes, such as event listener removal, deletes the same key
-// from the same shape again and again, so the result is remembered as an edge.
+// A tail removal can reuse its prefix. Other removals cache the result of
+// replaying the surviving properties from the tree root.
 MalShape *mal_shape_remove_property(MalHeap *heap, MalShape *shape, u32 index) {
     if (shape->tree_root == nullptr || shape->inline_count > MAL_SHAPE_ORDINARY_SLOTS) {
         return nullptr;
+    }
+    if (index + 1 == shape->inline_count && shape->append_parent != nullptr) {
+        return shape->append_parent;
     }
     MalValue removed = shape->props[index].key;
     for (MalShapeTransition *transition = shape->transitions;
@@ -471,13 +495,8 @@ MalShape *mal_shape_add_property(MalShape *shape, MalKey key, u8 attrs) {
         mal_perf_stats.shape_transition_creates++;
     }
 
-    MalShape *child = malloc(sizeof(MalShape));
-    *child = (MalShape) {
-        .header = {.type = MAL_HEAP_SHAPE, .storage = MAL_HEAP_STORAGE_DYNAMIC},
-        .inline_count = shape->inline_count + 1,
-        .tree_root = shape->tree_root,
-    };
-    child->props = malloc(sizeof(MalShapeProp) * child->inline_count);
+    MalShapeTransition *transition = mal_shape_new_child(shape, shape->inline_count + 1);
+    MalShape *child = transition->child;
     if (shape->inline_count > 0) {
         memcpy(child->props, shape->props, sizeof(MalShapeProp) * shape->inline_count);
     }
@@ -487,14 +506,11 @@ MalShape *mal_shape_add_property(MalShape *shape, MalKey key, u8 attrs) {
         .slot = shape->inline_count,
     };
 
-    mal_shape_publish_fence();
-
-    MalShapeTransition *transition = malloc(sizeof(MalShapeTransition));
+    child->append_parent = shape;
     transition->key = key.value;
     transition->attrs = attrs;
     transition->kind = MAL_SHAPE_TRANSITION_ADD;
-    transition->child = child;
-    transition->next = shape->transitions;
+    mal_shape_publish_fence();
     shape->transitions = transition;
     mal_shape_note_retained(shape, key.value);
     if (shape->transition_index != nullptr) {
@@ -534,26 +550,15 @@ static MalShape *mal_shape_transition_all(MalShape *shape, MalShapeTransitionKin
         if (transition->kind == kind) return transition->child;
     }
 
-    MalShape *child = malloc(sizeof(MalShape));
-    *child = (MalShape) {
-        .header = {.type = MAL_HEAP_SHAPE, .storage = MAL_HEAP_STORAGE_DYNAMIC},
-        .inline_count = shape->inline_count,
-        .tree_root = shape->tree_root,
-    };
-    child->props = malloc(sizeof(MalShapeProp) * child->inline_count);
+    MalShapeTransition *transition = mal_shape_new_child(shape, shape->inline_count);
+    MalShape *child = transition->child;
     for (u32 i = 0; i < child->inline_count; i++) {
         child->props[i] = shape->props[i];
         child->props[i].attrs = mal_shape_transition_attrs(kind, &shape->props[i]);
     }
 
-    mal_shape_publish_fence();
-
-    MalShapeTransition *transition = malloc(sizeof(MalShapeTransition));
-    transition->key = 0;
-    transition->attrs = 0;
     transition->kind = kind;
-    transition->child = child;
-    transition->next = shape->transitions;
+    mal_shape_publish_fence();
     shape->transitions = transition;
     return child;
 }

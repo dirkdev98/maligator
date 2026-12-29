@@ -77,6 +77,8 @@ struct MalShape {
     MalShape *tree_root;
     /** Hashed positions of a wide shape's keys, built by its first lookup. */
     MalShapeFindIndex *find_index;
+    /** The exact prefix before an add transition, for removing its last property. */
+    MalShape *append_parent;
 };
 
 static_assert(sizeof(MalShape) <= 64, "MalShape outgrew its 64-byte layout budget");

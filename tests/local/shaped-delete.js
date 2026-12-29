@@ -63,6 +63,17 @@ function attributesSurvive() {
 		object.c === 3 && Object.getOwnPropertyNames(object).join() === "b,c,d",
 	);
 	check("read-only kept", !Reflect.set(object, "b", 99) && object.b === 20);
+
+	object.tail = 5;
+	check("delete appended tail", delete object.tail);
+	check(
+		"tail deletion preserves surviving descriptors and order",
+		Object.keys(object).join() === "b,d" &&
+			!Object.getOwnPropertyDescriptor(object, "b").configurable &&
+			!Reflect.set(object, "b", 99) &&
+			object.b === 20 &&
+			object.c === 3,
+	);
 }
 
 class Holder {
