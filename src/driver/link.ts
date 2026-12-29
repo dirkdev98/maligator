@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { SOURCE_ROOT_SYMBOL } from "../compiler/abi.ts";
+import { HELPER_SYMBOLS, SOURCE_ROOT_SYMBOL } from "../compiler/abi.ts";
 import { EM_AARCH64, elfSymbol, writeElfObject } from "../compiler/elf.ts";
 import { writeObject } from "../compiler/macho.ts";
 import { DiskFullError } from "../disk-full.ts";
@@ -149,7 +149,10 @@ export function linkAndPublish(
 					sdk: pack.sdk.version,
 				})
 			: undefined;
-	// `-u` keeps each marker through dead stripping, since nothing references it.
+	// `-u` keeps a symbol through dead stripping. Nothing references a marker, and an edit
+	// may call a helper that no code of the program called before.
+	const helpers =
+		plan === undefined ? [] : [...HELPER_SYMBOLS].flatMap((name) => ["-u", name]);
 	const markers =
 		plan?.markers.flatMap(({ object, symbol }) => [
 			store.putBlob(object).path,
@@ -197,6 +200,7 @@ export function linkAndPublish(
 						root,
 						installers,
 						...markers,
+						...helpers,
 						...siteSection,
 						...pack.linkInputs,
 						...pack.linkArgs,
