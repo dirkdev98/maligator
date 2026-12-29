@@ -143,12 +143,13 @@ static MalJob *mal_job_new(MalVm *vm, MalJobKind kind, bool pending) {
     job->iterator_done = false;
     job->close_on_rejection = false;
     job->has_async_context = false;
-    if (vm->async_context != nullptr) {
+    MalAsyncContext *context = vm->async_context;
+    if (context != nullptr) {
         MalAsyncContext **contexts = block->async_contexts;
         if (contexts == nullptr) {
             contexts = mal_job_block_new_async_contexts(block);
         }
-        contexts[job->block_index] = vm->async_context;
+        contexts[job->block_index] = context;
         job->has_async_context = true;
     }
     return job;
@@ -196,47 +197,37 @@ static void mal_job_clear_context(MalJob *job, bool marking) {
     }
 }
 
-static void mal_job_clear(MalVm *vm, MalJob *job) {
-    // A job and its captured context are cleared without a safepoint between stores.
-    bool marking = vm->isolate->gc_marking_active;
+static __attribute__((cold, noinline)) void mal_job_shade_payload(const MalJob *job) {
     if (job->kind == MAL_JOB_PROMISE_REACTION ||
         job->kind == MAL_JOB_PROMISE_COMBINATOR ||
         job->kind == MAL_JOB_ASYNC_AWAIT ||
         job->kind == MAL_JOB_ASYNC_GENERATOR_RETURN ||
         job->kind == MAL_JOB_ASYNC_FROM_SYNC ||
         job->kind == MAL_JOB_DISPOSE_RESOURCES) {
-        if (marking) {
-            mal_gc_satb_record(job->as.reaction.handler);
-            mal_gc_satb_record(job->as.reaction.cap_resolve);
-            mal_gc_satb_record(job->as.reaction.cap_reject);
-            mal_gc_satb_record(job->as.reaction.argument);
-        }
-        job->as.reaction.handler = mal_value_new_undefined();
-        job->as.reaction.cap_resolve = mal_value_new_undefined();
-        job->as.reaction.cap_reject = mal_value_new_undefined();
-        job->as.reaction.argument = mal_value_new_undefined();
+        mal_gc_satb_record(job->as.reaction.handler);
+        mal_gc_satb_record(job->as.reaction.cap_resolve);
+        mal_gc_satb_record(job->as.reaction.cap_reject);
+        mal_gc_satb_record(job->as.reaction.argument);
     } else if (job->kind == MAL_JOB_HOST_CALLBACK || job->kind == MAL_JOB_REPEATED_TICK) {
-        if (marking) mal_gc_satb_record(job->as.host.argument);
-        job->as.host.fn = nullptr;
-        job->as.host.data = nullptr;
-        job->as.host.argument = mal_value_new_undefined();
+        mal_gc_satb_record(job->as.host.argument);
     } else {
-        if (marking) {
-            mal_gc_satb_record(job->as.thenable.then);
-            mal_gc_satb_record(job->as.thenable.thenable);
-            mal_gc_satb_record(job->as.thenable.resolve_fn);
-            mal_gc_satb_record(job->as.thenable.reject_fn);
-        }
-        job->as.thenable.then = mal_value_new_undefined();
-        job->as.thenable.thenable = mal_value_new_undefined();
-        job->as.thenable.resolve_fn = mal_value_new_undefined();
-        job->as.thenable.reject_fn = mal_value_new_undefined();
+        mal_gc_satb_record(job->as.thenable.then);
+        mal_gc_satb_record(job->as.thenable.thenable);
+        mal_gc_satb_record(job->as.thenable.resolve_fn);
+        mal_gc_satb_record(job->as.thenable.reject_fn);
     }
+}
+
+static inline void mal_job_retire(MalVm *vm, MalJob *job) {
+    // A recycled payload is outside the root graph. Enqueue initializes every traced
+    // field before publishing the slot again.
+    bool marking = vm->isolate->gc_marking_active;
+    if (marking) mal_job_shade_payload(job);
     mal_job_clear_context(job, marking);
 }
 
 static void mal_job_recycle(MalVm *vm, MalJob *job) {
-    mal_job_clear(vm, job);
+    mal_job_retire(vm, job);
     vm->active_job = nullptr;
     mal_job_release(vm, job);
 }
@@ -248,7 +239,7 @@ MalJob *mal_vm_new_pending_job(MalVm *vm, MalJobKind kind) {
 void mal_vm_free_pending_jobs(MalVm *vm, MalJob *list) {
     while (list != nullptr) {
         MalJob *next = list->next;
-        mal_job_clear(vm, list);
+        mal_job_retire(vm, list);
         mal_job_release(vm, list);
         list = next;
     }
@@ -825,7 +816,7 @@ static inline void mal_vm_run_combinator_job(MalVm *vm, MalJob *job) {
  * otherwise allocate until the queue empties without ever collecting. Between jobs the
  * dequeued job is recycled and the drain's own values are rooted. */
 static inline void mal_vm_job_safepoint(MalVm *vm) {
-    if (mal_gc_poll_requested()) mal_gc_safepoint(vm);
+    if (mal_vm_gc_poll_requested(vm)) mal_gc_safepoint(vm);
 }
 
 static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
@@ -833,7 +824,7 @@ static void mal_vm_drain_queue(MalVm *vm, MalJobQueue *queue) {
     MalAsyncContextScope async_scope;
     bool async_scope_active = false;
     // A terminating isolate runs no further JS; queued jobs are freed at teardown.
-    while (queue->head != nullptr && !mal_gc_terminating()) {
+    while (queue->head != nullptr && !vm->isolate->gc_termination) {
         MalJob *job = queue->head;
         queue->head = job->next;
         if (queue->head == nullptr) {
@@ -906,7 +897,7 @@ static __attribute__((noinline)) void mal_vm_drain_next_ticks(MalVm *vm) {
     MalAsyncContext *caller_context = vm->async_context;
     MalAsyncContextScope scope;
     bool scope_active = false;
-    while (queue->head != nullptr && !mal_gc_terminating()) {
+    while (queue->head != nullptr && !vm->isolate->gc_termination) {
         MalJob *job = queue->head;
         bool repeated = job->kind == MAL_JOB_REPEATED_TICK;
         bool keep_head = repeated && --job->as.host.repeat_count != 0;
@@ -970,13 +961,13 @@ void mal_vm_finish_module_microtasks(MalVm *vm) {
 static __attribute__((noinline)) void mal_vm_run_pending_jobs(MalVm *vm) {
     // Ticks queued by microtasks wait for the entire microtask checkpoint.
     do {
-        if (vm->completion.kind == MAL_COMPLETION_THROW || mal_gc_terminating()) break;
+        if (vm->completion.kind == MAL_COMPLETION_THROW || vm->isolate->gc_termination) break;
         if (vm->next_ticks.head != nullptr) {
             mal_vm_drain_next_ticks(vm);
         }
         if (vm->completion.kind == MAL_COMPLETION_THROW) break;
         if (vm->microtasks.head != nullptr) mal_vm_drain_queue(vm, &vm->microtasks);
-        if ((vm->unhandled_rejections.count || vm->late_handled_rejections.count) && vm->next_ticks.head == nullptr && !mal_gc_terminating()) {
+        if ((vm->unhandled_rejections.count || vm->late_handled_rejections.count) && vm->next_ticks.head == nullptr && !vm->isolate->gc_termination) {
             mal_vm_report_unhandled_rejections(vm);
         }
     } while (mal_vm_has_pending_jobs(vm) || (vm->unhandled_rejections.count || vm->late_handled_rejections.count));
