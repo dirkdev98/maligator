@@ -850,7 +850,10 @@ const OPERATIONS = [
 	{
 		name: "sloppyThis",
 		operands: exactly(1),
-		paths: dispatched(Type.object, READS | ALLOCATES, uses([A])),
+		paths: [
+			inline("the value is an object", Type.object, 0, uses([A])),
+			...dispatched(Type.object, READS | ALLOCATES, uses([A])),
+		],
 	},
 	{
 		name: "argumentsObject",

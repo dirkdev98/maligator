@@ -7283,6 +7283,22 @@ function encode<Relocation>(
 					});
 					return;
 				}
+				if (name === "sloppyThis") {
+					// The classes of objects, arrays and functions are the last three.
+					const other = asm.label();
+					const done = asm.label();
+					const from = readBoxed(ir.operands[b]!, T0);
+					asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
+					asm.branch64("lo", from, TAG, other);
+					resultBoxed(index, from);
+					asm.bind(done);
+					later(() => {
+						asm.bind(other);
+						callRuntime(index, a, b, c);
+						asm.jump(done);
+					});
+					return;
+				}
 				if (PRIVATE_ACCESSES[a] === 1 && takesGuard(index)) {
 					const miss = asm.label();
 					const done = asm.label();

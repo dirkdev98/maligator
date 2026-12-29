@@ -729,6 +729,11 @@ function strict() { "use strict"; return this }
 const direct = () => [self() === globalThis, strict() === undefined]
 const through = (record) => [typeof record.self(), typeof record.strict(), record.self() === record]
 show(...direct(), ...through({ self, strict }), typeof self.call(n), typeof strict.call(n))
+const receivers = [n, 0.5, -0, NaN, "", "text", true, false, 5n, Symbol.iterator, null, undefined, {}, [], self, new Map(), new Proxy({}, {}), new Proxy(self, {}), Object(n)]
+show(...receivers.map((given) => {
+  const got = self.call(given)
+  return got === given ? "same" : got === globalThis ? "global" : typeof got + String(got.valueOf())
+}))
 function assign(a) { a = a + 1; return a }
 show(assign(n), n)`,
 			},
