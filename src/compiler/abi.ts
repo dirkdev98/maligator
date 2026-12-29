@@ -393,9 +393,8 @@ export const SEMANTIC_EPOCH_INITIAL = 1;
  * array iteration, opening an iterator finds what the language defines.
  *
  * The heap has a `MalHeapCellCursor` per size class at `cellCursors`: a word with a bit for
- * each free cell, then the block and an offset in it, which with the bit's position times
- * `1 << CELL_UNIT_SHIFT` make the cell's address. Size classes up to `SMALL_CELL_LIMIT`
- * bytes go by the same unit. The word at `freshMark` is what a new cell's header has besides
+ * each free cell, then the block and an offset in it. The bit's position times the class's
+ * cell size is added to the offset. The word at `freshMark` is what a new cell's header has besides
  * its type. It is zero while only the runtime may take a cell.
  *
  * `shapeRoot` is the shape without properties, which an Array begins with, and

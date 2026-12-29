@@ -682,8 +682,8 @@ static bool oversized_large_allocations_leave_heap_usable(MalHeap *heap) {
 }
 
 static bool cell_index_rejects_unallocated_storage(MalHeap *heap) {
-    TestCell *live = new_cell(heap, 64);
-    usize size = mal_heap_allocation_charge(64);
+    TestCell *live = new_cell(heap, 96);
+    usize size = mal_heap_allocation_charge(96);
     uptr live_address = (uptr) live;
     uptr virgin_address = live_address + size;
     MalHeapCellIndex index;
@@ -695,7 +695,7 @@ static bool cell_index_rejects_unallocated_storage(MalHeap *heap) {
     CHECK(mal_heap_cell_index_find(&index, (uptr) mal_heap_cell_block(live)) == nullptr);
     mal_heap_cell_index_free(&index);
 
-    TestCell *dead = new_cell(heap, 64);
+    TestCell *dead = new_cell(heap, 96);
     uptr dead_address = (uptr) dead;
     CHECK(dead_address == virgin_address);
     void *raw = mal_heap_alloc_raw(heap, 64);

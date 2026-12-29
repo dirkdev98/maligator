@@ -43,8 +43,8 @@ typedef struct MalGcLarge MalGcLarge;
 
 /*
  * Block header, stored at the BLOCK_SIZE-aligned block base so a cell's block is one
- * mask away. Managed (CELL) blocks describe their cells with bitmaps indexed by
- * alignment unit, so the minor sweep and allocation never read a dead cell:
+ * mask away. Managed (CELL) blocks index bitmaps by cell position within the size
+ * class, so each word can serve 64 allocations before another refill:
  * `free_cells` holds every cell start not handed out, `young_cells` the cells handed
  * out since the last collection that the current minor has not marked, and
  * `finalizable` the cells whose death must run the finalizer. On a deferred block,
@@ -64,10 +64,12 @@ struct MalGcBlock {
     /* CELL: on heap->deferred_blocks. Allocation claims nothing from the block until
      * its dead owners are finalized, so their bits never mix with new young cells. */
     u8 deferred;
-    u16 size_class;
+    u8 size_class;
     /* CELL: the next free-cell word allocation claims while this is the current block. */
-    u16 scan_word;
+    u8 scan_word;
+    u8 word_count;
     u32 cell_size;
+    u32 cell_reciprocal;
     /* RAW: outstanding cells. CELL: survivors counted by the last sweep. */
     u32 live;
     /* CELL: cells handed out since the last collection, survivors included. */
@@ -86,12 +88,15 @@ struct MalGcBlock {
     u64 finalizable[MAL_GC_BLOCK_WORDS];
 };
 
+#define MAL_GC_CELL_DATA_OFFSET \
+    ((sizeof(MalGcBlock) + MAL_GC_CELL_ALIGN - 1) & ~(usize) (MAL_GC_CELL_ALIGN - 1))
+
 /* The free cells of one claimed bitmap word; allocation hands them out lowest first. */
 typedef struct MalHeapCellCursor {
     u64 bits;
     /* The claimed word's block and its byte offset there. The VM can live on a
-     * conservatively scanned stack, where a pointer to the word's first unit would
-     * retain whichever cell it lands in; a header address retains nothing. */
+     * conservatively scanned stack, where a pointer to the word's first cell would
+     * retain that cell; a block header address retains nothing. */
     MalGcBlock *block;
     usize word_offset;
 } MalHeapCellCursor;
@@ -956,8 +961,17 @@ static inline MalGcBlock *mal_heap_cell_block(const void *cell) {
     return (MalGcBlock *) ((uptr) cell & ~(uptr) (MAL_GC_BLOCK_SIZE - 1));
 }
 
-static inline usize mal_heap_cell_unit(const void *cell) {
-    return ((uptr) cell & (MAL_GC_BLOCK_SIZE - 1)) / MAL_GC_CELL_ALIGN;
+static_assert((u64) MAL_GC_BLOCK_SIZE * MAL_GC_LARGE_THRESHOLD < (UINT64_C(1) << 32),
+    "reciprocal rounding must stay below a fraction of one cell");
+
+/* For an offset within the block, rounding the reciprocal up contributes less
+ * than 1 / cell_size to the product. This yields the floor for interior roots too. */
+static inline usize mal_heap_block_cell_index(const MalGcBlock *block, usize offset) {
+    return ((offset - MAL_GC_CELL_DATA_OFFSET) * (u64) block->cell_reciprocal) >> 32;
+}
+
+static inline usize mal_heap_cell_index(const MalGcBlock *block, const void *cell) {
+    return mal_heap_block_cell_index(block, (uptr) cell & (MAL_GC_BLOCK_SIZE - 1));
 }
 
 /* The cell `offset` bytes into `block`, formed from the header address and an opaque
@@ -971,9 +985,9 @@ static inline __attribute__((always_inline)) MalHeapHeader *mal_heap_block_cell_
 }
 
 static inline __attribute__((always_inline)) MalHeapHeader *mal_heap_block_cell(
-    const MalGcBlock *block, usize unit
+    const MalGcBlock *block, usize index
 ) {
-    return mal_heap_block_cell_at(block, unit * MAL_GC_CELL_ALIGN);
+    return mal_heap_block_cell_at(block, MAL_GC_CELL_DATA_OFFSET + index * block->cell_size);
 }
 
 #if MAL_OPERATION_ASSERTIONS
@@ -1072,43 +1086,46 @@ extern _Atomic bool mal_heap_every_dead_cell_finalizes;
  * cells are settled by type at their sweep, and unmanaged headers are never swept. */
 static inline void mal_heap_cell_needs_finalizer(MalHeapHeader *cell) {
     if ((mal_heap_mark_load(cell) & MAL_MARK_BLOCK) == 0) return;
-    usize unit = mal_heap_cell_unit(cell);
-    mal_heap_cell_block(cell)->finalizable[unit / 64] |= UINT64_C(1) << (unit % 64);
+    MalGcBlock *block = mal_heap_cell_block(cell);
+    usize index = mal_heap_cell_index(block, cell);
+    block->finalizable[index / 64] |= UINT64_C(1) << (index % 64);
 }
 
 /** Withdraw a mal_heap_cell_needs_finalizer report once the cell owns nothing again,
  * so its death skips the finalizer. */
 static inline void mal_heap_cell_owns_nothing(MalHeapHeader *cell) {
     if ((mal_heap_mark_load(cell) & MAL_MARK_BLOCK) == 0) return;
-    usize unit = mal_heap_cell_unit(cell);
-    mal_heap_cell_block(cell)->finalizable[unit / 64] &= ~(UINT64_C(1) << (unit % 64));
+    MalGcBlock *block = mal_heap_cell_block(cell);
+    usize index = mal_heap_cell_index(block, cell);
+    block->finalizable[index / 64] &= ~(UINT64_C(1) << (index % 64));
 }
 
 /** Report a young cell the minor mark reached. */
 static inline void mal_heap_note_minor_survivor(MalHeapHeader *cell, u8 mark) {
     if ((mark & MAL_MARK_BLOCK) == 0) return;
-    usize unit = mal_heap_cell_unit(cell);
-    mal_heap_cell_block(cell)->young_cells[unit / 64] &= ~(UINT64_C(1) << (unit % 64));
+    MalGcBlock *block = mal_heap_cell_block(cell);
+    usize index = mal_heap_cell_index(block, cell);
+    block->young_cells[index / 64] &= ~(UINT64_C(1) << (index % 64));
 }
 
 /** As mal_heap_note_minor_survivor, while helper threads also report survivors. Of the
  * threads that report one cell, only the one that clears its bit gets true. */
 static inline bool mal_heap_claim_shared_minor_survivor(MalHeapHeader *cell) {
-    usize unit = mal_heap_cell_unit(cell);
-    u64 bit = UINT64_C(1) << (unit % 64);
-    return (__atomic_fetch_and(&mal_heap_cell_block(cell)->young_cells[unit / 64], ~bit,
-        __ATOMIC_RELAXED) & bit) != 0;
+    MalGcBlock *block = mal_heap_cell_block(cell);
+    usize index = mal_heap_cell_index(block, cell);
+    u64 bit = UINT64_C(1) << (index % 64);
+    return (__atomic_fetch_and(&block->young_cells[index / 64], ~bit, __ATOMIC_RELAXED) & bit) != 0;
 }
 
 /** Whether a managed cell has been reclaimed, including a dead owner awaiting its
  * deferred finalizer. Unmanaged and large headers never are while reachable. */
 static inline bool mal_heap_cell_reclaimed(const MalHeapHeader *cell) {
     if ((mal_heap_mark_load(cell) & MAL_MARK_BLOCK) == 0) return false;
-    usize unit = mal_heap_cell_unit(cell);
     const MalGcBlock *block = mal_heap_cell_block(cell);
-    u64 bit = UINT64_C(1) << (unit % 64);
-    return (block->free_cells[unit / 64] & bit) != 0 ||
-        (block->deferred && (block->young_cells[unit / 64] & bit) != 0);
+    usize index = mal_heap_cell_index(block, cell);
+    u64 bit = UINT64_C(1) << (index % 64);
+    return (block->free_cells[index / 64] & bit) != 0 ||
+        (block->deferred && (block->young_cells[index / 64] & bit) != 0);
 }
 
 static inline u32 mal_heap_class_cell_size(u32 size_class) {
@@ -1166,8 +1183,9 @@ static inline __attribute__((always_inline)) void mal_heap_cell_init(
     mal_heap_cell_stamp_allocation(cell);
 #endif
     if (mal_heap_type_finalizes_at_birth(type)) {
-        usize unit = mal_heap_cell_unit(cell);
-        mal_heap_cell_block(cell)->finalizable[unit / 64] |= UINT64_C(1) << (unit % 64);
+        MalGcBlock *block = mal_heap_cell_block(cell);
+        usize index = mal_heap_cell_index(block, cell);
+        block->finalizable[index / 64] |= UINT64_C(1) << (index % 64);
     }
 }
 
@@ -1184,9 +1202,10 @@ static inline __attribute__((always_inline)) MalHeapHeader *mal_heap_cell_take_c
     u64 bits = cursor->bits;
     if (__builtin_expect(bits == 0, 0)) return nullptr;
     cursor->bits = bits & (bits - 1);
+    u32 cell_size = mal_heap_class_cell_size(size_class);
     MalHeapHeader *cell = mal_heap_block_cell_at(
-        cursor->block, cursor->word_offset + (usize) __builtin_ctzll(bits) * MAL_GC_CELL_ALIGN);
-    mal_heap_cell_init(heap, cell, type, mal_heap_class_cell_size(size_class), clear_payload);
+        cursor->block, cursor->word_offset + (usize) __builtin_ctzll(bits) * cell_size);
+    mal_heap_cell_init(heap, cell, type, cell_size, clear_payload);
     return cell;
 }
 

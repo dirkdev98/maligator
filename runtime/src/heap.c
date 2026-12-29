@@ -96,11 +96,6 @@ static inline usize mal_gc_align_up(usize value) {
     return (value + (MAL_GC_CELL_ALIGN - 1)) & ~(usize) (MAL_GC_CELL_ALIGN - 1);
 }
 
-/* Cell payload offset within a block (block header rounded up to cell align). */
-static inline usize mal_gc_cell_data_offset(void) {
-    return mal_gc_align_up(sizeof(struct MalGcBlock));
-}
-
 /* Payload offset within a LOS record (record header rounded up to cell align). */
 static inline usize mal_gc_large_data_offset(void) {
     return mal_gc_align_up(sizeof(struct MalGcLarge));
@@ -195,8 +190,14 @@ static_assert(
 static_assert(MAL_GC_BLOCK_SIZE != 0 && (MAL_GC_BLOCK_SIZE & (MAL_GC_BLOCK_SIZE - 1)) == 0,
     "block size must be a power of two for the masking trick");
 
-/* Cell starts per size class, by alignment unit within a block. */
-static u64 g_class_cell_starts[MAL_GC_NUM_SIZE_CLASSES][MAL_GC_BLOCK_WORDS];
+typedef struct MalGcCellClass {
+    u64 last_word;
+    u32 reciprocal;
+    u16 cell_count;
+    u8 word_count;
+} MalGcCellClass;
+
+static MalGcCellClass g_cell_classes[MAL_GC_NUM_SIZE_CLASSES];
 /* Concurrent isolates may allocate first at the same time; the table is published once. */
 static _Atomic bool g_tables_ready = false;
 
@@ -204,11 +205,13 @@ static void mal_gc_build_tables(void) {
     for (usize size_class = 0; size_class < MAL_GC_NUM_SIZE_CLASSES; size_class++) {
         u32 cell_size = g_class_cell_size[size_class];
         if (mal_heap_size_class(cell_size) != size_class) abort();
-        for (usize offset = mal_gc_cell_data_offset(); offset + cell_size <= MAL_GC_BLOCK_SIZE;
-            offset += cell_size) {
-            usize unit = offset / MAL_GC_CELL_ALIGN;
-            g_class_cell_starts[size_class][unit / 64] |= UINT64_C(1) << (unit % 64);
-        }
+        u32 count = (u32) ((MAL_GC_BLOCK_SIZE - MAL_GC_CELL_DATA_OFFSET) / cell_size);
+        g_cell_classes[size_class] = (MalGcCellClass) {
+            .last_word = UINT64_MAX >> ((64 - count % 64) % 64),
+            .reciprocal = UINT32_MAX / cell_size + 1,
+            .cell_count = (u16) count,
+            .word_count = (u8) ((count + 63) / 64),
+        };
     }
     atomic_store_explicit(&g_tables_ready, true, memory_order_release);
 }
@@ -217,6 +220,10 @@ static void mal_gc_ensure_tables(void) {
     if (atomic_load_explicit(&g_tables_ready, memory_order_acquire)) return;
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     if (pthread_once(&once, mal_gc_build_tables) != 0) abort();
+}
+
+static inline u64 mal_gc_valid_cells(const MalGcBlock *block, usize word) {
+    return word + 1 == block->word_count ? g_cell_classes[block->size_class].last_word : UINT64_MAX;
 }
 
 usize mal_heap_allocation_charge(usize alloc_size) {
@@ -414,9 +421,12 @@ static MalGcBlock *mal_gc_new_block(MalHeap *heap, u16 size_class, u8 kind) {
     block->on_young = 0;
     block->recycled = 0;
     block->on_partial = 0;
-    block->size_class = size_class;
+    block->size_class = (u8) size_class;
     block->scan_word = 0;
+    const MalGcCellClass *cell_class = &g_cell_classes[size_class];
+    block->word_count = cell_class->word_count;
     block->cell_size = g_class_cell_size[size_class];
+    block->cell_reciprocal = cell_class->reciprocal;
     block->live = 0;
     block->young_count = 0;
     block->sweep_epoch = sweep_epoch;
@@ -427,14 +437,14 @@ static MalGcBlock *mal_gc_new_block(MalHeap *heap, u16 size_class, u8 kind) {
     block->deferred = 0;
     block->next_deferred = nullptr;
     block->prev_deferred = nullptr;
-    block->bump = block_base + mal_gc_cell_data_offset();
+    block->bump = block_base + MAL_GC_CELL_DATA_OFFSET;
     block->limit = block_base + MAL_GC_BLOCK_SIZE;
     memset(block->young_cells, 0, sizeof(block->young_cells));
     memset(block->finalizable, 0, sizeof(block->finalizable));
     if (kind == MAL_GC_BLOCK_CELL) {
-        memcpy(block->free_cells, g_class_cell_starts[size_class], sizeof(block->free_cells));
-    } else {
-        memset(block->free_cells, 0, sizeof(block->free_cells));
+        usize last_word = cell_class->word_count - 1;
+        memset(block->free_cells, 0xff, last_word * sizeof(*block->free_cells));
+        block->free_cells[last_word] = cell_class->last_word;
     }
     return block;
 }
@@ -675,7 +685,8 @@ static void mal_gc_claim_word(MalHeap *heap, MalGcBlock *block, usize word, u64 
     heap->bytes_allocated += bytes;
     heap->current_usage.managed_owned_bytes += bytes;
     heap->cell_cursors[block->size_class] = (MalHeapCellCursor) {
-        .bits = bits, .block = block, .word_offset = word * 64 * MAL_GC_CELL_ALIGN};
+        .bits = bits, .block = block, .word_offset = MAL_GC_CELL_DATA_OFFSET + word * 64 * cell_size,
+    };
     mal_heap_maybe_trigger_gc(heap);
 }
 
@@ -683,7 +694,7 @@ static void mal_gc_claim_word(MalHeap *heap, MalGcBlock *block, usize word, u64 
 static void mal_gc_return_cells(MalHeap *heap, MalHeapCellCursor *cursor, u64 rest) {
     cursor->bits &= ~rest;
     MalGcBlock *block = cursor->block;
-    usize word = cursor->word_offset / (64 * MAL_GC_CELL_ALIGN);
+    usize word = mal_heap_block_cell_index(block, cursor->word_offset) / 64;
     u32 count = (u32) __builtin_popcountll(rest);
     usize bytes = (usize) count * block->cell_size;
     block->free_cells[word] |= rest;
@@ -700,7 +711,7 @@ static void mal_gc_return_cells(MalHeap *heap, MalHeapCellCursor *cursor, u64 re
     }
     // `bytes_allocated` stays monotonic; the unused claim only advances the trigger.
     heap->current_usage.managed_owned_bytes -= bytes;
-    if (block->scan_word > word) block->scan_word = (u16) word;
+    if (block->scan_word > word) block->scan_word = (u8) word;
 }
 
 void mal_heap_retire_cursors(MalHeap *heap) {
@@ -716,15 +727,15 @@ static bool mal_gc_refill_cells(MalHeap *heap, u32 size_class) {
     MalGcBlock *block = heap->cell_blocks[size_class];
     for (;;) {
         if (block != nullptr) {
-            for (usize word = block->scan_word; word < MAL_GC_BLOCK_WORDS; word++) {
+            for (usize word = block->scan_word; word < block->word_count; word++) {
                 u64 bits = block->free_cells[word];
                 if (bits != 0) {
-                    block->scan_word = (u16) (word + 1);
+                    block->scan_word = (u8) (word + 1);
                     mal_gc_claim_word(heap, block, word, bits);
                     return true;
                 }
             }
-            block->scan_word = MAL_GC_BLOCK_WORDS;
+            block->scan_word = block->word_count;
         }
         // A warm block of this class keeps young allocations together without
         // repurposing storage that another size class can still use.
@@ -781,9 +792,10 @@ static MalHeapHeader *mal_gc_alloc_cell(MalHeap *heap, usize size, MalHeapType t
     if (cursor->bits == 0 && !mal_gc_refill_cells(heap, size_class)) return nullptr;
     u64 bits = cursor->bits;
     cursor->bits = bits & (bits - 1);
+    u32 cell_size = g_class_cell_size[size_class];
     MalHeapHeader *cell = mal_heap_block_cell_at(
-        cursor->block, cursor->word_offset + (usize) __builtin_ctzll(bits) * MAL_GC_CELL_ALIGN);
-    mal_heap_cell_init(heap, cell, type, g_class_cell_size[size_class], true);
+        cursor->block, cursor->word_offset + (usize) __builtin_ctzll(bits) * cell_size);
+    mal_heap_cell_init(heap, cell, type, cell_size, true);
     return cell;
 }
 
@@ -1011,15 +1023,14 @@ MalHeapUsage mal_heap_usage(const MalHeap *heap) {
             if (block->kind == MAL_GC_BLOCK_RAW) {
                 usize occupied = (usize) block->live * block->cell_size;
                 usize handed_out =
-                    (usize) (block->bump - ((const u8 *) block + mal_gc_cell_data_offset()));
+                    (usize) (block->bump - ((const u8 *) block + MAL_GC_CELL_DATA_OFFSET));
                 if (occupied > handed_out) abort();
                 usage.raw_owned_bytes += occupied;
                 usage.raw_free_cell_bytes += handed_out - occupied;
             } else {
-                const u64 *starts = g_class_cell_starts[block->size_class];
-                for (usize word = 0; word < MAL_GC_BLOCK_WORDS; word++) {
+                for (usize word = 0; word < block->word_count; word++) {
                     usize allocated =
-                        (usize) __builtin_popcountll(starts[word] & ~block->free_cells[word]);
+                        (usize) __builtin_popcountll(mal_gc_valid_cells(block, word) & ~block->free_cells[word]);
                     usize free = (usize) __builtin_popcountll(block->free_cells[word]);
                     usage.managed_owned_bytes += allocated * block->cell_size;
                     usage.managed_free_cell_bytes += free * block->cell_size;
@@ -1072,14 +1083,13 @@ void mal_heap_census(const MalHeap *heap, MalHeapCensus *census) {
             // A class cursor holds cells claimed from the bitmap but not handed out.
             const MalHeapCellCursor *cursor = &heap->cell_cursors[block->size_class];
             usize cursor_word = cursor->block == block
-                ? cursor->word_offset / (64 * MAL_GC_CELL_ALIGN) : MAL_GC_BLOCK_WORDS;
-            const u64 *starts = g_class_cell_starts[block->size_class];
+                ? mal_heap_block_cell_index(block, cursor->word_offset) / 64 : block->word_count;
             census->class_blocks[block->size_class]++;
-            for (usize word = 0; word < MAL_GC_BLOCK_WORDS; word++) {
-                u64 allocated = starts[word] & ~block->free_cells[word];
+            for (usize word = 0; word < block->word_count; word++) {
+                u64 allocated = mal_gc_valid_cells(block, word) & ~block->free_cells[word];
                 if (word == cursor_word) allocated &= ~cursor->bits;
                 census->class_free_cells[block->size_class] +=
-                    (u64) __builtin_popcountll(starts[word] & ~allocated);
+                    (u64) __builtin_popcountll(mal_gc_valid_cells(block, word) & ~allocated);
                 for (u64 rest = allocated; rest != 0; rest &= rest - 1) {
                     const MalHeapHeader *cell =
                         mal_heap_block_cell(block, word * 64 + (usize) __builtin_ctzll(rest));
@@ -1341,7 +1351,7 @@ static usize mal_gc_page_size(void) {
 
 static int mal_gc_advise_block_payload(MalGcBlock *block, int advice) {
     usize page = mal_gc_page_size();
-    uptr start = ((uptr) block + mal_gc_cell_data_offset() + (page - 1)) & ~(uptr) (page - 1);
+    uptr start = ((uptr) block + MAL_GC_CELL_DATA_OFFSET + (page - 1)) & ~(uptr) (page - 1);
     uptr end = (uptr) block + MAL_GC_BLOCK_SIZE;
     return end > start ? madvise((void *) start, (usize) (end - start), advice) : 0;
 }
@@ -1353,7 +1363,7 @@ static int mal_gc_advise_block_payload(MalGcBlock *block, int advice) {
  * mal_gc_return_free_block_pages returns the ones still free at major completion.
  */
 static void mal_gc_recycle_block(MalHeap *heap, MalGcBlock *block) {
-    block->bump = (u8 *) block + mal_gc_cell_data_offset();
+    block->bump = (u8 *) block + MAL_GC_CELL_DATA_OFFSET;
     block->free_list = nullptr;
     block->recycled = MAL_GC_RECYCLED_WARM;
     block->next_free = heap->free_blocks;
@@ -1533,7 +1543,7 @@ static inline MalHeapOwnerCursor mal_heap_owner_cursor(const MalHeap *heap, cons
 
 static inline MalHeapHeader *mal_heap_owner_cursor_next(MalHeapOwnerCursor *cursor) {
     while (cursor->bits == 0) {
-        if (cursor->word + 1 < MAL_GC_BLOCK_WORDS) {
+        if (cursor->word + 1 < cursor->block->word_count) {
             cursor->bits = cursor->block->young_cells[++cursor->word];
             continue;
         }
@@ -1596,7 +1606,7 @@ static usize mal_gc_sweep_deferred_block(
         ahead = &local;
     }
     usize finalized = 0;
-    for (usize word = 0; word < MAL_GC_BLOCK_WORDS; word++) {
+    for (usize word = 0; word < block->word_count; word++) {
         u64 owners = block->young_cells[word];
         if (owners == 0) continue;
         for (u64 rest = owners; rest != 0; rest &= rest - 1) {
@@ -1625,12 +1635,11 @@ static void mal_heap_sweep_block(
     }
     // Dead owners a minor deferred are unmarked garbage the major must not count.
     if (block->deferred) mal_gc_sweep_deferred_block(heap, block, finalize, nullptr);
-    const u64 *starts = g_class_cell_starts[block->size_class];
     usize block_live = 0;
     usize dead_count = 0;
     bool any_free = false;
-    for (usize word = 0; word < MAL_GC_BLOCK_WORDS; word++) {
-        u64 allocated = starts[word] & ~block->free_cells[word];
+    for (usize word = 0; word < block->word_count; word++) {
+        u64 allocated = mal_gc_valid_cells(block, word) & ~block->free_cells[word];
         u64 dead = 0;
             for (u64 rest = allocated; rest != 0; rest &= rest - 1) {
             u32 bit = (u32) __builtin_ctzll(rest);
@@ -1709,7 +1718,7 @@ static void mal_gc_place_swept_block(MalHeap *heap, MalGcBlock *block, bool free
 /* The mark already removed survivors. Deferred owners keep their finalizable bits,
  * and every cell returned here has none, so the three bitmaps suffice for the sweep. */
 static void mal_heap_sweep_minor_words(MalGcBlock *block, usize *freed, usize *deferred) {
-    for (usize word = 0; word < MAL_GC_BLOCK_WORDS; word++) {
+    for (usize word = 0; word < block->word_count; word++) {
         u64 dead = block->young_cells[word];
         u64 owners = dead & block->finalizable[word];
         u64 available = dead ^ owners;
@@ -1738,7 +1747,7 @@ void mal_heap_sweep_minor(MalHeap *heap, MalHeapFinalizeFn finalize) {
         if (bulk) {
             mal_heap_sweep_minor_words(block, &freed_cells, &deferred);
         } else {
-            for (usize word = 0; word < MAL_GC_BLOCK_WORDS; word++) {
+            for (usize word = 0; word < block->word_count; word++) {
                 u64 dead = block->young_cells[word];
                 if (dead == 0) continue;
                 u64 owners = defer ? dead & block->finalizable[word] : 0;
@@ -1891,10 +1900,9 @@ void mal_heap_walk_cells(MalHeap *heap, MalHeapFinalizeFn visit) {
             if (block->kind != MAL_GC_BLOCK_CELL || block->recycled) {
                 continue;
             }
-            const u64 *starts = g_class_cell_starts[block->size_class];
-            for (usize word = 0; word < MAL_GC_BLOCK_WORDS; word++) {
+            for (usize word = 0; word < block->word_count; word++) {
                 u64 dead = block->deferred ? block->young_cells[word] : 0;
-                for (u64 rest = starts[word] & ~block->free_cells[word] & ~dead; rest != 0;
+                for (u64 rest = mal_gc_valid_cells(block, word) & ~block->free_cells[word] & ~dead; rest != 0;
                     rest &= rest - 1) {
                     visit(mal_heap_block_cell(block, word * 64 + (usize) __builtin_ctzll(rest)));
                 }
@@ -1915,9 +1923,8 @@ void mal_heap_finalize_all(MalHeap *heap, MalHeapFinalizeFn finalize) {
             if (block->kind != MAL_GC_BLOCK_CELL || block->recycled) {
                 continue;
             }
-            const u64 *starts = g_class_cell_starts[block->size_class];
-            for (usize word = 0; word < MAL_GC_BLOCK_WORDS; word++) {
-                u64 allocated = starts[word] & ~block->free_cells[word];
+            for (usize word = 0; word < block->word_count; word++) {
+                u64 allocated = mal_gc_valid_cells(block, word) & ~block->free_cells[word];
                             for (u64 rest = allocated; rest != 0; rest &= rest - 1) {
                     finalize(mal_heap_block_cell(block, word * 64 + (usize) __builtin_ctzll(rest)));
                 }
@@ -2199,15 +2206,14 @@ MalHeapHeader *mal_heap_cell_index_find(const MalHeapCellIndex *index, uptr addr
             const MalGcBlock *block =
                 (const MalGcBlock *) ((u8 *) chunk->base + block_index * MAL_GC_BLOCK_SIZE);
             if (block->kind != MAL_GC_BLOCK_CELL || block->recycled) return nullptr;
-            uptr data = (uptr) block + mal_gc_cell_data_offset();
-            if (address < data) return nullptr;
-            uptr cell = data + (address - data) / block->cell_size * block->cell_size;
-            if (cell + block->cell_size > (uptr) block + MAL_GC_BLOCK_SIZE) return nullptr;
-            usize unit = (cell - (uptr) block) / MAL_GC_CELL_ALIGN;
-            if ((block->free_cells[unit / 64] >> (unit % 64)) & 1) return nullptr;
+            usize offset = address - (uptr) block;
+            if (offset < MAL_GC_CELL_DATA_OFFSET) return nullptr;
+            usize cell = mal_heap_block_cell_index(block, offset);
+            if (cell >= g_cell_classes[block->size_class].cell_count) return nullptr;
+            if ((block->free_cells[cell / 64] >> (cell % 64)) & 1) return nullptr;
             // A dead owner awaiting its finalizer may reference reclaimed cells.
-            if (block->deferred && ((block->young_cells[unit / 64] >> (unit % 64)) & 1)) return nullptr;
-            return (MalHeapHeader *) cell;
+            if (block->deferred && ((block->young_cells[cell / 64] >> (cell % 64)) & 1)) return nullptr;
+            return mal_heap_block_cell(block, cell);
         }
     }
     usize low = 0;

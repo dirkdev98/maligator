@@ -7586,8 +7586,9 @@ function encode<Relocation>(
 	 * LOADED, T1, T2 and TAG.
 	 */
 	const takeCell = (bytes: number, miss: Label, young = false) => {
-		const cursor =
-			vm.cellCursors + (Math.ceil(bytes / 2 ** CELL_UNIT_SHIFT) - 1) * CELL_CURSOR_SIZE;
+		const cellUnits = Math.ceil(bytes / 2 ** CELL_UNIT_SHIFT);
+		const cellSize = cellUnits * 2 ** CELL_UNIT_SHIFT;
+		const cursor = vm.cellCursors + (cellUnits - 1) * CELL_CURSOR_SIZE;
 		asm.addOffset64(ROW, VM, heapBase);
 		asm.load64(LOADED, ROW, cursor - heapBase);
 		asm.branchZero64(LOADED, true, miss);
@@ -7598,7 +7599,19 @@ function encode<Relocation>(
 		asm.store64(LOADED, ROW, cursor - heapBase);
 		asm.loadPair64(CELL, T2, ROW, cursor + CELL_CURSOR_BLOCK_OFFSET - heapBase);
 		asm.add64(CELL, CELL, T2);
-		asm.add64Shifted(CELL, CELL, T1, CELL_UNIT_SHIFT);
+		// Most sizes are a power of two, or the sum of two, which shifted additions multiply by.
+		const lowest = cellUnits & -cellUnits;
+		const step = Math.log2(cellUnits / lowest - 1);
+		const shift = CELL_UNIT_SHIFT + Math.log2(lowest);
+		if (cellUnits === lowest) asm.add64Shifted(CELL, CELL, T1, shift);
+		else if (Number.isInteger(step)) {
+			asm.add64Shifted(T1, T1, T1, step);
+			asm.add64Shifted(CELL, CELL, T1, shift);
+		} else {
+			asm.constant32(T2, cellSize);
+			asm.multiply32(T1, T1, T2);
+			asm.add64(CELL, CELL, T1);
+		}
 	};
 	/** A round distance into the VM, which one instruction adds. */
 	const heapBase = vm.cellCursors & ~0xfff;
