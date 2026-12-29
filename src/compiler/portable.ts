@@ -133,7 +133,11 @@ export function emitPortableFamily(
 	profile?: StageProfile,
 	preciseRoots = false,
 ): PortableFamily {
-	const plan = planFamily(module, name, inputs, { profile, keepCalls: true });
+	const plan = planFamily(module, name, inputs, {
+		profile,
+		keepCalls: true,
+		keepLoops: true,
+	});
 	// The image runs on what an entry promises, as machine code does.
 	checkEntries(plan);
 	const { ir, symbol, reported, callees } = plan;

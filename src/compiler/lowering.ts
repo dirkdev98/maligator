@@ -694,7 +694,8 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 				op === Op.IsEmpty ||
 				op === Op.IsNullish ||
 				op === Op.Resuming ||
-				op === Op.TypeofIs) &&
+				op === Op.TypeofIs ||
+				op === Op.IsView) &&
 			reads === 1 &&
 			ir.op[index + 1] === Op.Branch &&
 			ir.a[index + 1] === index
@@ -977,7 +978,14 @@ function planVersions(
 		const guessed = alloc.uint8(count);
 		for (let value = 0; value < count; value++) {
 			rep[value] = unboxedRep(ir, body, genericTypes, value);
-			if (int32[value] === 1 || types[value] !== genericTypes[value]) guessed[value] = 1;
+			// What a guard found of a view may have ended by what ran without guesses.
+			if (
+				int32[value] === 1 ||
+				types[value] !== genericTypes[value] ||
+				ir.op[value] === Op.ViewBase ||
+				ir.op[value] === Op.ViewLength
+			)
+				guessed[value] = 1;
 		}
 		const own = allocate(
 			ir,
@@ -1060,6 +1068,9 @@ function mayCallAt(
 		case Op.Branch:
 		case Op.Resuming:
 		case Op.Restore:
+		case Op.IsView:
+		case Op.ViewBase:
+		case Op.ViewLength:
 			return false;
 		case Op.ModuleInitialize:
 			return false;
@@ -2816,6 +2827,53 @@ function encode<Relocation>(
 		if (op === Op.Resuming) {
 			asm.loadFrame(T0, invocationSlot + 16);
 			finishImmediate("ne", 64, T0, 0, true);
+			return;
+		}
+		if (op === Op.IsView) {
+			const from = readBoxed(a, T0);
+			const state = ir.c[index] === 1 ? lengthState(a) : undefined;
+			/** Goes to `no` unless the operand is such a typed array. */
+			const unlessView = (no: Label) => {
+				if (ir.c[index] === 1 && state === undefined) {
+					asm.jump(no);
+					return;
+				}
+				requireCell(CELL, from, heapType.typedArray, no);
+				asm.load8(TAG, CELL, TYPED_ARRAY_INLINE_KIND_OFFSET);
+				asm.branch32Immediate("ne", TAG, b, no);
+				if (state !== undefined) {
+					cachedViewLength(state, no);
+					return;
+				}
+				asm.load64(WORD, CELL, TYPED_ARRAY_BUFFER_OFFSET);
+				asm.load64(WORD, WORD, ARRAY_BUFFER_DATA_OFFSET);
+				asm.branchZero64(WORD, true, no);
+				asm.load32(LOADED, CELL, TYPED_ARRAY_LENGTH_OFFSET);
+				asm.branchBit(LOADED, 31, true, no);
+			};
+			finish(
+				(holds, to) => {
+					if (!holds) {
+						unlessView(to);
+						return;
+					}
+					const no = asm.label();
+					unlessView(no);
+					asm.jump(to);
+					asm.bind(no);
+				},
+				(to) => {
+					const no = asm.label();
+					const answered = asm.label();
+					unlessView(no);
+					asm.constant64(to, Value.true);
+					asm.jump(answered);
+					asm.bind(no);
+					asm.constant64(to, Value.false);
+					asm.bind(answered);
+				},
+				true,
+			);
 			return;
 		}
 
@@ -5482,6 +5540,14 @@ function encode<Relocation>(
 				asm.jump(ready);
 			});
 		}
+		cachedViewLength(state, miss);
+	};
+	/**
+	 * LOADED = the length of the typed array in CELL, whose bounds are fixed, when the site
+	 * at `state` remembers that a receiver like it finds the intrinsic getter and the buffer
+	 * has its memory. Runs no code.
+	 */
+	const cachedViewLength = (state: number, miss: number) => {
 		stateAddress(ROW, state + SITE_CACHE_OFFSET);
 		asm.load8(TAG, ROW, CACHE_MODE_OFFSET);
 		asm.branch32Immediate("ne", TAG, CACHE_MODE_TYPED_ARRAY_LENGTH, miss);
@@ -5672,29 +5738,108 @@ function encode<Relocation>(
 			asm.jump(done);
 		});
 	};
-	/** Reads the element of `kind` at `at` from WORD. */
-	const loadElementOf = (index: number, kind: number, at: General) => {
+	/** Reads the element of `kind` at `at` from `base`. */
+	const loadElementOf = (index: number, kind: number, at: General, base = WORD) => {
 		if (kind === TypedArrayKind.float32 || kind === TypedArrayKind.float64) {
 			const to = defDouble(index);
-			asm.loadFloat(kind === TypedArrayKind.float64 ? 8 : 4, to, WORD, at);
+			asm.loadFloat(kind === TypedArrayKind.float64 ? 8 : 4, to, base, at);
 			resultDouble(index, to);
 			return;
 		}
-		asm.loadInteger(INTEGER_KINDS[kind]!, LOADED, WORD, at);
+		asm.loadInteger(INTEGER_KINDS[kind]!, LOADED, base, at);
 		integerResult(index, kind, LOADED);
 	};
-	/** Writes `value` as an element of `kind` at `at` from WORD. */
-	const storeElementOf = (kind: number, value: number, at: General, miss: number) => {
+	/** Writes `value` as an element of `kind` at `at` from `base`. */
+	const storeElementOf = (
+		kind: number,
+		value: number,
+		at: General,
+		miss: number,
+		base = WORD,
+	) => {
 		if (kind === TypedArrayKind.float32 || kind === TypedArrayKind.float64) {
 			const from = readNumber(value, D3, miss, LOADED);
-			asm.storeFloat(kind === TypedArrayKind.float64 ? 8 : 4, from, WORD, at);
+			asm.storeFloat(kind === TypedArrayKind.float64 ? 8 : 4, from, base, at);
 		} else if (kind === TypedArrayKind.clamped) {
 			asm.clampToUint8(LOADED, readNumber(value, D3, miss, LOADED));
-			asm.storeInteger(1, LOADED, WORD, at);
+			asm.storeInteger(1, LOADED, base, at);
 		} else {
 			const from = toInt32(value, LOADED, miss);
-			asm.storeInteger(elementBytes(kind) as 1 | 2 | 4, from, WORD, at);
+			asm.storeInteger(elementBytes(kind) as 1 | 2 | 4, from, base, at);
 		}
+	};
+	/** The site state of a read of the `length` of `view`, which the runtime fills. */
+	const lengthState = (view: number): number | undefined => {
+		for (let read = 0; read < ir.length; read++)
+			if (
+				ir.op[read] === Op.GetNamed &&
+				ir.a[read] === view &&
+				ir.names[ir.b[read]!] === "length"
+			)
+				return sites.state.get(read);
+		return undefined;
+	};
+	/** The register whose low word holds a `ViewLength`, which is an int32 in any form. */
+	const lengthWord = (length: number, temp: General): General => {
+		if (current.rep[length] === DOUBLE) {
+			asm.toInt32(temp, readDouble(length, D3, temp));
+			return temp;
+		}
+		return current.rep[length] === INT32
+			? readInt(length, temp)
+			: readBoxed(length, temp);
+	};
+	/**
+	 * A `ViewRead` or `ViewWrite`. Code that guesses came past the `IsView` of the array and
+	 * ran nothing since that could take the memory or move it, so an index below the
+	 * length has an element at the base. Any other access goes through the pack, which may
+	 * run code, so the version without guesses goes on after it.
+	 */
+	const emitViewAccess = (index: number, kind: number, start: number, count: number) => {
+		const writes = ir.op[index] === Op.ViewWrite;
+		const [view, key] = [ir.operands[start]!, ir.operands[start + 1]!];
+		const value = writes ? ir.operands[start + 2]! : -1;
+		const hints = start + (writes ? 3 : 2);
+		const base = ir.operands[hints]!;
+		const length = start + count > hints + 1 ? ir.operands[hints + 1]! : -1;
+		if (!current.guesses) {
+			if (writes) emitElementWrite(index, true, view, key, value);
+			else emitElementRead(index, view, key);
+			return;
+		}
+		const miss = asm.label();
+		const done = asm.label();
+		const at = elementIndex(key, miss);
+		// A read past the end gives `undefined`. A store there only converts its value, which
+		// does nothing for a Number.
+		if (length >= 0) {
+			const converts =
+				writes && current.rep[value] !== INT32 && current.rep[value] !== DOUBLE;
+			asm.branch32(
+				"hs",
+				at.reg,
+				lengthWord(length, LOADED),
+				writes && !converts ? done : miss,
+			);
+		}
+		const from = readBoxed(base, WORD);
+		if (writes) storeElementOf(kind, value, at.reg, miss, from);
+		else loadElementOf(index, kind, at.reg, from);
+		asm.bind(done);
+		later(() => {
+			asm.bind(miss);
+			boxedKey(at);
+			readInto(ARG1, view);
+			if (writes) {
+				readInto(ARG3, value);
+				callHelper(HELPERS.setElement);
+			} else {
+				stateAddress(ARG3, sites.state.get(index)!);
+				callHelper(HELPERS.getElement);
+			}
+			checkException();
+			exitTo(generic, index, RET);
+		});
 	};
 	/**
 	 * A `DataView` accessor on an attached, writable buffer of one size that no other thread
@@ -6007,6 +6152,54 @@ function encode<Relocation>(
 			resultBoxed(index, RET);
 			checkException();
 			asm.jump(done);
+		});
+	};
+	/** `object[key] = value`: Array and typed-array elements inline, anything else through the pack. */
+	const emitElementWrite = (
+		index: number,
+		strict: boolean,
+		a: number,
+		b: number,
+		c: number,
+	) => {
+		const object = readBoxed(a, ARG1);
+		const miss = asm.label();
+		const done = asm.label();
+		const key = elementIndex(b, miss);
+		const store = () => {
+			asm.move64(ARG1, object);
+			boxedKey(key);
+			readInto(ARG3, c);
+			callHelper(strict ? HELPERS.setElement : HELPERS.setElementSloppy);
+			checkException();
+			asm.jump(done);
+		};
+		const expected = current.guesses ? expectedView(ir, a) : -1;
+		if (expected >= 0) {
+			expectedTypedElement(index, object, key.reg, expected, miss);
+			storeElementOf(expected, c, key.reg, miss);
+			asm.bind(done);
+			later(() => {
+				asm.bind(miss);
+				store();
+			});
+			return;
+		}
+		const typed = mayBeTypedArray(a, b) ? asm.label() : miss;
+		arrayReceiver(a, object, typed);
+		requireElement(key.reg, miss, miss, true);
+		const value = readBoxed(c, ARG3);
+		requireNoMarking(miss);
+		if (mayBeHeap(c)) requireCarded(value, key.reg, miss);
+		asm.storeIndexed64(value, WORD, key.reg);
+		asm.bind(done);
+		later(() => {
+			if (typed !== miss) {
+				asm.bind(typed);
+				storeTypedElement(index, object, c, key.reg, miss, done);
+			}
+			asm.bind(miss);
+			store();
 		});
 	};
 	/** `object[key]`: Array and typed-array elements inline, anything else through the pack. */
@@ -6516,6 +6709,7 @@ function encode<Relocation>(
 			case Op.IsEmpty:
 			case Op.IsNullish:
 			case Op.TypeofIs:
+			case Op.IsView:
 				if (body.fused[index] === 0) emitComparison(index);
 				return;
 			case Op.Int32Of:
@@ -7097,7 +7291,19 @@ function encode<Relocation>(
 		const b = ir.b[index]!;
 		const c = ir.c[index]!;
 		switch (op) {
+			case Op.LengthRead:
 			case Op.GetNamed: {
+				if (op === Op.LengthRead && current.guesses) {
+					// The guard found the intrinsic getter, and nothing ran since that changes it.
+					const found = ir.c[index]!;
+					move(
+						{ value: found, at: locationOf(found), rep: current.rep[found]! },
+						{ value: index, at: locationOf(index), rep: current.rep[index]! },
+					);
+					return;
+				}
+				// In a `LengthRead` that column has what the guard found, not a hint.
+				const given = op === Op.LengthRead ? 0 : ir.c[index]!;
 				// Its only named reads are of the length.
 				if (isNeverBuilt(a)) {
 					asm.loadFrame(LOADED, argcSlot);
@@ -7167,7 +7373,7 @@ function encode<Relocation>(
 							: -1;
 				const builtinMember = ir.op[a] === Op.Global;
 				const specialized =
-					c >= 0 && (methodOf >= 0 || builtinMember || name === "length");
+					given >= 0 && (methodOf >= 0 || builtinMember || name === "length");
 				const loadOwnField = (fallback: number) => {
 					const load = () => {
 						const at = locationOf(index);
@@ -7185,10 +7391,10 @@ function encode<Relocation>(
 					load();
 				};
 				let leavesOpen = false;
-				if (c < 0) {
+				if (given < 0) {
 					branchUnlessAsMade(object, miss);
 					const to = defGeneral(index);
-					asm.constant64(to, Value.int32Tag | BigInt(~c));
+					asm.constant64(to, Value.int32Tag | BigInt(~given));
 					resultBoxed(index, to);
 				} else if (methodOf >= 0) {
 					if (methodOf === heapType.array)
@@ -7425,50 +7631,26 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.SetElement:
-			case Op.SetElementSloppy: {
-				const object = readBoxed(a, ARG1);
-				const miss = asm.label();
-				const done = asm.label();
-				const key = elementIndex(b, miss);
-				const store = () => {
-					asm.move64(ARG1, object);
-					boxedKey(key);
-					readInto(ARG3, c);
-					callHelper(
-						op === Op.SetElement ? HELPERS.setElement : HELPERS.setElementSloppy,
-					);
-					checkException();
-					asm.jump(done);
-				};
-				const expected = current.guesses ? expectedView(ir, a) : -1;
-				if (expected >= 0) {
-					expectedTypedElement(index, object, key.reg, expected, miss);
-					storeElementOf(expected, c, key.reg, miss);
-					asm.bind(done);
-					later(() => {
-						asm.bind(miss);
-						store();
-					});
-					return;
-				}
-				const typed = mayBeTypedArray(a, b) ? asm.label() : miss;
-				arrayReceiver(a, object, typed);
-				requireElement(key.reg, miss, miss, true);
-				const value = readBoxed(c, ARG3);
-				requireNoMarking(miss);
-				if (mayBeHeap(c)) requireCarded(value, key.reg, miss);
-				asm.storeIndexed64(value, WORD, key.reg);
-				asm.bind(done);
-				later(() => {
-					if (typed !== miss) {
-						asm.bind(typed);
-						storeTypedElement(index, object, c, key.reg, miss, done);
-					}
-					asm.bind(miss);
-					store();
-				});
+			case Op.SetElementSloppy:
+				emitElementWrite(index, op === Op.SetElement, a, b, c);
 				return;
-			}
+			case Op.ViewRead:
+			case Op.ViewWrite:
+				emitViewAccess(index, a, b, c);
+				return;
+			case Op.ViewBase:
+				asm.payload(CELL, readBoxed(a, T0));
+				asm.load64(WORD, CELL, TYPED_ARRAY_BUFFER_OFFSET);
+				asm.load32(LOADED, CELL, TYPED_ARRAY_BYTE_OFFSET);
+				asm.load64(WORD, WORD, ARRAY_BUFFER_DATA_OFFSET);
+				asm.add64Index(WORD, WORD, LOADED);
+				commitGeneral(index, WORD);
+				return;
+			case Op.ViewLength:
+				asm.payload(CELL, readBoxed(a, T0));
+				asm.load32(LOADED, CELL, TYPED_ARRAY_LENGTH_OFFSET);
+				integerResult(index, TypedArrayKind.int32, LOADED);
+				return;
 			case Op.Object:
 				emitObject(index, b, c);
 				return;

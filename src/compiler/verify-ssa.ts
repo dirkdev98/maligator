@@ -1,3 +1,4 @@
+import { TypedArrayKind } from "./abi.ts";
 import { BUILTINS } from "./builtins.ts";
 import { dominates, dominatorTree } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
@@ -204,7 +205,9 @@ const TABLE_OF_A = tableColumn([
 	["literal", [Op.Object]],
 ]);
 /** The same for `b`. */
-const TABLE_OF_B = tableColumn([["name", [Op.GetNamed, Op.SetNamed, Op.SetNamedSloppy]]]);
+const TABLE_OF_B = tableColumn([
+	["name", [Op.GetNamed, Op.LengthRead, Op.SetNamed, Op.SetNamedSloppy]],
+]);
 
 function tableColumn(
 	named: ReadonlyArray<
@@ -525,6 +528,31 @@ function verifyRule(
 			if (!inRange(a, BUILTINS.length) || c < BUILTINS[a]!.arity)
 				failure(ir, `v${index}: built-in ${a} with ${c} arguments`);
 			break;
+		case Op.IsView:
+			if (!inRange(b, TypedArrayKind.float64 + 1) || !inRange(c, 2))
+				failure(ir, `v${index}: test for a view of kind ${b}, with its length: ${c}`);
+			break;
+		// What a guard found answers only for the view it looked at.
+		case Op.LengthRead:
+			if (ir.op[c] !== Op.ViewLength || ir.a[c] !== a)
+				failure(ir, `v${index}: length of v${a} as v${c} found it`);
+			break;
+		case Op.ViewRead:
+		case Op.ViewWrite: {
+			const given = op === Op.ViewRead ? 3 : 4;
+			const view = ir.operands[b]!;
+			const base = ir.operands[b + given - 1]!;
+			const length = ir.operands[b + given]!;
+			if (
+				!inRange(a, TypedArrayKind.float64 + 1) ||
+				(c !== given && c !== given + 1) ||
+				ir.op[base] !== Op.ViewBase ||
+				ir.a[base] !== view ||
+				(c > given && (ir.op[length] !== Op.ViewLength || ir.a[length] !== view))
+			)
+				failure(ir, `v${index}: access to v${view} of kind ${a} with ${c} operands`);
+			break;
+		}
 		default:
 			break;
 	}

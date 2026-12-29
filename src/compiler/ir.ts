@@ -280,6 +280,44 @@ export const Op = {
 	 * its prototypes have the index, or what a plain read gives.
 	 */
 	PresentElement: 91,
+	/**
+	 * a: operand, b: a `TypedArrayKind`, c: one to ask about its `length` as well. Whether the
+	 * operand is a typed array of that kind whose bytes compiled code may access, over a
+	 * buffer that has its memory, with fewer than 2^31 elements. With `c`, reading its
+	 * `length` also has to find the intrinsic getter, as the site of some `GetNamed` of the
+	 * operand remembers it. Runs no code.
+	 */
+	IsView: 92,
+	/**
+	 * a: a typed array that an `IsView` on the way here held for. The address of its first
+	 * element, which is no value of the language. It holds until code of the program or a
+	 * built-in function runs: only those detach a buffer or move its bytes, and the
+	 * collector moves nothing.
+	 */
+	ViewBase: 93,
+	/** a: as for `ViewBase`. How many elements it has, which never changes. */
+	ViewLength: 94,
+	/**
+	 * a: a `TypedArrayKind`, b: first entry in `operands`: a typed array of that kind, a key,
+	 * the array's `ViewBase`, and unless the key is known to be an index below it, its
+	 * `ViewLength`, c: entry count. `array[key]`, as `GetElement` reads it. Code that guesses
+	 * reads the element at the base for a key that is an index, and leaves for the version
+	 * without guesses after any other read, since that may have run code that ends what the
+	 * base stands for. That version reads as `GetElement` does and ignores the base.
+	 */
+	ViewRead: 95,
+	/**
+	 * As `ViewRead`, with the value to store after the key. `array[key] = value` in strict
+	 * code, which ignores an index past the end.
+	 */
+	ViewWrite: 96,
+	/**
+	 * a: a typed array, b: the index of `length` in `names`, c: the array's `ViewLength`.
+	 * `array.length`, as `GetNamed` reads it. Code that guesses takes the `ViewLength`,
+	 * which an `IsView` that asked about the length found to be what the read gives. The
+	 * version without guesses reads as `GetNamed` does.
+	 */
+	LengthRead: 97,
 } as const;
 
 /** How a `Global` treats a name the global object lacks. */
@@ -321,7 +359,7 @@ export const BINARY_OPERATORS: Readonly<Record<string, OpCode>> = {
 };
 
 /** The highest operation code. */
-export const LAST_OP = Op.PresentElement;
+export const LAST_OP = Op.LengthRead;
 
 export const Suspension = {
 	await: 0,
@@ -720,6 +758,9 @@ export const TRAITS = (() => {
 		Op.TypeofIs,
 		Op.ModuleInitialize,
 		Op.Int32Of,
+		Op.IsView,
+		Op.ViewBase,
+		Op.ViewLength,
 	])
 		traits[op] = Trait.value;
 	for (const op of [
@@ -728,6 +769,7 @@ export const TRAITS = (() => {
 		Op.SetNamedSloppy,
 		Op.SetElement,
 		Op.SetElementSloppy,
+		Op.ViewWrite,
 	])
 		traits[op] = Trait.throws;
 	traits[Op.CaptureStore] = 0;
@@ -983,6 +1025,9 @@ export const OPERAND_SHAPE = (() => {
 		Op.Restore,
 		Op.TypeofIs,
 		Op.Int32Of,
+		Op.IsView,
+		Op.ViewBase,
+		Op.ViewLength,
 	])
 		shape[op] = A;
 	shape[Op.Closure] = shape[Op.IsCallee] = B;
@@ -992,6 +1037,7 @@ export const OPERAND_SHAPE = (() => {
 	shape[Op.GetElement] = shape[Op.PresentElement] = shape[Op.CodeUnit] = A | B;
 	shape[Op.UnitEq] = shape[Op.UnitNe] = A | B;
 	shape[Op.UnitElement] = A | B | C;
+	shape[Op.LengthRead] = A | C;
 	shape[Op.PropertyKey] = A | B;
 	shape[Op.SetElement] = shape[Op.SetElementSloppy] = A | B | C;
 	shape[Op.CallValue] = A | LIST;
@@ -1010,6 +1056,8 @@ export const OPERAND_SHAPE = (() => {
 		Op.ModuleInitialize,
 		Op.ModuleAssign,
 		Op.Suspend,
+		Op.ViewRead,
+		Op.ViewWrite,
 	])
 		shape[op] = LIST;
 	return shape;
@@ -1701,13 +1749,13 @@ export const CENSUS_CLASSES = (() => {
 		[FamilyFlag.objects, [Op.Object]],
 		[FamilyFlag.arrays, [Op.Array]],
 		[FamilyFlag.captures, [Op.Captures]],
-		[FamilyFlag.namedReads, [Op.GetNamed]],
+		[FamilyFlag.namedReads, [Op.GetNamed, Op.LengthRead]],
 		[FamilyFlag.namedWrites, [Op.SetNamed, Op.SetNamedSloppy]],
 		[
 			FamilyFlag.elementReads,
-			[Op.GetElement, Op.UnitElement, Op.PresentElement, Op.CodeUnit],
+			[Op.GetElement, Op.UnitElement, Op.PresentElement, Op.CodeUnit, Op.ViewRead],
 		],
-		[FamilyFlag.elementWrites, [Op.SetElement, Op.SetElementSloppy]],
+		[FamilyFlag.elementWrites, [Op.SetElement, Op.SetElementSloppy, Op.ViewWrite]],
 		[FamilyFlag.moduleReads, [Op.ModuleRead]],
 		[FamilyFlag.moduleWrites, [Op.ModuleInitialize, Op.ModuleAssign]],
 		[FamilyFlag.globals, [Op.Global, Op.SetGlobal]],

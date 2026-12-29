@@ -59,7 +59,16 @@ const OPERATIONS = (() => {
 		Op.Resuming,
 	])
 		effects[op] = NONE;
-	for (const op of [Op.CaptureRead, Op.Element, Op.Restore, Op.ResumeMode])
+	for (const op of [
+		Op.CaptureRead,
+		Op.Element,
+		Op.Restore,
+		Op.ResumeMode,
+		// Whether a buffer has its memory, and where, is state that only a call changes.
+		Op.IsView,
+		Op.ViewBase,
+		Op.ViewLength,
+	])
 		effects[op] = Effect.reads;
 	for (const [op, role] of [
 		[Op.String, "string"],
@@ -94,6 +103,10 @@ const OPERATIONS = (() => {
 		if (typeof row.returns === "number" && definesValue(op) && op !== Op.Captures)
 			kinds[op] = row.returns;
 	}
+	// An access that finds no element at the base does what the plain one does.
+	effects[Op.ViewRead] = effects[Op.GetElement]!;
+	effects[Op.ViewWrite] = effects[Op.SetElement]!;
+	effects[Op.LengthRead] = effects[Op.GetNamed]!;
 	// Assigning an uninitialized binding throws a new ReferenceError.
 	effects[Op.ModuleAssign] =
 		Effect.reads | Effect.throws | Effect.writes | Effect.collects;
@@ -157,6 +170,8 @@ const OPERATIONS = (() => {
 				Op.CallMethod,
 				Op.ModuleRead,
 				Op.CaptureRead,
+				Op.ViewRead,
+				Op.LengthRead,
 			],
 		],
 		[
@@ -168,6 +183,7 @@ const OPERATIONS = (() => {
 				Op.CodeUnit,
 				Op.Int32Of,
 				Op.ShiftRightUnsigned,
+				Op.ViewLength,
 			],
 		],
 		[
@@ -190,6 +206,7 @@ const OPERATIONS = (() => {
 				Op.UnitNe,
 				Op.IsCallee,
 				Op.TypeofIs,
+				Op.IsView,
 			],
 		],
 		[Type.undefined, [Op.Undefined, Op.ModuleInitialize, Op.ModuleAssign]],

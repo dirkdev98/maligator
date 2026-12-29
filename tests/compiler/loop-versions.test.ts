@@ -1,0 +1,143 @@
+import { expect, test } from "vitest";
+import { Op } from "../../src/compiler/ir.ts";
+import type { FamilyIr } from "../../src/compiler/ir.ts";
+import { planUse } from "./program.ts";
+
+const count = (ir: FamilyIr, ...ops: ReadonlyArray<number>) =>
+	ir.op.filter((op) => ops.includes(op)).length;
+
+/** How many loops of `use` got a fast version, by the guards that lead to one. */
+function versions(source: string): number {
+	const { ir } = planUse({ "main.js": source });
+	return new Set(
+		Array.from(ir.op.keys())
+			.filter((index) => ir.op[index] === Op.ViewBase)
+			.map((index) => ir.position[index]),
+	).size;
+}
+
+const filled = (body: string, before = "") => `export function use(n, given) {
+	const a = new Float64Array(n)
+	${before}
+	for (let i = 0; i < a.length; i++) { ${body} }
+	return a
+}`;
+
+test.each<readonly [string, source: string]>([
+	["reads and writes typed arrays", filled("a[i] = a[i] * 0.5 + i")],
+	["updates an element in place", filled("a[i] += 2; a[i]--")],
+	["builds a string", filled("text += a[i]", 'let text = ""')],
+	["leaves early", filled("if (a[i] > 3) break; if (a[i] < 0) continue; a[i] = 1")],
+	["stores what may be a Number", filled("a[i] = given")],
+	["compares with what may be a Number", filled("if (i < given) a[i] = 1")],
+	["adds to what may be a Number", filled("sum += a[i]", "let sum = given")],
+])("a loop that only %s gets a fast version", (_, source) => {
+	expect(versions(source)).toBe(1);
+});
+
+test.each<readonly [string, source: string]>([
+	["calls a function", filled("a[i] = given(i)")],
+	["stores a string", filled('a[i] = "at " + i')],
+	["reads a property of what it was given", filled("a[i] = given.size")],
+	["reads another property of the array", filled("a[i] = a.byteLength")],
+	["catches what it throws", filled("try { a[i] = i } catch { return i }")],
+	[
+		"reads an array of an unknown kind",
+		`export function use(a) {
+	let sum = 0
+	for (let i = 0; i < a.length; i++) sum += a[i]
+	return sum
+}`,
+	],
+	[
+		"waits",
+		`export async function use(n) {
+	const a = new Float64Array(n)
+	for (let i = 0; i < a.length; i++) a[i] = i
+	return a
+}`,
+	],
+	[
+		"is in a generator",
+		`export function* use(n) {
+	const a = new Float64Array(n)
+	for (let i = 0; i < a.length; i++) a[i] = i
+	yield a
+}`,
+	],
+])("a loop that %s runs as it is", (_, source) => {
+	expect(versions(source)).toBe(0);
+});
+
+test("the guard asks once whether a value from before the loop is a Number", () => {
+	const { ir } = planUse({ "main.js": filled("a[i] = given * i + given") });
+	expect(count(ir, Op.TypeofIs)).toBe(1);
+});
+
+test("a loop that assumed too much runs as it is, next to one that assumed nothing", () => {
+	expect(
+		versions(`export function use(n, given) {
+	const a = new Float64Array(n)
+	for (let i = 0; i < a.length; i++) a[i] = i
+	let last = given
+	for (let i = 0; i < a.length; i++) { if (i & 1) last = i; a[i] = last * 2 }
+	return a
+}`),
+	).toBe(1);
+});
+
+test("only the inner loop of two gets a fast version", () => {
+	const { ir } = planUse({
+		"main.js": `export function use(n) {
+	const a = new Float64Array(n * n)
+	for (let y = 0; y < n; y = y + 1 | 0) {
+		a[y] = y
+		for (let x = 0; x < a.length; x++) a[x] += y
+	}
+	return a
+}`,
+	});
+	expect(count(ir, Op.ViewBase)).toBe(1);
+	// The outer loop's store, and the inner loop's read and store as they were.
+	expect(count(ir, Op.GetElement, Op.SetElement)).toBe(3);
+});
+
+/** Per access of the fast version in `use`, in source order: whether it compares its key with the length. */
+function compared(source: string): ReadonlyArray<boolean> {
+	const { ir } = planUse({ "main.js": source });
+	return Array.from(ir.op.keys())
+		.filter((index) => ir.op[index] === Op.ViewRead || ir.op[index] === Op.ViewWrite)
+		.map((index) => ir.c[index]! > (ir.op[index] === Op.ViewRead ? 3 : 4));
+}
+
+test("an access below the length that the loop counts to compares nothing", () => {
+	expect(compared(filled("a[i] = a[i] + 1"))).toEqual([false, false]);
+});
+
+test("an access at another key compares it with the length", () => {
+	expect(compared(filled("a[i] = a[i + 1]"))).toEqual([true, false]);
+});
+
+test("a counter that may be negative or a fraction compares at every access", () => {
+	expect(
+		compared(`export function use(n) {
+	const a = new Float64Array(n)
+	for (let i = -1; i < a.length; i++) a[i] = i
+	for (let i = 0; i < a.length; i += 0.5) a[i] = i
+	return a
+}`),
+	).toEqual([true, true]);
+});
+
+test("the guard compares a limit from before the loop once for each array", () => {
+	const source = `export function use(n) {
+	const m = n | 0
+	const a = new Float64Array(m)
+	const b = new Int32Array(m)
+	for (let i = 0; i < m; i++) a[i] = b[i]
+	return a
+}`;
+	const { ir } = planUse({ "main.js": source });
+	expect(compared(source)).toEqual([false, false]);
+	expect(count(ir, Op.Le)).toBe(2);
+});

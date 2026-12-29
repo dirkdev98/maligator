@@ -740,7 +740,14 @@ export function inferInt32(
 
 /** Whether `op` can be a read of binary data, which `expectedRange` knows about. */
 function isRead(op: number): boolean {
-	return op === Op.GetElement || op === Op.CallMethod || op === Op.GetNamed;
+	return (
+		op === Op.GetElement ||
+		op === Op.CallMethod ||
+		op === Op.GetNamed ||
+		op === Op.ViewRead ||
+		op === Op.ViewLength ||
+		op === Op.LengthRead
+	);
 }
 
 /** Whether what a read of binary data is expected to give can be kept as an int32. */
@@ -1861,7 +1868,10 @@ function resultCertain(ir: FamilyIr, call: number): boolean {
  */
 export function speculatesResult(ir: FamilyIr, index: number): boolean {
 	const op = ir.op[index];
-	if (op === Op.MathCall) return true;
+	// A store at a base leaves for the other version as a read does, with nothing to give.
+	if (op === Op.MathCall || op === Op.ViewWrite) return true;
+	// The length of what an `IsView` held for is a Number in every version.
+	if (op === Op.ViewLength) return false;
 	if (isRead(op!)) return expectedRange(ir, index) !== undefined;
 	if (!isGuardedCall(op!)) return false;
 	const callee = ir.callees[ir.a[index]!]!;
@@ -1874,6 +1884,7 @@ export function guessesResults(ir: FamilyIr): boolean {
 		lacksFamilyFlag(ir, FamilyFlag.mathCalls) &&
 		lacksFamilyFlag(ir, FamilyFlag.guards) &&
 		lacksFamilyFlag(ir, FamilyFlag.elementReads) &&
+		lacksFamilyFlag(ir, FamilyFlag.elementWrites) &&
 		lacksFamilyFlag(ir, FamilyFlag.namedReads) &&
 		lacksFamilyFlag(ir, FamilyFlag.methodCalls)
 	)
@@ -1956,6 +1967,8 @@ export function typeOf(
 			return BUILTINS[ir.a[index]!]!.returns;
 		case Op.GetElement:
 		case Op.CallMethod:
+		case Op.ViewRead:
+		case Op.LengthRead:
 			return speculate && expectedRange(ir, index) !== undefined ? NUMBER : ANY;
 		case Op.Call:
 			return returnedKinds(ir, index);

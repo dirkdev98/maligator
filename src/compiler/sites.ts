@@ -96,7 +96,11 @@ export function layoutSites(
 	const reads: Array<number> = [];
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
-		const named = op === Op.GetNamed || op === Op.SetNamed || op === Op.SetNamedSloppy;
+		const named =
+			op === Op.GetNamed ||
+			op === Op.LengthRead ||
+			op === Op.SetNamed ||
+			op === Op.SetNamedSloppy;
 		if (named || op === Op.Global || op === Op.SetGlobal) {
 			offsets.set(index, size);
 			state.set(index, siteCount * SITE_SIZE);
@@ -108,6 +112,7 @@ export function layoutSites(
 			siteCount++;
 		} else if (
 			op === Op.GetElement ||
+			op === Op.ViewRead ||
 			op === Op.UnitElement ||
 			(op === Op.Runtime &&
 				(ir.a[index] === INSTANCE_OF || ir.a[index] === NEW_RECEIVER)) ||

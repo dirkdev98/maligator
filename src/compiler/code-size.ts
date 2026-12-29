@@ -38,7 +38,19 @@ for (const [bytes, ops] of [
 			Op.IsCallee,
 		],
 	],
-	[8, [Op.Param, Op.This, Op.Jump, Op.CaptureRead, Op.Element, Op.Restore]],
+	[
+		8,
+		[
+			Op.Param,
+			Op.This,
+			Op.Jump,
+			Op.CaptureRead,
+			Op.Element,
+			Op.Restore,
+			Op.ViewLength,
+			Op.LengthRead,
+		],
+	],
 	[
 		32,
 		[
@@ -53,10 +65,11 @@ for (const [bytes, ops] of [
 			Op.Throw,
 			Op.Captures,
 			Op.Exception,
+			Op.ViewBase,
 		],
 	],
 	[64, [Op.BuiltinCall]],
-	[96, [Op.Branch, Op.CaptureStore, Op.ModuleRead]],
+	[96, [Op.Branch, Op.CaptureStore, Op.ModuleRead, Op.IsView, Op.ViewRead, Op.ViewWrite]],
 	[144, [Op.GetNamed, Op.GuardedCallValue, Op.GuardedCallMethod, Op.CodeUnit]],
 	[176, [Op.SetNamed, Op.SetNamedSloppy, Op.Not, Op.PresentElement]],
 	[560, [Op.GetElement, Op.SetElement, Op.SetElementSloppy, Op.UnitElement]],

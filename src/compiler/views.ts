@@ -92,6 +92,7 @@ export function dataViewAccess(
 export function expectedElement(ir: FamilyIr, index: number): number {
 	const op = ir.op[index];
 	if (op === Op.GetElement) return expectedView(ir, ir.a[index]!);
+	if (op === Op.ViewRead) return ir.a[index]!;
 	if (op !== Op.CallMethod) return -1;
 	const access = namedAccess(ir, index);
 	return access === undefined || access.writes ? -1 : access.kind;
@@ -129,7 +130,9 @@ export function readsViewLength(ir: FamilyIr, index: number): boolean {
  * undefined for any other operation. An element that need not be an integer has no bounds.
  */
 export function expectedRange(ir: FamilyIr, index: number): Range | undefined {
-	if (readsViewLength(ir, index)) return LENGTHS;
+	const op = ir.op[index];
+	if (readsViewLength(ir, index) || op === Op.ViewLength || op === Op.LengthRead)
+		return LENGTHS;
 	const kind = expectedElement(ir, index);
 	return kind < 0 ? undefined : (RANGES[kind] ?? REALS);
 }
@@ -149,6 +152,13 @@ export function expectedStore(
 		return kind < 0 || value === ir.a[index] || value === ir.b[index]
 			? undefined
 			: { value, kind };
+	}
+	if (op === Op.ViewWrite) {
+		const first = ir.b[index]!;
+		const value = ir.operands[first + 2]!;
+		return value === ir.operands[first] || value === ir.operands[first + 1]
+			? undefined
+			: { value, kind: ir.a[index]! };
 	}
 	if (op !== Op.CallMethod) return undefined;
 	const access = namedAccess(ir, index);
