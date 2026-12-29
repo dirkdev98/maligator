@@ -121,6 +121,7 @@ import {
 	functionMentions,
 	moduleMentions,
 	moduleReach,
+	initialView,
 	valueKinds,
 } from "./module-facts.ts";
 import type { FirstReadsItem, InertReads, Mentions } from "./module-facts.ts";
@@ -978,6 +979,7 @@ export function* lowerModuleSteps(
 	const cells = new Map<number, ModuleCell>();
 	const targets = new Map<number, ModuleTarget>();
 	const kinds = new Map<string, number>();
+	const views = new Map<string, number>();
 	for (const item of declarations) {
 		if (!item.initialized || item.pattern !== undefined || !single.has(item.name))
 			continue;
@@ -997,6 +999,8 @@ export function* lowerModuleSteps(
 				input,
 			),
 		);
+		const view = initialView(reader, item.from, item.to, (name) => !scope.has(name));
+		if (view >= 0) views.set(item.name, view);
 	}
 	// A `var` gets its cell where it is declared first, which can be in a block or a loop.
 	const cellItems =
@@ -1047,6 +1051,7 @@ export function* lowerModuleSteps(
 					(kind === LocalKind.variable || !writes.has(name))),
 			...(filled(name) ? { filled: true } : {}),
 			...(known === ANY ? {} : { kinds: known }),
+			...(views.has(name) ? { view: views.get(name) } : {}),
 			...(tableOf.has(name) ? { name: tableOf.get(name) } : {}),
 			...(binding.kind === "function" ? { family: binding.family } : {}),
 		};

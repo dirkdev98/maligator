@@ -1,5 +1,5 @@
 import { DATA_VIEW_CALLBACKS, TypedArrayKind } from "./abi.ts";
-import { Op } from "./ir.ts";
+import { cellView, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
 import { Type } from "./value-types.ts";
@@ -24,13 +24,46 @@ const KINDS: Readonly<Record<string, number>> = {
 	Float64Array: TypedArrayKind.float64,
 };
 
+/** The `TypedArrayKind` of the arrays that the global constructor `name` makes, or -1. */
+export function viewNamed(name: string): number {
+	return Object.hasOwn(KINDS, name) ? KINDS[name]! : -1;
+}
+
+/** Whether a typed array constructor makes an array of its kind with its method `name`. */
+export function makesView(name: string): boolean {
+	return name === "from" || name === "of";
+}
+
+/** Methods of a typed array that give one of the same kind. */
+const SAME_KIND: ReadonlySet<string> = new Set([
+	"copyWithin",
+	"fill",
+	"filter",
+	"map",
+	"reverse",
+	"slice",
+	"sort",
+	"subarray",
+	"toReversed",
+	"toSorted",
+	"with",
+]);
+
 /** The `TypedArrayKind` of the array that a value most likely is, or -1. */
 export function expectedView(ir: FamilyIr, value: number): number {
-	if (ir.op[value] !== Op.Runtime || ir.a[value] !== CONSTRUCT) return -1;
-	const constructor = ir.operands[ir.b[value]!]!;
-	if (ir.op[constructor] !== Op.Global) return -1;
-	const name = ir.names[ir.a[constructor]!]!;
-	return Object.hasOwn(KINDS, name) ? KINDS[name]! : -1;
+	const op = ir.op[value];
+	const made = (constructor: number) =>
+		ir.op[constructor] === Op.Global ? viewNamed(ir.names[ir.a[constructor]!]!) : -1;
+	if (op === Op.Runtime)
+		return ir.a[value] === CONSTRUCT ? made(ir.operands[ir.b[value]!]!) : -1;
+	if (op === Op.ModuleRead) return cellView(ir.c[value]!);
+	if (op !== Op.CallMethod) return -1;
+	const method = ir.a[value]!;
+	if (ir.op[method] !== Op.GetNamed) return -1;
+	const name = ir.names[ir.b[method]!]!;
+	const receiver = ir.a[method]!;
+	if (makesView(name)) return made(receiver);
+	return SAME_KIND.has(name) ? expectedView(ir, receiver) : -1;
 }
 
 export interface DataViewAccess {

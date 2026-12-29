@@ -6,6 +6,7 @@ import type { ModuleReach, ReachUse } from "../module-graph.ts";
 import { IMMUTABLE_GLOBALS, isImmutableGlobal } from "../module-names.ts";
 import type { ModuleBinding } from "../module-names.ts";
 import { ANY, Type } from "../value-types.ts";
+import { makesView, viewNamed } from "../views.ts";
 import {
 	BodyFlag,
 	BodyReader,
@@ -433,6 +434,31 @@ export function valueKinds(
 				return ANY;
 		}
 	}
+}
+
+/**
+ * The `TypedArrayKind` of the array that an initializer makes with a constructor that
+ * `isGlobal` finds unbound, or -1. Its callee comes first and the call last.
+ */
+export function initialView(
+	reader: BodyReader,
+	from: number,
+	to: number,
+	isGlobal: (name: string) => boolean,
+): number {
+	if (from >= to) return -1;
+	const call = moduleOpAt(reader, to - 1);
+	if (call === HirOp.CallMethod) {
+		if (
+			moduleOpAt(reader, from + 1) !== HirOp.PeekNamed ||
+			!makesView(reader.name(reader.operand))
+		)
+			return -1;
+	} else if (call !== HirOp.Construct) return -1;
+	const callee = moduleOpAt(reader, from);
+	if (callee !== HirOp.ReadBinding && callee !== HirOp.CalleeBinding) return -1;
+	const name = reader.bindingName(reader.operand);
+	return isGlobal(name) ? viewNamed(name) : -1;
 }
 
 const MAKE_OBJECTS = new Set(["assign", "create", "entries", "fromEntries", "keys"]);

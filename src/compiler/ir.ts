@@ -1025,8 +1025,12 @@ export function isModuleBinding(op: number): boolean {
 
 const SETTLED_CELL = 1 << 30;
 const FILLED_CELL = 1 << 29;
-/** Above the largest slot, for which the row of a module body has 17 bits. */
+/** The largest slot takes as many bits, which is what the row of a module body has for it. */
+const CELL_SLOT_BITS = 17;
 const CELL_KINDS_SHIFT = 20;
+/** Of one more than the kind of a typed array: the low bits below the kinds, and the last above. */
+const CELL_VIEW_LOW_BITS = CELL_KINDS_SHIFT - CELL_SLOT_BITS;
+const CELL_VIEW_HIGH = 1 << 28;
 
 /** What is known of a module cell besides its slot. */
 export interface CellFacts {
@@ -1043,6 +1047,8 @@ export interface CellFacts {
 	readonly filled?: boolean | undefined;
 	/** The `Type` bits of what it gets, without the `undefined` of an empty one. */
 	readonly kinds?: number | undefined;
+	/** The `TypedArrayKind` of the array that its declaration most likely gives it. */
+	readonly view?: number | undefined;
 }
 
 /**
@@ -1051,10 +1057,12 @@ export interface CellFacts {
  */
 export function moduleCell(
 	slot: number,
-	{ hoisted, settled, filled, kinds = ANY }: CellFacts,
+	{ hoisted, settled, filled, kinds = ANY, view = -1 }: CellFacts,
 ): number {
 	const cell =
 		slot |
+		(((view + 1) & ((1 << CELL_VIEW_LOW_BITS) - 1)) << CELL_SLOT_BITS) |
+		((view + 1) >> CELL_VIEW_LOW_BITS === 0 ? 0 : CELL_VIEW_HIGH) |
 		(settled ? SETTLED_CELL : 0) |
 		(filled ? FILLED_CELL : 0) |
 		((ANY & ~kinds) << CELL_KINDS_SHIFT);
@@ -1080,6 +1088,13 @@ export function cellKinds(cell: number): number {
 	return cell < 0 && !isFilledCell(cell) ? kinds | Type.undefined : kinds;
 }
 
+/** The `TypedArrayKind` of the array that the cell most likely holds, or -1. */
+export function cellView(cell: number): number {
+	const bits = cellBits(cell);
+	const low = (bits >> CELL_SLOT_BITS) & ((1 << CELL_VIEW_LOW_BITS) - 1);
+	return (low | ((bits & CELL_VIEW_HIGH) === 0 ? 0 : 1 << CELL_VIEW_LOW_BITS)) - 1;
+}
+
 /** Encodes the kinds the maker can store, with zero reserved for an unrestricted read. */
 export function captureKindMask(kinds: number): number {
 	return kinds === 0 ? 0 : ANY & ~kinds;
@@ -1095,7 +1110,7 @@ export function isDeclaredCell(cell: number): boolean {
 }
 
 export function cellSlot(cell: number): number {
-	return cellBits(cell) & ((1 << CELL_KINDS_SHIFT) - 1);
+	return cellBits(cell) & ((1 << CELL_SLOT_BITS) - 1);
 }
 
 /** The same cell as the runtime takes it, which doesn't know about settled ones. */

@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { TypedArrayKind } from "../../src/compiler/abi.ts";
 import { ARRAY_VIEW, Op, ViewTest } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { layoutSites } from "../../src/compiler/sites.ts";
@@ -362,6 +363,49 @@ test.each<readonly [string, body: string, tests: number]>([
 ])("each turn of a fast version tests the shape of an object %s", (_, body, tests) => {
 	const { ir } = planUse({ "main.js": overRows(body) });
 	expect(count(ir, Op.Fields)).toBe(tests);
+});
+
+/** Of each element that the fast versions in `use` read: what kind of array they take it from. */
+function viewsRead(source: string): ReadonlyArray<number> {
+	const { ir } = planUse({ "main.js": source });
+	return Array.from(ir.op.keys())
+		.filter((index) => ir.op[index] === Op.ViewRead)
+		.map((index) => ir.a[index]!);
+}
+
+const reads = (before: string) => `export function use(a, n, given) {
+	${before}
+	let sum = 0
+	for (let i = 0; i < n; i++) sum += view[i]
+	return sum
+}`;
+
+test.each<readonly [string, source: string]>([
+	["a constructor makes", reads("const view = new Uint32Array(given)")],
+	["a constructor makes of other values", reads("const view = Uint32Array.from(given)")],
+	[
+		"a constructor makes of its arguments",
+		reads("const view = Uint32Array.of(n, given)"),
+	],
+	[
+		"a method gives of another one",
+		reads("const view = new Uint32Array(n).fill(given).subarray(1)"),
+	],
+	["a variable of the module holds", `const view = new Uint32Array(8)\n${reads("")}`],
+	[
+		"a variable of the module holds, made of other values",
+		`const view = Uint32Array.from([1, 2])\n${reads("")}`,
+	],
+])("a fast version reads elements of the kind of typed array that %s", (_, source) => {
+	expect(viewsRead(source)).toEqual([TypedArrayKind.uint32]);
+});
+
+test("a class that has the name of a typed array says nothing about elements", () => {
+	expect(
+		viewsRead(
+			`class Uint32Array extends Array {}\nconst view = Uint32Array.of(1, 2)\n${reads("")}`,
+		),
+	).toEqual([ARRAY_VIEW]);
 });
 
 test("a read of a field in a fast version asks the site of the read it copies", () => {

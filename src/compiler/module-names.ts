@@ -34,6 +34,8 @@ export type ModuleBinding =
 			readonly settled?: boolean;
 			readonly filled?: boolean;
 			readonly kinds?: number;
+			/** The kind of typed array that it most likely holds. */
+			readonly view?: number | undefined;
 			readonly family?: string;
 	  };
 
@@ -94,6 +96,7 @@ export function projectModuleTarget(
 					settled: binding.settled,
 					filled: binding.filled,
 					kinds: binding.kinds,
+					view: binding.view,
 				},
 				mutable: binding.mutable,
 				declaredName: binding.name,
