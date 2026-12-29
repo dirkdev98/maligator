@@ -5459,9 +5459,9 @@ static MalValue mal_vm_op_load_property_ic_impl(
 
 /*
  * Dictionary receivers addressed by varying string keys defeat per-site caches.
- * A STRING probe of the own table is exact for these keys: canonical index
- * strings live in INDEX rows, so they miss here and keep the generic path, as do
- * accessors, absent keys and every non-dictionary receiver.
+ * A STRING probe of the own table answers data hits without atomizing the query.
+ * A miss is conclusive with a null prototype and no numeric rows. Otherwise
+ * the general lookup may find an inherited property or normalize an index key.
  */
 static MalTable *mal_vm_dictionary_receiver_table(MalValue object_value, MalValue key_value) {
     if (!mal_value_is_string(key_value) ||
@@ -5473,15 +5473,27 @@ static MalTable *mal_vm_dictionary_receiver_table(MalValue object_value, MalValu
         ? mal_object_overflow(object) : nullptr;
 }
 
-bool mal_vm_dictionary_try_read(MalValue object_value, MalValue key_value, MalValue *out) {
-    MalTable *table = mal_vm_dictionary_receiver_table(object_value, key_value);
-    if (table == nullptr) return false;
+static __attribute__((noinline)) bool mal_vm_dictionary_read_string(
+    const MalObject *object, MalValue key_value, MalValue *out, const MalTable *table
+) {
     MalPropertyRead read = mal_property_read(
         table, (MalKey) {.kind = MAL_KEY_STRING, .value = key_value});
-    if (read.kind != MAL_PROPERTY_READ_DATA) return false;
-    MAL_PERF_COUNT(ic_load_dictionary_direct_hits);
-    *out = read.value;
+    if (read.kind == MAL_PROPERTY_READ_DATA) {
+        MAL_PERF_COUNT(ic_load_dictionary_direct_hits);
+        *out = read.value;
+        return true;
+    }
+    if (read.kind != MAL_PROPERTY_READ_MISSING || table->index_keys ||
+        mal_object_prototype(object) != nullptr) return false;
+    *out = MAL_VALUE_UNDEFINED;
     return true;
+}
+
+bool mal_vm_dictionary_try_read(MalValue object_value, MalValue key_value, MalValue *out) {
+    const MalTable *table = mal_vm_dictionary_receiver_table(object_value, key_value);
+    // Ordinary layouts return before setting up the table probe's argument or frame.
+    if (table == nullptr) return false;
+    return mal_vm_dictionary_read_string(mal_value_to_object(object_value), key_value, out, table);
 }
 
 // Out of line with the rooted slow path, which would otherwise give the stub hits a frame.

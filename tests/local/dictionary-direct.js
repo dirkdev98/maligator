@@ -28,7 +28,11 @@ for (let round = 0; round < 64; round++) {
 }
 for (const key of keys) sum += read(dictionary, key);
 check("dictionary read/write totals", sum === 96 * 64 + (95 * 96) / 2);
-check("missing dictionary key", read(dictionary, "absent") === undefined);
+const missing = ["ab", "sent"].join("");
+check("missing dictionary key", read(dictionary, missing) === undefined);
+Object.setPrototypeOf(dictionary, { absent: 32 });
+check("dictionary miss follows a new prototype", read(dictionary, missing) === 32);
+Object.setPrototypeOf(dictionary, null);
 
 const accessorLog = [];
 Object.defineProperty(dictionary, "computed", {
@@ -81,7 +85,7 @@ check(
 	read(child, keys[6]) === 600 && read(prototype, keys[6]) === 6,
 );
 
-const indexed = fill({});
+const indexed = fill(Object.create(null));
 write(indexed, "7", "index");
 write(indexed, "4294967295", "string");
 check("index string key", indexed[7] === "index" && read(indexed, "7") === "index");

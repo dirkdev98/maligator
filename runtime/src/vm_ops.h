@@ -3140,7 +3140,7 @@ static inline MalStubAnswer mal_vm_stub_find(const MalVm *vm, MalValue object_va
         vm, object, key, &vm->property_stub[mal_stub_hash(object->shape, key)]);
 }
 
-/** The data property `key` of a plain object that keeps all its properties in a table. */
+/** A data hit or proven absence on a plain object that keeps its properties in a table. */
 bool mal_vm_dictionary_try_read(MalValue object_value, MalValue key_value, MalValue *out);
 
 /** Lets the shared stub answer for a name of `object` from now on, if a row can say it. */
