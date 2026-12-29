@@ -1706,11 +1706,26 @@ static void mal_gc_place_swept_block(MalHeap *heap, MalGcBlock *block, bool free
     }
 }
 
+/* The mark already removed survivors. Deferred owners keep their finalizable bits,
+ * and every cell returned here has none, so the three bitmaps suffice for the sweep. */
+static void mal_heap_sweep_minor_words(MalGcBlock *block, usize *freed, usize *deferred) {
+    for (usize word = 0; word < MAL_GC_BLOCK_WORDS; word++) {
+        u64 dead = block->young_cells[word];
+        u64 owners = dead & block->finalizable[word];
+        u64 available = dead ^ owners;
+        block->young_cells[word] = owners;
+        block->free_cells[word] |= available;
+        *freed += (usize) __builtin_popcountll(available);
+        *deferred += (usize) __builtin_popcountll(owners);
+    }
+}
+
 void mal_heap_sweep_minor(MalHeap *heap, MalHeapFinalizeFn finalize) {
     mal_heap_retire_cursors(heap);
     heap->epoch++;
     // Observers of every death expect to see it at the collection.
     bool defer = !mal_heap_finalizes_every_dead_cell(heap);
+    bool bulk = defer && !heap->poison_on_free;
     MalGcBlock *block = heap->young_blocks;
     heap->young_blocks = nullptr;
     while (block != nullptr) {
@@ -1718,18 +1733,22 @@ void mal_heap_sweep_minor(MalHeap *heap, MalHeapFinalizeFn finalize) {
         block->on_young = 0;
         block->next_young = nullptr;
         // Marking cleared each survivor's young bit, so the bits left are the dead.
-        usize dead_count = 0;
+        usize freed_cells = 0;
         usize deferred = 0;
-        for (usize word = 0; word < MAL_GC_BLOCK_WORDS; word++) {
-            u64 dead = block->young_cells[word];
-            if (dead == 0) continue;
-            u64 owners = defer ? dead & block->finalizable[word] : 0;
-            // Owners stay in young_cells until mal_heap_sweep_deferred finalizes them.
-            block->young_cells[word] = owners;
-            if (dead != owners) mal_heap_settle_dead(heap, block, word, dead & ~owners, finalize);
-            dead_count += (usize) __builtin_popcountll(dead);
-            deferred += (usize) __builtin_popcountll(owners);
+        if (bulk) {
+            mal_heap_sweep_minor_words(block, &freed_cells, &deferred);
+        } else {
+            for (usize word = 0; word < MAL_GC_BLOCK_WORDS; word++) {
+                u64 dead = block->young_cells[word];
+                if (dead == 0) continue;
+                u64 owners = defer ? dead & block->finalizable[word] : 0;
+                block->young_cells[word] = owners;
+                if (dead != owners) mal_heap_settle_dead(heap, block, word, dead ^ owners, finalize);
+                freed_cells += (usize) __builtin_popcountll(dead ^ owners);
+                deferred += (usize) __builtin_popcountll(owners);
+            }
         }
+        usize dead_count = freed_cells + deferred;
         usize young = block->young_count;
         block->young_count = 0;
         if (heap->gc_stats) {
@@ -1738,7 +1757,7 @@ void mal_heap_sweep_minor(MalHeap *heap, MalHeapFinalizeFn finalize) {
         }
         if (dead_count > young) abort();
         // Deferred owners keep occupying their cells until they are finalized.
-        usize freed = (dead_count - deferred) * block->cell_size;
+        usize freed = freed_cells * block->cell_size;
         if (heap->current_usage.managed_owned_bytes < freed) abort();
         heap->current_usage.managed_owned_bytes -= freed;
         usize survivors = young - dead_count;
