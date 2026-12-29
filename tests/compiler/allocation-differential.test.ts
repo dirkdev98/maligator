@@ -1148,17 +1148,22 @@ console.log(returned(from + 1), thrown(from + 2), left(from + 3));
 				for (const buffer of buffers()) if (buffer === given) break;
 				return live();
 			}
+			function searched(make) {
+				for (const buffer of make()) if (buffer === null) break;
+				return live();
+			}
+			const search = () => searched(() => [new ArrayBuffer(8 << 20), null]);
 			function pattern() {
 				const [{ byteLength }] = buffers();
 				return live();
 			}
-			console.log([finished(), left(), compared(live), pattern()].map((count) => count < 3).join());
+			console.log([finished(), left(), compared(live), Math.min(search(), search(), search()), pattern()].map((count) => count < 3).join());
 		`);
 		const native = path.join(space.root, "app");
 		await buildNative(space, native);
 		// A register may still hold the last buffer that was read.
 		expect(run(native, [], { MAL_HOST_GC: "1" })).toEqual({
-			stdout: "true,true,true,true\n",
+			stdout: "true,true,true,true,true\n",
 			status: 0,
 			signal: null,
 		});

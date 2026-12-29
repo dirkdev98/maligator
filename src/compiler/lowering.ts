@@ -264,8 +264,9 @@ import {
 	guessesResults,
 	Integer,
 	isInt32Operator,
-	kindsIn,
+	kindsAt,
 	leastCounts,
+	mayGiveBigInt,
 	speculatesResult,
 } from "./types.ts";
 import type { CountFact } from "./types.ts";
@@ -548,21 +549,6 @@ interface Plan {
 	 * more about, so that a version which found otherwise needs code of its own there.
 	 */
 	readonly apart?: Uint8Array;
-}
-
-/**
- * The kinds that a value of these `types` can have where operation `index` reads it. The code
- * of that operation may go by them. How a value is kept can't, as that is the same everywhere.
- */
-function kindsAt(
-	analysis: FamilyAnalysis,
-	types: Uint8Array,
-	value: number,
-	index: number,
-): number {
-	return analysis.proofs.testsKinds
-		? kindsIn(analysis, value, types[value]!, analysis.blockOf[index]!)
-		: types[value]!;
 }
 
 /**
@@ -921,26 +907,12 @@ function planVersions(
 	// The answer is shared with the other consumers, and the loop below adds to it.
 	const hazards = alloc.uint8(count);
 	hazards.set(exits);
-	// A bitwise operator's helper returns a BigInt for an operand whose ToNumeric is
-	// one, which only an object or a BigInt can produce; `>>>` throws for it instead.
-	const mayBeBigInt = (value: number, index: number) =>
-		integers[value] === Integer.none &&
-		!isConstant(ir.op[value]!) &&
-		(kindsAt(analysis, types, value, index) & (Type.object | Type.bigint)) !== 0;
-	for (let value = 0; value < count; value++) {
-		const op = ir.op[value]!;
+	for (let value = 0; value < count; value++)
 		if (
-			integers[value] === Integer.none ||
-			!isInt32Operator(op) ||
-			op === Op.ShiftRightUnsigned
-		)
-			continue;
-		if (
-			mayBeBigInt(ir.a[value]!, value) ||
-			(op !== Op.BitNot && mayBeBigInt(ir.b[value]!, value))
+			integers[value] !== Integer.none &&
+			mayGiveBigInt(analysis, types, integers, value)
 		)
 			hazards[value]! |= Hazard.bigint;
-	}
 	const firstRep = alloc.uint8(count);
 	const doublesRep = alloc.uint8(count);
 	for (let value = 0; value < count; value++) {
@@ -2368,28 +2340,45 @@ function encode<Relocation>(
 	/** The frame offset of a word of an iterator record that is in the frame. */
 	const recordWord = (record: number, word: number) =>
 		regionBase + regions.get(record)! + word * 8;
+	/** Where the elements of each value are, in the fast versions of the loops over it. */
+	let elementsOf: Map<number, Array<number>> | undefined;
 	/**
-	 * The iterable of a record, if the operation at `index` is the last that could need it and
-	 * nothing else took its home since, or -1. The fast version of a loop reads it all along.
+	 * What the frame still has of the iterable of a record once the operation at `index`, the
+	 * last that could need it, is done: that value and where its elements are, unless something
+	 * else took its home since. The fast version of a loop reads both all along.
 	 */
-	const leftBehind = (record: number, index: number): number => {
+	const leftBehind = (record: number, index: number): ReadonlyArray<number> => {
 		const iterable = ir.operands[ir.b[record]!]!;
-		const at = locationOf(iterable);
-		if (live.end[iterable]! <= 2 * record || at === NO_LOCATION || at >= DOUBLE_BASE)
-			return -1;
-		const isHome = (value: number) =>
-			locationOf(value) === at && (at !== IN_SLOT || slot(value) === slot(iterable));
-		return liveAcross(2 * index + 1).some(isHome) ? -1 : iterable;
+		if (elementsOf === undefined) {
+			elementsOf = new Map();
+			for (let base = 0; base < ir.length; base++) {
+				if (ir.op[base] !== Op.ViewBase) continue;
+				const known = elementsOf.get(ir.a[base]!);
+				if (known === undefined) elementsOf.set(ir.a[base]!, [base]);
+				else known.push(base);
+			}
+		}
+		const after = liveAcross(2 * index + 1);
+		const isLeft = (value: number) => {
+			const at = locationOf(value);
+			if (at === NO_LOCATION || at >= DOUBLE_BASE) return false;
+			const isHome = (other: number) =>
+				locationOf(other) === at && (at !== IN_SLOT || slot(other) === slot(value));
+			return !after.some(isHome);
+		};
+		const left = (elementsOf.get(iterable) ?? []).filter(isLeft);
+		if (live.end[iterable]! > 2 * record && isLeft(iterable)) left.push(iterable);
+		return left;
 	};
 	/**
 	 * A loop that ended lets go of what it went over. The conservative scan reads the record
-	 * also after its last use, and so it does the home of an iterable that was left behind.
-	 * Either would keep the iterable alive for as long as the frame.
+	 * also after its last use, and so it does the home of what was `left` behind. Either
+	 * would keep the iterable alive for as long as the frame.
 	 */
-	const forgetIterable = (record: number, left: number) => {
+	const forgetIterable = (record: number, left: ReadonlyArray<number>) => {
 		asm.constant64(WORD, Value.undefined);
 		asm.storeFrame(WORD, recordWord(record, 0));
-		if (left >= 0) commitGeneral(left, WORD);
+		for (const value of left) commitGeneral(value, WORD);
 	};
 	const recordAddress = (to: General, record: number) =>
 		asm.frameAddress(to, recordWord(record, 0));
@@ -5572,7 +5561,7 @@ function encode<Relocation>(
 		const done = asm.label();
 		const record = ir.operands[start]!;
 		const inFrame = body.iterators.has(record);
-		const left = inFrame ? leftBehind(record, index) : -1;
+		const left = inFrame ? leftBehind(record, index) : [];
 		const loadWord = (to: General, word: number) =>
 			inFrame
 				? asm.loadFrame(to, recordWord(record, word))

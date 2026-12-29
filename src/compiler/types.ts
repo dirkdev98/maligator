@@ -644,8 +644,11 @@ export const Integer = {
 	wide: 2,
 } as const;
 
-/** The largest magnitude up to which a double has every integer. */
-const MAX_EXACT = 2 ** 53;
+/**
+ * The largest magnitude up to which a double has every integer. The next one is also what a
+ * larger result rounds to, as the sums and products of magnitudes do.
+ */
+const MAX_EXACT = Number.MAX_SAFE_INTEGER;
 /** The largest magnitude of a wide value that a phi takes, which bounds what follows from it. */
 const MAX_WIDE_PHI = 2 ** 32;
 /** How many operations a look at what reads an integer, or at what it is made of, goes over. */
@@ -1648,6 +1651,26 @@ export function analyzeInt32(
 	return { hazards, nonNegative, wrapped, wide };
 }
 
+/**
+ * Whether a bitwise operator may give a BigInt, where `integers` says which of the values are
+ * integers. Only an object or a BigInt converts to one, and `>>>` throws for it instead.
+ */
+export function mayGiveBigInt(
+	analysis: FamilyAnalysis,
+	types: Uint8Array,
+	integers: Uint8Array,
+	index: number,
+): boolean {
+	const { ir } = analysis;
+	const op = ir.op[index]!;
+	if (!isInt32Operator(op) || op === Op.ShiftRightUnsigned) return false;
+	const mayBeBigInt = (value: number) =>
+		integers[value] === Integer.none &&
+		!isConstant(ir.op[value]!) &&
+		(kindsAt(analysis, types, value, index) & (Type.object | Type.bigint)) !== 0;
+	return mayBeBigInt(ir.a[index]!) || (op !== Op.BitNot && mayBeBigInt(ir.b[index]!));
+}
+
 /** Rounds of ruling out what may leave the int32 range without a guess. */
 const MAX_CERTAIN_ROUNDS = 4;
 
@@ -1720,9 +1743,12 @@ export function certainInt32(
 			variables = false;
 			for (let index = 0; index < ir.length; index++) {
 				const op = ir.op[index]!;
-				if (values[index] === Integer.none || !needsIntegerInputs(op)) continue;
+				if (values[index] === Integer.none) continue;
 				let holds: boolean;
-				if (op === Op.Phi) {
+				// An operand that isn't certain may be a BigInt, which the speculation rules out.
+				if (isInt32Operator(op)) holds = !mayGiveBigInt(analysis, types, values, index);
+				else if (!needsIntegerInputs(op)) continue;
+				else if (op === Op.Phi) {
 					holds = true;
 					let steps = false;
 					for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++) {
@@ -2206,6 +2232,21 @@ export function kindsIn(
 		)
 			left &= factKinds[fact]!;
 	return left;
+}
+
+/**
+ * The kinds that a value of these `types` can have where operation `index` reads it. The code
+ * of that operation may go by them. How a value is kept can't, as that is the same everywhere.
+ */
+export function kindsAt(
+	analysis: FamilyAnalysis,
+	types: Uint8Array,
+	value: number,
+	index: number,
+): number {
+	return analysis.proofs.testsKinds
+		? kindsIn(analysis, value, types[value]!, analysis.blockOf[index]!)
+		: types[value]!;
 }
 
 /**

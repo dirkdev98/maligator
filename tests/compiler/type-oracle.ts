@@ -230,7 +230,7 @@ const WIDE = 2;
 
 /**
  * Whether the exact result of `index`, past an int32 or not, is kept: when it and what is
- * computed with it stay below 2 ** 53, and in the end only the bits or a remainder count.
+ * computed with it are safe integers, and in the end only the bits or a remainder count.
  */
 function widens(ir: FamilyIr, int32: Uint8Array, index: number): boolean {
 	const magnitude = (value: number): number => {
@@ -259,7 +259,8 @@ function widens(ir: FamilyIr, int32: Uint8Array, index: number): boolean {
 		return Math.max(...(expectedRange(ir, value) ?? [2 ** 31]).map(Math.abs));
 	};
 	const isTaken = (value: number): boolean => {
-		if (!isExact(ir.op[value]!) || magnitude(value) > 2 ** 53) return false;
+		if (!isExact(ir.op[value]!) || magnitude(value) > Number.MAX_SAFE_INTEGER)
+			return false;
 		let taken = true;
 		for (const [user, op] of ir.op.entries())
 			forEachValueOperand(ir, user, (operand) => {

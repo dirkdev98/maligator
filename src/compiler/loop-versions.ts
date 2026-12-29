@@ -624,10 +624,11 @@ function chooseLoops(
 				if (op === Op.GetElement || op === Op.SetElement) {
 					const receiver = receiverOf(a);
 					// The key of a read-modify-write was converted for this receiver. Without guesses
-					// that may run code, so what could be an object is only converted once.
+					// that may run code, so what could be an object there is only converted once.
 					const converted = ir.op[b] === Op.PropertyKey && ir.a[b] === a;
 					const number = converted ? ir.b[b]! : b;
-					const key = converted && isUnknownRead(number) ? b : number;
+					const key =
+						converted && (analysis.types[number]! & Type.object) !== 0 ? b : number;
 					if (receiver === undefined || !asNumber(number, true)) fits = false;
 					else {
 						const limit = limitOf(

@@ -877,6 +877,10 @@ const power = (base, exponent, modulus, one) => {
   return String(result)
 }
 return [power(3, 40 + n, 1009, 1), power(3n, 40 + n, 1000000007n, 1n), power(2.5, 9, 1009, 1), power(3, 5, 1009, 1)]`,
+				"a BigInt that one bitwise operator takes from another": `
+const twice = (x) => { let y; for (let i = 0; i < 2; i++) y = ~~x; return typeof y + y }
+const mixed = (x, by) => { let y = by, sum = 0; for (let i = 0; i < 3; i++) { y = ~(x ^ by) & y; sum += i / 2 } return typeof y + y + " " + sum }
+return [twice(7n), twice(7), twice("7"), twice({ valueOf() { return 5n } }), mixed(5n, 3n), mixed(5, 3), mixed(n, 2.5)]`,
 				"the conversions of a wrong guess run in order": `
 const asks = (name, value) => ({ [Symbol.toPrimitive](hint) { seen.push(name + " " + hint); return value } })
 const rows = [{ a: 1, b: 2, c: 3 }, { a: asks("a", 4), b: asks("b", "5"), c: asks("c", 6) }, { a: 7, b: asks("b", 8), c: 9 }]
@@ -903,6 +907,15 @@ return [
   count([0, 1, 3, 4, n % 5], fresh()), count([0, 2, 5, 2, 5], fresh()), add([1, asks("1", "1"), 1, asks("x", "x")], fresh()),
   count([0, -1, 0.5, 6, 6, 9], fresh()), count(["0", "length", undefined, null, 0], [1]), count([0, Symbol.iterator, 1], fresh()),
   count([0, 1], [Symbol("one")]), count([0], undefined)]`,
+				"a key that is a counter on one turn and an object on the next": `
+const count = (keys) => {
+  const counts = new Uint8Array(4)
+  for (let i = 0; i < keys.length; i++) { const x = keys[i]; if (x > 4) continue; const key = i ? x : 0; counts[key]++ }
+  return counts.join()
+}
+// Node converts the key of an update twice.
+const wary = () => { let asked = 0; return { valueOf() { return 1 }, toString() { if (++asked > 2) throw new Error("asked " + asked); return "1" } } }
+return [count([0, 1, 1, 9, n % 4]), count([0, wary(), 2]), count([0, "2", wary()])]`,
 				"an element that is read twice is missing": `
 const most = (values) => { let m = 0; for (let i = 0; i < values.length; i++) if (values[i] > m) m = values[i]; return m }
 const holes = [1, 5, , 3, , 9]
@@ -962,6 +975,11 @@ const rows = Array.from({ length: n }, (_, i) => ({ size: 2147483647 - i, at: i 
 let sum = 0, product = 1
 for (const { size, at } of rows) { sum += size; product = product * size + at }
 return [sum, product]`,
+				"the last bit where a double has no more integers": `
+const up = (x) => (9007199254740992 + (x & 1)) | 0
+const down = (x) => (-9007199254740992 - (x & 3)) | 0
+const product = (x, y) => ((x >>> 0) * 2097152 + (y & 2097151) * 2) % 1000
+return [up(n), up(n + 1), down(n), down(n + 1), down(n + 3), product(-1, n), product(-1, -1), product(-1, -n)]`,
 				"fractions between integers": `
 const values = Array.from({ length: n }, (_, i) => i % 3 === 1 ? i + 0.5 : i)
 let sum = 0, index = 0
