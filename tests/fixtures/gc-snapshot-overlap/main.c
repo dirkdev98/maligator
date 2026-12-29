@@ -90,7 +90,9 @@ int main(void) {
     }
 
     MalObject *replacement = mal_object_new(&vm.heap, nullptr);
-    mal_array_object_dense_fill(target_array, 0, 1, mal_value_from_object(replacement));
+    MalValue inserted = mal_value_from_object(replacement);
+    if (!mal_array_object_dense_splice(target_array, 0, 1, nullptr, 0) ||
+        !mal_array_object_dense_unshift_many(target_array, &inserted, 1)) return 10;
     mal_array_object_dense_delete(target_array, 2);
     mal_array_object_set_length(target_array, 3);
 

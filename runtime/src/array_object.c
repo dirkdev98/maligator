@@ -495,7 +495,6 @@ bool mal_array_object_dense_unshift_many(
     u32 old_count = array->dense_count;
     u32 new_count = old_count + count;
     u32 head = mal_array_object_dense_head(array);
-    u32 card_count = new_count;
     bool layout = mal_array_object_layout_begin(array);
     if (count <= head) {
         head -= count;
@@ -503,31 +502,33 @@ bool mal_array_object_dense_unshift_many(
         array->capacity += count;
         array->dense_has_head = head != 0;
         if (head != 0) array->elements[-1] = head;
-        if (array->minor_scan_start != 0) {
-            u64 frontier = (u64) array->minor_scan_start + count;
-            array->minor_scan_start = frontier <= MAL_ARRAY_MINOR_SCAN_MAX ? (u32) frontier : 0;
-        }
-        card_count = count;
     } else {
         if (!mal_array_object_dense_reserve(array, new_count)) {
             mal_heap_layout_end(&array->object.header, layout);
             return false;
         }
 
-        mal_array_object_dense_barrier_range(array, 0, old_count);
         if (old_count > 0) {
             memmove(array->elements + count, array->elements,
                 sizeof(MalValue) * (usize) old_count);
         }
     }
+    // Every old edge stays in the same owner. Shift the known old prefix as
+    // well, then card only the new values, which may shorten that prefix.
+    if (array->minor_scan_start != 0) {
+        u64 frontier = (u64) array->minor_scan_start + count;
+        array->minor_scan_start = frontier <= MAL_ARRAY_MINOR_SCAN_MAX
+            ? (u32) frontier : MAL_ARRAY_MINOR_SCAN_MAX;
+    }
     memcpy(array->elements, values, sizeof(MalValue) * (usize) count);
     for (u32 index = 0; index < count; index++) {
-        mal_array_object_perf_observe_value(array, values[index]);
+        MalValue value = values[index];
+        mal_array_object_perf_observe_value(array, value);
+        mal_array_object_card(array, index, value);
     }
     array->dense_count = new_count;
     array->length += count;
     mal_heap_layout_end(&array->object.header, layout);
-    mal_array_object_dense_card_range(array, 0, card_count);
     mal_perf_collection_mutation(array);
     return true;
 }
@@ -605,25 +606,30 @@ bool mal_array_object_dense_splice(
         return false;
     }
 
-    // Slots before `start` keep their values and positions, so a splice near the end of
-    // a long array costs only its tail. From `start` on, slots are overwritten, dropped,
-    // or moved when the counts differ. Shade those old references before the raw
-    // movement, then card what the changed range holds.
+    // A concurrent tracer validates the layout after reading it. The move
+    // keeps every tail edge reachable, so only the deleted interval needs SATB.
     u32 tail_start = start + delete_count;
+    u32 tail_target = start + insert_count;
     u32 tail_count = old_length - tail_start;
-    bool shifts = insert_count != delete_count;
-    mal_array_object_dense_barrier_range(array, start, shifts ? old_length : tail_start);
+    mal_array_object_dense_barrier_range(array, start, tail_start);
     bool layout = mal_array_object_layout_begin(array);
-    if (tail_count > 0 && shifts) {
-        memmove(array->elements + start + insert_count,
-            array->elements + tail_start,
+    if (tail_count > 0 && tail_target != tail_start) {
+        memmove(array->elements + tail_target, array->elements + tail_start,
             sizeof(MalValue) * (usize) tail_count);
+    }
+    // A left move can put an existing young edge below the remembered frontier.
+    u32 frontier = array->minor_scan_start;
+    if (tail_target < tail_start && frontier > tail_target) {
+        array->minor_scan_start = frontier > tail_start
+            ? frontier - (tail_start - tail_target) : tail_target;
     }
     if (insert_count > 0) {
         memcpy(array->elements + start, values,
             sizeof(MalValue) * (usize) insert_count);
         for (u32 index = 0; index < insert_count; index++) {
-            mal_array_object_perf_observe_value(array, values[index]);
+            MalValue value = values[index];
+            mal_array_object_perf_observe_value(array, value);
+            mal_array_object_card(array, start + index, value);
         }
     }
     array->dense_count = new_length;
@@ -634,7 +640,6 @@ bool mal_array_object_dense_splice(
         array->minor_scan_start = 0;
     }
     mal_heap_layout_end(&array->object.header, layout);
-    mal_array_object_dense_card_range(array, start, shifts ? new_length : start + insert_count);
     mal_perf_collection_mutation(array);
     return true;
 }

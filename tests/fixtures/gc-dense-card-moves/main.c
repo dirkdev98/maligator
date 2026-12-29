@@ -7,8 +7,8 @@
 
 extern const MalRuntimeImage mal_runtime_image;
 
-static MalObject *targets[9];
-static u32 finalized[9];
+static MalObject *targets[10];
+static u32 finalized[10];
 
 static void count_finalized(MalHeapHeader *cell) {
     for (usize i = 0; i < countof(targets); i++) {
@@ -22,8 +22,8 @@ int main(void) {
     MalVm vm;
     mal_vm_init(&vm, &mal_runtime_image);
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, count_finalized);
-    MalArrayObject *arrays[7];
-    MalValue roots[7];
+    MalArrayObject *arrays[8];
+    MalValue roots[8];
     for (usize i = 0; i < countof(arrays); i++) {
         arrays[i] = mal_array_object_new(&vm.heap, nullptr);
         roots[i] = mal_value_from_array_object(arrays[i]);
@@ -48,11 +48,14 @@ int main(void) {
     // A minor that traces the array through its card moves its scan frontier to the end,
     // so the next young append records a range starting there.
     if (!mal_array_object_fresh_dense_append(
-        arrays[4], mal_value_from_object(mal_object_new(&vm.heap, nullptr)))) return 2;
+        arrays[4], mal_value_from_object(mal_object_new(&vm.heap, nullptr))) ||
+        !mal_array_object_fresh_dense_append(
+        arrays[7], mal_value_from_object(mal_object_new(&vm.heap, nullptr)))) return 2;
     vm.heap.next_gc_at = 1;
     mal_gc_poll = true;
     mal_gc_safepoint(&vm);
-    if (arrays[4]->minor_scan_start != arrays[4]->dense_count) return 2;
+    if (arrays[4]->minor_scan_start != arrays[4]->dense_count ||
+        arrays[7]->minor_scan_start != arrays[7]->dense_count) return 2;
     for (usize i = 0; i < countof(targets); i++) {
         targets[i] = mal_object_new(&vm.heap, nullptr);
     }
@@ -80,10 +83,15 @@ int main(void) {
     MalValue spliced_object = mal_value_from_object(targets[8]);
     if (!mal_array_object_dense_unshift_many(arrays[5], &unshifted_object, 1) ||
         !mal_array_object_dense_splice(arrays[6], 1, 1, &spliced_object, 1)) return 4;
+    // The splice has no inserted reference to lower the card's frontier for
+    // the young tail element that moves to index 4.
+    if (!mal_array_object_fresh_dense_append(arrays[7], mal_value_from_object(targets[9])) ||
+        !mal_array_object_dense_splice(arrays[7], 1, 2, nullptr, 0)) return 4;
     MalArrayObject *owners[] = {
-        arrays[0], arrays[1], arrays[2], arrays[2], arrays[3], arrays[3], arrays[4], arrays[5], arrays[6],
+        arrays[0], arrays[1], arrays[2], arrays[2], arrays[3], arrays[3], arrays[4], arrays[5],
+        arrays[6], arrays[7],
     };
-    const u32 positions[] = {0, 0, 1, 2, 2, 3, 0, 0, 1};
+    const u32 positions[] = {0, 0, 1, 2, 2, 3, 0, 0, 1, 4};
     for (usize i = 0; i < countof(targets); i++) {
         if (owners[i]->elements[positions[i]] != mal_value_from_object(targets[i])) return 5;
     }
