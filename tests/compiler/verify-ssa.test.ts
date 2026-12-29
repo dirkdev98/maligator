@@ -61,6 +61,17 @@ test.each(Object.entries(FamilyFlag))(
 	},
 );
 
+test("a collection between a resumption and the values it restores is rejected", () => {
+	const ir = lowerSuspensions(
+		familyOf(
+			"export async function f(g) { const x = g(); await g(); await g(); return x; }",
+		),
+	);
+	verifySsa(ir);
+	const op = ir.op.with(ir.op.indexOf(Op.StrictEq, ir.op.indexOf(Op.Resume)), Op.Eq);
+	expect(() => verifySsa({ ...ir, op })).toThrow(/may collect the slots/);
+});
+
 test("rejects a family that nothing counted", () => {
 	const ir = familyOf("export function f(c, x, y) { return c ? x : y; }");
 	expect(() => verifySsa({ ...ir, census: new Int32Array(0) })).toThrow(

@@ -91,8 +91,45 @@ export function verifySsa(ir: FamilyIr): DominatorTree | undefined {
 	if (tree !== undefined && tree.reachable !== blocks) failure(ir, "unreachable blocks");
 	verifyOperations(ir, phiCount, tree, census);
 	if (census[FamilyFlag.handlers] !== 0) verifyExceptions(ir, phiCount);
+	if (ir.op[0] === Op.Resuming) verifyRestores(ir);
 	verifyCensus(ir, census);
 	return tree;
+}
+
+/**
+ * A resumption reads its slots in place, and nothing roots them after `Resume`, so no
+ * operation on a way from there to a `Restore` may collect.
+ */
+function verifyRestores(ir: FamilyIr): void {
+	const { op, a, b, c, blocks, blockStart } = ir;
+	const ways = Array.from({ length: blocks }, (): Array<number> => []);
+	const ends = new Map<number, number>();
+	for (let block = 0; block < blocks; block++) {
+		const last = blockStart[block + 1]! - 1;
+		if (op[last] === Op.Jump) ways[a[last]!]!.push(block);
+		else if (op[last] === Op.Branch || op[last] === Op.Check) {
+			ways[b[last]!]!.push(block);
+			ways[c[last]!]!.push(block);
+		}
+		let index = last;
+		while (index >= blockStart[block]! && op[index] !== Op.Restore) index--;
+		if (index >= blockStart[block]!) ends.set(block, index);
+	}
+	// Grows with the blocks that lead to one with a `Restore`, which count to their end.
+	const pending = [...ends];
+	for (const [block, end] of pending) {
+		let index = end - 1;
+		for (; index >= blockStart[block]! && op[index] !== Op.Resume; index--)
+			if (mayCollect(ir, index))
+				failure(ir, `v${index} may collect the slots that a resumption restores`);
+		if (index >= blockStart[block]!) continue;
+		for (const from of ways[block]!) {
+			const whole = blockStart[from + 1]!;
+			if (ends.get(from) === whole) continue;
+			ends.set(from, whole);
+			pending.push([from, whole]);
+		}
+	}
 }
 
 const FAMILY_FLAGS = Object.entries(FamilyFlag);
@@ -540,10 +577,6 @@ function verifyRule(
 				failure(ir, `v${index}: restore from v${a} at point ${c}`);
 			if (!inRange(b, resumption.savedSlots[c] ?? 0))
 				failure(ir, `v${index}: point ${c} saves no slot ${b}`);
-			// A resumption reads its slots in place, and nothing roots them after `Resume`.
-			for (let before = ir.blockStart[block]!; before < index; before++)
-				if (mayCollect(ir, before))
-					failure(ir, `v${index}: v${before} may collect the slots it restores`);
 			break;
 		case Op.Suspend:
 			if (!isResumable || c < 2 || c - 2 > resumption.capacity)
