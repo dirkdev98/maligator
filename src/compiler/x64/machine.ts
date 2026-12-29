@@ -231,10 +231,16 @@ export class X64Machine implements Machine<X64Relocation> {
 		to: number,
 	): void {
 		this.branch32("ls", counted, index, to);
+		const flags = set | clear;
+		if (flags === 0) return;
+		if ((flags & (flags - 1)) === 0) {
+			this.branchBit(counted, 63 - Math.clz32(flags), set === 0, to);
+			return;
+		}
 		this.move64(TAG, counted);
 		this.#asm.shift("shr", 64, TAG, 32);
 		if (set !== 0) this.#asm.aluImm("xor", 32, TAG, set);
-		this.branchTest32(TAG, set | clear, true, to);
+		this.branchTest32(TAG, flags, true, to);
 	}
 
 	branchByteAt(base: number, offset: number, nonzero: boolean, to: number): void {
