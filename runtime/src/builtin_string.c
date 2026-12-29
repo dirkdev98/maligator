@@ -791,13 +791,22 @@ static __attribute__((noinline)) i64 mal_builtin_string_find_leaves(
     c16 first = contiguous_needle ? mal_string_segment_code_unit_at(&needle, 0)
         : mal_string_code_unit_at((MalString *) search, 0);
     usize end = length - search_length + 1;
-    MalStringSegment segment;
-    bool contiguous = mal_string_try_get_segment(string, from, length - from, &segment);
     MalStringIterator iterator;
-    if (!contiguous) mal_string_iterator_init(&iterator, string, from, length - from);
+    bool started_iterator = false;
     usize offset = from;
     i64 result = -1;
-    while (offset < end && (contiguous || mal_string_iterator_next(&iterator, &segment))) {
+    // Searches that finish in the first two spans need no iterator frontier.
+    for (usize leaf = 0; offset < end; leaf++) {
+        MalStringSegment segment;
+        if (leaf < 2) {
+            segment = mal_string_edge_segment(string, offset, length - offset, false);
+        } else {
+            if (!started_iterator) {
+                mal_string_iterator_init(&iterator, string, offset, length - offset);
+                started_iterator = true;
+            }
+            if (!mal_string_iterator_next(&iterator, &segment)) break;
+        }
         usize limit = end - offset < segment.length ? end - offset : segment.length;
         MalBuiltinStringMatch match;
         if (contiguous_needle) {
@@ -825,7 +834,7 @@ static __attribute__((noinline)) i64 mal_builtin_string_find_leaves(
         }
         offset += segment.length;
     }
-    if (!contiguous) mal_string_iterator_dispose(&iterator);
+    if (started_iterator) mal_string_iterator_dispose(&iterator);
     return result;
 }
 
