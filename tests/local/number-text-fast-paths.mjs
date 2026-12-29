@@ -35,13 +35,18 @@ const decimalTexts = [
 	"-",
 	"+",
 	"0x1f",
+	"1234567890123456px",
+	"12345678901234567px",
+	" -0xFFtail",
+	"1.e+oops",
+	"　-.5E-9tail",
 	"12abc",
 	" 7",
 	"٣",
 ];
 for (const text of decimalTexts) {
 	lines.push(
-		`${JSON.stringify(text)} ${show(parseFloat(text))} ${show(Number.parseFloat(text))} ${show(parseInt(text))}`,
+		`${JSON.stringify(text)} ${show(parseFloat(text))} ${show(Number.parseFloat(text))} ${show(parseInt(text))} ${show(parseInt(text, 10))}`,
 	);
 }
 

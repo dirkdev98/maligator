@@ -158,8 +158,7 @@ static f64 mal_builtin_parse_float_units(MalBuiltinNumberInput *units) {
 
     if (units->contiguous && units->segment.latin1) {
         const byte *text = (const byte *) units->segment.latin1_units + start;
-        usize prefix = mal_number_decimal_prefix_length(text, length - start);
-        return prefix == 0 ? NAN : mal_number_parse_decimal(text, prefix);
+        return mal_number_parse_decimal_prefix(text, length - start);
     }
 
     // Stage only the ASCII grammar characters; any other unit ends the prefix.
@@ -183,8 +182,7 @@ static f64 mal_builtin_parse_float_units(MalBuiltinNumberInput *units) {
         }
         buffer[token_length++] = (byte) unit;
     }
-    usize prefix = mal_number_decimal_prefix_length(buffer, token_length);
-    f64 value = prefix == 0 ? NAN : mal_number_parse_decimal(buffer, prefix);
+    f64 value = mal_number_parse_decimal_prefix(buffer, token_length);
     if (buffer != stack_buffer) {
         free(buffer);
     }
@@ -321,7 +319,47 @@ static MalValue mal_builtin_number_is_safe_integer(MalVm *vm, MalValue this_valu
     return mal_builtin_number_is_safe_integer_known(args, arg_count);
 }
 
-f64 mal_builtin_parse_int_range(MalValue source, usize offset, usize length, f64 radix) {
+static bool mal_builtin_parse_short_int(
+    const MalString *source, usize offset, usize length, f64 radix, f64 *out
+) {
+    MalStringSegment segment;
+    if (length > 32 || (radix != 0 && radix != 10) ||
+        !mal_string_try_get_segment(source, offset, length, &segment)) return false;
+
+    usize start = 0;
+    while (start < length && mal_ecma_is_string_whitespace(mal_string_segment_code_unit_at(&segment, start))) {
+        start++;
+    }
+    bool negative = false;
+    if (start < length) {
+        c16 sign = mal_string_segment_code_unit_at(&segment, start);
+        negative = sign == '-';
+        start += negative || sign == '+';
+    }
+    if (radix == 0 && length - start >= 2 &&
+        mal_string_segment_code_unit_at(&segment, start) == '0') {
+        c16 marker = mal_string_segment_code_unit_at(&segment, start + 1);
+        if (marker == 'x' || marker == 'X') return false;
+    }
+
+    // Sixteen decimal digits fit the integer accumulator and round once to Number.
+    usize stop = length - start > 16 ? start + 16 : length;
+    usize cursor = start;
+    u64 value = 0;
+    for (; cursor < stop; cursor++) {
+        u32 digit = (u32) mal_string_segment_code_unit_at(&segment, cursor) - '0';
+        if (digit > 9) break;
+        value = value * 10 + digit;
+    }
+    if (cursor == stop && cursor < length &&
+        (u32) mal_string_segment_code_unit_at(&segment, cursor) - '0' <= 9) return false;
+    *out = cursor == start ? NAN : negative ? -(f64) value : (f64) value;
+    return true;
+}
+
+static __attribute__((noinline)) f64 mal_builtin_parse_int_general(
+    MalValue source, usize offset, usize length, f64 radix
+) {
     MalRootSpan root;
     mal_gc_root(&root, &source, 1);
     MalBuiltinNumberInput units;
@@ -330,6 +368,12 @@ f64 mal_builtin_parse_int_range(MalValue source, usize offset, usize length, f64
     mal_builtin_number_input_dispose(&units);
     mal_gc_unroot(&root);
     return result;
+}
+
+f64 mal_builtin_parse_int_range(MalValue source, usize offset, usize length, f64 radix) {
+    f64 result;
+    if (mal_builtin_parse_short_int(mal_value_to_string(source), offset, length, radix, &result)) return result;
+    return mal_builtin_parse_int_general(source, offset, length, radix);
 }
 
 f64 mal_builtin_parse_float_range(MalValue source, usize offset, usize length) {

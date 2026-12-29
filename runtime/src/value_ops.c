@@ -158,9 +158,6 @@ static MalValue mal_ops_ascii_to_number(const byte *bytes, usize token_length) {
         }
     }
 
-    if (mal_number_decimal_prefix_length(start, token_length) != token_length) {
-        return mal_value_new_nan();
-    }
     return mal_ops_number_value(mal_number_parse_decimal(start, token_length));
 }
 

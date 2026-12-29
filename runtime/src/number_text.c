@@ -9,31 +9,82 @@ static inline bool mal_number_is_digit(byte unit) {
     return (u8) (unit - '0') < 10;
 }
 
-usize mal_number_decimal_prefix_length(const byte *text, usize length) {
+typedef struct MalNumberDecimal {
+    usize length;
+    u64 significand;
+    i64 exponent;
+    bool negative;
+    bool truncated;
+} MalNumberDecimal;
+
+static inline __attribute__((always_inline)) MalNumberDecimal mal_number_scan_decimal(
+    const byte *text, usize length, bool accumulate
+) {
+    MalNumberDecimal result = {0};
     usize cursor = 0;
-    if (cursor < length && (text[cursor] == '+' || text[cursor] == '-')) cursor++;
-    bool any_digit = false;
-    while (cursor < length && mal_number_is_digit(text[cursor])) {
-        any_digit = true;
+    if (cursor < length && (text[cursor] == '+' || text[cursor] == '-')) {
+        result.negative = text[cursor] == '-';
         cursor++;
     }
+    usize integer_start = cursor;
+    u32 digits = 0;
+    for (; cursor < length && mal_number_is_digit(text[cursor]); cursor++) {
+        if (!accumulate) continue;
+        u32 digit = (u32) (text[cursor] - '0');
+        if (digits == 0 && digit == 0) continue;
+        if (digits < 19) {
+            result.significand = result.significand * 10 + digit;
+            digits++;
+        } else {
+            result.exponent++;
+            result.truncated |= digit != 0;
+        }
+    }
+    bool any_digit = cursor != integer_start;
     if (cursor < length && text[cursor] == '.') {
-        cursor++;
-        while (cursor < length && mal_number_is_digit(text[cursor])) {
-            any_digit = true;
-            cursor++;
+        usize fraction_start = ++cursor;
+        for (; cursor < length && mal_number_is_digit(text[cursor]); cursor++) {
+            if (!accumulate) continue;
+            u32 digit = (u32) (text[cursor] - '0');
+            if (digits == 0 && digit == 0) {
+                result.exponent--;
+            } else if (digits < 19) {
+                result.significand = result.significand * 10 + digit;
+                digits++;
+                result.exponent--;
+            } else {
+                result.truncated |= digit != 0;
+            }
         }
+        any_digit |= cursor != fraction_start;
     }
-    if (!any_digit) return 0;
+    if (!any_digit) return result;
     if (cursor < length && (text[cursor] == 'e' || text[cursor] == 'E')) {
-        usize exponent = cursor + 1;
-        if (exponent < length && (text[exponent] == '+' || text[exponent] == '-')) exponent++;
-        if (exponent < length && mal_number_is_digit(text[exponent])) {
-            cursor = exponent;
-            while (cursor < length && mal_number_is_digit(text[cursor])) cursor++;
+        usize exponent_end = cursor + 1;
+        bool exponent_negative = false;
+        if (exponent_end < length && (text[exponent_end] == '+' || text[exponent_end] == '-')) {
+            exponent_negative = text[exponent_end++] == '-';
+        }
+        usize exponent_start = exponent_end;
+        i64 explicit_exponent = 0;
+        for (; exponent_end < length && mal_number_is_digit(text[exponent_end]); exponent_end++) {
+            // Saturate far beyond double range; the slow path decides overflow.
+            if (accumulate && explicit_exponent < 1000000) {
+                explicit_exponent = explicit_exponent * 10 + (text[exponent_end] - '0');
+            }
+        }
+        // A prefix ending just before an uncompleted exponent still parses.
+        if (exponent_end != exponent_start) {
+            cursor = exponent_end;
+            result.exponent += exponent_negative ? -explicit_exponent : explicit_exponent;
         }
     }
-    return cursor;
+    result.length = cursor;
+    return result;
+}
+
+usize mal_number_decimal_prefix_length(const byte *text, usize length) {
+    return mal_number_scan_decimal(text, length, false).length;
 }
 
 static f64 mal_number_parse_decimal_slow(const byte *text, usize length) {
@@ -47,7 +98,13 @@ static f64 mal_number_parse_decimal_slow(const byte *text, usize length) {
     return value;
 }
 
-f64 mal_number_parse_decimal(const byte *text, usize length) {
+static f64 mal_number_parse_decimal_text(const byte *text, usize length, bool allow_suffix) {
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+    MalNumberDecimal decimal = mal_number_scan_decimal(text, length, true);
+#else
+    MalNumberDecimal decimal = mal_number_scan_decimal(text, length, false);
+#endif
+    if (decimal.length == 0 || (!allow_suffix && decimal.length != length)) return NAN;
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
     // Clinger's fast path: an exact significand of at most 2^53 scaled by an
     // exactly representable power of ten needs one correctly rounded IEEE
@@ -57,72 +114,30 @@ f64 mal_number_parse_decimal(const byte *text, usize length) {
         1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
     };
     const u64 exact_limit = (u64) 1 << 53;
-    usize cursor = 0;
-    bool negative = false;
-    if (cursor < length && (text[cursor] == '+' || text[cursor] == '-')) {
-        negative = text[cursor] == '-';
-        cursor++;
-    }
-    u64 significand = 0;
-    u32 digits = 0;
-    i64 exponent = 0;
-    bool truncated = false;
-    for (; cursor < length && mal_number_is_digit(text[cursor]); cursor++) {
-        u32 digit = (u32) (text[cursor] - '0');
-        if (digits == 0 && digit == 0) continue;
-        if (digits < 19) {
-            significand = significand * 10 + digit;
-            digits++;
-        } else {
-            exponent++;
-            truncated |= digit != 0;
-        }
-    }
-    if (cursor < length && text[cursor] == '.') {
-        for (cursor++; cursor < length && mal_number_is_digit(text[cursor]); cursor++) {
-            u32 digit = (u32) (text[cursor] - '0');
-            if (digits == 0 && digit == 0) {
-                exponent--;
-            } else if (digits < 19) {
-                significand = significand * 10 + digit;
-                digits++;
-                exponent--;
-            } else {
-                truncated |= digit != 0;
-            }
-        }
-    }
-    if (cursor < length && (text[cursor] == 'e' || text[cursor] == 'E')) {
-        cursor++;
-        bool exponent_negative = false;
-        if (cursor < length && (text[cursor] == '+' || text[cursor] == '-')) {
-            exponent_negative = text[cursor] == '-';
-            cursor++;
-        }
-        i64 explicit_exponent = 0;
-        for (; cursor < length && mal_number_is_digit(text[cursor]); cursor++) {
-            // Saturate far beyond double range; the slow path decides overflow.
-            if (explicit_exponent < 1000000) {
-                explicit_exponent = explicit_exponent * 10 + (text[cursor] - '0');
-            }
-        }
-        exponent += exponent_negative ? -explicit_exponent : explicit_exponent;
-    }
-    if (significand == 0) return negative ? -0.0 : 0.0;
-    if (!truncated && significand <= exact_limit) {
+    if (decimal.significand == 0) return decimal.negative ? -0.0 : 0.0;
+    if (!decimal.truncated && decimal.significand <= exact_limit) {
         // Move surplus exponent into the significand while it stays exact.
-        while (exponent > 22 && significand <= exact_limit / 10) {
-            significand *= 10;
-            exponent--;
+        while (decimal.exponent > 22 && decimal.significand <= exact_limit / 10) {
+            decimal.significand *= 10;
+            decimal.exponent--;
         }
-        if (exponent >= -22 && exponent <= 22) {
-            f64 value = (f64) significand;
+        if (decimal.exponent >= -22 && decimal.exponent <= 22) {
+            f64 value = (f64) decimal.significand;
+            i64 exponent = decimal.exponent;
             value = exponent < 0 ? value / powers_of_ten[-exponent] : value * powers_of_ten[exponent];
-            return negative ? -value : value;
+            return decimal.negative ? -value : value;
         }
     }
 #endif
-    return mal_number_parse_decimal_slow(text, length);
+    return mal_number_parse_decimal_slow(text, decimal.length);
+}
+
+f64 mal_number_parse_decimal(const byte *text, usize length) {
+    return mal_number_parse_decimal_text(text, length, false);
+}
+
+f64 mal_number_parse_decimal_prefix(const byte *text, usize length) {
+    return mal_number_parse_decimal_text(text, length, true);
 }
 
 #define MAL_NUMBER_PLAIN_FRACTION_DIGITS 8u

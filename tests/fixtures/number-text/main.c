@@ -43,7 +43,8 @@ static bool prefixes_follow_the_decimal_grammar(void) {
         {"", 0}, {"+", 0}, {"-", 0}, {".", 0}, {"+.e1", 0}, {"e5", 0}, {"Infinity", 0},
         {"1", 1}, {"1.", 2}, {".5", 2}, {"-.5x", 3}, {"1e", 1}, {"1e+", 1}, {"1E-x", 1},
         {"1.e5x", 4}, {"-12.5E-3abc", 8}, {"00012", 5}, {"1.2.3", 3}, {"1e5e5", 3},
-        {"+0.0e+0", 7},
+        {"+0.0e+0", 7}, {"-0e+tail", 2},
+        {"2.2250738585072014e-308 tail", sizeof("2.2250738585072014e-308") - 1},
     };
     for (usize i = 0; i < countof(cases); i++) {
         usize length = strlen(cases[i].text);
@@ -51,6 +52,16 @@ static bool prefixes_follow_the_decimal_grammar(void) {
             printf("prefix of \"%s\" is not %zu\n", cases[i].text, cases[i].prefix);
             return false;
         }
+        f64 prefix = mal_number_parse_decimal_prefix(cases[i].text, length);
+        if (cases[i].prefix == 0) {
+            CHECK(isnan(prefix));
+        } else {
+            char token[64];
+            memcpy(token, cases[i].text, cases[i].prefix);
+            token[cases[i].prefix] = '\0';
+            CHECK(same_bits(prefix, strtod(token, nullptr)));
+        }
+        if (cases[i].prefix != length) CHECK(isnan(mal_number_parse_decimal(cases[i].text, length)));
     }
     // Embedded terminators and bytes above ASCII end the literal.
     CHECK(mal_number_decimal_prefix_length("12\0" "3", 4) == 2);

@@ -43,11 +43,11 @@ static inline u8 *mal_number_write_int32_digits(i32 integer, u8 *end) {
  */
 usize mal_number_decimal_prefix_length(const byte *text, usize length);
 
-/**
- * Correctly rounded value of a complete literal accepted by
- * mal_number_decimal_prefix_length. The text need not be NUL-terminated.
- */
+/** Correctly rounded decimal literal, or NaN when the whole input cannot be parsed. */
 f64 mal_number_parse_decimal(const byte *text, usize length);
+
+/** Correctly rounded longest decimal prefix, or NaN when no prefix is present. */
+f64 mal_number_parse_decimal_prefix(const byte *text, usize length);
 
 /**
  * Shortest plain Number::toString digits when the rounding interval proves
