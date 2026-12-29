@@ -314,54 +314,27 @@ MalEnv *mal_env_new(MalVm *vm, MalEnv *parent, i32 function_index, i32 count) {
 // costs nothing but prevents the deepest single level from overrunning.
 #define MAL_NATIVE_STACK_MARGIN (512u * 1024u)
 
-/**
- * The lowest C-stack address a compiled-function entry may sit at before recursion is
- * refused (see MalVm.stack_limit). Queries the current thread's stack bounds; returns
- * 0 (check disabled, the depth counter is the only guard) if they are unavailable.
- * The stack grows down, so the limit is the stack's low end plus the safety margin.
- */
-static uptr mal_vm_compute_stack_limit(void) {
+/* The stack grows down. Both the scan's high bound and the recursion limit must
+ * come from the same thread stack; zero leaves that part of the guard disabled. */
+static void mal_vm_init_stack_bounds(MalVm *vm) {
+    vm->stack_limit = 0;
+    vm->native_stack_top = 0;
 #if defined(__APPLE__)
     pthread_t self = pthread_self();
-    void *top = pthread_get_stackaddr_np(self); // highest address (stack base)
+    uptr top = (uptr) pthread_get_stackaddr_np(self);
     size_t size = pthread_get_stacksize_np(self);
-    if (top == nullptr || size == 0) {
-        return 0;
-    }
-    return (uptr) top - (uptr) size + MAL_NATIVE_STACK_MARGIN;
+    vm->native_stack_top = top;
+    if (top != 0 && size != 0) vm->stack_limit = top - size + MAL_NATIVE_STACK_MARGIN;
 #elif defined(__linux__)
     pthread_attr_t attr;
-    if (pthread_getattr_np(pthread_self(), &attr) != 0) {
-        return 0;
-    }
+    if (pthread_getattr_np(pthread_self(), &attr) != 0) return;
     void *low = nullptr;
     size_t size = 0;
     int ok = pthread_attr_getstack(&attr, &low, &size);
     pthread_attr_destroy(&attr);
-    if (ok != 0 || low == nullptr || size == 0) {
-        return 0;
-    }
-    return (uptr) low + MAL_NATIVE_STACK_MARGIN; // getstack returns the low end
-#else
-    return 0;
-#endif
-}
-
-static uptr mal_vm_compute_stack_top(void) {
-#if defined(__APPLE__)
-    return (uptr) pthread_get_stackaddr_np(pthread_self());
-#elif defined(__linux__)
-    pthread_attr_t attr;
-    if (pthread_getattr_np(pthread_self(), &attr) != 0) {
-        return 0;
-    }
-    void *low = nullptr;
-    size_t size = 0;
-    int ok = pthread_attr_getstack(&attr, &low, &size);
-    pthread_attr_destroy(&attr);
-    return ok != 0 || low == nullptr ? 0 : (uptr) low + size;
-#else
-    return 0;
+    if (ok != 0 || low == nullptr) return;
+    vm->native_stack_top = (uptr) low + size;
+    if (size != 0) vm->stack_limit = (uptr) low + MAL_NATIVE_STACK_MARGIN;
 #endif
 }
 
@@ -501,8 +474,7 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->value_stack = malloc(sizeof(MalValue) * (usize) vm->value_stack_capacity);
     vm->value_stack_size = 0;
     vm->proxy_dispatch_depth = 0;
-    vm->stack_limit = mal_vm_compute_stack_limit();
-    vm->native_stack_top = mal_vm_compute_stack_top();
+    mal_vm_init_stack_bounds(vm);
     mal_vm_sync_entry_stack_limit(vm);
     vm->gc_native_frames = 0;
     // Fibers: the main fiber is created at the end of init (once every exec field

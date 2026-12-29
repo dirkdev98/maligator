@@ -22,6 +22,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/syscall.h>
 #else
 #error "mal_reactor: no backend for this platform (need kqueue or epoll)"
@@ -247,7 +248,7 @@ static int mal_kevent_change(
 }
 
 /* A cross-thread wake is one triggering kevent call; the cleared event needs no drain,
- * where a pipe costs a write and two reads per wake. */
+ * where eventfd needs a write and a read. */
 #define MAL_REACTOR_WAKE_IDENT ((uintptr_t) 0)
 
 static bool mal_backend_add_wake(MalReactor *r) {
@@ -271,62 +272,34 @@ static void mal_backend_drain_wake(MalReactor *r) {
     (void) r;
 }
 #else
-static bool mal_fd_set_flags(int fd) {
-    int status = fcntl(fd, F_GETFL, 0);
-    if (status < 0 || fcntl(fd, F_SETFL, status | O_NONBLOCK) < 0) {
-        return false;
-    }
-    int descriptor = fcntl(fd, F_GETFD, 0);
-    return descriptor >= 0 && fcntl(fd, F_SETFD, descriptor | FD_CLOEXEC) == 0;
-}
-
 static bool mal_backend_add_wake(MalReactor *r) {
-    int fds[2] = {-1, -1};
-    if (r->backend_fd < 0 || pipe(fds) < 0) {
-        return false;
-    }
-    if (!mal_fd_set_flags(fds[0]) || !mal_fd_set_flags(fds[1])) {
-        close(fds[0]);
-        close(fds[1]);
-        return false;
-    }
+    if (r->backend_fd < 0) return false;
+    int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (fd < 0) return false;
 
-    struct epoll_event ev = {0};
-    ev.events = EPOLLIN;
-    ev.data.ptr = r;
-    bool added = epoll_ctl(r->backend_fd, EPOLL_CTL_ADD, fds[0], &ev) == 0;
-    if (!added) {
-        close(fds[0]);
-        close(fds[1]);
+    struct epoll_event ev = {.events = EPOLLIN, .data.ptr = r};
+    if (epoll_ctl(r->backend_fd, EPOLL_CTL_ADD, fd, &ev) != 0) {
+        close(fd);
         return false;
     }
-    r->wake_read_fd = fds[0];
-    r->wake_write_fd = fds[1];
+    r->wake_fd = fd;
     r->wake_ready = true;
     return true;
 }
 
 static bool mal_backend_trigger_wake(MalReactor *r) {
-    unsigned char byte = 1;
+    const uint64_t one = 1;
     for (;;) {
-        if (write(r->wake_write_fd, &byte, 1) == 1) return true;
+        if (write(r->wake_fd, &one, sizeof one) == sizeof one) return true;
         if (errno == EINTR) continue;
         return errno == EAGAIN || errno == EWOULDBLOCK;
     }
 }
 
 static void mal_backend_drain_wake(MalReactor *r) {
-    unsigned char bytes[64];
-    for (;;) {
-        ssize_t count = read(r->wake_read_fd, bytes, sizeof(bytes));
-        if (count > 0) {
-            continue;
-        }
-        if (count < 0 && errno == EINTR) {
-            continue;
-        }
-        break;
-    }
+    // Reading the counter clears every trigger that preceded the read.
+    uint64_t count;
+    while (read(r->wake_fd, &count, sizeof count) < 0 && errno == EINTR) {}
 }
 #endif
 
@@ -797,8 +770,7 @@ static void mal_backend_wait(MalReactor *r, i64 timeout_ns) {
 
 void mal_reactor_init(MalReactor *r) {
     r->backend_fd = mal_backend_create();
-    r->wake_read_fd = -1;
-    r->wake_write_fd = -1;
+    r->wake_fd = -1;
     r->wake_ready = false;
     atomic_init(&r->wake_pending, false);
     atomic_init(&r->parked, false);
@@ -836,13 +808,9 @@ void mal_reactor_init(MalReactor *r) {
 
 void mal_reactor_free(MalReactor *r) {
     while (r->processes != nullptr) mal_reactor_cancel_process(r->processes);
-    if (r->wake_read_fd >= 0) {
-        close(r->wake_read_fd);
-        r->wake_read_fd = -1;
-    }
-    if (r->wake_write_fd >= 0) {
-        close(r->wake_write_fd);
-        r->wake_write_fd = -1;
+    if (r->wake_fd >= 0) {
+        close(r->wake_fd);
+        r->wake_fd = -1;
     }
     if (r->backend_fd >= 0) {
         close(r->backend_fd);

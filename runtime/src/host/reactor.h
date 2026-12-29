@@ -98,9 +98,8 @@ typedef struct MalReactorChange {
 
 struct MalReactor {
     int backend_fd; /* kqueue / epoll descriptor */
-    /* epoll wakes through a pipe; kqueue triggers a user event and keeps both at -1. */
-    int wake_read_fd;
-    int wake_write_fd;
+    /* epoll's eventfd; kqueue wakes through a user event and leaves this at -1. */
+    int wake_fd;
     bool wake_ready;
     _Atomic(bool) wake_pending;
     /* True while the reactor thread may block in the backend. A waker triggers the
