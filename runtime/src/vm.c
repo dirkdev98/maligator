@@ -2325,11 +2325,12 @@ MalString *mal_vm_format_stack_frames(MalVm *vm, const MalStackTrace *trace) {
                     mal_stack_buf_push_ascii(&buf, prefix);
                     if (inlined ? pos->constructs : record->constructor)
                         mal_stack_buf_push_ascii(&buf, "new ");
+                    MalString image_name;
                     const MalString *name = mal_vm_is_dynamic_function(function_index)
                         ? mal_vm_dynamic_function_name(vm, function_index)
                         : function->name_string_index >= 0 &&
                             function->name_string_index < vm->runtime_image->string_constant_count
-                        ? &vm->program_image->string_constants[function->name_string_index]
+                        ? mal_image_string_constant(vm->program_image, function->name_string_index, &image_name)
                         : nullptr;
                     if (name != nullptr && mal_string_length(name) > 0) {
                         mal_stack_buf_push_string(&buf, name);

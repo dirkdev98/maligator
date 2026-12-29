@@ -419,6 +419,8 @@ typedef struct MalRuntimeImage {
     bool module_entry;
     /** Whether `read_source_position` stands for the table of positions. */
     bool reads_source_positions;
+    /** Whether `read_string_constant` stands for the table of name headers. */
+    bool reads_string_constants;
 
     /** Prepare the process-wide installer table and definitions before VM adoption. */
     void (*initialize_generated_data)(void);
@@ -432,11 +434,15 @@ typedef struct MalRuntimeImage {
     void (*initialize_isolate)(MalVm *vm);
 
     /**
-     * Image-owned strings backed by immutable external code units. Each isolate
-     * copies the header before using it as a value, since hashing and flattening mutate it.
+     * Image-owned strings backed by immutable external code units. Isolates
+     * initialize private headers because hashing and flattening can mutate a string.
      */
     i32 string_constant_count;
-    const MalString *string_constants;
+    union {
+        const MalString *string_constants;
+        /* Build the header over image-owned bytes when a definition's name is read. */
+        void (*read_string_constant)(i32 index, MalString *out);
+    };
 
     i32 global_count;
 
@@ -488,6 +494,14 @@ typedef struct MalRuntimeImage {
     /** Optional shared ordinary call table with the same indexes and lifetime as functions. */
     const MalCompiledFunction *call_entries;
 } MalRuntimeImage;
+
+static inline const MalString *mal_image_string_constant(
+    const MalRuntimeImage *image, i32 index, MalString *scratch
+) {
+    if (!image->reads_string_constants) return &image->string_constants[index];
+    image->read_string_constant(index, scratch);
+    return scratch;
+}
 
 static inline bool mal_image_source_position(
     const MalRuntimeImage *image, i32 id, MalSourcePos *out) {
@@ -1453,8 +1467,10 @@ static inline __attribute__((always_inline)) bool mal_vm_gc_poll_requested(const
 
 static inline MalString *mal_vm_string_constant(MalVm *vm, i32 index) {
     MalString *cell = &vm->string_constant_cells[index];
-    if (cell->header.storage != MAL_HEAP_STORAGE_IMMORTAL)
-        *cell = vm->program_image->string_constants[index];
+    if (cell->header.storage != MAL_HEAP_STORAGE_IMMORTAL) {
+        const MalString *image_name = mal_image_string_constant(vm->program_image, index, cell);
+        if (image_name != cell) *cell = *image_name;
+    }
     return cell;
 }
 

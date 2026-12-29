@@ -458,7 +458,8 @@ static void mal_profile_publish_symbols(MalProfileState *state) {
         const MalFunction *function = &image->functions[index];
         fprintf(file, "{\"function\":%d,\"name\":", index);
         if (function->name_string_index >= 0 && function->name_string_index < image->string_constant_count) {
-            const MalString *name = &image->string_constants[function->name_string_index];
+            MalString image_name;
+            const MalString *name = mal_image_string_constant(image, function->name_string_index, &image_name);
             fputc('"', file);
             for (usize unit = 0; unit < mal_string_length(name); unit++) {
                 mal_profile_write_json_char(file, mal_string_flat_code_unit_at(name, unit));

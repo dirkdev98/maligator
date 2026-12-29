@@ -72,7 +72,10 @@ int main(int argc, char **argv) {
     if (own == nullptr || noted == nullptr || names == nullptr) abort();
     memcpy(own, functions, count * sizeof *own);
     for (usize index = 1; index < count; index++) {
-        const MalString *name = &image->string_constants[functions[index].name_string_index];
+        i32 name_index = functions[index].name_string_index;
+        if (name_index < 0) continue;
+        MalString image_name;
+        const MalString *name = mal_image_string_constant(image, name_index, &image_name);
         usize length = mal_string_length(name);
         if (length >= sizeof *names) continue;
         for (usize unit = 0; unit < length; unit++)

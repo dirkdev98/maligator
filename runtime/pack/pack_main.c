@@ -390,13 +390,17 @@ const MalPocCopiedPosition *mal_poc_copied_positions(const MalPocDefinition *row
         (mal_poc_worker_aliases(row) + mal_poc_padded((usize) row->worker_alias_bytes));
 }
 
-/* The row after `row`, or nullptr when the row overruns the section, which ends at `end`. */
+static usize mal_poc_definition_size(const MalPocDefinition *row) {
+    return sizeof *row + mal_poc_padded(mal_poc_name_bytes(row)) + mal_poc_padded((usize) row->file_length)
+        + mal_poc_padded((usize) row->worker_alias_bytes)
+        + (usize) row->copied_count * sizeof *mal_poc_copied_positions(row);
+}
+
+/* The row after `row`, or nullptr when the row overruns its section. */
 static MalPocDefinition *mal_poc_next_definition(MalPocDefinition *row, const byte *end) {
     usize left = (usize) (end - (byte *) row);
     if (left < sizeof *row || !mal_poc_row_well_formed(row)) return nullptr;
-    usize size = sizeof *row + mal_poc_padded(mal_poc_name_bytes(row)) + mal_poc_padded((usize) row->file_length)
-        + mal_poc_padded((usize) row->worker_alias_bytes)
-        + (usize) row->copied_count * sizeof *mal_poc_copied_positions(row);
+    usize size = mal_poc_definition_size(row);
     if (size > left || (row->worker_alias_bytes > 0 &&
         mal_poc_worker_aliases(row)[row->worker_alias_bytes - 1] != '\0')) return nullptr;
     return (MalPocDefinition *) ((byte *) row + size);
@@ -407,7 +411,7 @@ static void mal_poc_name_string(MalString *string, const MalPocDefinition *row) 
     const void *units = row + 1;
     if (row->flags & MAL_POC_DEFINITION_WIDE_NAME) mal_string_init_external(string, units, (usize) row->name_length);
     else mal_string_init_external_latin1(string, units, (usize) row->name_length);
-    // An isolate copies the header before exposing the name as a JavaScript value.
+    // The row's bytes outlive any isolate or temporary header that refers to them.
     mal_heap_header_init(&string->header, MAL_HEAP_STRING, MAL_HEAP_STORAGE_IMMORTAL, 0, false);
 }
 
@@ -456,6 +460,20 @@ static bool mal_poc_launched_row(i32 function) {
 }
 static i32 *commonjs_ids;
 static MalPocDefinitionLayout program_layout;
+static i32 *name_rows;
+static i32 base_string_count;
+static const MalString *base_strings;
+static void (*read_base_string)(i32 index, MalString *out);
+
+static void mal_poc_read_image_name(i32 index, MalString *name) {
+    if (index >= base_string_count) {
+        mal_poc_name_string(name, definition_rows[name_rows[index - base_string_count]]);
+    } else if (read_base_string != nullptr) {
+        read_base_string(index, name);
+    } else {
+        *name = base_strings[index];
+    }
+}
 
 /* Room for the entries of an object that a loop over them doesn't build one by one. */
 enum { MAL_POC_ENTRY_CELLS = 64 };
@@ -692,8 +710,11 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
 #endif
     definition_rows = calloc((usize) capacity + 1, sizeof *definition_rows);
     if (definition_rows == nullptr) abort();
-    for (MalPocDefinition *row = start; row != end; row = mal_poc_next_definition(row, mal_poc_definitions_end))
+    // The scan above validated each row's extent before the table was allocated.
+    for (MalPocDefinition *row = start; row != end;
+            row = (MalPocDefinition *) ((byte *) row + mal_poc_definition_size(row))) {
         definition_rows[++program_row_count] = row;
+    }
     for (i32 index = 0; index < launch->definition_count; index++)
         definition_rows[++program_row_count] = launch->definitions[index];
     definition_row_count = capacity;
@@ -733,14 +754,15 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
             read_positions == nullptr) abort();
     functions[0] = mal_runtime_image.functions[0];
     call_entries[0] = mal_function_call_entry(&functions[0]);
-    i32 base = mal_runtime_image.string_constant_count;
-    MalString *strings = nullptr;
+    base_string_count = mal_runtime_image.string_constant_count;
+    if (mal_runtime_image.reads_string_constants) read_base_string = mal_runtime_image.read_string_constant;
+    else base_strings = mal_runtime_image.string_constants;
+    if (named > INT32_MAX - base_string_count) abort();
     if (named > 0) {
-        strings = calloc((usize) base + (usize) named, sizeof(MalString));
-        if (strings == nullptr) abort();
-        if (base > 0) memcpy(strings, mal_runtime_image.string_constants, sizeof(MalString) * (usize) base);
+        name_rows = malloc((usize) named * sizeof *name_rows);
+        if (name_rows == nullptr) abort();
     }
-    i32 string = base;
+    i32 string = base_string_count;
     i32 file_count = 0;
     i32 position = 0;
     const char *entry_path = mal_runtime_image.entry_path;
@@ -757,7 +779,7 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
         i32 name = -1;
         if (row->name_length > 0) {
             name = string++;
-            mal_poc_name_string(&strings[name], row);
+            name_rows[name - base_string_count] = index;
         }
         // Functions of one file lie together, so a program with thousands of functions in
         // hundreds of files looks its files up once each instead of once per function.
@@ -796,8 +818,11 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
     mal_runtime_image.call_entries = call_entries;
     mal_runtime_image.function_count = count + 1;
     mal_runtime_image.function_capacity = capacity + 1;
-    if (strings != nullptr) mal_runtime_image.string_constants = strings;
-    mal_runtime_image.string_constant_count = string;
+    if (named > 0) {
+        mal_runtime_image.reads_string_constants = true;
+        mal_runtime_image.read_string_constant = mal_poc_read_image_name;
+        mal_runtime_image.string_constant_count = string;
+    }
     mal_runtime_image.files = files;
     mal_runtime_image.stack_files = stack_files;
     mal_runtime_image.stack_file_count = file_count;
