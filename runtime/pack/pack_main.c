@@ -385,7 +385,7 @@ static void mal_poc_name_string(MalString *string, const MalPocDefinition *row) 
     const void *units = row + 1;
     if (row->flags & MAL_POC_DEFINITION_WIDE_NAME) mal_string_init_external(string, units, (usize) row->name_length);
     else mal_string_init_external_latin1(string, units, (usize) row->name_length);
-    // Image strings are never collected: the VM copies the cell and keeps it for its lifetime.
+    // An isolate copies the header before exposing the name as a JavaScript value.
     mal_heap_header_init(&string->header, MAL_HEAP_STRING, MAL_HEAP_STORAGE_IMMORTAL, 0, false);
 }
 
@@ -698,7 +698,7 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
     if (functions == nullptr || files == nullptr || stack_files == nullptr || read_positions == nullptr) abort();
     functions[0] = mal_runtime_image.functions[0];
     i32 base = mal_runtime_image.string_constant_count;
-    MalString *strings = mal_runtime_image.string_constants;
+    MalString *strings = nullptr;
     if (named > 0) {
         strings = calloc((usize) base + (usize) named, sizeof(MalString));
         if (strings == nullptr) abort();
@@ -757,7 +757,7 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
     mal_runtime_image.functions = functions;
     mal_runtime_image.function_count = count + 1;
     mal_runtime_image.function_capacity = capacity + 1;
-    mal_runtime_image.string_constants = strings;
+    if (strings != nullptr) mal_runtime_image.string_constants = strings;
     mal_runtime_image.string_constant_count = string;
     mal_runtime_image.files = files;
     mal_runtime_image.stack_files = stack_files;

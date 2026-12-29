@@ -274,19 +274,20 @@ static i32 mal_vm_string_table_index(
         : -1;
 }
 
-/** Return this VM's canonical atom for a baked string constant, if applicable. */
-static MalString *mal_vm_string_constant_atom(MalVm *vm, const MalString *string) {
+/** Resolve an image string through the isolate's mutable header and atom store. */
+static MalString *mal_vm_string_constant_atom(MalVm *vm, const MalString *string, bool atomize) {
     if (string->header.storage != MAL_HEAP_STORAGE_IMMORTAL) return nullptr;
-    i32 index = mal_vm_string_table_index(
-        string, vm->initial_string_constants,
-        vm->initial_string_constant_count);
-    if (index < 0) {
-        index = mal_vm_string_table_index(string, vm->runtime_image->string_constants,
-            vm->runtime_image->string_constant_count);
-    }
+    i32 index = mal_vm_string_table_index(string, vm->string_constant_cells,
+        vm->string_constant_cell_count);
     if (index < 0) return nullptr;
-    MAL_PERF_COUNT(property_constant_atom_hits);
-    return vm->string_constant_atoms[index];
+    MalString *atom = vm->string_constant_atoms[index];
+    if (atom == nullptr) {
+        MalString *cell = mal_vm_string_constant(vm, index);
+        atom = atomize ? mal_property_atomize_string(vm, cell) : mal_atom_store_find(&vm->atoms, cell);
+        vm->string_constant_atoms[index] = atom;
+    }
+    if (atom != nullptr) MAL_PERF_COUNT(property_constant_atom_hits);
+    return atom;
 }
 
 bool mal_vm_string_is_canonical_numeric_index(MalVm *vm, MalString *string) {
@@ -324,7 +325,7 @@ static __attribute__((noinline)) bool mal_vm_string_to_property_key_slow(
     if (vm->key_atom_cache.string == string && vm->key_atom_cache.heap_epoch == vm->heap.epoch) {
         atom = vm->key_atom_cache.atom;
     } else {
-        atom = mal_vm_string_constant_atom(vm, string);
+        atom = mal_vm_string_constant_atom(vm, string, atomize);
         if (atom == nullptr) {
             atom = atomize
                 ? mal_property_atomize_string(vm, string)
@@ -1839,7 +1840,7 @@ mal_vm_property_try_load_static_megamorphic_full(
         MalValue key = ic->key;
         const MalString *name = mal_value_to_string(key);
         if (!name->property_atom && name->header.storage == MAL_HEAP_STORAGE_IMMORTAL) {
-            MalString *atom = mal_vm_string_constant_atom(vm, name);
+            MalString *atom = mal_vm_string_constant_atom(vm, name, false);
             if (atom != nullptr) key = mal_value_from_string(atom);
         }
         const MalPropertyStubEntry *entry =
@@ -5489,7 +5490,7 @@ static __attribute__((noinline)) MalValue mal_vm_op_load_property_ic_uncached(
         MalValue stub_key = key_value;
         const MalString *name = mal_value_to_string(key_value);
         if (!name->property_atom) {
-            MalString *atom = mal_vm_string_constant_atom(vm, name);
+            MalString *atom = mal_vm_string_constant_atom(vm, name, false);
             if (atom != nullptr) {
                 stub_key = mal_value_from_string(atom);
                 if (vm->property_stub != nullptr) {

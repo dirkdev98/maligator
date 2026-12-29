@@ -428,12 +428,11 @@ typedef struct MalRuntimeImage {
     void (*initialize_isolate)(MalVm *vm);
 
     /**
-     * Immortal string constants baked into the program image (static storage,
-     * EXTERNAL code units). Hashes are computed lazily by mal_string_hash, so the
-     * array is not const. Property-key loads reuse these constants.
+     * Image-owned strings backed by immutable external code units. Each isolate
+     * copies the header before using it as a value, since hashing and flattening mutate it.
      */
     i32 string_constant_count;
-    MalString *string_constants;
+    const MalString *string_constants;
 
     i32 global_count;
 
@@ -905,9 +904,9 @@ typedef struct MalVm {
 
     const MalRuntimeImage *runtime_image;
 
-    /** Initial immutable string table retained for native code's direct constants. */
-    const MalString *initial_string_constants;
-    i32 initial_string_constant_count;
+    /** Mutable headers for image strings used by this isolate. */
+    MalString *string_constant_cells;
+    i32 string_constant_cell_count;
 
     /** Startup tables prepared for this VM. Their backing rows stay valid until teardown. */
     MalRuntimeImage live_runtime_image;
@@ -922,7 +921,7 @@ typedef struct MalVm {
     /** Whether the live functions are still the program's own table, which other isolates read. */
     bool shares_functions;
 
-    /** Canonical property atom for each startup string constant. */
+    /** Lazily resolved canonical property atoms for image strings used as keys. */
     struct MalString **string_constant_atoms;
 
     /**
@@ -1446,8 +1445,11 @@ static inline __attribute__((always_inline)) bool mal_vm_gc_poll_requested(const
     return mal_gc_poll_requested_in(vm->isolate);
 }
 
-static inline MalString *mal_vm_string_constant(const MalVm *vm, i32 index) {
-    return &vm->live_runtime_image.string_constants[index];
+static inline MalString *mal_vm_string_constant(MalVm *vm, i32 index) {
+    MalString *cell = &vm->string_constant_cells[index];
+    if (cell->header.storage != MAL_HEAP_STORAGE_IMMORTAL)
+        *cell = vm->program_image->string_constants[index];
+    return cell;
 }
 
 /**

@@ -90,16 +90,6 @@ static void mal_atom_store_reserve_recent(MalAtomStore *store, u32 count) {
     store->recent_capacity = capacity;
 }
 
-void mal_atom_store_reserve(MalAtomStore *store, u32 count) {
-    if ((usize) store->size + count > UINT32_MAX) abort();
-    u32 capacity = store->capacity;
-    while (!mal_hash_index_fits((usize) store->size + count, capacity)) {
-        capacity = mal_intern_grown_capacity(capacity);
-    }
-    if (capacity != store->capacity) mal_atom_store_rehash(store, capacity);
-    mal_atom_store_reserve_recent(store, count);
-}
-
 MalString *mal_atom_store_find(const MalAtomStore *store, const MalString *probe) {
     MAL_PERF_COUNT(intern_stores[MAL_PERF_INTERN_ATOMS].lookups);
     if (store->size != 0) {

@@ -421,48 +421,13 @@ static void mal_vm_adopt_program_image(MalVm *vm, const MalRuntimeImage *program
     vm->shares_functions = true;
 
     i32 string_count = program->string_constant_count;
-    vm->initial_string_constants = program->string_constants;
-    vm->initial_string_constant_count = string_count;
-    MalString *strings = malloc(sizeof(MalString) * (usize) string_count);
-    if (string_count > 0) {
-        memcpy(strings, program->string_constants, sizeof(MalString) * (usize) string_count);
-    }
-    vm->live_runtime_image.string_constants = strings;
-    vm->string_constant_atoms = calloc((usize) string_count, sizeof(MalString *));
-
-    i32 cjs_module_count = program->cjs_module_count;
-    i32 cjs_module_capacity = cjs_module_count > 0 ? cjs_module_count : 1;
-    i32 *cjs_module_function_indices =
-        malloc(sizeof(i32) * (usize) cjs_module_capacity);
-    if (cjs_module_count > 0) {
-        memcpy(
-            cjs_module_function_indices,
-            program->cjs_module_function_indices,
-            sizeof(i32) * (usize) cjs_module_count);
-    }
-    vm->live_runtime_image.cjs_module_function_indices =
-        cjs_module_function_indices;
-    i32 file_count = program->file_count;
-    i32 file_capacity = file_count > 0 ? file_count : 1;
-    const char **files = malloc(sizeof(char *) * (usize) file_capacity);
-    if (file_count > 0) {
-        memcpy(files, program->files, sizeof(char *) * (usize) file_count);
-    }
-    vm->live_runtime_image.files = files;
-    vm->file_string_atoms = calloc(
-        (usize) file_capacity, sizeof(MalString *));
-
-    if (!program->reads_source_positions) {
-        i32 source_position_count = program->source_position_count;
-        i32 source_position_capacity = source_position_count > 0 ? source_position_count : 1;
-        MalSourcePos *source_positions = malloc(
-            sizeof(MalSourcePos) * (usize) source_position_capacity);
-        if (source_position_count > 0) {
-            memcpy(source_positions, program->source_positions,
-                   sizeof(MalSourcePos) * (usize) source_position_count);
-        }
-        vm->live_runtime_image.source_positions = source_positions;
-    }
+    vm->string_constant_cell_count = string_count;
+    vm->string_constant_cells = string_count == 0 ? nullptr : calloc((usize) string_count, sizeof(MalString));
+    vm->string_constant_atoms = string_count == 0 ? nullptr : calloc((usize) string_count, sizeof(MalString *));
+    vm->file_string_atoms = program->file_count == 0 ? nullptr :
+        calloc((usize) program->file_count, sizeof(MalString *));
+    if ((string_count != 0 && (vm->string_constant_cells == nullptr || vm->string_constant_atoms == nullptr)) ||
+        (program->file_count != 0 && vm->file_string_atoms == nullptr)) abort();
     vm->call_entries = calloc((usize) vm->function_capacity, sizeof(MalCompiledFunction));
     for (i32 i = 0; i < function_count; i++) mal_vm_refresh_call_entry(vm, i);
 }
@@ -642,13 +607,6 @@ static void mal_vm_init_language_state(MalVm *vm, const MalRuntimeImage *program
 #endif
     for (i32 i = 0; i < MAL_INTRINSIC_COUNT; i++) {
         vm->intrinsics[i] = mal_value_new_undefined();
-    }
-    // Emitted rows carry their content hash, so interning every image constant
-    // here costs one probe each in a table sized once.
-    mal_atom_store_reserve(&vm->atoms, (u32) program->string_constant_count);
-    for (i32 i = 0; i < program->string_constant_count; i++) {
-        vm->string_constant_atoms[i] = mal_atom_store_intern(
-            &vm->atoms, (MalString *) mal_vm_string_constant(vm, i));
     }
     for (u32 i = 0; i < MAL_HOT_KEY_COUNT; i++) {
         vm->hot_intrinsic_keys[i] = nullptr;
@@ -973,12 +931,8 @@ void mal_vm_free(MalVm *vm) {
 
     if (!vm->shares_functions) free((MalFunction *) vm->live_runtime_image.functions);
     free(vm->string_constant_atoms);
-    free((MalString *) vm->live_runtime_image.string_constants);
-    free((i32 *) vm->live_runtime_image.cjs_module_function_indices);
+    free(vm->string_constant_cells);
     free(vm->file_string_atoms);
-    free((char **) vm->live_runtime_image.files);
-    if (!vm->live_runtime_image.reads_source_positions)
-        free((MalSourcePos *) vm->live_runtime_image.source_positions);
 
     // Free any microtasks left queued (e.g. the program exited with pending
     // jobs). The MalValues they hold live in the heap, freed below.
@@ -2401,7 +2355,7 @@ MalString *mal_vm_format_stack_frames(MalVm *vm, const MalStackTrace *trace) {
                         ? mal_vm_dynamic_function_name(vm, function_index)
                         : function->name_string_index >= 0 &&
                             function->name_string_index < vm->runtime_image->string_constant_count
-                        ? mal_vm_string_constant(vm, function->name_string_index)
+                        ? &image->string_constants[function->name_string_index]
                         : nullptr;
                     if (name != nullptr && mal_string_length(name) > 0) {
                         mal_stack_buf_push_string(&buf, name);
