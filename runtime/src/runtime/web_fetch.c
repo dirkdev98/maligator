@@ -3864,6 +3864,17 @@ static MalFetchHeaderRole mal_fetch_header_role(const MalString *name) {
     }
 }
 
+static usize mal_fetch_write_header_bytes(char *out, const MalString *string) {
+    usize length = mal_string_length(string);
+    if (string->latin1) {
+        mal_string_copy_latin1_to(string, (byte *) out);
+    } else {
+        const c16 *units = mal_string_code_units(string);
+        for (usize i = 0; i < length; i++) out[i] = (char) units[i];
+    }
+    return length;
+}
+
 /* Serialize a Response's Headers into an HTTP header block ("Name: Value\r\n" per
  * line), skipping host-managed framing headers and ensuring a Content-Type. Returns
  * the block + len, written to `stack` when it fits and otherwise malloc'd (the caller
@@ -3903,15 +3914,10 @@ static char *mal_fetch_serialize_headers(
     for (i32 i = 0; i < headers->count; i++) {
         const MalString *name = headers->entries[i].name;
         if (mal_fetch_header_role(name) == MAL_FETCH_HEADER_FRAMING) continue;
-        const c16 *name_units = mal_string_code_units(name);
-        usize name_length = mal_string_length(name);
-        for (usize k = 0; k < name_length; k++) buf[o++] = (char) name_units[k];
+        o += mal_fetch_write_header_bytes(buf + o, name);
         buf[o++] = ':';
         buf[o++] = ' ';
-        const MalString *value = headers->entries[i].value;
-        const c16 *value_units = mal_string_code_units(value);
-        usize value_length = mal_string_length(value);
-        for (usize k = 0; k < value_length; k++) buf[o++] = (char) value_units[k];
+        o += mal_fetch_write_header_bytes(buf + o, headers->entries[i].value);
         buf[o++] = '\r';
         buf[o++] = '\n';
     }
@@ -4343,8 +4349,7 @@ static void mal_fetch_respond_with(MalFetchRequest *req, MalValue result) {
         if (length > 0) {
             custom_reason = malloc(length + 1);
             if (custom_reason != nullptr) {
-                const c16 *units = mal_string_code_units(status_text);
-                for (usize i = 0; i < length; i++) custom_reason[i] = (char) units[i];
+                mal_fetch_write_header_bytes(custom_reason, status_text);
                 custom_reason[length] = '\0';
                 reason = custom_reason;
             }

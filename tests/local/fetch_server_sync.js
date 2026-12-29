@@ -38,6 +38,12 @@ const server = serve({
 		if (request.url.endsWith("/echo")) {
 			return new Response(request.headers.get("x-test") || "none");
 		}
+		if (request.url.endsWith("/latin1")) {
+			return new Response(null, {
+				statusText: "Déjà vu",
+				headers: { "x-latin1": "café".repeat(128) },
+			});
+		}
 		if (request.url.endsWith("/cookies")) {
 			const response = new Response("cookies", {
 				headers: { "set-cookie": "old=0; Path=/" },

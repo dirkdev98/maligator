@@ -1,4 +1,6 @@
 import { mkdtempSync } from "node:fs";
+import { get } from "node:http";
+import type { IncomingMessage } from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -143,6 +145,17 @@ describe("maligator:http fetch server", () => {
 	it("sync handler serves under MAL_GC_STRESS + MAL_GC_VERIFY", async () => {
 		await withServer(syncBin, STRESS_ENV, async (base) => {
 			await checkCommon(base);
+		});
+	});
+
+	it("transmits Latin-1 in response headers and reason phrases", async () => {
+		await withServer(syncBin, STRESS_ENV, async (base) => {
+			const response = await new Promise<IncomingMessage>((resolve, reject) => {
+				get(`${base}/latin1`, resolve).on("error", reject);
+			});
+			response.resume();
+			expect(response.statusMessage).toBe("Déjà vu");
+			expect(response.headers["x-latin1"]).toBe("café".repeat(128));
 		});
 	});
 
