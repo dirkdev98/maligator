@@ -55,6 +55,10 @@ export interface EmittedFamily {
 	readonly object: Uint8Array;
 	/** The unplaced text bytes; relocated fields are still zero. */
 	readonly text: Uint8Array;
+	readonly patch?: {
+		readonly sites: string;
+		readonly helpers: ReadonlyArray<string>;
+	};
 	/**
 	 * Where `object` holds its definition row's origin. A build that reuses the object
 	 * for a declaration that moved writes the new origin there with `stampOrigin`.
@@ -209,6 +213,7 @@ export function emitFamily(
 				written.textOffset + written.textSize,
 			),
 			origin: written.dataOffset! + DefinitionField.line,
+			...(written.patch === undefined ? {} : { patch: written.patch }),
 			relocations:
 				machine.relocations.length +
 				2 +

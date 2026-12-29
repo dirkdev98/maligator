@@ -5,7 +5,7 @@ import { buildApplication } from "./application-build.ts";
 import type { ApplicationBuildContext } from "./application-build.ts";
 import { CommandProducers } from "./asset-producers.ts";
 import type { RunCommand } from "./cli.ts";
-import { atProcessEnd } from "./process-scratch.ts";
+import { atProcessEnd, pendingSignalsHandled } from "./process-scratch.ts";
 
 /** How a program that ran as a child ended. */
 export interface ProgramExit {
@@ -29,6 +29,7 @@ export async function runApplication(
 	const producers = new CommandProducers("run", request.report);
 	try {
 		const program = await buildApplication({ ...request, assetProducers: producers });
+		await pendingSignalsHandled();
 		release();
 		const { programArgs } = request.command;
 		if (!producers.watching) {

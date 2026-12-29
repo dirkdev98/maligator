@@ -390,7 +390,7 @@ export async function runApplicationTests(request: TestRequest): Promise<number>
 			options: {
 				...options,
 				entry,
-				...(ffi === undefined ? {} : { ffi }),
+				...(ffi === undefined ? (command.noCache ? {} : { placement: "auto" }) : { ffi }),
 			},
 			resultFile: path.join(scratch, `${id}.json`),
 			files: files.map((file) => path.relative(projectRoot, file)),

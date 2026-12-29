@@ -81,6 +81,7 @@ import {
 import type {
 	IndexSource,
 	ProgramText,
+	PublishedText,
 	Reference,
 	RelocationIndex,
 	Site,
@@ -551,6 +552,8 @@ interface OpenOptions {
 	 * An open without a store decodes the index from the image.
 	 */
 	readonly store?: Store;
+	/** Text and relocation sites carried out of family emission. */
+	readonly text?: () => ReadonlyMap<string, PublishedText>;
 }
 
 export class PublishedImage {
@@ -667,17 +670,28 @@ export class PublishedImage {
 			this.#persisted = { digest, root: store.root };
 			this.indexSource = { kind: "loaded" };
 		} else {
-			this.#index = indexOf(program);
+			const emitted = options.text?.();
+			let indexed: RelocationIndex | undefined;
+			if (emitted !== undefined && emitted.size > 0) {
+				try {
+					indexed = computeIndex(program, emitted);
+				} catch (error) {
+					if (!(error instanceof StaleIndex)) throw error;
+				}
+			}
+			this.#index = indexed ?? indexOf(program);
 			this.indexSource =
-				loaded === undefined
-					? { kind: "computed" }
-					: {
-							kind: "recomputed",
-							reason:
-								"reason" in loaded
-									? loaded.reason
-									: "the index disagrees with the image's symbols",
-						};
+				indexed !== undefined
+					? { kind: "emitted" }
+					: loaded === undefined
+						? { kind: "computed" }
+						: {
+								kind: "recomputed",
+								reason:
+									"reason" in loaded
+										? loaded.reason
+										: "the index disagrees with the image's symbols",
+							};
 		}
 		this.#free = this.#freeSpace(this.#index);
 		this.unreservedTextBytes =

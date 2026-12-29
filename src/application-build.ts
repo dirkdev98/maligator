@@ -47,6 +47,8 @@ export const SOURCE_ROOT_OVERRIDE = "MALIGATOR_SOURCE_ROOT";
 export const EXPLAIN_LINKING = "MALIGATOR_EXPLAIN_LINKING";
 export const EXPLAIN_LINKING_PREFIX = "Linking: ";
 
+const PATCH_PREFETCH_LIMIT = 16 * 1024 * 1024;
+
 /** The one runtime pack that a build links, by everything that tells packs apart. */
 interface RuntimePackRequest {
 	readonly target: PackTarget;
@@ -153,6 +155,7 @@ export async function prepareApplicationBuild(
 		// A development session prepares the libraries itself, for every generation.
 		const ffi =
 			command.kind === "dev" ? undefined : await prepareApplicationFfi(request, pack);
+		const keepsRecords = command.kind === "dev" || !command.noCache;
 		return {
 			entry,
 			...(request.assetProducers === undefined
@@ -183,9 +186,9 @@ export async function prepareApplicationBuild(
 			schedule: automaticPolicy(command.jobs),
 			stripped: true,
 			explainLinking: environment[EXPLAIN_LINKING] === "1",
-			persistence: command.kind !== "dev" && command.noCache ? "off" : "full",
-			// A C library is linked in, and an executable patched in place can't take one.
-			...(command.kind === "dev" && Object.keys(config.ffi).length === 0
+			persistence: keepsRecords ? "full" : "off",
+			// Patching reuses records and requires an image without linked C libraries.
+			...(command.kind !== "build" && keepsRecords && Object.keys(config.ffi).length === 0
 				? { placement: "auto" }
 				: {}),
 		};
@@ -306,6 +309,22 @@ export async function buildApplication(
 	const options = await prepareApplicationBuild(request);
 	const { build } = await import("./driver/build.ts");
 	const outcome = await withApplicationBuildErrors(() => build(options));
+	const { patchJobs, linkJobs } = outcome.trace.counters;
+	if (
+		request.command.kind === "run" &&
+		patchJobs > 0 &&
+		linkJobs === 0 &&
+		outcome.product.size <= PATCH_PREFETCH_LIMIT
+	) {
+		// None of a cloned file is in the page cache. Reading it at once is faster than
+		// having the program fault its pages in one by one as it starts.
+		try {
+			readFileSync(outcome.product.path);
+		} catch {
+			// A prefetch failure leaves execution to report any problem with the file.
+		}
+	}
+
 	printApplicationBuildSummary(request.command, outcome, request.report);
 	const { fullInstallerUses } = outcome.trace.details;
 	if (Array.isArray(fullInstallerUses)) {

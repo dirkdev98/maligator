@@ -47,6 +47,11 @@ export interface WrittenObject {
 	/** File range of the unplaced code. */
 	readonly textOffset: number;
 	readonly textSize: number;
+	/** The Mach-O text relocation sites, packed as little-endian word offsets. */
+	readonly patch?: {
+		readonly sites: string;
+		readonly helpers: ReadonlyArray<string>;
+	};
 	/** File offset of the definition row. */
 	readonly dataOffset: number | undefined;
 }

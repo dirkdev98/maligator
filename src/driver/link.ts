@@ -96,6 +96,8 @@ export interface LinkRequest extends Publication {
 	readonly linkArgs?: ReadonlyArray<string>;
 	/** Keeps only the symbols the executable or patcher needs; see `BuildOptions.stripped`. */
 	readonly stripped?: boolean;
+	/** Keep the helpers this executable references when it will be patched between commands. */
+	readonly patchReferencedHelpers?: true;
 	/** Symbols in their required text order; the linker places them first, in this order. */
 	readonly order: ReadonlyArray<string>;
 	/** What the program's stack traces name files relative to; see `sourceRoot`. */
@@ -174,10 +176,12 @@ export function linkAndPublish(
 					sdk: pack.sdk.version,
 				})
 			: undefined;
-	// `-u` keeps a symbol through dead stripping. Nothing references a marker, and an edit
-	// may call a helper that no code of the program called before.
+	// A resident development link keeps helpers for future edits. A short-lived
+	// command links again if an edit needs a helper that the linker discarded.
 	const helpers =
-		plan === undefined ? [] : [...HELPER_SYMBOLS].flatMap((name) => ["-u", name]);
+		plan === undefined || request.patchReferencedHelpers
+			? []
+			: [...HELPER_SYMBOLS].flatMap((name) => ["-u", name]);
 	const markers =
 		plan?.markers.flatMap(({ object, symbol }) => [
 			store.putBlob(object).path,

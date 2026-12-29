@@ -15,6 +15,12 @@ import {
 	HELPER_MODULE,
 	resolveBuildConfig,
 } from "../build-config-values.ts";
+import {
+	createCacheArtifactScope,
+	releaseCacheArtifactScope,
+	withCacheArtifactScope,
+} from "../cache-management.ts";
+import type { CacheArtifactScope } from "../cache-management.ts";
 import { definitionSymbol, stampOrigin } from "../compiler/abi.ts";
 import type { SourceOrigin } from "../compiler/abi.ts";
 import type {
@@ -201,6 +207,7 @@ import type {
 	InstallerUse,
 	InstallerUseCounts,
 } from "./image/installers.ts";
+import type { PublishedText } from "./image/relocations.ts";
 import { Observer, readInputState, unchangedInput } from "./inputs.ts";
 import type { InputState, Observation, ObservedSource, RecordedInput } from "./inputs.ts";
 import {
@@ -392,12 +399,12 @@ export interface BuildOptions {
 	 */
 	readonly explainLinking?: boolean;
 	/**
-	 * `development`, for a watch session: links leave free text before the program,
+	 * `development` links leave free text before the program,
 	 * and an edit that only changes family code patches the previous executable
 	 * instead of linking; only an arm64 Mach-O target supports it. `production`, the
 	 * default, never accepts such a product as unchanged, so its output stays
 	 * byte-identical to a clean link. `auto` is development where the target supports
-	 * it and production elsewhere, so a watch session works for every target.
+	 * it and production elsewhere.
 	 */
 	readonly placement?: Placement | "auto";
 	/**
@@ -562,6 +569,11 @@ interface HeadModule {
 	/** Its module constants as last solved. */
 	readonly constants: ReadonlyArray<{ readonly name: string } & SolvedConstant>;
 	readonly symbols: ReadonlyArray<string>;
+	/** Mach-O text plans in symbol order for a fresh process opening the image. */
+	readonly patch?: {
+		readonly text: ReadonlyArray<PublishedText>;
+		readonly helpers: ReadonlyArray<string>;
+	};
 	readonly bucket: Bucket;
 }
 
@@ -649,7 +661,7 @@ interface HeadGraph {
 	readonly index: HeadIndex;
 }
 
-const HEAD_SCHEMA = 29;
+const HEAD_SCHEMA = 30;
 
 /**
  * The graph of a head as a build that discovered it stored it, in a blob named by its
@@ -908,10 +920,18 @@ export class BuildSession {
 	}
 
 	/** Models the executable at `file`, or returns why no edit can be patched into it. */
-	model(file: string, digest: string, store: Store): PublishedImage | string {
+	model(
+		file: string,
+		digest: string,
+		store: Store,
+		text?: () => ReadonlyMap<string, PublishedText>,
+	): PublishedImage | string {
 		this.image = undefined;
 		try {
-			this.image = PublishedImage.open(file, digest, { store });
+			this.image = PublishedImage.open(file, digest, {
+				store,
+				...(text === undefined ? {} : { text }),
+			});
 			this.unreservedTextBytes = this.image.unreservedTextBytes;
 			return this.image;
 		} catch (error) {
@@ -2033,6 +2053,7 @@ class BuildRun {
 	readonly #compiled = new Set<string>();
 	/** Null once the previous product failed verification. */
 	#productCheck: VerifiedProduct | null | undefined;
+	#patchInput: CacheArtifactScope | undefined;
 	/** The head this build committed, until its identities are recorded. */
 	#head: Omit<StoredHead, "identities"> | undefined;
 	#committed: StoredHead | undefined;
@@ -2048,6 +2069,16 @@ class BuildRun {
 			context.destination.label,
 			context.session.inputs,
 			context.session.resolutions,
+		);
+	}
+
+	/** Cached run and test commands defer opening the image until an edit can patch it. */
+	get #restartPatching(): boolean {
+		const command = this.#c.options.execution?.command;
+		return (
+			this.#c.destination.shared &&
+			this.#c.product.placement === "development" &&
+			(command === "run" || command === "test")
 		);
 	}
 
@@ -5417,7 +5448,21 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				trace.stage("record-identities", () => this.#published(product)),
 			...selectFault(PUBLISH_FAULTS, this.#c.options.fault),
 		};
-		const product = await this.#replaceProduct(publication);
+		let product: PublishedProduct;
+		try {
+			product = await this.#replaceProduct(publication);
+		} finally {
+			if (this.#patchInput !== undefined) releaseCacheArtifactScope(this.#patchInput);
+		}
+		const prior = this.#c.previous?.head.product.digest;
+		if (this.#restartPatching && prior !== undefined && prior !== product.digest) {
+			try {
+				this.#c.destination.retire?.(prior);
+			} catch (error) {
+				trace.details.previousProgramNotRetired =
+					error instanceof Error ? error.message : String(error);
+			}
+		}
 		return this.#finish(
 			[...this.#nodes.values()].some(
 				(node) => node.compileJob !== undefined || node.changed,
@@ -5755,6 +5800,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				store,
 				threads: options.schedule.linkerThreads,
 				stripped: options.stripped === true,
+				...(this.#restartPatching ? { patchReferencedHelpers: true } : {}),
 				...(reserve === undefined ? {} : { reserve }),
 			});
 		};
@@ -5763,7 +5809,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			ffi === undefined
 				? await publish([], options.fixtureEntry?.linkArgs ?? [], false)
 				: await ffi.link(this.#ffiExports(ffi, modules), publish);
-		if (development) this.#leaveToSettle(product);
+		if (development && !this.#restartPatching) this.#leaveToSettle(product);
 		return product;
 	}
 
@@ -5798,7 +5844,8 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			}
 		}
 		const room = Math.floor((TEXT_LIMIT - text) / RESERVE_GRANULE) * RESERVE_GRANULE;
-		const bytes = Math.min(RESERVE_BYTES, room);
+		const reserve = this.#restartPatching ? RESERVE_GRANULE : RESERVE_BYTES;
+		const bytes = Math.min(reserve, room);
 		return bytes >= RESERVE_GRANULE ? bytes : 0;
 	}
 
@@ -5894,7 +5941,11 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 	): Replacement {
 		const { trace, session, destination, options } = this.#c;
 		enterOutput(options, "native", "executable patcher");
-		const output = destination.claim(head.product.digest);
+		if (this.#restartPatching && typeof options.output !== "string")
+			this.#patchInput ??= createCacheArtifactScope(options.output.cache);
+		const output = withCacheArtifactScope(this.#patchInput, () =>
+			destination.claim(head.product.digest),
+		);
 		const link = (because: string) => ({ path: "link", because }) as const;
 		const current = identityOf(output);
 		let image = session.image;
@@ -5913,11 +5964,17 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			)
 				return link("the executable is not verified as the recorded product");
 			const opened = trace.stage("model-image", () =>
-				session.model(output, head.product.digest, this.#c.store),
+				session.model(output, head.product.digest, this.#c.store, () => {
+					const text = new Map<string, PublishedText>();
+					for (const { symbols, patch } of head.modules)
+						patch?.text.forEach((row, family) => text.set(symbols[family]!, row));
+					return text;
+				}),
 			);
 			if (typeof opened === "string") return link(opened);
 			if (!sameIdentity(opened.identity, recorded.identity))
 				return link("the executable changed while it was modeled");
+			trace.details.patchIndex = opened.indexSource;
 			image = opened;
 		}
 		const model = image;
@@ -5967,6 +6024,18 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 					sameOrigin(previousOrigin, origin)
 				)
 					continue;
+				if (this.#restartPatching && state.output.kind === "native") {
+					const helpers =
+						before.output.kind === "native" ? before.output.patch?.helpers : undefined;
+					const newHelper = state.output.patch?.helpers.find(
+						(helper) =>
+							!helpers?.includes(helper) &&
+							!this.#c.previous!.head.modules.some(({ patch }) =>
+								patch?.helpers.includes(helper),
+							),
+					);
+					if (newHelper !== undefined) return `the edit now calls ${newHelper}`;
+				}
 				const previousObject = this.#linkedMember(before.output, previousOrigin);
 				const nextObject = this.#linkedMember(state.output, origin);
 				if (previousObject === undefined || nextObject === undefined)
@@ -6742,6 +6811,22 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				? startedModules(node.imports!)
 				: (node.prior?.starts ?? []);
 		const { globals, languageMembers } = this.#installerUse(node);
+		let patch = this.#restartPatching ? node.prior?.patch : undefined;
+		if (this.#restartPatching && node.families !== undefined) {
+			const text: Array<PublishedText> = [];
+			const helpers = new Set<string>();
+			for (const {
+				state: { output },
+			} of node.families) {
+				if (output.kind !== "native" || output.patch === undefined) continue;
+				text.push([output.textSize, output.patch.sites]);
+				for (const helper of output.patch.helpers) helpers.add(helper);
+			}
+			patch =
+				text.length === node.families.length
+					? { text, helpers: [...helpers] }
+					: undefined;
+		}
 		return {
 			id: node.id,
 			path: node.path,
@@ -6767,6 +6852,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			...(objects === undefined ? {} : { objects }),
 			constants,
 			symbols: this.#symbols(node),
+			...(patch === undefined ? {} : { patch }),
 			bucket: node.bucket!,
 		};
 	}

@@ -9,7 +9,8 @@ import * as a from "./arm64.ts";
  * instead of scanning code for calls, and a family shifted unchanged is re-placed
  * from its own sites without reading its object.
  *
- * The index is decoded from the image: under the code generator's invariants a BL is
+ * Binding the index to the image verifies its actual targets, using the emitter's
+ * offsets when available. Under the code generator's invariants a BL is
  * only emitted for a call to a symbol and an ADRP is always followed by the ADD that
  * completes its address, and valid code never contains a zero word, which encodes
  * UDF #0, so a family ends at its last nonzero word. A BL that does not land on a
@@ -277,11 +278,18 @@ function contains(sorted: Float64Array, value: number): boolean {
 	return low < sorted.length && sorted[low] === value;
 }
 
+/** The emitted text extent and packed word offsets of its link-time relocations. */
+export type PublishedText = readonly [size: number, patchSites: string];
+
 /**
- * Decodes the index of `program` from its code. Throws `StaleIndex` with the reason
+ * Decodes the index of `program` from its code, skipping ordinary instructions when
+ * the compiler supplied its text relocation sites. Throws `StaleIndex` with the reason
  * the image cannot be indexed.
  */
-export function computeIndex(program: ProgramText): RelocationIndex {
+export function computeIndex(
+	program: ProgramText,
+	text?: ReadonlyMap<string, PublishedText>,
+): RelocationIndex {
 	const order = [...program.families].sort((left, right) => left.address - right.address);
 	const names = order.map((family) => family.name);
 	const familyAt = new Map(order.map((family, index) => [family.address, index]));
@@ -306,9 +314,19 @@ export function computeIndex(program: ProgramText): RelocationIndex {
 		);
 		const first = (at - program.start) >>> 2;
 		const bytesOf = codeSize(words, first, (limit - program.start) >>> 2);
+		const emitted = text?.get(names[family]!);
+		if (text !== undefined && emitted?.[0] !== bytesOf)
+			throw new StaleIndex("the compiler's text plan does not match the linked image");
+		const sites = emitted === undefined ? undefined : Buffer.from(emitted[1], "base64");
+		if (sites !== undefined && sites.length % 4 !== 0)
+			throw new StaleIndex("the compiler's relocation offsets are damaged");
 		start[family] = at;
 		size[family] = bytesOf;
-		for (let word = first; word < first + bytesOf / 4; word++) {
+		for (let position = 0; position < (sites?.length ?? bytesOf) / 4; position++) {
+			const word =
+				first + (sites === undefined ? position : sites.readUInt32LE(position * 4));
+			if (word >= first + bytesOf / 4)
+				throw new StaleIndex("a compiler relocation lies outside its family");
 			const instruction = words[word]!;
 			const site = program.start + word * 4;
 			let resolved: number | undefined;
@@ -335,13 +353,19 @@ export function computeIndex(program: ProgramText): RelocationIndex {
 					);
 				resolved = a.addTarget(add, a.adrpTarget(instruction, site));
 				siteKind = PAGE;
-			} else continue;
+			} else {
+				if (sites !== undefined)
+					throw new StaleIndex(
+						"a compiler relocation does not name a linked instruction",
+					);
+				continue;
+			}
 			offset.push(site - at);
 			kind.push(siteKind);
 			const targetFamily = familyAt.get(resolved);
 			target.push(targetFamily ?? -1);
 			address.push(resolved);
-			if (siteKind === PAGE) word++;
+			if (siteKind === PAGE && sites === undefined) position++;
 		}
 		siteStart[family + 1] = offset.length;
 	}
@@ -543,6 +567,7 @@ const RECORD_KIND = "relocation-index";
 export type IndexSource =
 	| { readonly kind: "loaded" }
 	| { readonly kind: "computed" }
+	| { readonly kind: "emitted" }
 	| { readonly kind: "recomputed"; readonly reason: string };
 
 /**

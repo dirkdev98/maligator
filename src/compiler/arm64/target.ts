@@ -10,6 +10,7 @@ import {
 import { elfSymbol } from "../elf.ts";
 import { MACHO_PATH_SECTION, MACHO_PATH_SYMBOL, writeObject } from "../macho.ts";
 import { registerPool } from "../regalloc.ts";
+import { HELPER_SYMBOLS } from "../runtime-operations.ts";
 import type { MachineFunction, ObjectFormat, Target } from "../target.ts";
 import { rowPointers, verifyObject } from "../verify.ts";
 import type { Relocation } from "./assembler.ts";
@@ -51,7 +52,16 @@ function machO(minimumOs: string, sdk: string): Format {
 				true,
 			);
 			const [entry, ...pointers] = rowPointers(row.length, symbol, rows);
-			return writeObject({
+			const sites = new Uint32Array(code.relocations.length);
+			let used = 0;
+			const helpers = new Set<string>();
+			for (const { offset, kind, symbol: target } of code.relocations) {
+				if (kind !== "branch26" && kind !== "page21") continue;
+				sites[used++] = offset >>> 2;
+				if (HELPER_SYMBOLS.has(target)) helpers.add(target);
+			}
+			const patchSites = Buffer.from(sites.buffer, 0, used * 4).toString("base64");
+			const written = writeObject({
 				text: {
 					segment: "__TEXT",
 					name: "__text",
@@ -100,6 +110,7 @@ function machO(minimumOs: string, sdk: string): Format {
 				minimumOs,
 				sdk,
 			});
+			return { ...written, patch: { sites: patchSites, helpers: [...helpers] } };
 		},
 		verify(bytes, code, { symbol, definition, references, referencedRows, rows }) {
 			verifyObject(bytes, {

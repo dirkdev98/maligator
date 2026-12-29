@@ -282,6 +282,10 @@ interface NativeFamilyOutput extends EmittedArtifact {
 	/** Digest of the unplaced `__text` bytes, before the linker applies relocations. */
 	readonly text: string;
 	readonly textSize: number;
+	readonly patch?: {
+		readonly sites: string;
+		readonly helpers: ReadonlyArray<string>;
+	};
 	readonly relocations: number;
 }
 

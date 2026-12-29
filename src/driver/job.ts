@@ -680,6 +680,7 @@ export class JobHandler {
 				origin: family.origin,
 				text: sha256(family.text),
 				textSize: family.text.length,
+				...(family.patch === undefined ? {} : { patch: family.patch }),
 				relocations: family.relocations,
 				defines: family.defines,
 				references: family.references,

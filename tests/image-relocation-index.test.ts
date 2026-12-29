@@ -142,41 +142,71 @@ describe.skipIf(!patchesMachO)("the relocation index of a development image", ()
 		}
 	});
 
-	test("a move rewrites exactly the indexed calls into the moved family", () => {
-		const image = PublishedImage.open(compact.output, compact.digest);
-		const before = image.extent(SYMBOL)!;
-		const calls = image.references(SYMBOL);
-		const prepared = image.prepare({ changes: growth });
-		expect(prepared.stats.moved).toEqual([SYMBOL]);
-		const staged = path.join(root, "moved", "app");
-		mkdirSync(path.dirname(staged), { recursive: true });
-		image.write(new Trace(), prepared, staged);
-		const after = PublishedImage.open(staged, prepared.digest).extent(SYMBOL)!;
+	test.each(["computed", "emitted"] as const)(
+		"a move rewrites calls into the moved family with a %s index",
+		(kind) => {
+			const image = PublishedImage.open(
+				compact.output,
+				compact.digest,
+				kind === "emitted"
+					? {
+							text: () =>
+								new Map(
+									[...objects].map(([symbol, bytes]) => {
+										const object = readMachO(bytes);
+										const text = object.sections.find(
+											(section) => section.name === "__text",
+										)!;
+										const sites = Uint32Array.from(
+											relocationsOf(object, text)
+												.filter(({ type }) => type !== RelocationType.pageoff12)
+												.map(({ address }) => address >>> 2)
+												.sort((left, right) => left - right),
+										);
+										return [
+											symbol,
+											[text.size, Buffer.from(sites.buffer).toString("base64")],
+										];
+									}),
+								),
+						}
+					: {},
+			);
+			expect(image.indexSource.kind).toBe(kind);
+			const before = image.extent(SYMBOL)!;
+			const calls = image.references(SYMBOL);
+			const prepared = image.prepare({ changes: growth });
+			expect(prepared.stats.moved).toEqual([SYMBOL]);
+			const staged = path.join(root, `moved-${kind}`, "app");
+			mkdirSync(path.dirname(staged), { recursive: true });
+			image.write(new Trace(), prepared, staged);
+			const after = PublishedImage.open(staged, prepared.digest).extent(SYMBOL)!;
 
-		const previous = readFileSync(compact.output);
-		const next = readFileSync(staged);
-		const metadata = readMetadata(
-			(offset, length) => next.subarray(offset, offset + length),
-			next.length,
-		);
-		if (typeof metadata === "string") throw new Error(metadata);
-		const text = findSection(metadata, "__TEXT", "__text")!;
-		const within = (address: number, extent: { start: number; size: number }) =>
-			address >= extent.start && address < extent.start + extent.size;
-		const changed: Array<number> = [];
-		for (let address = text.address; address < text.address + text.size; address += 4) {
-			if (within(address, before) || within(address, after)) continue;
-			const at = text.fileOffset + address - text.address;
-			if (previous.readUInt32LE(at) !== next.readUInt32LE(at)) changed.push(address);
-		}
-		expect(calls.length).toBeGreaterThan(0);
-		expect(changed).toEqual(calls.map((call) => call.address).sort((l, r) => l - r));
-		for (const call of calls) {
-			const word = next.readUInt32LE(text.fileOffset + call.address - text.address);
-			expect(blTarget(word, call.address)).toBe(after.start);
-		}
-		expect(matchesOracle(staged, expected).ok).toBe(true);
-	});
+			const previous = readFileSync(compact.output);
+			const next = readFileSync(staged);
+			const metadata = readMetadata(
+				(offset, length) => next.subarray(offset, offset + length),
+				next.length,
+			);
+			if (typeof metadata === "string") throw new Error(metadata);
+			const text = findSection(metadata, "__TEXT", "__text")!;
+			const within = (address: number, extent: { start: number; size: number }) =>
+				address >= extent.start && address < extent.start + extent.size;
+			const changed: Array<number> = [];
+			for (let address = text.address; address < text.address + text.size; address += 4) {
+				if (within(address, before) || within(address, after)) continue;
+				const at = text.fileOffset + address - text.address;
+				if (previous.readUInt32LE(at) !== next.readUInt32LE(at)) changed.push(address);
+			}
+			expect(calls.length).toBeGreaterThan(0);
+			expect(changed).toEqual(calls.map((call) => call.address).sort((l, r) => l - r));
+			for (const call of calls) {
+				const word = next.readUInt32LE(text.fileOffset + call.address - text.address);
+				expect(blTarget(word, call.address)).toBe(after.start);
+			}
+			expect(matchesOracle(staged, expected).ok).toBe(true);
+		},
+	);
 
 	test("an open reads a stored index instead of decoding the image", () => {
 		const store = new Store(path.join(root, "store-reuse"));

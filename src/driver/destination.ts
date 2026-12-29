@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import {
+	discardPrograms,
 	holdCacheArtifacts,
 	PROGRAM_DIRECTORY,
 	touchCacheEntry,
@@ -53,6 +54,8 @@ export interface Destination {
 	 * a program in a cache is held from then on, so what the build finds stays.
 	 */
 	claim(digest: string): string;
+	/** Reclaims a superseded cached generation unless another process still holds it. */
+	retire?(digest: string): void;
 	/**
 	 * Runs `work`, which checks what a product rests on and puts it in place or finds it
 	 * there. Throws `Superseded` instead when a newer build overtook this one.
@@ -235,6 +238,10 @@ class ProgramDestination implements Destination {
 		// The time a prune orders programs by.
 		touchCacheEntry(directory);
 		return path.join(directory, this.name);
+	}
+
+	retire(digest: string): void {
+		discardPrograms(this.#cache, [path.join(this.#programs, digest, this.name)]);
 	}
 
 	activate<T>(_trace: Trace, work: () => T): T {
