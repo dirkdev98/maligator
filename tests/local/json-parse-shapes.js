@@ -31,6 +31,10 @@ const documents = [
 		'{"first":1,"second":{"left":2,"right":3},"third":4}',
 		'{"first":1,"second":{"left":2,"right":3},"third":4}',
 	],
+	[
+		'[{"first":1,"kind":"a","label":"A"},{"first":2,"kind":"b","enabled":true},{"first":3,"kind":"a","label":"B"},{"first":4,"kind":"b","enabled":false}]',
+		'[{"first":1,"kind":"a","label":"A"},{"first":2,"kind":"b","enabled":true},{"first":3,"kind":"a","label":"B"},{"first":4,"kind":"b","enabled":false}]',
+	],
 	['{"café":1,"日本":2}', '{"café":1,"日本":2}'],
 ];
 for (const [text, expected] of documents) {

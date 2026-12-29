@@ -116,12 +116,16 @@ static inline bool MAL_JSON_CURSOR(key)(
     usize length = key->length;
     usize position = parser->position;
     const MAL_JSON_UNIT *source = MAL_JSON_CURSOR(units)(parser) + position;
-    if (length + 3 > parser->length - position ||
+    if (length > MAL_JSON_KEY_CACHE_BYTES || length + 3 > parser->length - position ||
         source[length + 1] != '"' || source[length + 2] != ':') return false;
     const u8 *bytes = key->storage == MAL_STRING_STORAGE_INLINE
         ? mal_string_inline_latin1(key) : key->latin1_units;
-    for (usize i = 0; i < length; i++) {
-        if (source[i + 1] != bytes[i]) return false;
+    if (sizeof(MAL_JSON_UNIT) == sizeof(u8)) {
+        if (!mal_json_key_bytes_equal((const u8 *) (source + 1), bytes, length)) return false;
+    } else {
+        for (usize i = 0; i < length; i++) {
+            if (source[i + 1] != bytes[i]) return false;
+        }
     }
     parser->position += length + 3;
     *out = (MalKey) {.kind = MAL_KEY_STRING, .value = value};
@@ -132,6 +136,8 @@ static MalValue MAL_JSON_CURSOR(object)(MalJsonParser *parser, usize depth) {
     MalJsonObjectMembers members;
     mal_json_object_members_init(&members);
     MalShape *matched_shape = nullptr;
+    // Keep immutable shapes, since nested objects can replace either memo.
+    MalShape *alternative = nullptr;
     u32 unit = MAL_JSON_CURSOR(next)(parser);
     if (unit == '}') goto finish;
     while (true) {
@@ -147,19 +153,32 @@ static MalValue MAL_JSON_CURSOR(object)(MalJsonParser *parser, usize depth) {
             if (cache != nullptr) {
                 for (usize i = 0; i < countof(cache->shapes); i++) {
                     MalJsonShapeMemo *memo = &cache->shapes[i];
-                    if (memo->shape != nullptr && memo->raw_keys &&
-                        MAL_JSON_CURSOR(key)(parser, memo->shape, 0, &key)) {
+                    if (memo->shape == nullptr || !memo->raw_keys) continue;
+                    if (matched_shape != nullptr) {
+                        if (memo->keys[0] == key.value) alternative = memo->shape;
+                    } else if (MAL_JSON_CURSOR(key)(parser, memo->shape, 0, &key)) {
                         matched_shape = memo->shape;
                         predicted = true;
-                        break;
                     }
                 }
             }
         } else if (matched_shape != nullptr) {
-            predicted = MAL_JSON_CURSOR(key)(parser, matched_shape, members.count, &key);
+            usize index = members.count;
+            predicted = MAL_JSON_CURSOR(key)(parser, matched_shape, index, &key);
+            if (alternative != nullptr) {
+                if (!predicted) {
+                    matched_shape = alternative;
+                    predicted = MAL_JSON_CURSOR(key)(parser, matched_shape, index, &key);
+                    alternative = nullptr;
+                } else if (index >= alternative->inline_count ||
+                           alternative->props[index].key != key.value) {
+                    alternative = nullptr;
+                }
+            }
         }
         if (!predicted) {
             matched_shape = nullptr;
+            alternative = nullptr;
             parser->position++;
             if (!mal_json_parse_key(parser, &key)) break;
             if (MAL_JSON_CURSOR(next)(parser) != ':') {
@@ -186,6 +205,9 @@ static MalValue MAL_JSON_CURSOR(object)(MalJsonParser *parser, usize depth) {
 
 finish:
     parser->position++;
+    if (alternative != nullptr && alternative->inline_count == members.count) {
+        matched_shape = alternative;
+    }
     MalValue result = mal_json_object_members_finalize(parser, &members, matched_shape);
     mal_json_object_members_dispose(&members);
     return result;
