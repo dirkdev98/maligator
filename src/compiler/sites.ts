@@ -5,6 +5,7 @@ import {
 	LITERAL_HEADER_SIZE,
 	LITERAL_STATE_SIZE,
 	LiteralKind,
+	MAX_SHAPED_FIELDS,
 	NAME_SIZE,
 	OBJECT_COMPACT_FIELDS_OFFSET,
 	SITE_SIZE,
@@ -21,8 +22,36 @@ const LITERAL_DEFINE = runtime("literalDefine");
 const MAX_ROOM = 8;
 const INSTANCE_OF = runtime("instanceOf");
 const NEW_RECEIVER = runtime("newReceiver");
+const SUPER_CONSTRUCT = runtime("superConstruct");
+const REQUIRE_THIS = runtime("requireThis");
+const DEFINE_PRIVATE = runtime("definePrivate");
 
 const NO_ROOMS: ReadonlyMap<number, number> = new Map();
+
+/**
+ * How many fields the code of a constructor gives its instances, by names of its own. One
+ * that only some of them get counts too.
+ */
+export function namedFieldsOf(ir: FamilyIr): number {
+	const { op, a, b, operands, names } = ir;
+	const isInstance = (value: number) =>
+		op[value] === Op.This ||
+		(op[value] === Op.Runtime &&
+			(a[value] === SUPER_CONSTRUCT || a[value] === REQUIRE_THIS));
+	const fields = new Set<string | number>();
+	for (let index = 0; index < ir.length; index++) {
+		const code = op[index];
+		if (code === Op.SetNamed || code === Op.SetNamedSloppy) {
+			if (isInstance(a[index]!)) fields.add(names[b[index]!]!);
+		} else if (code === Op.Runtime) {
+			if (a[index] !== DEFINE_FIELD && a[index] !== DEFINE_PRIVATE) continue;
+			const [object, key] = [operands[b[index]!]!, operands[b[index]! + 1]!];
+			if (!isInstance(object)) continue;
+			fields.add(op[key] === Op.String ? names[a[key]!]! : index);
+		}
+	}
+	return Math.min(fields.size, MAX_SHAPED_FIELDS);
+}
 
 /** Whether an operation defines plain data under a constant name, which `HELPERS.define` caches. */
 export function definesConstantName(ir: FamilyIr, index: number): boolean {

@@ -403,10 +403,11 @@ typedef enum MalPocDefinitionFlag {
     /* Nothing of its arguments is observable but the first three. */
     MAL_POC_DEFINITION_READS_REGISTERS_ALONE = 16384,
     /*
-     * Higher bits carry the number of binding cells owned by a module body, or the
-     * number of module records of a MODULE_GRAPH launcher, which owns no cells.
+     * Higher bits carry the number of binding cells owned by a module body, the number of
+     * module records of a MODULE_GRAPH launcher, which owns no cells, or the number of
+     * fields that a CONSTRUCTOR is known to give its instances.
      */
-    MAL_POC_DEFINITION_MODULE_CELL_SHIFT = 15,
+    MAL_POC_DEFINITION_COUNT_SHIFT = 15,
 } MalPocDefinitionFlag;
 
 #define MAL_POC_POSITION_INITIALIZER_SHIFT 24

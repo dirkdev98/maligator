@@ -48,8 +48,10 @@ describe("receivers whose fields arrive through calls during construction", () =
 		["an apply-forwarding", "vectors", "interpreted"],
 		["a branching", "branching", "compiled"],
 		["a branching", "branching", "interpreted"],
+		["a derived", "declared", "compiled"],
+		["a derived", "declared", "interpreted"],
 	] as const)(
-		"reserve the fields %s constructor learned (%s, %s mode)",
+		"have room for the fields of %s constructor (%s, %s mode)",
 		(_, construction, mode) => {
 			const invocation = resolveHarnessExecutionInvocation(binaries[mode]);
 			const result = spawnSync(invocation.executable, invocation.args, {
@@ -71,7 +73,7 @@ describe("receivers whose fields arrive through calls during construction", () =
 				result.stderr.match(/object_slot_grow_migrations=(\d+)/)?.[1],
 			);
 			expect(constructed).toBeGreaterThan(1000);
-			// Without a learned reservation every wide instance migrates its slots once.
+			// Without a reservation every wide instance migrates its slots once.
 			expect(growth).toBeLessThan(constructed / 8);
 		},
 	);

@@ -1285,6 +1285,7 @@ MalValue mal_vm_op_create_function(MalVm *vm, i32 function_index, MalEnv *creati
                 &vm->heap, (MalFunctionObject *) cell, vm->closure_metadata_shape, function_index, metadata)
             : mal_function_object_new(&vm->heap, vm->closure_metadata_shape, function_index, metadata);
     }
+    function->construct_slack.slots = mal_vm_function(vm, function_index)->constructor_slot_reserve;
     function->creation_env = creation_env;
     return mal_value_from_function_object(function);
 }

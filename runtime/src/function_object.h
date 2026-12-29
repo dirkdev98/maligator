@@ -30,15 +30,16 @@ typedef struct MalClosureMetadata {
 } MalClosureMetadata;
 
 /*
- * Construct slack tracking. A constructor that adds its fields through calls, such as
- * `this.initialize.apply(this, arguments)`, has no static reserve, so every instance would
- * grow out-of-line storage. The closure passed as new.target learns how many fields its
- * first instances hold when [[Construct]] returns. That closure owns the count because
- * OrdinaryCreateFromConstructor takes the receiver's prototype from new.target and super()
- * forwards the most derived class, so the count covers the fields of the whole chain.
- * Learning stops after a fixed window and the count is capped, so a constructor whose
- * instances vary keeps a bounded reservation. Reserved slots stay outside the shape, which
- * is all the collector and own-key enumeration read.
+ * Construct slack tracking. The closure passed as new.target knows how many fields its
+ * instances get, because OrdinaryCreateFromConstructor takes the receiver's prototype from
+ * it and super() forwards the most derived class. It begins with the fields that its code
+ * and that of the classes it extends name, so the first instance keeps them in its cell.
+ * A constructor that adds its fields through calls, such as
+ * `this.initialize.apply(this, arguments)`, names none, so the closure also learns how many
+ * its first instances hold when [[Construct]] returns. Learning stops after a fixed window
+ * and what it adds is capped, so a constructor whose instances vary keeps a bounded
+ * reservation. Reserved slots stay outside the shape, which is all the collector and own-key
+ * enumeration read.
  */
 #define MAL_CONSTRUCT_SLACK_WINDOW 8
 #define MAL_CONSTRUCT_SLACK_MAX_SLOTS 16
@@ -216,6 +217,14 @@ static inline __attribute__((always_inline)) MalFunctionObject *mal_function_obj
     (void) heap;
 #endif
     return function;
+}
+
+/** Reserves the fields that the instances of a class get from the one it extends as well. */
+static inline void mal_function_object_reserve_inherited(
+    MalFunctionObject *derived, const MalFunctionObject *parent
+) {
+    u32 slots = derived->construct_slack.slots + parent->construct_slack.slots;
+    derived->construct_slack.slots = slots > MAL_SHAPE_MAX_INLINE_SLOTS ? MAL_SHAPE_MAX_INLINE_SLOTS : (u8) slots;
 }
 
 static inline MalFunctionObject *mal_function_object_new(

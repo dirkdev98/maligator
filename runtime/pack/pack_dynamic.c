@@ -307,6 +307,8 @@ bool mal_poc_register_portable(
             .has_prototype = (row->flags & (MAL_POC_DEFINITION_CONSTRUCTOR | MAL_POC_DEFINITION_GENERATOR)) != 0,
             .is_class_constructor = (row->flags & MAL_POC_DEFINITION_CLASS) != 0,
             .is_derived_constructor = (row->flags & MAL_POC_DEFINITION_DERIVED) != 0,
+            .constructor_slot_reserve = row->flags & MAL_POC_DEFINITION_CONSTRUCTOR
+                ? (u8) (row->flags >> MAL_POC_DEFINITION_COUNT_SHIFT) : 0,
             .consecutive_positions = true,
         };
         position += row->position_count;

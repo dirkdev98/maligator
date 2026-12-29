@@ -9,6 +9,7 @@ import {
 	DefinitionField,
 	FrameRecord,
 	FRAMES_SYMBOL,
+	MAX_SHAPED_FIELDS,
 	SITE_SECTION,
 	SITE_SEGMENT,
 	SITE_SYMBOL,
@@ -295,7 +296,7 @@ export function verifyDefinitionRow(
 	const aliasBytes = field(DefinitionField.workerAliasBytes);
 	if (nameLength < 0) fail("definition row name");
 	if (
-		(flags >>> DefinitionFlag.moduleCellShift > 0 &&
+		(flags >>> DefinitionFlag.countShift > MAX_SHAPED_FIELDS &&
 			flags & DefinitionFlag.constructor) ||
 		(flags & DefinitionFlag.classConstructor && !(flags & DefinitionFlag.constructor)) ||
 		(flags & DefinitionFlag.derivedConstructor &&

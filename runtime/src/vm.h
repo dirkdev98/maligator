@@ -275,7 +275,7 @@ typedef struct MalFunction {
      */
     bool is_class_constructor;
 
-    /** Hidden ordinary-object slot capacity reserved before base constructor entry. */
+    /** The fields that the code of a constructor gives its instances; see `MalConstructSlack`. */
     u8 constructor_slot_reserve;
 
     /**

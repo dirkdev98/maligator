@@ -75,6 +75,7 @@ import type {
 import { moduleFile, sourceFile } from "./request-names.ts";
 import { runtime } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
+import { namedFieldsOf } from "./sites.ts";
 import { lowerSuspensions, releasesReceiver } from "./suspend.ts";
 import { narrowSwitches } from "./switches.ts";
 import { ANY, Type } from "./value-types.ts";
@@ -1319,9 +1320,11 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 	const copiedAt = aliasesAt + padded(aliases.length);
 	const row = new Uint8Array(copiedAt + copied.length * COPIED_ROW_SIZE);
 	const view = new DataView(row.buffer);
-	const cells = source.moduleRecords ?? source.moduleCells ?? 0;
-	if (cells >= 2 ** (32 - DefinitionFlag.moduleCellShift))
-		throw new Error(`unsupported module graph or module of ${cells} records or bindings`);
+	const count = ir.constructible
+		? namedFieldsOf(ir)
+		: (source.moduleRecords ?? source.moduleCells ?? 0);
+	if (count >= 2 ** (32 - DefinitionFlag.countShift))
+		throw new Error(`unsupported module graph or module of ${count} records or bindings`);
 	view.setInt32(DefinitionField.length, ir.functionLength, true);
 	view.setInt32(DefinitionField.parameterCount, ir.params, true);
 	view.setInt32(DefinitionField.nameLength, name.length, true);
@@ -1342,7 +1345,7 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 			(source.preciseRoots ? DefinitionFlag.preciseRoots : 0) |
 			(worker ? DefinitionFlag.workerEntry : 0) |
 			(worker && source.role === "pool" ? DefinitionFlag.poolEntry : 0) |
-			(cells << DefinitionFlag.moduleCellShift),
+			(count << DefinitionFlag.countShift),
 		true,
 	);
 	view.setInt32(DefinitionField.positionCount, source.positionCount, true);

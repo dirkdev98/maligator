@@ -323,8 +323,8 @@ static usize mal_poc_padded(usize bytes) {
 
 static bool mal_poc_row_well_formed(const MalPocDefinition *row) {
     return row->name_length >= 0 &&
-        (!(row->flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT) ||
-            !(row->flags & MAL_POC_DEFINITION_CONSTRUCTOR)) &&
+        (!(row->flags & MAL_POC_DEFINITION_CONSTRUCTOR) ||
+            row->flags >> MAL_POC_DEFINITION_COUNT_SHIFT <= MAL_SHAPE_MAX_INLINE_SLOTS) &&
         (!(row->flags & (MAL_POC_DEFINITION_ASYNC | MAL_POC_DEFINITION_GENERATOR)) ||
             !(row->flags & MAL_POC_DEFINITION_CONSTRUCTOR)) &&
         (!(row->flags & MAL_POC_DEFINITION_SLOPPY) ||
@@ -338,12 +338,10 @@ static bool mal_poc_row_well_formed(const MalPocDefinition *row) {
         row->copied_count >= 0 && row->copied_count <= row->position_count;
 }
 
-/*
- * The binding cells a row owns. A MODULE_GRAPH launcher owns none: its high bits
- * count the program's module records instead.
- */
+/* The binding cells a row owns, unless its high bits count something else. */
 static i32 mal_poc_module_cells(const MalPocDefinition *row) {
-    return row->flags & MAL_POC_DEFINITION_MODULE_GRAPH ? 0 : row->flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT;
+    return row->flags & (MAL_POC_DEFINITION_MODULE_GRAPH | MAL_POC_DEFINITION_CONSTRUCTOR)
+        ? 0 : row->flags >> MAL_POC_DEFINITION_COUNT_SHIFT;
 }
 
 static usize mal_poc_name_bytes(const MalPocDefinition *row) {
@@ -598,6 +596,8 @@ static MalFunction mal_poc_function_of(const MalPocDefinition *row, bool launche
         .has_prototype = (row->flags & (MAL_POC_DEFINITION_CONSTRUCTOR | MAL_POC_DEFINITION_GENERATOR)) != 0,
         .is_class_constructor = (row->flags & MAL_POC_DEFINITION_CLASS) != 0,
         .is_derived_constructor = (row->flags & MAL_POC_DEFINITION_DERIVED) != 0,
+        .constructor_slot_reserve = row->flags & MAL_POC_DEFINITION_CONSTRUCTOR
+            ? (u8) (row->flags >> MAL_POC_DEFINITION_COUNT_SHIFT) : 0,
         // The portable executor reads a vector.
         .takes_register_arguments = !launched,
         .ignores_further_arguments = (row->flags & MAL_POC_DEFINITION_READS_REGISTERS_ALONE) != 0,
@@ -670,7 +670,7 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
         // Copied positions name functions of later rows.
         definition_rows[index]->function = index;
         if (definition_rows[index]->flags & MAL_POC_DEFINITION_MODULE_GRAPH)
-            module_records = definition_rows[index]->flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT;
+            module_records = definition_rows[index]->flags >> MAL_POC_DEFINITION_COUNT_SHIFT;
         if (definition_rows[index]->flags & MAL_POC_DEFINITION_MODULE_ENTRY) module_entry = true;
         if (definition_rows[index]->name_length > 0) named++;
         if (definition_rows[index]->flags & MAL_POC_DEFINITION_COMMONJS) commonjs_count++;
@@ -6905,6 +6905,9 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
         MalValue parent = operands[2];
         if (!mal_value_is_null(parent))
             mal_vm_op_set_prototype(vm, operands[0], parent, false);
+        if (mal_value_is_function_object(parent))
+            mal_function_object_reserve_inherited(
+                mal_value_to_function_object(operands[0]), mal_value_to_function_object(parent));
         if (vm->completion.kind != MAL_COMPLETION_THROW)
             mal_vm_op_set_prototype(vm, operands[1], operands[3], false);
         return MAL_VALUE_UNDEFINED;

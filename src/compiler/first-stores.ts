@@ -15,7 +15,7 @@ import { definesConstantName } from "./sites.ts";
 
 const NEW_RECEIVER = runtime("newReceiver");
 
-/** Stores of the longest run that machine code does at once. A constructor learns no more slots. */
+/** Stores of the longest run that machine code does at once. */
 const MAX_STORES = 16;
 
 /** The stores that give the receiver of a copied constructor its first fields. */

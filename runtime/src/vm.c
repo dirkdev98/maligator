@@ -3124,19 +3124,6 @@ MalCompletion mal_vm_construct_value(MalVm *vm, MalValue callee, const MalValue 
     return mal_vm_construct_value_with_target(vm, callee, args, arg_count, callee);
 }
 
-static inline u8 construct_receiver_capacity(
-    const MalVm *vm, MalValue callee, MalValue new_target, const MalConstructSlack *slack,
-    u8 capacity
-) {
-    capacity = mal_vm_construct_receiver_reserve(slack, capacity);
-    // super() forwards the most derived constructor. Reflect.construct can instead
-    // supply an unrelated target, so the base constructor's own reserve still matters.
-    if (new_target == callee || !mal_value_is_function_object(new_target)) return capacity;
-    i32 index = mal_function_object_function_index(mal_value_to_function_object(new_target));
-    u8 target_capacity = mal_vm_function(vm, index)->constructor_slot_reserve;
-    return target_capacity > capacity ? target_capacity : capacity;
-}
-
 static MalCompletion mal_vm_construct_general(
     MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count, MalValue new_target);
 
@@ -3183,8 +3170,9 @@ MalCompletion mal_vm_construct_direct_with_target(
     if (function->is_derived_constructor) {
         this_value = mal_value_new_empty();
     } else {
-        u8 capacity = construct_receiver_capacity(vm, callee, new_target, slack,
-                                                  function->constructor_slot_reserve);
+        // Reflect.construct can supply an unrelated new.target, so the constructor's own
+        // fields still count.
+        u8 capacity = mal_vm_construct_receiver_reserve(slack, function->constructor_slot_reserve);
         this_value = mal_vm_op_create_base_construct_receiver(vm, new_target, capacity);
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
 #if MAL_REALMS
@@ -3381,8 +3369,8 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
             } else {
                 // OrdinaryCreateFromConstructor: allocate `this` from new.target's
                 // `.prototype`, with the fallback taken from new.target's realm.
-                u8 capacity = construct_receiver_capacity(vm, resolution.callee,
-                    effective_new_target, slack, function->constructor_slot_reserve);
+                u8 capacity = mal_vm_construct_receiver_reserve(
+                    slack, function->constructor_slot_reserve);
                 this_value = mal_vm_op_create_base_construct_receiver(
                     vm, effective_new_target, capacity);
                 if (vm->completion.kind == MAL_COMPLETION_THROW) {

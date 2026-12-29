@@ -1200,7 +1200,7 @@ static const char *load_image(
                 const Family *module = find_family(by_symbol, image->count, symbol->bytes, symbol->length);
                 if (module == nullptr || module->kind != FAMILY_MODULE ||
                     (module->definition->row.flags & MAL_POC_DEFINITION_MODULE_GRAPH) ||
-                    (module->definition->row.flags >> MAL_POC_DEFINITION_MODULE_CELL_SHIFT) == 0)
+                    (module->definition->row.flags >> MAL_POC_DEFINITION_COUNT_SHIFT) == 0)
                     return "a module binding names no state in the image";
                 operation->definition = module->index;
             } else if (operation->op == MAL_OP_RUNTIME && operation->a == MAL_POC_RUNTIME_ASSET_HANDLE) {

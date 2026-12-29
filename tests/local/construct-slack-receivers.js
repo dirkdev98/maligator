@@ -57,6 +57,58 @@ for (let i = 0; i < 2000; i++) {
 }
 console.log("branching", branchingCount, branchingTotal);
 if (process.env.CONSTRUCT_SLACK_CASE === "branching") process.exit(0);
+
+// A class that makes one instance, whose fields are those of its own code and of the class
+// it extends.
+function onlyInstance(round) {
+	class Counted {
+		#id = round;
+		#reads = 0;
+		a = 1;
+		b = 2;
+		c = 3;
+		d = 4;
+		e = 5;
+		f = 6;
+		g = 7;
+		read() {
+			return this.#id + this.#reads++;
+		}
+	}
+	class Named extends Counted {
+		#prefix = "n";
+		h = 8;
+		i = 9;
+		j = 10;
+		constructor() {
+			super();
+			this.k = 11;
+			this.l = 12;
+			this.m = 13;
+			this.n = 14;
+			this.o = 15;
+			this.p = 16;
+		}
+		label() {
+			return this.#prefix + this.read();
+		}
+	}
+	return new Named();
+}
+let declaredCount = 0;
+let declaredTotal = 0;
+for (let i = 0; i < 2000; i++) {
+	const only = onlyInstance(i);
+	declaredTotal += only.label().length + only.g + only.p;
+	declaredCount++;
+}
+console.log(
+	"declared",
+	declaredCount,
+	declaredTotal,
+	Object.keys(onlyInstance(0)).join(),
+);
+if (process.env.CONSTRUCT_SLACK_CASE === "declared") process.exit(0);
 console.log("vector keys", Object.keys(kept[3]).join(","));
 console.log("vector json", JSON.stringify(kept[7]));
 console.log("vector kept", kept.map((vector) => vector.x).join(","));

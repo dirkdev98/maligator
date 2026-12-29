@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 142;
+export const PACK_ABI_VERSION = 143;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -402,6 +402,8 @@ export const SYMBOL_HINT_SHIFT = 5;
 export const SYMBOL_PRIVATE_SHAPE_OFFSET = 8;
 /** A compact object's first field, after the object and its prototype word. */
 export const OBJECT_COMPACT_FIELDS_OFFSET = 24;
+/** `MAL_SHAPE_MAX_INLINE_SLOTS`: the most fields that an object keeps by its shape. */
+export const MAX_SHAPED_FIELDS = 255;
 /**
  * The word after the object prefix: external storage's `MalObjectStorage` pointer,
  * or where embedded storage begins. Either storage points at its fields
@@ -649,10 +651,11 @@ export const DefinitionFlag = {
 	/** Nothing of its arguments is observable but what a call can pass in registers. */
 	readsRegistersAlone: 16384,
 	/**
-	 * Higher bits carry the number of binding cells owned by a module body, or the
-	 * number of module records of a `moduleGraph` launcher, which owns no cells.
+	 * Higher bits carry the number of binding cells owned by a module body, the number of
+	 * module records of a `moduleGraph` launcher, which owns no cells, or the number of
+	 * fields that a `constructor` is known to give its instances.
 	 */
-	moduleCellShift: 15,
+	countShift: 15,
 } as const;
 
 /**
