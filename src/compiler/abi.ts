@@ -703,7 +703,7 @@ export const ELF_DEFINITION_SECTION = "mal_poc_defs";
  * `sizeof(MalPocDefinition)`, the fixed part of a row: the entry pointer, the `int32_t`
  * fields at `DefinitionField` and a pointer to a second entry's row. The function's
  * `name` follows as Latin-1 bytes, or as UTF-16 units when any unit exceeds 0xFF, then
- * the module's file as UTF-8 and any worker entry URL aliases, each padded to
+ * any worker entry URL aliases, each padded to
  * `DEFINITION_ALIGNMENT`, and last what its copied positions stand for.
  * The pack walks the variable-size rows to assign their function indices.
  */
@@ -722,8 +722,8 @@ export const DefinitionField = {
 	positionCount: 28,
 	/** Where the position table starts, in bytes from the entry. */
 	positions: 32,
-	/** The UTF-8 length of the module's URL path relative to the source root. */
-	fileLength: 36,
+	/** The portable path length or the native displacement from this field. */
+	file: 36,
 	/**
 	 * The 1-based line and 0-based column of the declaration that lowered the
 	 * family, which its positions count from. They are the only fields that depend

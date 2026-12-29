@@ -173,7 +173,6 @@ export function emitFamily(
 		// Every family carries its definition row, which the pack turns into a runtime
 		// function before the program starts, to create its closures and name its frames.
 		const row = definitionRow(ir, {
-			file: sourceFile(id),
 			origin: module.origin(name),
 			positionCount: machine.positionCount,
 			positions: machine.codeSize,
@@ -189,6 +188,7 @@ export function emitFamily(
 		const names: FamilySymbols = {
 			symbol: format.symbol(symbol),
 			definition: format.symbol(definition),
+			file: new TextEncoder().encode(`${sourceFile(id)}\0`),
 			references,
 			referencedRows,
 			rows: {
@@ -209,7 +209,12 @@ export function emitFamily(
 				written.textOffset + written.textSize,
 			),
 			origin: written.dataOffset! + DefinitionField.line,
-			relocations: machine.relocations.length + 1 + copied.length,
+			relocations:
+				machine.relocations.length +
+				2 +
+				copied.length +
+				Number(numbers !== undefined) +
+				Number(target.arch === "arm64" && target.format !== "elf"),
 			frameSize: machine.frameSize,
 			defines: [names.symbol, names.definition],
 			references: neededSymbols(names.references),

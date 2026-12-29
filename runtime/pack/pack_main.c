@@ -332,7 +332,7 @@ static usize mal_poc_padded(usize bytes) {
     return (bytes + _Alignof(MalPocDefinition) - 1) / _Alignof(MalPocDefinition) * _Alignof(MalPocDefinition);
 }
 
-static bool mal_poc_row_well_formed(const MalPocDefinition *row) {
+static bool mal_poc_row_well_formed(const MalPocDefinition *row, bool launched) {
     return row->name_length >= 0 &&
         (!(row->flags & MAL_POC_DEFINITION_CONSTRUCTOR) ||
             row->flags >> MAL_POC_DEFINITION_COUNT_SHIFT <= MAL_SHAPE_MAX_INLINE_SLOTS) &&
@@ -341,7 +341,7 @@ static bool mal_poc_row_well_formed(const MalPocDefinition *row) {
         (!(row->flags & MAL_POC_DEFINITION_SLOPPY) ||
             (row->flags & (MAL_POC_DEFINITION_CONSTRUCTOR | MAL_POC_DEFINITION_CLASS)) ==
                 MAL_POC_DEFINITION_CONSTRUCTOR) &&
-        row->file_length >= 0 && row->worker_alias_bytes >= 0 &&
+        (launched ? row->file >= 0 : row->file != 0) && row->worker_alias_bytes >= 0 &&
         (!(row->worker_alias_bytes || (row->flags & MAL_POC_DEFINITION_POOL_ENTRY)) ||
             (row->flags & MAL_POC_DEFINITION_WORKER_ENTRY)) &&
         row->position_count >= 0 && (row->position_count == 0 || row->positions > 0) && row->line >= 1 &&
@@ -377,33 +377,37 @@ static usize mal_poc_name_bytes(const MalPocDefinition *row) {
     return (usize) row->name_length * (row->flags & MAL_POC_DEFINITION_WIDE_NAME ? sizeof(c16) : sizeof(u8));
 }
 
-/* The row's file, after its padded name. */
-const char *mal_poc_row_file(const MalPocDefinition *row) {
+/* A portable row owns the path bytes after its padded name. */
+const char *mal_poc_launch_file(const MalPocDefinition *row) {
     return (const char *) (row + 1) + mal_poc_padded(mal_poc_name_bytes(row));
 }
 
-const char *mal_poc_worker_aliases(const MalPocDefinition *row) {
-    return mal_poc_row_file(row) + mal_poc_padded((usize) row->file_length);
+static inline const char *mal_poc_linked_file(const MalPocDefinition *row) {
+    return (const char *) ((uptr) &row->file + (uptr) row->file);
 }
 
-const MalPocCopiedPosition *mal_poc_copied_positions(const MalPocDefinition *row) {
+static const char *mal_poc_row_aliases(const MalPocDefinition *row, bool launched) {
+    return mal_poc_launch_file(row) + (launched ? mal_poc_padded((usize) row->file) : 0);
+}
+
+static const MalPocCopiedPosition *mal_poc_copied_positions(const MalPocDefinition *row, bool launched) {
     return (const MalPocCopiedPosition *)
-        (mal_poc_worker_aliases(row) + mal_poc_padded((usize) row->worker_alias_bytes));
+        (mal_poc_row_aliases(row, launched) + mal_poc_padded((usize) row->worker_alias_bytes));
 }
 
 static usize mal_poc_definition_size(const MalPocDefinition *row) {
-    return sizeof *row + mal_poc_padded(mal_poc_name_bytes(row)) + mal_poc_padded((usize) row->file_length)
+    return sizeof *row + mal_poc_padded(mal_poc_name_bytes(row))
         + mal_poc_padded((usize) row->worker_alias_bytes)
-        + (usize) row->copied_count * sizeof *mal_poc_copied_positions(row);
+        + (usize) row->copied_count * sizeof(MalPocCopiedPosition);
 }
 
 /* The row after `row`, or nullptr when the row overruns its section. */
 static MalPocDefinition *mal_poc_next_definition(MalPocDefinition *row, const byte *end) {
     usize left = (usize) (end - (byte *) row);
-    if (left < sizeof *row || !mal_poc_row_well_formed(row)) return nullptr;
+    if (left < sizeof *row || !mal_poc_row_well_formed(row, false)) return nullptr;
     usize size = mal_poc_definition_size(row);
     if (size > left || (row->worker_alias_bytes > 0 &&
-        mal_poc_worker_aliases(row)[row->worker_alias_bytes - 1] != '\0')) return nullptr;
+        mal_poc_row_aliases(row, false)[row->worker_alias_bytes - 1] != '\0')) return nullptr;
     return (MalPocDefinition *) ((byte *) row + size);
 }
 
@@ -458,6 +462,16 @@ static i32 definition_row_count;
 static bool mal_poc_launched_row(i32 function) {
     return function > linked_row_count &&
         (function <= program_row_count || function > definition_row_count);
+}
+
+const char *mal_poc_worker_aliases(const MalPocDefinition *row) {
+    return mal_poc_row_aliases(row, mal_poc_launched_row(row->function));
+}
+
+static MalString *mal_poc_source_path(MalVm *vm, const MalPocDefinition *row) {
+    bool launched = mal_poc_launched_row(row->function);
+    const char *file = launched ? mal_poc_launch_file(row) : mal_poc_linked_file(row);
+    return mal_string_from_utf8(&vm->heap, (const byte *) file, launched ? (usize) row->file : strlen(file));
 }
 #if MAL_NATIVE_FRAME_WALK
 /*
@@ -627,7 +641,7 @@ static const MalPocDefinition *mal_poc_copied_function(const MalPocCopiedPositio
 void mal_poc_read_positions(const MalPocDefinition *row, bool launched, i32 first, MalSourcePos *out) {
     MalPocPositionReader rows = mal_poc_row_positions(row, launched);
     const i32 own = row->position_count - row->copied_count;
-    const MalPocCopiedPosition *copied = mal_poc_copied_positions(row);
+    const MalPocCopiedPosition *copied = mal_poc_copied_positions(row, launched);
     for (i32 index = 0; index < row->position_count; index++) {
         const MalPocPosition at = mal_poc_read_position(&rows);
         const MalPocCopiedPosition *from = index >= own ? &copied[index - own] : nullptr;
@@ -726,7 +740,7 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
         launch->source_root == nullptr;
     for (i32 index = 0; !malformed && index < launch->definition_count; index++) {
         const MalPocDefinition *row = launch->definitions[index];
-        malformed = row == nullptr || row->entry == nullptr || !mal_poc_row_well_formed(row);
+        malformed = row == nullptr || row->entry == nullptr || !mal_poc_row_well_formed(row, true);
     }
     if (malformed) {
         fprintf(stderr, "mal_poc: the launch added a malformed definition row\n");
@@ -805,6 +819,8 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
     const char *entry_path = mal_runtime_image.entry_path;
     i32 commonjs = 0;
     i32 file_index = 0;
+    const char *previous_file = nullptr;
+    usize previous_length = 0;
     program_source_root = strdup(launch->source_root);
     if (program_source_root == nullptr) abort();
     for (i32 index = 1; index <= count; index++) {
@@ -818,12 +834,14 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
             name = string++;
             name_rows[name - base_string_count] = index;
         }
-        // Functions of one file lie together, so a program with thousands of functions in
-        // hundreds of files looks its files up once each instead of once per function.
-        const MalPocDefinition *before = definition_rows[index - 1];
-        if (before == nullptr || before->file_length != row->file_length ||
-            memcmp(mal_poc_row_file(before), mal_poc_row_file(row), (usize) row->file_length) != 0) {
-            char *file = mal_poc_file_url(launch->source_root, mal_poc_row_file(row), (usize) row->file_length);
+        bool launched = index > linked;
+        const char *path = launched ? mal_poc_launch_file(row) : mal_poc_linked_file(row);
+        // Adjacent native definitions from one file reach the same merged string.
+        if (launched ? (previous_file == nullptr || (usize) row->file != previous_length ||
+                memcmp(previous_file, path, previous_length) != 0) : path != previous_file) {
+            previous_file = path;
+            previous_length = launched ? (usize) row->file : strlen(path);
+            char *file = mal_poc_file_url(launch->source_root, path, previous_length);
             file_index = 0;
             while (file_index < file_count && strcmp(files[file_index], file) != 0) file_index++;
             if (file_index == file_count) files[file_count++] = file;
@@ -833,7 +851,7 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
             entry_path = mal_poc_entry_path(files[file_index]);
         if (row->flags & MAL_POC_DEFINITION_COMMONJS)
             stack_files[file_index] = mal_poc_entry_path(files[file_index]);
-        functions[index] = mal_poc_function_of(row, index > linked);
+        functions[index] = mal_poc_function_of(row, launched);
         call_entries[index] = mal_function_call_entry(&functions[index]);
         mal_poc_layout_add(&program_layout, row);
         functions[index].name_string_index = name;
@@ -1122,8 +1140,7 @@ MalValue mal_poc_eval_importer(MalVm *vm) {
     if (mal_vm_is_dynamic_function(function)) return mal_poc_portable_importer(vm, function);
     const MalPocDefinition *row = mal_poc_definition_at(vm, function);
     if (row == nullptr) return MAL_VALUE_UNDEFINED;
-    MalString *file = mal_string_from_utf8(&vm->heap, (const byte *) mal_poc_row_file(row),
-        (usize) row->file_length);
+    MalString *file = mal_poc_source_path(vm, row);
     if (file != nullptr) return mal_value_from_string(file);
     mal_vm_throw_allocation_error(vm);
     return MAL_VALUE_UNDEFINED;
@@ -1687,7 +1704,7 @@ __attribute__((cold, noinline)) static bool mal_poc_append_site_name(
         MalPocPositionReader rows = mal_poc_row_positions(definition, launched);
         for (i32 index = 0; index <= row; index++) (void) mal_poc_read_position(&rows);
         const MalPocPosition kept = rows.last;
-        definition = mal_poc_copied_function(&mal_poc_copied_positions(definition)[row - own], launched);
+        definition = mal_poc_copied_function(&mal_poc_copied_positions(definition, launched)[row - own], launched);
         launched = mal_poc_launched_row(definition->function);
         rows = mal_poc_row_positions(definition, launched);
         i32 count = definition->position_count - definition->copied_count;
@@ -6534,8 +6551,7 @@ MalValue mal_poc_import_worker_module(MalVm *vm, i32 function) {
     MalValue roots[3] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    roots[0] = mal_value_from_string(mal_string_from_utf8(&vm->heap,
-        (const byte *) mal_poc_row_file(row), (usize) row->file_length));
+    roots[0] = mal_value_from_string(mal_poc_source_path(vm, row));
     roots[1] = mal_poc_namespace(vm, roots[0], false);
     roots[2] = mal_value_from_array_object(mal_intrinsic_new_dense_array(vm, 0));
     MalValue result = vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED
@@ -6723,8 +6739,7 @@ static MalValue mal_poc_resolve_import(
     free(text);
     const MalPocDefinition *row = mal_poc_worker_entry(function);
     if (row == nullptr || !mal_poc_module_graph(vm)) return MAL_VALUE_UNDEFINED;
-    MalValue file = mal_value_from_string(mal_string_from_utf8(&vm->heap,
-        (const byte *) mal_poc_row_file(row), (usize) row->file_length));
+    MalValue file = mal_value_from_string(mal_poc_source_path(vm, row));
     MalRootSpan root;
     mal_gc_root(&root, &file, 1);
     ns = mal_poc_namespace(vm, file, false);

@@ -68,10 +68,9 @@ void mal_poc_add_component(MalVm *vm);
 MalValue mal_poc_load_context_global(
     MalVm *vm, MalValue global, MalKey key, const MalPocName *name, bool typeof_read);
 #endif
-const char *mal_poc_row_file(const MalPocDefinition *row);
+const char *mal_poc_launch_file(const MalPocDefinition *row);
 char *mal_poc_file_url(const char *root, const char *file, usize file_length);
 MalPocPositionReader mal_poc_row_positions(const MalPocDefinition *row, bool launched);
 /* Reads the positions of `row` into `out`; `first` is the id of the first one. */
 void mal_poc_read_positions(const MalPocDefinition *row, bool launched, i32 first, MalSourcePos *out);
 /* What the last `copied_count` of a row's positions stand for. */
-const MalPocCopiedPosition *mal_poc_copied_positions(const MalPocDefinition *row);

@@ -33,6 +33,7 @@ export interface RowTargets {
 export interface FamilySymbols {
 	readonly symbol: string;
 	readonly definition: string;
+	readonly file: Uint8Array;
 	/** Symbols of other families. The pack's own are not among them. */
 	readonly references: ReadonlySet<string>;
 	/** The definition rows among `references`: data, which no code calls. */

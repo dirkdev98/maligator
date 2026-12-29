@@ -304,9 +304,9 @@ typedef MalValue (*MalPocEntry)(
  * The function's `name` follows the row: `name_length` Latin-1 bytes, or UTF-16
  * units under MAL_POC_DEFINITION_WIDE_NAME, zero-padded to a multiple of the row's
  * alignment.
- * The module's file follows the name: `file_length` UTF-8 bytes of its URL path
- * relative to the source root (see MalPocLaunch), padded the same way.
- * Worker entry rows can then carry additional NUL-terminated URLs relative to
+ * Native rows refer to a shared NUL-terminated URL path relative to the source
+ * root. Launch rows carry their `file` bytes of UTF-8 path after the name, padded
+ * the same way. Worker entry rows can then carry NUL-terminated URLs relative to
  * the source root, together padded to the row alignment.
  * Last come `copied_count` MalPocCopiedPosition entries.
  */
@@ -327,7 +327,8 @@ typedef struct MalPocDefinition {
      */
     int32_t position_count;
     int32_t positions;
-    int32_t file_length;
+    /* In a native row, the byte displacement from this field to its source path. */
+    int32_t file;
     /*
      * The 1-based line and 0-based column where the declaration that produced the
      * function starts, which its positions count from. A build writes them into the

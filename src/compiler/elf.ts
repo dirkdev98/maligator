@@ -9,6 +9,10 @@ import type { X64Relocation } from "./x64/assembler.ts";
  * every relocation, so an edit replaces only the edited family's object.
  */
 
+/** Mergeable UTF-8 source paths named by linked definition rows. */
+export const ELF_PATH_SECTION = ".rodata.str1.1";
+export const ELF_PATH_SYMBOL = ".Lmal_poc_file";
+
 const ET_REL = 1;
 export const EM_X86_64 = 62;
 export const EM_AARCH64 = 183;
@@ -24,6 +28,8 @@ export const SectionFlag = {
 	write: 0x1,
 	alloc: 0x2,
 	execute: 0x4,
+	merge: 0x10,
+	strings: 0x20,
 	infoLink: 0x40,
 	/** SHF_GNU_RETAIN: keeps a section that only `__start_`/`__stop_` symbols reach. */
 	retain: 0x200000,
@@ -42,6 +48,7 @@ const RELOCATION_TYPES: Readonly<Record<X64Relocation["kind"], number>> = {
 
 export const Arm64RelocationType = {
 	pointer64: 257,
+	prel32: 261,
 	page21: 275,
 	pageoff12: 277,
 	jump26: 282,
@@ -50,7 +57,12 @@ export const Arm64RelocationType = {
 
 const OBJECT_RELOCATIONS = { ...RELOCATION_TYPES, ...Arm64RelocationType };
 
-type ObjectRelocation = X64Relocation | (Arm64Relocation & { readonly addend: number });
+type Arm64ObjectRelocation = Omit<Arm64Relocation, "kind"> & {
+	readonly kind: Arm64Relocation["kind"] | "prel32";
+	readonly addend: number;
+};
+
+type ObjectRelocation = X64Relocation | Arm64ObjectRelocation;
 
 export interface ElfSectionSpec<Relocation extends ObjectRelocation = X64Relocation> {
 	readonly bytes: Uint8Array;
@@ -69,10 +81,12 @@ export interface ElfObjectSpec<Relocation extends ObjectRelocation = X64Relocati
 	};
 	/** A writable section only the object's own code addresses. */
 	readonly sites?: ElfSectionSpec<Relocation>;
+	/** NUL-terminated strings merged by the linker. */
+	readonly strings?: ElfSectionSpec<Relocation>;
 	/** Defined symbols; external unless `local`. */
 	readonly symbols: ReadonlyArray<{
 		readonly name: string;
-		readonly section: "text" | "data" | "sites";
+		readonly section: "text" | "data" | "strings" | "sites";
 		readonly offset: number;
 		readonly size: number;
 		readonly local?: boolean;
@@ -156,21 +170,29 @@ interface PlannedSection {
 	readonly entrySize?: number;
 }
 
-type Arm64ObjectSpec = ElfObjectSpec<Arm64Relocation & { readonly addend: number }> & {
+type Arm64ObjectSpec = ElfObjectSpec<Arm64ObjectRelocation> & {
 	readonly machine: typeof EM_AARCH64;
 };
 
 export function writeElfObject(
 	spec: (ElfObjectSpec & { readonly machine?: typeof EM_X86_64 }) | Arm64ObjectSpec,
 ): WrittenElf {
-	const roles = (["text", "data", "sites"] as const).filter((role) => spec[role]);
-	const names = { text: ".text", data: spec.data?.name ?? "", sites: ".data" };
+	const roles = (["text", "data", "strings", "sites"] as const).filter(
+		(role) => spec[role],
+	);
+	const names = {
+		text: ".text",
+		data: spec.data?.name ?? "",
+		strings: ELF_PATH_SECTION,
+		sites: ".data",
+	};
 	const flags = {
 		text: SectionFlag.alloc | SectionFlag.execute,
 		// The pack writes each row's function index before the VM starts.
 		data: spec.data?.constant
 			? SectionFlag.alloc
 			: SectionFlag.alloc | SectionFlag.write | SectionFlag.retain,
+		strings: SectionFlag.alloc | SectionFlag.merge | SectionFlag.strings,
 		sites: SectionFlag.alloc | SectionFlag.write,
 	};
 	// Section 0 is the null section; content sections follow in role order, then
@@ -244,7 +266,8 @@ export function writeElfObject(
 		type: SectionType.progbits,
 		flags: flags[role],
 		bytes: spec[role]!.bytes,
-		align: role === "text" ? codeAlign : 8,
+		align: role === "text" ? codeAlign : role === "strings" ? 1 : 8,
+		...(role === "strings" ? { entrySize: 1 } : {}),
 	}));
 	for (const role of relocated) {
 		const relocations = spec[role]!.relocations;

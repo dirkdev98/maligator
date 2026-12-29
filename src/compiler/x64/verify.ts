@@ -1,9 +1,12 @@
 import { DefinitionField, FRAME_RECORD_SIZE, SITE_SYMBOL } from "../abi.ts";
 import {
+	ELF_PATH_SECTION,
+	ELF_PATH_SYMBOL,
 	ElfTables,
 	elfSymbol,
 	EM_X86_64,
 	RelocationType,
+	SectionFlag,
 	SectionType,
 	SymbolBinding,
 	SymbolType,
@@ -122,6 +125,17 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 		fail("first section is not .text");
 	const data = sections.find((section) => section.name === expected.definition.section);
 	if (!data) return fail("missing the definition section");
+	const path = sections.find((section) => section.name === ELF_PATH_SECTION);
+	if (
+		path === undefined ||
+		path.flags !== (SectionFlag.alloc | SectionFlag.merge | SectionFlag.strings) ||
+		path.size === 0 ||
+		image.content(path).indexOf(0) !== path.size - 1 ||
+		sections.some(
+			(section) => section.type === SectionType.rela && section.info === path.index,
+		)
+	)
+		return fail("invalid source path section");
 	const row = image.content(data);
 	const rowView = new DataView(row.buffer, row.byteOffset, row.byteLength);
 	if (row.length < DefinitionField.column + 4) fail("definition row is truncated");
@@ -155,6 +169,7 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 
 	let hasFamily = false;
 	let hasDefinition = false;
+	let hasPath = false;
 	let hasSites = false;
 	for (let index = 1; index < image.symbolCount; index++) {
 		const name = image.symbolName(index);
@@ -182,6 +197,15 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 			if (local || section !== data.index || image.symbolValue(index) !== 0)
 				fail("definition symbol is not at its row");
 			hasDefinition = true;
+		} else if (name === ELF_PATH_SYMBOL) {
+			if (
+				!local ||
+				section !== path.index ||
+				image.symbolValue(index) !== 0 ||
+				image.symbolSize(index) !== path.size
+			)
+				fail("file symbol is not a local symbol at its section");
+			hasPath = true;
 		} else if (name === SITES && sites) {
 			if (!local || section !== sites.index || image.symbolValue(index) !== 0)
 				fail("site symbol is not a local symbol at its section");
@@ -191,10 +215,23 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 	if (!hasFamily) fail("family symbol is not defined");
 	if (sites && !hasSites) fail("site symbol is not defined");
 	if (!hasDefinition) fail("definition symbol is not defined");
+	if (!hasPath) fail("file symbol is not defined");
 	const pointers = rowPointers(row.length, expected.symbol, expected.rows);
 	let pointerIndex = 0;
 	let wrongPointer = false;
+	let hasPathPointer = false;
 	image.forEachRelocation(data.index, (offset, name, type, addend) => {
+		if (offset === DefinitionField.file) {
+			if (
+				hasPathPointer ||
+				name !== ELF_PATH_SYMBOL ||
+				type !== RelocationType.pc32 ||
+				addend !== 0
+			)
+				wrongPointer = true;
+			hasPathPointer = true;
+			return;
+		}
 		const pointer = pointers[pointerIndex++];
 		if (
 			pointer === undefined ||
@@ -205,7 +242,7 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 		)
 			wrongPointer = true;
 	});
-	if (wrongPointer || pointerIndex !== pointers.length)
+	if (wrongPointer || !hasPathPointer || pointerIndex !== pointers.length)
 		fail("definition row does not point at the family and the rows it names");
 
 	const textBytes = image.content(text!);
@@ -748,6 +785,7 @@ function verifyCode(
 				else if (
 					name === SITES ||
 					name === expected.definition.symbol ||
+					name === ELF_PATH_SYMBOL ||
 					expected.referencedRows?.has(name)
 				)
 					relocationError = `call into data at ${offset}`;

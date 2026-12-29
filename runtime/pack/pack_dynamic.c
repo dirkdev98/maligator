@@ -287,7 +287,7 @@ bool mal_poc_register_portable(
     i32 position = 0;
     for (i32 i = 0; i < count; i++) {
         MalPocDefinition *row = rows[i];
-        files[i] = mal_poc_file_url(source_root, mal_poc_row_file(row), (usize) row->file_length);
+        files[i] = mal_poc_file_url(source_root, mal_poc_launch_file(row), (usize) row->file);
         charged += strlen(files[i]) + 1;
         functions[i] = (MalFunction) {
             .compiled = (MalCompiledFunction) row->entry,

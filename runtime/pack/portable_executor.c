@@ -714,10 +714,10 @@ static const char *read_definition(Family *family, const uint8_t *bytes, uint32_
     const MalPocDefinition *row = &definition->row;
     uint64_t name = row->flags & MAL_POC_DEFINITION_WIDE_NAME ? (uint64_t) row->name_length * 2
                                                               : (uint64_t) row->name_length;
-    uint64_t aliases = sizeof(MalPocDefinition) + padded(name) + padded((uint64_t) (uint32_t) row->file_length);
+    uint64_t aliases = sizeof(MalPocDefinition) + padded(name) + padded((uint64_t) (uint32_t) row->file);
     uint64_t copied = aliases + padded((uint64_t) (uint32_t) row->worker_alias_bytes);
     uint64_t row_size = copied + (uint64_t) (uint32_t) row->copied_count * sizeof(MalPocCopiedPosition);
-    if (row->name_length < 0 || row->file_length < 0 || row->worker_alias_bytes < 0 || row->position_count < 0 ||
+    if (row->name_length < 0 || row->file < 0 || row->worker_alias_bytes < 0 || row->position_count < 0 ||
         row->copied_count < 0 || row->copied_count > row->position_count ||
         (!(row->flags & MAL_POC_DEFINITION_WORKER_ENTRY) &&
             (row->worker_alias_bytes > 0 || (row->flags & MAL_POC_DEFINITION_POOL_ENTRY))) ||
@@ -756,7 +756,7 @@ static const char *read_definition(Family *family, const uint8_t *bytes, uint32_
         return "a position table has no end";
     // Padding follows it.
     if (positions.failed || positions.end - positions.at >= 4) return "a position table has another length";
-    if (memchr((const uint8_t *) (row + 1) + padded(name), '\0', (size_t) row->file_length) != nullptr)
+    if (memchr((const uint8_t *) (row + 1) + padded(name), '\0', (size_t) row->file) != nullptr)
         return "a file name holds a NUL";
     definition->family = family;
     family->definition = definition;

@@ -677,8 +677,8 @@ function linkTargets(
 
 /** What a definition row says about the family's source besides its function. */
 export interface RowSource {
-	/** The module's source file, as `sourceFile` writes it. */
-	readonly file: string;
+	/** The portable record's inline source path. Native paths are placed by the linker. */
+	readonly file?: string;
 	readonly origin: SourceOrigin;
 	readonly positionCount: number;
 	/** Where the position table starts, in bytes from the entry or, at launch, the row. */
@@ -715,14 +715,14 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 		if (name.charCodeAt(index) > 0xff) wide = true;
 	const nameBytes = name.length * (wide ? 2 : 1);
 	const encoder = new TextEncoder();
-	const file = encoder.encode(source.file);
+	const file = source.file === undefined ? undefined : encoder.encode(source.file);
 	const aliases = encoder.encode(
 		source.workerAliases?.map((alias) => `${alias}\0`).join("") ?? "",
 	);
 	const padded = (bytes: number) =>
 		Math.ceil(bytes / DEFINITION_ALIGNMENT) * DEFINITION_ALIGNMENT;
 	const fileAt = DEFINITION_HEADER_SIZE + padded(nameBytes);
-	const aliasesAt = fileAt + padded(file.length);
+	const aliasesAt = fileAt + padded(file?.length ?? 0);
 	const copied = source.copied ?? [];
 	const copiedAt = aliasesAt + padded(aliases.length);
 	const row = new Uint8Array(copiedAt + copied.length * COPIED_ROW_SIZE);
@@ -757,7 +757,7 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 	);
 	view.setInt32(DefinitionField.positionCount, source.positionCount, true);
 	view.setInt32(DefinitionField.positions, source.positions, true);
-	view.setInt32(DefinitionField.fileLength, file.length, true);
+	view.setInt32(DefinitionField.file, file?.length ?? 0, true);
 	view.setInt32(DefinitionField.workerAliasBytes, aliases.length, true);
 	view.setInt32(DefinitionField.line, source.origin.line, true);
 	view.setInt32(DefinitionField.column, source.origin.column, true);
@@ -768,7 +768,7 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 			view.setUint16(DEFINITION_HEADER_SIZE + 2 * index, name.charCodeAt(index), true);
 		else row[DEFINITION_HEADER_SIZE + index] = name.charCodeAt(index);
 	}
-	row.set(file, fileAt);
+	if (file !== undefined) row.set(file, fileAt);
 	row.set(aliases, aliasesAt);
 	view.setInt32(DefinitionField.copiedCount, copied.length, true);
 	for (const [index, { caller, constructs }] of copied.entries()) {

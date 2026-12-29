@@ -2,12 +2,13 @@ import { KEPT_REGISTERS } from "../abi.ts";
 import {
 	DEFINITION_SECTION,
 	DEFINITION_SEGMENT,
+	DefinitionField,
 	SITE_SECTION,
 	SITE_SEGMENT,
 	SITE_SYMBOL,
 } from "../abi.ts";
 import { elfSymbol } from "../elf.ts";
-import { writeObject } from "../macho.ts";
+import { MACHO_PATH_SECTION, MACHO_PATH_SYMBOL, writeObject } from "../macho.ts";
 import { registerPool } from "../regalloc.ts";
 import type { MachineFunction, ObjectFormat, Target } from "../target.ts";
 import { rowPointers, verifyObject } from "../verify.ts";
@@ -40,8 +41,16 @@ const elf: Format = {
 function machO(minimumOs: string, sdk: string): Format {
 	return {
 		symbol: (name) => name,
-		write(code, row, { symbol, definition, rows }) {
+		write(code, row, { symbol, definition, file, rows }) {
 			const hasSites = code.sites.length > 0;
+			// The subtractor names the definition. Its addend makes the displacement
+			// relative to the field, as ELF PC-relative relocations already are.
+			new DataView(row.buffer, row.byteOffset, row.byteLength).setInt32(
+				DefinitionField.file,
+				-DefinitionField.file,
+				true,
+			);
+			const [entry, ...pointers] = rowPointers(row.length, symbol, rows);
 			return writeObject({
 				text: {
 					segment: "__TEXT",
@@ -53,10 +62,22 @@ function machO(minimumOs: string, sdk: string): Format {
 					segment: DEFINITION_SEGMENT,
 					name: DEFINITION_SECTION,
 					bytes: row,
-					relocations: rowPointers(row.length, symbol, rows).map((pointer) => ({
-						...pointer,
-						kind: "pointer64",
-					})),
+					relocations: [
+						{ ...entry!, kind: "pointer64" },
+						{
+							offset: DefinitionField.file,
+							symbol: MACHO_PATH_SYMBOL,
+							kind: "pointer32",
+						},
+						{ offset: DefinitionField.file, symbol: definition, kind: "subtractor32" },
+						...pointers.map((pointer) => ({ ...pointer, kind: "pointer64" as const })),
+					],
+				},
+				strings: {
+					segment: "__TEXT",
+					name: MACHO_PATH_SECTION,
+					bytes: file,
+					relocations: [],
 				},
 				...(hasSites
 					? {
@@ -71,6 +92,7 @@ function machO(minimumOs: string, sdk: string): Format {
 				symbols: [
 					{ name: symbol, section: "text", offset: 0 },
 					{ name: definition, section: "data", offset: 0 },
+					{ name: MACHO_PATH_SYMBOL, section: "strings", offset: 0, local: true },
 					...(hasSites
 						? [{ name: SITE_SYMBOL, section: "sites" as const, offset: 0, local: true }]
 						: []),

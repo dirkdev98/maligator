@@ -72,7 +72,7 @@ static MalValue load(MalVm *vm, int32_t index, MalValue *registration) {
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     const MalPocDefinition *row = mal_portable_entry_definition(binding);
     MalString *file = mal_string_from_utf8(
-        &vm->heap, (const byte *) mal_poc_row_file(row), (usize) row->file_length);
+        &vm->heap, (const byte *) mal_poc_launch_file(row), (usize) row->file);
     if (file == nullptr) {
         mal_vm_throw_allocation_error(vm);
         return MAL_VALUE_UNDEFINED;

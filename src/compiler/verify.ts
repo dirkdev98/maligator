@@ -13,7 +13,17 @@ import {
 	SITE_SYMBOL,
 } from "./abi.ts";
 import { decodeLocalBranch, isAddImm, isAdrp, isBl, RET } from "./arm64/assembler.ts";
-import { forEachRelocation, readMachO, relocationsOf, RelocationType } from "./macho.ts";
+import {
+	CSTRING_LITERALS,
+	MACHO_PATH_SECTION,
+	MACHO_PATH_SYMBOL,
+	forEachRelocation,
+	readMachO,
+	relocationsOf,
+	RelocationType,
+	sectionContent,
+} from "./macho.ts";
+import type { MachRelocation } from "./macho.ts";
 import { verifyPositions } from "./positions.ts";
 import { HELPER_SYMBOLS } from "./runtime-operations.ts";
 import type { RowTargets } from "./target.ts";
@@ -89,11 +99,21 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 	if (!text || text.segment !== "__TEXT" || text.name !== "__text")
 		fail("first section is not __TEXT,__text");
 	const data = image.sections[1];
+	const path = image.sections[2];
 	const sites = expected.sites === undefined ? undefined : image.sections.at(-1);
-	if (image.sections.length !== 2 + (expected.sites === undefined ? 0 : 1))
+	if (image.sections.length !== 3 + (expected.sites === undefined ? 0 : 1))
 		fail(`${image.sections.length} sections`);
 	if (data?.segment !== DEFINITION_SEGMENT || data.name !== DEFINITION_SECTION)
 		fail("missing the definition section");
+	if (
+		path?.segment !== "__TEXT" ||
+		path.name !== MACHO_PATH_SECTION ||
+		path.flags !== CSTRING_LITERALS ||
+		path.relocationCount !== 0 ||
+		path.size === 0 ||
+		sectionContent(image, path).indexOf(0) !== path.size - 1
+	)
+		return fail("invalid source path section");
 	if (sites) {
 		if (sites.segment !== SITE_SEGMENT || sites.name !== SITE_SECTION)
 			fail("missing the site section");
@@ -112,6 +132,9 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 			} else if (symbol.name === expected.definition) {
 				if (!external || symbol.section !== 2 || symbol.value !== data!.address)
 					fail("definition symbol is not at its row");
+			} else if (symbol.name === MACHO_PATH_SYMBOL) {
+				if (external || symbol.section !== 3 || symbol.value !== path.address)
+					fail("file symbol is not a local symbol at its section");
 			} else if (symbol.name === SITE_SYMBOL && sites) {
 				if (
 					external ||
@@ -128,6 +151,7 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 		}
 	}
 	if (!definedNames.has(expected.symbol)) fail("family symbol is not defined");
+	if (!definedNames.has(MACHO_PATH_SYMBOL)) fail("file symbol is not defined");
 	if (sites && !definedNames.has(SITE_SYMBOL)) fail("site symbol is not defined");
 	if (!definedNames.has(expected.definition)) fail("definition symbol is not defined");
 
@@ -160,6 +184,7 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 		if (
 			type === RelocationType.branch26 &&
 			(symbol === SITE_SYMBOL ||
+				symbol === MACHO_PATH_SYMBOL ||
 				symbol === expected.definition ||
 				expected.referencedRows?.has(symbol) === true)
 		)
@@ -186,10 +211,18 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 		if (pageOffsets.get(address + 4) !== symbol)
 			fail(`PAGE21 at ${address} has no matching PAGEOFF12`);
 
-	verifyDefinitionRow(field, data!.size, fail);
+	verifyDefinitionRow(field, data!.size, fail, -DefinitionField.file);
 	// Mach-O lists the relocations of a section from its end.
 	const pointers = rowPointers(data!.size, expected.symbol, expected.rows).reverse();
-	const rows = relocationsOf(image, data!);
+	const relocations = relocationsOf(image, data!);
+	const pathRelocations = relocations.filter(
+		(relocation) => relocation.address === DefinitionField.file,
+	);
+	if (!isMachoPathReference(pathRelocations, expected.definition))
+		fail("definition row does not name its file");
+	const rows = relocations.filter(
+		(relocation) => relocation.address !== DefinitionField.file,
+	);
 	if (
 		rows.length !== pointers.length ||
 		pointers.some(
@@ -201,6 +234,25 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 		)
 	)
 		fail("definition row does not point at the family and the rows it names");
+}
+
+/** Mach-O represents a string displacement as a subtractor and its matching symbol. */
+export function isMachoPathReference(
+	relocations: ReadonlyArray<MachRelocation>,
+	definition: string,
+): boolean {
+	const [base, path] = relocations;
+	return (
+		relocations.length === 2 &&
+		base?.type === RelocationType.subtractor &&
+		base.symbol === definition &&
+		!base.pcRelative &&
+		base.length === 2 &&
+		path?.type === RelocationType.unsigned &&
+		path.symbol === MACHO_PATH_SYMBOL &&
+		!path.pcRelative &&
+		path.length === 2
+	);
 }
 
 /** Where a definition row of `size` bytes holds pointers, in order: first to its function. */
@@ -272,18 +324,19 @@ export function verifyArm64Text(
 
 /**
  * Checks the fields of a definition row `size` bytes long, which `field` reads. The
- * pack sizes each row from its name and file to find the next one, so a size that
+ * pack sizes each row from its variable tails to find the next one, so a size that
  * disagrees would shift every later row.
  */
 export function verifyDefinitionRow(
 	field: (offset: number) => number,
 	size: number,
 	fail: (message: string) => never,
+	fileAddend = 0,
 ): void {
 	const nameLength = field(DefinitionField.nameLength);
 	const flags = field(DefinitionField.flags);
 	const wide = flags & DefinitionFlag.wideName ? 1 : 0;
-	const fileLength = field(DefinitionField.fileLength);
+	const file = field(DefinitionField.file);
 	const aliasBytes = field(DefinitionField.workerAliasBytes);
 	if (nameLength < 0) fail("definition row name");
 	if (
@@ -298,7 +351,7 @@ export function verifyDefinitionRow(
 			(!(flags & DefinitionFlag.constructor) || flags & DefinitionFlag.classConstructor))
 	)
 		fail("definition row flags");
-	if (fileLength < 0) fail("definition row file");
+	if (file !== fileAddend) fail("definition row file addend");
 	if (
 		aliasBytes < 0 ||
 		(aliasBytes > 0 && !(flags & DefinitionFlag.workerEntry)) ||
@@ -312,11 +365,11 @@ export function verifyDefinitionRow(
 	const positionCount = field(DefinitionField.positionCount);
 	if (copiedCount < 0 || copiedCount > positionCount)
 		fail(`${copiedCount} copied positions of ${positionCount}`);
-	const texts = padded(nameBytes) + padded(fileLength) + padded(aliasBytes);
+	const texts = padded(nameBytes) + padded(aliasBytes);
 	const copiedAt = DEFINITION_HEADER_SIZE + texts;
 	if (size !== copiedAt + copiedCount * COPIED_ROW_SIZE)
 		fail(
-			`definition row of ${size} bytes for a name of ${nameBytes} a file of ${fileLength} and aliases of ${aliasBytes}`,
+			`definition row of ${size} bytes for a name of ${nameBytes} and aliases of ${aliasBytes}`,
 		);
 	const length = field(DefinitionField.length);
 	const params = field(DefinitionField.parameterCount);

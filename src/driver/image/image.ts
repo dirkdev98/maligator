@@ -17,8 +17,13 @@ import {
 	SITE_SEGMENT,
 	SITE_SYMBOL,
 } from "../../compiler/abi.ts";
-import { readMachO, relocationsOf, RelocationType } from "../../compiler/macho.ts";
-import { rowPointers } from "../../compiler/verify.ts";
+import {
+	MACHO_PATH_SECTION,
+	readMachO,
+	relocationsOf,
+	RelocationType,
+} from "../../compiler/macho.ts";
+import { isMachoPathReference, rowPointers } from "../../compiler/verify.ts";
 import type { RowTargets } from "../../compiler/verify.ts";
 import { fileIdentity, identityOf, sameIdentity } from "../../store/store.ts";
 import type { FileIdentity, Store } from "../../store/store.ts";
@@ -329,6 +334,7 @@ interface FamilyObject {
 	readonly definition: Uint8Array | undefined;
 	/** The other definition rows its own points at. */
 	readonly rows: RowTargets;
+	readonly file: Buffer | undefined;
 	readonly sites: Uint8Array | undefined;
 }
 
@@ -339,6 +345,7 @@ function parseFamily(bytes: Uint8Array, symbol: string): FamilyObject {
 	let definition: Uint8Array | undefined;
 	let rows: RowTargets = { copied: [] };
 	let sites: Uint8Array | undefined;
+	let file: Buffer | undefined;
 	for (const section of object.sections) {
 		const content = bytes.subarray(section.offset, section.offset + section.size);
 		const relocations = relocationsOf(object, section);
@@ -358,7 +365,14 @@ function parseFamily(bytes: Uint8Array, symbol: string): FamilyObject {
 			section.name === DEFINITION_SECTION
 		) {
 			// A section lists its relocations from its end, so the row's entry comes last.
-			const placed = relocations.toReversed();
+			const paths = relocations.filter(
+				(relocation) => relocation.address === DefinitionField.file,
+			);
+			if (!isMachoPathReference(paths, definitionSymbol(symbol)))
+				decline(`${symbol} has an unexpected file reference`);
+			const placed = relocations
+				.filter((relocation) => relocation.address !== DefinitionField.file)
+				.reverse();
 			const others = placed.slice(1);
 			const numbers =
 				others[0]?.address === DefinitionField.numbers
@@ -376,6 +390,9 @@ function parseFamily(bytes: Uint8Array, symbol: string): FamilyObject {
 			)
 				decline(`${symbol} has an unexpected definition row`);
 			definition = content;
+		} else if (section.segment === "__TEXT" && section.name === MACHO_PATH_SECTION) {
+			if (relocations.length > 0) decline(`${symbol} relocates its file name`);
+			file = Buffer.from(content.buffer, content.byteOffset, content.byteLength);
 		} else if (section.segment === SITE_SEGMENT && section.name === SITE_SECTION) {
 			if (relocations.length > 0) decline(`${symbol} relocates its site data`);
 			if (content.length === 0 || content.length % SITE_ALIGN !== 0)
@@ -384,7 +401,7 @@ function parseFamily(bytes: Uint8Array, symbol: string): FamilyObject {
 		} else decline(`${symbol} has a ${section.segment},${section.name} section`);
 	}
 	if (text === undefined) decline(`${symbol} has no text`);
-	return { ...text, definition, rows, sites };
+	return { ...text, definition, rows, file, sites };
 }
 
 /**
@@ -1530,6 +1547,12 @@ class PatchPlan {
 			next.definition === undefined
 		)
 			decline(`${symbol} changed whether it is a closure`);
+		if (
+			previous.file === undefined ||
+			next.file === undefined ||
+			!previous.file.equals(next.file)
+		)
+			decline(`${symbol} changed its source file`);
 		const size = next.definition.length;
 		if (previous.definition.length !== size)
 			decline(`${symbol} changed the size of its definition row`);
@@ -1543,6 +1566,13 @@ class PatchPlan {
 		const current = this.#pages.read(at, size);
 		const pointed = this.#repoint(symbol, at, current, from, this.#start(family));
 		const tail = Buffer.from(next.definition.subarray(8));
+		// The row stays at its linked address, so it can still reach the same string.
+		current.copy(
+			tail,
+			DefinitionField.file - 8,
+			DefinitionField.file,
+			DefinitionField.file + 4,
+		);
 		for (const { offset } of rowPointers(size, symbol, next.rows).slice(1))
 			current.copy(tail, offset - 8, offset, offset + 8);
 		if (current.subarray(8).equals(tail)) return pointed;

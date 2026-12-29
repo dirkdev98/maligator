@@ -16,7 +16,14 @@ import {
 } from "../../src/compiler/abi.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
 import type { EmittedFamily } from "../../src/compiler/compile.ts";
-import { readElf, RelocationType, writeElfObject } from "../../src/compiler/elf.ts";
+import {
+	ELF_PATH_SECTION,
+	ELF_PATH_SYMBOL,
+	readElf,
+	RelocationType,
+	SectionFlag,
+	writeElfObject,
+} from "../../src/compiler/elf.ts";
 import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import { encodePositions } from "../../src/compiler/positions.ts";
@@ -605,7 +612,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 					value: 0,
 				}),
 			);
-			const [own, ...others] = relocationsOf(entry, DEFINITION_SECTION);
+			const [own, , ...others] = relocationsOf(entry, DEFINITION_SECTION);
 			expect(own).toEqual({ offset: 0, type: "R_X86_64_64", symbol, addend: 0 });
 			for (const pointer of others) {
 				const numbers = pointer.offset === DefinitionField.numbers;
@@ -618,6 +625,23 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 			}
 		}
 		expect(copied).toBeGreaterThan(0);
+	});
+
+	test("a definition row reaches a mergeable source path through a relative relocation", () => {
+		const image = readElf(compiled[0]!.family.object);
+		const strings = image.sections.find(({ name }) => name === ELF_PATH_SECTION)!;
+		const row = image.sections.find(({ name }) => name === DEFINITION_SECTION)!;
+		expect(strings.flags).toBe(
+			SectionFlag.alloc | SectionFlag.merge | SectionFlag.strings,
+		);
+		const path = image
+			.relocations(row.index)
+			.find(({ offset }) => offset === DefinitionField.file);
+		expect(path).toMatchObject({
+			type: RelocationType.pc32,
+			addend: 0,
+			symbol: { section: strings.index, value: 0 },
+		});
 	});
 
 	test("an object defines its family as a global function over its code, keeps its site table local and marks the stack non-executable", () => {
@@ -637,7 +661,8 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 			for (const row of defined)
 				if (row.name === SITES)
 					expect(row).toMatchObject({ binding: "local", section: ".data", value: 0 });
-				else expect([symbol, `${symbol}$def`]).toContain(row.name);
+				else if (row.name !== ELF_PATH_SYMBOL)
+					expect([symbol, `${symbol}$def`]).toContain(row.name);
 			for (const row of symbols.filter((candidate) => candidate.section === "*UND*"))
 				expect(row.name.startsWith("_")).toBe(false);
 		}
@@ -862,25 +887,43 @@ function verifierFixture(
 		references: new Set(["callee"]),
 		frameSize,
 	};
+	const file = new TextEncoder().encode("weather.js\0");
 	const { bytes, textOffset, dataOffset } = writeElfObject({
 		text: { bytes: text, relocations },
 		data: {
 			name: expected.definition.section,
 			bytes: row,
-			relocations: [{ kind: "abs64", offset: 0, symbol: expected.symbol, addend: 0 }],
+			relocations: [
+				{ kind: "abs64", offset: 0, symbol: expected.symbol, addend: 0 },
+				{
+					kind: "pc32",
+					offset: DefinitionField.file,
+					symbol: ELF_PATH_SYMBOL,
+					addend: 0,
+				},
+			],
 		},
 		sites: { bytes: new Uint8Array(expected.sites), relocations: [] },
+		strings: { bytes: file, relocations: [] },
 		symbols: [
 			{ name: expected.symbol, section: "text", offset: 0, size: codeSize },
 			{ name: expected.definition.symbol, section: "data", offset: 0, size: row.length },
 			{ name: SITES, section: "sites", offset: 0, size: expected.sites, local: true },
+			{
+				name: ELF_PATH_SYMBOL,
+				section: "strings",
+				offset: 0,
+				size: file.length,
+				local: true,
+			},
 		],
 	});
 	const view = new DataView(bytes.buffer);
 	const image = readElf(bytes);
+	const sectionIndex = (name: string) =>
+		image.sections.find((section) => section.name === name)!.index;
 	const sectionHeader = (name: string) =>
-		Number(view.getBigUint64(40, true)) +
-		image.sections.find((section) => section.name === name)!.index * 64;
+		Number(view.getBigUint64(40, true)) + sectionIndex(name) * 64;
 	const sectionOffset = (name: string) =>
 		image.sections.find((section) => section.name === name)!.offset;
 	const symbolIndex = (name: string) =>
@@ -897,6 +940,7 @@ function verifierFixture(
 		codeSize,
 		at,
 		sectionHeader,
+		sectionIndex,
 		sectionOffset,
 		symbolIndex,
 		symbolRow,
@@ -1011,8 +1055,8 @@ test.each<[string, (fixture: VerifierFixture) => void, string]>([
 	],
 	[
 		"rejects relocations in sites",
-		({ view, sectionHeader }) =>
-			view.setUint32(sectionHeader(".rela.text") + 44, 3, true),
+		({ view, sectionHeader, sectionIndex }) =>
+			view.setUint32(sectionHeader(".rela.text") + 44, sectionIndex(".data"), true),
 		"relocations in the site section",
 	],
 	[
@@ -1071,9 +1115,9 @@ test.each<[string, (fixture: VerifierFixture) => void, string]>([
 	],
 	[
 		"requires the site symbol",
-		({ view, symbolRow, sectionHeader, expected }) => {
+		({ view, symbolIndex, symbolRow, sectionHeader, expected }) => {
 			expected.references.add(SITES);
-			view.setUint32(sectionHeader(".symtab") + 44, 1, true);
+			view.setUint32(sectionHeader(".symtab") + 44, symbolIndex(SITES), true);
 			view.setUint8(symbolRow(SITES) + 4, 0x10);
 			view.setUint16(symbolRow(SITES) + 6, 0, true);
 		},

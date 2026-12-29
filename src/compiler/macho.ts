@@ -7,6 +7,11 @@ import type { Relocation } from "./arm64/assembler.ts";
  * edited family's object, and the linker reapplies every relocation.
  */
 
+/** Mergeable UTF-8 source paths named by linked definition rows. */
+export const MACHO_PATH_SECTION = "__cstring";
+export const MACHO_PATH_SYMBOL = "l_mal_poc_file";
+export const CSTRING_LITERALS = 2;
+
 const MH_MAGIC_64 = 0xfeedfacf;
 const CPU_TYPE_ARM64 = 0x0100000c;
 const MH_OBJECT = 1;
@@ -25,17 +30,28 @@ const N_STAB = 0xe0;
 
 export const RelocationType = {
 	unsigned: 0,
+	subtractor: 1,
 	branch26: 2,
 	page21: 3,
 	pageoff12: 4,
 } as const;
 
+type SectionRelocation =
+	| Relocation
+	| {
+			readonly kind: "pointer32" | "subtractor32";
+			readonly offset: number;
+			readonly symbol: string;
+	  };
+
 const RELOCATION_FORMS: Readonly<
-	Record<Relocation["kind"], { type: number; pcRelative: boolean; length: number }>
+	Record<SectionRelocation["kind"], { type: number; pcRelative: boolean; length: number }>
 > = {
 	branch26: { type: RelocationType.branch26, pcRelative: true, length: 2 },
 	page21: { type: RelocationType.page21, pcRelative: true, length: 2 },
 	pageoff12: { type: RelocationType.pageoff12, pcRelative: false, length: 2 },
+	subtractor32: { type: RelocationType.subtractor, pcRelative: false, length: 2 },
+	pointer32: { type: RelocationType.unsigned, pcRelative: false, length: 2 },
 	pointer64: { type: RelocationType.unsigned, pcRelative: false, length: 3 },
 };
 
@@ -44,7 +60,7 @@ export interface SectionSpec {
 	readonly name: string;
 	readonly bytes: Uint8Array;
 	/** In increasing order of their offsets, as code is assembled and rows are laid out. */
-	readonly relocations: ReadonlyArray<Relocation>;
+	readonly relocations: ReadonlyArray<SectionRelocation>;
 }
 
 export interface ObjectSpec {
@@ -53,10 +69,12 @@ export interface ObjectSpec {
 	readonly data?: SectionSpec;
 	/** A writable section only the object's own code addresses. */
 	readonly sites?: SectionSpec;
+	/** NUL-terminated strings merged by the linker. */
+	readonly strings?: SectionSpec;
 	/** Defined symbols and where they point; external unless `local`. */
 	readonly symbols: ReadonlyArray<{
 		readonly name: string;
-		readonly section: "text" | "data" | "sites";
+		readonly section: "text" | "data" | "strings" | "sites";
 		readonly offset: number;
 		readonly local?: boolean;
 	}>;
@@ -89,9 +107,11 @@ export function encodeVersion(version: string): number {
 }
 
 export function writeObject(spec: ObjectSpec): WrittenObject {
-	const roles = (["text", "data", "sites"] as const).filter((role) => spec[role]);
+	const roles = (["text", "data", "strings", "sites"] as const).filter(
+		(role) => spec[role],
+	);
 	const sections = roles.map((role) => spec[role]!);
-	const sectionIndex = (role: "text" | "data" | "sites") => {
+	const sectionIndex = (role: ObjectSpec["symbols"][number]["section"]) => {
 		const index = roles.indexOf(role);
 		if (index < 0) throw new Error(`a symbol points into the absent ${role} section`);
 		return index;
@@ -189,10 +209,14 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 		u32(
 			header + 48,
 			contentOffset + addresses[index]!,
-			index === 0 ? 2 : 3,
+			index === 0 ? 2 : roles[index] === "strings" ? 0 : 3,
 			section.relocations.length > 0 ? relocationOffsets[index]! : 0,
 			section.relocations.length,
-			index === 0 ? S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS : 0,
+			index === 0
+				? S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS
+				: roles[index] === "strings"
+					? CSTRING_LITERALS
+					: 0,
 			0,
 			0,
 			0,
