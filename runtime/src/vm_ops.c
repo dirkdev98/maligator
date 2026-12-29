@@ -278,7 +278,7 @@ static i32 mal_vm_string_table_index(
 static MalString *mal_vm_string_constant_atom(MalVm *vm, const MalString *string, bool atomize) {
     if (string->header.storage != MAL_HEAP_STORAGE_IMMORTAL) return nullptr;
     i32 index = mal_vm_string_table_index(string, vm->string_constant_cells,
-        vm->string_constant_cell_count);
+        vm->program_image->string_constant_count);
     if (index < 0) return nullptr;
     MalString *atom = vm->string_constant_atoms[index];
     if (atom == nullptr) {

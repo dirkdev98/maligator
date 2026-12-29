@@ -1,6 +1,4 @@
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include "builtin_iterator_helpers.h"
 #include "function_object.h"
 #include "gc.h"
@@ -29,20 +27,10 @@ static bool boundary(MalVm *vm, const byte *method, f64 start, const f64 expecte
     if (!mal_vm_get_property(vm, roots[2], mal_intrinsic_string_key(vm, "next"), &roots[3])) goto done;
     MalIteratorRecord record = {.iterator = roots[2], .next_method = roots[3]};
     for (i32 step = 0; step < 3; step++) {
-        if (step == 1) {
-            // No frames are active: force physical relocation between two real resumes.
-            usize bytes = (usize) vm->function_capacity * sizeof(MalFunction);
-            MalFunction *moved = malloc(bytes);
-            if (moved == nullptr) goto done;
-            memcpy(moved, vm->live_runtime_image.functions, bytes);
-            if (!vm->shares_functions) free((MalFunction *) vm->live_runtime_image.functions);
-            vm->live_runtime_image.functions = moved;
-            vm->shares_functions = false;
-            mal_gc_collect(vm);
-        }
         MalValue value;
         bool finished;
         if (step == 1) {
+            mal_gc_collect(vm);
             if (vm->iterator_helper_step == nullptr ||
                 vm->iterator_helper_step(vm, &record, &value, &finished, false) != 1 || finished) goto done;
         } else {

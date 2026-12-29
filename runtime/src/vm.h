@@ -292,6 +292,10 @@ typedef struct MalFunction {
     bool ignores_further_arguments;
 } MalFunction;
 
+static inline MalCompiledFunction mal_function_call_entry(const MalFunction *function) {
+    return function->strict && !function->is_class_constructor ? function->compiled : nullptr;
+}
+
 typedef struct MalPreparedValue {
     struct MalPreparedValue *next;
     char *identity;
@@ -480,6 +484,9 @@ typedef struct MalRuntimeImage {
      */
     i32 host_install_count;
     const MalHostInstall *host_installs;
+
+    /** Optional shared ordinary call table with the same indexes and lifetime as functions. */
+    const MalCompiledFunction *call_entries;
 } MalRuntimeImage;
 
 static inline bool mal_image_source_position(
@@ -897,16 +904,15 @@ typedef struct MalVm {
      * Per function: the compiled entry of a strict ordinary callee, which receives
      * `this` unchanged, or nullptr. Generic dispatch reads this dense table before the
      * function's metadata row, and generated code at every call of a function it doesn't
-     * know; see mal_vm_refresh_call_entry.
+     * know; see mal_function_call_entry.
      */
-    MalCompiledFunction *call_entries;
+    const MalCompiledFunction *call_entries;
     i32 function_capacity;
 
     const MalRuntimeImage *runtime_image;
 
     /** Mutable headers for image strings used by this isolate. */
     MalString *string_constant_cells;
-    i32 string_constant_cell_count;
 
     /** Startup tables prepared for this VM. Their backing rows stay valid until teardown. */
     MalRuntimeImage live_runtime_image;
@@ -918,8 +924,8 @@ typedef struct MalVm {
     /** Lazily atomized debug filenames, indexed with live_runtime_image.files. */
     MalString **file_string_atoms;
 
-    /** Whether the live functions are still the program's own table, which other isolates read. */
-    bool shares_functions;
+    /** Whether this isolate built its own call table for an image without one. */
+    bool owns_call_entries;
 
     /** Lazily resolved canonical property atoms for image strings used as keys. */
     struct MalString **string_constant_atoms;
@@ -2040,8 +2046,6 @@ typedef bool (*MalNativeGetterRead)(MalVm *vm, MalValue getter, MalValue receive
 /** Install the process's native getter reader; every caller installs the same one. */
 void mal_vm_register_native_getter_read(MalNativeGetterRead read);
 
-/** Recompute a function's call_entries row after its compiled entry changes. */
-void mal_vm_refresh_call_entry(MalVm *vm, i32 function_index);
 
 /** [[Call]] from a compiled site, with its completion left in vm->completion. An ordinary
  * compiled callee is entered as a tail call, since it owns its activation, and a plain

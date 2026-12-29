@@ -354,6 +354,24 @@ static i32 mal_poc_module_cells(const MalPocDefinition *row) {
         ? 0 : row->flags >> MAL_POC_DEFINITION_COUNT_SHIFT;
 }
 
+typedef struct MalPocDefinitionLayout {
+    usize block_bytes;
+    i32 cell_count;
+} MalPocDefinitionLayout;
+
+/* The bytes of a definition's state block in each isolate. */
+static usize mal_poc_block_bytes(const MalPocDefinition *row) {
+    return (usize) row->site_count * sizeof(MalPocSite) + (usize) row->key_count * sizeof(MalValue);
+}
+
+static void mal_poc_layout_add(MalPocDefinitionLayout *layout, const MalPocDefinition *row) {
+    usize bytes = mal_poc_block_bytes(row);
+    i32 cells = mal_poc_module_cells(row);
+    if (bytes > SIZE_MAX - layout->block_bytes || cells > INT32_MAX - layout->cell_count) abort();
+    layout->block_bytes += bytes;
+    layout->cell_count += cells;
+}
+
 static usize mal_poc_name_bytes(const MalPocDefinition *row) {
     return (usize) row->name_length * (row->flags & MAL_POC_DEFINITION_WIDE_NAME ? sizeof(c16) : sizeof(u8));
 }
@@ -437,6 +455,7 @@ static bool mal_poc_launched_row(i32 function) {
         (function <= program_row_count || function > definition_row_count);
 }
 static i32 *commonjs_ids;
+static MalPocDefinitionLayout program_layout;
 
 /* Room for the entries of an object that a loop over them doesn't build one by one. */
 enum { MAL_POC_ENTRY_CELLS = 64 };
@@ -704,13 +723,16 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
         if (commonjs_ids == nullptr || commonjs_functions == nullptr) abort();
     }
 
-    MalFunction *functions = calloc((usize) capacity + 1, sizeof(MalFunction));
+    MalFunction *functions = calloc((usize) capacity + 1, sizeof *functions);
+    MalCompiledFunction *call_entries = calloc((usize) capacity + 1, sizeof *call_entries);
     // A file per distinct row file at most, and one per row bounds that.
     const char **files = calloc((usize) count, sizeof *files);
     const char **stack_files = calloc((usize) count, sizeof *stack_files);
     read_positions = calloc((usize) count + 1, sizeof *read_positions);
-    if (functions == nullptr || files == nullptr || stack_files == nullptr || read_positions == nullptr) abort();
+    if (functions == nullptr || call_entries == nullptr || files == nullptr || stack_files == nullptr ||
+            read_positions == nullptr) abort();
     functions[0] = mal_runtime_image.functions[0];
+    call_entries[0] = mal_function_call_entry(&functions[0]);
     i32 base = mal_runtime_image.string_constant_count;
     MalString *strings = nullptr;
     if (named > 0) {
@@ -753,6 +775,8 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
         if (row->flags & MAL_POC_DEFINITION_COMMONJS)
             stack_files[file_index] = mal_poc_entry_path(files[file_index]);
         functions[index] = mal_poc_function_of(row, index > linked);
+        call_entries[index] = mal_function_call_entry(&functions[index]);
+        mal_poc_layout_add(&program_layout, row);
         functions[index].name_string_index = name;
         functions[index].file_index = file_index;
         functions[index].first_position = position;
@@ -769,6 +793,7 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
     mal_runtime_image.conservative_stack_roots = !precise_roots;
     mal_runtime_image.compiled_entry_polls = true;
     mal_runtime_image.functions = functions;
+    mal_runtime_image.call_entries = call_entries;
     mal_runtime_image.function_count = count + 1;
     mal_runtime_image.function_capacity = capacity + 1;
     if (strings != nullptr) mal_runtime_image.string_constants = strings;
@@ -1103,66 +1128,60 @@ static void mal_poc_isolate_cleanup(MalVm *vm) {
     free(state);
 }
 
-/* The bytes of a definition's state block in each isolate. */
-static usize mal_poc_block_bytes(const MalPocDefinition *row) {
-    return (usize) row->site_count * sizeof(MalPocSite) + (usize) row->key_count * sizeof(MalValue);
-}
+/* Generated code finds both state blocks and binding cells by function index. */
+static usize mal_poc_own_state(MalPocIsolateState *state, MalPocDefinitionState *own,
+    MalPocDefinition **rows, i32 first, i32 end, MalPocDefinitionLayout layout) {
+    usize cell_bytes = (usize) layout.cell_count * sizeof *own->cells;
+    own->blocks = layout.block_bytes > 0 ? calloc(1, layout.block_bytes) : nullptr;
+    own->cells = layout.cell_count > 0 ? malloc(cell_bytes) : nullptr;
+    if ((layout.block_bytes > 0 && own->blocks == nullptr) ||
+            (layout.cell_count > 0 && own->cells == nullptr)) abort();
+    own->cell_count = layout.cell_count;
+    for (i32 index = 0; index < layout.cell_count; index++) own->cells[index] = MAL_VALUE_EMPTY;
 
-/*
- * Gives the definitions `first` to `end` their blocks and module cells, both of which
- * generated code finds by function index. Returns the bytes it allocated.
- */
-static usize mal_poc_own_state(
-    MalPocIsolateState *state, MalPocDefinitionState *own, MalPocDefinition **rows, i32 first, i32 end) {
-    usize bytes = 0;
-    usize cell_count = 0;
-    for (i32 function = first; function < end; function++) {
-        bytes += mal_poc_block_bytes(rows[function]);
-        cell_count += (usize) mal_poc_module_cells(rows[function]);
-    }
-    if (cell_count > INT32_MAX) abort();
-    own->blocks = bytes > 0 ? calloc(1, bytes) : nullptr;
-    if (bytes > 0 && own->blocks == nullptr) abort();
     byte *block = own->blocks;
-    for (i32 function = first; function < end; function++) {
-        usize block_bytes = mal_poc_block_bytes(rows[function]);
-        state->blocks[function] = block_bytes > 0 ? block : nullptr;
-        if (block_bytes > 0) block += block_bytes;
-    }
-    if (cell_count == 0) return bytes;
-    own->cells = malloc(cell_count * sizeof *own->cells);
-    if (own->cells == nullptr) abort();
     MalValue *cell = own->cells;
     for (i32 function = first; function < end; function++) {
-        i32 count = mal_poc_module_cells(rows[function]);
-        if (count > 0) state->module_cells[function] = cell;
-        for (i32 slot = 0; slot < count; slot++) *cell++ = MAL_VALUE_EMPTY;
+        const MalPocDefinition *row = rows[function];
+        usize block_bytes = mal_poc_block_bytes(row);
+        if (block_bytes > 0) {
+            state->blocks[function] = block;
+            block += block_bytes;
+        }
+        i32 count = mal_poc_module_cells(row);
+        if (count > 0) {
+            state->module_cells[function] = cell;
+            cell += count;
+        }
     }
-    own->cell_count = (i32) cell_count;
-    return bytes + cell_count * sizeof *own->cells;
+    return layout.block_bytes + cell_bytes;
 }
 
-MalPocIsolateState *mal_poc_allocate_state(MalPocDefinition **rows, i32 first, i32 end, i32 capacity) {
+static MalPocIsolateState *mal_poc_allocate_with_layout(MalPocDefinition **rows,
+    i32 first, i32 end, i32 capacity, MalPocDefinitionLayout layout) {
     MalPocIsolateState *state = calloc(1, sizeof *state + (usize) capacity * sizeof(void *));
     if (state == nullptr) abort();
     state->function_values = calloc((usize) capacity, sizeof *state->function_values);
     if (state->function_values == nullptr) abort();
     state->bytes = sizeof *state + (usize) capacity * (sizeof(void *) + sizeof *state->function_values);
-    bool celled = capacity > end;
-    for (i32 function = first; function < end && !celled; function++)
-        celled = mal_poc_module_cells(rows[function]) > 0;
-    if (celled) {
+    if (layout.cell_count > 0 || capacity > end) {
         state->module_cells = calloc((usize) capacity, sizeof *state->module_cells);
         if (state->module_cells == nullptr) abort();
         state->bytes += (usize) capacity * sizeof *state->module_cells;
     }
-    state->bytes += mal_poc_own_state(state, &state->own, rows, first, end);
+    state->bytes += mal_poc_own_state(state, &state->own, rows, first, end, layout);
     return state;
 }
 
+MalPocIsolateState *mal_poc_allocate_state(MalPocDefinition **rows, i32 first, i32 end, i32 capacity) {
+    MalPocDefinitionLayout layout = {0};
+    for (i32 function = first; function < end; function++) mal_poc_layout_add(&layout, rows[function]);
+    return mal_poc_allocate_with_layout(rows, first, end, capacity, layout);
+}
+
 static void mal_poc_initialize_isolate(MalVm *vm) {
-    MalPocIsolateState *state = mal_poc_allocate_state(
-        definition_rows, 1, program_row_count + 1, definition_row_count + 1);
+    MalPocIsolateState *state = mal_poc_allocate_with_layout(
+        definition_rows, 1, program_row_count + 1, definition_row_count + 1, program_layout);
 #if MAL_REALMS
     state->prepared_instances = MAL_VALUE_UNDEFINED;
 #endif
@@ -1179,10 +1198,12 @@ static void mal_poc_initialize_isolate(MalVm *vm) {
  * positions.
  */
 static i32 component_function_end;
+static MalPocDefinitionLayout component_layout;
 
 static void mal_poc_number_component(void) {
     byte *end = mal_poc_component.definitions_end;
     MalFunction *functions = (MalFunction *) mal_runtime_image.functions;
+    MalCompiledFunction *call_entries = (MalCompiledFunction *) mal_runtime_image.call_entries;
     i32 function = program_row_count;
     MalPocDefinition *row = (MalPocDefinition *) mal_poc_component.definitions_start;
     while (row != (MalPocDefinition *) end) {
@@ -1193,6 +1214,8 @@ static void mal_poc_number_component(void) {
         row->function = ++function;
         definition_rows[function] = row;
         functions[function] = mal_poc_function_of(row, false);
+        call_entries[function] = mal_function_call_entry(&functions[function]);
+        mal_poc_layout_add(&component_layout, row);
         row = mal_poc_next_definition(row, end);
     }
     component_function_end = function + 1;
@@ -1204,12 +1227,11 @@ void mal_poc_add_component(MalVm *vm) {
     i32 end = component_function_end;
     if (vm->runtime_image->function_count == end) return;
     MalPocIsolateState *state = mal_poc_state_of(vm);
-    (void) mal_poc_own_state(state, &state->component, definition_rows, program_row_count + 1, end);
+    (void) mal_poc_own_state(state, &state->component,
+        definition_rows, program_row_count + 1, end, component_layout);
     state->evaluations = calloc(2 * (usize) end, sizeof *state->evaluations);
     if (state->evaluations == nullptr) abort();
     vm->live_runtime_image.function_count = end;
-    for (i32 function = program_row_count + 1; function < end; function++)
-        mal_vm_refresh_call_entry(vm, function);
 }
 #endif
 

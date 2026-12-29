@@ -418,18 +418,21 @@ static void mal_vm_adopt_program_image(MalVm *vm, const MalRuntimeImage *program
     i32 function_count = program->function_count;
     vm->function_capacity = program->function_capacity > function_count ? program->function_capacity
         : function_count > 0 ? function_count : 1;
-    vm->shares_functions = true;
-
     i32 string_count = program->string_constant_count;
-    vm->string_constant_cell_count = string_count;
     vm->string_constant_cells = string_count == 0 ? nullptr : calloc((usize) string_count, sizeof(MalString));
     vm->string_constant_atoms = string_count == 0 ? nullptr : calloc((usize) string_count, sizeof(MalString *));
     vm->file_string_atoms = program->file_count == 0 ? nullptr :
         calloc((usize) program->file_count, sizeof(MalString *));
     if ((string_count != 0 && (vm->string_constant_cells == nullptr || vm->string_constant_atoms == nullptr)) ||
         (program->file_count != 0 && vm->file_string_atoms == nullptr)) abort();
-    vm->call_entries = calloc((usize) vm->function_capacity, sizeof(MalCompiledFunction));
-    for (i32 i = 0; i < function_count; i++) mal_vm_refresh_call_entry(vm, i);
+    vm->call_entries = program->call_entries;
+    vm->owns_call_entries = vm->call_entries == nullptr;
+    if (vm->owns_call_entries) {
+        MalCompiledFunction *entries = calloc((usize) vm->function_capacity, sizeof *entries);
+        if (entries == nullptr) abort();
+        for (i32 i = 0; i < function_count; i++) entries[i] = mal_function_call_entry(&program->functions[i]);
+        vm->call_entries = entries;
+    }
 }
 
 void mal_closure_metadata_pool_free(MalClosureMetadataPool *pool) {
@@ -927,9 +930,8 @@ void mal_vm_free(MalVm *vm) {
     free(vm->globals);
 #endif
     free(vm->cjs_registry);
-    free(vm->call_entries);
+    if (vm->owns_call_entries) free((MalCompiledFunction *) vm->call_entries);
 
-    if (!vm->shares_functions) free((MalFunction *) vm->live_runtime_image.functions);
     free(vm->string_constant_atoms);
     free(vm->string_constant_cells);
     free(vm->file_string_atoms);
@@ -2355,7 +2357,7 @@ MalString *mal_vm_format_stack_frames(MalVm *vm, const MalStackTrace *trace) {
                         ? mal_vm_dynamic_function_name(vm, function_index)
                         : function->name_string_index >= 0 &&
                             function->name_string_index < vm->runtime_image->string_constant_count
-                        ? &image->string_constants[function->name_string_index]
+                        ? &vm->program_image->string_constants[function->name_string_index]
                         : nullptr;
                     if (name != nullptr && mal_string_length(name) > 0) {
                         mal_stack_buf_push_string(&buf, name);
@@ -2820,12 +2822,6 @@ __attribute__((noinline)) static MalValue mal_vm_call_compiled_bound_this(
             vm, mal_vm_callee_this(vm, function, this_value), args, arg_count,
             mal_value_new_undefined(), mal_value_to_function_object(callee)->creation_env, callee,
             nullptr));
-}
-
-void mal_vm_refresh_call_entry(MalVm *vm, i32 function_index) {
-    const MalFunction *function = mal_vm_function(vm, function_index);
-    vm->call_entries[function_index] = function->strict && !function->is_class_constructor
-        ? function->compiled : nullptr;
 }
 
 MalValue mal_vm_call_cached_value(
