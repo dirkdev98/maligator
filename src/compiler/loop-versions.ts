@@ -4,6 +4,7 @@ import { dominates } from "./dominators.ts";
 import { effectsOf } from "./effects.ts";
 import type { EffectFacts } from "./effects.ts";
 import {
+	argumentVectors,
 	ARRAY_VIEW,
 	FamilyFlag,
 	forEachValueOperand,
@@ -300,6 +301,8 @@ function chooseLoops(
 		if (!fits || elements === 0) members.delete(header);
 	}
 	if (members.size === 0) return [];
+	// Asking what these are would build an array that the uses in the loop get by without.
+	const { of: readFromFrame } = argumentVectors(ir, analysis.uses, () => true);
 	const types = analysis.speculativeTypes;
 	const facts = factsOf(types);
 	const isNumber = (value: number) => types[value] === Type.number;
@@ -426,7 +429,7 @@ function chooseLoops(
 		const receiverOf = (value: number): Receiver | undefined => {
 			const known = receivers.get(value);
 			if (known !== undefined) return known;
-			if (isInside(value)) return undefined;
+			if (isInside(value) || readFromFrame.has(value)) return undefined;
 			const expected = expectedView(ir, value);
 			if (expected < 0 && (types[value]! & Type.object) === 0) return undefined;
 			const kind = expected < 0 ? ARRAY_VIEW : expected;

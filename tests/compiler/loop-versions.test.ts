@@ -100,6 +100,14 @@ test.each<readonly [string, source: string]>([
 }`,
 	],
 	[
+		"reads the arguments of its call, which needs no object for them",
+		`export function use() {
+	let sum = 0
+	for (let i = 0; i < arguments.length; i++) sum += arguments[i]
+	return sum
+}`,
+	],
+	[
 		"calls a function with what for-of gives",
 		`export function use(a, given) {
 	for (const each of a) given(each)
