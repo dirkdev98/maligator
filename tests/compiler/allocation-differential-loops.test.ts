@@ -307,6 +307,21 @@ return [column(0), column(n), column(n + 5), column(-1), column(0.5), column("1"
 		);
 
 		test(
+			"a read that misses keeps the variables of the loop",
+			agrees({
+				"with no arithmetic that can overflow": `
+const read = (size, key) => {
+  let rounds = 0, last
+  const a = new Uint8Array(size)
+  for (let i = 0; i < a.length - 1; i++) { rounds++; last = a[key]; if (rounds > 20) break }
+  return [rounds, last]
+}
+return [read(5, 1e300), read(5, 1e300), read(9, 1e300), read(9, 3)]`,
+			}),
+			360_000,
+		);
+
+		test(
 			"an exception leaves a loop where it is thrown",
 			agrees({
 				"a handler around the loop takes it": `

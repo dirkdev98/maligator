@@ -1078,6 +1078,9 @@ function mayCallAt(
 		case Op.CallMethod:
 		case Op.Runtime:
 			return true;
+		case Op.ViewRead:
+			// Reads through the runtime when it misses, and leaves with what is live after that.
+			return true;
 	}
 	// The exits of the other integer operations compute their result inline.
 	if (integers[index] !== Integer.none && ir.op[index] !== Op.BuiltinCall) return false;
