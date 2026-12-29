@@ -183,13 +183,16 @@ export function ccExtraFlags(
 	platform: NodeJS.Platform = process.platform,
 ): Array<string> {
 	rejectObsoleteGcModes(env);
+	const sanitizer = sanitizerMode(env);
 	return [
 		...platformCcFlags(platform),
 		...optFlags(env),
 		// Stack-trace capture walks frame-pointer chains through runtime and generated frames.
 		"-fno-omit-frame-pointer",
 		...unwindTableCcFlags(platform, env),
-		...SANITIZER_FLAGS[sanitizerMode(env)],
+		// ICF must preserve addresses stored in callback and installer records.
+		...(platform === "darwin" && sanitizer === "none" ? ["-faddrsig"] : []),
+		...SANITIZER_FLAGS[sanitizer],
 		...perfStatsDefines(env),
 	];
 }
