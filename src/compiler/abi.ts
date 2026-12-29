@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 144;
+export const PACK_ABI_VERSION = 145;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -432,6 +432,14 @@ export const FUNCTION_ENVIRONMENT_OFFSET = 32;
 /** The realm a function was created in, which only a pack with realms records. */
 export const RealmFunction = { realm: 40 } as const;
 export const NATIVE_CALLBACK_OFFSET = 56;
+/**
+ * Whether the runtime entry of a built-in function that answers without a safepoint is at
+ * `NATIVE_DIRECT_OFFSET`. It takes a compiled function's registers, with at most
+ * `DISPATCHED_ARGUMENTS` arguments in them.
+ */
+export const NATIVE_HAS_DIRECT_OFFSET = 76;
+export const NATIVE_DIRECT_OFFSET = 80;
+export const RealmNativeFunction = { direct: 88 } as const;
 /** How many arguments `callDispatched` takes in registers. A longer list comes as a vector. */
 export const DISPATCHED_ARGUMENTS = 2;
 /** `MalObject`'s flag halfword. */

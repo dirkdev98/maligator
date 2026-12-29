@@ -172,6 +172,9 @@ const REALM_TABLES: typeof TABLES = {
 		functionCall: realmIntrinsic("MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL"),
 	}),
 	RealmFunction: expressions({ realm: "offsetof(MalFunctionObject, realm)" }),
+	RealmNativeFunction: expressions({
+		direct: "offsetof(MalNativeFunctionObject, trailing)",
+	}),
 };
 
 function realmIntrinsic(intrinsic: string): string {
@@ -189,6 +192,10 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	ARRAY_CLASS: "(int64_t) MAL_VALUE_ARRAY >> 48",
 	CALLABLE_CLASS: "(int64_t) MAL_VALUE_CALLABLE >> 48",
 	VM_ROOT_FRAME_HEAD_OFFSET: "offsetof(MalVm, root_frame_head)",
+	NATIVE_HAS_DIRECT_OFFSET: "offsetof(MalNativeFunctionObject, has_direct)",
+	// Only a pack with realms has one of those before it, which `RealmNativeFunction` counts.
+	NATIVE_DIRECT_OFFSET:
+		"offsetof(MalNativeFunctionObject, trailing) - (MAL_REALMS ? sizeof(void *) : 0)",
 	DEFINITION_HEADER_SIZE: "sizeof(MalPocDefinition)",
 	MAX_SHAPED_FIELDS: "MAL_SHAPE_MAX_INLINE_SLOTS",
 	DEFINITION_ALIGNMENT: "_Alignof(MalPocDefinition)",

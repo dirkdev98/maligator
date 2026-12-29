@@ -556,6 +556,8 @@ MalValue mal_intrinsic_define_direct_method(
     (void) direct;
     return mal_intrinsic_define_method_n(vm, object, name, length, callback);
 #else
+    // A direct entry reaches no safepoint, so a stressed collector gets the general way.
+    if (vm->gc_stress_enabled) return mal_intrinsic_define_method_n(vm, object, name, length, callback);
     MalValue value = mal_value_from_native_function_object(mal_native_function_object_new_direct(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
         mal_intrinsic_ascii(vm, name), length, callback, direct));

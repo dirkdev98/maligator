@@ -2936,8 +2936,7 @@ static __attribute__((noinline)) MalValue mal_poc_call_undirected(MAL_NATIVE_DIR
 
 MalValue mal_poc_call_dispatched(MAL_NATIVE_DIRECT_PARAMETERS) {
     MAL_POC_HELPER_SCOPE(vm, callDispatched);
-    // A direct entry reaches no safepoint, so a stressed collector takes the other way.
-    if (mal_value_is_native_function_object(callee) && !vm->gc_stress_enabled) {
+    if (mal_value_is_native_function_object(callee)) {
         const MalNativeFunctionObject *native = mal_value_to_native_function_object(callee);
         if (native->has_direct) {
             MalNativeDirect direct;

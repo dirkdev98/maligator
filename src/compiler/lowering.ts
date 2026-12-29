@@ -43,6 +43,9 @@ import {
 	FUNCTION_INDEX_OFFSET,
 	FUNCTION_WINDOW_OFFSET,
 	NATIVE_CALLBACK_OFFSET,
+	NATIVE_DIRECT_OFFSET,
+	NATIVE_HAS_DIRECT_OFFSET,
+	RealmNativeFunction,
 	ARRAY_LENGTH_WRITABLE_FLAG,
 	ARRAY_DEOPTED_FLAG,
 	ARRAY_CONFIGURABLE_FLAG,
@@ -2075,7 +2078,12 @@ function encode<Relocation>(
 		const hit = asm.label();
 		const passed = asm.label();
 		const done = asm.label();
-		requireCell(ARG5, CALLEE, heapType.function, miss);
+		const builtin = asm.label();
+		loadHeapLow();
+		asm.branch64("lo", CALLEE, TAG, asm.near(miss));
+		asm.payload(ARG5, CALLEE);
+		asm.load8(TAG, ARG5, HEAP_TYPE_OFFSET);
+		asm.branch32Immediate("ne", TAG, heapType.function, asm.near(builtin));
 		if (realms) {
 			// Entering a function of another realm switches realms, which the runtime does.
 			asm.load64(T0, ARG5, RealmFunction.realm);
@@ -2088,6 +2096,14 @@ function encode<Relocation>(
 		asm.load64(T0, VM, VM_CALL_ENTRIES_OFFSET);
 		asm.loadIndexed64(T0, T0, TAG);
 		asm.branchZero64(T0, false, asm.near(hit));
+		asm.jump(asm.near(miss));
+		asm.bind(builtin);
+		asm.branch32Immediate("ne", TAG, heapType.nativeFunction, asm.near(miss));
+		asm.branch32Immediate("lt", ARG3, ~DISPATCHED_ARGUMENTS, asm.near(miss));
+		asm.load8(TAG, ARG5, NATIVE_HAS_DIRECT_OFFSET);
+		asm.branchZero32(TAG, true, asm.near(miss));
+		asm.load64(T0, ARG5, realms ? RealmNativeFunction.direct : NATIVE_DIRECT_OFFSET);
+		asm.jump(done);
 		asm.bind(miss);
 		asm.branch32Immediate("ge", ARG3, ~DISPATCHED_ARGUMENTS, asm.near(passed));
 		for (let at = 0; at < REGISTER_ARGUMENTS; at++)
