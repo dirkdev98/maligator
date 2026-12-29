@@ -2085,11 +2085,18 @@ class BuildRun {
 		const { trace } = this.#c;
 		const previous = this.#c.previous?.head;
 		if (previous) {
-			// The compiler identity a program embeds hashes sources that need not be its
-			// modules, which no observation covers, so every build computes it again.
-			if (!this.#keepsCompilerIdentity(previous)) {
-				trace.details.rediscoverBecause = `${COMPILER_IDENTITY_MODULE} changed`;
-				return await this.#rediscover();
+			const identityPosition = own(previous.index.positions, COMPILER_IDENTITY_MODULE);
+			let identityChanged = false;
+			if (identityPosition !== undefined) {
+				// Its inputs can be outside the program, but the generated module has the
+				// same dependency and placement contracts as any other edited module.
+				const identity = this.#readHeadCompilerIdentity(previous);
+				if (identity === undefined) {
+					trace.details.rediscoverBecause = `cannot read ${COMPILER_IDENTITY_MODULE}`;
+					return await this.#rediscover();
+				}
+				this.#identitySource = identity;
+				identityChanged = sha256(identity) !== previous.modules[identityPosition]!.digest;
 			}
 			// The product key leaves out what this module says about the placement, since most
 			// programs don't read it and keep their families across placements.
@@ -2137,6 +2144,7 @@ class BuildRun {
 			// one a clean link produces.
 			const verified =
 				changed.length === 0 &&
+				!identityChanged &&
 				this.#intlData(previous.intl?.services ?? [])?.digest === previous.intl?.digest &&
 				(this.#c.product.placement === "development" ||
 					previous.product.placement === "production")
@@ -2190,6 +2198,7 @@ class BuildRun {
 			);
 			if (others.length === 0) {
 				const positions = changed.flatMap((file) => previous.index.sources[file]!);
+				if (identityChanged) positions.push(identityPosition!);
 				positions.sort((left, right) => left - right);
 				trace.count("changedModuleVisits", positions.length);
 				return await this.#incremental(
@@ -3875,21 +3884,22 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		return { checkout, source };
 	}
 
-	/** Whether every import of the compiler's identity still gives what `head` was built from. */
-	#keepsCompilerIdentity(head: ProductHead): boolean {
-		const embedded = headEntry(head, COMPILER_IDENTITY_MODULE);
-		if (embedded === undefined) return true;
+	/** The current source of the generated module, if its importers still name one checkout. */
+	#readHeadCompilerIdentity(head: ProductHead): Uint8Array | undefined {
+		let checkout: string | undefined;
+		let source: Uint8Array | undefined;
 		for (const { imports, path: file } of head.modules) {
 			if (imports.every(({ module }) => module !== COMPILER_IDENTITY_MODULE)) continue;
 			try {
-				({ source: this.#identitySource } = this.#compilerIdentitySource(file));
+				const current = this.#compilerIdentitySource(file);
+				if (checkout !== undefined && checkout !== current.checkout) return undefined;
+				({ checkout, source } = current);
 			} catch {
 				// Discovery reports it at the import.
-				return false;
+				return undefined;
 			}
-			if (sha256(this.#identitySource) !== embedded.digest) return false;
 		}
-		return true;
+		return source;
 	}
 
 	#processSource(): Uint8Array {
