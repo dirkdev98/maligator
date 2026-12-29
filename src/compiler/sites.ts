@@ -137,6 +137,23 @@ function borrowedSites(ir: FamilyIr): ReadonlyMap<number, number> {
 }
 
 /**
+ * A read of the `length` of the array `view`, whose site tells a guard what the runtime found,
+ * or -1. A guard that reads a module variable finds one in the loop, which reads it as well.
+ */
+export function lengthRead(ir: FamilyIr, view: number): number {
+	const isView = (value: number) =>
+		value === view ||
+		(ir.op[value] === Op.ModuleRead &&
+			ir.op[view] === Op.ModuleRead &&
+			ir.a[value] === ir.a[view] &&
+			ir.b[value] === ir.b[view]);
+	return ir.op.findIndex(
+		(op, read) =>
+			op === Op.GetNamed && ir.names[ir.b[read]!] === "length" && isView(ir.a[read]!),
+	);
+}
+
+/**
  * Lays out a family's immutable site section and its per-isolate state block side by
  * side, so the code addresses a name through the section and its interned key and
  * inline cache through the block of the isolate it runs in. `cellNames` are the strings

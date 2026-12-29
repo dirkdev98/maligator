@@ -266,7 +266,7 @@ import type { AllocationMode, RegisterFile } from "./regalloc.ts";
 import { RUNTIME, runtime } from "./runtime-operations.ts";
 import type { Allocator } from "./scratch.ts";
 import { emitDispatch, SHARED_BODIES } from "./shared-code.ts";
-import { definesConstantName, layoutSites } from "./sites.ts";
+import { definesConstantName, layoutSites, lengthRead } from "./sites.ts";
 import type { MachineFunction, Target } from "./target.ts";
 import {
 	certainInt32,
@@ -3443,7 +3443,7 @@ function encode<Relocation>(
 		if (op === Op.IsView) {
 			const from = readBoxed(a, T0);
 			const reads = b >= 0 && (ir.c[index]! & ViewTest.length) !== 0;
-			const state = reads ? lengthState(a) : undefined;
+			const state = reads ? sites.state.get(lengthRead(ir, a)) : undefined;
 			/** Goes to `no` unless the operand is such an array. */
 			const unlessView = (no: Label) => {
 				if (b === DATA_VIEW) {
@@ -6757,17 +6757,6 @@ function encode<Relocation>(
 			const from = toInt32(value, LOADED, miss);
 			asm.storeInteger(elementBytes(kind) as 1 | 2 | 4, from, base, at);
 		}
-	};
-	/** The site state of a read of the `length` of `view`, which the runtime fills. */
-	const lengthState = (view: number): number | undefined => {
-		for (let read = 0; read < ir.length; read++)
-			if (
-				ir.op[read] === Op.GetNamed &&
-				ir.a[read] === view &&
-				ir.names[ir.b[read]!] === "length"
-			)
-				return sites.state.get(read);
-		return undefined;
 	};
 	/** The register whose low word holds a `ViewLength`, which is an int32 in any form. */
 	const lengthWord = (length: number, temp: General): General => {

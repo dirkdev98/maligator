@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { TypedArrayKind } from "../../src/compiler/abi.ts";
 import { ARRAY_VIEW, Op, ViewTest } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
-import { layoutSites } from "../../src/compiler/sites.ts";
+import { layoutSites, lengthRead } from "../../src/compiler/sites.ts";
 import { planUse } from "./program.ts";
 
 const count = (ir: FamilyIr, ...ops: ReadonlyArray<number>) =>
@@ -438,6 +438,24 @@ test("a read of a field in a fast version asks the site of the read it copies", 
 			.filter((index) => ir.op[index] === op)
 			.map((index) => state.get(index));
 	expect(sitesOf(Op.FieldSlot)).toEqual(sitesOf(Op.GetNamed));
+});
+
+test.each([
+	["what a function is given", "", "view"],
+	["a variable of the module", "const view = new Uint32Array(256)", ""],
+])("the guard asks the site of a read of the length of %s", (_, before, given) => {
+	const { ir } = planUse({
+		"main.js": `${before}
+export function use(${given}) {
+	${given && "view = new Uint32Array(view)"}
+	let sum = 0
+	for (let i = 0; i < view.length; i++) sum += view[i]
+	return sum
+}`,
+	});
+	const guard = ir.op.indexOf(Op.IsView);
+	expect(ir.c[guard]! & ViewTest.length).not.toBe(0);
+	expect(ir.op[lengthRead(ir, ir.a[guard]!)]).toBe(Op.GetNamed);
 });
 
 /** Per Array that a guard in `use` looks at: whether it may have holes. */
