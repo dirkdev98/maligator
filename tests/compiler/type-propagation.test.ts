@@ -13,7 +13,12 @@ import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
 import type { AllocationMode } from "../../src/compiler/regalloc.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
-import { analyzeInt32, Hazard, inferInt32 } from "../../src/compiler/types.ts";
+import {
+	analyzeInt32,
+	certainInt32,
+	Hazard,
+	inferInt32,
+} from "../../src/compiler/types.ts";
 import { Type } from "../../src/compiler/value-types.ts";
 import { planUse, sha256, watched } from "./program.ts";
 import { solvedInt32, solvedRanges, solvedTypes } from "./type-oracle.ts";
@@ -643,5 +648,57 @@ describe("the bounds of int32 values", () => {
 		const { proven, provable } = prove(ir, new OptionalRevisits(ir.length >> 2));
 		expect(proven.length).toBeLessThan(provable.length);
 		expect(prove(ir, unlimited()).proven).toEqual(provable);
+	});
+});
+
+describe("the variables of a loop that are int32s whatever the other Numbers are", () => {
+	/** How many variables of the loops in `use` stay an int32 once a sum is a fraction. */
+	const certain = (body: string) => {
+		const { ir } = planUse({
+			"main.js": `export function use(a, given) { let sum = 0; ${body} return sum }`,
+		});
+		const analysis = FamilyAnalysis.begin(ir, "arm64");
+		const int32 = inferInt32(ir, analysis, unlimited());
+		const { hazards } = analyzeInt32(ir, analysis, int32, unlimited());
+		const types = analysis.speculativeTypes;
+		const found = certainInt32(ir, analysis, int32, hazards, types, unlimited());
+		analysis.finish();
+		const values = found?.values ?? new Uint8Array(ir.length);
+		return ir.op.filter((op, index) => op === Op.Phi && values[index] !== 0).length;
+	};
+
+	test.each<readonly [what: string, body: string, variables: number]>([
+		[
+			"a counter up to a constant",
+			"for (let i = 0; i < 100; i++) sum += given(i) / 3;",
+			1,
+		],
+		[
+			"what follows from it within bounds",
+			"let k = 0; for (let i = 0; i < 100; i++) { k = (k + i) & 7; sum += given(k) / 3 }",
+			2,
+		],
+		[
+			"a counter that no comparison limits",
+			"for (let i = 0; given(i); i++) sum += i / 3;",
+			0,
+		],
+		[
+			"a counter up to a Number that may be past the int32s",
+			"for (let i = 0; i < +given; i++) sum += i / 3;",
+			0,
+		],
+		[
+			"a counter that adds up what may be a fraction",
+			"let k = 0; for (let i = 0; i < 100; i++) { k += sum & 1 ? 1 : +given; sum += k / 3 }",
+			1,
+		],
+	])("%s", (_, body, variables) => {
+		expect(certain(body)).toBe(variables);
+	});
+
+	test("a counter up to a Number that a guard found to be at most the length of an array", () => {
+		const loop = "for (let i = 0; i < given; i++) sum += a[i] * a[i];";
+		expect(certain(loop)).toBe(1);
 	});
 });

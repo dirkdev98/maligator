@@ -206,6 +206,7 @@ import {
 	GlobalWrite,
 	guardedPrefix,
 	hasFamilyFlag,
+	hasLoop,
 	lacksFamilyFlag,
 	isBinary,
 	isComparison,
@@ -258,6 +259,7 @@ import type { Allocator } from "./scratch.ts";
 import { definesConstantName, layoutSites } from "./sites.ts";
 import type { MachineFunction, Target } from "./target.ts";
 import {
+	certainInt32,
 	Hazard,
 	guessesResults,
 	Integer,
@@ -935,8 +937,6 @@ function planVersions(
 	}
 	const firstRep = alloc.uint8(count);
 	const doublesRep = alloc.uint8(count);
-	// Only an integer operation with a hazard exits; without one, no doubles version.
-	let speculates = false;
 	for (let value = 0; value < count; value++) {
 		doublesRep[value] = unboxedRep(ir, body, types, value);
 		const integer = integers[value];
@@ -946,21 +946,42 @@ function planVersions(
 				: integer === Integer.wide
 					? WIDE
 					: INT32;
-		if (
-			integer !== Integer.none &&
-			hazards[value] !== 0 &&
-			body.located[value] !== RegClass.none
-		)
-			speculates = true;
 	}
+	// Only an integer operation with a hazard exits; without one, no doubles version.
+	const exitsToDoubles = () =>
+		hazards.some(
+			(hazard, value) =>
+				hazard !== 0 &&
+				integers[value] !== Integer.none &&
+				body.located[value] !== RegClass.none,
+		);
 	const none = alloc.uint8(count);
+	let speculates = exitsToDoubles();
+	const certain =
+		speculates && hasLoop(ir)
+			? certainInt32(ir, analysis, integers, hazards, types, optional, alloc)
+			: undefined;
+	if (certain !== undefined) {
+		// What is an int32 for certain has one place and one form in both versions, and needs
+		// no exit in the first.
+		for (let value = 0; value < count; value++) {
+			if (certain.values[value] === Integer.none) continue;
+			doublesRep[value] = INT32;
+			hazards[value] = 0;
+		}
+		speculates = exitsToDoubles();
+	}
 	let shadowClass: Uint8Array | undefined;
 	let marked: Uint8Array | undefined;
 	if (speculates) {
 		shadowClass = alloc.uint8(count);
 		marked = alloc.uint8(count);
 		for (let value = 0; value < count; value++) {
-			if (integers[value] === Integer.none || body.located[value] === RegClass.none)
+			if (
+				integers[value] === Integer.none ||
+				body.located[value] === RegClass.none ||
+				doublesRep[value] === INT32
+			)
 				continue;
 			marked[value] = 1;
 			if (doublesRep[value] === DOUBLE) shadowClass[value] = RegClass.double;
@@ -1002,9 +1023,9 @@ function planVersions(
 		doubles = {
 			guesses: true,
 			types,
-			integers: none,
+			integers: certain?.values ?? none,
 			hazards: none,
-			nonNegative: none,
+			nonNegative: certain?.nonNegative ?? none,
 			wrapped: none,
 			rep: doublesRep,
 			location,

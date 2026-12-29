@@ -1088,6 +1088,9 @@ export interface Int32Facts {
  * replaces all that a guess may have reached. Once they hold, every bound covers every
  * value, and so does any bound computed from those: what is left of `revisits` narrows
  * bounds and can run out anywhere.
+ *
+ * With `numbers`, the types of the values, a limit may be any Number that a guard found to
+ * be at most the length of an array.
  */
 export function analyzeInt32(
 	ir: FamilyIr,
@@ -1096,6 +1099,7 @@ export function analyzeInt32(
 	revisits: OptionalRevisits,
 	alloc: Allocator = fresh,
 	work: SolverWork = noWork(),
+	numbers?: Uint8Array,
 ): Int32Facts {
 	if (zeroInt32Buffers.has(int32.buffer))
 		return { hazards: int32, nonNegative: int32, wrapped: int32, wide: int32 };
@@ -1133,7 +1137,7 @@ export function analyzeInt32(
 		work.revisits += visits;
 		return true;
 	};
-	const { factStart, factBlocks, factRelations, factOthers } = analysis.proofs;
+	const { factStart, factBlocks, factTests, factRelations, factOthers } = analysis.proofs;
 	const block = analysis.blockOf;
 	/** Whether a fact relates its value to an int32. If that is one too, neither can be NaN. */
 	const comparesInt32 = (fact: number) =>
@@ -1146,6 +1150,24 @@ export function analyzeInt32(
 	// `bounds` and `evaluate` leave their result here instead of allocating a pair per call.
 	let boundMin = 0;
 	let boundMax = 0;
+	/**
+	 * Whether a fact has its value below a Number that isn't above the length of an array
+	 * where operation `at` is. Both were asked and answered with yes, so neither is NaN.
+	 */
+	const isBelowLength = (fact: number, at: number) => {
+		const limit = factOthers[fact]!;
+		const says = (known: number) =>
+			(factTests[known]! & 1) === 1 &&
+			(factRelations[known] === Relation.less ||
+				factRelations[known] === Relation.lessEqual) &&
+			dominates(analysis.dominators, factBlocks[known]!, block[at]!);
+		if (numbers?.[limit] !== Type.number || factRelations[fact] !== Relation.less)
+			return false;
+		if (!says(fact)) return false;
+		for (let known = factStart[limit]!; known < factStart[limit + 1]!; known++)
+			if (ir.op[factOthers[known]!] === Op.ViewLength && says(known)) return true;
+		return false;
+	};
 	/** How far the pass got. What `guess` finds further on may not be evaluated yet. */
 	let reached = 0;
 	/**
@@ -1161,7 +1183,11 @@ export function analyzeInt32(
 		work.visits++;
 		for (let fact = factStart[value]!; fact < end; fact++) {
 			work.visits++;
-			if (!comparesInt32(fact)) continue;
+			if (!comparesInt32(fact)) {
+				if (numbers !== undefined && isBelowLength(fact, at))
+					max = Math.min(max, INT32_MAX - 1);
+				continue;
+			}
 			const other = factOthers[fact]!;
 			const otherMin = low[other]!;
 			const otherMax = high[other]!;
@@ -1620,6 +1646,97 @@ export function analyzeInt32(
 	work.visits += list.visits;
 	work.bytes += list.bytes;
 	return { hazards, nonNegative, wrapped, wide };
+}
+
+/** Rounds of ruling out what may leave the int32 range without a guess. */
+const MAX_CERTAIN_ROUNDS = 4;
+
+/** Whether an operation gives an int32 where its inputs are, or else only for some Numbers. */
+function mayBeCertain(ir: FamilyIr, index: number): boolean {
+	const op = ir.op[index]!;
+	return (
+		op === Op.Number ||
+		needsIntegerInputs(op) ||
+		isRead(op) ||
+		isInt32Operator(op) ||
+		isImul(ir, index)
+	);
+}
+
+/**
+ * Which of the `integers` that code speculates on are int32s without that: in the version
+ * for doubles, where any other Number may be anything. A counter below the length of an
+ * array is one, whatever the loop adds up. Of the `hazards` of the speculation only a
+ * result that is a BigInt counts, as the others follow from the bounds, which differ here.
+ * `types` are those of the values in both versions. Undefined when no variable of a loop
+ * is among them, as converting anything else costs little.
+ */
+export function certainInt32(
+	ir: FamilyIr,
+	analysis: FamilyAnalysis,
+	integers: Uint8Array,
+	hazards: Uint8Array,
+	types: Uint8Array,
+	revisits: OptionalRevisits,
+	alloc: Allocator = fresh,
+): { readonly values: Uint8Array; readonly nonNegative: Uint8Array } | undefined {
+	const { phiStart, phiValues } = analysis.phis;
+	const values = alloc.uint8(ir.length);
+	for (let index = 0; index < ir.length; index++)
+		if (
+			integers[index] === Integer.int32 &&
+			(hazards[index]! & Hazard.bigint) === 0 &&
+			mayBeCertain(ir, index)
+		)
+			values[index] = Integer.int32;
+	/** Rules out what has an input that isn't certain, and says whether a loop has a variable left. */
+	const settle = (): boolean => {
+		let variables = false;
+		for (let changed = true; changed;) {
+			changed = false;
+			variables = false;
+			for (let index = 0; index < ir.length; index++) {
+				const op = ir.op[index]!;
+				if (values[index] === Integer.none || !needsIntegerInputs(op)) continue;
+				let holds: boolean;
+				if (op === Op.Phi) {
+					holds = true;
+					let steps = false;
+					for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++) {
+						const value = phiValues[entry]!;
+						holds &&= values[value] !== Integer.none;
+						steps ||= value > index;
+					}
+					variables ||= holds && steps;
+				} else
+					holds =
+						values[ir.a[index]!] !== Integer.none &&
+						(op === Op.Neg ||
+							op === Op.ToNumber ||
+							values[ir.b[index]!] !== Integer.none);
+				if (holds) continue;
+				values[index] = Integer.none;
+				changed = true;
+			}
+		}
+		return variables;
+	};
+	for (let round = 0; round < MAX_CERTAIN_ROUNDS; round++) {
+		if (!settle()) return undefined;
+		const facts = analyzeInt32(ir, analysis, values, revisits, alloc, noWork(), types);
+		let holds = true;
+		for (let index = 0; index < ir.length; index++)
+			if (
+				facts.hazards[index] !== 0 ||
+				facts.wrapped[index] !== 0 ||
+				facts.wide[index] !== 0
+			) {
+				values[index] = Integer.none;
+				holds = false;
+			}
+		if (holds) return { values, nonNegative: facts.nonNegative };
+	}
+	return undefined;
 }
 
 let bitwiseMin = 0;

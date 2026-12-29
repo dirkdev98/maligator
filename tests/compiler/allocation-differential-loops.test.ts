@@ -945,6 +945,22 @@ const values = Array.from({ length: n }, (_, i) => i % 3 === 1 ? i + 0.5 : i)
 let sum = 0, index = 0
 for (let i = 0; i < values.length; i++) { sum += values[i] * 2; index = (index + values[i]) % 7 }
 return [sum, index, values[index]]`,
+				"counters stay what they are once a sum is a fraction": `
+const values = Array.from({ length: n + 2 }, (_, i) => i === 1 ? 0.5 : i)
+const walk = (values, limit) => {
+  let sum = 0, slot = 0, back = values.length, last = -1
+  for (let i = 0; i < limit; i++) {
+    sum += values[i]; slot = (slot * 3 + i) & 7; back = back - 1; last = i % 3 - slot
+    for (let k = values.length - 1; k >= 0; k -= 2) sum -= values[k] * k
+    if (i > 40) break
+  }
+  return [sum, slot, back, last].map(text).join()
+}
+return [walk(values, n), walk(values, values.length), walk(values, n + 0.5), walk(values, "3"), walk(values, 2 ** 33), walk([], n)]`,
+				"counters that leave the int32s after a sum is a fraction": `
+const count = (from, to, by) => { let sum = 0.5, turns = 0; for (let i = from; i < to; i += by) { sum += i; if (++turns === 9) return [i, sum] } return [turns, sum] }
+const down = (from) => { let sum = 0, turns = 0; for (let i = from; turns < 5; i--) { sum += i / 2; turns++; if (turns === 5) return [i, sum] } }
+return [count(2147483640, 2147483647, 1), count(2147483640, 4294967296, 1), count(2147483640, 1e10, 3), count(-3, n, 1), count(1, 1e300, 1e40), down(-2147483646), down(2)]`,
 				"-0 and what divides by it": `
 const values = [-0, 0, -0, n]
 const results = []
