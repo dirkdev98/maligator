@@ -46,6 +46,11 @@ test.each<readonly [string, source: string, values: ReadonlyArray<number>]>([
 		loop("const row = rows[i]; sum += row * row + row"),
 		[Op.GetElement],
 	],
+	[
+		"what a variable holds in a handler",
+		loop("let last = 0; try { last = given.size; call(i) } catch { sum += last * 2 }"),
+		[Op.Phi],
+	],
 ])("a loop that computes with %s takes it for a Number", (_, source, values) => {
 	expect(guessed(source)).toEqual(values);
 });

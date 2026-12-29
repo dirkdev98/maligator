@@ -46,6 +46,13 @@ function numericChains(
 	for (let index = 0; index < ir.length; index++)
 		if (types[index] === Type.number || (mayBeNumber(index) && isStep(ir.op[index]!)))
 			chained[index] = 1;
+	// A handler takes the exception before anything else runs, so the jumps to it can't ask
+	// about what they pass. Its phis are values to guess about where they are used.
+	for (let index = 0; index < ir.length; index++) {
+		if (ir.op[index] !== Op.Exception) continue;
+		for (let phi = index - 1; ir.op[phi] === Op.Phi; phi--)
+			if (types[phi] !== Type.number) chained[phi] = 0;
+	}
 	/** Whether a step can count on `value`: a link of a chain, or a value to guess about. */
 	const fits = (value: number) =>
 		chained[value] === 1 ||
