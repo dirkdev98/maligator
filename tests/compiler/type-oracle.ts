@@ -210,7 +210,7 @@ export function solvedTypes(ir: FamilyIr, speculate = false): Uint8Array {
 /** Per value: whether every operation that uses it applies ToInt32 to it. */
 function readAsBits(ir: FamilyIr): ReadonlyArray<boolean> {
 	const bits = Array.from(ir.op, () => true);
-	for (const [user, op] of ir.op.entries())
+	for (let user = 0; user < ir.length; user++)
 		forEachValueOperand(ir, user, (value) => {
 			const store = expectedStore(ir, user);
 			const stored = store?.value === value && storesBits(store.kind);
