@@ -79,6 +79,7 @@ const UPDATES = new Set([
 const CLEARS = new Set(["xor", "sub", "xorpd", "pcmpeqd"]);
 /** What an instruction with at most one operand reads and writes besides it. */
 const IMPLICIT: Record<string, { reads: Array<string>; writes: Array<string> }> = {
+	nop: { reads: [], writes: [] },
 	cdq: { reads: ["rax"], writes: ["rdx"] },
 	cqo: { reads: ["rax"], writes: ["rdx"] },
 	idiv: { reads: ["rax", "rdx"], writes: ["rax", "rdx"] },

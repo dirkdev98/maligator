@@ -1,4 +1,5 @@
 import type { Relocation as Arm64Relocation } from "./arm64/assembler.ts";
+import { JUMP_BLOCK } from "./x64/assembler.ts";
 import type { X64Relocation } from "./x64/assembler.ts";
 
 /**
@@ -236,12 +237,13 @@ export function writeElfObject(
 	for (const name of undefinedNames)
 		addSymbol(name, SymbolBinding.global, SymbolType.none, SHN_UNDEF, 0, 0);
 
+	const codeAlign = spec.machine === EM_AARCH64 ? 16 : JUMP_BLOCK;
 	const sections: Array<PlannedSection> = roles.map((role) => ({
 		name: names[role],
 		type: SectionType.progbits,
 		flags: flags[role],
 		bytes: spec[role]!.bytes,
-		align: role === "text" ? 16 : 8,
+		align: role === "text" ? codeAlign : 8,
 	}));
 	for (const role of relocated) {
 		const relocations = spec[role]!.relocations;

@@ -177,9 +177,20 @@ const modrm = (
 const JMP_SHORT = 0xeb;
 const JCC_SHORT = 0x70;
 const NO_FIXUPS = new Uint32Array(1);
+/**
+ * Intel processors from Skylake up to Comet Lake decode a block of this size again each time
+ * it runs when a jump, with a comparison fused to it, reaches its end or crosses it.
+ */
+export const JUMP_BLOCK = 32;
+/** The place of a label in a fixup that is room to move the jump after it to the next block. */
+const ROOM = -1;
+/** An instruction has at most 15 bytes, and what is fused with a jump rarely needs more. */
+const ROOM_SIZE = 15;
 
 /** Every form the assembler emits. */
 const FORMS = {
+	nop: form(0x90, Shape.none),
+	longNop: modrm(0x0f1f, 0, 0),
 	alu: digitForms(ALU, (digit) => modrm(8 * digit + 1)),
 	aluLoad: digitForms({ add: ALU.add, sub: ALU.sub, cmp: ALU.cmp }, (digit) =>
 		modrm(8 * digit + 3),
@@ -241,6 +252,30 @@ const FORMS = {
 	jccShort: Object.values(Cc).map((cc) => form(JCC_SHORT + cc, Shape.relative, 1)),
 } as const;
 
+/** What a processor runs as one with a jump on a condition right after it. */
+const COMPARISONS: ReadonlySet<Form> = new Set([
+	FORMS.alu[ALU.cmp]!,
+	FORMS.aluLoad[ALU.cmp]!,
+	FORMS.aluImm8Byte[ALU.cmp]!,
+	FORMS.aluImm8[ALU.cmp]!,
+	FORMS.aluImm32[ALU.cmp]!,
+	FORMS.test8,
+	FORMS.test,
+	FORMS.testImm32,
+]);
+/** An instruction of each size that does nothing, from one byte up. */
+const NOPS = [
+	[0x90],
+	[0x66, 0x90],
+	[0x0f, 0x1f, 0x00],
+	[0x0f, 0x1f, 0x40, 0x00],
+	[0x0f, 0x1f, 0x44, 0x00, 0x00],
+	[0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00],
+	[0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00],
+	[0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00],
+	[0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00],
+];
+
 /** Only code of the pack ends this way, so the decoder refuses it in a function. */
 const JMP_REGISTER = modrm(0xff, 0, 4);
 
@@ -258,6 +293,9 @@ function storeForm(width: Width): Form {
 /** Bytes appended by the encoder; the assembler owns the buffer. */
 class Bytes {
 	wordReserved = true;
+	/** The last instruction and where it starts, or -1 when something can enter after it. */
+	last: Form = 0;
+	lastAt = -1;
 	bytes = new Uint8Array(1024);
 	view = new DataView(this.bytes.buffer);
 	size = 0;
@@ -290,6 +328,8 @@ function encode(
 	index?: Gpr,
 	scale: Scale = 1,
 ): number {
+	out.last = form;
+	out.lastAt = out.size;
 	const usesWord = reg === WORD_SCRATCH || rm === WORD_SCRATCH || index === WORD_SCRATCH;
 	if (usesWord) {
 		if (!out.wordReserved)
@@ -402,6 +442,15 @@ export interface X64Relocation {
 	readonly addend: number;
 }
 
+/** Fills a range with as few instructions as possible, each of which takes time to run. */
+function fillWithNops(bytes: Uint8Array, at: number, end: number): void {
+	while (at < end) {
+		const nop = NOPS[Math.min(end - at, NOPS.length) - 1]!;
+		bytes.set(nop, at);
+		at += nop.length;
+	}
+}
+
 export class Assembler {
 	readonly #out = new Bytes();
 	readonly #labels: Array<number> = [];
@@ -409,6 +458,9 @@ export class Assembler {
 	readonly #fixups: Array<number> = [];
 	readonly #relocations: Array<X64Relocation & { offset: number }> = [];
 	#removed: Uint32Array | undefined;
+	#hasRoom = false;
+	/** Whether a jump gets room that keeps it within a `JUMP_BLOCK`, as one in a loop should. */
+	keepsJumpsWhole = false;
 
 	/** The offset in the emission stream, where every jump still occupies its long form. */
 	get offset(): number {
@@ -428,6 +480,23 @@ export class Assembler {
 		if (this.#labels[label] !== -1) fail(`label ${label} bound twice`);
 		this.#labels[label] = this.#out.size;
 		this.#labelFixups[label] = this.#fixups.length / 2;
+		this.#out.lastAt = -1;
+	}
+
+	/**
+	 * Reserves room before a jump, or before the comparison that it runs as one with. Nothing
+	 * else knows where that is yet: it has no relocation, and a label after it ends the pair.
+	 */
+	#makeRoom(isConditional: boolean): void {
+		const out = this.#out;
+		const isFused =
+			isConditional && out.lastAt >= 0 && COMPARISONS.has(out.last & ~REX_W);
+		const from = isFused ? out.lastAt : out.size;
+		while (out.size + ROOM_SIZE > out.bytes.length) out.grow();
+		out.bytes.copyWithin(from + ROOM_SIZE, from, out.size);
+		out.size += ROOM_SIZE;
+		this.#fixups.push(from, ROOM);
+		this.#hasRoom = true;
 	}
 
 	/** The byte offset of a bound label in the code returned by the last finish. */
@@ -445,10 +514,12 @@ export class Assembler {
 	}
 
 	jmp(label: number): void {
+		if (this.keepsJumpsWhole) this.#makeRoom(false);
 		this.#branch(FORMS.jmp, label);
 	}
 
 	jcc(cond: Condition, label: number): void {
+		if (this.keepsJumpsWhole) this.#makeRoom(true);
 		this.#branch(FORMS.jcc[cond]!, label);
 	}
 
@@ -748,6 +819,11 @@ export class Assembler {
 				const oldAfter = removed[i + 1]!;
 				const at = fixups[2 * i]!;
 				const label = fixups[2 * i + 1]!;
+				if (label === ROOM) {
+					removed[i + 1] = saved;
+					oldBefore = oldAfter;
+					continue;
+				}
 				const target = this.#labels[label];
 				if (target === undefined || target < 0) fail(`unbound label ${label}`);
 				const opcode = bytes[at]!;
@@ -767,6 +843,22 @@ export class Assembler {
 				oldBefore = oldAfter;
 			}
 		} while (saved !== prior);
+		if (!this.#hasRoom) return removed;
+		// The jumps have their size with all of the room left, and taking room away only
+		// brings what they go to closer.
+		let unused = 0;
+		for (let i = 0; i < count; i++) {
+			if (fixups[2 * i + 1] === ROOM) {
+				const jump = fixups[2 * i + 2]!;
+				const start = fixups[2 * i]! - removed[i]!;
+				const jumpSize =
+					(bytes[jump] === 0xe9 ? 5 : 6) - (removed[i + 2]! - removed[i + 1]!);
+				const end = start + jump - fixups[2 * i]! - ROOM_SIZE + jumpSize;
+				const left = JUMP_BLOCK - (start % JUMP_BLOCK);
+				unused += end - start < left || left > ROOM_SIZE ? ROOM_SIZE : ROOM_SIZE - left;
+			}
+			removed[i + 1]! += unused;
+		}
 		return removed;
 	}
 
@@ -787,12 +879,17 @@ export class Assembler {
 		for (let i = 0; i < fixups.length / 2; i++) {
 			const at = fixups[2 * i]!;
 			const label = fixups[2 * i + 1]!;
-			const target = this.#labels[label]! - removed[this.#labelFixups[label]!]!;
 			const before = removed[i]!;
 			const after = removed[i + 1]!;
-			const end = at + (bytes[at] === 0x0f ? 6 : 5);
+			const isRoom = label === ROOM;
+			const end = at + (isRoom ? ROOM_SIZE : bytes[at] === 0x0f ? 6 : 5);
+			const kept = isRoom ? end - (after - before) : at;
+			if (isRoom) fillWithNops(bytes, at, kept);
+			const target = isRoom
+				? 0
+				: this.#labels[label]! - removed[this.#labelFixups[label]!]!;
 			if (before === after) {
-				view.setInt32(end - 4, target - (end - before), true);
+				if (!isRoom) view.setInt32(end - 4, target - (end - before), true);
 				continue;
 			}
 			// Each unchanged span moves once. A relocation preceding this jump has
@@ -801,10 +898,12 @@ export class Assembler {
 				relocations[relocation]!.offset -= before;
 				relocation++;
 			}
-			if (before !== 0) bytes.copyWithin(copied - before, copied, at);
-			const start = at - before;
-			bytes[start] = bytes[at] === 0xe9 ? JMP_SHORT : JCC_SHORT + (bytes[at + 1]! & 15);
-			bytes[start + 1] = target - (start + 2);
+			if (before !== 0) bytes.copyWithin(copied - before, copied, kept);
+			if (!isRoom) {
+				const start = at - before;
+				bytes[start] = bytes[at] === 0xe9 ? JMP_SHORT : JCC_SHORT + (bytes[at + 1]! & 15);
+				bytes[start + 1] = target - (start + 2);
+			}
 			copied = end;
 		}
 		if (saved !== 0) {

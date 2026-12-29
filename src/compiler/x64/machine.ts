@@ -106,6 +106,10 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.reserveWordScratch(reserved);
 	}
 
+	enterCode(inLoop: boolean): void {
+		this.#asm.keepsJumpsWhole = inLoop;
+	}
+
 	label(): number {
 		return this.#asm.label();
 	}

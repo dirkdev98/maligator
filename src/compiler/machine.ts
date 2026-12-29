@@ -126,6 +126,8 @@ export interface Machine<Relocation = unknown> {
 	// Labels and branches
 	label(): Label;
 	bind(label: Label): void;
+	/** Says whether a loop runs the code from here on, for a target that places jumps by that. */
+	enterCode?(inLoop: boolean): void;
 	near(label: Label): Label;
 	jump(label: Label): void;
 	branch32(relation: Relation, a: General, b: General, to: Label): void;

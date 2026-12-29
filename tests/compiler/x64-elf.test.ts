@@ -896,6 +896,47 @@ function verifierFixture(
 
 type VerifierFixture = ReturnType<typeof verifierFixture>;
 
+test("a jump in a loop, with its comparison, ends before the 32-byte block that it starts in", () => {
+	for (let before = 0; before < 32; before++) {
+		const asm = new Assembler();
+		const [loop, body, out] = [asm.label(), asm.label(), asm.label()];
+		for (let at = 0; at < before; at++) asm.cdq();
+		asm.keepsJumpsWhole = true;
+		asm.bind(loop);
+		asm.alu("cmp", 64, RCX, RAX);
+		asm.jcc(Cc.b, body);
+		asm.jmp(out);
+		asm.bind(body);
+		asm.call("callee");
+		asm.aluImm("add", 32, RCX, 1);
+		asm.jcc(Cc.o, out);
+		asm.alu("cmp", 32, RAX, RCX);
+		asm.jcc(Cc.ne, loop);
+		asm.keepsJumpsWhole = false;
+		asm.bind(out);
+		asm.ret();
+
+		const { code, relocations } = asm.finish();
+		const starts = [loop, body, out].map((label) => asm.labelOffset(label));
+		const targets: Array<number> = [];
+		const displacements: Array<number> = [];
+		let compared = -1;
+		for (let at = 0; at < code.length;) {
+			const { length, target, displacementAt, opcode } = decode(code, at);
+			const isJump = target >= 0 && opcode !== 0xe8;
+			if (isJump) {
+				targets.push(target);
+				const from = compared >= 0 ? compared : at;
+				expect(Math.floor((at + length) / 32)).toBe(Math.floor(from / 32));
+			} else if (displacementAt >= 0) displacements.push(displacementAt);
+			compared = opcode === 0x39 ? at : -1;
+			at += length;
+		}
+		expect(targets).toEqual([starts[1], starts[2], starts[2], starts[0]]);
+		expect(relocations.map(({ offset }) => offset)).toEqual(displacements);
+	}
+});
+
 test("the x64 verifier accepts a complete family with frame, symbols and relocations", () => {
 	const { bytes, expected } = verifierFixture();
 	expect(() => verifyX64Object(bytes, expected)).not.toThrow();

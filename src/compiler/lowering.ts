@@ -5243,6 +5243,7 @@ function encode<Relocation>(
 		};
 		for (let block = nextBlock(-1); block >= 0; block = following) {
 			following = nextBlock(block);
+			asm.enterCode?.((analysis.loops?.innermost[block] ?? 0) !== 0);
 			asm.bind(blockLabels[block]!);
 			opened = openedIn.get(block);
 			if (opened !== undefined) opened.at = asm.offset;
@@ -5277,6 +5278,7 @@ function encode<Relocation>(
 				}
 			}
 		}
+		asm.enterCode?.(false);
 		while (deferred.length > 0) {
 			const pending = deferred;
 			deferred = [];
