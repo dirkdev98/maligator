@@ -577,6 +577,10 @@ export const rules = () => [new Rule0(), new Rule1()]`;
 		expect(tests(source)).not.toContain("GuardedCallMethod");
 	});
 
+	test("in a loop also for a call that passes no object of its own", () => {
+		guardedMethod(planUse(main(classes(2) + looping("n"))).ir, 2);
+	});
+
 	test("also when they all have a parameter that the call leaves out", () => {
 		const rules = Array.from(
 			{ length: 2 },
@@ -587,7 +591,12 @@ export const rules = () => [new Rule0(), new Rule1()]`;
 	});
 
 	test.each<readonly [string, string]>([
-		["an object that was there before", classes(2) + looping("n")],
+		[
+			"an object that was there before, outside of a loop",
+			`${classes(2)}
+export function use(rules, n) { return rules[0].price(n) }
+export const rules = () => [new Rule0(), new Rule1()]`,
+		],
 		[
 			"a method that is too long in one of them",
 			`${classes(2)}

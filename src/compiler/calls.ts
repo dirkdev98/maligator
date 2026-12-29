@@ -1647,12 +1647,14 @@ function calledFamily(ir: FamilyIr, call: number): Origin | undefined {
 
 /**
  * What a method call of an object nothing is known of asks for: a copy of each method that
- * it can reach, when that may save it an object that it makes to pass.
+ * it can reach, when that may save it an object that it makes to pass, or a call in every
+ * round of a loop.
  */
 function methodOfUnknown(
 	reader: CallOrigins,
 	body: Body,
 	call: number,
+	analysis: FamilyAnalysis,
 	refuses: ReturnType<typeof refusedCopies>,
 ): Found | undefined {
 	const { ir } = body;
@@ -1660,7 +1662,8 @@ function methodOfUnknown(
 	if (ir.op[call] !== Op.CallMethod || ir.op[method] !== Op.GetNamed) return undefined;
 	const start = ir.b[call]!;
 	const passed = ir.operands.subarray(start + 1, start + ir.c[call]!);
-	return passed.some((value) => isLiteral(ir.op[value]!)) &&
+	return (passed.some((value) => isLiteral(ir.op[value]!)) ||
+		analysis.repeats[analysis.blockOf[call]!] === 1) &&
 		refuses(call) === undefined &&
 		reader.originOf(body, method).length === 0
 		? rooted(Root.method, ir.names[ir.b[method]!]!)
@@ -1705,7 +1708,7 @@ function requestsOf(
 				? [named]
 				: exact
 					? NONE
-					: (methodOfUnknown(reader, body, index, refuses) ??
+					: (methodOfUnknown(reader, body, index, analysis, refuses) ??
 						reader.originOf(body, value));
 		const certain = proven === undefined ? undefined : true;
 		if (callee === SEVERAL || callee.length === 0) {

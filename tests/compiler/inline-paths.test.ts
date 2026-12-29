@@ -1429,7 +1429,7 @@ export function run(mode, n) {
 	{
 		name: "a method two prototypes up, behind a Proxy or after it becomes an accessor",
 		source: `
-class Base { constructor() { this.first = 19; } answer(at) { return this.first + at; } }
+class Base { answer(at) { return 19 + at; } }
 class Middle extends Base {}
 class Leaf extends Middle {}
 function probe(n, cut, receiver, change) {
