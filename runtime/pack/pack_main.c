@@ -23,6 +23,7 @@
 #include "array_object.h"
 #include "async_function.h"
 #include "base64.h"
+#include "bound_function_object.h"
 #include "builtin_array.h"
 #include "builtin_disposable_stack.h"
 #include "builtin_iterator.h"
@@ -84,6 +85,7 @@ static_assert(MAL_POC_FUNCTION_INDEX_OFFSET == offsetof(MalFunctionObject, funct
 static_assert(
     MAL_POC_FUNCTION_ENVIRONMENT_OFFSET == offsetof(MalFunctionObject, creation_env), "mal_poc.h function environment");
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_NATIVE_FUNCTION == MAL_HEAP_NATIVE_FUNCTION_OBJECT, "mal_poc.h native function type");
+static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_BOUND_FUNCTION == MAL_HEAP_BOUND_FUNCTION_OBJECT, "mal_poc.h bound function type");
 static_assert(MAL_POC_NATIVE_CALLBACK_OFFSET == offsetof(MalNativeFunctionObject, callback), "mal_poc.h native callback");
 static_assert(MAL_POC_OBJECT_BORROWS_OFFSET == offsetof(MalObject, inline_payload_eights) &&
     MAL_POC_OBJECT_BORROWS == MAL_OBJECT_BORROWED_FUNCTION_STORAGE, "mal_poc.h borrowed storage");

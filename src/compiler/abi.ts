@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 147;
+export const PACK_ABI_VERSION = 148;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -429,6 +429,7 @@ export const HeapType = {
 	object: 4,
 	function: 6,
 	nativeFunction: 7,
+	boundFunction: 8,
 	array: 9,
 	typedArray: 16,
 	dataView: 17,
@@ -439,6 +440,7 @@ export const RealmHeapType = {
 	object: 4,
 	function: 7,
 	nativeFunction: 8,
+	boundFunction: 9,
 	array: 10,
 	typedArray: 17,
 	dataView: 18,
@@ -454,6 +456,8 @@ export const FUNCTION_WINDOW_OFFSET = 30;
 export const FUNCTION_ENVIRONMENT_OFFSET = 32;
 /** The realm a function was created in, which only a pack with realms records. */
 export const RealmFunction = { realm: 40 } as const;
+/** The immutable state read by a bound function's ordinary-call dispatch. */
+export const BoundFunction = { target: 40, receiver: 48, count: 56, args: 64 } as const;
 export const NATIVE_CALLBACK_OFFSET = 56;
 /**
  * Whether the runtime entry of a built-in function that answers without a safepoint is at

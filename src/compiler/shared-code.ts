@@ -1,5 +1,6 @@
 import {
 	ARRAY_ELEMENTS_OFFSET,
+	BoundFunction,
 	DISPATCHED_ARGUMENTS,
 	FUNCTION_ENVIRONMENT_OFFSET,
 	FUNCTION_INDEX_OFFSET,
@@ -49,6 +50,8 @@ export interface SharedCodeTarget {
 export interface Dispatch {
 	/** At the address in T0. */
 	readonly enter: () => void;
+	/** Whether it enters bound functions too, which changes the arguments and the callee. */
+	readonly bound?: boolean;
 	/** At a helper. */
 	readonly runtime: (symbol: string) => void;
 }
@@ -60,14 +63,16 @@ export interface Dispatch {
  */
 export function emitDispatch(
 	asm: Machine,
-	{ roles: { ARGS, CALLEE, ENTRY, T0, TAG, VM }, realms }: SharedCodeTarget,
-	{ enter, runtime }: Dispatch,
+	{ roles, realms }: SharedCodeTarget,
+	{ enter, runtime, bound }: Dispatch,
 ): void {
+	const { ARGS, CALLEE, ENTRY, T0, TAG, VM } = roles;
 	const heapType = realms ? RealmHeapType : HeapType;
 	const count = ARGS[3];
 	const cell = ARGS[5];
 	const builtin = asm.label();
 	const other = asm.label();
+	const exotic = bound ? asm.label() : other;
 	const miss = asm.near(other);
 	asm.constant64(TAG, Value.heapLow);
 	asm.branch64("lo", CALLEE, TAG, miss);
@@ -89,16 +94,107 @@ export function emitDispatch(
 	asm.load64(cell, cell, FUNCTION_ENVIRONMENT_OFFSET);
 	enter();
 	asm.bind(builtin);
-	asm.branch32Immediate("ne", TAG, heapType.nativeFunction, miss);
+	asm.branch32Immediate("ne", TAG, heapType.nativeFunction, asm.near(exotic));
 	asm.branch32Immediate("lt", count, ~NATIVE_DIRECT_ARGUMENTS, miss);
 	asm.load8(TAG, cell, NATIVE_HAS_DIRECT_OFFSET);
 	asm.branchZero32(TAG, true, miss);
 	asm.load64(T0, cell, realms ? RealmNativeFunction.direct : NATIVE_DIRECT_OFFSET);
 	enter();
+	if (bound) {
+		asm.bind(exotic);
+		asm.branch32Immediate("ne", TAG, heapType.boundFunction, miss);
+		boundDispatch(asm, { roles, realms }, enter);
+	}
 	asm.bind(other);
 	// The register of the last argument need not be one that C passes anything in.
 	asm.passArgument(7, ENTRY[DISPATCHED_ARGUMENTS - 1]!);
 	runtime(HELPERS.callDispatched);
+}
+
+/**
+ * A bound call may use the ordinary entry table after proving its target can use
+ * that table and that its prefixed arguments fit in registers. Until then the
+ * fallback still owns the original call's receiver, callee and arguments.
+ */
+function boundDispatch(
+	asm: Machine,
+	{
+		roles: { ARGS, ENTRY, T0, TAG, VM },
+		realms,
+	}: Pick<SharedCodeTarget, "roles" | "realms">,
+	enter: Dispatch["enter"],
+): void {
+	const [scratch, receiver, , count, , bound] = ARGS;
+	const [first, second, third] = ENTRY;
+	const missed = asm.label();
+	const miss = asm.near(missed);
+	const ready = asm.label();
+	const merged = asm.label();
+	const one = asm.label();
+	const two = asm.label();
+	const three = asm.label();
+
+	// IsCallable was required by bind, so the target has a heap cell.
+	asm.load64(TAG, bound, BoundFunction.target);
+	asm.payload(TAG, TAG);
+	asm.load8(scratch, TAG, HEAP_TYPE_OFFSET);
+	asm.branch32Immediate(
+		"ne",
+		scratch,
+		(realms ? RealmHeapType : HeapType).function,
+		miss,
+	);
+	if (realms) {
+		asm.load64(scratch, TAG, RealmFunction.realm);
+		asm.loadFar64(T0, VM, RealmVm.currentRealm);
+		asm.branch64("ne", scratch, T0, miss);
+	}
+	asm.load32(scratch, TAG, FUNCTION_INDEX_OFFSET);
+	asm.load32(T0, VM, VM_CALL_ENTRY_COUNT_OFFSET);
+	asm.branch32("hs", scratch, T0, miss);
+	asm.load64(T0, VM, VM_CALL_ENTRIES_OFFSET);
+	asm.loadIndexed64(T0, T0, scratch);
+	asm.branchZero64(T0, true, miss);
+
+	asm.load32(scratch, bound, BoundFunction.count);
+	asm.branchZero32(scratch, true, asm.near(ready));
+	asm.branch32Immediate("eq", scratch, 1, asm.near(one));
+	asm.branch32Immediate("eq", scratch, 2, asm.near(two));
+	asm.branch32Immediate("eq", scratch, 3, asm.near(three));
+	asm.jump(missed);
+	asm.bind(one);
+	// A count stored in registers is complemented. An unsigned test also
+	// excludes vector counts, which are nonnegative.
+	asm.branch32Immediate("lo", count, ~2, miss);
+	asm.move64(third, second);
+	asm.move64(second, first);
+	asm.load64(first, bound, BoundFunction.args);
+	asm.jump(merged);
+	asm.bind(two);
+	asm.branch32Immediate("lo", count, ~1, miss);
+	asm.move64(third, first);
+	asm.load64(first, bound, BoundFunction.args);
+	asm.load64(second, bound, BoundFunction.args + 8);
+	asm.jump(merged);
+	asm.bind(three);
+	asm.branch32Immediate("ne", count, ~0, miss);
+	asm.load64(first, bound, BoundFunction.args);
+	asm.load64(second, bound, BoundFunction.args + 8);
+	asm.load64(third, bound, BoundFunction.args + 16);
+	asm.bind(merged);
+	asm.sub32(count, count, scratch);
+	asm.bind(ready);
+	asm.load64(receiver, bound, BoundFunction.receiver);
+	// On x64 the original callee is already in its stack word, and CALLEE
+	// now holds the entry address. Use the VM argument to write the new callee.
+	asm.load64(scratch, bound, BoundFunction.target);
+	asm.passArgument(6, scratch);
+	asm.payload(TAG, scratch);
+	asm.load64(bound, TAG, FUNCTION_ENVIRONMENT_OFFSET);
+	asm.move64(scratch, VM);
+	enter();
+	asm.bind(missed);
+	asm.move64(scratch, VM);
 }
 
 /**

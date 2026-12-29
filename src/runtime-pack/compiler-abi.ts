@@ -98,6 +98,12 @@ const TABLES: Readonly<Record<string, (member: string) => string | undefined>> =
 		payload: "MAL_POC_PAYLOAD_MASK",
 	}),
 	HeapType: prefixed("MAL_POC_HEAP_TYPE_"),
+	BoundFunction: expressions({
+		target: "offsetof(MalBoundFunctionObject, target)",
+		receiver: "offsetof(MalBoundFunctionObject, bound_this)",
+		count: "offsetof(MalBoundFunctionObject, bound_count)",
+		args: "sizeof(MalBoundFunctionObject)",
+	}),
 	TypedArrayKind: prefixed("MAL_POC_TA_", { clamped: "UINT8_CLAMPED" }),
 	DefinitionField: (member) =>
 		`offsetof(MalPocDefinition, ${upperSnake(member).toLowerCase()})`,
@@ -154,6 +160,7 @@ const REALM_TABLES: typeof TABLES = {
 		object: "MAL_HEAP_OBJECT",
 		function: "MAL_HEAP_FUNCTION_OBJECT",
 		nativeFunction: "MAL_HEAP_NATIVE_FUNCTION_OBJECT",
+		boundFunction: "MAL_HEAP_BOUND_FUNCTION_OBJECT",
 		array: "MAL_HEAP_ARRAY_OBJECT",
 		typedArray: "MAL_HEAP_TYPED_ARRAY_OBJECT",
 		dataView: "MAL_HEAP_DATA_VIEW_OBJECT",
@@ -303,6 +310,7 @@ function sharedAssembly(): ReadonlyArray<string> {
 				if (name === "dispatch")
 					emitDispatch(asm, target, {
 						enter: () => asm.continueAtRegister(target.roles.T0),
+						bound: true,
 						runtime: (symbol) => asm.continueAt(symbol),
 					});
 				else {
