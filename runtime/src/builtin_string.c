@@ -779,15 +779,15 @@ static __attribute__((noinline)) i64 mal_builtin_string_find_leaves(
         return candidate == length ? -1 : (i64) candidate;
     }
 
-    if (search_length >= MAL_STRING_SEARCH_INLINE_UNITS) {
+    MalStringSegment needle;
+    bool contiguous_needle = mal_string_try_get_segment(search, 0, search_length, &needle);
+    if (!contiguous_needle && search_length >= MAL_STRING_SEARCH_INLINE_UNITS) {
         MalBuiltinStringSearch cursor;
         mal_builtin_string_search_cursor_init(&cursor, string, search, from, false, 0, length);
         i64 result = mal_builtin_string_search_cursor_next(&cursor);
         mal_builtin_string_search_cursor_dispose(&cursor);
         return result;
     }
-    MalStringSegment needle;
-    bool contiguous_needle = mal_string_try_get_segment(search, 0, search_length, &needle);
     c16 first = contiguous_needle ? mal_string_segment_code_unit_at(&needle, 0)
         : mal_string_code_unit_at((MalString *) search, 0);
     usize end = length - search_length + 1;

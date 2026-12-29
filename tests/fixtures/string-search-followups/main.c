@@ -385,7 +385,7 @@ static bool short_rope_search_work_is_bounded(MalVm *vm) {
     return true;
 }
 
-static bool flat_near_matches_bound_split_and_replace(MalVm *vm) {
+static bool flat_near_matches_bound_search_split_and_replace(MalVm *vm) {
     c16 units[4096];
     c16 pattern[33];
     MalValue roots[4] = {0};
@@ -403,6 +403,16 @@ static bool flat_near_matches_bound_split_and_replace(MalVm *vm) {
             memcpy(units + first + length, pattern, length * sizeof(c16));
             roots[0] = mal_value_from_string(mal_string_new_copy(&vm->heap, units, countof(units)));
             roots[1] = mal_value_from_string(mal_string_new_copy(&vm->heap, pattern, length));
+
+            mal_perf_stats_reset();
+            MalValue found = mal_builtin_string_search_strings(
+                mal_value_to_string(roots[0]), 0, countof(units), mal_value_to_string(roots[1]),
+                0, MAL_STRING_SEARCH_INDEX_OF);
+            CHECK(mal_value_to_i32(found) == (i32) first);
+#if MAL_PERF_STATS
+            if (length >= 32) CHECK(mal_perf_stats.string_search_linear_comparisons +
+                mal_perf_stats.string_search_memcmp_code_units <= 4 * (countof(units) + length));
+#endif
 
             MalValue args[] = {roots[1], mal_value_from_i32(2)};
             mal_perf_stats_reset();
@@ -753,7 +763,7 @@ int main(void) {
     bool passed = numeric_parsers_respect_rope_windows(&vm) && search_matches_reference(&vm) && bounded_windows_match_reference(&vm) && reverse_windows_do_not_scan_prefix(&vm) && trim_windows_preserve_sources(&vm) && substr_windows_keep_relative_count(&vm) && compact_single_unit_search(&vm)
         && long_prefix_work_is_bounded(&vm)
         && short_rope_search_work_is_bounded(&vm)
-        && flat_near_matches_bound_split_and_replace(&vm)
+        && flat_near_matches_bound_search_split_and_replace(&vm)
         && split_and_replace_keep_sequential_state(&vm)
         && compact_builtin_outputs_preserve_sources(&vm)
         && compact_result_boundaries_and_concat_growth(&vm)
