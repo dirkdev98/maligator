@@ -5,6 +5,8 @@ import type { DominatorTree } from "./dominators.ts";
 import {
 	ARRAY_VIEW,
 	CalleeTest,
+	FieldAccess,
+	FieldsTest,
 	CENSUS_CLASSES,
 	isConstant,
 	definesValue,
@@ -607,11 +609,11 @@ function verifyRule(
 				failure(ir, `v${index}: length of v${a} as v${c} found it`);
 			break;
 		case Op.FieldSlot:
-			if (ir.op[a] !== Op.SiteShape)
-				failure(ir, `v${index}: slot in v${a}, which is no shape of a site`);
+			if (ir.op[a] !== Op.SiteShape || !inRange(c, 3))
+				failure(ir, `v${index}: slot in v${a}, which is no shape of a site, or ${c}`);
 			break;
 		case Op.Fields:
-			if (ir.op[b] !== Op.SiteShape || !inRange(c, 2))
+			if (ir.op[b] !== Op.SiteShape || !inRange(c, 4))
 				failure(ir, `v${index}: fields for v${b}, which is no shape of a site, or ${c}`);
 			break;
 		case Op.SiteMethod:
@@ -629,7 +631,7 @@ function verifyRule(
 				c !== 3 ||
 				ir.op[fields!] !== Op.Fields ||
 				ir.a[fields!] !== a ||
-				ir.c[fields!] !== 1 ||
+				(ir.c[fields!]! & FieldsTest.inCell) === 0 ||
 				ir.op[home!] !== Op.MethodHome ||
 				ir.a[home!] !== method ||
 				ir.a[method!] !== ir.b[fields!]
@@ -643,10 +645,49 @@ function verifyRule(
 				ir.op[b] !== Op.Fields ||
 				ir.a[b] !== a ||
 				ir.op[c] !== Op.FieldSlot ||
-				ir.a[c] !== ir.b[b]
+				ir.a[c] !== ir.b[b] ||
+				ir.c[c] !== FieldAccess.reads
 			)
 				failure(ir, `v${index}: field of v${a} at v${c} from v${b}`);
 			break;
+		case Op.FieldWrite: {
+			const [fields, slot] = ir.operands.subarray(b, b + 2);
+			if (
+				c !== 3 ||
+				ir.op[fields!] !== Op.Fields ||
+				ir.a[fields!] !== a ||
+				(ir.c[fields!]! & FieldsTest.stores) === 0 ||
+				ir.op[slot!] !== Op.FieldSlot ||
+				ir.a[slot!] !== ir.b[fields!] ||
+				ir.c[slot!] === FieldAccess.reads
+			)
+				failure(ir, `v${index}: store to v${a} at v${slot} from v${fields}`);
+			break;
+		}
+		case Op.IsEmpty:
+			// Code that guesses has no value for it, only a way to go on.
+			if (
+				b === 1 &&
+				(ir.op[ir.op[a] === Op.GuessNumber ? ir.a[a]! : a] !== Op.PresentRead ||
+					ir.op[index + 1] !== Op.Branch ||
+					ir.a[index + 1] !== index)
+			)
+				failure(ir, `v${index}: v${a} found not to be missing`);
+			break;
+		case Op.PresentRead: {
+			const [view, , base, length] = ir.operands.subarray(b, b + c);
+			if (
+				!inRange(a, 2) ||
+				(c !== 3 && c !== 4) ||
+				ir.op[base!] !== Op.ViewBase ||
+				ir.a[base!] !== view ||
+				ir.b[base!] !== ARRAY_VIEW ||
+				ir.c[base!] !== 0 ||
+				(c === 4 && (ir.op[length!] !== Op.ViewLength || ir.a[length!] !== view))
+			)
+				failure(ir, `v${index}: element of v${view} with ${c} operands`);
+			break;
+		}
 		case Op.ViewRead:
 		case Op.ViewWrite: {
 			const view = ir.operands[b]!;

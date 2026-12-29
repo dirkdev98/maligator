@@ -85,6 +85,8 @@ for (const [bytes, ops] of [
 			Op.IsCursor,
 			Op.ViewRead,
 			Op.ViewWrite,
+			Op.PresentRead,
+			Op.FieldWrite,
 			Op.SiteMethod,
 		],
 	],

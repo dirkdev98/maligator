@@ -12,7 +12,7 @@ import {
 	SMALL_CELL_LIMIT,
 } from "./abi.ts";
 import { BUILTINS } from "./builtins.ts";
-import { Op } from "./ir.ts";
+import { FieldAccess, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
 
@@ -108,23 +108,30 @@ function asksSite(op: number): boolean {
 }
 
 /**
- * Per operation that asks what a site remembers: the `GetNamed` whose site it asks. That
- * is the read at its position with its name, which a fast version of a loop copied: the
- * site learns where the loop runs as it was, and what it learned answers for the copy. A
- * shape has a name at the same slot whichever site remembers it, so any read of the name
- * would do. One without such a read has a site of its own, which nothing teaches.
+ * Per operation that asks what a site remembers: the `GetNamed` or `SetNamed` whose site it
+ * asks. That is the access at its position with its name, which a fast version of a loop
+ * copied: the site learns where the loop runs as it was, and what it learned answers for the
+ * copy. A shape has a name at the same slot whichever site remembers it, so any read of the
+ * name would do. One without such an access has a site of its own, which nothing teaches.
  */
 function borrowedSites(ir: FamilyIr): ReadonlyMap<number, number> {
 	if (!ir.op.includes(Op.SiteShape)) return NO_BORROWED;
 	const reads = new Map<number, number>();
+	const stores = new Map<number, number>();
 	const key = (index: number) => ir.position[index]! * ir.names.length + ir.b[index]!;
-	for (let index = ir.length - 1; index >= 0; index--)
-		if (ir.op[index] === Op.GetNamed) reads.set(key(index), index);
+	for (let index = ir.length - 1; index >= 0; index--) {
+		const op = ir.op[index];
+		if (op === Op.GetNamed) reads.set(key(index), index);
+		else if (op === Op.SetNamed || op === Op.SetNamedSloppy)
+			stores.set(key(index), index);
+	}
 	const borrowed = new Map<number, number>();
 	for (let index = 0; index < ir.length; index++) {
-		if (!asksSite(ir.op[index]!)) continue;
-		const read = reads.get(key(index));
-		if (read !== undefined) borrowed.set(index, read);
+		const op = ir.op[index]!;
+		if (!asksSite(op)) continue;
+		const isRead = op === Op.SiteMethod || ir.c[index] === FieldAccess.reads;
+		const access = (isRead ? reads : stores).get(key(index));
+		if (access !== undefined) borrowed.set(index, access);
 	}
 	return borrowed;
 }

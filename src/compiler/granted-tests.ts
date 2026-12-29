@@ -6,23 +6,29 @@ import type { FamilyIr } from "./ir.ts";
 type Graph = Pick<FamilyAnalysis, "predecessors" | "dominators">;
 
 /**
- * Per block: one more than the last `IsCallee` whose failure every way to the block needs, of
- * the tests that `counts`, or 0. Undefined without such a block. Beside a copy of a callee's
- * body, those are the blocks of the call for any other function.
+ * Per block: one more than the last test that every way to the block needs to go the other
+ * way, of the tests that `counts`, or 0. Undefined without such a block. That is a function
+ * that is no `IsCallee` or a missing element that an `IsEmpty` finds. Beside a copy of a
+ * callee's body, those are the blocks of the call for any other function.
  */
-export function blocksOfOtherCallees(
+export function blocksOfOtherAnswers(
 	ir: FamilyIr,
 	analysis: Graph,
 	counts: (test: number) => boolean,
 ): Int32Array | undefined {
-	if (lacksFamilyFlag(ir, FamilyFlag.guards)) return undefined;
+	if (
+		lacksFamilyFlag(ir, FamilyFlag.guards) &&
+		lacksFamilyFlag(ir, FamilyFlag.elementReads)
+	)
+		return undefined;
 	let found: Int32Array | undefined;
 	for (let block = 0; block < ir.blocks; block++) {
 		const last = ir.blockStart[block + 1]! - 1;
+		if (ir.op[last] !== Op.Branch) continue;
 		const test = ir.a[last]!;
-		if (ir.op[last] !== Op.Branch || ir.op[test] !== Op.IsCallee || !counts(test))
-			continue;
-		const other = ir.c[last]!;
+		const asksEmpty = ir.op[test] === Op.IsEmpty;
+		if ((!asksEmpty && ir.op[test] !== Op.IsCallee) || !counts(test)) continue;
+		const other = asksEmpty ? ir.b[last]! : ir.c[last]!;
 		const { predecessorStart } = analysis.predecessors;
 		if (predecessorStart[other + 1]! - predecessorStart[other]! !== 1) continue;
 		found ??= new Int32Array(ir.blocks);
@@ -38,12 +44,14 @@ export function blocksOfOtherCallees(
 }
 
 /**
- * `blocksOfOtherCallees` for the tests that a guard took over, so for the blocks that only
+ * `blocksOfOtherAnswers` for the tests that a guard took over, so for the blocks that only
  * code without guesses gets to.
  */
 export function blocksWithoutGuesses(
 	ir: FamilyIr,
 	analysis: Graph,
 ): Int32Array | undefined {
-	return blocksOfOtherCallees(ir, analysis, (test) => ir.c[test] === CalleeTest.found);
+	return blocksOfOtherAnswers(ir, analysis, (test) =>
+		ir.op[test] === Op.IsEmpty ? ir.b[test] === 1 : ir.c[test] === CalleeTest.found,
+	);
 }

@@ -50,6 +50,16 @@ function guarded(list) {
 	return `${total} ${seen}`;
 }
 
+// A read or a store that met objects of two shapes keeps its loop from the fast version, so
+// one process shows that version only the first state after its warm-up. STATE names it.
+const { STATE } = process.env;
+const WARM = "same class";
+function runs(name) {
+	if (STATE !== "names") return [undefined, WARM, name].includes(STATE) || name === WARM;
+	if (name !== WARM) console.log(`state ${name}`);
+	return false;
+}
+
 const attempt = (run) => {
 	try {
 		return run();
@@ -57,7 +67,8 @@ const attempt = (run) => {
 		return `${error.constructor.name}: ${error.message.length > 0}`;
 	}
 };
-const report = (name, list) =>
+const report = (name, list) => {
+	if (!runs(name)) return;
 	console.log(
 		name,
 		attempt(() => sum(list)),
@@ -65,8 +76,9 @@ const report = (name, list) =>
 		attempt(() => join(list)),
 		attempt(() => guarded(list)),
 	);
+};
 
-for (let round = 0; round < 3; round++) report("same class", counters());
+for (let round = 0; round < 3; round++) report(WARM, counters());
 report("none", []);
 report(
 	"subclass",

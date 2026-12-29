@@ -118,6 +118,7 @@ const OPERATIONS = (() => {
 	effects[Op.LengthRead] = effects[Op.GetNamed]!;
 	effects[Op.FieldRead] = effects[Op.GetNamed]!;
 	effects[Op.MethodRead] = effects[Op.GetNamed]!;
+	effects[Op.FieldWrite] = effects[Op.SetNamed]!;
 	// Assigning an uninitialized binding throws a new ReferenceError.
 	effects[Op.ModuleAssign] =
 		Effect.reads | Effect.throws | Effect.writes | Effect.collects;

@@ -178,8 +178,11 @@ export const Op = {
 	/** a: index into `callees`. The one function object of a declared function. */
 	FunctionValue: 64,
 	/**
-	 * a: operand. Whether it is the runtime's empty marker, which no JavaScript value
-	 * is: an uninitialized binding holds it, and `iteratorStep` returns it when done.
+	 * a: operand, b: one when a guard found that it isn't. Whether it is the runtime's empty
+	 * marker, which no JavaScript value is: an uninitialized binding holds it, and
+	 * `iteratorStep` returns it when done. Code that guesses goes on without a test where a
+	 * guard found the answer, so what only the marker leads to runs in the version without
+	 * guesses alone.
 	 */
 	IsEmpty: 65,
 	Null: 66,
@@ -339,21 +342,22 @@ export const Op = {
 	 */
 	IsCursor: 99,
 	/**
-	 * a: one for the shape that inherits the name, b: an index into `names`. The shape that the
-	 * site of a read of that name remembers to have the name as a field of its own, or to find
-	 * a value for on its prototypes, or zero for none: a word that is no value of the
-	 * language. Shapes last as long as the program, so it holds for good.
+	 * a: one for the shape that inherits the name, b: an index into `names`, c: a `FieldAccess`.
+	 * The shape that the site of such an access to that name remembers to have the name as a
+	 * field of its own, or to find a value for on its prototypes, or zero for none: a word that
+	 * is no value of the language. Shapes last as long as the program, so it holds for good.
 	 */
 	SiteShape: 100,
 	/**
-	 * a: a `SiteShape`, b: an index into `names`. Which word an object of that shape has the
-	 * name at, counted from where its fields start, as the site of a read of that name
-	 * remembers it. Zero where that site remembers another shape or none, or has met several:
-	 * a loop that reads through it would not stay with one.
+	 * a: a `SiteShape`, b: an index into `names`, c: a `FieldAccess`. Which word an object of
+	 * that shape has the name at, counted from where its fields start, as the site of such an
+	 * access to that name remembers it. A site that stores only remembers a field that can be
+	 * written. Zero where the site remembers another shape or none, or has met several: a loop
+	 * that goes through it would not stay with one.
 	 */
 	FieldSlot: 101,
 	/**
-	 * a: an object, b: a `SiteShape`, c: one when the fields have to be in the object itself.
+	 * a: an object, b: a `SiteShape`, c: what else it has to be, the bits of `FieldsTest`.
 	 * Where the fields of the object count from, which is no value of the language and holds
 	 * until a property is added to the object. For fields in the object that is its own
 	 * address. Code that guesses leaves for the version without guesses for anything but an
@@ -387,6 +391,36 @@ export const Op = {
 	 * `SiteMethod`, so only the version without guesses may read it: see `CalleeTest.found`.
 	 */
 	MethodRead: 106,
+	/**
+	 * a: one to read a missing element as undefined, b: first entry in `operands`: the Array, a
+	 * key, the array's `ViewBase`, and its `ViewLength` unless the key is known to be an index
+	 * below that, c: entry count. As `ViewRead`, for the element that `PresentElement` gives.
+	 * The guard found no element missing, so code that guesses never gets the empty marker.
+	 */
+	PresentRead: 107,
+	/**
+	 * a: an object, b: first entry in `operands`: its `Fields`, asked for stores, a `FieldSlot`
+	 * of the shape those were found for, which says how it stores, and a value, c: entry count.
+	 * `object.name = value`, as `SetNamed` or `SetNamedSloppy` does. Code that guesses stores
+	 * the word at the slot. The version without guesses does what those do.
+	 */
+	FieldWrite: 108,
+} as const;
+
+/** What a loop does with a field whose site its guard asks. */
+export const FieldAccess = {
+	reads: 0,
+	stores: 1,
+	/** Without an error for a property that can't be written. */
+	storesSloppily: 2,
+} as const;
+
+/** What `Fields` asks of an object besides its shape. */
+export const FieldsTest = {
+	/** That its fields are in the object itself. */
+	inCell: 1,
+	/** That nothing but the object has to know of a store to one of them. */
+	stores: 2,
 } as const;
 
 /** What an `IsCallee` asks. */
@@ -465,7 +499,7 @@ export const BINARY_OPERATORS: Readonly<Record<string, OpCode>> = {
 };
 
 /** The highest operation code. */
-export const LAST_OP = Op.MethodRead;
+export const LAST_OP = Op.FieldWrite;
 
 export const Suspension = {
 	await: 0,
@@ -883,6 +917,7 @@ export const TRAITS = (() => {
 		Op.SetElement,
 		Op.SetElementSloppy,
 		Op.ViewWrite,
+		Op.FieldWrite,
 	])
 		traits[op] = Trait.throws;
 	traits[Op.CaptureStore] = 0;
@@ -1148,7 +1183,7 @@ export const OPERAND_SHAPE = (() => {
 	shape[Op.Closure] = shape[Op.IsCallee] = B;
 	shape[Op.FieldSlot] = shape[Op.SiteMethod] = shape[Op.MethodHome] = A;
 	shape[Op.Fields] = A | B;
-	shape[Op.MethodRead] = A | LIST;
+	shape[Op.MethodRead] = shape[Op.FieldWrite] = A | LIST;
 	shape[Op.FieldRead] = A | B | C;
 	shape[Op.CaptureStore] = B | C;
 	shape[Op.SetGlobal] = C;
@@ -1177,6 +1212,7 @@ export const OPERAND_SHAPE = (() => {
 		Op.Suspend,
 		Op.ViewRead,
 		Op.ViewWrite,
+		Op.PresentRead,
 	])
 		shape[op] = LIST;
 	return shape;
@@ -1872,10 +1908,17 @@ export const CENSUS_CLASSES = (() => {
 		[FamilyFlag.arrays, [Op.Array]],
 		[FamilyFlag.captures, [Op.Captures]],
 		[FamilyFlag.namedReads, [Op.GetNamed, Op.LengthRead, Op.FieldRead, Op.MethodRead]],
-		[FamilyFlag.namedWrites, [Op.SetNamed, Op.SetNamedSloppy]],
+		[FamilyFlag.namedWrites, [Op.SetNamed, Op.SetNamedSloppy, Op.FieldWrite]],
 		[
 			FamilyFlag.elementReads,
-			[Op.GetElement, Op.UnitElement, Op.PresentElement, Op.CodeUnit, Op.ViewRead],
+			[
+				Op.GetElement,
+				Op.UnitElement,
+				Op.PresentElement,
+				Op.CodeUnit,
+				Op.ViewRead,
+				Op.PresentRead,
+			],
 		],
 		[FamilyFlag.elementWrites, [Op.SetElement, Op.SetElementSloppy, Op.ViewWrite]],
 		[FamilyFlag.moduleReads, [Op.ModuleRead]],

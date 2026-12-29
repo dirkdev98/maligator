@@ -152,6 +152,59 @@ export function use(rules) {
 	return found
 }`,
 	],
+	[
+		"calls back with each element",
+		`export function use(a) {
+	let sum = 0
+	a.forEach((each, i) => { sum += each * i })
+	return sum
+}`,
+	],
+	[
+		"collects what a callback gives",
+		`export function use(a) { return a.map((each) => each * 2) }`,
+	],
+	[
+		"collects the elements that a callback picks",
+		`export function use(a, given) { return a.filter((each) => each !== given) }`,
+	],
+	[
+		"goes over a module variable",
+		`const weights = JSON.parse("[1, 2]")
+export function use(given) {
+	let found = 0
+	for (let i = 0; i < weights.length; i++) if (weights[i] === given) found++
+	return found
+}`,
+	],
+	[
+		"computes with a module variable",
+		`const factor = JSON.parse("2")
+export function use(a) {
+	let sum = 0
+	for (let i = 0; i < a.length; i++) sum += a[i] * factor
+	return sum
+}`,
+	],
+	["rounds what it reads", filled("a[i] = Math.floor(a[i] / 2)")],
+	["stores to a module variable", `let last\n${filled("last = i; a[i] = 1")}`],
+	[
+		"calls back with what adds to a variable around it",
+		`export function use(a) {
+	let sum = 0
+	a.forEach((each) => { sum += each })
+	return sum
+}`,
+	],
+	[
+		"stores to fields of what for-of gives",
+		overRows("row.left = sum; row.right = given"),
+	],
+	["adds to a field of what for-of gives", overRows("row.sum += row.left * 2")],
+	[
+		"adds fields of which it takes one for a Number elsewhere",
+		overRows("row.x += row.v; if (Math.trunc(row.x) > 9) sum++"),
+	],
 ])("a loop that only %s gets a fast version", (_, source) => {
 	expect(versions(source)).toBe(1);
 });
@@ -216,6 +269,17 @@ export function use(rules, seen) {
 }`,
 	],
 	["adds up the lengths of what an Array holds", overRows("sum += row.length")],
+	["stores lengths", overRows("row.length = sum")],
+	["adds fields that may be strings", overRows("row.name += row.suffix")],
+	[
+		"calls back with an array that others see",
+		`export function use(a, seen) {
+	const out = []
+	seen.out = out
+	a.forEach((each) => { out[out.length] = each })
+	return out
+}`,
+	],
 	[
 		"reads fields and no element",
 		`export function use(n, given) {

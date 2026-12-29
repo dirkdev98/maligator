@@ -162,7 +162,6 @@ import {
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { BUILTINS, GLOBAL_FUNCTIONS, STRING_BUILTINS } from "./builtins.ts";
 import type { BuiltinName } from "./builtins.ts";
-import { blocksWithoutGuesses } from "./callee-tests.ts";
 import { dominates } from "./dominators.ts";
 import {
 	effectsOf,
@@ -183,11 +182,14 @@ import {
 import type { Exit, ExitSite, TakenExit } from "./exits.ts";
 import { firstStoresOf } from "./first-stores.ts";
 import type { FirstStores } from "./first-stores.ts";
+import { blocksWithoutGuesses } from "./granted-tests.ts";
 import { ENTRY_LAUNCHER } from "./graph.ts";
 import {
 	isConstant,
 	argumentVectors,
 	CalleeTest,
+	FieldAccess,
+	FieldsTest,
 	IN_REGISTERS,
 	parametersLead,
 	parametersOf,
@@ -886,6 +888,7 @@ const WORD_RESERVED: ReadonlySet<number> = new Set([
 	Op.Destructure,
 	Op.FieldRead,
 	Op.FieldSlot,
+	Op.FieldWrite,
 	Op.Fields,
 	Op.Object,
 	Op.PropertyKey,
@@ -1266,6 +1269,7 @@ function callClassAt(
 	switch (op) {
 		case Op.ViewRead:
 		case Op.ViewWrite:
+		case Op.PresentRead:
 			return guesses
 				? miss
 				: elementCall(kindsOf(ir.operands[b]!), kindsOf(ir.operands[b + 1]!));
@@ -1287,6 +1291,8 @@ function callClassAt(
 		case Op.SetNamed:
 		case Op.SetNamedSloppy:
 			return (kindsOf(a) & Type.object) !== 0 ? miss : call;
+		case Op.FieldWrite:
+			return guesses || (kindsOf(a) & Type.object) !== 0 ? miss : call;
 		case Op.CallMethod:
 		case Op.Runtime:
 			return call;
@@ -3580,6 +3586,10 @@ function encode<Relocation>(
 			});
 		};
 		if (op === Op.IsEmpty) {
+			if (b === 1 && targets !== undefined && current.guesses) {
+				if (targets.falsy !== targets.next) asm.jump(targets.falsy);
+				return;
+			}
 			const from = readBoxed(a, T0);
 			finish(
 				(holds, to) =>
@@ -3931,7 +3941,9 @@ function encode<Relocation>(
 					to,
 					from,
 					boxedKindsHere(a) === Type.number ? undefined : other,
-					read === Op.ViewRead || read === Op.FieldRead ? later : undefined,
+					read === Op.ViewRead || read === Op.PresentRead || read === Op.FieldRead
+						? later
+						: undefined,
 				);
 				commitDouble(index, to);
 			} else {
@@ -5589,7 +5601,7 @@ function encode<Relocation>(
 	/**
 	 * What the store of `value`, which is in `from`, in a field of `object` owes the collector:
 	 * all of it at `barrier`, and at `old`, for an old object, only what that finds needed.
-	 * Goes on where it ends or at `done`. The store left the field at ROW from CELL.
+	 * Goes on where it ends or at `done`. The field is at `row` from `cell`.
 	 */
 	const rememberStore = (
 		object: General,
@@ -5599,6 +5611,8 @@ function encode<Relocation>(
 		barrier: number,
 		old: number,
 		done: number,
+		cell = CELL,
+		row = ROW,
 	) => {
 		if (mayBeHeap(value)) {
 			asm.bind(old);
@@ -5612,7 +5626,7 @@ function encode<Relocation>(
 			asm.branch32Immediate("eq", TAG, HEAP_REMEMBERED, done);
 		}
 		asm.bind(barrier);
-		asm.add64Shifted(ARG2, CELL, ROW, 3);
+		asm.add64Shifted(ARG2, cell, row, 3);
 		asm.move64(ARG3, from);
 		callHelper(HELPERS.storeField, (to) => readInto(to, receiver));
 	};
@@ -6695,10 +6709,10 @@ function encode<Relocation>(
 			: readBoxed(length, temp);
 	};
 	/**
-	 * A `ViewRead` or `ViewWrite`. Code that guesses came past the `IsView` of the array and
-	 * ran nothing since that could take the elements or move them, so an index below the
-	 * length has an element at the base. Any other access goes through the pack, which may
-	 * run code, so the version without guesses goes on after it.
+	 * A `ViewRead`, `ViewWrite` or `PresentRead`. Code that guesses came past the `IsView` of
+	 * the array and ran nothing since that could take the elements or move them, so an index
+	 * below the length has an element at the base. Any other access goes through the pack,
+	 * which may run code, so the version without guesses goes on after it.
 	 */
 	const emitViewAccess = (index: number, kind: number, start: number, count: number) => {
 		const writes = ir.op[index] === Op.ViewWrite;
@@ -6712,6 +6726,8 @@ function encode<Relocation>(
 		const length = last - (present < 0 ? 0 : 1) > hints ? ir.operands[hints + 1]! : -1;
 		if (!current.guesses) {
 			if (writes) emitElementWrite(index, true, view, key, value);
+			else if (ir.op[index] === Op.PresentRead)
+				emitPresentElement(index, view, key, ir.a[index]!);
 			else emitElementRead(index, view, key);
 			return;
 		}
@@ -6725,6 +6741,9 @@ function encode<Relocation>(
 			if (writes) {
 				readInto(ARG3, value);
 				callHelper(HELPERS.setElement, firstArg);
+			} else if (ir.op[index] === Op.PresentRead) {
+				asm.constant32(ARG3, ir.a[index]!);
+				callHelper(HELPERS.presentElement, firstArg);
 			} else {
 				stateAddress(ARG3, sites.state.get(index)!);
 				callHelper(HELPERS.getElement, firstArg);
@@ -8397,6 +8416,108 @@ function encode<Relocation>(
 				emitProperty(block, index);
 		}
 	};
+	/** `object.name = value` for the name and the site of `named`, inline for an own field. */
+	const emitNamedWrite = (
+		index: number,
+		named: number,
+		a: number,
+		stored: number,
+		strict: boolean,
+	) => {
+		const siteOffset = sites.offsets.get(named)!;
+		const stateOffset = sites.state.get(named)!;
+		const held = stillOpen()?.object === a ? opened : undefined;
+		const leaves: Opened = { object: a, at: -1, used: false };
+		const object = readBoxed(a, T2);
+		const value = readBoxed(stored, ARG3);
+		const miss = asm.label();
+		const done = asm.label();
+		openUnless(held, object, miss, a);
+		// Most stores into the receiver of a constructor add a field.
+		const constructed =
+			ir.op[a] === Op.This
+				? ir.constructible
+				: ir.op[a] === Op.Runtime && ir.a[a] === NEW_RECEIVER;
+		const stateInRow =
+			constructed &&
+			stateOffset + SITE_CACHE_OFFSET + CACHE_MODE_OFFSET <= target.reach.byte &&
+			stateOffset + SITE_OWN_SHAPE_OFFSET + 8 <= target.reach.byte;
+		if (constructed) {
+			const present = asm.label();
+			addField(value, stateOffset, present);
+			if (accessesNext(index, a)) asm.move64(T0, ROW);
+			asm.jump(done);
+			asm.bind(present);
+		}
+		// Only the mutator changes the marking flag and the generation of a cell, and
+		// only inside a call.
+		const barrier = asm.label();
+		const old = asm.label();
+		const whenOld = (to: number) => {
+			if (mayBeHeap(stored))
+				asm.branchTest32(LOADED, HEAP_OLD << (8 * HEAP_MARK_OFFSET), true, to);
+		};
+		ownField(
+			stateOffset,
+			miss,
+			true,
+			() => {
+				if (!leaves.used) return false;
+				requireNoMarking(barrier);
+				whenOld(barrier);
+				asm.storeIndexed64(value, CELL, ROW);
+				asm.payload(CELL, object);
+				asm.jump(done);
+				return true;
+			},
+			stateInRow,
+		);
+		requireNoMarking(barrier);
+		asm.storeIndexed64(value, CELL, ROW);
+		whenOld(old);
+		asm.bind(done);
+		if (!constructed || accessesNext(index, a)) {
+			leaves.at = asm.offset;
+			opened = leaves;
+		}
+		later(() => {
+			rememberStore(object, value, stored, a, barrier, old, done);
+			if (leaves.used) reopen(a, done);
+			else asm.jump(done);
+			asm.bind(miss);
+			asm.move64(ARG4, value);
+			siteAddress(ARG2, siteOffset);
+			stateAddress(ARG3, stateOffset);
+			callHelper(strict ? HELPERS.setNamed : HELPERS.setNamedSloppy, (to) =>
+				readInto(to, a),
+			);
+			checkException();
+			if (leaves.used) reopen(a, done);
+			else asm.jump(done);
+		});
+	};
+	/** A store to a field that the `Fields` of its object found, in code that guesses. */
+	const emitFieldWrite = (a: number, fields: number, slot: number, stored: number) => {
+		const object = readBoxed(a, T2);
+		const value = readBoxed(stored, ARG3);
+		const cell = readBoxed(fields, CELL);
+		const row = lengthWord(slot, LOADED);
+		const barrier = asm.label();
+		const old = asm.label();
+		const done = asm.label();
+		requireNoMarking(barrier);
+		asm.storeIndexed64(value, cell, row);
+		if (mayBeHeap(stored)) {
+			asm.payload(WORD, object);
+			asm.load8(WORD, WORD, HEAP_MARK_OFFSET);
+			asm.branchTest32(WORD, HEAP_OLD, true, old);
+		}
+		asm.bind(done);
+		later(() => {
+			rememberStore(object, value, stored, a, barrier, old, done, cell, row);
+			asm.jump(done);
+		});
+	};
 	/** Emits an operation on the properties of an object. */
 	const emitProperty = (block: number, index: number) => {
 		const op = ir.op[index]!;
@@ -8670,79 +8791,16 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.SetNamed:
-			case Op.SetNamedSloppy: {
-				const siteOffset = sites.offsets.get(index)!;
-				const stateOffset = sites.state.get(index)!;
-				const held = stillOpen()?.object === a ? opened : undefined;
-				const leaves: Opened = { object: a, at: -1, used: false };
-				const object = readBoxed(a, T2);
-				const value = readBoxed(c, ARG3);
-				const miss = asm.label();
-				const done = asm.label();
-				openUnless(held, object, miss, a);
-				// Most stores into the receiver of a constructor add a field.
-				const constructed =
-					ir.op[a] === Op.This
-						? ir.constructible
-						: ir.op[a] === Op.Runtime && ir.a[a] === NEW_RECEIVER;
-				const stateInRow =
-					constructed &&
-					stateOffset + SITE_CACHE_OFFSET + CACHE_MODE_OFFSET <= target.reach.byte &&
-					stateOffset + SITE_OWN_SHAPE_OFFSET + 8 <= target.reach.byte;
-				if (constructed) {
-					const present = asm.label();
-					addField(value, stateOffset, present);
-					if (accessesNext(index, a)) asm.move64(T0, ROW);
-					asm.jump(done);
-					asm.bind(present);
+			case Op.SetNamedSloppy:
+				emitNamedWrite(index, index, a, c, op === Op.SetNamed);
+				return;
+			case Op.FieldWrite: {
+				const [fields, slot, value] = ir.operands.subarray(b, b + c);
+				if (current.guesses) emitFieldWrite(a, fields!, slot!, value!);
+				else {
+					const isStrict = ir.c[slot!] === FieldAccess.stores;
+					emitNamedWrite(index, slot!, a, value!, isStrict);
 				}
-				// Only the mutator changes the marking flag and the generation of a cell, and
-				// only inside a call.
-				const barrier = asm.label();
-				const old = asm.label();
-				const whenOld = (to: number) => {
-					if (mayBeHeap(c))
-						asm.branchTest32(LOADED, HEAP_OLD << (8 * HEAP_MARK_OFFSET), true, to);
-				};
-				ownField(
-					stateOffset,
-					miss,
-					true,
-					() => {
-						if (!leaves.used) return false;
-						requireNoMarking(barrier);
-						whenOld(barrier);
-						asm.storeIndexed64(value, CELL, ROW);
-						asm.payload(CELL, object);
-						asm.jump(done);
-						return true;
-					},
-					stateInRow,
-				);
-				requireNoMarking(barrier);
-				asm.storeIndexed64(value, CELL, ROW);
-				whenOld(old);
-				asm.bind(done);
-				if (!constructed || accessesNext(index, a)) {
-					leaves.at = asm.offset;
-					opened = leaves;
-				}
-				later(() => {
-					rememberStore(object, value, c, a, barrier, old, done);
-					if (leaves.used) reopen(a, done);
-					else asm.jump(done);
-					asm.bind(miss);
-					asm.move64(ARG4, value);
-					siteAddress(ARG2, siteOffset);
-					stateAddress(ARG3, stateOffset);
-					callHelper(
-						op === Op.SetNamed ? HELPERS.setNamed : HELPERS.setNamedSloppy,
-						(to) => readInto(to, a),
-					);
-					checkException();
-					if (leaves.used) reopen(a, done);
-					else asm.jump(done);
-				});
 				return;
 			}
 			case Op.GetElement:
@@ -8814,6 +8872,9 @@ function encode<Relocation>(
 			case Op.ViewRead:
 			case Op.ViewWrite:
 				emitViewAccess(index, a, b, c);
+				return;
+			case Op.PresentRead:
+				emitViewAccess(index, ARRAY_VIEW, b, c);
 				return;
 			case Op.ViewBase:
 				asm.payload(CELL, readBoxed(a, T0));
@@ -8890,10 +8951,14 @@ function encode<Relocation>(
 				const miss = asm.label();
 				openObject(readBoxed(a, T1), miss, a);
 				const shape = readBoxed(b, WORD);
-				if (c === 0) fieldsInCell(T0, shape, 0, miss);
+				const observed =
+					(c & FieldsTest.stores) !== 0
+						? OBJECT_PROTOTYPE_FLAG | OBJECT_BUILTIN_FLAGS
+						: 0;
+				if ((c & FieldsTest.inCell) === 0) fieldsInCell(T0, shape, observed, miss);
 				else {
-					const elsewhere = flagsInHeader(OBJECT_STORAGE_MASK);
-					asm.branchUnlessMatch(LOADED, elsewhere, T0, shape, miss);
+					const unlike = flagsInHeader(OBJECT_STORAGE_MASK | observed);
+					asm.branchUnlessMatch(LOADED, unlike, T0, shape, miss);
 				}
 				commitGeneral(index, CELL);
 				later(() => {

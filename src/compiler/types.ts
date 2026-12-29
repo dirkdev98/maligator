@@ -1,9 +1,9 @@
 import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { BUILTINS } from "./builtins.ts";
-import { blocksWithoutGuesses } from "./callee-tests.ts";
 import { dominates } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
 import { opcodeResultKinds } from "./effects.ts";
+import { blocksWithoutGuesses } from "./granted-tests.ts";
 import {
 	CalleeTest,
 	captureKinds,
@@ -776,7 +776,7 @@ function isCounted(ir: FamilyIr, analysis: Indices, value: number): boolean {
 			)
 				return true;
 			if (
-				(op === Op.ViewRead || op === Op.ViewWrite) &&
+				(op === Op.ViewRead || op === Op.ViewWrite || op === Op.PresentRead) &&
 				ir.operands[ir.b[user]! + 1] === read
 			)
 				return true;
@@ -2374,6 +2374,7 @@ export function speculatesResult(ir: FamilyIr, index: number): boolean {
 		op === Op.MathCall ||
 		op === Op.ViewRead ||
 		op === Op.ViewWrite ||
+		op === Op.PresentRead ||
 		op === Op.Fields ||
 		op === Op.GuessNumber
 	)
