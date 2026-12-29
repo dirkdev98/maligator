@@ -485,6 +485,12 @@ MalValue mal_map_storage_value(const MalMapStorage *storage, u32 entry) {
     return mal_map_value_at(storage, entry - 1);
 }
 
+const MalValue *mal_map_storage_dense_values(const MalMapStorage *storage) {
+    if (storage == nullptr || storage->count != storage->size) return nullptr;
+    if (storage->payload == nullptr) return storage->small_values;
+    return storage->domain == MAL_MAP_KEYS_INT32 ? storage->int32_values : nullptr;
+}
+
 static inline __attribute__((always_inline)) u32 mal_map_storage_entry_hint(
     const MalMapStorage *storage, MalValue key
 ) {

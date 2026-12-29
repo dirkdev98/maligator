@@ -4265,7 +4265,8 @@ static void mal_poc_array_spread(MalVm *vm, MalValue array, MalValue iterable, M
             mal_poc_append(vm, array, roots[3]);
         // A spread doesn't close its iterator, but the storage of a collection stays pinned.
         if (!done && cursor.collection) (void) mal_vm_deferred_values_close(vm, iterable, &cursor, false);
-    } else if (mal_vm_get_iterator_with_error(vm, iterable, record, mal_poc_not_spreadable, name)) {
+    } else if (mal_vm_get_iterator_with_error(vm, iterable, record, mal_poc_not_spreadable, name) &&
+        !mal_vm_iterator_drain_collection_scalars(record, mal_value_to_array_object(array))) {
         for (;;) {
             bool done = false;
             if (!mal_vm_iterator_step_fast(vm, record, &roots[3], &done) || done) break;

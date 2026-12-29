@@ -49,6 +49,8 @@ u32 mal_map_object_find_canonical(const MalMapObject *map, MalValue key);
 u32 mal_map_object_upsert_canonical(MalMapObject *map, MalValue key, bool *inserted);
 MalValue mal_map_storage_key(const MalMapStorage *storage, u32 entry);
 MalValue mal_map_storage_value(const MalMapStorage *storage, u32 entry);
+// A contiguous live value column is borrowed until this storage changes.
+const MalValue *mal_map_storage_dense_values(const MalMapStorage *storage);
 // A validated entry for an equal key may adopt a compact string representative.
 void mal_map_object_update_entry(MalMapObject *map, u32 entry, MalValue key, MalValue value);
 // Canonical lookups that consult and refresh the entry hint shared with get/set call sequences.

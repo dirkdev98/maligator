@@ -161,6 +161,49 @@ check(
 	[...new Set([2, 4])].join() === "2,4" && [..."A😀"].length === 2,
 );
 
+const records = Array.from({ length: 10 }, (_, index) => ({ index }));
+const spreadMap = new Map(records.map((record) => [record.index, record]));
+const denseValues = [...spreadMap.values()];
+spreadMap.set(9, { index: 90 });
+check(
+	"spreading dense Map values preserves the original references",
+	denseValues.length === records.length &&
+		denseValues.every((value, index) => value === records[index]),
+);
+
+const advancedValues = spreadMap.values();
+advancedValues.next();
+spreadMap.delete(3);
+spreadMap.set(10, undefined);
+const advancedSpread = ["before", ...advancedValues, "after"];
+check(
+	"spread appends the remaining Map values and exhausts the cursor",
+	advancedSpread.length === 11 &&
+		advancedSpread[0] === "before" &&
+		advancedSpread
+			.slice(1, 9)
+			.map((value) => value.index)
+			.join() === "1,2,4,5,6,7,8,90" &&
+		Object.hasOwn(advancedSpread, 9) &&
+		advancedSpread[9] === undefined &&
+		advancedSpread[10] === "after" &&
+		advancedValues.next().done,
+);
+
+const customMembers = new Set([1, 2]).values();
+const intrinsicNext = customMembers.next;
+Object.defineProperty(customMembers, "next", {
+	value() {
+		const step = intrinsicNext.call(this);
+		if (!step.done) step.value += 10;
+		return step;
+	},
+});
+check(
+	"spread observes an overridden Set iterator next",
+	[...customMembers].join() === "11,12",
+);
+
 const literalOrder = [];
 const loggedIterable = {
 	[Symbol.iterator]() {
