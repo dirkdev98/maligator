@@ -4,6 +4,7 @@ import { dominates } from "./dominators.ts";
 import { effectsOf } from "./effects.ts";
 import type { EffectFacts } from "./effects.ts";
 import {
+	ARRAY_VIEW,
 	FamilyFlag,
 	forEachValueOperand,
 	hasFamilyFlag,
@@ -14,35 +15,50 @@ import {
 	OPERAND_SHAPE,
 	OperandColumn,
 	toGraph,
+	ViewTest,
 } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
 import { readReaching } from "./reaching-values.ts";
-import { Effect, primitiveRuntimeEffects } from "./runtime-operations.ts";
+import { Effect, primitiveRuntimeEffects, runtime } from "./runtime-operations.ts";
 import { Relation } from "./types.ts";
 import { PRIMITIVE, Type, TYPEOF_ANSWERS } from "./value-types.ts";
 import { expectedView } from "./views.ts";
 
 /**
- * A fast version of small inner loops over typed arrays. One guard before the loop asks
- * what every access in it would ask again: whether each receiver is a typed array of the
- * kind its `new` names, with memory. Where it holds, the loop runs as a copy whose
- * accesses read and write at an address that was looked up once. Where it doesn't, the
- * loop runs as it was.
+ * A fast version of small inner loops over arrays. One guard before the loop asks what
+ * every access in it would ask again: whether each receiver is a typed array of the kind
+ * its `new` names, with memory, or else an Array that keeps every element in its dense
+ * store. Where it holds, the loop runs as a copy whose accesses read and write at an
+ * address that was looked up once. Where it doesn't, the loop runs as it was.
  *
  * What the guard found holds until code of the program or a built-in function runs, so
  * only a loop in which nothing can is copied. The types that decide this are the
  * guessed ones: code that guesses leaves for the version without guesses where a guess
  * fails, and that version trusts no base (see `Op.ViewRead`). So an iteration that
  * goes wrong in the middle goes on there, after what already ran.
+ *
+ * A `for-of` over such an Array is a loop by index too: each step of an Array's own
+ * iterator reads the length and then the element at a counter. The copy keeps that
+ * counter itself and leaves the record of the iteration as it was opened.
  */
 
+const GET_ITERATOR = runtime("getIterator");
+const ITERATOR_STEP = runtime("iteratorStep");
+const ITERATOR_CLOSE = runtime("iteratorClose");
+const ITERATOR_CLOSE_QUIETLY = runtime("iteratorCloseQuietly");
 const TYPEOF_NUMBER = TYPEOF_ANSWERS.findIndex(({ answer }) => answer === "number");
 
 interface Receiver {
 	readonly value: number;
+	/**
+	 * The `TypedArrayKind` that its `new` names, or `ARRAY_VIEW`: a receiver that nothing
+	 * names a kind for is taken for an Array.
+	 */
 	readonly kind: number;
 	/** The reads of its `length` in the loop. */
 	readonly lengths: Array<number>;
+	/** Whether the loop stores to its elements. */
+	stores: boolean;
 }
 
 interface Access {
@@ -57,6 +73,20 @@ interface Access {
 	readonly limit: number;
 }
 
+/**
+ * An iteration that the header of a loop steps and whose copy counts for itself. Nothing
+ * can tell: the record is opened anew for every time the loop is entered and only this
+ * step moves it, and while the built-ins are fixed, ending the iteration of an Array
+ * calls nothing that could ask where it stood.
+ */
+interface Cursor {
+	/** The `getIterator` that the guard asks whether it goes over an Array by index. */
+	readonly record: number;
+	/** The step, which the test for the end and the branch on it follow. */
+	readonly step: number;
+	readonly receiver: Receiver;
+}
+
 interface Version {
 	readonly header: number;
 	readonly blocks: ReadonlyArray<number>;
@@ -68,6 +98,11 @@ interface Version {
 	readonly numbers: ReadonlyArray<number>;
 	/** Whether the copy only runs no code if what follows from `numbers` are Numbers too. */
 	readonly assumes: boolean;
+	readonly cursor: Cursor | undefined;
+}
+
+function isStep(ir: FamilyIr, index: number): boolean {
+	return ir.op[index] === Op.Runtime && ir.a[index] === ITERATOR_STEP;
 }
 
 function isLengthRead(ir: FamilyIr, index: number): boolean {
@@ -78,6 +113,10 @@ function isLengthRead(ir: FamilyIr, index: number): boolean {
 const MAX_VERSIONS = 4;
 /** Values that one guard asks to be Numbers. */
 const MAX_NUMBERS = 4;
+/** Blocks with one way in between a `getIterator` and the loop that steps it. */
+const MAX_BLOCKS_BEFORE = 4;
+/** What a copy that counts for itself adds to its loop and its guard. */
+const CURSOR_OPERATIONS = 10;
 
 /** Operations that run no code of the program and call no built-in function, given primitives. */
 function isQuietOperation(op: number): boolean {
@@ -116,6 +155,25 @@ function isQuietForNumbers(op: number, a: number): boolean {
 	return op === Op.Neg || op === Op.ToNumber || op === Op.BitNot || isBinary(op);
 }
 
+/**
+ * Whether an operation can be in a loop with a version, whatever its operands are. The
+ * types are only asked about a loop that has nothing else.
+ */
+function mayBeQuiet(ir: FamilyIr, index: number): boolean {
+	const op = ir.op[index]!;
+	return (
+		op === Op.Phi ||
+		op === Op.Jump ||
+		op === Op.Branch ||
+		op === Op.Check ||
+		op === Op.GetElement ||
+		op === Op.SetElement ||
+		op === Op.PropertyKey ||
+		isLengthRead(ir, index) ||
+		isQuietOperation(op)
+	);
+}
+
 /** What the types say about the operands of an operation, for `effectsOf`. */
 function factsOf(types: Uint8Array): EffectFacts {
 	return {
@@ -131,6 +189,7 @@ function isQuiet(ir: FamilyIr, index: number, facts: EffectFacts): boolean {
 		op === Op.Phi ||
 		op === Op.Jump ||
 		op === Op.Branch ||
+		op === Op.Check ||
 		(isQuietOperation(op) &&
 			(effectsOf(ir, index, facts) & (Effect.reenters | Effect.writes)) === 0)
 	);
@@ -175,7 +234,9 @@ function staysQuiet(analysis: FamilyAnalysis): boolean {
 /**
  * The inner loops that get a version, in the order of their headers. A loop qualifies
  * when one block enters it, nothing in it can run other code, and every access to an
- * element in it is to a typed array from outside the loop whose kind is known.
+ * element in it is to an object from outside the loop. A store to an Array past its end
+ * gives it another store, so each has to be at an index that is known to be below the
+ * length.
  */
 function chooseLoops(
 	analysis: FamilyAnalysis,
@@ -194,6 +255,25 @@ function chooseLoops(
 		const blocks = members.get(header);
 		if (blocks === undefined) members.set(header, [block]);
 		else blocks.push(block);
+	}
+	for (const [header, blocks] of members) {
+		let elements = 0;
+		let fits = true;
+		for (const block of blocks)
+			for (
+				let index = ir.blockStart[block]!;
+				fits && index < ir.blockStart[block + 1]!;
+				index++
+			) {
+				fits = mayBeQuiet(ir, index);
+				if (
+					ir.op[index] === Op.GetElement ||
+					ir.op[index] === Op.SetElement ||
+					isStep(ir, index)
+				)
+					elements++;
+			}
+		if (!fits || elements === 0) members.delete(header);
 	}
 	if (members.size === 0) return [];
 	const types = analysis.speculativeTypes;
@@ -227,6 +307,7 @@ function chooseLoops(
 		block: number,
 		receiver: number,
 		isInside: (value: number) => boolean,
+		isReceiver: (value: number) => boolean,
 		isGuessed: (value: number) => boolean,
 	): number => {
 		const counter = ir.op[key] === Op.PropertyKey ? ir.b[key]! : key;
@@ -241,12 +322,62 @@ function chooseLoops(
 			)
 				continue;
 			if (isInside(limit)) {
-				if (!isLengthRead(ir, limit) || expectedView(ir, ir.a[limit]!) < 0) continue;
+				if (!isLengthRead(ir, limit) || !isReceiver(ir.a[limit]!)) continue;
 				if (ir.a[limit] === receiver) return limit;
 			} else if (!isNumber(limit) && !isGuessed(limit)) continue;
 			if (found < 0) found = limit;
 		}
 		return found;
+	};
+	/**
+	 * The iteration that the loop steps at `step`, the first operation of its header, if a
+	 * copy can count for it: the header only steps and leaves at the end, the element is
+	 * read only where a step gave one, and the record only by this step and by what ends
+	 * the iteration.
+	 */
+	const cursorAt = (
+		step: number,
+		entering: number,
+		receiverOf: (value: number) => Receiver | undefined,
+	): Cursor | undefined => {
+		const branch = step + 2;
+		const record = ir.operands[ir.b[step]!]!;
+		if (
+			!ir.fixedBuiltins ||
+			ir.op[step + 1] !== Op.IsEmpty ||
+			ir.a[step + 1] !== step ||
+			ir.op[branch] !== Op.Branch ||
+			ir.a[branch] !== step + 1 ||
+			ir.op[record] !== Op.Runtime ||
+			ir.a[record] !== GET_ITERATOR
+		)
+			return undefined;
+		const [out, into] = [ir.b[branch]!, ir.c[branch]!];
+		const ways = (block: number) =>
+			predecessorStart[block + 1]! - predecessorStart[block]!;
+		if (innermost[out] === innermost[blockOf[step]!] || ways(into) !== 1)
+			return undefined;
+		const { userStart, users } = analysis.uses;
+		for (let use = userStart[step]!; use < userStart[step + 1]!; use++) {
+			const user = users[use]!;
+			if (user !== step + 1 && !dominates(dominators, into, blockOf[user]!))
+				return undefined;
+		}
+		for (let use = userStart[record]!; use < userStart[record + 1]!; use++) {
+			const user = users[use]!;
+			if (user === step) continue;
+			const ends = ir.a[user] === ITERATOR_CLOSE || ir.a[user] === ITERATOR_CLOSE_QUIETLY;
+			if (ir.op[user] !== Op.Runtime || !ends) return undefined;
+		}
+		// The counter of the copy starts at the first element, so every way into the loop
+		// has to come from where the iteration was opened.
+		let from = entering;
+		for (let before = 0; from !== blockOf[record]; before++) {
+			if (before === MAX_BLOCKS_BEFORE || ways(from) !== 1) return undefined;
+			from = predecessors[predecessorStart[from]!]!;
+		}
+		const receiver = receiverOf(ir.operands[ir.b[record]!]!);
+		return receiver?.kind === ARRAY_VIEW ? { record, step, receiver } : undefined;
 	};
 
 	const chosen: Array<Version> = [];
@@ -272,12 +403,18 @@ function chooseLoops(
 			const known = receivers.get(value);
 			if (known !== undefined) return known;
 			if (isInside(value)) return undefined;
-			const kind = expectedView(ir, value);
-			if (kind < 0) return undefined;
-			const receiver: Receiver = { value, kind, lengths: [] };
+			const expected = expectedView(ir, value);
+			if (expected < 0 && (types[value]! & Type.object) === 0) return undefined;
+			const kind = expected < 0 ? ARRAY_VIEW : expected;
+			const receiver: Receiver = { value, kind, lengths: [], stores: false };
 			receivers.set(value, receiver);
 			return receiver;
 		};
+		let first = ir.blockStart[header]!;
+		while (ir.op[first] === Op.Phi) first++;
+		const cursor = isStep(ir, first) ? cursorAt(first, entering, receiverOf) : undefined;
+		// A step that the copy can't take runs code.
+		if (isStep(ir, first) && cursor === undefined) continue;
 		const numbers = new Set<number>();
 		let assumes = false;
 		/**
@@ -294,10 +431,13 @@ function chooseLoops(
 				const jump = ir.blockStart[entering + 1]! - 1;
 				return asNumber(ir.operands[ir.b[jump]! + value - ir.blockStart[header]!]!);
 			}
+			// An element of an Array is whatever was stored there.
+			else if (ir.op[value] === Op.GetElement) return expectedView(ir, ir.a[value]!) >= 0;
+			else if (value === cursor?.step) return false;
 			return true;
 		};
 		let fits = true;
-		let elements = 0;
+		let elements = cursor === undefined ? 0 : 1;
 		for (const block of blocks) {
 			for (
 				let index = ir.blockStart[block]!;
@@ -306,18 +446,29 @@ function chooseLoops(
 			) {
 				const op = ir.op[index]!;
 				const [a, b, c] = [ir.a[index]!, ir.b[index]!, ir.c[index]!];
+				if (index === cursor?.step) continue;
 				if (op === Op.GetElement || op === Op.SetElement) {
 					const receiver = receiverOf(a);
 					// The key of a read-modify-write was converted for this receiver.
 					const key = ir.op[b] === Op.PropertyKey && ir.a[b] === a ? ir.b[b]! : b;
-					fits =
-						receiver !== undefined &&
-						asNumber(key) &&
-						(op === Op.GetElement || asNumber(c));
-					if (!fits) break;
-					const limit = limitOf(b, block, a, isInside, (value) => numbers.has(value));
-					accesses.set(index, { receiver: receiver!, key, limit });
-					elements++;
+					if (receiver === undefined || !asNumber(key)) fits = false;
+					else {
+						const limit = limitOf(
+							b,
+							block,
+							a,
+							isInside,
+							(value) => receivers.has(value),
+							(value) => numbers.has(value),
+						);
+						if (op === Op.SetElement) {
+							receiver.stores = true;
+							// A typed array converts what it stores, which runs no code for a Number.
+							fits = receiver.kind === ARRAY_VIEW ? limit >= 0 : asNumber(c);
+						}
+						accesses.set(index, { receiver, key, limit });
+						elements++;
+					}
 				} else if (isLengthRead(ir, index)) {
 					const receiver = receiverOf(a);
 					fits = receiver !== undefined;
@@ -336,7 +487,12 @@ function chooseLoops(
 		}
 		if (!fits || elements === 0 || numbers.size > MAX_NUMBERS) continue;
 		// A test and what it found per receiver and Number, and a comparison per limit.
-		const guards = 4 * receivers.size + 3 * numbers.size + 2 * accesses.size + 2;
+		const guards =
+			4 * receivers.size +
+			3 * numbers.size +
+			2 * accesses.size +
+			2 +
+			(cursor === undefined ? 0 : CURSOR_OPERATIONS);
 		if (size + guards > left) continue;
 		left -= size + guards;
 		chosen.push({
@@ -347,9 +503,17 @@ function chooseLoops(
 			accesses,
 			numbers: [...numbers],
 			assumes,
+			cursor,
 		});
 	}
 	return chosen;
+}
+
+/** Whether a family has a loop that a copy could count for. */
+function stepsIterations(ir: FamilyIr): boolean {
+	if (!ir.fixedBuiltins || lacksFamilyFlag(ir, FamilyFlag.runtime)) return false;
+	for (let index = 0; index < ir.length; index++) if (isStep(ir, index)) return true;
+	return false;
 }
 
 /**
@@ -363,15 +527,11 @@ export function versionLoops(ir: FamilyIr, growth: Growth): FamilyIr {
 		ir.generator === true ||
 		hasFamilyFlag(ir, FamilyFlag.await) ||
 		hasFamilyFlag(ir, FamilyFlag.suspend) ||
-		// Only a `new` says what kind of typed array a value is expected to be.
-		lacksFamilyFlag(ir, FamilyFlag.constructions) ||
 		(lacksFamilyFlag(ir, FamilyFlag.elementReads) &&
-			lacksFamilyFlag(ir, FamilyFlag.elementWrites))
+			lacksFamilyFlag(ir, FamilyFlag.elementWrites) &&
+			!stepsIterations(ir))
 	)
 		return ir;
-	let view = 0;
-	while (view < ir.length && expectedView(ir, view) < 0) view++;
-	if (view === ir.length) return ir;
 	// A copy that assumes Numbers is checked against the types of the family it is in. If
 	// one doesn't hold, the loops that assume nothing get their versions alone.
 	for (const guesses of [true, false]) {
@@ -449,7 +609,7 @@ class Copies {
 
 	#copy(
 		number: number,
-		{ header, blocks, entering, receivers, accesses, numbers }: Version,
+		{ header, blocks, entering, receivers, accesses, numbers, cursor }: Version,
 	) {
 		const ir = this.#ir;
 		const graph = this.#graph;
@@ -467,8 +627,8 @@ class Copies {
 		const byValue = new Map<number, Receiver>();
 		for (const receiver of receivers) {
 			byValue.set(receiver.value, receiver);
-			const base = this.#add(Op.ViewBase, receiver.value, 0, 0, position);
-			const length = this.#add(Op.ViewLength, receiver.value, 0, 0, position);
+			const base = this.#add(Op.ViewBase, receiver.value, receiver.kind, 0, position);
+			const length = this.#add(Op.ViewLength, receiver.value, receiver.kind, 0, position);
 			bases.set(receiver, base);
 			lengths.set(receiver, length);
 			found.set(receiver, [base, length]);
@@ -515,8 +675,22 @@ class Copies {
 				this.definitions.set(index, others);
 			}
 		}
+		const counted =
+			cursor === undefined
+				? undefined
+				: this.#count(
+						cursor,
+						copied.get(header)!,
+						copied,
+						bases.get(cursor.receiver)!,
+						lengths.get(cursor.receiver)!,
+					);
 		const inCopy = (value: number) =>
-			owner[value] === number ? copyOf[value]! : fromBefore(value);
+			value === cursor?.step
+				? counted!.each
+				: owner[value] === number
+					? copyOf[value]!
+					: fromBefore(value);
 		const target = (block: number) => copied.get(block) ?? block;
 		for (const block of blocks) {
 			for (
@@ -524,6 +698,9 @@ class Copies {
 				index < ir.blockStart[block + 1]!;
 				index++
 			) {
+				// The step, the test for the end and the branch on it are in place.
+				if (cursor !== undefined && index >= cursor.step && index <= cursor.step + 2)
+					continue;
 				const copy = copyOf[index]!;
 				const op = ir.op[index]!;
 				const access = accesses.get(index);
@@ -553,12 +730,18 @@ class Copies {
 					const passed: Array<number> = [];
 					for (let entry = 0; entry < ir.c[index]!; entry++)
 						passed.push(inCopy(ir.operands[first + entry]!));
+					if (counted !== undefined && op === Op.Jump && ir.a[index] === header)
+						passed.push(counted.next);
 					graph.b[copy] = this.#list(passed);
+					graph.c[copy] = passed.length;
 				}
 				if (op === Op.Jump) graph.a[copy] = target(ir.a[index]!);
 				else if (op === Op.Branch) {
 					graph.b[copy] = target(ir.b[index]!);
 					graph.c[copy] = target(ir.c[index]!);
+				} else if (op === Op.Check) {
+					graph.b[copy] = target(ir.b[index]!);
+					graph.c[copy] = this.#handler(ir.c[index]!, inCopy);
 				}
 			}
 		}
@@ -573,9 +756,12 @@ class Copies {
 			body.push(asked, this.#add(Op.Branch, asked, next, ordinary, position));
 			body = graph.blocks[next]!;
 		};
+		if (cursor !== undefined) test(this.#add(Op.IsCursor, cursor.record, 0, 0, position));
 		for (const receiver of receivers) {
-			const { value, kind, lengths: reads } = receiver;
-			test(this.#add(Op.IsView, value, kind, reads.length > 0 ? 1 : 0, position));
+			const { value, kind, lengths: reads, stores } = receiver;
+			const asks = kind === ARRAY_VIEW ? stores : reads.length > 0;
+			const what = kind === ARRAY_VIEW ? ViewTest.stores : ViewTest.length;
+			test(this.#add(Op.IsView, value, kind, asks ? what : 0, position));
 			body.push(...found.get(receiver)!);
 		}
 		for (const [value, number] of converted) {
@@ -595,6 +781,11 @@ class Copies {
 		const passed: Array<number> = [];
 		for (let entry = 0; entry < ir.c[last]!; entry++)
 			passed.push(fromBefore(ir.operands[ir.b[last]! + entry]!));
+		if (cursor !== undefined) {
+			const zero = this.#add(Op.Number, graph.constants.push(0) - 1, 0, 0, position);
+			body.push(zero);
+			passed.push(zero);
+		}
 		body.push(
 			this.#add(
 				Op.Jump,
@@ -604,5 +795,96 @@ class Copies {
 				position,
 			),
 		);
+	}
+
+	/**
+	 * Where what throws in the copy of a loop goes, for the block that the loop leaves to.
+	 * A block that only passes the handler what the loop had then is on one way out of the
+	 * loop, so the copy gets one of its own, which passes what the copy has.
+	 */
+	#handler(block: number, inCopy: (value: number) => number): number {
+		const ir = this.#ir;
+		const jump = ir.blockStart[block]!;
+		if (ir.op[jump] !== Op.Jump) return block;
+		const passed: Array<number> = [];
+		for (let entry = 0; entry < ir.c[jump]!; entry++)
+			passed.push(inCopy(ir.operands[ir.b[jump]! + entry]!));
+		const passes = this.#block();
+		this.#graph.blocks[passes]!.push(
+			this.#add(
+				Op.Jump,
+				ir.a[jump]!,
+				this.#list(passed),
+				passed.length,
+				ir.position[jump]!,
+			),
+		);
+		return passes;
+	}
+
+	/**
+	 * Makes the copy of a loop count the elements it takes: the copy of its header compares
+	 * a counter with the length where the loop steps, and a block of its own reads the
+	 * element before the body. `header` is that copy. Returns the element and the counter
+	 * for the next turn.
+	 */
+	#count(
+		{ record, step, receiver }: Cursor,
+		header: number,
+		copied: ReadonlyMap<number, number>,
+		base: number,
+		length: number,
+	): { readonly each: number; readonly next: number } {
+		const ir = this.#ir;
+		const graph = this.#graph;
+		const copyOf = this.#copyOf;
+		const position = ir.position[step]!;
+		const [stepped, ended, branch] = [
+			copyOf[step]!,
+			copyOf[step + 1]!,
+			copyOf[step + 2]!,
+		];
+		const counter = this.#add(Op.Phi, 0, 0, 0, position);
+		const first = graph.blocks[header]!;
+		first.splice(first.indexOf(stepped), 0, counter);
+
+		const each = this.#add(
+			Op.ViewRead,
+			ARRAY_VIEW,
+			this.#list([receiver.value, counter, base]),
+			3,
+			position,
+		);
+		const one = this.#add(Op.Number, graph.constants.push(1) - 1, 0, 0, position);
+		const next = this.#add(Op.Add, counter, one, 0, position);
+		const reads = this.#block();
+		const into = copied.get(ir.c[step + 2]!)!;
+		graph.blocks[reads]!.push(each, one, next, this.#add(Op.Jump, into, 0, 0, position));
+		// The loop that ends lets go of the Array, as its last step does where it runs.
+		const ends = this.#block();
+		graph.blocks[ends]!.push(
+			this.#add(Op.Runtime, ITERATOR_CLOSE, this.#list([record]), 1, position),
+			this.#add(Op.Jump, ir.b[step + 2]!, 0, 0, position),
+		);
+
+		const name = graph.names.indexOf("length");
+		graph.op[stepped] = Op.LengthRead;
+		graph.a[stepped] = receiver.value;
+		graph.b[stepped] = name >= 0 ? name : graph.names.push("length") - 1;
+		graph.c[stepped] = length;
+		graph.op[ended] = Op.Ge;
+		graph.a[ended] = counter;
+		graph.b[ended] = stepped;
+		graph.a[branch] = ended;
+		graph.b[branch] = ends;
+		graph.c[branch] = reads;
+
+		// Past the loop, the step is read only after a block of the body, where the copy has
+		// the element for it.
+		const places = this.definitions.get(step)!;
+		for (const block of copied.values()) places.set(block, each);
+		places.delete(header);
+		places.set(reads, each);
+		return { each, next };
 	}
 }

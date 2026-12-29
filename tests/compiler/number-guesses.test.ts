@@ -2,12 +2,16 @@ import { expect, test } from "vitest";
 import { Op } from "../../src/compiler/ir.ts";
 import { planUse } from "./program.ts";
 
-/** The operations in `use` whose results are taken for Numbers, in order. */
+/**
+ * The operations in `use` whose results are taken for Numbers, in order. The fast version
+ * of a loop over an Array repeats a guess about what it reads at a base, which is left out.
+ */
 function guessed(source: string): ReadonlyArray<number> {
 	const { ir } = planUse({ "main.js": source });
 	return Array.from(ir.op.keys())
 		.filter((index) => ir.op[index] === Op.GuessNumber)
-		.map((index) => ir.op[ir.a[index]!]!);
+		.map((index) => ir.op[ir.a[index]!]!)
+		.filter((op) => op !== Op.ViewRead);
 }
 
 /** Whether `use` takes a parameter for a Number before it enters a loop. */

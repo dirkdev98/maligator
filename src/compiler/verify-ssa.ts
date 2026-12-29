@@ -3,6 +3,7 @@ import { BUILTINS } from "./builtins.ts";
 import { dominates, dominatorTree } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
 import {
+	ARRAY_VIEW,
 	CENSUS_CLASSES,
 	isConstant,
 	definesValue,
@@ -108,6 +109,11 @@ function failure(ir: FamilyIr, message: string): never {
 // The columns can hold nothing but integers.
 function inRange(value: number, size: number): boolean {
 	return value >= 0 && value < size;
+}
+
+/** Whether `kind` is a `TypedArrayKind` that compiled code reads, or `ARRAY_VIEW`. */
+function isViewKind(kind: number): boolean {
+	return kind >= ARRAY_VIEW && kind <= TypedArrayKind.float64;
 }
 
 /** Counts the phis at the start of each block and checks where its last operation leads. */
@@ -529,10 +535,18 @@ function verifyRule(
 				failure(ir, `v${index}: built-in ${a} with ${c} arguments`);
 			break;
 		case Op.IsView:
-			if (!inRange(b, TypedArrayKind.float64 + 1) || !inRange(c, 2))
-				failure(ir, `v${index}: test for a view of kind ${b}, with its length: ${c}`);
+			if (!isViewKind(b) || !inRange(c, 4))
+				failure(ir, `v${index}: test ${c} for a view of kind ${b}`);
 			break;
-		// What a guard found answers only for the view it looked at.
+		case Op.IsCursor:
+			if (ir.op[a] !== Op.Runtime || RUNTIME[ir.a[a]!]!.name !== "getIterator")
+				failure(ir, `v${index}: test of v${a}, which is no record of an iteration`);
+			break;
+		// What a guard found answers only for the array it looked at.
+		case Op.ViewBase:
+		case Op.ViewLength:
+			if (!isViewKind(b)) failure(ir, `v${index}: what a view of kind ${b} has`);
+			break;
 		case Op.LengthRead:
 			if (ir.op[c] !== Op.ViewLength || ir.a[c] !== a)
 				failure(ir, `v${index}: length of v${a} as v${c} found it`);
@@ -544,11 +558,17 @@ function verifyRule(
 			const base = ir.operands[b + given - 1]!;
 			const length = ir.operands[b + given]!;
 			if (
-				!inRange(a, TypedArrayKind.float64 + 1) ||
+				!isViewKind(a) ||
 				(c !== given && c !== given + 1) ||
 				ir.op[base] !== Op.ViewBase ||
 				ir.a[base] !== view ||
-				(c > given && (ir.op[length] !== Op.ViewLength || ir.a[length] !== view))
+				ir.b[base] !== a ||
+				(c > given &&
+					(ir.op[length] !== Op.ViewLength ||
+						ir.a[length] !== view ||
+						ir.b[length] !== a)) ||
+				// A store past the end of an Array is no store at a base.
+				(op === Op.ViewWrite && a === ARRAY_VIEW && c > given)
 			)
 				failure(ir, `v${index}: access to v${view} of kind ${a} with ${c} operands`);
 			break;

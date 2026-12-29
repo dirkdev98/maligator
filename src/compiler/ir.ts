@@ -281,41 +281,42 @@ export const Op = {
 	 */
 	PresentElement: 91,
 	/**
-	 * a: operand, b: a `TypedArrayKind`, c: one to ask about its `length` as well. Whether the
-	 * operand is a typed array of that kind whose bytes compiled code may access, over a
-	 * buffer that has its memory, with fewer than 2^31 elements. With `c`, reading its
-	 * `length` also has to find the intrinsic getter, as the site of some `GetNamed` of the
-	 * operand remembers it. Runs no code.
+	 * a: operand, b: a `TypedArrayKind` or `ARRAY_VIEW`, c: bits of `ViewTest`. Whether
+	 * the operand is a typed array of that kind whose bytes compiled code may access, over a
+	 * buffer that has its memory, or an Array all of whose elements are present in its dense
+	 * store. Either with fewer than 2^31 elements. Runs no code.
 	 */
 	IsView: 92,
 	/**
-	 * a: a typed array that an `IsView` on the way here held for. The address of its first
-	 * element, which is no value of the language. It holds until code of the program or a
-	 * built-in function runs: only those detach a buffer or move its bytes, and the
-	 * collector moves nothing.
+	 * a: an array that an `IsView` on the way here held for, b: the kind it asked for. The
+	 * address of its first element, which is no value of the language. It holds until code
+	 * of the program or a built-in function runs: only those detach a buffer, move its
+	 * bytes or give an Array another store, and the collector moves nothing.
 	 */
 	ViewBase: 93,
-	/** a: as for `ViewBase`. How many elements it has, which never changes. */
+	/** As `ViewBase`. How many elements it has, which holds as long. */
 	ViewLength: 94,
 	/**
-	 * a: a `TypedArrayKind`, b: first entry in `operands`: a typed array of that kind, a key,
-	 * the array's `ViewBase`, and unless the key is known to be an index below it, its
-	 * `ViewLength`, c: entry count. `array[key]`, as `GetElement` reads it. Code that guesses
-	 * reads the element at the base for a key that is an index, and leaves for the version
-	 * without guesses after any other read, since that may have run code that ends what the
-	 * base stands for. That version reads as `GetElement` does and ignores the base.
+	 * a: a `TypedArrayKind` or `ARRAY_VIEW`, b: first entry in `operands`: an array of
+	 * that kind, a key, the array's `ViewBase`, and unless the key is known to be an index
+	 * below it, its `ViewLength`, c: entry count. `array[key]`, as `GetElement` reads it.
+	 * Code that guesses reads the element at the base for a key that is an index, and
+	 * leaves for the version without guesses after any other read, since that may have run
+	 * code that ends what the base stands for. That version reads as `GetElement` does and
+	 * ignores the base.
 	 */
 	ViewRead: 95,
 	/**
 	 * As `ViewRead`, with the value to store after the key. `array[key] = value` in strict
-	 * code, which ignores an index past the end.
+	 * code. A typed array ignores an index past its end. An Array would grow there, so its
+	 * key is always known to be below the length.
 	 */
 	ViewWrite: 96,
 	/**
-	 * a: a typed array, b: the index of `length` in `names`, c: the array's `ViewLength`.
+	 * a: an array, b: the index of `length` in `names`, c: the array's `ViewLength`.
 	 * `array.length`, as `GetNamed` reads it. Code that guesses takes the `ViewLength`,
-	 * which an `IsView` that asked about the length found to be what the read gives. The
-	 * version without guesses reads as `GetNamed` does.
+	 * which the `IsView` found to be what the read gives. The version without guesses
+	 * reads as `GetNamed` does.
 	 */
 	LengthRead: 97,
 	/**
@@ -324,6 +325,26 @@ export const Op = {
 	 * version has the operand as it is.
 	 */
 	GuessNumber: 98,
+	/**
+	 * a: the record of a `getIterator`. Whether it goes over an Array by index: a step reads
+	 * the length and then the element, and nothing else of the program runs for it. Runs
+	 * no code.
+	 */
+	IsCursor: 99,
+} as const;
+
+/** What the operations on a view have for a kind when the view is of the elements of an Array. */
+export const ARRAY_VIEW = -1;
+
+/** What an `IsView` asks besides the kind. */
+export const ViewTest = {
+	/**
+	 * Of a typed array: reading `length` finds the intrinsic getter, as the site of some
+	 * `GetNamed` of the operand remembers it.
+	 */
+	length: 1,
+	/** Of an Array: its elements can be stored to. */
+	stores: 2,
 } as const;
 
 /** How a `Global` treats a name the global object lacks. */
@@ -365,7 +386,7 @@ export const BINARY_OPERATORS: Readonly<Record<string, OpCode>> = {
 };
 
 /** The highest operation code. */
-export const LAST_OP = Op.GuessNumber;
+export const LAST_OP = Op.IsCursor;
 
 export const Suspension = {
 	await: 0,
@@ -765,6 +786,7 @@ export const TRAITS = (() => {
 		Op.ModuleInitialize,
 		Op.Int32Of,
 		Op.IsView,
+		Op.IsCursor,
 		Op.ViewBase,
 		Op.ViewLength,
 		Op.GuessNumber,
@@ -1033,6 +1055,7 @@ export const OPERAND_SHAPE = (() => {
 		Op.TypeofIs,
 		Op.Int32Of,
 		Op.IsView,
+		Op.IsCursor,
 		Op.ViewBase,
 		Op.ViewLength,
 		Op.GuessNumber,

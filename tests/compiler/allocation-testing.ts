@@ -291,6 +291,8 @@ export function compareWithNode(
 	const environments = Array.isArray(env) ? env : [env];
 	for (const args of inputs) {
 		const expected = node(args);
+		// A program that hangs is stopped in Node and in the products, which then agree.
+		expect(expected.signal, `Node ${args.join(" ")}`).not.toBe("SIGTERM");
 		for (const environment of environments) {
 			const label = `${args.join(" ")} ${JSON.stringify(environment) ?? "default environment"}`;
 			for (const [mode, executable] of Object.entries(executables))

@@ -220,6 +220,8 @@ import {
 	Suspension,
 	positionRow,
 	successors,
+	ARRAY_VIEW,
+	ViewTest,
 } from "./ir.ts";
 import type {
 	ArgumentsObject,
@@ -659,8 +661,12 @@ function onlyNamesCells(
 	return true;
 }
 
+/** Whether an operation only reads or moves the record of an iteration, which then needs no object. */
 function stepsIterator(ir: FamilyIr, index: number): boolean {
-	return ir.op[index] === Op.Runtime && ITERATOR_STEPS.has(ir.a[index]!);
+	return (
+		ir.op[index] === Op.IsCursor ||
+		(ir.op[index] === Op.Runtime && ITERATOR_STEPS.has(ir.a[index]!))
+	);
 }
 
 function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
@@ -703,7 +709,8 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 				op === Op.IsNullish ||
 				op === Op.Resuming ||
 				op === Op.TypeofIs ||
-				op === Op.IsView) &&
+				op === Op.IsView ||
+				op === Op.IsCursor) &&
 			reads === 1 &&
 			ir.op[index + 1] === Op.Branch &&
 			ir.a[index + 1] === index
@@ -1006,7 +1013,7 @@ function planVersions(
 		const guessed = alloc.uint8(count);
 		for (let value = 0; value < count; value++) {
 			rep[value] = unboxedRep(ir, body, genericTypes, value);
-			// What a guard found of a view may have ended by what ran without guesses.
+			// What a guard found of an array may have ended by what ran without guesses.
 			if (
 				integers[value] !== Integer.none ||
 				types[value] !== genericTypes[value] ||
@@ -1098,6 +1105,7 @@ function mayCallAt(
 		case Op.Resuming:
 		case Op.Restore:
 		case Op.IsView:
+		case Op.IsCursor:
 		case Op.ViewBase:
 		case Op.ViewLength:
 			return false;
@@ -2975,12 +2983,64 @@ function encode<Relocation>(
 			finishImmediate("ne", 64, T0, 0, true);
 			return;
 		}
+		/** Answers a test from code that goes elsewhere unless it holds. */
+		const finishUnless = (unless: (no: Label) => void) =>
+			finish(
+				(holds, to) => {
+					if (!holds) {
+						unless(to);
+						return;
+					}
+					const no = asm.label();
+					unless(no);
+					asm.jump(to);
+					asm.bind(no);
+				},
+				(to) => {
+					const no = asm.label();
+					const answered = asm.label();
+					unless(no);
+					asm.constant64(to, Value.true);
+					asm.jump(answered);
+					asm.bind(no);
+					asm.constant64(to, Value.false);
+					asm.bind(answered);
+				},
+				true,
+			);
+		if (op === Op.IsCursor) {
+			// Opening an iteration leaves a zero for the flags only in the record of an Array
+			// that iterates plainly. A record that is an object has no flags to ask.
+			finishUnless((no) => {
+				if (body.iterators.has(a)) {
+					asm.loadFrame(WORD, recordWord(a, 2));
+					asm.branchZero64(WORD, false, no);
+				} else asm.jump(no);
+			});
+			return;
+		}
 		if (op === Op.IsView) {
 			const from = readBoxed(a, T0);
-			const state = ir.c[index] === 1 ? lengthState(a) : undefined;
-			/** Goes to `no` unless the operand is such a typed array. */
+			const reads = b !== ARRAY_VIEW && (ir.c[index]! & ViewTest.length) !== 0;
+			const state = reads ? lengthState(a) : undefined;
+			/** Goes to `no` unless the operand is such an array. */
 			const unlessView = (no: Label) => {
-				if (ir.c[index] === 1 && state === undefined) {
+				if (b === ARRAY_VIEW) {
+					// An Array that left its dense store counts none, and one that never made
+					// it or has room past the last element counts fewer than its length.
+					asm.branchClass(from, ARRAY_CLASS, false, no);
+					asm.payload(CELL, from);
+					asm.load32(TAG, CELL, ARRAY_FLAGS_OFFSET);
+					asm.branchTest32(TAG, ARRAY_HOLEY_FLAG, true, no);
+					if ((ir.c[index]! & ViewTest.stores) !== 0)
+						asm.branchTest32(TAG, ARRAY_WRITABLE_FLAG, false, no);
+					asm.load32(LOADED, CELL, ARRAY_DENSE_COUNT_OFFSET);
+					asm.load32(TAG, CELL, ARRAY_LENGTH_OFFSET);
+					asm.branch32("ne", LOADED, TAG, no);
+					asm.branchBit(LOADED, 31, true, no);
+					return;
+				}
+				if (reads && state === undefined) {
 					asm.jump(no);
 					return;
 				}
@@ -2997,29 +3057,7 @@ function encode<Relocation>(
 				asm.load32(LOADED, CELL, TYPED_ARRAY_LENGTH_OFFSET);
 				asm.branchBit(LOADED, 31, true, no);
 			};
-			finish(
-				(holds, to) => {
-					if (!holds) {
-						unlessView(to);
-						return;
-					}
-					const no = asm.label();
-					unlessView(no);
-					asm.jump(to);
-					asm.bind(no);
-				},
-				(to) => {
-					const no = asm.label();
-					const answered = asm.label();
-					unlessView(no);
-					asm.constant64(to, Value.true);
-					asm.jump(answered);
-					asm.bind(no);
-					asm.constant64(to, Value.false);
-					asm.bind(answered);
-				},
-				true,
-			);
+			finishUnless(unlessView);
 			return;
 		}
 
@@ -6042,7 +6080,7 @@ function encode<Relocation>(
 	};
 	/**
 	 * A `ViewRead` or `ViewWrite`. Code that guesses came past the `IsView` of the array and
-	 * ran nothing since that could take the memory or move it, so an index below the
+	 * ran nothing since that could take the elements or move them, so an index below the
 	 * length has an element at the base. Any other access goes through the pack, which may
 	 * run code, so the version without guesses goes on after it.
 	 */
@@ -6061,6 +6099,54 @@ function encode<Relocation>(
 		const miss = asm.label();
 		const done = asm.label();
 		const at = elementIndex(key, miss, length < 0);
+		const leave = () => {
+			asm.bind(miss);
+			boxedKey(at);
+			readInto(ARG1, view);
+			if (writes) {
+				readInto(ARG3, value);
+				callHelper(HELPERS.setElement);
+			} else {
+				stateAddress(ARG3, sites.state.get(index)!);
+				callHelper(HELPERS.getElement);
+			}
+			checkException();
+			exitTo(generic, index, RET);
+		};
+		if (kind === ARRAY_VIEW) {
+			if (length >= 0) asm.branch32("hs", at.reg, lengthWord(length, LOADED), miss);
+			if (!writes) {
+				const from = readBoxed(base, WORD);
+				// Nothing after the load can miss, so it may overwrite an operand.
+				const to = defGeneral(index);
+				asm.loadIndexed64(to, from, at.reg);
+				commitGeneral(index, to);
+				later(leave);
+				return;
+			}
+			const barrier = asm.label();
+			const stored = readBoxed(value, ARG3);
+			requireNoMarking(barrier);
+			if (mayBeHeap(value)) {
+				asm.payload(CELL, readBoxed(view, ARG1));
+				requireCarded(stored, at.reg, barrier);
+			}
+			asm.storeIndexed64(stored, readBoxed(base, WORD), at.reg);
+			asm.bind(done);
+			later(() => {
+				// The store that the collector has to hear of is one over an element that is
+				// there and can be written, which runs no code and leaves the elements in place.
+				asm.bind(barrier);
+				boxedKey(at);
+				readInto(ARG1, view);
+				readInto(ARG3, value);
+				callHelper(HELPERS.setElement);
+				checkException();
+				asm.jump(done);
+				leave();
+			});
+			return;
+		}
 		// A read past the end gives `undefined`. A store there only converts its value, which
 		// does nothing for a Number.
 		if (length >= 0) {
@@ -6076,20 +6162,7 @@ function encode<Relocation>(
 		if (writes) storeElementOf(kind, value, at.reg, miss, from);
 		else loadElementOf(index, kind, at.reg, from);
 		asm.bind(done);
-		later(() => {
-			asm.bind(miss);
-			boxedKey(at);
-			readInto(ARG1, view);
-			if (writes) {
-				readInto(ARG3, value);
-				callHelper(HELPERS.setElement);
-			} else {
-				stateAddress(ARG3, sites.state.get(index)!);
-				callHelper(HELPERS.getElement);
-			}
-			checkException();
-			exitTo(generic, index, RET);
-		});
+		later(leave);
 	};
 	/**
 	 * A `DataView` accessor on an attached, writable buffer of one size that no other thread
@@ -6975,6 +7048,7 @@ function encode<Relocation>(
 			case Op.IsNullish:
 			case Op.TypeofIs:
 			case Op.IsView:
+			case Op.IsCursor:
 				if (body.fused[index] === 0) emitComparison(index);
 				return;
 			case Op.Int32Of:
@@ -7924,6 +7998,11 @@ function encode<Relocation>(
 				return;
 			case Op.ViewBase:
 				asm.payload(CELL, readBoxed(a, T0));
+				if (b === ARRAY_VIEW) {
+					asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
+					commitGeneral(index, WORD);
+					return;
+				}
 				asm.load64(WORD, CELL, TYPED_ARRAY_BUFFER_OFFSET);
 				asm.load32(LOADED, CELL, TYPED_ARRAY_BYTE_OFFSET);
 				asm.load64(WORD, WORD, ARRAY_BUFFER_DATA_OFFSET);
@@ -7932,7 +8011,11 @@ function encode<Relocation>(
 				return;
 			case Op.ViewLength:
 				asm.payload(CELL, readBoxed(a, T0));
-				asm.load32(LOADED, CELL, TYPED_ARRAY_LENGTH_OFFSET);
+				asm.load32(
+					LOADED,
+					CELL,
+					b === ARRAY_VIEW ? ARRAY_DENSE_COUNT_OFFSET : TYPED_ARRAY_LENGTH_OFFSET,
+				);
 				integerResult(index, TypedArrayKind.int32, LOADED);
 				return;
 			case Op.Object:

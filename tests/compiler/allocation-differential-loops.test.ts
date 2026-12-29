@@ -10,21 +10,23 @@ setupAllocationTests();
 /**
  * Programs whose cases each run three times and show every result. A loop takes its fast
  * version only once the caches that its guard reads are filled, which the first run does.
+ * The cases are called as elements of an Array, so that none becomes part of the code
+ * under the handler that catches what it throws: `for-of` there gets no fast version.
  */
 const program = (cases: Readonly<Record<string, string>>) => `
 const n = +process.argv[2]
 const seen = []
 const text = (value) => typeof value === "number" && Object.is(value, -0) ? "-0" : String(value)
-const show = (name, run) => {
+const cases = [${Object.entries(cases)
+	.map(([name, source]) => `[${JSON.stringify(name)}, (round) => {\n${source}\n}]`)
+	.join(",\n")}]
+for (const [name, run] of cases) {
   for (let round = 0; round < 3; round++) {
     let result
     try { result = run(round) } catch (error) { result = ["thrown", error instanceof Error ? [error.name, error.message] : error] }
     console.log(name, round, result, seen.splice(0))
   }
 }
-${Object.entries(cases)
-	.map(([name, source]) => `show(${JSON.stringify(name)}, (round) => {\n${source}\n})`)
-	.join("\n")}
 `;
 
 const stress = { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1", MAL_GC_AT_EXIT: "1" };
@@ -335,6 +337,284 @@ return closed`,
 		);
 	},
 );
+
+describe.skipIf(!buildsNative)("a loop over Arrays next to its fast version", () => {
+	test(
+		"elements are read and stored as an Array holds them",
+		agrees({
+			"every type of value is copied": `
+const from = Array.from({ length: n }, (_, i) => [i, -0, 0 / 0, "s" + i, null, undefined, { i }, [i], 10n, i % 2 === 0, i + 0.5][i % 11])
+const to = new Array(n).fill(0)
+for (let i = 0; i < from.length; i++) to[i] = from[i]
+return to.map((each) => typeof each === "object" ? JSON.stringify(each) : text(each)).join()`,
+			"values are counted by what they are": `
+const a = Array.from({ length: n }, (_, i) => [i, "1", null, undefined, 0, NaN, {}, ""][i % 8])
+let same = 0, truthy = 0, nullish = 0, numbers = 0
+for (let i = 0; i < a.length; i++) {
+  if (a[i] === 1) same++
+  if (a[i]) truthy++
+  if (a[i] == null) nullish++
+  if (typeof a[i] === "number") numbers++
+}
+return [same, truthy, nullish, numbers]`,
+			"objects that are stored stay alive": `
+const items = Array.from({ length: n }, (_, i) => ({ i })), kept = new Array(n).fill(0)
+for (let i = 0; i < items.length; i++) kept[i] = items[i]
+items.length = 0
+const later = Array.from({ length: 64 }, (_, i) => ({ later: i }))
+let last
+for (let i = 0; i < kept.length; i++) if (kept[i] !== null) last = kept[i]
+return [last === undefined ? "none" : last.i, later.length]`,
+			"an Array is reversed into another": `
+const a = Array.from({ length: n }, (_, i) => "v" + i), b = Array.from(a)
+for (let i = 0; i < a.length; i++) b[i] = a[a.length - 1 - i]
+return b.join()`,
+			"an Array is shifted down onto itself": `
+const a = Array.from({ length: n }, (_, i) => i * 1.5)
+for (let i = 0; i < a.length; i++) a[i] = a[i + 1]
+return [a.length, a.join()]`,
+		}),
+		360_000,
+	);
+
+	test(
+		"a key that names no element reads what the Array or its prototype has for it",
+		agrees({
+			"past the end": `
+const a = Array.from({ length: n }, (_, i) => i * 2)
+let missing = 0, last
+for (let i = 0; i < n + round; i++) { if (a[i] === undefined) missing++; else last = a[i] }
+return [missing, last]`,
+			"below zero and at a fraction": `
+const a = Array.from({ length: n }, (_, i) => i + 1)
+a[-1] = "minus"
+a[0.5] = "half"
+let found = 0
+for (let i = -1; i < n; i += 0.5) {
+  if (a[i] === "minus") found += 1
+  if (a[i] === "half") found += 10
+  if (a[i] === 1) found += 100
+}
+return found`,
+			"a limit that is more than the Array holds, or no Number": `
+const copy = (limit) => {
+  const from = Array.from({ length: n }, (_, i) => i), to = Array.from(from, (each) => -each)
+  for (let i = 0; i < limit; i++) to[i] = from[i]
+  return to.length + ":" + to.join()
+}
+return [copy(n), copy(n + 2), copy(2.5), copy("3"), copy(-1), copy(NaN),
+  copy({ valueOf() { seen.push("asked"); return 2 } }), copy(n)]`,
+			"an Array without elements": `
+const a = []
+let found = 0
+for (let i = 0; i < a.length; i++) found++
+for (let i = 0; i < n; i++) if (a[i] !== undefined) found++
+return found`,
+			"a getter under a key that is no index empties the Array": `
+const a = Array.from({ length: n }, (_, i) => i + 1)
+Object.defineProperty(a, -1, { get() { seen.push("minus"); a.length = round; return 0 } })
+let found = 0, missing = 0
+for (let i = -1; i < n; i++) { if (a[i] === i + 1) found++; if (a[i] === undefined) missing++ }
+return [found, missing, a.length]`,
+			"a getter that a read past the end finds shrinks the Array": `
+const a = Array.from({ length: n }, (_, i) => i)
+Object.setPrototypeOf(a, { get [n]() { seen.push("past"); a.length = 2; return "end" } })
+let ends = 0, missing = 0
+for (let pass = 0; pass < 2; pass++)
+  for (let i = 0; i <= n; i++) { if (a[i] === "end") ends++; if (a[i] === undefined) missing++ }
+return [ends, missing, a.length]`,
+		}),
+		360_000,
+	);
+
+	test(
+		"what happened to an Array before a loop is what the loop sees",
+		agrees({
+			"it has holes": `
+const counts = []
+for (let how = 0; how < 6; how++) {
+  const a = Array.from({ length: n }, (_, i) => i + 1)
+  if (how === 1) delete a[1]
+  if (how === 2) a[n + 2] = "far"
+  if (how === 3) a.length = n + 3
+  if (how === 4) { delete a[0]; delete a[1]; Object.setPrototypeOf(a, { 0: "inherited", get 1() { seen.push("got"); return "got" } }) }
+  if (how === 5) { delete a[1]; a[1] = "back" }
+  let missing = 0, found = 0, last
+  for (let i = 0; i < a.length; i++) { if (a[i] === undefined) missing++; if (a[i] === "inherited") found++; last = a[i] }
+  counts.push(missing, found, last)
+}
+return counts`,
+			"it was made with holes": `
+const lists = [[1, , 3], [, ], new Array(n), [undefined, , undefined], Array(3).fill(), [1, 2, 3]]
+const counts = []
+for (let which = 0; which < lists.length; which++) {
+  const a = lists[which], b = Array.from({ length: a.length }, () => "kept")
+  let missing = 0
+  for (let i = 0; i < a.length; i++) { if (a[i] === undefined) missing++; b[i] = a[i] }
+  counts.push(missing, Object.keys(b).length, a.length)
+}
+return counts`,
+			"it is frozen, or one element is": `
+const a = Array.from({ length: n }, (_, i) => i)
+if (round === 1) Object.freeze(a)
+if (round === 2) Object.defineProperty(a, 1, { value: "fixed", writable: false })
+let stored = 0
+for (let i = 0; i < a.length; i++) { a[i] = -i; stored++ }
+return [stored, a.join()]`,
+			"it is sealed, or takes no new elements": `
+const a = Array.from({ length: n }, (_, i) => i)
+if (round === 1) Object.seal(a)
+if (round === 2) Object.preventExtensions(a)
+let stored = 0
+for (let i = 0; i < a.length; i++) { a[i] = i % 2 === 0 ? "new" : -i; stored++ }
+return [stored, a.join(), Object.isSealed(a)]`,
+			"an element has a getter and a setter": `
+const a = Array.from({ length: n }, (_, i) => i)
+Object.defineProperty(a, 0, { get() { seen.push("got"); return "zero" }, set(to) { seen.push("set " + to) }, configurable: true })
+let found = 0
+for (let i = 0; i < a.length; i++) { if (a[i] === "zero") found++; a[i] = i + round }
+return [found, a.join()]`,
+			"it is no Array": `
+const count = (a) => { let found = 0; for (let i = 0; i < a.length; i++) if (a[i] === 1) found++; return found }
+class List extends Array {}
+const watched = new Proxy([1, 1], { get(target, key) { if (key !== "length") seen.push(String(key)); return target[key] } })
+return [count([1, 2, 1]), count(new Uint8Array([1, 1, 1, 1])), count("0101"), count({ length: 2, 0: 1, 1: 1 }),
+  count(watched), count(List.of(1, 3, 1)), (function () { return count(arguments) })(1, 1, 2), count([1])]`,
+			"it grew and shrank": `
+const a = []
+for (let i = 0; i < n; i++) a.push(i % 3)
+for (let i = 0; i < round; i++) a.pop()
+a.unshift(1)
+a.shift()
+a.splice(1, 1, 1, 1)
+let ones = 0
+for (let i = 0; i < a.length; i++) { if (a[i] === 1) ones++; a[i] = 1 }
+return [ones, a.join()]`,
+		}),
+		360_000,
+	);
+
+	test(
+		"a loop over an Array leaves and is entered again",
+		agrees({
+			"a loop leaves in the middle and comes back": `
+const a = Array.from({ length: n }, (_, i) => i * 3)
+let found = -1, numbers = 0
+for (let i = 0; i < a.length; i++) { if (a[i] === round * 9) { found = i; break } }
+for (let i = 0; i < a.length; i++) { if (a[i] === 3) continue; if (typeof a[i] === "number") numbers++ }
+return [found, numbers]`,
+			"an inner loop runs again for every row": `
+const rows = Array.from({ length: n }, (_, y) => Array.from({ length: y % 5 }, (_, x) => x === y % 3))
+if (round === 1 && n > 2) delete rows[2][0]
+if (round === 2 && n > 3) rows[3] = "true"
+let set = 0
+for (let y = 0; y < rows.length; y++) {
+  const row = rows[y]
+  for (let x = 0; x < row.length; x++) if (row[x]) set++
+}
+return set`,
+			"a loop counts down": `
+const a = Array.from({ length: n }, (_, i) => i % 4)
+let zeros = 0, mirrored = 0
+for (let i = a.length; i-- > 0;) { if (a[i] === 0) zeros++; if (a[a.length - 1 - i] === a[i]) mirrored++ }
+return [zeros, mirrored]`,
+			"a loop under a handler leaves for it with what it had": `
+const a = Array.from({ length: n + 2 }, (_, i) => i + 1)
+a[n] = { valueOf() { throw new RangeError("stop") } }
+let sum = 0, at = -1
+try { for (let i = 0; i < a.length; i++) { at = i; sum += a[i] } } catch (error) { return [error.message, sum, at] }
+return [sum, at]`,
+		}),
+		360_000,
+	);
+
+	test(
+		"for-of gives what the iterator of an Array would",
+		agrees({
+			"elements of every type come in order": `
+const a = Array.from({ length: n }, (_, i) => [i, -0, 0 / 0, "s" + i, null, undefined, { i }, [i], 10n, i % 2 === 0, i + 0.5][i % 11])
+let numbers = 0, strings = 0, nullish = 0, same = 0, last = "none"
+for (const each of a) {
+  if (typeof each === "number") numbers++
+  if (typeof each === "string") strings++
+  if (each == null) nullish++
+  if (each === 1) same++
+  last = each
+}
+return [numbers, strings, nullish, same, typeof last === "object" ? JSON.stringify(last) : text(last)]`,
+			"Numbers are added up": `
+const a = Array.from({ length: n }, (_, i) => [i, -0, 2 ** 31 + i, 0.5, -(2 ** 53), 4294967295][i % 6])
+let sum = 0, zero = -0
+for (const each of a) sum += each
+for (const each of a) zero += each * 0
+return [sum, text(zero)]`,
+			"objects that for-of gave stay alive": `
+const items = Array.from({ length: n }, (_, i) => ({ i }))
+let last
+for (const each of items) last = each
+items.length = 0
+const later = Array.from({ length: 64 }, (_, i) => ({ later: i }))
+return [last === undefined ? "none" : last.i, later.length]`,
+			"the Array changes on the way": `
+const run = (change) => {
+  const a = Array.from({ length: n + 3 }, (_, i) => i + 1)
+  let changes = 0
+  a[1] = { valueOf() { if (changes++ === 0) change(a); return 100 } }
+  let sum = 0, turns = 0
+  for (const each of a) { sum += each; turns++ }
+  return [sum, turns, a.length].join("/")
+}
+return [
+  run((a) => a.push(7, 8)),
+  run((a) => { a.length = 2 }),
+  run((a) => { delete a[2] }),
+  run((a) => { a[n + 9] = 9 }),
+  run((a) => Object.defineProperty(a, 2, { get() { seen.push("get"); return 1000 } })),
+  run((a) => a.reverse()),
+  run((a) => { a.shift(); a.unshift(50, 60) }),
+].join()`,
+			"what an element throws ends it there": `
+const a = Array.from({ length: n + 4 }, (_, i) => i)
+a[1] = { valueOf() { seen.push("first"); return 10 } }
+a[2] = { valueOf() { throw new RangeError("stop") } }
+a[3] = { valueOf() { seen.push("never"); return 10 } }
+let sum = 0
+for (const each of a) sum += each
+return sum`,
+			"what it goes over is no plain Array": `
+const count = (a) => { let found = 0, last = "none"; for (const each of a) { if (each === 2) found++; last = each } return found + ":" + text(last) }
+const plain = () => Array.from({ length: n }, (_, i) => i)
+class Own extends Array { *[Symbol.iterator]() { yield 2; yield 2 } }
+const own = plain()
+own[Symbol.iterator] = function* () { yield "own" }
+const holes = [...plain(), 0, 1, 2]
+delete holes[1]
+const inherited = [0, , 5]
+Object.setPrototypeOf(inherited, Object.assign(Object.create(Array.prototype), { 1: 2 }))
+const named = plain()
+named.name = 2
+const moved = plain()
+Object.setPrototypeOf(moved, { __proto__: Array.prototype })
+const all = [
+  plain(), new Uint8Array(n).fill(2), "2".repeat(n), new Set([1, 2, n]), new Map([[n, 2]]).values(), Own.from([1, 2, 3]),
+  own, holes, inherited, named, moved, Object.freeze(plain()), (function* () { yield 2; yield n })(), plain(),
+]
+const found = []
+for (let i = 0; i < all.length; i++) found.push(count(all[i]))
+return found.join()`,
+			"it is left early and entered again": `
+const first = (a, wanted) => { for (const each of a) if (each === wanted) return each; return "none" }
+const before = (a, stop) => { let turns = 0; for (const each of a) { if (each === stop) break; turns++ } return turns }
+const pairs = (a) => { let same = 0; for (const one of a) for (const other of a) if (one === other) same++; return same }
+const others = (a) => { let found = 0; for (const each of a) { if (each === 1) continue; found++ } return found }
+const twice = (a) => { let found = 0; for (const each of a) if (each === 0) found++; for (const each of a) if (each === 0) found += 10; return found }
+const a = Array.from({ length: n }, (_, i) => i % 3)
+const now = [a, new Uint8Array(a), a.join("")][round]
+return [first(a, 2), first(now, 7), before(a, 2), before(now, 2), pairs(a), pairs(now), others(a), others(now), twice(a), twice(now)]`,
+		}),
+		360_000,
+	);
+});
 
 describe.skipIf(!buildsNative)(
 	"a loop that computes with values of unknown types",

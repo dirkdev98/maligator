@@ -153,7 +153,7 @@ export function expectedStore(
 			? undefined
 			: { value, kind };
 	}
-	if (op === Op.ViewWrite) {
+	if (op === Op.ViewWrite && ir.a[index]! >= 0) {
 		const first = ir.b[index]!;
 		const value = ir.operands[first + 2]!;
 		return value === ir.operands[first] || value === ir.operands[first + 1]

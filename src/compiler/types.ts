@@ -2136,8 +2136,15 @@ function resultCertain(ir: FamilyIr, call: number): boolean {
  */
 export function speculatesResult(ir: FamilyIr, index: number): boolean {
 	const op = ir.op[index];
-	// A store at a base leaves for the other version as a read does, with nothing to give.
-	if (op === Op.MathCall || op === Op.ViewWrite || op === Op.GuessNumber) return true;
+	// An access that finds no element at its base leaves for the other version, whatever
+	// the element is expected to be.
+	if (
+		op === Op.MathCall ||
+		op === Op.ViewRead ||
+		op === Op.ViewWrite ||
+		op === Op.GuessNumber
+	)
+		return true;
 	// The length of what an `IsView` held for is a Number in every version.
 	if (op === Op.ViewLength) return false;
 	if (isRead(op!)) return expectedRange(ir, index) !== undefined;

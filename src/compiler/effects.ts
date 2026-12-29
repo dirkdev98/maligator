@@ -65,8 +65,9 @@ const OPERATIONS = (() => {
 		Op.Element,
 		Op.Restore,
 		Op.ResumeMode,
-		// Whether a buffer has its memory, and where, is state that only a call changes.
+		// Where an array has its elements, and how many, is state that a call or a store changes.
 		Op.IsView,
+		Op.IsCursor,
 		Op.ViewBase,
 		Op.ViewLength,
 	])
@@ -209,6 +210,7 @@ const OPERATIONS = (() => {
 				Op.IsCallee,
 				Op.TypeofIs,
 				Op.IsView,
+				Op.IsCursor,
 			],
 		],
 		[Type.undefined, [Op.Undefined, Op.ModuleInitialize, Op.ModuleAssign]],

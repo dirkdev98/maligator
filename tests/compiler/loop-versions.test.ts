@@ -7,8 +7,8 @@ const count = (ir: FamilyIr, ...ops: ReadonlyArray<number>) =>
 	ir.op.filter((op) => ops.includes(op)).length;
 
 /** How many loops of `use` got a fast version, by the guards that lead to one. */
-function versions(source: string): number {
-	const { ir } = planUse({ "main.js": source });
+function versions(source: string, options?: Parameters<typeof planUse>[1]): number {
+	const { ir } = planUse({ "main.js": source }, options);
 	return new Set(
 		Array.from(ir.op.keys())
 			.filter((index) => ir.op[index] === Op.ViewBase)
@@ -31,6 +31,49 @@ test.each<readonly [string, source: string]>([
 	["stores what may be a Number", filled("a[i] = given")],
 	["compares with what may be a Number", filled("if (i < given) a[i] = 1")],
 	["adds to what may be a Number", filled("sum += a[i]", "let sum = given")],
+	[
+		"stores where a handler outside it catches",
+		filled("try { a[i] = i } catch { return i }"),
+	],
+	[
+		"counts the elements of an Array that are a value",
+		`export function use(a, given) {
+	let found = 0
+	for (let i = 0; i < a.length; i++) if (a[i] === given) found++
+	return found
+}`,
+	],
+	[
+		"adds up what an Array holds",
+		`export function use(a) {
+	let sum = 0
+	for (let i = 0; i < a.length; i++) sum += a[i]
+	return sum
+}`,
+	],
+	[
+		"copies an Array up to a limit",
+		`export function use(from, to, n) {
+	for (let i = 0; i < n; i++) to[i] = from[i]
+	return to
+}`,
+	],
+	[
+		"adds up what for-of gives of an Array",
+		`export function use(a) {
+	let sum = 0
+	for (const each of a) sum += each
+	return sum
+}`,
+	],
+	[
+		"leaves for-of with the element it stopped at",
+		`export function use(a, given) {
+	let found
+	for (const each of a) if (each === given) { found = each; break }
+	return found
+}`,
+	],
 ])("a loop that only %s gets a fast version", (_, source) => {
 	expect(versions(source)).toBe(1);
 });
@@ -40,13 +83,35 @@ test.each<readonly [string, source: string]>([
 	["stores a string", filled('a[i] = "at " + i')],
 	["reads a property of what it was given", filled("a[i] = given.size")],
 	["reads another property of the array", filled("a[i] = a.byteLength")],
-	["catches what it throws", filled("try { a[i] = i } catch { return i }")],
+	["catches what it throws and goes on", filled("try { a[i] = i } catch { n-- }")],
 	[
-		"reads an array of an unknown kind",
+		"builds a string of what an Array holds",
 		`export function use(a) {
-	let sum = 0
-	for (let i = 0; i < a.length; i++) sum += a[i]
-	return sum
+	let text = ""
+	for (let i = 0; i < a.length; i++) text += a[i]
+	return text
+}`,
+	],
+	[
+		"stores to an Array where nothing says that the element is there",
+		`export function use(a) {
+	for (let i = 0; i < a.length; i++) a[i + 1] = a[i]
+	return a
+}`,
+	],
+	[
+		"calls a function with what for-of gives",
+		`export function use(a, given) {
+	for (const each of a) given(each)
+}`,
+	],
+	[
+		"reads the characters of a string",
+		`export function use(n) {
+	const text = String(n)
+	let ones = 0
+	for (let i = 0; i < text.length; i++) if (text[i] === "1") ones++
+	return ones
 }`,
 	],
 	[
@@ -67,6 +132,17 @@ test.each<readonly [string, source: string]>([
 	],
 ])("a loop that %s runs as it is", (_, source) => {
 	expect(versions(source)).toBe(0);
+});
+
+test("for-of gets a fast version only where no program can give iterators another end", () => {
+	const source = `export function use(a, given) {
+	let found = 0
+	for (const each of a) if (each === given) found++
+	return found
+}`;
+	expect([versions(source), versions(source, { mutablePrimordials: true })]).toEqual([
+		1, 0,
+	]);
 });
 
 test("the guard asks once whether a value from before the loop is a Number", () => {
