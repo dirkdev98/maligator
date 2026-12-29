@@ -9,7 +9,10 @@ import {
 	SHARED_CODE,
 } from "../../src/compiler/abi.ts";
 import { ElfTables } from "../../src/compiler/elf.ts";
-import { RUNTIME } from "../../src/compiler/runtime-operations.ts";
+import {
+	NATIVE_RUNTIME_ENTRIES,
+	RUNTIME,
+} from "../../src/compiler/runtime-operations.ts";
 import type { PackTarget } from "../../src/driver/pack.ts";
 import { compilerAbiAssertions } from "../../src/runtime-pack/compiler-abi.ts";
 
@@ -31,14 +34,18 @@ type CounterMode = "ordinary" | "private" | "poll";
 const isMachO = (target: PackTarget) => target === "aarch64-apple-darwin";
 const wrapped = (symbol: string, prefix: string) => symbol.replace("mal_poc_", prefix);
 
-/** What generated code calls for a helper, which for a dispatched call is the shared code before it. */
-const entriesOf = (helper: string) =>
-	[
-		helper,
-		keptEntry(helper, KEEP_GENERAL),
-		keptEntry(helper, KEEP_DOUBLE),
-		helper === HELPERS.callDispatched ? SHARED_CODE.dispatch : undefined,
-	].filter((symbol): symbol is string => symbol !== undefined);
+/** What generated code calls for a helper. `preserving` entries change no register that their caller keeps a value in. */
+const entriesOf = (helper: string): Array<{ symbol: string; preserving: boolean }> =>
+	helper === HELPERS.runtime
+		? [...NATIVE_RUNTIME_ENTRIES.keys()].map((symbol) => ({ symbol, preserving: false }))
+		: [
+				helper,
+				keptEntry(helper, KEEP_GENERAL),
+				keptEntry(helper, KEEP_DOUBLE),
+				helper === HELPERS.callDispatched ? SHARED_CODE.dispatch : undefined,
+			]
+				.filter((symbol): symbol is string => symbol !== undefined)
+				.map((symbol) => ({ symbol, preserving: symbol !== helper }));
 
 function machSymbolNames(object: Uint8Array): Uint8Array {
 	const view = new DataView(object.buffer, object.byteOffset, object.byteLength);
@@ -77,7 +84,7 @@ export function redirectHelpers(
 						? "prv_poc_"
 						: "tst_poc_";
 			return entriesOf(symbol).map((entry) => {
-				const name = macho ? entry : entry.slice(1);
+				const name = macho ? entry.symbol : entry.symbol.slice(1);
 				return [name, Buffer.from(wrapped(name, prefix))] as const;
 			});
 		}),
@@ -154,9 +161,8 @@ export function helperCountObjects(directory: string, target: PackTarget): Array
 		[
 			".text",
 			...trampolines.flatMap(({ name, symbol: machSymbol, index, prefix }) =>
-				entriesOf(machSymbol).map((entrySymbol) => {
+				entriesOf(machSymbol).map(({ symbol: entrySymbol, preserving }) => {
 					const symbol = macho ? entrySymbol : entrySymbol.slice(1);
-					const preserving = entrySymbol !== machSymbol;
 					const entry = wrapped(symbol, prefix);
 					const offset = index * 8;
 					const machine = target === "x86_64-unknown-linux-gnu" ? "x64" : "arm64";
