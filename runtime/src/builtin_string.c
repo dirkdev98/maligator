@@ -482,6 +482,7 @@ static inline __attribute__((always_inline)) usize mal_builtin_string_find_pair(
 static usize mal_builtin_string_segment_find_pair(
     const MalStringSegment *segment, usize from, usize end, usize distance, c16 first, c16 anchor
 ) {
+    assert(from <= end && end <= segment->length && distance <= segment->length - end);
     if (segment->latin1) {
         if ((first | anchor) > 0xff) return end;
         return mal_builtin_string_find_pair(segment->latin1_units, true, from, end, distance, first, anchor);
@@ -489,14 +490,34 @@ static usize mal_builtin_string_segment_find_pair(
     return mal_builtin_string_find_pair(segment->utf16_units, false, from, end, distance, first, anchor);
 }
 
-// Finds a nonempty needle at or after `from`; returns the haystack length when absent.
-static usize mal_builtin_string_segment_find(
-    const MalStringSegment *haystack, usize from, const MalStringSegment *needle
+#define MAL_STRING_SEARCH_INLINE_UNITS 32u
+
+typedef struct MalBuiltinStringMatch {
+    usize offset;
+    bool resume_linear;
+} MalBuiltinStringMatch;
+
+// A leaf admits starts before limit; a start whose needle leaves this segment
+// moves to KMP. Bound attempted long verifications for the same linear guarantee.
+static MalBuiltinStringMatch mal_builtin_string_segment_find_range(
+    const MalStringSegment *haystack, usize from, usize limit, const MalStringSegment *needle
 ) {
-    if (needle->length > haystack->length) return haystack->length;
     c16 first = mal_string_segment_code_unit_at(needle, 0);
-    if (needle->length == 1) return mal_builtin_string_segment_find_unit(haystack, from, first);
+    if (needle->length == 1) {
+        return (MalBuiltinStringMatch) {.offset = mal_builtin_string_segment_find_unit(haystack, from, first)};
+    }
     usize last = needle->length - 1;
+    usize end = haystack->length < needle->length ? 0 : haystack->length - last;
+    if (end > limit) end = limit;
+    if (haystack->latin1 && limit - from >= 64) {
+        // The platform scanner skips a sparse first unit in much larger blocks.
+        if (first > 0xff) return (MalBuiltinStringMatch) {.offset = haystack->length};
+        const u8 *units = haystack->latin1_units;
+        const u8 *hit = memchr(units + from, (u8) first, limit - from);
+        if (hit == nullptr) return (MalBuiltinStringMatch) {.offset = haystack->length};
+        from = (usize) (hit - units);
+        if (from >= end) return (MalBuiltinStringMatch) {.offset = from, .resume_linear = true};
+    }
     usize anchor_index = last;
     c16 anchor = mal_string_segment_code_unit_at(needle, last);
     if (anchor == first) {
@@ -507,23 +528,44 @@ static usize mal_builtin_string_segment_find(
             anchor = unit;
         }
     }
-    usize end = haystack->length - last;
     usize verify_length = last - (anchor_index == last);
+    usize rejected = 0;
     while (from < end) {
-        usize candidate = mal_builtin_string_segment_find_pair(
-            haystack, from, end, anchor_index, first, anchor);
+        usize candidate =
+            mal_string_segment_code_unit_at(haystack, from) == first &&
+            mal_string_segment_code_unit_at(haystack, from + anchor_index) == anchor
+                ? from : mal_builtin_string_segment_find_pair(
+                    haystack, from + 1, end, anchor_index, first, anchor);
         if (candidate == end) break;
         MAL_PERF_ADD(string_search_memcmp_code_units, verify_length);
         if (verify_length == 0 ||
             mal_builtin_string_segments_equal(haystack, candidate + 1, needle, 1, verify_length)) {
-            return candidate;
+            return (MalBuiltinStringMatch) {.offset = candidate};
         }
         from = candidate + 1;
+        if (needle->length >= MAL_STRING_SEARCH_INLINE_UNITS && ++rejected == 4 && from < end) {
+            return (MalBuiltinStringMatch) {.offset = from, .resume_linear = true};
+        }
     }
-    return haystack->length;
+    if (end < limit) {
+        MalStringSegment starts = *haystack;
+        starts.length = limit;
+        usize first_partial = mal_builtin_string_segment_find_unit(&starts, from > end ? from : end, first);
+        if (first_partial < limit) {
+            return (MalBuiltinStringMatch) {.offset = first_partial, .resume_linear = true};
+        }
+    }
+    return (MalBuiltinStringMatch) {.offset = haystack->length};
 }
 
-#define MAL_STRING_SEARCH_INLINE_UNITS 32u
+static inline MalBuiltinStringMatch mal_builtin_string_segment_find(
+    const MalStringSegment *haystack, usize from, const MalStringSegment *needle
+) {
+    if (needle->length > haystack->length) return (MalBuiltinStringMatch) {.offset = haystack->length};
+    usize limit = haystack->length - needle->length + 1;
+    if (from >= limit) return (MalBuiltinStringMatch) {.offset = haystack->length};
+    return mal_builtin_string_segment_find_range(haystack, from, limit, needle);
+}
 
 typedef struct MalBuiltinStringSearch {
     MalStringIterator iterator;
@@ -656,6 +698,20 @@ static void mal_builtin_string_search_cursor_dispose(MalBuiltinStringSearch *cur
     if (cursor->prefix != cursor->inline_prefix) free(cursor->prefix);
 }
 
+static usize mal_builtin_string_find_flat(
+    const MalString *source, usize start, const MalStringSegment *haystack,
+    const MalString *search, const MalStringSegment *needle, usize from
+) {
+    MalBuiltinStringMatch match = mal_builtin_string_segment_find(haystack, from, needle);
+    if (!match.resume_linear) return match.offset;
+    MalBuiltinStringSearch cursor;
+    mal_builtin_string_search_cursor_init(&cursor, source, search, start + match.offset, false,
+        0, start + haystack->length);
+    i64 position = mal_builtin_string_search_cursor_next(&cursor);
+    mal_builtin_string_search_cursor_dispose(&cursor);
+    return position < 0 ? haystack->length : (usize) position - start;
+}
+
 typedef struct MalBuiltinStringCopyCursor {
     MalStringIterator iterator;
     MalStringSegment segment;
@@ -703,45 +759,6 @@ static c16 mal_builtin_string_copy_cursor_read(MalBuiltinStringCopyCursor *curso
     return mal_string_segment_code_unit_at(&cursor->segment, cursor->local++);
 }
 
-/**
- * Finds a needle of fewer than `MAL_STRING_SEARCH_INLINE_UNITS` units that starts at or after
- * `from`, where it still fits. Comparing the first and the last unit of eight starts at a time
- * leaves few to verify, however common the first unit is.
- */
-static i64 mal_builtin_string_find_latin1(
-    const u8 *units, usize from, usize length, const u8 *needle, usize needle_length
-) {
-    const u64 ones = UINT64_C(0x0101010101010101), tops = UINT64_C(0x8080808080808080);
-    const u64 first = ones * needle[0], last = ones * needle[needle_length - 1];
-    const u8 *ends = units + needle_length - 1;
-    usize starts = length - needle_length + 1;
-    usize position = from;
-    if (needle_length == 1 && starts - from > 32) {
-        const u8 *match = memchr(units + from, needle[0], starts - from);
-        return match == nullptr ? -1 : match - units;
-    }
-    while (position < starts && starts - from >= 8) {
-        // The last word looks at some starts again, which didn't match, and at none before `from`.
-        if (position + 8 > starts) position = starts - 8;
-        u64 head, tail;
-        memcpy(&head, units + position, sizeof(head));
-        memcpy(&tail, ends + position, sizeof(tail));
-        u64 difference = (head ^ first) | (tail ^ last);
-        // A borrow can flag a unit above a real match, so each one is verified in full.
-        for (u64 found = (difference - ones) & ~difference & tops; found != 0; found &= found - 1) {
-            usize start = position + ((usize) __builtin_ctzll(found) >> 3);
-            if (needle_length <= 16 ? mal_string_short_latin1_equal(units + start, needle, needle_length)
-                    : memcmp(units + start, needle, needle_length) == 0) return (i64) start;
-        }
-        position += 8;
-    }
-    for (; position < starts; position++) {
-        if (units[position] == needle[0] && ends[position] == needle[needle_length - 1] &&
-            memcmp(units + position, needle, needle_length) == 0) return (i64) position;
-    }
-    return -1;
-}
-
 // A nonempty needle that fits, where either string is UTF-16, a rope, or a long needle.
 static __attribute__((noinline)) i64 mal_builtin_string_find_leaves(
     const MalString *string, const MalString *search, usize from, usize length
@@ -774,27 +791,30 @@ static __attribute__((noinline)) i64 mal_builtin_string_find_leaves(
     usize offset = from;
     i64 result = -1;
     while (offset < end && (contiguous || mal_string_iterator_next(&iterator, &segment))) {
-        usize local = 0;
-        if (contiguous_needle && search_length <= segment.length) {
-            usize match = mal_builtin_string_segment_find(&segment, 0, &needle);
-            if (match != segment.length) {
-                result = (i64) (offset + match);
-                break;
-            }
-            local = segment.length - search_length + 1;
+        usize limit = end - offset < segment.length ? end - offset : segment.length;
+        MalBuiltinStringMatch match;
+        if (contiguous_needle) {
+            match = mal_builtin_string_segment_find_range(&segment, 0, limit, &needle);
+        } else {
+            // A segmented needle needs the linear cursor at the first possible start.
+            MalStringSegment starts = segment;
+            starts.length = limit;
+            usize candidate = mal_builtin_string_segment_find_unit(&starts, 0, first);
+            match = (MalBuiltinStringMatch) {
+                .offset = candidate == limit ? segment.length : candidate,
+                .resume_linear = true,
+            };
         }
-        // Only starts that span two leaves still need verification.
-        MalStringSegment candidates = segment;
-        if (candidates.length > end - offset) candidates.length = end - offset;
-        if (local < candidates.length) {
-            usize candidate = mal_builtin_string_segment_find_unit(&candidates, local, first);
-            if (candidate < candidates.length) {
+        if (match.offset != segment.length) {
+            if (match.resume_linear) {
                 MalBuiltinStringSearch cursor;
-                mal_builtin_string_search_cursor_init(&cursor, string, search, offset + candidate, false, 0, length);
+                mal_builtin_string_search_cursor_init(&cursor, string, search, offset + match.offset, false, 0, length);
                 result = mal_builtin_string_search_cursor_next(&cursor);
                 mal_builtin_string_search_cursor_dispose(&cursor);
-                break;
+            } else {
+                result = (i64) (offset + match.offset);
             }
+            break;
         }
         offset += segment.length;
     }
@@ -811,7 +831,10 @@ static i64 mal_builtin_string_find(const MalString *string, const MalString *sea
         const u8 *units = mal_string_contiguous_latin1(string);
         const u8 *needle_units = mal_string_contiguous_latin1(search);
         if (units != nullptr && needle_units != nullptr) {
-            return mal_builtin_string_find_latin1(units, from, length, needle_units, search_length);
+            MalStringSegment haystack = {.latin1 = true, .length = length, .latin1_units = units};
+            MalStringSegment needle = {.latin1 = true, .length = search_length, .latin1_units = needle_units};
+            usize match = mal_builtin_string_segment_find(&haystack, from, &needle).offset;
+            return match == length ? -1 : (i64) match;
         }
     }
     return mal_builtin_string_find_leaves(string, search, from, length);
@@ -3441,7 +3464,7 @@ full:
 // the pieces are created and the result array is allocated once at its exact length.
 static MalValue mal_builtin_string_split_flat(
     MalVm *vm, MalString *string, const MalStringSegment *subject,
-    const MalStringSegment *separator, u32 limit
+    const MalString *separator_string, const MalStringSegment *separator, u32 limit
 ) {
     usize length = subject->length;
     usize separator_length = separator->length;
@@ -3473,7 +3496,7 @@ static MalValue mal_builtin_string_split_flat(
             if (from == length) break;
             continue;
         }
-        usize match = mal_builtin_string_segment_find(subject, from, separator);
+        usize match = mal_builtin_string_find_flat(string, 0, subject, separator_string, separator, from);
         if (match == length) break;
         ends[match_count++] = (u32) match;
         from = match + separator_length;
@@ -3533,7 +3556,7 @@ static MalValue mal_builtin_string_prototype_split(MalVm *vm, MalValue this_valu
         if (mal_string_length(separator) != 0 &&
             mal_string_try_get_segment(subject, 0, mal_string_length(subject), &subject_units) &&
             mal_string_try_get_segment(separator, 0, mal_string_length(separator), &separator_units)) {
-            return mal_builtin_string_split_flat(vm, subject, &subject_units, &separator_units, limit);
+            return mal_builtin_string_split_flat(vm, subject, &subject_units, separator, &separator_units, limit);
         }
     }
     MalString *string = mal_builtin_string_this_to_string(vm, this_value);
@@ -3887,7 +3910,8 @@ static c16 mal_builtin_string_segment_aggregate(const MalStringSegment *segment,
 // encoding, so a removed match can leave a Latin-1 result.
 static MalValue mal_builtin_string_replace_flat(
     MalVm *vm, MalString *string, usize source_start, const MalStringSegment *subject,
-    const MalStringSegment *search, const MalStringSegment *replacement, bool all
+    const MalString *search_string, const MalStringSegment *search,
+    const MalStringSegment *replacement, bool all
 ) {
     usize length = subject->length;
     usize search_length = search->length;
@@ -3906,7 +3930,7 @@ static MalValue mal_builtin_string_replace_flat(
     } else {
         usize capacity = countof(inline_matches);
         for (usize from = 0;;) {
-            usize match = mal_builtin_string_segment_find(subject, from, search);
+            usize match = mal_builtin_string_find_flat(string, source_start, subject, search_string, search, from);
             if (match == length) break;
             if (match_count == capacity) {
                 capacity *= 2;
@@ -4011,7 +4035,7 @@ static bool mal_builtin_string_try_replace_flat(
         return false;
     }
     *out = mal_builtin_string_replace_flat(
-        vm, string, source_start, &subject_units, &search_units, &replacement_units, all);
+        vm, string, source_start, &subject_units, search, &search_units, &replacement_units, all);
     return true;
 }
 
@@ -4077,7 +4101,7 @@ static MalValue mal_builtin_string_replace_range_known(
     if (search_length != 0 && all) {
         usize from = (usize) first_match + search_length;
         MalStringSegment subject_units, search_units;
-        bool flat_matches = functional && search_length <= MAL_STRING_SEARCH_INLINE_UNITS &&
+        bool flat_matches = functional && search_length < MAL_STRING_SEARCH_INLINE_UNITS &&
             mal_string_try_get_segment(string, source_start, length, &subject_units) &&
             mal_string_try_get_segment(search, 0, search_length, &search_units);
         if (!flat_matches) {
@@ -4090,7 +4114,7 @@ static MalValue mal_builtin_string_replace_range_known(
             for (;;) {
                 usize match;
                 if (flat_matches) {
-                    match = mal_builtin_string_segment_find(&subject_units, from, &search_units);
+                    match = mal_builtin_string_segment_find(&subject_units, from, &search_units).offset;
                     if (match == length) break;
                     from = match + search_length;
                 } else {

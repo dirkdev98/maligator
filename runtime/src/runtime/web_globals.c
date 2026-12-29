@@ -778,9 +778,9 @@ static MalValue mal_web_btoa(
         mal_gc_unroot(&root);
         return mal_value_new_undefined();
     }
-    c16 scratch[MAL_STRING_CELL_CODE_UNITS];
+    c16 scratch[MAL_STRING_CELL_LATIN1_CODE_UNITS];
     MalTextBuffer output = {
-        .heap = &vm->heap, .data = scratch, .capacity = sizeof(scratch), .borrowed = true,
+        .heap = &vm->heap, .data = scratch, .capacity = countof(scratch), .borrowed = true,
     };
     if (mal_text_buffer_reserve(&output, out_len) == MAL_TEXT_BUFFER_OK) {
         output.length = mal_web_btoa_encode(str, output.data);
@@ -808,9 +808,9 @@ static MalValue mal_web_atob(
     MalRootSpan root;
     mal_gc_root(&root, &rooted, 1);
     usize capacity = mal_string_length(str) / 4 * 3 + 3;
-    c16 scratch[MAL_STRING_CELL_CODE_UNITS];
+    c16 scratch[MAL_STRING_CELL_LATIN1_CODE_UNITS];
     MalTextBuffer output = {
-        .heap = &vm->heap, .data = scratch, .capacity = sizeof(scratch), .borrowed = true,
+        .heap = &vm->heap, .data = scratch, .capacity = countof(scratch), .borrowed = true,
     };
     if (mal_text_buffer_reserve(&output, capacity) != MAL_TEXT_BUFFER_OK) {
         mal_gc_unroot(&root);

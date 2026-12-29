@@ -385,6 +385,59 @@ static bool short_rope_search_work_is_bounded(MalVm *vm) {
     return true;
 }
 
+static bool flat_near_matches_bound_split_and_replace(MalVm *vm) {
+    c16 units[4096];
+    c16 pattern[33];
+    MalValue roots[4] = {0};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    roots[2] = mal_value_from_string(mal_intrinsic_ascii(vm, "+"));
+    for (usize wide = 0; wide < 2; wide++) {
+        c16 repeat = wide ? 0x1234 : 'a';
+        for (usize length = 31; length <= countof(pattern); length++) {
+            for (usize i = 0; i < countof(units); i++) units[i] = repeat;
+            for (usize i = 0; i < length; i++) pattern[i] = repeat;
+            pattern[length / 3] = repeat + 1;
+            usize first = countof(units) - 2 * length;
+            memcpy(units + first, pattern, length * sizeof(c16));
+            memcpy(units + first + length, pattern, length * sizeof(c16));
+            roots[0] = mal_value_from_string(mal_string_new_copy(&vm->heap, units, countof(units)));
+            roots[1] = mal_value_from_string(mal_string_new_copy(&vm->heap, pattern, length));
+
+            MalValue args[] = {roots[1], mal_value_from_i32(2)};
+            mal_perf_stats_reset();
+            roots[3] = mal_builtin_string_split_direct(vm, roots[0], args, countof(args));
+            CHECK(vm->completion.kind != MAL_COMPLETION_THROW);
+            MalArrayObject *pieces = mal_value_to_array_object(roots[3]);
+            MalValue piece;
+            CHECK(mal_array_object_length(pieces) == 2);
+            CHECK(mal_array_object_dense_get(pieces, 0, &piece));
+            CHECK(mal_string_length(mal_value_to_string(piece)) == first);
+            CHECK(mal_array_object_dense_get(pieces, 1, &piece));
+            CHECK(mal_string_length(mal_value_to_string(piece)) == 0);
+#if MAL_PERF_STATS
+            if (length >= 32) CHECK(mal_perf_stats.string_search_linear_comparisons +
+                mal_perf_stats.string_search_memcmp_code_units <= 4 * (countof(units) + length));
+#endif
+
+            mal_perf_stats_reset();
+            roots[3] = mal_builtin_string_replace_known(vm, mal_value_to_string(roots[0]),
+                mal_value_to_string(roots[1]), roots[2], true);
+            CHECK(vm->completion.kind != MAL_COMPLETION_THROW);
+            MalString *replaced = mal_value_to_string(roots[3]);
+            CHECK(mal_string_length(replaced) == first + 2);
+            CHECK(mal_string_code_unit_at(replaced, first) == '+');
+            CHECK(mal_string_code_unit_at(replaced, first + 1) == '+');
+#if MAL_PERF_STATS
+            if (length >= 32) CHECK(mal_perf_stats.string_search_linear_comparisons +
+                mal_perf_stats.string_search_memcmp_code_units <= 4 * (countof(units) + length));
+#endif
+        }
+    }
+    mal_gc_unroot(&root);
+    return true;
+}
+
 static usize replacement_calls;
 static usize replacement_throw_at;
 
@@ -700,6 +753,7 @@ int main(void) {
     bool passed = numeric_parsers_respect_rope_windows(&vm) && search_matches_reference(&vm) && bounded_windows_match_reference(&vm) && reverse_windows_do_not_scan_prefix(&vm) && trim_windows_preserve_sources(&vm) && substr_windows_keep_relative_count(&vm) && compact_single_unit_search(&vm)
         && long_prefix_work_is_bounded(&vm)
         && short_rope_search_work_is_bounded(&vm)
+        && flat_near_matches_bound_split_and_replace(&vm)
         && split_and_replace_keep_sequential_state(&vm)
         && compact_builtin_outputs_preserve_sources(&vm)
         && compact_result_boundaries_and_concat_growth(&vm)
