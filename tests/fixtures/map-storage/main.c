@@ -437,6 +437,38 @@ static int check_empty_release(MalVm *vm) {
     return 0;
 }
 
+static int check_copy_young_value(MalVm *vm) {
+    MalValue roots[2] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
+    MalMapObject *source = mal_map_object_new(&vm->heap, nullptr);
+    roots[0] = mal_value_from_map_object(source);
+    MalMapObject *copy = mal_map_object_new(&vm->heap, nullptr);
+    roots[1] = mal_value_from_map_object(copy);
+    for (i32 key = 0; key < 8; key++) {
+        mal_map_object_set(source, mal_value_from_i32(key), mal_value_from_i32(key));
+    }
+    mal_gc_collect(vm);
+    CHECK(mal_heap_mark_is_old(mal_heap_mark_load(&copy->object.header)));
+    MalValue key = mal_value_from_i32(7);
+    mal_map_object_set(source, key, mal_value_from_array_object(
+        mal_intrinsic_new_dense_pair(vm, MAL_VALUE_TRUE, MAL_VALUE_NULL)));
+    mal_map_object_copy_entries(copy, source);
+    // Only the promoted copy now owns the young pair.
+    mal_map_object_clear(source);
+    vm->heap.next_gc_at = 1;
+    mal_gc_poll = true;
+    mal_gc_safepoint(vm);
+    MalValue pair = mal_map_object_get(copy, key);
+    CHECK(mal_value_is_array_object(pair));
+    MalValue first;
+    MalValue second;
+    CHECK(mal_array_object_dense_pair(mal_value_to_array_object(pair), &first, &second));
+    CHECK(first == MAL_VALUE_TRUE && second == MAL_VALUE_NULL);
+    mal_gc_unroot(&span);
+    return 0;
+}
+
 int main(void) {
     // Every value here is rooted explicitly; stale C locals must not retain cells.
     mal_gc_test_precise_stack_roots = true;
@@ -444,6 +476,7 @@ int main(void) {
     mal_vm_init(&vm, &mal_runtime_image);
     vm.heap.next_gc_at = SIZE_MAX;
     if (check_clear_during_mark(&vm) || check_storage(&vm) || check_transitions(&vm) || check_value_tombstones(&vm) || check_gc(&vm) || check_borrowed_keys(&vm) || check_empty_release(&vm) || check_iterator_pin_lifetime(&vm)) return 1;
+    if (check_copy_young_value(&vm)) return 1;
     mal_vm_free(&vm);
     puts("map-storage ABI PASS");
     return 0;

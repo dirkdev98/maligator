@@ -143,6 +143,54 @@ check(
 	"constructor consumes Map entries",
 );
 
+const copyKeys = Array.from({ length: 19 }, (_, index) => ({ index }));
+const copySource = new Map(copyKeys.map((key) => [key, { payload: key.index }]));
+class CollectingMap extends Map {
+	get set() {
+		collect();
+		copySource.set(copyKeys[0], { payload: -1 });
+		return Map.prototype.set;
+	}
+}
+const copyFromMap = new CollectingMap(copySource);
+copySource.clear();
+collect();
+check(
+	[...copyFromMap].every(
+		([key, value], index) =>
+			key === copyKeys[index] && value.payload === (index === 0 ? -1 : index),
+	) && copyFromMap.size === copyKeys.length,
+	"Map copy keeps its own ordered entries after a collecting adder lookup",
+);
+
+class SeededMap extends Map {
+	get set() {
+		Map.prototype.set.call(this, "seed", 7);
+		return Map.prototype.set;
+	}
+}
+const seededMap = new SeededMap(
+	new Map([
+		["source", 8],
+		["seed", 9],
+	]),
+);
+check(
+	JSON.stringify([...seededMap]) === '[["seed",9],["source",8]]',
+	"Map copy preserves entries inserted by the adder getter",
+);
+
+const gappedSource = new Map(Array.from({ length: 8 }, (_, key) => [key, key * 3]));
+const pinnedKeys = gappedSource.keys();
+pinnedKeys.next();
+gappedSource.delete(1);
+gappedSource.delete(3);
+const copiedGaps = new Map(gappedSource);
+check(
+	[...copiedGaps.keys()].join(",") === "0,2,4,5,6,7" && pinnedKeys.next().value === 2,
+	"Map copy skips pinned deletions without moving the source cursor",
+);
+
 const cloneSource = new Map();
 const cloneKey = {};
 Object.defineProperty(cloneKey, "marker", {

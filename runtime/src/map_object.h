@@ -42,6 +42,8 @@ bool mal_map_object_delete_canonical(MalMapObject *map, MalValue key);
 usize mal_map_object_size(const MalMapObject *map);
 void mal_map_object_clear(MalMapObject *map);
 void mal_map_object_compact(MalMapObject *map);
+// Copies canonical entries while the caller proves that neither iterator nor adder runs code.
+void mal_map_object_copy_entries(MalMapObject *map, const MalMapObject *source);
 
 // One-based order handles survive growth/widening; pin across mutations that may compact. Zero is absent.
 u32 mal_map_object_find_canonical(const MalMapObject *map, MalValue key);

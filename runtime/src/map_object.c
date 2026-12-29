@@ -1167,6 +1167,67 @@ bool mal_map_object_reserve(MalMapObject *map, usize desired_size) {
     return true;
 }
 
+/*
+ * A compact source's buckets already refer to the correct insertion-order rows.
+ * Carry over the index without looking at any key. The new descriptor owns its
+ * buffers and starts without a pin or an entry hint.
+ */
+static void mal_map_copy_dense_storage(MalMapObject *map, const MalMapStorage *source) {
+    MalMapStorage *storage = mal_map_object_storage(map);
+    u32 count = source->count;
+    if (source->payload == nullptr) {
+        memcpy(storage->small, source->small, count * sizeof(MalValue));
+        memcpy(storage->small_values, source->small_values, count * sizeof(MalValue));
+    } else {
+        u32 capacity;
+        if (!mal_map_capacity(count, MAL_MAP_SMALL_CAPACITY, &capacity)) abort();
+        usize bytes = capacity * mal_map_row_width(source->domain);
+        MAL_PERF_ADD(map_storage_payload_bytes, bytes);
+        storage->payload = mal_heap_alloc_raw_profiled(
+            mal_gc_current_heap(), bytes, MAL_PROFILE_ALLOCATION_FAMILY_COLLECTION);
+        if (source->domain == MAL_MAP_KEYS_INT32) {
+            storage->int32_values = (MalValue *) ((u8 *) storage->payload + capacity * sizeof(i32));
+            memcpy(storage->payload, source->payload, count * sizeof(i32));
+            memcpy(storage->int32_values, source->int32_values, count * sizeof(MalValue));
+        } else {
+            memcpy(storage->payload, source->payload, count * sizeof(MalMapPair));
+        }
+        bytes = mal_hash_index_bytes(source->slot_capacity);
+        MAL_PERF_ADD(map_storage_index_bytes, bytes);
+        storage->slots = mal_heap_alloc_raw_profiled(
+            mal_gc_current_heap(), bytes, MAL_PROFILE_ALLOCATION_FAMILY_COLLECTION);
+        memcpy(storage->slots, source->slots, bytes);
+        storage->capacity = capacity;
+        storage->slot_capacity = source->slot_capacity;
+    }
+    storage->domain = source->domain;
+    storage->count = storage->size = count;
+    // The adder lookup could have promoted the destination before these edges existed.
+    mal_gc_remember_if_old(&map->object.header);
+    mal_perf_collection_mutation(map);
+}
+
+void mal_map_object_copy_entries(MalMapObject *map, const MalMapObject *source) {
+    const MalMapStorage *entries = source->entries;
+    if (entries == nullptr || entries->size == 0) return;
+    u32 slots;
+    if (map->entries == nullptr && entries->count == entries->size &&
+        mal_map_slot_capacity(entries->size, &slots) && entries->slot_capacity <= slots) {
+        mal_map_copy_dense_storage(map, entries);
+        return;
+    }
+
+    (void) mal_map_object_reserve(map, entries->size);
+    MalMapIter iter;
+    mal_map_iter_init(&iter, source->entries);
+    MalValue key;
+    MalValue value;
+    while (mal_map_iter_next(&iter, &key, &value)) {
+        mal_perf_collection_iteration_step(source);
+        mal_map_object_set_canonical(map, key, value);
+    }
+}
+
 void mal_map_iter_init(MalMapIter *iter, MalMapStorage *storage) {
     *iter = (MalMapIter) {.storage = storage};
 }

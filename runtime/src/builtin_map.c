@@ -152,6 +152,14 @@ static MalValue mal_builtin_map_construct(
         ret = roots[0];
         goto done;
     }
+    MalDeferredValuesCursor collection_cursor;
+    if (direct_map_adder && mal_value_is_map_object(args[0]) &&
+        mal_vm_deferred_iterable_values_begin_slow(vm, args[0], &collection_cursor)) {
+        record.iterator = args[0];
+        mal_map_object_copy_entries(map, mal_value_to_map_object(record.iterator));
+        ret = roots[0];
+        goto done;
+    }
     if (!mal_vm_get_iterator(vm, args[0], &record)) {
         goto done;
     }
