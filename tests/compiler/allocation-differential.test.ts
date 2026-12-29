@@ -824,6 +824,43 @@ for (let rounds = 0; rounds < 9; rounds++) console.log(edge(rounds));
 		);
 	});
 
+	test("integers agree that wrap around, are a uint32 or leave a remainder, also when an operand is none", async () => {
+		await agreeWithNode(
+			`
+const bytes = Uint8Array.from({ length: 64 }, (_, i) => i * 37);
+const words = Uint32Array.from({ length: 64 }, (_, i) => Math.imul(i + 1, 0x9e3779b1));
+const text = "The quick brown fox";
+const show = (value) => (Object.is(value, -0) ? "-0" : typeof value === "bigint" ? value + "n" : String(value));
+const hashes = {
+  signed(h, m) { for (let i = 0; i < 40; i++) h = (h * 31 + text.charCodeAt(i % 19)) | 0; return h },
+  unsigned(h, m) { for (let i = 0; i < 40; i++) h = ((h << 5) + h + bytes[i]) >>> 0; return h },
+  fnv(h, m) { for (let i = 0; i < 40; i++) h = Math.imul(h ^ bytes[i], 16777619) >>> 0; return h },
+  shifts(h, m) { let sum = 0; for (let i = 0; i < 40; i++) { h ^= h << 13; h ^= h >>> 17; h ^= h << 5; sum += h >>> 0 } return sum },
+  generator(h, m) { for (let i = 0; i < 40; i++) h = (h * 1664525 + 1013904223) >>> 0; return h },
+  inexact(h, m) { for (let i = 0; i < 40; i++) h = (h * 16777619 + 1) >>> 0; return h },
+  multiplied(h, m) { for (let i = 0; i < 40; i++) h = (h * 48271) % 2147483647; return h },
+  uint32Divisor(h, m) { for (let i = 0; i < 40; i++) h = (h * 69069 + 1) % 4294967296; return h },
+  signOfZero(h, m) { let last = 1; for (let i = -3; i < 3; i++) last = (i * 65536 * m) % 65536; return last },
+  divisor(h, m) { let sum = 0; for (let i = 1; i < 40; i++) sum = (sum + (h * i >>> 0)) % m; return sum },
+  words(h, m) { let sum = 0; for (let i = 0; i < 40; i++) { sum += words[i]; words[i] = words[i] * 3 + h } return sum + words[7] },
+  difference(h, m) { let sum = 0; for (let i = 0; i < 40; i++) sum = (sum - words[i] * 5 + (h >>> 0)) & -8; return sum },
+  counter(h, m) { let seen = 0; for (let i = 4294967290; i >>> 0 > 100; i++) seen = seen * 3 + i | 0; return seen },
+  choice(h, m) { let x = 0; for (let i = 0; i < 40; i++) x = (i & 1 ? h >>> 0 : 4294967296) - x | 0; return x },
+  mixed(h, m) { let x = 1; for (let i = 0; i < 9; i++) x = ((x * 33 + (i === 5 ? m : i)) ^ h) >>> 0; return x },
+};
+const objects = [{ valueOf() { console.log("asked"); return 77; } }, { valueOf: () => 5n }];
+for (const [name, hash] of Object.entries(hashes))
+  for (const [h, m] of [[5381, 7], [0, -1], [-1, 65521], [0x811c9dc5, 0], [4294967295, 2147483648], [0.5, 2.5], [-0, "9"], [1e300, NaN], [3n, 2n], [1, 2n], [objects[0], objects[0]], [1, objects[1]]]) {
+    let result;
+    try { result = show(hash(h, m)) } catch (error) { result = error.name }
+    console.log(name, result);
+  }
+`,
+			undefined,
+			[[]],
+		);
+	});
+
 	describe("array mutation and Math calls", () => {
 		test("push leaves a hole absent", async () => {
 			await agreeWithNode(

@@ -106,6 +106,7 @@ import {
 	movW,
 	movz,
 	msub,
+	mul,
 	msubW,
 	mvnW,
 	negsW,
@@ -665,6 +666,14 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(clz(index, index));
 		this.emit(subImm(TAG, bits, 1));
 		this.emit(and(bits, bits, TAG));
+	}
+
+	multiply64(to: General, a: General, b: General): void {
+		this.emit(mul(to, a, b));
+	}
+
+	signExtend64(to: General, from: General): void {
+		this.emit(sxtw(to, from));
 	}
 
 	shiftRight64(to: General, a: General, by: number): void {

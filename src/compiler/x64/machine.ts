@@ -508,6 +508,16 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.alu("and", 64, bits, TAG);
 	}
 
+	multiply64(to: number, a: number, b: number): void {
+		if (to === b) b = a;
+		else this.move64(to, a);
+		this.#asm.imul(64, to, b);
+	}
+
+	signExtend64(to: number, from: number): void {
+		this.#asm.movsxd(to, from);
+	}
+
 	shiftRight64(to: number, a: number, by: number): void {
 		this.move64(to, a);
 		if (by !== 0) this.#asm.shift("shr", 64, to, by);

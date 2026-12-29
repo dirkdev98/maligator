@@ -435,7 +435,7 @@ describe("the bounds of int32 values", () => {
 		analysis.finish();
 		const claims = ({ hazards, nonNegative }: typeof found) =>
 			[...int32.keys()]
-				.filter((index) => int32[index] === 1)
+				.filter((index) => int32[index] !== 0)
 				.flatMap((index) => [
 					...Object.entries(Hazard)
 						.filter(([, bit]) => (hazards[index]! & bit) === 0)
@@ -525,6 +525,23 @@ describe("the bounds of int32 values", () => {
 		const ir = family(`function f(go) { for (let ${loop}) go(i) }`);
 		expect(stepOverflows(ir)).toBe(leaves);
 	});
+
+	test.each([
+		["h = (h * 31 + (i & 255)) | 0", true],
+		["h = (h * 48271) % 2147483647", true],
+		["h = (h * 2097152 + (i & 255)) >>> 5", true],
+		["h = (h * 8388608 + (i & 255)) | 0", false],
+		["h = h * 31 + (i & 255)", false],
+	])(
+		"tell whether a product past an int32 is as good: %s, where a Number holds it exactly and only its low bits or a remainder count",
+		(step, exact) => {
+			const ir = family(
+				`function f(n) { let h = 7; for (let i = 0; i < n; i++) ${step}; return h }`,
+			);
+			const product = `${ir.op.indexOf(Op.Mul)} without overflow`;
+			expect(prove(ir).proven.includes(product)).toBe(exact);
+		},
+	);
 
 	test.each([
 		["a tangle of variables", TANGLED],

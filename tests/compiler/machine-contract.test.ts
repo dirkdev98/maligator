@@ -242,6 +242,7 @@ function contract(target: Target) {
 			) => add(`${name} ${desc}`, inputs, [[out, value]], clobbers, emit);
 			binary("add64", x + p, (m) => m.add64(out, a, b));
 			binary("sub64", x - p, (m) => m.sub64(out, a, b));
+			binary("multiply64", x * p, (m) => m.multiply64(out, a, b));
 			binary("and32", u32(x & p), (m) => m.and32(out, a, b));
 			binary("or32", u32(x | p), (m) => m.or32(out, a, b));
 			binary("xor32", u32(x ^ p), (m) => m.xor32(out, a, b));
@@ -511,6 +512,7 @@ function contract(target: Target) {
 			) => add(`${name} ${cx}`, input, [[to, value]], clobbers, emit);
 			unary("move32", u32(x), (m) => m.move32(to, from));
 			unary("move64", x, (m) => m.move64(to, from));
+			unary("signExtend64", i32(x), (m) => m.signExtend64(to, from));
 			unary("zero", 0n, (m) => m.zero(to));
 			unary("constant32", u32(x), (m) => m.constant32(to, Number(i32(x))));
 			unary("constant64", x, (m) => m.constant64(to, x));

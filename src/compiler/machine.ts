@@ -166,6 +166,7 @@ export interface Machine<Relocation = unknown> {
 	branchDoubleFalsy(a: Double, to: Label): void;
 
 	// Moves and constants
+	/** Clears the upper half of `to`, also when it is `from`. */
 	move32(to: General, from: General): void;
 	move64(to: General, from: General): void;
 	zero(to: General): void;
@@ -247,6 +248,10 @@ export interface Machine<Relocation = unknown> {
 	 * bit. `index` isn't `bits`. Clobbers TAG.
 	 */
 	takeLowestBit64(index: General, bits: General): void;
+	/** The low 64 bits of the product. */
+	multiply64(to: General, a: General, b: General): void;
+	/** The int32 in the low half of `from`, with its sign in the upper half. */
+	signExtend64(to: General, from: General): void;
 	/** Shifts zeros in. */
 	shiftRight64(to: General, a: General, by: number): void;
 	and32(to: General, a: General, b: General): void;

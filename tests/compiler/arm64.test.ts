@@ -66,6 +66,7 @@ const ENCODINGS: ReadonlyArray<readonly [number, string]> = [
 	[A.sub(1, 2, 3), "sub x1, x2, x3"],
 	[A.sdivW(1, 2, 3), "sdiv w1, w2, w3"],
 	[A.msubW(4, 1, 3, 2), "msub w4, w1, w3, w2"],
+	[A.mul(1, 2, 3), "mul x1, x2, x3"],
 	[A.cset(0, A.Cond.LT), "cset w0, lt"],
 	[A.ldpPost(A.FP, A.LR, A.SP, 16), "ldp x29, x30, [sp], #0x10"],
 	[A.RET, "ret"],

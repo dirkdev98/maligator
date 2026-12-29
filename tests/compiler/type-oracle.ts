@@ -214,54 +214,152 @@ function readAsBits(ir: FamilyIr): ReadonlyArray<boolean> {
 		forEachValueOperand(ir, user, (value) => {
 			const store = expectedStore(ir, user);
 			const stored = store?.value === value && storesBits(store.kind);
-			if (!isBitwise(op) && op !== Op.BitNot && !stored) bits[value] = false;
+			if (!takesBits(ir, user) && !stored) bits[value] = false;
 		});
 	return bits;
 }
 
+const isImul = (ir: FamilyIr, index: number) =>
+	ir.op[index] === Op.BuiltinCall && BUILTINS[ir.a[index]!]!.name === "imul";
+const takesBits = (ir: FamilyIr, index: number) =>
+	isBitwise(ir.op[index]!) || ir.op[index] === Op.BitNot || isImul(ir, index);
+const isExact = (op: number) => op === Op.Add || op === Op.Sub || op === Op.Mul;
+
+/** What `inferInt32` says of a value that isn't kept as an int32, but as an int64. */
+const WIDE = 2;
+
 /**
- * The values `inferInt32` may speculate on, by removing values with another input until a
- * whole round removes none. `inferInt32` promises the same set while it follows only what
- * a loop removes late.
+ * Whether the exact result of `index`, past an int32 or not, is kept: when it and what is
+ * computed with it stay below 2 ** 53, and in the end only the bits or a remainder count.
+ */
+function widens(ir: FamilyIr, int32: Uint8Array, index: number): boolean {
+	const magnitude = (value: number): number => {
+		const [a, b] = [ir.a[value]!, ir.b[value]!];
+		const constant = (at: number) =>
+			ir.op[at] === Op.Number ? ir.constants[ir.a[at]!]! : undefined;
+		switch (ir.op[value]) {
+			case Op.Number:
+				return Math.abs(constant(value)!);
+			case Op.Phi:
+				return int32[value] === WIDE ? 2 ** 32 : 2 ** 31;
+			case Op.Add:
+			case Op.Sub:
+				return magnitude(a) + magnitude(b);
+			case Op.Mul:
+				return magnitude(a) * magnitude(b);
+			case Op.Mod:
+				return Math.abs(constant(b) ?? 2 ** 31);
+			case Op.ShiftRightUnsigned:
+				return 2 ** (32 - ((constant(b) ?? 0) & 31));
+			case Op.BitAnd: {
+				const mask = constant(b) ?? constant(a) ?? -1;
+				return mask < 0 ? 2 ** 31 : Math.min(mask, 2 ** 31);
+			}
+		}
+		return Math.max(...(expectedRange(ir, value) ?? [2 ** 31]).map(Math.abs));
+	};
+	const isTaken = (value: number): boolean => {
+		if (!isExact(ir.op[value]!) || magnitude(value) > 2 ** 53) return false;
+		let taken = true;
+		for (const [user, op] of ir.op.entries())
+			forEachValueOperand(ir, user, (operand) => {
+				if (operand !== value || takesBits(ir, user)) return;
+				const store = expectedStore(ir, user);
+				if (store?.value === value && storesBits(store.kind)) return;
+				taken &&= op === Op.Mod ? ir.b[user] !== value : isTaken(user);
+			});
+		return taken;
+	};
+	return isTaken(index);
+}
+
+/** Whether a phi can be past an int32 for this value, which its operation bounds then. */
+function isUint32(ir: FamilyIr, value: number): boolean {
+	const op = ir.op[value]!;
+	if (op === Op.Number) return Math.abs(ir.constants[ir.a[value]!]!) <= 2 ** 32;
+	return !isExact(op);
+}
+
+/** The values that are compared or name an element, also through a phi. */
+function counted(ir: FamilyIr): ReadonlyArray<boolean> {
+	const { phiStart, phiValues } = indexPhis(ir);
+	const found = Array.from(ir.op, () => false);
+	for (const [user, op] of ir.op.entries()) {
+		if (isComparison(op)) found[ir.a[user]!] = found[ir.b[user]!] = true;
+		else if (op === Op.GetElement || op === Op.SetElement || op === Op.SetElementSloppy)
+			found[ir.b[user]!] = true;
+		else if (op === Op.ViewRead || op === Op.ViewWrite)
+			found[ir.operands[ir.b[user]! + 1]!] = true;
+	}
+	const own = [...found];
+	for (const [phi, op] of ir.op.entries())
+		if (op === Op.Phi && own[phi]!)
+			for (const value of phiValues.subarray(phiStart[phi], phiStart[phi + 1]))
+				found[value] = true;
+	return found;
+}
+
+/**
+ * The values `inferInt32` may speculate on and how, by lowering values from an int32 to an
+ * int64 and from there to a double for what goes into them, until a whole round lowers none.
+ * `inferInt32` promises the same set while it follows only what a loop lowers late.
  */
 export function solvedInt32(ir: FamilyIr): Uint8Array {
 	const { phiStart, phiValues } = indexPhis(ir);
-	const inputs = (index: number): ReadonlyArray<number> => {
-		switch (ir.op[index]) {
-			case Op.Phi:
-				return [...phiValues.subarray(phiStart[index], phiStart[index + 1])];
-			case Op.Neg:
-			case Op.ToNumber:
-				return [ir.a[index]!];
-			case Op.Add:
-			case Op.Sub:
-			case Op.Mul:
-			case Op.Mod:
-				return [ir.a[index]!, ir.b[index]!];
-			default:
-				return [];
-		}
-	};
 	const bits = readAsBits(ir);
-	const int32 = Uint8Array.from(ir.op, (op, index) => {
+	const counts = counted(ir);
+	const seed = (op: number, index: number): number => {
 		const range = expectedRange(ir, index);
 		if (range !== undefined)
-			return range[1] <= INT32[1] || (range[1] === UINT32_MAX && bits[index]) ? 1 : 0;
-		if (op === Op.Number)
-			return Object.is(ir.constants[ir.a[index]!]! | 0, ir.constants[ir.a[index]!]!)
+			return range[1] <= INT32[1]
 				? 1
-				: 0;
+				: range[1] !== UINT32_MAX
+					? 0
+					: bits[index]
+						? 1
+						: WIDE;
+		if (op === Op.Number) {
+			const value = ir.constants[ir.a[index]!]!;
+			if (Object.is(value | 0, value)) return 1;
+			return Number.isSafeInteger(value) && !Object.is(value, -0) ? WIDE : 0;
+		}
+		if (op === Op.ShiftRightUnsigned) {
+			const by = ir.b[index]!;
+			const drops = ir.op[by] === Op.Number && (ir.constants[ir.a[by]!]! & 31) !== 0;
+			return drops || bits[index] || counts[index] ? 1 : WIDE;
+		}
 		const isLength = op === Op.Runtime && RUNTIME[ir.a[index]!]!.name === "arrayLoop";
-		return inputs(index).length > 0 || op === Op.BitNot || isBitwise(op) || isLength
-			? 1
-			: 0;
-	});
+		return takesBits(ir, index) || isLength || isDerived(op) ? 1 : 0;
+	};
+	const isDerived = (op: number) =>
+		isExact(op) || op === Op.Mod || op === Op.Neg || op === Op.ToNumber || op === Op.Phi;
+	const int32 = Uint8Array.from(ir.op, seed);
+	const derived = (index: number): number => {
+		const op = ir.op[index]!;
+		if (op === Op.Phi) {
+			const values = [...phiValues.subarray(phiStart[index], phiStart[index + 1])];
+			if (values.some((value) => int32[value] === 0)) return 0;
+			const wide = values.filter((value) => int32[value] === WIDE);
+			return wide.length === 0
+				? 1
+				: wide.every((value) => isUint32(ir, value))
+					? WIDE
+					: 0;
+		}
+		const [left, right] = [int32[ir.a[index]!]!, int32[ir.b[index]!]!];
+		if (op === Op.Neg || op === Op.ToNumber) return left === 1 ? 1 : 0;
+		if (left === 0 || right === 0) return 0;
+		if (op === Op.Mod)
+			return right === 1 ? 1 : ir.op[ir.b[index]!] === Op.Number ? WIDE : 0;
+		return left === 1 && right === 1 ? 1 : widens(ir, int32, index) ? WIDE : 0;
+	};
 	for (let changed = true; changed;) {
 		changed = false;
-		for (let index = 0; index < ir.length; index++) {
-			if (int32[index] === 0 || inputs(index).every((value) => int32[value] === 1))
-				continue;
-			int32[index] = 0;
+		for (const [index, op] of ir.op.entries()) {
+			if (int32[index] === 0 || !isDerived(op)) continue;
+			const kept = derived(index);
+			if (kept === int32[index]) continue;
+			int32[index] = kept;
 			changed = true;
 		}
 	}
@@ -270,6 +368,7 @@ export function solvedInt32(ir: FamilyIr): Uint8Array {
 
 type Bounds = readonly [low: number, high: number];
 const INT32: Bounds = [-(2 ** 31), 2 ** 31 - 1];
+const EXACT: Bounds = [-(2 ** 53), 2 ** 53];
 const UINT32_MAX = 2 ** 32 - 1;
 const NOTHING: Bounds = [Infinity, -Infinity];
 
@@ -330,9 +429,17 @@ export function solvedRanges(ir: FamilyIr, int32: Uint8Array): Int32Facts {
 	const { predecessorStart } = indexPredecessors(ir);
 	const block = blockOf(ir);
 	const tree = dominatorTree(ir);
+	/** What each result is limited to, with an exit for anything else. */
+	const limits = Array.from(ir.op, (op, index) =>
+		int32[index] === WIDE ||
+		(isExact(op) && int32[index] === 1 && widens(ir, int32, index))
+			? EXACT
+			: INT32,
+	);
 	const known: Array<Bounds> = Array.from(ir.op, () => NOTHING);
 	const bits = readAsBits(ir);
-	const isWrapped = (index: number, [, high]: Bounds) => high > INT32[1] && bits[index]!;
+	const isWrapped = (index: number, [, high]: Bounds) =>
+		int32[index] === 1 && high > INT32[1] && bits[index]!;
 	const facts: Array<{
 		value: number;
 		block: number;
@@ -347,7 +454,7 @@ export function solvedRanges(ir: FamilyIr, int32: Uint8Array): Int32Facts {
 		for (; ir.op[test] === Op.Not; test = ir.a[test]!) isNegated = !isNegated;
 		if (!isComparison(ir.op[test]!)) continue;
 		const [left, right] = [ir.a[test]!, ir.b[test]!];
-		if (int32[left] === 0 || int32[right] === 0) continue;
+		if (int32[left] !== 1 || int32[right] !== 1) continue;
 		for (const [way, relation] of relations(ir.op[test]!).entries()) {
 			const target = (way === 0) === isNegated ? ir.c[last]! : ir.b[last]!;
 			if (relation === undefined) continue;
@@ -363,6 +470,7 @@ export function solvedRanges(ir: FamilyIr, int32: Uint8Array): Int32Facts {
 		if (int32[value] === 0) return INT32;
 		let bounds = known[value]!;
 		if (bounds === NOTHING) return NOTHING;
+		if (takesBits(ir, at) && (bounds[0] < INT32[0] || bounds[1] > INT32[1])) return INT32;
 		for (const fact of facts) {
 			if (fact.value !== value) continue;
 			if (!dominates(tree, fact.block, block[at]!)) continue;
@@ -389,14 +497,14 @@ export function solvedRanges(ir: FamilyIr, int32: Uint8Array): Int32Facts {
 			bounds,
 			hazards:
 				hazards |
-				(bounds !== NOTHING && (bounds[0] < INT32[0] || bounds[1] > INT32[1])
-					? Hazard.overflow
-					: 0),
+				(within(bounds, limits[index]!).join() === bounds.join() ? 0 : Hazard.overflow),
 		});
 		if (op === Op.Number) {
 			const value = ir.constants[ir.a[index]!]!;
 			return result([value, value]);
 		}
+		if (op === Op.Phi && int32[index] === WIDE) return result([-(2 ** 32), 2 ** 32]);
+		if (isImul(ir, index)) return result(INT32);
 		if (op === Op.Phi) {
 			const entries = Array.from(
 				phiValues.subarray(phiStart[index], phiStart[index + 1]),
@@ -428,7 +536,8 @@ export function solvedRanges(ir: FamilyIr, int32: Uint8Array): Int32Facts {
 				return result([left[0] - right[1], left[1] - right[0]]);
 			case Op.Mul: {
 				const products = left.flatMap((one) => right.map((other) => one * other));
-				const negativeZero = (zero(left) && right[0] < 0) || (zero(right) && left[0] < 0);
+				const negativeZero =
+					!bits[index]! && ((zero(left) && right[0] < 0) || (zero(right) && left[0] < 0));
 				return result(
 					[Math.min(...products), Math.max(...products)],
 					negativeZero ? Hazard.negativeZero : 0,
@@ -451,13 +560,13 @@ export function solvedRanges(ir: FamilyIr, int32: Uint8Array): Int32Facts {
 		}
 	};
 
-	const tracked = [...int32.keys()].filter((index) => int32[index] === 1);
+	const tracked = [...int32.keys()].filter((index) => int32[index] !== 0);
 	const growth = new Uint32Array(ir.length);
 	for (let changed = true; changed;) {
 		changed = false;
 		for (const index of tracked) {
 			const before = known[index]!;
-			let after = hull([before, within(evaluate(index).bounds, INT32)]);
+			let after = hull([before, within(evaluate(index).bounds, limits[index]!)]);
 			if (after[0] === before[0] && after[1] === before[1]) continue;
 			if (ir.op[index] === Op.Phi && before !== NOTHING && ++growth[index]! > 2)
 				after = [
@@ -469,16 +578,17 @@ export function solvedRanges(ir: FamilyIr, int32: Uint8Array): Int32Facts {
 		}
 	}
 	for (let round = 0; round < 2; round++)
-		for (const index of tracked) known[index] = within(evaluate(index).bounds, INT32);
+		for (const index of tracked)
+			known[index] = within(evaluate(index).bounds, limits[index]!);
 	return {
 		hazards: Uint8Array.from(ir.op, (_, index) =>
-			int32[index] === 1 ? evaluate(index).hazards : 0,
+			int32[index] === 0 ? 0 : evaluate(index).hazards,
 		),
 		nonNegative: Uint8Array.from(ir.op, (_, index) =>
-			int32[index] === 1 && known[index]![0] >= 0 ? 1 : 0,
+			int32[index] !== 0 && known[index]![0] >= 0 ? 1 : 0,
 		),
 		wrapped: Uint8Array.from(ir.op, (_, index) => {
-			if (int32[index] === 0 || !bits[index]) return 0;
+			if (int32[index] !== 1 || !bits[index]) return 0;
 			const range = expectedRange(ir, index);
 			if (range !== undefined) return range[1] > INT32[1] ? 1 : 0;
 			if (ir.op[index] !== Op.ShiftRightUnsigned) return 0;
@@ -486,6 +596,12 @@ export function solvedRanges(ir: FamilyIr, int32: Uint8Array): Int32Facts {
 			const right = read(ir.b[index]!, index);
 			if (left === NOTHING || right === NOTHING) return 0;
 			return bitwise(Op.ShiftRightUnsigned, left, right)[1] > INT32[1] ? 1 : 0;
+		}),
+		wide: Uint8Array.from(ir.op, (op, index) => {
+			const [low, high] = known[index]!;
+			return op !== Op.Number && low <= high && (low < INT32[0] || high > INT32[1])
+				? 1
+				: 0;
 		}),
 	};
 }

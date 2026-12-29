@@ -1408,7 +1408,8 @@ test.each([
 			Buffer.compare(analysis.types, solvedTypes(ir)) === 0 &&
 			Buffer.compare(int32, solvedInt32(ir)) === 0 &&
 			Buffer.compare(ranges.hazards, solved.hazards) === 0 &&
-			Buffer.compare(ranges.nonNegative, solved.nonNegative) === 0;
+			Buffer.compare(ranges.nonNegative, solved.nonNegative) === 0 &&
+			Buffer.compare(ranges.wide, solved.wide) === 0;
 		expect(agree, ir.name).toBe(true);
 	};
 	for (const [at, ir] of irs.entries()) {

@@ -189,6 +189,11 @@ export function smull(d: Register, n: Register, m: Register): number {
 	return (0x9b207c00 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
 }
 
+/** MUL x<d>, x<n>, x<m> */
+export function mul(d: Register, n: Register, m: Register): number {
+	return (0x9b007c00 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
 /** CMP x<n>, w<m>, SXTW: equal when x<n> is the sign extension of its low word. */
 export function cmpSxtw(n: Register, m: Register): number {
 	return (0xeb20c01f | (register(m) << 16) | (register(n) << 5)) >>> 0;

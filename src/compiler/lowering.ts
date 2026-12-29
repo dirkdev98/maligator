@@ -258,6 +258,7 @@ import type { MachineFunction, Target } from "./target.ts";
 import {
 	Hazard,
 	guessesResults,
+	Integer,
 	isInt32Operator,
 	kindsIn,
 	leastCounts,
@@ -406,6 +407,8 @@ const BOXED = 0;
 const DOUBLE = 1;
 /** An int32 in the low half of a general register or slot; the high half is unspecified. */
 const INT32 = 2;
+/** An integer that a double holds exactly and that isn't -0, as an int64. */
+const WIDE = 3;
 
 const SHIFTS: Readonly<Record<number, Shift | undefined>> = {
 	[Op.ShiftLeft]: "left",
@@ -517,15 +520,18 @@ interface Plan {
 	 */
 	readonly guesses: boolean;
 	readonly types: Uint8Array;
-	/** Values speculated to stay int32; the code exits when one does not. */
-	readonly int32: Uint8Array;
+	/**
+	 * How `Integer` has each value: speculated to stay int32, where the code exits when one
+	 * does not, or wide.
+	 */
+	readonly integers: Uint8Array;
 	/** The `Hazard` exits each int32 operation needs. */
 	readonly hazards: Uint8Array;
 	/** Int32 values that are never negative. */
 	readonly nonNegative: Uint8Array;
 	/** `Int32Facts.wrapped`, or all zero. */
 	readonly wrapped: Uint8Array;
-	/** `INT32` for a speculated int32, `DOUBLE` for an unboxed Number, else `BOXED`. */
+	/** `INT32` or `WIDE` for an integer, `DOUBLE` for another unboxed Number, else `BOXED`. */
 	readonly rep: Uint8Array;
 	/** Per value: a general register, `DOUBLE_BASE` + a double register, or a sentinel. */
 	readonly location: Int16Array;
@@ -560,10 +566,12 @@ function int32OperandsInline(
 	ir: FamilyIr,
 	index: number,
 	kindsOf: (value: number) => number,
-	int32: Uint8Array,
+	integers: Uint8Array,
 ): boolean {
 	const inline = (value: number) =>
-		isConstant(ir.op[value]!) || int32[value] === 1 || kindsOf(value) === Type.number;
+		isConstant(ir.op[value]!) ||
+		integers[value] !== Integer.none ||
+		kindsOf(value) === Type.number;
 	return inline(ir.a[index]!) && (ir.op[index] === Op.BitNot || inline(ir.b[index]!));
 }
 
@@ -879,20 +887,33 @@ function planVersions(
 	const count = ir.length;
 	const { analysis } = body;
 	const types = analysis.speculativeTypes;
-	const int32 = analysis.int32(optional);
-	const { hazards: exits, nonNegative, wrapped } = analysis.ranges(optional);
+	const kept = analysis.int32(optional);
+	const { hazards: exits, nonNegative, wrapped, wide } = analysis.ranges(optional);
+	const integers = alloc.uint8(count);
+	for (let value = 0; value < count; value++) {
+		if (kept[value] === Integer.none) continue;
+		// What could be past an int32 but isn't by its bounds takes one.
+		const isWide = isConstant(ir.op[value]!)
+			? kept[value] === Integer.wide
+			: wide[value] === 1;
+		integers[value] = isWide ? Integer.wide : Integer.int32;
+	}
 	// The answer is shared with the other consumers, and the loop below adds to it.
 	const hazards = alloc.uint8(count);
 	hazards.set(exits);
 	// A bitwise operator's helper returns a BigInt for an operand whose ToNumeric is
 	// one, which only an object or a BigInt can produce; `>>>` throws for it instead.
 	const mayBeBigInt = (value: number, index: number) =>
-		int32[value] === 0 &&
+		integers[value] === Integer.none &&
 		!isConstant(ir.op[value]!) &&
 		(kindsAt(analysis, types, value, index) & (Type.object | Type.bigint)) !== 0;
 	for (let value = 0; value < count; value++) {
 		const op = ir.op[value]!;
-		if (int32[value] === 0 || !isInt32Operator(op) || op === Op.ShiftRightUnsigned)
+		if (
+			integers[value] === Integer.none ||
+			!isInt32Operator(op) ||
+			op === Op.ShiftRightUnsigned
+		)
 			continue;
 		if (
 			mayBeBigInt(ir.a[value]!, value) ||
@@ -902,13 +923,19 @@ function planVersions(
 	}
 	const firstRep = alloc.uint8(count);
 	const doublesRep = alloc.uint8(count);
-	// Only an int32 operation with a hazard exits; without one, no doubles version.
+	// Only an integer operation with a hazard exits; without one, no doubles version.
 	let speculates = false;
 	for (let value = 0; value < count; value++) {
 		doublesRep[value] = unboxedRep(ir, body, types, value);
-		firstRep[value] = int32[value] === 1 ? INT32 : doublesRep[value]!;
+		const integer = integers[value];
+		firstRep[value] =
+			integer === Integer.none
+				? doublesRep[value]!
+				: integer === Integer.wide
+					? WIDE
+					: INT32;
 		if (
-			int32[value] === 1 &&
+			integer !== Integer.none &&
 			hazards[value] !== 0 &&
 			body.located[value] !== RegClass.none
 		)
@@ -921,7 +948,8 @@ function planVersions(
 		shadowClass = alloc.uint8(count);
 		marked = alloc.uint8(count);
 		for (let value = 0; value < count; value++) {
-			if (int32[value] === 0 || body.located[value] === RegClass.none) continue;
+			if (integers[value] === Integer.none || body.located[value] === RegClass.none)
+				continue;
 			marked[value] = 1;
 			if (doublesRep[value] === DOUBLE) shadowClass[value] = RegClass.double;
 		}
@@ -935,7 +963,7 @@ function planVersions(
 		ir,
 		live,
 		registerClasses(body, firstRep, alloc),
-		mayCalls(analysis, types, speculates ? none : int32, alloc),
+		mayCalls(analysis, types, speculates ? none : integers, alloc),
 		registers,
 		shadowClass ? { shadowClass, inMemory, mode } : { inMemory, mode },
 		alloc,
@@ -943,7 +971,7 @@ function planVersions(
 	const first: Plan = {
 		guesses: true,
 		types,
-		int32,
+		integers,
 		hazards,
 		nonNegative,
 		wrapped,
@@ -960,7 +988,7 @@ function planVersions(
 		doubles = {
 			guesses: true,
 			types,
-			int32: none,
+			integers: none,
 			hazards: none,
 			nonNegative: none,
 			wrapped: none,
@@ -980,7 +1008,7 @@ function planVersions(
 			rep[value] = unboxedRep(ir, body, genericTypes, value);
 			// What a guard found of a view may have ended by what ran without guesses.
 			if (
-				int32[value] === 1 ||
+				integers[value] !== Integer.none ||
 				types[value] !== genericTypes[value] ||
 				ir.op[value] === Op.ViewBase ||
 				ir.op[value] === Op.ViewLength
@@ -1001,7 +1029,7 @@ function planVersions(
 		generic = {
 			guesses: false,
 			types: genericTypes,
-			int32: none,
+			integers: none,
 			hazards: none,
 			nonNegative: none,
 			wrapped: none,
@@ -1030,13 +1058,13 @@ function mayCallAt(
 	ir: FamilyIr,
 	index: number,
 	kindsOf: (value: number) => number,
-	int32: Uint8Array,
+	integers: Uint8Array,
 ): boolean {
 	const number = (value: number) => kindsOf(value) === Type.number;
 	const a = ir.a[index]!;
 	const b = ir.b[index]!;
 	if (isInt32Operator(ir.op[index]!))
-		return !int32OperandsInline(ir, index, kindsOf, int32);
+		return !int32OperandsInline(ir, index, kindsOf, integers);
 	switch (ir.op[index]) {
 		case Op.GetElement:
 		case Op.GetNamed:
@@ -1044,8 +1072,8 @@ function mayCallAt(
 		case Op.Runtime:
 			return true;
 	}
-	// The exits of the other int32 operations compute their result inline.
-	if (int32[index] === 1) return false;
+	// The exits of the other integer operations compute their result inline.
+	if (integers[index] !== Integer.none && ir.op[index] !== Op.BuiltinCall) return false;
 	switch (ir.op[index]) {
 		case Op.Phi:
 		case Op.Number:
@@ -2024,8 +2052,12 @@ function encode<Relocation>(
 	/** `isNumber`, or whether the operation can't run because the value would have no kind left. */
 	const isNumberOrNone = (value: number) => (kindsHere(value) & ~Type.number) === 0;
 	/** Whether the value is an int32 in this version: a speculated one or a constant. */
-	const isInt32 = (value: number) => current.int32[value] === 1;
-	/** The register whose low half holds a value `isInt32` accepts. */
+	const isInt32 = (value: number) => current.integers[value] === Integer.int32;
+	/** Whether the value is an integer in a general register, or a constant that can be. */
+	const isInteger = (value: number) => current.integers[value] !== Integer.none;
+	/** Whether the value is an integer that may be past an int32. */
+	const isWide = (value: number) => current.integers[value] === Integer.wide;
+	/** The register whose low half holds that of a value `isInteger` accepts. */
 	const readInt = (value: number, temp: General): General => {
 		if (ir.op[value] === Op.Number) {
 			asm.constant32(temp, constantNumber(value));
@@ -2036,15 +2068,29 @@ function encode<Relocation>(
 		asm.loadFrame(temp, slot(value));
 		return temp;
 	};
+	/** The register with an int64 for a value that `isInteger` accepts. */
+	const readWide = (value: number, temp: General): General => {
+		if (ir.op[value] === Op.Number) {
+			asm.constant64(temp, BigInt(constantNumber(value)));
+			return temp;
+		}
+		const from = readInt(value, temp);
+		if (current.rep[value] === WIDE) return from;
+		if (current.wrapped[value] === 1) asm.move32(temp, from);
+		else asm.signExtend64(temp, from);
+		return temp;
+	};
 	const intToDouble = (to: Double, value: number, from: General) => {
-		if (current.wrapped[value] === 1) asm.uint32ToDouble(to, from);
+		if (current.rep[value] === WIDE) asm.int64ToDouble(to, from);
+		else if (current.wrapped[value] === 1) asm.uint32ToDouble(to, from);
 		else asm.int32ToDouble(to, from);
 	};
-	/** `to` = the box of an `INT32` value held in `from`. Clobbers TAG, and D3 for the bits of a uint32. */
+	/** `to` = the box of an integer held in `from`. Clobbers TAG, and D3 when it may be past an int32. */
 	const boxInt = (to: General, value: number, from: General) => {
-		if (current.wrapped[value] !== 1) asm.boxInt32(to, from);
+		if (current.rep[value] === INT32 && current.wrapped[value] !== 1)
+			asm.boxInt32(to, from);
 		else {
-			asm.uint32ToDouble(D3, from);
+			intToDouble(D3, value, from);
 			asm.box(to, D3);
 		}
 	};
@@ -2060,7 +2106,7 @@ function encode<Relocation>(
 			asm.loadFrame(temp, slot(value));
 			return temp;
 		}
-		if (current.rep[value] === INT32) {
+		if (current.rep[value] !== DOUBLE) {
 			boxInt(temp, value, readInt(value, temp));
 			return temp;
 		}
@@ -2085,7 +2131,7 @@ function encode<Relocation>(
 			asm.loadFrameDouble(temp, slot(value));
 			return temp;
 		}
-		if (current.rep[value] === INT32) {
+		if (current.rep[value] !== BOXED) {
 			intToDouble(temp, value, readInt(value, general));
 			return temp;
 		}
@@ -2137,7 +2183,7 @@ function encode<Relocation>(
 	/** Stores a boxed result; a Number held unboxed is unboxed on the way. */
 	const resultBoxed = (value: number, from: General) => {
 		if (locationOf(value) === NO_LOCATION) return;
-		if (current.rep[value] === INT32) throw new Error(`${ir.name}: v${value} is int32`);
+		if (isInteger(value)) throw new Error(`${ir.name}: v${value} is an integer`);
 		if (current.rep[value] === DOUBLE) {
 			const to = defDouble(value);
 			asm.unbox(to, from);
@@ -2146,7 +2192,7 @@ function encode<Relocation>(
 	};
 	const resultDouble = (value: number, from: Double) => {
 		if (locationOf(value) === NO_LOCATION) return;
-		if (current.rep[value] === INT32) throw new Error(`${ir.name}: v${value} is int32`);
+		if (isInteger(value)) throw new Error(`${ir.name}: v${value} is an integer`);
 		if (current.rep[value] === DOUBLE) commitDouble(value, from);
 		else {
 			const to = defGeneral(value);
@@ -2354,6 +2400,11 @@ function encode<Relocation>(
 			decide(targets, (holds, to) =>
 				asm.branch32Immediate(holds ? "ne" : "eq", from, 0, to),
 			);
+			return;
+		}
+		if (current.rep[value] === WIDE) {
+			const from = readInt(value, T0);
+			decide(targets, (holds, to) => asm.branchZero64(from, !holds, to));
 			return;
 		}
 		if (current.rep[value] === DOUBLE || (isNumber(value) && !isNumberOnlyHere(value))) {
@@ -2640,9 +2691,73 @@ function encode<Relocation>(
 		commitGeneral(index, out);
 	};
 
+	/**
+	 * `+`, `-`, `*` and `%` of integers of which one or the result may be past an int32. The
+	 * bounds keep the result exact, so only a -0 or a NaN exits.
+	 */
+	const emitWideArithmetic = (index: number) => {
+		const op = ir.op[index]!;
+		const a = ir.a[index]!;
+		const b = ir.b[index]!;
+		if ((current.hazards[index]! & Hazard.overflow) !== 0)
+			throw new Error(`${ir.name}: v${index} can overflow`);
+		const negativeZero = (current.hazards[index]! & Hazard.negativeZero) !== 0;
+		/** Exits for a zero result when an operand in `signs` is negative. */
+		const unlessNegativeZero = (result: General, signs: ReadonlyArray<General>) => {
+			if (!negativeZero) return;
+			const check = asm.label();
+			const back = asm.label();
+			asm.branchZero64(result, true, check);
+			asm.bind(back);
+			later(() => {
+				asm.bind(check);
+				const exit = int32Exit(index, () => asm.constant64(RET, boxNumber(-0)));
+				for (const sign of signs) asm.branch64Immediate("lt", sign, 0, exit);
+				asm.jump(back);
+			});
+		};
+		if (op === Op.Mod) {
+			const left = readWide(a, DIVIDEND);
+			const constant = constantDivisor(index);
+			if (constant !== undefined)
+				// The sign follows the dividend alone, so x % -d is x % d.
+				asm.remainder64Constant(T2, left, BigInt(Math.abs(constant)));
+			else {
+				const right = readWide(b, T1);
+				if ((current.hazards[index]! & Hazard.zeroDivisor) !== 0)
+					asm.branchZero64(
+						right,
+						true,
+						int32Exit(index, () => asm.constant64(RET, boxNumber(Number.NaN))),
+					);
+				asm.remainder64(T2, left, right);
+			}
+			unlessNegativeZero(T2, [left]);
+			commitGeneral(index, T2);
+			return;
+		}
+		const left = readWide(a, T0);
+		const immediate = ir.op[b] === Op.Number ? constantNumber(b) : -1;
+		const small = op !== Op.Mul && immediate >= 0 && immediate <= target.immediates;
+		const right = small ? T1 : readWide(b, T1);
+		const dest = defGeneral(index);
+		const out = negativeZero && (dest === left || dest === right) ? T2 : dest;
+		if (op === Op.Mul) {
+			asm.multiply64(out, left, right);
+			unlessNegativeZero(out, [left, right]);
+		} else if (op === Op.Add) {
+			if (small) asm.add64Immediate(out, left, immediate);
+			else asm.add64(out, left, right);
+		} else if (small) asm.sub64Immediate(out, left, immediate);
+		else asm.sub64(out, left, right);
+		commitGeneral(index, out);
+	};
+
 	const emitArithmetic = (index: number) => {
-		if (current.rep[index] === INT32) {
-			emitInt32Arithmetic(index);
+		if (isInteger(index)) {
+			if ([index, ir.a[index]!, ir.b[index]!].some((value) => isWide(value)))
+				emitWideArithmetic(index);
+			else emitInt32Arithmetic(index);
 			return;
 		}
 		const op = ir.op[index]!;
@@ -3209,6 +3324,10 @@ function encode<Relocation>(
 			finishInt32(readInt(a, T0), b);
 			return;
 		}
+		if (isInteger(a) && isInteger(b)) {
+			finishIntegers(RELATIONS[op]!, 64, readWide(a, T0), readWide(b, T1), true);
+			return;
+		}
 		if (isNumber(a) && isNumber(b)) {
 			const triesInt32 =
 				mayBeInt32(a) && mayBeInt32(b) && (isNumberOnlyHere(a) || isNumberOnlyHere(b));
@@ -3498,7 +3617,7 @@ function encode<Relocation>(
 			asm.constant32(temp, constantNumber(value) | 0);
 			return temp;
 		}
-		if (current.rep[value] === INT32) return readInt(value, temp);
+		if (isInteger(value)) return readInt(value, temp);
 		if (current.rep[value] === DOUBLE) {
 			asm.toInt32(temp, readDouble(value, D3, temp));
 			return temp;
@@ -3560,10 +3679,10 @@ function encode<Relocation>(
 		const slow = asm.label();
 		const back = asm.label();
 		const done = asm.label();
-		const int32Result = current.rep[index] === INT32;
+		const isKept = isInteger(index);
 		const located = locationOf(index) !== NO_LOCATION;
-		const exits = int32Result && located && current.hazards[index] !== 0;
-		const dest = int32Result ? defGeneral(index) : T2;
+		const exits = isKept && located && current.hazards[index] !== 0;
+		const dest = isKept ? defGeneral(index) : T2;
 		const inline = (value: number) =>
 			isConstant(ir.op[value]!) ||
 			current.rep[value] !== BOXED ||
@@ -3587,7 +3706,8 @@ function encode<Relocation>(
 			}
 		} else asm.jump(slow);
 		asm.bind(back);
-		if (int32Result) commitGeneral(index, dest);
+		if (isWide(index)) asm.move32(dest, dest);
+		if (isKept) commitGeneral(index, dest);
 		else if (located && op === Op.ShiftRightUnsigned) {
 			asm.uint32ToDouble(D2, dest);
 			resultDouble(index, D2);
@@ -3613,7 +3733,7 @@ function encode<Relocation>(
 				callHelper(HELPERS.binary);
 			}
 			checkException();
-			if (!int32Result) {
+			if (!isKept) {
 				resultBoxed(index, RET);
 				asm.jump(done);
 				return;
@@ -3631,7 +3751,7 @@ function encode<Relocation>(
 			// isn't read as its bits. The helper may still have boxed an int32 as a double.
 			if (located) {
 				asm.unbox(D3, RET);
-				if (current.wrapped[index] === 1) asm.toInt32(dest, D3);
+				if (current.wrapped[index] === 1 || isWide(index)) asm.toInt32(dest, D3);
 				else asm.truncateToInt32(dest, D3);
 			}
 			asm.jump(back);
@@ -3655,6 +3775,12 @@ function encode<Relocation>(
 		if (name === "imul") {
 			const left = toInt32(ir.operands[start]!, T0, fallback);
 			const right = toInt32(ir.operands[start + 1]!, T1, fallback);
+			if (isInteger(index)) {
+				const to = defGeneral(index);
+				asm.multiply32(to, left, right);
+				commitGeneral(index, to);
+				return;
+			}
 			asm.multiply32(T2, left, right);
 			if (current.rep[index] === DOUBLE) {
 				const to = defDouble(index);
@@ -3804,7 +3930,12 @@ function encode<Relocation>(
 		later(() => {
 			asm.bind(slow);
 			callBuiltin(index);
-			resultBoxed(index, RET);
+			if (isInteger(index)) {
+				asm.unbox(D3, RET);
+				const to = defGeneral(index);
+				asm.truncateToInt32(to, D3);
+				commitGeneral(index, to);
+			} else resultBoxed(index, RET);
 			asm.jump(done);
 		});
 	};
@@ -4236,14 +4367,26 @@ function encode<Relocation>(
 			} else {
 				const reg = from.at >= 0 ? from.at : T1;
 				if (from.at < 0) asm.loadFrame(T1, slot(from.value));
-				if (from.rep === INT32) intToDouble(target, from.value, reg);
+				if (from.rep !== BOXED) intToDouble(target, from.value, reg);
 				else asm.unbox(target, reg);
 			}
 			if (to.at === IN_SLOT) asm.storeFrameDouble(target, slot(to.value));
 			return;
 		}
 		const target = to.at >= 0 ? to.at : T1;
-		if (to.rep === INT32) {
+		if (to.rep === WIDE) {
+			if (constant) asm.constant64(target, BigInt(constantNumber(from.value)));
+			else {
+				const reg = from.at >= 0 ? from.at : target;
+				if (from.at < 0) asm.loadFrame(target, slot(from.value));
+				if (from.rep === WIDE) {
+					if (reg !== target) asm.move64(target, reg);
+				} else if (from.rep !== INT32)
+					throw new Error(`${ir.name}: v${from.value} moves into integer v${to.value}`);
+				else if (current.wrapped[from.value] === 1) asm.move32(target, reg);
+				else asm.signExtend64(target, reg);
+			}
+		} else if (to.rep === INT32) {
 			// Only int32 values and constants flow into an int32 phi.
 			if (constant) asm.constant32(target, constantNumber(from.value));
 			else if (from.rep !== INT32)
@@ -4256,7 +4399,7 @@ function encode<Relocation>(
 			if (from.at >= 0) {
 				if (from.at !== target) asm.move64(target, from.at);
 			} else asm.loadFrame(target, slot(from.value));
-		} else if (from.rep === INT32) {
+		} else if (from.rep !== DOUBLE) {
 			const reg = from.at >= 0 ? from.at : T1;
 			if (from.at < 0) asm.loadFrame(T1, slot(from.value));
 			boxInt(target, from.value, reg);
@@ -5730,7 +5873,7 @@ function encode<Relocation>(
 		checkException();
 		if (locationOf(index) === NO_LOCATION) return;
 		const other = asm.label();
-		if (current.rep[index] === INT32) {
+		if (isInteger(index)) {
 			const [min, max] = expectedRange(ir, index)!;
 			if (max !== INT32_MAX) {
 				// The bounds that follow from the expected kind may not hold for this result.
@@ -5756,6 +5899,12 @@ function encode<Relocation>(
 			return;
 		}
 		if (locationOf(index) === NO_LOCATION) return;
+		if (current.rep[index] === WIDE) {
+			const to = defGeneral(index);
+			asm.move32(to, from);
+			commitGeneral(index, to);
+			return;
+		}
 		if (current.rep[index] === DOUBLE) {
 			const to = defDouble(index);
 			if (kind === TypedArrayKind.uint32) asm.uint32ToDouble(to, from);
@@ -5858,8 +6007,7 @@ function encode<Relocation>(
 		// A read past the end gives `undefined`. A store there only converts its value, which
 		// does nothing for a Number.
 		if (length >= 0) {
-			const converts =
-				writes && current.rep[value] !== INT32 && current.rep[value] !== DOUBLE;
+			const converts = writes && current.rep[value] === BOXED;
 			asm.branch32(
 				"hs",
 				at.reg,
@@ -6413,8 +6561,7 @@ function encode<Relocation>(
 	/** What is known of an operand in the version being emitted, and of an access in any. */
 	const versionFacts: EffectFacts = {
 		// A speculated int32 value is one, or its operation has left this version.
-		isPrimitive: (value) =>
-			current.int32[value] === 1 || (kindsHere(value) & ~PRIMITIVE) === 0,
+		isPrimitive: (value) => isInteger(value) || (kindsHere(value) & ~PRIMITIVE) === 0,
 		mayBeString: (value) => (kindsHere(value) & Type.string) !== 0,
 		// A store runs whatever it reaches, so only a read is worth asking about.
 		isOwnData: (index) =>

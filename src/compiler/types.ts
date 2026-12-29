@@ -634,6 +634,195 @@ function withoutInt32(length: number): Uint8Array {
 	return zeroInt32.subarray(0, length);
 }
 
+/** How an integer is kept in a general register, per value of `inferInt32`. */
+export const Integer = {
+	/** Not at all. */
+	none: 0,
+	/** As an int32, or not at all when the bounds don't hold. */
+	int32: 1,
+	/** As an int64, since it may be past an int32, but never past what a double holds exactly. */
+	wide: 2,
+} as const;
+
+/** The largest magnitude up to which a double has every integer. */
+const MAX_EXACT = 2 ** 53;
+/** The largest magnitude of a wide value that a phi takes, which bounds what follows from it. */
+const MAX_WIDE_PHI = 2 ** 32;
+/** How many operations a look at what reads an integer, or at what it is made of, goes over. */
+const WIDE_BUDGET = 32;
+
+/**
+ * The largest magnitude that an integer can have as far as its operation and operands tell,
+ * where `kept` says how each is kept.
+ */
+function magnitude(
+	ir: FamilyIr,
+	kept: Uint8Array,
+	value: number,
+	budget: { left: number },
+): number {
+	if (--budget.left < 0) return Infinity;
+	const op = ir.op[value]!;
+	const a = ir.a[value]!;
+	const b = ir.b[value]!;
+	const constant = (operand: number) =>
+		ir.op[operand] === Op.Number ? ir.constants[ir.a[operand]!]! : undefined;
+	switch (op) {
+		case Op.Number:
+			return Math.abs(constant(value)!);
+		case Op.Phi:
+			return kept[value] === Integer.int32 ? 2 ** 31 : MAX_WIDE_PHI;
+		case Op.BitAnd: {
+			const mask = constant(b) ?? constant(a) ?? -1;
+			return mask >= 0 ? Math.min(mask, 2 ** 31) : 2 ** 31;
+		}
+		case Op.ShiftRightUnsigned:
+			return 2 ** (32 - ((constant(b) ?? 0) & 31));
+		case Op.Mod:
+			return Math.abs(constant(b) ?? 2 ** 31);
+		case Op.Add:
+		case Op.Sub:
+			return magnitude(ir, kept, a, budget) + magnitude(ir, kept, b, budget);
+		case Op.Mul:
+			return magnitude(ir, kept, a, budget) * magnitude(ir, kept, b, budget);
+	}
+	const range = isRead(op) ? expectedRange(ir, value) : undefined;
+	return range === undefined ? 2 ** 31 : Math.max(-range[0], range[1]);
+}
+
+/**
+ * Whether the exact result of a `+`, `-` or `*` of integers is worth keeping where it leaves
+ * the int32 range: all that reads it, through other such operations, takes its low bits or
+ * its remainder. `h * 31 + c | 0` needs no doubles then, however often it wraps around.
+ */
+function widens(
+	ir: FamilyIr,
+	analysis: Indices,
+	kept: Uint8Array,
+	index: number,
+): boolean {
+	const { userStart, users } = analysis.uses;
+	const { takerStart } = analysis.takers;
+	const budget = { left: WIDE_BUDGET };
+	const isTaken = (value: number): boolean => {
+		if (takerStart[value] !== takerStart[value + 1]) return false;
+		if (!(magnitude(ir, kept, value, { left: WIDE_BUDGET }) <= MAX_EXACT)) return false;
+		for (let entry = userStart[value]!; entry < userStart[value + 1]!; entry++) {
+			if (--budget.left < 0) return false;
+			const user = users[entry]!;
+			const op = ir.op[user]!;
+			if (takesBits(ir, user)) continue;
+			if (op === Op.Mod && ir.b[user] !== value) continue;
+			if (isExactArithmetic(op) && isTaken(user)) continue;
+			const store = expectedStore(ir, user);
+			if (store?.value !== value || !storesBits(store.kind)) return false;
+		}
+		return true;
+	};
+	return isExactArithmetic(ir.op[index]!) && isTaken(index);
+}
+
+/** Whether `op` gives an integer for integers, which a double has as long as it is small enough. */
+function isExactArithmetic(op: number): boolean {
+	return op === Op.Add || op === Op.Sub || op === Op.Mul;
+}
+
+/**
+ * Whether a uint32 is compared or names an element, itself or as the phi that takes it. Most
+ * of those are lengths and counters, so they are better off as an int32 with an exit.
+ */
+function isCounted(ir: FamilyIr, analysis: Indices, value: number): boolean {
+	const { userStart, users } = analysis.uses;
+	const { takerStart, takers } = analysis.takers;
+	const counts = (read: number) => {
+		for (let entry = userStart[read]!; entry < userStart[read + 1]!; entry++) {
+			const user = users[entry]!;
+			const op = ir.op[user]!;
+			if (isComparison(op)) return true;
+			if (
+				(op === Op.GetElement || op === Op.SetElement || op === Op.SetElementSloppy) &&
+				ir.b[user] === read
+			)
+				return true;
+			if (
+				(op === Op.ViewRead || op === Op.ViewWrite) &&
+				ir.operands[ir.b[user]! + 1] === read
+			)
+				return true;
+		}
+		return false;
+	};
+	if (counts(value)) return true;
+	for (let entry = takerStart[value]!; entry < takerStart[value + 1]!; entry++)
+		if (counts(takers[entry]!)) return true;
+	return false;
+}
+
+/** How to keep what a `>>>` or a read of binary data gives, which may be a uint32. */
+function uint32Of(ir: FamilyIr, analysis: Indices, index: number, op: number): number {
+	if (op === Op.ShiftRightUnsigned) {
+		const by = ir.b[index]!;
+		const drops = ir.op[by] === Op.Number && (ir.constants[ir.a[by]!]! & 31) !== 0;
+		return drops || isReadAsBits(ir, analysis, index) || isCounted(ir, analysis, index)
+			? Integer.int32
+			: Integer.wide;
+	}
+	const range = expectedRange(ir, index);
+	if (range === undefined) return Integer.none;
+	if (range[1] <= INT32_MAX) return Integer.int32;
+	if (range[1] !== UINT32_MAX) return Integer.none;
+	return isReadAsBits(ir, analysis, index) ? Integer.int32 : Integer.wide;
+}
+
+/** Whether a phi can take a wide value: its bounds follow from the operation alone. */
+function passesWide(ir: FamilyIr, kept: Uint8Array, value: number): boolean {
+	return (
+		!isExactArithmetic(ir.op[value]!) &&
+		magnitude(ir, kept, value, { left: 1 }) <= MAX_WIDE_PHI
+	);
+}
+
+/**
+ * How to keep the result of an operation that `needsIntegerInputs`, from `kept`, which says
+ * that of the others. An input that isn't known yet counts for an int32 with `ahead`.
+ */
+function integerOf(
+	ir: FamilyIr,
+	analysis: Indices,
+	kept: Uint8Array,
+	index: number,
+	op: number,
+	ahead: boolean,
+): number {
+	if (op === Op.Phi) {
+		const { phiStart, phiValues } = analysis.phis;
+		let integer: number = Integer.int32;
+		for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++) {
+			const value = phiValues[entry]!;
+			// The jump back will check a candidate whose inputs are still ahead.
+			if (ahead && value >= index && needsIntegerInputs(ir.op[value]!)) continue;
+			if (kept[value] === Integer.none) return Integer.none;
+			if (kept[value] === Integer.int32) continue;
+			if (!passesWide(ir, kept, value)) return Integer.none;
+			integer = Integer.wide;
+		}
+		return integer;
+	}
+	const left = kept[ir.a[index]!]!;
+	if (op === Op.Neg || op === Op.ToNumber)
+		return left === Integer.int32 ? left : Integer.none;
+	const right = kept[ir.b[index]!]!;
+	if (left === Integer.none || right === Integer.none) return Integer.none;
+	if (op === Op.Mod)
+		return right === Integer.int32
+			? Integer.int32
+			: ir.op[ir.b[index]!] === Op.Number
+				? Integer.wide
+				: Integer.none;
+	if (left === Integer.int32 && right === Integer.int32) return Integer.int32;
+	return widens(ir, analysis, kept, index) ? Integer.wide : Integer.none;
+}
+
 /**
  * The Numbers worth speculating to stay int32: integral constants in range other
  * than -0, and `+`, `-`, `*`, `%`, negation, ToNumber and phis over such values.
@@ -645,6 +834,9 @@ function withoutInt32(length: number): Uint8Array {
  * integer it was expected to. Unlike `Type`, this is a speculation: code generation checks
  * every result for overflow, -0 and NaN and leaves the speculative code when one
  * occurs.
+ *
+ * Some are integers that an int32 can't hold, which `Integer.wide` keeps without an exit: a
+ * uint32, and what is only used for its low bits or its remainder.
  *
  * Each value that goes after the pass takes one of `revisits`: a loop's phi that a jump back
  * passes something else, and what follows from it. When none is left, the others go all the
@@ -663,77 +855,77 @@ export function inferInt32(
 		const op = ir.op[index]!;
 		if (op === Op.Number) {
 			const value = ir.constants[ir.a[index]!]!;
-			if ((value | 0) !== value || Object.is(value, -0)) continue;
+			if (!Number.isInteger(value) || Object.is(value, -0)) continue;
+			if ((value | 0) !== value) {
+				if (Math.abs(value) > MAX_EXACT) continue;
+				int32 ??= alloc.uint8(ir.length);
+				int32[index] = Integer.wide;
+				continue;
+			}
+		} else if (isRead(op) || op === Op.ShiftRightUnsigned) {
+			const integer = uint32Of(ir, analysis, index, op);
+			if (integer === Integer.none) continue;
+			int32 ??= alloc.uint8(ir.length);
+			int32[index] = integer;
+			continue;
 		} else if (
 			!isInt32Operator(op) &&
 			op !== Op.Int32Of &&
 			op !== Op.GuessNumber &&
-			!(isRead(op) && readsInt32(ir, analysis, index)) &&
-			!isLoopLength(ir, index)
+			!(op === Op.BuiltinCall && isImul(ir, index)) &&
+			!(op === Op.Runtime && ir.a[index] === ARRAY_LOOP)
 		)
 			continue;
 		int32 ??= alloc.uint8(ir.length);
-		int32[index] = 1;
+		int32[index] = Integer.int32;
 	}
 	work.visits = ir.length;
 	// Each reachable phi has an input from an earlier block. With no seed, that
 	// input and every other earlier value are ruled out in the forward pass.
 	if (int32 === undefined) return withoutInt32(ir.length);
 	work.bytes = int32.byteLength;
-	const { phiStart, phiValues } = analysis.phis;
-	work.visits += ir.length + phiValues.length;
+	work.visits += ir.length + analysis.phis.phiValues.length;
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
-		if (!needsInt32Inputs(op)) continue;
-		if (op === Op.Phi) {
-			let keepsInt32 = 1;
-			for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++) {
-				const value = phiValues[entry]!;
-				// The jump back will check a candidate whose inputs are still ahead.
-				if (int32[value] === 0 && (value < index || !needsInt32Inputs(ir.op[value]!)))
-					keepsInt32 = 0;
-			}
-			int32[index] = keepsInt32;
-		} else if (
-			int32[ir.a[index]!] === 1 &&
-			(op === Op.Neg || op === Op.ToNumber || int32[ir.b[index]!] === 1)
-		)
-			int32[index] = 1;
+		if (needsIntegerInputs(op))
+			int32[index] = integerOf(ir, analysis, int32, index, op, true);
 	}
 	if (!hasLoop(ir) || lacksFamilyFlag(ir, FamilyFlag.phis))
 		return withoutIdleGuesses(ir, analysis, int32);
 	// Definitions come before their uses except over a jump back, so only a loop's phi can
-	// have read an input that was removed after it. The pass ends with those phis, and what
-	// follows from them is extra. Each value is removed once, so that looks at each use at
-	// most once.
-	const removed: Array<number> = [];
+	// have read an input that was decided after it. The pass ends with those phis, and what
+	// follows from them is extra. Each value goes from an int32 to a wide one and from there
+	// to none, so that looks at each use twice at most.
+	const lowered: Array<number> = [];
 	const values = int32;
 	work.visits += ir.blocks;
 	/** What was visited when the quota ran out. */
 	let paidFor: number | undefined;
-	const remove = (value: number) => {
-		if (values[value] === 0) return;
+	const decide = (value: number) => {
+		if (values[value] === Integer.none) return;
+		const integer = integerOf(ir, analysis, values, value, ir.op[value]!, false);
+		if (integer === values[value]) return;
 		work.needed++;
 		if (revisits.spend()) work.revisits++;
 		else paidFor ??= work.visits;
-		values[value] = 0;
-		removed.push(value);
+		values[value] = integer;
+		lowered.push(value);
 	};
 	forEachJumpBack(ir, (value, phi) => {
 		work.visits++;
-		if (values[value] === 0) remove(phi);
+		if (values[value] !== Integer.int32) decide(phi);
 	});
-	if (removed.length > 0) {
+	if (lowered.length > 0) {
 		const { userStart, users } = analysis.uses;
 		const { takerStart, takers } = analysis.takers;
-		while (removed.length > 0) {
-			const value = removed.pop()!;
+		while (lowered.length > 0) {
+			const value = lowered.pop()!;
 			work.visits += 1 + userStart[value + 1]! - userStart[value]!;
 			work.visits += takerStart[value + 1]! - takerStart[value]!;
 			for (let entry = userStart[value]!; entry < userStart[value + 1]!; entry++)
-				if (needsInt32Inputs(ir.op[users[entry]!]!)) remove(users[entry]!);
+				if (needsIntegerInputs(ir.op[users[entry]!]!)) decide(users[entry]!);
 			for (let entry = takerStart[value]!; entry < takerStart[value + 1]!; entry++)
-				remove(takers[entry]!);
+				decide(takers[entry]!);
 		}
 	}
 	if (paidFor !== undefined) work.safety = work.visits - paidFor;
@@ -757,11 +949,11 @@ function withoutIdleGuesses(
 			const user = users[entry]!;
 			if (isComparison(ir.op[user]!)) {
 				const other = ir.a[user] === guess ? ir.b[user]! : ir.a[user]!;
-				if (int32[other] === 1) return false;
-			} else if (int32[user] === 1) return false;
+				if (int32[other] !== Integer.none) return false;
+			} else if (int32[user] !== Integer.none) return false;
 		}
 		for (let entry = takerStart[guess]!; entry < takerStart[guess + 1]!; entry++)
-			if (int32[takers[entry]!] === 1) return false;
+			if (int32[takers[entry]!] !== Integer.none) return false;
 		return true;
 	};
 	for (let index = 0; index < ir.length; index++)
@@ -781,13 +973,6 @@ function isRead(op: number): boolean {
 	);
 }
 
-/** Whether what a read of binary data is expected to give can be kept as an int32. */
-function readsInt32(ir: FamilyIr, analysis: Indices, index: number): boolean {
-	const range = expectedRange(ir, index);
-	if (range === undefined || range[1] <= INT32_MAX) return range !== undefined;
-	return range[1] === UINT32_MAX && isReadAsBits(ir, analysis, index);
-}
-
 /** Whether everything that reads `value` applies ToInt32 to it, and so only sees its bits. */
 function isReadAsBits(ir: FamilyIr, analysis: Indices, value: number): boolean {
 	const { takerStart } = analysis.takers;
@@ -795,7 +980,7 @@ function isReadAsBits(ir: FamilyIr, analysis: Indices, value: number): boolean {
 	const { userStart, users } = analysis.uses;
 	for (let entry = userStart[value]!; entry < userStart[value + 1]!; entry++) {
 		const user = users[entry]!;
-		if (isInt32Operator(ir.op[user]!)) continue;
+		if (takesBits(ir, user)) continue;
 		const store = expectedStore(ir, user);
 		if (store?.value !== value || !storesBits(store.kind)) return false;
 	}
@@ -807,13 +992,18 @@ export function isInt32Operator(op: number): boolean {
 	return isBitwise(op) || op === Op.BitNot;
 }
 
-/** Whether an operation gives the length of an array to loop over: from -1, which is none. */
-function isLoopLength(ir: FamilyIr, index: number): boolean {
-	return ir.op[index] === Op.Runtime && ir.a[index] === ARRAY_LOOP;
+/** Whether an operation is a call of `Math.imul`, which gives an int32 for any arguments. */
+function isImul(ir: FamilyIr, index: number): boolean {
+	return ir.op[index] === Op.BuiltinCall && BUILTINS[ir.a[index]!]!.name === "imul";
 }
 
-/** Whether a result of `op` can only be speculated int32 when every input is. */
-function needsInt32Inputs(op: number): boolean {
+/** Whether an operation only sees the low 32 bits of its operands, and gives such bits. */
+function takesBits(ir: FamilyIr, index: number): boolean {
+	return isInt32Operator(ir.op[index]!) || isImul(ir, index);
+}
+
+/** Whether a result of `op` can only be kept as an integer when every input is. */
+function needsIntegerInputs(op: number): boolean {
 	switch (op) {
 		case Op.Add:
 		case Op.Sub:
@@ -870,6 +1060,8 @@ export interface Int32Facts {
 	readonly nonNegative: Uint8Array;
 	/** Speculated int32 values that hold the bits of a uint32, which may not fit. */
 	readonly wrapped: Uint8Array;
+	/** The integers that may not fit in an int32, which take an int64. */
+	readonly wide: Uint8Array;
 }
 
 /**
@@ -883,6 +1075,9 @@ export interface Int32Facts {
  * successor dominates, when that successor has no other predecessor. This is what
  * proves `for (let j = 0; j < 3; j = j + 1)` never overflows, which matters beyond
  * the checks themselves: an operation without exits never needs the doubles version.
+ *
+ * An operation that `widens` has its exact bounds instead of an exit where those are past
+ * an int32, and is one of the `wide` integers for it.
  *
  * A definition comes before its uses, so one pass in order settles every value that no
  * jump back reaches. A loop's phi starts with a guess, which holds once the jumps back
@@ -902,11 +1097,12 @@ export function analyzeInt32(
 	work: SolverWork = noWork(),
 ): Int32Facts {
 	if (zeroInt32Buffers.has(int32.buffer))
-		return { hazards: int32, nonNegative: int32, wrapped: int32 };
+		return { hazards: int32, nonNegative: int32, wrapped: int32, wide: int32 };
 	const count = ir.length;
 	const hazards = alloc.uint8(count);
 	const nonNegative = alloc.uint8(count);
 	const wrapped = alloc.uint8(count);
+	const wide = alloc.uint8(count);
 	const constants: Array<number> = [];
 	const tracked: Array<number> = [];
 	for (let index = 0; index < count; index++) {
@@ -918,9 +1114,9 @@ export function analyzeInt32(
 		}
 	}
 	work.visits = count;
-	work.bytes = 3 * count;
+	work.bytes = 4 * count;
 	// Constants keep their own bounds; anything else needs the analysis.
-	if (tracked.length === 0) return { hazards, nonNegative, wrapped };
+	if (tracked.length === 0) return { hazards, nonNegative, wrapped, wide };
 	const low = alloc.float64(count).fill(Infinity);
 	const high = alloc.float64(count).fill(-Infinity);
 	for (const index of constants) low[index] = high[index] = ir.constants[ir.a[index]!]!;
@@ -989,10 +1185,16 @@ export function analyzeInt32(
 	 * speculated int32 with ToInt32, which may give any int32.
 	 */
 	const operandBounds = (value: number, at: number) => {
-		if (int32[value] === 0 && (isBitwise(ir.op[at]!) || ir.op[at] === Op.BitNot)) {
+		if (int32[value] === 0 && isInt32Operator(ir.op[at]!)) {
 			boundMin = INT32_MIN;
 			boundMax = INT32_MAX;
-		} else bounds(value, at);
+			return;
+		}
+		bounds(value, at);
+		if (boundMin >= INT32_MIN && boundMax <= INT32_MAX) return;
+		if (boundMin > boundMax || !isInt32Operator(ir.op[at]!)) return;
+		boundMin = INT32_MIN;
+		boundMax = INT32_MAX;
 	};
 
 	let exactMin = 0;
@@ -1002,6 +1204,14 @@ export function analyzeInt32(
 	const readAsBits = (index: number) => {
 		let known = bits.get(index);
 		if (known === undefined) bits.set(index, (known = isReadAsBits(ir, analysis, index)));
+		return known;
+	};
+	const widening = new Map<number, boolean>();
+	const mayWiden = (index: number) => {
+		if (int32[index] === Integer.wide) return true;
+		let known = widening.get(index);
+		if (known === undefined)
+			widening.set(index, (known = widens(ir, analysis, int32, index)));
 		return known;
 	};
 	const wrap = (index: number) => {
@@ -1022,6 +1232,13 @@ export function analyzeInt32(
 		exactMax = -Infinity;
 		hazards[index] = 0;
 		wrapped[index] = 0;
+		wide[index] = 0;
+		if (op === Op.Phi && int32[index] === Integer.wide) {
+			// A loop could widen these step by step, and what flows in has its limit already.
+			exactMin = -MAX_WIDE_PHI;
+			exactMax = MAX_WIDE_PHI;
+			return;
+		}
 		if (op === Op.Phi) {
 			for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++) {
 				bounds(phiValues[entry]!, phiJumps[entry]!);
@@ -1034,7 +1251,12 @@ export function analyzeInt32(
 		if (isRead(op)) {
 			[exactMin, exactMax] = expectedRange(ir, index)!;
 			// The pass that picks the values only takes such a read when its bits do.
-			if (exactMax > INT32_MAX) wrap(index);
+			if (exactMax > INT32_MAX && int32[index] === Integer.int32) wrap(index);
+			return;
+		}
+		if (isImul(ir, index)) {
+			exactMin = INT32_MIN;
+			exactMax = INT32_MAX;
 			return;
 		}
 		if (op === Op.Runtime) {
@@ -1097,7 +1319,7 @@ export function analyzeInt32(
 				const p4 = aMax * bMax;
 				exactMin = Math.min(p1, p2, p3, p4);
 				exactMax = Math.max(p1, p2, p3, p4);
-				if ((aZero && bMin < 0) || (bZero && aMin < 0))
+				if (((aZero && bMin < 0) || (bZero && aMin < 0)) && !readAsBits(index))
 					hazards[index] = Hazard.negativeZero;
 				return;
 			}
@@ -1119,7 +1341,12 @@ export function analyzeInt32(
 		work.visits++;
 		exact(index);
 		if (exactMin > exactMax) return;
-		if (exactMin < INT32_MIN || exactMax > INT32_MAX) hazards[index]! |= Hazard.overflow;
+		if (exactMin >= INT32_MIN && exactMax <= INT32_MAX) return;
+		if (mayWiden(index)) {
+			wide[index] = 1;
+			return;
+		}
+		hazards[index]! |= Hazard.overflow;
 		exactMin = Math.max(exactMin, INT32_MIN);
 		exactMax = Math.min(exactMax, INT32_MAX);
 		if (exactMin <= exactMax) return;
@@ -1237,7 +1464,7 @@ export function analyzeInt32(
 			const left = ir.a[base]!;
 			const right = ir.b[base]!;
 			links.push(base);
-			if (isRead(op)) {
+			if (isRead(op) || isImul(ir, base)) {
 				steps = false;
 				break;
 			}
@@ -1367,6 +1594,10 @@ export function analyzeInt32(
 			}
 			if (index > loopEnd) loopStart = index;
 			loopEnd = Math.max(loopEnd, back);
+			if (int32[index] === Integer.wide) {
+				settle(index);
+				continue;
+			}
 			loops.set(index, 0);
 			guess(index);
 		}
@@ -1387,7 +1618,7 @@ export function analyzeInt32(
 	for (const index of tracked) if (low[index]! >= 0) nonNegative[index] = 1;
 	work.visits += list.visits;
 	work.bytes += list.bytes;
-	return { hazards, nonNegative, wrapped };
+	return { hazards, nonNegative, wrapped, wide };
 }
 
 let bitwiseMin = 0;
