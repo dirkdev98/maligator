@@ -907,8 +907,11 @@ class FlowReader {
 		tail: ReadonlyArray<Use> = [],
 	): Uses {
 		const kept = new Map<string, Use>();
+		// Most read a property and follow it no further, which a name tells apart for less.
+		const keyOf = (use: Use) =>
+			use[0] === "." && use[2] === 0 ? `.${use[1]}` : JSON.stringify(use);
 		const keep = (use: Use) =>
-			kept.set(uses.length === 1 && tail.length === 0 ? "" : JSON.stringify(use), use);
+			kept.set(uses.length === 1 && tail.length === 0 ? "" : keyOf(use), use);
 		for (const use of uses) {
 			if (isLost(use)) return 0;
 			switch (use.kind) {

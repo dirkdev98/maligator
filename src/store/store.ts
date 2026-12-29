@@ -779,6 +779,14 @@ const MEMBER_HEADER = 60;
 // data on an 8-byte boundary, which the linker requires of 64-bit Mach-O members.
 const MEMBER_NAME = 68;
 const DIGEST_LENGTH = 64;
+/** The header of a member up to its size: how long its name is, then no date, owner or group, and a mode. */
+const MEMBER_START = [
+	`#1/${MEMBER_NAME}`.padEnd(16),
+	"0".padEnd(12),
+	"0".padEnd(6),
+	"0".padEnd(6),
+	"644".padEnd(8),
+].join("");
 
 /**
  * Encodes payloads as a BSD `ar` archive without a symbol table; the system linker
@@ -803,18 +811,7 @@ export function encodeSegment(payloads: ReadonlyArray<Uint8Array>): {
 	for (const payload of payloads) {
 		const digest = sha256(payload);
 		const memberSize = MEMBER_NAME + padded(payload.length);
-		ascii(
-			[
-				`#1/${MEMBER_NAME}`.padEnd(16),
-				"0".padEnd(12),
-				"0".padEnd(6),
-				"0".padEnd(6),
-				"644".padEnd(8),
-				String(memberSize).padEnd(10),
-				"`\n",
-			].join(""),
-			at,
-		);
+		ascii(`${MEMBER_START}${String(memberSize).padEnd(10)}\`\n`, at);
 		ascii(digest, at + MEMBER_HEADER);
 		const offset = at + MEMBER_HEADER + MEMBER_NAME;
 		bytes.set(payload, offset);

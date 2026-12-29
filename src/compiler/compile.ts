@@ -134,6 +134,7 @@ export function emitFamily(
 			return row;
 		};
 		const reported = referenceRow(definitionSymbol(plan.reported));
+		const calleeRows: Array<string | undefined> = [];
 		let machine;
 		try {
 			machine = generate(
@@ -148,7 +149,8 @@ export function emitFamily(
 						return called;
 					},
 					definition: (index) => referenceRow(definitions[index]!),
-					calleeRow: (index) => referenceRow(definitionSymbol(callees[index]!)),
+					calleeRow: (index) =>
+						(calleeRows[index] ??= referenceRow(definitionSymbol(callees[index]!))),
 					guards: plan.guards,
 					revisits: plan.revisits,
 				},

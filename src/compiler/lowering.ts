@@ -212,7 +212,7 @@ import {
 	guardedPrefix,
 	hasFamilyFlag,
 	hasLoop,
-	lacksFamilyFlag,
+	LAST_OP,
 	isBinary,
 	isComparison,
 	isGuardedCall,
@@ -635,7 +635,13 @@ function knownMethods(ir: FamilyIr, uses: UseIndex) {
 	const ofStrings = new Map<number, number>();
 	const ofViews = new Map<number, string>();
 	const methods = { ofStrings, ofViews };
-	if (!ir.fixedBuiltins || lacksFamilyFlag(ir, FamilyFlag.namedReads)) return methods;
+	if (
+		!ir.fixedBuiltins ||
+		!ir.names.some(
+			(name) => STRING_BUILTINS.has(name) || dataViewMethod(name) !== undefined,
+		)
+	)
+		return methods;
 	for (let read = 0; read < ir.length; read++) {
 		if (readsAccessor(ir, uses, read))
 			ofViews.set(read, dataViewMethod(ir.names[ir.b[read]!]!)!);
@@ -925,6 +931,44 @@ const WORD_RESERVED: ReadonlySet<number> = new Set([
 	Op.ViewBase,
 ]);
 
+/** The operations that call nothing, whatever their operands are. */
+const CALLS_NOTHING = new Uint8Array(LAST_OP + 1);
+for (const op of [
+	Op.Phi,
+	Op.Number,
+	Op.Boolean,
+	Op.Undefined,
+	Op.Null,
+	Op.Param,
+	Op.Element,
+	Op.This,
+	Op.Invocation,
+	Op.CaptureRead,
+	Op.Jump,
+	Op.Check,
+	Op.IsEmpty,
+	Op.IsNullish,
+	Op.TypeofIs,
+	Op.Int32Of,
+	Op.GuessNumber,
+	Op.IsCallee,
+	Op.Not,
+	Op.Branch,
+	Op.Resuming,
+	Op.Restore,
+	Op.IsView,
+	Op.IsCursor,
+	Op.ViewBase,
+	Op.ViewLength,
+	Op.SiteShape,
+	Op.FieldSlot,
+	Op.Fields,
+	Op.SiteMethod,
+	Op.MethodHome,
+	Op.ModuleInitialize,
+])
+	CALLS_NOTHING[op] = 1;
+
 function callClasses(
 	analysis: FamilyAnalysis,
 	types: Uint8Array,
@@ -937,11 +981,11 @@ function callClasses(
 	const classes = alloc.uint8(ir.length);
 	let index = 0;
 	const kindsOf = (value: number) => kindsAt(analysis, types, value, index);
-	for (; index < ir.length; index++)
-		classes[index] =
-			skipped !== undefined && skipped[blockOf[index]!] !== 0
-				? CallClass.none
-				: callClassAt(ir, index, kindsOf, int32, guesses);
+	for (; index < ir.length; index++) {
+		if (CALLS_NOTHING[ir.op[index]!] !== 0) continue;
+		if (skipped !== undefined && skipped[blockOf[index]!] !== 0) continue;
+		classes[index] = callClassAt(ir, index, kindsOf, int32, guesses);
+	}
 	return classes;
 }
 
@@ -953,26 +997,28 @@ function volatileAcross(
 	alloc: Allocator,
 ): Uint8Array {
 	const count = location.length;
-	const general = alloc.int32(count + 1);
-	const double = alloc.int32(count + 1);
+	const kept = alloc.uint8(count);
+	// How many more are live from an operation on: in general registers, plus as many times
+	// `double` in the others. There are fewer registers of either than that.
+	const more = alloc.int32(count + 1);
+	const double = 1 << 16;
 	const { rangeIndex, ranges } = live;
 	for (let value = 0; value < count; value++) {
 		const at = location[value]!;
 		if (!lostInCalls(registers, at)) continue;
-		const crossing = at >= DOUBLE_BASE ? double : general;
+		const one = at >= DOUBLE_BASE ? double : 1;
 		for (let range = rangeIndex[value]!; range < rangeIndex[value + 1]!; range += 2) {
-			crossing[(ranges[range]! + 1) >>> 1]!++;
-			crossing[(ranges[range + 1]! + 1) >>> 1]!--;
+			more[(ranges[range]! + 1) >>> 1]! += one;
+			more[(ranges[range + 1]! + 1) >>> 1]! -= one;
 		}
 	}
-	const kept = alloc.uint8(count);
-	let liveGeneral = 0;
-	let liveDouble = 0;
+	let crossing = 0;
 	for (let index = 0; index < count; index++) {
-		liveGeneral += general[index]!;
-		liveDouble += double[index]!;
+		crossing += more[index]!;
+		if (crossing === 0) continue;
 		kept[index] =
-			(liveGeneral > 0 ? KEEP_GENERAL : 0) | (liveDouble > 0 ? KEEP_DOUBLE : 0);
+			((crossing & (double - 1)) !== 0 ? KEEP_GENERAL : 0) |
+			(crossing >= double ? KEEP_DOUBLE : 0);
 	}
 	return kept;
 }
@@ -1327,39 +1373,6 @@ function callClassAt(
 	}
 	if (integers[index] !== Integer.none && op !== Op.BuiltinCall) return none;
 	switch (op) {
-		case Op.Phi:
-		case Op.Number:
-		case Op.Boolean:
-		case Op.Undefined:
-		case Op.Null:
-		case Op.Param:
-		case Op.Element:
-		case Op.This:
-		case Op.Invocation:
-		case Op.CaptureRead:
-		case Op.Jump:
-		case Op.Check:
-		case Op.IsEmpty:
-		case Op.IsNullish:
-		case Op.TypeofIs:
-		case Op.Int32Of:
-		case Op.GuessNumber:
-		case Op.IsCallee:
-		case Op.Not:
-		case Op.Branch:
-		case Op.Resuming:
-		case Op.Restore:
-		case Op.IsView:
-		case Op.IsCursor:
-		case Op.ViewBase:
-		case Op.ViewLength:
-		case Op.SiteShape:
-		case Op.FieldSlot:
-		case Op.Fields:
-		case Op.SiteMethod:
-		case Op.MethodHome:
-		case Op.ModuleInitialize:
-			return none;
 		// An empty cell throws. Only a handler still needs a value after that call.
 		case Op.ModuleAssign:
 			return ir.constants[ir.a[ir.operands[b]!]!]! >= 0 && ir.op[index + 1] === Op.Check
@@ -1958,16 +1971,16 @@ function encode<Relocation>(
 		asm.loadFrame(to, stateSlot);
 		asm.addOffset64(to, to, offset);
 	};
+	/** The row of the last position that the code stored. */
+	let storedRow = 0;
 	/**
 	 * Names the current operation's position in the frame record, for a stack trace
 	 * captured during the call that follows. Clobbers TAG.
 	 */
-	const storePosition = () =>
-		asm.storeConstant32(
-			positionRow(inputs.positions, ir.position[site]!) + 1,
-			FP,
-			FrameRecord.position,
-		);
+	const storePosition = () => {
+		storedRow = positionRow(inputs.positions, ir.position[site]!, Math.max(0, storedRow));
+		asm.storeConstant32(storedRow + 1, FP, FrameRecord.position);
+	};
 	/** Leaves the function out of a trace that is captured from here on. Clobbers TAG. */
 	const hideFrame = () => asm.storeConstant32(HIDDEN_FRAME, FP, FrameRecord.function);
 	/**
@@ -5211,7 +5224,7 @@ function encode<Relocation>(
 	let firstOpened: ReadonlyMap<number, Opened> = new Map();
 	const forget = () => {
 		fresh = -1;
-		initialized.clear();
+		if (initialized.size > 0) initialized.clear();
 		cellsOf = -1;
 		lastParameterRead = -1;
 	};
@@ -5279,9 +5292,11 @@ function encode<Relocation>(
 		current = version;
 		emittedBlocks = region;
 		guarded = undefined;
-		blockLabels = Array.from({ length: ir.blocks }, (_, block) =>
-			region === undefined || region[block] === 1 ? asm.label() : firstLabels[block]!,
-		);
+		blockLabels = [];
+		for (let block = 0; block < ir.blocks; block++)
+			blockLabels.push(
+				region === undefined || region[block] === 1 ? asm.label() : firstLabels[block]!,
+			);
 		if (region !== undefined) rejoin(version, region);
 		rotated = rotatedLoops(version, region);
 		if (region === undefined) firstRotated = rotated;
@@ -5300,16 +5315,9 @@ function encode<Relocation>(
 			while (next < ir.blocks && !isEmitted(next)) next++;
 			return next < ir.blocks ? next : -1;
 		};
-		for (let block = nextBlock(-1); block >= 0; block = following) {
-			following = nextBlock(block);
-			asm.enterCode?.((analysis.loops?.innermost[block] ?? 0) !== 0);
-			asm.bind(blockLabels[block]!);
-			opened = openedIn.get(block);
-			if (opened !== undefined) opened.at = asm.offset;
-			const last = ir.blockStart[block + 1]! - 1;
-			handler = ir.op[last] === Op.Check ? blockLabels[ir.c[last]!]! : exceptionExit;
-			if (loopHeader[block] === 1 && rotated?.[block] !== Rotated.here) poll(block);
-			forget();
+		// Apart from the loop over the blocks: an engine that optimizes the one inside it while
+		// that runs has to leave that code again after every block.
+		const emitOperations = (block: number) => {
 			for (
 				let index = ir.blockStart[block]!;
 				index < ir.blockStart[block + 1]!;
@@ -5336,6 +5344,18 @@ function encode<Relocation>(
 					fresh = environment ? index : -1;
 				}
 			}
+		};
+		for (let block = nextBlock(-1); block >= 0; block = following) {
+			following = nextBlock(block);
+			asm.enterCode?.((analysis.loops?.innermost[block] ?? 0) !== 0);
+			asm.bind(blockLabels[block]!);
+			opened = openedIn.get(block);
+			if (opened !== undefined) opened.at = asm.offset;
+			const last = ir.blockStart[block + 1]! - 1;
+			handler = ir.op[last] === Op.Check ? blockLabels[ir.c[last]!]! : exceptionExit;
+			if (loopHeader[block] === 1 && rotated?.[block] !== Rotated.here) poll(block);
+			forget();
+			emitOperations(block);
 		}
 		asm.enterCode?.(false);
 		while (deferred.length > 0) {
@@ -8626,6 +8646,141 @@ function encode<Relocation>(
 			asm.jump(done);
 		});
 	};
+	/**
+	 * What the guard before a fast loop finds. Few families have one, and engines optimize a
+	 * function again for each case that they meet late, so these don't share one with the
+	 * operations that every family has.
+	 */
+	const emitFound = (index: number) => {
+		const op = ir.op[index]!;
+		const a = ir.a[index]!;
+		const b = ir.b[index]!;
+		const c = ir.c[index]!;
+		switch (op) {
+			case Op.ViewBase:
+				asm.payload(CELL, readBoxed(a, T0));
+				if (b === ARRAY_VIEW) {
+					asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
+					commitGeneral(index, WORD);
+					return;
+				}
+				asm.load64(
+					WORD,
+					CELL,
+					b === DATA_VIEW ? DATA_VIEW_BUFFER_OFFSET : TYPED_ARRAY_BUFFER_OFFSET,
+				);
+				asm.load32(
+					LOADED,
+					CELL,
+					b === DATA_VIEW ? DATA_VIEW_BYTE_OFFSET : TYPED_ARRAY_BYTE_OFFSET,
+				);
+				asm.load64(WORD, WORD, ARRAY_BUFFER_DATA_OFFSET);
+				asm.add64Index(WORD, WORD, LOADED);
+				commitGeneral(index, WORD);
+				return;
+			case Op.SiteShape: {
+				const from =
+					a === 1 ? SITE_CACHE_OFFSET + CACHE_SHAPE_OFFSET : SITE_OWN_SHAPE_OFFSET;
+				asm.load64(WORD, ROW, siteBase(sites.state.get(index)! + from, 0));
+				commitGeneral(index, WORD);
+				return;
+			}
+			case Op.SiteMethod: {
+				const none = asm.label();
+				const known = asm.label();
+				const shape = readBoxed(a, T0);
+				// What a change to the prototypes clears, however many of them the read passed.
+				const at = siteBase(
+					sites.state.get(index)! + SITE_CACHE_OFFSET,
+					CACHE_MODE_OFFSET,
+				);
+				asm.load8(TAG, ROW, at + CACHE_MODE_OFFSET);
+				asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_VALUE, none);
+				asm.load8(TAG, ROW, at + CACHE_POLY_COUNT_OFFSET);
+				asm.branchZero32(TAG, true, none);
+				asm.branch64At("ne", shape, ROW, at + CACHE_SHAPE_OFFSET, TAG, none);
+				asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
+				openCallee(LOADED, c, none);
+				asm.branch32("ne", TAG, T2, none);
+				asm.bind(known);
+				resultBoxed(index, LOADED);
+				later(() => {
+					asm.bind(none);
+					asm.constant64(LOADED, Value.undefined);
+					asm.jump(known);
+				});
+				return;
+			}
+			case Op.MethodHome: {
+				const from = SITE_CACHE_OFFSET + CACHE_PROTO_OFFSET;
+				asm.load64(ROW, ROW, siteBase(sites.state.get(a)! + from, 0));
+				commitGeneral(index, ROW);
+				return;
+			}
+			case Op.FieldSlot: {
+				const none = asm.label();
+				const known = asm.label();
+				const shape = readBoxed(a, T0);
+				// The cache of a site counts the other shapes that its reads met.
+				const others = SITE_CACHE_OFFSET + CACHE_POLY_COUNT_OFFSET;
+				const at = siteBase(sites.state.get(index)!, others);
+				asm.load8(TAG, ROW, at + others);
+				asm.loadPair64(WORD, LOADED, ROW, at + SITE_OWN_SHAPE_OFFSET);
+				asm.branch64("ne", WORD, shape, asm.near(none));
+				asm.branchZero32(TAG, true, asm.near(known));
+				asm.bind(none);
+				asm.zero(LOADED);
+				asm.bind(known);
+				integerResult(index, TypedArrayKind.int32);
+				return;
+			}
+			case Op.Fields: {
+				// The version without guesses reads through the object, as it always did.
+				if (!current.guesses) return;
+				const miss = asm.label();
+				openObject(readBoxed(a, T1), miss, a);
+				const shape = readBoxed(b, WORD);
+				const observed =
+					(c & FieldsTest.stores) !== 0
+						? OBJECT_PROTOTYPE_FLAG | OBJECT_BUILTIN_FLAGS
+						: 0;
+				if ((c & FieldsTest.inCell) === 0) fieldsInCell(T0, shape, observed, miss);
+				else {
+					const unlike = flagsInHeader(OBJECT_STORAGE_MASK | observed);
+					asm.branchUnlessMatch(LOADED, unlike, T0, shape, miss);
+				}
+				commitGeneral(index, CELL);
+				later(() => {
+					asm.bind(miss);
+					// An exit moves the result like any value, so it has to be a word of this code,
+					// though the version without guesses never reads it.
+					asm.zero(CELL);
+					exitTo(generic, index, CELL);
+				});
+				return;
+			}
+			case Op.ViewLength:
+				asm.payload(CELL, readBoxed(a, T0));
+				asm.load32(
+					LOADED,
+					CELL,
+					b === ARRAY_VIEW
+						? ARRAY_DENSE_COUNT_OFFSET
+						: b === DATA_VIEW
+							? DATA_VIEW_LENGTH_OFFSET
+							: TYPED_ARRAY_LENGTH_OFFSET,
+				);
+				if ((c & ViewTest.holes) !== 0) {
+					const whole = asm.label();
+					asm.load32(TAG, CELL, ARRAY_FLAGS_OFFSET);
+					asm.branchTest32(TAG, ARRAY_HOLEY_FLAG, false, asm.near(whole));
+					asm.zero(LOADED);
+					asm.bind(whole);
+				}
+				integerResult(index, TypedArrayKind.int32);
+				return;
+		}
+	};
 	/** Emits an operation on the properties of an object. */
 	const emitProperty = (block: number, index: number) => {
 		const op = ir.op[index]!;
@@ -9023,126 +9178,13 @@ function encode<Relocation>(
 				emitViewAccess(index, ARRAY_VIEW, b, c);
 				return;
 			case Op.ViewBase:
-				asm.payload(CELL, readBoxed(a, T0));
-				if (b === ARRAY_VIEW) {
-					asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
-					commitGeneral(index, WORD);
-					return;
-				}
-				asm.load64(
-					WORD,
-					CELL,
-					b === DATA_VIEW ? DATA_VIEW_BUFFER_OFFSET : TYPED_ARRAY_BUFFER_OFFSET,
-				);
-				asm.load32(
-					LOADED,
-					CELL,
-					b === DATA_VIEW ? DATA_VIEW_BYTE_OFFSET : TYPED_ARRAY_BYTE_OFFSET,
-				);
-				asm.load64(WORD, WORD, ARRAY_BUFFER_DATA_OFFSET);
-				asm.add64Index(WORD, WORD, LOADED);
-				commitGeneral(index, WORD);
-				return;
-			case Op.SiteShape: {
-				const from =
-					a === 1 ? SITE_CACHE_OFFSET + CACHE_SHAPE_OFFSET : SITE_OWN_SHAPE_OFFSET;
-				asm.load64(WORD, ROW, siteBase(sites.state.get(index)! + from, 0));
-				commitGeneral(index, WORD);
-				return;
-			}
-			case Op.SiteMethod: {
-				const none = asm.label();
-				const known = asm.label();
-				const shape = readBoxed(a, T0);
-				// What a change to the prototypes clears, however many of them the read passed.
-				const at = siteBase(
-					sites.state.get(index)! + SITE_CACHE_OFFSET,
-					CACHE_MODE_OFFSET,
-				);
-				asm.load8(TAG, ROW, at + CACHE_MODE_OFFSET);
-				asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_VALUE, none);
-				asm.load8(TAG, ROW, at + CACHE_POLY_COUNT_OFFSET);
-				asm.branchZero32(TAG, true, none);
-				asm.branch64At("ne", shape, ROW, at + CACHE_SHAPE_OFFSET, TAG, none);
-				asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
-				openCallee(LOADED, c, none);
-				asm.branch32("ne", TAG, T2, none);
-				asm.bind(known);
-				resultBoxed(index, LOADED);
-				later(() => {
-					asm.bind(none);
-					asm.constant64(LOADED, Value.undefined);
-					asm.jump(known);
-				});
-				return;
-			}
-			case Op.MethodHome: {
-				const from = SITE_CACHE_OFFSET + CACHE_PROTO_OFFSET;
-				asm.load64(ROW, ROW, siteBase(sites.state.get(a)! + from, 0));
-				commitGeneral(index, ROW);
-				return;
-			}
-			case Op.FieldSlot: {
-				const none = asm.label();
-				const known = asm.label();
-				const shape = readBoxed(a, T0);
-				// The cache of a site counts the other shapes that its reads met.
-				const others = SITE_CACHE_OFFSET + CACHE_POLY_COUNT_OFFSET;
-				const at = siteBase(sites.state.get(index)!, others);
-				asm.load8(TAG, ROW, at + others);
-				asm.loadPair64(WORD, LOADED, ROW, at + SITE_OWN_SHAPE_OFFSET);
-				asm.branch64("ne", WORD, shape, asm.near(none));
-				asm.branchZero32(TAG, true, asm.near(known));
-				asm.bind(none);
-				asm.zero(LOADED);
-				asm.bind(known);
-				integerResult(index, TypedArrayKind.int32);
-				return;
-			}
-			case Op.Fields: {
-				// The version without guesses reads through the object, as it always did.
-				if (!current.guesses) return;
-				const miss = asm.label();
-				openObject(readBoxed(a, T1), miss, a);
-				const shape = readBoxed(b, WORD);
-				const observed =
-					(c & FieldsTest.stores) !== 0
-						? OBJECT_PROTOTYPE_FLAG | OBJECT_BUILTIN_FLAGS
-						: 0;
-				if ((c & FieldsTest.inCell) === 0) fieldsInCell(T0, shape, observed, miss);
-				else {
-					const unlike = flagsInHeader(OBJECT_STORAGE_MASK | observed);
-					asm.branchUnlessMatch(LOADED, unlike, T0, shape, miss);
-				}
-				commitGeneral(index, CELL);
-				later(() => {
-					asm.bind(miss);
-					// An exit moves the result like any value, so it has to be a word of this code,
-					// though the version without guesses never reads it.
-					asm.zero(CELL);
-					exitTo(generic, index, CELL);
-				});
-				return;
-			}
+			case Op.SiteShape:
+			case Op.SiteMethod:
+			case Op.MethodHome:
+			case Op.FieldSlot:
+			case Op.Fields:
 			case Op.ViewLength:
-				asm.payload(CELL, readBoxed(a, T0));
-				asm.load32(
-					LOADED,
-					CELL,
-					b === ARRAY_VIEW
-						? ARRAY_DENSE_COUNT_OFFSET
-						: b === DATA_VIEW
-							? DATA_VIEW_LENGTH_OFFSET
-							: TYPED_ARRAY_LENGTH_OFFSET,
-				);
-				if ((c & ViewTest.holes) !== 0) {
-					const whole = asm.label();
-					asm.load32(TAG, CELL, ARRAY_FLAGS_OFFSET);
-					asm.branchTest32(TAG, ARRAY_HOLEY_FLAG, false, asm.near(whole));
-					asm.zero(LOADED);
-					asm.bind(whole);
-				}
-				integerResult(index, TypedArrayKind.int32);
+				emitFound(index);
 				return;
 			case Op.Object:
 				emitObject(index, b, c);

@@ -104,16 +104,19 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 		...locals,
 		...spec.symbols.filter((symbol) => symbol.local !== true).sort(byName),
 	];
-	const definedNames = new Set(defined.map((symbol) => symbol.name));
+	const names = defined.map((symbol) => symbol.name);
+	const symbolIndex = new Map(names.map((name, index) => [name, index]));
 	// A reference to a symbol the object defines, such as a recursive call, stays
 	// external so the linker resolves it like any other.
-	const referenced = new Set<string>();
+	const undefinedNames: Array<string> = [];
 	for (const { relocations } of sections)
 		for (const { symbol } of relocations)
-			if (!definedNames.has(symbol)) referenced.add(symbol);
-	const undefinedNames = [...referenced].sort(compare);
-	const names = [...defined.map((symbol) => symbol.name), ...undefinedNames];
-	const symbolIndex = new Map(names.map((name, index) => [name, index]));
+			if (!symbolIndex.has(symbol)) {
+				symbolIndex.set(symbol, -1);
+				undefinedNames.push(symbol);
+			}
+	// Without a function this compares as `compare` does, in the engine.
+	for (const name of undefinedNames.sort()) symbolIndex.set(name, names.push(name) - 1);
 	const stringIndex: Array<number> = [];
 	let stringLength = 1;
 	for (const name of names) {
@@ -358,11 +361,18 @@ export function readMachO(bytes: Uint8Array): MachImage {
 		} else if (kind === LC_SYMTAB) {
 			const symbolOffset = u32(at + 8);
 			const stringOffset = u32(at + 16);
+			// All names in one string cost far less than a string of each, but an offset into the
+			// table is only one into that string where every byte became a character.
+			const table = bytes.subarray(stringOffset, stringOffset + u32(at + 20));
+			const strings = utf8Decoder.decode(table);
+			const nameAt = (start: number) =>
+				strings.length === table.length
+					? strings.slice(start, strings.indexOf("\0", start))
+					: utf8Decoder.decode(table.subarray(start, table.indexOf(0, start)));
 			for (let index = 0; index < u32(at + 12); index++) {
 				const entry = symbolOffset + index * 16;
-				const start = stringOffset + u32(entry);
 				symbols.push({
-					name: utf8Decoder.decode(bytes.subarray(start, bytes.indexOf(0, start))),
+					name: nameAt(u32(entry)),
 					type: bytes[entry + 4]!,
 					section: bytes[entry + 5]!,
 					value: u64(entry + 8),

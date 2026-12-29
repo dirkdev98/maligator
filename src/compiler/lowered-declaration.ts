@@ -840,8 +840,12 @@ function codeInputs(
 	for (const row of rows) words.push(row);
 	words.push(positionRow(table, ir.entry));
 	const reported = words.push(0);
+	let row = 0;
 	for (let index = 0; index < ir.length; index++)
-		if (mayThrow(ir.op[index]!)) words.push(positionRow(table, ir.position[index]!));
+		if (mayThrow(ir.op[index]!)) {
+			row = positionRow(table, ir.position[index]!, Math.max(0, row));
+			words.push(row);
+		}
 	words[reported - 1] = words.length - reported;
 	words.push(callSites.length);
 	for (const sites of callSites) {

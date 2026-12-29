@@ -825,9 +825,13 @@ export const PLACED_POSITIONS = 2 ** 29;
 /** From here on one stands for a row of a body that was copied out of its declaration. */
 export const COPIED_POSITIONS = 2 ** 30;
 
-/** The row of the position table at a source offset, or -1 when the table has none. */
-export function positionRow(table: PositionTable, offset: number): number {
+/**
+ * The row of the position table at a source offset, or -1 when the table has none. The search
+ * starts at `near`, the row of the operation before, which has the same position most of the time.
+ */
+export function positionRow(table: PositionTable, offset: number, near = 0): number {
 	const { offsets } = table;
+	if (offsets[near] === offset) return near;
 	let low = 0;
 	let high = offsets.length;
 	while (low < high) {
@@ -1535,9 +1539,11 @@ export function hasLiterals(ir: FamilyIr): boolean {
 
 /** The block of each operation. */
 export function blockOf(ir: FamilyIr, alloc: Allocator = fresh): Int32Array {
+	const { blockStart } = ir;
 	const block = alloc.int32(ir.length);
-	for (let index = 0; index < ir.blocks; index++)
-		block.fill(index, ir.blockStart[index], ir.blockStart[index + 1]);
+	// Most blocks have a few operations, for which a call of `fill` costs more than a loop.
+	for (let index = 0, at = 0; index < ir.blocks; index++)
+		for (const end = blockStart[index + 1]!; at < end; at++) block[at] = index;
 	return block;
 }
 
@@ -1660,6 +1666,12 @@ export class Draft {
 	sequence = new Int32Array(256);
 	routes = new Int32Array(32);
 	named = new Int32Array(32);
+	/**
+	 * How often the layout has each row of `CENSUS_CLASSES`, and which rows. A family has few
+	 * different operations, so the classes of each are read once. All zero between layouts.
+	 */
+	occurrences = new Int32Array(CENSUS_CLASSES.length);
+	occurring = new Int32Array(CENSUS_CLASSES.length);
 
 	/** An empty draft. Families nest, so each open one has its own. */
 	static take(): Draft {
@@ -2033,33 +2045,21 @@ function tally(census: Int32Array, op: number, a: number, by = 1): void {
 }
 
 /**
- * Lays a draft out as compact SSA. `tables` has what isn't an integer, `bodies` the operations
- * of each block if the rows of the draft don't link them, and `replace` forwards removed values
- * to their replacement.
+ * Decides where the operations of the blocks from `start` in the order of `draft` go, with the
+ * `routed` blocks that joins need, so that the columns can be made at their size. Leaves where
+ * each block starts in `starts`, with the end after the last, and returns the operand count.
  *
- * Construction and rewrites that move operations both end here. Facts follow the
- * emitted instructions and edges because dead blocks and routed joins can change them.
+ * This and `writeOperations` hold the loops of `layOut` apart from what its callers pass, as
+ * those come in several shapes, for each of which an engine optimizes the function again.
  */
-export function layOut(
-	header: FamilyHeader,
-	isSloppy: boolean,
+function placeOperations(
 	draft: Draft,
-	tables: FamilyTables,
-	bodies?: ReadonlyArray<ReadonlyArray<number>>,
-	replace?: (value: number) => number,
-): FamilyIr {
-	const start = reversePostorder(header.name, draft);
-	const { rows, blockRows, order } = draft;
-	const routed = draft.unpackedPhis || draft.phiCount > 0 ? routeEdges(draft, start) : 0;
-	const { routes } = draft;
-	const blocks = draft.blocks - start + routed;
-	if (draft.starts.length < blocks) draft.starts = grown(draft.starts, blocks);
-	if (draft.sequence.length < draft.length + routed)
-		draft.sequence = grown(draft.sequence, draft.length + routed);
-	const { starts } = draft;
+	start: number,
+	routed: number,
+	bodies: ReadonlyArray<ReadonlyArray<number>> | undefined,
+): number {
+	const { rows, blockRows, order, routes, starts } = draft;
 	let { sequence } = draft;
-
-	// First where everything goes, so that the columns are made at their size.
 	let length = 0;
 	let operandCount = 0;
 	let laidOut = 0;
@@ -2119,45 +2119,45 @@ export function layOut(
 			}
 		}
 	}
-	const { constantCount } = draft;
-	const constantBytes = constantCount * 8;
-	const integers = 4 * length + blocks + 1 + operandCount + CENSUS_SIZE;
-	const buffer = new ArrayBuffer(constantBytes + integers * 4 + length);
-	const constants = new Float64Array(buffer, 0, constantCount);
-	const outA = new Int32Array(buffer, constantBytes, length);
-	const outB = new Int32Array(buffer, constantBytes + 4 * length, length);
-	const outC = new Int32Array(buffer, constantBytes + 8 * length, length);
-	const outPosition = new Int32Array(buffer, constantBytes + 12 * length, length);
-	const blockStart = new Int32Array(buffer, constantBytes + 16 * length, blocks + 1);
-	const outOperands = new Int32Array(
-		buffer,
-		constantBytes + 16 * length + 4 * (blocks + 1),
-		operandCount,
-	);
-	const census = new Int32Array(
-		buffer,
-		constantBytes + (integers - CENSUS_SIZE) * 4,
-		CENSUS_SIZE,
-	);
-	const outOp = new Uint8Array(buffer, constantBytes + integers * 4, length);
-	for (let index = 0; index < constantCount; index++)
-		constants[index] = draft.constants[index]!;
-	for (let block = 0; block < blocks; block++) blockStart[block] = starts[block]!;
-	blockStart[blocks] = length;
+	starts[laidOut] = length;
+	return operandCount;
+}
 
-	const { name } = header;
+/** The columns of a family that `writeOperations` fills. */
+interface Columns {
+	readonly op: Uint8Array;
+	readonly a: Int32Array;
+	readonly b: Int32Array;
+	readonly c: Int32Array;
+	readonly position: Int32Array;
+	readonly blockStart: Int32Array;
+	readonly operands: Int32Array;
+	readonly census: Int32Array;
+}
+
+/**
+ * Writes the operations of `draft` in the order that `placeOperations` found, and adds the
+ * callees and constants that they name to `callees` and `constantRefs`.
+ */
+function writeOperations(
+	name: string,
+	draft: Draft,
+	replace: ((value: number) => number) | undefined,
+	columns: Columns,
+	namedCallees: ReadonlyArray<CalleeRef>,
+	namedConstants: ReadonlyArray<ConstantRef>,
+	callees: Array<CalleeRef>,
+	constantRefs: Array<ConstantRef>,
+): void {
+	const { rows, blockRows, routes, sequence } = draft;
+	const { blockStart, census, op: outOp, a: outA, b: outB, c: outC } = columns;
+	const { position: outPosition, operands: outOperands } = columns;
+	const { length } = outOp;
 	let operand = 0;
-	// Only the callees and constants the laid-out operations still name stay in their
-	// tables: emission resolves every entry through facts, and a summary lists only
-	// the reads and calls of operations, so an entry left behind by code that turned
-	// out unreachable would have no fact to resolve it.
-	const callees: Array<CalleeRef> = [];
-	const constantRefs: Array<ConstantRef> = [];
-	const namedCallees = tables.callees.length;
-	const tabled = namedCallees + tables.constantRefs.length;
-	if (draft.named.length < tabled) draft.named = grown(draft.named, tabled);
-	const { named, operands } = draft;
+	const { named, operands, occurrences, occurring } = draft;
+	const tabled = namedCallees.length + namedConstants.length;
 	for (let entry = 0; entry < tabled; entry++) named[entry] = NONE;
+	let kinds = 0;
 	for (let at = 0; at < length; at++) {
 		const index = sequence[at]!;
 		if (index < 0) {
@@ -2178,13 +2178,8 @@ export function layOut(
 		const row = index << Row.shift;
 		const code = rows[row]!;
 		outOp[at] = code;
-		for (
-			let classes =
-				CENSUS_CLASSES[code === Op.Runtime ? LAST_OP + 1 + rows[row + Row.a]! : code]!;
-			classes !== 0;
-			classes >>>= 6
-		)
-			census[classes & 63]!++;
+		const counted = code === Op.Runtime ? LAST_OP + 1 + rows[row + Row.a]! : code;
+		if (occurrences[counted]!++ === 0) occurring[kinds++] = counted;
 		outPosition[at] = rows[row + Row.position]!;
 		// Its fields hold what the draft needs to know of it.
 		if (code === Op.Phi) continue;
@@ -2226,18 +2221,102 @@ export function layOut(
 			if (blockStart[b]! <= at) census[FamilyFlag.loop]!++;
 			if (blockStart[c]! <= at) census[FamilyFlag.loop]!++;
 		} else if (namesCallee(code)) {
-			if (named[a] === NONE) named[a] = callees.push(tables.callees[a]!) - 1;
+			if (named[a] === NONE) named[a] = callees.push(namedCallees[a]!) - 1;
 			a = named[a]!;
 		} else if (code === Op.ConstantRead) {
-			const entry = namedCallees + a;
-			if (named[entry] === NONE)
-				named[entry] = constantRefs.push(tables.constantRefs[a]!) - 1;
+			const entry = namedCallees.length + a;
+			if (named[entry] === NONE) named[entry] = constantRefs.push(namedConstants[a]!) - 1;
 			a = named[entry]!;
 		}
 		outA[at] = a;
 		outB[at] = b;
 		outC[at] = c;
 	}
+	for (let kind = 0; kind < kinds; kind++) {
+		const counted = occurring[kind]!;
+		for (let classes = CENSUS_CLASSES[counted]!; classes !== 0; classes >>>= 6)
+			census[classes & 63]! += occurrences[counted]!;
+		occurrences[counted] = 0;
+	}
+}
+
+/**
+ * Lays a draft out as compact SSA. `tables` has what isn't an integer, `bodies` the operations
+ * of each block if the rows of the draft don't link them, and `replace` forwards removed values
+ * to their replacement.
+ *
+ * Construction and rewrites that move operations both end here. Facts follow the
+ * emitted instructions and edges because dead blocks and routed joins can change them.
+ */
+export function layOut(
+	header: FamilyHeader,
+	isSloppy: boolean,
+	draft: Draft,
+	tables: FamilyTables,
+	bodies?: ReadonlyArray<ReadonlyArray<number>>,
+	replace?: (value: number) => number,
+): FamilyIr {
+	const start = reversePostorder(header.name, draft);
+	const routed = draft.unpackedPhis || draft.phiCount > 0 ? routeEdges(draft, start) : 0;
+	const blocks = draft.blocks - start + routed;
+	if (draft.starts.length <= blocks) draft.starts = grown(draft.starts, blocks + 1);
+	if (draft.sequence.length < draft.length + routed)
+		draft.sequence = grown(draft.sequence, draft.length + routed);
+	const operandCount = placeOperations(draft, start, routed, bodies);
+	const { starts, sequence } = draft;
+	const length = starts[blocks]!;
+	const { constantCount } = draft;
+	const constantBytes = constantCount * 8;
+	const integers = 4 * length + blocks + 1 + operandCount + CENSUS_SIZE;
+	const buffer = new ArrayBuffer(constantBytes + integers * 4 + length);
+	const constants = new Float64Array(buffer, 0, constantCount);
+	const outA = new Int32Array(buffer, constantBytes, length);
+	const outB = new Int32Array(buffer, constantBytes + 4 * length, length);
+	const outC = new Int32Array(buffer, constantBytes + 8 * length, length);
+	const outPosition = new Int32Array(buffer, constantBytes + 12 * length, length);
+	const blockStart = new Int32Array(buffer, constantBytes + 16 * length, blocks + 1);
+	const outOperands = new Int32Array(
+		buffer,
+		constantBytes + 16 * length + 4 * (blocks + 1),
+		operandCount,
+	);
+	const census = new Int32Array(
+		buffer,
+		constantBytes + (integers - CENSUS_SIZE) * 4,
+		CENSUS_SIZE,
+	);
+	const outOp = new Uint8Array(buffer, constantBytes + integers * 4, length);
+	for (let index = 0; index < constantCount; index++)
+		constants[index] = draft.constants[index]!;
+	for (let block = 0; block <= blocks; block++) blockStart[block] = starts[block]!;
+
+	// Only the callees and constants the laid-out operations still name stay in their
+	// tables: emission resolves every entry through facts, and a summary lists only
+	// the reads and calls of operations, so an entry left behind by code that turned
+	// out unreachable would have no fact to resolve it.
+	const callees: Array<CalleeRef> = [];
+	const constantRefs: Array<ConstantRef> = [];
+	const tabled = tables.callees.length + tables.constantRefs.length;
+	if (draft.named.length < tabled) draft.named = grown(draft.named, tabled);
+	writeOperations(
+		header.name,
+		draft,
+		replace,
+		{
+			op: outOp,
+			a: outA,
+			b: outB,
+			c: outC,
+			position: outPosition,
+			blockStart,
+			operands: outOperands,
+			census,
+		},
+		tables.callees,
+		tables.constantRefs,
+		callees,
+		constantRefs,
+	);
 	const body = {
 		length,
 		op: outOp,
@@ -2593,11 +2672,10 @@ export class Forwarding {
 }
 
 /**
- * The entries of a column in an array, which can grow. Every pass copies all columns of a
- * family, and a loop into an array of that length does it some ten times faster than
- * spreading or `Array.from`, which iterate a typed array.
+ * The entries of a column in an array, which can grow. A loop into an array of that length does
+ * it some ten times faster than spreading or `Array.from`, which iterate a typed array.
  */
-function listOf(column: Int32Array | Uint8Array | Float64Array): Array<number> {
+function listOf(column: Int32Array | Float64Array): Array<number> {
 	const list = new Array<number>(column.length);
 	for (let index = 0; index < list.length; index++) list[index] = column[index]!;
 	return list;
@@ -2613,6 +2691,21 @@ export function toGraph(ir: FamilyIr): Graph {
 		for (let entry = 0; entry < body.length; entry++) body[entry] = start + entry;
 		blocks.push(body);
 		edges.push([]);
+	}
+	const { length } = ir;
+	const [op, a, b, c, position] = [
+		new Array<number>(length),
+		new Array<number>(length),
+		new Array<number>(length),
+		new Array<number>(length),
+		new Array<number>(length),
+	];
+	for (let index = 0; index < length; index++) {
+		op[index] = ir.op[index]!;
+		a[index] = ir.a[index]!;
+		b[index] = ir.b[index]!;
+		c[index] = ir.c[index]!;
+		position[index] = ir.position[index]!;
 	}
 	return {
 		name: ir.name,
@@ -2630,11 +2723,11 @@ export function toGraph(ir: FamilyIr): Graph {
 		entry: ir.entry,
 		signature: ir.signature,
 		contextKinds: ir.contextKinds,
-		op: listOf(ir.op),
-		a: listOf(ir.a),
-		b: listOf(ir.b),
-		c: listOf(ir.c),
-		position: listOf(ir.position),
+		op,
+		a,
+		b,
+		c,
+		position,
 		operands: listOf(ir.operands),
 		constants: listOf(ir.constants),
 		callees: ir.callees.slice(),

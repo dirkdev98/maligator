@@ -274,26 +274,29 @@ export function allocate(
 	const tested: Array<number> = [];
 	const found: Array<number> = [];
 	/**
-	 * Collects the holders in `heap` that overlap `value` into `found`, stopping at
-	 * the first unless `all`, and drops holders whose ranges all ended. With `evict`,
-	 * the holders found leave the heap.
+	 * Collects the holders in `heap` that overlap `value` into the start of `found`, stopping
+	 * at the first unless `all`, and drops holders whose ranges all ended. With `evict`, the
+	 * holders found leave the heap. Returns how many there are.
 	 */
 	const conflicts = (heap: Holders, value: number, all: boolean, evict: boolean) => {
-		found.length = 0;
+		let conflicting = 0;
+		let popped = 0;
 		const last = end[value]!;
 		while (heap.key.length > 0 && heap.key[0]! <= last) {
 			const item = popHolder(heap);
 			const other = valueOf(item);
 			if (end[other]! < position) continue;
 			const overlapping = overlaps(value, other);
-			if (overlapping) found.push(item);
-			if (!overlapping || !evict) tested.push(item);
+			if (overlapping) found[conflicting++] = item;
+			if (!overlapping || !evict) tested[popped++] = item;
 			if (overlapping && !all) break;
 		}
 		// Testing moved each holder's cursor, so its key only grows.
-		for (const item of tested) pushHolder(heap, ranges[unexpired[valueOf(item)]!]!, item);
-		tested.length = 0;
-		return found.length;
+		for (let entry = 0; entry < popped; entry++) {
+			const item = tested[entry]!;
+			pushHolder(heap, ranges[unexpired[valueOf(item)]!]!, item);
+		}
+		return conflicting;
 	};
 	const registerOf = (at: number) => (at >= DOUBLE_BASE ? at - DOUBLE_BASE : at);
 	const isFree = (held: Array<Holders | undefined>, register: number, value: number) => {

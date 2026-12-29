@@ -1098,15 +1098,27 @@ function trailingZeros64(low: number, high: number): number {
 /** A64 words are little-endian; a host of the same order copies its words as they are. */
 const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
+/** The largest array of words that is kept for the next function. */
+const MAX_IDLE_WORDS = 1 << 16;
+
 export class Assembler {
-	#words = new Uint32Array(256);
+	/** The words of the last function, which the next one writes over. */
+	static #idle: Uint32Array | undefined;
+
+	#words = Assembler.#take();
 	/** How many words fit, apart from the array since every instruction asks. */
-	#capacity = 256;
+	#capacity = this.#words.length;
 	#size = 0;
 	#labels: Array<number> = [];
 	// Operation index, target label and displacement width for each local branch.
 	#fixups: Array<number> = [];
 	#relocations: Array<Relocation> = [];
+
+	static #take(): Uint32Array {
+		const words = Assembler.#idle ?? new Uint32Array(1024);
+		Assembler.#idle = undefined;
+		return words;
+	}
 
 	get offset(): number {
 		return this.#size * 4;
@@ -1262,8 +1274,8 @@ export class Assembler {
 			words[at] = (words[at]! & ~mask) | ((delta << shift) & mask);
 		}
 
-		// The words become the code in place; the assembler is done with them.
-		const code = new Uint8Array(words.buffer, 0, this.#size * 4);
+		const code = new Uint8Array(words.buffer.slice(0, this.#size * 4));
+		if (words.length <= MAX_IDLE_WORDS) Assembler.#idle = words;
 		if (!LITTLE_ENDIAN) {
 			const view = new DataView(code.buffer);
 			for (let index = 0; index < this.#size; index++)

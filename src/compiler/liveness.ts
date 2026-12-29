@@ -86,6 +86,38 @@ export function forEachLiveIn(
 }
 
 /**
+ * Puts the first `count` of `blocks` in order, all of which `marks` has as `mark`. Few have to
+ * be sorted most of the time. Of many, the marks tell them apart from those in between, which
+ * costs less than sorting unless they are far apart.
+ */
+function orderBlocks(
+	blocks: Int32Array,
+	count: number,
+	marks: Int32Array,
+	mark: number,
+): void {
+	if (count <= 16) {
+		for (let next = 1; next < count; next++) {
+			const block = blocks[next]!;
+			let at = next - 1;
+			for (; at >= 0 && blocks[at]! > block; at--) blocks[at + 1] = blocks[at]!;
+			blocks[at + 1] = block;
+		}
+		return;
+	}
+	let first = blocks[0]!;
+	let last = first;
+	for (let at = 1; at < count; at++) {
+		first = Math.min(first, blocks[at]!);
+		last = Math.max(last, blocks[at]!);
+	}
+	if (last - first > 16 * count) blocks.subarray(0, count).sort();
+	else
+		for (let block = first, at = 0; block <= last; block++)
+			if (marks[block] === mark) blocks[at++] = block;
+}
+
+/**
  * Live ranges of every value that `isLive` picks by its operation: all but constants, which
  * code generation makes where it needs them. They come from walking back
  * from every use to the definition, so a value read inside a loop stays live around the
@@ -193,7 +225,7 @@ export function liveness(
 			}
 		}
 		weight[value] = total;
-		touched.subarray(0, touchedCount).sort();
+		orderBlocks(touched, touchedCount, touchedFor, value);
 		const firstPair = used;
 		for (let entry = 0; entry < touchedCount; entry++) {
 			const block = touched[entry]!;

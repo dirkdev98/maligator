@@ -167,15 +167,32 @@ export function growthWithLoop(
 	return { operations: operations + more, bytes: bytes + more * MEAN_BYTES };
 }
 
-/** What is left of the growth of a family after each `[before, after]` of a pass that adds code. */
+/**
+ * What is left of the growth of a family after each `[before, after]` of a pass that adds code.
+ * It is found when it is first asked for, since few families have anything to spend it on.
+ */
 export function growthLeft(
-	{ operations, bytes }: Growth,
+	growth: Growth,
 	passes: ReadonlyArray<readonly [before: FamilyIr, after: FamilyIr]>,
 ): Growth {
-	for (const [before, after] of passes) {
-		if (before === after) continue;
-		operations -= Math.max(0, after.length - before.length);
-		bytes -= Math.max(0, familyBytes(after) - familyBytes(before));
-	}
-	return { operations: Math.max(0, operations), bytes: Math.max(0, bytes) };
+	const grown = passes.filter(([before, after]) => before !== after);
+	if (grown.length === 0) return growth;
+	let operations: number | undefined;
+	let bytes: number | undefined;
+	return {
+		get operations() {
+			return (operations ??= grown.reduce(
+				(left, [before, after]) =>
+					Math.max(0, left - Math.max(0, after.length - before.length)),
+				growth.operations,
+			));
+		},
+		get bytes() {
+			return (bytes ??= grown.reduce(
+				(left, [before, after]) =>
+					Math.max(0, left - Math.max(0, familyBytes(after) - familyBytes(before))),
+				growth.bytes,
+			));
+		},
+	};
 }
