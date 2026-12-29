@@ -132,11 +132,7 @@ function stripArguments(
 ): ReadonlyArray<string> {
 	if (request.stripped !== true) return [];
 	// Sanitizer reports need each native function's own symbolication address.
-	const fold =
-		(request.pack.sanitizer ?? "none") === "none" &&
-		(darwin || request.pack.target === "x86_64-unknown-linux-gnu")
-			? ["--icf=safe"]
-			: [];
+	const fold = (request.pack.sanitizer ?? "none") === "none" ? ["--icf=safe"] : [];
 	if (!darwin) return ["--strip-all", ...fold];
 	if (markers === undefined) return ["-x", "-no_exported_symbols", ...fold];
 	// Development links retain relocation targets as private externs. The patcher

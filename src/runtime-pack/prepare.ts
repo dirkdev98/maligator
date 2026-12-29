@@ -1814,8 +1814,7 @@ export function prepareLinuxPack(
 			throw new Error(`pack inputs share a file name: ${relatives.join(", ")}`);
 		const componentFiles = runtimeCompiler ? [runtimeCompiler.archive] : [];
 		const verifyPackObjects = (file: string): number => {
-			if (target === "x86_64-unknown-linux-gnu" && sanitizer === "none")
-				discardStaleElfAddrsig(file, target);
+			if (sanitizer === "none") discardStaleElfAddrsig(file, target);
 			return verifyElfObjects(file, target, instrumented);
 		};
 		let objectCount = [LINUX_START_OBJECT, ...shimFiles, ...componentFiles].reduce(
