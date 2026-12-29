@@ -7,7 +7,7 @@ import {
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import { inlineCallbacks } from "../../src/compiler/callback-loops.ts";
 import { describeCalls } from "../../src/compiler/calls.ts";
-import type { DeclaredFamily } from "../../src/compiler/calls.ts";
+import type { CallRequest, DeclaredFamily } from "../../src/compiler/calls.ts";
 import { privateEntries } from "../../src/compiler/entries.ts";
 import { resolveExport } from "../../src/compiler/exports.ts";
 import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
@@ -409,14 +409,13 @@ describe("the origins of a binding are found once for all that read it", () => {
 			[40, 160],
 		],
 		[
-			"when one store leads further than a search goes",
+			"when one store leads to a long chain of others",
 			(count) =>
 				`export function use(q) { let at = q(); ${many(40, (at) => `let v${at} = q();`)} return [() => { at = v0 }, ${many(39, (at) => `() => { v${at} = v${at + 1} },`)} ${many(count, () => "() => { const saved = at; saved(); at = saved; },")}] }`,
 			[80, 320],
 		],
 		[
 			"when each of a chain of bindings gets the next one twice, up to a receiver",
-			// The receivers are being filled while the first of the chain is followed.
 			(count) =>
 				`export function use(q) { ${many(count + 1, (at) => `let v${at} = q();`)} function Made() { v${count} = this; v0.go = function () { return this }; } return [Made, ${many(count, (at) => `() => { v${at} = v${at + 1} }, () => { v${at} = v${at + 1} },`)}] }`,
 			[6, 18],
@@ -459,6 +458,181 @@ describe("the origins of a binding are found once for all that read it", () => {
 		expect(stepping).toContainEqual(expect.stringMatching(/\.next$/));
 		expect(stepping).toEqual(reading);
 		expect(new Set(calleesOf([keep, back, read, step]))).toEqual(new Set(inOrder));
+	});
+
+	describe("whichever function asks first", () => {
+		/** The callees of the calls and the callbacks in each function, described in this order. */
+		const calleesByName = (
+			irs: ReadonlyArray<FamilyIr>,
+			arrange = (callee: ReadonlyArray<string>) => callee,
+		) => {
+			const described = describeCalls(
+				new Map<string, DeclaredFamily>(
+					irs.map((ir) => {
+						const end = ir.name.lastIndexOf("/");
+						const owner = end < 0 ? null : ir.name.slice(0, end);
+						return [ir.name, { ir, owner, revisits: ample() }];
+					}),
+				),
+			);
+			const calleeOf = ({ callee }: CallRequest) => arrange(callee);
+			return Object.fromEntries(
+				[...described].map(([name, { calls }]) => [
+					name,
+					{
+						calls: (calls.requests ?? []).map(calleeOf),
+						callbacks: (calls.callbacks ?? []).map(calleeOf),
+					},
+				]),
+			);
+		};
+		const inBothOrders = (source: string) => {
+			const [outer, ...inner] = familiesOf(source).toSorted(
+				(one, other) => Number(other.name === "use") - Number(one.name === "use"),
+			);
+			return [
+				calleesByName([outer!, ...inner]),
+				calleesByName([outer!, ...inner.toReversed()]),
+			] as const;
+		};
+
+		const chain = (count: number, readers: string) =>
+			`export function use(q) { const f = () => 0; ${many(count, (at) => `let v${at} = q();`)} return [${readers}, ${many(count - 1, (at) => `() => { v${at} = v${at + 1} },`)} () => { v${count - 1} = f }] }`;
+
+		test("a chain of a thousand bindings leads to its end", () => {
+			const orders = inBothOrders(
+				chain(1000, "function first() { v0() }, function middle() { v12() }"),
+			);
+			for (const { "use/first": first, "use/middle": middle } of orders) {
+				expect(first?.calls).toEqual([["fuse/f"]]);
+				expect(middle?.calls).toEqual([["fuse/f"]]);
+			}
+		});
+
+		test("a callback has the origins that a call of the same binding has", () => {
+			const orders = inBothOrders(
+				chain(30, "function called() { v0() }, function passed() { q().sort(v0) }"),
+			);
+			for (const { "use/called": called, "use/passed": passed } of orders)
+				expect(passed?.callbacks).toEqual(called?.calls ?? [[]]);
+		});
+
+		test("local values that a loop steps between have the same origins", () => {
+			const [one, other] = inBothOrders(
+				`export function use(q) { const out = []; let x = { a: q }, y = { b: q }; while (q()) { const cx = x, cy = y; out.push(function left() { cx() }, function right() { cy() }); x = cy.next; y = cx.prev } return out }`,
+			);
+			expect(one["use/left"]!.calls).toEqual([["ouse@0", "ouse@1\n.next"]]);
+			expect(one["use/right"]!.calls).toEqual([["ouse@0\n.prev", "ouse@1"]]);
+			expect(other).toEqual(one);
+		});
+
+		test("a local value that a loop moves two steps at once has the path of both", () => {
+			const [one, other] = inBothOrders(
+				`export function use(q) { const out = []; let x = { a: q }; while (q()) { const cx = x, next = x.next; out.push(function read() { cx() }, function ahead() { next() }); x = next.next } return out }`,
+			);
+			expect(one["use/read"]!.calls).toEqual([["ouse@0", "ouse@0\n.next\n.next"]]);
+			expect(other).toEqual(one);
+		});
+
+		test("a binding has its origins in the order of its stores", () => {
+			const [one, other] = inBothOrders(
+				`export function use(q) { let at = q(); return [function save() { const held = q() ? at : { a: q }; held(); at = held; at = { b: q } }, function read() { at() }] }`,
+			);
+			expect(one["use/read"]!.calls).toEqual([["ouse/save@0", "ouse/save@1"]]);
+			expect(other).toEqual(one);
+		});
+
+		test("a value that a cycle of stores passes on has its own steps", () => {
+			const [one, other] = inBothOrders(
+				`export function use(q) { let at = { a: q }; return [function read() { at() }, function move() { const next = at.next; next(); at = next }] }`,
+			);
+			expect(one["use/read"]!.calls).toEqual([["ouse@0", "ouse@0\n.next"]]);
+			expect(one["use/move"]!.calls).toEqual([["ouse@0\n.next", "ouse@0\n.next\n.next"]]);
+			expect(other).toEqual(one);
+		});
+
+		test("a binding with too many origins still is a part of its cycles", () => {
+			// A search that begins at `wide` knows that it has too many before it gets to `end`,
+			// and one that begins at `back` doesn't.
+			const [one, other] = inBothOrders(
+				`export function use(q) { let wide = q(), back = q(), end = q(), middle = q(), start = q(); return [function first() { wide() }, function last() { end() }, function save() { wide = back; wide = { c: q }; wide = { d: q }; wide = { e: q }; wide = end; back = wide; back = { a: q }; back = { b: q }; end = { f: q }; end = middle.up; middle = { g: q }; middle = start.up; start = { h: q }; start = wide.up }, function other() { back() }] }`,
+			);
+			expect(one["use/last"]!.calls).toHaveLength(1);
+			expect(other).toEqual(one);
+		});
+
+		test("random programs have the same origins", () => {
+			let state = 5;
+			const below = (count: number) => {
+				state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff;
+				return (state >>> 8) % count;
+			};
+			const pick = (from: ReadonlyArray<string>) => from[below(from.length)]!;
+			const shuffled = <Item>(items: ReadonlyArray<Item>) => {
+				const left = [...items];
+				return items.map(() => left.splice(below(left.length), 1)[0]!);
+			};
+			const cells = ["a", "b", "c", "d"];
+			const locals = ["x", "y", "z"];
+			const value = (names: ReadonlyArray<string>) => {
+				const [one, other] = [pick(names), pick(names)];
+				return pick([
+					one,
+					`${one}.next`,
+					`${one}.next.prev`,
+					`new ${one}()`,
+					`(q() ? ${one} : ${other}.next)`,
+				]);
+			};
+			const statement = () =>
+				pick([
+					`${pick(cells)} = ${value([...cells, ...locals])};`,
+					`${pick([...cells, ...locals])}();`,
+					`q().sort(${pick([...cells, ...locals])});`,
+					`${pick(cells)}.go = function () { ${pick(cells)} = this; this.next() };`,
+				]);
+			const program = () => {
+				const long = below(3) === 0 ? 30 : 0;
+				const functions = [
+					...Array.from(
+						{ length: 5 },
+						(_, at) => `function h${at}() { ${statement()} ${statement()} }`,
+					),
+					...Array.from(
+						{ length: long },
+						(_, at) =>
+							`function s${at}() { w${at} = ${at + 1 < long ? `w${at + 1}` : pick(cells)} }`,
+					),
+					...(long > 0 ? [`function end() { ${pick(cells)} = w0; w0() }`] : []),
+				];
+				return `export function use(q) { const out = [], f = () => 0; ${cells.map((name) => `let ${name} = ${pick(["f", "q()", "{ f }"])};`).join(" ")} ${many(long, (at) => `let w${at} = q();`)} let i = { a: q }, j = { b: q }, k = f; while (q()) { const x = i, y = j, z = k; out.push(${functions.join(", ")}); i = ${value(locals)}; j = ${value(locals)}; k = ${value(locals)} } return out }`;
+			};
+			for (let run = 0; run < 60; run++) {
+				const source = program();
+				const irs = familiesOf(source);
+				const outer = irs.filter(({ name }) => name === "use");
+				const inner = irs.filter(({ name }) => name !== "use");
+				// The order of the functions is that of their stores, which the origins follow.
+				const sorted = (callee: ReadonlyArray<string>) => callee.toSorted();
+				const first = calleesByName([...outer, ...inner], sorted);
+				for (let order = 0; order < 4; order++)
+					expect(calleesByName([...outer, ...shuffled(inner)], sorted), source).toEqual(
+						first,
+					);
+			}
+		});
+	});
+
+	test("the receiver of each method that is stored on a shared binding takes a few looks", () => {
+		expectProportional((count) => {
+			const irs = familiesOf(
+				`export function use(q) { let at = q(); return [${many(count, (method) => `{ m${method}() { at = this; at.go${method} = function () { return this } } },`)}] }`,
+			);
+			const looks = countLooks((watch) =>
+				describedCalls(irs.map((ir) => watchedIr(ir, watch))),
+			);
+			return looks / irs.reduce((sum, ir) => sum + sizeOf(ir), 0);
+		});
 	});
 });
 
