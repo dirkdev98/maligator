@@ -501,30 +501,6 @@ static usize mal_utf8_encode_latin1(
     usize read = mal_utf8_ascii_run_end(units, 0, available);
     usize written = read;
     if (output != nullptr && read > 0) mal_text_buffer_copy_bytes(output, units, read);
-#if MAL_UTF8_SSE2
-    while (output != nullptr && length - read >= 16 && capacity - written >= 16) {
-        __m128i input = _mm_loadu_si128((const __m128i *) (units + read));
-        int high_bits = _mm_movemask_epi8(input);
-        if (high_bits == 0) {
-            _mm_storeu_si128((__m128i *) (output + written), input);
-            read += 16;
-            written += 16;
-            continue;
-        }
-        if (capacity - written >= 32 && high_bits == 0xffff) {
-            __m128i first = _mm_or_si128(_mm_and_si128(_mm_srli_epi16(input, 6),
-                _mm_set1_epi8(3)), _mm_set1_epi8((i8) 0xc0));
-            __m128i second = _mm_or_si128(_mm_and_si128(input, _mm_set1_epi8(0x3f)),
-                _mm_set1_epi8((i8) 0x80));
-            _mm_storeu_si128((__m128i *) (output + written), _mm_unpacklo_epi8(first, second));
-            _mm_storeu_si128((__m128i *) (output + written + 16), _mm_unpackhi_epi8(first, second));
-            read += 16;
-            written += 32;
-            continue;
-        }
-        break;
-    }
-#endif
     while (read < length && written < capacity) {
 #if MAL_UTF8_NEON
         if (output != nullptr && length - read >= 16 && capacity - written >= 16) {
