@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 145;
+export const PACK_ABI_VERSION = 146;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -107,6 +107,18 @@ export const HELPERS = {
 	generatorComplete: "_mal_poc_generator_complete",
 	yield: "_mal_poc_yield",
 	resume: "_mal_poc_resume",
+} as const;
+
+/**
+ * Code that is the same for every compiled function, which the pack therefore holds once.
+ * `shared-code.ts` says what each takes, gives and leaves alone, which is no C call.
+ */
+export const SHARED_CODE = {
+	dispatch: "_mal_poc_shared_dispatch",
+	viewElement: "_mal_poc_shared_view_element",
+	privateShape: "_mal_poc_shared_private_shape",
+	movedFields: "_mal_poc_shared_moved_fields",
+	sparseElement: "_mal_poc_shared_sparse_element",
 } as const;
 
 /** The scalar caller-saved value registers. Pack shims save exactly these homes. */
@@ -212,6 +224,7 @@ export const DATA_VIEW_CALLBACKS = {
 
 export const HELPER_SYMBOLS: ReadonlySet<string> = new Set([
 	...Object.values(HELPERS),
+	...Object.values(SHARED_CODE),
 	...KEPT_HELPERS.flatMap((symbol) => [
 		keptEntry(symbol, KEEP_GENERAL)!,
 		keptEntry(symbol, KEEP_DOUBLE)!,
@@ -435,13 +448,14 @@ export const NATIVE_CALLBACK_OFFSET = 56;
 /**
  * Whether the runtime entry of a built-in function that answers without a safepoint is at
  * `NATIVE_DIRECT_OFFSET`. It takes a compiled function's registers, with at most
- * `DISPATCHED_ARGUMENTS` arguments in them.
+ * `NATIVE_DIRECT_ARGUMENTS` arguments in them.
  */
 export const NATIVE_HAS_DIRECT_OFFSET = 76;
 export const NATIVE_DIRECT_OFFSET = 80;
 export const RealmNativeFunction = { direct: 88 } as const;
+export const NATIVE_DIRECT_ARGUMENTS = 2;
 /** How many arguments `callDispatched` takes in registers. A longer list comes as a vector. */
-export const DISPATCHED_ARGUMENTS = 2;
+export const DISPATCHED_ARGUMENTS = 3;
 /** `MalObject`'s flag halfword. */
 export const OBJECT_FLAGS_OFFSET = 4;
 export const OBJECT_PROTOTYPE_FLAG = 1 << 5;

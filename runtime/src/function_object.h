@@ -100,10 +100,11 @@ typedef MalValue (*MalNativeFunctionCallback)(
  * What a built-in function enters from compiled code when it can answer without reaching a
  * safepoint, so nothing it is given needs a root or a native frame. It takes the registers of
  * a compiled function's entry: `count` is the complement of how many arguments there are when
- * `first` and `second` hold them, which is at most two, and otherwise `first` is the address
+ * `first` and `second` hold them, at most `MAL_NATIVE_DIRECT_ARGUMENTS`, and otherwise `first` is the address
  * of a vector. Before it has changed anything, it passes on whatever it doesn't answer, such
  * as another kind of receiver or an error, with `MAL_NATIVE_DECLINE`.
  */
+#define MAL_NATIVE_DIRECT_ARGUMENTS 2
 #define MAL_NATIVE_DIRECT_PARAMETERS \
     MalVm *vm, MalValue receiver, MalValue first, i32 count, MalValue second, MalEnv *env, \
     MalValue callee, void *entry_state

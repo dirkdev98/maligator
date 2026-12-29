@@ -1800,7 +1800,7 @@ static MalValue mal_poc_call_script(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
     MalPocEntry entry = mal_poc_plain_entry(vm, callee);
     if (__builtin_expect(entry == nullptr, 0)) {
-        if (count > MAL_POC_DISPATCHED_ARGUMENTS)
+        if (count > MAL_NATIVE_DIRECT_ARGUMENTS)
             return mal_poc_call_resolved(vm, receiver, args, count, MAL_VALUE_UNDEFINED, nullptr, callee);
         return mal_poc_call_dispatched(vm, receiver, count > 0 ? args[0] : MAL_VALUE_UNDEFINED, ~count,
             count > 1 ? args[1] : MAL_VALUE_UNDEFINED, nullptr, callee, nullptr);
@@ -2924,28 +2924,32 @@ MalValue mal_poc_call_method(
     return MAL_OPERATION_RESULT(mal_poc_call_script(vm, callee, receiver, args, count));
 }
 
+static bool mal_poc_direct_entry(MalValue callee, MalNativeDirect *direct) {
+    if (!mal_value_is_native_function_object(callee)) return false;
+    const MalNativeFunctionObject *native = mal_value_to_native_function_object(callee);
+    if (native->has_direct) memcpy(direct, native->trailing, sizeof(*direct));
+    return native->has_direct;
+}
+
 // Keeps the vector out of the frame of `mal_poc_call_dispatched`, which needs none.
-static __attribute__((noinline)) MalValue mal_poc_call_undirected(MAL_NATIVE_DIRECT_PARAMETERS) {
-    (void) env;
-    (void) entry_state;
-    MalValue values[MAL_POC_DISPATCHED_ARGUMENTS] = {first, second};
+static __attribute__((noinline)) MalValue mal_poc_call_with_vector(MAL_NATIVE_DIRECT_PARAMETERS) {
+    MalValue values[MAL_POC_DISPATCHED_ARGUMENTS] = {first, second, (MalValue) (uptr) entry_state};
     const MalValue *args = count < 0 ? values : (const MalValue *) (uptr) first;
-    return mal_poc_call_resolved(
-        vm, receiver, args, count < 0 ? ~count : count, MAL_VALUE_UNDEFINED, nullptr, callee);
+    if (count < 0) count = ~count;
+    MalNativeDirect direct;
+    if (mal_poc_direct_entry(callee, &direct))
+        return MAL_OPERATION_NATIVE_CALL(vm, callee,
+            direct(vm, receiver, (MalValue) (uptr) args, count, MAL_VALUE_UNDEFINED, env, callee, nullptr));
+    return mal_poc_call_resolved(vm, receiver, args, count, MAL_VALUE_UNDEFINED, nullptr, callee);
 }
 
 MalValue mal_poc_call_dispatched(MAL_NATIVE_DIRECT_PARAMETERS) {
     MAL_POC_HELPER_SCOPE(vm, callDispatched);
-    if (mal_value_is_native_function_object(callee)) {
-        const MalNativeFunctionObject *native = mal_value_to_native_function_object(callee);
-        if (native->has_direct) {
-            MalNativeDirect direct;
-            memcpy(&direct, native->trailing, sizeof(direct));
-            MAL_SCOPED_TAIL_RETURN(MAL_OPERATION_NATIVE_CALL(vm, callee,
-                direct(vm, receiver, first, count, second, env, callee, entry_state)));
-        }
-    }
-    MAL_SCOPED_TAIL_RETURN(mal_poc_call_undirected(vm, receiver, first, count, second, env, callee, entry_state));
+    MalNativeDirect direct;
+    if (count >= ~MAL_NATIVE_DIRECT_ARGUMENTS && mal_poc_direct_entry(callee, &direct))
+        MAL_SCOPED_TAIL_RETURN(MAL_OPERATION_NATIVE_CALL(vm, callee,
+            direct(vm, receiver, first, count, second, env, callee, entry_state)));
+    MAL_SCOPED_TAIL_RETURN(mal_poc_call_with_vector(vm, receiver, first, count, second, env, callee, entry_state));
 }
 
 // Keep the ordinary call's argument vector out of the guarded entries' frames.

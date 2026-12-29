@@ -910,6 +910,10 @@ export function blr(target: Register): number {
 	return (0xd63f0000 | (register(target) << 5)) >>> 0;
 }
 
+export function br(target: Register): number {
+	return (0xd61f0000 | (register(target) << 5)) >>> 0;
+}
+
 /** Sign-extends the low `bits` of an encoded field. */
 export function signExtend(value: number, bits: number): number {
 	const shift = 32 - bits;
@@ -1193,6 +1197,12 @@ export class Assembler {
 	bl(symbol: string): void {
 		this.#relocations.push({ offset: this.offset, symbol, kind: "branch26" });
 		this.emit(0x94000000);
+	}
+
+	/** B to an external symbol; the linker fills the displacement. */
+	bSymbol(symbol: string): void {
+		this.#relocations.push({ offset: this.offset, symbol, kind: "branch26" });
+		this.emit(0x14000000);
 	}
 
 	/** BL to a label of the function. */

@@ -239,6 +239,9 @@ const FORMS = {
 	jccShort: Object.values(Cc).map((cc) => form(JCC_SHORT + cc, Shape.relative, 1)),
 } as const;
 
+/** Only code of the pack ends this way, so the decoder refuses it in a function. */
+const JMP_REGISTER = modrm(0xff, 0, 4);
+
 function aluImmediateForm(op: AluOp, width: Width, immediate: number): Form {
 	const digit = ALU[op];
 	if (width === 8) return FORMS.aluImm8Byte[digit]!;
@@ -443,9 +446,23 @@ export class Assembler {
 		encode(this.#out, FORMS.callRegister, 0, target);
 	}
 
+	/** JMP r64. */
+	jmpRegister(target: Gpr): void {
+		encode(this.#out, JMP_REGISTER, 0, target);
+	}
+
 	/** CALL rel32 to a symbol; the linker routes it through the PLT when the symbol is preemptible. */
 	call(symbol: string): void {
-		encode(this.#out, FORMS.call, 0);
+		this.#symbolic(FORMS.call, symbol);
+	}
+
+	/** JMP rel32 to a symbol, as `call`. */
+	jmpSymbol(symbol: string): void {
+		this.#symbolic(FORMS.jmp, symbol);
+	}
+
+	#symbolic(form: Form, symbol: string): void {
+		encode(this.#out, form, 0);
 		this.#relocations.push({
 			offset: this.#out.size - 4,
 			symbol,

@@ -1144,12 +1144,12 @@ MalValue mal_poc_property_key(MalVm *vm, MalValue object, MalValue key);
 MalValue mal_poc_object_new(
     MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state, const MalValue *values, int32_t count);
 /** How many arguments `mal_poc_call_dispatched` takes in registers. */
-#define MAL_POC_DISPATCHED_ARGUMENTS 2
+#define MAL_POC_DISPATCHED_ARGUMENTS 3
 /**
  * A call of whatever `callee` is, with `receiver` as `this`. It takes the registers of a
  * compiled function, so a call whose callee is no function that compiled code may enter itself
  * only changes its target. `count` is the complement of how many arguments there are when
- * `first` and `second` hold them, and otherwise `first` is the address of a vector.
+ * `first`, `second` and `third` hold them, and otherwise `first` is the address of a vector.
  */
 MalValue mal_poc_call_dispatched(
     MalVm *vm,
@@ -1159,7 +1159,7 @@ MalValue mal_poc_call_dispatched(
     MalValue second,
     MalEnv *environment,
     MalValue callee,
-    void *entry_state
+    void *third
 );
 /** `callee(...args)` with `receiver` as `this`. `new_target` and `environment` hold nothing. */
 MalValue mal_poc_call_method(

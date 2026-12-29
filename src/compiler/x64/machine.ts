@@ -415,6 +415,7 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.storeFloatAt(bytes, base, 0, value, this.#index(index, base));
 	}
 
+	/** The lowest word is the return address in a shared body. */
 	#frameOffset(offset: number): number {
 		return this.#shared ? offset + 8 : offset;
 	}
@@ -1192,10 +1193,16 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.callRegister(to);
 	}
 
+	continueAt(symbol: string): void {
+		this.#asm.jmpSymbol(symbol);
+	}
+
+	continueAtRegister(to: number): void {
+		this.#asm.jmpRegister(to);
+	}
+
 	#outgoingOffset(position: number): number {
-		// The lowest word is the return address there.
-		if (this.#shared) throw new Error(`x64: a shared body passes argument ${position}`);
-		return (position - 6) * 8;
+		return this.#frameOffset((position - 6) * 8);
 	}
 
 	passArgument(position: number, from: number): void {

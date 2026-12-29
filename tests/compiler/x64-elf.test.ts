@@ -9,6 +9,7 @@ import {
 	FRAMES_SYMBOL,
 	HELPERS,
 	HELPER_SYMBOLS,
+	SHARED_CODE,
 	SITE_SYMBOL,
 	TYPED_ARRAY_INLINE_KIND_OFFSET,
 	TYPED_ARRAY_LENGTH_OFFSET,
@@ -514,13 +515,11 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 			["R_X86_64_PC32", `${measure}$def`],
 			["R_X86_64_PLT32", measure],
 		]);
-		expect(found.slice(guard + 2)).toContainEqual([
-			"R_X86_64_PC32",
-			elfName(HELPERS.callDispatched),
-		]);
+		const dispatched = ["R_X86_64_PLT32", elfName(SHARED_CODE.dispatch)];
+		expect(found.slice(guard + 2)).toContainEqual(dispatched);
 		// A second class makes the receiver's method unknown.
 		const either = references("a method called on either of two classes", "report");
-		expect(either).toContainEqual(["R_X86_64_PC32", elfName(HELPERS.callDispatched)]);
+		expect(either).toContainEqual(dispatched);
 		expect(either.filter(([, symbol]) => symbol!.includes("measure"))).toEqual([]);
 	});
 
@@ -542,8 +541,6 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 					!(
 						relocation.symbol === SITES ||
 						relocation.symbol === FRAMES ||
-						// The dispatch hands a call that it has no entry for to the runtime.
-						relocation.symbol === elfName(HELPERS.callDispatched) ||
 						definitions.has(relocation.symbol)
 					)
 				)

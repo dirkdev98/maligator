@@ -1,4 +1,4 @@
-import { doubleBits, PositionName } from "./abi.ts";
+import { DISPATCHED_ARGUMENTS, doubleBits, PositionName } from "./abi.ts";
 import {
 	Operand,
 	operandUse,
@@ -874,7 +874,7 @@ export function furtherFields(ir: FamilyIr, call: number): number {
  * leaves out the vector and `new.target`. Every function takes both forms, so no caller has
  * to know what it calls; the runtime always passes a vector.
  */
-export const REGISTER_ARGUMENTS = 3;
+export const REGISTER_ARGUMENTS = DISPATCHED_ARGUMENTS;
 export const IN_REGISTERS: Signature = {
 	parameters: new Array<number>(REGISTER_ARGUMENTS).fill(0xff),
 	returns: 0xff,

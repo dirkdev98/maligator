@@ -85,6 +85,8 @@ export interface Target<Relocation = unknown> extends ObjectFormat<
 	readonly reach: { readonly word: number; readonly byte: number };
 	/** The machine loads and stores half-precision floats. */
 	readonly float16: boolean;
+	/** The pack holds `SHARED_CODE` for these roles. Without it every site has its own copy. */
+	readonly sharedCode: boolean;
 	/** A machine for one function. `far` makes every branch reach any label. */
 	machine(far: boolean): Machine<Relocation>;
 }

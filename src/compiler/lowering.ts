@@ -43,9 +43,6 @@ import {
 	FUNCTION_INDEX_OFFSET,
 	FUNCTION_WINDOW_OFFSET,
 	NATIVE_CALLBACK_OFFSET,
-	NATIVE_DIRECT_OFFSET,
-	NATIVE_HAS_DIRECT_OFFSET,
-	RealmNativeFunction,
 	ARRAY_LENGTH_WRITABLE_FLAG,
 	ARRAY_DEOPTED_FLAG,
 	ARRAY_CONFIGURABLE_FLAG,
@@ -78,7 +75,6 @@ import {
 	HEAP_REMEMBERED_RANGE,
 	ISOLATE_MARKING_OFFSET,
 	VM_ISOLATE_OFFSET,
-	DISPATCHED_ARGUMENTS,
 	DefinitionField,
 	EXHAUSTED_ARRAY_CURSOR,
 	FRAME_RECORD_SIZE,
@@ -102,9 +98,8 @@ import {
 	OBJECT_PROTOTYPE_FLAG,
 	OBJECT_SHAPE_OFFSET,
 	SHAPE_COUNT_OFFSET,
+	SHARED_CODE,
 	SHAPE_FOR_IN_KEYS_OFFSET,
-	SHAPE_PROPERTIES_OFFSET,
-	SHAPE_PROPERTY_SIZE,
 	SYMBOL_FLAGS_OFFSET,
 	SYMBOL_HINT_SHIFT,
 	SYMBOL_PRIVATE_SHAPE_OFFSET,
@@ -122,7 +117,6 @@ import {
 	SITE_SIZE,
 	UnaryCode,
 	SITE_SYMBOL,
-	STORAGE_FIELDS_OFFSET,
 	STATIC_CLASS_HIGH,
 	STRING_CLASS,
 	SYMBOL_CLASS,
@@ -157,8 +151,6 @@ import {
 	VM_COMPILED_STATE_OFFSET,
 	VM_ROOT_FRAME_HEAD_OFFSET,
 	RootFrame,
-	VM_CALL_ENTRIES_OFFSET,
-	VM_CALL_ENTRY_COUNT_OFFSET,
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ENTRY_STACK_LIMIT_OFFSET,
 	VM_PRIMORDIAL_EPOCH_OFFSET,
@@ -264,6 +256,7 @@ import {
 import type { AllocationMode, RegisterFile } from "./regalloc.ts";
 import { RUNTIME, runtime } from "./runtime-operations.ts";
 import type { Allocator } from "./scratch.ts";
+import { emitDispatch, SHARED_BODIES } from "./shared-code.ts";
 import { definesConstantName, layoutSites } from "./sites.ts";
 import type { MachineFunction, Target } from "./target.ts";
 import {
@@ -374,8 +367,6 @@ const UNCHECKED_FRAME = 64 * 1024;
 const MAX_INLINE_PATTERN = 8;
 /** From how many sites on a function's code out of line shares a body. */
 const SHARED_SITES = 4;
-/** The same for a read of an element, whose site is shorter with the body than without. */
-const SHARED_ELEMENT_SITES = 2;
 /** What a program mostly calls a method on, for those that keep a storage record. */
 const USUAL_RECEIVERS: ReadonlyMap<string, "function" | "regexp"> = new Map([
 	["apply", "function"],
@@ -1478,8 +1469,6 @@ function planFunction(
 		const dispatched = op === Op.CallValue || op === Op.CallMethod || isGuardedCall(op);
 		// The fallback of a `MathCall` calls whatever took the place of the built-in.
 		if (op === Op.Call || op === Op.MathCall || dispatched) callsCompiled = true;
-		// Where the shared dispatch writes arguments that came to it in registers.
-		if (dispatched) vectorBytes = Math.max(vectorBytes, REGISTER_ARGUMENTS * 8);
 		if (op === Op.Runtime && ir.a[index] === NEW_RECEIVER) {
 			const stores = firstStoresOf(ir, index, analysis.predecessors.predecessorStart);
 			if (stores !== undefined) instances.set(index, stores);
@@ -1992,10 +1981,6 @@ function encode<Relocation>(
 	 * `named`, `element` and `string` call the runtime for a miss, where `exitIsShared` lets
 	 * the site: it passes its row, position and operands and gets the result in RET. The
 	 * first two leave for the exception exit themselves. A hit never gets here.
-	 * `viewElement` reads the elements that a site finds of a less common kind.
-	 * `privateShape` looks for a private name in a shape other than the one it remembers.
-	 * `movedFields` finds the fields of an object that doesn't have them in its cell.
-	 * `sparseElement` reads an element of an Array that may have holes.
 	 */
 	const sharedBody = (helper: string) => ({
 		helper,
@@ -2011,11 +1996,6 @@ function encode<Relocation>(
 		uninitialized: sharedBody(HELPERS.throwUninitialized),
 	};
 	type SharedBody = typeof shared.named;
-	const dispatch = { label: asm.label(), used: false };
-	const viewElement = { label: asm.label(), used: false };
-	const movedFields = { label: asm.label(), sites: 0, used: false };
-	const sparseElement = { label: asm.label(), sites: 0, used: false };
-	const privateShape = { label: asm.label(), used: false };
 	/** Whether enough sites came before this code, which runs behind the blocks. */
 	const isShared = ({ helper, sites }: SharedBody) =>
 		sites >= SHARED_SITES &&
@@ -2064,170 +2044,12 @@ function encode<Relocation>(
 		}
 		asm.returnFromShared();
 	};
-	/**
-	 * Finds what a call of the function in CALLEE enters: its own code, whose captures go in
-	 * ARG5, or the runtime for anything else. The site passed the arguments already, and only
-	 * code that this compiler made takes all of them in registers. T0 gets the address, which
-	 * the site calls itself, so that a processor predicts each site's target on its own.
-	 */
-	const emitDispatch = () => {
-		requireAnswered();
-		asm.bind(dispatch.label);
-		asm.beginShared();
-		const miss = asm.label();
-		const hit = asm.label();
-		const passed = asm.label();
-		const done = asm.label();
-		const builtin = asm.label();
-		loadHeapLow();
-		asm.branch64("lo", CALLEE, TAG, asm.near(miss));
-		asm.payload(ARG5, CALLEE);
-		asm.load8(TAG, ARG5, HEAP_TYPE_OFFSET);
-		asm.branch32Immediate("ne", TAG, heapType.function, asm.near(builtin));
-		if (realms) {
-			// Entering a function of another realm switches realms, which the runtime does.
-			asm.load64(T0, ARG5, RealmFunction.realm);
-			loadVmWord(TAG, RealmVm.currentRealm);
-			asm.branch64("ne", TAG, T0, miss);
-		}
-		asm.load32(TAG, ARG5, FUNCTION_INDEX_OFFSET);
-		asm.load32(T0, VM, VM_CALL_ENTRY_COUNT_OFFSET);
-		asm.branch32("hs", TAG, T0, miss);
-		asm.load64(T0, VM, VM_CALL_ENTRIES_OFFSET);
-		asm.loadIndexed64(T0, T0, TAG);
-		asm.branchZero64(T0, false, asm.near(hit));
-		asm.jump(asm.near(miss));
-		asm.bind(builtin);
-		asm.branch32Immediate("ne", TAG, heapType.nativeFunction, asm.near(miss));
-		asm.branch32Immediate("lt", ARG3, ~DISPATCHED_ARGUMENTS, asm.near(miss));
-		asm.load8(TAG, ARG5, NATIVE_HAS_DIRECT_OFFSET);
-		asm.branchZero32(TAG, true, asm.near(miss));
-		asm.load64(T0, ARG5, realms ? RealmNativeFunction.direct : NATIVE_DIRECT_OFFSET);
-		asm.jump(done);
-		asm.bind(miss);
-		asm.branch32Immediate("ge", ARG3, ~DISPATCHED_ARGUMENTS, asm.near(passed));
-		for (let at = 0; at < REGISTER_ARGUMENTS; at++)
-			asm.storeFrame(ENTRY[at]!, vectorWord(at));
-		asm.frameAddress(ARG2, vectorBase);
-		asm.not32(ARG3, ARG3);
-		asm.bind(passed);
-		asm.symbolAddress(T0, HELPERS.callDispatched);
-		asm.jump(done);
-		asm.bind(hit);
-		asm.load64(ARG5, ARG5, FUNCTION_ENVIRONMENT_OFFSET);
-		asm.bind(done);
-		asm.returnFromShared();
-	};
-	/**
-	 * LOADED = the boxed element at LOADED from WORD, whose kind is in ROW, or `empty` when
-	 * that is no kind that gives a Number. Sites read the most common kinds themselves. The
-	 * argument registers stay as they are, since a miss still passes the operands there.
-	 */
-	const emitViewElement = () => {
-		requireAnswered();
-		asm.bind(viewElement.label);
-		asm.beginShared();
-		const boxed = asm.label();
-		const done = asm.label();
-		const unboxed = asm.label();
-		const large = asm.label();
-		const integers = [
-			[TypedArrayKind.uint32, "i32"],
-			[TypedArrayKind.uint16, "u16"],
-			[TypedArrayKind.int16, "i16"],
-			[TypedArrayKind.clamped, "u8"],
-			[TypedArrayKind.int8, "i8"],
-		] as const;
-		const readFloat = (kind: number, bytes: 2 | 4 | 8) => {
-			const next = asm.label();
-			asm.branch32Immediate("ne", ROW, kind, asm.near(next));
-			asm.loadFloat(bytes, D0, WORD, LOADED);
-			asm.jump(unboxed);
-			asm.bind(next);
-		};
-		readFloat(TypedArrayKind.float64, 8);
-		for (const [kind, load] of integers) {
-			const next = asm.label();
-			asm.branch32Immediate("ne", ROW, kind, asm.near(next));
-			asm.loadInteger(load, LOADED, WORD, LOADED);
-			// This half of uint32 cannot be represented by an int32 tag.
-			if (kind === TypedArrayKind.uint32)
-				asm.branchBit(LOADED, 31, true, asm.near(large));
-			asm.jump(boxed);
-			asm.bind(next);
-		}
-		readFloat(TypedArrayKind.float32, 4);
-		if (target.float16) readFloat(TypedArrayKind.float16, 2);
-		asm.constant64(LOADED, Value.empty);
-		asm.jump(done);
-		asm.bind(large);
-		asm.uint32ToDouble(D0, LOADED);
-		asm.doubleToBits(LOADED, D0);
-		asm.jump(done);
-		asm.bind(unboxed);
-		asm.box(LOADED, D0);
-		asm.jump(done);
-		asm.bind(boxed);
-		asm.tagInt32(LOADED);
-		asm.bind(done);
-		asm.returnFromShared();
-	};
-	/**
-	 * Makes the private name in ROW remember the shape in T0 when its hint, which any instance
-	 * may have set, is where that shape has it. Leaves CELL and LOADED alone.
-	 */
-	const emitPrivateShape = () => {
-		requireAnswered();
-		asm.bind(privateShape.label);
-		asm.beginShared();
-		const done = asm.label();
-		asm.load32(WORD, ROW, SYMBOL_FLAGS_OFFSET);
-		asm.shiftRight64(WORD, WORD, SYMBOL_HINT_SHIFT);
-		asm.sub32Immediate(WORD, WORD, 1);
-		asm.load16(TAG, T0, SHAPE_COUNT_OFFSET);
-		asm.branch32("hs", WORD, TAG, asm.near(done));
-		asm.move32(TAG, WORD);
-		asm.load64(WORD, T0, SHAPE_PROPERTIES_OFFSET);
-		asm.add64Shifted(WORD, WORD, TAG, Math.log2(SHAPE_PROPERTY_SIZE));
-		asm.load64(WORD, WORD, 0);
-		asm.payload(WORD, WORD);
-		asm.branch64("ne", WORD, ROW, asm.near(done));
-		// Shapes live as long as the heap, so the collector need not know of this.
-		asm.store64(T0, ROW, SYMBOL_PRIVATE_SHAPE_OFFSET);
-		asm.bind(done);
-		asm.returnFromShared();
-	};
-	/**
-	 * Moves CELL, an object whose first word is in LOADED, as `storedFields` does, or makes it
-	 * zero when only the runtime can find the fields.
-	 */
-	const emitMovedFields = () => {
-		requireAnswered();
-		asm.bind(movedFields.label);
-		asm.beginShared();
-		const none = asm.label();
-		const done = asm.label();
-		locateFields(asm.near(none));
-		asm.jump(done);
-		asm.bind(none);
-		asm.zero(CELL);
-		asm.bind(done);
-		asm.returnFromShared();
-	};
-	/** `locateSparseElement` for the index in ROW. */
-	const emitSparseElement = () => {
-		requireAnswered();
-		asm.bind(sparseElement.label);
-		asm.beginShared();
-		locateSparseElement(ROW);
-		asm.returnFromShared();
+	/** Runs a body that the sites of every function share, and goes on here. */
+	const callBody = (name: keyof typeof SHARED_BODIES) => {
+		if (target.sharedCode) asm.call(SHARED_CODE[name]);
+		else SHARED_BODIES[name](asm, { ...target, realms });
 	};
 	const emitSharedBodies = () => {
-		if (dispatch.used) emitDispatch();
-		if (viewElement.used) emitViewElement();
-		if (privateShape.used) emitPrivateShape();
-		if (movedFields.used) emitMovedFields();
-		if (sparseElement.used) emitSparseElement();
 		if (shared.named.used)
 			// In: ARG1 the receiver, ARG2 the row of the name and its site.
 			emitSharedCall(shared.named, () => {
@@ -4696,8 +4518,20 @@ function encode<Relocation>(
 	};
 	/** Calls the value in CALLEE, whatever it is, with everything passed but its captures. */
 	const callDispatched = () => {
-		dispatch.used = true;
-		asm.callLocal(dispatch.label);
+		if (target.sharedCode) {
+			asm.call(SHARED_CODE.dispatch);
+			return;
+		}
+		const entered = asm.label();
+		emitDispatch(
+			asm,
+			{ ...target, realms },
+			{
+				enter: () => asm.jump(entered),
+				runtime: (symbol) => asm.symbolAddress(T0, symbol),
+			},
+		);
+		asm.bind(entered);
 		asm.callRegister(T0);
 	};
 	/** Calls a value that this function knows nothing of. */
@@ -5244,35 +5078,6 @@ function encode<Relocation>(
 		asm.load8(TAG, cell, HEAP_TYPE_OFFSET);
 		asm.branch32Immediate("ne", TAG, type, miss);
 	};
-	/**
-	 * Moves CELL, an object with at least one field and its flags in TAG, so that
-	 * `OBJECT_COMPACT_FIELDS_OFFSET` from it reaches the first field when they aren't in the
-	 * cell. A shape with fields never sits on deferred storage, which leaves embedded
-	 * storage, whose record begins after the prefix, and external storage, which points at
-	 * its record there.
-	 */
-	const storedFields = () => {
-		const record = asm.label();
-		asm.add64Immediate(CELL, CELL, OBJECT_STORAGE_OFFSET);
-		asm.branchBit(TAG, Math.log2(OBJECT_EXTERNAL_STORAGE), false, asm.near(record));
-		asm.load64(CELL, CELL, 0);
-		asm.bind(record);
-		asm.load64(CELL, CELL, STORAGE_FIELDS_OFFSET);
-		asm.sub64Immediate(CELL, CELL, OBJECT_COMPACT_FIELDS_OFFSET);
-	};
-	/**
-	 * `storedFields` for an object whose first word is in LOADED, unless it is an exotic one,
-	 * some of whose fields only the runtime can read. Those go to `miss`.
-	 */
-	const locateFields = (miss: Label) => {
-		const ordinary = asm.label();
-		asm.lowBits32(TAG, LOADED, 8);
-		asm.branch32Immediate("eq", TAG, heapType.object, asm.near(ordinary));
-		asm.branch32Immediate("ne", TAG, heapType.function, miss);
-		asm.bind(ordinary);
-		asm.shiftRight64(TAG, LOADED, 8 * OBJECT_FLAGS_OFFSET);
-		storedFields();
-	};
 	const requireObject = (object: General, miss: Label, value?: number) => {
 		if (value !== undefined && boxedKindsHere(value) === Type.object) return;
 		asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
@@ -5414,7 +5219,6 @@ function encode<Relocation>(
 	) => {
 		const elsewhere = asm.label();
 		const found = asm.label();
-		movedFields.sites++;
 		asm.branchUnlessMatch(
 			LOADED,
 			flagsInHeader(OBJECT_STORAGE_MASK | observed),
@@ -5427,11 +5231,8 @@ function encode<Relocation>(
 			asm.bind(elsewhere);
 			if (observed === 0) asm.branch64("ne", a, b, differ);
 			else asm.branchUnlessMatch(LOADED, flagsInHeader(observed), a, b, differ);
-			if (movedFields.sites >= SHARED_SITES) {
-				movedFields.used = true;
-				asm.callLocal(movedFields.label);
-				asm.branchZero64(CELL, true, miss);
-			} else locateFields(miss);
+			callBody("movedFields");
+			asm.branchZero64(CELL, true, miss);
 			if (!moved()) asm.jump(found);
 		});
 	};
@@ -5598,8 +5399,7 @@ function encode<Relocation>(
 		later(() => {
 			asm.bind(differ);
 			asm.payload(ROW, readBoxed(name, ROW));
-			privateShape.used = true;
-			asm.callLocal(privateShape.label);
+			callBody("privateShape");
 			asm.load64(WORD, ROW, SYMBOL_PRIVATE_SHAPE_OFFSET);
 			asm.branch64("eq", T0, WORD, again);
 			asm.jump(miss);
@@ -5681,30 +5481,8 @@ function encode<Relocation>(
 	};
 
 	/**
-	 * LOADED = what a read finds at `index` in the Array in CELL, whose count word is in
-	 * LOADED, or WORD = 0 when only the runtime can say. A hole inside the dense elements is
-	 * an absent property, which the prototypes answer for. Clobbers TAG and ROW, which may
-	 * hold the index.
-	 */
-	const locateSparseElement = (index: General) => {
-		const inside = asm.label();
-		const unknown = asm.label();
-		const done = asm.label();
-		asm.branch32("hi", LOADED, index, asm.near(inside));
-		asm.bind(unknown);
-		asm.zero(WORD);
-		asm.jump(done);
-		asm.bind(inside);
-		asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
-		asm.loadIndexed64(LOADED, WORD, index);
-		asm.branch64Constant("ne", LOADED, Value.hole, TAG, asm.near(done));
-		requireNoInheritedElements(asm.near(unknown));
-		asm.constant64(LOADED, Value.undefined);
-		asm.bind(done);
-	};
-	/**
 	 * `to` = the element at `index` of the Array in CELL as a read finds it, with a hole
-	 * answered as `locateSparseElement` does; otherwise branches to `outside` when the index
+	 * answered by the prototypes; otherwise branches to `outside` when the index
 	 * is past the dense elements and to `miss` when it isn't. Nothing that either reads is
 	 * overwritten before the branch.
 	 */
@@ -5716,7 +5494,6 @@ function encode<Relocation>(
 	) => {
 		const other = asm.label();
 		const read = asm.label();
-		sparseElement.sites++;
 		asm.load64(LOADED, CELL, ARRAY_DENSE_COUNT_OFFSET);
 		asm.branchUnlessCounted(LOADED, index, 0, ARRAY_HOLEY_FLAG, other);
 		asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
@@ -5725,11 +5502,8 @@ function encode<Relocation>(
 		later(() => {
 			asm.bind(other);
 			if (outside !== miss) asm.branch32("ls", LOADED, index, outside);
-			if (sparseElement.sites >= SHARED_ELEMENT_SITES) {
-				sparseElement.used = true;
-				asm.move32(ROW, index);
-				asm.callLocal(sparseElement.label);
-			} else locateSparseElement(index);
+			asm.move32(ROW, index);
+			callBody("sparseElement");
 			asm.branchZero64(WORD, true, miss);
 			asm.move64(to, LOADED);
 			asm.jump(read);
@@ -6903,8 +6677,7 @@ function encode<Relocation>(
 		if (unboxed)
 			asm.branch32Immediate("eq", ROW, TypedArrayKind.float64, asm.near(float64));
 		asm.move32(LOADED, key);
-		viewElement.used = true;
-		asm.callLocal(viewElement.label);
+		callBody("viewElement");
 		asm.branch64Constant("eq", LOADED, Value.empty, TAG, miss);
 		commitGeneral(access, LOADED);
 		asm.jump(done);

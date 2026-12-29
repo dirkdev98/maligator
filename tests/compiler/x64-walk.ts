@@ -1,4 +1,8 @@
-import { KEPT_REGISTERS, keptDoubles } from "../../src/compiler/abi.ts";
+import { KEPT_REGISTERS, keptDoubles, SHARED_CODE } from "../../src/compiler/abi.ts";
+import { elfSymbol, writeElfObject } from "../../src/compiler/elf.ts";
+import { SHARED_BODIES } from "../../src/compiler/shared-code.ts";
+import { X64Machine, roles } from "../../src/compiler/x64/machine.ts";
+import { disassemble } from "./x64-disassembler.ts";
 import type { Disassembly } from "./x64-disassembler.ts";
 
 export const CALLEE_SAVED = ["rbx", "rbp", "r12", "r13", "r14", "r15"];
@@ -215,6 +219,33 @@ const sharedWrites = (
 	return { written, calls };
 };
 
+const bodies = new Map(
+	(Object.keys(SHARED_BODIES) as Array<keyof typeof SHARED_BODIES>).map((name) => [
+		elfSymbol(SHARED_CODE[name]),
+		SHARED_BODIES[name],
+	]),
+);
+const packWrites = new Map<string, ReadonlySet<string>>();
+/** The registers that the pack's body behind `symbol` writes, if it is one. */
+const writesOfPack = (symbol: string | undefined) => {
+	const emit = symbol === undefined ? undefined : bodies.get(symbol);
+	if (emit === undefined) return undefined;
+	const known = packWrites.get(symbol!);
+	if (known !== undefined) return known;
+	const asm = new X64Machine();
+	asm.beginShared();
+	emit(asm, { roles, float16: false, realms: true });
+	asm.returnFromShared();
+	const { code, relocations } = asm.finish();
+	const { bytes } = writeElfObject({
+		text: { bytes: code, relocations },
+		symbols: [{ name: "body", section: "text", offset: 0, size: code.length }],
+	});
+	const { written } = sharedWrites(disassemble(bytes).instructions, 0, new Map())!;
+	packWrites.set(symbol!, written);
+	return written;
+};
+
 const wordOf = (offset: number) => offset - (((offset % 8) + 8) % 8);
 
 /**
@@ -391,10 +422,11 @@ export function walkPaths(read: Disassembly) {
 			} else if (mnemonic === "call") {
 				if (instruction.target === undefined) readOperand(first);
 				calls.set(offset, state.rsp);
-				clobbers(symbolCalls.get(offset)).forEach((register) =>
-					state.registers.set(register, LOST),
-				);
-				for (const register of RETURNED) state.registers.set(register, OWN);
+				const symbol = symbolCalls.get(offset);
+				const written = writesOfPack(symbol);
+				if (written === undefined)
+					clobbers(symbol).forEach((register) => state.registers.set(register, LOST));
+				for (const register of written ?? RETURNED) state.registers.set(register, OWN);
 			} else if (mnemonic === "push") {
 				state.rsp -= 8;
 				state.stack.set(state.rsp, valueOf(first));

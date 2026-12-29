@@ -41,12 +41,7 @@ import {
 	MIXED_RATES,
 	MIXED_READS,
 } from "./exit-programs.ts";
-import {
-	invertedTests,
-	isDispatchedCall,
-	testsCompletion,
-	walkExits,
-} from "./exit-walk.ts";
+import { invertedTests, helperOf, testsCompletion, walkExits } from "./exit-walk.ts";
 import type { WalkedCall } from "./exit-walk.ts";
 import { analyzeProgram, repositoryRoot } from "./program.ts";
 import { disassemble, objdump } from "./x64-disassembler.ts";
@@ -92,8 +87,11 @@ function arm64Exits(object: Uint8Array): Array<Exit> {
 	const words = new Uint32Array(
 		object.slice(text.offset, text.offset + text.size).buffer,
 	);
-	const symbols = new Map(
-		relocationsOf(image, text).map(({ address, symbol }) => [address / 4, symbol]),
+	const helpers = new Map(
+		relocationsOf(image, text).map(({ address, symbol }) => [
+			address / 4,
+			helperOf(symbol),
+		]),
 	);
 	const setHead = str(ARM64.scratch, ARM64.vm, VM_ROOT_FRAME_HEAD_OFFSET);
 	const readCompletion = ldrb(ARM64.scratch, ARM64.vm, VM_COMPLETION_KIND_OFFSET);
@@ -102,12 +100,12 @@ function arm64Exits(object: Uint8Array): Array<Exit> {
 	const isJump = (word: number) => word >>> 26 === 0b000101;
 	const firstReturn = words.indexOf(RET);
 	const calls = [...words.keys()].filter(
-		(at) => (isBl(words[at]!) && symbols.has(at)) || isDispatchedCall(words[at]!),
+		(at) => isBl(words[at]!) && helpers.get(at) !== undefined,
 	);
 	return calls.map((at, index) => {
 		const before = words.subarray((calls[index - 1] ?? -1) + 1, at);
 		const after = words.subarray(at + 1, calls[index + 1]);
-		const helper = symbols.get(at) ?? HELPERS.callMethod;
+		const helper = helpers.get(at)!;
 		// A test reads the completion or compares a flag, and then branches.
 		const test = after.findIndex(
 			(word) =>
@@ -147,19 +145,19 @@ function x64Exits(object: Uint8Array): Array<Exit> {
 	// The prologue names the position of the function itself.
 	const entry = instructions.find(({ operands }) => operands[0] === position);
 	const firstReturn = instructions.findIndex(({ mnemonic }) => mnemonic === "ret");
-	const symbols = new Map(
-		relocations.get(".text")!.map(({ offset, symbol }) => [offset, `_${symbol}`]),
+	const helpers = new Map(
+		relocations
+			.get(".text")!
+			.map(({ offset, symbol }) => [offset, helperOf(`_${symbol}`)]),
 	);
+	const helperAt = (at: number) => helpers.get(instructions[at + 1]!.offset - 4);
 	const calls = [...instructions.keys()].filter(
-		(at) =>
-			instructions[at]!.mnemonic === "call" &&
-			(instructions[at]!.operands[0] === "rax" ||
-				symbols.has(instructions[at + 1]!.offset - 4)),
+		(at) => instructions[at]!.mnemonic === "call" && helperAt(at) !== undefined,
 	);
 	return calls.map((at, index) => {
 		const before = instructions.slice((calls[index - 1] ?? -1) + 1, at);
 		const after = instructions.slice(at + 1, calls[index + 1]);
-		const helper = symbols.get(instructions[at + 1]!.offset - 4) ?? HELPERS.callMethod;
+		const helper = helperAt(at)!;
 		const test = after.findIndex(
 			({ mnemonic, operands }, next) =>
 				testsCompletion(after, next) ||

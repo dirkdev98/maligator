@@ -438,9 +438,12 @@ export interface Machine<Relocation = unknown> {
 	call(symbol: string): void;
 	/** Calls the code at the address in `to`. */
 	callRegister(to: General): void;
+	/** Goes on in other code, which returns where this code would. Only code of the pack does. */
+	continueAt(symbol: string): void;
+	continueAtRegister(to: General): void;
 	/**
 	 * One without a register goes to the lowest words of the frame, `Target.stackArguments`
-	 * bytes of them. A shared body passes none of those.
+	 * bytes of them. A shared body replaces the ones that its site passed.
 	 */
 	passArgument(position: number, from: General): void;
 	passArgumentConstant(position: number, value: bigint): void;

@@ -1,13 +1,18 @@
 import { compilerOperationAssertions } from "../../contracts/runtime/operation-assertions.ts";
 import * as abi from "../compiler/abi.ts";
+import { Arm64Machine, roles as arm64Roles } from "../compiler/arm64/machine.ts";
 import { BUILTINS, GLOBAL_FUNCTIONS } from "../compiler/builtins.ts";
 import { Op, ResumeMode, Suspension } from "../compiler/ir.ts";
+import type { Machine, MachineCode } from "../compiler/machine.ts";
 import {
 	Effect,
 	MAX_STRING_CONCAT_INPUTS,
 	RUNTIME,
 } from "../compiler/runtime-operations.ts";
+import { emitDispatch, SHARED_BODIES } from "../compiler/shared-code.ts";
+import type { SharedCode, SharedCodeTarget } from "../compiler/shared-code.ts";
 import { TYPEOF_ANSWERS } from "../compiler/value-types.ts";
+import { roles as x64Roles, X64Machine } from "../compiler/x64/machine.ts";
 
 type Constant = number | bigint;
 
@@ -192,6 +197,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	ARRAY_CLASS: "(int64_t) MAL_VALUE_ARRAY >> 48",
 	CALLABLE_CLASS: "(int64_t) MAL_VALUE_CALLABLE >> 48",
 	VM_ROOT_FRAME_HEAD_OFFSET: "offsetof(MalVm, root_frame_head)",
+	NATIVE_DIRECT_ARGUMENTS: "MAL_NATIVE_DIRECT_ARGUMENTS",
 	NATIVE_HAS_DIRECT_OFFSET: "offsetof(MalNativeFunctionObject, has_direct)",
 	// Only a pack with realms has one of those before it, which `RealmNativeFunction` counts.
 	NATIVE_DIRECT_OFFSET:
@@ -223,6 +229,7 @@ const COMPILER_ONLY: ReadonlySet<string> = new Set([
 	"DATA_VIEW_CALLBACKS",
 	"HELPER_SYMBOLS",
 	"KEPT_HELPERS",
+	"SHARED_CODE",
 	"KEPT_REGISTERS",
 	"KEEP_GENERAL",
 	"KEEP_DOUBLE",
@@ -274,9 +281,87 @@ function difference(left: ReadonlySet<string>, right: ReadonlySet<string>) {
 	return [...left].filter((name) => !right.has(name));
 }
 
+/** Lines of assembly as a C string. */
+function assembly(lines: ReadonlyArray<string>): string {
+	return JSON.stringify(lines.map((line) => `\t${line}\n`).join(""));
+}
+
+/** The machine code of `SHARED_CODE`, as rows of `MAL_POC_SHARED_CODE(M)` per kind of pack. */
+function sharedAssembly(): ReadonlyArray<string> {
+	const helper = (symbol: string) => `MAL_KEPT_PREFIX "${symbol.slice(1)}"`;
+	const rows = <Relocation>(
+		target: SharedCodeTarget,
+		machine: () => Machine<Relocation>,
+		print: (code: MachineCode<Relocation>) => string,
+	) =>
+		(Object.keys(abi.SHARED_CODE) as Array<SharedCode>)
+			.map((name) => {
+				const asm = machine();
+				asm.beginShared();
+				if (name === "dispatch")
+					emitDispatch(asm, target, {
+						enter: () => asm.continueAtRegister(target.roles.T0),
+						runtime: (symbol) => asm.continueAt(symbol),
+					});
+				else {
+					SHARED_BODIES[name](asm, target);
+					asm.returnFromShared();
+				}
+				return `M(${abi.SHARED_CODE[name].slice(1)}, ${print(asm.finish())})`;
+			})
+			.join(" ");
+	const arm64 = (realms: boolean) =>
+		rows(
+			{ roles: arm64Roles, float16: true, realms },
+			() => new Arm64Machine(false, false),
+			({ code, relocations }) => {
+				const words = new DataView(code.buffer, code.byteOffset, code.byteLength);
+				const symbols = new Map(
+					relocations.map(({ offset, symbol }) => [offset, symbol]),
+				);
+				return Array.from({ length: code.length / 4 }, (_, index) => {
+					const symbol = symbols.get(index * 4);
+					return symbol === undefined
+						? assembly([`.inst ${words.getUint32(index * 4, true)}`])
+						: `"\\tb " ${helper(symbol)} "\\n"`;
+				}).join(" ");
+			},
+		);
+	const x64 = (realms: boolean) =>
+		rows(
+			{ roles: x64Roles, float16: false, realms },
+			() => new X64Machine(),
+			({ code, relocations }) => {
+				const result: Array<string> = [];
+				let at = 0;
+				const bytes = (end: number) => {
+					if (end > at)
+						result.push(assembly([`.byte ${code.subarray(at, end).join(",")}`]));
+				};
+				for (const { offset, symbol, addend } of relocations) {
+					bytes(offset);
+					result.push(`"\\t.long " ${helper(symbol)} " - . + ${addend}\\n"`);
+					at = offset + 4;
+				}
+				bytes(code.length);
+				return result.join(" ");
+			},
+		);
+	return [
+		["defined(__aarch64__) && MAL_REALMS", arm64(true)],
+		["defined(__aarch64__)", arm64(false)],
+		["MAL_REALMS", x64(true)],
+		["1", x64(false)],
+	].flatMap(([condition, code], index, { length }) => [
+		`#${index === 0 ? "if" : "elif"} ${condition}`,
+		`#define MAL_POC_SHARED_CODE(M) ${code}`,
+		...(index === length - 1 ? ["#endif"] : []),
+	]);
+}
+
 function keptAssembly(): ReadonlyArray<string> {
 	const instructions = (name: string, lines: ReadonlyArray<string>) =>
-		`#define MAL_POC_KEPT_${name} ${JSON.stringify(lines.map((line) => `\t${line}\n`).join(""))}`;
+		`#define MAL_POC_KEPT_${name} ${assembly(lines)}`;
 	const result: Array<string> = [];
 	for (const [mode, doubles] of [
 		["GENERAL", false],
@@ -427,6 +512,7 @@ export function compilerAbiAssertions(header: string): string {
 		"#pragma once",
 		...always,
 		...keptAssembly(),
+		...sharedAssembly(),
 		"#if MAL_REALMS",
 		...realms,
 		"#endif",

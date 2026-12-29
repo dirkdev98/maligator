@@ -439,6 +439,7 @@ export function narrowArm64(
 		...target,
 		registers: spillOnly ? noRegisters : registers,
 		roles,
+		sharedCode: false,
 		machine: (far) => new NarrowArm64Machine(far, target.float16),
 	};
 }

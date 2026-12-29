@@ -39,6 +39,7 @@ import {
 	ccmpWEq,
 	eorImm,
 	blr,
+	br,
 	cmnImm,
 	cmp,
 	cmpImm,
@@ -1127,6 +1128,14 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	callRegister(to: General): void {
 		this.emit(blr(to));
+	}
+
+	continueAt(symbol: string): void {
+		this.bSymbol(symbol);
+	}
+
+	continueAtRegister(to: General): void {
+		this.emit(br(to));
 	}
 
 	passArgument(position: number, from: General): void {

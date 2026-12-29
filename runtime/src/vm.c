@@ -2501,7 +2501,7 @@ __attribute__((noinline)) MalValue mal_vm_call_known_native(
 __attribute__((noinline)) MalValue mal_vm_call_native_declined(MAL_NATIVE_DIRECT_PARAMETERS) {
     (void) env;
     (void) entry_state;
-    MalValue values[2] = {first, second};
+    MalValue values[MAL_NATIVE_DIRECT_ARGUMENTS] = {first, second};
     const MalValue *args = count < 0 ? values : (const MalValue *) (uptr) first;
     return mal_vm_call_native_result(vm, callee, receiver, args, count < 0 ? ~count : count);
 }

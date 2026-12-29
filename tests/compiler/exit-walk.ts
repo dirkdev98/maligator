@@ -1,14 +1,15 @@
 import {
 	FrameRecord,
+	HELPER_SYMBOLS,
 	HELPERS,
 	HIDDEN_FRAME,
+	SHARED_CODE,
 	Value,
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ROOT_FRAME_HEAD_OFFSET,
 } from "../../src/compiler/abi.ts";
 import {
 	Assembler,
-	blr,
 	Cond,
 	decodeLocalBranch,
 	FP,
@@ -71,10 +72,22 @@ interface Code {
 }
 
 /**
- * Whether an ARM64 instruction calls what a register points at. That is what the function's
- * own dispatch found for a call of a value, so the call may do all that the runtime's may.
+ * The helper whose exit a call of `symbol` takes, if it takes one. A call that preserves
+ * registers takes the exit of its helper, and the dispatch of a call may do all that the
+ * runtime's may. Other code that the pack shares between functions leaves nothing behind.
  */
-export const isDispatchedCall = (word: number) => (word & 0xfffffc1f) >>> 0 === blr(0);
+export function helperOf(symbol: string | undefined): string | undefined {
+	if (symbol === undefined) return undefined;
+	if (symbol === SHARED_CODE.dispatch) return HELPERS.callMethod;
+	if (Object.values<string>(SHARED_CODE).includes(symbol)) return undefined;
+	const plain = symbol.replace(/_kept(_general)?$/, "");
+	return HELPER_SYMBOLS.has(plain) ? plain : symbol;
+}
+
+function called(symbol: string): Step {
+	const calls = helperOf(symbol);
+	return calls === undefined ? {} : { calls };
+}
 
 /** The registers that code of either backend keeps the VM in and copies roots through. */
 const ARM64 = { vm: 19, scratch: 16, passed: 3 };
@@ -126,8 +139,7 @@ function arm64Code(object: Uint8Array): Code {
 			if (isBl(word))
 				return symbol === undefined
 					? { enters: at + (((word & 0x3ffffff) << 6) >> 6) }
-					: { calls: symbol };
-			if (isDispatchedCall(word)) return { calls: HELPERS.callMethod };
+					: called(symbol);
 			const target = decodeLocalBranch(word, at * 4);
 			if (target === undefined) return {};
 			return {
@@ -223,9 +235,8 @@ function x64Code(object: Uint8Array): Code {
 			if (testsCompletion(instructions, index)) return { tests: "exception" };
 			if (mnemonic === "test" && operands[0] === "al") return { tests: "flag" };
 			if (mnemonic === "call") {
-				if (operands[0] === "rax") return { calls: HELPERS.callMethod };
-				const calls = symbols.get(after(at) - 4);
-				return calls === undefined ? { enters: target! } : { calls };
+				const symbol = symbols.get(after(at) - 4);
+				return symbol === undefined ? { enters: target! } : called(symbol);
 			}
 			if (target === undefined) return {};
 			// A completion is zero without an exception, and a flag with one.

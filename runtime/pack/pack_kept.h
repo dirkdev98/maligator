@@ -51,3 +51,11 @@
 #endif
 
 MAL_POC_KEPT_HELPERS(MAL_KEPT)
+
+/* What the compiler's own assembler made of `shared-code.ts`. It runs on the caller's frame. */
+#define MAL_SHARED(name, code) \
+    __asm__(".text\n.p2align 2\n.globl " MAL_KEPT_PREFIX #name "\n" MAL_KEPT_TYPE(MAL_KEPT_PREFIX #name) \
+        MAL_KEPT_PREFIX #name ":\n.cfi_startproc\n" code ".cfi_endproc\n" MAL_KEPT_SIZE(MAL_KEPT_PREFIX #name));
+#if defined(__aarch64__) || (defined(__x86_64__) && !defined(__APPLE__))
+MAL_POC_SHARED_CODE(MAL_SHARED)
+#endif

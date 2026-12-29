@@ -23,6 +23,7 @@ export const x64Elf: Target<X64Relocation> = {
 	int32Immediates: { min: -(2 ** 31), factor: 2 ** 31 },
 	reach: { word: 2 ** 31 - 1, byte: 2 ** 31 - 1 },
 	float16: false,
+	sharedCode: true,
 	machine: () => new X64Machine(),
 	symbol: elfSymbol,
 	write(code, row, { symbol, definition, rows }) {

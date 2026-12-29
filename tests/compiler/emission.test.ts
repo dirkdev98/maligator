@@ -30,6 +30,7 @@ import { exactRootCandidates } from "../../src/compiler/root-map.ts";
 import { RUNTIME, runtime } from "../../src/compiler/runtime-operations.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { verifyObject, verifySymbolClosure } from "../../src/compiler/verify.ts";
+import { helperOf } from "./exit-walk.ts";
 import { analyzeProgram } from "./program.ts";
 
 const TARGET = { arch: "arm64", minimumOs: "15.0", sdk: "15.0" } as const;
@@ -191,7 +192,7 @@ describe("misses that share a body", () => {
 		}).emit("main.js", "f", options);
 		const image = readMachO(object);
 		return relocationsOf(image, image.sections[0]!).filter(
-			({ symbol }) => symbol === helper,
+			({ symbol }) => helperOf(symbol) === helper,
 		).length;
 	};
 	const reads = "return [o.a, o.b, o.c, o.d, o.e]";
