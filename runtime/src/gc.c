@@ -3733,10 +3733,10 @@ static bool mal_gc_workers_trace_batch(MalGcState *g, usize count, bool drain) {
 
 /* Counts the young survivors a minor batch is about to trace, and the element slots of
  * their arrays the trace will scan. */
-static void mal_gc_count_minor_survivors(usize count) {
+static void mal_gc_count_minor_survivors(MalHeapHeader *const *cells, usize count) {
     u64 start_ns = mal_monotonic_now_ns();
     for (usize i = 0; i < count; ++i) {
-        MalHeapHeader *cell = g_gc->batch[i];
+        MalHeapHeader *cell = cells[i];
         g_gc->minor_survivors[cell->type]++;
         if ((mal_heap_mark_load(cell) & MAL_MARK_BLOCK) != 0) {
             g_gc->minor_survivor_bytes[cell->type] +=
@@ -3769,7 +3769,7 @@ static void mal_gc_count_minor_survivors(usize count) {
 static void mal_gc_trace_parked_batch(usize count, bool drain) {
     MalGcThreadContext *ctx = &g_gc_thread;
     if (g_gc->stats_enabled && !g_gc->major_collection && !g_gc_verifying) {
-        mal_gc_count_minor_survivors(count);
+        mal_gc_count_minor_survivors(g_gc->batch, count);
     }
     usize safe_count = 0;
     for (usize i = 0; i < count; ++i) {
@@ -3881,11 +3881,37 @@ static bool mal_gc_trace_concurrent_batch(usize limit, usize *worked) {
     return true;
 }
 
+/* Keep the selected frontier on the stack while tracing it from newest to oldest.
+ * Tracing can reallocate the stack, so retain indices and close the gap afterward. */
+static void mal_gc_trace_serial_batch(usize count) {
+    usize end = g_gc->grey_count;
+    usize start = end - count;
+    if (g_gc->stats_enabled && !g_gc->major_collection && !g_gc_verifying) {
+        mal_gc_count_minor_survivors(g_gc->grey + start, count);
+    }
+    if (count == 1) {
+        mal_gc_trace_cell(g_gc->grey[--g_gc->grey_count]);
+        return;
+    }
+    for (usize i = end; i > start; --i) {
+        mal_gc_trace_cell(g_gc->grey[i - 1]);
+    }
+    usize discovered = g_gc->grey_count - end;
+    if (discovered != 0) {
+        memmove(g_gc->grey + start, g_gc->grey + end, discovered * sizeof(*g_gc->grey));
+    }
+    g_gc->grey_count -= count;
+}
+
 static usize mal_gc_trace_grey_batch(usize limit) {
     usize count = g_gc->grey_count;
     if (count > limit) count = limit;
     if (count > MAL_GC_PARKED_TRACE_BATCH_SIZE) count = MAL_GC_PARKED_TRACE_BATCH_SIZE;
     if (count == 0) return 0;
+    if (g_gc->worker_limit == 0) {
+        mal_gc_trace_serial_batch(count);
+        return count;
+    }
     if (g_gc->batch_capacity < count) {
         MalHeapHeader **batch = realloc(g_gc->batch,
             count * sizeof(MalHeapHeader *));
