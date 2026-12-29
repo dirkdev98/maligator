@@ -805,19 +805,24 @@ MalArrayObject *mal_array_object_new_from_range(
 
 MalArrayObject *mal_array_object_new_joined(
     MalHeap *heap, MalObject *prototype, const MalValue *first, u32 first_count,
-    const MalValue *second, u32 second_count, u32 room
+    const MalArrayObject *source, u32 second_count, u32 room
 ) {
     u32 count = first_count + second_count;
     u32 capacity = count + room;
 #if !MAL_PERF_STATS
     if (first_count == 0 && count != 0 && capacity <= MAL_ARRAY_INLINE_CAPACITY_MAX)
         return mal_array_object_new_inline_values(
-            heap, prototype, count, capacity <= 4 ? 4 : (capacity + 1) & ~1u, second);
+            heap, prototype, count, capacity <= 4 ? 4 : (capacity + 1) & ~1u, source->elements);
 #endif
     MalArrayObject *array = mal_array_object_new_reserved(heap, prototype, capacity);
     if (count == 0) return array;
     mal_array_object_dense_build_values_reserved(array, 0, first, first_count);
-    mal_array_object_dense_build_values_reserved(array, first_count, second, second_count);
+    if (second_count > MAL_ARRAY_INLINE_CAPACITY_MAX && source->dense_pointer_free &&
+        mal_array_object_dense_build_range(array, first_count, source, 0, second_count, false, false)) {
+        return array;
+    }
+    mal_array_object_dense_build_values_reserved(
+        array, first_count, second_count == 0 ? nullptr : source->elements, second_count);
     return array;
 }
 

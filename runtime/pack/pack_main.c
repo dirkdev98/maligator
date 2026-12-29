@@ -4505,7 +4505,7 @@ MalValue mal_poc_array_from(MalVm *vm, int32_t function, const MalValue *operand
         if (!source->dense_maybe_holey && !source->dense_deopted &&
             source->dense_count == source->length && capacity <= MAL_ARRAY_INLINE_CAPACITY_MAX) {
             return MAL_OPERATION_RESULT(mal_value_from_array_object(mal_array_object_new_joined(
-                &vm->heap, prototype, leading, before, source->elements, source->length, after)));
+                &vm->heap, prototype, leading, before, source, source->length, after)));
         }
         if (capacity <= MAL_ARRAY_DENSE_MAX && mal_poc_array_values_copyable(vm, source)) {
             return MAL_OPERATION_RESULT(mal_poc_array_from_range(

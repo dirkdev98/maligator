@@ -58,6 +58,12 @@ const scenarios = {
 			return [joined, copy];
 		});
 	},
+	packedPrimitives() {
+		const prefix = { first: true };
+		const source = Array.from({ length: 32 }, (_, index) => (index === 7 ? -0 : index));
+		const copy = [prefix, ...source, null];
+		return [copy[0] === prefix, copy];
+	},
 	otherIterables() {
 		return [
 			[...new Uint8Array([1, 2, 300]), "t"],
