@@ -884,6 +884,11 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.#branchOn(is ? Cond.EQ : Cond.NE, to);
 	}
 
+	branchOtherClass(valueClass: number, is: boolean, to: Label): void {
+		this.emit(cmnImm(TAG, -valueClass));
+		this.#branchOn(is ? Cond.EQ : Cond.NE, to);
+	}
+
 	branchUnlessNumber(a: General, to: Label): void {
 		this.emit(movz(TAG, STATIC_CLASS_HIGH, 3));
 		this.branch64("hs", a, TAG, to);

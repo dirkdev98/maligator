@@ -1797,11 +1797,12 @@ function encode<Relocation>(
 	 * registers that hold no allocated value, and goes on where the body returns, if it
 	 * does.
 	 *
-	 * `named` and `string` call the runtime for a miss, where `exitIsShared` lets the
-	 * site: it passes its row, position and operands and gets the result in RET. `named`
-	 * leaves for the exception exit itself. A hit never gets here.
+	 * `named`, `element` and `string` call the runtime for a miss, where `exitIsShared` lets
+	 * the site: it passes its row, position and operands and gets the result in RET. The
+	 * first two leave for the exception exit themselves. A hit never gets here.
 	 * `viewElement` reads the elements that a site finds of a less common kind.
 	 * `privateShape` looks for a private name in a shape other than the one it remembers.
+	 * `movedFields` finds the fields of an object that doesn't have them in its cell.
 	 */
 	const sharedBody = (helper: string) => ({
 		helper,
@@ -1811,12 +1812,14 @@ function encode<Relocation>(
 	});
 	const shared = {
 		named: sharedBody(HELPERS.getNamed),
+		element: sharedBody(HELPERS.getElement),
 		string: sharedBody(HELPERS.string),
 		uninitialized: sharedBody(HELPERS.throwUninitialized),
 	};
 	type SharedBody = typeof shared.named;
 	const dispatch = { label: asm.label(), used: false };
 	const viewElement = { label: asm.label(), used: false };
+	const movedFields = { label: asm.label(), sites: 0, used: false };
 	const privateShape = { label: asm.label(), used: false };
 	/** Whether enough sites came before this code, which runs behind the blocks. */
 	const isShared = ({ helper, sites }: SharedBody) =>
@@ -1920,7 +1923,10 @@ function encode<Relocation>(
 			[TypedArrayKind.clamped, "u8"],
 			[TypedArrayKind.int8, "i8"],
 		] as const;
-		const floats: Array<readonly [number, 2 | 4]> = [[TypedArrayKind.float32, 4]];
+		const floats: Array<readonly [number, 2 | 4 | 8]> = [
+			[TypedArrayKind.float64, 8],
+			[TypedArrayKind.float32, 4],
+		];
 		if (target.float16) floats.push([TypedArrayKind.float16, 2]);
 		for (const [kind, load] of integers) {
 			const next = asm.label();
@@ -1978,10 +1984,28 @@ function encode<Relocation>(
 		asm.bind(done);
 		asm.returnFromShared();
 	};
+	/**
+	 * Moves CELL, an object whose first word is in LOADED, as `storedFields` does, or makes it
+	 * zero when only the runtime can find the fields.
+	 */
+	const emitMovedFields = () => {
+		requireAnswered();
+		asm.bind(movedFields.label);
+		asm.beginShared();
+		const none = asm.label();
+		const done = asm.label();
+		locateFields(asm.near(none));
+		asm.jump(done);
+		asm.bind(none);
+		asm.zero(CELL);
+		asm.bind(done);
+		asm.returnFromShared();
+	};
 	const emitSharedBodies = () => {
 		if (dispatch.used) emitDispatch();
 		if (viewElement.used) emitViewElement();
 		if (privateShape.used) emitPrivateShape();
+		if (movedFields.used) emitMovedFields();
 		if (shared.named.used)
 			// In: ARG1 the receiver, ARG2 the row of the name and its site.
 			emitSharedCall(shared.named, () => {
@@ -1991,6 +2015,12 @@ function encode<Relocation>(
 				asm.add64(ARG3, TAG, ARG3);
 				siteAddress(TAG, 0);
 				asm.add64Shifted(ARG2, TAG, ARG2, Math.log2(NAME_SIZE));
+			});
+		if (shared.element.used)
+			// In: ARG1 the receiver, ARG2 the key, ARG4 where the state of the site is.
+			emitSharedCall(shared.element, () => {
+				asm.loadFrame(ARG3, stateSlot);
+				asm.add64(ARG3, ARG3, ARG4);
 			});
 		if (shared.string.used)
 			// In: ARG1 which of the distinct strings.
@@ -4801,6 +4831,19 @@ function encode<Relocation>(
 		asm.sub64Immediate(CELL, CELL, OBJECT_COMPACT_FIELDS_OFFSET);
 	};
 	/**
+	 * `storedFields` for an object whose first word is in LOADED, unless it is an exotic one,
+	 * some of whose fields only the runtime can read. Those go to `miss`.
+	 */
+	const locateFields = (miss: Label) => {
+		const ordinary = asm.label();
+		asm.lowBits32(TAG, LOADED, 8);
+		asm.branch32Immediate("eq", TAG, heapType.object, asm.near(ordinary));
+		asm.branch32Immediate("ne", TAG, heapType.function, miss);
+		asm.bind(ordinary);
+		asm.shiftRight64(TAG, LOADED, 8 * OBJECT_FLAGS_OFFSET);
+		storedFields();
+	};
+	/**
 	 * CELL = the object in `object`, LOADED its first word, which ends in its flags, and
 	 * T0 its shape; otherwise branches to `miss`.
 	 */
@@ -4933,6 +4976,7 @@ function encode<Relocation>(
 	) => {
 		const elsewhere = asm.label();
 		const found = asm.label();
+		movedFields.sites++;
 		asm.branchUnlessMatch(
 			LOADED,
 			flagsInHeader(OBJECT_STORAGE_MASK | observed),
@@ -4945,13 +4989,11 @@ function encode<Relocation>(
 			asm.bind(elsewhere);
 			if (observed === 0) asm.branch64("ne", a, b, differ);
 			else asm.branchUnlessMatch(LOADED, flagsInHeader(observed), a, b, differ);
-			const ordinary = asm.label();
-			asm.lowBits32(TAG, LOADED, 8);
-			asm.branch32Immediate("eq", TAG, heapType.object, asm.near(ordinary));
-			asm.branch32Immediate("ne", TAG, heapType.function, miss);
-			asm.bind(ordinary);
-			asm.shiftRight64(TAG, LOADED, 8 * OBJECT_FLAGS_OFFSET);
-			storedFields();
+			if (movedFields.sites >= SHARED_SITES) {
+				movedFields.used = true;
+				asm.callLocal(movedFields.label);
+				asm.branchZero64(CELL, true, miss);
+			} else locateFields(miss);
 			if (!moved()) asm.jump(found);
 		});
 	};
@@ -5120,24 +5162,29 @@ function encode<Relocation>(
 		});
 	};
 	/**
-	 * A register whose low word holds an element access's key as an array index, when
-	 * the key is an int32 in [0, 2^31); otherwise branches to `miss`. `boxed` says
-	 * whether the register holds the boxed key, which the miss path passes on.
+	 * A register whose low word holds an element access's key, when that is an int32;
+	 * otherwise branches to `miss`. `boxed` says whether the register holds the boxed key,
+	 * which the miss path passes on. No vector of elements reaches 2^31, so an unsigned
+	 * comparison with its count finds a negative key out of bounds. Only code without such a
+	 * comparison needs a `checked` one, which isn't negative.
 	 */
-	const elementIndex = (key: number, miss: number): { reg: General; boxed: boolean } => {
+	const elementIndex = (
+		key: number,
+		miss: number,
+		checked = false,
+	): { reg: General; boxed: boolean } => {
 		if (ir.op[key] === Op.Number && (int32Of(constantNumber(key)) ?? -1) >= 0) {
 			asm.constant32(ARG2, constantNumber(key));
 			return { reg: ARG2, boxed: false };
 		}
 		if (current.rep[key] === INT32) {
 			const reg = readInt(key, ARG2);
-			if (current.nonNegative[key] !== 1) {
-				asm.branchNegative32(reg, miss);
-			}
+			if (checked && current.nonNegative[key] !== 1) asm.branchNegative32(reg, miss);
 			return { reg, boxed: false };
 		}
 		const reg = readBoxed(key, ARG2);
-		asm.branchUnlessIndex(reg, miss);
+		if (checked) asm.branchUnlessIndex(reg, miss);
+		else asm.branchClass(reg, INT32_CLASS, false, miss);
 		return { reg, boxed: true };
 	};
 	/** ARG2 = the boxed key `elementIndex` read. */
@@ -5449,7 +5496,7 @@ function encode<Relocation>(
 				else {
 					const unbounded = asm.label();
 					asm.constant32(T0, -1);
-					const { reg } = elementIndex(loopChecks.limit[proof]!, unbounded);
+					const { reg } = elementIndex(loopChecks.limit[proof]!, unbounded, true);
 					// The sum of two 32-bit words fits the 64-bit comparison.
 					asm.move32(ARG2, reg);
 					asm.add64Immediate(ARG2, ARG2, loopChecks.extra[proof]!);
@@ -5469,15 +5516,21 @@ function encode<Relocation>(
 			});
 		}
 	};
-	/** WORD = the current base of the view in CELL, about which the loop's `proof` holds. */
-	const provenElement = (proof: number, index: General, miss: number) => {
-		if (loopChecks.limit[proof]! < 0) elementBase(index, miss);
+	/** Whether an access may do without a look at the length, for a key that isn't negative. */
+	const inBounds = (access: number) => {
+		const proof = loopChecks.proofOf[access]! - 1;
+		return proof >= 0 && loopChecks.limit[proof]! >= 0;
+	};
+	/** WORD = the current base of the view in CELL, about which the loop's proof holds. */
+	const provenElement = (access: number, index: General, miss: number) => {
+		if (!inBounds(access)) elementBase(index, miss);
 		else viewBase(miss);
 	};
 	/**
-	 * `fixedTypedElement` for the access at `access`, which leaves out what a proof of
-	 * its loop holds. A detach can still have taken the memory since the guard, or since
-	 * the last access, so the data pointer is loaded and tested here every time.
+	 * `fixedTypedElement` for the access at `access`, right after a look for the class of an
+	 * Array, which leaves out what a proof of its loop holds. A detach can still have taken
+	 * the memory since the guard, or since the last access, so the data pointer is loaded and
+	 * tested here every time.
 	 */
 	const typedElement = (
 		access: number,
@@ -5485,15 +5538,16 @@ function encode<Relocation>(
 		index: General,
 		miss: number,
 	) => {
-		const check = () => {
-			asm.branchClass(object, OBJECT_CLASS, false, miss);
+		const check = (isClassInTag = false) => {
+			if (isClassInTag) asm.branchOtherClass(OBJECT_CLASS, false, miss);
+			else asm.branchClass(object, OBJECT_CLASS, false, miss);
 			asm.payload(CELL, object);
 			asm.load8(TAG, CELL, HEAP_TYPE_OFFSET);
 			fixedTypedElement(index, miss);
 		};
 		const proof = loopChecks.proofOf[access]! - 1;
 		if (proof < 0) {
-			check();
+			check(true);
 			return;
 		}
 		const unproven = asm.label();
@@ -5501,7 +5555,7 @@ function encode<Relocation>(
 		asm.loadFrame(ROW, proofBase + proof * 8);
 		asm.branchNegative32(ROW, unproven);
 		asm.payload(CELL, object);
-		provenElement(proof, index, miss);
+		provenElement(access, index, miss);
 		asm.bind(ready);
 		later(() => {
 			asm.bind(unproven);
@@ -5536,7 +5590,7 @@ function encode<Relocation>(
 		asm.loadFrame(ROW, proofBase + proof * 8);
 		asm.branch32Immediate("ne", ROW, kind, unproven);
 		asm.payload(CELL, object);
-		provenElement(proof, index, miss);
+		provenElement(access, index, miss);
 		asm.bind(ready);
 		later(() => {
 			asm.bind(unproven);
@@ -5865,12 +5919,15 @@ function encode<Relocation>(
 
 	/** The helper's result, in RET, of an operation that a version with guesses may read a Number from. */
 	const guessedResult = (index: number) => {
+		checkException();
+		speculatedResult(index);
+	};
+	/** `guessedResult` once nothing is pending. */
+	const speculatedResult = (index: number) => {
 		if (!current.guesses || !speculatesResult(ir, index)) {
 			resultBoxed(index, RET);
-			checkException();
 			return;
 		}
-		checkException();
 		if (locationOf(index) === NO_LOCATION) return;
 		const other = asm.label();
 		if (isInteger(index)) {
@@ -6003,7 +6060,7 @@ function encode<Relocation>(
 		}
 		const miss = asm.label();
 		const done = asm.label();
-		const at = elementIndex(key, miss);
+		const at = elementIndex(key, miss, length < 0);
 		// A read past the end gives `undefined`. A store there only converts its value, which
 		// does nothing for a Number.
 		if (length >= 0) {
@@ -6056,7 +6113,7 @@ function encode<Relocation>(
 		asm.load64(ROW, CELL, DATA_VIEW_BUFFER_OFFSET);
 		asm.load32(TAG, ROW, ARRAY_BUFFER_STATE_OFFSET);
 		asm.branch32Immediate("ne", TAG, 0, miss);
-		const { reg } = elementIndex(ir.operands[start + 1]!, miss);
+		const { reg } = elementIndex(ir.operands[start + 1]!, miss, true);
 		asm.load32(LOADED, CELL, DATA_VIEW_LENGTH_OFFSET);
 		asm.sub32UnlessBorrow(LOADED, LOADED, bytes, miss);
 		asm.branch32("hi", reg, LOADED, miss);
@@ -6140,9 +6197,12 @@ function encode<Relocation>(
 		const uint8 = asm.label();
 		const int32 = asm.label();
 		const float64 = asm.label();
+		// A result that has to be boxed takes too much code for a place of its own.
+		const unboxed = current.rep[access] === DOUBLE;
 		asm.branch32Immediate("eq", ROW, TypedArrayKind.uint8, asm.near(uint8));
 		asm.branch32Immediate("eq", ROW, TypedArrayKind.int32, asm.near(int32));
-		asm.branch32Immediate("eq", ROW, TypedArrayKind.float64, asm.near(float64));
+		if (unboxed)
+			asm.branch32Immediate("eq", ROW, TypedArrayKind.float64, asm.near(float64));
 		asm.move32(LOADED, key);
 		viewElement.used = true;
 		asm.callLocal(viewElement.label);
@@ -6159,6 +6219,7 @@ function encode<Relocation>(
 		asm.tagInt32(to);
 		commitGeneral(access, to);
 		asm.jump(done);
+		if (!unboxed) return;
 		asm.bind(float64);
 		asm.loadFloat(8, D0, WORD, key);
 		resultDouble(access, D0);
@@ -6358,7 +6419,7 @@ function encode<Relocation>(
 		const object = readBoxed(a, ARG1);
 		const miss = asm.label();
 		const done = asm.label();
-		const key = elementIndex(b, miss);
+		const key = elementIndex(b, miss, inBounds(index));
 		const store = () => {
 			asm.move64(ARG1, object);
 			boxedKey(key);
@@ -6395,6 +6456,24 @@ function encode<Relocation>(
 			store();
 		});
 	};
+	/** RET = `object[key]` from the runtime, for the access at `index`. Nothing is pending then. */
+	const getElement = (
+		index: number,
+		object: General,
+		key: ReturnType<typeof elementIndex>,
+	) => {
+		const state = sites.state.get(index)!;
+		asm.move64(ARG1, object);
+		boxedKey(key);
+		if (isShared(shared.element)) {
+			asm.constant32(ARG4, state);
+			callShared(shared.element);
+			return;
+		}
+		stateAddress(ARG3, state);
+		callHelper(HELPERS.getElement);
+		checkException();
+	};
 	/** `object[key]`: Array and typed-array elements inline, anything else through the pack. */
 	const emitElementRead = (index: number, a: number, b: number) => {
 		const vector = argumentsIn.of.get(a);
@@ -6406,18 +6485,16 @@ function encode<Relocation>(
 		const miss = asm.label();
 		const done = asm.label();
 		const expected = current.guesses ? expectedElement(ir, index) : -1;
+		shared.element.sites++;
 		if (expected >= 0) {
-			const key = elementIndex(b, miss);
+			const key = elementIndex(b, miss, inBounds(index));
 			expectedTypedElement(index, object, key.reg, expected, miss);
 			loadElementOf(index, expected, key.reg);
 			asm.bind(done);
 			later(() => {
 				asm.bind(miss);
-				asm.move64(ARG1, object);
-				boxedKey(key);
-				stateAddress(ARG3, sites.state.get(index)!);
-				callHelper(HELPERS.getElement);
-				guessedResult(index);
+				getElement(index, object, key);
+				speculatedResult(index);
 				asm.jump(done);
 			});
 			return;
@@ -6431,7 +6508,7 @@ function encode<Relocation>(
 			asm.jump(done);
 			asm.bind(materialized);
 		}
-		const key = elementIndex(b, miss);
+		const key = elementIndex(b, miss, inBounds(index));
 		const typed = mayBeTypedArray(a, b) ? asm.label() : miss;
 		arrayReceiver(a, object, typed);
 		// Nothing after the load can miss, so it may overwrite an operand.
@@ -6445,12 +6522,8 @@ function encode<Relocation>(
 				loadTypedElement(index, object, key.reg, miss, done);
 			}
 			asm.bind(miss);
-			asm.move64(ARG1, object);
-			boxedKey(key);
-			stateAddress(ARG3, sites.state.get(index)!);
-			callHelper(HELPERS.getElement);
+			getElement(index, object, key);
 			resultBoxed(index, RET);
-			checkException();
 			asm.jump(done);
 		});
 	};
@@ -7821,7 +7894,7 @@ function encode<Relocation>(
 				const object = readBoxed(a, ARG1);
 				const miss = asm.label();
 				const done = asm.label();
-				const key = elementIndex(b, miss);
+				const key = elementIndex(b, miss, true);
 				// RequireObjectCoercible: null and undefined are the two words from null up.
 				asm.constant64(TAG, Value.null);
 				asm.sub64(WORD, object, TAG);

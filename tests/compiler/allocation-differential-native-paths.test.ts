@@ -90,6 +90,49 @@ for (let round = 0; round < 3; round++)
 for (const target of [null, undefined, n, "text", Symbol.iterator, Object.create(large)]) console.log(attempt(() => Mark.read(target)))`);
 		});
 
+		test("fields of objects that don't have them in their cell, at sites that share the search", async () => {
+			await everywhere(`
+const n = +process.argv[2]
+const late = {}
+for (const name of ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]) late[name] = name + n
+const withFields = (object) => Object.assign(object, { a: n, b: "b", c: n / 2, d: null, e: [n] })
+class Late { a = 1; add() { this.b = 2; this.c = 3; this.d = 4; this.e = 5; this.f = 6; this.g = 7; return this } }
+const observed = { get a() { return "a" + n }, set a(value) { log.push(value) }, b: 1, c: 2, d: 3, e: 4 }
+const log = []
+const receivers = [late, withFields(function named() {}), withFields(class {}), withFields(() => 1), new Late().add(), withFields([1, 2]), withFields(new Map()), withFields(new Error("text")), withFields(new Uint8Array(2)), new Proxy(withFields({}), {}), observed, Object.freeze(withFields({})), Object.create(late), "text", n]
+const read = (object) => [object.a, object.b, object.c, object.d, object.e]
+const write = (object, value) => { object.a = value; object.b = object.a; object.c = value; object.d = object.c; object.e = value; object.f = value }
+const attempt = (run) => { try { return run() } catch (error) { return error.name } }
+for (let round = 0; round < 3; round++)
+  for (const receiver of receivers) {
+    console.log(JSON.stringify(read(receiver)))
+    console.log(attempt(() => write(receiver, round)), JSON.stringify(read(receiver)))
+  }
+console.log(attempt(() => read(null)), log)`);
+		});
+
+		test("elements at keys that are no index, at sites that share their miss", async () => {
+			await everywhere(`
+const n = +process.argv[2]
+const kinds = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array]
+const views = kinds.map((Kind) => Kind.from({ length: 4 }, (_, at) => Kind === BigInt64Array ? BigInt(at - 2) : (at - 2) * 1.5))
+const named = [1, 2]; named[-1] = "below"
+const receivers = [...views, new Uint8Array(0), [n, "one", , 3], named, { 0: "zero", "-1": "minus" }, "text", (function () { return arguments })(5, 6), new Proxy([7, 8], {})]
+const integers = (from, at) => [from[at | 0], from[(at | 0) - 1], from[(at | 0) + 1], from[at], from[-at | 0]]
+const values = (from, at) => { const key = at; return [from[key], from[key], from[key], from[key]] }
+const store = (into, at, value) => { into[at | 0] = value; into[at] = value; into[(at | 0) - 4] = value }
+const show = (list) => list.map((value) => typeof value === "bigint" ? value + "n" : Object.is(value, -0) ? "-0" : String(value)).join()
+for (const receiver of receivers) {
+  for (const at of [0, 1, 3, 4, -1, -2147483648, 2147483647, 4294967295, 1.5, -0, NaN, n]) console.log(show(integers(receiver, at)), show(values(receiver, at)))
+  for (const key of ["0", "-1", "length", undefined]) console.log(show(values(receiver, key)).slice(0, 40))
+}
+for (const receiver of receivers.slice(0, 13)) {
+  const value = receiver instanceof BigInt64Array ? 9n : 9
+  for (const at of [1, -1, -2147483648, 8]) store(receiver, at, value)
+  console.log(Object.keys(receiver).join(), show(Object.values(receiver)))
+}`);
+		});
+
 		test("named reads that share their miss keep their own position, handler and live values", async () => {
 			await everywhere(`
 const n = +process.argv[2]

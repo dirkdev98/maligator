@@ -358,6 +358,12 @@ MalArrayDenseStore mal_array_object_dense_store_general(MalArrayObject *array, u
 
 #define MAL_ARRAY_DENSE_MAX_GAP 1024u
 
+/**
+ * The most elements a vector holds. Compiled code compares an int32 index with their count
+ * as unsigned words, where a negative one has to be past them.
+ */
+#define MAL_ARRAY_DENSE_MAX ((u32) INT32_MAX)
+
 /** Publish one default-data element in a reserved tail. The preceding gap has
  * never been traced, so its hole sentinels need no deletion barrier. */
 static inline __attribute__((always_inline)) void mal_array_object_define_reserved_tail(

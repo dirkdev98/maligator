@@ -85,7 +85,7 @@ static bool mal_array_object_dense_grow(MalArrayObject *array, u32 needed, u32 h
         array->capacity = array->inline_capacity;
         return true;
     }
-    if ((usize) needed > SIZE_MAX / sizeof(MalValue)) {
+    if (needed > MAL_ARRAY_DENSE_MAX) {
         return false;
     }
     // Route the dense vector through the RAW space so its bytes count toward the
@@ -140,8 +140,7 @@ bool mal_array_object_dense_reserve(MalArrayObject *array, u32 needed) {
     if (needed <= array->capacity) {
         return true;
     }
-    const u32 max_capacity = SIZE_MAX / sizeof(MalValue) < UINT32_MAX
-        ? (u32) (SIZE_MAX / sizeof(MalValue)) : UINT32_MAX;
+    const u32 max_capacity = MAL_ARRAY_DENSE_MAX;
     if (needed > max_capacity) {
         return false;
     }
@@ -194,7 +193,7 @@ bool mal_array_object_try_fresh_dense_reserve_exact(
     if (needed == 0) {
         return true;
     }
-    if ((usize) needed > SIZE_MAX / sizeof(MalValue)) {
+    if (needed > MAL_ARRAY_DENSE_MAX) {
         return false;
     }
     if (needed <= array->inline_capacity) {

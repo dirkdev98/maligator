@@ -33,6 +33,8 @@ import { verifyObject, verifySymbolClosure } from "../../src/compiler/verify.ts"
 import { analyzeProgram } from "./program.ts";
 
 const TARGET = { arch: "arm64", minimumOs: "15.0", sdk: "15.0" } as const;
+/** Pushes the frame pointer and the return address, as a shared body does before it calls. */
+const SAVE = stpPre(FP, LR, SP, -16);
 
 function compile(files: Record<string, string>): {
 	modules: Map<string, AnalyzedModule>;
@@ -502,7 +504,7 @@ console.log(preserve({ name: "plum" }, () => {}))`,
 				const NOP = 0xd503201f;
 				const body = decodeBranch26(words[call]!, call * 4)! / 4;
 				const end = words.indexOf(RET, body);
-				const save = words.indexOf(stpPre(FP, LR, SP, -16), body);
+				const save = words.indexOf(SAVE, body);
 				expect(save).toBeGreaterThanOrEqual(body);
 				const restore = save + 2;
 				expect(restore).toBeLessThan(end);
@@ -523,9 +525,12 @@ console.log(preserve({ name: "plum" }, () => {}))`,
 			object.byteOffset + text.offset,
 			text.size / 4,
 		);
-		const call = words.findIndex(
-			(word) => word >>> 26 === 0x25 && (word & 0x03ffffff) !== 0,
-		);
+		// The call of the shared body that saves its return address to call the runtime.
+		const call = words.findIndex((word, index) => {
+			if (word >>> 26 !== 0x25 || (word & 0x03ffffff) === 0) return false;
+			const body = decodeBranch26(word, index * 4)! / 4;
+			return words.subarray(body, words.indexOf(RET, body)).includes(SAVE);
+		});
 		expect(call).toBeGreaterThan(0);
 		const check = () =>
 			verifyObject(object, {

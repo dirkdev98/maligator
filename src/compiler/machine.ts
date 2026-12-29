@@ -339,8 +339,10 @@ export interface Machine<Relocation = unknown> {
 	): void;
 
 	// Boxed values
-	/** Whether the upper 16 bits of `a` are those of a value class. Clobbers TAG. */
+	/** Whether the upper 16 bits of `a` are those of a value class. Leaves them in TAG. */
 	branchClass(a: General, valueClass: number, is: boolean, to: Label): void;
+	/** `branchClass` for the value whose class another one left in TAG. Clobbers TAG. */
+	branchOtherClass(valueClass: number, is: boolean, to: Label): void;
 	/** Clobbers TAG. */
 	branchUnlessNumber(a: General, to: Label): void;
 	/** To `to` unless `a` is an int32 that isn't negative. Clobbers TAG. */

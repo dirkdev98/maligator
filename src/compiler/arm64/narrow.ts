@@ -256,10 +256,10 @@ class NarrowArm64Machine extends Arm64Machine {
 		this.#spoil([temp]);
 	}
 
-	override branchClass(a: General, valueClass: number, is: boolean, to: Label): void {
+	override branchOtherClass(valueClass: number, is: boolean, to: Label): void {
 		this.#onBothEdges(
 			to,
-			(label) => super.branchClass(a, valueClass, is, label),
+			(label) => super.branchOtherClass(valueClass, is, label),
 			() => this.#spoil([TAG]),
 		);
 	}

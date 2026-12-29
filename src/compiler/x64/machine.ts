@@ -788,6 +788,10 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.branch32Immediate(is ? "eq" : "ne", TAG, valueClass & 0xffff, to);
 	}
 
+	branchOtherClass(valueClass: number, is: boolean, to: number): void {
+		this.branch32Immediate(is ? "eq" : "ne", TAG, valueClass & 0xffff, to);
+	}
+
 	branchUnlessNumber(a: number, to: number): void {
 		this.constant64(TAG, BigInt(STATIC_CLASS_HIGH) << 48n);
 		this.branch64("hs", a, TAG, to);

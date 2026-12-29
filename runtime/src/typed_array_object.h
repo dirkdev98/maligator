@@ -27,7 +27,8 @@ typedef struct MalTypedArrayObject {
     // The view was made in bounds over writable storage that cannot resize.
     bool fixed_element_bounds;
     // `kind` when those bytes are also this isolate's alone, so that compiled code may
-    // access an element once it knows the length and that the buffer still has data.
+    // access an element once it knows the length and that the buffer still has data. That
+    // code compares an int32 with the length as unsigned words, so no longer view has one.
     // `MAL_TA_KIND_NONE` otherwise.
     u8 inline_kind;
 } MalTypedArrayObject;
