@@ -29,7 +29,7 @@ import { Op } from "../../src/compiler/ir.ts";
 import type { Signature } from "../../src/compiler/ir.ts";
 import { LIMITS } from "../../src/compiler/limits.ts";
 import { readMachO, relocationsOf } from "../../src/compiler/macho.ts";
-import { runtime } from "../../src/compiler/runtime-operations.ts";
+import { runtime, runtimeEntrySymbol } from "../../src/compiler/runtime-operations.ts";
 import type {
 	OperationPath,
 	RuntimeName,
@@ -702,6 +702,9 @@ test("an exit that does more than the passes were told stops the build", () => {
 	expect(take(2, HELPERS.callMethod, false)).toThrow("nothing polls after it");
 	expect(take(2, "a helper nobody described", false)).toThrow("nothing polls after it");
 	expect(take(3, HELPERS.throwUninitialized)).toThrow("may collect");
+	expect(take(3, runtimeEntrySymbol("assignContext"))).toThrow(
+		"which has a different entry",
+	);
 	expect(take(6, HELPERS.copyContext)).toThrow("which has no such path");
 	for (const slotAccess of [4, 5, 6])
 		expect(take(slotAccess, HELPERS.getNamed)).toThrow("may run other code");
@@ -712,9 +715,9 @@ test("an exit that does more than the passes were told stops the build", () => {
 		take(1, HELPERS.string),
 		take(2, HELPERS.getNamed, false),
 		take(2, HELPERS.callMethod),
-		take(3, HELPERS.runtime, false),
+		take(3, runtimeEntrySymbol("rawContext"), false),
 		take(4, HELPERS.throwUninitialized, false),
-		take(5, HELPERS.runtime, false),
+		take(5, runtimeEntrySymbol("assignContext"), false),
 		take(6, HELPERS.newContext, false),
 		take({ poll: 0 }, HELPERS.enter),
 		take("entry", HELPERS.enter),

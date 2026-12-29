@@ -12,15 +12,11 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import {
-	definitionSymbol,
-	FRAMES_SYMBOL,
-	HELPER_SYMBOLS,
-	SOURCE_ROOT_SYMBOL,
-} from "../compiler/abi.ts";
+import { definitionSymbol, FRAMES_SYMBOL, SOURCE_ROOT_SYMBOL } from "../compiler/abi.ts";
 import { EM_AARCH64, elfSymbol, writeElfObject } from "../compiler/elf.ts";
 import { ENTRY_SYMBOL } from "../compiler/graph.ts";
 import { writeObject } from "../compiler/macho.ts";
+import { HELPER_SYMBOLS } from "../compiler/runtime-operations.ts";
 import { DiskFullError } from "../disk-full.ts";
 import {
 	pendingSignalsHandled,

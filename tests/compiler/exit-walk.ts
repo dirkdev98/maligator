@@ -1,6 +1,5 @@
 import {
 	FrameRecord,
-	HELPER_SYMBOLS,
 	HELPERS,
 	HIDDEN_FRAME,
 	SHARED_CODE,
@@ -28,6 +27,7 @@ import {
 import { readElf } from "../../src/compiler/elf.ts";
 import { exitOf, publishesRoots } from "../../src/compiler/exits.ts";
 import { readMachO, relocationsOf } from "../../src/compiler/macho.ts";
+import { HELPER_SYMBOLS } from "../../src/compiler/runtime-operations.ts";
 import { disassemble } from "./x64-disassembler.ts";
 import type { Disassembly } from "./x64-disassembler.ts";
 

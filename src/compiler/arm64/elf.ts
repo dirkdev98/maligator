@@ -2,7 +2,6 @@ import {
 	DefinitionField,
 	ELF_DEFINITION_SECTION,
 	FRAMES_SYMBOL,
-	HELPER_SYMBOLS,
 	SITE_SYMBOL,
 } from "../abi.ts";
 import {
@@ -14,6 +13,7 @@ import {
 	readElf,
 	writeElfObject,
 } from "../elf.ts";
+import { HELPER_SYMBOLS } from "../runtime-operations.ts";
 import type { FamilySymbols, MachineFunction } from "../target.ts";
 import { VerificationError } from "../verify-ssa.ts";
 import { rowPointers, verifyArm64Text, verifyDefinitionRow } from "../verify.ts";

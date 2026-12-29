@@ -2589,7 +2589,7 @@ function encode<Relocation>(
 	const recordAddress = (to: General, record: number) =>
 		asm.frameAddress(to, recordWord(record, 0));
 	const callRuntime = (index: number, code: number, start: number, count: number) => {
-		const { by, passes } = nativeCall(code);
+		const { symbol, passes } = nativeCall(code);
 		const pass = (to: General, argument: number) => {
 			const value = ir.operands[start + argument]!;
 			if (body.iterators.has(value)) recordAddress(to, value);
@@ -2606,7 +2606,7 @@ function encode<Relocation>(
 			asm.frameAddress(ARG2, vectorBase);
 			asm.constant32(ARG3, count);
 		}
-		callHelper(HELPERS[by], firstArg);
+		callHelper(symbol, firstArg);
 		// The low word of a boxed int32 is the int32.
 		if (current.rep[index] === INT32) commitGeneral(index, RET);
 		else resultBoxed(index, RET);

@@ -1,6 +1,5 @@
 import {
 	COPIED_ROW_SIZE,
-	HELPER_SYMBOLS,
 	DEFINITION_ALIGNMENT,
 	DEFINITION_HEADER_SIZE,
 	DEFINITION_SECTION,
@@ -26,6 +25,7 @@ import {
 } from "./arm64/assembler.ts";
 import { forEachRelocation, readMachO, relocationsOf, RelocationType } from "./macho.ts";
 import { verifyPositions } from "./positions.ts";
+import { HELPER_SYMBOLS } from "./runtime-operations.ts";
 import type { RowTargets } from "./target.ts";
 import { VerificationError } from "./verify-ssa.ts";
 

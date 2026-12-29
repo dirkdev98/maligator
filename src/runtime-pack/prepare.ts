@@ -23,7 +23,12 @@ import {
 	artifactIdentity,
 	copyPrivately,
 } from "../artifact-store.ts";
-import { ccExtraFlags, perfStatsEnabled, sanitizerMode } from "../build-flags.ts";
+import {
+	ccExtraFlags,
+	perfStatsEnabled,
+	runtimeSectionFlags,
+	sanitizerMode,
+} from "../build-flags.ts";
 import type { SanitizerMode } from "../build-flags.ts";
 import { touchCacheEntry } from "../cache-management.ts";
 import { COMPILER_STORE_DIRECTORY, maligatorCacheDirectory } from "../cache-root.ts";
@@ -1639,6 +1644,7 @@ export function prepareLinuxPack(
 	const compileArguments = [
 		"-std=c2x",
 		...ccExtraFlags(environment, "linux"),
+		...runtimeSectionFlags("linux", toolchain.probes.sectionGcLinkArgs),
 		...context.features.cDefines,
 		...(options.test262 ? ["-DMAL_POC_TEST262=1"] : []),
 		`-ffile-prefix-map=${repositoryRoot}=.`,

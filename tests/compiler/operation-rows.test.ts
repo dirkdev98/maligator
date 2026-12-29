@@ -6,7 +6,7 @@ import {
 	builtinOperandUse,
 	builtinResultIsFresh,
 } from "../../src/compiler/builtins.ts";
-import { exitOf } from "../../src/compiler/exits.ts";
+import { exitOf, nativeCall } from "../../src/compiler/exits.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import {
 	ANY_OPERAND,
@@ -140,10 +140,10 @@ test("declaring functions in a `node:vm` context hands each of them to program c
 	expect(operandUse(declarations, 6)).toBe(ANY_OPERAND);
 });
 
-test("a context load needs neither roots nor a trace for its dispatcher", () => {
+test("a context load needs neither roots nor a trace for its native entry", () => {
 	const raw = runtime("rawContext");
 	const ir = { op: Uint8Array.of(Op.Runtime), a: Int32Array.of(raw) };
-	const exit = exitOf(HELPERS.runtime, { ir, index: 0 });
+	const exit = exitOf(nativeCall(raw).symbol, { ir, index: 0 });
 	expect(runtimeMayThrow(raw)).toBe(false);
 	expect(exit.collects).toBe(false);
 	expect(exit.traces).toBe(false);

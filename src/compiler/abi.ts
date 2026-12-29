@@ -232,18 +232,6 @@ export const DATA_VIEW_CALLBACKS = {
 	setFloat64: "_mal_dv_set_float64",
 } as const;
 
-export const HELPER_SYMBOLS: ReadonlySet<string> = new Set([
-	...Object.values(HELPERS),
-	...Object.values(SHARED_CODE),
-	...KEPT_HELPERS.flatMap((symbol) => [
-		keptEntry(symbol, KEEP_GENERAL)!,
-		keptEntry(symbol, KEEP_DOUBLE)!,
-		keptEntry(symbol, KEEP_DOUBLE, true)!,
-	]),
-	...Object.values(MATH_CALLBACKS),
-	...Object.values(DATA_VIEW_CALLBACKS),
-]);
-
 /** `MalPocBinaryOp`: the operator `mal_poc_binary` applies. */
 export const BinaryCode = {
 	add: 0,

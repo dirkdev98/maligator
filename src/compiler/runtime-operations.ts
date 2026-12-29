@@ -1,4 +1,13 @@
-import { HELPERS } from "./abi.ts";
+import {
+	DATA_VIEW_CALLBACKS,
+	HELPERS,
+	KEEP_DOUBLE,
+	KEEP_GENERAL,
+	KEPT_HELPERS,
+	keptEntry,
+	MATH_CALLBACKS,
+	SHARED_CODE,
+} from "./abi.ts";
 import { ANY, Type } from "./value-types.ts";
 
 /**
@@ -1365,6 +1374,35 @@ export function pathsOf(
 ): ReadonlyArray<OperationPath> {
 	return paths.filter((path) => (path.engine ?? engine) === engine);
 }
+
+/** An entry that specializes the pack's dispatcher at one operation. */
+export function runtimeEntrySymbol(name: RuntimeName): string {
+	return `_mal_poc_runtime_${name}`;
+}
+
+export const NATIVE_RUNTIME_ENTRIES: ReadonlyMap<string, number> = new Map(
+	RUNTIME.flatMap((operation, index) =>
+		pathsOf(operation, "native").some(({ by }) => by === "runtime")
+			? [[runtimeEntrySymbol(operation.name), index] as const]
+			: [],
+	),
+);
+
+/** Everything an object may name without depending on another family. */
+export const HELPER_SYMBOLS: ReadonlySet<string> = new Set([
+	...Object.entries(HELPERS).flatMap(([role, symbol]) =>
+		role === "runtime" ? [] : [symbol],
+	),
+	...NATIVE_RUNTIME_ENTRIES.keys(),
+	...Object.values(SHARED_CODE),
+	...KEPT_HELPERS.flatMap((symbol) => [
+		keptEntry(symbol, KEEP_GENERAL)!,
+		keptEntry(symbol, KEEP_DOUBLE)!,
+		keptEntry(symbol, KEEP_DOUBLE, true)!,
+	]),
+	...Object.values(MATH_CALLBACKS),
+	...Object.values(DATA_VIEW_CALLBACKS),
+]);
 
 const joinedEffects = Uint8Array.from(RUNTIME, ({ paths }) =>
 	paths.reduce((effects, path) => effects | path.effects, 0),

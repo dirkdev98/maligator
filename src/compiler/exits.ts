@@ -16,9 +16,11 @@ import type { RootInputs } from "./root-map.ts";
 import {
 	Effect,
 	HELPER_ROWS,
+	NATIVE_RUNTIME_ENTRIES,
 	operationAnswer,
 	pathsOf,
 	RUNTIME,
+	runtimeEntrySymbol,
 	UNKNOWN_CALL,
 } from "./runtime-operations.ts";
 import type {
@@ -80,11 +82,12 @@ function exitFromRow(row: OperationRow): Exit {
 }
 
 const ANYTHING = exitFromRow(UNKNOWN_CALL);
-const HELPERS_BY_SYMBOL = new Map(
-	(Object.keys(HELPERS) as Array<HelperRole>).map(
+const HELPERS_BY_SYMBOL = new Map<string, HelperRole>([
+	...(Object.keys(HELPERS) as Array<HelperRole>).map(
 		(role) => [HELPERS[role], role] as const,
 	),
-);
+	...[...NATIVE_RUNTIME_ENTRIES.keys()].map((symbol) => [symbol, "runtime"] as const),
+]);
 const HELPER_EXITS = new Map(
 	[...HELPER_ROWS].map(([role, row]) => [role, exitFromRow(row)] as const),
 );
@@ -113,7 +116,7 @@ export function exitOf(
 	symbol: string,
 	caller?: { readonly ir: Pick<FamilyIr, "op" | "a">; readonly index: number },
 ): Exit {
-	const role = HELPERS_BY_SYMBOL.get(symbol as (typeof HELPERS)[HelperRole]);
+	const role = HELPERS_BY_SYMBOL.get(symbol);
 	if (role === undefined) return ANYTHING;
 	if (caller !== undefined) {
 		const { ir, index } = caller;
@@ -133,9 +136,11 @@ const OPERATION_NAMES: ReadonlySet<string> = new Set(RUNTIME.map(({ name }) => n
 
 function requirePath(where: string, operation: number, symbol: string): void {
 	const { name } = RUNTIME[operation]!;
-	const role = HELPERS_BY_SYMBOL.get(symbol as (typeof HELPERS)[HelperRole]);
+	const role = HELPERS_BY_SYMBOL.get(symbol);
 	if (role === undefined || !NATIVE_HELPERS[operation]!.has(role))
 		throw new Error(`${where} calls ${symbol} for ${name}, which has no such path`);
+	if (role === "runtime" && NATIVE_RUNTIME_ENTRIES.get(symbol) !== operation)
+		throw new Error(`${where} calls ${symbol} for ${name}, which has a different entry`);
 	if (role !== name && OPERATION_NAMES.has(role))
 		throw new Error(`${where} calls ${symbol} for ${name}, but it performs ${role}`);
 }
@@ -143,7 +148,12 @@ function requirePath(where: string, operation: number, symbol: string): void {
 /** The helper that performs runtime operation `operation` whole, and how it gets the operands. */
 export function nativeCall(operation: number) {
 	for (const { by, passes } of NATIVE_HELPERS[operation]!.values())
-		if (passes !== undefined && isHelper(by)) return { by, passes };
+		if (passes !== undefined && isHelper(by))
+			return {
+				symbol:
+					by === "runtime" ? runtimeEntrySymbol(RUNTIME[operation]!.name) : HELPERS[by],
+				passes,
+			};
 	throw new Error(`${RUNTIME[operation]!.name} has no path in machine code`);
 }
 

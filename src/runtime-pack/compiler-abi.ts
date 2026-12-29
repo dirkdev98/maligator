@@ -8,6 +8,7 @@ import {
 	Effect,
 	MAX_STRING_CONCAT_INPUTS,
 	RUNTIME,
+	runtimeEntrySymbol,
 } from "../compiler/runtime-operations.ts";
 import { emitDispatch, SHARED_BODIES } from "../compiler/shared-code.ts";
 import type { SharedCode, SharedCodeTarget } from "../compiler/shared-code.ts";
@@ -253,7 +254,6 @@ const COMPILER_ONLY: ReadonlySet<string> = new Set([
 	// Names of symbols, segments and sections, which the linker resolves.
 	"MATH_CALLBACKS",
 	"DATA_VIEW_CALLBACKS",
-	"HELPER_SYMBOLS",
 	"KEPT_HELPERS",
 	"SHARED_CODE",
 	"KEPT_REGISTERS",
@@ -612,6 +612,12 @@ export function compilerAbiAssertions(header: string): string {
 		`#define MAL_POC_BUILTIN_LEAVES ${BUILTINS.map(builtinLeaf).join(" ")}`,
 		`#define MAL_POC_RUNTIME_SKIP_STRESS ${runtimeCases(RUNTIME.filter(dispatcherSkipsStress))}`,
 		`#define MAL_POC_RUNTIME_ELSEWHERE ${runtimeCases(RUNTIME.filter((operation) => dispatcherPath(operation) === undefined))}`,
+		`#define MAL_POC_RUNTIME_ENTRIES(M) ${RUNTIME.filter(dispatcherPath)
+			.map(
+				({ name }) =>
+					`M(${runtimeEntrySymbol(name).slice(1)}, ${runtimeEnumerator(name)})`,
+			)
+			.join(" ")}`,
 		"",
 	].join("\n");
 }

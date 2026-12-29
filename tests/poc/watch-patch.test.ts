@@ -480,8 +480,14 @@ console.log(probe(n), first());
 		},
 	);
 
-	test("the executable is modeled between two builds, so an edit doesn't wait for it", async () => {
-		const target = program();
+	test("a modeled executable can patch in the first use of a runtime helper", async () => {
+		const before = "export function probe(value, kind) { return value === kind; }\n";
+		const target = sourceProject({
+			"main.js": `import { probe } from "./lib.js";
+console.log(probe(JSON.parse(process.argv[2]), Array));
+`,
+			"lib.js": before,
+		});
 		const options = developmentBuild(target);
 		const session = new BuildSession();
 		const controller = new AbortController();
@@ -500,12 +506,16 @@ console.log(probe(n), first());
 			controller.signal,
 		);
 		await vi.waitFor(() => expect(session.image).toBeDefined(), 60_000);
-		writeFileSync(path.join(target.graph.root, "lib.js"), lib().replace("1000", "2000"));
+		writeFileSync(
+			path.join(target.graph.root, "lib.js"),
+			before.replace("===", "instanceof"),
+		);
 		const trace = await edited.promise;
 		controller.abort();
 		await watching.done;
 		expect(trace.details.publication).toMatchObject({ path: "patch" });
 		expect(trace.stages.map(({ name }) => name)).not.toContain("model-image");
+		expect(run(target.output, ["[]"])).toMatchObject({ status: 0, stdout: "true\n" });
 	});
 
 	test("a restarted session can grow site data already in the reserve", async () => {

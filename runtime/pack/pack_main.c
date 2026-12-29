@@ -272,6 +272,10 @@ static_assert(MAL_POC_CONSTRUCTOR_FRAME == MAL_NATIVE_CONSTRUCTOR_FRAME, "constr
 #include "compiler_abi.h"
 #include "pack_kept.h"
 
+#define MAL_RUNTIME_DECLARE_ENTRY(symbol, operation) typeof(mal_poc_runtime) symbol;
+MAL_POC_RUNTIME_ENTRIES(MAL_RUNTIME_DECLARE_ENTRY)
+#undef MAL_RUNTIME_DECLARE_ENTRY
+
 #if MAL_OPERATION_ASSERTIONS
 MAL_POC_ASSERT_HELPER_ROWS
 
@@ -4106,9 +4110,9 @@ static __attribute__((noinline)) MalValue mal_poc_spread_iterated(
     if (vm->completion.kind != MAL_COMPLETION_THROW)
         result = function == MAL_POC_RUNTIME_CALL_ITERABLE
             ? mal_poc_call_list(vm, operands[0], operands[1], *list, operands[2])
-            : mal_poc_runtime(vm, function == MAL_POC_RUNTIME_CONSTRUCT_ITERABLE
-                ? MAL_POC_RUNTIME_CONSTRUCT_SPREAD : MAL_POC_RUNTIME_SUPER_CONSTRUCT_SPREAD,
-                listed, prefix + 1);
+            : function == MAL_POC_RUNTIME_CONSTRUCT_ITERABLE
+            ? mal_poc_runtime_constructSpread(vm, MAL_POC_RUNTIME_CONSTRUCT_SPREAD, listed, prefix + 1)
+            : mal_poc_runtime_superConstructSpread(vm, MAL_POC_RUNTIME_SUPER_CONSTRUCT_SPREAD, listed, prefix + 1);
     mal_gc_unroot(&span);
     return result;
 }
@@ -4155,7 +4159,8 @@ static __attribute__((noinline)) MalValue mal_poc_spread_built(
     mal_gc_root(&span, list, 1);
     if (mal_value_is_undefined(*list)) *list = mal_poc_array_new(vm, values, further);
     MalValue result = function == MAL_POC_RUNTIME_SUPER_CONSTRUCT_SPREAD
-        ? mal_poc_runtime(vm, function, operands, count) : mal_poc_spread(vm, function, operands, count);
+        ? mal_poc_runtime_superConstructSpread(vm, function, operands, count)
+        : mal_poc_spread(vm, function, operands, count);
     mal_gc_unroot(&span);
     return result;
 }
@@ -6835,7 +6840,7 @@ MAL_CONSTRUCT_TEXT MalValue mal_poc_construct(
     mal_poc_stress_effect(vm);
     MalValue result;
     if (mal_poc_construct_compiled(vm, operands[0], operands + 2, count - 2, operands[0], &result)) return MAL_OPERATION_RESULT(result);
-    MAL_SCOPED_TAIL_RETURN(mal_poc_runtime(vm, function, operands, count));
+    MAL_SCOPED_TAIL_RETURN(mal_poc_runtime_construct(vm, function, operands, count));
 }
 
 MAL_CONSTRUCT_TEXT MalValue mal_poc_super_construct(
@@ -6847,22 +6852,12 @@ MAL_CONSTRUCT_TEXT MalValue mal_poc_super_construct(
     // A receiver that is bound already makes the runtime throw after it constructed.
     if (mal_value_is_empty(operands[2]) &&
         mal_poc_construct_compiled(vm, operands[0], operands + 3, count - 3, operands[1], &result)) return MAL_OPERATION_RESULT(result);
-    MAL_SCOPED_TAIL_RETURN(mal_poc_runtime(vm, function, operands, count));
+    MAL_SCOPED_TAIL_RETURN(mal_poc_runtime_superConstruct(vm, function, operands, count));
 }
 
-#if MAL_OPERATION_ASSERTIONS
-static MalValue mal_poc_runtime_result(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);
-
-MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
-    MAL_POC_OPERATION_SCOPE(vm, MAL_POC_ASSERT_RUNTIME, function, operands, count);
-    return MAL_OPERATION_RESULT(mal_poc_runtime_result(vm, function, operands, count));
-}
-
-static MalValue mal_poc_runtime_result(MalVm *vm, int32_t function, const MalValue *operands, int32_t count)
-#else
-MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count)
-#endif
-{
+static inline __attribute__((always_inline)) MalValue mal_poc_runtime_operation(
+    MalVm *vm, int32_t function, const MalValue *operands, int32_t count
+) {
     if (!mal_poc_runtime_skips_stress(function)) mal_poc_stress_effect(vm);
     switch ((MalPocRuntimeFunction) function) {
     case MAL_POC_RUNTIME_CONSTRUCT:
@@ -7371,4 +7366,19 @@ MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, 
     abort();
 }
 #pragma GCC diagnostic pop
+
+MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
+    MAL_POC_OPERATION_SCOPE(vm, MAL_POC_ASSERT_RUNTIME, function, operands, count);
+    return MAL_OPERATION_RESULT(mal_poc_runtime_operation(vm, function, operands, count));
+}
+
+/* A native site names the entry for its operation, so the linker can drop every other case. */
+#define MAL_RUNTIME_ENTRY(symbol, operation) \
+    MalValue symbol(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) { \
+        (void) function; \
+        MAL_POC_OPERATION_SCOPE(vm, MAL_POC_ASSERT_RUNTIME, operation, operands, count); \
+        return MAL_OPERATION_RESULT(mal_poc_runtime_operation(vm, operation, operands, count)); \
+    }
+MAL_POC_RUNTIME_ENTRIES(MAL_RUNTIME_ENTRY)
+#undef MAL_RUNTIME_ENTRY
 

@@ -8,7 +8,6 @@ import {
 	FrameRecord,
 	FRAMES_SYMBOL,
 	HELPERS,
-	HELPER_SYMBOLS,
 	KEEP_DOUBLE,
 	KEEP_GENERAL,
 	keptEntry,
@@ -23,6 +22,7 @@ import { readElf, RelocationType, writeElfObject } from "../../src/compiler/elf.
 import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import { encodePositions } from "../../src/compiler/positions.ts";
+import { HELPER_SYMBOLS } from "../../src/compiler/runtime-operations.ts";
 import {
 	Assembler,
 	Cc,

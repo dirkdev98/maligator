@@ -3,7 +3,6 @@ import {
 	FRAME_RECORD_SIZE,
 	FrameRecord,
 	FRAMES_SYMBOL,
-	HELPER_SYMBOLS,
 	SITE_SYMBOL,
 } from "../abi.ts";
 import {
@@ -16,6 +15,7 @@ import {
 	SymbolType,
 } from "../elf.ts";
 import { verifyPositions } from "../positions.ts";
+import { HELPER_SYMBOLS } from "../runtime-operations.ts";
 import { VerificationError } from "../verify-ssa.ts";
 import { rowPointers, verifyDefinitionRow } from "../verify.ts";
 import type { RowTargets } from "../verify.ts";
