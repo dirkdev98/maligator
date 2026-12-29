@@ -1588,27 +1588,27 @@ export interface Graph extends FamilyHeader {
 	readonly phiInputs: Map<number, Array<number>>;
 }
 
-/** Where a row of a `Draft` has what of an operation, and how far to shift an index for its row. */
+type OperationColumns = Readonly<
+	Record<
+		"op" | "a" | "b" | "c" | "position" | "operands" | "constants",
+		ArrayLike<number>
+	>
+>;
+
+/** Where a draft keeps the links and routes that are separate from its operation columns. */
 export const Row = {
-	op: 0,
-	a: 1,
-	b: 2,
-	c: 3,
-	position: 4,
 	/**
 	 * The operation after it in its block. In what ends a block: one more than the route of
 	 * its first way out.
 	 */
-	next: 5,
+	next: 0,
 	/**
 	 * Of a phi that is gone: one more than the value in its place. In a jump: one more than
 	 * the number of its edge, if the phis it feeds have their inputs by edge. In a branch: one
 	 * more than the route of its second way out.
 	 */
-	forward: 6,
-	/** Its index in the finished family, or -1. */
-	index: 7,
-	shift: 3,
+	forward: 1,
+	shift: 1,
 } as const;
 
 /** Where a row of a `Draft` has what of a block. */
@@ -1643,18 +1643,19 @@ export const NONE = -1;
 const LARGEST_KEPT = 1 << 20;
 
 /**
- * A family under construction, as rows of integers in columns that the next family uses
- * again: a row is one cache line, and nothing is allocated for an operation, a block or an
- * edge. Whoever takes one gives every field of a row its value as it adds the row, since what
- * an earlier family left is still there.
+ * A family under construction. The layout reads its operation columns as it does a
+ * rewriting graph, and its links and routes live in separate reusable rows.
  */
 export class Draft {
 	static readonly #idle: Array<Draft> = [];
 
+	op = new Int32Array(256);
+	a = new Int32Array(256);
+	b = new Int32Array(256);
+	c = new Int32Array(256);
+	position = new Int32Array(256);
 	rows = new Int32Array(256 << Row.shift);
 	length = 0;
-	/** How many operations fit in `rows`. */
-	room = 256;
 	blockRows = new Int32Array(32 * BlockRow.size);
 	blocks = 0;
 	edgeRows = new Int32Array(64 * EdgeRow.size);
@@ -1666,8 +1667,8 @@ export class Draft {
 	/** The inputs of phis, each a range in the order of its block's edges. */
 	inputs = new Int32Array(128);
 	inputCount = 0;
-	/** The phis of blocks, each a range in order. */
-	phis = new Int32Array(64);
+	/** Per block, a range of pairs giving the input offset and count of each live phi. */
+	phiRows = new Int32Array(128);
 	phiCount = 0;
 	/** Builder phis still live in the blocks' leading lists. */
 	unpackedPhis = false;
@@ -1675,6 +1676,8 @@ export class Draft {
 	order = new Int32Array(32);
 	starts = new Int32Array(32);
 	sequence = new Int32Array(256);
+	/** Where each input operation goes, or `NONE` if it was left out. */
+	places = new Int32Array(256);
 	routes = new Int32Array(32);
 	named = new Int32Array(32);
 	/**
@@ -1720,17 +1723,16 @@ export class Draft {
 		block: number,
 	): number {
 		const index = this.length++;
-		if (index === this.room) this.#enlarge();
+		if (index === this.op.length) this.#enlarge(index + 1);
+		this.op[index] = op;
+		this.a[index] = a;
+		this.b[index] = b;
+		this.c[index] = c;
+		this.position[index] = position;
 		const { rows } = this;
 		const row = index << Row.shift;
-		rows[row] = op;
-		rows[row + Row.a] = a;
-		rows[row + Row.b] = b;
-		rows[row + Row.c] = c;
-		rows[row + Row.position] = position;
 		rows[row + Row.next] = 0;
 		rows[row + Row.forward] = 0;
-		rows[row + Row.index] = NONE;
 		if (block === NONE) return index;
 		const { blockRows } = this;
 		const into = block * BlockRow.size;
@@ -1741,9 +1743,31 @@ export class Draft {
 		return index;
 	}
 
-	#enlarge(): void {
-		this.rows = grown(this.rows, this.rows.length + 1);
-		this.room = this.rows.length >> Row.shift;
+	#enlarge(needed: number): void {
+		this.op = grown(this.op, needed);
+		this.a = grown(this.a, needed);
+		this.b = grown(this.b, needed);
+		this.c = grown(this.c, needed);
+		this.position = grown(this.position, needed);
+		if (needed << Row.shift > this.rows.length)
+			this.rows = grown(this.rows, needed << Row.shift);
+	}
+
+	/** Rewrites keep their operation columns and only need the draft's routing state. */
+	routeGraph({ op, blocks }: Graph): void {
+		this.length = op.length;
+		if (this.length << Row.shift > this.rows.length)
+			this.rows = grown(this.rows, this.length << Row.shift);
+		const { rows } = this;
+		for (let block = 0; block < blocks.length; block++) {
+			const last = blocks[block]!.at(-1);
+			this.addBlock();
+			if (last === undefined) continue;
+			this.blockRows[block * BlockRow.size + BlockRow.last] = last;
+			const row = last << Row.shift;
+			rows[row + Row.next] = 0;
+			rows[row + Row.forward] = 0;
+		}
 	}
 
 	/** Adds a block without operations or edges. */
@@ -1808,16 +1832,17 @@ export class Draft {
 		return start;
 	}
 
-	/** Adds a phi to those of `block` whose inputs are known by edge, in the order of the block. */
-	addPhi(block: number, phi: number): void {
-		if (this.phiCount === this.phis.length)
-			this.phis = grown(this.phis, this.phiCount + 1);
+	/** Records the inputs of a live phi of `block`, in that block's phi order. */
+	addPhi(block: number, inputs: number, count: number): void {
+		const at = this.phiCount * 2;
+		if (at === this.phiRows.length) this.phiRows = grown(this.phiRows, at + 2);
 		const row = block * BlockRow.size;
 		if (this.blockRows[row + BlockRow.phiCount] === 0)
 			this.blockRows[row + BlockRow.phis] = this.phiCount;
-		this.blockRows[row + BlockRow.phiCount] =
-			this.blockRows[row + BlockRow.phiCount]! + 1;
-		this.phis[this.phiCount++] = phi;
+		this.blockRows[row + BlockRow.phiCount]!++;
+		this.phiCount++;
+		this.phiRows[at] = inputs;
+		this.phiRows[at + 1] = count;
 	}
 }
 
@@ -1841,8 +1866,12 @@ type FamilyTables = Pick<
  * all the code following the loop, and every value the loop carries would then stay live across
  * that code.
  */
-function reversePostorder(name: string, draft: Draft): number {
-	const { rows, blockRows, blocks } = draft;
+function reversePostorder(
+	name: string,
+	draft: Draft,
+	{ op, a, b, c }: OperationColumns,
+): number {
+	const { blockRows, blocks } = draft;
 	if (draft.order.length < blocks) draft.order = grown(draft.order, blocks);
 	const { order } = draft;
 	const reach = (block: number, above: number) => {
@@ -1850,7 +1879,7 @@ function reversePostorder(name: string, draft: Draft): number {
 		const row = block * BlockRow.size;
 		const last = blockRows[row + BlockRow.last]!;
 		if (last === NONE) throw new Error(`${name}: block ${block} has no terminator`);
-		blockRows[row + BlockRow.left] = waysOut(rows[last << Row.shift]!) + 1;
+		blockRows[row + BlockRow.left] = waysOut(op[last]!) + 1;
 		blockRows[row + BlockRow.above] = above;
 	};
 	let start = blocks;
@@ -1864,9 +1893,8 @@ function reversePostorder(name: string, draft: Draft): number {
 			continue;
 		}
 		blockRows[row + BlockRow.left] = way;
-		const last = blockRows[row + BlockRow.last]! << Row.shift;
-		const successor =
-			rows[last + (way === 2 ? Row.c : rows[last] === Op.Jump ? Row.a : Row.b)]!;
+		const last = blockRows[row + BlockRow.last]!;
+		const successor = (way === 2 ? c : op[last] === Op.Jump ? a : b)[last]!;
 		if (
 			successor >>> 0 < blocks &&
 			blockRows[successor * BlockRow.size + BlockRow.left] !== 0
@@ -1891,7 +1919,7 @@ const RouteRow = { branch: 0, target: 1, edge: 2, index: 3, size: 4 } as const;
  * branch or `Check` a block that only jumps, as nothing else can pass a phi its inputs. Returns
  * how many such blocks there are.
  */
-function routeEdges(draft: Draft, start: number): number {
+function routeEdges(draft: Draft, start: number, { op, b, c }: OperationColumns): number {
 	const { rows, blockRows, edgeRows, order, blocks } = draft;
 	let routes = 0;
 	for (let at = start; at < blocks; at++) {
@@ -1902,7 +1930,7 @@ function routeEdges(draft: Draft, start: number): number {
 			if (last !== NONE)
 				for (let phi = blockRows[into]!; ;) {
 					const row = phi << Row.shift;
-					if (rows[row + Row.forward] === 0) draft.addPhi(block, phi);
+					if (rows[row + Row.forward] === 0) draft.addPhi(block, b[phi]!, c[phi]!);
 					if (phi === last) break;
 					phi = rows[row + Row.next]!;
 				}
@@ -1918,7 +1946,7 @@ function routeEdges(draft: Draft, start: number): number {
 			if (blockRows[from + BlockRow.left] === 0) continue;
 			const last = blockRows[from + BlockRow.last]!;
 			const row = last << Row.shift;
-			if (rows[row] === Op.Jump) {
+			if (op[last] === Op.Jump) {
 				rows[row + Row.forward] = edge + 1;
 				continue;
 			}
@@ -2067,9 +2095,10 @@ function placeOperations(
 	draft: Draft,
 	start: number,
 	routed: number,
-	bodies: ReadonlyArray<ReadonlyArray<number>> | undefined,
+	{ op, a, c }: OperationColumns,
+	bodies: Graph["blocks"] | undefined,
 ): number {
-	const { rows, blockRows, order, routes, starts } = draft;
+	const { rows, blockRows, order, routes, starts, places } = draft;
 	let { sequence } = draft;
 	let length = 0;
 	let operandCount = 0;
@@ -2083,11 +2112,11 @@ function placeOperations(
 		if (bodies === undefined)
 			for (let index = blockRows[blockRow]!; ;) {
 				const row = index << Row.shift;
-				const op = rows[row]!;
-				if (op !== Op.Phi || rows[row + Row.forward] === 0) {
+				const code = op[index]!;
+				if (code !== Op.Phi || rows[row + Row.forward] === 0) {
 					sequence[length] = index;
-					rows[row + Row.index] = length++;
-					if ((OPERAND_SHAPE[op]! & LIST) !== 0) operandCount += rows[row + Row.c]!;
+					places[index] = length++;
+					if ((OPERAND_SHAPE[code]! & LIST) !== 0) operandCount += c[index]!;
 				}
 				if (index === last) break;
 				index = rows[row + Row.next]!;
@@ -2099,21 +2128,20 @@ function placeOperations(
 				sequence = draft.sequence = grown(sequence, length + body.length + routed);
 			for (let entry = 0; entry < body.length; entry++) {
 				const index = body[entry]!;
-				const row = index << Row.shift;
 				sequence[length] = index;
-				rows[row + Row.index] = length++;
-				if ((OPERAND_SHAPE[rows[row]!]! & LIST) !== 0) operandCount += rows[row + Row.c]!;
+				places[index] = length++;
+				if ((OPERAND_SHAPE[op[index]!]! & LIST) !== 0) operandCount += c[index]!;
 			}
 		}
 		if (routed === 0 && draft.phiCount === 0) continue;
 		const row = last << Row.shift;
-		const op = rows[row];
-		if (op === Op.Jump) {
-			if (rows[row + Row.forward] !== 0)
+		const code = op[last];
+		if (code === Op.Jump) {
+			if (rows[row + Row.forward] !== 0) {
 				operandCount +=
-					blockRows[rows[row + Row.a]! * BlockRow.size + BlockRow.phiCount]! -
-					rows[row + Row.c]!;
-		} else if (op === Op.Branch || op === Op.Check) {
+					blockRows[a[last]! * BlockRow.size + BlockRow.phiCount]! - c[last]!;
+			}
+		} else if (code === Op.Branch || code === Op.Check) {
 			// These blocks follow the one that owns them, in the order they were made.
 			const one = rows[row + Row.next]!;
 			const other = rows[row + Row.forward]!;
@@ -2155,6 +2183,7 @@ function writeOperations(
 	draft: Draft,
 	replace: ((value: number) => number) | undefined,
 	columns: Columns,
+	{ op, a: inA, b: inB, c: inC, position, operands }: OperationColumns,
 	namedCallees: ReadonlyArray<CalleeRef>,
 	namedConstants: ReadonlyArray<ConstantRef>,
 	callees: Array<CalleeRef>,
@@ -2165,7 +2194,7 @@ function writeOperations(
 	const { position: outPosition, operands: outOperands } = columns;
 	const { length } = outOp;
 	let operand = 0;
-	const { named, operands, occurrences, occurring } = draft;
+	const { named, occurrences, occurring } = draft;
 	const tabled = namedCallees.length + namedConstants.length;
 	for (let entry = 0; entry < tabled; entry++) named[entry] = NONE;
 	let kinds = 0;
@@ -2182,21 +2211,20 @@ function writeOperations(
 			outC[at] = operand - outB[at]!;
 			census[FamilyFlag.phiArguments]! += outC[at]!;
 			if (blockStart[outA[at]!]! <= at) census[FamilyFlag.loop]!++;
-			outPosition[at] =
-				rows[(routes[route + RouteRow.branch]! << Row.shift) + Row.position]!;
+			outPosition[at] = position[routes[route + RouteRow.branch]!]!;
 			continue;
 		}
 		const row = index << Row.shift;
-		const code = rows[row]!;
+		const code = op[index]!;
+		let a = inA[index]!;
 		outOp[at] = code;
-		const counted = code === Op.Runtime ? LAST_OP + 1 + rows[row + Row.a]! : code;
+		outPosition[at] = position[index]!;
+		const counted = code === Op.Runtime ? LAST_OP + 1 + a : code;
 		if (occurrences[counted]!++ === 0) occurring[kinds++] = counted;
-		outPosition[at] = rows[row + Row.position]!;
 		// Its fields hold what the draft needs to know of it.
 		if (code === Op.Phi) continue;
-		let a = rows[row + Row.a]!;
-		let b = rows[row + Row.b]!;
-		let c = rows[row + Row.c]!;
+		let b = inB[index]!;
+		let c = inC[index]!;
 		const shape = OPERAND_SHAPE[code]!;
 		if ((shape & A) !== 0) a = placeOf(name, draft, a, replace);
 		if ((shape & LIST) !== 0) {
@@ -2252,9 +2280,8 @@ function writeOperations(
 }
 
 /**
- * Lays a draft out as compact SSA. `tables` has what isn't an integer, `bodies` the operations
- * of each block if the rows of the draft don't link them, and `replace` forwards removed values
- * to their replacement.
+ * Lays a draft out as compact SSA. A rewrite supplies its operation columns and block
+ * bodies. `replace` forwards removed values to their replacement.
  *
  * Construction and rewrites that move operations both end here. Facts follow the
  * emitted instructions and edges because dead blocks and routed joins can change them.
@@ -2264,19 +2291,24 @@ export function layOut(
 	isSloppy: boolean,
 	draft: Draft,
 	tables: FamilyTables,
-	bodies?: ReadonlyArray<ReadonlyArray<number>>,
+	operations: OperationColumns = draft,
+	bodies?: Graph["blocks"],
 	replace?: (value: number) => number,
+	constantCount = draft.constantCount,
 ): FamilyIr {
-	const start = reversePostorder(header.name, draft);
-	const routed = draft.unpackedPhis || draft.phiCount > 0 ? routeEdges(draft, start) : 0;
+	const start = reversePostorder(header.name, draft, operations);
+	const routed =
+		draft.unpackedPhis || draft.phiCount > 0 ? routeEdges(draft, start, operations) : 0;
 	const blocks = draft.blocks - start + routed;
 	if (draft.starts.length <= blocks) draft.starts = grown(draft.starts, blocks + 1);
 	if (draft.sequence.length < draft.length + routed)
 		draft.sequence = grown(draft.sequence, draft.length + routed);
-	const operandCount = placeOperations(draft, start, routed, bodies);
+	if (draft.places.length < draft.length)
+		draft.places = grown(draft.places, draft.length);
+	draft.places.fill(NONE, 0, draft.length);
+	const operandCount = placeOperations(draft, start, routed, operations, bodies);
 	const { starts, sequence } = draft;
 	const length = starts[blocks]!;
-	const { constantCount } = draft;
 	const constantBytes = constantCount * 8;
 	const integers = 4 * length + blocks + 1 + operandCount + CENSUS_SIZE;
 	const buffer = new ArrayBuffer(constantBytes + integers * 4 + length);
@@ -2298,7 +2330,7 @@ export function layOut(
 	);
 	const outOp = new Uint8Array(buffer, constantBytes + integers * 4, length);
 	for (let index = 0; index < constantCount; index++)
-		constants[index] = draft.constants[index]!;
+		constants[index] = operations.constants[index]!;
 	for (let block = 0; block <= blocks; block++) blockStart[block] = starts[block]!;
 
 	// Only the callees and constants the laid-out operations still name stay in their
@@ -2323,6 +2355,7 @@ export function layOut(
 			operands: outOperands,
 			census,
 		},
+		operations,
 		tables.callees,
 		tables.constantRefs,
 		callees,
@@ -2371,8 +2404,7 @@ function placeOf(
 	replace: ((value: number) => number) | undefined,
 ): number {
 	const found = replace === undefined ? value : replace(value);
-	const place =
-		found >>> 0 < draft.length ? draft.rows[(found << Row.shift) + Row.index]! : NONE;
+	const place = found >>> 0 < draft.length ? draft.places[found]! : NONE;
 	return place < 0 ? placeOfForwarded(name, draft, found, value) : place;
 }
 
@@ -2382,22 +2414,23 @@ function placeOf(
  */
 function placeOfForwarded(
 	name: string,
-	{ rows, length }: Draft,
+	{ op, rows, places, length, unpackedPhis }: Draft,
 	found: number,
 	value: number,
 ): number {
 	const row = found << Row.shift;
 	let place: number = NONE;
-	if (found >>> 0 < length && rows[row] === Op.Phi)
+	if (unpackedPhis && found >>> 0 < length && op[found] === Op.Phi)
 		for (let at = row; rows[at + Row.forward] !== 0;) {
-			at = (rows[at + Row.forward]! - 1) << Row.shift;
-			place = rows[at + Row.index]!;
-			if (place !== NONE || rows[at] !== Op.Phi) break;
+			const next = rows[at + Row.forward]! - 1;
+			at = next << Row.shift;
+			place = places[next]!;
+			if (place !== NONE || op[next] !== Op.Phi) break;
 		}
 	if (place < 0) throw new Error(`${name}: operand v${value} is not laid out`);
-	for (let at = row; rows[at + Row.index] === NONE;) {
-		rows[at + Row.index] = place;
-		at = (rows[at + Row.forward]! - 1) << Row.shift;
+	for (let at = found; places[at] === NONE;) {
+		places[at] = place;
+		at = rows[(at << Row.shift) + Row.forward]! - 1;
 	}
 	return place;
 }
@@ -2415,15 +2448,14 @@ function passInputs(
 	out: Int32Array,
 	at: number,
 ): number {
-	const { rows, blockRows, phis, inputs } = draft;
+	const { blockRows, phiRows, inputs } = draft;
 	const row = target * BlockRow.size;
-	const first = blockRows[row + BlockRow.phis]!;
-	const end = first + blockRows[row + BlockRow.phiCount]!;
-	for (let entry = first; entry < end; entry++) {
-		const phi = phis[entry]! << Row.shift;
+	const first = blockRows[row + BlockRow.phis]! * 2;
+	const end = first + blockRows[row + BlockRow.phiCount]! * 2;
+	for (let entry = first; entry < end; entry += 2) {
 		// An edge that came after the block was sealed has no input.
-		const isKnown = edge < rows[phi + Row.c]!;
-		const input = isKnown ? inputs[rows[phi + Row.b]! + edge]! : NONE;
+		const isKnown = edge < phiRows[entry + 1]!;
+		const input = isKnown ? inputs[phiRows[entry]! + edge]! : NONE;
 		out[at++] = placeOf(name, draft, input, replace);
 	}
 	return at;
@@ -2443,26 +2475,23 @@ export function compact(
 	replace?: (value: number) => number,
 	places?: Int32Array,
 ): FamilyIr {
-	const { op, a, b, c, position, operands, constants, blocks, phiInputs } = graph;
 	const draft = Draft.take();
-	for (let index = 0; index < op.length; index++)
-		draft.add(op[index]!, a[index]!, b[index]!, c[index]!, position[index]!, NONE);
-	for (let index = 0; index < operands.length; index++)
-		draft.addOperand(operands[index]!);
-	for (let index = 0; index < constants.length; index++)
-		draft.addConstant(constants[index]!);
-	for (let block = 0; block < blocks.length; block++) {
-		const body = blocks[block]!;
-		draft.addBlock();
-		if (body.length > 0)
-			draft.blockRows[block * BlockRow.size + BlockRow.last] = body[body.length - 1]!;
-	}
-	if (phiInputs.size > 0)
-		for (let block = 0; block < blocks.length; block++) addJoin(graph, draft, block);
-	const ir = layOut(graph, graph.sloppy === true, draft, graph, blocks, replace);
+	draft.routeGraph(graph);
+	if (graph.phiInputs.size > 0)
+		for (let block = 0; block < graph.blocks.length; block++)
+			addJoin(graph, draft, block);
+	const ir = layOut(
+		graph,
+		graph.sloppy === true,
+		draft,
+		graph,
+		graph,
+		graph.blocks,
+		replace,
+		graph.constants.length,
+	);
 	if (places !== undefined)
-		for (let index = 0; index < places.length; index++)
-			places[index] = draft.rows[(index << Row.shift) + Row.index]!;
+		places.set(draft.places.subarray(0, Math.min(places.length, draft.length)));
 	draft.release();
 	return ir;
 }
@@ -2477,13 +2506,11 @@ function addJoin(graph: Graph, draft: Draft, block: number): void {
 	for (const [at, phi] of phis.entries()) {
 		const known = phiInputs.get(phi);
 		const start = draft.addInputs(edges.length);
-		draft.rows[(phi << Row.shift) + Row.b] = start;
-		draft.rows[(phi << Row.shift) + Row.c] = edges.length;
 		for (const [edge, { from }] of edges.entries())
 			draft.inputs[start + edge] = known
 				? known[edge]!
 				: existingJumpArgument(graph, from, block, at);
-		draft.addPhi(block, phi);
+		draft.addPhi(block, start, edges.length);
 	}
 }
 

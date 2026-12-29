@@ -158,10 +158,10 @@ export class SsaBuilder {
 	/** Continues in `block`. Code after a terminator goes to a fresh block without predecessors. */
 	switchTo(block: number): void {
 		this.#current = block;
-		const { rows, blockRows } = this.#draft;
+		const { op, blockRows } = this.#draft;
 		const row = block * BlockRow.size;
 		const last = blockRows[row + BlockRow.last]!;
-		this.#terminated = last !== NONE && isTerminator(rows[last << Row.shift]!);
+		this.#terminated = last !== NONE && isTerminator(op[last]!);
 		if (
 			blockRows[row + BuilderRow.sealed] !== 0 ||
 			blockRows[row + BuilderRow.open] !== 0
@@ -197,9 +197,8 @@ export class SsaBuilder {
 		const row = block * BlockRow.size;
 		for (let phi = this.#draft.blockRows[row + BuilderRow.incomplete]!; phi !== NONE;) {
 			// The inputs of the phi take the place of these.
-			const waiting = phi << Row.shift;
-			const variable = this.#draft.rows[waiting + Row.b]!;
-			const next = this.#draft.rows[waiting + Row.c]!;
+			const variable = this.#draft.b[phi]!;
+			const next = this.#draft.c[phi]!;
 			this.#addPhiInputs(block, variable, phi);
 			phi = next;
 		}
@@ -285,10 +284,10 @@ export class SsaBuilder {
 
 	/** The literal that `value` is for certain, or undefined. */
 	literalOf(value: number): CapturedLiteral | undefined {
-		const { rows, constants } = this.#draft;
-		const row = this.resolve(value) << Row.shift;
-		const op = rows[row]!;
-		const a = rows[row + Row.a]!;
+		const { op: codes, a: first, constants } = this.#draft;
+		const index = this.resolve(value);
+		const op = codes[index]!;
+		const a = first[index]!;
 		if (op === Op.Number) return { op, number: constants[a]! };
 		if (op === Op.String) return { op, text: this.#tables.names[a]! };
 		if (op === Op.Boolean || op === Op.Undefined || op === Op.Null)
@@ -306,10 +305,9 @@ export class SsaBuilder {
 
 	/** Completes a layout size whose slot count is discovered during lowering. */
 	setNumber(instruction: number, value: number): void {
-		const { rows, constants } = this.#draft;
-		if (rows[instruction << Row.shift] !== Op.Number)
-			throw new Error("expected a number");
-		constants[rows[(instruction << Row.shift) + Row.a]!] = value;
+		const { op, a, constants } = this.#draft;
+		if (op[instruction] !== Op.Number) throw new Error("expected a number");
+		constants[a[instruction]!] = value;
 	}
 
 	operandList(values: ReadonlyArray<number>): number {
@@ -320,15 +318,14 @@ export class SsaBuilder {
 	}
 
 	operation(instruction: number): number {
-		return this.#draft.rows[instruction << Row.shift]!;
+		return this.#draft.op[instruction]!;
 	}
 
 	/** The operands in the list of `instruction`, whose `b` and `c` hold its range. */
 	operands(instruction: number): Array<number> {
-		const { rows, operands } = this.#draft;
-		const row = instruction << Row.shift;
-		const start = rows[row + Row.b]!;
-		return [...operands.subarray(start, start + rows[row + Row.c]!)];
+		const { b, c, operands } = this.#draft;
+		const start = b[instruction]!;
+		return [...operands.subarray(start, start + c[instruction]!)];
 	}
 
 	callee(ref: CalleeRef): number {
@@ -475,11 +472,10 @@ export class SsaBuilder {
 					variables.define(waitingChain[--chained]!, variable, value);
 				if (joined === 0) return value;
 				const phi = waitingJoins[join + JoinRow.phi]!;
-				const row = phi << Row.shift;
-				const { rows, edgeRows } = draft;
-				const count = rows[row + Row.c]!;
-				draft.inputs[rows[row + Row.b]! + count] = value;
-				rows[row + Row.c] = count + 1;
+				const { b, c, edgeRows } = draft;
+				const count = c[phi]!;
+				draft.inputs[b[phi]! + count] = value;
+				c[phi] = count + 1;
 				const edge = edgeRows[waitingJoins[join + JoinRow.edge]! + EdgeRow.next]!;
 				if (edge !== NONE) {
 					waitingJoins[join + JoinRow.edge] = edge;
@@ -503,10 +499,10 @@ export class SsaBuilder {
 		isDefined: boolean,
 	): void {
 		const draft = this.#draft;
-		const { blockRows, rows } = draft;
+		const { blockRows, b, c } = draft;
 		const row = block * BlockRow.size;
-		rows[(phi << Row.shift) + Row.b] = draft.addInputs(blockRows[row + BlockRow.edges]!);
-		rows[(phi << Row.shift) + Row.c] = 0;
+		b[phi] = draft.addInputs(blockRows[row + BlockRow.edges]!);
+		c[phi] = 0;
 		const join = joined * JoinRow.size;
 		if (join === waitingJoins.length) waitingJoins = grown(waitingJoins, join + 1);
 		waitingJoins[join + JoinRow.block] = block;
@@ -518,13 +514,13 @@ export class SsaBuilder {
 
 	/** Has `phi` wait for its inputs until `block` is sealed, after those that do already. */
 	#awaitSeal(block: number, variable: number, phi: number): void {
-		const { rows, blockRows } = this.#draft;
+		const { b, c, blockRows } = this.#draft;
 		const row = block * BlockRow.size;
-		rows[(phi << Row.shift) + Row.b] = variable;
-		rows[(phi << Row.shift) + Row.c] = NONE;
+		b[phi] = variable;
+		c[phi] = NONE;
 		if (blockRows[row + BuilderRow.incomplete] === NONE)
 			blockRows[row + BuilderRow.incomplete] = phi;
-		else rows[(blockRows[row + BuilderRow.incompleteLast]! << Row.shift) + Row.c] = phi;
+		else c[blockRows[row + BuilderRow.incompleteLast]!] = phi;
 		blockRows[row + BuilderRow.incompleteLast] = phi;
 	}
 
@@ -555,25 +551,24 @@ export class SsaBuilder {
 	}
 
 	#addPhiInputs(block: number, variable: number, phi: number): void {
-		const { rows, blockRows, edgeRows } = this.#draft;
+		const { c, position, blockRows, edgeRows } = this.#draft;
 		const edge = blockRows[block * BlockRow.size + BlockRow.firstEdge]!;
 		if (edge === NONE) {
-			rows[(phi << Row.shift) + Row.c] = 0;
+			c[phi] = 0;
 			return;
 		}
 		// The read that made the phi recorded it as the join's value; its forwarding
 		// carries a collapse to that read's users.
 		this.#waitForInputs(0, 0, block, phi, false);
-		const position = rows[(phi << Row.shift) + Row.position]!;
-		this.#walk(variable, edgeRows[edge + EdgeRow.from]!, position, 1);
+		this.#walk(variable, edgeRows[edge + EdgeRow.from]!, position[phi]!, 1);
 	}
 
 	/** Forwards a phi whose inputs are one value besides itself to that value. */
 	#collapse(phi: number): number {
-		const { rows, inputs } = this.#draft;
+		const { rows, b, c, inputs } = this.#draft;
 		const row = phi << Row.shift;
-		const start = rows[row + Row.b]!;
-		const end = start + rows[row + Row.c]!;
+		const start = b[phi]!;
+		const end = start + c[phi]!;
 		let same: number = NONE;
 		for (let at = start; at < end; at++) {
 			const value = this.resolve(inputs[at]!);
@@ -601,7 +596,7 @@ export class SsaBuilder {
 	}
 
 	#watch(input: number, phi: number): void {
-		if (this.#draft.rows[input << Row.shift] !== Op.Phi) return;
+		if (this.#draft.op[input] !== Op.Phi) return;
 		this.#joins ??= { heads: new Map(), links: [], pending: new Set() };
 		const { heads, links } = this.#joins;
 		const link = links.length;
