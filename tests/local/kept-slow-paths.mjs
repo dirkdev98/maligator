@@ -106,3 +106,12 @@ function unitsOfEither(first, second, skipped) {
 
 const units = String.fromCharCode(0xe9, 0x78, 0xa7, 0x2615, 0x78, 0xe9, 0x2616);
 console.log(unitsOfEither(units, `${units.slice(0, 5)}\xf1`, "\xe9"));
+
+// It keeps the names whose case a program changed beside those of units, and no read of a
+// unit may give one.
+const names = Object.keys(
+	Object.fromEntries(Array.from({ length: 512 }, (_, at) => [`name${at}`, at])),
+);
+const latin = String.fromCharCode(...Array.from({ length: 256 }, (_, unit) => unit));
+console.log(names.map((name) => name.toUpperCase()).join().length);
+console.log(JSON.stringify(unitsOfEither(latin, latin, "a")));

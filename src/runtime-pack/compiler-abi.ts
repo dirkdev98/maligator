@@ -175,6 +175,7 @@ const REALM_TABLES: typeof TABLES = {
 		cellCursors: "offsetof(MalVm, heap.cell_cursors)",
 		freshMark: "offsetof(MalVm, heap.fresh_mark)",
 		shapeRoot: "offsetof(MalVm, heap.shape_root)",
+		codeUnitStrings: "offsetof(MalVm, code_unit_strings)",
 		currentRealm: "offsetof(MalVm, current_realm)",
 		intrinsics: "offsetof(MalVm, intrinsics)",
 		objectPrototype: realmIntrinsic("MAL_INTRINSIC_OBJECT_PROTOTYPE"),

@@ -8969,7 +8969,10 @@ function encode<Relocation>(
 				} else {
 					// Past them is -1 too, as an unsigned word.
 					asm.branch32Immediate("hs", unit, CODE_UNIT_STRINGS, read);
-					asm.constant32(LOADED, VM_CODE_UNIT_STRINGS_OFFSET / 8);
+					asm.constant32(
+						LOADED,
+						(realms ? RealmVm.codeUnitStrings : VM_CODE_UNIT_STRINGS_OFFSET) / 8,
+					);
 					asm.add32(LOADED, LOADED, unit);
 					asm.loadIndexed64(LOADED, VM, LOADED);
 					asm.branchZero64(LOADED, true, read);

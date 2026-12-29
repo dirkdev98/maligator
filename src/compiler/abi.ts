@@ -409,6 +409,7 @@ export const RealmVm = {
 	cellCursors: 19_248,
 	freshMark: 21_236,
 	shapeRoot: 21_248,
+	codeUnitStrings: 67_512,
 	intrinsics: 21_976,
 	currentRealm: 21_992,
 	objectPrototype: 8,

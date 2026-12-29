@@ -1,17 +1,23 @@
 import { describe, expect, it } from "vitest";
+import { resolveBuildConfig } from "../../src/build-config.ts";
 import { buildNativeBinary, runToStdout } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/kept-slow-paths.mjs";
 
-describe.each(["conservative", "precise"] as const)(
-	"slow paths with %s roots",
-	(nativeStackRoots) => {
+describe.each([
+	{ nativeStackRoots: "conservative", realms: false },
+	{ nativeStackRoots: "conservative", realms: true },
+	{ nativeStackRoots: "precise", realms: false },
+] as const)(
+	"slow paths with $nativeStackRoots roots (realms: $realms)",
+	({ nativeStackRoots, realms }) => {
 		it("preserves values across a throwing, collecting or reentrant accessor and a version exit", () => {
 			const binaryPath = buildNativeBinary({
 				fixture,
-				name: `kept-slow-paths-${nativeStackRoots}`,
+				name: `kept-slow-paths-${nativeStackRoots}-${realms}`,
 				nativeStackRoots,
+				config: resolveBuildConfig({ engine: { realms } }),
 			});
 			expect(
 				runToStdout(binaryPath, {
