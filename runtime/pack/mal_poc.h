@@ -361,6 +361,8 @@ typedef struct MalPocCopiedPosition {
     /* The function the body came from, whose line and column the position counts from. */
     union {
         const MalPocDefinition *function;
+        /* In a linked x64 ELF row, the byte displacement from this field to its function. */
+        int64_t function_displacement;
         /* In a portable record, which has no addresses: which of its closures it is. */
         int64_t source;
     };

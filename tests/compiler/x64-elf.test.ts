@@ -599,7 +599,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		).toBe(true);
 	});
 
-	test("a family's definition row is a global object in mal_poc_defs holding an R_X86_64_64 to its family, then one per copied position to its function's row", () => {
+	test("the ELF definition row carries relative references to copied positions' functions", () => {
 		let copied = 0;
 		for (const entry of compiled) {
 			const { symbol } = entry.family;
@@ -615,8 +615,12 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 			const [own, ...others] = relocationsOf(entry, DEFINITION_SECTION);
 			expect(own).toEqual({ offset: 0, type: "R_X86_64_64", symbol, addend: 0 });
 			for (const pointer of others) {
-				copied++;
-				expect(pointer).toMatchObject({ type: "R_X86_64_64", addend: 0 });
+				const numbers = pointer.offset === DefinitionField.numbers;
+				if (!numbers) copied++;
+				expect(pointer).toMatchObject({
+					type: numbers ? "R_X86_64_64" : "R_X86_64_PC64",
+					addend: 0,
+				});
 				expect(pointer.symbol).toMatch(/\$def$/);
 			}
 		}

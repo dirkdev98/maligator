@@ -431,14 +431,14 @@ function encode(
 }
 
 /**
- * A reference the linker resolves: a call through the PLT or directly, a
- * RIP-relative 32-bit displacement, or a 64-bit absolute pointer in data.
+ * A reference the linker resolves: a call, a RIP-relative address, or a
+ * 64-bit absolute or relative address in data.
  */
 export interface X64Relocation {
 	/** Byte offset of the relocated field in its section. */
 	readonly offset: number;
 	readonly symbol: string;
-	readonly kind: "plt32" | "pc32" | "abs64";
+	readonly kind: "plt32" | "pc32" | "abs64" | "pc64";
 	readonly addend: number;
 }
 

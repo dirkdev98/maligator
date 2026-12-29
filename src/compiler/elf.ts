@@ -30,13 +30,14 @@ export const SectionFlag = {
 } as const;
 export const SymbolBinding = { local: 0, global: 1 } as const;
 export const SymbolType = { none: 0, object: 1, function: 2, section: 3 } as const;
-export const RelocationType = { abs64: 1, pc32: 2, plt32: 4 } as const;
+export const RelocationType = { abs64: 1, pc32: 2, plt32: 4, pc64: 24 } as const;
 const SHN_UNDEF = 0;
 
 const RELOCATION_TYPES: Readonly<Record<X64Relocation["kind"], number>> = {
 	abs64: RelocationType.abs64,
 	pc32: RelocationType.pc32,
 	plt32: RelocationType.plt32,
+	pc64: RelocationType.pc64,
 };
 
 export const Arm64RelocationType = {

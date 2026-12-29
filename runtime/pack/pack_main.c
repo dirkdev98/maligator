@@ -537,6 +537,16 @@ MalPocPositionReader mal_poc_row_positions(const MalPocDefinition *row, bool lau
         .at = (const uint8_t *) (base + row->positions), .end = (const uint8_t *) UINTPTR_MAX};
 }
 
+static const MalPocDefinition *mal_poc_copied_function(const MalPocCopiedPosition *copied, bool launched) {
+#if defined(__x86_64__) && defined(__ELF__)
+    // Linked copies use displacements so only stack traces pay to find their definition.
+    if (!launched) return (const MalPocDefinition *) ((uptr) copied + (uptr) copied->function_displacement);
+#else
+    (void) launched;
+#endif
+    return copied->function;
+}
+
 void mal_poc_read_positions(const MalPocDefinition *row, bool launched, i32 first, MalSourcePos *out) {
     MalPocPositionReader rows = mal_poc_row_positions(row, launched);
     const i32 own = row->position_count - row->copied_count;
@@ -544,7 +554,7 @@ void mal_poc_read_positions(const MalPocDefinition *row, bool launched, i32 firs
     for (i32 index = 0; index < row->position_count; index++) {
         const MalPocPosition at = mal_poc_read_position(&rows);
         const MalPocCopiedPosition *from = index >= own ? &copied[index - own] : nullptr;
-        const MalPocDefinition *function = from != nullptr ? from->function : row;
+        const MalPocDefinition *function = from != nullptr ? mal_poc_copied_function(from, launched) : row;
         out[index] = (MalSourcePos) {
             .line = function->line + at.line,
             .column = (at.line == 0 ? function->column : 0) + (at.column & MAL_POC_POSITION_COLUMN_MASK) - 1,
@@ -1586,7 +1596,7 @@ __attribute__((cold, noinline)) static bool mal_poc_append_site_name(
         MalPocPositionReader rows = mal_poc_row_positions(definition, launched);
         for (i32 index = 0; index <= row; index++) (void) mal_poc_read_position(&rows);
         const MalPocPosition kept = rows.last;
-        definition = mal_poc_copied_positions(definition)[row - own].function;
+        definition = mal_poc_copied_function(&mal_poc_copied_positions(definition)[row - own], launched);
         launched = mal_poc_launched_row(definition->function);
         rows = mal_poc_row_positions(definition, launched);
         i32 count = definition->position_count - definition->copied_count;

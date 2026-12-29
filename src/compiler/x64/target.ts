@@ -41,11 +41,14 @@ export const x64Elf: Target<X64Relocation> = {
 			data: {
 				name: ELF_DEFINITION_SECTION,
 				bytes: row,
-				relocations: rowPointers(row.length, symbol, rows).map((pointer) => ({
-					...pointer,
-					kind: "abs64" as const,
-					addend: 0,
-				})),
+				relocations: rowPointers(row.length, symbol, rows).map(
+					({ offset, symbol, copied }) => ({
+						offset,
+						symbol,
+						kind: copied ? ("pc64" as const) : ("abs64" as const),
+						addend: 0,
+					}),
+				),
 			},
 			...(hasSites ? { sites: { bytes: code.sites, relocations: [] } } : {}),
 			symbols: [

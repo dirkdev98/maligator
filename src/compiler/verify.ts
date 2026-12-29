@@ -219,7 +219,7 @@ export function rowPointers(
 	size: number,
 	symbol: string,
 	{ copied, numbers }: RowTargets = { copied: [] },
-): Array<{ readonly offset: number; readonly symbol: string }> {
+): Array<{ readonly offset: number; readonly symbol: string; readonly copied?: true }> {
 	const start = size - copied.length * COPIED_ROW_SIZE;
 	return [
 		{ offset: 0, symbol },
@@ -229,6 +229,7 @@ export function rowPointers(
 		...copied.map((definition, index) => ({
 			offset: start + index * COPIED_ROW_SIZE,
 			symbol: definition,
+			copied: true as const,
 		})),
 	];
 }
