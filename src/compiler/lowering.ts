@@ -1931,11 +1931,14 @@ function encode<Relocation>(
 			[TypedArrayKind.clamped, "u8"],
 			[TypedArrayKind.int8, "i8"],
 		] as const;
-		const floats: Array<readonly [number, 2 | 4 | 8]> = [
-			[TypedArrayKind.float64, 8],
-			[TypedArrayKind.float32, 4],
-		];
-		if (target.float16) floats.push([TypedArrayKind.float16, 2]);
+		const readFloat = (kind: number, bytes: 2 | 4 | 8) => {
+			const next = asm.label();
+			asm.branch32Immediate("ne", ROW, kind, asm.near(next));
+			asm.loadFloat(bytes, D0, WORD, LOADED);
+			asm.jump(unboxed);
+			asm.bind(next);
+		};
+		readFloat(TypedArrayKind.float64, 8);
 		for (const [kind, load] of integers) {
 			const next = asm.label();
 			asm.branch32Immediate("ne", ROW, kind, asm.near(next));
@@ -1946,13 +1949,8 @@ function encode<Relocation>(
 			asm.jump(boxed);
 			asm.bind(next);
 		}
-		for (const [kind, bytes] of floats) {
-			const next = asm.label();
-			asm.branch32Immediate("ne", ROW, kind, asm.near(next));
-			asm.loadFloat(bytes, D0, WORD, LOADED);
-			asm.jump(unboxed);
-			asm.bind(next);
-		}
+		readFloat(TypedArrayKind.float32, 4);
+		if (target.float16) readFloat(TypedArrayKind.float16, 2);
 		asm.constant64(LOADED, Value.empty);
 		asm.jump(done);
 		asm.bind(large);
