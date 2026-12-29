@@ -424,7 +424,9 @@ test.skipIf(!canStop)("prune ignores pins after their owner is killed", async ()
 	expect(result.removed.some((entry) => entry.family === "compiler-store/segments")).toBe(
 		true,
 	);
-	expect(result.totalBytes).toBe(0);
+	// The kill can interrupt a write, and the store keeps those files for a while on purpose.
+	const left = inspectMaligatorCache(project.store).entries;
+	expect(left.filter((entry) => entry.family !== "compiler-store/tmp")).toEqual([]);
 });
 
 test.skipIf(!canStop)(
