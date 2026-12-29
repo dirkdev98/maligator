@@ -534,17 +534,20 @@ MalValue mal_intrinsic_define_method(MalVm *vm, MalObject *object, const byte *n
     return mal_intrinsic_define_method_n(vm, object, name, 0, callback);
 }
 
-MalValue mal_intrinsic_define_method_n(MalVm *vm, MalObject *object, const byte *name, i32 length, MalNativeFunctionCallback callback) {
-    MalNativeFunctionObject *function = mal_native_function_object_new_arity(
-        &vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, name),
-        length,
-        callback
-    );
+static MalValue mal_intrinsic_define_function(MalObject *object, MalKey key,
+    MalNativeFunctionObject *function, MalPropertyFlags flags) {
     MalValue value = mal_value_from_native_function_object(function);
-    mal_intrinsic_define_data(vm, object, name, value, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
+    MalPropertyDesc desc = mal_intrinsic_data_desc(value, flags);
+    mal_object_define_own(object, key, &desc);
     return value;
+}
+
+MalValue mal_intrinsic_define_method_n(MalVm *vm, MalObject *object, const byte *name, i32 length, MalNativeFunctionCallback callback) {
+    MalKey key = mal_intrinsic_string_key(vm, name);
+    MalNativeFunctionObject *function = mal_native_function_object_new_arity(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_value_to_string(key.value), length, callback);
+    return mal_intrinsic_define_function(object, key, function, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
 }
 
 MalValue mal_intrinsic_define_direct_method(
@@ -558,21 +561,21 @@ MalValue mal_intrinsic_define_direct_method(
 #else
     // A direct entry reaches no safepoint, so a stressed collector gets the general way.
     if (vm->gc_stress_enabled) return mal_intrinsic_define_method_n(vm, object, name, length, callback);
-    MalValue value = mal_value_from_native_function_object(mal_native_function_object_new_direct(
+    MalKey key = mal_intrinsic_string_key(vm, name);
+    MalNativeFunctionObject *function = mal_native_function_object_new_direct(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, name), length, callback, direct));
-    mal_intrinsic_define_data(vm, object, name, value, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-    return value;
+        mal_value_to_string(key.value), length, callback, direct);
+    return mal_intrinsic_define_function(object, key, function, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
 #endif
 }
 
 MalValue mal_intrinsic_define_visible_method_n(MalVm *vm, MalObject *object, const byte *name, i32 length, MalNativeFunctionCallback callback) {
-    MalValue value = mal_value_from_native_function_object(mal_native_function_object_new_arity(
+    MalKey key = mal_intrinsic_string_key(vm, name);
+    MalNativeFunctionObject *function = mal_native_function_object_new_arity(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, name), length, callback));
-    mal_intrinsic_define_data(vm, object, name, value,
+        mal_value_to_string(key.value), length, callback);
+    return mal_intrinsic_define_function(object, key, function,
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
-    return value;
 }
 
 MalValue mal_intrinsic_species_getter(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {

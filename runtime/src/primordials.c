@@ -73,13 +73,24 @@ static void mal_primordials_lock_value(MalVm *vm, MalValue value, bool from_name
     if (type == MAL_HEAP_OBJECT || type == MAL_HEAP_NATIVE_FUNCTION_OBJECT ||
         type == MAL_HEAP_ARRAY_OBJECT || type == MAL_HEAP_PRIMITIVE_WRAPPER_OBJECT) {
         mal_object_lock_originals(object);
-        MalPropertyIter iter;
-        mal_property_iter_init(&iter, object, MAL_PROPERTY_ITER_STORAGE_ORDER);
-        MalKey key;
-        MalPropertyDesc desc;
-        while (mal_property_iter_next(&iter, &key, &desc)) {
-            mal_primordials_lock_desc_values(
-                vm, &desc, is_namespace && key.kind == MAL_KEY_STRING);
+        if (type != MAL_HEAP_ARRAY_OBJECT && !mal_object_has_public_overflow(object)) {
+            const MalShape *shape = object->shape;
+            for (u32 slot = 0; slot < shape->inline_count; slot++) {
+                const MalShapeProp *prop = &shape->props[slot];
+                bool string_key = mal_value_is_string(prop->key);
+                if (!string_key && mal_symbol_is_private(mal_value_to_symbol(prop->key))) continue;
+                MalPropertyDesc desc = mal_object_shaped_descriptor(object, prop);
+                mal_primordials_lock_desc_values(vm, &desc, is_namespace && string_key);
+            }
+        } else {
+            MalPropertyIter iter;
+            mal_property_iter_init(&iter, object, MAL_PROPERTY_ITER_STORAGE_ORDER);
+            MalKey key;
+            MalPropertyDesc desc;
+            while (mal_property_iter_next(&iter, &key, &desc)) {
+                mal_primordials_lock_desc_values(
+                    vm, &desc, is_namespace && key.kind == MAL_KEY_STRING);
+            }
         }
         object->immutable_prototype = true;
         object->primordial_locked = true;

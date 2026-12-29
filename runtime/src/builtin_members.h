@@ -36,12 +36,14 @@ typedef enum MalBuiltinMemberGroup {
     };
 #define MAL_BUILTIN_MEMBER_INSTALL(symbol, ...) \
     mal_builtin_member_define(vm, object, &mal_builtin_member_##symbol);
+#define MAL_BUILTIN_MEMBER_COUNT(...) + 1
 #define MAL_DEFINE_BUILTIN_MEMBER_GROUP(group, entries) \
     entries(MAL_BUILTIN_MEMBER_DECLARE) \
     static void mal_builtin_install_all_##group(MalVm *vm, MalObject *object) { \
         entries(MAL_BUILTIN_MEMBER_INSTALL) \
     } \
     const MalBuiltinMemberList mal_builtin_member_list_##group = { \
+        .count = 0 entries(MAL_BUILTIN_MEMBER_COUNT), \
         .install_all = mal_builtin_install_all_##group, \
     };
 
