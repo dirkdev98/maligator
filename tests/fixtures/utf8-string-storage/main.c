@@ -96,6 +96,47 @@ static bool compact_decode_preserves_code_units_and_failures(MalVm *vm) {
     return true;
 }
 
+static bool utf8_blocks_keep_the_first_malformed_sequence(MalVm *vm) {
+    const struct {
+        u8 encoded[4];
+        usize bytes;
+        c16 units[2];
+        usize count;
+    } cases[] = {
+        {{0xc3, 0xbf}, 2, {0xff}, 1},
+        {{0xdf, 0xbf}, 2, {0x7ff}, 1},
+        {{0xef, 0xbf, 0xbf}, 3, {0xffff}, 1},
+        {{0xf4, 0x8f, 0xbf, 0xbf}, 4, {0xdbff, 0xdfff}, 2},
+    };
+    const usize repetitions[] = {7, 8, 15, 16, 17, 31, 32, 33, 65};
+    byte bytes[65 * 4 + 3];
+    for (usize variant = 0; variant < countof(cases); variant++) {
+        for (usize r = 0; r < countof(repetitions); r++) {
+            usize repeat = repetitions[r];
+            usize length = repeat * cases[variant].bytes;
+            usize expected = repeat * cases[variant].count;
+            for (usize i = 0; i < repeat; i++) {
+                memcpy(bytes + i * cases[variant].bytes, cases[variant].encoded, cases[variant].bytes);
+            }
+            bytes[length] = (byte) 0xe1;
+            bytes[length + 1] = (byte) 0x80;
+            bytes[length + 2] = '!';
+            bool had_error;
+            MalUtf8DecodeStatus status;
+            MalString *decoded = mal_string_from_utf8_report(&vm->heap, bytes, length + 3, &had_error, &status);
+            CHECK(decoded != nullptr && status == MAL_UTF8_DECODE_OK && had_error);
+            CHECK(mal_string_length(decoded) == expected + 2);
+            for (usize i = 0; i < expected; i++) {
+                CHECK(mal_string_code_unit_at(decoded, i) == cases[variant].units[i % cases[variant].count]);
+            }
+            CHECK(mal_string_code_unit_at(decoded, expected) == 0xfffd);
+            CHECK(mal_string_code_unit_at(decoded, expected + 1) == '!');
+            CHECK(mal_string_utf8_length(decoded) == length + 4);
+        }
+    }
+    return true;
+}
+
 static bool buffer_accepts_large_decoded_units(MalVm *vm) {
     MalValue encoding = mal_value_from_string(
         mal_string_new_ascii(&vm->heap, (const byte *) "utf8", 4));
@@ -267,6 +308,7 @@ int main(void) {
     MalVm vm;
     mal_vm_init(&vm, &mal_runtime_image);
     bool passed = compact_decode_preserves_code_units_and_failures(&vm)
+        && utf8_blocks_keep_the_first_malformed_sequence(&vm)
         && buffer_accepts_large_decoded_units(&vm)
         && rejects_unrepresentable_outputs_before_materialization(&vm)
         && adopted_utf8_storage_matches_output(&vm)

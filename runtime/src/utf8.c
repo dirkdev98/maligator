@@ -11,9 +11,22 @@
 #define MAL_UTF8_NEON 0
 #endif
 
+#if defined(__x86_64__) && defined(__SSE2__)
+#include <emmintrin.h>
+#define MAL_UTF8_SSE2 1
+#else
+#define MAL_UTF8_SSE2 0
+#endif
+
 #include "heap_string.h"
 #include "text_buffer.h"
 #include "utf16.h"
+
+#if MAL_UTF8_SSE2
+static inline u64 mal_utf8_sse2_sum_halves(__m128i sum) {
+    return (u64) _mm_cvtsi128_si64(sum) + (u64) _mm_cvtsi128_si64(_mm_srli_si128(sum, 8));
+}
+#endif
 
 static u64 mal_utf8_measure_utf16(const c16 *units, usize len) {
     u64 length = len;
@@ -31,6 +44,24 @@ static u64 mal_utf8_measure_utf16(const c16 *units, usize len) {
             vcgeq_u16(input, vdupq_n_u16(0x800)));
         length += vaddlvq_u16(vsubq_u16(vshlq_n_u16(pair, 1), wide));
         previous_kind = kind;
+    }
+#elif MAL_UTF8_SSE2
+    if (len >= 32) {
+        __m128i zero = _mm_setzero_si128();
+        __m128i total = zero, previous_kind = zero;
+        for (; len - i >= 8; i += 8) {
+            __m128i input = _mm_loadu_si128((const __m128i *) (units + i));
+            __m128i kind = _mm_srli_epi16(input, 10);
+            __m128i prior = _mm_or_si128(_mm_slli_si128(kind, 2), _mm_srli_si128(previous_kind, 14));
+            __m128i pair = _mm_and_si128(_mm_cmpeq_epi16(prior, _mm_set1_epi16(0xd800 >> 10)),
+                _mm_cmpeq_epi16(kind, _mm_set1_epi16(0xdc00 >> 10)));
+            __m128i narrow = _mm_add_epi16(_mm_cmpeq_epi16(_mm_srli_epi16(input, 7), zero),
+                _mm_cmpeq_epi16(_mm_srli_epi16(input, 11), zero));
+            __m128i extra = _mm_add_epi16(_mm_add_epi16(_mm_set1_epi16(2), narrow), _mm_slli_epi16(pair, 1));
+            total = _mm_add_epi64(total, _mm_sad_epu8(extra, zero));
+            previous_kind = kind;
+        }
+        length += mal_utf8_sse2_sum_halves(total);
     }
 #endif
     if (i == 0 && len != 0) {
@@ -300,6 +331,18 @@ static usize mal_utf8_ascii_run_end(const u8 *bytes, usize start, usize end) {
         uint8x16_t second = vorrq_u8(vld1q_u8(bytes + i + 32), vld1q_u8(bytes + i + 48));
         if (vmaxvq_u8(vorrq_u8(first, second)) >= 0x80) break;
     }
+#elif MAL_UTF8_SSE2
+    for (; end - i >= 64; i += 64) {
+        __m128i a = _mm_or_si128(_mm_loadu_si128((const __m128i *) (bytes + i)),
+            _mm_loadu_si128((const __m128i *) (bytes + i + 16)));
+        __m128i b = _mm_or_si128(_mm_loadu_si128((const __m128i *) (bytes + i + 32)),
+            _mm_loadu_si128((const __m128i *) (bytes + i + 48)));
+        if (_mm_movemask_epi8(_mm_or_si128(a, b)) != 0) break;
+    }
+    for (; end - i >= 16; i += 16) {
+        u32 mask = (u32) _mm_movemask_epi8(_mm_loadu_si128((const __m128i *) (bytes + i)));
+        if (mask != 0) return i + (usize) __builtin_ctz(mask);
+    }
 #else
     for (; end - i >= 32; i += 32) {
         u64 words[4];
@@ -344,6 +387,28 @@ static usize mal_utf8_encode_latin1(
                 continue;
             }
         }
+#elif MAL_UTF8_SSE2
+        if (output != nullptr && length - read >= 16 && capacity - written >= 16) {
+            __m128i input = _mm_loadu_si128((const __m128i *) (units + read));
+            int high = _mm_movemask_epi8(input);
+            if (high == 0) {
+                _mm_storeu_si128((__m128i *) (output + written), input);
+                read += 16;
+                written += 16;
+                continue;
+            }
+            if (high == 0xffff && capacity - written >= 32) {
+                __m128i lead = _mm_or_si128(_mm_and_si128(_mm_srli_epi16(input, 6),
+                    _mm_set1_epi8(3)), _mm_set1_epi8(0xc0));
+                __m128i trail = _mm_or_si128(_mm_and_si128(input, _mm_set1_epi8(0x3f)),
+                    _mm_set1_epi8(0x80));
+                _mm_storeu_si128((__m128i *) (output + written), _mm_unpacklo_epi8(lead, trail));
+                _mm_storeu_si128((__m128i *) (output + written + 16), _mm_unpackhi_epi8(lead, trail));
+                read += 16;
+                written += 32;
+                continue;
+            }
+        }
 #endif
         // A mixed block with enough space needs just one bounds check.
         usize end = length - read >= 16 && capacity - written >= 32 ? read + 16 : read + 1;
@@ -371,6 +436,16 @@ static usize mal_utf8_measure_latin1(const u8 *units, usize length) {
         uint8x16_t second = vaddq_u8(vshrq_n_u8(vld1q_u8(units + i + 32), 7),
             vshrq_n_u8(vld1q_u8(units + i + 48), 7));
         bytes += vaddlvq_u8(vaddq_u8(first, second));
+    }
+#elif MAL_UTF8_SSE2
+    if (length >= 64) {
+        __m128i zero = _mm_setzero_si128(), total = zero;
+        for (; length - i >= 16; i += 16) {
+            __m128i input = _mm_loadu_si128((const __m128i *) (units + i));
+            __m128i wide = _mm_and_si128(_mm_srli_epi16(input, 7), _mm_set1_epi8(1));
+            total = _mm_add_epi64(total, _mm_sad_epu8(wide, zero));
+        }
+        bytes += (usize) mal_utf8_sse2_sum_halves(total);
     }
 #endif
     for (; i < length; i++) {
@@ -621,6 +696,69 @@ static inline bool mal_utf8_decode_pair_block(const u8 *bytes, c16 *units) {
         vget_high_u8(a), vget_high_u8(b), vget_high_u8(c), vget_high_u8(d)));
     return true;
 }
+#elif MAL_UTF8_SSE2
+static inline bool mal_utf8_sse2_decode_two(const u8 *bytes, bool latin1, __m128i *decoded) {
+    __m128i input = _mm_loadu_si128((const __m128i *) bytes);
+    __m128i lead = _mm_and_si128(input, _mm_set1_epi16(0xff));
+    __m128i trail = _mm_srli_epi16(input, 8);
+    __m128i leads = latin1
+        ? _mm_cmpeq_epi16(_mm_and_si128(lead, _mm_set1_epi16(0xfe)), _mm_set1_epi16(0xc2))
+        : _mm_and_si128(_mm_cmpgt_epi16(lead, _mm_set1_epi16(0xc1)),
+            _mm_cmpgt_epi16(_mm_set1_epi16(0xe0), lead));
+    __m128i trails = _mm_cmpeq_epi16(_mm_and_si128(trail, _mm_set1_epi16(0xc0)), _mm_set1_epi16(0x80));
+    if (_mm_movemask_epi8(_mm_and_si128(leads, trails)) != 0xffff) return false;
+    *decoded = _mm_or_si128(_mm_slli_epi16(_mm_and_si128(lead, _mm_set1_epi16(0x1f)), 6),
+        _mm_and_si128(trail, _mm_set1_epi16(0x3f)));
+    return true;
+}
+
+static inline bool mal_utf8_decode_latin1_block(const u8 *bytes, u8 *units) {
+    __m128i first, second;
+    if (!mal_utf8_sse2_decode_two(bytes, true, &first) || !mal_utf8_sse2_decode_two(bytes + 16, true, &second)) return false;
+    _mm_storeu_si128((__m128i *) units, _mm_packus_epi16(first, second));
+    return true;
+}
+
+static inline bool mal_utf8_sse2_decode_three(const u8 *bytes, c16 *units) {
+    // Shift each three-byte group into one little-endian 32-bit lane.
+    __m128i input = _mm_loadu_si128((const __m128i *) bytes);
+    __m128i a = _mm_and_si128(input, _mm_set_epi32(0, 0, 0, 0xffffff));
+    __m128i b = _mm_and_si128(_mm_slli_si128(input, 1), _mm_set_epi32(0, 0, 0xffffff, 0));
+    __m128i c = _mm_and_si128(_mm_slli_si128(input, 2), _mm_set_epi32(0, 0xffffff, 0, 0));
+    __m128i d = _mm_and_si128(_mm_slli_si128(input, 3), _mm_set_epi32(0xffffff, 0, 0, 0));
+    __m128i lanes = _mm_or_si128(_mm_or_si128(a, b), _mm_or_si128(c, d));
+    __m128i valid = _mm_cmpeq_epi32(_mm_and_si128(lanes, _mm_set1_epi32(0xc0c0f0)), _mm_set1_epi32(0x8080e0));
+    __m128i units32 = _mm_or_si128(
+        _mm_slli_epi32(_mm_and_si128(lanes, _mm_set1_epi32(0xf)), 12),
+        _mm_or_si128(_mm_srli_epi32(_mm_and_si128(lanes, _mm_set1_epi32(0x3f00)), 2),
+            _mm_srli_epi32(_mm_and_si128(lanes, _mm_set1_epi32(0x3f0000)), 16)));
+    __m128i surrogate = _mm_cmpeq_epi32(_mm_and_si128(units32, _mm_set1_epi32(0xf800)), _mm_set1_epi32(0xd800));
+    valid = _mm_andnot_si128(surrogate, _mm_and_si128(valid, _mm_cmpgt_epi32(units32, _mm_set1_epi32(0x7ff))));
+    if (_mm_movemask_epi8(valid) != 0xffff) return false;
+    __m128i packed = _mm_packs_epi32(_mm_sub_epi32(units32, _mm_set1_epi32(0x8000)), _mm_setzero_si128());
+    _mm_storel_epi64((__m128i *) units, _mm_xor_si128(packed, _mm_set1_epi16((short) 0x8000)));
+    return true;
+}
+
+static inline bool mal_utf8_sse2_decode_four(const u8 *bytes, c16 *units) {
+    __m128i lanes = _mm_loadu_si128((const __m128i *) bytes);
+    __m128i valid = _mm_cmpeq_epi32(
+        _mm_and_si128(lanes, _mm_set1_epi32((int) 0xc0c0c0f8u)),
+        _mm_set1_epi32((int) 0x808080f0u));
+    __m128i scalars = _mm_or_si128(
+        _mm_slli_epi32(_mm_and_si128(lanes, _mm_set1_epi32(7)), 18),
+        _mm_or_si128(_mm_slli_epi32(_mm_and_si128(lanes, _mm_set1_epi32(0x3f00)), 4),
+            _mm_or_si128(_mm_srli_epi32(_mm_and_si128(lanes, _mm_set1_epi32(0x3f0000)), 10),
+                _mm_srli_epi32(_mm_and_si128(lanes, _mm_set1_epi32(0x3f000000)), 24))));
+    valid = _mm_and_si128(valid, _mm_and_si128(_mm_cmpgt_epi32(scalars, _mm_set1_epi32(0xffff)),
+        _mm_cmpgt_epi32(_mm_set1_epi32(0x110000), scalars)));
+    if (_mm_movemask_epi8(valid) != 0xffff) return false;
+    __m128i delta = _mm_sub_epi32(scalars, _mm_set1_epi32(0x10000));
+    __m128i lead = _mm_or_si128(_mm_srli_epi32(delta, 10), _mm_set1_epi32(0xd800));
+    __m128i trail = _mm_or_si128(_mm_and_si128(delta, _mm_set1_epi32(0x3ff)), _mm_set1_epi32(0xdc00));
+    _mm_storeu_si128((__m128i *) units, _mm_or_si128(lead, _mm_slli_epi32(trail, 16)));
+    return true;
+}
 #endif
 
 static usize mal_utf8_decode_latin1_run(
@@ -641,7 +779,7 @@ static usize mal_utf8_decode_latin1_run(
                 i++;
             }
         } else if ((lead & 0xfe) == 0xc2 && len - i >= 2 && mal_utf8_is_continuation(bytes[i + 1])) {
-#if MAL_UTF8_NEON
+#if MAL_UTF8_NEON || MAL_UTF8_SSE2
             if (len - i >= 32 && capacity - o >= 16 && (bytes[i + 2] & 0xfe) == 0xc2 &&
                 mal_utf8_decode_latin1_block(bytes + i, units + o)) {
                 i += 32;
@@ -765,6 +903,25 @@ static usize mal_utf8_decode_utf16_run(
             mal_utf8_decode_pair_block(bytes + i, units + o)) {
             i += 64;
             o += 32;
+        }
+    }
+#elif MAL_UTF8_SSE2
+    if (len - i >= 16 && (bytes[i] & 0xe0) == 0xc0 && (bytes[i + 2] & 0xe0) == 0xc0) {
+        __m128i decoded;
+        while (len - i >= 16 && capacity - o >= 8 && mal_utf8_sse2_decode_two(bytes + i, false, &decoded)) {
+            _mm_storeu_si128((__m128i *) (units + o), decoded);
+            i += 16;
+            o += 8;
+        }
+    } else if (len - i >= 16 && (bytes[i] & 0xf0) == 0xe0 && (bytes[i + 3] & 0xf0) == 0xe0) {
+        while (len - i >= 16 && capacity - o >= 4 && mal_utf8_sse2_decode_three(bytes + i, units + o)) {
+            i += 12;
+            o += 4;
+        }
+    } else if (len - i >= 16 && (bytes[i] & 0xf8) == 0xf0 && (bytes[i + 4] & 0xf8) == 0xf0) {
+        while (len - i >= 16 && capacity - o >= 8 && mal_utf8_sse2_decode_four(bytes + i, units + o)) {
+            i += 16;
+            o += 8;
         }
     }
 #endif

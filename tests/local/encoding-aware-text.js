@@ -156,6 +156,43 @@ for (const capacity of [0, 1, 2, 3, 4]) {
 		"encodeInto lone surrogate bytes " + capacity,
 	);
 }
+const latin1Block = String.fromCharCode(
+	...Array.from({ length: 33 }, (_, index) => 0x80 + ((index * 29) & 0x7f)),
+);
+for (const capacity of [15, 16, 31, 32, 33, 63, 64, 65, 66, 67]) {
+	const storage = new Uint8Array(capacity + 4).fill(0x41);
+	const destination = storage.subarray(2, 2 + capacity);
+	const result = encoder.encodeInto(latin1Block, destination);
+	const read = Math.min(latin1Block.length, capacity >> 1);
+	equal(result.read, read, "encodeInto Latin-1 block read at capacity " + capacity);
+	equal(
+		result.written,
+		2 * read,
+		"encodeInto Latin-1 block bytes at capacity " + capacity,
+	);
+	equal(
+		decoder.decode(destination.subarray(0, result.written)),
+		latin1Block.slice(0, read),
+		"encodeInto Latin-1 block output at capacity " + capacity,
+	);
+	equal(storage[1], 0x41, "encodeInto preserves the prefix");
+	equal(storage[2 + result.written], 0x41, "encodeInto preserves the suffix");
+}
+const malformedLatin1 = encoder.encode(latin1Block);
+malformedLatin1[19] = 0x21;
+equal(
+	decoder.decode(malformedLatin1),
+	latin1Block.slice(0, 9) + "\ufffd!" + latin1Block.slice(10),
+	"UTF-8 block decoding preserves a malformed pair's following byte",
+);
+const wideBlock = "\uffff\u0800\u734f".repeat(12);
+const malformedWide = encoder.encode(wideBlock);
+malformedWide[11] = 0x21;
+equal(
+	decoder.decode(malformedWide),
+	wideBlock.slice(0, 3) + "\ufffd!" + wideBlock.slice(4),
+	"UTF-8 block decoding preserves a malformed three-byte sequence's following byte",
+);
 const nulDestination = new Uint8Array(3);
 const nulResult = encoder.encodeInto("\xff\0A", nulDestination);
 equal(nulResult.read, 2, "encodeInto NUL counts one code unit");
