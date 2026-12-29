@@ -12,6 +12,14 @@
 
 export const PACK_ABI_VERSION = 153;
 
+/** A synchronous delegation's status. Its separate slot holds the value or result. */
+export const DelegateResult = {
+	missing: 0,
+	yielded: 1,
+	forwarded: 2,
+	done: 3,
+} as const;
+
 /** Every helper a family may call, by role. */
 export const HELPERS = {
 	binary: "_mal_poc_binary",
@@ -81,6 +89,7 @@ export const HELPERS = {
 	iteratorStep: "_mal_poc_iterator_step",
 	iteratorStepEntry: "_mal_poc_iterator_step_entry",
 	iteratorSkip: "_mal_poc_iterator_skip",
+	iteratorDelegate: "_mal_poc_iterator_delegate",
 	iteratorRest: "_mal_poc_iterator_rest",
 	entriesIterator: "_mal_poc_entries_iterator",
 	iteratorClose: "_mal_poc_iterator_close",

@@ -19,6 +19,7 @@ import {
 	LAST_OP,
 	mayThrow,
 	Op,
+	outputRegionWords,
 	OPERAND_SHAPE,
 	OperandColumn,
 	READ_CONTEXT,
@@ -646,7 +647,7 @@ function verifyRule(
 				for (let between = a + 1; between < index; between++)
 					if (ir.op[between] !== Op.Element || ir.a[between] !== a)
 						failure(ir, `v${index}: field ${b} read after v${between}`);
-			} else if (ir.op[a] !== Op.Destructure || !inRange(b, ir.c[a]!))
+			} else if (!inRange(b, outputRegionWords(ir, a) ?? 0))
 				failure(ir, `v${index}: element ${b} of v${a}`);
 			break;
 		case Op.Return:

@@ -171,7 +171,7 @@ static MalValue mal_async_from_sync_next(MalVm *vm, MalValue this_value, const M
         MalValue value;
         bool done;
         int generator_step = mal_generator_try_iterator_resume(
-            vm, sync_iterator, sync_next, false, &value, &done);
+            vm, sync_iterator, sync_next, MAL_VALUE_UNDEFINED, false, &value, &done);
         if (generator_step != 0) {
             MalValue result = generator_step == 1
                 ? mal_afs_await_value(vm, value, done, sync_iterator, true, capability.promise, capability.reject)

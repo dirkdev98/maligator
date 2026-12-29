@@ -1,5 +1,12 @@
 import { ITERATOR_RECORD_WORDS } from "./abi.ts";
-import { forEachValueOperand, mayThrow, Op, successors, Suspension } from "./ir.ts";
+import {
+	forEachValueOperand,
+	mayThrow,
+	Op,
+	outputRegionWords,
+	successors,
+	Suspension,
+} from "./ir.ts";
 import type { ArgumentVectors, FamilyIr, PhiIndex } from "./ir.ts";
 import type { Liveness } from "./liveness.ts";
 
@@ -53,9 +60,9 @@ export function captureVectors(
 }
 
 /**
- * Some inputs bypass SSA locations: entry metadata, iterator records and the output
- * words of destructuring and portable resume. A successful producer replaces its output range;
- * its exception edge observes the inputs to the producer.
+ * Some inputs bypass SSA locations: entry metadata, iterator records and results in
+ * frame regions. A successful producer replaces its output range.
+ * Its exception edge observes the inputs to the producer.
  */
 function implicitRootReads(
 	ir: FamilyIr,
@@ -180,7 +187,8 @@ export function frameInputRoots(
 			const op = ir.op[index]!;
 			if (frame.iterators?.has(index))
 				return [frame.region(index), ITERATOR_RECORD_WORDS];
-			if (op === Op.Destructure) return [frame.region(index), ir.c[index]!];
+			const outputs = outputRegionWords(ir, index);
+			if (outputs !== undefined) return [frame.region(index), outputs];
 			if (op === Op.Resume && frame.copiesSnapshot)
 				return [frame.region(index), ir.a[index]!];
 			return undefined;

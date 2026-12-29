@@ -162,6 +162,7 @@ const TABLES: Readonly<Record<string, (member: string) => string | undefined>> =
 		values: "sizeof(MalRootFrame) + sizeof(MalFrameDescriptor)",
 	}),
 	Suspension: prefixed("MAL_POC_SUSPENSION_"),
+	DelegateResult: prefixed("MAL_POC_DELEGATE_"),
 	ResumeMode: expressions({
 		next: "MAL_POC_RESUME_NEXT",
 		throw: "MAL_POC_RESUME_THROW",

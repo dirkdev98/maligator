@@ -87,7 +87,7 @@ export const Op = {
 	 */
 	Destructure: 40,
 	/**
-	 * a: a Destructure value, b: element index. Or a: a Call of a private entry that is
+	 * a: an operation with frame results, b: element index. Or a: a Call of a private entry that is
 	 * right before it, but for others of its elements, b: a field after the first.
 	 */
 	Element: 41,
@@ -746,6 +746,15 @@ export interface FamilyIr extends FamilyHeader, FamilyFacts {
 	/** The property definitions of each object literal, one per value. */
 	readonly literals: ReadonlyArray<ReadonlyArray<LiteralProperty>>;
 }
+
+/** A region of outputs that an operation leaves in the caller's frame. */
+export function outputRegionWords(ir: FamilyIr, index: number): number | undefined {
+	if (ir.op[index] === Op.Destructure) return ir.c[index];
+	if (ir.op[index] === Op.Runtime && ir.a[index] === ITERATOR_DELEGATE) return 1;
+	return undefined;
+}
+
+const ITERATOR_DELEGATE = runtime("iteratorDelegate");
 
 /** How many of a class there are. */
 export function countOf(ir: FamilyIr, flag: FamilyFlag): number {

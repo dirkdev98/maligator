@@ -1321,6 +1321,13 @@ const OPERATIONS = [
 			"vector",
 		),
 	},
+	{
+		name: "iteratorDelegate",
+		operands: exactly(3),
+		paths: [
+			{ ...row(Type.number, MUTATION, uses([R | M, 0, U])), by: "iteratorDelegate" },
+		],
+	},
 ] as const satisfies ReadonlyArray<RuntimeOperation>;
 
 export type RuntimeName = (typeof OPERATIONS)[number]["name"];

@@ -186,8 +186,11 @@ const scenarios = {
 		function* outer() {
 			yield* delegate;
 		}
-		const identity = outer().next() === forwarded;
-		const seen = collect(outer());
+		function* nested() {
+			yield* outer();
+		}
+		const identity = nested().next() === forwarded;
+		const seen = collect(nested());
 		return [identity, seen, calls];
 	},
 	ownNext() {

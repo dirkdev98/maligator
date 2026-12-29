@@ -3692,32 +3692,86 @@ MalValue mal_poc_open_iterator(MalVm *vm, MalValue iterable, MalValue *words) {
     return MAL_VALUE_UNDEFINED;
 }
 
-static MalValue mal_poc_iterator_invoke(
-    MalVm *vm, MalValue record_value, MalValue mode, MalValue sent, bool pass_value) {
+static bool mal_poc_iterator_call_record(
+    MalVm *vm, MalValue record_value, int32_t mode, MalValue sent, MalIteratorRecord *record
+) {
     if (mal_poc_record_deferred(record_value)) {
         MalRootSpan sent_span;
         mal_gc_root(&sent_span, &sent, 1);
         bool materialized = mal_poc_record_materialize(vm, record_value);
         mal_gc_unroot(&sent_span);
-        if (!materialized) return MAL_VALUE_UNDEFINED;
+        if (!materialized) return false;
     }
-    MalIteratorRecord record = mal_poc_record_of(record_value);
-    int32_t code = mal_value_to_i32(mode);
-    if (code != MAL_GENERATOR_RESUME_NEXT) {
-        MalKey key = code == MAL_GENERATOR_RESUME_THROW
+    *record = mal_poc_record_of(record_value);
+    if (mode != MAL_GENERATOR_RESUME_NEXT) {
+        MalKey key = mode == MAL_GENERATOR_RESUME_THROW
             ? mal_intrinsic_string_key(vm, (const byte *) "throw")
             : mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_RETURN);
-        if (!mal_vm_get_property(vm, record.iterator, key, &record.next_method))
-            return MAL_VALUE_UNDEFINED;
-        if (mal_value_is_null(record.next_method) || mal_value_is_undefined(record.next_method))
-            return MAL_VALUE_EMPTY;
+        if (!mal_vm_get_property(vm, record->iterator, key, &record->next_method)) return false;
+        if (mal_value_is_null(record->next_method) || mal_value_is_undefined(record->next_method)) {
+            record->next_method = MAL_VALUE_EMPTY;
+            return true;
+        }
     }
-    if (!mal_value_is_callable(record.next_method)) {
-        // The name at this position can be of the call that gave the iterable.
-        mal_error_throw_not_callable(vm, record.next_method);
+    if (mal_value_is_callable(record->next_method)) return true;
+    // The name at this position can be of the call that gave the iterable.
+    mal_error_throw_not_callable(vm, record->next_method);
+    return false;
+}
+
+static MalValue mal_poc_iterator_invoke(
+    MalVm *vm, MalValue record_value, MalValue mode, MalValue sent, bool pass_value
+) {
+    MalIteratorRecord record;
+    if (!mal_poc_iterator_call_record(vm, record_value, mal_value_to_i32(mode), sent, &record))
         return MAL_VALUE_UNDEFINED;
-    }
+    if (record.next_method == MAL_VALUE_EMPTY) return MAL_VALUE_EMPTY;
     return mal_poc_invoke(vm, record.next_method, record.iterator, &sent, pass_value ? 1 : 0);
+}
+
+MalValue mal_poc_iterator_delegate(
+    MalVm *vm, MalValue record_value, MalValue mode, MalValue sent, MalValue *out
+) {
+    MAL_POC_HELPER_VALUES(vm, iteratorDelegate, record_value, mode, sent);
+    mal_poc_stress_effect(vm);
+    int32_t code = mal_value_to_i32(mode);
+    MalIteratorRecord record;
+    if (!mal_poc_iterator_call_record(vm, record_value, code, sent, &record))
+        return MAL_VALUE_UNDEFINED;
+    if (record.next_method == MAL_VALUE_EMPTY) {
+        *out = MAL_VALUE_UNDEFINED;
+        return MAL_OPERATION_RESULT(mal_value_from_i32(MAL_POC_DELEGATE_MISSING));
+    }
+
+    MalValue result = MAL_VALUE_UNDEFINED;
+    bool done = false;
+    int resumed = 0;
+#if !MAL_REALMS
+    // An intrinsic next would allocate a fresh result. With realms its prototype
+    // can differ from the outward result's, so the pair is only interchangeable here.
+    if (code != MAL_GENERATOR_RESUME_THROW)
+        resumed = mal_generator_try_iterator_resume(vm, record.iterator, record.next_method, sent,
+            code == MAL_GENERATOR_RESUME_RETURN, &result, &done);
+#endif
+    if (resumed < 0) return MAL_VALUE_UNDEFINED;
+    if (resumed == 1) {
+        *out = result;
+        return MAL_OPERATION_RESULT(mal_value_from_i32(done ? MAL_POC_DELEGATE_DONE : MAL_POC_DELEGATE_YIELDED));
+    }
+    if (resumed == 0) {
+        result = mal_poc_invoke(vm, record.next_method, record.iterator, &sent, 1);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    }
+
+    MalRootSpan span;
+    mal_gc_root(&span, &result, 1);
+    bool ok = mal_vm_iterator_read_result_general(vm, result, nullptr, &done);
+    if (ok && done)
+        ok = mal_vm_get_property(vm, result, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_VALUE), out);
+    else if (ok) *out = result;
+    mal_gc_unroot(&span);
+    return ok ? MAL_OPERATION_RESULT(mal_value_from_i32(done ? MAL_POC_DELEGATE_DONE : MAL_POC_DELEGATE_FORWARDED))
+              : MAL_VALUE_UNDEFINED;
 }
 
 static __attribute__((noinline)) MalValue mal_poc_deferred_step_slow(
@@ -3843,7 +3897,7 @@ static __attribute__((noinline)) MalValue mal_poc_iterator_step_general(
     bool done = false;
     if (mal_value_is_heap_type(record.iterator, MAL_HEAP_GENERATOR_OBJECT)) {
         int resumed = mal_generator_try_iterator_resume(
-            vm, record.iterator, record.next_method, false, &value, &done);
+            vm, record.iterator, record.next_method, MAL_VALUE_UNDEFINED, false, &value, &done);
         if (resumed != 0) return MAL_OPERATION_RESULT(mal_poc_iterator_resumed_value(vm, resumed, value, done));
     }
     // Most steps of a builtin iterator run no code and allocate nothing, so they need no roots.

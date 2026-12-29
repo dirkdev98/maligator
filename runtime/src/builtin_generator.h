@@ -18,7 +18,7 @@ void mal_builtin_generator_install(MalVm *vm);
  * and `value` the caller still reads as for any iterator result.
  */
 int mal_generator_try_iterator_resume(
-    MalVm *vm, MalValue iterator, MalValue method, bool closing,
+    MalVm *vm, MalValue iterator, MalValue method, MalValue sent, bool closing,
     MalValue *value_out, bool *done_out);
 
 struct MalGeneratorObject;

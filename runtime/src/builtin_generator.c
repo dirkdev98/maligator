@@ -175,7 +175,7 @@ static MalValue mal_builtin_generator_return(MalVm *vm, MalValue this_value, con
 }
 
 int mal_generator_try_iterator_resume(
-    MalVm *vm, MalValue iterator, MalValue method, bool closing,
+    MalVm *vm, MalValue iterator, MalValue method, MalValue sent, bool closing,
     MalValue *value_out, bool *done_out
 ) {
     if (vm->completion.kind == MAL_COMPLETION_THROW ||
@@ -197,14 +197,14 @@ int mal_generator_try_iterator_resume(
     }
 #endif
 
-    // The intrinsic method is not read after the resume, so only the generator needs a root.
-    MalValue root = iterator;
+    // The intrinsic method is no longer read, and the sent value can reach the body.
+    MalValue roots[] = {iterator, sent};
     MalRootSpan root_span;
-    mal_gc_root(&root_span, &root, 1);
+    mal_gc_root(&root_span, roots, 2);
     vm->gc_native_frames++;
     bool result = false;
     bool ok = mal_generator_drive_pair(
-        vm, generator, mal_value_new_undefined(), closing, value_out, done_out, &result);
+        vm, generator, sent, closing, value_out, done_out, &result);
     vm->gc_native_frames--;
     mal_gc_unroot(&root_span);
     if (!ok) return -1;

@@ -5,7 +5,14 @@ import { BUILTINS } from "./builtins.ts";
 import type { FamilyInputs } from "./facts.ts";
 import { MODULE_BODY } from "./graph.ts";
 import { familySymbol } from "./graph.ts";
-import { definesValue, mayThrow, Op, positionRow, runtimeCell } from "./ir.ts";
+import {
+	definesValue,
+	mayThrow,
+	Op,
+	outputRegionWords,
+	positionRow,
+	runtimeCell,
+} from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
@@ -68,7 +75,7 @@ import { frameInputRoots, liveRootCandidates, exactRootCandidates } from "./root
  * families around it. `reported` is the function a private entry's frames name, and
  * empty for every other family, whose frames name itself. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 99;
+export const PORTABLE_IMAGE_VERSION = 100;
 
 const IMAGE_MAGIC = "MALIMAGE";
 
@@ -347,9 +354,10 @@ function writePortableRoots(
 	let words = 0;
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index];
-		if (op !== Op.Destructure && op !== Op.Resume) continue;
+		const count = op === Op.Resume ? ir.a[index]! : outputRegionWords(ir, index);
+		if (count === undefined) continue;
 		regions.set(index, elements + 8 * words);
-		words += op === Op.Resume ? ir.a[index]! : ir.c[index]!;
+		words += count;
 	}
 	const aux = frameInputRoots(ir, new Set(reads), {
 		args: slots.count + PortableRoot.arguments,

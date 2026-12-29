@@ -1491,7 +1491,7 @@ static __attribute__((noinline)) int mal_vm_iterator_builtin_step(
 
     if (mal_value_is_heap_type(record->iterator, MAL_HEAP_GENERATOR_OBJECT)) {
         int generator_step = mal_generator_try_iterator_resume(
-            vm, record->iterator, record->next_method, false, value_out, done_out);
+            vm, record->iterator, record->next_method, MAL_VALUE_UNDEFINED, false, value_out, done_out);
         if (generator_step == 2) {
             MalValue result = *value_out;
             *value_out = mal_value_new_undefined();
@@ -1609,7 +1609,7 @@ static bool mal_vm_iterator_close_normal_impl(MalVm *vm, const MalIteratorRecord
         MalValue value;
         bool done;
         int closed = mal_generator_try_iterator_resume(
-            vm, record->iterator, return_method, true, &value, &done);
+            vm, record->iterator, return_method, MAL_VALUE_UNDEFINED, true, &value, &done);
         if (closed != 0) return closed > 0;
     }
 

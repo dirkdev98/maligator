@@ -1,3 +1,4 @@
+import { DelegateResult } from "./abi.ts";
 import { NO_SOURCE, Op, ResumeMode, Suspension } from "./ir.ts";
 import { iteratorClose, iteratorField, iteratorInvoke } from "./iteration-emission.ts";
 import {
@@ -185,16 +186,22 @@ export function emitYieldDelegate(
 		receivedMode,
 		builder.number(ResumeMode.return, position),
 	);
-	const invocation = iteratorInvoke(
-		builder,
-		record,
-		receivedMode,
-		receivedValue,
-		true,
-		position,
-	);
+	const delegation = async
+		? undefined
+		: emitRuntime(builder, "iteratorDelegate", position, [
+				record,
+				receivedMode,
+				receivedValue,
+			]);
+	const invocation =
+		delegation ??
+		iteratorInvoke(builder, record, receivedMode, receivedValue, true, position);
+	const statusIs = (status: number) =>
+		builder.emit(Op.StrictEq, position, invocation, builder.number(status, position));
 	builder.branch(
-		builder.emit(Op.IsEmpty, position, invocation),
+		delegation === undefined
+			? builder.emit(Op.IsEmpty, position, invocation)
+			: statusIs(DelegateResult.missing),
 		missing,
 		resultBlock,
 		position,
@@ -216,28 +223,57 @@ export function emitYieldDelegate(
 
 	builder.seal(resultBlock);
 	builder.switchTo(resultBlock);
-	const result = emitRuntime(builder, "iteratorResult", position, [
-		async ? suspend(builder, stack, invocation, position) : invocation,
-	]);
+	const result =
+		delegation === undefined
+			? emitRuntime(builder, "iteratorResult", position, [
+					suspend(builder, stack, invocation, position),
+				])
+			: builder.emit(Op.Element, position, delegation, 0);
 	const done = builder.newBlock();
 	const yielding = builder.newBlock();
 	builder.branch(
-		iteratorField(builder, result, "done", position),
+		delegation === undefined
+			? iteratorField(builder, result, "done", position)
+			: statusIs(DelegateResult.done),
 		done,
 		yielding,
 		position,
 	);
 	builder.seal(yielding);
 	builder.switchTo(yielding);
-	// A synchronous delegation hands the inner result object to the caller.
-	const outbound = async ? iteratorField(builder, result, "value", position) : result;
-	const resumed = suspend(
-		builder,
-		stack,
-		outbound,
-		position,
-		async ? Suspension.yield : Suspension.delegate,
-	);
+	let resumed: number;
+	if (delegation === undefined) {
+		resumed = suspend(
+			builder,
+			stack,
+			iteratorField(builder, result, "value", position),
+			position,
+			Suspension.yield,
+		);
+	} else {
+		const forwarded = builder.newBlock();
+		const yielded = builder.newBlock();
+		const after = builder.newBlock();
+		const resumeValue = builder.newVariable();
+		builder.branch(statusIs(DelegateResult.forwarded), forwarded, yielded, position);
+		builder.seal(forwarded);
+		builder.switchTo(forwarded);
+		builder.write(
+			resumeValue,
+			suspend(builder, stack, result, position, Suspension.delegate),
+		);
+		builder.jump(after, position);
+		builder.seal(yielded);
+		builder.switchTo(yielded);
+		builder.write(
+			resumeValue,
+			suspend(builder, stack, result, position, Suspension.yield),
+		);
+		builder.jump(after, position);
+		builder.seal(after);
+		builder.switchTo(after);
+		resumed = builder.read(resumeValue, position);
+	}
 	const resumedMode = builder.emit(Op.ResumeMode, position);
 	if (async) {
 		const unwrap = builder.newBlock();
@@ -266,7 +302,8 @@ export function emitYieldDelegate(
 
 	builder.seal(done);
 	builder.switchTo(done);
-	const value = iteratorField(builder, result, "value", position);
+	const value =
+		delegation === undefined ? iteratorField(builder, result, "value", position) : result;
 	const returned = builder.newBlock();
 	const next = builder.newBlock();
 	builder.branch(isReturn, returned, next, position);

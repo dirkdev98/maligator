@@ -110,7 +110,11 @@ typedef struct Operation {
      * named access, followed by the member's site for MathCall; the key words of a
      * literal's entries or a string's name.
      */
-    int32_t state;
+    union {
+        int32_t state;
+        /* IteratorDelegate: the output in the frame's element area. */
+        int32_t output;
+    };
     /* Global, GetNamed and SetNamed; the member of Math for MathCall; String's name. */
     MalPocName *name;
     union {
@@ -447,17 +451,20 @@ static const char *prepare_operation(
         operation->element = family->elements;
         family->elements += c;
         return nullptr;
-    case MAL_OP_ELEMENT:
+    case MAL_OP_ELEMENT: {
+        if (!in_range(a, index)) return "an element has no earlier producer";
+        const Operation *producer = &family->operations[a];
         // Linking checks a field against what the callee returns.
-        if (family->operations[a].op == MAL_OP_CALL && a < index && b >= 1) {
+        if (producer->op == MAL_OP_CALL && b >= 1) {
             operation->element = -1;
             return nullptr;
         }
-        if (family->operations[a].op != MAL_OP_DESTRUCTURE || a >= index ||
-            !in_range(b, (uint32_t) family->operations[a].c))
-            return "an element reads no earlier destructuring";
-        operation->element = family->operations[a].element + b;
+        if (!(producer->op == MAL_OP_DESTRUCTURE && in_range(b, (uint32_t) producer->c)) &&
+            !(producer->op == MAL_OP_RUNTIME && producer->a == MAL_POC_RUNTIME_ITERATOR_DELEGATE && b == 0))
+            return "an element reads no earlier frame region";
+        operation->element = producer->op == MAL_OP_RUNTIME ? producer->output : producer->element + b;
         return nullptr;
+    }
     case MAL_OP_GLOBAL:
     case MAL_OP_SET_GLOBAL:
         if (!in_range(a, name_count)) return "a name is out of range";
@@ -553,8 +560,13 @@ static const char *prepare_operation(
     case MAL_OP_RUNTIME: {
         if (a < 0 || a >= MAL_POC_RUNTIME_FUNCTION_COUNT) return "a runtime operation is unknown";
         int32_t least = runtime_operands[a].least;
-        return c >= least && c <= runtime_operands[a].most && (c - least) % runtime_operands[a].group == 0
-                   ? nullptr : "a runtime operation has the wrong number of operands";
+        if (c < least || c > runtime_operands[a].most || (c - least) % runtime_operands[a].group != 0)
+            return "a runtime operation has the wrong number of operands";
+        if (a == MAL_POC_RUNTIME_ITERATOR_DELEGATE) {
+            if (family->elements == INT32_MAX) return "too many frame results";
+            operation->output = family->elements++;
+        }
+        return nullptr;
     }
     case MAL_OP_JUMP:
         return in_range(a, family->blocks) && phi_count(family, a) == (uint32_t) c
@@ -1807,6 +1819,10 @@ static __attribute__((noinline)) MalValue execute(
 #pragma GCC diagnostic error "-Wswitch"
             switch ((MalPocRuntimeFunction) a) {
             MAL_RUNNER_RUNTIME_CALLS(RUNTIME_OPERAND)
+            case MAL_POC_RUNTIME_ITERATOR_DELEGATE:
+                result = mal_poc_iterator_delegate(vm, RUNTIME_OPERAND(0), RUNTIME_OPERAND(1),
+                    RUNTIME_OPERAND(2), &elements[operation->output]);
+                break;
             case MAL_POC_RUNTIME_EVAL_DECLARATIONS: {
                 gather(list, values, family->operands, b, c);
                 MAL_POC_OPERATION_SCOPE(vm, MAL_POC_ASSERT_PORTABLE_SPECIAL, a, list, c);

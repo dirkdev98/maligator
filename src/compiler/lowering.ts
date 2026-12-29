@@ -211,6 +211,7 @@ import {
 	literalCodeUnit,
 	mayThrow,
 	Op,
+	outputRegionWords,
 	OP_NAMES,
 	furtherFields,
 	returnedFields,
@@ -1638,9 +1639,11 @@ function planFunction(
 			vectorBytes = Math.max(vectorBytes, (ir.c[index]! - guardedPrefix(op)) * 8);
 		else if (op === Op.Suspend && !writesSnapshot(ir, index))
 			vectorBytes = Math.max(vectorBytes, (AwaitWord.operands + ir.c[index]!) * 8);
-		else if (op === Op.Destructure) {
+		const outputs = outputRegionWords(ir, index);
+		if (outputs !== undefined) {
 			regions.set(index, regionBytes);
-			regionBytes += Math.max(ir.c[index]!, ENTRY_PARTS) * 8;
+			regionBytes +=
+				(op === Op.Destructure ? Math.max(outputs, ENTRY_PARTS) : outputs) * 8;
 		}
 		if (body.iterators.has(index)) {
 			regions.set(index, regionBytes);
@@ -8391,6 +8394,14 @@ function encode<Relocation>(
 					readInto(ARG3, ir.operands[b + 2]!);
 					stateAddress(ARG4, sites.state.get(index)!);
 					callHelper(HELPERS.define, (to) => readInto(to, ir.operands[b]!));
+					helperResult();
+					return;
+				}
+				if (name === "iteratorDelegate") {
+					readInto(ARG2, ir.operands[b + 1]!);
+					readInto(ARG3, ir.operands[b + 2]!);
+					asm.frameAddress(ARG4, regionBase + regions.get(index)!);
+					callHelper(HELPERS.iteratorDelegate, (to) => readInto(to, ir.operands[b]!));
 					helperResult();
 					return;
 				}

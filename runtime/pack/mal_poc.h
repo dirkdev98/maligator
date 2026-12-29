@@ -805,6 +805,7 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_ARRAY_LOOP,
     /* An array literal up to its first spread: the iterable, its text, how many elements follow, then those before it. */
     MAL_POC_RUNTIME_ARRAY_FROM,
+    MAL_POC_RUNTIME_ITERATOR_DELEGATE,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -1317,6 +1318,17 @@ MalValue mal_poc_iterator_step(MalVm *vm, MalValue record);
  */
 MalValue mal_poc_iterator_step_entry(MalVm *vm, MalValue record, MalValue *entry);
 MalValue mal_poc_iterator_skip(MalVm *vm, MalValue record);
+
+typedef enum MalPocDelegateResult {
+    MAL_POC_DELEGATE_MISSING,
+    MAL_POC_DELEGATE_YIELDED,
+    MAL_POC_DELEGATE_FORWARDED,
+    MAL_POC_DELEGATE_DONE,
+} MalPocDelegateResult;
+
+/* A synchronous yield* step. The status says whether the slot holds a value or a result object. */
+MalValue mal_poc_iterator_delegate(
+    MalVm *vm, MalValue record, MalValue mode, MalValue sent, MalValue *out);
 /* An array of all values that are left. */
 MalValue mal_poc_iterator_rest(MalVm *vm, MalValue record);
 /* The record of an iterator over `Object.entries(object)`. */
