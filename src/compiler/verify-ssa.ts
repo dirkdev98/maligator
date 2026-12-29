@@ -207,6 +207,7 @@ const TABLE_OF_A = tableColumn([
 			Op.ModuleRead,
 			Op.ModuleInitialize,
 			Op.ModuleAssign,
+			Op.SiteMethod,
 		],
 	],
 	["name", [Op.String, Op.Global, Op.SetGlobal]],
@@ -437,7 +438,7 @@ function isFound(
 ): boolean {
 	const { op, a, b, c } = ir;
 	const value = b[index]!;
-	if (op[value] === Op.MethodRead) return c[ir.operands[b[value]! + 2]!] === a[index];
+	if (op[value] === Op.MethodRead) return a[ir.operands[b[value]! + 2]!] === a[index];
 	return isPast(
 		ir,
 		tree,
@@ -767,8 +768,8 @@ function verifyFound(
 				failure(ir, `v${index}: fields for v${b}, which is no shape of a site, or ${c}`);
 			break;
 		case Op.SiteMethod:
-			if (ir.op[a] !== Op.SiteShape || !inRange(c, ir.callees.length))
-				failure(ir, `v${index}: method for v${a}, which is no shape of a site, or ${c}`);
+			if (ir.op[c] !== Op.SiteShape)
+				failure(ir, `v${index}: method for v${c}, which is no shape of a site`);
 			break;
 		case Op.MethodHome:
 			if (ir.op[a] !== Op.SiteMethod)
@@ -784,7 +785,7 @@ function verifyFound(
 				(ir.c[fields!]! & FieldsTest.inCell) === 0 ||
 				ir.op[home!] !== Op.MethodHome ||
 				ir.a[home!] !== method ||
-				ir.a[method!] !== ir.b[fields!]
+				ir.c[method!] !== ir.b[fields!]
 			)
 				failure(ir, `v${index}: method of v${a} from v${method} with v${fields}`);
 			break;

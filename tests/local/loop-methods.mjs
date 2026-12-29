@@ -191,6 +191,27 @@ for (let round = 0; round < 3; round++)
 		areas([...plain, ...squares, ...plain]),
 	);
 
+// A method that reads a variable of the module.
+let kinds = { word: 1 };
+class Token {
+	constructor(kind) {
+		this.kind = kind;
+	}
+	isWord() {
+		return this.kind === kinds.word;
+	}
+}
+function countWords(tokens) {
+	let count = 0;
+	for (let index = 0; index < tokens.length; index++) if (tokens[index].isWord()) count++;
+	return count;
+}
+const tokens = Array.from({ length: LENGTH }, (_, index) => new Token(index % 3));
+for (const word of [1, 1, 2, 5]) {
+	kinds = { word };
+	console.log("words", countWords(tokens));
+}
+
 // A receiver from before the loop, whose fields count up between the entries.
 class Scale {
 	constructor(factor, base) {

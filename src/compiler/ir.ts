@@ -372,7 +372,7 @@ export const Op = {
 	 */
 	FieldRead: 103,
 	/**
-	 * a: a `SiteShape`, b: an index into `names`, c: callee index. The function that an object of
+	 * a: callee index, b: an index into `names`, c: a `SiteShape`. The function that an object of
 	 * that shape inherits by the name, as the site of a read of the name remembers it, or
 	 * undefined when it remembers something else or a function with other code than the callee's.
 	 */
@@ -1171,6 +1171,7 @@ export function namesCallee(op: number): boolean {
 		op === Op.IsCallee ||
 		isGuardedCall(op) ||
 		op === Op.FunctionValue ||
+		op === Op.SiteMethod ||
 		isModuleBinding(op)
 	);
 }
@@ -1222,7 +1223,8 @@ export const OPERAND_SHAPE = (() => {
 	])
 		shape[op] = A;
 	shape[Op.Closure] = shape[Op.IsCallee] = B;
-	shape[Op.FieldSlot] = shape[Op.SiteMethod] = shape[Op.MethodHome] = A;
+	shape[Op.FieldSlot] = shape[Op.MethodHome] = A;
+	shape[Op.SiteMethod] = C;
 	shape[Op.Fields] = A | B;
 	shape[Op.MethodRead] = shape[Op.FieldWrite] = A | LIST;
 	shape[Op.FieldRead] = A | B | C;

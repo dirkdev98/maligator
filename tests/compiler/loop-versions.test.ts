@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { TypedArrayKind } from "../../src/compiler/abi.ts";
-import { ARRAY_VIEW, Op, ViewTest } from "../../src/compiler/ir.ts";
+import { ARRAY_VIEW, CalleeTest, Op, ViewTest } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { layoutSites, lengthRead } from "../../src/compiler/sites.ts";
 import { planUse } from "./program.ts";
@@ -420,6 +420,24 @@ test.each<readonly [string, source: string]>([
 	],
 ])("a fast version reads elements of the kind of typed array that %s", (_, source) => {
 	expect(viewsRead(source)).toEqual([TypedArrayKind.uint32]);
+});
+
+test("the guard finds the method that a loop calls, also when it reads a variable first", () => {
+	const { ir } = planUse({
+		"main.js": `const kinds = JSON.parse("{}")
+class Token { isWord() { return this.kind === kinds.word } }
+export const words = [new Token()]
+export function use(tokens) {
+	let count = 0
+	for (let i = 0; i < tokens.length; i++) if (tokens[i].isWord()) count++
+	return count
+}`,
+	});
+	const ordinary = ir.op.findIndex(
+		(op, at) => op === Op.IsCallee && ir.c[at] === CalleeTest.calls,
+	);
+	expect(ir.op.indexOf(Op.ModuleRead)).toBeLessThan(ordinary);
+	expect(ir.a[ir.op.indexOf(Op.SiteMethod)]).toBe(ir.a[ordinary]);
 });
 
 test("a class that has the name of a typed array says nothing about elements", () => {

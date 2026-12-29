@@ -1406,7 +1406,7 @@ class Copies {
 				);
 				continue;
 			}
-			const method = this.#add(Op.SiteMethod, shape, ir.b[read]!, ir.a[test]!, position);
+			const method = this.#add(Op.SiteMethod, ir.a[test]!, ir.b[read]!, shape, position);
 			inherited.set(read, [method, this.#add(Op.MethodHome, method, 0, 0, position)]);
 			graph.c[copyOf[test]!] = CalleeTest.found;
 		}

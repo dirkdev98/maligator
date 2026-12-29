@@ -8677,7 +8677,7 @@ function encode<Relocation>(
 			case Op.SiteMethod: {
 				const none = asm.label();
 				const known = asm.label();
-				const shape = readBoxed(a, T0);
+				const shape = readBoxed(c, T0);
 				// What a change to the prototypes clears, however many of them the read passed.
 				const at = siteBase(
 					sites.state.get(index)! + SITE_CACHE_OFFSET,
@@ -8689,7 +8689,7 @@ function encode<Relocation>(
 				asm.branchZero32(TAG, true, none);
 				asm.branch64At("ne", shape, ROW, at + CACHE_SHAPE_OFFSET, TAG, none);
 				asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
-				openCallee(LOADED, c, none);
+				openCallee(LOADED, a, none);
 				asm.branch32("ne", TAG, T2, none);
 				asm.bind(known);
 				resultBoxed(index, LOADED);
