@@ -10,6 +10,28 @@ typedef struct MalEnv MalEnv;
 typedef struct MalRealm MalRealm;
 #endif
 
+/**
+ * Entry used by the VM when calling or constructing a script function. Arguments
+ * point to storage supplied by the caller, and the environment carries captured
+ * bindings. A throw sets vm->completion, which takes precedence over the return value.
+ */
+typedef MalValue (*MalCompiledFunction)(
+    MalVm *vm,
+    MalValue this_value,
+    const MalValue *args,
+    i32 arg_count,
+    MalValue new_target,
+    MalEnv *env,
+    // The invoked function object, for a sloppy-mode `arguments.callee` (the
+    // compiled frame carries no callee otherwise). Undefined for the top-level
+    // entry. Strict functions ignore it (their callee is poisoned).
+    MalValue callee,
+    // A coroutine resume receives the activation owner here, the completion
+    // mode in arg_count, and its value in new_target. Ordinary direct calls may
+    // use this as a native-argument entry tag. Other calls pass null.
+    void *entry_state
+);
+
 typedef enum MalFunctionOwnKey {
     MAL_FUNCTION_OWN_LENGTH = 1 << 0,
     MAL_FUNCTION_OWN_NAME = 1 << 1,
@@ -71,6 +93,9 @@ typedef struct MalFunctionObject {
      * cell), so the collector never traces it — realms are scanned via vm->realms.
      */
     MalRealm *realm;
+#else
+    // The permanent image's ordinary call entry, null when the VM must resolve the call.
+    MalCompiledFunction call_entry;
 #endif
 } MalFunctionObject;
 

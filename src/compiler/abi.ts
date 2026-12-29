@@ -502,6 +502,7 @@ export const FUNCTION_INDEX_OFFSET = 24;
 /** Zero once a function has settled how many slots the objects it constructs get. */
 export const FUNCTION_WINDOW_OFFSET = 30;
 export const FUNCTION_ENVIRONMENT_OFFSET = 32;
+export const PLAIN_FUNCTION_ENTRY_OFFSET = 40;
 /** The realm a function was created in, which only a pack with realms records. */
 export const RealmFunction = { realm: 40 } as const;
 /** The immutable state read by a bound function's ordinary-call dispatch. */
@@ -909,8 +910,8 @@ export const NAME_SIZE = 8;
 export const LITERAL_HEADER_SIZE = 8;
 /** `MalPocLiteralState`'s shape pointer and header word, followed by one key word per entry. */
 export const LITERAL_STATE_SIZE = 16;
-/** `MalPocClosureState`: the first words of every closure that a site makes. */
-export const CLOSURE_STATE_SIZE = 32;
+/** `MalPocClosureState`: the constant words of every closure that a site makes. */
+export const CLOSURE_STATE_SIZE = 40;
 /** `MalPocLiteralEntry`: a name, then the definition kind and padding. */
 export const LITERAL_ENTRY_SIZE = 16;
 /**

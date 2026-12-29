@@ -142,6 +142,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_FUNCTION_INDEX_OFFSET 24
 #define MAL_POC_FUNCTION_WINDOW_OFFSET 30
 #define MAL_POC_FUNCTION_ENVIRONMENT_OFFSET 32
+#define MAL_POC_PLAIN_FUNCTION_ENTRY_OFFSET 40
 #define MAL_POC_HEAP_TYPE_NATIVE_FUNCTION 7
 #define MAL_POC_HEAP_TYPE_BOUND_FUNCTION 8
 #define MAL_POC_NATIVE_CALLBACK_OFFSET 56
@@ -1068,11 +1069,11 @@ void mal_poc_learn_instance(
     const MalPocSite *assigned, int32_t counts);
 MalValue mal_poc_copy_context(MalVm *vm, MalValue context);
 /*
- * Per-isolate state of code that makes closures: the words that they all have before their
- * environment, without the mark in the first. All zero until one was made.
+ * Per-isolate template for closures of one definition. The words before the environment
+ * are followed by its immutable call entry. All zero until the first closure is made.
  */
 typedef struct MalPocClosureState {
-    uint64_t words[4];
+    uint64_t words[5];
 } MalPocClosureState;
 /**
  * A closure of `definition`, whose code reads `captures` as its environment. Fills `state`,

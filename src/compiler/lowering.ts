@@ -7721,8 +7721,9 @@ function encode<Relocation>(
 		if (HELD === undefined) stateAddress(record, state);
 		asm.loadPair64(T0, T1, record, 8);
 		asm.storePair64(T0, T1, CELL, 8);
-		asm.load64(T0, record, 24);
-		asm.storePair64(T0, readBoxed(captures, T1), CELL, 24);
+		asm.loadPair64(T0, LOADED, record, 24);
+		asm.store64(T0, CELL, 24);
+		asm.storePair64(readBoxed(captures, T1), LOADED, CELL, FUNCTION_ENVIRONMENT_OFFSET);
 		finishCell(CALLABLE_CLASS);
 		asm.bind(done);
 		later(() => {

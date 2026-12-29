@@ -15,6 +15,7 @@ import {
 	OBJECT_FLAGS_OFFSET,
 	OBJECT_PROTOTYPE_OFFSET,
 	OBJECT_STORAGE_OFFSET,
+	PLAIN_FUNCTION_ENTRY_OFFSET,
 	PlainIntrinsic,
 	PlainVm,
 	RealmFunction,
@@ -85,13 +86,16 @@ export function emitDispatch(
 		asm.load64(T0, cell, RealmFunction.realm);
 		asm.loadFar64(TAG, VM, RealmVm.currentRealm);
 		asm.branch64("ne", TAG, T0, miss);
+		asm.load32(TAG, cell, FUNCTION_INDEX_OFFSET);
+		asm.branch32At("hs", TAG, VM, VM_CALL_ENTRY_COUNT_OFFSET, T0, miss);
+		asm.load64(T0, VM, VM_CALL_ENTRIES_OFFSET);
+		asm.loadIndexed64(T0, T0, TAG, true);
+		asm.branchZero64(T0, true, miss);
+		asm.load64(cell, cell, FUNCTION_ENVIRONMENT_OFFSET);
+	} else {
+		asm.loadPair64(cell, T0, cell, FUNCTION_ENVIRONMENT_OFFSET);
+		asm.branchZero64(T0, true, miss);
 	}
-	asm.load32(TAG, cell, FUNCTION_INDEX_OFFSET);
-	asm.branch32At("hs", TAG, VM, VM_CALL_ENTRY_COUNT_OFFSET, T0, miss);
-	asm.load64(T0, VM, VM_CALL_ENTRIES_OFFSET);
-	asm.loadIndexed64(T0, T0, TAG, true);
-	asm.branchZero64(T0, true, miss);
-	asm.load64(cell, cell, FUNCTION_ENVIRONMENT_OFFSET);
 	enter();
 	asm.bind(builtin);
 	asm.branch32Immediate("ne", TAG, heapType.nativeFunction, asm.near(exotic));
@@ -147,11 +151,11 @@ function boundDispatch(
 		asm.load64(scratch, TAG, RealmFunction.realm);
 		asm.loadFar64(T0, VM, RealmVm.currentRealm);
 		asm.branch64("ne", scratch, T0, miss);
-	}
-	asm.load32(scratch, TAG, FUNCTION_INDEX_OFFSET);
-	asm.branch32At("hs", scratch, VM, VM_CALL_ENTRY_COUNT_OFFSET, T0, miss);
-	asm.load64(T0, VM, VM_CALL_ENTRIES_OFFSET);
-	asm.loadIndexed64(T0, T0, scratch, true);
+		asm.load32(scratch, TAG, FUNCTION_INDEX_OFFSET);
+		asm.branch32At("hs", scratch, VM, VM_CALL_ENTRY_COUNT_OFFSET, T0, miss);
+		asm.load64(T0, VM, VM_CALL_ENTRIES_OFFSET);
+		asm.loadIndexed64(T0, T0, scratch, true);
+	} else asm.load64(T0, TAG, PLAIN_FUNCTION_ENTRY_OFFSET);
 	asm.branchZero64(T0, true, miss);
 
 	asm.load32(scratch, bound, BoundFunction.count);

@@ -148,28 +148,6 @@ struct MalGeneratorObject;
 struct MalIteratorRecord;
 struct MalResourceTiming;
 
-/**
- * Entry used by the VM when calling or constructing a script function. Arguments
- * point to storage supplied by the caller, and the environment carries captured
- * bindings. A throw sets vm->completion, which takes precedence over the return value.
- */
-typedef MalValue (*MalCompiledFunction)(
-    MalVm *vm,
-    MalValue this_value,
-    const MalValue *args,
-    i32 arg_count,
-    MalValue new_target,
-    MalEnv *env,
-    // The invoked function object, for a sloppy-mode `arguments.callee` (the
-    // compiled frame carries no callee otherwise). Undefined for the top-level
-    // entry. Strict functions ignore it (their callee is poisoned).
-    MalValue callee,
-    // A coroutine resume receives the activation owner here, the completion
-    // mode in arg_count, and its value in new_target. Ordinary direct calls may
-    // use this as a native-argument entry tag. Other calls pass null.
-    void *entry_state
-);
-
 struct MalFunction;
 
 /**

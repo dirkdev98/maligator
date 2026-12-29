@@ -1288,6 +1288,11 @@ MalValue mal_vm_op_create_function(MalVm *vm, i32 function_index, MalEnv *creati
     }
     function->construct_slack.slots = mal_vm_function(vm, function_index)->constructor_slot_reserve;
     function->creation_env = creation_env;
+#if !MAL_REALMS
+    function->call_entry = (u32) function_index < (u32) vm->function_capacity
+        ? vm->call_entries[function_index]
+        : nullptr;
+#endif
     return mal_value_from_function_object(function);
 }
 

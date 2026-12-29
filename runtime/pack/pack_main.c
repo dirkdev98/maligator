@@ -84,6 +84,11 @@ static_assert(MAL_POC_FUNCTION_WINDOW_OFFSET == offsetof(MalFunctionObject, cons
 static_assert(MAL_POC_FUNCTION_INDEX_OFFSET == offsetof(MalFunctionObject, function_index), "mal_poc.h function index");
 static_assert(
     MAL_POC_FUNCTION_ENVIRONMENT_OFFSET == offsetof(MalFunctionObject, creation_env), "mal_poc.h function environment");
+#if !MAL_REALMS
+static_assert(
+    MAL_POC_PLAIN_FUNCTION_ENTRY_OFFSET == offsetof(MalFunctionObject, call_entry),
+    "mal_poc.h plain function call entry");
+#endif
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_NATIVE_FUNCTION == MAL_HEAP_NATIVE_FUNCTION_OBJECT, "mal_poc.h native function type");
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_BOUND_FUNCTION == MAL_HEAP_BOUND_FUNCTION_OBJECT, "mal_poc.h bound function type");
 static_assert(MAL_POC_NATIVE_CALLBACK_OFFSET == offsetof(MalNativeFunctionObject, callback), "mal_poc.h native callback");
@@ -1975,8 +1980,9 @@ static void mal_poc_note_closure(const MalFunctionObject *closure, MalPocClosure
     (void) closure;
     (void) state;
 #else
-    static_assert(sizeof *state == offsetof(MalFunctionObject, creation_env));
-    memcpy(state, closure, sizeof *state);
+    static_assert(sizeof *state == offsetof(MalFunctionObject, creation_env) + sizeof(closure->call_entry));
+    memcpy(state, closure, offsetof(MalFunctionObject, creation_env));
+    memcpy(state->words + 4, &closure->call_entry, sizeof closure->call_entry);
     const MalHeapHeader header = {.type = MAL_HEAP_FUNCTION_OBJECT, .storage = MAL_HEAP_STORAGE_DYNAMIC};
     memcpy(state, &header, sizeof header);
 #endif
