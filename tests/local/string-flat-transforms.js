@@ -51,6 +51,8 @@ const caseInputs = [
 	"ascii only CASE run",
 	"ABCDEFGHé ABCDEFGHIJKLMNOP abcdefghΣabcdefghijklmnop",
 	"中文不变",
+	long("cafÉ déjà vu ÷× ", 24),
+	long("abcdefghijklmnop", 16) + "µÿß",
 	long("aé中Ω", 40),
 	long("KΣ", 140),
 	long("Ωω", 70),

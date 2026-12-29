@@ -2548,6 +2548,66 @@ static inline u8 mal_builtin_string_latin1_case(c16 unit, bool to_upper) {
         : mal_builtin_string_latin1_to_lower((u8) unit);
 }
 
+#if defined(__ARM_NEON) || defined(__SSE2__)
+typedef u8 MalLatin1CaseBlock __attribute__((vector_size(16)));
+
+static inline MalLatin1CaseBlock mal_builtin_string_latin1_case_mask(
+    MalLatin1CaseBlock units, bool upper
+) {
+    u8 ascii_start = upper ? 'a' : 'A';
+    u8 latin1_start = upper ? 0xe0 : 0xc0;
+    u8 unmapped = upper ? 0xf7 : 0xd7;
+    MalLatin1CaseBlock ascii = (units - ascii_start) < (u8) 26;
+    MalLatin1CaseBlock accented = (units - latin1_start) < (u8) 31;
+    return ascii | (accented & (units != unmapped));
+}
+
+static inline bool mal_builtin_string_latin1_case_any(MalLatin1CaseBlock mask) {
+    u64 words[2];
+    memcpy(words, &mask, sizeof(words));
+    return (words[0] | words[1]) != 0;
+}
+#endif
+
+static bool mal_builtin_string_latin1_case_scan_segment(
+    const u8 *units, usize length, bool upper, bool *changed
+) {
+    usize i = 0;
+    bool mappable = true;
+#if defined(__ARM_NEON) || defined(__SSE2__)
+    MalLatin1CaseBlock mapped = {0};
+    MalLatin1CaseBlock special = {0};
+    for (; length - i >= sizeof(MalLatin1CaseBlock); i += sizeof(MalLatin1CaseBlock)) {
+        MalLatin1CaseBlock input;
+        memcpy(&input, units + i, sizeof(input));
+        mapped |= mal_builtin_string_latin1_case_mask(input, upper);
+        if (upper) special |= (input == (u8) 0xb5) | (input == (u8) 0xdf) | (input == (u8) 0xff);
+    }
+    *changed |= mal_builtin_string_latin1_case_any(mapped);
+    mappable = !mal_builtin_string_latin1_case_any(special);
+#endif
+    for (; i < length; i++) {
+        u8 unit = units[i];
+        mappable &= mal_builtin_string_latin1_case_unit(unit, upper);
+        *changed |= mal_builtin_string_latin1_case(unit, upper) != unit;
+    }
+    return mappable;
+}
+
+// Only the three expanding or widening uppercase mappings need the Unicode path.
+static void mal_builtin_string_latin1_case_write(const u8 *units, usize length, bool upper, u8 *output) {
+    usize i = 0;
+#if defined(__ARM_NEON) || defined(__SSE2__)
+    for (; length - i >= sizeof(MalLatin1CaseBlock); i += sizeof(MalLatin1CaseBlock)) {
+        MalLatin1CaseBlock input;
+        memcpy(&input, units + i, sizeof(input));
+        input ^= mal_builtin_string_latin1_case_mask(input, upper) & (u8) 0x20;
+        memcpy(output + i, &input, sizeof(input));
+    }
+#endif
+    for (; i < length; i++) output[i] = mal_builtin_string_latin1_case(units[i], upper);
+}
+
 // Stop at the first unmappable leaf; the expanding path rechecks the full range.
 static bool mal_builtin_string_latin1_case_scan(
     const MalString *string, usize start, usize length, bool to_upper, bool *changed, bool *exceeds_latin1
@@ -2561,11 +2621,8 @@ static bool mal_builtin_string_latin1_case_scan(
     while (mappable && mal_string_iterator_next(&iterator, &segment)) {
         bool mapped_any = false;
         if (segment.latin1) {
-            for (usize i = 0; i < segment.length; i++) {
-                u8 unit = segment.latin1_units[i];
-                mappable &= mal_builtin_string_latin1_case_unit(unit, to_upper);
-                mapped_any |= mal_builtin_string_latin1_case(unit, to_upper) != unit;
-            }
+            mappable = mal_builtin_string_latin1_case_scan_segment(
+                segment.latin1_units, segment.length, to_upper, &mapped_any);
         } else {
             c16 aggregate = 0;
             for (usize i = 0; i < segment.length; i++) {
@@ -2825,9 +2882,8 @@ static __attribute__((noinline)) MalValue mal_builtin_string_case_range_general(
     usize position = 0;
     while (mal_string_iterator_next(&iterator, &segment)) {
         if (segment.latin1) {
-            for (usize i = 0; i < segment.length; i++) {
-                units[position++] = mal_builtin_string_latin1_case(segment.latin1_units[i], to_upper);
-            }
+            mal_builtin_string_latin1_case_write(segment.latin1_units, segment.length, to_upper, units + position);
+            position += segment.length;
         } else {
             for (usize i = 0; i < segment.length; i++) {
                 units[position++] = mal_builtin_string_latin1_case(segment.utf16_units[i], to_upper);
