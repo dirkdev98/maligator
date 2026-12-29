@@ -405,13 +405,16 @@ function reconstructionOf(
 	if (
 		(ir.b !== before.b || ir.c !== before.c) &&
 		hasFamilyFlag(ir, FamilyFlag.captureReads)
-	)
-		for (let index = 0; index < ir.length; index++)
+	) {
+		const { op, b, c, length } = ir;
+		const { b: slots, c: kinds } = before;
+		for (let index = 0; index < length; index++)
 			if (
-				ir.op[index] === Op.CaptureRead &&
-				(ir.b[index] !== before.b[index] || ir.c[index] !== before.c[index])
+				op[index] === Op.CaptureRead &&
+				(b[index] !== slots[index] || c[index] !== kinds[index])
 			)
-				captures.push(index, ir.b[index]!, ir.c[index]!);
+				captures.push(index, b[index]!, c[index]!);
+	}
 	const vectors: Array<NonNullable<FamilyReconstruction["vectors"]>[number]> = [];
 	if (ir.vectors !== before.vectors)
 		for (const [index, vector] of ir.vectors.entries()) {

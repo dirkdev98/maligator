@@ -208,6 +208,8 @@ export function placeBodies(
 	const certain = new CertainCallees(bodies);
 	const callees = new Map<Body, Map<number, string>>();
 	const makers = new Map<string, Made>();
+	/** How many calls run a function for certain. */
+	const callsOf = new Map<string, number>();
 	for (const body of bodies.values()) {
 		const { ir } = body;
 		if (
@@ -226,6 +228,7 @@ export function placeBodies(
 			if (known === undefined) callees.set(body, (known = new Map<number, string>()));
 			known.set(call, family);
 			makers.set(family, made);
+			callsOf.set(family, (callsOf.get(family) ?? 0) + 1);
 		}
 	}
 	const moves = new Map<string, boolean>();
@@ -236,13 +239,24 @@ export function placeBodies(
 		return known;
 	};
 
+	const sizes = new Map<string, number>();
+	/** What the code of a function takes, once it has the bodies that it gets. */
+	const bytesOf = (family: string): number => {
+		let bytes = sizes.get(family);
+		if (bytes === undefined)
+			sizes.set(family, (bytes = familyBytes(after(family).ir) - FRAME_BYTES));
+		return bytes;
+	};
 	const after = (name: string): WithBodies =>
 		placed.get(name) ?? { ir: families.get(name)!.ir, placed: [] };
 	for (const { name, refused } of calleesFirst(bodies, callees)) {
 		const body = bodies.get(name)!;
 		const { ir, growth, revisits, waits } = families.get(name)!;
 		if (!waits) continue;
-		const sites = findSites(body, callees.get(body), refused, certain, after, movesTo, {
+		const sites = findSites(body, callees.get(body), refused, certain, {
+			bodyOf: after,
+			bytesOf,
+			movesTo,
 			growth,
 			limits,
 		});
@@ -325,9 +339,20 @@ function findSites(
 	callees: ReadonlyMap<number, string> | undefined,
 	refused: ReadonlySet<string>,
 	certain: CertainCallees,
-	bodyOf: (family: string) => WithBodies,
-	movesTo: (family: string) => boolean,
-	{ growth, limits }: { readonly growth: Growth; readonly limits: LimitsProfile },
+	{
+		bodyOf,
+		bytesOf,
+		movesTo,
+		growth,
+		limits,
+	}: {
+		readonly bodyOf: (family: string) => WithBodies;
+		readonly bytesOf: (family: string) => number;
+		/** Whether nothing else uses a function, so that its code only moves. */
+		readonly movesTo: (family: string) => boolean;
+		readonly growth: Growth;
+		readonly limits: LimitsProfile;
+	},
 ): ReadonlyArray<Site> {
 	const { ir } = body;
 	const callsBack =
@@ -348,7 +373,7 @@ function findSites(
 		const block = analysis.blockOf[call]!;
 		const repeats = (analysis.loops?.innermost[block] ?? 0) !== 0;
 		const moves = loop === undefined && movesTo(family);
-		const bytes = familyBytes(callee.ir) - FRAME_BYTES;
+		const bytes = bytesOf(family);
 		if (!moves) {
 			if (runsOnce && !repeats) continue;
 			const largest =

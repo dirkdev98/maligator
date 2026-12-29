@@ -51,6 +51,8 @@ export interface OptimizeOptions {
 	readonly readsOf?: (family: string) => ReadonlySet<string>;
 }
 
+const NO_PHIS: ReadonlyArray<number> = [];
+
 const TOP = 0;
 const CONSTANT = 1;
 const BOTTOM = 2;
@@ -94,31 +96,37 @@ export function propagateConstants(
 	const value = new Array<ConstantValue>(ir.length);
 	const executable = new Uint8Array(ir.blocks);
 
-	const phisOf = (target: number) => {
+	const phisOf = (target: number): ReadonlyArray<number> => {
+		let index = ir.blockStart[target]!;
+		if (ir.op[index] !== Op.Phi) return NO_PHIS;
 		const phis: Array<number> = [];
-		for (
-			let index = ir.blockStart[target]!;
-			index < ir.blockStart[target + 1]!;
-			index++
-		) {
-			if (ir.op[index] !== Op.Phi) break;
-			phis.push(index);
-		}
+		for (; ir.op[index] === Op.Phi; index++) phis.push(index);
 		return phis;
 	};
 
+	/** The blocks whose operations were evaluated. */
+	const visited = new Uint8Array(ir.blocks);
+	/** Where one pass over the blocks in order is. Those that turn out to run after that wait. */
+	let next = 0;
 	const blockWork: Array<number> = [];
 	const valueWork: Array<number> = [];
 	const lower = (index: number, nextState: number, nextValue?: ConstantValue) => {
-		if (state[index] === BOTTOM) return;
-		if (nextState === CONSTANT && state[index] === CONSTANT) {
+		const before = state[index];
+		if (before === BOTTOM) return;
+		if (nextState === CONSTANT && before === CONSTANT) {
 			if (sameValue(value[index], nextValue)) return;
 			nextState = BOTTOM;
 		}
-		if (nextState === state[index]) return;
+		if (nextState === before) return;
 		state[index] = nextState;
 		value[index] = nextValue;
-		valueWork.push(index);
+		// What reads a value comes after it, so nothing has read one that gets its first state
+		// on the pass in order, or a phi of a block that is still to come.
+		const isRead =
+			ir.op[index] === Op.Phi
+				? visited[block[index]!] === 1
+				: before !== TOP || next === ir.blocks;
+		if (isRead) valueWork.push(index);
 	};
 	// What an operation gives on every path settles what a constant operand would.
 	const lowerByKinds = (index: number) => {
@@ -131,7 +139,7 @@ export function propagateConstants(
 	const reach = (target: number) => {
 		if (executable[target] === 1) return;
 		executable[target] = 1;
-		blockWork.push(target);
+		if (target < next) blockWork.push(target);
 	};
 	/**
 	 * Lowers a phi by one input, once its jump can run and whenever the input is lowered
@@ -274,25 +282,30 @@ export function propagateConstants(
 		}
 	};
 
+	const visit = (current: number) => {
+		visited[current] = 1;
+		for (
+			let index = ir.blockStart[current]!;
+			index < ir.blockStart[current + 1]!;
+			index++
+		)
+			evaluate(index);
+	};
+
 	executable[0] = 1;
-	blockWork.push(0);
+	while (next < ir.blocks) {
+		const current = next++;
+		if (executable[current] === 1) visit(current);
+	}
 	while (blockWork.length > 0 || valueWork.length > 0) {
-		while (blockWork.length > 0) {
-			const current = blockWork.pop()!;
-			for (
-				let index = ir.blockStart[current]!;
-				index < ir.blockStart[current + 1]!;
-				index++
-			)
-				evaluate(index);
-		}
+		while (blockWork.length > 0) visit(blockWork.pop()!);
 		while (valueWork.length > 0 && blockWork.length === 0) {
 			const changed = valueWork.pop()!;
 			const { userStart, users } = analysis.uses;
 			let isPassed = false;
 			for (let use = userStart[changed]!; use < userStart[changed + 1]!; use++) {
 				const user = users[use]!;
-				if (executable[block[user]!] === 0) continue;
+				if (visited[block[user]!] === 0) continue;
 				// A jump that passes much would be gone through again for each of its values.
 				if (ir.op[user] === Op.Jump && ir.c[user]! > SHORT_LIST) isPassed = true;
 				else evaluate(user);
@@ -300,8 +313,7 @@ export function propagateConstants(
 			if (!isPassed) continue;
 			const { takerStart, takers, takerJumps } = analysis.takers;
 			for (let entry = takerStart[changed]!; entry < takerStart[changed + 1]!; entry++)
-				if (executable[block[takerJumps[entry]!]!] === 1)
-					receive(takers[entry]!, changed);
+				if (visited[block[takerJumps[entry]!]!] === 1) receive(takers[entry]!, changed);
 		}
 	}
 
@@ -343,7 +355,7 @@ function rewrite(
 	state: Uint8Array,
 	value: ReadonlyArray<ConstantValue>,
 	executable: Uint8Array,
-	phisOf: (target: number) => Array<number>,
+	phisOf: (target: number) => ReadonlyArray<number>,
 ): FamilyIr {
 	const { ir, blockOf: block } = analysis;
 	const reachable = (index: number) => executable[block[index]!] === 1;
@@ -381,7 +393,7 @@ function rewrite(
 	}
 
 	// A phi whose reachable inputs are one value besides itself forwards to it.
-	for (let changed = true; changed;) {
+	for (let changed = hasFamilyFlag(ir, FamilyFlag.phis); changed;) {
 		changed = false;
 		for (let target = 0; target < ir.blocks; target++) {
 			if (executable[target] === 0) continue;

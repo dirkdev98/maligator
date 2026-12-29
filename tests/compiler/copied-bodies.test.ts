@@ -304,6 +304,9 @@ export function use(enabled, y) { const p = { z: 1 }; update(p, enabled, y); ret
 		}
 	}
 
+	/** Constants need the uses of every value where they go through a loop, record or not. */
+	const usesAsked = "for (let at = 0; at < 2; at++) start += at;";
+
 	test.each<readonly [string, source: string, scalar: string]>([
 		[
 			"copied",
@@ -312,8 +315,8 @@ export function use(enabled, y) { const p = { z: 1 }; update(p, enabled, y); ret
 		],
 		[
 			"handed on where nothing runs",
-			"export function use(start, end, log) { UNRELATED const p = { start }; p.start = end; if (false) log(p); return p.start }",
-			"export function use(start, end, log) { UNRELATED if (false) log(end); return end }",
+			`export function use(start, end, log) { ${usesAsked} UNRELATED const p = { start }; p.start = end; if (false) log(p); return p.start }`,
+			`export function use(start, end, log) { ${usesAsked} UNRELATED if (false) log(end); return end }`,
 		],
 	])(
 		"a record that is %s costs the same work however long its function is",
