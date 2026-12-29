@@ -95,6 +95,12 @@ record(
 	"indexKey",
 	`${warm({ 0: "zero" }, "0")},${warm([1, 2], "1")},${warm([1, 2], "2")}`,
 );
+const defaultArray = new Array(1_024);
+record("arrayHoleBeforePrototypeDefine", warm(defaultArray, 511));
+Object.defineProperty(Array.prototype, "511", { value: 3, configurable: true });
+record("arrayHoleAfterPrototypeDefine", warm(defaultArray, 511));
+delete Array.prototype[511];
+record("arrayHoleAfterPrototypeDelete", warm(defaultArray, 511));
 const symbol = Symbol("tag");
 record("symbolKey", `${warm({ [symbol]: 1 }, symbol)},${warm({}, symbol)}`);
 

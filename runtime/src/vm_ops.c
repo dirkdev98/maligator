@@ -2618,6 +2618,11 @@ __attribute__((noinline)) void mal_vm_stub_note(MalVm *vm, const MalObject *obje
 }
 
 MalValue mal_vm_in_operator(MalVm *vm, MalValue left, MalValue right) {
+    if (mal_value_is_int32(left) && mal_value_to_i32(left) >= 0 && mal_value_is_array_object(right)) {
+        MalStubAnswer answer = mal_vm_array_index_presence(
+            mal_value_to_array_object(right), (u32) mal_value_to_i32(left));
+        if (answer != MAL_STUB_UNKNOWN) return mal_value_new_boolean(answer == MAL_STUB_OWN);
+    }
     if (!mal_value_is_object(right)) {
         mal_error_throw_in(vm, left, right);
         return mal_value_new_undefined();
@@ -3450,6 +3455,12 @@ bool mal_vm_has_property(MalVm *vm, MalValue object_value, MalKey key) {
     // A proxy routes [[HasProperty]] through its handler trap (or its target).
     if (mal_value_is_proxy_object(object_value)) {
         return mal_proxy_traps.has(vm, mal_value_to_proxy_object(object_value), key);
+    }
+
+    if (key.kind == MAL_KEY_INDEX && mal_value_is_array_object(object_value)) {
+        MalStubAnswer answer = mal_vm_array_index_presence(
+            mal_value_to_array_object(object_value), mal_key_index_value(key));
+        if (answer != MAL_STUB_UNKNOWN) return answer == MAL_STUB_OWN;
     }
 
     MalValue synthetic;

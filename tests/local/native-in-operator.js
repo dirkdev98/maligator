@@ -55,6 +55,25 @@ const trapped = new Proxy(
 expectValue(has("virtual", trapped), true, "a proxy trap answers");
 expectValue(has("own", trapped), false, "a proxy trap denies");
 
+const holey = [, undefined, 0];
+expectValue(has(0, holey), false, "a hole is absent");
+expectValue(has(1, holey), true, "stored undefined is present");
+expectValue(has(2, holey), true, "stored zero is present");
+expectValue(Reflect.has(holey, "3"), false, "a canonical string past the end is absent");
+holey[-1] = "named";
+expectValue(has(-1, holey), true, "a negative integer uses a named property");
+let inheritedGetterCalls = 0;
+Object.setPrototypeOf(holey, {
+	get 0() {
+		inheritedGetterCalls++;
+		return 5;
+	},
+});
+expectValue(has(0, holey), true, "an inherited index fills a hole");
+expectValue(inheritedGetterCalls, 0, "membership does not call an inherited getter");
+holey[1 << 20] = 4;
+expectValue(has(1 << 20, holey), true, "a sparse own index is present");
+
 let threw = false;
 try {
 	has("own", "not an object");

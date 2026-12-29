@@ -1989,6 +1989,13 @@ static inline MalArrayObject *mal_vm_as_array(MalValue v) {
 __attribute__((noinline)) bool mal_vm_array_try_get_absent_index(
     const MalArrayObject *arr, MalValue *out);
 
+/** Dense indices have their own membership even when the stored value is undefined. */
+static inline MalStubAnswer mal_vm_array_index_presence(const MalArrayObject *array, u32 index) {
+    if (mal_array_object_dense_has(array, index)) return MAL_STUB_OWN;
+    MalValue absent;
+    return mal_vm_array_try_get_absent_index(array, &absent) ? MAL_STUB_ABSENT : MAL_STUB_UNKNOWN;
+}
+
 /** `index` must be an ECMAScript Array index, which excludes UINT32_MAX. */
 static inline __attribute__((always_inline)) bool mal_vm_array_try_get_proven_index(
     const MalArrayObject *arr, u32 index, MalValue *out
