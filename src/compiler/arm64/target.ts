@@ -1,3 +1,4 @@
+import { KEPT_REGISTERS } from "../abi.ts";
 import {
 	DEFINITION_SECTION,
 	DEFINITION_SEGMENT,
@@ -22,11 +23,11 @@ type Format = ObjectFormat<MachineFunction<Relocation>>;
  * x18, which macOS reserves, or to d0-d7 and d28-d31.
  */
 const registers = {
-	general: registerPool([8, 12, 13, 14, 15], [20, 21, 22, 23, 24, 25, 26, 27, 28]),
-	double: registerPool(
-		[16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
-		[8, 9, 10, 11, 12, 13, 14, 15],
+	general: registerPool(
+		KEPT_REGISTERS.arm64.general,
+		[20, 21, 22, 23, 24, 25, 26, 27, 28],
 	),
+	double: registerPool(KEPT_REGISTERS.arm64.double, [8, 9, 10, 11, 12, 13, 14, 15]),
 };
 
 const elf: Format = {

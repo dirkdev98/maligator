@@ -1,3 +1,4 @@
+import { KEPT_REGISTERS, keptDoubles } from "../../src/compiler/abi.ts";
 import type { Disassembly } from "./x64-disassembler.ts";
 
 export const CALLEE_SAVED = ["rbx", "rbp", "r12", "r13", "r14", "r15"];
@@ -102,6 +103,12 @@ const LOST_IN_CALLS = [...REGISTERS].filter(
 		register !== "rsp" && !CALLEE_SAVED.includes(register) && !RETURNED.has(register),
 );
 
+const PRESERVED_DOUBLES = new Set(KEPT_REGISTERS.x64.double.map((reg) => `xmm${reg}`));
+const LOST_EXCEPT_DOUBLES = LOST_IN_CALLS.filter((reg) => !PRESERVED_DOUBLES.has(reg));
+
+const clobbers = (symbol: string | undefined) =>
+	symbol !== undefined && keptDoubles(`_${symbol}`) ? LOST_EXCEPT_DOUBLES : LOST_IN_CALLS;
+
 /** The registers a memory operand's address is made of. */
 const addressRegisters = (operand: string) =>
 	(/\[(.*)\]/.exec(operand)?.[1] ?? "")
@@ -167,33 +174,45 @@ const leaveBody = (state: AbstractState) => {
 		if (value === `kept ${register}`) state.registers.set(register, OWN);
 };
 
-/**
- * The registers that the body at `start` writes when it calls nothing and is one piece, so
- * that its caller keeps the others and has a result in any it likes.
- */
-const leafWrites = (
+/** Registers written on the paths that can return to a shared body's caller. */
+const sharedWrites = (
 	instructions: Disassembly["instructions"],
 	start: number,
-): ReadonlySet<string> | undefined => {
+	symbols: ReadonlyMap<number, string>,
+): { written: ReadonlySet<string>; calls: boolean } | undefined => {
 	const end = instructions.findIndex(
 		({ mnemonic }, index) => index >= start && mnemonic === "ret",
 	);
+	if (end < 0) return undefined;
 	const body = instructions.slice(start, end);
 	const isWithin = (target: number) =>
-		target >= body[0]!.offset && target <= instructions[end]!.offset;
-	const leaves = body.some(
-		({ mnemonic, target }) =>
-			mnemonic === "call" || (target !== undefined && !isWithin(target)),
-	);
-	if (leaves) return undefined;
+		target >= instructions[start]!.offset && target <= instructions[end]!.offset;
 	const written = new Set<string>();
-	for (const { mnemonic, operands } of body) {
+	let calls = false;
+	for (let index = 0; index < body.length; index++) {
+		const { mnemonic, operands, target, offset } = body[index]!;
+		if (mnemonic === "call") {
+			const symbol = symbols.get(offset);
+			if (symbol === undefined) return undefined;
+			calls = true;
+			clobbers(symbol).forEach((reg) => written.add(reg));
+			RETURNED.forEach((reg) => written.add(reg));
+			continue;
+		}
+		if (target !== undefined && !isWithin(target)) {
+			// A shared miss can discard its return address and leave the function.
+			// Other edges out may reach code we have not visited.
+			if (mnemonic !== "jmp") return undefined;
+			const previous = body[index - 1];
+			if (previous?.mnemonic !== "add" || previous.operands.join(",") !== "rsp,0x8")
+				return undefined;
+		}
 		const register = REGISTER.get(operands[0] ?? "");
 		if (register !== undefined && !COMPARES.has(mnemonic)) written.add(register);
 		if (operands.length <= 1)
 			IMPLICIT[mnemonic]?.writes.forEach((name) => written.add(name));
 	}
-	return written;
+	return { written, calls };
 };
 
 const wordOf = (offset: number) => offset - (((offset % 8) + 8) % 8);
@@ -208,8 +227,8 @@ const wordOf = (offset: number) => offset - (((offset % 8) + 8) % 8);
  */
 export function walkPaths(read: Disassembly) {
 	const instructions = read.instructions;
-	const symbolCalls = new Set(
-		read.relocations.get(".text")?.map(({ offset }) => offset - 1),
+	const symbolCalls = new Map(
+		read.relocations.get(".text")?.map(({ offset, symbol }) => [offset - 1, symbol]),
 	);
 	const indexOf = new Map(
 		instructions.map((instruction, index) => [instruction.offset, index]),
@@ -351,14 +370,26 @@ export function walkPaths(read: Disassembly) {
 					if (state.registers.get(register) === OWN)
 						body.registers.set(register, `kept ${register}`);
 				flow(instruction.target, body);
-				const written = leafWrites(instructions, indexOf.get(instruction.target)!);
-				if (written === undefined)
-					LOST_IN_CALLS.forEach((register) => state.registers.set(register, LOST));
-				for (const register of written ?? RETURNED) state.registers.set(register, OWN);
+				const writes = sharedWrites(
+					instructions,
+					indexOf.get(instruction.target)!,
+					symbolCalls,
+				);
+				if (writes === undefined || writes.calls) {
+					// The body calculates its role results freshly. An external call
+					// overwrites its modelled clobbers before the body returns.
+					for (const register of writes?.written ?? LOST_IN_CALLS)
+						state.registers.set(register, LOST);
+					for (const register of RETURNED) state.registers.set(register, OWN);
+				} else {
+					for (const register of writes.written) state.registers.set(register, OWN);
+				}
 			} else if (mnemonic === "call") {
 				if (instruction.target === undefined) readOperand(first);
 				calls.set(offset, state.rsp);
-				LOST_IN_CALLS.forEach((register) => state.registers.set(register, LOST));
+				clobbers(symbolCalls.get(offset)).forEach((register) =>
+					state.registers.set(register, LOST),
+				);
 				for (const register of RETURNED) state.registers.set(register, OWN);
 			} else if (mnemonic === "push") {
 				state.rsp -= 8;

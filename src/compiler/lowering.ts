@@ -86,6 +86,9 @@ import {
 	CONSTRUCTOR_FRAME,
 	HeapType,
 	HELPERS,
+	KEEP_DOUBLE,
+	KEEP_GENERAL,
+	keptEntry,
 	INT32_CLASS,
 	KEY_SIZE,
 	ITERATOR_RECORD_WORDS,
@@ -215,6 +218,7 @@ import {
 	literalCodeUnit,
 	mayThrow,
 	Op,
+	OP_NAMES,
 	furtherFields,
 	returnedFields,
 	SIGNATURE_REGISTERS,
@@ -251,6 +255,7 @@ import {
 	DOUBLE_BASE,
 	IN_SLOT,
 	lostInCalls,
+	CallClass,
 	NO_LOCATION,
 } from "./regalloc.ts";
 import type { AllocationMode, RegisterFile } from "./regalloc.ts";
@@ -555,8 +560,8 @@ interface Plan {
 	readonly rep: Uint8Array;
 	/** Per value: a general register, `DOUBLE_BASE` + a double register, or a sentinel. */
 	readonly location: Int16Array;
-	/** Per operation: 1 when the values live across it are placed for a call by its code. */
-	readonly calls: Uint8Array;
+	/** Volatile register classes still live when an operation calls out. */
+	readonly volatileAcross: Uint8Array;
 	/**
 	 * Per block: 1 when a value is live into it that the first version speculates on or knows
 	 * more about, so that a version which found otherwise needs code of its own there.
@@ -859,7 +864,7 @@ function registerClasses(body: Body, rep: Uint8Array, alloc: Allocator): Uint8Ar
 	return classes;
 }
 
-function mayCalls(
+function callClasses(
 	analysis: FamilyAnalysis,
 	types: Uint8Array,
 	int32: Uint8Array,
@@ -867,12 +872,44 @@ function mayCalls(
 	alloc: Allocator,
 ): Uint8Array {
 	const { ir } = analysis;
-	const mayCall = alloc.uint8(ir.length);
+	const classes = alloc.uint8(ir.length);
 	let index = 0;
 	const kindsOf = (value: number) => kindsAt(analysis, types, value, index);
 	for (; index < ir.length; index++)
-		mayCall[index] = mayCallAt(ir, index, kindsOf, int32, guesses) ? 1 : 0;
-	return mayCall;
+		classes[index] = callClassAt(ir, index, kindsOf, int32, guesses);
+	return classes;
+}
+
+/** Sweep the crossings in the final homes, independently of the call classification. */
+function volatileAcross(
+	live: Liveness,
+	location: Int16Array,
+	registers: RegisterFile,
+	alloc: Allocator,
+): Uint8Array {
+	const count = location.length;
+	const general = alloc.int32(count + 1);
+	const double = alloc.int32(count + 1);
+	const { rangeIndex, ranges } = live;
+	for (let value = 0; value < count; value++) {
+		const at = location[value]!;
+		if (!lostInCalls(registers, at)) continue;
+		const crossing = at >= DOUBLE_BASE ? double : general;
+		for (let range = rangeIndex[value]!; range < rangeIndex[value + 1]!; range += 2) {
+			crossing[(ranges[range]! + 1) >>> 1]!++;
+			crossing[(ranges[range + 1]! + 1) >>> 1]!--;
+		}
+	}
+	const kept = alloc.uint8(count);
+	let liveGeneral = 0;
+	let liveDouble = 0;
+	for (let index = 0; index < count; index++) {
+		liveGeneral += general[index]!;
+		liveDouble += double[index]!;
+		kept[index] =
+			(liveGeneral > 0 ? KEEP_GENERAL : 0) | (liveDouble > 0 ? KEEP_DOUBLE : 0);
+	}
+	return kept;
 }
 
 /**
@@ -993,9 +1030,17 @@ function planVersions(
 	const live = analysis.liveness;
 	const liveInto = (marks: Uint8Array) =>
 		markedLiveIn(ir, live, analysis.blockOf, marks, alloc);
-	// Values live across an operation that calls in either version keep a
-	// callee-saved register in both; only the doubles version's `%` adds calls.
-	const calls = mayCalls(analysis, types, speculates ? none : integers, true, alloc);
+	// The first two versions share homes for values whose representation agrees.
+	// Constrain those homes for the more demanding version.
+	const calls = callClasses(
+		analysis,
+		types,
+		speculates ? (certain?.values ?? none) : integers,
+		true,
+		alloc,
+	);
+	const crossing = (location: Int16Array) =>
+		volatileAcross(live, location, registers, alloc);
 	const allocation = allocate(
 		ir,
 		live,
@@ -1014,7 +1059,7 @@ function planVersions(
 		wrapped,
 		rep: firstRep,
 		location: allocation.location,
-		calls,
+		volatileAcross: crossing(allocation.location),
 	};
 	let doubles: Plan | undefined;
 	if (shadowClass && marked) {
@@ -1032,7 +1077,7 @@ function planVersions(
 			wrapped: none,
 			rep: doublesRep,
 			location,
-			calls,
+			volatileAcross: crossing(location),
 			apart: liveInto(marked),
 		};
 	}
@@ -1056,7 +1101,7 @@ function planVersions(
 			)
 				guessed[value] = 1;
 		}
-		const ownCalls = mayCalls(analysis, genericTypes, none, false, alloc);
+		const ownCalls = callClasses(analysis, genericTypes, none, false, alloc);
 		const own = allocate(
 			ir,
 			live,
@@ -1077,7 +1122,7 @@ function planVersions(
 			wrapped: none,
 			rep,
 			location: own.location,
-			calls: ownCalls,
+			volatileAcross: crossing(own.location),
 			apart: liveInto(guessed),
 		};
 	}
@@ -1097,38 +1142,79 @@ function comparesWords(left: number, right: number): boolean {
 	return (left & right & (Type.number | Type.string | Type.bigint)) === 0;
 }
 
+function elementCall(object: number, key: number): CallClass {
+	return (object & Type.object) !== 0 && (key & Type.number) !== 0
+		? CallClass.miss
+		: CallClass.call;
+}
+
+function conversionCall(kinds: number, inline: number): CallClass {
+	return kinds === inline
+		? CallClass.none
+		: (kinds & inline) !== 0
+			? CallClass.miss
+			: CallClass.call;
+}
+
 /**
- * Whether an operation's code, fast or slow path, can call a helper, in a version that
- * guesses or in the one that doesn't.
+ * How the code of an operation calls helpers, in a version that guesses or in the one that
+ * doesn't. A miss is worth its preserving entry only where the inline path is the expected
+ * one. Unknown code counts as a call.
  */
-function mayCallAt(
+function callClassAt(
 	ir: FamilyIr,
 	index: number,
 	kindsOf: (value: number) => number,
 	integers: Uint8Array,
 	guesses: boolean,
-): boolean {
-	const number = (value: number) => kindsOf(value) === Type.number;
+): CallClass {
+	const { none, miss, call } = CallClass;
+	const op = ir.op[index]!;
 	const a = ir.a[index]!;
 	const b = ir.b[index]!;
-	if (isInt32Operator(ir.op[index]!))
-		return !int32OperandsInline(ir, index, kindsOf, integers);
-	switch (ir.op[index]) {
+	if (isInt32Operator(op)) {
+		if (int32OperandsInline(ir, index, kindsOf, integers)) return none;
+		if (
+			!isConstant(ir.op[a]!) &&
+			integers[a] === Integer.none &&
+			(kindsOf(a) & Type.number) === 0
+		)
+			return call;
+		return op === Op.BitNot ||
+			isConstant(ir.op[b]!) ||
+			integers[b] !== Integer.none ||
+			(kindsOf(b) & Type.number) !== 0
+			? miss
+			: call;
+	}
+	switch (op) {
+		case Op.ViewRead:
+		case Op.ViewWrite:
+			return guesses
+				? miss
+				: elementCall(kindsOf(ir.operands[b]!), kindsOf(ir.operands[b + 1]!));
 		case Op.GetElement:
-		case Op.GetNamed:
+		case Op.SetElement:
+		case Op.SetElementSloppy:
+			return elementCall(kindsOf(a), kindsOf(b));
+		case Op.FieldRead:
+		case Op.LengthRead:
+			if (guesses) return none;
+			return (kindsOf(a) & Type.object) !== 0 ? miss : call;
+		case Op.GetNamed: {
+			const receiver = kindsOf(a);
+			const inline = ir.names[b] === "length" ? Type.object | Type.string : Type.object;
+			return (receiver & inline) !== 0 ? miss : call;
+		}
+		case Op.SetNamed:
+		case Op.SetNamedSloppy:
+			return (kindsOf(a) & Type.object) !== 0 ? miss : call;
 		case Op.CallMethod:
 		case Op.Runtime:
-			return true;
-		// A load where the shape was tested, and the plain read without that.
-		case Op.FieldRead:
-			return !guesses;
-		case Op.ViewRead:
-			// Reads through the runtime when it misses, and leaves with what is live after that.
-			return true;
+			return call;
 	}
-	// The exits of the other integer operations compute their result inline.
-	if (integers[index] !== Integer.none && ir.op[index] !== Op.BuiltinCall) return false;
-	switch (ir.op[index]) {
+	if (integers[index] !== Integer.none && op !== Op.BuiltinCall) return none;
+	switch (op) {
 		case Op.Phi:
 		case Op.Number:
 		case Op.Boolean:
@@ -1158,16 +1244,32 @@ function mayCallAt(
 		case Op.SiteShape:
 		case Op.FieldSlot:
 		case Op.Fields:
-			return false;
 		case Op.ModuleInitialize:
-			return false;
-		// An empty cell throws, so only a handler still needs a value after that call.
+			return none;
+		// An empty cell throws. Only a handler still needs a value after that call.
 		case Op.ModuleAssign:
-			return ir.constants[ir.a[ir.operands[b]!]!]! >= 0 && ir.op[index + 1] === Op.Check;
+			return ir.constants[ir.a[ir.operands[b]!]!]! >= 0 && ir.op[index + 1] === Op.Check
+				? call
+				: none;
 		case Op.ModuleRead:
-			return ir.c[index]! >= 0 && ir.op[index + 1] === Op.Check;
+			return ir.c[index]! >= 0 && ir.op[index + 1] === Op.Check ? call : none;
+		case Op.String:
+		case Op.UnitEq:
+		case Op.UnitNe:
+			return miss;
+		case Op.CodeUnit:
+			return (kindsOf(a) & Type.string) !== 0 && (kindsOf(b) & Type.number) !== 0
+				? miss
+				: call;
+		case Op.PresentElement:
+			return elementCall(kindsOf(a), kindsOf(b));
+		case Op.PropertyKey:
+			return (kindsOf(b) & Type.number) !== 0 &&
+				(kindsOf(a) & ~(Type.null | Type.undefined)) !== 0
+				? miss
+				: call;
 		case Op.ToString:
-			return kindsOf(a) !== Type.string;
+			return conversionCall(kindsOf(a), Type.string);
 		case Op.Add:
 		case Op.Sub:
 		case Op.Mul:
@@ -1176,41 +1278,59 @@ function mayCallAt(
 		case Op.Le:
 		case Op.Gt:
 		case Op.Ge:
-			return !(number(a) && number(b));
 		case Op.Eq:
-		case Op.Ne:
-			return !(
-				(number(a) && number(b)) ||
-				equalityImmediate(ir.op[a]!, false) ||
-				equalityImmediate(ir.op[b]!, false)
-			);
+		case Op.Ne: {
+			const left = kindsOf(a);
+			const right = kindsOf(b);
+			if (left === Type.number && right === Type.number) return none;
+			if (
+				(op === Op.Eq || op === Op.Ne) &&
+				(equalityImmediate(ir.op[a]!, false) || equalityImmediate(ir.op[b]!, false))
+			)
+				return none;
+			return (left & right & Type.number) !== 0 ? miss : call;
+		}
+		case Op.Mod:
+			return (kindsOf(a) & kindsOf(b) & Type.number) !== 0 ? miss : call;
 		case Op.StrictEq:
-		case Op.StrictNe:
-			return !(
-				number(a) ||
-				number(b) ||
+		case Op.StrictNe: {
+			const left = kindsOf(a);
+			const right = kindsOf(b);
+			if (
+				left === Type.number ||
+				right === Type.number ||
 				equalityImmediate(ir.op[a]!, true) ||
 				equalityImmediate(ir.op[b]!, true) ||
-				comparesWords(kindsOf(a), kindsOf(b))
-			);
+				comparesWords(left, right)
+			)
+				return none;
+			return left === Type.bigint && right === Type.bigint ? call : miss;
+		}
 		case Op.Neg:
 		case Op.ToNumber:
-			return !number(a);
-		case Op.BuiltinCall:
+			return conversionCall(kindsOf(a), Type.number);
+		case Op.BuiltinCall: {
+			const first = ir.operands[b]!;
 			switch (BUILTINS[a]!.owner) {
 				case "Array":
-					return true;
+					return call;
 				case "Number":
-					return false;
+					return none;
 				case GLOBAL_FUNCTIONS:
-					return kindsOf(ir.operands[b]!) !== Type.string;
-				default:
-					return !ir.operands
-						.subarray(b, b + ir.c[index]!)
-						.every((value) => number(value));
+					return conversionCall(kindsOf(first), Type.string);
+				default: {
+					let ready: CallClass = none;
+					for (let operand = b; operand < b + ir.c[index]!; operand++) {
+						const type = kindsOf(ir.operands[operand]!);
+						if ((type & Type.number) === 0) return call;
+						if (type !== Type.number) ready = miss;
+					}
+					return ready;
+				}
 			}
+		}
 		default:
-			return true;
+			return call;
 	}
 }
 
@@ -1321,8 +1441,8 @@ function planFunction(
 	// arguments a call or helper reads from memory, the saved entry registers, two words a
 	// `MathCall` fallback keeps its receiver and method in, the isolate's state block
 	// of the family when it has one, destructuring outputs and iterator records, the address of
-	// a module's cells between two accesses, the callee-saved registers, the caller-saved
-	// ones a loop poll keeps, a word per loop proof, the slots of values, then the frame
+	// a module's cells between two accesses, the callee-saved registers, a word per loop
+	// proof, the slots of values, then the frame
 	// record right below the frame pointer.
 	let vectorBytes = 0;
 	let callsCompiled = false;
@@ -1430,20 +1550,10 @@ function planFunction(
 			if (ir.c[last]! <= block) loopHeader[ir.c[last]!] = 1;
 		}
 	}
-	// A poll's helper call clobbers the caller-saved registers, so it saves those
-	// holding a value live across it, each in its own word of the frame, where the
-	// collector's conservative scan sees it.
-	const pollSlot = new Map<number, number>();
-	if (loopHeader.includes(1))
-		for (const plan of [first, doubles, generic])
-			for (const at of plan?.location ?? [])
-				if (lostInCalls(target.registers, at) && !pollSlot.has(at))
-					pollSlot.set(at, pollSlot.size);
 	const cellsSlot = regionBase + regionBytes;
 	const saveBase = cellsSlot + (cellsAgain.size > 0 ? 8 : 0);
-	const pollBase = saveBase + (savedGeneral.length + savedDouble.length) * 8;
+	const proofBase = saveBase + (savedGeneral.length + savedDouble.length) * 8;
 	const { loopChecks } = analysis;
-	const proofBase = pollBase + pollSlot.size * 8;
 	const slotBase = proofBase + loopChecks.count * 8;
 	// A parameter that comes in a register is put in its slot at the entry.
 	const slots = assignSlots(
@@ -1532,11 +1642,9 @@ function planFunction(
 		savedGeneral,
 		savedDouble,
 		loopHeader,
-		pollSlot,
 		cellsAgain,
 		cellsSlot,
 		saveBase,
-		pollBase,
 		loopChecks,
 		proofBase,
 		slots,
@@ -1637,11 +1745,9 @@ function encode<Relocation>(
 		savedGeneral,
 		savedDouble,
 		loopHeader,
-		pollSlot,
 		cellsAgain,
 		cellsSlot,
 		saveBase,
-		pollBase,
 		loopChecks,
 		proofBase,
 		slots,
@@ -1804,39 +1910,52 @@ function encode<Relocation>(
 			throw new Error(`${ir.name}: v${site} has no exception to ${as}`);
 		unanswered = undefined;
 	};
-	/**
-	 * Refuses a call by an operation that `mayCallAt` said makes none: a value that is live
-	 * after it may be in a register that the call overwrites.
-	 */
-	const requirePlaced = (symbol: string, exit: Exit) => {
-		const goesOn = exit.answer !== "leave" || ir.op[site + 1] === Op.Check;
-		if (goesOn && current.calls[site] === 0)
+	const needsKept = (exit: Exit) =>
+		exit.answer !== "leave" || ir.op[site + 1] === Op.Check
+			? current.volatileAcross[site]!
+			: 0;
+	const requireEntry = (symbol: string, kept: number, preserving: boolean) => {
+		if (kept === 0) return symbol;
+		const entry = preserving ? keptEntry(symbol, kept) : undefined;
+		if (entry === undefined)
 			throw new Error(
-				`${ir.name}: v${site} has no values placed for a call of ${symbol}`,
+				`${ir.name}: v${site} (${OP_NAMES[ir.op[site]!]}) calls ${symbol} with live volatile registers`,
 			);
+		return entry;
 	};
 	/** What an exit asks before the call of `symbol`. */
-	const beginExit = (symbol: string, from: ExitSite = {}): TakenExit => {
+	const beginExit = (
+		symbol: string,
+		from: ExitSite = {},
+		preserving = false,
+		reused = 0,
+	): TakenExit => {
 		requireAnswered();
 		const exit = exitOf(symbol, { ir, index: site });
-		if (from.taker === undefined) requirePlaced(symbol, exit);
+		const kept =
+			from.taker === undefined
+				? needsKept(exit)
+				: typeof from.taker === "object"
+					? KEEP_DOUBLE
+					: 0;
+		const entry = requireEntry(symbol, kept | reused, preserving);
 		const read = exitRead(ir, from.taker ?? site, symbol, exit, leavePoll >= 0);
 		if (exit.traces) {
 			if (from.taker === "end") hideFrame();
 			else storePosition();
 		}
 		if (publishesRoots(exit)) publishRoots(read, from);
-		return { symbol, exit };
+		return { symbol: entry, exit };
 	};
 	/** What it asks after the call. */
 	const endExit = (taken: TakenExit) => {
 		if (publishesRoots(taken.exit)) unpublishRoots();
 		if (taken.exit.answer !== "none") unanswered = taken;
 	};
-	const callHelper = (symbol: string, from?: ExitSite) => {
-		const taken = beginExit(symbol, from);
+	const callHelper = (symbol: string, from?: ExitSite, reused = 0) => {
+		const taken = beginExit(symbol, from, true, reused);
 		asm.move64(ARG0, VM);
-		asm.call(symbol);
+		asm.call(taken.symbol);
 		endExit(taken);
 	};
 	/** Leaves the block after a call that always throws. */
@@ -1880,6 +1999,7 @@ function encode<Relocation>(
 		label: asm.label(),
 		sites: 0,
 		used: false,
+		kept: 0,
 	});
 	const shared = {
 		named: sharedBody(HELPERS.getNamed),
@@ -1904,7 +2024,9 @@ function encode<Relocation>(
 		requireAnswered();
 		body.used = true;
 		const exit = exitOf(body.helper);
-		requirePlaced(body.helper, exit);
+		const kept = needsKept(exit);
+		requireEntry(body.helper, kept, true);
+		body.kept |= kept;
 		exitRead(ir, site, body.helper, exit, leavePoll >= 0);
 		if (exit.traces)
 			asm.constant32(ARG3, positionRow(inputs.positions, ir.position[site]!) + 1);
@@ -1912,21 +2034,25 @@ function encode<Relocation>(
 		else asm.callLocal(body.label);
 	};
 	/** A shared call of `helper`, whose site passed its position in ARG3 if the exit traces. */
-	const emitSharedCall = ({ label, helper }: SharedBody, passOperands: () => void) => {
+	const emitSharedCall = (
+		{ label, helper, kept }: SharedBody,
+		passOperands: () => void,
+	) => {
 		requireAnswered();
 		asm.bind(label);
 		const exit = exitOf(helper);
+		const entry = keptEntry(helper, kept)!;
 		if (exit.answer !== "leave") asm.beginShared();
 		if (exit.traces) asm.store32(ARG3, FP, FrameRecord.position);
 		passOperands();
 		asm.move64(ARG0, VM);
 		if (exit.answer === "leave") {
-			asm.call(helper);
+			asm.call(entry);
 			endExit({ symbol: helper, exit });
 			leaveWithException(exceptionExit);
 			return;
 		}
-		asm.callFromShared(helper);
+		asm.callFromShared(entry);
 		endExit({ symbol: helper, exit });
 		if (exit.answer !== "none") {
 			answer("test");
@@ -4916,55 +5042,6 @@ function encode<Relocation>(
 		parallelMove(pending);
 	};
 
-	// Live across a header's poll: a range holding the read position of the header's
-	// first operation after its phis. Headers are in position order, so each range
-	// finds the ones it covers by binary search.
-	const headers: Array<number> = [];
-	const headerReads: Array<number> = [];
-	for (let block = 0; block < ir.blocks; block++) {
-		if (loopHeader[block] !== 1) continue;
-		let after = ir.blockStart[block]!;
-		while (ir.op[after] === Op.Phi) after++;
-		headers.push(block);
-		headerReads.push(2 * after);
-	}
-	const keptByPlan = new Map<Plan, Map<number, Set<number>>>();
-	const keptAt = (plan: Plan, block: number): ReadonlySet<number> => {
-		let kept = keptByPlan.get(plan);
-		if (kept === undefined) {
-			kept = new Map();
-			for (let value = 0; value < ir.length; value++) {
-				const at = plan.location[value]!;
-				if (!lostInCalls(target.registers, at)) continue;
-				for (
-					let range = live.rangeIndex[value]!;
-					range < live.rangeIndex[value + 1]!;
-					range += 2
-				) {
-					const from = live.ranges[range]!;
-					const to = live.ranges[range + 1]!;
-					let low = 0;
-					let high = headerReads.length;
-					while (low < high) {
-						const middle = (low + high) >>> 1;
-						if (headerReads[middle]! < from) low = middle + 1;
-						else high = middle;
-					}
-					for (
-						let header = low;
-						header < headers.length && headerReads[header]! <= to;
-						header++
-					) {
-						const registers = kept.get(headers[header]!) ?? new Set<number>();
-						registers.add(at);
-						kept.set(headers[header]!, registers);
-					}
-				}
-			}
-			keptByPlan.set(plan, kept);
-		}
-		return kept.get(block) ?? new Set();
-	};
 	/**
 	 * Services a collection or termination that waits for the next function entry.
 	 * The stack pointer is the one the entry check passed, so the helper cannot throw a stack
@@ -4972,24 +5049,13 @@ function encode<Relocation>(
 	 * every handler, as `Op.Exception` sends it.
 	 */
 	const poll = (block: number) => {
-		const kept = keptAt(current, block);
 		const slow = asm.label();
 		const resume = asm.label();
 		asm.branchStackBelow(VM_ENTRY_STACK_LIMIT_OFFSET, slow);
 		asm.bind(resume);
 		later(() => {
 			asm.bind(slow);
-			for (const at of kept) {
-				const offset = pollBase + pollSlot.get(at)! * 8;
-				if (at >= DOUBLE_BASE) asm.storeFrameDouble(at - DOUBLE_BASE, offset);
-				else asm.storeFrame(at, offset);
-			}
 			callHelper(HELPERS.enter, { taker: { poll: block } });
-			for (const at of kept) {
-				const offset = pollBase + pollSlot.get(at)! * 8;
-				if (at >= DOUBLE_BASE) asm.loadFrameDouble(at - DOUBLE_BASE, offset);
-				else asm.loadFrame(at, offset);
-			}
 			leaveUnlessEntered();
 			asm.jump(resume);
 		});
@@ -7447,12 +7513,17 @@ function encode<Relocation>(
 		const separate = asm.label();
 		const made = asm.label();
 		const constructor = ir.operands[ir.b[index]!]!;
+		// If neither layout helper produces a receiver, the ordinary allocation still
+		// reads the constructor, even when it has no other use in the IR.
+		const kept = lostInCalls(target.registers, current.location[constructor]!)
+			? KEEP_GENERAL
+			: 0;
 		const layout = sites.state.get(index)!;
 		stateAddress(ARG2, layout);
 		asm.load64(TAG, ARG2, SITE_CACHE_OFFSET + CACHE_OBJECT_OFFSET);
 		asm.branchZero64(TAG, true, other);
 		readInto(ARG1, constructor);
-		callHelper(HELPERS.newInstance);
+		callHelper(HELPERS.newInstance, undefined, kept);
 		asm.branch64Constant("eq", RET, Value.empty, TAG, other);
 		asm.payload(CELL, RET);
 		// A value may pass through the register that has the result.
@@ -7471,7 +7542,7 @@ function encode<Relocation>(
 			stateAddress(ARG3, sites.state.get(defined[0] ?? last)!);
 			stateAddress(ARG4, sites.state.get(assigned[0] ?? last)!);
 			asm.constant32(ARG5, defined.length * 2 ** 16 + assigned.length);
-			callHelper(HELPERS.learnInstance);
+			callHelper(HELPERS.learnInstance, undefined, kept);
 			asm.jump(separate);
 		});
 		instance = { last, made };

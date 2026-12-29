@@ -670,6 +670,7 @@ const packSources = [
 	"pack_installers.h",
 	"pack_operation_scope.h",
 	"pack_main.c",
+	"pack_kept.h",
 	"pack_state.h",
 	"portable_executor.h",
 	"pack_dynamic.c",

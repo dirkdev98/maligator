@@ -1,3 +1,4 @@
+import { KEPT_REGISTERS, keptDoubles } from "../abi.ts";
 import type {
 	Double,
 	General,
@@ -48,21 +49,18 @@ const ARG2 = ARGS[2];
 
 const registers = {
 	general: registerPool([], [20, 21, 22, 23]),
-	double: registerPool([16, 17, 18, 19, 20, 21, 22], []),
+	double: registerPool(
+		KEPT_REGISTERS.arm64.double.slice(0, KEPT_REGISTERS.x64.double.length),
+		[],
+	),
 };
 const noRegisters = { general: registerPool([], []), double: registerPool([], []) };
 
 /** With x6 and x7, which pass arguments 7 and 8. */
 const LOST_IN_CALLS = [...ARGS, 6, 7, TAG];
-const LOST_DOUBLES = [
-	D1,
-	D2,
-	D3,
-	D4,
-	...registers.double.all,
-	roles.SLOT_DOUBLE,
-	roles.CYCLE_DOUBLE,
-];
+const SCRATCH_DOUBLES = [D1, D2, D3, D4, roles.SLOT_DOUBLE, roles.CYCLE_DOUBLE];
+
+const LOST_DOUBLES = [...SCRATCH_DOUBLES, ...registers.double.all];
 
 /** Neither zero, a value class nor an address that is mapped. */
 const GARBAGE = 0x5a5a;
@@ -348,14 +346,17 @@ class NarrowArm64Machine extends Arm64Machine {
 	}
 
 	/** AAPCS64 returns in x0, where the lowering expects nothing. */
-	#afterCall(): void {
+	#afterCall(symbol?: string): void {
 		this.move64(RET, 0);
-		this.#spoil(LOST_IN_CALLS, LOST_DOUBLES);
+		this.#spoil(
+			LOST_IN_CALLS,
+			symbol !== undefined && keptDoubles(symbol) ? SCRATCH_DOUBLES : LOST_DOUBLES,
+		);
 	}
 
 	override call(symbol: string): void {
 		super.call(symbol);
-		this.#afterCall();
+		this.#afterCall(symbol);
 	}
 
 	override callRegister(to: General): void {
@@ -365,7 +366,7 @@ class NarrowArm64Machine extends Arm64Machine {
 
 	override callFromShared(symbol: string): void {
 		super.callFromShared(symbol);
-		this.#afterCall();
+		this.#afterCall(symbol);
 	}
 
 	override branchIfFrameFits(limitOffset: number, size: number, fits: Label): void {

@@ -11,11 +11,12 @@ import type { Allocator } from "./scratch.ts";
  * throughout. Its live ranges can have holes, in which another value may hold that
  * register.
  *
- * A value live across an operation that may call keeps a callee-saved register or
- * its slot. That rule is also what keeps heap references visible to the runtime:
- * its collector scans native stacks conservatively and spills callee-saved
- * registers before it scans, so a boxed value in a callee-saved register or a
- * frame slot is a root, and one in a caller-saved register never outlives a call.
+ * A value live across a call keeps a callee-saved register or its slot. One that crosses
+ * only misses may have any register, since the site then calls an entry of the helper that
+ * saves the others. Both rules also keep heap references visible to the runtime: its
+ * collector scans native stacks conservatively and spills callee-saved registers before it
+ * scans, so a boxed value in a callee-saved register, in a frame slot or in the words that
+ * such an entry saves is a root.
  */
 
 /**
@@ -96,6 +97,13 @@ export interface Allocation {
 	readonly savedDouble: ReadonlyArray<number>;
 }
 
+/**
+ * What an operation asks of the values live across it. `miss` calls a helper only out of
+ * line, off the expected path.
+ */
+export const CallClass = { none: 0, miss: 1, call: 2 } as const;
+export type CallClass = (typeof CallClass)[keyof typeof CallClass];
+
 export interface AllocateOptions {
 	/**
 	 * Per value: the class of a second representation that needs its own location
@@ -122,7 +130,7 @@ export function allocate(
 	ir: FamilyIr,
 	live: Liveness,
 	regClass: Uint8Array,
-	mayCall: Uint8Array,
+	calls: Uint8Array,
 	registers: RegisterFile,
 	options: AllocateOptions = {},
 	alloc: Allocator = fresh,
@@ -130,19 +138,24 @@ export function allocate(
 	const count = ir.length;
 	const { end, rangeIndex, ranges, weight } = live;
 	const { shadowClass, preferred } = options;
-	// Calls before each operation, so a range's crossings are one subtraction.
+	// Prefix counts make a live range's crossings two subtractions.
 	const callsBefore = alloc.int32(count + 1);
-	for (let index = 0; index < count; index++)
-		callsBefore[index + 1] = callsBefore[index]! + mayCall[index]!;
-	const crossesCall = (value: number) => {
+	const missesBefore = alloc.int32(count + 1);
+	for (let index = 0; index < count; index++) {
+		callsBefore[index + 1] =
+			callsBefore[index]! + Number(calls[index] === CallClass.call);
+		missesBefore[index + 1] =
+			missesBefore[index]! + Number(calls[index] === CallClass.miss);
+	}
+	const crossings = (value: number): CallClass => {
+		let result: CallClass = CallClass.none;
 		for (let index = rangeIndex[value]!; index < rangeIndex[value + 1]!; index += 2) {
-			if (
-				callsBefore[Math.ceil(ranges[index + 1]! / 2)]! >
-				callsBefore[Math.ceil(ranges[index]! / 2)]!
-			)
-				return true;
+			const first = (ranges[index]! + 1) >>> 1;
+			const end = (ranges[index + 1]! + 1) >>> 1;
+			if (callsBefore[end]! > callsBefore[first]!) return CallClass.call;
+			if (missesBefore[end]! > missesBefore[first]!) result = CallClass.miss;
 		}
-		return false;
+		return result;
 	};
 
 	// Items are values below `count` and their shadows from `count` up.
@@ -243,10 +256,12 @@ export function allocate(
 			(shadowClass?.[value] ?? RegClass.none) === RegClass.none
 		)
 			continue;
-		if (!crossesCall(value)) continue;
-		crosses[value] = 1;
-		groupCalls[group(value)] = 1;
-		groupCalls[group(count + value)] = 1;
+		const call = crossings(value);
+		crosses[value] = call;
+		const home = group(value);
+		const shadowHome = group(count + value);
+		if (call > groupCalls[home]!) groupCalls[home] = call;
+		if (call > groupCalls[shadowHome]!) groupCalls[shadowHome] = call;
 	}
 
 	// The items holding each register, per class. Items share a register when their
@@ -284,8 +299,11 @@ export function allocate(
 		const heap = held[register];
 		return heap === undefined || conflicts(heap, value, false, false) === 0;
 	};
-	const assign = (item: number, kind: number, calls: boolean) => {
+	/** The kept registers in use, per class: the entry saves them already. */
+	const saved = [0, 0, 0];
+	const assign = (item: number, kind: number, crossing: CallClass) => {
 		const value = valueOf(item);
+		const calls = crossing === CallClass.call;
 		const held = holders[kind]!;
 		const pool = kind === RegClass.double ? registers.double : registers.general;
 		const allowed = calls ? pool.keptMask : pool.allMask;
@@ -312,9 +330,19 @@ export function allocate(
 		}
 		const candidates = calls
 			? pool.kept
-			: groupCalls[home] === 1 && ir.op[value] === Op.Phi
+			: groupCalls[home] === CallClass.call && ir.op[value] === Op.Phi
 				? pool.keptFirst
 				: pool.all;
+		// Saving a register once per call of the function is cheaper than at every miss, and
+		// one that is saved already costs nothing.
+		if (chosen < 0 && crossing === CallClass.miss) {
+			for (const register of pool.kept) {
+				if (((saved[kind]! >>> register) & 1) !== 0 && isFree(held, register, value)) {
+					chosen = register;
+					break;
+				}
+			}
+		}
 		if (chosen < 0) {
 			for (const register of candidates) {
 				if (isFree(held, register, value)) {
@@ -352,6 +380,7 @@ export function allocate(
 				ranges[unexpired[value]!]!,
 				item,
 			);
+			saved[kind]! |= (1 << chosen) & pool.keptMask;
 			const at = kind === RegClass.double ? DOUBLE_BASE + chosen : chosen;
 			setPlace(item, at);
 			if (groupPlace[home]! < 0) groupPlace[home] = at;
@@ -366,9 +395,9 @@ export function allocate(
 			if (kind === RegClass.none && second === RegClass.none) continue;
 			if (options.inMemory?.(value) === true) continue;
 			position = 2 * value + 1;
-			const calls = crosses[value] === 1;
-			if (kind !== RegClass.none) assign(value, kind, calls);
-			if (second !== RegClass.none) assign(count + value, second, calls);
+			const crossing = crosses[value] as CallClass;
+			if (kind !== RegClass.none) assign(value, kind, crossing);
+			if (second !== RegClass.none) assign(count + value, second, crossing);
 		}
 	}
 

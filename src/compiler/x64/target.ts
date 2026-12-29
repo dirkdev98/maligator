@@ -1,3 +1,4 @@
+import { KEPT_REGISTERS } from "../abi.ts";
 import { ELF_DEFINITION_SECTION, SITE_SYMBOL } from "../abi.ts";
 import { elfSymbol, writeElfObject } from "../elf.ts";
 import { registerPool } from "../regalloc.ts";
@@ -13,8 +14,8 @@ export const x64Elf: Target<X64Relocation> = {
 	name: "x64",
 	// System V keeps no vector register across a call.
 	registers: {
-		general: registerPool([], [R12, R13, R14, R15]),
-		double: registerPool([5, 6, 7, 8, 9, 10, 11], []),
+		general: registerPool(KEPT_REGISTERS.x64.general, [R12, R13, R14, R15]),
+		double: registerPool(KEPT_REGISTERS.x64.double, []),
 	},
 	roles,
 	stackArguments: 16,

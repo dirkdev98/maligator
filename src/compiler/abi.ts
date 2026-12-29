@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 143;
+export const PACK_ABI_VERSION = 144;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -109,6 +109,64 @@ export const HELPERS = {
 	resume: "_mal_poc_resume",
 } as const;
 
+/** The scalar caller-saved value registers. Pack shims save exactly these homes. */
+export const KEPT_REGISTERS = {
+	arm64: {
+		general: [8, 12, 13, 14, 15],
+		double: [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
+	},
+	x64: { general: [], double: [5, 6, 7, 8, 9, 10, 11] },
+} as const;
+
+/** Helpers callable with register arguments alone on both targets. */
+export const KEPT_HELPERS = [
+	HELPERS.enter,
+	HELPERS.getNamed,
+	HELPERS.getElement,
+	HELPERS.presentElement,
+	HELPERS.argumentsElement,
+	HELPERS.setNamed,
+	HELPERS.setNamedSloppy,
+	HELPERS.storeField,
+	HELPERS.newInstance,
+	HELPERS.learnInstance,
+	HELPERS.setElement,
+	HELPERS.setElementSloppy,
+	HELPERS.binary,
+	HELPERS.strictEquals,
+	HELPERS.stringEqualsCodeUnit,
+	HELPERS.negate,
+	HELPERS.unary,
+	HELPERS.toNumber,
+	HELPERS.number,
+	HELPERS.toString,
+	HELPERS.builtin,
+	HELPERS.propertyKey,
+	HELPERS.codeUnit,
+	HELPERS.string,
+] as const;
+
+const keptEntries = new Map<string, { general: string; both: string }>(
+	KEPT_HELPERS.map((name) => [
+		name,
+		{ general: `${name}_kept_general`, both: `${name}_kept` },
+	]),
+);
+const doublesEntries = new Set([...keptEntries.values()].map(({ both }) => both));
+
+export const KEEP_GENERAL = 1;
+export const KEEP_DOUBLE = 2;
+
+export function keptEntry(symbol: string, kept: number): string | undefined {
+	if (kept === 0) return symbol;
+	const entry = keptEntries.get(symbol);
+	return kept === KEEP_GENERAL ? entry?.general : entry?.both;
+}
+
+export function keptDoubles(symbol: string): boolean {
+	return doublesEntries.has(symbol);
+}
+
 /** Native callbacks whose identity licenses a generated Number kernel. */
 export const MATH_CALLBACKS = {
 	max: "_mal_builtin_math_max",
@@ -154,6 +212,10 @@ export const DATA_VIEW_CALLBACKS = {
 
 export const HELPER_SYMBOLS: ReadonlySet<string> = new Set([
 	...Object.values(HELPERS),
+	...KEPT_HELPERS.flatMap((symbol) => [
+		keptEntry(symbol, KEEP_GENERAL)!,
+		keptEntry(symbol, KEEP_DOUBLE)!,
+	]),
 	...Object.values(MATH_CALLBACKS),
 	...Object.values(DATA_VIEW_CALLBACKS),
 ]);

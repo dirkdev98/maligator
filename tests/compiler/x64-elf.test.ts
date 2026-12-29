@@ -8,6 +8,7 @@ import {
 	FrameRecord,
 	FRAMES_SYMBOL,
 	HELPERS,
+	HELPER_SYMBOLS,
 	SITE_SYMBOL,
 	TYPED_ARRAY_INLINE_KIND_OFFSET,
 	TYPED_ARRAY_LENGTH_OFFSET,
@@ -40,7 +41,7 @@ import { CALLEE_SAVED, walkPaths } from "./x64-walk.ts";
 
 /** ELF names C symbols without Mach-O's leading underscore. */
 const elfName = (machO: string) => machO.replace(/^_/, "");
-const HELPER_NAMES = new Set(Object.values(HELPERS).map(elfName));
+const HELPER_NAMES = new Set([...HELPER_SYMBOLS].map(elfName));
 const SITES = elfName(SITE_SYMBOL);
 const FRAMES = elfName(FRAMES_SYMBOL);
 const DEFINITION_SECTION = "mal_poc_defs";

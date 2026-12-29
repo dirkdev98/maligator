@@ -7,6 +7,8 @@ import type { Liveness } from "../../src/compiler/liveness.ts";
 import {
 	allocate,
 	assignSlots,
+	CallClass,
+	lostInCalls,
 	DOUBLE_BASE,
 	IN_SLOT,
 } from "../../src/compiler/regalloc.ts";
@@ -86,7 +88,10 @@ function randomFunction(seed: number) {
 		live,
 		regClass: classes(),
 		shadowClass: classes(),
-		mayCall: Uint8Array.from({ length: VALUES }, () => Number(next(12) === 0)),
+		mayCall: Uint8Array.from({ length: VALUES }, () => {
+			const kind = next(12);
+			return kind < 2 ? kind + 1 : CallClass.none;
+		}),
 	};
 }
 
@@ -143,7 +148,7 @@ describe.each([
 							: registers.double.kept.includes(at - DOUBLE_BASE)) &&
 						mayCall.some(
 							(calls, index) =>
-								calls === 1 &&
+								calls === CallClass.call &&
 								ranges.some(
 									(from, pair) =>
 										pair % 2 === 0 && from <= 2 * index && ranges[pair + 1]! > 2 * index,
@@ -153,6 +158,34 @@ describe.each([
 				.map(({ value }) => `seed ${seed}: v${value}`),
 		);
 		expect(lost).toEqual([]);
+	});
+
+	test("uses a volatile double across a miss and for an operand that dies at an ordinary call", () => {
+		const length = 5;
+		const ir = { length, op: new Uint8Array(length).fill(Op.Add) } as FamilyIr;
+		const live: Liveness = {
+			end: Int32Array.of(4, -1, 8, -1, -1),
+			rangeIndex: Int32Array.of(0, 2, 2, 4, 4, 4),
+			ranges: Int32Array.of(1, 4, 5, 8),
+			weight: Float64Array.of(1, 0, 1, 0, 0),
+		};
+		const classes = Uint8Array.of(
+			RegClass.double,
+			RegClass.none,
+			RegClass.double,
+			RegClass.none,
+			RegClass.none,
+		);
+		const calls = Uint8Array.of(
+			CallClass.none,
+			CallClass.miss,
+			CallClass.call,
+			CallClass.none,
+			CallClass.none,
+		);
+		const { location } = allocate(ir, live, classes, calls, registers);
+		expect(lostInCalls(registers, location[0]!)).toBe(true);
+		expect(location[2]).toBe(location[0]);
 	});
 });
 
