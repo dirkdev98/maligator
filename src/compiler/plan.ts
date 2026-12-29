@@ -57,7 +57,6 @@ import {
 } from "./ir.ts";
 import type { FamilyIr, PositionTable, Signature } from "./ir.ts";
 import { makeBirthsLate } from "./late-births.ts";
-import { versionLoops } from "./loop-versions.ts";
 import { makeObjectsLate } from "./late-objects.ts";
 import { optimize } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
@@ -115,11 +114,6 @@ export interface PlanOptions {
 	 * a call enters, and the runner of a portable image finds no function by its code.
 	 */
 	readonly keepCalls?: boolean;
-	/**
-	 * Leaves every loop as it is. The runner of a portable image reads an address from no
-	 * operation, and a copy of a loop gains nothing where each operation is dispatched.
-	 */
-	readonly keepLoops?: boolean;
 }
 
 /** The symbol native code calls for an entry of a plan's `ir.callees`. */
@@ -137,7 +131,7 @@ export function planFamily(
 	module: AnalyzedModule,
 	name: string,
 	inputs: FamilyInputs,
-	{ profile, keepCalls = false, keepLoops = false }: PlanOptions = {},
+	{ profile, keepCalls = false }: PlanOptions = {},
 ): FamilyPlan {
 	const { id, role } = module.outline;
 	const lap = stageTimer(profile);
@@ -236,14 +230,9 @@ export function planFamily(
 		lap("verify");
 	}
 	const together = ir;
-	if (!keepLoops)
-		ir = versionLoops(ir, growthLeft(module.growth(name), [[linked, called]]));
 	ir = makeObjectsLate(ir, {
 		revisits,
-		growth: growthLeft(module.growth(name), [
-			[linked, called],
-			[together, ir],
-		]),
+		growth: growthLeft(module.growth(name), [[linked, called]]),
 	});
 	const late = ir;
 	ir = gatherFirstStores(makeBirthsLate(ir));
