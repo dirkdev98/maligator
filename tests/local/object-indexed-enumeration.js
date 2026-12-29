@@ -118,6 +118,20 @@ if (["keys", "values", "entries"].includes(mode)) {
 	rows.push(snapshot, Object.keys(record));
 	Object.defineProperty(record, "label", { enumerable: false });
 	rows.push(Object.keys(record), Object.keys({ [Symbol("field")]: true }));
+	const shuffled = {};
+	for (let index = 0; index < 35; index++) {
+		const key = ((index * 19) % 35) * 65537;
+		shuffled[key] = index;
+	}
+	shuffled.tail = "tail";
+	shuffled[4294967294] = "last index";
+	shuffled[4294967295] = "string";
+	Object.defineProperty(shuffled, "65537", { enumerable: false });
+	const beforeEdit = Object.keys(shuffled);
+	delete shuffled[0];
+	shuffled[17] = "new first key";
+	shuffled[65537] = "updated hidden";
+	rows.push(beforeEdit, Object.keys(shuffled), Object.getOwnPropertyNames(shuffled));
 	function accessorRecord() {
 		const record = [{ label: "first" }, 2, 3];
 		Object.defineProperty(record, "1", {

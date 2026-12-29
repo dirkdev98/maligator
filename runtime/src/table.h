@@ -4,6 +4,7 @@
 #include "./key.h"
 
 typedef struct MalTable MalTable;
+typedef struct MalTableIndexOrder MalTableIndexOrder;
 typedef struct MalSymbol MalSymbol;
 
 #define MAL_TABLE_KIND_SHIFT 48
@@ -52,7 +53,9 @@ struct MalTable {
      * false value proves an object's overflow table holds symbols only and its shape
      * still lists every string-keyed property.
      */
-    bool non_symbol_keys;
+    bool non_symbol_keys : 1;
+    /** A numeric key was inserted since the last proven-empty numeric order. */
+    bool index_keys : 1;
     /**
      * Some row was ever inserted under a public symbol key. It never clears, so a false
      * value lets a new public symbol join the object's shape without listing it before
@@ -66,6 +69,7 @@ struct MalTable {
     bool as_made;
     i32 *slots;
     MalTableEntry *entries;
+    MalTableIndexOrder *index_order;
 };
 
 /** The row behind an entry handle, or null when the handle is out of range. */
@@ -291,6 +295,10 @@ bool mal_table_read_entry_hint(
 void *mal_table_read_owned_entry_hint(
     const MalTable *table, const void *entry, MalValue key, u8 *property_flags
 );
+
+/** Advance in numeric key order from `after` (UINT32_MAX starts the scan).
+ * The cursor is only a hint, so insertions, deletes and compaction can intervene. */
+bool mal_table_next_index(MalTable *table, u32 *cursor, u32 after, MalKey *key, void **entry);
 
 /**
  * Initialize a live storage-order iterator.

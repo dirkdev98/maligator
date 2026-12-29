@@ -18,6 +18,12 @@
 #define MAL_TABLE_HASH_SHIFT 58
 #define MAL_TABLE_HASH_MASK (UINT64_C(0x3f) << MAL_TABLE_HASH_SHIFT)
 
+struct MalTableIndexOrder {
+    u32 count;
+    // The numeric key sorts the word. Its low half is the table's row index.
+    u64 rows[];
+};
+
 static_assert(sizeof(MalTableEntry) == 16, "property rows must occupy two words");
 static_assert(MAKS_PTR == UINT64_C(0x0000ffffffffffff), "property keys share the value pointer width");
 static_assert((MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE |
@@ -294,10 +300,18 @@ MalTable *mal_table_new(void) {
     table->non_symbol_keys = false;
     table->public_symbol_keys = false;
     table->as_made = false;
+    table->index_keys = false;
     table->slots = nullptr;
     table->entries = nullptr;
+    table->index_order = nullptr;
 
     return table;
+}
+
+static void mal_table_invalidate_index_order(MalTable *table) {
+    if (table->index_order == nullptr) return;
+    gc_free_raw(mal_gc_current_heap(), table->index_order);
+    table->index_order = nullptr;
 }
 
 void mal_table_free(MalTable *table) {
@@ -310,7 +324,8 @@ void mal_table_free(MalTable *table) {
         }
     }
 
-    gc_free_raw(mal_gc_current_heap(), table->slots);
+    mal_table_invalidate_index_order(table);
+    gc_free_raw(heap, table->slots);
     gc_free_raw(heap, table->entries);
     gc_free_raw(heap, table);
 }
@@ -351,6 +366,7 @@ MalTable *mal_table_try_copy_enumerable_data(const MalTable *source) {
         .entry_capacity = source->entry_capacity,
         .non_symbol_keys = source->non_symbol_keys,
         .public_symbol_keys = source->public_symbol_keys,
+        .index_keys = source->index_keys,
     };
     if (copy->entry_capacity != 0) {
         copy->entries = mal_heap_alloc_raw_profiled(heap,
@@ -503,6 +519,10 @@ static void *mal_table_append_row(
     u32 entry_index = table->entry_count++;
     MalTableEntry *entry = &table->entries[entry_index];
     entry->key = encoded | mal_table_hash_fingerprint(hash) | ((u64) flags << MAL_TABLE_FLAGS_SHIFT);
+    if (key.kind == MAL_KEY_INDEX) {
+        mal_table_invalidate_index_order(table);
+        table->index_keys = true;
+    }
     if (key.kind != MAL_KEY_SYMBOL) table->non_symbol_keys = true;
     else if (!mal_value_to_symbol(key.value)->is_private) table->public_symbol_keys = true;
     entry->payload.value = value;
@@ -595,6 +615,7 @@ bool mal_table_delete(MalTable *table, MalKey key) {
     }
 
     // Keep raw ownership on dead rows until compact/free; cursors retain their positions.
+    if (key.kind == MAL_KEY_INDEX) mal_table_invalidate_index_order(table);
     entry->key &= ~MAL_TABLE_KIND_MASK;
     table->size--;
     table->tombstone_count++;
@@ -638,6 +659,7 @@ usize mal_table_retain(MalTable *table, bool (*keep)(MalValue key)) {
         return removed;
     }
 
+    mal_table_invalidate_index_order(table);
     // Dense filtering rebuilds only the index, preserving surviving handles.
     for (u32 e = 0; e < table->entry_count; ++e) {
         MalTableEntry *entry = &table->entries[e];
@@ -657,6 +679,8 @@ usize mal_table_retain(MalTable *table, bool (*keep)(MalValue key)) {
 }
 
 void mal_table_clear(MalTable *table) {
+    mal_table_invalidate_index_order(table);
+    table->index_keys = false;
     table->as_made = false;
     if (mal_perf_stats_enabled) {
         mal_perf_stats.table.clears++;
@@ -693,6 +717,7 @@ void mal_table_compact(MalTable *table) {
     if (mal_perf_stats_enabled) {
         mal_perf_stats.table.compactions++;
     }
+    mal_table_invalidate_index_order(table);
     u32 write_index = 0;
 
     for (u32 read_index = 0; read_index < table->entry_count; read_index++) {
@@ -868,6 +893,90 @@ void *mal_table_read_owned_entry_hint(
     if (row == nullptr || !mal_table_row_owned(row)) return nullptr;
     *property_flags = (u8) ((row->key & MAL_TABLE_FLAGS_MASK) >> MAL_TABLE_FLAGS_SHIFT);
     return row->payload.data;
+}
+
+static int mal_table_compare_index_rows(const void *left, const void *right) {
+    u64 a = *(const u64 *) left;
+    u64 b = *(const u64 *) right;
+    return (a > b) - (a < b);
+}
+
+static MalTableIndexOrder *mal_table_index_order(MalTable *table) {
+    u32 count = 0;
+    for (u32 row = 0; row < table->entry_count; ++row) {
+        if ((table->entries[row].key & MAL_TABLE_KIND_MASK) == MAL_TABLE_INDEX) count++;
+    }
+    if (count == 0) {
+        table->index_keys = false;
+        return nullptr;
+    }
+
+    MalTableIndexOrder *ordered = mal_heap_alloc_raw_profiled(mal_gc_current_heap(),
+        sizeof(*ordered) + sizeof(*ordered->rows) * count, MAL_PROFILE_ALLOCATION_FAMILY_COLLECTION);
+    ordered->count = count;
+    u32 at = 0;
+    u32 previous = 0;
+    bool ascending = true;
+    for (u32 row = 0; row < table->entry_count; ++row) {
+        u64 key = table->entries[row].key;
+        if ((key & MAL_TABLE_KIND_MASK) != MAL_TABLE_INDEX) continue;
+        u32 index = (u32) key;
+        ascending = ascending && previous <= index;
+        previous = index;
+        ordered->rows[at++] = ((u64) index << 32) | row;
+    }
+    if (!ascending) qsort(ordered->rows, count, sizeof(*ordered->rows), mal_table_compare_index_rows);
+    table->index_order = ordered;
+    return ordered;
+}
+
+static bool mal_table_next_small_index(
+    const MalTable *table, u32 after, MalKey *key, void **entry
+) {
+    u32 smallest = UINT32_MAX;
+    u32 found = 0;
+    for (u32 row = 0; row < table->entry_count; ++row) {
+        u64 encoded = table->entries[row].key;
+        u32 index = (u32) encoded;
+        if ((encoded & MAL_TABLE_KIND_MASK) == MAL_TABLE_INDEX && index < smallest &&
+            (after == UINT32_MAX || after < index)) {
+            smallest = index;
+            found = row;
+        }
+    }
+    if (smallest == UINT32_MAX) return false;
+    *key = mal_key_index(smallest);
+    *entry = mal_table_handle(found);
+    return true;
+}
+
+bool mal_table_next_index(MalTable *table, u32 *cursor, u32 after, MalKey *key, void **entry) {
+    if (table == nullptr || !table->index_keys) return false;
+    if (table->slot_capacity == 0) return mal_table_next_small_index(table, after, key, entry);
+    const MalTableIndexOrder *order = table->index_order != nullptr
+        ? table->index_order : mal_table_index_order(table);
+    if (order == nullptr) return false;
+
+    u32 at = *cursor;
+    if (after == UINT32_MAX) {
+        at = 0;
+    } else if (at == 0 || at > order->count || (u32) (order->rows[at - 1] >> 32) != after) {
+        // The iterator resumed on an edited table. Find the first key after its last key.
+        at = 0;
+        u32 end = order->count;
+        while (at < end) {
+            u32 middle = at + (end - at) / 2;
+            if ((u32) (order->rows[middle] >> 32) <= after) at = middle + 1;
+            else end = middle;
+        }
+    }
+    if (at >= order->count) return false;
+
+    u64 row = order->rows[at];
+    *cursor = at + 1;
+    *key = mal_key_index((u32) (row >> 32));
+    *entry = mal_table_handle((u32) row);
+    return true;
 }
 
 void mal_table_iter_init(MalTableIter *iter, MalTable *table, MalTableIterKind kind) {

@@ -134,76 +134,36 @@ static bool mal_property_iter_next_storage(MalPropertyIter *iter, MalKey *key_ou
     return false;
 }
 
-static u32 mal_property_iter_index_value(MalKey key) {
-    return mal_key_index_value(key);
-}
-
 static bool mal_property_iter_next_index(MalPropertyIter *iter, MalKey *key_out, MalPropertyDesc *desc_out) {
-    // Dense array: index elements live in the vector (ascending, no table entries).
-    if (mal_property_iter_next_dense(iter, key_out, desc_out)) {
-        return true;
-    }
+    if (mal_property_iter_next_dense(iter, key_out, desc_out)) return true;
     if (iter->object->header.type == MAL_HEAP_ARRAY_OBJECT &&
         mal_array_object_is_dense((const MalArrayObject *) iter->object)) {
-        return false; // dense array: index keys are never in the table
-    }
-
-    // Index (integer) keys never enter a shape — they only live in the overflow.
-    if (!mal_property_iter_has_overflow(iter)) {
         return false;
     }
 
-    MalTableIter table_iter;
+    MalTable *table = mal_object_overflow(iter->object);
+    u32 after = iter->has_last_index ? iter->last_index : UINT32_MAX;
     MalKey key;
     void *entry;
-    bool found = false;
-    u32 next_index = 0;
-    MalPropertyDesc next_desc = {0};
-    MalKey next_key = {0};
+    while (mal_table_next_index(table, &iter->index_cursor, after, &key, &entry)) {
+        after = mal_key_index_value(key);
+        MalPropertyDesc desc = mal_property_entry_desc(table, entry);
+        if (!mal_property_iter_desc_matches(iter, desc)) continue;
 
-    mal_table_iter_init(&table_iter, mal_object_overflow(iter->object), MAL_TABLE_ITER_STORAGE);
-
-    while (mal_table_iter_next(&table_iter, &key, &entry)) {
-        if (key.kind != MAL_KEY_INDEX) {
-            continue;
-        }
-
-        u32 index = mal_property_iter_index_value(key);
-
-        if (iter->has_last_index && index <= iter->last_index) {
-            continue;
-        }
-
-        MalPropertyDesc desc = mal_property_entry_desc(mal_object_overflow(iter->object), entry);
-
-        if (!mal_property_iter_desc_matches(iter, desc)) {
-            continue;
-        }
-
-        if (!found || index < next_index) {
-            found = true;
-            next_index = index;
-            next_desc = desc;
-            next_key = key;
-        }
+        iter->last_index = after;
+        iter->has_last_index = true;
+        *key_out = key;
+        *desc_out = desc;
+        return true;
     }
-
-    if (!found) {
-        return false;
-    }
-
-    iter->last_index = next_index;
-    iter->has_last_index = true;
-    *key_out = next_key;
-    *desc_out = next_desc;
-
-    return true;
+    return false;
 }
 
 static bool mal_property_iter_next_kind(MalPropertyIter *iter, MalKeyKind kind, MalKey *key_out, MalPropertyDesc *desc_out) {
-    if (!mal_property_iter_has_overflow(iter)) {
-        return false;
-    }
+    const MalTable *table = mal_object_overflow(iter->object);
+    if (table == nullptr ||
+        (kind == MAL_KEY_STRING && !table->non_symbol_keys) ||
+        (kind == MAL_KEY_SYMBOL && !table->public_symbol_keys)) return false;
 
     MalKey key;
     void *entry;
@@ -213,7 +173,7 @@ static bool mal_property_iter_next_kind(MalPropertyIter *iter, MalKeyKind kind, 
             continue;
         }
 
-        MalPropertyDesc desc = mal_property_entry_desc(mal_object_overflow(iter->object), entry);
+        MalPropertyDesc desc = mal_property_entry_desc(table, entry);
 
         if (!mal_property_iter_desc_matches(iter, desc)) {
             continue;
@@ -242,6 +202,7 @@ void mal_property_iter_init(MalPropertyIter *iter, MalObject *object, MalPropert
     iter->phase = kind == MAL_PROPERTY_ITER_SYMBOL_OWN_PROPERTY_ORDER
         ? MAL_PROPERTY_ITER_PHASE_SYMBOL : MAL_PROPERTY_ITER_PHASE_INDEX;
     iter->last_index = 0;
+    iter->index_cursor = 0;
     iter->has_last_index = false;
     iter->shape_index = 0;
     if (mal_object_overflow(object) != nullptr) {

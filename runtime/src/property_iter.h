@@ -19,6 +19,7 @@ typedef struct MalPropertyIter {
     MalTableIter table_iter;
     u32 phase;
     u32 last_index;
+    u32 index_cursor;
     bool has_last_index;
     /** Next shaped (inline) property the current phase examines. */
     u32 shape_index;
