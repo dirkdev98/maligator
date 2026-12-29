@@ -31,6 +31,7 @@ test.each<readonly [string, source: string, values: ReadonlyArray<number>]>([
 	["an element", loop("sum += rows[i]"), [Op.GetElement]],
 	["a property", loop("sum += rows[i].size"), [Op.GetNamed]],
 	["the result of a call", loop("sum += call(i)"), [Op.CallValue]],
+	["what it stores as an element", loop("rows[i] = rows[i] * 2"), [Op.GetElement]],
 	[
 		"both sides of what is added to a Number",
 		loop("sum += rows[i].from + rows[i].to"),
@@ -59,7 +60,7 @@ test.each<readonly [string, source: string]>([
 	["builds a string", loop("text += rows[i]", 'let text = ""', "return text")],
 	["puts a string in front", loop('sum = rows[i] + ": " + sum')],
 	["adds two values that nothing is known of", loop("sum += rows[i]", "let sum = given")],
-	["computes what nothing goes on with", loop("rows[i] = rows[i] * 2")],
+	["computes what nothing goes on with", loop("call(rows[i] * 2)")],
 	["starts over from a string", loop('sum = i & 1 ? sum + rows[i] : "none"')],
 	[
 		"does much else for each sum",

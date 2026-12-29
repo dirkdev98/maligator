@@ -653,7 +653,7 @@ describe("the bounds of int32 values", () => {
 
 describe("the variables of a loop that are int32s whatever the other Numbers are", () => {
 	/** How many variables of the loops in `use` stay an int32 once a sum is a fraction. */
-	const certain = (body: string) => {
+	const certain = (body: string, mayLeave = false) => {
 		const { ir } = planUse({
 			"main.js": `export function use(a, given) { let sum = 0; ${body} return sum }`,
 		});
@@ -661,7 +661,15 @@ describe("the variables of a loop that are int32s whatever the other Numbers are
 		const int32 = inferInt32(ir, analysis, unlimited());
 		const { hazards } = analyzeInt32(ir, analysis, int32, unlimited());
 		const types = analysis.speculativeTypes;
-		const found = certainInt32(ir, analysis, int32, hazards, types, unlimited());
+		const found = certainInt32(
+			ir,
+			analysis,
+			int32,
+			hazards,
+			types,
+			unlimited(),
+			mayLeave,
+		);
 		analysis.finish();
 		const values = found?.values ?? new Uint8Array(ir.length);
 		return ir.op.filter((op, index) => op === Op.Phi && values[index] !== 0).length;
@@ -695,6 +703,14 @@ describe("the variables of a loop that are int32s whatever the other Numbers are
 		],
 	])("%s", (_, body, variables) => {
 		expect(certain(body)).toBe(variables);
+	});
+
+	test("a counter that nothing limits, when it may leave for the version without guesses", () => {
+		const loop = (step: string) => `for (let i = 0; i < +given; ${step}) sum += i / 3;`;
+		expect(certain(loop("i++"))).toBe(0);
+		expect(certain(loop("i++"), true)).toBe(1);
+		// This gets past an int32 soon, and would then run without guesses.
+		expect(certain(loop("i += 100000"), true)).toBe(0);
 	});
 
 	test("a counter up to a Number that a guard found to be at most the length of an array", () => {

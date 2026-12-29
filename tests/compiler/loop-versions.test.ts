@@ -312,7 +312,7 @@ test("no Array with holes runs a fast version where a program can give prototype
 });
 
 test("the guard asks once whether a value from before the loop is a Number", () => {
-	const { ir } = planUse({ "main.js": filled("a[i] = given * i + given") });
+	const { ir } = planUse({ "main.js": filled("a[i] = given & i ^ given") });
 	expect(count(ir, Op.TypeofIs)).toBe(1);
 });
 
@@ -322,7 +322,7 @@ test("a loop that assumed too much runs as it is, next to one that assumed nothi
 	const a = new Float64Array(n)
 	for (let i = 0; i < a.length; i++) a[i] = i
 	let last = given
-	for (let i = 0; i < a.length; i++) { if (i & 1) last = i; a[i] = last * 2 }
+	for (let i = 0; i < a.length; i++) { if (i & 1) last = i; a[i] = last & 2 }
 	return a
 }`),
 	).toBe(1);

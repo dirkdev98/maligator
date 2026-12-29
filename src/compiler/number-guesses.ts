@@ -167,7 +167,9 @@ export function guessNumbers(ir: FamilyIr, growth: Growth): FamilyIr {
 			graph.position.push(ir.position[at]!);
 			guess = graph.op.push(Op.GuessNumber) - 1;
 			const body = graph.blocks[block]!;
-			body.splice(body.indexOf(before), 0, guess);
+			// Right after a read of an element, whose code can then give the Number itself.
+			const read = ir.op[value] === Op.GetElement ? body.indexOf(value) + 1 : 0;
+			body.splice(read > 0 ? read : body.indexOf(before), 0, guess);
 			known.push({ block, guess });
 		}
 		if (entry >= 0) graph.operands[entry] = guess;
@@ -255,7 +257,12 @@ function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
 	const isUsed = (value: number) => {
 		for (let entry = userStart[value]!; entry < userStart[value + 1]!; entry++) {
 			const user = users[entry]!;
-			if (isBinary(ir.op[user]!) && inLoop(user)) return true;
+			const op = ir.op[user]!;
+			// A typed array takes a Number that isn't boxed as well.
+			const takesNumber =
+				isBinary(op) ||
+				((op === Op.SetElement || op === Op.SetElementSloppy) && ir.c[user] === value);
+			if (takesNumber && inLoop(user)) return true;
 		}
 		for (let entry = takerStart[value]!; entry < takerStart[value + 1]!; entry++)
 			if (chained[takers[entry]!] === 1 && inLoop(takers[entry]!)) return true;

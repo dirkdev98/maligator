@@ -689,9 +689,10 @@ function chooseLoops(
 						read.guessed = true;
 				} else if (!isQuiet(ir, index, facts)) {
 					fits = isQuietForNumbers(op, a);
-					// Two unknown values that are compared are as likely strings.
+					// Two unknown values that are added or compared are as likely strings.
 					const saysSo =
 						isForNumbers(op, a) ||
+						(op === Op.Add && (isNumber(a) || isNumber(b))) ||
 						(isRelational(op) && !(isUnknownRead(a) && isUnknownRead(b)));
 					forEachValueOperand(ir, index, (value) => {
 						fits &&= asNumber(value, saysSo);
@@ -882,8 +883,12 @@ class Copies {
 		// What stands for a value in the copy once the guard found it to be a Number: its
 		// conversion, which does nothing to a Number and is one for the types.
 		const converted = new Map<number, number>();
-		for (const value of numbers)
-			converted.set(value, this.#add(Op.ToNumber, value, 0, 0, position));
+		// A limit is most likely an integer, and comparing it as one every turn costs less.
+		const bounds = new Set(Array.from(accesses.values(), ({ limit }) => limit));
+		for (const value of numbers) {
+			const op = bounds.has(value) ? Op.GuessNumber : Op.ToNumber;
+			converted.set(value, this.#add(op, value, 0, 0, position));
+		}
 		const fromBefore = (value: number) => converted.get(value) ?? value;
 		// Per receiver and limit that isn't its own length: the limit as the guard reads it.
 		const limits = new Map<Receiver, Set<number>>();

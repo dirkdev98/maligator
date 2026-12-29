@@ -1663,6 +1663,19 @@ function mayBeCertain(ir: FamilyIr, index: number): boolean {
 	);
 }
 
+/** The most that a step of a counter adds, which takes long to get past an int32. */
+const MAX_COUNTER_STEP = 16;
+
+/** Whether an operation only moves a value by a small constant. */
+function isCounterStep(ir: FamilyIr, index: number): boolean {
+	const op = ir.op[index];
+	if (op !== Op.Add && op !== Op.Sub) return false;
+	const step = ir.b[index]!;
+	return (
+		ir.op[step] === Op.Number && Math.abs(ir.constants[ir.a[step]!]!) <= MAX_COUNTER_STEP
+	);
+}
+
 /**
  * Which of the `integers` that code speculates on are int32s without that: in the version
  * for doubles, where any other Number may be anything. A counter below the length of an
@@ -1670,6 +1683,9 @@ function mayBeCertain(ir: FamilyIr, index: number): boolean {
  * result that is a BigInt counts, as the others follow from the bounds, which differ here.
  * `types` are those of the values in both versions. Undefined when no variable of a loop
  * is among them, as converting anything else costs little.
+ *
+ * With `mayLeave` a counter is also one where nothing bounds it: `overflows` then says which
+ * of its steps have to leave for the version without guesses past the int32 range.
  */
 export function certainInt32(
 	ir: FamilyIr,
@@ -1678,8 +1694,15 @@ export function certainInt32(
 	hazards: Uint8Array,
 	types: Uint8Array,
 	revisits: OptionalRevisits,
+	mayLeave = false,
 	alloc: Allocator = fresh,
-): { readonly values: Uint8Array; readonly nonNegative: Uint8Array } | undefined {
+):
+	| {
+			readonly values: Uint8Array;
+			readonly nonNegative: Uint8Array;
+			readonly overflows: Uint8Array;
+	  }
+	| undefined {
 	const { phiStart, phiValues } = analysis.phis;
 	const values = alloc.uint8(ir.length);
 	for (let index = 0; index < ir.length; index++)
@@ -1727,14 +1750,20 @@ export function certainInt32(
 		let holds = true;
 		for (let index = 0; index < ir.length; index++)
 			if (
-				facts.hazards[index] !== 0 ||
+				(facts.hazards[index] !== 0 &&
+					!(
+						mayLeave &&
+						facts.hazards[index] === Hazard.overflow &&
+						isCounterStep(ir, index)
+					)) ||
 				facts.wrapped[index] !== 0 ||
 				facts.wide[index] !== 0
 			) {
 				values[index] = Integer.none;
 				holds = false;
 			}
-		if (holds) return { values, nonNegative: facts.nonNegative };
+		if (holds)
+			return { values, nonNegative: facts.nonNegative, overflows: facts.hazards };
 	}
 	return undefined;
 }

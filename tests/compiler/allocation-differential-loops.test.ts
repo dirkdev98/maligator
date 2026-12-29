@@ -924,6 +924,28 @@ const sorted = (values) => {
 }
 const numbers = Array.from({ length: n + 3 }, (_, i) => (i * 7919) % 11)
 return [sorted(numbers), sorted([3, 0.5, -0, NaN, 2, 1e10]), sorted([3, "10", 2, "9"]), sorted([5n, 2, 3n, 1]), sorted([2, undefined, 1]), sorted("cab")]`,
+				"arrays whose kind only the run knows": `
+const dot = (x, y, n) => { let s = 0; for (let i = 0; i < n; i++) s += x[i] * y[i]; return s }
+const norm = (x) => { let s = 0; for (let i = 0; i < x.length; i++) s += x[i] * x[i]; return s }
+const mixed = (x, y, a, n) => { for (let i = 0; i < n; i++) y[i] = y[i] * a + x[i]; return y.length + ":" + Array.from(y, text) }
+const next = (x, y, n) => { for (let i = 0; i < n; i++) y[i] = x[i] + 1; return Array.from(y, text).join() }
+const values = [0, 1, 0.5, -0, NaN, 200, -3, 4294967295, 65535.5, 1e300, 7]
+const kinds = [Array, Float64Array, Float32Array, Float16Array, Int32Array, Uint32Array, Int16Array, Uint16Array, Int8Array, Uint8Array, Uint8ClampedArray]
+const made = (kind, shift) => kind.from({ length: n + 3 }, (_, i) => values[(i + shift) % values.length])
+return kinds.map((kind, at) => {
+  const x = made(kind, round), y = made(kinds[(at + round * 4) % kinds.length], 3)
+  return [kind.name, text(dot(x, y, n)), text(dot(x, y, n + 5)), text(norm(x)), mixed(x, y, 0.5, n), mixed(y, x, 2, n), next(x, y, n), next(x, y, n + 9), next(y, x, n)].join(" ")
+})`,
+				"arrays that lose their elements between two turns": `
+const total = (x, y, at, act) => { let s = 0; for (let i = 0; i < y.length; i++) { if (i === at) act(); s += x[i] * 0.5; y[i] = y[i] * 0.5 + x[i] } return text(s) + " " + Array.from(y, text) }
+const plain = () => {}
+const acts = [(b) => b.transfer(), (b) => b.resize(8), (b) => b.resize(b.maxByteLength)]
+return acts.map((act) => [Float64Array, Uint8Array, Int32Array].map((kind) => {
+  const buffer = new ArrayBuffer((n + 2) * 8, { maxByteLength: (n + 4) * 8 })
+  const x = new kind(buffer); for (let i = 0; i < x.length; i++) x[i] = i + 0.5
+  const y = Array.from({ length: n + 2 }, (_, i) => i / 4)
+  return [total(x, y, 0, plain), total(x, y, 2, () => act(buffer)), total(x, y, 0, plain), x.length].join(" ")
+}))`,
 				"a store at a key from the end and past it": `
 const reversed = (from, to) => { for (let i = 0; i < from.length; i++) to[from.length - 1 - i] = from[i] * 3 - 1; return to.length + ":" + to.map(text) }
 const x = Array.from({ length: n + 2 }, (_, i) => i)
@@ -957,6 +979,12 @@ const walk = (values, limit) => {
   return [sum, slot, back, last].map(text).join()
 }
 return [walk(values, n), walk(values, values.length), walk(values, n + 0.5), walk(values, "3"), walk(values, 2 ** 33), walk([], n)]`,
+				"counters that nothing limits pass the last int32 next to a fraction": `
+const up = (values) => { let sum = 0, k = 2147483640; for (let i = 0; i < values.length; i++) { sum += values[i] * 3; k++ } return text(sum) + " " + k }
+const down = (values) => { let sum = 0, k = -2147483640; for (const value of values) { sum += value * 3; k -= 2 } return text(sum) + " " + k }
+const key = (values) => { let sum = 0, i = 2147483640; while (values[i - 2147483640] !== undefined) { sum += values[i - 2147483640] / 2; i++ } return text(sum) + " " + i }
+const values = Array.from({ length: n + 9 }, (_, i) => i === 1 ? 0.5 : i)
+return [values, new Float64Array(values), new Float32Array(values), values.map(String)].map((list) => [up(list), down(list), key(list)].join())`,
 				"counters that leave the int32s after a sum is a fraction": `
 const count = (from, to, by) => { let sum = 0.5, turns = 0; for (let i = from; i < to; i += by) { sum += i; if (++turns === 9) return [i, sum] } return [turns, sum] }
 const down = (from) => { let sum = 0, turns = 0; for (let i = from; turns < 5; i--) { sum += i / 2; turns++; if (turns === 5) return [i, sum] } }

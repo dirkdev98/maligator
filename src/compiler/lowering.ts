@@ -759,6 +759,10 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 	for (let index = 0; index < ir.length; index++) {
 		const store = expectedStore(ir, index);
 		if (store !== undefined) numericUse[store.value] = 1;
+		// A typed array takes a Number as it is, and an Array has it boxed just as well later.
+		if (ir.op[index] !== Op.SetElement && ir.op[index] !== Op.SetElementSloppy) continue;
+		const stored = ir.c[index]!;
+		if (userStart[stored + 1]! - userStart[stored]! === 1) numericUse[stored] = 1;
 	}
 	// An entry takes and gives its Numbers unboxed.
 	const unboxes =
@@ -884,6 +888,8 @@ interface Versions {
 	readonly first: Plan;
 	readonly doubles: Plan | undefined;
 	readonly generic: Plan | undefined;
+	/** The steps of counters that are an int32 in both, and leave for the version without guesses. */
+	readonly overflows: Uint8Array;
 	readonly live: Liveness;
 	readonly savedGeneral: ReadonlyArray<number>;
 	readonly savedDouble: ReadonlyArray<number>;
@@ -947,27 +953,39 @@ function planVersions(
 					? WIDE
 					: INT32;
 	}
+	const none = alloc.uint8(count);
+	let overflows = none;
 	// Only an integer operation with a hazard exits; without one, no doubles version.
 	const exitsToDoubles = () =>
 		hazards.some(
 			(hazard, value) =>
 				hazard !== 0 &&
+				overflows[value] === 0 &&
 				integers[value] !== Integer.none &&
 				body.located[value] !== RegClass.none,
 		);
-	const none = alloc.uint8(count);
 	let speculates = exitsToDoubles();
 	const certain =
 		speculates && hasLoop(ir)
-			? certainInt32(ir, analysis, integers, hazards, types, optional, alloc)
+			? certainInt32(
+					ir,
+					analysis,
+					integers,
+					hazards,
+					types,
+					optional,
+					guessesResults(ir),
+					alloc,
+				)
 			: undefined;
 	if (certain !== undefined) {
-		// What is an int32 for certain has one place and one form in both versions, and needs
-		// no exit in the first.
+		overflows = certain.overflows;
+		// What is an int32 for certain has one place and one form in both versions. It needs
+		// no exit in the first, except for a counter, which leaves both when it overflows.
 		for (let value = 0; value < count; value++) {
 			if (certain.values[value] === Integer.none) continue;
 			doublesRep[value] = INT32;
-			hazards[value] = 0;
+			if (overflows[value] === 0) hazards[value] = 0;
 		}
 		speculates = exitsToDoubles();
 	}
@@ -1024,7 +1042,7 @@ function planVersions(
 			guesses: true,
 			types,
 			integers: certain?.values ?? none,
-			hazards: none,
+			hazards: overflows,
 			nonNegative: certain?.nonNegative ?? none,
 			wrapped: none,
 			rep: doublesRep,
@@ -1082,6 +1100,7 @@ function planVersions(
 		first,
 		doubles,
 		generic,
+		overflows,
 		live,
 		savedGeneral: [...savedGeneral].sort((left, right) => left - right),
 		savedDouble: [...savedDouble].sort((left, right) => left - right),
@@ -1307,7 +1326,7 @@ function planFunction(
 		optional,
 		scratch,
 	);
-	const { first, doubles, generic, live } = versions;
+	const { first, doubles, generic, overflows, live } = versions;
 
 	const once = ir.kind === "module" ? operationsRunOnce(analysis, scratch) : undefined;
 	const sites = layoutSites(ir, body.cellNames, once);
@@ -1500,6 +1519,7 @@ function planFunction(
 		first,
 		doubles,
 		generic,
+		overflows,
 		live,
 		sites,
 		once,
@@ -1604,6 +1624,7 @@ function encode<Relocation>(
 		first,
 		doubles,
 		generic,
+		overflows,
 		live,
 		sites,
 		once,
@@ -2706,14 +2727,15 @@ function encode<Relocation>(
 	/**
 	 * The exit of a speculated int32 operation whose result is not an int32:
 	 * `result` boxes the right Number into RET from the operands, which the fast path
-	 * left untouched, and the doubles version continues.
+	 * left untouched, and the doubles version continues, or for a counter that is an int32
+	 * there as well the one without guesses.
 	 */
 	const int32Exit = (index: number, result: () => void): number => {
 		const label = asm.label();
 		later(() => {
 			asm.bind(label);
 			result();
-			exitTo(doubles, index, RET);
+			exitTo(overflows[index] === 0 ? doubles : generic, index, RET);
 		});
 		return label;
 	};
@@ -3617,8 +3639,12 @@ function encode<Relocation>(
 		asm.bind(done);
 	};
 
+	/** Where a read of an element that gave the guess after it a Number itself goes on. */
+	let guessed: { readonly guess: number; readonly label: number } | undefined;
 	const emitGuessNumber = (index: number) => {
 		const a = ir.a[index]!;
+		const landing = guessed?.guess === index ? guessed.label : asm.label();
+		guessed = undefined;
 		if (!current.guesses) {
 			move(placeIn(current, a), placeIn(current, index));
 			return;
@@ -3630,6 +3656,7 @@ function encode<Relocation>(
 		if (current.rep[index] !== INT32) {
 			asm.branchUnlessNumber(from, other);
 			resultBoxed(index, from);
+			asm.bind(landing);
 			later(() => {
 				asm.bind(other);
 				asm.move64(RET, from);
@@ -3640,6 +3667,7 @@ function encode<Relocation>(
 		asm.branchClass(from, INT32_CLASS, false, other);
 		commitGeneral(index, from);
 		asm.bind(done);
+		asm.bind(landing);
 		later(() => {
 			const noNumber = asm.label();
 			const noInt32 = asm.label();
@@ -6438,23 +6466,101 @@ function encode<Relocation>(
 		}
 	};
 
+	/** The guess right after the read at `index` when nothing else needs what that read. */
+	const guessOf = (index: number): number | undefined => {
+		const { userStart } = body.analysis.uses;
+		return ir.op[index + 1] === Op.GuessNumber &&
+			ir.a[index + 1] === index &&
+			userStart[index + 1]! - userStart[index]! === 1 &&
+			locationOf(index + 1) !== NO_LOCATION
+			? index + 1
+			: undefined;
+	};
+	/**
+	 * Reads the element at `key` from WORD, whose kind is in ROW, into the place of `guess`
+	 * and goes to `landing`. A less common kind falls through.
+	 */
+	const loadGuessedByKind = (guess: number, key: General, landing: number) => {
+		const form = current.rep[guess];
+		if (form !== INT32 && form !== DOUBLE) return;
+		const when = (kind: number, read: () => void) => {
+			const next = asm.label();
+			asm.branch32Immediate("ne", ROW, kind, asm.near(next));
+			read();
+			asm.bind(next);
+		};
+		const integers = () => {
+			for (const kind of [TypedArrayKind.uint8, TypedArrayKind.int32])
+				when(kind, () => {
+					const word = form === INT32 ? defGeneral(guess) : LOADED;
+					asm.loadInteger(INTEGER_KINDS[kind]!, word, WORD, key);
+					if (form === INT32) commitGeneral(guess, word);
+					else {
+						const to = defDouble(guess);
+						asm.int32ToDouble(to, word);
+						commitDouble(guess, to);
+					}
+					asm.jump(landing);
+				});
+		};
+		const floats = () => {
+			for (const [kind, bytes] of [
+				[TypedArrayKind.float64, 8],
+				[TypedArrayKind.float32, 4],
+			] as const)
+				when(kind, () => {
+					if (form === DOUBLE) {
+						const to = defDouble(guess);
+						asm.loadFloat(bytes, to, WORD, key);
+						commitDouble(guess, to);
+						asm.jump(landing);
+						return;
+					}
+					const fraction = asm.label();
+					asm.loadFloat(bytes, D0, WORD, key);
+					asm.truncateToInt32(T2, D0);
+					asm.int32ToDouble(D3, T2);
+					asm.branchDouble({ relation: "eq", negated: true }, D3, D0, fraction);
+					asm.branchZero32(T2, true, fraction);
+					commitGeneral(guess, T2);
+					asm.jump(landing);
+					asm.bind(fraction);
+					asm.box(RET, D0);
+					exitTo(doubles, guess, RET);
+				});
+		};
+		if (form === INT32) {
+			integers();
+			floats();
+		} else {
+			floats();
+			integers();
+		}
+	};
+	/** Reads an element of a typed array of any kind, and with `guess` that as well if it can. */
 	const loadTypedElement = (
 		access: number,
 		object: General,
 		key: General,
 		miss: number,
 		done: number,
+		guess?: { readonly guess: number; readonly label: number },
 	) => {
 		typedElement(access, object, key, miss);
 		// Nothing after the load can miss, so it may overwrite an operand.
 		const to = defGeneral(access);
-		const uint8 = asm.label();
-		const int32 = asm.label();
+		const integers = [
+			{ kind: TypedArrayKind.uint8, label: asm.label() },
+			{ kind: TypedArrayKind.int32, label: asm.label() },
+		];
 		const float64 = asm.label();
 		// A result that has to be boxed takes too much code for a place of its own.
 		const unboxed = current.rep[access] === DOUBLE;
-		asm.branch32Immediate("eq", ROW, TypedArrayKind.uint8, asm.near(uint8));
-		asm.branch32Immediate("eq", ROW, TypedArrayKind.int32, asm.near(int32));
+		const isGuessed = guess !== undefined && current.rep[guess.guess] !== BOXED;
+		if (isGuessed) loadGuessedByKind(guess.guess, key, guess.label);
+		else
+			for (const { kind, label } of integers)
+				asm.branch32Immediate("eq", ROW, kind, asm.near(label));
 		if (unboxed)
 			asm.branch32Immediate("eq", ROW, TypedArrayKind.float64, asm.near(float64));
 		asm.move32(LOADED, key);
@@ -6463,16 +6569,14 @@ function encode<Relocation>(
 		asm.branch64Constant("eq", LOADED, Value.empty, TAG, miss);
 		commitGeneral(access, LOADED);
 		asm.jump(done);
-		asm.bind(uint8);
-		asm.loadInteger("u8", to, WORD, key);
-		asm.tagInt32(to);
-		commitGeneral(access, to);
-		asm.jump(done);
-		asm.bind(int32);
-		asm.loadInteger("i32", to, WORD, key);
-		asm.tagInt32(to);
-		commitGeneral(access, to);
-		asm.jump(done);
+		if (!isGuessed)
+			for (const { kind, label } of integers) {
+				asm.bind(label);
+				asm.loadInteger(INTEGER_KINDS[kind]!, to, WORD, key);
+				asm.tagInt32(to);
+				commitGeneral(access, to);
+				asm.jump(done);
+			}
 		if (!unboxed) return;
 		asm.bind(float64);
 		asm.loadFloat(8, D0, WORD, key);
@@ -6765,6 +6869,9 @@ function encode<Relocation>(
 		const key = elementIndex(b, miss, inBounds(index));
 		const typed = mayBeTypedArray(a, b) ? asm.label() : miss;
 		arrayReceiver(a, object, typed);
+		const guess = current.guesses && typed !== miss ? guessOf(index) : undefined;
+		const landing = guess === undefined ? undefined : { guess, label: asm.label() };
+		guessed = landing;
 		// Nothing after the load can miss, so it may overwrite an operand.
 		const to = defGeneral(index);
 		readElement(key.reg, miss, to);
@@ -6773,7 +6880,7 @@ function encode<Relocation>(
 		later(() => {
 			if (typed !== miss) {
 				asm.bind(typed);
-				loadTypedElement(index, object, key.reg, miss, done);
+				loadTypedElement(index, object, key.reg, miss, done, landing);
 			}
 			asm.bind(miss);
 			getElement(index, object, key);
