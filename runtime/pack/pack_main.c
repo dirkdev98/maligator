@@ -4047,6 +4047,14 @@ MalValue mal_poc_iterator_skip(MalVm *vm, MalValue record_value) {
     return MAL_OPERATION_RESULT(stepped && done ? MAL_VALUE_EMPTY : MAL_VALUE_UNDEFINED);
 }
 
+/* Whether all values of the Array iterator can be read from its dense storage. */
+static inline bool mal_poc_array_values_copyable(MalVm *vm, const MalArrayObject *array) {
+    return !array->dense_deopted &&
+        ((!array->dense_maybe_holey && array->dense_count == array->length) ||
+         (mal_vm_array_elements_intact(vm) && mal_object_prototype(&array->object) ==
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE])));
+}
+
 /* The array of what an array cursor has left when all of it is there to copy, or null. */
 static MalArrayObject *mal_poc_dense_rest(MalVm *vm, MalValue record) {
     if (mal_poc_record_load(record, 2) != MAL_POC_ACTIVE_ARRAY_CURSOR) return nullptr;
@@ -4054,12 +4062,19 @@ static MalArrayObject *mal_poc_dense_rest(MalVm *vm, MalValue record) {
     MalDeferredValuesCursor cursor = mal_poc_cursor_of(record);
     if (!mal_value_is_array_object(source)) return nullptr;
     const MalArrayObject *array = mal_value_to_array_object(source);
-    if (array->dense_count != array->length || cursor.index > array->length) return nullptr;
-    for (u32 index = (u32) cursor.index; index < array->length; index++)
-        if (mal_value_is_array_hole(array->elements[index])) return nullptr;
-    MalArrayObject *rest = mal_array_object_new_from_values(
-        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
-        array->elements + cursor.index, array->length - (u32) cursor.index);
+    if (cursor.index > array->length) return nullptr;
+    u32 start = (u32) cursor.index;
+    u32 count = array->length - start;
+    MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]);
+    MalArrayObject *rest;
+    if (count <= MAL_ARRAY_INLINE_CAPACITY_MAX && !array->dense_maybe_holey &&
+        array->dense_count == array->length) {
+        rest = mal_array_object_new_from_values(
+            &vm->heap, prototype, count == 0 ? nullptr : array->elements + start, count);
+    } else {
+        if (count > MAL_ARRAY_DENSE_MAX || !mal_poc_array_values_copyable(vm, array)) return nullptr;
+        rest = mal_array_object_new_from_range(&vm->heap, prototype, array, start, count, true);
+    }
     mal_poc_record_store(record, 2, MAL_POC_DEFERRED_DONE);
     return rest;
 }
@@ -4259,11 +4274,9 @@ static void mal_poc_array_spread(MalVm *vm, MalValue array, MalValue iterable, M
     if (mal_vm_deferred_iterable_values_begin(vm, iterable, &cursor)) {
         const MalArrayObject *source =
             cursor.collection || cursor.string ? nullptr : mal_value_to_array_object(iterable);
-        // Without a hole no step runs code that could change what the next one reads.
-        bool done = source != nullptr && !source->dense_maybe_holey && !source->dense_deopted &&
-            source->dense_count == source->length &&
-            mal_array_object_dense_append_many(
-                mal_value_to_array_object(array), source->elements, source->length);
+        MalArrayObject *target = mal_value_to_array_object(array);
+        bool done = source != nullptr && mal_poc_array_values_copyable(vm, source) &&
+            mal_array_object_dense_build_range(target, target->length, source, 0, source->length, false, true);
         if (source == nullptr)
             done = mal_poc_spread_bounded(vm, mal_value_to_array_object(array), iterable, &cursor);
         while (!done && vm->completion.kind != MAL_COMPLETION_THROW &&
@@ -4466,6 +4479,17 @@ MalValue mal_poc_get_prototype(MalVm *vm, MalValue object) {
 }
 
 
+// Large Array spreads share the bulk copy without adding live state to short literals.
+static __attribute__((noinline)) MalValue mal_poc_array_from_range(
+    MalHeap *heap, MalObject *prototype, const MalValue *leading, u32 before,
+    const MalArrayObject *source, u32 after
+) {
+    MalArrayObject *array = mal_array_object_new_joined(
+        heap, prototype, leading, before, nullptr, 0, source->length + after);
+    if (!mal_array_object_dense_build_range(array, before, source, 0, source->length, false, true)) abort();
+    return mal_value_from_array_object(array);
+}
+
 MalValue mal_poc_array_from(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
     MAL_POC_HELPER_VECTOR(vm, arrayFrom, operands, count);
     (void) function;
@@ -4479,12 +4503,16 @@ MalValue mal_poc_array_from(MalVm *vm, int32_t function, const MalValue *operand
     MalDeferredValuesCursor cursor;
     if (mal_vm_deferred_array_values_try_begin(vm, iterable, &cursor)) {
         const MalArrayObject *source = mal_value_to_array_object(iterable);
-        u64 length = (u64) before + source->length;
-        // Iterating it runs no code and finds no hole, so the elements are copied as they are.
-        if (!source->dense_maybe_holey && !source->dense_deopted && source->dense_count == source->length &&
-            length + after <= UINT32_MAX / 2)
+        u64 capacity = (u64) before + source->length + after;
+        if (!source->dense_maybe_holey && !source->dense_deopted &&
+            source->dense_count == source->length && capacity <= MAL_ARRAY_INLINE_CAPACITY_MAX) {
             return MAL_OPERATION_RESULT(mal_value_from_array_object(mal_array_object_new_joined(
                 &vm->heap, prototype, leading, before, source->elements, source->length, after)));
+        }
+        if (capacity <= MAL_ARRAY_DENSE_MAX && mal_poc_array_values_copyable(vm, source)) {
+            return MAL_OPERATION_RESULT(mal_poc_array_from_range(
+                &vm->heap, prototype, leading, before, source, after));
+        }
     }
     u64 bound = mal_vm_deferred_iterable_values_begin(vm, iterable, &cursor) && (cursor.string || cursor.collection)
         ? (u64) mal_poc_spread_bound(iterable, &cursor) + after : 0;

@@ -51,6 +51,32 @@ check(
 	[...frozenObserved].length === 0 && frozenIteratorGets === 1,
 );
 
+let restGetterCalls = 0;
+function installRestGetter() {
+	Object.defineProperty(Array.prototype, "1", {
+		configurable: true,
+		get() {
+			restGetterCalls++;
+			return 41;
+		},
+	});
+}
+const restSource = [undefined, , 2];
+let restValues;
+try {
+	const [_first = installRestGetter(), ...rest] = restSource;
+	restValues = rest;
+} finally {
+	delete Array.prototype[1];
+}
+check(
+	"array rest observes an indexed getter installed after iteration starts",
+	restGetterCalls === 1 &&
+		restValues.length === 2 &&
+		restValues[0] === 41 &&
+		restValues[1] === 2,
+);
+
 const arrayIteratorPrototype = Object.getPrototypeOf([][Symbol.iterator]());
 const originalArrayIteratorNext = arrayIteratorPrototype.next;
 let overriddenNextCalls = 0;

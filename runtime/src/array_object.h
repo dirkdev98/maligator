@@ -501,6 +501,13 @@ static inline __attribute__((always_inline)) MalArrayObject *mal_array_object_ne
     return mal_array_object_new_from_values_slow(heap, prototype, values, count);
 }
 
+/** Make a fresh Array from a range of a rooted, non-deoptimized Array. The caller
+ * resolves whether inherited indices can supply missing elements before copying. */
+MalArrayObject *mal_array_object_new_from_range(
+    MalHeap *heap, MalObject *prototype, const MalArrayObject *source,
+    u32 start, u32 count, bool holes_as_undefined
+);
+
 /** An Array of `first` and then `second`, with room for `room` more elements. The values
  * must remain rooted across the allocation. */
 MalArrayObject *mal_array_object_new_joined(

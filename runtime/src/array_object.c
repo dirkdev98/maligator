@@ -409,6 +409,53 @@ static void mal_array_object_dense_card_range(
     }
 }
 
+static void mal_array_object_dense_copy_sparse_reserved(
+    MalArrayObject *array, u32 start,
+    const MalArrayObject *source, u32 source_start, u32 count,
+    bool reverse, bool holes_as_undefined
+) {
+    u32 stored = source_start < source->dense_count ? source->dense_count - source_start : 0;
+    if (stored > count) stored = count;
+    u32 missing = count - stored;
+    u32 copied_start = start + (reverse ? missing : 0);
+    bool convert = holes_as_undefined && source->dense_maybe_holey;
+    if (stored != 0) {
+        const MalValue *from = source->elements + source_start;
+        MalValue *to = array->elements + copied_start;
+        if (reverse) {
+            for (u32 index = 0; index < stored; index++) {
+                MalValue value = from[stored - index - 1];
+                to[index] = convert && mal_value_is_array_hole(value) ? MAL_VALUE_UNDEFINED : value;
+            }
+        } else if (convert) {
+            for (u32 index = 0; index < stored; index++) {
+                MalValue value = from[index];
+                to[index] = mal_value_is_array_hole(value) ? MAL_VALUE_UNDEFINED : value;
+            }
+        } else {
+            memcpy(to, from, sizeof(MalValue) * (usize) stored);
+        }
+        if (!source->dense_pointer_free) {
+            array->dense_pointer_free = false;
+            mal_array_object_dense_card_range(array, copied_start, copied_start + stored);
+        }
+        // A hole outside the copied range need not make a packed result holey.
+        if (!holes_as_undefined && !array->dense_maybe_holey && missing == 0 && source->dense_maybe_holey) {
+            for (u32 index = 0; index < stored; index++) {
+                if (!mal_value_is_array_hole(to[index])) continue;
+                array->dense_maybe_holey = true;
+                break;
+            }
+        }
+    }
+    if (missing != 0) {
+        MalValue *to = array->elements + start + (reverse ? 0 : stored);
+        MalValue value = holes_as_undefined ? MAL_VALUE_UNDEFINED : MAL_VALUE_ARRAY_HOLE;
+        for (u32 index = 0; index < missing; index++) to[index] = value;
+        if (!holes_as_undefined) array->dense_maybe_holey = true;
+    }
+}
+
 bool mal_array_object_dense_build_range(
     MalArrayObject *array, u32 start,
     const MalArrayObject *source, u32 source_start, u32 count,
@@ -424,36 +471,21 @@ bool mal_array_object_dense_build_range(
         if (count != 0) {
             memcpy(array->elements + start, source->elements + source_start, sizeof(MalValue) * (usize) count);
         }
-        for (u32 index = start; index < start + count; index++) {
-            mal_array_object_perf_observe_value(array, array->elements[index]);
-        }
         if (!source->dense_pointer_free) {
             array->dense_pointer_free = false;
             mal_array_object_dense_card_range(array, start, start + count);
         }
     } else {
-        for (u32 index = 0; index < count; index++) {
-            u32 source_index = reverse
-                ? source_start + count - 1 - index
-                : source_start + index;
-            MalValue value = source_index < source->dense_count
-                ? source->elements[source_index]
-                : mal_value_new_array_hole();
-            if (holes_as_undefined && mal_value_is_array_hole(value)) {
-                value = mal_value_new_undefined();
-            }
-            array->elements[start + index] = value;
-            mal_array_object_perf_observe_value(array, value);
-            array->dense_maybe_holey =
-                array->dense_maybe_holey || mal_value_is_array_hole(value);
-            mal_array_object_note_element(array, value);
-            mal_gc_card(&array->object.header, value);
-        }
+        mal_array_object_dense_copy_sparse_reserved(
+            array, start, source, source_start, count, reverse, holes_as_undefined);
     }
+    for (u32 index = start; index < start + count; index++) {
+        mal_array_object_perf_observe_value(array, array->elements[index]);
+    }
+    // The unpublished tail cannot have an old edge. Publish it only after the
+    // slots are initialized and any old-to-young edges are recorded.
     array->dense_count = start + count;
-    if (array->length < array->dense_count) {
-        array->length = array->dense_count;
-    }
+    if (array->length < array->dense_count) array->length = array->dense_count;
     mal_perf_collection_mutation(array);
     return true;
 }
@@ -758,6 +790,16 @@ MalArrayObject *mal_array_object_new_reserved(
     MalArrayObject *array = mal_array_object_new_inline(
         heap, prototype, mal_array_object_inline_capacity_for(capacity));
     if (capacity > 0 && !mal_array_object_fresh_dense_reserve_exact(array, capacity)) abort();
+    return array;
+}
+
+MalArrayObject *mal_array_object_new_from_range(
+    MalHeap *heap, MalObject *prototype, const MalArrayObject *source,
+    u32 start, u32 count, bool holes_as_undefined
+) {
+    assert(!source->dense_deopted && start <= source->length && count <= source->length - start);
+    MalArrayObject *array = mal_array_object_new_reserved(heap, prototype, count);
+    if (!mal_array_object_dense_build_range(array, 0, source, start, count, false, holes_as_undefined)) abort();
     return array;
 }
 

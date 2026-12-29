@@ -263,6 +263,61 @@ check(
 	!Object.hasOwn(concatenated, 1) && !Object.hasOwn(concatenated, 4),
 	"concat retains holes from both segments",
 );
+const longHoles = [0.125, , child];
+longHoles.length = 50;
+const longSpread = [-1, ...longHoles, 2.25];
+check(
+	longSpread.length === 52 &&
+		longSpread[1] === 0.125 &&
+		longSpread[3] === child &&
+		Object.hasOwn(longSpread, 2) &&
+		Object.hasOwn(longSpread, 50) &&
+		longSpread[2] === undefined &&
+		longSpread[50] === undefined &&
+		longSpread[51] === 2.25,
+	"spread turns stored and trailing holes into own undefined elements",
+);
+const [, ...longRest] = longHoles;
+check(
+	longRest.length === 49 &&
+		longRest[1] === child &&
+		Object.hasOwn(longRest, 0) &&
+		Object.hasOwn(longRest, 48) &&
+		longRest[0] === undefined &&
+		longRest[48] === undefined,
+	"array destructuring rest turns stored and trailing holes into own undefined elements",
+);
+const longSlice = longHoles.slice(1, 49);
+check(
+	longSlice.length === 48 &&
+		longSlice[1] === child &&
+		!Object.hasOwn(longSlice, 0) &&
+		!Object.hasOwn(longSlice, 47),
+	"slice leaves stored and trailing holes absent",
+);
+const longReversed = longHoles.toReversed();
+check(
+	longReversed.length === 50 &&
+		longReversed[47] === child &&
+		longReversed[49] === 0.125 &&
+		Object.hasOwn(longReversed, 0) &&
+		Object.hasOwn(longReversed, 48) &&
+		longReversed[0] === undefined &&
+		longReversed[48] === undefined,
+	"toReversed materializes trailing and stored holes in reverse order",
+);
+const longConcat = longHoles.concat([, child], -0);
+check(
+	longConcat.length === 53 &&
+		longConcat[0] === 0.125 &&
+		longConcat[2] === child &&
+		longConcat[51] === child &&
+		Object.is(longConcat[52], -0) &&
+		!Object.hasOwn(longConcat, 1) &&
+		!Object.hasOwn(longConcat, 49) &&
+		!Object.hasOwn(longConcat, 50),
+	"concat keeps holes from both arrays and appends primitive values",
+);
 const appendedObject = [].concat(child, child);
 check(
 	appendedObject[0] === child && appendedObject[1] === child,

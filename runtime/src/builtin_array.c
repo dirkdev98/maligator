@@ -2357,13 +2357,8 @@ static i64 mal_builtin_array_slice_bound(i32 relative, i64 length) {
     return relative < length ? relative : length;
 }
 
-/**
- * A short slice of a clean dense Array with default species and Int32 or omitted
- * bounds, published as one literal-sized Array. Every step it skips is then
- * effect-free: the length read, the integer conversions, the species lookups and the
- * element reads. A hole in the range declines, since the result must keep it absent.
- */
-static bool mal_builtin_array_slice_small(
+/** Prove both bounds and all property reads are effect-free before allocating. */
+static bool mal_builtin_array_slice_dense(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue *out
 ) {
     MalArrayObject *source = mal_builtin_array_clean_dense(vm, this_value);
@@ -2371,7 +2366,7 @@ static bool mal_builtin_array_slice_small(
     i64 length = source->length;
     i64 start = 0;
     i64 end = length;
-    if (arg_count >= 1) {
+    if (arg_count >= 1 && !mal_value_is_undefined(args[0])) {
         if (!mal_value_is_int32(args[0])) return false;
         start = mal_builtin_array_slice_bound(mal_value_to_i32(args[0]), length);
     }
@@ -2380,21 +2375,23 @@ static bool mal_builtin_array_slice_small(
         end = mal_builtin_array_slice_bound(mal_value_to_i32(args[1]), length);
     }
     i64 count = end > start ? end - start : 0;
-    if (count > MAL_ARRAY_INLINE_CAPACITY_MAX || start + count > source->dense_count) return false;
-    if (source->dense_maybe_holey) {
-        for (i64 index = start; index < start + count; index++) {
-            if (mal_value_is_array_hole(source->elements[index])) return false;
-        }
-    }
     MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]);
-    *out = mal_value_from_array_object(mal_array_object_new_from_values(
-        &vm->heap, prototype, count == 0 ? &this_value : source->elements + start, (u32) count));
+    if (count <= MAL_ARRAY_INLINE_CAPACITY_MAX && start + count <= source->dense_count &&
+        !source->dense_maybe_holey) {
+        *out = mal_value_from_array_object(mal_array_object_new_from_values(
+            &vm->heap, prototype, count == 0 ? nullptr : source->elements + start, (u32) count));
+        return true;
+    }
+    if (count > MAL_ARRAY_DENSE_MAX) return false;
+    *out = mal_value_from_array_object(mal_array_object_new_from_range(
+        &vm->heap, prototype, source, (u32) start, (u32) count, false));
     return true;
 }
 
-static MalValue mal_builtin_array_slice(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
-    MalValue small;
-    if (mal_builtin_array_slice_small(vm, this_value, args, arg_count, &small)) return small;
+// Property calls and bound coercion need more frame state than copying an ordinary Array.
+static __attribute__((noinline)) MalValue mal_builtin_array_slice_generic(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count
+) {
     // Intentionally generic: O = ToObject(this), len = LengthOfArrayLike(O).
     if (!mal_builtin_array_to_object(vm, &this_value)) {
         return mal_value_new_undefined();
@@ -2454,14 +2451,19 @@ static MalValue mal_builtin_array_slice(MalVm *vm, MalValue this_value, const Ma
     return result;
 }
 
+static MalValue mal_builtin_array_slice(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
+    MalValue dense;
+    if (mal_builtin_array_slice_dense(vm, this_value, args, arg_count, &dense)) return dense;
+    return mal_builtin_array_slice_generic(vm, this_value, args, arg_count);
+}
+
 /** The caller holds the prototype protectors, so only own spreadability can differ. */
 static inline __attribute__((always_inline)) MalArrayObject *mal_builtin_array_concat_source(
     MalVm *vm, MalValue value, MalObject *prototype
 ) {
     if (!mal_value_is_array_object(value)) return nullptr;
     MalArrayObject *array = mal_value_to_array_object(value);
-    if (array->dense_deopted || mal_object_prototype(&array->object) != prototype ||
-        array->length > array->dense_count) {
+    if (array->dense_deopted || mal_object_prototype(&array->object) != prototype) {
         return nullptr;
     }
     // An empty shape and no public overflow prove that no own symbol can run a getter.
@@ -2470,11 +2472,6 @@ static inline __attribute__((always_inline)) MalArrayObject *mal_builtin_array_c
         mal_object_get_own(&array->object, mal_intrinsic_symbol_key(
             vm, MAL_INTRINSIC_SYMBOL_IS_CONCAT_SPREADABLE)).present) {
         return nullptr;
-    }
-    if (array->dense_maybe_holey) {
-        for (u32 index = 0; index < array->length; index++) {
-            if (mal_value_is_array_hole(array->elements[index])) return nullptr;
-        }
     }
     return array;
 }
@@ -2502,6 +2499,7 @@ static bool mal_builtin_array_concat_dense(
         return false;
     }
     u32 count = receiver->length;
+    if (count > MAL_ARRAY_DENSE_MAX) return false;
     for (i32 i = 0; i < arg_count; i++) {
         u32 length = 1;
         if (mal_value_is_object(args[i])) {
@@ -2509,7 +2507,7 @@ static bool mal_builtin_array_concat_dense(
             if (array == nullptr) return false;
             length = array->length;
         }
-        if (length > UINT32_MAX - count) return false;
+        if (length > MAL_ARRAY_DENSE_MAX - count) return false;
         count += length;
     }
 
@@ -2519,39 +2517,22 @@ static bool mal_builtin_array_concat_dense(
          (receiver->length == 0 || mal_value_to_array_object(args[0])->length == 0))) {
         MalArrayObject *source = receiver->length == 0 && arg_count == 1
             ? mal_value_to_array_object(args[0]) : receiver;
-        *out = mal_value_from_array_object(mal_array_object_new_from_values(
-            &vm->heap, prototype, source->elements, count));
+        *out = mal_value_from_array_object(mal_array_object_new_from_range(
+            &vm->heap, prototype, source, 0, count, false));
         return true;
     }
 
-    MalArrayObject *result = count <= MAL_ARRAY_INLINE_CAPACITY_MAX
-        ? mal_array_object_new_with_length(&vm->heap, prototype, count)
-        : mal_array_object_new_reserved(&vm->heap, prototype, count);
-    u32 offset = 0;
+    MalArrayObject *result = mal_array_object_new_reserved(&vm->heap, prototype, count);
     for (i32 i = -1; i < arg_count; i++) {
         MalValue source = i < 0 ? this_value : args[i];
-        const MalValue *values = &source;
-        u32 length = 1;
-        if (mal_value_is_array_object(source)) {
-            MalArrayObject *array = mal_value_to_array_object(source);
-            values = array->elements;
-            length = array->length;
+        if (!mal_value_is_array_object(source)) {
+            mal_array_object_fresh_dense_append_reserved(result, source);
+        } else {
+            const MalArrayObject *array = mal_value_to_array_object(source);
+            if (array->length != 0 && !mal_array_object_dense_build_range(
+                    result, result->length, array, 0, array->length, false, false)) abort();
         }
-#if MAL_PERF_STATS
-        bool built = mal_array_object_dense_build_values(result, offset, values, length);
-        assert(built);
-#else
-        for (u32 index = 0; index < length; index++) {
-            result->elements[offset + index] = values[index];
-            mal_array_object_note_element(result, values[index]);
-            mal_gc_card(&result->object.header, values[index]);
-        }
-#endif
-        offset += length;
     }
-    // No safepoint occurs while copying; publish only the initialized dense region.
-    result->dense_count = count;
-    result->length = count;
     *out = mal_value_from_array_object(result);
     return true;
 }
