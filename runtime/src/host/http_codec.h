@@ -120,9 +120,14 @@ MalHttpCodecError mal_http_codec_error(const MalHttpCodec *codec);
 
 MalHttpCodecEventKind mal_http_codec_event(const MalHttpCodec *codec);
 MalHttpCodecHead *mal_http_codec_take_head(MalHttpCodec *codec);
-byte *mal_http_codec_take_body(MalHttpCodec *codec, usize *length);
-/* Also reports the allocation's capacity for a consumer taking over the buffer. */
-byte *mal_http_codec_take_body_owned(MalHttpCodec *codec, usize *length, usize *capacity);
+typedef struct MalHttpCodecBody {
+    byte *bytes;
+    usize length;
+    usize capacity;
+} MalHttpCodecBody;
+
+/* Transfers a BODY event's buffer. Only length bytes have been initialized. */
+MalHttpCodecBody mal_http_codec_take_body(MalHttpCodec *codec);
 /* The trailers of the message whose COMPLETE event is or was the last event, as a head with
  * fields only, or null without any. The caller frees or releases it. */
 MalHttpCodecHead *mal_http_codec_take_trailers(MalHttpCodec *codec);

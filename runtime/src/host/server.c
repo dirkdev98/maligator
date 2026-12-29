@@ -1484,22 +1484,20 @@ static bool conn_stream_handle_event(MalHttpConn *c) {
         return true;
     }
     if (event == MAL_HTTP_CODEC_EVENT_BODY) {
-        usize length = 0;
-        usize capacity = 0;
-        byte *bytes = mal_http_codec_take_body_owned(&c->codec, &length, &capacity);
-        if (bytes == nullptr || !c->request_stream_open
-            || (!c->request_discard && length > c->request_read_credit)) {
-            free(bytes);
+        MalHttpCodecBody body = mal_http_codec_take_body(&c->codec);
+        if (body.bytes == nullptr || !c->request_stream_open
+            || (!c->request_discard && body.length > c->request_read_credit)) {
+            free(body.bytes);
             conn_stream_error(c);
             return false;
         }
-        if (length <= c->request_read_credit) c->request_read_credit -= length;
+        if (body.length <= c->request_read_credit) c->request_read_credit -= body.length;
         else c->request_read_credit = 0;
         if (c->request_discard || c->request_data_callback == nullptr) {
-            free(bytes);
+            free(body.bytes);
         } else {
             c->in_handler = true;
-            c->request_data_callback(c->request_data, bytes, length, capacity);
+            c->request_data_callback(c->request_data, body.bytes, body.length, body.capacity);
             c->in_handler = false;
             if (c->close_pending) {
                 conn_close(c);

@@ -1009,23 +1009,22 @@ static bool client_handle_response_event(MalHttpClient *client) {
         return client_publish_head(client, head);
     }
     if (event == MAL_HTTP_CODEC_EVENT_BODY) {
-        usize length = 0;
-        byte *bytes = mal_http_codec_take_body(&client->codec, &length);
-        if (bytes == nullptr || !client->response_head_seen
-            || length > client->read_credit) {
-            free(bytes);
+        MalHttpCodecBody body = mal_http_codec_take_body(&client->codec);
+        if (body.bytes == nullptr || !client->response_head_seen
+            || body.length > client->read_credit) {
+            free(body.bytes);
             return false;
         }
-        client->read_credit -= length;
+        client->read_credit -= body.length;
         client_arm_deadline(client);
         MalHttpClientProgress *progress = calloc(1, sizeof(*progress));
         if (progress == nullptr) {
-            free(bytes);
+            free(body.bytes);
             return false;
         }
         progress->kind = MAL_HTTP_CLIENT_PROGRESS_RESPONSE_BODY;
-        progress->bytes = bytes;
-        progress->length = length;
+        progress->bytes = body.bytes;
+        progress->length = body.length;
         return client_progress(client, progress);
     }
     if (event == MAL_HTTP_CODEC_EVENT_COMPLETE) {
