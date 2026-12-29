@@ -69,6 +69,12 @@ export interface Target<Relocation = unknown> extends ObjectFormat<
 	readonly name: "arm64" | "x64";
 	readonly registers: RegisterFile;
 	readonly roles: Roles;
+	/** A comparison takes its second operand from memory, where others load it first. */
+	readonly comparesMemory: boolean;
+	/** Calls the preserving entries of the narrow machine, whose homes are its own. */
+	readonly narrowEntries?: boolean;
+	/** A physical value register reserved by operations that need the word scratch. */
+	readonly wordRegister?: number;
 	/**
 	 * How many bytes at the bottom of its frame a function keeps for the arguments of a
 	 * compiled call that don't travel in registers.

@@ -34,6 +34,7 @@ import type {
 	SseOp,
 	UnaryOp,
 } from "../../src/compiler/x64/assembler.ts";
+import { X64Machine, roles } from "../../src/compiler/x64/machine.ts";
 import { disassemble, objdump } from "./x64-disassembler.ts";
 
 const R64 = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi"];
@@ -499,3 +500,16 @@ test.skipIf(!objdump)(
 		expect(read.map((instruction) => instruction.offset)).toEqual(starts);
 	},
 );
+
+test("an allocated RDI result is valid where the RDI scratch is unreserved", () => {
+	const machine = new X64Machine();
+	machine.reserveWordScratch(false);
+	machine.constant64(RDI, 1n);
+	expect(() => machine.finish()).not.toThrow();
+});
+
+test("refuses the word scratch where RDI can hold a live value", () => {
+	const machine = new X64Machine();
+	machine.reserveWordScratch(false);
+	expect(() => machine.constant64(roles.WORD, 1n)).toThrow("may be the home of a value");
+});

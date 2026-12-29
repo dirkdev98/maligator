@@ -4,7 +4,7 @@ import { elfSymbol, writeElfObject } from "../elf.ts";
 import { registerPool } from "../regalloc.ts";
 import type { Target } from "../target.ts";
 import { rowPointers } from "../verify.ts";
-import { R12, R13, R14, R15 } from "./assembler.ts";
+import { RDI, R12, R13, R14, R15 } from "./assembler.ts";
 import type { X64Relocation } from "./assembler.ts";
 import { roles, X64Machine } from "./machine.ts";
 import { verifyX64Object } from "./verify.ts";
@@ -18,6 +18,8 @@ export const x64Elf: Target<X64Relocation> = {
 		double: registerPool(KEPT_REGISTERS.x64.double, []),
 	},
 	roles,
+	comparesMemory: true,
+	wordRegister: RDI,
 	stackArguments: 16,
 	immediates: 2 ** 31 - 1,
 	int32Immediates: { min: -(2 ** 31), factor: 2 ** 31 },

@@ -1,9 +1,10 @@
 #pragma once
 
 /*
- * Generated callers have no value registers in the argument/result set. Keep their volatile
- * homes in scanned stack words across a slow helper, restoring them before the caller can
- * test completion or change body versions. Link the frame even for helpers that can tail-call.
+ * Keep volatile homes in scanned stack words across a slow helper. Restore them before the
+ * caller can test completion or change body versions. The first argument comes in the result
+ * register and the VM in its own, since the registers that C takes them in may be homes, which
+ * the shim saves first. Link the frame across helper tail calls.
  */
 #if defined(__APPLE__)
 #define MAL_KEPT_PREFIX "_"
@@ -43,9 +44,12 @@
 #if defined(__aarch64__)
 #define MAL_KEPT(helper) \
     MAL_KEPT_ASM(helper, "_kept_general", MAL_POC_KEPT_ARM64_SAVE_GENERAL, MAL_POC_KEPT_ARM64_LOAD_GENERAL) \
-    MAL_KEPT_ASM(helper, "_kept", MAL_POC_KEPT_ARM64_SAVE_ALL, MAL_POC_KEPT_ARM64_LOAD_ALL)
+    MAL_KEPT_ASM(helper, "_kept", MAL_POC_KEPT_ARM64_SAVE_ALL, MAL_POC_KEPT_ARM64_LOAD_ALL) \
+    MAL_KEPT_ASM(helper, "_kept_narrow", MAL_POC_KEPT_ARM64_SAVE_NARROW, MAL_POC_KEPT_ARM64_LOAD_NARROW)
 #elif defined(__x86_64__) && !defined(__APPLE__)
-#define MAL_KEPT(helper) MAL_KEPT_ASM(helper, "_kept", MAL_POC_KEPT_X64_SAVE, MAL_POC_KEPT_X64_LOAD)
+#define MAL_KEPT(helper) \
+    MAL_KEPT_ASM(helper, "_kept_general", MAL_POC_KEPT_X64_SAVE_GENERAL, MAL_POC_KEPT_X64_LOAD_GENERAL) \
+    MAL_KEPT_ASM(helper, "_kept", MAL_POC_KEPT_X64_SAVE_ALL, MAL_POC_KEPT_X64_LOAD_ALL)
 #else
 #define MAL_KEPT(helper)
 #endif

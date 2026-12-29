@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { HELPERS } from "../../src/compiler/abi.ts";
+import { HELPERS, KEEP_DOUBLE, KEEP_GENERAL, keptEntry } from "../../src/compiler/abi.ts";
 import { ElfTables } from "../../src/compiler/elf.ts";
 import { RUNTIME } from "../../src/compiler/runtime-operations.ts";
 import type { PackTarget } from "../../src/driver/pack.ts";
+import { compilerAbiAssertions } from "../../src/runtime-pack/compiler-abi.ts";
 
 type Helper = keyof typeof HELPERS;
 const privateHelpers = ["getNamed", "throw"] as const;
@@ -23,6 +24,11 @@ const marker = "mal-helper-count";
 type CounterMode = "ordinary" | "private" | "poll";
 const isMachO = (target: PackTarget) => target === "aarch64-apple-darwin";
 const wrapped = (symbol: string, prefix: string) => symbol.replace("mal_poc_", prefix);
+
+const entriesOf = (helper: string) =>
+	[helper, keptEntry(helper, KEEP_GENERAL), keptEntry(helper, KEEP_DOUBLE)].filter(
+		(symbol): symbol is string => symbol !== undefined,
+	);
 
 function machSymbolNames(object: Uint8Array): Uint8Array {
 	const view = new DataView(object.buffer, object.byteOffset, object.byteLength);
@@ -53,15 +59,17 @@ export function redirectHelpers(
 	const macho = isMachO(target);
 	const symbols = macho ? machSymbolNames(object) : elfSymbolNames(object);
 	const redirects = new Map(
-		helpers.map(([helper, symbol]) => {
-			const name = macho ? symbol : symbol.slice(1);
+		helpers.flatMap(([helper, symbol]) => {
 			const prefix =
 				mode === "poll" && helper === "getNamed"
 					? "ask_poc_"
 					: mode === "private" && privateHelpers.some((one) => one === helper)
 						? "prv_poc_"
 						: "tst_poc_";
-			return [name, Buffer.from(wrapped(name, prefix))];
+			return entriesOf(symbol).map((entry) => {
+				const name = macho ? entry : entry.slice(1);
+				return [name, Buffer.from(wrapped(name, prefix))] as const;
+			});
 		}),
 	);
 	const source = Buffer.from(symbols.buffer, symbols.byteOffset, symbols.byteLength);
@@ -121,50 +129,62 @@ export function helperCountObjects(directory: string, target: PackTarget): Array
 		asm,
 		[
 			".text",
-			...trampolines.map(({ name, symbol: machSymbol, index, prefix }) => {
-				const symbol = macho ? machSymbol : machSymbol.slice(1);
-				const entry = wrapped(symbol, prefix);
-				const offset = index * 8;
-				const increment =
-					target === "x86_64-unknown-linux-gnu"
-						? [
-								`incq ${table}+${offset}(%rip)`,
-								...(name === "runtime"
-									? [
-											`leaq ${table}+${runtimeCounts}(%rip), %r11`,
-											"movl %esi, %r10d",
-											"incq (%r11,%r10,8)",
-										]
-									: []),
-								...overwrite(X64_LOST_IN_CALLS),
-								...(name === "enter" ? overwrite(X64_UNUSED_BY_ENTER) : []),
-								`jmp ${symbol}`,
-							]
-						: [
-								`adrp x16, ${page}`,
-								`add x16, x16, ${pageOffset}`,
-								`ldr x17, [x16, #${offset}]`,
-								"add x17, x17, #1",
-								`str x17, [x16, #${offset}]`,
-								...(name === "runtime"
-									? [
-											`add x16, x16, #${runtimeCounts}`,
-											"add x16, x16, w1, uxtw #3",
-											"ldr x17, [x16]",
-											"add x17, x17, #1",
-											"str x17, [x16]",
-										]
-									: []),
-								`b ${symbol}`,
-							];
-				return [`.globl ${entry}`, `${entry}:`, ...increment].join("\n");
-			}),
+			...trampolines.flatMap(({ name, symbol: machSymbol, index, prefix }) =>
+				entriesOf(machSymbol).map((entrySymbol) => {
+					const symbol = macho ? entrySymbol : entrySymbol.slice(1);
+					const preserving = entrySymbol !== machSymbol;
+					const entry = wrapped(symbol, prefix);
+					const offset = index * 8;
+					const increment =
+						target === "x86_64-unknown-linux-gnu"
+							? [
+									`incq ${table}+${offset}(%rip)`,
+									...(name === "runtime"
+										? [
+												`leaq ${table}+${runtimeCounts}(%rip), %r11`,
+												"movl %esi, %r10d",
+												"incq (%r11,%r10,8)",
+											]
+										: []),
+									...(preserving ? [] : overwrite(X64_LOST_IN_CALLS)),
+									...(name === "enter" && !preserving
+										? overwrite(X64_UNUSED_BY_ENTER)
+										: []),
+									`jmp ${symbol}`,
+								]
+							: [
+									`adrp x16, ${page}`,
+									`add x16, x16, ${pageOffset}`,
+									`ldr x17, [x16, #${offset}]`,
+									"add x17, x17, #1",
+									`str x17, [x16, #${offset}]`,
+									...(name === "runtime"
+										? [
+												`add x16, x16, #${runtimeCounts}`,
+												"add x16, x16, w1, uxtw #3",
+												"ldr x17, [x16]",
+												"add x17, x17, #1",
+												"str x17, [x16]",
+											]
+										: []),
+									`b ${symbol}`,
+								];
+					return [`.globl ${entry}`, `${entry}:`, ...increment].join("\n");
+				}),
+			),
 			...(macho
 				? [".subsections_via_symbols"]
 				: ['.section .note.GNU-stack,"",@progbits']),
 			"",
 		].join("\n"),
 	);
+	const abi = compilerAbiAssertions(
+		readFileSync(new URL("../../runtime/pack/mal_poc.h", import.meta.url), "utf8"),
+	);
+	const shims = abi
+		.split("\n")
+		.filter((line) => /^#define MAL_POC_KEPT_(?:ARM64|X64)_/.test(line));
+	const kept = new URL("../../runtime/pack/pack_kept.h", import.meta.url).pathname;
 	writeFileSync(
 		c,
 		`/* The measured programs run on the isolate's main thread. */
@@ -186,6 +206,10 @@ unsigned long long ask_poc_get(void *vm, unsigned long long object, const void *
 		mal_gc_request_safepoint(mal_gc_current_poll_target());
 	return result;
 }
+
+${shims.join("\n")}
+#define MAL_POC_KEPT_HELPERS(M) M(ask_poc_get)
+#include "${kept}"
 
 static void report(void) {
 	for (unsigned i = 0; i < sizeof(names) / sizeof(*names); ++i) {

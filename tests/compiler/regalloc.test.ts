@@ -9,6 +9,7 @@ import {
 	assignSlots,
 	CallClass,
 	lostInCalls,
+	registerPool,
 	DOUBLE_BASE,
 	IN_SLOT,
 } from "../../src/compiler/regalloc.ts";
@@ -212,4 +213,41 @@ test("a frame has a slot per value live at once, and a result never takes its op
 		}
 		expect(count, `seed ${seed}`).toBe(most);
 	}
+});
+
+test("a reserved scratch bars a dying operand and a newly defined value even with a placement hint", () => {
+	const length = 6;
+	const ir = { length, op: new Uint8Array(length).fill(Op.Add) } as FamilyIr;
+	const live: Liveness = {
+		end: Int32Array.of(4, -1, 6, 8, -1, -1),
+		rangeIndex: Int32Array.of(0, 2, 2, 4, 6, 6, 6),
+		ranges: Int32Array.of(1, 4, 5, 6, 7, 8),
+		weight: Float64Array.of(3, 0, 10, 4, 0, 0),
+	};
+	const register = 7;
+	const registers = {
+		general: registerPool([register], []),
+		double: registerPool([], []),
+	};
+	const { location } = allocate(
+		ir,
+		live,
+		Uint8Array.of(
+			RegClass.general,
+			RegClass.none,
+			RegClass.general,
+			RegClass.general,
+			RegClass.none,
+			RegClass.none,
+		),
+		new Uint8Array(length),
+		registers,
+		{
+			preferred: new Int16Array(length).fill(register),
+			reservedGeneral: { register, before: Int32Array.of(0, 0, 0, 1, 1, 1, 1) },
+		},
+	);
+	expect(location[0]).toBe(IN_SLOT);
+	expect(location[2]).toBe(IN_SLOT);
+	expect(location[3]).toBe(register);
 });

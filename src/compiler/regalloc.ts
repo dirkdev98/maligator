@@ -120,6 +120,7 @@ export interface AllocateOptions {
 	/** Whether a value gets a slot whatever is free, since code updates it in place. */
 	readonly inMemory?: (value: number) => boolean;
 	readonly mode?: AllocationMode;
+	readonly reservedGeneral?: { readonly register: number; readonly before: Int32Array };
 }
 
 /**
@@ -137,7 +138,7 @@ export function allocate(
 ): Allocation {
 	const count = ir.length;
 	const { end, rangeIndex, ranges, weight } = live;
-	const { shadowClass, preferred } = options;
+	const { shadowClass, preferred, reservedGeneral } = options;
 	// Prefix counts make a live range's crossings two subtractions.
 	const callsBefore = alloc.int32(count + 1);
 	const missesBefore = alloc.int32(count + 1);
@@ -306,7 +307,15 @@ export function allocate(
 		const calls = crossing === CallClass.call;
 		const held = holders[kind]!;
 		const pool = kind === RegClass.double ? registers.double : registers.general;
-		const allowed = calls ? pool.keptMask : pool.allMask;
+		let allowed = calls ? pool.keptMask : pool.allMask;
+		if (!calls && kind === RegClass.general && reservedGeneral !== undefined) {
+			const { register, before } = reservedGeneral;
+			for (let range = rangeIndex[value]!; range < rangeIndex[value + 1]!; range += 2)
+				if (before[(ranges[range + 1]! >>> 1) + 1]! > before[ranges[range]! >>> 1]!) {
+					allowed &= ~(1 << register);
+					break;
+				}
+		}
 		const usable = (register: number) =>
 			((allowed >>> register) & 1) !== 0 && isFree(held, register, value);
 		const home = group(item);
@@ -345,7 +354,7 @@ export function allocate(
 		}
 		if (chosen < 0) {
 			for (const register of candidates) {
-				if (isFree(held, register, value)) {
+				if (usable(register)) {
 					chosen = register;
 					break;
 				}
@@ -357,6 +366,7 @@ export function allocate(
 			let best = -1;
 			let bestWeight = Infinity;
 			for (const register of candidates) {
+				if (((allowed >>> register) & 1) === 0) continue;
 				let total = 0;
 				const heap = held[register];
 				const overlapping = heap === undefined ? 0 : conflicts(heap, value, true, false);

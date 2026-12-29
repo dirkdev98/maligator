@@ -74,6 +74,8 @@ export interface Roles {
 	readonly ROW: General;
 	readonly WORD: General;
 	readonly LOADED: General;
+	/** Where the elements of an Array or a view are. May be WORD, or T0. */
+	readonly ELEMENTS: General;
 	/** The loaded function of a guarded call, while the arguments before it are set up. */
 	readonly CALLEE: General;
 	/** Temporaries for operands and results. T0 may be RET or CALLEE. */
@@ -84,6 +86,11 @@ export interface Roles {
 	readonly DIVIDEND: General;
 	/** Holds nothing across an operation that lists it. */
 	readonly TAG: General;
+	/**
+	 * Keeps what a small allocation needs on both sides of taking its cell. A machine without
+	 * a register to spare finds it again.
+	 */
+	readonly HELD?: General;
 	/** Only a `temp` next to a TAG that holds an operand, and may be TAG itself. */
 	readonly SPARE: General;
 	/** The VM, for the whole body. */
@@ -114,6 +121,8 @@ export function requireNot(
 export interface Machine<Relocation = unknown> {
 	/** Grows with every instruction, so as long as it is the same none came in between. */
 	readonly offset: number;
+	/** The operation reserves the target's conditional word scratch. */
+	reserveWordScratch?(reserved: boolean): void;
 	// Labels and branches
 	label(): Label;
 	bind(label: Label): void;
@@ -141,6 +150,23 @@ export interface Machine<Relocation = unknown> {
 	/** Whether the low 32 bits of `a` have any bit of `mask`. */
 	branchTest32(a: General, mask: number, any: boolean, to: Label): void;
 	/** Unless `a` equals `b` and `flags` has no bit of `mask`, all 64 bits each. Clobbers TAG. */
+	branch64At(
+		relation: Relation,
+		a: General,
+		base: General,
+		offset: number,
+		temp: General,
+		to: Label,
+	): void;
+	branchUnlessMatchAt(
+		flags: General,
+		mask: bigint,
+		a: General,
+		base: General,
+		offset: number,
+		temp: General,
+		to: Label,
+	): void;
 	branchUnlessMatch(
 		flags: General,
 		mask: bigint,

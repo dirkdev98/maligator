@@ -163,12 +163,14 @@ export const roles: Roles = {
 	ROW: 5,
 	WORD: 6,
 	LOADED: 7,
+	ELEMENTS: 6,
 	CALLEE: 6,
 	T0: 9,
 	T1: 10,
 	T2: 11,
 	DIVIDEND: 9,
 	TAG: 16,
+	HELD: 1,
 	SPARE: 17,
 	VM: 19,
 	FP,
@@ -342,6 +344,31 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	branchTest32(a: General, mask: number, any: boolean, to: Label): void {
 		this.emit(tstWImm(a, mask));
 		this.#branchOn(any ? Cond.NE : Cond.EQ, to);
+	}
+
+	branch64At(
+		relation: Relation,
+		a: General,
+		base: General,
+		offset: number,
+		temp: General,
+		to: Label,
+	): void {
+		this.load64(temp, base, offset);
+		this.branch64(relation, a, temp, to);
+	}
+
+	branchUnlessMatchAt(
+		flags: General,
+		mask: bigint,
+		a: General,
+		base: General,
+		offset: number,
+		temp: General,
+		to: Label,
+	): void {
+		this.load64(temp, base, offset);
+		this.branchUnlessMatch(flags, mask, a, temp, to);
 	}
 
 	branchUnlessMatch(

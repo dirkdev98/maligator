@@ -104,6 +104,7 @@ function arm64(format: Format, baseline: boolean): Target<Relocation> {
 		int32Immediates: { min: -0xfff, factor: 1 },
 		reach: { word: DIRECT_OFFSET, byte: 0xfff },
 		float16: !baseline,
+		comparesMemory: false,
 		sharedCode: true,
 		machine: (far) => new Arm64Machine(far, !baseline),
 	};

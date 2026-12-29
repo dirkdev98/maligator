@@ -102,13 +102,13 @@ export function emitDispatch(
 }
 
 /**
- * LOADED = the boxed element at LOADED from WORD, whose kind is in ROW, or `empty` when that
+ * LOADED = the boxed element at LOADED from ELEMENTS, whose kind is in ROW, or `empty` when that
  * is no kind that gives a Number. Sites read the most common kinds themselves. The argument
  * registers stay as they are, since a miss still passes the operands there.
  */
 function viewElement(
 	asm: Machine,
-	{ roles: { D0, LOADED, ROW, WORD }, float16 }: SharedCodeTarget,
+	{ roles: { D0, ELEMENTS, LOADED, ROW }, float16 }: SharedCodeTarget,
 ): void {
 	const boxed = asm.label();
 	const done = asm.label();
@@ -124,7 +124,7 @@ function viewElement(
 	const readFloat = (kind: number, bytes: 2 | 4 | 8) => {
 		const next = asm.label();
 		asm.branch32Immediate("ne", ROW, kind, asm.near(next));
-		asm.loadFloat(bytes, D0, WORD, LOADED);
+		asm.loadFloat(bytes, D0, ELEMENTS, LOADED);
 		asm.jump(unboxed);
 		asm.bind(next);
 	};
@@ -132,7 +132,7 @@ function viewElement(
 	for (const [kind, load] of integers) {
 		const next = asm.label();
 		asm.branch32Immediate("ne", ROW, kind, asm.near(next));
-		asm.loadInteger(load, LOADED, WORD, LOADED);
+		asm.loadInteger(load, LOADED, ELEMENTS, LOADED);
 		// This half of uint32 cannot be represented by an int32 tag.
 		if (kind === TypedArrayKind.uint32) asm.branchBit(LOADED, 31, true, asm.near(large));
 		asm.jump(boxed);
@@ -215,25 +215,25 @@ function movedFields(
 
 /**
  * LOADED = what a read finds at the index in ROW of the Array in CELL, whose count word is in
- * LOADED, or WORD = 0 when only the runtime can say. A hole inside the dense elements is an
+ * LOADED, or ELEMENTS = 0 when only the runtime can say. A hole inside the dense elements is an
  * absent property, which the prototypes answer for: the Array has the realm's prototype, and
  * neither that one nor `Object.prototype` got an element or another prototype.
  * Clobbers TAG and ROW.
  */
 function sparseElement(
 	asm: Machine,
-	{ roles: { CELL, LOADED, ROW, TAG, VM, WORD }, realms }: SharedCodeTarget,
+	{ roles: { CELL, ELEMENTS, LOADED, ROW, TAG, VM }, realms }: SharedCodeTarget,
 ): void {
 	const inside = asm.label();
 	const unknown = asm.label();
 	const done = asm.label();
 	asm.branch32("hi", LOADED, ROW, asm.near(inside));
 	asm.bind(unknown);
-	asm.zero(WORD);
+	asm.zero(ELEMENTS);
 	asm.jump(done);
 	asm.bind(inside);
-	asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
-	asm.loadIndexed64(LOADED, WORD, ROW);
+	asm.load64(ELEMENTS, CELL, ARRAY_ELEMENTS_OFFSET);
+	asm.loadIndexed64(LOADED, ELEMENTS, ROW);
 	asm.branch64Constant("ne", LOADED, Value.hole, TAG, asm.near(done));
 	asm.loadFar64(
 		TAG,

@@ -62,3 +62,34 @@ console.log(JSON.stringify(sum(new Float64Array([1, 2, 3]), 11, 4)));
 console.log(JSON.stringify(sum(accessors[0], 11, 4)));
 console.log(JSON.stringify(fromView(11, 4, 1)));
 console.log(JSON.stringify(fromView(11, 4, 4)));
+
+function loopWithHeldObject(source, n) {
+	const held = { value: n * 2 };
+	let total = n;
+	for (let i = 0; i < 4; i++) total += source.x + i;
+	return [held, total];
+}
+
+function callSix(callee, receiver, dynamic) {
+	return callee.call(receiver, 1, dynamic, 3, 4, dynamic + 3, 6);
+}
+
+function collectSix(a, b, c, d, e, f) {
+	return [this.label, a, b, c, d, e, f];
+}
+
+console.log(JSON.stringify(loopWithHeldObject(data, 7)));
+console.log(
+	JSON.stringify(
+		loopWithHeldObject(
+			{
+				get x() {
+					if (typeof globalThis.gc === "function") globalThis.gc();
+					return 8;
+				},
+			},
+			7,
+		),
+	),
+);
+console.log(JSON.stringify(callSix(collectSix, { label: "receiver" }, 2)));

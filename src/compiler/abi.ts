@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 146;
+export const PACK_ABI_VERSION = 147;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -127,7 +127,7 @@ export const KEPT_REGISTERS = {
 		general: [8, 12, 13, 14, 15],
 		double: [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
 	},
-	x64: { general: [], double: [5, 6, 7, 8, 9, 10, 11] },
+	x64: { general: [6, 7], double: [5, 6, 7, 8, 9, 10, 11] },
 } as const;
 
 /** Helpers callable with register arguments alone on both targets. */
@@ -158,10 +158,14 @@ export const KEPT_HELPERS = [
 	HELPERS.string,
 ] as const;
 
-const keptEntries = new Map<string, { general: string; both: string }>(
+const keptEntries = new Map<string, { general: string; both: string; narrow: string }>(
 	KEPT_HELPERS.map((name) => [
 		name,
-		{ general: `${name}_kept_general`, both: `${name}_kept` },
+		{
+			general: `${name}_kept_general`,
+			both: `${name}_kept`,
+			narrow: `${name}_kept_narrow`,
+		},
 	]),
 );
 const doublesEntries = new Set([...keptEntries.values()].map(({ both }) => both));
@@ -169,9 +173,14 @@ const doublesEntries = new Set([...keptEntries.values()].map(({ both }) => both)
 export const KEEP_GENERAL = 1;
 export const KEEP_DOUBLE = 2;
 
-export function keptEntry(symbol: string, kept: number): string | undefined {
+export function keptEntry(
+	symbol: string,
+	kept: number,
+	narrow = false,
+): string | undefined {
 	if (kept === 0) return symbol;
 	const entry = keptEntries.get(symbol);
+	if (narrow) return entry?.narrow;
 	return kept === KEEP_GENERAL ? entry?.general : entry?.both;
 }
 
@@ -228,6 +237,7 @@ export const HELPER_SYMBOLS: ReadonlySet<string> = new Set([
 	...KEPT_HELPERS.flatMap((symbol) => [
 		keptEntry(symbol, KEEP_GENERAL)!,
 		keptEntry(symbol, KEEP_DOUBLE)!,
+		keptEntry(symbol, KEEP_DOUBLE, true)!,
 	]),
 	...Object.values(MATH_CALLBACKS),
 	...Object.values(DATA_VIEW_CALLBACKS),

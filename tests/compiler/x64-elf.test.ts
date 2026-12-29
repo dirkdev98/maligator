@@ -9,6 +9,9 @@ import {
 	FRAMES_SYMBOL,
 	HELPERS,
 	HELPER_SYMBOLS,
+	KEEP_DOUBLE,
+	KEEP_GENERAL,
+	keptEntry,
 	SHARED_CODE,
 	SITE_SYMBOL,
 	TYPED_ARRAY_INLINE_KIND_OFFSET,
@@ -292,6 +295,15 @@ globalThis.count = n
 count = count + 1
 count++
 console.log(mix(n, 3), mix(n / 3, -1), hash, flags, count, typeof missing, typeof n)
+`,
+	},
+	"arguments read by a computed index": {
+		"main.js": `function sum() {
+	let total = 0
+	for (let i = 0; i < arguments.length; i++) total += arguments[i]
+	return total
+}
+console.log(sum(1, 2, Number(process.argv[2])))
 `,
 	},
 	"reads that share the code of a miss": {
@@ -732,9 +744,11 @@ console.log(sum(new Float64Array(8), new Float64Array(8), 8, () => {}))
 		expect(sharing.map(({ allocation }) => allocation)).toEqual([...ALLOCATIONS]);
 		for (const entry of sharing) {
 			const { read } = entry;
+			const helpers = [0, KEEP_GENERAL, KEEP_DOUBLE].map((mask) =>
+				elfName(keptEntry(HELPERS.getNamed, mask)!),
+			);
 			const namedReads = relocationsOf(entry, ".text").filter(
-				({ symbol, type }) =>
-					symbol === elfName(HELPERS.getNamed) && type === "R_X86_64_PLT32",
+				({ symbol, type }) => helpers.includes(symbol) && type === "R_X86_64_PLT32",
 			);
 			const shared = walkPaths(read).bodies.find((start) => {
 				const end = read.instructions.find(

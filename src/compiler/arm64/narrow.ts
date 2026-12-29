@@ -6,6 +6,7 @@ import type {
 	Label,
 	Roles,
 	Rounding,
+	Relation,
 	Shift,
 } from "../machine.ts";
 import { registerPool } from "../regalloc.ts";
@@ -27,6 +28,7 @@ const roles: Roles = {
 	ROW: 5,
 	WORD: 0,
 	LOADED: 7,
+	ELEMENTS: 8,
 	CALLEE: 8,
 	T0: 8,
 	T1: 3,
@@ -48,7 +50,7 @@ const { ARGS, RET, T0, T1, T2, TAG, D0, D1, D2, D3, D4 } = roles;
 const ARG2 = ARGS[2];
 
 const registers = {
-	general: registerPool([], [20, 21, 22, 23]),
+	general: registerPool([ARGS[1], ARGS[0]], [20, 21, 22, 23]),
 	double: registerPool(
 		KEPT_REGISTERS.arm64.double.slice(0, KEPT_REGISTERS.x64.double.length),
 		[],
@@ -347,11 +349,18 @@ class NarrowArm64Machine extends Arm64Machine {
 
 	/** AAPCS64 returns in x0, where the lowering expects nothing. */
 	#afterCall(symbol?: string): void {
-		this.move64(RET, 0);
-		this.#spoil(
-			LOST_IN_CALLS,
-			symbol !== undefined && keptDoubles(symbol) ? SCRATCH_DOUBLES : LOST_DOUBLES,
-		);
+		if (symbol?.endsWith("_kept_narrow")) {
+			this.#spoil(
+				LOST_IN_CALLS.filter((reg) => reg !== ARGS[1] && reg !== ARGS[0]),
+				SCRATCH_DOUBLES,
+			);
+		} else {
+			this.move64(RET, 0);
+			this.#spoil(
+				LOST_IN_CALLS,
+				symbol !== undefined && keptDoubles(symbol) ? SCRATCH_DOUBLES : LOST_DOUBLES,
+			);
+		}
 	}
 
 	override call(symbol: string): void {
@@ -402,6 +411,31 @@ class NarrowArm64Machine extends Arm64Machine {
 		);
 	}
 
+	override branch64At(
+		relation: Relation,
+		a: General,
+		base: General,
+		offset: number,
+		_temp: General,
+		to: Label,
+	): void {
+		super.branch64At(relation, a, base, offset, 17, to);
+		this.#spoil([17]);
+	}
+
+	override branchUnlessMatchAt(
+		flags: General,
+		mask: bigint,
+		a: General,
+		base: General,
+		offset: number,
+		_temp: General,
+		to: Label,
+	): void {
+		super.branchUnlessMatchAt(flags, mask, a, base, offset, 17, to);
+		this.#spoil([17]);
+	}
+
 	override branchUnlessMatch(
 		flags: General,
 		mask: bigint,
@@ -440,6 +474,9 @@ export function narrowArm64(
 		registers: spillOnly ? noRegisters : registers,
 		roles,
 		sharedCode: false,
+		comparesMemory: true,
+		narrowEntries: true,
+		wordRegister: ARGS[0],
 		machine: (far) => new NarrowArm64Machine(far, target.float16),
 	};
 }

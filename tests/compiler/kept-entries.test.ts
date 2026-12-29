@@ -27,12 +27,12 @@ describe.each([
 	it("has no allocated volatile homes in the role registers of a local shared body", () => {
 		const { roles, registers } = machine;
 		const general = [
-			...roles.ARGS,
+			...roles.ARGS.slice(2),
 			...roles.ENTRY,
 			roles.RET,
 			roles.CELL,
 			roles.ROW,
-			roles.WORD,
+			...(machine.wordRegister === undefined ? [roles.WORD] : []),
 			roles.LOADED,
 			roles.CALLEE,
 			roles.T0,
@@ -77,21 +77,39 @@ describe.each([
 		const volatile = (pool: typeof general, prefix: string) =>
 			pool.all.filter((reg) => !pool.kept.includes(reg)).map((reg) => `${prefix}${reg}`);
 		const arm = target.arch === "arm64";
-		const registers = [...volatile(general, "x"), ...volatile(double, arm ? "d" : "xmm")];
+		const registers = [...volatile(general, "x"), ...volatile(double, "d")];
 		for (const direction of ["SAVE", "LOAD"]) {
-			const name = arm ? `ARM64_${direction}_ALL` : `X64_${direction}`;
+			const name = arm ? `ARM64_${direction}_ALL` : `X64_${direction}_ALL`;
 			const asm = generated
 				.split("\n")
 				.find((line) => line.startsWith(`#define MAL_POC_KEPT_${name} `))!;
-			const used = asm.match(/(?:xmm|x|d)[0-9]+/g) ?? [];
-			expect(used).toEqual(registers);
-			if (!arm) continue;
+			if (!arm) {
+				const moves = asm.match(/movq [^\\]+/g) ?? [];
+				expect(moves).toEqual(
+					direction === "SAVE"
+						? [
+								"movq %rsi, (%rsp)",
+								"movq %rdi, 8(%rsp)",
+								"movq %rbx, %rdi",
+								"movq %rax, %rsi",
+							]
+						: ["movq (%rsp), %rsi", "movq 8(%rsp), %rdi"],
+				);
+				expect(asm.match(/xmm[0-9]+/g)).toEqual(volatile(double, "xmm"));
+				continue;
+			}
+			// The entry takes its first argument and the VM from registers that are no homes.
+			const passes = direction === "SAVE" ? ["x1", "x0", "x0", "x19"] : [];
+			expect(asm.match(/(?:x|d)[0-9]+/g)).toEqual([...registers, ...passes]);
 			const generalAsm = generated
 				.split("\n")
 				.find((line) =>
 					line.startsWith(`#define MAL_POC_KEPT_ARM64_${direction}_GENERAL `),
 				)!;
-			expect(generalAsm.match(/(?:x|d)[0-9]+/g)).toEqual(volatile(general, "x"));
+			expect(generalAsm.match(/(?:x|d)[0-9]+/g)).toEqual([
+				...volatile(general, "x"),
+				...passes,
+			]);
 		}
 	});
 

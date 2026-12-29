@@ -298,6 +298,8 @@ function sharedAssembly(): ReadonlyArray<string> {
 			.map((name) => {
 				const asm = machine();
 				asm.beginShared();
+				// Its sites are the only ones that keep no value there.
+				asm.reserveWordScratch?.(name === "privateShape");
 				if (name === "dispatch")
 					emitDispatch(asm, target, {
 						enter: () => asm.continueAtRegister(target.roles.T0),
@@ -388,21 +390,58 @@ function keptAssembly(): ReadonlyArray<string> {
 		arm(abi.KEPT_REGISTERS.arm64.general, "x");
 		if (doubles) arm(abi.KEPT_REGISTERS.arm64.double, "d");
 		result.push(
-			instructions(`ARM64_SAVE_${mode}`, [`sub sp, sp, #${offset}`, ...save]),
+			instructions(`ARM64_SAVE_${mode}`, [
+				`sub sp, sp, #${offset}`,
+				...save,
+				"mov x1, x0",
+				"mov x0, x19",
+			]),
 			instructions(`ARM64_LOAD_${mode}`, [...load, `add sp, sp, #${offset}`]),
 		);
 	}
-	const fp = abi.KEPT_REGISTERS.x64.double;
-	const bytes = Math.ceil(fp.length / 2) * 16;
+	const narrowDoubles = abi.KEPT_REGISTERS.arm64.double.slice(
+		0,
+		abi.KEPT_REGISTERS.x64.double.length,
+	);
+	const narrowBytes = Math.ceil((2 + narrowDoubles.length) / 2) * 16;
 	result.push(
-		instructions("X64_SAVE", [
-			`subq $${bytes}, %rsp`,
-			...fp.map((reg, index) => `movsd %xmm${reg}, ${index * 8}(%rsp)`),
+		instructions("ARM64_SAVE_NARROW", [
+			`sub sp, sp, #${narrowBytes}`,
+			"stp x1, x0, [sp]",
+			...narrowDoubles.map((reg, index) => `str d${reg}, [sp, #${(index + 2) * 8}]`),
+			"mov x0, x19",
+			"mov x1, x8",
 		]),
-		instructions("X64_LOAD", [
-			...fp.map((reg, index) => `movsd ${index * 8}(%rsp), %xmm${reg}`),
-			`addq $${bytes}, %rsp`,
+		instructions("ARM64_LOAD_NARROW", [
+			"mov x8, x0",
+			"ldp x1, x0, [sp]",
+			...narrowDoubles.map((reg, index) => `ldr d${reg}, [sp, #${(index + 2) * 8}]`),
+			`add sp, sp, #${narrowBytes}`,
 		]),
+	);
+	for (const [mode, fp] of [
+		["GENERAL", []],
+		["ALL", abi.KEPT_REGISTERS.x64.double],
+	] as const) {
+		const bytes = Math.ceil((2 + fp.length) / 2) * 16;
+		result.push(
+			instructions(`X64_SAVE_${mode}`, [
+				`subq $${bytes}, %rsp`,
+				"movq %rsi, (%rsp)",
+				"movq %rdi, 8(%rsp)",
+				...fp.map((reg, index) => `movsd %xmm${reg}, ${(index + 2) * 8}(%rsp)`),
+				"movq %rbx, %rdi",
+				"movq %rax, %rsi",
+			]),
+			instructions(`X64_LOAD_${mode}`, [
+				"movq (%rsp), %rsi",
+				"movq 8(%rsp), %rdi",
+				...fp.map((reg, index) => `movsd ${(index + 2) * 8}(%rsp), %xmm${reg}`),
+				`addq $${bytes}, %rsp`,
+			]),
+		);
+	}
+	result.push(
 		`#define MAL_POC_KEPT_HELPERS(M) ${abi.KEPT_HELPERS.map((name) => `M(${name.slice(1)})`).join(" ")}`,
 	);
 	return result;

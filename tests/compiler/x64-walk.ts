@@ -1,4 +1,4 @@
-import { KEPT_REGISTERS, keptDoubles, SHARED_CODE } from "../../src/compiler/abi.ts";
+import { KEPT_HELPERS, KEPT_REGISTERS, SHARED_CODE } from "../../src/compiler/abi.ts";
 import { elfSymbol, writeElfObject } from "../../src/compiler/elf.ts";
 import { SHARED_BODIES } from "../../src/compiler/shared-code.ts";
 import { X64Machine, roles } from "../../src/compiler/x64/machine.ts";
@@ -108,10 +108,19 @@ const LOST_IN_CALLS = [...REGISTERS].filter(
 );
 
 const PRESERVED_DOUBLES = new Set(KEPT_REGISTERS.x64.double.map((reg) => `xmm${reg}`));
-const LOST_EXCEPT_DOUBLES = LOST_IN_CALLS.filter((reg) => !PRESERVED_DOUBLES.has(reg));
+const KEPT_GENERAL_ENTRIES = new Set(
+	KEPT_HELPERS.map((name) => `${name.slice(1)}_kept_general`),
+);
+const KEPT_ALL_ENTRIES = new Set(KEPT_HELPERS.map((name) => `${name.slice(1)}_kept`));
+const LOST_EXCEPT_GENERAL = LOST_IN_CALLS.filter((reg) => reg !== "rsi" && reg !== "rdi");
+const LOST_EXCEPT_KEPT = LOST_EXCEPT_GENERAL.filter((reg) => !PRESERVED_DOUBLES.has(reg));
 
-const clobbers = (symbol: string | undefined) =>
-	symbol !== undefined && keptDoubles(`_${symbol}`) ? LOST_EXCEPT_DOUBLES : LOST_IN_CALLS;
+const clobbers = (symbol: string | undefined) => {
+	if (symbol === undefined) return LOST_IN_CALLS;
+	if (KEPT_ALL_ENTRIES.has(symbol)) return LOST_EXCEPT_KEPT;
+	if (KEPT_GENERAL_ENTRIES.has(symbol)) return LOST_EXCEPT_GENERAL;
+	return LOST_IN_CALLS;
+};
 
 /** The registers a memory operand's address is made of. */
 const addressRegisters = (operand: string) =>

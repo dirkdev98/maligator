@@ -27,6 +27,7 @@ import {
 	RSI,
 	RSP,
 	R8,
+	WORD_SCRATCH,
 	R9,
 	R10,
 	R11,
@@ -40,8 +41,9 @@ export const roles: Roles = {
 	ENTRY: [RDX, R8, R10, RCX],
 	CELL: R8,
 	ROW: R9,
-	WORD: RDI,
+	WORD: WORD_SCRATCH,
 	LOADED: R10,
+	ELEMENTS: RAX,
 	CALLEE: RAX,
 	T0: RAX,
 	T1: RCX,
@@ -98,6 +100,10 @@ export class X64Machine implements Machine<X64Relocation> {
 
 	get offset(): number {
 		return this.#asm.offset;
+	}
+
+	reserveWordScratch(reserved: boolean): void {
+		this.#asm.reserveWordScratch(reserved);
 	}
 
 	label(): number {
@@ -179,8 +185,35 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.jcc(any ? Cc.ne : Cc.e, to);
 	}
 
+	branch64At(
+		relation: Relation,
+		a: number,
+		base: number,
+		offset: number,
+		_temp: number,
+		to: number,
+	): void {
+		this.#asm.cmpLoadAt(64, a, base, offset);
+		this.#asm.jcc(CONDITIONS[relation], to);
+	}
+
+	branchUnlessMatchAt(
+		flags: number,
+		mask: bigint,
+		a: number,
+		base: number,
+		offset: number,
+		temp: number,
+		to: number,
+	): void {
+		this.branch64At("ne", a, base, offset, temp, to);
+		this.constant64(TAG, mask);
+		this.#asm.test(64, flags, TAG);
+		this.#asm.jcc(Cc.ne, to);
+	}
+
 	branchUnlessMatch(flags: number, mask: bigint, a: number, b: number, to: number): void {
-		this.branch64("ne", a, b, to);
+		if (a !== b) this.branch64("ne", a, b, to);
 		this.constant64(TAG, mask);
 		this.#asm.test(64, flags, TAG);
 		this.#asm.jcc(Cc.ne, to);

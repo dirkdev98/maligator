@@ -17,6 +17,8 @@ export const RSP = 4;
 export const RBP = 5;
 export const RSI = 6;
 export const RDI = 7;
+/** Distinguishes the temporary from an allocation to the same physical register. */
+export const WORD_SCRATCH = 32 + RDI;
 export const R8 = 8;
 export const R9 = 9;
 export const R10 = 10;
@@ -255,6 +257,7 @@ function storeForm(width: Width): Form {
 
 /** Bytes appended by the encoder; the assembler owns the buffer. */
 class Bytes {
+	wordReserved = true;
 	bytes = new Uint8Array(1024);
 	view = new DataView(this.bytes.buffer);
 	size = 0;
@@ -287,6 +290,14 @@ function encode(
 	index?: Gpr,
 	scale: Scale = 1,
 ): number {
+	const usesWord = reg === WORD_SCRATCH || rm === WORD_SCRATCH || index === WORD_SCRATCH;
+	if (usesWord) {
+		if (!out.wordReserved)
+			fail(`the word scratch at ${out.size} may be the home of a value`);
+		if (reg === WORD_SCRATCH) reg = RDI;
+		if (rm === WORD_SCRATCH) rm = RDI;
+		if (index === WORD_SCRATCH) index = RDI;
+	}
 	const shape = (form >>> SHAPE_SHIFT) & 3;
 	const digit = ((form >>> DIGIT_SHIFT) & 15) - 1;
 	let rex = (form & REX_W) >>> 17;
@@ -402,6 +413,10 @@ export class Assembler {
 	/** The offset in the emission stream, where every jump still occupies its long form. */
 	get offset(): number {
 		return this.#out.size;
+	}
+
+	reserveWordScratch(reserved: boolean): void {
+		this.#out.wordReserved = reserved;
 	}
 
 	label(): number {
