@@ -6238,8 +6238,9 @@ function encode<Relocation>(
 			callHelper(HELPERS.object);
 			helperResult();
 		};
-		const bytes = OBJECT_COMPACT_FIELDS_OFFSET + count * 8;
-		if (count === 0 || bytes > SMALL_CELL_LIMIT || once?.[index] === 1) {
+		const slots = count + (sites.rooms.get(index) ?? 0);
+		const bytes = OBJECT_COMPACT_FIELDS_OFFSET + slots * 8;
+		if (bytes > SMALL_CELL_LIMIT || once?.[index] === 1) {
 			call();
 			return;
 		}
@@ -6254,6 +6255,9 @@ function encode<Relocation>(
 		loadPrototype(LOADED, RealmVm.objectPrototype, VM_OBJECT_PROTOTYPE_OFFSET);
 		asm.storePair64(ARG1, LOADED, CELL, OBJECT_SHAPE_OFFSET);
 		storeInCell(start, count, OBJECT_COMPACT_FIELDS_OFFSET);
+		if (slots > count) asm.constant64(T0, Value.undefined);
+		for (let slot = count; slot < slots; slot++)
+			asm.store64(T0, CELL, OBJECT_COMPACT_FIELDS_OFFSET + slot * 8);
 		finishCell(OBJECT_CLASS);
 		asm.bind(done);
 		later(() => {

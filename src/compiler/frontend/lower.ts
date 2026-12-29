@@ -1602,6 +1602,7 @@ class FunctionLowering {
 					reader,
 					position,
 					this.#written.functions,
+					this.#objects?.at(-1)?.spreadInto(reader.pc),
 				);
 				if (object.needsHome) {
 					const { classNames, captures } = this.#family;
@@ -1623,9 +1624,11 @@ class FunctionLowering {
 			case HirOp.EndObjectField:
 				this.#objects!.at(-1)!.field(operand, stack[--height]!, position);
 				break;
-			case HirOp.EndObject:
-				stack[height - 1] = this.#objects!.pop()!.finish();
+			case HirOp.EndObject: {
+				const object = this.#objects!.pop()!;
+				stack[height - 1] = object.isSpread ? UNREAD : object.finish();
 				break;
+			}
 			case HirOp.Template:
 				(this.#templates ??= []).push(
 					new TemplateLiteral(builder, reader, position, origin),

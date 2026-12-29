@@ -581,11 +581,12 @@ typedef struct MalPocLiteralEntry {
  */
 typedef struct MalPocLiteral {
     int32_t count;
-    int32_t reserved;
+    /* How many slots its object has besides, for what the code after it adds. */
+    int32_t room;
     MalPocLiteralEntry entries[];
 } MalPocLiteral;
 
-/* Per-isolate state for a nonempty literal. Shapes belong to the same heap. */
+/* Per-isolate state for a literal. Shapes belong to the same heap. */
 typedef struct MalPocLiteralState {
     struct MalShape *shape;
     /* The first word of an object of that shape, without its mark. Zero until the shape is

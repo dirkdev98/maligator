@@ -21,6 +21,19 @@ test("a leaf function keeps generic addition", () => {
 	expect(loweredFunctions(source)[0]?.ir.op).toContain(Op.Add);
 });
 
+test.for([
+	["a condition decides on", "...(o ? { lid: o } : {})"],
+	["is left out for a falsy value", "...(o && { lid: o })"],
+	["is in another one", "...{ lid: 1, ...(o ? {} : { crate: o }) }"],
+])("the fields of a spread literal that %s go to the object itself", ([, fields]) => {
+	const [fn] = loweredFunctions(`function f(o) { return { a: 1, ${fields}, b: 2 } }`);
+	const { op, a } = fn!.ir;
+	expect(op.filter((each) => each === Op.Object)).toHaveLength(1);
+	expect(
+		op.some((each, at) => each === Op.Runtime && a[at] === runtime("objectSpread")),
+	).toBe(false);
+});
+
 describe.for([
 	["module", MODULE],
 	["sloppy script", SLOPPY],

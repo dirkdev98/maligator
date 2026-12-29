@@ -583,7 +583,7 @@ static void state_of(const Family *family, int32_t index, int32_t *sites, int32_
         break;
     case MAL_OP_OBJECT: {
         int32_t count = family->operations[index].literal->count;
-        *keys = count == 0 ? 0 : count + (int32_t) (sizeof(MalPocLiteralState) / sizeof(MalValue));
+        *keys = count + (int32_t) (sizeof(MalPocLiteralState) / sizeof(MalValue));
         break;
     }
     case MAL_OP_STRING:
@@ -1761,7 +1761,7 @@ static __attribute__((noinline)) MalValue execute(
             break;
         case MAL_OP_OBJECT:
             gather(list, values, family->operands, b, c);
-            result = mal_poc_object_new(vm, operation->literal, c == 0 ? nullptr : (MalPocLiteralState *) (state + operation->state), list, c);
+            result = mal_poc_object_new(vm, operation->literal, (MalPocLiteralState *) (state + operation->state), list, c);
             break;
         case MAL_OP_DESTRUCTURE:
             mal_poc_destructure_skipping(vm, values[a], &elements[operation->element], c, b);

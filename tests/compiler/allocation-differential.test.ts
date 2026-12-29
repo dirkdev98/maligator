@@ -678,6 +678,74 @@ for (const [index, take] of functions.entries())
 		);
 	});
 
+	test("a spread of literals adds the fields of the one that applies, in order", async () => {
+		await agreeWithNode(
+			`
+			const log = (value) => (console.log("made", value), value);
+			const show = (object) => console.log(JSON.stringify(
+				Object.entries(Object.getOwnPropertyDescriptors(object)).map(([key, d]) =>
+					[key, String(d.value), d.writable, d.enumerable, d.configurable])));
+			const read = { get lid() { return log("read"); } };
+			for (const crate of [undefined, 1, 0, "", "ab", null, false, NaN, 5n]) {
+				show({ a: 1, ...(crate === undefined ? {} : { crate }), b: 2 });
+				show({ a: 1, ...(crate && { a: log(3), 7: 1, b: log(2), 3: 4 }), 5: 1 });
+				show({ ...(crate ? { a: 1 } : crate === undefined ? { b: 2 } : { ...read, [log("k")]: log(4) }), c: 0 });
+				show({ ...{ a: 1, ...{ b: 2, ...(crate && { d: 3 }) } }, a: 4 });
+				show({ ...(log(crate) ? { a: 1 } : { get a() { return log(9); } }) });
+				show({ ...(crate ? { __proto__: { inherited: 1 }, a: 1 } : { ["__proto__"]: 5 }) });
+			}
+			const { shelve, Shelf } = { ...(log(1) ? { shelve: () => {}, Shelf: class {} } : {}) };
+			console.log(shelve.name, Shelf.name);
+			function* filled(isFull) {
+				return { a: yield 1, ...(isFull ? { b: yield 2, c: yield 3 } : {}), d: yield 4 };
+			}
+			for (const isFull of [false, true]) {
+				const steps = filled(isFull);
+				let step = steps.next(), given = 10;
+				while (!step.done) step = steps.next(given++);
+				show(step.value);
+			}
+			try {
+				show({ a: 1, ...(log(1) ? { b: (() => { throw new Error("full"); })() } : {}) });
+			} catch (error) { console.log(error.message); }
+			show({ set lid(value) { console.log("setter", value); }, ...(log(1) ? { lid: 1 } : {}) });
+		`,
+			undefined,
+			[[]],
+		);
+	});
+
+	test("an object keeps every field that code adds to its literal", async () => {
+		await agreeWithNode(
+			`
+			const kept = [];
+			const show = (object) => JSON.stringify([Object.keys(object), Object.values(object)]);
+			function shelf(at) {
+				const none = {};
+				if (at % 2) none.lid = [at];
+				none.label = "crate" + at;
+				if (at % 3) none.next = { at };
+				const some = { a: at, b: at / 2, set l(value) { this.k.push(value); } };
+				if (at % 2) some.c = none;
+				some.d = at + 0.5;
+				some.a = [some.a];
+				some.e = 1; some.f = 2; some.g = 3; some.h = 4; some.i = 5; some.j = 6; some.k = [7]; some.l = at;
+				if (at % 5 === 0) delete some.b;
+				if (at % 7 === 0) Object.freeze(some);
+				try { some.late = at; } catch (error) { console.log(error.name); }
+				return { none, some };
+			}
+			for (let at = 0; at < 400; at++) {
+				const made = shelf(at);
+				if (at % 23 === 0) kept.push(made);
+			}
+			for (const { none, some } of kept) console.log(show(none), show(some), "lid" in none);
+		`,
+			[undefined, { MAL_GC_STRESS: "1", MAL_GC_VERIFY: "1" }],
+			[[]],
+		);
+	});
+
 	test("int32 and double operators, overflow, -0 and Math calls agree", async () => {
 		await agreeWithNode(NUMBERS);
 	});

@@ -13,12 +13,62 @@ import type { SsaBuilder } from "../ssa.ts";
 import { emitString } from "../string-emission.ts";
 import type { ClassNames } from "./classes-hidden.ts";
 import type { HiddenBinding } from "./family.ts";
-import { BodyFlag, FieldKind, Header, HirOp } from "./hir.ts";
+import { BodyFlag, FieldKind, Header, HirOp, OperandKind, OPERATIONS } from "./hir.ts";
 import type { BodyReader, FunctionHir } from "./hir.ts";
 
 /** Whether the entry gives a function the method form of its name and invocation. */
 export function isMethod(kind: number): boolean {
 	return kind >= FieldKind.getter && kind <= FieldKind.method;
+}
+
+/**
+ * Where the object literals start whose fields a spread copies, if it copies nothing else: one
+ * literal, those that a conditional chooses from, or one behind `&&`, since no falsy value has
+ * properties. They have only fields that a copy has too. The value is what lies between `from`
+ * and `end`.
+ */
+function spreadLiterals(
+	reader: BodyReader,
+	from: number,
+	end: number,
+): Array<number> | undefined {
+	const literals: Array<number> = [];
+	const values = [from, end];
+	while (values.length > 0) {
+		const last = values.pop()! - 1;
+		let pc = values.pop()!;
+		reader.seek(pc);
+		if (reader.op === HirOp.Object && pc + reader.operand === last) {
+			literals.push(pc++);
+			while (pc < last) {
+				reader.seek(pc);
+				pc += reader.operand;
+				reader.seek(pc++);
+				if (reader.operand !== FieldKind.data && reader.operand !== FieldKind.spread)
+					return undefined;
+			}
+			continue;
+		}
+		// The operation that ends the value started after all that its test takes.
+		for (;;) {
+			if (pc > last) return undefined;
+			reader.seek(pc);
+			const { op, operand } = reader;
+			const next = pc + operand;
+			if (op === HirOp.Choose) {
+				reader.seek(next);
+				if (next + reader.operand === last) {
+					values.push(pc + 1, next, next + 1, last);
+					break;
+				}
+			} else if (op === HirOp.And && next === last) {
+				values.push(pc + 1, last);
+				break;
+			}
+			pc = OPERATIONS[op]!.operand === OperandKind.span ? next + 1 : pc + 1;
+		}
+	}
+	return literals;
 }
 
 /** The spelling of a known field is retained until its complete value has been evaluated. */
@@ -32,20 +82,29 @@ export class ObjectLiteral {
 	readonly #values: Array<number> = [];
 	readonly #reserve: number;
 	readonly #prefixEnd: number;
+	/** Whether its fields go into the object of a literal around it, which only spreads it. */
+	readonly isSpread: boolean;
+	/** Where the spreads start that copy only such literals, and where those do. */
+	#spreads: Set<number> | undefined;
 	#declareHome: ((value: number) => HiddenBinding) | undefined;
 	#object: number | undefined;
 	#name: string | undefined;
 	#key: number | undefined;
 	#anonymous = false;
+	#copiesNothing = false;
 
+	/** `into` is the object that its fields go into, if it is only there to be spread in that. */
 	constructor(
 		builder: SsaBuilder,
 		reader: BodyReader,
 		position: number,
 		functions: ReadonlyArray<FunctionHir>,
+		into?: number,
 	) {
 		this.#builder = builder;
 		this.#position = position;
+		this.#object = into;
+		this.isSpread = into !== undefined;
 		const start = reader.pc;
 		const end = start + reader.operand;
 		let dynamic = false;
@@ -58,6 +117,14 @@ export class ObjectLiteral {
 			reader.seek(last);
 			const kind = reader.operand;
 			if (kind !== FieldKind.spread) reserve++;
+			else {
+				const literals = spreadLiterals(reader, field + 1, last);
+				if (literals !== undefined) {
+					this.#spreads ??= new Set();
+					this.#spreads.add(field);
+					for (const literal of literals) this.#spreads.add(literal);
+				}
+			}
 			if (!needsHome && isMethod(kind)) {
 				reader.seek(last - 1);
 				const flags = functions[reader.operand]!.body[Header.flags]!;
@@ -89,13 +156,21 @@ export class ObjectLiteral {
 		this.#key = undefined;
 		this.#anonymous = false;
 		const { pc, operand } = reader;
-		if (pc !== this.#prefixEnd) return;
+		this.#copiesNothing = this.#spreads?.has(pc) === true;
+		if (pc !== this.#prefixEnd || this.isSpread) return;
 		reader.seek(pc + operand);
 		const spreadsFirst =
-			this.#properties.length === 0 && reader.operand === FieldKind.spread;
+			this.#properties.length === 0 &&
+			reader.operand === FieldKind.spread &&
+			!this.#copiesNothing;
 		reader.seek(pc);
 		// In the first-spread form the object is created only after its operand.
 		if (!spreadsFirst) this.#create(this.#fixed());
+	}
+
+	/** The object that the fields of the literal at `pc` go into, if that is only spread in this one. */
+	spreadInto(pc: number): number | undefined {
+		return this.#spreads?.has(pc) === true ? this.#object : undefined;
 	}
 
 	name(name: string, position: number): void {
@@ -126,6 +201,7 @@ export class ObjectLiteral {
 		const builder = this.#builder;
 		const object = this.#object;
 		if (kind === FieldKind.spread) {
+			if (this.#copiesNothing) return;
 			if (object === undefined)
 				this.#create(
 					emitObjectClone(builder, value, this.#reserve, position, this.#position),

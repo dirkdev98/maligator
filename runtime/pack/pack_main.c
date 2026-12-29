@@ -2823,7 +2823,7 @@ static __attribute__((noinline)) MalShape *mal_poc_resolve_literal_shape(
         .header = {.type = MAL_HEAP_OBJECT, .storage = MAL_HEAP_STORAGE_DYNAMIC},
         .extensible = true,
         .storage_kind = MAL_OBJECT_COMPACT,
-        .slot_capacity = (u8) literal->count,
+        .slot_capacity = (u8) (literal->count + literal->room),
     };
     static_assert(offsetof(MalObject, shape) == sizeof(state->header));
     memcpy(&state->header, &object, sizeof(state->header));
@@ -2873,20 +2873,38 @@ static __attribute__((noinline)) MalValue mal_poc_object_new_by_definition(
     return object;
 }
 
+static __attribute__((noinline)) MalValue mal_poc_object_new_with_room(
+    MalVm *vm, const MalPocLiteral *literal, MalShape *shape, const MalValue *values
+) {
+    MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
+    u8 capacity = (u8) (literal->count + literal->room);
+    MalObject *object = literal->count == 0
+        ? mal_object_try_new_reserved(&vm->heap, prototype, capacity)
+        : mal_object_try_new_shaped_reserved(
+            &vm->heap, prototype, shape, values, (u32) literal->count, capacity);
+    if (object == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return MAL_VALUE_UNDEFINED;
+    }
+    return mal_value_from_ordinary_object(object);
+}
+
 MalValue mal_poc_object_new(
     MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state, const MalValue *values, i32 count
 ) {
     MAL_POC_HELPER_VECTOR(vm, object, values, count);
     mal_poc_stress_effect(vm);
     if (count != literal->count) abort();
-    if (count == 0) return MAL_OPERATION_RESULT(mal_vm_op_create_object(vm));
     MalShape *shape = state->shape;
     if (__builtin_expect(shape == nullptr, 0)) {
         shape = mal_poc_resolve_literal_shape(vm, literal, state);
         if (shape == nullptr) return MAL_VALUE_UNDEFINED;
     }
-    if (__builtin_expect((i32) shape->inline_count == count, 1))
+    if (__builtin_expect((i32) shape->inline_count == count, 1)) {
+        if (count == 0 || literal->room > 0)
+            return MAL_OPERATION_RESULT(mal_poc_object_new_with_room(vm, literal, shape, values));
         return MAL_OPERATION_RESULT(mal_vm_create_object_shaped(vm, shape, values, (u32) count));
+    }
     return MAL_OPERATION_RESULT(mal_poc_object_new_by_definition(vm, literal, state, values, count));
 }
 

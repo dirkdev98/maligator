@@ -6,7 +6,9 @@ import {
 	LITERAL_STATE_SIZE,
 	LiteralKind,
 	NAME_SIZE,
+	OBJECT_COMPACT_FIELDS_OFFSET,
 	SITE_SIZE,
+	SMALL_CELL_LIMIT,
 } from "./abi.ts";
 import { BUILTINS } from "./builtins.ts";
 import { Op } from "./ir.ts";
@@ -15,8 +17,12 @@ import { runtime } from "./runtime-operations.ts";
 
 const DEFINE_FIELD = runtime("defineField");
 const LITERAL_DEFINE = runtime("literalDefine");
+/** How much a literal can have for fields that not every path adds. */
+const MAX_ROOM = 8;
 const INSTANCE_OF = runtime("instanceOf");
 const NEW_RECEIVER = runtime("newReceiver");
+
+const NO_ROOMS: ReadonlyMap<number, number> = new Map();
 
 /** Whether an operation defines plain data under a constant name, which `HELPERS.define` caches. */
 export function definesConstantName(ir: FamilyIr, index: number): boolean {
@@ -49,6 +55,8 @@ export interface SiteLayout {
 	 * the literal state, the closures' state and interned string keys.
 	 */
 	readonly state: ReadonlyMap<number, number>;
+	/** The slots that a literal has besides those of its own fields, if any. */
+	readonly rooms: ReadonlyMap<number, number>;
 	/** The row and key of the first distinct string. The n-th has the n-th after them. */
 	readonly strings: { readonly offset: number; readonly state: number };
 	/** The `MalPocSite` rows and literal state words of the family's state block. */
@@ -142,7 +150,7 @@ export function layoutSites(
 				});
 		});
 		size += LITERAL_HEADER_SIZE + literal.length * LITERAL_ENTRY_SIZE;
-		if (literal.length > 0) keyCount += LITERAL_STATE_SIZE / KEY_SIZE + literal.length;
+		keyCount += LITERAL_STATE_SIZE / KEY_SIZE + literal.length;
 	}
 	for (const index of closures) {
 		state.set(index, keyBase + keyCount * KEY_SIZE);
@@ -182,6 +190,7 @@ export function layoutSites(
 			bytes: new Uint8Array(0),
 			offsets,
 			state,
+			rooms: NO_ROOMS,
 			strings: firstString,
 			siteCount,
 			keyCount,
@@ -197,6 +206,7 @@ export function layoutSites(
 		poolSize += bytes.length;
 	}
 	const bytes = new Uint8Array(Math.ceil(poolSize / 8) * 8);
+	const rooms = objects.length === 0 ? NO_ROOMS : roomsOf(ir);
 	const view = new DataView(bytes.buffer);
 	for (const { at, bytes: text } of pool.values()) bytes.set(text, at);
 	for (const { row, name } of names) {
@@ -207,6 +217,7 @@ export function layoutSites(
 	for (const { row, index } of literals) {
 		const literal = ir.literals[ir.a[index]!]!;
 		view.setInt32(row, literal.length, true);
+		view.setInt32(row + 4, rooms.get(index) ?? 0, true);
 		literal.forEach((property, entry) => {
 			view.setInt32(
 				row + LITERAL_HEADER_SIZE + entry * LITERAL_ENTRY_SIZE + NAME_SIZE,
@@ -215,5 +226,38 @@ export function layoutSites(
 			);
 		});
 	}
-	return { bytes, offsets, state, strings: firstString, siteCount, keyCount };
+	return { bytes, offsets, state, rooms, strings: firstString, siteCount, keyCount };
+}
+
+/**
+ * How many slots literals need for the fields that the function adds to them. One that is
+ * full moves its fields into storage of its own for the next, which costs more than ten
+ * fields that have a slot.
+ */
+function roomsOf(ir: FamilyIr): ReadonlyMap<number, number> {
+	const { op, a, b, operands, names, literals } = ir;
+	const added = new Map<number, Set<string | number>>();
+	const add = (object: number, name: string | number) => {
+		if (op[object] !== Op.Object) return;
+		if (literals[a[object]!]!.some((property) => property.name === name)) return;
+		const others = added.get(object);
+		if (others === undefined) added.set(object, new Set([name]));
+		else others.add(name);
+	};
+	for (let index = 0; index < ir.length; index++) {
+		const code = op[index];
+		if (code === Op.SetNamed || code === Op.SetNamedSloppy)
+			add(a[index]!, names[b[index]!]!);
+		else if (code === Op.Runtime && a[index] === LITERAL_DEFINE) {
+			const key = operands[b[index]! + 1]!;
+			add(operands[b[index]!]!, op[key] === Op.String ? names[a[key]!]! : key);
+		}
+	}
+	const rooms = new Map<number, number>();
+	for (const [object, { size }] of added) {
+		const slots = (SMALL_CELL_LIMIT - OBJECT_COMPACT_FIELDS_OFFSET) / 8;
+		const room = Math.min(size, MAX_ROOM, slots - literals[a[object]!]!.length);
+		if (room > 0) rooms.set(object, room);
+	}
+	return rooms;
 }

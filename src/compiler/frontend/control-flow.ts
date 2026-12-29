@@ -195,7 +195,7 @@ export class ControlFlow {
 				const value = stack[--height]!;
 				if (join === NONE) this.#return(value);
 				else {
-					builder.write(regions.at(-2)!, value);
+					if (value !== UNREAD) builder.write(regions.at(-2)!, value);
 					builder.jump(join, position);
 				}
 				this.#enter(otherwise);
@@ -714,6 +714,10 @@ export class ControlFlow {
 
 	/** Ends the last branch to `join`, where `result` is `value`, and returns that of them all. */
 	#join(join: number, result: number, value: number, position: number): number {
+		if (value === UNREAD) {
+			this.#leave(join, position);
+			return UNREAD;
+		}
 		this.#builder.write(result, value);
 		this.#leave(join, position);
 		return this.#builder.read(result, position);
