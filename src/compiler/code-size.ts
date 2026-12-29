@@ -151,6 +151,15 @@ export function growthLimit(
 	};
 }
 
+/** What is left for a family without a loop once a copied body gave it one. */
+export function growthWithLoop(
+	{ operations, bytes }: Growth,
+	{ growth }: LimitsProfile,
+): Growth {
+	const more = growth.looping - growth.least;
+	return { operations: operations + more, bytes: bytes + more * MEAN_BYTES };
+}
+
 /** What is left of the growth of a family after each `[before, after]` of a pass that adds code. */
 export function growthLeft(
 	{ operations, bytes }: Growth,

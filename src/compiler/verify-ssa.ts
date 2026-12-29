@@ -611,9 +611,8 @@ function verifyRule(
 				(counted !== 0 && counted !== 1) ||
 				(counted === 1 && !counts(ir.operands[at + 1]!, 0)) ||
 				(sparse && !counts(ir.operands[end - 1]!, ViewTest.holes)) ||
-				// A store past the end of an Array is no store at a base, and neither is one
-				// where an element may be missing.
-				(op === Op.ViewWrite && a === ARRAY_VIEW && (counted !== 0 || sparse))
+				// A store where an element may be missing asks the prototypes.
+				(op === Op.ViewWrite && sparse)
 			)
 				failure(ir, `v${index}: access to v${view} of kind ${a} with ${c} operands`);
 			break;

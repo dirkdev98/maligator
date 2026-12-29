@@ -299,6 +299,8 @@ export interface AnalyzedModule {
 	revisits(name: string): number;
 	/** What the plan of a family and its machine code may add to it. */
 	growth(name: string): Growth;
+	/** The same for a family without a loop that a copied body gives one. */
+	growthWithLoop(name: string): Growth;
 	/** What a family returns when it is the private entry of another one. */
 	entry(name: string): PrivateEntry | undefined;
 	/** Where the declaration that lowers a family starts in this revision. */

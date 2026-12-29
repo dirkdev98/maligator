@@ -316,8 +316,8 @@ export const Op = {
 	ViewRead: 95,
 	/**
 	 * As `ViewRead`, with the value to store after the key. `array[key] = value` in strict
-	 * code. A typed array ignores an index past its end. An Array would grow there, so its
-	 * key is always known to be below the length.
+	 * code. A typed array ignores an index past its end. An Array grows there, which ends
+	 * its base, so code that guesses leaves for the version without guesses after it.
 	 */
 	ViewWrite: 96,
 	/**

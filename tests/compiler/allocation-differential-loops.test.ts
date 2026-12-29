@@ -888,6 +888,51 @@ return sum`,
 		);
 
 		test(
+			"keys and elements that turn out to be no Numbers",
+			agrees({
+				"each type as a key to count at": `
+const asks = (name, value) => ({ toString() { seen.push(name); return value } })
+const count = (keys, counts) => {
+  let i = 0
+  try { for (i = 0; i < keys.length; i++) counts[keys[i]]++ } catch (error) { return [error.name, i, text(counts)] }
+  return Object.entries(counts).map(([key, value]) => key + "=" + text(value)).join()
+}
+const add = (keys, counts) => { for (let i = 0; i < keys.length; i++) counts[keys[i]] = 5; return Object.entries(counts).map(([key, value]) => key + "=" + text(value)).join() }
+const fresh = () => [0, 1.5, "2", 2147483647, -0, 7n]
+return [
+  count([0, 1, 3, 4, n % 5], fresh()), count([0, 2, 5, 2, 5], fresh()), add([1, asks("1", "1"), 1, asks("x", "x")], fresh()),
+  count([0, -1, 0.5, 6, 6, 9], fresh()), count(["0", "length", undefined, null, 0], [1]), count([0, Symbol.iterator, 1], fresh()),
+  count([0, 1], [Symbol("one")]), count([0], undefined)]`,
+				"an element that is read twice is missing": `
+const most = (values) => { let m = 0; for (let i = 0; i < values.length; i++) if (values[i] > m) m = values[i]; return m }
+const holes = [1, 5, , 3, , 9]
+const results = [most([1, 5, 2]), most(holes)]
+Object.setPrototypeOf(holes, Object.create(Array.prototype, { 2: { get() { seen.push("read"); return n + 7 } } }))
+results.push(most(holes), most(["1", "10", "9"]), most([1n, 3n, 2]), most([NaN, 0.5, -0]), most([{ valueOf() { seen.push("compared"); return 4 } }, 2]))
+return results`,
+				"a field that is read twice asks every time": `
+const most = (rows) => { let m = 0; for (const row of rows) if (row.kind > m) m = row.kind; return m }
+let reads = 0
+const row = (kind) => ({ kind, other: 1 })
+const asked = { get kind() { reads++; return 20 + reads }, other: 1 }
+return [most([row(1), row(n), row(3)]), most([row(1), asked, row(2), asked]), reads, most([row("5"), row(6), row("51")]), most([row(1), { other: 1 }, row(2)])]`,
+				"a sort by insertion of what isn't all Numbers": `
+const sorted = (values) => {
+  const a = Array.from(values)
+  for (let i = 1; i < a.length; i++) { const v = a[i]; let j = i - 1; while (j >= 0 && a[j] > v) { a[j + 1] = a[j]; j-- } a[j + 1] = v }
+  return a.map(text).join()
+}
+const numbers = Array.from({ length: n + 3 }, (_, i) => (i * 7919) % 11)
+return [sorted(numbers), sorted([3, 0.5, -0, NaN, 2, 1e10]), sorted([3, "10", 2, "9"]), sorted([5n, 2, 3n, 1]), sorted([2, undefined, 1]), sorted("cab")]`,
+				"a store at a key from the end and past it": `
+const reversed = (from, to) => { for (let i = 0; i < from.length; i++) to[from.length - 1 - i] = from[i] * 3 - 1; return to.length + ":" + to.map(text) }
+const x = Array.from({ length: n + 2 }, (_, i) => i)
+return [reversed(x, Array.from(x)), reversed(x, []), reversed(x, [9]), reversed(["1", 2n], [0, 0].fill(1, n)), reversed([4, 5], Object.freeze([1, 2, 3]))]`,
+			}),
+			360_000,
+		);
+
+		test(
 			"sums that outgrow an int32, are fractions or end in -0",
 			agrees({
 				"an int32 overflows": `

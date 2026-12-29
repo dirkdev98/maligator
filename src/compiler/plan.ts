@@ -227,13 +227,15 @@ export function planFamily(
 		lap("verify");
 	}
 	const together = ir;
+	const growth =
+		hasLoop(ir) && !hasLoop(body) ? module.growthWithLoop(name) : module.growth(name);
 	if (!keepLoops && hasLoop(ir)) {
-		const growth = growthLeft(module.growth(name), [[linked, called]]);
-		ir = versionLoops(guessNumbers(ir, growth), growth);
+		const left = growthLeft(growth, [[linked, called]]);
+		ir = versionLoops(guessNumbers(ir, left), left);
 	}
 	ir = makeObjectsLate(ir, {
 		revisits,
-		growth: growthLeft(module.growth(name), [
+		growth: growthLeft(growth, [
 			[linked, called],
 			[together, ir],
 		]),
@@ -266,7 +268,7 @@ export function planFamily(
 		),
 		sourceOffset: (position) => sourcePosition(position, copied, module.positions(name)),
 		guards: () => {
-			const left = growthLeft(module.growth(name), [
+			const left = growthLeft(growth, [
 				[linked, called],
 				[together, late],
 			]);

@@ -36,6 +36,7 @@ test.each<readonly [string, source: string]>([
 	["builds a string", filled("text += a[i]", 'let text = ""')],
 	["leaves early", filled("if (a[i] > 3) break; if (a[i] < 0) continue; a[i] = 1")],
 	["stores what may be a Number", filled("a[i] = given")],
+	["stores a field of what it was given", filled("a[i] = given.size")],
 	["compares with what may be a Number", filled("if (i < given) a[i] = 1")],
 	["adds to what may be a Number", filled("sum += a[i]", "let sum = given")],
 	[
@@ -82,6 +83,30 @@ test.each<readonly [string, source: string]>([
 }`,
 	],
 	["adds up fields of what for-of gives", overRows("sum += row.left + row.right")],
+	["compares fields with a Number", overRows("if (row.left > sum) sum = row.left")],
+	[
+		"reads an element again after it computed with it",
+		`export function use(a, b) {
+	let sum = 0
+	for (let i = 0; i < a.length; i++) sum += (a[i] - b[i]) * (a[i] + b[i])
+	return sum
+}`,
+	],
+	[
+		"counts at the keys that an Array holds",
+		`export function use(keys, counts) {
+	for (let i = 0; i < keys.length; i++) counts[keys[i]]++
+	return counts
+}`,
+	],
+	[
+		"moves elements up until it finds a lower one",
+		`export function use(a, given) {
+	let i = a.length - 2
+	while (i >= 0 && a[i] > given) { a[i + 1] = a[i]; i-- }
+	return i
+}`,
+	],
 	[
 		"compares a field of each element with a value",
 		`export function use(rows, given) {
@@ -96,8 +121,13 @@ test.each<readonly [string, source: string]>([
 
 test.each<readonly [string, source: string]>([
 	["calls a function", filled("a[i] = given(i)")],
+	[
+		"asks for the kind of what it compares",
+		overRows(
+			`const { left } = row; if (typeof left !== "string" && left > sum) sum = left`,
+		),
+	],
 	["stores a string", filled('a[i] = "at " + i')],
-	["reads a property of what it was given", filled("a[i] = given.size")],
 	["reads another property of the array", filled("a[i] = a.byteLength")],
 	["catches what it throws and goes on", filled("try { a[i] = i } catch { n-- }")],
 	[
@@ -109,7 +139,7 @@ test.each<readonly [string, source: string]>([
 }`,
 	],
 	[
-		"stores to an Array where nothing says that the element is there",
+		"stores further along an Array with every turn, which may be past its end",
 		`export function use(a) {
 	for (let i = 0; i < a.length; i++) a[i + 1] = a[i]
 	return a
@@ -165,6 +195,20 @@ test.each<readonly [string, source: string]>([
 	],
 ])("a loop that %s runs as it is", (_, source) => {
 	expect(versions(source)).toBe(0);
+});
+
+test("a loop gets a fast version where its function was copied into one without a loop", () => {
+	expect(
+		versions(`function distance(a, b) {
+	let sum = 0
+	for (let i = 0; i < a.length; i++) {
+		const apart = a[i] * 3 - b[i] * 2
+		sum += apart * apart
+	}
+	return sum
+}
+export function use(a, given) { return distance(a, given) * 2 }`),
+	).toBe(1);
 });
 
 test("for-of gets a fast version only where no program can give iterators another end", () => {

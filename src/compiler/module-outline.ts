@@ -6,6 +6,7 @@ import type {
 	ModuleShape,
 } from "./analyzed-module.ts";
 import type { CallSites } from "./calls.ts";
+import { growthWithLoop } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import { privateEntries, requestsWithin } from "./entries.ts";
 import type { PrivateEntry } from "./entries.ts";
@@ -258,6 +259,7 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 		callSites: (name) => family(name).callSites,
 		revisits: (name) => family(name).revisits,
 		growth: (name) => family(name).growth,
+		growthWithLoop: (name) => growthWithLoop(family(name).growth, limits),
 		entry(name: string): PrivateEntry | undefined {
 			return entries.get(name);
 		},
