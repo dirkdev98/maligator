@@ -491,7 +491,8 @@ MalHttpCodecHead *mal_http_codec_take_trailers(MalHttpCodec *codec) {
     return trailers;
 }
 
-byte *mal_http_codec_take_body(MalHttpCodec *codec, usize *length) {
+static inline __attribute__((always_inline)) byte *codec_take_body(
+    MalHttpCodec *codec, usize *length, usize *capacity) {
     if (codec == nullptr || length == nullptr
         || codec->event != MAL_HTTP_CODEC_EVENT_BODY) {
         return nullptr;
@@ -501,15 +502,28 @@ byte *mal_http_codec_take_body(MalHttpCodec *codec, usize *length) {
     // Consumers adopt the block as a chunk's backing store, which accounts only its length.
     // Rounding keeps a block within twice that; input after the body, such as a pipelined
     // message, can leave it larger.
-    if (codec->event_body_capacity / 2 >= *length) {
+    usize allocated = codec->event_body_capacity;
+    if (allocated / 2 >= *length) {
         byte *fitted = realloc(body, *length);
-        if (fitted != nullptr) body = fitted;
+        if (fitted != nullptr) {
+            body = fitted;
+            allocated = *length;
+        }
     }
+    if (capacity != nullptr) *capacity = allocated;
     codec->event_body = nullptr;
     codec->event_body_length = 0;
     codec->event_body_capacity = 0;
     codec->event = MAL_HTTP_CODEC_EVENT_NONE;
     return body;
+}
+
+byte *mal_http_codec_take_body(MalHttpCodec *codec, usize *length) {
+    return codec_take_body(codec, length, nullptr);
+}
+
+byte *mal_http_codec_take_body_owned(MalHttpCodec *codec, usize *length, usize *capacity) {
+    return codec_take_body(codec, length, capacity);
 }
 
 void mal_http_codec_clear_event(MalHttpCodec *codec) {

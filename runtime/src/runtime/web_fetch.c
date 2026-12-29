@@ -4644,8 +4644,40 @@ static void mal_fetch_dispatch(MalVm *vm, MalFetchRequest *req) {
     mal_gc_unroot(&rs);
 }
 
-/* Transport → buffer. The codec owns framing; this only bounds the total body. */
-static void mal_fetch_request_data(void *data, byte *owned_bytes, usize length) {
+/* Keep the first codec allocation. Later chunks join its bytes only when a consumer
+ * needs a contiguous body. The caller has already checked the payload limit. */
+static bool mal_fetch_buffer_body(MalFetchRequest *req, byte *bytes, usize length, usize capacity) {
+    if (req->body == nullptr) {
+        req->body = bytes;
+        req->body_len = length;
+        req->body_cap = capacity;
+        return true;
+    }
+    usize required = req->body_len + length;
+    if (required > req->body_cap) {
+        usize grown_capacity = req->body_cap;
+        while (grown_capacity < required) {
+            if (grown_capacity > req->body_max / 2) {
+                grown_capacity = req->body_max;
+                break;
+            }
+            grown_capacity *= 2;
+        }
+        byte *grown = realloc(req->body, grown_capacity);
+        if (grown == nullptr) {
+            free(bytes);
+            return false;
+        }
+        req->body = grown;
+        req->body_cap = grown_capacity;
+    }
+    memcpy(req->body + req->body_len, bytes, length);
+    req->body_len = required;
+    free(bytes);
+    return true;
+}
+
+static void mal_fetch_request_data(void *data, byte *owned_bytes, usize length, usize capacity) {
     MalFetchRequest *req = data;
     if (req->body_overflow || req->body_failed) {
         free(owned_bytes);
@@ -4657,29 +4689,10 @@ static void mal_fetch_request_data(void *data, byte *owned_bytes, usize length) 
         if (req->conn != nullptr) mal_http_conn_request_discard(req->conn);
         return;
     }
-    usize required = req->body_len + length;
-    if (required > req->body_cap) {
-        usize capacity = req->body_cap == 0 ? 1024 : req->body_cap;
-        while (capacity < required) {
-            if (capacity > req->body_max / 2) {
-                capacity = req->body_max;
-                break;
-            }
-            capacity *= 2;
-        }
-        byte *grown = realloc(req->body, capacity);
-        if (grown == nullptr) {
-            req->body_failed = true;
-            free(owned_bytes);
-            if (req->conn != nullptr) mal_http_conn_request_discard(req->conn);
-            return;
-        }
-        req->body = grown;
-        req->body_cap = capacity;
+    if (!mal_fetch_buffer_body(req, owned_bytes, length, capacity)) {
+        req->body_failed = true;
+        if (req->conn != nullptr) mal_http_conn_request_discard(req->conn);
     }
-    memcpy(req->body + req->body_len, owned_bytes, length);
-    req->body_len = required;
-    free(owned_bytes);
 }
 
 static void mal_fetch_request_end(void *data, bool success) {
@@ -4842,22 +4855,7 @@ static void mal_fetch_body_enqueue(MalVm *vm, MalFetchRequest *req, byte *owned,
     mal_gc_unroot(&root);
 }
 
-static bool mal_fetch_body_buffer(MalFetchRequest *req, const byte *bytes, usize length) {
-    usize required = req->body_len + length;
-    if (required > req->body_cap) {
-        usize capacity = req->body_cap == 0 ? 1024 : req->body_cap;
-        while (capacity < required) capacity = capacity > SIZE_MAX / 2 ? required : capacity * 2;
-        byte *grown = realloc(req->body, capacity);
-        if (grown == nullptr) return false;
-        req->body = grown;
-        req->body_cap = capacity;
-    }
-    memcpy(req->body + req->body_len, bytes, length);
-    req->body_len = required;
-    return true;
-}
-
-static void mal_fetch_stream_body_data(void *data, byte *owned_bytes, usize length) {
+static void mal_fetch_stream_body_data(void *data, byte *owned_bytes, usize length, usize capacity) {
     MalFetchRequest *req = data;
     MalVm *vm = req->vm;
     if (req->body_mode == MAL_FETCH_BODY_DONE || length == 0) {
@@ -4879,9 +4877,8 @@ static void mal_fetch_stream_body_data(void *data, byte *owned_bytes, usize leng
         mal_fetch_body_enqueue(vm, req, owned_bytes, length);
         return;
     }
-    bool buffered = mal_fetch_body_buffer(req, owned_bytes, length);
-    free(owned_bytes);
-    if (!buffered) mal_fetch_body_fail(vm, req, "the request body could not be allocated");
+    if (!mal_fetch_buffer_body(req, owned_bytes, length, capacity))
+        mal_fetch_body_fail(vm, req, "the request body could not be allocated");
 }
 
 /* A collected body is complete: settle its consume promise. */

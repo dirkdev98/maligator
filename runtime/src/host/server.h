@@ -41,7 +41,7 @@ typedef void (*MalHttpResponseCompleteCallback)(
     void *data, MalHttpResponseEnd end, MalHttpSocketFailure failure);
 typedef void (*MalHttpResponseWriteCallback)(void *data, u64 token);
 typedef void (*MalHttpRequestDataCallback)(
-    void *data, byte *owned_bytes, usize length);
+    void *data, byte *owned_bytes, usize length, usize capacity);
 typedef void (*MalHttpRequestEndCallback)(void *data, bool success);
 typedef void (*MalHttpServerStreamHandler)(
     void *data,

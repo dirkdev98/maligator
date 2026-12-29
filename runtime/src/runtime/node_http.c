@@ -740,7 +740,7 @@ static MAL_ISOLATE_LOCAL MalNodeHttpClientState *http_clients_terminating;
 static MAL_ISOLATE_LOCAL const MalNodeHttpClientHooks *http_client_hooks;
 static MAL_ISOLATE_LOCAL bool http_roots_installed;
 static void http_response_complete(void *data, MalHttpResponseEnd end, MalHttpSocketFailure failure);
-static void http_queue_request_body(void *data, byte *owned_bytes, usize length);
+static void http_queue_request_body(void *data, byte *owned_bytes, usize length, usize capacity);
 static void http_queue_request_end(void *data, bool success);
 static MalValue http_client_error(MalVm *vm, const char *message);
 static MalValue http_client_coded_error(MalVm *vm, const char *message, const char *code);
@@ -1427,7 +1427,8 @@ fail:
         "request allocation failed", 25);
 }
 
-static void http_queue_request_body(void *data, byte *owned_bytes, usize length) {
+static void http_queue_request_body(void *data, byte *owned_bytes, usize length, usize capacity) {
+    (void) capacity;
     MalNodeHttpRequestState *state = data;
     MalNodeHttpRequestBody *body = malloc(sizeof(*body));
     if (body == nullptr) {
