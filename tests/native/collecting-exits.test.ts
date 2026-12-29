@@ -46,22 +46,15 @@ const COLLECTED = [
 	"finally in an async function",
 	"an async generator after its await",
 	"finally in an async generator",
-	"a callback of reduce",
-	"a callback of sort",
-	"a callback of flatMap",
-];
-
-/**
- * What a call of `next`, `return` or `throw` runs of a generator's body. Those are builtins
- * written in C, and the runtime waits with a collection until they return.
- */
-const HELD = [
 	"a getter read by a generator",
 	"a throw in a getter read by a generator",
 	"a resumed generator",
 	"catch in a generator",
 	"finally in a generator",
 	"an async generator",
+	"a callback of reduce",
+	"a callback of sort",
+	"a callback of flatMap",
 ];
 
 /** What the probe saw of the garbage at each place: one outcome, or several joined. */
@@ -99,10 +92,7 @@ test.each(["conservative", "precise"] as const)(
 			expect(stdout).toBe(expected);
 		}
 		expect(outcomesOf(stressed.stderr)).toEqual(
-			Object.fromEntries([
-				...COLLECTED.map((place) => [place, "collected"]),
-				...HELD.map((place) => [place, "held"]),
-			]),
+			Object.fromEntries(COLLECTED.map((place) => [place, "collected"])),
 		);
 	},
 );

@@ -1,7 +1,7 @@
 /*
  * A hand-written stand-in for compiled `readOwner` from boundary.js, linked against the
- * runtime pack like an application. It publishes a walked frame record and a root
- * frame as generated code does, reads `value` through the runtime's ordinary property
+ * runtime pack like an application. It publishes the walked frame record of a C activation
+ * and a root frame, reads `value` through the runtime's ordinary property
  * get, and runs its finally block around a pending exception. The getter and `cleanup` each force a
  * full collection. The process prints one JSON report line on stdout.
  *
@@ -175,20 +175,21 @@ static MalValue cleanup_function(
 static __attribute__((used, section(MAL_POC_FRAMES_SECTION))) MalPocFrameDescriptor read_owner_frames;
 
 /* The record is complete before the stack check: an overflow's own capture walks this frame. */
-static bool enter_read_owner(MalVm *vm, MalNativeFrame *record, void *frame_address) {
+static bool enter_read_owner(MalVm *vm, volatile MalPocFrame *record, void *frame_address) {
     read_owner_frames.record_offset = (i32) ((uptr) record - (uptr) frame_address);
-    record->desc = (const MalCompiledFrameDesc *) &read_owner_frames;
+    record->descriptor = &read_owner_frames;
     record->frame = (uptr) frame_address;
-    record->function_index = READ_OWNER_INDEX;
-    record->position_entry = 0;
-    return mal_vm_native_stack_address() >= mal_vm_entry_stack_limit(vm) ||
-        mal_vm_enter_compiled_frame_limit(vm, record);
+    record->function = READ_OWNER_INDEX;
+    record->position = 0;
+    if (mal_vm_native_stack_address() >= vm->stack_limit) return true;
+    mal_poc_stack_overflow(vm, 0);
+    return false;
 }
 
 __attribute__((noinline, disable_tail_calls)) static MalValue read_owner(
     MalVm *vm, MalValue owner, bool root_owner
 ) {
-    MalNativeFrame record;
+    volatile MalPocFrame record;
     if (!enter_read_owner(vm, &record, __builtin_frame_address(0))) {
         return mal_value_new_undefined();
     }
@@ -203,7 +204,7 @@ __attribute__((noinline, disable_tail_calls)) static MalValue read_owner(
     };
     vm->root_frame_head = &roots;
 
-    record.position_entry = POSITION_GETTER + 1;
+    record.position = POSITION_GETTER + 1;
     bool returned = mal_vm_get_property(
         vm, owner, mal_intrinsic_string_key(vm, (const byte *) "value"), &slots[SLOT_RESULT]);
 
@@ -218,7 +219,7 @@ __attribute__((noinline, disable_tail_calls)) static MalValue read_owner(
     MalCompletionKind pending = vm->completion.kind;
     slots[SLOT_THROWN] = vm->completion.value;
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
-    record.position_entry = POSITION_CLEANUP + 1;
+    record.position = POSITION_CLEANUP + 1;
     bool cleaned = mal_vm_get_property(
         vm, vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS],
         mal_intrinsic_string_key(vm, (const byte *) "cleanup"), &slots[SLOT_CALLEE]);
