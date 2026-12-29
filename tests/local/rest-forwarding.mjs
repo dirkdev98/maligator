@@ -498,4 +498,52 @@ try {
 } finally {
 	Array.prototype[Symbol.iterator] = constructorIterator;
 }
+function sumFixed(...values) {
+	return values[0] + values[1];
+}
+function sumAfter(first, ...values) {
+	return first + values[0] + values.length;
+}
+function lengthAfter(first, second, ...values) {
+	return values.length;
+}
+function sixthAfter(first, ...values) {
+	return values[5];
+}
+function truncate(...values) {
+	values.length = 0;
+	return values[0];
+}
+function select(index, ...values) {
+	return values[index];
+}
+function checkRestCopies() {
+	check(sumFixed(5, 6) === 11, "fixed rest indices");
+	check(truncate(4) === undefined, "an array length write changes later reads");
+	check(select(1, 4, 8) === 8, "computed rest index");
+}
+checkRestCopies();
+function readSumAfter() {
+	return sumAfter(10, 4, 9);
+}
+check(readSumAfter() === 16, "fixed rest index and length after a named parameter");
+function readLengths() {
+	return [lengthAfter(1), lengthAfter(1, 2, 3)];
+}
+const [emptyLength, nonemptyLength] = readLengths();
+check(
+	emptyLength === 0 && nonemptyLength === 1,
+	"rest length with fewer and more arguments than named parameters",
+);
+function readSixths() {
+	return [sixthAfter(0, 1, 2, 3, 4, 5), sixthAfter(0, 1, 2, 3, 4, 5, 6)];
+}
+try {
+	Array.prototype[5] = 37;
+	const [missing, own] = readSixths();
+	check(missing === 37, "missing rest index reads its prototype");
+	check(own === 6, "own rest index shadows its prototype");
+} finally {
+	delete Array.prototype[5];
+}
 console.log("rest-forwarding PASS");

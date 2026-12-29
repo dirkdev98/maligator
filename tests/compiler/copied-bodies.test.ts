@@ -510,6 +510,16 @@ export function use() { return [count(), count(1), count(1, 2)] }`),
 	});
 });
 
+test("fixed reads of a rest array use the call's arguments without making the array", () => {
+	const files = main(`function total(first, ...others) {
+	return first + others[0] + others[1] + others.length
+}
+export function use(a, b, c) { return total(+a, +b, +c) }`);
+	expect(
+		operations(files, [Op.Rest, Op.Array, Op.GetNamed, Op.GetElement, ...CALLS]),
+	).toEqual([]);
+});
+
 describe("a method that several classes have is copied for each of them", () => {
 	const classes = (count: number, body = "return order.net + ") =>
 		Array.from(

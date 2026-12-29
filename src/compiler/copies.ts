@@ -123,9 +123,11 @@ export interface CopyableBody extends Size {
 	readonly arguments?: ArgumentReads;
 }
 
-/** What a body reads of its `arguments` object when it does nothing else with that. */
+/** What a body reads from its argument vector without exposing it. */
 interface ArgumentReads {
-	/** The operations that make the object. */
+	/** How many formal parameters precede the vector. */
+	readonly base: number;
+	/** The operations that make the vector. */
 	readonly made: ReadonlyArray<number>;
 	/** Per operation that reads it: which argument, or null for how many there are. */
 	readonly reads: ReadonlyArray<readonly [index: number, argument: number | null]>;
@@ -239,33 +241,42 @@ const CALL_RUNTIME: ReadonlySet<RuntimeName> = new Set([
 	"superConstructSpread",
 ]);
 
-/** The reads of an `arguments` object that a body makes for nothing else. */
+/** The reads that a body can take directly from the arguments it was called with. */
 function argumentReads(ir: FamilyIr): ArgumentReads | undefined {
 	if (ir.async || ir.generator || lacksFamilyFlag(ir, FamilyFlag.rest)) return undefined;
 	const rest = ir.op.indexOf(Op.Rest);
-	if (rest < 0 || ir.a[rest] !== 0) return undefined;
+	if (rest < 0) return undefined;
+	const base = ir.a[rest]!;
 	const fates = FamilyAnalysis.answer(ir, "calls", "fates");
-	const object = fates.onlySite(rest);
+	const use = fates.onlySite(rest);
+	let vector = rest;
 	if (
-		object === undefined ||
-		ir.op[object] !== Op.Runtime ||
-		ir.a[object] !== ARGUMENTS_OBJECT ||
-		ir.c[object] !== 3 ||
-		ir.operands[ir.b[object]!] !== rest ||
-		ir.op[ir.operands[ir.b[object]! + 1]!] !== Op.Boolean
-	)
-		return undefined;
+		use !== undefined &&
+		ir.op[use] === Op.Runtime &&
+		ir.a[use] === ARGUMENTS_OBJECT &&
+		ir.operands[ir.b[use]!] === rest
+	) {
+		if (
+			base !== 0 ||
+			ir.c[use] !== 3 ||
+			ir.op[ir.operands[ir.b[use]! + 1]!] !== Op.Boolean
+		)
+			return undefined;
+		vector = use;
+	}
 	const reads: Array<ArgumentReads["reads"][number]> = [];
-	for (const { site, name, flags } of fates.of(object)) {
+	for (const { site, name, flags } of fates.of(vector)) {
 		if ((flags & Fate.read) === 0 || name === undefined) return undefined;
 		if (ir.op[site] === Op.GetNamed && name === "length") reads.push([site, null]);
 		else if (ir.op[site] === Op.GetElement) {
-			const count = fixedCount(ir, ir.b[site]!, 0);
+			const count = fixedCount(ir, ir.b[site]!, base);
 			if (count === undefined) return undefined;
 			reads.push([site, count - 1]);
 		} else return undefined;
 	}
-	return reads.length === 0 ? undefined : { made: [rest, object], reads };
+	return reads.length === 0
+		? undefined
+		: { base, made: vector === rest ? [rest] : [rest, vector], reads };
 }
 
 /** What keeps a function from offering its body, whatever its size. */
@@ -357,9 +368,9 @@ function union(one: ParameterSet, other: ParameterSet): ParameterSet {
 function sizeOf(
 	ir: FamilyIr,
 	head: number,
-	{ made, reads }: ArgumentReads = { made: [], reads: [] },
+	vector?: ArgumentReads,
 ): Size & Pick<CopyableBody, "numberWith"> {
-	const passed = new Map(reads);
+	const passed = new Map(vector?.reads);
 	/** Per value: the parameters it is computed from without reading any state. */
 	const computedFrom: Array<ParameterSet> = [];
 	/** Per value: the parameters that have to be Numbers for it to be one. */
@@ -374,7 +385,7 @@ function sizeOf(
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
-		const argument = made.includes(index) ? null : passed.get(index);
+		const argument = vector?.made.includes(index) ? null : passed.get(index);
 		if (argument !== undefined) {
 			// A copy has the argument itself, and a constant for how many there are.
 			computedFrom.push(argument === null ? ARGUMENT_COUNT : 1 << argument);
@@ -990,6 +1001,7 @@ function measure(
 	};
 	const written = new Set<number>();
 	const vector = new Map(body.arguments?.reads);
+	const length = Math.max(0, count - (body.arguments?.base ?? 0));
 	/** The reads of an element that also read a code unit. */
 	const split = new Set<number>();
 	let operations = 0;
@@ -1019,7 +1031,7 @@ function measure(
 				// The object would look for another one on its prototype.
 				if (argument !== null && argument >= count) return "arguments";
 				const constant = argument === null ? undefined : constants.get(argument);
-				if (argument === null) known.set(index, count);
+				if (argument === null) known.set(index, length);
 				else if (constant !== undefined) known.set(index, constantValue(...constant));
 				continue;
 			}
@@ -1228,10 +1240,11 @@ function specialized(
 		makeRecord(graph, record, { names, ...(iterated ? { iterated } : {}) }, values);
 	}
 	const forward = new Forwarding();
+	const length = Math.max(0, passed - (vector?.base ?? 0));
 	for (const [index, argument] of vector?.reads ?? []) {
 		if (argument === null) {
 			graph.op[index] = Op.Number;
-			graph.a[index] = graph.constants.push(passed) - 1;
+			graph.a[index] = graph.constants.push(length) - 1;
 			continue;
 		}
 		let parameter = records.get(argument);
