@@ -839,7 +839,7 @@ export function validPositionRow(line: number, column: number): boolean {
 }
 
 /**
- * `bytes` with the declaration's origin in the definition row field at `offset`: the
+ * `bytes` with the family's origin in the definition row field at `offset`: the
  * same array when it already holds `origin`, otherwise a copy holding it.
  */
 export function stampOrigin(
@@ -861,7 +861,7 @@ export function stampOrigin(
 	return stamped;
 }
 
-/** Where a declaration starts: a 1-based line and a 0-based UTF-16 column. */
+/** A source anchor with a 1-based line and a 0-based UTF-16 column. */
 export interface SourceOrigin {
 	readonly line: number;
 	readonly column: number;

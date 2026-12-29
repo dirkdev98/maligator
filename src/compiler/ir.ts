@@ -791,9 +791,8 @@ export function visitClosures(ir: FamilyIr, visit: (site: number) => void): void
 
 /**
  * The source positions a family's code reports in stack traces, one row per
- * distinct position of an operation that may throw, counted from the origin of the
- * declaration that lowered the family (see `encodePositions`). Rows depend only
- * on the declaration's text, so moving the declaration keeps them.
+ * distinct position of an operation that may throw, counted from the family it
+ * came from (see `encodePositions`). Moving a family with its origin keeps its rows.
  */
 export interface PositionTable {
 	/** Module source offsets of the rows, ascending, which operations' positions name. */

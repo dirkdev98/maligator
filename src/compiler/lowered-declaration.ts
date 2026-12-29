@@ -110,8 +110,36 @@ export interface OptimizeDeclarationInputs {
 	readonly moduleCells: number;
 }
 
-/** A family summary before the outline places it in the file. */
-export type LoweredSummary = Omit<FamilySummary, "origin">;
+/** A family summary before the outline places its origin within the file. */
+export type LoweredSummary = Omit<FamilySummary, "origin"> & {
+	readonly relativeOrigin: SourceOrigin;
+};
+
+export function relativeOrigin(origin: SourceOrigin, base: SourceOrigin): SourceOrigin {
+	const line = origin.line - base.line;
+	return { line, column: line === 0 ? origin.column - base.column : origin.column };
+}
+
+export function absoluteOrigin(relative: SourceOrigin, base: SourceOrigin): SourceOrigin {
+	return {
+		line: relative.line + base.line,
+		column: relative.line === 0 ? relative.column + base.column : relative.column,
+	};
+}
+
+/** A closure can run code from before its entry, such as a field initializer. */
+function familyOrigin(
+	unit: LoweredDeclaration,
+	family: LoweredFamily,
+	lines: Int32Array,
+): SourceOrigin {
+	if (family.owner === null) return unit.origin;
+	const { ir } = family;
+	let first = ir.entry >= unit.start && ir.entry < unit.end ? ir.entry : unit.end;
+	for (const place of ir.position)
+		if (place >= unit.start && place < first) first = place;
+	return first === unit.end ? unit.origin : locate(lines, first);
+}
 
 export interface OptimizedFamily {
 	readonly ir: FamilyIr;
@@ -277,10 +305,19 @@ export function optimizeDeclaration(
 	}
 	const described = describesCalls ? describeCalls(kept) : undefined;
 	lap?.("calls");
+	const origins = new Map<string, SourceOrigin>();
+	const originOf = (name: string): SourceOrigin => {
+		let origin = origins.get(name);
+		if (origin === undefined) {
+			origin = familyOrigin(unit, unit.families.get(name)!, lineStarts);
+			origins.set(name, origin);
+		}
+		return origin;
+	};
 	const placeOf: Placing = (position, family) =>
 		relativePosition(
 			lineStarts,
-			unit.origin,
+			originOf(family),
 			offsetAt(position, placed?.get(family)?.placed),
 		);
 	// What a program does with the global object and `Intl` selects its installers. A
@@ -308,6 +345,7 @@ export function optimizeDeclaration(
 			unit,
 			family,
 			inputs,
+			originOf,
 			inlined.has(name) ? undefined : placed?.get(name)?.placed,
 		);
 		positions.set(name, table);
@@ -360,6 +398,7 @@ export function optimizeDeclaration(
 			left,
 			uses,
 			inputs,
+			relativeOrigin(originOf(name), unit.origin),
 		);
 		if (
 			beforeVectors !== undefined ||
@@ -506,11 +545,14 @@ export function reconstructFamily(
 		reconstruction,
 	);
 	if (ir === undefined) return undefined;
+	const originOf = (family: string) =>
+		absoluteOrigin(summaries.get(family)!.relativeOrigin, unit.origin);
 	const positions = positionTable(
 		reconstruction.inlined ? body.ir : ir,
 		unit,
 		family,
 		inputs,
+		originOf,
 		reconstruction.inlined ? undefined : body.placed,
 	);
 	const copy = copyableBody(
@@ -523,7 +565,7 @@ export function reconstructFamily(
 	if (copy !== undefined || calls?.copy !== undefined) calls = { ...calls, copy };
 	const callSites = reconstruction.sites ?? [];
 	const place = (position: number) =>
-		relativePosition(inputs.lineStarts, unit.origin, offsetAt(position, body.placed));
+		relativePosition(inputs.lineStarts, originOf(name), offsetAt(position, body.placed));
 	const left = {
 		revisits: reconstruction.revisits,
 		growth: reconstruction.growth ?? local!.get(name)!.growth,
@@ -546,6 +588,7 @@ export function reconstructFamily(
 			flow: expected.flow,
 		},
 		inputs,
+		expected.relativeOrigin,
 	);
 	lap?.("summarize");
 	const { reconstruction: _recorded, ...recorded } = expected;
@@ -618,6 +661,7 @@ function positionTable(
 	unit: LoweredDeclaration,
 	{ initializers, names: spellings }: LoweredFamily,
 	{ id, role, lineStarts }: OptimizeDeclarationInputs,
+	originOf: (family: string) => SourceOrigin,
 	placed?: PlacedPositions,
 ): PositionTable {
 	const offsets = positionsOf(ir.length + 1 + (placed?.length ?? 0));
@@ -656,6 +700,7 @@ function positionTable(
 	let at = 0;
 	let lineStart = 0;
 	let lineEnd = 0;
+	const ownOrigin = originOf(ir.name);
 	for (let entry = 0; entry < count; entry++) {
 		const position = offsets[entry]!;
 		if (position === previous) continue;
@@ -667,11 +712,18 @@ function positionTable(
 			lineStart = offset - located.column;
 			lineEnd = lineStarts[at] ?? Infinity;
 		}
-		const line = at - unit.origin.line;
-		const column = relativeColumn(unit.origin, line, offset - lineStart);
-		if (line > POSITION_LIMIT || column > POSITION_LIMIT) continue;
+		// Rebasing the rows must preserve the declaration's reporting limits.
+		const fromDeclaration = at - unit.origin.line;
+		if (
+			fromDeclaration > POSITION_LIMIT ||
+			relativeColumn(unit.origin, fromDeclaration, offset - lineStart) > POSITION_LIMIT
+		)
+			continue;
 		const body =
 			position < PLACED_POSITIONS ? undefined : placed![position - PLACED_POSITIONS]!;
+		const origin = body === undefined ? ownOrigin : originOf(body.family);
+		const line = at - origin.line;
+		const column = relativeColumn(origin, line, offset - lineStart);
 		// A function that an initializer calls is a frame of its own.
 		const initializer =
 			body === undefined
@@ -730,6 +782,7 @@ function summarize(
 		initializesImports,
 		moduleCells,
 	}: OptimizeDeclarationInputs,
+	relativeOrigin: SourceOrigin,
 ): LoweredSummary {
 	const uses = new FamilyUses(ir, (offset) => objects.place(offset), lateTables);
 	if (ir.name === MODULE_BODY)
@@ -803,6 +856,7 @@ function summarize(
 		...(calls === undefined ? {} : { calls }),
 		operations: ir.length,
 		blocks: ir.blocks,
+		relativeOrigin,
 	};
 }
 

@@ -331,9 +331,9 @@ typedef struct MalPocDefinition {
     /* In a native row, the byte displacement from this field to its source path. */
     int32_t file;
     /*
-     * The 1-based line and 0-based column where the declaration that produced the
-     * function starts, which its positions count from. A build writes them into the
-     * row last, so a declaration that moves keeps its code.
+     * The 1-based line and 0-based column of the first code the function can report,
+     * which its positions count from. A build writes them into the row last, so a
+     * function that moves keeps its code.
      */
     int32_t line;
     int32_t column;

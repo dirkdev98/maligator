@@ -45,9 +45,9 @@ import { ANY, Type } from "./value-types.ts";
  * run time, so a use nobody described always counts as one that lets the value escape.
  */
 
-/** Line and column of a use, counted from the origin of its declaration. */
+/** Line and column of a use, counted from its family's origin. */
 export type At = readonly [family: string, line: number, column: number];
-/** Where the source has a position of an operation of `family`, counted from the declaration. */
+/** A source position of an operation, counted from that family's origin. */
 export type Placing = (
 	position: number,
 	family: string,

@@ -144,7 +144,7 @@ export interface ModuleConstant {
 
 /**
  * The first use in a family that needs a global or a member: line and column from the
- * origin of its declaration, and what kind of use it is unless it spells the name.
+ * family's origin, and what kind of use it is unless it spells the name.
  */
 export type UseAt = readonly [line: number, column: number, why?: string];
 
@@ -189,7 +189,7 @@ export interface FamilySummary {
 	/**
 	 * The digest of what the family's code is generated from: the optimized body's
 	 * operations, constants and the names it refers to, and the positions it reports,
-	 * counted from its declaration's origin. Positions in the file stay out, so an
+	 * counted from its family's origin. Positions in the file stay out, so an
 	 * edit to a sibling or a declaration inserted before it leaves it unchanged.
 	 */
 	readonly body: string;
@@ -199,7 +199,7 @@ export interface FamilySummary {
 	 * identity lowers to equal summaries, so a later revision reuses them unlowered.
 	 */
 	readonly declaration: string;
-	/** Where the declaration starts in this revision of the file. */
+	/** Where the family's positions count from in this revision of the file. */
 	readonly origin: SourceOrigin;
 	/** The body's terms for the program solve. An absent contract makes no guarantees. */
 	readonly contract?: FamilyContract;
@@ -303,7 +303,7 @@ export interface AnalyzedModule {
 	growthWithLoop(name: string): Growth;
 	/** What a family returns when it is the private entry of another one. */
 	entry(name: string): PrivateEntry | undefined;
-	/** Where the declaration that lowers a family starts in this revision. */
+	/** The source origin of a family in this revision. */
 	origin(name: string): SourceOrigin;
 	/** Declarations visited for SSA and the families lowered so far. */
 	readonly work: { readonly declarations: number; readonly families: number };

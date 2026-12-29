@@ -12,6 +12,7 @@ import { privateEntries, requestsWithin } from "./entries.ts";
 import type { PrivateEntry } from "./entries.ts";
 import { familySymbol } from "./graph.ts";
 import type { FamilyIr, PositionTable } from "./ir.ts";
+import { absoluteOrigin, relativeOrigin } from "./lowered-declaration.ts";
 import type {
 	LoweredDeclaration,
 	LoweredSummary,
@@ -119,13 +120,13 @@ export function declarationSites({
 	};
 }
 
-/** Reuse the previous summaries without their positions or their caller-selected private entries. */
+/** Reuse previous summaries with origins relative to their declaration. */
 export function selectPendingDeclarations<Unit extends ModuleOutlineUnit>(
 	units: ReadonlyArray<Unit>,
 	previousSummaries: ReadonlyArray<FamilySummary> | undefined,
 ): Array<Unit> {
-	const previous = new Map<string, Array<LoweredSummary>>();
-	for (const { origin: _origin, ...summary } of previousSummaries ?? []) {
+	const previous = new Map<string, Array<FamilySummary>>();
+	for (const summary of previousSummaries ?? []) {
 		if (summary.entry !== undefined) continue;
 		const group = previous.get(summary.declaration);
 		if (group) group.push(summary);
@@ -133,7 +134,12 @@ export function selectPendingDeclarations<Unit extends ModuleOutlineUnit>(
 	}
 	for (const unit of units) {
 		const reused = unit.identity === "" ? undefined : previous.get(unit.identity);
-		if (reused) unit.reused = reused;
+		const root = reused?.find(({ name }) => name === unit.name);
+		if (root !== undefined)
+			unit.reused = reused!.map(({ origin, ...summary }) => ({
+				...summary,
+				relativeOrigin: relativeOrigin(origin, root.origin),
+			}));
 	}
 	return units.filter((unit) => unit.reused === undefined);
 }
@@ -181,7 +187,8 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 		for (const summary of unit.optimized?.summaries ?? unit.reused!) {
 			unitOf.set(summary.name, unit);
 			if (unit.reused !== undefined) summaries.set(summary.name, summary);
-			families.push({ ...summary, origin: unit.origin });
+			const { relativeOrigin, ...placed } = summary;
+			families.push({ ...placed, origin: absoluteOrigin(relativeOrigin, unit.origin) });
 		}
 	}
 	// An outline can't change once it has a view. So the choice of entries looks at one without
@@ -264,9 +271,9 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 			return entries.get(name);
 		},
 		origin(name: string): SourceOrigin {
-			const unit = unitOf.get(name);
-			if (!unit) throw new Error(`${id} has no family ${name}`);
-			return unit.origin;
+			const family = viewOf(outline).families.get(name);
+			if (!family) throw new Error(`${id} has no family ${name}`);
+			return family.origin;
 		},
 	};
 

@@ -67,3 +67,17 @@ test("a function's line counts every ECMAScript line terminator before it", () =
 	);
 	expect(module.origin("f")).toEqual({ line: 6, column: 1 });
 });
+
+test("keeps a method's body key when executable code is inserted above its class", () => {
+	const source = [
+		"class Parcel {",
+		"  receive(read) { return read(); }",
+		"}",
+		"console.log(new Parcel().receive(Date.now));",
+	].join("\n");
+	const methodBody = (text: string) =>
+		analyzeModule("main.mjs", "entry", text, { digest: sha256 }).outline.families.find(
+			({ name }) => name.endsWith("/<receive>"),
+		)!.body;
+	expect(methodBody(`void 0;\n${source}`)).toBe(methodBody(source));
+});
