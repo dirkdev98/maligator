@@ -1446,9 +1446,15 @@ static bool mal_json_plain_key(
 #define MAL_JSON_FLAT_NESTED_MEMBERS 32
 
 typedef struct MalJsonFlatMember {
-    MalValue value;
-    const u8 *units;
+    union {
+        struct {
+            MalValue value;
+            const u8 *units;
+        } scalar;
+        u8 number_digits[16];
+    };
     u32 width;
+    bool formatted_number;
 } MalJsonFlatMember;
 
 /** A member written as a nested record, whose members start at `first`. */
@@ -1536,22 +1542,17 @@ static const MalJsonFlatFormat *mal_json_flat_format(
 static inline __attribute__((always_inline)) void mal_json_write_flat_scalar(
     u8 *out, const MalJsonFlatMember *member
 ) {
-    if (mal_value_is_int32(member->value)) {
-        i32 number = mal_value_to_i32(member->value);
-        u32 magnitude = number < 0 ? (u32) -(i64) number : (u32) number;
-        u8 *digit = out + member->width;
-        do {
-            *--digit = (u8) ('0' + magnitude % 10);
-            magnitude /= 10;
-        } while (magnitude != 0);
-        if (number < 0) *--digit = '-';
-    } else if (member->units != nullptr) {
+    if (member->formatted_number) {
+        mal_text_buffer_copy_bytes(out, member->number_digits, member->width);
+    } else if (mal_value_is_int32(member->scalar.value)) {
+        mal_number_write_int32_digits(mal_value_to_i32(member->scalar.value), out + member->width);
+    } else if (member->scalar.units != nullptr) {
         out[0] = '"';
-        mal_text_buffer_copy_bytes(out + 1, member->units, member->width - 2);
+        mal_text_buffer_copy_bytes(out + 1, member->scalar.units, member->width - 2);
         out[member->width - 1] = '"';
-    } else if (mal_value_is_null(member->value)) {
+    } else if (mal_value_is_null(member->scalar.value)) {
         memcpy(out, "null", 4);
-    } else if (mal_value_to_boolean(member->value)) {
+    } else if (mal_value_to_boolean(member->scalar.value)) {
         memcpy(out, "true", 4);
     } else {
         memcpy(out, "false", 5);
@@ -1609,14 +1610,33 @@ static inline __attribute__((always_inline)) void mal_json_write_flat_record(
     *out = '}';
 }
 
-/** Classifies an int32, boolean, null or escape-free Latin-1 String member. */
+static __attribute__((noinline)) bool mal_json_flat_number(f64 number, MalJsonFlatMember *member) {
+    if (!isfinite(number)) {
+        memcpy(member->number_digits, "null", 4);
+        member->width = 4;
+    } else if (number == 0) {
+        member->number_digits[0] = '0';
+        member->width = 1;
+    } else {
+        byte digits[32];
+        usize length = mal_number_format_shortest_plain(number, digits);
+        if (length == 0 || length > sizeof(member->number_digits)) return false;
+        memcpy(member->number_digits, digits, length);
+        member->width = (u32) length;
+    }
+    member->formatted_number = true;
+    return true;
+}
+
+/** Classifies a member that can be emitted without callbacks or a second sizing pass. */
 static inline __attribute__((always_inline)) bool mal_json_flat_scalar(
     MalValue value, MalJsonFlatMember *member
 ) {
-    member->value = value;
-    member->units = nullptr;
+    member->scalar.value = value;
+    member->scalar.units = nullptr;
+    member->formatted_number = false;
     if (mal_value_is_int32(value)) {
-        member->width = mal_json_i32_width(mal_value_to_i32(value));
+        member->width = (u32) mal_number_int32_decimal_length(mal_value_to_i32(value));
     } else if (mal_value_is_boolean(value)) {
         member->width = mal_value_to_boolean(value) ? 4 : 5;
     } else if (mal_value_is_null(value)) {
@@ -1628,8 +1648,10 @@ static inline __attribute__((always_inline)) bool mal_json_flat_scalar(
         if (length > UINT32_MAX - 2 ||
             !mal_string_try_get_segment(string, 0, length, &segment) || !segment.latin1 ||
             mal_json_latin1_safe_run(segment.latin1_units, length) != length) return false;
-        member->units = segment.latin1_units;
+        member->scalar.units = segment.latin1_units;
         member->width = (u32) length + 2;
+    } else if (mal_json_is_number(value)) {
+        return mal_json_flat_number(mal_ops_to_number(value), member);
     } else {
         return false;
     }
@@ -1667,8 +1689,9 @@ static bool mal_json_flat_nested(
         width += (u64) key->length + item->width;
     }
     if (width > UINT32_MAX) return false;
-    member->value = value;
-    member->units = nullptr;
+    member->scalar.value = value;
+    member->scalar.units = nullptr;
+    member->formatted_number = false;
     member->width = (u32) width;
     nesting->records[index] = (MalJsonFlatNested) {.plan = plan, .first = nesting->count};
     nesting->mask |= 1u << index;
@@ -1713,8 +1736,7 @@ static __attribute__((noinline)) bool mal_json_plain_flat_nested_record(
 }
 
 /**
- * Writes a cached-plan record whose members are int32s, booleans, null, or
- * Latin-1 strings without escapes in one reservation, as the member loop would.
+ * Writes a cached-plan record with readily representable scalar members in one reservation.
  * Without indentation a member can also be such a record itself. Any other record
  * returns false before writing.
  */

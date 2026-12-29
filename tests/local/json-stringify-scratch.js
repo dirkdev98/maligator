@@ -582,6 +582,21 @@ const flatRows = [
 	{ id: 9, name: "wide ☃", ok: false, none: null },
 	{ id: 10, name: "after wide", ok: false, none: null },
 ];
+const numericRows = [
+	0.125,
+	-0,
+	NaN,
+	Infinity,
+	-Infinity,
+	1e-7,
+	0.123456789012345,
+	0.1234567890123456,
+].map((value) => ({ value, ready: true }));
+check(
+	JSON.stringify(numericRows) ===
+		'[{"value":0.125,"ready":true},{"value":0,"ready":true},{"value":null,"ready":true},{"value":null,"ready":true},{"value":null,"ready":true},{"value":1e-7,"ready":true},{"value":0.123456789012345,"ready":true},{"value":0.1234567890123456,"ready":true}]',
+	"repeated numeric records keep the shortest formats and special number spellings",
+);
 const wideRecord = {};
 for (let i = 0; i < 17; i++) wideRecord["f" + i] = i;
 const quotedKeys = [
