@@ -1003,6 +1003,12 @@ const down = (values) => { let sum = 0, k = -2147483640; for (const value of val
 const key = (values) => { let sum = 0, i = 2147483640; while (values[i - 2147483640] !== undefined) { sum += values[i - 2147483640] / 2; i++ } return text(sum) + " " + i }
 const values = Array.from({ length: n + 9 }, (_, i) => i === 1 ? 0.5 : i)
 return [values, new Float64Array(values), new Float32Array(values), values.map(String)].map((list) => [up(list), down(list), key(list)].join())`,
+				"a sum that nothing reads, next to a counter": `
+const items = Array.from({ length: 6 }, (_, i) => i * 0.25)
+const scale = (items, factor) => { let sum = 0; for (let i = 0; i < items.length; i++) sum += items[i] * factor; return sum }
+let rounds = 0
+for (let round = 0; round < n; round++) { scale(items, round); rounds++ }
+return [scale(items, 1.5), rounds]`,
 				"counters that leave the int32s after a sum is a fraction": `
 const count = (from, to, by) => { let sum = 0.5, turns = 0; for (let i = from; i < to; i += by) { sum += i; if (++turns === 9) return [i, sum] } return [turns, sum] }
 const down = (from) => { let sum = 0, turns = 0; for (let i = from; turns < 5; i--) { sum += i / 2; turns++; if (turns === 5) return [i, sum] } }

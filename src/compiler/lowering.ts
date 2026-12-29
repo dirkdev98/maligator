@@ -4920,9 +4920,11 @@ function encode<Relocation>(
 				for (const next of successors(ir, block))
 					if (region[next] === 0) joined.set(next, []);
 		for (let value = 0; value < ir.length; value++) {
+			// What nothing reads has no place in any version.
 			if (
-				version.location[value] === first.location[value] &&
-				version.rep[value] === first.rep[value]
+				first.location[value] === NO_LOCATION ||
+				(version.location[value] === first.location[value] &&
+					version.rep[value] === first.rep[value])
 			)
 				continue;
 			const moves = { from: placeIn(version, value), to: placeIn(first, value) };
