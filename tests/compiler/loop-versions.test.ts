@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { ARRAY_VIEW, Op, ViewTest } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
+import { layoutSites } from "../../src/compiler/sites.ts";
 import { planUse } from "./program.ts";
 
 const count = (ir: FamilyIr, ...ops: ReadonlyArray<number>) =>
@@ -15,6 +16,12 @@ function versions(source: string, options?: Parameters<typeof planUse>[1]): numb
 			.map((index) => ir.position[index]),
 	).size;
 }
+
+const overRows = (body: string) => `export function use(rows, given) {
+	let sum = 0
+	for (const row of rows) { ${body} }
+	return sum
+}`;
 
 const filled = (body: string, before = "") => `export function use(n, given) {
 	const a = new Float64Array(n)
@@ -74,6 +81,15 @@ test.each<readonly [string, source: string]>([
 	return found
 }`,
 	],
+	["adds up fields of what for-of gives", overRows("sum += row.left + row.right")],
+	[
+		"compares a field of each element with a value",
+		`export function use(rows, given) {
+	let found = 0
+	for (let i = 0; i < rows.length; i++) if (rows[i].kind === given) found++
+	return found
+}`,
+	],
 ])("a loop that only %s gets a fast version", (_, source) => {
 	expect(versions(source)).toBe(1);
 });
@@ -111,6 +127,15 @@ test.each<readonly [string, source: string]>([
 		"calls a function with what for-of gives",
 		`export function use(a, given) {
 	for (const each of a) given(each)
+}`,
+	],
+	["adds up the lengths of what an Array holds", overRows("sum += row.length")],
+	[
+		"reads fields and no element",
+		`export function use(n, given) {
+	let sum = 0
+	for (let i = 0; i < n; i++) sum += given.size * i
+	return sum
 }`,
 	],
 	[
@@ -151,6 +176,38 @@ test("for-of gets a fast version only where no program can give iterators anothe
 	expect([versions(source), versions(source, { mutablePrimordials: true })]).toEqual([
 		1, 0,
 	]);
+});
+
+test.each<readonly [string, body: string, tests: number]>([
+	["once for all the reads of one object", "sum += row.left + row.right + row.kind", 1],
+	[
+		"once for each of two objects",
+		"sum += row.left + given.left + row.right + given.right",
+		2,
+	],
+	[
+		"once where every way to a read passes another",
+		"if (row.kind === given) sum += row.left; else sum += row.right",
+		1,
+	],
+	[
+		"again for a read that a way gets to without one",
+		"if (given === 1) sum += row.left; else sum += row.right; sum += row.kind",
+		3,
+	],
+])("each turn of a fast version tests the shape of an object %s", (_, body, tests) => {
+	const { ir } = planUse({ "main.js": overRows(body) });
+	expect(count(ir, Op.Fields)).toBe(tests);
+});
+
+test("a read of a field in a fast version asks the site of the read it copies", () => {
+	const { ir } = planUse({ "main.js": overRows("sum += row.left + row.right") });
+	const { state } = layoutSites(ir, new Set(), undefined);
+	const sitesOf = (op: number) =>
+		Array.from(ir.op.keys())
+			.filter((index) => ir.op[index] === op)
+			.map((index) => state.get(index));
+	expect(sitesOf(Op.FieldSlot)).toEqual(sitesOf(Op.GetNamed));
 });
 
 /** Per Array that a guard in `use` looks at: whether it may have holes. */

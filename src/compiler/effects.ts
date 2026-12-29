@@ -70,6 +70,11 @@ const OPERATIONS = (() => {
 		Op.IsCursor,
 		Op.ViewBase,
 		Op.ViewLength,
+		// What a site remembers changes with the reads that miss, and where an object has its
+		// fields with a store that adds one.
+		Op.SiteShape,
+		Op.FieldSlot,
+		Op.Fields,
 	])
 		effects[op] = Effect.reads;
 	for (const [op, role] of [
@@ -109,6 +114,7 @@ const OPERATIONS = (() => {
 	effects[Op.ViewRead] = effects[Op.GetElement]!;
 	effects[Op.ViewWrite] = effects[Op.SetElement]!;
 	effects[Op.LengthRead] = effects[Op.GetNamed]!;
+	effects[Op.FieldRead] = effects[Op.GetNamed]!;
 	// Assigning an uninitialized binding throws a new ReferenceError.
 	effects[Op.ModuleAssign] =
 		Effect.reads | Effect.throws | Effect.writes | Effect.collects;
@@ -174,6 +180,7 @@ const OPERATIONS = (() => {
 				Op.CaptureRead,
 				Op.ViewRead,
 				Op.LengthRead,
+				Op.FieldRead,
 				Op.GuessNumber,
 			],
 		],
@@ -187,6 +194,7 @@ const OPERATIONS = (() => {
 				Op.Int32Of,
 				Op.ShiftRightUnsigned,
 				Op.ViewLength,
+				Op.FieldSlot,
 			],
 		],
 		[

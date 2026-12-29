@@ -695,6 +695,150 @@ return [all(holey), each(holey), all(inherits), each(inherits), holey[1], holey[
 	);
 });
 
+/**
+ * A case whose loops read fields of rows that `make` builds alike. The first call fills
+ * the sites, so the later ones take the fast version.
+ */
+const rowsOf = (make: string, before = "") => `
+${before}
+const make = ${make}
+const sum = (rows) => { let s = 0; for (const row of rows) s += row.left + row.right + row.kind; return s }
+const picked = (rows, given) => { let s = 0; for (let i = 0; i < rows.length; i++) { const row = rows[i]; if (row.kind === given) s += row.left; else s -= row.right; if (i & 1) s += row.kind } return s }
+const rows = Array.from({ length: n + 2 }, (_, i) => make(i))
+return [sum(rows), sum(rows), picked(rows, 1), picked(rows, 1), sum(rows.slice(1)), picked(rows, round)]`;
+
+/**
+ * A case whose loops have taken their fast version for rows that are alike when `odd` is
+ * put among them, at `at`. Whatever it is and does, the loops go on from it as they were.
+ */
+const oddRow = (odd: string, at = "(n + 3) >> 1") => `
+const sum = (rows) => { let s = 0; for (const row of rows) s += row.left + row.right; return s }
+const ones = (rows) => { let found = 0; for (let i = 0; i < rows.length; i++) { const row = rows[i]; if (row.kind === 1) found += 100; else if (row.kind === undefined) found++ } return found }
+const attempt = (run) => { try { return run() } catch (error) { return [error.name, error.message] } }
+const rows = Array.from({ length: n + 3 }, (_, i) => ({ left: i, right: i * 2, kind: 1 }))
+const results = [sum(rows), sum(rows), ones(rows), ones(rows)]
+rows[${at}] = ${odd}
+results.push(attempt(() => sum(rows)), attempt(() => ones(rows)), attempt(() => sum(rows)), rows.length)
+return results`;
+
+describe.skipIf(!buildsNative)(
+	"a loop that reads fields next to its fast version",
+	() => {
+		test(
+			"a field is read where each kind of object keeps it",
+			agrees({
+				"an object literal": rowsOf("(i) => ({ left: i, right: i * 3, kind: i & 1 })"),
+				"an instance of a class": rowsOf(
+					"(i) => new Row(i)",
+					"class Row { constructor(i) { this.left = i + 0.5; this.right = -i; this.kind = 1 } }",
+				),
+				"an object that outgrew its cell": rowsOf(
+					'(i) => { const row = {}; for (let k = 0; k < 40; k++) row["p" + k] = k; row.left = i; row.right = 2; row.kind = i & 1; return row }',
+				),
+				"a function": rowsOf(
+					"(i) => Object.assign(() => i, { left: i, right: 1, kind: 0 })",
+				),
+				"an Array": rowsOf("(i) => Object.assign([i], { left: i, right: 1, kind: 1 })"),
+				"an object that can't change": rowsOf(
+					"(i) => Object.freeze({ left: i, right: -0, kind: 1 })",
+				),
+				"an object without a prototype": rowsOf(
+					"(i) => Object.assign(Object.create(null), { left: i, right: i, kind: 1 })",
+				),
+				"an object whose fields are no Numbers": rowsOf(
+					'(i) => ({ left: "l" + i, right: i & 1 ? null : 10n, kind: i & 1 })',
+				),
+				"an object that has them through a getter or a prototype": rowsOf(
+					'(i) => ({ __proto__: shared, get left() { seen.push("left " + i); return i }, kind: 1 })',
+					"const shared = { right: 4 }",
+				),
+				"a value that is no object": rowsOf('(i) => [i, "text", true, 10n][i & 3]'),
+			}),
+			360_000,
+		);
+
+		test(
+			"a row that is not like the others ends the fast version where it is",
+			agrees({
+				"its fields are in another order": oddRow("{ kind: 1, right: 5, left: 7 }"),
+				"it lacks a field": oddRow("{ left: 7 }"),
+				"it comes first": oddRow("{ kind: 1, right: 5, left: 7 }", "0"),
+				"it comes last": oddRow("{ kind: 1, right: 5, left: 7 }", "n + 2"),
+				"it outgrew its cell": oddRow(
+					'(() => { const row = { left: 7, right: 5, kind: 1 }; for (let k = 0; k < 40; k++) row["p" + k] = k; return row })()',
+				),
+				"its field is a string": oddRow('{ left: "7", right: 5, kind: 1 }'),
+				"its field converts by a call": oddRow(
+					'{ left: { valueOf() { seen.push("valueOf"); return 7 } }, right: 5, kind: 1 }',
+				),
+				"its field is a getter": oddRow(
+					'{ get left() { seen.push("left"); return 7 }, right: 5, kind: 1 }',
+				),
+				"its fields are on a prototype": oddRow(
+					"Object.create({ left: 7, right: 5, kind: 1 })",
+				),
+				"it is a proxy": oddRow(
+					"new Proxy({ left: 7, right: 5, kind: 1 }, { get(target, key) { seen.push(String(key)); return target[key] } })",
+				),
+				"it is null": oddRow("null"),
+				"it is undefined": oddRow("undefined"),
+				"it is a Number": oddRow("7"),
+				"it is a string": oddRow('"text"'),
+				"its getter takes the rows after it away": oddRow(
+					'{ get left() { seen.push("cut"); rows.length = 2; return 7 }, right: 5, kind: 1 }',
+					"1",
+				),
+				"its getter gives the rows another shape": oddRow(
+					'{ get left() { seen.push("delete"); for (const row of rows) delete row.right; return 7 }, right: 5, kind: 1 }',
+				),
+				"its getter puts another row after it": oddRow(
+					'{ get left() { seen.push("replace"); rows[rows.length - 1] = { right: 1000, left: 1, kind: 2 }; rows.push({ left: 1, right: 1 }); return 7 }, right: 5, kind: 1 }',
+				),
+			}),
+			360_000,
+		);
+
+		test(
+			"what a loop reads through is asked anew for every loop and every turn",
+			agrees({
+				"it changes between two loops": `
+const scaled = (rows, given) => { let s = 0; for (let i = 0; i < rows.length; i++) s += rows[i].left * given.scale + given.offset; return s }
+const attempt = (run) => { try { return run() } catch (error) { return [error.name, error.message] } }
+const rows = Array.from({ length: n + 2 }, (_, i) => ({ left: i }))
+const given = { scale: 2, offset: 1 }
+const results = [scaled(rows, given), scaled(rows, given)]
+given.scale = 0.5
+results.push(scaled(rows, given))
+given.extra = 1
+results.push(scaled(rows, given))
+delete given.offset
+results.push(scaled(rows, given))
+results.push(scaled(rows, { offset: 3, scale: 4 }), attempt(() => scaled(rows, null)), scaled(rows, "text"))
+return results`,
+				"a row is the object itself": `
+const scaled = (rows, given) => { let s = 0; for (const row of rows) s += row.left * given.left + given.right; return s }
+const rows = Array.from({ length: n + 2 }, (_, i) => ({ left: i, right: 1 }))
+return [scaled(rows, rows[0]), scaled(rows, rows[1]), scaled(rows, rows[n + 1]), scaled(rows, { left: 2, right: 3 })]`,
+				"its reads remember different shapes": `
+const picked = (rows, given) => { let s = 0; for (let i = 0; i < rows.length; i++) { const row = rows[i]; if (row.kind === given) s += row.left; else s -= row.right } return s }
+const rows = (make) => Array.from({ length: n + 2 }, (_, i) => make(i))
+const lists = [rows((i) => ({ left: i, right: i * 2, kind: 1 })), rows((i) => ({ kind: 0, right: i * 2, left: i + 100 })), rows((i) => ({ kind: i & 1, right: i * 2, left: i + 100 }))]
+return lists.map((list) => [picked(list, 1), picked(list, 1)].join(" "))`,
+				"the Array of the rows has the field too": `
+const scaled = (rows) => { let s = 0; for (let i = 0; i < rows.length; i++) s += rows[i].left * rows.scale; return s }
+const rows = Object.assign(Array.from({ length: n + 2 }, (_, i) => ({ left: i })), { scale: 3 })
+const results = [scaled(rows), scaled(rows)]
+rows.scale = 0.5
+results.push(scaled(rows))
+delete rows.scale
+results.push(scaled(rows), scaled(Array.from(rows)))
+return results`,
+			}),
+			360_000,
+		);
+	},
+);
+
 describe.skipIf(!buildsNative)(
 	"a loop that computes with values of unknown types",
 	() => {

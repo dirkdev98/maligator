@@ -339,6 +339,32 @@ export const Op = {
 	 * no code.
 	 */
 	IsCursor: 99,
+	/**
+	 * b: an index into `names`. The shape that the site of a read of that name remembers to
+	 * have the name as a field of its own, or zero for none: a word that is no value of the
+	 * language. Shapes last as long as the program, so it holds for good.
+	 */
+	SiteShape: 100,
+	/**
+	 * a: a `SiteShape`, b: an index into `names`. Which word an object of that shape has the
+	 * name at, counted from where its fields start, as the site of a read of that name
+	 * remembers it. Zero where that site remembers another shape or none, or has met several:
+	 * a loop that reads through it would not stay with one.
+	 */
+	FieldSlot: 101,
+	/**
+	 * a: an object, b: a `SiteShape`. Where the fields of the object count from, which is no
+	 * value of the language and holds until a property is added to the object. Code that
+	 * guesses leaves for the version without guesses for anything but an object of that
+	 * shape. That version has no use for it.
+	 */
+	Fields: 102,
+	/**
+	 * a: an object, b: its `Fields`, c: a `FieldSlot` of the shape those were found for, which
+	 * has the name. `object.name`, as `GetNamed` reads it. Code that guesses loads the word
+	 * at the slot. The version without guesses reads as `GetNamed` does.
+	 */
+	FieldRead: 103,
 } as const;
 
 /** What the operations on a view have for a kind when the view is of the elements of an Array. */
@@ -400,7 +426,7 @@ export const BINARY_OPERATORS: Readonly<Record<string, OpCode>> = {
 };
 
 /** The highest operation code. */
-export const LAST_OP = Op.IsCursor;
+export const LAST_OP = Op.FieldRead;
 
 export const Suspension = {
 	await: 0,
@@ -804,6 +830,9 @@ export const TRAITS = (() => {
 		Op.ViewBase,
 		Op.ViewLength,
 		Op.GuessNumber,
+		Op.SiteShape,
+		Op.FieldSlot,
+		Op.Fields,
 	])
 		traits[op] = Trait.value;
 	for (const op of [
@@ -1076,6 +1105,9 @@ export const OPERAND_SHAPE = (() => {
 	])
 		shape[op] = A;
 	shape[Op.Closure] = shape[Op.IsCallee] = B;
+	shape[Op.FieldSlot] = A;
+	shape[Op.Fields] = A | B;
+	shape[Op.FieldRead] = A | B | C;
 	shape[Op.CaptureStore] = B | C;
 	shape[Op.SetGlobal] = C;
 	shape[Op.SetNamed] = shape[Op.SetNamedSloppy] = A | C;
@@ -1797,7 +1829,7 @@ export const CENSUS_CLASSES = (() => {
 		[FamilyFlag.objects, [Op.Object]],
 		[FamilyFlag.arrays, [Op.Array]],
 		[FamilyFlag.captures, [Op.Captures]],
-		[FamilyFlag.namedReads, [Op.GetNamed, Op.LengthRead]],
+		[FamilyFlag.namedReads, [Op.GetNamed, Op.LengthRead, Op.FieldRead]],
 		[FamilyFlag.namedWrites, [Op.SetNamed, Op.SetNamedSloppy]],
 		[
 			FamilyFlag.elementReads,

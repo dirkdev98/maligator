@@ -131,7 +131,12 @@ export function readsViewLength(ir: FamilyIr, index: number): boolean {
  */
 export function expectedRange(ir: FamilyIr, index: number): Range | undefined {
 	const op = ir.op[index];
-	if (readsViewLength(ir, index) || op === Op.ViewLength || op === Op.LengthRead)
+	if (
+		readsViewLength(ir, index) ||
+		op === Op.ViewLength ||
+		op === Op.LengthRead ||
+		op === Op.FieldSlot
+	)
 		return LENGTHS;
 	const kind = expectedElement(ir, index);
 	return kind < 0 ? undefined : (RANGES[kind] ?? REALS);

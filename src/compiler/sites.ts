@@ -100,6 +100,30 @@ function cellName(ir: FamilyIr, index: number): number {
 	return op === Op.ModuleAssign ? ir.a[ir.operands[ir.b[index]! + 1]!]! : -1;
 }
 
+const NO_BORROWED: ReadonlyMap<number, number> = new Map();
+
+/**
+ * Per operation that asks what a site remembers: the `GetNamed` whose site it asks. That
+ * is the read at its position with its name, which a fast version of a loop copied: the
+ * site learns where the loop runs as it was, and what it learned answers for the copy. A
+ * shape has a name at the same slot whichever site remembers it, so any read of the name
+ * would do. One without such a read has a site of its own, which nothing teaches.
+ */
+function borrowedSites(ir: FamilyIr): ReadonlyMap<number, number> {
+	if (!ir.op.includes(Op.SiteShape)) return NO_BORROWED;
+	const reads = new Map<number, number>();
+	const key = (index: number) => ir.position[index]! * ir.names.length + ir.b[index]!;
+	for (let index = ir.length - 1; index >= 0; index--)
+		if (ir.op[index] === Op.GetNamed) reads.set(key(index), index);
+	const borrowed = new Map<number, number>();
+	for (let index = 0; index < ir.length; index++) {
+		if (ir.op[index] !== Op.SiteShape && ir.op[index] !== Op.FieldSlot) continue;
+		const read = reads.get(key(index));
+		if (read !== undefined) borrowed.set(index, read);
+	}
+	return borrowed;
+}
+
 /**
  * Lays out a family's immutable site section and its per-isolate state block side by
  * side, so the code addresses a name through the section and its interned key and
@@ -123,13 +147,15 @@ export function layoutSites(
 	const closures: Array<number> = [];
 	const texts: Array<number> = [];
 	const reads: Array<number> = [];
+	const borrowed = borrowedSites(ir);
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		const named =
 			op === Op.GetNamed ||
 			op === Op.LengthRead ||
 			op === Op.SetNamed ||
-			op === Op.SetNamedSloppy;
+			op === Op.SetNamedSloppy ||
+			((op === Op.SiteShape || op === Op.FieldSlot) && !borrowed.has(index));
 		if (named || op === Op.Global || op === Op.SetGlobal) {
 			offsets.set(index, size);
 			state.set(index, siteCount * SITE_SIZE);
@@ -168,6 +194,10 @@ export function layoutSites(
 		}
 	}
 	for (const index of elements) state.set(index, siteCount++ * SITE_SIZE);
+	for (const [index, read] of borrowed) {
+		offsets.set(index, offsets.get(read)!);
+		state.set(index, state.get(read)!);
+	}
 	const keyBase = siteCount * SITE_SIZE;
 	let keyCount = 0;
 	const literals: Array<{ row: number; index: number }> = [];

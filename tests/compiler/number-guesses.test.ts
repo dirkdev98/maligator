@@ -4,14 +4,14 @@ import { planUse } from "./program.ts";
 
 /**
  * The operations in `use` whose results are taken for Numbers, in order. The fast version
- * of a loop over an Array repeats a guess about what it reads at a base, which is left out.
+ * of a loop repeats a guess about what it reads at a base or from a field, which is left out.
  */
 function guessed(source: string): ReadonlyArray<number> {
 	const { ir } = planUse({ "main.js": source });
 	return Array.from(ir.op.keys())
 		.filter((index) => ir.op[index] === Op.GuessNumber)
 		.map((index) => ir.op[ir.a[index]!]!)
-		.filter((op) => op !== Op.ViewRead);
+		.filter((op) => op !== Op.ViewRead && op !== Op.FieldRead);
 }
 
 /** Whether `use` takes a parameter for a Number before it enters a loop. */

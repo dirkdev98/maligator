@@ -858,6 +858,7 @@ function mayCalls(
 	analysis: FamilyAnalysis,
 	types: Uint8Array,
 	int32: Uint8Array,
+	guesses: boolean,
 	alloc: Allocator,
 ): Uint8Array {
 	const { ir } = analysis;
@@ -865,7 +866,7 @@ function mayCalls(
 	let index = 0;
 	const kindsOf = (value: number) => kindsAt(analysis, types, value, index);
 	for (; index < ir.length; index++)
-		mayCall[index] = mayCallAt(ir, index, kindsOf, int32) ? 1 : 0;
+		mayCall[index] = mayCallAt(ir, index, kindsOf, int32, guesses) ? 1 : 0;
 	return mayCall;
 }
 
@@ -970,7 +971,7 @@ function planVersions(
 		markedLiveIn(ir, live, analysis.blockOf, marks, alloc);
 	// Values live across an operation that calls in either version keep a
 	// callee-saved register in both; only the doubles version's `%` adds calls.
-	const calls = mayCalls(analysis, types, speculates ? none : integers, alloc);
+	const calls = mayCalls(analysis, types, speculates ? none : integers, true, alloc);
 	const allocation = allocate(
 		ir,
 		live,
@@ -1025,11 +1026,13 @@ function planVersions(
 				integers[value] !== Integer.none ||
 				types[value] !== genericTypes[value] ||
 				ir.op[value] === Op.ViewBase ||
-				ir.op[value] === Op.ViewLength
+				ir.op[value] === Op.ViewLength ||
+				// The version without guesses has none where it got past the test of a shape.
+				ir.op[value] === Op.Fields
 			)
 				guessed[value] = 1;
 		}
-		const ownCalls = mayCalls(analysis, genericTypes, none, alloc);
+		const ownCalls = mayCalls(analysis, genericTypes, none, false, alloc);
 		const own = allocate(
 			ir,
 			live,
@@ -1069,12 +1072,16 @@ function comparesWords(left: number, right: number): boolean {
 	return (left & right & (Type.number | Type.string | Type.bigint)) === 0;
 }
 
-/** Whether an operation's code, fast or slow path, can call a helper. */
+/**
+ * Whether an operation's code, fast or slow path, can call a helper, in a version that
+ * guesses or in the one that doesn't.
+ */
 function mayCallAt(
 	ir: FamilyIr,
 	index: number,
 	kindsOf: (value: number) => number,
 	integers: Uint8Array,
+	guesses: boolean,
 ): boolean {
 	const number = (value: number) => kindsOf(value) === Type.number;
 	const a = ir.a[index]!;
@@ -1087,6 +1094,9 @@ function mayCallAt(
 		case Op.CallMethod:
 		case Op.Runtime:
 			return true;
+		// A load where the shape was tested, and the plain read without that.
+		case Op.FieldRead:
+			return !guesses;
 		case Op.ViewRead:
 			// Reads through the runtime when it misses, and leaves with what is live after that.
 			return true;
@@ -1120,6 +1130,9 @@ function mayCallAt(
 		case Op.IsCursor:
 		case Op.ViewBase:
 		case Op.ViewLength:
+		case Op.SiteShape:
+		case Op.FieldSlot:
+		case Op.Fields:
 			return false;
 		case Op.ModuleInitialize:
 			return false;
@@ -7780,8 +7793,17 @@ function encode<Relocation>(
 		const b = ir.b[index]!;
 		const c = ir.c[index]!;
 		switch (op) {
+			case Op.FieldRead:
 			case Op.LengthRead:
 			case Op.GetNamed: {
+				if (op === Op.FieldRead && current.guesses) {
+					// The `Fields` are of an object with the shape that has the name at this slot.
+					const at = locationOf(index);
+					const to = at >= 0 && at < DOUBLE_BASE ? at : WORD;
+					asm.loadIndexed64(to, readBoxed(b, WORD), lengthWord(c, LOADED));
+					resultBoxed(index, to);
+					return;
+				}
 				if (op === Op.LengthRead && current.guesses) {
 					// The guard found the intrinsic getter, and nothing ran since that changes it.
 					const found = ir.c[index]!;
@@ -7791,8 +7813,10 @@ function encode<Relocation>(
 					);
 					return;
 				}
-				// In a `LengthRead` that column has what the guard found, not a hint.
-				const given = op === Op.LengthRead ? 0 : ir.c[index]!;
+				// In the others that column has what a guard found, not a hint.
+				const given = op === Op.GetNamed ? ir.c[index]! : 0;
+				// A `FieldRead` has the name and the site of its slot.
+				const named = op === Op.FieldRead ? c : index;
 				// Its only named reads are of the length.
 				if (isNeverBuilt(a)) {
 					asm.loadFrame(LOADED, argcSlot);
@@ -7805,15 +7829,15 @@ function encode<Relocation>(
 					resultBoxed(index, LOADED);
 					return;
 				}
-				const siteOffset = sites.offsets.get(index)!;
-				const stateOffset = sites.state.get(index)!;
+				const siteOffset = sites.offsets.get(named)!;
+				const stateOffset = sites.state.get(named)!;
 				const held = stillOpen()?.object === a ? opened : undefined;
 				const leaves: Opened = { object: a, at: -1, used: false };
 				const object = readBoxed(a, ARG1);
 				const miss = asm.label();
 				const done = asm.label();
 				let fused = false;
-				const name = ir.names[b]!;
+				const name = ir.names[ir.b[named]!]!;
 				if (stringReads.has(index) && mayBeString(a)) {
 					const text = asm.label();
 					asm.branchClass(object, STRING_CLASS, true, text);
@@ -8140,6 +8164,47 @@ function encode<Relocation>(
 				asm.add64Index(WORD, WORD, LOADED);
 				commitGeneral(index, WORD);
 				return;
+			case Op.SiteShape:
+				asm.load64(
+					WORD,
+					ROW,
+					siteBase(sites.state.get(index)! + SITE_OWN_SHAPE_OFFSET, 0),
+				);
+				commitGeneral(index, WORD);
+				return;
+			case Op.FieldSlot: {
+				const none = asm.label();
+				const known = asm.label();
+				const shape = readBoxed(a, T0);
+				// The cache of a site counts the other shapes that its reads met.
+				const others = SITE_CACHE_OFFSET + CACHE_POLY_COUNT_OFFSET;
+				const at = siteBase(sites.state.get(index)!, others);
+				asm.load8(TAG, ROW, at + others);
+				asm.loadPair64(WORD, LOADED, ROW, at + SITE_OWN_SHAPE_OFFSET);
+				asm.branch64("ne", WORD, shape, asm.near(none));
+				asm.branchZero32(TAG, true, asm.near(known));
+				asm.bind(none);
+				asm.zero(LOADED);
+				asm.bind(known);
+				integerResult(index, TypedArrayKind.int32, LOADED);
+				return;
+			}
+			case Op.Fields: {
+				// The version without guesses reads through the object, as it always did.
+				if (!current.guesses) return;
+				const miss = asm.label();
+				openObject(readBoxed(a, ARG1), miss);
+				fieldsInCell(T0, readBoxed(b, WORD), 0, miss);
+				commitGeneral(index, CELL);
+				later(() => {
+					asm.bind(miss);
+					// An exit moves the result like any value, so it has to be a word of this code,
+					// though the version without guesses never reads it.
+					asm.zero(CELL);
+					exitTo(generic, index, CELL);
+				});
+				return;
+			}
 			case Op.ViewLength:
 				asm.payload(CELL, readBoxed(a, T0));
 				asm.load32(

@@ -969,7 +969,8 @@ function isRead(op: number): boolean {
 		op === Op.GetNamed ||
 		op === Op.ViewRead ||
 		op === Op.ViewLength ||
-		op === Op.LengthRead
+		op === Op.LengthRead ||
+		op === Op.FieldSlot
 	);
 }
 
@@ -2142,11 +2143,13 @@ export function speculatesResult(ir: FamilyIr, index: number): boolean {
 		op === Op.MathCall ||
 		op === Op.ViewRead ||
 		op === Op.ViewWrite ||
+		op === Op.Fields ||
 		op === Op.GuessNumber
 	)
 		return true;
-	// The length of what an `IsView` held for is a Number in every version.
-	if (op === Op.ViewLength) return false;
+	// The length of what an `IsView` held for is a Number in every version, and so is the
+	// slot that a site remembers.
+	if (op === Op.ViewLength || op === Op.FieldSlot) return false;
 	if (isRead(op!)) return expectedRange(ir, index) !== undefined;
 	if (!isGuardedCall(op!)) return false;
 	const callee = ir.callees[ir.a[index]!]!;

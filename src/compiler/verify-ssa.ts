@@ -213,7 +213,17 @@ const TABLE_OF_A = tableColumn([
 ]);
 /** The same for `b`. */
 const TABLE_OF_B = tableColumn([
-	["name", [Op.GetNamed, Op.LengthRead, Op.SetNamed, Op.SetNamedSloppy]],
+	[
+		"name",
+		[
+			Op.GetNamed,
+			Op.LengthRead,
+			Op.SetNamed,
+			Op.SetNamedSloppy,
+			Op.SiteShape,
+			Op.FieldSlot,
+		],
+	],
 ]);
 
 function tableColumn(
@@ -559,6 +569,24 @@ function verifyRule(
 		case Op.LengthRead:
 			if (ir.op[c] !== Op.ViewLength || ir.a[c] !== a || ir.c[c] !== 0)
 				failure(ir, `v${index}: length of v${a} as v${c} found it`);
+			break;
+		case Op.FieldSlot:
+			if (ir.op[a] !== Op.SiteShape)
+				failure(ir, `v${index}: slot in v${a}, which is no shape of a site`);
+			break;
+		case Op.Fields:
+			if (ir.op[b] !== Op.SiteShape)
+				failure(ir, `v${index}: fields for v${b}, which is no shape of a site`);
+			break;
+		// A slot answers only for the shape that the fields were found for.
+		case Op.FieldRead:
+			if (
+				ir.op[b] !== Op.Fields ||
+				ir.a[b] !== a ||
+				ir.op[c] !== Op.FieldSlot ||
+				ir.a[c] !== ir.b[b]
+			)
+				failure(ir, `v${index}: field of v${a} at v${c} from v${b}`);
 			break;
 		case Op.ViewRead:
 		case Op.ViewWrite: {

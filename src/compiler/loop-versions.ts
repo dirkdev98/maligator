@@ -41,6 +41,11 @@ import { expectedView } from "./views.ts";
  * A `for-of` over such an Array is a loop by index too: each step of an Array's own
  * iterator reads the length and then the element at a counter. The copy keeps that
  * counter itself and leaves the record of the iteration as it was opened.
+ *
+ * A read of a property by name is part of most such loops. Its site remembers a shape that
+ * has the name as a field, and where. The guard asks each site for that once, and the copy
+ * tests the shape of an object once for all the reads of it that follow, each of which is
+ * then a load. An object of another shape ends the copy as a failed guess does.
  */
 
 const GET_ITERATOR = runtime("getIterator");
@@ -108,6 +113,11 @@ interface Version {
 	/** Whether the copy only runs no code if what follows from `numbers` are Numbers too. */
 	readonly assumes: boolean;
 	readonly cursor: Cursor | undefined;
+	/**
+	 * Per read of a field in the loop: the read of the same object that comes before it on
+	 * every way and tests the shape for it, or the read itself.
+	 */
+	readonly fields: ReadonlyMap<number, number>;
 }
 
 function isStep(ir: FamilyIr, index: number): boolean {
@@ -116,6 +126,15 @@ function isStep(ir: FamilyIr, index: number): boolean {
 
 function isLengthRead(ir: FamilyIr, index: number): boolean {
 	return ir.op[index] === Op.GetNamed && ir.names[ir.b[index]!] === "length";
+}
+
+/**
+ * Whether an operation reads a property that an object may have as a field of its own.
+ * Arrays, typed arrays and strings have no such `length`, and a read with a hint is of
+ * what a call or a literal just made, which is no object that a loop goes over.
+ */
+function isFieldRead(ir: FamilyIr, index: number): boolean {
+	return ir.op[index] === Op.GetNamed && ir.c[index] === 0 && !isLengthRead(ir, index);
 }
 
 /** The value that an operation asks of whether it is `undefined`, or -1. */
@@ -142,6 +161,11 @@ const MAX_NUMBERS = 4;
 const MAX_BLOCKS_BEFORE = 4;
 /** What a copy that counts for itself adds to its loop and its guard. */
 const CURSOR_OPERATIONS = 10;
+/**
+ * Reads of fields in one copy. Each keeps a slot in a register or the frame for as long
+ * as the loop runs.
+ */
+const MAX_FIELDS = 8;
 
 /** Operations that run no code of the program and call no built-in function, given primitives. */
 function isQuietOperation(op: number): boolean {
@@ -195,6 +219,7 @@ function mayBeQuiet(ir: FamilyIr, index: number): boolean {
 		op === Op.SetElement ||
 		op === Op.PropertyKey ||
 		isLengthRead(ir, index) ||
+		isFieldRead(ir, index) ||
 		isQuietOperation(op)
 	);
 }
@@ -238,13 +263,19 @@ function staysQuiet(analysis: FamilyAnalysis): boolean {
 			if (innermost[block] === 0) return false;
 			fast.add(innermost[block]!);
 		}
+	const loads = (op: number | undefined) =>
+		op === Op.ViewRead ||
+		op === Op.ViewWrite ||
+		op === Op.LengthRead ||
+		op === Op.Fields ||
+		op === Op.FieldRead;
 	const types = analysis.speculativeTypes;
 	const facts = factsOf(types);
 	for (let block = 0; block < ir.blocks; block++) {
 		if (!fast.has(innermost[block]!)) continue;
 		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++) {
 			const op = ir.op[index];
-			if (op === Op.ViewRead || op === Op.ViewWrite || op === Op.LengthRead) continue;
+			if (loads(op)) continue;
 			if (
 				op === Op.PropertyKey
 					? types[ir.b[index]!] !== Type.number
@@ -465,8 +496,9 @@ function chooseLoops(
 				const jump = ir.blockStart[entering + 1]! - 1;
 				return asNumber(ir.operands[ir.b[jump]! + value - ir.blockStart[header]!]!);
 			}
-			// An element of an Array is whatever was stored there.
+			// An element of an Array is whatever was stored there, and so is a field.
 			else if (ir.op[value] === Op.GetElement) return expectedView(ir, ir.a[value]!) >= 0;
+			else if (isFieldRead(ir, value)) return false;
 			else if (value === cursor?.step) return false;
 			return true;
 		};
@@ -479,6 +511,7 @@ function chooseLoops(
 					: ir.op[value] === Op.GetElement
 						? receiverOf(ir.a[value]!)
 						: undefined;
+		const fields = new Map<number, number>();
 		let fits = true;
 		let elements = cursor === undefined ? 0 : 1;
 		for (const block of blocks) {
@@ -518,6 +551,17 @@ function chooseLoops(
 					const receiver = receiverOf(a);
 					fits = receiver !== undefined;
 					receiver?.lengths.push(index);
+				} else if (isFieldRead(ir, index)) {
+					fits = (types[a]! & Type.object) !== 0 && fields.size < MAX_FIELDS;
+					let tested = index;
+					for (const [read, first] of fields)
+						if (
+							read === first &&
+							ir.a[read] === a &&
+							dominates(dominators, blockOf[read]!, block)
+						)
+							tested = read;
+					fields.set(index, tested);
 				} else if (op === Op.PropertyKey)
 					// Converting a Number for an object runs no code.
 					fits = receiverOf(a) !== undefined && asNumber(b);
@@ -538,11 +582,13 @@ function chooseLoops(
 			if (!fits) break;
 		}
 		if (!fits || elements === 0 || numbers.size > MAX_NUMBERS) continue;
-		// A test and what it found per receiver and Number, and a comparison per limit.
+		// A test and what it found per receiver and Number, a comparison per limit, and per
+		// field what its site remembers, a test of that, and at most a test of the shape.
 		const guards =
 			4 * receivers.size +
 			3 * numbers.size +
 			2 * accesses.size +
+			4 * fields.size +
 			2 +
 			(cursor === undefined ? 0 : CURSOR_OPERATIONS);
 		if (size + guards > left) continue;
@@ -556,6 +602,7 @@ function chooseLoops(
 			numbers: [...numbers],
 			assumes,
 			cursor,
+			fields,
 		});
 	}
 	return chosen;
@@ -675,7 +722,7 @@ class Copies {
 
 	#copy(
 		number: number,
-		{ header, blocks, entering, receivers, accesses, numbers, cursor }: Version,
+		{ header, blocks, entering, receivers, accesses, numbers, cursor, fields }: Version,
 	) {
 		const ir = this.#ir;
 		const graph = this.#graph;
@@ -766,6 +813,31 @@ class Copies {
 				: owner[value] === number
 					? copyOf[value]!
 					: fromBefore(value);
+		// What the guard reads from the site of each read of a field: its slot, in the shape
+		// that the read which tests for it found at its own site.
+		const shapes = new Map<number, number>();
+		const slots = new Map<number, number>();
+		// Per read that tests a shape: where the fields of its object are.
+		const opened = new Map<number, number>();
+		for (const [read, first] of fields) {
+			let shape = shapes.get(first);
+			if (shape === undefined) {
+				shape = this.#add(Op.SiteShape, 0, ir.b[first]!, 0, ir.position[first]!);
+				shapes.set(first, shape);
+				const at = this.#add(
+					Op.Fields,
+					inCopy(ir.a[first]!),
+					shape,
+					0,
+					ir.position[first]!,
+				);
+				opened.set(first, at);
+				const block = blocks.find((block) => first < ir.blockStart[block + 1]!)!;
+				const body = graph.blocks[copied.get(block)!]!;
+				body.splice(body.indexOf(copyOf[first]!), 0, at);
+			}
+			slots.set(read, this.#add(Op.FieldSlot, shape, ir.b[read]!, 0, ir.position[read]!));
+		}
 		const target = (block: number) => copied.get(block) ?? block;
 		for (const block of blocks) {
 			for (
@@ -796,6 +868,13 @@ class Copies {
 				if (isLengthRead(ir, index)) {
 					graph.op[copy] = Op.LengthRead;
 					graph.c[copy] = lengths.get(byValue.get(ir.a[index]!)!)!;
+					continue;
+				}
+				if (fields.has(index)) {
+					graph.op[copy] = Op.FieldRead;
+					graph.a[copy] = inCopy(ir.a[index]!);
+					graph.b[copy] = opened.get(fields.get(index)!)!;
+					graph.c[copy] = slots.get(index)!;
 					continue;
 				}
 				const shape = OPERAND_SHAPE[op]!;
@@ -833,6 +912,9 @@ class Copies {
 			body.push(asked, this.#add(Op.Branch, asked, next, ordinary, position));
 			body = graph.blocks[next]!;
 		};
+		// The sites come first: one that has nothing yet, as in the first run, costs the least.
+		for (const shape of shapes.values()) body.push(shape);
+		for (const slot of slots.values()) test(slot);
 		if (cursor !== undefined) test(this.#add(Op.IsCursor, cursor.record, 0, 0, position));
 		for (const receiver of receivers) {
 			const { value, kind } = receiver;

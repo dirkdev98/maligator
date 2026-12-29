@@ -49,6 +49,7 @@ for (const [bytes, ops] of [
 			Op.Restore,
 			Op.ViewLength,
 			Op.LengthRead,
+			Op.FieldRead,
 		],
 	],
 	[
@@ -67,9 +68,11 @@ for (const [bytes, ops] of [
 			Op.Exception,
 			Op.ViewBase,
 			Op.GuessNumber,
+			Op.SiteShape,
+			Op.FieldSlot,
 		],
 	],
-	[64, [Op.BuiltinCall]],
+	[64, [Op.BuiltinCall, Op.Fields]],
 	[
 		96,
 		[
