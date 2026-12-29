@@ -759,15 +759,18 @@ const MAX_WAITING_BYTES = 8 * 1024 * 1024;
 const WAITING_BATCH_BYTES = MAX_WAITING_BYTES / 16;
 const WAITING_BATCH_ENTRIES = 1024;
 
-/** What a family has until its next consumer takes it, or until others need the room. */
+/** Where the answers of a family are until its next consumer takes them. */
 interface Left {
-	waiting: Waiting | undefined;
 	readonly batch: WaitingBatch;
+	readonly at: number;
 }
 
-/** Entries that lose their room together, in the order in which they were left. */
+/**
+ * Answers that lose their room together when others need it, in the order in which they
+ * were left. Only the batch holds them, so one that is emptied lets go of all at once.
+ */
 interface WaitingBatch {
-	readonly entries: Array<Left>;
+	readonly entries: Array<Waiting | undefined>;
 	/** Of the entries that nobody took. */
 	bytes: number;
 }
@@ -776,7 +779,8 @@ const waitingBatches: Array<WaitingBatch> = [];
 let waitingBytes = 0;
 
 function waitingFor(ir: FamilyIr): Waiting | undefined {
-	return (leftWith(ir) as Left | undefined)?.waiting;
+	const left = leftWith(ir) as Left | undefined;
+	return left?.batch.entries[left.at];
 }
 
 function leaveWaiting(ir: FamilyIr, waiting: Waiting): void {
@@ -785,7 +789,7 @@ function leaveWaiting(ir: FamilyIr, waiting: Waiting): void {
 	while (waitingBytes + bytes > MAX_WAITING_BYTES) {
 		const oldest = waitingBatches.shift()!;
 		waitingBytes -= oldest.bytes;
-		for (const left of oldest.entries) left.waiting = undefined;
+		oldest.entries.length = 0;
 	}
 	let batch = waitingBatches.at(-1);
 	if (
@@ -796,9 +800,7 @@ function leaveWaiting(ir: FamilyIr, waiting: Waiting): void {
 		batch = { entries: [], bytes: 0 };
 		waitingBatches.push(batch);
 	}
-	const left = { waiting, batch };
-	batch.entries.push(left);
-	leaveWith(ir, left);
+	leaveWith(ir, { batch, at: batch.entries.push(waiting) - 1 } satisfies Left);
 	batch.bytes += bytes;
 	waitingBytes += bytes;
 }
@@ -889,9 +891,10 @@ function takeWaiting(ir: FamilyIr): Waiting {
 	const left = leftWith(ir) as Left | undefined;
 	if (left === undefined) return NO_WAITING;
 	leaveWith(ir, undefined);
-	const { batch, waiting } = left;
+	const { batch, at } = left;
+	const waiting = batch.entries[at];
 	if (waiting === undefined) return NO_WAITING;
-	left.waiting = undefined;
+	batch.entries[at] = undefined;
 	batch.bytes -= waiting.bytes;
 	if (batch.bytes === 0) waitingBatches.splice(waitingBatches.indexOf(batch), 1);
 	waitingBytes -= waiting.bytes;
