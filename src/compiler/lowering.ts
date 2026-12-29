@@ -5624,7 +5624,8 @@ function encode<Relocation>(
 	 * WORD = the dense elements of the Array in CELL when they hold a present element at the
 	 * index in `index`; otherwise branches to `outside` when it is past them and to `miss` for
 	 * a hole. An Array without them has a count of zero, and one that never had a hole needs
-	 * no look at the element. With `writes` the elements have to be writable as well.
+	 * no look at the element. With `writes` the elements have to be writable as well, and a
+	 * hole that a write may fill does for an element.
 	 */
 	const requireElement = (
 		index: General,
@@ -5646,7 +5647,10 @@ function encode<Relocation>(
 			asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
 			asm.loadIndexed64(LOADED, WORD, index);
 			asm.branch64Constant("ne", LOADED, Value.hole, TAG, present);
-			asm.jump(miss);
+			if (writes) {
+				requireFillable(miss);
+				asm.jump(present);
+			} else asm.jump(miss);
 		});
 	};
 	/** `requireElement`, and `to` = the element. */
@@ -5663,10 +5667,8 @@ function encode<Relocation>(
 	/**
 	 * LOADED = what a read finds at `index` in the Array in CELL, whose count word is in
 	 * LOADED, or WORD = 0 when only the runtime can say. A hole inside the dense elements is
-	 * an absent property, which the prototypes answer for. The program can give neither
-	 * `Array.prototype` nor `Object.prototype` an element or another prototype while the
-	 * built-ins are fixed, so for an Array that keeps the realm's prototype the answer is
-	 * `undefined`. Clobbers TAG and ROW, which may hold the index.
+	 * an absent property, which the prototypes answer for. Clobbers TAG and ROW, which may
+	 * hold the index.
 	 */
 	const locateSparseElement = (index: General) => {
 		const inside = asm.label();
@@ -5680,7 +5682,7 @@ function encode<Relocation>(
 		asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
 		asm.loadIndexed64(LOADED, WORD, index);
 		asm.branch64Constant("ne", LOADED, Value.hole, TAG, asm.near(done));
-		requireArrayPrototype(asm.near(unknown));
+		requireNoInheritedElements(asm.near(unknown));
 		asm.constant64(LOADED, Value.undefined);
 		asm.bind(done);
 	};
@@ -5696,10 +5698,6 @@ function encode<Relocation>(
 		to: General = LOADED,
 		outside = miss,
 	) => {
-		if (!ir.fixedBuiltins) {
-			denseElement(index, miss, outside, to);
-			return;
-		}
 		const other = asm.label();
 		const read = asm.label();
 		sparseElement.sites++;
@@ -6109,6 +6107,68 @@ function encode<Relocation>(
 		asm.load64(ROW, CELL, OBJECT_PROTOTYPE_OFFSET);
 		asm.branch64("ne", TAG, ROW, miss);
 	};
+	/**
+	 * Branches to `miss` unless the Array in CELL inherits no element: it has the realm's
+	 * prototype, and neither that one nor `Object.prototype` got an element or another
+	 * prototype, which the program can't do while the built-ins are fixed. Clobbers TAG and ROW.
+	 */
+	const requireNoInheritedElements = (miss: number) => {
+		if (!ir.fixedBuiltins) {
+			loadVmWord(
+				TAG,
+				realms ? RealmVm.arrayElementsEpoch : VM_ARRAY_ELEMENTS_EPOCH_OFFSET,
+			);
+			asm.branch64Immediate("ne", TAG, SEMANTIC_EPOCH_INITIAL, miss);
+		}
+		requireArrayPrototype(miss);
+	};
+	/**
+	 * Branches to `miss` unless a write may turn a hole of the Array in CELL into an element.
+	 * Clobbers TAG and ROW.
+	 */
+	const requireFillable = (miss: number) => {
+		asm.load16(TAG, CELL, OBJECT_FLAGS_OFFSET);
+		asm.branchTest32(TAG, OBJECT_EXTENSIBLE_FLAG, false, miss);
+		asm.branchTest32(TAG, OBJECT_PROTOTYPE_FLAG, true, miss);
+		requireNoInheritedElements(miss);
+	};
+	/**
+	 * Branches to `miss` unless the Array in CELL can get an element at `index`, the count of
+	 * those it has, without more memory. `extending` says that the index is the length as well;
+	 * `new Array(length)` has its room before the length. In: LOADED = the count with the
+	 * flags. Out: WORD = the length in the low half. Clobbers TAG and ROW. An Array that keeps
+	 * its elements in its table has no room.
+	 */
+	const requireRoom = (index: General, miss: number, extending: boolean) => {
+		const inside = asm.label();
+		requireFillable(miss);
+		asm.load64(WORD, CELL, ARRAY_LENGTH_OFFSET);
+		asm.shiftRight64(ROW, WORD, 8 * (ARRAY_CAPACITY_OFFSET - ARRAY_LENGTH_OFFSET));
+		asm.branch32("hs", index, ROW, miss);
+		if (!extending) asm.branch32("hi", WORD, index, asm.near(inside));
+		asm.shiftRight64(ROW, LOADED, 8 * (ARRAY_FLAGS_OFFSET - ARRAY_DENSE_COUNT_OFFSET));
+		asm.branchTest32(ROW, ARRAY_LENGTH_WRITABLE_FLAG, false, miss);
+		asm.bind(inside);
+	};
+	/**
+	 * Adds a hole at `index`, the count of the elements of the Array in CELL, for the write
+	 * that follows to fill, inline or in the runtime; branches to `miss` when that isn't up to
+	 * `requireRoom`. In: LOADED = the count with the flags. Out: WORD = the elements. Clobbers
+	 * TAG, ROW and LOADED.
+	 */
+	const addHole = (index: General, miss: number) => {
+		const inside = asm.label();
+		requireRoom(index, miss, false);
+		asm.add32Immediate(ROW, index, 1);
+		asm.branch32("hi", WORD, index, asm.near(inside));
+		asm.store32(ROW, CELL, ARRAY_LENGTH_OFFSET);
+		asm.bind(inside);
+		asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
+		asm.constant64(LOADED, Value.hole);
+		asm.storeIndexed64(LOADED, WORD, index);
+		// The collector looks at an element once the count has it.
+		asm.store32(ROW, CELL, ARRAY_DENSE_COUNT_OFFSET);
+	};
 	/** `value instanceof target`: walks the prototypes when the site knows the constructor. */
 	const emitInstanceOf = (index: number, value: number, target: number) => {
 		const state = sites.state.get(index)!;
@@ -6356,47 +6416,31 @@ function encode<Relocation>(
 		} else loadVmWord(TAG, push ? VM_ARRAY_PUSH_OFFSET : VM_ARRAY_POP_OFFSET);
 		asm.branch64("ne", method, TAG, miss);
 		arrayReceiver(receiver, readBoxed(receiver, ARG2), miss);
-		asm.load16(ROW, CELL, OBJECT_FLAGS_OFFSET);
 		if (push) {
-			// Appending needs an Array that can take another index, whose prototype word is no
-			// storage record.
-			asm.constant32(
-				TAG,
-				OBJECT_STORAGE_MASK | OBJECT_EXTENSIBLE_FLAG | OBJECT_PROTOTYPE_FLAG,
-			);
-			asm.and32(ROW, ROW, TAG);
-			asm.constant32(TAG, OBJECT_EXTERNAL_STORAGE | OBJECT_EXTENSIBLE_FLAG);
-			asm.branch32("ne", ROW, TAG, miss);
-		} else asm.branchTest32(ROW, OBJECT_PROTOTYPE_FLAG, true, miss);
-		// The length with the capacity above it, then the count of elements with the flags.
-		asm.loadPair64(T2, WORD, CELL, ARRAY_LENGTH_OFFSET);
-		asm.branch32("ne", T2, WORD, miss);
-		const required = ARRAY_LENGTH_WRITABLE_FLAG | (push ? 0 : ARRAY_CONFIGURABLE_FLAG);
-		const prohibited = ARRAY_DEOPTED_FLAG | (push ? 0 : ARRAY_SHIFTED_FLAG);
-		asm.shiftRight64(WORD, WORD, 8 * (ARRAY_FLAGS_OFFSET - ARRAY_DENSE_COUNT_OFFSET));
-		asm.constant32(TAG, required | prohibited);
-		asm.and32(WORD, WORD, TAG);
-		asm.branch32Immediate("ne", WORD, required, miss);
-		if (push) {
-			// Appending sets a missing index. Only the protected intrinsic chain
-			// excludes an inherited setter or a non-writable indexed property.
-			loadVmWord(
-				TAG,
-				realms ? RealmVm.arrayElementsEpoch : VM_ARRAY_ELEMENTS_EPOCH_OFFSET,
-			);
-			asm.branch64Immediate("ne", TAG, SEMANTIC_EPOCH_INITIAL, miss);
-			requireArrayPrototype(miss);
-			asm.shiftRight64(WORD, T2, 8 * (ARRAY_CAPACITY_OFFSET - ARRAY_LENGTH_OFFSET));
-			asm.branch32("hs", T2, WORD, miss);
-			asm.add32UnlessNegative(ROW, T2, 1, miss);
+			asm.load64(LOADED, CELL, ARRAY_DENSE_COUNT_OFFSET);
+			asm.load32(T2, CELL, ARRAY_LENGTH_OFFSET);
+			asm.branch32("ne", T2, LOADED, miss);
+			requireRoom(T2, miss, true);
 			const value = readBoxed(argument, T0);
 			if (mayBeHeap(argument)) requireCarded(value, T2, miss);
 			asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
 			asm.storeIndexed64(value, WORD, T2);
+			asm.add32Immediate(ROW, T2, 1);
+			// The collector looks at an element once the count has it.
 			asm.store32(ROW, CELL, ARRAY_DENSE_COUNT_OFFSET);
 			asm.store32(ROW, CELL, ARRAY_LENGTH_OFFSET);
 			if (locationOf(index) !== NO_LOCATION) asm.boxInt32(LOADED, ROW);
 		} else {
+			asm.load16(ROW, CELL, OBJECT_FLAGS_OFFSET);
+			asm.branchTest32(ROW, OBJECT_PROTOTYPE_FLAG, true, miss);
+			// The length with the capacity above it, then the count of elements with the flags.
+			asm.loadPair64(T2, WORD, CELL, ARRAY_LENGTH_OFFSET);
+			asm.branch32("ne", T2, WORD, miss);
+			const required = ARRAY_LENGTH_WRITABLE_FLAG | ARRAY_CONFIGURABLE_FLAG;
+			asm.shiftRight64(WORD, WORD, 8 * (ARRAY_FLAGS_OFFSET - ARRAY_DENSE_COUNT_OFFSET));
+			asm.constant32(TAG, required | ARRAY_DEOPTED_FLAG | ARRAY_SHIFTED_FLAG);
+			asm.and32(WORD, WORD, TAG);
+			asm.branch32Immediate("ne", WORD, required, miss);
 			asm.sub32UnlessBorrow(T2, T2, 1, miss);
 			asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
 			asm.loadIndexed64(LOADED, WORD, T2);
@@ -7078,7 +7122,10 @@ function encode<Relocation>(
 		}
 		const typed = mayBeTypedArray(a, b) ? asm.label() : miss;
 		arrayReceiver(a, object, typed);
-		requireElement(key.reg, miss, miss, true);
+		const outside = asm.label();
+		const writable = asm.label();
+		requireElement(key.reg, miss, outside, true);
+		asm.bind(writable);
 		const value = readBoxed(c, ARG3);
 		requireNoMarking(miss);
 		if (mayBeHeap(c)) requireCarded(value, key.reg, miss);
@@ -7089,6 +7136,10 @@ function encode<Relocation>(
 				asm.bind(typed);
 				storeTypedElement(index, object, c, key.reg, miss, done);
 			}
+			asm.bind(outside);
+			asm.branch32("ne", LOADED, key.reg, miss);
+			addHole(key.reg, miss);
+			asm.jump(writable);
 			asm.bind(miss);
 			store();
 		});

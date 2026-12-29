@@ -103,10 +103,13 @@ Object.defineProperty(Array.prototype, 4, {
 const afterProtector = [0, 1, 2, 3];
 storeAt(afterProtector, 4, "intercepted");
 storeAt(afterProtector, 0, "overwrite");
+const holeAfterProtector = [0, 1, 2, 3, , 5];
+storeAt(holeAfterProtector, 4, "hole");
 results.arrayPrototypeSetter = [
 	afterProtector.length,
 	afterProtector[0],
 	Object.hasOwn(afterProtector, 4),
+	Object.hasOwn(holeAfterProtector, 4),
 	setterLog.join(),
 ].join();
 delete Array.prototype[4];
