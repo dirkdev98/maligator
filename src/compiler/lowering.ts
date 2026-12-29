@@ -8,12 +8,6 @@ import {
 	CACHE_MODE_INHERITED_VALUE,
 	CACHE_MODE_WATCHED_VALUE,
 	CACHE_MODE_TYPED_ARRAY_LENGTH,
-	VM_WATCHED_METHODS_EPOCH_OFFSET,
-	VM_ARRAY_PROTOTYPE_OFFSET,
-	VM_CELL_CURSORS_OFFSET,
-	VM_FRESH_MARK_OFFSET,
-	VM_OBJECT_PROTOTYPE_OFFSET,
-	VM_SHAPE_ROOT_OFFSET,
 	ARRAY_INLINE_CAPACITY_SHIFT,
 	ARRAY_INLINE_ELEMENTS_OFFSET,
 	ARRAY_LEAST_INLINE_CAPACITY,
@@ -25,13 +19,6 @@ import {
 	CELL_UNIT_SHIFT,
 	CODE_UNIT_STRINGS,
 	SMALL_CELL_LIMIT,
-	VM_ARRAY_PUSH_OFFSET,
-	VM_ARRAY_POP_OFFSET,
-	VM_DATA_VIEW_PROTOTYPE_OFFSET,
-	VM_FUNCTION_CALL_OFFSET,
-	VM_CODE_UNIT_STRINGS_OFFSET,
-	VM_ARRAY_ELEMENTS_EPOCH_OFFSET,
-	VM_ARRAY_ITERATION_EPOCH_OFFSET,
 	OBJECT_PROTOTYPE_OFFSET,
 	ARRAY_LENGTH_OFFSET,
 	ARRAY_CAPACITY_OFFSET,
@@ -156,12 +143,15 @@ import {
 	RootFrame,
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ENTRY_STACK_LIMIT_OFFSET,
-	VM_PRIMORDIAL_EPOCH_OFFSET,
 	RealmFunction,
+	PlainIntrinsic,
+	PlainVm,
+	RealmIntrinsic,
 	RealmVm,
 	RealmHeapType,
 	VM_STACK_LIMIT_OFFSET,
 } from "./abi.ts";
+import type { Intrinsic } from "./abi.ts";
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { BUILTINS, GLOBAL_FUNCTIONS, STRING_BUILTINS } from "./builtins.ts";
 import type { BuiltinName } from "./builtins.ts";
@@ -1844,6 +1834,7 @@ function encode<Relocation>(
 	const [ARG0, ARG1, ARG2, ARG3, ARG4, ARG5] = ARGS;
 	const realms = options.realms === true;
 	const heapType = realms ? RealmHeapType : HeapType;
+	const vm = realms ? RealmVm : PlainVm;
 	const { scratch } = analysis;
 	const optional = new OptionalRevisits(plan.revisits);
 	const {
@@ -3448,7 +3439,7 @@ function encode<Relocation>(
 			const unlessView = (no: Label) => {
 				if (b === DATA_VIEW) {
 					requireCell(CELL, from, heapType.dataView, no, a);
-					requirePrototype(RealmVm.dataViewPrototype, VM_DATA_VIEW_PROTOTYPE_OFFSET, no);
+					requirePrototype("dataViewPrototype", no);
 					asm.load64(ROW, CELL, DATA_VIEW_BUFFER_OFFSET);
 					asm.load32(TAG, ROW, ARRAY_BUFFER_STATE_OFFSET);
 					asm.branch32Immediate("ne", TAG, 0, no);
@@ -4416,7 +4407,7 @@ function encode<Relocation>(
 		const count = ir.c[index]!;
 		const fallback = asm.label();
 		const done = asm.label();
-		loadVmWord(TAG, realms ? RealmVm.primordialEpoch : VM_PRIMORDIAL_EPOCH_OFFSET);
+		loadVmWord(TAG, vm.primordialEpoch);
 		asm.branch64Immediate("ne", TAG, SEMANTIC_EPOCH_INITIAL, fallback);
 		computeMath(index, name, fallback);
 		asm.bind(done);
@@ -5964,10 +5955,7 @@ function encode<Relocation>(
 
 	/** Branches to `miss` once the program changed what iterates an Array. Clobbers TAG. */
 	const requireArrayIteration = (miss: number) => {
-		loadVmWord(
-			TAG,
-			realms ? RealmVm.arrayIterationEpoch : VM_ARRAY_ITERATION_EPOCH_OFFSET,
-		);
+		loadVmWord(TAG, vm.arrayIterationEpoch);
 		asm.branch64Immediate("ne", TAG, SEMANTIC_EPOCH_INITIAL, miss);
 	};
 	/**
@@ -6296,17 +6284,14 @@ function encode<Relocation>(
 	 * with more state than a plain one, so one that passes has no property by a name of its
 	 * own but the `length` of an Array. Clobbers TAG and ROW.
 	 */
-	const requirePrototype = (ofRealm: number, ofVm: number, miss: number) => {
-		if (realms) {
-			loadVmWord(TAG, RealmVm.intrinsics);
-			asm.load64(TAG, TAG, ofRealm);
-		} else loadVmWord(TAG, ofVm);
+	const requirePrototype = (prototype: Intrinsic, miss: number) => {
+		loadIntrinsic(TAG, prototype);
 		asm.payload(TAG, TAG);
 		asm.load64(ROW, CELL, OBJECT_PROTOTYPE_OFFSET);
 		asm.branch64("ne", TAG, ROW, miss);
 	};
 	const requireArrayPrototype = (miss: number) =>
-		requirePrototype(RealmVm.arrayPrototype, VM_ARRAY_PROTOTYPE_OFFSET, miss);
+		requirePrototype("arrayPrototype", miss);
 	/**
 	 * Branches to `miss` unless the Array in CELL inherits no element: it has the realm's
 	 * prototype, and neither that one nor `Object.prototype` got an element or another
@@ -6314,10 +6299,7 @@ function encode<Relocation>(
 	 */
 	const requireNoInheritedElements = (miss: number) => {
 		if (!ir.fixedBuiltins) {
-			loadVmWord(
-				TAG,
-				realms ? RealmVm.arrayElementsEpoch : VM_ARRAY_ELEMENTS_EPOCH_OFFSET,
-			);
+			loadVmWord(TAG, vm.arrayElementsEpoch);
 			asm.branch64Immediate("ne", TAG, SEMANTIC_EPOCH_INITIAL, miss);
 		}
 		requireArrayPrototype(miss);
@@ -6433,11 +6415,15 @@ function encode<Relocation>(
 		});
 	};
 	const loadVmWord = (to: General, offset: number) => asm.loadFar64(to, VM, offset);
+	/** `to` = an intrinsic of the running realm, boxed. */
+	const loadIntrinsic = (to: General, name: Intrinsic) => {
+		if (realms) {
+			loadVmWord(to, RealmVm.intrinsics);
+			asm.load64(to, to, RealmIntrinsic[name]);
+		} else loadVmWord(to, PlainIntrinsic[name]);
+	};
 	const checkWatchedMethod = (cache: General, at: number, miss: number) => {
-		loadVmWord(
-			TAG,
-			realms ? RealmVm.watchedMethodsEpoch : VM_WATCHED_METHODS_EPOCH_OFFSET,
-		);
+		loadVmWord(TAG, vm.watchedMethodsEpoch);
 		asm.load32(LOADED, cache, at + CACHE_WATCHED_EPOCH_OFFSET);
 		asm.branch64("ne", TAG, LOADED, miss);
 	};
@@ -6608,10 +6594,7 @@ function encode<Relocation>(
 	) => {
 		const push = argument !== undefined;
 		const method = readBoxed(callee, T1);
-		if (realms) {
-			loadVmWord(TAG, RealmVm.intrinsics);
-			asm.load64(TAG, TAG, push ? RealmVm.arrayPush : RealmVm.arrayPop);
-		} else loadVmWord(TAG, push ? VM_ARRAY_PUSH_OFFSET : VM_ARRAY_POP_OFFSET);
+		loadIntrinsic(TAG, push ? "arrayPush" : "arrayPop");
 		asm.branch64("ne", method, TAG, miss);
 		arrayReceiver(receiver, readBoxed(receiver, ARG2), miss);
 		if (push) {
@@ -7595,11 +7578,11 @@ function encode<Relocation>(
 	 */
 	const takeCell = (bytes: number, miss: Label, young = false) => {
 		const cursor =
-			cellCursors + (Math.ceil(bytes / 2 ** CELL_UNIT_SHIFT) - 1) * CELL_CURSOR_SIZE;
+			vm.cellCursors + (Math.ceil(bytes / 2 ** CELL_UNIT_SHIFT) - 1) * CELL_CURSOR_SIZE;
 		asm.addOffset64(ROW, VM, heapBase);
 		asm.load64(LOADED, ROW, cursor - heapBase);
 		asm.branchZero64(LOADED, true, miss);
-		asm.load32(WORD, ROW, heapWord(realms ? RealmVm.freshMark : VM_FRESH_MARK_OFFSET));
+		asm.load32(WORD, ROW, heapWord(vm.freshMark));
 		asm.branchZero32(WORD, true, miss);
 		if (young) asm.branchTest32(WORD, HEAP_OLD << (8 * HEAP_MARK_OFFSET), true, miss);
 		asm.takeLowestBit64(T1, LOADED);
@@ -7608,16 +7591,15 @@ function encode<Relocation>(
 		asm.add64(CELL, CELL, T2);
 		asm.add64Shifted(CELL, CELL, T1, CELL_UNIT_SHIFT);
 	};
-	const cellCursors = realms ? RealmVm.cellCursors : VM_CELL_CURSORS_OFFSET;
 	/** A round distance into the VM, which one instruction adds. */
-	const heapBase = cellCursors & ~0xfff;
+	const heapBase = vm.cellCursors & ~0xfff;
 	const heapWord = (offset: number) => offset - heapBase;
 	/** `to` = the prototype of a new object. ROW is the base from `takeCell`. */
-	const loadPrototype = (to: General, ofRealm: number, ofVm: number) => {
+	const loadPrototype = (to: General, prototype: Intrinsic) => {
 		if (realms) {
 			asm.load64(to, ROW, heapWord(RealmVm.intrinsics));
-			asm.load64(to, to, ofRealm);
-		} else asm.load64(to, ROW, heapWord(ofVm));
+			asm.load64(to, to, RealmIntrinsic[prototype]);
+		} else asm.load64(to, ROW, heapWord(PlainIntrinsic[prototype]));
 		asm.payload(to, to);
 	};
 	/** Stores operands from `start` on in the cell in CELL, from `offset` on. Clobbers T0, T1 and TAG. */
@@ -7702,7 +7684,7 @@ function encode<Relocation>(
 		asm.branchZero64(T0, true, miss);
 		takeCell(bytes, miss);
 		asm.add64(WORD, WORD, T0);
-		loadPrototype(LOADED, RealmVm.objectPrototype, VM_OBJECT_PROTOTYPE_OFFSET);
+		loadPrototype(LOADED, "objectPrototype");
 		if (HELD === undefined) {
 			stateAddress(shape, sites.state.get(index)!);
 			asm.load64(shape, shape, 0);
@@ -7745,8 +7727,8 @@ function encode<Relocation>(
 			BigInt(heapType.array);
 		asm.constant64(T0, header);
 		asm.add64(WORD, WORD, T0);
-		asm.load64(T0, ROW, heapWord(realms ? RealmVm.shapeRoot : VM_SHAPE_ROOT_OFFSET));
-		loadPrototype(LOADED, RealmVm.arrayPrototype, VM_ARRAY_PROTOTYPE_OFFSET);
+		asm.load64(T0, ROW, heapWord(vm.shapeRoot));
+		loadPrototype(LOADED, "arrayPrototype");
 		asm.storePair64(T0, LOADED, CELL, OBJECT_SHAPE_OFFSET);
 		if (count === 0) asm.zero(T0);
 		else asm.add64Immediate(T0, CELL, ARRAY_INLINE_ELEMENTS_OFFSET);
@@ -8993,11 +8975,7 @@ function encode<Relocation>(
 				} else if (viewReads.has(index)) {
 					const other = asm.label();
 					requireCell(CELL, object, heapType.dataView, other, a);
-					requirePrototype(
-						RealmVm.dataViewPrototype,
-						VM_DATA_VIEW_PROTOTYPE_OFFSET,
-						other,
-					);
+					requirePrototype("dataViewPrototype", other);
 					asm.constant64(LOADED, Value.empty);
 					resultBoxed(index, LOADED);
 					later(() => {
@@ -9113,10 +9091,7 @@ function encode<Relocation>(
 				} else {
 					// Past them is -1 too, as an unsigned word.
 					asm.branch32Immediate("hs", unit, CODE_UNIT_STRINGS, read);
-					asm.constant32(
-						LOADED,
-						(realms ? RealmVm.codeUnitStrings : VM_CODE_UNIT_STRINGS_OFFSET) / 8,
-					);
+					asm.constant32(LOADED, vm.codeUnitStrings / 8);
 					asm.add32(LOADED, LOADED, unit);
 					asm.loadIndexed64(LOADED, VM, LOADED);
 					asm.branchZero64(LOADED, true, read);
@@ -9219,10 +9194,7 @@ function encode<Relocation>(
 						// The original `Function.prototype.call` only passes on what it gets.
 						const other = asm.label();
 						const callee = readBoxed(a, T1);
-						if (realms) {
-							loadVmWord(TAG, RealmVm.intrinsics);
-							asm.load64(TAG, TAG, RealmVm.functionCall);
-						} else loadVmWord(TAG, VM_FUNCTION_CALL_OFFSET);
+						loadIntrinsic(TAG, "functionCall");
 						asm.branch64("ne", callee, TAG, other);
 						asm.branchClass(readBoxed(receiver, T1), CALLABLE_CLASS, false, other);
 						emitDispatchedCall(index, receiver, ir.operands[b + 1], b + 2, count - 2);

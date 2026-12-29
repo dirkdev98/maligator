@@ -75,6 +75,10 @@ function expressions(byMember: Readonly<Record<string, string>>) {
 	return (member: string) => byMember[member];
 }
 
+function vmOffset(member: string): string {
+	return `MAL_POC_VM_${upperSnake(member)}_OFFSET`;
+}
+
 /** The C expression each member of the compiler's tables equals. */
 const TABLES: Readonly<Record<string, (member: string) => string | undefined>> = {
 	ArrayIterationMethod: prefixed("MAL_ARRAY_ITERATION_"),
@@ -98,6 +102,8 @@ const TABLES: Readonly<Record<string, (member: string) => string | undefined>> =
 		payload: "MAL_POC_PAYLOAD_MASK",
 	}),
 	HeapType: prefixed("MAL_POC_HEAP_TYPE_"),
+	PlainVm: vmOffset,
+	PlainIntrinsic: vmOffset,
 	BoundFunction: expressions({
 		target: "offsetof(MalBoundFunctionObject, target)",
 		receiver: "offsetof(MalBoundFunctionObject, bound_this)",
@@ -178,6 +184,8 @@ const REALM_TABLES: typeof TABLES = {
 		codeUnitStrings: "offsetof(MalVm, code_unit_strings)",
 		currentRealm: "offsetof(MalVm, current_realm)",
 		intrinsics: "offsetof(MalVm, intrinsics)",
+	}),
+	RealmIntrinsic: expressions({
 		objectPrototype: realmIntrinsic("MAL_INTRINSIC_OBJECT_PROTOTYPE"),
 		arrayPrototype: realmIntrinsic("MAL_INTRINSIC_ARRAY_PROTOTYPE"),
 		arrayPush: realmIntrinsic("MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH"),

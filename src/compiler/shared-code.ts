@@ -15,8 +15,11 @@ import {
 	OBJECT_FLAGS_OFFSET,
 	OBJECT_PROTOTYPE_OFFSET,
 	OBJECT_STORAGE_OFFSET,
+	PlainIntrinsic,
+	PlainVm,
 	RealmFunction,
 	RealmHeapType,
+	RealmIntrinsic,
 	RealmNativeFunction,
 	RealmVm,
 	SEMANTIC_EPOCH_INITIAL,
@@ -29,8 +32,6 @@ import {
 	SYMBOL_PRIVATE_SHAPE_OFFSET,
 	TypedArrayKind,
 	Value,
-	VM_ARRAY_ELEMENTS_EPOCH_OFFSET,
-	VM_ARRAY_PROTOTYPE_OFFSET,
 	VM_CALL_ENTRIES_OFFSET,
 	VM_CALL_ENTRY_COUNT_OFFSET,
 } from "./abi.ts";
@@ -331,16 +332,12 @@ function sparseElement(
 	asm.load64(ELEMENTS, CELL, ARRAY_ELEMENTS_OFFSET);
 	asm.loadIndexed64(LOADED, ELEMENTS, ROW);
 	asm.branch64Constant("ne", LOADED, Value.hole, TAG, asm.near(done));
-	asm.loadFar64(
-		TAG,
-		VM,
-		realms ? RealmVm.arrayElementsEpoch : VM_ARRAY_ELEMENTS_EPOCH_OFFSET,
-	);
+	asm.loadFar64(TAG, VM, (realms ? RealmVm : PlainVm).arrayElementsEpoch);
 	asm.branch64Immediate("ne", TAG, SEMANTIC_EPOCH_INITIAL, asm.near(unknown));
 	if (realms) {
 		asm.loadFar64(TAG, VM, RealmVm.intrinsics);
-		asm.load64(TAG, TAG, RealmVm.arrayPrototype);
-	} else asm.loadFar64(TAG, VM, VM_ARRAY_PROTOTYPE_OFFSET);
+		asm.load64(TAG, TAG, RealmIntrinsic.arrayPrototype);
+	} else asm.loadFar64(TAG, VM, PlainIntrinsic.arrayPrototype);
 	asm.payload(TAG, TAG);
 	asm.load64(ROW, CELL, OBJECT_PROTOTYPE_OFFSET);
 	asm.branch64("ne", TAG, ROW, asm.near(unknown));

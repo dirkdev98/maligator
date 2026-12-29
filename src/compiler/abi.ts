@@ -393,14 +393,39 @@ export const RootFrame = {
 } as const;
 
 /**
- * `offsetof(MalVm, semantic_epochs.primordial_bindings)`, a u64 that holds
- * `MAL_SEMANTIC_EPOCH_INITIAL` until the first write to a global primordial binding
- * or one of the builtins it protects, and never returns to it. While it does,
- * reading `Math` and its members runs no code and yields the realm's own builtins.
+ * What an epoch of the VM, a u64, holds until the program first changes something that it
+ * protects. It never returns to it.
  */
-export const VM_PRIMORDIAL_EPOCH_OFFSET = 75_968;
 export const SEMANTIC_EPOCH_INITIAL = 1;
 
+/**
+ * Words of the VM in a pack without realms. Realms move them, so code takes them from the
+ * table of its pack. For the primordial epoch, reading `Math` and its members runs no code
+ * and yields the realm's own builtins while it is the initial one, and for the epoch of
+ * array iteration, opening an iterator finds what the language defines.
+ *
+ * The heap has a `MalHeapCellCursor` per size class at `cellCursors`: a word with a bit for
+ * each free cell, then the block and an offset in it, which with the bit's position times
+ * `1 << CELL_UNIT_SHIFT` make the cell's address. Size classes up to `SMALL_CELL_LIMIT`
+ * bytes go by the same unit. The word at `freshMark` is what a new cell's header has besides
+ * its type. It is zero while only the runtime may take a cell.
+ *
+ * `shapeRoot` is the shape without properties, which an Array begins with, and
+ * `codeUnitStrings` has the strings of one unit below `CODE_UNIT_STRINGS`, by that unit: null
+ * until one was asked for.
+ */
+export const PlainVm = {
+	primordialEpoch: 75_968,
+	watchedMethodsEpoch: 75_920,
+	arrayElementsEpoch: 75_904,
+	arrayIterationEpoch: 75_936,
+	cellCursors: 19_264,
+	freshMark: 21_252,
+	shapeRoot: 21_264,
+	codeUnitStrings: 70_096,
+} as const;
+
+/** The same with realms, and where the VM keeps those. */
 export const RealmVm = {
 	primordialEpoch: 73_384,
 	watchedMethodsEpoch: 73_336,
@@ -412,13 +437,28 @@ export const RealmVm = {
 	codeUnitStrings: 67_512,
 	intrinsics: 21_976,
 	currentRealm: 21_992,
+} as const;
+
+/** Intrinsics in the VM of a pack without realms. */
+export const PlainIntrinsic = {
+	objectPrototype: 21_992,
+	arrayPrototype: 22_008,
+	arrayPush: 22_016,
+	arrayPop: 24_584,
+	functionCall: 22_048,
+	dataViewPrototype: 22_888,
+} as const;
+export type Intrinsic = keyof typeof PlainIntrinsic;
+
+/** The same with realms, from the word at `RealmVm.intrinsics` on. */
+export const RealmIntrinsic = {
 	objectPrototype: 8,
 	arrayPrototype: 24,
 	arrayPush: 32,
 	arrayPop: 2_600,
 	functionCall: 64,
 	dataViewPrototype: 904,
-} as const;
+} as const satisfies Record<Intrinsic, number>;
 
 /**
  * The cell layouts a property access reads inline before it falls back to its
@@ -560,7 +600,6 @@ export const CACHE_RECEIVER_TYPE_OFFSET = 68;
 export const CACHE_MODE_INHERITED_VALUE = 1;
 export const CACHE_MODE_TYPED_ARRAY_LENGTH = 10;
 export const CACHE_MODE_WATCHED_VALUE = 15;
-export const VM_WATCHED_METHODS_EPOCH_OFFSET = 75_920;
 /**
  * A store that gives an object of the row's shape its next field, with the shape at
  * `CACHE_CHILD_OFFSET`. It goes for the prototype at `CACHE_OBJECT_OFFSET` and for those at
@@ -587,42 +626,18 @@ export const ARRAY_INLINE_ELEMENTS_OFFSET = 48;
 /** Room that every small Array has, which keeps literals of any few elements in one size class. */
 export const ARRAY_LEAST_INLINE_CAPACITY = 4;
 
-/**
- * Taking a cell for a new object. The heap has a `MalHeapCellCursor` per size class: a word
- * with a bit for each free cell, then the block and an offset in it, which with the bit's
- * position times `1 << CELL_UNIT_SHIFT` make the cell's address. Size classes up to
- * `SMALL_CELL_LIMIT` bytes go by the same unit.
- *
- * The word at `VM_FRESH_MARK_OFFSET` is what a new cell's header has besides its type. It
- * is zero while only the runtime may take a cell.
- */
-export const VM_CELL_CURSORS_OFFSET = 19_264;
-export const VM_FRESH_MARK_OFFSET = 21_252;
+/** Taking a cell for a new object by the cursor of its size class. */
 export const CELL_CURSOR_SIZE = 24;
 export const CELL_CURSOR_BLOCK_OFFSET = 8;
 export const CELL_UNIT_SHIFT = 4;
 export const SMALL_CELL_LIMIT = 128;
-/** The shape without properties, which an Array begins with. */
-export const VM_SHAPE_ROOT_OFFSET = 21_264;
-export const VM_OBJECT_PROTOTYPE_OFFSET = 21_992;
 /** The `MalEnv` word with its function index and slot count, below its slots. */
 export const CAPTURE_COUNT_OFFSET = 16;
 export const CAPTURE_PARENT_OFFSET = 8;
 /** `sizeof(MalFunctionObject)`, which every closure of compiled code is. */
 export const FUNCTION_SIZE = 48;
 
-/** State read by dense array mutation guards. */
-export const VM_ARRAY_PROTOTYPE_OFFSET = 22_008;
-export const VM_ARRAY_PUSH_OFFSET = 22_016;
-export const VM_ARRAY_POP_OFFSET = 24_584;
-export const VM_FUNCTION_CALL_OFFSET = 22_048;
-export const VM_DATA_VIEW_PROTOTYPE_OFFSET = 22_888;
-/** The strings of one unit below `CODE_UNIT_STRINGS`, by that unit: null until one was asked for. */
-export const VM_CODE_UNIT_STRINGS_OFFSET = 70_096;
 export const CODE_UNIT_STRINGS = 256;
-export const VM_ARRAY_ELEMENTS_EPOCH_OFFSET = 75_904;
-/** Read when an iterator is opened: the initial epoch protects what array iteration looks up. */
-export const VM_ARRAY_ITERATION_EPOCH_OFFSET = 75_936;
 export const OBJECT_PROTOTYPE_OFFSET = 16;
 export const ARRAY_LENGTH_OFFSET = 32;
 export const ARRAY_CAPACITY_OFFSET = 36;
