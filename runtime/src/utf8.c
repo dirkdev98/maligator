@@ -167,6 +167,89 @@ static inline usize mal_utf8_encode_bmp_block(
     vst3_u8((u8 *) output, encoded);
     return 24;
 }
+#elif MAL_UTF8_SSE2
+static inline bool mal_utf8_encode_pair_block(__m128i units, __m128i *encoded) {
+    __m128i kind = _mm_and_si128(units, _mm_set1_epi16((i16) 0xfc00));
+    __m128i expected = _mm_set1_epi32((i32) UINT32_C(0xdc00d800));
+    if (_mm_movemask_epi8(_mm_cmpeq_epi16(kind, expected)) != 0xffff) return false;
+
+    // Adding 64 to the leading ten bits incorporates the U+10000 bias.
+    __m128i high = _mm_add_epi32(_mm_and_si128(units, _mm_set1_epi32(0x3ff)),
+        _mm_set1_epi32(64));
+    __m128i tail = _mm_srli_epi32(units, 16);
+    __m128i first = _mm_srli_epi32(high, 8);
+    __m128i second = _mm_slli_epi32(_mm_and_si128(high, _mm_set1_epi32(0xfc)), 6);
+    __m128i middle = _mm_or_si128(_mm_slli_epi32(high, 4),
+        _mm_and_si128(_mm_srli_epi32(tail, 6), _mm_set1_epi32(0x0f)));
+    __m128i third = _mm_slli_epi32(_mm_and_si128(middle, _mm_set1_epi32(0x3f)), 16);
+    __m128i fourth = _mm_slli_epi32(_mm_and_si128(tail, _mm_set1_epi32(0x3f)), 24);
+    *encoded = _mm_or_si128(_mm_set1_epi32((i32) UINT32_C(0x808080f0)),
+        _mm_or_si128(_mm_or_si128(first, second), _mm_or_si128(third, fourth)));
+    return true;
+}
+
+static inline bool mal_utf8_encode_pairs(const c16 *units, byte *output) {
+    __m128i first, second;
+    if (!mal_utf8_encode_pair_block(_mm_loadu_si128((const __m128i *) units), &first) ||
+        !mal_utf8_encode_pair_block(_mm_loadu_si128((const __m128i *) (units + 8)), &second))
+        return false;
+    _mm_storeu_si128((__m128i *) output, first);
+    _mm_storeu_si128((__m128i *) (output + 16), second);
+    return true;
+}
+
+static inline void mal_utf8_store_three_byte_units(byte *output, __m128i units) {
+    __m128i first = _mm_srli_epi32(units, 12);
+    __m128i second = _mm_slli_epi32(_mm_and_si128(units, _mm_set1_epi32(0xfc0)), 2);
+    __m128i third = _mm_slli_epi32(_mm_and_si128(units, _mm_set1_epi32(0x3f)), 16);
+    __m128i padded = _mm_or_si128(_mm_set1_epi32(0x8080e0),
+        _mm_or_si128(first, _mm_or_si128(second, third)));
+    // Pack away the high byte of each 32-bit lane and store exactly 12 bytes.
+    u64 low = (u64) _mm_cvtsi128_si64(padded);
+    u64 high = (u64) _mm_cvtsi128_si64(_mm_srli_si128(padded, 8));
+    const u64 low_mask = UINT64_C(0xffffff), high_mask = UINT64_C(0xffffff000000);
+    low = (low & low_mask) | ((low >> 8) & high_mask);
+    high = (high & low_mask) | ((high >> 8) & high_mask);
+    u64 first_bytes = low | (high << 48);
+    u32 last_bytes = (u32) (high >> 16);
+    memcpy(output, &first_bytes, sizeof(first_bytes));
+    memcpy(output + 8, &last_bytes, sizeof(last_bytes));
+}
+
+static inline bool mal_utf8_sse2_encode_ascii_block(const c16 *units, byte *output) {
+    __m128i input = _mm_loadu_si128((const __m128i *) units);
+    __m128i zero = _mm_setzero_si128();
+    if (_mm_movemask_epi8(_mm_cmpeq_epi16(_mm_srli_epi16(input, 7), zero)) != 0xffff)
+        return false;
+    _mm_storel_epi64((__m128i *) output, _mm_packus_epi16(input, zero));
+    return true;
+}
+
+static inline usize mal_utf8_encode_bmp_block(
+    const c16 *units, byte *output, usize capacity, u32 first
+) {
+    if (first < 0x80) return mal_utf8_sse2_encode_ascii_block(units, output) ? 8 : 0;
+    __m128i input = _mm_loadu_si128((const __m128i *) units);
+    __m128i zero = _mm_setzero_si128();
+    __m128i ascii = _mm_cmpeq_epi16(_mm_srli_epi16(input, 7), zero);
+    __m128i short_units = _mm_cmpeq_epi16(_mm_srli_epi16(input, 11), zero);
+    if (first < 0x800) {
+        if (capacity < 16 || _mm_movemask_epi8(ascii) != 0 ||
+            _mm_movemask_epi8(short_units) != 0xffff) return 0;
+        __m128i high = _mm_srli_epi16(input, 6);
+        __m128i low = _mm_slli_epi16(_mm_and_si128(input, _mm_set1_epi16(0x3f)), 8);
+        _mm_storeu_si128((__m128i *) output,
+            _mm_or_si128(_mm_or_si128(high, low), _mm_set1_epi16((i16) 0x80c0)));
+        return 16;
+    }
+    __m128i surrogate = _mm_cmpeq_epi16(_mm_srli_epi16(input, 11),
+        _mm_set1_epi16(0xd800 >> 11));
+    if (capacity < 24 || _mm_movemask_epi8(_mm_or_si128(short_units, surrogate)) != 0)
+        return 0;
+    mal_utf8_store_three_byte_units(output, _mm_unpacklo_epi16(input, zero));
+    mal_utf8_store_three_byte_units(output + 12, _mm_unpackhi_epi16(input, zero));
+    return 24;
+}
 #endif
 
 void mal_utf8_encode_into(
@@ -175,7 +258,7 @@ void mal_utf8_encode_into(
 ) {
     usize read = 0;
     usize written = 0;
-#if MAL_UTF8_NEON
+#if MAL_UTF8_NEON || MAL_UTF8_SSE2
     // Stop trying uniform blocks when a mixed run needs the scalar loop.
     while (output != nullptr && len - read >= 8 && capacity - written >= 8) {
         u32 first = units[read];
@@ -366,6 +449,30 @@ static usize mal_utf8_encode_latin1(
     usize read = mal_utf8_ascii_run_end(units, 0, available);
     usize written = read;
     if (output != nullptr && read > 0) mal_text_buffer_copy_bytes(output, units, read);
+#if MAL_UTF8_SSE2
+    while (output != nullptr && length - read >= 16 && capacity - written >= 16) {
+        __m128i input = _mm_loadu_si128((const __m128i *) (units + read));
+        int high_bits = _mm_movemask_epi8(input);
+        if (high_bits == 0) {
+            _mm_storeu_si128((__m128i *) (output + written), input);
+            read += 16;
+            written += 16;
+            continue;
+        }
+        if (capacity - written >= 32 && high_bits == 0xffff) {
+            __m128i first = _mm_or_si128(_mm_and_si128(_mm_srli_epi16(input, 6),
+                _mm_set1_epi8(3)), _mm_set1_epi8((i8) 0xc0));
+            __m128i second = _mm_or_si128(_mm_and_si128(input, _mm_set1_epi8(0x3f)),
+                _mm_set1_epi8((i8) 0x80));
+            _mm_storeu_si128((__m128i *) (output + written), _mm_unpacklo_epi8(first, second));
+            _mm_storeu_si128((__m128i *) (output + written + 16), _mm_unpackhi_epi8(first, second));
+            read += 16;
+            written += 32;
+            continue;
+        }
+        break;
+    }
+#endif
     while (read < length && written < capacity) {
 #if MAL_UTF8_NEON
         if (output != nullptr && length - read >= 16 && capacity - written >= 16) {

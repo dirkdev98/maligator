@@ -137,6 +137,61 @@ static bool utf8_blocks_keep_the_first_malformed_sequence(MalVm *vm) {
     return true;
 }
 
+static bool utf8_encode_stops_before_partial_scalars(MalVm *vm) {
+    const struct {
+        c16 units[2];
+        usize count;
+        u8 bytes[4];
+        usize width;
+    } cases[] = {
+        {{'x'}, 1, {'x'}, 1},
+        {{0xff}, 1, {0xc3, 0xbf}, 2},
+        {{0x7ff}, 1, {0xdf, 0xbf}, 2},
+        {{0xffff}, 1, {0xef, 0xbf, 0xbf}, 3},
+        {{0xdbff, 0xdfff}, 2, {0xf4, 0x8f, 0xbf, 0xbf}, 4},
+    };
+    constexpr usize repeat = 17;
+    for (usize variant = 0; variant < countof(cases); variant++) {
+        c16 units[repeat * 2 + 1];
+        for (usize i = 0; i < repeat; i++) {
+            memcpy(units + i * cases[variant].count, cases[variant].units,
+                cases[variant].count * sizeof(c16));
+        }
+        usize length = repeat * cases[variant].count;
+        units[length] = 0xd800;
+        MalString *string = mal_string_new_copy(&vm->heap, units, length);
+        MalValue root = mal_value_from_string(string);
+        MalRootSpan span;
+        mal_gc_root(&span, &root, 1);
+        usize bytes = repeat * cases[variant].width;
+        for (usize capacity = 0; capacity <= bytes + 3; capacity++) {
+            for (usize input = 0; input < 2; input++) {
+                byte output[repeat * 4 + 4];
+                memset(output, '!', sizeof(output));
+                usize read, written;
+                if (input == 0) {
+                    mal_string_utf8_encode_into(mal_value_to_string(root), output, capacity,
+                        &read, &written);
+                } else {
+                    mal_utf8_encode_into(units, length + 1, output, capacity, &read, &written);
+                }
+                usize scalars = capacity / cases[variant].width;
+                if (scalars > repeat) scalars = repeat;
+                bool replaced = input == 1 && capacity == bytes + 3;
+                usize expected = scalars * cases[variant].width;
+                CHECK(read == scalars * cases[variant].count + replaced);
+                CHECK(written == expected + 3 * replaced);
+                for (usize i = 0; i < expected; i++)
+                    CHECK((u8) output[i] == cases[variant].bytes[i % cases[variant].width]);
+                if (replaced) CHECK(memcmp(output + expected, "\xef\xbf\xbd", 3) == 0);
+                CHECK(output[written] == '!');
+            }
+        }
+        mal_gc_unroot(&span);
+    }
+    return true;
+}
+
 static bool buffer_accepts_large_decoded_units(MalVm *vm) {
     MalValue encoding = mal_value_from_string(
         mal_string_new_ascii(&vm->heap, (const byte *) "utf8", 4));
@@ -309,6 +364,7 @@ int main(void) {
     mal_vm_init(&vm, &mal_runtime_image);
     bool passed = compact_decode_preserves_code_units_and_failures(&vm)
         && utf8_blocks_keep_the_first_malformed_sequence(&vm)
+        && utf8_encode_stops_before_partial_scalars(&vm)
         && buffer_accepts_large_decoded_units(&vm)
         && rejects_unrepresentable_outputs_before_materialization(&vm)
         && adopted_utf8_storage_matches_output(&vm)
