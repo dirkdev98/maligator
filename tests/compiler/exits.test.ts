@@ -24,7 +24,7 @@ import type * as effects from "../../src/compiler/effects.ts";
 import { exitOf, exitRead } from "../../src/compiler/exits.ts";
 import type { Taker } from "../../src/compiler/exits.ts";
 import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
-import { resolveSpecifier } from "../../src/compiler/graph.ts";
+import { ENTRY_LAUNCHER, resolveSpecifier } from "../../src/compiler/graph.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { Signature } from "../../src/compiler/ir.ts";
 import { LIMITS } from "../../src/compiler/limits.ts";
@@ -645,7 +645,9 @@ describe.each(["arm64", "x86-64"] as const)(
 				for (const [name, { object, symbol, signature }] of functions) {
 					let calls: ReadonlyArray<string> = [];
 					const walk = () => {
-						calls = walkExits(arch, object, preciseRoots).map((call) => call.symbol);
+						calls = walkExits(arch, object, preciseRoots, name === ENTRY_LAUNCHER).map(
+							(call) => call.symbol,
+						);
 					};
 					expect(walk, name).not.toThrow();
 					for (const callee of calls) {

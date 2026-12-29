@@ -6,23 +6,13 @@ import {
 	DEFINITION_SEGMENT,
 	DefinitionFlag,
 	DefinitionField,
-	FrameRecord,
-	FRAMES_SYMBOL,
+	FRAME_RECORD_SIZE,
 	MAX_SHAPED_FIELDS,
 	SITE_SECTION,
 	SITE_SEGMENT,
 	SITE_SYMBOL,
 } from "./abi.ts";
-import {
-	decodeLocalBranch,
-	FP,
-	isAddImm,
-	isAdrp,
-	isBl,
-	RET,
-	stur,
-	ZR,
-} from "./arm64/assembler.ts";
+import { decodeLocalBranch, isAddImm, isAdrp, isBl, RET } from "./arm64/assembler.ts";
 import { forEachRelocation, readMachO, relocationsOf, RelocationType } from "./macho.ts";
 import { verifyPositions } from "./positions.ts";
 import { HELPER_SYMBOLS } from "./runtime-operations.ts";
@@ -45,6 +35,7 @@ export interface ObjectExpectation {
 	/** The definition rows among `references`: data, which no code calls. */
 	readonly referencedRows?: ReadonlySet<string>;
 	readonly frameSize: number;
+	readonly frameRecordSize?: number;
 }
 
 const STP_FRAME = 0xa9bf7bfd; // stp x29, x30, [sp, #-16]!
@@ -52,7 +43,6 @@ const MOV_FP = 0x910003fd; // mov x29, sp
 const MOV_SP_FP = 0x910003bf; // mov sp, x29
 const LDP_FRAME = 0xa8c17bfd; // ldp x29, x30, [sp], #16
 const PROBE = 0xf90003ff; // str xzr, [sp]
-const CLEAR_RECORD = stur(ZR, FP, FrameRecord.descriptor);
 const SCRATCH_BASE = 17;
 const littleEndian = new Uint8Array(Uint32Array.of(1).buffer)[0] === 1;
 const instructionClass = {
@@ -132,7 +122,6 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 			} else fail(`unexpected defined symbol ${symbol.name}`);
 		} else if (
 			!HELPER_SYMBOLS.has(symbol.name) &&
-			symbol.name !== FRAMES_SYMBOL &&
 			!expected.references.has(symbol.name)
 		) {
 			fail(`unresolvable reference to ${symbol.name}`);
@@ -155,6 +144,7 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 		positionCount,
 		expected.frameSize,
 		fail,
+		expected.frameRecordSize,
 	);
 	const word = (offset: number) => view.getUint32(text!.offset + offset, true);
 
@@ -170,7 +160,6 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 		if (
 			type === RelocationType.branch26 &&
 			(symbol === SITE_SYMBOL ||
-				symbol === FRAMES_SYMBOL ||
 				symbol === expected.definition ||
 				expected.referencedRows?.has(symbol) === true)
 		)
@@ -243,6 +232,7 @@ export function verifyArm64Text(
 	positionCount: number,
 	frameSize: number,
 	fail: (message: string) => never,
+	frameRecordSize = FRAME_RECORD_SIZE,
 ): void {
 	if (size % 4 !== 0 || size <= 0 || positionCount < 0)
 		fail(`code size ${size} with ${positionCount} positions`);
@@ -277,7 +267,7 @@ export function verifyArm64Text(
 	if (frame !== frameSize)
 		fail(`prologue reserves ${frame} bytes, expected ${frameSize}`);
 	if (frame % 16 !== 0) fail(`frame size ${frame} breaks 16-byte stack alignment`);
-	verifyInstructions(view, textOffset, size, offset, size, frame, fail);
+	verifyInstructions(view, textOffset, size, offset, size, frame, fail, frameRecordSize);
 }
 
 /**
@@ -339,20 +329,6 @@ export function verifyDefinitionRow(
 		fail("definition row origin");
 }
 
-/** A load of a saved register from the frame, directly or through x17. */
-function isRestore(instruction: number): boolean {
-	const load =
-		(instruction & 0xbfc00000) >>> 0 === 0xb9400000 ||
-		(instruction & 0xffc00000) >>> 0 === 0xfd400000;
-	const base = (instruction >>> 5) & 0x1f;
-	return (
-		(load && (base === 31 || base === SCRATCH_BASE)) ||
-		// A pair of saved registers.
-		(instruction & 0xffc003e0) >>> 0 === 0xa94003e0 ||
-		(instruction & 0xffc003ff) >>> 0 === (0x914003f1 & 0xffc003ff) >>> 0
-	);
-}
-
 /**
  * The bytes from the frame pointer that a load or store based on it reaches, for
  * the forms that keep the frame pointer, or undefined for any other form.
@@ -381,6 +357,7 @@ function verifyInstructions(
 	end: number,
 	frame: number,
 	fail: (message: string) => never,
+	frameRecordSize = 0,
 ): void {
 	const code = wordsOf(view, textOffset, size);
 	// A body that several places of the function enter by a local call has one return, the
@@ -398,7 +375,7 @@ function verifyInstructions(
 		// the saved frame pointer and return address above it out of reach.
 		if (((instruction >>> 25) & 5) === 4 && ((instruction >>> 5) & 0x1f) === 29) {
 			const access = framePointerAccess(instruction);
-			if (!access || access[0] < FrameRecord.descriptor || access[1] > 0)
+			if (!access || access[0] < -frameRecordSize || access[1] > 0)
 				fail(`frame pointer access at ${offset} outside the frame record`);
 			continue;
 		}
@@ -472,15 +449,6 @@ function verifyInstructions(
 				lastReturn = offset;
 				if (offset < 8 || code[index - 1] !== LDP_FRAME || code[index - 2] !== MOV_SP_FP)
 					fail(`return at ${offset} without the epilogue`);
-				// Past the prologue a frame record exists, and a stale one could later pass
-				// for a C frame at the same address. The epilogue clears it, then restores
-				// the saved registers.
-				if (frame > 0) {
-					let back = index - 3;
-					while (back >= start / 4 && isRestore(code[back]!)) back--;
-					if (back < start / 4 || code[back] !== CLEAR_RECORD)
-						fail(`return at ${offset} leaves its frame record`);
-				}
 				break;
 			case instructionClass.addSub:
 				// Moving SP would invalidate subsequent frame bounds checks.

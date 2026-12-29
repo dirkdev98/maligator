@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { definitionSymbol, FrameRecord, NAME_SIZE } from "../../src/compiler/abi.ts";
+import { definitionSymbol, NAME_SIZE } from "../../src/compiler/abi.ts";
 import type { AnalyzedModule } from "../../src/compiler/analyzed-module.ts";
 import {
 	decodeBranch26,
@@ -10,8 +10,6 @@ import {
 	RET,
 	SP,
 	stpPre,
-	stur,
-	ZR,
 } from "../../src/compiler/arm64/assembler.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
 import type { EmittedFamily } from "../../src/compiler/compile.ts";
@@ -544,28 +542,6 @@ console.log(preserve({ name: "plum" }, () => {}))`,
 		expect(check).not.toThrow();
 		damage(words, call);
 		expect(check).toThrow(message);
-	});
-
-	test("a return that leaves its frame record for a later stack walk is rejected", () => {
-		const family = compile(pair("a + c")).emit("pair.js", "pair");
-		const object = family.object.slice();
-		const text = readMachO(object).sections[0]!;
-		const view = new DataView(object.buffer, object.byteOffset, object.byteLength);
-		const clear = stur(ZR, FP, FrameRecord.descriptor);
-		let offset = 0;
-		while (offset < text.size && view.getUint32(text.offset + offset, true) !== clear)
-			offset += 4;
-		expect(offset).toBeLessThan(text.size);
-		const NOP = 0xd503201f;
-		view.setUint32(text.offset + offset, NOP, true);
-		expect(() =>
-			verifyObject(object, {
-				symbol: family.symbol,
-				definition: definitionSymbol(family.symbol),
-				references: new Set(family.references),
-				frameSize: family.frameSize,
-			}),
-		).toThrow(/return at \d+ leaves its frame record/);
 	});
 
 	test("a product links only when every reference resolves to one definition", () => {

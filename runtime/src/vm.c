@@ -425,6 +425,11 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->property_stub = nullptr;
     vm->inherited_property_stub = nullptr;
     vm->builtin_missing_rows = nullptr;
+    vm->native_unreserved_frame = 0;
+#if MAL_NATIVE_FRAME_WALK
+    vm->native_code_ranges = nullptr;
+    vm->native_code_bounds = nullptr;
+#endif
     vm->launch = (MalHostLaunchContext) {0};
     vm->iterator_result_shape = nullptr;
     vm->read_result_shape = nullptr;
@@ -1751,16 +1756,6 @@ __attribute__((cold, noinline)) bool mal_vm_enter_compiled_limit(MalVm *vm) {
     return mal_vm_leave_compiled_limit(vm);
 }
 
-#if MAL_NATIVE_FRAME_WALK
-__attribute__((cold, noinline)) bool mal_vm_enter_compiled_frame_limit(
-    MalVm *vm, const MalNativeFrame *record
-) {
-    // An opaque use, so interprocedural optimization cannot mark the record unescaped.
-    __asm__ volatile("" : : "r"(record) : "memory");
-    return mal_vm_enter_compiled_limit(vm);
-}
-#endif
-
 static MalStackTrace *mal_vm_stack_trace_new(MalVm *vm, usize frame_capacity) {
     usize frame_bytes;
     usize bytes;
@@ -1843,13 +1838,13 @@ typedef struct MalWalkedFrame {
  * own too, so the record has to be in its place: a search through a frame would also
  * find a descriptor and a frame pointer that an earlier walk left side by side there.
  */
-static __attribute__((no_sanitize("address", "thread"))) const MalNativeFrame *mal_compiled_frame_record(
+static __attribute__((no_sanitize("address", "thread"))) const MalExecutorFrameRecord *mal_compiled_frame_record(
     uptr frame, uptr caller
 ) {
     for (usize index = 0; index < g_compiled_frame_count; index++) {
         const MalCompiledFrameDesc *desc = &g_compiled_frames[index];
         const i32 offset = __atomic_load_n(&desc->record_offset, __ATOMIC_RELAXED);
-        const MalNativeFrame *record = (const MalNativeFrame *) (caller + (uptr) (intptr_t) offset);
+        const MalExecutorFrameRecord *record = (const MalExecutorFrameRecord *) (caller + (uptr) (intptr_t) offset);
         if (offset != 0 && (uptr) record > frame && record->frame == caller &&
             ((uptr) record->desc & ~MAL_NATIVE_CONSTRUCTOR_FRAME) == (uptr) desc) return record;
     }
@@ -1862,11 +1857,21 @@ typedef struct MalCompiledFrameWalk {
     /** The frame whose caller the walk examines next; zero before the first chunk. */
     uptr frame;
     uptr top;
+    const MalRuntimeImage *image;
+    const MalNativeCodeRanges *code_ranges;
+    uptr unreserved;
     bool ended;
 } MalCompiledFrameWalk;
 
-static MalCompiledFrameWalk mal_compiled_frame_walk_start(const MalVm *vm) {
-    return (MalCompiledFrameWalk) {.top = mal_vm_running_stack_top(vm)};
+static MalCompiledFrameWalk mal_compiled_frame_walk_start(MalVm *vm) {
+    if (vm->native_code_bounds == nullptr && vm->native_code_ranges != nullptr)
+        vm->native_code_bounds = vm->native_code_ranges();
+    return (MalCompiledFrameWalk) {
+        .top = mal_vm_running_stack_top(vm),
+        .image = vm->runtime_image,
+        .code_ranges = vm->native_code_bounds,
+        .unreserved = vm->native_unreserved_frame,
+    };
 }
 
 /* The next compiled frames outwards, at most `capacity`. The walk ends at the first
@@ -1879,18 +1884,54 @@ static __attribute__((noinline, no_sanitize("address", "thread"))) usize mal_vm_
     if (walk->ended) return 0;
     uptr frame = walk->frame != 0 ? walk->frame : (uptr) __builtin_frame_address(0);
     usize count = 0;
+    const uptr top = walk->top;
+    const uptr unreserved = walk->unreserved;
+    const MalNativeCodeRanges *ranges = walk->code_ranges;
+    const MalFunction *functions = ranges != nullptr ? walk->image->functions : nullptr;
+    const u32 function_count = ranges != nullptr ? (u32) walk->image->function_count : 0;
+    const MalNativeCodeRange program_code = ranges != nullptr ? ranges->program : (MalNativeCodeRange) {0};
+#if MAL_REALMS
+    const MalNativeCodeRange component_code = ranges != nullptr ? ranges->component : (MalNativeCodeRange) {0};
+#endif
     pthread_once(&g_compiled_frames_once, mal_compiled_frames_load);
     while (count < capacity) {
         const uptr *link = (const uptr *) frame;
         uptr caller = link[0];
-        if (caller <= frame || caller >= walk->top || (caller & (sizeof(uptr) - 1)) != 0) {
+        if (caller <= frame || caller >= top || (caller & (sizeof(uptr) - 1)) != 0) {
             walk->ended = true;
             break;
         }
-        const MalNativeFrame *record = mal_compiled_frame_record(frame, caller);
+        const uptr pc = link[1];
+        const bool program = pc - program_code.start < program_code.size;
+#if MAL_REALMS
+        const bool component = pc - component_code.start < component_code.size;
+#else
+        const bool component = false;
+#endif
+        if ((program || component) && caller != unreserved && caller - frame >= 2 * sizeof(uptr)) {
+            const MalNativeFrame *payload = (const MalNativeFrame *) caller - 1;
+            const i32 function = payload->function_index;
+            const u32 index = function < 0 ? 0u - (u32) function : (u32) function;
+            if (index < function_count) {
+                const MalFunction *code = &functions[index];
+                if (code->consecutive_positions && pc - (uptr) code->compiled < code->native_code_size) {
+                    const i32 position = payload->position_entry;
+                    const MalNativeAliasFrame *alias = (const MalNativeAliasFrame *) caller - 1;
+                    const i32 reported = position < 0 ? -1 : (function < 0 ? alias->reported : function);
+                    out[count++] = (MalWalkedFrame) {
+                        .row = {.function_index = reported, .position_entry = position},
+                        .constructor = code->is_class_constructor ||
+                            mal_vm_returns_to_construct(((const uptr *) caller)[1]),
+                    };
+                    frame = caller;
+                    continue;
+                }
+            }
+        }
+        const MalExecutorFrameRecord *record = mal_compiled_frame_record(frame, caller);
         if (record != nullptr) {
             out[count++] = (MalWalkedFrame) {
-                .row = {.function_index = record->function_index, .position_entry = record->position_entry},
+                .row = record->row,
                 .constructor = ((uptr) record->desc & MAL_NATIVE_CONSTRUCTOR_FRAME) != 0 ||
                     mal_vm_returns_to_construct(((const uptr *) caller)[1]),
             };

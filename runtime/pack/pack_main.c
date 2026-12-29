@@ -256,12 +256,17 @@ static_assert(sizeof(MalPocFrameDescriptor) == sizeof(MalCompiledFrameDesc), "ma
 static_assert(
     offsetof(MalPocFrameDescriptor, record_offset) == offsetof(MalCompiledFrameDesc, record_offset),
     "mal_poc.h descriptor record offset");
-static_assert(sizeof(MalPocFrame) == sizeof(MalNativeFrame), "mal_poc.h frame record size");
-static_assert(offsetof(MalPocFrame, descriptor) == offsetof(MalNativeFrame, desc), "mal_poc.h record descriptor");
-static_assert(offsetof(MalPocFrame, frame) == offsetof(MalNativeFrame, frame), "mal_poc.h record frame");
-static_assert(offsetof(MalPocFrame, function) == offsetof(MalNativeFrame, function_index), "mal_poc.h record function");
+static_assert(sizeof(MalPocFrame) == sizeof(MalExecutorFrameRecord), "mal_poc.h frame record size");
+static_assert(offsetof(MalPocFrame, descriptor) == offsetof(MalExecutorFrameRecord, desc), "mal_poc.h record descriptor");
+static_assert(offsetof(MalPocFrame, frame) == offsetof(MalExecutorFrameRecord, frame), "mal_poc.h record frame");
+static_assert(offsetof(MalPocFrame, function) == offsetof(MalExecutorFrameRecord, row.function_index), "mal_poc.h record function");
 static_assert(
-    offsetof(MalPocFrame, position) == offsetof(MalNativeFrame, position_entry), "mal_poc.h record position");
+    offsetof(MalPocFrame, position) == offsetof(MalExecutorFrameRecord, row.position_entry), "mal_poc.h record position");
+static_assert(sizeof(MalPocFrameRecord) == sizeof(MalNativeFrame), "mal_poc.h native frame record size");
+static_assert(offsetof(MalPocFrameRecord, function) == offsetof(MalNativeFrame, function_index), "mal_poc.h native frame function");
+static_assert(offsetof(MalPocFrameRecord, position) == offsetof(MalNativeFrame, position_entry), "mal_poc.h native frame position");
+static_assert(sizeof(MalPocAliasFrameRecord) == sizeof(MalNativeAliasFrame), "mal_poc.h alias frame record size");
+static_assert(offsetof(MalPocAliasFrameRecord, reported) == offsetof(MalNativeAliasFrame, reported), "mal_poc.h alias frame function");
 static_assert(sizeof(((MalPocSite *) nullptr)->cache) == sizeof(MalInlineCache), "mal_poc.h site cache size");
 static_assert(_Alignof(MalInlineCache) <= _Alignof(uint64_t), "mal_poc.h site cache alignment");
 static_assert(MAL_POC_SITE_CONSTANT_OFFSET == offsetof(MalPocSite, constant), "mal_poc.h site constant");
@@ -298,10 +303,6 @@ const MalOperationClaim *mal_poc_operation_claim(MalPocAssertionPath path, int32
 }
 #endif
 
-
-__attribute__((used, section(MAL_POC_FRAMES_SECTION))) MalPocFrameDescriptor mal_poc_frames = {
-    .record_offset = -(int32_t) sizeof(MalPocFrame),
-};
 
 /*
  * The source root of a program linked without one: empty, so files stay relative.
@@ -458,6 +459,41 @@ static bool mal_poc_launched_row(i32 function) {
     return function > linked_row_count &&
         (function <= program_row_count || function > definition_row_count);
 }
+#if MAL_NATIVE_FRAME_WALK
+/*
+ * Native code belongs to its linked definition. Bounding the program and the
+ * component separately keeps the common C frames out of the definition walk.
+ */
+static MalNativeCodeRange mal_poc_frame_range(const byte *start, const byte *end) {
+    uptr low = UINTPTR_MAX;
+    uptr high = 0;
+    MalPocDefinition *row = (MalPocDefinition *) start;
+    while (row != nullptr && (const byte *) row < end) {
+        uptr first = (uptr) row->entry;
+        uptr past = first + (uptr) row->positions;
+        if (first < low) low = first;
+        if (past > high) high = past;
+        row = mal_poc_next_definition(row, end);
+    }
+    return high > low ? (MalNativeCodeRange) {.start = low, .size = high - low} : (MalNativeCodeRange) {0};
+}
+
+static MalNativeCodeRanges native_ranges;
+
+static void mal_poc_load_frame_ranges(void) {
+    native_ranges.program = mal_poc_frame_range(mal_poc_definitions_start, mal_poc_definitions_end);
+#if MAL_REALMS
+    native_ranges.component = mal_poc_frame_range(mal_poc_component.definitions_start, mal_poc_component.definitions_end);
+#endif
+}
+
+static const MalNativeCodeRanges *mal_poc_native_code_ranges(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    if (pthread_once(&once, mal_poc_load_frame_ranges) != 0) abort();
+    return &native_ranges;
+}
+#endif
+
 static i32 *commonjs_ids;
 static MalPocDefinitionLayout program_layout;
 static i32 *name_rows;
@@ -659,6 +695,7 @@ static MalFunction mal_poc_function_of(const MalPocDefinition *row, bool launche
         .takes_register_arguments = !launched,
         .ignores_further_arguments = (row->flags & MAL_POC_DEFINITION_READS_REGISTERS_ALONE) != 0,
         .consecutive_positions = true,
+        .native_code_size = launched ? 0 : (u32) row->positions,
         .numbers = row->numbers != nullptr ? (MalNumbersFunction) row->numbers->entry : nullptr,
     };
 }
@@ -1211,6 +1248,9 @@ static void mal_poc_initialize_isolate(MalVm *vm) {
     state->prepared_instances = MAL_VALUE_UNDEFINED;
 #endif
     vm->compiled_state = state->blocks;
+#if MAL_NATIVE_FRAME_WALK
+    vm->native_code_ranges = mal_poc_native_code_ranges;
+#endif
     mal_gc_register_root_source(mal_poc_mark_isolate_state, nullptr);
     if (!mal_vm_register_runtime_cleanup(vm, mal_poc_isolate_cleanup)) abort();
 }
@@ -3230,9 +3270,12 @@ MalValue mal_poc_leave_fields(MalVm *vm, MalValue result, MalValue *fields, int3
     return MAL_OPERATION_RESULT(result);
 }
 
-void mal_poc_stack_overflow(MalVm *vm) {
+void mal_poc_stack_overflow(MalVm *vm, uintptr_t unreserved_frame) {
     MAL_POC_HELPER_SCOPE(vm, stackOverflow);
+    const uptr previous = vm->native_unreserved_frame;
+    if (unreserved_frame != 0) vm->native_unreserved_frame = unreserved_frame;
     mal_vm_throw_stack_overflow(vm);
+    vm->native_unreserved_frame = previous;
 }
 
 /** Aborts on an allocation failure of an operation that reports no exception. */

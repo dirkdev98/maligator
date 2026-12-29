@@ -1534,7 +1534,7 @@ static __attribute__((noinline, no_sanitize("address"))) MalValue run(
     __atomic_store_n(&run_frames.record_offset, (int32_t) ((uintptr_t) &record - record.frame), __ATOMIC_RELAXED);
     MalValue result = MAL_POC_UNDEFINED;
     if (limit != 0 && (sp < frame || sp - frame < limit))
-        mal_poc_stack_overflow(vm);
+        mal_poc_stack_overflow(vm, 0);
     else {
         const bool poll_entry = sp - frame < entry_stack_limit(vm);
         // `execute` names the live values of each operation that can collect before it runs.

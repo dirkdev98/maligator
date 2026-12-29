@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 152;
+export const PACK_ABI_VERSION = 153;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -858,30 +858,24 @@ export interface SourceOrigin {
 }
 
 /**
- * `MalPocFrame`: every compiled function keeps this record directly below its frame
- * pointer while it runs, so the runtime's stack walk names its frames. It holds the
- * pack's frame descriptor, the frame pointer, the function index from the family's
- * definition row and one more than the position table row of the call in progress,
- * zero for none. A function clears the descriptor before it returns, so no record
- * outlives its activation where a C frame could later find it.
+ * `MalPocFrameRecord` lies directly below the frame pointer. The saved return address
+ * authenticates the activation before the walk uses the function and position below it.
  */
-export const FRAME_RECORD_SIZE = 24;
+export const FRAME_RECORD_SIZE = 8;
 export const FrameRecord = {
-	descriptor: -24,
-	frame: -16,
 	function: -8,
 	position: -4,
 } as const;
-/**
- * The function index of a record whose frame shows in no stack trace: the entry
- * launcher's, since Node's traces stop at the entry body too.
- */
+/** A private entry reports its public function from one extra word. */
+export const FRAME_ALIAS_RECORD_SIZE = 12;
+export const FrameAliasRecord = {
+	reported: -12,
+} as const;
+/** A position that leaves this frame out of the walk. */
 export const HIDDEN_FRAME = -1;
-/** Low bit of the aligned frame descriptor in the record of a class constructor. */
+/** Tags a portable executor record when its invocation constructs the receiver. */
 export const CONSTRUCTOR_FRAME = 1;
 
-/** `mal_poc_frames`, the descriptor every record names. */
-export const FRAMES_SYMBOL = "_mal_poc_frames";
 /**
  * `mal_poc_source_root`: the file URL of the package root with a trailing slash,
  * NUL-terminated, which a link defines in an object of its own. The pack prefixes it

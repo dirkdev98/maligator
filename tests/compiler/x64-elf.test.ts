@@ -5,8 +5,6 @@ import {
 	DEFINITION_HEADER_SIZE,
 	DefinitionField,
 	ELF_DEFINITION_SECTION,
-	FrameRecord,
-	FRAMES_SYMBOL,
 	HELPERS,
 	KEEP_DOUBLE,
 	KEEP_GENERAL,
@@ -47,7 +45,6 @@ import { CALLEE_SAVED, walkPaths } from "./x64-walk.ts";
 const elfName = (machO: string) => machO.replace(/^_/, "");
 const HELPER_NAMES = new Set([...HELPER_SYMBOLS].map(elfName));
 const SITES = elfName(SITE_SYMBOL);
-const FRAMES = elfName(FRAMES_SYMBOL);
 const DEFINITION_SECTION = "mal_poc_defs";
 
 function fixture(directory: string): Record<string, string> {
@@ -546,7 +543,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		expect(either.filter(([, symbol]) => symbol!.includes("measure"))).toEqual([]);
 	});
 
-	test("a site table, definition row or frame descriptor address is a PC32 relocation on a RIP-relative LEA", () => {
+	test("a site table or definition row is addressed through a PC32 relocation", () => {
 		const problems: Array<string> = [];
 		for (const entry of compiled) {
 			const definitions = new Set(
@@ -561,11 +558,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 					instruction?.mnemonic !== "lea" ||
 					instruction.operands[1] !== "[rip]" ||
 					nextOffset(entry.read, instruction) - 4 !== relocation.offset ||
-					!(
-						relocation.symbol === SITES ||
-						relocation.symbol === FRAMES ||
-						definitions.has(relocation.symbol)
-					)
+					!(relocation.symbol === SITES || definitions.has(relocation.symbol))
 				)
 					problems.push(
 						`${entry.family.symbol}: ${JSON.stringify(relocation)} on ${JSON.stringify(instruction)}`,
@@ -814,7 +807,6 @@ const FUNCTION = {
 	read: (asm) => asm.loadAt(64, RAX, RSP, 32),
 	write: (asm) => asm.storeAt(64, RSP, 32, RAX),
 	register: (asm) => asm.mov(64, RAX, RCX),
-	clear: (asm) => asm.storeImmAt(64, RBP, FrameRecord.descriptor, 0),
 	restoreVm: (asm) => asm.loadAt(64, RBX, RSP, 16),
 	restoreValue: (asm) => asm.loadAt(64, R12, RSP, 24),
 	leave: (asm) => asm.leave(),
@@ -826,7 +818,7 @@ const FUNCTION = {
 	test: (asm) => asm.aluImm("cmp", 32, RAX, 1),
 	keep: (asm, to) => asm.jcc(Cc.ne, to("sharedReturn")),
 	drop: (asm) => asm.aluImm("add", 64, RSP, 8),
-	out: (asm, to) => asm.jmp(to("clear")),
+	out: (asm, to) => asm.jmp(to("restoreVm")),
 	sharedReturn: (asm) => asm.ret(),
 } satisfies Record<string, Step>;
 type FunctionStep = keyof typeof FUNCTION;
@@ -1341,7 +1333,7 @@ test.each<
 	],
 	[
 		"a register saved in the frame record",
-		{ saveValue: (asm) => asm.storeAt(64, RSP, 40, R12) },
+		{ saveValue: (asm) => asm.storeAt(64, RSP, 56, R12) },
 		"callee-saved register 12 written",
 	],
 	[
@@ -1378,18 +1370,8 @@ test.each<
 	],
 	[
 		"a call in an epilogue",
-		{ clear: and("clear", (asm) => asm.call("callee")) },
+		{ restoreVm: and("restoreVm", (asm) => asm.call("callee")) },
 		"more than restore registers",
-	],
-	[
-		"a frame record that stays, without registers to restore",
-		{ clear: nothing, restoreVm: nothing, restoreValue: nothing },
-		"leaves its frame record",
-	],
-	[
-		"a frame record that is written instead of cleared",
-		{ clear: (asm) => asm.storeImmAt(64, RBP, FrameRecord.descriptor, 1) },
-		"rbx written",
 	],
 	["a frame left without a return", { ret: nothing }, "does not return"],
 	[
@@ -1454,7 +1436,7 @@ test.each<
 		"reaches 0 of a 64-byte frame",
 	],
 	[
-		"a branch into an epilogue",
+		"a branch that skips a register restore",
 		{ branch: (asm, to) => asm.jmp(to("restoreValue")) },
 		"enters a sequence",
 	],
@@ -1475,7 +1457,7 @@ test.each<
 	],
 	[
 		"a branch out of a shared body that keeps its return address",
-		{ keep: (asm, to) => asm.jcc(Cc.ne, to("clear")) },
+		{ keep: (asm, to) => asm.jcc(Cc.ne, to("restoreVm")) },
 		"to another part of the function",
 	],
 	[
@@ -1528,7 +1510,7 @@ test.each<
 		{ test: writeValue },
 		"callee-saved register 12 written",
 	],
-	["an epilogue in a shared body", { test: FUNCTION.clear }, "inside a shared body"],
+	["an epilogue in a shared body", { test: FUNCTION.leave }, "inside a shared body"],
 	[
 		"code that runs into its position table",
 		{ sharedReturn: and("sharedReturn", FUNCTION.register) },

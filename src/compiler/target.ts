@@ -9,6 +9,7 @@ export interface MachineFunction<Relocation = unknown> {
 	readonly positionCount: number;
 	readonly relocations: ReadonlyArray<Relocation>;
 	readonly frameSize: number;
+	readonly frameRecordSize: number;
 	/**
 	 * The family's site section, addressed through `SITE_SYMBOL`: its names and object
 	 * literal rows, which nothing writes at run time. Empty when the family names

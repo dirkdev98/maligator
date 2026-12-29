@@ -16,6 +16,7 @@ import {
 	isBl,
 	ldrb,
 	movSp,
+	movnW,
 	movzW,
 	RET,
 	SP,
@@ -106,7 +107,7 @@ function arm64Code(object: Uint8Array): Code {
 	const storePosition = sturW(ARM64.scratch, FP, FrameRecord.position);
 	const storeNone = sturW(ZR, FP, FrameRecord.position);
 	const storePassed = sturW(ARM64.passed, FP, FrameRecord.position);
-	const hide = sturW(ARM64.scratch, FP, FrameRecord.function);
+	const hidden = movnW(ARM64.scratch, 0);
 	const unwind = movSp(SP, FP);
 	const undefinedResult = constant(0, Value.undefined);
 	/** What a MOVZ of a small number into w<to> puts there. */
@@ -127,9 +128,13 @@ function arm64Code(object: Uint8Array): Code {
 			// Leaving restores the previous frame from memory, entering takes an address.
 			if (word === setHead)
 				return { roots: isAddImm(words[at - 1]!) ? "publish" : "withdraw" };
-			if (word === storePosition) return { names: small(words[at - 1]!, ARM64.scratch) };
+			if (word === storePosition) {
+				const previous = words[at - 1]!;
+				return {
+					names: previous === hidden ? HIDDEN_FRAME : small(previous, ARM64.scratch),
+				};
+			}
 			if (word === storeNone) return { names: 0 };
-			if (word === hide) return { names: HIDDEN_FRAME };
 			if (word === storePassed) return { names: "passed" };
 			const passes = small(word, ARM64.passed);
 			if (passes !== undefined) return { passes };
@@ -203,7 +208,6 @@ function x64Code(object: Uint8Array): Code {
 	const head = `qword ptr [rbx + 0x${VM_ROOT_FRAME_HEAD_OFFSET.toString(16)}]`;
 	const inRecord = (field: number) => `dword ptr [rbp - 0x${(-field).toString(16)}]`;
 	const position = inRecord(FrameRecord.position);
-	const shown = inRecord(FrameRecord.function);
 	// The prologue names the position of the function itself.
 	const entry = instructions.find(({ operands }) => operands[0] === position);
 	const after = (at: number) => instructions[places.get(at)! + 1]?.offset ?? -1;
@@ -227,11 +231,14 @@ function x64Code(object: Uint8Array): Code {
 					roots: instructions[index - 1]!.mnemonic === "lea" ? "publish" : "withdraw",
 				};
 			if (operands[0] === position && instruction !== entry)
-				return { names: small(operands[1]) ?? "passed" };
+				return {
+					names:
+						Number(operands[1]) === HIDDEN_FRAME >>> 0
+							? HIDDEN_FRAME
+							: (small(operands[1]) ?? "passed"),
+				};
 			if (mnemonic === "mov" && operands[0] === "ecx" && small(operands[1]) !== undefined)
 				return { passes: small(operands[1])! };
-			if (operands[0] === shown && Number(operands[1]) === HIDDEN_FRAME >>> 0)
-				return { names: HIDDEN_FRAME };
 			if (testsCompletion(instructions, index)) return { tests: "exception" };
 			if (mnemonic === "test" && operands[0] === "al") return { tests: "flag" };
 			if (mnemonic === "call") {
@@ -318,6 +325,7 @@ export function walkExits(
 	arch: "arm64" | "x86-64",
 	object: Uint8Array,
 	preciseRoots: boolean,
+	launcher = false,
 ): ReadonlyArray<WalkedCall> {
 	const code = arch === "arm64" ? arm64Code(object) : x64Code(object);
 	const steps = new Map<number, Step>();
@@ -355,7 +363,7 @@ export function walkExits(
 		pending: undefined,
 		returnsTo: undefined,
 		jumpedFrom: undefined,
-		position: undefined,
+		position: launcher ? HIDDEN_FRAME : undefined,
 		passed: undefined,
 		isCleared: false,
 	});
@@ -412,7 +420,7 @@ export function walkExits(
 				exit.answer === "none"
 					? undefined
 					: { call: symbol, known: exit.answer === "leave" ? "thrown" : "unknown" };
-			position = undefined;
+			position = launcher ? HIDDEN_FRAME : undefined;
 		}
 		if (step.tests === "exception") {
 			if (pending?.known !== "unknown" || (answer !== "test" && answer !== "terminated"))

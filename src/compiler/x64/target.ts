@@ -77,6 +77,7 @@ export const x64Elf: Target<X64Relocation> = {
 			references: new Set([...references, symbol]),
 			referencedRows,
 			frameSize: code.frameSize,
+			frameRecordSize: code.frameRecordSize,
 		});
 	},
 };

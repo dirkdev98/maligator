@@ -144,7 +144,9 @@ const TABLES: Readonly<Record<string, (member: string) => string | undefined>> =
 	}),
 	// The record lies directly below the frame pointer its fields are addressed from.
 	FrameRecord: (member) =>
-		`(int) offsetof(MalPocFrame, ${member}) - (int) sizeof(MalPocFrame)`,
+		`(int) offsetof(MalPocFrameRecord, ${member}) - (int) sizeof(MalPocFrameRecord)`,
+	FrameAliasRecord: (member) =>
+		`(int) offsetof(MalPocAliasFrameRecord, ${member}) - (int) sizeof(MalPocAliasFrameRecord)`,
 	RootFrame: expressions({
 		prev: "offsetof(MalRootFrame, prev)",
 		descriptor: "offsetof(MalRootFrame, desc)",
@@ -235,7 +237,8 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	POSITIONS_END: "MAL_POC_POSITIONS_END",
 	POSITION_LIMIT: "MAL_POC_POSITION_COLUMN_MASK",
 	COPIED_ROW_SIZE: "sizeof(MalPocCopiedPosition)",
-	FRAME_RECORD_SIZE: "sizeof(MalPocFrame)",
+	FRAME_RECORD_SIZE: "sizeof(MalPocFrameRecord)",
+	FRAME_ALIAS_RECORD_SIZE: "sizeof(MalPocAliasFrameRecord)",
 	NAME_SIZE: "sizeof(MalPocName)",
 	LITERAL_HEADER_SIZE: "sizeof(MalPocLiteral)",
 	LITERAL_STATE_SIZE: "sizeof(MalPocLiteralState)",
@@ -249,7 +252,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 const COMPILER_ONLY: ReadonlySet<string> = new Set([
 	// Goes into the manifest of the pack, which the driver compares.
 	"PACK_ABI_VERSION",
-	// Any index outside the definition rows hides a frame.
+	// A hidden frame has no source position to encode.
 	"HIDDEN_FRAME",
 	// Names of symbols, segments and sections, which the linker resolves.
 	"MATH_CALLBACKS",
@@ -262,7 +265,6 @@ const COMPILER_ONLY: ReadonlySet<string> = new Set([
 	"DEFINITION_SEGMENT",
 	"DEFINITION_SECTION",
 	"ELF_DEFINITION_SECTION",
-	"FRAMES_SYMBOL",
 	"SOURCE_ROOT_SYMBOL",
 	"SITE_SEGMENT",
 	"SITE_SECTION",

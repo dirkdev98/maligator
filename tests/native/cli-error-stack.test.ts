@@ -66,3 +66,35 @@ it.each([0, 65536])(
 	},
 	300_000,
 );
+
+it("reports the recursive caller when stack reservation fails", () => {
+	const cwd = mkdtempSync(path.join(tmpdir(), "mal-cli-wide-stack-"));
+	const options = { cwd, encoding: "utf8" as const, timeout: 90_000 };
+	try {
+		const recur = "	return 1 + wide(n + 1);";
+		const source = [
+			"const target = { run(value) { return value; } };",
+			'const call = Object.getOwnPropertyDescriptor(target, "run").value;',
+			"function wide(n) {",
+			// A vector call needs enough stack space to trigger the reservation check.
+			`	call(${Array<string>(9_000).fill("n").join(",")});`,
+			recur,
+			"}",
+			"try { wide(0); } catch (error) { console.log(error.stack); }",
+		];
+		writeFileSync(path.join(cwd, "wide.mjs"), source.join("\n"));
+		const binary = execFileSync(
+			process.execPath,
+			[cli, "build", "--production", "wide.mjs"],
+			options,
+		).trim();
+		const [error, frame] = execFileSync(binary, [], options).split("\n");
+		expect(error).toBe("RangeError: Maximum call stack size exceeded");
+		const line = source.indexOf(recur) + 1;
+		expect(frame).toMatch(
+			new RegExp(`^    at wide \\(.*[\\/]wide\\.mjs:${line}:\\d+\\)$`),
+		);
+	} finally {
+		rmSync(cwd, { recursive: true, force: true });
+	}
+}, 120_000);

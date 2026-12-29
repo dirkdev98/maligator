@@ -1,10 +1,4 @@
-import {
-	DefinitionField,
-	FRAME_RECORD_SIZE,
-	FrameRecord,
-	FRAMES_SYMBOL,
-	SITE_SYMBOL,
-} from "../abi.ts";
+import { DefinitionField, FRAME_RECORD_SIZE, SITE_SYMBOL } from "../abi.ts";
 import {
 	ElfTables,
 	elfSymbol,
@@ -50,11 +44,10 @@ export interface X64ObjectExpectation {
 	/** The definition rows among `references`: data, which no code calls. */
 	readonly referencedRows?: ReadonlySet<string>;
 	readonly frameSize: number;
+	readonly frameRecordSize?: number;
 }
 
-const ELF_HELPERS: ReadonlySet<string> = new Set(
-	[...HELPER_SYMBOLS, FRAMES_SYMBOL].map(elfSymbol),
-);
+const ELF_HELPERS: ReadonlySet<string> = new Set([...HELPER_SYMBOLS].map(elfSymbol));
 const SITES = elfSymbol(SITE_SYMBOL);
 
 const ALU_ADD = 0;
@@ -223,7 +216,6 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 /** What System V keeps across a call, besides the stack and frame pointers. */
 const CALLEE_SAVED = (1 << RBX) | (15 << 12);
 const PROTECTED = CALLEE_SAVED | (1 << RSP) | (1 << RBP);
-const FRAMES = elfSymbol(FRAMES_SYMBOL);
 const PAGE = 4096;
 /** Arguments seven and eight, above the saved frame pointer and the return address. */
 const INCOMING_SEVENTH = 16;
@@ -333,13 +325,13 @@ function verifyFrameEntry(
  * - A callee-saved register is written only after the prologue saved it, its slot isn't
  *   written again through RSP, by a callee or as part of the frame record either, and
  *   every return restores all that were saved.
- * - The frame record is cleared right before each of those returns.
  * - A local call enters a body that no other code runs or branches into, which returns with
  *   the stack as it was, or drops its return address and jumps out.
  * - RSP is 16-byte aligned at every call of a symbol.
  */
 class FrameCheck {
 	readonly #frameSize: number;
+	readonly #frameRecordSize: number;
 	#phase: number = Phase.unreserved;
 	#following: number = Following.frame;
 	#error: string | undefined;
@@ -364,7 +356,8 @@ class FrameCheck {
 	/** Code that starts in the middle of a sequence, where no branch may land. */
 	readonly #closed: Uint32Array;
 
-	constructor(frameSize: number, codeSize: number) {
+	constructor(frameSize: number, codeSize: number, frameRecordSize = FRAME_RECORD_SIZE) {
+		this.#frameRecordSize = frameRecordSize;
 		this.#frameSize = frameSize;
 		this.#closed = new Uint32Array(Math.ceil(codeSize / 32));
 	}
@@ -427,14 +420,28 @@ class FrameCheck {
 			this.#restore(at, instruction);
 			return;
 		}
+		if (this.#shared < 0 && this.#phase !== Phase.unreserved) {
+			const { w, index, disp } = instruction;
+			const restores =
+				opcode === Opcode.movLoad &&
+				w &&
+				base === RSP &&
+				index < 0 &&
+				(this.#saved & (1 << reg)) !== 0 &&
+				this.#slots[reg] === disp;
+			if (restores || opcode === Opcode.leave) {
+				this.#restored = 0;
+				this.#restore(at, instruction);
+				return;
+			}
+		}
 		if (movesRsp(instruction)) this.#moveShared(at, instruction);
 		else if (opcode === Opcode.ret) this.#returnShared(at, next);
-		else if (opcode === Opcode.leave) {
-			// Before there is a frame, the frame pointer alone undoes the entry.
-			if (this.#phase !== Phase.unreserved)
-				this.#fail(`epilogue at ${at} leaves its frame record`);
+		else if (opcode === Opcode.leave && this.#phase === Phase.unreserved)
 			this.#following = Following.return;
-		} else if (opcode === Opcode.push) this.#fail(`RSP written at ${at}`);
+		else if (opcode === Opcode.leave)
+			this.#fail(`epilogue at ${at} inside a shared body`);
+		else if (opcode === Opcode.push) this.#fail(`RSP written at ${at}`);
 		else if (opcode === Opcode.call || opcode === Opcode.callRegister)
 			this.#call(at, calls);
 		else {
@@ -528,7 +535,7 @@ class FrameCheck {
 			(CALLEE_SAVED & register) === 0 ||
 			(this.#saved & register) !== 0 ||
 			disp < OUTGOING ||
-			disp + 8 > this.#frameSize - FRAME_RECORD_SIZE ||
+			disp + 8 > this.#frameSize - this.#frameRecordSize ||
 			this.#savedAt(disp, 8) >= 0
 		)
 			return false;
@@ -547,7 +554,7 @@ class FrameCheck {
 		return -1;
 	}
 
-	/** Between the cleared frame record and the return there are only restores. */
+	/** Only restores may run from the first restore through the return. */
 	#restore(at: number, instruction: InstructionDecoder): void {
 		const { opcode, reg, base, index, disp, w } = instruction;
 		if (opcode === Opcode.leave) {
@@ -605,7 +612,7 @@ class FrameCheck {
 
 	/** The frame pointer reaches the frame record below it and the arguments above it. */
 	#recordAccess(at: number, instruction: InstructionDecoder): void {
-		const { opcode, index, disp, immediate, w } = instruction;
+		const { opcode, index, disp } = instruction;
 		const moves =
 			opcode === Opcode.movLoad ||
 			opcode === Opcode.movStore ||
@@ -618,20 +625,11 @@ class FrameCheck {
 			index >= 0 ||
 			!moves ||
 			!(
-				(disp >= FrameRecord.descriptor && disp + bytes <= 0) ||
+				(disp >= -this.#frameRecordSize && disp + bytes <= 0) ||
 				(bytes === 8 && (disp === INCOMING_SEVENTH || disp === INCOMING_EIGHTH))
 			)
 		)
 			this.#fail(`frame pointer access at ${at} outside the frame record`);
-		if (
-			opcode === Opcode.movImm32 &&
-			w &&
-			disp === FrameRecord.descriptor &&
-			immediate === 0
-		) {
-			if (this.#shared >= 0) this.#fail(`epilogue at ${at} inside a shared body`);
-			this.#restored = 0;
-		}
 	}
 
 	#frameAccess(at: number, instruction: InstructionDecoder): void {
@@ -749,7 +747,6 @@ function verifyCode(
 				if (addend !== -4) relocationError = `PLT32 at ${offset} has addend ${addend}`;
 				else if (
 					name === SITES ||
-					name === FRAMES ||
 					name === expected.definition.symbol ||
 					expected.referencedRows?.has(name)
 				)
@@ -770,7 +767,7 @@ function verifyCode(
 	const starts = new Uint32Array(Math.ceil(code.length / 32));
 	const branches: Array<number> = [];
 	const decoder = new InstructionDecoder(code);
-	const frame = new FrameCheck(expected.frameSize, code.length);
+	const frame = new FrameCheck(expected.frameSize, code.length, expected.frameRecordSize);
 	let linked = 0;
 	let linkError: string | undefined;
 	for (let at = 0; at < code.length;) {

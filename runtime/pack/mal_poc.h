@@ -486,9 +486,8 @@ static inline __attribute__((noinline)) MalPocPosition mal_poc_read_position(Mal
 }
 
 /*
- * The runtime's descriptor of code that keeps frame records, MalCompiledFrameDesc in
- * runtime/src/vm.h, sitting in the section its stack walk reads. The record of every
- * compiled function names `mal_poc_frames`.
+ * The descriptor in the stack walker's section that identifies a C executor's
+ * record. Its return address alone cannot distinguish the functions it executes.
  */
 typedef struct MalPocFrameDescriptor {
     _Alignas(16) int32_t record_offset;
@@ -500,18 +499,23 @@ typedef struct MalPocFrameDescriptor {
 #define MAL_POC_FRAMES_SECTION "mal_js_frames"
 #endif
 
-extern MalPocFrameDescriptor mal_poc_frames;
+/* A native body's payload. The saved return address identifies its code. */
+typedef struct MalPocFrameRecord {
+    int32_t function;
+    int32_t position;
+} MalPocFrameRecord;
+
+typedef struct MalPocAliasFrameRecord {
+    int32_t reported;
+    MalPocFrameRecord frame;
+} MalPocAliasFrameRecord;
 
 /* Marks the descriptor in the record of a class constructor. */
 #define MAL_POC_CONSTRUCTOR_FRAME ((uintptr_t) 1)
 
 /*
- * The runtime's MalNativeFrame. A compiled function keeps one directly below its
- * frame pointer from its prologue on, before its entry check: the descriptor, the
- * frame pointer, the function index the pack wrote into its definition row, and one
- * more than the position table row of the call in progress, or zero. It clears
- * `descriptor` before it returns, so no record outlives its activation where a C
- * frame at the same address could pass for it.
+ * The portable executor's activation record. The executor clears its descriptor
+ * before returning so another C frame at the same address cannot inherit it.
  */
 typedef struct MalPocFrame {
     const MalPocFrameDescriptor *descriptor;
@@ -1274,7 +1278,7 @@ MalValue mal_poc_leave(MalVm *vm, MalValue result);
  */
 MalValue mal_poc_leave_fields(MalVm *vm, MalValue result, MalValue *fields, int32_t count);
 /** Throws the RangeError of a stack overflow, for a frame that would cross the stack limit. */
-void mal_poc_stack_overflow(MalVm *vm);
+void mal_poc_stack_overflow(MalVm *vm, uintptr_t unreserved_frame);
 /*
  * The interned string of `name`, which the calling isolate caches in `key` once it
  * interned it. Never throws: interning fails only when memory is exhausted, which

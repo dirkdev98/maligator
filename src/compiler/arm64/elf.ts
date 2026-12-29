@@ -1,9 +1,4 @@
-import {
-	DefinitionField,
-	ELF_DEFINITION_SECTION,
-	FRAMES_SYMBOL,
-	SITE_SYMBOL,
-} from "../abi.ts";
+import { DefinitionField, ELF_DEFINITION_SECTION, SITE_SYMBOL } from "../abi.ts";
 import {
 	Arm64RelocationType,
 	EM_AARCH64,
@@ -20,7 +15,7 @@ import { rowPointers, verifyArm64Text, verifyDefinitionRow } from "../verify.ts"
 import { isAddImm, isAdrp, isBl } from "./assembler.ts";
 import type { Relocation } from "./assembler.ts";
 
-const ELF_HELPERS = new Set([...HELPER_SYMBOLS, FRAMES_SYMBOL].map(elfSymbol));
+const ELF_HELPERS = new Set([...HELPER_SYMBOLS].map(elfSymbol));
 const SITES = elfSymbol(SITE_SYMBOL);
 
 export function writeArm64FamilyObject(
@@ -117,6 +112,7 @@ export function verifyArm64ElfObject(
 		field(DefinitionField.positionCount),
 		machine.frameSize,
 		fail,
+		machine.frameRecordSize,
 	);
 
 	for (const expected of [
@@ -181,7 +177,7 @@ export function verifyArm64ElfObject(
 				if (
 					!isBl(word) ||
 					referencedRows.has(symbol.name) ||
-					[SITES, elfSymbol(FRAMES_SYMBOL), definition].includes(symbol.name)
+					[SITES, definition].includes(symbol.name)
 				)
 					fail(`invalid CALL26 at ${offset}`);
 				break;

@@ -68,12 +68,12 @@ import {
 	VM_ISOLATE_OFFSET,
 	DefinitionField,
 	EXHAUSTED_ARRAY_CURSOR,
+	FRAME_ALIAS_RECORD_SIZE,
 	FRAME_RECORD_SIZE,
+	FrameAliasRecord,
 	FrameRecord,
-	FRAMES_SYMBOL,
 	HEAP_TYPE_OFFSET,
 	HIDDEN_FRAME,
-	CONSTRUCTOR_FRAME,
 	HeapType,
 	HELPERS,
 	KEEP_DOUBLE,
@@ -1730,7 +1730,9 @@ function planFunction(
 			? 0
 			: exitRoots.capacity + vectorBytes / 8 + REGISTER_ARGUMENTS;
 	const rootBytes = exitRoots === undefined ? 0 : RootFrame.values + 8 * rootCapacity;
-	const frameSize = Math.ceil((rootBase + rootBytes + FRAME_RECORD_SIZE) / 16) * 16;
+	const reportedAlias = inputs.reported !== inputs.row;
+	const frameRecordSize = reportedAlias ? FRAME_ALIAS_RECORD_SIZE : FRAME_RECORD_SIZE;
+	const frameSize = Math.ceil((rootBase + rootBytes + frameRecordSize) / 16) * 16;
 	if (frameSize > MAX_FRAME) {
 		throw new CodegenLimit(
 			`unsupported function size: ${ir.length} operations need a ${frameSize}-byte frame (limit ${MAX_FRAME})`,
@@ -1788,6 +1790,8 @@ function planFunction(
 		exitRoots,
 		rootCapacity,
 		frameSize,
+		frameRecordSize,
+		reportedAlias,
 	};
 }
 
@@ -1895,6 +1899,8 @@ function encode<Relocation>(
 		exitRoots,
 		rootCapacity,
 		frameSize,
+		frameRecordSize,
+		reportedAlias,
 	} = plan;
 
 	const asm = target.machine(far);
@@ -1973,16 +1979,18 @@ function encode<Relocation>(
 	};
 	/** The row of the last position that the code stored. */
 	let storedRow = 0;
+	const launcher = ir.name === ENTRY_LAUNCHER;
 	/**
 	 * Names the current operation's position in the frame record, for a stack trace
 	 * captured during the call that follows. Clobbers TAG.
 	 */
 	const storePosition = () => {
+		if (launcher) return;
 		storedRow = positionRow(inputs.positions, ir.position[site]!, Math.max(0, storedRow));
 		asm.storeConstant32(storedRow + 1, FP, FrameRecord.position);
 	};
 	/** Leaves the function out of a trace that is captured from here on. Clobbers TAG. */
-	const hideFrame = () => asm.storeConstant32(HIDDEN_FRAME, FP, FrameRecord.function);
+	const hideFrame = () => asm.storeConstant32(HIDDEN_FRAME, FP, FrameRecord.position);
 	/**
 	 * Publishes the allocation's live values before the callee can collect.
 	 * The copy area is private to the collector. No allocator home can be cleared
@@ -2180,7 +2188,7 @@ function encode<Relocation>(
 		exitRead(ir, site, body.helper, exit, leavePoll >= 0);
 		// The body's final entry depends on the union of its sites' live registers.
 		firstArg?.(RET);
-		if (exit.traces)
+		if (exit.traces && !launcher)
 			asm.constant32(ARG3, positionRow(inputs.positions, ir.position[site]!) + 1);
 		if (exit.answer === "leave") asm.jump(body.label);
 		else asm.callLocal(body.label);
@@ -2196,7 +2204,7 @@ function encode<Relocation>(
 		const entry = requireEntry(helper, kept, true);
 		const preserving = entry !== helper;
 		if (exit.answer !== "leave") asm.beginShared();
-		if (exit.traces) asm.store32(ARG3, FP, FrameRecord.position);
+		if (exit.traces && !launcher) asm.store32(ARG3, FP, FrameRecord.position);
 		passOperands(RET);
 		if (!preserving) writeCallArguments((to) => asm.move64(to, RET));
 		if (exit.answer === "leave") {
@@ -9540,6 +9548,7 @@ function encode<Relocation>(
 		const fits = asm.label();
 		asm.branchIfFrameFits(VM_STACK_LIMIT_OFFSET, frameSize, asm.near(fits));
 		const taken = beginExit(HELPERS.stackOverflow, { taker: "entry" });
+		asm.move64(ARG1, FP);
 		asm.call(HELPERS.stackOverflow);
 		endExit(taken);
 		answer("leave");
@@ -9549,9 +9558,6 @@ function encode<Relocation>(
 	}
 	asm.allocateFrame(frameSize);
 	// Before the entry check, whose stack overflow captures a trace through this frame.
-	asm.symbolAddress(TAG, FRAMES_SYMBOL);
-	if (ir.classConstructor) asm.addOffset64(TAG, TAG, CONSTRUCTOR_FRAME);
-	asm.storePair64(TAG, FP, FP, FrameRecord.descriptor);
 	asm.symbolAddress(TAG, inputs.row);
 	asm.load32(TAG, TAG, DefinitionField.function);
 	if (stateful) {
@@ -9559,13 +9565,14 @@ function encode<Relocation>(
 		asm.loadIndexed64(T0, T0, TAG);
 		asm.storeFrame(T0, stateSlot);
 	}
-	if (inputs.reported !== inputs.row) {
+	if (reportedAlias) asm.negate32(TAG, TAG);
+	const entryRow = launcher ? HIDDEN_FRAME : positionRow(inputs.positions, ir.entry) + 1;
+	asm.storeWithConstant32(TAG, entryRow, FP, FrameRecord.function);
+	if (reportedAlias) {
 		asm.symbolAddress(TAG, inputs.reported);
 		asm.load32(TAG, TAG, DefinitionField.function);
+		asm.store32(TAG, FP, FrameAliasRecord.reported);
 	}
-	if (ir.name === ENTRY_LAUNCHER) asm.constant32(TAG, HIDDEN_FRAME);
-	const entryRow = positionRow(inputs.positions, ir.entry) + 1;
-	asm.storeWithConstant32(TAG, entryRow, FP, FrameRecord.function);
 	asm.saveRegisters(savedGeneral, saveBase);
 	savedDouble.forEach((reg, entry) =>
 		asm.storeFrameDouble(reg, saveBase + (savedGeneral.length + entry) * 8),
@@ -9705,6 +9712,7 @@ function encode<Relocation>(
 		positionCount: inputs.positions.offsets.length,
 		relocations,
 		frameSize,
+		frameRecordSize,
 		sites: sites.bytes,
 		siteCount: sites.siteCount,
 		keyCount: sites.keyCount,
@@ -9713,7 +9721,6 @@ function encode<Relocation>(
 	/** Returns, which leaves a pending exception to the caller's own test. */
 	function epilogue(): void {
 		if (unanswered !== undefined) answer("return");
-		asm.storeZero64(FP, FrameRecord.descriptor);
 		asm.restoreRegisters(savedGeneral, saveBase);
 		savedDouble.forEach((reg, entry) =>
 			asm.loadFrameDouble(reg, saveBase + (savedGeneral.length + entry) * 8),

@@ -88,6 +88,7 @@ function machO(minimumOs: string, sdk: string): Format {
 				references,
 				referencedRows,
 				frameSize: code.frameSize,
+				frameRecordSize: code.frameRecordSize,
 			});
 		},
 	};

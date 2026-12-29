@@ -72,8 +72,6 @@ const GARBAGE = 0x5a5a;
  * code which reads a clobber fails on the target that leaves it alone too.
  */
 class NarrowArm64Machine extends Arm64Machine {
-	#resultMoved = false;
-
 	#spoil(general: ReadonlyArray<General>, double: ReadonlyArray<Double> = []): void {
 		for (const register of general) this.emit(movz(register, GARBAGE, 0));
 		for (const register of double) this.emit(fmovImm(register, GARBAGE & 0xff));
@@ -396,21 +394,9 @@ class NarrowArm64Machine extends Arm64Machine {
 		);
 	}
 
-	// The verifier wants nothing but reloads between clearing the frame record and leaving.
-	override storeZero64(base: General, offset: number): void {
-		if (base === FP) this.#moveResult();
-		super.storeZero64(base, offset);
-	}
-
 	override leaveFrame(): void {
-		if (!this.#resultMoved) this.#moveResult();
-		this.#resultMoved = false;
-		super.leaveFrame();
-	}
-
-	#moveResult(): void {
 		this.move64(0, RET);
-		this.#resultMoved = true;
+		super.leaveFrame();
 	}
 
 	override branchStackBelow(limitOffset: number, below: Label): void {

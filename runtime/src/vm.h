@@ -230,8 +230,12 @@ typedef struct MalFunction {
     MalNumbersFunction numbers;
     union {
         const u16 *native_positions;
-        /** The position id of the first entry with `consecutive_positions`; the others follow it. */
-        i32 first_position;
+        struct {
+            /** The first position id of a function with consecutive positions. */
+            i32 first_position;
+            /** Bytes of native instructions that can return into this function's frame. */
+            u32 native_code_size;
+        };
     };
 
     i32 name_string_index;
@@ -570,31 +574,42 @@ static inline __attribute__((always_inline)) void mal_env_slot_store(
 
 struct MalCompiledFrameDesc;
 
-/**
- * A compiled function's stack-trace record: the running function and its current
- * entry in the function's position table, written statement by statement so
- * generated code never names an image-wide position id. A hidden record (negative
- * function index) shows no frame: it belongs to a function whose interpreted frame
- * represents it, or to the code that starts the program.
- * A capture orders these records against interpreted frames; see
- * mal_vm_capture_stack.
- */
+/** Function and current source position, published in its native activation. */
 typedef struct MalNativeFrame {
-#if MAL_NATIVE_FRAME_WALK
-    /** The writer's descriptor, tagged in bit 0 for a class constructor. Null while absent. */
-    const struct MalCompiledFrameDesc *desc;
-    /**
-     * The writing activation's frame pointer. A walk accepts a record only at its own
-     * frame, so a stale record of an earlier activation never stands for this one.
-     */
-    uptr frame;
-#endif
+    /** In a raw native record, a negative index names a private entry. */
     i32 function_index;
-    /** One past the entry in the function's position table; zero means no position. */
+    /** One past the current position. Zero means no position, and negative hides a native frame. */
     i32 position_entry;
 } MalNativeFrame;
 
 #if MAL_NATIVE_FRAME_WALK
+/** A private entry's record includes the function that the walk reports. */
+typedef struct MalNativeAliasFrame {
+    i32 reported;
+    MalNativeFrame row;
+} MalNativeAliasFrame;
+
+/** A portable activation uses a C frame that serves many functions. */
+typedef struct MalExecutorFrameRecord {
+    /** The writer's descriptor, tagged in bit 0 for a class constructor. Null while absent. */
+    const struct MalCompiledFrameDesc *desc;
+    /** The frame pointer of the C activation that owns this record. */
+    uptr frame;
+    MalNativeFrame row;
+} MalExecutorFrameRecord;
+
+typedef struct MalNativeCodeRange {
+    uptr start;
+    usize size;
+} MalNativeCodeRange;
+
+typedef struct MalNativeCodeRanges {
+    MalNativeCodeRange program;
+#if MAL_REALMS
+    MalNativeCodeRange component;
+#endif
+} MalNativeCodeRanges;
+
 /**
  * One kind of code that keeps frame records, all at the same distance from their frame
  * pointers. Every descriptor sits in one section, so a walk knows each kind without
@@ -1412,6 +1427,13 @@ typedef struct MalVm {
     void (*stop_at_left_out)(MalVm *vm, const char *name);
     /** Set by node:crypto: a key's bytes, which its properties leave out, for deep equality. */
     bool (*crypto_key_material)(MalValue value, const byte **data, usize *length);
+    /** A frame whose stack reservation failed and whose record cannot be read. */
+    uptr native_unreserved_frame;
+#if MAL_NATIVE_FRAME_WALK
+    /** The pack supplies ranges for its linked code on the first frame walk. */
+    const MalNativeCodeRanges *(*native_code_ranges)(void);
+    const MalNativeCodeRanges *native_code_bounds;
+#endif
 } MalVm;
 
 static inline bool mal_vm_is_dynamic_function(i32 index) {
@@ -1763,14 +1785,6 @@ static inline __attribute__((always_inline)) MalValue mal_vm_poll_returned(
     return __builtin_expect(mal_vm_entry_stack_limit(vm) == UINTPTR_MAX, 0)
         ? mal_vm_poll_returned_slow(vm, result) : result;
 }
-#if MAL_NATIVE_FRAME_WALK
-/**
- * mal_vm_enter_compiled_limit for a walked frame. Only walks read a frame record,
- * behind the compiler's back, so passing the record here is what keeps the compiler
- * from deleting its stores: an escaped record may be read by every later call.
- */
-bool mal_vm_enter_compiled_frame_limit(MalVm *vm, const MalNativeFrame *record);
-#endif
 #if UINTPTR_MAX != UINT64_MAX || (!defined(__aarch64__) && !defined(__x86_64__))
 uptr mal_vm_native_stack_address(void);
 #else
