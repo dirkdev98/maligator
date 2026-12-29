@@ -1019,6 +1019,22 @@ function isReadAsBits(ir: FamilyIr, analysis: Indices, value: number): boolean {
 	return true;
 }
 
+/**
+ * A Number guess can keep just its ToInt32 result in every numeric version when all
+ * uses reduce it themselves. Stores can fall back to writing the original value.
+ */
+export function guessUsesBits(ir: FamilyIr, analysis: Indices, guess: number): boolean {
+	const { takerStart } = analysis.takers;
+	if (takerStart[guess] !== takerStart[guess + 1]) return false;
+	const { userStart, users } = analysis.uses;
+	const first = userStart[guess]!;
+	const end = userStart[guess + 1]!;
+	if (first === end) return false;
+	for (let entry = first; entry < end; entry++)
+		if (!takesBits(ir, users[entry]!)) return false;
+	return true;
+}
+
 /** Whether `op` converts its operands with ToInt32 or ToUint32. */
 export function isInt32Operator(op: number): boolean {
 	return isBitwise(op) || op === Op.BitNot;

@@ -868,12 +868,12 @@ export class X64Machine implements Machine<X64Relocation> {
 
 	branchClass(a: number, valueClass: number, is: boolean, to: number): void {
 		this.move64(TAG, a);
-		this.#asm.shift("shr", 64, TAG, 48);
-		this.branch32Immediate(is ? "eq" : "ne", TAG, valueClass & 0xffff, to);
+		this.#asm.shift("sar", 64, TAG, 48);
+		this.branchOtherClass(valueClass, is, to);
 	}
 
 	branchOtherClass(valueClass: number, is: boolean, to: number): void {
-		this.branch32Immediate(is ? "eq" : "ne", TAG, valueClass & 0xffff, to);
+		this.branch32Immediate(is ? "eq" : "ne", TAG, valueClass, to);
 	}
 
 	branchUnlessNumber(a: number, to: number): void {
@@ -927,15 +927,35 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.bind(done);
 	}
 
-	unbox(to: number, from: number): void {
+	unbox(
+		to: number,
+		from: number,
+		notNumber?: number,
+		deferDouble?: (emit: () => void) => void,
+	): void {
 		const double = this.label();
 		const done = this.label();
-		this.branchClass(from, INT32_CLASS, false, double);
+		this.move64(TAG, from);
+		this.#asm.shift("sar", 64, TAG, 48);
+		this.branch64Immediate("ne", TAG, INT32_CLASS, double);
 		this.int32ToDouble(to, from);
-		this.jump(done);
-		this.bind(double);
-		this.#bitsToDouble(to, from);
-		this.bind(done);
+		const readDouble = () => {
+			this.bind(double);
+			// Signed extraction lets the compare use an imm8. Unsigned above means another tag.
+			if (notNumber !== undefined) this.#asm.jcc(Cc.a, notNumber);
+			this.#bitsToDouble(to, from);
+		};
+		if (deferDouble !== undefined) {
+			this.bind(done);
+			deferDouble(() => {
+				readDouble();
+				this.jump(done);
+			});
+		} else {
+			this.jump(done);
+			readDouble();
+			this.bind(done);
+		}
 	}
 
 	payload(to: number, from: number): void {

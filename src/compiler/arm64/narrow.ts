@@ -290,9 +290,19 @@ class NarrowArm64Machine extends Arm64Machine {
 		this.#spoil([TAG]);
 	}
 
-	override unbox(to: Double, from: General): void {
-		super.unbox(to, from);
-		this.#spoil([TAG]);
+	override unbox(
+		...[to, from, notNumber, deferDouble]: Parameters<Arm64Machine["unbox"]>
+	): void {
+		if (notNumber === undefined) {
+			super.unbox(to, from, undefined, deferDouble);
+			this.#spoil([TAG]);
+			return;
+		}
+		this.#onBothEdges(
+			notNumber,
+			(label) => super.unbox(to, from, label, deferDouble),
+			() => this.#spoil([TAG]),
+		);
 	}
 
 	override boolean(

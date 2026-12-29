@@ -410,8 +410,17 @@ export interface Machine<Relocation = unknown> {
 	tagInt32(to: General): void;
 	/** The runtime's one form of a Number: an int32 where it fits and isn't -0, and one NaN. Clobbers TAG. */
 	box(to: General, from: Double): void;
-	/** A boxed int32 or double as a double. Clobbers TAG. */
-	unbox(to: Double, from: General): void;
+	/**
+	 * A boxed Number as a double, branching to `notNumber` if supplied and the word is
+	 * another type. A read expecting int32 words may emit the double path out of line.
+	 * Clobbers TAG.
+	 */
+	unbox(
+		to: Double,
+		from: General,
+		notNumber?: Label,
+		deferDouble?: (emit: () => void) => void,
+	): void;
 	payload(to: General, from: General): void;
 	/** An object of the pointer in `from`, or zero for a null pointer. */
 	boxPointerOrZero(to: General, from: General): void;

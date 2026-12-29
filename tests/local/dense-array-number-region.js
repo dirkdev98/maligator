@@ -166,6 +166,33 @@ function destructuredCentroidOf(points) {
 	return `${sx},${sy}`;
 }
 
+function sumNullish(values) {
+	let total = 0;
+	for (let index = 0; index < values.length; index++) total += values[index] ?? 11;
+	return total;
+}
+
+function sumUndefined(values) {
+	let total = 0;
+	for (let index = 0; index < values.length; index++) {
+		const value = values[index];
+		total += value === undefined ? 11 : value;
+	}
+	return total;
+}
+
+function xorRecords(rows) {
+	let total = 0;
+	for (const { left, right } of rows) total += left ^ right;
+	return total;
+}
+
+function sumAfterReads(read, count) {
+	let total = 0;
+	for (let index = 0; index < count; index++) total += read(index) * 2;
+	return total;
+}
+
 function sumUntilNegative(values) {
 	let total = 0;
 	for (const value of values) {
@@ -193,6 +220,41 @@ trailing.length = 4;
 show("trailing holes", sumReloaded(trailing));
 show("empty", sumReloaded([]));
 show("int32 overflow", sumReloaded([2147483647, 1]));
+show(
+	"integer-valued doubles",
+	sumReloaded(new Float64Array([2147483647, 1, -2147483648, -1])),
+);
+const defaults = [2, , undefined, null, 3.5];
+show("nullish default", sumNullish(defaults));
+show("undefined default", sumUndefined(defaults));
+show("default with a string", sumNullish([1, , "s", 2]));
+const bitwiseRows = [
+	0,
+	-0,
+	NaN,
+	2147483647,
+	2147483648,
+	2147483649,
+	-2147483649,
+	0.75,
+].map((left) => ({ left, right: 3 }));
+show("record bits", xorRecords(bitwiseRows));
+bitwiseRows[5].left = {
+	valueOf() {
+		lines.push("record coercion");
+		return 17;
+	},
+};
+show("record bits after coercion", xorRecords(bitwiseRows));
+const reads = [];
+show(
+	"guess after a read effect",
+	sumAfterReads((index) => {
+		reads.push(index);
+		return index === 2 ? "7" : index;
+	}, 5),
+);
+lines.push(`read effects ${reads.join(",")}`);
 show("hoisted", sumHoisted());
 const growing = [1, 2, 3];
 let grown = 0;
@@ -513,6 +575,8 @@ lines.push(`store events ${storeEvents.join(",")}`);
 if (process.env.DENSE_ARRAY_PROTOTYPE_HOLE === "1") {
 	Array.prototype[1] = 100;
 	show("prototype hole", sumReloaded([1, , 3]));
+	show("prototype before default", sumNullish([1, , undefined]));
+	show("prototype before undefined default", sumUndefined([1, , null]));
 	show("for-of prototype hole", sumOf([1, , 3]));
 	delete Array.prototype[1];
 }

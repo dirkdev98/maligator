@@ -265,6 +265,7 @@ import {
 	certainInt32,
 	Hazard,
 	guessesResults,
+	guessUsesBits,
 	Integer,
 	isInt32Operator,
 	kindsAt,
@@ -954,6 +955,7 @@ function volatileAcross(
  * wherever no value is live that they disagree on.
  */
 interface Versions {
+	readonly bitGuesses: Uint8Array | undefined;
 	readonly first: Plan;
 	readonly doubles: Plan | undefined;
 	readonly generic: Plan | undefined;
@@ -991,16 +993,25 @@ function planVersions(
 	// The answer is shared with the other consumers, and the loop below adds to it.
 	const hazards = alloc.uint8(count);
 	hazards.set(exits);
-	for (let value = 0; value < count; value++)
+	let bitGuesses: Uint8Array | undefined;
+	for (let value = 0; value < count; value++) {
+		if (ir.op[value] === Op.GuessNumber && guessUsesBits(ir, analysis, value)) {
+			bitGuesses ??= alloc.uint8(count);
+			bitGuesses[value] = 1;
+			integers[value] = Integer.int32;
+			hazards[value] = 0;
+		}
 		if (
 			integers[value] !== Integer.none &&
 			mayGiveBigInt(analysis, types, integers, value)
 		)
 			hazards[value]! |= Hazard.bigint;
+	}
 	const firstRep = alloc.uint8(count);
 	const doublesRep = alloc.uint8(count);
 	for (let value = 0; value < count; value++) {
-		doublesRep[value] = unboxedRep(ir, body, types, value);
+		doublesRep[value] =
+			bitGuesses?.[value] === 1 ? INT32 : unboxedRep(ir, body, types, value);
 		const integer = integers[value];
 		firstRep[value] =
 			integer === Integer.none
@@ -1115,10 +1126,17 @@ function planVersions(
 		for (let value = 0; value < count; value++)
 			if (shadowClass[value] !== RegClass.none)
 				location[value] = allocation.shadow[value]!;
+		let doubleIntegers = certain?.values ?? none;
+		if (bitGuesses !== undefined) {
+			doubleIntegers = alloc.uint8(count);
+			doubleIntegers.set(certain?.values ?? none);
+			for (let value = 0; value < count; value++)
+				if (bitGuesses[value] === 1) doubleIntegers[value] = Integer.int32;
+		}
 		doubles = {
 			guesses: true,
 			types,
-			integers: certain?.values ?? none,
+			integers: doubleIntegers,
 			hazards: overflows,
 			nonNegative: certain?.nonNegative ?? none,
 			wrapped: none,
@@ -1181,6 +1199,7 @@ function planVersions(
 		};
 	}
 	return {
+		bitGuesses,
 		first,
 		doubles,
 		generic,
@@ -1489,7 +1508,7 @@ function planFunction(
 		optional,
 		scratch,
 	);
-	const { first, doubles, generic, overflows, live } = versions;
+	const { bitGuesses, first, doubles, generic, overflows, live } = versions;
 
 	const once = ir.kind === "module" ? operationsRunOnce(analysis, scratch) : undefined;
 	const sites = layoutSites(ir, body.cellNames, once);
@@ -1668,6 +1687,7 @@ function planFunction(
 		body,
 		argumentsIn,
 		stringReads,
+		bitGuesses,
 		first,
 		doubles,
 		generic,
@@ -1773,6 +1793,7 @@ function encode<Relocation>(
 		body,
 		argumentsIn,
 		stringReads,
+		bitGuesses,
 		first,
 		doubles,
 		generic,
@@ -2371,8 +2392,7 @@ function encode<Relocation>(
 	): Double => {
 		if (isNumber(value)) return readDouble(value, temp, general);
 		const from = readBoxed(value, general);
-		asm.branchUnlessNumber(from, notNumber);
-		asm.unbox(temp, from);
+		asm.unbox(temp, from, notNumber);
 		return temp;
 	};
 
@@ -2636,16 +2656,25 @@ function encode<Relocation>(
 		return other >= 0 && isInt32(other) ? { test, other } : undefined;
 	};
 
-	/** Branches on `test` for the length in LOADED, in the place of the branch after it. */
-	const branchOnLength = ({ test, other }: LengthTest, targets: BranchTargets) => {
+	/** Branches on an already proved length in place of the branch on its comparison. */
+	const branchOnLength = (
+		{ test, other }: LengthTest,
+		targets: BranchTargets,
+		length?: number,
+	) => {
 		const relation = RELATIONS[ir.op[test]!]!;
 		const constant = ir.op[other] === Op.Number ? constantNumber(other) : -1;
+		const lengthRegister = length === undefined ? LOADED : locationOf(length);
 		decide(targets, (holds, to) => {
 			const wanted = holds ? relation : INVERSE[relation];
-			if (ir.a[test] === other) asm.branch32(wanted, readInt(other, T0), LOADED, to);
+			if (length !== undefined && lengthRegister === IN_SLOT && asm.branchFrame) {
+				const relation = ir.a[test] === other ? wanted : SWAPPED[wanted];
+				asm.branchFrame(relation, 32, readInt(other, T0), slot(length), to);
+			} else if (ir.a[test] === other)
+				asm.branch32(wanted, readInt(other, T0), lengthRegister, to);
 			else if (constant >= 0 && constant <= target.immediates)
-				asm.branch32Immediate(wanted, LOADED, constant, to);
-			else asm.branch32(wanted, LOADED, readInt(other, T0), to);
+				asm.branch32Immediate(wanted, lengthRegister, constant, to);
+			else asm.branch32(wanted, lengthRegister, readInt(other, T0), to);
 		});
 		decided = test + 1;
 	};
@@ -3870,6 +3899,8 @@ function encode<Relocation>(
 
 	/** Where a read of an element that gave the guess after it a Number itself goes on. */
 	let guessed: { readonly guess: number; readonly label: number } | undefined;
+	/** The boxed word passed directly by a proved array read to its following guess. */
+	let loadedForGuess = -1;
 	const emitGuessNumber = (index: number) => {
 		const a = ir.a[index]!;
 		const landing = guessed?.guess === index ? guessed.label : asm.label();
@@ -3879,12 +3910,25 @@ function encode<Relocation>(
 			return;
 		}
 		if (locationOf(index) === NO_LOCATION) return;
-		const from = readBoxed(a, T0);
+		const from = loadedForGuess === index ? LOADED : readBoxed(a, T0);
+		loadedForGuess = -1;
 		const other = asm.label();
 		const done = asm.label();
 		if (current.rep[index] !== INT32) {
-			requireNumber(a, from, other);
-			resultBoxed(index, from);
+			if (current.rep[index] === DOUBLE) {
+				const to = defDouble(index);
+				const read = ir.op[a];
+				asm.unbox(
+					to,
+					from,
+					boxedKindsHere(a) === Type.number ? undefined : other,
+					read === Op.ViewRead || read === Op.FieldRead ? later : undefined,
+				);
+				commitDouble(index, to);
+			} else {
+				requireNumber(a, from, other);
+				commitGeneral(index, from);
+			}
 			asm.bind(landing);
 			later(() => {
 				asm.bind(other);
@@ -3902,9 +3946,18 @@ function encode<Relocation>(
 			const noInt32 = asm.label();
 			asm.bind(other);
 			asm.move64(RET, from);
+			// Beyond the int32 tag, a Number has the form of a double.
 			requireNumber(a, RET, noNumber);
-			// What is an integer can still have the form of a double.
-			asm.unbox(D0, RET);
+			if (bitGuesses?.[index] === 1) {
+				asm.bitsToDouble(D3, RET);
+				asm.toInt32(T2, D3);
+				commitGeneral(index, T2);
+				asm.jump(done);
+				asm.bind(noNumber);
+				exitTo(generic, index, RET);
+				return;
+			}
+			asm.bitsToDouble(D0, RET);
 			asm.truncateToInt32(T2, D0);
 			asm.int32ToDouble(D3, T2);
 			asm.branchDouble({ relation: "eq", negated: true }, D3, D0, noInt32);
@@ -3938,7 +3991,9 @@ function encode<Relocation>(
 			asm.move32(to, from);
 			later(() => {
 				asm.bind(notInt32);
-				narrow(readNumber(a, D0, other, T0));
+				requireNumber(a, from, other);
+				asm.bitsToDouble(D0, from);
+				narrow(D0);
 				asm.jump(done);
 			});
 		}
@@ -5371,8 +5426,10 @@ function encode<Relocation>(
 		miss: number,
 		store: boolean,
 		moved: () => boolean,
+		stateInRow = false,
 	) => {
-		const at = siteBase(stateOffset + SITE_OWN_SHAPE_OFFSET, 8);
+		const offset = stateOffset + SITE_OWN_SHAPE_OFFSET;
+		const at = stateInRow ? offset : siteBase(offset, 8);
 		if (!target.comparesMemory) asm.loadPair64(WORD, ROW, ROW, at);
 		fieldsInCell(
 			T0,
@@ -6539,10 +6596,12 @@ function encode<Relocation>(
 			if (!writes) {
 				const from = readBoxed(base, ELEMENTS);
 				// Nothing after the load can miss, so it may overwrite an operand.
-				const to = defGeneral(index);
+				const guess = locationOf(index) === IN_SLOT ? guessOf(index) : undefined;
+				const to = guess === undefined ? defGeneral(index) : LOADED;
 				asm.loadIndexed64(to, from, at.reg);
 				asm.bind(done);
-				commitGeneral(index, to);
+				if (guess === undefined) commitGeneral(index, to);
+				else loadedForGuess = guess;
 				later(() => {
 					if (present >= 0) {
 						asm.bind(sparse);
@@ -6746,6 +6805,13 @@ function encode<Relocation>(
 						const to = defDouble(guess);
 						asm.loadFloat(bytes, to, ELEMENTS, key);
 						commitDouble(guess, to);
+						asm.jump(landing);
+						return;
+					}
+					if (bitGuesses?.[guess] === 1) {
+						asm.loadFloat(bytes, D3, ELEMENTS, key);
+						asm.toInt32(T2, D3);
+						commitGeneral(guess, T2);
 						asm.jump(landing);
 						return;
 					}
@@ -8230,6 +8296,13 @@ function encode<Relocation>(
 				if (op === Op.LengthRead && current.guesses) {
 					// The guard found the intrinsic getter, and nothing ran since that changes it.
 					const found = ir.c[index]!;
+					if (asm.branchFrame && current.rep[found] === INT32) {
+						const compared = comparisonOfLength(index);
+						if (compared !== undefined) {
+							branchOnLength(compared, branchTargets(compared.test + 1), found);
+							return;
+						}
+					}
 					move(
 						{ value: found, at: locationOf(found), rep: current.rep[found]! },
 						{ value: index, at: locationOf(index), rep: current.rep[index]! },
@@ -8467,6 +8540,10 @@ function encode<Relocation>(
 					ir.op[a] === Op.This
 						? ir.constructible
 						: ir.op[a] === Op.Runtime && ir.a[a] === NEW_RECEIVER;
+				const stateInRow =
+					constructed &&
+					stateOffset + SITE_CACHE_OFFSET + CACHE_MODE_OFFSET <= target.reach.byte &&
+					stateOffset + SITE_OWN_SHAPE_OFFSET + 8 <= target.reach.byte;
 				if (constructed) {
 					const present = asm.label();
 					addField(value, stateOffset, present);
@@ -8482,15 +8559,21 @@ function encode<Relocation>(
 					if (mayBeHeap(c))
 						asm.branchTest32(LOADED, HEAP_OLD << (8 * HEAP_MARK_OFFSET), true, to);
 				};
-				ownField(stateOffset, miss, true, () => {
-					if (!leaves.used) return false;
-					requireNoMarking(barrier);
-					whenOld(barrier);
-					asm.storeIndexed64(value, CELL, ROW);
-					asm.payload(CELL, object);
-					asm.jump(done);
-					return true;
-				});
+				ownField(
+					stateOffset,
+					miss,
+					true,
+					() => {
+						if (!leaves.used) return false;
+						requireNoMarking(barrier);
+						whenOld(barrier);
+						asm.storeIndexed64(value, CELL, ROW);
+						asm.payload(CELL, object);
+						asm.jump(done);
+						return true;
+					},
+					stateInRow,
+				);
 				requireNoMarking(barrier);
 				asm.storeIndexed64(value, CELL, ROW);
 				whenOld(old);

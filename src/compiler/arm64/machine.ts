@@ -973,8 +973,29 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	/** Clobbers d30. */
-	unbox(to: Double, from: General): void {
+	unbox(
+		to: Double,
+		from: General,
+		notNumber?: Label,
+		deferDouble?: (emit: () => void) => void,
+	): void {
 		this.#compareClass(from, INT32_CLASS);
+		// Unsigned, the sign-extended int32 class is immediately below all other tags.
+		if (deferDouble !== undefined) {
+			const double = this.label();
+			const done = this.label();
+			this.#branchOn(Cond.NE, double);
+			this.int32ToDouble(to, from);
+			this.bind(done);
+			deferDouble(() => {
+				this.bind(double);
+				if (notNumber !== undefined) this.#branchOn(Cond.HI, notNumber);
+				this.bitsToDouble(to, from);
+				this.jump(done);
+			});
+			return;
+		}
+		if (notNumber !== undefined) this.#branchOn(Cond.HI, notNumber);
 		this.emit(scvtfW(UNBOX_DOUBLE, from));
 		this.emit(fmovFromX(to, from));
 		this.emit(fcsel(to, UNBOX_DOUBLE, to, Cond.EQ));
