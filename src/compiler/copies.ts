@@ -1373,172 +1373,271 @@ export function copyBodies(
 	edit: RecordEdit | undefined,
 	revisits: OptionalRevisits,
 ): CopiedFamily {
-	const graph = toGraph(ir);
-	const positions: Array<CopiedPosition> = [];
-	const forward = new Forwarding();
-	const { find } = forward;
-	const fields = edit?.(graph, forward);
+	const copier = new BodyCopier(ir, copies, edit, revisits);
+	return { ir: copier.run(), positions: copier.positions };
+}
+
+/** A call whose place a copy takes, in terms of the family that gets it. */
+interface ReplacedCall {
+	readonly call: number;
+	readonly position: number;
+	readonly isMethod: boolean;
+	readonly constructs: boolean;
+	/** The function that it calls. */
+	readonly loaded: number;
+	readonly receiver: number;
+	readonly passed: ReadonlyArray<number>;
+	/** What stands for a parameter that nothing is passed for. */
+	readonly missing: number;
+	readonly fields: CopiedFields;
+	/** The values of the fields in `fields.given`, which a copy reads behind its parameters. */
+	readonly received: ReadonlyArray<number>;
+}
+
+class BodyCopier {
+	readonly positions: Array<CopiedPosition> = [];
+	readonly #ir: FamilyIr;
+	readonly #graph: Graph;
+	readonly #copies: ReadonlyMap<number, Copy>;
+	readonly #revisits: OptionalRevisits;
+	readonly #forward = new Forwarding();
+	readonly #fields: ReadonlyMap<number, CopiedFields> | undefined;
 	/** The copies that differ in nothing, laid out once. */
-	const bodies = new Map<string, FamilyIr>();
-	/** Per block with a copy: the one that has its end now. */
-	const ends = new Map<number, number>();
-	const operation = (op: number, position: number, a = 0, b = 0, c = 0) => {
-		graph.a.push(a);
-		graph.b.push(b);
-		graph.c.push(c);
-		graph.position.push(position);
-		return graph.op.push(op) - 1;
-	};
-	const newBlock = () => {
-		graph.edges.push([]);
-		return graph.blocks.push([]) - 1;
-	};
-	for (let block = 0; block < ir.blocks; block++) {
-		const source = graph.blocks[block]!;
-		const first = source.findIndex((index) => copies.has(index));
-		if (first < 0) continue;
+	readonly #bodies = new Map<string, FamilyIr>();
+
+	constructor(
+		ir: FamilyIr,
+		copies: ReadonlyMap<number, Copy>,
+		edit: RecordEdit | undefined,
+		revisits: OptionalRevisits,
+	) {
+		this.#ir = ir;
+		this.#graph = toGraph(ir);
+		this.#copies = copies;
+		this.#revisits = revisits;
+		this.#fields = edit?.(this.#graph, this.#forward);
+	}
+
+	run(): FamilyIr {
+		const { blocks, edges } = this.#graph;
+		/** Per block with a copy: the one that has its end now. */
+		const ends = new Map<number, number>();
+		for (let block = 0; block < this.#ir.blocks; block++) {
+			const first = blocks[block]!.findIndex((index) => this.#copies.has(index));
+			if (first < 0) continue;
+			const last = this.#copyInto(block, first);
+			if (last !== block) ends.set(block, last);
+		}
+		// The phis of fields name the block that each value comes from.
+		if (ends.size > 0)
+			for (const entering of edges)
+				for (const [at, { from, slot }] of entering.entries())
+					entering[at] = { from: ends.get(from) ?? from, slot };
+		return compact(this.#graph, this.#forward.find);
+	}
+
+	/** Replaces the calls of a block from its operation at `first` on. Returns the block it ends in. */
+	#copyInto(block: number, first: number): number {
+		const { op } = this.#ir;
+		const { blocks } = this.#graph;
+		const source = blocks[block]!;
 		// A copy splits the block, and only its first part may read parameters. A constructor
 		// with initializers reads its own behind their calls.
 		const behind = source
 			.splice(first)
 			.sort(
-				(left, right) =>
-					Number(ir.op[right] === Op.Param) - Number(ir.op[left] === Op.Param),
+				(left, right) => Number(op[right] === Op.Param) - Number(op[left] === Op.Param),
 			);
 		source.push(...behind);
-		let body: Array<number> = [];
+		blocks[block] = [];
 		let last = block;
-		graph.blocks[block] = body;
-		for (const call of source) {
-			const copy = copies.get(call);
-			if (copy === undefined) {
-				body.push(call);
-				continue;
-			}
-			const position = ir.position[call]!;
-			const isMethod = ir.op[call] === Op.CallMethod;
-			const constructs = isConstruct(ir, call);
-			const start = ir.b[call]!;
-			const missing = operation(Op.Undefined, position);
-			const passed = Array.from(
-				ir.operands.subarray(firstArgument(ir, call), start + ir.c[call]!),
-			);
-			const loaded = constructs ? ir.operands[start]! : ir.a[call]!;
-			const receiver = constructs
-				? operation(Op.Runtime, NOWHERE, NEW_RECEIVER, graph.operands.length, 1)
-				: find(isMethod ? ir.operands[start]! : missing);
-			if (constructs) graph.operands.push(loaded);
-			const { given, left } = fields?.get(call) ?? NO_FIELDS;
-			const received = [...given.values()].flatMap((values) => [...values.values()]);
-			const returned: Array<Returned> = [];
-			let isPlain = !copy.guarded;
-			let hasMissing = false;
-			for (
-				let taken: Copy | undefined = copy;
-				taken !== undefined;
-				taken = taken.otherwise
-			) {
-				const { symbol, constants } = taken;
-				const { params, positions: rows, placed = [], module } = taken.body;
-				const key = JSON.stringify([
-					symbol,
-					taken.body.arguments === undefined ? 0 : taken.passed,
-					[...constants],
-					Array.from(given, ([parameter, values]) => [parameter, ...values.keys()]),
-					left.map(({ parameter = -1, name }) => [parameter, name]),
-				]);
-				const callee = bodies.get(key) ?? specialized(taken, { given, left }, revisits);
-				bodies.set(key, callee);
-				isPlain &&= callee.blocks === 1;
-				const lacks = (parameter: number) =>
-					parameter >= passed.length && parameter < params;
-				if (
-					!hasMissing &&
-					callee.op.some((op, at) =>
-						op === Op.This
-							? !isMethod && !constructs
-							: op === Op.Param && lacks(callee.a[at]!),
-					)
-				) {
-					body.push(missing);
-					hasMissing = true;
-				}
-				let miss: number | undefined;
-				if (taken.guarded) {
-					const hit = newBlock();
-					miss = newBlock();
-					const entry = graph.callees.push({ kind: "symbol", symbol }) - 1;
-					const test = operation(
-						Op.IsCallee,
-						position,
-						entry,
-						loaded,
-						constructs ? 1 : 0,
-					);
-					body.push(test, operation(Op.Branch, position, test, hit, miss));
-					body = graph.blocks[hit]!;
-				}
-				if (constructs) body.push(receiver);
-				// Where the positions of this copy start among those of the family.
-				const reported = COPIED_POSITIONS + positions.length;
-				for (let at = 0; at < rows.length; at += 2) {
-					const inner = placed.find(({ row }) => 2 * row === at);
-					positions.push({
-						symbol: inner?.symbol ?? symbol,
-						line: rows[at]!,
-						column: rows[at + 1]!,
-						call: inner === undefined ? position : reported + inner.caller,
-						constructs: inner === undefined && constructs,
-					});
-				}
-				returned.push(
-					...placeBody(graph, callee, body, {
-						receiver,
-						argument: (at) =>
-							find(at < params ? (passed[at] ?? missing) : received[at - params]!),
-						position: (row) => (row === 0 ? NOWHERE : reported + row - 1),
-						newBlock,
-						operation,
-						forward,
-						...(module === undefined ? {} : { module }),
-						constructs,
-					}),
-				);
-				if (miss !== undefined) body = graph.blocks[miss]!;
-			}
-			const results = [call, ...left.map(({ value }) => value)];
-			const [only] = returned;
-			if (isPlain && only !== undefined) {
-				for (const [at, value] of results.entries()) forward.set(value, only.values[at]!);
-				continue;
-			}
-			// The call that a miss makes is another operation, so `call` can name the result.
-			last = newBlock();
-			if (copy.guarded) {
-				const missed = operation(ir.op[call]!, position, ir.a[call], start, ir.c[call]);
-				body.push(missed);
-				returned.push({ block: body, values: [missed] });
-			}
-			for (const { block: from, values } of returned) {
-				const first = graph.operands.length;
-				graph.operands.push(...values);
-				from.push(operation(Op.Jump, position, last, first, values.length));
-			}
-			body = graph.blocks[last]!;
-			for (const value of results) {
-				const result = operation(Op.Phi, position);
-				forward.set(value, result);
-				body.push(result);
-			}
+		for (const index of source) {
+			const copy = this.#copies.get(index);
+			if (copy === undefined) blocks[last]!.push(index);
+			else last = this.#replace(this.#describe(index), copy, last);
 		}
-		if (last !== block) ends.set(block, last);
+		return last;
 	}
-	// The phis of fields name the block that each value comes from.
-	if (ends.size > 0)
-		for (const edges of graph.edges)
-			for (const [at, { from, slot }] of edges.entries())
-				edges[at] = { from: ends.get(from) ?? from, slot };
-	return { ir: compact(graph, find), positions };
+
+	#describe(call: number): ReplacedCall {
+		const ir = this.#ir;
+		const { operands } = this.#graph;
+		const position = ir.position[call]!;
+		const isMethod = ir.op[call] === Op.CallMethod;
+		const constructs = isConstruct(ir, call);
+		const start = ir.b[call]!;
+		const loaded = constructs ? ir.operands[start]! : ir.a[call]!;
+		const missing = this.#operation(Op.Undefined, position);
+		const receiver = constructs
+			? this.#operation(Op.Runtime, NOWHERE, NEW_RECEIVER, operands.length, 1)
+			: this.#forward.find(isMethod ? ir.operands[start]! : missing);
+		if (constructs) operands.push(loaded);
+		const fields = this.#fields?.get(call) ?? NO_FIELDS;
+		return {
+			call,
+			position,
+			isMethod,
+			constructs,
+			loaded,
+			receiver,
+			passed: Array.from(
+				ir.operands.subarray(firstArgument(ir, call), start + ir.c[call]!),
+			),
+			missing,
+			fields,
+			received: [...fields.given.values()].flatMap((values) => [...values.values()]),
+		};
+	}
+
+	/**
+	 * Puts the bodies of `copy` in the place of a call, at the end of `block`. Returns the
+	 * block that goes on after them.
+	 */
+	#replace(replaced: ReplacedCall, copy: Copy, block: number): number {
+		const graph = this.#graph;
+		const { call, position, constructs, missing, receiver, fields } = replaced;
+		const returned: Array<Returned> = [];
+		let body = graph.blocks[block]!;
+		let isPlain = !copy.guarded;
+		let hasMissing = false;
+		for (let taken: Copy | undefined = copy; taken; taken = taken.otherwise) {
+			const callee = this.#bodyOf(taken, fields);
+			isPlain &&= callee.blocks === 1;
+			if (!hasMissing && readsMissing(callee, taken.body.params, replaced)) {
+				body.push(missing);
+				hasMissing = true;
+			}
+			let miss: number | undefined;
+			if (taken.guarded) {
+				const hit = this.#newBlock();
+				miss = this.#newBlock();
+				this.#guard(replaced, taken.symbol, body, hit, miss);
+				body = graph.blocks[hit]!;
+			}
+			if (constructs) body.push(receiver);
+			returned.push(...this.#place(replaced, taken, callee, body));
+			if (miss !== undefined) body = graph.blocks[miss]!;
+		}
+		const results = [call, ...fields.left.map(({ value }) => value)];
+		const [only] = returned;
+		if (isPlain && only !== undefined) {
+			for (const [at, value] of results.entries())
+				this.#forward.set(value, only.values[at]!);
+			return block;
+		}
+		// The call that a miss makes is another operation, so `call` can name the result.
+		const last = this.#newBlock();
+		if (copy.guarded) {
+			const { op, a, b, c } = this.#ir;
+			const missed = this.#operation(op[call]!, position, a[call], b[call], c[call]);
+			body.push(missed);
+			returned.push({ block: body, values: [missed] });
+		}
+		for (const { block: from, values } of returned) {
+			const first = graph.operands.length;
+			graph.operands.push(...values);
+			from.push(this.#operation(Op.Jump, position, last, first, values.length));
+		}
+		for (const value of results) {
+			const result = this.#operation(Op.Phi, position);
+			this.#forward.set(value, result);
+			graph.blocks[last]!.push(result);
+		}
+		return last;
+	}
+
+	#bodyOf(copy: Copy, fields: CopiedFields): FamilyIr {
+		const key = JSON.stringify([
+			copy.symbol,
+			copy.body.arguments === undefined ? 0 : copy.passed,
+			[...copy.constants],
+			Array.from(fields.given, ([parameter, values]) => [parameter, ...values.keys()]),
+			fields.left.map(({ parameter = -1, name }) => [parameter, name]),
+		]);
+		let callee = this.#bodies.get(key);
+		if (callee === undefined)
+			this.#bodies.set(key, (callee = specialized(copy, fields, this.#revisits)));
+		return callee;
+	}
+
+	/** Ends `body` with the test whether the call reaches the function of `symbol`. */
+	#guard(
+		{ position, loaded, constructs }: ReplacedCall,
+		symbol: string,
+		body: Array<number>,
+		hit: number,
+		miss: number,
+	): void {
+		const entry = this.#graph.callees.push({ kind: "symbol", symbol }) - 1;
+		const test = this.#operation(
+			Op.IsCallee,
+			position,
+			entry,
+			loaded,
+			constructs ? 1 : 0,
+		);
+		body.push(test, this.#operation(Op.Branch, position, test, hit, miss));
+	}
+
+	#place(
+		replaced: ReplacedCall,
+		{ symbol, body: { module, params, placed = [], positions: rows } }: Copy,
+		callee: FamilyIr,
+		body: Array<number>,
+	): Array<Returned> {
+		const { position, constructs, missing, passed, received, receiver } = replaced;
+		const { find } = this.#forward;
+		// Where the positions of this copy start among those of the family.
+		const reported = COPIED_POSITIONS + this.positions.length;
+		for (let at = 0; at < rows.length; at += 2) {
+			const inner = placed.find(({ row }) => 2 * row === at);
+			this.positions.push({
+				symbol: inner?.symbol ?? symbol,
+				line: rows[at]!,
+				column: rows[at + 1]!,
+				call: inner === undefined ? position : reported + inner.caller,
+				constructs: inner === undefined && constructs,
+			});
+		}
+		return placeBody(this.#graph, callee, body, {
+			receiver,
+			argument: (at) =>
+				find(at < params ? (passed[at] ?? missing) : received[at - params]!),
+			position: (row) => (row === 0 ? NOWHERE : reported + row - 1),
+			newBlock: () => this.#newBlock(),
+			operation: (op, at) => this.#operation(op, at),
+			forward: this.#forward,
+			...(module === undefined ? {} : { module }),
+			constructs,
+		});
+	}
+
+	#operation(op: number, position: number, a = 0, b = 0, c = 0): number {
+		const graph = this.#graph;
+		graph.a.push(a);
+		graph.b.push(b);
+		graph.c.push(c);
+		graph.position.push(position);
+		return graph.op.push(op) - 1;
+	}
+
+	#newBlock(): number {
+		this.#graph.edges.push([]);
+		return this.#graph.blocks.push([]) - 1;
+	}
+}
+
+/** Whether a body reads a receiver or one of its `params` parameters that the call doesn't pass. */
+function readsMissing(
+	callee: FamilyIr,
+	params: number,
+	{ isMethod, constructs, passed }: ReplacedCall,
+): boolean {
+	return callee.op.some((op, at) => {
+		if (op === Op.This) return !isMethod && !constructs;
+		const parameter = callee.a[at]!;
+		return op === Op.Param && parameter >= passed.length && parameter < params;
+	});
 }
 
 /**

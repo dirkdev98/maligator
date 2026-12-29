@@ -2308,6 +2308,8 @@ class Family implements FamilyIr {
 	declare readonly constantRefs: FamilyIr["constantRefs"];
 	declare readonly names: FamilyIr["names"];
 	declare readonly literals: FamilyIr["literals"];
+	/** What its analyses leave for the next one, which goes when the family does. */
+	#left: object | undefined;
 
 	constructor(
 		header: FamilyHeader,
@@ -2349,6 +2351,24 @@ class Family implements FamilyIr {
 		this.names = body.names;
 		this.literals = body.literals;
 	}
+
+	static leftWith(ir: FamilyIr): object | undefined {
+		return #left in ir ? ir.#left : undefined;
+	}
+
+	static leaveWith(ir: FamilyIr, left: object | undefined): void {
+		if (#left in ir) ir.#left = left;
+	}
+}
+
+/** What `leaveWith` put with a family last. */
+export function leftWith(ir: FamilyIr): object | undefined {
+	return Family.leftWith(ir);
+}
+
+/** Puts something with a family that is gone when the family is. */
+export function leaveWith(ir: FamilyIr, left: object | undefined): void {
+	Family.leaveWith(ir, left);
 }
 
 /**

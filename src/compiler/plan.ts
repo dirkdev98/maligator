@@ -24,18 +24,10 @@ import { EntryContradiction, fieldOrder } from "./entries.ts";
 import type { PrivateEntry, TakenRecord } from "./entries.ts";
 import { byName } from "./exports.ts";
 import { decodeConstant } from "./facts.ts";
-import type { FamilyInputs, ObjectInput, ResolvedCall } from "./facts.ts";
+import type { FamilyInputs, ResolvedCall } from "./facts.ts";
 import { gatherFirstStores } from "./first-stores.ts";
-import { makeConstant } from "./folding.ts";
 import type { ConstantValue } from "./folding.ts";
-import {
-	CommonJSParameter,
-	COMMONJS_WRAPPER,
-	familySymbol,
-	isLibraryModule,
-	MODULE_BODY,
-	scriptFile,
-} from "./graph.ts";
+import { COMMONJS_WRAPPER, familySymbol, MODULE_BODY } from "./graph.ts";
 import type { ModuleRole } from "./graph.ts";
 import {
 	calledSignature,
@@ -44,20 +36,20 @@ import {
 	familyIr,
 	Forwarding,
 	guardedPrefix,
+	hasLoop,
 	isGuardedCall,
 	lacksFamilyFlag,
-	mayThrow,
 	namedKind,
 	Op,
 	positionRow,
 	readsRegistersAlone,
 	recounted,
-	symbolCallee,
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr, PositionTable, Signature } from "./ir.ts";
 import { makeBirthsLate } from "./late-births.ts";
 import { makeObjectsLate } from "./late-objects.ts";
+import { callNamed, linkInputs, readName } from "./link-inputs.ts";
 import { versionLoops } from "./loop-versions.ts";
 import { guessNumbers } from "./number-guesses.ts";
 import { optimize } from "./optimize.ts";
@@ -72,9 +64,6 @@ import type {
 	SplitResult,
 	SplitResults,
 } from "./records.ts";
-import { moduleFile, sourceFile } from "./request-names.ts";
-import { runtime } from "./runtime-operations.ts";
-import type { RuntimeName } from "./runtime-operations.ts";
 import { namedFieldsOf } from "./sites.ts";
 import { lowerSuspensions, releasesReceiver } from "./suspend.ts";
 import { narrowSwitches } from "./switches.ts";
@@ -238,7 +227,7 @@ export function planFamily(
 		lap("verify");
 	}
 	const together = ir;
-	if (!keepLoops) {
+	if (!keepLoops && hasLoop(ir)) {
 		const growth = growthLeft(module.growth(name), [[linked, called]]);
 		ir = versionLoops(guessNumbers(ir, growth), growth);
 	}
@@ -429,24 +418,6 @@ function edited(ir: FamilyIr, edit: RecordEdit | undefined): FamilyIr {
 	return compact(graph, forward.find);
 }
 
-/** Whether a plan reads another module's facts, or evaluates other modules first. */
-function resolvesReads(inputs: FamilyInputs): boolean {
-	return (
-		inputs.calls.length > 0 ||
-		!!inputs.objects?.length ||
-		!!inputs.moduleReads?.length ||
-		!!inputs.namespaceReads?.length ||
-		!!inputs.hostReads?.length ||
-		!!inputs.namespaces?.length ||
-		!!inputs.dynamicImports?.length ||
-		inputs.importMeta !== undefined ||
-		!!inputs.trackedEvaluation?.length ||
-		inputs.requires !== undefined ||
-		!!inputs.initializers?.length ||
-		inputs.moduleGraph !== undefined
-	);
-}
-
 /**
  * Longer families keep no second version of their code for a guess about a result.
  * Nor does a shorter one, unless the guess leaves a Number that needs no conversion.
@@ -557,36 +528,10 @@ function isGuarded(
 	return callNamed(calls, readName(specifier, imported)) === undefined;
 }
 
-/** What a read of a module's name is called. A name of the module itself has no specifier. */
-function readName(specifier: string | null, name: string): string {
-	return specifier === null ? name : `${specifier}\0${name}`;
-}
-
-const callNamed = byName(
-	(calls: FamilyInputs["calls"]) => calls,
-	({ specifier, imported }) => readName(specifier, imported),
-);
 const constantNamed = byName(
 	(constants: FamilyInputs["constants"]) => constants,
 	({ specifier, name }) => readName(specifier, name),
 );
-const moduleReadNamed = byName(
-	(reads: NonNullable<FamilyInputs["moduleReads"]>) => reads,
-	({ specifier, name }) => readName(specifier, name),
-);
-const objectNamed = byName(
-	(objects: NonNullable<FamilyInputs["objects"]>) => objects,
-	({ specifier, name }) => readName(specifier, name),
-);
-const propertyNamed = byName(
-	({ fields }: ObjectInput) => fields,
-	([name]) => name,
-);
-const hostReadNamed = byName(
-	(reads: NonNullable<FamilyInputs["hostReads"]>) => reads,
-	({ specifier, name }) => readName(specifier, name),
-);
-
 /**
  * Makes each resolved call of a family direct, and writes down what it returns where the
  * types of the family are read from. A guard compares the function the call already
@@ -726,546 +671,6 @@ function linkTargets(
 		reason: changedOperands ? "operands" : "values",
 		changed,
 	};
-}
-
-/** Resolves reads and inserts the dependency bodies ahead of the entry's own evaluation. */
-function linkInputs(
-	ir: FamilyIr,
-	inputs: FamilyInputs,
-	revisits: OptionalRevisits,
-): FamilyIr {
-	if (!resolvesReads(inputs)) return ir;
-	const graph = toGraph(ir);
-	const operation = (op: number, position: number, a: number, b = 0, c = 0) => {
-		const index = graph.op.push(op) - 1;
-		graph.a.push(a);
-		graph.b.push(b);
-		graph.c.push(c);
-		graph.position.push(position);
-		return index;
-	};
-	// A handler reads the values a block held when its one throwing operation ran.
-	// Rewrites put operations ahead of the one they replace, and some of those throw,
-	// so a checked block ends at each throwing operation, with the block's handler.
-	const endAtThrows = (block: number) => {
-		const body = graph.blocks[block]!;
-		const end = body[body.length - 1]!;
-		if (graph.op[end] !== Op.Check) return;
-		let last = body.length - 2;
-		while (last >= 0 && !mayThrow(graph.op[body[last]!]!)) last--;
-		let current = block;
-		let start = 0;
-		for (let at = 0; at < last; at++) {
-			const index = body[at]!;
-			if (!mayThrow(graph.op[index]!)) continue;
-			const next = graph.blocks.push([]) - 1;
-			graph.edges.push([]);
-			const check = operation(Op.Check, graph.position[index]!, 0, next, graph.c[end]);
-			graph.blocks[current] = [...body.slice(start, at + 1), check];
-			current = next;
-			start = at + 1;
-		}
-		if (current !== block) graph.blocks[current] = body.slice(start);
-	};
-	const direct = new Map<number, number>();
-	// Reads of one cell have to name its module alike to be found equal.
-	const bodies = new Map<string, number>();
-	const bodyOf = (symbol: string): number => {
-		let body = bodies.get(symbol);
-		if (body === undefined) bodies.set(symbol, (body = symbolCallee(graph, symbol)));
-		return body;
-	};
-	/** The values that are a constant object, each with what is known of it. */
-	const objects = new Map<number, ObjectInput>();
-	/** Those of them that something may have changed. */
-	const guarded = new Set<number>();
-	const readObject = (index: number, specifier: string | null, name: string) => {
-		const object =
-			inputs.objects && objectNamed(inputs.objects, readName(specifier, name));
-		if (object === undefined) return;
-		objects.set(index, object);
-		if (object.guarded) guarded.add(index);
-		// Like that of a `var`, such a read can't fail, so it goes once nothing uses it.
-		if (object.made && graph.c[index]! >= 0) graph.c[index] = ~graph.c[index]!;
-	};
-	const blocks = graph.blocks.length;
-	for (let block = 0; block < blocks; block++) {
-		const body: Array<number> = [];
-		const requireFields = (position: number, base?: string): number => {
-			const fields: Array<number> = [];
-			for (const { specifier, ...target } of inputs.requires ?? []) {
-				if (target.base !== base) continue;
-				const name = operation(Op.String, position, graph.names.push(specifier) - 1);
-				body.push(name);
-				let value: number;
-				if (target.kind === "commonjs") {
-					value = operation(
-						Op.FunctionValue,
-						position,
-						graph.callees.push({ kind: "symbol", symbol: target.symbol }) - 1,
-					);
-				} else if (target.kind === "esm") {
-					const key = operation(
-						Op.String,
-						position,
-						graph.names.push(moduleFile(target.module)) - 1,
-					);
-					body.push(key);
-					value = operation(
-						Op.Runtime,
-						position,
-						runtime("moduleNamespace"),
-						graph.operands.push(key) - 1,
-						1,
-					);
-				} else if (target.kind === "resolve") {
-					value = operation(Op.Undefined, position, 0);
-				} else if (target.kind === "builtin") {
-					value = operation(Op.String, position, graph.names.push(target.name) - 1);
-				} else {
-					const slot = operation(
-						Op.Number,
-						position,
-						graph.constants.push(target.slot) - 1,
-					);
-					body.push(slot);
-					value = operation(
-						Op.Runtime,
-						position,
-						runtime("hostRead"),
-						graph.operands.push(slot) - 1,
-						1,
-					);
-				}
-				body.push(value);
-				const file =
-					target.kind === "esm" || target.kind === "resolve"
-						? operation(
-								Op.String,
-								position,
-								graph.names.push(moduleFile(target.module)) - 1,
-							)
-						: operation(Op.Undefined, position, 0);
-				body.push(file);
-				fields.push(name, value, file);
-			}
-			const start = graph.operands.length;
-			for (const field of fields) graph.operands.push(field);
-			const array = operation(Op.Array, position, 0, start, fields.length);
-			body.push(array);
-			return array;
-		};
-		for (const index of graph.blocks[block]!) {
-			const position = graph.position[index]!;
-			const meta = inputs.importMeta;
-			if (
-				meta &&
-				graph.op[index] === Op.Runtime &&
-				graph.a[index] === runtime("importMeta")
-			) {
-				const string = (value: string | undefined) => {
-					const item =
-						value === undefined
-							? operation(Op.Undefined, position, 0)
-							: operation(Op.String, position, graph.names.push(value) - 1);
-					body.push(item);
-					return item;
-				};
-				const table = (entries: ReadonlyArray<readonly [string, string | undefined]>) => {
-					const values = entries.flatMap(([key, value]) => [string(key), string(value)]);
-					const operands = graph.operands.length;
-					for (const value of values) graph.operands.push(value);
-					const array = operation(Op.Array, position, 0, operands, values.length);
-					body.push(array);
-					return array;
-				};
-				const fields = meta.table.map(([, value]) => string(value));
-				const names = meta.table.map(([name]) => ({ kind: "data" as const, name }));
-				const mapStart = graph.operands.length;
-				for (const field of fields) graph.operands.push(field);
-				const map = operation(
-					Op.Object,
-					position,
-					graph.literals.push(names) - 1,
-					mapStart,
-					fields.length,
-				);
-				body.push(map);
-				const start = graph.b[index]!;
-				const values = graph.operands.slice(start, start + graph.c[index]!);
-				values.push(map, string(meta.scope), table(meta.patterns));
-				graph.b[index] = graph.operands.push(...values) - values.length;
-				graph.c[index] = values.length;
-			}
-			if (graph.op[index] === Op.ConstantRead) {
-				const ref = graph.constantRefs[graph.a[index]!]!;
-				const named = readName(ref.specifier, ref.name);
-				const call = callNamed(inputs.calls, named);
-				const live = inputs.moduleReads && moduleReadNamed(inputs.moduleReads, named);
-				const namespace = inputs.namespaceReads?.find(
-					(entry) =>
-						entry.specifier === ref.specifier &&
-						entry.name === ref.name &&
-						entry.namespace === ref.namespace &&
-						(!ref.namespace || entry.deferred === ref.deferred),
-				);
-				const host = inputs.hostReads && hostReadNamed(inputs.hostReads, named);
-				if (ref.dynamic) {
-					const imported = inputs.dynamicImports!.find(
-						(entry) => entry.specifier === ref.specifier,
-					)!;
-					const specifier = operation(
-						Op.String,
-						position,
-						graph.names.push(imported.specifier) - 1,
-					);
-					body.push(specifier);
-					if (imported.importer !== undefined) {
-						const importer = operation(
-							Op.String,
-							position,
-							graph.names.push(sourceFile(imported.importer)) - 1,
-						);
-						body.push(importer);
-						graph.op[index] = Op.Runtime;
-						graph.a[index] = runtime("importRegisteredModule");
-						graph.b[index] = graph.operands.push(specifier, importer) - 2;
-						graph.c[index] = 2;
-					} else {
-						let module = operation(Op.Undefined, position, 0);
-						body.push(module);
-						if (imported.error !== undefined) {
-							module = operation(
-								Op.String,
-								position,
-								graph.names.push(imported.error) - 1,
-							);
-							body.push(module);
-						} else if (imported.module !== undefined) {
-							const key = operation(
-								Op.String,
-								position,
-								graph.names.push(moduleFile(imported.module)) - 1,
-							);
-							module = operation(
-								Op.Runtime,
-								position,
-								runtime("moduleNamespace"),
-								graph.operands.push(key) - 1,
-								1,
-							);
-							body.push(key, module);
-						}
-						const functions = imported.initializers.map((symbol) =>
-							operation(
-								Op.FunctionValue,
-								position,
-								graph.callees.push({ kind: "symbol", symbol }) - 1,
-							),
-						);
-						body.push(...functions);
-						const start = graph.operands.length;
-						for (const initializer of functions) graph.operands.push(initializer);
-						const array = operation(Op.Array, position, 0, start, functions.length);
-						body.push(array);
-						graph.op[index] = Op.Runtime;
-						graph.a[index] = runtime("importModule");
-						graph.b[index] = graph.operands.push(specifier, module, array) - 3;
-						graph.c[index] = 3;
-					}
-				} else if (namespace !== undefined) {
-					const key = operation(
-						Op.String,
-						position,
-						graph.names.push(moduleFile(namespace.module)) - 1,
-					);
-					body.push(key);
-					graph.op[index] = Op.Runtime;
-					graph.a[index] = runtime(
-						namespace.deferred ? "deferredNamespace" : "moduleNamespace",
-					);
-					graph.b[index] = graph.operands.push(key) - 1;
-					graph.c[index] = 1;
-				} else if (call !== undefined) {
-					graph.op[index] = Op.FunctionValue;
-					graph.a[index] =
-						graph.callees.push({ kind: "symbol", symbol: call.symbol }) - 1;
-					direct.set(index, graph.a[index]);
-				} else if (host !== undefined) {
-					const slot = operation(
-						Op.Number,
-						position,
-						graph.constants.push(host.slot) - 1,
-					);
-					body.push(slot);
-					graph.op[index] = Op.Runtime;
-					graph.a[index] = runtime("hostRead");
-					graph.b[index] = graph.operands.push(slot) - 1;
-					graph.c[index] = 1;
-				} else if (live !== undefined) {
-					graph.op[index] = Op.ModuleRead;
-					graph.a[index] = bodyOf(live.symbol);
-					graph.b[index] = graph.names.push(ref.local ?? ref.name) - 1;
-					graph.c[index] = live.slot;
-					readObject(index, ref.specifier, ref.name);
-				}
-			} else if (graph.op[index] === Op.ModuleRead) {
-				readObject(index, null, graph.names[graph.b[index]!]!);
-			} else if (graph.op[index] === Op.GetNamed && objects.has(graph.a[index]!)) {
-				const object = objects.get(graph.a[index]!)!;
-				const value = propertyNamed(object, graph.names[graph.b[index]!]!)?.[1];
-				const constant = value && decodeConstant(value);
-				if (value !== undefined && !guarded.has(graph.a[index]!))
-					makeConstant(graph, index, constant);
-				else if (
-					typeof constant === "number" &&
-					Object.is(constant, constant & 0x7fff_ffff)
-				)
-					graph.c[index] = ~constant;
-			} else if (
-				graph.op[index] === Op.Param &&
-				graph.a[index] === CommonJSParameter.require &&
-				ir.name === COMMONJS_WRAPPER &&
-				inputs.requires !== undefined
-			) {
-				const array = requireFields(position);
-				const module = operation(Op.Param, position, CommonJSParameter.module);
-				body.push(module);
-				graph.op[index] = Op.Runtime;
-				graph.a[index] = runtime("requireFunction");
-				graph.b[index] = graph.operands.push(array, module) - 2;
-				graph.c[index] = 2;
-			} else if (
-				graph.op[index] === Op.Runtime &&
-				graph.a[index] === runtime("attachCreatedRequire")
-			) {
-				const require = graph.operands[graph.b[index]!]!;
-				const base = graph.operands[graph.b[index]! + 1]!;
-				const fields = requireFields(position, graph.names[graph.a[base]!]);
-				graph.b[index] = graph.operands.push(require, fields) - 2;
-			} else if (graph.op[index] === Op.CallValue) {
-				const callee = direct.get(graph.a[index]!);
-				if (callee !== undefined) {
-					graph.op[index] = Op.Call;
-					graph.a[index] = callee;
-				}
-			} else if (inputs.moduleGraph !== undefined && graph.op[index] === Op.Call) {
-				const callee = graph.callees[graph.a[index]!]!;
-				if (callee.kind === "local" && callee.family === MODULE_BODY) {
-					const value = (op: number, a = 0, b = 0, c = 0) => {
-						const item = operation(op, position, a, b, c);
-						body.push(item);
-						return item;
-					};
-					const array = (values: ReadonlyArray<number>) => {
-						const start = graph.operands.length;
-						for (const item of values) graph.operands.push(item);
-						return value(Op.Array, 0, start, values.length);
-					};
-					const numbers = new Map<number, number>();
-					const number = (constant: number) => {
-						let item = numbers.get(constant);
-						if (item === undefined)
-							numbers.set(
-								constant,
-								(item = value(Op.Number, graph.constants.push(constant) - 1)),
-							);
-						return item;
-					};
-					const modules = array(
-						inputs.moduleGraph.flatMap(({ symbol, requests }) => [
-							symbol === undefined
-								? value(Op.Undefined)
-								: value(
-										Op.FunctionValue,
-										graph.callees.push({ kind: "symbol", symbol }) - 1,
-									),
-							array(requests.map(number)),
-						]),
-					);
-					const namespaceOf = (id: string, name: RuntimeName) => {
-						const key = value(Op.String, graph.names.push(moduleFile(id)) - 1);
-						return value(Op.Runtime, runtime(name), graph.operands.push(key) - 1, 1);
-					};
-					const files: Array<number> = [];
-					const aliases: Array<number> = [];
-					const string = (text: string) => value(Op.String, graph.names.push(text) - 1);
-					const importErrors = new Map(
-						inputs.moduleGraph.flatMap(({ filename, importError }) =>
-							filename !== undefined && importError !== undefined
-								? [[filename, importError] as const]
-								: [],
-						),
-					);
-					const loaded = array(
-						inputs.moduleGraph.flatMap(
-							(
-								{
-									namespace,
-									deferredNamespace,
-									builtinNames,
-									filename,
-									importAliases,
-									importError,
-								},
-								module,
-							) => {
-								const exports =
-									namespace === undefined || importError !== undefined
-										? undefined
-										: namespaceOf(namespace, "moduleNamespace");
-								if (filename !== undefined) {
-									// A Script is never in the module map: a computed import of its file
-									// loads the Module record, and the Script's path only keys its aliases.
-									const path = string(sourceFile(filename));
-									const registered =
-										importError === undefined ? exports : string(importError);
-									if (
-										registered !== undefined &&
-										!filename.startsWith("maligator:data:") &&
-										!isLibraryModule(filename) &&
-										scriptFile(filename) === undefined
-									)
-										files.push(path, registered);
-									for (const [specifier, target] of importAliases ?? []) {
-										const error = importErrors.get(target);
-										aliases.push(
-											path,
-											string(specifier),
-											error === undefined
-												? namespaceOf(target, "moduleNamespace")
-												: string(error),
-										);
-									}
-								}
-								return [
-									...(exports === undefined
-										? []
-										: [
-												exports,
-												number(module),
-												...(builtinNames ?? []).flatMap((name) => [
-													value(Op.String, graph.names.push(name) - 1),
-													exports,
-												]),
-											]),
-									...(deferredNamespace === undefined || importError !== undefined
-										? []
-										: [
-												namespaceOf(deferredNamespace, "deferredNamespace"),
-												number(module),
-											]),
-								];
-							},
-						),
-					);
-					graph.op[index] = Op.Runtime;
-					graph.a[index] = runtime("evaluateModuleGraph");
-					const indexEntries =
-						files.length === 0
-							? value(Op.Undefined)
-							: array([
-									array(files),
-									array(aliases),
-									array((inputs.importConditions ?? ["node"]).map(string)),
-									...(inputs.programPackages === undefined
-										? []
-										: [
-												array(
-													inputs.programPackages.map((text) =>
-														text === undefined ? value(Op.Undefined) : string(text),
-													),
-												),
-											]),
-								]);
-					graph.b[index] = graph.operands.push(modules, loaded, indexEntries) - 3;
-					graph.c[index] = 3;
-				}
-			}
-			body.push(index);
-		}
-		const inserted = body.length !== graph.blocks[block]!.length;
-		graph.blocks[block] = body;
-		if (inserted) endAtThrows(block);
-	}
-	if (
-		inputs.initializers?.length ||
-		inputs.namespaces?.length ||
-		inputs.trackedEvaluation?.length
-	) {
-		const prefix: Array<number> = [];
-		const append = (op: number, a = 0, b = 0, c = 0) => {
-			const index = operation(op, ir.entry, a, b, c);
-			prefix.push(index);
-			return index;
-		};
-		const string = (value: string) => append(Op.String, graph.names.push(value) - 1);
-		const number = (value: number) => append(Op.Number, graph.constants.push(value) - 1);
-		const runtimeCall = (
-			name:
-				| "moduleNamespace"
-				| "deferredNamespace"
-				| "populateNamespace"
-				| "evaluateModule"
-				| "hostRead",
-			operands: Array<number>,
-		) =>
-			append(
-				Op.Runtime,
-				runtime(name),
-				graph.operands.push(...operands) - operands.length,
-				operands.length,
-			);
-		const namespace = (id: string, deferred?: true) =>
-			runtimeCall(deferred ? "deferredNamespace" : "moduleNamespace", [
-				string(moduleFile(id)),
-			]);
-		const fn = (symbol: string) =>
-			append(Op.FunctionValue, graph.callees.push({ kind: "symbol", symbol }) - 1);
-		for (const definition of inputs.namespaces ?? []) {
-			const object = namespace(definition.module, definition.deferred);
-			const descriptors: Array<number> = [];
-			for (const { name, binding } of definition.exports) {
-				descriptors.push(string(name));
-				if (binding.kind === "state") {
-					descriptors.push(fn(binding.symbol), number(binding.slot));
-					continue;
-				}
-				let value: number;
-				if (binding.kind === "namespace")
-					value = namespace(binding.module, binding.deferred);
-				else if (binding.kind === "function") value = fn(binding.symbol);
-				else if (binding.kind === "host")
-					value = runtimeCall("hostRead", [number(binding.slot)]);
-				else {
-					const constant = decodeConstant(binding.value);
-					if (typeof constant === "string") value = string(constant);
-					else if (typeof constant === "number") value = number(constant);
-					else if (typeof constant === "boolean")
-						value = append(Op.Boolean, Number(constant));
-					else value = append(constant === null ? Op.Null : Op.Undefined);
-				}
-				descriptors.push(value, append(Op.Undefined));
-			}
-			const start = graph.operands.length;
-			for (const operand of descriptors) graph.operands.push(operand);
-			const array = append(Op.Array, 0, start, descriptors.length);
-			runtimeCall("populateNamespace", [object, array]);
-		}
-		prefix.push(
-			...(inputs.initializers ?? []).map((symbol) =>
-				operation(Op.Call, ir.entry, graph.callees.push({ kind: "symbol", symbol }) - 1),
-			),
-		);
-		for (const symbol of inputs.trackedEvaluation ?? [])
-			runtimeCall("evaluateModule", [fn(symbol)]);
-		graph.blocks[0] = [...prefix, ...graph.blocks[0]!];
-		endAtThrows(0);
-	}
-	const analysis = FamilyAnalysis.begin(ir, "optimize", revisits);
-	const linked = analysis.layOut(graph);
-	analysis.replace(linked).handOver();
-	return optimize(linked, { revisits });
 }
 
 /** What a definition row says about the family's source besides its function. */

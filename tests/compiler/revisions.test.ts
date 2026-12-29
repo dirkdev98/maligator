@@ -14,7 +14,7 @@ import { canonicalBytes, Op, toGraph } from "../../src/compiler/ir.ts";
 import type { FamilyIr, Graph } from "../../src/compiler/ir.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
 import { Type } from "../../src/compiler/value-types.ts";
-import { planUse, repositoryRoot, sha256 } from "./program.ts";
+import { planUse, repositoryRoot, revised, sha256 } from "./program.ts";
 
 /**
  * Owner: I, answers that outlive a rewrite. A pass says what it changed, and each answer
@@ -33,7 +33,7 @@ const PLENTY = 10_000;
 /** `f` as a revision that nothing was asked about yet. */
 function family(source: string): FamilyIr {
 	const module = analyzeModule("main.js", "dependency", source, { digest: sha256 });
-	return { ...module.family("f") };
+	return revised(module.family("f"));
 }
 
 function observed(run: () => void): Array<AnalysisReport> {
@@ -76,7 +76,7 @@ function answersOf(analysis: FamilyAnalysis): Record<string, string | undefined>
 }
 
 function freshAnswers(ir: FamilyIr): Record<string, string | undefined> {
-	const analysis = FamilyAnalysis.begin({ ...ir }, "optimize");
+	const analysis = FamilyAnalysis.begin(revised(ir), "optimize");
 	const answers = answersOf(analysis);
 	analysis.finish();
 	return answers;
@@ -124,12 +124,11 @@ function numberIn(ir: FamilyIr, value: number): number {
 function withText(ir: FamilyIr, value: number): Rewrite {
 	const at = numberIn(ir, value);
 	return {
-		next: {
-			...ir,
+		next: revised(ir, {
 			op: ir.op.with(at, Op.String),
 			a: ir.a.with(at, ir.names.length),
 			names: [...ir.names, "text"],
-		},
+		}),
 		reason: "values",
 		changed: [at],
 	};
@@ -144,7 +143,7 @@ function withOtherOperand(ir: FamilyIr): Rewrite {
 	const counter = ir.a[ir.op.indexOf(Op.Lt)]!;
 	expect(ir.op[counter]).toBe(Op.Phi);
 	return {
-		next: { ...ir, a: ir.a.with(sum, counter) },
+		next: revised(ir, { a: ir.a.with(sum, counter) }),
 		reason: "operands",
 		changed: [sum],
 	};
@@ -154,7 +153,9 @@ function withOtherOperand(ir: FamilyIr): Rewrite {
 function withOtherStart(ir: FamilyIr): Rewrite {
 	const jump = indexWhere(ir, (index) => ir.op[index] === Op.Jump && ir.c[index]! > 0);
 	return {
-		next: { ...ir, operands: ir.operands.with(ir.b[jump]!, ir.op.indexOf(Op.Param)) },
+		next: revised(ir, {
+			operands: ir.operands.with(ir.b[jump]!, ir.op.indexOf(Op.Param)),
+		}),
 		reason: "transfers",
 		changed: [jump],
 	};
@@ -206,10 +207,9 @@ describe("a rewrite that says what it changed leaves the answers of a fresh comp
 			ir,
 			(index) => ir.op[index] === Op.Global && ir.names[ir.a[index]!] === "Uint8Array",
 		);
-		const next = {
-			...ir,
+		const next = revised(ir, {
 			names: ir.names.map((name) => (name === "Uint8Array" ? "Array" : name)),
-		};
+		});
 		const fresh = freshAnswers(next);
 		expect(fresh.speculativeTypes).not.toBe(freshAnswers(ir).speculativeTypes);
 		const { answers, report } = rewritten(ir, {
@@ -235,7 +235,7 @@ describe("a rewrite that says what it changed leaves the answers of a fresh comp
 	test("which keeps what branches prove when nothing they ask for changed", () => {
 		const ir = family("function f(x) { if (x === 1) return x * 2; return x }");
 		const at = ir.op.indexOf(Op.Mul);
-		const next = { ...ir, op: ir.op.with(at, Op.Div) };
+		const next = revised(ir, { op: ir.op.with(at, Op.Div) });
 		const { answers, report } = rewritten(ir, { next, reason: "values", changed: [at] });
 		expect(answers).toEqual(freshAnswers(next));
 		expect(report.questions.proofs.computations).toBe(0);
@@ -244,7 +244,7 @@ describe("a rewrite that says what it changed leaves the answers of a fresh comp
 	test("which keeps all of them when nothing changed", () => {
 		const ir = family(LOOP);
 		const { answers, report } = rewritten(ir, {
-			next: { ...ir },
+			next: revised(ir),
 			reason: "values",
 			changed: [],
 		});
@@ -426,7 +426,7 @@ describe("bounds that an earlier consumer left cost a later one what finding the
 	);
 	/** What a consumer with `quota` finds and has left after one with `earlier`. */
 	const ask = (quota: number, end: "handOver" | "finish", earlier = PLENTY) => {
-		const of = { ...ir };
+		const of = revised(ir);
 		const first = FamilyAnalysis.begin(of, "arm64");
 		const spent = new OptionalRevisits(earlier);
 		first.int32(spent);
@@ -502,7 +502,7 @@ describe("the accesses that reach an own data property", () => {
 		const ir = family(SOURCE);
 		const global = numberIn(ir, 1);
 		const { answers, report } = rewritten(ir, {
-			next: { ...ir, constants: ir.constants.with(ir.a[global]!, 2) },
+			next: revised(ir, { constants: ir.constants.with(ir.a[global]!, 2) }),
 			reason: "values",
 			changed: [global],
 		});

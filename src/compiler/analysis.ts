@@ -14,6 +14,8 @@ import {
 	indexTakers,
 	indexUses,
 	lacksFamilyFlag,
+	leaveWith,
+	leftWith,
 	NO_PHIS,
 	NO_SOURCE,
 	observeStructuralSkips,
@@ -754,34 +756,49 @@ interface Waiting {
  */
 const MAX_WAITING_BYTES = 8 * 1024 * 1024;
 
+const WAITING_BATCH_BYTES = MAX_WAITING_BYTES / 16;
+const WAITING_BATCH_ENTRIES = 1024;
+
+/** What a family has until its next consumer takes it, or until others need the room. */
+interface Left {
+	waiting: Waiting | undefined;
+	readonly batch: WaitingBatch;
+}
+
+/** Entries that lose their room together, in the order in which they were left. */
 interface WaitingBatch {
-	entries: WeakMap<FamilyIr, Waiting> | undefined;
+	readonly entries: Array<Left>;
+	/** Of the entries that nobody took. */
 	bytes: number;
 }
 
-const WAITING_BATCH_BYTES = MAX_WAITING_BYTES / 16;
-const waiting = new WeakMap<FamilyIr, WaitingBatch>();
 const waitingBatches: Array<WaitingBatch> = [];
 let waitingBytes = 0;
 
 function waitingFor(ir: FamilyIr): Waiting | undefined {
-	return waiting.get(ir)?.entries?.get(ir);
+	return (leftWith(ir) as Left | undefined)?.waiting;
 }
 
-function leaveWaiting(ir: FamilyIr, answer: Waiting): void {
-	const { bytes } = answer;
+function leaveWaiting(ir: FamilyIr, waiting: Waiting): void {
+	takeWaiting(ir);
+	const { bytes } = waiting;
 	while (waitingBytes + bytes > MAX_WAITING_BYTES) {
 		const oldest = waitingBatches.shift()!;
 		waitingBytes -= oldest.bytes;
-		oldest.entries = undefined;
+		for (const left of oldest.entries) left.waiting = undefined;
 	}
 	let batch = waitingBatches.at(-1);
-	if (batch === undefined || batch.bytes + bytes > WAITING_BATCH_BYTES) {
-		batch = { entries: new WeakMap(), bytes: 0 };
+	if (
+		batch === undefined ||
+		batch.bytes + bytes > WAITING_BATCH_BYTES ||
+		batch.entries.length === WAITING_BATCH_ENTRIES
+	) {
+		batch = { entries: [], bytes: 0 };
 		waitingBatches.push(batch);
 	}
-	batch.entries!.set(ir, answer);
-	waiting.set(ir, batch);
+	const left = { waiting, batch };
+	batch.entries.push(left);
+	leaveWith(ir, left);
 	batch.bytes += bytes;
 	waitingBytes += bytes;
 }
@@ -869,15 +886,16 @@ function copyInto<View extends Int32Array | Uint8Array | Float64Array>(
 const NO_WAITING: Waiting = { answers: NO_ANSWERS, bytes: 0 };
 
 function takeWaiting(ir: FamilyIr): Waiting {
-	const batch = waiting.get(ir);
-	const found = batch?.entries?.get(ir);
-	if (found === undefined) return NO_WAITING;
-	waiting.delete(ir);
-	batch!.entries!.delete(ir);
-	batch!.bytes -= found.bytes;
-	if (batch!.bytes === 0) waitingBatches.splice(waitingBatches.indexOf(batch!), 1);
-	waitingBytes -= found.bytes;
-	return found;
+	const left = leftWith(ir) as Left | undefined;
+	if (left === undefined) return NO_WAITING;
+	leaveWith(ir, undefined);
+	const { batch, waiting } = left;
+	if (waiting === undefined) return NO_WAITING;
+	left.waiting = undefined;
+	batch.bytes -= waiting.bytes;
+	if (batch.bytes === 0) waitingBatches.splice(waitingBatches.indexOf(batch), 1);
+	waitingBytes -= waiting.bytes;
+	return waiting;
 }
 
 function phiBytes({ phiStart, phiValues, phiJumps }: PhiIndex): number {

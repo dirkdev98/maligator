@@ -68,9 +68,9 @@ const BOTTOM = 2;
 const MAX_FOLDED_SUM_LENGTH = 2 ** 20;
 
 /**
- * Leads jumps past what they decide, takes private records apart, folds and simplifies one family, then fuses the operations that have a combined
- * form. Each pass asks the analysis of its own input, and one that changes nothing
- * leaves that analysis to the next.
+ * Leads jumps past what they decide, takes private records apart, folds and simplifies one
+ * family, then fuses the operations that have a combined form. Each pass asks the analysis
+ * of its own input, and one that changes nothing leaves that analysis to the next.
  */
 export function optimize(ir: FamilyIr, given: OptimizeOptions = {}): FamilyIr {
 	const options = { ...given, revisits: given.revisits ?? OptionalRevisits.of(ir) };
@@ -325,7 +325,7 @@ export function propagateConstants(
 		}
 	}
 
-	return rewrite(analysis, options, state, value, executable, phisOf);
+	return new Rewriting(analysis, state, value, executable, phisOf).run(options);
 }
 
 function isLongSum(left: ConstantValue, right: ConstantValue): boolean {
@@ -357,226 +357,308 @@ function takenEdges(
 	return taken;
 }
 
-function rewrite(
-	analysis: FamilyAnalysis,
-	{ revisits, readsOf }: OptimizeOptions,
-	state: Uint8Array,
-	value: ReadonlyArray<ConstantValue>,
-	executable: Uint8Array,
-	phisOf: (target: number) => ReadonlyArray<number>,
-): FamilyIr {
-	const { ir, blockOf: block } = analysis;
-	const reachable = (index: number) => executable[block[index]!] === 1;
-	const graph = toGraph(ir);
-	const forward: Array<number> = [];
-	for (let index = 0; index < ir.length; index++) forward.push(index);
-	const taken = takenEdges(analysis, executable, state, value);
-	const find = (index: number): number => {
-		while (forward[index] !== index) index = forward[index]!;
-		return index;
-	};
-	const isConstant = (index: number) => state[index] === CONSTANT;
-	const setConstant = (at: number, constant: ConstantValue) =>
-		makeConstant(graph, at, constant);
+/** Rewrites a family by what propagation found of its values, and leaves out what is dead. */
+class Rewriting {
+	readonly #analysis: FamilyAnalysis;
+	readonly #graph: Graph;
+	/** Per value and block, as propagation left them. */
+	readonly #state: Uint8Array;
+	readonly #value: ReadonlyArray<ConstantValue>;
+	readonly #executable: Uint8Array;
+	readonly #phisOf: (target: number) => ReadonlyArray<number>;
+	readonly #taken: Uint8Array;
+	/** What stands for each value: itself, or one that leads there. */
+	readonly #forward: Array<number> = [];
 
-	// Known values become constant operations. Folding needs constant operands, whose
-	// conversions have no effect, so nothing has to keep running for one.
-	const foldedPhis = new Map<number, Array<number>>();
-	for (let index = 0; index < ir.length; index++) {
-		if (!reachable(index) || state[index] !== CONSTANT) continue;
-		const op = ir.op[index]!;
-		if (
-			op === Op.Number ||
-			op === Op.Boolean ||
-			op === Op.Undefined ||
-			op === Op.Null ||
-			op === Op.String
-		)
-			continue;
-		setConstant(index, value[index]);
-		if (op !== Op.Phi) continue;
-		const folded = foldedPhis.get(block[index]!);
-		if (folded) folded.push(index);
-		else foldedPhis.set(block[index]!, [index]);
+	constructor(
+		analysis: FamilyAnalysis,
+		state: Uint8Array,
+		value: ReadonlyArray<ConstantValue>,
+		executable: Uint8Array,
+		phisOf: (target: number) => ReadonlyArray<number>,
+	) {
+		this.#analysis = analysis;
+		this.#graph = toGraph(analysis.ir);
+		this.#state = state;
+		this.#value = value;
+		this.#executable = executable;
+		this.#phisOf = phisOf;
+		this.#taken = takenEdges(analysis, executable, state, value);
+		for (let index = 0; index < analysis.ir.length; index++) this.#forward.push(index);
 	}
 
-	// A phi whose reachable inputs are one value besides itself forwards to it.
-	for (let changed = hasFamilyFlag(ir, FamilyFlag.phis); changed;) {
-		changed = false;
-		for (let target = 0; target < ir.blocks; target++) {
-			if (executable[target] === 0) continue;
-			for (const phi of phisOf(target)) {
-				if (graph.op[phi] !== Op.Phi || find(phi) !== phi) continue;
-				const { phiStart, phiValues, phiJumps } = analysis.phis;
-				const end = phiStart[phi + 1]!;
-				let entry = phiStart[phi]!;
-				let same = -1;
-				for (; entry < end; entry++) {
-					if (!reachable(phiJumps[entry]!)) continue;
-					const input = find(phiValues[entry]!);
-					if (input === phi || input === same) continue;
-					if (same !== -1) break;
-					same = input;
-				}
-				if (same !== -1 && entry === end) {
-					forward[phi] = same;
+	run({ revisits, readsOf }: OptimizeOptions): FamilyIr {
+		const analysis = this.#analysis;
+		const { ir } = analysis;
+		const graph = this.#graph;
+		const executable = this.#executable;
+		const taken = this.#taken;
+		const forward = this.#forward;
+		const find = (index: number) => this.#find(index);
+		const foldedPhis = this.#foldConstants();
+		this.#forwardPhis();
+		this.#simplify();
+
+		const effects = new Uint8Array(ir.length);
+		const ownData = reuseAvailableValues({
+			analysis,
+			graph,
+			executable,
+			taken,
+			effects,
+			find,
+			replace: (index, by) => {
+				forward[index] = by;
+			},
+		});
+
+		// What kept the object of a record may be in a block that no longer runs.
+		const folds = executable.includes(0) || taken.some((edge) => edge !== Taken.either);
+		const isConstant = (index: number) => this.#state[index] === CONSTANT;
+		const records =
+			folds && hasLiterals(ir)
+				? takeFoldedApart(
+						analysis,
+						graph,
+						{ executable, taken, find, isConstant },
+						revisits!,
+					)
+				: undefined;
+		const fieldPhis = new Map(records?.phis.map((phi) => [phi.phi, phi]));
+		const fieldConstants = records?.constants ?? [];
+		for (const value of [...fieldPhis.keys(), ...fieldConstants]) forward[value] = value;
+		for (const index of records?.removed ?? []) effects[index] = 0;
+		for (const [read, by] of records?.reads ?? []) forward[read] = by;
+
+		const live = this.#findLive(effects, fieldPhis, readsOf);
+		for (let target = 0; target < ir.blocks; target++)
+			if (executable[target] !== 0)
+				this.#keepLive(target, live, foldedPhis.get(target) ?? NO_PHIS);
+		placeFieldPhis(
+			analysis,
+			graph,
+			executable,
+			[...fieldPhis.values()].filter(({ phi }) => live[phi] === 1),
+		);
+		graph.blocks[0]!.unshift(...fieldConstants.filter((value) => live[value] === 1));
+		// Small functions often have nothing to fold, and laying one out costs more than a look.
+		if (records !== undefined || live.includes(0) || !isUntouched(ir, graph, forward))
+			return analysis.layOut(graph, find);
+		analysis.found("ownData", Int32Array.from(ownData));
+		return ir;
+	}
+
+	#find(index: number): number {
+		const forward = this.#forward;
+		while (forward[index] !== index) index = forward[index]!;
+		return index;
+	}
+
+	#isReachable(index: number): boolean {
+		return this.#executable[this.#analysis.blockOf[index]!] === 1;
+	}
+
+	/**
+	 * Known values become constant operations. Folding needs constant operands, whose
+	 * conversions have no effect, so nothing has to keep running for one. Returns the phis
+	 * among them, by block.
+	 */
+	#foldConstants(): ReadonlyMap<number, ReadonlyArray<number>> {
+		const { ir, blockOf } = this.#analysis;
+		const foldedPhis = new Map<number, Array<number>>();
+		for (let index = 0; index < ir.length; index++) {
+			if (this.#state[index] !== CONSTANT || !this.#isReachable(index)) continue;
+			const op = ir.op[index]!;
+			if (
+				op === Op.Number ||
+				op === Op.Boolean ||
+				op === Op.Undefined ||
+				op === Op.Null ||
+				op === Op.String
+			)
+				continue;
+			makeConstant(this.#graph, index, this.#value[index]);
+			if (op !== Op.Phi) continue;
+			const folded = foldedPhis.get(blockOf[index]!);
+			if (folded) folded.push(index);
+			else foldedPhis.set(blockOf[index]!, [index]);
+		}
+		return foldedPhis;
+	}
+
+	/** A phi whose reachable inputs are one value besides itself forwards to it. */
+	#forwardPhis(): void {
+		const { ir } = this.#analysis;
+		for (let changed = hasFamilyFlag(ir, FamilyFlag.phis); changed;) {
+			changed = false;
+			for (let target = 0; target < ir.blocks; target++) {
+				if (this.#executable[target] === 0) continue;
+				for (const phi of this.#phisOf(target)) {
+					if (this.#graph.op[phi] !== Op.Phi || this.#find(phi) !== phi) continue;
+					const same = this.#onlyInput(phi);
+					if (same < 0) continue;
+					this.#forward[phi] = same;
 					changed = true;
 				}
 			}
 		}
 	}
 
-	// Number-only updates use the same arithmetic and loop representation as `x += 1`.
-	for (let index = 0; index < ir.length; index++) {
-		const op = graph.op[index]!;
-		if (op >= Op.Eq && op <= Op.StrictNe) {
-			if (reachable(index)) testTypeof(graph, index, find);
-			continue;
+	/** The one value besides itself that a phi can be, or -1. */
+	#onlyInput(phi: number): number {
+		const { phiStart, phiValues, phiJumps } = this.#analysis.phis;
+		let same = -1;
+		for (let entry = phiStart[phi]!; entry < phiStart[phi + 1]!; entry++) {
+			if (!this.#isReachable(phiJumps[entry]!)) continue;
+			const input = this.#find(phiValues[entry]!);
+			if (input === phi || input === same) continue;
+			if (same !== -1) return -1;
+			same = input;
 		}
-		if (
-			(op !== Op.ToNumber && op !== Op.Runtime) ||
-			!reachable(index) ||
-			find(index) !== index
-		)
-			continue;
-		if (op === Op.ToNumber) {
+		return same;
+	}
+
+	/** Leaves out conversions of what is a Number already, and tests `typeof` by kind. */
+	#simplify(): void {
+		const analysis = this.#analysis;
+		const { ir } = analysis;
+		const graph = this.#graph;
+		const find = (index: number) => this.#find(index);
+		for (let index = 0; index < ir.length; index++) {
+			const op = graph.op[index]!;
+			if (op >= Op.Eq && op <= Op.StrictNe) {
+				if (this.#isReachable(index)) testTypeof(graph, index, find);
+				continue;
+			}
+			if (
+				(op !== Op.ToNumber && op !== Op.Runtime) ||
+				!this.#isReachable(index) ||
+				find(index) !== index
+			)
+				continue;
+			if (op === Op.Runtime) this.#simplifyConversion(index);
 			// A value that is a Number only here stays boxed, and this is what unboxes it.
-			if (analysis.types[ir.a[index]!] === Type.number)
-				forward[index] = find(ir.a[index]!);
-		} else {
-			const name = RUNTIME[ir.a[index]!]!.name;
-			if (name !== "templatePart" && name !== "toNumeric" && name !== "numericUpdate")
-				continue;
-			const input = ir.operands[ir.b[index]!]!;
-			const kinds = analysis.kindsIn(input, block[index]!);
-			if (name === "templatePart") {
-				if ((kinds & ~(Type.number | Type.string)) === 0) forward[index] = find(input);
+			else if (analysis.types[ir.a[index]!] === Type.number)
+				this.#forward[index] = find(ir.a[index]!);
+		}
+	}
+
+	#simplifyConversion(index: number): void {
+		const { ir, blockOf } = this.#analysis;
+		const { name } = RUNTIME[ir.a[index]!]!;
+		if (name !== "templatePart" && name !== "toNumeric" && name !== "numericUpdate")
+			return;
+		const first = ir.b[index]!;
+		const input = ir.operands[first]!;
+		const kinds = this.#analysis.kindsIn(input, blockOf[index]!);
+		if (name === "templatePart") {
+			if ((kinds & ~(Type.number | Type.string)) === 0)
+				this.#forward[index] = this.#find(input);
+			return;
+		}
+		if (kinds !== Type.number) return;
+		if (name === "toNumeric") {
+			this.#forward[index] = this.#find(input);
+			return;
+		}
+		// Number-only updates use the same arithmetic and loop representation as `x += 1`.
+		const graph = this.#graph;
+		graph.op[index] = Op.Add;
+		graph.a[index] = input;
+		graph.b[index] = ir.operands[first + 1]!;
+		graph.c[index] = 0;
+	}
+
+	/**
+	 * Backward liveness from effects and terminators. A jump argument is read only
+	 * through the phi it feeds, so a dead phi takes its inputs with it.
+	 */
+	#findLive(
+		effects: Uint8Array,
+		fieldPhis: ReadonlyMap<number, FoldedRecords["phis"][number]>,
+		readsOf: OptimizeOptions["readsOf"],
+	): Uint8Array {
+		const { ir, blockOf } = this.#analysis;
+		const graph = this.#graph;
+		const live = new Uint8Array(graph.op.length);
+		const work: Array<number> = [];
+		const markLive = (index: number) => {
+			const resolved = this.#find(index);
+			if (live[resolved] === 1) return;
+			live[resolved] = 1;
+			work.push(resolved);
+		};
+		/** By vector and binding: the stores that wait for a function that reads them. */
+		const stores = new Map<number, Map<string, Array<number>>>();
+		for (let index = 0; index < ir.length; index++) {
+			if (!this.#isReachable(index)) continue;
+			if (readsOf !== undefined && ir.op[index] === Op.CaptureStore) {
+				const vector = this.#find(ir.c[index]!);
+				let bindings = stores.get(vector);
+				if (bindings === undefined)
+					stores.set(vector, (bindings = new Map<string, Array<number>>()));
+				const binding = ir.bindings[ir.a[index]!]!;
+				const others = bindings.get(binding);
+				if (others === undefined) bindings.set(binding, [index]);
+				else others.push(index);
 				continue;
 			}
-			if (kinds !== Type.number) continue;
-			if (name === "toNumeric") forward[index] = find(input);
-			else {
-				graph.op[index] = Op.Add;
-				graph.a[index] = input;
-				graph.b[index] = ir.operands[ir.b[index]! + 1]!;
-				graph.c[index] = 0;
+			if (
+				isTerminator(ir.op[index]!) ||
+				((effects[index]! & OBSERVABLE) !== 0 && this.#find(index) === index)
+			) {
+				live[index] = 1;
+				work.push(index);
 			}
 		}
+		while (work.length > 0) {
+			const index = work.pop()!;
+			const op = graph.op[index]!;
+			if (op === Op.Jump) continue;
+			const field = fieldPhis.get(index);
+			if (field !== undefined) {
+				field.inputs.forEach((input) => markLive(input));
+				continue;
+			}
+			if (op === Op.Phi) {
+				const { phiStart, phiValues, phiJumps } = this.#analysis.phis;
+				for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
+					if (this.#isReachable(phiJumps[entry]!)) markLive(phiValues[entry]!);
+				continue;
+			}
+			if (op === Op.Branch && this.#taken[blockOf[index]!] !== Taken.either) continue;
+			if (op === Op.Closure && readsOf !== undefined) {
+				const bindings = stores.get(this.#find(graph.b[index]!));
+				if (bindings !== undefined)
+					for (const binding of readsOf(ir.closures[graph.a[index]!]!))
+						bindings.get(binding)?.forEach((store) => markLive(store));
+			}
+			forEachValueOperand(graph, index, (operand) => markLive(operand));
+		}
+		return live;
 	}
 
-	const effects = new Uint8Array(ir.length);
-	const ownData = reuseAvailableValues({
-		analysis,
-		graph,
-		executable,
-		taken,
-		effects,
-		find,
-		replace: (index, by) => {
-			forward[index] = by;
-		},
-	});
-
-	// What kept the object of a record may be in a block that no longer runs.
-	const folds = executable.includes(0) || taken.some((edge) => edge !== Taken.either);
-	const records =
-		folds && hasLiterals(ir)
-			? takeFoldedApart(
-					analysis,
-					graph,
-					{ executable, taken, find, isConstant },
-					revisits!,
-				)
-			: undefined;
-	const fieldPhis = new Map(records?.phis.map((phi) => [phi.phi, phi]));
-	const fieldConstants = records?.constants ?? [];
-	for (const value of [...fieldPhis.keys(), ...fieldConstants]) forward[value] = value;
-	for (const index of records?.removed ?? []) effects[index] = 0;
-	for (const [read, by] of records?.reads ?? []) forward[read] = by;
-
-	// Backward liveness from effects and terminators. A jump argument is read only
-	// through the phi it feeds, so a dead phi takes its inputs with it.
-	const live = new Uint8Array(graph.op.length);
-	const work: Array<number> = [];
-	const markLive = (index: number) => {
-		const resolved = find(index);
-		if (live[resolved] === 1) return;
-		live[resolved] = 1;
-		work.push(resolved);
-	};
-	/** By vector and binding: the stores that wait for a function that reads them. */
-	const stores = new Map<number, Map<string, Array<number>>>();
-	for (let index = 0; index < ir.length; index++) {
-		if (!reachable(index)) continue;
-		if (readsOf !== undefined && ir.op[index] === Op.CaptureStore) {
-			const vector = find(ir.c[index]!);
-			let bindings = stores.get(vector);
-			if (bindings === undefined)
-				stores.set(vector, (bindings = new Map<string, Array<number>>()));
-			const binding = ir.bindings[ir.a[index]!]!;
-			const others = bindings.get(binding);
-			if (others === undefined) bindings.set(binding, [index]);
-			else others.push(index);
-			continue;
-		}
-		if (
-			isTerminator(ir.op[index]!) ||
-			((effects[index]! & OBSERVABLE) !== 0 && find(index) === index)
-		) {
-			live[index] = 1;
-			work.push(index);
-		}
-	}
-	while (work.length > 0) {
-		const index = work.pop()!;
-		const op = graph.op[index]!;
-		if (op === Op.Jump) continue;
-		const field = fieldPhis.get(index);
-		if (field !== undefined) {
-			field.inputs.forEach((input) => markLive(input));
-			continue;
-		}
-		if (op === Op.Phi) {
-			const { phiStart, phiValues, phiJumps } = analysis.phis;
-			for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
-				if (reachable(phiJumps[entry]!)) markLive(phiValues[entry]!);
-			continue;
-		}
-		if (op === Op.Branch && taken[block[index]!] !== Taken.either) continue;
-		if (op === Op.Closure && readsOf !== undefined) {
-			const bindings = stores.get(find(graph.b[index]!));
-			if (bindings !== undefined)
-				for (const binding of readsOf(ir.closures[graph.a[index]!]!))
-					bindings.get(binding)?.forEach((store) => markLive(store));
-		}
-		forEachValueOperand(graph, index, (operand) => markLive(operand));
-	}
-
-	const keptPhi = (phi: number) =>
-		graph.op[phi] === Op.Phi && find(phi) === phi && live[phi] === 1;
-	for (let target = 0; target < ir.blocks; target++) {
-		if (executable[target] === 0) continue;
-		const phis = phisOf(target);
-		const body: Array<number> = phis.filter(keptPhi);
+	/** Gives a block the operations that are live, and the way out that it has left. */
+	#keepLive(target: number, live: Uint8Array, foldedPhis: ReadonlyArray<number>): void {
+		const { ir } = this.#analysis;
+		const graph = this.#graph;
+		const phis = this.#phisOf(target);
+		const body = phis.filter((phi) => this.#isKept(phi, live));
 		let first = ir.blockStart[target]! + phis.length;
 		// Taking the pending exception must precede materializing any folded phis.
 		if (ir.op[first] === Op.Exception) body.push(first++);
-		for (const phi of foldedPhis.get(target) ?? []) if (live[phi] === 1) body.push(phi);
+		for (const phi of foldedPhis) if (live[phi] === 1) body.push(phi);
 		for (let index = first; index < ir.blockStart[target + 1]!; index++) {
 			const op = ir.op[index]!;
-			if (op === Op.Branch && taken[target] !== Taken.either) {
+			if (op === Op.Branch && this.#taken[target] !== Taken.either) {
 				graph.op[index] = Op.Jump;
-				graph.a[index] = taken[target] === Taken.truthy ? ir.b[index]! : ir.c[index]!;
+				graph.a[index] =
+					this.#taken[target] === Taken.truthy ? ir.b[index]! : ir.c[index]!;
 				graph.b[index] = 0;
 				graph.c[index] = 0;
 				body.push(index);
 			} else if (op === Op.Jump) {
-				graph.b[index] = graph.operands.length;
-				phisOf(ir.a[index]!).forEach((phi, position) => {
-					if (keptPhi(phi))
-						graph.operands.push(find(ir.operands[ir.b[index]! + position]!));
-				});
-				graph.c[index] = graph.operands.length - graph.b[index]!;
+				this.#passLive(index, live);
 				body.push(index);
 			} else if (live[index] === 1) {
 				body.push(index);
@@ -596,18 +678,22 @@ function rewrite(
 		}
 		graph.blocks[target] = body;
 	}
-	placeFieldPhis(
-		analysis,
-		graph,
-		executable,
-		[...fieldPhis.values()].filter(({ phi }) => live[phi] === 1),
-	);
-	graph.blocks[0]!.unshift(...fieldConstants.filter((value) => live[value] === 1));
-	// Small functions often have nothing to fold, and laying one out costs more than a look.
-	if (records !== undefined || live.includes(0) || !isUntouched(ir, graph, forward))
-		return analysis.layOut(graph, find);
-	analysis.found("ownData", Int32Array.from(ownData));
-	return ir;
+
+	/** Has a jump pass only what the phis that are left take. */
+	#passLive(jump: number, live: Uint8Array): void {
+		const { ir } = this.#analysis;
+		const graph = this.#graph;
+		const passed = ir.b[jump]!;
+		graph.b[jump] = graph.operands.length;
+		for (const [at, phi] of this.#phisOf(ir.a[jump]!).entries())
+			if (this.#isKept(phi, live))
+				graph.operands.push(this.#find(ir.operands[passed + at]!));
+		graph.c[jump] = graph.operands.length - graph.b[jump];
+	}
+
+	#isKept(phi: number, live: Uint8Array): boolean {
+		return this.#graph.op[phi] === Op.Phi && this.#find(phi) === phi && live[phi] === 1;
+	}
 }
 
 /**

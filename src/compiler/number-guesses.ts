@@ -223,11 +223,24 @@ function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
 	const { ir, blockOf } = analysis;
 	const loops = analysis.loops;
 	if (loops === undefined) return [];
-	const types = analysis.speculativeTypes;
-	const chained = numericChains(analysis, types);
-	if (chained === undefined) return [];
 	const { innermost } = loops;
 	const inLoop = (value: number) => innermost[blockOf[value]!] !== 0;
+	const types = analysis.speculativeTypes;
+	const mayBeNumber = (value: number) => (types[value]! & Type.number) !== 0;
+	/** Whether a step in a loop may need a guess about an operand. Few functions have one. */
+	const needsGuess = (index: number) => {
+		const op = ir.op[index]!;
+		if ((op !== Op.Add && !isArithmetic(op)) || !inLoop(index)) return false;
+		const [left, right] = [ir.a[index]!, ir.b[index]!];
+		return (
+			mayBeNumber(left) &&
+			mayBeNumber(right) &&
+			(types[left] !== Type.number || types[right] !== Type.number)
+		);
+	};
+	if (!ir.op.some((_, index) => needsGuess(index))) return [];
+	const chained = numericChains(analysis, types);
+	if (chained === undefined) return [];
 	const { phiStart, phiValues, phiJumps } = analysis.phis;
 	const { userStart, users } = analysis.uses;
 	const { takerStart, takers } = analysis.takers;

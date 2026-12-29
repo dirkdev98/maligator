@@ -12,7 +12,7 @@ import { resolveExport } from "../../src/compiler/exports.ts";
 import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import { isLiteral } from "../../src/compiler/fields.ts";
 import { familySymbol, resolveSpecifier } from "../../src/compiler/graph.ts";
-import { Op } from "../../src/compiler/ir.ts";
+import { familyIr, Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { makeObjectsLate } from "../../src/compiler/late-objects.ts";
 import { LIMITS } from "../../src/compiler/limits.ts";
@@ -98,7 +98,11 @@ function watchedIr(
 	ir: FamilyIr,
 	watch: <Column extends object>(column: Column) => Column,
 ): FamilyIr {
-	return { ...ir, op: watch(ir.op), a: watch(ir.a), operands: watch(ir.operands) };
+	return familyIr(
+		ir,
+		{ ...ir, op: watch(ir.op), a: watch(ir.a), operands: watch(ir.operands) },
+		ir,
+	);
 }
 
 /** The functions of a module, as they were lowered. */

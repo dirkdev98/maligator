@@ -20,6 +20,8 @@ import { objectTraits, reachObjects } from "../../src/compiler/global-reach.ts";
 import type { Reached } from "../../src/compiler/global-reach.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import type { ModuleRole } from "../../src/compiler/graph.ts";
+import { familyIr } from "../../src/compiler/ir.ts";
+import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
 import type { FamilyPlan, PlanOptions } from "../../src/compiler/plan.ts";
 import {
@@ -352,6 +354,11 @@ export function planUse(
 		planOf: (symbol) =>
 			plan(only(`with symbol ${symbol}`, ({ summary }) => summary.symbol === symbol)),
 	};
+}
+
+/** A revision of `ir` with these columns instead, which nothing was asked about yet. */
+export function revised(ir: FamilyIr, columns: Partial<FamilyIr> = {}): FamilyIr {
+	return familyIr(ir, { ...ir, ...columns });
 }
 
 /** `column`, with a call of `look` for each entry that something reads of it. */

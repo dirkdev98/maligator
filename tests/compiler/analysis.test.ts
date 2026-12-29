@@ -40,7 +40,7 @@ import { optimize } from "../../src/compiler/optimize.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
 import { Type } from "../../src/compiler/value-types.ts";
-import { repositoryRoot, sha256 } from "./program.ts";
+import { repositoryRoot, revised, sha256 } from "./program.ts";
 import { solvedInt32, solvedRanges, solvedTypes } from "./type-oracle.ts";
 
 const ARM64 = { arch: "arm64", minimumOs: "15.0", sdk: "15.0" } as const;
@@ -67,11 +67,6 @@ const UNSUPPORTED = `export function wide([${CAPTURED.join()}]) { return () => [
 
 function family(source: string, name = "f"): FamilyIr {
 	return lower(source).family(name);
-}
-
-/** The same operations as a revision that no earlier consumer left answers for. */
-function unanswered(ir: FamilyIr): FamilyIr {
-	return { ...ir };
 }
 
 function observed(run: () => void): Array<AnalysisReport> {
@@ -155,7 +150,7 @@ function replaced(ir: FamilyIr, from: number, to: number, a: number): FamilyIr {
 	const columnA = Int32Array.from(ir.a);
 	op[at] = to;
 	columnA[at] = a;
-	return { ...ir, op, a: columnA };
+	return revised(ir, { op, a: columnA });
 }
 
 /** `ir` with `count` more operations that nothing reads in its last block. */
@@ -167,8 +162,7 @@ function lengthened(ir: FamilyIr, count: number): FamilyIr {
 		return to;
 	};
 	const column = (from: Int32Array) => longer(from, new Int32Array(length));
-	return {
-		...ir,
+	return revised(ir, {
 		length,
 		op: longer(ir.op, new Uint8Array(length).fill(Op.Undefined)),
 		a: column(ir.a),
@@ -176,7 +170,7 @@ function lengthened(ir: FamilyIr, count: number): FamilyIr {
 		c: column(ir.c),
 		position: column(ir.position),
 		blockStart: ir.blockStart.with(-1, length),
-	};
+	});
 }
 
 describe("types are solved on first use", () => {
@@ -526,7 +520,7 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 	});
 
 	test("answers that waited together come back as they were", () => {
-		const ir = unanswered(
+		const ir = revised(
 			family("function f(n) { let a = 0; while (a < n) a = a + 1; return [a, n] }"),
 		);
 		const reports = observed(() => {
@@ -554,7 +548,7 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 
 	/** Has the worker keep so much for other families that it drops what it kept before. */
 	function fillWorker(large = family(LARGE)): void {
-		for (let other = 0; other < 200; other++) askForUses(unanswered(large));
+		for (let other = 0; other < 200; other++) askForUses(revised(large));
 	}
 
 	test("a worker that keeps too many drops them and computes them again", () => {
@@ -578,7 +572,7 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 		function emptyWorker(): void {
 			const large = family(LARGE);
 			for (let before = 0; ;) {
-				const [report] = observed(() => askForUses(unanswered(large)));
+				const [report] = observed(() => askForUses(revised(large)));
 				if (report!.liveBytes < before) return;
 				before = report!.liveBytes;
 			}
@@ -611,8 +605,8 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 			[
 				"small answers wait between larger ones that were taken",
 				() => {
-					const ir = unanswered(small);
-					const others = Array.from({ length: 5 }, () => unanswered(medium));
+					const ir = revised(small);
+					const others = Array.from({ length: 5 }, () => revised(medium));
 					for (const other of others) askForUses(other);
 					leavePredecessors(ir);
 					for (const other of others) FamilyAnalysis.begin(other, "arm64").finish();
@@ -622,7 +616,7 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 			[
 				"linking a call left a small part of larger answers",
 				() => {
-					const ir = unanswered(large);
+					const ir = revised(large);
 					const analysis = FamilyAnalysis.begin(ir, "optimize");
 					void analysis.uses;
 					void analysis.predecessors;
@@ -671,7 +665,7 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 
 		test("and hold the small answers of many families", () => {
 			emptyWorker();
-			const irs = Array.from({ length: 2_000 }, () => unanswered(small));
+			const irs = Array.from({ length: 2_000 }, () => revised(small));
 			irs.forEach(leavePredecessors);
 			expect(waitingColumns(irs)).toHaveLength(irs.length);
 		});
@@ -686,7 +680,7 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 				return bytes;
 			};
 			emptyWorker();
-			const ir = unanswered(small);
+			const ir = revised(small);
 			leavePredecessors(ir);
 			// The buffer that every analysis computes in grows to what the first one needed.
 			expect(askForMuch()).toBeGreaterThan(BUDGET);
@@ -779,10 +773,10 @@ describe("answers belong to one revision and one assumption", () => {
 	});
 
 	test("an operand change at an unchanged opcode recomputes the operand-use index", () => {
-		const before = unanswered(family("function f(x, y) { return [x + x, y] }"));
+		const before = revised(family("function f(x, y) { return [x + x, y] }"));
 		const sum = before.op.indexOf(Op.Add);
 		const y = before.op.findIndex((op, at) => op === Op.Param && before.a[at] === 1);
-		const after = { ...before, b: before.b.with(sum, y) };
+		const after = revised(before, { b: before.b.with(sum, y) });
 		const reports = observed(() => {
 			const first = FamilyAnalysis.begin(before, "optimize");
 			expect(columnUses(first)[y]).not.toContain(sum);
@@ -807,7 +801,7 @@ describe("answers belong to one revision and one assumption", () => {
 			const source = family(
 				"function f(c, x, y) { const choice = c ? x : y; return [choice + 1, x, y]; }",
 			);
-			const ir = unanswered(source);
+			const ir = revised(source);
 			const param = ir.op.indexOf(Op.Param);
 			const add = ir.op.indexOf(Op.Add);
 			const oldNumber = ir.op.indexOf(Op.Number);
@@ -828,16 +822,17 @@ describe("answers belong to one revision and one assumption", () => {
 					expect(revision.entry).toBe(ir.entry + 17);
 					expect(revision.position[add]).toBe(ir.position[add]! + 17);
 				} else if (reason === "values") {
-					revision = {
-						...ir,
+					revision = revised(ir, {
 						op: ir.op.with(oldNumber, Op.String),
 						a: ir.a.with(oldNumber, ir.names.length),
 						names: [...ir.names, "seven"],
-					};
+					});
 				} else if (reason === "operands") {
-					revision = { ...ir, a: ir.a.with(add, param) };
+					revision = revised(ir, { a: ir.a.with(add, param) });
 				} else if (reason === "transfers") {
-					revision = { ...ir, operands: ir.operands.with(ir.b[jump]!, param) };
+					revision = revised(ir, {
+						operands: ir.operands.with(ir.b[jump]!, param),
+					});
 				} else {
 					const graph = toGraph(ir);
 					const branch = graph.op.indexOf(Op.Branch);
@@ -850,7 +845,7 @@ describe("answers belong to one revision and one assumption", () => {
 						: first.replace(revision, reason);
 				const reused = snapshot(after);
 				after.finish();
-				const forced = FamilyAnalysis.begin(unanswered(revision), "optimize");
+				const forced = FamilyAnalysis.begin(revised(revision), "optimize");
 				expect(reused).toEqual(snapshot(forced));
 				forced.finish();
 			});
@@ -887,7 +882,7 @@ describe("answers belong to one revision and one assumption", () => {
 	});
 
 	test("an acyclic family with no phis does not build a phi index", () => {
-		const ir = unanswered(family("function f(c, x, y) { if (c) return x; return y; }"));
+		const ir = revised(family("function f(c, x, y) { if (c) return x; return y; }"));
 		const [report] = observed(() => {
 			const analysis = FamilyAnalysis.begin(ir, "optimize");
 			expect(columnPhis(analysis)).toEqual(walkedPhis(ir));
@@ -899,7 +894,7 @@ describe("answers belong to one revision and one assumption", () => {
 	});
 
 	test("the first consumer can reuse the verifier's dominator tree", () => {
-		const ir = unanswered(family("function f(c, x, y) { return c ? x : y; }"));
+		const ir = revised(family("function f(c, x, y) { return c ? x : y; }"));
 		const [report] = observed(() => {
 			FamilyAnalysis.verify(ir);
 			const analysis = FamilyAnalysis.begin(ir, "optimize");
@@ -1067,7 +1062,7 @@ export class Pair {
 			isEvicting = true;
 			// Without an analysis of its own, since the reader's may be live.
 			for (let other = 0; other < 5; other++)
-				FamilyAnalysis.visitPhi(unanswered(huge), "calls", evictionPhi, () => true);
+				FamilyAnalysis.visitPhi(revised(huge), "calls", evictionPhi, () => true);
 			isEvicting = false;
 		});
 		try {
@@ -1097,9 +1092,9 @@ export class Pair {
 	}
 
 	test("are computed once while they are kept, and leave the reader's analysis usable", () => {
-		const ir = unanswered(parent);
+		const ir = revised(parent);
 		const reports = observed(() => {
-			for (const reader of [unanswered(child), unanswered(child)]) {
+			for (const reader of [revised(child), revised(child)]) {
 				const analysis = FamilyAnalysis.begin(reader, "calls");
 				const { uses } = analysis;
 				expect(visitedPhis(ir)).toEqual(walkedPhis(ir));
@@ -1117,7 +1112,7 @@ export class Pair {
 	});
 
 	test("join the answers that wait for that family already", () => {
-		const ir = unanswered(parent);
+		const ir = revised(parent);
 		const reports = observed(() => {
 			const first = FamilyAnalysis.begin(ir, "calls");
 			expect(columnUses(first)).toEqual(walkedUses(ir));
@@ -1148,7 +1143,7 @@ export class Pair {
 				.map(({ name, owner }) => [
 					name,
 					{
-						ir: unanswered(module.family(name)),
+						ir: revised(module.family(name)),
 						owner,
 						revisits: new OptionalRevisits(quota),
 					},
@@ -1291,8 +1286,8 @@ describe("an ended analysis", () => {
 
 describe("diagnostics", () => {
 	test("a report counts one revision and names what ended it", () => {
-		const ir = unanswered(family("function f(x) { return +x }"));
-		const other = unanswered(family("function g(x) { return [x] }", "g"));
+		const ir = revised(family("function f(x) { return +x }"));
+		const other = revised(family("function g(x) { return [x] }", "g"));
 		const reports = observed(() => {
 			const cancelled = FamilyAnalysis.begin(ir, "optimize");
 			void cancelled.types;
@@ -1335,7 +1330,7 @@ describe("diagnostics", () => {
 
 	test("live bytes include the copies that wait and those a consumer took over", () => {
 		// A copy, for which nothing waits yet.
-		const ir = { ...family("function f(x) { return x + x }") };
+		const ir = revised(family("function f(x) { return x + x }"));
 		const reports = observed(() => {
 			const first = FamilyAnalysis.begin(ir, "optimize");
 			void first.uses;
@@ -1354,7 +1349,7 @@ describe("diagnostics", () => {
 	});
 
 	test("a rebuild names the first question asked again and what had ended its answer", () => {
-		const ir = unanswered(family("function f(x) { return x + x }"));
+		const ir = revised(family("function f(x) { return x + x }"));
 		const reports = observed(() => {
 			const cancelled = FamilyAnalysis.begin(ir, "optimize");
 			void cancelled.uses;

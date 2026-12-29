@@ -1,0 +1,558 @@
+import { FamilyAnalysis } from "./analysis.ts";
+import type { OptionalRevisits } from "./analysis.ts";
+import { byName } from "./exports.ts";
+import { decodeConstant } from "./facts.ts";
+import type { FamilyInputs, ModuleGraphEntry, ObjectInput } from "./facts.ts";
+import { makeConstant } from "./folding.ts";
+import type { ConstantValue } from "./folding.ts";
+import {
+	CommonJSParameter,
+	COMMONJS_WRAPPER,
+	isLibraryModule,
+	MODULE_BODY,
+	scriptFile,
+} from "./graph.ts";
+import { mayThrow, Op, symbolCallee, toGraph } from "./ir.ts";
+import type { FamilyIr, Graph } from "./ir.ts";
+import { optimize } from "./optimize.ts";
+import { moduleFile, sourceFile } from "./request-names.ts";
+import { runtime } from "./runtime-operations.ts";
+import type { RuntimeName } from "./runtime-operations.ts";
+
+/** What a read of a module's name is called. A name of the module itself has no specifier. */
+export function readName(specifier: string | null, name: string): string {
+	return specifier === null ? name : `${specifier}\0${name}`;
+}
+
+export const callNamed = byName(
+	(calls: FamilyInputs["calls"]) => calls,
+	({ specifier, imported }) => readName(specifier, imported),
+);
+const moduleReadNamed = byName(
+	(reads: NonNullable<FamilyInputs["moduleReads"]>) => reads,
+	({ specifier, name }) => readName(specifier, name),
+);
+const objectNamed = byName(
+	(objects: NonNullable<FamilyInputs["objects"]>) => objects,
+	({ specifier, name }) => readName(specifier, name),
+);
+const propertyNamed = byName(
+	({ fields }: ObjectInput) => fields,
+	([name]) => name,
+);
+const hostReadNamed = byName(
+	(reads: NonNullable<FamilyInputs["hostReads"]>) => reads,
+	({ specifier, name }) => readName(specifier, name),
+);
+
+const IMPORT_META = runtime("importMeta");
+const ATTACH_CREATED_REQUIRE = runtime("attachCreatedRequire");
+
+/** Whether a plan reads another module's facts, or evaluates other modules first. */
+function resolvesReads(inputs: FamilyInputs): boolean {
+	return (
+		inputs.calls.length > 0 ||
+		!!inputs.objects?.length ||
+		!!inputs.moduleReads?.length ||
+		!!inputs.namespaceReads?.length ||
+		!!inputs.hostReads?.length ||
+		!!inputs.namespaces?.length ||
+		!!inputs.dynamicImports?.length ||
+		inputs.importMeta !== undefined ||
+		!!inputs.trackedEvaluation?.length ||
+		inputs.requires !== undefined ||
+		!!inputs.initializers?.length ||
+		inputs.moduleGraph !== undefined
+	);
+}
+
+/** Resolves reads and inserts the dependency bodies ahead of the entry's own evaluation. */
+export function linkInputs(
+	ir: FamilyIr,
+	inputs: FamilyInputs,
+	revisits: OptionalRevisits,
+): FamilyIr {
+	if (!resolvesReads(inputs)) return ir;
+	const graph = toGraph(ir);
+	new InputReads(graph, inputs).resolve();
+	if (
+		inputs.initializers?.length ||
+		inputs.namespaces?.length ||
+		inputs.trackedEvaluation?.length
+	)
+		prepareModules(graph, inputs);
+	const analysis = FamilyAnalysis.begin(ir, "optimize", revisits);
+	const linked = analysis.layOut(graph);
+	analysis.replace(linked).handOver();
+	return optimize(linked, { revisits });
+}
+
+/** Adds operations at one position to the end of a block's body. */
+class Appender {
+	readonly #graph: Graph;
+	readonly #body: Array<number>;
+	readonly #position: number;
+
+	constructor(graph: Graph, body: Array<number>, position: number) {
+		this.#graph = graph;
+		this.#body = body;
+		this.#position = position;
+	}
+
+	add(op: number, a = 0, b = 0, c = 0): number {
+		const graph = this.#graph;
+		graph.a.push(a);
+		graph.b.push(b);
+		graph.c.push(c);
+		graph.position.push(this.#position);
+		const index = graph.op.push(op) - 1;
+		this.#body.push(index);
+		return index;
+	}
+
+	/** A text, or `undefined` without one. */
+	text(text: string | undefined): number {
+		return text === undefined
+			? this.add(Op.Undefined)
+			: this.add(Op.String, this.#graph.names.push(text) - 1);
+	}
+
+	number(constant: number): number {
+		return this.add(Op.Number, this.#graph.constants.push(constant) - 1);
+	}
+
+	constant(constant: ConstantValue): number {
+		if (typeof constant === "string") return this.text(constant);
+		if (typeof constant === "number") return this.number(constant);
+		if (typeof constant === "boolean") return this.add(Op.Boolean, Number(constant));
+		return this.add(constant === null ? Op.Null : Op.Undefined);
+	}
+
+	/** The function of a symbol, or `undefined` without one. */
+	fn(symbol: string | undefined): number {
+		return symbol === undefined
+			? this.add(Op.Undefined)
+			: this.add(Op.FunctionValue, this.#symbol(symbol));
+	}
+
+	call(symbol: string): number {
+		return this.add(Op.Call, this.#symbol(symbol));
+	}
+
+	array(values: ReadonlyArray<number>): number {
+		return this.add(Op.Array, 0, listOperands(this.#graph, values), values.length);
+	}
+
+	runtime(name: RuntimeName, operands: ReadonlyArray<number>): number {
+		const first = listOperands(this.#graph, operands);
+		return this.add(Op.Runtime, runtime(name), first, operands.length);
+	}
+
+	namespace(module: string, deferred?: boolean): number {
+		return this.runtime(deferred ? "deferredNamespace" : "moduleNamespace", [
+			this.text(moduleFile(module)),
+		]);
+	}
+
+	#symbol(symbol: string): number {
+		return this.#graph.callees.push({ kind: "symbol", symbol }) - 1;
+	}
+}
+
+/** Writes operands down and returns where they start. */
+function listOperands({ operands }: Graph, values: ReadonlyArray<number>): number {
+	const first = operands.length;
+	for (const value of values) operands.push(value);
+	return first;
+}
+
+function becomeRuntime(
+	graph: Graph,
+	index: number,
+	name: RuntimeName,
+	operands: ReadonlyArray<number>,
+): void {
+	graph.op[index] = Op.Runtime;
+	graph.a[index] = runtime(name);
+	graph.b[index] = listOperands(graph, operands);
+	graph.c[index] = operands.length;
+}
+
+/**
+ * A handler reads the values a block held when its one throwing operation ran.
+ * Rewrites put operations ahead of the one they replace, and some of those throw,
+ * so a checked block ends at each throwing operation, with the block's handler.
+ */
+function endAtThrows(graph: Graph, block: number): void {
+	const body = graph.blocks[block]!;
+	const end = body[body.length - 1]!;
+	if (graph.op[end] !== Op.Check) return;
+	const handler = graph.c[end]!;
+	let last = body.length - 2;
+	while (last >= 0 && !mayThrow(graph.op[body[last]!]!)) last--;
+	let current = block;
+	let start = 0;
+	for (let at = 0; at < last; at++) {
+		const index = body[at]!;
+		if (!mayThrow(graph.op[index]!)) continue;
+		const next = graph.blocks.push([]) - 1;
+		graph.edges.push([]);
+		const ending = body.slice(start, at + 1);
+		new Appender(graph, ending, graph.position[index]!).add(Op.Check, 0, next, handler);
+		graph.blocks[current] = ending;
+		current = next;
+		start = at + 1;
+	}
+	if (current !== block) graph.blocks[current] = body.slice(start);
+}
+
+/**
+ * Turns what a family reads of its program into what the program decided. Nearly every
+ * family only reads calls and cells of modules, so the rest has methods of its own.
+ */
+class InputReads {
+	readonly #graph: Graph;
+	readonly #inputs: FamilyInputs;
+	/** By value that is a known function: its entry of `callees`. */
+	readonly #direct = new Map<number, number>();
+	/** Reads of one cell have to name its module alike to be found equal. */
+	readonly #bodies = new Map<string, number>();
+	/** The values that are a constant object, each with what is known of it. */
+	readonly #objects = new Map<number, ObjectInput>();
+
+	constructor(graph: Graph, inputs: FamilyInputs) {
+		this.#graph = graph;
+		this.#inputs = inputs;
+	}
+
+	resolve(): void {
+		const graph = this.#graph;
+		const { blocks } = graph;
+		for (let block = 0, count = blocks.length; block < count; block++) {
+			const before = blocks[block]!;
+			const body: Array<number> = [];
+			for (const index of before) {
+				this.#resolveOne(index, body);
+				body.push(index);
+			}
+			if (body.length === before.length) continue;
+			blocks[block] = body;
+			endAtThrows(graph, block);
+		}
+	}
+
+	/** Puts what the operation at `index` reads instead in `body`, which it comes after. */
+	#resolveOne(index: number, body: Array<number>): void {
+		const graph = this.#graph;
+		const a = graph.a[index]!;
+		switch (graph.op[index]) {
+			case Op.ConstantRead:
+				this.#readConstant(index, body);
+				return;
+			case Op.ModuleRead:
+				this.#readObject(index, null, graph.names[graph.b[index]!]!);
+				return;
+			case Op.GetNamed: {
+				const object = this.#objects.get(a);
+				if (object !== undefined) this.#readField(index, object);
+				return;
+			}
+			case Op.CallValue: {
+				const callee = this.#direct.get(a);
+				if (callee === undefined) return;
+				graph.op[index] = Op.Call;
+				graph.a[index] = callee;
+				return;
+			}
+			case Op.Runtime:
+				if (a === IMPORT_META) this.#describeModule(index, body);
+				else if (a === ATTACH_CREATED_REQUIRE) this.#attachRequire(index, body);
+				return;
+			case Op.Param:
+				if (
+					a === CommonJSParameter.require &&
+					graph.name === COMMONJS_WRAPPER &&
+					this.#inputs.requires !== undefined
+				)
+					this.#makeRequire(index, body);
+				return;
+			case Op.Call: {
+				if (this.#inputs.moduleGraph === undefined) return;
+				const callee = graph.callees[a]!;
+				if (callee.kind === "local" && callee.family === MODULE_BODY)
+					this.#evaluateGraph(index, body, this.#inputs.moduleGraph);
+			}
+		}
+	}
+
+	#readConstant(index: number, body: Array<number>): void {
+		const graph = this.#graph;
+		const inputs = this.#inputs;
+		const ref = graph.constantRefs[graph.a[index]!]!;
+		if (ref.dynamic) {
+			this.#importModule(index, body, ref.specifier);
+			return;
+		}
+		const position = graph.position[index]!;
+		const namespace = inputs.namespaceReads?.find(
+			(entry) =>
+				entry.specifier === ref.specifier &&
+				entry.name === ref.name &&
+				entry.namespace === ref.namespace &&
+				(!ref.namespace || entry.deferred === ref.deferred),
+		);
+		if (namespace !== undefined) {
+			const name = namespace.deferred ? "deferredNamespace" : "moduleNamespace";
+			const key = new Appender(graph, body, position).text(moduleFile(namespace.module));
+			becomeRuntime(graph, index, name, [key]);
+			return;
+		}
+		const named = readName(ref.specifier, ref.name);
+		const call = callNamed(inputs.calls, named);
+		if (call !== undefined) {
+			const callee = graph.callees.push({ kind: "symbol", symbol: call.symbol }) - 1;
+			graph.op[index] = Op.FunctionValue;
+			graph.a[index] = callee;
+			this.#direct.set(index, callee);
+			return;
+		}
+		const host = inputs.hostReads && hostReadNamed(inputs.hostReads, named);
+		if (host !== undefined) {
+			const slot = new Appender(graph, body, position).number(host.slot);
+			becomeRuntime(graph, index, "hostRead", [slot]);
+			return;
+		}
+		const live = inputs.moduleReads && moduleReadNamed(inputs.moduleReads, named);
+		if (live === undefined) return;
+		let module = this.#bodies.get(live.symbol);
+		if (module === undefined)
+			this.#bodies.set(live.symbol, (module = symbolCallee(graph, live.symbol)));
+		graph.op[index] = Op.ModuleRead;
+		graph.a[index] = module;
+		graph.b[index] = graph.names.push(ref.local ?? ref.name) - 1;
+		graph.c[index] = live.slot;
+		this.#readObject(index, ref.specifier, ref.name);
+	}
+
+	/** Remembers a read of a cell that holds a constant object. */
+	#readObject(index: number, specifier: string | null, name: string): void {
+		const { objects } = this.#inputs;
+		const object = objects && objectNamed(objects, readName(specifier, name));
+		if (object === undefined) return;
+		this.#objects.set(index, object);
+		// Like that of a `var`, such a read can't fail, so it goes once nothing uses it.
+		const { c } = this.#graph;
+		if (object.made && c[index]! >= 0) c[index] = ~c[index]!;
+	}
+
+	#readField(index: number, object: ObjectInput): void {
+		const graph = this.#graph;
+		const value = propertyNamed(object, graph.names[graph.b[index]!]!)?.[1];
+		if (value === undefined) return;
+		const constant = decodeConstant(value);
+		if (!object.guarded) makeConstant(graph, index, constant);
+		else if (typeof constant === "number" && Object.is(constant, constant & 0x7fff_ffff))
+			graph.c[index] = ~constant;
+	}
+
+	#importModule(index: number, body: Array<number>, specifier: string | null): void {
+		const graph = this.#graph;
+		const imported = this.#inputs.dynamicImports!.find(
+			(entry) => entry.specifier === specifier,
+		)!;
+		const before = new Appender(graph, body, graph.position[index]!);
+		const name = before.text(imported.specifier);
+		if (imported.importer !== undefined) {
+			const importer = before.text(sourceFile(imported.importer));
+			becomeRuntime(graph, index, "importRegisteredModule", [name, importer]);
+			return;
+		}
+		const module =
+			imported.error === undefined && imported.module !== undefined
+				? before.namespace(imported.module)
+				: before.text(imported.error);
+		const functions = imported.initializers.map((symbol) => before.fn(symbol));
+		becomeRuntime(graph, index, "importModule", [name, module, before.array(functions)]);
+	}
+
+	/** Hands `import.meta` what the build resolved for the module. */
+	#describeModule(index: number, body: Array<number>): void {
+		const meta = this.#inputs.importMeta;
+		if (meta === undefined) return;
+		const graph = this.#graph;
+		const before = new Appender(graph, body, graph.position[index]!);
+		const files = meta.table.map(([, value]) => before.text(value));
+		const names = meta.table.map(([name]) => ({ kind: "data" as const, name }));
+		const map = before.add(
+			Op.Object,
+			graph.literals.push(names) - 1,
+			listOperands(graph, files),
+			files.length,
+		);
+		const scope = before.text(meta.scope);
+		const patterns = meta.patterns.flatMap(([key, value]) => [
+			before.text(key),
+			before.text(value),
+		]);
+		const first = graph.b[index]!;
+		const given = graph.operands.slice(first, first + graph.c[index]!);
+		becomeRuntime(graph, index, "importMeta", [
+			...given,
+			map,
+			scope,
+			before.array(patterns),
+		]);
+	}
+
+	/** An Array of what a `require` finds: per request its name, the value and a file. */
+	#listRequires(before: Appender, base?: string): number {
+		const fields: Array<number> = [];
+		for (const { specifier, ...target } of this.#inputs.requires ?? []) {
+			if (target.base !== base) continue;
+			const name = before.text(specifier);
+			let value: number;
+			if (target.kind === "commonjs") value = before.fn(target.symbol);
+			else if (target.kind === "esm") value = before.namespace(target.module);
+			else if (target.kind === "resolve") value = before.text(undefined);
+			else if (target.kind === "builtin") value = before.text(target.name);
+			else value = before.runtime("hostRead", [before.number(target.slot)]);
+			const hasFile = target.kind === "esm" || target.kind === "resolve";
+			fields.push(
+				name,
+				value,
+				before.text(hasFile ? moduleFile(target.module) : undefined),
+			);
+		}
+		return before.array(fields);
+	}
+
+	#makeRequire(index: number, body: Array<number>): void {
+		const graph = this.#graph;
+		const before = new Appender(graph, body, graph.position[index]!);
+		const requires = this.#listRequires(before);
+		const module = before.add(Op.Param, CommonJSParameter.module);
+		becomeRuntime(graph, index, "requireFunction", [requires, module]);
+	}
+
+	#attachRequire(index: number, body: Array<number>): void {
+		const graph = this.#graph;
+		const first = graph.b[index]!;
+		const [require, base] = [graph.operands[first]!, graph.operands[first + 1]!];
+		const before = new Appender(graph, body, graph.position[index]!);
+		const requires = this.#listRequires(before, graph.names[graph.a[base]!]);
+		becomeRuntime(graph, index, "attachCreatedRequire", [require, requires]);
+	}
+
+	/** Lets the module evaluation order start the program, instead of a call of its body. */
+	#evaluateGraph(
+		index: number,
+		body: Array<number>,
+		moduleGraph: ReadonlyArray<ModuleGraphEntry>,
+	): void {
+		const { importConditions = ["node"], programPackages } = this.#inputs;
+		const before = new Appender(this.#graph, body, this.#graph.position[index]!);
+		const numbers = new Map<number, number>();
+		const number = (constant: number) => {
+			let known = numbers.get(constant);
+			if (known === undefined) numbers.set(constant, (known = before.number(constant)));
+			return known;
+		};
+		const modules = before.array(
+			moduleGraph.flatMap(({ symbol, requests }) => [
+				before.fn(symbol),
+				before.array(requests.map(number)),
+			]),
+		);
+		const files: Array<number> = [];
+		const aliases: Array<number> = [];
+		const importErrors = new Map<string, string>();
+		for (const { filename, importError } of moduleGraph)
+			if (filename !== undefined && importError !== undefined)
+				importErrors.set(filename, importError);
+		const loaded: Array<number> = [];
+		for (const [module, entry] of moduleGraph.entries()) {
+			const { deferredNamespace, filename, importError } = entry;
+			const exports =
+				entry.namespace === undefined || importError !== undefined
+					? undefined
+					: before.namespace(entry.namespace);
+			if (filename !== undefined) {
+				// A Script is never in the module map: a computed import of its file
+				// loads the Module record, and the Script's path only keys its aliases.
+				const path = before.text(sourceFile(filename));
+				const registered = importError === undefined ? exports : before.text(importError);
+				if (
+					registered !== undefined &&
+					!filename.startsWith("maligator:data:") &&
+					!isLibraryModule(filename) &&
+					scriptFile(filename) === undefined
+				)
+					files.push(path, registered);
+				for (const [specifier, target] of entry.importAliases ?? []) {
+					const error = importErrors.get(target);
+					aliases.push(
+						path,
+						before.text(specifier),
+						error === undefined ? before.namespace(target) : before.text(error),
+					);
+				}
+			}
+			if (exports !== undefined) {
+				loaded.push(exports, number(module));
+				for (const name of entry.builtinNames ?? [])
+					loaded.push(before.text(name), exports);
+			}
+			if (deferredNamespace !== undefined && importError === undefined)
+				loaded.push(before.namespace(deferredNamespace, true), number(module));
+		}
+		const namespaces = before.array(loaded);
+		let computed: number;
+		if (files.length === 0) computed = before.text(undefined);
+		else {
+			const lists = [
+				before.array(files),
+				before.array(aliases),
+				before.array(importConditions.map((condition) => before.text(condition))),
+			];
+			if (programPackages !== undefined)
+				lists.push(before.array(programPackages.map((text) => before.text(text))));
+			computed = before.array(lists);
+		}
+		becomeRuntime(this.#graph, index, "evaluateModuleGraph", [
+			modules,
+			namespaces,
+			computed,
+		]);
+	}
+}
+
+/** Fills the namespaces that a family needs and runs other modules before its own code. */
+function prepareModules(graph: Graph, inputs: FamilyInputs): void {
+	const prefix: Array<number> = [];
+	const before = new Appender(graph, prefix, graph.entry);
+	for (const definition of inputs.namespaces ?? []) {
+		const object = before.namespace(definition.module, definition.deferred);
+		const descriptors: Array<number> = [];
+		for (const { name, binding } of definition.exports) {
+			descriptors.push(before.text(name));
+			if (binding.kind === "state") {
+				descriptors.push(before.fn(binding.symbol), before.number(binding.slot));
+				continue;
+			}
+			let value: number;
+			if (binding.kind === "namespace")
+				value = before.namespace(binding.module, binding.deferred);
+			else if (binding.kind === "function") value = before.fn(binding.symbol);
+			else if (binding.kind === "host")
+				value = before.runtime("hostRead", [before.number(binding.slot)]);
+			else value = before.constant(decodeConstant(binding.value));
+			descriptors.push(value, before.text(undefined));
+		}
+		before.runtime("populateNamespace", [object, before.array(descriptors)]);
+	}
+	for (const symbol of inputs.initializers ?? []) before.call(symbol);
+	for (const symbol of inputs.trackedEvaluation ?? [])
+		before.runtime("evaluateModule", [before.fn(symbol)]);
+	graph.blocks[0] = [...prefix, ...graph.blocks[0]!];
+	endAtThrows(graph, 0);
+}

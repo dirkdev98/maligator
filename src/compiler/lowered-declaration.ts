@@ -5,7 +5,6 @@ import type {
 	FamilyReconstruction,
 	FamilySummary,
 	ImportRecord,
-	UseAt,
 } from "./analyzed-module.ts";
 import type { PlacedPosition, PlacedPositions, WithBodies } from "./body-writer.ts";
 import { describeCalls } from "./calls.ts";
@@ -22,6 +21,7 @@ import type { Growth } from "./code-size.ts";
 import { checkFamilyContract, deriveFamilyContract } from "./contracts.ts";
 import type { FamilyContract } from "./contracts.ts";
 import { copyableBody } from "./copies.ts";
+import { FamilyUses } from "./family-uses.ts";
 import { COMMONJS_WRAPPER, ENTRY_LAUNCHER, familySymbol, MODULE_BODY } from "./graph.ts";
 import type { ModuleRole } from "./graph.ts";
 import {
@@ -29,10 +29,8 @@ import {
 	compact,
 	familyIr,
 	FamilyFlag,
-	GlobalRead,
 	hasFamilyFlag,
 	hasLoop,
-	isDeclaredCell,
 	mayThrow,
 	namedKind,
 	NO_SOURCE,
@@ -50,7 +48,6 @@ import { GLOBAL_OBJECT } from "./member-installers.ts";
 import type { OpenedFamily } from "./module-outline.ts";
 import {
 	canonicalHostSpecifier,
-	HOST_IMPORTS,
 	hostImportKey,
 	hostImportSlot,
 	NODE_HOST_NAMESPACE,
@@ -58,8 +55,7 @@ import {
 import { optimize } from "./optimize.ts";
 import { placeBodies, placeCalls, waitsForOthers } from "./placements.ts";
 import type { PlacedFamily } from "./placements.ts";
-import { RUNTIME } from "./runtime-operations.ts";
-import { describeFlow, positionOf } from "./value-flow.ts";
+import { describeFlow } from "./value-flow.ts";
 import type { DescribedFlow, NamedUse, Placing, ValueFlow } from "./value-flow.ts";
 import { ANY } from "./value-types.ts";
 
@@ -735,150 +731,31 @@ function summarize(
 		moduleCells,
 	}: OptimizeDeclarationInputs,
 ): LoweredSummary {
-	const reads: Array<FamilySummary["reads"][number]> = [];
-	const closures: Array<string> = [];
-	let members:
-		| Map<
-				string,
-				{
-					readonly specifier: string | null;
-					readonly name: string;
-					readonly fields: Set<string>;
-				}
-		  >
-		| undefined;
-	let importMeta = false;
-	let createdRequires = false;
-	const globals = new Map<string, { optional: boolean; at?: UseAt }>();
-	const useGlobal = (
-		name: string,
-		optional: boolean,
-		index = ir.length,
-		why?: string,
-	) => {
-		const known = globals.get(name);
-		if (known === undefined) globals.set(name, { optional, ...useAt(index, why) });
-		else known.optional &&= optional;
-	};
-	const useAt = (index: number, why?: string): { at?: UseAt } => {
-		if (index >= ir.length) return {};
-		const position = positionOf(ir, index);
-		if (position < 0) return {};
-		const at = objects.place(position);
-		return { at: why === undefined ? at : [...at, why] };
-	};
-	const seen = new Set<string>();
+	const uses = new FamilyUses(ir, (offset) => objects.place(offset), lateTables);
 	if (ir.name === MODULE_BODY)
-		for (const specifier of hostInitializers)
-			useGlobal(
-				hostImportKey(
-					specifier,
-					specifier.startsWith("maligator:") ? NODE_HOST_NAMESPACE : "default",
-				),
-				false,
-			);
-	if (ir.name === COMMONJS_WRAPPER) {
+		for (const specifier of hostInitializers) {
+			const isOwn = specifier.startsWith("maligator:");
+			const imported = isOwn ? NODE_HOST_NAMESPACE : "default";
+			uses.useGlobal(hostImportKey(specifier, imported), false);
+		}
+	if (ir.name === COMMONJS_WRAPPER)
 		for (const { require } of imports) {
 			if (require === undefined) continue;
 			const specifier = canonicalHostSpecifier(require);
 			if (hostImportSlot(specifier, "default") >= 0)
-				useGlobal(hostImportKey(specifier, "default"), false);
+				uses.useGlobal(hostImportKey(specifier, "default"), false);
 		}
-	}
-	const first = (key: string) => {
-		if (seen.has(key)) return false;
-		seen.add(key);
-		return true;
-	};
-	for (let index = 0; index < ir.length; index++) {
-		const op = ir.op[index]!;
-		const a = ir.a[index]!;
-		if (op === Op.ConstantRead && first(`read ${a}`)) {
-			const { specifier, name, namespace, deferred, dynamic } = ir.constantRefs[a]!;
-			if (dynamic) useGlobal("import.meta", false);
-			if (first(JSON.stringify([specifier, name, namespace, deferred, dynamic])))
-				reads.push({
-					specifier,
-					name,
-					...(namespace ? { namespace } : {}),
-					...(deferred ? { deferred } : {}),
-					...(dynamic ? { dynamic } : {}),
-				});
-		} else if (op === Op.Closure && first(`closure ${a}`)) {
-			closures.push(ir.closures[a]!);
-		} else if (op === Op.GetNamed) {
-			let specifier: string | null = null;
-			let name: string;
-			if (ir.op[a] === Op.ConstantRead) {
-				const ref = ir.constantRefs[ir.a[a]!]!;
-				if (ref.specifier === null || ref.namespace || ref.dynamic) continue;
-				({ specifier, name } = ref);
-			} else if (ir.op[a] === Op.ModuleRead) {
-				name = ir.names[ir.b[a]!]!;
-				if (!isDeclaredCell(ir.c[a]!) && !lateTables.has(name)) continue;
-			} else continue;
-			const key = `${specifier ?? ""}\t${name}`;
-			members ??= new Map();
-			let reads = members.get(key);
-			if (reads === undefined)
-				members.set(key, (reads = { specifier, name, fields: new Set() }));
-			reads.fields.add(ir.names[ir.b[index]!]!);
-		} else if (op === Op.Global) {
-			// Uses of the global object itself are followed to its members below.
-			if (ir.names[a] !== GLOBAL_OBJECT)
-				useGlobal(ir.names[a]!, ir.b[index] === GlobalRead.typeof, index);
-		} else if (op === Op.SetGlobal) {
-			useGlobal(ir.names[a]!, false, index);
-		} else if (op === Op.Runtime && RUNTIME[a]?.name === "attachCreatedRequire") {
-			createdRequires = true;
-		} else if (op === Op.Runtime && RUNTIME[a]?.name === "importMeta") {
-			importMeta = true;
-			useGlobal("import.meta", false, index);
-		} else if (
-			op === Op.Runtime &&
-			(RUNTIME[a]?.name === "importRegisteredModule" ||
-				RUNTIME[a]?.name === "importModuleRequest")
-		) {
-			useGlobal("import.meta", false, index);
-			// The request finds a built-in only among those the program installs.
-			const source = ir.operands[ir.b[index]!]!;
-			if (ir.op[source] === Op.String) {
-				const specifier = canonicalHostSpecifier(ir.names[ir.a[source]!]!);
-				if (hostImportSlot(specifier, NODE_HOST_NAMESPACE) >= 0)
-					useGlobal(hostImportKey(specifier, NODE_HOST_NAMESPACE), false, index);
-			}
-		} else if (op === Op.Runtime && RUNTIME[a]?.name === "jsonModule") {
-			useGlobal("JSON", false, index);
-		} else if (op === Op.Runtime && RUNTIME[a]?.name === "newDisposeCapability") {
-			// Declarations use the stack's GC hooks even without a constructor read.
-			useGlobal("DisposableStack", false, index);
-		} else if (
-			op === Op.Runtime &&
-			(RUNTIME[a]?.name === "regexpLiteral" || RUNTIME[a]?.name === "regexpShared")
-		) {
-			useGlobal("RegExp", false, index);
-		} else if (op === Op.MathCall) {
-			useGlobal("Math", false, index);
-		} else if (op === Op.Runtime && RUNTIME[a]?.name === "bigintLiteral") {
-			// The literal needs the BigInt implementation even without a global read.
-			useGlobal("BigInt", false, index);
-		} else if (op === Op.Runtime && RUNTIME[a]?.name === "assetHandle") {
-			useGlobal("maligator:assets", false, index);
-		} else if (op === Op.Runtime && RUNTIME[a]?.name === "hostRead") {
-			const slot = ir.operands[ir.b[index]!]!;
-			const entry = HOST_IMPORTS[ir.constants[ir.a[slot]!]!]!;
-			useGlobal(hostImportKey(entry.specifier, entry.imported), false, index);
-		}
-	}
+	uses.gather();
 	// The program may test for any of these before it uses them, so none is required.
 	for (const { name, index, why } of objects.global)
-		useGlobal(name ?? GLOBAL_OBJECT, true, index, why);
+		uses.useGlobal(name ?? GLOBAL_OBJECT, true, index, why);
+	const { reads, closures, members, globals } = uses;
 	return {
 		name: ir.name,
-		...(importMeta ? { importMeta: true as const } : {}),
+		...(uses.importMeta ? { importMeta: true as const } : {}),
 		// The loader of a file read at run time passes a `require` of its own.
 		...(ir.name === COMMONJS_WRAPPER && !loaded ? { requires: true as const } : {}),
-		...(createdRequires ? { createdRequires: true as const } : {}),
+		...(uses.createdRequires ? { createdRequires: true as const } : {}),
 		symbol: familySymbol(id, role, ir.name),
 		kind: ir.kind,
 		owner,
@@ -903,7 +780,7 @@ function summarize(
 		declaration,
 		...(contract === undefined ? {} : { contract }),
 		reads,
-		...(members === undefined
+		...(members.size === 0
 			? {}
 			: {
 					members: [...members.values()].map(({ specifier, name, fields }) => ({
@@ -920,7 +797,7 @@ function summarize(
 			? []
 			: languageMembers(ir, objects).map(({ name, index, why }) => ({
 					name,
-					...useAt(index, why),
+					...uses.at(index, why),
 				})),
 		...(objects.flow === undefined ? {} : { flow: objects.flow }),
 		...(calls === undefined ? {} : { calls }),
@@ -928,6 +805,7 @@ function summarize(
 		blocks: ir.blocks,
 	};
 }
+
 /** What a declaration does with the global object and `Intl`, as far as one family shows it. */
 interface ObjectUses {
 	readonly global: ReadonlyArray<NamedUse>;
