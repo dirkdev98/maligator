@@ -111,6 +111,41 @@ Object.defineProperty(wrongFamily, "sort", {
 });
 rows.push("wrong-family", sortValues(wrongFamily).join(","), wrongFamily.join(","));
 
+if (!typed) {
+	const sparse = new Array(128);
+	sparse[7] = { score: 9 };
+	sparse[29] = { score: 4 };
+	sparse[34] = undefined;
+	const copied = sparse.toSorted((left, right) => {
+		sparse.length = 0;
+		gc?.();
+		return left.score - right.score;
+	});
+	rows.push(
+		"sparse snapshot",
+		sparse.length,
+		copied[0].score,
+		copied[1].score,
+		copied.length,
+		Object.hasOwn(copied, 127),
+	);
+
+	const sealed = [3, 1, ,];
+	let errorName;
+	try {
+		sealed.sort((left, right) => {
+			if (Object.isExtensible(sealed)) {
+				sealed[2] = 9;
+				Object.seal(sealed);
+			}
+			return left - right;
+		});
+	} catch (error) {
+		errorName = error.name;
+	}
+	rows.push("new nonconfigurable suffix", errorName, sealed.join(","));
+}
+
 if (typed) {
 	rows.push(
 		"unsigned",

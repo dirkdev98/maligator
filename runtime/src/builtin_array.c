@@ -3903,38 +3903,58 @@ typedef struct MalBuiltinArraySorted {
 static MalBuiltinArraySorted mal_builtin_array_sorted_elements(
     MalVm *vm, MalValue this_value, u32 length, MalValue comparator, bool skip_holes
 ) {
-    MalBuiltinArraySorted sorted = {.values = malloc(sizeof(MalValue) * (length > 0 ? length : 1))};
+    const MalArrayObject *dense = mal_builtin_array_clean_dense(vm, this_value);
+    u32 count = dense == nullptr ? length : dense->dense_count;
+    MalBuiltinArraySorted sorted = {.values = malloc(sizeof(MalValue) * (count > 0 ? count : 1))};
     if (sorted.values == nullptr) {
         mal_vm_throw_allocation_error(vm);
         return sorted;
     }
-    for (u32 index = 0; index < length; index++) {
-        sorted.values[index] = mal_value_new_undefined();
-    }
+
     MalRootSpan values_span;
-    mal_gc_root(&values_span, sorted.values, (i32) length);
-    mal_gc_native_rooted_begin(vm);
-
-    for (u32 index = 0; index < length; index++) {
-        MalValue element;
-        bool present = true;
-        if (skip_holes) {
-            present = mal_builtin_array_try_get(vm, this_value, index, &element);
-        } else {
-            element = mal_builtin_array_get(vm, this_value, index);
+    if (dense != nullptr) {
+        // With no indexed accessors or inherited elements, collection runs no
+        // code before we root the packed values for the comparator.
+        sorted.undefined_count = skip_holes ? 0 : length - count;
+        for (u32 index = 0; index < count; index++) {
+            MalValue element = dense->elements[index];
+            if (mal_value_is_array_hole(element)) {
+                sorted.undefined_count += !skip_holes;
+            } else if (mal_value_is_undefined(element)) {
+                sorted.undefined_count++;
+            } else {
+                sorted.values[sorted.defined_count++] = element;
+            }
         }
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            mal_gc_native_rooted_end(vm);
-            mal_gc_unroot(&values_span);
-            free(sorted.values);
-            return sorted;
+        mal_gc_root(&values_span, sorted.values, (i32) sorted.defined_count);
+        mal_gc_native_rooted_begin(vm);
+    } else {
+        for (u32 index = 0; index < length; index++) {
+            sorted.values[index] = mal_value_new_undefined();
         }
-        if (!present) continue;
+        mal_gc_root(&values_span, sorted.values, (i32) length);
+        mal_gc_native_rooted_begin(vm);
+        for (u32 index = 0; index < length; index++) {
+            MalValue element;
+            bool present = true;
+            if (skip_holes) {
+                present = mal_builtin_array_try_get(vm, this_value, index, &element);
+            } else {
+                element = mal_builtin_array_get(vm, this_value, index);
+            }
+            if (vm->completion.kind == MAL_COMPLETION_THROW) {
+                mal_gc_native_rooted_end(vm);
+                mal_gc_unroot(&values_span);
+                free(sorted.values);
+                return sorted;
+            }
+            if (!present) continue;
 
-        if (mal_value_is_undefined(element)) {
-            sorted.undefined_count++;
-        } else {
-            sorted.values[sorted.defined_count++] = element;
+            if (mal_value_is_undefined(element)) {
+                sorted.undefined_count++;
+            } else {
+                sorted.values[sorted.defined_count++] = element;
+            }
         }
     }
 
@@ -4024,6 +4044,7 @@ MalValue mal_builtin_array_sort(MalVm *vm, MalValue this_value, const MalValue *
     MalArrayObject *dense = mal_builtin_array_clean_dense(vm, this_value);
     if (dense != nullptr && dense->dense_elements_writable &&
         dense->length == length &&
+        (dense->dense_elements_configurable || present_count >= dense->dense_count) &&
         (dense->object.extensible ||
             mal_builtin_array_dense_range_present(
                 dense, 0, present_count))) {
@@ -4035,7 +4056,7 @@ MalValue mal_builtin_array_sort(MalVm *vm, MalValue this_value, const MalValue *
             mal_array_object_dense_store(
                 dense, index, mal_value_new_undefined());
         }
-        for (u32 index = present_count; index < length; index++) {
+        for (u32 index = present_count; index < dense->dense_count; index++) {
             mal_array_object_dense_delete(dense, index);
         }
         ret = this_value;
