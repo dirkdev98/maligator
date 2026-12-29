@@ -61,8 +61,9 @@ static MalString *mal_string_new_cell(MalHeap *heap, usize length, bool latin1) 
 }
 
 /** Copy UTF-16 units into a fresh in-cell string, narrowing them when they fit Latin-1. */
-static MalString *mal_string_new_cell_copy(MalHeap *heap, const c16 *code_units, usize length) {
-    bool latin1 = mal_utf16_units_fit_latin1(code_units, length);
+static MalString *mal_string_new_cell_copy(
+    MalHeap *heap, const c16 *code_units, usize length, bool latin1
+) {
     MalString *string = mal_string_new_cell(heap, length, latin1);
     if (string == nullptr) return nullptr;
     if (latin1) {
@@ -75,9 +76,8 @@ static MalString *mal_string_new_cell_copy(MalHeap *heap, const c16 *code_units,
 }
 
 static void mal_string_init_inline(
-    MalString *string, const c16 *code_units, usize length
+    MalString *string, const c16 *code_units, usize length, bool latin1
 ) {
-    bool latin1 = mal_utf16_units_fit_latin1(code_units, length);
     if (length > (latin1 ? MAL_STRING_INLINE_LATIN1_CODE_UNITS : MAL_STRING_INLINE_CODE_UNITS)) abort();
     mal_string_init_flat(string, MAL_STRING_STORAGE_INLINE, latin1, length);
     if (latin1) {
@@ -216,67 +216,19 @@ static usize mal_string_tiny_cache_index_latin1(const u8 *units, usize length) {
     return (usize) mal_key_hash_mix(word + length) & (MAL_TINY_STRING_CACHE_CAPACITY - 1);
 }
 
-static usize mal_string_tiny_cache_index_utf16(const c16 *units, usize length) {
-    u8 narrow[MAL_STRING_INLINE_CODE_UNITS];
+static bool mal_string_tiny_narrow(const c16 *units, u8 *narrow, usize length) {
     c16 combined = 0;
     for (usize i = 0; i < length; i++) {
         combined |= units[i];
         narrow[i] = (u8) units[i];
     }
-    if (combined <= 0xFF) return mal_string_tiny_cache_index_latin1(narrow, length);
-    return (usize) mal_string_hash_code_units(units, length) & (MAL_TINY_STRING_CACHE_CAPACITY - 1);
+    return combined <= 0xff;
 }
 
 typedef struct MalTinyStringCacheResult {
     MalString *string;
     bool hit;
 } MalTinyStringCacheResult;
-
-static bool mal_string_tiny_cache_matches(
-    const MalString *cached, const c16 *code_units, usize length
-) {
-    if (cached == nullptr || cached->length != length
-        || cached->storage == MAL_STRING_STORAGE_DEPENDENT
-        || cached->storage == MAL_STRING_STORAGE_CONS) {
-        return false;
-    }
-    if (cached->latin1) {
-        const u8 *units = cached->storage == MAL_STRING_STORAGE_INLINE
-            ? mal_string_inline_latin1(cached) : cached->latin1_units;
-        for (usize i = 0; i < length; i++) {
-            if (units[i] != code_units[i]) return false;
-        }
-        return true;
-    }
-    const c16 *units = cached->storage == MAL_STRING_STORAGE_INLINE
-        ? mal_string_inline_utf16(cached) : cached->code_units;
-    return length == 0 || memcmp(units, code_units, length * sizeof(c16)) == 0;
-}
-
-static MalTinyStringCacheResult mal_string_tiny_cache_get_or_create(
-    MalHeap *heap, const c16 *code_units, usize length
-) {
-    if (length > MAL_STRING_INLINE_CODE_UNITS) abort();
-    MalString ***cache_slot = mal_string_tiny_cache_slot(heap);
-    if (*cache_slot == nullptr) {
-        *cache_slot = calloc(
-            MAL_TINY_STRING_CACHE_CAPACITY, sizeof(**cache_slot));
-        if (*cache_slot == nullptr) abort();
-    }
-    MalString **cache = *cache_slot;
-    usize index = mal_string_tiny_cache_index_utf16(code_units, length);
-    MalString *cached = cache[index];
-    if (mal_string_tiny_cache_matches(cached, code_units, length)) {
-        return (MalTinyStringCacheResult) {.string = cached, .hit = true};
-    }
-
-    MalString *string = mal_heap_alloc(heap, sizeof(MalString), MAL_HEAP_STRING);
-    mal_string_init_inline(string, code_units, length);
-    string->hash = mal_string_hash_code_units(code_units, length);
-    string->hash_valid = true;
-    mal_string_tiny_cache_store(heap, index, string);
-    return (MalTinyStringCacheResult) {.string = string, .hit = false};
-}
 
 static MalTinyStringCacheResult mal_string_tiny_cache_get_latin1(
     MalHeap *heap, const u8 *units, usize length, bool fallible
@@ -349,6 +301,40 @@ static MalTinyStringCacheResult mal_string_tiny_cache_get_latin1(
     return (MalTinyStringCacheResult) {.string = string, .hit = false};
 }
 
+static MalTinyStringCacheResult mal_string_tiny_cache_get_or_create(
+    MalHeap *heap, const c16 *code_units, usize length
+) {
+    if (length > MAL_STRING_INLINE_CODE_UNITS) abort();
+    u8 narrow[MAL_STRING_INLINE_CODE_UNITS];
+    if (mal_string_tiny_narrow(code_units, narrow, length)) {
+        return mal_string_tiny_cache_get_latin1(heap, narrow, length, false);
+    }
+    MalString ***cache_slot = mal_string_tiny_cache_slot(heap);
+    if (*cache_slot == nullptr) {
+        *cache_slot = calloc(MAL_TINY_STRING_CACHE_CAPACITY, sizeof(**cache_slot));
+        if (*cache_slot == nullptr) abort();
+    }
+    u64 hash = mal_string_hash_code_units(code_units, length);
+    usize index = (usize) hash & (MAL_TINY_STRING_CACHE_CAPACITY - 1);
+    MalString *cached = (*cache_slot)[index];
+    if (cached != nullptr && cached->length == length && !cached->latin1 &&
+        cached->storage < MAL_STRING_STORAGE_DEPENDENT) {
+        const c16 *units = cached->storage == MAL_STRING_STORAGE_INLINE
+            ? mal_string_inline_utf16(cached) : cached->code_units;
+        if (memcmp(units, code_units, length * sizeof(c16)) == 0) {
+            return (MalTinyStringCacheResult) {.string = cached, .hit = true};
+        }
+    }
+    MalString *string = mal_heap_alloc(heap, sizeof(MalString), MAL_HEAP_STRING);
+    mal_string_init_flat(string, MAL_STRING_STORAGE_INLINE, false, length);
+    memcpy(mal_string_inline_utf16(string), code_units, length * sizeof(c16));
+    MAL_PERF_COUNT(string_inline_allocations);
+    string->hash = hash;
+    string->hash_valid = true;
+    mal_string_tiny_cache_store(heap, index, string);
+    return (MalTinyStringCacheResult) {.string = string, .hit = false};
+}
+
 void mal_string_tiny_cache_promote(MalHeap *heap, const MalString *entry, MalString *atom) {
     if (atom == nullptr || atom->length > MAL_STRING_INLINE_CODE_UNITS
         || (atom->storage != MAL_STRING_STORAGE_INLINE
@@ -361,18 +347,24 @@ void mal_string_tiny_cache_promote(MalHeap *heap, const MalString *entry, MalStr
     if (cache == nullptr) return;
     MalStringSegment segment;
     if (!mal_string_try_get_segment(atom, 0, atom->length, &segment)) return;
-    usize index = segment.latin1
-        ? mal_string_tiny_cache_index_latin1(segment.latin1_units, segment.length)
-        : mal_string_tiny_cache_index_utf16(segment.utf16_units, segment.length);
+    u8 narrow[MAL_STRING_INLINE_CODE_UNITS];
+    usize index;
+    if (segment.latin1) {
+        index = mal_string_tiny_cache_index_latin1(segment.latin1_units, segment.length);
+    } else if (mal_string_tiny_narrow(segment.utf16_units, narrow, segment.length)) {
+        index = mal_string_tiny_cache_index_latin1(narrow, segment.length);
+    } else {
+        index = (usize) mal_string_hash(atom) & (MAL_TINY_STRING_CACHE_CAPACITY - 1);
+    }
     if (cache[index] != entry) return;
     mal_string_tiny_cache_store(heap, index, atom);
 }
 
-void mal_string_init_copy(MalHeap *heap, MalString *string, const c16 *code_units, usize length) {
-    mal_string_require_valid_length(length);
-    bool latin1 = mal_utf16_units_fit_latin1(code_units, length);
+static void mal_string_init_copy_with_width(
+    MalHeap *heap, MalString *string, const c16 *code_units, usize length, bool latin1
+) {
     if (length <= (latin1 ? MAL_STRING_INLINE_LATIN1_CODE_UNITS : MAL_STRING_INLINE_CODE_UNITS)) {
-        mal_string_init_inline(string, code_units, length);
+        mal_string_init_inline(string, code_units, length, latin1);
         return;
     }
     mal_string_init_flat(string, MAL_STRING_STORAGE_OWNED, latin1, length);
@@ -385,6 +377,12 @@ void mal_string_init_copy(MalHeap *heap, MalString *string, const c16 *code_unit
         memcpy(owned, code_units, sizeof(c16) * length);
         string->code_units = owned;
     }
+}
+
+void mal_string_init_copy(MalHeap *heap, MalString *string, const c16 *code_units, usize length) {
+    mal_string_require_valid_length(length);
+    mal_string_init_copy_with_width(heap, string, code_units, length,
+        mal_utf16_units_fit_latin1(code_units, length));
 }
 
 const u8 *mal_string_prepare_ascii_cstr(MalHeap *heap, MalString *string) {
@@ -477,10 +475,11 @@ MalString *mal_string_new_copy(MalHeap *heap, const c16 *code_units, usize lengt
     MAL_PERF_COUNT(string_allocations);
     MAL_PERF_COUNT(string_copy_allocations);
     MAL_PERF_ADD(string_copy_code_units, length);
-    MalString *string = mal_string_new_cell_copy(heap, code_units, length);
+    bool latin1 = mal_utf16_units_fit_latin1(code_units, length);
+    MalString *string = mal_string_new_cell_copy(heap, code_units, length, latin1);
     if (string != nullptr) return string;
     string = mal_heap_alloc(heap, sizeof(MalString), MAL_HEAP_STRING);
-    mal_string_init_copy(heap, string, code_units, length);
+    mal_string_init_copy_with_width(heap, string, code_units, length, latin1);
 
     return string;
 }
@@ -1382,7 +1381,7 @@ static __attribute__((noinline)) bool mal_string_new_inline_concat(
     mal_string_copy_segment_to(&left_segment, units);
     mal_string_copy_segment_to(&right_segment, units + left->length);
     MalString *string = mal_heap_alloc(heap, sizeof(MalString), MAL_HEAP_STRING);
-    mal_string_init_inline(string, units, length);
+    mal_string_init_inline(string, units, length, mal_utf16_units_fit_latin1(units, length));
     MAL_PERF_COUNT(string_allocations);
     MAL_PERF_COUNT(string_inline_concat_results);
     MAL_PERF_COUNT(string_inline_allocations);
@@ -1552,7 +1551,7 @@ MalString *mal_string_new_owned(MalHeap *heap, const c16 *code_units, usize leng
         return result.string;
     }
     if (mal_utf16_units_fit_latin1(code_units, length)) {
-        MalString *string = mal_string_new_cell_copy(heap, code_units, length);
+        MalString *string = mal_string_new_cell_copy(heap, code_units, length, true);
         if (string != nullptr) {
             gc_free_raw(heap, (void *) code_units);
             MAL_PERF_COUNT(string_allocations);
