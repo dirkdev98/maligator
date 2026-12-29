@@ -3758,8 +3758,7 @@ static bool mal_poc_pinned_set_step(MalValue *words, MalValue *value) {
     if (!mal_value_is_set_object(words[0])) return false;
     MalSetObject *set = mal_value_to_set_object(words[0]);
     MalSetIter iter = {.storage = set->entries, .index = (u32) mal_value_to_i32(words[1])};
-    if (!mal_set_iter_next(&iter, value)) return false;
-    *value = mal_collection_member_value(*value);
+    if (!mal_set_iter_next_member(&iter, value)) return false;
     words[1] = mal_poc_cursor_index(iter.index);
     mal_perf_collection_iteration_step(set);
     return true;
@@ -3770,8 +3769,7 @@ static bool mal_poc_pinned_map_step(MalValue *words, MalValue *entry) {
     if (!mal_value_is_map_object(words[0])) return false;
     MalMapObject *map = mal_value_to_map_object(words[0]);
     MalMapIter iter = {.storage = map->entries, .index = (u32) mal_value_to_i32(words[1])};
-    if (!mal_map_iter_next(&iter, &entry[0], &entry[1])) return false;
-    entry[0] = mal_collection_member_value(entry[0]);
+    if (!mal_map_iter_next_member(&iter, &entry[0], &entry[1])) return false;
     words[1] = mal_poc_cursor_index(iter.index);
     mal_perf_collection_iteration_step(map);
     return true;
@@ -4151,8 +4149,8 @@ static bool mal_poc_spread_bounded(
         MalSetIter members;
         mal_set_iter_init(&members, mal_value_to_set_object(source)->entries);
         MalValue member;
-        while (mal_set_iter_next(&members, &member))
-            mal_array_object_fresh_dense_append_reserved(array, mal_collection_member_value(member));
+        while (mal_set_iter_next_member(&members, &member))
+            mal_array_object_fresh_dense_append_reserved(array, member);
         return true;
     }
     MalValue value;

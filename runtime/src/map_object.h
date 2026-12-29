@@ -67,6 +67,8 @@ bool mal_map_object_reserve(MalMapObject *map, usize desired_size);
 void mal_map_iter_init(MalMapIter *iter, MalMapStorage *storage);
 bool mal_map_iter_next(MalMapIter *iter, MalValue *key, MalValue *value);
 bool mal_map_iter_next_value(MalMapIter *iter, MalValue *value);
+// Projects a key in its JavaScript representation rather than as a canonical lookup key.
+bool mal_map_iter_next_member(MalMapIter *iter, MalValue *key, MalValue *value);
 // A native cursor holds the Map alive for the lifetime of its storage pin.
 void mal_map_storage_pin(MalMapStorage *storage);
 void mal_map_storage_unpin(MalMapStorage *storage);

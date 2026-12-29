@@ -343,8 +343,8 @@ MalValue mal_builtin_set_prototype_for_each(MalVm *vm, MalValue this_value, cons
     mal_gc_root(&span, callback_args, countof(callback_args));
     mal_gc_native_rooted_begin(vm);
     MalValue key;
-    while (mal_set_iter_next(&iter, &key)) {
-        callback_args[0] = callback_args[1] = mal_collection_member_value(key);
+    while (mal_set_iter_next_member(&iter, &key)) {
+        callback_args[0] = callback_args[1] = key;
         MalExactScriptCall *exact = vm->exact_script_call;
         MalCompletion completion = exact != nullptr && exact->callee == args[0]
             ? mal_vm_call_builtin_callback(vm, args[0], this_arg, callback_args, 3)

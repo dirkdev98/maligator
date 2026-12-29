@@ -1166,7 +1166,7 @@ void mal_map_iter_init(MalMapIter *iter, MalMapStorage *storage) {
 }
 
 static inline __attribute__((always_inline)) bool mal_map_iter_next_projected(
-    MalMapIter *iter, MalValue *key, MalValue *value, bool project_key
+    MalMapIter *iter, MalValue *key, MalValue *value, bool project_key, bool member
 ) {
     const MalMapStorage *storage = iter->storage;
     if (storage == nullptr) return false;
@@ -1176,7 +1176,8 @@ static inline __attribute__((always_inline)) bool mal_map_iter_next_projected(
         for (; index < count; index++) {
             MalValue mapped = storage->small_values[index];
             if (mapped == MAL_VALUE_EMPTY) continue;
-            if (project_key) *key = storage->small[index];
+            if (project_key) *key = member
+                ? mal_collection_member_value(storage->small[index]) : storage->small[index];
             *value = mapped;
             iter->index = index + 1;
             return true;
@@ -1186,7 +1187,8 @@ static inline __attribute__((always_inline)) bool mal_map_iter_next_projected(
         for (; index < count; index++) {
             MalValue mapped = storage->int32_values[index];
             if (mapped == MAL_VALUE_EMPTY) continue;
-            if (project_key) *key = mal_value_from_f64((f64) keys[index]);
+            if (project_key) *key = member
+                ? mal_value_from_i32(keys[index]) : mal_value_from_f64((f64) keys[index]);
             *value = mapped;
             iter->index = index + 1;
             return true;
@@ -1196,7 +1198,8 @@ static inline __attribute__((always_inline)) bool mal_map_iter_next_projected(
         for (; index < count; index++) {
             MalValue mapped = pairs[index].value;
             if (mapped == MAL_VALUE_EMPTY) continue;
-            if (project_key) *key = pairs[index].key;
+            if (project_key) *key = member
+                ? mal_collection_member_value(pairs[index].key) : pairs[index].key;
             *value = mapped;
             iter->index = index + 1;
             return true;
@@ -1207,11 +1210,15 @@ static inline __attribute__((always_inline)) bool mal_map_iter_next_projected(
 }
 
 bool mal_map_iter_next(MalMapIter *iter, MalValue *key, MalValue *value) {
-    return mal_map_iter_next_projected(iter, key, value, true);
+    return mal_map_iter_next_projected(iter, key, value, true, false);
 }
 
 bool mal_map_iter_next_value(MalMapIter *iter, MalValue *value) {
-    return mal_map_iter_next_projected(iter, nullptr, value, false);
+    return mal_map_iter_next_projected(iter, nullptr, value, false, false);
+}
+
+bool mal_map_iter_next_member(MalMapIter *iter, MalValue *key, MalValue *value) {
+    return mal_map_iter_next_projected(iter, key, value, true, true);
 }
 
 void mal_map_storage_pin(MalMapStorage *storage) {

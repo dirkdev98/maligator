@@ -2302,8 +2302,7 @@ static inline bool mal_vm_iterator_try_step_in_place(
             MalSetIter iter;
             mal_set_iter_init(&iter, set->entries);
             iter.index = (usize) iterator->index;
-            if (!mal_set_iter_next(&iter, value_out)) return false;
-            *value_out = mal_collection_member_value(*value_out);
+            if (!mal_set_iter_next_member(&iter, value_out)) return false;
             iterator->index = (u64) iter.index;
             mal_iterator_object_pin_collection(iterator);
             mal_perf_collection_iteration_step(set);
@@ -2314,15 +2313,15 @@ static inline bool mal_vm_iterator_try_step_in_place(
         case MAL_ITERATOR_MAP_VALUES: {
             MalMapObject *map = mal_value_to_map_object(iterator->target);
             MalMapIter iter = {.storage = map->entries, .index = (usize) iterator->index};
-            MalValue key;
-            MalValue mapped;
-            bool keys = iterator->kind == MAL_ITERATOR_MAP_KEYS;
-            if (!(keys ? mal_map_iter_next(&iter, &key, &mapped)
-                       : mal_map_iter_next_value(&iter, &mapped))) return false;
+            if (iterator->kind == MAL_ITERATOR_MAP_KEYS) {
+                MalValue mapped;
+                if (!mal_map_iter_next_member(&iter, value_out, &mapped)) return false;
+            } else if (!mal_map_iter_next_value(&iter, value_out)) {
+                return false;
+            }
             iterator->index = (u64) iter.index;
             mal_iterator_object_pin_collection(iterator);
             mal_perf_collection_iteration_step(map);
-            *value_out = keys ? mal_collection_member_value(key) : mapped;
             *done_out = false;
             return true;
         }
@@ -2412,8 +2411,7 @@ static inline __attribute__((noinline)) bool mal_vm_deferred_non_array_values_tr
         MalSetIter iter;
         mal_set_iter_init(&iter, set->entries);
         iter.index = (usize) index;
-        if (!mal_set_iter_next(&iter, value_out)) return false;
-        *value_out = mal_collection_member_value(*value_out);
+        if (!mal_set_iter_next_member(&iter, value_out)) return false;
         cursor->index = (u64) iter.index;
         // The body may delete members or clear the Set; renumbering must wait for done.
         if (!cursor->pinned) {

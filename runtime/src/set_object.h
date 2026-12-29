@@ -42,6 +42,7 @@ bool mal_set_object_reserve(MalSetObject *set, usize desired_size);
 
 void mal_set_iter_init(MalSetIter *iter, MalSetStorage *storage);
 bool mal_set_iter_next(MalSetIter *iter, MalValue *key);
+bool mal_set_iter_next_member(MalSetIter *iter, MalValue *key);
 void mal_set_storage_pin(MalSetStorage *storage);
 // Finalizers may only drop ownership; they must not read or rehash dead members.
 void mal_set_storage_unpin(MalSetStorage *storage);

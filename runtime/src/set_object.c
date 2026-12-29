@@ -768,7 +768,9 @@ void mal_set_iter_init(MalSetIter *iter, MalSetStorage *storage) {
     *iter = (MalSetIter) {.storage = storage};
 }
 
-bool mal_set_iter_next(MalSetIter *iter, MalValue *key) {
+static inline __attribute__((always_inline)) bool mal_set_iter_next_projected(
+    MalSetIter *iter, MalValue *key, bool member
+) {
     MalSetStorage *storage = iter->storage;
     if (storage == nullptr) return false;
     if (storage->payload != nullptr && storage->domain == MAL_SET_KEYS_INT32) {
@@ -777,19 +779,27 @@ bool mal_set_iter_next(MalSetIter *iter, MalValue *key) {
         while (iter->index < storage->count) {
             u32 index = (u32) iter->index++;
             if ((controls[index] & MAL_SET_LIVE) == 0) continue;
-            *key = mal_value_from_f64((f64) keys[index]);
+            *key = member ? mal_value_from_i32(keys[index]) : mal_value_from_f64((f64) keys[index]);
             return true;
         }
     } else {
         const MalValue *keys = storage->payload == nullptr ? storage->small : storage->payload;
         while (iter->index < storage->count) {
-            MalValue member = keys[iter->index++];
-            if (member == MAL_VALUE_EMPTY) continue;
-            *key = member;
+            MalValue candidate = keys[iter->index++];
+            if (candidate == MAL_VALUE_EMPTY) continue;
+            *key = member ? mal_collection_member_value(candidate) : candidate;
             return true;
         }
     }
     return false;
+}
+
+bool mal_set_iter_next(MalSetIter *iter, MalValue *key) {
+    return mal_set_iter_next_projected(iter, key, false);
+}
+
+bool mal_set_iter_next_member(MalSetIter *iter, MalValue *key) {
+    return mal_set_iter_next_projected(iter, key, true);
 }
 
 void mal_set_storage_pin(MalSetStorage *storage) {

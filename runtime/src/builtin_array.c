@@ -913,8 +913,8 @@ static bool mal_builtin_array_copy_set_members(
     MalSetIter members;
     mal_set_iter_init(&members, set->entries);
     MalValue member;
-    while (mal_set_iter_next(&members, &member)) {
-        if (!mal_array_object_fresh_dense_append(fresh, mal_collection_member_value(member))) abort();
+    while (mal_set_iter_next_member(&members, &member)) {
+        if (!mal_array_object_fresh_dense_append(fresh, member)) abort();
     }
     return true;
 }
