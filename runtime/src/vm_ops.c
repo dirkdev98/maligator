@@ -6868,15 +6868,27 @@ static bool mal_vm_copy_own_properties(
     MalRootedKeySnapshot keys;
     mal_rooted_key_snapshot_init(&keys);
     bool ok = mal_rooted_key_snapshot_own_keys(vm, source, &keys);
+    const MalObject *ordinary = mal_value_is_heap_type(source, MAL_HEAP_OBJECT)
+        ? mal_value_to_object(source) : nullptr;
     for (usize index = 0; ok && index < keys.count; index++) {
         MalKey key = keys.keys[index];
         if (mal_vm_copy_excludes(key, excluded, excluded_count)) continue;
         MalPropertyDesc desc;
-        bool present;
-        ok = mal_vm_get_own_property(vm, source, key, &present, &desc);
-        if (!ok || !present || !(desc.flags & MAL_PROPERTY_ENUMERABLE)) continue;
-        MalValue value;
-        ok = mal_vm_get_property(vm, source, key, &value);
+        if (ordinary != nullptr) {
+            MalPropertyLookup own = mal_object_get_own(ordinary, key);
+            if (!own.present) continue;
+            desc = own.desc;
+        } else {
+            bool present;
+            ok = mal_vm_get_own_property(vm, source, key, &present, &desc);
+            if (!ok || !present) continue;
+        }
+        if (!(desc.flags & MAL_PROPERTY_ENUMERABLE)) continue;
+        // An ordinary data descriptor already supplies the result of [[Get]].
+        MalValue value = desc.value;
+        if (ordinary == nullptr || (desc.flags & MAL_PROPERTY_ACCESSOR)) {
+            ok = mal_vm_get_property(vm, source, key, &value);
+        }
         if (ok) mal_vm_define_copied_property(mal_value_to_object(target), key, value);
     }
     mal_rooted_key_snapshot_dispose(&keys);
@@ -7071,6 +7083,26 @@ static bool mal_vm_try_merge_shaped_data_properties(
     return true;
 }
 
+static __attribute__((noinline)) MalValue mal_vm_try_clone_dictionary(
+    MalVm *vm, const MalObject *source
+) {
+    if (source->shape != mal_shape_dictionary_empty() || source->is_arguments ||
+        !mal_object_has_public_overflow(source)) return MAL_VALUE_EMPTY;
+
+    const MalTable *source_table = mal_object_overflow(source);
+    // Narrow copies benefit from rebuilding their fields in a shape.
+    if (mal_table_size(source_table) <= MAL_SHAPE_ORDINARY_SLOTS) return MAL_VALUE_EMPTY;
+    MalTable *table = mal_table_try_copy_enumerable_data(source_table);
+    if (table == nullptr) return MAL_VALUE_EMPTY;
+
+    MalObject *copy = mal_object_try_new_dictionary(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]), table);
+    if (copy != nullptr) return mal_value_from_ordinary_object(copy);
+    mal_table_free(table);
+    mal_vm_throw_allocation_error(vm);
+    return MAL_VALUE_UNDEFINED;
+}
+
 MalValue mal_vm_op_clone_object(MalVm *vm, MalValue source, u8 trailing_capacity) {
     if (mal_value_is_heap_type(source, MAL_HEAP_OBJECT)) {
         const MalObject *source_object = mal_value_to_object(source);
@@ -7096,6 +7128,8 @@ MalValue mal_vm_op_clone_object(MalVm *vm, MalValue source, u8 trailing_capacity
             MAL_PERF_COUNT(merge_data_shaped_hits);
             return mal_value_from_object(copy);
         }
+        MalValue dictionary = mal_vm_try_clone_dictionary(vm, source_object);
+        if (!mal_value_is_empty(dictionary)) return dictionary;
     }
     MalValue target = mal_vm_op_create_object_for_spread(vm, source, trailing_capacity);
     if (vm->completion.kind != MAL_COMPLETION_THROW)

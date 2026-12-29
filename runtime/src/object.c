@@ -490,6 +490,17 @@ MalObject *mal_object_try_new(MalHeap *heap, MalObject *prototype) {
     return object;
 }
 
+MalObject *mal_object_try_new_dictionary(MalHeap *heap, MalObject *prototype, MalTable *table) {
+    MalObject *object = mal_heap_try_alloc_uninitialized(
+        heap, sizeof(MalObject) + sizeof(MalObjectStorage), MAL_HEAP_OBJECT);
+    if (object == nullptr) return nullptr;
+    mal_object_init_payload(heap, object, prototype, MAL_OBJECT_EMBEDDED, mal_shape_dictionary_empty());
+    mal_object_storage(object)->overflow = table;
+    mal_heap_cell_needs_finalizer(&object->header);
+    mal_gc_remember_if_old(&object->header);
+    return object;
+}
+
 MalObject *mal_object_new_reserved(MalHeap *heap, MalObject *prototype, u8 capacity) {
     if (capacity == 0) return mal_object_new(heap, prototype);
     MalObject *object = mal_heap_alloc(

@@ -494,6 +494,9 @@ MalObject *mal_object_try_new(MalHeap *heap, MalObject *prototype);
 /** The field capacity an object's first growth past its cell allocates. */
 #define MAL_OBJECT_FIRST_GROWTH_SLOTS 4
 
+/** Allocate an ordinary dictionary object and take ownership of its copied data table on success. */
+MalObject *mal_object_try_new_dictionary(MalHeap *heap, MalObject *prototype, MalTable *table);
+
 /** Allocate an empty object with hidden capacity for later shape transitions. */
 MalObject *mal_object_new_reserved(MalHeap *heap, MalObject *prototype, u8 capacity);
 MalObject *mal_object_try_new_reserved(MalHeap *heap, MalObject *prototype, u8 capacity);

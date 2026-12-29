@@ -227,6 +227,72 @@ check(
 		wideCopy["field-39"] === 39,
 );
 
+function dictionary() {
+	const object = {};
+	for (let index = 0; index < 96; index++) object["field-" + index] = index;
+	return object;
+}
+
+const dictionarySymbol = Symbol("dictionary");
+const dictionarySource = dictionary();
+delete dictionarySource["field-16"];
+dictionarySource[15] = "later insertion";
+dictionarySource[2] = "earlier index";
+dictionarySource[dictionarySymbol] = { score: 53 };
+Object.freeze(dictionarySource);
+const dictionaryCopy = { ...dictionarySource, "field-29": "replacement", extra: true };
+gc();
+const dictionaryKeys = Reflect.ownKeys(dictionarySource);
+dictionaryKeys.splice(dictionaryKeys.indexOf(dictionarySymbol), 0, "extra");
+check(
+	"dictionary spread preserves index, string, and symbol order",
+	Reflect.ownKeys(dictionaryCopy).every((key, index) => key === dictionaryKeys[index]) &&
+		Reflect.ownKeys(dictionaryCopy).length === dictionaryKeys.length &&
+		dictionaryCopy["field-29"] === "replacement" &&
+		dictionarySource["field-29"] === 29,
+);
+
+const descriptor = Object.getOwnPropertyDescriptor(dictionaryCopy, dictionarySymbol);
+check(
+	"dictionary spread makes frozen descriptors writable and configurable",
+	descriptor.writable &&
+		descriptor.configurable &&
+		descriptor.enumerable &&
+		descriptor.value === dictionarySource[dictionarySymbol],
+);
+delete dictionaryCopy["field-52"];
+dictionaryCopy["field-16"] = 16;
+check(
+	"dictionary copies own their entries and lookup index",
+	dictionaryCopy["field-16"] === 16 &&
+		!("field-52" in dictionaryCopy) &&
+		!("field-16" in dictionarySource) &&
+		dictionarySource["field-52"] === 52,
+);
+
+let dictionaryGetterReads = 0;
+const dictionaryAccessor = dictionary();
+Object.defineProperties(dictionaryAccessor, {
+	observed: {
+		enumerable: true,
+		get() {
+			dictionaryGetterReads++;
+			delete dictionaryAccessor["field-0"];
+			gc();
+			return shared;
+		},
+	},
+	hidden: { value: 10 },
+});
+const dictionaryObserved = { ...dictionaryAccessor };
+check(
+	"dictionary spread reads accessors in order and excludes hidden keys",
+	dictionaryGetterReads === 1 &&
+		dictionaryObserved.observed === shared &&
+		dictionaryObserved["field-0"] === 0 &&
+		!("hidden" in dictionaryObserved),
+);
+
 function makeSourceAfterGc() {
 	gc();
 	return { left: { value: 59 }, right: { value: 61 } };

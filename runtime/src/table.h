@@ -172,6 +172,9 @@ MalTable *mal_table_new(void);
 
 void mal_table_free(MalTable *table);
 
+/** Duplicate a dictionary's rows and index when every live row is public enumerable data. */
+MalTable *mal_table_try_copy_enumerable_data(const MalTable *source);
+
 usize mal_table_size(const MalTable *table);
 
 /** Test public descriptor attributes without reading property values or accessor sidecars. */

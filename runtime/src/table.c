@@ -315,6 +315,59 @@ void mal_table_free(MalTable *table) {
     gc_free_raw(heap, table);
 }
 
+MalTable *mal_table_try_copy_enumerable_data(const MalTable *source) {
+    // Reusing the index also reuses its unused space. Churned dictionaries go
+    // through ordinary insertion, which drops their dead rows and oversized index.
+    if (source->process_environment ||
+        source->tombstone_count > source->size / 4 ||
+        (u64) source->slot_capacity > (u64) source->size * 4) {
+        return nullptr;
+    }
+    const u64 enumerable = (u64) MAL_PROPERTY_ENUMERABLE << MAL_TABLE_FLAGS_SHIFT;
+    const u64 default_flags = (u64) (MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_WRITABLE |
+        MAL_PROPERTY_CONFIGURABLE) << MAL_TABLE_FLAGS_SHIFT;
+    for (u32 i = 0; i < source->entry_count; ++i) {
+        u64 key = source->entries[i].key;
+        u64 kind = key & MAL_TABLE_KIND_MASK;
+        // A dead row can still own an accessor sidecar that cannot be shared.
+        if (key & MAL_TABLE_OWNS_DATA) return nullptr;
+        if (kind == 0) continue;
+        if ((key & (MAL_TABLE_FLAGS_MASK & ~default_flags)) || !(key & enumerable) ||
+            (kind == MAL_TABLE_SYMBOL &&
+                mal_symbol_is_private(mal_value_to_symbol(mal_table_key_value(key))))) {
+            return nullptr;
+        }
+    }
+
+    MalHeap *heap = mal_gc_current_heap();
+    MalTable *copy = mal_table_new();
+    *copy = (MalTable) {
+        .handle_epoch = copy->handle_epoch,
+        .size = source->size,
+        .tombstone_count = source->tombstone_count,
+        .slot_capacity = source->slot_capacity,
+        .deleted_slots = source->deleted_slots,
+        .entry_count = source->entry_count,
+        .entry_capacity = source->entry_capacity,
+        .non_symbol_keys = source->non_symbol_keys,
+        .public_symbol_keys = source->public_symbol_keys,
+    };
+    if (copy->entry_capacity != 0) {
+        copy->entries = mal_heap_alloc_raw_profiled(heap,
+            sizeof(*copy->entries) * copy->entry_capacity, MAL_PROFILE_ALLOCATION_FAMILY_COLLECTION);
+        memcpy(copy->entries, source->entries, sizeof(*copy->entries) * copy->entry_count);
+        for (u32 i = 0; i < copy->entry_count; ++i) {
+            if (mal_table_row_live(&copy->entries[i])) copy->entries[i].key |= default_flags;
+        }
+    }
+    if (copy->slot_capacity != 0) {
+        usize bytes = mal_hash_index_bytes(copy->slot_capacity);
+        copy->slots = mal_heap_alloc_raw_profiled(heap, bytes, MAL_PROFILE_ALLOCATION_FAMILY_COLLECTION);
+        memcpy(copy->slots, source->slots, bytes);
+    }
+    return copy;
+}
+
 usize mal_table_size(const MalTable *table) {
     return table->size;
 }
