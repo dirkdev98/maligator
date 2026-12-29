@@ -99,6 +99,8 @@ export default defineConfig({
 					// runner stretches them past the 5 s default without any hang. The
 					// slow-test split, not this deadline, keeps the lane fast.
 					testTimeout: 30_000,
+					// A file's cleanup deletes the stores of all of its builds at once.
+					hookTimeout: 60_000,
 					setupFiles: ["tests/setup-workers.ts"],
 					isolate: false,
 					sequence: {
