@@ -116,6 +116,7 @@ import { compilerAbiAssertions } from "./compiler-abi.ts";
 import {
 	copyLinkStub,
 	copyWithoutEmbeddedBitcode,
+	discardStaleElfAddrsig,
 	verifyElfObjects,
 } from "./elf-objects.ts";
 import { glibcLink } from "./glibc-link.ts";
@@ -1812,9 +1813,13 @@ export function prepareLinuxPack(
 		if (new Set(relatives).size !== relatives.length)
 			throw new Error(`pack inputs share a file name: ${relatives.join(", ")}`);
 		const componentFiles = runtimeCompiler ? [runtimeCompiler.archive] : [];
+		const verifyPackObjects = (file: string): number => {
+			if (target === "x86_64-unknown-linux-gnu" && sanitizer === "none")
+				discardStaleElfAddrsig(file, target);
+			return verifyElfObjects(file, target, instrumented);
+		};
 		let objectCount = [LINUX_START_OBJECT, ...shimFiles, ...componentFiles].reduce(
-			(count, file) =>
-				count + verifyElfObjects(path.join(staging, file), target, instrumented),
+			(count, file) => count + verifyPackObjects(path.join(staging, file)),
 			0,
 		);
 		for (const { source, relative } of copies) {
@@ -1829,7 +1834,7 @@ export function prepareLinuxPack(
 			else if (library !== undefined)
 				repackArchive(source, file, toolchain.tools.ar, context.environment);
 			else copyPrivately(source, file, statSync(source).size);
-			objectCount += verifyElfObjects(file, target, instrumented);
+			objectCount += verifyPackObjects(file);
 		}
 		rmSync(probe, { recursive: true });
 		phase("copyInputs");

@@ -16,12 +16,14 @@ const extendedSectionCount = 0;
 const extendedIndex = 0xffff;
 const reservedIndices = 0xff00;
 const SectionType = {
+	progbits: 1,
 	symtab: 2,
 	rela: 4,
 	rel: 9,
 	dynsym: 11,
 	group: 17,
 	symtabShndx: 18,
+	llvmAddrsig: 0x6fff4c03,
 } as const;
 const globalBinding = 1;
 const SectionFlag = { infoLink: 0x40n, exclude: 0x80000000n } as const;
@@ -193,6 +195,28 @@ export function elfSymbols(file: string, target: LinuxPackTarget): ElfSymbols {
 		}
 	}
 	return symbols;
+}
+
+/**
+ * A table whose symbol table link is zero may contain stale symbol indices.
+ * Excluding that metadata selects LLD's conservative fallback and keeps the
+ * section indices and the archive index intact.
+ */
+export function discardStaleElfAddrsig(file: string, target: LinuxPackTarget): void {
+	const bytes = readFileSync(file);
+	const members = archiveMembers(bytes, file) ?? [{ name: file, bytes }];
+	let changed = false;
+	for (const { name, bytes: object } of members) {
+		const { at, sections } = sectionTable(object, name, target);
+		for (const [index, section] of sections.entries()) {
+			if (section.type !== SectionType.llvmAddrsig || section.link !== 0) continue;
+			const header = at + index * sectionHeaderSize;
+			object.writeUInt32LE(SectionType.progbits, header + 4);
+			object.writeBigUInt64LE(section.flags | SectionFlag.exclude, header + 8);
+			changed = true;
+		}
+	}
+	if (changed) writeFileSync(file, bytes);
 }
 
 /**
