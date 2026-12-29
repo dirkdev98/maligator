@@ -7086,13 +7086,7 @@ static bool mal_vm_try_merge_shaped_data_properties(
 static __attribute__((noinline)) MalValue mal_vm_try_clone_dictionary(
     MalVm *vm, const MalObject *source
 ) {
-    if (source->shape != mal_shape_dictionary_empty() || source->is_arguments ||
-        !mal_object_has_public_overflow(source)) return MAL_VALUE_EMPTY;
-
-    const MalTable *source_table = mal_object_overflow(source);
-    // Narrow copies benefit from rebuilding their fields in a shape.
-    if (mal_table_size(source_table) <= MAL_SHAPE_ORDINARY_SLOTS) return MAL_VALUE_EMPTY;
-    MalTable *table = mal_table_try_copy_enumerable_data(source_table);
+    MalTable *table = mal_object_try_copy_dictionary(source);
     if (table == nullptr) return MAL_VALUE_EMPTY;
 
     MalObject *copy = mal_object_try_new_dictionary(&vm->heap,

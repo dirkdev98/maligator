@@ -501,6 +501,33 @@ MalObject *mal_object_try_new_dictionary(MalHeap *heap, MalObject *prototype, Ma
     return object;
 }
 
+MalTable *mal_object_try_copy_dictionary(const MalObject *source) {
+    if (source->shape != mal_shape_dictionary_empty() || source->is_arguments ||
+        !mal_object_has_public_overflow(source)) return nullptr;
+    const MalTable *table = mal_object_overflow(source);
+    // Rebuilding a narrow copy lets its properties live in a shape.
+    if (mal_table_size(table) <= MAL_SHAPE_ORDINARY_SLOTS) return nullptr;
+    return mal_table_try_copy_enumerable_data(table);
+}
+
+bool mal_object_try_copy_dictionary_into(MalObject *target, const MalObject *source) {
+    if (target->shape->inline_count != 0 || target->is_arguments ||
+        target->is_prototype || target->watched_method_proto || target->primordial_locked ||
+        mal_object_storage_is_borrowed(target) || mal_object_overflow(target) != nullptr) {
+        return false;
+    }
+    MalTable *table = mal_object_try_copy_dictionary(source);
+    if (table == nullptr) return false;
+
+    bool layout = mal_object_layout_begin(target);
+    mal_object_set_overflow_pointer(target, table);
+    target->shape = mal_shape_dictionary_empty();
+    mal_object_release_slots(target);
+    mal_heap_layout_end(&target->header, layout);
+    mal_gc_remember_if_old(&target->header);
+    return true;
+}
+
 MalObject *mal_object_new_reserved(MalHeap *heap, MalObject *prototype, u8 capacity) {
     if (capacity == 0) return mal_object_new(heap, prototype);
     MalObject *object = mal_heap_alloc(

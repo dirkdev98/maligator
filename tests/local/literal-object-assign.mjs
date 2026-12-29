@@ -196,12 +196,39 @@ const scenarios = {
 				Object.getOwnPropertyDescriptor(copy, "id"),
 			]);
 		}
+		const target = {};
+		globalThis.__mal_collect_garbage?.();
+		const wide = Object.fromEntries(
+			Array.from({ length: 92 }, (_, i) => ["field-" + i, i]),
+		);
+		wide[token] = { retained };
+		Object.freeze(wide);
+		const wideCopy = Object.assign(target, wide);
+		globalThis.__mal_collect_garbage?.();
+		wideCopy["field-91"] = -1;
+		const proto = { inherited: "dictionary prototype" };
+		const assigned = assignFresh({ ...wide, ["__proto__"]: proto });
+		output.push([
+			Reflect.ownKeys(wideCopy).map(String),
+			wideCopy["field-91"],
+			wide["field-91"],
+			wideCopy === target,
+			wideCopy[token].retained === retained,
+			Object.getPrototypeOf(assigned) === proto,
+			Object.hasOwn(assigned, "__proto__"),
+			assigned.inherited,
+		]);
 		return [events, output];
 	},
 	freshSetterAfterWarmup() {
 		const source = { revision: 7 },
 			before = assignFresh(source),
 			events = [];
+		const wide = Object.fromEntries(
+			Array.from({ length: 92 }, (_, i) => ["field-" + i, i]),
+		);
+		wide.revision = 8;
+		const beforeWide = assignFresh(wide);
 		Object.defineProperty(Object.prototype, "revision", {
 			configurable: true,
 			set(value) {
@@ -210,7 +237,16 @@ const scenarios = {
 			},
 		});
 		try {
-			return [before, Object.keys(assignFresh(source)), events];
+			const narrow = assignFresh(source);
+			const afterWide = assignFresh(wide);
+			return [
+				before,
+				Object.keys(narrow),
+				beforeWide.revision,
+				Object.hasOwn(afterWide, "revision"),
+				afterWide["field-91"],
+				events,
+			];
 		} finally {
 			delete Object.prototype.revision;
 		}

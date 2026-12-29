@@ -497,6 +497,12 @@ MalObject *mal_object_try_new(MalHeap *heap, MalObject *prototype);
 /** Allocate an ordinary dictionary object and take ownership of its copied data table on success. */
 MalObject *mal_object_try_new_dictionary(MalHeap *heap, MalObject *prototype, MalTable *table);
 
+/** Copy the owned storage of a wide, ordinary enumerable data dictionary. */
+MalTable *mal_object_try_copy_dictionary(const MalObject *source);
+
+/** Install an independent dictionary in an empty ordinary object. */
+bool mal_object_try_copy_dictionary_into(MalObject *target, const MalObject *source);
+
 /** Allocate an empty object with hidden capacity for later shape transitions. */
 MalObject *mal_object_new_reserved(MalHeap *heap, MalObject *prototype, u8 capacity);
 MalObject *mal_object_try_new_reserved(MalHeap *heap, MalObject *prototype, u8 capacity);

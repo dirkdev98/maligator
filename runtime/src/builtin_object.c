@@ -1676,10 +1676,19 @@ static MalValue mal_builtin_object_assign(MalVm *vm, MalValue this_value, const 
 
     // A plain data copy cannot reenter or collect; rooting is needed only after it declines.
     if (arg_count == 2 && mal_builtin_object_assign_plain_target(vm, target_value) &&
-        mal_value_is_heap_type(args[1], MAL_HEAP_OBJECT) &&
-        !mal_object_has_public_overflow(mal_value_to_object(args[1])) &&
-        mal_builtin_object_assign_source_defines(vm, mal_value_to_object(args[1])) &&
-        mal_vm_try_merge_data_properties(vm, target_value, args[1])) return target_value;
+        mal_value_is_heap_type(args[1], MAL_HEAP_OBJECT)) {
+        const MalObject *source = mal_value_to_object(args[1]);
+        MalObject *target = mal_value_to_object(target_value);
+        if (!mal_object_has_public_overflow(source)) {
+            if (mal_builtin_object_assign_source_defines(vm, source) &&
+                mal_vm_try_merge_data_properties(vm, target_value, args[1])) return target_value;
+        } else if (target->shape == mal_shape_root(&vm->heap) && mal_vm_watched_objects_intact(vm)) {
+            // In an intact realm, only __proto__ can intercept these writes.
+            MalKey prototype_key = mal_intrinsic_string_key(vm, "__proto__");
+            if (!mal_object_get_own(source, prototype_key).present &&
+                mal_object_try_copy_dictionary_into(target, source)) return target_value;
+        }
+    }
 
     // The target is held across every source's copy (getters/setters re-enter and
     // can collect); a boxed primitive source is a fresh object not on the value
