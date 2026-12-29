@@ -57,8 +57,10 @@ const forbiddenComponents = {
 		/(?:^|[(-])node_tls\.o\)?$/.test(object) ||
 		symbol.startsWith("_mal_tls_"),
 	ring: ({ symbol }) => symbol.startsWith("_ring_core_"),
-	regress: ({ crate, symbol }) =>
-		crate === "regress" || /^_mal_regexp_(?:compile|release)(?:$|\.)/.test(symbol),
+	"RegExp engine": ({ crate, object, symbol }) =>
+		crate === "regress" ||
+		/(?:^|[(-])builtin_regexp\.o\)?$/.test(object) ||
+		/^_mal_regexp_(?:compile|release)(?:$|\.)/.test(symbol),
 	"Proxy traps": ({ object }) => /(?:^|[(-])proxy_object\.o\)?$/.test(object),
 	"BigInt arithmetic": ({ object }) =>
 		/(?:^|[(-])(?:heap|builtin)_bigint\.o\)?$/.test(object),
@@ -93,7 +95,7 @@ const fixtures: Array<{
 			"bytecode interpreter",
 			"TLS",
 			"ring",
-			"regress",
+			"RegExp engine",
 			"Proxy traps",
 			"BigInt arithmetic",
 			"unicode.o",

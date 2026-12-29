@@ -50,7 +50,7 @@ static const MalFunction default_functions[] = {
 #define MAL_POC_BY_ROW(group)
 #define MAL_POC_FAMILY_base MAL_POC_IN_IMAGE
 #define MAL_POC_FAMILY_iterator MAL_POC_IN_IMAGE
-#define MAL_POC_FAMILY_regexp MAL_POC_IN_IMAGE
+#define MAL_POC_FAMILY_regexp MAL_POC_BY_ROW
 #define MAL_POC_FAMILY_math MAL_POC_BY_ROW
 #define MAL_POC_FAMILY_json MAL_POC_BY_ROW
 #define MAL_POC_FAMILY_map MAL_POC_BY_ROW
@@ -108,6 +108,7 @@ extern const MalPocInstaller mal_poc_installer_json;
 extern const MalPocInstaller mal_poc_installer_import_meta;
 extern const MalPocInstaller mal_poc_installer_map;
 extern const MalPocInstaller mal_poc_installer_set;
+extern const MalPocInstaller mal_poc_installer_regexp;
 #endif
 
 [[noreturn]] static void mal_poc_reject_installer(i32 row, const char *problem) {
@@ -144,6 +145,7 @@ static void mal_poc_resolve_installer_table(void) {
     mal_poc_select_members(1, &mal_poc_installer_json);
     mal_poc_select_members(2, &mal_poc_installer_map);
     mal_poc_select_members(3, &mal_poc_installer_set);
+    mal_poc_select_members(4, &mal_poc_installer_regexp);
     // Eval is part of the language surface too: an eval-enabled program's table lists
     // the runtime compiler's row, which installs the runtime source hooks. The compiler's
     // realm runs the table's other rows, which the test's realm hides, so their classes

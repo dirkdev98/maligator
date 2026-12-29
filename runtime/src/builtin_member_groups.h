@@ -30,9 +30,13 @@ MAL_BUILTIN_MEMBER_GROUP(map_members_2, map)
 MAL_BUILTIN_MEMBER_GROUP(map_members_3, map)
 MAL_BUILTIN_MEMBER_GROUP(map_members_4, map)
 MAL_BUILTIN_MEMBER_GROUP(set_methods, set)
-MAL_BUILTIN_MEMBER_GROUP(regexp_members_1, regexp)
-MAL_BUILTIN_MEMBER_GROUP(regexp_members_2, regexp)
-MAL_BUILTIN_MEMBER_GROUP(regexp_members_3, regexp)
+#ifndef MAL_REGEXP_MEMBER_GROUPS
+#define MAL_REGEXP_MEMBER_GROUPS(M) \
+    M(regexp_members_1, regexp) \
+    M(regexp_members_2, regexp) \
+    M(regexp_members_3, regexp)
+#endif
+MAL_REGEXP_MEMBER_GROUPS(MAL_BUILTIN_MEMBER_GROUP)
 MAL_BUILTIN_MEMBER_GROUP(url_members_1, url)
 MAL_BUILTIN_MEMBER_GROUP(url_members_2, url)
 MAL_BUILTIN_MEMBER_GROUP(url_members_3, url)

@@ -1,5 +1,15 @@
 #include "regexp_engine.h"
 
+static const MalBuiltinMemberList *regexp_members(MalBuiltinMemberGroup group) {
+    switch (group) {
+#define MAL_REGEXP_MEMBER_CASE(name, family) \
+    case MAL_BUILTIN_MEMBER_##name: return &mal_builtin_member_list_##name;
+    MAL_REGEXP_MEMBER_GROUPS(MAL_REGEXP_MEMBER_CASE)
+#undef MAL_REGEXP_MEMBER_CASE
+    default: return nullptr;
+    }
+}
+
 static const MalRegExpEngine regexp_engine = {
     .compile = mal_regexp_compile,
     .retain = mal_regexp_retain,
@@ -15,6 +25,7 @@ static const MalRegExpEngine regexp_engine = {
     .capture_name_count = mal_regexp_capture_name_count,
     .capture_name = mal_regexp_capture_name,
     .install_intrinsics = mal_builtin_regexp_install,
+    .member_list = regexp_members,
     .create = mal_regexp_create,
     .shared = mal_regexp_shared,
     .exact_string_dispatch = mal_regexp_try_exact_string_dispatch,

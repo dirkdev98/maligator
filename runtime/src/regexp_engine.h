@@ -2,6 +2,7 @@
 
 #include <stdatomic.h>
 
+#include "builtin_members.h"
 #include "builtin_regexp.h"
 #include "defaults.h"
 #include "mal_regexp.h"
@@ -21,6 +22,7 @@ typedef struct MalRegExpEngine {
     typeof(&mal_regexp_capture_name_count) capture_name_count;
     typeof(&mal_regexp_capture_name) capture_name;
     typeof(&mal_builtin_regexp_install) install_intrinsics;
+    const MalBuiltinMemberList *(*member_list)(MalBuiltinMemberGroup group);
     typeof(&mal_regexp_create) create;
     typeof(&mal_regexp_shared) shared;
     typeof(&mal_regexp_try_exact_string_dispatch) exact_string_dispatch;

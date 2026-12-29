@@ -1,6 +1,7 @@
 #include "builtin_members.h"
 
 #include "intrinsics.h"
+#include "regexp_engine.h"
 
 void mal_builtin_member_define(MalVm *vm, MalObject *object, const MalBuiltinMember *member) {
     if (member->install != nullptr) member->install(vm, object);
@@ -12,8 +13,12 @@ void mal_builtin_member_define(MalVm *vm, MalObject *object, const MalBuiltinMem
 
 void mal_builtin_members_define(MalVm *vm, MalObject *object, MalBuiltinMemberGroup group) {
     const MalBuiltinMemberList *const *lists = vm->runtime_image->builtin_member_lists;
-    if (lists == nullptr) return;
-    const MalBuiltinMemberList *list = lists[group];
+    const MalBuiltinMemberList *list = lists == nullptr ? nullptr : lists[group];
+    if (list == nullptr) {
+        // A static embedder can link the engine directly, without a pack installer table.
+        const MalRegExpEngine *engine = atomic_load_explicit(&mal_regexp_engine, memory_order_relaxed);
+        if (engine != nullptr) list = engine->member_list(group);
+    }
     if (list == nullptr) return;
     MalTable *table = mal_object_overflow(object);
     if (list->count > 1 && table != nullptr && object->shape == mal_shape_dictionary_empty()) {
