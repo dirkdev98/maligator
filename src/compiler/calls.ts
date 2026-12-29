@@ -75,7 +75,10 @@ export const Root = {
 	slot: "s",
 	/** Whatever the module stores under this member name, for an object nothing is known of. */
 	member: "u",
-	/** Whatever the classes of the module have as a method of this name, for such an object. */
+	/**
+	 * Whatever the classes of the module have as a method of this name, for an object whose
+	 * other origins lead nowhere.
+	 */
 	method: "d",
 } as const;
 type RootLetter = (typeof Root)[keyof typeof Root];
@@ -1646,28 +1649,26 @@ function calledFamily(ir: FamilyIr, call: number): Origin | undefined {
 }
 
 /**
- * What a method call of an object nothing is known of asks for: a copy of each method that
- * it can reach, when that may save it an object that it makes to pass, or a call in every
- * round of a loop.
+ * What a method call asks for where the origins of the method lead to no function: a copy of
+ * each method that it can reach, when that may save it an object that it makes to pass, or a
+ * call in every round of a loop.
  */
 function methodOfUnknown(
-	reader: CallOrigins,
 	body: Body,
 	call: number,
 	analysis: FamilyAnalysis,
 	refuses: ReturnType<typeof refusedCopies>,
-): Found | undefined {
+): ReadonlyArray<Origin> {
 	const { ir } = body;
 	const method = ir.a[call]!;
-	if (ir.op[call] !== Op.CallMethod || ir.op[method] !== Op.GetNamed) return undefined;
+	if (ir.op[call] !== Op.CallMethod || ir.op[method] !== Op.GetNamed) return NONE;
 	const start = ir.b[call]!;
 	const passed = ir.operands.subarray(start + 1, start + ir.c[call]!);
 	return (passed.some((value) => isLiteral(ir.op[value]!)) ||
 		analysis.repeats[analysis.blockOf[call]!] === 1) &&
-		refuses(call) === undefined &&
-		reader.originOf(body, method).length === 0
+		refuses(call) === undefined
 		? rooted(Root.method, ir.names[ir.b[method]!]!)
-		: undefined;
+		: NONE;
 }
 
 function requestsOf(
@@ -1703,13 +1704,13 @@ function requestsOf(
 		const value = constructs ? ir.operands[ir.b[index]!]! : ir.a[index]!;
 		const proven = exact ? undefined : reader.certainCallee(body, value);
 		const named = exact ? calledFamily(ir, index) : proven;
-		const callee =
-			named !== undefined
-				? [named]
-				: exact
-					? NONE
-					: (methodOfUnknown(reader, body, index, analysis, refuses) ??
-						reader.originOf(body, value));
+		let callee: Found = NONE;
+		if (named !== undefined) callee = [named];
+		else if (!exact) {
+			callee = reader.originOf(body, value);
+			if (callee !== SEVERAL)
+				callee = [...callee, ...methodOfUnknown(body, index, analysis, refuses)];
+		}
 		const certain = proven === undefined ? undefined : true;
 		if (callee === SEVERAL || callee.length === 0) {
 			observer?.(ir, index, callee === SEVERAL ? "several" : "none");

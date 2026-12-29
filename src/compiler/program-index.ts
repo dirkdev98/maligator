@@ -558,12 +558,12 @@ export class Resolver {
 	}
 
 	/**
-	 * The functions that the classes of a module have as a method of the name that is all it
-	 * knows of a value, or none when one of them holds what is known to be something else.
+	 * The functions that the classes of a module have as a method of the name that a value is
+	 * read by, or none when one of them holds what is known to be something else.
 	 */
 	methodsOf(module: ModuleView, origins: ReadonlyArray<Origin>): Array<Callee> {
-		const [origin] = origins;
-		if (origin?.startsWith(Root.method) !== true) return [];
+		const origin = origins.find((each) => each.startsWith(Root.method));
+		if (origin === undefined) return [];
 		const stored = this.ask(module, Question.method, origin.slice(1)) ?? [];
 		if (stored === SEVERAL) return [];
 		const found = new Map<string, Callee>();
@@ -615,6 +615,7 @@ export class Resolver {
 	#onlyPlace(module: ModuleView, origins: ReadonlyArray<Origin>): Place | undefined {
 		let found: Place | undefined;
 		for (const origin of origins) {
+			if (origin.startsWith(Root.method)) continue;
 			let end = origin.indexOf("\n");
 			let place = this.#root(module, end < 0 ? origin : origin.slice(0, end));
 			while (end >= 0) {

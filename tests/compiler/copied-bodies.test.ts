@@ -604,6 +604,18 @@ export const rules = () => [new Rule0(), new Rule1()]`;
 		guardedMethod(planUse(main(classes(2) + looping("n"))).ir, 2);
 	});
 
+	test("in a loop also where what is known of the object leads to no function", () => {
+		const source = `${classes(2)}
+const rules = [new Rule0(), new Rule1()]
+const rule = rules[Number(process.argv[2])]
+export function use(n) {
+	let sum = 0
+	for (let i = 0; i < n; i++) sum += rule.price(n)
+	return sum
+}`;
+		guardedMethod(planUse(main(source)).ir, 2);
+	});
+
 	test("also when they all have a parameter that the call leaves out", () => {
 		const rules = Array.from(
 			{ length: 2 },
