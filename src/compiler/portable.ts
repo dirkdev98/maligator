@@ -358,6 +358,7 @@ function writePortableRoots(
 		newTarget: slots.count + PortableRoot.newTarget,
 		callee: slots.count + PortableRoot.callee,
 		entryState: slots.count + PortableRoot.entryState,
+		copiesSnapshot: true,
 		region: (producer) => regions.get(producer)!,
 	});
 	for (const read of reads) {

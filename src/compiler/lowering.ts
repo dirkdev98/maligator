@@ -43,6 +43,7 @@ import {
 	DATA_VIEW_BYTE_OFFSET,
 	DATA_VIEW_LENGTH_OFFSET,
 	AwaitWord,
+	CoroutineFrame,
 	ARRAY_DENSE_COUNT_OFFSET,
 	ARRAY_ELEMENTS_OFFSET,
 	ARRAY_FLAGS_OFFSET,
@@ -1508,6 +1509,15 @@ interface ExitRequest {
 	readonly label: number;
 }
 
+/** A synchronous yield writes directly to the snapshot it already owns. */
+function writesSnapshot(ir: FamilyIr, suspend: number): boolean {
+	return (
+		ir.generator === true &&
+		!ir.async &&
+		(ir.a[suspend]! & ((1 << Suspension.kindBits) - 1)) !== Suspension.start
+	);
+}
+
 /**
  * Everything the code of a function follows from except how far its branches reach: the
  * versions of the body, and where the frame that they share keeps what. Encoding only
@@ -1626,12 +1636,11 @@ function planFunction(
 			);
 		else if (isGuardedCall(op))
 			vectorBytes = Math.max(vectorBytes, (ir.c[index]! - guardedPrefix(op)) * 8);
-		else if (op === Op.Suspend)
+		else if (op === Op.Suspend && !writesSnapshot(ir, index))
 			vectorBytes = Math.max(vectorBytes, (AwaitWord.operands + ir.c[index]!) * 8);
-		else if (op === Op.Destructure || op === Op.Resume) {
+		else if (op === Op.Destructure) {
 			regions.set(index, regionBytes);
-			regionBytes +=
-				(op === Op.Resume ? ir.a[index]! : Math.max(ir.c[index]!, ENTRY_PARTS)) * 8;
+			regionBytes += Math.max(ir.c[index]!, ENTRY_PARTS) * 8;
 		}
 		if (body.iterators.has(index)) {
 			regions.set(index, regionBytes);
@@ -9265,11 +9274,6 @@ function encode<Relocation>(
 		for (let index = 0; index < ir.length; index++)
 			if (ir.op[index] === Op.Suspend)
 				suspends[ir.a[index]! >> Suspension.kindBits] = index;
-	/** Whether a suspension is a yield of a synchronous generator, which has a helper of its own. */
-	const yields = (suspend: number) =>
-		ir.generator &&
-		!ir.async &&
-		(ir.a[suspend]! & ((1 << Suspension.kindBits) - 1)) !== Suspension.start;
 	/**
 	 * How many of the values that a yield saves the collector looks at: up to the last that
 	 * can be a reference. A Number behind them is saved as the double it is, whatever its bits.
@@ -9281,6 +9285,22 @@ function encode<Relocation>(
 			count--;
 		return count;
 	};
+	const snapshot = ir.generator ? CoroutineFrame.generator : CoroutineFrame.asyncFunction;
+	const snapshotRegisters = snapshot + CoroutineFrame.registers;
+	const snapshotReferences = snapshot + CoroutineFrame.references;
+	const snapshotPoint = snapshot + CoroutineFrame.point;
+	const loadActivation = (to: General) => asm.loadFrame(to, invocationSlot + 16);
+	const loadSnapshot = (to: General) => {
+		loadActivation(to);
+		asm.load64(to, to, snapshotRegisters);
+	};
+	const snapshotOffset = (base: General, slot: number) => {
+		const offset = slot * 8;
+		if (offset <= target.reach.word) return offset;
+		asm.addOffset64(base, base, offset);
+		return 0;
+	};
+
 	/** Emits an operation that ends a block, or suspends or resumes the function. */
 	const emitControl = (block: number, index: number) => {
 		const op = ir.op[index]!;
@@ -9368,29 +9388,50 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.Resume: {
-				asm.frameAddress(ARG2, regionBase + regions.get(index)!);
-				asm.constant32(ARG3, a);
-				callHelper(HELPERS.resume, (to) => asm.loadFrame(to, invocationSlot + 16));
+				loadActivation(CELL);
+				if (a !== 0) {
+					const retire = asm.label();
+					const resumed = asm.label();
+					asm.load32(T0, CELL, snapshotReferences);
+					asm.branchZero32(T0, false, retire);
+					asm.bind(resumed);
+					later(() => {
+						asm.bind(retire);
+						const marking = asm.label();
+						requireNoMarking(asm.near(marking));
+						// These slots are loaded by the dispatch before another safepoint.
+						asm.storeConstant32(0, CELL, snapshotReferences);
+						asm.jump(resumed);
+						asm.bind(marking);
+						asm.zero(ARG2);
+						asm.zero(ARG3);
+						callHelper(HELPERS.resume, loadActivation);
+						loadActivation(CELL);
+						asm.jump(resumed);
+					});
+				}
+				asm.load32(RET, CELL, snapshotPoint);
 				asm.boxInt32(RET, RET);
 				resultBoxed(index, RET);
 				return;
 			}
 			case Op.Restore: {
-				const from = regionBase + regions.get(a)! + b * 8;
+				loadSnapshot(CELL);
+				const from = snapshotOffset(CELL, b);
 				const suspend = suspends[c]!;
 				// What the slot holds goes by the value that was saved, as `Suspend` does. This one
 				// can be a Number where a branch proves it, while the slot has it boxed.
 				const saved = ir.operands[ir.b[suspend]! + 2 + b]!;
 				if (
-					yields(suspend) &&
+					writesSnapshot(ir, suspend) &&
 					b >= savedReferences(suspend) &&
 					settled[saved] === Type.number
 				) {
-					asm.loadFrameDouble(D0, from);
+					asm.loadDouble(D0, CELL, from);
 					resultDouble(index, D0);
 					return;
 				}
-				asm.loadFrame(T0, from);
+				asm.load64(T0, CELL, from);
 				resultBoxed(index, T0);
 				return;
 			}
@@ -9420,23 +9461,27 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.Suspend: {
-				if (yields(index)) {
+				if (writesSnapshot(ir, index)) {
 					// The activation has the receiver, callee and captures since it started.
 					const references = savedReferences(index);
-					asm.storeFrame(readBoxed(ir.operands[b]!, T0), vectorWord(0));
+					if (c > 2) loadSnapshot(CELL);
 					for (let entry = 2; entry < c; entry++) {
 						const value = ir.operands[b + entry]!;
+						let base = CELL;
+						if ((entry - 2) * 8 > target.reach.word) {
+							asm.move64(LOADED, CELL);
+							base = LOADED;
+						}
+						const offset = snapshotOffset(base, entry - 2);
 						if (entry - 2 >= references && settled[value] === Type.number)
-							asm.storeFrameDouble(readDouble(value, D0), vectorWord(entry));
-						else asm.storeFrame(readBoxed(value, T0), vectorWord(entry));
+							asm.storeDouble(readDouble(value, D0), base, offset);
+						else asm.store64(readBoxed(value, T0), base, offset);
 					}
-					asm.constant32(T0, positionRow(inputs.positions, ir.position[index]!) + 1);
-					asm.storeFrame(T0, vectorWord(1));
-					asm.frameAddress(ARG2, vectorBase);
-					asm.constant32(ARG3, references);
-					asm.constant32(ARG4, c - 2);
+					readInto(ARG2, ir.operands[b]!);
+					asm.constant32(ARG3, positionRow(inputs.positions, ir.position[index]!) + 1);
+					asm.constant32(ARG4, references);
 					asm.constant32(ARG5, a);
-					callHelper(HELPERS.yield, (to) => asm.loadFrame(to, invocationSlot + 16));
+					callHelper(HELPERS.yield, loadActivation);
 					epilogue();
 					return;
 				}

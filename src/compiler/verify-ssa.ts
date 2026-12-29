@@ -2,6 +2,7 @@ import { TypedArrayKind } from "./abi.ts";
 import { BUILTINS } from "./builtins.ts";
 import { dominates, dominatorTree } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
+import { mayCollect } from "./effects.ts";
 import {
 	ARRAY_VIEW,
 	DATA_VIEW,
@@ -539,6 +540,10 @@ function verifyRule(
 				failure(ir, `v${index}: restore from v${a} at point ${c}`);
 			if (!inRange(b, resumption.savedSlots[c] ?? 0))
 				failure(ir, `v${index}: point ${c} saves no slot ${b}`);
+			// A resumption reads its slots in place, and nothing roots them after `Resume`.
+			for (let before = ir.blockStart[block]!; before < index; before++)
+				if (mayCollect(ir, before))
+					failure(ir, `v${index}: v${before} may collect the slots it restores`);
 			break;
 		case Op.Suspend:
 			if (!isResumable || c < 2 || c - 2 > resumption.capacity)

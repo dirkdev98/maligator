@@ -1864,15 +1864,15 @@ typedef struct MalVmFrame {
         MalHeapHeader *coroutine;
     };
     MalEnv *env;
-#if MAL_REALMS
-    MalRealm *realm;
-#endif
     i32 function_index;
     i32 argument_count;
     i32 instruction_pointer;
     i32 compiled_register_count;
     /** One past the suspension site's entry in the source position table. */
     i32 compiled_suspend_position_entry;
+#if MAL_REALMS
+    MalRealm *realm;
+#endif
 } MalVmFrame;
 
 typedef struct MalCallable {

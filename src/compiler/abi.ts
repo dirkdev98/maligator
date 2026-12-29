@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 150;
+export const PACK_ABI_VERSION = 151;
 
 /** Every helper a family may call, by role. */
 export const HELPERS = {
@@ -423,6 +423,15 @@ export const PlainVm = {
 	freshMark: 21_252,
 	shapeRoot: 21_264,
 	codeUnitStrings: 70_096,
+} as const;
+
+/** Offsets in or to the saved frame of a running coroutine. */
+export const CoroutineFrame = {
+	generator: 24,
+	asyncFunction: 8,
+	registers: 8,
+	point: 72,
+	references: 76,
 } as const;
 
 /** The same with realms, and where the VM keeps those. */

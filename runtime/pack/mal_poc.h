@@ -1366,16 +1366,16 @@ MalValue mal_poc_await(
     const MalPocDefinition *definition);
 MalValue mal_poc_generator_complete(MalVm *vm, void *entry_state, MalValue value);
 /*
- * A yield of a running synchronous generator. `words` holds the yielded value, one past the
- * position of the yield and the `count` words that its resumption reads. Only the first
- * `references` of those are values; the others can be a double with any bits.
+ * Publishes a synchronous generator's yield. Its compiler has saved the live values directly
+ * in the snapshot. Only the first `references` slots can hold references. `position` is one
+ * past the source position of the yield.
  */
 MalValue mal_poc_yield(
-    MalVm *vm, void *entry_state, const MalValue *words, int32_t references, int32_t count, int32_t suspension);
+    MalVm *vm, void *entry_state, MalValue yielded, int32_t position, int32_t references, int32_t suspension);
 /*
- * Starts a resumption of the suspended activation `entry_state`: copies its
- * `capacity` slots to `out`, clears them in the activation and returns the point its
- * last suspension recorded. Never throws.
+ * Retires the snapshot and returns its suspension point. With `out`, copies `capacity` slots
+ * for the portable runner and clears the retired references. With a null `out`, the native
+ * entry reads the retired slots directly before its next safepoint.
  */
 int32_t mal_poc_resume(MalVm *vm, void *entry_state, MalValue *out, int32_t capacity);
 

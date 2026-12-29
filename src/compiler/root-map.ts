@@ -54,7 +54,7 @@ export function captureVectors(
 
 /**
  * Some inputs bypass SSA locations: entry metadata, iterator records and the output
- * words of destructuring and resume. A successful producer replaces its whole output range;
+ * words of destructuring and portable resume. A successful producer replaces its output range;
  * its exception edge observes the inputs to the producer.
  */
 function implicitRootReads(
@@ -103,6 +103,8 @@ export interface RootInputs {
 	readonly newTarget: number;
 	readonly callee: number;
 	readonly entryState: number;
+	/** The portable runner copies its snapshot to a frame region before restoring values. */
+	readonly copiesSnapshot?: true;
 	readonly region: (producer: number) => number;
 	/** The operations whose iterator record is in the frame. */
 	readonly iterators?: ReadonlySet<number>;
@@ -146,7 +148,9 @@ export function frameInputRoots(
 					// can collect.
 					return ir.op[a] === Op.Call ? [] : [frame.region(a) + 8 * ir.b[index]!];
 				case Op.Restore:
-					return [frame.region(a) + 8 * ir.b[index]!];
+					return [
+						frame.copiesSnapshot ? frame.region(a) + 8 * ir.b[index]! : frame.entryState,
+					];
 				case Op.Resuming:
 				case Op.Resume:
 					return [frame.entryState];
@@ -176,8 +180,10 @@ export function frameInputRoots(
 			const op = ir.op[index]!;
 			if (frame.iterators?.has(index))
 				return [frame.region(index), ITERATOR_RECORD_WORDS];
-			if (op !== Op.Destructure && op !== Op.Resume) return undefined;
-			return [frame.region(index), op === Op.Resume ? ir.a[index]! : ir.c[index]!];
+			if (op === Op.Destructure) return [frame.region(index), ir.c[index]!];
+			if (op === Op.Resume && frame.copiesSnapshot)
+				return [frame.region(index), ir.a[index]!];
+			return undefined;
 		},
 	);
 }

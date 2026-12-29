@@ -3231,14 +3231,16 @@ static inline __attribute__((always_inline)) void mal_poc_save_snapshot(
 }
 
 MalValue mal_poc_yield(
-    MalVm *vm, void *entry_state, const MalValue *words, int32_t references, int32_t count, int32_t suspension
+    MalVm *vm, void *entry_state, MalValue yielded, int32_t position, int32_t references, int32_t suspension
 ) {
-    MAL_POC_HELPER_SCOPE(vm, yield);
     MalGeneratorObject *generator = entry_state;
-    mal_poc_save_snapshot(&generator->activation.frame, words + 2, references, count);
+    MAL_POC_HELPER_VALUES(vm, yield, mal_value_from_heap(&generator->object.header), yielded);
+    MalVmFrame *frame = &generator->activation.frame;
+    while (references > 0 && !mal_value_is_heap(frame->registers[references - 1])) references--;
+    frame->compiled_register_count = references;
     int32_t kind = suspension & ((1 << MAL_POC_SUSPENSION_KIND_BITS) - 1);
-    mal_vm_generator_suspend_compiled(vm, generator, words[0], kind == MAL_POC_SUSPENSION_DELEGATE,
-        suspension >> MAL_POC_SUSPENSION_KIND_BITS, (int32_t) words[1]);
+    mal_vm_generator_suspend_compiled(vm, generator, yielded, kind == MAL_POC_SUSPENSION_DELEGATE,
+        suspension >> MAL_POC_SUSPENSION_KIND_BITS, position);
     return MAL_VALUE_UNDEFINED;
 }
 
@@ -3309,20 +3311,21 @@ MalValue mal_poc_generator_complete(MalVm *vm, void *entry_state, MalValue value
 int32_t mal_poc_resume(MalVm *vm, void *entry_state, MalValue *out, int32_t capacity) {
     MAL_POC_HELPER_VALUES(vm, resume,
         entry_state == nullptr ? MAL_VALUE_UNDEFINED : mal_value_from_heap(entry_state));
-    (void) vm;
     MalHeapHeader *owner = entry_state;
     if (owner == nullptr ||
         (owner->type != MAL_HEAP_ASYNC_FUNCTION_STATE && owner->type != MAL_HEAP_GENERATOR_OBJECT)) abort();
     MalVmFrame *frame = &mal_coroutine_activation(owner)->frame;
-    // Most bodies keep a few values, for which copying one by one is the short way.
+    if (out != nullptr) {
 #pragma clang loop vectorize(disable)
-    for (int32_t slot = 0; slot < capacity; slot++) out[slot] = frame->registers[slot];
-    // A snapshot without references leaves nothing to clear.
-    if (frame->compiled_register_count != 0) {
-        mal_coroutine_clear_snapshot(frame->registers, frame->compiled_register_count,
-            frame->compiled_trace_mask);
-        frame->compiled_register_count = 0;
+        for (int32_t slot = 0; slot < capacity; slot++) out[slot] = frame->registers[slot];
+        if (frame->compiled_register_count != 0)
+            mal_coroutine_clear_snapshot(frame->registers, frame->compiled_register_count, frame->compiled_trace_mask);
+    } else if (frame->compiled_register_count != 0 && vm->isolate->gc_marking_active) {
+        // The native entry poll can start marking or let another fiber grow the function table.
+        frame->function = mal_vm_function(vm, frame->function_index);
+        mal_gc_satb_shade_frame(frame);
     }
+    frame->compiled_register_count = 0;
     return frame->instruction_pointer;
 }
 

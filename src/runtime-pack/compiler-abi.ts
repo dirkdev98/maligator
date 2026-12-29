@@ -80,6 +80,14 @@ function vmOffset(member: string): string {
 }
 
 /** The C expression each member of the compiler's tables equals. */
+const coroutineFrame = expressions({
+	generator: "offsetof(MalGeneratorObject, activation.frame)",
+	asyncFunction: "offsetof(MalAsyncFunctionState, activation.frame)",
+	registers: "offsetof(MalVmFrame, registers)",
+	point: "offsetof(MalVmFrame, instruction_pointer)",
+	references: "offsetof(MalVmFrame, compiled_register_count)",
+});
+
 const TABLES: Readonly<Record<string, (member: string) => string | undefined>> = {
 	ArrayIterationMethod: prefixed("MAL_ARRAY_ITERATION_"),
 	BinaryCode: prefixed("MAL_POC_", {
@@ -102,6 +110,7 @@ const TABLES: Readonly<Record<string, (member: string) => string | undefined>> =
 		payload: "MAL_POC_PAYLOAD_MASK",
 	}),
 	HeapType: prefixed("MAL_POC_HEAP_TYPE_"),
+	CoroutineFrame: coroutineFrame,
 	PlainVm: vmOffset,
 	PlainIntrinsic: vmOffset,
 	BoundFunction: expressions({
