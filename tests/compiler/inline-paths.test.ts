@@ -1152,11 +1152,11 @@ export function run(mode, n) { return probe(n, mode === "reject"); }`,
 		runs: [
 			{
 				mode: "resolve",
-				calls: { await: everyTime, resume: everyTime, catch: noSlowPath },
+				calls: { await: everyTime, resume: noSlowPath, catch: noSlowPath },
 			},
 			{
 				mode: "reject",
-				calls: { await: everyTime, resume: everyTime, catch: afterChange },
+				calls: { await: everyTime, resume: noSlowPath, catch: afterChange },
 			},
 		],
 	},
@@ -1186,7 +1186,7 @@ export function run(mode, n) {
 				calls: {
 					await: [1, 1],
 					yield: everyTime,
-					resume: everyTime,
+					resume: noSlowPath,
 					generatorComplete: [1, 1],
 					catch: noSlowPath,
 				},
@@ -1196,7 +1196,7 @@ export function run(mode, n) {
 				calls: {
 					await: [1, 1],
 					yield: [iterations + 1, iterations + warmup],
-					resume: [iterations + 2, iterations + warmup],
+					resume: noSlowPath,
 					generatorComplete: [1, 1],
 				},
 			},
