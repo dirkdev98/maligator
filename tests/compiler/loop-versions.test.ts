@@ -108,6 +108,43 @@ test.each<readonly [string, source: string]>([
 }`,
 	],
 	[
+		"calls a method of each element that is copied into it",
+		`class Rule { price(by) { return this.net + by } }
+export function use(rules) {
+	let sum = 0
+	for (let i = 0; i < rules.length; i++) sum += rules[i].price(i)
+	return sum
+}`,
+	],
+	[
+		"calls a method of what it was given that is copied into it",
+		`class Rule { price(by) { return this.net * by } }
+export function use(a, rule) {
+	let sum = 0
+	for (let i = 0; i < a.length; i++) sum += rule.price(a[i])
+	return sum
+}`,
+	],
+	[
+		"calls a function from before it that is copied into it",
+		`export const rule = { price: (value) => value * 2 }
+export function use(a) {
+	const { price } = rule
+	let sum = 0
+	for (let i = 0; i < a.length; i++) sum += price(a[i])
+	return sum
+}`,
+	],
+	[
+		"adds what a copied method gives to a string",
+		`class Rule { price(by) { return by * 2 } }
+export function use(rules) {
+	let text = ""
+	for (let i = 0; i < rules.length; i++) text += rules[i].price(i)
+	return text
+}`,
+	],
+	[
 		"compares a field of each element with a value",
 		`export function use(rows, given) {
 	let found = 0
@@ -129,6 +166,25 @@ test.each<readonly [string, source: string]>([
 	],
 	["stores a string", filled('a[i] = "at " + i')],
 	["reads another property of the array", filled("a[i] = a.byteLength")],
+	[
+		"calls a method that one of two classes has",
+		`class One { price(by) { return by + 1 } }
+class Two { price(by) { return by + 2 } }
+export function use(rules) {
+	let sum = 0
+	for (let i = 0; i < rules.length; i++) sum += rules[i].price(i)
+	return sum
+}`,
+	],
+	[
+		"does more with a method than call it",
+		`class Rule { price(by) { return by + 1 } }
+export function use(rules, seen) {
+	let last
+	for (let i = 0; i < rules.length; i++) { last = rules[i].price; seen[i] = last(i) }
+	return last
+}`,
+	],
 	["catches what it throws and goes on", filled("try { a[i] = i } catch { n-- }")],
 	[
 		"builds a string of what an Array holds",

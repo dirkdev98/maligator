@@ -254,9 +254,8 @@ export const Op = {
 	/** As `GuardedCallValue` for a `CallMethod`, whose receiver follows the function. */
 	GuardedCallMethod: 86,
 	/**
-	 * a: callee index, b: value, c: 1 when it is constructed. Whether the value is a function
-	 * whose code is the callee's, as a guarded call tests it. For a construction it also has
-	 * to have settled the size of what it constructs, which only happens while it runs.
+	 * a: callee index, b: value, c: a `CalleeTest`. Whether the value is a function whose code
+	 * is the callee's, as a guarded call tests it.
 	 */
 	IsCallee: 87,
 	/**
@@ -340,8 +339,9 @@ export const Op = {
 	 */
 	IsCursor: 99,
 	/**
-	 * b: an index into `names`. The shape that the site of a read of that name remembers to
-	 * have the name as a field of its own, or zero for none: a word that is no value of the
+	 * a: one for the shape that inherits the name, b: an index into `names`. The shape that the
+	 * site of a read of that name remembers to have the name as a field of its own, or to find
+	 * a value for on its prototypes, or zero for none: a word that is no value of the
 	 * language. Shapes last as long as the program, so it holds for good.
 	 */
 	SiteShape: 100,
@@ -353,10 +353,11 @@ export const Op = {
 	 */
 	FieldSlot: 101,
 	/**
-	 * a: an object, b: a `SiteShape`. Where the fields of the object count from, which is no
-	 * value of the language and holds until a property is added to the object. Code that
-	 * guesses leaves for the version without guesses for anything but an object of that
-	 * shape. That version has no use for it.
+	 * a: an object, b: a `SiteShape`, c: one when the fields have to be in the object itself.
+	 * Where the fields of the object count from, which is no value of the language and holds
+	 * until a property is added to the object. For fields in the object that is its own
+	 * address. Code that guesses leaves for the version without guesses for anything but an
+	 * object of that shape. That version has no use for it.
 	 */
 	Fields: 102,
 	/**
@@ -365,6 +366,44 @@ export const Op = {
 	 * at the slot. The version without guesses reads as `GetNamed` does.
 	 */
 	FieldRead: 103,
+	/**
+	 * a: a `SiteShape`, b: an index into `names`, c: callee index. The function that an object of
+	 * that shape inherits by the name, as the site of a read of the name remembers it, or
+	 * undefined when it remembers something else or a function with other code than the callee's.
+	 */
+	SiteMethod: 104,
+	/**
+	 * a: a `SiteMethod` that gave a function, right after it. The prototype that an object of the
+	 * shape has to have to inherit that function: a word that is no value of the language. Both
+	 * hold until code of the program or a built-in function runs.
+	 */
+	MethodHome: 105,
+	/**
+	 * a: an object, b: first entry in `operands`: its `Fields`, a `MethodHome` and the
+	 * `SiteMethod` of that, for the shape of the fields, c: entry count. `object.name` for the
+	 * name of the `SiteMethod`, as `GetNamed` reads it. Code that guesses only looks at the
+	 * prototype of the object, and leaves for the version without guesses after the read when
+	 * that isn't the `MethodHome`. The value has no place of its own there, as it is the
+	 * `SiteMethod`, so only the version without guesses may read it: see `CalleeTest.found`.
+	 */
+	MethodRead: 106,
+} as const;
+
+/** What an `IsCallee` asks. */
+export const CalleeTest = {
+	/** Whether a call reaches the callee. */
+	calls: 0,
+	/**
+	 * Whether a construction does. The function also has to have settled the size of what it
+	 * constructs, which only happens while it runs.
+	 */
+	constructs: 1,
+	/**
+	 * As `calls`, where a guard before the loop found that it does or a `MethodRead` gave the
+	 * function. Code that guesses goes on without a test, so what only the other way leads to
+	 * runs in the version without guesses alone.
+	 */
+	found: 2,
 } as const;
 
 /** What the operations on a view have for a kind when the view is of the elements of an Array. */
@@ -426,7 +465,7 @@ export const BINARY_OPERATORS: Readonly<Record<string, OpCode>> = {
 };
 
 /** The highest operation code. */
-export const LAST_OP = Op.FieldRead;
+export const LAST_OP = Op.MethodRead;
 
 export const Suspension = {
 	await: 0,
@@ -833,6 +872,8 @@ export const TRAITS = (() => {
 		Op.SiteShape,
 		Op.FieldSlot,
 		Op.Fields,
+		Op.SiteMethod,
+		Op.MethodHome,
 	])
 		traits[op] = Trait.value;
 	for (const op of [
@@ -1105,8 +1146,9 @@ export const OPERAND_SHAPE = (() => {
 	])
 		shape[op] = A;
 	shape[Op.Closure] = shape[Op.IsCallee] = B;
-	shape[Op.FieldSlot] = A;
+	shape[Op.FieldSlot] = shape[Op.SiteMethod] = shape[Op.MethodHome] = A;
 	shape[Op.Fields] = A | B;
+	shape[Op.MethodRead] = A | LIST;
 	shape[Op.FieldRead] = A | B | C;
 	shape[Op.CaptureStore] = B | C;
 	shape[Op.SetGlobal] = C;
@@ -1829,7 +1871,7 @@ export const CENSUS_CLASSES = (() => {
 		[FamilyFlag.objects, [Op.Object]],
 		[FamilyFlag.arrays, [Op.Array]],
 		[FamilyFlag.captures, [Op.Captures]],
-		[FamilyFlag.namedReads, [Op.GetNamed, Op.LengthRead, Op.FieldRead]],
+		[FamilyFlag.namedReads, [Op.GetNamed, Op.LengthRead, Op.FieldRead, Op.MethodRead]],
 		[FamilyFlag.namedWrites, [Op.SetNamed, Op.SetNamedSloppy]],
 		[
 			FamilyFlag.elementReads,

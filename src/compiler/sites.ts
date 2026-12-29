@@ -102,6 +102,11 @@ function cellName(ir: FamilyIr, index: number): number {
 
 const NO_BORROWED: ReadonlyMap<number, number> = new Map();
 
+/** Whether an operation gives what the site of a read of a name remembers. */
+function asksSite(op: number): boolean {
+	return op === Op.SiteShape || op === Op.FieldSlot || op === Op.SiteMethod;
+}
+
 /**
  * Per operation that asks what a site remembers: the `GetNamed` whose site it asks. That
  * is the read at its position with its name, which a fast version of a loop copied: the
@@ -117,7 +122,7 @@ function borrowedSites(ir: FamilyIr): ReadonlyMap<number, number> {
 		if (ir.op[index] === Op.GetNamed) reads.set(key(index), index);
 	const borrowed = new Map<number, number>();
 	for (let index = 0; index < ir.length; index++) {
-		if (ir.op[index] !== Op.SiteShape && ir.op[index] !== Op.FieldSlot) continue;
+		if (!asksSite(ir.op[index]!)) continue;
 		const read = reads.get(key(index));
 		if (read !== undefined) borrowed.set(index, read);
 	}
@@ -155,7 +160,7 @@ export function layoutSites(
 			op === Op.LengthRead ||
 			op === Op.SetNamed ||
 			op === Op.SetNamedSloppy ||
-			((op === Op.SiteShape || op === Op.FieldSlot) && !borrowed.has(index));
+			(asksSite(op) && !borrowed.has(index));
 		if (named || op === Op.Global || op === Op.SetGlobal) {
 			offsets.set(index, size);
 			state.set(index, siteCount * SITE_SIZE);

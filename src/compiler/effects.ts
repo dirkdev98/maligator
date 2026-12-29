@@ -75,6 +75,8 @@ const OPERATIONS = (() => {
 		Op.SiteShape,
 		Op.FieldSlot,
 		Op.Fields,
+		Op.SiteMethod,
+		Op.MethodHome,
 	])
 		effects[op] = Effect.reads;
 	for (const [op, role] of [
@@ -115,6 +117,7 @@ const OPERATIONS = (() => {
 	effects[Op.ViewWrite] = effects[Op.SetElement]!;
 	effects[Op.LengthRead] = effects[Op.GetNamed]!;
 	effects[Op.FieldRead] = effects[Op.GetNamed]!;
+	effects[Op.MethodRead] = effects[Op.GetNamed]!;
 	// Assigning an uninitialized binding throws a new ReferenceError.
 	effects[Op.ModuleAssign] =
 		Effect.reads | Effect.throws | Effect.writes | Effect.collects;
@@ -181,9 +184,11 @@ const OPERATIONS = (() => {
 				Op.ViewRead,
 				Op.LengthRead,
 				Op.FieldRead,
+				Op.MethodRead,
 				Op.GuessNumber,
 			],
 		],
+		[Type.object | Type.undefined, [Op.SiteMethod]],
 		[
 			Type.number,
 			[

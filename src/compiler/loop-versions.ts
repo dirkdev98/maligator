@@ -1,4 +1,5 @@
 import { FamilyAnalysis } from "./analysis.ts";
+import { blocksOfOtherCallees, blocksWithoutGuesses } from "./callee-tests.ts";
 import type { Growth } from "./code-size.ts";
 import { dominates } from "./dominators.ts";
 import { effectsOf } from "./effects.ts";
@@ -6,6 +7,7 @@ import type { EffectFacts } from "./effects.ts";
 import {
 	argumentVectors,
 	ARRAY_VIEW,
+	CalleeTest,
 	FamilyFlag,
 	forEachValueOperand,
 	hasFamilyFlag,
@@ -47,6 +49,13 @@ import { expectedView } from "./views.ts";
  * has the name as a field, and where. The guard asks each site for that once, and the copy
  * tests the shape of an object once for all the reads of it that follow, each of which is
  * then a load. An object of another shape ends the copy as a failed guess does.
+ *
+ * The body of a function that the loop calls may be in the loop already, behind a test of
+ * the callee with the call for any other one beside it. The guard asks that test for a
+ * function from before the loop. A method is read from each object anew, but objects of one
+ * shape with one prototype inherit the same one, which the site of the read remembers as
+ * well. So the guard asks the site for the method and for that prototype, and the copy only
+ * compares the prototype of each object. Either way the copy never gets to the call.
  */
 
 const GET_ITERATOR = runtime("getIterator");
@@ -123,6 +132,10 @@ interface Version {
 	 * every way and tests the shape for it, or the read itself.
 	 */
 	readonly fields: ReadonlyMap<number, number>;
+	/** Those of the `fields` that read a method, with the test of the callee that each is for. */
+	readonly methods: ReadonlyMap<number, number>;
+	/** The tests of a callee whose function is from before the loop. */
+	readonly callees: ReadonlyArray<number>;
 }
 
 function isStep(ir: FamilyIr, index: number): boolean {
@@ -243,17 +256,18 @@ function mayBeQuiet(ir: FamilyIr, index: number): boolean {
 		op === Op.GetElement ||
 		op === Op.SetElement ||
 		op === Op.PropertyKey ||
+		op === Op.IsCallee ||
 		isLengthRead(ir, index) ||
 		isFieldRead(ir, index) ||
 		isQuietOperation(op)
 	);
 }
 
-/** What the types say about the operands of an operation, for `effectsOf`. */
-function factsOf(types: Uint8Array): EffectFacts {
+/** What the kinds of the operands of an operation say about it, for `effectsOf`. */
+function factsOf(kindsOf: (value: number) => number): EffectFacts {
 	return {
-		isPrimitive: (value) => (types[value]! & ~PRIMITIVE) === 0,
-		mayBeString: (value) => (types[value]! & Type.string) !== 0,
+		isPrimitive: (value) => (kindsOf(value) & ~PRIMITIVE) === 0,
+		mayBeString: (value) => (kindsOf(value) & Type.string) !== 0,
 	};
 }
 
@@ -288,16 +302,19 @@ function staysQuiet(analysis: FamilyAnalysis): boolean {
 			if (innermost[block] === 0) return false;
 			fast.add(innermost[block]!);
 		}
+	const unguessed = blocksWithoutGuesses(ir, analysis);
 	const loads = (op: number | undefined) =>
+		op === Op.IsCallee ||
+		op === Op.MethodRead ||
 		op === Op.ViewRead ||
 		op === Op.ViewWrite ||
 		op === Op.LengthRead ||
 		op === Op.Fields ||
 		op === Op.FieldRead;
 	const types = analysis.speculativeTypes;
-	const facts = factsOf(types);
+	const facts = factsOf((value) => types[value]!);
 	for (let block = 0; block < ir.blocks; block++) {
-		if (!fast.has(innermost[block]!)) continue;
+		if (!fast.has(innermost[block]!) || (unguessed?.[block] ?? 0) !== 0) continue;
 		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++) {
 			const op = ir.op[index];
 			if (loads(op)) continue;
@@ -337,10 +354,18 @@ function chooseLoops(
 		if (blocks === undefined) members.set(header, [block]);
 		else blocks.push(block);
 	}
+	// The call for another function runs only without guesses, if the copy takes the test.
+	const others = blocksOfOtherCallees(
+		ir,
+		analysis,
+		(test) => ir.c[test] === CalleeTest.calls && innermost[blockOf[test]!] !== 0,
+	);
+	const isOther = (block: number) => (others?.[block] ?? 0) !== 0;
 	for (const [header, blocks] of members) {
 		let elements = 0;
 		let fits = true;
-		for (const block of blocks)
+		for (const block of blocks) {
+			if (isOther(block)) continue;
 			for (
 				let index = ir.blockStart[block]!;
 				fits && index < ir.blockStart[block + 1]!;
@@ -354,13 +379,24 @@ function chooseLoops(
 				)
 					elements++;
 			}
+		}
 		if (!fits || elements === 0) members.delete(header);
 	}
 	if (members.size === 0) return [];
 	// Asking what these are would build an array that the uses in the loop get by without.
 	const { of: readFromFrame } = argumentVectors(ir, analysis.uses, () => true);
 	const types = analysis.speculativeTypes;
-	const facts = factsOf(types);
+	const facts = factsOf((value) => types[value]!);
+	/** The kinds of a value in a copy, where a phi takes nothing from a call for another callee. */
+	const kindsInCopy = (value: number): number => {
+		if (others === undefined || ir.op[value] !== Op.Phi) return types[value]!;
+		const { phiStart, phiValues, phiJumps } = analysis.phis;
+		let kinds = 0;
+		for (let entry = phiStart[value]!; entry < phiStart[value + 1]!; entry++)
+			if (!isOther(blockOf[phiJumps[entry]!]!)) kinds |= types[phiValues[entry]!]!;
+		return kinds;
+	};
+	const factsInCopy = factsOf(kindsInCopy);
 	const isNumber = (value: number) => types[value] === Type.number;
 	const integerOf = (value: number): number | undefined => {
 		if (ir.op[value] !== Op.Number) return undefined;
@@ -495,6 +531,29 @@ function chooseLoops(
 		return receiver?.kind === ARRAY_VIEW ? { record, step, receiver } : undefined;
 	};
 
+	/**
+	 * The test of a callee that the method which `read` gives is for, or -1: nothing else may
+	 * read it but the call for another function.
+	 */
+	const testOfMethod = (read: number): number => {
+		const { userStart, users } = analysis.uses;
+		const { takerStart } = analysis.takers;
+		if (others === undefined || takerStart[read] !== takerStart[read + 1]) return -1;
+		let found = -1;
+		for (let use = userStart[read]!; use < userStart[read + 1]!; use++) {
+			const user = users[use]!;
+			if (ir.op[user] === Op.IsCallee && !isOther(blockOf[user]!)) {
+				if (found >= 0) return -1;
+				found = user;
+			}
+		}
+		for (let use = userStart[read]!; use < userStart[read + 1]!; use++) {
+			const user = users[use]!;
+			if (user !== found && others[blockOf[user]!] !== found + 1) return -1;
+		}
+		return found;
+	};
+
 	const chosen: Array<Version> = [];
 	let left = growth.operations;
 	for (const [header, blocks] of members) {
@@ -604,12 +663,15 @@ function chooseLoops(
 						? receiverOf(ir.a[value]!)
 						: undefined;
 		const fields = new Map<number, number>();
+		const methods = new Map<number, number>();
+		const callees: Array<number> = [];
 		// The last store to an element. Blocks come in an order that every turn follows, so a
 		// second read of an element gives a Number where the first did, unless it is before this.
 		let stored = -1;
 		let fits = true;
 		let elements = cursor === undefined ? 0 : 1;
 		for (const block of blocks) {
+			if (isOther(block)) continue;
 			for (
 				let index = ir.blockStart[block]!;
 				fits && index < ir.blockStart[block + 1]!;
@@ -677,6 +739,11 @@ function chooseLoops(
 								repeated.add(index);
 						}
 					fields.set(index, tested);
+					const test = testOfMethod(index);
+					if (test >= 0 && isInside(test)) methods.set(index, test);
+				} else if (op === Op.IsCallee) {
+					fits = c === CalleeTest.calls && (methods.get(b) === index || !isInside(b));
+					if (!isInside(b)) callees.push(index);
 				} else if (op === Op.PropertyKey)
 					// Converting a Number for an object runs no code.
 					fits = receiverOf(a) !== undefined && asNumber(b, true);
@@ -688,7 +755,9 @@ function chooseLoops(
 						(kindsIn(analysis, a, types[a]!, block) & Type.undefined) !== 0
 					)
 						read.guessed = true;
-				} else if (!isQuiet(ir, index, facts)) {
+				} else if (isQuiet(ir, index, facts)) continue;
+				else if (isQuiet(ir, index, factsInCopy)) assumes = true;
+				else {
 					fits = isQuietForNumbers(op, a);
 					// Two unknown values that are added or compared are as likely strings.
 					const saysSo =
@@ -714,6 +783,7 @@ function chooseLoops(
 			3 * numbers.size +
 			2 * accesses.size +
 			4 * fields.size +
+			2 * callees.length +
 			taken.size +
 			repeated.size +
 			2 +
@@ -731,6 +801,8 @@ function chooseLoops(
 			cursor,
 			taken: new Set([...taken, ...repeated]),
 			fields,
+			methods,
+			callees,
 		});
 	}
 	return chosen;
@@ -850,7 +922,7 @@ class Copies {
 
 	#copy(number: number, version: Version) {
 		const { header, blocks, entering, receivers, accesses, numbers, cursor } = version;
-		const { taken, fields } = version;
+		const { taken, fields, methods, callees } = version;
 		const ir = this.#ir;
 		const graph = this.#graph;
 		const copyOf = this.#copyOf;
@@ -963,18 +1035,32 @@ class Copies {
 		// that the read which tests for it found at its own site.
 		const shapes = new Map<number, number>();
 		const slots = new Map<number, number>();
+		// Per read of a method: what its site remembers, and the prototype that goes with it.
+		const inherited = new Map<number, readonly [method: number, home: number]>();
 		// Per read that tests a shape: where the fields of its object are.
 		const opened = new Map<number, number>();
+		// Which sites know a shape by a field of it. A read of a method is the last to ask.
+		const known = new Map<number, number>();
+		for (const [read, first] of fields)
+			if (!methods.has(read) && !known.has(first)) known.set(first, read);
+		const inherits = new Set(Array.from(methods.keys(), (read) => fields.get(read)!));
 		for (const [read, first] of fields) {
 			let shape = shapes.get(first);
 			if (shape === undefined) {
-				shape = this.#add(Op.SiteShape, 0, ir.b[first]!, 0, ir.position[first]!);
+				const asked = known.get(first) ?? first;
+				shape = this.#add(
+					Op.SiteShape,
+					known.has(first) ? 0 : 1,
+					ir.b[asked]!,
+					0,
+					ir.position[asked]!,
+				);
 				shapes.set(first, shape);
 				const at = this.#add(
 					Op.Fields,
 					inCopy(ir.a[first]!),
 					shape,
-					0,
+					inherits.has(first) ? 1 : 0,
 					ir.position[first]!,
 				);
 				opened.set(first, at);
@@ -982,8 +1068,17 @@ class Copies {
 				const body = graph.blocks[copied.get(block)!]!;
 				body.splice(body.indexOf(copyOf[first]!), 0, at);
 			}
-			slots.set(read, this.#add(Op.FieldSlot, shape, ir.b[read]!, 0, ir.position[read]!));
+			const position = ir.position[read]!;
+			const test = methods.get(read);
+			if (test === undefined) {
+				slots.set(read, this.#add(Op.FieldSlot, shape, ir.b[read]!, 0, position));
+				continue;
+			}
+			const method = this.#add(Op.SiteMethod, shape, ir.b[read]!, ir.a[test]!, position);
+			inherited.set(read, [method, this.#add(Op.MethodHome, method, 0, 0, position)]);
+			graph.c[copyOf[test]!] = CalleeTest.found;
 		}
+		for (const test of callees) graph.c[copyOf[test]!] = CalleeTest.found;
 		const target = (block: number) => copied.get(block) ?? block;
 		for (const block of blocks) {
 			for (
@@ -1014,6 +1109,15 @@ class Copies {
 				if (isLengthRead(ir, index)) {
 					graph.op[copy] = Op.LengthRead;
 					graph.c[copy] = lengths.get(byValue.get(ir.a[index]!)!)!;
+					continue;
+				}
+				const method = inherited.get(index);
+				if (method !== undefined) {
+					const operands = [opened.get(fields.get(index)!)!, method[1], method[0]];
+					graph.op[copy] = Op.MethodRead;
+					graph.a[copy] = inCopy(ir.a[index]!);
+					graph.b[copy] = this.#list(operands);
+					graph.c[copy] = operands.length;
 					continue;
 				}
 				if (fields.has(index)) {
@@ -1061,6 +1165,14 @@ class Copies {
 		// The sites come first: one that has nothing yet, as in the first run, costs the least.
 		for (const shape of shapes.values()) body.push(shape);
 		for (const slot of slots.values()) test(slot);
+		for (const [method, home] of inherited.values()) {
+			test(method);
+			body.push(home);
+		}
+		for (const index of callees)
+			test(
+				this.#add(Op.IsCallee, ir.a[index]!, ir.b[index]!, CalleeTest.calls, position),
+			);
 		if (cursor !== undefined) test(this.#add(Op.IsCursor, cursor.record, 0, 0, position));
 		for (const receiver of receivers) {
 			const { value, kind } = receiver;

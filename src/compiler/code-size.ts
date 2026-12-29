@@ -50,6 +50,7 @@ for (const [bytes, ops] of [
 			Op.ViewLength,
 			Op.LengthRead,
 			Op.FieldRead,
+			Op.MethodHome,
 		],
 	],
 	[
@@ -70,6 +71,7 @@ for (const [bytes, ops] of [
 			Op.GuessNumber,
 			Op.SiteShape,
 			Op.FieldSlot,
+			Op.MethodRead,
 		],
 	],
 	[64, [Op.BuiltinCall, Op.Fields]],
@@ -83,6 +85,7 @@ for (const [bytes, ops] of [
 			Op.IsCursor,
 			Op.ViewRead,
 			Op.ViewWrite,
+			Op.SiteMethod,
 		],
 	],
 	[144, [Op.GetNamed, Op.GuardedCallValue, Op.GuardedCallMethod, Op.CodeUnit]],

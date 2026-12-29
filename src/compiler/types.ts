@@ -1,9 +1,11 @@
 import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { BUILTINS } from "./builtins.ts";
+import { blocksWithoutGuesses } from "./callee-tests.ts";
 import { dominates } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
 import { opcodeResultKinds } from "./effects.ts";
 import {
+	CalleeTest,
 	captureKinds,
 	cellKinds,
 	countOf,
@@ -82,7 +84,8 @@ export interface SolvedTypes {
  *
  * With `speculate`, a `MathCall` is typed Number and a guarded call what its callee
  * returns: code generation leaves the speculative code when a fallback call returned
- * anything else. Without it, the fallback's result may be any value.
+ * anything else. Without it, the fallback's result may be any value. A phi then takes nothing
+ * from the blocks that only code without guesses gets to.
  *
  * One pass in order gives most values their final types, since a definition comes before
  * its uses. Only a phi can receive a value from further on, and a restored slot one that
@@ -112,7 +115,7 @@ export function solveTypes(
 	const first = alloc.uint8(ir.length);
 	work.bytes += first.byteLength;
 	const saved = savedSlots(ir);
-	const places = Places.of(ir, indices, work);
+	const places = Places.of(ir, indices, work, speculate);
 	if (left === undefined) {
 		const { phis } = indices;
 		for (let index = 0; index < ir.length; index++)
@@ -155,33 +158,58 @@ export function solveTypes(
 
 const NO_OPERATIONS = new Int32Array();
 
-/** The kinds that values have where they are read, for a family in which a branch tests any. */
+/**
+ * The kinds that values have where they are read, for a family in which a branch tests any or
+ * keeps speculative code away from some blocks.
+ */
 class Places {
 	readonly #ir: FamilyIr;
 	readonly #analysis: Indices;
 	readonly #proofs: Proofs;
 	readonly #work: SolverWork;
+	/** Per block: whether speculative code never gets there, by not being 0. */
+	readonly #skipped: Int32Array | undefined;
 	/** Most tested values are never read for their kinds, so these are only asked for then. */
 	#blockOf: Int32Array | undefined;
 	#tree: DominatorTree | undefined;
 	/** What asked about a tested value, but for phis and restored slots, in the order it did. */
 	#readers: Array<number> | undefined = [];
 
-	private constructor(ir: FamilyIr, analysis: Indices, work: SolverWork, proofs: Proofs) {
+	private constructor(
+		ir: FamilyIr,
+		analysis: Indices,
+		work: SolverWork,
+		proofs: Proofs,
+		skipped: Int32Array | undefined,
+	) {
 		this.#ir = ir;
 		this.#analysis = analysis;
 		this.#proofs = proofs;
 		this.#work = work;
+		this.#skipped = skipped;
 	}
 
 	/** Undefined when every value has the same kinds everywhere. */
-	static of(ir: FamilyIr, analysis: Indices, work: SolverWork): Places | undefined {
+	static of(
+		ir: FamilyIr,
+		analysis: Indices,
+		work: SolverWork,
+		speculate: boolean,
+	): Places | undefined {
 		const { proofs } = analysis;
-		return proofs.testsKinds ? new Places(ir, analysis, work, proofs) : undefined;
+		const skipped = speculate ? blocksWithoutGuesses(ir, analysis) : undefined;
+		return proofs.testsKinds || skipped !== undefined
+			? new Places(ir, analysis, work, proofs, skipped)
+			: undefined;
 	}
 
-	/** `kindsWhere`, which leaves out the call when no branch tests a value. */
+	/** `kindsWhere`, which leaves out the call when every value has the same kinds everywhere. */
 	kindsAt(types: Uint8Array, value: number, reader: number): number {
+		// Other readers there would have to be evaluated again when a rewrite moves the blocks.
+		if (this.#skipped !== undefined && this.#ir.op[reader] === Op.Jump) {
+			const block = (this.#blockOf ??= this.#analysis.blockOf)[reader]!;
+			if (this.#skipped[block] !== 0) return 0;
+		}
 		const { factStart, factBlocks, factKinds } = this.#proofs;
 		let kinds = types[value]!;
 		const end = factStart[value + 1]!;
@@ -314,7 +342,7 @@ export function noWork(): SolverWork {
  */
 type Indices = Pick<
 	FamilyAnalysis,
-	"phis" | "uses" | "takers" | "proofs" | "blockOf" | "dominators"
+	"phis" | "uses" | "takers" | "proofs" | "blockOf" | "dominators" | "predecessors"
 >;
 
 /**
@@ -2355,7 +2383,11 @@ export function guessesResults(ir: FamilyIr): boolean {
 	)
 		return false;
 	for (let index = 0; index < ir.length; index++)
-		if (speculatesResult(ir, index)) return true;
+		if (
+			speculatesResult(ir, index) ||
+			(ir.op[index] === Op.IsCallee && ir.c[index] === CalleeTest.found)
+		)
+			return true;
 	return false;
 }
 

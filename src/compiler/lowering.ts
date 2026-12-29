@@ -162,6 +162,7 @@ import {
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { BUILTINS, GLOBAL_FUNCTIONS, STRING_BUILTINS } from "./builtins.ts";
 import type { BuiltinName } from "./builtins.ts";
+import { blocksWithoutGuesses } from "./callee-tests.ts";
 import { dominates } from "./dominators.ts";
 import {
 	effectsOf,
@@ -186,6 +187,7 @@ import { ENTRY_LAUNCHER } from "./graph.ts";
 import {
 	isConstant,
 	argumentVectors,
+	CalleeTest,
 	IN_REGISTERS,
 	parametersLead,
 	parametersOf,
@@ -588,6 +590,8 @@ interface Body {
 	readonly fused: Uint8Array;
 	/** `RegClass.general` for each value that needs a location, else `RegClass.none`. */
 	readonly located: Uint8Array;
+	/** Per block: not 0 when code that guesses never gets there. Undefined without such blocks. */
+	readonly unguessed: Int32Array | undefined;
 	/** The private reads, in runs that are each in the order of the source, as blocks mostly are. */
 	readonly privateAccesses: ReadonlyArray<ReadonlyArray<number>>;
 	/**
@@ -784,6 +788,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 		numericUse,
 		fused,
 		located,
+		unguessed: blocksWithoutGuesses(ir, analysis),
 		privateAccesses,
 		iterators,
 		entries,
@@ -849,10 +854,18 @@ function unboxedRep(ir: FamilyIr, body: Body, types: Uint8Array, value: number):
 		: BOXED;
 }
 
-function registerClasses(body: Body, rep: Uint8Array, alloc: Allocator): Uint8Array {
+function registerClasses(
+	body: Body,
+	rep: Uint8Array,
+	guesses: boolean,
+	alloc: Allocator,
+): Uint8Array {
+	const { ir } = body.analysis;
 	const classes = alloc.uint8(rep.length);
 	for (let value = 0; value < rep.length; value++) {
 		if (body.located[value] === RegClass.none) continue;
+		// Code that guesses has it where it has the method that the guard found.
+		if (guesses && ir.op[value] === Op.MethodRead) continue;
 		classes[value] = rep[value] === DOUBLE ? RegClass.double : RegClass.general;
 	}
 	return classes;
@@ -885,14 +898,18 @@ function callClasses(
 	types: Uint8Array,
 	int32: Uint8Array,
 	guesses: boolean,
+	skipped: Int32Array | undefined,
 	alloc: Allocator,
 ): Uint8Array {
-	const { ir } = analysis;
+	const { ir, blockOf } = analysis;
 	const classes = alloc.uint8(ir.length);
 	let index = 0;
 	const kindsOf = (value: number) => kindsAt(analysis, types, value, index);
 	for (; index < ir.length; index++)
-		classes[index] = callClassAt(ir, index, kindsOf, int32, guesses);
+		classes[index] =
+			skipped !== undefined && skipped[blockOf[index]!] !== 0
+				? CallClass.none
+				: callClassAt(ir, index, kindsOf, int32, guesses);
 	return classes;
 }
 
@@ -1054,6 +1071,7 @@ function planVersions(
 		types,
 		speculates ? (certain?.values ?? none) : integers,
 		true,
+		body.unguessed,
 		alloc,
 	);
 	const reservedGeneral =
@@ -1073,7 +1091,7 @@ function planVersions(
 	const allocation = allocate(
 		ir,
 		live,
-		registerClasses(body, firstRep, alloc),
+		registerClasses(body, firstRep, true, alloc),
 		calls,
 		registers,
 		{ shadowClass, inMemory, mode, reservedGeneral },
@@ -1125,16 +1143,23 @@ function planVersions(
 				types[value] !== genericTypes[value] ||
 				ir.op[value] === Op.ViewBase ||
 				ir.op[value] === Op.ViewLength ||
+				ir.op[value] === Op.MethodHome ||
+				// It may have read another function than the guard found.
+				ir.op[value] === Op.MethodRead ||
 				// The version without guesses has none where it got past the test of a shape.
 				ir.op[value] === Op.Fields
 			)
 				guessed[value] = 1;
 		}
-		const ownCalls = callClasses(analysis, genericTypes, none, false, alloc);
+		const apart = liveInto(guessed);
+		body.unguessed?.forEach((test, block) => {
+			if (test !== 0) apart[block] = 1;
+		});
+		const ownCalls = callClasses(analysis, genericTypes, none, false, undefined, alloc);
 		const own = allocate(
 			ir,
 			live,
-			registerClasses(body, rep, alloc),
+			registerClasses(body, rep, false, alloc),
 			ownCalls,
 			registers,
 			{ preferred: (doubles ?? first).location, inMemory, mode, reservedGeneral },
@@ -1152,7 +1177,7 @@ function planVersions(
 			rep,
 			location: own.location,
 			volatileAcross: crossing(own.location),
-			apart: liveInto(guessed),
+			apart,
 		};
 	}
 	return {
@@ -1230,6 +1255,8 @@ function callClassAt(
 		case Op.LengthRead:
 			if (guesses) return none;
 			return (kindsOf(a) & Type.object) !== 0 ? miss : call;
+		case Op.MethodRead:
+			return (kindsOf(a) & Type.object) !== 0 ? miss : call;
 		case Op.GetNamed: {
 			const receiver = kindsOf(a);
 			const inline = ir.names[b] === "length" ? Type.object | Type.string : Type.object;
@@ -1273,6 +1300,8 @@ function callClassAt(
 		case Op.SiteShape:
 		case Op.FieldSlot:
 		case Op.Fields:
+		case Op.SiteMethod:
+		case Op.MethodHome:
 		case Op.ModuleInitialize:
 			return none;
 		// An empty cell throws. Only a handler still needs a value after that call.
@@ -1490,7 +1519,8 @@ function planFunction(
 			op === Op.GuardedCallMethod || (op === Op.Runtime && CALLS_FIRST.has(ir.a[index]!));
 		if (op === Op.CallMethod || callsFirst) {
 			const callee = callsFirst ? ir.operands[ir.b[index]!]! : ir.a[index]!;
-			if (ir.op[callee] === Op.GetNamed) calledMembers.add(callee);
+			if (ir.op[callee] === Op.GetNamed || ir.op[callee] === Op.MethodRead)
+				calledMembers.add(callee);
 		}
 		if (isModuleBinding(op)) {
 			if (
@@ -1893,6 +1923,8 @@ function encode<Relocation>(
 			if (value < 0) asm.loadFrame(TAG, word);
 			else {
 				if (current.rep[value] !== BOXED) continue;
+				// Its `SiteMethod` is live for as long, and has the same word.
+				if (current.guesses && ir.op[value] === Op.MethodRead) continue;
 				const at = current.location[value]!;
 				const key = at === IN_SLOT ? slot(value) : -1 - at;
 				if ((at < 0 && at !== IN_SLOT) || at >= DOUBLE_BASE || homes.has(key))
@@ -2187,6 +2219,7 @@ function encode<Relocation>(
 			case Op.FieldSlot:
 			case Op.Fields:
 			case Op.SiteShape:
+			case Op.MethodHome:
 			case Op.ViewBase:
 			case Op.ViewLength:
 				return 0;
@@ -3651,11 +3684,12 @@ function encode<Relocation>(
 			// The planner puts the branch right behind it, so no caller needs the value.
 			if (targets === undefined)
 				throw new Error(`${ir.name}: v${index} compares a callee without a branch`);
-			requireCell(T1, readBoxed(b, T0), heapType.function, targets.falsy, b);
-			asm.symbolAddress(T2, inputs.calleeRow(a));
-			asm.load32(T2, T2, DefinitionField.function);
-			asm.load32(TAG, T1, FUNCTION_INDEX_OFFSET);
-			if (ir.c[index] === 1) {
+			if (ir.c[index] === CalleeTest.found && current.guesses) {
+				if (targets.truthy !== targets.next) asm.jump(targets.truthy);
+				return;
+			}
+			openCallee(readBoxed(b, T0), a, targets.falsy, b);
+			if (ir.c[index] === CalleeTest.constructs) {
 				asm.branch32("ne", TAG, T2, targets.falsy);
 				asm.load8(TAG, T1, FUNCTION_WINDOW_OFFSET);
 				finishImmediate("eq", 32, TAG, 0, true);
@@ -4736,7 +4770,7 @@ function encode<Relocation>(
 			sweepActive = [];
 		}
 		for (; sweepNext < ir.length && 2 * sweepNext + 1 <= position; sweepNext++)
-			if (locationOf(sweepNext) !== NO_LOCATION) sweepActive.push(sweepNext);
+			if (body.located[sweepNext] !== RegClass.none) sweepActive.push(sweepNext);
 		sweepActive = sweepActive.filter((value) => live.end[value]! > position);
 		sweepPosition = position;
 		return sweepActive.filter((value) => liveAfter(live, value, position));
@@ -4747,11 +4781,13 @@ function encode<Relocation>(
 		readonly at: number;
 		readonly rep: number;
 	}
-	const placeIn = (version: Plan, value: number): Place => ({
-		value,
-		at: version.location[value]!,
-		rep: version.rep[value]!,
-	});
+	const placeIn = (version: Plan, given: number): Place => {
+		const value = version.guesses ? foundMethod(given) : given;
+		return { value, at: version.location[value]!, rep: version.rep[value]! };
+	};
+	/** The `SiteMethod` that a `MethodRead` gives in code that guesses, or the value itself. */
+	const foundMethod = (value: number) =>
+		ir.op[value] === Op.MethodRead ? ir.operands[ir.b[value]! + 2]! : value;
 	/** One move between places, converting the representation on the way. */
 	const move = (from: Place, to: Place) => {
 		if (
@@ -4978,6 +5014,9 @@ function encode<Relocation>(
 	 * version there.
 	 */
 	let firstLabels: Array<number> = [];
+	/** Whether `version` never gets to a block, so that it has no code for it. */
+	const isSkipped = (version: Plan, block: number) =>
+		version.guesses && body.unguessed !== undefined && body.unguessed[block] !== 0;
 	/** What the first version has open at the start of its blocks. */
 	let firstOpened: ReadonlyMap<number, Opened> = new Map();
 	const emitVersion = (version: Plan, region?: Uint8Array) => {
@@ -4993,9 +5032,11 @@ function encode<Relocation>(
 			.filter((exit) => exit.target === version)
 			.sort((left, right) => left.after - right.after);
 		let entry = 0;
+		const isEmitted = (block: number) =>
+			(region === undefined || region[block] === 1) && !isSkipped(version, block);
 		const nextBlock = (block: number) => {
 			let next = block + 1;
-			if (region !== undefined) while (next < ir.blocks && region[next] === 0) next++;
+			while (next < ir.blocks && !isEmitted(next)) next++;
 			return next < ir.blocks ? next : -1;
 		};
 		for (let block = nextBlock(-1); block >= 0; block = following) {
@@ -5063,7 +5104,8 @@ function encode<Relocation>(
 		}
 		while (stack.length > 0) {
 			for (const next of successors(ir, stack.pop()!)) {
-				if (region[next] === 1 || version.apart![next] === 0) continue;
+				if (region[next] === 1 || version.apart![next] === 0 || isSkipped(version, next))
+					continue;
 				region[next] = 1;
 				stack.push(next);
 			}
@@ -5080,7 +5122,7 @@ function encode<Relocation>(
 		for (let block = 0; block < ir.blocks; block++)
 			if (region[block] === 1)
 				for (const next of successors(ir, block))
-					if (region[next] === 0) joined.set(next, []);
+					if (region[next] === 0 && !isSkipped(version, next)) joined.set(next, []);
 		for (let value = 0; value < ir.length; value++) {
 			// What nothing reads has no place in any version.
 			if (
@@ -5139,6 +5181,16 @@ function encode<Relocation>(
 		asm.payload(cell, word);
 		asm.load8(TAG, cell, HEAP_TYPE_OFFSET);
 		asm.branch32Immediate("ne", TAG, type, miss);
+	};
+	/**
+	 * T1 = the function in `word`, TAG = the number of its definition and T2 = that of
+	 * `callee`; branches to `miss` for anything but a function.
+	 */
+	const openCallee = (word: General, callee: number, miss: Label, value?: number) => {
+		requireCell(T1, word, heapType.function, miss, value);
+		asm.symbolAddress(T2, inputs.calleeRow(callee));
+		asm.load32(T2, T2, DefinitionField.function);
+		asm.load32(TAG, T1, FUNCTION_INDEX_OFFSET);
 	};
 	const requireObject = (object: General, miss: Label, value?: number) => {
 		if (value !== undefined && boxedKindsHere(value) === Type.object) return;
@@ -8143,7 +8195,30 @@ function encode<Relocation>(
 		switch (op) {
 			case Op.FieldRead:
 			case Op.LengthRead:
+			case Op.MethodRead:
 			case Op.GetNamed: {
+				if (op === Op.MethodRead && current.guesses) {
+					// The `Fields` are of an object that has them in itself, so they count from there.
+					const [fields, home, method] = ir.operands.subarray(b, b + c);
+					const miss = asm.label();
+					asm.branch64At(
+						"ne",
+						readBoxed(home!, T0),
+						readBoxed(fields!, CELL),
+						OBJECT_PROTOTYPE_OFFSET,
+						TAG,
+						miss,
+					);
+					later(() => {
+						asm.bind(miss);
+						siteAddress(ARG2, sites.offsets.get(method!)!);
+						stateAddress(ARG3, sites.state.get(method!)!);
+						callHelper(HELPERS.getNamed, (to) => readInto(to, a));
+						checkException();
+						exitTo(generic, index, RET);
+					});
+					return;
+				}
 				if (op === Op.FieldRead && current.guesses) {
 					// The `Fields` are of an object with the shape that has the name at this slot.
 					const at = locationOf(index);
@@ -8163,8 +8238,9 @@ function encode<Relocation>(
 				}
 				// In the others that column has what a guard found, not a hint.
 				const given = op === Op.GetNamed ? ir.c[index]! : 0;
-				// A `FieldRead` has the name and the site of its slot.
-				const named = op === Op.FieldRead ? c : index;
+				// A `FieldRead` has the name and the site of its slot, and a `MethodRead` those of its method.
+				const named =
+					op === Op.FieldRead ? c : op === Op.MethodRead ? ir.operands[b + 2]! : index;
 				// Its only named reads are of the length.
 				if (isNeverBuilt(a)) {
 					asm.loadFrame(LOADED, argcSlot);
@@ -8524,14 +8600,45 @@ function encode<Relocation>(
 				asm.add64Index(WORD, WORD, LOADED);
 				commitGeneral(index, WORD);
 				return;
-			case Op.SiteShape:
-				asm.load64(
-					WORD,
-					ROW,
-					siteBase(sites.state.get(index)! + SITE_OWN_SHAPE_OFFSET, 0),
-				);
+			case Op.SiteShape: {
+				const from =
+					a === 1 ? SITE_CACHE_OFFSET + CACHE_SHAPE_OFFSET : SITE_OWN_SHAPE_OFFSET;
+				asm.load64(WORD, ROW, siteBase(sites.state.get(index)! + from, 0));
 				commitGeneral(index, WORD);
 				return;
+			}
+			case Op.SiteMethod: {
+				const none = asm.label();
+				const known = asm.label();
+				const shape = readBoxed(a, T0);
+				// What a change to the prototypes clears, however many of them the read passed.
+				const at = siteBase(
+					sites.state.get(index)! + SITE_CACHE_OFFSET,
+					CACHE_MODE_OFFSET,
+				);
+				asm.load8(TAG, ROW, at + CACHE_MODE_OFFSET);
+				asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_VALUE, none);
+				asm.load8(TAG, ROW, at + CACHE_POLY_COUNT_OFFSET);
+				asm.branchZero32(TAG, true, none);
+				asm.branch64At("ne", shape, ROW, at + CACHE_SHAPE_OFFSET, TAG, none);
+				asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
+				openCallee(LOADED, c, none);
+				asm.branch32("ne", TAG, T2, none);
+				asm.bind(known);
+				resultBoxed(index, LOADED);
+				later(() => {
+					asm.bind(none);
+					asm.constant64(LOADED, Value.undefined);
+					asm.jump(known);
+				});
+				return;
+			}
+			case Op.MethodHome: {
+				const from = SITE_CACHE_OFFSET + CACHE_PROTO_OFFSET;
+				asm.load64(ROW, ROW, siteBase(sites.state.get(a)! + from, 0));
+				commitGeneral(index, ROW);
+				return;
+			}
 			case Op.FieldSlot: {
 				const none = asm.label();
 				const known = asm.label();
@@ -8554,7 +8661,12 @@ function encode<Relocation>(
 				if (!current.guesses) return;
 				const miss = asm.label();
 				openObject(readBoxed(a, T1), miss, a);
-				fieldsInCell(T0, readBoxed(b, WORD), 0, miss);
+				const shape = readBoxed(b, WORD);
+				if (c === 0) fieldsInCell(T0, shape, 0, miss);
+				else {
+					const elsewhere = flagsInHeader(OBJECT_STORAGE_MASK);
+					asm.branchUnlessMatch(LOADED, elsewhere, T0, shape, miss);
+				}
 				commitGeneral(index, CELL);
 				later(() => {
 					asm.bind(miss);

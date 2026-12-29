@@ -4,6 +4,7 @@ import { dominates, dominatorTree } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
 import {
 	ARRAY_VIEW,
+	CalleeTest,
 	CENSUS_CLASSES,
 	isConstant,
 	definesValue,
@@ -222,6 +223,7 @@ const TABLE_OF_B = tableColumn([
 			Op.SetNamedSloppy,
 			Op.SiteShape,
 			Op.FieldSlot,
+			Op.SiteMethod,
 		],
 	],
 ]);
@@ -347,6 +349,12 @@ function verifyBlock(
 			}
 		}
 		verifyRule(ir, index, code, inA, inB, inC, resumption);
+		if (
+			code === Op.IsCallee &&
+			inC === CalleeTest.found &&
+			!isFound(ir, tree, index, block)
+		)
+			failure(ir, `v${index}: nothing found that v${inB} is callee ${inA}`);
 		for (
 			let classes = CENSUS_CLASSES[code === Op.Runtime ? LAST_OP + 1 + inA : code]!;
 			classes !== 0;
@@ -386,6 +394,34 @@ function verifyOperand(
 	failure(ir, `v${index}: operand v${value} does not dominate its use`);
 }
 
+/**
+ * Whether what an `IsCallee` takes for granted was found on every way to it: by the read that
+ * gave the function, or by a test that a block which dominates `block` was entered for.
+ */
+function isFound(
+	ir: FamilyIr,
+	tree: DominatorTree | undefined,
+	index: number,
+	block: number,
+): boolean {
+	const { op, a, b, c, blockStart } = ir;
+	const value = b[index]!;
+	if (op[value] === Op.MethodRead) return c[ir.operands[b[value]! + 2]!] === a[index];
+	for (let last = 0; last < blockStart[block]!; last++) {
+		const test = a[last]!;
+		if (
+			op[last] === Op.Branch &&
+			op[test] === Op.IsCallee &&
+			c[test] === CalleeTest.calls &&
+			a[test] === a[index] &&
+			b[test] === value &&
+			(tree === undefined || dominates(tree, b[last]!, block))
+		)
+			return true;
+	}
+	return false;
+}
+
 function isVector(ir: FamilyIr, value: number): boolean {
 	return inRange(value, ir.length) && ir.op[value] === Op.Captures;
 }
@@ -421,7 +457,7 @@ function verifyRule(
 				failure(ir, `v${index}: guarded call without its function or receiver`);
 			break;
 		case Op.IsCallee:
-			if (c !== 0 && c !== 1) failure(ir, `v${index}: callee test ${c}`);
+			if (!inRange(c, 3)) failure(ir, `v${index}: callee test ${c}`);
 			break;
 		case Op.ModuleRead:
 			if (b === -1 ? c >= 0 : !inRange(b, ir.names.length))
@@ -575,9 +611,32 @@ function verifyRule(
 				failure(ir, `v${index}: slot in v${a}, which is no shape of a site`);
 			break;
 		case Op.Fields:
-			if (ir.op[b] !== Op.SiteShape)
-				failure(ir, `v${index}: fields for v${b}, which is no shape of a site`);
+			if (ir.op[b] !== Op.SiteShape || !inRange(c, 2))
+				failure(ir, `v${index}: fields for v${b}, which is no shape of a site, or ${c}`);
 			break;
+		case Op.SiteMethod:
+			if (ir.op[a] !== Op.SiteShape || !inRange(c, ir.callees.length))
+				failure(ir, `v${index}: method for v${a}, which is no shape of a site, or ${c}`);
+			break;
+		case Op.MethodHome:
+			if (ir.op[a] !== Op.SiteMethod)
+				failure(ir, `v${index}: prototype for v${a}, which is no method of a site`);
+			break;
+		case Op.MethodRead: {
+			const [fields, home, method] = ir.operands.subarray(b, b + 3);
+			// The prototype of an object is in its cell, and only counts for one shape.
+			if (
+				c !== 3 ||
+				ir.op[fields!] !== Op.Fields ||
+				ir.a[fields!] !== a ||
+				ir.c[fields!] !== 1 ||
+				ir.op[home!] !== Op.MethodHome ||
+				ir.a[home!] !== method ||
+				ir.a[method!] !== ir.b[fields!]
+			)
+				failure(ir, `v${index}: method of v${a} from v${method} with v${fields}`);
+			break;
+		}
 		// A slot answers only for the shape that the fields were found for.
 		case Op.FieldRead:
 			if (
