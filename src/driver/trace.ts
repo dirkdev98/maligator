@@ -1,5 +1,6 @@
 import { ProgramWork } from "../compiler/program-work.ts";
 import type { Store } from "../store/store.ts";
+import type { BatchInput } from "./family-batch.ts";
 import { FrontendTrace } from "./frontend-trace.ts";
 import type { BatchIdentity, FamilyReply, JobReply } from "./protocol.ts";
 
@@ -112,6 +113,7 @@ export interface JobSpan {
 }
 
 export interface FamilyBatchSpan extends BatchIdentity {
+	readonly stage: BatchInput["kind"];
 	readonly owner: number;
 	readonly participant: number;
 	readonly module: string;
@@ -385,19 +387,13 @@ export class Trace {
 		owner: number,
 		participant: number,
 		module: string,
-		input: {
-			readonly tasks: ReadonlyArray<{
-				readonly interface: { readonly declaration: string };
-			}>;
-			readonly operations: number;
-			readonly bytes: number;
-			readonly codecMs: number;
-		},
+		input: BatchInput,
 		costUs: number,
 		postMs: number,
 	): void {
 		const span: FamilyBatchSpan = {
 			...identity,
+			stage: input.kind,
 			owner,
 			participant,
 			module,
@@ -405,7 +401,11 @@ export class Trace {
 			postMs,
 			operations: input.operations,
 			declarations: [
-				...new Set(input.tasks.map(({ interface: { declaration } }) => declaration)),
+				...new Set(
+					input.kind === "compile"
+						? input.tasks.map(({ interface: { declaration } }) => declaration)
+						: input.families.map(({ source: { name } }) => name),
+				),
 			],
 			inputBytes: input.bytes,
 			codecMs: input.codecMs,
@@ -429,16 +429,21 @@ export class Trace {
 		span.codecMs += reply.codecMs;
 		span.families = reply.families;
 		span.outputBytes = reply.output?.bytes;
-		this.#participantFamilies(span.participant).remote += reply.families;
+		if (span.stage === "compile")
+			this.#participantFamilies(span.participant).remote += reply.families;
 	}
 
 	noteFamilyOwner(
 		participant: number,
 		lowerings: number,
 		owner: JobReply["familyOwner"],
+		borrowsEmission: boolean,
 	): void {
 		const row = this.#participantFamilies(participant);
-		row.local += Math.max(0, lowerings - (owner?.remoteFamilies ?? 0));
+		row.local += Math.max(
+			0,
+			lowerings - (borrowsEmission ? 0 : (owner?.remoteFamilies ?? 0)),
+		);
 		row.waitedMs += owner?.waitedMs ?? 0;
 	}
 

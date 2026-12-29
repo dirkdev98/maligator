@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import type { AnalyzeOptions } from "../../src/compiler/analyzed-module.ts";
 import { CompileError } from "../../src/compiler/diagnostics.ts";
+import { familyInputs } from "../../src/compiler/facts.ts";
 import { BuildSession, build as buildImage } from "../../src/driver/build.ts";
 import type { BuildOptions } from "../../src/driver/build.ts";
 import { FamilyBatchClient, runFamilyAssignment } from "../../src/driver/family-batch.ts";
@@ -25,7 +26,7 @@ import {
 	FAMILY_SLOTS,
 	FIRST_FAMILY_SLOT,
 } from "../../src/driver/protocol.ts";
-import type { CompileRequest } from "../../src/driver/protocol.ts";
+import type { CompileRequest, OutputRequest } from "../../src/driver/protocol.ts";
 import { Trace } from "../../src/driver/trace.ts";
 import { sha256 } from "../../src/store/store.ts";
 
@@ -461,10 +462,10 @@ function storeIn(root: string, name = "store"): string {
 	return directory;
 }
 
-function splitDeclaration(count = 64): string {
+function splitDeclaration(count = 64, steps = 28): string {
 	const arms = Array.from({ length: count }, (_, family) => {
 		const branches = Array.from(
-			{ length: 28 },
+			{ length: steps },
 			(_, step) =>
 				`if (x & ${step + 1}) x += salt + ${family + step}; else x ^= ${family - step};`,
 		).join("\n");
@@ -576,6 +577,66 @@ test("a declaration lowered on several participants emits the same records as al
 			expect(worked.some(({ participant, owner }) => participant !== owner)).toBe(true);
 			expect(result).toEqual(expected);
 		}
+	} finally {
+		clean(root);
+	}
+}, 60_000);
+
+test("idle participants emit native families from a module on another worker", async () => {
+	const source = splitDeclaration(512, 8);
+	const root = project();
+	const output: OutputRequest = {
+		kind: "native",
+		target: { arch: "arm64", format: "elf" },
+	};
+	try {
+		async function run(helpers: number) {
+			const scheduler = new Scheduler({
+				storeRoot: storeIn(root, `native-${helpers}`),
+				policy: { helpers, coordinatorCompiles: true, spawn: "eager" },
+				familyBatchUs: FAMILY_BATCH_US,
+			});
+			try {
+				await warmFamilyHelpers(scheduler, helpers);
+				const trace = new Trace();
+				scheduler.begin(trace);
+				const compile = familyRequest(scheduler, source);
+				const owner = helpers === 0 ? 0 : 1;
+				const {
+					reply: { outline },
+				} = await scheduler.run({ ...compile, output, want: [] }, { owner, costUs: 1 });
+				const facts = Object.fromEntries(
+					outline!.families.map((summary) => [
+						summary.name,
+						familyInputs(outline!, summary, false)!.inputs,
+					]),
+				);
+				const { reply } = await scheduler.run(
+					{
+						type: "emit",
+						job: scheduler.nextJob(),
+						moduleId: compile.moduleId,
+						digest: compile.digest,
+						output,
+						facts,
+					},
+					{ owner, costUs: splitCost(source) },
+				);
+				return { segment: reply.segment?.digest, batches: trace.familyBatches };
+			} finally {
+				await scheduler.close();
+			}
+		}
+
+		const solo = await run(0);
+		const parallel = await run(4);
+		expect(solo.segment).toBeDefined();
+		expect(parallel.segment).toBe(solo.segment);
+		expect(
+			parallel.batches.some(
+				({ stage, outcome }) => stage === "emit" && outcome === "returned",
+			),
+		).toBe(true);
 	} finally {
 		clean(root);
 	}

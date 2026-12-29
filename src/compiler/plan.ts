@@ -9,8 +9,9 @@ import type { SourceOrigin } from "./abi.ts";
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import type { InPlaceReason } from "./analysis.ts";
 import type { AnalyzedModule, ModuleOutline } from "./analyzed-module.ts";
-import type { CallSites, ResultFact } from "./calls.ts";
+import type { CallSites, FamilyCalls, ResultFact } from "./calls.ts";
 import { growthLeft, GUARDED_READ_BYTES } from "./code-size.ts";
+import type { Growth } from "./code-size.ts";
 import {
 	chooseCopies,
 	copiedRecords,
@@ -119,6 +120,86 @@ export function calledSymbol({ ir, callees }: FamilyPlan, index: number): string
 	return (callee.kind === "symbol" ? callee.entry?.symbol : undefined) ?? callees[index]!;
 }
 
+type Callbacks = ReadonlyArray<readonly [symbol: string, request: number]>;
+type Identity = Pick<ModuleOutline, "id" | "role">;
+
+interface FamilyPlanSource extends Identity {
+	readonly name: string;
+	readonly body: FamilyIr;
+	readonly sites: CallSites;
+	readonly entry: PrivateEntry | undefined;
+	readonly positions: PositionTable;
+	readonly revisits: number;
+	readonly growth: Growth;
+	readonly largestCopy: number;
+	readonly requests: FamilyCalls["requests"] | undefined;
+	readonly callbacks: () => Callbacks;
+	readonly growthWithLoop: () => Growth;
+}
+
+export type PackedFamilyPlanSource = Omit<
+	FamilyPlanSource,
+	"callbacks" | "growthWithLoop"
+> & {
+	readonly callbacks: Callbacks;
+	readonly growthWithLoop: Growth;
+};
+
+function planningSource(
+	module: AnalyzedModule,
+	name: string,
+	inputs: FamilyInputs,
+): FamilyPlanSource {
+	const { id, role } = module.outline;
+	const entry = module.entry(name);
+	const body = module.family(name);
+	const sites = module.callSites(name);
+	checkTargets(module.outline, inputs);
+	return {
+		id,
+		role,
+		name,
+		entry,
+		body,
+		sites,
+		positions: module.positions(name),
+		revisits: module.revisits(name),
+		growth: module.growth(name),
+		largestCopy: module.largestCopy,
+		requests: viewOf(module.outline).families.get(name)?.calls?.requests,
+		callbacks: () => callbackRequests(module.outline, name),
+		growthWithLoop: () => module.growthWithLoop(name),
+	};
+}
+
+/** Captures the family facts planning uses, with local call contracts checked by the owner. */
+export function packFamilyPlanSource(
+	module: AnalyzedModule,
+	name: string,
+	inputs: FamilyInputs,
+): PackedFamilyPlanSource {
+	const { callbacks, growthWithLoop, ...source } = planningSource(module, name, inputs);
+	return { ...source, callbacks: callbacks(), growthWithLoop: growthWithLoop() };
+}
+
+export function planPackedFamily(
+	{ callbacks, growthWithLoop, ...source }: PackedFamilyPlanSource,
+	inputs: FamilyInputs,
+	options: PlanOptions,
+): FamilyPlan {
+	const { body } = source;
+	return planPreparedFamily(
+		{
+			...source,
+			body: familyIr(body, body, body),
+			callbacks: () => callbacks,
+			growthWithLoop: () => growthWithLoop,
+		},
+		inputs,
+		options,
+	);
+}
+
 /**
  * Plans one family from its module's resident SSA and its explicit inputs. Nothing
  * else reaches the plan: constants are folded in from `inputs`, and callee symbols
@@ -128,16 +209,23 @@ export function planFamily(
 	module: AnalyzedModule,
 	name: string,
 	inputs: FamilyInputs,
-	{ profile, keepCalls = false, keepLoops = false }: PlanOptions = {},
+	options: PlanOptions = {},
 ): FamilyPlan {
-	const { id, role } = module.outline;
+	return planPreparedFamily(planningSource(module, name, inputs), inputs, options);
+}
+
+function planPreparedFamily(
+	source: FamilyPlanSource,
+	inputs: FamilyInputs,
+	{ profile, keepCalls = false, keepLoops = false }: PlanOptions,
+): FamilyPlan {
+	const { id, role, name, entry } = source;
 	const lap = stageTimer(profile);
 	const symbol = familySymbol(id, role, name);
-	const entry = module.entry(name);
 	const { body, sites } =
 		entry?.takes === undefined
-			? { body: module.family(name), sites: module.callSites(name) }
-			: withTakenRecords(module.family(name), entry.takes, module.callSites(name));
+			? source
+			: withTakenRecords(source.body, entry.takes, source.sites);
 	const symbolOf = (callee: FamilyIr["callees"][number]): string => {
 		if (callee.kind === "local") return familySymbol(id, role, callee.family);
 		if (callee.kind === "symbol") return callee.symbol;
@@ -145,8 +233,7 @@ export function planFamily(
 		if (!input) throw new Error(`${id}#${name}: no input for call of ${callee.imported}`);
 		return input.symbol;
 	};
-	checkTargets(module.outline, inputs);
-	const revisits = new OptionalRevisits(module.revisits(name));
+	const revisits = new OptionalRevisits(source.revisits);
 	const copies = keepCalls
 		? new Map()
 		: chooseCopies(
@@ -156,18 +243,23 @@ export function planFamily(
 				{
 					// A copy doesn't use the function that a certain call loads.
 					isGuarded: (target, at) =>
-						target.certain !== true && isGuarded(module, body, inputs, target, at),
+						target.certain !== true && isGuarded(source, body, inputs, target, at),
 					calleeOf: (index) => symbolOf(body.callees[index]!),
-					callbacks: () => passedCallbacks(module, name, sites),
-					largest: module.largestCopy,
-					growth: module.growth(name),
+					callbacks: () =>
+						source
+							.callbacks()
+							.flatMap(([symbol, request]) =>
+								sites[request]!.map((at) => [symbol, at] as const),
+							),
+					largest: source.largestCopy,
+					growth: source.growth,
 				},
 				revisits,
 			);
 	const returned =
 		entry !== undefined && entry.fields.length > 0 ? entry.fields : undefined;
 	const { copied: bodies, passed } = copiedRecords(body, copies);
-	const calls = separateCalls(module, name, inputs, body, sites, copies, bodies);
+	const calls = separateCalls(source.requests, inputs, body, sites, copies, bodies);
 	const taking = takingCalls(body, sites, inputs, copies, calls);
 	for (const [call, takes] of taking)
 		for (const { parameter } of takes)
@@ -182,7 +274,7 @@ export function planFamily(
 			? body
 			: familyIr({ ...body, signature: entry.signature }, body, body);
 	const { linked, reason, changed } = linkTargets(
-		module,
+		source,
 		analyzed,
 		sites,
 		inputs,
@@ -227,8 +319,7 @@ export function planFamily(
 		lap("verify");
 	}
 	const together = ir;
-	const growth =
-		hasLoop(ir) && !hasLoop(body) ? module.growthWithLoop(name) : module.growth(name);
+	const growth = hasLoop(ir) && !hasLoop(body) ? source.growthWithLoop() : source.growth;
 	if (!keepLoops) {
 		const left = growthLeft(growth, [[linked, called]]);
 		ir = versionLoops(guessNumbers(ir, left), left);
@@ -262,11 +353,8 @@ export function planFamily(
 		callees: ir.callees.map(symbolOf),
 		numbers: inputs.numbers,
 		...(entry === undefined ? {} : { returns: resultsOf(entry) }),
-		positions: withCopiedPositions(
-			shownNames(module.positions(name), module.family(name), ir),
-			copied,
-		),
-		sourceOffset: (position) => sourcePosition(position, copied, module.positions(name)),
+		positions: withCopiedPositions(shownNames(source.positions, source.body, ir), copied),
+		sourceOffset: (position) => sourcePosition(position, copied, source.positions),
 		guards: () => {
 			const left = growthLeft(growth, [
 				[linked, called],
@@ -435,8 +523,7 @@ function isWorthGuessing({ kinds, fields }: ResultFact, operations: number): boo
 
 /** The calls a private entry answers, each with the fields that entry returns. */
 function separateCalls(
-	{ outline }: AnalyzedModule,
-	name: string,
+	requests: FamilyPlanSource["requests"],
 	{ targets }: FamilyInputs,
 	ir: FamilyIr,
 	sites: CallSites,
@@ -444,7 +531,6 @@ function separateCalls(
 	copied: ReadonlyMap<number, RecordUse>,
 ): SplitResults {
 	const calls = new Map<number, SplitResult>();
-	const { requests } = viewOf(outline).families.get(name)?.calls ?? {};
 	for (const { request, entry } of targets ?? [])
 		if (entry !== undefined && entry.fields.length > 0) {
 			const { hands, whole } = requests?.[request]?.consumes ?? {};
@@ -487,12 +573,8 @@ function takingCalls(
 	return calls;
 }
 
-/** The functions of its module that a family passes to builtins, by the call that does. */
-function passedCallbacks(
-	{ outline }: AnalyzedModule,
-	name: string,
-	sites: CallSites,
-): Array<readonly [symbol: string, at: number]> {
+/** The local function resolved for each callback request that can name one. */
+function callbackRequests(outline: ModuleOutline, name: string): Callbacks {
 	const { calls } = viewOf(outline).families.get(name)!;
 	const calleeOf = calleesWithin(outline);
 	const first = calls?.requests?.length ?? 0;
@@ -500,9 +582,7 @@ function passedCallbacks(
 		const family = calleeOf(request);
 		return family === undefined
 			? []
-			: sites[first + index]!.map(
-					(at) => [familySymbol(outline.id, outline.role, family), at] as const,
-				);
+			: [[familySymbol(outline.id, outline.role, family), first + index] as const];
 	});
 }
 
@@ -511,7 +591,7 @@ function passedCallbacks(
  * only be the target when it is that function by name, or an import that is linked.
  */
 function isGuarded(
-	{ outline: { id, role } }: AnalyzedModule,
+	{ id, role }: Identity,
 	ir: FamilyIr,
 	{ calls }: FamilyInputs,
 	target: ResolvedCall,
@@ -543,7 +623,7 @@ const constantNamed = byName(
  * guard fails.
  */
 function linkTargets(
-	module: AnalyzedModule,
+	module: Identity,
 	ir: FamilyIr,
 	sites: CallSites,
 	inputs: FamilyInputs,

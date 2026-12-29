@@ -1,4 +1,11 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { emitNativePlan } from "../compiler/compile.ts";
+import type {
+	EmittedFamily,
+	NativeFamilySource,
+	TargetOptions,
+} from "../compiler/compile.ts";
+import type { FamilyInputs } from "../compiler/facts.ts";
 import { tryCompileFamily } from "../compiler/frontend/family-store.ts";
 import type {
 	CompiledFamily,
@@ -13,6 +20,8 @@ import { NameTable } from "../compiler/frontend/names.ts";
 import { Rejection } from "../compiler/frontend/rejection.ts";
 import { familyIr } from "../compiler/ir.ts";
 import type { LimitsProfile } from "../compiler/limits.ts";
+import { checkEntries, planPackedFamily } from "../compiler/plan.ts";
+import type { PackedFamilyPlanSource } from "../compiler/plan.ts";
 import { VerificationError } from "../compiler/verify-ssa.ts";
 import {
 	claimJob,
@@ -40,7 +49,8 @@ interface BatchTask extends Omit<FamilyInput, "written" | "fields"> {
 	readonly optimize: boolean;
 }
 
-export interface BatchInput {
+interface CompileInput {
+	readonly kind: "compile";
 	readonly tasks: ReadonlyArray<BatchTask>;
 	readonly buffers: ReadonlyArray<ArrayBuffer>;
 	readonly written: ReadonlyArray<WrittenFunction>;
@@ -50,6 +60,24 @@ export interface BatchInput {
 	readonly operations: number;
 	readonly codecMs: number;
 }
+
+export interface Emission {
+	readonly packed: PackedFamilyPlanSource;
+	readonly inputs: FamilyInputs;
+	readonly source: NativeFamilySource;
+}
+
+interface EmitInput {
+	readonly kind: "emit";
+	readonly families: ReadonlyArray<Emission>;
+	readonly target: TargetOptions;
+	readonly buffers: ReadonlyArray<ArrayBuffer>;
+	readonly bytes: number;
+	readonly operations: number;
+	readonly codecMs: number;
+}
+
+export type BatchInput = CompileInput | EmitInput;
 
 type WireOutcome =
 	| Exclude<FamilyOutcome, Error>
@@ -62,7 +90,7 @@ type WireOutcome =
 	| { readonly verification: Pick<VerificationError, "subject" | "rule"> };
 
 export interface BatchOutput {
-	readonly results: ReadonlyArray<WireOutcome>;
+	readonly results: ReadonlyArray<WireOutcome | EmittedFamily>;
 	readonly buffers: ReadonlyArray<ArrayBuffer>;
 	readonly bytes: number;
 }
@@ -102,12 +130,75 @@ function measure(root: unknown): number {
 	return bytes;
 }
 
+export function emitPreparedFamily(
+	{ packed, inputs, source }: Emission,
+	target: TargetOptions,
+): EmittedFamily {
+	const plan = planPackedFamily(packed, inputs, { keepCalls: target.realms === true });
+	checkEntries(plan);
+	return emitNativePlan(plan, source, target);
+}
+
+function detachEmissionBodies(families: ReadonlyArray<Emission>): {
+	readonly families: ReadonlyArray<Emission>;
+	readonly buffers: ReadonlyArray<ArrayBuffer>;
+} {
+	const buffers: Array<ArrayBuffer> = [];
+	const detached = new Map<Emission["packed"]["body"], Emission["packed"]["body"]>();
+	const copies = families.map(({ packed, ...family }) => {
+		const body = packed.body;
+		let copy = detached.get(body);
+		if (copy === undefined) {
+			const integers = [
+				body.a,
+				body.b,
+				body.c,
+				body.position,
+				body.blockStart,
+				body.operands,
+				body.census,
+			];
+			const bytes =
+				body.constants.byteLength +
+				integers.reduce((sum, column) => sum + column.byteLength, 0);
+			const buffer = new ArrayBuffer(bytes + body.op.byteLength);
+			const constants = new Float64Array(buffer, 0, body.constants.length);
+			constants.set(body.constants);
+			let at = constants.byteLength;
+			function integer(column: Int32Array): Int32Array {
+				const view = new Int32Array(buffer, at, column.length);
+				view.set(column);
+				at += view.byteLength;
+				return view;
+			}
+			const op = new Uint8Array(buffer, bytes, body.op.length);
+			op.set(body.op);
+			copy = {
+				...body,
+				a: integer(body.a),
+				b: integer(body.b),
+				c: integer(body.c),
+				position: integer(body.position),
+				blockStart: integer(body.blockStart),
+				operands: integer(body.operands),
+				census: integer(body.census),
+				constants,
+				op,
+			};
+			buffers.push(buffer);
+			detached.set(body, copy);
+		}
+		return { ...family, packed: { ...packed, body: copy } };
+	});
+	return { families: copies, buffers };
+}
+
 function encodeInput(
 	tasks: ReadonlyArray<FamilyTask>,
 	context: ModuleContext,
 	names: NameTable,
 	limits: LimitsProfile,
-): BatchInput | undefined {
+): CompileInput | undefined {
 	const started = performance.now();
 	const indexes = new Map<FunctionHir, number>();
 	const functions: Array<FunctionHir> = [];
@@ -148,6 +239,7 @@ function encodeInput(
 	return bytes <= FAMILY_WIRE_LIMIT
 		? {
 				...input,
+				kind: "compile",
 				buffers: written.map(({ body }) => body.buffer as ArrayBuffer),
 				bytes,
 				codecMs: performance.now() - started,
@@ -233,54 +325,80 @@ function* assignmentSteps(
 		try {
 			if (delayMs !== undefined && delayMs > 0) Atomics.wait(claim, 0, 0, delayMs);
 			const decoding = performance.now();
-			// A temporary table is sufficient. Inputs intern here by spelling, and
-			// everything the owner takes back is already expressed in strings or SSA IDs.
-			const names = new NameTable(0);
-			const written = input.written.map(
-				(body): { body: FunctionHir["body"]; functions: ReadonlyArray<FunctionHir> } => ({
-					body: attach(body, names),
-					functions: [],
-				}),
-			);
-			for (const [at, { children }] of input.written.entries())
-				written[at]!.functions = children.map((index) => written[index]!);
-			codecMs += performance.now() - decoding;
-			const results: Array<WireOutcome> = [];
-			for (const { written: index, fields, optimize, ...rest } of input.tasks) {
-				if (cancelled()) break;
-				const result = tryCompileFamily(
-					{
-						...rest,
-						written: written[index]!,
-						fields: fields.map((field) => written[field]!),
-					},
-					input.context,
-					names,
-					input.limits,
-					undefined,
-					optimize,
-				);
-				families++;
-				if (result instanceof Rejection) {
-					const { kind, message, start, end, inTypes } = result;
-					results.push({ rejection: { kind, message, start, end, inTypes } });
-				} else if (result instanceof VerificationError) {
-					const { subject, rule } = result;
-					results.push({ verification: { subject, rule } });
-				} else results.push(result);
-				if (sliceMs !== undefined && performance.now() >= until) {
-					noteCpu();
-					yield;
-					enters = process.threadCpuUsage();
-					until = performance.now() + sliceMs;
+			if (input.kind === "emit") {
+				const results: Array<EmittedFamily> = [];
+				for (const family of input.families) {
+					if (cancelled()) break;
+					results.push(emitPreparedFamily(family, input.target));
+					families++;
+					if (sliceMs !== undefined && performance.now() >= until) {
+						noteCpu();
+						yield;
+						enters = process.threadCpuUsage();
+						until = performance.now() + sliceMs;
+					}
 				}
-			}
-			if (!cancelled() && results.length === input.tasks.length) {
-				const encoding = performance.now();
-				const bytes = measure(results);
-				if (bytes <= FAMILY_WIRE_LIMIT)
-					output = { results, bytes, buffers: outputTransfers(results) };
-				codecMs += performance.now() - encoding;
+				if (!cancelled() && results.length === input.families.length) {
+					const bytes = measure(results);
+					if (bytes <= FAMILY_WIRE_LIMIT)
+						output = {
+							results,
+							bytes,
+							buffers: results.map(({ object }) => object.buffer as ArrayBuffer),
+						};
+				}
+			} else {
+				// A temporary table is sufficient. Inputs intern here by spelling, and
+				// everything the owner takes back is already expressed in strings or SSA IDs.
+				const names = new NameTable(0);
+				const written = input.written.map(
+					(
+						body,
+					): { body: FunctionHir["body"]; functions: ReadonlyArray<FunctionHir> } => ({
+						body: attach(body, names),
+						functions: [],
+					}),
+				);
+				for (const [at, { children }] of input.written.entries())
+					written[at]!.functions = children.map((index) => written[index]!);
+				codecMs += performance.now() - decoding;
+				const results: Array<WireOutcome> = [];
+				for (const { written: index, fields, optimize, ...rest } of input.tasks) {
+					if (cancelled()) break;
+					const result = tryCompileFamily(
+						{
+							...rest,
+							written: written[index]!,
+							fields: fields.map((field) => written[field]!),
+						},
+						input.context,
+						names,
+						input.limits,
+						undefined,
+						optimize,
+					);
+					families++;
+					if (result instanceof Rejection) {
+						const { kind, message, start, end, inTypes } = result;
+						results.push({ rejection: { kind, message, start, end, inTypes } });
+					} else if (result instanceof VerificationError) {
+						const { subject, rule } = result;
+						results.push({ verification: { subject, rule } });
+					} else results.push(result);
+					if (sliceMs !== undefined && performance.now() >= until) {
+						noteCpu();
+						yield;
+						enters = process.threadCpuUsage();
+						until = performance.now() + sliceMs;
+					}
+				}
+				if (!cancelled() && results.length === input.tasks.length) {
+					const encoding = performance.now();
+					const bytes = measure(results);
+					if (bytes <= FAMILY_WIRE_LIMIT)
+						output = { results, bytes, buffers: outputTransfers(results) };
+					codecMs += performance.now() - encoding;
+				}
 			}
 		} catch {
 			// Infrastructure failures replay on the owner, which can still report
@@ -321,7 +439,7 @@ interface OfferedBatch {
 	readonly slot: number;
 	cancelled?: true;
 	readonly count: number;
-	readonly resolve: (value: ReadonlyArray<FamilyOutcome> | undefined) => void;
+	readonly resolve: (value: BatchOutput["results"] | undefined) => void;
 }
 
 /** The owner keeps the inputs until an accepted reply replaces them. */
@@ -379,6 +497,70 @@ export class FamilyBatchClient implements FamilyBatches {
 		limits: LimitsProfile,
 		costUs: number,
 	) {
+		const ticket = this.#offer(
+			() => encodeInput(tasks, context, names, limits),
+			tasks.length,
+			costUs,
+		);
+		if (ticket === undefined) return undefined;
+		return {
+			takeBack: ticket.takeBack,
+			result: ticket.result.then((results) =>
+				results?.map((result): FamilyOutcome => {
+					if ("rejection" in result) {
+						const { kind, message, start, end, inTypes } = result.rejection;
+						return new Rejection(kind, message, start, end, inTypes);
+					}
+					if ("verification" in result) {
+						const { subject, rule } = result.verification;
+						return new VerificationError(subject, rule);
+					}
+					if ("object" in result)
+						throw new Error("received a native object during family lowering");
+					return received(result);
+				}),
+			),
+		};
+	}
+
+	offerEmission(
+		families: ReadonlyArray<Emission>,
+		target: TargetOptions,
+		operations: number,
+		costUs: number,
+	) {
+		const ticket = this.#offer(
+			() => {
+				const started = performance.now();
+				const data = { families, target, operations };
+				const bytes = measure(data);
+				// A plan can share storage with the resident module, which the owner
+				// still needs if the offer is declined.
+				return bytes <= FAMILY_WIRE_LIMIT
+					? {
+							...data,
+							...detachEmissionBodies(families),
+							kind: "emit",
+							bytes,
+							codecMs: performance.now() - started,
+						}
+					: undefined;
+			},
+			families.length,
+			costUs,
+		);
+		if (ticket === undefined) return undefined;
+		return {
+			takeBack: ticket.takeBack,
+			result: ticket.result.then((results) =>
+				results?.every((result): result is EmittedFamily => "object" in result)
+					? results
+					: undefined,
+			),
+		};
+	}
+
+	#offer(encode: () => BatchInput | undefined, count: number, costUs: number) {
 		this.check();
 		const slots = this.#slots;
 		const { job } = this.#identity;
@@ -391,15 +573,15 @@ export class FamilyBatchClient implements FamilyBatches {
 		if (slot === slots.length) return undefined;
 		let posted = false;
 		try {
-			const input = encodeInput(tasks, context, names, limits);
+			const input = encode();
 			if (input === undefined) return undefined;
 			const claim = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
 			Atomics.store(claim, 0, familyOffer.batch);
 			let resolve!: OfferedBatch["resolve"];
-			const result = new Promise<ReadonlyArray<FamilyOutcome> | undefined>((done) => {
+			const result = new Promise<BatchOutput["results"] | undefined>((done) => {
 				resolve = done;
 			});
-			this.#pending.set(familyOffer.batch, { claim, slot, count: tasks.length, resolve });
+			this.#pending.set(familyOffer.batch, { claim, slot, count, resolve });
 			posted = this.#post({ familyOffer, slot, claim, input, costUs });
 			if (!posted) {
 				this.#pending.delete(familyOffer.batch);
@@ -449,19 +631,7 @@ export class FamilyBatchClient implements FamilyBatches {
 			return;
 		}
 		this.#remoteFamilies += results.length;
-		pending.resolve(
-			results.map((result): FamilyOutcome => {
-				if ("rejection" in result) {
-					const { kind, message, start, end, inTypes } = result.rejection;
-					return new Rejection(kind, message, start, end, inTypes);
-				}
-				if ("verification" in result) {
-					const { subject, rule } = result.verification;
-					return new VerificationError(subject, rule);
-				}
-				return received(result);
-			}),
-		);
+		pending.resolve(results);
 	}
 
 	waited(ms: number): void {

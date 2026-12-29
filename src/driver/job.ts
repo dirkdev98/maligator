@@ -8,7 +8,8 @@ import {
 	detectCommonJSExports,
 	isCommonJSNamedExport,
 } from "../compiler/commonjs-exports.ts";
-import { emitFamily } from "../compiler/compile.ts";
+import { emitFamily, nativeFamilySource } from "../compiler/compile.ts";
+import type { EmittedFamily, TargetOptions } from "../compiler/compile.ts";
 import { isCompileError } from "../compiler/diagnostics.ts";
 import { EntryContradiction } from "../compiler/entries.ts";
 import { familyInputs } from "../compiler/facts.ts";
@@ -20,6 +21,7 @@ import { NameTable } from "../compiler/frontend/names.ts";
 import type { ParsedProgram, ParseOptions } from "../compiler/frontend/parser.ts";
 import { Rejection } from "../compiler/frontend/rejection.ts";
 import { familySymbol } from "../compiler/graph.ts";
+import { packFamilyPlanSource } from "../compiler/plan.ts";
 import { emitPortableFamily } from "../compiler/portable.ts";
 import { stageTimer } from "../compiler/profile.ts";
 import { ANY } from "../compiler/value-types.ts";
@@ -27,6 +29,7 @@ import { VerificationError } from "../compiler/verify-ssa.ts";
 import { DiskFullError } from "../disk-full.ts";
 import type { StagedSegments } from "../store/store.ts";
 import { sha256, Store } from "../store/store.ts";
+import type { Emission, FamilyBatchClient } from "./family-batch.ts";
 import { SourceProfile } from "./frontend-trace.ts";
 import { inputsDigest, keepsCalls, nodeSurfacePlatform } from "./protocol.ts";
 import type {
@@ -129,14 +132,14 @@ export class JobHandler {
 	/** Runs one job that lends families through `batches`, yielding to the event loop meanwhile. */
 	handleShared(
 		request: JobRequest,
-		batches: FamilyBatches,
+		batches: FamilyBatchClient,
 	): JobReply | Promise<JobReply> {
 		return this.#run(request, batches);
 	}
 
 	#run(request: JobRequest): JobReply;
-	#run(request: JobRequest, batches: FamilyBatches): JobReply | Promise<JobReply>;
-	#run(request: JobRequest, batches?: FamilyBatches): JobReply | Promise<JobReply> {
+	#run(request: JobRequest, batches: FamilyBatchClient): JobReply | Promise<JobReply>;
+	#run(request: JobRequest, batches?: FamilyBatchClient): JobReply | Promise<JobReply> {
 		this.stopSaving();
 		const key = `${request.moduleId}@${request.digest}`;
 		const module = this.#resident.get(key);
@@ -175,7 +178,7 @@ export class JobHandler {
 		module: AnalyzedModule | undefined,
 		parked: Parked | undefined,
 		frontend: SourceProfile | undefined,
-		batches: FamilyBatches | undefined,
+		batches: FamilyBatchClient | undefined,
 	): JobReply | Promise<JobReply> {
 		const stats: JobStats = {
 			bodyOpens: 0,
@@ -307,7 +310,25 @@ export class JobHandler {
 					stats,
 				};
 			};
-			if (batches !== undefined) return emitInSlices(batches);
+			if (
+				batches !== undefined &&
+				request.type === "emit" &&
+				request.output.kind === "native" &&
+				batches.room() >= 4 &&
+				this.#fault === undefined
+			)
+				return this.#emitNativeInSlices(
+					module,
+					request.output.target,
+					request.facts,
+					batches,
+					stats,
+				).then((emitted) => {
+					for (const family of emitted) families.push(family);
+					return finish();
+				});
+			if (batches !== undefined && request.type === "compile")
+				return emitInSlices(batches);
 			for (const family of wanted) emitOne(family);
 			return finish();
 
@@ -358,6 +379,104 @@ export class JobHandler {
 		}
 		if (!module) throw new Error(`${key} is not resident on thread ${this.#threadId}`);
 		return emit(module);
+	}
+
+	/** Keeps a bounded queue of batches and writes the results in segment order. */
+	async #emitNativeInSlices(
+		module: AnalyzedModule,
+		target: TargetOptions,
+		facts: Readonly<Record<string, FamilyInputs>>,
+		batches: FamilyBatchClient,
+		stats: JobStats,
+	): Promise<Array<{ output: UnplacedOutput; object: Uint8Array }>> {
+		type Product = ReturnType<typeof nativeObject>;
+		const threadId = this.#threadId;
+		const ordered = module.outline.families.filter(({ name }) =>
+			Object.hasOwn(facts, name),
+		);
+		const results: Array<Product> = [];
+		type Waiting = {
+			readonly ticket: NonNullable<ReturnType<FamilyBatchClient["offerEmission"]>>;
+			readonly finish: (remote: ReadonlyArray<EmittedFamily> | undefined) => void;
+			received: { readonly remote: ReadonlyArray<EmittedFamily> | undefined } | undefined;
+		};
+		let pending: Array<Waiting> = [];
+		let at = 0;
+		const operationUs = 10;
+		const minimumUs = 2 * batches.minimumUs;
+		const maximumFamilies = 48;
+		while (at < ordered.length) {
+			batches.check();
+			if (pending.some(({ received }) => received !== undefined)) {
+				pending = pending.filter((waiting) => {
+					if (waiting.received === undefined) return true;
+					waiting.finish(waiting.received.remote);
+					return false;
+				});
+			}
+			if (pending.length < 6 && batches.room() > 0) {
+				const first = at;
+				const planned: Array<Emission> = [];
+				let operations = 0;
+				while (
+					at < ordered.length &&
+					operations * operationUs < minimumUs &&
+					planned.length < maximumFamilies
+				) {
+					const { name } = ordered[at++]!;
+					const inputs = facts[name]!;
+					const packed = packFamilyPlanSource(module, name, inputs);
+					planned.push({
+						packed,
+						inputs,
+						source: nativeFamilySource(module, name, inputs),
+					});
+					operations += packed.body.length;
+				}
+				const finish = (remote: ReadonlyArray<EmittedFamily> | undefined) => {
+					for (const [index, { source, inputs }] of planned.entries()) {
+						const family = remote?.[index];
+						save(
+							family?.name === source.name
+								? family
+								: emitFamily(module, source.name, inputs, target),
+							first + index,
+						);
+					}
+				};
+				const ticket =
+					operations * operationUs >= minimumUs || planned.length === maximumFamilies
+						? batches.offerEmission(planned, target, operations, operations * operationUs)
+						: undefined;
+				if (ticket === undefined) finish(undefined);
+				else {
+					const waiting: Waiting = { ticket, finish, received: undefined };
+					pending.push(waiting);
+					void ticket.result.then((remote) => (waiting.received = { remote }));
+				}
+			} else if (pending.length > 0) {
+				// The owner emits nothing itself while others do: packing keeps them all busy.
+				await Promise.race(pending.map(({ ticket }) => ticket.result));
+			} else {
+				const { name } = ordered[at]!;
+				save(emitFamily(module, name, facts[name]!, target), at);
+				at++;
+			}
+			await batches.pause();
+		}
+		for (const { ticket, finish } of pending) {
+			const started = performance.now();
+			const remote = ticket.takeBack() ? undefined : await ticket.result;
+			batches.waited(performance.now() - started);
+			batches.check();
+			finish(remote);
+		}
+		return results;
+
+		function save(family: EmittedFamily, position: number): void {
+			results[position] = nativeObject(family, facts[family.name]!, threadId);
+			stats.emissions++;
+		}
 	}
 
 	#failure(request: JobRequest, error: unknown): JobReply {
@@ -671,25 +790,34 @@ export class JobHandler {
 		}
 		const family = emitFamily(module, name, inputs, output.target);
 		stats.emissions++;
-		return {
-			output: {
-				kind: "native",
-				name,
-				symbol: family.symbol,
-				objectSize: family.object.length,
-				origin: family.origin,
-				text: sha256(family.text),
-				textSize: family.text.length,
-				...(family.patch === undefined ? {} : { patch: family.patch }),
-				relocations: family.relocations,
-				defines: family.defines,
-				references: family.references,
-				inputs: digest,
-				worker: this.#threadId,
-			},
-			object: family.object,
-		};
+		return nativeObject(family, inputs, this.#threadId, digest);
 	}
+}
+
+function nativeObject(
+	family: EmittedFamily,
+	inputs: FamilyInputs,
+	threadId: number,
+	digest = inputsDigest(inputs),
+): { output: UnplacedOutput; object: Uint8Array } {
+	return {
+		output: {
+			kind: "native",
+			name: family.name,
+			symbol: family.symbol,
+			objectSize: family.object.length,
+			origin: family.origin,
+			text: sha256(family.text),
+			textSize: family.text.length,
+			...(family.patch === undefined ? {} : { patch: family.patch }),
+			relocations: family.relocations,
+			defines: family.defines,
+			references: family.references,
+			inputs: digest,
+			worker: threadId,
+		},
+		object: family.object,
+	};
 }
 
 /**

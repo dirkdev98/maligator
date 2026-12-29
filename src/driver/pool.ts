@@ -1252,13 +1252,15 @@ export class Scheduler {
 		}
 	}
 
-	/** Whether a job may lend families, which only one that places its module has. */
+	/** Whether a job has enough work to lend some of its families. */
 	#shareFamilies({ request, placement }: PendingJob): boolean {
 		return (
 			this.#options.policy.helpers > 0 &&
-			request.type === "compile" &&
-			request.graphFacts !== undefined &&
-			this.#isSplittable(placement.costUs)
+			this.#isSplittable(placement.costUs) &&
+			((request.type === "compile" && request.graphFacts !== undefined) ||
+				(request.type === "emit" &&
+					request.output.kind === "native" &&
+					Object.keys(request.facts).length >= 512))
 		);
 	}
 
@@ -1655,6 +1657,7 @@ export class Scheduler {
 			participant,
 			reply.ok ? reply.stats.lowerings : 0,
 			reply.familyOwner,
+			job.request.type === "emit",
 		);
 		if (reply.ok) {
 			span.analyzeMs = reply.stats.analyzeMs;

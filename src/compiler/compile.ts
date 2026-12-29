@@ -1,3 +1,4 @@
+import type { SourceOrigin } from "./abi.ts";
 import { DefinitionField, definitionSymbol } from "./abi.ts";
 import type { AnalyzedModule } from "./analyzed-module.ts";
 import { narrowArm64 } from "./arm64/narrow.ts";
@@ -119,8 +120,55 @@ export function emitFamily(
 		keepCalls: target.realms === true,
 	});
 	checkEntries(plan);
-	const { ir, symbol, callees, positions } = plan;
+	try {
+		return emitNativePlan(
+			plan,
+			nativeFamilySource(module, name, inputs),
+			target,
+			profile,
+		);
+	} catch (error) {
+		if (error instanceof CodegenLimit)
+			throw sourceDiagnostic(module, plan.sourceOffset(error.position), error.message);
+		throw error;
+	}
+}
+
+export interface NativeFamilySource {
+	readonly id: string;
+	readonly role: AnalyzedModule["outline"]["role"];
+	readonly name: string;
+	readonly origin: SourceOrigin;
+	readonly moduleCells: number;
+	readonly moduleRecords?: number;
+	readonly workerAliases: FamilyInputs["workerAliases"];
+}
+
+export function nativeFamilySource(
+	module: AnalyzedModule,
+	name: string,
+	inputs: FamilyInputs,
+): NativeFamilySource {
 	const { id, role } = module.outline;
+	return {
+		id,
+		role,
+		name,
+		origin: module.origin(name),
+		moduleCells: name === MODULE_BODY ? (module.outline.moduleCells ?? 0) : 0,
+		...(inputs.moduleGraph ? { moduleRecords: inputs.moduleGraph.length } : {}),
+		workerAliases: inputs.workerAliases,
+	};
+}
+
+export function emitNativePlan(
+	plan: FamilyPlan,
+	source: NativeFamilySource,
+	target: TargetOptions,
+	profile?: StageProfile,
+): EmittedFamily {
+	const { ir, symbol, callees, positions } = plan;
+	const { id, role, name } = source;
 
 	const emit = <Relocation>(format: Target<Relocation>): EmittedFamily => {
 		const lap = stageTimer(profile);
@@ -139,33 +187,26 @@ export function emitFamily(
 		};
 		const reported = referenceRow(definitionSymbol(plan.reported));
 		const calleeRows: Array<string | undefined> = [];
-		let machine;
-		try {
-			machine = generate(
-				ir,
-				{
-					row: definition,
-					reported,
-					positions,
-					callee: (index) => {
-						const called = calledSymbol(plan, index);
-						references.add(format.symbol(called));
-						return called;
-					},
-					definition: (index) => referenceRow(definitions[index]!),
-					calleeRow: (index) =>
-						(calleeRows[index] ??= referenceRow(definitionSymbol(callees[index]!))),
-					guards: plan.guards,
-					revisits: plan.revisits,
+		const machine = generate(
+			ir,
+			{
+				row: definition,
+				reported,
+				positions,
+				callee: (index) => {
+					const called = calledSymbol(plan, index);
+					references.add(format.symbol(called));
+					return called;
 				},
-				format,
-				target,
-			);
-		} catch (error) {
-			if (error instanceof CodegenLimit)
-				throw sourceDiagnostic(module, plan.sourceOffset(error.position), error.message);
-			throw error;
-		}
+				definition: (index) => referenceRow(definitions[index]!),
+				calleeRow: (index) =>
+					(calleeRows[index] ??= referenceRow(definitionSymbol(callees[index]!))),
+				guards: plan.guards,
+				revisits: plan.revisits,
+			},
+			format,
+			target,
+		);
 		const { copied, numbers } = rowTargets(plan, (target) => {
 			references.add(format.symbol(target));
 			return referenceRow(definitionSymbol(target));
@@ -177,14 +218,16 @@ export function emitFamily(
 		// Every family carries its definition row, which the pack turns into a runtime
 		// function before the program starts, to create its closures and name its frames.
 		const row = definitionRow(ir, {
-			origin: module.origin(name),
+			origin: source.origin,
 			positionCount: machine.positionCount,
 			positions: machine.codeSize,
 			copied: positions.copied,
-			moduleCells: name === MODULE_BODY ? (module.outline.moduleCells ?? 0) : 0,
-			...(inputs.moduleGraph ? { moduleRecords: inputs.moduleGraph.length } : {}),
+			moduleCells: source.moduleCells,
+			...(source.moduleRecords === undefined
+				? {}
+				: { moduleRecords: source.moduleRecords }),
 			role,
-			workerAliases: inputs.workerAliases,
+			workerAliases: source.workerAliases,
 			...(target.preciseRoots ? { preciseRoots: true } : {}),
 			siteCount: machine.siteCount,
 			keyCount: machine.keyCount,
