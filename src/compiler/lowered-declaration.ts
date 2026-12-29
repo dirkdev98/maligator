@@ -312,7 +312,7 @@ export function optimizeDeclaration(
 			unit,
 			family,
 			inputs,
-			placed?.get(name)?.placed,
+			inlined.has(name) ? undefined : placed?.get(name)?.placed,
 		);
 		positions.set(name, table);
 		lap?.("positions");
@@ -515,7 +515,7 @@ export function reconstructFamily(
 		unit,
 		family,
 		inputs,
-		body.placed,
+		reconstruction.inlined ? undefined : body.placed,
 	);
 	const copy = copyableBody(
 		ir,
@@ -614,22 +614,24 @@ function positionsOf(length: number): Int32Array {
 /**
  * The positions a family's code can report: where each operation that may throw
  * sits in its declaration. A position beyond what a table row holds is left out,
- * so the code reports none there.
+ * so the code reports none there. Without `placed`, so are those of the bodies placed in it:
+ * code that is gone reports nothing, and the functions they name may be gone as well.
  */
 function positionTable(
 	ir: FamilyIr,
 	unit: LoweredDeclaration,
 	{ initializers, names: spellings }: LoweredFamily,
 	{ id, role, lineStarts }: OptimizeDeclarationInputs,
-	placed: PlacedPositions = [],
+	placed?: PlacedPositions,
 ): PositionTable {
-	const offsets = positionsOf(ir.length + 1 + placed.length);
+	const offsets = positionsOf(ir.length + 1 + (placed?.length ?? 0));
 	let count = 0;
 	let isSorted = true;
 	const named: Array<Set<number> | undefined> = [];
 	if (ir.entry >= unit.start && ir.entry < unit.end) offsets[count++] = ir.entry;
 	for (let index = 0; index < ir.length; index++) {
 		const offset = ir.position[index]!;
+		if (placed === undefined && offset >= PLACED_POSITIONS) continue;
 		const source = offsetAt(offset, placed);
 		if (mayThrow(ir.op[index]!) && source >= unit.start && source < unit.end) {
 			if (count > 0 && offset < offsets[count - 1]!) isSorted = false;
@@ -638,7 +640,7 @@ function positionTable(
 		const kind = namedKind(ir, index);
 		if (kind !== undefined) (named[kind] ??= new Set()).add(offset);
 	}
-	if (placed.length > 0) {
+	if (placed !== undefined && placed.length > 0) {
 		// A trace goes on from a body to the call it took the place of, which is gone.
 		const listed = new Set(offsets.subarray(0, count));
 		for (const position of listed)
@@ -673,7 +675,7 @@ function positionTable(
 		const column = relativeColumn(unit.origin, line, offset - lineStart);
 		if (line > POSITION_LIMIT || column > POSITION_LIMIT) continue;
 		const body =
-			position < PLACED_POSITIONS ? undefined : placed[position - PLACED_POSITIONS]!;
+			position < PLACED_POSITIONS ? undefined : placed![position - PLACED_POSITIONS]!;
 		// A function that an initializer calls is a frame of its own.
 		const initializer =
 			body === undefined

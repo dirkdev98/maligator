@@ -1463,6 +1463,29 @@ export function joined() { return [ONE + NAME, table.a, get(), first, rest, LAST
 		);
 	});
 
+	test("a function that only runs inside others may call one that none of them needs", () => {
+		buildMatchingNode(
+			program(`function shelves(log) {
+  const note = (shelf, crate) => { log.push(crate in shelf ? crate : "new") }
+  const copy = (source, target) => {
+    const isNew = !target
+    for (const crate in source) {
+      if (isNew) log.push(crate)
+      else note(target, crate)
+    }
+  }
+  const clone = (source) => copy(source)
+  return (source) => { clone(source) }
+}
+const log = []
+shelves(log)({ lid: 1, label: 2 })
+console.log(log.join())
+`),
+			pack,
+			[[]],
+		);
+	});
+
 	test("an enum of TypeScript is the object that its function fills, and undefined until then", () => {
 		buildMatchingNode(
 			{
