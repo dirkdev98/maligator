@@ -893,6 +893,24 @@ try { console.log(stopLoop(n)) } catch (e) { console.log(e) }
 		);
 	});
 
+	test("a short finalizer coerces its operand once on fallthrough and on rethrow", () => {
+		buildMatchingNode(
+			program(`const mode = process.argv[2];
+const source = { get value() { if (mode === "normal") return 9; throw "body"; } };
+let reads = 0;
+const mask = { valueOf() { reads++; if (mode === "replace") throw "finalizer"; return 3; } };
+function compute(source, mask) {
+  let value = 5;
+  try { value = source.value; } finally { value ^= mask; }
+  return value;
+}
+try { console.log(compute(source, mask)); } catch (error) { console.log(error); }
+console.log(reads);`),
+			pack,
+			[["normal"], ["rethrow"], ["replace"]],
+		);
+	});
+
 	test("a handler sees each value as it was at the throw, also int32 and double loop values", () => {
 		buildMatchingNode(
 			program(`const n = Number(process.argv[2])

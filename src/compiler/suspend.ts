@@ -3,14 +3,14 @@ import {
 	isConstant,
 	definesValue,
 	FamilyFlag,
-	forEachValueOperand,
 	hasFamilyFlag,
 	Op,
 	Suspension,
 	toGraph,
 } from "./ir.ts";
-import type { FamilyIr, Graph } from "./ir.ts";
+import type { FamilyIr } from "./ir.ts";
 import { forEachLiveIn, liveness } from "./liveness.ts";
+import { readReaching } from "./reaching-values.ts";
 import { runtime } from "./runtime-operations.ts";
 import { UNTRACED } from "./value-types.ts";
 
@@ -208,7 +208,7 @@ export function lowerSuspensions(ir: FamilyIr): FamilyIr {
 	if (plans.length === 1)
 		graph.blocks[dispatch]!.push(operation(Op.Jump, entryPosition, resumeBlocks[0]));
 
-	const lowered = analysis.layOut(graph, repair(graph, definitions, fail));
+	const lowered = analysis.layOut(graph, readReaching(graph, definitions, fail));
 	analysis.replace(lowered).handOver();
 	return lowered;
 }
@@ -239,171 +239,3 @@ export function releasesReceiver(ir: FamilyIr): boolean {
 }
 
 const ASYNC_START = runtime("asyncStart");
-
-/**
- * Rewrites every read of a value that resume blocks define again to the definition
- * reaching it, after Braun et al.: a block with one predecessor reads what that
- * predecessor ends with, and a join gets a phi, which collapses when its inputs are
- * one value. Returns where each collapsed phi forwards to.
- */
-function repair(
-	graph: Graph,
-	definitions: ReadonlyMap<number, ReadonlyMap<number, number>>,
-	fail: (message: string) => never,
-): (value: number) => number {
-	const blockCount = graph.blocks.length;
-	const predecessors: Array<Array<{ readonly from: number; readonly slot: number }>> =
-		Array.from({ length: blockCount }, () => []);
-	for (let from = 0; from < blockCount; from++) {
-		const body = graph.blocks[from]!;
-		const last = body[body.length - 1]!;
-		const op = graph.op[last];
-		if (op === Op.Jump) predecessors[graph.a[last]!]!.push({ from, slot: 0 });
-		else if (op === Op.Branch || op === Op.Check) {
-			predecessors[graph.b[last]!]!.push({ from, slot: 0 });
-			predecessors[graph.c[last]!]!.push({ from, slot: 1 });
-		}
-	}
-	const home = new Int32Array(graph.op.length).fill(-1);
-	graph.blocks.forEach((body, block) => {
-		for (const index of body) home[index] = block;
-	});
-
-	const forward = new Map<number, number>();
-	// Joins in a row collapse into a chain of phis that each forward to the previous
-	// one, so every lookup repoints its path at the end of the chain. Without that,
-	// reads after N joins cost N steps each.
-	const find = (value: number): number => {
-		let root = value;
-		for (let next = forward.get(root); next !== undefined; next = forward.get(root))
-			root = next;
-		while (value !== root) {
-			const next = forward.get(value)!;
-			forward.set(value, root);
-			value = next;
-		}
-		return root;
-	};
-	/** The new phis, by the block that holds each. */
-	const phis = new Map<number, number>();
-	const entering = new Map<number, Map<number, number>>();
-	const newPhi = (value: number, block: number): number => {
-		graph.op.push(Op.Phi);
-		graph.a.push(0);
-		graph.b.push(0);
-		graph.c.push(0);
-		graph.position.push(graph.position[value] ?? 0);
-		const phi = graph.op.length - 1;
-		const body = graph.blocks[block]!;
-		let at = 0;
-		while (at < body.length && graph.op[body[at]!] === Op.Phi) at++;
-		body.splice(at, 0, phi);
-		phis.set(phi, block);
-		graph.phiInputs.set(phi, []);
-		return phi;
-	};
-	// The blocks a walk waits in, innermost last, with each one's new phi or -1 when
-	// it has one predecessor. A phi's inputs so far count the edges it has taken.
-	const waitingBlocks: Array<number> = [];
-	const waitingPhis: Array<number> = [];
-	/**
-	 * The definition of `value` that reaches the end of `block`. Every operation that
-	 * may throw in a protected body ends a block, so a long body is a chain of as many
-	 * blocks; the walk keeps its own stack rather than recursing per block. A block
-	 * with one predecessor waits for the value at that predecessor's end, and a join
-	 * waits for its new phi's inputs one edge at a time. The phi is the join's entry
-	 * value before its inputs are known, which ends a walk around a loop.
-	 */
-	const atEnd = (value: number, block: number): number => {
-		let known = entering.get(value);
-		if (!known) entering.set(value, (known = new Map<number, number>()));
-		const redefined = definitions.get(value)!;
-		let at = block;
-		for (;;) {
-			let reaching = home[value] === at ? value : (redefined.get(at) ?? known.get(at));
-			if (reaching === undefined) {
-				const incoming = predecessors[at]!;
-				if (incoming.length === 0)
-					fail(`v${value} is undefined on a path into block ${at}`);
-				const phi = incoming.length === 1 ? -1 : newPhi(value, at);
-				if (phi >= 0) known.set(at, phi);
-				waitingBlocks.push(at);
-				waitingPhis.push(phi);
-				at = incoming[0]!.from;
-				continue;
-			}
-			for (;;) {
-				const top = waitingBlocks.length - 1;
-				if (top < 0) return reaching;
-				const waiting = waitingBlocks[top]!;
-				const phi = waitingPhis[top]!;
-				if (phi >= 0) {
-					const inputs = graph.phiInputs.get(phi)!;
-					inputs.push(reaching);
-					const incoming = predecessors[waiting]!;
-					if (inputs.length < incoming.length) {
-						at = incoming[inputs.length]!.from;
-						break;
-					}
-					reaching = phi;
-				} else known.set(waiting, reaching);
-				waitingBlocks.pop();
-				waitingPhis.pop();
-			}
-		}
-	};
-
-	for (let block = 0; block < blockCount; block++) {
-		for (const index of [...graph.blocks[block]!]) {
-			if (graph.phiInputs.has(index)) continue;
-			forEachValueOperand(graph, index, (value, slot) => {
-				if (!definitions.has(value)) return;
-				const reaching = atEnd(value, block);
-				if (slot === "a") graph.a[index] = reaching;
-				else if (slot === "b") graph.b[index] = reaching;
-				else if (slot === "c") graph.c[index] = reaching;
-				else graph.operands[slot.list] = reaching;
-			});
-		}
-	}
-
-	for (let changed = true; changed;) {
-		changed = false;
-		for (const phi of phis.keys()) {
-			if (forward.has(phi)) continue;
-			let same = -1;
-			let trivial = true;
-			for (const input of graph.phiInputs.get(phi)!) {
-				const value = find(input);
-				if (value === phi || value === same) continue;
-				if (same !== -1) {
-					trivial = false;
-					break;
-				}
-				same = value;
-			}
-			if (!trivial) continue;
-			if (same === -1) fail(`phi v${phi} joins only itself`);
-			forward.set(phi, same);
-			changed = true;
-		}
-	}
-	const joined = new Set<number>();
-	for (const [phi, block] of phis) {
-		if (forward.has(phi)) {
-			graph.phiInputs.delete(phi);
-			continue;
-		}
-		const inputs = graph.phiInputs.get(phi)!;
-		inputs.forEach((input, entry) => (inputs[entry] = find(input)));
-		joined.add(block);
-	}
-	for (const body of graph.blocks) {
-		let kept = 0;
-		for (const index of body) if (!forward.has(index)) body[kept++] = index;
-		body.length = kept;
-	}
-	// Compact lists the inputs of these blocks' new phis by these edges.
-	for (const block of joined) graph.edges[block] = predecessors[block]!;
-	return find;
-}

@@ -8,6 +8,14 @@ import type { RecordUse } from "./demand.ts";
 import { isConstruct } from "./effects.ts";
 import type { ResolvedCall } from "./facts.ts";
 import { isLiteral, ITERATED } from "./fields.ts";
+import {
+	constantValue,
+	foldBinary,
+	foldTypeofIs,
+	foldUnary,
+	sameValue,
+} from "./folding.ts";
+import type { ConstantValue } from "./folding.ts";
 import { COMMONJS_WRAPPER, MODULE_BODY } from "./graph.ts";
 import {
 	compact,
@@ -34,8 +42,7 @@ import {
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr, Graph, LiteralProperty, PositionTable } from "./ir.ts";
-import { foldBinary, foldTypeofIs, foldUnary, optimize, sameValue } from "./optimize.ts";
-import type { ConstantValue } from "./optimize.ts";
+import { optimize } from "./optimize.ts";
 import { makeRecord, readOf } from "./records.ts";
 import type { CopiedFields, RecordEdit } from "./records.ts";
 import { RUNTIME, runtime } from "./runtime-operations.ts";
@@ -1140,14 +1147,6 @@ function folds(op: number): boolean {
 		op === Op.IsNullish ||
 		op === Op.TypeofIs
 	);
-}
-
-/** The value of a constant operation whose column `a` is, or names, `value`. */
-function constantValue(op: number, value: number | string): ConstantValue {
-	if (op === Op.Number) return Number(value);
-	if (op === Op.String) return String(value);
-	if (op === Op.Boolean) return value === 1;
-	return op === Op.Null ? null : undefined;
 }
 
 /**

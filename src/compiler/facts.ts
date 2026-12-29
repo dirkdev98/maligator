@@ -30,6 +30,8 @@ import {
 	resolveExport,
 } from "./exports.ts";
 import type { ExportScope, ReadKey } from "./exports.ts";
+import { foldBinary, foldUnary } from "./folding.ts";
+import type { ConstantValue } from "./folding.ts";
 import {
 	COMMONJS_WRAPPER,
 	ENTRY_LAUNCHER,
@@ -51,8 +53,6 @@ import {
 	sourceBuiltinNames,
 	sourceNodeModule,
 } from "./node-host.ts";
-import { foldBinary, foldUnary } from "./optimize.ts";
-import type { ConstantValue } from "./optimize.ts";
 import { LOCAL_SCOPE, ProgramIndex, Resolver, viewOf } from "./program-index.ts";
 import type { Callee, ModuleView } from "./program-index.ts";
 import type { ProgramWork } from "./program-work.ts";
