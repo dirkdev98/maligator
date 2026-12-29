@@ -57,6 +57,54 @@ switch (process.env.OBJECT_GROWTH_CASE) {
 		);
 		break;
 	}
+	case "dictionary-compaction": {
+		class Record {
+			#mark = 53;
+			get mark() {
+				return this.#mark;
+			}
+		}
+
+		const object = new Record();
+		grow(object, 0, 96);
+		Object.defineProperty(object, "right", {
+			enumerable: true,
+			get() {
+				return this.field79.value + this.mark;
+			},
+		});
+		object[4294967294] = "last index";
+		let result = 0;
+		for (let cycle = 0; cycle < 6; cycle++) {
+			for (let step = 0; step < 96; step++) {
+				const key = "field" + ((step * 37) % 96);
+				result += object[key].value + object.right;
+				delete object[key];
+				object[key] = { value: cycle * 96 + step };
+				if (step % 8 === 0) {
+					Object.defineProperty(object, "temporary", {
+						configurable: true,
+						get() {
+							return step;
+						},
+					});
+					result += object.temporary;
+					delete object.temporary;
+				}
+			}
+			collect();
+		}
+		console.log(
+			JSON.stringify([
+				result,
+				object.mark,
+				object.right,
+				Object.keys(object),
+				Object.getOwnPropertyDescriptor(object, "field79"),
+			]),
+		);
+		break;
+	}
 	case "churn": {
 		const survivors = [];
 		let total = 0;

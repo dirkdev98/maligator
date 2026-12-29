@@ -267,10 +267,19 @@ static bool mal_table_grow_slots_if_needed(MalTable *table, bool reuses_deleted)
     return true;
 }
 
-// RAW realloc has no safepoint; the owner publishes the copied rows before GC can observe them.
-static void mal_table_grow_entries_if_needed(MalTable *table) {
-    if (table->entry_count < table->entry_capacity) {
-        return;
+static void mal_table_compact_for_size(MalTable *table, u32 reserve);
+
+/** A normal growth preserves row handles. Compaction also invalidates the slot probe. */
+static bool mal_table_prepare_append(MalTable *table) {
+    if (table->entry_count < table->entry_capacity) return false;
+
+    // At growth pressure, a half-dead table can reuse the space rather than
+    // retaining every old insertion in its enumeration and tracing order.
+    if (table->iterator_pins == 0 && table->tombstone_count >= MAL_HASH_GROUP_WIDTH &&
+        table->tombstone_count >= table->size) {
+        mal_table_compact_for_size(table, 1);
+        mal_table_allocate_storage(table);
+        return true;
     }
 
     if (table->entry_capacity > (u32) INT32_MAX / 2 ||
@@ -280,6 +289,7 @@ static void mal_table_grow_entries_if_needed(MalTable *table) {
         mal_gc_current_heap(), table->entries,
         sizeof(MalTableEntry) * table->entry_capacity,
         MAL_PROFILE_ALLOCATION_FAMILY_COLLECTION);
+    return false;
 }
 
 // The owning object's finalizer releases the descriptor and all RAW side allocations.
@@ -539,7 +549,7 @@ static void *mal_table_append_row(
 
 void mal_table_append_new_data(MalTable *table, MalKey key, MalValue value, u8 flags) {
     mal_table_allocate_storage(table);
-    mal_table_grow_entries_if_needed(table);
+    mal_table_prepare_append(table);
     mal_table_grow_slots_if_needed(table, false);
     u64 encoded = mal_table_encode_key(key);
     u64 hash = mal_table_key_hash(encoded);
@@ -566,9 +576,10 @@ void *mal_table_upsert_entry(MalTable *table, MalKey key, bool *inserted) {
         return mal_table_handle((u32) mal_table_slot_entry(table, index));
     }
 
-    // Entry-buffer growth preserves the slot array. Only slot growth rehashes and
-    // invalidates the empty index found above.
-    mal_table_grow_entries_if_needed(table);
+    if (mal_table_prepare_append(table)) {
+        hash = table->slot_capacity == 0 ? 0 : mal_table_key_hash(encoded);
+        index = mal_table_find_slot(table, encoded, hash);
+    }
     bool reuses_deleted = table->slot_capacity != 0 &&
         mal_hash_controls(table->slots, table->slot_capacity)[index] == MAL_HASH_DELETED;
     if (mal_table_grow_slots_if_needed(table, reuses_deleted)) {
@@ -712,7 +723,7 @@ void mal_table_clear(MalTable *table) {
     if (table->iterator_pins == 0) mal_table_compact(table);
 }
 
-void mal_table_compact(MalTable *table) {
+static void mal_table_compact_for_size(MalTable *table, u32 reserve) {
     if (table->iterator_pins != 0 || table->tombstone_count == 0) return;
     if (mal_perf_stats_enabled) {
         mal_perf_stats.table.compactions++;
@@ -755,7 +766,8 @@ void mal_table_compact(MalTable *table) {
     }
 
     u32 target_entries = MAL_TABLE_SMALL_MIN_CAPACITY;
-    while (target_entries < table->size) target_entries *= 2;
+    u32 reserved_size = table->size + reserve;
+    while (target_entries < reserved_size) target_entries *= 2;
     if (target_entries < table->entry_capacity) {
         // gc_realloc_raw deliberately retains a buffer when the new request
         // fits its existing size class. Compaction is a memory release point,
@@ -772,9 +784,13 @@ void mal_table_compact(MalTable *table) {
         MAL_PERF_COUNT(table.entry_shrinks);
     }
 
-    u32 target_slots = table->size <= MAL_TABLE_SMALL_MIN_CAPACITY ? 0 : MAL_HASH_GROUP_WIDTH;
-    while (target_slots != 0 && !mal_hash_index_fits(table->size, target_slots)) target_slots *= 2;
+    u32 target_slots = reserved_size <= MAL_TABLE_SMALL_MIN_CAPACITY ? 0 : MAL_HASH_GROUP_WIDTH;
+    while (target_slots != 0 && !mal_hash_index_fits(reserved_size, target_slots)) target_slots *= 2;
     mal_table_rehash(table, target_slots);
+}
+
+void mal_table_compact(MalTable *table) {
+    mal_table_compact_for_size(table, 0);
 }
 
 void mal_table_pin(MalTable *table) {

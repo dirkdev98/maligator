@@ -35,6 +35,10 @@ describe("object slot growth", () => {
 			"dictionary",
 			"preserves order and descriptors when grown fields enter a dictionary",
 		],
+		[
+			"dictionary-compaction",
+			"keeps dictionary order and descriptors through repeated insertions and deletes",
+		],
 		["churn", "preserves surviving object values amid short-lived growing objects"],
 		["freeze", "preserves frozen descriptors after growth"],
 		["integrity", "observes descriptor changes on a non-extensible dictionary"],
