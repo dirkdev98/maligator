@@ -3393,6 +3393,10 @@ function encode<Relocation>(
 			finishInt32(readInt(a, T0), b);
 			return;
 		}
+		if (isResumeCode(ir, a)) {
+			finishInt32(readBoxed(a, T0), b);
+			return;
+		}
 		if (isInteger(a) && isInteger(b)) {
 			finishIntegers(RELATIONS[op]!, 64, readWide(a, T0), readWide(b, T1), true);
 			return;
@@ -3458,10 +3462,6 @@ function encode<Relocation>(
 				constantResult(unequal);
 				if (!targets) asm.jump(done);
 			});
-			return;
-		}
-		if (strict && isResumeCode(ir, a) && isInt32(b)) {
-			finishIntegers(unequal ? "ne" : "eq", 32, readBoxed(a, T0), readInt(b, T1), true);
 			return;
 		}
 		if (strict && (isNumber(a) || isNumber(b))) {
