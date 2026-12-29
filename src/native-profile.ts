@@ -178,7 +178,9 @@ export function profileCompileArguments(
 		case "none":
 			return [];
 		case "generate":
-			return ["-fprofile-instr-generate"];
+			// Threads that race on a plain counter can leave a branch with more runs than its
+			// function, which Clang reads as a branch that is never taken.
+			return ["-fprofile-instr-generate", "-fprofile-update=atomic"];
 		case "use":
 			return profileUseArguments(identity ? `<profile:${profile.digest}>` : profile.path);
 	}
@@ -317,6 +319,28 @@ export function withoutUnreachedFunctions(
 ): Array<ProfiledFunction> {
 	const names = new Set(functions.filter(reached).map(({ name }) => name));
 	return functions.filter(({ name }) => names.has(name));
+}
+
+/**
+ * Gives every shape of a function the runs of all its shapes. Targets can compile one
+ * function to different control flow, so each shape holds the counts of its own targets,
+ * while a caller with a single shape holds the counts of all of them. Clang inlines the
+ * function into that caller with too few runs and takes its hot path for cold.
+ */
+export function withRunsOfEveryShape(
+	functions: ReadonlyArray<ProfiledFunction>,
+): Array<ProfiledFunction> {
+	const runs = new Map<string, bigint>();
+	// The first counter of a function counts its calls.
+	for (const { name, counters } of functions)
+		runs.set(name, (runs.get(name) ?? 0n) + BigInt(counters[0]!));
+	return functions.map((entry) => {
+		const own = BigInt(entry.counters[0]!);
+		const all = runs.get(entry.name)!;
+		if (own === 0n || own === all) return entry;
+		const counters = entry.counters.map((count) => String((BigInt(count) * all) / own));
+		return { ...entry, counters };
+	});
 }
 
 interface ProfileFit {

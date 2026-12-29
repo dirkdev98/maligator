@@ -22,6 +22,7 @@ import {
 	profileFit,
 	RUNTIME_PROFILE_FILE,
 	withoutUnreachedFunctions,
+	withRunsOfEveryShape,
 	withUnreachedFunctions,
 } from "../src/native-profile.ts";
 import { prepareLinuxPack, preparePack } from "../src/runtime-pack/prepare.ts";
@@ -325,7 +326,9 @@ function merge(inputs: ReadonlyArray<string>): void {
 			toolArguments(profdata, ["merge", "--text", "-o", summed, ...inputs]),
 			process.env,
 		);
-		const profile = withoutUnreachedFunctions(parseProfile(readFileSync(summed, "utf8")));
+		const profile = withRunsOfEveryShape(
+			withoutUnreachedFunctions(parseProfile(readFileSync(summed, "utf8"))),
+		);
 		writeFileSync(output, formatProfile(profile));
 		console.log(
 			`${profile.length} functions from ${inputs.length} targets; wrote ${output}`,

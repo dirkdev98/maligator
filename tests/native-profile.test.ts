@@ -18,6 +18,7 @@ import {
 	parseProfile,
 	profileFit,
 	withoutUnreachedFunctions,
+	withRunsOfEveryShape,
 	withUnreachedFunctions,
 } from "../src/native-profile.ts";
 import type { ProfiledFunction } from "../src/native-profile.ts";
@@ -118,6 +119,20 @@ test("a function no training reached is not stale", () => {
 		unreached: 2,
 		stale: [],
 	});
+});
+
+test("each shape of a function counts the runs of all its shapes", () => {
+	const dim = { name: "lamp.c:dim", hash: "7", counters: ["3", "1", "0"] };
+	const elsewhere = { name: "lamp.c:dim", hash: "0", counters: ["6"] };
+	const unused = { name: "lamp.c:dim", hash: "8", counters: ["0", "0"] };
+	const lamp = { name: "lamp", hash: "7", counters: ["9", "9"] };
+
+	expect(withRunsOfEveryShape([dim, elsewhere, unused, lamp])).toEqual([
+		{ ...dim, counters: ["9", "3", "0"] },
+		{ ...elsewhere, counters: ["9"] },
+		unused,
+		lamp,
+	]);
 });
 
 describe.runIf(buildsPacks)("profile fit across control-flow shapes", () => {
