@@ -621,6 +621,19 @@ function lowestBit(bits: number): number {
 	return 31 - Math.clz32(bits & -bits);
 }
 
+// Answers are read-only but their consumers index by SSA value, so even an empty
+// answer needs a zero at every operation. Earlier views can outlive a grown buffer.
+let zeroInt32 = new Uint8Array(0);
+const zeroInt32Buffers = new WeakSet<ArrayBufferLike>();
+
+function withoutInt32(length: number): Uint8Array {
+	if (length > zeroInt32.length) {
+		zeroInt32 = new Uint8Array(Math.max(length, 2 * zeroInt32.length));
+		zeroInt32Buffers.add(zeroInt32.buffer);
+	}
+	return zeroInt32.subarray(0, length);
+}
+
 /**
  * The Numbers worth speculating to stay int32: integral constants in range other
  * than -0, and `+`, `-`, `*`, `%`, negation, ToNumber and phis over such values.
@@ -645,52 +658,68 @@ export function inferInt32(
 	alloc: Allocator = fresh,
 	work: SolverWork = noWork(),
 ): Uint8Array {
-	const int32 = alloc.uint8(ir.length);
-	work.bytes = int32.byteLength;
+	let int32: Uint8Array | undefined;
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		if (op === Op.Number) {
 			const value = ir.constants[ir.a[index]!]!;
-			int32[index] = (value | 0) === value && !Object.is(value, -0) ? 1 : 0;
+			if ((value | 0) !== value || Object.is(value, -0)) continue;
 		} else if (
-			needsInt32Inputs(op) ||
-			isInt32Operator(op) ||
-			op === Op.Int32Of ||
-			(isRead(op) && readsInt32(ir, analysis, index)) ||
-			isLoopLength(ir, index)
+			!isInt32Operator(op) &&
+			op !== Op.Int32Of &&
+			!(isRead(op) && readsInt32(ir, analysis, index)) &&
+			!isLoopLength(ir, index)
+		)
+			continue;
+		int32 ??= alloc.uint8(ir.length);
+		int32[index] = 1;
+	}
+	work.visits = ir.length;
+	// Each reachable phi has an input from an earlier block. With no seed, that
+	// input and every other earlier value are ruled out in the forward pass.
+	if (int32 === undefined) return withoutInt32(ir.length);
+	work.bytes = int32.byteLength;
+	const { phiStart, phiValues } = analysis.phis;
+	work.visits += ir.length + phiValues.length;
+	for (let index = 0; index < ir.length; index++) {
+		const op = ir.op[index]!;
+		if (!needsInt32Inputs(op)) continue;
+		if (op === Op.Phi) {
+			let keepsInt32 = 1;
+			for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++) {
+				const value = phiValues[entry]!;
+				// The jump back will check a candidate whose inputs are still ahead.
+				if (int32[value] === 0 && (value < index || !needsInt32Inputs(ir.op[value]!)))
+					keepsInt32 = 0;
+			}
+			int32[index] = keepsInt32;
+		} else if (
+			int32[ir.a[index]!] === 1 &&
+			(op === Op.Neg || op === Op.ToNumber || int32[ir.b[index]!] === 1)
 		)
 			int32[index] = 1;
 	}
-	const { phiStart, phiValues } = analysis.phis;
-	work.visits = 2 * ir.length + phiValues.length + ir.blocks;
-	for (let index = 0; index < ir.length; index++) {
-		const op = ir.op[index]!;
-		if (int32[index] === 0 || !needsInt32Inputs(op)) continue;
-		if (op === Op.Phi) {
-			for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
-				if (int32[phiValues[entry]!] === 0) int32[index] = 0;
-		} else if (int32[ir.a[index]!] === 0) int32[index] = 0;
-		else if (op !== Op.Neg && op !== Op.ToNumber && int32[ir.b[index]!] === 0)
-			int32[index] = 0;
-	}
+	if (!hasLoop(ir) || lacksFamilyFlag(ir, FamilyFlag.phis)) return int32;
 	// Definitions come before their uses except over a jump back, so only a loop's phi can
 	// have read an input that was removed after it. The pass ends with those phis, and what
 	// follows from them is extra. Each value is removed once, so that looks at each use at
 	// most once.
 	const removed: Array<number> = [];
+	const values = int32;
+	work.visits += ir.blocks;
 	/** What was visited when the quota ran out. */
 	let paidFor: number | undefined;
 	const remove = (value: number) => {
-		if (int32[value] === 0) return;
+		if (values[value] === 0) return;
 		work.needed++;
 		if (revisits.spend()) work.revisits++;
 		else paidFor ??= work.visits;
-		int32[value] = 0;
+		values[value] = 0;
 		removed.push(value);
 	};
 	forEachJumpBack(ir, (value, phi) => {
 		work.visits++;
-		if (int32[value] === 0) remove(phi);
+		if (values[value] === 0) remove(phi);
 	});
 	if (removed.length > 0) {
 		const { userStart, users } = analysis.uses;
@@ -834,6 +863,8 @@ export function analyzeInt32(
 	alloc: Allocator = fresh,
 	work: SolverWork = noWork(),
 ): Int32Facts {
+	if (zeroInt32Buffers.has(int32.buffer))
+		return { hazards: int32, nonNegative: int32, wrapped: int32 };
 	const count = ir.length;
 	const hazards = alloc.uint8(count);
 	const nonNegative = alloc.uint8(count);
