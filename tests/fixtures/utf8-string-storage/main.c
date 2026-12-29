@@ -192,6 +192,30 @@ static bool utf8_encode_stops_before_partial_scalars(MalVm *vm) {
     return true;
 }
 
+static bool utf8_mixed_ascii_stores_commit_only_complete_scalars(void) {
+    const c16 units[] = u"\u0100abcdefghijklmno\U0001f600pqrstuvwxyz\u07ff0123456789";
+    const u8 encoded[] = "\xc4\x80" "abcdefghijklmno" "\xf0\x9f\x98\x80"
+        "pqrstuvwxyz" "\xdf\xbf" "0123456789";
+    for (usize capacity = 0; capacity < countof(encoded); capacity++) {
+        byte output[countof(encoded)];
+        memset(output, '!', sizeof(output));
+        usize read = 0, written = 0;
+        mal_utf8_encode_into(units, countof(units) - 1, output, capacity, &read, &written);
+        usize expected_read = 0, expected_written = 0;
+        while (expected_written < countof(encoded) - 1) {
+            u8 lead = encoded[expected_written];
+            usize width = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : 4;
+            if (width > capacity - expected_written) break;
+            expected_read += width == 4 ? 2 : 1;
+            expected_written += width;
+        }
+        CHECK(read == expected_read && written == expected_written);
+        CHECK(memcmp(output, encoded, written) == 0);
+        for (usize i = written; i < countof(output); i++) CHECK(output[i] == '!');
+    }
+    return true;
+}
+
 static bool buffer_accepts_large_decoded_units(MalVm *vm) {
     MalValue encoding = mal_value_from_string(
         mal_string_new_ascii(&vm->heap, (const byte *) "utf8", 4));
@@ -365,6 +389,7 @@ int main(void) {
     bool passed = compact_decode_preserves_code_units_and_failures(&vm)
         && utf8_blocks_keep_the_first_malformed_sequence(&vm)
         && utf8_encode_stops_before_partial_scalars(&vm)
+        && utf8_mixed_ascii_stores_commit_only_complete_scalars()
         && buffer_accepts_large_decoded_units(&vm)
         && rejects_unrepresentable_outputs_before_materialization(&vm)
         && adopted_utf8_storage_matches_output(&vm)

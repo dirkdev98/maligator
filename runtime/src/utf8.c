@@ -252,6 +252,24 @@ static inline usize mal_utf8_encode_bmp_block(
 }
 #endif
 
+#if MAL_UTF8_NEON || MAL_UTF8_SSE2
+static inline usize mal_utf8_encode_ascii_prefix(const c16 *units, byte *output) {
+#if MAL_UTF8_NEON
+    uint16x8_t input = vld1q_u16((const u16 *) units);
+    uint8x8_t non_ascii = vmovn_u16(vcgeq_u16(input, vdupq_n_u16(0x80)));
+    u64 mask = vget_lane_u64(vreinterpret_u64_u8(non_ascii), 0);
+    vst1_u8((u8 *) output, vmovn_u16(input));
+    return mask == 0 ? 8 : (usize) __builtin_ctzll(mask) / 8;
+#else
+    __m128i input = _mm_loadu_si128((const __m128i *) units);
+    __m128i zero = _mm_setzero_si128();
+    u32 mask = (u32) _mm_movemask_epi8(_mm_cmpeq_epi16(_mm_srli_epi16(input, 7), zero));
+    _mm_storel_epi64((__m128i *) output, _mm_packus_epi16(input, zero));
+    return mask == 0xffff ? 8 : (usize) __builtin_ctz(mask ^ 0xffff) / 2;
+#endif
+}
+#endif
+
 void mal_utf8_encode_into(
     const c16 *units, usize len, byte *output, usize capacity,
     usize *read_out, usize *written_out
@@ -276,19 +294,53 @@ void mal_utf8_encode_into(
         }
     }
 #endif
+#if MAL_UTF8_SSE2
+    if (output != nullptr && len - read >= 16 && capacity - written >= 24) {
+        __m128i zero = _mm_setzero_si128();
+        __m128i first = _mm_loadu_si128((const __m128i *) (units + read));
+        __m128i second = _mm_loadu_si128((const __m128i *) (units + read + 8));
+        u32 ascii = (u32) _mm_movemask_epi8(_mm_cmpeq_epi16(_mm_srli_epi16(first, 7), zero));
+        ascii |= (u32) _mm_movemask_epi8(_mm_cmpeq_epi16(_mm_srli_epi16(second, 7), zero)) << 16;
+        // If the mixed prefix has no four-unit ASCII run, stay in the scalar loop.
+        if ((ascii & (ascii >> 2) & (ascii >> 4) & (ascii >> 6)) != 0) {
+            while (len - read >= 8 && capacity - written >= 24) {
+                u32 scalar = units[read];
+                if (scalar < 0x80) {
+                    usize count = mal_utf8_encode_ascii_prefix(units + read, output + written);
+                    read += count;
+                    written += count;
+                    continue;
+                }
+                usize width = 1;
+                if (mal_utf16_is_surrogate((c16) scalar) &&
+                    !mal_utf16_read_scalar(units, len, read, &scalar, &width)) scalar = 0xfffd;
+                usize encoded_width = mal_utf8_scalar_width(scalar);
+                mal_utf8_write_scalar(output + written, scalar, encoded_width);
+                read += width;
+                written += encoded_width;
+            }
+        }
+    }
+#endif
     bool all_fits = len - read <= (capacity - written) / 3;
     while (read < len) {
         u32 scalar = units[read];
 #if MAL_UTF8_NEON
-        if (scalar < 0x80 && len - read >= 8 && units[read + 4] < 0x80 &&
-            units[read + 7] < 0x80 && output != nullptr && capacity - written >= 8) {
-            uint16x8_t input = vld1q_u16((const u16 *) units + read);
-            if (vmaxvq_u16(input) < 0x80) {
-                vst1_u8((u8 *) output + written, vmovn_u16(input));
-                read += 8;
-                written += 8;
+        if (scalar < 0x80) {
+            // Eight UTF-16 units fit in 24 bytes even at their largest width. The
+            // writes after the ASCII prefix are overwritten before this call stops.
+            if (len - read >= 8 && capacity - written >= 24 && output != nullptr &&
+                (units[read + 1] | units[read + 2] | units[read + 3]) < 0x80) {
+                usize count = mal_utf8_encode_ascii_prefix(units + read, output + written);
+                read += count;
+                written += count;
                 continue;
             }
+            if (!all_fits && written == capacity) break;
+            if (output != nullptr) output[written] = (byte) scalar;
+            read++;
+            written++;
+            continue;
         }
 #endif
         usize width = 1;
