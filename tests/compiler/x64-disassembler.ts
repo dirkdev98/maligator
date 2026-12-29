@@ -36,7 +36,7 @@ export interface Instruction {
 	readonly offset: number;
 	readonly mnemonic: string;
 	readonly operands: ReadonlyArray<string>;
-	/** A branch or call's absolute target, from objdump's own reading of its rel32. */
+	/** A branch or call's absolute target, from objdump's reading of its displacement. */
 	readonly target: number | undefined;
 }
 

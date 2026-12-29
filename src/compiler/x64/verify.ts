@@ -270,7 +270,6 @@ const Following = {
 const ENDS_PROLOGUE: ReadonlySet<number> = new Set([
 	Opcode.call,
 	Opcode.callRegister,
-	Opcode.jmp,
 	Opcode.ret,
 	Opcode.leave,
 ]);
@@ -318,7 +317,7 @@ function verifyFrameEntry(
 			if (opcode === Opcode.ret) break;
 			lost ||= changesIncomingArgument(decoder);
 			if (Opcode.isJcc(opcode)) work.push({ at: target, lost });
-			at = opcode === Opcode.jmp ? target : next;
+			at = Opcode.isJmp(opcode) ? target : next;
 		}
 		if (at === reserve && lost) fail("a path into the frame loses incoming arguments");
 	}
@@ -414,7 +413,7 @@ class FrameCheck {
 			}
 			if (this.#phase === Phase.prologue) {
 				if (this.#save(instruction)) return;
-				if (ENDS_PROLOGUE.has(opcode) || Opcode.isJcc(opcode)) {
+				if (ENDS_PROLOGUE.has(opcode) || Opcode.isJmp(opcode) || Opcode.isJcc(opcode)) {
 					if (!this.#hasVm) this.#fail("rbx does not take the VM");
 					this.#phase = Phase.body;
 				}
@@ -475,7 +474,7 @@ class FrameCheck {
 				this.#following = Following.any;
 				return;
 			default:
-				if (opcode !== Opcode.jmp)
+				if (!Opcode.isJmp(opcode))
 					this.#fail(`shared body drops its return address at ${at} and stays`);
 				this.#leaving.add(at);
 				this.#following = Following.any;
@@ -574,7 +573,7 @@ class FrameCheck {
 
 	#enterShared(at: number, body: number): void {
 		if (this.#shared >= 0) this.#fail(`shared body at ${at} starts inside another one`);
-		if (this.#previousOpcode !== Opcode.jmp && this.#previousOpcode !== Opcode.ret)
+		if (!Opcode.isJmp(this.#previousOpcode) && this.#previousOpcode !== Opcode.ret)
 			this.#fail(`code runs into the shared body at ${at}`);
 		this.#shared = body;
 	}
@@ -704,7 +703,7 @@ class FrameCheck {
 		if (open !== undefined) fail(`shared body at ${open.start} does not return`);
 		if (
 			this.#following !== Following.any ||
-			(this.#previousOpcode !== Opcode.ret && this.#previousOpcode !== Opcode.jmp)
+			(this.#previousOpcode !== Opcode.ret && !Opcode.isJmp(this.#previousOpcode))
 		)
 			fail("code runs into the position table");
 		for (let index = 0; index < branches.length; index += 2) {

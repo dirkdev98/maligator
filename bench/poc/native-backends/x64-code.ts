@@ -102,7 +102,7 @@ const KEPT_BY_CALLS = [RBX, RBP, RSP, 12, 13, 14, 15].reduce(
 const RETURNED = KEPT_BY_CALLS | bit(RAX) | (1 << DOUBLE);
 const isCall = ({ opcode }: Instruction) =>
 	opcode === Opcode.call || opcode === Opcode.callRegister;
-const isJump = ({ opcode }: Instruction) => opcode === Opcode.jmp || Opcode.isJcc(opcode);
+const isJump = ({ opcode }: Instruction) => Opcode.isJmp(opcode) || Opcode.isJcc(opcode);
 const endsBlock = (instruction: Instruction) =>
 	isJump(instruction) || instruction.opcode === Opcode.ret;
 
@@ -142,7 +142,7 @@ function effects(decoder: InstructionDecoder) {
 			foldable: compares ? source | bit(rm) : reg === rm ? 0 : source,
 		};
 	}
-	if (opcode >= 0x0f80 && opcode <= 0x0f8f) return none;
+	if (Opcode.isJmp(opcode) || Opcode.isJcc(opcode)) return none;
 	if (opcode >= 0x0f90 && opcode <= 0x0f9f)
 		return { ...none, reads: bit(rm), writes: bit(rm) };
 	if (opcode >= 0x0f40 && opcode <= 0x0f4f)
@@ -156,7 +156,6 @@ function effects(decoder: InstructionDecoder) {
 		case 0x3b:
 			return load(0, bit(reg));
 		case Opcode.call:
-		case Opcode.jmp:
 		case Opcode.ret:
 		case Opcode.leave:
 			return none;
@@ -338,7 +337,7 @@ function liveAfter(
 		for (let index = list.length - 1; index >= 0; index--) {
 			const instruction = list[index]!;
 			const { opcode, target, reads, writes } = instruction;
-			let live = opcode === Opcode.jmp ? 0 : before[index + 1]!;
+			let live = Opcode.isJmp(opcode) ? 0 : before[index + 1]!;
 			if (opcode === Opcode.ret) live = RETURNED;
 			else if (isJump(instruction)) live |= before[indexAt.get(target)!]!;
 			after[index] = live;
@@ -371,7 +370,7 @@ function repeated(
 	const component: Array<number> = [];
 	const next = (index: number): Array<number> => {
 		const instruction = list[index]!;
-		const falls = instruction.opcode !== Opcode.jmp && instruction.opcode !== Opcode.ret;
+		const falls = !Opcode.isJmp(instruction.opcode) && instruction.opcode !== Opcode.ret;
 		return [
 			...(falls && index + 1 < list.length ? [index + 1] : []),
 			...(isJump(instruction) ? [indexAt.get(instruction.target)!] : []),
@@ -443,19 +442,23 @@ function foldableUse(
  * start short and grow when their target is out of reach, which ends at the smallest code.
  */
 function relax(list: ReadonlyArray<Instruction>) {
-	const long = new Set<Instruction>();
-	const jumps = list.filter(isJump);
+	const mustStayLong = new Set<Instruction>();
+	const emittedLong = list.filter(
+		(instruction) => isJump(instruction) && instruction.length > 2,
+	);
 	const positions = new Map<number, number>();
 	for (;;) {
 		let at = 0;
 		for (const instruction of list) {
 			positions.set(instruction.at, at);
-			at += isJump(instruction) && !long.has(instruction) ? 2 : instruction.length;
+			at +=
+				isJump(instruction) && !mustStayLong.has(instruction) ? 2 : instruction.length;
 		}
 		const end = list.at(-1)!;
 		positions.set(end.at + end.length, at);
-		const grown = jumps.filter((jump) => {
-			if (long.has(jump)) return false;
+		// An already short branch stays in range as the intervening code shrinks.
+		const grown = emittedLong.filter((jump) => {
+			if (mustStayLong.has(jump)) return false;
 			const target = positions.get(jump.target);
 			if (target === undefined)
 				throw new Error(`branch at ${jump.at} has no instruction at its target`);
@@ -463,8 +466,12 @@ function relax(list: ReadonlyArray<Instruction>) {
 			return distance < -128 || distance > 127;
 		});
 		if (grown.length === 0)
-			return { long: jumps.length, short: jumps.length - long.size, size: at };
-		for (const jump of grown) long.add(jump);
+			return {
+				long: emittedLong.length,
+				fitShort: emittedLong.length - mustStayLong.size,
+				size: at,
+			};
+		for (const jump of grown) mustStayLong.add(jump);
 	}
 }
 
@@ -526,7 +533,7 @@ export function measureX64(code: Uint8Array): X64Ceilings {
 			}
 		}
 	}
-	const { long, short, size } = relax(list);
-	result.branches = { long, fitShort: short, bytes: code.length - size };
+	const { long, fitShort, size } = relax(list);
+	result.branches = { long, fitShort, bytes: code.length - size };
 	return result;
 }

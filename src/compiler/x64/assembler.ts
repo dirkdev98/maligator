@@ -1,9 +1,8 @@
 /**
- * x86-64 instruction encoding for the forms the code generator selects, and a
- * single-pass assembler with local labels and relocations against symbols. Every
- * form is a row of `FORMS`; the same rows drive `decode`, which the verifier uses to
- * walk emitted code instruction by instruction, so the decoder covers exactly what
- * the encoder can produce. Operands are range-checked: an operand a form cannot
+ * x86-64 instruction encoding with local labels and relocations against symbols.
+ * The assembler relaxes local jumps before returning the finished layout. The same
+ * forms drive `decode`, so the verifier can walk every instruction the encoder
+ * produces. Operands are range-checked: an operand a form cannot
  * express throws instead of encoding a different instruction.
  */
 
@@ -84,7 +83,7 @@ function int32(value: number, what: string): number {
 
 const isInt8 = (value: number) => value >= -128 && value <= 127;
 
-const Shape = { none: 0, modrm: 1, plusReg: 2, rel32: 3 } as const;
+const Shape = { none: 0, modrm: 1, plusReg: 2, relative: 3 } as const;
 type ShapeKind = (typeof Shape)[keyof typeof Shape];
 
 type Form = number;
@@ -173,6 +172,10 @@ const modrm = (
 	w = false,
 ) => form(opcode, Shape.modrm, imm, digit, prefix, w);
 
+const JMP_SHORT = 0xeb;
+const JCC_SHORT = 0x70;
+const NO_FIXUPS = new Uint32Array(1);
+
 /** Every form the assembler emits. */
 const FORMS = {
 	alu: digitForms(ALU, (digit) => modrm(8 * digit + 1)),
@@ -228,10 +231,12 @@ const FORMS = {
 	cqo: form(0x99, Shape.none, 0, -1, 0, true),
 	ret: form(0xc3, Shape.none),
 	leave: form(0xc9, Shape.none),
-	call: form(0xe8, Shape.rel32),
+	call: form(0xe8, Shape.relative, 4),
 	callRegister: modrm(0xff, 0, 2),
-	jmp: form(0xe9, Shape.rel32),
-	jcc: Object.values(Cc).map((cc) => form(0x0f80 + cc, Shape.rel32)),
+	jmp: form(0xe9, Shape.relative, 4),
+	jcc: Object.values(Cc).map((cc) => form(0x0f80 + cc, Shape.relative, 4)),
+	jmpShort: form(JMP_SHORT, Shape.relative, 1),
+	jccShort: Object.values(Cc).map((cc) => form(JCC_SHORT + cc, Shape.relative, 1)),
 } as const;
 
 function aluImmediateForm(op: AluOp, width: Width, immediate: number): Form {
@@ -342,9 +347,6 @@ function encode(
 				}
 			}
 		}
-	} else if (shape === Shape.rel32) {
-		view.setUint32(pc, 0, true);
-		pc += 4;
 	}
 	switch (form >>> IMM_SHIFT) {
 		case 1:
@@ -388,10 +390,13 @@ export interface X64Relocation {
 
 export class Assembler {
 	readonly #out = new Bytes();
-	#labels: Array<number> = [];
-	#fixups: Array<number> = [];
-	#relocations: Array<X64Relocation> = [];
+	readonly #labels: Array<number> = [];
+	readonly #labelFixups: Array<number> = [];
+	readonly #fixups: Array<number> = [];
+	readonly #relocations: Array<X64Relocation & { offset: number }> = [];
+	#removed: Uint32Array | undefined;
 
+	/** The offset in the emission stream, where every jump still occupies its long form. */
 	get offset(): number {
 		return this.#out.size;
 	}
@@ -404,11 +409,21 @@ export class Assembler {
 	bind(label: number): void {
 		if (this.#labels[label] !== -1) fail(`label ${label} bound twice`);
 		this.#labels[label] = this.#out.size;
+		this.#labelFixups[label] = this.#fixups.length / 2;
+	}
+
+	/** The byte offset of a bound label in the code returned by the last finish. */
+	labelOffset(label: number): number {
+		if (this.#removed === undefined) fail("code layout is unfinished");
+		const target = this.#labels[label];
+		if (target === undefined || target < 0) fail(`unbound label ${label}`);
+		return target - this.#removed[this.#labelFixups[label]!]!;
 	}
 
 	#branch(form: Form, label: number): void {
+		const at = this.#out.size;
 		encode(this.#out, form, 0);
-		this.#fixups.push(this.#out.size - 4, label);
+		this.#fixups.push(at, label);
 	}
 
 	jmp(label: number): void {
@@ -686,18 +701,87 @@ export class Assembler {
 		encode(this.#out, wide(FORMS.cvttsd2si, width), dst, src);
 	}
 
+	#relax(): Uint32Array {
+		const { bytes } = this.#out;
+		const fixups = this.#fixups;
+		const count = fixups.length / 2;
+		const removed = new Uint32Array(count + 1);
+		let saved = 0;
+		let prior: number;
+		do {
+			prior = saved;
+			saved = 0;
+			let oldBefore = 0;
+			for (let i = 0; i < count; i++) {
+				const oldAfter = removed[i + 1]!;
+				const at = fixups[2 * i]!;
+				const label = fixups[2 * i + 1]!;
+				const target = this.#labels[label];
+				if (target === undefined || target < 0) fail(`unbound label ${label}`);
+				const opcode = bytes[at]!;
+				if (oldAfter !== oldBefore) saved += oldAfter - oldBefore;
+				else if (opcode !== 0xe8) {
+					const longSize = opcode === 0xe9 ? 5 : 6;
+					const to = this.#labelFixups[label]!;
+					// Backward targets see this pass's prefix and forward targets see the
+					// preceding pass's suffix. Only deletions between the endpoints count.
+					const disp =
+						to <= i
+							? target - (at + 2) + saved - removed[to]!
+							: target - (at + longSize) - (removed[to]! - oldAfter);
+					if (isInt8(disp)) saved += longSize - 2;
+				}
+				removed[i + 1] = saved;
+				oldBefore = oldAfter;
+			}
+		} while (saved !== prior);
+		return removed;
+	}
+
+	/** Finalizes offsets in the owned bytes and relocations. */
 	finish(): { code: Uint8Array; relocations: ReadonlyArray<X64Relocation> } {
-		for (let index = 0; index < this.#fixups.length; index += 2) {
-			const at = this.#fixups[index]!;
-			const label = this.#fixups[index + 1]!;
-			const target = this.#labels[label];
-			if (target === undefined || target < 0) fail(`unbound label ${label}`);
-			this.#out.view.setInt32(at, target - (at + 4), true);
+		if (this.#removed !== undefined) fail("code layout is already finished");
+		const { bytes, size, view } = this.#out;
+		const relocations = this.#relocations;
+		const fixups = this.#fixups;
+		if (fixups.length === 0) {
+			this.#removed = NO_FIXUPS;
+			return { code: bytes.subarray(0, size), relocations };
 		}
-		return {
-			code: this.#out.bytes.slice(0, this.#out.size),
-			relocations: this.#relocations,
-		};
+		const removed = this.#relax();
+		const saved = removed[removed.length - 1]!;
+		let copied = 0;
+		let relocation = 0;
+		for (let i = 0; i < fixups.length / 2; i++) {
+			const at = fixups[2 * i]!;
+			const label = fixups[2 * i + 1]!;
+			const target = this.#labels[label]! - removed[this.#labelFixups[label]!]!;
+			const before = removed[i]!;
+			const after = removed[i + 1]!;
+			const end = at + (bytes[at] === 0x0f ? 6 : 5);
+			if (before === after) {
+				view.setInt32(end - 4, target - (end - before), true);
+				continue;
+			}
+			// Each unchanged span moves once. A relocation preceding this jump has
+			// only the deletions from earlier jumps to account for.
+			while (relocation < relocations.length && relocations[relocation]!.offset < at) {
+				relocations[relocation]!.offset -= before;
+				relocation++;
+			}
+			if (before !== 0) bytes.copyWithin(copied - before, copied, at);
+			const start = at - before;
+			bytes[start] = bytes[at] === 0xe9 ? JMP_SHORT : JCC_SHORT + (bytes[at + 1]! & 15);
+			bytes[start + 1] = target - (start + 2);
+			copied = end;
+		}
+		if (saved !== 0) {
+			bytes.copyWithin(copied - saved, copied, size);
+			for (; relocation < relocations.length; relocation++)
+				relocations[relocation]!.offset -= saved;
+		}
+		this.#removed = removed;
+		return { code: bytes.subarray(0, size - saved), relocations };
 	}
 }
 
@@ -715,9 +799,9 @@ export interface Decoded {
 	readonly memory: Memory | undefined;
 	/** A sign-extended imm8 or imm32; zero for no immediate and for imm64, which is skipped. */
 	readonly immediate: number;
-	/** The absolute target of a rel32 branch or call, else -1. */
+	/** The absolute target of a relative branch or call, else -1. */
 	readonly target: number;
-	/** Offset of a rel32 or RIP-relative displacement field, else -1. */
+	/** Offset of a branch, call or RIP-relative displacement field, else -1. */
 	readonly displacementAt: number;
 }
 
@@ -823,11 +907,17 @@ export class InstructionDecoder {
 		if (shape === Shape.plusReg) {
 			reg = (opcode & 7) | ((rex & 1) << 3);
 			opcode &= ~7;
-		} else if (shape === Shape.rel32) {
+		} else if (shape === Shape.relative) {
 			displacementAt = pc;
-			pc += 4;
-			if (pc > end) truncated(at);
-			target = pc + this.#view.getInt32(displacementAt, true);
+			if (immCode === 2) {
+				if (++pc > end) truncated(at);
+				target = pc + this.#view.getInt8(displacementAt);
+			} else {
+				pc += 4;
+				if (pc > end) truncated(at);
+				target = pc + this.#view.getInt32(displacementAt, true);
+			}
+			immCode = 1;
 		} else if (shape === Shape.modrm) {
 			const modrmByte = code[pc++]!;
 			if (pc > end) truncated(at);
@@ -942,5 +1032,8 @@ export const Opcode = {
 	aluImm8: 0x83,
 	aluImm32: 0x81,
 	movImm32: 0xc7,
-	isJcc: (opcode: number) => opcode >= 0x0f80 && opcode <= 0x0f8f,
+	isJmp: (opcode: number) => opcode === 0xe9 || opcode === JMP_SHORT,
+	isJcc: (opcode: number) =>
+		(opcode >= JCC_SHORT && opcode < JCC_SHORT + 16) ||
+		(opcode >= 0x0f80 && opcode <= 0x0f8f),
 } as const;

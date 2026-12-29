@@ -1,5 +1,9 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "vitest";
-import { writeElfObject } from "../../src/compiler/elf.ts";
+import { ElfTables, writeElfObject } from "../../src/compiler/elf.ts";
 import {
 	ALU,
 	Assembler,
@@ -337,13 +341,15 @@ function cases(): Array<Case> {
 function assembled() {
 	const asm = new Assembler();
 	asm.bind(asm.label());
-	const starts: Array<number> = [];
 	const all = cases();
-	for (const entry of all) {
-		starts.push(asm.offset);
+	const labels = all.map((entry) => {
+		const label = asm.label();
+		asm.bind(label);
 		entry.emit(asm);
-	}
+		return label;
+	});
 	const { code, relocations } = asm.finish();
+	const starts = labels.map((label) => asm.labelOffset(label));
 	const texts = all.map((entry, index) =>
 		typeof entry.text === "string"
 			? entry.text
@@ -357,6 +363,82 @@ test("the verifier's decoder splits code at the instructions the assembler emitt
 	const decoded: Array<number> = [];
 	for (let at = 0; at < code.length; at += decode(code, at).length) decoded.push(at);
 	expect(decoded).toEqual(starts);
+});
+
+test("jmp and jcc match Clang's x86 assembler at the signed-byte boundaries", () => {
+	const asm = new Assembler();
+	const source = [".text"];
+	const branches: Array<{ start: number; target: number; length: number }> = [];
+	for (const mnemonic of ["jmp", "jne"] as const) {
+		for (const distance of [-129, -128, 127, 128]) {
+			const start = asm.label();
+			const target = asm.label();
+			const name = `.L${mnemonic}_${distance + 129}`;
+			const fill = distance < 0 ? -distance - 2 : distance;
+			const emitFill = () => {
+				source.push(`.fill ${fill}, 1, 0xc3`);
+				for (let i = 0; i < fill; i++) asm.ret();
+			};
+			const bindTarget = () => {
+				source.push(`${name}:`);
+				asm.bind(target);
+			};
+			if (distance < 0) {
+				bindTarget();
+				emitFill();
+			}
+			asm.bind(start);
+			source.push(`${mnemonic} ${name}`);
+			if (mnemonic === "jmp") asm.jmp(target);
+			else asm.jcc(Cc.ne, target);
+			if (distance >= 0) {
+				emitFill();
+				bindTarget();
+			}
+			const length =
+				distance === -128 || distance === 127 ? 2 : mnemonic === "jmp" ? 5 : 6;
+			branches.push({ start, target, length });
+		}
+	}
+	asm.ret();
+	source.push("ret");
+	const { code } = asm.finish();
+
+	const directory = mkdtempSync(join(tmpdir(), "mal-x64-encoding-"));
+	try {
+		const output = join(directory, "branches.o");
+		execFileSync(
+			"clang",
+			["--target=x86_64-unknown-linux-gnu", "-c", "-x", "assembler", "-", "-o", output],
+			{
+				input: `${source.join("\n")}\n`,
+			},
+		);
+		const image = new ElfTables(readFileSync(output));
+		const section = image.sections.find(({ name }) => name === ".text")!;
+		expect(code).toEqual(new Uint8Array(image.content(section)));
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+	for (const { start, target, length } of branches) {
+		expect(decode(code, asm.labelOffset(start))).toMatchObject({
+			length,
+			target: asm.labelOffset(target),
+		});
+	}
+});
+
+test("shortening one jump brings an earlier jump into signed-byte range", () => {
+	const asm = new Assembler();
+	const target = asm.label();
+	asm.jmp(target);
+	asm.jcc(Cc.ne, target);
+	for (let i = 0; i < 125; i++) asm.ret();
+	asm.bind(target);
+	asm.ret();
+	const { code } = asm.finish();
+	expect(decode(code, 0)).toMatchObject({ length: 2, target: 129 });
+	expect(decode(code, 2)).toMatchObject({ length: 2, target: 129 });
 });
 
 test.each<[string, (asm: Assembler) => void, string]>([

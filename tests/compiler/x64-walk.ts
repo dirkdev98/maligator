@@ -354,10 +354,14 @@ export function walkPaths(read: Disassembly) {
 			(state.body === undefined ? returns : bodyReturns).set(offset, state);
 			continue;
 		}
-		if (mnemonic === "jmp") successors.push(instruction.target!);
-		else if (mnemonic.startsWith("j") && CONDITION_CODES.includes(mnemonic.slice(1)))
-			successors.push(instruction.target!, next!);
-		else {
+		const conditional =
+			mnemonic.startsWith("j") && CONDITION_CODES.includes(mnemonic.slice(1));
+		if (mnemonic === "jmp" || conditional) {
+			if (instruction.target === undefined)
+				throw new Error(`missing branch target at ${text}`);
+			successors.push(instruction.target);
+			if (conditional) successors.push(next!);
+		} else {
 			successors.push(next!);
 			const isLocal = instruction.target !== undefined && !symbolCalls.has(offset);
 			if (mnemonic === "call" && isLocal) {

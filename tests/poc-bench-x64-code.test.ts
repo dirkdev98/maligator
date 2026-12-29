@@ -61,17 +61,24 @@ describe("x64 code ceilings", () => {
 		expect(memoryOperands.loads).toBe(0);
 	});
 
-	it("shortens a branch only while its target stays within reach", () => {
-		const { branches } = measure((asm) => {
-			const near = asm.label();
-			const far = asm.label();
-			asm.jcc(Cc.e, near);
-			asm.jmp(far);
-			asm.bind(near);
-			for (let index = 0; index < 50; index++) asm.alu("add", 64, RAX, RCX);
-			asm.bind(far);
-		});
-		expect(branches).toEqual({ long: 2, fitShort: 1, bytes: 4 });
+	it("counts only the remaining savings in code with short and long branches", () => {
+		const code = Uint8Array.of(
+			0xeb,
+			0x00, // short jmp to the next instruction
+			0x0f,
+			0x84,
+			0x05,
+			0x00,
+			0x00,
+			0x00, // near je over the jmp
+			0xe9,
+			0x80,
+			0x00,
+			0x00,
+			0x00, // near jmp 128 bytes forward
+			...new Uint8Array(129).fill(0xc3), // ret
+		);
+		expect(measureX64(code).branches).toEqual({ long: 2, fitShort: 1, bytes: 4 });
 	});
 
 	it("counts frame traffic in loops and reloads of a slot still in a register", () => {

@@ -811,13 +811,14 @@ function verifierFixture(
 	const labels = new Map<string, number>(
 		Object.keys(FUNCTION).map((step) => [step, asm.label()]),
 	);
-	const at = {} as Record<FunctionStep, number>;
 	for (const step of Object.keys(FUNCTION) as Array<FunctionStep>) {
-		at[step] = asm.offset;
 		asm.bind(labels.get(step)!);
 		(other[step] ?? FUNCTION[step])(asm, (name) => labels.get(name)!);
 	}
 	const { code, relocations } = asm.finish();
+	const at = Object.fromEntries(
+		[...labels].map(([step, label]) => [step, asm.labelOffset(label)]),
+	) as Record<FunctionStep, number>;
 	const codeSize = Math.ceil(code.length / 8) * 8;
 	const positions = encodePositions({
 		offsets: Int32Array.of(0),
@@ -1055,8 +1056,12 @@ test.each<[string, (fixture: VerifierFixture) => void, string]>([
 		"unknown opcode 6",
 	],
 	[
-		"rejects a truncated instruction",
-		({ writeCode, at }) => writeCode(at.sharedReturn, 0xe9),
+		"rejects a truncated short jump",
+		({ writeCode, at, codeSize }) => {
+			for (let offset = at.sharedReturn; offset < codeSize - 1; offset++)
+				writeCode(offset, 0xc3);
+			writeCode(codeSize - 1, 0xeb);
+		},
 		"truncated instruction",
 	],
 	[
@@ -1121,9 +1126,8 @@ test.each<[string, (fixture: VerifierFixture) => void, string]>([
 		"leaves the function or splits an instruction",
 	],
 	[
-		"rejects a branch before the function",
-		({ view, textOffset, at }) =>
-			view.setInt32(textOffset + at.branch + 1, -(at.branch + 5) - 1, true),
+		"rejects a short branch before the function",
+		({ writeCode, at }) => writeCode(at.branch + 1, -(at.branch + 2) - 1),
 		"leaves the function or splits an instruction",
 	],
 	[
