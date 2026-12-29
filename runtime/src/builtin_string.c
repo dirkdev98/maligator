@@ -228,14 +228,21 @@ static bool mal_builtin_string_matches_at(const MalString *string, const MalStri
             : memcmp(units + position, needle_units, search_length) == 0;
     }
     MalStringSegment left, right;
-    if (mal_string_try_get_segment(string, position, search_length, &left) &&
-        mal_string_try_get_segment(search, 0, search_length, &right)) {
-        return mal_builtin_string_segments_equal(&left, 0, &right, 0, search_length);
+    usize offset = 0;
+    for (usize leaf = 0; leaf < 2; leaf++) {
+        usize remaining = search_length - offset;
+        left = mal_string_edge_segment(string, position + offset, remaining, false);
+        right = mal_string_edge_segment(search, offset, remaining, false);
+        usize count = left.length < right.length ? left.length : right.length;
+        if (!mal_builtin_string_segments_equal(&left, 0, &right, 0, count)) return false;
+        offset += count;
+        if (offset == search_length) return true;
     }
     MalStringIterator haystack, needle;
-    mal_string_iterator_init(&haystack, string, position, search_length);
-    mal_string_iterator_init(&needle, search, 0, search_length);
-    usize left_offset = 0, right_offset = 0, remaining = search_length;
+    usize remaining = search_length - offset;
+    mal_string_iterator_init(&haystack, string, position + offset, remaining);
+    mal_string_iterator_init(&needle, search, offset, remaining);
+    usize left_offset = 0, right_offset = 0;
     bool equal = true;
     mal_string_iterator_next(&haystack, &left);
     mal_string_iterator_next(&needle, &right);
@@ -2386,32 +2393,38 @@ bool mal_builtin_string_span_repeat(
     return true;
 }
 
+static inline usize mal_builtin_string_segment_whitespace(
+    const MalStringSegment *segment, bool reverse
+) {
+    usize count = 0;
+    while (count < segment->length) {
+        usize index = reverse ? segment->length - count - 1 : count;
+        if (!mal_ecma_is_string_whitespace(mal_string_segment_code_unit_at(segment, index))) break;
+        count++;
+    }
+    return count;
+}
+
 static usize mal_builtin_string_edge_whitespace(
     const MalString *string, usize offset, usize length, bool reverse
 ) {
-    // A range in one leaf, which every flat string is, scans its units directly.
-    MalStringSegment flat;
-    if (mal_string_try_get_segment(string, offset, length, &flat)) {
-        usize count = 0;
-        while (count < length) {
-            usize index = reverse ? length - count - 1 : count;
-            if (!mal_ecma_is_string_whitespace(mal_string_segment_code_unit_at(&flat, index))) break;
-            count++;
-        }
-        return count;
-    }
-    MalStringIterator iterator;
-    if (reverse) mal_string_iterator_init_reverse(&iterator, string, offset, length);
-    else mal_string_iterator_init(&iterator, string, offset, length);
-    MalStringSegment segment;
     usize count = 0;
+    // Two direct descents cover a whitespace leaf adjacent to the text without
+    // building an iterator. Beyond that, visit each remaining leaf only once.
+    for (usize leaf = 0; leaf < 2 && count < length; leaf++) {
+        MalStringSegment segment = mal_string_edge_segment(string, reverse ? offset : offset + count,
+            length - count, reverse);
+        usize local = mal_builtin_string_segment_whitespace(&segment, reverse);
+        count += local;
+        if (local != segment.length) return count;
+    }
+    if (count == length) return count;
+    MalStringIterator iterator;
+    if (reverse) mal_string_iterator_init_reverse(&iterator, string, offset, length - count);
+    else mal_string_iterator_init(&iterator, string, offset + count, length - count);
+    MalStringSegment segment;
     while (mal_string_iterator_next(&iterator, &segment)) {
-        usize local = 0;
-        while (local < segment.length) {
-            usize index = reverse ? segment.length - local - 1 : local;
-            if (!mal_ecma_is_string_whitespace(mal_string_segment_code_unit_at(&segment, index))) break;
-            local++;
-        }
+        usize local = mal_builtin_string_segment_whitespace(&segment, reverse);
         count += local;
         if (local != segment.length) break;
     }

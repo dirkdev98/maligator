@@ -544,6 +544,30 @@ bool mal_string_try_get_segment(
     }
 }
 
+MalStringSegment mal_string_edge_segment(
+    const MalString *string, usize offset, usize length, bool reverse
+) {
+    usize index = reverse ? offset + length - 1 : offset;
+    for (;;) {
+        if (string->storage == MAL_STRING_STORAGE_DEPENDENT) {
+            index += string->slice_offset;
+            string = string->parent;
+        } else if (string->storage == MAL_STRING_STORAGE_CONS) {
+            usize left_length = string->left->length;
+            if (index >= left_length) {
+                index -= left_length;
+                if (reverse && length > index + 1) length = index + 1;
+                string = string->right;
+            } else {
+                if (!reverse && length > left_length - index) length = left_length - index;
+                string = string->left;
+            }
+        } else {
+            return mal_string_leaf_segment(string, reverse ? index + 1 - length : index, length);
+        }
+    }
+}
+
 void mal_string_get_leaf_range(
     const MalString *string, usize offset, const MalString **leaf_out,
     usize *leaf_offset_out, usize *available_out

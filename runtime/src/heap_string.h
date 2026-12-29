@@ -325,6 +325,10 @@ typedef struct MalStringSegment {
 bool mal_string_try_get_segment(
     const MalString *string, usize offset, usize length, MalStringSegment *segment);
 
+/** The first span of a nonempty range that lies in one leaf, or with `reverse` the last. */
+MalStringSegment mal_string_edge_segment(
+    const MalString *string, usize offset, usize length, bool reverse);
+
 /** Find the flat leaf at an in-bounds offset. Available units stop at the
  * visible input range, including dependent slices. Leaf identity can be rooted
  * across reentry; obtain its payload afresh after possible materialization. */
