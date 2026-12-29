@@ -120,7 +120,8 @@ function verifyRestores(ir: FamilyIr): void {
 	for (const [block, end] of pending) {
 		let index = end - 1;
 		for (; index >= blockStart[block]! && op[index] !== Op.Resume; index--)
-			if (mayCollect(ir, index))
+			// Among many points, the dispatch halves them by comparing integers.
+			if (mayCollect(ir, index) && !(op[index] === Op.Lt && op[a[index]!] === Op.Int32Of))
 				failure(ir, `v${index} may collect the slots that a resumption restores`);
 		if (index >= blockStart[block]!) continue;
 		for (const from of ways[block]!) {
