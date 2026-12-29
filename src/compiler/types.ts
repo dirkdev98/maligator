@@ -667,6 +667,7 @@ export function inferInt32(
 		} else if (
 			!isInt32Operator(op) &&
 			op !== Op.Int32Of &&
+			op !== Op.GuessNumber &&
 			!(isRead(op) && readsInt32(ir, analysis, index)) &&
 			!isLoopLength(ir, index)
 		)
@@ -699,7 +700,8 @@ export function inferInt32(
 		)
 			int32[index] = 1;
 	}
-	if (!hasLoop(ir) || lacksFamilyFlag(ir, FamilyFlag.phis)) return int32;
+	if (!hasLoop(ir) || lacksFamilyFlag(ir, FamilyFlag.phis))
+		return withoutIdleGuesses(ir, analysis, int32);
 	// Definitions come before their uses except over a jump back, so only a loop's phi can
 	// have read an input that was removed after it. The pass ends with those phis, and what
 	// follows from them is extra. Each value is removed once, so that looks at each use at
@@ -735,6 +737,35 @@ export function inferInt32(
 		}
 	}
 	if (paidFor !== undefined) work.safety = work.visits - paidFor;
+	return withoutIdleGuesses(ir, analysis, int32);
+}
+
+/**
+ * Leaves out the guesses that no int32 follows from. What computes with one takes doubles
+ * then, and a double that turns up would only end the version with int32 values.
+ */
+function withoutIdleGuesses(
+	ir: FamilyIr,
+	analysis: Indices,
+	int32: Uint8Array,
+): Uint8Array {
+	if (lacksFamilyFlag(ir, FamilyFlag.guards)) return int32;
+	const { userStart, users } = analysis.uses;
+	const { takerStart, takers } = analysis.takers;
+	const isIdle = (guess: number) => {
+		for (let entry = userStart[guess]!; entry < userStart[guess + 1]!; entry++) {
+			const user = users[entry]!;
+			if (isComparison(ir.op[user]!)) {
+				const other = ir.a[user] === guess ? ir.b[user]! : ir.a[user]!;
+				if (int32[other] === 1) return false;
+			} else if (int32[user] === 1) return false;
+		}
+		for (let entry = takerStart[guess]!; entry < takerStart[guess + 1]!; entry++)
+			if (int32[takers[entry]!] === 1) return false;
+		return true;
+	};
+	for (let index = 0; index < ir.length; index++)
+		if (ir.op[index] === Op.GuessNumber && isIdle(index)) int32[index] = 0;
 	return int32;
 }
 
@@ -1009,6 +1040,12 @@ export function analyzeInt32(
 		if (op === Op.Runtime) {
 			exactMin = -1;
 			exactMax = INT32_MAX;
+			return;
+		}
+		if (op === Op.GuessNumber) {
+			// Nothing says that the operand is an int32, so the operation always has its exit.
+			exactMin = INT32_MIN - 1;
+			exactMax = INT32_MAX + 1;
 			return;
 		}
 		operandBounds(ir.a[index]!, index);
@@ -1869,7 +1906,7 @@ function resultCertain(ir: FamilyIr, call: number): boolean {
 export function speculatesResult(ir: FamilyIr, index: number): boolean {
 	const op = ir.op[index];
 	// A store at a base leaves for the other version as a read does, with nothing to give.
-	if (op === Op.MathCall || op === Op.ViewWrite) return true;
+	if (op === Op.MathCall || op === Op.ViewWrite || op === Op.GuessNumber) return true;
 	// The length of what an `IsView` held for is a Number in every version.
 	if (op === Op.ViewLength) return false;
 	if (isRead(op!)) return expectedRange(ir, index) !== undefined;
@@ -1903,6 +1940,7 @@ function readsKinds(ir: FamilyIr, index: number): boolean {
 		case Op.Phi:
 		case Op.Neg:
 		case Op.BitNot:
+		case Op.GuessNumber:
 			return true;
 		case Op.Runtime: {
 			return typeof runtimeResultRule(ir.a[index]!) === "function";
@@ -1963,6 +2001,8 @@ export function typeOf(
 			return captureKinds(ir.c[index]!);
 		case Op.MathCall:
 			return speculate ? NUMBER : ANY;
+		case Op.GuessNumber:
+			return speculate ? NUMBER : kindsWhere(places, types, a, index);
 		case Op.BuiltinCall:
 			return BUILTINS[ir.a[index]!]!.returns;
 		case Op.GetElement:

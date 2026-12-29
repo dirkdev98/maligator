@@ -59,6 +59,7 @@ import type { FamilyIr, PositionTable, Signature } from "./ir.ts";
 import { makeBirthsLate } from "./late-births.ts";
 import { makeObjectsLate } from "./late-objects.ts";
 import { versionLoops } from "./loop-versions.ts";
+import { guessNumbers } from "./number-guesses.ts";
 import { optimize } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
@@ -236,8 +237,10 @@ export function planFamily(
 		lap("verify");
 	}
 	const together = ir;
-	if (!keepLoops)
-		ir = versionLoops(ir, growthLeft(module.growth(name), [[linked, called]]));
+	if (!keepLoops) {
+		const growth = growthLeft(module.growth(name), [[linked, called]]);
+		ir = versionLoops(guessNumbers(ir, growth), growth);
+	}
 	ir = makeObjectsLate(ir, {
 		revisits,
 		growth: growthLeft(module.growth(name), [

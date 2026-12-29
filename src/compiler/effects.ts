@@ -50,6 +50,7 @@ const OPERATIONS = (() => {
 		Op.IsNullish,
 		Op.TypeofIs,
 		Op.Int32Of,
+		Op.GuessNumber,
 		// Strings are immutable, so a unit is no state.
 		Op.CodeUnit,
 		Op.UnitEq,
@@ -172,6 +173,7 @@ const OPERATIONS = (() => {
 				Op.CaptureRead,
 				Op.ViewRead,
 				Op.LengthRead,
+				Op.GuessNumber,
 			],
 		],
 		[

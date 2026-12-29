@@ -66,6 +66,7 @@ for (const [bytes, ops] of [
 			Op.Captures,
 			Op.Exception,
 			Op.ViewBase,
+			Op.GuessNumber,
 		],
 	],
 	[64, [Op.BuiltinCall]],

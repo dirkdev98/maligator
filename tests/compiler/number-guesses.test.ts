@@ -1,0 +1,70 @@
+import { expect, test } from "vitest";
+import { Op } from "../../src/compiler/ir.ts";
+import { planUse } from "./program.ts";
+
+/** The operations in `use` whose results are taken for Numbers, in order. */
+function guessed(source: string): ReadonlyArray<number> {
+	const { ir } = planUse({ "main.js": source });
+	return Array.from(ir.op.keys())
+		.filter((index) => ir.op[index] === Op.GuessNumber)
+		.map((index) => ir.op[ir.a[index]!]!);
+}
+
+/** Whether `use` takes a parameter for a Number before it enters a loop. */
+function guessesBeforeLoop(source: string): boolean {
+	const { ir } = planUse({ "main.js": source });
+	return ir.op.indexOf(Op.GuessNumber) < ir.op.indexOf(Op.Phi);
+}
+
+const loop = (body: string, before = "let sum = 0", after = "return sum") =>
+	`export function use(rows, given, call) {
+	${before}
+	for (let i = 0; i < rows.length; i++) { ${body} }
+	${after}
+}`;
+
+test.each<readonly [string, source: string, values: ReadonlyArray<number>]>([
+	["an element", loop("sum += rows[i]"), [Op.GetElement]],
+	["a property", loop("sum += rows[i].size"), [Op.GetNamed]],
+	["the result of a call", loop("sum += call(i)"), [Op.CallValue]],
+	[
+		"both sides of what is added to a Number",
+		loop("sum += rows[i].from + rows[i].to"),
+		[Op.GetNamed, Op.GetNamed],
+	],
+	[
+		"what arithmetic goes on with",
+		loop("sum = rows[i] * 2 - sum", "let sum = given"),
+		[Op.Param, Op.GetElement],
+	],
+	[
+		"a value once for all its uses",
+		loop("const row = rows[i]; sum += row * row + row"),
+		[Op.GetElement],
+	],
+])("a loop that computes with %s takes it for a Number", (_, source, values) => {
+	expect(guessed(source)).toEqual(values);
+});
+
+test.each<readonly [string, source: string]>([
+	["builds a string", loop("text += rows[i]", 'let text = ""', "return text")],
+	["puts a string in front", loop('sum = rows[i] + ": " + sum')],
+	["adds two values that nothing is known of", loop("sum += rows[i]", "let sum = given")],
+	["computes what nothing goes on with", loop("rows[i] = rows[i] * 2")],
+	["starts over from a string", loop('sum = i & 1 ? sum + rows[i] : "none"')],
+	[
+		"does much else for each sum",
+		loop(`sum += rows[i]; ${"call(rows[i].from, rows[i].to); ".repeat(12)}`),
+	],
+	[
+		"asked what it computes with",
+		loop('const row = rows[i]; if (typeof row === "number") sum += row'),
+	],
+])("a loop that %s takes nothing for a Number", (_, source) => {
+	expect(guessed(source)).toEqual([]);
+});
+
+test("a value from before the loop is asked about there, when every turn computes with it", () => {
+	expect(guessesBeforeLoop(loop("sum += given * 3"))).toBe(true);
+	expect(guessesBeforeLoop(loop("if (rows[i]) sum += given * 3"))).toBe(false);
+});

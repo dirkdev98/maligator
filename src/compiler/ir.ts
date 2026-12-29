@@ -318,6 +318,12 @@ export const Op = {
 	 * version without guesses reads as `GetNamed` does.
 	 */
 	LengthRead: 97,
+	/**
+	 * a: operand. The operand, which code in a loop computes with. Code that guesses takes it
+	 * for a Number, and leaves for the version without guesses when it isn't one. That
+	 * version has the operand as it is.
+	 */
+	GuessNumber: 98,
 } as const;
 
 /** How a `Global` treats a name the global object lacks. */
@@ -359,7 +365,7 @@ export const BINARY_OPERATORS: Readonly<Record<string, OpCode>> = {
 };
 
 /** The highest operation code. */
-export const LAST_OP = Op.LengthRead;
+export const LAST_OP = Op.GuessNumber;
 
 export const Suspension = {
 	await: 0,
@@ -516,7 +522,7 @@ export const FamilyFlag = {
 	calls: 9,
 	valueCalls: 10,
 	methodCalls: 11,
-	/** What compares a function with the one that is expected: guarded calls and `IsCallee`. */
+	/** What compares a value with what is expected: guarded calls, `IsCallee` and `GuessNumber`. */
 	guards: 12,
 	constructions: 13,
 	mathCalls: 14,
@@ -761,6 +767,7 @@ export const TRAITS = (() => {
 		Op.IsView,
 		Op.ViewBase,
 		Op.ViewLength,
+		Op.GuessNumber,
 	])
 		traits[op] = Trait.value;
 	for (const op of [
@@ -1028,6 +1035,7 @@ export const OPERAND_SHAPE = (() => {
 		Op.IsView,
 		Op.ViewBase,
 		Op.ViewLength,
+		Op.GuessNumber,
 	])
 		shape[op] = A;
 	shape[Op.Closure] = shape[Op.IsCallee] = B;
@@ -1743,7 +1751,10 @@ export const CENSUS_CLASSES = (() => {
 		[FamilyFlag.calls, [Op.Call]],
 		[FamilyFlag.valueCalls, [Op.CallValue]],
 		[FamilyFlag.methodCalls, [Op.CallMethod]],
-		[FamilyFlag.guards, [Op.GuardedCallValue, Op.GuardedCallMethod, Op.IsCallee]],
+		[
+			FamilyFlag.guards,
+			[Op.GuardedCallValue, Op.GuardedCallMethod, Op.IsCallee, Op.GuessNumber],
+		],
 		[FamilyFlag.mathCalls, [Op.MathCall]],
 		[FamilyFlag.builtinCalls, [Op.BuiltinCall]],
 		[FamilyFlag.objects, [Op.Object]],

@@ -1063,6 +1063,7 @@ function mayCallAt(
 		case Op.IsNullish:
 		case Op.TypeofIs:
 		case Op.Int32Of:
+		case Op.GuessNumber:
 		case Op.IsCallee:
 		case Op.Not:
 		case Op.Branch:
@@ -3333,6 +3334,50 @@ function encode<Relocation>(
 			}
 		});
 		asm.bind(done);
+	};
+
+	const emitGuessNumber = (index: number) => {
+		const a = ir.a[index]!;
+		if (!current.guesses) {
+			move(placeIn(current, a), placeIn(current, index));
+			return;
+		}
+		if (locationOf(index) === NO_LOCATION) return;
+		const from = readBoxed(a, T0);
+		const other = asm.label();
+		const done = asm.label();
+		if (current.rep[index] !== INT32) {
+			asm.branchUnlessNumber(from, other);
+			resultBoxed(index, from);
+			later(() => {
+				asm.bind(other);
+				asm.move64(RET, from);
+				exitTo(generic, index, RET);
+			});
+			return;
+		}
+		asm.branchClass(from, INT32_CLASS, false, other);
+		commitGeneral(index, from);
+		asm.bind(done);
+		later(() => {
+			const noNumber = asm.label();
+			const noInt32 = asm.label();
+			asm.bind(other);
+			asm.move64(RET, from);
+			asm.branchUnlessNumber(RET, noNumber);
+			// What is an integer can still have the form of a double.
+			asm.unbox(D0, RET);
+			asm.truncateToInt32(T2, D0);
+			asm.int32ToDouble(D3, T2);
+			asm.branchDouble({ relation: "eq", negated: true }, D3, D0, noInt32);
+			asm.branchZero32(T2, true, noInt32);
+			commitGeneral(index, T2);
+			asm.jump(done);
+			asm.bind(noInt32);
+			exitTo(doubles, index, RET);
+			asm.bind(noNumber);
+			exitTo(generic, index, RET);
+		});
 	};
 
 	const emitInt32Of = (index: number) => {
@@ -6714,6 +6759,9 @@ function encode<Relocation>(
 				return;
 			case Op.Int32Of:
 				emitInt32Of(index);
+				return;
+			case Op.GuessNumber:
+				emitGuessNumber(index);
 				return;
 			case Op.Neg:
 				emitNegate(index);

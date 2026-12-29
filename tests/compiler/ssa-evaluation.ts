@@ -1027,6 +1027,8 @@ class Evaluation {
 						const { owner, name } = BUILTINS[a]!;
 						return this.#inScope(`${owner}.${name}`)(...list());
 					}
+					case Op.GuessNumber:
+						return results[a];
 					case Op.ToNumber:
 						// Unlike the operator, a call of `Number` converts a BigInt.
 						return b === 1 ? Number(results[a]) : OPERATORS.get(op)!(results[a]);

@@ -335,3 +335,122 @@ return closed`,
 		);
 	},
 );
+
+describe.skipIf(!buildsNative)(
+	"a loop that computes with values of unknown types",
+	() => {
+		test(
+			"elements, properties and results that turn out to be no Numbers",
+			agrees({
+				"each type in the middle of a sum": `
+const asks = (name, value) => ({ valueOf() { seen.push(name); return value } })
+const total = (values) => {
+  let sum = 0, most = 0
+  try { for (let i = 0; i < values.length; i++) { most = i; sum += values[i] } } catch (error) { return [error.name, most, sum] }
+  return [typeof sum, text(sum), most]
+}
+const wrong = [undefined, null, true, "7", "x", 4n, [], [8], asks("a", 3), asks("b", "4"), asks("c", 5n), -0, NaN, 2.5, 4294967296, 1e300]
+seen.push(total([1, Symbol.iterator, 3])[0])
+return wrong.map((value) => total([1, 2, value, 3, n]))`,
+				"arithmetic on what isn't one": `
+const steps = (rows, start) => {
+  let last = start
+  try { for (const row of rows) last = (row.from - row.to) * row.by % 1000 - last / 2 } catch (error) { return [error.name, error.message, text(last)] }
+  return text(last)
+}
+const row = (from, to, by) => ({ from, to, by })
+const by = { valueOf() { seen.push("by"); return 3 } }
+return [
+  steps([row(9, 4, 2), row("12", "3", "2"), row(1, 2, 3)], 0), steps([row(new Date(5000), new Date(2000), n)], 1),
+  steps([row(1, 2, 3), row(1n, 2n, 3n)], 0), steps([row(1, 2, by), row(undefined, 1, 1), row(4, 5, by)], 7),
+  steps([row(-0, 0, 1)], -0), steps([row(1, 2, 0.5), row(3, 1.5, 2)], "8"), steps([row(1, 2)], 0), steps([], "none")]`,
+				"BigInts all the way": `
+const power = (base, exponent, modulus, one) => {
+  let result = one
+  for (let left = exponent; left > 0; left >>= 1) {
+    if (left & 1) result = result * base % modulus
+    base = base * base % modulus
+  }
+  return String(result)
+}
+return [power(3, 40 + n, 1009, 1), power(3n, 40 + n, 1000000007n, 1n), power(2.5, 9, 1009, 1), power(3, 5, 1009, 1)]`,
+				"the conversions of a wrong guess run in order": `
+const asks = (name, value) => ({ [Symbol.toPrimitive](hint) { seen.push(name + " " + hint); return value } })
+const rows = [{ a: 1, b: 2, c: 3 }, { a: asks("a", 4), b: asks("b", "5"), c: asks("c", 6) }, { a: 7, b: asks("b", 8), c: 9 }]
+let sum = 0
+for (const { a, b, c } of rows) sum = sum + a * b - c
+return sum`,
+			}),
+			360_000,
+		);
+
+		test(
+			"sums that outgrow an int32, are fractions or end in -0",
+			agrees({
+				"an int32 overflows": `
+const rows = Array.from({ length: n }, (_, i) => ({ size: 2147483647 - i, at: i }))
+let sum = 0, product = 1
+for (const { size, at } of rows) { sum += size; product = product * size + at }
+return [sum, product]`,
+				"fractions between integers": `
+const values = Array.from({ length: n }, (_, i) => i % 3 === 1 ? i + 0.5 : i)
+let sum = 0, index = 0
+for (let i = 0; i < values.length; i++) { sum += values[i] * 2; index = (index + values[i]) % 7 }
+return [sum, index, values[index]]`,
+				"-0 and what divides by it": `
+const values = [-0, 0, -0, n]
+const results = []
+let product = -0
+for (let i = 0; i < values.length; i++) { product = product * values[i] - 0; results.push(text(product), 1 / product) }
+return results`,
+			}),
+			360_000,
+		);
+
+		test(
+			"a guess before a loop, inside one and around calls",
+			agrees({
+				"a loop without a turn converts nothing": `
+const scaled = (rows, factor) => {
+  let sum = 0
+  try { for (let i = 0; i < rows.length; i++) sum += factor * 3 } catch (error) { return error.name }
+  return text(sum)
+}
+const factor = { valueOf() { seen.push("factor"); return 2 } }
+return [scaled([], factor), scaled([], 1n), scaled([1, 2], factor), scaled([1], "4"), scaled([1, 2, 3], 2)]`,
+				"the inner loop goes on without its guess and the outer one with it": `
+const table = Array.from({ length: n }, (_, y) => Array.from({ length: 4 }, (_, x) => y === 2 && x === 1 ? "3" : y * x))
+let all = 0
+const sums = []
+for (const row of table) {
+  let sum = 0
+  for (let x = 0; x < row.length; x++) sum += row[x]
+  sums.push(sum)
+  all += sum * 2
+}
+return [all, sums]`,
+				"a call changes what the next turn reads": `
+const state = { size: 1 }
+const grow = (i) => { state.size = i === 3 ? "s" + i : i === 5 ? 0.5 : i; return i }
+let sum = 0
+for (let i = 0; i < n + 6; i++) sum = sum + state.size + grow(i)
+return sum`,
+				"a handler takes over where a guess was wrong": `
+const values = [1, 2n, 3, Symbol("four"), "5", 6]
+let sum = 0, failed = 0
+for (let i = 0; i < values.length; i++) {
+  try { sum += values[i] } catch (error) { failed += i; seen.push(error.name) } finally { failed *= 2 }
+}
+return [sum, failed]`,
+				"what the loop leaves is used after it": `
+const search = (values, limit) => {
+  let sum = 0, last
+  for (let i = 0; i < values.length; i++) { last = values[i]; sum += last; if (sum > limit) break }
+  return [typeof sum, sum + 1, typeof last, last === sum]
+}
+return [search([1, 2, 3], 2), search(["1", 2, 3], 2), search([5], 2), search([0.5, 4], 9), search([], 0)]`,
+			}),
+			360_000,
+		);
+	},
+);
