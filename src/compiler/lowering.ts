@@ -539,6 +539,8 @@ interface Plan {
 	readonly rep: Uint8Array;
 	/** Per value: a general register, `DOUBLE_BASE` + a double register, or a sentinel. */
 	readonly location: Int16Array;
+	/** Per operation: 1 when the values live across it are placed for a call by its code. */
+	readonly calls: Uint8Array;
 	/**
 	 * Per block: 1 when a value is live into it that the first version speculates on or knows
 	 * more about, so that a version which found otherwise needs code of its own there.
@@ -968,11 +970,12 @@ function planVersions(
 		markedLiveIn(ir, live, analysis.blockOf, marks, alloc);
 	// Values live across an operation that calls in either version keep a
 	// callee-saved register in both; only the doubles version's `%` adds calls.
+	const calls = mayCalls(analysis, types, speculates ? none : integers, alloc);
 	const allocation = allocate(
 		ir,
 		live,
 		registerClasses(body, firstRep, alloc),
-		mayCalls(analysis, types, speculates ? none : integers, alloc),
+		calls,
 		registers,
 		shadowClass ? { shadowClass, inMemory, mode } : { inMemory, mode },
 		alloc,
@@ -986,6 +989,7 @@ function planVersions(
 		wrapped,
 		rep: firstRep,
 		location: allocation.location,
+		calls,
 	};
 	let doubles: Plan | undefined;
 	if (shadowClass && marked) {
@@ -1003,6 +1007,7 @@ function planVersions(
 			wrapped: none,
 			rep: doublesRep,
 			location,
+			calls,
 			apart: liveInto(marked),
 		};
 	}
@@ -1024,11 +1029,12 @@ function planVersions(
 			)
 				guessed[value] = 1;
 		}
+		const ownCalls = mayCalls(analysis, genericTypes, none, alloc);
 		const own = allocate(
 			ir,
 			live,
 			registerClasses(body, rep, alloc),
-			mayCalls(analysis, genericTypes, none, alloc),
+			ownCalls,
 			registers,
 			{ preferred: (doubles ?? first).location, inMemory, mode },
 			alloc,
@@ -1044,6 +1050,7 @@ function planVersions(
 			wrapped: none,
 			rep,
 			location: own.location,
+			calls: ownCalls,
 			apart: liveInto(guessed),
 		};
 	}
@@ -1757,10 +1764,22 @@ function encode<Relocation>(
 			throw new Error(`${ir.name}: v${site} has no exception to ${as}`);
 		unanswered = undefined;
 	};
+	/**
+	 * Refuses a call by an operation that `mayCallAt` said makes none: a value that is live
+	 * after it may be in a register that the call overwrites.
+	 */
+	const requirePlaced = (symbol: string, exit: Exit) => {
+		const goesOn = exit.answer !== "leave" || ir.op[site + 1] === Op.Check;
+		if (goesOn && current.calls[site] === 0)
+			throw new Error(
+				`${ir.name}: v${site} has no values placed for a call of ${symbol}`,
+			);
+	};
 	/** What an exit asks before the call of `symbol`. */
 	const beginExit = (symbol: string, from: ExitSite = {}): TakenExit => {
 		requireAnswered();
 		const exit = exitOf(symbol, { ir, index: site });
+		if (from.taker === undefined) requirePlaced(symbol, exit);
 		const read = exitRead(ir, from.taker ?? site, symbol, exit, leavePoll >= 0);
 		if (exit.traces) {
 			if (from.taker === "end") hideFrame();
@@ -1847,6 +1866,7 @@ function encode<Relocation>(
 		requireAnswered();
 		body.used = true;
 		const exit = exitOf(body.helper);
+		requirePlaced(body.helper, exit);
 		exitRead(ir, site, body.helper, exit, leavePoll >= 0);
 		if (exit.traces)
 			asm.constant32(ARG3, positionRow(inputs.positions, ir.position[site]!) + 1);
@@ -3499,7 +3519,9 @@ function encode<Relocation>(
 			return;
 		}
 		if (strict && (ir.op[a] === Op.String || ir.op[b] === Op.String)) {
-			equalsLiteral(ir.op[a] === Op.String ? b : a, ir.op[a] === Op.String ? a : b);
+			const value = ir.op[a] === Op.String ? b : a;
+			if ((kindsHere(value) & Type.string) === 0) constantResult(unequal);
+			else equalsLiteral(value, value === a ? b : a);
 			return;
 		}
 		if (strict) {
@@ -3812,6 +3834,7 @@ function encode<Relocation>(
 			commitGeneral(index, to);
 		}
 		asm.bind(done);
+		if (int32OperandsInline(ir, index, kindsHere, current.integers)) return;
 		later(() => {
 			asm.bind(slow);
 			readInto(ARG2, a);
@@ -4016,7 +4039,11 @@ function encode<Relocation>(
 			if (!isString) asm.branchClass(from, STRING_CLASS, false, slow);
 			resultBoxed(index, from);
 			if (isString) return;
-		} else computeMath(index, name, slow);
+		} else {
+			computeMath(index, name, slow);
+			const start = ir.b[index]!;
+			if (ir.operands.subarray(start, start + ir.c[index]!).every(isNumber)) return;
+		}
 		asm.bind(done);
 		later(() => {
 			asm.bind(slow);
