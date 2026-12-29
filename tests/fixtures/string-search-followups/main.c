@@ -77,8 +77,8 @@ static bool search_matches_reference(MalVm *vm) {
         rope_from_units(vm, units, countof(units), false),
         rope_from_units(vm, units, countof(units), true),
     };
-    const usize offsets[] = {0, 1, 30, 44, 46, 47, 92, 93, 500, 990};
-    const usize sizes[] = {0, 1, 2, 3, 16, 31, 32, 33};
+    const usize offsets[] = {0, 1, 7, 8, 15, 16, 30, 44, 46, 47, 92, 93, 500, 960};
+    const usize sizes[] = {0, 1, 2, 3, 16, 31, 32, 33, 64};
     const f64 starts[] = {-INFINITY, -3, 0, 1, 45, 47, 500, 991, 1024, 1025, INFINITY, NAN};
     for (usize o = 0; o < countof(offsets); o++) {
         for (usize n = 0; n < countof(sizes); n++) {
@@ -125,7 +125,7 @@ static bool bounded_windows_match_reference(MalVm *vm) {
         rope_from_units(vm, units, countof(units), false),
         rope_from_units(vm, units, countof(units), true),
     };
-    const usize bounds[][2] = {{0, 0}, {1, 12}, {40, 47}, {47, 48}, {43, 100}, {200, 256}};
+    const usize bounds[][2] = {{0, 0}, {1, 12}, {40, 47}, {47, 48}, {43, 100}, {10, 159}, {200, 256}};
     const usize needle_lengths[] = {0, 1, 2, 7, 31, 32, 33};
     const f64 positions[] = {-INFINITY, -1, -0.0, 0.9, 1.8, 7, 100, INFINITY, NAN};
     for (usize b = 0; b < countof(bounds); b++) {

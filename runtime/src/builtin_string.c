@@ -8,6 +8,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#elif defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
 #include "builtin_intl.h"
 #include "builtin_iterator.h"
 #include "error_text.h"
@@ -417,18 +423,99 @@ static usize mal_builtin_string_segment_reverse_find_unit(
     return MAL_STRING_UNIT_NOT_FOUND;
 }
 
+// The caller bounds candidate starts so both loads stay in this leaf.
+static inline __attribute__((always_inline)) usize mal_builtin_string_find_pair(
+    const void *units, bool latin1, usize from, usize end, usize distance, c16 first, c16 anchor
+) {
+#if defined(__ARM_NEON) || defined(__SSE2__)
+    const usize lanes = latin1 ? 16 : 8;
+#endif
+#if defined(__ARM_NEON)
+    if (latin1) {
+        const u8 *bytes = units;
+        uint8x16_t head = vdupq_n_u8((u8) first), tail = vdupq_n_u8((u8) anchor);
+        for (; end - from >= lanes; from += lanes) {
+            uint8x16_t matches = vandq_u8(vceqq_u8(vld1q_u8(bytes + from), head),
+                vceqq_u8(vld1q_u8(bytes + from + distance), tail));
+            u64 mask = vget_lane_u64(vreinterpret_u64_u8(
+                vshrn_n_u16(vreinterpretq_u16_u8(matches), 4)), 0);
+            if (mask != 0) return from + ((usize) __builtin_ctzll(mask) >> 2);
+        }
+    } else {
+        const c16 *wide = units;
+        uint16x8_t head = vdupq_n_u16(first), tail = vdupq_n_u16(anchor);
+        for (; end - from >= lanes; from += lanes) {
+            uint16x8_t matches = vandq_u16(vceqq_u16(vld1q_u16(wide + from), head),
+                vceqq_u16(vld1q_u16(wide + from + distance), tail));
+            u64 mask = vget_lane_u64(vreinterpret_u64_u8(vmovn_u16(matches)), 0);
+            if (mask != 0) return from + ((usize) __builtin_ctzll(mask) >> 3);
+        }
+    }
+#elif defined(__SSE2__)
+    const u8 *bytes = units;
+    usize width = latin1 ? 1 : sizeof(c16);
+    __m128i head = latin1 ? _mm_set1_epi8((char) first) : _mm_set1_epi16((short) first);
+    __m128i tail = latin1 ? _mm_set1_epi8((char) anchor) : _mm_set1_epi16((short) anchor);
+    for (; end - from >= lanes; from += lanes) {
+        __m128i a = _mm_loadu_si128((const __m128i *) (bytes + from * width));
+        __m128i b = _mm_loadu_si128((const __m128i *) (bytes + (from + distance) * width));
+        a = latin1 ? _mm_cmpeq_epi8(a, head) : _mm_cmpeq_epi16(a, head);
+        b = latin1 ? _mm_cmpeq_epi8(b, tail) : _mm_cmpeq_epi16(b, tail);
+        u32 mask = (u32) _mm_movemask_epi8(_mm_and_si128(a, b));
+        if (mask != 0) return from + ((usize) __builtin_ctz(mask) / width);
+    }
+#endif
+    if (latin1) {
+        const u8 *bytes = units;
+        for (; from < end; from++) {
+            if (bytes[from] == first && bytes[from + distance] == anchor) break;
+        }
+    } else {
+        const c16 *wide = units;
+        for (; from < end; from++) {
+            if (wide[from] == first && wide[from + distance] == anchor) break;
+        }
+    }
+    return from;
+}
+
+static usize mal_builtin_string_segment_find_pair(
+    const MalStringSegment *segment, usize from, usize end, usize distance, c16 first, c16 anchor
+) {
+    if (segment->latin1) {
+        if ((first | anchor) > 0xff) return end;
+        return mal_builtin_string_find_pair(segment->latin1_units, true, from, end, distance, first, anchor);
+    }
+    return mal_builtin_string_find_pair(segment->utf16_units, false, from, end, distance, first, anchor);
+}
+
 // Finds a nonempty needle at or after `from`; returns the haystack length when absent.
 static usize mal_builtin_string_segment_find(
     const MalStringSegment *haystack, usize from, const MalStringSegment *needle
 ) {
     if (needle->length > haystack->length) return haystack->length;
     c16 first = mal_string_segment_code_unit_at(needle, 0);
-    MalStringSegment starts = *haystack;
-    starts.length = haystack->length - needle->length + 1;
-    while (from < starts.length) {
-        usize candidate = mal_builtin_string_segment_find_unit(&starts, from, first);
-        if (candidate == starts.length) break;
-        if (mal_builtin_string_segments_equal(haystack, candidate + 1, needle, 1, needle->length - 1)) {
+    if (needle->length == 1) return mal_builtin_string_segment_find_unit(haystack, from, first);
+    usize last = needle->length - 1;
+    usize anchor_index = last;
+    c16 anchor = mal_string_segment_code_unit_at(needle, last);
+    if (anchor == first) {
+        usize middle = needle->length / 2;
+        c16 unit = mal_string_segment_code_unit_at(needle, middle);
+        if (unit != first) {
+            anchor_index = middle;
+            anchor = unit;
+        }
+    }
+    usize end = haystack->length - last;
+    usize verify_length = last - (anchor_index == last);
+    while (from < end) {
+        usize candidate = mal_builtin_string_segment_find_pair(
+            haystack, from, end, anchor_index, first, anchor);
+        if (candidate == end) break;
+        MAL_PERF_ADD(string_search_memcmp_code_units, verify_length);
+        if (verify_length == 0 ||
+            mal_builtin_string_segments_equal(haystack, candidate + 1, needle, 1, verify_length)) {
             return candidate;
         }
         from = candidate + 1;
@@ -444,6 +531,7 @@ typedef struct MalBuiltinStringSearch {
     c16 *needle;
     u32 *prefix;
     usize length;
+    usize anchor;
     usize local;
     usize position;
     bool reverse;
@@ -485,6 +573,11 @@ static void mal_builtin_string_search_cursor_init(
         if (cursor->needle[i] == cursor->needle[matched]) matched++;
         cursor->prefix[i] = (u32) matched;
     }
+    cursor->anchor = cursor->length - 1;
+    if (cursor->needle[cursor->anchor] == cursor->needle[0] &&
+        cursor->needle[cursor->length / 2] != cursor->needle[0]) {
+        cursor->anchor = cursor->length / 2;
+    }
     cursor->reverse = reverse;
     cursor->segment.length = 0;
     cursor->local = 0;
@@ -505,7 +598,7 @@ static i64 mal_builtin_string_search_cursor_next(MalBuiltinStringSearch *cursor)
             if (!mal_string_iterator_next(&cursor->iterator, &cursor->segment)) return -1;
             cursor->local = 0;
         }
-        if (matched == 0 && cursor->length <= MAL_STRING_SEARCH_INLINE_UNITS) {
+        if (matched == 0 && (!cursor->reverse || cursor->length <= MAL_STRING_SEARCH_INLINE_UNITS)) {
             usize next;
             if (cursor->reverse) {
                 usize found = mal_builtin_string_segment_reverse_find_unit(
@@ -514,8 +607,20 @@ static i64 mal_builtin_string_search_cursor_next(MalBuiltinStringSearch *cursor)
                     ? cursor->segment.length : cursor->segment.length - found - 1;
                 cursor->position -= next - cursor->local;
             } else {
-                next = mal_builtin_string_segment_find_unit(
-                    &cursor->segment, cursor->local, cursor->needle[0]);
+                // Check the second unit only where it lies in this leaf. KMP carries
+                // partial matches across leaf boundaries.
+                usize end = cursor->segment.length;
+                if (cursor->anchor != 0 && end - cursor->local > cursor->anchor + 8) {
+                    end -= cursor->anchor;
+                    next = mal_builtin_string_segment_find_pair(&cursor->segment,
+                        cursor->local, end, cursor->anchor, cursor->needle[0],
+                        cursor->needle[cursor->anchor]);
+                    if (next == end) {
+                        next = mal_builtin_string_segment_find_unit(&cursor->segment, next, cursor->needle[0]);
+                    }
+                } else {
+                    next = mal_builtin_string_segment_find_unit(&cursor->segment, cursor->local, cursor->needle[0]);
+                }
                 cursor->position += next - cursor->local;
             }
             cursor->local = next;
@@ -661,8 +766,6 @@ static __attribute__((noinline)) i64 mal_builtin_string_find_leaves(
     bool contiguous_needle = mal_string_try_get_segment(search, 0, search_length, &needle);
     c16 first = contiguous_needle ? mal_string_segment_code_unit_at(&needle, 0)
         : mal_string_code_unit_at((MalString *) search, 0);
-    c16 last = contiguous_needle ? mal_string_segment_code_unit_at(&needle, search_length - 1)
-        : mal_string_code_unit_at((MalString *) search, search_length - 1);
     usize end = length - search_length + 1;
     MalStringSegment segment;
     bool contiguous = mal_string_try_get_segment(string, from, length - from, &segment);
@@ -671,47 +774,30 @@ static __attribute__((noinline)) i64 mal_builtin_string_find_leaves(
     usize offset = from;
     i64 result = -1;
     while (offset < end && (contiguous || mal_string_iterator_next(&iterator, &segment))) {
-        // Keep the complete leaf for match verification, limiting only candidate starts.
+        usize local = 0;
+        if (contiguous_needle && search_length <= segment.length) {
+            usize match = mal_builtin_string_segment_find(&segment, 0, &needle);
+            if (match != segment.length) {
+                result = (i64) (offset + match);
+                break;
+            }
+            local = segment.length - search_length + 1;
+        }
+        // Only starts that span two leaves still need verification.
         MalStringSegment candidates = segment;
         if (candidates.length > end - offset) candidates.length = end - offset;
-        usize local = 0;
-        while (local < candidates.length) {
+        if (local < candidates.length) {
             usize candidate = mal_builtin_string_segment_find_unit(&candidates, local, first);
-            if (candidate == candidates.length) break;
-            usize position = offset + candidate;
-            if (search_length == 1) {
-                result = (i64) position;
-                goto done;
-            }
-            bool contained = search_length <= segment.length - candidate;
-            if (!contained || !contiguous_needle) {
-                // Switch once before verification would restart at a rope root.
+            if (candidate < candidates.length) {
                 MalBuiltinStringSearch cursor;
-                mal_builtin_string_search_cursor_init(&cursor, string, search, position, false, 0, length);
+                mal_builtin_string_search_cursor_init(&cursor, string, search, offset + candidate, false, 0, length);
                 result = mal_builtin_string_search_cursor_next(&cursor);
                 mal_builtin_string_search_cursor_dispose(&cursor);
-                goto done;
+                break;
             }
-            c16 actual_last = mal_string_segment_code_unit_at(
-                &segment, candidate + search_length - 1);
-            if (actual_last == last) {
-                usize interior_length = search_length - 2;
-                bool equal = interior_length == 0;
-                if (!equal) {
-                    MAL_PERF_ADD(string_search_memcmp_code_units, interior_length);
-                    equal = mal_builtin_string_segments_equal(
-                        &segment, candidate + 1, &needle, 1, interior_length);
-                }
-                if (equal) {
-                    result = (i64) position;
-                    goto done;
-                }
-            }
-            local = candidate + 1;
         }
         offset += segment.length;
     }
-done:
     if (!contiguous) mal_string_iterator_dispose(&iterator);
     return result;
 }
