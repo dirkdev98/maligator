@@ -17,6 +17,7 @@ describe.each(["conservative", "precise"] as const)(
 			["call the method that each object has or inherits by then", "loop-methods.mjs"],
 			["store to the field that each object has by then", "loop-field-writes.cjs"],
 			["read and write the bytes that each view has by then", "loop-data-views.mjs"],
+			["use what an object from before the loop has by then", "loop-held-objects.mjs"],
 		])("%s", (_, file) => {
 			const fixture = `tests/local/${file}`;
 			const binary = buildNativeBinary({

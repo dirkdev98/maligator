@@ -458,6 +458,49 @@ export function use(${given}) {
 	expect(ir.op[lengthRead(ir, ir.a[guard]!)]).toBe(Op.GetNamed);
 });
 
+const ofFields = (body: string) => `export function use(held, n, given) {
+	let last = given
+	let sum = 0
+	for (let i = 0; i < n; i++) { ${body} }
+	return sum
+}`;
+
+/** Per test of a shape in `use`: whether the guard does it, so once for the whole loop. */
+function testedOnce(source: string): ReadonlyArray<boolean> {
+	const { ir } = planUse({ "main.js": source });
+	return Array.from(ir.op.keys())
+		.filter((index) => ir.op[index] === Op.Fields)
+		.map((index) => index < ir.op.indexOf(Op.Phi) || !isInLoop(ir, index));
+}
+
+/** Whether a jump after `index` leads back to before it. */
+function isInLoop(ir: FamilyIr, index: number): boolean {
+	return Array.from(ir.op.keys()).some(
+		(at) =>
+			at > index &&
+			((ir.op[at] === Op.Jump && ir.blockStart[ir.a[at]!]! <= index) ||
+				(ir.op[at] === Op.Branch &&
+					[ir.b[at]!, ir.c[at]!].some((block) => ir.blockStart[block]! <= index))),
+	);
+}
+
+test.each<readonly [string, body: string, once: ReadonlyArray<boolean>]>([
+	["of an object from before it once", "sum += held.gain * i + held.offset", [true]],
+	["that it stores to once", "held.count += i", [true]],
+	[
+		"of an object that only some turns read when they do",
+		"if (i & 1) sum += held.gain",
+		[false],
+	],
+	["of what it reads there on every turn", "sum += held.inner.gain * i", [true, false]],
+])("a loop over fields tests the shape %s", (_, body, once) => {
+	expect(testedOnce(ofFields(body))).toEqual(once);
+});
+
+test("a loop over fields that assumed too much runs as it is", () => {
+	expect(testedOnce(ofFields("if (i & 1) last = i; held.gain = last & 2"))).toEqual([]);
+});
+
 /** Per Array that a guard in `use` looks at: whether it may have holes. */
 function takesHoles(
 	source: string,

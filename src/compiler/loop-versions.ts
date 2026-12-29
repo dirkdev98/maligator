@@ -34,17 +34,11 @@ import { readReaching } from "./reaching-values.ts";
 import { Effect, primitiveRuntimeEffects, runtime } from "./runtime-operations.ts";
 import { kindsIn, Relation } from "./types.ts";
 import { PRIMITIVE, Type, TYPEOF_ANSWERS } from "./value-types.ts";
-import {
-	dataViewAccess,
-	dataViewMethod,
-	expectedView,
-	namedAccess,
-	readsAccessor,
-} from "./views.ts";
+import { dataViewAccess, expectedView, namedAccess, readsAccessor } from "./views.ts";
 
 /**
- * A fast version of small inner loops over arrays. One guard before the loop asks what
- * every access in it would ask again: whether each receiver is a typed array of the kind
+ * A fast version of small inner loops over arrays and objects. One guard before the loop asks
+ * what every access in it would ask again: whether each receiver is a typed array of the kind
  * its `new` names, with memory, or else an Array that keeps every element in its dense
  * store. Where it holds, the loop runs as a copy whose accesses read and write at an
  * address that was looked up once. Where it doesn't, the loop runs as it was.
@@ -62,8 +56,9 @@ import {
  * A read of a property by name is part of most such loops. Its site remembers a shape that
  * has the name as a field, and where. The guard asks each site for that once, and the copy
  * tests the shape of an object once for all the reads of it that follow, each of which is
- * then a load. An object of another shape ends the copy as a failed guess does. A store to
- * such a field changes neither the shape nor what any other name gives.
+ * then a load. The guard does that test for an object from before the loop. An object of
+ * another shape ends the copy as a failed guess does. A store to such a field changes neither
+ * the shape nor what any other name gives.
  *
  * The accessors of a `DataView` read and write such memory too. The guard finds that it has
  * them from its prototype, where the built-ins are fixed, so the copy has no method to read.
@@ -170,6 +165,8 @@ interface Version {
 	readonly cells: ReadonlySet<number>;
 	/** The reads in the loop of an accessor of a `DataView`, for the calls of it. */
 	readonly accessors: ReadonlySet<number>;
+	/** The accesses that test the shape of the same object on every turn, which the guard does. */
+	readonly lasting: ReadonlySet<number>;
 }
 
 function isStep(ir: FamilyIr, index: number): boolean {
@@ -403,8 +400,8 @@ function isQuiet(ir: FamilyIr, index: number, facts: EffectFacts): boolean {
 }
 
 /**
- * Whether no loop with an access at a base can run code, by the types of the family as it
- * is now. A copy that was made on the assumption that some values come out as Numbers is
+ * Whether no loop that relies on what a guard found can run code, by the types of the family
+ * as it is now. A copy that was made on the assumption that some values come out as Numbers is
  * only kept if they did.
  */
 function staysQuiet(analysis: FamilyAnalysis): boolean {
@@ -421,7 +418,10 @@ function staysQuiet(analysis: FamilyAnalysis): boolean {
 				op !== Op.ViewWrite &&
 				op !== Op.PresentRead &&
 				op !== Op.AccessorCall &&
-				op !== Op.LengthRead
+				op !== Op.LengthRead &&
+				op !== Op.FieldRead &&
+				op !== Op.FieldWrite &&
+				op !== Op.MethodRead
 			)
 				continue;
 			if (innermost[block] === 0) return false;
@@ -459,6 +459,49 @@ function staysQuiet(analysis: FamilyAnalysis): boolean {
 }
 
 /**
+ * Per inner loop, by its header: its blocks, if every operation may be quiet and one of them
+ * asks what a guard would. Most loops drop out here, before the types are solved.
+ */
+function possibleLoops(
+	ir: FamilyIr,
+	{ innermost, start, end }: NonNullable<FamilyAnalysis["loops"]>,
+	isOther: (block: number) => boolean,
+): Map<number, Array<number>> {
+	const members = new Map<number, Array<number>>();
+	for (let block = 0; block < ir.blocks; block++) {
+		const header = innermost[block]! - 1;
+		if (header < 0 || end[header]! - start[header]! !== 1) continue;
+		const blocks = members.get(header);
+		if (blocks === undefined) members.set(header, [block]);
+		else blocks.push(block);
+	}
+	for (const [header, blocks] of members) {
+		let accessed = 0;
+		let fits = true;
+		for (const block of blocks) {
+			if (isOther(block)) continue;
+			for (
+				let index = ir.blockStart[block]!;
+				fits && index < ir.blockStart[block + 1]!;
+				index++
+			) {
+				fits = mayBeQuiet(ir, index);
+				if (
+					isElementRead(ir.op[index]) ||
+					ir.op[index] === Op.SetElement ||
+					namedAccess(ir, index) !== undefined ||
+					fieldAccess(ir, index) >= 0 ||
+					isStep(ir, index)
+				)
+					accessed++;
+			}
+		}
+		if (!fits || accessed === 0) members.delete(header);
+	}
+	return members;
+}
+
+/**
  * The inner loops that get a version, in the order of their headers. A loop qualifies
  * when one block enters it, nothing in it can run other code, and every access to an
  * element in it is to an object from outside the loop. A store to an Array past its end
@@ -473,16 +516,8 @@ function chooseLoops(
 	const { ir, blockOf, dominators } = analysis;
 	const loops = analysis.loops;
 	if (loops === undefined) return [];
-	const { innermost, start, end } = loops;
+	const { innermost } = loops;
 	const { predecessorStart, predecessors } = analysis.predecessors;
-	const members = new Map<number, Array<number>>();
-	for (let block = 0; block < ir.blocks; block++) {
-		const header = innermost[block]! - 1;
-		if (header < 0 || end[header]! - start[header]! !== 1) continue;
-		const blocks = members.get(header);
-		if (blocks === undefined) members.set(header, [block]);
-		else blocks.push(block);
-	}
 	// The call for another function runs only without guesses, if the copy takes the test. So
 	// does what the loop does for a missing element.
 	const others = blocksOfOtherAnswers(
@@ -494,28 +529,7 @@ function chooseLoops(
 				: isTestOfPresent(ir, test)) && innermost[blockOf[test]!] !== 0,
 	);
 	const isOther = (block: number) => (others?.[block] ?? 0) !== 0;
-	for (const [header, blocks] of members) {
-		let elements = 0;
-		let fits = true;
-		for (const block of blocks) {
-			if (isOther(block)) continue;
-			for (
-				let index = ir.blockStart[block]!;
-				fits && index < ir.blockStart[block + 1]!;
-				index++
-			) {
-				fits = mayBeQuiet(ir, index);
-				if (
-					isElementRead(ir.op[index]) ||
-					ir.op[index] === Op.SetElement ||
-					namedAccess(ir, index) !== undefined ||
-					isStep(ir, index)
-				)
-					elements++;
-			}
-		}
-		if (!fits || elements === 0) members.delete(header);
-	}
+	const members = possibleLoops(ir, loops, isOther);
 	if (members.size === 0) return [];
 	// Asking what these are would build an array that the uses in the loop get by without.
 	const { of: readFromFrame } = argumentVectors(ir, analysis.uses, () => true);
@@ -754,11 +768,14 @@ function chooseLoops(
 		if (size > left) continue;
 		let entering = -1;
 		let entries = 0;
+		const returning: Array<number> = [];
 		for (let at = predecessorStart[header]!; at < predecessorStart[header + 1]!; at++) {
 			const from = predecessors[at]!;
-			if (innermost[from] === header + 1) continue;
-			entering = from;
-			entries++;
+			if (innermost[from] === header + 1) returning.push(from);
+			else {
+				entering = from;
+				entries++;
+			}
 		}
 		if (entries !== 1 || ir.op[ir.blockStart[entering + 1]! - 1] !== Op.Jump) continue;
 		const receivers = new Map<number, Receiver>();
@@ -893,7 +910,7 @@ function chooseLoops(
 		/** Per name: the last store to it, for the reads of fields. */
 		const named = new Map<number, number>();
 		let fits = true;
-		let elements = cursor === undefined ? 0 : 1;
+		let accessed = cursor === undefined ? 0 : 1;
 		for (const block of blocks) {
 			if (isOther(block)) continue;
 			for (
@@ -952,7 +969,7 @@ function chooseLoops(
 									: asNumber(c, true);
 						}
 						accesses.set(index, { receiver, key, limit });
-						elements++;
+						accessed++;
 					}
 				} else if (accessors.has(index)) fits = receiverOf(a) !== undefined;
 				else if (op === Op.CallMethod) {
@@ -961,7 +978,7 @@ function chooseLoops(
 						access !== undefined &&
 						asNumber(ir.operands[b + 1]!, true) &&
 						(!access.writes || asNumber(ir.operands[b + 2]!, true));
-					elements++;
+					accessed++;
 				} else if (isLengthRead(ir, index) || readsByteLength(index)) {
 					const receiver = receiverOf(a);
 					fits =
@@ -984,6 +1001,7 @@ function chooseLoops(
 								repeated.add(index);
 						}
 					fields.set(index, tested);
+					accessed++;
 					if (op !== Op.GetNamed) {
 						named.set(b, index);
 						continue;
@@ -1028,7 +1046,7 @@ function chooseLoops(
 			}
 			if (!fits) break;
 		}
-		if (!fits || elements === 0 || numbers.size > MAX_NUMBERS) continue;
+		if (!fits || accessed === 0 || numbers.size > MAX_NUMBERS) continue;
 		// A program that asks what a value is expects something else as well.
 		if ([...taken].some((value) => askedAbout.has(value))) continue;
 		// What an Array or a typed array has under a name is hardly ever a field of its shape.
@@ -1048,6 +1066,11 @@ function chooseLoops(
 			(cursor === undefined ? 0 : CURSOR_OPERATIONS);
 		if (size + guards > left) continue;
 		left -= size + guards;
+		const lasting = [...new Set(fields.values())].filter(
+			(access) =>
+				!isInside(ir.a[access]!) &&
+				returning.every((from) => dominates(dominators, blockOf[access]!, from)),
+		);
 		chosen.push({
 			header,
 			blocks,
@@ -1063,18 +1086,10 @@ function chooseLoops(
 			callees,
 			cells,
 			accessors,
+			lasting: new Set(lasting),
 		});
 	}
 	return chosen;
-}
-
-/** Whether a family names an accessor of a `DataView` where it calls methods. */
-function namesAccessors(ir: FamilyIr): boolean {
-	return (
-		ir.fixedBuiltins === true &&
-		hasFamilyFlag(ir, FamilyFlag.methodCalls) &&
-		ir.names.some((name) => dataViewMethod(name) !== undefined)
-	);
 }
 
 /** Whether a family has a loop that a copy could count for. */
@@ -1097,7 +1112,8 @@ export function versionLoops(ir: FamilyIr, growth: Growth): FamilyIr {
 		hasFamilyFlag(ir, FamilyFlag.suspend) ||
 		(lacksFamilyFlag(ir, FamilyFlag.elementReads) &&
 			lacksFamilyFlag(ir, FamilyFlag.elementWrites) &&
-			!namesAccessors(ir) &&
+			lacksFamilyFlag(ir, FamilyFlag.namedReads) &&
+			lacksFamilyFlag(ir, FamilyFlag.namedWrites) &&
 			!stepsIterations(ir))
 	)
 		return ir;
@@ -1201,7 +1217,7 @@ class Copies {
 
 	#copy(number: number, version: Version) {
 		const { header, blocks, entering, receivers, accesses, numbers, cursor } = version;
-		const { taken, fields, methods, callees, cells, accessors } = version;
+		const { taken, fields, methods, callees, cells, accessors, lasting } = version;
 		const ir = this.#ir;
 		const graph = this.#graph;
 		const copyOf = this.#copyOf;
@@ -1367,9 +1383,11 @@ class Copies {
 					ir.position[first]!,
 				);
 				opened.set(first, at);
-				const block = blocks.find((block) => first < ir.blockStart[block + 1]!)!;
-				const body = graph.blocks[copied.get(block)!]!;
-				body.splice(body.indexOf(copyOf[first]!), 0, at);
+				if (!lasting.has(first)) {
+					const block = blocks.find((block) => first < ir.blockStart[block + 1]!)!;
+					const body = graph.blocks[copied.get(block)!]!;
+					body.splice(body.indexOf(copyOf[first]!), 0, at);
+				}
 			}
 			const position = ir.position[read]!;
 			const test = methods.get(read);
@@ -1505,7 +1523,8 @@ class Copies {
 					graph.c[copy] = 0;
 				} else if (op === Op.Check) {
 					graph.b[copy] = target(ir.b[index]!);
-					graph.c[copy] = this.#handler(ir.c[index]!, inCopy);
+					const handler = ir.c[index]!;
+					graph.c[copy] = copied.get(handler) ?? this.#handler(handler, inCopy);
 				}
 			}
 		}
@@ -1565,6 +1584,8 @@ class Copies {
 				}
 				test(this.#add(Op.Le, limit, lengths.get(receiver)!, 0, position));
 			}
+		// These leave by themselves, so they come after all that a test may lead away from.
+		for (const access of lasting) body.push(opened.get(access)!);
 		const passed: Array<number> = [];
 		for (let entry = 0; entry < ir.c[last]!; entry++)
 			passed.push(fromBefore(ir.operands[ir.b[last]! + entry]!));
