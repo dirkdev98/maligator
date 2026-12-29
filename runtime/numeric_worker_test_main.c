@@ -8,13 +8,20 @@
 extern const MalRuntimeImage mal_runtime_image;
 
 static bool saw_spin_poll;
+static i32 spin_polls;
 
-// By name, since a function compiled for numbers too has more than one row in the image.
+// By name, since a function compiled for numbers too has more than one row in the image, and
+// the one that spins may be copied into its caller. Each polls once at its entry, so a third
+// poll is one of the loop.
 static bool spinning(MalVm *vm) {
     i32 index = mal_vm_innermost_compiled_function(vm);
     if (index < 0) return false;
     i32 name = vm->runtime_image->functions[index].name_string_index;
-    return name >= 0 && mal_string_equals_ascii(mal_vm_string_constant(vm, name), "numericWorkerSpin");
+    if (name < 0) return false;
+    const MalString *running = mal_vm_string_constant(vm, name);
+    return (mal_string_equals_ascii(running, "numericWorkerSpin") ||
+               mal_string_equals_ascii(running, "numericWorkerSpinCaller")) &&
+        ++spin_polls > 2;
 }
 
 static void terminate_at_spin_poll(MalVm *vm) {

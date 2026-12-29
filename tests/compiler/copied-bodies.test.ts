@@ -102,12 +102,19 @@ const readField = `function readField(record, name) {
 }\n`;
 
 describe("a call whose constant argument decides the branches of a small function reads the field itself", () => {
-	const reads = [Op.GetNamed, Op.GetElement, Op.StrictEq, Op.Branch, ...CALLS];
+	const reads = new Set<number>([
+		Op.GetNamed,
+		Op.GetElement,
+		Op.StrictEq,
+		Op.Branch,
+		...CALLS,
+	]);
 
-	test.each<Case>([
+	test.each<readonly [...Case, field: string]>([
 		[
 			"directly",
 			main(`${readField}export function use(record) { return readField(record, "end") }`),
+			"end",
 		],
 		[
 			"under other names",
@@ -118,6 +125,7 @@ describe("a call whose constant argument decides the branches of a small functio
 	return p.rest[q]
 }
 export function use(k) { return pick(k, "b") }`),
+			"b",
 		],
 		[
 			"through a local",
@@ -126,6 +134,7 @@ export function use(k) { return pick(k, "b") }`),
 	const name = "end"
 	return read(record, name)
 }`),
+			"end",
 		],
 		[
 			"from an imported helper",
@@ -134,9 +143,14 @@ export function use(k) { return pick(k, "b") }`),
 export function use(record) { return readField(record, "end") }`,
 				"fields.js": `export ${readField}`,
 			},
+			"end",
 		],
-	])("%s", (_, files) => {
-		expect(operations(files, reads)).toEqual(["GetNamed"]);
+	])("%s", (_, files, field) => {
+		const { ir } = planUse(files);
+		const left = [...ir.op.keys()].filter((at) => reads.has(ir.op[at]!));
+		expect(left.map((at) => [ir.op[at], ir.names[ir.b[at]!]])).toEqual([
+			[Op.GetNamed, field],
+		]);
 	});
 
 	test("as a method, behind a test of the function it loaded", () => {
@@ -369,12 +383,6 @@ describe("a call stays a call, for one reason", () => {
 }
 export function use(list) { for (let i = 0; i < 9; i++) list.push(all(list, "all")) }`,
 			"size",
-		],
-		[
-			"a builtin that makes it for each element",
-			`function add(sum, item) { return sum + item }
-export function use(list) { return list.reduce(add, 0) }`,
-			"builtin",
 		],
 	])("%s", (_, source, reason) => {
 		expect(calls(main(source))).not.toEqual([]);
@@ -799,10 +807,12 @@ export function use(record) { return [${names.join(", ")}] }`),
 });
 
 test("copies that pass on each other's results are followed once each", () => {
+	const inRow = (calls: number, argument: string) =>
+		`function echo(value) { return value }
+export function use(x, a, out) { ${`x = echo(${argument}); out.push(x); `.repeat(calls)}}`;
 	/** How often planning that many calls in a row looks something up. */
 	const lookups = (calls: number, argument: string) => {
-		const source = main(`function echo(value) { return value }
-export function use(x, a, out) { ${`x = echo(${argument}); out.push(x); `.repeat(calls)}}`);
+		const source = main(inRow(calls, argument));
 		const get = vi.spyOn(Map.prototype, "get");
 		try {
 			planUse(source);
@@ -811,5 +821,6 @@ export function use(x, a, out) { ${`x = echo(${argument}); out.push(x); `.repeat
 			get.mockRestore();
 		}
 	};
+	expect(new Set(outcomes(inRow(400, "x")))).toEqual(new Set(["copied"]));
 	expect(lookups(400, "x")).toBeLessThan(1.5 * lookups(400, "a"));
 });

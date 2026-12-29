@@ -1129,8 +1129,15 @@ console.log(returned(from + 1), thrown(from + 2), left(from + 3));
 	);
 
 	test("an array nothing else holds is collected once its loop or pattern ended, while the function goes on", async () => {
+		const words = Array.from({ length: 64 }, (_, index) => `word${index}`);
 		const space = workspace(`
 			const buffers = () => Array.from({ length: 8 }, () => new ArrayBuffer(1 << 20));
+			/** Leaves Numbers in the stack, where the frames of earlier calls had the array. */
+			function overwrite(depth) {
+				const ${words.map((word, index) => `${word} = depth / ${index + 3}`).join(", ")};
+				if (depth > 0) overwrite(depth - 1);
+				return ${words.join(" + ")};
+			}
 			function live() {
 				globalThis.__mal_collect_garbage();
 				return process.memoryUsage().arrayBuffers >> 20;
@@ -1138,23 +1145,28 @@ console.log(returned(from + 1), thrown(from + 2), left(from + 3));
 			function finished() {
 				let bytes = 0;
 				for (const buffer of buffers()) bytes += buffer.byteLength;
+				overwrite(8);
 				return live();
 			}
 			function left() {
 				for (const buffer of buffers()) if (buffer.byteLength > 0) break;
+				overwrite(8);
 				return live();
 			}
 			function compared(given) {
 				for (const buffer of buffers()) if (buffer === given) break;
+				overwrite(8);
 				return live();
 			}
 			function searched(make) {
 				for (const buffer of make()) if (buffer === null) break;
+				overwrite(8);
 				return live();
 			}
 			const search = () => searched(() => [new ArrayBuffer(8 << 20), null]);
 			function pattern() {
 				const [{ byteLength }] = buffers();
+				overwrite(8);
 				return live();
 			}
 			console.log([finished(), left(), compared(live), Math.min(search(), search(), search()), pattern()].map((count) => count < 3).join());
