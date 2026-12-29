@@ -872,6 +872,9 @@ function registerClasses(
 	return classes;
 }
 
+/** Which version has the poll of a loop header where a turn ends, when the header has none. */
+const Rotated = { here: 1, elsewhere: 2 } as const;
+
 /** Operations that keep the word role need it in every body version and on misses. */
 const WORD_RESERVED: ReadonlySet<number> = new Set([
 	Op.Array,
@@ -1874,6 +1877,8 @@ function encode<Relocation>(
 	let blockLabels: Array<number> = [];
 	/** The block emitted after the current one in the current version, or -1. */
 	let following = -1;
+	/** Where the loops of the current version have their poll and test, by header. */
+	let rotated: Uint8Array | undefined;
 	let deferred: Array<() => void> = [];
 	const exits: Array<ExitRequest> = [];
 	/** Where an exception pending after the current block's helper calls goes. */
@@ -2664,10 +2669,14 @@ function encode<Relocation>(
 	) => {
 		const relation = RELATIONS[ir.op[test]!]!;
 		const constant = ir.op[other] === Op.Number ? constantNumber(other) : -1;
-		const lengthRegister = length === undefined ? LOADED : locationOf(length);
+		const inFrame = length !== undefined && locationOf(length) === IN_SLOT;
+		const lengthRegister =
+			length === undefined || (inFrame && asm.branchFrame !== undefined)
+				? LOADED
+				: readInt(length, LOADED);
 		decide(targets, (holds, to) => {
 			const wanted = holds ? relation : INVERSE[relation];
-			if (length !== undefined && lengthRegister === IN_SLOT && asm.branchFrame) {
+			if (inFrame && asm.branchFrame !== undefined) {
 				const relation = ir.a[test] === other ? wanted : SWAPPED[wanted];
 				asm.branchFrame(relation, 32, readInt(other, T0), slot(length), to);
 			} else if (ir.a[test] === other)
@@ -5028,6 +5037,72 @@ function encode<Relocation>(
 		}
 	};
 
+	/** Continues at a block, which takes no jump when its code is next. */
+	const goTo = (block: number) => {
+		const label = blockLabels[block]!;
+		if (following < 0 || label !== blockLabels[following]) asm.jump(label);
+	};
+	/**
+	 * Finds the blocks of the current version that take no code where they are, as they only
+	 * jump, and marks them. Whatever goes to one that moves nothing goes to its target instead.
+	 * The moves on the way out of a loop or to a handler come after the body, so that the code
+	 * that goes on has no jump over them. A loop header has its poll.
+	 */
+	const placeJumps = (region?: Uint8Array): Uint8Array | undefined => {
+		const loopOf = analysis.loops?.innermost;
+		/** Whether a block is where the one before it leaves a loop or goes when it throws. */
+		const leavesFor = (block: number) => {
+			const last = ir.blockStart[block]! - 1;
+			return ir.op[last] === Op.Check
+				? ir.c[last] === block
+				: ir.op[last] === Op.Branch &&
+						(ir.b[last] === block || ir.c[last] === block) &&
+						loopOf !== undefined &&
+						loopOf[block] !== loopOf[block - 1];
+		};
+		let placed: Uint8Array | undefined;
+		for (let block = ir.blocks - 1; block > 0; block--) {
+			const jump = ir.blockStart[block]!;
+			if (
+				ir.op[jump] !== Op.Jump ||
+				ir.blockStart[block + 1] !== jump + 1 ||
+				loopHeader[block] === 1 ||
+				(region !== undefined && region[block] !== 1)
+			)
+				continue;
+			const target = ir.a[jump]!;
+			if (target <= block && rotated !== undefined && rotated[target] !== 0) continue;
+			const guards = loopChecks.header.subarray(0, loopChecks.count).includes(target);
+			if (!guards && staysPut(jump)) blockLabels[block] = blockLabels[target]!;
+			else if (leavesFor(block))
+				later(() => {
+					asm.bind(blockLabels[block]!);
+					emitControl(block, jump);
+				});
+			else continue;
+			placed ??= scratch.uint8(ir.blocks);
+			placed[block] = 1;
+		}
+		return placed;
+	};
+	/** Whether every value that a jump passes is where the block it goes to has it. */
+	const staysPut = (jump: number): boolean => {
+		const target = ir.a[jump]!;
+		for (let entry = 0; entry < ir.c[jump]!; entry++) {
+			const phi = ir.blockStart[target]! + entry;
+			if (locationOf(phi) === NO_LOCATION) continue;
+			const value = ir.operands[ir.b[jump]! + entry]!;
+			const from = placeKey({ value, at: locationOf(value), rep: current.rep[value]! });
+			if (
+				isConstant(ir.op[value]!) ||
+				from < 0 ||
+				current.rep[value] !== current.rep[phi] ||
+				from !== placeKey({ value: phi, at: locationOf(phi), rep: current.rep[phi]! })
+			)
+				return false;
+		}
+		return true;
+	};
 	/** Moves the arguments of a jump into its target's phis. */
 	const jumpMoves = (index: number) => {
 		const target = ir.a[index]!;
@@ -5069,11 +5144,78 @@ function encode<Relocation>(
 	 * version there.
 	 */
 	let firstLabels: Array<number> = [];
+	let firstRotated: Uint8Array | undefined;
 	/** Whether `version` never gets to a block, so that it has no code for it. */
 	const isSkipped = (version: Plan, block: number) =>
 		version.guesses && body.unguessed !== undefined && body.unguessed[block] !== 0;
 	/** What the first version has open at the start of its blocks. */
 	let firstOpened: ReadonlyMap<number, Opened> = new Map();
+	const forget = () => {
+		fresh = -1;
+		initialized.clear();
+		cellsOf = -1;
+		lastParameterRead = -1;
+	};
+	/**
+	 * Marks the headers of the loops whose turns end with a copy of the header's poll and
+	 * test, so that a turn takes one jump instead of two. That is for one that only compares
+	 * Numbers, with one way back to it. The header itself then has no poll, which the code of
+	 * another version that goes back to it makes up for.
+	 */
+	const rotatedLoops = (version: Plan, region?: Uint8Array): Uint8Array | undefined => {
+		if (analysis.loops === undefined) return undefined;
+		const { predecessorStart, predecessors } = analysis.predecessors;
+		const found = scratch.uint8(ir.blocks);
+		for (let header = 0; header < ir.blocks; header++) {
+			if (loopHeader[header] !== 1 || isSkipped(version, header)) continue;
+			if (region !== undefined && region[header] !== 1) {
+				if (firstRotated?.[header] === Rotated.here) found[header] = Rotated.elsewhere;
+				continue;
+			}
+			let back = 0;
+			for (
+				let edge = predecessorStart[header]!;
+				edge < predecessorStart[header + 1]!;
+				edge++
+			) {
+				const from = predecessors[edge]!;
+				if (from >= header)
+					back += ir.op[ir.blockStart[from + 1]! - 1] === Op.Jump ? 1 : 2;
+			}
+			if (back === 1 && onlyComparesNumbers(header)) found[header] = Rotated.here;
+		}
+		return found;
+	};
+	const onlyComparesNumbers = (block: number): boolean => {
+		const last = ir.blockStart[block + 1]! - 1;
+		const test = last - 1;
+		if (ir.op[last] !== Op.Branch || ir.a[last] !== test || body.fused[test] !== 1)
+			return false;
+		if (!isComparison(ir.op[test]!) || !isNumber(ir.a[test]!) || !isNumber(ir.b[test]!))
+			return false;
+		for (let index = ir.blockStart[block]!; index < test; index++) {
+			const op = ir.op[index]!;
+			if (
+				op !== Op.Phi &&
+				op !== Op.Number &&
+				(op !== Op.LengthRead || !current.guesses || current.rep[ir.c[index]!] !== INT32)
+			)
+				return false;
+		}
+		return true;
+	};
+	/** Emits the test of a loop where a turn of it ends. */
+	const testAgain = (header: number) => {
+		forget();
+		for (
+			let index = ir.blockStart[header]!;
+			index < ir.blockStart[header + 1]!;
+			index++
+		) {
+			asm.reserveWordScratch?.(WORD_RESERVED.has(ir.op[index]!));
+			emitOperation(header, index);
+		}
+	};
 	const emitVersion = (version: Plan, region?: Uint8Array) => {
 		current = version;
 		emittedBlocks = region;
@@ -5082,13 +5224,18 @@ function encode<Relocation>(
 			region === undefined || region[block] === 1 ? asm.label() : firstLabels[block]!,
 		);
 		if (region !== undefined) rejoin(version, region);
+		rotated = rotatedLoops(version, region);
+		if (region === undefined) firstRotated = rotated;
+		const elsewhere = placeJumps(region);
 		openedIn.clear();
 		const entries = exits
 			.filter((exit) => exit.target === version)
 			.sort((left, right) => left.after - right.after);
 		let entry = 0;
 		const isEmitted = (block: number) =>
-			(region === undefined || region[block] === 1) && !isSkipped(version, block);
+			(region === undefined || region[block] === 1) &&
+			!isSkipped(version, block) &&
+			elsewhere?.[block] !== 1;
 		const nextBlock = (block: number) => {
 			let next = block + 1;
 			while (next < ir.blocks && !isEmitted(next)) next++;
@@ -5101,11 +5248,8 @@ function encode<Relocation>(
 			if (opened !== undefined) opened.at = asm.offset;
 			const last = ir.blockStart[block + 1]! - 1;
 			handler = ir.op[last] === Op.Check ? blockLabels[ir.c[last]!]! : exceptionExit;
-			if (loopHeader[block] === 1) poll(block);
-			fresh = -1;
-			initialized.clear();
-			cellsOf = -1;
-			lastParameterRead = -1;
+			if (loopHeader[block] === 1 && rotated?.[block] !== Rotated.here) poll(block);
+			forget();
 			for (
 				let index = ir.blockStart[block]!;
 				index < ir.blockStart[block + 1]!;
@@ -5833,8 +5977,7 @@ function encode<Relocation>(
 		storeWord(T2, 1);
 		resultBoxed(index, LOADED);
 		asm.bind(done);
-		if (end !== undefined && ir.c[branch] !== following)
-			asm.jump(blockLabels[ir.c[branch]!]!);
+		if (end !== undefined) goTo(ir.c[branch]!);
 		later(() => {
 			const step = () => {
 				const pattern = body.entries.get(index);
@@ -8296,7 +8439,7 @@ function encode<Relocation>(
 				if (op === Op.LengthRead && current.guesses) {
 					// The guard found the intrinsic getter, and nothing ran since that changes it.
 					const found = ir.c[index]!;
-					if (asm.branchFrame && current.rep[found] === INT32) {
+					if (current.rep[found] === INT32) {
 						const compared = comparisonOfLength(index);
 						if (compared !== undefined) {
 							branchOnLength(compared, branchTargets(compared.test + 1), found);
@@ -8938,7 +9081,14 @@ function encode<Relocation>(
 				if (loopChecks.count > 0 && !dominates(analysis.dominators, a, block))
 					guardLoop(a);
 				jumpMoves(index);
-				if (a !== following) asm.jump(blockLabels[a]!);
+				if (a <= block && rotated !== undefined && rotated[a] !== 0) {
+					poll(a);
+					if (rotated[a] === Rotated.here) {
+						testAgain(a);
+						return;
+					}
+				}
+				goTo(a);
 				return;
 			case Op.Branch: {
 				if (decided === index) {
@@ -8961,7 +9111,7 @@ function encode<Relocation>(
 			}
 			case Op.Check:
 				passOn(stillOpen(), block, b);
-				if (b !== following) asm.jump(blockLabels[b]!);
+				goTo(b);
 				return;
 			case Op.Throw: {
 				callHelper(HELPERS.throw, (to) => readInto(to, a));

@@ -6,6 +6,8 @@ import {
 } from "maligator:workers";
 
 const spinUrl = createWorkerUrl("./spin.mjs", import.meta.url);
+const countedSpinUrl = createWorkerUrl("./counted-spin.mjs", import.meta.url);
+const elementSpinUrl = createWorkerUrl("./element-spin.mjs", import.meta.url);
 const exceptionSpinUrl = createWorkerUrl("./exception-spin.mjs", import.meta.url);
 const exitUrl = createWorkerUrl("./exit-catch.mjs", import.meta.url);
 const startupErrorUrl = createWorkerUrl("./startup-error.mjs", import.meta.url);
@@ -86,6 +88,8 @@ function standaloneChannelBoundsAndDiscard() {
 
 standaloneChannelBoundsAndDiscard();
 await nonAllocatingLoopTerminates();
+await nonAllocatingLoopTerminates(countedSpinUrl, "counted-spin:");
+await nonAllocatingLoopTerminates(elementSpinUrl, "element-spin:");
 await nonAllocatingLoopTerminates(exceptionSpinUrl, "exception-spin:");
 await caughtExitCannotContinue();
 await startupErrorRejectsReady();
