@@ -1797,6 +1797,9 @@ static __attribute__((noinline)) MalValue mal_poc_invoke_array_method(
 
 static MalValue mal_poc_call_script(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count);
+static MalValue mal_poc_invoke_wide_arguments(
+    MalVm *vm, int32_t function, const MalValue *operands, int32_t leading,
+    const MalValue *values, int32_t count);
 
 /** Whether `callee` is the realm's `Function.prototype.call` or `apply` for something to call. */
 static inline __attribute__((always_inline)) bool mal_poc_forwards(
@@ -1831,6 +1834,13 @@ static __attribute__((noinline)) MalValue mal_poc_forward(
             MalValue result = mal_poc_call_script(vm, target, receiver, items, length);
             mal_gc_unroot(&span);
             return result;
+        }
+        if (array->length > countof(items) && !array->dense_maybe_holey &&
+            !array->dense_deopted && array->dense_count == array->length &&
+            (u64) array->length + 2 <= (u64) (vm->value_stack_capacity - vm->value_stack_size)) {
+            const MalValue call[] = {target, receiver};
+            return mal_poc_invoke_wide_arguments(
+                vm, MAL_POC_RUNTIME_CALL_ITERABLE, call, 0, array->elements, length);
         }
     }
     return mal_vm_call_native_result(vm, callee, target, args, count);
@@ -4323,7 +4333,7 @@ static inline __attribute__((always_inline)) MalValue mal_poc_spread_joined(
 }
 
 /* The fixed-capacity VM stack keeps these copies rooted and stable as the callee reenters. */
-static __attribute__((noinline)) MalValue mal_poc_spread_joined_wide(
+static __attribute__((noinline)) MalValue mal_poc_invoke_wide_arguments(
     MalVm *vm, int32_t function, const MalValue *operands, int32_t leading,
     const MalValue *values, int32_t count
 ) {
@@ -4378,7 +4388,7 @@ static inline __attribute__((always_inline)) MalValue mal_poc_spread_of(
                 return mal_poc_spread_joined(
                     vm, function, operands, leading, source->elements, (int32_t) source->length);
             if (count + prefix <= (u64) (vm->value_stack_capacity - vm->value_stack_size))
-                return mal_poc_spread_joined_wide(
+                return mal_poc_invoke_wide_arguments(
                     vm, function, operands, leading, source->elements, (int32_t) source->length);
         }
     }

@@ -66,6 +66,17 @@ log.push(
 );
 sloppyReceiver.apply(7, []);
 sloppyReceiver.apply(undefined, []);
+const wideArgs = Array.from({ length: 20 }, (_, index) => index);
+wideArgs[0] = true;
+function tailAfterReentry(reenter) {
+	if (!reenter) return arguments[19];
+	wideArgs[0] = false;
+	const nested = tailAfterReentry.apply(null, wideArgs);
+	wideArgs[19] = -1;
+	wideArgs.length = 0;
+	return [nested, arguments[19]];
+}
+log.push(tailAfterReentry.apply(null, wideArgs));
 for (const attempt of [
 	() => add.apply(host, 5),
 	() => Function.prototype.apply.call(42),
