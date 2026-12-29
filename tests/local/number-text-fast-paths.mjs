@@ -50,4 +50,10 @@ for (const text of decimalTexts) {
 	);
 }
 
+// A million fraction zeros take back all but the exponent's last digit.
+const cancelledExponent = `0.${"0".repeat(999_999)}1e10000000`;
+lines.push(
+	`cancelled ${Number(cancelledExponent)} ${parseFloat(cancelledExponent)} ${JSON.parse(cancelledExponent)}`,
+);
+
 console.log(lines.join("\n"));

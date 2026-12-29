@@ -68,9 +68,12 @@ static inline __attribute__((always_inline)) MalNumberDecimal mal_number_scan_de
         usize exponent_start = exponent_end;
         i64 explicit_exponent = 0;
         for (; exponent_end < length && mal_number_is_digit(text[exponent_end]); exponent_end++) {
-            // Saturate far beyond double range; the slow path decides overflow.
-            if (accumulate && explicit_exponent < 1000000) {
+            // A fraction of as many zeros can bring a dropped digit's exponent back into
+            // double range, so the slow path decides about a token that lost one.
+            if (explicit_exponent < 1000000) {
                 explicit_exponent = explicit_exponent * 10 + (text[exponent_end] - '0');
+            } else {
+                result.truncated = true;
             }
         }
         // A prefix ending just before an uncompleted exponent still parses.
