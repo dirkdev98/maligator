@@ -20,7 +20,7 @@ import { growthLimit } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import { checkFamilyContract, deriveFamilyContract } from "./contracts.ts";
 import type { FamilyContract } from "./contracts.ts";
-import { copyableBody } from "./copies.ts";
+import { copyableBody, copySizes } from "./copies.ts";
 import { FamilyUses } from "./family-uses.ts";
 import { COMMONJS_WRAPPER, ENTRY_LAUNCHER, familySymbol, MODULE_BODY } from "./graph.ts";
 import type { ModuleRole } from "./graph.ts";
@@ -359,7 +359,7 @@ export function optimizeDeclaration(
 			ir,
 			table,
 			(family) => familySymbol(id, role, family),
-			limits.copy,
+			copySizes(limits),
 		);
 		lap?.("copies");
 		const uses = {
@@ -562,7 +562,7 @@ export function reconstructFamily(
 		ir,
 		positions,
 		(family) => familySymbol(inputs.id, inputs.role, family),
-		inputs.limits.copy,
+		copySizes(inputs.limits),
 	);
 	let calls = expected.calls;
 	if (copy !== undefined || calls?.copy !== undefined) calls = { ...calls, copy };

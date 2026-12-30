@@ -19,7 +19,7 @@ import {
 	sourcePosition,
 	withCopiedPositions,
 } from "./copies.ts";
-import type { CopySizes } from "./copies.ts";
+import type { Copy, CopySizes } from "./copies.ts";
 import { pollCountedLoops } from "./counted-loops.ts";
 import type { RecordUse } from "./demand.ts";
 import { isConstruct } from "./effects.ts";
@@ -303,7 +303,7 @@ function planPreparedFamily(
 	}
 	const { ir: called, positions: copied } =
 		copies.size > 0
-			? copyBodies(linked, copies, records?.edit, revisits)
+			? copyBodies(linked, body, copies, records?.edit, revisits)
 			: { ir: edited(linked, records?.edit), positions: [] };
 	let ir = linkInputs(called, inputs, revisits);
 	// The kinds of its parameters let an entry drop the conversions its body has, and those
@@ -670,8 +670,8 @@ function isGuarded(
  * types of the family are read from. A guard compares the function the call already
  * loaded, so the read before it, and everything that read can run, stays. No value moves,
  * so only the columns that change are copied, and `reason` and `changed` say which answers
- * about the family that leaves. A call in `copies` keeps its form, which is what it does when its
- * guard fails.
+ * about the family that leaves. A guarded call in `copies` keeps its form, which is what it
+ * does when its guard fails, unless some paths of its copy make the call as well.
  */
 function linkTargets(
 	module: Identity,
@@ -679,7 +679,7 @@ function linkTargets(
 	sites: CallSites,
 	inputs: FamilyInputs,
 	entered: ReadonlySet<number>,
-	copies: ReadonlyMap<number, unknown>,
+	copies: ReadonlyMap<number, Copy>,
 ): {
 	readonly linked: FamilyIr;
 	readonly reason: InPlaceReason;
@@ -720,7 +720,11 @@ function linkTargets(
 		const returned =
 			numeric?.signature.returns === Type.number ? { kinds: Type.number } : result;
 		for (const at of sites[request]!) {
-			if (copies.has(at) || isConstruct(ir, at)) continue;
+			if (isConstruct(ir, at)) continue;
+			// The call that a copy leaves for some paths reaches the callee on those. What stays
+			// for a guard that fails calls another function.
+			const copy = copies.get(at);
+			if (copy !== undefined && copy.body.leaves !== true) continue;
 			const readsCallee = op[at] === Op.CallMethod || op[at] === Op.CallValue;
 			// Both backends have to call the entry, so it stands in for the function itself.
 			if (entry !== undefined && entered.has(at)) {

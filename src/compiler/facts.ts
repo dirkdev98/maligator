@@ -1167,6 +1167,8 @@ export function resolveCalls(
 	outline: ModuleOutline,
 	calls: FamilyCalls | undefined,
 	keepCalls = false,
+	/** Whether a builtin calls the family from its own loop, which repeats all of its calls. */
+	isCallback = false,
 ): Array<ResolvedCall> {
 	const resolved: Array<ResolvedCall> = [];
 	if (calls?.requests === undefined) return resolved;
@@ -1174,7 +1176,7 @@ export function resolveCalls(
 	const module = viewOf(outline, work);
 	let resolver: Resolver | undefined;
 	for (const [index, request] of calls.requests.entries()) {
-		const local = localAnswer(module, request, calls.requests, work);
+		const local = localAnswer(module, request, calls.requests, isCallback, work);
 		if (local.leaves) {
 			resolver ??= new Resolver(scope);
 			const target = resolveRequest(
@@ -1183,6 +1185,7 @@ export function resolveCalls(
 				request,
 				calls.requests,
 				keepCalls,
+				isCallback,
 				work,
 				scope,
 			);
@@ -1206,12 +1209,15 @@ export function resolveCalls(
 function leavesModule(
 	outline: ModuleOutline,
 	calls: FamilyCalls | undefined,
+	isCallback: boolean,
 	work: ProgramWork | undefined,
 ): boolean {
 	if (calls?.requests === undefined) return false;
 	const module = viewOf(outline, work);
 	const { requests } = calls;
-	return requests.some((request) => localAnswer(module, request, requests, work).leaves);
+	return requests.some(
+		(request) => localAnswer(module, request, requests, isCallback, work).leaves,
+	);
 }
 
 /** Holds for every product, so a copy that some of them don't take is part of it. */
@@ -1219,6 +1225,7 @@ function localAnswer(
 	module: ModuleView,
 	request: CallRequest,
 	others: ReadonlyArray<CallRequest>,
+	isCallback: boolean,
 	work: ProgramWork | undefined,
 ): LocalAnswer {
 	let answers = localAnswers.get(module);
@@ -1227,7 +1234,15 @@ function localAnswer(
 	let answer = answers.get(request);
 	if (answer === undefined) {
 		const resolver = new Resolver(LOCAL_SCOPE);
-		const target = resolveRequest(resolver, module, request, others, false, work);
+		const target = resolveRequest(
+			resolver,
+			module,
+			request,
+			others,
+			false,
+			isCallback,
+			work,
+		);
 		answer = { leaves: resolver.leaves, target };
 		answers.set(request, answer);
 	}
@@ -1241,10 +1256,12 @@ function resolveRequest(
 	/** Those of its family, whose results it may pass. */
 	others: ReadonlyArray<CallRequest>,
 	keepCalls: boolean,
+	isCallback: boolean,
 	work: ProgramWork | undefined,
 	scope: CallScope = LOCAL_SCOPE,
 ): ResolvedTarget | undefined {
 	const { callee, exact, certain, constructs, consumes, kept, varying = 0 } = request;
+	const passes = { varying, isRepeated: isCallback || request.repeated === true };
 	const target =
 		exact || certain
 			? resolver.exactFunctionOf(module, callee[0]!)
@@ -1252,16 +1269,16 @@ function resolveRequest(
 	if (target === undefined)
 		return exact || certain || constructs || kept || keepCalls
 			? undefined
-			: severalTargets(resolver, module, callee, varying, scope);
+			: severalTargets(resolver, module, callee, passes, scope);
 	const { module: at, family } = target;
 	if (constructs) {
-		const copy = keepCalls ? undefined : offeredCopy(resolver, target, varying, scope);
+		const copy = keepCalls ? undefined : offeredCopy(resolver, target, passes, scope);
 		if (copy?.constructs !== true) return undefined;
 		return { symbol: at.families.get(family)!.symbol, guarded: true, copy };
 	}
 	if (resolver.ask(at, Question.family, family)!.needsNew) return undefined;
 	const copy =
-		kept || keepCalls ? undefined : offeredCopy(resolver, target, varying, scope);
+		kept || keepCalls ? undefined : offeredCopy(resolver, target, passes, scope);
 	const entry = entryFor(resolver, target, request, (made) => {
 		const maker = resolver.exactFunctionOf(module, others[made]!.callee[0]!);
 		const found = maker && resolver.ask(maker.module, Question.entry, maker.family);
@@ -1295,19 +1312,26 @@ function givesNumber(entry: ResolvedTarget["entry"]): boolean {
 	return entry?.signature?.returns === Type.number && entry.takes === undefined;
 }
 
+/** What the calls of a request say of the copies that they can take. */
+interface Passes {
+	/** The parameters that none of them passes a constant. */
+	readonly varying: number;
+	readonly isRepeated: boolean;
+}
+
 /** The functions that a method can be, when each offers a body that the call can take. */
 function severalTargets(
 	resolver: Resolver,
 	module: ModuleView,
 	callee: ReadonlyArray<Origin>,
-	varying: number,
+	passes: Passes,
 	scope: CallScope,
 ): ResolvedTarget | undefined {
 	const offers: Array<Alternative> = [];
 	for (const target of resolver.methodsOf(module, callee)) {
 		if (resolver.ask(target.module, Question.family, target.family)!.needsNew)
 			return undefined;
-		const copy = offeredCopy(resolver, target, varying, scope);
+		const copy = offeredCopy(resolver, target, passes, scope);
 		if (copy === undefined) return undefined;
 		offers.push({ symbol: target.module.families.get(target.family)!.symbol, copy });
 	}
@@ -1319,11 +1343,12 @@ function severalTargets(
 function offeredCopy(
 	resolver: Resolver,
 	{ module, family }: Callee,
-	varying: number,
+	passes: Passes,
 	scope: CallScope,
 ): CopyableBody | undefined {
 	const terms = resolver.ask(module, Question.terms, family);
-	if (terms === undefined || !mayCopy(terms, varying)) return undefined;
+	if (terms === undefined || !mayCopy(terms, passes.varying, passes.isRepeated))
+		return undefined;
 	const body = resolver.ask(module, Question.copy, family)!;
 	const { refs = [], members = [] } = body;
 	if (refs.length === 0 && members.length === 0) return body;
@@ -1823,6 +1848,9 @@ export function familyInputs(
 	};
 
 	const isLauncher = summary.name === ENTRY_LAUNCHER;
+	const module = viewOf(outline, work);
+	const second = module.entries.get(summary.name);
+	const isCallback = (summary.entry ?? second?.entry)?.callback === true;
 	if (
 		solved === undefined &&
 		// Whether an initializer has code, and the names a thread starts a module by.
@@ -1833,7 +1861,7 @@ export function familyInputs(
 			// It starts whatever the program loads, which is just the entry without imports.
 			summary.initializesImports ||
 			(isLauncher && (outline.computedImports || outline.imports.length > 0)) ||
-			leavesModule(outline, summary.calls, work))
+			leavesModule(outline, summary.calls, isCallback, work))
 	)
 		return undefined;
 	if (summary.importMeta && scope === undefined) return undefined;
@@ -1852,9 +1880,8 @@ export function familyInputs(
 		outline,
 		summary.calls,
 		keepCalls,
+		isCallback,
 	);
-	const module = viewOf(outline, work);
-	const second = keepCalls ? undefined : module.entries.get(summary.name);
 	// An entry has the body of its function, which describes it for both.
 	const views = module.viewsOf(
 		module.families.get(summary.entry?.family ?? summary.name)!,
@@ -1865,7 +1892,7 @@ export function familyInputs(
 		...imported,
 		...(objects.length === 0 ? {} : { objects }),
 		...(calls.length === 0 ? {} : { targets: calls }),
-		...(second?.entry!.callback ? { numbers: second.symbol } : {}),
+		...(!keepCalls && second?.entry!.callback ? { numbers: second.symbol } : {}),
 		...(views.length === 0 ? {} : { views }),
 		...(summary.importMeta && scope?.importMeta
 			? { importMeta: scope.importMeta(outline) }

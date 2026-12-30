@@ -25,6 +25,13 @@ export interface LimitsProfile {
 	 * their function a second version for when the values are Numbers.
 	 */
 	readonly copyConverting: number;
+	/**
+	 * How many bytes a copy that lacks paths of its function may add where a loop repeats the
+	 * call. The call stays next to it, so such a copy never makes its caller shorter.
+	 */
+	readonly copyPartial: number;
+	/** The same for any other call. */
+	readonly copyPartialOnce: number;
 	/** The size of an entry for Numbers, in operations of the usual size, per call that asks for it. */
 	readonly entry: number;
 	/** The same for an entry that returns fields, each call of which makes one small object less. */
@@ -57,6 +64,8 @@ const STANDARD: LimitsProfile = {
 	copy: 20,
 	copyOnce: 10,
 	copyConverting: 650,
+	copyPartial: 650,
+	copyPartialOnce: 580,
 	entry: 8,
 	record: 64,
 	placed: 4,
@@ -76,6 +85,8 @@ export const LIMITS = {
 		copy: 40,
 		copyOnce: 20,
 		copyConverting: 1300,
+		copyPartial: 1300,
+		copyPartialOnce: 1160,
 		entry: 16,
 		record: 128,
 		placed: 8,

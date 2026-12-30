@@ -104,21 +104,27 @@ export function linkInputs(
 }
 
 /**
+ * What came of an offered body with some inputs, by its column of operations. Resolving a
+ * call puts the inputs next to that column, so each caller of a function finds it here.
+ */
+const linkedBodies = new WeakMap<CopyableBody["op"], Map<string, CopyableBody>>();
+
+/**
  * Puts in place what the bodies that a family may copy read of their own modules, so that
  * whoever chooses among them knows how much code each comes down to.
  */
 export function linkCopies(
 	targets: ReadonlyArray<ResolvedCall>,
 ): ReadonlyArray<ResolvedCall> {
-	const linked = new Map<string, CopyableBody>();
-	const link = <Offer extends { readonly symbol: string; readonly copy?: CopyableBody }>(
-		offer: Offer,
-	): Offer => {
-		const { symbol, copy } = offer;
+	const link = <Offer extends { readonly copy?: CopyableBody }>(offer: Offer): Offer => {
+		const { copy } = offer;
 		if (copy?.inputs === undefined) return offer;
-		const inputs = { calls: [], constants: [], ...copy.inputs };
-		let body = linked.get(symbol);
+		const linked = linkedBodies.get(copy.op) ?? new Map<string, CopyableBody>();
+		linkedBodies.set(copy.op, linked);
+		const key = JSON.stringify(copy.inputs);
+		let body = linked.get(key);
 		if (body === undefined) {
+			const inputs = { calls: [], constants: [], ...copy.inputs };
 			body = linkedBody(copy, (graph) => {
 				new InputReads(graph, inputs, "symbol").resolve();
 				for (const [index, op] of graph.op.entries()) {
@@ -128,7 +134,7 @@ export function linkCopies(
 					makeConstant(graph, index, decodeConstant(constant!.value));
 				}
 			});
-			linked.set(symbol, body);
+			linked.set(key, body);
 		}
 		return { ...offer, copy: body };
 	};

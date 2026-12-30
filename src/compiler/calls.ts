@@ -21,6 +21,7 @@ import {
 	cellSlot,
 	FamilyFlag,
 	hasFamilyFlag,
+	hasLoop,
 	isBinary,
 	isComparison,
 	isSettledCell,
@@ -203,6 +204,8 @@ export interface CallRequest {
 	readonly kept?: true;
 	/** The parameters that get a constant from none of the calls that can. */
 	readonly varying?: ParameterSet;
+	/** A loop of the family repeats one of the calls that can. */
+	readonly repeated?: true;
 }
 
 /**
@@ -1796,8 +1799,16 @@ function requestsOf(
 	for (const [index, at] of sites.entries()) {
 		const taking = at.filter((call) => refuses(call) === undefined);
 		const varying = taking.reduce((all, call) => all & varyingArguments(ir, call), -1);
+		const repeated =
+			hasLoop(ir) &&
+			taking.some((call) => analysis.repeats[analysis.blockOf[call]!] === 1);
 		if (taking.length === 0) requests[index] = { ...requests[index]!, kept: true };
-		else if (varying !== 0) requests[index] = { ...requests[index]!, varying };
+		else if (varying !== 0 || repeated)
+			requests[index] = {
+				...requests[index]!,
+				...(varying === 0 ? {} : { varying }),
+				...(repeated ? { repeated } : {}),
+			};
 	}
 	// A call of the function itself counts even then: it has to reach the same entry.
 	const itself = Root.function + body.name;

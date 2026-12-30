@@ -293,6 +293,103 @@ export const Weight = { left: 2, right: 3, both: 4 }`,
 	});
 });
 
+describe("a body that calls others on some of its paths is copied for the rest", () => {
+	const register = `function fail(value) { throw new RangeError("register " + value) }
+function register(value) {
+	if ((value & 31) !== value) fail(value)
+	return value
+}\n`;
+
+	test("next to one call, which all the other paths make", () => {
+		const { ir } = planUse(
+			main(`function find(key, known) {
+	if (key === known.first) return 1
+	return known.get(key)
+}
+function pick(key, first, known) {
+	if (key === undefined) return find(first, known)
+	if (key === first) return 0
+	return find(key, known)
+}
+export function use(key, first, known) { return pick(key, first, known) }`),
+		);
+		expect([...ir.op].filter((op) => CALLS.has(op))).toEqual([Op.Call]);
+		expect([...ir.op].filter((op) => op === Op.StrictEq)).toHaveLength(2);
+	});
+
+	test.each([
+		["a method", Op.GuardedCallMethod, "known.find(key)"],
+		["a function that another one captured", Op.GuardedCallValue, "pick(key)"],
+	])("next to a call that still knows %s", (_, op, call) => {
+		const { ir } = planUse(
+			main(`class Known {
+	find(key) {
+		if (key === undefined) return 0
+		return key.of(this)
+	}
+}
+export function make(first) {
+	const known = new Known()
+	function pick(key) {
+		if (key === first) return 1
+		return key.of(known)
+	}
+	pick(known)
+	return function use(key) { return ${call} }
+}`),
+		);
+		expect([...ir.op].filter((op) => CALLS.has(op))).toEqual([op]);
+	});
+
+	test("but not when only a symbol or a bigint takes those paths", () => {
+		const source = (type: string) => `function other(value) { return [value, other] }
+function test(value) { return typeof value === "${type}" || other(value) }
+export function use(value) { return test(value) }`;
+		expect(outcomes(source("string"))).toEqual(["copied"]);
+		expect(outcomes(source("symbol"))).toEqual(["call"]);
+		expect(outcomes(source("bigint"))).toEqual(["call"]);
+	});
+
+	test("which tests for Numbers before it computes with what can be anything", () => {
+		const tests = (argument: string) =>
+			operations(
+				main(`${register}export function use(value) { return register(${argument}) }`),
+				[Op.TypeofIs, Op.BitAnd],
+			);
+		expect(tests("value")).toEqual(["TypeofIs", "BitAnd"]);
+		expect(tests("+value")).toEqual(["BitAnd"]);
+	});
+
+	test.each([
+		["a getter may run", "record.size"],
+		["a proxy may be asked", '"size" in record'],
+		["an object may be converted", "`${record}`"],
+	])("but not when %s before such a path", (_, read) => {
+		expect(
+			outcomes(`function other(record, found) { return [record, found, other] }
+function sizeOf(record) {
+	const found = ${read}
+	if (found === 0) return "empty"
+	return other(record, found)
+}
+export function use(record) { return sizeOf(record) }`),
+		).toEqual(["call"]);
+	});
+
+	test("but not for a record that the call needs as an object", () => {
+		const source = (
+			argument: string,
+		) => `function other(record) { return record.of(other) }
+function sizeOf(record, size) {
+	if (size === 0) return "empty"
+	return other(record)
+}
+export function use(size) { return sizeOf(${argument}, size) }`;
+		expect(outcomes(source("size"))).toEqual(["copied"]);
+		expect(outcomes(source("{ size }"))).toEqual(["no gain"]);
+	});
+});
+
 test("no call on the way to a throw gets a copy", () => {
 	const source = `const end = (record) => record.end
 export function use(record) { if (end(record) > 1) throw end(record); return 0 }`;
@@ -553,6 +650,12 @@ describe("the inputs of a caller hold a body only when one of its calls can take
 export function use(record, name) { return read(record, name) }`),
 			),
 		).toBe(1);
+	});
+
+	test("nor outside of a loop one that is only short enough for a call in a loop", () => {
+		const once = `export function use(a, b) { return blend(+a, +b) }`;
+		expect(bodies(main(`${blend}${once}`))).toBe(0);
+		expect(bodies(main(`${blend}${summing("blend(+a, +b)")}`))).toBe(1);
 	});
 });
 
@@ -884,7 +987,12 @@ export function use(record) { return [${names.join(", ")}] }`),
 					calleeOf: String,
 					callbacks: () => [],
 					isCallback: false,
-					largest: { once: longest, repeated: longest, convertingBytes: Infinity },
+					largest: {
+						once: longest,
+						repeated: longest,
+						convertingBytes: Infinity,
+						partialBytes: { once: Infinity, repeated: Infinity },
+					},
 					growth: module.growth("use"),
 				},
 				new OptionalRevisits(revisits),
