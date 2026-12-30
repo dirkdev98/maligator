@@ -149,11 +149,11 @@ static inline f64 mal_number_min_max(f64 left, f64 right, bool maximum) {
 /**
  * Number::remainder. Semantically `fmod`, but libm `fmod` dominates a modulo-heavy
  * loop. A dividend smaller in magnitude than the divisor is already the exact
- * remainder. Otherwise real code overwhelmingly uses integer operands (indices,
- * hashes, ring buffers), which take a native integer `%`. That path is guarded to
- * |operand| <= 2^53, so the conversion to int64 is exact and INT64_MIN % -1 cannot
- * occur, and a zero result keeps the dividend's sign to preserve -0. Everything
- * else defers to fmod.
+ * remainder. Otherwise real code overwhelmingly uses an integer divisor (indices,
+ * hashes, digits such as `x / 100 % 10`), which takes a native integer `%`. That path
+ * is guarded to |operand| <= 2^53, so the conversion to int64 is exact and INT64_MIN
+ * % -1 cannot occur, and a zero result keeps the dividend's sign to preserve -0.
+ * Everything else defers to fmod.
  */
 static inline __attribute__((always_inline)) f64 mal_number_remainder(f64 a, f64 b) {
     // This test comes first: a running total kept below its modulus, such as
@@ -175,16 +175,13 @@ static inline __attribute__((always_inline)) f64 mal_number_remainder(f64 a, f64
     }
     if (b != 0.0 && a >= -9007199254740992.0 && a <= 9007199254740992.0 && b >= -9007199254740992.0 &&
         b <= 9007199254740992.0) {
-        i64 ia = (i64) a;
-        i64 ib = (i64) b;
-        if ((f64) ia == a && (f64) ib == b) {
-            if (ia == 0) {
-                return a; // ±0 dividend: the result is the dividend, keeping its sign
-            }
-            i64 r = ia % ib;
-            // A zero remainder takes the sign of the dividend (ECMAScript
-            // Number::remainder / IEEE 754); the integer 0 would otherwise be +0.
-            return r == 0 ? (ia < 0 ? -0.0 : 0.0) : (f64) r;
+        i64 divisor = (i64) b;
+        if ((f64) divisor == b) {
+            i64 whole = (i64) a;
+            // The dividend's fraction is left over whatever the divisor. Both parts have its
+            // sign, and their sum is exact because the remainder of two doubles is a double.
+            f64 remainder = (f64) (whole % divisor) + (a - (f64) whole);
+            return remainder == 0.0 ? copysign(0.0, a) : remainder;
         }
     }
     return fmod(a, b);
