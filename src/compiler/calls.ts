@@ -20,6 +20,7 @@ import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
 import {
 	cellSlot,
 	FamilyFlag,
+	fillsReceiver,
 	hasFamilyFlag,
 	hasLoop,
 	isBinary,
@@ -287,6 +288,8 @@ export interface CallDefinitions {
 export interface FamilyCalls {
 	/** A class constructor, which a call without `new` never enters. */
 	readonly needsNew?: true;
+	/** As `fillsReceiver` says. */
+	readonly fills?: true;
 	/** It runs direct `eval`, which can store to any binding of the module. */
 	readonly evaluates?: true;
 	readonly requests?: ReadonlyArray<CallRequest>;
@@ -487,6 +490,7 @@ export function describeCalls(
 		const callbacks = passed.map(({ request }) => request);
 		const calls: Description["calls"] = {
 			needsNew: isClass ? true : undefined,
+			fills: !body.evaluates && fillsReceiver(ir) ? true : undefined,
 			evaluates: body.evaluates ? true : undefined,
 			requests: requests.length > 0 ? requests : undefined,
 			callbacks: callbacks.length > 0 ? callbacks : undefined,

@@ -1122,6 +1122,11 @@ interface ResolvedTarget {
 	readonly guarded: boolean;
 	/** The value that it loads can be no other function, whose environment it still supplies. */
 	readonly certain?: true;
+	/**
+	 * For a `new`: the callee can be called with a new object as its receiver, which is what
+	 * the `new` then gives. A stack trace knows a class constructor by itself.
+	 */
+	readonly fills?: "class" | "function";
 	/** The part of the result the family uses, when it is known. */
 	readonly result?: ResultFact;
 	/** The private entry that gives all the family asks for. */
@@ -1192,7 +1197,7 @@ export function resolveCalls(
 			if (target !== undefined) resolved.push({ request: index, ...target });
 			continue;
 		}
-		if (local.target === undefined) continue;
+		if (local.target === undefined || (keepCalls && local.target.fills)) continue;
 		const { copy, ...others } = local.target;
 		if (copy === undefined || !keepCalls)
 			resolved.push({ request: index, ...local.target });
@@ -1271,12 +1276,19 @@ function resolveRequest(
 			? undefined
 			: severalTargets(resolver, module, callee, passes, scope);
 	const { module: at, family } = target;
+	const { needsNew, fills } = resolver.ask(at, Question.family, family)!;
 	if (constructs) {
-		const copy = keepCalls ? undefined : offeredCopy(resolver, target, passes, scope);
-		if (copy?.constructs !== true) return undefined;
-		return { symbol: at.families.get(family)!.symbol, guarded: true, copy };
+		// Only machine code can make the receiver apart from the call.
+		if (!fills || keepCalls) return undefined;
+		const copy = offeredCopy(resolver, target, passes, scope);
+		return {
+			symbol: at.families.get(family)!.symbol,
+			guarded: true,
+			fills: needsNew ? "class" : "function",
+			...(copy === undefined ? {} : { copy }),
+		};
 	}
-	if (resolver.ask(at, Question.family, family)!.needsNew) return undefined;
+	if (needsNew) return undefined;
 	const copy =
 		kept || keepCalls ? undefined : offeredCopy(resolver, target, passes, scope);
 	const entry = entryFor(resolver, target, request, (made) => {

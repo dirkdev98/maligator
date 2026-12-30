@@ -208,6 +208,8 @@ export interface ExitSite {
 	readonly words?: ReadonlyArray<number>;
 	/** The exit follows the last use of the operands: only what outlives them is live. */
 	readonly usedOperands?: boolean;
+	/** The callee constructs, which a stack trace can't tell from the function itself. */
+	readonly constructs?: boolean;
 }
 
 /** The live references at the exits of a family, for a build with exact roots. */

@@ -2642,7 +2642,7 @@ static inline __attribute__((always_inline)) MalValue mal_vm_op_create_base_cons
         .shape_word = mal_object_shape_word(mal_shape_root(&vm->heap), MAL_OBJECT_COMPACT),
     }, sizeof(MalObject));
     memcpy(object + 1, &prototype, sizeof(prototype));
-    mal_object_mark_as_prototype(prototype);
+    if (__builtin_expect(!prototype->is_prototype, 0)) mal_object_mark_as_prototype(prototype);
     vm->isolate->object_slot_coallocations++;
     return mal_value_from_ordinary_object(object);
 }

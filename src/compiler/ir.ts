@@ -646,6 +646,8 @@ export type CalleeRef =
 			readonly view?: number;
 			/** A guarded call loads no other function, so it needs no guard and `returns` holds. */
 			readonly certain?: true;
+			/** A guarded call is a `new`, which a stack trace can't tell from the function itself. */
+			readonly constructs?: true;
 			/**
 			 * In a private entry: the `Type` bits of each field it returns. The first is
 			 * its value; `Element` reads the others.
@@ -1106,6 +1108,24 @@ export function readsRegistersAlone(ir: FamilyIr): boolean {
 		!hasFamilyFlag(ir, FamilyFlag.rest) &&
 		!hasFamilyFlag(ir, FamilyFlag.invocation) &&
 		returnedFields(ir) === 0
+	);
+}
+
+/**
+ * Whether a `new` can make the object itself and call the function with it as the receiver.
+ * That object is always the result then, and nothing in the function asks for `new.target`.
+ */
+export function fillsReceiver(ir: FamilyIr): boolean {
+	const { op, a } = ir;
+	return (
+		ir.constructible &&
+		ir.classConstructor !== "derived" &&
+		op.every((code, index) => {
+			if (code === Op.Invocation) return a[index] !== 0;
+			if (code !== Op.Return) return true;
+			const returned = op[a[index]!];
+			return returned === Op.Undefined || returned === Op.This;
+		})
 	);
 }
 

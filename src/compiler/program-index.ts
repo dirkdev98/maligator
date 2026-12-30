@@ -326,7 +326,12 @@ const ANSWERS = {
 	},
 	[Question.family]: ({ families }: ModuleView, name: string) => {
 		const family = families.get(name);
-		return family && { needsNew: family.calls?.needsNew === true };
+		return (
+			family && {
+				needsNew: family.calls?.needsNew === true,
+				fills: family.calls?.fills === true,
+			}
+		);
 	},
 	[Question.slot]: ({ stores }: ModuleView, slot: string) =>
 		stores.slots.get(Number(slot)),
@@ -454,7 +459,13 @@ export function changedAnswers(
 			aboutFields(field, hasField)(name, before?.result?.fields, after?.result?.fields);
 			aboutFields(made, hasMade)(name, before?.instance, after?.instance);
 		},
-		({ calls }) => [calls?.needsNew, calls?.copy, calls?.result, calls?.instance],
+		({ calls }) => [
+			calls?.needsNew,
+			calls?.fills,
+			calls?.copy,
+			calls?.result,
+			calls?.instance,
+		],
 	);
 	compare(
 		({ entries }) => entries,

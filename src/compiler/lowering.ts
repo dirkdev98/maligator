@@ -67,6 +67,7 @@ import {
 	HEAP_REMEMBERED_RANGE,
 	ISOLATE_MARKING_OFFSET,
 	VM_ISOLATE_OFFSET,
+	CONSTRUCTING_ROW,
 	DefinitionField,
 	EXHAUSTED_ARRAY_CURSOR,
 	FRAME_ALIAS_RECORD_SIZE,
@@ -2186,10 +2187,15 @@ function encode<Relocation>(
 	 * Names the current operation's position in the frame record, for a stack trace
 	 * captured during the call that follows. Clobbers TAG.
 	 */
-	const storePosition = () => {
+	const storePosition = (constructs = false) => {
 		if (launcher) return;
 		storedRow = positionRow(inputs.positions, ir.position[site]!, Math.max(0, storedRow));
-		asm.storeConstant32(storedRow + 1, FP, FrameRecord.position);
+		const entry = storedRow + 1;
+		asm.storeConstant32(
+			constructs && entry > 0 ? entry + CONSTRUCTING_ROW : entry,
+			FP,
+			FrameRecord.position,
+		);
 	};
 	/** Leaves the function out of a trace that is captured from here on. Clobbers TAG. */
 	const hideFrame = () => asm.storeConstant32(HIDDEN_FRAME, FP, FrameRecord.position);
@@ -2298,7 +2304,7 @@ function encode<Relocation>(
 		const read = exitRead(ir, from.taker ?? site, symbol, exit, leavePoll >= 0);
 		if (exit.traces) {
 			if (from.taker === "end") hideFrame();
-			else storePosition();
+			else storePosition(from.constructs);
 		}
 		if (publishesRoots(exit)) publishRoots(read, from);
 		return { symbol: entry, exit };
@@ -4117,6 +4123,12 @@ function encode<Relocation>(
 			openCallee(readBoxed(b, T0), a, targets.falsy, b);
 			if (ir.c[index] === CalleeTest.constructs) {
 				asm.branch32("ne", TAG, T2, targets.falsy);
+				if (realms) {
+					// Entering a function of another realm switches realms, which the runtime does.
+					asm.load64(T2, T1, RealmFunction.realm);
+					loadVmWord(TAG, RealmVm.currentRealm);
+					asm.branch64("ne", TAG, T2, targets.falsy);
+				}
 				asm.load8(TAG, T1, FUNCTION_WINDOW_OFFSET);
 				finishImmediate("eq", 32, TAG, 0, true);
 			} else finishIntegers("eq", 32, TAG, T2, true);
@@ -5202,7 +5214,8 @@ function encode<Relocation>(
 			exitTo(generic, index, RET);
 		};
 		const signature = calledSignature(ir, index);
-		const taken = beginExit(HELPERS.callMethod);
+		const constructs = target.kind === "symbol" && target.constructs === true;
+		const taken = beginExit(HELPERS.callMethod, { constructs });
 		// A signature is the callee's own, so a miss passes them the ordinary way first.
 		if (signature === undefined) passOrdinary(start + prefix, count);
 		passCallee(ir.operands[start]!);

@@ -1837,6 +1837,11 @@ static bool mal_vm_returns_to_construct(uptr return_address) {
     return return_address > g_construct_text_start && return_address < g_construct_text_end;
 }
 
+/* The row of the source position that `frame` published, or -1 for a hidden one. */
+static i32 mal_native_frame_row(const MalNativeFrame *frame) {
+    return frame->position_entry < 0 ? -1 : frame->position_entry & ~MAL_NATIVE_CONSTRUCTING_ROW;
+}
+
 typedef struct MalWalkedFrame {
     /** The record as of the walk. */
     MalNativeFrame row;
@@ -1885,6 +1890,27 @@ static MalCompiledFrameWalk mal_compiled_frame_walk_start(MalVm *vm) {
     };
 }
 
+static bool mal_vm_in_compiled_code(const MalNativeCodeRanges *ranges, uptr pc) {
+    if (ranges == nullptr) return false;
+#if MAL_REALMS
+    if (pc - ranges->component.start < ranges->component.size) return true;
+#endif
+    return pc - ranges->program.start < ranges->program.size;
+}
+
+/* Whether the function whose frame record is `link` runs for a `new`: the runtime made the
+ * call, or compiled code did and said so where it keeps its position. */
+static __attribute__((no_sanitize("address", "thread"))) bool mal_vm_called_by_new(
+    const uptr *link, uptr top, const MalNativeCodeRanges *ranges
+) {
+    if (mal_vm_returns_to_construct(link[1])) return true;
+    const uptr caller = link[0];
+    if (caller <= (uptr) link || caller >= top || (caller & (sizeof(uptr) - 1)) != 0 ||
+        !mal_vm_in_compiled_code(ranges, link[1])) return false;
+    const i32 position = ((const MalNativeFrame *) caller - 1)->position_entry;
+    return position > 0 && (position & MAL_NATIVE_CONSTRUCTING_ROW) != 0;
+}
+
 /* The next compiled frames outwards, at most `capacity`. The walk ends at the first
  * frame record that does not lie above the previous one. A resumed walk starts from a
  * frame of the reader's callers, which stay live while the reader runs. Like the
@@ -1900,10 +1926,6 @@ static __attribute__((noinline, no_sanitize("address", "thread"))) usize mal_vm_
     const MalNativeCodeRanges *ranges = walk->code_ranges;
     const MalFunction *functions = ranges != nullptr ? walk->image->functions : nullptr;
     const u32 function_count = ranges != nullptr ? (u32) walk->image->function_count : 0;
-    const MalNativeCodeRange program_code = ranges != nullptr ? ranges->program : (MalNativeCodeRange) {0};
-#if MAL_REALMS
-    const MalNativeCodeRange component_code = ranges != nullptr ? ranges->component : (MalNativeCodeRange) {0};
-#endif
     pthread_once(&g_compiled_frames_once, mal_compiled_frames_load);
     while (count < capacity) {
         const uptr *link = (const uptr *) frame;
@@ -1913,26 +1935,20 @@ static __attribute__((noinline, no_sanitize("address", "thread"))) usize mal_vm_
             break;
         }
         const uptr pc = link[1];
-        const bool program = pc - program_code.start < program_code.size;
-#if MAL_REALMS
-        const bool component = pc - component_code.start < component_code.size;
-#else
-        const bool component = false;
-#endif
-        if ((program || component) && caller != unreserved && caller - frame >= 2 * sizeof(uptr)) {
+        if (mal_vm_in_compiled_code(ranges, pc) && caller != unreserved && caller - frame >= 2 * sizeof(uptr)) {
             const MalNativeFrame *payload = (const MalNativeFrame *) caller - 1;
             const i32 function = payload->function_index;
             const u32 index = function < 0 ? 0u - (u32) function : (u32) function;
             if (index < function_count) {
                 const MalFunction *code = &functions[index];
                 if (code->consecutive_positions && pc - (uptr) code->compiled < code->native_code_size) {
-                    const i32 position = payload->position_entry;
+                    const i32 position = mal_native_frame_row(payload);
                     const MalNativeAliasFrame *alias = (const MalNativeAliasFrame *) caller - 1;
                     const i32 reported = position < 0 ? -1 : (function < 0 ? alias->reported : function);
                     out[count++] = (MalWalkedFrame) {
                         .row = {.function_index = reported, .position_entry = position},
                         .constructor = code->is_class_constructor ||
-                            mal_vm_returns_to_construct(((const uptr *) caller)[1]),
+                            mal_vm_called_by_new((const uptr *) caller, top, ranges),
                     };
                     frame = caller;
                     continue;
@@ -1944,7 +1960,7 @@ static __attribute__((noinline, no_sanitize("address", "thread"))) usize mal_vm_
             out[count++] = (MalWalkedFrame) {
                 .row = record->row,
                 .constructor = ((uptr) record->desc & MAL_NATIVE_CONSTRUCTOR_FRAME) != 0 ||
-                    mal_vm_returns_to_construct(((const uptr *) caller)[1]),
+                    mal_vm_called_by_new((const uptr *) caller, top, ranges),
             };
         }
         frame = caller;

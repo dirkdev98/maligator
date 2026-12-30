@@ -106,9 +106,48 @@ ${passing
 export function use() { return inverse(${zero}) }
 export function back() { return same(${zero}) }
 `;
+	const making = (
+		constructor: string,
+		noise = 1,
+	) => `${kept}export ${constructor.replace("BODY", `mark(); this.all = [${passing.map((name) => `value.${name}`).join(", ")}]; this.value = value`)}
+export function noise() { return ${noise} }
+`;
 	const wide = Array.from({ length: 12 }, (_, at) => `record.r${at}`).join(" + ");
 
 	const programs: Record<string, FamilyProgram> = {
+		"a constructor that a `new` calls itself": {
+			files: {
+				"main.js": `import { noise } from "./made.js"
+import { use } from "./use.js"
+const made = use({ by3: 4 })
+console.log(noise(), made.value, made.all, made.extra)
+`,
+				"made.js": making("class Made { constructor(value) { BODY } }"),
+				"use.js": `import { Made } from "./made.js"
+export function use(value) { return new Made(value) }
+`,
+			},
+			edits: [
+				{
+					change: "what it stores",
+					files: {
+						"made.js": making(
+							"class Made { constructor(value) { BODY; this.extra = 1 } }",
+						),
+					},
+					emitted: ["made.js#<module>/<class Made>"],
+				},
+				{
+					change: "that it returns an object of its own",
+					files: {
+						"made.js": making(
+							"class Made { constructor(value) { BODY; return { value, all: this } } }",
+						),
+					},
+					emitted: ["made.js#<module>/<class Made>", "use.js#use"],
+				},
+			],
+		},
 		"a body that a constant argument shortens": {
 			files: {
 				"main.js": `import { first, noise } from "./pick.js"

@@ -956,7 +956,7 @@ void mal_heap_cell_index_free(MalHeapCellIndex *index);
 MalHeapHeader *mal_heap_cell_index_find(const MalHeapCellIndex *index, uptr address);
 
 /* Size classes are 16-byte steps up to 128 bytes, then four per power-of-two band. */
-static inline u32 mal_heap_size_class(usize size) {
+static inline __attribute__((always_inline)) u32 mal_heap_size_class(usize size) {
     if (size <= 128) return size == 0 ? 0 : (u32) ((size + 15) >> 4) - 1;
     u32 band = 63u - (u32) __builtin_clzll((unsigned long long) (size - 1));
     return 8u + (band - 7u) * 4u + (u32) ((size - 1 - ((usize) 1 << band)) >> (band - 2u));

@@ -21,7 +21,7 @@ import {
 	sourcePosition,
 	withCopiedPositions,
 } from "./copies.ts";
-import type { Copy, CopySizes } from "./copies.ts";
+import type { Copy, CopySizes, PlacedCalls } from "./copies.ts";
 import { pollCountedLoops } from "./counted-loops.ts";
 import type { RecordUse } from "./demand.ts";
 import { isConstruct } from "./effects.ts";
@@ -247,8 +247,8 @@ function planPreparedFamily(
 		return input.symbol;
 	};
 	const revisits = new OptionalRevisits(source.revisits);
-	const copies = keepCalls
-		? new Map()
+	const placed: PlacedCalls = keepCalls
+		? { copies: new Map(), constructions: new Map() }
 		: chooseCopies(
 				body,
 				sites,
@@ -270,6 +270,8 @@ function planPreparedFamily(
 				},
 				revisits,
 			);
+	const { copies } = placed;
+	const placesCalls = copies.size + placed.constructions.size > 0;
 	const returned =
 		entry !== undefined && entry.fields.length > 0 ? entry.fields : undefined;
 	const { copied: bodies, passed } = copiedRecords(body, copies);
@@ -303,17 +305,16 @@ function planPreparedFamily(
 				if (body.op[index] === Op.Param) changed.push(index);
 		FamilyAnalysis.revise(body, linked, reason, changed);
 	}
-	const { ir: called, positions: copied } =
-		copies.size > 0
-			? copyBodies(linked, body, copies, records?.edit, revisits)
-			: { ir: edited(linked, records?.edit), positions: [] };
+	const { ir: called, positions: copied } = placesCalls
+		? copyBodies(linked, body, placed, records?.edit, revisits)
+		: { ir: edited(linked, records?.edit), positions: [] };
 	let ir = linkInputs(called, inputs, revisits);
 	// The kinds of its parameters let an entry drop the conversions its body has, and those
 	// of fields that entries return do the same in their caller.
 	const shortens =
 		entry?.takes !== undefined ||
 		(ir === called && (calls.size > 0 || returned !== undefined || analyzed !== body));
-	if (ir.constantRefs.length === 0 && (shortens || copies.size > 0)) {
+	if (ir.constantRefs.length === 0 && (shortens || placesCalls)) {
 		if (shortens) {
 			ir = optimize(ir, { revisits });
 			lap("optimize");

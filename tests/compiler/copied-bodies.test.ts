@@ -582,6 +582,34 @@ export function use(list) { let sum = 0; for (const each of list) sum += end(eac
 	expect(calls(main(source))).toEqual([]);
 });
 
+describe("a `new` of a constructor that is too long to copy", () => {
+	const constructions = (constructor: string) =>
+		operations(
+			main(`${constructor}
+export function use(value) { return new Made(value) }`),
+			[Op.IsCallee, Op.GuardedCallMethod],
+		);
+	const long = `this.all = [${tooLong("value")}]`;
+
+	test.each<readonly [string, string]>([
+		["a class", `class Made { constructor(value) { ${long} } }`],
+		["a function", `function Made(value) { ${long} }`],
+	])("calls %s with an object of its own", (_, source) => {
+		expect(constructions(source)).toEqual(["IsCallee", "GuardedCallMethod"]);
+	});
+
+	test.each<readonly [string, string]>([
+		["returns an object", `function Made(value) { ${long}; return value }`],
+		[
+			"has a parent",
+			`class Parent {}
+class Made extends Parent { constructor(value) { super(); ${long} } }`,
+		],
+	])("leaves it to the runtime when the constructor %s", (_, source) => {
+		expect(constructions(source)).toEqual([]);
+	});
+});
+
 describe("a call stays a call, for one reason", () => {
 	test.each<readonly [string, string, CopyDecision["outcome"]]>([
 		[

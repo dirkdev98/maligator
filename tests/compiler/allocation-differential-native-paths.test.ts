@@ -830,6 +830,52 @@ show(JSON.stringify(inherited), inherited.late())`,
 		);
 	});
 
+	test("constructors that are too long to copy, on an object that the call makes", async () => {
+		const work =
+			"let sum = 0; for (let i = 0; i < a; i++) sum += i % 3 ? i : -i; this.a = a; this.sum = sum";
+		await everywhere(
+			{
+				"package.json": "{}",
+				"main.js": `${show}
+const made = (run) => { const all = []; for (let i = 0; i < 12; i++) all.push(attempt(() => JSON.stringify(run(i)))); return [...new Set(all)].join(" ") }
+const early = (a) => new Late(a)
+show(attempt(() => early(1)))
+class Late { constructor(a) { ${work} } }
+show(made(early), early(2) instanceof Late)
+function Plain(a) { ${work} }
+const plain = (a) => new Plain(a)
+show(made(plain))
+Plain.prototype = { from: "another" }
+show(plain(1).from, Plain.call({}, 1), attempt(() => Late.call({}, 1)))
+function Returning(a) { ${work}; if (a === 3) return { other: a }; if (a === 4) return a }
+show(made((a) => new Returning(a)))
+let Swapped = class { constructor(a) { ${work} } }
+const swapped = (a) => new Swapped(a)
+show(made(swapped))
+Swapped = function (a) { this.swapped = a }
+show(made(swapped))
+Swapped = Swapped.bind(null, "bound"); show(made(swapped))
+Swapped = new Proxy(Late, { construct: (target, args) => ({ args }) }); show(made(swapped))
+Swapped = Array; show(made(swapped))
+for (const other of [undefined, null, 5, () => 1, Math.max]) { Swapped = other; show(attempt(() => swapped(1))) }
+class Growing { constructor(a) { ${work}; if (a > 5) for (let i = 0; i < 40; i++) this["f" + i] = { i } } }
+show(made((a) => new Growing(a)))
+class Nested { constructor(a) { ${work}; this.inner = a > 0 ? new Nested(a - 1) : [this.a] } }
+show(JSON.stringify(new Nested(9)))
+class Failing { constructor(a) { ${work}; if (a > n - 3) throw new RangeError("a " + a) } }
+const failing = (a) => { const kept = [a, { a }]; try { return new Failing(a) } catch (error) { return [error.message, kept, frames(error, 2)] } }
+show(made(failing))
+function FailingPlain(a) { ${work}; if (a > n - 3) throw new RangeError("a " + a) }
+const failingPlain = (a) => new FailingPlain(a)
+show(trace(() => failingPlain(11), 3), String(attempt(() => failingPlain(1))))
+const asking = (a) => new Asking(a)
+class Asking { constructor(a) { ${work}; this.is = new.target === Asking } }
+show(made(asking))`,
+			},
+			"main.js",
+		);
+	});
+
 	test("a new field of an object that the ones before it inherit from", async () => {
 		await everywhere(`${show}
 const store = (object, value) => { object.x = value }

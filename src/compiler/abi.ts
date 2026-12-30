@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 164;
+export const PACK_ABI_VERSION = 165;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
 export const DelegateResult = {
@@ -988,6 +988,8 @@ export const FrameAliasRecord = {
 } as const;
 /** A position that leaves this frame out of the walk. */
 export const HIDDEN_FRAME = -1;
+/** Added to the position of a call that is a `new`, whose callee doesn't tell by itself. */
+export const CONSTRUCTING_ROW = 1 << 30;
 /** Tags a portable executor record when its invocation constructs the receiver. */
 export const CONSTRUCTOR_FRAME = 1;
 

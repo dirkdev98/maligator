@@ -284,6 +284,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	CACHE_MISSING_SHAPE_OFFSET: "offsetof(MalInlineCache, alternate_missing_shape)",
 	CACHE_MISSING_SHAPES_OFFSET: "offsetof(MalInlineCache, exact_missing.shapes)",
 	CACHE_SIZE: "sizeof(MalInlineCache)",
+	CONSTRUCTING_ROW: "MAL_NATIVE_CONSTRUCTING_ROW",
 	CHAIN_ROWS_BITS: "MAL_INHERITED_STUB_CACHE_BITS",
 	CHAIN_ROWS_SPREAD: "MAL_INHERITED_STUB_SPREAD",
 	TABLE_COUNT_OFFSET: "offsetof(MalTable, entry_count)",

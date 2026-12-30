@@ -555,6 +555,9 @@ static inline __attribute__((always_inline)) void mal_env_slot_store(
 
 struct MalCompiledFrameDesc;
 
+/** Added to the position of a call that is a `new`, for a callee that is no class constructor. */
+#define MAL_NATIVE_CONSTRUCTING_ROW (1 << 30)
+
 /** Function and current source position, published in its native activation. */
 typedef struct MalNativeFrame {
     /** In a raw native record, a negative index names a private entry. */
