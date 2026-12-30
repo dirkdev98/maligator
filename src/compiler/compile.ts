@@ -198,6 +198,10 @@ export function emitNativePlan(
 					references.add(format.symbol(called));
 					return called;
 				},
+				entry: (index) => {
+					references.add(format.symbol(callees[index]!));
+					return callees[index]!;
+				},
 				definition: (index) => referenceRow(definitions[index]!),
 				calleeRow: (index) =>
 					(calleeRows[index] ??= referenceRow(definitionSymbol(callees[index]!))),

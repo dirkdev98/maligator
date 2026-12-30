@@ -148,6 +148,8 @@ export interface Machine<Relocation = unknown> {
 	): void;
 	branchZero32(a: General, zero: boolean, to: Label): void;
 	branchZero64(a: General, zero: boolean, to: Label): void;
+	/** Whether `b` is the negation of `a`, or isn't. Clobbers `a`. */
+	branchNegation64(a: General, b: General, negation: boolean, to: Label): void;
 	branchNegative32(a: General, to: Label): void;
 	/** The sign bit goes to any label, another one to a `near` label. */
 	branchBit(a: General, bit: number, set: boolean, to: Label): void;
@@ -323,6 +325,7 @@ export interface Machine<Relocation = unknown> {
 	/** The multiply by an immediate leaves the upper half zero. */
 	multiply32Immediate(to: General, a: General, imm: number, overflow?: Label): void;
 	negate32(to: General, a: General, overflow?: Label): void;
+	negate64(to: General, a: General): void;
 	add32Immediate(to: General, a: General, imm: number, overflow?: Label): void;
 	sub32Immediate(to: General, a: General, imm: number, overflow?: Label): void;
 	/** `a - b`, or 0 when that is negative. `to` isn't `b`. */

@@ -523,7 +523,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		expect(compiled.some(callsFamily)).toBe(true);
 	});
 
-	test("a method with one candidate is called directly after a comparison with its definition row", () => {
+	test("a method with one candidate is called directly after a comparison with its entry", () => {
 		/** What `caller` of the program refers to, in the order of its code. */
 		const references = (program: string, caller: string) => {
 			const entry = compiled.find(
@@ -537,9 +537,9 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 			...familySymbols("a method called on its class's instance"),
 		].filter((symbol) => symbol.includes("measure"));
 		const found = references("a method called on its class's instance", "report");
-		const guard = found.findIndex(([, symbol]) => symbol === `${measure}$def`);
+		const guard = found.findIndex(([, symbol]) => symbol === measure);
 		expect(found.slice(guard, guard + 2)).toEqual([
-			["R_X86_64_PC32", `${measure}$def`],
+			["R_X86_64_PC32", measure],
 			["R_X86_64_PLT32", measure],
 		]);
 		const dispatched = ["R_X86_64_PLT32", elfName(SHARED_CODE.dispatch)];
@@ -550,11 +550,11 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		expect(either.filter(([, symbol]) => symbol!.includes("measure"))).toEqual([]);
 	});
 
-	test("a site table or definition row is addressed through a PC32 relocation", () => {
+	test("a site table, a definition row or an entry is addressed through a PC32 relocation", () => {
 		const problems: Array<string> = [];
 		for (const entry of compiled) {
-			const definitions = new Set(
-				[...familySymbols(entry.program)].map((symbol) => `${symbol}$def`),
+			const addressed = new Set(
+				[...familySymbols(entry.program)].flatMap((symbol) => [symbol, `${symbol}$def`]),
 			);
 			const relocations = relocationsOf(entry, ".text");
 			for (const relocation of relocations.filter(
@@ -565,7 +565,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 					instruction?.mnemonic !== "lea" ||
 					instruction.operands[1] !== "[rip]" ||
 					nextOffset(entry.read, instruction) - 4 !== relocation.offset ||
-					!(relocation.symbol === SITES || definitions.has(relocation.symbol))
+					!(relocation.symbol === SITES || addressed.has(relocation.symbol))
 				)
 					problems.push(
 						`${entry.family.symbol}: ${JSON.stringify(relocation)} on ${JSON.stringify(instruction)}`,

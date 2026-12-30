@@ -40,6 +40,7 @@ import {
 	eorImm,
 	blr,
 	br,
+	cmn,
 	cmnImm,
 	cmp,
 	cmpImm,
@@ -299,6 +300,11 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		const constant = temp === a ? TAG : temp;
 		this.constant64(constant, value);
 		this.branch64(relation, a, constant, to);
+	}
+
+	branchNegation64(a: General, b: General, negation: boolean, to: Label): void {
+		this.emit(cmn(a, b));
+		this.#branchOn(CONDITIONS[negation ? "eq" : "ne"], to);
 	}
 
 	branchZero32(a: General, zero: boolean, to: Label): void {
@@ -778,6 +784,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	negate32(to: General, a: General, overflow?: Label): void {
 		this.emit(negsW(to, a));
 		if (overflow !== undefined) this.#branchOn(Cond.VS, overflow);
+	}
+
+	negate64(to: General, a: General): void {
+		this.emit(sub(to, ZR, a));
 	}
 
 	add32Immediate(to: General, a: General, imm: number, overflow?: Label): void {

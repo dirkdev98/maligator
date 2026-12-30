@@ -337,6 +337,8 @@ export const OBJECT_CLASS = -3;
 export const ARRAY_CLASS = -2;
 /** `value >> 48` (arithmetic) of a function that isn't a Proxy. */
 export const CALLABLE_CLASS = -1;
+/** The least value of that class, which is the last one. */
+export const CALLABLE_LOW = 0xffff_0000_0000_0000n;
 
 /** Capture stores check the isolate's SATB flag and the heap's remembered set. */
 export const VM_ISOLATE_OFFSET = 16;
@@ -547,6 +549,7 @@ export const FUNCTION_INDEX_OFFSET = 24;
 /** Zero once a function has settled how many slots the objects it constructs get. */
 export const FUNCTION_WINDOW_OFFSET = 30;
 export const FUNCTION_ENVIRONMENT_OFFSET = 32;
+/** The negated address of its entry, or 0; see `negated_call_entry`. */
 export const PLAIN_FUNCTION_ENTRY_OFFSET = 40;
 /** The realm a function was created in, which only a pack with realms records. */
 export const RealmFunction = { realm: 40 } as const;
@@ -1103,4 +1106,5 @@ export const VM_WORDS: ReadonlyArray<bigint> = [
 	Value.hole,
 	BigInt(STATIC_CLASS_HIGH) << 48n,
 	Value.false,
+	CALLABLE_LOW,
 ];

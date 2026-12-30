@@ -209,6 +209,11 @@ export function cmp(n: Register, m: Register): number {
 	return (0xeb00001f | (register(m) << 16) | (register(n) << 5)) >>> 0;
 }
 
+/** CMN x<n>, x<m> */
+export function cmn(n: Register, m: Register): number {
+	return (0xab00001f | (register(m) << 16) | (register(n) << 5)) >>> 0;
+}
+
 /** CMP w<n>, #imm */
 export function cmpWImm(n: Register, imm: number): number {
 	return (

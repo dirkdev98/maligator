@@ -527,6 +527,7 @@ function contract(target: Target) {
 			unary("constant64", x, (m) => m.constant64(to, x));
 			unary("not32", u32(~x), (m) => m.not32(to, from));
 			unary("negate32", u32(-x), (m) => m.negate32(to, from));
+			unary("negate64", -x, (m) => m.negate64(to, from));
 			const min = i32(x) === -0x8000_0000n;
 			branch(
 				`negate32 checked ${cx}`,
@@ -841,6 +842,14 @@ function contract(target: Target) {
 						when === (((x >> BigInt(bit)) & 1n) !== 0n),
 						[],
 						(m, exit) => m.branchBit(a, bit, when, exit),
+					);
+				for (const other of [-x, -x ^ 1n])
+					branch(
+						`branchNegation64 ${when} of ${x} and ${other}`,
+						[...input, [left === a ? dest : left, other]],
+						when === (other === -x),
+						{ registers: [a], operands: [a] },
+						(m, exit) => m.branchNegation64(a, left === a ? dest : left, when, exit),
 					);
 				branch(
 					`branchTest32 ${when} of ${x}`,

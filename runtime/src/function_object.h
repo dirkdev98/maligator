@@ -104,8 +104,13 @@ typedef struct MalFunctionObject {
      */
     MalRealm *realm;
 #else
-    // The permanent image's ordinary call entry, null when the VM must resolve the call.
-    MalCompiledFunction call_entry;
+    // The negated address of the permanent image's ordinary call entry, or 0 when the VM must
+    // resolve the call. A callable that has these bits here is the function of that entry,
+    // although another kind of callable can have any value of the program here: the value with
+    // these bits would be a function cell at 2^48 minus the entry. That is no user address on
+    // x64 and macOS. Linux on ARM64 loads the image at two thirds of the 48 bits, so there it
+    // is an address that mappings, which grow down from the top, reach after 100 TB.
+    uptr negated_call_entry;
 #endif
 } MalFunctionObject;
 

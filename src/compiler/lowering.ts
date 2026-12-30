@@ -32,6 +32,7 @@ import {
 	MATH_ENTRIES,
 	FUNCTION_ENVIRONMENT_OFFSET,
 	FUNCTION_INDEX_OFFSET,
+	PLAIN_FUNCTION_ENTRY_OFFSET,
 	FUNCTION_WINDOW_OFFSET,
 	NATIVE_CALLBACK_OFFSET,
 	ARRAY_LENGTH_WRITABLE_FLAG,
@@ -121,6 +122,7 @@ import {
 	ENTRY_CURSOR,
 	ENTRY_PARTS,
 	CALLABLE_CLASS,
+	CALLABLE_LOW,
 	BIGINT_CLASS,
 	OBJECT_CLASS,
 	PROXY_CALLABLE_OFFSET,
@@ -362,6 +364,8 @@ interface CodegenInputs {
 	readonly positions: PositionTable;
 	/** The symbol each `callees` entry links to. */
 	readonly callee: (index: number) => string;
+	/** The symbol of the ordinary entry of each. */
+	readonly entry: (index: number) => string;
 	/** The definition row symbol of each `closures` entry. */
 	readonly definition: (index: number) => string;
 	/** The definition row symbol of each `callees` entry, which names its function object. */
@@ -4120,6 +4124,14 @@ function encode<Relocation>(
 				if (targets.truthy !== targets.next) asm.jump(targets.truthy);
 				return;
 			}
+			// A class has no entry for an ordinary call, and with realms no function has one.
+			if (!realms && ir.c[index] !== CalleeTest.constructs) {
+				openCallable(T1, readBoxed(b, T0), targets.falsy);
+				asm.load64(TAG, T1, PLAIN_FUNCTION_ENTRY_OFFSET);
+				asm.symbolAddress(T2, inputs.entry(a));
+				decide(targets, (holds, to) => asm.branchNegation64(TAG, T2, holds, to));
+				return;
+			}
 			openCallee(readBoxed(b, T0), a, targets.falsy, b);
 			if (ir.c[index] === CalleeTest.constructs) {
 				asm.branch32("ne", TAG, T2, targets.falsy);
@@ -5229,20 +5241,23 @@ function encode<Relocation>(
 		const miss = asm.label();
 		// The function that made this one, in this realm, made a certain callee as well.
 		if (certain) asm.payload(ARG5, CALLEE);
-		else {
+		else if (realms) {
 			requireCell(ARG5, CALLEE, heapType.function, miss, ir.operands[start]);
 			asm.symbolAddress(T0, inputs.calleeRow(ir.a[index]!));
 			asm.load32(T0, T0, DefinitionField.function);
 			asm.load32(TAG, ARG5, FUNCTION_INDEX_OFFSET);
 			asm.branch32("ne", TAG, T0, miss);
-			if (realms) {
-				// Entering a function of another realm switches realms, which the runtime does.
-				asm.load64(T0, ARG5, RealmFunction.realm);
-				loadVmWord(TAG, RealmVm.currentRealm);
-				asm.branch64("ne", TAG, T0, miss);
-			}
+			// Entering a function of another realm switches realms, which the runtime does.
+			asm.load64(T0, ARG5, RealmFunction.realm);
+			loadVmWord(TAG, RealmVm.currentRealm);
+			asm.branch64("ne", TAG, T0, miss);
+		} else {
+			openCallable(ARG5, CALLEE, miss);
+			asm.loadPair64(ARG5, T0, ARG5, FUNCTION_ENVIRONMENT_OFFSET);
+			asm.symbolAddress(TAG, inputs.entry(ir.a[index]!));
+			asm.branchNegation64(T0, TAG, false, miss);
 		}
-		asm.load64(ARG5, ARG5, FUNCTION_ENVIRONMENT_OFFSET);
+		if (certain || realms) asm.load64(ARG5, ARG5, FUNCTION_ENVIRONMENT_OFFSET);
 		if (signature !== undefined) passArguments(signature, start + prefix, count);
 		passReceiver();
 		asm.call(inputs.callee(ir.a[index]!));
@@ -6027,6 +6042,11 @@ function encode<Relocation>(
 		asm.payload(cell, word);
 		asm.load8(TAG, cell, HEAP_TYPE_OFFSET);
 		asm.branch32Immediate("ne", TAG, type, miss);
+	};
+	/** `cell` = the cell of `word` if that is callable; else branches to `miss`. */
+	const openCallable = (cell: General, word: General, miss: Label) => {
+		asm.branch64Constant("lo", word, CALLABLE_LOW, TAG, miss);
+		asm.payload(cell, word);
 	};
 	/**
 	 * T1 = the function in `word`, TAG = the number of its definition and T2 = that of

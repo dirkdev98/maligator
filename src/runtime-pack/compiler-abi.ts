@@ -243,6 +243,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	OBJECT_CLASS: "(int64_t) MAL_VALUE_OBJECT >> 48",
 	ARRAY_CLASS: "(int64_t) MAL_VALUE_ARRAY >> 48",
 	CALLABLE_CLASS: "(int64_t) MAL_VALUE_CALLABLE >> 48",
+	CALLABLE_LOW: "MAL_VALUE_CALLABLE",
 	VM_ROOT_FRAME_HEAD_OFFSET: "offsetof(MalVm, root_frame_head)",
 	NATIVE_DIRECT_ARGUMENTS: "MAL_NATIVE_DIRECT_ARGUMENTS",
 	NATIVE_HAS_DIRECT_OFFSET: "offsetof(MalNativeFunctionObject, has_direct)",

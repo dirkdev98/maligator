@@ -193,6 +193,11 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.branch64(relation, a, constant, to);
 	}
 
+	branchNegation64(a: number, b: number, negation: boolean, to: number): void {
+		this.#asm.alu("add", 64, a, b);
+		this.#asm.jcc(negation ? Cc.e : Cc.ne, to);
+	}
+
 	branchZero32(a: number, zero: boolean, to: number): void {
 		this.branch32Immediate(zero ? "eq" : "ne", a, 0, to);
 	}
@@ -729,6 +734,11 @@ export class X64Machine implements Machine<X64Relocation> {
 		if (to !== a) this.move32(to, a);
 		this.#asm.unary("neg", 32, to);
 		if (overflow !== undefined) this.#asm.jcc(Cc.o, overflow);
+	}
+
+	negate64(to: number, a: number): void {
+		if (to !== a) this.move64(to, a);
+		this.#asm.unary("neg", 64, to);
 	}
 
 	#arithmeticImmediate32(

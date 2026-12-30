@@ -142,6 +142,7 @@ export function emitDispatch(
 		asm.load64(cell, cell, FUNCTION_ENVIRONMENT_OFFSET);
 	} else {
 		asm.loadPair64(cell, T0, cell, FUNCTION_ENVIRONMENT_OFFSET);
+		asm.negate64(T0, T0);
 		asm.branchZero64(T0, true, miss);
 	}
 	enter();
@@ -203,7 +204,10 @@ function boundDispatch(
 		asm.branch32At("hs", scratch, VM, VM_CALL_ENTRY_COUNT_OFFSET, T0, miss);
 		asm.load64(T0, VM, VM_CALL_ENTRIES_OFFSET);
 		asm.loadIndexed64(T0, T0, scratch, true);
-	} else asm.load64(T0, TAG, PLAIN_FUNCTION_ENTRY_OFFSET);
+	} else {
+		asm.load64(T0, TAG, PLAIN_FUNCTION_ENTRY_OFFSET);
+		asm.negate64(T0, T0);
+	}
 	asm.branchZero64(T0, true, miss);
 
 	asm.load32(scratch, bound, BoundFunction.count);
