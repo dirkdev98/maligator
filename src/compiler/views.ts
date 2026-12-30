@@ -1,5 +1,5 @@
 import { DATA_VIEW_CALLBACKS, TypedArrayKind } from "./abi.ts";
-import { callsMethod, cellSlot, cellView, Op } from "./ir.ts";
+import { callsMethod, cellSlot, cellView, Op, ViewTest } from "./ir.ts";
 import type { FamilyIr, UseIndex } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
 import { Type } from "./value-types.ts";
@@ -221,12 +221,25 @@ export function dataViewAccess(
 	}
 }
 
+/** The object that an operation reads or writes an element or a property of. */
+export function accessedObject(ir: FamilyIr, index: number): number {
+	const op = ir.op[index];
+	return op === Op.ViewRead || op === Op.ViewWrite
+		? ir.operands[ir.b[index]!]!
+		: ir.a[index]!;
+}
+
 /** The `TypedArrayKind` of the element that an operation is expected to read, or -1. */
 export function expectedElement(ir: FamilyIr, index: number): number {
 	const op = ir.op[index];
 	if (op === Op.GetElement)
 		return expectsByPlace(ir, ir.a[index]!) ? -1 : expectedView(ir, ir.a[index]!);
-	if (op === Op.ViewRead) return ir.a[index]!;
+	if (op === Op.ViewRead) {
+		const base = ir.operands[ir.b[index]! + 2]!;
+		const mayBeOther =
+			ir.c[base] === ViewTest.asks && expectsByPlace(ir, accessedObject(ir, index));
+		return mayBeOther ? -1 : ir.a[index]!;
+	}
 	const access = namedAccess(ir, index);
 	return access === undefined || access.writes ? -1 : access.kind;
 }
@@ -236,7 +249,7 @@ export function expectedElement(ir: FamilyIr, index: number): number {
  * finds in the place of its object, or -1.
  */
 export function likelyView(ir: FamilyIr, index: number): number {
-	const object = ir.a[index]!;
+	const object = accessedObject(ir, index);
 	return expectsByPlace(ir, object) ? expectedView(ir, object) : -1;
 }
 

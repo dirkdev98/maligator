@@ -73,6 +73,7 @@ import type {
 	SplitResult,
 	SplitResults,
 } from "./records.ts";
+import { shareViews } from "./shared-views.ts";
 import { namedFieldsOf } from "./sites.ts";
 import { lowerSuspensions, releasesReceiver } from "./suspend.ts";
 import { narrowSwitches } from "./switches.ts";
@@ -117,8 +118,9 @@ export interface PlanOptions {
 	 */
 	readonly keepCalls?: boolean;
 	/**
-	 * Leaves every loop as it is. The runner of a portable image reads an address from no
-	 * operation, and a copy of a loop gains nothing where each operation is dispatched.
+	 * Leaves every loop and every access to an element as it is. The runner of a portable image
+	 * reads an address from no operation, and a copy of a loop gains nothing where each
+	 * operation is dispatched.
 	 */
 	readonly keepLoops?: boolean;
 }
@@ -365,7 +367,7 @@ function planPreparedFamily(
 				)
 			: resumable;
 	const switched = narrowSwitches(versioned);
-	const narrowed = keepLoops ? switched : pollCountedLoops(switched);
+	const narrowed = keepLoops ? switched : pollCountedLoops(shareViews(switched));
 	if (narrowed !== ir) lap("suspend");
 	ir = narrowed;
 	if (ir !== verified) {

@@ -3,17 +3,25 @@ import { resolveBuildConfig } from "../../src/build-config.ts";
 import { buildNativeBinary, runToStdout, STRESS_ENV } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
-const fixture = "tests/local/typed-array-places.mjs";
-
 describe.each([
 	["conservative", "locked"],
 	["precise", "locked"],
 	["precise", "mutable"],
 ] as const)("with %s roots and %s built-ins", (nativeStackRoots, primordials) => {
-	it("takes elements from whatever comes where a module only puts typed arrays", () => {
+	it.each([
+		[
+			"takes elements from whatever comes where a module only puts typed arrays",
+			"typed-array-places",
+		],
+		[
+			"looks at a typed array again after what can take its memory",
+			"shared-typed-arrays",
+		],
+	])("%s", (_behaviour, name) => {
+		const fixture = `tests/local/${name}.mjs`;
 		const binary = buildNativeBinary({
 			fixture,
-			name: `typed-array-places-${nativeStackRoots}-${primordials}`,
+			name: `${name}-${nativeStackRoots}-${primordials}`,
 			nativeStackRoots,
 			config: resolveBuildConfig({ engine: { primordials } }),
 		});

@@ -887,6 +887,19 @@ function verifyFound(
 		// What a guard found answers only for the array it looked at.
 		case Op.ViewBase:
 		case Op.ViewLength:
+			if (c === ViewTest.asks) {
+				if (!isViewKind(b) || b === ARRAY_VIEW)
+					failure(ir, `v${index}: leaves for a view of kind ${b}`);
+				if (
+					op === Op.ViewLength &&
+					(ir.op[index - 1] !== Op.ViewBase ||
+						ir.a[index - 1] !== a ||
+						ir.b[index - 1] !== b ||
+						ir.c[index - 1] !== c)
+				)
+					failure(ir, `v${index}: nothing asked right before what v${a} is`);
+				break;
+			}
 			if (
 				!(b === DATA_VIEW || isViewKind(b)) ||
 				(c !== 0 && (c !== ViewTest.holes || b !== ARRAY_VIEW))
@@ -1023,7 +1036,8 @@ function verifyFound(
 			const end = b + c;
 			// After the base: the length if the key is compared with it, then for a base
 			// that allows for holes how many elements are known to be present.
-			const sparse = ir.op[base] === Op.ViewBase && ir.c[base] !== 0;
+			const sparse = ir.op[base] === Op.ViewBase && ir.c[base] === ViewTest.holes;
+			const asks = ir.op[base] === Op.ViewBase && ir.c[base] === ViewTest.asks;
 			const counted = end - at - 1 - (sparse ? 1 : 0);
 			const counts = (value: number, what: number) =>
 				ir.op[value] === Op.ViewLength &&
@@ -1036,7 +1050,7 @@ function verifyFound(
 				ir.a[base] !== view ||
 				ir.b[base] !== a ||
 				(counted !== 0 && counted !== 1) ||
-				(counted === 1 && !counts(ir.operands[at + 1]!, 0)) ||
+				(counted === 1 && !counts(ir.operands[at + 1]!, asks ? ViewTest.asks : 0)) ||
 				(sparse && !counts(ir.operands[end - 1]!, ViewTest.holes)) ||
 				// A store where an element may be missing asks the prototypes.
 				(op === Op.ViewWrite && sparse)

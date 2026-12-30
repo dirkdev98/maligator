@@ -297,12 +297,18 @@ export const Op = {
 	 * value of the language. It holds until code of the program or a built-in function runs:
 	 * only those detach a buffer, move its bytes, give an Array another store or another
 	 * prototype, and the collector moves nothing.
+	 *
+	 * With `ViewTest.asks` for c no `IsView` came before: code that guesses asks here, and
+	 * another object has no element there, as its `ViewLength` says. The other version asks
+	 * nothing. For what it found to last, every access of the family to an element of an
+	 * `expectedView` leaves where the runtime makes it.
 	 */
 	ViewBase: 93,
 	/**
 	 * As `ViewBase`. How many elements it has, which holds as long. With `ViewTest.holes`
 	 * for c: how many of them, counted from the first, are known to be present, which is all
-	 * of them or none.
+	 * of them or none. With `ViewTest.asks` it comes right behind the `ViewBase` that asked,
+	 * and is 0 where that found another object.
 	 */
 	ViewLength: 94,
 	/**
@@ -315,6 +321,10 @@ export const Op = {
 	 * leaves for the version without guesses after any other read, since that may have run
 	 * code that ends what the base stands for. That version reads as `GetElement` does and
 	 * ignores the base.
+	 *
+	 * Past the length of a base with `ViewTest.asks`, code that guesses looks for the elements
+	 * of an Array or another typed array first when only the place told what to expect. So
+	 * the element needn't be one of that kind then.
 	 */
 	ViewRead: 95,
 	/**
@@ -508,6 +518,8 @@ export const ViewTest = {
 	 * reads as `undefined`: no prototype of such an Array can get an element.
 	 */
 	holes: 4,
+	/** Of a typed array, asked by its `ViewBase` itself. */
+	asks: 8,
 } as const;
 
 /** How a `Global` treats a name the global object lacks. */

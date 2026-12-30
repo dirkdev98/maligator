@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { Op } from "../../src/compiler/ir.ts";
+import { Op, ViewTest } from "../../src/compiler/ir.ts";
 import { planUse } from "./program.ts";
 
 /**
@@ -8,9 +8,12 @@ import { planUse } from "./program.ts";
  */
 function guessed(source: string): ReadonlyArray<number> {
 	const { ir } = planUse({ "main.js": source });
+	const isShared = (read: number) =>
+		ir.op[read] === Op.ViewRead && ir.c[ir.operands[ir.b[read]! + 2]!] === ViewTest.asks;
 	return Array.from(ir.op.keys())
 		.filter((index) => ir.op[index] === Op.GuessNumber)
-		.map((index) => ir.op[ir.a[index]!]!)
+		.map((index) => ir.a[index]!)
+		.map((read) => (isShared(read) ? Op.GetElement : ir.op[read]!))
 		.filter((op) => op !== Op.ViewRead && op !== Op.FieldRead);
 }
 

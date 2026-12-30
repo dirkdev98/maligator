@@ -390,7 +390,7 @@ function mayBeQuiet(ir: FamilyIr, index: number): boolean {
 }
 
 /** What the kinds of the operands of an operation say about it, for `effectsOf`. */
-function factsOf(kindsOf: (value: number) => number): EffectFacts {
+export function factsOf(kindsOf: (value: number) => number): EffectFacts {
 	return {
 		isPrimitive: (value) => (kindsOf(value) & ~PRIMITIVE) === 0,
 		mayBeString: (value) => (kindsOf(value) & Type.string) !== 0,
@@ -439,34 +439,50 @@ function staysQuiet(analysis: FamilyAnalysis): boolean {
 			fast.add(innermost[block]!);
 		}
 	const unguessed = blocksWithoutGuesses(ir, analysis);
-	const loads = (op: number | undefined) =>
-		op === Op.IsCallee ||
-		op === Op.MethodRead ||
-		op === Op.ViewRead ||
-		op === Op.ViewWrite ||
-		op === Op.PresentRead ||
-		op === Op.LengthRead ||
-		op === Op.AccessorRead ||
-		op === Op.AccessorCall ||
-		op === Op.Fields ||
-		op === Op.FieldRead ||
-		op === Op.FieldWrite;
 	const types = analysis.speculativeTypes;
 	const facts = factsOf((value) => types[value]!);
 	for (let block = 0; block < ir.blocks; block++) {
 		if (!fast.has(innermost[block]!) || (unguessed?.[block] ?? 0) !== 0) continue;
-		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++) {
-			const op = ir.op[index];
-			if (loads(op) || appendsToResult(ir, index) || storesVariable(ir, index)) continue;
-			if (
-				op === Op.PropertyKey
-					? types[ir.b[index]!] !== Type.number
-					: !isQuiet(ir, index, facts)
-			)
-				return false;
-		}
+		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++)
+			if (mayEndGuard(ir, index, types, facts)) return false;
 	}
 	return true;
+}
+
+/**
+ * Whether code that guesses may go on after an operation that ran code of the program or
+ * called a built-in function, which ends what a guard found of an array. `types` are the
+ * guessed ones, and `facts` is what they say.
+ */
+export function mayEndGuard(
+	ir: FamilyIr,
+	index: number,
+	types: Uint8Array,
+	facts: EffectFacts,
+): boolean {
+	switch (ir.op[index]) {
+		// These leave for the version without guesses when they did.
+		case Op.IsCallee:
+		case Op.MethodRead:
+		case Op.ViewRead:
+		case Op.ViewWrite:
+		case Op.PresentRead:
+		case Op.LengthRead:
+		case Op.AccessorRead:
+		case Op.AccessorCall:
+		case Op.Fields:
+		case Op.FieldRead:
+		case Op.FieldWrite:
+			return false;
+		case Op.PropertyKey:
+			return types[ir.b[index]!] !== Type.number;
+		default:
+			return !(
+				appendsToResult(ir, index) ||
+				storesVariable(ir, index) ||
+				isQuiet(ir, index, facts)
+			);
+	}
 }
 
 /**
