@@ -51,11 +51,17 @@ try {
 	);
 	console.log("POSTGRES FEATURE prepared");
 
-	const [leftPid, rightPid] = await Promise.all([
-		sql`select pg_backend_pid() as pid, pg_sleep(0.1)`,
-		sql`select pg_backend_pid() as pid, pg_sleep(0.1)`,
-	]);
-	check("pool", leftPid[0].pid !== rightPid[0].pid);
+	// Two plain queries can share a connection when the first ends before the pool has
+	// opened another one, so this holds both connections at once.
+	const held = await Promise.all([sql.reserve(), sql.reserve()]);
+	try {
+		const [[left], [right]] = await Promise.all(
+			held.map((connection) => connection`select pg_backend_pid() as pid`),
+		);
+		check("pool", left.pid !== right.pid);
+	} finally {
+		for (const connection of held) connection.release();
+	}
 	console.log("POSTGRES FEATURE pool");
 
 	const query = sql`select pg_sleep(10) /* maligator cancel target */`.execute();
