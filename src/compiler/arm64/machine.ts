@@ -113,6 +113,7 @@ import {
 	negsW,
 	orrW,
 	RET as RETURN,
+	rorW,
 	scvtfW,
 	scvtfX,
 	sdiv,
@@ -759,6 +760,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		if (kind === "left") this.emit(lslW(to, a, by));
 		else if (kind === "right") this.emit(asrW(to, a, by));
 		else this.emit(lsrW(to, a, by));
+	}
+
+	rotateRight32(to: General, a: General, by: number): void {
+		this.emit(rorW(to, a, by));
 	}
 
 	add32(to: General, a: General, b: General, overflow?: Label): void {

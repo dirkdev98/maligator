@@ -442,6 +442,13 @@ export function asrW(d: Register, n: Register, shift: number): number {
 	return (0x13007c00 | (shift << 16) | (register(n) << 5) | register(d)) >>> 0;
 }
 
+/** ROR w<d>, w<n>, #shift, which is EXTR with one source. */
+export function rorW(d: Register, n: Register, shift: number): number {
+	unsigned(shift, 5, "ror shift");
+	const from = register(n);
+	return (0x13800000 | (from << 16) | (shift << 10) | (from << 5) | register(d)) >>> 0;
+}
+
 /** MOV to or from SP, which the ORR form of MOV cannot name: ADD x<d>, x<n>, #0. */
 export function movSp(d: Register, n: Register): number {
 	return addImm(d, n, 0);

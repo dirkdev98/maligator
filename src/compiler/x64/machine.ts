@@ -643,8 +643,13 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	shift32Immediate(kind: Shift, to: number, a: number, by: number): void {
-		this.move32(to, a);
+		if (to !== a) this.move32(to, a);
 		this.#asm.shift(SHIFT_OPS[kind], 32, to, by);
+	}
+
+	rotateRight32(to: number, a: number, by: number): void {
+		if (to !== a) this.move32(to, a);
+		this.#asm.shift("ror", 32, to, by);
 	}
 
 	add32(to: number, a: number, b: number, overflow?: number): void {

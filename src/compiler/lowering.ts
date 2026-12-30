@@ -206,6 +206,7 @@ import {
 	hasLoop,
 	LAST_OP,
 	isBinary,
+	isBitwise,
 	isComparison,
 	isGuardedCall,
 	isModuleBinding,
@@ -624,7 +625,48 @@ interface Body {
 	readonly entries: ReadonlyMap<number, number>;
 	/** The strings that only name a cell in the error that assigning it may throw. */
 	readonly cellNames: ReadonlySet<number>;
+	/** By the operation that joins the halves of a rotated Number, which leaves those without code. */
+	readonly rotations: ReadonlyMap<number, Rotation>;
 	readonly analysis: FamilyAnalysis;
+}
+
+interface Rotation {
+	readonly value: number;
+	/** By how many bits to the right, 1 to 31. */
+	readonly by: number;
+}
+
+/**
+ * What `index` rotates when it joins `x << n` and `x >>> 32 - n`, which only it reads. A
+ * BigInt has no `>>>` and an object converts twice, so `x` has to be a Number. No operation
+ * is in between, so `x` is still where the second shift would read it.
+ */
+function rotationOf(analysis: FamilyAnalysis, index: number): Rotation | undefined {
+	const { ir } = analysis;
+	const [a, b] = [ir.a[index]!, ir.b[index]!];
+	const left = ir.op[a] === Op.ShiftLeft ? a : b;
+	const right = left === a ? b : a;
+	if (ir.op[left] !== Op.ShiftLeft || ir.op[right] !== Op.ShiftRightUnsigned)
+		return undefined;
+	const value = ir.a[left]!;
+	const [up, by] = [ir.b[left]!, ir.b[right]!];
+	if (
+		ir.a[right] !== value ||
+		ir.op[up] !== Op.Number ||
+		ir.op[by] !== Op.Number ||
+		analysis.types[value] !== Type.number
+	)
+		return undefined;
+	const count = ir.constants[ir.a[by]!]! & 31;
+	if (count === 0 || (((ir.constants[ir.a[up]!]! | 0) + count) & 31) !== 0)
+		return undefined;
+	const { userStart } = analysis.uses;
+	if ([left, right].some((shift) => userStart[shift + 1]! - userStart[shift]! !== 1))
+		return undefined;
+	for (let between = index - 1; between > Math.min(left, right); between--)
+		if (between !== left && between !== right && !isConstant(ir.op[between]!))
+			return undefined;
+	return { value, by: count };
 }
 
 /** Whether an operation is a call of a built-in that a branch can take the answer of. */
@@ -729,6 +771,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 	const iterators = new Set<number>();
 	const patterns: Array<number> = [];
 	const cellNames = new Set<number>();
+	const rotations = new Map<number, Rotation>();
 	for (let index = 0; index < ir.length; index++) {
 		const reads = userStart[index + 1]! - userStart[index]!;
 		for (let use = userStart[index]!; use < userStart[index + 1]!; use++) {
@@ -789,6 +832,13 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 				located[index] = RegClass.none;
 			}
 		}
+		if (op === Op.BitOr || op === Op.BitXor) {
+			const rotation = rotationOf(analysis, index);
+			if (rotation !== undefined) {
+				rotations.set(index, rotation);
+				located[ir.a[index]!] = located[ir.b[index]!] = RegClass.none;
+			}
+		}
 		if (op === Op.Destructure) patterns.push(index);
 		if (op === Op.Runtime && PRIVATE_ACCESSES[ir.a[index]!] === 1) {
 			const run = privateAccesses.at(-1);
@@ -837,6 +887,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 		iterators,
 		entries,
 		cellNames,
+		rotations,
 		analysis,
 	};
 }
@@ -913,6 +964,62 @@ function registerClasses(
 		classes[value] = rep[value] === DOUBLE ? RegClass.double : RegClass.general;
 	}
 	return classes;
+}
+
+/** Whether an operation on integers only computes: it needs no exit, call or other register. */
+function onlyComputes(
+	ir: FamilyIr,
+	index: number,
+	integers: Uint8Array,
+	hazards: Uint8Array,
+): boolean {
+	if (integers[index] === Integer.none || hazards[index] !== 0) return false;
+	const op = ir.op[index]!;
+	const isInteger = (value: number) => integers[value] !== Integer.none;
+	if (op === Op.BitNot) return isInteger(ir.a[index]!);
+	return (
+		(op === Op.Add || op === Op.Sub || op === Op.Mul || isBitwise(op)) &&
+		isInteger(ir.a[index]!) &&
+		isInteger(ir.b[index]!)
+	);
+}
+
+/**
+ * The integers that only the next operation reads, with that operation. Each stays in a
+ * temporary in between, so that a chain of them takes no register from what lives longer
+ * and never goes through the frame.
+ */
+function handedOn(
+	{ analysis, rotations }: Body,
+	integers: Uint8Array,
+	hazards: Uint8Array,
+): ReadonlyMap<number, number> {
+	const { ir } = analysis;
+	const { userStart } = analysis.uses;
+	const handed = new Map<number, number>();
+	/** What has no code, since the operation that joins them rotates. */
+	const halves = new Set<number>();
+	for (const index of rotations.keys()) halves.add(ir.a[index]!).add(ir.b[index]!);
+	for (let block = 0; block < ir.blocks; block++) {
+		let last = -1;
+		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++) {
+			if (isConstant(ir.op[index]!) || halves.has(index)) continue;
+			if (!onlyComputes(ir, index, integers, hazards)) {
+				last = -1;
+				continue;
+			}
+			const rotated = rotations.get(index)?.value;
+			const isRead =
+				rotated === undefined
+					? ir.a[index] === last || ir.b[index] === last
+					: rotated === last;
+			const reads = rotated === undefined ? 1 : 2;
+			if (last >= 0 && isRead && userStart[last + 1]! - userStart[last]! === reads)
+				handed.set(last, index);
+			last = index;
+		}
+	}
+	return handed;
 }
 
 /** Which version has the poll of a loop header where a turn ends, when the header has none. */
@@ -1168,6 +1275,10 @@ function planVersions(
 		if (certain !== undefined)
 			markNarrowed(ir, analysis, kept, ranges, certain, marked, alloc);
 	}
+	const handed =
+		mode === "spill-only" || mode === "narrow-spill-only"
+			? undefined
+			: handedOn(body, integers, hazards);
 	const live = analysis.liveness;
 	const liveInto = (marks: Uint8Array) =>
 		markedLiveIn(ir, live, analysis.blockOf, marks, alloc);
@@ -1195,15 +1306,33 @@ function planVersions(
 	}
 	const crossing = (location: Int16Array) =>
 		volatileAcross(live, location, registers, alloc);
+	const classes = registerClasses(body, firstRep, true, alloc);
+	for (const value of handed?.keys() ?? []) {
+		classes[value] = RegClass.none;
+		if (shadowClass !== undefined)
+			shadowClass[value] =
+				doublesRep[value] === DOUBLE ? RegClass.double : RegClass.general;
+	}
 	const allocation = allocate(
 		ir,
 		live,
-		registerClasses(body, firstRep, true, alloc),
+		classes,
 		calls,
 		registers,
 		{ shadowClass, inMemory, mode, reservedGeneral },
 		alloc,
 	);
+	const { T0, T1 } = target.roles;
+	// From the last on, since `x | 0` needs no code when `x` is where its result goes.
+	for (const [value, reader] of [...(handed ?? [])].reverse()) {
+		const home = allocation.location[reader]!;
+		const other = ir.b[reader]!;
+		const isSame =
+			ir.op[reader] === Op.BitOr &&
+			ir.op[other] === Op.Number &&
+			(ir.constants[ir.a[other]!]! | 0) === 0;
+		allocation.location[value] = isSame && home >= 0 ? home : other === value ? T1 : T0;
+	}
 	const first: Plan = {
 		guesses: true,
 		types,
@@ -2410,7 +2539,7 @@ function encode<Relocation>(
 	/** The register whose low half holds that of a value `isInteger` accepts. */
 	const readInt = (value: number, temp: General): General => {
 		if (ir.op[value] === Op.Number) {
-			asm.constant32(temp, constantNumber(value));
+			asm.constant32(temp, constantNumber(value) | 0);
 			return temp;
 		}
 		const at = locationOf(value);
@@ -3054,7 +3183,7 @@ function encode<Relocation>(
 	};
 	const exitWith = (value: number) => () => asm.constant64(RET, boxNumber(value));
 
-	/** `+`, `-`, `*`, `%` and negation of int32 values, kept int32 or exiting. */
+	/** `+`, `-`, `*`, `%` and negation of int32 values, kept int32, exiting or wrapped around. */
 	const emitInt32Arithmetic = (index: number) => {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
@@ -3236,7 +3365,9 @@ function encode<Relocation>(
 
 	const emitArithmetic = (index: number) => {
 		if (isInteger(index)) {
-			if ([index, ir.a[index]!, ir.b[index]!].some((value) => isWide(value)))
+			// What wraps around takes the low halves of its operands, however wide those are.
+			const isExact = current.wrapped[index] !== 1;
+			if (isExact && [index, ir.a[index]!, ir.b[index]!].some((value) => isWide(value)))
 				emitWideArithmetic(index);
 			else emitInt32Arithmetic(index);
 			return;
@@ -4372,9 +4503,9 @@ function encode<Relocation>(
 	) => {
 		const bits = literal | 0;
 		const shift = SHIFTS[op];
-		if (shift !== undefined ? (bits & 31) === 0 : op !== Op.BitAnd && bits === 0)
-			asm.move32(to, left);
-		else if (shift !== undefined) asm.shift32Immediate(shift, to, left, bits & 31);
+		if (shift !== undefined ? (bits & 31) === 0 : op !== Op.BitAnd && bits === 0) {
+			if (to !== left) asm.move32(to, left);
+		} else if (shift !== undefined) asm.shift32Immediate(shift, to, left, bits & 31);
 		else if (op === Op.BitAnd && bits > 0 && (bits & (bits + 1)) === 0)
 			asm.lowBits32(to, left, 32 - Math.clz32(bits));
 		else return false;
@@ -4402,7 +4533,10 @@ function encode<Relocation>(
 			isConstant(ir.op[value]!) ||
 			current.rep[value] !== BOXED ||
 			(kindsHere(value) & Type.number) !== 0;
-		if (inline(a) && (op === Op.BitNot || inline(b))) {
+		const rotation = body.rotations.get(index);
+		if (rotation !== undefined)
+			asm.rotateRight32(dest, toInt32(rotation.value, T0, slow), rotation.by);
+		else if (inline(a) && (op === Op.BitNot || inline(b))) {
 			const left = toInt32(a, T0, slow);
 			const literal = op === Op.BitNot ? undefined : numericLiteral(b);
 			if (op === Op.BitNot) asm.not32(dest, left);
@@ -4435,7 +4569,11 @@ function encode<Relocation>(
 			commitGeneral(index, to);
 		}
 		asm.bind(done);
-		if (int32OperandsInline(ir, index, kindsHere, current.integers)) return;
+		if (
+			rotation !== undefined ||
+			int32OperandsInline(ir, index, kindsHere, current.integers)
+		)
+			return;
 		later(() => {
 			asm.bind(slow);
 			readInto(ARG2, a);

@@ -417,6 +417,11 @@ for (let value = -4; value <= 4; value += 4) {
 		);
 	});
 
+	test("sums and rotations of int32s stay right where an exit takes over in between", async () => {
+		const chains = path.join(repositoryRoot, "tests/local/int32-chains.mjs");
+		await agreeWithNode(readFileSync(chains, "utf8"), undefined, [[]]);
+	});
+
 	test("a spill-only build emits other code than the allocated build sharing its store", async () => {
 		const { allocated, spillOnly } = await loopProducts();
 		expect(readFileSync(spillOnly).equals(readFileSync(allocated))).toBe(false);

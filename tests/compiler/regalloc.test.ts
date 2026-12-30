@@ -252,37 +252,63 @@ test("a reserved scratch bars a dying operand and a newly defined value even wit
 	expect(location[3]).toBe(register);
 });
 
-test("a value gives up its register once what it kept out was used more", () => {
-	// v0 is read five times at the end, and each of the values after it twice right away.
-	const short = 5;
-	const length = 2 * short + 2;
-	const ir = { length, op: new Uint8Array(length).fill(Op.Add) } as FamilyIr;
-	const values = Array.from({ length }, (_, value) => value);
-	const isShort = (value: number) => value % 2 === 1 && value < 2 * short;
-	const end = values.map((value) =>
-		value === 0 ? 2 * length - 2 : isShort(value) ? 2 * value + 2 : -1,
-	);
+/** Where values that are read last at `end` go when there is one register, number 7. */
+function placeInOne(values: ReadonlyArray<{ end: number; weight: number } | undefined>) {
+	const { length } = values;
+	const isUsed = (value: number) => values[value] !== undefined;
+	const all = values.map((_, value) => value);
 	const live: Liveness = {
-		end: Int32Array.from(end),
+		end: Int32Array.from(values, (value) => (value === undefined ? -1 : 2 * value.end)),
 		rangeIndex: Int32Array.from(
-			[...values, length],
-			(value) => 2 * end.slice(0, value).filter((last) => last >= 0).length,
+			[...all, length],
+			(value) => 2 * all.slice(0, value).filter(isUsed).length,
 		),
 		ranges: Int32Array.from(
-			values.flatMap((value) => (end[value]! < 0 ? [] : [2 * value + 1, end[value]!])),
+			values.flatMap((value, index) =>
+				value === undefined ? [] : [2 * index + 1, 2 * value.end],
+			),
 		),
-		weight: Float64Array.from(values, (value) =>
-			value === 0 ? 5 : isShort(value) ? 2 : 0,
-		),
+		weight: Float64Array.from(values, (value) => value?.weight ?? 0),
 	};
 	const { location } = allocate(
-		ir,
+		{ length, op: new Uint8Array(length).fill(Op.Add) } as FamilyIr,
 		live,
-		Uint8Array.from(end, (last) => (last < 0 ? RegClass.none : RegClass.general)),
+		Uint8Array.from(values, (value) =>
+			value === undefined ? RegClass.none : RegClass.general,
+		),
 		new Uint8Array(length),
 		{ general: registerPool([7], []), double: registerPool([], []) },
 	);
-	const placed = values.filter(isShort).map((value) => location[value]);
-	expect(location[0]).toBe(IN_SLOT);
-	expect(placed).toEqual([IN_SLOT, IN_SLOT, 7, 7, 7]);
+	return [...location].filter((_, value) => isUsed(value));
+}
+
+test("a value gives up its register once what it kept out was used more", () => {
+	// The first is read five times at the end, and each of the others twice right away.
+	const short = Array.from({ length: 5 }, (_, at) => [
+		{ end: 2 * at + 2, weight: 2 },
+		undefined,
+	]).flat();
+	expect(placeInOne([{ end: 11, weight: 5 }, ...short, undefined])).toEqual([
+		IN_SLOT,
+		IN_SLOT,
+		IN_SLOT,
+		7,
+		7,
+		7,
+	]);
+});
+
+test("values that are used as often as each other don't take turns to evict each other", () => {
+	const values = Array.from({ length: 9 }, (_, at) => ({ end: at + 3, weight: 2 }));
+	expect(placeInOne([...values, undefined, undefined, undefined])).toEqual([
+		7,
+		IN_SLOT,
+		IN_SLOT,
+		7,
+		IN_SLOT,
+		IN_SLOT,
+		7,
+		IN_SLOT,
+		IN_SLOT,
+	]);
 });

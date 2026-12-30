@@ -767,6 +767,41 @@ function widens(
 	return isExactArithmetic(ir.op[index]!) && isTaken(index);
 }
 
+/**
+ * Whether a `+`, `-` or `*` of integers may wrap around to an int32: all that reads it takes
+ * its low bits, itself or through other such operations. A version with doubles can go on
+ * from the wrapped value, which it gets as a uint32. That can be twice as large as the exact
+ * result, so the limit is half of what a double has exactly. It is only right to go on with
+ * integers, so what those others add to it can't be a fraction that an exit found later.
+ */
+function wrapsAround(
+	ir: FamilyIr,
+	analysis: Indices,
+	kept: Uint8Array,
+	index: number,
+): boolean {
+	const { userStart, users } = analysis.uses;
+	const { takerStart } = analysis.takers;
+	const budget = { left: WIDE_BUDGET };
+	const isSettled = (value: number) =>
+		value < index || isConstant(ir.op[value]!) || takesBits(ir, value);
+	const isTaken = (value: number): boolean => {
+		if (takerStart[value] !== takerStart[value + 1]) return false;
+		if (!(magnitude(ir, kept, value, { left: WIDE_BUDGET }) <= MAX_EXACT / 2))
+			return false;
+		for (let entry = userStart[value]!; entry < userStart[value + 1]!; entry++) {
+			if (--budget.left < 0) return false;
+			const user = users[entry]!;
+			if (takesBits(ir, user)) continue;
+			if (!isExactArithmetic(ir.op[user]!) || kept[user] === Integer.none) return false;
+			const other = ir.a[user] === value ? ir.b[user]! : ir.a[user]!;
+			if ((other !== value && !isSettled(other)) || !isTaken(user)) return false;
+		}
+		return true;
+	};
+	return isExactArithmetic(ir.op[index]!) && isTaken(index);
+}
+
 /** Whether `op` gives an integer for integers, which a double has as long as it is small enough. */
 function isExactArithmetic(op: number): boolean {
 	return op === Op.Add || op === Op.Sub || op === Op.Mul;
@@ -1134,7 +1169,7 @@ export interface Int32Facts {
 	readonly hazards: Uint8Array;
 	/** Speculated int32 values that are never negative. */
 	readonly nonNegative: Uint8Array;
-	/** Speculated int32 values that hold the bits of a uint32, which may not fit. */
+	/** Speculated int32 values that hold the bits of a uint32, or of a result that wrapped around. */
 	readonly wrapped: Uint8Array;
 	/** The integers that may not fit in an int32, which take an int64. */
 	readonly wide: Uint8Array;
@@ -1154,8 +1189,8 @@ export interface Int32Facts {
  * proves `for (let j = 0; j < 3; j = j + 1)` never overflows, which matters beyond
  * the checks themselves: an operation without exits never needs the doubles version.
  *
- * An operation that `widens` has its exact bounds instead of an exit where those are past
- * an int32, and is one of the `wide` integers for it.
+ * An operation that `wrapsAround` or `widens` has no exit where its exact bounds are past an
+ * int32: it is one of the `wrapped` or, with those bounds, of the `wide` integers for it.
  *
  * A definition comes before its uses, so one pass in order settles every value that no
  * jump back reaches. A loop's phi starts with a guess, which holds once the jumps back
@@ -1318,6 +1353,13 @@ export function analyzeInt32(
 			widening.set(index, (known = widens(ir, analysis, int32, index)));
 		return known;
 	};
+	const wrapping = new Map<number, boolean>();
+	const mayWrap = (index: number) => {
+		let known = wrapping.get(index);
+		if (known === undefined)
+			wrapping.set(index, (known = wrapsAround(ir, analysis, int32, index)));
+		return known;
+	};
 	const wrap = (index: number) => {
 		wrapped[index] = 1;
 		exactMin = INT32_MIN;
@@ -1452,6 +1494,11 @@ export function analyzeInt32(
 		exact(index);
 		if (exactMin > exactMax) return;
 		if (exactMin >= INT32_MIN && exactMax <= INT32_MAX) return;
+		if (mayWrap(index)) {
+			hazards[index] = 0;
+			wrap(index);
+			return;
+		}
 		if (mayWiden(index)) {
 			wide[index] = 1;
 			return;

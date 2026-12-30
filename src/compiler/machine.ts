@@ -314,6 +314,8 @@ export interface Machine<Relocation = unknown> {
 	shift32(kind: Shift, to: General, a: General, by: General): void;
 	/** By 1 to 31. */
 	shift32Immediate(kind: Shift, to: General, a: General, by: number): void;
+	/** By 1 to 31. */
+	rotateRight32(to: General, a: General, by: number): void;
 	// The checked forms branch to `overflow` when the int32 result is wrong, with the operands
 	// intact, so `to` is neither of them there.
 	add32(to: General, a: General, b: General, overflow?: Label): void;

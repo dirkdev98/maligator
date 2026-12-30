@@ -32,6 +32,9 @@ export type AllocationMode =
 	| "narrow"
 	| "narrow-spill-only";
 
+/** How many times more uses for its length a value needs to evict one with a longer life. */
+const OFTEN = 4;
+
 /** `location` of a value that lives in its frame slot. */
 export const IN_SLOT = -1;
 /** `location` of a value that needs none: no uses, or rematerialized at each use. */
@@ -298,8 +301,31 @@ export function allocate(
 		}
 		return conflicting;
 	};
-	/** Per item: the weight of what got no register while it had the cheapest one. */
-	const denied = alloc.float64(2 * count);
+	/** Per class: the weight of what got no register so far, and what evictions made up for. */
+	const denied = [0, 0, 0];
+	const madeUp = [0, 0, 0];
+	/** Per item: what `denied` was when it got its register. */
+	const deniedBefore = alloc.float64(2 * count);
+	/**
+	 * What it costs to evict `item` for the value `by`. An item with a long life and few uses
+	 * for it would keep whole rows of short values out, so what had to go without a register
+	 * while it held one counts against it. Where less of its life is left than has passed, as
+	 * much less of that can still come. Items that are used about as often as `by` count in
+	 * full, or they would evict each other in turns.
+	 */
+	const costOf = (item: number, kind: number, by: number) => {
+		const value = valueOf(item);
+		const uses = weight[value]!;
+		const unmet = denied[kind]! - Math.max(madeUp[kind]!, deniedBefore[item]!);
+		const passed = position - 2 * value;
+		const left = end[value]! - position;
+		if (
+			unmet <= 0 ||
+			OFTEN * uses * (end[by]! - position) >= weight[by]! * (passed + left)
+		)
+			return uses;
+		return uses - unmet * Math.min(1, left / passed);
+	};
 	const registerOf = (at: number) => (at >= DOUBLE_BASE ? at - DOUBLE_BASE : at);
 	const isFree = (held: Array<Holders | undefined>, register: number, value: number) => {
 		const heap = held[register];
@@ -367,32 +393,32 @@ export function allocate(
 		}
 		if (chosen < 0) {
 			// Every allowed register is taken: evict the items in the way of the cheapest one if
-			// together they weigh less. What had to go without a register for an item counts
-			// against it, or one with many uses would keep a whole row of short values out.
+			// together they cost less than this one weighs.
 			let best = -1;
 			let bestWeight = Infinity;
+			let bestUses = 0;
 			for (const register of candidates) {
 				if (((allowed >>> register) & 1) === 0) continue;
 				let total = 0;
+				let uses = 0;
 				const heap = held[register];
 				const overlapping = heap === undefined ? 0 : conflicts(heap, value, true, false);
-				for (let entry = 0; entry < overlapping; entry++)
-					total += weight[valueOf(found[entry]!)]! - denied[found[entry]!]!;
+				for (let entry = 0; entry < overlapping; entry++) {
+					uses += weight[valueOf(found[entry]!)]!;
+					total += costOf(found[entry]!, kind, value);
+				}
 				if (total < bestWeight) {
 					best = register;
 					bestWeight = total;
+					bestUses = uses;
 				}
-			}
-			if (best >= 0 && bestWeight >= weight[value]!) {
-				const overlapping = conflicts(held[best]!, value, true, false);
-				for (let entry = 0; entry < overlapping; entry++)
-					denied[found[entry]!]! += weight[value]! / overlapping;
 			}
 			if (best >= 0 && bestWeight < weight[value]!) {
 				chosen = best;
 				const evicted = conflicts(held[best]!, value, true, true);
 				for (let entry = 0; entry < evicted; entry++) setPlace(found[entry]!, IN_SLOT);
-			}
+				madeUp[kind] = Math.min(denied[kind]!, madeUp[kind]! + bestUses);
+			} else denied[kind]! += weight[value]!;
 		}
 		if (chosen < 0) setPlace(item, IN_SLOT);
 		else {
@@ -401,6 +427,7 @@ export function allocate(
 				ranges[unexpired[value]!]!,
 				item,
 			);
+			deniedBefore[item] = denied[kind]!;
 			saved[kind]! |= (1 << chosen) & pool.keptMask;
 			const at = kind === RegClass.double ? DOUBLE_BASE + chosen : chosen;
 			setPlace(item, at);

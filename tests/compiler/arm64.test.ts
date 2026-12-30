@@ -49,6 +49,7 @@ const ENCODINGS: ReadonlyArray<readonly [number, string]> = [
 	[A.lslW(1, 2, 31), "lsl w1, w2, #31"],
 	[A.lsrW(1, 2, 13), "lsr w1, w2, #13"],
 	[A.asrW(1, 2, 31), "asr w1, w2, #31"],
+	[A.rorW(1, 2, 13), "ror w1, w2, #0xd"],
 	[A.sxthW(1, 2), "sxth w1, w2"],
 	[A.rev16W(1, 2), "rev16 w1, w2"],
 	[A.revW(1, 2), "rev w1, w2"],

@@ -560,6 +560,12 @@ function contract(target: Target) {
 						(m) => m.shift32Immediate(kind, to, from, by),
 					);
 				}
+			for (const by of [1, 13, 31])
+				unary(
+					`rotateRight32 ${by}`,
+					u32((u32(x) >> BigInt(by)) | (u32(x) << BigInt(32 - by))),
+					(m) => m.rotateRight32(to, from, by),
+				);
 			for (const shift of [0, 1, 31, 32, 63])
 				unary(`shiftRight64 ${shift}`, BigInt.asUintN(64, x) >> BigInt(shift), (m) =>
 					m.shiftRight64(to, from, shift),
