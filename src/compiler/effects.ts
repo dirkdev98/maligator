@@ -1,5 +1,15 @@
 import { BUILTINS, builtinMayThrow, builtinOperandUse } from "./builtins.ts";
-import { definesValue, isBinary, isGuardedCall, LAST_OP, mayThrow, Op } from "./ir.ts";
+import {
+	definesValue,
+	isBinary,
+	isComparison,
+	isGuardedCall,
+	LAST_OP,
+	mayThrow,
+	Op,
+	STRING_VIEW,
+	successors,
+} from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
 import {
 	Effect,
@@ -301,31 +311,106 @@ export function mayRaise(ir: Pick<FamilyIr, "op" | "a">, index: number): boolean
 }
 
 /**
- * Whether an activation polls for a waiting collection when it returns. Entries and
- * loop headers poll already, but a deep recursion that unwinds reaches neither, so the
- * garbage its frames make on the way up would grow with its depth and its data. An
- * activation is only part of such a recursion while it waits for code of the program,
- * so what counts is whether it calls any, however little it allocates itself.
+ * Whether operation `index` runs code of the program and the runtime polls for no
+ * collection after it, which `pollingReturns` then answers for.
+ */
+export function callsProgram(ir: Pick<FamilyIr, "op" | "a">, index: number): boolean {
+	const op = ir.op[index]!;
+	return (
+		op === Op.Call ||
+		op === Op.CallValue ||
+		op === Op.CallMethod ||
+		op === Op.AccessorCall ||
+		isGuardedCall(op) ||
+		// The code without guesses calls the built-in as any other.
+		(op === Op.ViewRead && ir.a[index] === STRING_VIEW) ||
+		// Calls what the program put in the place of a `Math` method.
+		op === Op.MathCall ||
+		(op === Op.Runtime && mayReenter(ir, index))
+	);
+}
+
+/**
+ * Whether operation `index` may allocate more than its code says, such as the text of a
+ * concatenation, the digits of a BigInt or whatever a callee makes. A literal or a
+ * closure takes no more than a few words per activation, which the stack bounds, and a
+ * field that a write adds belongs to an object that somebody made.
+ */
+function allocatesByData(
+	ir: Pick<FamilyIr, "op" | "a" | "b">,
+	types: ArrayLike<number>,
+	index: number,
+): boolean {
+	const op = ir.op[index]!;
+	// An object can convert to either.
+	const mayBe = (value: number, type: number) =>
+		(types[value]! & (type | Type.object)) !== 0;
+	if (isBinary(op)) {
+		if (isComparison(op)) return false;
+		const [a, b] = [ir.a[index]!, ir.b[index]!];
+		return (
+			(mayBe(a, Type.bigint) && mayBe(b, Type.bigint)) ||
+			(op === Op.Add && (mayBe(a, Type.string) || mayBe(b, Type.string)))
+		);
+	}
+	switch (op) {
+		case Op.Neg:
+		case Op.BitNot:
+			return mayBe(ir.a[index]!, Type.bigint);
+		// The first element of an array makes room for all that its index asks for.
+		case Op.SetElement:
+		case Op.SetElementSloppy:
+		case Op.ViewWrite:
+		case Op.ToString:
+		case Op.Rest:
+			return true;
+		case Op.Runtime:
+		case Op.BuiltinCall:
+			return mayCollect(ir, index);
+		// A unit of a string is no text.
+		case Op.ViewRead:
+			return false;
+		default:
+			return callsProgram(ir, index);
+	}
+}
+
+/**
+ * The returns, by their index, at which an activation polls for a waiting collection.
+ * Entries and loop headers poll already, but a deep recursion that unwinds reaches
+ * neither, so the garbage its frames make on the way up would grow with its depth and
+ * its data. An activation is only part of such a recursion while it waits for code of
+ * the program, and what it called polled for itself, so a return needs a poll where
+ * something may have allocated since a call.
  *
  * Other operations reach such code through the runtime, for a getter or a conversion.
- * The runtime polls when that returns, so the function needs no poll for them and its
- * paths without one pay nothing. `exitRead` checks which of the two holds per helper.
+ * The runtime polls when that returns, so the function needs no poll for them. `exitRead`
+ * checks which of the two holds per helper.
  */
-export function pollsOnReturn(ir: Pick<FamilyIr, "op" | "a" | "length">): boolean {
-	for (let index = 0; index < ir.length; index++) {
-		const op = ir.op[index]!;
-		if (
-			op === Op.Call ||
-			op === Op.CallValue ||
-			op === Op.CallMethod ||
-			isGuardedCall(op) ||
-			// Calls what the program put in the place of a `Math` method.
-			op === Op.MathCall ||
-			(op === Op.Runtime && mayReenter(ir, index))
-		)
-			return true;
+export function pollingReturns(
+	ir: Pick<FamilyIr, "op" | "a" | "b" | "c" | "length" | "blocks" | "blockStart">,
+	types: ArrayLike<number>,
+): ReadonlySet<number> {
+	const returns = new Set<number>();
+	/** Per block, from its start: 0 before any call, 1 after one, 2 after an allocation since. */
+	const since = new Int8Array(ir.blocks).fill(-1);
+	since[0] = 0;
+	const work = [0];
+	for (let block = work.pop(); block !== undefined; block = work.pop()) {
+		let state = since[block]!;
+		const end = ir.blockStart[block + 1]!;
+		for (let index = ir.blockStart[block]!; index < end && state < 2; index++) {
+			if (state === 1 && allocatesByData(ir, types, index)) state = 2;
+			else if (state === 0 && callsProgram(ir, index)) state = 1;
+		}
+		if (state === 2 && ir.op[end - 1] === Op.Return) returns.add(end - 1);
+		for (const target of successors(ir, block)) {
+			if (since[target]! >= state) continue;
+			since[target] = state;
+			work.push(target);
+		}
 	}
-	return false;
+	return returns;
 }
 
 /** What the caller knows about the values and accesses of the family. */

@@ -328,19 +328,28 @@ describe.each(["arm64", "x86-64"] as const)("exits on %s", (arch) => {
 	});
 
 	readsCode(
-		"a function polls as it returns if it calls code of the program itself",
+		"a function polls as it returns where it may have made garbage since a call",
 		() => {
 			const polls = (body: string) =>
 				exits(body).some(({ helper }) => helper === HELPERS.leave);
 			for (const body of [
-				"return g(o)",
-				"return o.text(g)",
-				"return o.charCodeAt(g)",
-				"return new g(o)",
+				"return g(g(o))",
+				"const text = o.text(g); return text + o",
+				"return -new g(o)",
+				"g(o); return Array.from(o)",
+				"g(o); [][o] = g",
 				"for (const each of o) count++",
+				"if (count) g(o); return g(o)",
 			])
 				expect(polls(body), body).toBe(true);
 			for (const body of [
+				"return g(o)",
+				"return o.text(g)",
+				"return new g(o)",
+				"return [g(o), o]",
+				"o.text = g(o)",
+				"return g(o) - 1",
+				"if (count) return g(o); return o + g",
 				"return o === g",
 				"return [o, count]",
 				"return o.text",
@@ -682,27 +691,26 @@ test("an exit that does more than the passes were told stops the build", () => {
 		Op.String,
 		Op.GetNamed,
 		...context.map(() => Op.Runtime),
+		Op.CallMethod,
 	);
+	const method = op.length - 1;
 	const ir = {
 		name: "f",
 		op,
-		a: Int32Array.of(0, 0, 0, ...context),
+		a: Int32Array.of(0, 0, 0, ...context, 0),
 		blockStart: Int32Array.of(0, op.length),
 	};
-	const take =
-		(taker: Taker, helper: string, leavePolls = true) =>
-		() =>
-			exitRead(
-				ir,
-				taker,
-				helper,
-				exitOf(helper, typeof taker === "number" ? { ir, index: taker } : undefined),
-				leavePolls,
-			);
+	const take = (taker: Taker, helper: string) => () =>
+		exitRead(
+			ir,
+			taker,
+			helper,
+			exitOf(helper, typeof taker === "number" ? { ir, index: taker } : undefined),
+		);
 	expect(take(0, HELPERS.string)).toThrow("may collect");
 	expect(take(1, HELPERS.getNamed)).toThrow("may run other code");
-	expect(take(2, HELPERS.callMethod, false)).toThrow("nothing polls after it");
-	expect(take(2, "a helper nobody described", false)).toThrow("nothing polls after it");
+	expect(take(2, HELPERS.callMethod)).toThrow("nothing polls after it");
+	expect(take(2, "a helper nobody described")).toThrow("nothing polls after it");
 	expect(take(3, HELPERS.throwUninitialized)).toThrow("may collect");
 	expect(take(3, runtimeEntrySymbol("assignContext"))).toThrow(
 		"which has a different entry",
@@ -715,12 +723,12 @@ test("an exit that does more than the passes were told stops the build", () => {
 	for (const allowed of [
 		take(0, HELPERS.strictEquals),
 		take(1, HELPERS.string),
-		take(2, HELPERS.getNamed, false),
-		take(2, HELPERS.callMethod),
-		take(3, runtimeEntrySymbol("rawContext"), false),
-		take(4, HELPERS.throwUninitialized, false),
-		take(5, runtimeEntrySymbol("assignContext"), false),
-		take(6, HELPERS.newContext, false),
+		take(2, HELPERS.getNamed),
+		take(method, HELPERS.callMethod),
+		take(3, runtimeEntrySymbol("rawContext")),
+		take(4, HELPERS.throwUninitialized),
+		take(5, runtimeEntrySymbol("assignContext")),
+		take(6, HELPERS.newContext),
 		take({ poll: 0 }, HELPERS.enter),
 		take("entry", HELPERS.enter),
 		take("end", HELPERS.generatorComplete),
@@ -829,7 +837,7 @@ describe("a call that does more than its operation may", () => {
 	test.each(["arm64", "x86-64"] as const)(
 		"stops the build on %s when it calls other code and nothing polls after it",
 		async (arch) => {
-			const neverPolls = () => ({ pollsOnReturn: () => false });
+			const neverPolls = () => ({ callsProgram: () => false });
 			expect(await emitting(arch, "return g(1)", neverPolls)).toThrow(
 				"nothing polls after it",
 			);

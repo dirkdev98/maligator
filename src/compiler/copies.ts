@@ -17,6 +17,7 @@ import {
 	compact,
 	COPIED_POSITIONS,
 	FamilyFlag,
+	CalleeTest,
 	fillsReceiver,
 	familyIr,
 	fixedCount,
@@ -972,6 +973,8 @@ export interface Copy {
 	readonly body: CopyableBody;
 	/** Whether code has to compare the function it loaded with the callee. */
 	readonly guarded: boolean;
+	/** For a guarded `new`: the call can load no other function, so only its size is asked. */
+	readonly certain?: true;
 	/** The arguments that decide its branches. */
 	readonly constants: Given["constants"];
 	/** The parameters that are Numbers for certain, of those that it tests for one. */
@@ -987,6 +990,8 @@ export interface Construction {
 	readonly symbol: string;
 	/** Whether a stack trace has to be told that the callee was constructing. */
 	readonly traced: boolean;
+	/** Whether the call can load no other function. */
+	readonly certain: boolean;
 }
 
 /** What becomes of the calls of a family, by their places. */
@@ -1088,7 +1093,7 @@ export function chooseCopies(
 		/** How many operations a copy may have there. */
 		readonly most: number;
 		readonly offers: ReadonlyArray<
-			Pick<Copy, "symbol" | "body" | "guarded"> & { readonly given: Given }
+			Pick<Copy, "symbol" | "body" | "guarded" | "certain"> & { readonly given: Given }
 		>;
 	}> = [];
 	/** Each `new` that can call its constructor, which a copy of that one goes before. */
@@ -1099,11 +1104,15 @@ export function chooseCopies(
 		(kindsByOperation(ir, value) ?? asked().types[value]) === Type.number;
 	for (const target of targets)
 		for (const at of sites[target.request]!) {
-			const { copy, symbol, fills, alternatives = [] } = target;
+			const { copy, symbol, fills, certain, alternatives = [] } = target;
 			const refused =
 				copy?.captures && ir.op[at] === Op.Call ? ("captures" as const) : refuses(at);
 			if (fills !== undefined && refused === undefined)
-				entered.set(at, { symbol, traced: fills === "function" });
+				entered.set(at, {
+					symbol,
+					traced: fills === "function",
+					certain: certain === true,
+				});
 			if (copy === undefined || refused !== undefined) {
 				report(at, symbol, refused);
 				continue;
@@ -1119,6 +1128,7 @@ export function chooseCopies(
 				symbol: offer.symbol,
 				body: offer.copy,
 				guarded,
+				certain,
 				given: argumentsOf(ir, at, offer.copy, isNumber),
 			}));
 			const isLong = offers.some(
@@ -1181,7 +1191,7 @@ export function chooseCopies(
 	for (const { at, offers, most } of candidates) {
 		let copy: Copy | undefined;
 		const growth = { operations: 0, bytes: 0 };
-		for (const { symbol, body, guarded, given } of offers.toReversed()) {
+		for (const { symbol, body, guarded, certain, given } of offers.toReversed()) {
 			const placed = placedOf(at, symbol, body, given, most);
 			if (typeof placed === "string") {
 				report(at, symbol, placed);
@@ -1196,6 +1206,7 @@ export function chooseCopies(
 				symbol,
 				body,
 				guarded,
+				...(certain ? { certain } : {}),
 				constants,
 				numbers: numbers === 0 ? 0 : numbers & testedParameters(body),
 				passed,
@@ -2022,7 +2033,7 @@ class BodyCopier {
 	/** Calls a constructor with its new object, or makes the call when the test for it fails. */
 	#construct(
 		replaced: ReplacedCall,
-		{ symbol, traced }: Construction,
+		{ symbol, traced, certain }: Construction,
 		block: number,
 	): number {
 		const { blocks, callees, operands } = this.#graph;
@@ -2032,7 +2043,7 @@ class BodyCopier {
 			this.#writer.newBlock(),
 			this.#writer.newBlock(),
 		];
-		this.#guard(replaced, symbol, blocks[block]!, hit, miss);
+		this.#guard(replaced, symbol, certain, blocks[block]!, hit, miss);
 		const callee =
 			callees.push({
 				kind: "symbol",
@@ -2049,18 +2060,33 @@ class BodyCopier {
 		);
 		operands.push(loaded, receiver, ...passed);
 		blocks[hit]!.push(receiver, entered, this.#writer.jump(last, position, [receiver]));
-		const missed = this.#again(call, position);
-		blocks[miss]!.push(missed, this.#writer.jump(last, position, [missed]));
+		const missed = this.#again(call, position, blocks[miss]!);
+		blocks[miss]!.push(this.#writer.jump(last, position, [missed]));
 		const result = this.#writer.operation(Op.Phi, position);
 		this.#forward.set(call, result);
 		blocks[last]!.push(result);
 		return last;
 	}
 
-	/** The call that stays is another operation, so `call` can name the result. */
-	#again(call: number, position: number): number {
+	/**
+	 * Makes the call at the end of `block`. It is another operation there, so `call` can name
+	 * the result, and gets a text of its own for the name that a failing `new` reports.
+	 */
+	#again(call: number, position: number, block: Array<number>): number {
 		const { op, a, b, c } = this.#ir;
-		return this.#writer.operation(op[call]!, position, a[call], b[call], c[call]);
+		const { operands } = this.#graph;
+		let start = b[call]!;
+		const name = isConstruct(this.#unlinked, call) ? operands[start + 1]! : -1;
+		if (op[name] === Op.String) {
+			const [callee, ...passed] = operands.slice(start, start + c[call]!);
+			start = operands.length;
+			const text = this.#writer.operation(Op.String, NOWHERE, a[name]);
+			block.push(text);
+			operands.push(callee!, text, ...passed.slice(1));
+		}
+		const again = this.#writer.operation(op[call]!, position, a[call], start, c[call]);
+		block.push(again);
+		return again;
 	}
 
 	#describe(call: number): ReplacedCall {
@@ -2120,7 +2146,7 @@ class BodyCopier {
 					taken.otherwise === undefined
 						? (calls ??= this.#writer.newBlock())
 						: this.#writer.newBlock();
-				this.#guard(replaced, taken.symbol, body, hit, miss);
+				this.#guard(replaced, taken.symbol, taken.certain === true, body, hit, miss);
 				body = graph.blocks[hit]!;
 			}
 			if (constructs) body.push(receiver);
@@ -2137,9 +2163,8 @@ class BodyCopier {
 		}
 		const last = this.#writer.newBlock();
 		if (calls !== undefined) {
-			const missed = this.#again(call, position);
 			const remaining = graph.blocks[calls]!;
-			remaining.push(missed);
+			const missed = this.#again(call, position, remaining);
 			returned.push({ block: remaining, values: [missed] });
 		}
 		for (const { block: from, values } of returned)
@@ -2171,6 +2196,7 @@ class BodyCopier {
 	#guard(
 		{ position, loaded, constructs }: ReplacedCall,
 		symbol: string,
+		certain: boolean,
 		body: Array<number>,
 		hit: number,
 		miss: number,
@@ -2181,7 +2207,11 @@ class BodyCopier {
 			position,
 			entry,
 			loaded,
-			constructs ? 1 : 0,
+			!constructs
+				? CalleeTest.calls
+				: certain
+					? CalleeTest.settled
+					: CalleeTest.constructs,
 		);
 		body.push(test, this.#writer.operation(Op.Branch, position, test, hit, miss));
 	}

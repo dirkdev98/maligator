@@ -1285,6 +1285,7 @@ function resolveRequest(
 			symbol: at.families.get(family)!.symbol,
 			guarded: true,
 			fills: needsNew ? "class" : "function",
+			...(certain ? { certain } : {}),
 			...(copy === undefined ? {} : { copy }),
 		};
 	}

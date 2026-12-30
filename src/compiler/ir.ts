@@ -519,6 +519,8 @@ export const CalleeTest = {
 	 * constructs, which only happens while it runs.
 	 */
 	constructs: 1,
+	/** As `constructs`, of a value that can hold no other function than the callee. */
+	settled: 3,
 	/**
 	 * As `calls`, where a guard before the loop found that it does or a `MethodRead` gave the
 	 * function. Code that guesses goes on without a test, so what only the other way leads to
@@ -1722,7 +1724,10 @@ function backEdges(op: number, a: number, b: number, c: number, block: number): 
 	return (b <= block ? 1 : 0) + (c <= block ? 1 : 0);
 }
 
-export function successors(ir: FamilyIr, block: number): ReadonlyArray<number> {
+export function successors(
+	ir: Pick<FamilyIr, "op" | "a" | "b" | "c" | "blockStart">,
+	block: number,
+): ReadonlyArray<number> {
 	const last = ir.blockStart[block + 1]! - 1;
 	switch (ir.op[last]) {
 		case Op.Jump:

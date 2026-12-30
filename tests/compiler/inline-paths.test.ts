@@ -1075,12 +1075,12 @@ function probeRequest(n, marker) {
 }`
 				: `
 function probeRequest(n, marker, prepare) {
-  if (prepare(n)) return marker.note;
+  if (prepare(n)) return "note " + marker.note;
   return n;
 }`
 }
 export function run(mode, n) {
-  const note = ${kind === "return" ? "{ kept: n * 0.25 + 0.5 }" : "7"};
+  const note = 7;
   const marker = { get note() { return note; } };
   return ${kind === "return" ? "Reflect.apply(probeRequest, null, [n, marker, (value) => value]);" : "probeRequest(n, marker);"}
 }`,

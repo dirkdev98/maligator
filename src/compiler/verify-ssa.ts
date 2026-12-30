@@ -717,7 +717,7 @@ function verifyRule(
 				failure(ir, `v${index}: guarded call without its function or receiver`);
 			break;
 		case Op.IsCallee:
-			if (!inRange(c, 3)) failure(ir, `v${index}: callee test ${c}`);
+			if (!inRange(c, 4)) failure(ir, `v${index}: callee test ${c}`);
 			if (c === CalleeTest.found && !isFound(ir, tree, index, block))
 				failure(ir, `v${index}: nothing found that v${b} is callee ${a}`);
 			break;

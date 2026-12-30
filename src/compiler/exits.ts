@@ -1,7 +1,7 @@
 import { HELPERS } from "./abi.ts";
 import type { FamilyAnalysis } from "./analysis.ts";
 import { BUILTINS } from "./builtins.ts";
-import { mayCollect, mayReenter } from "./effects.ts";
+import { callsProgram, mayCollect, mayReenter } from "./effects.ts";
 import { Op, successors } from "./ir.ts";
 import type { ArgumentVectors, FamilyIr } from "./ir.ts";
 import { liveAfter } from "./liveness.ts";
@@ -226,16 +226,14 @@ const NO_READ = -1;
 /**
  * The read position of the exit that `taker` takes to call `symbol`. The passes before
  * this one moved and dropped code by what an operation may do, so its code may not call
- * anything that does more, however the call finds its roots. `leavePolls` says whether
- * the returns of the function poll for a collection, as they have to when it calls code
- * of the program and the runtime doesn't poll for it.
+ * anything that does more, however the call finds its roots. `pollingReturns` has to
+ * know a call of the program that the runtime doesn't poll for.
  */
 export function exitRead(
 	ir: Pick<FamilyIr, "name" | "op" | "a" | "blockStart">,
 	taker: Taker,
 	symbol: string,
 	exit: Exit,
-	leavePolls: boolean,
 ): number {
 	const { collects, reenters, polls, traces } = exit;
 	if (taker === "end") return NO_READ;
@@ -248,7 +246,7 @@ export function exitRead(
 		throw new Error(`${ir.name}: v${taker} calls a helper that may collect`);
 	if (reenters && !mayReenter(ir, taker))
 		throw new Error(`${ir.name}: v${taker} calls a helper that may run other code`);
-	if (reenters && !polls && !leavePolls)
+	if (reenters && !polls && !callsProgram(ir, taker))
 		throw new Error(
 			`${ir.name}: v${taker} calls a helper that may run other code, but nothing polls after it`,
 		);

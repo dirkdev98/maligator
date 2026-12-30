@@ -254,9 +254,11 @@ function planPreparedFamily(
 				sites,
 				linkCopies(inputs.targets ?? []),
 				{
-					// A copy doesn't use the function that a certain call loads.
+					// A copy doesn't use the function that a certain call loads. A `new` still asks
+					// it for the size of the object.
 					isGuarded: (target, at) =>
-						target.certain !== true && isGuarded(source, body, inputs, target, at),
+						target.fills !== undefined ||
+						(target.certain !== true && isGuarded(source, body, inputs, target, at)),
 					calleeOf: (index) => symbolOf(body.callees[index]!),
 					callbacks: () =>
 						source

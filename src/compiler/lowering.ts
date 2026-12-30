@@ -169,7 +169,7 @@ import {
 	mayCollect,
 	mayReenter,
 	OBSERVABLE,
-	pollsOnReturn,
+	pollingReturns,
 } from "./effects.ts";
 import type { EffectFacts } from "./effects.ts";
 import {
@@ -1990,6 +1990,7 @@ function planFunction(
 		frameSize,
 		frameRecordSize,
 		reportedAlias,
+		leavePolls: pollingReturns(ir, (generic ?? first).types),
 	};
 }
 
@@ -2099,12 +2100,13 @@ function encode<Relocation>(
 		frameSize,
 		frameRecordSize,
 		reportedAlias,
+		leavePolls,
 	} = plan;
 
 	const asm = target.machine(far);
 	const exceptionExit = asm.label();
-	/** Where a return goes while a collection waits, or -1 when returns do not poll. */
-	const leavePoll = pollsOnReturn(ir) ? asm.label() : -1;
+	/** Where the returns that poll go while a collection waits. */
+	const leavePoll = leavePolls.size > 0 ? asm.label() : -1;
 	const returnsDouble = ir.signature?.returns === Type.number;
 	let current = first;
 	/** The branch that an operation before it already took. */
@@ -2305,7 +2307,7 @@ function encode<Relocation>(
 					? KEEP_GENERAL | KEEP_DOUBLE
 					: 0;
 		const entry = requireEntry(symbol, kept | reused, preserving);
-		const read = exitRead(ir, from.taker ?? site, symbol, exit, leavePoll >= 0);
+		const read = exitRead(ir, from.taker ?? site, symbol, exit);
 		if (exit.traces) {
 			if (from.taker === "end") hideFrame();
 			else storePosition(from.constructs);
@@ -2399,7 +2401,7 @@ function encode<Relocation>(
 		const kept = needsKept(exit);
 		requireEntry(body.helper, kept, true);
 		body.kept |= kept;
-		exitRead(ir, site, body.helper, exit, leavePoll >= 0);
+		exitRead(ir, site, body.helper, exit);
 		// The body's final entry depends on the union of its sites' live registers.
 		firstArg?.(RET);
 		if (exit.traces && !launcher)
@@ -4122,6 +4124,12 @@ function encode<Relocation>(
 				throw new Error(`${ir.name}: v${index} compares a callee without a branch`);
 			if (ir.c[index] === CalleeTest.found && current.guesses) {
 				if (targets.truthy !== targets.next) asm.jump(targets.truthy);
+				return;
+			}
+			if (ir.c[index] === CalleeTest.settled) {
+				asm.payload(T1, readBoxed(b, T1));
+				asm.load8(TAG, T1, FUNCTION_WINDOW_OFFSET);
+				finishImmediate("eq", 32, TAG, 0, true);
 				return;
 			}
 			// A class has no entry for an ordinary call, and with realms no function has one.
@@ -10430,7 +10438,7 @@ function encode<Relocation>(
 						readInto(RET, a);
 					}
 				}
-				if (leavePoll >= 0) {
+				if (leavePolls.has(index)) {
 					asm.load64(TAG, VM, VM_ENTRY_STACK_LIMIT_OFFSET);
 					asm.branch64Immediate("eq", TAG, -1, leavePoll);
 				}
