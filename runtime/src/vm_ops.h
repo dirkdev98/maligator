@@ -3172,13 +3172,14 @@ typedef struct MalForInList {
     MalArrayObject *keys;
 } MalForInList;
 
-#define MAL_FOR_IN_LIST_COUNT 128
+#define MAL_FOR_IN_LIST_BITS 9
+#define MAL_FOR_IN_LIST_COUNT (1u << MAL_FOR_IN_LIST_BITS)
 
 /** Where the keys of `object` would be, and whether they are there. */
 static inline MalForInList *mal_for_in_list_of(const MalVm *vm, const MalObject *object, bool *held) {
     const MalObject *prototype = mal_object_prototype(object);
-    const usize hash = ((uptr) object->shape >> 4) * 31 + ((uptr) prototype >> 4);
-    MalForInList *row = &vm->for_in_lists[(hash ^ (hash >> 7)) % MAL_FOR_IN_LIST_COUNT];
+    const u64 hash = ((u64) (uptr) object->shape * 31 + (uptr) prototype) * 0x9E3779B97F4A7C15ull;
+    MalForInList *row = &vm->for_in_lists[hash >> (64 - MAL_FOR_IN_LIST_BITS)];
     *held = row->shape == object->shape && row->prototype == prototype &&
         row->epoch == vm->isolate->prototype_chain_epoch;
     return row;
