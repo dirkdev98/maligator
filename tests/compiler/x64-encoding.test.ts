@@ -556,6 +556,7 @@ describe("a word of the frame that a register gave it", () => {
 		["mov r, imm64", (asm) => asm.movImm(R12, 1n << 40n)],
 		["mov r, signed imm32", (asm) => asm.movImm(R12, 0xffff_ffff_ffff_fff0n)],
 		["mov r, m", (asm) => asm.loadAt(64, R12, RAX, 0)],
+		["mov r32, slot", (asm) => asm.loadAt(32, R12, RSP, SLOT)],
 		["movzx r, m8", (asm) => asm.loadNarrowAt(1, false, R12, RAX, 0)],
 		["movzx r, m16", (asm) => asm.loadNarrowAt(2, false, R12, RAX, 0)],
 		["movsx r, m8", (asm) => asm.loadNarrowAt(1, true, R12, RAX, 0)],
@@ -610,4 +611,112 @@ describe("a word of the frame that a register gave it", () => {
 	])("is read from the frame after %s", (_, between) => {
 		expect(heldAfter(between)).toBeUndefined();
 	});
+});
+
+describe("the upper half of a register", () => {
+	/** Whether R12 is known to have none after `before`. */
+	const isNarrow = (before: (asm: Assembler) => void) => {
+		const asm = new Assembler();
+		before(asm);
+		return asm.isNarrow(R12);
+	};
+	const zeroed = (asm: Assembler) => asm.mov(32, R12, RAX);
+
+	test.each<[string, (asm: Assembler) => void]>([
+		["mov r32, r32", zeroed],
+		["mov r, imm32", (asm) => asm.movImm(R12, 1n)],
+		["mov r32, m32", (asm) => asm.loadAt(32, R12, RAX, 0)],
+		["mov r32, slot", (asm) => asm.loadAt(32, R12, RSP, 64)],
+		["movzx r32, m8", (asm) => asm.loadNarrowAt(1, false, R12, RAX, 0)],
+		["add r32, r32", (asm) => asm.alu("add", 32, R12, RAX)],
+		["and r32, m32", (asm) => asm.aluLoadAt("and", 32, R12, RAX, 0)],
+		["sub r32, imm", (asm) => asm.aluImm("sub", 32, R12, 1)],
+		["neg r32", (asm) => asm.unary("neg", 32, R12)],
+		["shr r32, imm", (asm) => asm.shift("shr", 32, R12, 3)],
+		["imul r32, r32", (asm) => asm.imul(32, R12, RAX)],
+	])("is zero after `%s`", (_, before) => {
+		expect(isNarrow(before)).toBe(true);
+	});
+
+	test.each<[string, (asm: Assembler) => void]>([
+		["a comparison", (asm) => asm.alu("cmp", 64, R12, RAX)],
+		["a store", (asm) => asm.storeAt(64, RAX, 0, R12)],
+		["a change of another register", (asm) => asm.alu("add", 64, RAX, R12)],
+		["a jump away", (asm) => asm.jcc(Cc.e, asm.label())],
+	])("stays zero after %s", (_, between) => {
+		expect(
+			isNarrow((asm) => {
+				zeroed(asm);
+				between(asm);
+			}),
+		).toBe(true);
+	});
+
+	test("is unknown at the start", () => {
+		expect(isNarrow(() => {})).toBe(false);
+	});
+
+	test("goes along with a whole move", () => {
+		expect(
+			isNarrow((asm) => {
+				asm.mov(32, R13, RAX);
+				asm.mov(64, R12, R13);
+			}),
+		).toBe(true);
+	});
+
+	test.each<[string, (asm: Assembler) => void]>([
+		["a whole move", (asm) => asm.mov(64, R12, RAX)],
+		["a whole load", (asm) => asm.loadAt(64, R12, RAX, 0)],
+		["movsxd", (asm) => asm.movsxd(R12, RAX)],
+		["lea", (asm) => asm.leaAt(R12, RAX, 8)],
+		["whole arithmetic", (asm) => asm.alu("add", 64, R12, R12)],
+		["whole arithmetic with a constant", (asm) => asm.aluImm("sub", 64, R12, 1)],
+		["a whole shift", (asm) => asm.shift("shl", 64, R12, 3)],
+		["a negative constant", (asm) => asm.movImm(R12, 0xffff_ffff_ffff_ffffn)],
+		["a call", (asm) => asm.call("_callee")],
+		["a label, which other code goes to", (asm) => asm.bind(asm.label())],
+	])("is unknown after %s", (_, between) => {
+		expect(
+			isNarrow((asm) => {
+				zeroed(asm);
+				between(asm);
+			}),
+		).toBe(false);
+	});
+
+	// These write part of the register, or nothing at all for some operands.
+	test.each<[string, (asm: Assembler) => void]>([
+		["setcc r8", (asm) => asm.setcc(Cc.e, R12)],
+		["add r8, imm8", (asm) => asm.aluImm("add", 8, R12, 1)],
+		["shl r32, cl", (asm) => asm.shiftCl("shl", 32, R12)],
+		["bsf r32, r32", (asm) => asm.bsf(32, R12, RAX)],
+		["bsr r32, r32", (asm) => asm.bsr(32, R12, RAX)],
+	])("is what it was after `%s`", (_, operation) => {
+		expect(isNarrow(operation)).toBe(false);
+		expect(
+			isNarrow((asm) => {
+				zeroed(asm);
+				operation(asm);
+			}),
+		).toBe(true);
+	});
+
+	test.each([
+		[32, R12],
+		[64, roles.TAG],
+	] as const)(
+		"decides after a move of %i bits which index an access takes",
+		(width, index) => {
+			const machine = new X64Machine();
+			if (width === 32) machine.move32(R12, RAX);
+			else machine.move64(R12, RAX);
+			machine.loadIndexed64(RAX, RCX, R12);
+			const { code } = machine.finish();
+			// Behind the first move, the wide one has another that clears the half.
+			const second = decode(code, 3);
+			const access = width === 32 ? second : decode(code, 6);
+			expect(access.memory?.index).toBe(index);
+		},
+	);
 });

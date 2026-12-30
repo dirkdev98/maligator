@@ -328,7 +328,7 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	move32(to: number, from: number): void {
-		this.#asm.mov(32, to, from);
+		if (to !== from || !this.#asm.isNarrow(to)) this.#asm.mov(32, to, from);
 	}
 
 	move64(to: number, from: number): void {
@@ -468,10 +468,11 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	/**
-	 * An address takes a whole register as its index, so the index goes to TAG without its
-	 * upper half. The other registers of the access are `used` after that.
+	 * An address takes a whole register as its index, so one that may have an upper half goes
+	 * to TAG without it. The other registers of the access are `used` after that.
 	 */
 	#index(index: number, ...used: ReadonlyArray<number>): number {
+		if (this.#asm.isNarrow(index)) return index;
 		requireNot(TAG, ...used);
 		this.move32(TAG, index);
 		return TAG;
@@ -522,6 +523,10 @@ export class X64Machine implements Machine<X64Relocation> {
 	/** The lowest word is the return address in a shared body. */
 	#frameOffset(offset: number): number {
 		return this.#shared ? offset + 8 : offset;
+	}
+
+	loadFrame32(to: number, offset: number): void {
+		this.load32(to, RSP, this.#frameOffset(offset));
 	}
 
 	loadFrame(to: number, offset: number): void {
@@ -607,6 +612,10 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	add64Index(to: number, a: number, b: number): void {
+		if (this.#asm.isNarrow(b)) {
+			this.add64(to, a, b);
+			return;
+		}
 		const reg = to === a ? TAG : to;
 		this.move32(reg, b);
 		this.add64(to, a, reg);

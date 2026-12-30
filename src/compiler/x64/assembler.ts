@@ -108,6 +108,8 @@ const Writes = {
 	any: 3,
 } as const;
 type WritesKind = (typeof Writes)[keyof typeof Writes];
+/** Set on a form that can leave the upper half of the register that it changes as it was. */
+const KEEPS_UPPER = 1 << 29;
 const PREFIXES = [0, 0x66, 0xf2, 0xf3];
 const forms: Array<Form> = [];
 
@@ -193,6 +195,7 @@ const intoReg = (...form: Parameters<typeof modrm>) =>
 /** A `modrm` form that changes the register or the memory in ModRM.rm. */
 const intoRm = (...form: Parameters<typeof modrm>) =>
 	modrm(...form) | (Writes.rm << WRITES_SHIFT);
+const byteRm = (...form: Parameters<typeof modrm>) => intoRm(...form) | KEEPS_UPPER;
 
 const JMP_SHORT = 0xeb;
 const JCC_SHORT = 0x70;
@@ -216,7 +219,7 @@ const FORMS = {
 		(digit === ALU.cmp ? modrm : intoReg)(8 * digit + 3),
 	),
 	aluImm8Byte: digitForms(ALU, (digit) =>
-		(digit === ALU.cmp ? modrm : intoRm)(0x80, 1, digit),
+		(digit === ALU.cmp ? modrm : byteRm)(0x80, 1, digit),
 	),
 	aluImm32: digitForms(ALU, (digit) =>
 		(digit === ALU.cmp ? modrm : intoRm)(0x81, 4, digit),
@@ -226,9 +229,9 @@ const FORMS = {
 	),
 	test8: modrm(0x84),
 	test: modrm(0x85),
-	movStore8: intoRm(0x88),
+	movStore8: byteRm(0x88),
 	movStore: intoRm(0x89),
-	movStore16: intoRm(0x89, 0, -1, 0x66),
+	movStore16: byteRm(0x89, 0, -1, 0x66),
 	movsxd: intoReg(0x63, 0, -1, 0, true),
 	movLoad: intoReg(0x8b),
 	lea: intoReg(0x8d),
@@ -243,18 +246,20 @@ const FORMS = {
 				WRITES_SHIFT),
 	),
 	shift: digitForms(SHIFT, (digit) => intoRm(0xc1, 1, digit)),
-	shiftCl: digitForms(SHIFT, (digit) => intoRm(0xd3, 0, digit)),
+	// A shift by zero writes nothing.
+	shiftCl: digitForms(SHIFT, (digit) => intoRm(0xd3, 0, digit) | KEEPS_UPPER),
 	bt: modrm(0x0fba, 1, 4, 0, true),
 	imul: intoReg(0x0faf),
-	bsf: intoReg(0x0fbc),
-	bsr: intoReg(0x0fbd),
+	// Neither do these when there is no bit to find.
+	bsf: intoReg(0x0fbc) | KEEPS_UPPER,
+	bsr: intoReg(0x0fbd) | KEEPS_UPPER,
 	imulImm32: intoReg(0x69, 4),
 	imulImm8: intoReg(0x6b, 1),
 	movzx8: intoReg(0x0fb6),
 	movzx16: intoReg(0x0fb7),
 	movsx8: intoReg(0x0fbe),
 	movsx16: intoReg(0x0fbf),
-	setcc: Object.values(Cc).map((cc) => intoRm(0x0f90 + cc, 0, 0)),
+	setcc: Object.values(Cc).map((cc) => byteRm(0x0f90 + cc, 0, 0)),
 	cmov: Object.values(Cc).map((cc) => intoReg(0x0f40 + cc)),
 	sse: Object.fromEntries<Form>(
 		Object.entries(SSE).map(([op, { prefix, opcode }]) => [
@@ -333,10 +338,14 @@ class Bytes {
 	bytes = new Uint8Array(1024);
 	view = new DataView(this.bytes.buffer);
 	size = 0;
-	/** Per general register: the displacement of a frame slot whose word it holds, or -1. */
+	/** Per general register: the displacement of a frame slot whose low half it holds, or -1. */
 	readonly slotIn = new Int32Array(16).fill(-1);
 	/** Whether any register may hold one. */
 	holdsSlots = false;
+	/** A bit per general register that holds the whole word of its slot. */
+	wholeSlots = 0;
+	/** A bit per general register whose upper half is zero, as an operation on 32 bits leaves it. */
+	narrow = 0;
 
 	grow(): void {
 		const grown = new Uint8Array(2 * this.bytes.length);
@@ -364,7 +373,7 @@ function forget(
 	disp: number | undefined,
 	index: number | undefined,
 ): void {
-	const writes = form >>> WRITES_SHIFT;
+	const writes = (form >>> WRITES_SHIFT) & 3;
 	if (writes === Writes.nothing) return;
 	const { slotIn } = out;
 	if (writes === Writes.reg) {
@@ -380,6 +389,26 @@ function forget(
 	}
 	// The record of the frame lies past its slots. Any other address can be one of a slot.
 	else if (rm !== RBP || index !== undefined) forgetSlots(out);
+}
+
+/** Keeps `narrow` up to date with what the instruction writes. */
+function noteUpper(
+	out: Bytes,
+	form: Form,
+	reg: number,
+	rm: number | undefined,
+	disp: number | undefined,
+): void {
+	const writes = (form >>> WRITES_SHIFT) & 3;
+	if (writes === Writes.nothing) return;
+	if (writes === Writes.any) {
+		out.narrow = 0;
+		return;
+	}
+	const register = writes === Writes.reg ? reg : disp === undefined ? rm! : -1;
+	if (register < 0) return;
+	if ((form & REX_W) !== 0) out.narrow &= ~(1 << register);
+	else if ((form & KEEPS_UPPER) === 0) out.narrow |= 1 << register;
 }
 
 /**
@@ -409,6 +438,7 @@ function encode(
 		if (index === WORD_SCRATCH) index = RDI;
 	}
 	if (out.holdsSlots) forget(out, form, reg, rm, disp, index);
+	noteUpper(out, form, reg, rm, disp);
 	const shape = (form >>> SHAPE_SHIFT) & 3;
 	const digit = ((form >>> DIGIT_SHIFT) & 15) - 1;
 	let rex = (form & REX_W) >>> 17;
@@ -562,6 +592,7 @@ export class Assembler {
 		this.#labelFixups[label] = this.#fixups.length / 2;
 		this.#out.lastAt = -1;
 		if (this.#out.holdsSlots) forgetSlots(this.#out);
+		this.#out.narrow = 0;
 	}
 
 	/**
@@ -650,7 +681,7 @@ export class Assembler {
 	}
 
 	aluLoadAt(op: AluOp, width: 32 | 64, left: Gpr, base: Gpr, disp: number): void {
-		const held = base === RSP ? this.#registerOf(disp) : -1;
+		const held = base === RSP ? this.#registerOf(width, disp) : -1;
 		if (held >= 0) {
 			this.alu(op, width, left, held);
 			return;
@@ -678,7 +709,15 @@ export class Assembler {
 	}
 
 	mov(width: 32 | 64, dst: Gpr, src: Gpr): void {
+		const wasNarrow = this.isNarrow(src);
 		encode(this.#out, wide(FORMS.movStore, width), src, dst);
+		if (wasNarrow) this.#out.narrow |= 1 << (dst === WORD_SCRATCH ? RDI : dst);
+	}
+
+	/** Whether the upper half of the register is known to be zero. */
+	isNarrow(register: Gpr): boolean {
+		const at = register === WORD_SCRATCH ? RDI : register;
+		return ((this.#out.narrow >>> at) & 1) !== 0;
 	}
 
 	loadAt(
@@ -690,11 +729,13 @@ export class Assembler {
 		scale?: Scale,
 	): void {
 		const isSlot = base === RSP && index === undefined;
-		const held = isSlot ? this.#registerOf(disp) : -1;
+		const held = isSlot ? this.#registerOf(width, disp) : -1;
 		const to = dst === WORD_SCRATCH ? RDI : dst;
 		if (held >= 0) {
-			if (held !== to || width === 32) this.mov(width, dst, held);
-			if (width === 64) this.#holds(to, disp);
+			if (held !== to || (width === 32 && !this.isNarrow(to))) {
+				this.mov(width, dst, held);
+				this.#holds(width, to, disp);
+			}
 			return;
 		}
 		encode(
@@ -708,17 +749,25 @@ export class Assembler {
 			index,
 			scale,
 		);
-		if (isSlot && width === 64) this.#holds(to, disp);
+		if (isSlot) this.#holds(width, to, disp);
 	}
 
-	/** A register with the word of the frame slot at `disp`, or -1. */
-	#registerOf(disp: number): number {
-		return this.#out.holdsSlots ? this.#out.slotIn.indexOf(disp) : -1;
+	/** A register with the word of the frame slot at `disp`, or with its low half, or -1. */
+	#registerOf(width: 32 | 64, disp: number): number {
+		const { holdsSlots, slotIn, wholeSlots } = this.#out;
+		if (!holdsSlots) return -1;
+		let register = slotIn.indexOf(disp);
+		while (register >= 0 && width === 64 && ((wholeSlots >>> register) & 1) === 0)
+			register = slotIn.indexOf(disp, register + 1);
+		return register;
 	}
 
-	#holds(register: Gpr, disp: number): void {
-		this.#out.slotIn[register] = disp;
-		this.#out.holdsSlots = true;
+	#holds(width: 32 | 64, register: Gpr, disp: number): void {
+		const out = this.#out;
+		out.slotIn[register] = disp;
+		out.holdsSlots = true;
+		if (width === 64) out.wholeSlots |= 1 << register;
+		else out.wholeSlots &= ~(1 << register);
 	}
 
 	storeAt(
@@ -741,7 +790,7 @@ export class Assembler {
 			scale,
 		);
 		if (width === 64 && base === RSP && index === undefined)
-			this.#holds(src === WORD_SCRATCH ? RDI : src, disp);
+			this.#holds(64, src === WORD_SCRATCH ? RDI : src, disp);
 	}
 
 	movImm32(dst: Gpr, value: number): void {

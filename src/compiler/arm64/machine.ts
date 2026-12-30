@@ -621,6 +621,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		return SCRATCH;
 	}
 
+	loadFrame32(to: General, offset: number): void {
+		this.loadFrame(to, offset);
+	}
+
 	loadFrame(to: General, offset: number): void {
 		if (offset <= DIRECT_OFFSET) this.emit(ldr(to, SP, offset));
 		else this.emit(ldr(to, this.#farFrame(offset), offset & 0xfff));

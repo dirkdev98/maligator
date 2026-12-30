@@ -2606,7 +2606,8 @@ function encode<Relocation>(
 		}
 		const at = locationOf(value);
 		if (at >= 0) return at;
-		asm.loadFrame(temp, slot(value));
+		if (current.rep[value] === INT32) asm.loadFrame32(temp, slot(value));
+		else asm.loadFrame(temp, slot(value));
 		return temp;
 	};
 	/** The register with an int64 for a value that `isInteger` accepts. */
@@ -6200,7 +6201,7 @@ function encode<Relocation>(
 		if (typeof b === "number") asm.branchUnlessMatch(LOADED, mask, a, b, elsewhere);
 		else {
 			asm.branch64At("ne", a, ROW, b.offset, WORD, differ);
-			asm.load64(ROW, ROW, b.offset + 8);
+			asm.load32(ROW, ROW, b.offset + 8);
 			asm.branchUnlessMatch(LOADED, mask, a, a, elsewhere);
 		}
 		asm.bind(found);

@@ -268,6 +268,8 @@ export interface Machine<Relocation = unknown> {
 
 	// The frame, by offset from its lowest address
 	loadFrame(to: General, offset: number): void;
+	/** The low half of a word of the frame; the upper half of `to` can be anything. */
+	loadFrame32(to: General, offset: number): void;
 	storeFrame(from: General, offset: number): void;
 	storeFrameZero(offset: number): void;
 	/** Stores registers in words that follow each other, the first at `offset`. */
