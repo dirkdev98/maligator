@@ -162,7 +162,7 @@ static bool mal_property_iter_next_index(MalPropertyIter *iter, MalKey *key_out,
 static bool mal_property_iter_next_kind(MalPropertyIter *iter, MalKeyKind kind, MalKey *key_out, MalPropertyDesc *desc_out) {
     const MalTable *table = mal_object_overflow(iter->object);
     if (table == nullptr ||
-        (kind == MAL_KEY_STRING && !table->non_symbol_keys) ||
+        (kind == MAL_KEY_STRING && !table->string_keys) ||
         (kind == MAL_KEY_SYMBOL && !table->public_symbol_keys)) return false;
 
     MalKey key;

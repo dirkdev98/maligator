@@ -31,7 +31,9 @@ void mal_process_define_env(MalVm *vm, MalObject *process) {
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     // Keep ordinary read caches while ensuring a shape store cannot bypass coercion.
-    mal_object_properties(env)->process_environment = true;
+    MalTable *variables = mal_object_properties(env);
+    variables->process_environment = true;
+    variables->named_reads = MAL_TABLE_KEEPS_NAMES;
 
     char **entries = mal_process_environ();
     for (usize i = 0; entries != nullptr && entries[i] != nullptr; i++) {

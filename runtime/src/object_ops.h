@@ -28,6 +28,14 @@ typedef struct MalPropertyResolution {
 MalTable *mal_object_properties(MalObject *object);
 
 /**
+ * Tells an object that has only its table that a site looks up a name in it. Once enough of
+ * them did, its names move to a shape, where a site finds them without the table. An object
+ * gets to a table for how it was made: with more names than most, one with other attributes
+ * than usual or a name that was in the way. How it is read says whether it is a record.
+ */
+void mal_object_note_named_read(MalObject *object);
+
+/**
  * Return whether the object currently accepts creation of new own properties.
  */
 bool mal_object_is_extensible(const MalObject *object);

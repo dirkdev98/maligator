@@ -381,6 +381,24 @@ bool mal_object_add_private(MalObject *object, MalKey key, MalValue value) {
     return true;
 }
 
+/**
+ * Gives `table` the rows of `rows`, which this frees. The object keeps the address of its
+ * table for as long as it lives, and no handle to a row outlives the change.
+ */
+static void mal_object_replace_rows(MalTable *table, MalTable *rows) {
+    // RAW allocation cannot collect. Publish the complete rows at the same
+    // table address and invalidate handles before releasing their old storage.
+    u64 epoch = table->handle_epoch + 1;
+    MalTable previous = *table;
+    *table = *rows;
+    *rows = previous;
+    table->handle_epoch = epoch == 0 ? 1 : epoch;
+    // These are about the object and not about its rows.
+    table->named_reads = previous.named_reads;
+    table->name_moves = previous.name_moves;
+    mal_table_free(rows);
+}
+
 /** Move shaped fields before the overflow tail, preserving property order. */
 static void mal_object_dictionarize(MalObject *object) {
     if (object->shape->inline_count == 0) {
@@ -409,14 +427,7 @@ static void mal_object_dictionarize(MalObject *object) {
             MalPropertyDesc desc = mal_property_entry_desc(table, entry);
             mal_property_define(destination, key, &desc);
         }
-        // RAW allocation cannot collect. Publish the complete rows at the same
-        // table address and invalidate handles before releasing their old storage.
-        u64 epoch = table->handle_epoch + 1;
-        MalTable previous = *table;
-        *table = *destination;
-        *destination = previous;
-        table->handle_epoch = epoch == 0 ? 1 : epoch;
-        mal_table_free(destination);
+        mal_object_replace_rows(table, destination);
     }
     object->shape = mal_shape_dictionary_empty();
     object->overflow_private_only = false;
@@ -424,6 +435,79 @@ static void mal_object_dictionarize(MalObject *object) {
     // coallocated storage remains part of the managed object cell.
     mal_object_record_slot_dictionary_migration(object);
     mal_object_release_slots(object);
+}
+
+/** Moves the names of an object from its table to a shape. False when some can't be in one. */
+static bool mal_object_shape_names(MalObject *object, MalTable *table) {
+    // Protectors and native code look in the tables of these.
+    if ((object->header.type != MAL_HEAP_OBJECT && object->header.type != MAL_HEAP_FUNCTION_OBJECT) ||
+        object->is_arguments || object->watched_method_proto || object->primordial_locked) return false;
+    MalHeap *heap = mal_gc_current_heap();
+    MalShape *shape = mal_shape_root(heap);
+    MalValue values[MAL_SHAPE_MAX_INLINE_SLOTS];
+    MalTable *others = mal_table_new();
+    bool private_only = true;
+    MalTableIter iter;
+    mal_table_iter_init(&iter, table, MAL_TABLE_ITER_STORAGE);
+    MalKey key;
+    void *entry;
+    while (mal_table_iter_next(&iter, &key, &entry)) {
+        MalPropertyDesc desc = mal_property_entry_desc(table, entry);
+        if (key.kind != MAL_KEY_STRING) {
+            private_only = private_only && key.kind == MAL_KEY_SYMBOL &&
+                mal_symbol_is_private(mal_value_to_symbol(key.value));
+            mal_property_define(others, key, &desc);
+            continue;
+        }
+        const u32 slot = shape->inline_count;
+        const bool plain = (desc.flags & ~(MalPropertyFlags) MAL_DEFAULT_DATA_FLAGS) == 0;
+        if (plain && slot < MAL_SHAPE_MAX_INLINE_SLOTS) {
+            values[slot] = desc.value;
+            shape = mal_shape_replay_property(heap, shape, key, (u8) desc.flags);
+        } else {
+            shape = nullptr;
+        }
+        if (shape == nullptr) {
+            mal_table_free(others);
+            return false;
+        }
+    }
+    const u32 count = shape->inline_count;
+    mal_object_note_prototype_mutation(object);
+    if (count > 0) mal_object_grow_slots(object, 0, count);
+    bool concurrent = mal_heap_concurrent_objects_possible();
+    bool layout = concurrent && mal_heap_layout_begin(heap, &object->header);
+    MalValue *fields = (MalValue *) mal_object_fields(object);
+    for (u32 i = 0; i < count; i++) {
+        mal_gc_write_barrier(values[i]);
+        fields[i] = values[i];
+    }
+    object->shape = shape;
+    mal_object_replace_rows(table, others);
+    object->overflow_private_only = private_only;
+    mal_heap_layout_end(&object->header, layout);
+    mal_gc_remember_if_old(&object->header);
+    return true;
+}
+
+/** Sites that look up a name in a table before its names move to a shape, and one more per this many rows. */
+#define MAL_OBJECT_NAMED_READS 4
+#define MAL_OBJECT_ROWS_PER_NAMED_READ 16
+/** More names or another attribute can bring them back to the table, so this bounds the work. */
+#define MAL_OBJECT_NAME_MOVES 3
+
+void mal_object_note_named_read(MalObject *object) {
+    MalTable *table = mal_object_overflow(object);
+    if (!table->string_keys || table->named_reads == MAL_TABLE_KEEPS_NAMES) return;
+    const u32 reads = ++table->named_reads;
+    if (reads < MAL_OBJECT_NAMED_READS ||
+        reads * MAL_OBJECT_ROWS_PER_NAMED_READ < mal_table_size(table)) return;
+    table->named_reads = 0;
+    if (table->name_moves < MAL_OBJECT_NAME_MOVES && mal_object_shape_names(object, table)) {
+        table->name_moves++;
+    } else {
+        table->named_reads = MAL_TABLE_KEEPS_NAMES;
+    }
 }
 
 void mal_object_materialize_native_prototype(MalObject *object, MalKey key, MalValue prototype) {
@@ -512,7 +596,7 @@ MalTable *mal_object_properties(MalObject *object) {
         mal_arguments_materialize_elements((MalArgumentsObject *) object);
     // Callers insert rows directly, and process.env relies on its table owning every
     // string key so that no shape store bypasses coercion.
-    table->non_symbol_keys = true;
+    table->string_keys = true;
     return table;
 }
 
@@ -561,21 +645,11 @@ void mal_object_set_integrity_level(MalObject *object, bool clear_writable) {
     if (object->watched_method_proto && !changed_dense_elements) {
         mal_invalidate_watched_attributes();
     }
-    if (has_shape_properties && !mal_object_has_public_overflow(object)) {
-        // Shaped storage contains data properties only. Seal/freeze changes their
-        // attributes uniformly, so move to the canonical integrity variant without
-        // allocating a per-object dictionary or moving any values.
-        if (!noted_prototype_mutation &&
-            mal_object_note_prototype_mutation(object)) {
-        }
-        object->shape = mal_shape_set_integrity(object->shape, clear_writable);
-        return;
-    } else if (has_shape_properties) {
-        // The overflow tail follows the shaped fields in insertion order.
-        mal_object_dictionarize(object);
-    } else if (!noted_prototype_mutation &&
-               mal_object_note_prototype_mutation(object)) {
-    }
+    if (!noted_prototype_mutation) mal_object_note_prototype_mutation(object);
+    // Seal/freeze changes the attributes of shaped data uniformly, so move to the
+    // canonical integrity variant without moving any values.
+    if (has_shape_properties) object->shape = mal_shape_set_integrity(object->shape, clear_writable);
+    if (!has_overflow_properties) return;
 
     MalTableIter iter;
     mal_table_iter_init(&iter, mal_object_overflow(object), MAL_TABLE_ITER_STORAGE);
@@ -1004,7 +1078,7 @@ MalDefineOwnStatus mal_object_define_own(MalObject *object, MalKey key, const Ma
         && (mal_object_overflow(object) == nullptr
             || mal_table_size(mal_object_overflow(object)) < MAL_SHAPE_ORDINARY_SLOTS);
     // Integer keys precede every named field regardless of when they entered the table.
-    if (tail_property || (key.kind == MAL_KEY_INDEX && mal_object_is_arguments(object))) {
+    if (tail_property || key.kind == MAL_KEY_INDEX) {
         object->overflow_private_only = false;
     } else {
         mal_object_dictionarize(object);
@@ -1139,9 +1213,8 @@ static bool mal_object_remove_shaped(MalObject *object, u32 index) {
         mal_heap_layout_begin(mal_gc_current_heap(), &object->header);
     memmove(fields + index, fields + index + 1, sizeof(MalValue) * (count - 1 - index));
     fields[count - 1] = mal_value_new_undefined();
-    // An empty transition-root shape licenses empty-object initialization. A
-    // remaining public tail is a dictionary, even after its last field is deleted.
-    object->shape = next->inline_count == 0 && mal_object_has_public_overflow(object)
+    // Names in the table stay behind every name that the object gets later.
+    object->shape = next->inline_count == 0 && !mal_object_strings_shaped(object)
         ? mal_shape_dictionary_empty() : next;
     mal_heap_layout_end(&object->header, layout);
     return true;
@@ -1231,10 +1304,11 @@ bool mal_object_delete_own(MalObject *object, MalKey key) {
         if (mal_object_remove_shaped(object, (u32) shaped)) return true;
         mal_object_dictionarize(object);
     }
-    if (mal_object_overflow(object) != nullptr) {
-        return mal_table_delete(mal_object_overflow(object), key);
-    }
-    return true;
+    MalTable *table = mal_object_overflow(object);
+    if (table == nullptr) return true;
+    // Names that come and go would make a shape for each set of them.
+    if (key.kind == MAL_KEY_STRING) table->named_reads = MAL_TABLE_KEEPS_NAMES;
+    return mal_table_delete(table, key);
 }
 
 /**

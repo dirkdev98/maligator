@@ -17,8 +17,11 @@
 #define MAL_SHAPE_ORDINARY_SLOTS 64
 /** Constructor reservations may keep a wider class layout shaped, up to the u8 slot index. */
 #define MAL_SHAPE_MAX_INLINE_SLOTS 255
-/** Shapes per heap that deletion may create; churn beyond it falls back to dictionary mode. */
-#define MAL_SHAPE_REMOVAL_BUDGET 4096
+/**
+ * Shapes per heap that adding the names of an object again may create, after a deletion or
+ * for one that had them in a table; churn beyond it stays in dictionary mode.
+ */
+#define MAL_SHAPE_REPLAY_BUDGET 16384
 /**
  * Public symbols per heap that may key shape properties. The transition tree keeps
  * its keys alive, so a program minting a fresh symbol per object keeps the rest in
@@ -63,11 +66,27 @@ typedef struct MalShapeProp {
 
 static_assert(sizeof(MalShapeProp) <= 16, "MalShapeProp outgrew 16 bytes (one per shaped property)");
 
+/**
+ * The properties of a shape and of those that each added one to the shape before, which all
+ * see as many of them as they have. So an object that gets its names one by one doesn't leave
+ * a list and an index behind for each.
+ */
+typedef struct MalShapeProps {
+    /** Hashed positions of the keys, built by the first lookup in a wide shape. */
+    MalShapeFindIndex *index;
+    u16 count;
+    u16 capacity;
+    MalShapeProp rows[];
+} MalShapeProps;
+
 struct MalShape {
     MalHeapHeader header;
     u16 inline_count;
     /** Whether `Object.keys` made a list for this shape already, so the next one keeps it. */
     bool keys_listed;
+    /** Whether the `MalShapeProps` of `props` go when this shape does. */
+    bool owns_props;
+    /** The rows of a `MalShapeProps`; null for an empty shape. */
     MalShapeProp *props;
     MalShapeTransitionIndex *transition_index;
     MalShapeTransition *transitions;
@@ -75,8 +94,6 @@ struct MalShape {
     struct MalArrayObject *for_in_keys;
     /** The empty shape this one's transition tree grows from; null for the dictionary sentinel. */
     MalShape *tree_root;
-    /** Hashed positions of a wide shape's keys, built by its first lookup. */
-    MalShapeFindIndex *find_index;
     /** The exact prefix before an add transition, for removing its last property. */
     MalShape *append_parent;
 };
@@ -99,6 +116,13 @@ static inline MalShape *mal_shape_root(MalHeap *heap) {
 MalShape *mal_shape_dictionary_empty(void);
 
 #define MAL_SHAPE_FIND_INDEX_THRESHOLD 4
+
+static inline MalShapeProps *mal_shape_props(const MalShape *shape) {
+    return (MalShapeProps *) ((u8 *) shape->props - offsetof(MalShapeProps, rows));
+}
+
+/** Whether a lookup in `shape` finds an index that has all its keys, or needs none. */
+bool mal_shape_find_is_ready(const MalShape *shape);
 
 /** Multi-property shape lookup through the shape's own hashed key index. */
 i32 mal_shape_find_wide(
@@ -159,6 +183,12 @@ MalShape *mal_shape_add_property(MalShape *shape, MalKey key, u8 attrs);
  * once deletions have created the heap's budget of shapes.
  */
 MalShape *mal_shape_remove_property(MalHeap *heap, MalShape *shape, u32 index);
+
+/**
+ * The child for adding a property that an object has already, or null once this
+ * has created the heap's budget of shapes.
+ */
+MalShape *mal_shape_replay_property(MalHeap *heap, MalShape *shape, MalKey key, u8 attrs);
 
 /**
  * Whether the public symbol `symbol` may key a shape property: it already does, it is

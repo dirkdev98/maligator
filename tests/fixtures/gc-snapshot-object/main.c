@@ -119,6 +119,13 @@ int main(int argc, char **argv) {
     if (!mal_object_set(paused_owner, first, mal_value_from_object(replacement)) ||
         !mal_object_set(paused_owner, third, mal_value_from_object(new_property)) ||
         !mal_object_set(paused_owner, mal_key_index(0), mal_value_from_object(indexed))) return 5;
+    // Another set of attributes moves the fields to a table and frees their storage.
+    const MalPropertyDesc hidden = {
+        .flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE,
+        .value = mal_object_get_own(paused_owner, scalar_keys[1]).desc.value,
+        .getter = MAL_VALUE_UNDEFINED, .setter = MAL_VALUE_UNDEFINED,
+    };
+    if (mal_object_define_own(paused_owner, scalar_keys[1], &hidden) != MAL_DEFINE_OWN_APPLIED) return 5;
 
     pthread_mutex_lock(&gate_mutex);
     release_worker = true;

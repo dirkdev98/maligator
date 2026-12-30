@@ -235,8 +235,8 @@ typedef struct MalHeap {
     usize black_alloc_bytes;
     /** Heap-lifetime root of this isolate's hidden-class transition tree. */
     MalShape *shape_root;
-    /** Shapes that property deletion may still create; the tree never frees one. */
-    u32 shape_removal_budget;
+    /** Shapes that adding an object's names again may still create; the tree never frees one. */
+    u32 shape_replay_budget;
     /** Public symbols that may still become shape keys, which the tree then retains. */
     u32 shape_symbol_budget;
     /** Canonical metadata keys reused by every native function allocation. */

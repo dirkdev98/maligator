@@ -1054,6 +1054,8 @@ static void mal_intrinsic_define_optional_global(
 static void mal_intrinsics_init_global_this(MalVm *vm) {
     MalObject *global_this = mal_intrinsic_new_object(vm);
     vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS] = mal_value_from_object(global_this);
+    // Code looks up globals in this table, also that of other realms.
+    mal_object_properties(global_this)->named_reads = MAL_TABLE_KEEPS_NAMES;
 
     MalPropertyFlags flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE;
     mal_intrinsic_define_data(vm, global_this, "globalThis", vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS], flags);

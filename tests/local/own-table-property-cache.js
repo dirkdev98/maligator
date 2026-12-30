@@ -7,11 +7,15 @@ function check(name, condition) {
 }
 
 function dictionary(object) {
-	// An integer-index definition moves the existing shaped fields into the table.
 	Object.defineProperty(object, "0", {
 		value: 0,
 		configurable: true,
 	});
+	// A change of attributes moves the shaped fields into the table, and an object that lost
+	// a name from its table keeps the others there.
+	Object.defineProperty(object, "gone", { value: 0, configurable: true });
+	Object.defineProperty(object, "gone", { enumerable: true });
+	delete object.gone;
 	return object;
 }
 

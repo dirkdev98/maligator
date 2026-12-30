@@ -2796,8 +2796,7 @@ static inline bool mal_vm_try_has_private(
         *out = MAL_VALUE_TRUE;
     } else {
         const MalObject *object = mal_value_to_object(receiver);
-        if (!allow_index_build && object->shape->inline_count >= MAL_SHAPE_FIND_INDEX_THRESHOLD &&
-            object->shape->find_index == nullptr) return false;
+        if (!allow_index_build && !mal_shape_find_is_ready(object->shape)) return false;
         const MalKey name = {.kind = MAL_KEY_SYMBOL, .value = key};
         *out = mal_value_new_boolean(mal_object_get_own(object, name).present);
     }

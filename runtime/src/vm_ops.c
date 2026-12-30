@@ -5310,6 +5310,10 @@ static MalValue mal_vm_op_load_property_ic_keyed(
             return stub_value;
         }
         if (ic->megamorphic || key_value != ic->key) MAL_PERF_COUNT(ic_load_mega_misses);
+        if (key.kind == MAL_KEY_STRING && object->shape->inline_count == 0 &&
+            mal_object_overflow(object) != nullptr && mal_ic_key_is_stable_string(key_value)) {
+            mal_object_note_named_read(object);
+        }
         if (key.kind == MAL_KEY_STRING || mal_ic_key_is_shape_symbol(key_value)) {
             i32 idx = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_LOAD_IC);
             if (idx >= 0) {

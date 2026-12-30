@@ -35,6 +35,9 @@ typedef struct MalTableEntry {
     } payload;
 } MalTableEntry;
 
+/** `named_reads` of a table whose names never move to a shape. */
+#define MAL_TABLE_KEEPS_NAMES UINT8_MAX
+
 // Ordered entry indices survive growth. Compaction and property-storage merges
 // invalidate renumbered handles through handle_epoch.
 // The layout is shared with property-storage merges and validated inline probes.
@@ -49,11 +52,10 @@ struct MalTable {
     u32 iterator_pins;
     bool process_environment;
     /**
-     * Some row was ever inserted under a string or index key. It never clears, so a
-     * false value proves an object's overflow table holds symbols only and its shape
-     * still lists every string-keyed property.
+     * Some row was ever inserted under a string key. It never clears, so a false value
+     * proves that the shape of an object with this table lists every string-keyed property.
      */
-    bool non_symbol_keys : 1;
+    bool string_keys : 1;
     /** A numeric key was inserted since the last proven-empty numeric order. */
     bool index_keys : 1;
     /**
@@ -61,7 +63,11 @@ struct MalTable {
      * value lets a new public symbol join the object's shape without listing it before
      * an older symbol in own-keys order.
      */
-    bool public_symbol_keys;
+    bool public_symbol_keys : 1;
+    /** How often the names of the object moved from here to a shape. */
+    u8 name_moves : 2;
+    /** How many sites looked up a name of the object here, or `MAL_TABLE_KEEPS_NAMES`. */
+    u8 named_reads;
     /**
      * Every row still has the value that an object literal gave it, so compiled code that
      * knows the literal can take a constant for a read.

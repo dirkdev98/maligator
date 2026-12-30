@@ -307,8 +307,10 @@ MalTable *mal_table_new(void) {
     table->entry_capacity = 0;
     table->iterator_pins = 0;
     table->process_environment = false;
-    table->non_symbol_keys = false;
+    table->string_keys = false;
     table->public_symbol_keys = false;
+    table->name_moves = 0;
+    table->named_reads = 0;
     table->as_made = false;
     table->index_keys = false;
     table->slots = nullptr;
@@ -374,7 +376,7 @@ MalTable *mal_table_try_copy_enumerable_data(const MalTable *source) {
         .deleted_slots = source->deleted_slots,
         .entry_count = source->entry_count,
         .entry_capacity = source->entry_capacity,
-        .non_symbol_keys = source->non_symbol_keys,
+        .string_keys = source->string_keys,
         .public_symbol_keys = source->public_symbol_keys,
         .index_keys = source->index_keys,
     };
@@ -533,8 +535,9 @@ static void *mal_table_append_row(
         mal_table_invalidate_index_order(table);
         table->index_keys = true;
     }
-    if (key.kind != MAL_KEY_SYMBOL) table->non_symbol_keys = true;
-    else if (!mal_value_to_symbol(key.value)->is_private) table->public_symbol_keys = true;
+    if (key.kind == MAL_KEY_STRING) table->string_keys = true;
+    else if (key.kind == MAL_KEY_SYMBOL && !mal_value_to_symbol(key.value)->is_private)
+        table->public_symbol_keys = true;
     entry->payload.value = value;
 
     if (table->slot_capacity != 0) {

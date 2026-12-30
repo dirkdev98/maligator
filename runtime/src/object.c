@@ -776,7 +776,10 @@ static void mal_object_grow_slots_bracketed(MalObject *object, u32 old_count, u3
 }
 
 bool mal_object_public_overflow_may_hold(const MalObject *object, MalValue key) {
-    return mal_object_overflow(object)->non_symbol_keys || !mal_value_is_string(key);
+    const MalTable *overflow = mal_object_overflow(object);
+    // A site can hold the text of a numeric key, whose row is under the number.
+    return overflow->string_keys || !mal_value_is_string(key) ||
+        (overflow->index_keys && !mal_value_to_string(key)->array_index_impossible);
 }
 
 void mal_object_record_slot_dictionary_migration(MalObject *object) {

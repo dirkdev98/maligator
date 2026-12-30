@@ -255,23 +255,23 @@ static inline __attribute__((always_inline)) bool mal_object_has_public_overflow
 }
 
 /**
- * Whether no string-keyed own property lives in the overflow table. Symbols that
- * cannot join the shape, such as accessors and well-known symbols, go to the table,
- * but they must not push the string properties added after them out of the shape:
- * own-keys order lists all strings before any symbol, so the shape can keep growing
- * in front of a symbol-only table.
+ * Whether no string-keyed own property lives in the overflow table. Numeric keys and
+ * symbols that cannot join the shape, such as accessors and well-known symbols, go to
+ * the table, but they must not push the string properties added after them out of the
+ * shape: own-keys order lists all numeric keys before any string and all strings before
+ * any symbol, so the shape can keep growing beside such a table.
  */
 static inline bool mal_object_strings_shaped(const MalObject *object) {
     const MalTable *overflow = mal_object_overflow(object);
-    return overflow == nullptr || !overflow->non_symbol_keys;
+    return overflow == nullptr || !overflow->string_keys;
 }
 
 bool mal_object_public_overflow_may_hold(const MalObject *object, MalValue key);
 
 /**
  * Whether the overflow table may hold a public own property named `key`, which a
- * cache row proven against the shape alone cannot see. A symbol-only table never
- * holds a string key, so a symbol-keyed tag on a receiver keeps its string rows.
+ * cache row proven against the shape alone cannot see. A table without names never
+ * holds one, so a numeric or symbol key on a receiver keeps its string rows.
  * Site-cache hits inline this, so the key is only examined out of line.
  */
 static inline bool mal_object_overflow_may_hold(const MalObject *object, MalValue key) {

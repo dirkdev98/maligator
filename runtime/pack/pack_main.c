@@ -3194,9 +3194,15 @@ static __attribute__((noinline)) MalValue mal_poc_object_new_by_definition(
     }
     mal_gc_unroot(&span);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
-    const MalObject *made = mal_value_to_object(object);
+    MalObject *made = mal_value_to_object(object);
     MalTable *table = mal_object_overflow(made);
-    if (table != nullptr && made->shape->inline_count == 0) table->as_made = true;
+    if (table == nullptr) return object;
+    // Compiled code takes the numbers of an enum from the literal while its table says that
+    // they are still those, so its names stay with the numeric keys at first.
+    bool numbers = table->index_keys;
+    for (i32 index = 0; numbers && index < shaped; index++) numbers = mal_value_is_int32(values[index]);
+    if (numbers) (void) mal_object_properties(made);
+    if (made->shape->inline_count == 0) table->as_made = true;
     return object;
 }
 

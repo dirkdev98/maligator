@@ -2117,10 +2117,11 @@ static MalValue mal_builtin_object_has_own_string(MalVm *vm, const MalObject *ob
     // Shapes compare names by content and never store array indices. Only an
     // overflow lookup can need the indexed representation of a string key.
     if (mal_shape_find(object->shape, key, MAL_SHAPE_FIND_GET_OWN) >= 0) return MAL_VALUE_TRUE;
-    if (mal_object_strings_shaped(object)) return MAL_VALUE_FALSE;
+    const MalTable *overflow = mal_object_overflow(object);
+    if (overflow == nullptr || (!overflow->string_keys && !overflow->index_keys)) return MAL_VALUE_FALSE;
     if (!mal_value_to_string(name)->array_index_impossible && !mal_vm_to_property_query(vm, name, &key))
         return MAL_VALUE_UNDEFINED;
-    return mal_value_new_boolean(mal_table_lookup(mal_object_overflow(object), key).present);
+    return mal_value_new_boolean(mal_table_lookup(overflow, key).present);
 }
 
 static MalValue mal_builtin_object_has_own(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
