@@ -47,11 +47,25 @@ static bool mal_builtin_math_to_number(MalVm *vm, const MalValue *args, i32 arg_
         (void) new_target; \
         (void) callee; \
         f64 x; \
-        if (!mal_builtin_math_to_number(vm, args, arg_count, 0, &x)) { \
-            return mal_value_new_nan(); \
-        } \
+        if (!mal_builtin_math_to_number(vm, args, arg_count, 0, &x)) return mal_value_new_nan(); \
         return mal_ops_number_value(expression); \
-    }
+    } \
+    MAL_DEFINE_NATIVE_DIRECT( \
+        mal_builtin_math_direct_##name, mal_builtin_math_##name, 1, mal_ops_is_number(first))
+
+#define MAL_BUILTIN_MATH_BINARY(name, expression) \
+    static MalValue mal_builtin_math_##name(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) { \
+        (void) this_value; \
+        (void) new_target; \
+        (void) callee; \
+        f64 left, right; \
+        if (!mal_builtin_math_to_number(vm, args, arg_count, 0, &left) || \
+            !mal_builtin_math_to_number(vm, args, arg_count, 1, &right)) return mal_value_new_nan(); \
+        return mal_ops_number_value(expression); \
+    } \
+    MAL_DEFINE_NATIVE_DIRECT( \
+        mal_builtin_math_direct_##name, mal_builtin_math_##name, 2, \
+        mal_ops_is_number(first) && mal_ops_is_number(second))
 
 MAL_BUILTIN_MATH_UNARY(abs, fabs(x))
 MAL_BUILTIN_MATH_UNARY(floor, floor(x))
@@ -66,6 +80,8 @@ MalValue mal_builtin_math_trunc(MalVm *vm, MalValue this_value, const MalValue *
     if (!mal_builtin_math_to_number(vm, args, arg_count, 0, &x)) return mal_value_new_nan();
     return mal_ops_number_value(trunc(x));
 }
+MAL_DEFINE_NATIVE_DIRECT(
+    mal_builtin_math_direct_trunc, mal_builtin_math_trunc, 1, mal_ops_is_number(first))
 
 MAL_BUILTIN_MATH_UNARY(sqrt, sqrt(x))
 MAL_BUILTIN_MATH_UNARY(cbrt, cbrt(x))
@@ -89,98 +105,25 @@ MAL_BUILTIN_MATH_UNARY(atanh, atanh(x))
 MAL_BUILTIN_MATH_UNARY(log1p, log1p(x))
 MAL_BUILTIN_MATH_UNARY(expm1, expm1(x))
 MAL_BUILTIN_MATH_UNARY(fround, (f64) (float) x)
-
-#undef MAL_BUILTIN_MATH_UNARY
-
-static MalValue mal_builtin_math_round(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
-    MalValue callee
-);
-
-static MalValue mal_builtin_math_round_number(f64 x) {
-    return mal_ops_number_value(mal_number_round(x));
-}
-
-// Math.round: spec rounds halves toward +Infinity, but preserves -0 for
-// arguments in (-0.5, -0] and returns the argument unchanged for NaN, the
-// infinities, integers, and magnitudes so large that x + 0.5 would lose
-// precision (>= 2^52). floor(x + 0.5) is correct only for the remaining range.
-static MalValue mal_builtin_math_round(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
-    (void) this_value;
-    (void) new_target;
-    (void) callee;
-    f64 x;
-    if (!mal_builtin_math_to_number(vm, args, arg_count, 0, &x)) {
-        return mal_value_new_nan();
-    }
-
-    return mal_builtin_math_round_number(x);
-}
+MAL_BUILTIN_MATH_UNARY(round, mal_number_round(x))
+MAL_BUILTIN_MATH_UNARY(f16round, mal_builtin_math_f16round_number(x))
 
 f64 mal_builtin_math_clz32_number_slow(f64 x) {
     u32 value = mal_ops_number_to_uint32(x);
     return value == 0 ? 32 : __builtin_clz(value);
 }
 
-static MalValue mal_builtin_math_clz32(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
-    (void) this_value;
-    (void) new_target;
-    (void) callee;
-    f64 x;
-    if (!mal_builtin_math_to_number(vm, args, arg_count, 0, &x)) {
-        return mal_value_new_nan();
-    }
-    return mal_ops_number_value(mal_builtin_math_clz32_number(x));
-}
-
 f64 mal_builtin_math_imul_number_slow(f64 left, f64 right) {
     return (i32) (mal_ops_number_to_uint32(left) * mal_ops_number_to_uint32(right));
 }
 
-static MalValue mal_builtin_math_imul(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
-    (void) this_value;
-    (void) new_target;
-    (void) callee;
-    f64 left;
-    if (!mal_builtin_math_to_number(vm, args, arg_count, 0, &left)) {
-        return mal_value_new_nan();
-    }
-    f64 right;
-    if (!mal_builtin_math_to_number(vm, args, arg_count, 1, &right)) {
-        return mal_value_new_nan();
-    }
-    return mal_ops_number_value(mal_builtin_math_imul_number(left, right));
-}
+MAL_BUILTIN_MATH_UNARY(clz32, mal_builtin_math_clz32_number(x))
+MAL_BUILTIN_MATH_BINARY(imul, mal_builtin_math_imul_number(left, right))
+MAL_BUILTIN_MATH_BINARY(pow, mal_number_exponentiate(left, right))
+MAL_BUILTIN_MATH_BINARY(atan2, atan2(left, right))
 
-static MalValue mal_builtin_math_pow(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
-    (void) this_value;
-    (void) new_target;
-    (void) callee;
-    f64 base;
-    if (!mal_builtin_math_to_number(vm, args, arg_count, 0, &base)) {
-        return mal_value_new_nan();
-    }
-    f64 exponent;
-    if (!mal_builtin_math_to_number(vm, args, arg_count, 1, &exponent)) {
-        return mal_value_new_nan();
-    }
-    return mal_ops_number_value(mal_number_exponentiate(base, exponent));
-}
-
-static MalValue mal_builtin_math_atan2(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
-    (void) this_value;
-    (void) new_target;
-    (void) callee;
-    f64 y;
-    if (!mal_builtin_math_to_number(vm, args, arg_count, 0, &y)) {
-        return mal_value_new_nan();
-    }
-    f64 x;
-    if (!mal_builtin_math_to_number(vm, args, arg_count, 1, &x)) {
-        return mal_value_new_nan();
-    }
-    return mal_ops_number_value(atan2(y, x));
-}
+#undef MAL_BUILTIN_MATH_UNARY
+#undef MAL_BUILTIN_MATH_BINARY
 
 typedef struct {
     bool any_infinity;
@@ -313,17 +256,6 @@ const MalNativeFunctionCallback mal_builtin_math_binary_callbacks[MAL_MATH_BINAR
 
 f64 mal_builtin_math_f16round_number(f64 x) {
     return mal_float16_bits_to_f64(mal_float16_f64_to_bits(x));
-}
-
-static MalValue mal_builtin_math_f16round(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
-    (void) this_value;
-    (void) new_target;
-    (void) callee;
-    f64 x;
-    if (!mal_builtin_math_to_number(vm, args, arg_count, 0, &x)) {
-        return mal_value_new_nan();
-    }
-    return mal_ops_number_value(mal_builtin_math_f16round_number(x));
 }
 
 // Math.sumPrecise: exact (infinitely precise then single-rounded) summation of
@@ -736,45 +668,49 @@ f64 mal_builtin_math_random_number(void) {
     return (f64) ((x * 0x2545F4914F6CDD1DULL) >> 11) / (f64) (1ULL << 53);
 }
 
+#define MAL_MATH_FIXED_NUMERIC_MEMBER(X, name, arity) \
+    X(math_methods_##name, #name, arity, mal_builtin_math_##name, mal_builtin_math_direct_##name)
+
 #define MAL_MATH_METHODS(X) \
-    X(math_methods_abs, "abs", 1, mal_builtin_math_abs) \
-    X(math_methods_floor, "floor", 1, mal_builtin_math_floor) \
-    X(math_methods_ceil, "ceil", 1, mal_builtin_math_ceil) \
-    X(math_methods_round, "round", 1, mal_builtin_math_round) \
-    X(math_methods_trunc, "trunc", 1, mal_builtin_math_trunc) \
-    X(math_methods_sqrt, "sqrt", 1, mal_builtin_math_sqrt) \
-    X(math_methods_cbrt, "cbrt", 1, mal_builtin_math_cbrt) \
-    X(math_methods_sign, "sign", 1, mal_builtin_math_sign) \
-    X(math_methods_log, "log", 1, mal_builtin_math_log) \
-    X(math_methods_log2, "log2", 1, mal_builtin_math_log2) \
-    X(math_methods_log10, "log10", 1, mal_builtin_math_log10) \
-    X(math_methods_exp, "exp", 1, mal_builtin_math_exp) \
-    X(math_methods_sin, "sin", 1, mal_builtin_math_sin) \
-    X(math_methods_cos, "cos", 1, mal_builtin_math_cos) \
-    X(math_methods_tan, "tan", 1, mal_builtin_math_tan) \
-    X(math_methods_asin, "asin", 1, mal_builtin_math_asin) \
-    X(math_methods_acos, "acos", 1, mal_builtin_math_acos) \
-    X(math_methods_atan, "atan", 1, mal_builtin_math_atan) \
-    X(math_methods_sinh, "sinh", 1, mal_builtin_math_sinh) \
-    X(math_methods_cosh, "cosh", 1, mal_builtin_math_cosh) \
-    X(math_methods_tanh, "tanh", 1, mal_builtin_math_tanh) \
-    X(math_methods_asinh, "asinh", 1, mal_builtin_math_asinh) \
-    X(math_methods_acosh, "acosh", 1, mal_builtin_math_acosh) \
-    X(math_methods_atanh, "atanh", 1, mal_builtin_math_atanh) \
-    X(math_methods_log1p, "log1p", 1, mal_builtin_math_log1p) \
-    X(math_methods_expm1, "expm1", 1, mal_builtin_math_expm1) \
-    X(math_methods_fround, "fround", 1, mal_builtin_math_fround) \
-    X(math_methods_f16round, "f16round", 1, mal_builtin_math_f16round) \
-    X(math_methods_clz32, "clz32", 1, mal_builtin_math_clz32) \
-    X(math_methods_imul, "imul", 2, mal_builtin_math_imul) \
-    X(math_methods_atan2, "atan2", 2, mal_builtin_math_atan2) \
-    X(math_methods_pow, "pow", 2, mal_builtin_math_pow) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, abs, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, floor, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, ceil, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, round, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, trunc, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, sqrt, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, cbrt, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, sign, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, log, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, log2, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, log10, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, exp, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, sin, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, cos, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, tan, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, asin, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, acos, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, atan, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, sinh, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, cosh, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, tanh, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, asinh, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, acosh, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, atanh, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, log1p, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, expm1, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, fround, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, f16round, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, clz32, 1) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, imul, 2) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, atan2, 2) \
+    MAL_MATH_FIXED_NUMERIC_MEMBER(X, pow, 2) \
     X(math_methods_hypot, "hypot", 2, mal_builtin_math_hypot) \
     X(math_methods_min, "min", 2, mal_builtin_math_min) \
     X(math_methods_max, "max", 2, mal_builtin_math_max) \
     X(math_methods_sumPrecise, "sumPrecise", 1, mal_builtin_math_sum_precise)
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(math_methods, MAL_MATH_METHODS)
 #undef MAL_MATH_METHODS
+#undef MAL_MATH_FIXED_NUMERIC_MEMBER
 
 void mal_builtin_math_install(MalVm *vm) {
     // Seeded here so the generator is never usable in an unseeded state. A host
