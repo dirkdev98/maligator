@@ -427,7 +427,25 @@ export const Op = {
 	 * certain call.
 	 */
 	ClosureRead: 111,
+	/**
+	 * a: what the index of a loop starts with, b: the limit it counts up to, right before the
+	 * loop. Up to where the index can count before the loop has to poll: a word that is no
+	 * value of the language, and that code which guesses moves on after each poll. Only the
+	 * `CountsBelow` of that loop reads it.
+	 */
+	NextPoll: 112,
+	/**
+	 * a: the index of a loop, b: its limit, c: the `NextPoll`, or the limit when that is no
+	 * more than `POLLED_TURNS` away from the start. `index < limit`, as `Lt` gives it, for the
+	 * branch that leaves the loop. Code that guesses and has the index as an int32 only looks
+	 * at the limit when the index gets to the `NextPoll`, and polls there instead of at every
+	 * turn. `verifyCounts` has what a turn of such a loop can't do.
+	 */
+	CountsBelow: 113,
 } as const;
+
+/** The turns of a loop between two polls where a `NextPoll` counts them: some microseconds. */
+export const POLLED_TURNS = 1024;
 
 /** What a loop does with a field whose site its guard asks. */
 export const FieldAccess = {
@@ -523,7 +541,7 @@ export const BINARY_OPERATORS: Readonly<Record<string, OpCode>> = {
 };
 
 /** The highest operation code. */
-export const LAST_OP = Op.ClosureRead;
+export const LAST_OP = Op.CountsBelow;
 
 export const Suspension = {
 	await: 0,
@@ -952,6 +970,7 @@ export const TRAITS = (() => {
 		Op.Fields,
 		Op.SiteMethod,
 		Op.MethodHome,
+		Op.NextPoll,
 	])
 		traits[op] = Trait.value;
 	for (const op of [
@@ -1255,6 +1274,8 @@ export const OPERAND_SHAPE = (() => {
 	shape[Op.UnitElement] = A | B | C;
 	shape[Op.LengthRead] = shape[Op.AccessorRead] = A | C;
 	shape[Op.PropertyKey] = A | B;
+	shape[Op.NextPoll] = A | B;
+	shape[Op.CountsBelow] = A | B | C;
 	shape[Op.SetElement] = shape[Op.SetElementSloppy] = A | B | C;
 	shape[Op.CallValue] = A | LIST;
 	shape[Op.CallMethod] = shape[Op.AccessorCall] = A | LIST;
@@ -2043,7 +2064,8 @@ export const CENSUS_CLASSES = (() => {
 			op === Op.BitNot ||
 			op === Op.ToNumber ||
 			op === Op.ToString ||
-			op === Op.PropertyKey
+			op === Op.PropertyKey ||
+			op === Op.CountsBelow
 		)
 			join(op, FamilyFlag.conversions);
 		if (mayThrow(op)) join(op, FamilyFlag.throws);

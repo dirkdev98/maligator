@@ -13,6 +13,7 @@ import {
 	isConstant,
 	definesValue,
 	FamilyFlag,
+	forEachValueOperand,
 	GlobalRead,
 	guardedPrefix,
 	isTerminator,
@@ -22,6 +23,7 @@ import {
 	outputRegionWords,
 	OPERAND_SHAPE,
 	OperandColumn,
+	POLLED_TURNS,
 	READ_CONTEXT,
 	successors,
 	Suspension,
@@ -30,6 +32,7 @@ import {
 import type { FamilyIr } from "./ir.ts";
 import { RUNTIME, takesOperands } from "./runtime-operations.ts";
 import { Scratch } from "./scratch.ts";
+import { numberAt, turnOf, waysInto } from "./turns.ts";
 import { ANY, TYPEOF_ANSWERS } from "./value-types.ts";
 import { dataViewMethod } from "./views.ts";
 
@@ -94,6 +97,7 @@ export function verifySsa(ir: FamilyIr): DominatorTree | undefined {
 	verifyOperations(ir, phiCount, tree, census);
 	if (census[FamilyFlag.handlers] !== 0) verifyExceptions(ir, phiCount);
 	if (ir.op[0] === Op.Resuming) verifyRestores(ir);
+	if (census[FamilyFlag.loop] !== 0) verifyCounts(ir);
 	verifyCensus(ir, census);
 	return tree;
 }
@@ -133,6 +137,86 @@ function verifyRestores(ir: FamilyIr): void {
 			pending.push([from, whole]);
 		}
 	}
+}
+
+/**
+ * The loops that only poll where their index gets to a `NextPoll`. A collection or the end of
+ * a worker waits for that, so it has to come after a number of turns that all take a short
+ * time: the index goes up on every way back, and code with guesses gets to no operation in
+ * between that calls a function or allocates when its operands are Numbers. The lowering
+ * looks at what they are.
+ */
+function verifyCounts(ir: FamilyIr): void {
+	const { op, blocks, blockStart } = ir;
+	if (!op.includes(Op.NextPoll) && !op.includes(Op.CountsBelow)) return;
+	const homes = new Int32Array(ir.length);
+	const ways = waysInto(ir);
+	for (let block = 0; block < blocks; block++)
+		homes.fill(block, blockStart[block], blockStart[block + 1]);
+	const read = new Set<number>();
+	for (let index = 0; index < ir.length; index++) {
+		forEachValueOperand(ir, index, (value, slot) => {
+			if (op[value] !== Op.NextPoll) return;
+			if (op[index] !== Op.CountsBelow || slot !== "c" || read.has(value))
+				failure(ir, `v${index}: reads v${value}, which is for another loop to count to`);
+			read.add(value);
+		});
+		if (op[index] !== Op.CountsBelow) continue;
+		const broken = brokenCount(ir, index, homes, ways);
+		if (broken !== undefined) failure(ir, `v${index}: ${broken}`);
+	}
+}
+
+/** What is wrong with the loop of a `CountsBelow`, if anything. */
+function brokenCount(
+	ir: FamilyIr,
+	test: number,
+	homes: Int32Array,
+	ways: ReadonlyArray<ReadonlyArray<number>>,
+): string | undefined {
+	const { op, a, b, c, blockStart } = ir;
+	const [index, limit, next] = [a[test]!, b[test]!, c[test]!];
+	const header = homes[test]!;
+	if (op[test + 1] !== Op.Branch || a[test + 1] !== test)
+		return "a count without the branch that leaves the loop";
+	if (op[index] !== Op.Phi || homes[index] !== header)
+		return `v${index} is no index of the loop`;
+	for (let at = blockStart[header]!; at < test; at++)
+		if (op[at] !== Op.Phi && op[at] !== Op.Number && op[at] !== Op.LengthRead)
+			return `v${at} comes between the start of a turn and the poll`;
+
+	let entering = -1;
+	let start = -1;
+	for (const from of ways[header]!) {
+		const passed =
+			ir.operands[b[blockStart[from + 1]! - 1]! + index - blockStart[header]!]!;
+		if (from < header) {
+			if (entering >= 0) return "a count that can begin in several places";
+			[entering, start] = [from, passed];
+			continue;
+		}
+		const step = a[passed] === index ? b[passed]! : a[passed]!;
+		if (op[passed] !== Op.Add || (a[passed] !== index && b[passed] !== index))
+			return `v${passed} isn't past v${index}`;
+		if (!(numberAt(ir, step) >= 1)) return `v${passed} isn't past v${index}`;
+	}
+
+	if (next !== limit) {
+		const until = b[next]!;
+		const isRead = op[limit] === Op.LengthRead && homes[limit] === header;
+		const isLimit =
+			until === (isRead ? c[limit] : limit) ||
+			(op[until] === Op.Number && op[limit] === Op.Number && a[until] === a[limit]);
+		if (op[next] !== Op.NextPoll || homes[next] !== entering || !isLimit)
+			return `v${next} is no place to poll before v${limit}`;
+		if (a[next] !== start) return `v${next} starts from another index`;
+	} else if (!(numberAt(ir, limit) - numberAt(ir, start) <= POLLED_TURNS))
+		return "more turns than it can do without a poll";
+
+	const { blocks, slow } = turnOf(ir, header, ways);
+	if (blocks.has(c[test + 1]!)) return "a loop that goes on past its limit";
+	if (slow !== undefined) return `v${slow} is in a loop that counts`;
+	return undefined;
 }
 
 const FAMILY_FLAGS = Object.entries(FamilyFlag);

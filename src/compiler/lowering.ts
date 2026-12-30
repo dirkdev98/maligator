@@ -159,6 +159,7 @@ import type { BuiltinName } from "./builtins.ts";
 import { dominates } from "./dominators.ts";
 import {
 	effectsOf,
+	isBrief,
 	mayCollect,
 	mayReenter,
 	OBSERVABLE,
@@ -213,6 +214,7 @@ import {
 	Op,
 	outputRegionWords,
 	OP_NAMES,
+	POLLED_TURNS,
 	furtherFields,
 	returnedFields,
 	SIGNATURE_REGISTERS,
@@ -317,7 +319,9 @@ import type { DataViewAccess } from "./views.ts";
  * waits for the next entry. Loop headers poll the same limit, and so does the return
  * of a family that calls another. The runtime polls after the calls it makes for an
  * operation, such as a getter's, so between two safepoints runs at most one path
- * through one body, however deep the recursion it unwinds.
+ * through one body, however deep the recursion it unwinds. Only a loop with a
+ * `CountsBelow` can do up to `POLLED_TURNS` turns in between, none of which calls code or
+ * makes garbage.
  *
  * Values inferred to be Numbers live unboxed in double registers; every other value
  * keeps the runtime's NaN-boxed word. Registers come from linear scan, with each
@@ -470,6 +474,7 @@ const BINARY_CODES: Readonly<Record<number, number>> = {
 	[Op.Ne]: BinaryCode.ne,
 	[Op.StrictEq]: BinaryCode.strictEq,
 	[Op.StrictNe]: BinaryCode.strictNe,
+	[Op.CountsBelow]: BinaryCode.lt,
 };
 
 /** The answers of `typeof` that go with one value class. */
@@ -489,6 +494,7 @@ const RELATIONS: Readonly<Record<number, DoubleRelation>> = {
 	[Op.Ne]: "ne",
 	[Op.StrictEq]: "eq",
 	[Op.StrictNe]: "ne",
+	[Op.CountsBelow]: "lt",
 };
 
 /** The relation of integers that holds exactly when the key's does not. */
@@ -725,6 +731,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			const user = ir.op[users[use]!]!;
 			if (
 				isBinary(user) ||
+				user === Op.CountsBelow ||
 				user === Op.Neg ||
 				user === Op.BitNot ||
 				user === Op.ToNumber ||
@@ -750,7 +757,8 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 				op === Op.Resuming ||
 				op === Op.TypeofIs ||
 				op === Op.IsView ||
-				op === Op.IsCursor) &&
+				op === Op.IsCursor ||
+				op === Op.CountsBelow) &&
 			reads === 1 &&
 			ir.op[index + 1] === Op.Branch &&
 			ir.a[index + 1] === index
@@ -965,6 +973,7 @@ for (const op of [
 	Op.SiteMethod,
 	Op.MethodHome,
 	Op.ModuleInitialize,
+	Op.NextPoll,
 ])
 	CALLS_NOTHING[op] = 1;
 
@@ -1087,7 +1096,9 @@ function planVersions(
 	const doublesRep = alloc.uint8(count);
 	for (let value = 0; value < count; value++) {
 		doublesRep[value] =
-			bitGuesses?.[value] === 1 ? INT32 : unboxedRep(ir, body, types, value);
+			bitGuesses?.[value] === 1 || ir.op[value] === Op.NextPoll
+				? INT32
+				: unboxedRep(ir, body, types, value);
 		const integer = integers[value];
 		firstRep[value] =
 			integer === Integer.none
@@ -1230,7 +1241,8 @@ function planVersions(
 		const rep = alloc.uint8(count);
 		const guessed = alloc.uint8(count);
 		for (let value = 0; value < count; value++) {
-			rep[value] = unboxedRep(ir, body, genericTypes, value);
+			rep[value] =
+				ir.op[value] === Op.NextPoll ? INT32 : unboxedRep(ir, body, genericTypes, value);
 			// What a guard found of an array may have ended by what ran without guesses.
 			if (
 				integers[value] !== Integer.none ||
@@ -1402,6 +1414,7 @@ function callClassAt(
 		case Op.Mul:
 		case Op.Div:
 		case Op.Lt:
+		case Op.CountsBelow:
 		case Op.Le:
 		case Op.Gt:
 		case Op.Ge:
@@ -1680,8 +1693,8 @@ function planFunction(
 	const savedGeneral = [target.roles.VM, ...versions.savedGeneral];
 	const savedDouble = versions.savedDouble;
 	// A loop that calls nothing never reaches a function entry, so each loop header
-	// polls the entry limit too. In reverse postorder, an edge that does not go
-	// forward enters a loop header.
+	// polls the entry limit too, or the code of its `CountsBelow` does once per so many
+	// turns. In reverse postorder, an edge that does not go forward enters a loop header.
 	const loopHeader = scratch.uint8(ir.blocks);
 	for (let block = 0; block < ir.blocks; block++) {
 		const last = ir.blockStart[block + 1]! - 1;
@@ -1949,6 +1962,8 @@ function encode<Relocation>(
 	let following = -1;
 	/** Where the loops of the current version have their poll and test, by header. */
 	let rotated: Uint8Array | undefined;
+	/** The loops of the current version that only poll at a `NextPoll`, by header. */
+	let counted: Uint8Array | undefined;
 	let deferred: Array<() => void> = [];
 	const exits: Array<ExitRequest> = [];
 	/** Where an exception pending after the current block's helper calls goes. */
@@ -2731,10 +2746,18 @@ function encode<Relocation>(
 		// A constant takes no code where it is.
 		let test = index + 1;
 		while (ir.op[test] === Op.Number) test++;
-		if (body.fused[test] !== 1 || !isComparison(ir.op[test]!)) return undefined;
+		const compares = isComparison(ir.op[test]!) || ir.op[test] === Op.CountsBelow;
+		if (body.fused[test] !== 1 || !compares) return undefined;
 		const [a, b] = [ir.a[test]!, ir.b[test]!];
 		const other = a === index ? b : b === index ? a : -1;
 		return other >= 0 && isInt32(other) ? { test, other } : undefined;
+	};
+
+	/** Whether a length is only the limit of a count, which asks the guard's when it needs it. */
+	const isOnlyLimit = (index: number): boolean => {
+		const { userStart, users } = analysis.uses;
+		const test = users[userStart[index]!]!;
+		return userStart[index + 1]! - userStart[index]! === 1 && countsToPoll(test);
 	};
 
 	/** Branches on an already proved length in place of the branch on its comparison. */
@@ -3381,6 +3404,14 @@ function encode<Relocation>(
 	 * Numbers compare inline; boxed operands try int32, then Numbers, then the helper.
 	 */
 	const emitComparison = (index: number, targets?: BranchTargets, branch = -1) => {
+		if (
+			targets !== undefined &&
+			countsToPoll(index) &&
+			ir.op[ir.c[index]!] === Op.NextPoll
+		) {
+			branchOnCount(index, targets);
+			return;
+		}
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
 		const b = ir.b[index]!;
@@ -5271,6 +5302,118 @@ function encode<Relocation>(
 		});
 	};
 
+	/** The limit of a `CountsBelow`, which for a length is what the guard found. */
+	const limitOfCount = (test: number): number => {
+		const limit = ir.b[test]!;
+		const isRead = ir.op[limit] === Op.LengthRead;
+		return isRead && analysis.blockOf[limit] === analysis.blockOf[test]
+			? ir.c[limit]!
+			: limit;
+	};
+	/** Whether a value has the low half of a register for its int32. */
+	const countsAsInt32 = (value: number) => isInt32(value) && current.wrapped[value] !== 1;
+	/** Whether the current version only asks for the limit of a `CountsBelow` where it polls. */
+	const countsToPoll = (test: number): boolean =>
+		ir.op[test] === Op.CountsBelow && counted?.[analysis.blockOf[test]!] === 1;
+	/** Moves a `NextPoll` to `POLLED_TURNS` past `from`, or to `limit` when that is less. */
+	const moveNextPoll = (next: number, from: number, limit: number) => {
+		const to = defGeneral(next);
+		const start = literalInt32(from);
+		const end = literalInt32(limit);
+		if (start !== undefined && end !== undefined)
+			asm.constant32(to, Math.min(start + POLLED_TURNS, end));
+		else {
+			// Past an int32, the sum is still above any limit.
+			asm.add64Immediate(T0, readWide(from, T0), POLLED_TURNS);
+			const last = readWide(limit, T1);
+			asm.select64(to, "lt", 64, T0, last, T0, last);
+		}
+		commitGeneral(next, to);
+	};
+	/**
+	 * The same for a `limit` that can be any other Number. When `from` isn't below it, that is
+	 * no more than `from` unless both the limit is NaN and `from` is negative.
+	 */
+	const moveNextPollBelow = (next: number, from: number, limit: number) => {
+		const start = literalInt32(from);
+		if (start !== undefined)
+			asm.constantDouble(D0, Math.min(start + POLLED_TURNS, INT32_MAX));
+		else {
+			asm.int32ToDouble(D0, readInt(from, T0));
+			asm.constantDouble(D1, POLLED_TURNS);
+			asm.addDouble(D0, D0, D1);
+			asm.constantDouble(D1, INT32_MAX);
+			asm.minDouble(D0, D0, D1);
+		}
+		asm.minDouble(D0, D0, readDouble(limit, D2));
+		asm.round("ceil", D0, D0);
+		const to = defGeneral(next);
+		asm.truncateToInt32(to, D0);
+		commitGeneral(next, to);
+	};
+	const emitNextPoll = (index: number) => {
+		const [from, limit] = [ir.a[index]!, ir.b[index]!];
+		const test = analysis.uses.users[analysis.uses.userStart[index]!]!;
+		const counts = countsToPoll(test) && countsAsInt32(from);
+		if (counts && countsAsInt32(limit)) {
+			moveNextPoll(index, from, limit);
+			return;
+		}
+		if (counts && (literalInt32(from) ?? -1) >= 0) {
+			moveNextPollBelow(index, from, limit);
+			return;
+		}
+		// The loop looks at the limit before its first turn. One that polls at every turn has no
+		// use for this, but another version that it rejoins has.
+		const to = defGeneral(index);
+		asm.constant32(to, -(2 ** 31));
+		commitGeneral(index, to);
+		if (!counts) return;
+		const none = asm.label();
+		asm.int32ToDouble(D0, readInt(from, T0));
+		const last = readDouble(limit, D1);
+		asm.branchDouble({ relation: "lt", negated: true }, D0, last, none);
+		moveNextPollBelow(index, from, limit);
+		asm.bind(none);
+	};
+	/** Where the current version goes from each `CountsBelow` when its loop has to poll or ends. */
+	let duePolls = new Map<number, Label>();
+	/** Branches on a `CountsBelow` whose loop polls where the count gets to the `NextPoll`. */
+	const branchOnCount = (test: number, targets: BranchTargets) => {
+		const [count, next] = [ir.a[test]!, ir.c[test]!];
+		const known = duePolls.get(test);
+		const due = known ?? asm.label();
+		const frame = intFrameOperand(next, INT32);
+		const from = readInt(count, T0);
+		decide({ ...targets, falsy: due }, (holds, to) => {
+			const relation = holds ? "lt" : "ge";
+			if (frame !== undefined) asm.branchFrame!(relation, 32, from, frame, to);
+			else asm.branch32(relation, from, readInt(next, T1), to);
+		});
+		if (known !== undefined) return;
+		duePolls.set(test, due);
+		later(() => {
+			asm.bind(due);
+			const limit = limitOfCount(test);
+			const from = readInt(count, T0);
+			const immediate = int32Immediate(limit, Op.Lt);
+			const isInt = countsAsInt32(limit);
+			if (immediate !== undefined)
+				asm.branch32Immediate("ge", from, immediate, targets.falsy);
+			else if (isInt) asm.branch32("ge", from, readInt(limit, T1), targets.falsy);
+			else {
+				asm.int32ToDouble(D0, from);
+				const last = readDouble(limit, D1);
+				asm.branchDouble({ relation: "lt", negated: true }, D0, last, targets.falsy);
+			}
+			poll(analysis.blockOf[test]!);
+			if (isInt) moveNextPoll(next, count, limit);
+			else moveNextPollBelow(next, count, limit);
+			// The turn begins whatever that gave, so a count can't stay where it is.
+			asm.jump(targets.truthy);
+		});
+	};
+
 	/**
 	 * Emits `version`, entered at the top or through the exits that target it. With
 	 * `region`, only its blocks: a branch or jump to any other block rejoins the first
@@ -5278,6 +5421,7 @@ function encode<Relocation>(
 	 */
 	let firstLabels: Array<number> = [];
 	let firstRotated: Uint8Array | undefined;
+	let firstCounted: Uint8Array | undefined;
 	/** Whether `version` never gets to a block, so that it has no code for it. */
 	const isSkipped = (version: Plan, block: number) =>
 		version.guesses && body.unguessed !== undefined && body.unguessed[block] !== 0;
@@ -5293,8 +5437,9 @@ function encode<Relocation>(
 	/**
 	 * Marks the headers of the loops whose turns end with a copy of the header's poll and
 	 * test, so that a turn takes one jump instead of two. That is for one that only compares
-	 * Numbers, with one way back to it. The header itself then has no poll, which the code of
-	 * another version that goes back to it makes up for.
+	 * Numbers, with one way back to it. The header itself then has no poll, and neither has one
+	 * that counts to the next, which the code of another version that goes back to it makes
+	 * up for.
 	 */
 	const rotatedLoops = (version: Plan, region?: Uint8Array): Uint8Array | undefined => {
 		if (analysis.loops === undefined) return undefined;
@@ -5303,7 +5448,8 @@ function encode<Relocation>(
 		for (let header = 0; header < ir.blocks; header++) {
 			if (loopHeader[header] !== 1 || isSkipped(version, header)) continue;
 			if (region !== undefined && region[header] !== 1) {
-				if (firstRotated?.[header] === Rotated.here) found[header] = Rotated.elsewhere;
+				if (firstRotated?.[header] === Rotated.here || firstCounted?.[header] === 1)
+					found[header] = Rotated.elsewhere;
 				continue;
 			}
 			let back = 0;
@@ -5320,13 +5466,42 @@ function encode<Relocation>(
 		}
 		return found;
 	};
+	/**
+	 * Marks the headers of the loops that poll where their count gets to a `NextPoll`, or never
+	 * for so few turns. The kinds of the values say whether a turn does no more than it may.
+	 */
+	const countedLoops = (version: Plan, region?: Uint8Array): Uint8Array | undefined => {
+		const innermost = analysis.loops?.innermost;
+		if (innermost === undefined || !version.guesses || !ir.op.includes(Op.CountsBelow))
+			return undefined;
+		const found = scratch.uint8(ir.blocks);
+		for (let block = 0; block < ir.blocks; block++) {
+			if (isSkipped(version, block)) continue;
+			const end = ir.blockStart[block + 1]!;
+			const test = end - 2;
+			// The loop needs the branch to be on the comparison itself.
+			if (ir.op[test] === Op.CountsBelow && ir.a[end - 1] === test)
+				found[block] =
+					body.fused[test] === 1 &&
+					(region === undefined || region[block] === 1) &&
+					countsAsInt32(ir.a[test]!) &&
+					kindsAt(analysis, version.types, limitOfCount(test), test) === Type.number
+						? 1
+						: 0;
+			const header = innermost[block]! - 1;
+			if (header < 0 || found[header] === 0) continue;
+			for (let index = ir.blockStart[block]!; index < end; index++)
+				if (!isBrief(ir, index, (value) => version.types[value]!)) found[header] = 0;
+		}
+		return found;
+	};
 	const onlyComparesNumbers = (block: number): boolean => {
 		const last = ir.blockStart[block + 1]! - 1;
 		const test = last - 1;
 		if (ir.op[last] !== Op.Branch || ir.a[last] !== test || body.fused[test] !== 1)
 			return false;
-		if (!isComparison(ir.op[test]!) || !isNumber(ir.a[test]!) || !isNumber(ir.b[test]!))
-			return false;
+		if (!isComparison(ir.op[test]!) && ir.op[test] !== Op.CountsBelow) return false;
+		if (!isNumber(ir.a[test]!) || !isNumber(ir.b[test]!)) return false;
 		for (let index = ir.blockStart[block]!; index < test; index++) {
 			const op = ir.op[index]!;
 			if (
@@ -5361,7 +5536,12 @@ function encode<Relocation>(
 			);
 		if (region !== undefined) rejoin(version, region);
 		rotated = rotatedLoops(version, region);
-		if (region === undefined) firstRotated = rotated;
+		counted = countedLoops(version, region);
+		duePolls = new Map();
+		if (region === undefined) {
+			firstRotated = rotated;
+			firstCounted = counted;
+		}
 		const elsewhere = placeJumps(region);
 		openedIn.clear();
 		const entries = exits
@@ -5415,7 +5595,12 @@ function encode<Relocation>(
 			if (opened !== undefined) opened.at = asm.offset;
 			const last = ir.blockStart[block + 1]! - 1;
 			handler = ir.op[last] === Op.Check ? blockLabels[ir.c[last]!]! : exceptionExit;
-			if (loopHeader[block] === 1 && rotated?.[block] !== Rotated.here) poll(block);
+			if (
+				loopHeader[block] === 1 &&
+				rotated?.[block] !== Rotated.here &&
+				counted?.[block] !== 1
+			)
+				poll(block);
 			forget();
 			emitOperations(block);
 		}
@@ -8034,6 +8219,7 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.Lt:
+			case Op.CountsBelow:
 			case Op.Le:
 			case Op.Gt:
 			case Op.Ge:
@@ -8053,6 +8239,9 @@ function encode<Relocation>(
 				return;
 			case Op.Int32Of:
 				emitInt32Of(index);
+				return;
+			case Op.NextPoll:
+				emitNextPoll(index);
 				return;
 			case Op.GuessNumber:
 				emitGuessNumber(index);
@@ -8965,6 +9154,7 @@ function encode<Relocation>(
 				if (op === Op.LengthRead && current.guesses) {
 					// The guard found the intrinsic getter, and nothing ran since that changes it.
 					const found = ir.c[index]!;
+					if (isOnlyLimit(index)) return;
 					if (current.rep[found] === INT32) {
 						const compared = comparisonOfLength(index);
 						if (compared !== undefined) {
@@ -9501,7 +9691,7 @@ function encode<Relocation>(
 					guardLoop(a);
 				jumpMoves(index);
 				if (a <= block && rotated !== undefined && rotated[a] !== 0) {
-					poll(a);
+					if (counted?.[a] !== 1) poll(a);
 					if (rotated[a] === Rotated.here) {
 						testAgain(a);
 						return;

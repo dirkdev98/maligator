@@ -55,3 +55,16 @@ export function blocksWithoutGuesses(
 		ir.op[test] === Op.IsEmpty ? ir.b[test] === 1 : ir.c[test] === CalleeTest.found,
 	);
 }
+
+/**
+ * Where the branch that ends a block goes for another answer than the one a guard found, or
+ * -1. Code with guesses never goes there if that is the only way to it.
+ */
+export function declinedWay(ir: FamilyIr, block: number): number {
+	const last = ir.blockStart[block + 1]! - 1;
+	if (ir.op[last] !== Op.Branch) return -1;
+	const test = ir.a[last]!;
+	if (ir.op[test] === Op.IsCallee)
+		return ir.c[test] === CalleeTest.found ? ir.c[last]! : -1;
+	return ir.op[test] === Op.IsEmpty && ir.b[test] === 1 ? ir.b[last]! : -1;
+}

@@ -59,6 +59,7 @@ describe("worker isolates", () => {
 				'spin: ["terminated",1,true,true]',
 				'counted-spin: ["terminated",1,true,true]',
 				'element-spin: ["terminated",1,true,true]',
+				'quiet-spin: ["terminated",1,true,true]',
 				'exception-spin: ["terminated",1,true,true]',
 				'exit: ["completed",7,[]]',
 				'startup: ["startup boom","error",1]',

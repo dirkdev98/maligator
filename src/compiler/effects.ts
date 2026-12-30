@@ -12,7 +12,7 @@ import {
 	UNKNOWN,
 } from "./runtime-operations.ts";
 import type { HelperRole } from "./runtime-operations.ts";
-import { ANY, Type } from "./value-types.ts";
+import { ANY, PRIMITIVE, Type } from "./value-types.ts";
 
 /** The effects a program can observe. Without them an unread operation need not run. */
 export const OBSERVABLE = Effect.throws | Effect.writes | Effect.reenters;
@@ -58,6 +58,8 @@ const OPERATIONS = (() => {
 		// The code of a function is no state either.
 		Op.IsCallee,
 		Op.Resuming,
+		// The loop moves it on, but that only decides when it polls.
+		Op.NextPoll,
 	])
 		effects[op] = NONE;
 	for (const op of [
@@ -133,6 +135,7 @@ const OPERATIONS = (() => {
 	for (const op of [Op.Jump, Op.Branch, Op.Check, Op.Throw]) effects[op] = OBSERVABLE;
 	const binary = HELPER_ROWS.get("binary")!;
 	for (let op = Op.Add; op <= Op.Ne; op++) effects[op] = binary.effects | CONVERTS;
+	effects[Op.CountsBelow] = binary.effects;
 	for (const op of [Op.Neg, Op.BitNot, Op.ToNumber, Op.ToString])
 		effects[op] = effects[op]! | CONVERTS;
 	for (let op = Op.Add; op <= Op.StrictNe; op++) effects[op] = effects[op]! | PURE;
@@ -205,6 +208,7 @@ const OPERATIONS = (() => {
 				Op.ShiftRightUnsigned,
 				Op.ViewLength,
 				Op.FieldSlot,
+				Op.NextPoll,
 			],
 		],
 		[
@@ -229,6 +233,7 @@ const OPERATIONS = (() => {
 				Op.TypeofIs,
 				Op.IsView,
 				Op.IsCursor,
+				Op.CountsBelow,
 			],
 		],
 		[Type.undefined, [Op.Undefined, Op.ModuleInitialize, Op.ModuleAssign]],
@@ -382,6 +387,66 @@ export function effectsOf(
 	// A constant of the same module is initialized before any code reads it.
 	if (op === Op.ConstantRead && ir.constantRefs[a]!.specifier === null) return NONE;
 	return effects;
+}
+
+/** The operations that `isBrief` holds for whatever their operands are. */
+const BRIEF: ReadonlySet<number> = new Set([
+	Op.Phi,
+	Op.Jump,
+	Op.Branch,
+	Op.Check,
+	// The text of a literal is made once.
+	Op.String,
+	// These leave for the code without guesses unless they find what a guard did.
+	Op.IsCallee,
+	Op.MethodRead,
+	Op.ViewRead,
+	Op.ViewWrite,
+	Op.PresentRead,
+	Op.LengthRead,
+	Op.AccessorRead,
+	Op.AccessorCall,
+	Op.Fields,
+	Op.FieldRead,
+	Op.FieldWrite,
+]);
+
+/**
+ * Whether an operation neither runs code of the program, nor makes garbage, nor takes longer
+ * for larger operands, given their kinds in code that guesses. Such code can do many of them
+ * before it polls.
+ */
+export function isBrief(
+	ir: FamilyIr,
+	index: number,
+	kindsOf: (value: number) => number,
+): boolean {
+	const op = ir.op[index]!;
+	if (BRIEF.has(op)) return true;
+	if (op === Op.PropertyKey) return kindsOf(ir.b[index]!) === Type.number;
+	if (op === Op.StrictEq || op === Op.StrictNe) {
+		const [left, right] = [ir.a[index]!, ir.b[index]!];
+		// Takes as long as both of two texts or BigInts are.
+		const compares = kindsOf(left) & kindsOf(right) & (Type.string | Type.bigint);
+		return compares === 0 || ir.op[left] === Op.String || ir.op[right] === Op.String;
+	}
+	// What computes with Numbers alone makes no string or BigInt.
+	const computes = isBinary(op) || op === Op.CountsBelow || isUnary(op);
+	if (
+		computes &&
+		kindsOf(ir.a[index]!) === Type.number &&
+		(isUnary(op) || kindsOf(ir.b[index]!) === Type.number)
+	)
+		return true;
+	const effects = effectsOf(ir, index, {
+		isPrimitive: (value) => (kindsOf(value) & ~PRIMITIVE) === 0,
+		mayBeString: (value) => (kindsOf(value) & Type.string) !== 0,
+	});
+	return (effects & (Effect.reenters | Effect.collects)) === 0;
+}
+
+function isUnary(op: number): boolean {
+	return op === Op.Neg || op === Op.BitNot || op === Op.ToNumber;
 }
 
 /**

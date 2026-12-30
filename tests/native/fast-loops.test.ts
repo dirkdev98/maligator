@@ -43,6 +43,8 @@ describe.each(["conservative", "precise"] as const)(
 				"loop-module-variables.mjs",
 			],
 			["see what changed while their function was suspended", "loops-in-coroutines.mjs"],
+			["count up to any limit", "loop-count-limits.mjs"],
+			["keep what they use through a collection between turns", "loop-long-counts.mjs"],
 		])("%s", (_, file) => {
 			const fixture = `tests/local/${file}`;
 			const binary = buildNativeBinary({

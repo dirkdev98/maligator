@@ -74,6 +74,7 @@ for (const [bytes, ops] of [
 			Op.SiteShape,
 			Op.FieldSlot,
 			Op.MethodRead,
+			Op.NextPoll,
 		],
 	],
 	[64, [Op.BuiltinCall, Op.Fields]],
@@ -91,6 +92,8 @@ for (const [bytes, ops] of [
 			Op.PresentRead,
 			Op.FieldWrite,
 			Op.SiteMethod,
+			// With the poll and the next chunk out of line.
+			Op.CountsBelow,
 		],
 	],
 	[144, [Op.GetNamed, Op.GuardedCallValue, Op.GuardedCallMethod, Op.CodeUnit]],

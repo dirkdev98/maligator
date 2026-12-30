@@ -20,6 +20,7 @@ import {
 	withCopiedPositions,
 } from "./copies.ts";
 import type { CopySizes } from "./copies.ts";
+import { pollCountedLoops } from "./counted-loops.ts";
 import type { RecordUse } from "./demand.ts";
 import { isConstruct } from "./effects.ts";
 import { EntryContradiction, fieldOrder } from "./entries.ts";
@@ -335,8 +336,10 @@ function planPreparedFamily(
 	});
 	const late = ir;
 	ir = gatherFirstStores(makeBirthsLate(ir));
-	if (ir !== together) {
-		lap("optimize");
+	// What doesn't suspend is only verified after the passes below, which leave most of it alone.
+	const verified = suspends ? ir : together;
+	if (ir !== together) lap("optimize");
+	if (verified !== together) {
 		FamilyAnalysis.verify(ir);
 		lap("verify");
 	}
@@ -353,10 +356,11 @@ function planPreparedFamily(
 					]),
 				)
 			: resumable;
-	const narrowed = narrowSwitches(versioned);
-	if (narrowed !== ir) {
-		ir = narrowed;
-		lap("suspend");
+	const switched = narrowSwitches(versioned);
+	const narrowed = keepLoops ? switched : pollCountedLoops(switched);
+	if (narrowed !== ir) lap("suspend");
+	ir = narrowed;
+	if (ir !== verified) {
 		FamilyAnalysis.verify(ir);
 		lap("verify");
 	}

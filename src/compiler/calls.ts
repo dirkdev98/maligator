@@ -31,6 +31,7 @@ import {
 import type { FamilyIr } from "./ir.ts";
 import { lateUse } from "./late-objects.ts";
 import { runtime } from "./runtime-operations.ts";
+import { numberAt } from "./turns.ts";
 import { kindsByOperation } from "./types.ts";
 import {
 	DeclarationCaptures,
@@ -1634,10 +1635,6 @@ class CallOrigins {
 /** Whether a specifier names a runtime module, which has no compiled family to call. */
 function isBuiltin(specifier: string): boolean {
 	return specifier.startsWith("node:");
-}
-
-function numberAt(ir: FamilyIr, value: number): number {
-	return ir.op[value] === Op.Number ? ir.constants[ir.a[value]!]! : NaN;
 }
 
 function stringAt(ir: FamilyIr, value: number): string | undefined {

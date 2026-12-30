@@ -477,7 +477,7 @@ export interface Machine<Relocation = unknown> {
 	/** Clobbers TAG. */
 	uint32ToDouble(to: Double, from: General): void;
 	int64ToDouble(to: Double, from: General): void;
-	/** Truncates a double known to be in the int32 range. */
+	/** Truncates a double that is not above the int32 range. One below it or a NaN gives 0 or less. */
 	truncateToInt32(to: General, from: Double): void;
 	/** ToInt32 of any double, without a call. Clobbers TAG, T1, D0 and D1. `to` may be T1. */
 	toInt32(to: General, from: Double): void;

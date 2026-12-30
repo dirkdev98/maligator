@@ -1070,7 +1070,7 @@ function probeRequest(n, marker) {
 				? `
 function probeRequest(n, marker) {
   let scaled = +marker.note * 0.25 + 0.5;
-  for (let i = 0; i < 40; i++) scaled = scaled * 1.0001 + i;
+  for (let i = 0; i < 1500; i++) scaled = scaled * 1.0001 + i;
   return scaled + n;
 }`
 				: `

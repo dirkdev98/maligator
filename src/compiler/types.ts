@@ -781,7 +781,7 @@ function isCounted(ir: FamilyIr, analysis: Indices, value: number): boolean {
 		for (let entry = userStart[read]!; entry < userStart[read + 1]!; entry++) {
 			const user = users[entry]!;
 			const op = ir.op[user]!;
-			if (isComparison(op)) return true;
+			if (isComparison(op) || op === Op.CountsBelow) return true;
 			if (
 				(op === Op.GetElement || op === Op.SetElement || op === Op.SetElementSloppy) &&
 				ir.b[user] === read
@@ -918,6 +918,7 @@ export function inferInt32(
 			!isInt32Operator(op) &&
 			op !== Op.Int32Of &&
 			op !== Op.GuessNumber &&
+			op !== Op.NextPoll &&
 			!(op === Op.BuiltinCall && isImul(ir, index)) &&
 			!(op === Op.Runtime && ir.a[index] === ARRAY_LOOP)
 		)
@@ -993,7 +994,8 @@ function withoutIdleGuesses(
 	const isIdle = (guess: number) => {
 		for (let entry = userStart[guess]!; entry < userStart[guess + 1]!; entry++) {
 			const user = users[entry]!;
-			if (isComparison(ir.op[user]!)) {
+			if (ir.op[user] === Op.NextPoll) continue;
+			if (isComparison(ir.op[user]!) || ir.op[user] === Op.CountsBelow) {
 				const other = ir.a[user] === guess ? ir.b[user]! : ir.a[user]!;
 				if (int32[other] !== Integer.none) return false;
 			} else if (int32[user] !== Integer.none) return false;
@@ -1344,7 +1346,7 @@ export function analyzeInt32(
 			if (exactMax > INT32_MAX && int32[index] === Integer.int32) wrap(index);
 			return;
 		}
-		if (isImul(ir, index)) {
+		if (isImul(ir, index) || op === Op.NextPoll) {
 			exactMin = INT32_MIN;
 			exactMax = INT32_MAX;
 			return;
@@ -1742,7 +1744,8 @@ function mayBeCertain(ir: FamilyIr, index: number): boolean {
 		needsIntegerInputs(op) ||
 		isRead(op) ||
 		isInt32Operator(op) ||
-		isImul(ir, index)
+		isImul(ir, index) ||
+		op === Op.NextPoll
 	);
 }
 
@@ -2151,7 +2154,7 @@ function isAsked(op: number): boolean {
 		case Op.Await:
 			return true;
 		default:
-			return isComparison(op) || literalKinds(op) !== 0;
+			return isComparison(op) || op === Op.CountsBelow || literalKinds(op) !== 0;
 	}
 }
 
@@ -2258,7 +2261,7 @@ function equalityTest(
 
 /** How operands that can both be Numbers relate on each edge. */
 function comparisonOf(ir: FamilyIr, test: number) {
-	const code = ir.op[test]!;
+	const code = ir.op[test] === Op.CountsBelow ? Op.Lt : ir.op[test]!;
 	if (!isComparison(code)) return undefined;
 	const [whenTrue, whenFalse] = relations(code);
 	const left = ir.a[test]!;
