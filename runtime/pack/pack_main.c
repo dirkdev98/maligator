@@ -622,6 +622,29 @@ char *mal_poc_file_url(const char *root, const char *file, usize file_length) {
     return name;
 }
 
+/* The sorted index limits comparisons of long common path prefixes and keeps
+ * the file table in first-appearance order. */
+static i32 mal_poc_intern_file(const char **files, i32 *sorted, i32 *count, char *url) {
+    i32 first = 0;
+    i32 past = *count;
+    while (first < past) {
+        i32 middle = first + (past - first) / 2;
+        i32 index = sorted[middle];
+        int order = strcmp(files[index], url);
+        if (order < 0) first = middle + 1;
+        else if (order > 0) past = middle;
+        else {
+            free(url);
+            return index;
+        }
+    }
+    i32 index = (*count)++;
+    memmove(sorted + first + 1, sorted + first, (usize) (index - first) * sizeof *sorted);
+    sorted[first] = index;
+    files[index] = url;
+    return index;
+}
+
 char *mal_poc_worker_alias_url(const char *alias) {
     return mal_poc_file_url(program_source_root, alias, strlen(alias));
 }
@@ -839,9 +862,10 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
     // A file per distinct row file at most, and one per row bounds that.
     const char **files = calloc((usize) count, sizeof *files);
     const char **stack_files = calloc((usize) count, sizeof *stack_files);
+    i32 *sorted_files = malloc((usize) count * sizeof *sorted_files);
     read_positions = calloc((usize) count + 1, sizeof *read_positions);
     if (functions == nullptr || call_entries == nullptr || files == nullptr || stack_files == nullptr ||
-            read_positions == nullptr) abort();
+            sorted_files == nullptr || read_positions == nullptr) abort();
     functions[0] = mal_runtime_image.functions[0];
     call_entries[0] = mal_function_call_entry(&functions[0]);
     base_string_count = mal_runtime_image.string_constant_count;
@@ -881,10 +905,7 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
             previous_file = path;
             previous_length = launched ? (usize) row->file : strlen(path);
             char *file = mal_poc_file_url(launch->source_root, path, previous_length);
-            file_index = 0;
-            while (file_index < file_count && strcmp(files[file_index], file) != 0) file_index++;
-            if (file_index == file_count) files[file_count++] = file;
-            else free(file);
+            file_index = mal_poc_intern_file(files, sorted_files, &file_count, file);
         }
         if (row == launch->entry_definition || row->entry == (void *) mal_app_main)
             entry_path = mal_poc_entry_path(files[file_index]);
@@ -899,6 +920,7 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
         functions[index].position_count = row->position_count;
         position += row->position_count;
     }
+    free(sorted_files);
     if (mal_runtime_image.global_count != 0) abort();
     mal_runtime_image.global_count =
         module_records >= 0 ? MAL_POC_GRAPH_RECORDS + module_records : MAL_POC_GLOBAL_COUNT;
