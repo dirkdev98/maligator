@@ -14,10 +14,9 @@ typedef struct MalString MalString;
 void mal_builtin_regexp_install(MalVm *vm);
 
 /**
- * RegExpCreate(pattern, flags): allocate a RegExp with %RegExp.prototype% and
- * RegExpInitialize it. Returns the boxed RegExp, or sets a throw completion and
- * returns undefined on an invalid pattern/flags. Exposed for the compiler's
- * regex-literal lowering (mal_vm_op_create_regex) and String.prototype.
+ * RegExpCreate for a pattern and flags whose grammar something has checked before, such as
+ * those of a literal. What the engine still rejects throws a SyntaxError here or, when the
+ * pair's strings live as long as the VM, at the first match, which is when it compiles.
  */
 MalValue mal_regexp_create(MalVm *vm, MalString *pattern, MalString *flags);
 MalValue mal_regexp_create_optional(MalVm *vm, MalString *pattern, MalString *flags);

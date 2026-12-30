@@ -493,6 +493,7 @@ enum {
 typedef struct RegexpTemplate {
     const MalString *pattern;
     const MalString *flags;
+    // Null until something matches with the pair, when only literals named it so far.
     void *matcher;
     // The object `mal_regexp_shared` gives, or null. `regexp_mark_shared` roots it.
     MalRegExpObject *shared;
@@ -681,8 +682,9 @@ static bool regexp_computed_template_fill(
     return true;
 }
 
-// Compiles a pattern under parsed flags; null, with the reason, for a pattern the engine rejects.
-static void *regexp_compile_pattern(MalString *pattern, u32 bits, char *reason, usize reason_size) {
+// Compiles a pattern under parsed flags; null with a pending SyntaxError for a
+// pattern the engine rejects.
+static void *regexp_compile_matcher(MalVm *vm, MalString *pattern, MalString *flags, u32 bits) {
     // Copy instead of bridging: widening would permanently double the storage
     // of a compact pattern string that the engine only reads during compilation.
     usize pattern_length = mal_string_length(pattern);
@@ -691,10 +693,18 @@ static void *regexp_compile_pattern(MalString *pattern, u32 bits, char *reason, 
         ? stack_units : malloc(sizeof(c16) * pattern_length);
     if (pattern_units == nullptr) abort();
     mal_string_copy_range_to(pattern, 0, pattern_length, pattern_units);
+    // The engine's reason completes the words, so it can't have a directive of its own.
+    char words[128] = "Invalid regular expression: /%1/%2: ";
+    usize prefix = strlen(words);
     void *matcher = mal_regexp_require_engine()->compile(
-        (const uint16_t *) pattern_units, pattern_length, regexp_regress_flags(bits), reason, reason_size
+        (const uint16_t *) pattern_units, pattern_length, regexp_regress_flags(bits),
+        words + prefix, sizeof words - prefix
     );
     if (pattern_units != stack_units) free(pattern_units);
+    if (matcher == nullptr) {
+        mal_error_throw_words(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE, words,
+            mal_value_from_string(pattern), mal_value_from_string(flags));
+    }
     return matcher;
 }
 
@@ -732,6 +742,11 @@ static bool regexp_bind_matcher(
             *out = (RegexpMatcherBinding) { template->matcher, template->bits, true };
             return true;
         }
+        if (template != nullptr && template->pattern != nullptr) {
+            template->matcher = regexp_compile_matcher(vm, pattern, flags_str, template->bits);
+            *out = (RegexpMatcherBinding) { template->matcher, template->bits, true };
+            return template->matcher != nullptr;
+        }
     } else {
         computed = regexp_computed_template_slot(vm, pattern, flags_str);
         if (computed != nullptr && computed->matcher != nullptr) {
@@ -746,15 +761,8 @@ static bool regexp_bind_matcher(
             "Invalid flags supplied to RegExp constructor '%1'", flags, flags);
         return false;
     }
-    // The engine's reason completes the words, so it can't have a directive of its own.
-    char words[128] = "Invalid regular expression: /%1/%2: ";
-    usize prefix = strlen(words);
-    void *matcher = regexp_compile_pattern(pattern, bits, words + prefix, sizeof words - prefix);
-    if (matcher == nullptr) {
-        mal_error_throw_words(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE, words,
-            mal_value_from_string(pattern), mal_value_from_string(flags_str));
-        return false;
-    }
+    void *matcher = regexp_compile_matcher(vm, pattern, flags_str, bits);
+    if (matcher == nullptr) return false;
     if (template != nullptr) {
         regexp_template_fill(vm, template, pattern, flags_str, matcher, bits);
     }
@@ -762,6 +770,39 @@ static bool regexp_bind_matcher(
         regexp_computed_template_fill(vm, computed, pattern, flags_str, matcher, bits));
     *out = (RegexpMatcherBinding) { matcher, bits, borrowed };
     return true;
+}
+
+/*
+ * The compiler has checked a literal's grammar, and a program can evaluate many that
+ * never match anything, most of all while its modules load. So a literal borrows its
+ * template without a matcher, and `regexp_matcher` compiles that for the first match.
+ */
+static bool regexp_initialize_literal(
+    MalVm *vm, MalRegExpObject *re, MalString *pattern, MalString *flags_str
+) {
+    if (!regexp_template_has_identity(pattern, flags_str)) return false;
+    RegexpTemplate *template = regexp_template_slot(vm, pattern, flags_str);
+    if (template == nullptr) return false;
+    if (template->pattern == nullptr) {
+        u32 bits;
+        if (!regexp_parse_flags(flags_str, &bits)) return false;
+        regexp_template_fill(vm, template, pattern, flags_str, nullptr, bits);
+    }
+    regexp_initialize_state(vm, re, template->matcher, true, pattern, flags_str, template->bits);
+    return true;
+}
+
+static __attribute__((noinline)) void *regexp_literal_matcher(MalVm *vm, MalRegExpObject *re) {
+    RegexpMatcherBinding binding;
+    if (!regexp_bind_matcher(vm, re->source, re->flags, &binding)) return nullptr;
+    assert(binding.borrowed);
+    re->matcher = binding.matcher;
+    return re->matcher;
+}
+
+// The object's matcher, or null with a pending SyntaxError.
+static inline __attribute__((always_inline)) void *regexp_matcher(MalVm *vm, MalRegExpObject *re) {
+    return __builtin_expect(re->matcher != nullptr, 1) ? re->matcher : regexp_literal_matcher(vm, re);
 }
 
 static bool regexp_initialize(MalVm *vm, MalRegExpObject *re, MalString *pattern, MalString *flags_str) {
@@ -785,7 +826,7 @@ MalValue mal_regexp_create(MalVm *vm, MalString *pattern, MalString *flags) {
     if (!regexp_policy_allows(vm)) return mal_value_new_undefined();
     MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_REGEXP_PROTOTYPE]);
     MalRegExpObject *re = mal_regexp_object_new(&vm->heap, prototype);
-    if (!regexp_initialize(vm, re, pattern, flags)) {
+    if (!regexp_initialize_literal(vm, re, pattern, flags) && !regexp_initialize(vm, re, pattern, flags)) {
         return mal_value_new_undefined();
     }
     return mal_value_from_regexp_object(re);
@@ -811,8 +852,8 @@ MalValue mal_regexp_shared(MalVm *vm, MalString *pattern, MalString *flags) {
         return mal_value_from_regexp_object(template->shared);
     }
     MalValue created = mal_regexp_create(vm, pattern, flags);
-    // Without an error the template now has its matcher, unless the table is full.
-    if (template != nullptr && template->matcher != nullptr) {
+    // Without an error the template is filled now, unless the table is full.
+    if (template != nullptr && template->pattern != nullptr) {
         template->shared = mal_value_to_regexp_object(created);
         mal_gc_register_root_source(regexp_mark_shared, nullptr);
     }
@@ -1155,15 +1196,17 @@ static __attribute__((noinline)) int32_t regexp_matcher_exec_general(
     return ngroups;
 }
 
-// Runs the matcher from `start`, at most the subject's length: the group count with
+// Runs the object's matcher from `start`, at most the subject's length: the group count with
 // the captures in `caps`, 0 without a match, or -1 with a pending throw. Inlined
 // because a fast plan's whole match can cost less than another call frame. A fast
 // plan takes neither the subject's identity nor scratch accounting, so its entry
 // gets only the units and its hit enters the plan walk with one call.
 static inline __attribute__((always_inline)) int32_t regexp_matcher_exec(
-    MalVm *vm, void *matcher, MalString *s, usize start, int32_t *caps, int32_t caps_cap
+    MalVm *vm, MalRegExpObject *re, MalString *s, usize start, int32_t *caps, int32_t caps_cap
 ) {
     assert(caps_cap >= MAL_REGEXP_FAST_CAPTURE_SLOTS);
+    void *matcher = regexp_matcher(vm, re);
+    if (__builtin_expect(matcher == nullptr, 0)) return -1;
     usize length = mal_string_length(s);
     assert(start <= length);
     MalStringSegment subject = mal_string_flat_segment(s);
@@ -1184,9 +1227,9 @@ static inline __attribute__((always_inline)) int32_t regexp_matcher_exec(
 // RegExpBuiltinExec's match decision from a lastIndex its caller has already applied,
 // for a result nobody reads: 1 on a match, which records the legacy statics, 0
 // without one, -1 with a pending throw.
-static int regexp_match_only(MalVm *vm, void *matcher, MalString *s, usize start) {
+static int regexp_match_only(MalVm *vm, MalRegExpObject *re, MalString *s, usize start) {
     int32_t *match_caps = regexp_match_scratch(regexp_legacy_state(vm));
-    int32_t ngroups = regexp_matcher_exec(vm, matcher, s, start, match_caps, MAL_REGEXP_FAST_CAPTURE_SLOTS);
+    int32_t ngroups = regexp_matcher_exec(vm, re, s, start, match_caps, MAL_REGEXP_FAST_CAPTURE_SLOTS);
     if (ngroups <= 0) return ngroups < 0 ? -1 : 0;
     if (ngroups <= 32) {
         regexp_legacy_record(vm, s, match_caps, ngroups);
@@ -1199,7 +1242,7 @@ static int regexp_match_only(MalVm *vm, void *matcher, MalString *s, usize start
         regexp_throw_string_length(vm);
         return -1;
     }
-    mal_regexp_require_engine()->copy_captures(matcher, caps, (int32_t) capture_count);
+    mal_regexp_require_engine()->copy_captures(re->matcher, caps, (int32_t) capture_count);
     regexp_legacy_update(vm, s, caps, ngroups);
     free(caps);
     return 1;
@@ -1390,7 +1433,7 @@ static __attribute__((noinline)) MalValue regexp_builtin_exec_at(
     // many groups the match has.
     int32_t *caps = regexp_match_scratch(regexp_legacy_state(vm));
     int32_t ngroups = regexp_matcher_exec(
-        vm, re->matcher, s, (usize) last_index, caps, MAL_REGEXP_FAST_CAPTURE_SLOTS);
+        vm, re, s, (usize) last_index, caps, MAL_REGEXP_FAST_CAPTURE_SLOTS);
     if (ngroups < 0) return mal_value_new_undefined();
     // The engine anchors a sticky search itself: at lastIndex, or in u or v mode at
     // the lead of the surrogate pair whose trail lastIndex names.
@@ -1675,7 +1718,7 @@ static inline bool regexp_canonical_last_index_is_number(const MalRegExpObject *
 static __attribute__((noinline)) MalValue regexp_canonical_test_from_start(
     MalVm *vm, MalRegExpObject *re, MalString *s
 ) {
-    int matched = regexp_match_only(vm, re->matcher, s, 0);
+    int matched = regexp_match_only(vm, re, s, 0);
     return matched < 0 ? mal_value_new_undefined() : mal_value_new_boolean(matched > 0);
 }
 
@@ -2165,13 +2208,15 @@ static int regexp_collect_fast(
     MalVm *vm, MalRegExpObject *re, MalString *s, RegexpMatchOffsets *offsets
 ) {
     if (!regexp_match_offsets_reserve(offsets, 0)) return -1;
+    void *matcher = regexp_matcher(vm, re);
+    if (matcher == nullptr) return -1;
     MalStringSegment subject = mal_string_flat_segment(s);
     usize position = 0;
     const MalRegExpEngine *engine = mal_regexp_require_engine();
     for (;;) {
         usize slots, next, attempts;
         int32_t groups = engine->collect_fast(
-            re->matcher, subject.latin1 ? (const void *) subject.latin1_units
+            matcher, subject.latin1 ? (const void *) subject.latin1_units
                 : (const void *) subject.utf16_units,
             subject.length, subject.latin1, position,
             offsets->pairs + offsets->count, offsets->capacity - offsets->count,
@@ -2264,7 +2309,7 @@ static bool regexp_canonical_collect_global(
     bool ok = true;
     usize position = 0;
     while (position <= length) {
-        int32_t ngroups = regexp_matcher_exec(vm, re->matcher, s, position, stack_caps, 64);
+        int32_t ngroups = regexp_matcher_exec(vm, re, s, position, stack_caps, 64);
         if (ngroups <= 0) {
             ok = ngroups == 0;
             break;
@@ -3098,7 +3143,7 @@ static bool regexp_canonical_split(
     usize p = 0;
     usize q = 0;
     do {
-        int32_t ngroups = regexp_matcher_exec(vm, re->matcher, s, q, caps, 64);
+        int32_t ngroups = regexp_matcher_exec(vm, re, s, q, caps, 64);
         if (ngroups < 0) {
             *out = mal_value_new_undefined();
             return true;
@@ -3319,6 +3364,8 @@ static MalValue regexp_proto_match_all(MalVm *vm, MalValue this_value, const Mal
     bool unicode;
     MalRegExpObject *canonical;
     if (regexp_canonical_instance(vm, this_value, &canonical)) {
+        // The clone's flags may be another string, which names no template.
+        if (regexp_matcher(vm, canonical) == nullptr) return mal_value_new_undefined();
         MalString *flags = regexp_canonical_flags_string(vm, canonical);
         MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_REGEXP_PROTOTYPE]);
         MalRegExpObject *clone = mal_regexp_object_new(&vm->heap, prototype);
@@ -3543,7 +3590,8 @@ bool mal_regexp_try_exact_string_dispatch(
         bool global = (canonical->flag_bits & MAL_REGEXP_JS_GLOBAL) != 0;
         // Short flat Latin-1 subjects bound the extra scan on a hit, and a miss then
         // needs no room for matches.
-        if (global && s->storage < MAL_STRING_STORAGE_DEPENDENT && s->latin1 && s->length <= 64 &&
+        if (global && canonical->matcher != nullptr &&
+            s->storage < MAL_STRING_STORAGE_DEPENDENT && s->latin1 && s->length <= 64 &&
             mal_regexp_require_engine()->lacks_prefix_byte(
                 canonical->matcher, mal_string_flat_segment(s).latin1_units, s->length)) {
             MAL_PERF_COUNT(regexp_exec_calls);

@@ -49,7 +49,9 @@ typedef struct MalRegExpGroupLayout {
 typedef struct MalRegExpObject {
     MalObject object;
     MalObjectStorage object_storage;
-    void *matcher;        // [[RegExpMatcher]] — mal_regexp handle (freed by the GC finalizer)
+    // [[RegExpMatcher]], a mal_regexp handle that the finalizer frees. Null in a literal
+    // that nothing has matched with yet.
+    void *matcher;
     MalString *source;    // [[OriginalSource]] (the raw pattern; .source escapes it)
     MalString *flags;     // [[OriginalFlags]] (the flags string as given)
     u32 flag_bits;        // parsed MalRegExpFlag bits (cache of `flags`)
