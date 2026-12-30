@@ -152,32 +152,6 @@ static MalValue mal_builtin_math_imul(MalVm *vm, MalValue this_value, const MalV
     return mal_ops_number_value(mal_builtin_math_imul_number(left, right));
 }
 
-// Spec "applying the ** operator": C pow disagrees with the spec on NaN
-// exponents and on |base| == 1 with an infinite exponent, so handle those
-// special cases by hand before delegating to libm.
-f64 mal_builtin_math_pow_number(f64 base, f64 exponent) {
-    if (isnan(exponent)) {
-        return NAN;
-    }
-    if (exponent == 0.0) {
-        return 1.0;
-    }
-    if (isnan(base)) {
-        return NAN;
-    }
-    if (isinf(exponent)) {
-        f64 abs_base = fabs(base);
-        if (abs_base == 1.0) {
-            return NAN;
-        }
-        if (abs_base > 1.0) {
-            return exponent > 0.0 ? INFINITY : 0.0;
-        }
-        return exponent > 0.0 ? 0.0 : INFINITY;
-    }
-    return pow(base, exponent);
-}
-
 static MalValue mal_builtin_math_pow(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
     (void) new_target;
@@ -190,7 +164,7 @@ static MalValue mal_builtin_math_pow(MalVm *vm, MalValue this_value, const MalVa
     if (!mal_builtin_math_to_number(vm, args, arg_count, 1, &exponent)) {
         return mal_value_new_nan();
     }
-    return mal_ops_number_value(mal_builtin_math_pow_number(base, exponent));
+    return mal_ops_number_value(mal_number_exponentiate(base, exponent));
 }
 
 static MalValue mal_builtin_math_atan2(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {

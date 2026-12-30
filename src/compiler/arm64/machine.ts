@@ -19,6 +19,7 @@ import {
 	add,
 	and,
 	clz,
+	clzW,
 	rbit,
 	addImm,
 	addImmHigh,
@@ -715,6 +716,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(and(bits, bits, TAG));
 	}
 
+	leadingZeros32(to: General, from: General): void {
+		this.emit(clzW(to, from));
+	}
+
 	multiply64(to: General, a: General, b: General): void {
 		this.emit(mul(to, a, b));
 	}
@@ -1115,6 +1120,11 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	sqrtDouble(to: Double, from: Double): void {
 		this.emit(fsqrt(to, from));
+	}
+
+	roundToSingle(to: Double, from: Double): void {
+		this.emit(fcvtSFromD(to, from));
+		this.emit(fcvtDFromS(to, to));
 	}
 
 	round(kind: Rounding, to: Double, from: Double): void {

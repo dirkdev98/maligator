@@ -291,6 +291,8 @@ export interface Machine<Relocation = unknown> {
 	 * bit. `index` isn't `bits`. Clobbers TAG.
 	 */
 	takeLowestBit64(index: General, bits: General): void;
+	/** How many zeros the low half of `from` starts with. */
+	leadingZeros32(to: General, from: General): void;
 	/** The low 64 bits of the product. */
 	multiply64(to: General, a: General, b: General): void;
 	/** The int32 in the low half of `from`, with its sign in the upper half. */
@@ -475,6 +477,8 @@ export interface Machine<Relocation = unknown> {
 	negateDouble(to: Double, from: Double): void;
 	absDouble(to: Double, from: Double): void;
 	sqrtDouble(to: Double, from: Double): void;
+	/** The nearest value with single precision, still as a double. */
+	roundToSingle(to: Double, from: Double): void;
 	/** As the `Math` function, with its zero signs. Clobbers TAG, D1, D3 and D4. */
 	round(kind: Rounding, to: Double, from: Double): void;
 	int32ToDouble(to: Double, from: General): void;

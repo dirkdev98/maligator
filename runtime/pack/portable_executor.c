@@ -1939,7 +1939,7 @@ static __attribute__((noinline)) MalValue execute(
             break;
         case MAL_OP_BUILTIN_CALL:
             gather(list, values, family->operands, b, c);
-            result = mal_poc_builtin(vm, a, MAL_POC_UNDEFINED, list, c);
+            result = mal_poc_any_builtin(vm, a, MAL_POC_UNDEFINED, list, c);
             break;
         case MAL_OP_RESUMING:
             result = entry_state != nullptr ? MAL_POC_TRUE : MAL_POC_FALSE;

@@ -545,6 +545,18 @@ static usize mal_utf8_encode_latin1(
             }
         }
 #endif
+        // Every unit writes two bytes, of which one that is ASCII keeps the first. More units
+        // with room for them come after the block, so no byte stays behind that isn't theirs.
+        if (output != nullptr && length - read > 16 && capacity - written >= 34) {
+            for (usize end = read + 16; read < end; read++) {
+                u8 unit = units[read];
+                usize wide = unit >> 7;
+                output[written] = (byte) (wide != 0 ? 0xc0 | (unit >> 6) : unit);
+                output[written + 1] = (byte) (0x80 | (unit & 0x3f));
+                written += 1 + wide;
+            }
+            continue;
+        }
         // A mixed block with enough space needs just one bounds check.
         usize end = length - read >= 16 && capacity - written >= 32 ? read + 16 : read + 1;
         do {

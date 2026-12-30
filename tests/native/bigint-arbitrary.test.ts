@@ -39,6 +39,34 @@ it("constructs BigInts through a DataView accessor in a closed application", () 
 	expect(runToStdout(binary)).toBe("bigint 8589934590\n");
 });
 
+it("gives every BigInt literal its own value each time it runs", () => {
+	const texts = Array.from({ length: 100 }, (_, at) => [
+		String(at),
+		`0x${(at + 1).toString(16).repeat(9)}`,
+		String(at + 1).repeat(25),
+	]).flat();
+	const entry = join(outDir, "bigint-literals.mjs");
+	writeFileSync(
+		entry,
+		`const literals = [${texts.map((text) => `(more) => more + ${text}n`).join()}];
+		const texts = ${JSON.stringify(texts)};
+		let wrong = 0;
+		for (let more = 0n; more < 4n; more++)
+			literals.forEach((read, at) => {
+				if (read(more) !== BigInt(texts[at]) + more) wrong++;
+			});
+		console.log(literals.length, "literals,", wrong, "wrong");`,
+	);
+	const binary = buildNativeBinary({
+		fixture: entry,
+		name: "bigint-literals",
+		outDir,
+		mainFile: HOST_MAIN,
+	});
+	for (const env of [{}, STRESS_ENV])
+		expect(runToStdout(binary, { env })).toBe("300 literals, 0 wrong\n");
+});
+
 beforeAll(() => {
 	expectedEval = nodeReferenceOutput(["--expose-gc", fixture], {
 		timeout: 15000,

@@ -209,6 +209,25 @@ done:
     return written;
 }
 
+/* Writes the first `count` units of a segment, all of each one or its low byte. */
+static void mal_buffer_write_units(const MalStringSegment *segment, usize count, byte *output, bool whole) {
+    if (segment->latin1) {
+        const u8 *units = segment->latin1_units;
+        if (!whole) memcpy(output, units, count);
+        else for (usize i = 0; i < count; i++) {
+            output[2 * i] = units[i];
+            output[2 * i + 1] = 0;
+        }
+        return;
+    }
+    const c16 *units = segment->utf16_units;
+    if (!whole) for (usize i = 0; i < count; i++) output[i] = (byte) units[i];
+    else for (usize i = 0; i < count; i++) {
+        output[2 * i] = (byte) units[i];
+        output[2 * i + 1] = (byte) (units[i] >> 8);
+    }
+}
+
 static usize mal_buffer_write_string(
     const MalString *string, MalBufferEncoding encoding,
     byte *output, usize capacity
@@ -227,17 +246,9 @@ static usize mal_buffer_write_string(
     usize written = 0;
     i32 high = -1;
     while (written < capacity && mal_string_iterator_next(&iterator, &segment)) {
-        if (segment.latin1 &&
-            (encoding == MAL_BUFFER_LATIN1 || encoding == MAL_BUFFER_ASCII)) {
-            usize count = segment.length < capacity - written ? segment.length : capacity - written;
-            if (output != nullptr) memcpy(output + written, segment.latin1_units, count);
-            written += count;
-            continue;
-        }
-        for (usize i = 0; i < segment.length && written < capacity; i++) {
-            c16 unit = mal_string_segment_code_unit_at(&segment, i);
-            if (encoding == MAL_BUFFER_HEX) {
-                i32 digit = mal_hex_decode_digit(unit);
+        if (encoding == MAL_BUFFER_HEX) {
+            for (usize i = 0; i < segment.length && written < capacity; i++) {
+                i32 digit = mal_hex_decode_digit(mal_string_segment_code_unit_at(&segment, i));
                 if (digit < 0) goto done;
                 if (high < 0) {
                     high = digit;
@@ -246,19 +257,16 @@ static usize mal_buffer_write_string(
                     written++;
                     high = -1;
                 }
-            } else if (encoding == MAL_BUFFER_UTF16LE) {
-                if (capacity - written < 2) goto done;
-                if (output != nullptr) {
-                    output[written] = (byte) unit;
-                    output[written + 1] = (byte) (unit >> 8);
-                }
-                written += 2;
-            } else {
-                // Node's ascii and latin1 encoders both retain the low eight bits.
-                if (output != nullptr) output[written] = (byte) (unit & 0xff);
-                written++;
             }
+            continue;
         }
+        // Node's ascii and latin1 encoders both retain the low eight bits.
+        usize unit_bytes = encoding == MAL_BUFFER_UTF16LE ? 2 : 1;
+        usize room = (capacity - written) / unit_bytes;
+        usize count = segment.length < room ? segment.length : room;
+        if (output != nullptr) mal_buffer_write_units(&segment, count, output + written, unit_bytes == 2);
+        written += count * unit_bytes;
+        if (count < segment.length) break;
     }
 done:
     mal_string_iterator_dispose(&iterator);

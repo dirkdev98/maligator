@@ -421,6 +421,11 @@ export function clz(d: Register, n: Register): number {
 	return (0xdac01000 | (register(n) << 5) | register(d)) >>> 0;
 }
 
+/** CLZ w<d>, w<n>: as `clz` of the lower half. */
+export function clzW(d: Register, n: Register): number {
+	return (0x5ac01000 | (register(n) << 5) | register(d)) >>> 0;
+}
+
 /** AND x<d>, x<n>, x<m> */
 export function and(d: Register, n: Register, m: Register): number {
 	return (0x8a000000 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;

@@ -59,6 +59,9 @@ const operands = {
 	throwing,
 };
 
+/** The digits that every mathematical library agrees on. */
+const rounded = (value) => Number(value.toPrecision(12));
+
 const settled = {
 	isArray: (x) => Array.isArray(x),
 	branch: (x) => (Array.isArray(x) ? "array" : "other"),
@@ -74,16 +77,123 @@ const settled = {
 	abs: (x) => Math.abs(x),
 	max: (x) => Math.max(x, -3),
 	round: (x) => Math.round(x),
+	clz32: (x) => Math.clz32(x),
+	clz32Bits: (x) => (Math.clz32(x) << 26) | 1,
+	fround: (x) => Math.fround(x),
+	f16round: (x) => Math.f16round(x),
+	isSafeInteger: (x) => Number.isSafeInteger(x),
+	safeBranch: (x) => (Number.isSafeInteger(x) ? "safe" : "other"),
+	power: (x) => Math.pow(x, 3),
+	exponent: (x) => Math.pow(2, x),
+	square: (x) => x ** 2,
+	squarePower: (x) => Math.pow(x, 2),
+	hypot: (x) => rounded(Math.hypot(x, 3)),
+	atan2: (x) => rounded(Math.atan2(x, 2)),
+	cbrt: (x) => rounded(Math.cbrt(x)),
+	exp: (x) => rounded(Math.exp(x)),
+	expm1: (x) => rounded(Math.expm1(x)),
+	log: (x) => rounded(Math.log(x)),
+	log1p: (x) => rounded(Math.log1p(x)),
+	log10: (x) => rounded(Math.log10(x)),
+	log2: (x) => rounded(Math.log2(x)),
+	sin: (x) => rounded(Math.sin(x)),
+	cos: (x) => rounded(Math.cos(x)),
+	tan: (x) => rounded(Math.tan(x)),
+	asin: (x) => rounded(Math.asin(x)),
+	acos: (x) => rounded(Math.acos(x)),
+	atan: (x) => rounded(Math.atan(x)),
+	sinh: (x) => rounded(Math.sinh(x)),
+	cosh: (x) => rounded(Math.cosh(x)),
+	tanh: (x) => rounded(Math.tanh(x)),
+	asinh: (x) => rounded(Math.asinh(x)),
+	acosh: (x) => rounded(Math.acosh(x)),
+	atanh: (x) => rounded(Math.atanh(x)),
 };
 for (const [name, call] of Object.entries(settled))
 	for (const [kind, operand] of Object.entries(operands))
 		show(`${name} ${kind}`, () => call(operand));
 
 show("no argument", () => [Array.isArray(), Math.sign(), Math.imul(), Math.max()]);
+show("no argument of a Number", () => [
+	Math.clz32(),
+	String(Math.fround()),
+	Number.isSafeInteger(),
+	Math.hypot(),
+	String(Math.pow(2)),
+	String(Math.sin()),
+]);
 show("further arguments", () => [Array.isArray(1, []), Math.sign(-1, throwing)]);
+show("further arguments of a Number", () => [
+	Math.clz32(1, throwing),
+	Math.pow(3, 2, throwing),
+	Number.isSafeInteger(1, throwing),
+]);
 order.length = 0;
 show("order", () => Math.imul(ordered("left", 3), ordered("right", "5")));
+show("order of a power", () => Math.pow(ordered("base", 3), ordered("exponent", "5")));
+show("order of a length", () =>
+	Math.hypot(ordered("a", 3), ordered("b", 4), ordered("c", 0)),
+);
+show("a square converts once", () => ordered("squared", 3) ** 2);
 console.log(order.join());
+
+// Where a Number stops being an integer, safe or of single precision.
+const edges = new Float64Array([
+	2 ** 53 - 1,
+	2 ** 53,
+	-(2 ** 53 - 1),
+	-(2 ** 53),
+	2 ** 53 - 0.5,
+	2 ** 52 + 0.5,
+	0.5,
+	-0,
+	NaN,
+	Infinity,
+	16777217,
+	0.1,
+	1e-46,
+	3.4028235677973366e38,
+	3.4028235677973362e38,
+	65519.99,
+	65520,
+	2 ** 31,
+	-(2 ** 31),
+	2 ** 32,
+	2 ** 32 - 1,
+	-1,
+	-0.5,
+	94906267,
+	1.0000000000000002,
+	1e200,
+	-1e-200,
+]);
+for (const edge of edges) {
+	const single = Math.fround(edge);
+	const zeros = Math.clz32(edge);
+	const square = edge ** 2;
+	show(`edge ${edge}`, () => [
+		single,
+		String(single * 3),
+		String(Math.f16round(edge)),
+		zeros,
+		(zeros + 1) << 1,
+		String(square),
+		Object.is(Math.pow(edge, 2), square),
+		Object.is(Math.pow(edge, 1 + zeros / zeros), Math.pow(edge, zeros === 0 ? NaN : 2)),
+		Number.isSafeInteger(edge),
+		Number.isSafeInteger(edge) ? "safe" : "other",
+	]);
+}
+show("literals", () => [
+	Math.pow(2, 53),
+	Math.clz32(255),
+	Math.fround(0.1),
+	Number.isSafeInteger(2 ** 53),
+	(-3) ** 2,
+	rounded(Math.sin(1)),
+]);
+show("a bigint has no number's power", () => settled.squarePower(2n));
+show("a square of a bigint", () => ((x) => x ** 2n)(-3n));
 
 {
 	const Math = { imul: () => "local imul", sign: () => "local sign" };

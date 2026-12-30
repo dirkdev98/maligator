@@ -112,6 +112,57 @@ if (mode === "bounded") {
 		if (result !== expected || cached !== expected) throw new Error("disabled collation");
 	}
 	rows.push("disabled PASS");
+} else if (mode === "tags") {
+	const variants = Array.from({ length: 8 }, (_, at) => `variant${at}`).join("-");
+	const tags = [
+		undefined,
+		"en",
+		"sv",
+		"SV-latn-se",
+		"tr",
+		"und",
+		"en-u-kn",
+		"en-u-kn-false",
+		"en-u-kf-upper",
+		"en-x-u-kn",
+		`en-${variants}`,
+		`sv-${variants}`,
+		["sv", "en"],
+		[],
+		new String("sv"),
+		"",
+		"e",
+		"en_US",
+		"en-",
+		"-sv",
+		"en--US",
+		"\u00e9n",
+		"en-u",
+		`en-${variants}-${variants}`,
+		"en\0",
+		null,
+		5,
+	];
+	const pairs = [
+		["z", "ä"],
+		["10", "9"],
+		["a", "A"],
+		["résumé", "resume"],
+		["I", "ı"],
+		["co-op", "coop"],
+		["", ""],
+		["\ud800", "ö"],
+	];
+	for (const [left, right] of pairs)
+		rows.push(
+			tags.map((tag) => {
+				try {
+					return Math.sign(left.localeCompare(right, tag));
+				} catch (error) {
+					return error.name;
+				}
+			}),
+		);
 } else if (mode === "fallback") {
 	const events = [];
 	const marker = { marker: true };

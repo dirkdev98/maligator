@@ -576,6 +576,15 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.alu("and", 64, bits, TAG);
 	}
 
+	leadingZeros32(to: number, from: number): void {
+		// The highest bit of 2x + 1 is one place above that of x, and there for 0 too.
+		this.move32(to, from);
+		this.#asm.leaAt(to, to, 1, to, 1);
+		this.#asm.bsr(64, to, to);
+		this.#asm.unary("neg", 32, to);
+		this.#asm.aluImm("add", 32, to, 32);
+	}
+
 	multiply64(to: number, a: number, b: number): void {
 		if (to === b) b = a;
 		else this.move64(to, a);
@@ -1144,6 +1153,11 @@ export class X64Machine implements Machine<X64Relocation> {
 
 	sqrtDouble(to: number, from: number): void {
 		this.#asm.sse("sqrtsd", to, from);
+	}
+
+	roundToSingle(to: number, from: number): void {
+		this.#asm.sse("cvtsd2ss", to, from);
+		this.#asm.sse("cvtss2sd", to, to);
 	}
 
 	round(kind: Rounding, to: number, from: number): void {

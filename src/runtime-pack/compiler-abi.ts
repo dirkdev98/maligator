@@ -51,6 +51,15 @@ export function knownNativeEntry(symbol: string): string {
 	return `mal_known_native_${symbol}`;
 }
 
+/** The entries by index of the built-in functions that compiled code calls by their symbol, or of the others. */
+function callbackTable(areCalled: boolean): string {
+	return BUILTIN_CALLBACK_SYMBOLS.flatMap((symbol, index) =>
+		(BUILTINS[index]!.called ?? false) === areCalled
+			? [`[${index}] = ${knownNativeEntry(symbol)},`]
+			: [],
+	).join(" ");
+}
+
 /** What the runtime calls the built-in function `owner.name` in its symbols. */
 function builtinSymbol(owner: string, name: string): string {
 	return `${owner.toLowerCase().replace(".", "_")}_${upperSnake(name.replace("NaN", "Nan")).toLowerCase()}`;
@@ -295,6 +304,7 @@ const COMPILER_ONLY: ReadonlySet<string> = new Set([
 	"HIDDEN_FRAME",
 	// Names of symbols, segments and sections, which the linker resolves.
 	"MATH_CALLBACKS",
+	"MATH_ENTRIES",
 	"DATA_VIEW_CALLBACKS",
 	"KEPT_HELPERS",
 	"SHARED_CODE",
@@ -689,7 +699,8 @@ export function compilerAbiAssertions(header: string): string {
 		"#if MAL_OPERATION_ASSERTIONS",
 		...compilerOperationAssertions(),
 		"#endif",
-		`#define MAL_POC_BUILTINS ${BUILTIN_CALLBACK_SYMBOLS.map((symbol, index) => `[${index}] = ${knownNativeEntry(symbol)},`).join(" ")}`,
+		`#define MAL_POC_BUILTINS ${callbackTable(false)}`,
+		`#define MAL_POC_CALLED_BUILTINS ${callbackTable(true)}`,
 		`#define MAL_POC_BUILTIN_LEAVES ${BUILTINS.map(builtinLeaf).join(" ")}`,
 		`#define MAL_POC_RUNTIME_SKIP_STRESS ${runtimeCases(RUNTIME.filter(dispatcherSkipsStress))}`,
 		`#define MAL_POC_RUNTIME_ELSEWHERE ${runtimeCases(RUNTIME.filter((operation) => dispatcherPath(operation) === undefined))}`,

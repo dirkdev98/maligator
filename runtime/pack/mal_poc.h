@@ -1029,9 +1029,12 @@ MalValue mal_poc_process_argv(MalVm *vm, int32_t index);
 /** ToNumber, including ToPrimitive on objects. */
 MalValue mal_poc_number(MalVm *vm, MalValue value);
 MalValue mal_poc_to_number(MalVm *vm, MalValue value);
-#define MAL_POC_BUILTIN_COUNT 44
+#define MAL_POC_BUILTIN_COUNT 70
 /** Calls the function that the compiler's `BUILTINS` has at `builtin`, and roots its operands. */
 MalValue mal_poc_builtin(
+    MalVm *vm, int32_t builtin, MalValue receiver, const MalValue *args, int32_t count);
+/** As `mal_poc_builtin`, also for those that compiled code calls by their symbol. */
+MalValue mal_poc_any_builtin(
     MalVm *vm, int32_t builtin, MalValue receiver, const MalValue *args, int32_t count);
 /** The code of a built-in function. */
 typedef MalValue (*MalPocNative)(

@@ -262,15 +262,13 @@ export function propagateConstants(
 				const start = ir.b[index]!;
 				const inputs = ir.operands.subarray(start, start + ir.c[index]!);
 				if (inputs.some((input) => state[input] === BOTTOM)) lowerByKinds(index);
-				else if (inputs.every((input) => state[input] === CONSTANT))
-					lower(
-						index,
-						CONSTANT,
-						foldBuiltin(
-							BUILTINS[a]!,
-							Array.from(inputs, (input) => value[input]),
-						),
+				else if (inputs.every((input) => state[input] === CONSTANT)) {
+					const folded = foldBuiltin(
+						BUILTINS[a]!,
+						Array.from(inputs, (input) => value[input]),
 					);
+					lower(index, folded === undefined ? BOTTOM : CONSTANT, folded);
+				}
 				return;
 			}
 			case Op.Jump: {

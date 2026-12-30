@@ -196,6 +196,8 @@ static inline f64 mal_number_exponentiate(f64 base, f64 exponent) {
     if (isnan(exponent) || (isinf(exponent) && (base == 1.0 || base == -1.0))) {
         return NAN;
     }
+    // Compiled code multiplies where the exponent is a literal, which can round differently.
+    if (exponent == 2.0) return base * base;
     return pow(base, exponent);
 }
 

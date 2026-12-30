@@ -400,6 +400,7 @@ function contract(target: Target) {
 				["negateDouble", -x],
 				["absDouble", Math.abs(x)],
 				["sqrtDouble", Math.sqrt(x)],
+				["roundToSingle", Math.fround(x)],
 			] as const)
 				add(
 					`${op} ${out},${a} of ${bits(x)}`,
@@ -903,6 +904,14 @@ function contract(target: Target) {
 					(m) => m.replaceConstant64(a, constant, Value.true),
 				);
 			}
+			for (const out of new Set([dest, a]))
+				add(
+					`leadingZeros32 ${out} of ${x}`,
+					input,
+					[[out, BigInt(Math.clz32(Number(BigInt.asUintN(32, x))))]],
+					[],
+					(m) => m.leadingZeros32(out, a),
+				);
 			if (x !== 0n && a !== tag) {
 				let position = 0;
 				while (((x >> BigInt(position)) & 1n) === 0n) position++;

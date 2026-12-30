@@ -6,6 +6,7 @@ import {
 	KEPT_HELPERS,
 	keptEntry,
 	MATH_CALLBACKS,
+	MATH_ENTRIES,
 	SHARED_CODE,
 } from "./abi.ts";
 import { ANY, Type } from "./value-types.ts";
@@ -1415,6 +1416,7 @@ export const HELPER_SYMBOLS: ReadonlySet<string> = new Set([
 		keptEntry(symbol, KEEP_DOUBLE, true)!,
 	]),
 	...Object.values(MATH_CALLBACKS),
+	...MATH_ENTRIES.values(),
 	...Object.values(DATA_VIEW_CALLBACKS),
 ]);
 

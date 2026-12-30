@@ -126,7 +126,7 @@ export function exitOf(
 			const exit = RUNTIME_EXITS[argument]?.get(role);
 			if (exit !== undefined) return exit;
 		}
-		if (role === "builtin" && op === Op.BuiltinCall)
+		if ((role === "builtin" || role === "native") && op === Op.BuiltinCall)
 			return BUILTIN_EXITS[argument] ?? ANYTHING;
 	}
 	return HELPER_EXITS.get(role) ?? ANYTHING;

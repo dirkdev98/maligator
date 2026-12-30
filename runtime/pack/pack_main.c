@@ -1197,6 +1197,7 @@ static void mal_poc_mark_isolate_state(MalVm *vm, void *data) {
     if (vm->compiled_state == nullptr) return;
     MalPocIsolateState *state = mal_poc_state_of(vm);
     mal_gc_mark_values(state->function_values, vm->runtime_image->function_count);
+    if (state->bigint_literals != nullptr) mal_gc_mark_values(state->bigint_literals, 2 * MAL_POC_BIGINT_LITERALS);
     mal_gc_mark_values(state->own.cells, state->own.cell_count);
 #if MAL_REALMS
     mal_gc_mark_values(state->component.cells, state->component.cell_count);
@@ -1221,6 +1222,7 @@ static void mal_poc_isolate_cleanup(MalVm *vm) {
     vm->compiled_state = nullptr;
     free(state->module_cells);
     free(state->function_values);
+    free(state->bigint_literals);
     free(state->own.cells);
     free(state->own.blocks);
 #if MAL_REALMS
@@ -1542,8 +1544,9 @@ static inline void mal_poc_stress_effect(MalVm *vm) {
     if (vm->gc_stress_enabled) mal_gc_safepoint(vm);
 }
 
-static const MalNativeFunctionCallback known_builtins[] = {MAL_POC_BUILTINS};
-static_assert(countof(known_builtins) == MAL_POC_BUILTIN_COUNT);
+static const MalNativeFunctionCallback known_builtins[MAL_POC_BUILTIN_COUNT] = {MAL_POC_BUILTINS};
+/* Those that compiled code calls by their symbol. A program that calls one doesn't get the others. */
+static const MalNativeFunctionCallback called_builtins[MAL_POC_BUILTIN_COUNT] = {MAL_POC_CALLED_BUILTINS};
 static const MalStringLeaf known_leaves[MAL_POC_BUILTIN_COUNT] = {MAL_POC_BUILTIN_LEAVES};
 
 MalValue mal_poc_builtin(
@@ -1553,6 +1556,14 @@ MalValue mal_poc_builtin(
     MalStringLeaf leaf = known_leaves[builtin];
     // A leaf reaches no safepoint, so a stressed collector takes the other way.
     if (leaf != nullptr && !vm->gc_stress_enabled) return MAL_OPERATION_RESULT(leaf(vm, callback, receiver, args, count));
+    return MAL_OPERATION_RESULT(mal_vm_call_known_native(vm, callback, receiver, args, count));
+}
+
+MalValue mal_poc_any_builtin(
+    MalVm *vm, int32_t builtin, MalValue receiver, const MalValue *args, int32_t count) {
+    MalNativeFunctionCallback callback = called_builtins[builtin];
+    if (callback == nullptr) return mal_poc_builtin(vm, builtin, receiver, args, count);
+    MAL_POC_BUILTIN_SCOPE(vm, builtin, receiver, args, count);
     return MAL_OPERATION_RESULT(mal_vm_call_known_native(vm, callback, receiver, args, count));
 }
 
@@ -3510,6 +3521,38 @@ MalValue mal_poc_to_string(MalVm *vm, MalValue value) {
     MalString *string;
     if (!mal_vm_to_string(vm, value, &string)) return MAL_VALUE_UNDEFINED;
     return MAL_OPERATION_RESULT(mal_value_from_string(string));
+}
+
+static __attribute__((noinline)) MalValue mal_poc_parse_bigint_literal(MalVm *vm, MalValue text, MalValue *entry) {
+    const MalString *string = mal_value_to_string(text);
+    bool valid;
+    MalBigInt *value = mal_bigint_operations()->parse(&vm->heap, mal_string_code_units(string),
+        mal_string_length(string), &valid);
+    if (!valid) abort();
+    if (value == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalPocIsolateState *state = mal_poc_state_of(vm);
+    if (state->bigint_literals == nullptr) {
+        state->bigint_literals = calloc(2 * MAL_POC_BIGINT_LITERALS, sizeof *state->bigint_literals);
+        return mal_value_from_bigint(value);
+    }
+    if (entry != nullptr && entry[0] == 0) {
+        entry[1] = mal_value_from_bigint(value);
+        entry[0] = text;
+    }
+    return mal_value_from_bigint(value);
+}
+
+/* The value of a BigInt literal. The compiler gives all literals with one text the same atom. */
+static MalValue mal_poc_bigint_literal(MalVm *vm, MalValue text) {
+    MalValue *entry = mal_poc_state_of(vm)->bigint_literals;
+    if (entry != nullptr) {
+        entry += 2 * ((text >> 4 ^ text >> 11) % MAL_POC_BIGINT_LITERALS);
+        if (entry[0] == text) return entry[1];
+    }
+    return mal_poc_parse_bigint_literal(vm, text, entry);
 }
 
 /* Keep the allocation's live state out of the cache hit. */
@@ -7506,13 +7549,7 @@ static inline __attribute__((always_inline)) MalValue mal_poc_runtime_operation(
     }
     case MAL_POC_RUNTIME_BIGINT_LITERAL: {
         if (count != 1 || !mal_value_is_string(operands[0])) abort();
-        MalString *text = mal_value_to_string(operands[0]);
-        bool valid;
-        MalBigInt *value = mal_bigint_operations()->parse(&vm->heap, mal_string_code_units(text),
-            mal_string_length(text), &valid);
-        if (!valid) abort();
-        if (value == nullptr) mal_vm_throw_allocation_error(vm);
-        return mal_value_from_bigint(value);
+        return mal_poc_bigint_literal(vm, operands[0]);
     }
     case MAL_POC_RUNTIME_LITERAL_DEFINE: {
         if (count != 4 || !mal_value_is_int32(operands[3])) abort();

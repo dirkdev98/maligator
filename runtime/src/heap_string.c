@@ -1161,6 +1161,18 @@ MalString *mal_string_new_slice(MalHeap *heap, MalString *parent, usize offset, 
 
 static u64 mal_string_hash_continue(u64 hash, const MalString *string, bool long_hash);
 
+/*
+ * Gives `string`, which is `left + right`, its hash when the one of `left` is known. A key that
+ * grows and is looked up after every append would otherwise be hashed from the start each time.
+ */
+static inline void mal_string_carry_hash(MalString *string, const MalString *left, const MalString *right) {
+    if (!left->hash_valid) return;
+    bool long_hash = string->length >= MAL_STRING_LONG_HASH_THRESHOLD;
+    if ((left->length >= MAL_STRING_LONG_HASH_THRESHOLD) != long_hash) return;
+    string->hash = mal_string_hash_continue(left->hash, right, long_hash) & MAL_STRING_HASH_MASK;
+    string->hash_valid = true;
+}
+
 static MalString *mal_string_new_cons_node(MalHeap *heap, MalString *left, MalString *right) {
     usize length = left->length + right->length;
     MAL_PERF_COUNT(string_cons_allocations);
@@ -1327,6 +1339,7 @@ static __attribute__((noinline)) bool mal_string_append(
     else mal_string_copy_range_to(right, 0, right->length, (c16 *) tail);
     buffer->length = (u32) length;
     *out = mal_string_new_dependent_resolved(heap, buffer, 0, length);
+    mal_string_carry_hash(*out, left, right);
     return true;
 }
 
@@ -1394,14 +1407,8 @@ static __attribute__((noinline)) bool mal_string_new_rope_concat(
 ) {
     MalString *string = mal_string_join(heap, left, right);
     // Repeated prepends must not rehash a growing suffix; append-biased joins can carry the prefix.
-    if (left->hash_valid && left->length > MAL_STRING_INLINE_CODE_UNITS &&
-        right->length <= left->length &&
-        (left->length >= MAL_STRING_LONG_HASH_THRESHOLD) ==
-            (string->length >= MAL_STRING_LONG_HASH_THRESHOLD)) {
-        string->hash = mal_string_hash_continue(left->hash, right,
-            string->length >= MAL_STRING_LONG_HASH_THRESHOLD);
-        string->hash_valid = true;
-    }
+    if (left->length > MAL_STRING_INLINE_CODE_UNITS && right->length <= left->length)
+        mal_string_carry_hash(string, left, right);
     *out = string;
     return true;
 }
@@ -1447,6 +1454,7 @@ bool mal_string_append_checked(MalHeap *heap, MalString *left, MalString *right,
             mal_string_copy_inline_latin1((u8 *) buffer->latin1_units + buffer->length, units, right->length);
             buffer->length = (u32) length;
             *out = mal_string_new_dependent_resolved(heap, buffer, 0, length);
+            mal_string_carry_hash(*out, left, right);
             return true;
         }
     }

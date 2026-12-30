@@ -26,6 +26,46 @@ check(
 		decoder.decode(new Uint8Array([0xf0, 0x9f])) === "\ufffd",
 );
 
+/** Text below U+0100 whose units have one or two bytes in an order that doesn't repeat. */
+function mixedLatin1(length, wide) {
+	let text = "";
+	for (let at = 0, state = length * 7 + wide; at < length; at++) {
+		state = (state * 1103515245 + 12345) % 2147483648;
+		text += String.fromCharCode(
+			(state >> 16) % 8 < wide ? 128 + (state % 128) : state % 128,
+		);
+	}
+	return text;
+}
+/** What `encodeInto` leaves in `size` bytes that were all 0xaa. */
+function encodedInto(text, size) {
+	const output = [];
+	let read = 0;
+	for (; read < text.length; read++) {
+		const unit = text.charCodeAt(read);
+		const encoded = unit < 128 ? [unit] : [0xc0 | (unit >> 6), 0x80 | (unit & 63)];
+		if (output.length + encoded.length > size) break;
+		output.push(...encoded);
+	}
+	const written = output.length;
+	return [read, written, bytes(output.concat(Array(size - written).fill(0xaa)))].join();
+}
+let latin1Matches = true;
+// The encoder takes 16 units at a time as long as there is room for all they could need.
+for (const length of [1, 15, 16, 17, 18, 32, 33, 34, 49, 65])
+	for (const wide of [0, 1, 4, 8]) {
+		const text = mixedLatin1(length, wide);
+		const needed = encoder.encode(text).length;
+		for (const spare of [-17, -1, 0, 1, 2, 33]) {
+			if (needed + spare < 0) continue;
+			const target = new Uint8Array(needed + spare).fill(0xaa);
+			const { read, written } = encoder.encodeInto(text, target);
+			if ([read, written, bytes(target)].join() !== encodedInto(text, needed + spare))
+				latin1Matches = false;
+		}
+	}
+check("Latin-1 text around whole blocks, with and without room", latin1Matches);
+
 function concatBytes(parts) {
 	const output = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
 	let offset = 0;

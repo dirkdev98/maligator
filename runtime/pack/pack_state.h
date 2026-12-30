@@ -12,6 +12,8 @@ typedef struct MalPocDefinitionState {
     i32 cell_count;
 } MalPocDefinitionState;
 
+#define MAL_POC_BIGINT_LITERALS 128
+
 typedef struct MalPocIsolateState {
     void *owner;
     void (*release_owner)(void *);
@@ -26,6 +28,11 @@ typedef struct MalPocIsolateState {
      * error of a module body, or the module of a CommonJS wrapper. Null without any.
      */
     MalValue *evaluations;
+    /*
+     * The BigInts of literals behind their texts, which it keeps too: a text that nothing
+     * keeps could leave its address to another. Null until the first literal.
+     */
+    MalValue *bigint_literals;
     /* What mal_poc_function_value created, by function index. */
     MalValue *function_values;
 #if MAL_REALMS

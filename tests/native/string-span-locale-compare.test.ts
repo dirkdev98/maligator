@@ -47,6 +47,7 @@ describe("Locale comparison of substrings", () => {
 				"nested",
 				"fallback",
 				"prepared",
+				"tags",
 				"bounded",
 			]) {
 				const env = {

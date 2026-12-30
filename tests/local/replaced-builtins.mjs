@@ -111,3 +111,85 @@ const answers = [
 ];
 delete Array.prototype[1];
 console.log(answers.join(), written.join(), 1 in holes);
+
+// Functions of `Math` and `Number` that compiled code computes or calls by their symbol, each
+// from one place in the source: as they are, replaced in several ways, and put back.
+const computed = {
+	clz32: (x) => Math.clz32(x),
+	fround: (x) => Math.fround(x),
+	f16round: (x) => Math.f16round(x),
+	pow: (x) => Math.pow(x, 2),
+	hypot: (x) => Math.hypot(x),
+	atan2: (x) => Math.atan2(x, Infinity),
+	cbrt: (x) => Math.cbrt(x),
+	exp: (x) => Math.exp(x),
+	expm1: (x) => Math.expm1(x),
+	log: (x) => Math.log(x + 1),
+	log1p: (x) => Math.log1p(x),
+	log10: (x) => Math.log10(x + 1),
+	log2: (x) => Math.log2(x + 1),
+	sin: (x) => Math.sin(x),
+	cos: (x) => Math.cos(x),
+	tan: (x) => Math.tan(x),
+	asin: (x) => Math.asin(x),
+	acos: (x) => Math.acos(x + 1),
+	atan: (x) => Math.atan(x),
+	sinh: (x) => Math.sinh(x),
+	cosh: (x) => Math.cosh(x),
+	tanh: (x) => Math.tanh(x),
+	asinh: (x) => Math.asinh(x),
+	acosh: (x) => Math.acosh(x + 1),
+	atanh: (x) => Math.atanh(x),
+	isSafeInteger: (x) => Number.isSafeInteger(x),
+};
+const attempt = (run) => {
+	try {
+		return String(run());
+	} catch (error) {
+		return error.name;
+	}
+};
+for (const [name, compute] of Object.entries(computed)) {
+	const owner = name === "isSafeInteger" ? Number : Math;
+	const original = Object.getOwnPropertyDescriptor(owner, name);
+	const seen = [compute(0)];
+	owner[name] = (...given) => `${name} of ${given.join()}`;
+	seen.push(compute(0));
+	let reads = 0;
+	Object.defineProperty(owner, name, { get: () => () => ++reads, configurable: true });
+	seen.push(compute(0), compute(0));
+	delete owner[name];
+	seen.push(attempt(() => compute(0)));
+	Object.defineProperty(owner, name, original);
+	seen.push(compute(0));
+	console.log(name, ...seen);
+}
+
+const sines = (from, to, replaceAt) => {
+	let sum = 0;
+	for (let at = from; at < to; at++) {
+		if (at === replaceAt) Math.sin = (x) => x * 1000;
+		sum += Math.sin(at * 0);
+		sum += Math.sin({ valueOf: () => at }) > 1 ? 1 : 0;
+	}
+	return sum;
+};
+const { sin, pow } = Math;
+console.log(sines(0, 6, -1), sines(0, 6, 3));
+Math.sin = sin;
+const replacing = { valueOf: () => ((Math.sin = () => "late"), 0) };
+console.log(Math.sin(replacing), Math.sin(0));
+Math.sin = sin;
+Math.pow = () => "pow";
+console.log(3 ** 2, computed.pow(3));
+Math.pow = pow;
+const own = globalThis.Math;
+globalThis.Math = { sin: () => "own", pow: () => "own" };
+console.log(
+	computed.sin(0),
+	computed.pow(3),
+	attempt(() => computed.exp(0)),
+	3 ** 2,
+);
+globalThis.Math = own;
+console.log(computed.sin(0), computed.pow(3), computed.exp(0));

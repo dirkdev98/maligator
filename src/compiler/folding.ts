@@ -20,26 +20,39 @@ export function sameValue(left: ConstantValue, right: ConstantValue): boolean {
 	return Object.is(left, right);
 }
 
+/** What `**` gives in a program, whose squares are products. */
+function power(base: number, exponent: number): number {
+	return exponent === 2 ? base * base : base ** exponent;
+}
+
 type MathName = Extract<(typeof BUILTINS)[number], { owner: "Math" }>["name"];
 
 /**
  * By name instead of `Math[name]`: a program that calls whatever `Math` holds can reach
  * every built-in where primordials are mutable, which would link Intl to run-time code.
  */
-const FOLDED_MATH: Readonly<Record<MathName, (...numbers: Array<number>) => number>> = {
+const FOLDED_MATH: Readonly<
+	Partial<Record<MathName, (...numbers: Array<number>) => number>>
+> = {
 	abs: Math.abs,
 	ceil: Math.ceil,
+	clz32: Math.clz32,
 	floor: Math.floor,
+	fround: Math.fround,
 	imul: Math.imul,
 	max: Math.max,
 	min: Math.min,
+	pow: power,
 	round: Math.round,
 	sign: Math.sign,
 	sqrt: Math.sqrt,
 	trunc: Math.trunc,
 };
 
-/** What a `BuiltinCall` gives for compile-time values. */
+/**
+ * What a `BuiltinCall` gives for compile-time values. Nothing for the functions whose last
+ * digits are up to the mathematical library that the program runs with.
+ */
 export function foldBuiltin(
 	builtin: (typeof BUILTINS)[number],
 	values: ReadonlyArray<ConstantValue>,
@@ -55,11 +68,13 @@ export function foldBuiltin(
 			return Number.isInteger(first);
 		case "isNaN":
 			return Number.isNaN(first);
+		case "isSafeInteger":
+			return Number.isSafeInteger(first);
 		case "String":
 			return String(first);
 	}
 	if (builtin.owner !== "Math") throw new Error(`cannot fold ${builtin.name}`);
-	return FOLDED_MATH[builtin.name](...values.map((value) => Number(value)));
+	return FOLDED_MATH[builtin.name]?.(...values.map((value) => Number(value)));
 }
 
 /** What `TypeofIs` gives for a compile-time value. */
@@ -129,7 +144,7 @@ export function foldBinary(
 		case Op.Mod:
 			return x % y;
 		case Op.Pow:
-			return x ** y;
+			return power(x, y);
 		case Op.BitAnd:
 			return x & y;
 		case Op.BitOr:

@@ -1,5 +1,5 @@
 import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
-import { BUILTINS } from "./builtins.ts";
+import { builtinOf, BUILTINS } from "./builtins.ts";
 import { dominates } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
 import { opcodeResultKinds } from "./effects.ts";
@@ -965,7 +965,7 @@ export function inferInt32(
 			!isInt32Operator(op) &&
 			op !== Op.Int32Of &&
 			op !== Op.NextPoll &&
-			!(op === Op.BuiltinCall && isImul(ir, index)) &&
+			!isBitwiseCall(ir, index) &&
 			!(op === Op.Runtime && ir.a[index] === ARRAY_LOOP)
 		)
 			continue;
@@ -1104,14 +1104,19 @@ export function isInt32Operator(op: number): boolean {
 	return isBitwise(op) || op === Op.BitNot;
 }
 
-/** Whether an operation is a call of `Math.imul`, which gives an int32 for any arguments. */
-function isImul(ir: FamilyIr, index: number): boolean {
-	return ir.op[index] === Op.BuiltinCall && BUILTINS[ir.a[index]!]!.name === "imul";
+const IMUL = builtinOf("Math", "imul", 2);
+const CLZ32 = builtinOf("Math", "clz32", 1);
+
+/** Whether an operation calls a function of `Math` that converts as the bitwise operators do. */
+function isBitwiseCall(ir: FamilyIr, index: number): boolean {
+	return (
+		ir.op[index] === Op.BuiltinCall && (ir.a[index] === IMUL || ir.a[index] === CLZ32)
+	);
 }
 
 /** Whether an operation only sees the low 32 bits of its operands, and gives such bits. */
 function takesBits(ir: FamilyIr, index: number): boolean {
-	return isInt32Operator(ir.op[index]!) || isImul(ir, index);
+	return isInt32Operator(ir.op[index]!) || isBitwiseCall(ir, index);
 }
 
 /** Whether a result of `op` can only be kept as an integer when every input is. */
@@ -1401,7 +1406,12 @@ export function analyzeInt32(
 			if (exactMax > INT32_MAX && int32[index] === Integer.int32) wrap(index);
 			return;
 		}
-		if (isImul(ir, index) || op === Op.NextPoll || op === Op.Int32Of) {
+		if (op === Op.BuiltinCall && ir.a[index] === CLZ32) {
+			exactMin = 0;
+			exactMax = 32;
+			return;
+		}
+		if (isBitwiseCall(ir, index) || op === Op.NextPoll || op === Op.Int32Of) {
 			exactMin = INT32_MIN;
 			exactMax = INT32_MAX;
 			return;
@@ -1622,7 +1632,7 @@ export function analyzeInt32(
 			const left = ir.a[base]!;
 			const right = ir.b[base]!;
 			links.push(base);
-			if (isRead(op) || isImul(ir, base)) {
+			if (isRead(op) || isBitwiseCall(ir, base)) {
 				steps = false;
 				break;
 			}
@@ -1810,7 +1820,7 @@ function mayBeCertain(ir: FamilyIr, index: number): boolean {
 		needsIntegerInputs(op) ||
 		isRead(op) ||
 		isInt32Operator(op) ||
-		isImul(ir, index) ||
+		isBitwiseCall(ir, index) ||
 		op === Op.NextPoll
 	);
 }

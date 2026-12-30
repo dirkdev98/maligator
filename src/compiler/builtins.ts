@@ -1,3 +1,4 @@
+import { MATH_ENTRIES } from "./abi.ts";
 import { ANY_OPERAND, Effect, Operand, UNKNOWN, useOf } from "./runtime-operations.ts";
 import type { OperandUses, OperationRow } from "./runtime-operations.ts";
 import { ANY, Type } from "./value-types.ts";
@@ -18,6 +19,8 @@ export interface Builtin extends OperationRow {
 	readonly returns: number;
 	/** Whether the callback has a fast String leaf in the runtime pack. */
 	readonly leaf?: true;
+	/** Whether compiled code calls it by its symbol, also when every operand is a Number. */
+	readonly called?: true;
 	/** Whether any operand may be converted. */
 	readonly converts: boolean;
 }
@@ -31,9 +34,10 @@ function builtin<Owner extends string, Name extends string>(
 	use: OperandUses,
 	{
 		leaf,
+		called,
 		primitive,
 		exception = "possible",
-	}: Partial<Pick<Builtin, "leaf" | "primitive" | "exception">> = {},
+	}: Partial<Pick<Builtin, "leaf" | "called" | "primitive" | "exception">> = {},
 ) {
 	return {
 		owner,
@@ -52,6 +56,7 @@ function builtin<Owner extends string, Name extends string>(
 			(bits) => (bits & Operand.converts) !== 0,
 		),
 		...(leaf === undefined ? {} : { leaf }),
+		...(called === undefined ? {} : { called }),
 		...(primitive === undefined ? {} : { primitive }),
 	} satisfies Builtin;
 }
@@ -62,6 +67,7 @@ function math<Name extends string>(name: Name, arity = 0) {
 			? { prefix: [], repeat: [CONVERTED] }
 			: { prefix: Array<number>(arity).fill(CONVERTED) };
 	return builtin("Math", name, arity, Type.number, CONVERTS, use, {
+		...(MATH_ENTRIES.has(name) ? { called: true } : {}),
 		primitive: {
 			effects: Effect.collects,
 			exception: "never",
@@ -184,6 +190,32 @@ export const BUILTINS = [
 	method("trim", Type.string, 0, true),
 	method("trimEnd", Type.string, 0, true),
 	method("trimStart", Type.string, 0, true),
+	math("fround", 1),
+	math("clz32", 1),
+	math("f16round", 1),
+	math("pow", 2),
+	math("hypot", 0),
+	math("atan2", 2),
+	math("cbrt", 1),
+	math("exp", 1),
+	math("expm1", 1),
+	math("log", 1),
+	math("log1p", 1),
+	math("log10", 1),
+	math("log2", 1),
+	math("sin", 1),
+	math("cos", 1),
+	math("tan", 1),
+	math("asin", 1),
+	math("acos", 1),
+	math("atan", 1),
+	math("sinh", 1),
+	math("cosh", 1),
+	math("tanh", 1),
+	math("asinh", 1),
+	math("acosh", 1),
+	math("atanh", 1),
+	numberTest("isSafeInteger"),
 ] as const satisfies ReadonlyArray<Builtin>;
 
 export type BuiltinName = (typeof BUILTINS)[number]["name"];

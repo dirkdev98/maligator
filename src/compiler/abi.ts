@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 159;
+export const PACK_ABI_VERSION = 160;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
 export const DelegateResult = {
@@ -206,6 +206,35 @@ export const MATH_CALLBACKS = {
 	min: "_mal_builtin_math_min",
 	trunc: "_mal_builtin_math_trunc",
 } as const;
+
+/** The code of the functions of `Math` that compiled code calls, by name. It computes the others. */
+export const MATH_ENTRIES: ReadonlyMap<string, string> = new Map(
+	[
+		"pow",
+		"hypot",
+		"atan2",
+		"f16round",
+		"cbrt",
+		"exp",
+		"expm1",
+		"log",
+		"log1p",
+		"log10",
+		"log2",
+		"sin",
+		"cos",
+		"tan",
+		"asin",
+		"acos",
+		"atan",
+		"sinh",
+		"cosh",
+		"tanh",
+		"asinh",
+		"acosh",
+		"atanh",
+	].map((name) => [name, `_mal_known_native_mal_builtin_math_${name}`]),
+);
 
 /** Method identities consumed by the array iteration guard. */
 export const ArrayIterationMethod = {

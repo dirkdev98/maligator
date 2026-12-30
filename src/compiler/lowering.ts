@@ -29,6 +29,7 @@ import {
 	STORAGE_OVERFLOW_OFFSET,
 	TABLE_AS_MADE_OFFSET,
 	MATH_CALLBACKS,
+	MATH_ENTRIES,
 	FUNCTION_ENVIRONMENT_OFFSET,
 	FUNCTION_INDEX_OFFSET,
 	FUNCTION_WINDOW_OFFSET,
@@ -680,6 +681,19 @@ function isBuiltinTest(ir: FamilyIr, index: number): boolean {
 	return (
 		ir.op[index] === Op.BuiltinCall && BUILTINS[ir.a[index]!]!.returns === Type.boolean
 	);
+}
+
+/** Whether an operation gives a power of 2, which for a Number is that times itself. */
+function isSquare(ir: FamilyIr, index: number): boolean {
+	const exponent =
+		ir.op[index] === Op.Pow ? ir.b[index]! : ir.operands[ir.b[index]! + 1]!;
+	return ir.op[exponent] === Op.Number && ir.constants[ir.a[exponent]!] === 2;
+}
+
+/** Whether a call of a function of `Math` calls the runtime for Numbers too. */
+function callsMath(ir: FamilyIr, index: number): boolean {
+	const { name, called = false } = BUILTINS[ir.a[index]!]!;
+	return called && !(name === "pow" && isSquare(ir, index));
 }
 
 /**
@@ -1585,6 +1599,8 @@ function callClassAt(
 				return none;
 			return left === Type.bigint && right === Type.bigint ? call : miss;
 		}
+		case Op.Pow:
+			return isSquare(ir, index) ? conversionCall(kindsOf(a), Type.number) : call;
 		case Op.Neg:
 		case Op.ToNumber:
 			return conversionCall(kindsOf(a), Type.number);
@@ -1598,6 +1614,7 @@ function callClassAt(
 				case GLOBAL_FUNCTIONS:
 					return conversionCall(kindsOf(first), Type.string);
 				default: {
+					if (callsMath(ir, index)) return call;
 					let ready: CallClass = none;
 					for (let operand = b; operand < b + ir.c[index]!; operand++) {
 						const type = kindsOf(ir.operands[operand]!);
@@ -3975,25 +3992,31 @@ function encode<Relocation>(
 			return;
 		}
 		if (op === Op.BuiltinCall && BUILTINS[a]!.owner === "Number") {
+			const { name } = BUILTINS[a]!;
 			const no = targets?.falsy ?? asm.label();
 			const x = readNumber(ir.operands[b]!, D0, no, T0);
 			let left: Double = D1;
 			let right: Double = D1;
 			// What a Number leaves of itself is 0, except that infinities and NaN leave NaN.
-			switch (BUILTINS[a]!.name) {
+			switch (name) {
 				case "isNaN":
 					left = right = x;
 					break;
 				case "isFinite":
 					asm.subDouble(D1, x, x);
 					break;
+				case "isSafeInteger":
+					asm.absDouble(D1, x);
+					asm.constantDouble(D2, Number.MAX_SAFE_INTEGER);
+					asm.branchDouble({ relation: "gt", negated: false }, D1, D2, no);
+				// falls through
 				default:
 					asm.round("trunc", D1, x);
 					asm.subDouble(D1, x, D1);
 					asm.constantDouble(D2, 0);
 					right = D2;
 			}
-			const negated = BUILTINS[a]!.name === "isNaN";
+			const negated = name === "isNaN";
 			finish(
 				(holds, to) =>
 					asm.branchDouble(
@@ -4005,7 +4028,7 @@ function encode<Relocation>(
 				(to) => asm.booleanDouble(to, { relation: "eq", negated }, left, right, TAG),
 				true,
 			);
-			if (targets || isNumber(ir.operands[b]!)) return;
+			if (targets || (isNumber(ir.operands[b]!) && name !== "isSafeInteger")) return;
 			asm.bind(done);
 			later(() => {
 				asm.bind(no);
@@ -4637,7 +4660,20 @@ function encode<Relocation>(
 
 	/** `**`, which always takes the helper. */
 	const emitPow = (index: number) => {
-		readInto(ARG2, ir.a[index]!);
+		const value = ir.a[index]!;
+		if (isSquare(ir, index) && (kindsHere(value) & Type.number) !== 0) {
+			const slow = asm.label();
+			const done = asm.label();
+			const x = readNumber(value, D0, slow, T0);
+			const to = current.rep[index] === DOUBLE ? defDouble(index) : D2;
+			asm.multiplyDouble(to, x, x);
+			resultDouble(index, to);
+			if (isNumber(value)) return;
+			asm.bind(done);
+			binarySlowPath(index, slow, done);
+			return;
+		}
+		readInto(ARG2, value);
 		readInto(ARG3, ir.b[index]!);
 		callHelper(HELPERS.binary, (to) => asm.constant32(to, BinaryCode.pow));
 		checkException();
@@ -4648,16 +4684,22 @@ function encode<Relocation>(
 	const computeMath = (index: number, name: BuiltinName, fallback: Label) => {
 		const start = ir.b[index]!;
 		const count = ir.c[index]!;
-		if (name === "imul") {
+		if (name === "imul" || name === "clz32") {
 			const left = toInt32(ir.operands[start]!, T0, fallback);
-			const right = toInt32(ir.operands[start + 1]!, T1, fallback);
+			const compute = (to: General) => {
+				if (name === "clz32") asm.leadingZeros32(to, left);
+				else {
+					const right = toInt32(ir.operands[start + 1]!, T1, fallback);
+					asm.multiply32(to, left, right);
+				}
+			};
 			if (isInteger(index)) {
 				const to = defGeneral(index);
-				asm.multiply32(to, left, right);
+				compute(to);
 				commitGeneral(index, to);
 				return;
 			}
-			asm.multiply32(T2, left, right);
+			compute(T2);
 			if (current.rep[index] === DOUBLE) {
 				const to = defDouble(index);
 				asm.int32ToDouble(to, T2);
@@ -4702,6 +4744,12 @@ function encode<Relocation>(
 			case "abs":
 				asm.absDouble(to, x);
 				break;
+			case "fround":
+				asm.roundToSingle(to, x);
+				break;
+			case "pow":
+				asm.multiplyDouble(to, x, x);
+				break;
 			case "sign": {
 				// NaN and both zeros are their own sign. The others need no branch, which would
 				// go wrong half of the time for mixed signs.
@@ -4737,7 +4785,10 @@ function encode<Relocation>(
 		const done = asm.label();
 		loadVmWord(TAG, vm.primordialEpoch);
 		asm.branch64Immediate("ne", TAG, SEMANTIC_EPOCH_INITIAL, fallback);
-		computeMath(index, name, fallback);
+		if (callsMath(ir, index)) {
+			callBuiltin(index);
+			resultBoxed(index, RET);
+		} else computeMath(index, name, fallback);
 		asm.bind(done);
 		const offset = sites.offsets.get(index)!;
 		const state = sites.state.get(index)!;
@@ -4789,6 +4840,11 @@ function encode<Relocation>(
 			if (body.fused[index] === 0) emitComparison(index);
 			return;
 		}
+		if (callsMath(ir, index)) {
+			callBuiltin(index);
+			resultBoxed(index, RET);
+			return;
+		}
 		const slow = asm.label();
 		const done = asm.label();
 		if (name === "String") {
@@ -4823,7 +4879,10 @@ function encode<Relocation>(
 		asm.constant64(ARG2, Value.undefined);
 		asm.frameAddress(ARG3, vectorBase);
 		asm.constant32(ARG4, count);
-		callHelper(HELPERS.builtin, (to) => asm.constant32(to, ir.a[index]!));
+		const { name, called } = BUILTINS[ir.a[index]!]!;
+		if (called)
+			callHelper(HELPERS.native, (to) => asm.symbolAddress(to, MATH_ENTRIES.get(name)!));
+		else callHelper(HELPERS.builtin, (to) => asm.constant32(to, ir.a[index]!));
 		checkException();
 	};
 

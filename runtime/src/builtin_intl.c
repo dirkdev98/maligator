@@ -1533,6 +1533,53 @@ static MalValue intl_collator_supported_locales_of(MalVm *vm, MalValue this_valu
     return intl_supported_locales_of_impl(vm, args, arg_count);
 }
 
+/**
+ * Whether `locale` is a tag without extensions, which `buffer` then holds. Making a collator
+ * for one asks nothing of the program and gives the same every time.
+ */
+static bool intl_plain_tag(MalValue locale, byte *buffer, usize capacity, usize *length) {
+    if (!mal_value_is_string(locale) ||
+        !intl_tag_utf8(mal_value_to_string(locale), buffer, capacity, length) ||
+        *length == 0) return false;
+    for (usize i = 1; i + 1 < *length; i++)
+        if (buffer[i - 1] == '-' && buffer[i + 1] == '-') return false;
+    return true;
+}
+
+typedef struct IntlCompareWith {
+    /** The collator, or null for the one of `tag`. */
+    void *handle;
+    const byte *tag;
+    /** 0 for the default locale. */
+    usize tag_length;
+} IntlCompareWith;
+
+/** -1, 0 or 1, or 2 without a collator for the tag. Runs no code of the program. */
+static i32 intl_compare_range(
+    const MalValue *source, usize start, usize length, const MalValue *that_value, IntlCompareWith with
+) {
+    // Finish all flattening that may allocate before borrowing the bounded source view.
+    (void) mal_string_code_units(mal_value_to_string(*that_value));
+    c16 stack[MAL_STRING_UTF16_SCRATCH_UNITS];
+    c16 *scratch;
+    const uint16_t *left = (const uint16_t *) mal_string_range_utf16(
+        mal_value_to_string(*source), start, length, stack, &scratch);
+    MalString *that = mal_value_to_string(*that_value);
+    const uint16_t *right = (const uint16_t *) mal_string_code_units(that);
+    usize right_length = mal_string_length(that);
+    i32 result;
+    if (with.handle != nullptr) {
+        result = mal_i18n_collator_compare_utf16(with.handle, left, length, right, right_length);
+    } else if (with.tag_length == 0) {
+        result = mal_i18n_default_collator_compare_utf16(left, length, right, right_length);
+    } else {
+        // Compares as the constructor does without options: 2 is the strength of "variant".
+        result = mal_i18n_prepared_collator_compare_utf16(
+            with.tag, with.tag_length, 2, left, length, right, right_length, nullptr);
+    }
+    free(scratch);
+    return result;
+}
 
 static MalValue intl_collator_locale_compare_range(MalVm *vm, MalValue this_string, usize start, usize length, MalValue that_value, MalValue locales, MalValue options) {
     MalValue roots[5] = {
@@ -1549,9 +1596,15 @@ static MalValue intl_collator_locale_compare_range(MalVm *vm, MalValue this_stri
     }
     roots[1] = mal_value_from_string(that);
 
+    byte tag[64];
+    IntlCompareWith with = {.tag = tag};
+    i32 result = 2;
     bool use_default = mal_value_is_undefined(roots[3]) && mal_value_is_undefined(roots[4]);
-    void *compare_handle = nullptr;
-    if (!use_default) {
+    if (use_default || (mal_value_is_undefined(roots[4]) &&
+            intl_plain_tag(roots[3], tag, sizeof(tag), &with.tag_length))) {
+        result = intl_compare_range(&roots[0], start, length, &roots[1], with);
+    }
+    if (result == 2 && !use_default) {
         MalValue ctor_args[2] = {roots[3], roots[4]};
         // Preserve the constructor's native-frame contract while retaining all observable inputs.
         vm->gc_native_frames++;
@@ -1563,30 +1616,14 @@ static MalValue intl_collator_locale_compare_range(MalVm *vm, MalValue this_stri
             mal_gc_unroot(&root_span);
             return mal_value_new_undefined(); // a pending throw from the constructor
         }
-        compare_handle = mal_value_to_intl_object(roots[2])->handle;
-    }
-
-    // Finish all flattening that may allocate before borrowing the bounded source view.
-    (void) mal_string_code_units(mal_value_to_string(roots[1]));
-    c16 stack[MAL_STRING_UTF16_SCRATCH_UNITS];
-    c16 *scratch;
-    const c16 *left_units = mal_string_range_utf16(mal_value_to_string(roots[0]), start, length, stack, &scratch);
-    that = mal_value_to_string(roots[1]);
-    i32 result = use_default
-        ? mal_i18n_default_collator_compare_utf16(
-            (const uint16_t *) left_units, length,
-            (const uint16_t *) mal_string_code_units(that), mal_string_length(that))
-        : mal_i18n_collator_compare_utf16(
-            compare_handle,
-            (const uint16_t *) left_units, length,
-            (const uint16_t *) mal_string_code_units(that), mal_string_length(that));
-    free(scratch);
-    if (result < -1 || result > 1) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not create collator for locale");
-        mal_gc_unroot(&root_span);
-        return mal_value_new_undefined();
+        with.handle = mal_value_to_intl_object(roots[2])->handle;
+        result = intl_compare_range(&roots[0], start, length, &roots[1], with);
     }
     mal_gc_unroot(&root_span);
+    if (result < -1 || result > 1) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "could not create collator for locale");
+        return mal_value_new_undefined();
+    }
     return mal_value_from_i32(result);
 }
 

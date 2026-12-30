@@ -35,6 +35,7 @@ const ENCODINGS: ReadonlyArray<readonly [number, string]> = [
 	[A.lsr(5, 6, 63), "lsr x5, x6, #63"],
 	[A.rbit(5, 6), "rbit x5, x6"],
 	[A.clz(5, 6), "clz x5, x6"],
+	[A.clzW(5, 6), "clz w5, w6"],
 	[A.and(1, 2, 3), "and x1, x2, x3"],
 	[A.mov(7, 8), "mov x7, x8"],
 	[A.movW(7, 8), "mov w7, w8"],

@@ -43,6 +43,22 @@ for (let round = 0; round < 3; round++)
 	);
 lines.push(`hash ${keys.size} ${keys.get(grow("key", 30, (index) => index % 10))}`);
 
+// A key that grows can take over the hash it had. A copy made of its units has its own.
+const grown = new Map();
+let missing = 0;
+for (const pieces of [
+	["a", "bcd", "\u00e9", "0123456789".repeat(3), "e"],
+	["a", "\u2603", "\u00e9f", "0123456789".repeat(3)],
+]) {
+	let key = "key ";
+	for (let index = 0; index < 40; index++) {
+		key += index === 25 ? key : pieces[index % pieces.length];
+		grown.set(key, index);
+		if (grown.get(key.split("").join("")) !== index) missing++;
+	}
+}
+lines.push(`grown keys ${grown.size} ${missing}`);
+
 const object = {};
 object[grow("prop", 25, () => "p")] = 7;
 lines.push(
