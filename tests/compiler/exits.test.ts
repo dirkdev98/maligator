@@ -255,6 +255,23 @@ function exitsOf(
 	return arch === "arm64" ? arm64Exits(object) : x64Exits(object);
 }
 
+test.each(["arm64", "x86-64"] as const)(
+	"emits the generic exit of a store-only shape guard on %s",
+	(arch) => {
+		expect(() =>
+			objectOf(arch, {
+				"main.js": `function f(n) {
+				const record = { b: 1, d: { a: 0 } };
+				const holder = { c: { a: record.b }, d: record };
+				for (let i = 0; i < 3; i++) record.d = record;
+				return holder.c.a;
+			}
+			console.log(f(1));`,
+			}),
+		).not.toThrow();
+	},
+);
+
 const STATE = "export let count = 1, limit = 2; count = limit = Number(process.argv[2])";
 
 describe.each(["arm64", "x86-64"] as const)("exits on %s", (arch) => {

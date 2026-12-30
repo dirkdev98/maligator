@@ -2213,7 +2213,7 @@ export const CENSUS_CLASSES = (() => {
 		[FamilyFlag.methodCalls, [Op.CallMethod, Op.AccessorCall]],
 		[
 			FamilyFlag.guards,
-			[Op.GuardedCallValue, Op.GuardedCallMethod, Op.IsCallee, Op.GuessNumber],
+			[Op.GuardedCallValue, Op.GuardedCallMethod, Op.IsCallee, Op.GuessNumber, Op.Fields],
 		],
 		[FamilyFlag.mathCalls, [Op.MathCall]],
 		[FamilyFlag.builtinCalls, [Op.BuiltinCall]],
