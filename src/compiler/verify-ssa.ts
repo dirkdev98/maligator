@@ -1159,13 +1159,32 @@ function verifyExceptions(ir: FamilyIr, phiCount: Int32Array): void {
 			if (mayThrow(ir.op[index]!))
 				fail(`v${index}: checked block ${block} may throw before its last operation`);
 	}
-	/** Whether edge `edge` leaves a `Check` for its handler. */
-	const exceptional = (edge: number) =>
-		(edge & 1) === 0 && ir.op[ir.blockStart[((edge - 1) >>> 1) + 1]! - 1] === Op.Check;
-	/** Whether a block only jumps, as one carrying an edge into a block with phis does. */
-	const onlyJumps = (block: number) =>
-		ir.blockStart[block + 1]! - ir.blockStart[block]! === 1 &&
-		ir.op[ir.blockStart[block]!] === Op.Jump;
+	/** Whether a block runs nothing before its jump: it has phis and constants alone. */
+	const onlyJumps = (block: number) => {
+		let last = ir.blockStart[block + 1]! - 1;
+		if (ir.op[last] !== Op.Jump) return false;
+		const first = ir.blockStart[block]! + phiCount[block]!;
+		while (last > first && isConstant(ir.op[last - 1]!)) last--;
+		return last === first;
+	};
+	/** Per block: 1 while its edges are followed, and after that when one of them isn't exceptional. */
+	const refused = new Uint8Array(ir.blocks);
+	/**
+	 * Whether an edge leaves a `Check` for its handler, itself or through blocks that only
+	 * jump. A block with phis has such a block on each of its edges, and joins edges itself
+	 * when a pass reads what they carry before the handler does.
+	 */
+	const exceptional = (edge: number): boolean => {
+		const from = (edge - 1) >>> 1;
+		if ((edge & 1) === 0 && ir.op[ir.blockStart[from + 1]! - 1] === Op.Check) return true;
+		if (refused[from] === 1 || !onlyJumps(from) || firstPredecessor[from] === 0)
+			return false;
+		refused[from] = 1;
+		for (let into = firstPredecessor[from]!; into !== 0; into = nextPredecessor[into]!)
+			if (!exceptional(into)) return false;
+		refused[from] = 0;
+		return true;
+	};
 	for (let block = 0; block < ir.blocks; block++) {
 		const first = ir.blockStart[block]! + phiCount[block]!;
 		for (let index = first; index < ir.blockStart[block + 1]!; index++) {
@@ -1178,18 +1197,8 @@ function verifyExceptions(ir: FamilyIr, phiCount: Int32Array): void {
 				edge = nextPredecessor[edge]!
 			) {
 				entered = true;
-				const from = (edge - 1) >>> 1;
-				let ok = exceptional(edge);
-				if (!ok && onlyJumps(from)) {
-					ok = firstPredecessor[from] !== 0;
-					for (
-						let into = firstPredecessor[from]!;
-						into !== 0;
-						into = nextPredecessor[into]!
-					)
-						if (!exceptional(into)) ok = false;
-				}
-				if (!ok) fail(`v${index}: exception taken where none may be pending`);
+				if (!exceptional(edge))
+					fail(`v${index}: exception taken where none may be pending`);
 			}
 			if (!entered) fail(`v${index}: exception taken in a block nothing enters`);
 		}

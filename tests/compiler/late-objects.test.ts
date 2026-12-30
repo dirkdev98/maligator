@@ -185,6 +185,26 @@ test("no path makes more objects, however early the work has to stop", () => {
 	expect(Math.min(...byPath(results.at(-1)!))).toBeLessThan(Math.min(...before));
 });
 
+describe("jumps on the way to a handler may join before it", () => {
+	const fail = "function fail(v) { if (v & 3) throw Error() }\n";
+	test.each<Case>([
+		[
+			"without values to carry",
+			"const keep = (o) => { push(o) }; use = () => { let s; try { if (p > q) { const h = { a }; if (p > q) keep(h); if (q) keep(h); s += 1 } a } catch {} s }",
+		],
+		[
+			"with the values of the paths",
+			`${fail}function use(p) { let s; const h = {}; try { for (let i; ; i++) { if (fail(p)) {} s += Number(h.a) } } catch {} s += h } for (const f of [use]) {}`,
+		],
+		[
+			"with a constant for the handler",
+			`${fail}function use(q) { let s; const h = {}; try { for (let i = 0; i < 2;) { s = 1; h.a = fail(q) } } catch {} return s } for (const f of [use]) {}`,
+		],
+	])("%s", (_name, source) => {
+		verifySsa(planUse({ "main.cjs": source }).ir);
+	});
+});
+
 describe("a record stays the one object that its literal makes", () => {
 	test.each<Case>([
 		[

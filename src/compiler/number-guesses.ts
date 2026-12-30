@@ -11,6 +11,7 @@ import {
 	hasLoop,
 	isBinary,
 	isComparison,
+	isConstant,
 	Op,
 	toGraph,
 } from "./ir.ts";
@@ -76,11 +77,26 @@ function numericChains(
 		if (types[index] === Type.number || (mayBeNumber(index) && isStep(ir.op[index]!)))
 			chained[index] = 1;
 	// A handler takes the exception before anything else runs, so the jumps to it can't ask
-	// about what they pass. Its phis are values to guess about where they are used.
-	for (let index = 0; index < ir.length; index++) {
-		if (ir.op[index] !== Op.Exception) continue;
-		for (let phi = index - 1; ir.op[phi] === Op.Phi; phi--)
-			if (types[phi] !== Type.number) chained[phi] = 0;
+	// about what they pass, nor can the ones to a block that joins some of them first. Those
+	// phis are values to guess about where they are used.
+	const catches = new Uint8Array(ir.blocks);
+	for (let found = true; found;) {
+		found = false;
+		for (let block = ir.blocks - 1; block >= 0; block--) {
+			if (catches[block] === 1) continue;
+			const start = ir.blockStart[block]!;
+			let phis = start;
+			while (ir.op[phis] === Op.Phi) phis++;
+			let next = phis;
+			while (isConstant(ir.op[next]!)) next++;
+			const op = ir.op[next];
+			if (op !== Op.Exception && !(op === Op.Jump && catches[ir.a[next]!] === 1))
+				continue;
+			catches[block] = 1;
+			found = true;
+			for (let phi = start; phi < phis; phi++)
+				if (types[phi] !== Type.number) chained[phi] = 0;
+		}
 	}
 	/** Whether a step can count on `value`: a link of a chain, or a value to guess about. */
 	const fits = (value: number) =>
