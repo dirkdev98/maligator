@@ -77,18 +77,18 @@ export function foldBuiltin(
 	return FOLDED_MATH[builtin.name]?.(...values.map((value) => Number(value)));
 }
 
-/** What `TypeofIs` gives for a compile-time value. */
-export function foldTypeofIs(
+/** What an operation of one compile-time value gives, with columns `b` and `c` as it has them. */
+export function foldUnary(
+	op: number,
 	operand: ConstantValue,
-	answer: number,
-	other: number,
-): boolean {
-	const given = operand === null ? "object" : typeof operand;
-	return (given === TYPEOF_ANSWERS[answer]!.answer) === (other === 0);
-}
-
-export function foldUnary(op: number, operand: ConstantValue): ConstantValue {
+	b = 0,
+	c = 0,
+): ConstantValue {
 	switch (op) {
+		case Op.TypeofIs: {
+			const given = operand === null ? "object" : typeof operand;
+			return (given === TYPEOF_ANSWERS[b]!.answer) === (c === 0);
+		}
 		case Op.Neg:
 			return -Number(operand);
 		case Op.Not:
@@ -100,7 +100,7 @@ export function foldUnary(op: number, operand: ConstantValue): ConstantValue {
 		case Op.ToString:
 			return String(operand);
 		case Op.IsNullish:
-			return operand === null || operand === undefined;
+			return (operand === null || operand === undefined) === (c === 0);
 		default:
 			throw new Error(`not a unary operation: ${op}`);
 	}
@@ -225,6 +225,15 @@ function negated(answer: boolean | undefined): boolean | undefined {
 	return answer === undefined ? undefined : !answer;
 }
 
+/** What a test that can also ask for the opposite gives, when its own answer is settled. */
+function answerOf(
+	ir: FamilyIr,
+	index: number,
+	settled: boolean | undefined,
+): boolean | undefined {
+	return ir.c[index] === 1 ? negated(settled) : settled;
+}
+
 /** Whether `typeof` of a value gives `answer`, when the kinds of the value settle that. */
 function answersTypeof(
 	ir: FamilyIr,
@@ -252,7 +261,7 @@ export function settledByKinds(
 	const a = ir.a[index]!;
 	switch (op) {
 		case Op.IsNullish:
-			return isWithin(kindsHere(a), NULLISH);
+			return answerOf(ir, index, isWithin(kindsHere(a), NULLISH));
 		case Op.TypeofIs: {
 			const settled = answersTypeof(
 				ir,
@@ -260,7 +269,7 @@ export function settledByKinds(
 				TYPEOF_ANSWERS[ir.b[index]!]!.answer,
 				kindsHere,
 			);
-			return ir.c[index] === 1 ? negated(settled) : settled;
+			return answerOf(ir, index, settled);
 		}
 		case Op.BuiltinCall: {
 			const { name, owner } = BUILTINS[a]!;

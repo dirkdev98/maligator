@@ -186,7 +186,10 @@ export const Op = {
 	 */
 	IsEmpty: 65,
 	Null: 66,
-	/** a: operand. Whether it is null or undefined, as `?.` and `??` test. */
+	/**
+	 * a: operand, c: one to ask for any other value. Whether it is null or undefined, as `?.`,
+	 * `??` and a loose comparison with either test.
+	 */
 	IsNullish: 67,
 	/**
 	 * a: module body callee, b: name index, or -1 for a cell no binding names, c: the

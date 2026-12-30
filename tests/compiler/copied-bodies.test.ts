@@ -376,6 +376,17 @@ export function use(value) { return test(value) }`;
 		expect(tests("+value")).toEqual(["BitAnd"]);
 	});
 
+	test.each(["value == null", "undefined == value", "value != null"])(
+		"also behind `%s`, which converts nothing",
+		(comparison) => {
+			expect(
+				outcomes(`function other(value) { return [value, other] }
+function isOther(value) { return ${comparison} && other(value) }
+export function use(value) { return isOther(value) }`),
+			).toEqual(["copied"]);
+		},
+	);
+
 	test.each([
 		["a getter may run", "record.size"],
 		["a proxy may be asked", '"size" in record'],

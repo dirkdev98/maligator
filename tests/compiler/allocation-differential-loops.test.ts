@@ -364,14 +364,21 @@ for (let i = 0; i < from.length; i++) to[i] = from[i]
 return to.map((each) => typeof each === "object" ? JSON.stringify(each) : text(each)).join()`,
 			"values are counted by what they are": `
 const a = Array.from({ length: n }, (_, i) => [i, "1", null, undefined, 0, NaN, {}, ""][i % 8])
-let same = 0, truthy = 0, nullish = 0, numbers = 0
+let same = 0, truthy = 0, nullish = 0, others = 0, numbers = 0
 for (let i = 0; i < a.length; i++) {
   if (a[i] === 1) same++
   if (a[i]) truthy++
   if (a[i] == null) nullish++
+  if (a[i] != undefined) others++
   if (typeof a[i] === "number") numbers++
 }
-return [same, truthy, nullish, numbers]`,
+return [same, truthy, nullish, others, numbers]`,
+			"holes count as nothing": `
+const a = Array.from({ length: n }, (_, i) => i)
+for (let i = 0; i < n; i += 3) delete a[i]
+let present = 0, gone = 0
+for (let i = 0; i < a.length; i++) { if (a[i] != null) present++; if (a[i] == null) gone++ }
+return [present, gone]`,
 			"objects that are stored stay alive": `
 const items = Array.from({ length: n }, (_, i) => ({ i })), kept = new Array(n).fill(0)
 for (let i = 0; i < items.length; i++) kept[i] = items[i]

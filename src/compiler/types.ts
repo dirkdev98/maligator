@@ -2353,8 +2353,10 @@ function kindTestOf(ir: FamilyIr, test: number): KindTest | undefined {
 	const a = ir.a[test]!;
 	const b = ir.b[test]!;
 	switch (op) {
-		case Op.IsNullish:
-			return { value: a, holds: NULLISH, fails: NOT_NULLISH };
+		case Op.IsNullish: {
+			const asked = { value: a, holds: NULLISH, fails: NOT_NULLISH };
+			return ir.c[test] === 1 ? negated(asked) : asked;
+		}
 		case Op.TypeofIs: {
 			const asked = typeofTest(a, TYPEOF_ANSWERS[b]!.answer);
 			return asked && (ir.c[test] === 1 ? negated(asked) : asked);

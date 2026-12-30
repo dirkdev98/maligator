@@ -93,7 +93,9 @@ function outcomes(
 		case Op.Ne:
 			return compared((left, right) => left != right);
 		case Op.IsNullish:
-			return given(a).map((operand) => operand === undefined || operand === null);
+			return given(a).map(
+				(operand) => (operand === undefined || operand === null) !== (c === 1),
+			);
 		case Op.TypeofIs:
 			return given(a).map(
 				(operand) => (typeof operand === TYPEOF_ANSWERS[b]!.answer) !== (c === 1),

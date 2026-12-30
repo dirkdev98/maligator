@@ -11,7 +11,6 @@ import { effectsOf, OBSERVABLE } from "./effects.ts";
 import {
 	foldBinary,
 	foldBuiltin,
-	foldTypeofIs,
 	foldUnary,
 	makeConstant,
 	sameValue,
@@ -210,9 +209,7 @@ export function propagateConstants(
 				const operandState = state[a]!;
 				if (operandState === TOP) return;
 				if (operandState === BOTTOM) lowerByKinds(index);
-				else if (op === Op.TypeofIs)
-					lower(index, CONSTANT, foldTypeofIs(value[a], ir.b[index]!, ir.c[index]!));
-				else lower(index, CONSTANT, foldUnary(op, value[a]));
+				else lower(index, CONSTANT, foldUnary(op, value[a], ir.b[index], ir.c[index]));
 				return;
 			}
 			case Op.Runtime: {
@@ -533,7 +530,7 @@ class Rewriting {
 		return same;
 	}
 
-	/** Leaves out conversions of what is a Number already, and tests `typeof` by kind. */
+	/** Leaves out conversions of what is a Number already, and has comparisons ask for a kind. */
 	#simplify(): void {
 		const analysis = this.#analysis;
 		const { ir } = analysis;
@@ -542,7 +539,7 @@ class Rewriting {
 		for (let index = 0; index < ir.length; index++) {
 			const op = graph.op[index]!;
 			if (op >= Op.Eq && op <= Op.StrictNe) {
-				if (this.#isReachable(index)) testTypeof(graph, index, find);
+				if (this.#isReachable(index)) testKind(graph, index, find);
 				continue;
 			}
 			if (
@@ -1035,10 +1032,23 @@ function kindsOf(analysis: FamilyAnalysis, value: number, block: number): number
 	return kindsIn(analysis, value, kindsByOperation(analysis.ir, value) ?? ANY, block);
 }
 
-/** Makes comparison `index` a test of what a value is, if it compares `typeof` of one. */
-function testTypeof(graph: Graph, index: number, find: (value: number) => number): void {
+/**
+ * Makes comparison `index` a test of what a value is, if it compares `typeof` of one or
+ * loosely compares with `null` or `undefined`, which converts nothing.
+ */
+function testKind(graph: Graph, index: number, find: (value: number) => number): void {
 	const left = find(graph.a[index]!);
 	const right = find(graph.b[index]!);
+	const isNullish = (value: number) =>
+		graph.op[value] === Op.Null || graph.op[value] === Op.Undefined;
+	const isLoose = graph.op[index] === Op.Eq || graph.op[index] === Op.Ne;
+	if (isLoose && (isNullish(left) || isNullish(right))) {
+		graph.c[index] = graph.op[index] === Op.Ne ? 1 : 0;
+		graph.op[index] = Op.IsNullish;
+		graph.a[index] = isNullish(right) ? left : right;
+		graph.b[index] = 0;
+		return;
+	}
 	const [asked, text] = graph.op[left] === Op.TypeOf ? [left, right] : [right, left];
 	if (graph.op[asked] !== Op.TypeOf || graph.op[text] !== Op.String) return;
 	const name = graph.names[graph.a[text]!];

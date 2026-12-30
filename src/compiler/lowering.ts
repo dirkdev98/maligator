@@ -3586,11 +3586,12 @@ function encode<Relocation>(
 		const base = ir.operands[ir.b[read]! + 2]!;
 		if ((ir.c[base]! & ViewTest.holes) === 0) return false;
 		const branch = test + 1;
-		const nonNullish = ir.c[branch]!;
+		const asksOther = ir.c[test] === 1;
+		const nonNullish = (asksOther ? ir.b : ir.c)[branch]!;
 		const { predecessorStart } = analysis.predecessors;
 		if (
 			analysis.blockOf[read] !== analysis.blockOf[branch] ||
-			ir.b[branch] === nonNullish ||
+			(asksOther ? ir.c : ir.b)[branch] === nonNullish ||
 			predecessorStart[nonNullish + 1]! - predecessorStart[nonNullish]! !== 1
 		)
 			return false;
@@ -3981,7 +3982,7 @@ function encode<Relocation>(
 				// which cannot occur in a dense elements vector.
 				asm.and64Immediate(T1, T1, ~Number(Value.hole - Value.null));
 			}
-			finishImmediate("ls", 64, T1, 1, true);
+			finishImmediate(ir.c[index] === 1 ? "hi" : "ls", 64, T1, 1, true);
 			return;
 		}
 		if (op === Op.TypeofIs) {

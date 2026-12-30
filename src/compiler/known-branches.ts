@@ -3,7 +3,6 @@ import { MEAN_BYTES, operationBytes } from "./code-size.ts";
 import {
 	constantValue,
 	foldBinary,
-	foldTypeofIs,
 	foldUnary,
 	makeConstant,
 	settledByKinds,
@@ -237,9 +236,8 @@ class Path {
 		const code = op[index]!;
 		const left = this.#constant(a[index]!);
 		if (left !== undefined) {
-			if (code === Op.TypeofIs) return foldTypeofIs(left.value, b[index]!, c[index]!);
-			if (code === Op.Not || code === Op.IsNullish)
-				return Boolean(foldUnary(code, left.value));
+			if (code === Op.Not || code === Op.IsNullish || code === Op.TypeofIs)
+				return Boolean(foldUnary(code, left.value, b[index], c[index]));
 			const right = isComparison(code) ? this.#constant(b[index]!) : undefined;
 			if (right !== undefined) return Boolean(foldBinary(code, left.value, right.value));
 		}

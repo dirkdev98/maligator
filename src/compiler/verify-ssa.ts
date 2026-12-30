@@ -775,6 +775,10 @@ function verifyRule(
 			)
 				failure(ir, `v${index}: comparison of v${b} with unit v${a} against ${c}`);
 			break;
+		case Op.IsNullish:
+			if (b !== 0 || !inRange(c, 2))
+				failure(ir, `v${index}: test for a missing value with ${b} and ${c}`);
+			break;
 		case Op.TypeofIs:
 			if (!inRange(b, TYPEOF_ANSWERS.length) || !inRange(c, 2))
 				failure(ir, `v${index}: test for answer ${b} of typeof, or not: ${c}`);

@@ -9,13 +9,7 @@ import type { RecordUse } from "./demand.ts";
 import { isConstruct } from "./effects.ts";
 import type { FamilyInputs, ResolvedCall } from "./facts.ts";
 import { isLiteral, ITERATED } from "./fields.ts";
-import {
-	constantValue,
-	foldBinary,
-	foldTypeofIs,
-	foldUnary,
-	sameValue,
-} from "./folding.ts";
+import { constantValue, foldBinary, foldUnary, sameValue } from "./folding.ts";
 import type { ConstantValue } from "./folding.ts";
 import { GraphWriter } from "./graph-writer.ts";
 import { COMMONJS_WRAPPER } from "./graph.ts";
@@ -1576,11 +1570,9 @@ function measure(
 			} else if (folds(op) && operands.every(isKnown)) {
 				known.set(
 					index,
-					op === Op.TypeofIs
-						? foldTypeofIs(known.get(first!), body.b[index]!, body.c[index]!)
-						: second === undefined
-							? foldUnary(op, known.get(first!))
-							: foldBinary(op, known.get(first!), known.get(second)),
+					second === undefined
+						? foldUnary(op, known.get(first!), body.b[index], body.c[index])
+						: foldBinary(op, known.get(first!), known.get(second)),
 				);
 				continue;
 			}

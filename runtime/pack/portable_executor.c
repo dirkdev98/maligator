@@ -410,9 +410,10 @@ static const char *prepare_operation(
     case MAL_OP_THROW:
     case MAL_OP_TO_STRING:
     case MAL_OP_IS_EMPTY:
-    case MAL_OP_IS_NULLISH:
     case MAL_OP_INT32OF:
         return nullptr;
+    case MAL_OP_IS_NULLISH:
+        return c == 0 || c == 1 ? nullptr : "a test for a missing value or not has another answer";
     case MAL_OP_TYPEOF_IS:
         return b >= 0 && b < MAL_POC_TYPEOF_ANSWERS && (c == 0 || c == 1) ? nullptr : "a test for no answer of typeof";
     case MAL_OP_NUMBER: {
@@ -1624,7 +1625,7 @@ static __attribute__((noinline)) MalValue execute(
             values[slot] = boolean(values[a] == MAL_POC_EMPTY);
             continue;
         case MAL_OP_IS_NULLISH:
-            values[slot] = boolean(values[a] == MAL_POC_NULL || values[a] == MAL_POC_UNDEFINED);
+            values[slot] = boolean((values[a] == MAL_POC_NULL || values[a] == MAL_POC_UNDEFINED) == (c == 0));
             continue;
         case MAL_OP_TYPEOF_IS:
             values[slot] = boolean(mal_poc_typeof_is(values[a], b) == (c == 0));

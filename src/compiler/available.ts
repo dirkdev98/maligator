@@ -381,7 +381,7 @@ export function reuseAvailableValues(rewriting: Rewriting): ReadonlyArray<number
 		if (kind === Op.StrictNe || kind === Op.Ne) {
 			opposite = !opposite;
 			key = intern(kind === Op.Ne ? Op.Eq : Op.StrictEq, keyA[key]!, keyB[key]!);
-		} else if (kind === Op.TypeofIs && keyB[key]! % 2 === 1) {
+		} else if ((kind === Op.TypeofIs || kind === Op.IsNullish) && keyB[key]! % 2 === 1) {
 			opposite = !opposite;
 			key = intern(kind, keyA[key]!, keyB[key]! - 1);
 		}
@@ -596,7 +596,7 @@ export function reuseAvailableValues(rewriting: Rewriting): ReadonlyArray<number
 		const op = graph.op[index]!;
 		let a = keyOf(graph.a[index]!);
 		let b = isBinary(op) || op === Op.CodeUnit ? keyOf(graph.b[index]!) : 0;
-		if (op === Op.TypeofIs || op === Op.Int32Of)
+		if (op === Op.TypeofIs || op === Op.IsNullish || op === Op.Int32Of)
 			b = graph.b[index]! * 2 + graph.c[index]!;
 		if (b < a && op >= Op.Eq && op <= Op.StrictNe) [a, b] = [b, a];
 		const key = intern(op, a, b);
