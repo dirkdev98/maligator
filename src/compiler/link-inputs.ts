@@ -7,6 +7,7 @@ import { decodeConstant } from "./facts.ts";
 import type {
 	FamilyInputs,
 	ModuleGraphEntry,
+	NamespaceMemberInput,
 	ObjectInput,
 	ResolvedCall,
 } from "./facts.ts";
@@ -19,7 +20,7 @@ import {
 	MODULE_BODY,
 	scriptFile,
 } from "./graph.ts";
-import { mayThrow, Op, symbolCallee, toGraph } from "./ir.ts";
+import { forEachValueOperand, mayThrow, Op, symbolCallee, toGraph } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
 import { optimize } from "./optimize.ts";
 import { moduleFile, sourceFile } from "./request-names.ts";
@@ -46,6 +47,10 @@ const moduleReadNamed = byName(
 const objectNamed = byName(
 	(objects: NonNullable<FamilyInputs["objects"]>) => objects,
 	({ specifier, name }) => readName(specifier, name),
+);
+const namespaceMemberNamed = byName(
+	(members: ReadonlyArray<NamespaceMemberInput>) => members,
+	({ name }) => name,
 );
 const propertyNamed = byName(
 	({ fields }: ObjectInput) => fields,
@@ -264,6 +269,16 @@ class InputReads {
 	readonly #own: "local" | "symbol";
 	/** By value that is a known function: its entry of `callees`. */
 	readonly #direct = new Map<number, number>();
+	readonly #ignoresReceiver = new Set<number>();
+	#namespaces:
+		| Map<
+				number,
+				{
+					readonly module: string;
+					readonly members: ReadonlyArray<NamespaceMemberInput>;
+				}
+		  >
+		| undefined;
 	/** Reads of one cell have to name its module alike to be found equal. */
 	readonly #bodies = new Map<string, number>();
 	/** The values that are a constant object, each with what is known of it. */
@@ -294,6 +309,7 @@ class InputReads {
 			blocks[block] = body;
 			endAtThrows(graph, block);
 		}
+		if (this.#namespaces !== undefined) this.#materializeNamespaces(this.#namespaces);
 	}
 
 	/** Puts what the operation at `index` reads instead in `body`, which it comes after. */
@@ -310,10 +326,19 @@ class InputReads {
 					this.#readObject(index, null, graph.names[graph.b[index]!]!);
 				return;
 			case Op.GetNamed: {
+				const namespace = this.#namespaces?.get(a);
+				if (namespace !== undefined)
+					this.#readNamespaceMember(index, body, namespace.members);
 				const object = this.#objects.get(a);
 				if (object !== undefined) this.#readField(index, object);
 				return;
 			}
+			case Op.CallMethod:
+				this.#callMethod(index, a);
+				return;
+			case Op.GuardedCallMethod:
+				this.#callMethod(index, graph.operands[graph.b[index]!]!);
+				return;
 			case Op.CallValue: {
 				const callee = this.#direct.get(a);
 				if (callee === undefined) return;
@@ -342,6 +367,47 @@ class InputReads {
 		}
 	}
 
+	#callMethod(index: number, value: number): void {
+		const direct = this.#direct.get(value);
+		if (direct === undefined) return;
+		const graph = this.#graph;
+		const start = graph.b[index]!;
+		const count = graph.c[index]!;
+		const guarded = graph.op[index] === Op.GuardedCallMethod;
+		const ignoresReceiver = this.#ignoresReceiver.has(direct);
+		if (guarded) {
+			const given = graph.callees[graph.a[index]!]!;
+			const linked = graph.callees[direct]!;
+			if (
+				!ignoresReceiver ||
+				given.kind !== "symbol" ||
+				linked.kind !== "symbol" ||
+				given.symbol !== linked.symbol
+			)
+				return;
+			graph.b[index] = start + 2;
+			graph.c[index] = count - 2;
+			graph.op[index] = Op.Call;
+			return;
+		}
+		if (ignoresReceiver) {
+			graph.op[index] = Op.Call;
+			graph.a[index] = direct;
+			graph.b[index] = start + 1;
+			graph.c[index] = count - 1;
+		} else {
+			const linked = graph.callees[direct]!;
+			if (linked.kind !== "symbol") return;
+			graph.op[index] = Op.GuardedCallMethod;
+			graph.a[index] = graph.callees.push({ ...linked, certain: true }) - 1;
+			graph.b[index] = listOperands(graph, [
+				value,
+				...graph.operands.slice(start, start + count),
+			]);
+			graph.c[index] = count + 1;
+		}
+	}
+
 	#readConstant(index: number, body: Array<number>): void {
 		const graph = this.#graph;
 		const inputs = this.#inputs;
@@ -350,45 +416,154 @@ class InputReads {
 			this.#importModule(index, body, ref.specifier);
 			return;
 		}
-		const position = graph.position[index]!;
 		const namespace = inputs.namespaceReads?.find(
 			(entry) =>
 				entry.specifier === ref.specifier &&
 				entry.name === ref.name &&
 				entry.namespace === ref.namespace &&
+				entry.receiver === ref.receiver &&
 				(!ref.namespace || entry.deferred === ref.deferred),
 		);
 		if (namespace !== undefined) {
-			const name = namespace.deferred ? "deferredNamespace" : "moduleNamespace";
-			const key = new Appender(graph, body, position).text(moduleFile(namespace.module));
-			becomeRuntime(graph, index, name, [key]);
+			if (namespace.ignored) {
+				makeConstant(graph, index, undefined);
+				return;
+			}
+			this.#namespace(index, body, namespace);
 			return;
 		}
 		const named = readName(ref.specifier, ref.name);
 		const call = callNamed(inputs.calls, named);
 		if (call !== undefined) {
-			const callee = graph.callees.push({ kind: "symbol", symbol: call.symbol }) - 1;
-			graph.op[index] = Op.FunctionValue;
-			graph.a[index] = callee;
-			this.#direct.set(index, callee);
+			this.#function(index, call.symbol, call.ignoresReceiver);
 			return;
 		}
 		const host = inputs.hostReads && hostReadNamed(inputs.hostReads, named);
 		if (host !== undefined) {
-			const slot = new Appender(graph, body, position).number(host.slot);
-			becomeRuntime(graph, index, "hostRead", [slot]);
+			this.#host(index, body, host.slot);
 			return;
 		}
 		const live = inputs.moduleReads && moduleReadNamed(inputs.moduleReads, named);
 		if (live === undefined) return;
-		let module = this.#bodies.get(live.symbol);
+		this.#moduleCell(index, live.symbol, live.slot, ref.local ?? ref.name);
+		this.#readObject(index, ref.specifier, ref.name);
+	}
+
+	#function(index: number, symbol: string, ignoresReceiver?: true): void {
+		const graph = this.#graph;
+		const callee = graph.callees.push({ kind: "symbol", symbol }) - 1;
+		graph.op[index] = Op.FunctionValue;
+		graph.a[index] = callee;
+		this.#direct.set(index, callee);
+		if (ignoresReceiver) this.#ignoresReceiver.add(callee);
+	}
+
+	#host(index: number, body: Array<number>, slot: number): void {
+		const graph = this.#graph;
+		const value = new Appender(graph, body, graph.position[index]!).number(slot);
+		becomeRuntime(graph, index, "hostRead", [value]);
+	}
+
+	#moduleCell(index: number, symbol: string, slot: number, name: string): void {
+		const graph = this.#graph;
+		let module = this.#bodies.get(symbol);
 		if (module === undefined)
-			this.#bodies.set(live.symbol, (module = symbolCallee(graph, live.symbol)));
+			this.#bodies.set(symbol, (module = symbolCallee(graph, symbol)));
 		graph.op[index] = Op.ModuleRead;
 		graph.a[index] = module;
-		graph.b[index] = graph.names.push(ref.local ?? ref.name) - 1;
-		graph.c[index] = live.slot;
-		this.#readObject(index, ref.specifier, ref.name);
+		graph.b[index] = graph.names.push(name) - 1;
+		graph.c[index] = slot;
+	}
+
+	#readNamespaceMember(
+		index: number,
+		body: Array<number>,
+		members: ReadonlyArray<NamespaceMemberInput>,
+	): void {
+		const graph = this.#graph;
+		const name = graph.names[graph.b[index]!]!;
+		const member = namespaceMemberNamed(members, name);
+		if (member === undefined) return;
+		const binding = member.binding;
+		switch (binding.kind) {
+			case "constant":
+				makeConstant(graph, index, decodeConstant(binding.value));
+				break;
+			case "function":
+				this.#function(index, binding.symbol, binding.ignoresReceiver);
+				break;
+			case "host":
+				this.#host(index, body, binding.slot);
+				break;
+			case "state":
+				this.#moduleCell(index, binding.symbol, binding.slot, name);
+				break;
+			case "namespace":
+				this.#namespace(index, body, binding);
+				break;
+		}
+	}
+
+	#namespace(
+		index: number,
+		body: Array<number>,
+		input: {
+			readonly module: string;
+			readonly deferred?: true;
+			readonly members?: ReadonlyArray<NamespaceMemberInput>;
+		},
+	): void {
+		if (input.members !== undefined && !input.deferred) {
+			(this.#namespaces ??= new Map()).set(index, {
+				module: input.module,
+				members: input.members,
+			});
+			makeConstant(this.#graph, index, undefined);
+			return;
+		}
+		this.#loadNamespace(index, body, input.module, input.deferred);
+	}
+
+	#loadNamespace(
+		index: number,
+		body: Array<number>,
+		module: string,
+		deferred?: true,
+	): void {
+		const graph = this.#graph;
+		const key = new Appender(graph, body, graph.position[index]!).text(
+			moduleFile(module),
+		);
+		becomeRuntime(graph, index, deferred ? "deferredNamespace" : "moduleNamespace", [
+			key,
+		]);
+	}
+
+	/** All selected members read their binding directly, so only remaining uses need the object. */
+	#materializeNamespaces(
+		namespaces: ReadonlyMap<number, { readonly module: string }>,
+	): void {
+		const graph = this.#graph;
+		const used = new Set<number>();
+		const use = (value: number) => {
+			if (namespaces.has(value)) used.add(value);
+		};
+		for (const values of graph.phiInputs.values()) for (const value of values) use(value);
+		for (const body of graph.blocks)
+			for (const index of body) forEachValueOperand(graph, index, use);
+		if (used.size === 0) return;
+		for (let block = 0, count = graph.blocks.length; block < count; block++) {
+			const before = graph.blocks[block]!;
+			if (!before.some((index) => used.has(index))) continue;
+			const body: Array<number> = [];
+			for (const index of before) {
+				if (used.has(index))
+					this.#loadNamespace(index, body, namespaces.get(index)!.module);
+				body.push(index);
+			}
+			graph.blocks[block] = body;
+			endAtThrows(graph, block);
+		}
 	}
 
 	/** Remembers a read of a cell that holds a constant object. */

@@ -29,7 +29,7 @@ import {
 	Question,
 	resolveExport,
 } from "./exports.ts";
-import type { ExportScope, ReadKey } from "./exports.ts";
+import type { ExportResolution, ExportScope, ReadKey } from "./exports.ts";
 import { foldBinary, foldUnary } from "./folding.ts";
 import type { ConstantValue } from "./folding.ts";
 import {
@@ -46,7 +46,8 @@ import {
 import type { ImportResolver } from "./graph.ts";
 import { BINARY_OPERATORS, numberText, Op, runtimeCell } from "./ir.ts";
 import type { Signature } from "./ir.ts";
-import type { GraphLinks, SealedGraph } from "./module-graph.ts";
+import { ignoresNamespaceReceiver, namespaceRequired } from "./module-graph.ts";
+import type { GraphLinks, MemberResolver, SealedGraph } from "./module-graph.ts";
 import {
 	canonicalHostSpecifier,
 	hostImportSlot,
@@ -1370,8 +1371,8 @@ function importsResolve(
 	reads: FamilySummary["reads"],
 	scope: ExportScope,
 ): boolean {
-	return reads.every(({ specifier, name, namespace }) => {
-		if (specifier === null) return true;
+	return reads.every(({ specifier, name, namespace, optional }) => {
+		if (specifier === null || optional) return true;
 		const target = scope.resolve(outline.id, specifier);
 		if (target === undefined || namespace) return target !== undefined;
 		const found = resolveExport(scope, target, name);
@@ -1558,6 +1559,7 @@ export interface CallInput {
 	readonly specifier: string;
 	readonly imported: string;
 	readonly symbol: string;
+	readonly ignoresReceiver?: true;
 }
 
 /** A module constant a family reads, with its value and where that value was defined. */
@@ -1591,7 +1593,10 @@ interface NamespaceRead {
 	readonly specifier: string;
 	readonly name: string;
 	readonly namespace?: true;
+	readonly receiver?: true;
+	readonly ignored?: true;
 	readonly module: string;
+	readonly members?: ReadonlyArray<NamespaceMemberInput>;
 	/** The module's deferred namespace, which an `import defer` binds. */
 	readonly deferred?: true;
 }
@@ -1602,6 +1607,23 @@ type NamespaceBinding =
 	| { readonly kind: "function"; readonly symbol: string }
 	| { readonly kind: "state"; readonly symbol: string; readonly slot: number }
 	| { readonly kind: "namespace"; readonly module: string; readonly deferred?: true };
+
+export type NamespaceMemberInput = {
+	readonly name: string;
+	readonly binding:
+		| Exclude<NamespaceBinding, { kind: "namespace" | "function" }>
+		| {
+				readonly kind: "function";
+				readonly symbol: string;
+				readonly ignoresReceiver?: true;
+		  }
+		| {
+				readonly kind: "namespace";
+				readonly module: string;
+				readonly deferred?: true;
+				readonly members?: ReadonlyArray<NamespaceMemberInput>;
+		  };
+};
 
 export interface NamespaceDefinition {
 	readonly module: string;
@@ -1986,6 +2008,7 @@ export function needsModuleRecords<R extends Request>(
 export function namespaceRequests<R extends Request>(
 	scope: LaunchScope<R>,
 	module: LaunchedModule<R>,
+	resolveMember?: MemberResolver,
 ): Array<{ readonly module: string; readonly deferred: boolean }> {
 	const requests: Array<{ module: string; deferred: boolean }> = [];
 	if (
@@ -1997,9 +2020,12 @@ export function namespaceRequests<R extends Request>(
 	for (const record of module.imports) {
 		const required = requiredESModule(scope, module.id, record);
 		if (required !== undefined) requests.push({ module: required, deferred: false });
-		if (!record.namespace) continue;
+		if (!record.namespace && record.methods === undefined) continue;
 		const target = scope.target(module.id, record);
-		if (target !== undefined)
+		if (
+			target !== undefined &&
+			(resolveMember === undefined || namespaceRequired(record, target, resolveMember))
+		)
 			requests.push({ module: target, deferred: record.phase === "defer" });
 	}
 	return requests;
@@ -2284,7 +2310,9 @@ function namespaceInputs(
 	for (const outline of program.outlines.values()) {
 		if (computedDefer) request(outline.id, true);
 		if (program.computedImports) request(outline.id, false);
-		for (const { module, deferred } of namespaceRequests(launched, outline))
+		for (const { module, deferred } of namespaceRequests(launched, outline, (id, name) =>
+			resolveExport(scope, id, name),
+		))
 			request(module, deferred);
 	}
 	if (requested.size === 0) return {};
@@ -2445,12 +2473,82 @@ function objectInputs(
 }
 
 /**
+ * The value of an export that is a constant, and that no code can see before it holds it. A
+ * constant without a cell always has one, or its reader would have nothing to read.
+ */
+function constantExport(
+	scope: ExportScope,
+	{ module, name, interface: entry }: Extract<ExportResolution, object>,
+	{ factOf, reachedEarly }: Pick<SolvedProgram, "factOf" | "reachedEarly">,
+): Extract<ConstantFact, { kind: "value" }> | undefined {
+	if (
+		entry.kind !== "constant" &&
+		(entry.kind !== "state" ||
+			entry.definitions === undefined ||
+			reachedEarly.has(module))
+	)
+		return undefined;
+	scope.read?.(module, constantKey(name));
+	const fact = factOf(bindingKey(module, name));
+	if (fact?.kind === "value") return fact;
+	if (entry.kind === "constant") throw new Error(`${module}: ${name} has no value`);
+	return undefined;
+}
+
+function namespaceMemberInputs(
+	scope: ExportScope,
+	module: string,
+	paths: ReadonlyArray<ReadonlyArray<string>>,
+	solved: SolvedProgram,
+): ReadonlyArray<NamespaceMemberInput> {
+	const fields = Map.groupBy(paths, ([name]) => name!);
+	const result: Array<NamespaceMemberInput> = [];
+	for (const [name, group] of fields) {
+		const found = resolveExport(scope, module, name);
+		if (found === undefined || found === "ambiguous") {
+			result.push({
+				name,
+				binding: { kind: "constant", value: encodeConstant(undefined) },
+			});
+			continue;
+		}
+		const entry = found.interface;
+		if (entry.kind === "namespace") {
+			const deeper = group.filter((path) => path.length > 1).map((path) => path.slice(1));
+			const members =
+				!entry.deferred && deeper.length > 0
+					? namespaceMemberInputs(scope, found.module, deeper, solved)
+					: undefined;
+			result.push({
+				name,
+				binding: {
+					kind: "namespace",
+					module: found.module,
+					...(entry.deferred ? { deferred: true } : {}),
+					...(members === undefined ? {} : { members }),
+				},
+			});
+		} else if (entry.kind === "state" || entry.kind === "constant") {
+			const constant = constantExport(scope, found, solved);
+			if (constant !== undefined)
+				result.push({ name, binding: { kind: "constant", value: constant.value } });
+			else if (entry.kind === "state")
+				result.push({
+					name,
+					binding: { kind: "state", slot: entry.slot, symbol: entry.symbol },
+				});
+		} else result.push({ name, binding: entry });
+	}
+	return result;
+}
+
+/**
  * What a family reads of module constants and through its imports, or undefined when that
  * takes something the scope doesn't know yet.
  */
 function importedInputs(
 	outline: ModuleOutline,
-	summary: Pick<FamilySummary, "name" | "reads">,
+	summary: Pick<FamilySummary, "name" | "reads" | "members">,
 	scope: (InputScope & Required<Pick<ExportScope, "read">>) | undefined,
 ):
 	| Pick<
@@ -2477,7 +2575,15 @@ function importedInputs(
 		const fact = solved!.factOf(bindingKey(module, name));
 		return fact?.kind === "value" ? fact : undefined;
 	};
-	for (const { specifier, name, namespace, deferred, dynamic } of summary.reads) {
+	for (const {
+		specifier,
+		name,
+		namespace,
+		deferred,
+		dynamic,
+		optional,
+		receiver,
+	} of summary.reads) {
 		if (dynamic) {
 			if (specifier === null) continue;
 			const target = scope.resolve(outline.id, specifier);
@@ -2517,38 +2623,73 @@ function importedInputs(
 				name,
 				namespace,
 				module: target,
+				...(receiver
+					? {
+							receiver,
+							...(ignoresNamespaceReceiver(resolveExport(scope, target, name))
+								? { ignored: true as const }
+								: {}),
+						}
+					: {}),
 				...(deferred ? { deferred } : {}),
 			});
 			continue;
 		}
 		const found = target === undefined ? undefined : resolveExport(scope, target, name);
-		if (!found || found === "ambiguous")
-			throw new Error(
-				`${outline.id}#${summary.name}: unresolved import ${name} from ${specifier}`,
-			);
+		if (found === undefined || found === "ambiguous") {
+			if (!optional)
+				throw new Error(
+					`${outline.id}#${summary.name}: unresolved import ${name} from ${specifier}`,
+				);
+			constants.push({
+				specifier,
+				name,
+				value: encodeConstant(undefined),
+				origin: outline.id,
+			});
+			continue;
+		}
 		const entry = found.interface;
 		switch (entry.kind) {
 			case "function":
-				calls.push({ specifier, imported: name, symbol: entry.symbol });
+				calls.push({
+					specifier,
+					imported: name,
+					symbol: entry.symbol,
+					...(entry.ignoresReceiver ? { ignoresReceiver: true } : {}),
+				});
 				break;
 			case "host":
 				hostReads.push({ specifier, name, slot: entry.slot });
 				break;
-			case "namespace":
+			case "namespace": {
+				const selected = entry.deferred
+					? undefined
+					: summary.members?.find(
+							(read) => read.specifier === specifier && read.name === name,
+						);
+				if (selected !== undefined && solved === undefined) return undefined;
+				const members =
+					selected === undefined
+						? undefined
+						: namespaceMemberInputs(
+								scope,
+								found.module,
+								[...selected.fields.map((field) => [field]), ...(selected.paths ?? [])],
+								solved!,
+							);
 				namespaceReads.push({
 					specifier,
 					name,
 					module: found.module,
 					...(entry.deferred ? { deferred: true } : {}),
+					...(members === undefined ? {} : { members }),
 				});
 				break;
+			}
 			case "state": {
-				let fact: ReturnType<typeof factOf>;
-				if (entry.definitions !== undefined) {
-					if (solved === undefined) return undefined;
-					if (!solved.reachedEarly.has(found.module))
-						fact = factOf(found.module, found.name);
-				}
+				if (entry.definitions !== undefined && solved === undefined) return undefined;
+				const fact = solved && constantExport(scope, found, solved);
 				if (fact !== undefined)
 					constants.push({ specifier, name, value: fact.value, origin: fact.origin });
 				else
@@ -2557,10 +2698,8 @@ function importedInputs(
 			}
 			case "constant": {
 				if (solved === undefined) return undefined;
-				const fact = factOf(found.module, found.name);
-				if (fact === undefined)
-					throw new Error(`${outline.id}#${summary.name} reads ${name} without a value`);
-				constants.push({ specifier, name, value: fact.value, origin: fact.origin });
+				const { value, origin } = constantExport(scope, found, solved)!;
+				constants.push({ specifier, name, value, origin });
 			}
 		}
 	}

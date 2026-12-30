@@ -16,7 +16,7 @@ import {
 	OPERATIONS,
 	operationSet,
 } from "./hir.ts";
-import type { FunctionHir } from "./hir.ts";
+import type { FunctionHir, SealedBody } from "./hir.ts";
 import type { EmbedRead, ModuleEmbeds } from "./module-embed.ts";
 import { moduleOpAt, ModuleOperands } from "./module-operands.ts";
 import type { NameTable } from "./names.ts";
@@ -44,8 +44,13 @@ export function moduleReach(
 	scope: ReadonlyMap<string, ModuleBinding>,
 	imports: ReadonlyArray<ImportRecord>,
 	exports: ReadonlyMap<string, string>,
-	units: ReadonlyArray<{ readonly name: string; readonly mentions: Mentions }>,
-	root: ReadonlyArray<Mentions>,
+	units: ReadonlyArray<{
+		readonly name: string;
+		readonly mentions: Mentions;
+		readonly written: FunctionHir;
+	}>,
+	root: ReadonlyArray<Mentions & { readonly body: SealedBody }>,
+	namespaceReads?: ReadonlyMap<SealedBody, ReadonlyMap<string, ReadonlySet<string>>>,
 ): ModuleReach | undefined {
 	const requests = new Map<string, number>();
 	for (const [index, record] of imports.entries())
@@ -65,20 +70,29 @@ export function moduleReach(
 		bindings.set(local, [request, binding.imported]);
 	}
 	const indexes = new Map(units.map(({ name }, index) => [name, index]));
-	const use = (mentions: ReadonlyArray<Mentions>): ReachUse => {
+	const use = (
+		mentions: ReadonlyArray<Mentions & { readonly body: SealedBody }>,
+	): ReachUse => {
 		const local = new Set<number>();
 		const imported = new Map<number, Set<string>>();
+		const addImport = (request: number, member: string) => {
+			let members = imported.get(request);
+			if (members === undefined) imported.set(request, (members = new Set()));
+			members.add(member);
+		};
 		const add = (name: string) => {
 			const index = indexes.get(name);
 			if (index !== undefined) local.add(index);
 			const binding = bindings.get(name);
 			if (binding === undefined) return;
-			const [request, member] = binding;
-			let members = imported.get(request);
-			if (members === undefined) imported.set(request, (members = new Set()));
-			members.add(member);
+			addImport(...binding);
 		};
-		for (const { names, added } of mentions) {
+		for (const { names, added, body } of mentions) {
+			for (const [specifier, members] of namespaceReads?.get(body) ?? []) {
+				const request = requests.get(specifier);
+				if (request !== undefined)
+					for (const member of members) addImport(request, member);
+			}
 			for (const name of names) add(table.text(name));
 			for (const name of added ?? []) add(name);
 		}
@@ -95,7 +109,10 @@ export function moduleReach(
 	};
 	return {
 		root: use(root),
-		units: units.map(({ name, mentions }) => ({ name, ...use([mentions]) })),
+		units: units.map(({ name, mentions, written }) => ({
+			name,
+			...use([{ ...mentions, body: written.body }]),
+		})),
 		exports: Array.from(exports).flatMap(([name, local]) => {
 			const index = indexes.get(local);
 			return index === undefined ? [] : [[name, index] as const];

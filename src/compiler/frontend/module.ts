@@ -147,6 +147,7 @@ import { moduleRequires, projectRequires } from "./module-require.ts";
 import { DEFAULT_LOCAL, NO_SLOT } from "./module-syntax.ts";
 import type { ModuleStatement } from "./module-syntax.ts";
 import { NameTable } from "./names.ts";
+import { bindNamespaceMembers } from "./namespace-members.ts";
 import { reboundAmong } from "./parse-work.ts";
 import { parseProgram } from "./parser.ts";
 import type { ParsedFunction, ParsedProgram } from "./parser.ts";
@@ -627,6 +628,49 @@ export function* lowerModuleSteps(
 	))
 		localExports.set(exported, local);
 
+	const namespaceReads =
+		runtimeSource || moduleEval
+			? undefined
+			: bindNamespaceMembers(
+					program,
+					writtenFunctions,
+					names,
+					scope,
+					imports,
+					localExports,
+					exports,
+				);
+	const receiverFree = new Set<string>();
+	if (!runtimeSource && !moduleEval && localExports.size > 0) {
+		const exportedLocals = new Set(localExports.values());
+		for (const { name, written } of facts)
+			if (
+				exportedLocals.has(name) &&
+				!writes.has(name) &&
+				!nestedWrites.has(name) &&
+				ignoresReceiver(written)
+			)
+				receiverFree.add(name);
+		for (const item of declarations) {
+			if (
+				!exportedLocals.has(item.name) ||
+				item.kind !== LocalKind.const ||
+				!item.initialized ||
+				item.pattern !== undefined ||
+				item.resource
+			)
+				continue;
+			reader.seek(item.to - 1);
+			const closure =
+				reader.op === HirOp.Function ? program.functions[reader.operand] : undefined;
+			if (
+				closure !== undefined &&
+				item.to - item.from === closure.body[Header.outers]! + 1 &&
+				ignoresReceiver(closure)
+			)
+				receiverFree.add(item.name);
+		}
+	}
 	const hoisted = script
 		? []
 		: facts.filter(
@@ -669,9 +713,13 @@ export function* lowerModuleSteps(
 			localExports,
 			facts.filter((fact) => !inCells.has(fact)),
 			[
-				moduleMentions(program, names, statements, embeds.reads),
-				...hoisted.map(({ mentions }) => mentions),
+				{
+					...moduleMentions(program, names, statements, embeds.reads),
+					body: program.body,
+				},
+				...hoisted.map(({ mentions, written }) => ({ ...mentions, body: written.body })),
 			],
+			namespaceReads,
 		);
 	}
 	const mentioned = new Set(localExports.values());
@@ -701,7 +749,10 @@ export function* lowerModuleSteps(
 						? { kind: "reexport", specifier: binding.specifier, name: binding.imported }
 						: binding?.kind === "host" || binding?.kind === "namespace"
 							? binding
-							: { kind: "local" };
+							: {
+									kind: "local",
+									...(receiverFree.has(name) ? { ignoresReceiver: true as const } : {}),
+								};
 				return { name: exported, interface: entry };
 			}),
 		],
@@ -1348,6 +1399,7 @@ export function* lowerModuleSteps(
 		const binding = scope.get(name);
 		const declared = declaredExports.get(exported)!;
 		const secondName = declared === name ? {} : { binding: declared };
+		const receiver = receiverFree.has(name) ? { ignoresReceiver: true as const } : {};
 		let entry: ExportInterface;
 		switch (binding?.kind) {
 			case "constant":
@@ -1358,6 +1410,7 @@ export function* lowerModuleSteps(
 					kind: "function",
 					symbol: familySymbol(id, role, binding.family),
 					...secondName,
+					...receiver,
 				};
 				if (options.loaded) loadedExports.push({ family: binding.family });
 				break;
@@ -1368,6 +1421,7 @@ export function* lowerModuleSteps(
 					local: name,
 					slot: moduleExportSlot(binding),
 					...secondName,
+					...receiver,
 					...(constantNames.has(name) ? { definitions } : {}),
 					...(objectNames.has(name) ? { object: true } : {}),
 				};
@@ -2527,4 +2581,13 @@ function operationAt(reader: BodyReader, pc: number): number {
 function canLoad(specifier: string): boolean {
 	const host = canonicalHostSpecifier(specifier);
 	return host === "node:module" || host === "node:process";
+}
+
+/** An arrow has lexical `this`; receiver flags include reads of one by a nested arrow or eval. */
+function ignoresReceiver(written: FunctionHir): boolean {
+	const flags = written.body[Header.flags]!;
+	return (
+		(flags & BodyFlag.arrow) !== 0 ||
+		(flags & (BodyFlag.readsReceiver | BodyFlag.superProperty | BodyFlag.superCall)) === 0
+	);
 }

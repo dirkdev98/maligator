@@ -84,6 +84,10 @@ export interface ImportRecord {
 	readonly line: number;
 	readonly column: number;
 	readonly names: ReadonlyArray<string>;
+	/** Static reads through a namespace can name an absent or ambiguous export. */
+	readonly members?: ReadonlyArray<string>;
+	/** Static method calls, whose callees can require the namespace as their receiver. */
+	readonly methods?: ReadonlyArray<string>;
 	readonly namespace?: true;
 	readonly require?: string;
 	/**
@@ -212,6 +216,8 @@ export interface FamilySummary {
 		/** With `namespace`: the deferred namespace an `import defer` binds. */
 		readonly deferred?: true;
 		readonly dynamic?: true;
+		readonly optional?: true;
+		readonly receiver?: true;
 	}>;
 	/** The properties it reads by name of what an import or a cell of its module holds. */
 	readonly members?: ReadonlyArray<MemberReads>;

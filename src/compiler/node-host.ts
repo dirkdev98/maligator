@@ -302,6 +302,14 @@ export function hostImportForPlatform(
 	return hostImportSlot(specifier, imported);
 }
 
+/** The slot of an import that every platform has, or -1. */
+export function hostImportEverywhere(specifier: string, imported: string): number {
+	const lacks = Object.values(NODE_SURFACE_UNAVAILABLE).some((missing) =>
+		missing[specifier]?.includes(imported),
+	);
+	return lacks ? -1 : hostImportSlot(specifier, imported);
+}
+
 export function hostImportKey(specifier: string, imported: string): string {
 	return `${specifier}#${imported}`;
 }

@@ -144,7 +144,12 @@ export function importFailures(
  * function or cell. Whoever reads it can't tell, but star exports of the two conflict.
  */
 export type ExportInterface =
-	| { readonly kind: "function"; readonly symbol: string; readonly binding?: string }
+	| {
+			readonly kind: "function";
+			readonly symbol: string;
+			readonly binding?: string;
+			readonly ignoresReceiver?: true;
+	  }
 	| { readonly kind: "host"; readonly slot: number }
 	| { readonly kind: "constant"; readonly definitions: string; readonly local?: string }
 	| {
@@ -156,6 +161,8 @@ export type ExportInterface =
 			readonly definitions?: string;
 			/** It holds an object whose properties `ModuleOutline.objects` describes. */
 			readonly object?: true;
+			/** Before initialization the cell throws, then it holds a function that ignores its receiver. */
+			readonly ignoresReceiver?: true;
 	  }
 	| { readonly kind: "reexport"; readonly specifier: string; readonly name: string }
 	| {

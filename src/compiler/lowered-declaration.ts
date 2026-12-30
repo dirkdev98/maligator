@@ -841,10 +841,11 @@ function summarize(
 		...(members.size === 0
 			? {}
 			: {
-					members: [...members.values()].map(({ specifier, name, fields }) => ({
+					members: [...members.values()].map(({ specifier, name, fields, paths }) => ({
 						specifier,
 						name,
 						fields: [...fields].sort(),
+						...(paths === undefined ? {} : { paths: [...paths.values()] }),
 					})),
 				}),
 		closures,

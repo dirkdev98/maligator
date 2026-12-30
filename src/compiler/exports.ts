@@ -9,7 +9,7 @@ export function bindingKey(moduleId: string, name: string): string {
 }
 
 type ResolvedExport = Exclude<ExportInterface, { kind: "reexport" | "star" | "missing" }>;
-type ExportResolution =
+export type ExportResolution =
 	| { readonly module: string; readonly name: string; readonly interface: ResolvedExport }
 	| "ambiguous"
 	| undefined;
@@ -178,6 +178,7 @@ export function exportShape({
 					entry.binding,
 					entry.definitions !== undefined,
 					entry.object === true,
+					entry.ignoresReceiver === true,
 				])
 			: JSON.stringify(entry);
 }

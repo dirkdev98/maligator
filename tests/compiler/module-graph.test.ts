@@ -378,6 +378,40 @@ describe("the units that nothing reaches", () => {
 		expect(unreached(modules, "main")).toBeUndefined();
 	});
 
+	const sourceReach = (read: string, label = "return 1") => {
+		const files = new Map([
+			["main.js", 'import { read } from "./use.js"; console.log(read())'],
+			[
+				"use.js",
+				`import * as stock from "./stock.js";
+export function read() {
+	const readLabel = () => ${read};
+	return readLabel();
+}
+export function discarded() { return stock.count }`,
+			],
+			["stock.js", `export function label() { ${label} } export function count() {}`],
+		]);
+		const modules = Object.fromEntries(
+			[...analyzeProgram(files, "main.js")].map(([id, { outline }]) => [id, outline]),
+		);
+		const graph = seal(modules, undefined, resolveSpecifier);
+		const { reach } = modules["stock.js"]!;
+		return graph.facts("stock.js").unreached?.map((unit) => reach!.units[unit]!.name);
+	};
+
+	test("a static namespace read reaches only the selected declaration", () => {
+		expect(sourceReach('stock["label"]')).toEqual(["count"]);
+	});
+
+	test("a namespace call can skip the receiver when the method never reads it", () => {
+		expect(sourceReach("stock.label()")).toEqual(["count"]);
+	});
+
+	test("a namespace method can return a closure that observes the whole receiver", () => {
+		expect(sourceReach('stock["label"]()', "return () => this")).toBeUndefined();
+	});
+
 	const wholeRequests: ReadonlyArray<readonly [string, Partial<ImportRecord>]> = [
 		["a namespace import", { namespace: true }],
 		["a dynamic import", { dynamic: true, dynamicOnly: true }],

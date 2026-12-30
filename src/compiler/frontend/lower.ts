@@ -31,6 +31,12 @@ import {
 	preparePlainModuleCall,
 } from "../module-names.ts";
 import type { RejectName } from "../module-names.ts";
+import {
+	HOST_IMPORTS,
+	hostImportEverywhere,
+	isPlatformSourceModule,
+	NODE_HOST_NAMESPACE,
+} from "../node-host.ts";
 import { emitThrow } from "../protected-regions.ts";
 import { singleArgumentMethodCall } from "../runtime-operations.ts";
 import type { RuntimeName } from "../runtime-operations.ts";
@@ -122,6 +128,7 @@ import type { GeneratedCall, ModuleBodyPlacement } from "./module-emission.ts";
 import { emitModuleEnum } from "./module-enums.ts";
 import { DEFAULT_LOCAL } from "./module-syntax.ts";
 import type { NameTable } from "./names.ts";
+import { namespaceMember } from "./namespace-members.ts";
 import {
 	argumentCount,
 	canCreateGlobal,
@@ -1029,9 +1036,15 @@ class FunctionLowering {
 				case HirOp.ReadBinding:
 				case HirOp.PeekBinding:
 				case HirOp.ProbeBinding:
-				case HirOp.CalleeBinding:
-					stack[height++] = this.#readName(op, operand, position);
+				case HirOp.CalleeBinding: {
+					const read = this.#readName(op, operand, position);
+					if (typeof read === "number") stack[height++] = read;
+					else {
+						stack[height++] = read[0];
+						stack[height++] = read[1];
+					}
 					break;
+				}
 				case HirOp.InitializeBinding:
 					this.#initialize(operand, stack[--height]!, position);
 					break;
@@ -1280,7 +1293,11 @@ class FunctionLowering {
 	}
 
 	/** Reads a name, or leaves what a call of it needs to `#known`. */
-	#readName(op: number, operand: number, position: number): number {
+	#readName(
+		op: number,
+		operand: number,
+		position: number,
+	): number | readonly [number, number] {
 		const reader = this.#reader;
 		const builder = this.#builder;
 		const locals = this.#locals;
@@ -1299,6 +1316,52 @@ class FunctionLowering {
 		if (target.kind === "local") return this.#readOuter(target, position);
 		if (target.kind === "dynamic" || target.kind === "caller")
 			return this.#readDynamic(target, operand, position);
+		if (op === HirOp.ReadBinding) {
+			const { pc } = reader;
+			if (
+				target.kind === "linked" &&
+				target.ref.namespace &&
+				!target.ref.deferred &&
+				!isPlatformSourceModule(target.ref.specifier!)
+			) {
+				const { specifier } = target.ref;
+				const member = namespaceMember(reader, (this.#consumers ??= new Consumers()));
+				if (member !== undefined) {
+					const at = this.#origin + member.at;
+					const receiver = member.method
+						? builder.emit(
+								Op.ConstantRead,
+								position,
+								builder.constantRef({
+									specifier,
+									name: member.name,
+									namespace: true,
+									receiver: true,
+								}),
+							)
+						: undefined;
+					const value = builder.emit(
+						Op.ConstantRead,
+						at,
+						builder.constantRef({ specifier, name: member.name, optional: true }),
+					);
+					return receiver === undefined ? value : [receiver, value];
+				}
+			} else if (target.kind === "host") {
+				const host = HOST_IMPORTS[target.slot]!;
+				if (host.imported === NODE_HOST_NAMESPACE) {
+					const member = namespaceMember(reader);
+					if (member !== undefined && member.name !== NODE_HOST_NAMESPACE) {
+						const slot = hostImportEverywhere(host.specifier, member.name);
+						if (slot >= 0) {
+							const at = this.#origin + member.at;
+							return emitRuntime(builder, "hostRead", at, [builder.number(slot, at)]);
+						}
+					}
+					reader.seek(pc);
+				}
+			}
+		}
 		const name = reader.bindingName(operand);
 		const isFixedGlobal = target.kind === "global" && fixedBuiltins;
 		let callee: number | GeneratedCall | null | undefined;

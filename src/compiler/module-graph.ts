@@ -14,14 +14,16 @@ export type LinkExport =
 			ExportInterface,
 			{ readonly kind: "host" | "reexport" | "namespace" | "star" | "missing" }
 	  >
-	| { readonly kind: "local" };
+	| { readonly kind: "local"; readonly ignoresReceiver?: true };
 
 const LOCAL: LinkExport = { kind: "local" };
 
 /** What the graph reads of an export that a module has placed. */
 export function linkExport(entry: ExportInterface): LinkExport {
 	return entry.kind === "constant" || entry.kind === "function" || entry.kind === "state"
-		? LOCAL
+		? "ignoresReceiver" in entry && entry.ignoresReceiver
+			? { kind: "local", ignoresReceiver: true }
+			: LOCAL
 		: entry;
 }
 
@@ -126,8 +128,9 @@ export function mentionsAlike(before: ReachLinks, after: ReachLinks): boolean {
 			imports.map((record) => [
 				record.specifier,
 				// A module with a `reach` says there which of these names its code mentions.
-				reach === undefined ? record.names : [],
+				reach === undefined ? [record.names, record.members] : [],
 				record.namespace,
+				record.methods,
 				record.require !== undefined,
 				record.resolveOnly,
 				record.dynamic,
@@ -326,10 +329,45 @@ const exportedUnit = byName(
 	([name]) => name,
 );
 
+/** Whether the resolved export has no use for a receiver at the call site. */
+export function ignoresNamespaceReceiver(
+	found:
+		| Pick<NonNullable<Exclude<LinkResolution, "ambiguous">>, "interface">
+		| "ambiguous"
+		| undefined,
+): boolean {
+	return (
+		found !== undefined &&
+		found !== "ambiguous" &&
+		"ignoresReceiver" in found.interface &&
+		found.interface.ignoresReceiver === true
+	);
+}
+
+/** Finds what a module exports under a name. */
+export type MemberResolver = (
+	module: string,
+	name: string,
+) => Parameters<typeof ignoresNamespaceReceiver>[0];
+
+export function namespaceRequired(
+	record: Pick<ImportRecord, "namespace" | "methods">,
+	module: string,
+	resolveExport: MemberResolver,
+): boolean {
+	return (
+		record.namespace === true ||
+		record.methods?.some(
+			(name) => !ignoresNamespaceReceiver(resolveExport(module, name)),
+		) === true
+	);
+}
+
 /** The modules whose exports code can get at without naming them. */
 function wholeModules(
 	modules: ReadonlyMap<string, ReachLinks>,
 	resolve: ImportResolver,
+	resolveExport: ExportWalk["resolveExport"],
 ): Set<string> {
 	const whole = new Set<string>();
 	for (const [id, { role, sourceBuiltin, imports, exports }] of modules) {
@@ -341,7 +379,7 @@ function wholeModules(
 			const target = resolve(id, record.specifier);
 			if (target === undefined) continue;
 			if (
-				record.namespace ||
+				namespaceRequired(record, target, resolveExport) ||
 				record.dynamic ||
 				record.phase === "defer" ||
 				(record.require !== undefined &&
@@ -390,10 +428,13 @@ function unmentioned(
 			const evaluation =
 				record.require === undefined ? modules.get(target)?.reach?.evaluation : undefined;
 			if (evaluation !== undefined) reachUnit(target, evaluation);
-			if (reach === undefined) for (const name of record.names) reachExport(target, name);
+			if (reach === undefined) {
+				for (const name of record.names) reachExport(target, name);
+				for (const name of record.members ?? []) reachExport(target, name);
+			}
 		}
 	}
-	for (const id of wholeModules(modules, resolve)) {
+	for (const id of wholeModules(modules, resolve, resolveExport)) {
 		for (const unit of modules.get(id)?.reach?.units.keys() ?? []) reachUnit(id, unit);
 		// What it passes on from other modules is part of its namespace too.
 		for (const name of namesOf(id)) reachExport(id, name);

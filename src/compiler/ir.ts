@@ -618,6 +618,10 @@ export interface ConstantRef {
 	/** With `namespace`: the deferred namespace an `import defer` binds. */
 	readonly deferred?: true;
 	readonly dynamic?: true;
+	/** A namespace member, which can be absent or ambiguous. */
+	readonly optional?: true;
+	/** The namespace used as the receiver of this method. */
+	readonly receiver?: true;
 	/** Imported binding's local name in a TDZ error. */
 	readonly local?: string;
 }
@@ -626,7 +630,9 @@ export interface ConstantRef {
 export function constantRefKind(ref: ConstantRef): number {
 	if (ref.dynamic) return 3;
 	if (ref.deferred) return 4;
+	if (ref.receiver) return 6;
 	if (ref.namespace) return 2;
+	if (ref.optional) return 5;
 	return ref.specifier === null ? 0 : 1;
 }
 

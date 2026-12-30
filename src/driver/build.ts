@@ -109,7 +109,12 @@ import { literalLocaleOf } from "../compiler/literal-locales.ts";
 import type { LockedWrite } from "../compiler/locked-write-policy.ts";
 import { GLOBAL_OBJECT } from "../compiler/member-installers.ts";
 import type { LanguageMember } from "../compiler/member-installers.ts";
-import { mentionsAlike, sealGraph, unreachedUnits } from "../compiler/module-graph.ts";
+import {
+	namespaceRequired,
+	mentionsAlike,
+	sealGraph,
+	unreachedUnits,
+} from "../compiler/module-graph.ts";
 import type {
 	ModuleGraphFacts,
 	ModuleLinks,
@@ -589,7 +594,7 @@ interface ProductHead extends HeadFields, HeadGraph {}
 
 /** What the program is built around that follows from its modules' rows. */
 interface ProgramTraits {
-	/** The entry's launcher fills namespace objects besides those of the modules in `workers`. */
+	/** The entry's launcher can fill namespace objects besides those of the modules in `workers`. */
 	readonly namespaces?: true;
 	/** Modules evaluate through their records, so the entry's launcher reads the whole graph. */
 	readonly records?: true;
@@ -661,7 +666,7 @@ interface HeadGraph {
 	readonly index: HeadIndex;
 }
 
-const HEAD_SCHEMA = 31;
+const HEAD_SCHEMA = 32;
 
 /**
  * The graph of a head as a build that discovered it stored it, in a blob named by its
@@ -2393,10 +2398,21 @@ class BuildRun {
 		// values of constants, also of a module a thread starts with. No reader index lists
 		// those, since stars can pass on what any module exports.
 		const fillsNamespaces = base.traits.namespaces === true || base.workers !== undefined;
+		const receivers = (
+			imports: ReadonlyArray<Pick<ImportRecord, "specifier" | "methods">>,
+		) =>
+			JSON.stringify(
+				imports.flatMap(({ specifier, methods }) =>
+					methods === undefined ? [] : [[specifier, methods]],
+				),
+			);
 		if (
-			fillsNamespaces &&
-			(edited.some(({ prior, exports }) => !sameExports(prior!.exports, exports!)) ||
-				[...changedFacts].some((binding) => this.#namespaceHolds(base, binding)))
+			edited.some(
+				({ prior, outline }) => receivers(prior!.imports) !== receivers(outline!.imports),
+			) ||
+			(fillsNamespaces &&
+				(edited.some(({ prior, exports }) => !sameExports(prior!.exports, exports!)) ||
+					[...changedFacts].some((binding) => this.#namespaceHolds(base, binding))))
 		)
 			reopen.set(entry, true);
 		const startsOthers = edited.some(({ prior, outline }) =>
@@ -5714,10 +5730,14 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			}
 		};
 		for (const imports of uses.values()) {
-			for (const { names, module, namespace } of imports) {
+			for (const record of imports) {
+				const { module, names, members } = record;
 				if (module === undefined) continue;
-				if (namespace) keepNamespace(module);
-				for (const name of names) {
+				if (
+					namespaceRequired(record, module, (id, name) => resolveExport(scope, id, name))
+				)
+					keepNamespace(module);
+				for (const name of members === undefined ? names : [...names, ...members]) {
 					const found = resolveExport(scope, module, name);
 					if (found === undefined || found === "ambiguous") continue;
 					if (found.interface.kind === "namespace") keepNamespace(found.module);
@@ -7327,7 +7347,11 @@ function sameRequests(
 	right: ReadonlyArray<ImportUse>,
 ): boolean {
 	const requests = (imports: ReadonlyArray<ImportUse>) =>
-		JSON.stringify(imports.map(({ names: _names, ...request }) => request));
+		JSON.stringify(
+			imports.map(
+				({ names: _names, members: _members, methods: _methods, ...request }) => request,
+			),
+		);
 	return requests(left) === requests(right);
 }
 

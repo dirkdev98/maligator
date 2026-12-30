@@ -55,6 +55,9 @@ const Range = { ${range} }
 export const below = (x) => x < LIMIT
 export const special = (x) => x === Range.first || x === Range.last
 `;
+	const namespaced = (members: string) => `export let amount = 1
+export function label() { return "a" + (() => amount)() }
+${members}`;
 	const scaling = (
 		result: string,
 		passed = "+i",
@@ -427,6 +430,63 @@ export function use(n) {
 					change: "a property of the constant object",
 					files: { "lib.js": readingConstants("first: 1, last: 8") },
 					emitted: ["lib.js#<module>", "lib.js#special", "use.js#use"],
+				},
+			],
+		},
+		"members of a namespace import": {
+			files: {
+				"main.js": `import { use } from "./use.js"
+import { through } from "./facade.js"
+console.log(use(), through())
+`,
+				"use.js": `import * as leaf from "./leaf.js"
+export function use() { return [leaf.amount, leaf.label(), typeof leaf.extra].join() }
+`,
+				"facade.js": `import { inner } from "./barrel.js"
+export function through() { return [inner.label(), typeof inner.extra].join() }
+`,
+				"barrel.js": `export * as inner from "./leaf.js"
+`,
+				"leaf.js": namespaced(""),
+			},
+			edits: [
+				{
+					change: "a member that appears",
+					files: { "leaf.js": namespaced("export const extra = 2\n") },
+					emitted: ["facade.js#through", "main.js#<main>", "use.js#use"],
+				},
+				{
+					change: "a member that becomes a function",
+					files: { "leaf.js": namespaced("export function extra() {}\n") },
+					emitted: ["facade.js#through", "leaf.js#extra", "main.js#<main>", "use.js#use"],
+				},
+				{
+					change: "a method that looks at its receiver",
+					files: {
+						"leaf.js": `export let amount = 1
+export function label() { return typeof this }
+`,
+					},
+					emitted: ["facade.js#through", "leaf.js#label", "main.js#<main>", "use.js#use"],
+				},
+				{
+					change: "a member that nobody read before",
+					files: {
+						"leaf.js": namespaced("export function extra() {}\n"),
+						"use.js": `import * as leaf from "./leaf.js"
+export function use() { return [leaf.amount, leaf.extra(), leaf.gone].join() }
+`,
+					},
+					emitted: ["use.js#use"],
+				},
+				{
+					change: "an object that gets away",
+					files: {
+						"use.js": `import * as leaf from "./leaf.js"
+export function use() { return Object.keys(leaf).join() }
+`,
+					},
+					emitted: ["use.js#use"],
 				},
 			],
 		},

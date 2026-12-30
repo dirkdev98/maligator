@@ -49,6 +49,8 @@ export interface MemberReads {
 	readonly specifier: string | null;
 	readonly name: string;
 	readonly fields: ReadonlyArray<string>;
+	/** Further literal reads of a field, when that field is itself a namespace. */
+	readonly paths?: ReadonlyArray<ReadonlyArray<string>>;
 }
 
 /** The name that stands for every object a module exports. */

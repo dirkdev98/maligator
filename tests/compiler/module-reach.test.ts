@@ -109,7 +109,7 @@ test("follows a local export of an imported binding when it is used", () => {
 });
 
 test.each([
-	["a namespace import", 'import * as bell from "./bell.mjs";'],
+	["a namespace that is passed on", 'import * as bell from "./bell.mjs"; use(bell);'],
 	["a dynamic import", 'import("./bell.mjs");'],
 	["a namespace re-export", 'export * as bell from "./bell.mjs";'],
 ])("%s keeps all the module's functions", (_, source) => {

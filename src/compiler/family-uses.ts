@@ -17,6 +17,7 @@ const HOST_READ = runtime("hostRead");
 const IMPORT_META = runtime("importMeta");
 const IMPORT_MODULE_REQUEST = runtime("importModuleRequest");
 const IMPORT_REGISTERED_MODULE = runtime("importRegisteredModule");
+const MAX_PATH = 16;
 /** What a runtime operation needs to be there without a read of the global itself. */
 const NEEDED_GLOBALS: ReadonlyMap<number, string> = new Map([
 	[runtime("assetHandle"), "maligator:assets"],
@@ -35,6 +36,7 @@ interface MemberReads {
 	readonly specifier: string | null;
 	readonly name: string;
 	readonly fields: Set<string>;
+	paths?: Map<string, ReadonlyArray<string>>;
 }
 
 /** What a family uses of other modules, of its own cells and of the globals. */
@@ -46,6 +48,15 @@ export class FamilyUses {
 	importMeta = false;
 	createdRequires = false;
 	readonly #ir: FamilyIr;
+	#paths:
+		| Map<
+				number,
+				{
+					readonly reads: MemberReads;
+					readonly path: ReadonlyArray<string>;
+				}
+		  >
+		| undefined;
 	readonly #place: (offset: number) => readonly [line: number, column: number];
 	readonly #lateTables: ReadonlySet<string>;
 
@@ -118,10 +129,18 @@ export class FamilyUses {
 	}
 
 	#readConstant(entry: number, read: Set<string>): void {
-		const { specifier, name, namespace, deferred, dynamic } =
+		const { specifier, name, namespace, deferred, dynamic, optional, receiver } =
 			this.#ir.constantRefs[entry]!;
 		if (dynamic) this.useGlobal("import.meta", false);
-		const key = JSON.stringify([specifier, name, namespace, deferred, dynamic]);
+		const key = JSON.stringify([
+			specifier,
+			name,
+			namespace,
+			deferred,
+			dynamic,
+			optional,
+			receiver,
+		]);
 		if (read.has(key)) return;
 		read.add(key);
 		this.reads.push({
@@ -130,12 +149,23 @@ export class FamilyUses {
 			...(namespace ? { namespace } : {}),
 			...(deferred ? { deferred } : {}),
 			...(dynamic ? { dynamic } : {}),
+			...(optional ? { optional } : {}),
+			...(receiver ? { receiver } : {}),
 		});
 	}
 
 	#readMember(index: number): void {
-		const read = memberRead(this.#ir, index);
-		if (read === undefined) return;
+		const ir = this.#ir;
+		const read = memberRead(ir, index);
+		if (read === undefined) {
+			const parent = this.#paths?.get(ir.a[index]!);
+			// Every prefix of a chain is kept, so a very long one ends somewhere.
+			if (parent === undefined || parent.path.length === MAX_PATH) return;
+			const path = [...parent.path, ir.names[ir.b[index]!]!];
+			(parent.reads.paths ??= new Map()).set(JSON.stringify(path), path);
+			this.#paths!.set(index, { reads: parent.reads, path });
+			return;
+		}
 		const { specifier, name, field, declared } = read;
 		if (!declared && !this.#lateTables.has(name)) return;
 		const key = `${specifier ?? ""}\t${name}`;
@@ -143,6 +173,8 @@ export class FamilyUses {
 		if (reads === undefined)
 			this.members.set(key, (reads = { specifier, name, fields: new Set() }));
 		reads.fields.add(field);
+		if (specifier !== null)
+			(this.#paths ??= new Map()).set(index, { reads, path: [field] });
 	}
 
 	#callRuntime(index: number, operation: number): void {
