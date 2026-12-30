@@ -595,7 +595,8 @@ export function reuseAvailableValues(rewriting: Rewriting): ReadonlyArray<number
 		const op = graph.op[index]!;
 		let a = keyOf(graph.a[index]!);
 		let b = isBinary(op) || op === Op.CodeUnit ? keyOf(graph.b[index]!) : 0;
-		if (op === Op.TypeofIs) b = graph.b[index]! * 2 + graph.c[index]!;
+		if (op === Op.TypeofIs || op === Op.Int32Of)
+			b = graph.b[index]! * 2 + graph.c[index]!;
 		if (b < a && op >= Op.Eq && op <= Op.StrictNe) [a, b] = [b, a];
 		const key = intern(op, a, b);
 		valueKey[index] = key;

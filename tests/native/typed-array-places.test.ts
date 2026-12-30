@@ -17,6 +17,10 @@ describe.each([
 			"looks at a typed array again after what can take its memory",
 			"shared-typed-arrays",
 		],
+		["reads a string by its units however it is kept", "loop-strings"],
+		["looks at a string again after a key that ran code", "loop-string-keys"],
+		["takes one value for a string and for a `DataView`", "loop-string-or-view"],
+		["keeps the sign of a counter that starts below zero", "loop-negative-counters"],
 	])("%s", (_behaviour, name) => {
 		const fixture = `tests/local/${name}.mjs`;
 		const binary = buildNativeBinary({

@@ -24,6 +24,7 @@ import {
 	savedOperands,
 	savedValue,
 	Suspension,
+	STRING_VIEW,
 } from "./ir.ts";
 import type { FamilyIr, PhiIndex, SavedOperands } from "./ir.ts";
 import { runtime, runtimeResultRule } from "./runtime-operations.ts";
@@ -37,7 +38,7 @@ import {
 	Type,
 	TYPEOF_ANSWERS,
 } from "./value-types.ts";
-import { expectedRange, expectedStore, storesBits } from "./views.ts";
+import { expectedRange, expectedStore, mayReadPastEnd, storesBits } from "./views.ts";
 
 const NUMBER = Type.number;
 const ARRAY_LOOP = runtime("arrayLoop");
@@ -1400,7 +1401,7 @@ export function analyzeInt32(
 			if (exactMax > INT32_MAX && int32[index] === Integer.int32) wrap(index);
 			return;
 		}
-		if (isImul(ir, index) || op === Op.NextPoll) {
+		if (isImul(ir, index) || op === Op.NextPoll || op === Op.Int32Of) {
 			exactMin = INT32_MIN;
 			exactMax = INT32_MAX;
 			return;
@@ -2558,7 +2559,7 @@ export function speculatesResult(ir: FamilyIr, index: number): boolean {
 		op === Op.Fields ||
 		op === Op.GuessNumber
 	)
-		return true;
+		return !mayReadPastEnd(ir, index);
 	// The length of what an `IsView` held for is a Number in every version, and so is the
 	// slot that a site remembers.
 	if (op === Op.ViewLength || op === Op.FieldSlot) return false;
@@ -2663,10 +2664,14 @@ export function typeOf(
 			return speculate ? NUMBER : kindsWhere(places, types, a, index);
 		case Op.BuiltinCall:
 			return BUILTINS[ir.a[index]!]!.returns;
+		case Op.ViewRead:
+			return ir.a[index] === STRING_VIEW ||
+				(speculate && expectedRange(ir, index) !== undefined)
+				? NUMBER
+				: ANY;
 		case Op.GetElement:
 		case Op.CallMethod:
 		case Op.AccessorCall:
-		case Op.ViewRead:
 		case Op.LengthRead:
 			return speculate && expectedRange(ir, index) !== undefined ? NUMBER : ANY;
 		case Op.Call:

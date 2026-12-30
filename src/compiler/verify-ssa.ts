@@ -16,6 +16,7 @@ import {
 	forEachValueOperand,
 	GlobalRead,
 	guardedPrefix,
+	hasMethods,
 	isTerminator,
 	LAST_OP,
 	mayThrow,
@@ -28,6 +29,7 @@ import {
 	successors,
 	Suspension,
 	ViewTest,
+	STRING_VIEW,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { RUNTIME, takesOperands } from "./runtime-operations.ts";
@@ -871,7 +873,7 @@ function verifyFound(
 	switch (op) {
 		case Op.IsView:
 			if (
-				!(b === DATA_VIEW ? ir.fixedBuiltins && c === 0 : isViewKind(b)) ||
+				!(hasMethods(b) ? ir.fixedBuiltins && c === 0 : isViewKind(b)) ||
 				!inRange(c, 8) ||
 				// A missing element is `undefined` only for an Array that nothing stores to
 				// and whose prototypes the program can't give an element.
@@ -901,7 +903,7 @@ function verifyFound(
 				break;
 			}
 			if (
-				!(b === DATA_VIEW || isViewKind(b)) ||
+				!(hasMethods(b) || isViewKind(b)) ||
 				(c !== 0 && (c !== ViewTest.holes || b !== ARRAY_VIEW))
 			)
 				failure(ir, `v${index}: what a view of kind ${b} has, with ${c}`);
@@ -1055,7 +1057,7 @@ function verifyFound(
 				ir.b[value] === a &&
 				ir.c[value] === what;
 			if (
-				!isViewKind(a) ||
+				!(isViewKind(a) || (a === STRING_VIEW && op === Op.ViewRead)) ||
 				ir.op[base] !== Op.ViewBase ||
 				ir.a[base] !== view ||
 				ir.b[base] !== a ||

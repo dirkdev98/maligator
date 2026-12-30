@@ -62,7 +62,7 @@ import {
 } from "./link-inputs.ts";
 import { versionLoops } from "./loop-versions.ts";
 import { guessNumbers } from "./number-guesses.ts";
-import { optimize } from "./optimize.ts";
+import { optimize, simplifyConversions } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import { calleesWithin, viewOf } from "./program-index.ts";
@@ -335,8 +335,13 @@ function planPreparedFamily(
 	const together = ir;
 	const growth = hasLoop(ir) && !hasLoop(body) ? source.growthWithLoop() : source.growth;
 	const suspends = hasFamilyFlag(ir, FamilyFlag.await);
-	const withVersions = (before: FamilyIr, left: Growth): FamilyIr =>
-		keepLoops ? before : versionLoops(guessNumbers(before, left), left);
+	const withVersions = (before: FamilyIr, left: Growth): FamilyIr => {
+		if (keepLoops) return before;
+		const guessed = guessNumbers(before, left);
+		const versioned = versionLoops(guessed, left);
+		// What a guard found to be a Number is one all through the copy of the loop.
+		return versioned === guessed ? guessed : simplifyConversions(versioned, revisits);
+	};
 	if (!suspends) ir = withVersions(ir, growthLeft(growth, [[linked, called]]));
 	ir = makeObjectsLate(ir, {
 		revisits,

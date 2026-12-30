@@ -1,5 +1,5 @@
 import { DATA_VIEW_CALLBACKS, TypedArrayKind } from "./abi.ts";
-import { callsMethod, cellSlot, cellView, Op, ViewTest } from "./ir.ts";
+import { callsMethod, cellSlot, cellView, Op, STRING_VIEW, ViewTest } from "./ir.ts";
 import type { FamilyIr, UseIndex } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
 import { Type } from "./value-types.ts";
@@ -11,6 +11,7 @@ import { Type } from "./value-types.ts";
  */
 
 const CONSTRUCT = runtime("construct");
+const CHAR_CODE_AT = runtime("stringCharCodeAtCall");
 
 const KINDS: Readonly<Record<string, number>> = {
 	Int8Array: TypedArrayKind.int8,
@@ -194,6 +195,36 @@ export function readsAccessor(
 	return uses.length > 0 && uses.every((use) => callsMethod(ir, use, read));
 }
 
+/** Whether an operation is the call of a method that is likely `charCodeAt` of a string. */
+export function callsCharCodeAt(ir: FamilyIr, index: number): boolean {
+	return ir.op[index] === Op.Runtime && ir.a[index] === CHAR_CODE_AT;
+}
+
+/** The same as `callsMethod` for a call of `charCodeAt`, which has an operation of its own. */
+export function callsForUnit(ir: FamilyIr, use: number, read: number): boolean {
+	const operands = ir.operands.subarray(ir.b[use], ir.b[use]! + ir.c[use]!);
+	return (
+		callsCharCodeAt(ir, use) &&
+		operands[0] === read &&
+		operands[1] === ir.a[read] &&
+		operands[2] !== read
+	);
+}
+
+/**
+ * Whether `read` gives a method that only calls for a unit of the same value use, where the
+ * program can't put another in the place of `charCodeAt`. For a string they need no read.
+ */
+export function readsCharCodeAt(
+	ir: FamilyIr,
+	{ users, userStart }: UseIndex,
+	read: number,
+): boolean {
+	if (!ir.fixedBuiltins || ir.op[read] !== Op.GetNamed) return false;
+	const uses = users.subarray(userStart[read], userStart[read + 1]);
+	return uses.length > 0 && uses.every((use) => callsForUnit(ir, use, read));
+}
+
 /**
  * The `DataView` accessor that a call names, when it has an offset and, for a
  * write, a value, and `types` say how it orders bytes. Without the first two the builtin
@@ -238,7 +269,9 @@ export function expectedElement(ir: FamilyIr, index: number): number {
 		const base = ir.operands[ir.b[index]! + 2]!;
 		const mayBeOther =
 			ir.c[base] === ViewTest.asks && expectsByPlace(ir, accessedObject(ir, index));
-		return mayBeOther ? -1 : ir.a[index]!;
+		if (mayBeOther) return -1;
+		// A string with a view has a byte for each unit.
+		return ir.a[index] === STRING_VIEW ? TypedArrayKind.uint8 : ir.a[index]!;
 	}
 	const access = namedAccess(ir, index);
 	return access === undefined || access.writes ? -1 : access.kind;
@@ -282,6 +315,15 @@ export function readsViewLength(ir: FamilyIr, index: number): boolean {
 }
 
 /**
+ * Whether an operation reads a unit of a string that may have none there, which gives NaN. A
+ * scan often finds the end that way, so this is no wrong guess.
+ */
+export function mayReadPastEnd(ir: FamilyIr, index: number): boolean {
+	// The length comes after the base where the access has to compare with it.
+	return ir.op[index] === Op.ViewRead && ir.a[index] === STRING_VIEW && ir.c[index]! > 3;
+}
+
+/**
  * The least and the largest Number that a read of binary data is expected to give, or
  * undefined for any other operation. An element that need not be an integer has no bounds.
  */
@@ -295,7 +337,8 @@ export function expectedRange(ir: FamilyIr, index: number): Range | undefined {
 	)
 		return LENGTHS;
 	const kind = expectedElement(ir, index);
-	return kind < 0 ? undefined : (RANGES[kind] ?? REALS);
+	if (kind < 0) return undefined;
+	return mayReadPastEnd(ir, index) ? REALS : (RANGES[kind] ?? REALS);
 }
 
 /**

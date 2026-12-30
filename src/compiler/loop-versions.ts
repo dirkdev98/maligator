@@ -1,6 +1,7 @@
 import { TypedArrayKind } from "./abi.ts";
 import { FamilyAnalysis } from "./analysis.ts";
 import { BUILTINS } from "./builtins.ts";
+import { converts } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import { dominates } from "./dominators.ts";
 import { effectsOf } from "./effects.ts";
@@ -17,6 +18,7 @@ import {
 	FieldsTest,
 	forEachValueOperand,
 	hasLoop,
+	hasMethods,
 	isBinary,
 	isComparison,
 	isDeclaredCell,
@@ -28,18 +30,22 @@ import {
 	READ_CONTEXT,
 	toGraph,
 	ViewTest,
+	STRING_VIEW,
 } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
 import { readReaching } from "./reaching-values.ts";
 import { Effect, primitiveRuntimeEffects, runtime } from "./runtime-operations.ts";
 import { kindsIn, Relation } from "./types.ts";
-import { PRIMITIVE, Type, TYPEOF_ANSWERS } from "./value-types.ts";
+import { NO_INT32, PRIMITIVE, Type, TYPEOF_ANSWERS } from "./value-types.ts";
 import {
 	dataViewAccess,
 	expectedView,
 	expectsByPlace,
+	mayReadPastEnd,
 	namedAccess,
 	readsAccessor,
+	callsCharCodeAt,
+	readsCharCodeAt,
 } from "./views.ts";
 
 /**
@@ -69,11 +75,16 @@ import {
  * The accessors of a `DataView` read and write such memory too. The guard finds that it has
  * them from its prototype, where the built-ins are fixed, so the copy has no method to read.
  *
+ * `charCodeAt` reads a string in the same way: the guard finds the string in one piece with a
+ * byte for each unit. An operation that takes the text of a string may give it other units,
+ * so nothing else in such a loop does.
+ *
  * The callbacks of array methods run in such a loop as well, which leaves out the elements
  * that are missing. The guard finds that none are, so the copy doesn't ask.
  *
- * A module variable that keeps its value is read once, by the guard. A loop may store to any
- * other variable of the module or of a function around it, which no array or shape notices.
+ * A module variable that keeps its value, a captured one and `this` are read once, by the
+ * guard. A loop may store to any other variable of the module or of a function around it,
+ * which no array or shape notices.
  *
  * The body of a function that the loop calls may be in the loop already, behind a test of
  * the callee with the call for any other one beside it. The guard asks that test for a
@@ -100,7 +111,8 @@ interface Receiver {
 	readonly value: number;
 	/**
 	 * The expected `TypedArrayKind`, `DATA_VIEW` for a receiver whose accessors the loop
-	 * calls, or `ARRAY_VIEW` when the loop has no indication of another kind.
+	 * calls, `STRING_VIEW` for one whose `charCodeAt` it calls, or `ARRAY_VIEW` when the loop
+	 * has no indication of another kind.
 	 */
 	readonly kind: number;
 	/** The reads of its `length` in the loop, or of the `byteLength` of a `DataView`. */
@@ -172,10 +184,15 @@ interface Version {
 	readonly methods: ReadonlyMap<number, number>;
 	/** The tests of a callee whose function is from before the loop. */
 	readonly callees: ReadonlyArray<number>;
-	/** The reads in the loop of module variables that keep their value, which the guard does once. */
-	readonly cells: ReadonlySet<number>;
+	/**
+	 * Per read in the loop of what keeps its value for as long: the first one of the same, which
+	 * the guard does for all of them.
+	 */
+	readonly cells: ReadonlyMap<number, number>;
 	/** The reads in the loop of an accessor of a `DataView`, for the calls of it. */
 	readonly accessors: ReadonlySet<number>;
+	/** The reads in the loop of the `charCodeAt` of a string, which the copy leaves out. */
+	readonly unitReads: ReadonlySet<number>;
 	/** The accesses that test the shape of the same object on every turn, which the guard does. */
 	readonly lasting: ReadonlySet<number>;
 }
@@ -272,11 +289,15 @@ function fieldAccess(ir: FamilyIr, index: number): number {
 }
 
 /**
- * Whether an operation reads a module variable that has its value for good where the read
- * gives one.
+ * Whether an operation gives the same all through a loop in which no code runs: what the
+ * function was called on or captured, or a module variable that has its value for good where
+ * the read gives one.
  */
-function readsDeclaredCell(ir: FamilyIr, index: number): boolean {
-	return ir.op[index] === Op.ModuleRead && isDeclaredCell(ir.c[index]!);
+function isConstantRead(ir: FamilyIr, index: number): boolean {
+	const op = ir.op[index];
+	return op === Op.ModuleRead
+		? isDeclaredCell(ir.c[index]!)
+		: op === Op.CaptureRead || op === Op.This;
 }
 
 /** The value that an operation asks about its kind, or -1. */
@@ -313,6 +334,12 @@ const CURSOR_OPERATIONS = 10;
  * as the loop runs.
  */
 const MAX_FIELDS = 12;
+
+/**
+ * What a loop may have for every unit of a string that it reads, when it reads nothing else. A
+ * longer turn mostly does other things, and such a loop often ends after few of them.
+ */
+const OPERATIONS_PER_UNIT = 32;
 
 /** Operations that run no code of the program and call no built-in function, given primitives. */
 function isQuietOperation(op: number): boolean {
@@ -422,6 +449,21 @@ function isQuiet(ir: FamilyIr, index: number, facts: EffectFacts): boolean {
 }
 
 /**
+ * Whether an operation that runs no code may take the text of a string. Those that read it as
+ * UTF-16 or append to it can give the string other units, or put them elsewhere.
+ */
+function takesText(ir: FamilyIr, index: number, facts: EffectFacts): boolean {
+	const op = ir.op[index]!;
+	if (op !== Op.Runtime && op !== Op.BuiltinCall && !converts(op)) return false;
+	if (storesVariable(ir, index) || readsVariable(ir, index)) return false;
+	let takes = false;
+	forEachValueOperand(ir, index, (value) => {
+		takes ||= facts.mayBeString(value);
+	});
+	return takes && !appendsToResult(ir, index);
+}
+
+/**
  * Whether no loop that relies on what a guard found can run code, by the types of the family
  * as it is now. A copy that was made on the assumption that some values come out as Numbers is
  * only kept if they did.
@@ -432,6 +474,7 @@ function staysQuiet(analysis: FamilyAnalysis): boolean {
 	if (loops === undefined) return false;
 	const { innermost } = loops;
 	const fast = new Set<number>();
+	const readsUnits = new Set<number>();
 	for (let block = 0; block < ir.blocks; block++)
 		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++) {
 			const op = ir.op[index];
@@ -448,6 +491,8 @@ function staysQuiet(analysis: FamilyAnalysis): boolean {
 				continue;
 			if (innermost[block] === 0) return false;
 			fast.add(innermost[block]!);
+			if (op === Op.ViewRead && ir.a[index] === STRING_VIEW)
+				readsUnits.add(innermost[block]!);
 		}
 	const unguessed = blocksWithoutGuesses(ir, analysis);
 	const types = analysis.speculativeTypes;
@@ -455,7 +500,11 @@ function staysQuiet(analysis: FamilyAnalysis): boolean {
 	for (let block = 0; block < ir.blocks; block++) {
 		if (!fast.has(innermost[block]!) || (unguessed?.[block] ?? 0) !== 0) continue;
 		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++)
-			if (mayEndGuard(ir, index, types, facts)) return false;
+			if (
+				mayEndGuard(ir, index, types, facts) ||
+				(readsUnits.has(innermost[block]!) && takesText(ir, index, facts))
+			)
+				return false;
 	}
 	return true;
 }
@@ -475,7 +524,6 @@ export function mayEndGuard(
 		// These leave for the version without guesses when they did.
 		case Op.IsCallee:
 		case Op.MethodRead:
-		case Op.ViewRead:
 		case Op.ViewWrite:
 		case Op.PresentRead:
 		case Op.LengthRead:
@@ -485,6 +533,11 @@ export function mayEndGuard(
 		case Op.FieldRead:
 		case Op.FieldWrite:
 			return false;
+		// One past the end of a string goes on, after converting its key.
+		case Op.ViewRead:
+			return (
+				mayReadPastEnd(ir, index) && types[ir.operands[ir.b[index]! + 1]!] !== Type.number
+			);
 		case Op.PropertyKey:
 			return types[ir.b[index]!] !== Type.number;
 		default:
@@ -644,6 +697,7 @@ function chooseLoops(
 		block: number,
 		receiver: number,
 		isInside: (value: number) => boolean,
+		firstOf: (value: number) => number,
 		isReceiver: (value: number) => boolean,
 		isGuessed: (value: number) => boolean,
 	): number => {
@@ -659,9 +713,11 @@ function chooseLoops(
 			)
 				continue;
 			if (isInside(limit)) {
-				if (!isLengthRead(ir, limit) || !isReceiver(ir.a[limit]!)) continue;
-				if (ir.a[limit] === receiver) return limit;
-			} else if (!isNumber(limit) && !isGuessed(limit)) continue;
+				if (!isLengthRead(ir, limit)) continue;
+				const of = firstOf(ir.a[limit]!);
+				if (!isReceiver(of)) continue;
+				if (of === receiver) return limit;
+			} else if (!isNumber(limit) && !isGuessed(firstOf(limit))) continue;
 			if (found < 0) found = limit;
 		}
 		return found;
@@ -792,9 +848,8 @@ function chooseLoops(
 		return variable !== undefined && givenNumbers.has(variable);
 	};
 
-	/** Whether an operation reads an accessor of a `DataView` that only its own loop calls. */
-	const callsInside = (read: number): boolean => {
-		if (!readsAccessor(ir, analysis.uses, read)) return false;
+	/** Whether only the loop that reads a method uses it. */
+	const staysInside = (read: number): boolean => {
 		const { userStart, users } = analysis.uses;
 		return users
 			.subarray(userStart[read], userStart[read + 1])
@@ -827,10 +882,12 @@ function chooseLoops(
 		if (entries !== 1 || ir.op[ir.blockStart[entering + 1]! - 1] !== Op.Jump) continue;
 		const receivers = new Map<number, Receiver>();
 		const accesses = new Map<number, Access>();
-		const cells = new Set<number>();
+		const cells = new Map<number, number>();
+		const firstOf = (value: number) => cells.get(value) ?? value;
 		const accessors = new Set<number>();
-		/** The objects whose accessors those are. */
-		const views = new Set<number>();
+		const unitReads = new Set<number>();
+		/** Per value whose methods those are: the kind of view that it is for them. */
+		const views = new Map<number, number>();
 		/** The fields, by name, that some operation in the loop takes for a Number. */
 		const numeric = new Set<number>();
 		/** The objects without an expected kind, which a loop that packs takes for bytes. */
@@ -849,13 +906,26 @@ function chooseLoops(
 					(op === Op.GetElement || op === Op.SetElement) &&
 					expectedView(ir, ir.a[index]!) < 0
 				) {
-					bytes.add(ir.a[index]!);
+					bytes.add(firstOf(ir.a[index]!));
 					packs ||= op === Op.SetElement && isComputed(ir, ir.b[index]!);
 				}
-				if (readsDeclaredCell(ir, index)) cells.add(index);
-				if (callsInside(index)) {
+				if (isConstantRead(ir, index)) {
+					const same = [...cells.values()].find(
+						(cell) =>
+							ir.op[cell] === op &&
+							ir.a[cell] === ir.a[index] &&
+							ir.b[cell] === ir.b[index] &&
+							ir.c[cell] === ir.c[index],
+					);
+					cells.set(index, same ?? index);
+				}
+				if (readsAccessor(ir, analysis.uses, index) && staysInside(index)) {
 					accessors.add(index);
-					views.add(ir.a[index]!);
+					views.set(firstOf(ir.a[index]!), DATA_VIEW);
+				}
+				if (readsCharCodeAt(ir, analysis.uses, index) && staysInside(index)) {
+					unitReads.add(index);
+					views.set(firstOf(ir.a[index]!), STRING_VIEW);
 				}
 				if (isForNumbers(ir.op[index]!, ir.a[index]!))
 					forEachValueOperand(ir, index, (value) => {
@@ -872,14 +942,16 @@ function chooseLoops(
 		};
 		const readsByteLength = (index: number) =>
 			ir.op[index] === Op.GetNamed &&
-			views.has(ir.a[index]!) &&
+			views.get(firstOf(ir.a[index]!)) === DATA_VIEW &&
 			ir.names[ir.b[index]!] === "byteLength";
-		const receiverOf = (value: number): Receiver | undefined => {
+		const receiverOf = (read: number): Receiver | undefined => {
+			const value = firstOf(read);
 			const known = receivers.get(value);
 			if (known !== undefined) return known;
 			if (isInside(value) || readFromFrame.has(value)) return undefined;
-			const expected = views.has(value) ? DATA_VIEW : viewOf(value);
-			if (expected < 0 && (types[value]! & Type.object) === 0) return undefined;
+			const expected = views.get(value) ?? viewOf(value);
+			const asked = expected === STRING_VIEW ? Type.string : Type.object;
+			if (expected < 0 && (types[value]! & asked) === 0) return undefined;
 			const kind = expected === -1 ? ARRAY_VIEW : expected;
 			const receiver: Receiver = {
 				value,
@@ -941,7 +1013,7 @@ function chooseLoops(
 			if (isNumber(value)) return true;
 			if (!guesses || (types[value]! & Type.number) === 0) return false;
 			assumes = true;
-			if (!isInside(value)) numbers.add(value);
+			if (!isInside(value)) numbers.add(firstOf(value));
 			// What the loop starts a variable with decides what it can hold.
 			else if (ir.op[value] === Op.Phi && blockOf[value] === header) {
 				const jump = ir.blockStart[entering + 1]! - 1;
@@ -955,6 +1027,16 @@ function chooseLoops(
 				if (receiver !== undefined) receiver.guessed = true;
 			}
 			return true;
+		};
+		/** Whether a value may be what the loop reads from an object, also by way of a variable. */
+		const mayBeRead = (value: number, seen = new Set<number>()): boolean => {
+			if (isUnknownRead(value)) return true;
+			if (ir.op[value] !== Op.Phi || seen.has(value) || !isInside(value)) return false;
+			seen.add(value);
+			const { phiStart, phiValues } = analysis.phis;
+			return phiValues
+				.subarray(phiStart[value], phiStart[value + 1])
+				.some((input) => mayBeRead(input, seen));
 		};
 		/** The receiver that a value is an element of, as the loop reads it. */
 		const readOf = (value: number): Receiver | undefined =>
@@ -974,6 +1056,7 @@ function chooseLoops(
 		/** Per name: the last store to it, for the reads of fields. */
 		const named = new Map<number, number>();
 		let fits = true;
+		let text = false;
 		let accessed = cursor === undefined ? 0 : 1;
 		for (const block of blocks) {
 			if (isOther(block)) continue;
@@ -984,7 +1067,7 @@ function chooseLoops(
 			) {
 				const op = ir.op[index]!;
 				const [a, b, c] = [ir.a[index]!, ir.b[index]!, ir.c[index]!];
-				if (index === cursor?.step || cells.has(index)) continue;
+				if (index === cursor?.step || cells.has(index) || unitReads.has(index)) continue;
 				const asked = readOf(askedWhetherMissing(ir, index));
 				if (asked !== undefined) asked.asked = true;
 				askedAbout.add(askedForKind(ir, index));
@@ -992,18 +1075,20 @@ function chooseLoops(
 					const receiver = receiverOf(a);
 					// The key of a read-modify-write was converted for this receiver. Without guesses
 					// that may run code, so what could be an object there is only converted once.
-					const converted = ir.op[b] === Op.PropertyKey && ir.a[b] === a;
+					const converted =
+						ir.op[b] === Op.PropertyKey && firstOf(ir.a[b]!) === firstOf(a);
 					const number = converted ? ir.b[b]! : b;
 					const key =
 						converted && (analysis.types[number]! & Type.object) !== 0 ? b : number;
-					if (receiver === undefined || receiver.kind === DATA_VIEW) fits = false;
+					if (receiver === undefined || hasMethods(receiver.kind)) fits = false;
 					else if (!asNumber(number, true)) fits = false;
 					else {
 						const limit = limitOf(
 							b,
 							block,
-							a,
+							firstOf(a),
 							isInside,
+							firstOf,
 							(value) => receivers.has(value),
 							(value) => numbers.has(value),
 						);
@@ -1035,7 +1120,26 @@ function chooseLoops(
 						accesses.set(index, { receiver, key, limit });
 						accessed++;
 					}
-				} else if (accessors.has(index)) fits = receiverOf(a) !== undefined;
+				} else if (callsCharCodeAt(ir, index)) {
+					const [read, string, key] = ir.operands.subarray(b, b + c);
+					const receiver = unitReads.has(read!) ? receiverOf(string!) : undefined;
+					// The value may be a view of the other kind that the loop asks it for. No access
+					// leaves the copy for a key that isn't a Number, and a guess that it is one costs
+					// twice the loop as it was when a turn has another.
+					fits = receiver?.kind === STRING_VIEW && !mayBeRead(key!) && asNumber(key!);
+					if (!fits) continue;
+					const limit = limitOf(
+						key!,
+						block,
+						firstOf(string!),
+						isInside,
+						firstOf,
+						(value) => receivers.has(value),
+						(value) => numbers.has(value),
+					);
+					accesses.set(index, { receiver: receiver!, key: key!, limit });
+					accessed++;
+				} else if (accessors.has(index)) fits = receiverOf(a)?.kind === DATA_VIEW;
 				else if (op === Op.CallMethod) {
 					const access = accessors.has(a) ? dataViewAccess(ir, index, types) : undefined;
 					fits =
@@ -1053,7 +1157,10 @@ function chooseLoops(
 					fits = (types[a]! & Type.object) !== 0 && fields.size < MAX_FIELDS;
 					let tested = index;
 					for (const [read, first] of fields)
-						if (ir.a[read] === a && dominates(dominators, blockOf[read]!, block)) {
+						if (
+							firstOf(ir.a[read]!) === firstOf(a) &&
+							dominates(dominators, blockOf[read]!, block)
+						) {
 							if (read === first) tested = read;
 							if (
 								op === Op.GetNamed &&
@@ -1086,12 +1193,14 @@ function chooseLoops(
 						(kindsIn(analysis, a, types[a]!, block) & Type.undefined) !== 0
 					)
 						read.guessed = true;
-				} else if (isQuiet(ir, index, facts)) continue;
+				} else if (isQuiet(ir, index, facts)) text ||= takesText(ir, index, facts);
 				else if (storesVariable(ir, index)) continue;
 				else if (appendsToResult(ir, index))
 					fits = isUnseen(ir.operands[b]!, entering, header);
-				else if (isQuiet(ir, index, factsInCopy)) assumes = true;
-				else {
+				else if (isQuiet(ir, index, factsInCopy)) {
+					assumes = true;
+					text ||= takesText(ir, index, factsInCopy);
+				} else {
 					fits = isQuietForNumbers(op, a);
 					// Two unknown values that are added or compared are as likely strings.
 					const isNumeric = (value: number) =>
@@ -1111,10 +1220,14 @@ function chooseLoops(
 			if (!fits) break;
 		}
 		if (!fits || accessed === 0 || numbers.size > MAX_NUMBERS) continue;
+		if (unitReads.size > 0 && text) continue;
+		// No value is both, so the guard would never lead to the copy.
+		if ([...numbers].some((value) => receivers.has(value))) continue;
+		if (accessed === unitReads.size && size > OPERATIONS_PER_UNIT * accessed) continue;
 		// A program that asks what a value is expects something else as well.
 		if ([...taken].some((value) => askedAbout.has(value))) continue;
 		// What an Array or a typed array has under a name is hardly ever a field of its shape.
-		if ([...fields.keys()].some((read) => receivers.has(ir.a[read]!))) continue;
+		if ([...fields.keys()].some((read) => receivers.has(firstOf(ir.a[read]!)))) continue;
 		// A test and what it found per receiver and Number, a comparison per limit, and per
 		// field what its site remembers, a test of that, and at most a test of the shape.
 		const guards =
@@ -1123,7 +1236,7 @@ function chooseLoops(
 			2 * accesses.size +
 			4 * fields.size +
 			2 * callees.length +
-			3 * cells.size +
+			3 * new Set(cells.values()).size +
 			taken.size +
 			repeated.size +
 			2 +
@@ -1160,6 +1273,7 @@ function chooseLoops(
 			callees,
 			cells,
 			accessors,
+			unitReads,
 			lasting: new Set(lasting),
 		});
 	}
@@ -1276,7 +1390,7 @@ class Copies {
 	 * the loop as it was gets over that sooner. A callback isn't called for a missing one.
 	 */
 	#asks({ kind, lengths, stores, guessed, asked, skips }: Receiver): number {
-		if (kind === DATA_VIEW) return 0;
+		if (hasMethods(kind)) return 0;
 		if (kind !== ARRAY_VIEW) return lengths.length > 0 ? ViewTest.length : 0;
 		if (stores) return ViewTest.stores;
 		return this.#ir.fixedBuiltins && asked && !guessed && !skips ? ViewTest.holes : 0;
@@ -1289,7 +1403,8 @@ class Copies {
 
 	#copy(number: number, version: Version) {
 		const { header, blocks, receivers, accesses, numbers, cursor } = version;
-		const { taken, fields, methods, callees, cells, accessors, lasting } = version;
+		const { taken, fields, methods, callees, cells, accessors, unitReads, lasting } =
+			version;
 		const ir = this.#ir;
 		const graph = this.#graph;
 		const copyOf = this.#copyOf;
@@ -1300,18 +1415,23 @@ class Copies {
 		const copied = new Map<number, number>();
 		for (const block of blocks) copied.set(block, this.#block());
 
-		// What the guard reads of module variables. One that has no value yet gives `undefined`
+		// What the guard reads once. A module variable that has no value yet gives `undefined`
 		// there, where the read in the loop throws.
 		const cellReads = new Map<number, number>();
-		for (const cell of cells) {
-			const from = ir.c[cell]!;
+		for (const [cell, first] of cells) {
+			if (first !== cell) {
+				cellReads.set(cell, cellReads.get(first)!);
+				continue;
+			}
+			const [op, from] = [ir.op[cell]!, ir.c[cell]!];
+			const mayThrow = op === Op.ModuleRead && from >= 0;
 			cellReads.set(
 				cell,
 				this.#add(
-					Op.ModuleRead,
+					op,
 					ir.a[cell]!,
 					ir.b[cell]!,
-					from < 0 ? from : ~from,
+					mayThrow ? ~from : from,
 					ir.position[cell]!,
 				),
 			);
@@ -1325,6 +1445,7 @@ class Copies {
 		const presents = new Map<Receiver, number>();
 		const found = new Map<Receiver, Array<number>>();
 		const byValue = new Map<number, Receiver>();
+		const receiverOf = (read: number) => byValue.get(cells.get(read) ?? read);
 		for (const receiver of receivers) {
 			const { value, kind } = receiver;
 			byValue.set(value, receiver);
@@ -1342,19 +1463,36 @@ class Copies {
 		// What stands for a value in the copy once the guard found it to be a Number: its
 		// conversion, which does nothing to a Number and is one for the types.
 		const converted = new Map<number, number>();
-		// A limit is most likely an integer, and comparing it as one every turn costs less.
-		const bounds = new Set(Array.from(accesses.values(), ({ limit }) => limit));
-		for (const value of numbers) {
-			const op = bounds.has(value) ? Op.GuessNumber : Op.ToNumber;
-			converted.set(value, this.#add(op, early(value), 0, 0, position));
-		}
-		const fromBefore = (value: number) => converted.get(value) ?? early(value);
+		// What a key counts from is an integer, or the key names no element. Knowing that keeps the
+		// counter one, so no turn converts it.
+		const integers = new Set<number>();
+		const addInteger = (read: number) => {
+			const value = cells.get(read) ?? read;
+			if (integers.has(value)) return;
+			integers.add(value);
+			const phi = value - ir.blockStart[header]!;
+			if (ir.op[value] === Op.Add || ir.op[value] === Op.Sub) {
+				addInteger(ir.a[value]!);
+				addInteger(ir.b[value]!);
+			} else if (ir.op[value] === Op.Phi && phi >= 0 && phi < ir.c[last]!)
+				addInteger(ir.operands[ir.b[last]! + phi]!);
+		};
+		for (const { key } of accesses.values()) addInteger(key);
+		for (const value of numbers)
+			converted.set(
+				value,
+				integers.has(value)
+					? this.#add(Op.Int32Of, early(value), 1, 0, position)
+					: this.#add(Op.ToNumber, early(value), 0, 0, position),
+			);
+		const fromBefore = (value: number) =>
+			converted.get(cells.get(value) ?? value) ?? early(value);
 		// Per receiver and limit that isn't its own length: the limit as the guard reads it.
 		const limits = new Map<Receiver, Set<number>>();
 		for (const { receiver, limit } of accesses.values()) {
 			if (limit < 0) continue;
 			// A length that the loop reads is what the guard found for its receiver.
-			const read = isLengthRead(ir, limit) ? byValue.get(ir.a[limit]!) : undefined;
+			const read = isLengthRead(ir, limit) ? receiverOf(ir.a[limit]!) : undefined;
 			const inLoop = read?.lengths.includes(limit) === true;
 			if (inLoop && read === receiver) continue;
 			const value = inLoop ? lengths.get(read)! : fromBefore(limit);
@@ -1370,6 +1508,7 @@ class Copies {
 				index < ir.blockStart[block + 1]!;
 				index++
 			) {
+				if (unitReads.has(index)) continue;
 				owner[index] = number;
 				copyOf[index] =
 					cellReads.get(index) ??
@@ -1497,7 +1636,7 @@ class Copies {
 				// The step, the test for the end and the branch on it are in place.
 				if (cursor !== undefined && index >= cursor.step && index <= cursor.step + 2)
 					continue;
-				if (cellReads.has(index)) continue;
+				if (cellReads.has(index) || unitReads.has(index)) continue;
 				const copy = copyOf[index]!;
 				const op = ir.op[index]!;
 				const access = accesses.get(index);
@@ -1523,11 +1662,11 @@ class Copies {
 				if (accessors.has(index)) {
 					graph.op[copy] = Op.AccessorRead;
 					graph.a[copy] = early(ir.a[index]!);
-					graph.c[copy] = bases.get(byValue.get(ir.a[index]!)!)!;
+					graph.c[copy] = bases.get(receiverOf(ir.a[index]!)!)!;
 					continue;
 				}
 				if (op === Op.CallMethod && accessors.has(ir.a[index]!)) {
-					const receiver = byValue.get(ir.a[ir.a[index]!]!)!;
+					const receiver = receiverOf(ir.a[ir.a[index]!]!)!;
 					const operands = [early(receiver.value)];
 					for (let entry = 1; entry < ir.c[index]!; entry++)
 						operands.push(inCopy(ir.operands[ir.b[index]! + entry]!));
@@ -1538,10 +1677,10 @@ class Copies {
 					graph.c[copy] = operands.length;
 					continue;
 				}
-				if (byValue.get(ir.a[index]!)?.lengths.includes(index)) {
+				if (receiverOf(ir.a[index]!)?.lengths.includes(index)) {
 					graph.op[copy] = Op.LengthRead;
 					graph.a[copy] = early(ir.a[index]!);
-					graph.c[copy] = lengths.get(byValue.get(ir.a[index]!)!)!;
+					graph.c[copy] = lengths.get(receiverOf(ir.a[index]!)!)!;
 					continue;
 				}
 				const method = inherited.get(index);
@@ -1591,8 +1730,11 @@ class Copies {
 				else if (op === Op.Branch) {
 					graph.b[copy] = target(ir.b[index]!);
 					graph.c[copy] = target(ir.c[index]!);
-				} else if (op === Op.Check && cellReads.has(index - 1)) {
-					// What could throw is before the loop now.
+				} else if (
+					op === Op.Check &&
+					(cellReads.has(index - 1) || unitReads.has(index - 1))
+				) {
+					// What could throw is before the loop now, or left out.
 					graph.op[copy] = Op.Jump;
 					graph.a[copy] = target(ir.b[index]!);
 					graph.b[copy] = this.#list([]);
@@ -1621,10 +1763,15 @@ class Copies {
 		for (const slot of new Set(slots.values())) test(slot);
 		if (cells.size > 0) {
 			const missing = this.#add(Op.Undefined, 0, 0, 0, position);
-			body.push(...cellReads.values(), missing);
+			body.push(...new Set(cellReads.values()), missing);
 			// The test of a receiver finds that it is an object.
 			for (const [cell, value] of cellReads)
-				if (!isFilledCell(ir.c[cell]!) && !byValue.has(cell))
+				if (
+					cells.get(cell) === cell &&
+					ir.op[cell] === Op.ModuleRead &&
+					!isFilledCell(ir.c[cell]!) &&
+					!byValue.has(cell)
+				)
 					test(this.#add(Op.StrictNe, value, missing, 0, position));
 		}
 		for (const [method, home] of inherited.values()) {
@@ -1647,10 +1794,21 @@ class Copies {
 			test(this.#add(Op.IsView, early(value), kind, this.#asks(receiver), position));
 			body.push(...found.get(receiver)!);
 		}
-		for (const [value, number] of converted) {
-			test(this.#add(Op.TypeofIs, early(value), TYPEOF_NUMBER, 0, position));
-			body.push(number);
-		}
+		for (const [value, number] of converted)
+			if (integers.has(value)) {
+				const none = this.#add(
+					Op.Number,
+					graph.constants.push(NO_INT32) - 1,
+					0,
+					0,
+					position,
+				);
+				body.push(number, none);
+				test(this.#add(Op.StrictNe, number, none, 0, position));
+			} else {
+				test(this.#add(Op.TypeofIs, early(value), TYPEOF_NUMBER, 0, position));
+				body.push(number);
+			}
 		// Only a Number compares without running code, whatever version this is.
 		const tested = new Set<number>([...lengths.values(), ...converted.values()]);
 		for (const [receiver, values] of limits)

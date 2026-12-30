@@ -13,7 +13,7 @@ import {
 	SMALL_CELL_LIMIT,
 } from "./abi.ts";
 import { BUILTINS } from "./builtins.ts";
-import { FieldAccess, FieldsTest, Op } from "./ir.ts";
+import { FieldAccess, FieldsTest, Op, STRING_VIEW } from "./ir.ts";
 import type { FamilyIr, LiteralProperty } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
 
@@ -273,7 +273,7 @@ export function layoutSites(
 			siteCount++;
 		} else if (
 			op === Op.GetElement ||
-			op === Op.ViewRead ||
+			(op === Op.ViewRead && ir.a[index] !== STRING_VIEW) ||
 			op === Op.UnitElement ||
 			(op === Op.Runtime &&
 				(ir.a[index] === INSTANCE_OF || ir.a[index] === NEW_RECEIVER)) ||

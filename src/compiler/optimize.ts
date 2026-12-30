@@ -58,6 +58,9 @@ export interface OptimizeOptions {
 	readonly readsOf?: (family: string) => ReadonlySet<string>;
 }
 
+const TO_NUMERIC = runtime("toNumeric");
+const NUMERIC_UPDATE = runtime("numericUpdate");
+
 const NO_PHIS: ReadonlyArray<number> = [];
 
 const TOP = 0;
@@ -86,6 +89,20 @@ export function optimize(ir: FamilyIr, given: OptimizeOptions = {}): FamilyIr {
 	analysis = countEnumerations(analysis, options);
 	analysis.handOver();
 	return analysis.ir;
+}
+
+/**
+ * Folds and simplifies one family that has conversions of what could be anything, for a pass
+ * that made some of those values Numbers.
+ */
+export function simplifyConversions(ir: FamilyIr, revisits: OptionalRevisits): FamilyIr {
+	const converts = (op: number, index: number) =>
+		op === Op.Runtime && (ir.a[index] === TO_NUMERIC || ir.a[index] === NUMERIC_UPDATE);
+	if (!ir.op.some(converts)) return ir;
+	const analysis = FamilyAnalysis.begin(ir, "optimize", revisits);
+	const next = analysis.replace(propagateConstants(analysis, { revisits }));
+	next.handOver();
+	return next.ir;
 }
 
 /**

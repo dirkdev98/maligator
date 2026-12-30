@@ -46,6 +46,12 @@ const overBytes = (body: string) => `export function use(view, given) {
 	return sum + given
 }`;
 
+const overUnits = (body: string) => `export function use(text, given) {
+	let sum = 0
+	for (let i = 0; i < text.length; i++) { ${body} }
+	return sum
+}`;
+
 const filled = (body: string, before = "") => `export function use(n, given) {
 	const a = new Float64Array(n)
 	${before}
@@ -232,6 +238,19 @@ export function use(a) {
 	],
 	["reads the bytes of a `DataView`", overBytes("sum += view.getUint16(i * 2, true)")],
 	["writes them", overBytes("view.setInt8(i, view.getInt8(i) + 1)")],
+	["reads a string by `charCodeAt`", overUnits("sum += text.charCodeAt(i)")],
+	[
+		"compares that string with another",
+		overUnits("if (text === given) sum += text.charCodeAt(i)"),
+	],
+	[
+		"goes over what the function was called on",
+		`export function use(given) {
+	let found = 0
+	for (let i = 0; i < this.length; i++) if (this[i] === given) found++
+	return found
+}`,
+	],
 ])("a loop that only %s gets a fast version", (_, source) => {
 	expect(versions(source)).toBe(1);
 });
@@ -339,6 +358,23 @@ export function use(rules, seen) {
 	],
 	["calls one on another object", overBytes("sum += view.getInt8.call(given, i)")],
 	["orders bytes by what may be no boolean", overBytes("sum += view.getInt16(i, given)")],
+	[
+		"adds to a string while it reads one, which may keep its units elsewhere after",
+		`export function use(text) {
+	let more = ""
+	for (let i = 0; i < text.length; i++) more += text.charCodeAt(i)
+	return more
+}`,
+	],
+	[
+		"wants one value to be a string and a Number",
+		overUnits("sum += +text + text.charCodeAt(i)"),
+	],
+	[
+		"keeps a `charCodeAt`",
+		overUnits("sum += text.charCodeAt(i); given = text.charCodeAt"),
+	],
+	["calls one on something else", overUnits("sum += text.charCodeAt.call(given, i)")],
 ])("a loop that %s runs as it is", (_, source) => {
 	expect(versions(source)).toBe(0);
 });
@@ -587,6 +623,29 @@ test("no Array with holes runs a fast version where a program can give prototype
 test("the guard asks once whether a value from before the loop is a Number", () => {
 	const { ir } = planUse({ "main.js": filled("a[i] = given & i ^ given") });
 	expect(count(ir, Op.TypeofIs)).toBe(1);
+});
+
+test("the guard asks once about an object, however often the loop reads the variable of it", () => {
+	const { ir } = planUse({
+		"main.js": `export function use() {
+	let sum = 0
+	for (let i = 0; i < this.length; i++) sum += this[i] * this[i]
+	return sum
+}`,
+	});
+	expect(count(ir, Op.IsView)).toBe(1);
+});
+
+test("the guard finds an integer where a key counts from what the function is given", () => {
+	const source = (key: string) => `export function use(a, from, by) {
+	let sum = 0
+	for (let i = from; i < a.length; i++) sum += a[${key}]
+	return sum
+}`;
+	const integers = (key: string) =>
+		count(planUse({ "main.js": source(key) }).ir, Op.Int32Of);
+	expect(integers("i")).toBe(1);
+	expect(integers("i + by")).toBe(2);
 });
 
 test("a loop that assumed too much runs as it is, next to one that assumed nothing", () => {

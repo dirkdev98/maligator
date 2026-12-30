@@ -226,6 +226,7 @@ import {
 	callsMethod,
 	DATA_VIEW,
 	ViewTest,
+	STRING_VIEW,
 } from "./ir.ts";
 import type {
 	ArgumentsObject,
@@ -299,10 +300,13 @@ import {
 	accessedObject,
 	expectedElement,
 	expectedRange,
+	mayReadPastEnd,
 	expectedStore,
 	expectedView,
 	expectsByPlace,
 	likelyView,
+	callsCharCodeAt,
+	callsForUnit,
 	dataViewMethod,
 	passedTo,
 	readsAccessor,
@@ -400,6 +404,7 @@ const USUAL_RECEIVERS: ReadonlyMap<string, "function" | "regexp"> = new Map([
 const LOAD_PRIVATE = runtime("loadPrivate");
 const REQUIRE_PRIVATE = runtime("requirePrivate");
 const STORE_PRIVATE = runtime("storePrivate");
+const CHAR_CODE_AT = STRING_BUILTINS.get("charCodeAt")!;
 /** The accesses of a private name that compare the object's shape in line when they get a guard. */
 const PRIVATE_ACCESSES = new Uint8Array(RUNTIME.length);
 for (const code of [runtime("hasPrivate"), LOAD_PRIVATE, REQUIRE_PRIVATE, STORE_PRIVATE])
@@ -711,20 +716,14 @@ function knownMethods(ir: FamilyIr, uses: UseIndex) {
 	return methods;
 }
 
-/** The same as `callsMethod` for a call of `charCodeAt`, which has an operation of its own. */
-function callsForUnit(ir: FamilyIr, use: number, read: number): boolean {
-	const operands = ir.operands.subarray(ir.b[use], ir.b[use]! + ir.c[use]!);
+/**
+ * Whether an operation is a test that only the guard before a fast loop does. What it finds is
+ * of no use without guesses, so code without them takes the loop as it was.
+ */
+function asksForGuard(ir: FamilyIr, test: number): boolean {
+	const op = ir.op[test];
 	return (
-		callsCharCodeAt(ir, use) &&
-		operands[0] === read &&
-		operands[1] === ir.a[read] &&
-		operands[2] !== read
-	);
-}
-
-function callsCharCodeAt(ir: FamilyIr, index: number): boolean {
-	return (
-		ir.op[index] === Op.Runtime && RUNTIME[ir.a[index]!]!.name === "stringCharCodeAtCall"
+		op === Op.IsView || op === Op.IsCursor || op === Op.FieldSlot || op === Op.SiteMethod
 	);
 }
 
@@ -1491,6 +1490,7 @@ function callClassAt(
 		case Op.ViewRead:
 		case Op.ViewWrite:
 		case Op.PresentRead:
+			if (!guesses && op === Op.ViewRead && a === STRING_VIEW) return call;
 			return guesses
 				? miss
 				: elementCall(kindsOf(ir.operands[b]!), kindsOf(ir.operands[b + 1]!));
@@ -1789,6 +1789,9 @@ function planFunction(
 		else if (op === Op.CallValue) vectorBytes = Math.max(vectorBytes, ir.c[index]! * 8);
 		else if (op === Op.AccessorCall)
 			vectorBytes = Math.max(vectorBytes, (passedTo(ir, index) - 1) * 8);
+		// The key, for a `charCodeAt` that the runtime answers.
+		else if (op === Op.ViewRead && ir.a[index] === STRING_VIEW)
+			vectorBytes = Math.max(vectorBytes, 8);
 		else if (op === Op.CallMethod)
 			// One that forwards the incoming arguments passes the object's callee behind them.
 			vectorBytes = Math.max(
@@ -3686,6 +3689,25 @@ function encode<Relocation>(
 					asm.branchBit(LOADED, 31, true, no);
 					return;
 				}
+				if (b === STRING_VIEW) {
+					requireString(a, from, no);
+					asm.payload(CELL, from);
+					const loadFlags = () => {
+						asm.load64(TAG, CELL, STRING_FLAGS_OFFSET);
+						asm.shiftRight64(TAG, TAG, STRING_STORAGE_SHIFT);
+					};
+					loadFlags();
+					const flat = asm.label();
+					asm.branchTest32(TAG, STRING_INDIRECT_STORAGE, false, asm.near(flat));
+					asm.branchTest32(TAG, STRING_ROPE_STORAGE, true, no);
+					// A slice doesn't know when the string that it is of gets other units.
+					asm.load64(CELL, CELL, STRING_PARENT_OFFSET);
+					loadFlags();
+					asm.bind(flat);
+					const latin1 = 1 << (STRING_LATIN1_BIT - STRING_STORAGE_SHIFT);
+					asm.branchTest32(TAG, latin1, false, no);
+					return;
+				}
 				if (b === ARRAY_VIEW) {
 					// An Array that left its dense store counts none, and one that never made
 					// it or has room past the last element counts fewer than its length.
@@ -4351,6 +4373,7 @@ function encode<Relocation>(
 			asm.truncateToInt32(to, from);
 			asm.int32ToDouble(D3, to);
 			asm.branchDouble({ relation: "eq", negated: true }, D3, from, other);
+			if (ir.b[index] === 1) asm.branchZero32(to, true, other);
 		};
 		if (current.rep[a] === INT32) asm.move32(to, readInt(a, T0));
 		else if (current.rep[a] === DOUBLE) narrow(readDouble(a, D0));
@@ -5819,6 +5842,13 @@ function encode<Relocation>(
 		}
 	};
 
+	/** The blocks that `version` goes on to from the end of `block`. */
+	const waysFrom = (version: Plan, block: number): Iterable<number> => {
+		const last = ir.blockStart[block + 1]! - 1;
+		return !version.guesses && ir.op[last] === Op.Branch && asksForGuard(ir, ir.a[last]!)
+			? [ir.c[last]!]
+			: successors(ir, block);
+	};
 	/**
 	 * The blocks that `version` has code of its own for: those an exit to it lands in, and
 	 * every block they reach before one where it can rejoin the first version.
@@ -5834,7 +5864,7 @@ function encode<Relocation>(
 			stack.push(block);
 		}
 		while (stack.length > 0) {
-			for (const next of successors(ir, stack.pop()!)) {
+			for (const next of waysFrom(version, stack.pop()!)) {
 				if (region[next] === 1 || version.apart![next] === 0 || isSkipped(version, next))
 					continue;
 				region[next] = 1;
@@ -5852,7 +5882,7 @@ function encode<Relocation>(
 		const joined = new Map<number, Array<{ from: Place; to: Place }>>();
 		for (let block = 0; block < ir.blocks; block++)
 			if (region[block] === 1)
-				for (const next of successors(ir, block))
+				for (const next of waysFrom(version, block))
 					if (region[next] === 0 && !isSkipped(version, next)) joined.set(next, []);
 		for (let value = 0; value < ir.length; value++) {
 			// What nothing reads has no place in any version.
@@ -7247,6 +7277,12 @@ function encode<Relocation>(
 			if (writes) emitElementWrite(index, true, view, key, value);
 			else if (ir.op[index] === Op.PresentRead)
 				emitPresentElement(index, view, key, ir.a[index]!);
+			else if (kind === STRING_VIEW)
+				emitCodeUnit(index, view, key, () => {
+					callStringMethod(CHAR_CODE_AT, start, 2);
+					checkException();
+					resultBoxed(index, RET);
+				});
 			else emitElementRead(index, view, key);
 			return;
 		}
@@ -7262,6 +7298,17 @@ function encode<Relocation>(
 		const at = elementIndex(key, miss, length < 0);
 		const leave = () => {
 			asm.bind(miss);
+			if (kind === STRING_VIEW) {
+				if (at.boxed) {
+					callStringMethod(CHAR_CODE_AT, start, 2);
+					checkException();
+				} else asm.constant64(RET, Value.nan);
+				if (mayReadPastEnd(ir, index)) {
+					resultBoxed(index, RET);
+					asm.jump(done);
+				} else exitTo(generic, index, RET);
+				return;
+			}
 			boxedKey(at);
 			const firstArg: FirstArgument = (to) => readInto(to, view);
 			if (writes) {
@@ -7339,9 +7386,26 @@ function encode<Relocation>(
 		}
 		const from = readBoxed(base, ELEMENTS);
 		if (writes) storeElementOf(kind, value, at.reg, miss, from);
-		else loadElementOf(index, kind, at.reg, from);
+		else
+			loadElementOf(
+				index,
+				kind === STRING_VIEW ? TypedArrayKind.uint8 : kind,
+				at.reg,
+				from,
+			);
 		asm.bind(done);
 		later(leave);
+	};
+	/**
+	 * RET = what the method of strings at `builtin` in `BUILTINS` gives, for a string and its
+	 * arguments from `start` on.
+	 */
+	const callStringMethod = (builtin: number, start: number, count: number) => {
+		storeArguments(start + 1, count - 1);
+		readInto(ARG2, ir.operands[start]!);
+		asm.frameAddress(ARG3, vectorBase);
+		asm.constant32(ARG4, count - 1);
+		callHelper(HELPERS.builtin, (to) => asm.constant32(to, builtin));
 	};
 	/**
 	 * A `DataView` accessor on an attached, writable buffer of one size that no other thread
@@ -8153,7 +8217,7 @@ function encode<Relocation>(
 			const twoByte = asm.label();
 			asm.lowBits32(ROW, ROW, 3);
 			asm.embeddedOrPointer(
-				WORD,
+				T1,
 				ARG3,
 				STRING_UNITS_OFFSET,
 				ROW,
@@ -8161,10 +8225,10 @@ function encode<Relocation>(
 				LOADED,
 			);
 			asm.branchBit(CELL, STRING_LATIN1_BIT, false, asm.near(twoByte));
-			asm.loadInteger("u8", RET, WORD, at);
+			asm.loadInteger("u8", RET, T1, at);
 			asm.jump(loaded);
 			asm.bind(twoByte);
-			asm.loadInteger("u16", RET, WORD, at);
+			asm.loadInteger("u16", RET, T1, at);
 		};
 		loadStorage();
 		asm.branchTest32(ROW, STRING_INDIRECT_STORAGE, true, indirect);
@@ -8185,6 +8249,21 @@ function encode<Relocation>(
 			else asm.move64(ARG2, key);
 			callHelper(HELPERS.codeUnit, (to) => readInto(to, a));
 			asm.jump(loaded);
+		});
+	};
+
+	/** The unit of `text` at `key`, where `other` answers for what has none there. */
+	const emitCodeUnit = (index: number, text: number, key: number, other: () => void) => {
+		const slow = asm.label();
+		const done = asm.label();
+		loadCodeUnit(text, key, slow);
+		asm.boxInt32(RET, RET);
+		resultBoxed(index, RET);
+		asm.bind(done);
+		later(() => {
+			asm.bind(slow);
+			other();
+			asm.jump(done);
 		});
 	};
 
@@ -8932,17 +9011,9 @@ function encode<Relocation>(
 			case Op.Runtime: {
 				const name = RUNTIME[a]!.name;
 				if (callsCharCodeAt(ir, index) && stringReads.has(ir.operands[b]!)) {
-					const slow = asm.label();
-					const done = asm.label();
-					loadCodeUnit(ir.operands[b + 1]!, ir.operands[b + 2]!, slow);
-					asm.boxInt32(RET, RET);
-					resultBoxed(index, RET);
-					asm.bind(done);
-					later(() => {
-						asm.bind(slow);
-						callRuntime(index, a, b, c);
-						asm.jump(done);
-					});
+					emitCodeUnit(index, ir.operands[b + 1]!, ir.operands[b + 2]!, () =>
+						callRuntime(index, a, b, c),
+					);
 					return;
 				}
 				const stores = instances.get(index);
@@ -9425,6 +9496,40 @@ function encode<Relocation>(
 					commitGeneral(index, WORD);
 					return;
 				}
+				if (b === STRING_VIEW) {
+					const slice = asm.label();
+					const known = asm.label();
+					const loadUnits = () => {
+						asm.lowBits32(ROW, ROW, 3);
+						asm.embeddedOrPointer(
+							WORD,
+							CELL,
+							STRING_UNITS_OFFSET,
+							ROW,
+							STRING_INLINE_STORAGE,
+							LOADED,
+						);
+					};
+					const loadStorage = () => {
+						asm.load64(ROW, CELL, STRING_FLAGS_OFFSET);
+						asm.shiftRight64(ROW, ROW, STRING_STORAGE_SHIFT);
+					};
+					loadStorage();
+					asm.branchTest32(ROW, STRING_INDIRECT_STORAGE, true, slice);
+					loadUnits();
+					asm.bind(known);
+					commitGeneral(index, WORD);
+					later(() => {
+						asm.bind(slice);
+						asm.load32(T1, CELL, STRING_SLICE_START_OFFSET);
+						asm.load64(CELL, CELL, STRING_PARENT_OFFSET);
+						loadStorage();
+						loadUnits();
+						asm.add64Index(WORD, WORD, T1);
+						asm.jump(known);
+					});
+					return;
+				}
 				asm.load64(
 					WORD,
 					CELL,
@@ -9575,7 +9680,9 @@ function encode<Relocation>(
 						? ARRAY_DENSE_COUNT_OFFSET
 						: b === DATA_VIEW
 							? DATA_VIEW_LENGTH_OFFSET
-							: TYPED_ARRAY_LENGTH_OFFSET,
+							: b === STRING_VIEW
+								? STRING_LENGTH_OFFSET
+								: TYPED_ARRAY_LENGTH_OFFSET,
 				);
 				if ((c & ViewTest.holes) !== 0) {
 					const whole = asm.label();
@@ -10013,11 +10120,7 @@ function encode<Relocation>(
 					const builtin = stringReads.get(a);
 					if (builtin !== undefined && mayBeString(receiver)) {
 						const callString = () => {
-							storeArguments(b + 1, count - 1);
-							readInto(ARG2, receiver);
-							asm.frameAddress(ARG3, vectorBase);
-							asm.constant32(ARG4, count - 1);
-							callHelper(HELPERS.builtin, (to) => asm.constant32(to, builtin));
+							callStringMethod(builtin, b, count);
 							helperResult();
 						};
 						if (boxedKindsHere(receiver) === Type.string) {
@@ -10191,6 +10294,11 @@ function encode<Relocation>(
 				if (decided === index) {
 					// Another version of the body may decide it here.
 					decided = -1;
+					return;
+				}
+				if (!current.guesses && asksForGuard(ir, a)) {
+					passOn(stillOpen(), block, c);
+					goTo(c);
 					return;
 				}
 				const targets = branchTargets(index);

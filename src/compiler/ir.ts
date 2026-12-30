@@ -272,8 +272,9 @@ export const Op = {
 	 */
 	BuiltinCall: 89,
 	/**
-	 * a: operand. The int32 that the operand is strictly equal to, or `NO_INT32`. Nothing
-	 * is converted, so a string of digits has none.
+	 * a: operand, b: 1 if the result stands for the operand, so that -0 has none. The int32 that
+	 * the operand is strictly equal to, or `NO_INT32`. Nothing is converted, so a string of
+	 * digits has none.
 	 */
 	Int32Of: 90,
 	/**
@@ -283,12 +284,14 @@ export const Op = {
 	 */
 	PresentElement: 91,
 	/**
-	 * a: operand, b: a `TypedArrayKind`, `ARRAY_VIEW` or `DATA_VIEW`, c: bits of `ViewTest`.
+	 * a: operand, b: a `TypedArrayKind`, `ARRAY_VIEW`, `DATA_VIEW` or `STRING_VIEW`, c: bits of
+	 * `ViewTest`.
 	 * Whether the operand is a typed array of that kind whose bytes compiled code may access,
 	 * over a buffer that has its memory, or an Array whose dense store has a place for every
 	 * index below its length, each with an element unless `ViewTest.holes` allows for holes,
-	 * or a `DataView` over writable memory that has every member from its prototype. Each with
-	 * fewer than 2^31 elements or bytes. Runs no code.
+	 * or a `DataView` over writable memory that has every member from its prototype, or a string
+	 * in one piece with a byte for each unit. Each with fewer than 2^31 elements, bytes or
+	 * units. Runs no code.
 	 */
 	IsView: 92,
 	/**
@@ -296,7 +299,8 @@ export const Op = {
 	 * c: `ViewTest.holes` if it asked that. The address of its first element, which is no
 	 * value of the language. It holds until code of the program or a built-in function runs:
 	 * only those detach a buffer, move its bytes, give an Array another store or another
-	 * prototype, and the collector moves nothing.
+	 * prototype, and the collector moves nothing. For a string it also ends where an operation
+	 * takes the text of any string: some read it as UTF-16, which replaces its units.
 	 *
 	 * With `ViewTest.asks` for c no `IsView` came before: code that guesses asks here, and
 	 * another object has no element there, as its `ViewLength` says. The other version asks
@@ -325,6 +329,10 @@ export const Op = {
 	 * Past the length of a base with `ViewTest.asks`, code that guesses looks for the elements
 	 * of an Array or another typed array first when only the place told what to expect. So
 	 * the element needn't be one of that kind then.
+	 *
+	 * With `STRING_VIEW` for a it is `string.charCodeAt(key)` for a key that is a Number, which
+	 * only a string gets here for, so it gives a Number in every version. Code that guesses reads
+	 * the unit at the base, and goes on with NaN after a key past the end.
 	 */
 	ViewRead: 95,
 	/**
@@ -510,6 +518,13 @@ export const CalleeTest = {
 export const ARRAY_VIEW = -1;
 /** The same for the bytes of a `DataView`. */
 export const DATA_VIEW = -2;
+/** The same for the units of a string. */
+export const STRING_VIEW = -3;
+
+/** Whether compiled code reads views of `kind` by the methods of their prototype. */
+export function hasMethods(kind: number): boolean {
+	return kind === DATA_VIEW || kind === STRING_VIEW;
+}
 
 /** What an `IsView` asks besides the kind. */
 export const ViewTest = {
