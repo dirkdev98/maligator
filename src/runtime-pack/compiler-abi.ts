@@ -243,6 +243,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	FRAME_ALIAS_RECORD_SIZE: "sizeof(MalPocAliasFrameRecord)",
 	NAME_SIZE: "sizeof(MalPocName)",
 	LITERAL_HEADER_SIZE: "sizeof(MalPocLiteral)",
+	COPY_STATE_SIZE: "sizeof(MalPocCopyState)",
 	LITERAL_STATE_SIZE: "sizeof(MalPocLiteralState)",
 	LITERAL_ENTRY_SIZE: "sizeof(MalPocLiteralEntry)",
 	CLOSURE_STATE_SIZE: "sizeof(MalPocClosureState)",

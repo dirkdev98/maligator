@@ -6,6 +6,7 @@ import {
 	emitObjectClone,
 	emitObjectDefinition,
 	emitObjectLiteral,
+	isArrayIndex,
 	OBJECT_HOME,
 } from "../object-emission.ts";
 import { emitRuntime } from "../ssa.ts";
@@ -81,6 +82,8 @@ export class ObjectLiteral {
 	readonly #properties: Array<LiteralProperty> = [];
 	readonly #values: Array<number> = [];
 	readonly #reserve: number;
+	/** The names that the literal defines right after the spread it starts with. */
+	readonly #following = new Set<string>();
 	readonly #prefixEnd: number;
 	/** Whether its fields go into the object of a literal around it, which only spreads it. */
 	readonly isSpread: boolean;
@@ -111,6 +114,7 @@ export class ObjectLiteral {
 		let needsHome = false;
 		let prefixEnd = end;
 		let reserve = 0;
+		let follows = false;
 		for (let field = start + 1; field < end;) {
 			reader.seek(field);
 			const last = field + reader.operand;
@@ -135,6 +139,11 @@ export class ObjectLiteral {
 				reader.op === HirOp.ObjectName ? reader.name(reader.operand) : undefined;
 			const known = name !== undefined && name.isWellFormed();
 			if (!known) dynamic = true;
+			if (kind === FieldKind.spread) follows = field === start + 1;
+			else if (!known || (kind !== FieldKind.data && kind !== FieldKind.method))
+				follows = false;
+			// An object lists its indices first, whenever it gets them.
+			else if (follows && !isArrayIndex(name)) this.#following.add(name);
 			if (!known || kind !== FieldKind.data) prefixEnd = Math.min(prefixEnd, field);
 			field = last + 1;
 		}
@@ -204,7 +213,14 @@ export class ObjectLiteral {
 			if (this.#copiesNothing) return;
 			if (object === undefined)
 				this.#create(
-					emitObjectClone(builder, value, this.#reserve, position, this.#position),
+					emitObjectClone(
+						builder,
+						value,
+						this.#reserve,
+						this.#following,
+						position,
+						this.#position,
+					),
 				);
 			else emitRuntime(builder, "objectSpread", position, [object, value]);
 			return;

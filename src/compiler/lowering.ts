@@ -258,7 +258,14 @@ import type { AllocationMode, RegisterFile } from "./regalloc.ts";
 import { RUNTIME, runtime } from "./runtime-operations.ts";
 import type { Allocator } from "./scratch.ts";
 import { emitDispatch, SHARED_BODIES } from "./shared-code.ts";
-import { definesConstantName, layoutSites, lengthRead } from "./sites.ts";
+import {
+	COPY_NAMES,
+	definesConstantName,
+	isObjectCopy,
+	layoutSites,
+	lengthRead,
+	takesText,
+} from "./sites.ts";
 import type { MachineFunction, Target } from "./target.ts";
 import {
 	certainInt32,
@@ -679,8 +686,8 @@ function onlyComparesUnit(
 		.every((use) => ir.op[use] === Op.UnitEq || ir.op[use] === Op.UnitNe);
 }
 
-/** Whether the only use of a string is to name module cells that get assigned. */
-function onlyNamesCells(
+/** Whether a string only names something, such as the module cells that get assigned. */
+function isOnlyText(
 	ir: FamilyIr,
 	index: number,
 	{ userStart, users }: UseIndex,
@@ -689,9 +696,7 @@ function onlyNamesCells(
 	const end = userStart[index + 1]!;
 	if (ir.op[index] !== Op.String || use === end) return false;
 	while (use < end) {
-		const user = users[use++]!;
-		if (ir.op[user] !== Op.ModuleAssign || ir.operands[ir.b[user]! + 2] === index)
-			return false;
+		if (!takesText(ir, users[use++]!, index)) return false;
 	}
 	return true;
 }
@@ -759,7 +764,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			op === Op.Destructure
 				? RegClass.none
 				: RegClass.general;
-		if (onlyNamesCells(ir, index, analysis.uses)) {
+		if (isOnlyText(ir, index, analysis.uses)) {
 			cellNames.add(index);
 			located[index] = RegClass.none;
 		}
@@ -8480,6 +8485,19 @@ function encode<Relocation>(
 				}
 				if (name === "instanceOf") {
 					emitInstanceOf(index, ir.operands[b]!, ir.operands[b + 1]!);
+					return;
+				}
+				if (isObjectCopy(ir, index)) {
+					for (let at = COPY_NAMES + 1; at < c; at += 2)
+						asm.storeFrame(
+							readBoxed(ir.operands[b + at]!, T0),
+							vectorWord((at - COPY_NAMES) >> 1),
+						);
+					siteAddress(ARG2, sites.offsets.get(index)!);
+					stateAddress(ARG3, sites.state.get(index)!);
+					if (c > COPY_NAMES) asm.frameAddress(ARG4, vectorBase);
+					callHelper(HELPERS.cloneObject, (to) => readInto(to, ir.operands[b]!));
+					helperResult();
 					return;
 				}
 				if (definesConstantName(ir, index)) {

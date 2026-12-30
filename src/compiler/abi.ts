@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 155;
+export const PACK_ABI_VERSION = 156;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
 export const DelegateResult = {
@@ -58,6 +58,7 @@ export const HELPERS = {
 	setElementSloppy: "_mal_poc_set_element_sloppy",
 	propertyKey: "_mal_poc_property_key",
 	object: "_mal_poc_object_new",
+	cloneObject: "_mal_poc_clone_object",
 	define: "_mal_poc_define",
 	instanceOf: "_mal_poc_instance_of",
 	callDispatched: "_mal_poc_call_dispatched",
@@ -910,6 +911,8 @@ export const SITE_SYMBOL = "_mal_poc_sites";
 export const NAME_SIZE = 8;
 /** `MalPocLiteral`'s header: the entry count and padding. */
 export const LITERAL_HEADER_SIZE = 8;
+/** What a `MalPocCopyState` has before its key word per name. */
+export const COPY_STATE_SIZE = 104;
 /** `MalPocLiteralState`'s shape pointer and header word, followed by one key word per entry. */
 export const LITERAL_STATE_SIZE = 16;
 /** `MalPocClosureState`: the constant words of every closure that a site makes. */

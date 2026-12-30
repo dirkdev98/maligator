@@ -333,6 +333,8 @@ const DEFINED: Paths = [
 	dispatch(DEFINITION),
 ];
 
+const COPIED = row(Type.object, LOOKUP, uses([EXPOSED, 0], [0, K]), { fresh: true });
+
 const KNOWN_SLOT = "the index of the slot is a constant";
 const CAPTURE_STORE = row(Type.undefined, WRITES, uses([M, 0, K]));
 const BARRIER: OperationPath = {
@@ -1268,13 +1270,18 @@ const OPERATIONS = [
 		paths: direct("iteratedCall", ANY, UNKNOWN, uses([U, U, U])),
 	},
 	/**
-	 * An object literal that starts with a spread: the source, then how many properties
-	 * the literal goes on with, for which the copy leaves room.
+	 * An object literal that starts with a spread: the source, how many properties the
+	 * literal goes on with, for which the copy leaves room, then the constant names and the
+	 * values that it defines on the copy. A value that isn't there yet is `undefined` until a
+	 * `literalDefine` gives it, which then finds the property in its place.
 	 */
 	{
 		name: "cloneObject",
-		operands: exactly(2),
-		paths: dispatched(Type.object, LOOKUP, uses([EXPOSED, 0]), { fresh: true }),
+		operands: atLeast(2, { group: 2 }),
+		paths: [
+			{ ...COPIED, by: "cloneObject", engine: "native" },
+			{ ...dispatch(COPIED), engine: "portable" },
+		],
 	},
 	/** An array of all values that the iterator of a record has left. */
 	{

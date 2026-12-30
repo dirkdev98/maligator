@@ -590,7 +590,8 @@ typedef struct MalPocLiteralEntry {
 
 /*
  * The definitions of one object literal, applied in order, one per value. When all are data,
- * those of array indices are the last ones, which an object lists first anyway.
+ * those of array indices are the last ones, which an object lists first anyway. A literal that
+ * starts with a spread has those here that come right after it, which are data.
  */
 typedef struct MalPocLiteral {
     int32_t count;
@@ -607,6 +608,25 @@ typedef struct MalPocLiteralState {
     uint64_t header;
     MalValue keys[];
 } MalPocLiteralState;
+
+/* The same for a literal that starts with a spread: what it made of the last source that it
+ * learned from. */
+typedef struct MalPocCopyState {
+    /* The shapes of the source and of the result, which has the names as well. */
+    const struct MalShape *source;
+    struct MalShape *shape;
+    uint16_t size_class;
+    uint16_t cell_size;
+    /* How many fields come from the source, and whether they have the same slots there. */
+    uint8_t copied;
+    bool is_whole;
+    uint8_t capacity;
+    uint8_t attempts;
+    /* The slots of those fields in the source, then those of the names in the result. One
+     * with more is made a definition at a time. */
+    uint8_t slots[80];
+    MalValue keys[];
+} MalPocCopyState;
 
 typedef enum MalPocBinaryOp {
     MAL_POC_ADD,
@@ -1140,6 +1160,12 @@ MalValue mal_poc_array_loop(MalVm *vm, MalValue method, MalValue receiver, MalVa
 MalValue mal_poc_get_registered_element(MalVm *vm, MalValue object, MalValue key, MalPocSite *site);
 /** `object[key] = value` in strict code. */
 void mal_poc_set_element(MalVm *vm, MalValue object, MalValue key, MalValue value);
+/*
+ * A copy of `source` with `literal`'s definitions applied in order, entry i to values[i].
+ * Running the getters of the source can leave an exception pending.
+ */
+MalValue mal_poc_clone_object(
+    MalVm *vm, MalValue source, const MalPocLiteral *literal, MalPocCopyState *state, const MalValue *values);
 /** Defines plain data under a key that is the same string each time `site` is used. */
 MalValue mal_poc_define(MalVm *vm, MalValue object, MalValue key, MalValue value, MalPocSite *site);
 /*

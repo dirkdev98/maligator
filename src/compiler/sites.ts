@@ -1,5 +1,6 @@
 import {
 	CLOSURE_STATE_SIZE,
+	COPY_STATE_SIZE,
 	KEY_SIZE,
 	LITERAL_ENTRY_SIZE,
 	LITERAL_HEADER_SIZE,
@@ -13,11 +14,12 @@ import {
 } from "./abi.ts";
 import { BUILTINS } from "./builtins.ts";
 import { FieldAccess, Op } from "./ir.ts";
-import type { FamilyIr } from "./ir.ts";
+import type { FamilyIr, LiteralProperty } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
 
 const DEFINE_FIELD = runtime("defineField");
 const LITERAL_DEFINE = runtime("literalDefine");
+const CLONE_OBJECT = runtime("cloneObject");
 /** How much a literal can have for fields that not every path adds. */
 const MAX_ROOM = 8;
 const INSTANCE_OF = runtime("instanceOf");
@@ -63,6 +65,36 @@ export function definesConstantName(ir: FamilyIr, index: number): boolean {
 	if (code === DEFINE_FIELD) return true;
 	const kind = ir.operands[start + 3]!;
 	return ir.op[kind] === Op.Number && ir.constants[ir.a[kind]!] === 0;
+}
+
+/** Whether an operation is the copy that an object literal starts with. */
+export function isObjectCopy(ir: FamilyIr, index: number): boolean {
+	return ir.op[index] === Op.Runtime && ir.a[index] === CLONE_OBJECT;
+}
+
+/** The operand of an object copy that its first name is. The value of each name follows it. */
+export const COPY_NAMES = 2;
+
+/** Whether `user` only takes the string `value` for its text, so that no code makes it. */
+export function takesText(ir: FamilyIr, user: number, value: number): boolean {
+	const start = ir.b[user]!;
+	if (ir.op[user] === Op.ModuleAssign) return ir.operands[start + 2] !== value;
+	if (!isObjectCopy(ir, user)) return false;
+	for (let at = 0; at < ir.c[user]!; at++)
+		if (ir.operands[start + at] === value && (at < COPY_NAMES || at % 2 !== 0))
+			return false;
+	return true;
+}
+
+/** What an object literal defines, after the copy that it may start with. */
+function definitionsOf(ir: FamilyIr, index: number): ReadonlyArray<LiteralProperty> {
+	if (ir.op[index] === Op.Object) return ir.literals[ir.a[index]!]!;
+	const properties: Array<LiteralProperty> = [];
+	for (let at = COPY_NAMES; at < ir.c[index]!; at += 2) {
+		const name = ir.operands[ir.b[index]! + at]!;
+		properties.push({ kind: "data", name: ir.names[ir.a[name]!]! });
+	}
+	return properties;
 }
 
 /** A family's names and literals, and where its state lives in each isolate's block. */
@@ -204,7 +236,8 @@ export function layoutSites(
 			definesConstantName(ir, index)
 		)
 			elements.push(index);
-		else if (op === Op.Object) objects.push(index);
+		else if (op === Op.Object || (op === Op.Runtime && ir.a[index] === CLONE_OBJECT))
+			objects.push(index);
 		else if (op === Op.Closure) {
 			if (once?.[index] !== 1) closures.push(index);
 		} else if (op === Op.String) {
@@ -235,7 +268,7 @@ export function layoutSites(
 		offsets.set(index, size);
 		state.set(index, keyBase + keyCount * KEY_SIZE);
 		literals.push({ row: size, index });
-		const literal = ir.literals[ir.a[index]!]!;
+		const literal = definitionsOf(ir, index);
 		literal.forEach((property, entry) => {
 			if (property.kind !== "prototype")
 				names.push({
@@ -244,7 +277,8 @@ export function layoutSites(
 				});
 		});
 		size += LITERAL_HEADER_SIZE + literal.length * LITERAL_ENTRY_SIZE;
-		keyCount += LITERAL_STATE_SIZE / KEY_SIZE + literal.length;
+		const words = isObjectCopy(ir, index) ? COPY_STATE_SIZE : LITERAL_STATE_SIZE;
+		keyCount += words / KEY_SIZE + literal.length;
 	}
 	for (const index of closures) {
 		state.set(index, keyBase + keyCount * KEY_SIZE);
@@ -309,7 +343,7 @@ export function layoutSites(
 		view.setInt32(row + 4, text.bytes.length, true);
 	}
 	for (const { row, index } of literals) {
-		const literal = ir.literals[ir.a[index]!]!;
+		const literal = definitionsOf(ir, index);
 		view.setInt32(row, literal.length, true);
 		view.setInt32(row + 4, rooms.get(index) ?? 0, true);
 		literal.forEach((property, entry) => {
@@ -330,6 +364,7 @@ export function layoutSites(
  */
 function roomsOf(ir: FamilyIr): ReadonlyMap<number, number> {
 	const { op, a, b, operands, names, literals } = ir;
+	const rooms = new Map<number, number>();
 	const added = new Map<number, Set<string | number>>();
 	const add = (object: number, name: string | number) => {
 		if (op[object] !== Op.Object) return;
@@ -342,12 +377,14 @@ function roomsOf(ir: FamilyIr): ReadonlyMap<number, number> {
 		const code = op[index];
 		if (code === Op.SetNamed || code === Op.SetNamedSloppy)
 			add(a[index]!, names[b[index]!]!);
-		else if (code === Op.Runtime && a[index] === LITERAL_DEFINE) {
+		else if (code === Op.Runtime && a[index] === CLONE_OBJECT) {
+			const defined = ir.constants[a[operands[b[index]! + 1]!]!]!;
+			rooms.set(index, Math.max(0, defined - (ir.c[index]! - COPY_NAMES) / 2));
+		} else if (code === Op.Runtime && a[index] === LITERAL_DEFINE) {
 			const key = operands[b[index]! + 1]!;
 			add(operands[b[index]!]!, op[key] === Op.String ? names[a[key]!]! : key);
 		}
 	}
-	const rooms = new Map<number, number>();
 	for (const [object, { size }] of added) {
 		const slots = (SMALL_CELL_LIMIT - OBJECT_COMPACT_FIELDS_OFFSET) / 8;
 		const room = Math.min(size, MAX_ROOM, slots - literals[a[object]!]!.length);

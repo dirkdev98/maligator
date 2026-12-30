@@ -2909,6 +2909,146 @@ MalValue mal_poc_define(MalVm *vm, MalValue target, MalValue key, MalValue value
     return MAL_VALUE_UNDEFINED;
 }
 
+/* How often a literal learns, after which a source of another shape is copied in full. */
+#define MAL_POC_COPY_ATTEMPTS 32
+
+/** Whether the copy of an object has the fields that its shape says and nothing else. */
+static inline __attribute__((always_inline)) bool mal_poc_copies_fields(const MalObject *source) {
+    return !source->is_arguments && !mal_object_has_public_overflow(source);
+}
+
+/* Remembers how the literal made `made` of `source`, if only the shape of that decided it. */
+static void mal_poc_learn_copy(
+    const MalObject *source, const MalObject *made, const MalPocLiteral *literal, MalPocCopyState *state
+) {
+    const MalShape *from = source->shape;
+    MalShape *shape = made->shape;
+    if (from == nullptr || shape == nullptr || !mal_poc_copies_fields(source) || !mal_poc_copies_fields(made)) return;
+    if ((usize) shape->inline_count + (usize) literal->count > countof(state->slots)) return;
+    MalPocCopyState next = {.source = from, .shape = shape, .is_whole = true, .attempts = state->attempts};
+    for (u32 index = 0; index < from->inline_count; index++) {
+        const MalShapeProp *property = &from->props[index];
+        if (!(property->attrs & MAL_PROPERTY_ENUMERABLE)) continue;
+        if (mal_value_is_symbol(property->key) && mal_value_to_symbol(property->key)->is_private) continue;
+        if ((property->attrs & MAL_PROPERTY_ACCESSOR) || next.copied == shape->inline_count) return;
+        const MalShapeProp *copied = &shape->props[next.copied];
+        if (copied->key != property->key || copied->slot != next.copied) return;
+        next.is_whole &= property->slot == next.copied;
+        next.slots[next.copied++] = (u8) property->slot;
+    }
+    for (i32 index = 0; index < literal->count; index++) {
+        i32 found = mal_shape_find(shape, mal_key_from_value(state->keys[index]), MAL_SHAPE_FIND_DEFINE_OWN);
+        if (found < 0) return;
+        next.slots[next.copied + index] = (u8) shape->props[found].slot;
+    }
+    u32 capacity = shape->inline_count + (u32) literal->room;
+    if (capacity > MAL_SHAPE_MAX_INLINE_SLOTS) capacity = MAL_SHAPE_MAX_INLINE_SLOTS;
+    next.capacity = (u8) capacity;
+    next.size_class = (u16) mal_heap_size_class(sizeof(MalObject) + sizeof(void *) + sizeof(MalValue) * capacity);
+    next.cell_size = (u16) mal_heap_class_cell_size(next.size_class);
+    memcpy(state, &next, offsetof(MalPocCopyState, keys));
+}
+
+/* The runtime takes how many fields a copy gets besides as a byte. */
+static u8 mal_poc_copy_room(const MalPocLiteral *literal) {
+    i32 room = literal->count + literal->room;
+    return (u8) (room < MAL_SHAPE_MAX_INLINE_SLOTS ? room : MAL_SHAPE_MAX_INLINE_SLOTS);
+}
+
+static __attribute__((noinline)) MalValue mal_poc_clone_unknown(
+    MalVm *vm, MalValue source, const MalPocLiteral *literal, MalPocCopyState *state, const MalValue *values
+) {
+    MalValue result = mal_vm_op_clone_object(vm, source, mal_poc_copy_room(literal));
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalRootSpan span;
+    mal_gc_root(&span, &result, 1);
+    for (i32 index = 0; index < literal->count && vm->completion.kind != MAL_COMPLETION_THROW; index++) {
+        MalValue key = mal_poc_name_key(vm, &literal->entries[index].name, &state->keys[index]);
+        if (key != 0) mal_vm_op_define_property(vm, result, key, values[index], true, true, true);
+    }
+    mal_gc_unroot(&span);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    // Most literals run once, so the first copy only counts.
+    if (state->attempts >= MAL_POC_COPY_ATTEMPTS || state->attempts++ == 0) return result;
+    if (mal_value_is_heap_type(source, MAL_HEAP_OBJECT))
+        mal_poc_learn_copy(mal_value_to_object(source), mal_value_to_object(result), literal, state);
+    return result;
+}
+
+/**
+ * Makes the result that `state` describes in `cell`, which nothing has written yet. What a realm
+ * starts with has marked its `Object.prototype` as a prototype already.
+ */
+static inline __attribute__((always_inline)) MalValue mal_poc_clone_into(
+    MalVm *vm, MalHeapHeader *cell, const MalObject *source, const MalPocLiteral *literal,
+    const MalPocCopyState *state, const MalValue *values
+) {
+    MalObject *object = (MalObject *) cell;
+    mal_heap_copy_payload(object, &(MalObject) {
+        .extensible = true,
+        .storage_kind = MAL_OBJECT_COMPACT,
+        .slot_capacity = state->capacity,
+        .shape = state->shape,
+    }, sizeof(MalObject));
+    const MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
+    memcpy(object + 1, &prototype, sizeof(prototype));
+    // Atomic, or clang calls libc for the few words. A helper thread may read all of them.
+    _Atomic(MalValue) *fields = mal_object_fields_nonempty(object);
+    const MalValue *from = mal_object_fields_nonempty(source);
+    u32 copied = state->copied;
+    u32 index = 0;
+    if (state->is_whole) for (; index < copied; index++)
+        atomic_store_explicit(&fields[index], from[index], memory_order_relaxed);
+    else for (; index < copied; index++)
+        atomic_store_explicit(&fields[index], from[state->slots[index]], memory_order_relaxed);
+    for (; index < state->capacity; index++)
+        atomic_store_explicit(&fields[index], MAL_VALUE_UNDEFINED, memory_order_relaxed);
+    for (i32 name = 0; name < literal->count; name++)
+        atomic_store_explicit(&fields[state->slots[copied + (u32) name]], values[name], memory_order_relaxed);
+    vm->isolate->object_slot_coallocations++;
+    MAL_PERF_COUNT(merge_data_shaped_hits);
+    return mal_value_from_ordinary_object(object);
+}
+
+/* Out of cells of that size: only the allocator can claim more of them, or collect first. */
+static __attribute__((noinline)) MalValue mal_poc_clone_without_cell(
+    MalVm *vm, MalValue source, const MalPocLiteral *literal, const MalPocCopyState *state, const MalValue *values
+) {
+    MalHeapHeader *cell = mal_heap_try_alloc_slow(&vm->heap,
+        sizeof(MalObject) + sizeof(void *) + sizeof(MalValue) * state->capacity, MAL_HEAP_OBJECT);
+    if (cell != nullptr) return mal_poc_clone_into(vm, cell, mal_value_to_object(source), literal, state, values);
+    mal_vm_throw_allocation_error(vm);
+    return MAL_VALUE_UNDEFINED;
+}
+
+MalValue mal_poc_clone_object(
+    MalVm *vm, MalValue source, const MalPocLiteral *literal, MalPocCopyState *state, const MalValue *values
+) {
+    MAL_POC_HELPER_VALUES(vm, cloneObject, source);
+    mal_poc_stress_effect(vm);
+    if (!mal_value_is_heap_type(source, MAL_HEAP_OBJECT))
+        return MAL_OPERATION_RESULT(mal_poc_clone_unknown(vm, source, literal, state, values));
+    const MalObject *from = mal_value_to_object(source);
+    if (from->shape == nullptr || from->shape != state->source || !mal_poc_copies_fields(from))
+        return MAL_OPERATION_RESULT(mal_poc_clone_unknown(vm, source, literal, state, values));
+    MalHeapHeader *cell = vm->heap.fail_next_cell_allocation ? nullptr : mal_heap_cell_take_sized(
+        &vm->heap, state->size_class, state->cell_size, MAL_HEAP_OBJECT, false);
+    if (__builtin_expect(cell == nullptr, 0))
+        return MAL_OPERATION_RESULT(mal_poc_clone_without_cell(vm, source, literal, state, values));
+    return MAL_OPERATION_RESULT(mal_poc_clone_into(vm, cell, from, literal, state, values));
+}
+
+/* The same without a state. `operands` are the source, the room, then each name and its value. */
+static MalValue mal_poc_clone_and_define(MalVm *vm, const MalValue *operands, i32 count) {
+    MalValue result = mal_vm_op_clone_object(vm, operands[0], (u8) mal_value_to_i32(operands[1]));
+    MalRootSpan span;
+    mal_gc_root(&span, &result, 1);
+    for (i32 index = 2; index < count && vm->completion.kind != MAL_COMPLETION_THROW; index += 2)
+        mal_vm_op_define_property(vm, result, operands[index], operands[index + 1], true, true, true);
+    mal_gc_unroot(&span);
+    return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : result;
+}
+
 MalValue mal_poc_instance_of(MalVm *vm, MalValue value, MalValue target, MalPocSite *site) {
     MAL_POC_HELPER_VALUES(vm, instanceOf, value, target);
     mal_poc_stress_effect(vm);
@@ -7616,8 +7756,8 @@ static inline __attribute__((always_inline)) MalValue mal_poc_runtime_operation(
         mal_vm_op_merge_data_properties(vm, operands[0], operands[1]);
         return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_CLONE_OBJECT:
-        if (count != 2 || !mal_value_is_int32(operands[1])) abort();
-        return mal_vm_op_clone_object(vm, operands[0], (u8) mal_value_to_i32(operands[1]));
+        if (count < 2 || count % 2 != 0 || !mal_value_is_int32(operands[1])) abort();
+        return mal_poc_clone_and_define(vm, operands, count);
     case MAL_POC_RUNTIME_TO_NUMERIC:
         if (count != 1) abort();
         return mal_vm_unary_op_fast(vm, MAL_UNARY_TO_NUMERIC, operands[0]);

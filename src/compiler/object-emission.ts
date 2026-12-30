@@ -2,6 +2,7 @@ import { Op } from "./ir.ts";
 import type { LiteralProperty } from "./ir.ts";
 import { emitRuntime } from "./ssa.ts";
 import type { SsaBuilder } from "./ssa.ts";
+import { emitString } from "./string-emission.ts";
 
 export function isArrayIndex(name: string): boolean {
 	const index = Number(name);
@@ -33,10 +34,15 @@ export function emitObjectLiteral(
 	);
 }
 
+/**
+ * Copies what a literal starts with. `names` are those it always goes on to define, before
+ * anything else gets the object. Their values can still depend on what the copy runs.
+ */
 export function emitObjectClone(
 	builder: SsaBuilder,
 	value: number,
 	reserve: number,
+	names: Iterable<string>,
 	position: number,
 	literalPosition: number,
 ): number {
@@ -44,6 +50,10 @@ export function emitObjectClone(
 	return emitRuntime(builder, "cloneObject", position, [
 		value,
 		builder.number(Math.min(reserve, 255), literalPosition),
+		...Array.from(names, (name) => [
+			emitString(builder, name, literalPosition),
+			builder.emit(Op.Undefined, literalPosition),
+		]).flat(),
 	]);
 }
 
