@@ -34,9 +34,8 @@ and these Oxlint rules:
   each `new` finds out which function it reaches.
 - `no-restricted-imports` for `vm` and `node:vm`. The default build cannot compile code
   at runtime, and `vm` contexts need `engine.realms`.
-- `no-sparse-arrays` for literal holes such as `[1, , 2]`. A short `slice()`
-  can copy dense elements directly. A hole in the range sends the copy through
-  the general path, which sets up the result length before copying the elements.
+- `no-sparse-arrays` for literal holes such as `[1, , 2]`. A literal that only its
+  own function reads needs no array, but one with a hole is allocated every time.
   Use explicit `undefined` for empty entries when their presence is immaterial.
   Keep holes when code tests for absent indices or relies on skipped callbacks.
 - `prefer-rest-params`. Reading the length or an element of `arguments`, copying it with

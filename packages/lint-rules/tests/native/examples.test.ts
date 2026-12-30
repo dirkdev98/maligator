@@ -33,7 +33,7 @@ interface Run {
 	argumentsObjects: number;
 	/** Functions with an entry for calls that are known to reach them, which takes Numbers. */
 	directEntries: Array<string>;
-	arrayMutations: number;
+	arrays: number;
 	/** Host installers the linked binary defines. */
 	installers: Array<string>;
 }
@@ -82,10 +82,10 @@ function run(file: string, collectSymbols: boolean): Run {
 		objects: counter(result.stderr, "[perf-allocation-stats]", "shaped_objects"),
 		argumentsObjects: counter(result.stderr, "[perf-arguments-stats]", "objects"),
 		directEntries: symbols.filter((symbol) => symbol.endsWith(NUMBERS_ENTRY)),
-		arrayMutations: counter(
+		arrays: counter(
 			result.stderr,
 			"[perf-collection-profile] kind=array ",
-			"mutation_events",
+			"allocations",
 		),
 		installers: symbols.filter((symbol) => symbol.startsWith("mal_host_install_")),
 	};
@@ -111,14 +111,8 @@ function shapeGrowth(bad: Run, good: Run): void {
 	expect(good.shapeCreates).toBeLessThan(ROUNDS / 100);
 }
 
-function extraArrayMutations(bad: Run, good: Run): void {
-	behavesLikeNode(bad);
-	expect(bad.nodeStdout).toBe(good.nodeStdout);
-	expect(bad.arrayMutations - good.arrayMutations).toBeGreaterThanOrEqual(ROUNDS / 4);
-}
-
 function perRoundCost(
-	field: "objects" | "argumentsObjects",
+	field: "objects" | "argumentsObjects" | "arrays",
 ): (bad: Run, good: Run) => void {
 	return (bad, good) => {
 		behavesLikeNode(bad);
@@ -169,7 +163,7 @@ const costs: Record<string, (bad: Run, good: Run) => void> = {
 	"no-func-assign": perRoundCost("objects"),
 	"no-function-source": differsFromNode,
 	"no-primordial-mutation": rejectedAtRuntime,
-	"no-sparse-arrays": extraArrayMutations,
+	"no-sparse-arrays": perRoundCost("arrays"),
 	"prefer-map": shapeGrowth,
 	"prefer-rest-params": perRoundCost("argumentsObjects"),
 	"strict-commonjs": perRoundCost("argumentsObjects"),
