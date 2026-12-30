@@ -278,3 +278,22 @@ test("captured literals survive cloning and keep their original payloads", () =>
 	expect(ir.names[ir.a[1]!]).toBe("sample");
 	expect(ir.a[2]).toBe(1);
 });
+
+test("a function that is built after the rewrite of a shorter one keeps all of its operations", () => {
+	function numbers(count: number) {
+		const builder = functionBody();
+		for (let at = 1; at < count; at++) builder.number(at, at);
+		builder.emit(Op.Return, count, builder.number(count, count));
+		return builder.finish(false);
+	}
+	const shorter = numbers(550);
+	// Holds the columns that grew with the first function, so the rewrite gets others.
+	const around = functionBody();
+	compact(toGraph(shorter));
+
+	const longer = numbers(600);
+	verifySsa(longer);
+	expect(longer.length).toBe(601);
+	around.emit(Op.Return, 0, around.number(1, 0));
+	expect(around.finish(false).length).toBe(2);
+});

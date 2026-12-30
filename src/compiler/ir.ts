@@ -1751,8 +1751,9 @@ export class Draft {
 		this.b = grown(this.b, needed);
 		this.c = grown(this.c, needed);
 		this.position = grown(this.position, needed);
-		if (needed << Row.shift > this.rows.length)
-			this.rows = grown(this.rows, needed << Row.shift);
+		// A rewrite can have left more rows than this operation needs, yet fewer than fit now.
+		const rows = this.op.length << Row.shift;
+		if (rows > this.rows.length) this.rows = grown(this.rows, rows);
 	}
 
 	/** Rewrites keep their operation columns and only need the draft's routing state. */
