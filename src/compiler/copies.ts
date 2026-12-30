@@ -1,7 +1,7 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import type { OptionalRevisits } from "./analysis.ts";
 import type { CallSites } from "./calls.ts";
-import { converts, operationBytes } from "./code-size.ts";
+import { converts, givesInteger, integersIn, operationBytes } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import type { MemberReads } from "./constant-objects.ts";
 import { recordUse } from "./demand.ts";
@@ -548,11 +548,13 @@ function sizeOf(
 		const goesWith = test === undefined ? NEVER : numberWith[test.value]!;
 		if (converts(op)) {
 			const needs = joined(ir, index, numberWith, numbers);
-			const converting = placedBytes(op, false);
+			const integers = integersIn(ir, index);
+			const converting = placedBytes(op, false, integers);
+			const converted = placedBytes(op, true, integers);
 			if (needs === NEVER) operations++;
-			else if (needs !== 0) conversions.push([needs, converting - placedBytes(op, true)]);
+			else if (needs !== 0) conversions.push([needs, converting - converted]);
 			if (!isComparison(op)) numeric = needs;
-			bytes += needs === 0 ? placedBytes(op, true) : converting;
+			bytes += needs === 0 ? converted : converting;
 		} else if (goesWith > 0) {
 			// The test goes with a parameter that is one.
 			operations--;
@@ -1128,20 +1130,34 @@ export function chooseCopies(
 		given: Given,
 		most: number,
 	): Placed | CopyRejection => {
-		const { numbers, constants, passed } = given;
+		const { numbers, integers, constants, passed } = given;
 		const operations = operationsWith(body, numbers);
-		if (operations <= most && body.arguments === undefined) {
-			const comparesUnit = [...constants.values()].some((constant) =>
-				isUnit(constantValue(...constant)),
-			);
-			return wholeBody(body, numbers, comparesUnit);
-		}
-		if (operations > most && !decidesBranch(body.decides, varyingArguments(ir, at)))
+		const isWhole = operations <= most && body.arguments === undefined;
+		// What bitwise operations take depends on what each of their operands is.
+		const isBitwise = integers !== 0 && body.op.some(givesInteger);
+		if (
+			!isWhole &&
+			operations > most &&
+			!decidesBranch(body.decides, varyingArguments(ir, at))
+		)
 			return operations < operationsWith(body, 0) ? "size" : "no gain";
-		const key = JSON.stringify([symbol, most, numbers, passed, [...constants]]);
-		const left = measured.get(key) ?? measure(body, given, most, revisits);
-		measured.set(key, left);
-		return left;
+		if (!isWhole || isBitwise) {
+			const key = JSON.stringify([
+				symbol,
+				most,
+				numbers,
+				integers,
+				passed,
+				[...constants],
+			]);
+			const left = measured.get(key) ?? measure(body, given, most, revisits);
+			measured.set(key, left);
+			if (!isWhole || typeof left !== "string") return left;
+		}
+		const comparesUnit = [...constants.values()].some((constant) =>
+			isUnit(constantValue(...constant)),
+		);
+		return wholeBody(body, numbers, comparesUnit);
 	};
 	const returnsRecord = new Set(
 		candidates.flatMap(({ at, offers }) =>
@@ -1263,6 +1279,8 @@ function passesLiteral(ir: FamilyIr, call: number): boolean {
 /** What a call passes that its callee's body can be measured with. */
 interface Given {
 	readonly numbers: ParameterSet;
+	/** What `operationBytes` takes for integers. */
+	readonly integers: ParameterSet;
 	/** How many arguments it passes. */
 	readonly passed: number;
 	/** By parameter: the operation and column `a`, or the text or number it stands for. */
@@ -1295,10 +1313,12 @@ function argumentsOf(
 	);
 	const constants = new Map<number, readonly [number, number | string]>();
 	let numbers = 0;
+	let integers = 0;
 	for (let at = 0; at < params; at++) {
 		const value = start + at < end ? ir.operands[start + at]! : undefined;
 		const op = value === undefined ? Op.Undefined : ir.op[value]!;
 		if (op === Op.Number) numbers |= 1 << at;
+		if (op === Op.Number || givesInteger(op)) integers |= 1 << at;
 		if ((useful & (1 << at)) !== 0) {
 			if (op === Op.Number)
 				constants.set(at, [op, numberText(ir.constants[ir.a[value!]!]!)]);
@@ -1309,7 +1329,7 @@ function argumentsOf(
 		if (value !== undefined && op !== Op.Number && (converted & (1 << at)) !== 0)
 			if (isNumber(value)) numbers |= 1 << at;
 	}
-	return { numbers, constants, passed: end - start };
+	return { numbers, integers, constants, passed: end - start };
 }
 
 /**
@@ -1357,8 +1377,8 @@ function isUnit(constant: ConstantValue): boolean {
 	return typeof constant === "string" && constant.length === 1;
 }
 
-function placedBytes(op: number, numeric: boolean): number {
-	return operationBytes(op === Op.Return ? Op.Jump : op, numeric);
+function placedBytes(op: number, numeric: boolean, integers = 0): number {
+	return operationBytes(op === Op.Return ? Op.Jump : op, numeric, integers);
 }
 
 /** What `copyBodies` adds to a family for what is placed of a body. */
@@ -1399,11 +1419,14 @@ function growthOf(
 	}
 	// The call stays, and the body counts it.
 	if (leaves) return { operations: placed + missing + 1, bytes };
+	const added = bytes - operationBytes(ir.op[call]!, false);
+	// However many of these a function gets, it doesn't become longer than with the calls.
+	if (added <= 0) return { operations: 0, bytes: 0 };
 	return {
 		// The join takes the place of the call, and each return is a jump to it.
 		operations:
 			blockStart.length > 2 ? placed + missing : Math.max(0, placed + missing - 2),
-		bytes: Math.max(0, bytes - operationBytes(ir.op[call]!, false)),
+		bytes: added,
 	};
 }
 
@@ -1418,7 +1441,7 @@ function growthOf(
  */
 function measure(
 	body: CopyableBody,
-	{ numbers, constants, passed: count }: Given,
+	{ numbers, integers, constants, passed: count }: Given,
 	largest: number,
 	revisits: OptionalRevisits,
 ): Placed | "size" | "work" | "arguments" | "no gain" {
@@ -1457,6 +1480,13 @@ function measure(
 			(needs !== NEVER && (needs & ~numbers) === 0)
 		);
 	};
+	/** A BigInt goes with no Number, except in a sum that is a text. */
+	const givesNumber = (op: number, operands: ReadonlyArray<number>) =>
+		op !== Op.Add && operands.some(isNumber);
+	const isInteger = (value: number) =>
+		(isKnown(value) && isNumber(value)) ||
+		givesInteger(body.op[value]!) ||
+		(body.op[value] === Op.Param && (integers & (1 << body.a[value]!)) !== 0);
 	const written = new Set<number>();
 	const vector = new Map(body.arguments?.reads);
 	const length = Math.max(0, count - (body.arguments?.base ?? 0));
@@ -1559,10 +1589,11 @@ function measure(
 			if (op === Op.Branch && testedNumber(body, a) !== undefined) continue;
 			operations += LEAVES_CODE[op]!;
 			const isNumeric = operands.every(isNumber);
-			bytes += placedBytes(op, isNumeric);
+			bytes += placedBytes(op, isNumeric, operands.filter(isInteger).length);
 			if (converts(op)) {
 				if (!isNumeric) operations++;
-				else if (!isComparison(op)) numeric.add(index);
+				if (!isComparison(op) && (isNumeric || givesNumber(op, operands)))
+					numeric.add(index);
 			}
 			if (
 				(op === Op.StrictEq || op === Op.StrictNe) &&

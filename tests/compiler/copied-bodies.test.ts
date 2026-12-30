@@ -911,6 +911,14 @@ export function use(text, a, b) { return [${elements(count)}, ${several(() => 'm
 		},
 	);
 
+	test("but not by a body that takes no more code than its call", () => {
+		const shifted = (value: (name: string) => string) =>
+			outcomes(`const shifted = (word, by) => (word << by) | (word >>> (32 - by))
+export function use(${names.join(", ")}) { return ${several((name) => `shifted(${value(name)}, 7)`)} }`);
+		expect(new Set(shifted((name) => `${name} | 0`))).toEqual(new Set(["copied"]));
+		expect(new Set(shifted((name) => name))).toEqual(new Set(["copied", "budget"]));
+	});
+
 	test("what a loop repeats goes first, also when it is larger", () => {
 		const source = `function deep(record) { return record.a.b.c }
 function deeper(record) { return record.a.b.c.d }

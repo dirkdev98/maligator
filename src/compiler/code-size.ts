@@ -113,12 +113,33 @@ export function converts(op: number): boolean {
 	);
 }
 
-/** The code of an operation, `numeric` when all its operands are known to be Numbers. */
-export function operationBytes(op: number, numeric: boolean): number {
+/** Whether an operation leaves 32 bits, which a bitwise one takes from it as they are. */
+export function givesInteger(op: number): boolean {
+	return isBitwise(op) || op === Op.BitNot;
+}
+
+/**
+ * The code of an operation, `numeric` when all its operands are known to be Numbers. Of the
+ * operands, `integers` are a number or what an operation leaves that `givesInteger`. That
+ * can still be a BigInt, which is so rare that it doesn't count.
+ */
+export function operationBytes(op: number, numeric: boolean, integers = 0): number {
 	if (!converts(op)) return BYTES[op]!;
 	if (isComparison(op)) return numeric ? 16 : 72;
-	if (!numeric) return 160;
-	return isBitwise(op) || op === Op.BitNot ? 112 : 48;
+	if (!givesInteger(op)) return numeric ? 48 : 160;
+	return 8 + (numeric ? 52 : 76) * ((op === Op.BitNot ? 1 : 2) - integers);
+}
+
+/** How many operands of an operation `operationBytes` takes for integers. */
+export function integersIn(ir: FamilyIr, index: number): number {
+	const op = ir.op[index]!;
+	if (!givesInteger(op)) return 0;
+	const left = ir.op[ir.a[index]!]!;
+	const right = op === Op.BitNot ? Op.Undefined : ir.op[ir.b[index]!]!;
+	return (
+		Number(left === Op.Number || givesInteger(left)) +
+		Number(right === Op.Number || givesInteger(right))
+	);
 }
 
 /** The code of a family, as far as its operations tell without solving its types. */
@@ -133,7 +154,7 @@ export function familyBytes(ir: FamilyIr): number {
 			(!isBinary(op) || isNumber[ir.b[index]!] === 1);
 		if ((numeric && !isComparison(op)) || kindsByOperation(ir, index) === Type.number)
 			isNumber[index] = 1;
-		bytes += operationBytes(op, numeric);
+		bytes += operationBytes(op, numeric, integersIn(ir, index));
 	}
 	return bytes;
 }
