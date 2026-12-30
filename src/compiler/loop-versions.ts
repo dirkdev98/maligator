@@ -1452,7 +1452,10 @@ class Copies {
 					inCopy(ir.a[first]!),
 					shape,
 					(inherits.has(first) ? FieldsTest.inCell : 0) |
-						(stores.has(first) ? FieldsTest.stores : 0),
+						(stores.has(first) ? FieldsTest.stores : 0) |
+						// A method is the one of a single shape, and an object that the loop
+						// keeps has only one.
+						(inherits.has(first) || lasting.has(first) ? 0 : FieldsTest.several),
 					ir.position[first]!,
 				);
 				opened.set(first, at);

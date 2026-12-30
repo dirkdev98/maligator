@@ -227,9 +227,14 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_ARRAY_SHIFTED_FLAG (1u << 10)
 
 /* Fixed typed-array view and backing fields used by native integer-indexed access. */
+#define MAL_POC_HEAP_TYPE_SET 11
+#define MAL_POC_HEAP_TYPE_ARRAY_BUFFER 15
 #define MAL_POC_HEAP_TYPE_TYPED_ARRAY 16
 #define MAL_POC_HEAP_TYPE_DATA_VIEW 17
+#define MAL_POC_HEAP_TYPE_PROMISE 18
 #define MAL_POC_HEAP_TYPE_PROXY 22
+#define MAL_POC_HEAP_TYPE_DATE 23
+#define MAL_POC_HEAP_TYPE_REGEXP 26
 #define MAL_POC_HEAP_TYPE_ENV 28
 #define MAL_POC_PROXY_CALLABLE_OFFSET 40
 #define MAL_POC_TYPED_ARRAY_BUFFER_OFFSET 40

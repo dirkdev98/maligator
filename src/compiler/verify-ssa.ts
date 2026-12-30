@@ -963,8 +963,18 @@ function verifyFound(
 				failure(ir, `v${index}: slot in v${a}, which is no shape of a site, or ${c}`);
 			break;
 		case Op.Fields:
-			if (ir.op[b] !== Op.SiteShape || !inRange(c, 4))
+			if (ir.op[b] !== Op.SiteShape || !inRange(c, 8))
 				failure(ir, `v${index}: fields for v${b}, which is no shape of a site, or ${c}`);
+			if ((c & FieldsTest.several) !== 0) {
+				const isShared = ir.op.some(
+					(op, other) =>
+						other !== index &&
+						((op === Op.Fields && ir.b[other] === b) ||
+							(op === Op.SiteMethod && ir.c[other] === b)),
+				);
+				if (isShared || (c & FieldsTest.inCell) !== 0)
+					failure(ir, `v${index}: takes on shapes in v${b}, which others read`);
+			}
 			break;
 		case Op.SiteMethod:
 			if (ir.op[c] !== Op.SiteShape)

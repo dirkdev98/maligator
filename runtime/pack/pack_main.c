@@ -143,6 +143,21 @@ static_assert(
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_TYPED_ARRAY == MAL_HEAP_TYPED_ARRAY_OBJECT, "mal_poc.h heap_type_typed_array");
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_DATA_VIEW == MAL_HEAP_DATA_VIEW_OBJECT, "mal_poc.h data view heap type");
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_PROXY == MAL_HEAP_PROXY_OBJECT, "mal_poc.h proxy heap type");
+static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_SET == MAL_HEAP_SET_OBJECT, "mal_poc.h set heap type");
+static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_ARRAY_BUFFER == MAL_HEAP_ARRAY_BUFFER_OBJECT, "mal_poc.h buffer heap type");
+static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_PROMISE == MAL_HEAP_PROMISE_OBJECT, "mal_poc.h promise heap type");
+static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_DATE == MAL_HEAP_DATE_OBJECT, "mal_poc.h date heap type");
+static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_REGEXP == MAL_HEAP_REGEXP_OBJECT, "mal_poc.h regexp heap type");
+/* Generated code reads the named fields of all these types itself. */
+#define MAL_POC_TYPES_BETWEEN(first, last) ((UINT64_C(2) << (last)) - (UINT64_C(1) << (first)))
+static_assert(MAL_HEAP_NATIVE_FUNCTION_OBJECT == MAL_HEAP_FUNCTION_OBJECT + 1 &&
+        MAL_HEAP_BOUND_FUNCTION_OBJECT == MAL_HEAP_FUNCTION_OBJECT + 2 &&
+        MAL_HEAP_ARRAY_OBJECT == MAL_HEAP_FUNCTION_OBJECT + 3 &&
+        (MAL_POC_TYPES_BETWEEN(MAL_HEAP_ARRAY_OBJECT, MAL_HEAP_SET_OBJECT) & ~MAL_VM_OWN_SLOT_TYPES) == 0 &&
+        (MAL_POC_TYPES_BETWEEN(MAL_HEAP_ARRAY_BUFFER_OBJECT, MAL_HEAP_PROMISE_OBJECT) & ~MAL_VM_OWN_SLOT_TYPES) == 0 &&
+        (MAL_VM_OWN_SLOT_TYPES >> MAL_HEAP_DATE_OBJECT & 1) != 0 &&
+        (MAL_VM_OWN_SLOT_TYPES >> MAL_HEAP_REGEXP_OBJECT & 1) != 0,
+    "movedFields takes only types with named own slots");
 static_assert(MAL_POC_TYPEOF_ANSWERS == MAL_TYPEOF_RESULT_COUNT, "mal_poc.h typeof answers");
 static_assert(MAL_POC_PROXY_CALLABLE_OFFSET == offsetof(MalProxyObject, callable), "mal_poc.h callable proxy");
 static_assert(MAL_POC_TYPED_ARRAY_BUFFER_OFFSET == offsetof(MalTypedArrayObject, buffer), "mal_poc.h typed_array_buffer_offset");

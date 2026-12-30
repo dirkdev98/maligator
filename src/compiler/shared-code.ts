@@ -1,12 +1,21 @@
 import {
 	ARRAY_ELEMENTS_OFFSET,
 	BoundFunction,
+	CACHE_KEY_OFFSET,
+	CACHE_MODE_OFFSET,
+	CACHE_OTHER_SHAPES,
+	CACHE_OTHER_SHAPES_OFFSET,
+	CACHE_OTHER_SLOTS_OFFSET,
+	CACHE_POLY_COUNT_OFFSET,
+	CACHE_SHAPE_OFFSET,
+	CACHE_SLOT_OFFSET,
 	DISPATCHED_ARGUMENTS,
 	FUNCTION_ENVIRONMENT_OFFSET,
 	FUNCTION_INDEX_OFFSET,
+	HeapType,
 	HEAP_TYPE_OFFSET,
 	HELPERS,
-	HeapType,
+	KEY_SIZE,
 	NATIVE_DIRECT_ARGUMENTS,
 	NATIVE_DIRECT_OFFSET,
 	NATIVE_HAS_DIRECT_OFFSET,
@@ -14,19 +23,27 @@ import {
 	OBJECT_EXTERNAL_STORAGE,
 	OBJECT_FLAGS_OFFSET,
 	OBJECT_PROTOTYPE_OFFSET,
+	OBJECT_SHAPE_OFFSET,
+	OBJECT_STORAGE_MASK,
 	OBJECT_STORAGE_OFFSET,
-	PLAIN_FUNCTION_ENTRY_OFFSET,
 	PlainIntrinsic,
 	PlainVm,
+	PLAIN_FUNCTION_ENTRY_OFFSET,
 	RealmFunction,
 	RealmHeapType,
 	RealmIntrinsic,
 	RealmNativeFunction,
 	RealmVm,
 	SEMANTIC_EPOCH_INITIAL,
+	SHAPE_ACCESSOR_BIT,
 	SHAPE_COUNT_OFFSET,
 	SHAPE_PROPERTIES_OFFSET,
+	SHAPE_PROPERTY_ATTRIBUTES_OFFSET,
 	SHAPE_PROPERTY_SIZE,
+	SHAPE_SPECIAL_ATTRIBUTES,
+	SHAPE_WRITABLE_BIT,
+	SITE_CACHE_OFFSET,
+	SITE_OWN_SHAPE_OFFSET,
 	STORAGE_FIELDS_OFFSET,
 	SYMBOL_FLAGS_OFFSET,
 	SYMBOL_HINT_SHIFT,
@@ -37,7 +54,7 @@ import {
 	VM_CALL_ENTRY_COUNT_OFFSET,
 } from "./abi.ts";
 import type { SHARED_CODE } from "./abi.ts";
-import type { Machine, Roles } from "./machine.ts";
+import type { General, Label, Machine, Roles } from "./machine.ts";
 
 export type SharedCode = keyof typeof SHARED_CODE;
 
@@ -292,10 +309,10 @@ function privateShape(
 /**
  * Moves CELL, an object with at least one field that aren't in the cell, and whose first word
  * is in LOADED, so that `OBJECT_COMPACT_FIELDS_OFFSET` from it reaches the first field. CELL
- * becomes zero for an exotic object, some of whose fields only the runtime can read. A shape
- * with fields never sits on deferred storage, which leaves embedded storage, whose record
- * begins after the prefix, and external storage, which points at its record there.
- * Clobbers TAG.
+ * becomes zero for a type that isn't among the usual ones, since some have fields that only the
+ * runtime can read. A shape with fields never sits on deferred storage, which leaves embedded
+ * storage, whose record begins after the prefix, and external storage, which points at its
+ * record there. Clobbers TAG.
  */
 function movedFields(
 	asm: Machine,
@@ -308,7 +325,16 @@ function movedFields(
 	const done = asm.label();
 	asm.lowBits32(TAG, LOADED, 8);
 	asm.branch32Immediate("eq", TAG, heapType.object, asm.near(ordinary));
-	asm.branch32Immediate("ne", TAG, heapType.function, asm.near(none));
+	// Every callable, then `Array`, `Map` and `Set`. After those the buffers, their views and
+	// promises. The runtime is held to both ranges.
+	asm.sub32Immediate(TAG, TAG, heapType.function);
+	asm.branch32Immediate("ls", TAG, heapType.set - heapType.function, asm.near(ordinary));
+	asm.sub32Immediate(TAG, TAG, heapType.arrayBuffer - heapType.function);
+	const span = heapType.promise - heapType.arrayBuffer;
+	asm.branch32Immediate("ls", TAG, span, asm.near(ordinary));
+	asm.sub32Immediate(TAG, TAG, heapType.date - heapType.arrayBuffer);
+	asm.branchZero32(TAG, true, asm.near(ordinary));
+	asm.branch32Immediate("ne", TAG, heapType.regexp - heapType.date, asm.near(none));
 	asm.bind(ordinary);
 	asm.shiftRight64(TAG, LOADED, 8 * OBJECT_FLAGS_OFFSET);
 	asm.add64Immediate(CELL, CELL, OBJECT_STORAGE_OFFSET);
@@ -373,4 +399,130 @@ export const SHARED_BODIES: Readonly<
 		Exclude<SharedCode, "dispatch">,
 		(asm: Machine, target: SharedCodeTarget) => void
 	>
-> = { viewElement, privateShape, movedFields, sparseElement };
+> = { viewElement, privateShape, movedFields, sparseElement, siteSlot };
+
+/**
+ * Branches to `miss` unless the site at `site` remembers own fields, whose mode is zero. Most
+ * sites that ask a helper don't, so this comes before anything else.
+ */
+function requireOwnFields(asm: Machine, site: General, miss: Label): void {
+	asm.branchByteAt(site, SITE_CACHE_OFFSET + CACHE_MODE_OFFSET, true, asm.near(miss));
+}
+
+/**
+ * `slot` = where the shape in `shape` has the name of the site at `site`, which remembers own
+ * fields: a store's as one that it may write. `known` emits what follows then, and the code
+ * goes on behind this without an answer. Clobbers `temp` and TAG.
+ */
+function rememberedSlot(
+	asm: Machine,
+	{ roles: { SPARE, TAG } }: SharedCodeTarget,
+	{
+		shape,
+		site,
+		slot,
+		temp,
+	}: Readonly<Record<"shape" | "site" | "slot" | "temp", General>>,
+	writable: boolean,
+	known: () => void,
+): void {
+	const cache = (offset: number) => SITE_CACHE_OFFSET + offset;
+	const none = asm.label();
+	const others = asm.label();
+	const found = asm.label();
+	asm.load8(slot, site, cache(CACHE_SLOT_OFFSET));
+	asm.branch64At("eq", shape, site, cache(CACHE_SHAPE_OFFSET), TAG, asm.near(found));
+	// A shape that the site never met may well have the name where the first one has it.
+	asm.load16(TAG, shape, SHAPE_COUNT_OFFSET);
+	asm.branch32("hs", slot, TAG, asm.near(others));
+	asm.load64(temp, shape, SHAPE_PROPERTIES_OFFSET);
+	asm.add64Shifted(temp, temp, slot, Math.log2(SHAPE_PROPERTY_SIZE));
+	asm.load64(TAG, temp, 0);
+	asm.branch64At("ne", TAG, site, cache(CACHE_KEY_OFFSET), SPARE, asm.near(others));
+	asm.load8(TAG, temp, SHAPE_PROPERTY_ATTRIBUTES_OFFSET);
+	if (writable) {
+		asm.branchTest32(TAG, SHAPE_SPECIAL_ATTRIBUTES, true, asm.near(none));
+		asm.branchBit(TAG, SHAPE_WRITABLE_BIT, false, asm.near(none));
+	} else asm.branchBit(TAG, SHAPE_ACCESSOR_BIT, true, asm.near(none));
+	asm.bind(found);
+	known();
+	asm.bind(others);
+	for (let other = 0; other < CACHE_OTHER_SHAPES; ++other) {
+		asm.load8(TAG, site, cache(CACHE_POLY_COUNT_OFFSET));
+		asm.branch32Immediate("ls", TAG, other, asm.near(none));
+		asm.load8(slot, site, cache(CACHE_OTHER_SLOTS_OFFSET) + other);
+		asm.branch64At(
+			"eq",
+			shape,
+			site,
+			cache(CACHE_OTHER_SHAPES_OFFSET) + other * KEY_SIZE,
+			TAG,
+			asm.near(found),
+		);
+	}
+	asm.bind(none);
+}
+
+/**
+ * ROW = the word, counted from where the fields of an object start, at which the shape in T0
+ * has the name of the site at ROW, or zero when the site doesn't know. The site may be of a
+ * store, so it only counts a field that can be written. Leaves CELL and T0 alone.
+ */
+function siteSlot(asm: Machine, target: SharedCodeTarget): void {
+	const { LOADED, ROW, T0, T1 } = target.roles;
+	const unknown = asm.label();
+	const done = asm.label();
+	const operands = { shape: T0, site: ROW, slot: LOADED, temp: T1 };
+	requireOwnFields(asm, ROW, unknown);
+	rememberedSlot(asm, target, operands, true, () => {
+		asm.add64Immediate(ROW, LOADED, OBJECT_COMPACT_FIELDS_OFFSET / KEY_SIZE);
+		asm.jump(asm.near(done));
+	});
+	asm.bind(unknown);
+	asm.zero(ROW);
+	asm.bind(done);
+}
+
+/**
+ * Answers a named read whose site has met other shapes than the last one, when one of them, or
+ * the slot that the first has the name in, fits the receiver. The site then expects this shape
+ * next. Everything that it doesn't know is the helper's, which has the same arguments still.
+ */
+function siteField(asm: Machine, target: SharedCodeTarget): void {
+	const { ARGS, CELL, LOADED, RET, ROW, TAG } = target.roles;
+	const site = ARGS[3];
+	const missed = asm.label();
+	const elsewhere = asm.label();
+	const open = asm.label();
+	requireOwnFields(asm, site, missed);
+	asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
+	asm.branch64("lo", RET, TAG, asm.near(missed));
+	asm.payload(CELL, RET);
+	asm.load64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
+	const operands = { shape: LOADED, site, slot: ROW, temp: CELL };
+	rememberedSlot(asm, target, operands, false, () => {
+		asm.payload(CELL, RET);
+		asm.add64Immediate(ROW, ROW, OBJECT_COMPACT_FIELDS_OFFSET / KEY_SIZE);
+		asm.storePair64(LOADED, ROW, site, SITE_OWN_SHAPE_OFFSET);
+		asm.load16(TAG, CELL, OBJECT_FLAGS_OFFSET);
+		asm.branchTest32(TAG, OBJECT_STORAGE_MASK, true, asm.near(elsewhere));
+		asm.bind(open);
+		asm.loadIndexed64(RET, CELL, ROW, true);
+		asm.returnFromShared();
+		asm.bind(elsewhere);
+		asm.load64(LOADED, CELL, 0);
+		movedFields(asm, target);
+		asm.branchZero64(CELL, false, asm.near(open));
+		asm.jump(missed);
+	});
+	asm.bind(missed);
+}
+
+/**
+ * What the entry of a helper that keeps its caller's registers tries before it saves them. Each
+ * returns with the answer in RET, or goes on with every operand where it was.
+ */
+export const KEPT_ANSWERS: ReadonlyMap<
+	string,
+	(asm: Machine, target: SharedCodeTarget) => void
+> = new Map([[HELPERS.getNamed, siteField]]);

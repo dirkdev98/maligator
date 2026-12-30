@@ -267,6 +267,7 @@ import {
 	isObjectCopy,
 	layoutSites,
 	lengthRead,
+	slotsOfSeveral,
 	takesText,
 } from "./sites.ts";
 import type { MachineFunction, Target } from "./target.ts";
@@ -2121,6 +2122,7 @@ function encode<Relocation>(
 	let cellsOf = -1;
 	/** The last operation in the block that `readParameters` has taken care of. */
 	let lastParameterRead = -1;
+	const several = slotsOfSeveral(ir);
 	/**
 	 * What a named access left in CELL, LOADED and T0 for the next one on the same object:
 	 * see `openObject`. It lasts until some instruction follows that isn't known to keep them.
@@ -6089,8 +6091,8 @@ function encode<Relocation>(
 	 * also needs an object whose writes nothing else has to know of.
 	 *
 	 * An object that outgrew its cell keeps its fields behind a storage record. Exotic
-	 * objects always do, some with fields that only the runtime can read, so there the heap
-	 * type counts too. The fields that a closure shares with the others of its definition are
+	 * objects always do, and `movedFields` knows which of them have fields that only the
+	 * runtime can read. The fields that a closure shares with the others of its definition are
 	 * all read-only, so no store finds one here. The out-of-line half moves CELL so that the
 	 * index holds, and ends in `moved` if that returns true.
 	 */
@@ -9481,6 +9483,26 @@ function encode<Relocation>(
 				const shape = readBoxed(a, T0);
 				// The cache of a site counts the other shapes that its reads met.
 				const others = SITE_CACHE_OFFSET + CACHE_POLY_COUNT_OFFSET;
+				if (several.has(a)) {
+					const other = asm.label();
+					const at = siteBase(sites.state.get(index)! + SITE_OWN_SHAPE_OFFSET, 8);
+					asm.loadPair64(WORD, LOADED, ROW, at);
+					asm.branch64("ne", WORD, shape, other);
+					asm.bind(known);
+					integerResult(index, TypedArrayKind.int32);
+					later(() => {
+						asm.bind(other);
+						asm.move64(T0, shape);
+						asm.zero(LOADED);
+						// A site that found nothing yet has no shape either, and would match.
+						asm.branchZero64(T0, true, known);
+						stateAddress(ROW, sites.state.get(index)!);
+						callBody("siteSlot");
+						asm.move64(LOADED, ROW);
+						asm.jump(known);
+					});
+					return;
+				}
 				const at = siteBase(sites.state.get(index)!, others);
 				asm.load8(TAG, ROW, at + others);
 				asm.loadPair64(WORD, LOADED, ROW, at + SITE_OWN_SHAPE_OFFSET);
@@ -9497,18 +9519,38 @@ function encode<Relocation>(
 				if (!current.guesses) return;
 				const miss = asm.label();
 				openObject(readBoxed(a, T1), miss, a);
+				const slots = several.get(b);
+				const other = slots === undefined ? miss : asm.label();
+				const again = asm.label();
+				if (slots !== undefined) asm.bind(again);
 				const shape = readBoxed(b, WORD);
 				const observed =
 					(c & FieldsTest.stores) !== 0
 						? OBJECT_PROTOTYPE_FLAG | OBJECT_BUILTIN_FLAGS
 						: 0;
-				if ((c & FieldsTest.inCell) === 0) fieldsInCell(T0, shape, observed, miss);
+				if ((c & FieldsTest.inCell) === 0) fieldsInCell(T0, shape, observed, miss, other);
 				else {
 					const unlike = flagsInHeader(OBJECT_STORAGE_MASK | observed);
 					asm.branchUnlessMatch(LOADED, unlike, T0, shape, miss);
 				}
 				commitGeneral(index, CELL);
 				later(() => {
+					if (slots !== undefined) {
+						asm.bind(other);
+						// It is a flag then that differs.
+						if (observed !== 0) asm.branch64("eq", T0, readBoxed(b, WORD), miss);
+						for (const slot of slots) {
+							stateAddress(ROW, sites.state.get(slot)!);
+							callBody("siteSlot");
+							// The version without guesses has no use for the slots taken so far.
+							asm.branchZero32(ROW, true, miss);
+							asm.move64(LOADED, ROW);
+							integerResult(slot, TypedArrayKind.int32);
+						}
+						commitGeneral(b, T0);
+						asm.load64(LOADED, CELL, 0);
+						asm.jump(again);
+					}
 					asm.bind(miss);
 					// An exit moves the result like any value, so it has to be a word of this code,
 					// though the version without guesses never reads it.

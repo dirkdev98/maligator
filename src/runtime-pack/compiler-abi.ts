@@ -1,5 +1,6 @@
 import { compilerOperationAssertions } from "../../contracts/runtime/operation-assertions.ts";
 import * as abi from "../compiler/abi.ts";
+import type { Relocation as Arm64Relocation } from "../compiler/arm64/assembler.ts";
 import { Arm64Machine, roles as arm64Roles } from "../compiler/arm64/machine.ts";
 import { BUILTINS, GLOBAL_FUNCTIONS } from "../compiler/builtins.ts";
 import { Op, ResumeMode, Suspension } from "../compiler/ir.ts";
@@ -10,9 +11,10 @@ import {
 	RUNTIME,
 	runtimeEntrySymbol,
 } from "../compiler/runtime-operations.ts";
-import { emitDispatch, SHARED_BODIES } from "../compiler/shared-code.ts";
+import { emitDispatch, KEPT_ANSWERS, SHARED_BODIES } from "../compiler/shared-code.ts";
 import type { SharedCode, SharedCodeTarget } from "../compiler/shared-code.ts";
 import { TYPEOF_ANSWERS } from "../compiler/value-types.ts";
+import type { X64Relocation } from "../compiler/x64/assembler.ts";
 import { roles as x64Roles, X64Machine } from "../compiler/x64/machine.ts";
 
 type Constant = number | bigint;
@@ -181,9 +183,14 @@ const REALM_TABLES: typeof TABLES = {
 		nativeFunction: "MAL_HEAP_NATIVE_FUNCTION_OBJECT",
 		boundFunction: "MAL_HEAP_BOUND_FUNCTION_OBJECT",
 		array: "MAL_HEAP_ARRAY_OBJECT",
+		set: "MAL_HEAP_SET_OBJECT",
+		arrayBuffer: "MAL_HEAP_ARRAY_BUFFER_OBJECT",
 		typedArray: "MAL_HEAP_TYPED_ARRAY_OBJECT",
 		dataView: "MAL_HEAP_DATA_VIEW_OBJECT",
+		promise: "MAL_HEAP_PROMISE_OBJECT",
 		proxy: "MAL_HEAP_PROXY_OBJECT",
+		date: "MAL_HEAP_DATE_OBJECT",
+		regexp: "MAL_HEAP_REGEXP_OBJECT",
 		env: "MAL_HEAP_ENV",
 	}),
 	RealmVm: expressions({
@@ -249,6 +256,16 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	CLOSURE_STATE_SIZE: "sizeof(MalPocClosureState)",
 	SITE_SIZE: "sizeof(MalPocSite)",
 	KEY_SIZE: "sizeof(MalValue)",
+	SHAPE_PROPERTY_ATTRIBUTES_OFFSET: "offsetof(MalShapeProp, attrs)",
+	SHAPE_WRITABLE_BIT: "__builtin_ctz(MAL_PROPERTY_WRITABLE)",
+	SHAPE_ACCESSOR_BIT: "__builtin_ctz(MAL_PROPERTY_ACCESSOR)",
+	SHAPE_SPECIAL_ATTRIBUTES:
+		"MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_INTERNAL_FLAGS | MAL_SHAPE_DEFERRED_DATA",
+	CACHE_KEY_OFFSET: "offsetof(MalInlineCache, key)",
+	CACHE_SLOT_OFFSET: "offsetof(MalInlineCache, slot)",
+	CACHE_OTHER_SHAPES_OFFSET: "offsetof(MalInlineCache, poly_shape)",
+	CACHE_OTHER_SLOTS_OFFSET: "offsetof(MalInlineCache, poly_data)",
+	CACHE_OTHER_SHAPES: "MAL_IC_POLY_EXTRA",
 };
 
 /** What `abi.ts` exports that no C constant states. */
@@ -340,70 +357,59 @@ function assembly(lines: ReadonlyArray<string>): string {
 	return JSON.stringify(lines.map((line) => `\t${line}\n`).join(""));
 }
 
-/** The machine code of `SHARED_CODE`, as rows of `MAL_POC_SHARED_CODE(M)` per kind of pack. */
-function sharedAssembly(): ReadonlyArray<string> {
-	const helper = (symbol: string) => `MAL_KEPT_PREFIX "${symbol.slice(1)}"`;
-	const rows = <Relocation>(
-		target: SharedCodeTarget,
-		machine: () => Machine<Relocation>,
-		print: (code: MachineCode<Relocation>) => string,
-	) =>
-		(Object.keys(abi.SHARED_CODE) as Array<SharedCode>)
-			.map((name) => {
-				const asm = machine();
-				asm.beginShared();
-				// Its sites are the only ones that keep no value there.
-				asm.reserveWordScratch?.(name === "privateShape");
-				if (name === "dispatch")
-					emitDispatch(asm, target, {
-						enter: () => asm.continueAtRegister(target.roles.T0),
-						bound: true,
-						runtime: (symbol) => asm.continueAt(symbol),
-					});
-				else {
-					SHARED_BODIES[name](asm, target);
-					asm.returnFromShared();
-				}
-				return `M(${abi.SHARED_CODE[name].slice(1)}, ${print(asm.finish())})`;
-			})
-			.join(" ");
+function packSymbol(symbol: string): string {
+	return `MAL_KEPT_PREFIX "${symbol.slice(1)}"`;
+}
+
+/** Machine code as C strings of assembly, whose jumps out of it go to symbols of the pack. */
+function arm64Assembly({ code, relocations }: MachineCode<Arm64Relocation>): string {
+	const words = new DataView(code.buffer, code.byteOffset, code.byteLength);
+	const symbols = new Map(relocations.map(({ offset, symbol }) => [offset, symbol]));
+	return Array.from({ length: code.length / 4 }, (_, index) => {
+		const symbol = symbols.get(index * 4);
+		return symbol === undefined
+			? assembly([`.inst ${words.getUint32(index * 4, true)}`])
+			: `"\\tb " ${packSymbol(symbol)} "\\n"`;
+	}).join(" ");
+}
+
+function x64Assembly({ code, relocations }: MachineCode<X64Relocation>): string {
+	const result: Array<string> = [];
+	let at = 0;
+	const bytes = (end: number) => {
+		if (end > at) result.push(assembly([`.byte ${code.subarray(at, end).join(",")}`]));
+	};
+	for (const { offset, symbol, addend } of relocations) {
+		bytes(offset);
+		result.push(`"\\t.long " ${packSymbol(symbol)} " - . + ${addend}\\n"`);
+		at = offset + 4;
+	}
+	bytes(code.length);
+	return result.join(" ");
+}
+
+/**
+ * What the compiler's own machines make in each kind of pack. `emit` gets a new machine per
+ * piece of code.
+ */
+function perPack(
+	name: string,
+	emit: (
+		write: (body: (asm: Machine, target: SharedCodeTarget) => void) => string,
+	) => string,
+): ReadonlyArray<string> {
 	const arm64 = (realms: boolean) =>
-		rows(
-			{ roles: arm64Roles, float16: true, realms },
-			() => new Arm64Machine(false, false),
-			({ code, relocations }) => {
-				const words = new DataView(code.buffer, code.byteOffset, code.byteLength);
-				const symbols = new Map(
-					relocations.map(({ offset, symbol }) => [offset, symbol]),
-				);
-				return Array.from({ length: code.length / 4 }, (_, index) => {
-					const symbol = symbols.get(index * 4);
-					return symbol === undefined
-						? assembly([`.inst ${words.getUint32(index * 4, true)}`])
-						: `"\\tb " ${helper(symbol)} "\\n"`;
-				}).join(" ");
-			},
-		);
+		emit((body) => {
+			const asm = new Arm64Machine(false, false);
+			body(asm, { roles: arm64Roles, float16: true, realms });
+			return arm64Assembly(asm.finish());
+		});
 	const x64 = (realms: boolean) =>
-		rows(
-			{ roles: x64Roles, float16: false, realms },
-			() => new X64Machine(),
-			({ code, relocations }) => {
-				const result: Array<string> = [];
-				let at = 0;
-				const bytes = (end: number) => {
-					if (end > at)
-						result.push(assembly([`.byte ${code.subarray(at, end).join(",")}`]));
-				};
-				for (const { offset, symbol, addend } of relocations) {
-					bytes(offset);
-					result.push(`"\\t.long " ${helper(symbol)} " - . + ${addend}\\n"`);
-					at = offset + 4;
-				}
-				bytes(code.length);
-				return result.join(" ");
-			},
-		);
+		emit((body) => {
+			const asm = new X64Machine();
+			body(asm, { roles: x64Roles, float16: false, realms });
+			return x64Assembly(asm.finish(true));
+		});
 	return [
 		["defined(__aarch64__) && MAL_REALMS", arm64(true)],
 		["defined(__aarch64__)", arm64(false)],
@@ -411,9 +417,59 @@ function sharedAssembly(): ReadonlyArray<string> {
 		["1", x64(false)],
 	].flatMap(([condition, code], index, { length }) => [
 		`#${index === 0 ? "if" : "elif"} ${condition}`,
-		`#define MAL_POC_SHARED_CODE(M) ${code}`,
+		`#define ${name} ${code}`,
 		...(index === length - 1 ? ["#endif"] : []),
 	]);
+}
+
+/** The machine code of `SHARED_CODE`, as rows of `MAL_POC_SHARED_CODE(M)` per kind of pack. */
+function sharedAssembly(): ReadonlyArray<string> {
+	return perPack("MAL_POC_SHARED_CODE(M)", (write) =>
+		(Object.keys(abi.SHARED_CODE) as Array<SharedCode>)
+			.map((name) => {
+				const code = write((asm, target) => {
+					asm.beginShared();
+					// Its sites are the only ones that keep no value there.
+					asm.reserveWordScratch?.(name === "privateShape");
+					if (name === "dispatch")
+						emitDispatch(asm, target, {
+							enter: () => asm.continueAtRegister(target.roles.T0),
+							bound: true,
+							runtime: (symbol) => asm.continueAt(symbol),
+						});
+					else {
+						SHARED_BODIES[name](asm, target);
+						asm.returnFromShared();
+					}
+				});
+				return `M(${abi.SHARED_CODE[name].slice(1)}, ${code})`;
+			})
+			.join(" "),
+	);
+}
+
+/**
+ * The machine code of `KEPT_ANSWERS`, as `MAL_POC_KEPT_ANSWER_<helper>`. A pack that counts
+ * what its helpers do, or checks each call of one, leaves every answer to them.
+ */
+function keptAnswers(): ReadonlyArray<string> {
+	return abi.KEPT_HELPERS.flatMap((symbol) => {
+		const macro = `MAL_POC_KEPT_ANSWER_${symbol.slice(1)}`;
+		const answer = KEPT_ANSWERS.get(symbol);
+		if (answer === undefined) return [`#define ${macro} ""`];
+		return [
+			"#if MAL_PERF_STATS || MAL_OPERATION_ASSERTIONS",
+			`#define ${macro} ""`,
+			"#else",
+			...perPack(macro, (write) =>
+				write((asm, target) => {
+					asm.beginShared();
+					answer(asm, target);
+				}),
+			),
+			"#endif",
+		];
+	});
 }
 
 function keptAssembly(): ReadonlyArray<string> {
@@ -497,7 +553,7 @@ function keptAssembly(): ReadonlyArray<string> {
 		);
 	}
 	result.push(
-		`#define MAL_POC_KEPT_HELPERS(M) ${abi.KEPT_HELPERS.map((name) => `M(${name.slice(1)})`).join(" ")}`,
+		`#define MAL_POC_KEPT_HELPERS(M) ${abi.KEPT_HELPERS.map((name) => `M(${name.slice(1)}, MAL_POC_KEPT_ANSWER_${name.slice(1)})`).join(" ")}`,
 	);
 	return result;
 }
@@ -605,6 +661,7 @@ export function compilerAbiAssertions(header: string): string {
 		"/* Generated by src/runtime-pack/compiler-abi.ts from the compiler's tables. */",
 		"#pragma once",
 		...always,
+		...keptAnswers(),
 		...keptAssembly(),
 		...sharedAssembly(),
 		"#if MAL_REALMS",

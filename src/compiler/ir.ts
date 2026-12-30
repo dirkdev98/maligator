@@ -364,8 +364,9 @@ export const Op = {
 	 * a: a `SiteShape`, b: an index into `names`, c: a `FieldAccess`. Which word an object of
 	 * that shape has the name at, counted from where its fields start, as the site of such an
 	 * access to that name remembers it. A site that stores only remembers a field that can be
-	 * written. Zero where the site remembers another shape or none, or has met several: a loop
-	 * that goes through it would not stay with one.
+	 * written. Zero where the site remembers another shape or none. It is zero as well where
+	 * the site has met several, unless the `Fields` for the shape may meet `several` too: a
+	 * loop that goes through the site would not stay with one.
 	 */
 	FieldSlot: 101,
 	/**
@@ -374,6 +375,11 @@ export const Op = {
 	 * until a property is added to the object. For fields in the object that is its own
 	 * address. Code that guesses leaves for the version without guesses for anything but an
 	 * object of that shape. That version has no use for it.
+	 *
+	 * Where it may be of `several` shapes, code that guesses takes on the shape of an object
+	 * whose slots the sites of all its `FieldSlot`s remember: from there on, the `SiteShape`
+	 * and those slots are of that shape. Nothing else may read them, so that the slots which
+	 * an access finds are always of the object that its `Fields` tested last.
 	 */
 	Fields: 102,
 	/**
@@ -472,6 +478,8 @@ export const FieldsTest = {
 	inCell: 1,
 	/** That nothing but the object has to know of a store to one of them. */
 	stores: 2,
+	/** Not that it is of the shape: any that the sites of its slots know will do. */
+	several: 4,
 } as const;
 
 /** What a `GuessNumber` most likely gives, which decides how to keep it. */

@@ -13,7 +13,7 @@ import {
 	SMALL_CELL_LIMIT,
 } from "./abi.ts";
 import { BUILTINS } from "./builtins.ts";
-import { FieldAccess, Op } from "./ir.ts";
+import { FieldAccess, FieldsTest, Op } from "./ir.ts";
 import type { FamilyIr, LiteralProperty } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
 
@@ -142,6 +142,26 @@ const NO_BORROWED: ReadonlyMap<number, number> = new Map();
 /** Whether an operation gives what the site of a read of a name remembers. */
 function asksSite(op: number): boolean {
 	return op === Op.SiteShape || op === Op.FieldSlot || op === Op.SiteMethod;
+}
+
+/**
+ * Per `SiteShape` that a `Fields` may take on `several` shapes in: the `FieldSlot`s of it that
+ * some access reads behind that.
+ */
+export function slotsOfSeveral(ir: FamilyIr): ReadonlyMap<number, ReadonlyArray<number>> {
+	const slots = new Map<number, Array<number>>();
+	const { op } = ir;
+	for (let at = op.indexOf(Op.Fields); at >= 0; at = op.indexOf(Op.Fields, at + 1))
+		if ((ir.c[at]! & FieldsTest.several) !== 0) slots.set(ir.b[at]!, []);
+	if (slots.size === 0) return slots;
+	for (let index = 0; index < ir.length; index++) {
+		const isRead = op[index] === Op.FieldRead;
+		if (!isRead && op[index] !== Op.FieldWrite) continue;
+		const slot = isRead ? ir.c[index]! : ir.operands[ir.b[index]! + 1]!;
+		const known = slots.get(ir.a[slot]!);
+		if (known !== undefined && !known.includes(slot)) known.push(slot);
+	}
+	return slots;
 }
 
 /**

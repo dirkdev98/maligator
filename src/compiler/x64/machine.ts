@@ -1386,9 +1386,13 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.bind(keep);
 	}
 
-	/** The position table that follows holds 32-bit numbers, so INT3 aligns the code's end. */
-	finish(): MachineCode<X64Relocation> {
+	/**
+	 * The position table that follows holds 32-bit numbers, so INT3 aligns the code's end,
+	 * unless the code `continues` in what is behind it.
+	 */
+	finish(continues = false): MachineCode<X64Relocation> {
 		const { code, relocations } = this.#asm.finish();
+		if (continues) return { code, relocations };
 		const padded = new Uint8Array(Math.ceil(code.length / 8) * 8).fill(INT3);
 		padded.set(code);
 		return { code: padded, relocations };

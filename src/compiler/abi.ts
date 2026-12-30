@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 157;
+export const PACK_ABI_VERSION = 158;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
 export const DelegateResult = {
@@ -129,6 +129,7 @@ export const SHARED_CODE = {
 	privateShape: "_mal_poc_shared_private_shape",
 	movedFields: "_mal_poc_shared_moved_fields",
 	sparseElement: "_mal_poc_shared_sparse_element",
+	siteSlot: "_mal_poc_shared_site_slot",
 } as const;
 
 /** The scalar caller-saved value registers. Pack shims save exactly these homes. */
@@ -480,9 +481,14 @@ export const HeapType = {
 	nativeFunction: 7,
 	boundFunction: 8,
 	array: 9,
+	set: 11,
+	arrayBuffer: 15,
 	typedArray: 16,
 	dataView: 17,
+	promise: 18,
 	proxy: 22,
+	date: 23,
+	regexp: 26,
 	env: 28,
 } as const;
 export const RealmHeapType = {
@@ -491,9 +497,14 @@ export const RealmHeapType = {
 	nativeFunction: 8,
 	boundFunction: 9,
 	array: 10,
+	set: 12,
+	arrayBuffer: 16,
 	typedArray: 17,
 	dataView: 18,
+	promise: 19,
 	proxy: 23,
+	date: 24,
+	regexp: 27,
 	env: 29,
 } as const;
 /** Whether a Proxy has a [[Call]] internal method, a byte that never changes. */
@@ -541,6 +552,12 @@ export const OBJECT_SHAPE_OFFSET = 8;
 export const SHAPE_COUNT_OFFSET = 4;
 export const SHAPE_PROPERTIES_OFFSET = 8;
 export const SHAPE_PROPERTY_SIZE = 16;
+/** The byte of a row whose bit `SHAPE_ACCESSOR_BIT` says that the property has no value. */
+export const SHAPE_PROPERTY_ATTRIBUTES_OFFSET = 12;
+export const SHAPE_WRITABLE_BIT = 0;
+export const SHAPE_ACCESSOR_BIT = 3;
+/** What a property has none of unless a store has to do more than write its value. */
+export const SHAPE_SPECIAL_ATTRIBUTES = 0xf8;
 /** The Array of names that every `for…in` over an object of the shape reads. */
 export const SHAPE_FOR_IN_KEYS_OFFSET = 32;
 /** `MalSymbol`'s flag word; its high bits are the one-based property hint of a private name. */
@@ -596,6 +613,7 @@ export const SITE_OWN_FIELD_OFFSET = 8;
 /** The `MalInlineCache` inside a `MalPocSite`, and its fields. */
 export const SITE_CACHE_OFFSET = 24;
 export const CACHE_SHAPE_OFFSET = 0;
+export const CACHE_KEY_OFFSET = 8;
 export const CACHE_MODE_OFFSET = 67;
 export const CACHE_VALUE_OFFSET = 16;
 export const CACHE_OBJECT_OFFSET = 24;
@@ -603,6 +621,11 @@ export const CACHE_OBJECT_OFFSET = 24;
 export const LAYOUT_ATTEMPTS_OFFSET = 12;
 export const LAYOUT_ATTEMPTS = 32;
 export const CACHE_PROTO_OFFSET = 32;
+/** A row of own fields: the slot in the row's shape, then more shapes and the slot in each. */
+export const CACHE_SLOT_OFFSET = 56;
+export const CACHE_OTHER_SHAPES_OFFSET = 32;
+export const CACHE_OTHER_SLOTS_OFFSET = 57;
+export const CACHE_OTHER_SHAPES = 3;
 export const CACHE_WATCHED_EPOCH_OFFSET = 32;
 export const CACHE_POLY_COUNT_OFFSET = 66;
 export const CACHE_RECEIVER_TYPE_OFFSET = 68;
