@@ -1,3 +1,4 @@
+import { TypedArrayKind } from "./abi.ts";
 import { FamilyAnalysis } from "./analysis.ts";
 import { BUILTINS } from "./builtins.ts";
 import type { Growth } from "./code-size.ts";
@@ -43,8 +44,8 @@ import {
 
 /**
  * A fast version of small inner loops over arrays and objects. One guard before the loop asks
- * what every access in it would ask again: whether each receiver is a typed array of the kind
- * its `new` names, with memory, or else an Array that keeps every element in its dense
+ * what every access in it would ask again: whether each receiver is a typed array of the
+ * expected kind, with memory, or else an Array that keeps every element in its dense
  * store. Where it holds, the loop runs as a copy whose accesses read and write at an
  * address that was looked up once. Where it doesn't, the loop runs as it was.
  *
@@ -98,8 +99,8 @@ const TYPEOF_UNDEFINED = TYPEOF_ANSWERS.findIndex(({ answer }) => answer === "un
 interface Receiver {
 	readonly value: number;
 	/**
-	 * The `TypedArrayKind` that its `new` names, `DATA_VIEW` for one whose accessors the loop
-	 * calls, or `ARRAY_VIEW`: a receiver that nothing names a kind for is taken for an Array.
+	 * The expected `TypedArrayKind`, `DATA_VIEW` for a receiver whose accessors the loop
+	 * calls, or `ARRAY_VIEW` when the loop has no indication of another kind.
 	 */
 	readonly kind: number;
 	/** The reads of its `length` in the loop, or of the `byteLength` of a `DataView`. */
@@ -194,6 +195,16 @@ function isLengthRead(ir: FamilyIr, index: number): boolean {
  */
 function isFieldRead(ir: FamilyIr, index: number): boolean {
 	return ir.op[index] === Op.GetNamed && ir.c[index] === 0 && !isLengthRead(ir, index);
+}
+
+/**
+ * Whether a key is computed for the access, as in `out[i * 2 + 1] = low`. A loop that stores
+ * in such places most likely packs bytes: that is how code converts text, colors and numbers.
+ * Of the kinds of typed arrays only this one is common enough to look for without a hint.
+ */
+function isComputed(ir: FamilyIr, key: number): boolean {
+	const op = ir.op[key];
+	return op === Op.Add || op === Op.Mul || op === Op.ShiftLeft;
 }
 
 /** Whether an operation reads an element, as `GetElement` or for a callback of an array method. */
@@ -822,6 +833,9 @@ function chooseLoops(
 		const views = new Set<number>();
 		/** The fields, by name, that some operation in the loop takes for a Number. */
 		const numeric = new Set<number>();
+		/** The objects without an expected kind, which a loop that packs takes for bytes. */
+		const bytes = new Set<number>();
+		let packs = false;
 		for (const block of blocks) {
 			if (isOther(block)) continue;
 			for (
@@ -829,6 +843,15 @@ function chooseLoops(
 				index < ir.blockStart[block + 1]!;
 				index++
 			) {
+				const op = ir.op[index]!;
+				if (
+					!strangers &&
+					(op === Op.GetElement || op === Op.SetElement) &&
+					expectedView(ir, ir.a[index]!) < 0
+				) {
+					bytes.add(ir.a[index]!);
+					packs ||= op === Op.SetElement && isComputed(ir, ir.b[index]!);
+				}
 				if (readsDeclaredCell(ir, index)) cells.add(index);
 				if (callsInside(index)) {
 					accessors.add(index);
@@ -840,10 +863,13 @@ function chooseLoops(
 					});
 			}
 		}
+		if (!packs || [...bytes].some((value) => ir.op[value] === Op.Array)) bytes.clear();
 		const isInside = (value: number) =>
 			innermost[blockOf[value]!] === header + 1 && !cells.has(value);
-		const viewOf = (value: number) =>
-			strangers && expectsByPlace(ir, value) ? ARRAY_VIEW : expectedView(ir, value);
+		const viewOf = (value: number) => {
+			if (strangers && expectsByPlace(ir, value)) return ARRAY_VIEW;
+			return bytes.has(value) ? TypedArrayKind.uint8 : expectedView(ir, value);
+		};
 		const readsByteLength = (index: number) =>
 			ir.op[index] === Op.GetNamed &&
 			views.has(ir.a[index]!) &&
@@ -1114,7 +1140,7 @@ function chooseLoops(
 		if (
 			!strangers &&
 			[...receivers.values()].some(
-				({ value, kind }) => kind >= 0 && expectsByPlace(ir, value),
+				({ value, kind }) => kind >= 0 && (expectsByPlace(ir, value) || bytes.has(value)),
 			)
 		)
 			candidates.push({ header, blocks, strangers: true });

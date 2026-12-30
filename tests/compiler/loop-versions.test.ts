@@ -18,6 +18,22 @@ function versions(source: string, options?: Parameters<typeof planUse>[1]): numb
 	).size;
 }
 
+test("a loop that stores at computed positions looks for bytes in unknown objects", () => {
+	const { ir } = planUse({
+		"main.js": `export function use(input, output) {
+			for (let i = 0; i < input.length; i++) {
+				output[i * 2] = input[i] & 15;
+				output[i * 2 + 1] = input[i] >> 4;
+			}
+			return output;
+		}`,
+	});
+	const bytes = Array.from(ir.op.keys()).filter(
+		(index) => ir.op[index] === Op.IsView && ir.b[index] === TypedArrayKind.uint8,
+	);
+	expect(new Set(bytes.map((index) => ir.a[index])).size).toBe(ir.params);
+});
+
 const overRows = (body: string) => `export function use(rows, given) {
 	let sum = 0
 	for (const row of rows) { ${body} }
@@ -260,8 +276,9 @@ export function use(rules, seen) {
 	],
 	[
 		"stores further along an Array with every turn, which may be past its end",
-		`export function use(a) {
-	for (let i = 0; i < a.length; i++) a[i + 1] = a[i]
+		`export function use(n) {
+	const a = [n]
+	for (let i = 0; i < n; i++) a[i + 1] = a[i]
 	return a
 }`,
 	],
