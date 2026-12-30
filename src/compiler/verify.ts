@@ -341,7 +341,7 @@ export function verifyDefinitionRow(
 	if (nameLength < 0) fail("definition row name");
 	if (
 		(flags >>> DefinitionFlag.countShift > MAX_SHAPED_FIELDS &&
-			flags & DefinitionFlag.constructor) ||
+			flags & (DefinitionFlag.constructor | DefinitionFlag.commonJS)) ||
 		(flags & DefinitionFlag.classConstructor && !(flags & DefinitionFlag.constructor)) ||
 		(flags & DefinitionFlag.derivedConstructor &&
 			!(flags & DefinitionFlag.classConstructor)) ||

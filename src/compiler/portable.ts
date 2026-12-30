@@ -3,8 +3,7 @@ import { FamilyAnalysis } from "./analysis.ts";
 import type { AnalyzedModule } from "./analyzed-module.ts";
 import { BUILTINS } from "./builtins.ts";
 import type { FamilyInputs } from "./facts.ts";
-import { MODULE_BODY } from "./graph.ts";
-import { familySymbol } from "./graph.ts";
+import { countedCells, familySymbol } from "./graph.ts";
 import {
 	definesValue,
 	mayThrow,
@@ -75,7 +74,7 @@ import { frameInputRoots, liveRootCandidates, exactRootCandidates } from "./root
  * families around it. `reported` is the function a private entry's frames name, and
  * empty for every other family, whose frames name itself. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 102;
+export const PORTABLE_IMAGE_VERSION = 103;
 
 const IMAGE_MAGIC = "MALIMAGE";
 
@@ -246,7 +245,7 @@ export function emitPortableFamily(
 		positionCount: positions.offsets.length,
 		positions: 0,
 		copied,
-		moduleCells: name === MODULE_BODY ? (module.outline.moduleCells ?? 0) : 0,
+		moduleCells: countedCells(name, module.outline.moduleCells),
 		...(inputs.moduleGraph ? { moduleRecords: inputs.moduleGraph.length } : {}),
 		role,
 		workerAliases: inputs.workerAliases,

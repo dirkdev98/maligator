@@ -700,20 +700,29 @@ void mal_vm_cjs_remove_child(MalVm *vm, MalValue parent, MalValue child) {
     mal_gc_unroot(&root);
 }
 
+/** The fields of a module that comes from a file, with the `paths` that the loader adds to its own. */
+#define MAL_CJS_MODULE_FIELDS 8
+
+static MalObject *mal_vm_cjs_new_object(MalVm *vm, u8 fields) {
+    return mal_object_new_reserved(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]), fields);
+}
+
 MalValue mal_vm_cjs_new_module(
-    MalVm *vm, MalValue filename, MalValue dirname, MalValue parent, bool main) {
+    MalVm *vm, MalValue filename, MalValue dirname, MalValue parent, bool main, u8 export_count) {
     MalValue roots[] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
-    roots[1] = mal_value_from_object(mal_intrinsic_new_object(vm));
-    MalObject *module = mal_intrinsic_new_object(vm);
+    bool has_path = !mal_value_is_undefined(filename);
+    // Every reader of the module goes through this object, so its fields belong in its cell.
+    roots[1] = mal_value_from_object(mal_vm_cjs_new_object(vm, export_count));
+    MalObject *module = mal_vm_cjs_new_object(vm, has_path ? MAL_CJS_MODULE_FIELDS : 1);
     roots[0] = mal_value_from_object(module);
 #if MAL_REALMS
     if (vm->module_loader != nullptr)
         mal_object_set_prototype(module, mal_value_to_object(mal_module_loader_value(vm, MAL_MODULE_LOADER_PROTOTYPE)));
 #endif
     MalPropertyFlags visible = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
-    bool has_path = !mal_value_is_undefined(filename);
     if (has_path) {
         MalValue module_id = main ? mal_value_from_string(mal_intrinsic_ascii(vm, ".")) : filename;
         mal_intrinsic_define_data(vm, module, "id", module_id, visible);
@@ -763,7 +772,9 @@ MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValu
     };
     MalRootSpan args_span;
     mal_gc_root(&args_span, args, countof(args));
-    args[Module] = mal_vm_cjs_new_module(vm, filename, dirname, parent, main);
+    const MalFunction *function = mal_vm_function(vm, vm->runtime_image->cjs_module_function_indices[id]);
+    args[Module] =
+        mal_vm_cjs_new_module(vm, filename, dirname, parent, main, function->constructor_slot_reserve);
     args[Exports] = mal_object_get_own(mal_value_to_object(args[Module]), exports_key).desc.value;
     bool has_path = !mal_value_is_undefined(filename);
     if (!mal_vm_cjs_add_child(vm, parent, args[Module], false)) {
@@ -776,8 +787,6 @@ MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValu
     if (has_path && vm->module_loader != nullptr) vm->module_loader->enter(vm, filename, args[Module]);
 #endif
 
-    i32 function_index = vm->runtime_image->cjs_module_function_indices[id];
-    const MalFunction *function = mal_vm_function(vm, function_index);
     MAL_OPERATION_PROGRAM_CALL(vm, wrapper,
         function->compiled(
             vm, args[Exports], args, 5, mal_value_new_undefined(), nullptr,

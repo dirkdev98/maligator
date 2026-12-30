@@ -257,7 +257,10 @@ typedef struct MalFunction {
      */
     bool is_class_constructor;
 
-    /** The fields that the code of a constructor gives its instances; see `MalConstructSlack`. */
+    /**
+     * The fields that the code of a constructor gives its instances; see `MalConstructSlack`.
+     * For the wrapper of a CommonJS module, the names that it exports.
+     */
     u8 constructor_slot_reserve;
 
     /**
@@ -2268,7 +2271,9 @@ MalValue mal_vm_cjs_require(MalVm *vm, i32 id);
 MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValue filename, MalValue dirname, MalValue parent, bool main);
 
 /** A CommonJS module object that has not run, with empty `exports`. */
-MalValue mal_vm_cjs_new_module(MalVm *vm, MalValue filename, MalValue dirname, MalValue parent, bool main);
+/* `export_count` is how many names its exports object has room for. */
+MalValue mal_vm_cjs_new_module(
+    MalVm *vm, MalValue filename, MalValue dirname, MalValue parent, bool main, u8 export_count);
 /**
  * Adds a module to `parent.children`, or takes it out while the exception of its code is
  * pending. A `cached` one may be there already. Both skip a parent that is no object.

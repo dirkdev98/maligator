@@ -1738,7 +1738,7 @@ static MalValue node_module_constructor(
             module_dirname(path);
             roots[3] = module_utf8(vm, *path == '\0' ? "." : path);
             free(path);
-            roots[3] = mal_vm_cjs_new_module(vm, roots[0], roots[3], roots[1], false);
+            roots[3] = mal_vm_cjs_new_module(vm, roots[0], roots[3], roots[1], false, 0);
             mal_intrinsic_define_data(vm, mal_value_to_object(roots[3]), "filename", MAL_VALUE_NULL,
                 MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
             mal_object_set_prototype(mal_value_to_object(roots[3]), prototype);

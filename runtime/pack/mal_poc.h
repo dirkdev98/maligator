@@ -412,8 +412,9 @@ typedef enum MalPocDefinitionFlag {
     MAL_POC_DEFINITION_READS_REGISTERS_ALONE = 16384,
     /*
      * Higher bits carry the number of binding cells owned by a module body, the number of
-     * module records of a MODULE_GRAPH launcher, which owns no cells, or the number of
-     * fields that a CONSTRUCTOR is known to give its instances.
+     * module records of a MODULE_GRAPH launcher, which owns no cells, the number of
+     * fields that a CONSTRUCTOR is known to give its instances, or the number of names that
+     * the module of a COMMONJS wrapper is known to export.
      */
     MAL_POC_DEFINITION_COUNT_SHIFT = 15,
 } MalPocDefinitionFlag;

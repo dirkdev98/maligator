@@ -5,7 +5,7 @@ import { narrowArm64 } from "./arm64/narrow.ts";
 import { arm64Elf, arm64MachO } from "./arm64/target.ts";
 import { CompileError } from "./diagnostics.ts";
 import type { FamilyInputs } from "./facts.ts";
-import { familySymbol, MODULE_BODY } from "./graph.ts";
+import { countedCells, familySymbol } from "./graph.ts";
 import { CodegenLimit, generate } from "./lowering.ts";
 import { calledSymbol, checkEntries, definitionRow, planFamily } from "./plan.ts";
 import type { FamilyPlan } from "./plan.ts";
@@ -155,7 +155,7 @@ export function nativeFamilySource(
 		role,
 		name,
 		origin: module.origin(name),
-		moduleCells: name === MODULE_BODY ? (module.outline.moduleCells ?? 0) : 0,
+		moduleCells: countedCells(name, module.outline.moduleCells),
 		...(inputs.moduleGraph ? { moduleRecords: inputs.moduleGraph.length } : {}),
 		workerAliases: inputs.workerAliases,
 	};

@@ -339,7 +339,7 @@ static usize mal_poc_padded(usize bytes) {
 
 static bool mal_poc_row_well_formed(const MalPocDefinition *row, bool launched) {
     return row->name_length >= 0 &&
-        (!(row->flags & MAL_POC_DEFINITION_CONSTRUCTOR) ||
+        (!(row->flags & (MAL_POC_DEFINITION_CONSTRUCTOR | MAL_POC_DEFINITION_COMMONJS)) ||
             row->flags >> MAL_POC_DEFINITION_COUNT_SHIFT <= MAL_SHAPE_MAX_INLINE_SLOTS) &&
         (!(row->flags & (MAL_POC_DEFINITION_ASYNC | MAL_POC_DEFINITION_GENERATOR)) ||
             !(row->flags & MAL_POC_DEFINITION_CONSTRUCTOR)) &&
@@ -356,7 +356,8 @@ static bool mal_poc_row_well_formed(const MalPocDefinition *row, bool launched) 
 
 /* The binding cells a row owns, unless its high bits count something else. */
 static i32 mal_poc_module_cells(const MalPocDefinition *row) {
-    return row->flags & (MAL_POC_DEFINITION_MODULE_GRAPH | MAL_POC_DEFINITION_CONSTRUCTOR)
+    return row->flags & (MAL_POC_DEFINITION_MODULE_GRAPH | MAL_POC_DEFINITION_CONSTRUCTOR |
+            MAL_POC_DEFINITION_COMMONJS)
         ? 0 : row->flags >> MAL_POC_DEFINITION_COUNT_SHIFT;
 }
 
@@ -708,7 +709,8 @@ static MalFunction mal_poc_function_of(const MalPocDefinition *row, bool launche
         .has_prototype = (row->flags & (MAL_POC_DEFINITION_CONSTRUCTOR | MAL_POC_DEFINITION_GENERATOR)) != 0,
         .is_class_constructor = (row->flags & MAL_POC_DEFINITION_CLASS) != 0,
         .is_derived_constructor = (row->flags & MAL_POC_DEFINITION_DERIVED) != 0,
-        .constructor_slot_reserve = row->flags & MAL_POC_DEFINITION_CONSTRUCTOR
+        .constructor_slot_reserve =
+            row->flags & (MAL_POC_DEFINITION_CONSTRUCTOR | MAL_POC_DEFINITION_COMMONJS)
             ? (u8) (row->flags >> MAL_POC_DEFINITION_COUNT_SHIFT) : 0,
         // The portable executor reads a vector.
         .takes_register_arguments = !launched,

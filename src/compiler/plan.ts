@@ -4,6 +4,7 @@ import {
 	DEFINITION_HEADER_SIZE,
 	DefinitionField,
 	DefinitionFlag,
+	ORDINARY_SHAPED_FIELDS,
 } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
@@ -822,7 +823,7 @@ export interface RowSource {
 	readonly positions: number;
 	/** What the last rows of the position table say about copied bodies. */
 	readonly copied?: PositionTable["copied"];
-	/** The binding cells a module body owns. */
+	/** The cells of the module that the family counts, as `countedCells` says. */
 	readonly moduleCells?: number;
 	/**
 	 * In a launcher that evaluates the program through module records: how many, one
@@ -864,9 +865,11 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 	const copiedAt = aliasesAt + padded(aliases.length);
 	const row = new Uint8Array(copiedAt + copied.length * COPIED_ROW_SIZE);
 	const view = new DataView(row.buffer);
-	const count = ir.constructible
+	let count = ir.constructible
 		? namedFieldsOf(ir)
 		: (source.moduleRecords ?? source.moduleCells ?? 0);
+	// Room for more would keep the object shaped, and one of that size takes less as a table.
+	if (ir.name === COMMONJS_WRAPPER && count > ORDINARY_SHAPED_FIELDS) count = 0;
 	if (count >= 2 ** (32 - DefinitionFlag.countShift))
 		throw new Error(`unsupported module graph or module of ${count} records or bindings`);
 	view.setInt32(DefinitionField.length, ir.functionLength, true);

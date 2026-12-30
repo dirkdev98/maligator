@@ -591,7 +591,7 @@ static MalValue load_file(MalVm *vm, MalValue path, const char *kind, MalValue p
         goto done;
     }
     roots[SCRATCH] = directory_of(vm, path);
-    roots[MODULE] = mal_vm_cjs_new_module(vm, path, roots[SCRATCH], parent, main);
+    roots[MODULE] = mal_vm_cjs_new_module(vm, path, roots[SCRATCH], parent, main, 0);
     if (main) vm->intrinsics[MAL_INTRINSIC_CJS_MAIN_MODULE] = roots[MODULE];
     roots[SCRATCH] = mal_node_module_paths(vm, roots[SCRATCH]);
     if (failed(vm)) goto done;

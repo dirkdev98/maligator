@@ -16,6 +16,7 @@ import { readsOf } from "../facts.ts";
 import { runGrammar } from "../frontend-grammar.ts";
 import type { FrontendProfile } from "../frontend-profile.ts";
 import {
+	COMMONJS_WHOLE,
 	COMMONJS_WRAPPER,
 	CommonJSParameter,
 	ENTRY_LAUNCHER,
@@ -348,9 +349,7 @@ export function* lowerModuleSteps(
 	if (parsed instanceof Rejection) throw parsed;
 	const { typeEdits } = parsed;
 	const commonJS =
-		options.commonJS === undefined
-			? undefined
-			: ["default", "module.exports", ...options.commonJS];
+		options.commonJS === undefined ? undefined : [...COMMONJS_WHOLE, ...options.commonJS];
 	const layout = typeof options.evalCode === "object" ? options.evalCode : undefined;
 	const written = script
 		? scriptBody(parsed, options.evalCode !== undefined, layout)
@@ -2243,12 +2242,7 @@ export function* lowerModuleSteps(
 				const table = binding?.kind === "state" ? (binding.name ?? name) : name;
 				if (lateTables.has(table)) lateTableReads.add(table);
 			}
-			const summary = declarationSummaryInputs(
-				inputs,
-				name,
-				kind,
-				[...lateTableReads].sort(),
-			);
+			const summary = declarationSummaryInputs(inputs, name, [...lateTableReads].sort());
 			if (tracksFamilies)
 				optimizationKeys.set(name, optimizationKey(options.digest, inputs, summary));
 			identity = digest(() => [

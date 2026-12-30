@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 156;
+export const PACK_ABI_VERSION = 157;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
 export const DelegateResult = {
@@ -781,8 +781,9 @@ export const DefinitionFlag = {
 	readsRegistersAlone: 16384,
 	/**
 	 * Higher bits carry the number of binding cells owned by a module body, the number of
-	 * module records of a `moduleGraph` launcher, which owns no cells, or the number of
-	 * fields that a `constructor` is known to give its instances.
+	 * module records of a `moduleGraph` launcher, which owns no cells, the number of
+	 * fields that a `constructor` is known to give its instances, or the number of names that
+	 * the module of a `commonJS` wrapper is known to export.
 	 */
 	countShift: 15,
 } as const;

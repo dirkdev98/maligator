@@ -22,7 +22,13 @@ import { checkFamilyContract, deriveFamilyContract } from "./contracts.ts";
 import type { FamilyContract } from "./contracts.ts";
 import { copyableBody, copySizes } from "./copies.ts";
 import { FamilyUses } from "./family-uses.ts";
-import { COMMONJS_WRAPPER, ENTRY_LAUNCHER, familySymbol, MODULE_BODY } from "./graph.ts";
+import {
+	COMMONJS_WRAPPER,
+	countedCells,
+	ENTRY_LAUNCHER,
+	familySymbol,
+	MODULE_BODY,
+} from "./graph.ts";
 import type { ModuleRole } from "./graph.ts";
 import {
 	canonicalBytes,
@@ -827,13 +833,7 @@ function summarize(
 			: {}),
 		body:
 			digest?.(
-				codeInputs(
-					ir,
-					positions,
-					callSites,
-					left,
-					ir.kind === "module" ? moduleCells : 0,
-				),
+				codeInputs(ir, positions, callSites, left, countedCells(ir.name, moduleCells)),
 			) ?? "",
 		declaration,
 		...(contract === undefined ? {} : { contract }),

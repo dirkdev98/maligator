@@ -1,6 +1,6 @@
 import { PositionName } from "../abi.ts";
 import { rebasePositions } from "../analysis.ts";
-import { COMMONJS_WRAPPER, ENTRY_LAUNCHER, MODULE_BODY } from "../graph.ts";
+import { COMMONJS_WRAPPER, countedCells, ENTRY_LAUNCHER, MODULE_BODY } from "../graph.ts";
 import { NO_SOURCE, PLACED_POSITIONS } from "../ir.ts";
 import type { FamilyIr, PositionTable } from "../ir.ts";
 import type { LimitsProfile } from "../limits.ts";
@@ -741,10 +741,9 @@ export function declarationSummaryInputs(
 		loaded,
 	}: OptimizeDeclarationInputs,
 	name: string,
-	kind: "module" | "function",
 	lateTableReads: ReadonlyArray<string>,
 ): ReadonlyArray<unknown> {
-	const members = [kind === "module" ? moduleCells : undefined, lateTableReads];
+	const members = [countedCells(name, moduleCells), lateTableReads];
 	if (name === MODULE_BODY)
 		return [...members, [...hostInitializers], optionalInitializer];
 	if (name === ENTRY_LAUNCHER) return [...members, initializesImports];
