@@ -5,13 +5,7 @@ import type {
 	ModuleOutline,
 } from "./analyzed-module.ts";
 import { joinResults, NOTHING, UNKNOWN_RESULT } from "./calls.ts";
-import type {
-	CallRequest,
-	ConsumedResult,
-	FamilyCalls,
-	Origin,
-	ResultFact,
-} from "./calls.ts";
+import type { CallRequest, ConsumedResult, FamilyCalls, ResultFact } from "./calls.ts";
 import { objectNamed, propertyNamed } from "./constant-objects.ts";
 import { mayCopy } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
@@ -1102,7 +1096,7 @@ export function evaluationOrder(
 /** What a module knows about a request, final unless following it `leaves` the module. */
 interface LocalAnswer {
 	readonly leaves: boolean;
-	readonly target: ResolvedTarget | undefined;
+	readonly found: ResolvedTargets | undefined;
 }
 
 /**
@@ -1114,19 +1108,10 @@ const localAnswers = new WeakMap<ModuleView, Map<CallRequest, LocalAnswer>>();
 /** How many functions that pass on each other's results one request follows. */
 const RESULT_STEPS = 16;
 
-/** The callee a request most likely reaches, and what its result is when it does. */
-interface ResolvedTarget {
+/** A function that a call can reach, and what the family gets when it does. */
+export interface CallTarget {
 	/** The callee's symbol. */
 	readonly symbol: string;
-	/** Whether code has to compare the function it loaded with the callee. */
-	readonly guarded: boolean;
-	/** The value that it loads can be no other function, whose environment it still supplies. */
-	readonly certain?: true;
-	/**
-	 * For a `new`: the callee can be called with a new object as its receiver, which is what
-	 * the `new` then gives. A stack trace knows a class constructor by itself.
-	 */
-	readonly fills?: "class" | "function";
 	/** The part of the result the family uses, when it is known. */
 	readonly result?: ResultFact;
 	/** The private entry that gives all the family asks for. */
@@ -1142,20 +1127,28 @@ interface ResolvedTarget {
 	};
 	/** The callee's body, when it offers one that a call of the family can take. */
 	readonly copy?: CopyableBody;
-	/**
-	 * The other functions that the module has under the name of a method, when nothing tells
-	 * which one a call reaches. All of them offer a body, and only copies of all are of use.
-	 */
-	readonly alternatives?: ReadonlyArray<Alternative>;
 }
 
-export interface Alternative {
-	readonly symbol: string;
-	readonly copy: CopyableBody;
+/** What the calls of a request reach. */
+interface ResolvedTargets {
+	/**
+	 * Every function that something points at, the most likely one first. A call that code has to
+	 * guard can also reach another one.
+	 */
+	readonly targets: ReadonlyArray<CallTarget>;
+	/** Whether code has to compare the function it loaded with a target. */
+	readonly guarded: boolean;
+	/** The value that it loads can be no other function, whose environment it still supplies. */
+	readonly certain?: true;
+	/**
+	 * For a `new`: the callee can be called with a new object as its receiver, which is what
+	 * the `new` then gives. A stack trace knows a class constructor by itself.
+	 */
+	readonly fills?: "class" | "function";
 }
 
 /** A family's request, resolved. The receiver and arguments stay each call's own operands. */
-export interface ResolvedCall extends ResolvedTarget {
+export interface ResolvedCall extends ResolvedTargets {
 	/** Its place among the requests of the family. */
 	readonly request: number;
 }
@@ -1179,35 +1172,30 @@ export function resolveCalls(
 	if (calls?.requests === undefined) return resolved;
 	const { work } = scope;
 	const module = viewOf(outline, work);
-	let resolver: Resolver | undefined;
-	for (const [index, request] of calls.requests.entries()) {
-		const local = localAnswer(module, request, calls.requests, isCallback, work);
+	const { requests } = calls;
+	let asking: Asking | undefined;
+	for (const [index, request] of requests.entries()) {
+		const local = localAnswer(module, request, requests, isCallback, work);
 		if (local.leaves) {
-			resolver ??= new Resolver(scope);
-			const target = resolveRequest(
-				resolver,
-				module,
-				request,
-				calls.requests,
-				keepCalls,
-				isCallback,
-				work,
-				scope,
-			);
-			if (target !== undefined) resolved.push({ request: index, ...target });
+			const resolver = asking?.resolver ?? new Resolver(scope);
+			asking ??= { resolver, module, requests, keepCalls, isCallback, work, scope };
+			const found = resolveRequest(asking, request);
+			if (found !== undefined) resolved.push({ request: index, ...found });
 			continue;
 		}
-		if (local.target === undefined || (keepCalls && local.target.fills)) continue;
-		const { copy, ...others } = local.target;
-		if (copy === undefined || !keepCalls)
-			resolved.push({ request: index, ...local.target });
-		else if (
-			others.alternatives === undefined &&
-			(others.guarded || others.result !== undefined || others.entry !== undefined)
-		)
-			resolved.push({ request: index, ...others });
+		const found = keepCalls && local.found ? withoutBodies(local.found) : local.found;
+		if (found !== undefined) resolved.push({ request: index, ...found });
 	}
 	return resolved;
+}
+
+/** What a product that copies no body does with an answer: it makes one call in place of one. */
+function withoutBodies(found: ResolvedTargets): ResolvedTargets | undefined {
+	const [{ copy: _, ...target }, ...others] = found.targets as [CallTarget];
+	if (others.length > 0 || found.fills !== undefined) return undefined;
+	return found.guarded || target.result !== undefined || target.entry !== undefined
+		? { ...found, targets: [target] }
+		: undefined;
 }
 
 /** Whether resolving a family's calls asks for another module. */
@@ -1229,7 +1217,7 @@ function leavesModule(
 function localAnswer(
 	module: ModuleView,
 	request: CallRequest,
-	others: ReadonlyArray<CallRequest>,
+	requests: ReadonlyArray<CallRequest>,
 	isCallback: boolean,
 	work: ProgramWork | undefined,
 ): LocalAnswer {
@@ -1239,61 +1227,101 @@ function localAnswer(
 	let answer = answers.get(request);
 	if (answer === undefined) {
 		const resolver = new Resolver(LOCAL_SCOPE);
-		const target = resolveRequest(
-			resolver,
-			module,
+		const found = resolveRequest(
+			{
+				resolver,
+				module,
+				requests,
+				keepCalls: false,
+				isCallback,
+				work,
+				scope: LOCAL_SCOPE,
+			},
 			request,
-			others,
-			false,
-			isCallback,
-			work,
 		);
-		answer = { leaves: resolver.leaves, target };
+		answer = { leaves: resolver.leaves, found };
 		answers.set(request, answer);
 	}
 	return answer;
 }
 
+/** Who asks what its calls reach, and where the answers come from. */
+interface Asking {
+	readonly resolver: Resolver;
+	readonly module: ModuleView;
+	/** Those of the family, whose results a call may pass. */
+	readonly requests: ReadonlyArray<CallRequest>;
+	readonly keepCalls: boolean;
+	readonly isCallback: boolean;
+	readonly work: ProgramWork | undefined;
+	readonly scope: CallScope;
+}
+
 function resolveRequest(
-	resolver: Resolver,
-	module: ModuleView,
+	asking: Asking,
 	request: CallRequest,
-	/** Those of its family, whose results it may pass. */
-	others: ReadonlyArray<CallRequest>,
-	keepCalls: boolean,
-	isCallback: boolean,
-	work: ProgramWork | undefined,
-	scope: CallScope = LOCAL_SCOPE,
-): ResolvedTarget | undefined {
-	const { callee, exact, certain, constructs, consumes, kept, varying = 0 } = request;
-	const passes = { varying, isRepeated: isCallback || request.repeated === true };
-	const target =
-		exact || certain
-			? resolver.exactFunctionOf(module, callee[0]!)
-			: resolver.functionOf(module, callee);
-	if (target === undefined)
-		return exact || certain || constructs || kept || keepCalls
-			? undefined
-			: severalTargets(resolver, module, callee, passes, scope);
-	const { module: at, family } = target;
-	const { needsNew, fills } = resolver.ask(at, Question.family, family)!;
-	if (constructs) {
-		// Only machine code can make the receiver apart from the call.
-		if (!fills || keepCalls) return undefined;
-		const copy = offeredCopy(resolver, target, passes, scope);
+): ResolvedTargets | undefined {
+	const { resolver, module, keepCalls } = asking;
+	const { callee, exact, certain, constructs } = request;
+	if (constructs) return resolveConstruct(asking, request);
+	if (exact || certain) {
+		const callable = resolver.exactFunctionOf(module, callee[0]!);
+		const target = callable && targetAt(asking, request, callable);
+		if (target === undefined) return undefined;
+		const { copy, entry, result } = target;
+		if (exact && (copy ?? entry ?? result) === undefined) return undefined;
 		return {
-			symbol: at.families.get(family)!.symbol,
-			guarded: true,
-			fills: needsNew ? "class" : "function",
+			targets: [target],
+			guarded: exact !== true,
 			...(certain ? { certain } : {}),
-			...(copy === undefined ? {} : { copy }),
 		};
 	}
-	if (needsNew) return undefined;
-	const copy =
-		kept || keepCalls ? undefined : offeredCopy(resolver, target, passes, scope);
+	const pointedAt = resolver.functionsOf(module, callee);
+	const found = pointedAt.length > 0 ? pointedAt : resolver.methodsOf(module, callee);
+	if (keepCalls && found.length > 1) return undefined;
+	const targets = found.flatMap((each) => targetAt(asking, request, each) ?? []);
+	return targets.length === 0 ? undefined : { targets, guarded: true };
+}
+
+/** The function that a `new` can call with an object that machine code made. */
+function resolveConstruct(
+	asking: Asking,
+	request: CallRequest,
+): ResolvedTargets | undefined {
+	const { resolver, module, keepCalls } = asking;
+	const { callee, certain } = request;
+	const target = certain
+		? resolver.exactFunctionOf(module, callee[0]!)
+		: resolver.functionOf(module, callee);
+	if (target === undefined) return undefined;
+	const { needsNew, fills } = resolver.ask(
+		target.module,
+		Question.family,
+		target.family,
+	)!;
+	if (!fills || keepCalls) return undefined;
+	const copy = offeredCopy(asking, request, target);
+	return {
+		targets: [{ symbol: symbolOf(target), ...(copy === undefined ? {} : { copy }) }],
+		guarded: true,
+		fills: needsNew ? "class" : "function",
+		...(certain ? { certain } : {}),
+	};
+}
+
+/** What a request gets from one function that its calls can reach, unless that needs a `new`. */
+function targetAt(
+	asking: Asking,
+	request: CallRequest,
+	target: Callee,
+): CallTarget | undefined {
+	const { resolver, module, requests, keepCalls, work } = asking;
+	if (resolver.ask(target.module, Question.family, target.family)!.needsNew)
+		return undefined;
+	const { consumes, kept } = request;
+	const copy = kept || keepCalls ? undefined : offeredCopy(asking, request, target);
 	const entry = entryFor(resolver, target, request, (made) => {
-		const maker = resolver.exactFunctionOf(module, others[made]!.callee[0]!);
+		const maker = resolver.exactFunctionOf(module, requests[made]!.callee[0]!);
 		const found = maker && resolver.ask(maker.module, Question.entry, maker.family);
 		return found === undefined ? [] : givenBy(found);
 	});
@@ -1303,17 +1331,17 @@ function resolveRequest(
 			: consumes.kinds && givesNumber(entry)
 				? { kinds: Type.number }
 				: consumedPart(resultFacts(resolver, target, consumes, work), consumes);
-	if (exact && result === undefined && entry === undefined && copy === undefined)
-		return undefined;
 	return {
-		// Its name and the module's role make up the symbol.
-		symbol: at.families.get(family)!.symbol,
-		guarded: exact !== true,
-		...(certain ? { certain } : {}),
+		symbol: symbolOf(target),
 		...(result === undefined ? {} : { result }),
 		...(entry === undefined ? {} : { entry }),
 		...(copy === undefined ? {} : { copy }),
 	};
+}
+
+/** Its name and the module's role make up the symbol. */
+function symbolOf({ module, family }: Callee): string {
+	return module.families.get(family)!.symbol;
 }
 
 /**
@@ -1321,46 +1349,18 @@ function resolveRequest(
  * suits. What an entry with the fields of a record gives rests on those fields, and a call
  * that has to pass the object instead can find anything in them.
  */
-function givesNumber(entry: ResolvedTarget["entry"]): boolean {
+function givesNumber(entry: CallTarget["entry"]): boolean {
 	return entry?.signature?.returns === Type.number && entry.takes === undefined;
 }
 
-/** What the calls of a request say of the copies that they can take. */
-interface Passes {
-	/** The parameters that none of them passes a constant. */
-	readonly varying: number;
-	readonly isRepeated: boolean;
-}
-
-/** The functions that a method can be, when each offers a body that the call can take. */
-function severalTargets(
-	resolver: Resolver,
-	module: ModuleView,
-	callee: ReadonlyArray<Origin>,
-	passes: Passes,
-	scope: CallScope,
-): ResolvedTarget | undefined {
-	const offers: Array<Alternative> = [];
-	for (const target of resolver.methodsOf(module, callee)) {
-		if (resolver.ask(target.module, Question.family, target.family)!.needsNew)
-			return undefined;
-		const copy = offeredCopy(resolver, target, passes, scope);
-		if (copy === undefined) return undefined;
-		offers.push({ symbol: target.module.families.get(target.family)!.symbol, copy });
-	}
-	const [first, ...alternatives] = offers;
-	return first && { ...first, guarded: true, alternatives };
-}
-
-/** The body a function offers a call, which asks for the body only when it can take it. */
+/** The body a function offers a request, which asks for the body only when it can take it. */
 function offeredCopy(
-	resolver: Resolver,
+	{ resolver, isCallback, scope }: Asking,
+	{ varying = 0, repeated }: CallRequest,
 	{ module, family }: Callee,
-	passes: Passes,
-	scope: CallScope,
 ): CopyableBody | undefined {
 	const terms = resolver.ask(module, Question.terms, family);
-	if (terms === undefined || !mayCopy(terms, passes.varying, passes.isRepeated))
+	if (terms === undefined || !mayCopy(terms, varying, isCallback || repeated === true))
 		return undefined;
 	const body = resolver.ask(module, Question.copy, family)!;
 	const { refs = [], members = [] } = body;
@@ -1424,7 +1424,7 @@ function entryFor(
 	{ module, family }: Callee,
 	request: CallRequest,
 	fieldsGiven: (request: number) => ReadonlyArray<string>,
-): ResolvedTarget["entry"] {
+): CallTarget["entry"] {
 	const { numbers, consumes, records } = request;
 	// An entry takes Numbers, gives one, or does without a record of its callers.
 	if (

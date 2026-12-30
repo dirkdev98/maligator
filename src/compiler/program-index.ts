@@ -48,7 +48,7 @@ export interface ModuleStores {
 	readonly members: ReadonlyMap<Origin, Found>;
 	readonly parents: ReadonlyMap<string, Origin>;
 	readonly instances: ReadonlyMap<string, Found>;
-	/** What the prototypes of functions hold, by member name. */
+	/** The functions that any object holds, by member name. */
 	readonly methods: ReadonlyMap<string, Found>;
 }
 
@@ -71,9 +71,6 @@ export interface ModuleFlow {
 	/** It can load what it requires by a name it computes. */
 	readonly computesRequires: boolean;
 }
-
-/** The last step to the prototype of a function. */
-const PROTOTYPE = stepOf("", ".prototype");
 
 /**
  * What follows from one outline, whatever the program holds. All but the names of its
@@ -168,11 +165,11 @@ export class ModuleView {
 				const [object, name, value] = member;
 				store(members, stepOf(object, `.${name}`), value);
 				if (rootOf(object) !== object) paths.push(member);
-				if (object.endsWith(PROTOTYPE)) store(methods, name, value);
 			}
 			for (const [child, parent] of calls.definitions.parents) parents.set(child, parent);
 			for (const [name, value] of calls.definitions.instances)
 				store(instances, name, value);
+			for (const [name, value] of calls.definitions.methods) store(methods, name, value);
 		}
 		const stores = { slots, members, parents, instances, methods };
 		// Following a path asks this view for the stores found so far.
@@ -526,6 +523,36 @@ interface Place {
 	readonly origin: Origin;
 }
 
+/** Every place that something may be, or that there are more than are worth following. */
+type Places = ReadonlyArray<Place> | typeof SEVERAL;
+const NOWHERE: ReadonlyArray<Place> = [];
+
+/** With how many functions a call is compared at most. */
+export const MOST_TARGETS = 4;
+
+/** The different places that `follow` finds from each of `starts`. */
+function gather<Start>(
+	starts: ReadonlyArray<Start>,
+	follow: (start: Start) => Places,
+): Places {
+	if (starts.length === 1) return follow(starts[0]!);
+	const found: Array<Place> = [];
+	for (const start of starts) {
+		const places = follow(start);
+		if (places === SEVERAL) return SEVERAL;
+		for (const place of places)
+			if (
+				!found.some((one) => one.module === place.module && one.origin === place.origin)
+			)
+				found.push(place);
+	}
+	return found.length > MOST_TARGETS ? SEVERAL : found;
+}
+
+function onlyPlace(places: Places): Place | undefined {
+	return places !== SEVERAL && places.length === 1 ? places[0] : undefined;
+}
+
 /** A family of a module. */
 export interface Callee {
 	readonly module: ModuleView;
@@ -570,33 +597,37 @@ export class Resolver {
 	/** The object an origin leads to in its own module, by the shortest path to it. */
 	placeOf(module: ModuleView, origin: Origin): Origin | undefined {
 		this.#steps = 0;
-		const place = this.#walk(module, [origin]);
+		const place = onlyPlace(this.#walk(module, [origin]));
 		return place?.module === module ? place.origin : undefined;
 	}
 
 	/** The function a value most likely is: the only one its known origins lead to. */
 	functionOf(module: ModuleView, origins: ReadonlyArray<Origin>): Callee | undefined {
 		this.#steps = 0;
-		const place = this.#walk(module, origins);
+		const place = onlyPlace(this.#walk(module, origins));
 		return place && this.#calleeAt(place.module, place.origin);
 	}
 
 	/**
-	 * The functions that the classes of a module have as a method of the name that a value is
-	 * read by, or none when one of them holds what is known to be something else.
+	 * The functions that a value can be, in the order of its origins, or none when those lead to
+	 * more than `MOST_TARGETS` places. Nothing tells that it can't be another one.
 	 */
-	methodsOf(module: ModuleView, origins: ReadonlyArray<Origin>): Array<Callee> {
+	functionsOf(module: ModuleView, origins: ReadonlyArray<Origin>): ReadonlyArray<Callee> {
+		this.#steps = 0;
+		const places = this.#walk(module, origins);
+		if (places === SEVERAL) return [];
+		return places.flatMap((place) => this.#calleeAt(place.module, place.origin) ?? []);
+	}
+
+	/**
+	 * The functions that a module stores under the name that a method is read by, whatever object
+	 * has them.
+	 */
+	methodsOf(module: ModuleView, origins: ReadonlyArray<Origin>): ReadonlyArray<Callee> {
 		const origin = origins.find((each) => each.startsWith(Root.method));
 		if (origin === undefined) return [];
 		const stored = this.ask(module, Question.method, origin.slice(1)) ?? [];
-		if (stored === SEVERAL) return [];
-		const found = new Map<string, Callee>();
-		for (const one of stored) {
-			const callee = this.functionOf(module, [one]);
-			if (callee === undefined) return [];
-			found.set(`${callee.module.outline.id}#${callee.family}`, callee);
-		}
-		return [...found.values()];
+		return stored === SEVERAL ? [] : this.functionsOf(module, stored);
 	}
 
 	/** The function an exact origin holds, which every store on the way has to guarantee. */
@@ -624,42 +655,37 @@ export class Resolver {
 		return origin === undefined ? undefined : this.#calleeAt(module, rootOf(origin));
 	}
 
-	/** The one place all origins of a value lead to that lead anywhere. */
-	#walk(module: ModuleView, origins: Found): Place | undefined {
-		if (origins === SEVERAL || origins.length === 0) return undefined;
+	/** The places that the origins of a value lead to, of those that lead anywhere. */
+	#walk(module: ModuleView, origins: Found): Places {
+		if (origins === SEVERAL) return SEVERAL;
 		// A store can name itself, such as `this.lexer = this.lexer || new Lexer()`.
-		if (this.#walking.includes(origins) || ++this.#steps > RESOLUTION_STEPS)
-			return undefined;
+		if (
+			origins.length === 0 ||
+			this.#walking.includes(origins) ||
+			++this.#steps > RESOLUTION_STEPS
+		)
+			return NOWHERE;
 		this.#walking.push(origins);
-		const found = this.#onlyPlace(module, origins);
+		const found = gather(origins, (origin) => this.#follow(module, origin));
 		this.#walking.pop();
 		return found;
 	}
 
-	#onlyPlace(module: ModuleView, origins: ReadonlyArray<Origin>): Place | undefined {
-		let found: Place | undefined;
-		for (const origin of origins) {
-			if (origin.startsWith(Root.method)) continue;
-			let end = origin.indexOf("\n");
-			let place = this.#root(module, end < 0 ? origin : origin.slice(0, end));
-			while (end >= 0) {
-				const start = end + 1;
-				end = origin.indexOf("\n", start);
-				const next = origin.slice(start, end < 0 ? undefined : end) as Step;
-				place = place ? this.#step(place, next) : this.#instanceUnder(module, next);
-			}
-			if (place === undefined) continue;
-			if (
-				found !== undefined &&
-				(found.module !== place.module || found.origin !== place.origin)
-			)
-				return undefined;
-			found = place;
+	#follow(module: ModuleView, origin: Origin): Places {
+		if (origin.startsWith(Root.method)) return NOWHERE;
+		let end = origin.indexOf("\n");
+		let places = this.#root(module, end < 0 ? origin : origin.slice(0, end));
+		while (end >= 0) {
+			const start = end + 1;
+			end = origin.indexOf("\n", start);
+			const next = origin.slice(start, end < 0 ? undefined : end) as Step;
+			places =
+				places.length > 0 ? this.#step(places, next) : this.#instanceUnder(module, next);
 		}
-		return found;
+		return places;
 	}
 
-	#root(module: ModuleView, root: Origin): Place | undefined {
+	#root(module: ModuleView, root: Origin): Places {
 		switch (root[0]) {
 			case Root.member:
 				return this.#instanceUnder(module, `.${root.slice(1)}`);
@@ -671,33 +697,40 @@ export class Resolver {
 			case Root.require: {
 				const target = this.#required(module, root.slice(1));
 				return target?.outline.commonJS === true
-					? this.#step({ module: target, origin: Root.module }, ".exports")
-					: undefined;
+					? this.#stepFrom({ module: target, origin: Root.module }, ".exports")
+					: NOWHERE;
 			}
 			case Root.import: {
 				const found = this.#export(module, root);
-				if (found === undefined) return undefined;
+				if (found === undefined) return NOWHERE;
 				return "family" in found
-					? { module: found.module, origin: `${Root.function}${found.family}` }
+					? [{ module: found.module, origin: `${Root.function}${found.family}` }]
 					: this.#root(found.module, `${Root.slot}${found.slot}`);
 			}
 			default:
-				return { module, origin: root };
+				return [{ module, origin: root }];
 		}
 	}
 
-	#step({ module, origin }: Place, next: Step): Place | undefined {
-		if (++this.#steps > RESOLUTION_STEPS) return undefined;
+	#step(places: Places, next: Step): Places {
+		return places === SEVERAL
+			? SEVERAL
+			: gather(places, (place) => this.#stepFrom(place, next));
+	}
+
+	#stepFrom({ module, origin }: Place, next: Step): Places {
+		if (++this.#steps > RESOLUTION_STEPS) return NOWHERE;
 		if (origin.startsWith(Root.namespace))
 			return next === "new"
-				? undefined
+				? NOWHERE
 				: this.#root(module, `${Root.import}${next.slice(1)}\t${origin.slice(1)}`);
 		const path = stepOf(origin, next);
-		if (next === "new") return { module, origin: path };
+		if (next === "new") return [{ module, origin: path }];
 		const stored = this.ask(module, Question.member, path);
 		if (stored !== undefined) return this.#walk(module, stored);
-		if (origin === Root.module && next === ".exports") return { module, origin: EXPORTS };
-		if (next === ".prototype") return { module, origin: path };
+		if (origin === Root.module && next === ".exports")
+			return [{ module, origin: EXPORTS }];
+		if (next === ".prototype") return [{ module, origin: path }];
 		const root = rootOf(origin);
 		const isInstance = origin === stepOf(root, "new");
 		if (root.startsWith(Root.function) && (isInstance || origin === root)) {
@@ -706,18 +739,15 @@ export class Resolver {
 				this.ask(module, Question.member, stepOf(stepOf(root, ".prototype"), next));
 			if (method) return this.#walk(module, method);
 			const parent = this.ask(module, Question.parent, root.slice(1));
-			const base = parent === undefined ? undefined : this.#walk(module, [parent]);
-			if (base !== undefined)
-				return this.#step(
-					isInstance ? { ...base, origin: stepOf(base.origin, "new") } : base,
-					next,
-				);
+			const bases = parent === undefined ? NOWHERE : this.#walk(module, [parent]);
+			if (bases.length > 0)
+				return this.#step(isInstance ? this.#step(bases, "new") : bases, next);
 		}
 		return this.#instanceUnder(module, next);
 	}
 
-	/** The instance a module stores under a member name, whatever object has the member. */
-	#instanceUnder(module: ModuleView, next: Step): Place | undefined {
+	/** The instances a module stores under a member name, whatever object has the member. */
+	#instanceUnder(module: ModuleView, next: Step): Places {
 		return this.#walk(module, this.ask(module, Question.instance, next.slice(1)) ?? []);
 	}
 

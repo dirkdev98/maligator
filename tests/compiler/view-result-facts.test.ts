@@ -47,7 +47,9 @@ function viewsOf(other: string) {
 
 test("an indexed reader asks for a factory's view kind through a reexport", () => {
 	const { element, forward } = viewsOf("Uint32Array");
-	expect(element.inputs.targets?.[0]?.result?.view).toBe(TypedArrayKind.uint32);
+	expect(element.inputs.targets?.[0]?.targets[0]?.result?.view).toBe(
+		TypedArrayKind.uint32,
+	);
 	expect(element.reads.get("inner.js")).toContain(`${Question.view}make`);
 	expect(forward.reads.get("inner.js")?.has(`${Question.view}make`)).not.toBe(true);
 });
@@ -61,5 +63,5 @@ test("a conflicting return invalidates the reader's view kind", () => {
 	expect(changedAnswers(before.maker, after.maker, asked).changed).toContain(
 		`${Question.view}make`,
 	);
-	expect(after.element.inputs.targets?.[0]?.result?.view).toBeUndefined();
+	expect(after.element.inputs.targets?.[0]?.targets[0]?.result?.view).toBeUndefined();
 });

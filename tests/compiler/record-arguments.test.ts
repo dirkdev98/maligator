@@ -16,7 +16,7 @@ import { calledSymbol, checkEntries, planFamily } from "../../src/compiler/plan.
 import type { FamilyPlan } from "../../src/compiler/plan.ts";
 import { Type } from "../../src/compiler/value-types.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
-import { analyzeProgram, planUse } from "./program.ts";
+import { analyzeProgram, mapTargets, planUse } from "./program.ts";
 
 /**
  * Owner: J, records passed to calls that stay calls. A function that only reads fields of
@@ -680,12 +680,12 @@ export const use = (a, b) => width({ start: a, end: b })`;
 			"main.js",
 		)!;
 		const { inputs } = planUse({ "main.js": source });
-		const targets = inputs.targets!.map((target) => ({
+		const changed = mapTargets(inputs, (target) => ({
 			...target,
 			entry: { ...target.entry!, takes: [{ parameter: 0, names }] },
 		}));
 		try {
-			planFamily(module, "use", { ...inputs, targets });
+			planFamily(module, "use", changed);
 		} catch (error) {
 			if (error instanceof EntryContradiction) return error.symbol;
 			throw error;

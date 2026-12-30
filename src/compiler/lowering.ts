@@ -4174,17 +4174,20 @@ function encode<Relocation>(
 				return;
 			}
 			openCallee(readBoxed(b, T0), a, targets.falsy, b);
-			if (ir.c[index] === CalleeTest.constructs) {
-				asm.branch32("ne", TAG, T2, targets.falsy);
-				if (realms) {
-					// Entering a function of another realm switches realms, which the runtime does.
-					asm.load64(T2, T1, RealmFunction.realm);
-					loadVmWord(TAG, RealmVm.currentRealm);
-					asm.branch64("ne", TAG, T2, targets.falsy);
+			const constructs = ir.c[index] === CalleeTest.constructs;
+			if (constructs || realms) asm.branch32("ne", TAG, T2, targets.falsy);
+			if (realms) {
+				// Entering a function of another realm switches realms, which the runtime does.
+				asm.load64(T2, T1, RealmFunction.realm);
+				loadVmWord(TAG, RealmVm.currentRealm);
+				if (!constructs) {
+					finishIntegers("eq", 64, TAG, T2, true);
+					return;
 				}
-				asm.load8(TAG, T1, FUNCTION_WINDOW_OFFSET);
-				finishImmediate("eq", 32, TAG, 0, true);
-			} else finishIntegers("eq", 32, TAG, T2, true);
+				asm.branch64("ne", TAG, T2, targets.falsy);
+			}
+			asm.load8(TAG, T1, FUNCTION_WINDOW_OFFSET);
+			finishImmediate("eq", 32, TAG, 0, true);
 			return;
 		}
 		if (op === Op.UnitEq || op === Op.UnitNe) {

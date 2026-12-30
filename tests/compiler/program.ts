@@ -15,7 +15,7 @@ import { emitFamily } from "../../src/compiler/compile.ts";
 import type { TargetOptions } from "../../src/compiler/compile.ts";
 import { CompileError } from "../../src/compiler/diagnostics.ts";
 import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
-import type { FamilyInputs, ProgramFacts } from "../../src/compiler/facts.ts";
+import type { CallTarget, FamilyInputs, ProgramFacts } from "../../src/compiler/facts.ts";
 import { objectTraits, reachObjects } from "../../src/compiler/global-reach.ts";
 import type { Reached } from "../../src/compiler/global-reach.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
@@ -111,17 +111,31 @@ function withoutCopies(
 	inputs: FamilyInputs,
 	staysCalled: (symbol: string) => boolean,
 ): FamilyInputs {
-	if (!inputs.targets?.some(({ symbol }) => staysCalled(symbol))) return inputs;
+	const called = mapTargets(inputs, (target) => {
+		if (!staysCalled(target.symbol)) return target;
+		const { copy: _, ...others } = target;
+		return others;
+	});
+	return {
+		...called,
+		targets: called.targets?.filter(
+			({ guarded, targets }) =>
+				guarded || targets.some(({ copy, entry, result }) => copy ?? entry ?? result),
+		),
+	};
+}
+
+/** The same inputs with every function that a call can reach replaced. */
+export function mapTargets(
+	inputs: FamilyInputs,
+	change: (target: CallTarget) => CallTarget,
+): FamilyInputs {
 	return {
 		...inputs,
-		targets: inputs.targets.flatMap((target) => {
-			if (!staysCalled(target.symbol)) return [target];
-			const { copy: _, alternatives, ...called } = target;
-			return alternatives === undefined &&
-				(called.guarded || called.entry || called.result)
-				? [called]
-				: [];
-		}),
+		targets: inputs.targets?.map((call) => ({
+			...call,
+			targets: call.targets.map(change),
+		})),
 	};
 }
 

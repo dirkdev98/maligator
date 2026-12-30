@@ -32,6 +32,7 @@ import {
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { lateUse } from "./late-objects.ts";
+import { LOCKED_FUNCTIONS } from "./locked-members.generated.ts";
 import { runtime } from "./runtime-operations.ts";
 import { numberAt } from "./turns.ts";
 import { kindsByOperation } from "./types.ts";
@@ -282,6 +283,8 @@ export interface CallDefinitions {
 	readonly parents: ReadonlyArray<readonly [family: string, parent: Origin]>;
 	/** Per member name: the instances stored under it. */
 	readonly instances: ReadonlyArray<readonly [name: string, value: Found]>;
+	/** Per member name: the functions stored under it, whatever object has the member. */
+	readonly methods: ReadonlyArray<readonly [name: string, value: Found]>;
 }
 
 /** A family's part of its declaration's description. */
@@ -1441,6 +1444,16 @@ class CallOrigins {
 			([name, stores]) => [name, this.#joined(stores)] as const,
 		);
 
+		const methods: Array<readonly [string, Found]> = [];
+		for (const [name, stores] of this.#stores) {
+			if (name.includes("\n") || BUILTIN_METHODS.has(name)) continue;
+			const functions = stores.reduce<Found>((all, { body, value }) => {
+				const found = this.originOf(body, value);
+				return join(all, found === SEVERAL ? found : found.filter(isFunctionRoot));
+			}, NONE);
+			if (functions.length > 0) methods.push([name, functions]);
+		}
+
 		const literals = new Map<Origin, Array<Found>>();
 		const reached = new Set<Origin>([EXPORTS]);
 		const reach = (found: Found) => {
@@ -1462,13 +1475,19 @@ class CallOrigins {
 		const kept = [...members.values()].filter(
 			({ object }) => !object.startsWith(Root.object) || reached.has(rootOf(object)),
 		);
-		return slots.size + kept.length + parents.length + instances.length === 0
+		return slots.size +
+			kept.length +
+			parents.length +
+			instances.length +
+			methods.length ===
+			0
 			? undefined
 			: {
 					slots: [...slots].map(([slot, { value, exact }]) => [slot, value, exact]),
 					members: kept.map(({ object, name, value }) => [object, name, value]),
 					parents,
 					instances,
+					methods,
 				};
 	}
 
@@ -1669,26 +1688,36 @@ function calledFamily(ir: FamilyIr, call: number): Origin | undefined {
 }
 
 /**
- * What a method call asks for where the origins of the method lead to no function: a copy of
- * each method that it can reach, when that may save it an object that it makes to pass, or a
- * call in every round of a loop.
+ * What a method call asks for where the origins of the method lead to no function: the ones
+ * that the program stores under its name.
  */
-function methodOfUnknown(
-	body: Body,
-	call: number,
-	analysis: FamilyAnalysis,
-	refuses: ReturnType<typeof refusedCopies>,
-): ReadonlyArray<Origin> {
-	const { ir } = body;
+function methodOfUnknown(ir: FamilyIr, call: number): ReadonlyArray<Origin> {
 	const method = ir.a[call]!;
 	if (ir.op[call] !== Op.CallMethod || ir.op[method] !== Op.GetNamed) return NONE;
-	const start = ir.b[call]!;
-	const passed = ir.operands.subarray(start + 1, start + ir.c[call]!);
-	return (passed.some((value) => isLiteral(ir.op[value]!)) ||
-		analysis.repeats[analysis.blockOf[call]!] === 1) &&
-		refuses(call) === undefined
-		? rooted(Root.method, ir.names[ir.b[method]!]!)
-		: NONE;
+	const name = ir.names[ir.b[method]!]!;
+	return BUILTIN_METHODS.has(name) || ir.op[ir.a[method]!] === Op.Global
+		? NONE
+		: rooted(Root.method, name);
+}
+
+/**
+ * The names of methods that built-in objects have. A call by one of them most likely reaches a
+ * built-in, which has code of its own that a guess would be in the way of.
+ */
+const BUILTIN_METHODS: ReadonlySet<string> = new Set([
+	...[...LOCKED_FUNCTIONS].flatMap(([path, names]) =>
+		path.endsWith(".prototype") ? names.split(" ") : [],
+	),
+	...["next", "return", "throw"],
+]);
+
+/** Whether an origin is a function, or a binding that can hold one. */
+function isFunctionRoot(origin: Origin): boolean {
+	const letter = origin[0]!;
+	return (
+		(letter === Root.function || letter === Root.slot || letter === Root.import) &&
+		rootOf(origin) === origin
+	);
 }
 
 function requestsOf(
@@ -1729,8 +1758,7 @@ function requestsOf(
 		if (named !== undefined) callee = [named];
 		else if (!exact) {
 			callee = reader.originOf(body, value);
-			if (callee !== SEVERAL)
-				callee = [...callee, ...methodOfUnknown(body, index, analysis, refuses)];
+			if (callee !== SEVERAL) callee = [...callee, ...methodOfUnknown(ir, index)];
 		}
 		const certain = proven === undefined ? undefined : true;
 		if (callee === SEVERAL || callee.length === 0) {

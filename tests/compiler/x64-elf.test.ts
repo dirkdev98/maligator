@@ -544,10 +544,13 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		]);
 		const dispatched = ["R_X86_64_PLT32", elfName(SHARED_CODE.dispatch)];
 		expect(found.slice(guard + 2)).toContainEqual(dispatched);
-		// A second class makes the receiver's method unknown.
+		// With a second class the call compares both before another function gets its turn.
 		const either = references("a method called on either of two classes", "report");
 		expect(either).toContainEqual(dispatched);
-		expect(either.filter(([, symbol]) => symbol!.includes("measure"))).toEqual([]);
+		const compared = either.filter(
+			([type, symbol]) => type === "R_X86_64_PC32" && symbol!.includes("measure"),
+		);
+		expect(new Set(compared.map(([, symbol]) => symbol)).size).toBe(2);
 	});
 
 	test("a site table, a definition row or an entry is addressed through a PC32 relocation", () => {

@@ -185,7 +185,7 @@ function resolvedKinds(outlines: ReadonlyMap<string, ModuleOutline>): number | u
 		outlineOf: (id: string) => outlines.get(id),
 	};
 	const { calls } = reader.families.find(({ name }) => name === "read")!;
-	return resolveCalls(scope, reader, calls)[0]?.result?.kinds;
+	return resolveCalls(scope, reader, calls)[0]?.targets[0]?.result?.kinds;
 }
 
 /** The same question about `pass` and `token` as a graph of what each returns of its own. */

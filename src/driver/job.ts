@@ -13,7 +13,7 @@ import type { EmittedFamily, TargetOptions } from "../compiler/compile.ts";
 import { isCompileError } from "../compiler/diagnostics.ts";
 import { EntryContradiction } from "../compiler/entries.ts";
 import { familyInputs } from "../compiler/facts.ts";
-import type { FamilyInputs } from "../compiler/facts.ts";
+import type { CallTarget, FamilyInputs } from "../compiler/facts.ts";
 import { FamilyStore } from "../compiler/frontend/family-store.ts";
 import type { FamilyBatches } from "../compiler/frontend/family-store.ts";
 import { parseModuleGoal } from "../compiler/frontend/module-goal.ts";
@@ -827,7 +827,6 @@ function withKeptResultsSplit(
 	{ outline }: AnalyzedModule,
 	inputs: FamilyInputs,
 ): FamilyInputs {
-	if (inputs.targets === undefined) return inputs;
 	const split = new Map(
 		outline.families.flatMap(({ symbol, entry }) =>
 			entry === undefined || entry.fields.length === 0
@@ -835,7 +834,7 @@ function withKeptResultsSplit(
 				: [[familySymbol(outline.id, outline.role, entry.family), { symbol, entry }]],
 		),
 	);
-	const targets = inputs.targets.map((target) => {
+	return withTargets(inputs, (target) => {
 		const found = target.entry === undefined ? split.get(target.symbol) : undefined;
 		if (found === undefined) return target;
 		const { symbol, entry } = found;
@@ -844,13 +843,11 @@ function withKeptResultsSplit(
 			entry: { symbol, fields: entry.fields.map((name) => [name, ANY] as const) },
 		};
 	});
-	return { ...inputs, targets };
 }
 
 /** For `contradict-arguments`: calls pass fields that their entry doesn't get there. */
 function withMisplacedArguments(inputs: FamilyInputs): FamilyInputs {
-	if (inputs.targets === undefined) return inputs;
-	const targets = inputs.targets.map((target) => {
+	return withTargets(inputs, (target) => {
 		const { entry } = target;
 		if (entry?.takes === undefined) return target;
 		const takes = entry.takes.map(({ parameter, names }) => ({
@@ -859,5 +856,16 @@ function withMisplacedArguments(inputs: FamilyInputs): FamilyInputs {
 		}));
 		return { ...target, entry: { ...entry, takes } };
 	});
+}
+
+function withTargets(
+	inputs: FamilyInputs,
+	change: (target: CallTarget) => CallTarget,
+): FamilyInputs {
+	if (inputs.targets === undefined) return inputs;
+	const targets = inputs.targets.map((call) => ({
+		...call,
+		targets: call.targets.map(change),
+	}));
 	return { ...inputs, targets };
 }

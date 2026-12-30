@@ -18,17 +18,20 @@ import {
 	chooseCopies,
 	copiedRecords,
 	copyBodies,
+	directCallee,
+	NO_PLACED_CALLS,
+	returnedBy,
 	sourcePosition,
 	withCopiedPositions,
 } from "./copies.ts";
-import type { Copy, CopySizes, PlacedCalls } from "./copies.ts";
+import type { CopySizes, PlacedCalls } from "./copies.ts";
 import { pollCountedLoops } from "./counted-loops.ts";
 import type { RecordUse } from "./demand.ts";
 import { isConstruct } from "./effects.ts";
 import { EntryContradiction, fieldOrder, passedTo } from "./entries.ts";
 import type { PrivateEntry, TakenRecord } from "./entries.ts";
 import { decodeConstant } from "./facts.ts";
-import type { FamilyInputs, ResolvedCall } from "./facts.ts";
+import type { CallTarget, FamilyInputs, ResolvedCall } from "./facts.ts";
 import { gatherFirstStores } from "./first-stores.ts";
 import type { ConstantValue } from "./folding.ts";
 import { COMMONJS_WRAPPER, familySymbol, MODULE_BODY } from "./graph.ts";
@@ -253,7 +256,7 @@ function planPreparedFamily(
 	};
 	const revisits = new OptionalRevisits(source.revisits);
 	const placed: PlacedCalls = keepCalls
-		? { copies: new Map(), constructions: new Map() }
+		? NO_PLACED_CALLS
 		: chooseCopies(
 				body,
 				sites,
@@ -277,8 +280,10 @@ function planPreparedFamily(
 				},
 				revisits,
 			);
-	const { copies } = placed;
-	const placesCalls = copies.size + placed.constructions.size > 0;
+	const { copies, chains, constructions } = placed;
+	const placesCalls =
+		copies.size + constructions.size > 0 ||
+		[...chains.values()].some(({ steps }) => steps.length > 0);
 	const returned =
 		entry !== undefined && entry.fields.length > 0 ? entry.fields : undefined;
 	const { copied: bodies, passed } = copiedRecords(body, copies);
@@ -302,7 +307,7 @@ function planPreparedFamily(
 		sites,
 		inputs,
 		records?.entered ?? new Set(),
-		copies,
+		placed,
 		keepCalls,
 	);
 	// The edit of the records still reads the analysis of `body`, and renumbers what it answers.
@@ -495,7 +500,7 @@ function resultsOf({ kinds, signature }: PrivateEntry): ReadonlyArray<number> {
  * something else, and nothing in either body shows it.
  */
 function checkTargets(outline: ModuleOutline, { targets = [] }: FamilyInputs): void {
-	for (const { entry } of targets) {
+	for (const { entry } of targets.flatMap((call) => call.targets)) {
 		if (entry === undefined || (entry.fields.length === 0 && entry.takes === undefined))
 			continue;
 		const { symbol, fields, takes } = entry;
@@ -611,6 +616,15 @@ function isWorthGuessing({ kinds, fields }: ResultFact, operations: number): boo
 	);
 }
 
+/** The requests with one target, which are the ones that can pass or get a record by its fields. */
+function onlyTargets(
+	calls: FamilyInputs["targets"] = [],
+): ReadonlyArray<CallTarget & Pick<ResolvedCall, "request">> {
+	return calls.flatMap(({ request, targets }) =>
+		targets.length === 1 ? [{ request, ...targets[0]! }] : [],
+	);
+}
+
 /** The calls a private entry answers, each with the fields that entry returns. */
 function separateCalls(
 	requests: FamilyPlanSource["requests"],
@@ -621,7 +635,7 @@ function separateCalls(
 	copied: ReadonlyMap<number, RecordUse>,
 ): SplitResults {
 	const calls = new Map<number, SplitResult>();
-	for (const { request, entry } of targets ?? [])
+	for (const { request, entry } of onlyTargets(targets))
 		if (entry !== undefined && entry.fields.length > 0) {
 			const { hands, whole } = requests?.[request]?.consumes ?? {};
 			const result = {
@@ -651,7 +665,7 @@ function takingCalls(
 	separable: SplitResults,
 ): Map<number, ReadonlyArray<TakenRecord>> {
 	const calls = new Map<number, ReadonlyArray<TakenRecord>>();
-	for (const { request, entry } of targets ?? [])
+	for (const { request, entry } of onlyTargets(targets))
 		if (entry?.takes !== undefined)
 			for (const at of sites[request]!)
 				if (
@@ -688,11 +702,13 @@ function isGuarded(
 	at: number,
 ): boolean {
 	const loaded = ir.a[at]!;
-	if (!target.guarded || ir.op[at] !== Op.CallValue) return target.guarded;
+	const { guarded, targets } = target;
+	if (!guarded || targets.length > 1 || ir.op[at] !== Op.CallValue) return guarded;
 	if (ir.op[loaded] === Op.FunctionValue) {
 		const callee = ir.callees[ir.a[loaded]!]!;
 		return (
-			callee.kind !== "local" || familySymbol(id, role, callee.family) !== target.symbol
+			callee.kind !== "local" ||
+			familySymbol(id, role, callee.family) !== targets[0]!.symbol
 		);
 	}
 	if (ir.op[loaded] !== Op.ConstantRead) return true;
@@ -705,8 +721,9 @@ function isGuarded(
  * types of the family are read from. A guard compares the function the call already
  * loaded, so the read before it, and everything that read can run, stays. No value moves,
  * so only the columns that change are copied, and `reason` and `changed` say which answers
- * about the family that leaves. A guarded call in `copies` keeps its form, which is what it
- * does when its guard fails, unless some paths of its copy make the call as well.
+ * about the family that leaves. A guarded call with a copy keeps its form, which is what it
+ * does when its guard fails, unless some paths of its copy make the call as well. One that is
+ * compared with several functions first expects what its `Chain` leaves for it.
  */
 function linkTargets(
 	module: Identity,
@@ -714,23 +731,20 @@ function linkTargets(
 	sites: CallSites,
 	inputs: FamilyInputs,
 	entered: ReadonlySet<number>,
-	copies: ReadonlyMap<number, Copy>,
+	{ copies, chains }: PlacedCalls,
 	keepCalls: boolean,
 ): {
 	readonly linked: FamilyIr;
 	readonly reason: InPlaceReason;
 	readonly changed: Array<number>;
 } {
-	const { targets } = inputs;
 	// An exact call already names its callee, so a body it may copy links nothing.
-	if (
-		targets === undefined ||
-		targets.every(
-			({ guarded, entry, result }) =>
-				!guarded && entry === undefined && result === undefined,
-		)
-	)
-		return { linked: ir, reason: "values", changed: [] };
+	const calls = (inputs.targets ?? []).filter(
+		({ guarded, targets }) =>
+			guarded ||
+			targets.some(({ entry, result }) => entry !== undefined || result !== undefined),
+	);
+	if (calls.length === 0) return { linked: ir, reason: "values", changed: [] };
 	const op = ir.op.slice();
 	const a = ir.a.slice();
 	const b = ir.b.slice();
@@ -740,39 +754,37 @@ function linkTargets(
 	/** The calls that name another callee now, and then the reads that learned of a field. */
 	const changed: Array<number> = [];
 	const fields = new Map<number, Readonly<Record<string, number>>>();
+	/** The entries of `callees` for each target, by whether the family counts on its result. */
+	const entries = new Map<
+		CallTarget,
+		{ separated?: number; given?: number; other?: number; environment?: number }
+	>();
 	const canPassEnvironment =
 		!keepCalls &&
 		lacksFamilyFlag(ir, FamilyFlag.await) &&
 		lacksFamilyFlag(ir, FamilyFlag.suspend);
 	let changedOperands = false;
-	for (const target of targets) {
-		const { request, symbol, result, entry, alternatives } = target;
-		if (alternatives !== undefined) continue;
-		const entries = new Map<number, number>();
-		let separated: number | undefined;
-		const numeric =
-			entry?.signature !== undefined &&
-			entry.fields.length === 0 &&
-			entry.takes === undefined
-				? { symbol: entry.symbol, signature: entry.signature }
-				: undefined;
-		// With these arguments the result is a Number, whatever other calls return.
-		const returned =
-			numeric?.signature.returns === Type.number ? { kinds: Type.number } : result;
-		for (const at of sites[request]!) {
+	for (const call of calls)
+		for (const at of sites[call.request]!) {
 			if (isConstruct(ir, at)) continue;
 			// The call that a copy leaves for some paths reaches the callee on those. What stays
 			// for a guard that fails calls another function.
 			const copy = copies.get(at);
 			if (copy !== undefined && copy.body.leaves !== true) continue;
+			const isOnly = call.targets.length === 1;
+			const target = isOnly ? call.targets[0]! : chains.get(at)?.rest;
+			if (target === undefined) continue;
+			let known = entries.get(target);
+			if (known === undefined) entries.set(target, (known = {}));
+			const { entry, result } = target;
 			const readsCallee = op[at] === Op.CallMethod || op[at] === Op.CallValue;
 			// Both backends have to call the entry, so it stands in for the function itself.
 			if (entry !== undefined && entered.has(at)) {
-				const kinds = entry.fields.map(([, known]) => known);
+				const kinds = entry.fields.map(([, each]) => each);
 				const returns =
 					kinds[0] ??
 					(entry.signature?.returns === Type.number ? Type.number : result?.kinds);
-				separated ??=
+				known.separated ??=
 					callees.push({
 						kind: "symbol",
 						symbol: entry.symbol,
@@ -783,8 +795,8 @@ function linkTargets(
 							? {}
 							: { entry: { symbol: entry.symbol, signature: entry.signature } }),
 					}) - 1;
-				changedOperands ||= readsCallee && a[at] !== separated;
-				a[at] = separated;
+				changedOperands ||= readsCallee && a[at] !== known.separated;
+				a[at] = known.separated;
 				changed.push(at);
 				if (kinds.length === 0 && result?.fields !== undefined)
 					fields.set(at, result.fields);
@@ -792,43 +804,38 @@ function linkTargets(
 			}
 			const loaded = a[at]!;
 			const isMethod = op[at] === Op.CallMethod;
-			const guarded = isGuarded(module, ir, inputs, target, at);
+			const guarded = isGuarded(module, ir, inputs, call, at);
 			const environment =
 				canPassEnvironment &&
 				readsCallee &&
 				ir.op[loaded] === Op.Closure &&
 				ir.c[loaded] === ClosureCall.environment &&
-				familySymbol(module.id, module.role, ir.closures[ir.a[loaded]!]!) === symbol;
-			const known =
+				familySymbol(module.id, module.role, ir.closures[ir.a[loaded]!]!) ===
+					target.symbol;
+			const certain = environment || call.certain === true;
+			const returned = returnedBy(target);
+			const gives =
 				returned !== undefined &&
-				(environment ||
-					!guarded ||
-					target.certain ||
+				(!guarded ||
+					certain ||
 					(result !== undefined && isWorthGuessing(returned, ir.length)));
-			const key = Number(known) + 2 * Number(environment);
-			let callee = entries.get(key);
-			if (callee === undefined) {
-				callee =
-					callees.push({
-						kind: "symbol",
-						symbol,
-						...(known ? { returns: returned.kinds } : {}),
-						...(returned?.view === undefined ? {} : { view: returned.view }),
-						...(environment || target.certain ? { certain: true } : {}),
-						...(environment ? { environment: true } : {}),
-						...(numeric === undefined ? {} : { entry: numeric }),
-					}) - 1;
-				entries.set(key, callee);
-			}
-			a[at] = callee;
+			const place = environment ? "environment" : gives ? "given" : "other";
+			known[place] ??=
+				callees.push({
+					...directCallee(target, certain, gives),
+					...(environment ? { environment } : {}),
+				}) - 1;
+			a[at] = known[place];
 			changed.push(at);
-			if (known && returned.fields !== undefined) fields.set(at, returned.fields);
+			if (gives && isOnly && returned.fields !== undefined)
+				fields.set(at, returned.fields);
 			if (!guarded && !environment) {
 				changedOperands ||= readsCallee;
 				op[at] = Op.Call;
 				continue;
 			}
-			// A certain closure call can pass its environment as the first operand.
+			// A guarded value call keeps its read of the callee as the list's first operand, for
+			// which a closure that is certain passes its environment.
 			changedOperands ||= !readsCallee || environment;
 			op[at] = isMethod ? Op.GuardedCallMethod : Op.GuardedCallValue;
 			const start = b[at]!;
@@ -838,7 +845,6 @@ function linkTargets(
 				added.push(ir.operands[start + entry]!);
 			c[at]!++;
 		}
-	}
 	if (changed.length === 0) return { linked: ir, reason: "values", changed };
 	// Two targets can be about one call.
 	const facts = recounted(ir, op, a, new Set(changed));

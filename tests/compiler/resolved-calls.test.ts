@@ -161,6 +161,13 @@ describe("a method of the one class a receiver can have is called directly", () 
 					"function Store() {} Store.prototype.target = function target(i) { return i }; const store = new Store(); export function use(i) { return store.target(i) }",
 			},
 		],
+		[
+			"the only method of the name, whatever the receiver is",
+			{
+				"main.js":
+					"export class Store { target(i) { return i } } export function use(store, i) { return store.target(i) }",
+			},
+		],
 	])("%s", reaches);
 
 	test("a private method", () => {
@@ -180,13 +187,6 @@ describe("a method of the one class a receiver can have is called directly", () 
 			},
 		],
 		[
-			"only the method's name to go by",
-			{
-				"main.js":
-					"export class Store { read(i) { return i } } export function use(store, i) { return store.read(i) }",
-			},
-		],
-		[
 			"a getter under the name",
 			{
 				"main.js":
@@ -194,6 +194,55 @@ describe("a method of the one class a receiver can have is called directly", () 
 			},
 		],
 	])("not with %s", staysDynamic);
+});
+
+describe("a call that can reach several functions", () => {
+	/** The functions `use` calls directly when each is too long to copy, and its other calls. */
+	const reached = (files: Files) => {
+		const plan = planUseOf(files, { limits: "apart" });
+		const others = [...plan.ir.op].filter(
+			(op) => op === Op.CallMethod || op === Op.CallValue,
+		);
+		return { direct: directCallees(plan), others: others.length, ...plan };
+	};
+	const long = (name: string) =>
+		`(i) { if (i > 9) return this.${name}(i - 1); return [${Array.from({ length: 40 }, (_, at) => `i.f${at}`).join(", ")}] }`;
+
+	test.each<Case>([
+		[
+			"methods of the classes that its receiver can be of",
+			{
+				"main.js": `class A { read${long("read")} } class B { read${long("read")} } let store = new A(); export function swap() { store = new B() } export function use(i) { return store.read(i) }`,
+			},
+		],
+		[
+			"exports stored under one name",
+			{
+				"main.cjs":
+					'const parse = require("./parse.cjs"); exports.use = function use(s) { return parse.read(s) }',
+				"parse.cjs": `exports.read = function first${long("a")}; if (globalThis.x) exports.read = function second${long("b")}`,
+			},
+		],
+		[
+			"methods of object literals, by their name alone",
+			{
+				"main.js": `export const make = (n) => n ? { read${long("a")} } : { read${long("b")} }; export function use(store, i) { return store.read(i) }`,
+			},
+		],
+	])("calls each of the %s", (_, files) => {
+		const { direct, others } = reached(files);
+		expect(new Set(direct).size).toBe(2);
+		expect(others).toBe(0);
+	});
+
+	test("stays one call when a built-in has the name", () => {
+		const { direct, others } = reached({
+			"main.js":
+				"export class Store { push(i) { return i } } export function use(store, i) { return store.push(i) }",
+		});
+		expect(direct).toEqual([]);
+		expect(others).toBe(1);
+	});
 });
 
 /** The types of the values that each `+` of `use` adds, in the order of its code. */

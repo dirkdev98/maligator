@@ -11,7 +11,7 @@ import { checkEntries } from "../../src/compiler/plan.ts";
 import { emitPortableFamily } from "../../src/compiler/portable.ts";
 import { Type } from "../../src/compiler/value-types.ts";
 import { parsed } from "./lowering-testing.ts";
-import { analyzeProgram, planUse, repositoryRoot } from "./program.ts";
+import { analyzeProgram, mapTargets, planUse, repositoryRoot } from "./program.ts";
 
 /**
  * Owner: G2, one call decision per function. A module offers entries for Numbers at a
@@ -367,7 +367,7 @@ export const use = (n) => [outer(+n), inner(+n), other(+n)]`;
 			({ name }) => module.family(name).functionName === "use",
 		)!;
 		const { inputs } = familyInputs(outline, use, true, programScope(program))!;
-		const targets = inputs.targets!.map((target) =>
+		const changed = mapTargets(inputs, (target) =>
 			target.entry?.symbol === symbolIn("inner")
 				? {
 						...target,
@@ -381,6 +381,6 @@ export const use = (n) => [outer(+n), inner(+n), other(+n)]`;
 		const emit = (given: typeof inputs) => () =>
 			void emitPortableFamily(module, use.name, given);
 		expect(contradiction(emit(inputs))).toBeUndefined();
-		expect(contradiction(emit({ ...inputs, targets }))).toBe(symbolIn("inner"));
+		expect(contradiction(emit(changed))).toBe(symbolIn("inner"));
 	});
 });

@@ -11,6 +11,7 @@ import type {
 	ModuleGraphEntry,
 	NamespaceMemberInput,
 	ObjectInput,
+	CallTarget,
 	ResolvedCall,
 } from "./facts.ts";
 import { makeConstant } from "./folding.ts";
@@ -121,11 +122,11 @@ const linkedBodies = new WeakMap<CopyableBody["op"], Map<string, CopyableBody>>(
  * whoever chooses among them knows how much code each comes down to.
  */
 export function linkCopies(
-	targets: ReadonlyArray<ResolvedCall>,
+	calls: ReadonlyArray<ResolvedCall>,
 ): ReadonlyArray<ResolvedCall> {
-	const link = <Offer extends { readonly copy?: CopyableBody }>(offer: Offer): Offer => {
-		const { copy } = offer;
-		if (copy?.inputs === undefined) return offer;
+	const link = (target: CallTarget): CallTarget => {
+		const { copy } = target;
+		if (copy?.inputs === undefined) return target;
 		const linked = linkedBodies.get(copy.op) ?? new Map<string, CopyableBody>();
 		linkedBodies.set(copy.op, linked);
 		const key = JSON.stringify(copy.inputs);
@@ -143,14 +144,13 @@ export function linkCopies(
 			});
 			linked.set(key, body);
 		}
-		return { ...offer, copy: body };
+		return { ...target, copy: body };
 	};
-	return targets.map((target) => {
-		const { alternatives } = target;
-		return alternatives === undefined
-			? link(target)
-			: { ...link(target), alternatives: alternatives.map(link) };
-	});
+	return calls.map((call) =>
+		call.targets.some(({ copy }) => copy?.inputs !== undefined)
+			? { ...call, targets: call.targets.map(link) }
+			: call,
+	);
 }
 
 /** Adds operations at one position to the end of a block's body. */

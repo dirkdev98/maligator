@@ -203,7 +203,8 @@ describe("program facts", () => {
 		const before = solve(files(""));
 		const edited = solve(files("r.seen;"), before);
 		const restored = solve(files(""), edited);
-		const result = (program: ProgramFacts) => answer(program).inputs.targets?.[0]?.result;
+		const result = (program: ProgramFacts) =>
+			answer(program).inputs.targets?.[0]?.targets[0]?.result;
 		expect(result(before)).toEqual({ kinds: ANY, fields: { end: Type.number } });
 		expect(result(edited)).toBeUndefined();
 		expect(answer(edited).inputs).toEqual(answer(solve(files("r.seen;"))).inputs);

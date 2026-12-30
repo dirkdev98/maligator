@@ -1,13 +1,13 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import type { OptionalRevisits } from "./analysis.ts";
-import type { CallSites } from "./calls.ts";
+import type { CallSites, ResultFact } from "./calls.ts";
 import { converts, givesInteger, integersIn, operationBytes } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import type { MemberReads } from "./constant-objects.ts";
 import { recordUse } from "./demand.ts";
 import type { RecordUse } from "./demand.ts";
 import { isConstruct } from "./effects.ts";
-import type { FamilyInputs, ResolvedCall } from "./facts.ts";
+import type { CallTarget, FamilyInputs, ResolvedCall } from "./facts.ts";
 import { isLiteral, ITERATED } from "./fields.ts";
 import { constantValue, foldBinary, foldUnary, sameValue } from "./folding.ts";
 import type { ConstantValue } from "./folding.ts";
@@ -40,11 +40,13 @@ import {
 	toGraph,
 } from "./ir.ts";
 import type {
+	CalleeRef,
 	ConstantRef,
 	FamilyIr,
 	Graph,
 	LiteralProperty,
 	PositionTable,
+	Signature,
 } from "./ir.ts";
 import type { LimitsProfile } from "./limits.ts";
 import { optimize } from "./optimize.ts";
@@ -981,8 +983,17 @@ export interface Copy {
 	readonly numbers: ParameterSet;
 	/** How many arguments the call passes. */
 	readonly passed: number;
-	/** The copy that a call takes when it reaches another function than this one. */
-	readonly otherwise?: Copy;
+}
+
+/** What becomes of a call that can reach several functions. */
+export interface Chain {
+	/**
+	 * For each function that the call is compared with before it is made: the copy to go on with,
+	 * or the function to call.
+	 */
+	readonly steps: ReadonlyArray<Copy | CallTarget>;
+	/** The function that the call which is left most likely reaches. */
+	readonly rest: CallTarget | undefined;
 }
 
 /** A `new` that makes the object itself and calls the constructor with it. */
@@ -998,15 +1009,30 @@ export interface Construction {
 export interface PlacedCalls {
 	readonly copies: ReadonlyMap<number, Copy>;
 	readonly constructions: ReadonlyMap<number, Construction>;
+	/** Of the calls that can reach several functions, instead of a copy. */
+	readonly chains: ReadonlyMap<number, Chain>;
+}
+
+export const NO_PLACED_CALLS: PlacedCalls = {
+	copies: new Map(),
+	constructions: new Map(),
+	chains: new Map(),
+};
+
+function bytesOf(...ops: ReadonlyArray<number>): number {
+	return ops.reduce((sum, op) => sum + operationBytes(op, false), 0);
 }
 
 /** The test and its branch, the new object, the call and the jump after the one that a miss makes. */
 const CONSTRUCTION_GROWTH: Placed = {
 	operations: 5,
-	bytes: [Op.Branch, Op.Runtime, Op.GuardedCallMethod, Op.Jump].reduce(
-		(sum, op) => sum + operationBytes(op, false),
-		0,
-	),
+	bytes: bytesOf(Op.Branch, Op.Runtime, Op.GuardedCallMethod, Op.Jump),
+};
+
+/** The test for one more function that a call can reach, its branch, the call and the jump. */
+const STEP_GROWTH: Placed = {
+	operations: 4,
+	bytes: bytesOf(Op.Branch, Op.GuardedCallMethod, Op.Jump),
 };
 
 /** What became of one call of a resolved function, or of one that passes it to a builtin. */
@@ -1072,7 +1098,8 @@ export function chooseCopies(
 ): PlacedCalls {
 	const copies = new Map<number, Copy>();
 	const constructions = new Map<number, Construction>();
-	const placed: PlacedCalls = { copies, constructions };
+	const chains = new Map<number, Chain>();
+	const placed: PlacedCalls = { copies, constructions, chains };
 	const report = (at: number, callee: string, outcome: CopyDecision["outcome"]) =>
 		observer?.call({ caller: ir.name, callee, position: ir.position[at]!, outcome });
 	let analysis: FamilyAnalysis | undefined;
@@ -1087,15 +1114,15 @@ export function chooseCopies(
 		}
 		for (const [symbol, at] of callbacks()) report(at, symbol, "builtin");
 	}
-	/** What a call gets as copies: one, or one of each function that a method can be. */
+	/** The calls of functions that offer a body. */
 	const candidates: Array<{
 		readonly at: number;
-		/** How many operations a copy may have there. */
-		readonly most: number;
-		readonly offers: ReadonlyArray<
-			Pick<Copy, "symbol" | "body" | "guarded" | "certain"> & { readonly given: Given }
-		>;
+		readonly guarded: boolean;
+		readonly certain: true | undefined;
+		readonly offers: ReadonlyArray<Offer>;
 	}> = [];
+	/** The functions that each call which can reach several of them is compared with. */
+	const compared = new Map<number, ReadonlyArray<CallTarget>>();
 	/** Each `new` that can call its constructor, which a copy of that one goes before. */
 	const entered = new Map<number, Construction>();
 	const isRepeated = (at: number) =>
@@ -1104,40 +1131,41 @@ export function chooseCopies(
 		(kindsByOperation(ir, value) ?? asked().types[value]) === Type.number;
 	for (const target of targets)
 		for (const at of sites[target.request]!) {
-			const { copy, symbol, fills, certain, alternatives = [] } = target;
-			const refused =
-				copy?.captures && ir.op[at] === Op.Call ? ("captures" as const) : refuses(at);
-			if (fills !== undefined && refused === undefined)
-				entered.set(at, {
-					symbol,
-					traced: fills === "function",
-					certain: certain === true,
-				});
-			if (copy === undefined || refused !== undefined) {
-				report(at, symbol, refused);
-				continue;
+			const { targets: reached, fills, certain } = target;
+			const refusal = refuses(at);
+			if (reached.length > 1) {
+				if (refusal === undefined) compared.set(at, reached);
+				else chains.set(at, { steps: [], rest: reached[0] });
 			}
-			// The call that such a copy may make needs each record as an object, which an entry
-			// does without.
-			if (copy.leaves && (hasRecordEntry(target) || passesLiteral(ir, at))) {
-				report(at, symbol, "no gain");
-				continue;
+			const offers: Array<Offer> = [];
+			for (const { symbol, copy, entry } of reached) {
+				const refused =
+					copy?.captures && ir.op[at] === Op.Call ? ("captures" as const) : refusal;
+				if (fills !== undefined && refused === undefined)
+					entered.set(at, {
+						symbol,
+						traced: fills === "function",
+						certain: certain === true,
+					});
+				if (copy === undefined || refused !== undefined) {
+					report(at, symbol, refused);
+					continue;
+				}
+				// The call that such a copy may make needs each record as an object, which an entry
+				// does without.
+				if (copy.leaves && (hasRecordEntry(entry) || passesLiteral(ir, at))) {
+					report(at, symbol, "no gain");
+					continue;
+				}
+				const given = argumentsOf(ir, at, copy, isNumber);
+				const isLong = operationsWith(copy, given.numbers) > largest.once;
+				const most = isLong && isRepeated(at) ? largest.repeated : largest.once;
+				offers.push({ symbol, body: copy, given, most });
 			}
-			const guarded = isGuarded(target, at);
-			const offers = [{ symbol, copy }, ...alternatives].map((offer) => ({
-				symbol: offer.symbol,
-				body: offer.copy,
-				guarded,
-				certain,
-				given: argumentsOf(ir, at, offer.copy, isNumber),
-			}));
-			const isLong = offers.some(
-				({ body, given }) => operationsWith(body, given.numbers) > largest.once,
-			);
-			const most = isLong && isRepeated(at) ? largest.repeated : largest.once;
-			candidates.push({ at, offers, most });
+			if (offers.length > 0)
+				candidates.push({ at, guarded: isGuarded(target, at), certain, offers });
 		}
-	if (candidates.length + entered.size === 0) {
+	if (candidates.length + entered.size + compared.size === 0) {
 		analysis?.handOver();
 		return placed;
 	}
@@ -1146,13 +1174,10 @@ export function chooseCopies(
 	// revisits run out, so neither workers nor kept records can change the choice.
 	candidates.sort((one, other) => one.at - other.at);
 	const measured = new Map<string, ReturnType<typeof measure>>();
-	const worth: Array<{ growth: Placed; at: number; copy: Copy }> = [];
+	const worth: Array<{ growth: Placed; at: number; chosen: ReadonlyArray<Copy> }> = [];
 	const placedOf = (
 		at: number,
-		symbol: string,
-		body: CopyableBody,
-		given: Given,
-		most: number,
+		{ symbol, body, given, most }: Offer,
 	): Placed | CopyRejection => {
 		const { numbers, integers, constants, passed } = given;
 		const operations = operationsWith(body, numbers);
@@ -1188,21 +1213,20 @@ export function chooseCopies(
 			offers[0]!.body.records?.returns === undefined ? [] : [at],
 		),
 	);
-	for (const { at, offers, most } of candidates) {
-		let copy: Copy | undefined;
-		const growth = { operations: 0, bytes: 0 };
-		for (const { symbol, body, guarded, certain, given } of offers.toReversed()) {
-			const placed = placedOf(at, symbol, body, given, most);
+	const { once, repeated: oncePerRound } = largest.partialBytes;
+	for (const { at, offers, guarded, certain } of candidates) {
+		const chosen: Array<Copy> = [];
+		let growth = NO_GROWTH;
+		for (const offer of offers) {
+			const { symbol, body, given } = offer;
+			const placed = placedOf(at, offer);
 			if (typeof placed === "string") {
 				report(at, symbol, placed);
-				copy = undefined;
-				break;
+				continue;
 			}
 			const added = growthOf(ir, at, body, placed, guarded);
-			growth.operations += added.operations;
-			growth.bytes += added.bytes;
 			const { constants, numbers, passed } = given;
-			copy = {
+			const copy: Copy = {
 				symbol,
 				body,
 				guarded,
@@ -1210,24 +1234,25 @@ export function chooseCopies(
 				constants,
 				numbers: numbers === 0 ? 0 : numbers & testedParameters(body),
 				passed,
-				...(copy === undefined ? {} : { otherwise: copy }),
 			};
+			if (
+				(added.bytes > largest.convertingBytes &&
+					convertsAnything(body, numbers) &&
+					!isRepeated(at) &&
+					!savesRecord(ir, at, copy, returnsRecord)) ||
+				(added.bytes > once &&
+					body.leaves &&
+					(added.bytes > oncePerRound || !isRepeated(at)))
+			) {
+				report(at, symbol, "no gain");
+				continue;
+			}
+			chosen.push(copy);
+			growth = sumOf(growth, added);
 		}
-		if (copy === undefined) continue;
-		const { once, repeated } = largest.partialBytes;
-		if (
-			(growth.bytes > largest.convertingBytes &&
-				offers.some(({ body, given }) => convertsAnything(body, given.numbers)) &&
-				!isRepeated(at) &&
-				!savesRecord(ir, at, copy, returnsRecord)) ||
-			(growth.bytes > once &&
-				offers.some(({ body }) => body.leaves) &&
-				(growth.bytes > repeated || !isRepeated(at)))
-		) {
-			report(at, copy.symbol, "no gain");
-			continue;
-		}
-		worth.push({ growth, at, copy });
+		if (chosen.length === 0) continue;
+		const called = (compared.get(at)?.length ?? chosen.length) - chosen.length;
+		worth.push({ growth: sumOf(growth, STEP_GROWTH, called - 1), at, chosen });
 	}
 	analysis?.handOver();
 	const left = { ...limit };
@@ -1252,16 +1277,60 @@ export function chooseCopies(
 		left.bytes -= bytes;
 		return true;
 	};
-	for (const { growth, at, copy } of worth) {
+	for (const { growth, at, chosen } of worth) {
 		const fits = takes(growth);
-		report(at, copy.symbol, fits ? "copied" : "budget");
-		if (fits) copies.set(at, copy);
+		for (const { symbol } of chosen) report(at, symbol, fits ? "copied" : "budget");
+		if (!fits) continue;
+		const reached = compared.get(at);
+		if (reached === undefined) copies.set(at, chosen[0]!);
+		else chains.set(at, chainOf(reached, chosen));
 	}
 	// A copy also saves the call, so these get the room that no copy takes.
 	for (const [at, construction] of entered)
 		if (!copies.has(at) && takes(CONSTRUCTION_GROWTH))
 			constructions.set(at, construction);
+	for (const [at, reached] of compared) {
+		if (chains.has(at)) continue;
+		const fits = takes(sumOf(NO_GROWTH, STEP_GROWTH, reached.length - 1));
+		chains.set(at, chainOf(fits ? reached : reached.slice(0, 1), []));
+	}
 	return placed;
+}
+
+/** A body that a function offers one call, which takes at most `most` operations of it. */
+interface Offer {
+	readonly symbol: string;
+	readonly body: CopyableBody;
+	readonly given: Given;
+	readonly most: number;
+}
+
+const NO_GROWTH: Placed = { operations: 0, bytes: 0 };
+
+/** `growth` with another one that comes `times` times, if at all. */
+function sumOf(growth: Placed, added: Placed, times = 1): Placed {
+	const count = Math.max(0, times);
+	return {
+		operations: growth.operations + count * added.operations,
+		bytes: growth.bytes + count * added.bytes,
+	};
+}
+
+/**
+ * Compares a call with each function it can reach. The last one without a copy needs no test
+ * before the call that is left, which makes one itself. Without such a function, the call is
+ * left to a copy that some of its own paths leave for it.
+ */
+function chainOf(reached: ReadonlyArray<CallTarget>, copies: ReadonlyArray<Copy>): Chain {
+	const copyOf = ({ symbol }: CallTarget) =>
+		copies.find((copy) => copy.symbol === symbol);
+	const last = reached.findLast((target) => copyOf(target) === undefined);
+	return {
+		steps: reached.flatMap((target) =>
+			target === last ? [] : [copyOf(target) ?? target],
+		),
+		rest: last ?? reached.findLast((target) => copyOf(target)?.body.leaves),
+	};
 }
 
 /** Whether a record that a call passes or gets may not have to be made with a copy in its place. */
@@ -1294,8 +1363,8 @@ function testedParameters(body: CopyableBody): ParameterSet {
 	}, 0);
 }
 
-/** Whether a call has an entry that takes or gives the fields of a record. */
-function hasRecordEntry({ entry }: ResolvedCall): boolean {
+/** Whether an entry takes or gives the fields of a record. */
+function hasRecordEntry(entry: CallTarget["entry"]): boolean {
 	return entry !== undefined && (entry.takes !== undefined || entry.fields.length > 0);
 }
 
@@ -1989,8 +2058,12 @@ class BodyCopier {
 	}
 
 	#isPlaced(index: number): boolean {
-		const { copies, constructions } = this.#calls;
-		return copies.has(index) || constructions.has(index);
+		const { copies, constructions, chains } = this.#calls;
+		return (
+			copies.has(index) ||
+			constructions.has(index) ||
+			(chains.get(index)?.steps.length ?? 0) > 0
+		);
 	}
 
 	/** Replaces the calls of a block from its operation at `first` on. Returns the block it ends in. */
@@ -2022,12 +2095,12 @@ class BodyCopier {
 
 	/** Puts what takes the place of a call at the end of `block`. Returns the block that goes on. */
 	#place(call: number, block: number): number {
-		const { copies, constructions } = this.#calls;
+		const { copies, constructions, chains } = this.#calls;
 		const replaced = this.#describe(call);
+		const construction = constructions.get(call);
+		if (construction !== undefined) return this.#construct(replaced, construction, block);
 		const copy = copies.get(call);
-		return copy === undefined
-			? this.#construct(replaced, constructions.get(call)!, block)
-			: this.#replace(replaced, copy, block);
+		return this.#replace(replaced, copy ? [copy] : chains.get(call)!.steps, block);
 	}
 
 	/** Calls a constructor with its new object, or makes the call when the test for it fails. */
@@ -2120,38 +2193,54 @@ class BodyCopier {
 	}
 
 	/**
-	 * Puts the bodies of `copy` in the place of a call, at the end of `block`. Returns the
-	 * block that goes on after them.
+	 * Has a call go through `steps`, at the end of `block`. Returns the block that goes on after
+	 * them.
 	 */
-	#replace(replaced: ReplacedCall, copy: Copy, block: number): number {
+	#replace(
+		replaced: ReplacedCall,
+		steps: ReadonlyArray<Copy | CallTarget>,
+		block: number,
+	): number {
 		const graph = this.#graph;
 		const { call, position, constructs, missing, receiver, fields } = replaced;
 		const returned: Array<Returned> = [];
 		/** The block that makes the call, for the functions and the paths that no copy has. */
 		let calls: number | undefined;
 		let body = graph.blocks[block]!;
-		let isPlain = !copy.guarded;
+		let isPlain = true;
 		let hasMissing = false;
-		for (let taken: Copy | undefined = copy; taken; taken = taken.otherwise) {
-			const callee = this.#bodyOf(taken, fields);
-			isPlain &&= callee.blocks === 1;
-			if (!hasMissing && readsMissing(callee, taken.body.params, replaced)) {
+		for (const [at, step] of steps.entries()) {
+			const callee = "body" in step ? this.#bodyOf(step, fields) : undefined;
+			if (
+				callee &&
+				!hasMissing &&
+				"body" in step &&
+				readsMissing(callee, step.body.params, replaced)
+			) {
 				body.push(missing);
 				hasMissing = true;
 			}
 			let miss: number | undefined;
-			if (taken.guarded) {
+			if (!("body" in step) || step.guarded) {
 				const hit = this.#writer.newBlock();
 				miss =
-					taken.otherwise === undefined
+					at === steps.length - 1
 						? (calls ??= this.#writer.newBlock())
 						: this.#writer.newBlock();
-				this.#guard(replaced, taken.symbol, taken.certain === true, body, hit, miss);
+				const certain = "body" in step && step.certain === true;
+				this.#guard(replaced, step.symbol, certain, body, hit, miss);
 				body = graph.blocks[hit]!;
 			}
+			isPlain &&= miss === undefined && callee?.blocks === 1;
 			if (constructs) body.push(receiver);
-			const leave = () => (calls ??= this.#writer.newBlock());
-			returned.push(...this.#placeBody(replaced, taken, callee, body, leave));
+			if ("body" in step) {
+				const leave = () => (calls ??= this.#writer.newBlock());
+				returned.push(...this.#placeBody(replaced, step, callee!, body, leave));
+			} else
+				returned.push({
+					block: body,
+					values: [this.#callDirectly(replaced, step, body)],
+				});
 			if (miss !== undefined) body = graph.blocks[miss]!;
 		}
 		const results = [call, ...fields.left.map(({ value }) => value)];
@@ -2175,6 +2264,27 @@ class BodyCopier {
 			graph.blocks[last]!.push(result);
 		}
 		return last;
+	}
+
+	/** Calls `target` at the end of `body`, where the call is known to reach it. */
+	#callDirectly(
+		{ position, isMethod, loaded, receiver, passed }: ReplacedCall,
+		target: CallTarget,
+		body: Array<number>,
+	): number {
+		const { callees, operands } = this.#graph;
+		const callee = entryOf(callees, directCallee(target, true, true));
+		const first = operands.length;
+		operands.push(loaded, ...(isMethod ? [receiver] : []), ...passed);
+		const called = this.#writer.operation(
+			isMethod ? Op.GuardedCallMethod : Op.GuardedCallValue,
+			position,
+			callee,
+			first,
+			operands.length - first,
+		);
+		body.push(called);
+		return called;
 	}
 
 	#bodyOf(copy: Copy, fields: CopiedFields): FamilyIr {
@@ -2251,6 +2361,49 @@ class BodyCopier {
 			leave,
 		});
 	}
+}
+
+/**
+ * What a call names to reach `target`. `certain` says that it can reach nothing else, and
+ * `gives` that the family counts on what the target returns.
+ */
+export function directCallee(
+	{ symbol, result, entry }: CallTarget,
+	certain: boolean,
+	gives: boolean,
+): CalleeRef {
+	const numeric = numericEntry(entry);
+	const returned = returnedBy({ result, entry });
+	return {
+		kind: "symbol",
+		symbol,
+		...(gives && returned !== undefined ? { returns: returned.kinds } : {}),
+		...(returned?.view === undefined ? {} : { view: returned.view }),
+		...(certain ? { certain } : {}),
+		...(numeric === undefined ? {} : { entry: numeric }),
+	};
+}
+
+/** What a call that names `target` gets when it reaches that. */
+export function returnedBy({
+	entry,
+	result,
+}: Pick<CallTarget, "entry" | "result">): ResultFact | undefined {
+	// With arguments that the entry takes this is a Number, whatever other calls return.
+	return numericEntry(entry)?.signature.returns === Type.number
+		? { kinds: Type.number }
+		: result;
+}
+
+/** The entry of a target that a call can name with its arguments as they are. */
+function numericEntry(
+	entry: CallTarget["entry"],
+): { readonly symbol: string; readonly signature: Signature } | undefined {
+	return entry?.signature !== undefined &&
+		entry.fields.length === 0 &&
+		entry.takes === undefined
+		? { symbol: entry.symbol, signature: entry.signature }
+		: undefined;
 }
 
 /** Whether a body reads a receiver or one of its `params` parameters that the call doesn't pass. */

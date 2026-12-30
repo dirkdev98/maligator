@@ -242,11 +242,11 @@ ${summing("blend(+a, +b)")}`,
 });
 
 describe("a body that reads what its function captured", () => {
-	const box = `class Box { #held = 1; get() { return this.#held } }\n`;
+	const box = `class Box { #held = 1; read() { return this.#held } }\n`;
 
 	test("is copied behind the test of the function it reads that from", () => {
 		const { ir } = planUse(
-			main(`${box}const box = new Box()\nexport function use() { return box.get() }`),
+			main(`${box}const box = new Box()\nexport function use() { return box.read() }`),
 		);
 		guardedMethod(ir, 1);
 		expect(ir.op).toContain(Op.ClosureRead);
@@ -254,8 +254,8 @@ describe("a body that reads what its function captured", () => {
 
 	test("is copied for each of the functions that a method can be", () => {
 		const { ir } = planUse(
-			main(`${box}class Cup { #held = 2; get() { return this.#held } }
-export function use(held) { let sum = 0; for (const each of held) sum += each.get(); return sum }`),
+			main(`${box}class Cup { #held = 2; read() { return this.#held } }
+export function use(held) { let sum = 0; for (const each of held) sum += each.read(); return sum }`),
 		);
 		guardedMethod(ir, 2);
 	});
@@ -701,7 +701,9 @@ describe("the inputs of a caller hold a body only when one of its calls can take
 	return [${names.map((name) => `readField(record, ${name})`).join(", ")}]
 }`);
 	const bodies = (files: Readonly<Record<string, string>>) =>
-		(planUse(files).inputs.targets ?? []).filter(({ copy }) => copy !== undefined).length;
+		(planUse(files).inputs.targets ?? [])
+			.flatMap(({ targets }) => targets)
+			.filter(({ copy }) => copy !== undefined).length;
 
 	test("so not when no argument decides a branch", () => {
 		expect(bodies(reads("name", "name"))).toBe(0);
@@ -844,8 +846,6 @@ export function use(rules, n) {
 }
 export const rules = () => [new Rule0(), new Rule1()]`;
 		expect(new Set(outcomes(source))).toEqual(new Set(["copied", "budget"]));
-		// The others stay calls that expect none of the two.
-		expect(tests(source)).not.toContain("GuardedCallMethod");
 	});
 
 	test("in a loop also for a call that passes no object of its own", () => {
@@ -875,20 +875,23 @@ export function use(n) {
 
 	test.each<readonly [string, string]>([
 		[
-			"an object that was there before, outside of a loop",
-			`${classes(2)}
-export function use(rules, n) { return rules[0].price(n) }
-export const rules = () => [new Rule0(), new Rule1()]`,
-		],
-		[
-			"a method that is too long in one of them",
+			"one that is too long, which the call that is left expects",
 			`${classes(2)}
 class Rule2 { price(order) { return [${tooLong("order")}] } }
 ${looping("{ net: i }")}`,
 		],
-		["more classes than are worth a test", classes(5) + looping("{ net: i }")],
-	])("but stays a call for %s", (_, source) => {
-		expect(tests(source)).toEqual(["CallMethod"]);
+		[
+			"the same between two others",
+			`class Rule3 { price(order) { return [${tooLong("order")}] } }
+${classes(2)}
+${looping("{ net: i }")}`,
+		],
+	])("but for %s", (_, source) => {
+		expect(tests(source)).toEqual(["IsCallee", "IsCallee", "GuardedCallMethod"]);
+	});
+
+	test("but not when more classes have it than are worth a test", () => {
+		expect(tests(classes(5) + looping("{ net: i }"))).toEqual(["CallMethod"]);
 	});
 });
 
@@ -1056,7 +1059,13 @@ export function use(record) { return [${names.join(", ")}] }`),
 			chooseCopies(
 				module.family("use"),
 				module.callSites("use"),
-				[{ request: 0, symbol, guarded: false, copy: { ...calls!.copy!, op } }],
+				[
+					{
+						request: 0,
+						targets: [{ symbol, copy: { ...calls!.copy!, op } }],
+						guarded: false,
+					},
+				],
 				{
 					isGuarded: () => false,
 					calleeOf: String,
