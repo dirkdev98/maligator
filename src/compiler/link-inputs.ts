@@ -250,7 +250,9 @@ class InputReads {
 				this.#readConstant(index, body);
 				return;
 			case Op.ModuleRead:
-				this.#readObject(index, null, graph.names[graph.b[index]!]!);
+				// A copied body names the module it came from, which has other objects by these names.
+				if (graph.callees[a]!.kind === "local")
+					this.#readObject(index, null, graph.names[graph.b[index]!]!);
 				return;
 			case Op.GetNamed: {
 				const object = this.#objects.get(a);

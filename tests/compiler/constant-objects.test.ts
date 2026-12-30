@@ -154,6 +154,18 @@ describe("a read by name stays a read when some module", () => {
 	});
 });
 
+test("a copied body keeps to the object of its own module", () => {
+	const { ir } = planUse({
+		"main.js": `import { first } from "./other.js";
+const K = { x: 2 };
+export const use = () => first() === K.x;`,
+		"other.js": `const K = { x: 1 };
+export const first = () => K.x;`,
+	});
+	const isTrue = (op: number, index: number) => op === Op.Boolean && ir.a[index] === 1;
+	expect(ir.op.some(isTrue)).toBe(false);
+});
+
 describe("an enum is a constant object", () => {
 	const USE_KIND = "export const use = (x) => (x === Kind.A ? Kind.B : Kind.C);";
 	const FILL = `Kind[Kind["A"] = 0] = "A"; Kind[Kind["B"] = -1] = "B"; Kind["C"] = "c";`;
