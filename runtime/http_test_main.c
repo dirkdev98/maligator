@@ -135,11 +135,10 @@ static CodecTrace codec_trace(const byte *wire, usize length, u64 seed, usize ma
             continue;
         }
         if (event == MAL_HTTP_CODEC_EVENT_BODY) {
-            usize body_length = 0;
-            byte *body = mal_http_codec_take_body(&codec, &body_length);
+            MalHttpCodecBody piece = mal_http_codec_take_body(&codec);
             // Body slicing follows the input pieces; only the bytes are invariant.
-            trace.digest = trace_mix(trace.digest, body, body_length);
-            free(body);
+            trace.digest = trace_mix(trace.digest, piece.bytes, piece.length);
+            free(piece.bytes);
             continue;
         }
         if (event == MAL_HTTP_CODEC_EVENT_COMPLETE) {
@@ -352,16 +351,15 @@ int main(void) {
                 heads++;
                 mal_http_codec_head_free(head);
             } else if (event == MAL_HTTP_CODEC_EVENT_BODY) {
-                usize length = 0;
-                byte *bytes = mal_http_codec_take_body(&codec, &length);
-                if (body_length + length > sizeof(body)) {
+                MalHttpCodecBody piece = mal_http_codec_take_body(&codec);
+                if (body_length + piece.length > sizeof(body)) {
                     valid_heads = false;
-                    free(bytes);
+                    free(piece.bytes);
                     break;
                 }
-                memcpy(body + body_length, bytes, length);
-                body_length += length;
-                free(bytes);
+                memcpy(body + body_length, piece.bytes, piece.length);
+                body_length += piece.length;
+                free(piece.bytes);
             } else if (event == MAL_HTTP_CODEC_EVENT_COMPLETE) {
                 completes++;
                 mal_http_codec_clear_event(&codec);
@@ -466,16 +464,15 @@ int main(void) {
                 offset += now;
                 MalHttpCodecEventKind event = mal_http_codec_event(&codec);
                 if (event == MAL_HTTP_CODEC_EVENT_BODY) {
-                    usize chunk = 0;
-                    byte *bytes = mal_http_codec_take_body(&codec, &chunk);
-                    if (body_length + chunk > sizeof(body)) {
+                    MalHttpCodecBody piece = mal_http_codec_take_body(&codec);
+                    if (body_length + piece.length > sizeof(body)) {
                         ok = false;
-                        free(bytes);
+                        free(piece.bytes);
                         break;
                     }
-                    memcpy(body + body_length, bytes, chunk);
-                    body_length += chunk;
-                    free(bytes);
+                    memcpy(body + body_length, piece.bytes, piece.length);
+                    body_length += piece.length;
+                    free(piece.bytes);
                     continue;
                 }
                 if (event == MAL_HTTP_CODEC_EVENT_COMPLETE) {
