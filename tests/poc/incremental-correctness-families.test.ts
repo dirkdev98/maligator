@@ -1,12 +1,21 @@
-import { afterAll, describe, test } from "vitest";
+import { afterAll, describe, expect, test } from "vitest";
 import { LIMITS } from "../../src/compiler/limits.ts";
 import {
+	edit,
 	expectConsumedFamilies,
 	kept,
+	pack,
+	rebuild,
 	setupIncrementalTests,
 } from "./incremental-testing.ts";
 import type { FamilyProgram } from "./incremental-testing.ts";
-import { buildsNative, removeProjects } from "./support.ts";
+import {
+	build,
+	buildsNative,
+	cleanCopy,
+	removeProjects,
+	sourceProject,
+} from "./support.ts";
 
 afterAll(removeProjects);
 
@@ -41,6 +50,11 @@ function B(s) { return \`b\${Object(s)}\` }
 exports.read = A
 exports.settle = function settle() { Object() }
 ${rest}`;
+	const readingConstants = (range: string) => `import { LIMIT } from "./values.js"
+const Range = { ${range} }
+export const below = (x) => x < LIMIT
+export const special = (x) => x === Range.first || x === Range.last
+`;
 	const scaling = (
 		result: string,
 		passed = "+i",
@@ -383,6 +397,39 @@ export function other(i) { return scale(i, 3) }
 				},
 			],
 		},
+		"a copied body that reads constants": {
+			files: {
+				"main.js": `import { use } from "./use.js"
+console.log(use(20))
+`,
+				"use.js": `import { below, special } from "./lib.js"
+export function use(n) {
+	let sum = 0
+	for (let i = 0; i < n; i++) sum += (below(i) ? 1 : 0) + (special(i) ? 100 : 0)
+	return sum
+}
+`,
+				"lib.js": readingConstants("first: 1, last: 7, toString() { return 'range' }"),
+				"values.js": "export const LIMIT = 10\n",
+			},
+			edits: [
+				{
+					change: "a constant of a third module",
+					files: { "values.js": "export const LIMIT = 12\n" },
+					emitted: ["lib.js#below", "use.js#use"],
+				},
+				{
+					change: "an object that becomes constant",
+					files: { "lib.js": readingConstants("first: 1, last: 7") },
+					emitted: ["lib.js#<module>", "lib.js#special", "use.js#use"],
+				},
+				{
+					change: "a property of the constant object",
+					files: { "lib.js": readingConstants("first: 1, last: 8") },
+					emitted: ["lib.js#<module>", "lib.js#special", "use.js#use"],
+				},
+			],
+		},
 		"a callback that a builtin calls": {
 			files: {
 				"main.js": `import { use, noise } from "./order.js"
@@ -539,6 +586,27 @@ exports.settle = function settle() { parse.settle() }
 			],
 		},
 	};
+
+	test("an export that only a copied body reads goes missing with the message of a clean build", () => {
+		const project = sourceProject({
+			"main.js": `import { use } from "./use.js"
+console.log(use(20))
+`,
+			"use.js": `import { below } from "./lib.js"
+export function use(n) { let sum = 0; for (let i = 0; i < n; i++) sum += below(i) ? 1 : 0; return sum }
+`,
+			"lib.js": `import { LIMIT } from "./values.js"
+export const below = (x) => x < LIMIT
+`,
+			"values.js": "export const LIMIT = 10\n",
+		});
+		rebuild(project, "seed");
+		edit(project, "values.js", "export const LIMT = 10\n");
+		const { status, stderr } = build(project, pack);
+		expect(status).not.toBe(0);
+		expect(stderr).toContain("has no export `LIMIT`");
+		expect(stderr).toBe(build(cleanCopy(project), pack).stderr);
+	});
 
 	test.each(Object.entries(programs))(
 		"an edit behind %s compiles exactly the families that consumed it",

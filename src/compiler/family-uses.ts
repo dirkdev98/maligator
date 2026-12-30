@@ -1,5 +1,5 @@
 import type { FamilySummary, UseAt } from "./analyzed-module.ts";
-import { GlobalRead, isDeclaredCell, Op } from "./ir.ts";
+import { GlobalRead, memberRead, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { GLOBAL_OBJECT } from "./member-installers.ts";
 import {
@@ -98,7 +98,7 @@ export class FamilyUses {
 					this.closures.push(ir.closures[a]!);
 					break;
 				case Op.GetNamed:
-					this.#readMember(index, a);
+					this.#readMember(index);
 					break;
 				case Op.Global:
 					// Uses of the global object itself are followed to its members elsewhere.
@@ -133,23 +133,16 @@ export class FamilyUses {
 		});
 	}
 
-	#readMember(index: number, receiver: number): void {
-		const ir = this.#ir;
-		let specifier: string | null = null;
-		let name: string;
-		if (ir.op[receiver] === Op.ConstantRead) {
-			const ref = ir.constantRefs[ir.a[receiver]!]!;
-			if (ref.specifier === null || ref.namespace || ref.dynamic) return;
-			({ specifier, name } = ref);
-		} else if (ir.op[receiver] === Op.ModuleRead) {
-			name = ir.names[ir.b[receiver]!]!;
-			if (!isDeclaredCell(ir.c[receiver]!) && !this.#lateTables.has(name)) return;
-		} else return;
+	#readMember(index: number): void {
+		const read = memberRead(this.#ir, index);
+		if (read === undefined) return;
+		const { specifier, name, field, declared } = read;
+		if (!declared && !this.#lateTables.has(name)) return;
 		const key = `${specifier ?? ""}\t${name}`;
 		let reads = this.members.get(key);
 		if (reads === undefined)
 			this.members.set(key, (reads = { specifier, name, fields: new Set() }));
-		reads.fields.add(ir.names[ir.b[index]!]!);
+		reads.fields.add(field);
 	}
 
 	#callRuntime(index: number, operation: number): void {

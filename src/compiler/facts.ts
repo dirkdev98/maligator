@@ -1154,12 +1154,15 @@ export interface ResolvedCall extends ResolvedTarget {
 	readonly request: number;
 }
 
+/** Where calls are resolved. Without `solved` no constant has a value yet. */
+type CallScope = ExportScope & Pick<InputScope, "solved">;
+
 /**
  * Resolves the calls of a family. With `keepCalls` the product copies no body, so its
  * families don't ask for any.
  */
 export function resolveCalls(
-	scope: ExportScope,
+	scope: CallScope,
 	outline: ModuleOutline,
 	calls: FamilyCalls | undefined,
 	keepCalls = false,
@@ -1180,6 +1183,7 @@ export function resolveCalls(
 				calls.requests,
 				keepCalls,
 				work,
+				scope,
 			);
 			if (target !== undefined) resolved.push({ request: index, ...target });
 			continue;
@@ -1237,6 +1241,7 @@ function resolveRequest(
 	others: ReadonlyArray<CallRequest>,
 	keepCalls: boolean,
 	work: ProgramWork | undefined,
+	scope: CallScope = LOCAL_SCOPE,
 ): ResolvedTarget | undefined {
 	const { callee, exact, certain, constructs, consumes, kept, varying = 0 } = request;
 	const target =
@@ -1246,15 +1251,16 @@ function resolveRequest(
 	if (target === undefined)
 		return exact || certain || constructs || kept || keepCalls
 			? undefined
-			: severalTargets(resolver, module, callee, varying);
+			: severalTargets(resolver, module, callee, varying, scope);
 	const { module: at, family } = target;
 	if (constructs) {
-		const copy = keepCalls ? undefined : offeredCopy(resolver, target, varying);
+		const copy = keepCalls ? undefined : offeredCopy(resolver, target, varying, scope);
 		if (copy?.constructs !== true) return undefined;
 		return { symbol: at.families.get(family)!.symbol, guarded: true, copy };
 	}
 	if (resolver.ask(at, Question.family, family)!.needsNew) return undefined;
-	const copy = kept || keepCalls ? undefined : offeredCopy(resolver, target, varying);
+	const copy =
+		kept || keepCalls ? undefined : offeredCopy(resolver, target, varying, scope);
 	const entry = entryFor(resolver, target, request, (made) => {
 		const maker = resolver.exactFunctionOf(module, others[made]!.callee[0]!);
 		const found = maker && resolver.ask(maker.module, Question.entry, maker.family);
@@ -1294,12 +1300,13 @@ function severalTargets(
 	module: ModuleView,
 	callee: ReadonlyArray<Origin>,
 	varying: number,
+	scope: CallScope,
 ): ResolvedTarget | undefined {
 	const offers: Array<Alternative> = [];
 	for (const target of resolver.methodsOf(module, callee)) {
 		if (resolver.ask(target.module, Question.family, target.family)!.needsNew)
 			return undefined;
-		const copy = offeredCopy(resolver, target, varying);
+		const copy = offeredCopy(resolver, target, varying, scope);
 		if (copy === undefined) return undefined;
 		offers.push({ symbol: target.module.families.get(target.family)!.symbol, copy });
 	}
@@ -1312,11 +1319,64 @@ function offeredCopy(
 	resolver: Resolver,
 	{ module, family }: Callee,
 	varying: number,
+	scope: CallScope,
 ): CopyableBody | undefined {
 	const terms = resolver.ask(module, Question.terms, family);
-	return terms !== undefined && mayCopy(terms, varying)
-		? resolver.ask(module, Question.copy, family)
-		: undefined;
+	if (terms === undefined || !mayCopy(terms, varying)) return undefined;
+	const body = resolver.ask(module, Question.copy, family)!;
+	const { refs = [], members = [] } = body;
+	if (refs.length === 0 && members.length === 0) return body;
+	const { outline } = module;
+	// Only a caller in the same module is asked again when a constant object appears there.
+	for (const { specifier, name, fields } of members)
+		if (specifier === null)
+			for (const field of fields)
+				resolver.ask(module, Question.property, `${name}\n${field}`);
+	if (
+		refs.length === 0 &&
+		members.every(({ name }) => objectNamed(outline, name) === undefined)
+	)
+		return { ...body, inputs: {} };
+	// Its constants can follow from those of any module.
+	resolver.leaves = true;
+	const { solved } = scope;
+	if (solved === undefined) return undefined;
+	const asking = {
+		...scope,
+		solved,
+		read: (id: string, key: ReadKey) => scope.read?.(id, key),
+	};
+	// An incremental build can get here before the module reports what it doesn't link.
+	if (!importsResolve(outline, refs, asking)) return undefined;
+	const reader = { name: family, reads: refs, members };
+	const imported = importedInputs(outline, reader, asking);
+	const objects = objectInputs(outline, reader, asking);
+	if (imported === undefined || imported.namespaceReads || imported.hostReads)
+		return undefined;
+	const { calls, constants, moduleReads } = imported;
+	return {
+		...body,
+		inputs: {
+			...(calls.length === 0 ? {} : { calls }),
+			...(constants.length === 0 ? {} : { constants }),
+			...(moduleReads === undefined ? {} : { moduleReads }),
+			...(objects === undefined || objects.length === 0 ? {} : { objects }),
+		},
+	};
+}
+
+function importsResolve(
+	outline: ModuleOutline,
+	reads: FamilySummary["reads"],
+	scope: ExportScope,
+): boolean {
+	return reads.every(({ specifier, name, namespace }) => {
+		if (specifier === null) return true;
+		const target = scope.resolve(outline.id, specifier);
+		if (target === undefined || namespace) return target !== undefined;
+		const found = resolveExport(scope, target, name);
+		return found !== undefined && found !== "ambiguous";
+	});
 }
 
 /** The private entry of a function when it takes what a request passes and gives what it asks. */
@@ -2316,7 +2376,7 @@ export function moduleInitializers(
  */
 function objectInputs(
 	outline: ModuleOutline,
-	{ members = [] }: FamilySummary,
+	{ members = [] }: Pick<FamilySummary, "members">,
 	scope: (InputScope & Required<Pick<ExportScope, "read">>) | undefined,
 ): Array<ObjectInput> | undefined {
 	const inputs: Array<ObjectInput> = [];
@@ -2382,7 +2442,7 @@ function objectInputs(
  */
 function importedInputs(
 	outline: ModuleOutline,
-	summary: FamilySummary,
+	summary: Pick<FamilySummary, "name" | "reads">,
 	scope: (InputScope & Required<Pick<ExportScope, "read">>) | undefined,
 ):
 	| Pick<

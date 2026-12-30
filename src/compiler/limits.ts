@@ -19,6 +19,12 @@ export interface LimitsProfile {
 	 * arguments, both frame records, the entry check and unwinding.
 	 */
 	readonly copyOnce: number;
+	/**
+	 * How many bytes such a copy may add when it computes with values that can be anything.
+	 * Each of those steps converts its operands on a path of its own, and enough of them get
+	 * their function a second version for when the values are Numbers.
+	 */
+	readonly copyConverting: number;
 	/** The size of an entry for Numbers, in operations of the usual size, per call that asks for it. */
 	readonly entry: number;
 	/** The same for an entry that returns fields, each call of which makes one small object less. */
@@ -50,6 +56,7 @@ const STANDARD: LimitsProfile = {
 	growth: { percent: 10, least: 48, looping: 224 },
 	copy: 20,
 	copyOnce: 10,
+	copyConverting: 650,
 	entry: 8,
 	record: 64,
 	placed: 4,
@@ -68,6 +75,7 @@ export const LIMITS = {
 		growth: { percent: 20, least: 96, looping: 448 },
 		copy: 40,
 		copyOnce: 20,
+		copyConverting: 1300,
 		entry: 16,
 		record: 128,
 		placed: 8,

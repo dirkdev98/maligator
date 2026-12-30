@@ -265,6 +265,34 @@ export class Box {
 	});
 });
 
+describe("a body that reads constants", () => {
+	const files = (use: string) => ({
+		"main.js": `import { below, blend } from "./lib.js"
+const LIMIT = 1
+export function use(a, b) { ${use} }`,
+		"lib.js": `import { LIMIT, Weight } from "./values.js"
+export function below(x) { return x < LIMIT }
+export function blend(a, b) { return a * Weight.left + b * Weight.right - a * b * Weight.both }`,
+		"values.js": `export const LIMIT = 10
+export const Weight = { left: 2, right: 3, both: 4 }`,
+	});
+
+	test("is copied with the values of its own module", () => {
+		const { ir } = planUse(files("return below(a) ? LIMIT : 0"));
+		expect([...ir.op].filter((op) => CALLS.has(op))).toEqual([]);
+		expect(ir.constants).toContain(10);
+	});
+
+	test("stays a call outside a loop when it converts more than that is worth", () => {
+		expect(calls(files("return blend(a, b)"))).toEqual(["Call"]);
+		expect(
+			calls(
+				files("let sum = 0; for (let i = 0; i < 9; i++) sum += blend(a, b); return sum"),
+			),
+		).toEqual([]);
+	});
+});
+
 test("no call on the way to a throw gets a copy", () => {
 	const source = `const end = (record) => record.end
 export function use(record) { if (end(record) > 1) throw end(record); return 0 }`;
@@ -704,8 +732,8 @@ describe("a caller grows by its share at most, all that a copy brings included",
 	test.each<readonly [string, string]>([
 		[
 			"calls of a function by its name",
-			`function sum(record) { return record.a + record.b + record.c }
-export function use(${names.join(", ")}) { return ${several((name) => `sum(${name})`)} }`,
+			`function deep(record) { return record.a.b.c }
+export function use(${names.join(", ")}) { return ${several((name) => `deep(${name})`)} }`,
 		],
 		[
 			"methods, whose calls stay behind a test of the function",
@@ -753,12 +781,12 @@ export function use(text, a, b) { return [${elements(count)}, ${several(() => 'm
 	);
 
 	test("what a loop repeats goes first, also when it is larger", () => {
-		const source = `function sum(record) { return record.a + record.b + record.c }
-function all(record) { return record.a + record.b + record.c + record.d }
+		const source = `function deep(record) { return record.a.b.c }
+function deeper(record) { return record.a.b.c.d }
 export function use(list, ${names.join(", ")}) {
-	const sums = [${Array.from({ length: 4 }, () => several((name) => `sum(${name})`)).join(", ")}]
-	for (let i = 0; i < list.length; i++) sums.push(all(list[i]))
-	return sums
+	const found = [${Array.from({ length: 4 }, () => several((name) => `deep(${name})`)).join(", ")}]
+	for (let i = 0; i < list.length; i++) found.push(deeper(list[i]))
+	return found
 }`;
 		const decided = outcomes(source);
 		expect(new Set(decided.slice(0, -1))).toEqual(new Set(["copied", "budget"]));
@@ -855,7 +883,8 @@ export function use(record) { return [${names.join(", ")}] }`),
 					isGuarded: () => false,
 					calleeOf: String,
 					callbacks: () => [],
-					largest: { once: longest, repeated: longest },
+					isCallback: false,
+					largest: { once: longest, repeated: longest, convertingBytes: Infinity },
 					growth: module.growth("use"),
 				},
 				new OptionalRevisits(revisits),

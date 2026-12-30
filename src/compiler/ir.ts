@@ -1172,6 +1172,32 @@ export function isDeclaredCell(cell: number): boolean {
 	return isFilledCell(cell) || (cell >= 0 && isSettledCell(cell));
 }
 
+/** A read by name of what an import or a cell of the module holds. */
+interface MemberRead {
+	/** Null for a cell of the same module. */
+	readonly specifier: string | null;
+	readonly name: string;
+	readonly field: string;
+	/** Whether the binding has the one value that its declaration gives it. */
+	readonly declared: boolean;
+}
+
+/** What an operation reads by name of a binding, if that is what it does. */
+export function memberRead(ir: FamilyIr, index: number): MemberRead | undefined {
+	if (ir.op[index] !== Op.GetNamed) return undefined;
+	const receiver = ir.a[index]!;
+	const field = ir.names[ir.b[index]!]!;
+	if (ir.op[receiver] === Op.ConstantRead) {
+		const { specifier, name, namespace, dynamic } = ir.constantRefs[ir.a[receiver]!]!;
+		return specifier === null || namespace || dynamic
+			? undefined
+			: { specifier, name, field, declared: true };
+	}
+	if (ir.op[receiver] !== Op.ModuleRead) return undefined;
+	const name = ir.names[ir.b[receiver]!]!;
+	return { specifier: null, name, field, declared: isDeclaredCell(ir.c[receiver]!) };
+}
+
 export function cellSlot(cell: number): number {
 	return cellBits(cell) & ((1 << CELL_SLOT_BITS) - 1);
 }

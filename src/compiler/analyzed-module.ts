@@ -284,7 +284,7 @@ export interface AnalyzedModule {
 	/** Of a module read at run time: the body's cell for the namespace of each request. */
 	readonly requestCells?: ReadonlyMap<string, number>;
 	readonly text: string;
-	/** `copy` and `copyOnce` of its `LimitsProfile`. */
+	/** What its `LimitsProfile` lets a copy take. */
 	readonly largestCopy: CopySizes;
 	/**
 	 * The optimized SSA of a family, before facts specialize it. A declaration whose

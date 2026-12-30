@@ -328,12 +328,12 @@ export function use(rules, seen) {
 
 test("a loop gets a fast version where its function was copied into one without a loop", () => {
 	expect(
-		versions(`function total(a) {
+		versions(`function total(from) {
 	let sum = 0
-	for (let i = 0; i < a.length; i++) sum += a[i]
+	for (let i = 0; i < 9; i++) sum += from.list[i]
 	return sum
 }
-export function use(a, given) { return total(a) * given }`),
+export function use(list, given) { return total({ list }) * given }`),
 	).toBe(1);
 });
 

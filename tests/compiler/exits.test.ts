@@ -866,12 +866,12 @@ describe("guards in front of a private read", () => {
 		return objectOf(
 			"arm64",
 			{
-				"main.js": `const sum = (record) => record.left + record.right
+				"main.js": `const deep = (record) => record.left.right.left.right.left
 class Box {
 	${names.map((name) => `${name} = [];`).join(" ")}
 	read(g, a, b) { ${body} return [${names.map((name) => `this.${name}`).join(", ")}] }
 }
-console.log(new Box().read(() => {}, sum({}), sum([])))
+console.log(new Box().read(() => {}, deep({ left: { right: { left: { right: {} } } } }), 0))
 `,
 			},
 			false,
@@ -893,9 +893,9 @@ console.log(new Box().read(() => {}, sum({}), sum([])))
 	});
 
 	test("share what a function may grow with the bodies copied into it", () => {
-		const calls = "g(sum(a), sum(b));";
+		const calls = "g(deep(a), deep(b));";
 		expect(unguarded(several, calls)).toBeGreaterThan(
-			unguarded(several, calls.replaceAll("sum", "g")),
+			unguarded(several, calls.replaceAll("deep", "g")),
 		);
 	});
 

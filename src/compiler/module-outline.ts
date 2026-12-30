@@ -261,7 +261,11 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 		outline,
 		...(requestCells ? { requestCells } : {}),
 		text,
-		largestCopy: { once: limits.copyOnce, repeated: limits.copy },
+		largestCopy: {
+			once: limits.copyOnce,
+			repeated: limits.copy,
+			convertingBytes: limits.copyConverting,
+		},
 		work,
 		family: (name) => family(name).ir,
 		positions: (name) => family(name).positions,

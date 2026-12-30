@@ -25,7 +25,6 @@ import type { RecordUse } from "./demand.ts";
 import { isConstruct } from "./effects.ts";
 import { EntryContradiction, fieldOrder } from "./entries.ts";
 import type { PrivateEntry, TakenRecord } from "./entries.ts";
-import { byName } from "./exports.ts";
 import { decodeConstant } from "./facts.ts";
 import type { FamilyInputs, ResolvedCall } from "./facts.ts";
 import { gatherFirstStores } from "./first-stores.ts";
@@ -53,7 +52,13 @@ import {
 import type { FamilyIr, PositionTable, Signature } from "./ir.ts";
 import { makeBirthsLate } from "./late-births.ts";
 import { makeObjectsLate } from "./late-objects.ts";
-import { callNamed, linkInputs, readName } from "./link-inputs.ts";
+import {
+	callNamed,
+	constantNamed,
+	linkCopies,
+	linkInputs,
+	readName,
+} from "./link-inputs.ts";
 import { versionLoops } from "./loop-versions.ts";
 import { guessNumbers } from "./number-guesses.ts";
 import { optimize } from "./optimize.ts";
@@ -242,7 +247,7 @@ function planPreparedFamily(
 		: chooseCopies(
 				body,
 				sites,
-				inputs.targets ?? [],
+				linkCopies(inputs.targets ?? []),
 				{
 					// A copy doesn't use the function that a certain call loads.
 					isGuarded: (target, at) =>
@@ -254,6 +259,7 @@ function planPreparedFamily(
 							.flatMap(([symbol, request]) =>
 								sites[request]!.map((at) => [symbol, at] as const),
 							),
+					isCallback: inputs.numbers !== undefined || entry?.callback === true,
 					largest: source.largestCopy,
 					growth: source.growth,
 				},
@@ -629,10 +635,6 @@ function isGuarded(
 	return callNamed(calls, readName(specifier, imported)) === undefined;
 }
 
-const constantNamed = byName(
-	(constants: FamilyInputs["constants"]) => constants,
-	({ specifier, name }) => readName(specifier, name),
-);
 /**
  * Makes each resolved call of a family direct, and writes down what it returns where the
  * types of the family are read from. A guard compares the function the call already

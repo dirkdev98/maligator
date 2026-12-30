@@ -1,8 +1,15 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import type { OptionalRevisits } from "./analysis.ts";
+import { linkedBody } from "./copies.ts";
+import type { CopyableBody } from "./copies.ts";
 import { byName } from "./exports.ts";
 import { decodeConstant } from "./facts.ts";
-import type { FamilyInputs, ModuleGraphEntry, ObjectInput } from "./facts.ts";
+import type {
+	FamilyInputs,
+	ModuleGraphEntry,
+	ObjectInput,
+	ResolvedCall,
+} from "./facts.ts";
 import { makeConstant } from "./folding.ts";
 import type { ConstantValue } from "./folding.ts";
 import {
@@ -24,6 +31,10 @@ export function readName(specifier: string | null, name: string): string {
 	return specifier === null ? name : `${specifier}\0${name}`;
 }
 
+export const constantNamed = byName(
+	(constants: FamilyInputs["constants"]) => constants,
+	({ specifier, name }) => readName(specifier, name),
+);
 export const callNamed = byName(
 	(calls: FamilyInputs["calls"]) => calls,
 	({ specifier, imported }) => readName(specifier, imported),
@@ -85,6 +96,43 @@ export function linkInputs(
 	const linked = analysis.layOut(graph);
 	analysis.replace(linked).handOver();
 	return optimize(linked, { revisits });
+}
+
+/**
+ * Puts in place what the bodies that a family may copy read of their own modules, so that
+ * whoever chooses among them knows how much code each comes down to.
+ */
+export function linkCopies(
+	targets: ReadonlyArray<ResolvedCall>,
+): ReadonlyArray<ResolvedCall> {
+	const linked = new Map<string, CopyableBody>();
+	const link = <Offer extends { readonly symbol: string; readonly copy?: CopyableBody }>(
+		offer: Offer,
+	): Offer => {
+		const { symbol, copy } = offer;
+		if (copy?.inputs === undefined) return offer;
+		const inputs = { calls: [], constants: [], ...copy.inputs };
+		let body = linked.get(symbol);
+		if (body === undefined) {
+			body = linkedBody(copy, (graph) => {
+				new InputReads(graph, inputs, "symbol").resolve();
+				for (const [index, op] of graph.op.entries()) {
+					if (op !== Op.ConstantRead) continue;
+					const { specifier, name } = graph.constantRefs[graph.a[index]!]!;
+					const constant = constantNamed(inputs.constants, readName(specifier, name));
+					makeConstant(graph, index, decodeConstant(constant!.value));
+				}
+			});
+			linked.set(symbol, body);
+		}
+		return { ...offer, copy: body };
+	};
+	return targets.map((target) => {
+		const { alternatives } = target;
+		return alternatives === undefined
+			? link(target)
+			: { ...link(target), alternatives: alternatives.map(link) };
+	});
 }
 
 /** Adds operations at one position to the end of a block's body. */
@@ -213,6 +261,7 @@ function endAtThrows(graph: Graph, block: number): void {
 class InputReads {
 	readonly #graph: Graph;
 	readonly #inputs: FamilyInputs;
+	readonly #own: "local" | "symbol";
 	/** By value that is a known function: its entry of `callees`. */
 	readonly #direct = new Map<number, number>();
 	/** Reads of one cell have to name its module alike to be found equal. */
@@ -220,9 +269,15 @@ class InputReads {
 	/** The values that are a constant object, each with what is known of it. */
 	readonly #objects = new Map<number, ObjectInput>();
 
-	constructor(graph: Graph, inputs: FamilyInputs) {
+	constructor(
+		graph: Graph,
+		inputs: FamilyInputs,
+		/** How the graph names the module that has the inputs. A copied body names its own. */
+		own: "local" | "symbol" = "local",
+	) {
 		this.#graph = graph;
 		this.#inputs = inputs;
+		this.#own = own;
 	}
 
 	resolve(): void {
@@ -250,8 +305,8 @@ class InputReads {
 				this.#readConstant(index, body);
 				return;
 			case Op.ModuleRead:
-				// A copied body names the module it came from, which has other objects by these names.
-				if (graph.callees[a]!.kind === "local")
+				// Another module has other objects by these names.
+				if (graph.callees[a]!.kind === this.#own)
 					this.#readObject(index, null, graph.names[graph.b[index]!]!);
 				return;
 			case Op.GetNamed: {
