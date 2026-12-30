@@ -19,7 +19,7 @@ import {
 	plannedNativeTestWorkload,
 } from "./native-test-pack.ts";
 import { cleanTestEnvironment } from "./test-environment.ts";
-import { runTestProcess } from "./test-process.ts";
+import { compileCacheEnvironment, runTestProcess } from "./test-process.ts";
 
 export function sanitizerEnvironment(
 	platform: NodeJS.Platform,
@@ -111,6 +111,7 @@ export async function runSanitizerTests(args = process.argv.slice(2)): Promise<n
 	const environment = cleanTestEnvironment(selected);
 	Object.assign(
 		environment,
+		compileCacheEnvironment(environment),
 		await nativeTestPackEnvironment(environment, [
 			"run",
 			"--project",

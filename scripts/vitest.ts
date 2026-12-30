@@ -16,7 +16,7 @@ import {
 	assertLoopbackAvailable,
 	testSelectionRequiresLoopback,
 } from "./test-environment.ts";
-import { runTestProcess } from "./test-process.ts";
+import { compileCacheEnvironment, runTestProcess } from "./test-process.ts";
 import { constrainVitestMaxWorkers } from "./vitest-arguments.ts";
 
 const FULL_ONLY_ARGUMENT = "--maligator-unit-full-only";
@@ -81,6 +81,7 @@ const environment: NodeJS.ProcessEnv = {
 	MAL_TEST_WORKERS: String(testWorkers),
 	MAL_PREPARATION_BUILD_JOBS: process.env.MAL_PREPARATION_BUILD_JOBS ?? String(budget),
 };
+Object.assign(environment, compileCacheEnvironment(environment));
 if (runFullOnlyUnitTests) environment.MAL_TEST_UNIT_FULL_ONLY = "1";
 else delete environment.MAL_TEST_UNIT_FULL_ONLY;
 if (nativeProject)

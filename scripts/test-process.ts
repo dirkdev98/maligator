@@ -67,6 +67,29 @@ function createTestTemporaryDirectory(keepArtifacts: boolean): string {
 }
 
 /**
+ * Node's compile cache for the builds of a test run, with the whole compiler in it. Without
+ * one, each helper thread of a build strips the compiler's types in WebAssembly, and on
+ * Apple silicon such a thread now and then stops with SIGILL at a valid instruction that V8
+ * had just written. So a process with a single thread fills the cache before the run.
+ */
+export function compileCacheEnvironment(environment: NodeJS.ProcessEnv): {
+	readonly NODE_COMPILE_CACHE: string;
+} {
+	const repository = path.resolve(import.meta.dirname, "..");
+	const cache = {
+		// Every run has a temporary directory of its own, where Node would start a new one.
+		NODE_COMPILE_CACHE:
+			environment.NODE_COMPILE_CACHE ?? path.join(repository, ".cache/node-compile"),
+	};
+	// The entry of the helpers ends for want of a parent port, once all that it imports ran.
+	spawnSync(process.execPath, [path.join(repository, "src/driver/worker.ts")], {
+		env: { ...environment, ...cache },
+		stdio: "ignore",
+	});
+	return cache;
+}
+
+/**
  * Owns test scratch until the child exits; retained artifacts are always explicit.
  * `sharedBuildJobs` opens a pool of build slots the child's test processes share.
  */

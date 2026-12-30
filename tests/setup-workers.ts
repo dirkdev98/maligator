@@ -19,9 +19,7 @@ Object.assign(
 	workerEnvironment(Math.max(1, Math.floor(budget / testWorkers))),
 );
 
-// As the CLI does. Without it each helper thread of a build strips the types of the whole
-// compiler in WebAssembly, and on Apple silicon such a thread now and then stops with SIGILL
-// at a valid instruction that V8 had just written.
+// As the CLI does; `compileCacheEnvironment` says why the helper threads of a build need it.
 enableDriverCompileCache();
 
 const testPath = expect.getState().testPath;
