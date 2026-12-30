@@ -225,8 +225,8 @@ console.log(execution.production, execution.optimization);
 		expect(build(target, pack).status).toBe(0);
 		tamper(
 			graphFile(target.store),
-			'{"name":"f1","interface":{"kind":"function","symbol":"_mal$lib_2ejs$f1"}}',
-			'{"name":"f1","interface":{"kind":"function","symbol":"_mal$lib_2ejs$f2"}}',
+			'{"name":"f1","interface":{"kind":"function","symbol":"_mal$lib_2ejs$f1"',
+			'{"name":"f1","interface":{"kind":"function","symbol":"_mal$lib_2ejs$f2"',
 		);
 		touch(target, "main.js");
 		const result = build(target, pack);

@@ -683,8 +683,9 @@ class Reach {
 			for (const { imported, isRequired, uses } of this.#requestsOf(importer, module)) {
 				if (imported !== undefined) {
 					const found = this.#exported(module, imported);
-					if (found === undefined) isUnclear = true;
-					else file(named, bindingKey(found), uses);
+					if (found !== undefined) file(named, bindingKey(found), uses);
+					// A member of a module object that no export has is undefined.
+					else isUnclear ||= this.#offeredBy(module).unclear.includes(imported);
 				}
 				// A CommonJS module hands out its exports object, not these bindings.
 				else if (!isRequired || !this.#isCommonJS(module)) objects.push(uses);

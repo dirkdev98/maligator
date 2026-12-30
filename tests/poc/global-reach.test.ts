@@ -889,17 +889,18 @@ server.listen(0, "127.0.0.1", () => {
 	});
 
 	test("a namespace that a module behind a star starts to export is found on a warm build", () => {
+		const extra =
+			'import * as nested from "./extra.js";\nexport const held = globalThis;\n';
 		const target = sourceProject({
-			"extra.js": 'import * as nested from "./extra.js";\n',
-			"barrel.js": 'export const root = globalThis;\nexport * from "./extra.js";\n',
-			"main.js": `import * as ns from "./barrel.js";\n${print("typeof ns.extra, typeof ns.root.atob")}`,
+			"extra.js": extra,
+			"barrel.js": 'export * from "./extra.js";\n',
+			"main.js": `import * as ns from "./barrel.js";\n${print("typeof ns.extra?.held[process.argv[2]]")}`,
 		});
 		expect(link(target, "the first build")).not.toContain(UNNAMED_ROW);
-		save(target, {
-			"extra.js": 'import * as nested from "./extra.js";\nexport { nested as extra };\n',
-		});
+		expect(run(target, UNNAMED)).toBe("undefined");
+		save(target, { "extra.js": `${extra}export { nested as extra };\n` });
 		expect(link(target, "the build after the edit")).toContain(UNNAMED_ROW);
-		expect(run(target)).toBe("object function");
+		expect(run(target, UNNAMED)).toBe("function");
 		expectControlBytes(target, pack);
 	});
 
