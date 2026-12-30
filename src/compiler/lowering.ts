@@ -4266,10 +4266,10 @@ function encode<Relocation>(
 				asm.bind(other);
 				asm.move64(RET, from);
 				requireNumber(a, RET, noNumber);
-				asm.bitsToDouble(D0, RET);
-				asm.toInt32(T2, D0);
+				asm.bitsToDouble(D2, RET);
+				asm.toInt32(T2, D2);
 				asm.uint32ToDouble(D3, T2);
-				asm.branchDouble({ relation: "eq", negated: true }, D3, D0, noUint32);
+				asm.branchDouble({ relation: "eq", negated: true }, D3, D2, noUint32);
 				asm.branchZero32(T2, true, noUint32);
 				asm.move32(T2, T2);
 				commitGeneral(index, T2);
@@ -7988,7 +7988,8 @@ function encode<Relocation>(
 				asm.jump(landing);
 				asm.bind(double);
 				if (bitGuesses?.[guess] === 1) {
-					asm.toInt32(T2, D0);
+					asm.moveDouble(D3, D0);
+					asm.toInt32(T2, D3);
 					commitGeneral(guess, T2);
 					asm.jump(landing);
 				}

@@ -1157,6 +1157,7 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	toInt32(to: General, from: Double): void {
+		if (from === D0 || from === D1) throw new Error("toInt32 overwrites its operand");
 		if (this.#fjcvtzs) {
 			this.emit(fjcvtzs(to, from));
 			return;
