@@ -323,6 +323,8 @@ coverage separately from the per-push verdict.
 CI, Darwin remainder and Primordial catalog retry a failed main-branch run once when
 every failed or cancelled job has GitHub's hosted-runner admission error. Test failures,
 unrelated cancellations, pull requests and release packaging never trigger this retry.
+A run with a newer one on `main` isn't retried, since GitHub would cancel the waiting run
+of the newer commit in its favor.
 
 CI calls Extended CI on pushes to `main`, after the Linux x64 base pack job has
 finished. Extended CI also accepts manual dispatch. Its Linux jobs run the slow

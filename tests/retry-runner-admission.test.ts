@@ -1,10 +1,14 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { admissionRetryJobs } from "../scripts/retry-runner-admission.ts";
+import {
+	admissionRetryJobs,
+	hasNewerMainRun,
+} from "../scripts/retry-runner-admission.ts";
 
 const repository = "owner/project";
 const run = {
 	id: 100,
+	workflow_id: 7,
 	status: "completed",
 	conclusion: "failure",
 	run_attempt: 1,
@@ -196,5 +200,15 @@ describe("hosted runner admission retry", () => {
 				() => admissionAnnotations,
 			),
 		).toEqual([]);
+	});
+
+	it("counts only a later run of the repository's own main branch as newer", () => {
+		const waiting = { ...run, id: 200, status: "pending", conclusion: null };
+		const fork = { ...waiting, head_repository: { full_name: "someone/project" } };
+		const pullRequest = { ...waiting, event: "pull_request" };
+		const older = { ...run, id: 99 };
+
+		expect(hasNewerMainRun(run, repository, [waiting, run, older])).toBe(true);
+		expect(hasNewerMainRun(run, repository, [fork, pullRequest, run, older])).toBe(false);
 	});
 });

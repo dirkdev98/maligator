@@ -11,6 +11,7 @@ const workflowEvents = new Map([
 
 interface WorkflowRun {
 	readonly id: number;
+	readonly workflow_id: number;
 	readonly status: string;
 	readonly conclusion: string | null;
 	readonly run_attempt: number;
@@ -37,15 +38,35 @@ interface CheckAnnotation {
 	readonly message: string;
 }
 
-function trustedFirstFailure(run: WorkflowRun, repository: string): boolean {
+function trustedMainRun(run: WorkflowRun, repository: string): boolean {
 	const workflowPath = run.path.split("@", 1)[0] ?? "";
+	return (
+		run.head_branch === "main" &&
+		run.head_repository?.full_name === repository &&
+		workflowEvents.get(workflowPath)?.includes(run.event) === true
+	);
+}
+
+function trustedFirstFailure(run: WorkflowRun, repository: string): boolean {
 	return (
 		run.status === "completed" &&
 		run.conclusion === "failure" &&
 		run.run_attempt === 1 &&
-		run.head_branch === "main" &&
-		run.head_repository?.full_name === repository &&
-		workflowEvents.get(workflowPath)?.includes(run.event) === true
+		trustedMainRun(run, repository)
+	);
+}
+
+/**
+ * GitHub keeps one waiting run per concurrency group and cancels the one it holds when
+ * another arrives, so retrying an older commit would cancel the run of a newer one.
+ */
+export function hasNewerMainRun(
+	run: WorkflowRun,
+	repository: string,
+	workflowRuns: ReadonlyArray<WorkflowRun>,
+): boolean {
+	return workflowRuns.some(
+		(other) => other.id > run.id && trustedMainRun(other, repository),
 	);
 }
 
@@ -191,6 +212,13 @@ function main(): void {
 		throw new Error("An admission retry requires the trusted workflow_run event");
 	// A manual retry may already have started while we read the first attempt's checks.
 	if (!trustedFirstFailure(ghJson<WorkflowRun>(endpoint), repository)) return;
+	const { workflow_runs: recentRuns } = ghJson<{ workflow_runs: Array<WorkflowRun> }>(
+		`${base}/actions/workflows/${run.workflow_id}/runs?branch=main&per_page=100`,
+	);
+	if (hasNewerMainRun(run, repository, recentRuns)) {
+		console.log(`Run ${runId} has a newer run on main, which covers its changes.`);
+		return;
+	}
 	execFileSync("gh", ["api", "--method", "POST", `${endpoint}/rerun-failed-jobs`], {
 		stdio: "inherit",
 	});
