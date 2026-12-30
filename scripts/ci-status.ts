@@ -232,16 +232,6 @@ function matchesWorkflow(run: WorkflowRun, file: string): boolean {
 	return run.path.split("@", 1)[0] === `.github/workflows/${file}`;
 }
 
-function legacyTest262Run(github: GitHub, sha: string): WorkflowRun | undefined {
-	// Older Test262 runs started from CI's completion and recorded whatever main
-	// was then as head_sha. Their titles carry the commits they checked out.
-	const { workflow_runs: runs } = github.get<{ workflow_runs: Array<WorkflowRun> }>(
-		`${REPO}/actions/workflows/test262.yml/runs?event=workflow_run&per_page=${PAGE_SIZE}`,
-		true,
-	);
-	return runs.find(({ display_title }) => display_title === `Test262 ${sha}`);
-}
-
 function catalogRefreshCiRun(github: GitHub, sha: string): WorkflowRun | undefined {
 	// The catalog refresh pushes with the workflow token, so it has to dispatch CI itself.
 	const bot = encodeURIComponent("github-actions[bot]");
@@ -283,9 +273,7 @@ function commitStatus(github: GitHub, sha: string): CommitStatus {
 		} else verdicts.push(runVerdict(workflow.run));
 	}
 
-	const test262Run =
-		runs.find((run) => matchesWorkflow(run, "test262.yml")) ??
-		legacyTest262Run(github, sha);
+	const test262Run = runs.find((run) => matchesWorkflow(run, "test262.yml"));
 	const ciVerdict = runVerdict(ciRun);
 	let ciJobs: ReadonlyArray<WorkflowJob> | undefined;
 	for (const { file, name, coverage } of [

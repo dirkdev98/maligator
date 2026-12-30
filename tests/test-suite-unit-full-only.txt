@@ -11,7 +11,6 @@ tests/bench-http-ordinary.test.ts
 tests/bench-applications.test.ts
 tests/bench-http-build-cache.test.ts
 tests/poc-runner-outcomes.test.ts
-tests/poc-two-function-options.test.ts
 tests/development-driver.test.ts
 tests/documentation-container.test.ts
 tests/ffi-check.test.ts
@@ -78,7 +77,6 @@ tests/poc/link-skip.test.ts
 tests/poc/memory-budget.test.ts
 tests/poc/durable-trust.test.ts
 tests/poc/temporaries.test.ts
-tests/poc-bench-build-record.test.ts
 tests/image-relocation-index.test.ts
 tests/image-placement.test.ts
 tests/poc/graph-reuse.test.ts

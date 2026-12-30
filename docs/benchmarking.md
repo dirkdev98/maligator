@@ -265,7 +265,9 @@ lanes. It starts with the requested number of pairs and may collect up to 15 whi
 result remains uncertain. The JavaScript family runs one deterministic ES module in the
 closed and open modes, compiled and interpreted, and records the target and runtime pack
 in its snapshot. The HTTP family runs the fully closed compiled bare and Express
-servers. The self-compile family builds the CLI with itself.
+servers. For paired HTTP runs, use revisions whose production build supports
+`--name` and writes the named executable under `.cache/mal-build/production/`. The
+self-compile family builds the CLI with itself.
 
 Every classified metric reports the paired median change and a bootstrapped 95%
 confidence interval. Wall time and throughput have no minimum effect size: a
@@ -392,7 +394,6 @@ The source CLI uses a prepared runtime pack outside the timed samples.
   the new revision. HTTP probes start every 5 ms while waiting.
 - `--only hello` selects `init` through Hello, Maligator output in an empty project.
 - `--only launcher` selects npm launcher overhead.
-- `--only availability` counts unavailability markers in each CLI's help.
 
 Omit `--only` to measure the daily workflows. `--pairs <n>` defaults to five samples
 per CLI. Comparisons alternate A/B and B/A within each workflow. Extra arguments

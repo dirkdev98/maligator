@@ -25,15 +25,7 @@ import {
 } from "./performance-process.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
-const lanes = [
-	"run",
-	"config",
-	"test",
-	"dev",
-	"hello",
-	"launcher",
-	"availability",
-] as const;
+const lanes = ["run", "config", "test", "dev", "hello", "launcher"] as const;
 const onlyLanes = [...lanes, "sequence"] as const;
 type Lane = (typeof onlyLanes)[number];
 const sequenceRows = [
@@ -743,7 +735,6 @@ const laneRows: Record<Lane, ReadonlyArray<Row>> = {
 	dev: ["dev cold to first response", "dev edits median (50)", "dev edits p95 (50)"],
 	hello: ["init to hello world"],
 	launcher: ["npm launcher overhead"],
-	availability: [],
 	sequence: sequenceRows,
 };
 
@@ -753,7 +744,7 @@ const testOutput = (pass: "prime" | "measure") =>
 	new RegExp(`✓ .*representative graph ${pass}\\s+[\\s\\S]*\\b1 passed, 0 failed\\b`);
 
 async function measureLane(
-	lane: Exclude<Lane, "availability" | "sequence">,
+	lane: Exclude<Lane, "sequence">,
 	cli: Cli,
 	directory: string,
 	fixture: string,
@@ -1036,57 +1027,10 @@ function reportTraces(clis: Array<Cli>, traces: Array<TraceSample>) {
 	}
 }
 
-async function measureAvailability(cli: Cli, cwd: string) {
-	const pending: Array<Array<string>> = [[]];
-	const invocations: Array<Invocation> = [];
-	let helpMarkers = 0;
-	const seen = new Set<string>();
-	const env = {
-		...cleanEnvironment,
-		MALIGATOR_CACHE_DIR: path.join(cwd, "help-cache", cli.side),
-	};
-	for (const command of pending) {
-		const invocation = await invoke(cli, [...command, "--help"], cwd, env);
-		invocations.push(invocation);
-		if (invocation.exitCode !== 0)
-			return { message: diagnostic(invocation), invocations };
-		const text = `${invocation.stdout}\n${invocation.stderr}`;
-		if (!/^Usage: /m.test(text))
-			return {
-				message: `Expected CLI help for ${command.join(" ") || "maligator"}`,
-				invocations,
-			};
-		if (seen.has(text)) continue;
-		seen.add(text);
-		helpMarkers += [...text.matchAll(/not available/gi)].length;
-		const section = text
-			.split(/\r?\n\r?\n/)
-			.find((block) => /^Commands:\r?\n/.test(block));
-		const prefix = command.length === 0 ? "" : `${command.join(" ")} `;
-		for (const match of section?.matchAll(/^ {2}([a-z][^\r\n]*)/gm) ?? []) {
-			const usage = match[1]!;
-			const name = (usage.startsWith(prefix) ? usage.slice(prefix.length) : usage).match(
-				/^[a-z][a-z-]*\b/,
-			)?.[0];
-			if (name !== undefined) pending.push([...command, name]);
-		}
-	}
-	return { helpMarkers, invocations };
-}
-
 const display = (value: number | undefined, digits = 1) =>
 	value === undefined ? "—" : value.toFixed(digits);
 
-type Availability = Partial<
-	Record<Cli["side"], Awaited<ReturnType<typeof measureAvailability>>>
->;
-
-function reportRows(
-	clis: Array<Cli>,
-	samples: Array<Sample>,
-	pairs: number,
-	availability: Availability,
-) {
+function reportRows(clis: Array<Cli>, samples: Array<Sample>, pairs: number) {
 	const columns = clis.map(({ side }) => `${side} wall ms / CPU ms / peak RSS MiB`);
 	console.log(
 		`\n| Score | ${columns.join(" | ")} |${clis.length === 2 ? " B/A paired median [min, max] |" : ""}`,
@@ -1124,16 +1068,7 @@ function reportRows(
 		}
 		console.log(`| ${row} | ${cells.join(" | ")} |`);
 	}
-	if (Object.keys(availability).length > 0) {
-		const markers = clis.map(({ side }) => availability[side]?.helpMarkers ?? "—");
-		const ratioColumn = clis.length === 2 ? " — |" : "";
-		console.log(
-			`| Unavailability markers in CLI help | ${markers.join(" | ")} |${ratioColumn}`,
-		);
-	}
 	for (const cli of clis) {
-		const help = availability[cli.side];
-		if (help?.message !== undefined) console.log(`\n${cli.side} · help: ${help.message}`);
 		const messages = new Map<Row, Set<string>>();
 		for (const sample of samples) {
 			if (sample.side !== cli.side || sample.message === undefined) continue;
@@ -1170,7 +1105,6 @@ async function main(args: Array<string>): Promise<void> {
 		options.output ??
 		path.join(repositoryRoot, ".cache", "bench-dx", `${path.basename(root)}.json`);
 	const samples: Array<Sample> = [];
-	const availability: Availability = {};
 	const traces: Array<TraceSample> = [];
 	let complete = false;
 	let failure: string | undefined;
@@ -1182,7 +1116,7 @@ async function main(args: Array<string>): Promise<void> {
 			output,
 			`${JSON.stringify(
 				{
-					schemaVersion: 3,
+					schemaVersion: 4,
 					complete,
 					failure,
 					host: {
@@ -1194,7 +1128,6 @@ async function main(args: Array<string>): Promise<void> {
 					clis,
 					pairs: options.pairs,
 					selected,
-					availability,
 					samples,
 					traces,
 				},
@@ -1210,12 +1143,7 @@ async function main(args: Array<string>): Promise<void> {
 			`measure ${options.pairs} ${unit}${options.pairs === 1 ? "" : "s"} per workflow`,
 		);
 		for (const { side, input } of clis) console.log(`${side} · ${input}`);
-		if (selected.includes("availability")) {
-			for (const cli of clis)
-				availability[cli.side] = await measureAvailability(cli, root);
-		}
-		const measured = selected.filter((lane) => lane !== "availability");
-		if (measured.some((lane) => lane !== "launcher")) {
+		if (selected.some((lane) => lane !== "launcher")) {
 			for (const cli of clis) {
 				if (cli.checkout !== undefined)
 					progress.detail("prepare source runtime pack outside timed samples");
@@ -1223,7 +1151,7 @@ async function main(args: Array<string>): Promise<void> {
 			}
 		}
 		if (
-			measured.some(
+			selected.some(
 				(lane) => lane !== "hello" && lane !== "launcher" && lane !== "sequence",
 			)
 		) {
@@ -1231,7 +1159,7 @@ async function main(args: Array<string>): Promise<void> {
 			for (const { side } of clis) copyDependencies(path.join(root, side));
 		}
 
-		for (const lane of measured) {
+		for (const lane of selected) {
 			if (lane === "sequence") {
 				await measureSequence(
 					clis,
@@ -1265,7 +1193,7 @@ async function main(args: Array<string>): Promise<void> {
 			}
 		}
 		complete = true;
-		reportRows(clis, samples, options.pairs, availability);
+		reportRows(clis, samples, options.pairs);
 		reportTraces(clis, traces);
 		progress.complete();
 	} catch (error) {

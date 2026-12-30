@@ -5,7 +5,7 @@ import { expect, test, vi } from "vitest";
 import { prepareHttpBinaries } from "../scripts/bench-http-ordinary.ts";
 import { writeExecutableFixture } from "./helpers/executable-fixture.ts";
 
-test("HTTP preparation uses the requested native cache in legacy and named builds", async () => {
+test("HTTP preparation uses the requested native cache for both revisions", async () => {
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-http-build-cache-"));
 	try {
 		const bin = path.join(directory, "bin");
@@ -30,19 +30,14 @@ test("HTTP preparation uses the requested native cache in legacy and named build
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 const args = process.argv;
-const named = args.indexOf("--name");
-const artifact = args[args.indexOf("--artifact") + 1];
-const binary = named === -1
-	? join(artifact, "bin", "app")
-	: join(".cache", "mal-build", "production", args[named + 1]);
+const nameIndex = args.indexOf("--name");
+if (nameIndex < 0 || !args[nameIndex + 1]) throw new Error("Missing build name");
+const binary = join(".cache", "mal-build", "production", args[nameIndex + 1]);
 mkdirSync(dirname(binary), { recursive: true });
 writeFileSync(binary, process.env.MALIGATOR_CACHE_DIR ?? "missing");
-if (named === -1) writeFileSync(join(artifact, "artifact.json"), JSON.stringify({ production: true, name: "app" }));
 `,
 			);
 		}
-		mkdirSync(path.join(head, "src/driver"));
-		writeFileSync(path.join(head, "src/driver/build.ts"), "");
 		const cache = path.join(directory, "native-cache");
 		const built = await prepareHttpBinaries(base, head, directory, Infinity, cache);
 		for (const { bare, express } of [built.binaries.base, built.binaries.head]) {

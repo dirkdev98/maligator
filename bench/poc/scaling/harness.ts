@@ -2,15 +2,12 @@ import { spawn, spawnSync } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	readlinkSync,
-	realpathSync,
 	rmSync,
 	symlinkSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
 import { pinnedLinker } from "#driver/linker";
@@ -27,11 +24,9 @@ import { LINKER_EXECUTABLE } from "../../../src/linker-release.ts";
 import { Store } from "../../../src/store/store.ts";
 import { repositoryRoot } from "../manifest.ts";
 
-/** Helpers the scaling and restart experiments share: fresh CLI builds and the Node oracle. */
-
 export const cli = path.join(repositoryRoot, "src/driver/cli.ts");
 
-export interface CpuSample {
+interface CpuSample {
 	readonly userUs: number;
 	readonly systemUs: number;
 }
@@ -95,9 +90,7 @@ export function driverPath(root: string, name: string): string {
 }
 
 /** The command and leading arguments that start the driver of `request`. */
-export function driverCommand(
-	request: Pick<BuildRequest, "driver">,
-): [string, Array<string>] {
+function driverCommand(request: Pick<BuildRequest, "driver">): [string, Array<string>] {
 	return request.driver === undefined ? [process.execPath, [cli]] : [request.driver, []];
 }
 
@@ -185,7 +178,7 @@ export function resolvePack(value: string | undefined): string {
 	return pack;
 }
 
-export interface Expected {
+interface Expected {
 	readonly args: ReadonlyArray<string>;
 	readonly stdout: string;
 	readonly status: number | null;
@@ -217,14 +210,6 @@ export function matchesOracle(
 	return { ok: mismatches.length === 0, mismatches };
 }
 
-/**
- * A scratch directory in the OS temporary directory; callers remove it in `finally`.
- * Its path is the real one, which the driver reports: macOS links its temporary directory.
- */
-export function scratchDirectory(prefix: string): string {
-	return mkdtempSync(path.join(realpathSync(tmpdir()), `mal-poc-${prefix}-`));
-}
-
 export function median(values: ReadonlyArray<number>): number {
 	if (values.length === 0) return Number.NaN;
 	const sorted = [...values].sort((left, right) => left - right);
@@ -240,22 +225,9 @@ export function percentile(values: ReadonlyArray<number>, fraction: number): num
 	return sorted[Math.min(sorted.length - 1, Math.ceil(fraction * sorted.length) - 1)]!;
 }
 
-export function cpuMs(sample: CpuSample | undefined): number {
-	return sample === undefined ? Number.NaN : (sample.userUs + sample.systemUs) / 1000;
-}
-
 export function round(value: number, digits = 1): number {
 	const scale = 10 ** digits;
 	return Math.round(value * scale) / scale;
-}
-
-export function numberList(value: string): Array<number> {
-	return value.split(",").map((item) => {
-		const parsed = Number(item);
-		if (!Number.isFinite(parsed))
-			throw new Error(`not a number: ${JSON.stringify(item)}`);
-		return parsed;
-	});
 }
 
 /** One JSON line a `watch` process prints. */

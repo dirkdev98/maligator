@@ -212,15 +212,14 @@ describe("ci:status push coverage", () => {
 		expect(status.output).toMatch(/^CI +not started/m);
 	});
 
-	it("matches a legacy Test262 run by title when GitHub recorded a different head SHA", async () => {
-		const legacy = run(12, "test262", {
+	it("keeps push coverage pending until Test262 runs on main", async () => {
+		const followUp = run(12, "test262", {
 			event: "workflow_run",
-			head_sha: "fedcba9876543210fedcba9876543210fedcba98",
 			display_title: `Test262 ${sha}`,
 		});
-		const status = await statusFor([...passingPush.filter(({ id }) => id !== 4), legacy]);
-		expect(status.code).toBe(0);
-		expect(status.output).toMatch(/Test262 +success .*\/runs\/12/);
+		const status = await statusFor([passingPush[0]!, followUp]);
+		expect(status.code).toBe(2);
+		expect(status.output).toMatch(/^Test262 +no run matches this commit yet/m);
 	});
 });
 

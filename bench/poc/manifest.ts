@@ -9,7 +9,7 @@ import { captureSourceIdentity } from "./source-identity.ts";
 import type { SourceIdentity } from "./source-identity.ts";
 
 /** Version of `RunManifest`; a reader rejects any other. */
-export const RUN_MANIFEST_SCHEMA = 3;
+const RUN_MANIFEST_SCHEMA = 3;
 
 /**
  * Pins the revision, toolchain and inputs of one benchmark run alongside its machine
@@ -54,7 +54,7 @@ interface RunManifest extends SourceIdentity {
 	readonly extra: Readonly<Record<string, unknown>>;
 }
 
-export interface PackIdentity {
+interface PackIdentity {
 	readonly path: string;
 	readonly sha256: string;
 	readonly identity: string;
@@ -66,7 +66,7 @@ export interface PackIdentity {
 	readonly glibc?: string;
 }
 
-export interface ManifestOptions {
+interface ManifestOptions {
 	/** The runtime pack's `pack.json`, when the experiment links against one. */
 	readonly pack?: string;
 	/** Git identity captured in the source checkout for a history-free build mirror. */
@@ -109,7 +109,7 @@ function darwinToolchain(): Pick<RunManifest["toolchain"], "sdk" | "linker"> {
 	};
 }
 
-export function packIdentity(file: string): PackIdentity {
+function packIdentity(file: string): PackIdentity {
 	const bytes = readFileSync(file);
 	const pack = JSON.parse(bytes.toString("utf8")) as {
 		identity: string;
@@ -362,13 +362,7 @@ export function validateRunManifest(value: unknown): RunManifest {
 	return value as RunManifest;
 }
 
-/** One result file: the manifest that pins the run and the experiment's own data. */
-export interface ResultFile {
-	readonly manifest: RunManifest;
-	readonly data: unknown;
-}
-
-export function resultDirectory(experiment: string): string {
+function resultDirectory(experiment: string): string {
 	return path.join(repositoryRoot, ".cache", "poc", "results", experiment);
 }
 
@@ -447,52 +441,4 @@ export function writeResult(
 	});
 	process.stdout.write(`result: ${path.relative(repositoryRoot, file)}\n`);
 	return file;
-}
-
-/** Reads a result written by `writeResult`, rejecting any other manifest version. */
-export function readResult(file: string): ResultFile {
-	const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
-	const check = new ShapeCheck();
-	if (check.object(parsed, file) && !("data" in parsed))
-		check.problems.push(`${file}: no data`);
-	check.throwIfInvalid("result file");
-	const result = parsed as { manifest: unknown; data: unknown };
-	return { manifest: validateRunManifest(result.manifest), data: result.data };
-}
-
-/** Paired summary of alternating A/B timings: median difference and a bootstrap 95% interval. */
-export function pairedSummary(
-	baseline: ReadonlyArray<number>,
-	candidate: ReadonlyArray<number>,
-	resamples = 10_000,
-): { pairs: number; medianDelta: number; low: number; high: number } {
-	if (baseline.length !== candidate.length || baseline.length === 0) {
-		throw new Error("paired summary needs equal, non-empty series");
-	}
-	const deltas = candidate.map((value, index) => value - baseline[index]!);
-	const median = (values: ReadonlyArray<number>) => {
-		const sorted = [...values].sort((left, right) => left - right);
-		const middle = sorted.length >> 1;
-		return sorted.length % 2 === 1
-			? sorted[middle]!
-			: (sorted[middle - 1]! + sorted[middle]!) / 2;
-	};
-	// A fixed seed keeps the interval reproducible from the raw series.
-	let state = 0x9e3779b9;
-	const random = () => {
-		state = (Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x297a2d39) >>> 0;
-		return state / 4294967296;
-	};
-	const medians: Array<number> = [];
-	for (let round = 0; round < resamples; round++) {
-		const sample = deltas.map(() => deltas[Math.floor(random() * deltas.length)]!);
-		medians.push(median(sample));
-	}
-	medians.sort((left, right) => left - right);
-	return {
-		pairs: deltas.length,
-		medianDelta: median(deltas),
-		low: medians[Math.floor(resamples * 0.025)]!,
-		high: medians[Math.floor(resamples * 0.975)]!,
-	};
 }

@@ -108,7 +108,7 @@ async function runBuild(
 	root: string,
 	fixture: string,
 	config: string,
-	artifact: string,
+	name: string,
 	deadline: number,
 	nativeCacheDirectory?: string,
 ): Promise<string> {
@@ -116,10 +116,6 @@ async function runBuild(
 		1,
 		Math.min(1_800_000, Math.floor(deadline - performance.now())),
 	);
-	// Each snapshot builds with its own CLI. Older revisions publish an artifact
-	// manifest, while the new driver publishes an executable by name.
-	const namedBuild = existsSync(path.join(root, "src/driver/build.ts"));
-	const name = `bench-http-${path.basename(artifact)}`;
 	const environment = cleanTestEnvironment();
 	if (nativeCacheDirectory !== undefined) {
 		environment.MALIGATOR_CACHE_DIR = path.resolve(nativeCacheDirectory);
@@ -133,7 +129,8 @@ async function runBuild(
 			"--production",
 			"--config",
 			config,
-			...(namedBuild ? ["--name", name] : ["--artifact", artifact]),
+			"--name",
+			name,
 		],
 		{
 			cwd: root,
@@ -167,17 +164,7 @@ async function runBuild(
 	} finally {
 		interruption.dispose();
 	}
-	if (namedBuild) {
-		const binary = path.join(maligatorBuildDirectory(root), "production", name);
-		if (!existsSync(binary)) throw new Error(`HTTP build omitted ${binary}`);
-		return binary;
-	}
-	const manifest = JSON.parse(
-		readFileSync(path.join(artifact, "artifact.json"), "utf8"),
-	) as { name: string; production: boolean };
-	if (manifest.production !== true || !/^[A-Za-z0-9_.-]+$/.test(manifest.name))
-		throw new Error("HTTP build omitted production artifact");
-	const binary = path.join(artifact, "bin", manifest.name);
+	const binary = path.join(maligatorBuildDirectory(root), "production", name);
 	if (!existsSync(binary)) throw new Error(`HTTP build omitted ${binary}`);
 	return binary;
 }
@@ -205,22 +192,22 @@ export async function prepareHttpBinaries(
 		bare: "export default {};\n",
 		express: "export default {};\n",
 	};
+	const buildDirectory = path.join(directory, "http-build");
+	mkdirSync(buildDirectory, { recursive: true });
 	const binaries = {} as Record<Revision, Binaries>;
 	const binaryHashes = {} as Record<Revision, Record<ServerKind, string>>;
 	for (const revision of ["base", "head"] as const) {
 		const root = revision === "base" ? base : head;
-		const artifacts = path.join(directory, "http-build", revision);
-		mkdirSync(artifacts, { recursive: true });
 		const values = {} as Binaries;
 		const hashes = {} as Record<ServerKind, string>;
 		for (const kind of ["bare", "express"] as const) {
-			const config = path.join(directory, "http-build", `${kind}.build.mts`);
+			const config = path.join(buildDirectory, `${kind}.build.mts`);
 			writeFileSync(config, configurations[kind]);
 			values[kind] = await runBuild(
 				root,
 				kind === "bare" ? "bench/http/server_mal.js" : "bench/http/express-server.cjs",
 				config,
-				path.join(artifacts, kind),
+				`bench-http-${kind}`,
 				deadline,
 				nativeCacheDirectory,
 			);
