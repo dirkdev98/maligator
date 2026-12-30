@@ -63,6 +63,7 @@ import {
 	readName,
 } from "./link-inputs.ts";
 import { versionLoops } from "./loop-versions.ts";
+import { prepareModuleInitialization } from "./module-initialization.ts";
 import { guessNumbers } from "./number-guesses.ts";
 import { optimize, simplifyConversions } from "./optimize.ts";
 import { stageTimer } from "./profile.ts";
@@ -348,6 +349,7 @@ function planPreparedFamily(
 	}
 	if (inputs.views !== undefined) ir = expecting(ir, viewsIn(inputs.views, source));
 	const together = ir;
+	ir = prepareModuleInitialization(ir);
 	const growth = hasLoop(ir) && !hasLoop(body) ? source.growthWithLoop() : source.growth;
 	const suspends = hasFamilyFlag(ir, FamilyFlag.await);
 	const withVersions = (before: FamilyIr, left: Growth): FamilyIr => {

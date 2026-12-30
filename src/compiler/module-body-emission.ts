@@ -8,8 +8,8 @@ import {
 } from "./graph.ts";
 import { moduleCell, NO_SOURCE, Op } from "./ir.ts";
 import { parseModuleJson } from "./json-diagnostics.ts";
-import { jsonModuleData } from "./json-module-data.ts";
 import { locate } from "./lowered-declaration.ts";
+import { jsonModuleData } from "./module-data.ts";
 import {
 	emitGlobalWrite,
 	emitModuleCellInitialize,
@@ -293,9 +293,12 @@ export function emitCommonJSJson(
 		parsed.ok && text.length >= 2048
 			? jsonModuleData(parsed.value, text.length)
 			: undefined;
-	const operands = [emitString(builder, data ?? text, position)];
-	if (data !== undefined) operands.push(builder.emit(Op.Boolean, NO_SOURCE, 1));
-	const value = emitRuntime(builder, "jsonModule", NO_SOURCE, operands);
+	const value = emitRuntime(
+		builder,
+		data === undefined ? "jsonModule" : "materializeModuleData",
+		NO_SOURCE,
+		[emitString(builder, data ?? text, position)],
+	);
 	builder.emit(Op.SetNamed, NO_SOURCE, module, builder.propertyName("exports"), value);
 }
 

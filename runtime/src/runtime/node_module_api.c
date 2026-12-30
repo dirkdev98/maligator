@@ -1508,6 +1508,30 @@ static bool require_find(MalVm *vm, MalValue directory, const char *name, const 
         require_search(vm, paths, name, importer, relative, out);
 }
 
+/* Only the hidden filename table for a linked wrapper has callable entries. */
+static bool node_module_linked_filename(
+    MalVm *vm, MalValue callee, MalValue id, MalValue *root
+) {
+    if (!node_module_table_lookup(callee, RESOLVE_FILENAMES, id, root)) return false;
+    if (!mal_value_is_function_object(*root)) return true;
+
+    i32 index = mal_function_object_function_index(mal_value_to_function_object(*root));
+    i32 file = mal_vm_function(vm, index)->file_index;
+    const char *path = vm->runtime_image->stack_files[file];
+    MalString *name = mal_string_from_utf8(&vm->heap, (const byte *) path, strlen(path));
+    if (name == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        *root = MAL_VALUE_UNDEFINED;
+        return true;
+    }
+    MalValue table = mal_native_function_object_get_slot(
+        mal_value_to_native_function_object(callee), RESOLVE_FILENAMES);
+    *root = mal_value_from_string(name);
+    if (!mal_object_set(mal_value_to_object(table), mal_key_from_value(id), *root))
+        mal_vm_throw_allocation_error(vm);
+    return true;
+}
+
 static MalValue node_module_require_resolve(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 argc,
     MalValue new_target, MalValue callee) {
@@ -1534,7 +1558,10 @@ static MalValue node_module_require_resolve(
             "The argument 'paths' must be an array", "ERR_INVALID_ARG_VALUE");
         goto end;
     }
-    if (!custom && node_module_table_lookup(callee, RESOLVE_FILENAMES, id, &result)) goto end;
+    if (!custom && node_module_linked_filename(vm, callee, id, &roots[2])) {
+        result = roots[2];
+        goto end;
+    }
 
     name = require_path_text(vm, id);
     if (vm->completion.kind == MAL_COMPLETION_THROW) goto end;

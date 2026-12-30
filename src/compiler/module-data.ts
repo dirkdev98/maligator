@@ -1,0 +1,138 @@
+import { doubleBits, ORDINARY_SHAPED_FIELDS } from "./abi.ts";
+import { isArrayIndex } from "./ir.ts";
+
+const NON_ASCII = /[\u0080-\u{10ffff}]/u;
+const MAX_DEPTH = 32;
+
+function word(value: number): string {
+	let text = "";
+	while (value >= 64) {
+		text += String.fromCharCode((value & 63) | 64);
+		value >>>= 6;
+	}
+	return text + String.fromCharCode(value);
+}
+
+/** Keys in the plan's shape and dictionary rows use the ordinary string path. */
+export function moduleDataKey(name: string): boolean {
+	return !NON_ASCII.test(name) && !isArrayIndex(name);
+}
+
+/** Serializes decoded values and allocation recipes independently of their isolate. */
+export class ModuleData {
+	readonly #keys = new Map<string, number>();
+	readonly #values = new Map<string, number>();
+	readonly #shapes = new Map<string, number>();
+	readonly #records: Array<ReadonlyArray<number>> = [];
+	readonly #body: Array<string> = [];
+	#references = 0;
+
+	primitive(value: string | number | boolean | null | undefined): boolean {
+		if (value === undefined) this.#body.push("u");
+		else if (value === null || typeof value === "boolean")
+			this.#body.push(value === null ? "n" : value ? "t" : "f");
+		else if (typeof value === "string") {
+			if (NON_ASCII.test(value)) return false;
+			this.#body.push("s", word(this.#intern(this.#values, value)));
+		} else if (value === (value | 0) && !Object.is(value, -0)) {
+			this.#body.push("i", word(((value << 1) ^ (value >> 31)) >>> 0));
+		} else {
+			const bits = doubleBits(value);
+			this.#body.push("d", word(Number(bits & 0xffff_ffffn)), word(Number(bits >> 32n)));
+		}
+		return true;
+	}
+
+	input(index: number): void {
+		this.#body.push("x", word(index));
+	}
+
+	array(count: number): void {
+		this.#body.push("a", word(count));
+	}
+
+	object(fields: ReadonlyArray<string>, value: (index: number) => boolean): boolean {
+		const keys = fields.map((field) => this.#intern(this.#keys, field));
+		if (keys.length > 0 && keys.length <= ORDINARY_SHAPED_FIELDS) {
+			const signature = keys.join(",");
+			let shape = this.#shapes.get(signature);
+			if (shape === undefined) {
+				shape = this.#records.length;
+				this.#records.push(keys);
+				this.#shapes.set(signature, shape);
+			}
+			this.#body.push("r", word(shape));
+			for (let index = 0; index < keys.length; index++) if (!value(index)) return false;
+		} else {
+			this.#body.push("o", word(keys.length));
+			for (const [index, key] of keys.entries()) {
+				this.#body.push(word(key));
+				if (!value(index)) return false;
+			}
+		}
+		return true;
+	}
+
+	save(): number {
+		const index = this.#references++;
+		this.#body.push("c", word(index));
+		return index;
+	}
+
+	reference(index: number): void {
+		this.#body.push("v", word(index));
+	}
+
+	finish(limit: number): string | undefined {
+		const parts = [
+			"2",
+			word(this.#keys.size),
+			word(this.#values.size),
+			word(this.#records.length),
+			word(this.#references),
+		];
+		for (const table of [this.#keys, this.#values]) {
+			for (const text of table.keys()) parts.push(word(text.length), text);
+		}
+		for (const fields of this.#records)
+			parts.push(word(fields.length), ...fields.map(word));
+		const data = parts.concat(this.#body).join("");
+		return data.length < limit ? data : undefined;
+	}
+
+	#intern(table: Map<string, number>, text: string): number {
+		const previous = table.get(text);
+		if (previous !== undefined) return previous;
+		const index = table.size;
+		table.set(text, index);
+		return index;
+	}
+}
+
+/** Reuses the parsed JSON tree without putting source or parser work into the image. */
+export function jsonModuleData(value: unknown, limit: number): string | undefined {
+	const data = new ModuleData();
+	const emit = (item: unknown, depth: number): boolean => {
+		if (depth > MAX_DEPTH) return false;
+		if (
+			item === null ||
+			typeof item === "boolean" ||
+			typeof item === "string" ||
+			typeof item === "number"
+		) {
+			return data.primitive(item);
+		}
+		if (Array.isArray(item)) {
+			data.array(item.length);
+			return item.every((entry) => emit(entry, depth + 1));
+		}
+		if (typeof item !== "object" || item === null) return false;
+		const entries = Object.entries(item);
+		const fields = entries.map(([key]) => key);
+		return (
+			fields.every(moduleDataKey) &&
+			data.object(fields, (index) => emit(entries[index]![1], depth + 1))
+		);
+	};
+	return emit(value, 0) ? data.finish(limit) : undefined;
+}

@@ -1,5 +1,7 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import type { OptionalRevisits } from "./analysis.ts";
+import { directRequires } from "./commonjs-initialization.ts";
+import type { DirectRequires } from "./commonjs-initialization.ts";
 import { linkedBody } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { byName } from "./exports.ts";
@@ -89,15 +91,20 @@ export function linkInputs(
 	revisits: OptionalRevisits,
 ): FamilyIr {
 	if (!resolvesReads(inputs)) return ir;
+	const analysis = FamilyAnalysis.begin(ir, "optimize", revisits);
 	const graph = toGraph(ir);
-	new InputReads(graph, inputs).resolve();
+	new InputReads(
+		graph,
+		inputs,
+		"local",
+		directRequires(analysis, inputs.requires),
+	).resolve();
 	if (
 		inputs.initializers?.length ||
 		inputs.namespaces?.length ||
 		inputs.trackedEvaluation?.length
 	)
 		prepareModules(graph, inputs);
-	const analysis = FamilyAnalysis.begin(ir, "optimize", revisits);
 	const linked = analysis.layOut(graph);
 	analysis.replace(linked).handOver();
 	return optimize(linked, { revisits });
@@ -289,16 +296,20 @@ class InputReads {
 	readonly #bodies = new Map<string, number>();
 	/** The values that are a constant object, each with what is known of it. */
 	readonly #objects = new Map<number, ObjectInput>();
+	readonly #requireCalls: DirectRequires | undefined;
+	#requireModule: number | undefined;
 
 	constructor(
 		graph: Graph,
 		inputs: FamilyInputs,
 		/** How the graph names the module that has the inputs. A copied body names its own. */
 		own: "local" | "symbol" = "local",
+		requireCalls?: DirectRequires,
 	) {
 		this.#graph = graph;
 		this.#inputs = inputs;
 		this.#own = own;
+		this.#requireCalls = requireCalls;
 	}
 
 	resolve(): void {
@@ -346,6 +357,17 @@ class InputReads {
 				this.#callMethod(index, graph.operands[graph.b[index]!]!);
 				return;
 			case Op.CallValue: {
+				const linked = this.#requireCalls?.calls.get(index);
+				if (linked !== undefined) {
+					const before = new Appender(graph, body, graph.position[index]!);
+					if (linked.kind === "commonjs")
+						becomeRuntime(graph, index, "requireCommonJS", [
+							before.fn(linked.symbol),
+							this.#requireModule!,
+						]);
+					else becomeRuntime(graph, index, "requireBuiltin", [before.text(linked.name)]);
+					return;
+				}
 				const callee = this.#direct.get(a);
 				if (callee === undefined) return;
 				graph.op[index] = Op.Call;
@@ -667,6 +689,17 @@ class InputReads {
 	#makeRequire(index: number, body: Array<number>): void {
 		const graph = this.#graph;
 		const before = new Appender(graph, body, graph.position[index]!);
+		if (this.#requireCalls?.parameter === index) {
+			const module = before.add(Op.Param, CommonJSParameter.module);
+			this.#requireModule = module;
+			// A parent's children hook can observe the module before it runs and put
+			// a getter on path. A require function reads it during construction.
+			graph.op[index] = Op.GetNamed;
+			graph.a[index] = module;
+			graph.b[index] = graph.names.push("path") - 1;
+			graph.c[index] = 0;
+			return;
+		}
 		const requires = this.#listRequires(before);
 		const module = before.add(Op.Param, CommonJSParameter.module);
 		becomeRuntime(graph, index, "requireFunction", [requires, module]);

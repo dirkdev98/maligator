@@ -1,0 +1,11 @@
+const state = require("./state.cjs");
+const again = require("./state.cjs");
+const data = require("./data.json");
+const events = require("events");
+const prefixed = require("node:events");
+exports.same = state === again;
+exports.data = data;
+exports.builtin = events === prefixed && typeof events.EventEmitter;
+exports.parent = state.nameOf(module.parent);
+exports.children = module.children.map(state.nameOf);
+exports.loaded = module.loaded;

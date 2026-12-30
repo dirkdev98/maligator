@@ -3,17 +3,13 @@
 
 #include "builtin_json.h"
 
-static MalValue load_json_module(MalVm *vm, MalValue text, bool prepared) {
-    return prepared ? mal_builtin_json_materialize(vm, text) : mal_builtin_json_parse_intrinsic(vm, text);
-}
-
 static void install_parser(MalVm *vm, const MalHostInstallSlot *slots, i32 count,
     const MalHostLaunchContext *launch) {
     (void) vm;
     (void) slots;
     (void) count;
     (void) launch;
-    mal_poc_set_json_parser(load_json_module);
+    mal_poc_set_json_parser(mal_builtin_json_parse_intrinsic);
 }
 
 static const MalHostInstaller installers[] = {

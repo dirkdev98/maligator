@@ -801,8 +801,8 @@ const OPERATIONS = [
 	},
 	{
 		name: "requireCommonJS",
-		operands: exactly(1),
-		paths: dispatched(ANY, UNKNOWN, uses([U])),
+		operands: atLeast(1, { most: 2 }),
+		paths: dispatched(ANY, UNKNOWN, uses([U, U])),
 	},
 	{
 		name: "requireFunction",
@@ -989,8 +989,8 @@ const OPERATIONS = [
 	},
 	{
 		name: "jsonModule",
-		operands: atLeast(1, { most: 2 }),
-		paths: dispatched(ANY, UNKNOWN, uses([0, 0])),
+		operands: exactly(1),
+		paths: dispatched(ANY, UNKNOWN, uses([0])),
 	},
 	{
 		name: "getAsyncIterator",
@@ -1347,6 +1347,16 @@ const OPERATIONS = [
 		name: "getDelegateIterator",
 		operands: exactly(1),
 		paths: direct("getDelegateIterator", Type.object, LOOKUP, uses([COERCED | A])),
+	},
+	{
+		name: "materializeModuleData",
+		operands: atLeast(1),
+		paths: dispatched(ANY, RAISES, uses([0], [K]), { fresh: true }),
+	},
+	{
+		name: "requireBuiltin",
+		operands: exactly(1),
+		paths: dispatched(ANY, UNKNOWN, uses([0])),
 	},
 ] as const satisfies ReadonlyArray<RuntimeOperation>;
 

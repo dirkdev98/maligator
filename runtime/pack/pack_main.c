@@ -1,3 +1,4 @@
+#include "module_data.h"
 #include "builtin_bigint.h"
 #include "mal_poc.h"
 #include "module_graph.h"
@@ -5300,13 +5301,13 @@ void mal_poc_set_json_parser(MalPocJsonParser parse) {
     atomic_store_explicit(&json_parser, parse, memory_order_relaxed);
 }
 
-static MalValue mal_poc_json_module(MalVm *vm, MalValue text, bool prepared) {
+static MalValue mal_poc_json_module(MalVm *vm, MalValue text) {
     MalPocJsonParser parse = atomic_load_explicit(&json_parser, memory_order_relaxed);
     if (parse == nullptr) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "The JSON installer is unavailable");
         return MAL_VALUE_UNDEFINED;
     }
-    return parse(vm, text, prepared);
+    return parse(vm, text);
 }
 
 /*
@@ -5643,7 +5644,20 @@ static MalValue mal_poc_require_function(MalVm *vm, MalValue fields, MalValue mo
             goto end;
         }
         MalKey key = mal_key_from_value(name);
-        if (!mal_poc_require_filename(vm, target, module_file, &values[4])) goto end;
+        // A linked CommonJS wrapper's decoded path is already in the image.
+        // Keep its identity until resolve() asks for the filename as a string.
+        bool deferred_filename = false;
+        if (mal_value_is_undefined(module_file) && mal_value_is_function_object(target)) {
+            i32 index = mal_function_object_function_index(mal_value_to_function_object(target));
+            const MalFunction *function = mal_vm_function(vm, index);
+            i32 file = function->file_index;
+            if (function->commonjs_wrapper && (u32) file < (u32) vm->runtime_image->stack_file_count &&
+                vm->runtime_image->stack_files[file] != nullptr) {
+                values[4] = target;
+                deferred_filename = true;
+            }
+        }
+        if (!deferred_filename && !mal_poc_require_filename(vm, target, module_file, &values[4])) goto end;
         if ((!mal_value_is_undefined(target) && !mal_object_set(mal_value_to_object(values[0]), key, target)) ||
             (!mal_value_is_undefined(values[4]) && !mal_object_set(mal_value_to_object(values[2]), key, values[4]))) {
             mal_vm_throw_allocation_error(vm);
@@ -7781,7 +7795,11 @@ static inline __attribute__((always_inline)) MalValue mal_poc_runtime_operation(
         mal_poc_populate_namespace(vm, operands[0], operands[1]);
         return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_REQUIRE_COMMON_JS:
-        return mal_poc_require_commonjs(vm, operands[0], MAL_VALUE_UNDEFINED);
+        if (count < 1 || count > 2) abort();
+        return mal_poc_require_commonjs(vm, operands[0], count == 2 ? operands[1] : MAL_VALUE_UNDEFINED);
+    case MAL_POC_RUNTIME_REQUIRE_BUILTIN:
+        if (count != 1 || !mal_value_is_string(operands[0])) abort();
+        return mal_node_module_get_linked(vm, mal_value_to_string(operands[0]));
     case MAL_POC_RUNTIME_REQUIRE_FUNCTION:
         return mal_poc_require_function(vm, operands[0], operands[1]);
     case MAL_POC_RUNTIME_SET_MAIN_MODULE:
@@ -7874,8 +7892,11 @@ static inline __attribute__((always_inline)) MalValue mal_poc_runtime_operation(
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "The iterator does not provide a 'throw' method");
         return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_JSON_MODULE:
-        if (count < 1 || count > 2 || (count == 2 && operands[1] != MAL_VALUE_TRUE)) abort();
-        return mal_poc_json_module(vm, operands[0], count == 2);
+        if (count != 1) abort();
+        return mal_poc_json_module(vm, operands[0]);
+    case MAL_POC_RUNTIME_MATERIALIZE_MODULE_DATA:
+        if (count < 1) abort();
+        return mal_module_data_materialize(vm, operands[0], operands + 1, (u32) count - 1);
     case MAL_POC_RUNTIME_BYTES_MODULE:
         if (count != 1) abort();
         return mal_poc_bytes_module(vm, operands[0]);
