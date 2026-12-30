@@ -32,10 +32,9 @@ import {
 import type { ModuleRole } from "./graph.ts";
 import {
 	canonicalBytes,
+	ClosureCall,
 	compact,
 	familyIr,
-	FamilyFlag,
-	hasFamilyFlag,
 	hasLoop,
 	mayThrow,
 	namedKind,
@@ -446,10 +445,8 @@ function reconstructionOf(
 	uses: ObjectUses,
 ): FamilyReconstruction {
 	const captures: Array<number> = [];
-	if (
-		(ir.b !== before.b || ir.c !== before.c) &&
-		hasFamilyFlag(ir, FamilyFlag.captureReads)
-	) {
+	const closureCalls: Array<number> = [];
+	if (ir.b !== before.b || ir.c !== before.c) {
 		const { op, b, c, length } = ir;
 		const { b: slots, c: kinds } = before;
 		for (let index = 0; index < length; index++)
@@ -458,6 +455,8 @@ function reconstructionOf(
 				(b[index] !== slots[index] || c[index] !== kinds[index])
 			)
 				captures.push(index, b[index]!, c[index]!);
+			else if (op[index] === Op.Closure && c[index] === ClosureCall.environment)
+				closureCalls.push(index);
 	}
 	const vectors: Array<NonNullable<FamilyReconstruction["vectors"]>[number]> = [];
 	if (ir.vectors !== before.vectors)
@@ -476,6 +475,7 @@ function reconstructionOf(
 		inlined: inlined || undefined,
 		reads: orNone(placed?.reads ?? []),
 		captures: orNone(captures),
+		closureCalls: orNone(closureCalls),
 		contextKinds: ir.contextKinds === undefined ? undefined : [...ir.contextKinds],
 		vectors: orNone(vectors),
 		global: orNone(uses.global),
@@ -608,13 +608,18 @@ export function reconstructFamily(
 
 function reconstructVectors(
 	ir: FamilyIr,
-	{ captures, contextKinds, vectors }: FamilyReconstruction,
+	{ captures, closureCalls, contextKinds, vectors }: FamilyReconstruction,
 ): FamilyIr | undefined {
-	if (captures === undefined && contextKinds === undefined && vectors === undefined)
+	if (
+		captures === undefined &&
+		closureCalls === undefined &&
+		contextKinds === undefined &&
+		vectors === undefined
+	)
 		return ir;
 	if (captures !== undefined && captures.length % 3 !== 0) return undefined;
 	const b = captures === undefined ? ir.b : ir.b.slice();
-	const c = captures === undefined ? ir.c : ir.c.slice();
+	const c = captures === undefined && closureCalls === undefined ? ir.c : ir.c.slice();
 	const layout = ir.vectors.slice();
 	for (let index = 0; index < (captures?.length ?? 0); index += 3) {
 		const at = captures![index]!;
@@ -631,6 +636,10 @@ function reconstructVectors(
 			return undefined;
 		b[at] = slot;
 		c[at] = excluded;
+	}
+	for (const at of closureCalls ?? []) {
+		if (ir.op[at] !== Op.Closure) return undefined;
+		c[at] = ClosureCall.environment;
 	}
 	for (const [index, retained] of vectors ?? []) {
 		const vector = ir.vectors[index];

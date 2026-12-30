@@ -1,7 +1,7 @@
 import type { FamilyAnalysis } from "./analysis.ts";
+import { capturedValueAt } from "./capture-vectors.ts";
 import { placeBody } from "./copies.ts";
 import type { Returned } from "./copies.ts";
-import { dominates } from "./dominators.ts";
 import { GraphWriter } from "./graph-writer.ts";
 import {
 	FamilyFlag,
@@ -92,19 +92,13 @@ export function capturedBy(
 	callee: FamilyIr,
 	vector: number,
 	call: number,
-	{ sources, blockOf, dominators }: FamilyAnalysis,
+	analysis: FamilyAnalysis,
 ): ReadonlyMap<string, number> | undefined {
 	const captured = new Map<string, number>();
 	for (const binding of readBindings(callee)) {
-		const write = sources.captureAt(vector, binding);
-		if (write === undefined) return undefined;
-		const { site } = write;
-		const isBefore =
-			blockOf[site] === blockOf[call]
-				? site < call
-				: dominates(dominators, blockOf[site]!, blockOf[call]!);
-		if (!isBefore) return undefined;
-		captured.set(binding, write.value);
+		const value = capturedValueAt(analysis, vector, binding, call);
+		if (value === undefined) return undefined;
+		captured.set(binding, value);
 	}
 	return captured;
 }

@@ -4,6 +4,7 @@ import { dominates } from "./dominators.ts";
 import { mayRaise, mayReenter } from "./effects.ts";
 import {
 	captureKindMask,
+	ClosureCall,
 	countOf,
 	FamilyFlag,
 	familyIr,
@@ -41,6 +42,58 @@ export function observeCaptureKinds(observe: KindsObserver | undefined): void {
 
 /** How many vectors that were there before are tried for a closure. */
 const MAX_TRIED = 8;
+
+/** A captured value available at an operation in the activation that owns its vector. */
+export function capturedValueAt(
+	analysis: FamilyAnalysis,
+	vector: number,
+	binding: string,
+	use: number,
+): number | undefined {
+	const write = analysis.sources.captureAt(vector, binding);
+	if (write === undefined) return undefined;
+	const { blockOf } = analysis;
+	const home = blockOf[write.site]!;
+	const block = blockOf[use]!;
+	return (home === block ? write.site < use : dominates(analysis.dominators, home, block))
+		? write.value
+		: undefined;
+}
+
+/**
+ * Resolves a copied body's captures from the vector in this activation. A mutable
+ * binding keeps using its context cell, which is the value the vector held.
+ */
+export function takeClosureReadsApart(analysis: FamilyAnalysis): FamilyIr {
+	const { ir } = analysis;
+	if (
+		lacksFamilyFlag(ir, FamilyFlag.closures) ||
+		lacksFamilyFlag(ir, FamilyFlag.captureStores)
+	)
+		return ir;
+	let forwarded: Map<number, number> | undefined;
+	for (
+		let index = ir.op.indexOf(Op.ClosureRead);
+		index >= 0;
+		index = ir.op.indexOf(Op.ClosureRead, index + 1)
+	) {
+		const closure = ir.a[index]!;
+		if (ir.op[closure] !== Op.Closure) continue;
+		const vector = ir.b[closure]!;
+		const binding = ir.vectors[ir.a[vector]!]![ir.b[index]!];
+		if (binding === undefined) continue;
+		const value = capturedValueAt(analysis, vector, binding, index);
+		if (value === undefined) continue;
+		const resolved = (forwarded ??= new Map<number, number>());
+		resolved.set(index, resolved.get(value) ?? value);
+	}
+	if (forwarded === undefined) return ir;
+	const reads = forwarded;
+	const graph = toGraph(ir);
+	for (const [block, operations] of graph.blocks.entries())
+		graph.blocks[block] = operations.filter((index) => !reads.has(index));
+	return analysis.layOut(graph, (index) => reads.get(index) ?? index);
+}
 
 /** A vector with what it holds: the value of each binding, by index into `bindings`. */
 interface Vector {
@@ -182,6 +235,7 @@ export function layOutVectors(owner: string, families: Map<string, FamilyIr>): v
 	if (ir.vectors.length === 0) return;
 	const read = ir.vectors.map(() => new Set<string>());
 	const vectorOf = new Map<string, number>();
+	let calls = ir.c;
 	visitClosures(ir, (index) => {
 		const name = ir.closures[ir.a[index]!]!;
 		const vector = ir.a[ir.b[index]!]!;
@@ -189,6 +243,18 @@ export function layOutVectors(owner: string, families: Map<string, FamilyIr>): v
 			throw new Error(`${name} is made over different vectors`);
 		vectorOf.set(name, vector);
 		const closure = families.get(name)!;
+		// Invocation operands include the callee observed by sloppy arguments.
+		const mode =
+			closure.async ||
+			closure.generator ||
+			closure.classConstructor !== undefined ||
+			hasFamilyFlag(closure, FamilyFlag.invocation)
+				? ClosureCall.functionObject
+				: ClosureCall.environment;
+		if (calls[index] !== mode) {
+			if (calls === ir.c) calls = calls.slice();
+			calls[index] = mode;
+		}
 		if (lacksFamilyFlag(closure, FamilyFlag.captureReads)) return;
 		for (let at = 0; at < closure.length; at++)
 			if (closure.op[at] === Op.CaptureRead)
@@ -201,7 +267,8 @@ export function layOutVectors(owner: string, families: Map<string, FamilyIr>): v
 		return bindings.filter((binding) => read[vector]!.has(binding));
 	});
 	const kinds = storedKinds(ir, read);
-	if (trimmed) replace(families, ir, familyIr(ir, { ...ir, vectors }, ir));
+	if (trimmed || calls !== ir.c)
+		replace(families, ir, familyIr(ir, { ...ir, vectors, c: calls }, ir));
 	for (const [name, vector] of vectorOf) {
 		const closure = families.get(name)!;
 		if (lacksFamilyFlag(closure, FamilyFlag.captureReads)) continue;

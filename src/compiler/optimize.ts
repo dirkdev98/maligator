@@ -6,6 +6,7 @@ import {
 	Taken,
 } from "./available.ts";
 import { BUILTINS, builtinOf } from "./builtins.ts";
+import { takeClosureReadsApart } from "./capture-vectors.ts";
 import { Demands } from "./demand.ts";
 import { effectsOf, OBSERVABLE } from "./effects.ts";
 import {
@@ -87,7 +88,16 @@ export function optimize(ir: FamilyIr, given: OptimizeOptions = {}): FamilyIr {
 	const options = { ...given, revisits: given.revisits ?? OptionalRevisits.of(ir) };
 	let analysis = FamilyAnalysis.begin(ir, "optimize", options.revisits);
 	analysis = analysis.replace(leadPastBranches(analysis));
-	analysis = takeLiteralsApart(analysis, options);
+	analysis = analysis.replace(takeClosureReadsApart(analysis));
+	for (;;) {
+		const before = analysis.ir;
+		analysis = takeLiteralsApart(analysis, options);
+		if (analysis.ir === before || options.revisits.left === 0) break;
+		const exposed = takeClosureReadsApart(analysis);
+		if (exposed === analysis.ir) break;
+		options.revisits.spend();
+		analysis = analysis.replace(exposed);
+	}
 	for (const pass of [propagateConstants, fuseMathCalls, fuseCodeUnits])
 		analysis = analysis.replace(pass(analysis, options));
 	analysis = countEnumerations(analysis, options);
@@ -654,7 +664,10 @@ class Rewriting {
 		const stores = new Map<number, Map<string, Array<number>>>();
 		for (let index = 0; index < ir.length; index++) {
 			if (!this.#isReachable(index)) continue;
-			if (readsOf !== undefined && ir.op[index] === Op.CaptureStore) {
+			// A vector's stores are reachable through closures over it, including when
+			// the stored value is another closure over the same vector.
+			if (ir.op[index] === Op.CaptureStore) {
+				if (readsOf === undefined) continue;
 				const vector = this.#find(ir.c[index]!);
 				let bindings = stores.get(vector);
 				if (bindings === undefined)
@@ -694,6 +707,18 @@ class Rewriting {
 				if (bindings !== undefined)
 					for (const binding of readsOf(ir.closures[graph.a[index]!]!))
 						bindings.get(binding)?.forEach((store) => markLive(store));
+			}
+			if (op === Op.Captures && readsOf === undefined) {
+				const { userStart, users } = this.#analysis.uses;
+				for (let at = userStart[index]!; at < userStart[index + 1]!; at++) {
+					const store = users[at]!;
+					if (
+						ir.op[store] === Op.CaptureStore &&
+						ir.c[store] === index &&
+						this.#isReachable(store)
+					)
+						markLive(store);
+				}
 			}
 			forEachValueOperand(graph, index, (operand) => markLive(operand));
 		}

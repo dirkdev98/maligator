@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
-import { sha256 } from "./program.ts";
+import { planUse, sha256 } from "./program.ts";
 
 /**
  * Closures that find the same values in their names share the vector that holds them, also
@@ -61,4 +61,43 @@ describe("a closure gets a vector of its own", () => {
 		const source = `export async function make(a, b) { ${body} }`;
 		expect(vectorsOf(source)).toHaveLength(2);
 	});
+});
+
+test("a copied call uses its captured record without making either object", () => {
+	const { ir } = planUse({
+		"main.js": `export function use(value) {
+			const record = { x: value };
+			const read = () => record.x;
+			function invoke(f) { return f(); }
+			return invoke(read);
+		}`,
+	});
+	verifySsa(ir);
+	expect(
+		[...ir.op].filter(
+			(op) => op === Op.Object || op === Op.Closure || op === Op.Captures,
+		),
+	).toEqual([]);
+});
+
+test("a callback passed to a wrapper only makes a function on the publication path", () => {
+	const callSequence = Array.from(
+		{ length: 30 },
+		(_, index) => `total += read(next, ${index});`,
+	).join("\n");
+	const { ir } = planUse({
+		"main.js": `export function use(next, read, publish, escapes) {
+			const callback = () => {
+				let total = 0;
+				${callSequence}
+				return total;
+			};
+			function invoke(f) { return f(); }
+			if (escapes) publish(callback);
+			return invoke(callback);
+		}`,
+	});
+	verifySsa(ir);
+	expect(ir.op.subarray(0, ir.blockStart[1]).includes(Op.Closure)).toBe(false);
+	expect(ir.op.includes(Op.Closure)).toBe(true);
 });

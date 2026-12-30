@@ -42,7 +42,7 @@ export function makeObjectsLate(
 		return ir;
 	}
 	const records = new Set<ReadonlyArray<LiteralProperty>>();
-	analysis = analysis.replace(new LateObjects(analysis, late, records).edit());
+	analysis = analysis.replace(new LateObjects(analysis, late, records, revisits).edit());
 	analysis = takeLiteralsApart(analysis, { revisits });
 	analysis = analysis.replace(propagateConstants(analysis, { revisits }));
 	const result = analysis.ir;
@@ -84,6 +84,68 @@ interface LateRecord {
 	readonly needing: ReadonlySet<number>;
 	/** Whether the object is there at the start of a block, for those that may use it. */
 	readonly made: ReadonlyMap<number, number>;
+}
+
+interface LateChildren {
+	/** The fields that can acquire their first real value with their holder. */
+	readonly fields: ReadonlyMap<string, number>;
+	/** Descendants in operand order, with every child's operands ahead of it. */
+	readonly births: ReadonlyArray<number>;
+}
+
+/**
+ * Gathers the part of the allocation graph whose only observer is its holder.
+ * A literal in another block may already belong to an earlier iteration. A field
+ * the owner reads or writes while virtual also needs its ordinary value.
+ */
+function childrenOf(
+	analysis: FamilyAnalysis,
+	records: ReadonlyArray<LateRecord>,
+	revisits: OptionalRevisits,
+): ReadonlyMap<number, LateChildren> {
+	const { ir, blockOf, uses } = analysis;
+	const roots = new Set(records.map(({ literal }) => literal));
+	const children = new Map<number, LateChildren>();
+	const inputs = (literal: number) =>
+		ir.operands.subarray(ir.b[literal], ir.b[literal]! + ir.c[literal]!);
+	const privateChild = (value: number, holder: number) => {
+		if (
+			!isLiteral(ir.op[value]!) ||
+			roots.has(value) ||
+			blockOf[value] !== blockOf[holder]
+		)
+			return false;
+		if (!revisits.spend(ir.c[value])) return false;
+		for (let at = uses.userStart[value]!; at < uses.userStart[value + 1]!; at++)
+			if (uses.users[at] !== holder || !revisits.spend()) return false;
+		return literalNames(ir, value) !== undefined;
+	};
+	for (const { literal, accesses } of records) {
+		const names = literalNames(ir, literal)!;
+		const accessed = new Set([...accesses].map((at) => accessedField(ir, at)));
+		const last = new Map(names.map((name, at) => [name, at]));
+		const values = inputs(literal);
+		const fields = new Map<string, number>();
+		const births = new Set<number>();
+		const rejected = new Set<number>();
+		for (const [at, value] of values.entries()) {
+			const name = names[at]!;
+			if (accessed.has(name)) rejected.add(value);
+		}
+		for (const [name, at] of last) {
+			const value = values[at]!;
+			if (rejected.has(value) || (!births.has(value) && !privateChild(value, literal)))
+				continue;
+			fields.set(name, value);
+			births.add(value);
+		}
+		if (births.size === 0) continue;
+		for (const holder of births)
+			for (const value of inputs(holder))
+				if (!births.has(value) && privateChild(value, holder)) births.add(value);
+		children.set(literal, { fields, births: [...births].sort((a, b) => a - b) });
+	}
+	return children;
 }
 
 function findLateRecords(
@@ -294,6 +356,7 @@ class LateObjects {
 	readonly #analysis: FamilyAnalysis;
 	readonly #graph: Graph;
 	readonly #late: ReadonlyArray<LateRecord>;
+	readonly #children: ReadonlyMap<number, LateChildren>;
 	/** The name of the field that holds the object. */
 	readonly #object: number;
 	/** The records that have such a field, since a use has to know whether it is there. */
@@ -315,12 +378,14 @@ class LateObjects {
 		analysis: FamilyAnalysis,
 		late: ReadonlyArray<LateRecord>,
 		records: Set<ReadonlyArray<LiteralProperty>>,
+		revisits: OptionalRevisits,
 	) {
 		const { ir, blockOf } = analysis;
 		const graph = toGraph(ir);
 		this.#analysis = analysis;
 		this.#graph = graph;
 		this.#late = late;
+		this.#children = childrenOf(analysis, late, revisits);
 		const needing = late.flatMap(({ needs }) => [...needs.keys()]);
 		this.#needing = new Set(needing.sort((x, y) => x - y).map((user) => blockOf[user]!));
 		const taken = late.flatMap(({ names }) => names);
@@ -346,6 +411,12 @@ class LateObjects {
 			}
 			const first = ir.b[literal]!;
 			const values = [...ir.operands.subarray(first, first + ir.c[literal]!)];
+			const children = this.#children.get(literal);
+			if (children !== undefined) {
+				const nested = new Set(children.fields.values());
+				for (const [at, value] of values.entries())
+					if (nested.has(value)) values[at] = none;
+			}
 			const properties: Array<LiteralProperty> = record.isArray
 				? record.names.map((name) => ({ kind: "data", name }))
 				: [...ir.literals[ir.a[literal]!]!];
@@ -426,20 +497,45 @@ class LateObjects {
 		return value;
 	}
 
-	/** Makes the object of a record from its fields. */
+	/** Makes the child objects once, then publishes them through the holder. */
 	#make(
 		block: number,
 		{ literal, isArray, names }: LateRecord,
 		position: number,
-	): number {
+		handler: number | undefined,
+	): { readonly object: number; readonly block: number } {
 		const graph = this.#graph;
-		const values = names.map((name) =>
-			this.#read(block, literal, this.#nameOf(name), position),
-		);
+		const children = this.#children.get(literal);
+		const made = children === undefined ? undefined : new Map<number, number>();
+		if (children !== undefined) {
+			const { ir } = this.#analysis;
+			for (const birth of children.births) {
+				const start = ir.b[birth]!;
+				const count = ir.c[birth]!;
+				const copy = this.#operation(
+					ir.op[birth]!,
+					position,
+					ir.a[birth],
+					graph.operands.length,
+					count,
+				);
+				for (const value of ir.operands.subarray(start, start + count))
+					graph.operands.push(made!.get(value) ?? value);
+				graph.blocks[block]!.push(copy);
+				made!.set(birth, copy);
+				block = this.#check(block, handler, position);
+			}
+		}
+		const values = names.map((name) => {
+			const child = children?.fields.get(name);
+			return child === undefined
+				? this.#read(block, literal, this.#nameOf(name), position)
+				: made!.get(child)!;
+		});
 		const object = this.#operation(Op.Object, position);
 		makeRecord(graph, object, isArray ? { names, iterated: true } : { names }, values);
 		graph.blocks[block]!.push(object);
-		return object;
+		return { object, block: this.#check(block, handler, position) };
 	}
 
 	/** Has the operation at the end of a block lead to the handler, if there is one. */
@@ -537,17 +633,15 @@ class LateObjects {
 					object = this.#read(block, record.literal, this.#object, position);
 				else {
 					if (madeOf(record) === Made.no) {
-						object = this.#make(block, record, position);
-						block = this.#check(block, handler, position);
+						({ object, block } = this.#make(block, record, position, handler));
 					} else {
 						const test = this.#test(block, record, position);
-						const late = this.#make(test.without, record, position);
-						const without = this.#check(test.without, handler, position);
+						const late = this.#make(test.without, record, position, handler);
 						object = this.#operation(Op.Phi, position);
 						block = this.#newBlock();
 						graph.blocks[block]!.push(object);
 						this.#jump(test.having, block, position, [test.object]);
-						this.#jump(without, block, position, [late]);
+						this.#jump(late.block, block, position, [late.object]);
 					}
 					if (this.#asked.has(record))
 						graph.blocks[block]!.push(

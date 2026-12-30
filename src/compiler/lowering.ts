@@ -5285,6 +5285,7 @@ function encode<Relocation>(
 		const count = ir.c[index]! - prefix;
 		const target = ir.callees[ir.a[index]!]!;
 		const certain = target.kind === "symbol" && target.certain === true;
+		const environment = target.kind === "symbol" && target.environment === true;
 		const returned = asm.label();
 		const speculative = current.guesses && speculatesResult(ir, index);
 		const callLoaded = () => {
@@ -5299,7 +5300,8 @@ function encode<Relocation>(
 		const taken = beginExit(HELPERS.callMethod, { constructs });
 		// A signature is the callee's own, so a miss passes them the ordinary way first.
 		if (signature === undefined) passOrdinary(start + prefix, count);
-		passCallee(ir.operands[start]!);
+		if (environment) asm.passArgumentConstant(6, Value.undefined);
+		else passCallee(ir.operands[start]!);
 		const passReceiver = () =>
 			writeCallArguments((to) => {
 				if (op === Op.GuardedCallMethod) {
@@ -5309,7 +5311,8 @@ function encode<Relocation>(
 			});
 		const miss = asm.label();
 		// The function that made this one, in this realm, made a certain callee as well.
-		if (certain) asm.payload(ARG5, CALLEE);
+		if (environment) readInto(ARG5, ir.operands[start]!);
+		else if (certain) asm.payload(ARG5, CALLEE);
 		else if (realms) {
 			requireCell(ARG5, CALLEE, heapType.function, miss, ir.operands[start]);
 			asm.symbolAddress(T0, inputs.calleeRow(ir.a[index]!));
@@ -5326,7 +5329,8 @@ function encode<Relocation>(
 			asm.symbolAddress(TAG, inputs.entry(ir.a[index]!));
 			asm.branchNegation64(T0, TAG, false, miss);
 		}
-		if (certain || realms) asm.load64(ARG5, ARG5, FUNCTION_ENVIRONMENT_OFFSET);
+		if (!environment && (certain || realms))
+			asm.load64(ARG5, ARG5, FUNCTION_ENVIRONMENT_OFFSET);
 		if (signature !== undefined) passArguments(signature, start + prefix, count);
 		passReceiver();
 		asm.call(inputs.callee(ir.a[index]!));

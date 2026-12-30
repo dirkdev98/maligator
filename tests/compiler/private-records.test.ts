@@ -9,7 +9,7 @@ import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { takeLiteralsApart } from "../../src/compiler/records.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
-import { sha256, watched } from "./program.ts";
+import { planUse, sha256, watched } from "./program.ts";
 
 /**
  * Owner: J, private record fields across writes and joins. An object that only its own
@@ -182,6 +182,24 @@ describe("a record that a private record holds is no object either", () => {
 		);
 		expect(objects(ir)).toBe(2);
 	});
+});
+
+test("a holder and its children are made on either publication path", () => {
+	const { ir } = planUse({
+		"main.js": `export function use(flag, value, send, other) {
+			const leaf = [{ value }];
+			const tree = { leaf, same: leaf };
+			if (flag === 1) send(tree);
+			if (flag === 2) other(tree);
+			return value;
+		}`,
+	});
+	verifySsa(ir);
+	expect(
+		[...ir.op.subarray(0, ir.blockStart[1])].filter(
+			(op) => op === Op.Object || op === Op.Array,
+		),
+	).toEqual([]);
 });
 
 describe("a record that something else may observe stays an object with all its writes", () => {

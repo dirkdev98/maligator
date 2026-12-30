@@ -7,6 +7,7 @@ import {
 	ARRAY_VIEW,
 	DATA_VIEW,
 	CalleeTest,
+	ClosureCall,
 	FieldAccess,
 	FieldsTest,
 	CENSUS_CLASSES,
@@ -713,10 +714,18 @@ function verifyRule(
 			if (a !== 0 && a !== 1) failure(ir, `v${index}: boolean ${a}`);
 			break;
 		case Op.GuardedCallValue:
-		case Op.GuardedCallMethod:
+		case Op.GuardedCallMethod: {
 			if (c < guardedPrefix(op))
 				failure(ir, `v${index}: guarded call without its function or receiver`);
+			const target = ir.callees[a]!;
+			if (
+				target.kind === "symbol" &&
+				target.environment &&
+				(!target.certain || target.constructs || !isVector(ir, ir.operands[b]!))
+			)
+				failure(ir, `v${index}: call without a certain closure environment`);
 			break;
+		}
 		case Op.IsCallee:
 			if (!inRange(c, 4)) failure(ir, `v${index}: callee test ${c}`);
 			if (c === CalleeTest.found && !isFound(ir, tree, index, block))
@@ -817,6 +826,8 @@ function verifyRule(
 			break;
 		case Op.Closure:
 			if (!isVector(ir, b)) failure(ir, `v${index}: closure over v${b}`);
+			if (c !== ClosureCall.functionObject && c !== ClosureCall.environment)
+				failure(ir, `v${index}: invalid closure call mode`);
 			break;
 		case Op.Element:
 			if (ir.op[a] === Op.Call) {

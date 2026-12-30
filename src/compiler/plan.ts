@@ -35,6 +35,7 @@ import { COMMONJS_WRAPPER, familySymbol, MODULE_BODY } from "./graph.ts";
 import type { ModuleRole } from "./graph.ts";
 import {
 	calledSignature,
+	ClosureCall,
 	compact,
 	FamilyFlag,
 	hasFamilyFlag,
@@ -301,6 +302,7 @@ function planPreparedFamily(
 		inputs,
 		records?.entered ?? new Set(),
 		copies,
+		keepCalls,
 	);
 	// The edit of the records still reads the analysis of `body`, and renumbers what it answers.
 	if (records === undefined) {
@@ -320,7 +322,13 @@ function planPreparedFamily(
 		entry?.takes !== undefined ||
 		(ir === called && (calls.size > 0 || returned !== undefined || analyzed !== body));
 	if (ir.constantRefs.length === 0 && (shortens || placesCalls)) {
-		if (shortens) {
+		const ownsCaptures =
+			placesCalls &&
+			hasFamilyFlag(ir, FamilyFlag.closures) &&
+			ir.op.some(
+				(op, index) => op === Op.ClosureRead && ir.op[ir.a[index]!] === Op.Closure,
+			);
+		if (shortens || ownsCaptures) {
 			ir = optimize(ir, { revisits });
 			lap("optimize");
 		}
@@ -705,6 +713,7 @@ function linkTargets(
 	inputs: FamilyInputs,
 	entered: ReadonlySet<number>,
 	copies: ReadonlyMap<number, Copy>,
+	keepCalls: boolean,
 ): {
 	readonly linked: FamilyIr;
 	readonly reason: InPlaceReason;
@@ -729,11 +738,15 @@ function linkTargets(
 	/** The calls that name another callee now, and then the reads that learned of a field. */
 	const changed: Array<number> = [];
 	const fields = new Map<number, Readonly<Record<string, number>>>();
+	const canPassEnvironment =
+		!keepCalls &&
+		lacksFamilyFlag(ir, FamilyFlag.await) &&
+		lacksFamilyFlag(ir, FamilyFlag.suspend);
 	let changedOperands = false;
 	for (const target of targets) {
 		const { request, symbol, result, entry, alternatives } = target;
 		if (alternatives !== undefined) continue;
-		const entries = new Map<boolean, number>();
+		const entries = new Map<number, number>();
 		let separated: number | undefined;
 		const numeric =
 			entry?.signature !== undefined &&
@@ -778,12 +791,20 @@ function linkTargets(
 			const loaded = a[at]!;
 			const isMethod = op[at] === Op.CallMethod;
 			const guarded = isGuarded(module, ir, inputs, target, at);
+			const environment =
+				canPassEnvironment &&
+				readsCallee &&
+				ir.op[loaded] === Op.Closure &&
+				ir.c[loaded] === ClosureCall.environment &&
+				familySymbol(module.id, module.role, ir.closures[ir.a[loaded]!]!) === symbol;
 			const known =
 				returned !== undefined &&
-				(!guarded ||
+				(environment ||
+					!guarded ||
 					target.certain ||
 					(result !== undefined && isWorthGuessing(returned, ir.length)));
-			let callee = entries.get(known);
+			const key = Number(known) + 2 * Number(environment);
+			let callee = entries.get(key);
 			if (callee === undefined) {
 				callee =
 					callees.push({
@@ -791,25 +812,26 @@ function linkTargets(
 						symbol,
 						...(known ? { returns: returned.kinds } : {}),
 						...(returned?.view === undefined ? {} : { view: returned.view }),
-						...(target.certain ? { certain: true } : {}),
+						...(environment || target.certain ? { certain: true } : {}),
+						...(environment ? { environment: true } : {}),
 						...(numeric === undefined ? {} : { entry: numeric }),
 					}) - 1;
-				entries.set(known, callee);
+				entries.set(key, callee);
 			}
 			a[at] = callee;
 			changed.push(at);
 			if (known && returned.fields !== undefined) fields.set(at, returned.fields);
-			if (!guarded) {
+			if (!guarded && !environment) {
 				changedOperands ||= readsCallee;
 				op[at] = Op.Call;
 				continue;
 			}
-			// A guarded value call keeps its read of the callee as the list's first operand.
-			changedOperands ||= !readsCallee;
+			// A certain closure call can pass its environment as the first operand.
+			changedOperands ||= !readsCallee || environment;
 			op[at] = isMethod ? Op.GuardedCallMethod : Op.GuardedCallValue;
 			const start = b[at]!;
 			b[at] = ir.operands.length + added.length;
-			added.push(loaded);
+			added.push(environment ? ir.b[loaded]! : loaded);
 			for (let entry = 0; entry < c[at]!; entry++)
 				added.push(ir.operands[start + entry]!);
 			c[at]!++;

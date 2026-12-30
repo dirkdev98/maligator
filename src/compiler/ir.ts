@@ -68,7 +68,7 @@ export const Op = {
 	Call: 32,
 	/** a: callee value, b: first entry in `operands`, c: argument count. */
 	CallValue: 33,
-	/** a: index into `closures`, b: a `Captures` vector. A new closure over that vector. */
+	/** a: index into `closures`, b: a `Captures` vector, c: its `ClosureCall` mode. */
 	Closure: 35,
 	/** a: index into `bindings`, b: slot, c: kinds excluded by the maker. */
 	CaptureRead: 36,
@@ -532,6 +532,12 @@ export const CalleeTest = {
 	found: 2,
 } as const;
 
+/** Whether a direct native call can give the closure's code its environment alone. */
+export const ClosureCall = {
+	functionObject: 0,
+	environment: 1,
+} as const;
+
 /** What the operations on a view have for a kind when the view is of the elements of an Array. */
 export const ARRAY_VIEW = -1;
 /** The same for the bytes of a `DataView`. */
@@ -651,6 +657,8 @@ export type CalleeRef =
 			readonly view?: number;
 			/** A guarded call loads no other function, so it needs no guard and `returns` holds. */
 			readonly certain?: true;
+			/** A certain call passes a capture vector in place of its function object. */
+			readonly environment?: true;
 			/** A guarded call is a `new`, which a stack trace can't tell from the function itself. */
 			readonly constructs?: true;
 			/**

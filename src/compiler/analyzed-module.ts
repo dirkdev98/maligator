@@ -170,6 +170,8 @@ export interface FamilyReconstruction {
 	readonly reads?: ReadonlyArray<CapturedReads> | undefined;
 	/** Changed capture reads as triples of operation, final slot and excluded kinds. */
 	readonly captures?: ReadonlyArray<number> | undefined;
+	/** Closure births whose body can receive the environment alone. */
+	readonly closureCalls?: ReadonlyArray<number> | undefined;
 	/** Successful context reads and their proven kind sets. */
 	readonly contextKinds?: ReadonlyArray<readonly [number, number]> | undefined;
 	/** Vector layouts whose surviving bindings differ from local optimization. */

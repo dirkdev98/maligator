@@ -185,6 +185,7 @@ export function emitPortableFamily(
 				break;
 			case Op.Closure:
 				a[index] = created.indexOf(familySymbol(id, role, ir.closures[a[index]!]!));
+				c[index] = 0;
 				break;
 			case Op.MathCall:
 				a[index] = names.indexOf(BUILTINS[a[index]!]!.name);
