@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 154;
+export const PACK_ABI_VERSION = 155;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
 export const DelegateResult = {
@@ -551,6 +551,8 @@ export const SYMBOL_PRIVATE_SHAPE_OFFSET = 8;
 export const OBJECT_COMPACT_FIELDS_OFFSET = 24;
 /** `MAL_SHAPE_MAX_INLINE_SLOTS`: the most fields that an object keeps by its shape. */
 export const MAX_SHAPED_FIELDS = 255;
+/** `MAL_SHAPE_ORDINARY_SLOTS`: the most properties an object holds before it becomes a dictionary. */
+export const ORDINARY_SHAPED_FIELDS = 64;
 /**
  * The word after the object prefix: external storage's `MalObjectStorage` pointer,
  * or where embedded storage begins. Either storage points at its fields

@@ -7,7 +7,8 @@ import {
 	MODULE_INSTANTIATE,
 } from "./graph.ts";
 import { moduleCell, NO_SOURCE, Op } from "./ir.ts";
-import { jsonErrorOffset } from "./json-diagnostics.ts";
+import { parseModuleJson } from "./json-diagnostics.ts";
+import { jsonModuleData } from "./json-module-data.ts";
 import { locate } from "./lowered-declaration.ts";
 import {
 	emitGlobalWrite,
@@ -272,9 +273,9 @@ export function emitCommonJSJson(
 ): void {
 	const module = builder.emit(Op.Param, NO_SOURCE, CommonJSParameter.module);
 	const text = input.replace(/^\uFEFF/u, "");
-	const broken = jsonErrorOffset(text, profile);
-	if (broken !== undefined) {
-		const { line, column } = locate(lineStarts(text), broken);
+	const parsed = parseModuleJson(text, profile);
+	if (!parsed.ok) {
+		const { line, column } = locate(lineStarts(text), parsed.error);
 		emitRuntime(builder, "syntaxError", NO_SOURCE, [
 			builder.emit(
 				Op.Add,
@@ -288,9 +289,13 @@ export function emitCommonJSJson(
 			),
 		]);
 	}
-	const value = emitRuntime(builder, "jsonModule", NO_SOURCE, [
-		emitString(builder, text, position),
-	]);
+	const data =
+		parsed.ok && text.length >= 2048
+			? jsonModuleData(parsed.value, text.length)
+			: undefined;
+	const operands = [emitString(builder, data ?? text, position)];
+	if (data !== undefined) operands.push(builder.emit(Op.Boolean, NO_SOURCE, 1));
+	const value = emitRuntime(builder, "jsonModule", NO_SOURCE, operands);
 	builder.emit(Op.SetNamed, NO_SOURCE, module, builder.propertyName("exports"), value);
 }
 

@@ -979,8 +979,8 @@ const OPERATIONS = [
 	},
 	{
 		name: "jsonModule",
-		operands: exactly(1),
-		paths: dispatched(ANY, UNKNOWN, uses([0])),
+		operands: atLeast(1, { most: 2 }),
+		paths: dispatched(ANY, UNKNOWN, uses([0, 0])),
 	},
 	{
 		name: "getAsyncIterator",

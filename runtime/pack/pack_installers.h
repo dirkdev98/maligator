@@ -108,7 +108,7 @@ typedef i32 (*MalPocWorkerModuleResolver)(MalVm *, const MalRuntimeImage *, cons
 void mal_poc_set_worker_module_resolver(MalPocWorkerModuleResolver resolve);
 typedef char *(*MalPocImportPathResolver)(MalVm *, MalString *, MalString *, MalValue);
 void mal_poc_set_import_path_resolver(MalPocImportPathResolver resolve);
-typedef MalValue (*MalPocJsonParser)(MalVm *, MalValue);
+typedef MalValue (*MalPocJsonParser)(MalVm *, MalValue, bool);
 void mal_poc_set_json_parser(MalPocJsonParser parse);
 
 /*

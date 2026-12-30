@@ -216,6 +216,67 @@ describe.skipIf(!buildsNative)("portable two-function image", () => {
 		}
 	});
 
+	test("CommonJS JSON preserves own properties and shared mutable exports", () => {
+		const space = workspace();
+		const data = JSON.stringify(
+			Object.fromEntries([
+				...Array.from({ length: 68 }, (_, index) => [
+					`part-${index}`,
+					{ label: "spoke", flags: [true, null, false] },
+				]),
+				["__proto__", { label: "own" }],
+			]),
+		);
+		writeFileSync(path.join(space.source, "package.json"), '{"type":"commonjs"}');
+		writeFileSync(path.join(space.source, "primary.json"), data);
+		writeFileSync(
+			path.join(space.source, "fallback.json"),
+			`${" ".repeat(2048)}{"values":[-0,1e309,"\\ud800"]}`,
+		);
+		const main = path.join(space.source, "main.js");
+		writeFileSync(
+			main,
+			`
+const primary = require("./primary.json");
+const part = primary["part-67"];
+part.flags.push("added");
+const { values } = require("./fallback.json");
+console.log(
+	primary === require("./primary.json"),
+	Object.getPrototypeOf(primary) === Object.prototype,
+	Object.hasOwn(primary, "__proto__"), primary.__proto__.label,
+	Object.keys(primary).at(-1), part.label, JSON.stringify(part.flags),
+	Object.is(values[0], -0), values[1] === Infinity, values[2].charCodeAt(0)
+);
+`,
+		);
+		const expected = run(process.execPath, [main]);
+		expect(expected.status).toBe(0);
+		const portable = buildImage(space);
+		expect(portable.status, portable.stderr).toBe(0);
+		const native = build(space, space.executable, ["--pack", pack, "--precise-roots"]);
+		expect(native.status, native.stderr).toBe(0);
+		const runner = runnerForImage(runners, readFileSync(space.image));
+		for (const [command, args] of [
+			[runner, [space.image]],
+			[space.executable, []],
+		] as const) {
+			const result = spawnSync(command, args, {
+				encoding: "utf8",
+				env: {
+					...process.env,
+					MAL_GC_STRESS: "1",
+					MAL_GC_VERIFY: "1",
+					MAL_GC_AT_EXIT: "1",
+				},
+				timeout: 30_000,
+			});
+			expect(result.error).toBeUndefined();
+			expect(result.status, result.stderr).toBe(expected.status);
+			expect(result.stdout).toBe(expected.stdout);
+		}
+	});
+
 	test.each([
 		["closures, methods, accessors and per-iteration loop closures", CLOSURES, INPUTS],
 		["tests of what a value is", KINDS, [[]]],

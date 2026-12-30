@@ -4921,13 +4921,13 @@ void mal_poc_set_json_parser(MalPocJsonParser parse) {
     atomic_store_explicit(&json_parser, parse, memory_order_relaxed);
 }
 
-static MalValue mal_poc_json_module(MalVm *vm, MalValue text) {
+static MalValue mal_poc_json_module(MalVm *vm, MalValue text, bool prepared) {
     MalPocJsonParser parse = atomic_load_explicit(&json_parser, memory_order_relaxed);
     if (parse == nullptr) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "The JSON installer is unavailable");
         return MAL_VALUE_UNDEFINED;
     }
-    return parse(vm, text);
+    return parse(vm, text, prepared);
 }
 
 /*
@@ -7490,8 +7490,8 @@ static inline __attribute__((always_inline)) MalValue mal_poc_runtime_operation(
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "The iterator does not provide a 'throw' method");
         return MAL_VALUE_UNDEFINED;
     case MAL_POC_RUNTIME_JSON_MODULE:
-        if (count != 1) abort();
-        return mal_poc_json_module(vm, operands[0]);
+        if (count < 1 || count > 2 || (count == 2 && operands[1] != MAL_VALUE_TRUE)) abort();
+        return mal_poc_json_module(vm, operands[0], count == 2);
     case MAL_POC_RUNTIME_BYTES_MODULE:
         if (count != 1) abort();
         return mal_poc_bytes_module(vm, operands[0]);

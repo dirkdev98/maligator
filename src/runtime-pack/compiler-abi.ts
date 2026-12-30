@@ -234,6 +234,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 		"offsetof(MalNativeFunctionObject, trailing) - (MAL_REALMS ? sizeof(void *) : 0)",
 	DEFINITION_HEADER_SIZE: "sizeof(MalPocDefinition)",
 	MAX_SHAPED_FIELDS: "MAL_SHAPE_MAX_INLINE_SLOTS",
+	ORDINARY_SHAPED_FIELDS: "MAL_SHAPE_ORDINARY_SLOTS",
 	DEFINITION_ALIGNMENT: "_Alignof(MalPocDefinition)",
 	POSITIONS_END: "MAL_POC_POSITIONS_END",
 	POSITION_LIMIT: "MAL_POC_POSITION_COLUMN_MASK",

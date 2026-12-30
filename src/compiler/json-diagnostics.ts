@@ -5,20 +5,24 @@ const JSON_SPACE = /[\t\n\r ]*/y;
 const JSON_TOKEN =
 	/([{}[\],:])|("[ !#-[\]-\uFFFF]*(?:\\(?:["\\/bfnrt]|u[\dA-Fa-f]{4})[ !#-[\]-\uFFFF]*)*")|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[Ee][+-]?\d+)?|true|false|null/y;
 
-/**
- * Where the first token starts that keeps `text` from being JSON, if any. `JSON.parse`
- * decides whether it is, but engines word its error differently and only some of them
- * give a position.
- */
-export function jsonErrorOffset(
-	text: string,
-	profile?: FrontendProfile,
-): number | undefined {
+type ParsedJson =
+	| { readonly ok: true; readonly value: unknown }
+	| { readonly ok: false; readonly error: number };
+
+/** Parse with the host's JSON grammar and normalize syntax-error locations across hosts. */
+export function parseModuleJson(text: string, profile?: FrontendProfile): ParsedJson {
 	try {
-		runGrammar(profile, "json-validation", "json", text, JSON.parse, undefined);
-		return undefined;
+		const value: unknown = runGrammar(
+			profile,
+			"json-validation",
+			"json",
+			text,
+			JSON.parse,
+			undefined,
+		);
+		return { ok: true, value };
 	} catch {
-		return runGrammar(
+		const error = runGrammar(
 			profile,
 			"json-diagnostic",
 			"json",
@@ -26,7 +30,16 @@ export function jsonErrorOffset(
 			invalidJsonOffset,
 			undefined,
 		);
+		return { ok: false, error };
 	}
+}
+
+export function jsonErrorOffset(
+	text: string,
+	profile?: FrontendProfile,
+): number | undefined {
+	const result = parseModuleJson(text, profile);
+	return result.ok ? undefined : result.error;
 }
 
 /** Locates the first invalid token after JSON.parse has rejected the input. */
