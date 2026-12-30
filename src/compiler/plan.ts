@@ -23,7 +23,7 @@ import type { CopySizes } from "./copies.ts";
 import { pollCountedLoops } from "./counted-loops.ts";
 import type { RecordUse } from "./demand.ts";
 import { isConstruct } from "./effects.ts";
-import { EntryContradiction, fieldOrder } from "./entries.ts";
+import { EntryContradiction, fieldOrder, passedTo } from "./entries.ts";
 import type { PrivateEntry, TakenRecord } from "./entries.ts";
 import { decodeConstant } from "./facts.ts";
 import type { FamilyInputs, ResolvedCall } from "./facts.ts";
@@ -77,6 +77,7 @@ import { namedFieldsOf } from "./sites.ts";
 import { lowerSuspensions, releasesReceiver } from "./suspend.ts";
 import { narrowSwitches } from "./switches.ts";
 import { ANY, Type } from "./value-types.ts";
+import { ViewPlace } from "./views.ts";
 
 /**
  * A family's verified plan, which every output lowers: its SSA with the program's
@@ -327,6 +328,7 @@ function planPreparedFamily(
 		FamilyAnalysis.verify(ir);
 		lap("verify");
 	}
+	if (inputs.views !== undefined) ir = expecting(ir, viewsIn(inputs.views, source));
 	const together = ir;
 	const growth = hasLoop(ir) && !hasLoop(body) ? source.growthWithLoop() : source.growth;
 	const suspends = hasFamilyFlag(ir, FamilyFlag.await);
@@ -389,6 +391,32 @@ function planPreparedFamily(
 		},
 		revisits: revisits.left,
 	};
+}
+
+/** The same family with what its module expects of places, which no answer so far asked about. */
+function expecting(ir: FamilyIr, views: NonNullable<FamilyIr["views"]>): FamilyIr {
+	const next = familyIr({ ...ir, views }, ir, ir);
+	FamilyAnalysis.revise(ir, next, "values", []);
+	return next;
+}
+
+/** The kinds by place, with the parameters of an entry that takes records where it has them. */
+function viewsIn(
+	views: NonNullable<FamilyInputs["views"]>,
+	{ body, entry }: FamilyPlanSource,
+): ReadonlyMap<string, number> {
+	if (entry?.takes === undefined) return new Map(views);
+	const passed = passedTo(body.params, entry.takes);
+	return new Map(
+		views.flatMap(([place, kind]) => {
+			if (!place.startsWith(ViewPlace.parameter)) return [[place, kind] as const];
+			const parameter = Number(place.slice(1));
+			const at = passed.findIndex(
+				([from, field]) => from === parameter && field === undefined,
+			);
+			return at < 0 ? [] : [[`${ViewPlace.parameter}${at}`, kind] as const];
+		}),
+	);
 }
 
 /**

@@ -39,6 +39,7 @@ import { cellSlot } from "./ir.ts";
 import type { ProgramWork } from "./program-work.ts";
 import { file } from "./value-flow.ts";
 import type { Place as FlowPlace, FunctionFlow, Uses, ValueFlow } from "./value-flow.ts";
+import { solveViews } from "./view-places.ts";
 
 /** What the declarations of a module store, for candidates that generated code checks. */
 export interface ModuleStores {
@@ -90,6 +91,7 @@ export class ModuleView {
 	#stores: ModuleStores | undefined;
 	#flow: ModuleFlow | undefined;
 	#changed: ReadonlySet<string> | undefined;
+	#views: ReturnType<typeof solveViews<FamilySummary>> | undefined;
 
 	constructor(outline: ModuleOutline) {
 		const families = new Map<string, FamilySummary>();
@@ -129,6 +131,15 @@ export class ModuleView {
 	/** The constant objects that its own code may change, or lets out. */
 	get changed(): ReadonlySet<string> {
 		return (this.#changed ??= changesOwn(this.outline));
+	}
+
+	/** The kinds of typed arrays that a family can expect to take elements from, by place. */
+	viewsOf(family: FamilySummary): ReadonlyArray<readonly [place: string, kind: number]> {
+		if (family.calls?.views?.takes === undefined) return [];
+		this.#views ??= solveViews(this.outline.families, (request) =>
+			this.calleeOf(request),
+		);
+		return this.#views(family);
 	}
 
 	#indexStores(): ModuleStores {

@@ -33,7 +33,13 @@ import { readReaching } from "./reaching-values.ts";
 import { Effect, primitiveRuntimeEffects, runtime } from "./runtime-operations.ts";
 import { kindsIn, Relation } from "./types.ts";
 import { PRIMITIVE, Type, TYPEOF_ANSWERS } from "./value-types.ts";
-import { dataViewAccess, expectedView, namedAccess, readsAccessor } from "./views.ts";
+import {
+	dataViewAccess,
+	expectedView,
+	expectsByPlace,
+	namedAccess,
+	readsAccessor,
+} from "./views.ts";
 
 /**
  * A fast version of small inner loops over arrays and objects. One guard before the loop asks
@@ -139,6 +145,11 @@ interface Cursor {
 
 interface Version {
 	readonly header: number;
+	/**
+	 * Whether it takes the objects that only their place tells to be typed arrays for Arrays, for
+	 * a loop whose first copy is for the kinds they are expected to have.
+	 */
+	readonly strangers: boolean;
 	readonly blocks: ReadonlyArray<number>;
 	/** The one block outside the loop that jumps to its header. */
 	readonly entering: number;
@@ -765,7 +776,12 @@ function chooseLoops(
 
 	const chosen: Array<Version> = [];
 	let left = growth.operations;
-	for (const [header, blocks] of members) {
+	const candidates = Array.from(members, ([header, blocks]) => ({
+		header,
+		blocks,
+		strangers: false,
+	}));
+	for (const { header, blocks, strangers } of candidates) {
 		if (chosen.length === MAX_VERSIONS) break;
 		let size = 0;
 		for (const block of blocks) size += ir.blockStart[block + 1]! - ir.blockStart[block]!;
@@ -810,6 +826,8 @@ function chooseLoops(
 		}
 		const isInside = (value: number) =>
 			innermost[blockOf[value]!] === header + 1 && !cells.has(value);
+		const viewOf = (value: number) =>
+			strangers && expectsByPlace(ir, value) ? ARRAY_VIEW : expectedView(ir, value);
 		const readsByteLength = (index: number) =>
 			ir.op[index] === Op.GetNamed &&
 			views.has(ir.a[index]!) &&
@@ -818,7 +836,7 @@ function chooseLoops(
 			const known = receivers.get(value);
 			if (known !== undefined) return known;
 			if (isInside(value) || readFromFrame.has(value)) return undefined;
-			const expected = views.has(value) ? DATA_VIEW : expectedView(ir, value);
+			const expected = views.has(value) ? DATA_VIEW : viewOf(value);
 			if (expected < 0 && (types[value]! & Type.object) === 0) return undefined;
 			const kind = expected === -1 ? ARRAY_VIEW : expected;
 			const receiver: Receiver = {
@@ -871,7 +889,7 @@ function chooseLoops(
 			(value === cursor?.step ||
 				isFieldRead(ir, value) ||
 				readsVariable(ir, value) ||
-				(isElementRead(ir.op[value]) && expectedView(ir, ir.a[value]!) < 0));
+				(isElementRead(ir.op[value]) && viewOf(ir.a[value]!) < 0));
 		/**
 		 * Whether a value is a Number, or with `guesses` may be found to be one: by the guard
 		 * if it is from before the loop, and else by the types of the copy. What the loop
@@ -1075,8 +1093,18 @@ function chooseLoops(
 				!isInside(ir.a[access]!) &&
 				returning.every((from) => dominates(dominators, blockOf[access]!, from)),
 		);
+		// The guard finds any other object in such a place, so the loop has to be as fast for the
+		// Array that it is then most likely as without the first copy.
+		if (
+			!strangers &&
+			[...receivers.values()].some(
+				({ value, kind }) => kind >= 0 && expectsByPlace(ir, value),
+			)
+		)
+			candidates.push({ header, blocks, strangers: true });
 		chosen.push({
 			header,
+			strangers,
 			blocks,
 			entering,
 			receivers: [...receivers.values()],
@@ -1159,6 +1187,8 @@ class Copies {
 	 * copy's value in its place. Code after the loop reads whichever of the two ran.
 	 */
 	readonly definitions = new Map<number, Map<number, number>>();
+	/** Per header: the block with the jump into the loop as it was, where the last guard leads. */
+	readonly #ordinary = new Map<number, number>();
 
 	constructor(
 		ir: FamilyIr,
@@ -1216,12 +1246,13 @@ class Copies {
 	}
 
 	#copy(number: number, version: Version) {
-		const { header, blocks, entering, receivers, accesses, numbers, cursor } = version;
+		const { header, blocks, receivers, accesses, numbers, cursor } = version;
 		const { taken, fields, methods, callees, cells, accessors, lasting } = version;
 		const ir = this.#ir;
 		const graph = this.#graph;
 		const copyOf = this.#copyOf;
 		const owner = this.#owner;
+		const entering = this.#ordinary.get(header) ?? version.entering;
 		const last = graph.blocks[entering]!.pop()!;
 		const position = ir.position[last]!;
 		const copied = new Map<number, number>();
@@ -1309,7 +1340,7 @@ class Copies {
 					);
 				if (!cellReads.has(index)) body.push(copyOf[index]!);
 				if (index === ir.blockStart[block + 1]! - 1) continue;
-				const others = new Map<number, number>();
+				const others = this.definitions.get(index) ?? new Map<number, number>();
 				for (const copy of copied.values()) others.set(copy, copyOf[index]!);
 				this.definitions.set(index, others);
 			}
@@ -1531,6 +1562,7 @@ class Copies {
 
 		// The jump into the loop goes on from a block of its own, where a guard that fails leads.
 		const ordinary = this.#block();
+		this.#ordinary.set(header, ordinary);
 		graph.blocks[ordinary]!.push(last);
 		// Each test ends a block, which starts with what the tests before it found.
 		let body = graph.blocks[entering]!;

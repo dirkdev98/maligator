@@ -1640,6 +1640,8 @@ export interface FamilyInputs {
 	readonly targets?: ReadonlyArray<ResolvedCall>;
 	/** The symbol of its entry that a builtin calls with Numbers, which its row names. */
 	readonly numbers?: string;
+	/** The `TypedArrayKind` its module expects in places it takes elements from, by `placeOf`. */
+	readonly views?: ReadonlyArray<readonly [place: string, kind: number]>;
 	readonly constants: ReadonlyArray<ConstantInput>;
 	readonly objects?: ReadonlyArray<ObjectInput>;
 	readonly moduleReads?: ReadonlyArray<ModuleReadInput>;
@@ -1829,7 +1831,12 @@ export function familyInputs(
 		summary.calls,
 		keepCalls,
 	);
-	const second = keepCalls ? undefined : viewOf(outline, work).entries.get(summary.name);
+	const module = viewOf(outline, work);
+	const second = keepCalls ? undefined : module.entries.get(summary.name);
+	// An entry has the body of its function, which describes it for both.
+	const views = module.viewsOf(
+		module.families.get(summary.entry?.family ?? summary.name)!,
+	);
 	const aliases =
 		summary.name === MODULE_BODY ? (solved?.aliasesOf?.(outline.id) ?? []) : [];
 	const inputs: FamilyInputs = {
@@ -1837,6 +1844,7 @@ export function familyInputs(
 		...(objects.length === 0 ? {} : { objects }),
 		...(calls.length === 0 ? {} : { targets: calls }),
 		...(second?.entry!.callback ? { numbers: second.symbol } : {}),
+		...(views.length === 0 ? {} : { views }),
 		...(summary.importMeta && scope?.importMeta
 			? { importMeta: scope.importMeta(outline) }
 			: {}),

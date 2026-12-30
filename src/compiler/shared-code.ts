@@ -201,7 +201,7 @@ function boundDispatch(
 
 /**
  * LOADED = the boxed element at LOADED from ELEMENTS, whose kind is in ROW, or `empty` when that
- * is no kind that gives a Number. Sites read the most common kinds themselves. The argument
+ * is no kind that gives a Number. One that isn't boxed as an int32 is in D0 as well. The argument
  * registers stay as they are, since a miss still passes the operands there.
  */
 function viewElement(
@@ -212,13 +212,28 @@ function viewElement(
 	const done = asm.label();
 	const unboxed = asm.label();
 	const large = asm.label();
-	const integers = [
-		[TypedArrayKind.uint32, "i32"],
-		[TypedArrayKind.uint16, "u16"],
-		[TypedArrayKind.int16, "i16"],
-		[TypedArrayKind.clamped, "u8"],
-		[TypedArrayKind.int8, "i8"],
-	] as const;
+	const readInteger = (load: "i32" | "u16" | "i16" | "u8" | "i8") => {
+		asm.loadInteger(load, LOADED, ELEMENTS, LOADED);
+		asm.jump(boxed);
+	};
+	const past = asm.label();
+	asm.branch32Immediate("hi", ROW, TypedArrayKind.int32, asm.near(past));
+	const upTo = (kind: number, read: () => void) => {
+		const next = asm.label();
+		asm.branch32Immediate("hi", ROW, kind, asm.near(next));
+		read();
+		asm.bind(next);
+	};
+	upTo(TypedArrayKind.clamped, () => {
+		upTo(TypedArrayKind.int8, () => readInteger("i8"));
+		readInteger("u8");
+	});
+	upTo(TypedArrayKind.uint16, () => {
+		upTo(TypedArrayKind.int16, () => readInteger("i16"));
+		readInteger("u16");
+	});
+	readInteger("i32");
+	asm.bind(past);
 	const readFloat = (kind: number, bytes: 2 | 4 | 8) => {
 		const next = asm.label();
 		asm.branch32Immediate("ne", ROW, kind, asm.near(next));
@@ -227,15 +242,12 @@ function viewElement(
 		asm.bind(next);
 	};
 	readFloat(TypedArrayKind.float64, 8);
-	for (const [kind, load] of integers) {
-		const next = asm.label();
-		asm.branch32Immediate("ne", ROW, kind, asm.near(next));
-		asm.loadInteger(load, LOADED, ELEMENTS, LOADED);
+	upTo(TypedArrayKind.uint32, () => {
+		asm.loadInteger("i32", LOADED, ELEMENTS, LOADED);
 		// This half of uint32 cannot be represented by an int32 tag.
-		if (kind === TypedArrayKind.uint32) asm.branchBit(LOADED, 31, true, asm.near(large));
+		asm.branchBit(LOADED, 31, true, asm.near(large));
 		asm.jump(boxed);
-		asm.bind(next);
-	}
+	});
 	readFloat(TypedArrayKind.float32, 4);
 	if (float16) readFloat(TypedArrayKind.float16, 2);
 	asm.constant64(LOADED, Value.empty);

@@ -10,6 +10,7 @@ import {
 	cellKinds,
 	countOf,
 	FamilyFlag,
+	GuessedNumber,
 	hasFamilyFlag,
 	hasLoop,
 	isBinary,
@@ -729,6 +730,7 @@ function magnitude(
 		case Op.Mul:
 			return magnitude(ir, kept, a, budget) * magnitude(ir, kept, b, budget);
 	}
+	if (op === Op.GuessNumber) return kept[value] === Integer.wide ? 2 ** 32 : 2 ** 31;
 	const range = isRead(op) ? expectedRange(ir, value) : undefined;
 	return range === undefined ? 2 ** 31 : Math.max(-range[0], range[1]);
 }
@@ -914,10 +916,18 @@ export function inferInt32(
 			int32 ??= alloc.uint8(ir.length);
 			int32[index] = integer;
 			continue;
+		} else if (op === Op.GuessNumber) {
+			const guessed = ir.b[index]!;
+			const usesBits =
+				guessed !== GuessedNumber.int32 && guessUsesBits(ir, analysis, index);
+			if (guessed === GuessedNumber.double && !usesBits) continue;
+			int32 ??= alloc.uint8(ir.length);
+			int32[index] =
+				guessed === GuessedNumber.uint32 && !usesBits ? Integer.wide : Integer.int32;
+			continue;
 		} else if (
 			!isInt32Operator(op) &&
 			op !== Op.Int32Of &&
-			op !== Op.GuessNumber &&
 			op !== Op.NextPoll &&
 			!(op === Op.BuiltinCall && isImul(ir, index)) &&
 			!(op === Op.Runtime && ir.a[index] === ARRAY_LOOP)
@@ -1357,7 +1367,13 @@ export function analyzeInt32(
 			return;
 		}
 		if (op === Op.GuessNumber) {
-			// Nothing says that the operand is an int32, so the operation always has its exit.
+			// Nothing says that the operand is such an integer, so the operation always has its exit.
+			if (int32[index] === Integer.wide) {
+				hazards[index] = Hazard.overflow;
+				exactMin = INT32_MIN;
+				exactMax = UINT32_MAX;
+				return;
+			}
 			exactMin = INT32_MIN - 1;
 			exactMax = INT32_MAX + 1;
 			return;

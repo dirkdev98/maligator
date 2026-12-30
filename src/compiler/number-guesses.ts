@@ -1,12 +1,23 @@
+import { TypedArrayKind } from "./abi.ts";
 import { FamilyAnalysis } from "./analysis.ts";
 import { operationBytes } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import { dominates } from "./dominators.ts";
 import { MODULE_BODY } from "./graph.ts";
-import { FamilyFlag, hasFamilyFlag, hasLoop, isBinary, Op, toGraph } from "./ir.ts";
+import {
+	FamilyFlag,
+	GuessedNumber,
+	hasFamilyFlag,
+	hasLoop,
+	isBinary,
+	isComparison,
+	Op,
+	toGraph,
+} from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { kindsIn } from "./types.ts";
 import { Type } from "./value-types.ts";
+import { likelyView } from "./views.ts";
 
 /**
  * Guesses which values are Numbers where a loop, or a function without one that does
@@ -122,6 +133,62 @@ function numericChains(
 	return undefined;
 }
 
+/** The least steps with elements for which a function counts on what their places tell. */
+const MIN_ELEMENT_STEPS = 8;
+/** The code of such a function, for each of those steps. */
+const MAX_BYTES_PER_ELEMENT_STEP = 2500;
+
+/** Whether an element most likely comes from a typed array, as far as its place tells. */
+function isLikelyNumber(ir: FamilyIr, value: number): boolean {
+	return ir.op[value] === Op.GetElement && likelyView(ir, value) >= 0;
+}
+
+/**
+ * The elements that a family computes with and that most likely come from a typed array. A
+ * step on Numbers is so much shorter than one on anything that the versions for both are
+ * hardly longer, in a function that takes enough of them. A `+` only counts when its other
+ * operand is a Number as well, since the place can hold an Array of strings.
+ */
+function chooseElements(analysis: FamilyAnalysis): Array<Site> {
+	const { ir, blockOf } = analysis;
+	const types = analysis.speculativeTypes;
+	const results = new Set<number>();
+	const isNumeric = (value: number) =>
+		types[value] === Type.number || results.has(value) || isLikelyNumber(ir, value);
+	const sites: Array<Site> = [];
+	let bytes = 0;
+	let steps = 0;
+	for (let at = 0; at < ir.length; at++) {
+		const op = ir.op[at]!;
+		bytes += operationBytes(op, true);
+		if (!isBinary(op) || isComparison(op)) continue;
+		const operands = [ir.a[at]!, ir.b[at]!];
+		if (operands.every(isNumeric)) results.add(at);
+		else if (op === Op.Add) continue;
+		const elements = operands.filter((value) => isLikelyNumber(ir, value));
+		if (elements.length > 0) steps++;
+		for (const value of elements)
+			sites.push({ value, at, entry: -1, block: blockOf[at]! });
+	}
+	return steps >= MIN_ELEMENT_STEPS && bytes <= MAX_BYTES_PER_ELEMENT_STEP * steps
+		? sites
+		: [];
+}
+
+/** The `GuessedNumber` that a guess about `value` is for. */
+function guessedNumber(ir: FamilyIr, value: number): number {
+	if (!isLikelyNumber(ir, value)) return GuessedNumber.int32;
+	switch (likelyView(ir, value)) {
+		case TypedArrayKind.uint32:
+			return GuessedNumber.uint32;
+		case TypedArrayKind.float32:
+		case TypedArrayKind.float64:
+			return GuessedNumber.double;
+		default:
+			return GuessedNumber.int32;
+	}
+}
+
 /** Where a value is taken for a Number: an operand of an operation, or what a jump passes on. */
 interface Site {
 	readonly value: number;
@@ -151,13 +218,17 @@ function outermost(
 export function guessNumbers(ir: FamilyIr, growth: Growth): FamilyIr {
 	let steps = 0;
 	for (const op of ir.op) if (op === Op.Add || isArithmetic(op)) steps++;
+	const hasElements =
+		ir.views !== undefined && ir.op.some((_, index) => isLikelyNumber(ir, index));
+	const hasSteps = hasLoop(ir)
+		? steps > 0
+		: ir.name !== MODULE_BODY && fitsWhole(ir, growth, steps);
 	// Most functions end here, before anything is analyzed.
-	if (
-		hasLoop(ir) ? steps === 0 : ir.name === MODULE_BODY || !fitsWhole(ir, growth, steps)
-	)
-		return ir;
+	if (!hasSteps && !hasElements) return ir;
 	const analysis = FamilyAnalysis.begin(ir, "optimize");
-	const sites = chooseSites(analysis, growth);
+	const sites = hasSteps ? chooseSites(analysis, growth) : [];
+	if (hasElements) sites.push(...chooseElements(analysis));
+	sites.sort((one, other) => one.at - other.at);
 	if (sites.length === 0) {
 		analysis.handOver();
 		return ir;
@@ -178,7 +249,7 @@ export function guessNumbers(ir: FamilyIr, growth: Growth): FamilyIr {
 		)?.guess;
 		if (guess === undefined) {
 			graph.a.push(value);
-			graph.b.push(0);
+			graph.b.push(guessedNumber(ir, value));
 			graph.c.push(0);
 			graph.position.push(ir.position[at]!);
 			guess = graph.op.push(Op.GuessNumber) - 1;
@@ -244,7 +315,7 @@ function placeOf(
 	return { block, before };
 }
 
-/** The values to guess about, by the operations that count on them, in order. */
+/** The values to guess about, by the operations that count on them. */
 function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
 	const { ir, blockOf } = analysis;
 	const loops = analysis.loops;
@@ -333,7 +404,7 @@ function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
 	}
 	if (loops === undefined)
 		return fitsWhole(ir, growth, steps.filter((step) => ir.op[step] !== Op.Phi).length)
-			? sites.sort((one, other) => one.at - other.at)
+			? sites
 			: [];
 	const { innermost, repeats } = loops;
 	// What a wrong guess can have emitted again: the loops that the site is in.
@@ -368,7 +439,5 @@ function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
 		if (size <= Math.min(left, MAX_PER_STEP * gains.get(header)!)) left -= size;
 		else sizes.delete(header);
 	}
-	return sites
-		.filter(({ block }) => sizes.has(outermost(loops, block)))
-		.sort((one, other) => one.at - other.at);
+	return sites.filter(({ block }) => sizes.has(outermost(loops, block)));
 }

@@ -334,6 +334,7 @@ export const Op = {
 	 * a: operand. The operand, which code in a loop computes with. Code that guesses takes it
 	 * for a Number, and leaves for the version without guesses when it isn't one. That
 	 * version has the operand as it is.
+	 * b: the `GuessedNumber` that it most likely is. Any other Number is no wrong guess.
 	 */
 	GuessNumber: 98,
 	/**
@@ -461,6 +462,13 @@ export const FieldsTest = {
 	inCell: 1,
 	/** That nothing but the object has to know of a store to one of them. */
 	stores: 2,
+} as const;
+
+/** What a `GuessNumber` most likely gives, which decides how to keep it. */
+export const GuessedNumber = {
+	int32: 0,
+	uint32: 1,
+	double: 2,
 } as const;
 
 /** What an `IsCallee` asks. */
@@ -675,6 +683,11 @@ export interface FamilyHeader {
 	readonly signature?: Signature | undefined;
 	/** Successful context reads with kinds proved by the declaration's stores, by operation. */
 	readonly contextKinds?: ReadonlyMap<number, number> | undefined;
+	/**
+	 * The `TypedArrayKind` of the array that its module most often puts in a place this family
+	 * reads, by `placeOf`. Only a plan knows them.
+	 */
+	readonly views?: ReadonlyMap<string, number> | undefined;
 }
 
 export const READ_CONTEXT = runtime("readContext");
@@ -2638,6 +2651,7 @@ class Family implements FamilyIr {
 	declare readonly entry: FamilyIr["entry"];
 	declare readonly signature: FamilyIr["signature"];
 	declare readonly contextKinds: FamilyIr["contextKinds"];
+	declare readonly views: FamilyIr["views"];
 	declare readonly census: FamilyIr["census"];
 	declare readonly length: FamilyIr["length"];
 	declare readonly op: FamilyIr["op"];
@@ -2680,6 +2694,7 @@ class Family implements FamilyIr {
 		this.entry = header.entry;
 		this.signature = header.signature;
 		this.contextKinds = header.contextKinds;
+		this.views = header.views;
 		this.census = facts.census;
 		this.length = body.length;
 		this.op = body.op;
@@ -2821,6 +2836,7 @@ export function toGraph(ir: FamilyIr): Graph {
 		entry: ir.entry,
 		signature: ir.signature,
 		contextKinds: ir.contextKinds,
+		views: ir.views,
 		op,
 		a,
 		b,

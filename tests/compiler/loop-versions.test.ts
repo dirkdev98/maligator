@@ -639,3 +639,18 @@ test("the guard compares a limit from before the loop once for each array", () =
 	expect(compared(source)).toEqual([false, false]);
 	expect(count(ir, Op.Le)).toBe(2);
 });
+
+test("a loop over what its module takes for a typed array is as fast for an Array", () => {
+	const { ir } = planUse({
+		"main.js": `export function use(a) {
+	let sum = 0
+	for (let i = 0; i < a.length; i++) sum += a[i]
+	return sum
+}
+export const known = () => use(new Float64Array(8))`,
+	});
+	const kinds = Array.from(ir.op.keys())
+		.filter((index) => ir.op[index] === Op.IsView)
+		.map((index) => ir.b[index]);
+	expect(kinds).toEqual([TypedArrayKind.float64, ARRAY_VIEW]);
+});

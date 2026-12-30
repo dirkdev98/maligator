@@ -1,5 +1,5 @@
 import { DATA_VIEW_CALLBACKS, TypedArrayKind } from "./abi.ts";
-import { callsMethod, cellView, Op } from "./ir.ts";
+import { callsMethod, cellSlot, cellView, Op } from "./ir.ts";
 import type { FamilyIr, UseIndex } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
 import { Type } from "./value-types.ts";
@@ -23,6 +23,9 @@ const KINDS: Readonly<Record<string, number>> = {
 	Float32Array: TypedArrayKind.float32,
 	Float64Array: TypedArrayKind.float64,
 };
+
+/** The global constructors that `viewNamed` knows. */
+export const VIEW_NAMES: ReadonlyArray<string> = Object.keys(KINDS);
 
 /** The `TypedArrayKind` of the arrays that the global constructor `name` makes, or -1. */
 export function viewNamed(name: string): number {
@@ -49,8 +52,70 @@ const SAME_KIND: ReadonlySet<string> = new Set([
 	"with",
 ]);
 
+/** How the name of a place begins that other functions may put a typed array in. */
+export const ViewPlace = {
+	parameter: "p",
+	/** A variable of the family that makes this one. */
+	capture: "c",
+	member: ".",
+	/** A binding of the module, by its cell. */
+	cell: "s",
+} as const;
+
+/**
+ * The place that a value is read from, as far as a family can name it: its own parameter, a
+ * variable that it captures, a cell of its module, or whatever object has the property.
+ */
+export function placeOf(ir: FamilyIr, value: number): string | undefined {
+	const a = ir.a[value]!;
+	switch (ir.op[value]) {
+		case Op.Param:
+			return `${ViewPlace.parameter}${a}`;
+		case Op.CaptureRead:
+			return ViewPlace.capture + ir.bindings[a]!;
+		case Op.ModuleRead:
+			return ir.callees[a]!.kind === "local"
+				? `${ViewPlace.cell}${cellSlot(ir.c[value]!)}`
+				: undefined;
+		case Op.GetNamed: {
+			const name = ir.names[ir.b[value]!]!;
+			return name === "length" ? undefined : ViewPlace.member + name;
+		}
+		default:
+			return undefined;
+	}
+}
+
+/** The typed array that a method call gives another one of the same kind for, if it is one. */
+export function keepsKind(ir: FamilyIr, call: number): number | undefined {
+	if (ir.op[call] !== Op.CallMethod) return undefined;
+	const method = ir.a[call]!;
+	return ir.op[method] === Op.GetNamed && SAME_KIND.has(ir.names[ir.b[method]!]!)
+		? ir.a[method]!
+		: undefined;
+}
+
 /** The `TypedArrayKind` of the array that a value most likely is, or -1. */
 export function expectedView(ir: FamilyIr, value: number): number {
+	const kind = madeView(ir, value);
+	if (kind >= 0 || ir.views === undefined) return kind;
+	const place = placeOf(ir, value);
+	return place === undefined ? -1 : (ir.views.get(place) ?? -1);
+}
+
+/**
+ * Whether an expected kind rests on the place alone, where any other object can be as well. It
+ * only says what to try first then: what a value is taken for doesn't follow from it.
+ */
+export function expectsByPlace(ir: FamilyIr, value: number): boolean {
+	if (ir.views === undefined) return false;
+	const kept = keepsKind(ir, value);
+	if (kept !== undefined) return expectsByPlace(ir, kept);
+	return madeView(ir, value) < 0 && placeOf(ir, value) !== undefined;
+}
+
+/** `expectedView` as far as the operation that gives the value tells. */
+function madeView(ir: FamilyIr, value: number): number {
 	const op = ir.op[value];
 	const made = (constructor: number) =>
 		ir.op[constructor] === Op.Global ? viewNamed(ir.names[ir.a[constructor]!]!) : -1;
@@ -62,10 +127,9 @@ export function expectedView(ir: FamilyIr, value: number): number {
 	if (op !== Op.CallMethod) return -1;
 	const method = ir.a[value]!;
 	if (ir.op[method] !== Op.GetNamed) return -1;
-	const name = ir.names[ir.b[method]!]!;
-	const receiver = ir.a[method]!;
-	if (makesView(name)) return made(receiver);
-	return SAME_KIND.has(name) ? expectedView(ir, receiver) : -1;
+	if (makesView(ir.names[ir.b[method]!]!)) return made(ir.a[method]!);
+	const kept = keepsKind(ir, value);
+	return kept === undefined ? -1 : expectedView(ir, kept);
 }
 
 /** The `TypedArrayKind` that a call of a known function most likely returns, or -1. */
@@ -160,10 +224,20 @@ export function dataViewAccess(
 /** The `TypedArrayKind` of the element that an operation is expected to read, or -1. */
 export function expectedElement(ir: FamilyIr, index: number): number {
 	const op = ir.op[index];
-	if (op === Op.GetElement) return expectedView(ir, ir.a[index]!);
+	if (op === Op.GetElement)
+		return expectsByPlace(ir, ir.a[index]!) ? -1 : expectedView(ir, ir.a[index]!);
 	if (op === Op.ViewRead) return ir.a[index]!;
 	const access = namedAccess(ir, index);
 	return access === undefined || access.writes ? -1 : access.kind;
+}
+
+/**
+ * The `TypedArrayKind` of the array that an access to an element or a length most likely
+ * finds in the place of its object, or -1.
+ */
+export function likelyView(ir: FamilyIr, index: number): number {
+	const object = ir.a[index]!;
+	return expectsByPlace(ir, object) ? expectedView(ir, object) : -1;
 }
 
 export function elementBytes(kind: number): 1 | 2 | 4 | 8 {
@@ -189,7 +263,8 @@ export function readsViewLength(ir: FamilyIr, index: number): boolean {
 	return (
 		ir.op[index] === Op.GetNamed &&
 		expectedView(ir, ir.a[index]!) >= 0 &&
-		ir.names[ir.b[index]!] === "length"
+		ir.names[ir.b[index]!] === "length" &&
+		!expectsByPlace(ir, ir.a[index]!)
 	);
 }
 

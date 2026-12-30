@@ -765,13 +765,15 @@ export function optimizationKey(
 	inputs: OptimizeDeclarationInputs,
 	summaryInputs: ReadonlyArray<unknown>,
 ): string {
-	const { limits, runtimeSource, contracts, mutablePrimordials, id, role } = inputs;
+	const { limits, runtimeSource, contracts, mutablePrimordials, makesViews, id, role } =
+		inputs;
 	return familyKey(digest, [
-		"declaration-optimization-v2",
+		"declaration-optimization-v3",
 		limits,
 		runtimeSource,
 		contracts,
 		mutablePrimordials,
+		makesViews,
 		id,
 		role,
 		summaryInputs,

@@ -297,6 +297,8 @@ import {
 	expectedRange,
 	expectedStore,
 	expectedView,
+	expectsByPlace,
+	likelyView,
 	dataViewMethod,
 	passedTo,
 	readsAccessor,
@@ -4068,23 +4070,83 @@ function encode<Relocation>(
 		asm.bind(done);
 	};
 
-	/** Where a read of an element that gave the guess after it a Number itself goes on. */
-	let guessed: { readonly guess: number; readonly label: number } | undefined;
+	/**
+	 * Where a read of an element that gave the guess after it a Number itself goes on. With
+	 * `boxed` the code after the read is for that alone, and what gave a boxed value goes there.
+	 */
+	let guessed:
+		| { readonly guess: number; readonly label: number; readonly boxed?: number }
+		| undefined;
 	/** The boxed word passed directly by a proved array read to its following guess. */
 	let loadedForGuess = -1;
 	const emitGuessNumber = (index: number) => {
 		const a = ir.a[index]!;
-		const landing = guessed?.guess === index ? guessed.label : asm.label();
+		const given = guessed?.guess === index ? guessed : undefined;
 		guessed = undefined;
 		if (!current.guesses) {
 			move(placeIn(current, a), placeIn(current, index));
 			return;
 		}
 		if (locationOf(index) === NO_LOCATION) return;
+		const boxed = given?.boxed;
+		const { rep, wrapped } = current;
+		if (
+			rep[a] !== BOXED &&
+			(rep[index] === DOUBLE ||
+				(rep[index] === INT32 &&
+					rep[a] === INT32 &&
+					(wrapped[a] !== 1 || bitGuesses?.[index] === 1)))
+		) {
+			move(placeIn(current, a), placeIn(current, index));
+			return;
+		}
+		if (given === undefined) checkGuess(index);
+		else if (boxed === undefined) {
+			checkGuess(index);
+			asm.bind(given.label);
+		} else {
+			asm.bind(given.label);
+			later(() => {
+				asm.bind(boxed);
+				checkGuess(index);
+				asm.jump(given.label);
+			});
+		}
+	};
+	/** Checks the boxed operand of the `GuessNumber` at `index`, and leaves when it is no such Number. */
+	const checkGuess = (index: number) => {
+		const a = ir.a[index]!;
 		const from = loadedForGuess === index ? LOADED : readBoxed(a, T0);
 		loadedForGuess = -1;
 		const other = asm.label();
 		const done = asm.label();
+		if (current.rep[index] === WIDE) {
+			const to = defGeneral(index);
+			requireInt32Word(a, from, other);
+			asm.signExtend64(to, from);
+			commitGeneral(index, to);
+			asm.bind(done);
+			later(() => {
+				const noNumber = asm.label();
+				const noUint32 = asm.label();
+				asm.bind(other);
+				asm.move64(RET, from);
+				requireNumber(a, RET, noNumber);
+				asm.bitsToDouble(D0, RET);
+				asm.toInt32(T2, D0);
+				asm.uint32ToDouble(D3, T2);
+				asm.branchDouble({ relation: "eq", negated: true }, D3, D0, noUint32);
+				asm.branchZero32(T2, true, noUint32);
+				asm.move32(T2, T2);
+				commitGeneral(index, T2);
+				asm.jump(done);
+				asm.bind(noUint32);
+				exitTo(doubles, index, RET);
+				asm.bind(noNumber);
+				exitTo(generic, index, RET);
+			});
+			return;
+		}
 		if (current.rep[index] !== INT32) {
 			if (current.rep[index] === DOUBLE) {
 				const to = defDouble(index);
@@ -4102,7 +4164,6 @@ function encode<Relocation>(
 				requireNumber(a, from, other);
 				commitGeneral(index, from);
 			}
-			asm.bind(landing);
 			later(() => {
 				asm.bind(other);
 				asm.move64(RET, from);
@@ -4113,7 +4174,6 @@ function encode<Relocation>(
 		requireInt32Word(a, from, other);
 		commitGeneral(index, from);
 		asm.bind(done);
-		asm.bind(landing);
 		later(() => {
 			const noNumber = asm.label();
 			const noInt32 = asm.label();
@@ -7401,15 +7461,8 @@ function encode<Relocation>(
 		asm.jump(done);
 	};
 
-	const storeTypedElement = (
-		access: number,
-		object: General,
-		value: number,
-		key: General,
-		miss: number,
-		done: number,
-	) => {
-		typedElement(access, object, key, miss);
+	/** Writes an element of the typed array that `typedElement` found, of any kind. */
+	const storeTypedElement = (value: number, key: General, miss: number, done: number) => {
 		const clamped = asm.label();
 		const float64 = asm.label();
 		const float32 = asm.label();
@@ -7600,7 +7653,10 @@ function encode<Relocation>(
 			checkException();
 			asm.jump(done);
 		};
-		const expected = current.guesses ? expectedView(ir, a) : returnedView(ir, a);
+		const expected =
+			current.guesses && !expectsByPlace(ir, a)
+				? expectedView(ir, a)
+				: returnedView(ir, a);
 		if (expected >= 0) {
 			expectedTypedElement(index, object, key.reg, expected, miss);
 			storeElementOf(expected, c, key.reg, miss, ELEMENTS);
@@ -7612,20 +7668,39 @@ function encode<Relocation>(
 			return;
 		}
 		const typed = mayBeTypedArray(a, b) ? asm.label() : miss;
-		arrayReceiver(a, object, typed);
 		const outside = asm.label();
 		const writable = asm.label();
-		requireElement(key.reg, miss, outside, true);
-		asm.bind(writable);
-		const value = readBoxed(c, ARG3);
-		requireNoMarking(miss);
-		if (mayBeHeap(c)) requireCarded(value, key.reg, miss);
-		asm.storeIndexed64(value, ELEMENTS, key.reg);
+		const storeInArray = () => {
+			requireElement(key.reg, miss, outside, true);
+			asm.bind(writable);
+			const value = readBoxed(c, ARG3);
+			requireNoMarking(miss);
+			if (mayBeHeap(c)) requireCarded(value, key.reg, miss);
+			asm.storeIndexed64(value, ELEMENTS, key.reg);
+		};
+		const likely = typed !== miss && current.guesses ? likelyKind(index) : -1;
+		if (likely < 0) {
+			arrayReceiver(a, object, typed);
+			storeInArray();
+		} else {
+			const array = asm.label();
+			asm.branchClass(object, ARRAY_CLASS, true, array);
+			typedElement(index, object, key.reg, miss);
+			asm.branch32Immediate("ne", ROW, likely, typed);
+			storeElementOf(likely, c, key.reg, miss, ELEMENTS);
+			later(() => {
+				asm.bind(array);
+				asm.payload(CELL, object);
+				storeInArray();
+				asm.jump(done);
+			});
+		}
 		asm.bind(done);
 		later(() => {
 			if (typed !== miss) {
 				asm.bind(typed);
-				storeTypedElement(index, object, c, key.reg, miss, done);
+				if (likely < 0) typedElement(index, object, key.reg, miss);
+				storeTypedElement(c, key.reg, miss, done);
 			}
 			asm.bind(outside);
 			asm.branch32("ne", LOADED, key.reg, miss);
@@ -7653,6 +7728,105 @@ function encode<Relocation>(
 		stateAddress(ARG3, state);
 		callHelper(HELPERS.getElement, firstArg);
 		checkException();
+	};
+	/**
+	 * A read of an element whose place tells that it most likely comes from a typed array of
+	 * `kind`, into the place of the guess at `guess`. Whatever else is there gives that a boxed
+	 * value to look at.
+	 */
+	const emitLikelyRead = (
+		index: number,
+		a: number,
+		object: General,
+		key: ReturnType<typeof elementIndex>,
+		kind: number,
+		guess: number,
+		miss: number,
+	) => {
+		const array = asm.label();
+		const other = asm.label();
+		const boxed = asm.label();
+		asm.branchClass(object, ARRAY_CLASS, true, array);
+		typedElement(index, object, key.reg, miss);
+		asm.branch32Immediate("ne", ROW, kind, other);
+		loadElementOf(guess, kind, key.reg, ELEMENTS);
+		const landing = asm.label();
+		guessed = { guess, label: landing, boxed };
+		later(() => {
+			asm.bind(array);
+			asm.payload(CELL, object);
+			const to = defGeneral(index);
+			readElement(key.reg, miss, to);
+			commitGeneral(index, to);
+			asm.jump(boxed);
+			asm.bind(other);
+			const rare = asm.label();
+			// A guess that is a double by now met a fraction before.
+			const { float64, int32, uint8 } = TypedArrayKind;
+			const others = current.rep[guess] === DOUBLE ? [float64, int32] : [uint8, int32];
+			const common = others.find((other) => other !== kind)!;
+			asm.branch32Immediate("ne", ROW, common, rare);
+			loadElementOf(guess, common, key.reg, ELEMENTS);
+			asm.jump(landing);
+			asm.bind(rare);
+			asm.move32(LOADED, key.reg);
+			callBody("viewElement");
+			asm.branch64Constant("eq", LOADED, Value.empty, TAG, miss);
+			if (current.rep[guess] === INT32) {
+				const double = asm.label();
+				asm.branchClass(LOADED, INT32_CLASS, false, double);
+				commitGeneral(guess, LOADED);
+				asm.jump(landing);
+				asm.bind(double);
+				if (bitGuesses?.[guess] === 1) {
+					asm.toInt32(T2, D0);
+					commitGeneral(guess, T2);
+					asm.jump(landing);
+				}
+			}
+			if (bitGuesses?.[guess] !== 1) {
+				commitGeneral(index, LOADED);
+				asm.jump(boxed);
+			}
+			asm.bind(miss);
+			getElement(index, a, object, key);
+			resultBoxed(index, RET);
+			asm.jump(boxed);
+		});
+	};
+	/** Whether a family counts on elements of what its places tell to be typed arrays. */
+	let guessesElements = false;
+	/** The tests of the guards before its fast loops. */
+	const viewTests: Array<number> = [];
+	if (ir.views !== undefined)
+		for (let index = 0; index < ir.length; index++) {
+			const op = ir.op[index]!;
+			if (op === Op.IsView) viewTests.push(index);
+			else if (op === Op.GuessNumber && ir.op[ir.a[index]!] === Op.GetElement)
+				guessesElements ||= likelyView(ir, ir.a[index]!) >= 0;
+		}
+	/**
+	 * The kind of typed array to look for first at an access to an element, or -1. In a loop as
+	 * it was, behind the guard that asked for that kind, it was something else.
+	 */
+	const likelyKind = (index: number): number => {
+		const kind = guessesElements ? likelyView(ir, index) : -1;
+		const loops = analysis.loops?.innermost;
+		if (kind < 0 || loops === undefined) return kind;
+		const { blockOf } = analysis;
+		const isBehind = (test: number) =>
+			test < index &&
+			ir.a[test] === ir.a[index] &&
+			ir.b[test] === kind &&
+			loops[blockOf[test]!] !== loops[blockOf[index]!];
+		return viewTests.some(isBehind) ? -1 : kind;
+	};
+	/** Whether the guess at `guess` can have an element of `kind` as it is loaded. */
+	const takesElement = (guess: number, kind: number) => {
+		if (current.rep[guess] !== INT32) return true;
+		return kind === TypedArrayKind.uint32
+			? bitGuesses?.[guess] === 1
+			: kind !== TypedArrayKind.float32 && kind !== TypedArrayKind.float64;
 	};
 	/** `object[key]`: Array and typed-array elements inline, anything else through the pack. */
 	const emitElementRead = (index: number, a: number, b: number) => {
@@ -7690,8 +7864,13 @@ function encode<Relocation>(
 		}
 		const key = elementIndex(b, miss, inBounds(index));
 		const typed = mayBeTypedArray(a, b) ? asm.label() : miss;
-		arrayReceiver(a, object, typed);
 		const guess = current.guesses && typed !== miss ? guessOf(index) : undefined;
+		const likely = guess === undefined ? -1 : likelyKind(index);
+		if (guess !== undefined && likely >= 0 && takesElement(guess, likely)) {
+			emitLikelyRead(index, a, object, key, likely, guess, miss);
+			return;
+		}
+		arrayReceiver(a, object, typed);
 		const landing = guess === undefined ? undefined : { guess, label: asm.label() };
 		guessed = landing;
 		// Nothing after the load can miss, so it may overwrite an operand.
@@ -9281,8 +9460,12 @@ function encode<Relocation>(
 				} else if (name === "length") {
 					// A string's length is its own property, which no prototype can shadow.
 					const string = boxedKindsHere(a) === Type.string;
-					// Only a loop makes up for the code that the length of a typed array takes.
-					const view = !string && analysis.repeats[block] === 1 ? asm.label() : miss;
+					// Only a loop makes up for the code that the length of a typed array takes, or a
+					// place that most likely has one.
+					const view =
+						!string && (analysis.repeats[block] === 1 || likelyView(ir, index) >= 0)
+							? asm.label()
+							: miss;
 					const readLength = () => {
 						asm.payload(CELL, object);
 						asm.load32(LOADED, CELL, STRING_LENGTH_OFFSET);

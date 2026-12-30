@@ -93,3 +93,26 @@ test.each([
 ])("a function without a loop that %s takes nothing for a Number", (_, source) => {
 	expect(guessed(source)).toEqual([]);
 });
+
+const table = (body: string) => `export function use(a, at, call) { ${body} }
+export const known = () => use(new Int32Array(8), 1, String)`;
+const rounds = (step: (at: number) => string) =>
+	Array.from({ length: 8 }, (_, at) => step(at)).join("; ");
+
+test("a function takes the elements of a typed array that it mostly computes with for Numbers", () => {
+	const source = table(
+		`let x = at | 0; ${rounds((at) => `x ^= a[x & ${at}]`)}; return x`,
+	);
+	expect(guessed(source)).toEqual(Array(8).fill(Op.GetElement));
+});
+
+test.each([
+	[
+		"compares them",
+		table(`return ${rounds((at) => `a[${at}] === at`).replaceAll(";", " ||")}`),
+	],
+	["builds a string", table(`let x = ""; ${rounds((at) => `x += a[${at}]`)}; return x`)],
+	["computes with few", table("return a[at] ^ a[at + 1]")],
+])("a function that %s takes no elements for Numbers", (_, source) => {
+	expect(guessed(source)).toEqual([]);
+});

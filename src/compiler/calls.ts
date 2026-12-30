@@ -41,6 +41,8 @@ import {
 } from "./value-answers.ts";
 import type { ValueSource, ValueSources } from "./value-answers.ts";
 import { ANY, Type } from "./value-types.ts";
+import { ViewReader } from "./view-places.ts";
+import type { FamilyViews } from "./view-places.ts";
 import { expectedView } from "./views.ts";
 
 /**
@@ -295,6 +297,8 @@ export interface FamilyCalls {
 	readonly instance?: Readonly<Record<string, number>>;
 	readonly numeric?: NumericUse;
 	readonly arguments?: ArgumentUses;
+	/** Where it puts typed arrays and takes them from, in a module that can make one. */
+	readonly views?: FamilyViews;
 	/** Its body, when a caller can gain by a copy of it. */
 	readonly copy?: CopyableBody;
 	/** In the family that stands for the declaration. */
@@ -434,11 +438,14 @@ interface Description {
 	readonly sites: CallSites;
 }
 
-/** Describes the calls of one declaration, by family. */
-export function describeCalls(declaration: Declaration): Map<
-	string,
-	{ readonly calls: FamilyCalls; readonly sites: CallSites }
-> & {
+/**
+ * Describes the calls of one declaration, by family. `makesViews` says whether its module names
+ * a constructor of typed arrays.
+ */
+export function describeCalls(
+	declaration: Declaration,
+	makesViews = false,
+): Map<string, { readonly calls: FamilyCalls; readonly sites: CallSites }> & {
 	readonly contractOrigins: ContractOrigins;
 } {
 	const reader = new CallOrigins(declaration);
@@ -454,6 +461,7 @@ export function describeCalls(declaration: Declaration): Map<
 		const passedOn = isClass ? NO_CALLS : callsPassedOn(analysis, returns);
 		const numbersIn = new NumberNeeds(analysis, body.name, uses, revisits);
 		const numeric = numericUseOf(body, analysis, numbersIn);
+		const views = makesViews ? new ViewReader(ir, () => analysis.sources) : undefined;
 		const { requests, sites } = requestsOf(
 			reader,
 			body,
@@ -463,12 +471,14 @@ export function describeCalls(declaration: Declaration): Map<
 			numeric !== undefined && (numeric.converts.length > 0 || numeric.returns! > 0),
 			passedOn,
 			revisits,
+			views,
 		);
 		const result = isClass
 			? undefined
 			: (suspendedResult(ir) ??
 				resultOf(reader, body, analysis, returns, passedOn, numbersIn, revisits));
 		const instance = isClass ? instanceOf(analysis) : undefined;
+		const places = views?.describe(sites);
 		analysis.handOver();
 		const passed = callbacksOf(reader, body, revisits);
 		const callbacks = passed.map(({ request }) => request);
@@ -481,6 +491,7 @@ export function describeCalls(declaration: Declaration): Map<
 			instance,
 			numeric,
 			arguments: uses,
+			views: places,
 			copy: undefined,
 			definitions: undefined,
 		};
@@ -1682,6 +1693,7 @@ function requestsOf(
 	specializes: boolean,
 	passedOn: ReadonlySet<number>,
 	revisits: OptionalRevisits,
+	views: ViewReader | undefined,
 ): { requests: Array<CallRequest>; sites: Array<Array<number>> } {
 	const { ir } = body;
 	const requests: Array<CallRequest> = [];
@@ -1790,7 +1802,7 @@ function requestsOf(
 	// A call of the function itself counts even then: it has to reach the same entry.
 	const itself = Root.function + body.name;
 	const asks = requests.map(
-		({ callee, exact, consumes, numbers, records, kept }) =>
+		({ callee, exact, consumes, numbers, records, kept }, index) =>
 			!(
 				exact &&
 				kept &&
@@ -1798,7 +1810,7 @@ function requestsOf(
 				consumes === undefined &&
 				numbers === undefined &&
 				records === undefined
-			),
+			) || views?.passesAny(sites, index) === true,
 	);
 	const asking = sites.filter((_, index) => asks[index]);
 	return {
