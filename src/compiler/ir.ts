@@ -1703,7 +1703,8 @@ export class Draft {
 	/** Hands the columns to the next family. Nothing may use the draft after this. */
 	release(): void {
 		if (
-			this.rows.length <= LARGEST_KEPT &&
+			// An operation takes two integers here and six in the columns that grow along.
+			this.rows.length * 4 <= LARGEST_KEPT &&
 			this.blockRows.length <= LARGEST_KEPT &&
 			this.operands.length <= LARGEST_KEPT &&
 			this.constants.length <= LARGEST_KEPT &&

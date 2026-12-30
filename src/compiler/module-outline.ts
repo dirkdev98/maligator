@@ -136,9 +136,11 @@ export function selectPendingDeclarations<Unit extends ModuleOutlineUnit>(
 		const reused = unit.identity === "" ? undefined : previous.get(unit.identity);
 		const root = reused?.find(({ name }) => name === unit.name);
 		if (root !== undefined)
-			unit.reused = reused!.map(({ origin, ...summary }) => ({
+			// Summaries are compared as JSON, so the keys come in the order of a new summary.
+			unit.reused = reused!.map(({ origin, reconstruction, ...summary }) => ({
 				...summary,
 				relativeOrigin: relativeOrigin(origin, root.origin),
+				...(reconstruction === undefined ? {} : { reconstruction }),
 			}));
 	}
 	return units.filter((unit) => unit.reused === undefined);
