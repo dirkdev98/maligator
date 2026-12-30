@@ -1,12 +1,12 @@
 import { directSource } from "../capture-transport.ts";
 import type { CaptureTransport } from "../capture-transport.ts";
 import { emitNamedField } from "../class-emission.ts";
+import { isArrayIndex } from "../ir.ts";
 import type { LiteralProperty } from "../ir.ts";
 import {
 	emitObjectClone,
 	emitObjectDefinition,
 	emitObjectLiteral,
-	isArrayIndex,
 	OBJECT_HOME,
 } from "../object-emission.ts";
 import { emitRuntime } from "../ssa.ts";

@@ -1,7 +1,7 @@
 import { CALLED_WITH_OBJECT } from "../constant-objects.ts";
 import type { ConstantObject } from "../constant-objects.ts";
 import type { ConstantExpression } from "../facts.ts";
-import { Op } from "../ir.ts";
+import { isArrayIndex, Op } from "../ir.ts";
 import type { LiteralProperty } from "../ir.ts";
 import type { SsaBuilder } from "../ssa.ts";
 import { emitString } from "../string-emission.ts";
@@ -79,8 +79,8 @@ export function emitModuleEnum(
 	if (properties.every(({ kind }) => kind === "data"))
 		order.sort(
 			(left, right) =>
-				Number(indexed(properties[left]!.name)) -
-				Number(indexed(properties[right]!.name)),
+				Number(isArrayIndex(properties[left]!.name)) -
+				Number(isArrayIndex(properties[right]!.name)),
 		);
 	return builder.emit(
 		Op.Object,
@@ -91,15 +91,8 @@ export function emitModuleEnum(
 	);
 }
 
-function indexed(name: string): boolean {
-	const index = Number(name);
-	return (
-		Number.isInteger(index) && index >= 0 && index < 2 ** 32 - 1 && String(index) === name
-	);
-}
-
 export function isEnumTable(literal: ModuleEnum): boolean {
-	return literal.members.some(({ key }) => indexed(key));
+	return literal.members.some(({ key }) => isArrayIndex(key));
 }
 
 const NO_IMPORTS = new Map<string, never>();

@@ -26,6 +26,7 @@ import {
 	GlobalRead,
 	hasFamilyFlag,
 	hasLiterals,
+	isArrayIndex,
 	isBinary,
 	isTerminator,
 	lacksFamilyFlag,
@@ -59,6 +60,13 @@ export interface OptimizeOptions {
 
 const TO_NUMERIC = runtime("toNumeric");
 const NUMERIC_UPDATE = runtime("numericUpdate");
+
+/** Per access by a key: the same access by a name. */
+const NAMED_ACCESS: ReadonlyMap<number, number> = new Map([
+	[Op.GetElement, Op.GetNamed],
+	[Op.SetElement, Op.SetNamed],
+	[Op.SetElementSloppy, Op.SetNamedSloppy],
+]);
 
 const NO_PHIS: ReadonlyArray<number> = [];
 
@@ -530,7 +538,10 @@ class Rewriting {
 		return same;
 	}
 
-	/** Leaves out conversions of what is a Number already, and has comparisons ask for a kind. */
+	/**
+	 * Leaves out conversions of what is a Number already, has comparisons ask for a kind, and
+	 * gives an access by a key that turned out to be a name the site of a named one.
+	 */
 	#simplify(): void {
 		const analysis = this.#analysis;
 		const { ir } = analysis;
@@ -540,6 +551,24 @@ class Rewriting {
 			const op = graph.op[index]!;
 			if (op >= Op.Eq && op <= Op.StrictNe) {
 				if (this.#isReachable(index)) testKind(graph, index, find);
+				continue;
+			}
+			if (op === Op.PropertyKey) {
+				if (this.#isReachable(index) && graph.op[find(ir.b[index]!)] === Op.String)
+					this.#forward[index] = find(ir.b[index]!);
+				continue;
+			}
+			const named = NAMED_ACCESS.get(op);
+			if (named !== undefined) {
+				const key = find(ir.b[index]!);
+				if (
+					this.#isReachable(index) &&
+					graph.op[key] === Op.String &&
+					!isArrayIndex(graph.names[graph.a[key]!]!)
+				) {
+					graph.op[index] = named;
+					graph.b[index] = graph.a[key]!;
+				}
 				continue;
 			}
 			if (

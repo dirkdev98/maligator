@@ -1,15 +1,8 @@
-import { Op } from "./ir.ts";
+import { isArrayIndex, Op } from "./ir.ts";
 import type { LiteralProperty } from "./ir.ts";
 import { emitRuntime } from "./ssa.ts";
 import type { SsaBuilder } from "./ssa.ts";
 import { emitString } from "./string-emission.ts";
-
-export function isArrayIndex(name: string): boolean {
-	const index = Number(name);
-	return (
-		Number.isInteger(index) && index >= 0 && index < 2 ** 32 - 1 && String(index) === name
-	);
-}
 
 /** Put named fields first so the runtime can build their shape before filling indexed fields. */
 export function emitObjectLiteral(

@@ -690,6 +690,14 @@ export function constantRefKind(ref: ConstantRef): number {
 
 type FamilyKind = "module" | "function" | "closure";
 
+/** Whether arrays and property tables have `name` as a number. */
+export function isArrayIndex(name: string): boolean {
+	const index = Number(name);
+	return (
+		Number.isInteger(index) && index >= 0 && index < 2 ** 32 - 1 && String(index) === name
+	);
+}
+
 /**
  * One property definition of an object literal, applied in order: a data property,
  * an accessor half whose value is the getter or setter, or the literal's

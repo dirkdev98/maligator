@@ -432,6 +432,18 @@ describe("a branch answers the checks its edge dominates", () => {
 	])("%s", check);
 });
 
+describe("an access by a key that is always the same string is one by that name", () => {
+	test.each<Case>([
+		["a read", 'const key = "width"; return o[key]', "GetNamed", 1],
+		["a write", 'let key = "width"; o[key] = 1', "SetNamed", 1],
+		["a key that a store gives", 'return o[(o.first = "width")]', "GetNamed", 1],
+		["an index", 'const key = "3"; return o[key]', "GetElement", 1],
+		["one of two names", 'return o[p ? "width" : "height"]', "GetElement", 1],
+	])("%s", (name, body, op, left) => {
+		check(name, `export const f = (o, p) => { ${body} }`, op, left);
+	});
+});
+
 describe("a proven own data slot keeps its value until something can change it", () => {
 	test.each<Case>([
 		[

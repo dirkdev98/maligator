@@ -1,5 +1,5 @@
 import { ORDINARY_SHAPED_FIELDS } from "./abi.ts";
-import { isArrayIndex } from "./object-emission.ts";
+import { isArrayIndex } from "./ir.ts";
 
 const NON_ASCII = /[\u0080-\u{10ffff}]/u;
 

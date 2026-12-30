@@ -1,8 +1,8 @@
 import { CALLED_WITH_OBJECT } from "../constant-objects.ts";
 import type { ConstantExpression } from "../facts.ts";
+import { isArrayIndex } from "../ir.ts";
 import { isImmutableGlobal } from "../module-names.ts";
 import type { ModuleBinding } from "../module-names.ts";
-import { isArrayIndex } from "../object-emission.ts";
 import { FieldKind, HirOp } from "./hir.ts";
 import type { BodyReader } from "./hir.ts";
 import type { EmbedRead } from "./module-embed.ts";
