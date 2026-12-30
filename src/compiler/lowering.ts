@@ -421,6 +421,8 @@ const CALLS_FIRST: ReadonlySet<number> = new Set([
 const ITERATOR_STEP = runtime("iteratorStep");
 const NEW_CONTEXT = runtime("newContext");
 const NEW_RECEIVER = runtime("newReceiver");
+const INSTANCE_OF = runtime("instanceOf");
+const HAS_PROPERTY = runtime("hasProperty");
 const COPY_CONTEXT = runtime("copyContext");
 /** The operations on an iterator record that take its address in the frame as well. */
 const ITERATOR_STEPS: ReadonlySet<number> = new Set(
@@ -809,6 +811,8 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 		const op = ir.op[index]!;
 		if (
 			(isComparison(op) ||
+				(op === Op.Runtime &&
+					(ir.a[index] === INSTANCE_OF || ir.a[index] === HAS_PROPERTY)) ||
 				isBuiltinTest(ir, index) ||
 				op === Op.UnitEq ||
 				op === Op.UnitNe ||
@@ -2896,6 +2900,17 @@ function encode<Relocation>(
 		falsy: blockLabels[ir.c[branch]!]!,
 		next: following >= 0 ? blockLabels[following] : undefined,
 	});
+
+	/** The helper's result is a boxed boolean once its exception check passes. */
+	const branchOnBoolean = (targets: BranchTargets) =>
+		decide(targets, (holds, to) =>
+			asm.branch32Immediate(
+				holds ? "eq" : "ne",
+				RET,
+				Number(BigInt.asUintN(32, Value.true)),
+				to,
+			),
+		);
 
 	/**
 	 * The comparison with an integer that is all the length that `index` reads is for, when
@@ -6922,7 +6937,12 @@ function encode<Relocation>(
 		asm.store32(ROW, CELL, ARRAY_DENSE_COUNT_OFFSET);
 	};
 	/** `value instanceof target`: walks the prototypes when the site knows the constructor. */
-	const emitInstanceOf = (index: number, value: number, target: number) => {
+	const emitInstanceOf = (
+		index: number,
+		value: number,
+		target: number,
+		targets?: BranchTargets,
+	) => {
 		const state = sites.state.get(index)!;
 		const miss = asm.label();
 		const done = asm.label();
@@ -6937,10 +6957,9 @@ function encode<Relocation>(
 		const left = readBoxed(value, T0);
 		const step = asm.label();
 		const direct = asm.label();
-		const found = asm.label();
-		const no = asm.label();
-		const answered = asm.label();
-		requireObject(left, asm.near(no), value);
+		const found = targets?.truthy ?? asm.label();
+		const no = targets?.falsy ?? asm.label();
+		requireObject(left, targets === undefined ? asm.near(no) : no, value);
 		asm.payload(CELL, left);
 		asm.bind(step);
 		asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
@@ -6959,24 +6978,32 @@ function encode<Relocation>(
 			);
 		asm.load64(CELL, CELL, 0);
 		asm.bind(direct);
-		asm.branch64("eq", CELL, ROW, asm.near(found));
+		asm.branch64("eq", CELL, ROW, targets === undefined ? asm.near(found) : found);
 		asm.branchZero64(CELL, false, asm.near(step));
-		asm.bind(no);
-		asm.constant64(LOADED, Value.false);
-		asm.jump(asm.near(answered));
-		asm.bind(found);
-		asm.constant64(LOADED, Value.true);
-		asm.bind(answered);
-		resultBoxed(index, LOADED);
+		if (targets === undefined) {
+			const answered = asm.label();
+			asm.bind(no);
+			asm.constant64(LOADED, Value.false);
+			asm.jump(asm.near(answered));
+			asm.bind(found);
+			asm.constant64(LOADED, Value.true);
+			asm.bind(answered);
+			resultBoxed(index, LOADED);
+		} else if (targets.falsy !== targets.next) asm.jump(no);
 		asm.bind(done);
 		later(() => {
 			asm.bind(miss);
 			readInto(ARG2, target);
 			stateAddress(ARG3, state);
 			callHelper(HELPERS.instanceOf, (to) => readInto(to, value));
-			resultBoxed(index, RET);
-			checkException();
-			asm.jump(done);
+			if (targets === undefined) {
+				resultBoxed(index, RET);
+				checkException();
+				asm.jump(done);
+			} else {
+				checkException();
+				branchOnBoolean({ ...targets, next: undefined });
+			}
 		});
 	};
 	const loadVmWord = (to: General, offset: number) => asm.loadFar64(to, VM, offset);
@@ -9229,8 +9256,15 @@ function encode<Relocation>(
 					});
 					return;
 				}
-				if (name === "instanceOf") {
-					emitInstanceOf(index, ir.operands[b]!, ir.operands[b + 1]!);
+				if (a === INSTANCE_OF || a === HAS_PROPERTY) {
+					const targets = body.fused[index] === 1 ? branchTargets(index + 1) : undefined;
+					if (targets !== undefined) decided = index + 1;
+					if (a === INSTANCE_OF) {
+						emitInstanceOf(index, ir.operands[b]!, ir.operands[b + 1]!, targets);
+					} else {
+						callRuntime(index, a, b, c);
+						if (targets !== undefined) branchOnBoolean(targets);
+					}
 					return;
 				}
 				if (isObjectCopy(ir, index)) {
