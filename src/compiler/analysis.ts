@@ -1520,10 +1520,14 @@ export class FamilyAnalysis {
 		return kindsIn(this, value, this.types[value]!, block);
 	}
 
+	get guessesResults(): boolean {
+		return (this.#guesses ??= guessesResults(this.ir));
+	}
+
 	/** Those for code that leaves when a guess about a call fails. */
 	get speculativeTypes(): Uint8Array {
 		// Without a guess to assume, both questions have one answer.
-		if (!(this.#guesses ??= guessesResults(this.ir))) return this.types;
+		if (!this.guessesResults) return this.types;
 		if (this.#diary !== undefined) this.#requested("speculativeTypes");
 		const solved = this.#answers.speculativeTypes;
 		if (solved !== undefined) return solved.kinds!;

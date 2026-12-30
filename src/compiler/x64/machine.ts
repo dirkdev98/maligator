@@ -134,6 +134,10 @@ export class X64Machine implements Machine<X64Relocation> {
 		return this.#asm.label();
 	}
 
+	isUsed(label: number): boolean {
+		return this.#asm.isUsed(label);
+	}
+
 	bind(label: number): void {
 		this.#asm.bind(label);
 	}

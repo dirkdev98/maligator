@@ -3,7 +3,7 @@ import { FamilyAnalysis } from "../../src/compiler/analysis.ts";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import { familyIr, Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
-import { findLoops } from "../../src/compiler/loops.ts";
+import { findLoops, proofOfAccess } from "../../src/compiler/loops.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { sha256 } from "./program.ts";
@@ -40,11 +40,11 @@ interface Access {
 /** The element accesses of `f` in source order. */
 function accesses(ir: FamilyIr): Array<Access> {
 	const analysis = FamilyAnalysis.begin(ir, "arm64");
-	const { proofOf, limit, extra, header } = analysis.loopChecks;
+	const { limit, extra, header } = analysis.loopChecks;
 	const found = Array.from(ir.op.keys())
 		.filter((index) => ACCESSES.has(ir.op[index]!))
 		.map((index): Access => {
-			const proof = proofOf[index]! - 1;
+			const proof = proofOfAccess(analysis.loopChecks, index);
 			if (proof < 0) return { covers: "checked", extra: 0, proof, limit: -1, header: -1 };
 			return {
 				covers: limit[proof]! < 0 ? "view" : "bounds",

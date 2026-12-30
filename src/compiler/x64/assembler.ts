@@ -522,6 +522,10 @@ function fillWithNops(bytes: Uint8Array, at: number, end: number): void {
 	}
 }
 
+/** Where a label is that has no place yet, without and with a branch that goes there. */
+const UNUSED = -1;
+const USED = -2;
+
 export class Assembler {
 	readonly #out = new Bytes();
 	readonly #labels: Array<number> = [];
@@ -543,12 +547,17 @@ export class Assembler {
 	}
 
 	label(): number {
-		this.#labels.push(-1);
+		this.#labels.push(UNUSED);
 		return this.#labels.length - 1;
 	}
 
+	/** Whether a branch so far goes to the label. */
+	isUsed(label: number): boolean {
+		return this.#labels[label] !== UNUSED;
+	}
+
 	bind(label: number): void {
-		if (this.#labels[label] !== -1) fail(`label ${label} bound twice`);
+		if (this.#labels[label]! >= 0) fail(`label ${label} bound twice`);
 		this.#labels[label] = this.#out.size;
 		this.#labelFixups[label] = this.#fixups.length / 2;
 		this.#out.lastAt = -1;
@@ -583,6 +592,7 @@ export class Assembler {
 		const at = this.#out.size;
 		encode(this.#out, form, 0);
 		this.#fixups.push(at, label);
+		if (this.#labels[label]! < 0) this.#labels[label] = USED;
 	}
 
 	jmp(label: number): void {

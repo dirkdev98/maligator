@@ -125,6 +125,8 @@ export interface Machine<Relocation = unknown> {
 	reserveWordScratch?(reserved: boolean): void;
 	// Labels and branches
 	label(): Label;
+	/** Whether a branch so far goes to the label. */
+	isUsed(label: Label): boolean;
 	bind(label: Label): void;
 	/** Says whether a loop runs the code from here on, for a target that places jumps by that. */
 	enterCode?(inLoop: boolean): void;

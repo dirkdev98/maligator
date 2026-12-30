@@ -236,6 +236,15 @@ describe("misses that share a body", () => {
 	test("a few reads are shorter without a shared body", () => {
 		expect(callsTo("_mal_poc_get", "return [o.a, o.b]")).toBe(2);
 	});
+
+	test("a read that cannot miss calls no helper for that, one that may be past the end does", () => {
+		const sum = (key: string) =>
+			callsTo(
+				"_mal_poc_get_element",
+				`const v = new Float64Array(64); let s = 0; for (let i = 0; i < v.length; i++) s += v[${key}]; return s`,
+			);
+		expect(sum("i")).toBeLessThan(sum("i + 1"));
+	});
 });
 
 describe("verification", () => {

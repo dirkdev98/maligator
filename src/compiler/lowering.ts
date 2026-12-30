@@ -239,7 +239,7 @@ import type {
 } from "./ir.ts";
 import { forEachLiveIn, liveAfter, markedLiveIn, RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
-import { operationsRunOnce } from "./loops.ts";
+import { operationsRunOnce, proofOfAccess } from "./loops.ts";
 import { BranchRange } from "./machine.ts";
 import type {
 	Double,
@@ -277,7 +277,6 @@ import type { MachineFunction, Target } from "./target.ts";
 import {
 	certainInt32,
 	Hazard,
-	guessesResults,
 	guessUsesBits,
 	Integer,
 	isInt32Operator,
@@ -1261,7 +1260,7 @@ function planVersions(
 					hazards,
 					types,
 					optional,
-					guessesResults(ir),
+					analysis.guessesResults,
 					alloc,
 				)
 			: undefined;
@@ -1393,7 +1392,7 @@ function planVersions(
 	const savedGeneral = new Set(allocation.savedGeneral);
 	const savedDouble = new Set(allocation.savedDouble);
 	let generic: Plan | undefined;
-	if (guessesResults(ir)) {
+	if (analysis.guessesResults) {
 		const genericTypes = analysis.types;
 		const rep = alloc.uint8(count);
 		const guessed = alloc.uint8(count);
@@ -2129,7 +2128,12 @@ function encode<Relocation>(
 	let rotated: Uint8Array | undefined;
 	/** The loops of the current version that only poll at a `NextPoll`, by header. */
 	let counted: Uint8Array | undefined;
-	let deferred: Array<() => void> = [];
+	let deferred: Array<{
+		readonly handler: Label;
+		readonly site: number;
+		readonly label: Label | undefined;
+		readonly code: () => void;
+	}> = [];
 	const exits: Array<ExitRequest> = [];
 	/** Where an exception pending after the current block's helper calls goes. */
 	let handler = exceptionExit;
@@ -2450,13 +2454,37 @@ function encode<Relocation>(
 	};
 	/** Emits `code` after the current version's blocks, for the same operation and handler. */
 	const later = (code: () => void) => {
-		const at = { handler, site };
-		deferred.push(() => {
-			handler = at.handler;
-			site = at.site;
-			asm.reserveWordScratch?.(WORD_RESERVED.has(ir.op[site]!));
-			code();
-		});
+		deferred.push({ handler, site, label: undefined, code });
+	};
+	/**
+	 * The same for the code at `label`, unless nothing goes there. Another label that it binds
+	 * has to be one that only this code goes to.
+	 */
+	const laterAt = (label: Label, code: () => void) => {
+		deferred.push({ handler, site, label, code });
+	};
+	const emitDeferred = () => {
+		for (let emitted = true; emitted;) {
+			emitted = false;
+			const pending = deferred;
+			deferred = [];
+			for (const entry of pending) {
+				if (entry.label !== undefined) {
+					// What is still to come may go there.
+					if (!asm.isUsed(entry.label)) {
+						deferred.push(entry);
+						continue;
+					}
+					asm.bind(entry.label);
+				}
+				emitted = true;
+				({ handler, site } = entry);
+				asm.reserveWordScratch?.(WORD_RESERVED.has(ir.op[site]!));
+				entry.code();
+				requireAnswered();
+			}
+		}
+		deferred = [];
 	};
 
 	const constantBoxed = (index: number): bigint => {
@@ -2726,8 +2754,7 @@ function encode<Relocation>(
 		} else asm.branchClass(from, STRING_CLASS, false, slow);
 		resultBoxed(index, from);
 		asm.bind(done);
-		later(() => {
-			asm.bind(slow);
+		laterAt(slow, () => {
 			callHelper(HELPERS.toString, (to) => asm.move64(to, from));
 			resultBoxed(index, RET);
 			checkException();
@@ -2873,8 +2900,7 @@ function encode<Relocation>(
 		const done = asm.label();
 		storeCapture(owner, item, slot, slow);
 		asm.bind(done);
-		later(() => {
-			asm.bind(slow);
+		laterAt(slow, () => {
 			slowCaptureStore(env, value, slot, boxed);
 			asm.jump(done);
 		});
@@ -3064,8 +3090,7 @@ function encode<Relocation>(
 	 * the operator with the complete language semantics and continue at `done`.
 	 */
 	const binarySlowPath = (index: number, slow: number, done: number) => {
-		later(() => {
-			asm.bind(slow);
+		laterAt(slow, () => {
 			readInto(ARG2, ir.a[index]!);
 			readInto(ARG3, ir.b[index]!);
 			callHelper(HELPERS.binary, (to) =>
@@ -3211,8 +3236,7 @@ function encode<Relocation>(
 	 */
 	const int32Exit = (index: number, result: () => void): number => {
 		const label = asm.label();
-		later(() => {
-			asm.bind(label);
+		laterAt(label, () => {
 			result();
 			exitTo(overflows[index] === 0 ? doubles : generic, index, RET);
 		});
@@ -3264,8 +3288,7 @@ function encode<Relocation>(
 			const back = asm.label();
 			asm.branchZero32(nonzero, true, check);
 			asm.bind(back);
-			later(() => {
-				asm.bind(check);
+			laterAt(check, () => {
 				asm.branchNegative32(sign, int32Exit(index, exitWith(-0)));
 				asm.jump(back);
 			});
@@ -3346,8 +3369,7 @@ function encode<Relocation>(
 			const back = asm.label();
 			asm.branchZero64(result, true, check);
 			asm.bind(back);
-			later(() => {
-				asm.bind(check);
+			laterAt(check, () => {
 				const exit = int32Exit(index, () => asm.constant64(RET, boxNumber(-0)));
 				for (const sign of signs) asm.branch64Immediate("lt", sign, 0, exit);
 				asm.jump(back);
@@ -3496,8 +3518,7 @@ function encode<Relocation>(
 			else asm.tagInt32(T2);
 			resultBoxed(index, T2);
 			asm.bind(done);
-			later(() => {
-				asm.bind(notInt32);
+			laterAt(notInt32, () => {
 				doublePath();
 				asm.jump(done);
 			});
@@ -3527,8 +3548,7 @@ function encode<Relocation>(
 		asm.payload(T2, from);
 		asm.load8(TAG, T2, HEAP_TYPE_OFFSET);
 		asm.branch32Immediate("eq", TAG, heapType.proxy, proxy);
-		later(() => {
-			asm.bind(proxy);
+		laterAt(proxy, () => {
 			asm.load8(TAG, T2, PROXY_CALLABLE_OFFSET);
 			asm.branch32Immediate(isFunction ? "ne" : "eq", TAG, 0, yes);
 			asm.jump(no);
@@ -3826,8 +3846,7 @@ function encode<Relocation>(
 				constantResult(!unequal);
 				asm.bind(done);
 			} else if (targets.next !== no) asm.jump(no);
-			later(() => {
-				asm.bind(slow);
+			laterAt(slow, () => {
 				const firstArg: FirstArgument = (to) => readInto(to, value);
 				if (unit === undefined) {
 					readInto(ARG2, literal);
@@ -3916,7 +3935,8 @@ function encode<Relocation>(
 						asm.jump(no);
 					}
 				}
-				asm.bind(slow);
+			});
+			laterAt(slow, () => {
 				readInto(ARG2, b);
 				callHelper(HELPERS.strictEquals, (to) => readInto(to, a));
 				asm.branchByte(RET, true, targets ? afterCall(!unequal) : yes);
@@ -4043,8 +4063,7 @@ function encode<Relocation>(
 			);
 			if (targets || (isNumber(ir.operands[b]!) && name !== "isSafeInteger")) return;
 			asm.bind(done);
-			later(() => {
-				asm.bind(no);
+			laterAt(no, () => {
 				constantResult(false);
 				asm.jump(done);
 			});
@@ -4069,8 +4088,7 @@ function encode<Relocation>(
 				constantResult(true);
 				asm.bind(done);
 			} else if (targets.next !== no) asm.jump(no);
-			later(() => {
-				asm.bind(proxy);
+			laterAt(proxy, () => {
 				callBuiltin(index);
 				asm.branch64Constant("eq", RET, Value.true, T0, yes);
 				asm.jump(no);
@@ -4105,8 +4123,7 @@ function encode<Relocation>(
 				finishIntegers(relation, 32, read, T1, true);
 			}
 			asm.bind(done);
-			later(() => {
-				asm.bind(element);
+			laterAt(element, () => {
 				asm.constant32(ARG2, unit);
 				callHelper(HELPERS.stringEqualsCodeUnit, (to) => readInto(to, b));
 				asm.constant64(TAG, Value.true);
@@ -4154,8 +4171,7 @@ function encode<Relocation>(
 			const notInt32 = asm.label();
 			finishInt32(a, b, notInt32);
 			asm.bind(done);
-			later(() => {
-				asm.bind(notInt32);
+			laterAt(notInt32, () => {
 				finishDoubles(readDouble(a, D0), readDouble(b, D1));
 				if (!targets) asm.jump(done);
 			});
@@ -4194,8 +4210,7 @@ function encode<Relocation>(
 			requireInt32Word(compared, from, notInt32);
 			finishInt32(compared, literal, undefined, from);
 			asm.bind(done);
-			later(() => {
-				asm.bind(notInt32);
+			laterAt(notInt32, () => {
 				const notNumber = asm.label();
 				finishDoubles(readNumber(compared, D0, notNumber, T0), readDouble(literal, D1));
 				if (!targets) asm.jump(done);
@@ -4243,8 +4258,7 @@ function encode<Relocation>(
 			finishInt32(a, b, notInt32);
 			if (!targets) asm.jump(done);
 		} else asm.jump(notInt32);
-		later(() => {
-			asm.bind(notInt32);
+		laterAt(notInt32, () => {
 			if (numbers && !equality) {
 				finishDoubles(readNumber(a, D0, slow, T0), readNumber(b, D1, slow, T1));
 				if (!targets) asm.jump(done);
@@ -4301,8 +4315,7 @@ function encode<Relocation>(
 			asm.bind(given.label);
 		} else {
 			asm.bind(given.label);
-			later(() => {
-				asm.bind(boxed);
+			laterAt(boxed, () => {
 				checkGuess(index);
 				asm.jump(given.label);
 			});
@@ -4321,10 +4334,9 @@ function encode<Relocation>(
 			asm.signExtend64(to, from);
 			commitGeneral(index, to);
 			asm.bind(done);
-			later(() => {
+			laterAt(other, () => {
 				const noNumber = asm.label();
 				const noUint32 = asm.label();
-				asm.bind(other);
 				asm.move64(RET, from);
 				requireNumber(a, RET, noNumber);
 				asm.bitsToDouble(D2, RET);
@@ -4359,8 +4371,7 @@ function encode<Relocation>(
 				requireNumber(a, from, other);
 				commitGeneral(index, from);
 			}
-			later(() => {
-				asm.bind(other);
+			laterAt(other, () => {
 				asm.move64(RET, from);
 				exitTo(generic, index, RET);
 			});
@@ -4369,10 +4380,9 @@ function encode<Relocation>(
 		requireInt32Word(a, from, other);
 		commitGeneral(index, from);
 		asm.bind(done);
-		later(() => {
+		laterAt(other, () => {
 			const noNumber = asm.label();
 			const noInt32 = asm.label();
-			asm.bind(other);
 			asm.move64(RET, from);
 			// Beyond the int32 tag, a Number has the form of a double.
 			requireNumber(a, RET, noNumber);
@@ -4418,8 +4428,7 @@ function encode<Relocation>(
 			const notInt32 = asm.label();
 			requireInt32Word(a, from, notInt32);
 			asm.move32(to, from);
-			later(() => {
-				asm.bind(notInt32);
+			laterAt(notInt32, () => {
 				requireNumber(a, from, other);
 				asm.bitsToDouble(D0, from);
 				narrow(D0);
@@ -4432,8 +4441,7 @@ function encode<Relocation>(
 			asm.int32ToDouble(D0, to);
 			resultDouble(index, D0);
 		}
-		later(() => {
-			asm.bind(other);
+		laterAt(other, () => {
 			asm.constant32(to, NO_INT32);
 			asm.jump(done);
 		});
@@ -4473,8 +4481,7 @@ function encode<Relocation>(
 		} else asm.jump(slow);
 		asm.bind(done);
 		if (isNumber(a)) return;
-		later(() => {
-			asm.bind(slow);
+		laterAt(slow, () => {
 			callHelper(HELPERS.negate, (to) => readInto(to, a));
 			checkException();
 			resultBoxed(index, RET);
@@ -4500,8 +4507,7 @@ function encode<Relocation>(
 		asm.branchUnlessNumber(from, slow);
 		resultBoxed(index, from);
 		asm.bind(done);
-		later(() => {
-			asm.bind(slow);
+		laterAt(slow, () => {
 			callHelper(ir.b[index] === 1 ? HELPERS.number : HELPERS.toNumber, (to) =>
 				asm.move64(to, from),
 			);
@@ -4531,8 +4537,7 @@ function encode<Relocation>(
 		requireInt32Word(value, boxed, notInt32);
 		asm.move32(temp, boxed);
 		asm.bind(done);
-		later(() => {
-			asm.bind(notInt32);
+		laterAt(notInt32, () => {
 			if (!isNumber(value)) asm.branchUnlessNumber(boxed, slow);
 			asm.unbox(D3, boxed);
 			asm.toInt32(temp, D3);
@@ -4636,8 +4641,7 @@ function encode<Relocation>(
 		}
 		if (!helps) return;
 		asm.bind(done);
-		later(() => {
-			asm.bind(slow);
+		laterAt(slow, () => {
 			readInto(ARG2, a);
 			if (op === Op.BitNot) {
 				callHelper(HELPERS.unary, (to) => asm.constant32(to, UnaryCode.bitNot));
@@ -4806,8 +4810,7 @@ function encode<Relocation>(
 		const offset = sites.offsets.get(index)!;
 		const state = sites.state.get(index)!;
 		const speculative = current.guesses;
-		later(() => {
-			asm.bind(fallback);
+		laterAt(fallback, () => {
 			storeArguments(start, count);
 			stateAddress(ARG2, state);
 			const argumentsOnStack = Array.from({ length: count }, (_, entry) =>
@@ -4873,8 +4876,7 @@ function encode<Relocation>(
 			if (ir.operands.subarray(start, start + ir.c[index]!).every(isNumber)) return;
 		}
 		asm.bind(done);
-		later(() => {
-			asm.bind(slow);
+		laterAt(slow, () => {
 			callBuiltin(index);
 			if (isInteger(index)) {
 				asm.unbox(D3, RET);
@@ -5042,8 +5044,7 @@ function encode<Relocation>(
 			commitGeneral(index, defGeneral(index));
 		}
 		asm.bind(taken);
-		later(() => {
-			asm.bind(incomplete);
+		laterAt(incomplete, () => {
 			for (const index of read) {
 				const missing = asm.label();
 				asm.constant64(defGeneral(index), Value.undefined);
@@ -5070,8 +5071,7 @@ function encode<Relocation>(
 		// The complement of a count is at most that of a smaller one.
 		asm.branch32Immediate("gt", ARG3, -(Math.max(...read) + 2), incomplete);
 		asm.bind(taken);
-		later(() => {
-			asm.bind(incomplete);
+		laterAt(incomplete, () => {
 			asm.constant64(T0, Value.undefined);
 			asm.branchBit(ARG3, 31, false, asm.near(vector));
 			for (const at of read) {
@@ -5097,8 +5097,7 @@ function encode<Relocation>(
 		const built = asm.label();
 		asm.branchNegative32(ARG3, passed);
 		asm.bind(built);
-		later(() => {
-			asm.bind(passed);
+		laterAt(passed, () => {
 			for (let at = 0; at < REGISTER_ARGUMENTS; at++)
 				asm.storeFrame(ENTRY[at]!, passedSlot + at * 8);
 			asm.frameAddress(ARG2, passedSlot);
@@ -5230,8 +5229,7 @@ function encode<Relocation>(
 			asm.bind(returned);
 		}
 		if (!certain)
-			later(() => {
-				asm.bind(miss);
+			laterAt(miss, () => {
 				if (signature !== undefined) passOrdinary(start + prefix, count);
 				// The comparison went through T0 as well.
 				if (CALLEE === T0) readInto(CALLEE, ir.operands[start]!);
@@ -5593,8 +5591,7 @@ function encode<Relocation>(
 		const resume = asm.label();
 		asm.branchStackBelow(VM_ENTRY_STACK_LIMIT_OFFSET, slow);
 		asm.bind(resume);
-		later(() => {
-			asm.bind(slow);
+		laterAt(slow, () => {
 			callHelper(HELPERS.enter, undefined, { taker: { poll: block } });
 			leaveUnlessEntered();
 			asm.jump(resume);
@@ -5691,8 +5688,7 @@ function encode<Relocation>(
 		});
 		if (known !== undefined) return;
 		duePolls.set(test, due);
-		later(() => {
-			asm.bind(due);
+		laterAt(due, () => {
 			const limit = limitOfCount(test);
 			const from = readInt(count, T0);
 			const immediate = int32Immediate(limit, Op.Lt);
@@ -5904,14 +5900,7 @@ function encode<Relocation>(
 			emitOperations(block);
 		}
 		asm.enterCode?.(false);
-		while (deferred.length > 0) {
-			const pending = deferred;
-			deferred = [];
-			for (const code of pending) {
-				code();
-				requireAnswered();
-			}
-		}
+		emitDeferred();
 	};
 
 	/** The blocks that `version` goes on to from the end of `block`. */
@@ -5975,8 +5964,7 @@ function encode<Relocation>(
 			const reopens = expected?.used === true && region[expected.from!] === 1;
 			if (moves.length === 0 && !reopens) continue;
 			const label = (blockLabels[block] = asm.label());
-			later(() => {
-				asm.bind(label);
+			laterAt(label, () => {
 				parallelMove(moves);
 				if (!reopens) {
 					asm.jump(to);
@@ -6042,8 +6030,7 @@ function encode<Relocation>(
 	/** Where code goes that has to open `object` before it continues at `to`. */
 	const reopened = (object: number, to: number): number => {
 		const from = asm.label();
-		later(() => {
-			asm.bind(from);
+		laterAt(from, () => {
 			reopen(object, to);
 		});
 		return from;
@@ -6171,8 +6158,7 @@ function encode<Relocation>(
 			asm.branchUnlessMatch(LOADED, mask, a, a, elsewhere);
 		}
 		asm.bind(found);
-		later(() => {
-			asm.bind(elsewhere);
+		laterAt(elsewhere, () => {
 			if (typeof b === "number") {
 				if (observed === 0) asm.branch64("ne", a, b, differ);
 				else asm.branchUnlessMatch(LOADED, flagsInHeader(observed), a, b, differ);
@@ -6350,8 +6336,7 @@ function encode<Relocation>(
 			// The hint counts from one.
 			asm.add32Immediate(ROW, ROW, OBJECT_COMPACT_FIELDS_OFFSET / 8 - 1);
 		} else asm.branch64("ne", T0, ROW, differ);
-		later(() => {
-			asm.bind(differ);
+		laterAt(differ, () => {
 			asm.payload(ROW, readBoxed(name, ROW));
 			if (target.wordRegister !== undefined && !WORD_RESERVED.has(ir.op[site]!))
 				throw new Error(`${ir.name}: private shape lookup requires the word scratch`);
@@ -6411,8 +6396,7 @@ function encode<Relocation>(
 		asm.branchUnlessCounted(LOADED, index, writable, ARRAY_HOLEY_FLAG, other);
 		asm.load64(ELEMENTS, CELL, ARRAY_ELEMENTS_OFFSET);
 		asm.bind(present);
-		later(() => {
-			asm.bind(other);
+		laterAt(other, () => {
 			if (writes) asm.branchUnlessCounted(LOADED, index, writable, 0, outside);
 			else asm.branch32("ls", LOADED, index, outside);
 			asm.load64(ELEMENTS, CELL, ARRAY_ELEMENTS_OFFSET);
@@ -6454,8 +6438,7 @@ function encode<Relocation>(
 		asm.load64(ELEMENTS, CELL, ARRAY_ELEMENTS_OFFSET);
 		asm.loadIndexed64(to, ELEMENTS, index);
 		asm.bind(read);
-		later(() => {
-			asm.bind(other);
+		laterAt(other, () => {
 			if (outside !== miss) asm.branch32("ls", LOADED, index, outside);
 			asm.move32(ROW, index);
 			callBody("sparseElement");
@@ -6486,8 +6469,7 @@ function encode<Relocation>(
 		asm.load8(TAG, CELL, HEAP_MARK_OFFSET);
 		asm.branchTest32(TAG, HEAP_OLD, true, old);
 		asm.bind(carded);
-		later(() => {
-			asm.bind(old);
+		laterAt(old, () => {
 			asm.load8(TAG, CELL, HEAP_DIRTY_OFFSET);
 			asm.branch32Immediate("eq", TAG, HEAP_REMEMBERED, carded);
 			const unlisted = asm.label();
@@ -6538,8 +6520,7 @@ function encode<Relocation>(
 		asm.storeFrame(TAG, recordWord(index, 1));
 		asm.storeFrameZero(recordWord(index, 2));
 		asm.bind(done);
-		later(() => {
-			asm.bind(miss);
+		laterAt(miss, () => {
 			if (body.entries.get(iterable) === index) {
 				// The step left the parts in the record.
 				const whole = asm.label();
@@ -6664,8 +6645,7 @@ function encode<Relocation>(
 			resultBoxed(index, LOADED);
 		}
 		asm.bind(done);
-		later(() => {
-			asm.bind(miss);
+		laterAt(miss, () => {
 			callRuntime(index, code, start, count);
 			asm.jump(done);
 		});
@@ -6737,8 +6717,7 @@ function encode<Relocation>(
 				}
 			}
 			asm.bind(done);
-			later(() => {
-				asm.bind(failed);
+			laterAt(failed, () => {
 				asm.constant32(T0, -1);
 				for (let proof = leader; proof < loopChecks.count; proof++)
 					if (isSame(proof)) asm.storeFrame(T0, proofBase + proof * 8);
@@ -6748,7 +6727,7 @@ function encode<Relocation>(
 	};
 	/** Whether an access may do without a look at the length, for a key that isn't negative. */
 	const inBounds = (access: number) => {
-		const proof = loopChecks.proofOf[access]! - 1;
+		const proof = proofOfAccess(loopChecks, access);
 		return proof >= 0 && loopChecks.limit[proof]! >= 0;
 	};
 	/** ELEMENTS = the current base of the view in CELL, about which the loop's proof holds. */
@@ -6775,7 +6754,7 @@ function encode<Relocation>(
 			asm.load8(TAG, CELL, HEAP_TYPE_OFFSET);
 			fixedTypedElement(index, miss);
 		};
-		const proof = loopChecks.proofOf[access]! - 1;
+		const proof = proofOfAccess(loopChecks, access);
 		if (proof < 0) {
 			check(true);
 			return;
@@ -6787,8 +6766,7 @@ function encode<Relocation>(
 		asm.payload(CELL, object);
 		provenElement(access, index, miss);
 		asm.bind(ready);
-		later(() => {
-			asm.bind(unproven);
+		laterAt(unproven, () => {
 			check();
 			asm.jump(ready);
 		});
@@ -6820,7 +6798,7 @@ function encode<Relocation>(
 		kind: number,
 		miss: number,
 	) => {
-		const proof = loopChecks.proofOf[access]! - 1;
+		const proof = proofOfAccess(loopChecks, access);
 		const check = () => {
 			requireCell(CELL, object, heapType.typedArray, miss, ir.a[access]);
 			elementBase(index, miss);
@@ -6838,8 +6816,7 @@ function encode<Relocation>(
 		asm.payload(CELL, object);
 		provenElement(access, index, miss);
 		asm.bind(ready);
-		later(() => {
-			asm.bind(unproven);
+		laterAt(unproven, () => {
 			check();
 			asm.jump(ready);
 		});
@@ -6984,8 +6961,7 @@ function encode<Relocation>(
 			resultBoxed(index, LOADED);
 		} else if (targets.falsy !== targets.next) asm.jump(no);
 		asm.bind(done);
-		later(() => {
-			asm.bind(miss);
+		laterAt(miss, () => {
 			readInto(ARG2, target);
 			stateAddress(ARG3, state);
 			callHelper(HELPERS.instanceOf, (to) => readInto(to, value));
@@ -7067,8 +7043,7 @@ function encode<Relocation>(
 		asm.bind(compare);
 		asm.branch64At("ne", TAG, CELL, OBJECT_PROTOTYPE_OFFSET, WORD, miss);
 		asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
-		later(() => {
-			asm.bind(registered);
+		laterAt(registered, () => {
 			asm.load8(TAG, ROW, at + CACHE_MODE_OFFSET);
 			asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_VALUE, miss);
 			asm.load64(TAG, ROW, at + CACHE_PROTO_OFFSET);
@@ -7085,7 +7060,7 @@ function encode<Relocation>(
 		state: number,
 		miss: number,
 	) => {
-		const proof = loopChecks.proofOf[access]! - 1;
+		const proof = proofOfAccess(loopChecks, access);
 		const check = () => {
 			requireCell(CELL, object, heapType.typedArray, miss, ir.a[access]);
 			asm.load8(TAG, CELL, TYPED_ARRAY_FIXED_BOUNDS_OFFSET);
@@ -7099,8 +7074,7 @@ function encode<Relocation>(
 			asm.branchNegative32(ROW, unproven);
 			asm.payload(CELL, object);
 			asm.bind(ready);
-			later(() => {
-				asm.bind(unproven);
+			laterAt(unproven, () => {
 				check();
 				asm.jump(ready);
 			});
@@ -7249,8 +7223,7 @@ function encode<Relocation>(
 			asm.branchUnlessNumber(RET, other);
 			resultBoxed(index, RET);
 		}
-		later(() => {
-			asm.bind(other);
+		laterAt(other, () => {
 			exitTo(generic, index, RET);
 		});
 	};
@@ -7287,8 +7260,7 @@ function encode<Relocation>(
 		asm.tagInt32(LOADED);
 		commitGeneral(index, LOADED);
 		asm.bind(done);
-		later(() => {
-			asm.bind(large);
+		laterAt(large, () => {
 			// This half of uint32 cannot be represented by an int32 tag.
 			asm.uint32ToDouble(D0, LOADED);
 			asm.doubleToBits(LOADED, D0);
@@ -7375,8 +7347,7 @@ function encode<Relocation>(
 		const miss = asm.label();
 		const done = asm.label();
 		const at = elementIndex(key, miss, length < 0);
-		const leave = () => {
-			asm.bind(miss);
+		laterAt(miss, () => {
 			if (kind === STRING_VIEW) {
 				if (at.boxed) {
 					callStringMethod(CHAR_CODE_AT, start, 2);
@@ -7402,7 +7373,7 @@ function encode<Relocation>(
 			}
 			checkException();
 			exitTo(generic, index, RET);
-		};
+		});
 		if (kind === ARRAY_VIEW) {
 			const sparse = present >= 0 && !holeFeedsNullish(index) ? asm.label() : -1;
 			if (sparse >= 0) asm.branch32("hs", at.reg, lengthWord(present, LOADED), sparse);
@@ -7416,18 +7387,15 @@ function encode<Relocation>(
 				asm.bind(done);
 				if (guess === undefined) commitGeneral(index, to);
 				else loadedForGuess = guess;
-				later(() => {
-					if (sparse >= 0) {
-						asm.bind(sparse);
+				if (sparse >= 0)
+					laterAt(sparse, () => {
 						if (length >= 0) asm.branch32("hs", at.reg, lengthWord(length, LOADED), miss);
 						asm.loadIndexed64(to, readBoxed(base, ELEMENTS), at.reg);
 						asm.branch64Constant("ne", to, Value.hole, TAG, done);
 						// The guard found the prototypes that answer for a missing element.
 						asm.constant64(to, Value.undefined);
 						asm.jump(done);
-					}
-					leave();
-				});
+					});
 				return;
 			}
 			const barrier = asm.label();
@@ -7439,16 +7407,14 @@ function encode<Relocation>(
 			}
 			asm.storeIndexed64(stored, readBoxed(base, ELEMENTS), at.reg);
 			asm.bind(done);
-			later(() => {
+			laterAt(barrier, () => {
 				// The store that the collector has to hear of is one over an element that is
 				// there and can be written, which runs no code and leaves the elements in place.
-				asm.bind(barrier);
 				boxedKey(at);
 				readInto(ARG3, value);
 				callHelper(HELPERS.setElement, (to) => readInto(to, view));
 				checkException();
 				asm.jump(done);
-				leave();
 			});
 			return;
 		}
@@ -7473,7 +7439,6 @@ function encode<Relocation>(
 				from,
 			);
 		asm.bind(done);
-		later(leave);
 	};
 	/**
 	 * RET = what the method of strings at `builtin` in `BUILTINS` gives, for a string and its
@@ -7550,8 +7515,7 @@ function encode<Relocation>(
 		const [base, length] = ir.operands.subarray(start + count);
 		const access = dataViewAccess(ir, index, current.types);
 		const miss = asm.label();
-		later(() => {
-			asm.bind(miss);
+		laterAt(miss, () => {
 			callKnownMethod(viewReads.get(ir.a[index]!)!, start, count);
 			checkException();
 			exitTo(generic, index, RET);
@@ -7634,8 +7598,7 @@ function encode<Relocation>(
 			asm.branch64Constant("ne", readBoxed(order, T1), Value.true, TAG, isBig);
 			little();
 			asm.bind(done);
-			later(() => {
-				asm.bind(isBig);
+			laterAt(isBig, () => {
 				big();
 				asm.jump(done);
 			});
@@ -7860,8 +7823,7 @@ function encode<Relocation>(
 		}
 		commitGeneral(index, LOADED);
 		asm.bind(done);
-		later(() => {
-			asm.bind(miss);
+		laterAt(miss, () => {
 			readInto(ARG2, key);
 			if (built) {
 				asm.frameAddress(ARG3, argsSlot);
@@ -7931,8 +7893,7 @@ function encode<Relocation>(
 		denseElement(key.reg, miss);
 		commitGeneral(index, LOADED);
 		asm.bind(done);
-		later(() => {
-			asm.bind(miss);
+		laterAt(miss, () => {
 			boxedKey(key);
 			asm.constant32(ARG3, c);
 			callHelper(HELPERS.presentElement, (to) => readInto(to, a));
@@ -7992,10 +7953,7 @@ function encode<Relocation>(
 			expectedTypedElement(index, object, key.reg, expected, miss);
 			storeElementOf(expected, c, key.reg, miss, ELEMENTS);
 			asm.bind(done);
-			later(() => {
-				asm.bind(miss);
-				store();
-			});
+			laterAt(miss, store);
 			return;
 		}
 		const typed = found !== undefined || mayBeTypedArray(a, b) ? asm.label() : miss;
@@ -8047,13 +8005,13 @@ function encode<Relocation>(
 				storeInArray();
 				asm.jump(done);
 			}
-			asm.bind(outside);
+		});
+		laterAt(outside, () => {
 			asm.branch32("ne", LOADED, key.reg, miss);
 			addHole(key.reg, miss);
 			asm.jump(writable);
-			asm.bind(miss);
-			store();
 		});
+		laterAt(miss, store);
 	};
 	/** RET = `object[key]` from the runtime, for the access at `index`. Nothing is pending then. */
 	const getElement = (
@@ -8150,7 +8108,8 @@ function encode<Relocation>(
 			readElement(key.reg, miss, to);
 			commitGeneral(index, to);
 			asm.jump(boxed);
-			asm.bind(miss);
+		});
+		laterAt(miss, () => {
 			getElement(index, a, object, key);
 			if (leavesAfter(a)) {
 				exitTo(generic, index, RET);
@@ -8216,8 +8175,7 @@ function encode<Relocation>(
 			expectedTypedElement(index, object, key.reg, expected, miss);
 			loadElementOf(index, expected, key.reg, ELEMENTS);
 			asm.bind(done);
-			later(() => {
-				asm.bind(miss);
+			laterAt(miss, () => {
 				getElement(index, a, object, key);
 				if (leavesAfter(a)) {
 					exitTo(generic, index, RET);
@@ -8254,12 +8212,9 @@ function encode<Relocation>(
 		readElement(key.reg, miss, to);
 		commitGeneral(index, to);
 		asm.bind(done);
-		later(() => {
-			if (typed !== miss) {
-				asm.bind(typed);
-				loadTypedElement(index, object, key.reg, miss, done, landing);
-			}
-			asm.bind(miss);
+		if (typed !== miss)
+			laterAt(typed, () => loadTypedElement(index, object, key.reg, miss, done, landing));
+		laterAt(miss, () => {
 			getElement(index, a, object, key);
 			if (leavesAfter(a)) {
 				exitTo(generic, index, RET);
@@ -8313,9 +8268,8 @@ function encode<Relocation>(
 		asm.branchTest32(ROW, STRING_INDIRECT_STORAGE, true, indirect);
 		loadFlat(key);
 		asm.bind(loaded);
-		later(() => {
+		laterAt(indirect, () => {
 			const rope = asm.label();
-			asm.bind(indirect);
 			asm.branchTest32(ROW, STRING_ROPE_STORAGE, true, rope);
 			asm.load32(LOADED, ARG3, STRING_SLICE_START_OFFSET);
 			asm.add32(ARG2, key, LOADED);
@@ -8339,8 +8293,7 @@ function encode<Relocation>(
 		asm.boxInt32(RET, RET);
 		resultBoxed(index, RET);
 		asm.bind(done);
-		later(() => {
-			asm.bind(slow);
+		laterAt(slow, () => {
 			other();
 			asm.jump(done);
 		});
@@ -8376,8 +8329,7 @@ function encode<Relocation>(
 	const throwEmptyCell = (index: number, module: number, cell: number, empty: number) => {
 		if (handler !== exceptionExit && ir.op[index + 1] !== Op.Check)
 			throw new Error(`${ir.name}: v${index} may throw inside its block`);
-		later(() => {
-			asm.bind(empty);
+		laterAt(empty, () => {
 			siteAddress(ARG2, sites.offsets.get(index)!);
 			asm.constant32(ARG3, cellSlot(cell));
 			callHelper(HELPERS.moduleRead, (to) =>
@@ -8508,8 +8460,7 @@ function encode<Relocation>(
 		asm.storePair64(readBoxed(captures, T1), LOADED, CELL, FUNCTION_ENVIRONMENT_OFFSET);
 		finishCell(CALLABLE_CLASS);
 		asm.bind(done);
-		later(() => {
-			asm.bind(miss);
+		laterAt(miss, () => {
 			call();
 			asm.jump(done);
 		});
@@ -8551,8 +8502,7 @@ function encode<Relocation>(
 			asm.store64(T0, CELL, OBJECT_COMPACT_FIELDS_OFFSET + slot * 8);
 		finishCell(OBJECT_CLASS);
 		asm.bind(done);
-		later(() => {
-			asm.bind(miss);
+		laterAt(miss, () => {
 			call();
 			asm.jump(done);
 		});
@@ -8604,8 +8554,7 @@ function encode<Relocation>(
 			asm.storeZero64(CELL, ARRAY_INLINE_ELEMENTS_OFFSET + entry * 8);
 		finishCell(ARRAY_CLASS);
 		asm.bind(done);
-		later(() => {
-			asm.bind(miss);
+		laterAt(miss, () => {
 			call();
 			asm.jump(done);
 		});
@@ -8673,8 +8622,7 @@ function encode<Relocation>(
 		asm.storeRelease64(WORD, CELL, 0);
 		resultBoxed(index, CELL);
 		asm.bind(done);
-		later(() => {
-			asm.bind(miss);
+		laterAt(miss, () => {
 			call();
 			asm.jump(done);
 		});
@@ -8717,8 +8665,7 @@ function encode<Relocation>(
 			asm.store64(readBoxed(value, T0), CELL, OBJECT_COMPACT_FIELDS_OFFSET + entry * 8);
 		asm.jump(made);
 		asm.bind(separate);
-		later(() => {
-			asm.bind(other);
+		laterAt(other, () => {
 			stateAddress(ARG2, layout);
 			asm.load32(TAG, ARG2, LAYOUT_ATTEMPTS_OFFSET);
 			asm.branch32Immediate("eq", TAG, LAYOUT_ATTEMPTS, separate);
@@ -8955,7 +8902,6 @@ function encode<Relocation>(
 					asm.bind(done);
 				}
 				const call = () => {
-					asm.bind(miss);
 					if (body.entries.get(a) === index) {
 						const whole = asm.label();
 						asm.branch64Constant("ne", readBoxed(a, T0), ENTRY_APART, TAG, whole);
@@ -8975,7 +8921,7 @@ function encode<Relocation>(
 					checkException();
 				};
 				if (inline) {
-					later(() => {
+					laterAt(miss, () => {
 						call();
 						asm.jump(done);
 					});
@@ -9031,8 +8977,7 @@ function encode<Relocation>(
 				commitGeneral(index, to);
 				asm.bind(done);
 				shared.string.sites++;
-				later(() => {
-					asm.bind(slow);
+				laterAt(slow, () => {
 					if (isShared(shared.string)) {
 						callShared(shared.string, (to) =>
 							asm.constant32(to, (offset - sites.strings.offset) / NAME_SIZE),
@@ -9116,8 +9061,7 @@ function encode<Relocation>(
 					asm.branch64("ne", actual, TAG, materialized);
 					commitGeneral(index, TAG);
 					asm.bind(done);
-					later(() => {
-						asm.bind(materialized);
+					laterAt(materialized, () => {
 						callRuntime(index, a, b, c);
 						asm.jump(done);
 					});
@@ -9137,8 +9081,7 @@ function encode<Relocation>(
 					asm.constant64(to, Value.true);
 					commitGeneral(index, to);
 					asm.bind(done);
-					later(() => {
-						asm.bind(missing);
+					laterAt(missing, () => {
 						callRuntime(index, a, b, c);
 						asm.jump(done);
 					});
@@ -9173,8 +9116,7 @@ function encode<Relocation>(
 							resultBoxed(index, LOADED);
 						}
 						asm.bind(done);
-						later(() => {
-							asm.bind(miss);
+						laterAt(miss, () => {
 							callRuntime(index, a, b, c);
 							asm.jump(done);
 						});
@@ -9189,8 +9131,7 @@ function encode<Relocation>(
 					asm.sub64(T1, from, TAG);
 					asm.branch64Immediate("ls", T1, 1, nullish);
 					asm.bind(done);
-					later(() => {
-						asm.bind(nullish);
+					laterAt(nullish, () => {
 						callRuntime(index, a, b, c);
 						asm.jump(done);
 					});
@@ -9204,8 +9145,7 @@ function encode<Relocation>(
 					requireObject(from, other, value);
 					resultBoxed(index, from);
 					asm.bind(done);
-					later(() => {
-						asm.bind(other);
+					laterAt(other, () => {
 						callRuntime(index, a, b, c);
 						asm.jump(done);
 					});
@@ -9242,8 +9182,7 @@ function encode<Relocation>(
 						resultBoxed(index, LOADED);
 					}
 					asm.bind(done);
-					later(() => {
-						asm.bind(miss);
+					laterAt(miss, () => {
 						callRuntime(index, a, b, c);
 						asm.jump(done);
 					});
@@ -9344,8 +9283,7 @@ function encode<Relocation>(
 				if (tdz) {
 					shared.uninitialized.sites++;
 					// An empty slot always throws, so this never comes back.
-					later(() => {
-						asm.bind(miss);
+					laterAt(miss, () => {
 						const firstArg: FirstArgument = (to) => readInto(to, ir.operands[b + c - 1]!);
 						if (isShared(shared.uninitialized))
 							callShared(shared.uninitialized, firstArg);
@@ -9385,8 +9323,7 @@ function encode<Relocation>(
 					asm.constant64(LOADED, Value.undefined);
 					commitGeneral(index, LOADED);
 					asm.bind(done);
-					later(() => {
-						asm.bind(materialize);
+					laterAt(materialize, () => {
 						allocate();
 						asm.jump(done);
 					});
@@ -9418,8 +9355,7 @@ function encode<Relocation>(
 				asm.branch64Immediate("eq", LOADED, 0, miss);
 				resultBoxed(index, LOADED);
 				asm.bind(done);
-				later(() => {
-					asm.bind(miss);
+				laterAt(miss, () => {
 					stateAddress(ARG2, state);
 					callHelper(HELPERS.global, (to) => siteAddress(to, sites.offsets.get(index)!));
 					helperResult();
@@ -9509,7 +9445,8 @@ function encode<Relocation>(
 			rememberStore(object, value, stored, a, barrier, old, done);
 			if (leaves.used) reopen(a, done);
 			else asm.jump(done);
-			asm.bind(miss);
+		});
+		laterAt(miss, () => {
 			asm.move64(ARG4, value);
 			siteAddress(ARG2, siteOffset);
 			stateAddress(ARG3, stateOffset);
@@ -9568,8 +9505,7 @@ function encode<Relocation>(
 					commitGeneral(index, WORD);
 					// The `ViewLength` right behind it.
 					integerResult(index + 1, TypedArrayKind.int32);
-					later(() => {
-						asm.bind(other);
+					laterAt(other, () => {
 						asm.zero(LOADED);
 						// Nothing reads there, but an exit moves the address like any value.
 						asm.zero(WORD);
@@ -9606,8 +9542,7 @@ function encode<Relocation>(
 					loadUnits();
 					asm.bind(known);
 					commitGeneral(index, WORD);
-					later(() => {
-						asm.bind(slice);
+					laterAt(slice, () => {
 						asm.load32(T1, CELL, STRING_SLICE_START_OFFSET);
 						asm.load64(CELL, CELL, STRING_PARENT_OFFSET);
 						loadStorage();
@@ -9657,8 +9592,7 @@ function encode<Relocation>(
 				asm.branch32("ne", TAG, T2, none);
 				asm.bind(known);
 				resultBoxed(index, LOADED);
-				later(() => {
-					asm.bind(none);
+				laterAt(none, () => {
 					asm.constant64(LOADED, Value.undefined);
 					asm.jump(known);
 				});
@@ -9683,8 +9617,7 @@ function encode<Relocation>(
 					asm.branch64("ne", WORD, shape, other);
 					asm.bind(known);
 					integerResult(index, TypedArrayKind.int32);
-					later(() => {
-						asm.bind(other);
+					laterAt(other, () => {
 						asm.move64(T0, shape);
 						asm.zero(LOADED);
 						// A site that found nothing yet has no shape either, and would match.
@@ -9698,8 +9631,13 @@ function encode<Relocation>(
 				}
 				const at = siteBase(sites.state.get(index)!, others);
 				asm.load8(TAG, ROW, at + others);
-				asm.loadPair64(WORD, LOADED, ROW, at + SITE_OWN_SHAPE_OFFSET);
-				asm.branch64("ne", WORD, shape, asm.near(none));
+				// The site that told the shape has the slot for that one.
+				if (ir.a[a] === 0 && sites.state.get(a) === sites.state.get(index))
+					asm.load64(LOADED, ROW, at + SITE_OWN_SHAPE_OFFSET + 8);
+				else {
+					asm.loadPair64(WORD, LOADED, ROW, at + SITE_OWN_SHAPE_OFFSET);
+					asm.branch64("ne", WORD, shape, asm.near(none));
+				}
 				asm.branchZero32(TAG, true, asm.near(known));
 				asm.bind(none);
 				asm.zero(LOADED);
@@ -9727,9 +9665,8 @@ function encode<Relocation>(
 					asm.branchUnlessMatch(LOADED, unlike, T0, shape, miss);
 				}
 				commitGeneral(index, CELL);
-				later(() => {
-					if (slots !== undefined) {
-						asm.bind(other);
+				if (slots !== undefined)
+					laterAt(other, () => {
 						// It is a flag then that differs.
 						if (observed !== 0) asm.branch64("eq", T0, readBoxed(b, WORD), miss);
 						for (const slot of slots) {
@@ -9743,8 +9680,8 @@ function encode<Relocation>(
 						commitGeneral(b, T0);
 						asm.load64(LOADED, CELL, 0);
 						asm.jump(again);
-					}
-					asm.bind(miss);
+					});
+				laterAt(miss, () => {
 					// An exit moves the result like any value, so it has to be a word of this code,
 					// though the version without guesses never reads it.
 					asm.zero(CELL);
@@ -9811,8 +9748,7 @@ function encode<Relocation>(
 						TAG,
 						miss,
 					);
-					later(() => {
-						asm.bind(miss);
+					laterAt(miss, () => {
 						siteAddress(ARG2, sites.offsets.get(method!)!);
 						stateAddress(ARG3, sites.state.get(method!)!);
 						callHelper(HELPERS.getNamed, (to) => readInto(to, a));
@@ -9881,8 +9817,7 @@ function encode<Relocation>(
 				if (stringMethod && mayBeString(a)) {
 					const text = asm.label();
 					asm.branchClass(object, STRING_CLASS, true, text);
-					later(() => {
-						asm.bind(text);
+					laterAt(text, () => {
 						asm.constant64(LOADED, Value.empty);
 						resultBoxed(index, LOADED);
 						if (leaves.used) openNothing();
@@ -9907,8 +9842,7 @@ function encode<Relocation>(
 					emitCachedViewLength(index, object, stateOffset, miss);
 					integerResult(index, TypedArrayKind.int32);
 					asm.bind(done);
-					later(() => {
-						asm.bind(miss);
+					laterAt(miss, () => {
 						siteAddress(ARG2, siteOffset);
 						stateAddress(ARG3, stateOffset);
 						callHelper(HELPERS.getNamed, (to) => readInto(to, a));
@@ -9981,17 +9915,17 @@ function encode<Relocation>(
 						}
 						arrayReceiver(a, object, view);
 						asm.load32(LOADED, CELL, ARRAY_LENGTH_OFFSET);
+						// Only an Array can have a length that is no int32.
+						asm.branchBit(LOADED, 31, true, miss);
 						asm.bind(measured);
 					}
-					asm.branchBit(LOADED, 31, true, miss);
 					const compared = comparisonOfLength(index);
 					if (compared !== undefined) {
 						const { test } = compared;
 						const targets = branchTargets(test + 1);
 						fused = true;
 						branchOnLength(compared, targets);
-						later(() => {
-							asm.bind(done);
+						laterAt(done, () => {
 							site = test;
 							emitComparison(test, { ...targets, next: undefined });
 						});
@@ -10000,8 +9934,7 @@ function encode<Relocation>(
 						resultBoxed(index, LOADED);
 					}
 					if (view !== miss)
-						later(() => {
-							asm.bind(view);
+						laterAt(view, () => {
 							emitCachedViewLength(index, object, stateOffset, miss);
 							asm.tagInt32(LOADED);
 							resultBoxed(index, LOADED);
@@ -10013,8 +9946,7 @@ function encode<Relocation>(
 					requirePrototype("dataViewPrototype", other);
 					asm.constant64(LOADED, Value.empty);
 					resultBoxed(index, LOADED);
-					later(() => {
-						asm.bind(other);
+					laterAt(other, () => {
 						const own = asm.label();
 						openObject(object, miss, a);
 						inheritedValue(stateOffset, own);
@@ -10032,14 +9964,13 @@ function encode<Relocation>(
 					openUnless(held, object, miss, a);
 					inheritedValue(stateOffset, receiver === undefined ? own : other, receiver);
 					resultBoxed(index, LOADED);
-					later(() => {
-						if (receiver !== undefined) {
-							asm.bind(other);
+					if (receiver !== undefined)
+						laterAt(other, () => {
 							inheritedValue(stateOffset, own);
 							resultBoxed(index, LOADED);
 							asm.jump(done);
-						}
-						asm.bind(own);
+						});
+					laterAt(own, () => {
 						loadOwnField(miss);
 						asm.jump(done);
 					});
@@ -10054,8 +9985,7 @@ function encode<Relocation>(
 					opened = leaves;
 				}
 				shared.named.sites++;
-				later(() => {
-					asm.bind(miss);
+				laterAt(miss, () => {
 					if (specialized) {
 						const fallback = asm.label();
 						openObject(object, fallback, a);
@@ -10109,8 +10039,7 @@ function encode<Relocation>(
 				asm.boxInt32(to, RET);
 				asm.bind(done);
 				commitGeneral(index, to);
-				later(() => {
-					asm.bind(minusOne);
+				laterAt(minusOne, () => {
 					asm.constant64(to, Value.int32Tag | 0xffff_ffffn);
 					asm.jump(done);
 				});
@@ -10135,8 +10064,7 @@ function encode<Relocation>(
 				}
 				resultBoxed(index, LOADED);
 				asm.bind(done);
-				later(() => {
-					asm.bind(read);
+				laterAt(read, () => {
 					emitElementRead(index, a, b);
 					asm.jump(done);
 				});
@@ -10156,8 +10084,7 @@ function encode<Relocation>(
 				else if (to !== key.reg) asm.move64(to, key.reg);
 				commitGeneral(index, to);
 				asm.bind(done);
-				later(() => {
-					asm.bind(miss);
+				laterAt(miss, () => {
 					boxedKey(key);
 					callHelper(HELPERS.propertyKey, (to) => readInto(to, a));
 					helperResult();
@@ -10216,8 +10143,7 @@ function encode<Relocation>(
 						}
 						const text = asm.label();
 						asm.branchClass(readBoxed(receiver, T1), STRING_CLASS, true, text);
-						later(() => {
-							asm.bind(text);
+						laterAt(text, () => {
 							callString();
 							asm.jump(called);
 						});
@@ -10229,8 +10155,7 @@ function encode<Relocation>(
 						asm.branch64("ne", callee, TAG, other);
 						asm.branchClass(readBoxed(receiver, T1), CALLABLE_CLASS, false, other);
 						emitDispatchedCall(index, receiver, ir.operands[b + 1], b + 2, count - 2);
-						later(() => {
-							asm.bind(other);
+						laterAt(other, () => {
 							emitDispatchedCall(index, a, receiver, b + 1, count - 1);
 							asm.jump(called);
 						});
@@ -10241,8 +10166,7 @@ function encode<Relocation>(
 					if (code !== undefined) {
 						const known = asm.label();
 						asm.branch64Constant("eq", readBoxed(a, T1), Value.empty, TAG, known);
-						later(() => {
-							asm.bind(known);
+						laterAt(known, () => {
 							callKnownMethod(code, b, count);
 							guessedResult(index);
 							asm.jump(called);
@@ -10272,8 +10196,7 @@ function encode<Relocation>(
 							miss,
 						);
 					asm.bind(done);
-					later(() => {
-						asm.bind(miss);
+					laterAt(miss, () => {
 						emitCall();
 						asm.jump(done);
 					});
@@ -10422,8 +10345,7 @@ function encode<Relocation>(
 					asm.load32(T0, CELL, snapshotReferences);
 					asm.branchZero32(T0, false, retire);
 					asm.bind(resumed);
-					later(() => {
-						asm.bind(retire);
+					laterAt(retire, () => {
 						const marking = asm.label();
 						requireNoMarking(asm.near(marking));
 						// These slots are loaded by the dispatch before another safepoint.
@@ -10480,8 +10402,7 @@ function encode<Relocation>(
 				asm.branch32Immediate("eq", T0, 1, thrown);
 				asm.loadFrame(T0, invocationSlot);
 				resultBoxed(index, T0);
-				later(() => {
-					asm.bind(thrown);
+				laterAt(thrown, () => {
 					callHelper(HELPERS.throw, (to) => asm.loadFrame(to, invocationSlot));
 					leaveWithException(handler);
 				});

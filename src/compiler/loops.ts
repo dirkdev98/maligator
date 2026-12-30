@@ -30,7 +30,7 @@ import { readsViewLength } from "./views.ts";
 export interface LoopChecks {
 	/** How many proofs there are. The columns below may be longer. */
 	readonly count: number;
-	/** Per operation: one more than the proof its access may use, or 0. */
+	/** Per operation: one more than the proof its access may use, or 0. Empty without any proof. */
 	readonly proofOf: Int32Array;
 	/** Per proof: the block that heads its loop. */
 	readonly header: Int32Array;
@@ -41,6 +41,22 @@ export interface LoopChecks {
 	readonly extra: Int32Array;
 	/** How many loops the search climbed, also in vain. */
 	readonly steps: number;
+}
+
+const NONE = new Int32Array();
+const NO_CHECKS: LoopChecks = {
+	count: 0,
+	proofOf: NONE,
+	header: NONE,
+	receiver: NONE,
+	limit: NONE,
+	extra: NONE,
+	steps: 0,
+};
+
+/** The proof that the access may use, or -1. */
+export function proofOfAccess({ count, proofOf }: LoopChecks, access: number): number {
+	return count === 0 ? -1 : proofOf[access]! - 1;
 }
 
 /** Guards a family may have; accesses beyond them keep their checks. */
@@ -274,14 +290,6 @@ export function analyzeLoopChecks(
 ): LoopChecks {
 	const { ir } = analysis;
 	const { op, a, b, length } = ir;
-	const proofOf = alloc.int32(length);
-	const header = alloc.int32(MAX_PROOFS);
-	const receiver = alloc.int32(MAX_PROOFS);
-	const limit = alloc.int32(MAX_PROOFS);
-	const extra = alloc.int32(MAX_PROOFS);
-	let count = 0;
-	let steps = 0;
-	const checks = () => ({ count, proofOf, header, receiver, limit, extra, steps });
 	const isAccess = (index: number) =>
 		isElementAccess(op[index]!) || readsViewLength(ir, index);
 	// Most families have no loop or no access, and ask nothing further.
@@ -291,11 +299,18 @@ export function analyzeLoopChecks(
 			lacksFamilyFlag(ir, FamilyFlag.elementWrites) &&
 			lacksFamilyFlag(ir, FamilyFlag.namedReads))
 	)
-		return checks();
+		return NO_CHECKS;
 	let first = 0;
 	while (first < length && !isAccess(first)) first++;
 	const loops = first < length ? analysis.loops : undefined;
-	if (loops === undefined) return checks();
+	if (loops === undefined) return NO_CHECKS;
+	const proofOf = alloc.int32(length);
+	const header = alloc.int32(MAX_PROOFS);
+	const receiver = alloc.int32(MAX_PROOFS);
+	const limit = alloc.int32(MAX_PROOFS);
+	const extra = alloc.int32(MAX_PROOFS);
+	let count = 0;
+	let steps = 0;
 	const { innermost, parent, start, end } = loops;
 	const { blockOf, dominators } = analysis;
 	const { predecessorStart, predecessors } = analysis.predecessors;
@@ -466,5 +481,5 @@ export function analyzeLoopChecks(
 		}
 		if (proofOf[index] === 0) proofOf[index] = proofFor(outer, object, -1, 0);
 	}
-	return checks();
+	return { count, proofOf, header, receiver, limit, extra, steps };
 }

@@ -1117,6 +1117,10 @@ function trailingZeros64(low: number, high: number): number {
 /** A64 words are little-endian; a host of the same order copies its words as they are. */
 const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
+/** Where a label is that has no place yet, without and with a branch that goes there. */
+const UNUSED = -1;
+const USED = -2;
+
 /** The largest array of words that is kept for the next function. */
 const MAX_IDLE_WORDS = 1 << 16;
 
@@ -1156,17 +1160,23 @@ export class Assembler {
 	}
 
 	label(): number {
-		this.#labels.push(-1);
+		this.#labels.push(UNUSED);
 		return this.#labels.length - 1;
 	}
 
+	/** Whether a branch so far goes to the label. */
+	isUsed(label: number): boolean {
+		return this.#labels[label] !== UNUSED;
+	}
+
 	bind(label: number): void {
-		if (this.#labels[label] !== -1) fail(`label ${label} bound twice`);
+		if (this.#labels[label]! >= 0) fail(`label ${label} bound twice`);
 		this.#labels[label] = this.#size;
 	}
 
 	#branch(word: number, label: number, width: 14 | 19 | 26): void {
 		this.#fixups.push(this.#size, label, width);
+		if (this.#labels[label]! < 0) this.#labels[label] = USED;
 		this.emit(word);
 	}
 
