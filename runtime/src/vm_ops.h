@@ -1632,8 +1632,10 @@ static inline bool mal_vm_object_try_store(MalObject *object, MalValue key, MalV
                                            MalInlineCache *ic) {
     if (ic->mode == MAL_IC_MODE_SHAPE && object->shape == ic->shape && key == ic->key) {
         mal_perf_ic_store_mono_hit();
+        // Noting the mutation can clear the row, here and below.
+        u8 slot = ic->slot;
         mal_object_note_prototype_mutation(object);
-        mal_object_field_store_shaped(object, ic->slot, value);
+        mal_object_field_store_shaped(object, slot, value);
         return true;
     }
     if (ic->mode == MAL_IC_MODE_SHAPE && ic->poly_count > 0 && key == ic->key) {
@@ -1652,11 +1654,12 @@ static inline bool mal_vm_object_try_store(MalObject *object, MalValue key, MalV
     if (ic->mode == MAL_IC_MODE_TRANSITION && object->shape == ic->shape &&
         key == ic->key && mal_ic_transition_serves(ic, mal_object_prototype(object)) &&
         mal_object_strings_shaped(object) && object->extensible) {
+        MalShape *child = (MalShape *) ic->poly_shape[0];
         if (object->watched_method_proto) {
             mal_invalidate_watched_key(object, mal_key_from_value(key));
         }
         mal_object_note_prototype_mutation(object);
-        mal_object_append_shaped_field(object, (MalShape *) ic->poly_shape[0], value);
+        mal_object_append_shaped_field(object, child, value);
         MAL_PERF_COUNT(ic_store_transition_hits);
         return true;
     }

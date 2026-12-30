@@ -784,6 +784,17 @@ show(assign(n), n)`,
 		);
 	});
 
+	test("a new field of an object that the ones before it inherit from", async () => {
+		await everywhere(`${show}
+const store = (object, value) => { object.x = value }
+for (const make of [() => ({}), () => [1], () => new Map(), () => Object.create({ own: 1 })]) {
+  const objects = [make(), make(), make(), make()]
+  Object.setPrototypeOf(objects[0], objects[2])
+  objects.forEach(store)
+  show(...objects.map((object) => [Object.hasOwn(object, "x"), object.x].join()))
+}`);
+	});
+
 	test("stores and deletes in the mode of the function they come from", async () => {
 		await everywhere(
 			{
