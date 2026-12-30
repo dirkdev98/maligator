@@ -30,6 +30,7 @@ const MAX_ROOM = 8;
 const EMPTY_ROOM = 5;
 const INSTANCE_OF = runtime("instanceOf");
 const NEW_RECEIVER = runtime("newReceiver");
+const SLOPPY_THIS = runtime("sloppyThis");
 /** What gives the code of a constructor the instance that it makes, besides `this`. */
 const INSTANCES: ReadonlySet<number> = new Set([
 	runtime("superConstruct"),
@@ -48,6 +49,14 @@ const DEFINE_PRIVATE = runtime("definePrivate");
 
 const NO_ROOMS: ReadonlyMap<number, number> = new Map();
 
+/** Whether an access of a constructor's own code is on the instance that it makes. */
+export function isOnInstance(ir: FamilyIr, operand: number): boolean {
+	const { op, a, b, operands } = ir;
+	let value = receiverOf(ir, operand);
+	if (op[value] === Op.Runtime && a[value] === SLOPPY_THIS) value = operands[b[value]!]!;
+	return op[value] === Op.This || (op[value] === Op.Runtime && INSTANCES.has(a[value]!));
+}
+
 /**
  * How many fields the code of a constructor gives its instances, by names of its own. One
  * that only some of them get counts too, and so does a name that a call gets right after the
@@ -55,28 +64,22 @@ const NO_ROOMS: ReadonlyMap<number, number> = new Map();
  */
 export function namedFieldsOf(ir: FamilyIr): number {
 	const { op, a, b, c, operands, names } = ir;
-	const isInstance = (operand: number) => {
-		const value = receiverOf(ir, operand);
-		return (
-			op[value] === Op.This || (op[value] === Op.Runtime && INSTANCES.has(a[value]!))
-		);
-	};
 	const fields = new Set<string | number>();
 	for (let index = 0; index < ir.length; index++) {
 		const code = op[index]!;
 		const argument = FIRST_ARGUMENT.get(code);
 		if (code === Op.SetNamed || code === Op.SetNamedSloppy) {
-			if (isInstance(a[index]!)) fields.add(names[b[index]!]!);
+			if (isOnInstance(ir, a[index]!)) fields.add(names[b[index]!]!);
 		} else if (code === Op.Runtime) {
 			if (a[index] !== DEFINE_FIELD && a[index] !== DEFINE_PRIVATE) continue;
 			const [object, key] = [operands[b[index]!]!, operands[b[index]! + 1]!];
-			if (!isInstance(object)) continue;
+			if (!isOnInstance(ir, object)) continue;
 			fields.add(op[key] === Op.String ? names[a[key]!]! : index);
 		} else if (argument !== undefined) {
 			const end = b[index]! + c[index]!;
 			for (let at = b[index]! + argument + 1; at < end; at++) {
 				const name = operands[at]!;
-				if (op[name] === Op.String && isInstance(operands[at - 1]!))
+				if (op[name] === Op.String && isOnInstance(ir, operands[at - 1]!))
 					fields.add(names[a[name]!]!);
 			}
 		}

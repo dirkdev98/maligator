@@ -784,6 +784,52 @@ show(assign(n), n)`,
 		);
 	});
 
+	test("constructors, on whatever they are called to fill in", async () => {
+		await everywhere(
+			{
+				"package.json": "{}",
+				"main.js": `${show}
+function Point(x, y) { this.x = x; this.y = y; if (x === 3) return { other: x }; if (x === 4) return x }
+Point.prototype.sum = function () { return this.x + this.y }
+class Base { constructor(a) { this.a = a; this.name = new.target.name } }
+class Derived extends Base { constructor(a, b) { super(a); this.b = b; this.a += 1; this.late = () => this.b } }
+class Early extends Base {
+  constructor(a) {
+    const read = () => this
+    const before = attempt(() => read().a)
+    super(a)
+    this.before = before
+    this.after = read() === this
+  }
+}
+class Swapped extends Point { constructor(x) { super(x, 1); this.own = x } }
+class Never extends Base { constructor(a) { if (a) this.a = a } }
+class Twice extends Base { constructor(a) { super(a); super(a + 1); this.b = 2 } }
+class List extends Array { constructor(a) { super(); this.first = a; this.push(a) } }
+Object.defineProperty(Point.prototype, "locked", { value: 1 })
+function Locked() { this.locked = 2; this.free = 3 }
+Locked.prototype = Point.prototype
+for (let i = 0; i < 6; i++) {
+  const point = new Point(i, n)
+  show(JSON.stringify(point), point instanceof Point, attempt(() => point.sum()))
+  const derived = new Derived(i, n)
+  show(JSON.stringify([derived, derived.late(), new Early(i), new Swapped(i), new Locked()]), JSON.stringify(new List(i)), new List(i).first)
+}
+show(attempt(() => new Never(1)), attempt(() => new Never(0)), attempt(() => new Twice(1)))
+const plain = {}
+Point.call(plain, 1, 2)
+Point.call(7, 1, 2)
+Point(5, 6)
+show(JSON.stringify(plain), globalThis.x, globalThis.y, attempt(() => Point.call(Object.freeze({}), 1, 2)))
+show(JSON.stringify(Reflect.construct(Point, [1, 2], Array)), Reflect.construct(Point, [1, 2], Array) instanceof Array)
+Object.defineProperty(Base.prototype, "b", { set(value) { show("set", value) }, get() { return "got" }, configurable: true })
+const inherited = new Derived(1, 2)
+show(JSON.stringify(inherited), inherited.late())`,
+			},
+			"main.js",
+		);
+	});
+
 	test("a new field of an object that the ones before it inherit from", async () => {
 		await everywhere(`${show}
 const store = (object, value) => { object.x = value }

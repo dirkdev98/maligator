@@ -271,6 +271,7 @@ import {
 	COPY_NAMES,
 	definesConstantName,
 	isObjectCopy,
+	isOnInstance,
 	layoutSites,
 	lengthRead,
 	NO_SHAPE,
@@ -9471,9 +9472,8 @@ function encode<Relocation>(
 		else openUnless(held, object, miss, a);
 		// Most stores into the receiver of a constructor add a field.
 		const constructed =
-			ir.op[receiver] === Op.This
-				? ir.constructible
-				: ir.op[receiver] === Op.Runtime && ir.a[receiver] === NEW_RECEIVER;
+			(ir.op[receiver] === Op.Runtime && ir.a[receiver] === NEW_RECEIVER) ||
+			(ir.constructible && isOnInstance(ir, a));
 		const stateInRow =
 			constructed &&
 			stateOffset + SITE_CACHE_OFFSET + CACHE_MODE_OFFSET <= target.reach.byte &&

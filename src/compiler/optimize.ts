@@ -561,11 +561,22 @@ class Rewriting {
 	#simplifyConversion(index: number): void {
 		const { ir, blockOf } = this.#analysis;
 		const { name } = RUNTIME[ir.a[index]!]!;
-		if (name !== "templatePart" && name !== "toNumeric" && name !== "numericUpdate")
+		if (
+			name !== "templatePart" &&
+			name !== "toNumeric" &&
+			name !== "numericUpdate" &&
+			name !== "sloppyThis" &&
+			name !== "requireThis"
+		)
 			return;
 		const first = ir.b[index]!;
 		const input = ir.operands[first]!;
 		const kinds = this.#analysis.kindsIn(input, blockOf[index]!);
+		if (name === "sloppyThis" || name === "requireThis") {
+			// What a `new` or a `super()` made, or an object that a method is called on.
+			if (kinds === Type.object) this.#forward[index] = this.#find(input);
+			return;
+		}
 		if (name === "templatePart") {
 			if ((kinds & ~(Type.number | Type.string)) === 0)
 				this.#forward[index] = this.#find(input);
