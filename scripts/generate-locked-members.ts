@@ -20,14 +20,12 @@ function lockedMembers(node: PrimordialNode | undefined): string {
 		.join(" ");
 }
 
-const isCallable = (node: PrimordialNode | null | undefined) =>
+const isCallable = (node: PrimordialNode | undefined) =>
 	((node?.[2] ?? 0) & PRIMORDIAL_NODE_CALLABLE) !== 0;
 
 export async function lockedMemberFiles(): Promise<Array<GeneratedFile>> {
 	const catalog = primordialCatalog().nodes;
-	const nodes = new Map(
-		catalog.flatMap((node) => (node === null ? [] : [[node[0], node]])),
-	);
+	const nodes = new Map(catalog.map((node) => [node[0], node]));
 	// A program can bring its own `Temporal` or `Intl` when the build leaves them out.
 	const names = PRIMORDIAL_GLOBAL_BINDINGS.filter(
 		({ feature }) => feature === "always" || feature === "regexp",

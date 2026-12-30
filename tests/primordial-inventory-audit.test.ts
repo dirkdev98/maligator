@@ -177,27 +177,21 @@ function installedGraph(ids: ReadonlyArray<string>): PrimordialInventoryPhase {
 	} as unknown as PrimordialInventoryPhase;
 }
 
-describe("primordial catalog numbering", () => {
-	it("keeps every surviving node's index when a refresh adds and removes nodes", () => {
-		const committed = packPrimordialCatalog(installedGraph(["Boolean", "Map", "Number"]));
-		const refreshed = packPrimordialCatalog(
-			installedGraph(["Array", "Map", "Number", "Set"]),
-			committed,
-		);
-		const ids = (catalog: typeof committed) =>
-			catalog.nodes.map((node) => node?.[0] ?? null);
-		expect(ids(refreshed)).toEqual([
-			...ids(committed).map((id) => (id === "Boolean" ? null : id)),
-			"Array",
-			"Set",
-		]);
-		const globalThis = refreshed.nodes[ids(refreshed).indexOf("globalThis")]!;
-		for (const [member, , value] of globalThis[4])
-			expect(refreshed.nodes[value as number]?.[0]).toBe(member);
-		for (const node of refreshed.nodes)
-			if (node !== null && node[0] !== "globalThis")
-				expect(refreshed.nodes[node[1]]).toBe(globalThis);
-	});
+it("packs the installed graph with node numbers that resolve its roots and descriptors", () => {
+	const graph = packPrimordialCatalog(installedGraph(["Set", "Array", "Map"]));
+	expect(graph.nodes.map(([id]) => id)).toEqual(["Array", "Map", "Set", "globalThis"]);
+	const root = graph.roots.find(([name]) => name === "globalThis")?.[1];
+	if (typeof root !== "number") throw new Error("Missing globalThis root reference");
+	const globalThis = graph.nodes[root]!;
+	expect(globalThis[0]).toBe("globalThis");
+	expect(new Set(globalThis[4].map(([key]) => key))).toEqual(
+		new Set(["Array", "Map", "Set"]),
+	);
+	for (const [member, , value] of globalThis[4]) {
+		if (typeof value !== "number") throw new Error("Missing installed member reference");
+		expect(graph.nodes[value]?.[0]).toBe(member);
+		expect(graph.nodes[value]?.[1]).toBe(root);
+	}
 });
 
 describe("primordial inventory contract", () => {

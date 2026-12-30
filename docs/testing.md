@@ -1202,6 +1202,4 @@ node scripts/primordial-inventory-audit.ts --check <captures>
 node scripts/generate-primordial-catalog.ts <captures>
 ```
 
-Generation keeps the numbering of the committed catalog: new nodes take the next indices
-and a removed node leaves an unavailable row, which generation counts. `--renumber`
-numbers the nodes without unavailable rows.
+Generation orders nodes by ID. A node number refers to a row in that catalog.

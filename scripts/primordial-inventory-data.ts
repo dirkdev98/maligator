@@ -13,7 +13,6 @@ interface RawNode {
 	locked?: boolean;
 	prototype?: RawValue;
 	implementation?: number;
-	callbackOffset?: string;
 	callable?: boolean;
 	constructable?: boolean;
 	slots?: number;
@@ -36,10 +35,7 @@ type RawRecord =
 
 const ARRAY_INDEX = /^(?:0|[1-9]\d*)$/;
 
-export function normalizePrimordialInventory(
-	jsonl: string,
-	callbackSymbols?: ReadonlyMap<string, string>,
-) {
+export function normalizePrimordialInventory(jsonl: string) {
 	const phases = new Map<string, Array<RawRecord>>();
 	let current: Array<RawRecord> | undefined;
 	for (const line of jsonl.trim().split("\n")) {
@@ -52,14 +48,10 @@ export function normalizePrimordialInventory(
 			current.push(row);
 		}
 	}
-	return [...phases].map(([phase, rows]) => normalizePhase(phase, rows, callbackSymbols));
+	return [...phases].map(([phase, rows]) => normalizePhase(phase, rows));
 }
 
-function normalizePhase(
-	phase: string,
-	rows: ReadonlyArray<RawRecord>,
-	callbackSymbols?: ReadonlyMap<string, string>,
-) {
+function normalizePhase(phase: string, rows: ReadonlyArray<RawRecord>) {
 	const nodes = new Map(
 		rows.filter((row) => row.type === "node").map((row) => [row.id, row]),
 	);
@@ -207,9 +199,6 @@ function normalizePhase(
 					? {}
 					: {
 							implementation: implementations.get(node.implementation)!,
-							...(callbackSymbols === undefined
-								? {}
-								: { nativeSymbol: callbackSymbols.get(node.callbackOffset ?? "") }),
 							callable: node.callable,
 							constructable: node.constructable,
 							slots: node.slots,

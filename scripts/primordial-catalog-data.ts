@@ -8,29 +8,12 @@ import type {
 import { primordialInventoryContract } from "./primordial-inventory-data.ts";
 import type { PrimordialInventoryPhase } from "./primordial-inventory-data.ts";
 
-/**
- * Packs one installation phase into the primordial catalog. The runtime binding
- * table uses catalog indices. With `previous`, a surviving node keeps its index,
- * a removed node leaves an empty row, and new nodes follow in ID order. Omit
- * `previous` to build a gapless catalog in ID order.
- */
+/** Packs a normalized phase with node numbers local to the resulting catalog. */
 export function packPrimordialCatalog(
 	phase: PrimordialInventoryPhase,
-	previous?: PrimordialCatalog,
 ): PrimordialCatalog {
 	const normalized = primordialInventoryContract([phase])[0]!;
-	const present = new Map(normalized.nodes.map((node) => [node.id, node]));
-	const order = (previous?.nodes ?? []).map((node) =>
-		node !== null && present.has(node[0]) ? node[0] : null,
-	);
-	const indices = new Map(
-		order.flatMap((id, index) => (id === null ? [] : [[id, index]])),
-	);
-	for (const node of normalized.nodes) {
-		if (indices.has(node.id)) continue;
-		indices.set(node.id, order.length);
-		order.push(node.id);
-	}
+	const indices = new Map(normalized.nodes.map((node, index) => [node.id, index]));
 	function index(id: string): number {
 		const result = indices.get(id);
 		if (result === undefined) throw new Error(`Missing catalog reference ${id}`);
@@ -74,7 +57,7 @@ export function packPrimordialCatalog(
 		node.aliases,
 	];
 	return {
-		nodes: order.map((id) => (id === null ? null : pack(present.get(id)!))),
+		nodes: normalized.nodes.map(pack),
 		roots: normalized.roots.map((root) => [root.name, value(root.value)]),
 	};
 }

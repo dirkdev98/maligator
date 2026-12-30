@@ -22,9 +22,8 @@ export type PrimordialNode = readonly [
 export const PRIMORDIAL_NODE_LOCKED = 1;
 export const PRIMORDIAL_NODE_CALLABLE = 2;
 
-/** Runtime primordial graph whose shared node indices survive catalog refreshes. */
+/** Primordial graph whose numeric references are indices into its own nodes. */
 export interface PrimordialCatalog {
-	/** Indexed by node number. A removed node leaves a null row behind. */
-	readonly nodes: ReadonlyArray<PrimordialNode | null>;
+	readonly nodes: ReadonlyArray<PrimordialNode>;
 	readonly roots: ReadonlyArray<readonly [string, PrimordialValue]>;
 }

@@ -1,14 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 import type { GeneratedFile } from "../contracts/drift.ts";
 import { formattedFile, writeGeneratedFiles } from "../contracts/drift.ts";
-import { primordialCatalog } from "../contracts/primordials/catalog-data.ts";
-import type {
-	PrimordialCatalog,
-	PrimordialNode,
-} from "../contracts/primordials/catalog.ts";
+import type { PrimordialCatalog } from "../contracts/primordials/catalog.ts";
 import { isMainModule } from "./main-module.ts";
 import {
 	packPrimordialCatalog,
@@ -25,7 +20,6 @@ import { primordialInventoryModes } from "./primordial-inventory-config.ts";
 import { captureVerificationSource } from "./verification-source.ts";
 
 const PRIMORDIAL_CATALOG_DATA = "contracts/primordials/catalog-data.ts";
-const NATIVE_BINDINGS = "contracts/primordials/native-bindings.json";
 const fixtureDirectory = "tests/fixtures/primordial-inventory";
 
 function primordialCatalogDataFile(catalog: PrimordialCatalog): Promise<GeneratedFile> {
@@ -46,28 +40,11 @@ function primordialCatalogDataFile(catalog: PrimordialCatalog): Promise<Generate
 	);
 }
 
-/**
- * The native function behind each locked callable primordial, keyed by node id.
- * A capture records the symbols from the inventory binary's symbol table.
- */
-function nativeBindingsFile(
-	bindings: ReadonlyArray<{ readonly id: string; readonly symbol: string }>,
-): Promise<GeneratedFile> {
-	const sorted = [...bindings].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-	return formattedFile(
-		NATIVE_BINDINGS,
-		`${JSON.stringify(Object.fromEntries(sorted.map(({ id, symbol }) => [id, symbol])))}\n`,
-	);
-}
-
 async function refreshFromCaptures(): Promise<void> {
 	const { values: options, positionals } = parseArgs({
 		allowPositionals: true,
 		options: {
 			modes: { type: "string" },
-			// Numbers every node in id order, dropping removed-node rows; changes every
-			// node index embedded in generated code.
-			renumber: { type: "boolean", default: false },
 		},
 	});
 	const directory = path.resolve(positionals[0] ?? ".cache/primordial-inventory");
@@ -90,21 +67,13 @@ async function refreshFromCaptures(): Promise<void> {
 	const language = phases.find((phase) => phase.phase === "language-initialized");
 	if (language === undefined || !phases.some((phase) => phase.phase === "host-installed"))
 		throw new Error("Both installation phases are required");
-	const bindings = JSON.parse(
-		readFileSync(path.join(directory, "native-bindings.json"), "utf8"),
-	) as Array<{ id: string; symbol: string }>;
-	// The checkout's committed catalog is the numbering this refresh extends.
 	const catalog = packPrimordialCatalog(
 		mergePrimordialInventories(
 			matrix.map(({ phases }) =>
 				phases.find((phase) => phase.phase === "host-installed")!,
 			),
 		),
-		options.renumber ? undefined : primordialCatalog(),
 	);
-	const catalogNodes = catalog.nodes
-		.filter((node): node is PrimordialNode => node !== null)
-		.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
 	const previousConfigurations = readPrimordialInventoryConfigurations(
 		`${fixtureDirectory}/configurations.json`,
 	);
@@ -151,7 +120,6 @@ async function refreshFromCaptures(): Promise<void> {
 	}
 	writeGeneratedFiles([
 		await primordialCatalogDataFile(catalog),
-		await nativeBindingsFile(bindings),
 		await formattedFile(
 			`${fixtureDirectory}/language.json`,
 			`${JSON.stringify(packPrimordialCatalog(language))}\n`,
@@ -163,7 +131,7 @@ async function refreshFromCaptures(): Promise<void> {
 				catalogTarget: { platform: audit.platform, arch: audit.arch },
 				pendingModes,
 				pendingAvailability: pendingModes.length > 0 ? "last-captured" : undefined,
-				availability: catalogNodes.flatMap((node) =>
+				availability: catalog.nodes.flatMap((node) =>
 					node[4].map((property) => {
 						const key =
 							typeof property[0] === "string"
@@ -181,9 +149,6 @@ async function refreshFromCaptures(): Promise<void> {
 			})}\n`,
 		),
 	]);
-	console.log(
-		`${PRIMORDIAL_CATALOG_DATA}: ${catalog.nodes.length - catalogNodes.length} removed-node rows of ${catalog.nodes.length}`,
-	);
 	// A fresh process reads the catalog just written rather than this one's module copy.
 	execFileSync(process.execPath, ["scripts/generate-all.ts"], { stdio: "inherit" });
 }

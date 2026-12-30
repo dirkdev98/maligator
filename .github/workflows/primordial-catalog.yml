@@ -90,7 +90,6 @@ jobs:
           path: |
             .cache/primordial-catalog/inventory-*.json
             .cache/primordial-catalog/inventory-*.jsonl
-            .cache/primordial-catalog/native-bindings.json
           if-no-files-found: ${{ steps.capture.outcome == 'success' && 'error' || 'ignore' }}
           include-hidden-files: true
           retention-days: 14
@@ -190,7 +189,6 @@ jobs:
           path: |
             .cache/primordial-catalog/inventory-*.json
             .cache/primordial-catalog/inventory-*.jsonl
-            .cache/primordial-catalog/native-bindings.json
           if-no-files-found: ${{ steps.capture.outcome == 'success' && 'error' || 'ignore' }}
           include-hidden-files: true
           retention-days: 14
@@ -237,9 +235,7 @@ jobs:
           path: .cache/primordial-catalog/darwin
           merge-multiple: true
 
-      # Generation checks the captures against the untouched checkout and keeps the node
-      # numbering of its committed catalog, so it runs first. It records the graph and its
-      # native bindings in contracts/primordials and regenerates the locked-member metadata.
+      # Regenerate from the untouched checkout so its source digest matches the captures.
       - name: Regenerate the catalog from the macOS captures
         run: node scripts/generate-primordial-catalog.ts .cache/primordial-catalog/darwin
 
