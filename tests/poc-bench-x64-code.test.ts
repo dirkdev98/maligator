@@ -81,12 +81,13 @@ describe("x64 code ceilings", () => {
 		expect(measureX64(code).branches).toEqual({ long: 2, fitShort: 1, bytes: 4 });
 	});
 
-	it("counts frame traffic in loops and reloads of a slot still in a register", () => {
+	it("counts frame traffic in loops and reloads of a slot that a register held", () => {
 		const { frame } = measure((asm) => {
 			const top = asm.label();
 			asm.storeAt(64, RSP, 24, R12);
 			asm.bind(top);
 			asm.loadAt(64, RAX, RSP, 24);
+			asm.aluImm("add", 64, RAX, 1);
 			asm.loadAt(64, RCX, RSP, 24);
 			asm.call("_mal_helper");
 			asm.loadAt(64, RCX, RSP, 24);

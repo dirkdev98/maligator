@@ -169,6 +169,7 @@ function effects(decoder: InstructionDecoder) {
 			return { ...none, reads: bit(RAX), writes: bit(RDX) };
 		case 0x84:
 		case 0x85:
+			if (memory) return load(0, bit(reg));
 			return { ...none, reads: bit(reg) | bit(rm), foldable: bit(reg) | bit(rm) };
 		case 0x88:
 			return store(bit(reg));
