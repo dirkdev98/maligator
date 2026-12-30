@@ -1808,28 +1808,6 @@ __attribute__((noinline)) static MalValue mal_poc_invoke_fallback(
     return mal_poc_completion_value(mal_vm_call_value(vm, callee, receiver, args, count));
 }
 
-// Keep the array mutation probes' frame out of the script-call dispatcher.
-static __attribute__((noinline)) MalValue mal_poc_invoke_array_method(
-    MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count) {
-    MalValue result;
-    if (callee == vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP] &&
-        mal_builtin_array_pop_dense(mal_value_to_array_object(receiver), &result)) {
-        return result;
-    }
-#if MAL_PERF_STATS
-    // The counted push also records element kinds, which the short one leaves out.
-    if (mal_perf_stats_enabled && callee == vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH])
-        return mal_poc_completion_value(
-            mal_builtin_array_push_direct(vm, callee, receiver, args, count, nullptr));
-#endif
-    if (mal_vm_array_push_try(vm, callee, receiver, args, (u32) count, &result)) return result;
-#if MAL_PROFILE && MAL_PERF_STATS
-    return mal_poc_invoke_fallback(vm, callee, receiver, args, count);
-#else
-    return mal_vm_call_native_result(vm, callee, receiver, args, count);
-#endif
-}
-
 static MalValue mal_poc_call_script(
     MalVm *vm, MalValue callee, MalValue receiver, const MalValue *args, int32_t count);
 static MalValue mal_poc_invoke_wide_arguments(
@@ -1918,8 +1896,12 @@ static inline __attribute__((always_inline)) MalValue mal_poc_invoke_any(
         if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
         if (mal_poc_forwards(vm, callee, receiver))
             return mal_poc_forward(vm, callee, receiver, args, count);
-        if (mal_value_is_array_object(receiver))
-            return mal_poc_invoke_array_method(vm, callee, receiver, args, count);
+#if MAL_PERF_STATS
+        // The counted push also records element kinds.
+        if (mal_perf_stats_enabled && callee == vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH])
+            return mal_poc_completion_value(
+                mal_builtin_array_push_direct(vm, callee, receiver, args, count, nullptr));
+#endif
 #if !(MAL_PROFILE && MAL_PERF_STATS)
         return mal_vm_call_native_result(vm, callee, receiver, args, count);
 #endif
@@ -3292,6 +3274,26 @@ static bool mal_poc_direct_entry(MalValue callee, MalNativeDirect *direct) {
     return native->has_direct;
 }
 
+/*
+ * Whether calling `callee`, which has no direct entry, only takes its callback. The full call
+ * collects first under stress, keeps an earlier throw, and lets `call` and `apply` run their
+ * target without a frame of their own.
+ */
+static inline __attribute__((always_inline)) bool mal_poc_calls_callback(const MalVm *vm, MalValue callee) {
+#if MAL_PROFILE && MAL_PERF_STATS
+    (void) vm;
+    (void) callee;
+    return false;
+#else
+    return __builtin_expect(
+        !vm->gc_stress_enabled && vm->completion.kind != MAL_COMPLETION_THROW &&
+            callee != vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL] &&
+            callee != vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_APPLY], 1);
+#endif
+}
+
+static_assert(MAL_POC_DISPATCHED_ARGUMENTS == MAL_NATIVE_REGISTER_ARGUMENTS, "arguments in registers");
+
 // Keeps the vector out of the frame of `mal_poc_call_dispatched`, which needs none.
 static __attribute__((noinline)) MalValue mal_poc_call_with_vector(MAL_NATIVE_DIRECT_PARAMETERS) {
     MalValue values[MAL_POC_DISPATCHED_ARGUMENTS] = {first, second, (MalValue) (uptr) entry_state};
@@ -3304,12 +3306,22 @@ static __attribute__((noinline)) MalValue mal_poc_call_with_vector(MAL_NATIVE_DI
     return mal_poc_call_resolved(vm, receiver, args, count, MAL_VALUE_UNDEFINED, nullptr, callee);
 }
 
-MalValue mal_poc_call_dispatched(MAL_NATIVE_DIRECT_PARAMETERS) {
+// Out of line, since each caller in this file would otherwise get a copy.
+__attribute__((noinline)) MalValue mal_poc_call_dispatched(MAL_NATIVE_DIRECT_PARAMETERS) {
     MAL_POC_HELPER_SCOPE(vm, callDispatched);
-    MalNativeDirect direct;
-    if (count >= ~MAL_NATIVE_DIRECT_ARGUMENTS && mal_poc_direct_entry(callee, &direct))
-        MAL_SCOPED_TAIL_RETURN(MAL_OPERATION_NATIVE_CALL(vm, callee,
-            direct(vm, receiver, first, count, second, env, callee, entry_state)));
+    if (mal_value_is_native_function_object(callee)) {
+        const MalNativeFunctionObject *native = mal_value_to_native_function_object(callee);
+        MalNativeDirect direct;
+        if (!native->has_direct) {
+            if (mal_poc_calls_callback(vm, callee))
+                MAL_SCOPED_TAIL_RETURN(mal_vm_call_native_declined(
+                    vm, receiver, first, count, second, env, callee, entry_state));
+        } else if (count >= ~MAL_NATIVE_DIRECT_ARGUMENTS) {
+            memcpy(&direct, native->trailing, sizeof direct);
+            MAL_SCOPED_TAIL_RETURN(MAL_OPERATION_NATIVE_CALL(vm, callee,
+                direct(vm, receiver, first, count, second, env, callee, entry_state)));
+        }
+    }
     MAL_SCOPED_TAIL_RETURN(mal_poc_call_with_vector(vm, receiver, first, count, second, env, callee, entry_state));
 }
 

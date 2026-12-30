@@ -653,6 +653,9 @@ MalValue mal_intrinsic_define_method(MalVm *vm, MalObject *object, const byte *n
  * over mal_intrinsic_define_method so the function reports the spec length.
  */
 MalValue mal_intrinsic_define_method_n(MalVm *vm, MalObject *object, const byte *name, i32 length, MalNativeFunctionCallback callback);
+/** A built-in function with a direct entry, or without one where every call has to be seen. */
+MalNativeFunctionObject *mal_intrinsic_direct_function(
+    MalVm *vm, MalString *name, i32 length, MalNativeFunctionCallback callback, MalNativeDirect direct);
 /** mal_intrinsic_define_method_n for a method that also has an entry of its own for compiled code. */
 MalValue mal_intrinsic_define_direct_method(
     MalVm *vm, MalObject *object, const byte *name, i32 length,

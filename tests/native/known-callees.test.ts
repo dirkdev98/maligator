@@ -14,6 +14,7 @@ describe.each([
 	["constructions whose class, prototype or result changes", "constructed-instances"],
 	["stores in the bindings of a module", "module-counters"],
 	["calls of values with every kind of callee", "dispatched-calls"],
+	["calls of built-in functions with every kind of argument", "dispatched-builtins"],
 ])("%s", (_, name) => {
 	const fixture = `tests/local/${name}.mjs`;
 	let expected: string;

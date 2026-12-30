@@ -822,6 +822,11 @@ static MalValue mal_builtin_array_is_array(MalVm *vm, MalValue this_value, const
     return mal_value_new_boolean(is_array);
 }
 
+static MalValue mal_array_direct_is_array(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count > ~1 || mal_value_is_proxy_object(first)) MAL_NATIVE_DECLINE();
+    return mal_value_new_boolean(mal_value_is_array_object(first));
+}
+
 static MalValue mal_builtin_array_of(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) new_target;
     (void) callee;
@@ -2170,6 +2175,9 @@ MalCompletion mal_builtin_array_push_direct(
 MalValue mal_builtin_array_pop(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) args;
     (void) arg_count;
+    MalValue last;
+    if (mal_value_is_array_object(this_value) &&
+        mal_builtin_array_pop_dense(mal_value_to_array_object(this_value), &last)) return last;
     // Intentionally generic: read the last element, delete it, shrink length.
     if (!mal_builtin_array_to_object(vm, &this_value)) {
         return mal_value_new_undefined();
@@ -5332,7 +5340,8 @@ static MalValue mal_builtin_array_includes_direct_entry(MAL_NATIVE_DIRECT_PARAME
 }
 
 #define MAL_ARRAY_CONSTRUCTOR_MEMBERS(X) \
-    X(array_constructor_isArray, "isArray", 1, mal_builtin_array_is_array) \
+    X(array_constructor_isArray, "isArray", 1, mal_builtin_array_is_array, \
+        mal_array_direct_is_array) \
     X(array_constructor_of, "of", 0, mal_builtin_array_of) \
     X(array_constructor_from, "from", 1, mal_builtin_array_from) \
     X(array_constructor_fromAsync, "fromAsync", 1, mal_builtin_array_from_async)

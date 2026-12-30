@@ -2481,10 +2481,11 @@ __attribute__((noinline)) MalValue mal_vm_call_known_native(
 
 __attribute__((noinline)) MalValue mal_vm_call_native_declined(MAL_NATIVE_DIRECT_PARAMETERS) {
     (void) env;
-    (void) entry_state;
-    MalValue values[MAL_NATIVE_DIRECT_ARGUMENTS] = {first, second};
-    const MalValue *args = count < 0 ? values : (const MalValue *) (uptr) first;
-    return mal_vm_call_native_result(vm, callee, receiver, args, count < 0 ? ~count : count);
+    struct { MalValue slots[MAL_NATIVE_REGISTER_ARGUMENTS]; } values = {
+        {first, second, (MalValue) (uptr) entry_state}};
+    const MalValue *args = count < 0 ? values.slots : (const MalValue *) (uptr) first;
+    MalValue value = mal_vm_call_native_value(vm, callee, receiver, args, count < 0 ? ~count : count);
+    return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : value;
 }
 
 __attribute__((noinline)) MalCompletion mal_vm_call_value(

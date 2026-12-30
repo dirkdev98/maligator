@@ -1291,7 +1291,8 @@ typedef enum {
     DATE_FIELD_MS,
 } DateField;
 
-static MalValue date_get_field(MalVm *vm, MalValue this_value, bool utc, DateField field) {
+// One copy for all getters and their direct entries.
+static __attribute__((noinline)) MalValue date_get_field(MalVm *vm, MalValue this_value, bool utc, DateField field) {
     MalDateObject *date;
     if (!date_this(vm, this_value, &date)) {
         return mal_value_new_undefined();
@@ -1328,14 +1329,15 @@ static MalValue date_get_field(MalVm *vm, MalValue this_value, bool utc, DateFie
     return mal_ops_number_value(value);
 }
 
-#define DATE_GETTER(fn_name, utc_flag, field_id)                                                                  \
+#define DATE_GETTER(fn_name, utc_flag, field_id) \
     static MalValue fn_name(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) { \
-        (void) args;                                                                                              \
-        (void) arg_count;                                                                                         \
-        (void) nt;                                                                                                \
-        (void) cl;                                                                                                \
-        return date_get_field(vm, this_value, utc_flag, field_id);                                                \
-    }
+        (void) args; \
+        (void) arg_count; \
+        (void) nt; \
+        (void) cl; \
+        return date_get_field(vm, this_value, utc_flag, field_id); \
+    } \
+    MAL_DEFINE_NATIVE_DIRECT(fn_name##_direct, fn_name, 0, mal_value_is_date_object(receiver))
 
 DATE_GETTER(date_proto_get_full_year, false, DATE_FIELD_FULL_YEAR)
 DATE_GETTER(date_proto_get_utc_full_year, true, DATE_FIELD_FULL_YEAR)
@@ -1383,6 +1385,8 @@ static MalValue date_proto_get_time(MalVm *vm, MalValue this_value, const MalVal
     }
     return mal_ops_number_value(date->date_value);
 }
+
+MAL_DEFINE_NATIVE_DIRECT(date_proto_get_time_direct, date_proto_get_time, 0, mal_value_is_date_object(receiver))
 
 static MalValue date_proto_get_timezone_offset(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
     (void) args;
@@ -1891,27 +1895,30 @@ void mal_builtin_date_install(MalVm *vm) {
     mal_intrinsic_define_method_n(vm, constructor_object, "parse", 1, date_parse);
     mal_intrinsic_define_method_n(vm, constructor_object, "UTC", 7, date_utc);
 
-    mal_intrinsic_define_method_n(vm, prototype, "getTime", 0, date_proto_get_time);
-    mal_intrinsic_define_method_n(vm, prototype, "valueOf", 0, date_proto_get_time);
+#define DEFINE_DATE_GETTER(name, getter) \
+    mal_intrinsic_define_direct_method(vm, prototype, name, 0, getter, getter##_direct)
+    DEFINE_DATE_GETTER("getTime", date_proto_get_time);
+    DEFINE_DATE_GETTER("valueOf", date_proto_get_time);
     mal_intrinsic_define_method_n(vm, prototype, "getTimezoneOffset", 0, date_proto_get_timezone_offset);
 
-    mal_intrinsic_define_method_n(vm, prototype, "getFullYear", 0, date_proto_get_full_year);
+    DEFINE_DATE_GETTER("getFullYear", date_proto_get_full_year);
     mal_intrinsic_define_method_n(vm, prototype, "getYear", 0, date_proto_get_year);
-    mal_intrinsic_define_method_n(vm, prototype, "getUTCFullYear", 0, date_proto_get_utc_full_year);
-    mal_intrinsic_define_method_n(vm, prototype, "getMonth", 0, date_proto_get_month);
-    mal_intrinsic_define_method_n(vm, prototype, "getUTCMonth", 0, date_proto_get_utc_month);
-    mal_intrinsic_define_method_n(vm, prototype, "getDate", 0, date_proto_get_date);
-    mal_intrinsic_define_method_n(vm, prototype, "getUTCDate", 0, date_proto_get_utc_date);
-    mal_intrinsic_define_method_n(vm, prototype, "getDay", 0, date_proto_get_day);
-    mal_intrinsic_define_method_n(vm, prototype, "getUTCDay", 0, date_proto_get_utc_day);
-    mal_intrinsic_define_method_n(vm, prototype, "getHours", 0, date_proto_get_hours);
-    mal_intrinsic_define_method_n(vm, prototype, "getUTCHours", 0, date_proto_get_utc_hours);
-    mal_intrinsic_define_method_n(vm, prototype, "getMinutes", 0, date_proto_get_minutes);
-    mal_intrinsic_define_method_n(vm, prototype, "getUTCMinutes", 0, date_proto_get_utc_minutes);
-    mal_intrinsic_define_method_n(vm, prototype, "getSeconds", 0, date_proto_get_seconds);
-    mal_intrinsic_define_method_n(vm, prototype, "getUTCSeconds", 0, date_proto_get_utc_seconds);
-    mal_intrinsic_define_method_n(vm, prototype, "getMilliseconds", 0, date_proto_get_milliseconds);
-    mal_intrinsic_define_method_n(vm, prototype, "getUTCMilliseconds", 0, date_proto_get_utc_milliseconds);
+    DEFINE_DATE_GETTER("getUTCFullYear", date_proto_get_utc_full_year);
+    DEFINE_DATE_GETTER("getMonth", date_proto_get_month);
+    DEFINE_DATE_GETTER("getUTCMonth", date_proto_get_utc_month);
+    DEFINE_DATE_GETTER("getDate", date_proto_get_date);
+    DEFINE_DATE_GETTER("getUTCDate", date_proto_get_utc_date);
+    DEFINE_DATE_GETTER("getDay", date_proto_get_day);
+    DEFINE_DATE_GETTER("getUTCDay", date_proto_get_utc_day);
+    DEFINE_DATE_GETTER("getHours", date_proto_get_hours);
+    DEFINE_DATE_GETTER("getUTCHours", date_proto_get_utc_hours);
+    DEFINE_DATE_GETTER("getMinutes", date_proto_get_minutes);
+    DEFINE_DATE_GETTER("getUTCMinutes", date_proto_get_utc_minutes);
+    DEFINE_DATE_GETTER("getSeconds", date_proto_get_seconds);
+    DEFINE_DATE_GETTER("getUTCSeconds", date_proto_get_utc_seconds);
+    DEFINE_DATE_GETTER("getMilliseconds", date_proto_get_milliseconds);
+    DEFINE_DATE_GETTER("getUTCMilliseconds", date_proto_get_utc_milliseconds);
+#undef DEFINE_DATE_GETTER
 
     mal_intrinsic_define_method_n(vm, prototype, "setTime", 1, date_proto_set_time);
     mal_intrinsic_define_method_n(vm, prototype, "setMilliseconds", 1, date_proto_set_milliseconds);

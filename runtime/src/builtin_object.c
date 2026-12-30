@@ -1829,6 +1829,9 @@ static MalValue mal_builtin_object_get_prototype_of(MalVm *vm, MalValue this_val
     return prototype != nullptr ? mal_value_from_object(prototype) : mal_value_new_null();
 }
 
+MAL_DEFINE_NATIVE_DIRECT(mal_object_direct_get_prototype_of, mal_builtin_object_get_prototype_of, 1,
+    mal_value_is_object(first) && !mal_value_is_proxy_object(first))
+
 static MalValue mal_builtin_object_set_prototype_of(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
     (void) new_target;
@@ -2176,6 +2179,12 @@ static MalValue mal_builtin_object_prototype_has_own_property(MalVm *vm, MalValu
     mal_gc_unroot(&span);
     return result;
 }
+
+MAL_DEFINE_NATIVE_DIRECT(mal_object_direct_has_own, mal_builtin_object_has_own, 2,
+    mal_value_is_heap_type(first, MAL_HEAP_OBJECT) && mal_value_is_string(second))
+
+MAL_DEFINE_NATIVE_DIRECT(mal_object_direct_has_own_property, mal_builtin_object_prototype_has_own_property, 1,
+    mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT) && mal_value_is_string(first))
 
 static MalValue mal_builtin_object_prototype_is_prototype_of(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) new_target;
@@ -3045,7 +3054,8 @@ static MalValue mal_builtin_object_prototype_lookup_setter(MalVm *vm, MalValue t
     X(object_members_1_entries, "entries", 1, mal_builtin_object_entries) \
     X(object_members_1_assign, "assign", 2, mal_builtin_object_assign) \
     X(object_members_1_create, "create", 2, mal_builtin_object_create) \
-    X(object_members_1_getPrototypeOf, "getPrototypeOf", 1, mal_builtin_object_get_prototype_of) \
+    X(object_members_1_getPrototypeOf, "getPrototypeOf", 1, mal_builtin_object_get_prototype_of, \
+        mal_object_direct_get_prototype_of) \
     X(object_members_1_setPrototypeOf, "setPrototypeOf", 2, mal_builtin_object_set_prototype_of) \
     X(object_members_1_preventExtensions, "preventExtensions", 1, mal_builtin_object_prevent_extensions) \
     X(object_members_1_isExtensible, "isExtensible", 1, mal_builtin_object_is_extensible) \
@@ -3054,14 +3064,15 @@ static MalValue mal_builtin_object_prototype_lookup_setter(MalVm *vm, MalValue t
     X(object_members_1_seal, "seal", 1, mal_builtin_object_seal) \
     X(object_members_1_isSealed, "isSealed", 1, mal_builtin_object_is_sealed) \
     X(object_members_1_is, "is", 2, mal_builtin_object_is) \
-    X(object_members_1_hasOwn, "hasOwn", 2, mal_builtin_object_has_own) \
+    X(object_members_1_hasOwn, "hasOwn", 2, mal_builtin_object_has_own, mal_object_direct_has_own) \
     X(object_members_1_fromEntries, "fromEntries", 1, mal_builtin_object_from_entries) \
     X(object_members_1_groupBy, "groupBy", 2, mal_builtin_object_group_by)
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(object_members_1, MAL_OBJECT_MEMBERS_1)
 #undef MAL_OBJECT_MEMBERS_1
 
 #define MAL_OBJECT_MEMBERS_2(X) \
-    X(object_members_2_hasOwnProperty, "hasOwnProperty", 1, mal_builtin_object_prototype_has_own_property) \
+    X(object_members_2_hasOwnProperty, "hasOwnProperty", 1, mal_builtin_object_prototype_has_own_property, \
+        mal_object_direct_has_own_property) \
     X(object_members_2_isPrototypeOf, "isPrototypeOf", 1, mal_builtin_object_prototype_is_prototype_of) \
     X(object_members_2_propertyIsEnumerable, "propertyIsEnumerable", 1, mal_builtin_object_prototype_property_is_enumerable) \
     X(object_members_2_valueOf, "valueOf", 0, mal_builtin_object_prototype_value_of) \
