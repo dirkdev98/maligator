@@ -1138,6 +1138,8 @@ export interface Int32Facts {
 	readonly wrapped: Uint8Array;
 	/** The integers that may not fit in an int32, which take an int64. */
 	readonly wide: Uint8Array;
+	/** The least and the most that each value can be. Undefined where only constants are integers. */
+	readonly bounds?: { readonly low: Float64Array; readonly high: Float64Array };
 }
 
 /**
@@ -1726,7 +1728,7 @@ export function analyzeInt32(
 	for (const index of tracked) if (low[index]! >= 0) nonNegative[index] = 1;
 	work.visits += list.visits;
 	work.bytes += list.bytes;
-	return { hazards, nonNegative, wrapped, wide };
+	return { hazards, nonNegative, wrapped, wide, bounds: { low, high } };
 }
 
 /**
@@ -1778,6 +1780,14 @@ function isCounterStep(ir: FamilyIr, index: number): boolean {
 	);
 }
 
+/** What `certainInt32` finds. */
+export interface CertainInt32 {
+	readonly values: Uint8Array;
+	readonly nonNegative: Uint8Array;
+	readonly overflows: Uint8Array;
+	readonly bounds: Int32Facts["bounds"];
+}
+
 /**
  * Which of the `integers` that code speculates on are int32s without that: in the version
  * for doubles, where any other Number may be anything. A counter below the length of an
@@ -1798,13 +1808,7 @@ export function certainInt32(
 	revisits: OptionalRevisits,
 	mayLeave = false,
 	alloc: Allocator = fresh,
-):
-	| {
-			readonly values: Uint8Array;
-			readonly nonNegative: Uint8Array;
-			readonly overflows: Uint8Array;
-	  }
-	| undefined {
+): CertainInt32 | undefined {
 	const { phiStart, phiValues } = analysis.phis;
 	const values = alloc.uint8(ir.length);
 	for (let index = 0; index < ir.length; index++)
@@ -1868,9 +1872,102 @@ export function certainInt32(
 				holds = false;
 			}
 		if (holds)
-			return { values, nonNegative: facts.nonNegative, overflows: facts.hazards };
+			return {
+				values,
+				nonNegative: facts.nonNegative,
+				overflows: facts.hazards,
+				bounds: facts.bounds,
+			};
 	}
 	return undefined;
+}
+
+/**
+ * Marks which of the values that are int32s for `certain` the speculation counts on tighter
+ * bounds of, its own or those of what the value is compared to. They hold because of its
+ * exits, so a version that went on after one can't share code that needs them.
+ */
+export function markNarrowed(
+	ir: FamilyIr,
+	{ proofs, phis }: FamilyAnalysis,
+	int32: Uint8Array,
+	speculated: Int32Facts,
+	certain: CertainInt32,
+	marked: Uint8Array,
+	alloc: Allocator = fresh,
+): void {
+	const tight = speculated.bounds;
+	if (tight === undefined || certain.bounds === undefined)
+		throw new Error(`${ir.name}: a variable that is certain has no bounds`);
+	const { low, high } = certain.bounds;
+	const { values } = certain;
+	const { factStart, factRelations, factOthers } = proofs;
+	const isTighter = (value: number) =>
+		tight.low[value]! > low[value]! || tight.high[value]! < high[value]!;
+	/** Whether a comparison tells the speculation more about a value than `certain` has. */
+	const isToldMore = (value: number) => {
+		for (let fact = factStart[value]!; fact < factStart[value + 1]!; fact++) {
+			const relation = factRelations[fact]!;
+			const other = factOthers[fact]!;
+			if (relation === NO_RELATION || int32[other] !== Integer.int32) continue;
+			if (values[other] !== Integer.none && !isTighter(other)) continue;
+			const isLess = relation === Relation.less || relation === Relation.lessEqual;
+			const isGreater =
+				relation === Relation.greater || relation === Relation.greaterEqual;
+			const least = tight.low[other]! + Number(relation === Relation.greater);
+			const most = tight.high[other]! - Number(relation === Relation.less);
+			if ((!isLess && least > low[value]!) || (!isGreater && most < high[value]!))
+				return true;
+		}
+		return false;
+	};
+	const narrowed: Array<number> = [];
+	for (let value = 0; value < ir.length; value++)
+		if (values[value] !== Integer.none && (isTighter(value) || isToldMore(value)))
+			narrowed.push(value);
+	if (narrowed.length === 0) return;
+
+	const needed = alloc.uint8(ir.length);
+	const stack: Array<number> = [];
+	const need = (value: number) => {
+		if (int32[value] === Integer.none || needed[value] === 1) return;
+		needed[value] = 1;
+		stack.push(value);
+	};
+	for (let value = 0; value < ir.length; value++) {
+		if (int32[value] === Integer.none || isConstant(ir.op[value]!)) continue;
+		const isCertain = values[value] !== Integer.none;
+		if (speculated.nonNegative[value]! > (isCertain ? certain.nonNegative[value]! : 0))
+			need(value);
+		else if (!isCertain && lacksExit(ir.op[value]!, speculated.hazards[value]!))
+			need(value);
+	}
+	while (stack.length > 0) {
+		const value = stack.pop()!;
+		if (ir.op[value] === Op.Phi)
+			for (let entry = phis.phiStart[value]!; entry < phis.phiStart[value + 1]!; entry++)
+				need(phis.phiValues[entry]!);
+		else if (needsIntegerInputs(ir.op[value]!) || isInt32Operator(ir.op[value]!)) {
+			need(ir.a[value]!);
+			if (isBinary(ir.op[value]!)) need(ir.b[value]!);
+		}
+		for (let fact = factStart[value]!; fact < factStart[value + 1]!; fact++)
+			if (factRelations[fact] !== NO_RELATION) need(factOthers[fact]!);
+	}
+	for (const value of narrowed) if (needed[value] === 1) marked[value] = 1;
+}
+
+/** Whether the bounds of its operands spare an operation an exit that it could need. */
+function lacksExit(op: number, hazards: number): boolean {
+	const possible =
+		op === Op.Add || op === Op.Sub || op === Op.ShiftRightUnsigned
+			? Hazard.overflow
+			: op === Op.Mul || op === Op.Neg
+				? Hazard.overflow | Hazard.negativeZero
+				: op === Op.Mod
+					? Hazard.negativeZero | Hazard.zeroDivisor
+					: 0;
+	return (possible & ~hazards) !== 0;
 }
 
 let bitwiseMin = 0;

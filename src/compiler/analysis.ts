@@ -664,6 +664,10 @@ const QUESTIONS: { readonly [Asked in Question]: Rule<AnswerTypes[Asked]> } = {
 				nonNegative: column(facts.nonNegative),
 				wrapped: column(facts.wrapped),
 				wide: column(facts.wide),
+				bounds: facts.bounds && {
+					low: column(facts.bounds.low),
+					high: column(facts.bounds.high),
+				},
 			},
 		}),
 		keep: keepAll,

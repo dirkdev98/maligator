@@ -1013,6 +1013,10 @@ return [scale(items, 1.5), rounds]`,
 const count = (from, to, by) => { let sum = 0.5, turns = 0; for (let i = from; i < to; i += by) { sum += i; if (++turns === 9) return [i, sum] } return [turns, sum] }
 const down = (from) => { let sum = 0, turns = 0; for (let i = from; turns < 5; i--) { sum += i / 2; turns++; if (turns === 5) return [i, sum] } }
 return [count(2147483640, 2147483647, 1), count(2147483640, 4294967296, 1), count(2147483640, 1e10, 3), count(-3, n, 1), count(1, 1e300, 1e40), down(-2147483646), down(2)]`,
+				"a sum that wrapped to a negative int32 is read after its loop": `
+const unsigned = (turns) => { let sum = 0; for (let i = 0; i < 1000 * turns; i++) sum = (sum + i * 5000001) | 0; return sum >>> 0 }
+const less = (turns) => { let sum = 0; for (let i = 0; i < 1000 * turns; i++) sum = (sum + i * 5000001) | 0; return sum - 2147483647 }
+return [unsigned(n), less(n), unsigned(n + 1), less(n + 1), unsigned(n + 2), less(n + 2)]`,
 				"-0 and what divides by it": `
 const values = [-0, 0, -0, n]
 const results = []

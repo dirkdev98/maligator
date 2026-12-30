@@ -278,6 +278,7 @@ import {
 	isInt32Operator,
 	kindsAt,
 	leastCounts,
+	markNarrowed,
 	mayGiveBigInt,
 	speculatesResult,
 } from "./types.ts";
@@ -1068,7 +1069,8 @@ function planVersions(
 	const { analysis } = body;
 	const types = analysis.speculativeTypes;
 	const kept = analysis.int32(optional);
-	const { hazards: exits, nonNegative, wrapped, wide } = analysis.ranges(optional);
+	const ranges = analysis.ranges(optional);
+	const { hazards: exits, nonNegative, wrapped, wide } = ranges;
 	const integers = alloc.uint8(count);
 	for (let value = 0; value < count; value++) {
 		if (kept[value] === Integer.none) continue;
@@ -1163,6 +1165,8 @@ function planVersions(
 			marked[value] = 1;
 			if (doublesRep[value] === DOUBLE) shadowClass[value] = RegClass.double;
 		}
+		if (certain !== undefined)
+			markNarrowed(ir, analysis, kept, ranges, certain, marked, alloc);
 	}
 	const live = analysis.liveness;
 	const liveInto = (marks: Uint8Array) =>
