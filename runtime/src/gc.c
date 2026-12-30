@@ -3312,8 +3312,25 @@ static void mal_gc_verify_pointer_free(const MalArrayObject *array) {
     }
 }
 
+/* A helper can see the shape of a store that adds a field before the field's value, so a
+ * slot past the fields has to hold a value that asks for no marking. What an earlier cell
+ * left there would be poison here. */
+static void mal_gc_verify_spare_slots(const MalObject *object) {
+    if (!g_gc->concurrent_objects || object->slot_capacity == 0 ||
+        object->storage_kind == MAL_OBJECT_DEFERRED || mal_object_shape(object) == nullptr) return;
+    const MalValue *fields = mal_object_fields(object);
+    for (u32 slot = mal_object_shape(object)->inline_count; slot < object->slot_capacity; ++slot) {
+        if (!mal_value_is_heap(fields[slot]) && fields[slot] != MAL_GC_POISON_VALUE) continue;
+        fprintf(stderr, "[gc verify] object (storage=%d) holds %llx in slot %u of %u, past its %u "
+            "fields\n", object->storage_kind, (unsigned long long) fields[slot], slot,
+            object->slot_capacity, mal_object_shape(object)->inline_count);
+        abort();
+    }
+}
+
 static void mal_gc_verify_cell(MalHeapHeader *cell) {
     g_gc_verify_source = (i32) cell->type;
+    if (cell->type == MAL_HEAP_OBJECT) mal_gc_verify_spare_slots((const MalObject *) cell);
     if (cell->type == MAL_HEAP_ARRAY_OBJECT) mal_gc_verify_pointer_free((MalArrayObject *) cell);
     mal_gc_trace_cell(cell);
     g_gc_verify_source = -1;

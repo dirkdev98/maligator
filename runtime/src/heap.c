@@ -1473,12 +1473,10 @@ static void mal_gc_trim_empty_raw_blocks(MalHeap *heap) {
     }
 }
 
-/* Stomp a reclaimed cell's payload with a recognizable pattern. 0xDF bytes decode, as
- * a NaN-boxed MalValue, to a non-finite double far from any valid pointer or int, so a
- * use-after-free read fails loudly instead of silently aliasing. */
+/* Stomp a reclaimed cell's payload with a recognizable pattern. */
 static inline void mal_gc_poison_cell(u8 *cell, u32 cell_size, usize start) {
     if (cell_size > start) {
-        memset(cell + start, 0xDF, cell_size - start);
+        memset(cell + start, MAL_GC_POISON_BYTE, cell_size - start);
     }
 }
 

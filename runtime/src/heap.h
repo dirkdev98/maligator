@@ -38,6 +38,10 @@ typedef struct MalGcLarge MalGcLarge;
 /* Cells of this size or smaller are size-classed in blocks; larger -> LOS. */
 #define MAL_GC_LARGE_THRESHOLD (MAL_GC_BLOCK_SIZE / 4u)
 #define MAL_GC_BLOCK_WORDS (MAL_GC_BLOCK_SIZE / MAL_GC_CELL_ALIGN / 64u)
+/* What fills a reclaimed cell when verification is enabled. As a MalValue the bytes are a
+ * double far from any pointer or int, so a read after the free fails loudly. */
+#define MAL_GC_POISON_BYTE 0xDF
+#define MAL_GC_POISON_VALUE (UINT64_C(0x0101010101010101) * MAL_GC_POISON_BYTE)
 #define MAL_GC_RECYCLED_WARM 1u
 #define MAL_GC_RECYCLED_RETURNED 2u
 

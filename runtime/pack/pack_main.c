@@ -7340,6 +7340,13 @@ MalValue mal_poc_new_instance(MalVm *vm, MalValue constructor, const MalPocLayou
         .shape_word = mal_object_shape_word(layout->shape, MAL_OBJECT_COMPACT),
     }, sizeof(MalObject));
     memcpy(object + 1, &prototype, sizeof(prototype));
+    // The constructor's stores fill the fields of the shape before anything can collect. A slot
+    // past them can still be empty when a collection starts, and its helpers can see a later
+    // store's shape before the value.
+    // Volatile, or the few stores become a library call.
+    volatile MalValue *fields = (MalValue *) ((u8 *) (object + 1) + sizeof(prototype));
+    for (u32 slot = ((const MalShape *) layout->shape)->inline_count, end = layout->slots; slot < end; slot++)
+        fields[slot] = MAL_VALUE_UNDEFINED;
     vm->isolate->object_slot_coallocations++;
     return MAL_OPERATION_RESULT(mal_value_from_ordinary_object(object));
 }
