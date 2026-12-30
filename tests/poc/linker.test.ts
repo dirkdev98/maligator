@@ -3,9 +3,16 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterAll, expect, test } from "vitest";
 import { pinnedLinker } from "#driver/linker";
+import { cliBuild } from "../../bench/poc/scaling/harness.ts";
 import { macosSdk, sdkLinkArguments } from "../../src/apple-sdk.ts";
 import { readElf } from "../../src/compiler/elf.ts";
-import { buildsNative, linksMachO, removeProjects, scratchRoot } from "./support.ts";
+import {
+	buildsNative,
+	linksMachO,
+	preparedPack,
+	removeProjects,
+	scratchRoot,
+} from "./support.ts";
 
 afterAll(removeProjects);
 
@@ -117,3 +124,29 @@ test.skipIf(!buildsNative)("links C whose debugging information is compressed", 
 	expect(linked.stderr).toBe("");
 	expect(linked.status).toBe(0);
 });
+
+test.skipIf(!buildsNative)(
+	"links a program whose functions call each other in one long chain",
+	() => {
+		const directory = scratchRoot();
+		const entry = path.join(directory, "chain.mjs");
+		const output = path.join(directory, "chain");
+		const length = 8000;
+		const steps = Array.from(
+			{ length },
+			(_, step) =>
+				`function step${step}(left) { return left === 0 ? ${step} : step${(step + 1) % length}(left - 1); }`,
+		);
+		writeFileSync(entry, [...steps, "console.log(step0(12));", ""].join("\n"));
+		const built = cliBuild({
+			entry,
+			output,
+			store: path.join(directory, "store"),
+			pack: preparedPack(),
+			traceFile: path.join(directory, "trace.json"),
+		});
+		expect(built.status, built.stderr).toBe(0);
+		expect(execFileSync(output, { encoding: "utf8" })).toBe("12\n");
+	},
+	5 * 60_000,
+);

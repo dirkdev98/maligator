@@ -5741,9 +5741,10 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		if (native.component) return await this.#writeComponent(publication, because);
 		enterOutput(options, "native", "linker");
 		const modules = [...this.#modules()];
-		const inputs = trace.stage("link-archives", () =>
+		const families = trace.stage("link-archives", () =>
 			store.linkArchives(modules.map((node) => node.bucket!.archive)),
 		);
+		const inputs: Array<string> = [];
 		if (this.#assetTable !== undefined)
 			inputs.push(store.putBlob(assetTableObject(native.pack, this.#assetTable)).path);
 		if (options.fixtureEntry !== undefined)
@@ -5752,7 +5753,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		const intl = this.#intlData(intlServices(this.#installers(installerUses)));
 		if (intl !== undefined) inputs.push(this.#intlObject(native.pack, intl));
 		if (native.runtimeCompiler !== undefined) inputs.push(native.runtimeCompiler.archive);
-		for (const input of [...inputs, ...native.pack.linkInputs]) {
+		for (const input of [...families, ...inputs, ...native.pack.linkInputs]) {
 			trace.count("linkInputs");
 			trace.count("linkInputBytes", statSync(input).size);
 		}
@@ -5785,6 +5786,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			return linkAndPublish(trace, {
 				...publication,
 				pack: native.pack,
+				families,
 				inputs: [
 					...inputs,
 					...objects,

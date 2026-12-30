@@ -92,6 +92,8 @@ export type CommittedProduct = Omit<PublishedProduct, "identity">;
 export interface LinkRequest extends Publication {
 	readonly pack: RuntimePack;
 	/** Verified archives, in link order, holding exactly the product's families. */
+	readonly families: ReadonlyArray<string>;
+	/** What else of the program to link, behind those. */
 	readonly inputs: ReadonlyArray<string>;
 	readonly linkArgs?: ReadonlyArray<string>;
 	/** Keeps only the symbols the executable or patcher needs; see `BuildOptions.stripped`. */
@@ -225,6 +227,11 @@ export function linkAndPublish(
 						"-",
 						darwin ? "-order_file" : "--symbol-ordering-file",
 						orderFile.path,
+						// Whole: the linker would otherwise get a family when it reads the one that
+						// calls it, one level deeper on its stack for each call in a chain.
+						...(darwin
+							? request.families.flatMap((archive) => ["-force_load", archive])
+							: ["--whole-archive", ...request.families, "--no-whole-archive"]),
 						...request.inputs,
 						...(request.linkArgs ?? []),
 						root,
