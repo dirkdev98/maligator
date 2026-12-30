@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 158;
+export const PACK_ABI_VERSION = 159;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
 export const DelegateResult = {
@@ -973,8 +973,8 @@ export const NAME_SIZE = 8;
 export const LITERAL_HEADER_SIZE = 8;
 /** What a `MalPocCopyState` has before its key word per name. */
 export const COPY_STATE_SIZE = 104;
-/** `MalPocLiteralState`'s shape pointer and header word, followed by one key word per entry. */
-export const LITERAL_STATE_SIZE = 16;
+/** What a `MalPocLiteralState` has before its key word per entry. */
+export const LITERAL_STATE_SIZE = 24;
 /** `MalPocClosureState`: the constant words of every closure that a site makes. */
 export const CLOSURE_STATE_SIZE = 40;
 /** `MalPocLiteralEntry`: a name, then the definition kind and padding. */

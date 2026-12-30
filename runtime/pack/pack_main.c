@@ -291,7 +291,8 @@ static_assert(offsetof(MalPocAliasFrameRecord, reported) == offsetof(MalNativeAl
 static_assert(sizeof(((MalPocSite *) nullptr)->cache) == sizeof(MalInlineCache), "mal_poc.h site cache size");
 static_assert(_Alignof(MalInlineCache) <= _Alignof(uint64_t), "mal_poc.h site cache alignment");
 static_assert(MAL_POC_SITE_CONSTANT_OFFSET == offsetof(MalPocSite, constant), "mal_poc.h site constant");
-static_assert(sizeof(MalPocLiteralState) == 2 * sizeof(MalValue), "mal_poc.h literal state size");
+static_assert(sizeof(MalPocLiteralState) == 3 * sizeof(MalValue), "mal_poc.h literal state size");
+static_assert(sizeof(MalLiteralRoom) <= sizeof(((MalPocLiteralState *) nullptr)->room), "mal_poc.h literal room");
 static_assert(MAL_POC_EMPTY == MAL_VALUE_EMPTY, "mal_poc.h empty encoding");
 
 static_assert(MAL_POC_CONSTRUCTOR_FRAME == MAL_NATIVE_CONSTRUCTOR_FRAME, "constructor frame tag");
@@ -3113,10 +3114,11 @@ static __attribute__((noinline)) MalShape *mal_poc_resolve_literal_shape(
         shape = mal_shape_add_property(
             shape, key, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
     }
-    state->shape = shape;
-    // Compiled code makes the next object itself once there is a header, so only when the
-    // shape holds every entry.
-    if ((i32) shape->inline_count != literal->count) return shape;
+    return state->shape = shape;
+}
+
+/** Lets compiled code make the next object itself, which has the slots that the compiler gave it. */
+static void mal_poc_publish_literal(const MalPocLiteral *literal, MalPocLiteralState *state) {
     const MalObject object = {
         .header = {.type = MAL_HEAP_OBJECT, .storage = MAL_HEAP_STORAGE_DYNAMIC},
         .extensible = true,
@@ -3125,7 +3127,6 @@ static __attribute__((noinline)) MalShape *mal_poc_resolve_literal_shape(
     };
     static_assert(offsetof(MalObject, shape) == sizeof(state->header));
     memcpy(&state->header, &object, sizeof(state->header));
-    return shape;
 }
 
 static __attribute__((noinline)) MalValue mal_poc_object_new_by_definition(
@@ -3171,15 +3172,35 @@ static __attribute__((noinline)) MalValue mal_poc_object_new_by_definition(
     return object;
 }
 
+/** The slots of the first objects of an empty literal, and what those of another have besides. */
+#define MAL_POC_FIRST_EMPTY_SLOTS 40
+#define MAL_POC_FIRST_MORE_SLOTS 8
+
+/** Makes an object whose fields all are in its shape. */
 static __attribute__((noinline)) MalValue mal_poc_object_new_with_room(
-    MalVm *vm, const MalPocLiteral *literal, MalShape *shape, const MalValue *values
+    MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state, const MalValue *values
 ) {
     MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
-    u8 capacity = (u8) (literal->count + literal->room);
-    MalObject *object = literal->count == 0
-        ? mal_object_try_new_reserved(&vm->heap, prototype, capacity)
-        : mal_object_try_new_shaped_reserved(
-            &vm->heap, prototype, shape, values, (u32) literal->count, capacity);
+    MalLiteralRoom *room = (MalLiteralRoom *) &state->room;
+    const u32 count = (u32) literal->count;
+    u32 slots = count + (u32) literal->room;
+    // Code that came after the program started may go before the objects that it made.
+    const bool lasting =
+        (uptr) state - (uptr) mal_poc_state_of(vm)->own.blocks < program_layout.block_bytes;
+    MalObject *object;
+    if (lasting && !literal->is_row && room->made < MAL_LITERAL_FIRST_OBJECTS && slots <= MAL_POC_FIRST_EMPTY_SLOTS) {
+        const u32 capacity = count == 0 ? MAL_POC_FIRST_EMPTY_SLOTS : slots + MAL_POC_FIRST_MORE_SLOTS;
+        object = mal_object_try_new_first(
+            &vm->heap, prototype, state->shape, values, count, (u8) slots, (u8) capacity, room);
+    } else {
+        if (room->slots > slots) slots = room->slots;
+        else mal_poc_publish_literal(literal, state);
+        if (slots == count && count != 0) return mal_vm_create_object_shaped(vm, state->shape, values, count);
+        object = count == 0
+            ? mal_object_try_new_reserved(&vm->heap, prototype, (u8) slots)
+            : mal_object_try_new_shaped_reserved(
+                &vm->heap, prototype, state->shape, values, count, (u8) slots);
+    }
     if (object == nullptr) {
         mal_vm_throw_allocation_error(vm);
         return MAL_VALUE_UNDEFINED;
@@ -3198,11 +3219,8 @@ MalValue mal_poc_object_new(
         shape = mal_poc_resolve_literal_shape(vm, literal, state);
         if (shape == nullptr) return MAL_VALUE_UNDEFINED;
     }
-    if (__builtin_expect((i32) shape->inline_count == count, 1)) {
-        if (count == 0 || literal->room > 0)
-            return MAL_OPERATION_RESULT(mal_poc_object_new_with_room(vm, literal, shape, values));
-        return MAL_OPERATION_RESULT(mal_vm_create_object_shaped(vm, shape, values, (u32) count));
-    }
+    if (__builtin_expect((i32) shape->inline_count == count, 1))
+        return MAL_OPERATION_RESULT(mal_poc_object_new_with_room(vm, literal, state, values));
     return MAL_OPERATION_RESULT(mal_poc_object_new_by_definition(vm, literal, state, values, count));
 }
 

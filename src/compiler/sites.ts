@@ -29,25 +29,37 @@ const MAX_ROOM = 8;
 const EMPTY_ROOM = 5;
 const INSTANCE_OF = runtime("instanceOf");
 const NEW_RECEIVER = runtime("newReceiver");
-const SUPER_CONSTRUCT = runtime("superConstruct");
-const REQUIRE_THIS = runtime("requireThis");
+/** What gives the code of a constructor the instance that it makes, besides `this`. */
+const INSTANCES: ReadonlySet<number> = new Set([
+	runtime("superConstruct"),
+	runtime("superConstructSpread"),
+	runtime("requireThis"),
+]);
+/** Per call: the operand that its first argument is. */
+const FIRST_ARGUMENT: ReadonlyMap<number, number> = new Map([
+	[Op.Call, 0],
+	[Op.CallValue, 0],
+	[Op.CallMethod, 1],
+	[Op.GuardedCallValue, 1],
+	[Op.GuardedCallMethod, 2],
+]);
 const DEFINE_PRIVATE = runtime("definePrivate");
 
 const NO_ROOMS: ReadonlyMap<number, number> = new Map();
 
 /**
  * How many fields the code of a constructor gives its instances, by names of its own. One
- * that only some of them get counts too.
+ * that only some of them get counts too, and so does a name that a call gets right after the
+ * instance: tools that rewrite class fields leave `defineProperty(this, "name", value)`.
  */
 export function namedFieldsOf(ir: FamilyIr): number {
-	const { op, a, b, operands, names } = ir;
+	const { op, a, b, c, operands, names } = ir;
 	const isInstance = (value: number) =>
-		op[value] === Op.This ||
-		(op[value] === Op.Runtime &&
-			(a[value] === SUPER_CONSTRUCT || a[value] === REQUIRE_THIS));
+		op[value] === Op.This || (op[value] === Op.Runtime && INSTANCES.has(a[value]!));
 	const fields = new Set<string | number>();
 	for (let index = 0; index < ir.length; index++) {
-		const code = op[index];
+		const code = op[index]!;
+		const argument = FIRST_ARGUMENT.get(code);
 		if (code === Op.SetNamed || code === Op.SetNamedSloppy) {
 			if (isInstance(a[index]!)) fields.add(names[b[index]!]!);
 		} else if (code === Op.Runtime) {
@@ -55,6 +67,13 @@ export function namedFieldsOf(ir: FamilyIr): number {
 			const [object, key] = [operands[b[index]!]!, operands[b[index]! + 1]!];
 			if (!isInstance(object)) continue;
 			fields.add(op[key] === Op.String ? names[a[key]!]! : index);
+		} else if (argument !== undefined) {
+			const end = b[index]! + c[index]!;
+			for (let at = b[index]! + argument + 1; at < end; at++) {
+				const name = operands[at]!;
+				if (op[name] === Op.String && isInstance(operands[at - 1]!))
+					fields.add(names[a[name]!]!);
+			}
 		}
 	}
 	return Math.min(fields.size, MAX_SHAPED_FIELDS);
@@ -360,6 +379,7 @@ export function layoutSites(
 	}
 	const bytes = new Uint8Array(Math.ceil(poolSize / 8) * 8);
 	const rooms = objects.length === 0 ? NO_ROOMS : roomsOf(ir);
+	const rows = rowsOf(ir, objects, once);
 	const view = new DataView(bytes.buffer);
 	for (const { at, bytes: text } of pool.values()) bytes.set(text, at);
 	for (const { row, name } of names) {
@@ -370,7 +390,8 @@ export function layoutSites(
 	for (const { row, index } of literals) {
 		const literal = definitionsOf(ir, index);
 		view.setInt32(row, literal.length, true);
-		view.setInt32(row + 4, rooms.get(index) ?? 0, true);
+		view.setInt16(row + 4, rooms.get(index) ?? 0, true);
+		view.setInt16(row + 6, rows.has(index) ? 1 : 0, true);
 		literal.forEach((property, entry) => {
 			view.setInt32(
 				row + LITERAL_HEADER_SIZE + entry * LITERAL_ENTRY_SIZE + NAME_SIZE,
@@ -380,6 +401,22 @@ export function layoutSites(
 		});
 	}
 	return { bytes, offsets, state, rooms, strings: firstString, siteCount, keyCount };
+}
+
+/** The object literals that run once at most and give another literal a value: rows of a table. */
+function rowsOf(
+	{ op, b, c, operands }: FamilyIr,
+	objects: ReadonlyArray<number>,
+	once: Uint8Array | undefined,
+): ReadonlySet<number> {
+	const rows = new Set<number>();
+	if (once === undefined || objects.length === 0) return rows;
+	for (let index = 0; index < op.length; index++) {
+		if (op[index] !== Op.Array && op[index] !== Op.Object) continue;
+		for (const value of operands.subarray(b[index], b[index]! + c[index]!))
+			if (op[value] === Op.Object && once[value] === 1) rows.add(value);
+	}
+	return rows;
 }
 
 /**
@@ -406,7 +443,8 @@ function roomsOf(ir: FamilyIr): ReadonlyMap<number, number> {
 			add(a[index]!, names[b[index]!]!);
 		else if (code === Op.Runtime && a[index] === CLONE_OBJECT) {
 			const defined = ir.constants[a[operands[b[index]! + 1]!]!]!;
-			rooms.set(index, Math.max(0, defined - (ir.c[index]! - COPY_NAMES) / 2));
+			const others = defined - (ir.c[index]! - COPY_NAMES) / 2;
+			rooms.set(index, Math.min(Math.max(0, others), MAX_SHAPED_FIELDS));
 		} else if (code === Op.Runtime && a[index] === LITERAL_DEFINE) {
 			const key = operands[b[index]! + 1]!;
 			add(operands[b[index]!]!, op[key] === Op.String ? names[a[key]!]! : key);

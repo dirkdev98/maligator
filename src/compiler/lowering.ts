@@ -178,7 +178,7 @@ import type { Exit, ExitSite, TakenExit } from "./exits.ts";
 import { firstStoresOf } from "./first-stores.ts";
 import type { FirstStores } from "./first-stores.ts";
 import { blocksWithoutGuesses } from "./granted-tests.ts";
-import { ENTRY_LAUNCHER } from "./graph.ts";
+import { COMMONJS_WRAPPER, ENTRY_LAUNCHER } from "./graph.ts";
 import {
 	isConstant,
 	argumentVectors,
@@ -1721,7 +1721,8 @@ function planFunction(
 	);
 	const { bitGuesses, first, doubles, generic, overflows, live } = versions;
 
-	const once = ir.kind === "module" ? operationsRunOnce(analysis, scratch) : undefined;
+	const runsOnce = ir.kind === "module" || ir.name === COMMONJS_WRAPPER;
+	const once = runsOnce ? operationsRunOnce(analysis, scratch) : undefined;
 	const sites = layoutSites(ir, body.cellNames, once);
 	const stateful = sites.siteCount + sites.keyCount > 0;
 

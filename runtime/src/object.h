@@ -94,7 +94,11 @@ typedef struct MalObject {
     u8 storage_kind : 2;
     /** Property count for packed fields; tagged entry capacity otherwise. */
     u8 slot_capacity;
-    /** Original cell size class capacity beyond the prototype word, in eight-byte units. */
+    /**
+     * Original cell size class capacity beyond the prototype word, in eight-byte units. An
+     * ordinary object that only has its cell has zero here, and one of the first of its literal
+     * more than its `slot_capacity`.
+     */
     u8 inline_payload_eights;
     MalShape *shape;
 } MalObject;
@@ -535,6 +539,30 @@ void mal_object_set_shaped_values(
 __attribute__((noinline)) void mal_object_grow_slots_slow(
     MalObject *object, u32 old_count, u32 new_count
 );
+
+#define MAL_LITERAL_FIRST_OBJECTS 6
+
+/**
+ * What the first objects of a literal tell about how many fields other code adds to it. Those
+ * get ample room: of an options object there is one, and all of the program reads it.
+ */
+typedef struct MalLiteralRoom {
+    /** How many of the first objects were made. */
+    alignas(u64) u8 made;
+    /** As many slots as most of the first objects needed, or zero while the literal has enough. */
+    u8 slots;
+    /** The slots that each of them needed, or zero while those of the literal do. */
+    u8 needed[MAL_LITERAL_FIRST_OBJECTS];
+} MalLiteralRoom;
+
+/**
+ * One of the first objects of a literal. Its cell has `capacity` slots, of which it shows
+ * `slots` for a start, and it tells `room` when it needs more. `room` has to live as long as
+ * the isolate.
+ */
+MalObject *mal_object_try_new_first(
+    MalHeap *heap, MalObject *prototype, MalShape *shape, const MalValue *values, u32 count,
+    u8 slots, u8 capacity, MalLiteralRoom *room);
 
 /** Grow shaped slot storage without reallocating coallocated managed cells. The
  * capacity check stays inline, since most calls already have room. */

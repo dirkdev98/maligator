@@ -603,7 +603,10 @@ typedef struct MalPocLiteralEntry {
 typedef struct MalPocLiteral {
     int32_t count;
     /* How many slots its object has besides, for what the code after it adds. */
-    int32_t room;
+    int16_t room;
+    /* Whether it makes one object at most, which goes into another right away. Code that adds
+     * fields to such a row of a table is rare, and tables are long. */
+    int16_t is_row;
     MalPocLiteralEntry entries[];
 } MalPocLiteral;
 
@@ -613,6 +616,8 @@ typedef struct MalPocLiteralState {
     /* The first word of an object of that shape, without its mark. Zero until the shape is
      * known, and for good when the shape does not hold every entry. */
     uint64_t header;
+    /* `MalLiteralRoom`. */
+    uint64_t room;
     MalValue keys[];
 } MalPocLiteralState;
 

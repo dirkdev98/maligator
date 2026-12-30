@@ -654,25 +654,74 @@ static void mal_object_teach_constructor(MalObject *object, u32 count) {
     slack->slots = mal_object_slots_for(count);
 }
 
-static void mal_object_grow_slots_bracketed(MalObject *object, u32 old_count, u32 new_count);
+/*
+ * The first object of a literal has one slot behind its capacity, which holds the address of
+ * its `MalLiteralRoom` with its number in the low bits. It says how much its cell holds from
+ * the start and shows less than that, which no other object with only a cell does.
+ */
+MalObject *mal_object_try_new_first(
+    MalHeap *heap, MalObject *prototype, MalShape *shape, const MalValue *values, u32 count,
+    u8 slots, u8 capacity, MalLiteralRoom *room
+) {
+    static_assert(MAL_LITERAL_FIRST_OBJECTS <= alignof(MalLiteralRoom));
+    assert(count <= slots && slots <= capacity && room->made < MAL_LITERAL_FIRST_OBJECTS);
+    const u8 cell = capacity + 1;
+    MalObject *object = count == 0
+        ? mal_object_try_new_reserved(heap, prototype, cell)
+        : mal_object_try_new_shaped_reserved(heap, prototype, shape, values, count, cell);
+    if (object == nullptr) return nullptr;
+    const u64 lesson = (u64) (uptr) room | room->made++;
+    memcpy((MalValue *) mal_object_fields_nonempty(object) + capacity, &lesson, sizeof lesson);
+    object->inline_payload_eights = cell;
+    object->slot_capacity = slots;
+    return object;
+}
+
+static bool mal_object_is_first(const MalObject *object) {
+    return object->header.type == MAL_HEAP_OBJECT && object->storage_kind == MAL_OBJECT_COMPACT &&
+        object->slot_capacity < object->inline_payload_eights;
+}
+
+/** Tells the literal of a first object that this one needs `slots`. */
+static void mal_object_teach_literal(const MalObject *object, u8 slots) {
+    u64 lesson;
+    memcpy(&lesson, (const MalValue *) mal_object_fields_nonempty(object) + object->inline_payload_eights - 1, sizeof lesson);
+    const u64 ordinal = lesson % alignof(MalLiteralRoom);
+    MalLiteralRoom *room = (MalLiteralRoom *) (uptr) (lesson - ordinal);
+    room->needed[ordinal] = slots;
+    for (u32 i = 0; i < MAL_LITERAL_FIRST_OBJECTS; i++) {
+        u32 as_many = 0;
+        for (u32 j = 0; j < MAL_LITERAL_FIRST_OBJECTS; j++) as_many += room->needed[j] >= room->needed[i];
+        if (2 * as_many > MAL_LITERAL_FIRST_OBJECTS && room->needed[i] > room->slots) room->slots = room->needed[i];
+    }
+}
+
+static void mal_object_grow_slots_bracketed(MalObject *object, u32 old_count, u32 new_count, bool first);
 
 void mal_object_grow_slots_slow(MalObject *object, u32 old_count, u32 new_count) {
+    // Before any other object learns here how much its cell holds.
+    const bool first = mal_object_is_first(object);
+    if (first && new_count <= MAL_SHAPE_ORDINARY_SLOTS)
+        mal_object_teach_literal(object, mal_object_slots_for(new_count));
     if (new_count > mal_object_inline_slot_capacity(object)) mal_object_teach_constructor(object, new_count);
     bool layout = mal_object_layout_begin(object);
-    mal_object_grow_slots_bracketed(object, old_count, new_count);
+    mal_object_grow_slots_bracketed(object, old_count, new_count, first);
     mal_heap_layout_end(&object->header, layout);
 }
 
-static void mal_object_grow_slots_bracketed(MalObject *object, u32 old_count, u32 new_count) {
+static void mal_object_grow_slots_bracketed(MalObject *object, u32 old_count, u32 new_count, bool first) {
     assert(new_count <= MAL_SHAPE_MAX_INLINE_SLOTS);
     assert(new_count > object->slot_capacity);
-    u32 inline_capacity = mal_object_inline_slot_capacity(object);
+    u32 inline_capacity = mal_object_inline_slot_capacity(object) - first;
     if (new_count <= inline_capacity) {
+        u32 capacity = inline_capacity;
+        // It has to come back here for more than it asks now, to tell the literal.
+        if (first && mal_object_slots_for(new_count) < capacity) capacity = mal_object_slots_for(new_count);
         // Cells allocated without clearing keep a previous occupant's bytes past the
         // fields their constructor wrote.
         mal_object_clear_spare_slots(
-            (MalValue *) ((u8 *) (object + 1) + sizeof(void *)), old_count, inline_capacity);
-        object->slot_capacity = (u8) inline_capacity;
+            (MalValue *) ((u8 *) (object + 1) + sizeof(void *)), old_count, capacity);
+        object->slot_capacity = (u8) capacity;
         return;
     }
     u32 capacity = object->slot_capacity < MAL_OBJECT_FIRST_GROWTH_SLOTS
@@ -738,7 +787,8 @@ void mal_object_record_slot_dictionary_migration(MalObject *object) {
 }
 
 void mal_object_release_slots(MalObject *object) {
-    assert(!mal_object_storage_is_borrowed(object));
+    // One that shows fewer slots than its cell has is the first object of a literal.
+    assert(!mal_object_storage_is_borrowed(object) && object->storage_kind != MAL_OBJECT_COMPACT);
     bool layout = mal_object_layout_begin(object);
     if (object->slots_owned) {
         mal_heap_free_storage_raw(mal_gc_current_heap(), &object->header, mal_object_fields(object));

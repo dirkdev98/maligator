@@ -50,6 +50,8 @@ describe("receivers whose fields arrive through calls during construction", () =
 		["a branching", "branching", "interpreted"],
 		["a derived", "declared", "compiled"],
 		["a derived", "declared", "interpreted"],
+		["a rewritten", "rewritten", "compiled"],
+		["a rewritten", "rewritten", "interpreted"],
 		["a caller-completed", "completed", "compiled"],
 		["a caller-completed", "completed", "interpreted"],
 	] as const)(

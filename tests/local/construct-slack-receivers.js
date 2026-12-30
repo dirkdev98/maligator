@@ -74,6 +74,9 @@ for (let i = 0; i < 2000; i++) {
 console.log("branching", branchingCount, branchingTotal);
 if (process.env.CONSTRUCT_SLACK_CASE === "branching") process.exit(0);
 
+// Classes that make one instance each take long to make, so few when nothing counts them.
+const classes = process.env.CONSTRUCT_SLACK_CASE === undefined ? 100 : 2000;
+
 // A class that makes one instance, whose fields are those of its own code and of the class
 // it extends.
 function onlyInstance(round) {
@@ -113,7 +116,7 @@ function onlyInstance(round) {
 }
 let declaredCount = 0;
 let declaredTotal = 0;
-for (let i = 0; i < 2000; i++) {
+for (let i = 0; i < classes; i++) {
 	const only = onlyInstance(i);
 	declaredTotal += only.label().length + only.g + only.p;
 	declaredCount++;
@@ -125,6 +128,53 @@ console.log(
 	Object.keys(onlyInstance(0)).join(),
 );
 if (process.env.CONSTRUCT_SLACK_CASE === "declared") process.exit(0);
+
+// The same for a class whose fields a tool rewrote to calls, and one without a constructor
+// that extends it.
+function defineField(object, key, value) {
+	return Object.defineProperty(object, key, {
+		value,
+		configurable: true,
+		enumerable: true,
+		writable: true,
+	});
+}
+function onlyRewritten(round) {
+	class Rewritten {
+		constructor() {
+			defineField(this, "a", round);
+			defineField(this, "b", 2);
+			defineField(this, "c", 3);
+			defineField(this, "d", 4);
+			defineField(this, "e", 5);
+			defineField(this, "f", 6);
+			defineField(this, "g", 7);
+		}
+	}
+	class Forwarding extends Rewritten {
+		h = 8;
+		i = 9;
+		j = 10;
+		k = 11;
+		l = 12;
+		m = 13;
+	}
+	return new Forwarding();
+}
+let rewrittenCount = 0;
+let rewrittenTotal = 0;
+for (let i = 0; i < classes; i++) {
+	const only = onlyRewritten(i);
+	rewrittenTotal += only.a + only.g + only.m;
+	rewrittenCount++;
+}
+console.log(
+	"rewritten",
+	rewrittenCount,
+	rewrittenTotal,
+	Object.keys(onlyRewritten(0)).join(),
+);
+if (process.env.CONSTRUCT_SLACK_CASE === "rewritten") process.exit(0);
 
 // Instances that other code completes after their construction, as a parser does.
 class Node {
