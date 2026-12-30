@@ -394,7 +394,7 @@ MalKey mal_intrinsic_static_string_key(MalVm *vm, const byte *name) {
 MalPropertyLookup mal_object_get_own_static_resolve(
     MalVm *vm, const MalObject *object, const byte *name
 ) {
-    const MalShape *shape = object->shape;
+    const MalShape *shape = mal_object_shape(object);
     MalStaticSlotCacheEntry *set = mal_static_slot_cache_set(vm, shape, name);
     // Shapes never change their props, but an overflow table can still hold the name.
     bool shape_only = mal_object_overflow(object) == nullptr || object->overflow_private_only;
@@ -907,24 +907,24 @@ void mal_intrinsics_init(MalVm *vm) {
     for (usize i = 0; i < countof(watched_lookup_objects); i++) {
         MalValue obj = vm->intrinsics[watched_lookup_objects[i]];
         if (mal_value_is_object(obj)) {
-            mal_value_to_object(obj)->watched_method_proto = true;
+            mal_object_watch(mal_value_to_object(obj));
         }
     }
     // Every builtin constructor (their static methods live in the overflow table).
     for (usize i = 0; i < countof(constructor_slots); i++) {
         MalValue value = vm->intrinsics[constructor_slots[i]];
         if (mal_value_is_object(value)) {
-            mal_value_to_object(value)->watched_method_proto = true;
+            mal_object_watch(mal_value_to_object(value));
         }
     }
     for (i32 kind = 0; kind < MAL_TA_KIND_COUNT; kind++) {
         MalValue value = vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_KIND_CONSTRUCTOR_BASE + kind];
         if (mal_value_is_object(value)) {
-            mal_value_to_object(value)->watched_method_proto = true;
+            mal_object_watch(mal_value_to_object(value));
         }
         value = vm->intrinsics[MAL_INTRINSIC_TYPED_ARRAY_KIND_PROTOTYPE_BASE + kind];
         if (mal_value_is_object(value)) {
-            mal_value_to_object(value)->watched_method_proto = true;
+            mal_object_watch(mal_value_to_object(value));
         }
     }
 }

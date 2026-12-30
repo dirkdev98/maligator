@@ -1149,7 +1149,7 @@ bool mal_vm_constructor_prototype_data(MalVm *vm, const MalObject *constructor, 
     MalString *atom = vm->hot_intrinsic_keys[MAL_HOT_KEY_PROTOTYPE];
     if (atom == nullptr) return false;
     MalHeap *heap = &vm->heap;
-    const MalShape *shape = constructor->shape;
+    const MalShape *shape = mal_object_shape(constructor);
     MalTable *table = mal_object_overflow(constructor);
     if (shape->inline_count != 0) {
         if (mal_vm_try_constructor_prototype_shape(vm, constructor, out)) return true;

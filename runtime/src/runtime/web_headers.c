@@ -557,7 +557,7 @@ static const MalObject *mal_headers_plain_string_record(MalValue input) {
     if (!mal_value_is_heap_type(input, MAL_HEAP_OBJECT)) return nullptr;
     const MalObject *object = mal_value_to_object(input);
     if (object->is_arguments || mal_object_overflow(object) != nullptr) return nullptr;
-    const MalShape *shape = object->shape;
+    const MalShape *shape = mal_object_shape(object);
     for (u32 i = 0; i < shape->inline_count; i++) {
         const MalShapeProp *prop = &shape->props[i];
         if (!mal_value_is_string(prop->key) ||
@@ -582,7 +582,7 @@ static bool mal_headers_convert_record(
     MalArrayObject *keys = nullptr;
     u32 key_count;
     if (plain != nullptr) {
-        key_count = plain->shape->inline_count;
+        key_count = mal_object_shape(plain)->inline_count;
     } else {
         if (!mal_vm_own_property_keys(vm, input, &roots[1])) {
             mal_gc_unroot(&roots_span);
@@ -608,7 +608,7 @@ static bool mal_headers_convert_record(
     bool ok = true;
     for (u32 i = 0; i < key_count; i++) {
         if (plain != nullptr) {
-            const MalShapeProp *prop = &plain->shape->props[i];
+            const MalShapeProp *prop = &mal_object_shape(plain)->props[i];
             MalValue *pair = &init->record[init->record_count * 2];
             if (!mal_headers_to_byte_string(vm, prop->key, &pair[0]) ||
                 !mal_headers_to_byte_string(

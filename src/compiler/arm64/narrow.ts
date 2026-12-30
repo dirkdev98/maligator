@@ -419,33 +419,6 @@ class NarrowArm64Machine extends Arm64Machine {
 		this.#spoil([17]);
 	}
 
-	override branchUnlessMatchAt(
-		flags: General,
-		mask: bigint,
-		a: General,
-		base: General,
-		offset: number,
-		_temp: General,
-		to: Label,
-	): void {
-		super.branchUnlessMatchAt(flags, mask, a, base, offset, 17, to);
-		this.#spoil([17]);
-	}
-
-	override branchUnlessMatch(
-		flags: General,
-		mask: bigint,
-		a: General,
-		b: General,
-		to: Label,
-	): void {
-		this.#onBothEdges(
-			to,
-			(label) => super.branchUnlessMatch(flags, mask, a, b, label),
-			() => this.#spoil([TAG]),
-		);
-	}
-
 	override leaveSharedUnlessZero(byteOffset: number, to: Label): void {
 		this.#onBothEdges(
 			to,

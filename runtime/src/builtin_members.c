@@ -21,7 +21,7 @@ void mal_builtin_members_define(MalVm *vm, MalObject *object, MalBuiltinMemberGr
     }
     if (list == nullptr) return;
     MalTable *table = mal_object_overflow(object);
-    if (list->count > 1 && table != nullptr && object->shape == mal_shape_dictionary_empty()) {
+    if (list->count > 1 && table != nullptr && mal_object_shape(object) == mal_shape_dictionary_empty()) {
         (void) mal_table_reserve(table, mal_table_size(table) + (usize) list->count);
     }
     if (list->install_all != nullptr) {

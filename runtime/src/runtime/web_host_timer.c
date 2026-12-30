@@ -70,20 +70,20 @@ static MAL_ISOLATE_LOCAL struct {
 } timeout_state;
 
 static inline bool timeout_has_schedule_shape(const MalObject *object) {
-    return object->shape == timeout_state.shape || object->shape == timeout_state.args_shape;
+    return mal_object_shape(object) == timeout_state.shape || mal_object_shape(object) == timeout_state.args_shape;
 }
 
 static MalValue *timeout_slot(MalObject *object, u32 index) {
     if (timeout_has_schedule_shape(object)) {
-        if (index == TIMEOUT_ARGS && object->shape == timeout_state.shape) return nullptr;
+        if (index == TIMEOUT_ARGS && mal_object_shape(object) == timeout_state.shape) return nullptr;
         return (MalValue *) mal_object_fields_nonempty(object) + index;
     }
-    if (object->shape == timeout_state.id_shape) return nullptr;
+    if (mal_object_shape(object) == timeout_state.id_shape) return nullptr;
     return mal_object_private_value_slot(object, mal_value_to_symbol(timeout_state.keys[index]));
 }
 
 static void timeout_drop_callback(MalObject *object) {
-    if (object->shape == timeout_state.shape) {
+    if (mal_object_shape(object) == timeout_state.shape) {
         mal_object_field_store_shaped(object, TIMEOUT_CALLBACK, MAL_VALUE_UNDEFINED);
         return;
     }
@@ -700,7 +700,7 @@ static MalKey timeout_id_key(void) {
 static i64 timeout_id(MalVm *vm, MalValue value) {
     if (vm != timeout_state.vm || !mal_value_is_object(value)) return 0;
     MalObject *object = mal_value_to_object(value);
-    if (timeout_has_schedule_shape(object) || object->shape == timeout_state.id_shape)
+    if (timeout_has_schedule_shape(object) || mal_object_shape(object) == timeout_state.id_shape)
         return (i64) mal_ops_number_as_f64(mal_object_field_load_shaped(object, TIMEOUT_ID));
     MalPropertyLookup id = mal_object_get_own(object, timeout_id_key());
     return id.present ? (i64) mal_ops_number_as_f64(id.desc.value) : 0;
@@ -888,7 +888,7 @@ static inline void timeout_clear_handle(MalVm *vm, MalValue handle, i64 id) {
     timeout_drop_callback(object);
     MalHostTimer *timer = mal_host_find_timer(vm, id);
     if (timer != nullptr) mal_host_cancel_timer(mal_host(vm), timer);
-    if (!timeout_has_schedule_shape(object) && object->shape != timeout_state.id_shape)
+    if (!timeout_has_schedule_shape(object) && mal_object_shape(object) != timeout_state.id_shape)
         timeout_clear_detached(vm, handle);
 }
 

@@ -169,10 +169,6 @@ function cases(): Array<Case> {
 			add(`mov ${address(operand, width)}, ${immediate(-2, width)}`, (asm) =>
 				asm.storeImmAt(width, operand.base, operand.disp, -2),
 			);
-			if (width === 64)
-				add(`test ${address(operand, width)}, ${name(R13, width)}`, (asm) =>
-					asm.testLoadAt(R13, operand.base, operand.disp),
-				);
 			for (const op of Object.keys(ALU) as Array<AluOp>)
 				add(`${op} ${name(R13, width)}, ${address(operand, width)}`, (asm) =>
 					asm.aluLoadAt(op, width, R13, operand.base, operand.disp),

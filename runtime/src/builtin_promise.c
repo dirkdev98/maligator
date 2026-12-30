@@ -107,7 +107,7 @@ static bool mal_promise_is_canonical_intrinsic(
     }
 
     MalObject *object = &mal_value_to_promise_object(value)->object;
-    if (object->shape->inline_count != 0 || mal_object_overflow(object) != nullptr) {
+    if (mal_object_shape(object)->inline_count != 0 || mal_object_overflow(object) != nullptr) {
         return false;
     }
 
@@ -134,8 +134,8 @@ static bool mal_promise_resolution_is_plain_result(MalVm *vm, MalValue value) {
         return false;
     }
     const MalObject *object = mal_value_to_object(value);
-    return object->shape != nullptr &&
-        (object->shape == vm->iterator_result_shape || object->shape == vm->read_result_shape) &&
+    return mal_object_shape(object) != nullptr &&
+        (mal_object_shape(object) == vm->iterator_result_shape || mal_object_shape(object) == vm->read_result_shape) &&
         !mal_object_has_public_overflow(object) &&
         mal_object_prototype(object) ==
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);

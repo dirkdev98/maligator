@@ -28,14 +28,14 @@ static bool numeric_field_stores(MalVm *vm) {
     MalValue live = mal_value_from_object(object);
     MalRootSpan root;
     mal_gc_root(&root, &live, 1);
-    MalShape *shape = object->shape;
+    MalShape *shape = mal_object_shape(object);
     bool ok = true;
     const f64 integers[] = {INT32_MIN, -1.0, 0.0, 1.0, INT32_MAX};
     for (usize index = 0; index < sizeof(integers) / sizeof(integers[0]); index++) {
         MalValue boxed = mal_value_from_f64_convert_nan(integers[index]);
         mal_object_field_store(object, 0, boxed);
         f64 loaded;
-        ok = ok && object->shape == shape &&
+        ok = ok && mal_object_shape(object) == shape &&
             mal_ops_try_number_as_f64(mal_object_field_load(object, 0), &loaded) &&
             loaded == integers[index] && !!signbit(loaded) == !!signbit(integers[index]);
     }
@@ -140,7 +140,7 @@ static bool growing_preserves_fields(MalVm *vm, u32 mode) {
         MalKey key = mal_key_from_value(mal_value_from_string(keys[count]));
         ok = mal_object_define_own(object, key, &desc) == MAL_DEFINE_OWN_APPLIED &&
             mal_value_to_object(live[1]) == object &&
-            object->shape->inline_count == count + 1 &&
+            mal_object_shape(object)->inline_count == count + 1 &&
             object->slot_capacity >= count + 1 &&
             (fits_inline ? !object->slots_owned && mal_object_fields(object) == inline_fields
                 : fields_moved_out_of_cell(object));
@@ -149,7 +149,7 @@ static bool growing_preserves_fields(MalVm *vm, u32 mode) {
         mal_gc_collect(vm);
         for (u32 slot = 0; ok && slot < count; slot++) {
             ok = mal_object_field_load(object, slot) == values[slot] &&
-                object->shape->props[slot].key == mal_value_from_string(keys[slot]);
+                mal_object_shape(object)->props[slot].key == mal_value_from_string(keys[slot]);
             if (ok && slot % 4 == 2) {
                 ok = mal_object_field_load(mal_value_to_object(values[slot]), 0) == marker;
             }
@@ -183,7 +183,7 @@ static MalValue record_layout(
     i32 flags = object->header.storage == MAL_HEAP_STORAGE_DYNAMIC ? 1 : 0;
     if (object->storage_kind == MAL_OBJECT_COMPACT) flags |= 2;
     if (object->storage_kind == MAL_OBJECT_EXTERNAL) flags |= 64;
-    if (object->shape == mal_shape_dictionary_empty()) flags |= 128;
+    if (mal_object_shape(object) == mal_shape_dictionary_empty()) flags |= 128;
     return mal_value_from_i32(flags);
 }
 

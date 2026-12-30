@@ -534,16 +534,6 @@ export function tstImm(n: Register, bitmask: bigint): number | undefined {
 		: (0xf200001f | (encoded << 10) | (register(n) << 5)) >>> 0;
 }
 
-/** TST x<n>, x<m> */
-export function tst(n: Register, m: Register): number {
-	return (0xea00001f | (register(m) << 16) | (register(n) << 5)) >>> 0;
-}
-
-/** CCMP x<n>, x<m>, #0, eq: compares when Z is set, and otherwise clears it. */
-export function ccmpEq(n: Register, m: Register): number {
-	return (0xfa400000 | (register(m) << 16) | (register(n) << 5)) >>> 0;
-}
-
 /** CCMP w<n>, w<m>, #0, eq: compares when Z is set, and otherwise leaves that w<n> is lower. */
 export function ccmpWEq(n: Register, m: Register): number {
 	return (0x7a400000 | (register(m) << 16) | (register(n) << 5)) >>> 0;

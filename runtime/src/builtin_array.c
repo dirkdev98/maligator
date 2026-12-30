@@ -2066,7 +2066,7 @@ bool mal_builtin_array_push_try_direct(
     MalArrayObject *array = mal_value_to_array_object(this_value);
     // An empty own-property layout cannot shadow the inherited method.
     bool may_shadow =
-        (array->object.shape != nullptr && array->object.shape->inline_count != 0) ||
+        (mal_object_shape(&array->object) != nullptr && mal_object_shape(&array->object)->inline_count != 0) ||
         mal_object_has_public_overflow(&array->object);
     if (!mal_value_is_array_object(prototype_value) ||
         mal_object_prototype(&array->object) != mal_value_to_object(prototype_value) ||
@@ -2130,7 +2130,7 @@ bool mal_builtin_array_pair_destructure_try(
     // An empty own-property layout cannot hold an @@iterator override.
     if (mal_object_prototype(object) !=
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]) ||
-        ((object->shape->inline_count != 0 || mal_object_overflow(object) != nullptr) &&
+        ((mal_object_shape(object)->inline_count != 0 || mal_object_overflow(object) != nullptr) &&
          mal_object_get_own(
              object, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR)).present)) {
         return false;
@@ -2475,7 +2475,7 @@ static inline __attribute__((always_inline)) MalArrayObject *mal_builtin_array_c
         return nullptr;
     }
     // An empty shape and no public overflow prove that no own symbol can run a getter.
-    if ((array->object.shape->inline_count != 0 ||
+    if ((mal_object_shape(&array->object)->inline_count != 0 ||
          mal_object_has_public_overflow(&array->object)) &&
         mal_object_get_own(&array->object, mal_intrinsic_symbol_key(
             vm, MAL_INTRINSIC_SYMBOL_IS_CONCAT_SPREADABLE)).present) {
@@ -2500,7 +2500,7 @@ static bool mal_builtin_array_concat_dense(
     if (receiver == nullptr) return false;
     // The protector preserves the intrinsic constructor and species getter. Only
     // an own constructor can override them on this exact current-realm Array.
-    if ((receiver->object.shape->inline_count != 0 ||
+    if ((mal_object_shape(&receiver->object)->inline_count != 0 ||
          mal_object_has_public_overflow(&receiver->object)) &&
         mal_object_get_own(&receiver->object,
             mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_CONSTRUCTOR)).present) {
@@ -5242,7 +5242,7 @@ static bool mal_array_default_species(MalVm *vm, MalValue recv) {
 
     // Callers have matched the receiver's prototype to %Array.prototype%. An empty
     // own layout holds no `constructor` that could redirect species.
-    bool may_shadow = (receiver->shape != nullptr && receiver->shape->inline_count != 0) ||
+    bool may_shadow = (mal_object_shape(receiver) != nullptr && mal_object_shape(receiver)->inline_count != 0) ||
         mal_object_has_public_overflow(receiver);
     MalKey ctor_key = mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_CONSTRUCTOR);
     if (may_shadow && mal_object_get_own(receiver, ctor_key).present) {

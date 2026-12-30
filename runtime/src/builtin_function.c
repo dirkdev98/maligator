@@ -133,7 +133,7 @@ static MalValue mal_builtin_function_bound_length(MalValue target_length, i32 bo
 static MalClosureMetadata *mal_builtin_function_pristine_row(MalVm *vm, MalValue target) {
     if (!mal_value_is_heap_type(target, MAL_HEAP_FUNCTION_OBJECT)) return nullptr;
     const MalObject *object = mal_value_to_object(target);
-    if (!mal_object_storage_is_borrowed(object) || object->shape != vm->closure_metadata_shape) {
+    if (!mal_object_storage_is_borrowed(object) || mal_object_shape(object) != vm->closure_metadata_shape) {
         return nullptr;
     }
     MalClosureMetadata *row =

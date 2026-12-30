@@ -169,23 +169,6 @@ export interface Machine<Relocation = unknown> {
 		temp: General,
 		to: Label,
 	): void;
-	/** Unless `a` equals the word at `base + offset` and `flags` has no bit of `mask`. Clobbers TAG. */
-	branchUnlessMatchAt(
-		flags: General,
-		mask: bigint,
-		a: General,
-		base: General,
-		offset: number,
-		temp: General,
-		to: Label,
-	): void;
-	branchUnlessMatch(
-		flags: General,
-		mask: bigint,
-		a: General,
-		b: General,
-		to: Label,
-	): void;
 	/**
 	 * Unless the low half of `counted` is above `index`, unsigned 32 bits each, and its upper
 	 * half has every bit of `set` and none of `clear`, which adjoin. Clobbers TAG.
@@ -255,8 +238,13 @@ export interface Machine<Relocation = unknown> {
 		index: General,
 		zeroExtendedIndex?: true,
 	): void;
-	/** Clobbers TAG. */
-	storeIndexed64(from: General, base: General, index: General): void;
+	/** Clobbers TAG. `zeroExtendedIndex` as for `loadIndexed64`. */
+	storeIndexed64(
+		from: General,
+		base: General,
+		index: General,
+		zeroExtendedIndex?: true,
+	): void;
 	/** 8- and 16-bit kinds extend to 32 bits by their sign. Clobbers TAG. */
 	loadInteger(kind: IntegerKind, to: General, base: General, index: General): void;
 	/** Clobbers TAG. */
@@ -310,6 +298,8 @@ export interface Machine<Relocation = unknown> {
 	xor32(to: General, a: General, b: General): void;
 	/** `a ^ (b >>> by | b << 64 - by)`. Clobbers TAG, which may be `b`. */
 	xorRotated64(to: General, a: General, b: General, by: number): void;
+	/** `to` is not `b`. */
+	xor64(to: General, a: General, b: General): void;
 	not32(to: General, a: General): void;
 	/**
 	 * The low bytes of `from`, as many as `kind` has, in the other order. 16-bit kinds extend

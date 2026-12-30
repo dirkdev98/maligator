@@ -1808,7 +1808,7 @@ static MalValue mal_buffer_prototype_compare(
 static bool mal_buffer_has_view_getters(MalVm *vm, MalTypedArrayObject *array, MalValue callee) {
     MalNativeFunctionObject *method = mal_value_to_native_function_object(callee);
     MalObject *prototype = mal_value_to_object(method->slots[0]);
-    if (array->object.shape->inline_count != 0 || mal_object_has_public_overflow(&array->object)
+    if (mal_object_shape(&array->object)->inline_count != 0 || mal_object_has_public_overflow(&array->object)
         || mal_object_prototype(&array->object) != prototype) return false;
     u64 epoch = vm->isolate->prototype_chain_epoch;
     if (epoch != 0 && epoch <= INT32_MAX && method->slots[1] == mal_value_from_i32((i32) epoch)) return true;
@@ -3039,7 +3039,7 @@ void mal_node_buffer_ensure(MalVm *vm) {
 
     // Install every method before watching the prototype so lookup can reuse the
     // typed-array chain without treating initialization as a JavaScript mutation.
-    prototype->watched_method_proto = true;
+    mal_object_watch(prototype);
     vm->intrinsics[MAL_INTRINSIC_NODE_BUFFER_CONSTRUCTOR] = roots[1];
     vm->intrinsics[MAL_INTRINSIC_NODE_BUFFER_PROTOTYPE] = roots[0];
     mal_intrinsic_define_data(vm,

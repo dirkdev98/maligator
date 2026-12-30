@@ -1735,7 +1735,7 @@ bool mal_ffi_record_fields(
     if (mal_value_is_heap_type(record, MAL_HEAP_OBJECT)) {
         MalObject *object = mal_value_to_object(record);
         MalShape *shape = ffi_record_shape(vm, type);
-        if (shape != nullptr && object->shape == shape) {
+        if (shape != nullptr && mal_object_shape(object) == shape) {
             const MalValue *fields = mal_object_fields_nonempty(object);
             for (i32 index = 0; index < type->field_count; index++) values[index] = fields[index];
             return true;
@@ -1761,7 +1761,7 @@ static MalValue *ffi_record_leaves(
     if (!mal_value_is_heap_type(record, MAL_HEAP_OBJECT)) return nullptr;
     MalObject *object = mal_value_to_object(record);
     MalShape *shape = ffi_record_shape(vm, type);
-    if (shape == nullptr || object->shape != shape) return nullptr;
+    if (shape == nullptr || mal_object_shape(object) != shape) return nullptr;
     // The shape proves every field is an own slot; a record has at least one.
     const MalValue *fields = mal_object_fields_nonempty(object);
     i32 count = type->field_count;
@@ -1793,7 +1793,7 @@ bool mal_ffi_try_record_elements(
     for (i32 index = 0; index < length; index++) {
         MalValue element = dense[index];
         if (mal_value_is_array_hole(element) || !mal_value_is_heap_type(element, MAL_HEAP_OBJECT)
-            || mal_value_to_object(element)->shape != shape) return false;
+            || mal_object_shape(mal_value_to_object(element)) != shape) return false;
         MalValue *fields = values + (usize) index * (usize) count;
         const MalValue *slots = mal_object_fields_nonempty(mal_value_to_object(element));
         for (i32 field = 0; field < count; field++) fields[field] = slots[field];

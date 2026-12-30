@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 163;
+export const PACK_ABI_VERSION = 164;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
 export const DelegateResult = {
@@ -580,10 +580,17 @@ export const OBJECT_EXTERNAL_STORAGE = 1 << 14;
 /** The byte of an object whose value says that a function borrows its definition's properties. */
 export const OBJECT_BORROWS_OFFSET = 7;
 export const OBJECT_BORROWS = 255;
-/** Bits of the flag halfword where the first word of an object has them. */
-export const flagsInHeader = (flags: number): bigint =>
-	BigInt(flags) << BigInt(8 * OBJECT_FLAGS_OFFSET);
+/** An object's shape word: its shape, with `OBJECT_SHAPE_BITS` below that. */
 export const OBJECT_SHAPE_OFFSET = 8;
+/**
+ * Set in the shape word of an object that has a storage record. Without it the prototype and
+ * the shape's fields are in the cell, and the object has no other properties but those that
+ * its heap type has in its own way.
+ */
+export const OBJECT_RECORDED = 1;
+/** Set in the shape word of an object whose writes other code has to know of. */
+export const OBJECT_OBSERVED = 2;
+export const OBJECT_SHAPE_BITS = OBJECT_RECORDED | OBJECT_OBSERVED;
 /** `MalShape`'s u16 count of properties, and its `MalShapeProp` rows, which begin with the key. */
 export const SHAPE_COUNT_OFFSET = 4;
 export const SHAPE_PROPERTIES_OFFSET = 8;
@@ -1085,17 +1092,13 @@ export const VM_WORDS: ReadonlyArray<bigint> = [
 	Value.payload,
 	BigInt(Value.objectClass) << 48n,
 	Value.undefined,
-	flagsInHeader(OBJECT_STORAGE_MASK),
 	Value.int32Tag,
 	Value.heapLow,
 	Value.null,
 	Value.true,
 	Value.empty,
-	flagsInHeader(OBJECT_STORAGE_RECORD),
 	Value.nan,
 	Value.hole,
 	BigInt(STATIC_CLASS_HIGH) << 48n,
-	flagsInHeader(OBJECT_STORAGE_MASK | OBJECT_PROTOTYPE_FLAG | OBJECT_BUILTIN_FLAGS),
-	flagsInHeader(OBJECT_PROTOTYPE_FLAG | OBJECT_BUILTIN_FLAGS),
 	Value.false,
 ];

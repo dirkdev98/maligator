@@ -795,6 +795,41 @@ for (const make of [() => ({}), () => [1], () => new Map(), () => Object.create(
 }`);
 	});
 
+	test("objects that others come to inherit from, at sites that know them", async () => {
+		await everywhere(`${show}
+const site = () => ({ get: (o) => o.x, set: (o, v) => { "use strict"; o.x = v }, add: (o, v) => { o.x += v; return o.x } })
+const { get, set, add } = site(), other = site()
+const warm = (o) => { for (let i = 0; i < 40; i++) { set(o, i); get(o); add(o, 1); other.set(o, i) } }
+const parent = { x: 1, y: 2 }
+warm(parent)
+const child = Object.create(parent)
+show(get(child), add(parent, 5), get(child), set(parent, 42), get(child), child.y)
+for (let i = 0; i < 9; i++) { set(parent, i); show(get(child), add(parent, i), get(child)) }
+set(child, 7)
+show(get(child), get(parent), Object.keys(child).join())
+let seen = 0
+const guarded = { x: 0, y: 1 }, heir = Object.create(guarded)
+warm(guarded)
+Object.defineProperty(guarded, "x", { set(value) { seen += value }, get() { return -1 } })
+for (let i = 0; i < 5; i++) { set(guarded, i); set(heir, i); other.set(heir, 1) }
+show(seen, get(guarded), get(heir), Object.keys(heir).length)
+const frozen = { x: 1, y: 2 }
+warm(frozen)
+Object.freeze(frozen)
+show(attempt(() => set(frozen, 5)), attempt(() => set(Object.create(frozen), 5)), get(frozen))
+class Counter { up() { return add(this, 1) } }
+Counter.prototype.x = 0
+const counter = new Counter()
+for (let i = 0; i < 40; i++) add(Counter.prototype, 1)
+show(get(counter), Object.hasOwn(counter, "x"), counter.up(), counter.up(), Counter.prototype.x)
+const base = { x: 0 }
+warm(base)
+const heirs = Array.from({ length: 5 }, () => Object.create(base))
+let total = 0
+for (let round = 0; round < 40; round++) { set(base, round); for (const each of heirs) total += get(each) }
+show(total)`);
+	});
+
 	test("stores and deletes in the mode of the function they come from", async () => {
 		await everywhere(
 			{

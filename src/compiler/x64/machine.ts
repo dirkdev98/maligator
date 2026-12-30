@@ -243,36 +243,6 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.jcc(CONDITIONS[relation], to);
 	}
 
-	#testWord(a: number, mask: bigint): void {
-		const word = this.#wordAt(mask);
-		if (word !== 0) {
-			this.#asm.testLoadAt(a, RBX, word);
-			return;
-		}
-		this.constant64(TAG, mask);
-		this.#asm.test(64, a, TAG);
-	}
-
-	branchUnlessMatchAt(
-		flags: number,
-		mask: bigint,
-		a: number,
-		base: number,
-		offset: number,
-		temp: number,
-		to: number,
-	): void {
-		this.branch64At("ne", a, base, offset, temp, to);
-		this.#testWord(flags, mask);
-		this.#asm.jcc(Cc.ne, to);
-	}
-
-	branchUnlessMatch(flags: number, mask: bigint, a: number, b: number, to: number): void {
-		if (a !== b) this.branch64("ne", a, b, to);
-		this.#testWord(flags, mask);
-		this.#asm.jcc(Cc.ne, to);
-	}
-
 	branchUnlessCounted(
 		counted: number,
 		index: number,
@@ -489,8 +459,14 @@ export class X64Machine implements Machine<X64Relocation> {
 		);
 	}
 
-	storeIndexed64(from: number, base: number, index: number): void {
-		this.#asm.storeAt(64, base, 0, from, this.#index(index, from, base), 8);
+	storeIndexed64(
+		from: number,
+		base: number,
+		index: number,
+		zeroExtendedIndex?: true,
+	): void {
+		const reg = zeroExtendedIndex ? index : this.#index(index, from, base);
+		this.#asm.storeAt(64, base, 0, from, reg, 8);
 	}
 
 	loadInteger(kind: IntegerKind, to: number, base: number, index: number): void {
@@ -685,6 +661,11 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.shift("ror", 64, TAG, by);
 		if (to !== a) this.move64(to, a);
 		this.#asm.alu("xor", 64, to, TAG);
+	}
+
+	xor64(to: number, a: number, b: number): void {
+		if (to !== a) this.move64(to, a);
+		this.#asm.alu("xor", 64, to, b);
 	}
 
 	not32(to: number, a: number): void {

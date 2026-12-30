@@ -457,7 +457,7 @@ static inline __attribute__((always_inline)) MalArrayObject *mal_array_object_ne
         .object = {
             .extensible = true,
             .storage_kind = MAL_OBJECT_DEFERRED,
-            .shape = mal_shape_root(heap),
+            .shape_word = mal_object_shape_word(mal_shape_root(heap), MAL_OBJECT_DEFERRED),
         },
         .object_storage = {.prototype = prototype},
         .elements = length == 0 ? nullptr : elements,
@@ -538,7 +538,7 @@ static inline __attribute__((always_inline)) MalArrayObject *mal_array_object_ne
             .extensible = true,
             .storage_kind = MAL_OBJECT_EXTERNAL,
             .slot_capacity = (u8) named_count,
-            .shape = shape,
+            .shape_word = mal_object_shape_word(shape, MAL_OBJECT_EXTERNAL),
         },
         .object_storage = {.external = &storage->storage},
         .elements = count == 0 ? nullptr : dense,

@@ -42,7 +42,7 @@ MalArgumentsObject *mal_arguments_object_new(
         mal_value_to_native_function_object(vm->intrinsics[MAL_INTRINSIC_THROW_TYPE_ERROR]), 0);
     arguments->object_storage.fields = arguments->named;
     arguments->object.slot_capacity = 3;
-    arguments->object.shape = shape;
+    mal_object_set_shape(&arguments->object, shape);
     mal_gc_remember_if_old(&arguments->object.header);
     return arguments;
 }

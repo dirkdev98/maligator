@@ -845,10 +845,10 @@ MalArrayObject *mal_array_object_new_shaped_reserved(
         .fields = storage->fields,
     };
     array->object_storage.external = &storage->storage;
-    array->object.storage_kind = MAL_OBJECT_EXTERNAL;
+    mal_object_set_storage_kind(&array->object, MAL_OBJECT_EXTERNAL);
     array->object.slot_capacity = (u8) count;
     memcpy(storage->fields, values, sizeof(MalValue) * count);
-    array->object.shape = shape;
+    mal_object_set_shape(&array->object, shape);
     for (u32 i = 0; i < count; ++i) mal_gc_card(&array->object.header, values[i]);
     if (capacity > 0 && !mal_array_object_fresh_dense_reserve_exact(array, capacity)) abort();
     return array;

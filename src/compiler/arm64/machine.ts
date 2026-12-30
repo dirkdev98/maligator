@@ -36,7 +36,6 @@ import {
 	asrvW,
 	asrW,
 	Assembler,
-	ccmpEq,
 	ccmpWEq,
 	eorImm,
 	blr,
@@ -142,7 +141,6 @@ import {
 	subsWImm,
 	sxthW,
 	sxtw,
-	tst,
 	rev,
 	rev16W,
 	revW,
@@ -371,36 +369,6 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	): void {
 		this.load64(temp, base, offset);
 		this.branch64(relation, a, temp, to);
-	}
-
-	branchUnlessMatchAt(
-		flags: General,
-		mask: bigint,
-		a: General,
-		base: General,
-		offset: number,
-		temp: General,
-		to: Label,
-	): void {
-		this.load64(temp, base, offset);
-		this.branchUnlessMatch(flags, mask, a, temp, to);
-	}
-
-	branchUnlessMatch(
-		flags: General,
-		mask: bigint,
-		a: General,
-		b: General,
-		to: Label,
-	): void {
-		let test = tstImm(flags, mask);
-		if (test === undefined) {
-			this.constant64(TAG, mask);
-			test = tst(flags, TAG);
-		}
-		this.emit(test);
-		this.emit(ccmpEq(a, b));
-		this.#branchOn(Cond.NE, to);
 	}
 
 	branchUnlessCounted(
@@ -754,6 +722,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	xorRotated64(to: General, a: General, b: General, by: number): void {
 		this.emit(eorRotated(to, a, b, by));
+	}
+
+	xor64(to: General, a: General, b: General): void {
+		this.emit(eorRotated(to, a, b, 0));
 	}
 
 	not32(to: General, a: General): void {

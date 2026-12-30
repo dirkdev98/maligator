@@ -60,7 +60,8 @@ static inline __attribute__((always_inline)) MalNativeFunctionObject *mal_native
         .slot_capacity = (u8) count,
         // Property growth past the in-cell metadata must preserve the callable state.
         .inline_payload_eights = countof(function->metadata),
-        .shape = shape,
+        .shape_word = mal_object_shape_word(
+            shape, tail_fields == 0 ? MAL_OBJECT_COMPACT : MAL_OBJECT_EMBEDDED),
     }, sizeof(MalObject));
     if (tail_fields == 0) {
         function->property_storage = prototype;

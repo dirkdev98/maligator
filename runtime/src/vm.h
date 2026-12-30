@@ -1504,7 +1504,7 @@ static inline MalStaticSlotCacheEntry *mal_static_slot_cache_set(
 static inline MalPropertyLookup mal_object_get_own_static(
     MalVm *vm, const MalObject *object, const byte *name
 ) {
-    const MalShape *shape = object->shape;
+    const MalShape *shape = mal_object_shape(object);
     const MalStaticSlotCacheEntry *set = mal_static_slot_cache_set(vm, shape, name);
     for (u32 way = 0; way < MAL_STATIC_SLOT_CACHE_WAYS; way++) {
         const MalStaticSlotCacheEntry *entry = &set[way];
@@ -1612,7 +1612,7 @@ static inline __attribute__((always_inline)) bool mal_vm_try_constructor_prototy
     const MalVm *vm, const MalObject *constructor, MalValue *out
 ) {
     const MalHeap *heap = &vm->heap;
-    const MalShape *shape = constructor->shape;
+    const MalShape *shape = mal_object_shape(constructor);
     for (usize i = 0; i < countof(heap->constructor_prototype_shapes); i++) {
         if (heap->constructor_prototype_shapes[i].shape == shape) {
             *out = mal_object_field_load_shaped(

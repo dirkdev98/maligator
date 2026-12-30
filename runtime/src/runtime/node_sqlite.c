@@ -3008,8 +3008,8 @@ void mal_host_install_node_sqlite(
     // These prototypes are installed once and then participate in the inherited
     // method-value cache. Any later define/set/delete/reparent operation clears
     // the monotonic protector before the mutation becomes observable.
-    database_prototype->watched_method_proto = true;
-    statement_prototype->watched_method_proto = true;
+    mal_object_watch(database_prototype);
+    mal_object_watch(statement_prototype);
 
     roots[4] =
         mal_value_from_object(mal_intrinsic_new_object(vm));

@@ -68,7 +68,7 @@ static bool check_collisions(MalVm *vm) {
         CHECK(set_value(prototype, key, i + 10));
         MalObject *receiver = mal_object_new(&vm->heap, prototype);
         roots[2 + 2 * i] = mal_value_from_object(receiver);
-        u32 index = mal_inherited_stub_hash(receiver->shape, prototype, key.value);
+        u32 index = mal_inherited_stub_hash(mal_object_shape(receiver), prototype, key.value);
         if (first[index] < 0) {
             first[index] = i;
         } else if (second[index] < 0) {

@@ -348,7 +348,7 @@ static MalDefineOwnStatus mal_builtin_object_try_define_parsed_impl(
             }
         }
     } else if (target->header.type == MAL_HEAP_OBJECT && target->extensible &&
-               target->storage_kind == MAL_OBJECT_COMPACT && target->shape->inline_count == 0 &&
+               target->storage_kind == MAL_OBJECT_COMPACT && mal_object_shape(target)->inline_count == 0 &&
                !target->is_arguments && !target->is_prototype && !target->watched_method_proto &&
                !target->primordial_locked && key.kind == MAL_KEY_STRING &&
                !(desc.flags & MAL_PROPERTY_ACCESSOR)) {
@@ -356,7 +356,7 @@ static MalDefineOwnStatus mal_builtin_object_try_define_parsed_impl(
         // shape, the object answers its importers from their sites instead of from a table.
         // Compact means that it has no properties yet. Prototypes and intrinsics take the
         // general way, which also tells what depends on them.
-        MalShape *child = mal_shape_add_property(target->shape, key, (u8) desc.flags);
+        MalShape *child = mal_shape_add_property(mal_object_shape(target), key, (u8) desc.flags);
         mal_object_append_shaped_field(target, child, desc.value);
         return MAL_DEFINE_OWN_APPLIED;
     }
@@ -945,7 +945,7 @@ static MalValue mal_builtin_object_key_to_string(MalVm *vm, MalKey key) {
 static bool mal_builtin_object_plain_capacity(
     MalObject *object, u32 *capacity_out
 ) {
-    usize capacity = object->shape->inline_count;
+    usize capacity = mal_object_shape(object)->inline_count;
     if (mal_object_overflow(object) != nullptr &&
         !mal_checked_size_add(
             capacity, mal_table_size(mal_object_overflow(object)), UINT32_MAX,
@@ -976,7 +976,7 @@ static void mal_builtin_object_collect_plain_keys(
         iter_kind == MAL_PROPERTY_ITER_ENUMERABLE_OWN_PROPERTY_ORDER;
     u32 count = 0;
     if (!array && !mal_object_has_public_overflow(object)) {
-        MalShape *shape = object->shape;
+        MalShape *shape = mal_object_shape(object);
         for (u32 i = 0; i < shape->inline_count; i++) {
             const MalShapeProp *prop = &shape->props[i];
             if (!mal_value_is_string(prop->key) ||
@@ -1161,7 +1161,7 @@ static bool mal_builtin_object_collect_small_shaped(
     MalBuiltinObjectCollect collect, u32 dense_key_count, MalValue *out
 ) {
     const MalObject *object = mal_value_to_object(target);
-    const MalShape *shape = object->shape;
+    const MalShape *shape = mal_object_shape(object);
     if (mal_object_has_public_overflow(object) ||
         shape->inline_count > MAL_ARRAY_INLINE_CAPACITY_MAX ||
         dense_key_count > MAL_ARRAY_INLINE_CAPACITY_MAX - shape->inline_count) {
@@ -1248,7 +1248,7 @@ static MalValue mal_builtin_object_keys(MalVm *vm, MalValue this_value, const Ma
     MalValue target = mal_builtin_object_arg(args, arg_count, 0);
     if (mal_value_is_heap_type(target, MAL_HEAP_OBJECT)) {
         const MalObject *object = mal_value_to_object(target);
-        MalShape *shape = object->shape;
+        MalShape *shape = mal_object_shape(object);
         if (shape->inline_count > 0 && !mal_object_has_public_overflow(object)) {
             // Most shapes are asked once, for which a list to copy from is a waste.
             if (shape->for_in_keys != nullptr || shape->keys_listed) {
@@ -1303,7 +1303,7 @@ MalArrayObject *mal_builtin_object_keys_shared(MalVm *vm, MalValue callee, MalVa
 #endif
     const MalObject *object = mal_value_to_object(target);
     if (mal_object_has_public_overflow(object)) return nullptr;
-    MalArrayObject *keys = mal_vm_shape_key_list(vm, object->shape);
+    MalArrayObject *keys = mal_vm_shape_key_list(vm, mal_object_shape(object));
     // The list is of the realm that first asked for it, and is iterated by what that realm says.
     return mal_object_prototype(&keys->object) ==
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE])
@@ -1328,7 +1328,7 @@ static bool mal_builtin_object_enumeration_capture(
     u32 stride = kind == MAL_OBJECT_ENUMERATION_ENTRIES ? 2 : 1;
     bool reads_values = kind == MAL_OBJECT_ENUMERATION_VALUES || kind == MAL_OBJECT_ENUMERATION_ENTRIES;
     if (!mal_value_is_array_object(target) && !mal_object_has_public_overflow(object)) {
-        const MalShape *shape = object->shape;
+        const MalShape *shape = mal_object_shape(object);
         // A shape can interleave strings and symbols; own-keys order lists every
         // string first, so symbols take a second pass.
         bool symbol_pass_needed =
@@ -1475,7 +1475,7 @@ static bool mal_builtin_object_enumeration_count_target(MalValue target, MalObje
     // Length erases data values, but any observable accessor still requires eager collection.
     bool reads_values = kind == MAL_OBJECT_ENUMERATION_VALUES || kind == MAL_OBJECT_ENUMERATION_ENTRIES;
     if (!array && !mal_object_has_public_overflow(object)) {
-        MalShape *shape = object->shape;
+        MalShape *shape = mal_object_shape(object);
         for (u32 i = 0; i < shape->inline_count; i++) {
             const MalShapeProp *prop = &shape->props[i];
             if (!mal_builtin_object_enumeration_key_matches(kind, mal_key_from_value(prop->key), prop->attrs)) continue;
@@ -1634,8 +1634,8 @@ static bool mal_builtin_object_assign_plain_target(MalVm *vm, MalValue target_va
     }
     const u8 default_attrs =
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
-    for (u32 i = 0; i < target->shape->inline_count; i++) {
-        if (target->shape->props[i].attrs != default_attrs) return false;
+    for (u32 i = 0; i < mal_object_shape(target)->inline_count; i++) {
+        if (mal_object_shape(target)->props[i].attrs != default_attrs) return false;
     }
     return true;
 }
@@ -1654,8 +1654,8 @@ static bool mal_builtin_object_assign_source_defines(MalVm *vm, const MalObject 
         return false;
     }
     MalValue proto = 0;
-    for (u32 i = 0; i < source->shape->inline_count; i++) {
-        MalValue key = source->shape->props[i].key;
+    for (u32 i = 0; i < mal_object_shape(source)->inline_count; i++) {
+        MalValue key = mal_object_shape(source)->props[i].key;
         if (mal_value_is_string(key) && mal_string_length(mal_value_to_string(key)) == 9) {
             if (proto == 0) proto = mal_intrinsic_string_key(vm, (const byte *) "__proto__").value;
             if (mal_string_equals(mal_value_to_string(key), mal_value_to_string(proto))) return false;
@@ -1694,7 +1694,7 @@ static MalValue mal_builtin_object_assign(MalVm *vm, MalValue this_value, const 
         if (!mal_object_has_public_overflow(source)) {
             if (mal_builtin_object_assign_source_defines(vm, source) &&
                 mal_vm_try_merge_data_properties(vm, target_value, args[1])) return target_value;
-        } else if (target->shape == mal_shape_root(&vm->heap) && mal_vm_watched_objects_intact(vm)) {
+        } else if (mal_object_shape(target) == mal_shape_root(&vm->heap) && mal_vm_watched_objects_intact(vm)) {
             // In an intact realm, only __proto__ can intercept these writes.
             MalKey prototype_key = mal_intrinsic_string_key(vm, "__proto__");
             if (!mal_object_get_own(source, prototype_key).present &&
@@ -1980,8 +1980,8 @@ static bool mal_builtin_object_storage_has_integrity(const MalObject *object, bo
             }
         }
     }
-    for (u32 i = 0; i < object->shape->inline_count; i++) {
-        const MalShapeProp *prop = &object->shape->props[i];
+    for (u32 i = 0; i < mal_object_shape(object)->inline_count; i++) {
+        const MalShapeProp *prop = &mal_object_shape(object)->props[i];
         if ((mal_property_flags_shown((MalPropertyFlags) prop->attrs) & failing) && !(mal_value_is_symbol(prop->key) &&
             mal_symbol_is_private(mal_value_to_symbol(prop->key)))) return false;
     }
@@ -2116,7 +2116,7 @@ static MalValue mal_builtin_object_has_own_string(MalVm *vm, const MalObject *ob
     MalKey key = {.kind = MAL_KEY_STRING, .value = name};
     // Shapes compare names by content and never store array indices. Only an
     // overflow lookup can need the indexed representation of a string key.
-    if (mal_shape_find(object->shape, key, MAL_SHAPE_FIND_GET_OWN) >= 0) return MAL_VALUE_TRUE;
+    if (mal_shape_find(mal_object_shape(object), key, MAL_SHAPE_FIND_GET_OWN) >= 0) return MAL_VALUE_TRUE;
     const MalTable *overflow = mal_object_overflow(object);
     if (overflow == nullptr || (!overflow->string_keys && !overflow->index_keys)) return MAL_VALUE_FALSE;
     if (!mal_value_to_string(name)->array_index_impossible && !mal_vm_to_property_query(vm, name, &key))
@@ -2383,7 +2383,7 @@ static MalValue mal_builtin_object_to_string_known(
         MalKey key = mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG);
         const MalObject *cursor = mal_value_to_object(value);
         while (!cursor->watched_method_proto) {
-            if (cursor->shape->inline_count != 0 || mal_object_overflow(cursor) != nullptr) {
+            if (mal_object_shape(cursor)->inline_count != 0 || mal_object_overflow(cursor) != nullptr) {
                 MalPropertyLookup own = mal_object_get_own(cursor, key);
                 if (own.present) {
                     return own.desc.flags & MAL_PROPERTY_ACCESSOR
@@ -2434,7 +2434,7 @@ static inline MalValue mal_builtin_object_to_string_common(MalVm *vm, MalValue v
         if (object->is_arguments || object->has_error_data || object->watched_method_proto) {
             return MAL_VALUE_EMPTY;
         }
-        if ((object->shape->inline_count != 0 || mal_object_overflow(object) != nullptr) &&
+        if ((mal_object_shape(object)->inline_count != 0 || mal_object_overflow(object) != nullptr) &&
             mal_object_get_own(
                 object, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG)).present) {
             return MAL_VALUE_EMPTY;

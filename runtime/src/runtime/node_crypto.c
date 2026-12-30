@@ -981,7 +981,7 @@ static MalValue mal_node_crypto_new_state(
     MalNativeFunctionObject *factory = mal_value_to_native_function_object(callee);
     MalObject *proto = mal_value_to_object(mal_native_function_object_get_slot(factory, 1));
     MalObject *layout = mal_value_to_object(mal_native_function_object_get_slot(factory, 2));
-    MalObject *object = mal_object_new_shaped(&vm->heap, proto, layout->shape, fields, countof(fields));
+    MalObject *object = mal_object_new_shaped(&vm->heap, proto, mal_object_shape(layout), fields, countof(fields));
     mal_gc_unroot(&root);
     return mal_value_from_object(object);
 }

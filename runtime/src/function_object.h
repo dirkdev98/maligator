@@ -255,7 +255,7 @@ static inline __attribute__((always_inline)) MalFunctionObject *mal_function_obj
         .storage_kind = MAL_OBJECT_EXTERNAL,
         .slot_capacity = 2,
         .inline_payload_eights = MAL_OBJECT_BORROWED_FUNCTION_STORAGE,
-        .shape = metadata_shape,
+        .shape_word = mal_object_shape_word(metadata_shape, MAL_OBJECT_EXTERNAL),
     }, sizeof(MalObject));
     function->property_storage = &metadata->storage;
     function->function_index = function_index;

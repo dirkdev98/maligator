@@ -100,8 +100,51 @@ typedef struct MalObject {
      * more than its `slot_capacity`.
      */
     u8 inline_payload_eights;
-    MalShape *shape;
+    /** The shape, with `MAL_OBJECT_SHAPE_BITS` below it. See `mal_object_shape`. */
+    uptr shape_word;
 } MalObject;
+
+/**
+ * Set in the shape word of an object that has a `MalObjectStorage`. So without it a field of
+ * the shape is in the cell, and the prototype too. No shape with a field is that of a deferred
+ * object, which has no room for a new one either.
+ */
+#define MAL_OBJECT_RECORDED ((uptr) 1)
+/** Set for an object that other code depends on: a prototype, and a watched or locked built-in. */
+#define MAL_OBJECT_OBSERVED ((uptr) 2)
+/** One comparison of the word with a shape proves to compiled code that none of them is set. */
+#define MAL_OBJECT_SHAPE_BITS (MAL_OBJECT_RECORDED | MAL_OBJECT_OBSERVED)
+
+static inline MalShape *mal_object_shape(const MalObject *object) {
+    return (MalShape *) (object->shape_word & ~MAL_OBJECT_SHAPE_BITS);
+}
+
+/** Whether the object has the shape, its fields are in its cell and no other code depends on it. */
+static inline bool mal_object_has_plain_shape(const MalObject *object, const MalShape *shape) {
+    return object->shape_word == (uptr) shape;
+}
+
+/** The word of a new object that nothing depends on yet. */
+static inline uptr mal_object_shape_word(const MalShape *shape, MalObjectStorageKind storage_kind) {
+    return (uptr) shape | (storage_kind < MAL_OBJECT_EMBEDDED ? 0 : MAL_OBJECT_RECORDED);
+}
+
+static inline void mal_object_set_shape(MalObject *object, const MalShape *shape) {
+    object->shape_word = (uptr) shape | (object->shape_word & MAL_OBJECT_SHAPE_BITS);
+}
+
+/** Gives an object a `MalObjectStorage`, which it never loses again. */
+static inline void mal_object_set_storage_kind(MalObject *object, MalObjectStorageKind storage_kind) {
+    assert(storage_kind >= MAL_OBJECT_EMBEDDED);
+    object->storage_kind = storage_kind;
+    object->shape_word |= MAL_OBJECT_RECORDED;
+}
+
+/** Makes every change of the object report to the protectors of the built-in objects. */
+static inline void mal_object_watch(MalObject *object) {
+    object->watched_method_proto = true;
+    object->shape_word |= MAL_OBJECT_OBSERVED;
+}
 
 typedef struct MalEmbeddedObject {
     MalObject object;
@@ -135,7 +178,7 @@ static inline const MalObjectStorage *mal_object_storage_const(const MalObject *
  * growth still reaches dictionary mode.
  */
 static inline bool mal_object_can_add_shaped_property(const MalObject *object) {
-    u32 count = object->shape->inline_count;
+    u32 count = mal_object_shape(object)->inline_count;
     return count < MAL_SHAPE_ORDINARY_SLOTS || count < object->slot_capacity;
 }
 
@@ -176,7 +219,7 @@ static inline __attribute__((always_inline)) void *mal_object_fields_nonempty(
 static inline __attribute__((always_inline)) void mal_object_field_check(
     const MalObject *object, u32 ordinal
 ) {
-    if (__builtin_expect(ordinal >= object->shape->inline_count, 0)) __builtin_trap();
+    if (__builtin_expect(ordinal >= mal_object_shape(object)->inline_count, 0)) __builtin_trap();
 }
 
 MalValue mal_object_materialize_empty_array(MalObject *object, u32 ordinal);
@@ -400,8 +443,8 @@ static inline MalShape *mal_object_cached_string_add_shape(
     MalObjectSetSite *sites = isolate->object_set_sites;
     if (sites == nullptr) return nullptr;
     const MalObject *prototype = mal_object_prototype(object);
-    const MalObjectSetSite *site = mal_object_set_entry(sites, object->shape, prototype, key);
-    if (site->shape != object->shape || site->key != key || site->child == nullptr ||
+    const MalObjectSetSite *site = mal_object_set_entry(sites, mal_object_shape(object), prototype, key);
+    if (site->shape != mal_object_shape(object) || site->key != key || site->child == nullptr ||
         site->epoch == 0 || site->epoch != isolate->prototype_chain_epoch ||
         site->prototype != prototype) return nullptr;
     return site->child;
@@ -431,6 +474,7 @@ static inline MalValue mal_value_from_ordinary_object(MalObject *object) {
 static inline void mal_object_mark_as_prototype(MalObject *object) {
     if (object != nullptr && !object->is_prototype) {
         object->is_prototype = true;
+        object->shape_word |= MAL_OBJECT_OBSERVED;
         mal_heap_cell_needs_finalizer(&object->header);
     }
 }
@@ -462,7 +506,7 @@ static inline __attribute__((always_inline)) void mal_object_init_shaped_cell(
         .extensible = true,
         .storage_kind = MAL_OBJECT_COMPACT,
         .slot_capacity = (u8) count,
-        .shape = shape,
+        .shape_word = mal_object_shape_word(shape, MAL_OBJECT_COMPACT),
     }, sizeof(MalObject));
     memcpy(object + 1, &prototype, sizeof(prototype));
     mal_object_mark_as_prototype(prototype);

@@ -145,7 +145,7 @@ static inline __attribute__((always_inline)) bool mal_builtin_array_iteration_el
     if (!mal_array_iteration_uses_species(index)) return true;
 #if MAL_PRIMORDIALS_LOCKED
     // The locked graph keeps %Array.prototype%.constructor; only an own one could redirect.
-    if (array->shape != nullptr && array->shape->inline_count == 0 &&
+    if (mal_object_shape(array) != nullptr && mal_object_shape(array)->inline_count == 0 &&
         !mal_object_has_public_overflow(array)) {
         return true;
     }

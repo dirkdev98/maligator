@@ -246,6 +246,7 @@ function contract(target: Target) {
 			binary("and32", u32(x & p), (m) => m.and32(out, a, b));
 			binary("or32", u32(x | p), (m) => m.or32(out, a, b));
 			binary("xor32", u32(x ^ p), (m) => m.xor32(out, a, b));
+			if (out !== b) binary("xor64", x ^ p, (m) => m.xor64(out, a, b));
 			for (const by of [16, 32, 48])
 				binary(
 					`xorRotated64 ${by}`,
@@ -783,20 +784,6 @@ function contract(target: Target) {
 		0x8000_0000_0000_0000n,
 	]) {
 		for (const when of [false, true]) {
-			// The mask is one immediate, or a constant that no instruction holds.
-			for (const mask of [0xc000_0000_0000n, 0x8000_0000_0000_0005n])
-				for (const other of [left, right])
-					branch(
-						`branchUnlessMatch ${mask} ${when} ${other} with ${dest} = ${x}`,
-						[
-							[dest, x],
-							[left, 5n],
-							[right, when ? 5n : 0x1_0000_0005n],
-						],
-						(x & mask) !== 0n || (!when && other === right),
-						[tag],
-						(m, exit) => m.branchUnlessMatch(dest, mask, left, other, exit),
-					);
 			for (const [set, clear] of [
 				[0, 8],
 				[16, 8],

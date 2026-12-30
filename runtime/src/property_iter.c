@@ -38,7 +38,7 @@ static bool mal_property_iter_key_is_private(MalValue key) {
 static bool mal_property_iter_next_shape(
     MalPropertyIter *iter, bool strings, bool symbols, MalKey *key_out, MalPropertyDesc *desc_out
 ) {
-    const MalShape *shape = iter->object->shape;
+    const MalShape *shape = mal_object_shape(iter->object);
     while (iter->shape_index < shape->inline_count) {
         const MalShapeProp *prop = &shape->props[iter->shape_index++];
         if (mal_value_is_string(prop->key) ? !strings

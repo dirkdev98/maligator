@@ -337,7 +337,7 @@ static bool regexp_canonical_instance(
     MalObject *object = (MalObject *) re;
     if (mal_object_get_prototype(object) !=
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_REGEXP_PROTOTYPE]) ||
-        object->shape != vm->regexp_instance_shape || mal_object_overflow(object) != nullptr ||
+        mal_object_shape(object) != vm->regexp_instance_shape || mal_object_overflow(object) != nullptr ||
         !mal_object_is_extensible(object)) {
         return false;
     }
@@ -475,11 +475,11 @@ static void regexp_initialize_state(
     // lastIndex is a { writable, !enumerable, !configurable } own data property,
     // stored in the object's own cell so a RegExp needs no separate field array.
     MalObject *object = (MalObject *) re;
-    assert(object->shape->inline_count == 0 && mal_object_fields(object) == nullptr);
+    assert(mal_object_shape(object)->inline_count == 0 && mal_object_fields(object) == nullptr);
     re->last_index_field = mal_value_from_i32(0);
     mal_object_set_fields_pointer(object, &re->last_index_field);
     object->slot_capacity = 1;
-    object->shape = regexp_instance_shape(vm);
+    mal_object_set_shape(object, regexp_instance_shape(vm));
 }
 
 #define REGEXP_TEMPLATE_LIMIT 4096
@@ -828,7 +828,7 @@ static MalObject *regexp_exact_last_index_object(
 ) {
     if (!mal_value_is_regexp_object(value)) return nullptr;
     MalObject *object = (MalObject *) mal_value_to_regexp_object(value);
-    if (object->shape != regexp_instance_shape(vm) || mal_object_fields(object) == nullptr) {
+    if (mal_object_shape(object) != regexp_instance_shape(vm) || mal_object_fields(object) == nullptr) {
         return nullptr;
     }
     return object;
@@ -838,7 +838,7 @@ static bool regexp_get_last_index_slow(MalVm *vm, MalValue r, i64 *out) {
     MalValue v;
     MalObject *exact = regexp_exact_last_index_object(vm, r);
     if (exact != nullptr) {
-        v = mal_object_field_load(exact, exact->shape->props[0].slot);
+        v = mal_object_field_load(exact, mal_object_shape(exact)->props[0].slot);
     } else {
         if (!mal_vm_get_property(
                 vm, r,
@@ -864,7 +864,7 @@ static inline __attribute__((always_inline)) bool regexp_plain_last_index(
 ) {
     if (!mal_value_is_regexp_object(r)) return false;
     const MalObject *object = (const MalObject *) mal_value_to_regexp_object(r);
-    if (object->shape != vm->regexp_instance_shape) return false;
+    if (mal_object_shape(object) != vm->regexp_instance_shape) return false;
     MalValue value = mal_object_field_load_shaped(object, 0);
     if (!mal_value_is_int32(value) || mal_value_to_i32(value) < 0) return false;
     *out = mal_value_to_i32(value);
@@ -886,7 +886,7 @@ static bool regexp_set_last_index_slow(MalVm *vm, MalValue r, i64 value) {
     MalValue index_value = mal_ops_number_value((f64) value);
     MalObject *exact = regexp_exact_last_index_object(vm, r);
     if (exact != nullptr) {
-        mal_object_field_store(exact, exact->shape->props[0].slot, index_value);
+        mal_object_field_store(exact, mal_object_shape(exact)->props[0].slot, index_value);
         return true;
     }
     MalKey key = mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_LAST_INDEX);
@@ -900,7 +900,7 @@ static inline __attribute__((always_inline)) bool regexp_set_last_index(
 ) {
     if (value <= INT32_MAX && mal_value_is_regexp_object(r)) {
         MalObject *object = (MalObject *) mal_value_to_regexp_object(r);
-        if (object->shape == vm->regexp_instance_shape) {
+        if (mal_object_shape(object) == vm->regexp_instance_shape) {
             mal_object_field_store_shaped(object, 0, mal_value_from_i32((i32) value));
             return true;
         }
@@ -1668,7 +1668,7 @@ static MalValue regexp_proto_exec(MalVm *vm, MalValue this_value, const MalValue
 // A canonical receiver whose lastIndex holds a Number: RegExpBuiltinExec's read of it
 // cannot run code.
 static inline bool regexp_canonical_last_index_is_number(const MalRegExpObject *re) {
-    return mal_ops_is_number(mal_object_field_load(&re->object, re->object.shape->props[0].slot));
+    return mal_ops_is_number(mal_object_field_load(&re->object, mal_object_shape(&re->object)->props[0].slot));
 }
 
 // Without g or y the builtin exec only reads lastIndex and matches from the start.
@@ -2080,7 +2080,7 @@ static MalValue regexp_proto_search(MalVm *vm, MalValue this_value, const MalVal
     MalRegExpObject *canonical;
     if (regexp_canonical_instance(vm, this_value, &canonical)) {
         MalObject *object = (MalObject *) canonical;
-        u32 slot = object->shape->props[0].slot;
+        u32 slot = mal_object_shape(object)->props[0].slot;
         MalValue previous = mal_object_field_load(object, slot);
         if (mal_ops_is_number(previous)) {
             mal_object_field_store(object, slot, mal_value_from_i32(0));

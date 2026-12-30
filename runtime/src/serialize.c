@@ -553,7 +553,7 @@ static bool enc_collect_properties(SerEncoder *enc, MalObject *object) {
     if (object->header.type == MAL_HEAP_OBJECT && mal_object_overflow(object) == nullptr) {
         // Shape slots preserve string insertion order. Index keys use overflow
         // storage, where the general iterator also handles property order.
-        const MalShape *shape = object->shape;
+        const MalShape *shape = mal_object_shape(object);
         for (u32 slot = 0; slot < shape->inline_count; slot++) {
             const MalShapeProp *property = &shape->props[slot];
             if ((property->attrs & MAL_PROPERTY_ENUMERABLE) == 0 || !mal_value_is_string(property->key)) continue;

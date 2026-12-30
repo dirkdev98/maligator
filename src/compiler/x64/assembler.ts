@@ -690,10 +690,6 @@ export class Assembler {
 		encode(this.#out, form, left, base, 0, ByteRegs.none, disp);
 	}
 
-	testLoadAt(left: Gpr, base: Gpr, disp: number): void {
-		encode(this.#out, wide(FORMS.test, 64), left, base, 0, ByteRegs.none, disp);
-	}
-
 	cmpLoadAt(width: 32 | 64, left: Gpr, base: Gpr, disp: number): void {
 		this.aluLoadAt("cmp", width, left, base, disp);
 	}

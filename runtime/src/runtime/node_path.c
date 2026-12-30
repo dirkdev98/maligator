@@ -646,7 +646,7 @@ static MalValue path_format_with(MalVm *vm, const MalValue *args, i32 argc, c16 
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalObject *object = mal_value_to_object(receiver);
-    const MalValue *fields = object->header.type == MAL_HEAP_OBJECT && object->shape == path_parse_shape(vm)
+    const MalValue *fields = object->header.type == MAL_HEAP_OBJECT && mal_object_shape(object) == path_parse_shape(vm)
         ? mal_object_fields(object) : nullptr;
     if (!path_get_named(vm, receiver, fields, PATH_DIR, &roots[DIR])) goto fail;
     if (!mal_value_is_truthy(roots[DIR])

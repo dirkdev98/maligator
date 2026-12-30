@@ -106,7 +106,7 @@ static i64 immediate_id(MalVm *vm, MalValue value) {
     if (vm != immediate_vm || !mal_value_is_object(value)) return 0;
     MalObject *object = mal_value_to_object(value);
     // An Immediate nobody extended still has its allocation shape, whose only slot is the id.
-    if (object->shape == immediate_shape)
+    if (mal_object_shape(object) == immediate_shape)
         return (i64) mal_ops_number_as_f64(mal_object_field_load_shaped(object, 0));
     MalPropertyLookup id = mal_object_get_own(object, immediate_id_key());
     return id.present ? (i64) mal_ops_number_as_f64(id.desc.value) : 0;

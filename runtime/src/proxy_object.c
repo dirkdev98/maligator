@@ -152,9 +152,9 @@ static bool mal_proxy_get_trap_from_handler(
     // Most handlers are object literals with a field per trap.
     const MalObject *ordinary = mal_value_is_heap_type(handler, MAL_HEAP_OBJECT)
         ? (const MalObject *) mal_value_to_heap(handler) : nullptr;
-    i32 index = ordinary == nullptr ? -1 : mal_shape_find(ordinary->shape, key, MAL_SHAPE_FIND_GET_OWN);
-    if (index >= 0 && !(ordinary->shape->props[index].attrs & MAL_PROPERTY_ACCESSOR)) {
-        trap = mal_object_field_read(ordinary, ordinary->shape->props[index].slot);
+    i32 index = ordinary == nullptr ? -1 : mal_shape_find(mal_object_shape(ordinary), key, MAL_SHAPE_FIND_GET_OWN);
+    if (index >= 0 && !(mal_object_shape(ordinary)->props[index].attrs & MAL_PROPERTY_ACCESSOR)) {
+        trap = mal_object_field_read(ordinary, mal_object_shape(ordinary)->props[index].slot);
     } else if (!mal_vm_get_property(vm, handler, key, &trap)) {
         return false;
     }
@@ -194,8 +194,8 @@ static bool mal_proxy_target_get_own(MalVm *vm, MalValue target, MalKey key, boo
 static bool mal_proxy_target_may_restrict(MalValue target, MalKey key) {
     if (key.kind != MAL_KEY_STRING || !mal_value_is_heap_type(target, MAL_HEAP_OBJECT)) return true;
     const MalObject *object = (const MalObject *) mal_value_to_heap(target);
-    i32 index = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_GET_OWN);
-    if (index >= 0) return !(object->shape->props[index].attrs & MAL_PROPERTY_CONFIGURABLE);
+    i32 index = mal_shape_find(mal_object_shape(object), key, MAL_SHAPE_FIND_GET_OWN);
+    if (index >= 0) return !(mal_object_shape(object)->props[index].attrs & MAL_PROPERTY_CONFIGURABLE);
     return mal_object_overflow(object) != nullptr;
 }
 

@@ -52,7 +52,7 @@ static bool mal_ta_default_species(
     // The watched methods keep the prototype's `constructor` and species getter, so only
     // an own `constructor` can redirect. Own string keys live in the shape or the public
     // overflow table, and a view with neither skips the keyed lookup.
-    return (array->object.shape->inline_count == 0 &&
+    return (mal_object_shape(&array->object)->inline_count == 0 &&
                !mal_object_has_public_overflow(&array->object)) ||
         !mal_object_get_own(
             &array->object,

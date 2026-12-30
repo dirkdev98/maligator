@@ -284,7 +284,7 @@ static MalTable *mal_object_ensure_overflow(MalObject *object) {
 /** Shaped objects keep private elements in their shape; dictionaries keep them in the table. */
 static bool mal_object_shapes_private(const MalObject *object) {
     return !mal_object_has_public_overflow(object) &&
-        object->shape != mal_shape_dictionary_empty();
+        mal_object_shape(object) != mal_shape_dictionary_empty();
 }
 
 /**
@@ -295,7 +295,7 @@ static bool mal_object_shapes_private(const MalObject *object) {
  */
 static bool mal_object_shapes_strings(const MalObject *object) {
     return !object->primordial_locked && (!mal_object_has_public_overflow(object) ||
-        (mal_object_strings_shaped(object) && object->shape != mal_shape_dictionary_empty()));
+        (mal_object_strings_shaped(object) && mal_object_shape(object) != mal_shape_dictionary_empty()));
 }
 
 /** Whether a symbol `key` may be in a shape: a private name or a retained public symbol. */
@@ -322,7 +322,7 @@ static bool mal_object_shapes_symbol(
     return ordinary_names && !object->is_arguments &&
         !object->watched_method_proto && !object->primordial_locked && object->extensible &&
         (script || mal_object_desc_is_default_data(desc)) &&
-        object->shape != mal_shape_dictionary_empty() &&
+        mal_object_shape(object) != mal_shape_dictionary_empty() &&
         (overflow == nullptr || object->overflow_private_only || !overflow->public_symbol_keys) &&
         mal_object_can_add_shaped_property(object) &&
         mal_shape_admit_symbol(mal_gc_current_heap(), symbol);
@@ -333,9 +333,9 @@ static void mal_object_dictionarize(MalObject *object);
 MalValue *mal_object_private_value_slot(MalObject *object, MalSymbol *symbol) {
     MalValue key = mal_value_from_symbol(symbol);
     i32 index = mal_shape_find(
-        object->shape, (MalKey) {.kind = MAL_KEY_SYMBOL, .value = key}, MAL_SHAPE_FIND_GET_OWN);
+        mal_object_shape(object), (MalKey) {.kind = MAL_KEY_SYMBOL, .value = key}, MAL_SHAPE_FIND_GET_OWN);
     if (index >= 0) {
-        mal_symbol_set_private_hint(symbol, object->shape, (u32) index + 1);
+        mal_symbol_set_private_hint(symbol, mal_object_shape(object), (u32) index + 1);
         return &((MalValue *) mal_object_fields_nonempty(object))[index];
     }
     return mal_table_private_value_slot(mal_object_overflow(object), symbol);
@@ -351,15 +351,15 @@ bool mal_object_get_private(MalObject *object, MalSymbol *symbol, MalValue *valu
 bool mal_object_add_private(MalObject *object, MalKey key, MalValue value) {
     assert(key.kind == MAL_KEY_SYMBOL &&
            mal_symbol_is_private(mal_value_to_symbol(key.value)));
-    if (object->shape->inline_count != 0 && mal_object_has_public_overflow(object)
+    if (mal_object_shape(object)->inline_count != 0 && mal_object_has_public_overflow(object)
         && mal_table_size(mal_object_overflow(object)) >= MAL_SHAPE_ORDINARY_SLOTS) {
         mal_object_dictionarize(object);
     }
     // Only this function adds private names to shapes, after proving them absent, so
     // an existing transition proves the name is not already in the source shape.
     MalShape *child =
-        mal_shape_find_add_transition(object->shape, key, (u8) MAL_PROPERTY_WRITABLE);
-    if (child == nullptr && mal_shape_find(object->shape, key, MAL_SHAPE_FIND_DEFINE_OWN) >= 0) {
+        mal_shape_find_add_transition(mal_object_shape(object), key, (u8) MAL_PROPERTY_WRITABLE);
+    if (child == nullptr && mal_shape_find(mal_object_shape(object), key, MAL_SHAPE_FIND_DEFINE_OWN) >= 0) {
         return false;
     }
     // PrivateFieldAdd ignores [[Extensible]], so frozen receivers still gain slots.
@@ -368,7 +368,7 @@ bool mal_object_add_private(MalObject *object, MalKey key, MalValue value) {
         (mal_object_overflow(object) == nullptr ||
          !mal_table_lookup(mal_object_overflow(object), key).present)) {
         if (child == nullptr) {
-            child = mal_shape_add_property(object->shape, key, (u8) MAL_PROPERTY_WRITABLE);
+            child = mal_shape_add_property(mal_object_shape(object), key, (u8) MAL_PROPERTY_WRITABLE);
         }
         mal_object_append_shaped_field(object, child, value);
         mal_symbol_set_private_hint(mal_value_to_symbol(key.value), child, child->inline_count);
@@ -405,12 +405,12 @@ static void mal_object_replace_rows(MalTable *table, MalTable *rows) {
 
 /** Move shaped fields before the overflow tail, preserving property order. */
 static void mal_object_dictionarize(MalObject *object) {
-    if (object->shape->inline_count == 0) {
+    if (mal_object_shape(object)->inline_count == 0) {
         object->overflow_private_only = false;
         return;
     }
     mal_object_note_prototype_mutation(object);
-    MalShape *shape = object->shape;
+    MalShape *shape = mal_object_shape(object);
     MalTable *table = mal_object_ensure_overflow(object);
     MalTable *destination = mal_object_has_public_overflow(object)
         && mal_table_size(table) != 0 ? mal_table_new() : table;
@@ -438,7 +438,7 @@ static void mal_object_dictionarize(MalObject *object) {
         }
         mal_object_replace_rows(table, destination);
     }
-    object->shape = mal_shape_dictionary_empty();
+    mal_object_set_shape(object, mal_shape_dictionary_empty());
     object->overflow_private_only = false;
     // The values now live in the table. Separately-owned buffers are freed;
     // coallocated storage remains part of the managed object cell.
@@ -491,7 +491,7 @@ static bool mal_object_shape_names(MalObject *object, MalTable *table) {
         mal_gc_write_barrier(values[i]);
         fields[i] = values[i];
     }
-    object->shape = shape;
+    mal_object_set_shape(object, shape);
     mal_object_replace_rows(table, others);
     object->overflow_private_only = private_only;
     mal_heap_layout_end(&object->header, layout);
@@ -520,7 +520,7 @@ void mal_object_note_named_read(MalObject *object) {
 }
 
 void mal_object_materialize_native_prototype(MalObject *object, MalKey key, MalValue prototype) {
-    if (object->shape->inline_count == 0) mal_object_note_prototype_mutation(object);
+    if (mal_object_shape(object)->inline_count == 0) mal_object_note_prototype_mutation(object);
     mal_object_dictionarize(object);
     MalPropertyDesc desc = mal_object_data_desc(prototype, MAL_PROPERTY_WRITABLE);
     mal_property_define(mal_object_overflow(object), key, &desc);
@@ -533,7 +533,7 @@ void mal_object_materialize_native_prototype(MalObject *object, MalKey key, MalV
  * public ones shaped. Returns false when the shape holds no private element.
  */
 static bool mal_object_evict_shaped_private(MalObject *object) {
-    const MalShape *shape = object->shape;
+    const MalShape *shape = mal_object_shape(object);
     u32 count = shape->inline_count;
     bool shaped_private = false;
     for (u32 i = 0; i < count && !shaped_private; i++) {
@@ -574,7 +574,7 @@ static bool mal_object_evict_shaped_private(MalObject *object) {
     if (concurrent && heap->concurrent_objects) {
         for (u32 i = kept; i < count; i++) fields[i] = mal_value_new_undefined();
     }
-    object->shape = public_shape;
+    mal_object_set_shape(object, public_shape);
     object->overflow_private_only = private_only;
     mal_heap_layout_end(&object->header, layout);
     return true;
@@ -639,7 +639,7 @@ void mal_object_set_integrity_level(MalObject *object, bool clear_writable) {
             array->length_shown_writable = false;
         }
     }
-    bool has_shape_properties = object->shape->inline_count != 0;
+    bool has_shape_properties = mal_object_shape(object)->inline_count != 0;
     bool has_overflow_properties =
         mal_object_has_public_overflow(object) && mal_table_size(mal_object_overflow(object)) != 0;
     bool noted_prototype_mutation = false;
@@ -657,7 +657,7 @@ void mal_object_set_integrity_level(MalObject *object, bool clear_writable) {
     if (!noted_prototype_mutation) mal_object_note_prototype_mutation(object);
     // Seal/freeze changes the attributes of shaped data uniformly, so move to the
     // canonical integrity variant without moving any values.
-    if (has_shape_properties) object->shape = mal_shape_set_integrity(object->shape, clear_writable);
+    if (has_shape_properties) mal_object_set_shape(object, mal_shape_set_integrity(mal_object_shape(object), clear_writable));
     if (!has_overflow_properties) return;
 
     MalTableIter iter;
@@ -683,7 +683,7 @@ void mal_object_lock_originals(MalObject *object) {
         array->length_shown_writable = array->length_writable;
         array->length_writable = false;
     }
-    object->shape = mal_shape_lock(object->shape);
+    mal_object_set_shape(object, mal_shape_lock(mal_object_shape(object)));
     if (!mal_object_has_public_overflow(object)) return;
     MalTable *table = mal_object_overflow(object);
     MalTableIter iter;
@@ -859,9 +859,9 @@ MalPropertyLookup mal_object_get_own(const MalObject *object, MalKey key) {
     // Shaped string and symbol properties have no table entry.
     if (key.kind == MAL_KEY_STRING ||
         (key.kind == MAL_KEY_SYMBOL && mal_object_symbol_may_be_shaped(key))) {
-        i32 idx = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_GET_OWN);
+        i32 idx = mal_shape_find(mal_object_shape(object), key, MAL_SHAPE_FIND_GET_OWN);
         if (idx >= 0) {
-            const MalShapeProp *prop = &object->shape->props[idx];
+            const MalShapeProp *prop = &mal_object_shape(object)->props[idx];
             return (MalPropertyLookup){
                 .present = true,
                 .entry = nullptr, // shaped props have no table entry
@@ -913,7 +913,7 @@ static bool mal_object_shapes_attributed_data(
 ) {
     return (object->header.type == MAL_HEAP_FUNCTION_OBJECT ||
         (object->header.type == MAL_HEAP_OBJECT && !object->is_arguments &&
-            object->shape->inline_count != 0)) &&
+            mal_object_shape(object)->inline_count != 0)) &&
         !mal_object_desc_is_accessor(*desc) &&
         (desc->flags & ~(MalPropertyFlags) MAL_DEFAULT_DATA_FLAGS) == 0;
 }
@@ -934,7 +934,7 @@ static bool mal_object_promote_table_string(MalObject *object, MalTable *table) 
     if (!table->string_keys || table->iterator_pins != 0 ||
         table->name_moves == MAL_OBJECT_NAME_MOVES ||
         mal_table_size(table) >= MAL_SHAPE_ORDINARY_SLOTS ||
-        !mal_object_can_add_shaped_property(object) || object->shape->tree_root == nullptr) return false;
+        !mal_object_can_add_shaped_property(object) || mal_object_shape(object)->tree_root == nullptr) return false;
 
     MalTableIter iter;
     mal_table_iter_init(&iter, table, MAL_TABLE_ITER_STORAGE);
@@ -946,7 +946,7 @@ static bool mal_object_promote_table_string(MalObject *object, MalTable *table) 
     MalPropertyDesc desc = mal_property_entry_desc(table, entry);
     if (desc.flags & MAL_PROPERTY_INTERNAL_FLAGS) return false;
     MalShape *child = mal_shape_replay_property(
-        mal_gc_current_heap(), object->shape, key, (u8) desc.flags);
+        mal_gc_current_heap(), mal_object_shape(object), key, (u8) desc.flags);
     if (child == nullptr) return false;
 
     MalValue field = mal_object_descriptor_field(&desc);
@@ -997,14 +997,14 @@ static inline __attribute__((always_inline)) MalDefineOwnStatus mal_object_defin
 
     if (key.kind == MAL_KEY_SYMBOL &&
         mal_symbol_is_private(mal_value_to_symbol(key.value))) {
-        if (object->shape->inline_count != 0 && mal_object_has_public_overflow(object)
+        if (mal_object_shape(object)->inline_count != 0 && mal_object_has_public_overflow(object)
             && mal_table_size(mal_object_overflow(object)) >= MAL_SHAPE_ORDINARY_SLOTS) {
             mal_object_dictionarize(object);
         }
-        i32 index = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_DEFINE_OWN);
+        i32 index = mal_shape_find(mal_object_shape(object), key, MAL_SHAPE_FIND_DEFINE_OWN);
         bool shaped_data = !mal_object_desc_is_accessor(*desc);
         if (index >= 0) {
-            const MalShapeProp *prop = &object->shape->props[index];
+            const MalShapeProp *prop = &mal_object_shape(object)->props[index];
             if (shaped_data && desc->flags == (MalPropertyFlags) prop->attrs) {
                 MalPropertyDesc current =
                     mal_object_data_desc(mal_object_field_load(object, prop->slot), prop->attrs);
@@ -1096,23 +1096,23 @@ static inline __attribute__((always_inline)) MalDefineOwnStatus mal_object_defin
         mal_object_can_shape_script_descriptor(object);
     if ((key.kind == MAL_KEY_STRING || symbol_key) && (!accessor || shaped_script)) {
         i32 idx = !symbol_key || mal_object_symbol_may_be_shaped(key)
-            ? mal_shape_find(object->shape, key, MAL_SHAPE_FIND_DEFINE_OWN) : -1;
+            ? mal_shape_find(mal_object_shape(object), key, MAL_SHAPE_FIND_DEFINE_OWN) : -1;
         if (idx < 0 && shaped_script && !symbol_key && mal_object_has_public_overflow(object)) {
             MalTable *table = mal_object_overflow(object);
             if (table->named_reads != MAL_TABLE_KEEPS_NAMES && !table->process_environment &&
                 mal_object_promote_table_string(object, table)) {
-                idx = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_DEFINE_OWN);
+                idx = mal_shape_find(mal_object_shape(object), key, MAL_SHAPE_FIND_DEFINE_OWN);
             }
         }
         if (idx >= 0) {
-            const MalShapeProp *prop = &object->shape->props[idx];
+            const MalShapeProp *prop = &mal_object_shape(object)->props[idx];
             if (prop->attrs == (u8) desc->flags ||
                 (shaped_script && !(prop->attrs & MAL_SHAPE_DEFERRED_DATA))) {
                 MalPropertyDesc current = mal_object_shaped_descriptor(object, prop);
                 if (!mal_object_define_is_compatible(current, *desc)) {
                     return MAL_DEFINE_OWN_REJECTED;
                 }
-                MalShape *next = object->shape;
+                MalShape *next = mal_object_shape(object);
                 u8 attrs = desc->flags | (current.flags & MAL_PROPERTY_INTERNAL_FLAGS);
                 if (prop->attrs != attrs) {
                     next = mal_shape_redefine_property(mal_gc_current_heap(), next, (u32) idx, attrs);
@@ -1122,10 +1122,10 @@ static inline __attribute__((always_inline)) MalDefineOwnStatus mal_object_defin
                         mal_object_materialize_borrowed_storage(object);
                     }
                     MalValue field = mal_object_descriptor_field(desc);
-                    bool layout = next != object->shape && mal_heap_concurrent_objects_possible() &&
+                    bool layout = next != mal_object_shape(object) && mal_heap_concurrent_objects_possible() &&
                         mal_heap_layout_begin(mal_gc_current_heap(), &object->header);
                     mal_object_field_store(object, prop->slot, field);
-                    object->shape = next;
+                    mal_object_set_shape(object, next);
                     mal_heap_layout_end(&object->header, layout);
                     return MAL_DEFINE_OWN_APPLIED;
                 }
@@ -1143,8 +1143,8 @@ static inline __attribute__((always_inline)) MalDefineOwnStatus mal_object_defin
             const bool default_data = mal_object_desc_is_default_data(desc);
             u8 attrs = default_data ? MAL_DEFAULT_DATA_FLAGS : desc->flags;
             MalShape *child = shaped_script && !default_data
-                ? mal_shape_replay_property(mal_gc_current_heap(), object->shape, key, attrs)
-                : mal_shape_add_property(object->shape, key, attrs);
+                ? mal_shape_replay_property(mal_gc_current_heap(), mal_object_shape(object), key, attrs)
+                : mal_shape_add_property(mal_object_shape(object), key, attrs);
             if (child != nullptr) {
                 mal_object_append_shaped_field(object, child, mal_object_descriptor_field(desc));
                 return MAL_DEFINE_OWN_APPLIED;
@@ -1159,12 +1159,12 @@ static inline __attribute__((always_inline)) MalDefineOwnStatus mal_object_defin
     // preserves insertion order. A shaped key changing its attributes moves every
     // property to the table instead.
     bool tail_property = object->header.type == MAL_HEAP_OBJECT && !object->is_arguments
-        && object->shape->inline_count != 0
+        && mal_object_shape(object)->inline_count != 0
         && ((symbol_key && (!mal_object_symbol_may_be_shaped(key) ||
-                mal_shape_find(object->shape, key, MAL_SHAPE_FIND_DEFINE_OWN) < 0)) ||
+                mal_shape_find(mal_object_shape(object), key, MAL_SHAPE_FIND_DEFINE_OWN) < 0)) ||
             (key.kind == MAL_KEY_STRING
                 && (mal_object_desc_is_accessor(*desc) || !mal_object_shapes_strings(object))
-                && mal_shape_find(object->shape, key, MAL_SHAPE_FIND_DEFINE_OWN) < 0))
+                && mal_shape_find(mal_object_shape(object), key, MAL_SHAPE_FIND_DEFINE_OWN) < 0))
         && (mal_object_overflow(object) == nullptr
             || mal_table_size(mal_object_overflow(object)) < MAL_SHAPE_ORDINARY_SLOTS);
     // Integer keys precede every named field regardless of when they entered the table.
@@ -1266,7 +1266,7 @@ bool mal_object_try_append_shaped_values(
 ) {
     if (object == nullptr || plan == nullptr || plan->source == nullptr
         || plan->final == nullptr || values == nullptr || count == 0
-        || object->header.type != MAL_HEAP_OBJECT || object->shape != plan->source
+        || object->header.type != MAL_HEAP_OBJECT || mal_object_shape(object) != plan->source
         || mal_object_has_public_overflow(object) || !object->extensible) {
         return false;
     }
@@ -1294,14 +1294,14 @@ bool mal_object_try_append_shaped_values(
         mal_gc_card(&object->header, values[i]);
         mal_gc_card(&object->header, prop->key);
     }
-    object->shape = plan->final;
+    mal_object_set_shape(object, plan->final);
     return true;
 }
 
 // Shifts later fields down onto the shape a fresh object with the remaining
 // properties has, so deletion keeps the object shaped and its sites shared.
 static bool mal_object_remove_shaped(MalObject *object, u32 index) {
-    MalShape *shape = object->shape;
+    MalShape *shape = mal_object_shape(object);
     MalShape *next = mal_shape_remove_property(mal_gc_current_heap(), shape, index);
     if (next == nullptr) return false;
     if (mal_object_storage_is_borrowed(object)) mal_object_materialize_borrowed_storage(object);
@@ -1314,14 +1314,14 @@ static bool mal_object_remove_shaped(MalObject *object, u32 index) {
     memmove(fields + index, fields + index + 1, sizeof(MalValue) * (count - 1 - index));
     fields[count - 1] = mal_value_new_undefined();
     // Names in the table stay behind every name that the object gets later.
-    object->shape = next->inline_count == 0 && !mal_object_strings_shaped(object)
-        ? mal_shape_dictionary_empty() : next;
+    mal_object_set_shape(object, next->inline_count == 0 && !mal_object_strings_shaped(object)
+        ? mal_shape_dictionary_empty() : next);
     mal_heap_layout_end(&object->header, layout);
     return true;
 }
 
 bool mal_object_try_delete_shaped_field(MalObject *object, MalKey key, u32 field) {
-    const MalShape *shape = object->shape;
+    const MalShape *shape = mal_object_shape(object);
     if (object->header.type != MAL_HEAP_OBJECT || object->is_prototype
         || object->watched_method_proto || object->primordial_locked || field >= shape->inline_count) {
         return false;
@@ -1363,12 +1363,12 @@ bool mal_object_delete_own(MalObject *object, MalKey key) {
     i32 shaped = -1;
     if (key.kind == MAL_KEY_STRING ||
         (key.kind == MAL_KEY_SYMBOL && mal_object_symbol_may_be_shaped(key))) {
-        shaped = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_DELETE_OWN);
+        shaped = mal_shape_find(mal_object_shape(object), key, MAL_SHAPE_FIND_DELETE_OWN);
     }
     MalPropertyLookup lookup = shaped >= 0
         ? (MalPropertyLookup) {
               .present = true,
-              .desc = mal_object_shaped_descriptor(object, &object->shape->props[shaped]),
+              .desc = mal_object_shaped_descriptor(object, &mal_object_shape(object)->props[shaped]),
           }
         : mal_object_get_own(object, key);
 
@@ -1458,8 +1458,8 @@ static inline __attribute__((always_inline)) bool mal_object_try_cached_set(
     MalObjectSetSite *sites = isolate->object_set_sites;
     if (sites == nullptr || isolate->prototype_chain_epoch == 0) return false;
     const MalObject *prototype = mal_object_prototype(object);
-    const MalObjectSetSite *site = mal_object_set_entry(sites, object->shape, prototype, key.value);
-    if (site->shape != object->shape || site->key != key.value) {
+    const MalObjectSetSite *site = mal_object_set_entry(sites, mal_object_shape(object), prototype, key.value);
+    if (site->shape != mal_object_shape(object) || site->key != key.value) {
         return false;
     }
     if (site->child == nullptr) {
@@ -1478,7 +1478,7 @@ static inline __attribute__((always_inline)) bool mal_object_try_cached_set(
 static void mal_object_record_add(
     const MalObject *object, const MalShape *shape, MalKey key
 ) {
-    const MalShape *child = object->shape;
+    const MalShape *child = mal_object_shape(object);
     if (child->inline_count != shape->inline_count + 1 ||
         child->props[child->inline_count - 1].key != key.value ||
         child->props[child->inline_count - 1].attrs != (u8) MAL_DEFAULT_DATA_FLAGS) {
@@ -1505,7 +1505,7 @@ void mal_object_set_fields(
     MalHeap *heap, MalObject *object, MalObjectFieldsCache *cache,
     const MalKey *keys, const MalValue *values, u32 count
 ) {
-    const MalShape *start = object->shape;
+    const MalShape *start = mal_object_shape(object);
     const MalObject *prototype = mal_object_prototype(object);
     bool cacheable = count > 0 && mal_object_set_is_cacheable(object, keys[0]);
     if (cacheable && cache->final != nullptr && cache->heap_identity == heap->identity &&
@@ -1517,7 +1517,7 @@ void mal_object_set_fields(
         for (u32 index = 0; index < count; index++) {
             mal_object_field_initialize(object, final, base + index, values[index]);
         }
-        object->shape = final;
+        mal_object_set_shape(object, final);
         return;
     }
     for (u32 index = 0; index < count; index++) {
@@ -1525,7 +1525,7 @@ void mal_object_set_fields(
         cacheable = cacheable && mal_object_set_is_cacheable(object, keys[index]);
     }
     // Only a run that appended exactly these keys as default data properties repeats.
-    const MalShape *final = object->shape;
+    const MalShape *final = mal_object_shape(object);
     if (!cacheable || final->inline_count != start->inline_count + count ||
         mal_object_prototype(object) != prototype) {
         return;
@@ -1560,7 +1560,7 @@ void mal_object_note_added_property(const MalObject *object, const MalShape *sha
 
 static bool mal_object_set_new_own(MalObject *object, MalKey key, MalValue value) {
     bool cacheable = mal_object_set_is_cacheable(object, key);
-    const MalShape *shape = object->shape;
+    const MalShape *shape = mal_object_shape(object);
     MalPropertyDesc desc = mal_object_data_desc(value, MAL_DEFAULT_DATA_FLAGS);
     if (mal_object_define_own(object, key, &desc) != MAL_DEFINE_OWN_APPLIED) return false;
     if (cacheable) mal_object_record_add(object, shape, key);
@@ -1606,13 +1606,13 @@ static __attribute__((noinline)) bool mal_object_set_slow(MalObject *object, Mal
     mal_object_note_prototype_mutation(object);
     // Own writable data property. Fast path: write the inline slot directly.
     if (key.kind == MAL_KEY_STRING) {
-        i32 idx = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_SET_OWN);
+        i32 idx = mal_shape_find(mal_object_shape(object), key, MAL_SHAPE_FIND_SET_OWN);
         if (idx >= 0) {
-            u32 slot = object->shape->props[idx].slot;
+            u32 slot = mal_object_shape(object)->props[idx].slot;
             mal_object_field_store(object, slot, value);
             if (mal_object_set_is_cacheable(object, key)) {
-                *mal_object_set_site(object->shape, mal_object_prototype(object), key.value) = (MalObjectSetSite) {
-                    .shape = object->shape,
+                *mal_object_set_site(mal_object_shape(object), mal_object_prototype(object), key.value) = (MalObjectSetSite) {
+                    .shape = mal_object_shape(object),
                     .key = key.value,
                     .slot = slot,
                 };

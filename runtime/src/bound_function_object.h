@@ -67,7 +67,7 @@ static inline __attribute__((always_inline)) MalBoundFunctionObject *mal_bound_f
         .storage_kind = MAL_OBJECT_COMPACT,
         // The metadata fields follow; bound state after them must never be grown into.
         .inline_payload_eights = 2,
-        .shape = mal_shape_root(heap),
+        .shape_word = mal_object_shape_word(mal_shape_root(heap), MAL_OBJECT_COMPACT),
     }, sizeof(MalObject));
     bound->prototype = prototype;
     mal_object_mark_as_prototype(prototype);
@@ -96,10 +96,10 @@ static inline __attribute__((always_inline)) void mal_bound_function_object_init
     MalValue name
 ) {
     MalObject *object = &bound->object;
-    assert(object->shape->inline_count == 0 && object->slot_capacity == 0);
+    assert(mal_object_shape(object)->inline_count == 0 && object->slot_capacity == 0);
     assert(shape->inline_count == 2);
     object->slot_capacity = 2;
-    object->shape = shape;
+    mal_object_set_shape(object, shape);
     bound->metadata[0] = length;
     bound->metadata[1] = name;
     // Reading the target's metadata can run user code and collect after the bound

@@ -74,7 +74,7 @@ static void mal_primordials_lock_value(MalVm *vm, MalValue value, bool from_name
         type == MAL_HEAP_ARRAY_OBJECT || type == MAL_HEAP_PRIMITIVE_WRAPPER_OBJECT) {
         mal_object_lock_originals(object);
         if (type != MAL_HEAP_ARRAY_OBJECT && !mal_object_has_public_overflow(object)) {
-            const MalShape *shape = object->shape;
+            const MalShape *shape = mal_object_shape(object);
             for (u32 slot = 0; slot < shape->inline_count; slot++) {
                 const MalShapeProp *prop = &shape->props[slot];
                 bool string_key = mal_value_is_string(prop->key);
@@ -94,6 +94,7 @@ static void mal_primordials_lock_value(MalVm *vm, MalValue value, bool from_name
         }
         object->immutable_prototype = true;
         object->primordial_locked = true;
+        object->shape_word |= MAL_OBJECT_OBSERVED;
         object->primordial_closed = closed;
         object->extensible = extensible;
         return;
@@ -117,6 +118,7 @@ static void mal_primordials_lock_value(MalVm *vm, MalValue value, bool from_name
 
     object->immutable_prototype = true;
     object->primordial_locked = true;
+    object->shape_word |= MAL_OBJECT_OBSERVED;
     object->primordial_closed = closed;
     object->extensible = extensible;
 }

@@ -592,8 +592,8 @@ static MalJsonResult mal_json_serialize_object(MalJsonState *state, MalJsonBuild
         MalObject *object = mal_value_to_object(value);
         const MalShape *shape_snapshot = nullptr;
         if (object->header.type == MAL_HEAP_OBJECT &&
-            !mal_object_has_public_overflow(object) && object->shape != nullptr) {
-            shape_snapshot = object->shape;
+            !mal_object_has_public_overflow(object) && mal_object_shape(object) != nullptr) {
+            shape_snapshot = mal_object_shape(object);
             for (u32 i = 0; i < shape_snapshot->inline_count; i++) {
                 // Shaped private elements are never enumerable, so the snapshot skips them.
                 MalValue key = shape_snapshot->props[i].key;
@@ -666,7 +666,7 @@ static MalJsonResult mal_json_serialize_object(MalJsonState *state, MalJsonBuild
                     mal_ops_to_string(&vm->heap, key.value));
             }
             bool direct = shape_snapshot != nullptr &&
-                object->shape == shape_snapshot &&
+                mal_object_shape(object) == shape_snapshot &&
                 !(shape_snapshot->props[i].attrs & MAL_PROPERTY_ACCESSOR) &&
                 !mal_object_has_public_overflow(object);
             MalJsonResult result = mal_json_serialize_member(
@@ -1216,17 +1216,17 @@ static bool mal_json_plain_prototype(MalJsonPlainState *state, MalObject *protot
 static bool mal_json_plain_shape(
     MalJsonPlainState *state, MalObject *object, MalJsonFrame *frame
 ) {
-    if (object->shape == nullptr || mal_object_has_public_overflow(object) ||
+    if (mal_object_shape(object) == nullptr || mal_object_has_public_overflow(object) ||
         object->is_arguments || object->is_raw_json) return false;
     state->call_shapes++;
-    MalJsonPointerEntry *cached = mal_json_pointer_find(state->shapes, object->shape);
+    MalJsonPointerEntry *cached = mal_json_pointer_find(state->shapes, mal_object_shape(object));
     if (cached != nullptr && cached->value != nullptr) {
         frame->plan = cached->value;
         frame->count = frame->plan->count;
         frame->cached_plan = true;
         return true;
     }
-    const MalShape *shape = object->shape;
+    const MalShape *shape = mal_object_shape(object);
     const MalShape **known =
         &state->vm->heap.json_plain_shapes[((uptr) shape >> 4) % countof(state->vm->heap.json_plain_shapes)];
     if (*known != shape) {
@@ -1275,7 +1275,7 @@ static bool mal_json_plain_shape(
             };
         }
     }
-    mal_json_pointer_insert(state->shapes, object->shape, plan);
+    mal_json_pointer_insert(state->shapes, mal_object_shape(object), plan);
     frame->plan = plan;
     frame->count = plan->count;
     frame->cached_plan = true;
@@ -2058,8 +2058,8 @@ static bool mal_json_plain_frame(
         frame->array = true;
         frame->count = array->length;
     } else if (object->header.type == MAL_HEAP_OBJECT) {
-        usize recent = object->shape == state->last_shapes[0] ? 0
-            : object->shape == state->last_shapes[1] ? 1 : 2;
+        usize recent = mal_object_shape(object) == state->last_shapes[0] ? 0
+            : mal_object_shape(object) == state->last_shapes[1] ? 1 : 2;
         if (recent < 2 && !mal_object_has_public_overflow(object) &&
             !object->is_arguments && !object->is_raw_json) {
             frame->plan = state->last_plans[recent];
@@ -2070,7 +2070,7 @@ static bool mal_json_plain_frame(
         } else if (frame->cached_plan) {
             state->last_shapes[1] = state->last_shapes[0];
             state->last_plans[1] = state->last_plans[0];
-            state->last_shapes[0] = object->shape;
+            state->last_shapes[0] = mal_object_shape(object);
             state->last_plans[0] = frame->plan;
         }
     } else {
@@ -2615,7 +2615,7 @@ static MalValue mal_builtin_json_stringify(MalVm *vm, MalValue this_value, const
         const MalObject *object = mal_value_to_object(value);
         usize members = object->header.type == MAL_HEAP_ARRAY_OBJECT
             ? mal_value_to_array_object(value)->length
-            : object->shape != nullptr ? object->shape->inline_count : 0;
+            : mal_object_shape(object) != nullptr ? mal_object_shape(object)->inline_count : 0;
         mal_text_buffer_hint_capacity(
             &builder.buffer, members < 4 ? 64 : members < 64 ? members * 16 + 2 : 1024);
     }

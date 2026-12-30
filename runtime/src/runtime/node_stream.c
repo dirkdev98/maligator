@@ -174,7 +174,7 @@ static inline MalStreamStateObject *stream_state_native(MalValue value) {
 
 // State storage stays embedded when its slots grow or gain an overflow table.
 static inline __attribute__((always_inline)) MalValue *stream_state_data(MalStreamStateObject *state) {
-    return state->object.shape == state->data_shape ? state->object_storage.fields : nullptr;
+    return mal_object_shape(&state->object) == state->data_shape ? state->object_storage.fields : nullptr;
 }
 
 static inline __attribute__((always_inline)) void stream_state_data_store(
@@ -344,7 +344,7 @@ static void stream_set(MalVm *vm, MalValue value_object, const char *name, MalVa
     if ((object->header.type == MAL_HEAP_OBJECT || object->header.type == MAL_HEAP_NODE_STREAM_STATE_OBJECT)
         && !object->is_prototype && !object->watched_method_proto
         && !object->primordial_locked && !mal_object_is_process_environment(object)) {
-        const MalShape *shape = object->shape;
+        const MalShape *shape = mal_object_shape(object);
         const MalStaticSlotCacheEntry *set = mal_static_slot_cache_set(vm, shape, (const byte *) name);
         // Fields that are only ever written here would otherwise never enter the cache.
         for (u32 attempt = 0; attempt < 2; attempt++) {
@@ -656,7 +656,7 @@ static inline StreamView stream_view(MalVm *vm, MalValue value) {
     if (object->header.type != MAL_HEAP_OBJECT) {
         return (StreamView) {.value = value, .object = nullptr, .layout = nullptr, .native = nullptr};
     }
-    const StreamLayout *layout = stream_layout_for(vm, object->shape);
+    const StreamLayout *layout = stream_layout_for(vm, mal_object_shape(object));
     return (StreamView) {
         .value = value, .object = layout != nullptr ? object : nullptr, .layout = layout, .native = nullptr,
     };
@@ -742,8 +742,8 @@ static inline __attribute__((always_inline)) bool stream_plain_store_target(cons
  */
 static __attribute__((noinline)) MalValue stream_view_get_named(MalVm *vm, StreamView *view, StreamField field) {
     MalObject *object = view->object;
-    if (object != nullptr && view->layout->shape != object->shape) {
-        view->layout = stream_layout_for(vm, object->shape);
+    if (object != nullptr && view->layout->shape != mal_object_shape(object)) {
+        view->layout = stream_layout_for(vm, mal_object_shape(object));
         if (view->layout == nullptr) object = view->object = nullptr;
     }
     if (object != nullptr) {
@@ -759,8 +759,8 @@ static __attribute__((noinline)) MalValue stream_view_get_named(MalVm *vm, Strea
 static __attribute__((noinline)) void stream_view_set_named(
     MalVm *vm, StreamView *view, StreamField field, MalValue value) {
     MalObject *object = view->object;
-    if (object != nullptr && view->layout->shape != object->shape) {
-        view->layout = stream_layout_for(vm, object->shape);
+    if (object != nullptr && view->layout->shape != mal_object_shape(object)) {
+        view->layout = stream_layout_for(vm, mal_object_shape(object));
         if (view->layout == nullptr) object = view->object = nullptr;
     }
     if (object != nullptr) {
@@ -797,7 +797,7 @@ static inline __attribute__((always_inline)) MalValue stream_view_get(
     if (field != STREAM_FIELD_READABLE_STATE && field != STREAM_FIELD_WRITABLE_STATE)
         return stream_view_get_named(vm, view, field);
     MalObject *object = view->object;
-    if (__builtin_expect(object != nullptr && view->layout->shape == object->shape, 1)) {
+    if (__builtin_expect(object != nullptr && view->layout->shape == mal_object_shape(object), 1)) {
         i32 slot = view->layout->slots[field];
         if (__builtin_expect(slot >= 0, 1)) return mal_object_field_load_shaped(object, (u32) slot);
         // Fields such as a stream's pending error are absent on most chunks.
@@ -1001,7 +1001,7 @@ static bool stream_get(MalVm *vm, MalValue object, const char *name, MalValue *o
 static MalInlineCache *stream_load_site(struct MalNodeStreamCaches *caches, MalValue receiver, StreamLoad name) {
     MalInlineCache *ways = caches->sites[name];
     if (!mal_value_is_object(receiver)) return &ways[0];
-    const MalShape *shape = mal_value_to_object(receiver)->shape;
+    const MalShape *shape = mal_object_shape(mal_value_to_object(receiver));
     for (usize way = 0; way < STREAM_LOAD_WAYS; way++) {
         if (ways[way].shape == shape || ways[way].shape == nullptr) return &ways[way];
     }
@@ -1034,7 +1034,7 @@ static inline MalValue stream_peek_method(MalVm *vm, MalValue receiver, StreamLo
 static inline bool stream_view_load(
     MalVm *vm, StreamView *view, StreamField field, StreamLoad name, MalValue *out) {
     MalObject *object = view->object;
-    if (object != nullptr && view->layout->shape == object->shape) {
+    if (object != nullptr && view->layout->shape == mal_object_shape(object)) {
         i32 slot = view->layout->slots[field];
         if (slot >= 0) {
             *out = mal_object_field_load_shaped(object, (u32) slot);
@@ -1109,7 +1109,7 @@ static __attribute__((noinline)) const StreamOptionsLayout *stream_options_layou
     u64 epoch) {
     StreamOptionsLayout *layout = &caches->option_layouts[caches->option_victim++ % STREAM_OPTION_LAYOUTS];
     *layout = (StreamOptionsLayout) {
-        .shape = object->shape, .prototype = prototype, .epoch = epoch, .heap_epoch = vm->heap.epoch, .plain = true,
+        .shape = mal_object_shape(object), .prototype = prototype, .epoch = epoch, .heap_epoch = vm->heap.epoch, .plain = true,
     };
     for (const MalObject *cursor = prototype; cursor != nullptr; cursor = mal_object_prototype(cursor)) {
         if (cursor->header.type != MAL_HEAP_OBJECT && mal_tag_for_heap_type(cursor->header.type) != MAL_VALUE_CALLABLE) {
@@ -1119,9 +1119,9 @@ static __attribute__((noinline)) const StreamOptionsLayout *stream_options_layou
     }
     for (u32 option = 0; option < STREAM_OPTION_COUNT && layout->plain; option++) {
         MalKey key = stream_static_key(vm, stream_load_names[STREAM_OPTION_FIRST + option]);
-        i32 index = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_GET_OWN);
+        i32 index = mal_shape_find(mal_object_shape(object), key, MAL_SHAPE_FIND_GET_OWN);
         if (index >= 0) {
-            const MalShapeProp *prop = &object->shape->props[index];
+            const MalShapeProp *prop = &mal_object_shape(object)->props[index];
             layout->plain = !(prop->attrs & MAL_PROPERTY_ACCESSOR);
             layout->slots[option] = (i16) (prop->slot + 1);
         } else {
@@ -1147,7 +1147,7 @@ static inline const StreamOptionsLayout *stream_options_layout(MalVm *vm, const 
     const MalObject *prototype = mal_object_prototype(object);
     for (u32 index = 0; index < STREAM_OPTION_LAYOUTS; index++) {
         const StreamOptionsLayout *layout = &caches->option_layouts[index];
-        if (layout->shape == object->shape && layout->prototype == prototype && layout->epoch == epoch
+        if (layout->shape == mal_object_shape(object) && layout->prototype == prototype && layout->epoch == epoch
             && layout->heap_epoch == vm->heap.epoch) {
             return layout->plain ? layout : nullptr;
         }
@@ -1168,7 +1168,7 @@ static inline __attribute__((always_inline)) const StreamOptionsLayout *stream_o
     const MalObject *object = mal_value_to_object(options->value);
     const StreamOptionsLayout *layout = options->layout;
     // A reentrant constructor can reuse this entry for a layout that needs getters.
-    if (__builtin_expect(layout != nullptr && layout->shape == object->shape && layout->plain, 1)
+    if (__builtin_expect(layout != nullptr && layout->shape == mal_object_shape(object) && layout->plain, 1)
         && layout->prototype == mal_object_prototype(object) && layout->epoch == mal_prototype_chain_epoch
         && layout->heap_epoch == vm->heap.epoch
         && !mal_object_has_public_overflow(object)) {
@@ -1338,7 +1338,9 @@ static inline __attribute__((always_inline)) MalValue stream_new_state(
     }
     mal_heap_copy_payload(&state->object, &(MalObject) {
         .storage_kind = MAL_OBJECT_EMBEDDED, .extensible = true,
-        .shape = shape == nullptr ? mal_shape_root(&vm->heap) : shape, .slot_capacity = (u8) count,
+        .shape_word = mal_object_shape_word(
+            shape == nullptr ? mal_shape_root(&vm->heap) : shape, MAL_OBJECT_EMBEDDED),
+        .slot_capacity = (u8) count,
     }, sizeof(MalObject));
     state->object_storage = (MalObjectStorage) {.prototype = parent, .fields = fields};
     mal_object_mark_as_prototype(parent);
@@ -2072,7 +2074,7 @@ static void stream_init_legacy_receiver(MalVm *vm, MalValue receiver, MalValue o
 
 static bool stream_can_initialize_empty(MalObject *object, MalVm *vm) {
     return object->header.type == MAL_HEAP_OBJECT && object->extensible && !object->slots_owned &&
-        object->shape == mal_shape_root(&vm->heap) && mal_object_overflow(object) == nullptr &&
+        mal_object_shape(object) == mal_shape_root(&vm->heap) && mal_object_overflow(object) == nullptr &&
         !object->is_prototype && !object->primordial_locked && !object->watched_method_proto;
 }
 
@@ -2099,7 +2101,7 @@ static MalValue stream_construct(
     if (target == callee || mal_value_is_function_object(target)) {
         MalObject *function = mal_value_to_object(target);
         MalValue key = mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_PROTOTYPE]);
-        if (mal_shape_slot_holds_data_key(function->shape, 2, key)) {
+        if (mal_shape_slot_holds_data_key(mal_object_shape(function), 2, key)) {
             prototype_value = mal_object_field_load_shaped(function, 2);
         }
     }
@@ -2187,12 +2189,12 @@ static bool stream_is_native(MalVm *vm, MalValue function, MalNativeFunctionCall
 static __attribute__((noinline)) MalValue stream_public_state_slow(MalVm *vm, MalValue stream, bool writable) {
     if (mal_value_is_heap_type(stream, MAL_HEAP_OBJECT) && vm->node_stream_caches != nullptr) {
         MalObject *owner = mal_value_to_object(stream);
-        const StreamLayout *layout = stream_layout_for(vm, owner->shape);
+        const StreamLayout *layout = stream_layout_for(vm, mal_object_shape(owner));
         i16 slot = layout == nullptr ? -1 : layout->slots[writable ? STREAM_FIELD_WRITABLE_STATE : STREAM_FIELD_READABLE_STATE];
         if (slot >= 0) {
             StreamStateSite *sites = vm->node_stream_caches->public_states[writable];
             sites[1] = sites[0];
-            sites[0] = (StreamStateSite) {.shape = owner->shape, .slot = (u32) slot};
+            sites[0] = (StreamStateSite) {.shape = mal_object_shape(owner), .slot = (u32) slot};
             return mal_object_field_load_shaped(owner, (u32) slot);
         }
     }
@@ -2205,8 +2207,8 @@ static inline __attribute__((always_inline)) MalValue stream_public_state(MalVm 
     if (mal_value_is_heap_type(stream, MAL_HEAP_OBJECT) && vm->node_stream_caches != nullptr) {
         MalObject *owner = mal_value_to_object(stream);
         StreamStateSite *sites = vm->node_stream_caches->public_states[writable];
-        if (sites[0].shape == owner->shape) return mal_object_field_load_shaped(owner, sites[0].slot);
-        if (sites[1].shape == owner->shape) return mal_object_field_load_shaped(owner, sites[1].slot);
+        if (sites[0].shape == mal_object_shape(owner)) return mal_object_field_load_shaped(owner, sites[0].slot);
+        if (sites[1].shape == mal_object_shape(owner)) return mal_object_field_load_shaped(owner, sites[1].slot);
     }
     return stream_public_state_slow(vm, stream, writable);
 }
@@ -3162,7 +3164,7 @@ static bool stream_transform_push_buffer(MalVm *vm, MalValue stream, MalValue ch
     if (!mal_value_is_heap_type(stream, MAL_HEAP_OBJECT)) return false;
     MalObject *object = mal_value_to_object(stream);
     MalValue key = mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_READABLE_STATE]);
-    if (!mal_shape_slot_holds_data_key(object->shape, 1, key)) return false;
+    if (!mal_shape_slot_holds_data_key(mal_object_shape(object), 1, key)) return false;
     MalValue state = mal_object_field_load_shaped(object, 1);
     MalStreamStateObject *native = stream_state_native(state);
     if (native == nullptr || native->writable || stream_armed_flow(vm, state) != nullptr) return false;
@@ -4060,7 +4062,7 @@ static __attribute__((noinline)) void stream_flow_sync(MalVm *vm, MalValue recei
     mal_gc_root(&root, frame.values, countof(frame.values));
     vm->node_stream_caches->flow = &frame;
     MalObject *source = self_view.object;
-    const StreamLayout *layout = source == nullptr ? nullptr : stream_layout_for(vm, source->shape);
+    const StreamLayout *layout = source == nullptr ? nullptr : stream_layout_for(vm, mal_object_shape(source));
     const MalShape *shape = layout == nullptr ? nullptr : layout->shape;
     i16 state_slot = layout == nullptr ? -1 : layout->slots[STREAM_FIELD_READABLE_STATE];
     i16 read_slot = layout == nullptr ? -1 : layout->slots[STREAM_FIELD_READ_IMPL];
@@ -4080,7 +4082,7 @@ static __attribute__((noinline)) void stream_flow_sync(MalVm *vm, MalValue recei
         // The readable length still describes the Buffer retained by the producer.
         i32 known_bytes = repeat && mal_value_to_typed_array_object(frame.values[1])->fixed_element_bounds
             ? mal_value_to_i32(data[STREAM_READABLE_DATA_LENGTH]) : 0;
-        bool own_read = repeat || (data != nullptr && state_slot >= 0 && read_slot >= 0 && source->shape == shape
+        bool own_read = repeat || (data != nullptr && state_slot >= 0 && read_slot >= 0 && mal_object_shape(source) == shape
             && mal_value_is_int32(data[STREAM_READABLE_DATA_LENGTH]));
         if (own_read) {
             if (!repeat) {
@@ -4455,7 +4457,7 @@ static inline __attribute__((always_inline)) void stream_transform_begin(
 
 static bool stream_set_transform_callback(MalVm *vm, StreamView *self, MalValue callback) {
     MalObject *object = self->object;
-    if (object != nullptr && object->shape == self->layout->shape
+    if (object != nullptr && mal_object_shape(object) == self->layout->shape
         && self->layout->transform_callback >= 0 && stream_plain_store_target(object)) {
         mal_object_field_store_shaped(object, (u32) self->layout->transform_callback, callback);
         return true;
@@ -4703,7 +4705,7 @@ static MalValue stream_transform_read(
     (void) args; (void) argc; (void) new_target; (void) callee;
     StreamView self = stream_view(vm, receiver);
     MalValue callback;
-    if (self.object != nullptr && self.object->shape == self.layout->shape && self.layout->transform_callback >= 0) {
+    if (self.object != nullptr && mal_object_shape(self.object) == self.layout->shape && self.layout->transform_callback >= 0) {
         callback = mal_object_field_load_shaped(self.object, (u32) self.layout->transform_callback);
     } else {
         MalKey key = mal_key_from_value(stream_constructor_slot(vm, STREAM_CTOR_TRANSFORM_CALLBACK));
@@ -5352,13 +5354,13 @@ static bool stream_decode_write_chunk(
 static bool stream_view_peek(MalVm *vm, StreamView *view, StreamField field, StreamLoad name, MalValue *out) {
     MalObject *object = view->object;
     if (object == nullptr) return false;
-    if (view->layout->shape == object->shape && view->layout->slots[field] >= 0) {
+    if (view->layout->shape == mal_object_shape(object) && view->layout->slots[field] >= 0) {
         *out = mal_object_field_load_shaped(object, (u32) view->layout->slots[field]);
         return true;
     }
     MalInlineCache *ways = vm->node_stream_caches->sites[name];
     for (usize way = 0; way < STREAM_LOAD_WAYS; way++) {
-        if (ways[way].shape == object->shape) return mal_vm_property_try_load_static_method(vm, view->value, &ways[way], out);
+        if (ways[way].shape == mal_object_shape(object)) return mal_vm_property_try_load_static_method(vm, view->value, &ways[way], out);
     }
     return false;
 }
@@ -5494,7 +5496,7 @@ static bool stream_write_ready(MalVm *vm, MalValue receiver, const MalValue *arg
         roots[2] = stream_write_done(vm, &self, &state, callback, chunk_size,
             transform ? STREAM_DONE_TRANSFORM : STREAM_DONE_WRITE);
         MalValue call_args[] = {chunk, mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_READABLE_BUFFER]), stream_public_onwrite(vm, &state, roots[2])};
-        i16 slot = self.object != nullptr && self.layout->shape == self.object->shape
+        i16 slot = self.object != nullptr && self.layout->shape == mal_object_shape(self.object)
             ? self.layout->slots[STREAM_FIELD_WRITABLE_STATE] : -1;
         if (mal_value_is_undefined(callback) && mal_value_is_function_object(roots[1]) && slot >= 0
             && ((MalWritableState *) native)->owner == receiver && mal_object_field_load_shaped(self.object, (u32) slot) == state.value
@@ -5808,8 +5810,8 @@ static bool stream_pipe_write_idle(
     if (!mal_value_is_heap_type(dest, MAL_HEAP_OBJECT)) return false;
     MalObject *sink = mal_value_to_object(dest);
     const StreamLayout *layout = vm->node_stream_caches->pipe_layout;
-    if (layout == nullptr || layout->shape != sink->shape) {
-        layout = stream_layout_for(vm, sink->shape);
+    if (layout == nullptr || layout->shape != mal_object_shape(sink)) {
+        layout = stream_layout_for(vm, mal_object_shape(sink));
         vm->node_stream_caches->pipe_layout = layout;
     }
     i16 state_slot = layout == nullptr ? -1 : layout->slots[STREAM_FIELD_WRITABLE_STATE];
@@ -5825,7 +5827,7 @@ static bool stream_pipe_write_idle(
             *result = MAL_VALUE_UNDEFINED;
             return true;
         }
-        layout = stream_layout_for(vm, sink->shape);
+        layout = stream_layout_for(vm, mal_object_shape(sink));
     }
     MalStreamStateObject *native = stream_state_native(state_value);
     StreamView state = {.value = state_value, .native = native};
@@ -5847,7 +5849,7 @@ static bool stream_pipe_write_idle(
         }
         if (length != mal_value_from_i32(0) || stream_view_i32(vm, &state, STREAM_FIELD_CORKED, 0) != 0
             || !stream_pipe_writable_idle(native)) return false;
-        layout = stream_layout_for(vm, sink->shape);
+        layout = stream_layout_for(vm, mal_object_shape(sink));
     }
     if (!mal_value_is_undefined(side->write_queue)
         && !(mal_value_is_array_object(side->write_queue) && mal_value_to_array_object(side->write_queue)->length == 0)) return false;
@@ -6628,16 +6630,16 @@ static MalValue stream_read_prefetched_object(MalVm *vm, StreamView *state, MalV
 
 static __attribute__((noinline)) bool stream_flow_objects(MalVm *vm, StreamView *self, StreamView *state) {
     MalObject *source = self->object;
-    if (source == nullptr || source->storage_kind != MAL_OBJECT_COMPACT || self->layout->shape != source->shape) return false;
+    if (source == nullptr || source->storage_kind != MAL_OBJECT_COMPACT || self->layout->shape != mal_object_shape(source)) return false;
     MalInlineCache *public_read = stream_load_site(vm->node_stream_caches, self->value, STREAM_LOAD_READ_PUBLIC);
-    if (public_read->mode != MAL_IC_MODE_INHERITED_VALUE || public_read->shape != source->shape
+    if (public_read->mode != MAL_IC_MODE_INHERITED_VALUE || public_read->shape != mal_object_shape(source)
         || public_read->receiver_type != MAL_HEAP_OBJECT || public_read->poly_count == 0
         || public_read->proto_object[0] != mal_object_prototype(source)
         || !stream_is_native(vm, public_read->value, stream_read_method)) return false;
     i16 state_slot = self->layout->slots[STREAM_FIELD_READABLE_STATE];
     i16 read_slot = self->layout->slots[STREAM_FIELD_READ_IMPL];
     if (state_slot < 0 || read_slot < 0) return false;
-    const MalShape *shape = source->shape;
+    const MalShape *shape = mal_object_shape(source);
     MalObject *prototype = mal_object_prototype(source);
     u64 epoch = vm->isolate->prototype_chain_epoch;
     if (epoch == 0) return false;
@@ -6651,8 +6653,8 @@ static __attribute__((noinline)) bool stream_flow_objects(MalVm *vm, StreamView 
     MalRootSpan route_root;
     mal_gc_root(&route_root, route.pins, countof(route.pins));
     StreamPullCall pull = {.scope={.try_call=stream_try_pull_push},.receiver=self->value,.state=state->native};
-    while (vm->completion.kind != MAL_COMPLETION_THROW && source->shape == shape
-        && source->storage_kind == MAL_OBJECT_COMPACT && vm->isolate->prototype_chain_epoch == epoch
+    while (vm->completion.kind != MAL_COMPLETION_THROW && mal_object_has_plain_shape(source, shape)
+        && vm->isolate->prototype_chain_epoch == epoch
         && mal_object_prototype(source) == prototype && mal_object_field_load_shaped(source, (u32) state_slot) == state->value) {
         roots[2] = mal_object_field_load_shaped(source, (u32) read_slot);
         if (!mal_value_is_callable(roots[2])) break;
@@ -11250,11 +11252,11 @@ static MalStreamStateObject *stream_leaf_side(MalValue receiver, MalValue key) {
     if (!mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT)) return nullptr;
     const MalObject *stream = mal_value_to_object(receiver);
     u32 slot = 1;
-    if (!mal_shape_slot_holds_data_key(stream->shape, slot, key)) {
+    if (!mal_shape_slot_holds_data_key(mal_object_shape(stream), slot, key)) {
         slot = 2;
-        if (!mal_shape_slot_holds_data_key(stream->shape, slot, key)) return nullptr;
+        if (!mal_shape_slot_holds_data_key(mal_object_shape(stream), slot, key)) return nullptr;
     }
-    return stream_state_native(mal_object_field_load_shaped(stream, stream->shape->props[slot].slot));
+    return stream_state_native(mal_object_field_load_shaped(stream, mal_object_shape(stream)->props[slot].slot));
 }
 
 static bool stream_side_open_leaf(

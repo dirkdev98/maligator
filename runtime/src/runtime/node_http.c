@@ -2414,7 +2414,7 @@ static void http_incoming_message_dispatch_shapes(MalVm *vm) {
 static __attribute__((noinline)) bool http_try_append_constructed_request(
     MalVm *vm, MalObject *request, const MalValue *values, u32 count) {
     MalShapeAppendPlan *plan = &vm->node_http_incoming_message_constructed_dispatch_append_plan;
-    MalShape *source = request->shape;
+    MalShape *source = mal_object_shape(request);
     if (source != plan->source) {
         // Readable.call on the public constructor installs both EventEmitter symbols.
         if (source->inline_count != 6) return false;
@@ -2492,13 +2492,13 @@ static void http_server_response_shapes(MalVm *vm) {
 }
 
 static usize http_object_property_count(const MalObject *object) {
-    return (usize) object->shape->inline_count
+    return (usize) mal_object_shape(object)->inline_count
         + (mal_object_overflow(object) == nullptr ? 0 : mal_table_size(mal_object_overflow(object)));
 }
 
 static bool http_prototype_shape_matches(
     MalValue value, MalShape *shape, usize property_count) {
-    return mal_value_is_object(value) && mal_value_to_object(value)->shape == shape
+    return mal_value_is_object(value) && mal_object_shape(mal_value_to_object(value)) == shape
         && http_object_property_count(mal_value_to_object(value)) == property_count;
 }
 
@@ -2637,7 +2637,7 @@ static MalArrayObject *http_outgoing_headers(MalVm *vm, MalValue receiver) {
     if (!mal_value_is_object(receiver)) return nullptr;
     MalObject *object = mal_value_to_object(receiver);
     MalValue marker = vm->node_http_headers_marker;
-    if (mal_shape_slot_holds_data_key(object->shape, HTTP_SERVER_RESPONSE_HEADERS_SLOT, marker)) {
+    if (mal_shape_slot_holds_data_key(mal_object_shape(object), HTTP_SERVER_RESPONSE_HEADERS_SLOT, marker)) {
         return mal_value_to_array_object(mal_object_field_load_shaped(
             object, HTTP_SERVER_RESPONSE_HEADERS_SLOT));
     }
@@ -13285,7 +13285,7 @@ void mal_host_install_node_http(
     if (http_socket_hooks != nullptr) http_socket_hooks->install_methods(
         vm, mal_value_to_object(roots[HTTP_MODULE]), mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE]),
         mal_value_to_object(roots[HTTP_RESPONSE_PROTOTYPE]));
-    http_outgoing_prototype_shape = mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE])->shape;
+    http_outgoing_prototype_shape = mal_object_shape(mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE]));
     http_outgoing_prototype_properties = http_object_property_count(mal_value_to_object(roots[HTTP_OUTGOING_PROTOTYPE]));
     mal_intrinsic_define_method_n(
         vm, mal_value_to_object(roots[HTTP_RESPONSE_PROTOTYPE]), (const byte *) "writeHead", 3,
@@ -13395,18 +13395,18 @@ void mal_host_install_node_http(
     vm->intrinsics[MAL_INTRINSIC_NODE_HTTP_SERVER_CONSTRUCTOR] = roots[HTTP_SERVER];
     vm->intrinsics[MAL_INTRINSIC_NODE_HTTP_SERVER_PROTOTYPE] = roots[HTTP_SERVER_PROTOTYPE];
     vm->intrinsics[MAL_INTRINSIC_NODE_HTTP_MODULE] = roots[HTTP_MODULE];
-    vm->node_http_object_prototype_shape = mal_value_to_object(
-        vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE])->shape;
-    vm->node_http_event_emitter_prototype_shape = mal_value_to_object(
-        vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_PROTOTYPE])->shape;
-    vm->node_http_stream_prototype_shape = mal_value_to_object(
-        vm->intrinsics[MAL_INTRINSIC_NODE_STREAM_PROTOTYPE])->shape;
-    vm->node_http_readable_prototype_shape = mal_value_to_object(
-        vm->intrinsics[MAL_INTRINSIC_NODE_READABLE_PROTOTYPE])->shape;
+    vm->node_http_object_prototype_shape = mal_object_shape(mal_value_to_object(
+        vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]));
+    vm->node_http_event_emitter_prototype_shape = mal_object_shape(mal_value_to_object(
+        vm->intrinsics[MAL_INTRINSIC_NODE_EVENT_EMITTER_PROTOTYPE]));
+    vm->node_http_stream_prototype_shape = mal_object_shape(mal_value_to_object(
+        vm->intrinsics[MAL_INTRINSIC_NODE_STREAM_PROTOTYPE]));
+    vm->node_http_readable_prototype_shape = mal_object_shape(mal_value_to_object(
+        vm->intrinsics[MAL_INTRINSIC_NODE_READABLE_PROTOTYPE]));
     vm->node_http_incoming_message_prototype_shape =
-        mal_value_to_object(roots[HTTP_INCOMING_PROTOTYPE])->shape;
+        mal_object_shape(mal_value_to_object(roots[HTTP_INCOMING_PROTOTYPE]));
     vm->node_http_server_response_prototype_shape =
-        mal_value_to_object(roots[HTTP_RESPONSE_PROTOTYPE])->shape;
+        mal_object_shape(mal_value_to_object(roots[HTTP_RESPONSE_PROTOTYPE]));
     vm->node_http_object_prototype_properties = http_object_property_count(
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]));
     vm->node_http_event_emitter_prototype_properties = http_object_property_count(

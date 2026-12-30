@@ -128,6 +128,8 @@ function definitionsOf(ir: FamilyIr, index: number): ReadonlyArray<LiteralProper
 
 /** What a section has for the cell that is no object's: all that an access reads of one. */
 const NO_OBJECT_SIZE = OBJECT_SHAPE_OFFSET + 8;
+/** A shape word that no object has and that doesn't say that one is guarded. */
+export const NO_SHAPE = -2n;
 
 /** A family's names and literals, and where its state lives in each isolate's block. */
 export interface SiteLayout {
@@ -399,7 +401,7 @@ export function layoutSites(
 	const rooms = objects.length === 0 ? NO_ROOMS : roomsOf(ir);
 	const rows = rowsOf(ir, objects, once);
 	const view = new DataView(bytes.buffer);
-	if (hasCell) view.setBigInt64(noObject + OBJECT_SHAPE_OFFSET, -1n, true);
+	if (hasCell) view.setBigInt64(noObject + OBJECT_SHAPE_OFFSET, NO_SHAPE, true);
 	for (const { at, bytes: text } of pool.values()) bytes.set(text, at);
 	for (const { row, name } of names) {
 		const text = pool.get(name)!;

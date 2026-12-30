@@ -132,10 +132,9 @@ static inline MalValue mal_poc_int32(int32_t value) {
 
 /*
  * Cell fields a property hit reads, from runtime/src/{heap,object,array_object}.h.
- * A hit checks the heap type byte before it reads anything else of the cell: an
- * ordinary object's shape, its flag halfword's is_prototype bit and storage_kind
- * bits (zero for compact storage) and its compact fields, or an Array's dense
- * elements. A guarded call reads a function object's definition index and creation
+ * A hit compares the shape word of an object, which is no shape while the object keeps its
+ * fields elsewhere or other code depends on them, and reads its compact fields. For an Array
+ * it checks the heap type byte before it reads the dense elements. A guarded call reads a function object's definition index and creation
  * environment the same way. A property hit stores only when neither the old nor the
  * new value is a heap reference, which needs no barrier, and otherwise calls the
  * helper.
@@ -165,6 +164,10 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_OBJECT_BORROWS_OFFSET 7
 #define MAL_POC_OBJECT_BORROWS 255
 #define MAL_POC_OBJECT_SHAPE_OFFSET 8
+/* In the shape word: whether the object has a `MalObjectStorage`, and whether other code depends on it. */
+#define MAL_POC_OBJECT_RECORDED 1
+#define MAL_POC_OBJECT_OBSERVED 2
+#define MAL_POC_OBJECT_SHAPE_BITS (MAL_POC_OBJECT_RECORDED | MAL_POC_OBJECT_OBSERVED)
 #define MAL_POC_SHAPE_COUNT_OFFSET 4
 #define MAL_POC_SHAPE_PROPERTIES_OFFSET 8
 #define MAL_POC_SHAPE_PROPERTY_SIZE 16
@@ -556,8 +559,9 @@ typedef struct MalPocName {
  *
  * `own_shape` is a shape that has the name as an own data property, writable when the
  * site stores, and `own_field` where that field is in a compact object, in words from
- * its start. This holds for as long as the shape exists, whatever happens to the cache,
- * so it is replaced but never cleared.
+ * its start. A site that loads adds MAL_POC_OBJECT_OBSERVED for an object that has it.
+ * This holds for as long as the shape exists, whatever happens to the cache, so it is
+ * replaced but never cleared.
  */
 typedef struct MalPocSite {
     const void *own_shape;

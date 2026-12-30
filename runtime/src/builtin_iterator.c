@@ -560,7 +560,7 @@ MalIteratorObject *mal_vm_iterator_protocol_cursor(
 }
 
 static inline bool mal_vm_may_have_own_iterator_properties(const MalObject *object) {
-    return object->shape->inline_count != 0 || mal_object_overflow(object) != nullptr;
+    return mal_object_shape(object)->inline_count != 0 || mal_object_overflow(object) != nullptr;
 }
 
 // A row hint names a position, not a receiver or a value. Validate the symbol
@@ -1449,7 +1449,7 @@ __attribute__((noinline)) bool mal_vm_iterator_read_result_general(
         mal_vm_iterator_result_shape(vm);
         // The key and attributes must agree before reading the slots together:
         // a getter on done may change what a subsequent read of value returns.
-        const MalShape *shape = object->shape;
+        const MalShape *shape = mal_object_shape(object);
         const MalShapeProp *props = shape->props;
         MalValue done_key = mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_DONE]);
         if (shape->inline_count == 2) {
