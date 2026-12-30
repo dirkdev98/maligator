@@ -1252,16 +1252,15 @@ export class Scheduler {
 		}
 	}
 
-	/** Whether a job has enough work to lend some of its families. */
+	/**
+	 * Whether a job has enough work to lend some of its families. Emission lends only what it
+	 * has left when another participant runs dry, so it needs no more than fills two batches.
+	 */
 	#shareFamilies({ request, placement }: PendingJob): boolean {
-		return (
-			this.#options.policy.helpers > 0 &&
-			this.#isSplittable(placement.costUs) &&
-			((request.type === "compile" && request.graphFacts !== undefined) ||
-				(request.type === "emit" &&
-					request.output.kind === "native" &&
-					Object.keys(request.facts).length >= 512))
-		);
+		if (this.#options.policy.helpers === 0) return false;
+		return request.type === "compile"
+			? request.graphFacts !== undefined && this.#isSplittable(placement.costUs)
+			: request.output.kind === "native" && placement.costUs >= 2 * this.#familyBatchUs;
 	}
 
 	/**

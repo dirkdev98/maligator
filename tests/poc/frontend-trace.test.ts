@@ -583,7 +583,7 @@ test("a declaration lowered on several participants emits the same records as al
 }, 60_000);
 
 test("idle participants emit native families from a module on another worker", async () => {
-	const source = splitDeclaration(512, 8);
+	const source = splitDeclaration(64, 64);
 	const root = project();
 	const output: OutputRequest = {
 		kind: "native",

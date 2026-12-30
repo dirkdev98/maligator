@@ -314,7 +314,6 @@ export class JobHandler {
 				batches !== undefined &&
 				request.type === "emit" &&
 				request.output.kind === "native" &&
-				batches.room() >= 4 &&
 				this.#fault === undefined
 			)
 				return this.#emitNativeInSlices(
@@ -454,8 +453,8 @@ export class JobHandler {
 					pending.push(waiting);
 					void ticket.result.then((remote) => (waiting.received = { remote }));
 				}
-			} else if (pending.length > 0) {
-				// The owner emits nothing itself while others do: packing keeps them all busy.
+			} else if (pending.length >= 4) {
+				// Packing keeps that many others busy, and emits more than the owner would itself.
 				await Promise.race(pending.map(({ ticket }) => ticket.result));
 			} else {
 				const { name } = ordered[at]!;
