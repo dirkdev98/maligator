@@ -463,6 +463,16 @@ export function use(x, y) { const p = { x, y }; return apart(p, p) }`,
 		expect(operations(main(source), [...RECORDS, Op.Array, Op.Call])).toEqual([]);
 	});
 
+	test("read by a sloppy body, which converts its receiver first", () => {
+		const source = `function keep(p) { this.last = p.end; return p.end }
+exports.use = function use(a, list) {
+	for (const each of list) each();
+	return keep({ start: a, end: 1 }) + keep({ start: a, end: 2 })
+}`;
+		const { ir } = planUse({ "main.cjs": source });
+		expect([...ir.op].filter((op) => op === Op.Object || op === Op.GetNamed)).toEqual([]);
+	});
+
 	test.each<readonly [string, string]>([
 		[
 			"that keep it",

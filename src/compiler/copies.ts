@@ -1726,7 +1726,8 @@ function specialized(
 		}
 	const received: Array<number> = [];
 	const records = new Map<number, number>();
-	for (let index = 0; index < body.head; index++)
+	// A sloppy function converts its receiver before it names its parameters.
+	for (let index = 0; index < ir.blockStart[1]!; index++)
 		if (ir.op[index] === Op.Param) records.set(ir.a[index]!, index);
 	for (const [parameter, fields] of given) {
 		const names = [...fields.keys()];
