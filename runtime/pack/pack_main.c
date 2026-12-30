@@ -2348,11 +2348,24 @@ static bool mal_poc_is_count(MalValue value) {
 static __attribute__((noinline)) MalValue mal_poc_get_from_builtin(
     MalVm *vm, MalValue object, MalValue key, MalInlineCache *cache
 ) {
+    // Proxies have already taken their own path. A dictionary function can
+    // shadow the chain without a shape transition, so it cannot use this proof.
+    const MalObject *function = mal_value_is_callable(object) ? mal_value_to_object(object) : nullptr;
+    if (function != nullptr && mal_object_has_public_overflow(function)) function = nullptr;
+    if (function != nullptr && vm->property_stub != nullptr) {
+        const MalPropertyStubEntry *row = &vm->property_stub[mal_stub_hash(function->shape, key)];
+        if (row->function_chain && mal_vm_stub_answer(vm, function, key, row) == MAL_STUB_ABSENT)
+            return MAL_VALUE_UNDEFINED;
+    }
     MalRootSpan span;
     mal_gc_root(&span, &object, 1);
     MalValue value = mal_vm_op_load_property_ic(vm, object, key, cache);
     if (mal_value_is_undefined(value) && vm->completion.kind != MAL_COMPLETION_THROW) {
-        mal_vm_builtin_chain_note_missing(vm, object, key);
+        if (function != nullptr) {
+            mal_vm_stub_note(vm, function, key);
+        } else {
+            mal_vm_builtin_chain_note_missing(vm, object, key);
+        }
     }
     mal_gc_unroot(&span);
     return value;
@@ -2800,12 +2813,34 @@ static __attribute__((noinline)) MalValue mal_poc_get_computed(
     return value;
 }
 
+static __attribute__((noinline)) MalValue mal_poc_get_array_negative(
+    MalVm *vm, MalValue object, MalValue key
+) {
+    if (mal_vm_builtin_chain_missing(vm, object, key)) return MAL_VALUE_UNDEFINED;
+    MalValue value = mal_vm_op_load_property(vm, object, key);
+    if (mal_value_is_undefined(value) && vm->completion.kind != MAL_COMPLETION_THROW)
+        mal_vm_builtin_chain_note_missing(vm, object, key);
+    return value;
+}
+
 static __attribute__((noinline)) MalValue mal_poc_get_other_element(
     MalVm *vm, MalValue object, MalValue key, MalPocSite *site
 ) {
     MalArrayObject *array = mal_vm_as_array(object);
     MalValue out;
     if (array != nullptr && mal_vm_array_try_get_value_index(array, key, &out)) return out;
+    if (mal_value_is_int32(key)) {
+        i32 index = mal_value_to_i32(key);
+        if (array != nullptr && index < 0) return mal_poc_get_array_negative(vm, object, key);
+        const MalObject *own = index >= 0 ? mal_vm_as_object(object) : nullptr;
+        if (own != nullptr && own->shape->inline_count == 0 && mal_object_prototype(own) == nullptr) {
+            const MalTable *table = mal_object_overflow(own);
+            if (table == nullptr || !table->index_keys) return MAL_VALUE_UNDEFINED;
+            MalPropertyRead read = mal_property_read(table, mal_key_index((u32) index));
+            if (read.kind == MAL_PROPERTY_READ_DATA) return read.value;
+            if (read.kind == MAL_PROPERTY_READ_MISSING) return MAL_VALUE_UNDEFINED;
+        }
+    }
     if (mal_value_is_string(object) && mal_value_is_int32(key)) {
         MalString *string = mal_value_to_string(object);
         i32 index = mal_value_to_i32(key);

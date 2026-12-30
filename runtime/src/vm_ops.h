@@ -850,6 +850,8 @@ typedef struct MalPropertyStubEntry {
         u32 epoch;
     };
     u8 attrs;
+    /** An ordinary object's chain proof cannot rule out lazy function properties. */
+    bool function_chain;
 } MalPropertyStubEntry;
 
 /** What a stub row says of its name. A heap reference leaves the low bits of a key free. */
@@ -988,9 +990,9 @@ static inline __attribute__((always_inline)) u32 mal_vm_builtin_missing_hash(i32
 }
 
 /**
- * Whether a load of `key`, a stable string, is known to find nothing on the receiver:
- * it owns no named property and an earlier load found its builtin prototype chain
- * without the name. False only means unknown.
+ * Whether a load of `key`, a stable string or a negative int32, is known to find nothing
+ * on the receiver: it owns no named property and an earlier load found its builtin
+ * prototype chain without the name. False only means unknown.
  */
 static inline __attribute__((always_inline)) bool mal_vm_builtin_chain_missing(
     const MalVm *vm, MalValue receiver, MalValue key
@@ -3125,10 +3127,10 @@ MalValue mal_for_in_keys(MalVm *vm, MalValue source);
 bool mal_for_in_has_slow(MalVm *vm, MalValue source, MalValue key);
 
 /**
- * What the shared stub knows of `key` on a plain object. A row that says the shape lacks the
- * name speaks for its prototype only, and until any prototype changes. A stale one just
- * misses: shapes and atoms live as long as the VM, and the collection of a prototype
- * advances the epoch.
+ * What the shared stub knows of `key` on an object with own slots. A row that says the shape
+ * lacks the name speaks for its prototype only, and until any prototype changes. A stale one
+ * just misses: shapes, atoms and the symbols that get a row live as long as the VM, and the
+ * collection of a prototype advances the epoch.
  */
 static inline __attribute__((always_inline)) MalStubAnswer mal_vm_stub_answer(
     const MalVm *vm, const MalObject *object, MalValue key, const MalPropertyStubEntry *row

@@ -227,6 +227,27 @@ class TaggedSet extends Set {
 check("subclass iterator", join(new TaggedSet([1, 2])) === "tagged,");
 class PlainSet extends Set {}
 check("subclass without own iterator", join(new PlainSet([4, 5])) === "4,5,");
+class BaseMap extends Map {}
+class DerivedMap extends BaseMap {}
+const derivedMap = new DerivedMap([["entry", 1]]);
+const initialPairs = mapPairs(derivedMap);
+let iteratorReceiver;
+Object.defineProperty(BaseMap.prototype, Symbol.iterator, {
+	configurable: true,
+	get() {
+		iteratorReceiver = this;
+		return function* () {
+			yield ["getter", 2];
+		};
+	},
+});
+check(
+	"Map iteration observes an iterator getter added to an intermediate prototype",
+	initialPairs === "entry=1;" &&
+		mapPairs(derivedMap) === "getter=2;" &&
+		iteratorReceiver === derivedMap,
+);
+delete BaseMap.prototype[Symbol.iterator];
 const ownIterator = new Set([1, 2]);
 ownIterator[Symbol.iterator] = function* () {
 	yield "own";

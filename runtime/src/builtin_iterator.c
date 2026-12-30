@@ -1149,10 +1149,20 @@ static bool mal_vm_default_iterator_kind(
     }
     MalObject *object = mal_value_to_object(value);
     const MalObject *prototype = mal_object_prototype(object);
-    if (prototype == nullptr || !prototype->watched_method_proto ||
-        prototype != mal_value_to_object(vm->intrinsics[prototype_slot])) {
-        return false;
+    const MalObject *intrinsic = mal_value_to_object(vm->intrinsics[prototype_slot]);
+    if (prototype != intrinsic) {
+        if (kind == MAL_ITERATOR_ARRAY_VALUES) return false;
+        // A collection subclass can inherit the same protocol as a bare Map or
+        // Set. Recheck each intermediate object because its methods are mutable.
+        for (; prototype != intrinsic; prototype = mal_object_prototype(prototype)) {
+            if (prototype == nullptr || prototype->header.type != MAL_HEAP_OBJECT ||
+                (mal_vm_may_have_own_iterator_properties(prototype) &&
+                 mal_vm_own_iterator_method(vm, prototype, nullptr) != MAL_PROPERTY_READ_MISSING)) {
+                return false;
+            }
+        }
     }
+    if (prototype == nullptr || !prototype->watched_method_proto) return false;
     if (mal_vm_may_have_own_iterator_properties(object) &&
         mal_vm_own_iterator_method(vm, object, own_method) != MAL_PROPERTY_READ_MISSING) {
         return false;

@@ -703,4 +703,32 @@ assert(
 	"Proxy delete result remains observable",
 );
 assert(absentDeleteTraps === 1, "Proxy delete trap remains observable");
+const dateMembershipKey = Symbol.for("fixture:date-membership");
+function dateHas(key, receiver) {
+	return key in receiver;
+}
+const dateMembership = new Date(1);
+const dateParent = Object.create(Date.prototype);
+Object.setPrototypeOf(dateMembership, dateParent);
+assert(
+	!dateHas(dateMembershipKey, dateMembership),
+	"Date has no matching inherited Symbol",
+);
+assert(!dateHas(dateMembershipKey, dateMembership), "repeated Date Symbol miss");
+Object.defineProperty(dateParent, dateMembershipKey, {
+	configurable: true,
+	get() {
+		throw marker;
+	},
+});
+assert(
+	dateHas(dateMembershipKey, dateMembership) &&
+		!Object.hasOwn(dateMembership, dateMembershipKey),
+	"in observes an inherited Symbol accessor added to a Date's prototype without calling it",
+);
+delete dateParent[dateMembershipKey];
+assert(
+	!dateHas(dateMembershipKey, dateMembership),
+	"Date membership sees inherited Symbol deletion",
+);
 console.log("static property membership semantics passed");

@@ -75,6 +75,43 @@ try {
 }
 check("invalid toISOString throws", invalidIsoThrows);
 
+function numericDate(date) {
+	return +date;
+}
+
+const numericDateSample = new Date(19);
+check(
+	"Date numeric coercion yields its current millisecond value",
+	numericDate(numericDateSample) === 19,
+);
+check("invalid Date numeric coercion yields NaN", Number.isNaN(numericDate(invalid)));
+
+Object.defineProperty(numericDateSample, "valueOf", {
+	configurable: true,
+	get() {
+		return function () {
+			return this === numericDateSample ? 71 : -1;
+		};
+	},
+});
+check(
+	"Date numeric coercion observes an own valueOf getter",
+	numericDate(numericDateSample) === 71,
+);
+delete numericDateSample.valueOf;
+
+Object.defineProperty(numericDateSample, Symbol.toPrimitive, {
+	configurable: true,
+	value(hint) {
+		return hint === "number" && this === numericDateSample ? 89 : -1;
+	},
+});
+check(
+	"Date subtraction observes an own primitive hook",
+	new Date(100) - numericDateSample === 11,
+);
+delete numericDateSample[Symbol.toPrimitive];
+
 const timeSetter = new Date(Date.UTC(2000, 0, 2, 3, 4, 5, 6));
 const timeSetterResult = timeSetter.setUTCSeconds(9);
 check("time setter returns stored time", timeSetterResult === timeSetter.getTime());
@@ -463,6 +500,29 @@ if (!mutableUtc) {
 			dateStaticExtraCount === beforeStaticExtras + 1,
 	);
 }
+
+replaceTemporarily(
+	Date.prototype,
+	"valueOf",
+	() => 53,
+	() => {
+		check(
+			"Date numeric coercion observes a replaced prototype valueOf",
+			numericDate(numericDateSample) === 53,
+		);
+	},
+);
+replaceTemporarily(
+	Date.prototype,
+	Symbol.toPrimitive,
+	(hint) => (hint === "number" ? 61 : -1),
+	() => {
+		check(
+			"Date numeric coercion observes a replaced prototype hook",
+			numericDate(numericDateSample) === 61,
+		);
+	},
+);
 
 console.log(`ZONE ${winterOffset}/${summerOffset}`);
 console.log(

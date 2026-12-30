@@ -164,6 +164,72 @@ reconstructed.push(readReconstructed(changing, "name"));
 reconstructed.push(readReconstructed(changing, "name"));
 results["reconstructed names and deleted fields survive collection"] = reconstructed;
 
+function readFunctionName(receiver) {
+	return receiver.fixtureFlag;
+}
+function flagReceiver() {}
+const functionValues = [readFunctionName(flagReceiver), readFunctionName(flagReceiver)];
+Object.defineProperty(Function.prototype, "fixtureFlag", {
+	configurable: true,
+	get() {
+		return this === flagReceiver ? "inherited flag" : "different receiver";
+	},
+});
+functionValues.push(readFunctionName(flagReceiver));
+delete Function.prototype.fixtureFlag;
+functionValues.push(readFunctionName(flagReceiver));
+results["a function name miss sees Function.prototype mutations"] = functionValues;
+
+function readFunctionPrototype(receiver) {
+	return receiver.prototype;
+}
+function LazyPrototype() {}
+Object.setPrototypeOf(LazyPrototype, null);
+delete LazyPrototype.length;
+delete LazyPrototype.name;
+const prototypeKey = Object.keys({ prototype: 1 })[0];
+const ordinaryWithoutPrototype = Object.create(null);
+const ordinaryMiss = read(ordinaryWithoutPrototype, prototypeKey);
+read(ordinaryWithoutPrototype, prototypeKey);
+const lazyPrototype = readFunctionPrototype(LazyPrototype);
+results["ordinary name misses preserve a function's lazy prototype"] = [
+	ordinaryMiss,
+	typeof lazyPrototype,
+	lazyPrototype?.constructor === LazyPrototype,
+];
+
+const negativeArray = [];
+const negativeReads = [read(negativeArray, -1), read(negativeArray, -1)];
+Object.defineProperty(Object.prototype, "-1", {
+	configurable: true,
+	value: "object prototype",
+});
+negativeReads.push(read(negativeArray, -1));
+delete Object.prototype["-1"];
+Object.defineProperty(Array.prototype, "-1", {
+	configurable: true,
+	get() {
+		return this === negativeArray ? "array prototype" : "different receiver";
+	},
+});
+negativeReads.push(read(negativeArray, -1));
+delete Array.prototype["-1"];
+negativeReads.push(read(negativeArray, -1));
+results["negative array numbers see prototype changes as named keys"] = negativeReads;
+
+const indexedDictionary = Object.create(null);
+const dictionaryReads = [read(indexedDictionary, 41)];
+Object.defineProperty(indexedDictionary, "41", {
+	configurable: true,
+	get() {
+		return this === indexedDictionary ? "own index getter" : "different receiver";
+	},
+});
+dictionaryReads.push(read(indexedDictionary, 41));
+delete indexedDictionary[41];
+dictionaryReads.push(read(indexedDictionary, 41));
+results["numeric dictionary misses yield to an own index getter"] = dictionaryReads;
+
 console.log(
 	JSON.stringify(results, (_key, value) => (value === undefined ? "undefined" : value)),
 );

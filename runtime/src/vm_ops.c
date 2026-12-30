@@ -20,6 +20,7 @@
 #include "builtin_bigint.h"
 #include "builtin_boolean.h"
 #include "builtin_date.h"
+#include "date_object.h"
 #include "language_components.h"
 #include "builtin_function.h"
 #include "builtin_iterator.h"
@@ -1405,16 +1406,19 @@ MalInlineCache *mal_vm_inherited_property_stub_cache(MalVm *vm) {
 }
 
 void mal_vm_builtin_chain_note_missing(MalVm *vm, MalValue receiver, MalValue key) {
-    if (!mal_vm_epoch_row_fillable(vm->semantic_epochs.watched_objects) ||
-        !mal_ic_key_is_stable_string(key)) {
-        return;
-    }
-    i32 slot = mal_vm_builtin_chain_slot(vm, receiver);
+    if (!mal_vm_epoch_row_fillable(vm->semantic_epochs.watched_objects)) return;
+    const i32 slot = mal_vm_builtin_chain_slot(vm, receiver);
     if (slot < 0) return;
-    MalKey query = {.kind = MAL_KEY_STRING, .value = key};
-    MalString *name = mal_value_to_string(key);
-    if (mal_array_key_is_length(query) || mal_vm_string_is_canonical_numeric_index(vm, name)) {
-        return;
+    MalKey query;
+    if (slot == MAL_INTRINSIC_ARRAY_PROTOTYPE && mal_value_is_int32(key) && mal_value_to_i32(key) < 0) {
+        // A negative integer names an ordinary array property. The indexed
+        // protector cannot rule out this property on the array's prototype.
+        if (!mal_vm_to_property_query(vm, key, &query)) return;
+    } else {
+        if (!mal_ic_key_is_stable_string(key)) return;
+        query = (MalKey) {.kind = MAL_KEY_STRING, .value = key};
+        if (mal_array_key_is_length(query) ||
+            mal_vm_string_is_canonical_numeric_index(vm, mal_value_to_string(key))) return;
     }
     // Every object on the chain is watched, so any later change to it, including a
     // reparent, advances the epoch the row records.
@@ -2587,16 +2591,22 @@ static MalValue mal_vm_binary_dispatch(MalVm *vm, MalBinaryOp op, MalValue left,
     return mal_value_new_undefined();
 }
 
-/**
- * What a plain object without the own property `key` gets from its prototypes, or unknown
- * when one of them can answer with code or by the index a name stands for.
- */
-static MalStubAnswer mal_vm_plain_chain_answer(const MalObject *object, MalKey key) {
+static bool mal_stub_function_type(MalHeapType type) {
+    return type == MAL_HEAP_FUNCTION_OBJECT || type == MAL_HEAP_NATIVE_FUNCTION_OBJECT ||
+        type == MAL_HEAP_BOUND_FUNCTION_OBJECT;
+}
+
+/** What a receiver without `key` inherits through links with ordinary named-property semantics. */
+static MalStubAnswer mal_vm_plain_chain_answer(
+    const MalObject *object, MalKey key, bool allow_functions
+) {
     if (object->is_arguments || mal_object_has_public_overflow(object)) return MAL_STUB_UNKNOWN;
     MalStubAnswer answer = MAL_STUB_ABSENT;
     for (const MalObject *cursor = mal_object_prototype(object); cursor != nullptr;
          cursor = mal_object_prototype(cursor)) {
-        if (cursor->header.type != MAL_HEAP_OBJECT || cursor->is_arguments) return MAL_STUB_UNKNOWN;
+        if ((cursor->header.type != MAL_HEAP_OBJECT &&
+             !(allow_functions && mal_stub_function_type(cursor->header.type))) ||
+            cursor->is_arguments) return MAL_STUB_UNKNOWN;
         if (answer == MAL_STUB_ABSENT && mal_object_get_own(cursor, key).present)
             answer = MAL_STUB_INHERITED;
     }
@@ -2604,10 +2614,24 @@ static MalStubAnswer mal_vm_plain_chain_answer(const MalObject *object, MalKey k
 }
 
 __attribute__((noinline)) void mal_vm_stub_note(MalVm *vm, const MalObject *object, MalValue key_value) {
-    if (object->header.type != MAL_HEAP_OBJECT || !mal_ic_key_is_stable_string(key_value) ||
-        !mal_value_to_string(key_value)->property_atom) return;
+    const bool ordinary = object->header.type == MAL_HEAP_OBJECT;
+    const bool function = !ordinary && mal_stub_function_type(object->header.type);
     MalKey key;
-    if (!mal_vm_string_to_property_key(vm, key_value, &key) || key.value != key_value) return;
+    if (mal_value_is_symbol(key_value)) {
+        const MalSymbol *symbol = mal_value_to_symbol(key_value);
+        if (symbol->is_private || !(symbol->shape_resident || symbol->registered || symbol->well_known) ||
+            !mal_vm_has_own_slots(mal_value_from_object((MalObject *) object)))
+            return;
+        key = mal_key_from_value(key_value);
+    } else {
+        if ((!ordinary && !function) || !mal_ic_key_is_stable_string(key_value) ||
+            !mal_value_to_string(key_value)->property_atom ||
+            !mal_vm_string_to_property_key(vm, key_value, &key) || key.value != key_value)
+            return;
+        // A script function can materialize these properties without a shape match.
+        if (function && (mal_vm_key_is_prototype(key) || mal_vm_key_is_legacy_function_property(key)))
+            return;
+    }
     const MalShape *shape = object->shape;
     i32 index = mal_shape_find(shape, key, MAL_SHAPE_FIND_GET_OWN);
     if (index >= 0) {
@@ -2617,11 +2641,11 @@ __attribute__((noinline)) void mal_vm_stub_note(MalVm *vm, const MalObject *obje
     }
     const u64 epoch = mal_prototype_chain_epoch;
     if (!mal_vm_epoch_row_fillable(epoch)) return;
-    MalStubAnswer answer = mal_vm_plain_chain_answer(object, key);
+    MalStubAnswer answer = mal_vm_plain_chain_answer(object, key, function);
     if (answer == MAL_STUB_UNKNOWN) return;
     mal_vm_property_stub_cache(vm)[mal_stub_hash(shape, key_value)] = (MalPropertyStubEntry) {
         .shape = shape, .key = key_value + answer, .prototype = mal_object_prototype(object),
-        .epoch = (u32) epoch,
+        .epoch = (u32) epoch, .function_chain = function,
     };
 }
 
@@ -2634,6 +2658,16 @@ MalValue mal_vm_in_operator(MalVm *vm, MalValue left, MalValue right) {
     if (!mal_value_is_object(right)) {
         mal_error_throw_in(vm, left, right);
         return mal_value_new_undefined();
+    }
+    if (mal_value_is_symbol(left) && vm->property_stub != nullptr &&
+        mal_vm_has_own_slots(right)) {
+        const MalObject *object = mal_value_to_object(right);
+        const MalPropertyStubEntry *row = &vm->property_stub[mal_stub_hash(object->shape, left)];
+        MalStubAnswer answer = mal_vm_stub_answer(vm, object, left, row);
+        if (answer != MAL_STUB_UNKNOWN) {
+            MAL_PERF_COUNT(has_cache_hits);
+            return mal_value_new_boolean(answer != MAL_STUB_ABSENT);
+        }
     }
     MalValue roots[] = {right, left};
     MalRootSpan span;
@@ -3146,6 +3180,20 @@ bool mal_vm_to_primitive(MalVm *vm, MalValue value, MalToPrimitiveHint hint, Mal
     }
 
     MAL_OPERATION_CONVERT(vm, value);
+#if MAL_PRIMORDIALS_LOCKED
+    // Date's numeric hint calls the intrinsic valueOf immediately. This receiver
+    // cannot shadow either protocol method, and its own realm locked both.
+    if (hint == MAL_TO_PRIMITIVE_NUMBER && mal_value_is_heap_type(value, MAL_HEAP_DATE_OBJECT)) {
+        const MalDateObject *date = (const MalDateObject *) mal_value_to_object(value);
+        const MalObject *prototype = mal_object_prototype(&date->object);
+        if (prototype != nullptr && mal_vm_is_intrinsic(vm, prototype, MAL_INTRINSIC_DATE_PROTOTYPE) &&
+            mal_object_is_locked_primordial(prototype) &&
+            date->object.shape->inline_count == 0 && mal_object_overflow(&date->object) == nullptr) {
+            *out = mal_ops_number_value(date->date_value);
+            return true;
+        }
+    }
+#endif
     // A @@toPrimitive method, if present, takes precedence and is given the
     // hint string ("default"/"number"/"string").
     MalValue exotic;
