@@ -104,6 +104,27 @@ enum { REGEXP_LEGACY_PAREN_COUNT = 9 };
 // The realm's private Array traces the two strings. Matcher offsets are native
 // integers in its cell tail, outside the two dense elements scanned by the GC.
 enum { REGEXP_LEGACY_SLOT_INPUT, REGEXP_LEGACY_SLOT_SUBJECT, REGEXP_LEGACY_REFERENCES };
+
+enum {
+    REGEXP_COLLECTION_PATTERN = 128,
+    REGEXP_COLLECTION_SUBJECT = 64,
+    REGEXP_COLLECTION_SLOTS = 256,
+};
+
+// A formatter matches one pattern against the same format string in every call, and the
+// pattern, flags and code units decide the whole batch. Copies root neither string and
+// keep a recompiled RegExp apart from its old pattern.
+typedef struct RegexpCollectionMemo {
+    u16 pattern_length;
+    u16 subject_length;
+    u16 count;
+    u16 groups;
+    u32 flags;
+    u8 pattern[REGEXP_COLLECTION_PATTERN];
+    u8 subject[REGEXP_COLLECTION_SUBJECT];
+    i32 pairs[REGEXP_COLLECTION_SLOTS];
+} RegexpCollectionMemo;
+
 typedef struct RegexpLegacyState {
     MalArrayObject array;
     MalValue references[REGEXP_LEGACY_REFERENCES];
@@ -111,6 +132,9 @@ typedef struct RegexpLegacyState {
     i32 last_paren[2];
     u32 active;
     i32 pairs[2][MAL_REGEXP_FAST_CAPTURE_SLOTS];
+    u32 cached_collections;
+    u32 next_collection;
+    RegexpCollectionMemo collections[2];
 } RegexpLegacyState;
 
 static_assert(offsetof(RegexpLegacyState, references) == sizeof(MalArrayObject));
@@ -2173,6 +2197,44 @@ static int regexp_collect_fast(
     }
 }
 
+static bool regexp_collection_cached(
+    RegexpLegacyState *state, u32 flags, MalStringSegment pattern, MalStringSegment subject,
+    RegexpMatchOffsets *offsets
+) {
+    for (u32 i = 0; i < state->cached_collections; i++) {
+        const RegexpCollectionMemo *memo = &state->collections[i];
+        if (memo->flags != flags || memo->pattern_length != pattern.length ||
+            memo->subject_length != subject.length ||
+            (pattern.length != 0 && memcmp(memo->pattern, pattern.latin1_units, pattern.length) != 0) ||
+            (subject.length != 0 && memcmp(memo->subject, subject.latin1_units, subject.length) != 0))
+            continue;
+        if (!regexp_match_offsets_reserve(offsets, memo->count)) return false;
+        memcpy(offsets->pairs, memo->pairs, memo->count * sizeof(i32));
+        offsets->count = memo->count;
+        offsets->groups = memo->groups;
+        return true;
+    }
+    return false;
+}
+
+static void regexp_remember_collection(
+    RegexpLegacyState *state, u32 flags, MalStringSegment pattern, MalStringSegment subject,
+    const RegexpMatchOffsets *offsets
+) {
+    if (offsets->count > REGEXP_COLLECTION_SLOTS) return;
+    u32 i = state->cached_collections < countof(state->collections)
+        ? state->cached_collections++ : state->next_collection++ % countof(state->collections);
+    RegexpCollectionMemo *memo = &state->collections[i];
+    memo->flags = flags;
+    memo->pattern_length = (u16) pattern.length;
+    memo->subject_length = (u16) subject.length;
+    memo->count = (u16) offsets->count;
+    memo->groups = (u16) offsets->groups;
+    if (pattern.length != 0) memcpy(memo->pattern, pattern.latin1_units, pattern.length);
+    if (subject.length != 0) memcpy(memo->subject, subject.latin1_units, subject.length);
+    memcpy(memo->pairs, offsets->pairs, offsets->count * sizeof(i32));
+}
+
 // The canonical loop never returns to JavaScript, so only its final state is
 // observable: lastIndex is zero and the legacy statics describe the last match.
 static bool regexp_canonical_collect_global(
@@ -2181,6 +2243,19 @@ static bool regexp_canonical_collect_global(
     if (!regexp_set_last_index(vm, rx, 0)) return false;
     int collected = regexp_collect_fast(vm, re, s, offsets);
     if (collected != 0) return collected > 0;
+    MalStringSegment pattern, subject;
+    bool cacheable = re->source->length <= REGEXP_COLLECTION_PATTERN &&
+        s->length <= REGEXP_COLLECTION_SUBJECT &&
+        mal_string_try_get_segment(re->source, 0, re->source->length, &pattern) && pattern.latin1 &&
+        mal_string_try_get_segment(s, 0, s->length, &subject) && subject.latin1;
+    RegexpLegacyState *state = regexp_legacy_state(vm);
+    if (cacheable && regexp_collection_cached(state, re->flag_bits, pattern, subject, offsets)) {
+        if (offsets->count > 0) {
+            regexp_legacy_update(vm, s,
+                offsets->pairs + offsets->count - 2 * (usize) offsets->groups, offsets->groups);
+        }
+        return true;
+    }
     bool sticky = (re->flag_bits & MAL_REGEXP_JS_STICKY) != 0;
     bool full_unicode = (re->flag_bits & (MAL_REGEXP_JS_UNICODE | MAL_REGEXP_JS_UNICODE_SETS)) != 0;
     usize length = mal_string_length(s);
@@ -2219,6 +2294,7 @@ static bool regexp_canonical_collect_global(
         regexp_legacy_update(
             vm, s, offsets->pairs + offsets->count - 2 * (usize) offsets->groups, offsets->groups);
     }
+    if (ok && cacheable) regexp_remember_collection(state, re->flag_bits, pattern, subject, offsets);
     free(wide_caps);
     return ok;
 }
@@ -3796,6 +3872,8 @@ void mal_builtin_regexp_install(MalVm *vm) {
     mal_array_object_fresh_dense_append_reserved(
         &legacy_state->array, mal_value_from_string(mal_intrinsic_ascii(vm, "")));
     legacy_state->groups = 1;
+    legacy_state->cached_collections = 0;
+    legacy_state->next_collection = 0;
     vm->intrinsics[MAL_INTRINSIC_REGEXP_LEGACY_STATE] = mal_value_from_array_object(&legacy_state->array);
     mal_intrinsic_define_data(vm, constructor_object, (const byte *) "prototype", vm->intrinsics[MAL_INTRINSIC_REGEXP_PROTOTYPE], MAL_PROPERTY_NONE);
     mal_intrinsic_define_data(vm, prototype, (const byte *) "constructor", vm->intrinsics[MAL_INTRINSIC_REGEXP_CONSTRUCTOR], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);

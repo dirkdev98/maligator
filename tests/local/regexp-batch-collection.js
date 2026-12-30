@@ -94,6 +94,24 @@ const changed = "oak=7;elm=12".replace(pattern, (match, tree, amount, offset) =>
 });
 observations.push(changed, callbacks, pattern.lastIndex);
 
+const repeated = /(?<digit>\d)\k<digit>(?!\d)/g;
+const tokens = "11;22;11";
+const seen = tokens.match(repeated);
+seen[0] = "mutated";
+observations.push(tokens.match(repeated), repeated.lastIndex);
+const sourceWithSameUnits = ["11", "22", "11"].join(";");
+replace(sourceWithSameUnits, repeated, "<$<digit>>");
+replace(sourceWithSameUnits, repeated, "[$1]");
+replace("one;two", repeated, "[");
+replace("one;two", repeated, "]");
+repeated.compile("(?<pair>22)(?!\\d)", "g");
+replace(tokens, repeated, "<$<pair>>");
+replace(tokens, repeated, "<$<digit>>");
+
+const emptyAtComma = /(?=([;,]))/g;
+replace("a;a,b", emptyAtComma, "($1)");
+replace("a;a,b", emptyAtComma, "<$1>");
+
 const parts = [
 	"0",
 	"7",
