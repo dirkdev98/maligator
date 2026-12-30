@@ -22,6 +22,22 @@ Vector.prototype = {
 	},
 };
 
+// Instances of which few get more fields than the constructor gives them, none of the first.
+class Rarely {
+	constructor(id) {
+		this.id = id;
+	}
+}
+const rareCount = 4000;
+let rareTotal = 0;
+for (let i = 0; i < rareCount; i++) {
+	const one = new Rarely(i);
+	if (i % 40 === 39) for (let field = 0; field < 17; field++) one["f" + field] = i;
+	rareTotal += Object.keys(one).length;
+}
+console.log("rare", rareCount, rareTotal);
+if (process.env.CONSTRUCT_SLACK_CASE === "rare") process.exit(0);
+
 const vectorCount = 4000;
 const kept = [];
 let vectorTotal = 0;
@@ -109,6 +125,63 @@ console.log(
 	Object.keys(onlyInstance(0)).join(),
 );
 if (process.env.CONSTRUCT_SLACK_CASE === "declared") process.exit(0);
+
+// Instances that other code completes after their construction, as a parser does.
+class Node {
+	constructor(start) {
+		this.start = start;
+	}
+}
+function finish(node, end) {
+	node.end = end;
+	node.type = "Node";
+	node.parent = null;
+	node.raw = end - node.start;
+	node.body = node.raw * 2;
+	return node;
+}
+let completedCount = 0;
+let completedTotal = 0;
+for (let i = 0; i < 2000; i++) {
+	completedTotal += finish(new Node(i), i + 3).body;
+	completedCount++;
+}
+console.log("completed", completedCount, completedTotal);
+if (process.env.CONSTRUCT_SLACK_CASE === "completed") process.exit(0);
+
+// The room comes from the prototype's `constructor`, which runs no code to find it.
+for (const constructor of [
+	{ value: "a string", writable: true },
+	{ value: undefined },
+	{
+		get() {
+			throw new Error("the runtime read an accessor");
+		},
+	},
+]) {
+	class Hidden {
+		first = 1;
+	}
+	Object.defineProperty(Hidden.prototype, "constructor", constructor);
+	const [last] = Array.from({ length: 40 }, (_, i) => finish(new Hidden(), i)).slice(-1);
+	console.log("hidden", JSON.stringify(last), Object.keys(last).join());
+}
+// Objects that only share the prototype, one of them behind a proxy that mustn't notice.
+const borrowed = Array.from({ length: 40 }, (_, i) =>
+	finish(Object.create(Node.prototype), i),
+);
+console.log("borrowed", JSON.stringify(borrowed.at(-1)), new Node(4).start);
+const noticed = [];
+const guarded = Object.create(
+	new Proxy(Node.prototype, {
+		get: (target, key) => void noticed.push(key),
+		getOwnPropertyDescriptor: (target, key) => void noticed.push(key),
+		set: (target, value, key, receiver) =>
+			Reflect.defineProperty(receiver, value, { value: key, enumerable: true }),
+	}),
+);
+for (let i = 0; i < 12; i++) guarded["f" + i] = i;
+console.log("guarded", Object.keys(guarded).join(), noticed.join());
 console.log("vector keys", Object.keys(kept[3]).join(","));
 console.log("vector json", JSON.stringify(kept[7]));
 console.log("vector kept", kept.map((vector) => vector.x).join(","));

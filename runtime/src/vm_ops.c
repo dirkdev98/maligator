@@ -1042,7 +1042,7 @@ MalValue mal_vm_op_create_object_for_spread(MalVm *vm, MalValue source, u8 trail
 
 MalConstructSlack mal_construct_slack_settled;
 
-// An object a derived constructor returns in place of its instance only widens the
+// An object a derived constructor returns in place of its instance only changes the
 // bounded reservation.
 void mal_vm_construct_learn_receiver_slow(
     MalConstructSlack *slack, MalValue receiver, MalValue result
@@ -1052,9 +1052,14 @@ void mal_vm_construct_learn_receiver_slow(
         return;
     }
     slack->window--;
-    u32 count = mal_value_to_object(result)->shape->inline_count;
-    if (count > MAL_CONSTRUCT_SLACK_MAX_SLOTS) count = MAL_CONSTRUCT_SLACK_MAX_SLOTS;
-    if (count > slack->slots) slack->slots = (u8) count;
+    const MalObject *object = mal_value_to_object(result);
+    u32 count = object->shape->inline_count;
+    if (count > MAL_CONSTRUCT_SLACK_MAX_SLOTS) {
+        if (slack->slots < MAL_CONSTRUCT_SLACK_MAX_SLOTS) slack->slots = MAL_CONSTRUCT_SLACK_MAX_SLOTS;
+        return;
+    }
+    // One that outgrew its cell in here asked for more room than it turned out to need.
+    if (count > slack->slots || object->slots_owned) slack->slots = (u8) count;
 }
 
 MalValue mal_vm_create_base_construct_receiver_slow(
@@ -1065,9 +1070,7 @@ MalValue mal_vm_create_base_construct_receiver_slow(
             vm, new_target, MAL_INTRINSIC_OBJECT_PROTOTYPE, &prototype)) {
         return MAL_VALUE_UNDEFINED;
     }
-    return mal_value_from_ordinary_object(mal_object_new_reserved(
-        &vm->heap, prototype,
-        mal_vm_construct_receiver_reserve(mal_vm_construct_slack(new_target), capacity)));
+    return mal_value_from_ordinary_object(mal_object_new_reserved(&vm->heap, prototype, capacity));
 }
 
 MalValue mal_vm_create_object_shaped_slow(

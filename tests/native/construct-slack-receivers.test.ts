@@ -50,31 +50,45 @@ describe("receivers whose fields arrive through calls during construction", () =
 		["a branching", "branching", "interpreted"],
 		["a derived", "declared", "compiled"],
 		["a derived", "declared", "interpreted"],
+		["a caller-completed", "completed", "compiled"],
+		["a caller-completed", "completed", "interpreted"],
 	] as const)(
 		"have room for the fields of %s constructor (%s, %s mode)",
 		(_, construction, mode) => {
-			const invocation = resolveHarnessExecutionInvocation(binaries[mode]);
-			const result = spawnSync(invocation.executable, invocation.args, {
-				env: {
-					...process.env,
-					CONSTRUCT_SLACK_CASE: construction,
-					MAL_HOST_GC: "1",
-					MAL_GC_STATS: "1",
-					MAL_GC_AT_EXIT: "1",
-				},
-				encoding: "utf8",
-				timeout: 60_000,
-			});
-			expect(result.status, result.stderr).toBe(0);
-			const constructed = Number(
-				new RegExp(`^${construction} (\\d+) `, "m").exec(result.stdout)?.[1],
-			);
-			const growth = Number(
-				result.stderr.match(/object_slot_grow_migrations=(\d+)/)?.[1],
-			);
+			const { constructed, growth } = growthOf(binaries[mode], construction);
 			expect(constructed).toBeGreaterThan(1000);
 			// Without a reservation every wide instance migrates its slots once.
 			expect(growth).toBeLessThan(constructed / 8);
 		},
 	);
+
+	it.each(["compiled", "interpreted"] as const)(
+		"stay small when few instances get more fields (%s mode)",
+		(mode) => {
+			const { constructed, growth } = growthOf(binaries[mode], "rare");
+			expect(growth).toBeGreaterThanOrEqual(constructed / 40);
+		},
+	);
 });
+
+/** How many instances a part of the fixture makes, and how many of them outgrow their cells. */
+function growthOf(binary: string, construction: string) {
+	const invocation = resolveHarnessExecutionInvocation(binary);
+	const result = spawnSync(invocation.executable, invocation.args, {
+		env: {
+			...process.env,
+			CONSTRUCT_SLACK_CASE: construction,
+			MAL_HOST_GC: "1",
+			MAL_GC_STATS: "1",
+			MAL_GC_AT_EXIT: "1",
+		},
+		encoding: "utf8",
+		timeout: 60_000,
+	});
+	expect(result.status, result.stderr).toBe(0);
+	const constructed = Number(
+		new RegExp(`^${construction} (\\d+) `, "m").exec(result.stdout)?.[1],
+	);
+	const growth = Number(result.stderr.match(/object_slot_grow_migrations=(\d+)/)?.[1]);
+	return { constructed, growth };
+}

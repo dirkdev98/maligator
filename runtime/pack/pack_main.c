@@ -7140,7 +7140,7 @@ static inline __attribute__((always_inline)) MalValue mal_poc_receiver_of(
     MalVm *vm, MalFunctionObject *target
 ) {
     MalValue new_target = mal_value_from_function_object(target);
-    u8 slots = target->construct_slack.slots;
+    u8 slots = mal_vm_construct_slots(&target->construct_slack);
     return slots <= MAL_POC_SMALL_RECEIVER_SLOTS
         ? mal_vm_op_create_base_construct_receiver(vm, new_target, slots)
         : mal_vm_create_base_construct_receiver_slow(vm, new_target, slots);
@@ -7154,13 +7154,14 @@ MalValue mal_poc_new_receiver(MalVm *vm, MalValue constructor) {
 
 MalValue mal_poc_new_instance(MalVm *vm, MalValue constructor, const MalPocLayout *layout) {
     MAL_POC_HELPER_VALUES(vm, newInstance, constructor);
-    const MalFunctionObject *target = mal_value_to_function_object(constructor);
+    MalFunctionObject *target = mal_value_to_function_object(constructor);
     MalObject *prototype;
     if (!mal_vm_try_constructor_prototype_object(vm, constructor, &prototype) ||
         ((const MalInlineCache *) layout->cache)->obj != prototype ||
         layout->slots != target->construct_slack.slots || vm->heap.fail_next_cell_allocation) return MAL_VALUE_EMPTY;
     MalHeapHeader *cell = mal_heap_cell_take_class(&vm->heap, layout->size_class, MAL_HEAP_OBJECT, false);
     if (__builtin_expect(cell == nullptr, 0)) return MAL_VALUE_EMPTY;
+    (void) mal_vm_construct_slots(&target->construct_slack);
     MalObject *object = (MalObject *) cell;
     mal_heap_copy_payload(object, &(MalObject) {
         .extensible = true,

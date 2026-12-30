@@ -58,18 +58,28 @@ typedef struct MalClosureMetadata {
  * and that of the classes it extends name, so the first instance keeps them in its cell.
  * A constructor that adds its fields through calls, such as
  * `this.initialize.apply(this, arguments)`, names none, so the closure also learns how many
- * its first instances hold when [[Construct]] returns. Learning stops after a fixed window
+ * its first instances hold when [[Construct]] returns. That stops after a fixed window
  * and what it adds is capped, so a constructor whose instances vary keeps a bounded
  * reservation. Reserved slots stay outside the shape, which is all the collector and own-key
  * enumeration read.
+ *
+ * Other code adds fields later: a parser completes its nodes, a framework marks what it is
+ * given. An object that outgrows its cell keeps its fields elsewhere from then on, and each
+ * access to it takes several times as long. So the closure also hears of each instance that
+ * outgrows its cell, and gives later ones more room once a fair share of them does.
  */
 #define MAL_CONSTRUCT_SLACK_WINDOW 8
 #define MAL_CONSTRUCT_SLACK_MAX_SLOTS 16
+/** What one instance that outgrows its cell adds to `outgrown`, and each new one takes off. */
+#define MAL_CONSTRUCT_OUTGROWN_STEP 8
+#define MAL_CONSTRUCT_OUTGROWN_LIMIT 32
 
 typedef struct MalConstructSlack {
     u8 slots;
-    // Constructions left to learn from; zero once `slots` is settled.
+    // Constructions left to learn from; zero once the constructor's own fields are known.
     u8 window;
+    // Rises only while more than one in MAL_CONSTRUCT_OUTGROWN_STEP instances outgrows its cell.
+    u8 outgrown;
 } MalConstructSlack;
 
 typedef struct MalFunctionObject {

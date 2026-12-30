@@ -2560,8 +2560,15 @@ static inline MalConstructSlack *mal_vm_construct_slack(MalValue new_target) {
         : &mal_construct_slack_settled;
 }
 
-static inline u8 mal_vm_construct_receiver_reserve(const MalConstructSlack *slack, u8 reserve) {
-    return slack->slots > reserve ? slack->slots : reserve;
+/** How many fields the next instance gets room for. Asked once for each. */
+static inline u8 mal_vm_construct_slots(MalConstructSlack *slack) {
+    if (__builtin_expect(slack->outgrown != 0, 0)) slack->outgrown--;
+    return slack->slots;
+}
+
+static inline u8 mal_vm_construct_receiver_reserve(MalConstructSlack *slack, u8 reserve) {
+    u8 slots = mal_vm_construct_slots(slack);
+    return slots > reserve ? slots : reserve;
 }
 
 void mal_vm_construct_learn_receiver_slow(

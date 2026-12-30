@@ -7,6 +7,7 @@
 #include "array_object.h"
 #include "gc.h"
 #include "heap.h"
+#include "intrinsics.h"
 #include "perf_stats.h"
 #include "profile.h"
 #include "vm.h"
@@ -613,9 +614,50 @@ void mal_object_set_shaped_values(
     mal_heap_layout_end(&object->header, layout);
 }
 
+#define MAL_OBJECT_FEW_FIELDS 8
+
+/**
+ * How many slots the instances of a constructor get once one of them needed `count`. It
+ * mostly gets more fields after that one. Half of what it has as spare room is less than what
+ * an object that outgrows its cell takes, which is that cell and twice as many slots besides.
+ */
+static u8 mal_object_slots_for(u32 count) {
+    const usize header = sizeof(MalObject) + sizeof(void *);
+    if (count > MAL_OBJECT_FEW_FIELDS) count += count / 2;
+    usize cell = mal_heap_class_cell_size(mal_heap_size_class(header + sizeof(MalValue) * count));
+    usize slots = (cell - header) / sizeof(MalValue);
+    // With more than this, `mal_object_can_add_shaped_property` would also let an object have more.
+    return slots > MAL_SHAPE_ORDINARY_SLOTS ? MAL_SHAPE_ORDINARY_SLOTS : (u8) slots;
+}
+
+/*
+ * Tells the constructor of an object that leaves its cell for `count` fields. It counts once,
+ * however far it grows after that.
+ */
+static void mal_object_teach_constructor(MalObject *object, u32 count) {
+    if (object->slots_owned || object->header.type != MAL_HEAP_OBJECT || object->header.storage != MAL_HEAP_STORAGE_DYNAMIC ||
+        count > MAL_SHAPE_ORDINARY_SLOTS) return;
+    MalObject *prototype = mal_object_prototype(object);
+    MalVm *vm = mal_vm_from_heap(mal_gc_current_heap());
+    if (prototype == nullptr ||
+        prototype == mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE])) return;
+    MalPropertyLookup found = mal_object_get_own(
+        prototype, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_CONSTRUCTOR));
+    if (!found.present || !mal_value_is_function_object(found.desc.value)) return;
+    MalConstructSlack *slack = &mal_value_to_function_object(found.desc.value)->construct_slack;
+    // It was made before the constructor learned.
+    if (count <= slack->slots) return;
+    // The first instances count at once: of a parser or a renderer there are only a few.
+    slack->outgrown += slack->window != 0 ? MAL_CONSTRUCT_OUTGROWN_LIMIT : MAL_CONSTRUCT_OUTGROWN_STEP;
+    if (slack->outgrown < MAL_CONSTRUCT_OUTGROWN_LIMIT) return;
+    slack->outgrown = 0;
+    slack->slots = mal_object_slots_for(count);
+}
+
 static void mal_object_grow_slots_bracketed(MalObject *object, u32 old_count, u32 new_count);
 
 void mal_object_grow_slots_slow(MalObject *object, u32 old_count, u32 new_count) {
+    if (new_count > mal_object_inline_slot_capacity(object)) mal_object_teach_constructor(object, new_count);
     bool layout = mal_object_layout_begin(object);
     mal_object_grow_slots_bracketed(object, old_count, new_count);
     mal_heap_layout_end(&object->header, layout);

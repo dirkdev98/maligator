@@ -22,6 +22,11 @@ const LITERAL_DEFINE = runtime("literalDefine");
 const CLONE_OBJECT = runtime("cloneObject");
 /** How much a literal can have for fields that not every path adds. */
 const MAX_ROOM = 8;
+/**
+ * How much an empty literal has. Code that starts with one mostly adds fields under names
+ * that only the run knows, or hands it to a function that does.
+ */
+const EMPTY_ROOM = 5;
 const INSTANCE_OF = runtime("instanceOf");
 const NEW_RECEIVER = runtime("newReceiver");
 const SUPER_CONSTRUCT = runtime("superConstruct");
@@ -375,7 +380,9 @@ function roomsOf(ir: FamilyIr): ReadonlyMap<number, number> {
 	};
 	for (let index = 0; index < ir.length; index++) {
 		const code = op[index];
-		if (code === Op.SetNamed || code === Op.SetNamedSloppy)
+		if (code === Op.Object && literals[a[index]!]!.length === 0)
+			rooms.set(index, EMPTY_ROOM);
+		else if (code === Op.SetNamed || code === Op.SetNamedSloppy)
 			add(a[index]!, names[b[index]!]!);
 		else if (code === Op.Runtime && a[index] === CLONE_OBJECT) {
 			const defined = ir.constants[a[operands[b[index]! + 1]!]!]!;
@@ -388,7 +395,7 @@ function roomsOf(ir: FamilyIr): ReadonlyMap<number, number> {
 	for (const [object, { size }] of added) {
 		const slots = (SMALL_CELL_LIMIT - OBJECT_COMPACT_FIELDS_OFFSET) / 8;
 		const room = Math.min(size, MAX_ROOM, slots - literals[a[object]!]!.length);
-		if (room > 0) rooms.set(object, room);
+		if (room > (rooms.get(object) ?? 0)) rooms.set(object, room);
 	}
 	return rooms;
 }
