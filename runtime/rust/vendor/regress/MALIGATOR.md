@@ -56,6 +56,14 @@ A rejected pattern reaches the program as `Invalid regular expression: /…/: ` 
 parser's text, so the parser uses the words of V8 where it can tell the same reasons
 apart.
 
+# Runtime plan construction
+
+`Regex::from_unicode_with_plan` supplies the validated syntax to a runtime plan
+builder before engine optimization rewrites it. Code-point plans use the
+engine's parsed anchors, Unicode sets and case folding. The public `ir` module
+describes that syntax, and `BracketContents::ranges` exposes the inclusive
+intervals before inversion so a plan can build its own character tests.
+
 # Matcher allocation ownership
 
 A search borrows empty stack, loop and capture-state capacity from a caller-owned
@@ -94,7 +102,9 @@ A pattern such as `([^/]*?)\.js$` fails on most inputs only after it tried every
 When every match has to end with the same ASCII characters at the end of the input, the
 compiled pattern keeps them, and an input that ends differently is refused before the
 search. An optional part, an alternative or a set of characters ends that suffix, and `$`
-under the `m` flag gives none.
+under the `m` flag gives none. `Regex::rejects_terminal_latin1` and
+`Regex::rejects_terminal_utf16` implement that check for the engine's ASCII and
+wide searches.
 
 # Duplicate named groups
 

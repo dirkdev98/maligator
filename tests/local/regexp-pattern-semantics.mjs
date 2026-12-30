@@ -129,6 +129,53 @@ console.log(
 			["i", "iu", "iv"],
 			["s", "S", "k", "\u017f", "\u212a", "_", "1", "-"],
 		),
+		"a whole-input alternative compares the whole word after selecting its width": [
+			"be",
+			"beet",
+			"beer",
+			"Berry",
+			"BERrY",
+			"beet\n",
+			"bé",
+			"be\u{100}",
+		].map((subject) => [
+			/^(?:be|berry|beet|bench|band)$/di.exec(subject)?.indices ?? null,
+			new RegExp("^(?:be|berry|beet|bench|band)$", "di").exec(subject)?.indices ?? null,
+		]),
+		"disjoint alternatives preserve the ranges of their captures": [
+			"17.0-3",
+			"17.0",
+			"17.00",
+			"17.9-",
+			"0.1",
+			"17.0-٣",
+		].map(
+			(subject) =>
+				/^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})(?:-(\d+))?$/d.exec(subject)?.indices ?? null,
+		),
+		"a Unicode lookahead tests the scalar that the run will consume": [
+			"",
+			"é猫𐐷",
+			"🍎a\nÉ",
+			"🍎x\nÉ",
+			"🍎\uFEFF",
+			"\ud800a",
+			"a\udfff",
+		].map(
+			(subject) =>
+				/^(?:(?![x]|\uFEFF)[\u0000-\u{10ffff}])*$/du.exec(subject)?.indices ?? null,
+		),
+		"searching the second unit still rejects a preceding line terminator": [
+			"\n/x:猫/a",
+			"a\n\r/x",
+			"no delimiter",
+			"é:",
+			":",
+			"🍎/",
+		].map((subject) => [
+			/.[/:]/dg.exec(subject)?.indices ?? null,
+			/.[/:]/dy.exec(subject)?.indices ?? null,
+		]),
 		"a source keeps the pattern when a backslash precedes what it escapes": [
 			"\\\n",
 			"\\\\\n",

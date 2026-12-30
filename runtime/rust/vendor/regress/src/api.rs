@@ -6,6 +6,7 @@ use crate::emit;
 use crate::exec;
 use crate::indexing;
 use crate::insn::{CompiledRegex, StartPredicate};
+use crate::ir;
 use crate::optimizer;
 use crate::parse;
 use crate::quickcheck::NO_QUICK_CHECK;
@@ -448,15 +449,29 @@ impl Regex {
         I: Iterator<Item = u32> + Clone,
         F: Into<Flags>,
     {
+        Self::from_unicode_with_plan(pattern, flags, |_| ()).map(|(regex, ())| regex)
+    }
+
+    /// Constructs a regex and supplies its validated syntax to a plan builder before optimization.
+    pub fn from_unicode_with_plan<I, F, P>(
+        pattern: I,
+        flags: F,
+        plan: impl FnOnce(&ir::Node) -> P,
+    ) -> Result<(Regex, P), Error>
+    where
+        I: Iterator<Item = u32> + Clone,
+        F: Into<Flags>,
+    {
         let mut flags = flags.into();
         // Both Unicode flags select code point parsing and simple case folding.
         flags.unicode |= flags.unicode_sets;
         let mut ire = parse::try_parse(pattern, flags)?;
+        let plan = plan(&ire.node);
         if !flags.no_opt {
             optimizer::optimize(&mut ire);
         }
         let cr = emit::emit(&ire);
-        Ok(Regex { cr })
+        Ok((Regex { cr }, plan))
     }
 
     /// Searches `text` to find the first match.
@@ -542,7 +557,7 @@ impl Regex {
         slots: &mut [i32],
     ) -> bool {
         use crate::indexing::InputIndexer;
-        if !text.as_bytes().ends_with(&self.cr.end_literal) {
+        if self.rejects_terminal_latin1(text.as_bytes()) {
             return false;
         }
         let input = indexing::AsciiInput::new(text, self.cr.flags.unicode);
@@ -558,6 +573,24 @@ impl Regex {
         found
     }
 
+    /// Whether a required literal at absolute end of input rules out this match.
+    #[inline]
+    pub fn rejects_terminal_latin1(&self, text: &[u8]) -> bool {
+        !text.ends_with(&self.cr.end_literal)
+    }
+
+    /// `rejects_terminal_latin1` for UTF-16 code units.
+    #[cfg(feature = "utf16")]
+    #[inline]
+    pub fn rejects_terminal_utf16(&self, text: &[u16]) -> bool {
+        let literal = &self.cr.end_literal;
+        text.len() < literal.len()
+            || !text[text.len() - literal.len()..]
+                .iter()
+                .zip(literal.iter())
+                .all(|(&unit, &byte)| unit == u16::from(byte))
+    }
+
     /// `search_ascii` for UTF-16 code units, read as code points in Unicode mode.
     #[cfg(feature = "utf16")]
     pub fn search_utf16(
@@ -569,13 +602,7 @@ impl Regex {
         maximum: usize,
         slots: &mut [i32],
     ) -> bool {
-        let literal = &self.cr.end_literal;
-        if text.len() < literal.len()
-            || !text[text.len() - literal.len()..]
-                .iter()
-                .zip(literal.iter())
-                .all(|(&unit, &byte)| unit == u16::from(byte))
-        {
+        if self.rejects_terminal_utf16(text) {
             return false;
         }
         let unicode = self.cr.flags.unicode;

@@ -42,6 +42,14 @@ pub struct BracketContents {
 }
 
 impl BracketContents {
+    /// The inclusive intervals before applying the bracket's inversion.
+    pub fn ranges(&self) -> impl ExactSizeIterator<Item = (u32, u32)> + '_ {
+        self.cps
+            .intervals()
+            .iter()
+            .map(|range| (range.first, range.last))
+    }
+
     // Return true if the bracket is empty.
     pub fn is_empty(&self) -> bool {
         match self.invert {

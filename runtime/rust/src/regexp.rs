@@ -27,6 +27,13 @@ use regress::{find_byte, AsciiScratch, Flags, Regex, WideScratch};
 
 use crate::ffi::{nullable_slice, nullable_u16_slice};
 
+mod dfa;
+mod scalar;
+mod words;
+use dfa::WholeInputDfa;
+use scalar::ScalarRun;
+use words::FastWords;
+
 /// Ownership and execution contract mirrored by `mal_regexp.h`.
 pub const MAL_REGEXP_ABI_VERSION: u32 = 17;
 
@@ -250,7 +257,7 @@ impl FastClass {
 /// One element of an allocation-free plan. Every quantifier runs greedily and never
 /// backtracks. Complete plans prove that every match and miss agrees with the general
 /// engine. A preferred path proves only matches and can delegate an uncertain miss.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum FastNode {
     Literal(Box<[u16]>),
     Repeat {
@@ -281,7 +288,7 @@ enum FastNode {
     EndOrClass(FastClass),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct FastAlternative {
     body: Box<[FastNode]>,
     /// Capture indices inside the body, cleared when it fails.
@@ -322,13 +329,39 @@ enum FastLinearOp {
     },
     CaptureStart(u8),
     CaptureEnd(u8),
+    Select {
+        first: u16,
+        targets: Box<[u16]>,
+    },
+    Jump(u16),
+    Optional {
+        first: FastClass,
+        body: Box<[FastNode]>,
+        capture: Option<usize>,
+        inner: core::ops::Range<usize>,
+    },
     End,
 }
 
 #[derive(Debug)]
 enum FastProgram {
+    Words(FastWords),
+    ScalarRun(ScalarRun),
+    WholeInput(WholeInputDfa),
     Linear(Box<[FastLinearOp]>),
     Tree(Box<[FastNode]>),
+    Literal(Box<[u16]>),
+    Repeat {
+        class: Box<FastClass>,
+        min: u32,
+        max: u32,
+    },
+    Run {
+        class: Box<FastClass>,
+        end: bool,
+    },
+    EndOrClass(Box<FastClass>),
+    Second(Box<[FastClass; 2]>),
 }
 
 /// A lookbehind that opens the pattern, such as `(?<=\$)` or `(?<![a-z_])`, as one
@@ -346,6 +379,8 @@ struct FastBehind {
 struct FastPattern {
     preferred: bool,
     anchored_start: bool,
+    engine_quick_check: bool,
+    leading_unit: Option<u16>,
     behind: Box<[FastBehind]>,
     program: FastProgram,
     capture_count: usize,
@@ -380,7 +415,7 @@ const FAST_PREFIX_LIMIT: usize = 8;
 
 /// A prefix comparison over up to eight bytes. The mask ignores each unit's
 /// fold bit and any bytes past the prefix.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Copy)]
 struct FastBytePrefix {
     mask: u64,
     expected: u64,
@@ -411,6 +446,8 @@ impl FastBytePrefix {
 /// Subject storage the allocation-free plans can scan directly. Compact Latin-1
 /// inputs match their code units in place without widening the subject.
 trait SubjectUnit: Copy {
+    const LATIN1: bool = false;
+
     fn code_unit(self) -> u16;
     fn find_unit(subject: &[Self], from: usize, needle: u16) -> Option<usize>;
 
@@ -524,6 +561,8 @@ fn find_stop(stops: [u8; 3], subject: &[u8]) -> usize {
 }
 
 impl SubjectUnit for u8 {
+    const LATIN1: bool = true;
+
     #[inline(always)]
     fn run_length(class: &FastClass, subject: &[u8]) -> usize {
         match class.stops {
@@ -621,14 +660,16 @@ impl FastPattern {
 
     // A leaf executor keeps the recursive tree interpreter's frame and dispatch
     // out of straight-line plans. Admission still uses the same greedy proof.
-    #[inline(always)]
+    #[inline(never)]
     fn match_linear<U: SubjectUnit>(
         ops: &[FastLinearOp],
         subject: &[U],
         mut position: usize,
         captures: &mut [i32],
     ) -> Option<usize> {
-        for op in ops {
+        let mut pc = 0;
+        while let Some(op) = ops.get(pc) {
+            pc += 1;
             match op {
                 FastLinearOp::Literal(literal) => {
                     if !Self::literal_matches_at(literal, subject, position) {
@@ -643,8 +684,15 @@ impl FastPattern {
                     max,
                     capture,
                 } => {
-                    let limit = subject.len().min(position.saturating_add(*max as usize));
-                    let end = position + U::range_run(&subject[position..limit], *first, *last);
+                    let end = if *max == 1 {
+                        position
+                            + usize::from(subject.get(position).is_some_and(|unit| {
+                                unit.code_unit().wrapping_sub(*first) <= *last - *first
+                            }))
+                    } else {
+                        let limit = subject.len().min(position.saturating_add(*max as usize));
+                        position + U::range_run(&subject[position..limit], *first, *last)
+                    };
                     if end - position < *min as usize {
                         return None;
                     }
@@ -659,6 +707,37 @@ impl FastPattern {
                 }
                 FastLinearOp::CaptureEnd(capture) => {
                     captures[usize::from(*capture) * 2 + 1] = position as i32
+                }
+                FastLinearOp::Select { first, targets } => {
+                    let unit = subject.get(position)?.code_unit();
+                    let target = *targets.get(usize::from(unit.wrapping_sub(*first)))?;
+                    if target == u16::MAX {
+                        return None;
+                    }
+                    position += usize::from(target >> 15);
+                    pc = usize::from(target & !SELECT_CONSUMES_UNIT);
+                }
+                FastLinearOp::Jump(target) => pc = usize::from(*target),
+                FastLinearOp::Optional {
+                    first,
+                    body,
+                    capture,
+                    inner,
+                } => {
+                    if subject
+                        .get(position)
+                        .is_some_and(|unit| first.contains(unit.code_unit()))
+                    {
+                        if let Some(end) = Self::match_nodes(body, subject, position, captures) {
+                            if let Some(index) = capture {
+                                captures[index * 2] = position as i32;
+                                captures[index * 2 + 1] = end as i32;
+                            }
+                            position = end;
+                        } else if !inner.is_empty() {
+                            captures[inner.start * 2..inner.end * 2].fill(-1);
+                        }
+                    }
                 }
                 FastLinearOp::End if position != subject.len() => return None,
                 FastLinearOp::End => {}
@@ -806,8 +885,7 @@ impl FastPattern {
         })
     }
 
-    // Inlined with `find_admitted` into the exec frame, so a hit enters the plan walk
-    // through the exec entry's one out-of-line call.
+    // The search reuses this attempt as it advances from one candidate to the next.
     #[inline(always)]
     fn match_at<U: SubjectUnit>(
         &self,
@@ -826,6 +904,7 @@ impl FastPattern {
         let matched = match &self.program {
             FastProgram::Linear(ops) => Self::match_linear(ops, subject, position, captures),
             FastProgram::Tree(nodes) => Self::match_nodes(nodes, subject, position, captures),
+            _ => unreachable!("handled by search"),
         };
         match matched {
             Some(end) => {
@@ -882,6 +961,7 @@ impl FastPattern {
 
     /// Writes the match range and its groups' ranges into `slots`, the layout the
     /// engine's caller copies out. After a failed search the slots hold no result.
+    #[inline(never)]
     fn find<U: SubjectUnit>(
         &self,
         subject: &[U],
@@ -903,45 +983,168 @@ impl FastPattern {
         slots: &mut [i32; FAST_CAPTURE_SLOTS],
         at_start_only: bool,
     ) -> bool {
-        if let (FastProgram::Tree(nodes), 0, []) =
-            (&self.program, self.plan_offset, self.behind.as_ref())
-        {
-            let single = self.anchored_start || at_start_only;
-            match nodes.as_ref() {
-                [FastNode::EndOrClass(class)] => {
-                    let rest = &subject[start..];
-                    let found = U::find_member(class, rest).unwrap_or(rest.len());
-                    if found != 0 && single {
+        let single = self.anchored_start || at_start_only;
+        let range = match &self.program {
+            FastProgram::Literal(literal) => Self::find_literal(literal, subject, start, single),
+            FastProgram::Repeat {
+                class,
+                min: 1,
+                max: 1,
+            } => {
+                let rest = &subject[start..];
+                let at = if rest
+                    .first()
+                    .is_some_and(|unit| class.contains(unit.code_unit()))
+                {
+                    start
+                } else if single {
+                    return false;
+                } else {
+                    let Some(skipped) = U::find_member(class, rest) else {
                         return false;
-                    }
-                    slots[..2].fill((start + found) as i32);
-                    return true;
-                }
-                // A lone run, such as `\d+`, needs no walk over a sequence.
-                [FastNode::Repeat {
-                    class, min, max, ..
-                }] => {
-                    let mut position = start;
-                    loop {
-                        if let Some(end) = Self::repeat_end(class, *min, *max, subject, position) {
-                            slots[0] = position as i32;
-                            slots[1] = end as i32;
-                            return true;
-                        }
-                        if single {
-                            return false;
-                        }
-                        // The run here is too short, and so is each that starts inside it.
-                        position += U::run_length(class, &subject[position..]);
-                        match U::find_member(class, &subject[position..]) {
-                            Some(skipped) => position += skipped,
-                            None => return false,
-                        }
-                    }
-                }
-                _ => {}
+                    };
+                    start + skipped
+                };
+                Some((at, at + 1))
             }
+            FastProgram::Repeat { class, min, max } => {
+                Self::find_repeat(class, *min, *max, subject, start, single)
+            }
+            FastProgram::Run { class, end } => {
+                let mut from = start;
+                if !single {
+                    let Some(rest) = subject.get(start..) else {
+                        return false;
+                    };
+                    if !rest
+                        .first()
+                        .is_some_and(|unit| class.contains(unit.code_unit()))
+                    {
+                        let Some(skipped) = U::find_member(class, rest) else {
+                            return false;
+                        };
+                        from += skipped;
+                    }
+                }
+                let stop = from + U::run_length(class, &subject[from..]);
+                (stop != from && (!end || stop == subject.len())).then_some((from, stop))
+            }
+            FastProgram::EndOrClass(class) => {
+                let rest = &subject[start..];
+                let found = U::find_member(class, rest).unwrap_or(rest.len());
+                (found == 0 || !single).then_some((start + found, start + found))
+            }
+            FastProgram::Second(classes) => Self::find_second(classes, subject, start, single),
+            FastProgram::Words(words) => words.matches(subject).then_some((0, subject.len())),
+            FastProgram::ScalarRun(run) => Self::find_scalar(run, subject, start, single),
+            FastProgram::WholeInput(dfa) => {
+                Self::matches_whole(dfa, subject).then_some((0, subject.len()))
+            }
+            FastProgram::Linear(_) | FastProgram::Tree(_) => {
+                return self.find_sequence(subject, start, slots, single);
+            }
+        };
+        let Some((from, end)) = range else {
+            return false;
+        };
+        slots[0] = from as i32;
+        slots[1] = end as i32;
+        true
+    }
+
+    #[inline]
+    fn find_literal<U: SubjectUnit>(
+        literal: &[u16],
+        subject: &[U],
+        mut start: usize,
+        single: bool,
+    ) -> Option<(usize, usize)> {
+        if single {
+            return Self::literal_matches_at(literal, subject, start)
+                .then_some((start, start + literal.len()));
         }
+        let unit = literal[0];
+        while let Some(found) = U::find_unit(subject, start, unit) {
+            if literal.len() == 1 || Self::literal_matches_at(literal, subject, found) {
+                return Some((found, found + literal.len()));
+            }
+            start = found + 1;
+        }
+        None
+    }
+
+    #[inline(never)]
+    fn find_repeat<U: SubjectUnit>(
+        class: &FastClass,
+        min: u32,
+        max: u32,
+        subject: &[U],
+        mut position: usize,
+        single: bool,
+    ) -> Option<(usize, usize)> {
+        loop {
+            if let Some(end) = Self::repeat_end(class, min, max, subject, position) {
+                return Some((position, end));
+            }
+            if single {
+                return None;
+            }
+            // The run here is too short, and so is each that starts inside it.
+            position += U::run_length(class, &subject[position..]);
+            position += U::find_member(class, &subject[position..])?;
+        }
+    }
+
+    #[inline(never)]
+    fn find_second<U: SubjectUnit>(
+        [first, second]: &[FastClass; 2],
+        subject: &[U],
+        start: usize,
+        single: bool,
+    ) -> Option<(usize, usize)> {
+        if single {
+            let [a, b, ..] = &subject[start..] else {
+                return None;
+            };
+            return (first.contains(a.code_unit()) && second.contains(b.code_unit()))
+                .then_some((start, start + 2));
+        }
+        let mut candidate = start + 1;
+        let mut rest = subject.get(candidate..)?;
+        while let Some(found) = U::find_member(second, rest) {
+            candidate += found;
+            if first.contains(subject[candidate - 1].code_unit()) {
+                return Some((candidate - 1, candidate + 1));
+            }
+            candidate += 1;
+            rest = &subject[candidate..];
+        }
+        None
+    }
+
+    #[inline(never)]
+    fn find_scalar<U: SubjectUnit>(
+        run: &ScalarRun,
+        subject: &[U],
+        start: usize,
+        single: bool,
+    ) -> Option<(usize, usize)> {
+        run.find(subject, start, single)
+    }
+
+    #[inline(never)]
+    fn matches_whole<U: SubjectUnit>(dfa: &WholeInputDfa, subject: &[U]) -> bool {
+        dfa.matches(subject)
+    }
+
+    #[inline(always)]
+    fn find_sequence<U: SubjectUnit>(
+        &self,
+        subject: &[U],
+        start: usize,
+        slots: &mut [i32; FAST_CAPTURE_SLOTS],
+        single: bool,
+    ) -> bool {
         // A fill of fixed length is a few vector stores; a variable one calls memset.
         if self.capture_count > 0 {
             if self.capture_count <= 8 {
@@ -950,25 +1153,12 @@ impl FastPattern {
                 slots[2..2 + self.capture_count * 2].fill(-1);
             }
         }
-        if self.anchored_start {
-            return self.match_at(subject, 0, slots);
-        }
-        if at_start_only {
+        if single {
             return self.match_at(subject, start, slots);
         }
-        let leading_unit = match &self.program {
-            FastProgram::Linear(ops) => match ops.first() {
-                Some(FastLinearOp::Literal(literal)) => Some(literal[0]),
-                _ => None,
-            },
-            FastProgram::Tree(nodes) => match nodes.first() {
-                Some(FastNode::Literal(literal)) => Some(literal[0]),
-                _ => None,
-            },
-        };
         let mut candidate = start;
         while candidate <= subject.len() {
-            if let Some(unit) = leading_unit {
+            if let Some(unit) = self.leading_unit {
                 match U::find_unit(subject, candidate, unit) {
                     Some(found) => candidate = found,
                     None => return false,
@@ -1081,15 +1271,22 @@ impl FastPrefixUnit {
         if !class.high.is_empty() {
             return None;
         }
-        let mut units = (0u16..256).filter(|unit| class.contains(*unit));
-        let unit = units.next()?;
-        match (units.next(), units.next()) {
-            (None, _) => Some(Self { unit, fold: 0 }),
-            (Some(other), None) if other == unit | 0x20 => Some(Self {
-                unit: other,
+        let mut units = class.low.iter().enumerate().filter(|(_, bits)| **bits != 0);
+        let (word, &bits) = units.next()?;
+        if units.next().is_some() {
+            return None;
+        }
+        let index = bits.trailing_zeros();
+        let unit = (word * 64) as u16 + index as u16;
+        if bits == 1 << index {
+            Some(Self { unit, fold: 0 })
+        } else if index < 32 && bits == (1 << index) | (1 << (index + 32)) {
+            Some(Self {
+                unit: unit | 0x20,
                 fold: 0x20,
-            }),
-            _ => None,
+            })
+        } else {
+            None
         }
     }
 }
@@ -1452,6 +1649,7 @@ struct FastParser<'a> {
     /// Under `i` without `u`, Canonicalize never maps a non-ASCII unit to ASCII, so an
     /// ASCII-only pattern matches as if its letters stood for both cases.
     fold_ascii_case: bool,
+    multiline: bool,
     unicode: bool,
     /// `v` mode: classes are `ClassSetExpression`s with nesting and set operators.
     unicode_sets: bool,
@@ -1925,7 +2123,8 @@ impl FastParser<'_> {
 
     fn atom(&mut self, unit: u16) -> Option<FastAtom> {
         let atom = match unit {
-            0x24 => FastAtom::End, // $
+            0x24 if !self.multiline => FastAtom::End, // $
+            0x24 => return None,
             0x2e => FastAtom::Class(FastClass::from_ranges(
                 vec![(0x0a, 0x0a), (0x0d, 0x0d), (0x2028, 0x2029)],
                 true,
@@ -1946,8 +2145,9 @@ impl FastParser<'_> {
             0x28 => {
                 // With no captures and only one-unit alternatives, this assertion
                 // succeeds exactly at end of input or before a unit of its class.
-                if self.units.get(self.position..self.position + 4)
-                    == Some(&[0x3f, 0x3d, 0x24, 0x7c])
+                if !self.multiline
+                    && self.units.get(self.position..self.position + 4)
+                        == Some(&[0x3f, 0x3d, 0x24, 0x7c])
                 {
                     self.position += 4;
                     let unit = self.peek()?;
@@ -2223,8 +2423,67 @@ impl FastParser<'_> {
     }
 }
 
+const MAX_LINEAR_OPS: usize = 256;
+const SELECT_CONSUMES_UNIT: u16 = 1 << 15;
+
+/// First-unit dispatch commits only when every arm consumes and no other arm can
+/// start with the same unit. The branch then shares the sequence's failure exit.
+fn linear_choice(alternatives: &[FastAlternative], ops: &mut Vec<FastLinearOp>) -> Option<()> {
+    const MAX_WIDTH: usize = 64;
+    let mut keys = [(0, 0); MAX_WIDTH];
+    let keys = keys.get_mut(..alternatives.len())?;
+    let mut first = u16::MAX;
+    let mut last = 0;
+    for (alternative, key) in alternatives.iter().zip(&mut *keys) {
+        *key = alternative.first.as_ref()?.single_range()?;
+        first = first.min(key.0);
+        last = last.max(key.1);
+    }
+    let width = usize::from(last - first) + 1;
+    let mut targets = [u16::MAX; MAX_WIDTH];
+    let targets = targets.get_mut(..width)?;
+    let select = ops.len();
+    ops.push(FastLinearOp::End);
+    let mut jumps = [0; MAX_WIDTH];
+    for (index, (alternative, &(from, to))) in alternatives.iter().zip(keys.iter()).enumerate() {
+        let entries = &mut targets[usize::from(from - first)..=usize::from(to - first)];
+        if entries.iter().any(|entry| *entry != u16::MAX) {
+            return None;
+        }
+        let body = alternative.body.as_ref();
+        let rest = match body {
+            [FastNode::Literal(units), rest @ ..] if units.len() == 1 => rest,
+            [FastNode::Repeat { min: 1, max: 1, .. }, rest @ ..] => rest,
+            _ => body,
+        };
+        let consumes = if body.len() == rest.len() {
+            0
+        } else {
+            SELECT_CONSUMES_UNIT
+        };
+        entries.fill(ops.len() as u16 | consumes);
+        linear_program(rest, ops)?;
+        if index + 1 < alternatives.len() {
+            jumps[index] = ops.len();
+            ops.push(FastLinearOp::End);
+        }
+    }
+    let end = ops.len() as u16;
+    for &jump in &jumps[..alternatives.len() - 1] {
+        ops[jump] = FastLinearOp::Jump(end);
+    }
+    ops[select] = FastLinearOp::Select {
+        first,
+        targets: targets.into(),
+    };
+    Some(())
+}
+
 fn linear_program(nodes: &[FastNode], ops: &mut Vec<FastLinearOp>) -> Option<()> {
     for node in nodes {
+        if ops.len() >= MAX_LINEAR_OPS {
+            return None;
+        }
         match node {
             FastNode::Literal(literal) => ops.push(FastLinearOp::Literal(literal.clone())),
             FastNode::Repeat {
@@ -2241,30 +2500,55 @@ fn linear_program(nodes: &[FastNode], ops: &mut Vec<FastLinearOp>) -> Option<()>
             }
             FastNode::Group {
                 body,
-                capture,
+                capture: Some(capture),
                 optional: false,
                 ..
             } => {
                 let start = ops.len();
+                ops.push(FastLinearOp::CaptureStart(*capture as u8));
                 linear_program(body, ops)?;
-                if let Some(capture) = capture {
-                    if let [FastLinearOp::Repeat {
-                        capture: slot @ None,
-                        ..
-                    }] = &mut ops[start..]
-                    {
-                        *slot = Some(*capture as u8);
-                    } else {
-                        ops.insert(start, FastLinearOp::CaptureStart(*capture as u8));
-                        ops.push(FastLinearOp::CaptureEnd(*capture as u8));
-                    }
+                if let [FastLinearOp::Repeat {
+                    capture: slot @ None,
+                    ..
+                }] = &mut ops[start + 1..]
+                {
+                    *slot = Some(*capture as u8);
+                    // A single repeat cannot contain any instruction targeting this entry.
+                    let repeat = ops.pop().expect("repeat is present");
+                    ops[start] = repeat;
+                } else {
+                    ops.push(FastLinearOp::CaptureEnd(*capture as u8));
                 }
             }
+            FastNode::Group {
+                body,
+                capture: None,
+                optional: false,
+                ..
+            } => linear_program(body, ops)?,
+            FastNode::Group {
+                body,
+                capture,
+                inner,
+                optional: true,
+            } => {
+                let (first, end) = fast_first(body);
+                if end != FastFirstEnd::Consumes {
+                    return None;
+                }
+                ops.push(FastLinearOp::Optional {
+                    first,
+                    body: body.clone(),
+                    capture: *capture,
+                    inner: inner.clone(),
+                });
+            }
+            FastNode::Alternation { alternatives } => linear_choice(alternatives, ops)?,
             FastNode::End => ops.push(FastLinearOp::End),
             _ => return None,
         }
     }
-    Some(())
+    (ops.len() <= MAX_LINEAR_OPS).then_some(())
 }
 
 fn consumes_through_end(node: &FastNode) -> bool {
@@ -2387,18 +2671,20 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
     let unicode = flags & (FLAG_UNICODE | FLAG_UNICODE_SETS) != 0;
     // Unicode ignore-case canonicalizes through simple case folding, which maps
     // non-ASCII code points such as U+017F onto ASCII letters.
-    if units.is_empty()
-        || flags & COMPILE_FLAGS & !(FLAG_IGNORE_CASE | FLAG_UNICODE | FLAG_UNICODE_SETS) != 0
-        || (unicode && flags & FLAG_IGNORE_CASE != 0)
-    {
+    if units.is_empty() || flags & FLAG_DOT_ALL != 0 || (unicode && flags & FLAG_IGNORE_CASE != 0) {
         return None;
     }
     let anchored_start = units[0] == u16::from(b'^');
+    let multiline = flags & FLAG_MULTILINE != 0;
+    if multiline && anchored_start {
+        return None;
+    }
     let mut parser = FastParser {
         units,
         position: usize::from(anchored_start),
         capture_count: 0,
         fold_ascii_case: flags & FLAG_IGNORE_CASE != 0,
+        multiline,
         unicode,
         unicode_sets: flags & FLAG_UNICODE_SETS != 0,
         depth: 0,
@@ -2416,7 +2702,11 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
     // consuming or writing anything, so the engine can never shorten the run.
     let tail = nodes.iter().rposition(|node| match node {
         FastNode::End => false,
-        FastNode::Group { optional: true, inner, .. } if inner.is_empty() => false,
+        FastNode::Group {
+            optional: true,
+            inner,
+            ..
+        } if inner.is_empty() => false,
         _ => true,
     });
     if let Some(last) = tail {
@@ -2426,6 +2716,26 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
     }
     if parser.position != units.len() || nodes.is_empty() {
         return None;
+    }
+    // Every successful arm reaches the same end and writes no captures. Choosing
+    // by length and byte cannot change which match the caller observes.
+    if anchored_start && parser.capture_count == 0 && behind.is_empty() && units.len() <= 1024 {
+        if let Some(words) = FastWords::compile(&nodes) {
+            return Some(FastPattern {
+                preferred: false,
+                anchored_start,
+                engine_quick_check: false,
+                leading_unit: None,
+                behind: Box::new([]),
+                capture_count: 0,
+                program: FastProgram::Words(words),
+                first: None,
+                leading_run: None,
+                prefix: Box::new([]),
+                byte_prefix: FastBytePrefix::default(),
+                plan_offset: 0,
+            });
+        }
     }
     let preferred = !fast_nodes_are_greedy_safe(
         &nodes,
@@ -2456,6 +2766,8 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
         return Some(FastPattern {
             preferred,
             anchored_start,
+            engine_quick_check: false,
+            leading_unit: None,
             behind: Box::new([]),
             capture_count: parser.capture_count,
             program: FastProgram::Tree(nodes.into()),
@@ -2476,6 +2788,15 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
     } else {
         None
     };
+    // If the second unit is rarer, scanning it finds the same candidates in
+    // order and only loads the predecessor where there can be a match.
+    let search_second = !anchored_start
+        && behind.is_empty()
+        && matches!(nodes.as_slice(), [
+        FastNode::Repeat { class: first, min: 1, max: 1, .. },
+        FastNode::Repeat { class: second, min: 1, max: 1, .. },
+    ] if second.high.is_empty() && first.low.iter().map(|word| word.count_ones()).sum::<u32>() >=
+        4 * second.low.iter().map(|word| word.count_ones()).sum::<u32>());
     let mut prefix = Vec::new();
     fast_prefix(&nodes, &mut prefix);
     let plan_offset = if anchored_start {
@@ -2486,14 +2807,79 @@ fn compile_fast_pattern(units: &[u16], flags: u32) -> Option<FastPattern> {
     // Capture fusion pays for the program dispatch. Capture-free plans keep the
     // tree executor, avoiding lowering and dispatch costs when no writes fuse.
     let mut ops = Vec::new();
+    let leading_unit = match nodes.first() {
+        Some(FastNode::Literal(literal)) => Some(literal[0]),
+        _ => None,
+    };
     let program = if parser.capture_count > 0 && linear_program(&nodes, &mut ops).is_some() {
         FastProgram::Linear(ops.into())
+    } else if behind.is_empty() && plan_offset == 0 {
+        match nodes.as_slice() {
+            [FastNode::Literal(_)] => {
+                let FastNode::Literal(literal) = nodes.pop()? else {
+                    unreachable!()
+                };
+                FastProgram::Literal(literal)
+            }
+            [FastNode::Repeat {
+                min: 1,
+                max: u32::MAX,
+                ..
+            }]
+            | [FastNode::Repeat {
+                min: 1,
+                max: u32::MAX,
+                ..
+            }, FastNode::End]
+                if nodes.len() == 1 || anchored_start =>
+            {
+                let end = nodes.len() == 2;
+                let FastNode::Repeat { class, .. } = nodes.remove(0) else {
+                    unreachable!()
+                };
+                FastProgram::Run {
+                    class: Box::new(class),
+                    end,
+                }
+            }
+            [FastNode::Repeat { .. }] => {
+                let FastNode::Repeat {
+                    class, min, max, ..
+                } = nodes.pop()?
+                else {
+                    unreachable!()
+                };
+                FastProgram::Repeat {
+                    class: Box::new(class),
+                    min,
+                    max,
+                }
+            }
+            [FastNode::EndOrClass(_)] => {
+                let FastNode::EndOrClass(class) = nodes.pop()? else {
+                    unreachable!()
+                };
+                FastProgram::EndOrClass(Box::new(class))
+            }
+            [FastNode::Repeat { .. }, FastNode::Repeat { .. }] if search_second => {
+                let FastNode::Repeat { class: second, .. } = nodes.pop()? else {
+                    unreachable!()
+                };
+                let FastNode::Repeat { class: first, .. } = nodes.pop()? else {
+                    unreachable!()
+                };
+                FastProgram::Second(Box::new([first, second]))
+            }
+            _ => FastProgram::Tree(nodes.into()),
+        }
     } else {
         FastProgram::Tree(nodes.into())
     };
     Some(FastPattern {
         preferred,
         anchored_start,
+        engine_quick_check: prefix.is_empty(),
+        leading_unit,
         behind: behind.into(),
         program,
         capture_count: parser.capture_count,
@@ -2846,8 +3232,38 @@ fn compile_pattern(units: &[u16], flags: u32) -> Result<CompiledPatternParts, re
     }
 
     let characters = pattern_characters(units, unicode_mode);
-    let re = Arc::new(Regex::from_unicode(characters.into_iter(), regress)?);
-    let fast = compile_fast_pattern(units, semantic_flags).map(Arc::new);
+    let (re, fast) = Regex::from_unicode_with_plan(characters.into_iter(), regress, |syntax| {
+        compile_fast_pattern(units, semantic_flags).or_else(|| {
+            if !unicode_mode || units.len() > 2048 {
+                return None;
+            }
+            let (program, anchored_start) =
+                if let Some((run, anchored_start)) = ScalarRun::compile(syntax) {
+                    (FastProgram::ScalarRun(run), anchored_start)
+                } else {
+                    (
+                        FastProgram::WholeInput(WholeInputDfa::compile(syntax)?),
+                        true,
+                    )
+                };
+            Some(FastPattern {
+                preferred: false,
+                anchored_start,
+                engine_quick_check: false,
+                leading_unit: None,
+                behind: Box::new([]),
+                program,
+                capture_count: 0,
+                first: None,
+                leading_run: None,
+                prefix: Box::new([]),
+                byte_prefix: FastBytePrefix::default(),
+                plan_offset: 0,
+            })
+        })
+    })?;
+    let re = Arc::new(re);
+    let fast = fast.map(Arc::new);
     PATTERN_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         cache.push_front(PatternCacheEntry {
@@ -2984,7 +3400,7 @@ fn fast_rejects_one_position<U: SubjectUnit>(
 ) -> bool {
     let fast = cp.fast.as_ref().expect("fast plan exists");
     let rejected = fast.rejects_single_position(subject, start, cp.sticky)
-        || (fast.prefix.is_empty() && U::engine_rejects(&cp.re, subject, start, cp.sticky));
+        || (fast.engine_quick_check && U::engine_rejects(&cp.re, subject, start, cp.sticky));
     if rejected {
         cp.last_groups = 0;
     }
@@ -3012,22 +3428,23 @@ fn fast_exec<U: SubjectUnit>(
     caps_cap: i32,
 ) -> i32 {
     let fast = cp.fast.as_ref().expect("fast plan exists");
-    if !caps_out.is_null() && caps_cap >= FAST_CAPTURE_SLOTS as i32 {
-        cp.last_groups = 0;
-        let slots = unsafe { &mut *caps_out.cast::<[i32; FAST_CAPTURE_SLOTS]>() };
-        return if fast.find_admitted(subject, start, slots, cp.sticky) {
-            (fast.capture_count + 1) as i32
-        } else {
-            0
-        };
-    }
-    if !fast.find_admitted(subject, start, plan_slots(&mut cp.last_captures), cp.sticky) {
-        cp.last_groups = 0;
+    let direct = !caps_out.is_null() && caps_cap >= FAST_CAPTURE_SLOTS as i32;
+    let slots = if direct {
+        unsafe { &mut *caps_out.cast::<[i32; FAST_CAPTURE_SLOTS]>() }
+    } else {
+        plan_slots(&mut cp.last_captures)
+    };
+    cp.last_groups = 0;
+    if !fast.find_admitted(subject, start, slots, cp.sticky) {
         return 0;
     }
     let groups = (fast.capture_count + 1) as i32;
-    cp.last_groups = groups;
-    unsafe { copy_cached_captures(&cp.last_captures, groups, caps_out, caps_cap) }
+    if direct {
+        groups
+    } else {
+        cp.last_groups = groups;
+        unsafe { copy_cached_captures(&cp.last_captures, groups, caps_out, caps_cap) }
+    }
 }
 
 fn starts_surrogate_pair<U: SubjectUnit>(subject: &[U], index: usize) -> bool {
@@ -3298,6 +3715,21 @@ pub unsafe extern "C" fn mal_regexp_exec_fast(
     fast_exec_utf16(cp, subj, start, caps_out, FAST_CAPTURE_SLOTS as i32)
 }
 
+#[inline(never)]
+fn fast_words_exec(
+    words: &FastWords,
+    subject: &[u8],
+    start: usize,
+    slots: &mut [i32; FAST_CAPTURE_SLOTS],
+) -> i32 {
+    if start != 0 || !words.matches(subject) {
+        return 0;
+    }
+    slots[0] = 0;
+    slots[1] = subject.len() as i32;
+    1
+}
+
 /// `mal_regexp_exec_fast` over compact Latin-1 bytes.
 #[no_mangle]
 pub unsafe extern "C" fn mal_regexp_exec_fast_latin1(
@@ -3312,7 +3744,7 @@ pub unsafe extern "C" fn mal_regexp_exec_fast_latin1(
     };
     debug_assert!(start <= subject_len);
     let subj = unsafe { nullable_slice(subject, subject_len) };
-    if cp.fast.is_none() {
+    let Some(fast) = cp.fast.as_deref() else {
         if cp.preferred.is_some() {
             return preferred_exec(cp, subj, start, caps_out);
         }
@@ -3320,6 +3752,13 @@ pub unsafe extern "C" fn mal_regexp_exec_fast_latin1(
             return general_search_rejected(cp);
         }
         return EXEC_NO_FAST_PLAN;
+    };
+    if let FastProgram::Words(words) = &fast.program {
+        if !caps_out.is_null() {
+            cp.last_groups = 0;
+            let slots = unsafe { &mut *caps_out.cast::<[i32; FAST_CAPTURE_SLOTS]>() };
+            return fast_words_exec(words, subj, start, slots);
+        }
     }
     if fast_rejects_one_position(cp, subj, start) {
         return 0;
@@ -3860,7 +4299,7 @@ mod tests {
 
     #[test]
     fn batch_declines_patterns_without_a_plan_without_replacing_the_last_match() {
-        for (pattern, flags) in [(r"a+?a", 0), (r"[^b]", FLAG_UNICODE)] {
+        for (pattern, flags) in [(r"a+?a", 0), (r"([^b])", FLAG_UNICODE)] {
             let pattern = utf16(pattern);
             let compiled = unsafe { handle(&pattern, flags) };
             let subject = utf16("aaa");
@@ -4373,13 +4812,15 @@ mod tests {
     fn fast_entries_agree_with_the_general_entries_and_decline_other_patterns() {
         let route = r"^\/users\/([^\/]+)(\/)?$";
         let cases = [
-            (route, FLAG_IGNORE_CASE, "/USERS/a%20b/", 3),
-            (route, FLAG_IGNORE_CASE, "/users/42", 3),
-            (route, FLAG_IGNORE_CASE, "/middleware", 0),
-            (r"\s*([^;\s]*)(?:;|\s|$)", 0, "  text/plain ;q=1", 2),
-            (r"(\d+)", FLAG_STICKY, "a12", 0),
+            (route, FLAG_IGNORE_CASE, "/USERS/a%20b/", 3, 3),
+            (route, FLAG_IGNORE_CASE, "/users/42", 3, 3),
+            (route, FLAG_IGNORE_CASE, "/middleware", 0, 0),
+            (r"\s*([^;\s]*)(?:;|\s|$)", 0, "  text/plain ;q=1", 2, 2),
+            (r"(\d+)", FLAG_STICKY, "a12", 0, 0),
+            (r"^(\d+)\1\.ts$", 0, "1212.js", 0, EXEC_NO_FAST_PLAN),
+            (r"^(\d+)\1\.ts$", 0, "1212.ts", 2, EXEC_NO_FAST_PLAN),
         ];
-        for (pattern, flags, subject, expected) in cases {
+        for (pattern, flags, subject, expected_general, expected_fast) in cases {
             let compiled = unsafe { handle(&utf16(pattern), flags) };
             let units = utf16(subject);
             let mut general = [-1; FAST_CAPTURE_SLOTS];
@@ -4413,23 +4854,14 @@ mod tests {
             };
             assert_eq!(
                 (general_groups, wide_groups, narrow_groups),
-                (expected, expected, expected)
+                (expected_general, expected_fast, expected_fast),
+                "{pattern} on {subject}"
             );
-            let slots = 2 * expected as usize;
+            let slots = 2 * expected_fast.max(0) as usize;
             assert_eq!(wide[..slots], general[..slots], "{pattern} on {subject}");
             assert_eq!(narrow[..slots], general[..slots], "{pattern} on {subject}");
             unsafe { mal_regexp_release(compiled) };
         }
-
-        let backreference = unsafe { handle(&utf16(r"(a)\1"), 0) };
-        let mut caps = [-1; FAST_CAPTURE_SLOTS];
-        assert_eq!(
-            unsafe {
-                mal_regexp_exec_fast_latin1(backreference, b"aa".as_ptr(), 2, 0, caps.as_mut_ptr())
-            },
-            EXEC_NO_FAST_PLAN
-        );
-        unsafe { mal_regexp_release(backreference) };
     }
 
     #[test]
@@ -4485,7 +4917,9 @@ mod tests {
         assert!(compile_fast_pattern(&utf16("value=([0-9]+)"), FLAG_IGNORE_CASE).is_some());
         assert!(compile_fast_pattern(&utf16("caf\u{e9}"), FLAG_IGNORE_CASE).is_none());
         assert!(compile_fast_pattern(&utf16(r"[\u00e0-\u00ff]"), FLAG_IGNORE_CASE).is_none());
-        assert!(compile_fast_pattern(&utf16("value"), FLAG_MULTILINE).is_none());
+        assert!(compile_fast_pattern(&utf16("^value"), FLAG_MULTILINE).is_none());
+        assert!(compile_fast_pattern(&utf16("value$"), FLAG_MULTILINE).is_none());
+        assert!(compile_fast_pattern(&utf16("value(?=$|\\s)"), FLAG_MULTILINE).is_none());
         assert!(compile_fast_pattern(&utf16(r"a+?(?=$|a)"), 0).is_none());
         assert!(compile_fast_pattern(&utf16(r"a*(?=$|a)"), 0).is_none());
         assert!(compile_fast_pattern(&utf16(r"a(?=$|b)c"), 0).is_none());
@@ -4846,6 +5280,81 @@ mod tests {
     #[test]
     fn fast_plans_agree_with_the_backtracking_engine() {
         let cases = [
+            (r"^(?:[^\n]|\n)*$", "🍎a\nÉ", FLAG_UNICODE),
+            (
+                r"^(?:[-?:](?=[a-zé猫𐐷])|(?![ ,])[a-zé猫𐐷])#*(?: *(?:[:](?=[a-zé猫𐐷])|[a-zé猫𐐷])#*)*$",
+                "-é# 猫:𐐷",
+                FLAG_UNICODE,
+            ),
+            (
+                r"^(?:[-?:](?=[a-zé猫𐐷])|(?![ ,])[a-zé猫𐐷])#*(?: *(?:[:](?=[a-zé猫𐐷])|[a-zé猫𐐷])#*)*$",
+                "-é# 猫:",
+                FLAG_UNICODE,
+            ),
+            (r"^(?=[abc])(?:|a){2,3}bc*$", "abbc", FLAG_UNICODE),
+            (
+                r"^(?:(?![x]|\uFEFF)[\u0000-\u{10ffff}])*$",
+                "🍎a\nÉ",
+                FLAG_UNICODE,
+            ),
+            (
+                r"^(?:(?![x]|\uFEFF)[\u0000-\u{10ffff}])*$",
+                "🍎x\nÉ",
+                FLAG_UNICODE,
+            ),
+            (
+                r"^(?:(?=[\p{Letter}])[\u0000-\u{10ffff}])*$",
+                "é猫𐐷",
+                FLAG_UNICODE,
+            ),
+            (r"^\p{Letter}{3,4}$", "é猫𐐷", FLAG_UNICODE),
+            (r"\p{Letter}+", "@😀é猫𐐷!", FLAG_UNICODE),
+            (r"\p{Letter}+", "@😀é猫𐐷!", FLAG_UNICODE | FLAG_STICKY),
+            (r".[/:]", "\n/x:猫/a", 0),
+            (r".[/:]", "\n/x:猫/a", FLAG_STICKY),
+            (r"[^abc][x]", "axbx\nxx", 0),
+            (
+                r#"([^\s=]+)\s*(=\s*(?:"([^"]*)"|'([^']*)'))?"#,
+                "é='cat'\n魚=\"fish\"",
+                FLAG_MULTILINE,
+            ),
+            (r"([^=\s]+)", "word\nnext", FLAG_MULTILINE),
+            (r"^(?:be|berry|beet|bench|band)$", "beet", 0),
+            (r"^(?:be|berry|beet|bench|band)$", "beer", 0),
+            (
+                r"^(?:ab|abcdefghi|abcdefghijklmno|abcdefghié)$",
+                "abcdefghié",
+                0,
+            ),
+            (
+                r"^(?:ab|abcdefghi|abcdefghijklmno|abcdefghié)$",
+                "abcdefghi\u{1e9}",
+                0,
+            ),
+            (
+                r"^(?:ab|abcdefghi|abcdefghijklmno|abcdefghié)$",
+                "abcdefghijklmno",
+                0,
+            ),
+            (r"^(?:~|[Nn]ull|NULL)?$", "", 0),
+            (r"^(?:~|[Nn]ull|NULL)?$", "Null", FLAG_STICKY),
+            (r"^(?:~|[Nn]ull|NULL)?$", "nULL", 0),
+            (
+                r"^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})(?:-(\d+))?$",
+                "17.0-3",
+                0,
+            ),
+            (
+                r"^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})(?:-(\d+))?$",
+                "17.00",
+                0,
+            ),
+            (
+                r"^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})(?:-(\d+))?$",
+                "17.0",
+                0,
+            ),
+            (r"^([a-z]+)(?:(-\d+)q)?", "hi-4z", 0),
             (
                 r"^([a-z]+)([0-9]{2})$",
                 "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz12",
@@ -5063,14 +5572,12 @@ mod tests {
         };
         for (pattern, seed, flags) in cases {
             let units = utf16(pattern);
-            let fast = compile_fast_pattern(&units, flags)
+            let parts = compile_pattern(&units, flags)
+                .unwrap_or_else(|error| panic!("{pattern}: {error:?}"));
+            let fast = parts
+                .fast
                 .unwrap_or_else(|| panic!("{pattern} has no fast plan"));
-            let semantics = regress_flags(flags);
-            let regex = Regex::from_unicode(
-                pattern_characters(&units, semantics.unicode).into_iter(),
-                semantics,
-            )
-            .unwrap_or_else(|error| panic!("{pattern}: {error:?}"));
+            let regex = parts.re;
             let mut alphabet: Vec<u16> =
                 units.iter().copied().filter(|unit| *unit < 0x80).collect();
             alphabet.extend(extras.iter().map(|unit| *unit as u16));
@@ -5143,6 +5650,169 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn representative_patterns_keep_their_search_plans() {
+        let cases = [
+            (r"[ \t]\n|\n[ \t]", 0, "tree"),
+            (r"^([a-z]+)([0-9]{2})$", 0, "linear"),
+            (r"^(?:be|berry|beet)$", 0, "words"),
+            (r"\p{Letter}+", FLAG_UNICODE, "scalar run"),
+            (r"^(?=a)a+$", FLAG_UNICODE, "whole input"),
+            (r".[/:]", 0, "second unit"),
+            (r"abc", 0, "literal"),
+            (r"[a-c]{2,3}", 0, "repeat"),
+            (r"\s+", 0, "run"),
+            (r"(?=$|/)", 0, "end or class"),
+        ];
+        for (pattern, flags, expected) in cases {
+            let parts = compile_pattern(&utf16(pattern), flags).unwrap();
+            let kind = parts.fast.as_deref().map(|plan| match &plan.program {
+                FastProgram::Tree(_) if !plan.preferred => "tree",
+                FastProgram::Tree(_) => "preferred tree",
+                FastProgram::Linear(_) => "linear",
+                FastProgram::Words(_) => "words",
+                FastProgram::ScalarRun(_) => "scalar run",
+                FastProgram::WholeInput(_) => "whole input",
+                FastProgram::Second(_) => "second unit",
+                FastProgram::Literal(_) => "literal",
+                FastProgram::Repeat { .. } => "repeat",
+                FastProgram::Run { .. } => "run",
+                FastProgram::EndOrClass(_) => "end or class",
+            });
+            assert_eq!(kind, Some(expected), "{pattern}");
+        }
+    }
+
+    fn assert_boundary_match(pattern: &str, flags: u32, hit: &str, miss: &str, captures: &[i32]) {
+        let compiled = unsafe { handle(&utf16(pattern), flags) };
+        let mut slots = [0; FAST_CAPTURE_SLOTS];
+        for (text, expected) in [(hit, captures), (miss, &[][..])] {
+            let subject = utf16(text);
+            let groups = unsafe {
+                mal_regexp_exec(
+                    compiled,
+                    subject.as_ptr(),
+                    subject.len(),
+                    0,
+                    core::ptr::null(),
+                    0,
+                    0,
+                    slots.as_mut_ptr(),
+                    slots.len() as i32,
+                    core::ptr::null_mut(),
+                )
+            };
+            assert_eq!(groups as usize * 2, expected.len(), "{pattern} on {text:?}");
+            assert_eq!(&slots[..expected.len()], expected, "{pattern} on {text:?}");
+        }
+        unsafe { mal_regexp_release(compiled) };
+    }
+
+    #[test]
+    fn whole_input_matches_at_and_beyond_table_limits() {
+        for size in [63, 64] {
+            let hit = "a".repeat(size);
+            let pattern = format!("^(?=a){hit}$");
+            assert_boundary_match(&pattern, FLAG_UNICODE, &hit, &hit[1..], &[0, size as i32]);
+        }
+        for size in [47, 48] {
+            let set: String = (0..size)
+                .map(|index| char::from_u32(0x4e00 + 2 * index).unwrap())
+                .collect();
+            let last = set.chars().last().unwrap().to_string();
+            assert_boundary_match(
+                &format!("^(?=[{set}])[{set}]+$"),
+                FLAG_UNICODE,
+                &last,
+                "丁",
+                &[0, 1],
+            );
+        }
+        for count in [4, 5] {
+            let hit = "ab".repeat(count);
+            assert_boundary_match(
+                &format!("^(?=a)(?:ab){{{count}}}$"),
+                FLAG_UNICODE,
+                &hit,
+                &hit[2..],
+                &[0, hit.len() as i32],
+            );
+        }
+        for size in [2048, 2049] {
+            let pattern = format!("^(?=a)[^{}]*$", "b".repeat(size - "^(?=a)[^]*$".len()));
+            assert_boundary_match(&pattern, FLAG_UNICODE, "a😀", "ab", &[0, 3]);
+        }
+    }
+
+    #[test]
+    fn word_matches_at_and_beyond_table_limits() {
+        for width in [16, 17] {
+            let hit = "a".repeat(width);
+            assert_boundary_match(
+                &format!("^(?:{hit}|b)$"),
+                0,
+                &hit,
+                &hit[1..],
+                &[0, width as i32],
+            );
+        }
+        for count in [64, 65] {
+            let words: Vec<_> = (0..count).map(|id| format!("w{id:02}")).collect();
+            assert_boundary_match(
+                &format!("^(?:{})$", words.join("|")),
+                0,
+                &words[count - 1],
+                "w99",
+                &[0, 3],
+            );
+        }
+        for size in [1024, 1025] {
+            let mut words: Vec<_> = (0..63).map(|id| format!("w{id:02}abcdefghijkl")).collect();
+            let last = "z".repeat(size - words.join("|").len() - "^(?:|)$".len());
+            words.push(last.clone());
+            assert_boundary_match(
+                &format!("^(?:{})$", words.join("|")),
+                0,
+                &last,
+                &last[1..],
+                &[0, last.len() as i32],
+            );
+        }
+    }
+
+    #[test]
+    fn captures_survive_the_dispatch_table_and_program_limits() {
+        for width in [64, 65] {
+            let last = char::from_u32(0x30 + width - 1).unwrap();
+            assert_boundary_match(
+                &format!("^(0a|{last}b|[5-9]+)(c)$"),
+                0,
+                &format!("{last}bc"),
+                &format!("{last}ac"),
+                &[0, 3, 0, 2, 2, 3],
+            );
+        }
+        for total in [126, 127] {
+            let mut pattern = String::from("^(k)");
+            let mut hit = String::from("k");
+            for start in (0..total).step_by(26) {
+                let arms: Vec<_> = (0..(total - start).min(26))
+                    .map(|offset| format!("{}x", (b'a' + offset as u8) as char))
+                    .collect();
+                pattern.push_str(&format!("(?:{})", arms.join("|")));
+                hit.push_str(arms.last().unwrap());
+            }
+            pattern.push('$');
+            assert_boundary_match(
+                &pattern,
+                0,
+                &hit,
+                &hit[..hit.len() - 1],
+                &[0, hit.len() as i32, 0, 1],
+            );
         }
     }
 
