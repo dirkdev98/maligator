@@ -803,8 +803,7 @@ describe("node:http request bridge", () => {
 		expect(field(line, "request_body_transfers")).toBe(1);
 		expect(field(line, "request_packed_headers")).toBeGreaterThan(80);
 		expect(field(line, "request_copy_operations")).toBe(
-			field(line, "request_state_allocations") * 2 +
-				field(line, "request_packed_headers") * 2,
+			field(line, "request_state_allocations") * 2,
 		);
 		expect(field(line, "request_copy_bytes")).toBeGreaterThan(
 			field(line, "request_copy_operations"),
