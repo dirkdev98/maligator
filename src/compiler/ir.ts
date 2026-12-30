@@ -1381,6 +1381,33 @@ export const OPERAND_SHAPE = (() => {
 	return shape;
 })();
 
+/**
+ * The object that operation `index` reaches into by what a guard found out about it, or -1.
+ * Code that guesses needs the object itself only out of line, if at all.
+ */
+export function guardedObject(ir: FamilyIr, index: number): number {
+	const op = ir.op[index]!;
+	if (op < Op.ViewRead) return -1;
+	switch (op) {
+		case Op.LengthRead:
+		case Op.FieldRead:
+		case Op.MethodRead:
+		case Op.AccessorRead:
+			return ir.a[index]!;
+		case Op.ViewWrite:
+			// A store of a value that the collector follows looks at the Array as well.
+			if (ir.a[index] === ARRAY_VIEW) return -1;
+			break;
+		case Op.ViewRead:
+		case Op.PresentRead:
+		case Op.AccessorCall:
+			break;
+		default:
+			return -1;
+	}
+	return ir.operands[ir.b[index]!]!;
+}
+
 /** Calls `visit` with every value operand of operation `index`, and its slot for rewriting. */
 export function forEachValueOperand(
 	ir: {

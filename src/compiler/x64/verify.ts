@@ -84,9 +84,9 @@ function writesRm(opcode: number, reg: number, prefix: number): boolean {
 
 /** Whether an instruction writes the general register in ModRM.reg. */
 function writesReg(opcode: number, prefix: number): boolean {
+	// The ALU forms `op r, r/m` are at 8·op+3.
+	if (opcode < 0x40 && (opcode & 7) === 3) return opcode >> 3 !== ALU_CMP;
 	switch (opcode) {
-		case 0x03:
-		case 0x2b:
 		case 0x63:
 		case 0x69:
 		case 0x6b:

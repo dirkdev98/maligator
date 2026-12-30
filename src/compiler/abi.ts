@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 161;
+export const PACK_ABI_VERSION = 162;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
 export const DelegateResult = {
@@ -403,6 +403,8 @@ export const VM_ROOT_FRAME_HEAD_OFFSET = 48;
  */
 export const VM_CALL_ENTRIES_OFFSET = 64;
 export const VM_CALL_ENTRY_COUNT_OFFSET = 72;
+/** `offsetof(MalVm, compiled_words)`: where the VM has `VM_WORDS`. */
+export const VM_WORDS_OFFSET = 80;
 
 /** A stack-owned MalRootFrame and its embedded MalFrameDescriptor. */
 export const RootFrame = {
@@ -442,15 +444,15 @@ export const SEMANTIC_EPOCH_INITIAL = 1;
  * until one was asked for.
  */
 export const PlainVm = {
-	primordialEpoch: 75_968,
-	watchedMethodsEpoch: 75_920,
-	arrayElementsEpoch: 75_904,
-	arrayIterationEpoch: 75_936,
-	cellCursors: 19_264,
-	freshMark: 21_252,
-	shapeRoot: 21_264,
-	codeUnitStrings: 70_096,
-	chainRows: 336,
+	primordialEpoch: 76096,
+	watchedMethodsEpoch: 76048,
+	arrayElementsEpoch: 76032,
+	arrayIterationEpoch: 76064,
+	cellCursors: 19392,
+	freshMark: 21380,
+	shapeRoot: 21392,
+	codeUnitStrings: 70224,
+	chainRows: 464,
 } as const;
 
 /** Offsets in or to the saved frame of a running coroutine. */
@@ -464,27 +466,27 @@ export const CoroutineFrame = {
 
 /** The same with realms, and where the VM keeps those. */
 export const RealmVm = {
-	primordialEpoch: 73_384,
-	watchedMethodsEpoch: 73_336,
-	arrayElementsEpoch: 73_320,
-	arrayIterationEpoch: 73_352,
-	cellCursors: 19_248,
-	freshMark: 21_236,
-	shapeRoot: 21_248,
-	codeUnitStrings: 67_512,
-	intrinsics: 21_976,
-	currentRealm: 21_992,
-	chainRows: 320,
+	primordialEpoch: 73512,
+	watchedMethodsEpoch: 73464,
+	arrayElementsEpoch: 73448,
+	arrayIterationEpoch: 73480,
+	cellCursors: 19376,
+	freshMark: 21364,
+	shapeRoot: 21376,
+	codeUnitStrings: 67640,
+	intrinsics: 22104,
+	currentRealm: 22120,
+	chainRows: 448,
 } as const;
 
 /** Intrinsics in the VM of a pack without realms. */
 export const PlainIntrinsic = {
-	objectPrototype: 21_992,
-	arrayPrototype: 22_008,
-	arrayPush: 22_016,
-	arrayPop: 24_584,
-	functionCall: 22_048,
-	dataViewPrototype: 22_888,
+	objectPrototype: 22120,
+	arrayPrototype: 22136,
+	arrayPush: 22144,
+	arrayPop: 24712,
+	functionCall: 22176,
+	dataViewPrototype: 23016,
 } as const;
 export type Intrinsic = keyof typeof PlainIntrinsic;
 
@@ -578,6 +580,9 @@ export const OBJECT_EXTERNAL_STORAGE = 1 << 14;
 /** The byte of an object whose value says that a function borrows its definition's properties. */
 export const OBJECT_BORROWS_OFFSET = 7;
 export const OBJECT_BORROWS = 255;
+/** Bits of the flag halfword where the first word of an object has them. */
+export const flagsInHeader = (flags: number): bigint =>
+	BigInt(flags) << BigInt(8 * OBJECT_FLAGS_OFFSET);
 export const OBJECT_SHAPE_OFFSET = 8;
 /** `MalShape`'s u16 count of properties, and its `MalShapeProp` rows, which begin with the key. */
 export const SHAPE_COUNT_OFFSET = 4;
@@ -1069,3 +1074,27 @@ export function boxNumber(value: number): bigint {
 export function int32Of(value: number): number | undefined {
 	return boxNumber(value) >> 48n === 0xfff8n ? value : undefined;
 }
+
+/**
+ * Words that a value is compared, masked or tagged with, which the pack puts in the VM
+ * before any code runs. A target whose instructions take no immediate of 64 bits reads
+ * them from there. The most common ones come first, in reach of a one-byte displacement.
+ */
+export const VM_WORDS: ReadonlyArray<bigint> = [
+	Value.payload,
+	BigInt(Value.objectClass) << 48n,
+	Value.undefined,
+	flagsInHeader(OBJECT_STORAGE_MASK),
+	Value.int32Tag,
+	Value.heapLow,
+	Value.null,
+	Value.true,
+	Value.empty,
+	flagsInHeader(OBJECT_STORAGE_RECORD),
+	Value.nan,
+	Value.hole,
+	BigInt(STATIC_CLASS_HIGH) << 48n,
+	flagsInHeader(OBJECT_STORAGE_MASK | OBJECT_PROTOTYPE_FLAG | OBJECT_BUILTIN_FLAGS),
+	flagsInHeader(OBJECT_PROTOTYPE_FLAG | OBJECT_BUILTIN_FLAGS),
+	Value.false,
+];

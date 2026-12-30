@@ -918,6 +918,8 @@ typedef struct MalVm {
      */
     const MalCompiledFunction *call_entries;
     i32 function_capacity;
+    /** Constants that code an embedder compiled reads through the VM. They come with `compiled_state`. */
+    u64 compiled_words[16];
 
     const MalRuntimeImage *runtime_image;
 

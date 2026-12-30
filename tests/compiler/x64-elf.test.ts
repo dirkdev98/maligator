@@ -1396,6 +1396,11 @@ test.each<
 		"callee-saved register 13 written",
 	],
 	[
+		"a register combined with a word of memory that is not saved",
+		{ value: (asm) => asm.aluLoadAt("and", 64, R13, RBX, 80) },
+		"callee-saved register 13 written",
+	],
+	[
 		"a register saved after a call",
 		{ saveValue: nothing, address: FUNCTION.saveValue },
 		"callee-saved register 12 written",

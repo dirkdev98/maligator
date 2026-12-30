@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import { ElfTables, writeElfObject } from "../../src/compiler/elf.ts";
 import {
 	ALU,
@@ -19,6 +19,7 @@ import {
 	RBX,
 	RCX,
 	RDI,
+	RDX,
 	RIP,
 	RSI,
 	RSP,
@@ -168,7 +169,11 @@ function cases(): Array<Case> {
 			add(`mov ${address(operand, width)}, ${immediate(-2, width)}`, (asm) =>
 				asm.storeImmAt(width, operand.base, operand.disp, -2),
 			);
-			for (const op of ["add", "sub", "cmp"] as const)
+			if (width === 64)
+				add(`test ${address(operand, width)}, ${name(R13, width)}`, (asm) =>
+					asm.testLoadAt(R13, operand.base, operand.disp),
+				);
+			for (const op of Object.keys(ALU) as Array<AluOp>)
 				add(`${op} ${name(R13, width)}, ${address(operand, width)}`, (asm) =>
 					asm.aluLoadAt(op, width, R13, operand.base, operand.disp),
 				);
@@ -516,4 +521,93 @@ test("refuses the word scratch where RDI can hold a live value", () => {
 	const machine = new X64Machine();
 	machine.reserveWordScratch(false);
 	expect(() => machine.constant64(roles.WORD, 1n)).toThrow("may be the home of a value");
+});
+
+describe("a word of the frame that a register gave it", () => {
+	const SLOT = 64;
+	/** The register that a read of the slot takes the word from after `between`, if any. */
+	const heldAfter = (between: (asm: Assembler) => void, from: number = R12) => {
+		const asm = new Assembler();
+		asm.storeAt(64, RSP, SLOT, from);
+		between(asm);
+		const at = asm.offset;
+		asm.loadAt(64, R13, RSP, SLOT);
+		const { memory, reg } = decode(asm.finish().code, at);
+		return memory === undefined ? reg : undefined;
+	};
+
+	test.each<[string, (asm: Assembler) => void]>([
+		["nothing", () => {}],
+		["a store to the slot behind it", (asm) => asm.storeAt(64, RSP, SLOT + 8, RAX)],
+		["a store to the frame record", (asm) => asm.storeAt(32, RBP, -8, RAX)],
+		["a change of another register", (asm) => asm.aluImm("add", 64, RAX, 1)],
+		["a comparison of the register", (asm) => asm.alu("cmp", 64, R12, RAX)],
+	])("is read from R12 after %s", (_, between) => {
+		expect(heldAfter(between)).toBe(R12);
+	});
+
+	test("is read from the register that was stored there last", () => {
+		expect(heldAfter((asm) => asm.storeAt(64, RSP, SLOT, RAX))).toBe(RAX);
+	});
+
+	test.each<[string, (asm: Assembler) => void]>([
+		["mov r, r", (asm) => asm.mov(64, R12, RAX)],
+		["mov r, imm32", (asm) => asm.movImm(R12, 1n)],
+		["mov r, imm64", (asm) => asm.movImm(R12, 1n << 40n)],
+		["mov r, signed imm32", (asm) => asm.movImm(R12, 0xffff_ffff_ffff_fff0n)],
+		["mov r, m", (asm) => asm.loadAt(64, R12, RAX, 0)],
+		["movzx r, m8", (asm) => asm.loadNarrowAt(1, false, R12, RAX, 0)],
+		["movzx r, m16", (asm) => asm.loadNarrowAt(2, false, R12, RAX, 0)],
+		["movsx r, m8", (asm) => asm.loadNarrowAt(1, true, R12, RAX, 0)],
+		["movsx r, m16", (asm) => asm.loadNarrowAt(2, true, R12, RAX, 0)],
+		["movsxd r, r", (asm) => asm.movsxd(R12, RAX)],
+		["lea r, m", (asm) => asm.leaAt(R12, RAX, 8)],
+		["lea r, symbol", (asm) => asm.leaSymbol(R12, "_data", 0)],
+		["add r, r", (asm) => asm.alu("add", 64, R12, RAX)],
+		["and r, m", (asm) => asm.aluLoadAt("and", 64, R12, RAX, 0)],
+		["add r, imm8", (asm) => asm.aluImm("add", 64, R12, 1)],
+		["add r, imm32", (asm) => asm.aluImm("add", 64, R12, 1000)],
+		["add r8, imm8", (asm) => asm.aluImm("add", 8, R12, 1)],
+		["neg r", (asm) => asm.unary("neg", 64, R12)],
+		["shl r, imm", (asm) => asm.shift("shl", 64, R12, 3)],
+		["shl r, cl", (asm) => asm.shiftCl("shl", 64, R12)],
+		["bswap r", (asm) => asm.bswap(64, R12)],
+		["bsf r, r", (asm) => asm.bsf(64, R12, RAX)],
+		["bsr r, r", (asm) => asm.bsr(64, R12, RAX)],
+		["imul r, r", (asm) => asm.imul(64, R12, RAX)],
+		["imul r, r, imm8", (asm) => asm.imulImm(64, R12, RAX, 3)],
+		["imul r, r, imm32", (asm) => asm.imulImm(64, R12, RAX, 1000)],
+		["setcc r", (asm) => asm.setcc(Cc.e, R12)],
+		["cmov r, r", (asm) => asm.cmov(Cc.e, 64, R12, RAX)],
+		["movq r, xmm", (asm) => asm.movqFromXmm(R12, 0)],
+		["cvttsd2si r, xmm", (asm) => asm.cvttsd2si(64, R12, 0)],
+	])("is read from the frame after `%s` into the register", (_, between) => {
+		expect(heldAfter(between)).toBeUndefined();
+	});
+
+	test.each<[string, (asm: Assembler) => void]>([
+		["a wide multiplication", (asm) => asm.unary("imul", 64, RAX)],
+		["cdq", (asm) => asm.cdq()],
+		["cqo", (asm) => asm.cqo()],
+	])("is read from the frame after %s, which changes RDX unnamed", (_, between) => {
+		expect(heldAfter(between, RDX)).toBeUndefined();
+	});
+
+	test.each<[string, (asm: Assembler) => void]>([
+		["a store to half of the slot", (asm) => asm.storeAt(32, RSP, SLOT + 4, RAX)],
+		["a constant stored in the slot", (asm) => asm.storeImmAt(64, RSP, SLOT, 1)],
+		["arithmetic in the slot", (asm) => asm.aluImmAt("add", 64, RSP, SLOT, 1)],
+		["a double stored in the slot", (asm) => asm.storeFloatAt(8, RSP, SLOT, 0)],
+		["a store through an address", (asm) => asm.storeAt(8, RAX, 0, RCX)],
+		["a call", (asm) => asm.call("_callee")],
+		["a call of an address", (asm) => asm.callRegister(RAX)],
+		["a label, which other code goes to", (asm) => asm.bind(asm.label())],
+		["a push", (asm) => asm.push(RAX)],
+		["a moved stack pointer", (asm) => asm.aluImm("sub", 64, RSP, 16)],
+		["another stack pointer", (asm) => asm.mov(64, RSP, RAX)],
+		["a stack pointer from an address", (asm) => asm.leaAt(RSP, RBP, -8)],
+		["the end of the frame", (asm) => asm.leave()],
+	])("is read from the frame after %s", (_, between) => {
+		expect(heldAfter(between)).toBeUndefined();
+	});
 });

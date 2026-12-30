@@ -1,4 +1,11 @@
-import { doubleBits, INT32_CLASS, STATIC_CLASS_HIGH, Value } from "../abi.ts";
+import {
+	doubleBits,
+	INT32_CLASS,
+	STATIC_CLASS_HIGH,
+	Value,
+	VM_WORDS,
+	VM_WORDS_OFFSET,
+} from "../abi.ts";
 import { divisionMagic, divisionMagic32 } from "../division.ts";
 import type {
 	DoubleRelation,
@@ -66,6 +73,9 @@ const { TAG, D3 } = roles;
 const SCRATCH = 14;
 const OTHER_SCRATCH = 15;
 const PAGE = 4096;
+const WORDS: ReadonlyMap<bigint, number> = new Map(
+	VM_WORDS.map((word, index) => [word, VM_WORDS_OFFSET + index * 8]),
+);
 const INDEX_TAG = Number(BigInt.asIntN(64, Value.int32Tag) >> 31n);
 const CONDITIONS: Readonly<Record<Relation, Condition>> = {
 	eq: Cc.e,
@@ -97,6 +107,16 @@ const SHIFT_OPS: Readonly<Record<Shift, ShiftOp>> = {
 export class X64Machine implements Machine<X64Relocation> {
 	readonly #asm = new Assembler();
 	#shared = false;
+	/** Whether RBX has the VM. */
+	#vm = false;
+
+	/**
+	 * Where the VM has `value`, or 0. An ALU operation that reads it there is 6 to 10 bytes
+	 * shorter than one that first puts it in a register.
+	 */
+	#wordAt(value: bigint): number {
+		return this.#vm ? (WORDS.get(BigInt.asUintN(64, value)) ?? 0) : 0;
+	}
 
 	get offset(): number {
 		return this.#asm.offset;
@@ -152,12 +172,18 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	branch64Constant(
-		relation: "eq" | "ne",
+		relation: Relation,
 		a: number,
 		value: bigint,
 		temp: number,
 		to: number,
 	): void {
+		const word = this.#wordAt(value);
+		if (word !== 0) {
+			this.#asm.cmpLoadAt(64, a, RBX, word);
+			this.#asm.jcc(CONDITIONS[relation], to);
+			return;
+		}
 		const constant = temp === a ? TAG : temp;
 		this.constant64(constant, value);
 		this.branch64(relation, a, constant, to);
@@ -213,6 +239,16 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.jcc(CONDITIONS[relation], to);
 	}
 
+	#testWord(a: number, mask: bigint): void {
+		const word = this.#wordAt(mask);
+		if (word !== 0) {
+			this.#asm.testLoadAt(a, RBX, word);
+			return;
+		}
+		this.constant64(TAG, mask);
+		this.#asm.test(64, a, TAG);
+	}
+
 	branchUnlessMatchAt(
 		flags: number,
 		mask: bigint,
@@ -223,15 +259,13 @@ export class X64Machine implements Machine<X64Relocation> {
 		to: number,
 	): void {
 		this.branch64At("ne", a, base, offset, temp, to);
-		this.constant64(TAG, mask);
-		this.#asm.test(64, flags, TAG);
+		this.#testWord(flags, mask);
 		this.#asm.jcc(Cc.ne, to);
 	}
 
 	branchUnlessMatch(flags: number, mask: bigint, a: number, b: number, to: number): void {
 		if (a !== b) this.branch64("ne", a, b, to);
-		this.constant64(TAG, mask);
-		this.#asm.test(64, flags, TAG);
+		this.#testWord(flags, mask);
 		this.#asm.jcc(Cc.ne, to);
 	}
 
@@ -308,7 +342,11 @@ export class X64Machine implements Machine<X64Relocation> {
 
 	constant64(to: number, value: bigint): void {
 		if (value === 0n) this.zero(to);
-		else this.#asm.movImm(to, value);
+		else {
+			const word = this.#wordAt(value);
+			if (word === 0) this.#asm.movImm(to, value);
+			else this.#asm.loadAt(64, to, RBX, word);
+		}
 	}
 
 	moveDouble(to: number, from: number): void {
@@ -932,8 +970,7 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	branchUnlessNumber(a: number, to: number): void {
-		this.constant64(TAG, BigInt(STATIC_CLASS_HIGH) << 48n);
-		this.branch64("hs", a, TAG, to);
+		this.branch64Constant("hs", a, BigInt(STATIC_CLASS_HIGH) << 48n, TAG, to);
 	}
 
 	branchUnlessIndex(a: number, to: number): void {
@@ -948,7 +985,9 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	tagInt32(to: number): void {
-		if (to === TAG) {
+		const word = this.#wordAt(Value.int32Tag);
+		if (word !== 0) this.#asm.aluLoadAt("or", 64, to, RBX, word);
+		else if (to === TAG) {
 			// SPARE aliases TAG. Rotate the empty tag field into reach of an immediate OR.
 			this.#asm.shift("rol", 64, to, 16);
 			this.#asm.aluImm("or", 64, to, INT32_CLASS & 0xffff);
@@ -1014,8 +1053,14 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	payload(to: number, from: number): void {
+		const word = this.#wordAt(Value.payload);
+		if (word !== 0) {
+			this.move64(to, from);
+			this.#asm.aluLoadAt("and", 64, to, RBX, word);
+			return;
+		}
 		if (to !== from) {
-			this.#asm.movImm(to, 0xffff_ffff_ffffn);
+			this.#asm.movImm(to, Value.payload);
 			this.#asm.alu("and", 64, to, from);
 			return;
 		}
@@ -1383,6 +1428,11 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.ret();
 	}
 
+	holdVm(): void {
+		this.move64(RBX, RDI);
+		this.#vm = true;
+	}
+
 	branchStackBelow(limitOffset: number, below: number): void {
 		this.#asm.cmpLoadAt(64, RSP, RBX, limitOffset);
 		this.#asm.jcc(Cc.b, below);
@@ -1392,8 +1442,10 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.callLocal(body);
 	}
 
+	/** Only code that has the VM in its register calls a shared body. */
 	beginShared(): void {
 		this.#shared = true;
+		this.#vm = true;
 	}
 
 	callFromShared(symbol: string): void {

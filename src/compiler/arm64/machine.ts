@@ -292,7 +292,7 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	branch64Constant(
-		relation: "eq" | "ne",
+		relation: Relation,
 		a: General,
 		value: bigint,
 		temp: General,
@@ -1264,6 +1264,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(movSp(SP, FP));
 		this.emit(ldpPost(FP, LR, SP, 16));
 		this.emit(RETURN);
+	}
+
+	holdVm(): void {
+		this.move64(VM, roles.ARGS[0]);
 	}
 
 	branchStackBelow(limitOffset: number, below: Label): void {

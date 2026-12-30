@@ -6,6 +6,8 @@ import {
 	Value,
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ROOT_FRAME_HEAD_OFFSET,
+	VM_WORDS,
+	VM_WORDS_OFFSET,
 } from "../../src/compiler/abi.ts";
 import {
 	Assembler,
@@ -195,8 +197,11 @@ export function testsCompletion(
 	);
 }
 
-/** A constant above the signed range as objdump writes it. */
-const negativeHex = (value: bigint) => `-0x${(-BigInt.asIntN(64, value)).toString(16)}`;
+/** `undefined` as objdump writes it: where the VM has it, or as an immediate before that is known. */
+const UNDEFINED = [
+	`qword ptr [rbx + 0x${(VM_WORDS_OFFSET + 8 * VM_WORDS.indexOf(Value.undefined)).toString(16)}]`,
+	`-0x${(-BigInt.asIntN(64, Value.undefined)).toString(16)}`,
+];
 
 function x64Code(object: Uint8Array): Code {
 	const { instructions, relocations } = disassemble(object);
@@ -224,7 +229,7 @@ function x64Code(object: Uint8Array): Code {
 			const { mnemonic, operands, target } = instruction;
 			if (mnemonic === "ret") return { returns: true, ends: true };
 			if (mnemonic === "leave") return { unwinds: true };
-			if (operands[0] === "rax" && operands[1] === negativeHex(Value.undefined))
+			if (operands[0] === "rax" && UNDEFINED.includes(operands[1]!))
 				return { clearsResult: true };
 			if (operands[0] === head)
 				return {

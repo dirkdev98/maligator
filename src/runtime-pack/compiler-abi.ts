@@ -318,6 +318,8 @@ const COMPILER_ONLY: ReadonlySet<string> = new Set([
 	"SITE_SEGMENT",
 	"SITE_SECTION",
 	"SITE_SYMBOL",
+	// A generated macro hands these to the pack.
+	"VM_WORDS",
 ]);
 
 /** What `mal_poc.h` defines that the compiler has no name for. */
@@ -699,6 +701,7 @@ export function compilerAbiAssertions(header: string): string {
 		"#if MAL_OPERATION_ASSERTIONS",
 		...compilerOperationAssertions(),
 		"#endif",
+		`#define MAL_POC_VM_WORDS ${abi.VM_WORDS.map((word) => `0x${word.toString(16)}ull`).join(", ")}`,
 		`#define MAL_POC_BUILTINS ${callbackTable(false)}`,
 		`#define MAL_POC_CALLED_BUILTINS ${callbackTable(true)}`,
 		`#define MAL_POC_BUILTIN_LEAVES ${BUILTINS.map(builtinLeaf).join(" ")}`,

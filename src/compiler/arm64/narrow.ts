@@ -102,7 +102,7 @@ class NarrowArm64Machine extends Arm64Machine {
 	}
 
 	override branch64Constant(
-		relation: "eq" | "ne",
+		relation: Relation,
 		a: General,
 		value: bigint,
 		temp: General,

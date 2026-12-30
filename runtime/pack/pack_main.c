@@ -257,6 +257,7 @@ static_assert(
 static_assert(MAL_POC_VM_CALL_ENTRIES_OFFSET == offsetof(MalVm, call_entries), "mal_poc.h call entries offset");
 static_assert(MAL_POC_VM_CALL_ENTRY_COUNT_OFFSET == offsetof(MalVm, function_capacity), "mal_poc.h call entry count offset");
 static_assert(sizeof(((MalVm *) nullptr)->function_capacity) == 4, "mal_poc.h call entry count size");
+static_assert(MAL_POC_VM_WORDS_OFFSET == offsetof(MalVm, compiled_words), "mal_poc.h compiled words offset");
 static_assert(
     (int) offsetof(MalPocIsolateState, module_cells) - (int) offsetof(MalPocIsolateState, blocks) ==
         MAL_POC_STATE_MODULE_CELLS_OFFSET,
@@ -1291,6 +1292,9 @@ static void mal_poc_initialize_isolate(MalVm *vm) {
     state->prepared_instances = MAL_VALUE_UNDEFINED;
 #endif
     vm->compiled_state = state->blocks;
+    static const u64 words[] = {MAL_POC_VM_WORDS};
+    static_assert(sizeof words <= sizeof vm->compiled_words);
+    memcpy(vm->compiled_words, words, sizeof words);
 #if MAL_NATIVE_FRAME_WALK
     vm->native_code_ranges = mal_poc_native_code_ranges;
 #endif

@@ -1,5 +1,5 @@
 import type { FamilyAnalysis } from "./analysis.ts";
-import { definesValue, hasLoop, isConstant, Op } from "./ir.ts";
+import { definesValue, guardedObject, hasLoop, isConstant, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { loopDepths } from "./loops.ts";
 import { fresh } from "./scratch.ts";
@@ -32,6 +32,7 @@ export interface Liveness {
 	 */
 	readonly rangeIndex: Int32Array;
 	readonly ranges: Int32Array;
+	/** Per value: how often code reads it, without the reads that guesses save. */
 	readonly weight: Float64Array;
 }
 
@@ -143,6 +144,8 @@ export function liveness(
 	if (blocks === 1) {
 		for (let value = 0; value < count; value++) {
 			rangeIndex[value] = used;
+			const guarded = guardedObject(ir, value);
+			if (guarded >= 0) weight[guarded]!--;
 			const first = userStart[value]!;
 			const last = userStart[value + 1]!;
 			if (first === last || !isLive(ir.op[value]!)) continue;
@@ -169,6 +172,9 @@ export function liveness(
 	const stack = alloc.int32(blocks);
 	for (let value = 0; value < count; value++) {
 		rangeIndex[value] = used;
+		// What an operation reads comes before it, so the weight of that is complete.
+		const guarded = guardedObject(ir, value);
+		if (guarded >= 0) weight[guarded]! -= blockWeight?.[blockOf[value]!] ?? 1;
 		const firstUse = userStart[value]!;
 		const lastUse = userStart[value + 1]!;
 		if (firstUse === lastUse || !isLive(ir.op[value]!)) continue;

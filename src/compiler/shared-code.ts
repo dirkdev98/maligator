@@ -123,8 +123,7 @@ export function emitDispatch(
 	const other = asm.label();
 	const exotic = bound ? asm.label() : other;
 	const miss = asm.near(other);
-	asm.constant64(TAG, Value.heapLow);
-	asm.branch64("lo", CALLEE, TAG, miss);
+	asm.branch64Constant("lo", CALLEE, Value.heapLow, TAG, miss);
 	asm.payload(cell, CALLEE);
 	asm.load8(TAG, cell, HEAP_TYPE_OFFSET);
 	asm.branch32Immediate("ne", TAG, heapType.function, asm.near(builtin));
@@ -522,8 +521,13 @@ function siteField(asm: Machine, target: SharedCodeTarget): void {
 	// The mode of a row of own fields is zero. Most sites that ask have another, so it's first.
 	asm.load8(ROW, site, SITE_CACHE_OFFSET + CACHE_MODE_OFFSET);
 	asm.branchZero32(ROW, false, asm.near(notOwn));
-	asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
-	asm.branch64("lo", RET, TAG, asm.near(missed));
+	asm.branch64Constant(
+		"lo",
+		RET,
+		BigInt(Value.objectClass) << 48n,
+		TAG,
+		asm.near(missed),
+	);
 	asm.payload(CELL, RET);
 	asm.load64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
 	const operands = { shape: LOADED, site, slot: ROW, temp: CELL };
@@ -562,8 +566,7 @@ function siteRow(asm: Machine, target: SharedCodeTarget, miss: Label): void {
 	const chain = asm.label();
 	const watched = asm.label();
 	const openObject = () => {
-		asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
-		asm.branch64("lo", RET, TAG, miss);
+		asm.branch64Constant("lo", RET, BigInt(Value.objectClass) << 48n, TAG, miss);
 		asm.payload(CELL, RET);
 	};
 	asm.branch32Immediate("eq", ROW, CACHE_MODE_INHERITED_VALUE, asm.near(chain));

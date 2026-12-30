@@ -1,4 +1,5 @@
 import {
+	flagsInHeader,
 	CACHE_VALUE_OFFSET,
 	CACHE_OBJECT_OFFSET,
 	CACHE_PROTO_OFFSET,
@@ -2832,8 +2833,7 @@ function encode<Relocation>(
 		asm.branchTest32(TAG, HEAP_OLD, false, store);
 		asm.load8(TAG, owner, HEAP_DIRTY_OFFSET);
 		asm.branch32Immediate("eq", TAG, HEAP_REMEMBERED, store);
-		asm.constant64(TAG, Value.heapLow);
-		asm.branch64("lo", value, TAG, store);
+		asm.branch64Constant("lo", value, Value.heapLow, TAG, store);
 		asm.payload(TAG, value);
 		asm.load8(TAG, TAG, HEAP_MARK_OFFSET);
 		asm.branchTest32(TAG, HEAP_OLD, false, slow);
@@ -2992,12 +2992,14 @@ function encode<Relocation>(
 		if ((types & Type.object) !== 0 && types !== Type.object) {
 			// Objects have the highest words, so one comparison settles what most tests see.
 			types &= ~Type.object;
-			asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
+			const least = BigInt(Value.objectClass) << 48n;
 			if ((types & ~NULLISH) === 0) {
-				decide(targets, (holds, to) => asm.branch64(holds ? "hs" : "lo", from, TAG, to));
+				decide(targets, (holds, to) =>
+					asm.branch64Constant(holds ? "hs" : "lo", from, least, TAG, to),
+				);
 				return;
 			}
-			asm.branch64("hs", from, TAG, truthy);
+			asm.branch64Constant("hs", from, least, TAG, truthy);
 		}
 		let left = types & ~(NULLISH | Type.boolean);
 		if (left === types) {
@@ -3033,10 +3035,7 @@ function encode<Relocation>(
 			asm.jump(truthy);
 			asm.bind(notInt32);
 			const heap = asm.label();
-			if (left !== 0) {
-				asm.constant64(TAG, Value.heapLow);
-				asm.branch64("hs", from, TAG, heap);
-			}
+			if (left !== 0) asm.branch64Constant("hs", from, Value.heapLow, TAG, heap);
 			asm.unbox(D0, from);
 			asm.branchDoubleFalsy(D0, falsy);
 			if (left === 0) {
@@ -3902,8 +3901,7 @@ function encode<Relocation>(
 					asm.bind(others);
 					const strings = asm.label();
 					if ((kinds & Type.object) !== 0) {
-						asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
-						asm.branch64("hs", left, TAG, no);
+						asm.branch64Constant("hs", left, BigInt(Value.objectClass) << 48n, TAG, no);
 					}
 					if (mayShare(Type.string)) asm.branchClass(left, STRING_CLASS, true, strings);
 					if (mayShare(Type.bigint)) asm.branchClass(left, BIGINT_CLASS, true, slow);
@@ -4598,6 +4596,10 @@ function encode<Relocation>(
 			current.rep[value] !== BOXED ||
 			(kindsHere(value) & Type.number) !== 0;
 		const rotation = body.rotations.get(index);
+		// The encoder knows less past a label, so one that nothing jumps to isn't bound.
+		const helps =
+			rotation === undefined &&
+			!int32OperandsInline(ir, index, kindsHere, current.integers);
 		if (rotation !== undefined)
 			asm.rotateRight32(dest, toInt32(rotation.value, T0, slow), rotation.by);
 		else if (inline(a) && (op === Op.BitNot || inline(b))) {
@@ -4616,7 +4618,7 @@ function encode<Relocation>(
 				);
 			}
 		} else asm.jump(slow);
-		asm.bind(back);
+		if (helps) asm.bind(back);
 		if (isWide(index)) asm.move32(dest, dest);
 		if (isKept) commitGeneral(index, dest);
 		else if (located && op === Op.ShiftRightUnsigned) {
@@ -4632,12 +4634,8 @@ function encode<Relocation>(
 			else asm.boxInt32(to, dest);
 			commitGeneral(index, to);
 		}
+		if (!helps) return;
 		asm.bind(done);
-		if (
-			rotation !== undefined ||
-			int32OperandsInline(ir, index, kindsHere, current.integers)
-		)
-			return;
 		later(() => {
 			asm.bind(slow);
 			readInto(ARG2, a);
@@ -6010,8 +6008,9 @@ function encode<Relocation>(
 		heapLow?: General,
 	) => {
 		if (value === undefined || !alreadyHeap(value)) {
-			if (heapLow === undefined) loadHeapLow();
-			asm.branch64("lo", word, heapLow ?? TAG, miss);
+			if (heapLow === undefined)
+				asm.branch64Constant("lo", word, Value.heapLow, TAG, miss);
+			else asm.branch64("lo", word, heapLow, miss);
 		}
 		asm.payload(cell, word);
 		asm.load8(TAG, cell, HEAP_TYPE_OFFSET);
@@ -6029,8 +6028,7 @@ function encode<Relocation>(
 	};
 	const requireObject = (object: General, miss: Label, value?: number) => {
 		if (value !== undefined && boxedKindsHere(value) === Type.object) return;
-		asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
-		asm.branch64("lo", object, TAG, miss);
+		asm.branch64Constant("lo", object, BigInt(Value.objectClass) << 48n, TAG, miss);
 	};
 	/**
 	 * CELL = the object in `object`, LOADED its first word, which ends in its flags, and
@@ -6140,9 +6138,6 @@ function encode<Relocation>(
 		asm.load8(TAG, CELL, TABLE_AS_MADE_OFFSET);
 		asm.branchZero32(TAG, true, miss);
 	};
-	/** Bits of `MalObject`'s flag halfword where `openObject` leaves them. */
-	const flagsInHeader = (flags: number) =>
-		BigInt(flags) << BigInt(8 * OBJECT_FLAGS_OFFSET);
 	/** Puts in ROW what `offset` into the state block counts from, and returns the rest of it. */
 	const siteBase = (offset: number, last: number) => {
 		if (offset + last <= target.reach.byte) {
@@ -6238,8 +6233,7 @@ function encode<Relocation>(
 	) => {
 		if (mayBeHeap(value)) {
 			asm.bind(old);
-			loadHeapLow();
-			asm.branch64("lo", from, TAG, done);
+			asm.branch64Constant("lo", from, Value.heapLow, TAG, done);
 			asm.payload(TAG, from);
 			asm.load8(TAG, TAG, HEAP_MARK_OFFSET);
 			asm.branchTest32(TAG, HEAP_OLD, true, done);
@@ -6486,8 +6480,7 @@ function encode<Relocation>(
 	const requireCarded = (value: General, at: General, miss: number) => {
 		const carded = asm.label();
 		const old = asm.label();
-		loadHeapLow();
-		asm.branch64("lo", value, TAG, carded);
+		asm.branch64Constant("lo", value, Value.heapLow, TAG, carded);
 		asm.load32(TAG, CELL, ARRAY_FLAGS_OFFSET);
 		asm.branchBit(TAG, ARRAY_POINTER_FREE_BIT, true, miss);
 		asm.load8(TAG, CELL, HEAP_MARK_OFFSET);
@@ -10590,7 +10583,7 @@ function encode<Relocation>(
 	savedDouble.forEach((reg, entry) =>
 		asm.storeFrameDouble(reg, saveBase + (savedGeneral.length + entry) * 8),
 	);
-	asm.move64(VM, ARG0);
+	asm.holdVm();
 	// A module body reads no arguments, unless top-level await makes it resumable.
 	if (ir.kind !== "module" || resumable) {
 		if (takesVector) {

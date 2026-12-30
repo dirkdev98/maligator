@@ -96,6 +96,18 @@ const PREFIX_SHIFT = 18;
 const REX_W = 1 << 20;
 const DIGIT_SHIFT = 21;
 const IMM_SHIFT = 25;
+const WRITES_SHIFT = 27;
+/** What an instruction changes that can hold the word of a frame slot: a general register or memory. */
+const Writes = {
+	nothing: 0,
+	/** The register in ModRM.reg, or the one of a `plusReg` opcode. */
+	reg: 1,
+	/** What ModRM.rm names: a register, or memory when it has a displacement. */
+	rm: 2,
+	/** A register that no operand names, or what the code it goes to changes. */
+	any: 3,
+} as const;
+type WritesKind = (typeof Writes)[keyof typeof Writes];
 const PREFIXES = [0, 0x66, 0xf2, 0xf3];
 const forms: Array<Form> = [];
 
@@ -106,6 +118,7 @@ function form(
 	digit = -1,
 	prefix = 0,
 	w = false,
+	writes: WritesKind = Writes.nothing,
 ): Form {
 	const immCode = imm <= 1 ? imm : imm === 4 ? 2 : 3;
 	const packed =
@@ -116,7 +129,7 @@ function form(
 		((digit + 1) << DIGIT_SHIFT) |
 		(immCode << IMM_SHIFT);
 	forms.push(packed);
-	return packed;
+	return packed | (writes << WRITES_SHIFT);
 }
 
 function wide(form: Form, width: Width): Form {
@@ -174,6 +187,12 @@ const modrm = (
 	prefix = 0,
 	w = false,
 ) => form(opcode, Shape.modrm, imm, digit, prefix, w);
+/** A `modrm` form that changes the register in ModRM.reg. */
+const intoReg = (...form: Parameters<typeof modrm>) =>
+	modrm(...form) | (Writes.reg << WRITES_SHIFT);
+/** A `modrm` form that changes the register or the memory in ModRM.rm. */
+const intoRm = (...form: Parameters<typeof modrm>) =>
+	modrm(...form) | (Writes.rm << WRITES_SHIFT);
 
 const JMP_SHORT = 0xeb;
 const JCC_SHORT = 0x70;
@@ -192,62 +211,75 @@ const ROOM_SIZE = 15;
 const FORMS = {
 	nop: form(0x90, Shape.none),
 	longNop: modrm(0x0f1f, 0, 0),
-	alu: digitForms(ALU, (digit) => modrm(8 * digit + 1)),
-	aluLoad: digitForms({ add: ALU.add, sub: ALU.sub, cmp: ALU.cmp }, (digit) =>
-		modrm(8 * digit + 3),
+	alu: digitForms(ALU, (digit) => (digit === ALU.cmp ? modrm : intoRm)(8 * digit + 1)),
+	aluLoad: digitForms(ALU, (digit) =>
+		(digit === ALU.cmp ? modrm : intoReg)(8 * digit + 3),
 	),
-	aluImm8Byte: digitForms(ALU, (digit) => modrm(0x80, 1, digit)),
-	aluImm32: digitForms(ALU, (digit) => modrm(0x81, 4, digit)),
-	aluImm8: digitForms(ALU, (digit) => modrm(0x83, 1, digit)),
+	aluImm8Byte: digitForms(ALU, (digit) =>
+		(digit === ALU.cmp ? modrm : intoRm)(0x80, 1, digit),
+	),
+	aluImm32: digitForms(ALU, (digit) =>
+		(digit === ALU.cmp ? modrm : intoRm)(0x81, 4, digit),
+	),
+	aluImm8: digitForms(ALU, (digit) =>
+		(digit === ALU.cmp ? modrm : intoRm)(0x83, 1, digit),
+	),
 	test8: modrm(0x84),
 	test: modrm(0x85),
-	movStore8: modrm(0x88),
-	movStore: modrm(0x89),
-	movStore16: modrm(0x89, 0, -1, 0x66),
-	movsxd: modrm(0x63, 0, -1, 0, true),
-	movLoad: modrm(0x8b),
-	lea: modrm(0x8d),
-	movImm32: modrm(0xc7, 4, 0),
+	movStore8: intoRm(0x88),
+	movStore: intoRm(0x89),
+	movStore16: intoRm(0x89, 0, -1, 0x66),
+	movsxd: intoReg(0x63, 0, -1, 0, true),
+	movLoad: intoReg(0x8b),
+	lea: intoReg(0x8d),
+	movImm32: intoRm(0xc7, 4, 0),
 	testImm32: modrm(0xf7, 4, 0),
-	unary: digitForms(UNARY, (digit) => modrm(0xf7, 0, digit)),
-	shift: digitForms(SHIFT, (digit) => modrm(0xc1, 1, digit)),
-	shiftCl: digitForms(SHIFT, (digit) => modrm(0xd3, 0, digit)),
+	unary: digitForms(
+		UNARY,
+		(digit) =>
+			modrm(0xf7, 0, digit) |
+			// The multiplications and divisions change RAX and RDX.
+			((digit === UNARY.not || digit === UNARY.neg ? Writes.rm : Writes.any) <<
+				WRITES_SHIFT),
+	),
+	shift: digitForms(SHIFT, (digit) => intoRm(0xc1, 1, digit)),
+	shiftCl: digitForms(SHIFT, (digit) => intoRm(0xd3, 0, digit)),
 	bt: modrm(0x0fba, 1, 4, 0, true),
-	imul: modrm(0x0faf),
-	bsf: modrm(0x0fbc),
-	bsr: modrm(0x0fbd),
-	imulImm32: modrm(0x69, 4),
-	imulImm8: modrm(0x6b, 1),
-	movzx8: modrm(0x0fb6),
-	movzx16: modrm(0x0fb7),
-	movsx8: modrm(0x0fbe),
-	movsx16: modrm(0x0fbf),
-	setcc: Object.values(Cc).map((cc) => modrm(0x0f90 + cc, 0, 0)),
-	cmov: Object.values(Cc).map((cc) => modrm(0x0f40 + cc)),
+	imul: intoReg(0x0faf),
+	bsf: intoReg(0x0fbc),
+	bsr: intoReg(0x0fbd),
+	imulImm32: intoReg(0x69, 4),
+	imulImm8: intoReg(0x6b, 1),
+	movzx8: intoReg(0x0fb6),
+	movzx16: intoReg(0x0fb7),
+	movsx8: intoReg(0x0fbe),
+	movsx16: intoReg(0x0fbf),
+	setcc: Object.values(Cc).map((cc) => intoRm(0x0f90 + cc, 0, 0)),
+	cmov: Object.values(Cc).map((cc) => intoReg(0x0f40 + cc)),
 	sse: Object.fromEntries<Form>(
 		Object.entries(SSE).map(([op, { prefix, opcode }]) => [
 			op,
 			modrm(0x0f00 | opcode[1], 0, -1, prefix),
 		]),
 	),
-	movsdStore: modrm(0x0f11, 0, -1, 0xf2),
-	movssStore: modrm(0x0f11, 0, -1, 0xf3),
+	movsdStore: intoRm(0x0f11, 0, -1, 0xf2),
+	movssStore: intoRm(0x0f11, 0, -1, 0xf3),
 	psrlq: modrm(0x0f73, 1, 2, 0x66),
 	psllq: modrm(0x0f73, 1, 6, 0x66),
 	movqToXmm: modrm(0x0f6e, 0, -1, 0x66, true),
-	movqFromXmm: modrm(0x0f7e, 0, -1, 0x66, true),
+	movqFromXmm: intoRm(0x0f7e, 0, -1, 0x66, true),
 	cvtsi2sd: modrm(0x0f2a, 0, -1, 0xf2),
-	cvttsd2si: modrm(0x0f2c, 0, -1, 0xf2),
-	movRegImm32: form(0xb8, Shape.plusReg, 4),
-	movRegImm64: form(0xb8, Shape.plusReg, 8, -1, 0, true),
-	push: form(0x50, Shape.plusReg),
-	bswap: form(0x0fc8, Shape.plusReg),
-	cdq: form(0x99, Shape.none),
-	cqo: form(0x99, Shape.none, 0, -1, 0, true),
-	ret: form(0xc3, Shape.none),
-	leave: form(0xc9, Shape.none),
-	call: form(0xe8, Shape.relative, 4),
-	callRegister: modrm(0xff, 0, 2),
+	cvttsd2si: intoReg(0x0f2c, 0, -1, 0xf2),
+	movRegImm32: form(0xb8, Shape.plusReg, 4, -1, 0, false, Writes.reg),
+	movRegImm64: form(0xb8, Shape.plusReg, 8, -1, 0, true, Writes.reg),
+	push: form(0x50, Shape.plusReg, 0, -1, 0, false, Writes.any),
+	bswap: form(0x0fc8, Shape.plusReg, 0, -1, 0, false, Writes.reg),
+	cdq: form(0x99, Shape.none, 0, -1, 0, false, Writes.any),
+	cqo: form(0x99, Shape.none, 0, -1, 0, true, Writes.any),
+	ret: form(0xc3, Shape.none, 0, -1, 0, false, Writes.any),
+	leave: form(0xc9, Shape.none, 0, -1, 0, false, Writes.any),
+	call: form(0xe8, Shape.relative, 4, -1, 0, false, Writes.any),
+	callRegister: modrm(0xff, 0, 2) | (Writes.any << WRITES_SHIFT),
 	jmp: form(0xe9, Shape.relative, 4),
 	jcc: Object.values(Cc).map((cc) => form(0x0f80 + cc, Shape.relative, 4)),
 	jmpShort: form(JMP_SHORT, Shape.relative, 1),
@@ -301,6 +333,10 @@ class Bytes {
 	bytes = new Uint8Array(1024);
 	view = new DataView(this.bytes.buffer);
 	size = 0;
+	/** Per general register: the displacement of a frame slot whose word it holds, or -1. */
+	readonly slotIn = new Int32Array(16).fill(-1);
+	/** Whether any register may hold one. */
+	holdsSlots = false;
 
 	grow(): void {
 		const grown = new Uint8Array(2 * this.bytes.length);
@@ -313,6 +349,38 @@ class Bytes {
 /** Which register operands of a form are byte registers. */
 const ByteRegs = { none: 0, rm: 1, both: 2 } as const;
 type ByteRegsKind = (typeof ByteRegs)[keyof typeof ByteRegs];
+
+function forgetSlots(out: Bytes): void {
+	out.slotIn.fill(-1);
+	out.holdsSlots = false;
+}
+
+/** Ends what registers hold of the frame where the instruction changes one of the two. */
+function forget(
+	out: Bytes,
+	form: Form,
+	reg: number,
+	rm: number | undefined,
+	disp: number | undefined,
+	index: number | undefined,
+): void {
+	const writes = form >>> WRITES_SHIFT;
+	if (writes === Writes.nothing) return;
+	const { slotIn } = out;
+	if (writes === Writes.reg) {
+		slotIn[reg] = -1;
+		if (reg === RSP) forgetSlots(out);
+	} else if (writes === Writes.any || rm === undefined) forgetSlots(out);
+	else if (disp === undefined) {
+		slotIn[rm] = -1;
+		if (rm === RSP) forgetSlots(out);
+	} else if (rm === RSP && index === undefined) {
+		for (let register = 0; register < 16; register++)
+			if (Math.abs(slotIn[register]! - disp) < 8) slotIn[register] = -1;
+	}
+	// The record of the frame lies past its slots. Any other address can be one of a slot.
+	else if (rm !== RBP || index !== undefined) forgetSlots(out);
+}
 
 /**
  * With a displacement, `rm` names a memory base. Otherwise it is a register.
@@ -340,6 +408,7 @@ function encode(
 		if (rm === WORD_SCRATCH) rm = RDI;
 		if (index === WORD_SCRATCH) index = RDI;
 	}
+	if (out.holdsSlots) forget(out, form, reg, rm, disp, index);
 	const shape = (form >>> SHAPE_SHIFT) & 3;
 	const digit = ((form >>> DIGIT_SHIFT) & 15) - 1;
 	let rex = (form & REX_W) >>> 17;
@@ -404,7 +473,7 @@ function encode(
 			}
 		}
 	}
-	switch (form >>> IMM_SHIFT) {
+	switch ((form >>> IMM_SHIFT) & 3) {
 		case 1:
 			if (typeof immediate !== "number" || !(immediate >= -128 && immediate <= 0xff))
 				fail(`imm8 ${immediate}`);
@@ -483,6 +552,7 @@ export class Assembler {
 		this.#labels[label] = this.#out.size;
 		this.#labelFixups[label] = this.#fixups.length / 2;
 		this.#out.lastAt = -1;
+		if (this.#out.holdsSlots) forgetSlots(this.#out);
 	}
 
 	/**
@@ -569,15 +639,18 @@ export class Assembler {
 		encode(this.#out, wide(FORMS.alu[ALU[op]]!, width), src, dst);
 	}
 
-	aluLoadAt(
-		op: "add" | "sub" | "cmp",
-		width: 32 | 64,
-		left: Gpr,
-		base: Gpr,
-		disp: number,
-	): void {
+	aluLoadAt(op: AluOp, width: 32 | 64, left: Gpr, base: Gpr, disp: number): void {
+		const held = base === RSP ? this.#registerOf(disp) : -1;
+		if (held >= 0) {
+			this.alu(op, width, left, held);
+			return;
+		}
 		const form = wide(FORMS.aluLoad[ALU[op]]!, width);
 		encode(this.#out, form, left, base, 0, ByteRegs.none, disp);
+	}
+
+	testLoadAt(left: Gpr, base: Gpr, disp: number): void {
+		encode(this.#out, wide(FORMS.test, 64), left, base, 0, ByteRegs.none, disp);
 	}
 
 	cmpLoadAt(width: 32 | 64, left: Gpr, base: Gpr, disp: number): void {
@@ -606,6 +679,14 @@ export class Assembler {
 		index?: Gpr,
 		scale?: Scale,
 	): void {
+		const isSlot = base === RSP && index === undefined;
+		const held = isSlot ? this.#registerOf(disp) : -1;
+		const to = dst === WORD_SCRATCH ? RDI : dst;
+		if (held >= 0) {
+			if (held !== to || width === 32) this.mov(width, dst, held);
+			if (width === 64) this.#holds(to, disp);
+			return;
+		}
 		encode(
 			this.#out,
 			wide(FORMS.movLoad, width),
@@ -617,6 +698,17 @@ export class Assembler {
 			index,
 			scale,
 		);
+		if (isSlot && width === 64) this.#holds(to, disp);
+	}
+
+	/** A register with the word of the frame slot at `disp`, or -1. */
+	#registerOf(disp: number): number {
+		return this.#out.holdsSlots ? this.#out.slotIn.indexOf(disp) : -1;
+	}
+
+	#holds(register: Gpr, disp: number): void {
+		this.#out.slotIn[register] = disp;
+		this.#out.holdsSlots = true;
 	}
 
 	storeAt(
@@ -638,6 +730,8 @@ export class Assembler {
 			index,
 			scale,
 		);
+		if (width === 64 && base === RSP && index === undefined)
+			this.#holds(src === WORD_SCRATCH ? RDI : src, disp);
 	}
 
 	movImm32(dst: Gpr, value: number): void {

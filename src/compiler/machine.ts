@@ -138,7 +138,7 @@ export interface Machine<Relocation = unknown> {
 	branch64Immediate(relation: Relation, a: General, imm: number, to: Label): void;
 	/** Clobbers `temp` and TAG, which may be `temp`. */
 	branch64Constant(
-		relation: "eq" | "ne",
+		relation: Relation,
 		a: General,
 		value: bigint,
 		temp: General,
@@ -519,6 +519,8 @@ export interface Machine<Relocation = unknown> {
 	allocateFrame(size: number): void;
 	/** Undoes both and returns to the caller. */
 	leaveFrame(): void;
+	/** Moves the VM from ARG0 to its own register, where it stays until `restoreRegisters`. */
+	holdVm(): void;
 	/** To `below` when the stack pointer is below the limit in the VM. Clobbers TAG. */
 	branchStackBelow(limitOffset: number, below: Label): void;
 
