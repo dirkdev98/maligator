@@ -415,9 +415,7 @@
 				vertical-align: 0.12rem;
 				background: var(--legend-color, var(--cyan));
 			}
-			.legend .node::before {
-				--legend-color: var(--tan);
-			}
+
 			.legend .closed {
 				--legend-color: var(--cyan);
 			}
@@ -885,50 +883,6 @@
 											</tr>
 										</thead>
 										<tbody id="javascript-table"></tbody>
-									</table>
-								</div>
-							</details>
-						</article>
-
-						<article class="chart-shell">
-							<div class="chart-heading">
-								<div>
-									<h3>Compiling the compiler</h3>
-									<p>
-										Fresh-process median through C emission, for versions that compiled to
-										C. Node.js runs the same prepared source as a reference. Each day
-										shows the record with the lowest Maligator median.
-									</p>
-								</div>
-								<div class="stat">
-									<strong id="self-latest">Starting now</strong
-									><span>lower is better</span>
-								</div>
-							</div>
-							<div
-								class="chart"
-								id="self-chart"
-								aria-label="Self-compile wall time for Maligator and Node.js"
-							></div>
-							<div class="tooltip" id="self-tooltip" role="status" hidden></div>
-							<div class="legend">
-								<span>Maligator native</span><span class="node">Node.js reference</span>
-							</div>
-							<details>
-								<summary>Exact self-compile results and environment</summary>
-								<div class="table-wrap">
-									<table>
-										<thead>
-											<tr>
-												<th>Record date</th>
-												<th>Maligator</th>
-												<th>Node.js</th>
-												<th>Runs</th>
-												<th>Environment</th>
-												<th>Source / record</th>
-											</tr>
-										</thead>
-										<tbody id="self-table"></tbody>
 									</table>
 								</div>
 							</details>
@@ -1513,35 +1467,6 @@ serve({
 					.map(
 						(point) =>
 							`<tr><td>${html(shortDate(point.date))}</td><td>${duration(point.closedCompiledMs)}</td><td>${duration(point.openCompiledMs)}</td><td>${duration(point.closedInterpretedMs)}</td><td>${duration(point.openInterpretedMs)}</td><td>${point.runs}</td><td>${html(point.nativeBuild.target)}</td><td>${benchmarkIdentity(point)}</td></tr>`,
-					)
-					.join("");
-
-				const self = fastestPerDay(data.selfCompile, "maligatorMs");
-				if (self.length > 0)
-					document.getElementById("self-latest").textContent = duration(
-						self.at(-1).maligatorMs,
-					);
-				const selfMax = niceMax(
-					Math.max(0, ...self.flatMap((point) => [point.maligatorMs, point.nodeMs])),
-				);
-				renderChart({
-					containerId: "self-chart",
-					tooltipId: "self-tooltip",
-					points: self,
-					yMin: 0,
-					yMax: selfMax,
-					ticks: Array.from({ length: 5 }, (_, index) =>
-						Math.round((selfMax / 4) * index),
-					),
-					series: [{ key: "maligatorMs" }, { key: "nodeMs" }],
-					tickFormat: duration,
-					tooltip: (point) =>
-						`<strong>Recorded ${html(shortDate(point.date))}</strong><br>Maligator ${duration(point.maligatorMs)}<br>Node.js ${duration(point.nodeMs)}<br>median of ${point.runs} · ${html(point.platform)}-${html(point.arch)} · ${html(point.nodeVersion)}<br>${point.units} C units · ${fmt.format(point.maligatorCodeUnits)} / ${fmt.format(point.nodeCodeUnits)} C bytes<br>${benchmarkIdentity(point)}`,
-				});
-				document.getElementById("self-table").innerHTML = data.selfCompile
-					.map(
-						(point) =>
-							`<tr><td>${html(shortDate(point.date))}</td><td>${duration(point.maligatorMs)}</td><td>${duration(point.nodeMs)}</td><td>${point.runs}</td><td>${html(`${point.platform}-${point.arch} / ${point.nodeVersion}`)}</td><td>${benchmarkIdentity(point)}</td></tr>`,
 					)
 					.join("");
 			})();

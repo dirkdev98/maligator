@@ -77,67 +77,6 @@ interface BenchmarkSource {
 	dirty?: boolean;
 }
 
-export interface SelfCompileMetrics {
-	world: "closed";
-	maligatorMs: number;
-	nodeMs: number;
-	maligatorPhases: SelfCompilePhases;
-	nodePhases: SelfCompilePhases;
-	runs: number;
-	units: number;
-	maligatorCodeUnits: number;
-	nodeCodeUnits: number;
-	platform: string;
-	arch: string;
-	nodeVersion: string;
-}
-
-interface SelfCompilePhases {
-	graphMs: number;
-	semanticMs: number;
-	constructCoreMs?: number;
-	optimizeCoreMs?: number;
-	coreToExecutionMs?: number;
-	executionToImageMs?: number;
-	/** Historical schema retained only for the committed pre-replacement sample. */
-	lowerSemanticMs?: number;
-	optimizeMs?: number;
-	regallocMs?: number;
-	lowerMs?: number;
-	emitMs: number;
-	writeMs: number;
-}
-
-export interface SelfCompilePoint extends DatedPoint, SelfCompileMetrics {
-	commit: string;
-	source?: BenchmarkSource;
-	preview?: boolean;
-}
-
-function selfCompileMetrics(point: SelfCompileMetrics): SelfCompileMetrics {
-	return {
-		world: point.world,
-		maligatorMs: point.maligatorMs,
-		nodeMs: point.nodeMs,
-		maligatorPhases: point.maligatorPhases,
-		nodePhases: point.nodePhases,
-		runs: point.runs,
-		units: point.units,
-		maligatorCodeUnits: point.maligatorCodeUnits,
-		nodeCodeUnits: point.nodeCodeUnits,
-		platform: point.platform,
-		arch: point.arch,
-		nodeVersion: point.nodeVersion,
-	};
-}
-
-interface BenchmarkFile {
-	schema?: number;
-	source?: unknown;
-	javascript?: unknown;
-	selfCompile?: object;
-}
-
 /** What the pages say about the native server that serves them. */
 export interface SiteMeta {
 	/** Its size without the files it embeds. */
@@ -413,66 +352,6 @@ export function javascriptHistory(
 	);
 }
 
-/** The charted records time the emission of C sources; a record without them is of another workload. */
-function emitsC(
-	value: BenchmarkFile,
-): value is BenchmarkFile & { selfCompile: SelfCompileMetrics } {
-	return value.selfCompile !== undefined && "units" in value.selfCompile;
-}
-
-export function collectSelfCompileHistory(
-	revisions: ReadonlyArray<GitRevision<BenchmarkFile>>,
-	current: BenchmarkFile,
-	previewCommit: string,
-	previewDate: Date,
-): Array<SelfCompilePoint> {
-	const committed: Array<SelfCompilePoint> = changesOnly(
-		revisions
-			.filter(
-				(
-					revision,
-				): revision is GitRevision<BenchmarkFile & { selfCompile: SelfCompileMetrics }> =>
-					emitsC(revision.value) && !recordedOnCi(revision.value),
-			)
-			.map(({ commit, date, value }) => ({
-				commit: commit.slice(0, 8),
-				date,
-				source: benchmarkSource(value),
-				...value.selfCompile,
-			})),
-		selfCompileMetrics,
-	);
-	const currentMetrics =
-		emitsC(current) && !recordedOnCi(current) ? current.selfCompile : undefined;
-	if (currentMetrics !== undefined) {
-		const latest = committed.at(-1);
-		const comparable = latest === undefined ? undefined : selfCompileMetrics(latest);
-		if (
-			JSON.stringify(comparable) !== JSON.stringify(selfCompileMetrics(currentMetrics))
-		) {
-			committed.push({
-				commit: previewCommit,
-				date: previewDate.toISOString(),
-				preview: true,
-				source: benchmarkSource(current),
-				...currentMetrics,
-			});
-		}
-	}
-	return committed;
-}
-
-export function selfCompileHistory(
-	previewDate = statSync(BENCH_FILE).mtime,
-): Array<SelfCompilePoint> {
-	return collectSelfCompileHistory(
-		history<BenchmarkFile>(BENCH_FILE),
-		JSON.parse(readFileSync(BENCH_FILE, "utf8")) as BenchmarkFile,
-		currentCommit(),
-		previewDate,
-	);
-}
-
 function replaceRegion(
 	source: string,
 	name: string,
@@ -696,12 +575,10 @@ export function updateSite(): void {
 	const meta = JSON.parse(readFileSync(SITE_META_FILE, "utf8")) as SiteMeta;
 	const test262 = test262History();
 	const javascript = javascriptHistory();
-	const selfCompile = selfCompileHistory();
 	const data = {
 		version: packageJson.version,
 		test262,
 		javascript,
-		selfCompile,
 		binary: meta,
 	};
 	let html = renderSiteTemplate(

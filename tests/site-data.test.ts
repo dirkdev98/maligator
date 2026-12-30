@@ -18,7 +18,6 @@ import { nodeSurfaceNativeFiles } from "../scripts/node-surface-native.ts";
 import { nodeSurfaceSourceFiles } from "../scripts/node-surface-source.ts";
 import {
 	collectJavascriptHistory,
-	collectSelfCompileHistory,
 	changesOnly,
 	isoWeekKey,
 	javascriptMetricsForSite,
@@ -27,7 +26,6 @@ import {
 	since,
 	summarizeTest262,
 } from "../scripts/site-data.ts";
-import type { SelfCompileMetrics } from "../scripts/site-data.ts";
 
 test("the node surface merge preserves its output when the probe omits a module", () => {
 	const root = mkdtempSync(path.join(tmpdir(), "mal-node-surface-"));
@@ -283,74 +281,6 @@ test("benchmark history does not infer measured source or clean state from incom
 	}
 });
 
-test("self-compile history carries measured source only on its unchanged metric identity", () => {
-	const metrics: SelfCompileMetrics = {
-		world: "closed",
-		maligatorMs: 1_000,
-		nodeMs: 800,
-		maligatorPhases: { graphMs: 10, semanticMs: 20, emitMs: 30, writeMs: 40 },
-		nodePhases: { graphMs: 5, semanticMs: 10, emitMs: 15, writeMs: 20 },
-		runs: 5,
-		units: 3,
-		maligatorCodeUnits: 100,
-		nodeCodeUnits: 100,
-		platform: "darwin",
-		arch: "arm64",
-		nodeVersion: "v26.10.0",
-	};
-	const source = { commit: "1".repeat(40), dirty: false };
-	const measured = { selfCompile: { ...metrics, maligatorMs: 900 }, source };
-	const revisions = [
-		{
-			commit: "aaaaaaaa1111",
-			date: "2026-08-25T10:00:00Z",
-			value: { selfCompile: metrics },
-		},
-		{
-			commit: "bbbbbbbb2222",
-			date: "2026-08-26T10:00:00Z",
-			value: { selfCompile: metrics, source },
-		},
-		{ commit: "cccccccc3333", date: "2026-08-27T10:00:00Z", value: measured },
-	];
-	const points = collectSelfCompileHistory(
-		revisions,
-		{ ...measured, source: { commit: "2".repeat(40), dirty: true } },
-		"dddddddd",
-		new Date("2026-08-28T10:00:00Z"),
-	);
-	expect(
-		points.map(({ commit, date, source, preview }) => ({
-			commit,
-			date,
-			source,
-			preview,
-		})),
-	).toEqual([
-		{
-			commit: "aaaaaaaa",
-			date: "2026-08-25T10:00:00Z",
-			source: undefined,
-			preview: undefined,
-		},
-		{ commit: "cccccccc", date: "2026-08-27T10:00:00Z", source, preview: undefined },
-	]);
-	expect(
-		collectSelfCompileHistory(
-			revisions,
-			{ selfCompile: { ...metrics, maligatorMs: 850 }, source },
-			"dddddddd",
-			new Date("2026-08-28T10:00:00Z"),
-		).at(-1),
-	).toMatchObject({
-		commit: "dddddddd",
-		date: "2026-08-28T10:00:00.000Z",
-		preview: true,
-		source,
-		maligatorMs: 850,
-	});
-});
-
 test("benchmark history leaves out baselines measured on CI runners", () => {
 	const workstation = { commit: "1".repeat(40), dirty: false };
 	const runner = { ...workstation, recorder: "github-actions" };
@@ -387,34 +317,6 @@ test("benchmark history leaves out baselines measured on CI runners", () => {
 		["aaaaaaaa", 1_300],
 		["cccccccc", 1_100],
 	]);
-	const selfCompile: SelfCompileMetrics = {
-		world: "closed",
-		maligatorMs: 1_000,
-		nodeMs: 800,
-		maligatorPhases: { graphMs: 10, semanticMs: 20, emitMs: 30, writeMs: 40 },
-		nodePhases: { graphMs: 5, semanticMs: 10, emitMs: 15, writeMs: 20 },
-		runs: 5,
-		units: 3,
-		maligatorCodeUnits: 100,
-		nodeCodeUnits: 100,
-		platform: "linux",
-		arch: "x64",
-		nodeVersion: "v26.12.0",
-	};
-	expect(
-		collectSelfCompileHistory(
-			[
-				{
-					commit: "eeeeeeee4444",
-					date: "2026-08-29T10:00:00Z",
-					value: { selfCompile, source: runner },
-				},
-			],
-			{ selfCompile, source: runner },
-			"ffffffff",
-			new Date("2026-08-30T10:00:00Z"),
-		),
-	).toEqual([]);
 });
 
 test("Test262 site summary keeps skips separate and folds all failure modes", () => {
