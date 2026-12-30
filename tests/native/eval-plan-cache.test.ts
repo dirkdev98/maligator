@@ -211,10 +211,10 @@ await once(worker, "exit");
 console.log((0, eval)("6 * 7"));
 `;
 
-/** Compiles for seconds a source whose plan fits the cache. */
+/** Compiles a source whose plan fits the cache for much longer than its parent waits. */
 const TERMINATED_WORKER = `import { parentPort } from "node:worker_threads";
 (0, eval)("1 + 1");
-const sums = Array.from({ length: 10_000 }, (_, i) => "sum += " + i + ";");
+const sums = Array.from({ length: 40_000 }, (_, i) => "sum += " + i + ";");
 const text = ["let sum = 0;", ...sums, "sum"].join("\\n");
 parentPort.postMessage("compiling");
 parentPort.postMessage((0, eval)(text));
