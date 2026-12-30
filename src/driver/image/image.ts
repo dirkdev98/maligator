@@ -379,7 +379,15 @@ function parseFamily(bytes: Uint8Array, symbol: string): FamilyObject {
 				others[0]?.address === DefinitionField.numbers
 					? others.shift()!.symbol
 					: undefined;
-			rows = { copied: others.map((relocation) => relocation.symbol!), numbers };
+			const iteratorNext =
+				others[0]?.address === DefinitionField.iteratorNext
+					? others.shift()!.symbol
+					: undefined;
+			rows = {
+				copied: others.map((relocation) => relocation.symbol!),
+				numbers,
+				iteratorNext,
+			};
 			if (
 				placed.length === 0 ||
 				rowPointers(content.length, symbol, rows).some(
@@ -1572,6 +1580,7 @@ class PatchPlan {
 			decline(`${symbol} changed the size of its definition row`);
 		if (
 			previous.rows.numbers !== next.rows.numbers ||
+			previous.rows.iteratorNext !== next.rows.iteratorNext ||
 			previous.rows.copied.length !== next.rows.copied.length ||
 			previous.rows.copied.some((from, index) => from !== next.rows.copied[index])
 		)

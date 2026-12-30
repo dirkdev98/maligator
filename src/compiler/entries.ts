@@ -53,6 +53,8 @@ export interface PrivateEntry {
 	readonly signature?: Signature;
 	/** A builtin that the function is passed to calls it with Numbers. */
 	readonly callback?: true;
+	/** An iterator consumer can use this entry after resolving the actual next method. */
+	readonly iteratorNext?: true;
 }
 
 /**
@@ -148,6 +150,7 @@ export class EntryContradiction extends Error {
 
 interface EntryCandidate {
 	readonly name: string;
+	readonly kind?: "module" | "function" | "closure";
 	readonly operations: number;
 	readonly calls?: FamilyCalls;
 }
@@ -169,10 +172,33 @@ export function privateEntries(
 	const shapes = recordEntries(families, limits);
 	const passed = passedNumbers(families, shapes);
 	const numbers = numericEntries(families, shapes, passed, calleeOf, limits);
-	const entries = families.flatMap(({ name, calls }): Array<PrivateEntry> => {
+	const entries = families.flatMap(({ name, calls, kind }): Array<PrivateEntry> => {
 		const { fields, takes, whole, iterated } = shapes.get(name) ?? WHOLE;
 		const numeric = numbers.get(name);
-		if (fields.length === 0 && takes.length === 0 && numeric === undefined) return [];
+		if (fields.length === 0 && takes.length === 0 && numeric === undefined) {
+			const { result } = calls ?? {};
+			const record = result?.record;
+			const own = result?.fields;
+			if (
+				kind === undefined ||
+				kind === "module" ||
+				record === undefined ||
+				record.bytes > limits.record * MEAN_BYTES ||
+				result?.calls !== undefined ||
+				own === undefined ||
+				!Object.hasOwn(own, "done") ||
+				!Object.hasOwn(own, "value")
+			)
+				return [];
+			return [
+				{
+					family: name,
+					fields: ["done", "value"],
+					kinds: [own.done!, own.value!],
+					iteratorNext: true,
+				},
+			];
+		}
 		if (fields.length === 0 && takes.length === 0)
 			return [{ family: name, fields, ...numeric }];
 		const taken = passed.get(name);

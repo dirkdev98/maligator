@@ -724,7 +724,7 @@ static const char *read_definition(Family *family, const uint8_t *bytes, uint32_
             (row->worker_alias_bytes > 0 || (row->flags & MAL_POC_DEFINITION_POOL_ENTRY))) ||
         (uint64_t) row->positions != row_size ||
         row_size > row_bytes ||
-        row->entry != nullptr || row->numbers != nullptr ||
+        row->entry != nullptr || row->numbers != nullptr || row->iterator_next != nullptr ||
         row->function != 0 || row->site_count != 0 || row->key_count != 0 ||
         row->parameter_count != (int32_t) parameters || row->line < 1 || row->column < 0)
         return "a definition row is malformed";

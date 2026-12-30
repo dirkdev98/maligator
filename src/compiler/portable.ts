@@ -74,7 +74,7 @@ import { frameInputRoots, liveRootCandidates, exactRootCandidates } from "./root
  * families around it. `reported` is the function a private entry's frames name, and
  * empty for every other family, whose frames name itself. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 105;
+export const PORTABLE_IMAGE_VERSION = 106;
 
 const IMAGE_MAGIC = "MALIMAGE";
 

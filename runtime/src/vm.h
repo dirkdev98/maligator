@@ -204,8 +204,11 @@ typedef struct MalFunction {
      * worthwhile.
      */
     MalCompiledFunction compiled;
-    /** Its entry for Numbers, or null. */
-    MalNumbersFunction numbers;
+    /** One alternate entry may use a private result convention. */
+    union {
+        MalNumbersFunction numbers;
+        MalCompiledFunction iterator_next;
+    };
     union {
         const u16 *native_positions;
         struct {
@@ -236,6 +239,7 @@ typedef struct MalFunction {
     bool strict : 1;
     /** Whether `first_position` stands for a table of `position_count` entries. */
     bool consecutive_positions : 1;
+    bool has_iterator_next : 1;
     /**
      * Sloppy code whose entry binds `this` itself. Its row says `strict`, so calls
      * pass the receiver through and stay direct.

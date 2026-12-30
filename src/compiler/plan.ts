@@ -101,6 +101,8 @@ export interface FamilyPlan {
 	readonly callees: ReadonlyArray<string>;
 	/** The symbol of its entry that a builtin calls with Numbers. */
 	readonly numbers?: string | undefined;
+	/** The symbol of its entry that gives an iterator consumer the done and value fields. */
+	readonly iteratorNext?: string | undefined;
 	/** In a private entry: the `Type` bits its callers count on, per result it gives. */
 	readonly returns?: ReadonlyArray<number>;
 	/** What the positions of its operations name, those of copied bodies included. */
@@ -387,12 +389,22 @@ function planPreparedFamily(
 		FamilyAnalysis.verify(ir);
 		lap("verify");
 	}
+	if (
+		entry?.iteratorNext &&
+		(ir.signature !== undefined ||
+			ir.op.subarray(0, ir.length).some((op, at) => op === Op.Return && ir.c[at] !== 1))
+	)
+		throw new EntryContradiction(
+			symbol,
+			`${ir.name}: iterator next does not return two boxed results`,
+		);
 	return {
 		ir,
 		symbol,
 		reported: familySymbol(id, role, entry?.family ?? name),
 		callees: ir.callees.map(symbolOf),
 		numbers: inputs.numbers,
+		iteratorNext: inputs.iteratorNext,
 		...(entry === undefined ? {} : { returns: resultsOf(entry) }),
 		positions: withCopiedPositions(shownNames(source.positions, source.body, ir), copied),
 		sourceOffset: (position) => sourcePosition(position, copied, source.positions),

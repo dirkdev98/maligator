@@ -1700,6 +1700,8 @@ export interface FamilyInputs {
 	readonly targets?: ReadonlyArray<ResolvedCall>;
 	/** The symbol of its entry that a builtin calls with Numbers, which its row names. */
 	readonly numbers?: string;
+	/** The symbol of its entry that an iterator step calls for `done` and `value`, which its row names. */
+	readonly iteratorNext?: string;
 	/** The `TypedArrayKind` its module expects in places it takes elements from, by `placeOf`. */
 	readonly views?: ReadonlyArray<readonly [place: string, kind: number]>;
 	readonly constants: ReadonlyArray<ConstantInput>;
@@ -1906,6 +1908,7 @@ export function familyInputs(
 		...(objects.length === 0 ? {} : { objects }),
 		...(calls.length === 0 ? {} : { targets: calls }),
 		...(!keepCalls && second?.entry!.callback ? { numbers: second.symbol } : {}),
+		...(second?.entry!.iteratorNext ? { iteratorNext: second.symbol } : {}),
 		...(views.length === 0 ? {} : { views }),
 		...(summary.importMeta && scope?.importMeta
 			? { importMeta: scope.importMeta(outline) }

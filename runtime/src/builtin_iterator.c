@@ -1542,6 +1542,35 @@ static __attribute__((noinline)) int mal_vm_iterator_builtin_step(
     return 0;
 }
 
+int mal_vm_try_script_iterator_next(
+    MalVm *vm, const MalIteratorRecord *record, MalValue *value, bool *done
+) {
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return -1;
+    MalValue callee = record->next_method;
+    i32 index = mal_vm_compiled_call_index(vm, callee);
+    if (index < 0 || index >= vm->runtime_image->function_count) return 0;
+    const MalFunction *function = mal_vm_function(vm, index);
+    if (!function->has_iterator_next) return 0;
+    MalCompiledFunction entry = function->iterator_next;
+    MalFunctionObject *closure = mal_value_to_function_object(callee);
+#if MAL_REALMS
+    if (closure->realm != vm->current_realm) return 0;
+#endif
+
+    // The receiver is always an object and a class never has this entry, so the call needs
+    // neither a sloppy receiver nor the check of a class constructor.
+    // A private entry leaves its further result in the writable argument vector.
+    // IteratorNext supplies no arguments, so the one word is output storage alone.
+    MalValue out = mal_value_new_undefined();
+    MalValue completed = MAL_OPERATION_PROGRAM_CALL(vm, callee,
+        entry(vm, record->iterator, &out, 0, MAL_VALUE_UNDEFINED,
+            closure->creation_env, callee, nullptr));
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return -1;
+    *done = mal_value_is_truthy(completed);
+    *value = out;
+    return 1;
+}
+
 bool mal_vm_iterator_step(MalVm *vm, const MalIteratorRecord *record, MalValue *value_out, bool *done_out) {
     *value_out = mal_value_new_undefined();
     *done_out = false;
@@ -1550,6 +1579,12 @@ bool mal_vm_iterator_step(MalVm *vm, const MalIteratorRecord *record, MalValue *
     if (!mal_value_is_heap_type(record->iterator, MAL_HEAP_OBJECT)) {
         int builtin_step = mal_vm_iterator_builtin_step(vm, record, value_out, done_out, false);
         if (builtin_step != 0) return builtin_step > 0;
+    }
+
+    int script_step = mal_vm_try_script_iterator_next(vm, record, value_out, done_out);
+    if (script_step != 0) {
+        if (script_step > 0 && *done_out) *value_out = mal_value_new_undefined();
+        return script_step > 0;
     }
 
     MalValue result = mal_vm_call_cached_value(vm, record->next_method, record->iterator, nullptr, 0);
@@ -1566,6 +1601,10 @@ bool mal_vm_iterator_skip(MalVm *vm, const MalIteratorRecord *record, bool *done
         int builtin_step = mal_vm_iterator_builtin_step(vm, record, &skipped, done_out, true);
         if (builtin_step != 0) return builtin_step > 0;
     }
+
+    MalValue skipped;
+    int script_step = mal_vm_try_script_iterator_next(vm, record, &skipped, done_out);
+    if (script_step != 0) return script_step > 0;
 
     MalValue result = mal_vm_call_cached_value(vm, record->next_method, record->iterator, nullptr, 0);
     if (vm->completion.kind == MAL_COMPLETION_THROW) {

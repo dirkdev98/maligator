@@ -717,7 +717,7 @@ static void mal_poc_read_source_position(const MalRuntimeImage *image, i32 id, M
 
 /* The runtime's record of a row's function, without a name, file or positions. */
 static MalFunction mal_poc_function_of(const MalPocDefinition *row, bool launched) {
-    return (MalFunction) {
+    MalFunction function = {
         .compiled = (MalCompiledFunction) row->entry,
         .name_string_index = -1,
         .kind = row->flags & MAL_POC_DEFINITION_GENERATOR
@@ -742,8 +742,14 @@ static MalFunction mal_poc_function_of(const MalPocDefinition *row, bool launche
         .ignores_further_arguments = (row->flags & MAL_POC_DEFINITION_READS_REGISTERS_ALONE) != 0,
         .consecutive_positions = true,
         .native_code_size = launched ? 0 : (u32) row->positions,
-        .numbers = row->numbers != nullptr ? (MalNumbersFunction) row->numbers->entry : nullptr,
+        .has_iterator_next = row->iterator_next != nullptr,
     };
+    if (function.has_iterator_next) {
+        function.iterator_next = (MalCompiledFunction) row->iterator_next->entry;
+    } else {
+        function.numbers = row->numbers != nullptr ? (MalNumbersFunction) row->numbers->entry : nullptr;
+    }
+    return function;
 }
 
 /*

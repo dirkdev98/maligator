@@ -156,6 +156,71 @@ if (scenario === "shapes") {
 	} catch (error) {
 		events.push(error === marker);
 	}
+} else if (scenario === "fresh-next-results") {
+	function source(values, finalValue) {
+		let position = 0;
+		const iterator = {
+			[Symbol.iterator]() {
+				return this;
+			},
+			next() {
+				events.push(["next", this === iterator, arguments.length]);
+				const done = position === values.length;
+				const value = done ? finalValue : values[position++];
+				return { done, value };
+			},
+			get return() {
+				events.push("return lookup");
+				return function () {
+					events.push(["return", this === iterator, arguments.length]);
+					return {};
+				};
+			},
+		};
+		return iterator;
+	}
+
+	const forOf = source([{ name: "loop" }, "last", "unused"], null);
+	for (const value of forOf) {
+		events.push(value);
+		if (value === "last") break;
+		forOf.next = () => {
+			throw new Error("cached next was replaced");
+		};
+	}
+	const [, afterElision] = source(["skipped", "destructured", "unused"], null);
+	events.push(afterElision);
+	events.push([...source(["spread", undefined], null)]);
+	events.push(Array.from(source(["array"], null), (item) => item.toUpperCase()));
+	events.push([...new Map(source([["map", 17]], null))]);
+	events.push(await Promise.all(source([Promise.resolve("promise")], null)));
+
+	const asyncOrder = [];
+	const atCompletion = {
+		then(resolve) {
+			asyncOrder.push("awaited completion value");
+			resolve("ignored");
+		},
+	};
+	const settled = (async () => {
+		for await (const value of source(["async"], atCompletion)) asyncOrder.push(value);
+		asyncOrder.push("done");
+	})();
+	queueMicrotask(() => asyncOrder.push("interleaved"));
+	await settled;
+	events.push(asyncOrder);
+
+	const publicIterator = source(["visible"], "terminal");
+	const visible = publicIterator.next();
+	const terminal = publicIterator.next();
+	Object.freeze(visible);
+	events.push(
+		visible !== terminal,
+		Object.getPrototypeOf(visible) === Object.prototype,
+		Reflect.ownKeys(visible),
+		visible,
+		terminal,
+	);
 } else if (scenario === "map-mutation") {
 	function keys() {
 		const map = new Map([

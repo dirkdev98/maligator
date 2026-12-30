@@ -57,6 +57,11 @@ describe.each(["conservative", "precise"] as const)("%s roots", (nativeStackRoot
 		},
 		{ scenario: "abrupt", behavior: "propagates iterator-result getter exceptions" },
 		{
+			scenario: "fresh-next-results",
+			behavior:
+				"consumes fresh script results while public next retains identity and field order",
+		},
+		{
 			scenario: "map-mutation",
 			behavior:
 				"keeps Map key and value iteration live across deletion, growth and collection",

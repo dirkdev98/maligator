@@ -259,7 +259,7 @@ export function isMachoPathReference(
 export function rowPointers(
 	size: number,
 	symbol: string,
-	{ copied, numbers }: RowTargets = { copied: [] },
+	{ copied, numbers, iteratorNext }: RowTargets = { copied: [] },
 ): Array<{ readonly offset: number; readonly symbol: string; readonly copied?: true }> {
 	const start = size - copied.length * COPIED_ROW_SIZE;
 	return [
@@ -267,6 +267,9 @@ export function rowPointers(
 		...(numbers === undefined
 			? []
 			: [{ offset: DefinitionField.numbers, symbol: numbers }]),
+		...(iteratorNext === undefined
+			? []
+			: [{ offset: DefinitionField.iteratorNext, symbol: iteratorNext }]),
 		...copied.map((definition, index) => ({
 			offset: start + index * COPIED_ROW_SIZE,
 			symbol: definition,

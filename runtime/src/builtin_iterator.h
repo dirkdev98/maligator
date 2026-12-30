@@ -26,6 +26,11 @@ typedef struct MalIteratorRecord {
     MalValue next_method;
 } MalIteratorRecord;
 
+/** An exact script next can return its own fresh result fields without making the object. */
+int mal_vm_try_script_iterator_next(
+    MalVm *vm, const MalIteratorRecord *record, MalValue *value, bool *done
+);
+
 typedef enum MalIteratorCursorProtocol : u8 {
     MAL_ITERATOR_CURSOR_ARRAY_VALUES,
     MAL_ITERATOR_CURSOR_STRING_VALUES,

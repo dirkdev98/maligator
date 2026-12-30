@@ -370,6 +370,8 @@ typedef struct MalPocDefinition {
      * and returns one, which a builtin calls for a callback. Null when it has none.
      */
     const struct MalPocDefinition *numbers;
+    /* The entry that gives an iterator consumer done and value, or null. */
+    const struct MalPocDefinition *iterator_next;
 } MalPocDefinition;
 
 /* What one copied position stands for, in the order of the position table. */

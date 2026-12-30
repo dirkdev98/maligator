@@ -27,6 +27,8 @@ export interface RowTargets {
 	readonly copied: ReadonlyArray<string>;
 	/** The function's entry that takes Numbers from C. */
 	readonly numbers?: string | undefined;
+	/** The function's entry that gives an iterator step `done` and leaves `value` in the arguments. */
+	readonly iteratorNext?: string | undefined;
 }
 
 /** What a family's object defines and refers to, by the names its format gives them. */

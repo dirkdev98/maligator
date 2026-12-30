@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 166;
+export const PACK_ABI_VERSION = 167;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
 export const DelegateResult = {
@@ -815,7 +815,7 @@ export const ELF_DEFINITION_SECTION = "mal_poc_defs";
  * `DEFINITION_ALIGNMENT`, and last what its copied positions stand for.
  * The pack walks the variable-size rows to assign their function indices.
  */
-export const DEFINITION_HEADER_SIZE = 72;
+export const DEFINITION_HEADER_SIZE = 80;
 export const DEFINITION_ALIGNMENT = 8;
 export const DefinitionField = {
 	length: 8,
@@ -849,6 +849,8 @@ export const DefinitionField = {
 	copiedCount: 60,
 	/** Points at the row of the function's entry that takes Numbers from C, or null. */
 	numbers: 64,
+	/** Points at the row returning iterator result fields, when available. */
+	iteratorNext: 72,
 } as const;
 
 /** `MalPocDefinitionFlag`: what a definition row says about its function besides its fields. */

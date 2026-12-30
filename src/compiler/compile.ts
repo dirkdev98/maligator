@@ -211,7 +211,7 @@ export function emitNativePlan(
 			format,
 			target,
 		);
-		const { copied, numbers } = rowTargets(plan, (target) => {
+		const { copied, numbers, iteratorNext } = rowTargets(plan, (target) => {
 			references.add(format.symbol(target));
 			return referenceRow(definitionSymbol(target));
 		});
@@ -245,6 +245,8 @@ export function emitNativePlan(
 			rows: {
 				copied: copied.map(format.symbol),
 				numbers: numbers === undefined ? undefined : format.symbol(numbers),
+				iteratorNext:
+					iteratorNext === undefined ? undefined : format.symbol(iteratorNext),
 			},
 		};
 		const written = format.write(machine, row, names);
@@ -266,6 +268,7 @@ export function emitNativePlan(
 				2 +
 				copied.length +
 				Number(numbers !== undefined) +
+				Number(iteratorNext !== undefined) +
 				Number(target.arch === "arm64" && target.format !== "elf"),
 			frameSize: machine.frameSize,
 			defines: [names.symbol, names.definition],
@@ -288,11 +291,12 @@ export function emitNativePlan(
  * like a guarded call.
  */
 function rowTargets(
-	{ positions: { copied = [] }, numbers }: FamilyPlan,
+	{ positions: { copied = [] }, numbers, iteratorNext }: FamilyPlan,
 	rowOf: (symbol: string) => string,
 ): RowTargets {
 	return {
 		copied: copied.map(({ symbol }) => rowOf(symbol)),
 		numbers: numbers === undefined ? undefined : rowOf(numbers),
+		iteratorNext: iteratorNext === undefined ? undefined : rowOf(iteratorNext),
 	};
 }

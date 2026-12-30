@@ -198,6 +198,15 @@ static MalValue mal_async_from_sync_next(MalVm *vm, MalValue this_value, const M
                 : mal_afs_reject_pending(vm, capability.promise, capability.reject);
             return mal_afs_finish(&capability, result);
         }
+        mal_gc_native_rooted_begin(vm);
+        int script_step = mal_vm_try_script_iterator_next(vm, &record, &value, &done);
+        mal_gc_native_rooted_end(vm);
+        if (script_step != 0) {
+            MalValue result = script_step > 0
+                ? mal_afs_await_value(vm, value, done, sync_iterator, true, capability.promise, capability.reject)
+                : mal_afs_reject_pending(vm, capability.promise, capability.reject);
+            return mal_afs_finish(&capability, result);
+        }
     }
 
     MalCompletion step = mal_afs_call_sync(

@@ -199,10 +199,17 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 	const written: ModuleOutline = { ...shape, families };
 	// A function can be called anything by its key, also what an entry of another one would be.
 	const taken = new Set(
-		families.flatMap(({ name }) => (/:(?:fields|numbers)/.test(name) ? [name] : [])),
+		families.flatMap(({ name }) =>
+			/:(?:fields|numbers|iterator-next)/.test(name) ? [name] : [],
+		),
 	);
-	const entryName = ({ family, fields, takes }: PrivateEntry) => {
-		const first = `${family}:${fields.length > 0 || takes !== undefined ? "fields" : "numbers"}`;
+	const entryName = ({ family, fields, takes, iteratorNext }: PrivateEntry) => {
+		const suffix = iteratorNext
+			? "iterator-next"
+			: fields.length > 0 || takes !== undefined
+				? "fields"
+				: "numbers";
+		const first = `${family}:${suffix}`;
 		let name = first;
 		for (let number = 2; taken.has(name); number++) name = `${first}#${number}`;
 		return name;
@@ -241,6 +248,7 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 							entry.kinds,
 							entry.whole,
 							entry.iterated,
+							entry.iteratorNext,
 						]),
 					),
 				) ?? "",
