@@ -1521,10 +1521,13 @@ export class FamilyAnalysis {
 		// Without a guess to assume, both questions have one answer.
 		if (!(this.#guesses ??= guessesResults(this.ir))) return this.types;
 		if (this.#diary !== undefined) this.#requested("speculativeTypes");
-		return (this.#answers.speculativeTypes ?? this.#solve("speculativeTypes")).kinds!;
+		const solved = this.#answers.speculativeTypes;
+		if (solved !== undefined) return solved.kinds!;
+		const settled = hasFamilyFlag(this.ir, FamilyFlag.suspend) ? this.types : undefined;
+		return this.#solve("speculativeTypes", settled).kinds!;
 	}
 
-	#solve(question: TypeQuestion): SolvedTypes {
+	#solve(question: TypeQuestion, settled?: Uint8Array): SolvedTypes {
 		this.#assertLive();
 		const left = this.#taken.answers[question];
 		if (left?.kinds !== undefined && this.#revisits?.spend(left.revisits) !== false) {
@@ -1550,6 +1553,7 @@ export class FamilyAnalysis {
 			work,
 			this.#revisits,
 			left,
+			settled,
 		);
 		if (!work.finished) this.#tooWide.add(question);
 		if (checked && left !== undefined)
@@ -1560,7 +1564,7 @@ export class FamilyAnalysis {
 				FamilyAnalysis.#afresh(
 					this.ir,
 					quota === undefined ? undefined : new OptionalRevisits(quota),
-				).#solve(question),
+				).#solve(question, settled),
 			);
 		this.#computed(question, work.visits, work.bytes, work);
 		return (this.#answers[question] = solved);

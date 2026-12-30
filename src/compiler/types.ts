@@ -85,7 +85,8 @@ export interface SolvedTypes {
  * With `speculate`, a `MathCall` is typed Number and a guarded call what its callee
  * returns: code generation leaves the speculative code when a fallback call returned
  * anything else. Without it, the fallback's result may be any value. A phi then takes nothing
- * from the blocks that only code without guesses gets to.
+ * from the blocks that only code without guesses gets to, and a restored slot has its types
+ * without guesses.
  *
  * One pass in order gives most values their final types, since a definition comes before
  * its uses. Only a phi can receive a value from further on, and a restored slot one that
@@ -111,10 +112,12 @@ export function solveTypes(
 	work: SolverWork,
 	revisits?: OptionalRevisits,
 	left?: SolvedTypes,
+	/** With `speculate`, of a function that suspends: the types without. */
+	settled?: Uint8Array,
 ): SolvedTypes {
 	const first = alloc.uint8(ir.length);
 	work.bytes += first.byteLength;
-	const saved = savedSlots(ir);
+	const saved = savedSlots(ir, settled);
 	const places = Places.of(ir, indices, work, speculate);
 	if (left === undefined) {
 		const { phis } = indices;
@@ -368,6 +371,7 @@ function kindsOf(
 		return kinds;
 	}
 	if (op === Op.Restore) {
+		if (saved!.settled !== undefined) return saved!.settled[index]!;
 		const value = savedValue(ir, saved!.operands, index);
 		return value < index
 			? kindsWhere(places, types, value, saved!.suspends[ir.c[index]!]!)
@@ -482,9 +486,17 @@ function kindsWhere(
 interface SavedSlots {
 	readonly suspends: ReadonlyArray<number>;
 	readonly operands: SavedOperands;
+	/**
+	 * When solving with guesses: the types without. A function resumes in the code that relies
+	 * on its guesses, whichever code it was in when it suspended.
+	 */
+	readonly settled: Uint8Array | undefined;
 }
 
-function savedSlots(ir: FamilyIr): SavedSlots | undefined {
+function savedSlots(
+	ir: FamilyIr,
+	settled: Uint8Array | undefined,
+): SavedSlots | undefined {
 	const operands = savedOperands(ir);
 	if (operands === undefined) return undefined;
 	const suspends: Array<number> = [];
@@ -492,7 +504,7 @@ function savedSlots(ir: FamilyIr): SavedSlots | undefined {
 		const last = ir.blockStart[block + 1]! - 1;
 		if (ir.op[last] === Op.Suspend) suspends[ir.a[last]! >>> Suspension.kindBits] = last;
 	}
-	return { suspends, operands };
+	return { suspends, operands, settled };
 }
 
 /** How many words clearing a column takes. */

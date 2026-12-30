@@ -214,6 +214,20 @@ results.push([
 	"prototype-patch",
 	patchedRead.every((value) => value === (patched ? 42 : 0)) ? "consistent" : "stale",
 ]);
+function* resumed(view) {
+	const value = view.getUint8(0);
+	yield;
+	return value + 1;
+}
+try {
+	DataView.prototype.getUint8 = () => "text";
+} catch {}
+const parked = resumed(patchedView);
+parked.next();
+results.push([
+	"patched-before-yield",
+	parked.next().value === (patched ? "text1" : 1) ? "consistent" : "stale",
+]);
 try {
 	DataView.prototype.getUint8 = original;
 } catch {}
