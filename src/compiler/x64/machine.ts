@@ -11,6 +11,7 @@ import type {
 	DoubleRelation,
 	DoubleTest,
 	IntegerKind,
+	Logical,
 	Machine,
 	MachineCode,
 	Relation,
@@ -661,6 +662,12 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#commute32("xor", to, a, b);
 	}
 
+	logical32Immediate(op: Logical, to: number, a: number, bits: number): boolean {
+		if (to !== a) this.move32(to, a);
+		this.#asm.aluImm(op, 32, to, bits);
+		return true;
+	}
+
 	xorRotated64(to: number, a: number, b: number, by: number): void {
 		this.move64(TAG, b);
 		this.#asm.shift("ror", 64, TAG, by);
@@ -988,7 +995,8 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.tagInt32(to);
 	}
 
-	tagInt32(to: number): void {
+	tagInt32(to: number, from = to): void {
+		this.move64(to, from);
 		const word = this.#wordAt(Value.int32Tag);
 		if (word !== 0) this.#asm.aluLoadAt("or", 64, to, RBX, word);
 		else if (to === TAG) {

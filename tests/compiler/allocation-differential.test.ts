@@ -422,6 +422,11 @@ for (let value = -4; value <= 4; value += 4) {
 		await agreeWithNode(readFileSync(chains, "utf8"), undefined, [[]]);
 	});
 
+	test("integer results agree that overwrite an operand, or that an immediate or an inverse gives", async () => {
+		const results = path.join(repositoryRoot, "tests/local/int32-results.mjs");
+		await agreeWithNode(readFileSync(results, "utf8"), undefined, [[]]);
+	});
+
 	test("a spill-only build emits other code than the allocated build sharing its store", async () => {
 		const { allocated, spillOnly } = await loopProducts();
 		expect(readFileSync(spillOnly).equals(readFileSync(allocated))).toBe(false);

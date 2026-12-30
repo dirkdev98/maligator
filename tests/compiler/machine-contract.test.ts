@@ -4,6 +4,7 @@ import type { Relocation } from "../../src/compiler/arm64/assembler.ts";
 import { Arm64Machine, roles as arm64Roles } from "../../src/compiler/arm64/machine.ts";
 import type {
 	DoubleRelation,
+	Logical,
 	Machine,
 	Relation,
 	Roles,
@@ -309,14 +310,15 @@ function contract(target: Target) {
 				const value =
 					op === "multiply32" && (overflow || exact < 0n) ? { low32: exact } : u32(exact);
 				binary(op, value, (m) => m[op](out, a, b));
-				if (out === a || out === b) continue;
+				const wraps = op !== "multiply32";
+				if (wraps ? op === "sub32" && out === b : out === a || out === b) continue;
 				branch(
 					`${op} checked ${desc}`,
 					inputs,
 					overflow,
-					overflow ? [out] : [],
+					overflow && !wraps ? [out] : [],
 					(m, exit) => m[op](out, a, b, exit),
-					overflow ? [] : [[out, value]],
+					overflow && !wraps ? [] : [[out, value]],
 				);
 			}
 		}
@@ -537,8 +539,12 @@ function contract(target: Target) {
 				(m, exit) => m.negate32(to, from, exit),
 				min ? [] : [[to, u32(-x)]],
 			);
-			add(`tagInt32 ${cx}`, [[to, u32(x)]], [[to, Value.int32Tag | u32(x)]], [tag], (m) =>
-				m.tagInt32(to),
+			add(
+				`tagInt32 ${cx}`,
+				[[from, u32(x)]],
+				[[to, Value.int32Tag | u32(x)]],
+				[tag],
+				(m) => m.tagInt32(to, from),
 			);
 			unary("boxInt32", Value.int32Tag | u32(x), (m) => m.boxInt32(to, from), [tag]);
 			unary("payload", x & Value.payload, (m) => m.payload(to, from));
@@ -576,6 +582,20 @@ function contract(target: Target) {
 					u32((u32(x) >> BigInt(by)) | (u32(x) << BigInt(32 - by))),
 					(m) => m.rotateRight32(to, from, by),
 				);
+			for (const mask of [1, 0xff, 0xff00, ~7, 0xf0f0f0f0, 0x8000_0001, 0x1234_5678]) {
+				const by = BigInt(mask);
+				for (const [op, value] of [
+					["and", x & by],
+					["or", x | by],
+					["xor", x ^ by],
+				] satisfies Array<[Logical, bigint]>)
+					unary(`logical32Immediate ${op} ${mask}`, u32(value), (m) => {
+						const isEncoded = m.logical32Immediate(op, to, from, mask | 0);
+						// Only ARM64 has masks that no instruction can hold.
+						expect(isEncoded).toBe(!arm || mask !== 0x1234_5678);
+						if (!isEncoded) m.constant32(to, Number(i32(value)));
+					});
+			}
 			for (const shift of [0, 1, 31, 32, 63])
 				unary(`shiftRight64 ${shift}`, BigInt.asUintN(64, x) >> BigInt(shift), (m) =>
 					m.shiftRight64(to, from, shift),
@@ -609,17 +629,17 @@ function contract(target: Target) {
 					`add32Immediate checked ${imm} ${cx}`,
 					input,
 					overflowAdd,
-					overflowAdd ? [to] : [],
+					[],
 					(m, exit) => m.add32Immediate(to, from, imm, exit),
-					overflowAdd ? [] : [[to, u32(sum)]],
+					[[to, u32(sum)]],
 				);
 				branch(
 					`sub32Immediate checked ${imm} ${cx}`,
 					input,
 					overflowSub,
-					overflowSub ? [to] : [],
+					[],
 					(m, exit) => m.sub32Immediate(to, from, imm, exit),
-					overflowSub ? [] : [[to, u32(difference)]],
+					[[to, u32(difference)]],
 				);
 				branch(
 					`add32UnlessNegative ${imm} ${cx}`,

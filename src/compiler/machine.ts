@@ -45,6 +45,7 @@ export type IntegerKind = "i8" | "u8" | "i16" | "u16" | "i32";
 /** An integer whose bytes can be in the other order. */
 export type SwappedKind = "i16" | "u16" | "i32" | "i64";
 export type Shift = "left" | "right" | "rightUnsigned";
+export type Logical = "and" | "or" | "xor";
 export type Rounding = "floor" | "ceil" | "trunc" | "round";
 
 /** Instructions, with zeros where a relocation will put what it stands for. */
@@ -298,6 +299,11 @@ export interface Machine<Relocation = unknown> {
 	and32(to: General, a: General, b: General): void;
 	or32(to: General, a: General, b: General): void;
 	xor32(to: General, a: General, b: General): void;
+	/**
+	 * `a` and the int32 `bits` by `op`. False, with nothing emitted, where the target has no
+	 * instruction that holds them.
+	 */
+	logical32Immediate(op: Logical, to: General, a: General, bits: number): boolean;
 	/** `a ^ (b >>> by | b << 64 - by)`. Clobbers TAG, which may be `b`. */
 	xorRotated64(to: General, a: General, b: General, by: number): void;
 	/** `to` is not `b`. */
@@ -316,8 +322,9 @@ export interface Machine<Relocation = unknown> {
 	shift32Immediate(kind: Shift, to: General, a: General, by: number): void;
 	/** By 1 to 31. */
 	rotateRight32(to: General, a: General, by: number): void;
-	// The checked forms branch to `overflow` when the int32 result is wrong, with the operands
-	// intact, so `to` is neither of them there.
+	// The checked forms branch to `overflow` when the int32 result is wrong. A sum or difference
+	// is in `to` then as it wrapped, which may be an operand, but not `b` of a difference.
+	// Otherwise `to` is no operand.
 	add32(to: General, a: General, b: General, overflow?: Label): void;
 	sub32(to: General, a: General, b: General, overflow?: Label): void;
 	/** Leaves the upper half of `to` unspecified, but zero under a product in [0, 2^31). */
@@ -426,8 +433,8 @@ export interface Machine<Relocation = unknown> {
 	branchUnlessIndex(a: General, to: Label): void;
 	/** Clobbers TAG. */
 	boxInt32(to: General, from: General): void;
-	/** Boxes the int32 in `to`, which the 32-bit operation before it wrote. Clobbers TAG. */
-	tagInt32(to: General): void;
+	/** As `boxInt32`, for an int32 that a 32-bit operation wrote. Clobbers TAG. */
+	tagInt32(to: General, from?: General): void;
 	/** The runtime's one form of a Number: an int32 where it fits and isn't -0, and one NaN. Clobbers TAG. */
 	box(to: General, from: Double): void;
 	/**

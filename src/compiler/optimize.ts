@@ -27,6 +27,7 @@ import {
 	hasFamilyFlag,
 	hasLiterals,
 	isArrayIndex,
+	isConstant,
 	isBinary,
 	isTerminator,
 	lacksFamilyFlag,
@@ -540,7 +541,8 @@ class Rewriting {
 
 	/**
 	 * Leaves out conversions of what is a Number already, has comparisons ask for a kind, and
-	 * gives an access by a key that turned out to be a name the site of a named one.
+	 * gives an access by a key that turned out to be a name the site of a named one. A constant
+	 * goes on the right of what works both ways, where the rest of the compiler looks for it.
 	 */
 	#simplify(): void {
 		const analysis = this.#analysis;
@@ -551,6 +553,18 @@ class Rewriting {
 			const op = graph.op[index]!;
 			if (op >= Op.Eq && op <= Op.StrictNe) {
 				if (this.#isReachable(index)) testKind(graph, index, find);
+				continue;
+			}
+			if (op === Op.Mul || op === Op.BitAnd || op === Op.BitOr || op === Op.BitXor) {
+				const [a, b] = [ir.a[index]!, ir.b[index]!];
+				if (
+					this.#isReachable(index) &&
+					isConstant(graph.op[find(a)]!) &&
+					!isConstant(graph.op[find(b)]!)
+				) {
+					graph.a[index] = b;
+					graph.b[index] = a;
+				}
 				continue;
 			}
 			if (op === Op.PropertyKey) {

@@ -7,6 +7,7 @@ import type {
 	General,
 	IntegerKind,
 	Label,
+	Logical,
 	Machine,
 	Relation,
 	Roles,
@@ -98,6 +99,7 @@ import {
 	ldrW,
 	ldur,
 	LR,
+	logicalWImm,
 	lslvW,
 	lslW,
 	lsr,
@@ -113,6 +115,7 @@ import {
 	msubW,
 	mvnW,
 	negsW,
+	orrImm,
 	orrW,
 	RET as RETURN,
 	rorW,
@@ -726,6 +729,13 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(eorW(to, a, b));
 	}
 
+	logical32Immediate(op: Logical, to: General, a: General, bits: number): boolean {
+		const instruction = logicalWImm(op, to, a, bits);
+		if (instruction === undefined) return false;
+		this.emit(instruction);
+		return true;
+	}
+
 	xorRotated64(to: General, a: General, b: General, by: number): void {
 		this.emit(eorRotated(to, a, b, by));
 	}
@@ -962,8 +972,8 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.tagInt32(to);
 	}
 
-	tagInt32(to: General): void {
-		this.emit(movk(to, 0xfff8, 3));
+	tagInt32(to: General, from = to): void {
+		this.emit(orrImm(to, from, Value.int32Tag));
 	}
 
 	/** Clobbers d31. */

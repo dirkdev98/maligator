@@ -523,6 +523,28 @@ export function andImm(d: Register, n: Register, bitmask: bigint): number {
 	return (0x92000000 | (encoded << 10) | (register(n) << 5) | register(d)) >>> 0;
 }
 
+/** ORR x<d>, x<n>, #bitmask */
+export function orrImm(d: Register, n: Register, bitmask: bigint): number {
+	const encoded = maskImmediate(bitmask);
+	if (encoded === undefined) fail(`orr immediate ${bitmask.toString(16)}`);
+	return (0xb2000000 | (encoded << 10) | (register(n) << 5) | register(d)) >>> 0;
+}
+
+const LOGICAL_W = { and: 0x12000000, or: 0x32000000, xor: 0x52000000 };
+
+/** AND, ORR or EOR w<d>, w<n>, #bitmask, or undefined for bits that are no bitmask immediate. */
+export function logicalWImm(
+	op: keyof typeof LOGICAL_W,
+	d: Register,
+	n: Register,
+	bitmask: number,
+): number | undefined {
+	const encoded = elementImmediate(bitmask >>> 0);
+	return encoded === undefined
+		? undefined
+		: (LOGICAL_W[op] | (encoded << 10) | (register(n) << 5) | register(d)) >>> 0;
+}
+
 /** TST w<n>, #bitmask */
 export function tstWImm(n: Register, bitmask: number): number {
 	const pattern = BigInt(bitmask >>> 0);

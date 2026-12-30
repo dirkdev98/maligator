@@ -253,6 +253,7 @@ import type {
 	General,
 	IntegerKind,
 	Label,
+	Logical,
 	Relation,
 	Shift,
 } from "./machine.ts";
@@ -462,6 +463,12 @@ const SHIFTS: Readonly<Record<number, Shift | undefined>> = {
 	[Op.ShiftRightUnsigned]: "rightUnsigned",
 };
 
+const LOGICAL: Readonly<Record<number, Logical | undefined>> = {
+	[Op.BitAnd]: "and",
+	[Op.BitOr]: "or",
+	[Op.BitXor]: "xor",
+};
+
 const INT32_MAX = 2 ** 31 - 1;
 
 /** How to load the elements of each integer `TypedArrayKind`. */
@@ -612,15 +619,16 @@ interface Plan {
  */
 function int32OperandsInline(
 	ir: FamilyIr,
-	index: number,
+	operands: ReadonlyArray<number>,
 	kindsOf: (value: number) => number,
 	integers: Uint8Array,
 ): boolean {
-	const inline = (value: number) =>
-		isConstant(ir.op[value]!) ||
-		integers[value] !== Integer.none ||
-		kindsOf(value) === Type.number;
-	return inline(ir.a[index]!) && (ir.op[index] === Op.BitNot || inline(ir.b[index]!));
+	return operands.every(
+		(value) =>
+			isConstant(ir.op[value]!) ||
+			integers[value] !== Integer.none ||
+			kindsOf(value) === Type.number,
+	);
 }
 
 /** What the versions of one body share, since none of it depends on representations. */
@@ -644,8 +652,10 @@ interface Body {
 	readonly entries: ReadonlyMap<number, number>;
 	/** The strings that only name a cell in the error that assigning it may throw. */
 	readonly cellNames: ReadonlySet<number>;
-	/** By the operation that joins the halves of a rotated Number, which leaves those without code. */
+	/** By the operation that joins the halves of a rotated value, which leaves those without code. */
 	readonly rotations: ReadonlyMap<number, Rotation>;
+	/** Those halves. */
+	readonly halves: ReadonlySet<number>;
 	readonly analysis: FamilyAnalysis;
 }
 
@@ -656,9 +666,8 @@ interface Rotation {
 }
 
 /**
- * What `index` rotates when it joins `x << n` and `x >>> 32 - n`, which only it reads. A
- * BigInt has no `>>>` and an object converts twice, so `x` has to be a Number. No operation
- * is in between, so `x` is still where the second shift would read it.
+ * What `index` rotates when it joins `x << n` and `x >>> 32 - n`, which only it reads. No
+ * operation is in between, so `x` is still where the second shift would read it.
  */
 function rotationOf(analysis: FamilyAnalysis, index: number): Rotation | undefined {
 	const { ir } = analysis;
@@ -669,12 +678,7 @@ function rotationOf(analysis: FamilyAnalysis, index: number): Rotation | undefin
 		return undefined;
 	const value = ir.a[left]!;
 	const [up, by] = [ir.b[left]!, ir.b[right]!];
-	if (
-		ir.a[right] !== value ||
-		ir.op[up] !== Op.Number ||
-		ir.op[by] !== Op.Number ||
-		analysis.types[value] !== Type.number
-	)
+	if (ir.a[right] !== value || ir.op[up] !== Op.Number || ir.op[by] !== Op.Number)
 		return undefined;
 	const count = ir.constants[ir.a[by]!]! & 31;
 	if (count === 0 || (((ir.constants[ir.a[up]!]! | 0) + count) & 31) !== 0)
@@ -693,6 +697,14 @@ function isBuiltinTest(ir: FamilyIr, index: number): boolean {
 	return (
 		ir.op[index] === Op.BuiltinCall && BUILTINS[ir.a[index]!]!.returns === Type.boolean
 	);
+}
+
+/** The Number that is exactly 1 / `value`, which a power of 2 has, unless that is subnormal. */
+function exactInverse(value = 0): number | undefined {
+	const exponent = Math.round(Math.log2(Math.abs(value)));
+	return Math.abs(exponent) <= 1022 && Math.abs(value) === 2 ** exponent
+		? 1 / value
+		: undefined;
 }
 
 /** Whether an operation gives a power of 2, which for a Number is that times itself. */
@@ -798,6 +810,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 	const patterns: Array<number> = [];
 	const cellNames = new Set<number>();
 	const rotations = new Map<number, Rotation>();
+	const halves = new Set<number>();
 	for (let index = 0; index < ir.length; index++) {
 		const reads = userStart[index + 1]! - userStart[index]!;
 		for (let use = userStart[index]!; use < userStart[index + 1]!; use++) {
@@ -864,7 +877,10 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			const rotation = rotationOf(analysis, index);
 			if (rotation !== undefined) {
 				rotations.set(index, rotation);
-				located[ir.a[index]!] = located[ir.b[index]!] = RegClass.none;
+				for (const half of [ir.a[index]!, ir.b[index]!]) {
+					halves.add(half);
+					located[half] = RegClass.none;
+				}
 			}
 		}
 		if (op === Op.Destructure) patterns.push(index);
@@ -916,6 +932,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 		entries,
 		cellNames,
 		rotations,
+		halves,
 		analysis,
 	};
 }
@@ -1018,16 +1035,13 @@ function onlyComputes(
  * and never goes through the frame.
  */
 function handedOn(
-	{ analysis, rotations }: Body,
+	{ analysis, rotations, halves }: Body,
 	integers: Uint8Array,
 	hazards: Uint8Array,
 ): ReadonlyMap<number, number> {
 	const { ir } = analysis;
 	const { userStart } = analysis.uses;
 	const handed = new Map<number, number>();
-	/** What has no code, since the operation that joins them rotates. */
-	const halves = new Set<number>();
-	for (const index of rotations.keys()) halves.add(ir.a[index]!).add(ir.b[index]!);
 	for (let block = 0; block < ir.blocks; block++) {
 		let last = -1;
 		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++) {
@@ -1118,7 +1132,7 @@ for (const op of [
 	CALLS_NOTHING[op] = 1;
 
 function callClasses(
-	analysis: FamilyAnalysis,
+	{ analysis, rotations }: Body,
 	types: Uint8Array,
 	int32: Uint8Array,
 	guesses: boolean,
@@ -1132,7 +1146,8 @@ function callClasses(
 	for (; index < ir.length; index++) {
 		if (CALLS_NOTHING[ir.op[index]!] !== 0) continue;
 		if (skipped !== undefined && skipped[blockOf[index]!] !== 0) continue;
-		classes[index] = callClassAt(ir, index, kindsOf, int32, guesses);
+		const rotated = rotations.get(index)?.value;
+		classes[index] = callClassAt(ir, index, kindsOf, int32, guesses, rotated);
 	}
 	return classes;
 }
@@ -1314,7 +1329,7 @@ function planVersions(
 	// The first two versions share homes for values whose representation agrees.
 	// Constrain those homes for the more demanding version.
 	const calls = callClasses(
-		analysis,
+		body,
 		types,
 		speculates ? (certain?.values ?? none) : integers,
 		true,
@@ -1428,7 +1443,7 @@ function planVersions(
 		body.unguessed?.forEach((test, block) => {
 			if (test !== 0) apart[block] = 1;
 		});
-		const ownCalls = callClasses(analysis, genericTypes, none, false, undefined, alloc);
+		const ownCalls = callClasses(body, genericTypes, none, false, undefined, alloc);
 		const own = allocate(
 			ir,
 			live,
@@ -1495,21 +1510,21 @@ function callClassAt(
 	kindsOf: (value: number) => number,
 	integers: Uint8Array,
 	guesses: boolean,
+	rotated?: number,
 ): CallClass {
 	const { none, miss, call } = CallClass;
 	const op = ir.op[index]!;
-	const a = ir.a[index]!;
-	const b = ir.b[index]!;
+	const a = rotated ?? ir.a[index]!;
+	const b = op === Op.BitNot ? a : (rotated ?? ir.b[index]!);
 	if (isInt32Operator(op)) {
-		if (int32OperandsInline(ir, index, kindsOf, integers)) return none;
+		if (int32OperandsInline(ir, [a, b], kindsOf, integers)) return none;
 		if (
 			!isConstant(ir.op[a]!) &&
 			integers[a] === Integer.none &&
 			(kindsOf(a) & Type.number) === 0
 		)
 			return call;
-		return op === Op.BitNot ||
-			isConstant(ir.op[b]!) ||
+		return isConstant(ir.op[b]!) ||
 			integers[b] !== Integer.none ||
 			(kindsOf(b) & Type.number) !== 0
 			? miss
@@ -1821,6 +1836,12 @@ function planFunction(
 		else if (op === Op.CallValue) vectorBytes = Math.max(vectorBytes, ir.c[index]! * 8);
 		else if (op === Op.AccessorCall)
 			vectorBytes = Math.max(vectorBytes, (passedTo(ir, index) - 1) * 8);
+		// What an object converts to for the first shift, and that object for the second.
+		else if (
+			body.rotations.has(index) &&
+			analysis.types[body.rotations.get(index)!.value] !== Type.number
+		)
+			vectorBytes = Math.max(vectorBytes, 16);
 		// The key, for a `charCodeAt` that the runtime answers.
 		else if (op === Op.ViewRead && ir.a[index] === STRING_VIEW)
 			vectorBytes = Math.max(vectorBytes, 8);
@@ -3241,8 +3262,8 @@ function encode<Relocation>(
 
 	/**
 	 * The exit of a speculated int32 operation whose result is not an int32:
-	 * `result` boxes the right Number into RET from the operands, which the fast path
-	 * left untouched, and the doubles version continues, or for a counter that is an int32
+	 * `result` boxes the right Number into RET, from the operands or from what wrapped around
+	 * in the place of one, and the doubles version continues, or for a counter that is an int32
 	 * there as well the one without guesses.
 	 */
 	const int32Exit = (index: number, result: () => void): number => {
@@ -3275,18 +3296,29 @@ function encode<Relocation>(
 			op === Op.Neg || immediate !== undefined || frame !== undefined
 				? T1
 				: readInt(rhs, T1);
-		// The result goes straight to its register unless that holds an operand, which
-		// an exit still needs.
-		const dest = defGeneral(index);
-		const out =
-			current.hazards[index] === 0 || (dest !== T0 && dest !== left && dest !== right)
-				? dest
-				: T2;
 		const hazard = (bit: number) => (current.hazards[index]! & bit) !== 0;
+		// The result goes straight to its register, which may hold an operand. An exit
+		// works a sum back to the operand that it replaced, but no other result.
+		const dest = defGeneral(index);
+		const replaced = dest === T0 || dest === left || dest === right;
+		const isUndone =
+			additive && dest !== T0 && left !== right && (op === Op.Add || dest !== right);
+		const rereads =
+			op === Op.Mul || (additive && !isUndone)
+				? current.hazards[index] !== 0
+				: op === Op.Mod && hazard(Hazard.negativeZero);
+		const out = replaced && rereads ? T2 : dest;
+		const restoreOperand = () => {
+			if (!additive || (out !== left && out !== right)) return;
+			const inverse = op === Op.Add ? Op.Sub : Op.Add;
+			if (out === left) addOrSubtract32(inverse, left, left, right, immediate, frame);
+			else asm.sub32(right, right, left);
+		};
 		/** Where the operation goes when it overflows: `combine` puts the double result in D2. */
 		const overflow = (combine: (left: Double, right: Double) => void) =>
 			hazard(Hazard.overflow)
 				? int32Exit(index, () => {
+						restoreOperand();
 						combine(readDouble(a, D0, T0), readDouble(b, D1, T1));
 						asm.box(RET, D2);
 					})
@@ -3447,8 +3479,14 @@ function encode<Relocation>(
 		const b = ir.b[index]!;
 		const slow = asm.label();
 		const done = asm.label();
+		// The product with the inverse of a power of 2 is the same Number, in a fraction of the time.
+		const inverse = op === Op.Div ? exactInverse(numericLiteral(b)) : undefined;
+		const inverseIn = (temp: Double) => {
+			asm.constantDouble(temp, inverse!);
+			return temp;
+		};
 		const doubleOp = (to: Double, left: Double, right: Double) => {
-			switch (op) {
+			switch (inverse === undefined ? op : Op.Mul) {
 				case Op.Add:
 					asm.addDouble(to, left, right);
 					break;
@@ -3469,7 +3507,7 @@ function encode<Relocation>(
 				const right = immediate === undefined ? readNumber(b, D1, slow, T1) : undefined;
 				remainder(index, left, right, immediate, slow);
 			} else {
-				const right = readNumber(b, D1, slow, T1);
+				const right = inverse === undefined ? readNumber(b, D1, slow, T1) : inverseIn(D1);
 				const to = current.rep[index] === DOUBLE ? defDouble(index) : D2;
 				doubleOp(to, left, right);
 				resultDouble(index, to);
@@ -3480,7 +3518,7 @@ function encode<Relocation>(
 		const computesInline = isNumber(a) && isNumber(b) && op !== Op.Mod;
 		if (computesInline && !(triesInt32 && (isNumberOnlyHere(a) || isNumberOnlyHere(b)))) {
 			const left = readDouble(a, D0);
-			const right = readDouble(b, D1);
+			const right = inverse === undefined ? readDouble(b, D1) : inverseIn(D1);
 			const to = current.rep[index] === DOUBLE ? defDouble(index) : D2;
 			doubleOp(to, left, right);
 			resultDouble(index, to);
@@ -3502,19 +3540,22 @@ function encode<Relocation>(
 				immediate !== undefined || frame !== undefined
 					? T1
 					: readInt32Operand(rhs, T1, notInt32);
+			// The doubles still need the operands when the result is no int32.
+			const dest = defGeneral(index);
+			const out = dest === T0 || dest === left || dest === right ? T2 : dest;
 			if (op === Op.Add || op === Op.Sub) {
-				addOrSubtract32(op, T2, left, right, immediate, frame, notInt32);
+				addOrSubtract32(op, out, left, right, immediate, frame, notInt32);
 			} else if (op === Op.Mul) {
 				// A zero product with a negative factor is -0, which only a double holds.
 				if (immediate === undefined) {
 					const nonzero = asm.label();
-					asm.multiply32(T2, left, right, notInt32);
-					asm.branchZero32(T2, false, asm.near(nonzero));
+					asm.multiply32(out, left, right, notInt32);
+					asm.branchZero32(out, false, asm.near(nonzero));
 					asm.or32(TAG, left, right);
 					asm.branchNegative32(TAG, notInt32);
 					asm.bind(nonzero);
 				} else {
-					asm.multiply32Immediate(T2, left, immediate, notInt32);
+					asm.multiply32Immediate(out, left, immediate, notInt32);
 					if (immediate === 0) asm.branchNegative32(left, notInt32);
 					else if (immediate < 0) asm.branchZero32(left, true, notInt32);
 				}
@@ -3522,12 +3563,13 @@ function encode<Relocation>(
 				// A non-negative dividend keeps the result's sign and never meets INT32_MIN / -1.
 				asm.branchNegative32(left, notInt32);
 				asm.branch32Immediate("eq", right, 0, notInt32);
-				asm.remainder32(T2, left, right);
+				asm.remainder32(out, left, right);
 			}
 			// Only the multiply of two registers may leave something in the upper half.
-			if (op === Op.Mul && immediate === undefined) asm.boxInt32(T2, T2);
-			else asm.tagInt32(T2);
-			resultBoxed(index, T2);
+			const boxed = dest === T0 ? out : dest;
+			if (op === Op.Mul && immediate === undefined) asm.boxInt32(boxed, out);
+			else asm.tagInt32(boxed, out);
+			resultBoxed(index, boxed);
 			asm.bind(done);
 			laterAt(notInt32, () => {
 				doublePath();
@@ -4501,8 +4543,7 @@ function encode<Relocation>(
 			// -0 and -INT32_MIN are doubles.
 			asm.branch32Immediate("eq", from, 0, notInt32);
 			asm.negate32(T2, from, notInt32);
-			asm.tagInt32(T2);
-			resultBoxed(index, T2);
+			integerResult(index, TypedArrayKind.int32, T2);
 			asm.jump(done);
 			asm.bind(notInt32);
 		}
@@ -4595,20 +4636,48 @@ function encode<Relocation>(
 	};
 	/** The bitwise immediate is the literal after ToInt32. */
 	const emitBitwiseImmediate = (
-		op: number,
+		index: number,
 		to: General,
 		left: General,
 		literal: number,
 	) => {
+		const op = ir.op[index]!;
 		const bits = literal | 0;
 		const shift = SHIFTS[op];
 		if (shift !== undefined ? (bits & 31) === 0 : op !== Op.BitAnd && bits === 0) {
-			if (to !== left) asm.move32(to, left);
+			// What gets a tag needs a clear upper half, which an instruction gives.
+			if (to !== left || !isInteger(index)) asm.move32(to, left);
 		} else if (shift !== undefined) asm.shift32Immediate(shift, to, left, bits & 31);
-		else if (op === Op.BitAnd && bits > 0 && (bits & (bits + 1)) === 0)
-			asm.lowBits32(to, left, 32 - Math.clz32(bits));
-		else return false;
+		else if (op === Op.BitAnd && bits === 0) asm.zero(to);
+		else if (op === Op.BitXor && bits === -1) asm.not32(to, left);
+		else return asm.logical32Immediate(LOGICAL[op]!, to, left, bits);
 		return true;
+	};
+
+	/**
+	 * The rotation of `value` at `index` by the two shifts and in their order: an object gives
+	 * each a Number of its own, and a BigInt throws in the first.
+	 */
+	const rotateSlowly = (index: number, value: number, to: General) => {
+		const [object, first] = [vectorWord(0), vectorWord(1)];
+		const shift = (half: number) => {
+			site = half;
+			readInto(ARG3, ir.b[half]!);
+			callHelper(HELPERS.binary, (to) => asm.constant32(to, BINARY_CODES[ir.op[half]!]!));
+			checkException();
+		};
+		readInto(ARG2, value);
+		asm.storeFrame(ARG2, object);
+		shift(Math.min(ir.a[index]!, ir.b[index]!));
+		asm.storeFrame(RET, first);
+		asm.loadFrame(ARG2, object);
+		shift(Math.max(ir.a[index]!, ir.b[index]!));
+		asm.unbox(D3, RET);
+		asm.toInt32(T2, D3);
+		asm.loadFrame(T0, first);
+		asm.unbox(D3, T0);
+		asm.toInt32(T0, D3);
+		asm.or32(to, T0, T2);
 	};
 
 	/**
@@ -4619,31 +4688,28 @@ function encode<Relocation>(
 	 */
 	const emitBitwise = (index: number) => {
 		const op = ir.op[index]!;
-		const a = ir.a[index]!;
-		const b = ir.b[index]!;
+		const rotation = body.rotations.get(index);
+		const a = rotation?.value ?? ir.a[index]!;
+		const b = op === Op.BitNot ? a : (rotation?.value ?? ir.b[index]!);
 		const slow = asm.label();
 		const back = asm.label();
 		const done = asm.label();
 		const isKept = isInteger(index);
 		const located = locationOf(index) !== NO_LOCATION;
 		const exits = isKept && located && current.hazards[index] !== 0;
-		const dest = isKept ? defGeneral(index) : T2;
+		const dest = current.rep[index] === DOUBLE ? T2 : defGeneral(index);
 		const inline = (value: number) =>
 			isConstant(ir.op[value]!) ||
 			current.rep[value] !== BOXED ||
 			(kindsHere(value) & Type.number) !== 0;
-		const rotation = body.rotations.get(index);
 		// The encoder knows less past a label, so one that nothing jumps to isn't bound.
-		const helps =
-			rotation === undefined &&
-			!int32OperandsInline(ir, index, kindsHere, current.integers);
-		if (rotation !== undefined)
-			asm.rotateRight32(dest, toInt32(rotation.value, T0, slow), rotation.by);
-		else if (inline(a) && (op === Op.BitNot || inline(b))) {
+		const helps = !int32OperandsInline(ir, [a, b], kindsHere, current.integers);
+		if (inline(a) && inline(b)) {
 			const left = toInt32(a, T0, slow);
 			const literal = op === Op.BitNot ? undefined : numericLiteral(b);
-			if (op === Op.BitNot) asm.not32(dest, left);
-			else if (literal === undefined || !emitBitwiseImmediate(op, dest, left, literal))
+			if (rotation !== undefined) asm.rotateRight32(dest, left, rotation.by);
+			else if (op === Op.BitNot) asm.not32(dest, left);
+			else if (literal === undefined || !emitBitwiseImmediate(index, dest, left, literal))
 				bitwise(op, dest, left, toInt32(b, T1, slow));
 			if (exits && (current.hazards[index]! & Hazard.overflow) !== 0) {
 				asm.branchNegative32(
@@ -4667,13 +4733,17 @@ function encode<Relocation>(
 			commitDouble(index, to);
 		} else if (located) {
 			const to = defGeneral(index);
-			if (to === dest) asm.tagInt32(to);
-			else asm.boxInt32(to, dest);
+			asm.tagInt32(to, dest);
 			commitGeneral(index, to);
 		}
 		if (!helps) return;
 		asm.bind(done);
 		laterAt(slow, () => {
+			if (rotation !== undefined) {
+				rotateSlowly(index, a, dest);
+				asm.jump(back);
+				return;
+			}
 			readInto(ARG2, a);
 			if (op === Op.BitNot) {
 				callHelper(HELPERS.unary, (to) => asm.constant32(to, UnaryCode.bitNot));
@@ -5357,6 +5427,12 @@ function encode<Relocation>(
 			(from.at >= 0 || slots.of[from.value] === slots.of[to.value])
 		)
 			return;
+		if (to.at === IN_SLOT && from.at >= 0 && from.rep === to.rep) {
+			if (from.at >= DOUBLE_BASE)
+				asm.storeFrameDouble(from.at - DOUBLE_BASE, slot(to.value));
+			else asm.storeFrame(from.at, slot(to.value));
+			return;
+		}
 		const constant = from.at === NO_LOCATION && isConstant(ir.op[from.value]!);
 		if (to.rep === DOUBLE) {
 			const target = to.at >= DOUBLE_BASE ? to.at - DOUBLE_BASE : SLOT_DOUBLE;
@@ -7309,44 +7385,46 @@ function encode<Relocation>(
 			exitTo(generic, index, RET);
 		});
 	};
-	/** LOADED holds the element extended to 32 bits as its integer `kind` says. */
-	const integerResult = (index: number, kind: number) => {
+	/** `from` holds the element extended to 32 bits as its integer `kind` says. */
+	const integerResult = (index: number, kind: number, from: General = LOADED) => {
 		if (current.rep[index] === INT32) {
-			commitGeneral(index, LOADED);
+			commitGeneral(index, from);
 			return;
 		}
 		if (locationOf(index) === NO_LOCATION) return;
 		if (current.rep[index] === WIDE) {
 			const to = defGeneral(index);
-			asm.move32(to, LOADED);
+			asm.move32(to, from);
 			commitGeneral(index, to);
 			return;
 		}
 		if (current.rep[index] === DOUBLE) {
 			const to = defDouble(index);
-			if (kind === TypedArrayKind.uint32) asm.uint32ToDouble(to, LOADED);
-			else asm.int32ToDouble(to, LOADED);
+			if (kind === TypedArrayKind.uint32) asm.uint32ToDouble(to, from);
+			else asm.int32ToDouble(to, from);
 			commitDouble(index, to);
 			return;
 		}
+		const own = defGeneral(index);
+		const to = own === T0 ? from : own;
 		if (kind !== TypedArrayKind.uint32) {
 			// The cached slot is loaded as part of a pair of full words.
-			if (ir.op[index] === Op.FieldSlot) asm.boxInt32(LOADED, LOADED);
-			else asm.tagInt32(LOADED);
-			commitGeneral(index, LOADED);
+			if (ir.op[index] === Op.FieldSlot) asm.boxInt32(to, from);
+			else asm.tagInt32(to, from);
+			commitGeneral(index, to);
 			return;
 		}
 		const large = asm.label();
 		const done = asm.label();
-		asm.branchBit(LOADED, 31, true, large);
-		asm.tagInt32(LOADED);
-		commitGeneral(index, LOADED);
+		asm.branchBit(from, 31, true, large);
+		asm.tagInt32(to, from);
+		commitGeneral(index, to);
 		asm.bind(done);
 		laterAt(large, () => {
 			// This half of uint32 cannot be represented by an int32 tag.
-			asm.uint32ToDouble(D0, LOADED);
-			asm.doubleToBits(LOADED, D0);
-			commitGeneral(index, LOADED);
+			asm.uint32ToDouble(D0, from);
+			asm.doubleToBits(to, D0);
+			commitGeneral(index, to);
 			asm.jump(done);
 		});
 	};
@@ -7358,8 +7436,12 @@ function encode<Relocation>(
 			resultDouble(index, to);
 			return;
 		}
-		asm.loadInteger(INTEGER_KINDS[kind]!, LOADED, base, at);
-		integerResult(index, kind);
+		if (locationOf(index) === NO_LOCATION) return;
+		// Nothing after the load can miss, so it may overwrite an operand.
+		const own = defGeneral(index);
+		const to = own === T0 ? LOADED : own;
+		asm.loadInteger(INTEGER_KINDS[kind]!, to, base, at);
+		integerResult(index, kind, to);
 	};
 	/** Writes `value` as an element of `kind` at `at` from `base`. */
 	const storeElementOf = (
@@ -8308,10 +8390,10 @@ function encode<Relocation>(
 	};
 
 	/**
-	 * Loads the unit of the string `a` at `b` into RET, or goes to `miss` when `a` is no
-	 * string or has no unit there. Clobbers the argument registers.
+	 * Loads the unit of the string `a` at `b` into `to`, or goes to `miss` when `a` is no
+	 * string or has no unit there. Clobbers the argument registers and RET.
 	 */
-	const loadCodeUnit = (a: number, b: number, miss: Label) => {
+	const loadCodeUnit = (a: number, b: number, miss: Label, to: General = RET) => {
 		const object = readBoxed(a, T1);
 		const indirect = asm.label();
 		const loaded = asm.label();
@@ -8341,10 +8423,10 @@ function encode<Relocation>(
 				LOADED,
 			);
 			asm.branchBit(CELL, STRING_LATIN1_BIT, false, asm.near(twoByte));
-			asm.loadInteger("u8", RET, T1, at);
+			asm.loadInteger("u8", to, T1, at);
 			asm.jump(loaded);
 			asm.bind(twoByte);
-			asm.loadInteger("u16", RET, T1, at);
+			asm.loadInteger("u16", to, T1, at);
 		};
 		loadStorage();
 		asm.branchTest32(ROW, STRING_INDIRECT_STORAGE, true, indirect);
@@ -8362,7 +8444,8 @@ function encode<Relocation>(
 			asm.bind(rope);
 			if (unboxed) asm.boxInt32(ARG2, key);
 			else asm.move64(ARG2, key);
-			callHelper(HELPERS.codeUnit, (to) => readInto(to, a));
+			callHelper(HELPERS.codeUnit, (first) => readInto(first, a));
+			asm.move32(to, RET);
 			asm.jump(loaded);
 		});
 	};
@@ -8371,9 +8454,11 @@ function encode<Relocation>(
 	const emitCodeUnit = (index: number, text: number, key: number, other: () => void) => {
 		const slow = asm.label();
 		const done = asm.label();
-		loadCodeUnit(text, key, slow);
-		asm.boxInt32(RET, RET);
-		resultBoxed(index, RET);
+		const own = current.rep[index] === BOXED ? defGeneral(index) : T0;
+		const to = own === T0 ? RET : own;
+		loadCodeUnit(text, key, slow, to);
+		asm.tagInt32(to);
+		resultBoxed(index, to);
 		asm.bind(done);
 		laterAt(slow, () => {
 			other();
@@ -8775,6 +8860,7 @@ function encode<Relocation>(
 		const b = ir.b[index]!;
 		const c = ir.c[index]!;
 		site = index;
+		if (body.halves.has(index)) return;
 		// Nothing reads the value, or its readers compute it where they need it.
 		if (
 			locationOf(index) === NO_LOCATION &&
@@ -9213,8 +9299,7 @@ function encode<Relocation>(
 							requireInt32Word(operand, input, miss);
 							if (delta === 1) asm.add32Immediate(LOADED, input, 1, miss);
 							else asm.sub32Immediate(LOADED, input, 1, miss);
-							asm.tagInt32(LOADED);
-							resultBoxed(index, LOADED);
+							integerResult(index, TypedArrayKind.int32);
 						}
 						asm.bind(done);
 						laterAt(miss, () => {
@@ -10077,14 +10162,12 @@ function encode<Relocation>(
 							emitComparison(test, { ...targets, next: undefined });
 						});
 					} else {
-						asm.tagInt32(LOADED);
-						resultBoxed(index, LOADED);
+						integerResult(index, TypedArrayKind.int32);
 					}
 					if (view !== miss)
 						laterAt(view, () => {
 							emitCachedViewLength(index, object, stateOffset, miss);
-							asm.tagInt32(LOADED);
-							resultBoxed(index, LOADED);
+							integerResult(index, TypedArrayKind.int32);
 							asm.jump(done);
 						});
 				} else if (viewReads.has(index)) {
@@ -10182,12 +10265,14 @@ function encode<Relocation>(
 				const to = defGeneral(index);
 				const minusOne = asm.label();
 				const done = asm.label();
-				loadCodeUnit(a, b, minusOne);
-				asm.boxInt32(to, RET);
+				const isBoxed = current.rep[index] !== INT32;
+				loadCodeUnit(a, b, minusOne, to);
+				if (isBoxed) asm.tagInt32(to);
 				asm.bind(done);
 				commitGeneral(index, to);
 				laterAt(minusOne, () => {
-					asm.constant64(to, Value.int32Tag | 0xffff_ffffn);
+					if (isBoxed) asm.constant64(to, Value.int32Tag | 0xffff_ffffn);
+					else asm.constant32(to, -1);
 					asm.jump(done);
 				});
 				return;
