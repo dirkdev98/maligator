@@ -507,6 +507,7 @@ pub fn emit(n: &ir::Regex) -> CompiledRegex {
             group_names: None,
             flags: n.flags,
             start_pred: startpredicate::predicate_for_re(n),
+            end_literal: startpredicate::end_literal(n),
             start_run: None,
             quick_checks: Vec::new(),
             switches: Vec::new(),

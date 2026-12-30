@@ -88,6 +88,14 @@ other inputs and Unicode patterns search as before. Backreferences, lookarounds,
 string sets and unbounded repetition end the analysis, so later literals are not
 used. A literal found at nearly every start falls back to the ordinary search.
 
+# Literals at the end of the input
+
+A pattern such as `([^/]*?)\.js$` fails on most inputs only after it tried every start.
+When every match has to end with the same ASCII characters at the end of the input, the
+compiled pattern keeps them, and an input that ends differently is refused before the
+search. An optional part, an alternative or a set of characters ends that suffix, and `$`
+under the `m` flag gives none.
+
 # Duplicate named groups
 
 A backreference to a name that several groups share lowers to a concatenation of

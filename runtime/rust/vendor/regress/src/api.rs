@@ -542,6 +542,9 @@ impl Regex {
         slots: &mut [i32],
     ) -> bool {
         use crate::indexing::InputIndexer;
+        if !text.as_bytes().ends_with(&self.cr.end_literal) {
+            return false;
+        }
         let input = indexing::AsciiInput::new(text, self.cr.flags.unicode);
         let matcher = MatchAttempter::with_scratch(
             &self.cr,
@@ -566,6 +569,15 @@ impl Regex {
         maximum: usize,
         slots: &mut [i32],
     ) -> bool {
+        let literal = &self.cr.end_literal;
+        if text.len() < literal.len()
+            || !text[text.len() - literal.len()..]
+                .iter()
+                .zip(literal.iter())
+                .all(|(&unit, &byte)| unit == u16::from(byte))
+        {
+            return false;
+        }
         let unicode = self.cr.flags.unicode;
         if unicode {
             let input = Utf16Input::new(text, unicode);

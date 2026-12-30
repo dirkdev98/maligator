@@ -321,6 +321,60 @@ fn inner_literal(re: &ir::Regex) -> Option<InnerLiteral> {
     })
 }
 
+/// A short literal directly before an input-end assertion can reject the whole
+/// subject. Only the consuming path is walked, so an end assertion inside a
+/// lookaround, an optional arm, or a repeated group cannot establish the fact.
+pub fn end_literal(re: &ir::Regex) -> Box<[u8]> {
+    const LIMIT: usize = 8;
+
+    fn tail(node: &Node, anchored: &mut bool, reversed: &mut Vec<u8>) -> bool {
+        match node {
+            Node::Goal
+            | Node::Empty
+            | Node::WordBoundary { .. }
+            | Node::LookaroundAssertion { .. } => true,
+            Node::Anchor {
+                anchor_type: ir::AnchorType::EndOfLine,
+                multiline: false,
+            } if reversed.is_empty() => {
+                *anchored = true;
+                true
+            }
+            Node::Cat(nodes) => nodes
+                .iter()
+                .rev()
+                .all(|node| tail(node, anchored, reversed)),
+            Node::CaptureGroup { contents, .. } => tail(contents, anchored, reversed),
+            Node::Char { c } if *anchored && *c < 0x80 && reversed.len() < LIMIT => {
+                reversed.push(*c as u8);
+                true
+            }
+            Node::ByteSequence(bytes) if *anchored => {
+                for &byte in bytes.iter().rev() {
+                    if !byte.is_ascii() || reversed.len() == LIMIT {
+                        return false;
+                    }
+                    reversed.push(byte);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    if re.flags.no_opt {
+        return Box::new([]);
+    }
+    let mut reversed = Vec::new();
+    let mut anchored = false;
+    tail(&re.node, &mut anchored, &mut reversed);
+    if reversed.len() < 2 {
+        return Box::new([]);
+    }
+    reversed.reverse();
+    reversed.into_boxed_slice()
+}
+
 /// \return the start predicate for a Regex.
 pub fn predicate_for_re(re: &ir::Regex) -> StartPredicate {
     // Check if the regex is anchored to the start - if so, we can optimize

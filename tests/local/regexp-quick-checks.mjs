@@ -138,6 +138,25 @@ const results = {
 	),
 
 	"end anchor after a character": run(backtracking(/a(?:x|$)/), "a"),
+	"required end literal preserves captures and sticky state": [
+		["dir/file.js", 4],
+		["dir/file.ts", 4],
+		["dir/\u0101.js", 4],
+		["dir/\u0101.js\n", 4],
+		["dir/js", 4],
+	].map(([subject, start]) => run(backtracking(/([^/]*?)\.js$/y), subject, start)),
+	"a line-end literal can precede more input in multiline mode": run(
+		backtracking(/([^/\n]*?)\.js$/m),
+		"file.js\nnext.ts",
+	),
+	"an alternative without an end literal can still match": run(
+		backtracking(/([^/]*?)\.js$|readme/),
+		"readme.txt",
+	),
+	"end literal admits equivalent units under Unicode case folding": run(
+		backtracking(/([^.]*?)\.ks$/iu),
+		"notes.\u212A\u017F",
+	),
 	"word boundary at the end of the subject": run(backtracking(/a(?:x|\b)/), "a"),
 	"multiline end anchor before a line feed": run(/^a(?:x|$)\nb/m, "a\nb"),
 	"lazy word stops at a boundary": run(backtracking(/\w+?\b/), "abc def"),

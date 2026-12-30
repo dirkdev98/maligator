@@ -307,6 +307,9 @@ pub struct CompiledRegex {
     // Predicate to rapidly find the first potential match.
     pub start_pred: StartPredicate,
 
+    // ASCII units that every successful consuming path ends with at input end.
+    pub end_literal: Box<[u8]>,
+
     // The ASCII characters of an unbounded loop that opens the program. A match that
     // fails from the start of a run of them fails from every start inside it, because
     // the loop could have reached every place where the later one leaves it.
