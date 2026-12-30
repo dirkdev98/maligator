@@ -38,9 +38,10 @@ for (let i = 1; i < collisionKeys.length; i++) {
 		throw new Error("broken collision chain");
 }
 
+// More names than a shape holds, so the last ones live in a table.
 const dictionary = {};
 Object.defineProperty(dictionary, "anchor", { value: 1, configurable: true });
-for (let i = 0; i < 40; i++) {
+for (let i = 0; i < 80; i++) {
 	Object.defineProperty(dictionary, "dict-" + i, {
 		value: i,
 		writable: true,
@@ -48,22 +49,21 @@ for (let i = 0; i < 40; i++) {
 		configurable: true,
 	});
 }
-if (dictionary["dict-39"] !== 39) throw new Error("broken dictionary insertion");
+if (dictionary["dict-79"] !== 79) throw new Error("broken dictionary insertion");
 
-const accessorProbe = {};
-Object.defineProperty(accessorProbe, "value", {
+Object.defineProperty(dictionary, "value", {
 	configurable: true,
 	get() {
 		return 7;
 	},
 });
-if (accessorProbe.value !== 7) throw new Error("broken accessor sidecar");
-Object.defineProperty(accessorProbe, "value", {
+if (dictionary.value !== 7) throw new Error("broken accessor sidecar");
+Object.defineProperty(dictionary, "value", {
 	configurable: true,
 	writable: true,
 	value: 8,
 });
-if (accessorProbe.value !== 8) throw new Error("broken accessor-to-data transition");
+if (dictionary.value !== 8) throw new Error("broken accessor-to-data transition");
 
 const compactedMap = new Map();
 for (let i = 0; i < 40; i++) compactedMap.set("compact-" + i, i);
