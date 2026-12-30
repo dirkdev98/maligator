@@ -189,6 +189,22 @@ const blend = `function blend(left, right) { return ${blended("left", "right")} 
 const summing = (call: string, before = "") =>
 	`export function use(a, b) { ${before} let sum = 0; for (let i = 0; i < 9; i++) sum += ${call}; return sum }`;
 
+describe("a copy leaves out what its constant arguments settle", () => {
+	const rotate =
+		"const rotate = (word, count) => (word << count) | (word >>> (32 - count));\n";
+
+	test.each<readonly [string, string, ReadonlyArray<string>]>([
+		["the distance of a shift", "use(word) { return rotate(word, 7) }", []],
+		[
+			"but not of what varies",
+			"use(word, count) { return rotate(word, count) }",
+			["Sub"],
+		],
+	])("%s", (_, use, left) => {
+		expect(operations(main(`${rotate}export function ${use}`), [Op.Sub])).toEqual(left);
+	});
+});
+
 describe("a call in a loop that passes Numbers computes them itself", () => {
 	test.each<Case>([
 		["directly", main(`${blend}${summing("blend(+a, +b)")}`)],

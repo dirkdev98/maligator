@@ -128,6 +128,8 @@ interface Size {
 	readonly elements: number;
 	/** Per branch: the parameters that decide it when they are constant. */
 	readonly decides: ReadonlyArray<ParameterSet>;
+	/** The same for each operation whose value nothing has to compute then. */
+	readonly settles: ReadonlyArray<ParameterSet>;
 }
 
 /** A function's body as its callers' inputs carry it, in a JSON-safe form. */
@@ -503,6 +505,7 @@ function sizeOf(
 	const numberWith: Array<ParameterSet> = [];
 	const conversions: Array<readonly [ParameterSet, number]> = [];
 	const decides = new Set<ParameterSet>();
+	const settles = new Set<ParameterSet>();
 	let operations = 0;
 	let bytes = 0;
 	let elements = 0;
@@ -540,14 +543,7 @@ function sizeOf(
 		if (op === Op.Param) from = numeric = 1 << a;
 		else if (isConstant(op) || op === Op.String) from = 0;
 		else if (op === Op.ConstantRead) from = numeric = 0;
-		else if (
-			isBinary(op) ||
-			op === Op.Not ||
-			op === Op.IsNullish ||
-			op === Op.TypeofIs ||
-			op === Op.TypeOf
-		)
-			from = joined(ir, index, computedFrom);
+		else if (folds(op) || op === Op.TypeOf) from = joined(ir, index, computedFrom);
 		const test = testedNumber(ir, index);
 		const goesWith = test === undefined ? NEVER : numberWith[test.value]!;
 		if (converts(op)) {
@@ -565,6 +561,7 @@ function sizeOf(
 		} else if (index >= head && !isTested) bytes += placedBytes(op, false);
 		if (op === Op.GetElement) elements++;
 		if (kindsByOperation(ir, index) === Type.number) numeric = 0;
+		if (from > 0 && folds(op)) settles.add(from);
 		computedFrom.push(from);
 		numberWith.push(numeric);
 		if (op === Op.Branch && computedFrom[a]! > 0) decides.add(computedFrom[a]!);
@@ -578,6 +575,7 @@ function sizeOf(
 		converts: conversions,
 		elements,
 		decides: [...decides],
+		settles: [...settles],
 		numberWith,
 	};
 }
@@ -1280,7 +1278,7 @@ function firstArgument(ir: FamilyIr, call: number): number {
 function argumentsOf(
 	ir: FamilyIr,
 	call: number,
-	{ params, converts, decides, arguments: vector }: CopyableBody,
+	{ params, converts, decides, settles, arguments: vector }: CopyableBody,
 	isNumber: (value: number) => boolean,
 ): Given {
 	const start = firstArgument(ir, call);
@@ -1289,14 +1287,19 @@ function argumentsOf(
 	// Which of these a conversion reads can depend on how many there are.
 	for (const [, argument] of vector?.reads ?? [])
 		if (argument !== null) converted |= 1 << argument;
-	const deciding = decides.reduce((all, needs) => all | needs, 0);
+	const varying = varyingArguments(ir, call);
+	// A constant that settles nothing would only give another body to go through.
+	const useful = [...decides, ...settles].reduce(
+		(all, needs) => ((needs & varying) === 0 ? all | needs : all),
+		0,
+	);
 	const constants = new Map<number, readonly [number, number | string]>();
 	let numbers = 0;
 	for (let at = 0; at < params; at++) {
 		const value = start + at < end ? ir.operands[start + at]! : undefined;
 		const op = value === undefined ? Op.Undefined : ir.op[value]!;
 		if (op === Op.Number) numbers |= 1 << at;
-		if ((deciding & (1 << at)) !== 0) {
+		if ((useful & (1 << at)) !== 0) {
 			if (op === Op.Number)
 				constants.set(at, [op, numberText(ir.constants[ir.a[value!]!]!)]);
 			else if (op === Op.String) constants.set(at, [op, ir.names[ir.a[value!]!]!]);
