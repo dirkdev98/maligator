@@ -4645,15 +4645,21 @@ static bool mal_ic_try_record_inherited_slot(
     return true;
 }
 
-static bool mal_ic_try_record_missing(
+typedef enum MalMissingRowResult {
+    MAL_MISSING_ROW_UNAVAILABLE,
+    MAL_MISSING_ROW_RETAINED,
+    MAL_MISSING_ROW_RECORDED,
+} MalMissingRowResult;
+
+static MalMissingRowResult mal_ic_try_record_missing(
     MalValue receiver, MalValue key_value, MalInlineCache *ic, bool site_row
 ) {
     if (!mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT)) {
-        return false;
+        return MAL_MISSING_ROW_UNAVAILABLE;
     }
     MalObject *object = mal_value_to_object(receiver);
     if (mal_object_overflow_may_hold(object, key_value)) {
-        return false;
+        return MAL_MISSING_ROW_UNAVAILABLE;
     }
 
     const MalShape *prototype_shapes[MAL_IC_POLY_EXTRA];
@@ -4661,7 +4667,7 @@ static bool mal_ic_try_record_missing(
     bool shape_chain = true;
     for (MalObject *cursor = mal_object_prototype(object); cursor != nullptr; cursor = mal_object_prototype(cursor)) {
         if (cursor->header.type != MAL_HEAP_OBJECT) {
-            return false;
+            return MAL_MISSING_ROW_UNAVAILABLE;
         }
         if (mal_object_has_public_overflow(cursor) || depth >= MAL_IC_POLY_EXTRA) {
             shape_chain = false;
@@ -4679,7 +4685,7 @@ static bool mal_ic_try_record_missing(
     if (!shape_chain && ic->mode == MAL_IC_MODE_MISSING &&
         (ic->receiver_type == MAL_IC_MISSING_SHAPE_CHAIN ||
          ic->proto_object[0] != mal_object_prototype(object))) {
-        return false;
+        return MAL_MISSING_ROW_RETAINED;
     }
 
     // A receiver shape proves only own absence. Every hit still checks its
@@ -4705,7 +4711,7 @@ static bool mal_ic_try_record_missing(
         if (!mal_ic_record_local_prototype_chain(
                 object, nullptr, ic, false)) {
             if (mal_prototype_chain_epoch == 0) {
-                return false;
+                return MAL_MISSING_ROW_UNAVAILABLE;
             }
             ic->proto_object[0] = mal_object_prototype(object);
             mal_ic_set_recorded_prototype_epoch(ic, mal_prototype_chain_epoch);
@@ -4723,7 +4729,7 @@ static bool mal_ic_try_record_missing(
     ic->megamorphic = false;
     ic->mode = MAL_IC_MODE_MISSING;
     if (site_row) MAL_PERF_COUNT(ic_load_missing_fills);
-    return true;
+    return MAL_MISSING_ROW_RECORDED;
 }
 
 /**
@@ -4960,18 +4966,16 @@ static void mal_ic_try_record_inherited(
         mal_vm_string_is_canonical_numeric_index(vm, mal_value_to_string(key.value))) return;
     MalPropertyResolution resolution = mal_object_resolve_property(object, key);
     if (!resolution.found) {
-        if (result == mal_value_new_undefined() &&
-            mal_ic_try_record_missing(receiver, key_value, ic, true)) {
-            if (!fill_shared) return;
-            MalInlineCache *stub = mal_vm_inherited_stub_for_fill(vm, object, key_value, ic);
-            if (stub != nullptr && stub != ic) {
-                // Shared replacement must bypass the per-site exact missing-chain retention policy.
-                mal_ic_detach_prototype_cache(stub);
-                *stub = (MalInlineCache) {0};
-                (void) mal_ic_try_record_missing(
-                    receiver, key_value, stub, false);
-            }
-            return;
+        if (result != MAL_VALUE_UNDEFINED) return;
+        MalMissingRowResult missing = mal_ic_try_record_missing(receiver, key_value, ic, true);
+        if (!fill_shared || missing == MAL_MISSING_ROW_UNAVAILABLE) return;
+
+        // A site may keep its first exact chain while the isolate learns other chains.
+        MalInlineCache *stub = mal_vm_inherited_stub_for_fill(vm, object, key_value, ic);
+        if (stub != nullptr && stub != ic) {
+            mal_ic_detach_prototype_cache(stub);
+            *stub = (MalInlineCache) {0};
+            (void) mal_ic_try_record_missing(receiver, key_value, stub, false);
         }
         return;
     }

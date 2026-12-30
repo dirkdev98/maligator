@@ -103,6 +103,55 @@ optional.push(readOptional(proxy));
 results["one site follows missing properties, prototype replacement and Proxy traps"] =
 	optional;
 
+function readAcrossChains(receiver) {
+	return receiver.unlistedAcrossChains;
+}
+
+const firstChain = Object.create({ label: "first" });
+const otherHolder = { label: "other" };
+const thirdHolder = { label: "third" };
+const otherChain = Object.create(otherHolder);
+const thirdChain = Object.create(thirdHolder);
+const firstReceiver = Object.create(firstChain);
+const frozenReceiver = Object.freeze(Object.create(otherChain));
+const thirdReceiver = Object.create(thirdChain);
+const receivers = [firstReceiver, frozenReceiver, thirdReceiver];
+const sharedAbsence = [];
+const readAllChains = () =>
+	receivers.map((receiver) => String(readAcrossChains(receiver)));
+for (let round = 0; round < 8; round++) readAllChains();
+sharedAbsence.push(readAllChains());
+Object.defineProperty(otherHolder, "unlistedAcrossChains", {
+	configurable: true,
+	get() {
+		thirdHolder.unlistedAcrossChains = "added by getter";
+		collect();
+		return this === frozenReceiver
+			? "getter received frozen child"
+			: "incorrect receiver";
+	},
+});
+sharedAbsence.push(readAllChains());
+delete otherHolder.unlistedAcrossChains;
+delete thirdHolder.unlistedAcrossChains;
+for (let round = 0; round < 8; round++) readAllChains();
+sharedAbsence.push(readAllChains());
+otherHolder.unlistedAcrossChains = "added again";
+sharedAbsence.push(readAllChains());
+let proxyReads = 0;
+Object.setPrototypeOf(
+	otherChain,
+	new Proxy(otherHolder, {
+		get(target, key, receiver) {
+			proxyReads++;
+			return Reflect.get(target, key, receiver);
+		},
+	}),
+);
+sharedAbsence.push(readAllChains(), proxyReads);
+results["a shared missing answer observes changes in the chain that supplied it"] =
+	sharedAbsence;
+
 function args() {
 	return arguments;
 }
