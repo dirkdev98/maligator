@@ -113,7 +113,12 @@ import type {
 	ModulePlacement,
 	PlacedEmbed,
 } from "./module-emission.ts";
-import { enumFields, isEnumTable, moduleEnums } from "./module-enums.ts";
+import {
+	enumFields,
+	foldPrivateModuleEnums,
+	isEnumTable,
+	moduleEnums,
+} from "./module-enums.ts";
 import type { ModuleEnum } from "./module-enums.ts";
 import {
 	moduleConstant,
@@ -2234,10 +2239,14 @@ export function* lowerModuleSteps(
 	): PendingDeclaration {
 		for (const stored of moduleBody === undefined ? [written] : written.functions)
 			verifyRestored(stored);
-		const projected =
+		const required =
 			requireSites === undefined
 				? written
 				: projectRequires(written, names, requireSites);
+		const projected =
+			name === COMMONJS_WRAPPER && !moduleEval && !options.mutablePrimordials
+				? foldPrivateModuleEnums(program, required, names)
+				: required;
 		const where: Placement = {
 			family: name,
 			origin,

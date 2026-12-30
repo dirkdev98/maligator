@@ -3333,7 +3333,7 @@ class Parser {
 		to: number,
 	): void {
 		const writer = this.#writer;
-		if (slot !== SHARED && this.#isOfProgram && !this.#commonJS) {
+		if (slot !== SHARED && this.#isOfProgram) {
 			const enumCall =
 				kind === LocalKind.variable &&
 				from < to &&

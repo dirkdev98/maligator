@@ -5,12 +5,22 @@ import { Op } from "../ir.ts";
 import type { LiteralProperty } from "../ir.ts";
 import type { SsaBuilder } from "../ssa.ts";
 import { emitString } from "../string-emission.ts";
-import { BodyFlag, BodyReader, Header, HirOp, LocalKind } from "./hir.ts";
-import type { FunctionHir } from "./hir.ts";
+import {
+	BodyFlag,
+	BodyReader,
+	Header,
+	HirOp,
+	LocalKind,
+	OperandKind,
+	OPERATIONS,
+	withOperations,
+} from "./hir.ts";
+import type { ChangedOperation, FunctionHir } from "./hir.ts";
 import { moduleConstant } from "./module-facts.ts";
 import { moduleOpAt, ModuleOperands } from "./module-operands.ts";
 import type { ModuleStatement, ProgramBody, WrittenDeclarator } from "./module-syntax.ts";
 import type { NameTable } from "./names.ts";
+import { eachLink } from "./outer-uses.ts";
 
 export interface EnumMember {
 	readonly key: string;
@@ -218,6 +228,181 @@ export function moduleEnums(
 	return found;
 }
 
+/** Projects reads of an initialized private numeric enum in a strict CommonJS wrapper. */
+export function foldPrivateModuleEnums(
+	program: ProgramBody,
+	wrapper: FunctionHir,
+	names: NameTable,
+): FunctionHir {
+	if (!program.enumSyntax || (wrapper.body[Header.flags]! & BodyFlag.strict) === 0)
+		return wrapper;
+	const candidates = moduleEnums(program, names, true);
+	if (candidates.length === 0) return wrapper;
+	const root = new BodyReader(wrapper.body, names);
+	const repeated = new Set(program.repeatedVariables?.map(({ slot }) => slot));
+	const declarations = Map.groupBy(program.declarators ?? [], ({ slot }) => slot);
+	const bindings = new Map<number, EnumCapture>();
+	for (const literal of candidates) {
+		const { slot } = literal.declaration;
+		if (
+			!root.isOwnLocal(slot) ||
+			repeated.has(slot) ||
+			declarations.get(slot)?.length !== 1
+		)
+			continue;
+		const values = numericEnumValues(literal, names);
+		if (values === undefined || values.size === 0) continue;
+		bindings.set(slot, {
+			candidate: { literal, values, reads: [], escaped: false },
+			initialized: false,
+		});
+	}
+	if (bindings.size === 0) return wrapper;
+	collectPrivateEnumReads(wrapper, names, bindings);
+	const edits = new Map<FunctionHir, Map<number, ChangedOperation>>();
+	for (const { candidate } of bindings.values()) {
+		if (candidate.escaped) continue;
+		for (const { written, at, member, position, value } of candidate.reads) {
+			let changes = edits.get(written);
+			if (changes === undefined)
+				edits.set(written, (changes = new Map<number, ChangedOperation>()));
+			changes.set(at, { op: HirOp.SmallInt, operand: value, position });
+			// Preserve operation indices for closure plans and source ranges. A Number passes
+			// through ToNumber unchanged, so normal SSA simplification drops the second word.
+			changes.set(member, { op: HirOp.ToNumber, operand: 0, position });
+		}
+	}
+	return edits.size === 0 ? wrapper : apply(wrapper);
+
+	function apply(written: FunctionHir): FunctionHir {
+		const changes = edits.get(written);
+		const functions = written.functions.map(apply);
+		if (
+			changes === undefined &&
+			functions.every((child, index) => child === written.functions[index])
+		)
+			return written;
+		const body =
+			changes === undefined
+				? written.body
+				: withOperations(written.body, written.body[Header.entry]!, changes);
+		return { ...written, body, functions };
+	}
+}
+
+function numericEnumValues(
+	literal: ModuleEnum,
+	names: NameTable,
+): ReadonlyMap<string, number> | undefined {
+	const reader = new BodyReader(literal.body.body, names);
+	const values = new Map<string, number>();
+	for (const { key, from, to } of literal.members) {
+		if (key === "__proto__" || CALLED_WITH_OBJECT.has(key)) return undefined;
+		if (moduleOpAt(reader, from) === HirOp.String) {
+			values.delete(key);
+			continue;
+		}
+		const value = numericMember(reader, from, to);
+		if ((value | 0) === value && !Object.is(value, -0)) values.set(key, value);
+		else values.delete(key);
+	}
+	return values;
+}
+
+interface EnumCapture {
+	readonly candidate: PrivateEnum;
+	readonly initialized: boolean;
+}
+
+interface PrivateEnum {
+	readonly literal: ModuleEnum;
+	readonly values: ReadonlyMap<string, number>;
+	readonly reads: Array<{
+		written: FunctionHir;
+		at: number;
+		member: number;
+		position: number;
+		value: number;
+	}>;
+	escaped: boolean;
+}
+
+/** Outside its initializer, the private receiver can only be used by plain own data reads. */
+function collectPrivateEnumReads(
+	root: FunctionHir,
+	names: NameTable,
+	bindings: ReadonlyMap<number, EnumCapture>,
+): void {
+	const initializers = new Map<number, number>();
+	for (const {
+		candidate: { literal },
+	} of bindings.values())
+		initializers.set(literal.from, literal.to);
+	const pending = [{ written: root, bindings }];
+	for (const { written, bindings } of pending) {
+		const inRoot = written === root;
+		const reader = new BodyReader(written.body, names);
+		const after = ({ candidate, initialized }: EnumCapture, pc: number) =>
+			initialized || (inRoot && pc >= candidate.literal.to);
+		while (reader.next()) {
+			const { op, operand, pc } = reader;
+			const end = inRoot ? initializers.get(pc) : undefined;
+			if (end !== undefined) {
+				reader.seek(end - 1);
+				continue;
+			}
+			if (op === HirOp.Function) {
+				const child = written.functions[operand]!;
+				const hoisted = inRoot && moduleOpAt(reader, pc + 1) === HirOp.DeclareFunction;
+				reader.seek(pc);
+				let captures: Map<number, EnumCapture> | undefined;
+				let outer = 0;
+				eachLink(reader, child, (linked) => {
+					const capture = bindings.get(linked);
+					if (capture !== undefined && !capture.candidate.escaped)
+						(captures ??= new Map<number, EnumCapture>()).set(~outer, {
+							candidate: capture.candidate,
+							initialized: !hoisted && after(capture, pc),
+						});
+					outer++;
+				});
+				if (captures !== undefined) pending.push({ written: child, bindings: captures });
+				continue;
+			}
+			const kind = OPERATIONS[op]!.operand;
+			if (
+				op === HirOp.Link ||
+				(kind !== OperandKind.binding && kind !== OperandKind.local)
+			)
+				continue;
+			const capture = bindings.get(operand);
+			if (capture === undefined || capture.candidate.escaped) continue;
+			const { candidate } = capture;
+			if (
+				inRoot &&
+				op === HirOp.InitializeBinding &&
+				pc === candidate.literal.declaration.to
+			)
+				continue;
+			if (op !== HirOp.ReadBinding || moduleOpAt(reader, pc + 1) !== HirOp.GetNamed) {
+				reader.seek(pc);
+				candidate.escaped = true;
+				continue;
+			}
+			const value = candidate.values.get(reader.name(reader.operand));
+			if (value === undefined) candidate.escaped = true;
+			else if (after(capture, pc))
+				candidate.reads.push({
+					written,
+					at: pc,
+					member: reader.pc,
+					position: reader.position,
+					value,
+				});
+		}
+	}
+}
+
 function enumMembers(
 	body: FunctionHir,
 	names: NameTable,
@@ -348,9 +533,16 @@ function numericLiteral(reader: BodyReader, inputs: Int32Array, pc: number) {
 		op = moduleOpAt(reader, from);
 	}
 	if (op !== HirOp.SmallInt && op !== HirOp.Number) return undefined;
-	let value = op === HirOp.SmallInt ? reader.operand : reader.constant(reader.operand);
-	for (let at = from + 1; at <= pc; at++) {
+	return { from, value: numericMember(reader, from, pc + 1) };
+}
+
+function numericMember(reader: BodyReader, from: number, to: number): number {
+	let value =
+		moduleOpAt(reader, from) === HirOp.SmallInt
+			? reader.operand
+			: reader.constant(reader.operand);
+	for (let at = from + 1; at < to; at++) {
 		value = moduleOpAt(reader, at) === HirOp.Neg ? -value : ~value;
 	}
-	return { from, value };
+	return value;
 }
