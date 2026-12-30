@@ -1029,11 +1029,11 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(csel(to, to, ZR, Cond.NE));
 	}
 
-	/** `to` = true or false from a condition already in the flags: true is one below false. */
+	/** `to` = true or false from a condition already in the flags: true is one above false. */
 	#booleanFromFlags(to: General, cond: Condition, temp: General): void {
 		this.emit(cset(temp, cond));
 		this.movConstant(to, Value.false);
-		this.emit(sub(to, to, temp));
+		this.emit(add(to, to, temp));
 	}
 
 	boolean(

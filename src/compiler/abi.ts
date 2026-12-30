@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 165;
+export const PACK_ABI_VERSION = 166;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
 export const DelegateResult = {
@@ -304,14 +304,14 @@ export const UnaryCode = {
 
 /** NaN-boxed immediates from `runtime/src/value.h`. */
 export const Value = {
-	null: 0xfff9_0000_0000_0002n,
-	undefined: 0xfff9_0000_0000_0003n,
-	true: 0xfff9_0000_0000_0004n,
-	false: 0xfff9_0000_0000_0005n,
+	null: 0xfff9_0000_0000_0000n,
+	undefined: 0xfff9_0000_0000_0001n,
+	true: 0xfff9_0000_0000_0003n,
+	false: 0xfff9_0000_0000_0002n,
 	nan: 0x7ff8_0000_0000_0000n,
 	int32Tag: 0xfff8_0000_0000_0000n,
 	/** An absent slot of an array's dense elements. */
-	hole: 0xfff9_0000_0000_000an,
+	hole: 0xfff9_0000_0000_0008n,
 	/** The least heap reference; every heap reference compares at or above it, unsigned. */
 	heapLow: 0xfffa_0000_0000_0000n,
 	objectClass: 0xfffd,

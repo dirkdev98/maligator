@@ -1084,10 +1084,10 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	#boolean(to: number, cond: Condition): void {
-		this.constant64(to, Value.true);
-		// The low byte differs only in the false value's bottom bit.
-		this.#asm.setcc(invert(cond), to);
-		this.#asm.aluImm("or", 8, to, Number(Value.true & 0xffn));
+		this.constant64(to, Value.false);
+		// The low byte differs only in the true value's bottom bit.
+		this.#asm.setcc(cond, to);
+		this.#asm.aluImm("or", 8, to, Number(Value.false & 0xffn));
 	}
 
 	boolean(

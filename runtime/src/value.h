@@ -73,10 +73,12 @@ typedef u64 MalValue;
 #define MAL_VALUE_CALLABLE 0xFFFF000000000000
 #define MAL_VALUE_CLASS_MASK 0xFFFF000000000000
 
-#define MAL_VALUE_NULL (MAL_VALUE_STATIC | 0x02)
-#define MAL_VALUE_UNDEFINED (MAL_VALUE_STATIC | 0x03)
-#define MAL_VALUE_TRUE (MAL_VALUE_STATIC | 0x04)
-#define MAL_VALUE_FALSE (MAL_VALUE_STATIC | 0x05)
+// Nullish, falsy, and boolean values each occupy a contiguous range. A mask that clears one bit
+// turns the array hole into null, so one test finds what is nullish or absent.
+#define MAL_VALUE_NULL MAL_VALUE_STATIC
+#define MAL_VALUE_UNDEFINED (MAL_VALUE_STATIC | 0x01)
+#define MAL_VALUE_FALSE (MAL_VALUE_STATIC | 0x02)
+#define MAL_VALUE_TRUE (MAL_VALUE_STATIC | 0x03)
 // The "empty"/uninitialized sentinel: a let/const/class binding in its temporal
 // dead zone. Never a real JS value; reading one throws ReferenceError.
 #define MAL_VALUE_EMPTY (MAL_VALUE_STATIC | 0x09)
@@ -84,7 +86,7 @@ typedef u64 MalValue;
 // vector (distinct from a present `undefined`). Never escapes to JS — a read of a
 // hole resolves like a missing own property (proto lookup; HasProperty is false).
 // A static (non-pointer) value, so GC tracing skips it.
-#define MAL_VALUE_ARRAY_HOLE (MAL_VALUE_STATIC | 0x0A)
+#define MAL_VALUE_ARRAY_HOLE (MAL_VALUE_STATIC | 0x08)
 // A reserved data slot whose first read allocates a fresh empty Array.
 #define MAL_VALUE_LAZY_ARRAY (MAL_VALUE_STATIC | 0x0B)
 
@@ -150,7 +152,7 @@ static inline bool mal_value_is_undefined(MalValue value) {
 
 /** Check if the value is null or undefined. */
 static inline bool mal_value_is_nil(MalValue value) {
-    return mal_value_is_null(value) || mal_value_is_undefined(value);
+    return value - MAL_VALUE_NULL <= MAL_VALUE_UNDEFINED - MAL_VALUE_NULL;
 }
 
 /** Create the uninitialized ("empty") sentinel for a binding in its TDZ. */
@@ -180,7 +182,7 @@ static inline MalValue mal_value_new_boolean(bool value) {
 
 /** Check if the MalValue is a boolean. */
 static inline bool mal_value_is_boolean(MalValue value) {
-    return value == MAL_VALUE_TRUE || value == MAL_VALUE_FALSE;
+    return value - MAL_VALUE_FALSE <= MAL_VALUE_TRUE - MAL_VALUE_FALSE;
 }
 
 /** Convert MalValue to a boolean. */
@@ -708,9 +710,9 @@ bool mal_value_is_truthy_primitive(MalValue value);
  * Check if the value is truthy.
  */
 static inline bool mal_value_is_truthy(MalValue value) {
+    if (mal_value_is_object(value)) return true;
+    if (value - MAL_VALUE_NULL <= MAL_VALUE_TRUE - MAL_VALUE_NULL) return value == MAL_VALUE_TRUE;
     if (mal_value_is_int32(value)) return mal_value_to_i32(value) != 0;
-    if (value == MAL_VALUE_TRUE || mal_value_is_object(value)) return true;
-    if (value == MAL_VALUE_FALSE || mal_value_is_nil(value)) return false;
     return mal_value_is_truthy_primitive(value);
 }
 

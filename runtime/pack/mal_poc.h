@@ -42,12 +42,12 @@ void mal_poc_pop_root_frame(MalVm *vm, struct MalRootFrame *frame);
 typedef struct MalEnv MalEnv;
 
 /* Immediate encodings from runtime/src/value.h that generated code embeds as constants. */
-#define MAL_POC_NULL ((MalValue) 0xFFF9000000000002u)
-#define MAL_POC_UNDEFINED ((MalValue) 0xFFF9000000000003u)
-#define MAL_POC_TRUE ((MalValue) 0xFFF9000000000004u)
-#define MAL_POC_FALSE ((MalValue) 0xFFF9000000000005u)
+#define MAL_POC_NULL ((MalValue) 0xFFF9000000000000u)
+#define MAL_POC_UNDEFINED ((MalValue) 0xFFF9000000000001u)
+#define MAL_POC_TRUE ((MalValue) 0xFFF9000000000003u)
+#define MAL_POC_FALSE ((MalValue) 0xFFF9000000000002u)
 #define MAL_POC_INT32_TAG ((MalValue) 0xFFF8000000000000u)
-#define MAL_POC_ARRAY_HOLE ((MalValue) 0xFFF900000000000Au)
+#define MAL_POC_ARRAY_HOLE ((MalValue) 0xFFF9000000000008u)
 /*
  * No JavaScript value: an uninitialized binding holds it, and the runtime operation
  * that steps an iterator returns it once the iterator is done.

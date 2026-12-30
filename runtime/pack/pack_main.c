@@ -74,6 +74,11 @@ static_assert(MAL_POC_TRUE == MAL_VALUE_TRUE, "mal_poc.h true encoding");
 static_assert(MAL_POC_FALSE == MAL_VALUE_FALSE, "mal_poc.h false encoding");
 static_assert(MAL_POC_INT32_TAG == MAL_VALUE_INT32, "mal_poc.h int32 encoding");
 static_assert(MAL_POC_ARRAY_HOLE == MAL_VALUE_ARRAY_HOLE, "mal_poc.h hole encoding");
+static_assert(
+    MAL_VALUE_UNDEFINED == MAL_VALUE_NULL + 1 && MAL_VALUE_FALSE == MAL_VALUE_NULL + 2 &&
+        MAL_VALUE_TRUE == MAL_VALUE_NULL + 3 &&
+        __builtin_popcountll(MAL_VALUE_ARRAY_HOLE ^ MAL_VALUE_NULL) == 1,
+    "the compiler tests for nullish, falsy and absent values as one range");
 static_assert(MAL_POC_HEAP_LOW == MAL_VALUE_STRING, "mal_poc.h least heap reference");
 static_assert(MAL_POC_PAYLOAD_MASK == MAKS_PTR, "mal_poc.h heap payload mask");
 static_assert(MAL_POC_HEAP_TYPE_OFFSET == offsetof(MalHeapHeader, type), "mal_poc.h heap type offset");

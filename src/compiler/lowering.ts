@@ -2951,14 +2951,7 @@ function encode<Relocation>(
 
 	/** The helper's result is a boxed boolean once its exception check passes. */
 	const branchOnBoolean = (targets: BranchTargets) =>
-		decide(targets, (holds, to) =>
-			asm.branch32Immediate(
-				holds ? "eq" : "ne",
-				RET,
-				Number(BigInt.asUintN(32, Value.true)),
-				to,
-			),
-		);
+		decide(targets, (holds, to) => asm.branchTest32(RET, 1, holds, to));
 
 	/**
 	 * The comparison with an integer that is all the length that `index` reads is for, when
@@ -3050,29 +3043,25 @@ function encode<Relocation>(
 			asm.branch64Constant("hs", from, least, TAG, truthy);
 		}
 		let left = types & ~(NULLISH | Type.boolean);
-		if (left === types) {
-			// No immediate.
-		} else if (types === Type.boolean) {
-			decide(targets, (holds, to) =>
-				asm.branch64Constant(holds ? "eq" : "ne", from, Value.true, T1, to),
-			);
+		if (types === Type.boolean) {
+			decide(targets, (holds, to) => asm.branchTest32(from, 1, holds, to));
 			return;
-		} else {
-			// null, undefined, true and false are consecutive words, of which only true is truthy.
-			asm.constant64(T1, Value.null);
-			asm.sub64(T1, from, T1);
-			const last = (types & Type.boolean) === 0 ? 1 : 3;
-			if (last === 3)
-				asm.branch64Immediate("eq", T1, Number(Value.true - Value.null), truthy);
+		}
+		if (left !== types) {
+			// True needs its own branch when a later test would inspect it as a different type.
+			asm.constant64(TAG, Value.null);
+			asm.sub64(T1, from, TAG);
+			const hasBoolean = (types & Type.boolean) !== 0;
+			const last = Number((hasBoolean ? Value.false : Value.undefined) - Value.null);
 			if ((left & ~Type.symbol) === 0) {
-				if (left === 0) asm.jump(falsy);
-				else
-					decide(targets, (holds, to) =>
-						asm.branch64Immediate(holds ? "hi" : "ls", T1, last, to),
-					);
+				decide(targets, (holds, to) =>
+					asm.branch64Immediate(holds ? "hi" : "ls", T1, last, to),
+				);
 				return;
 			}
 			asm.branch64Immediate("ls", T1, last, falsy);
+			if (hasBoolean)
+				asm.branch64Immediate("eq", T1, Number(Value.true - Value.null), truthy);
 		}
 		left &= ~Type.object;
 		if ((left & Type.number) !== 0) {
@@ -3990,7 +3979,7 @@ function encode<Relocation>(
 			asm.constant64(TAG, Value.null);
 			asm.sub64(T1, from, TAG);
 			if (targets !== undefined && a === index - 1 && holeFeedsNullish(a)) {
-				// This merges the hole with null. The fourth bit pattern is a lazy named slot,
+				// This merges the hole with null. The other aliased word is the TDZ sentinel,
 				// which cannot occur in a dense elements vector.
 				asm.and64Immediate(T1, T1, ~Number(Value.hole - Value.null));
 			}
@@ -4007,7 +3996,7 @@ function encode<Relocation>(
 				return;
 			}
 			if (answer === "boolean") {
-				asm.constant64(T1, Value.true);
+				asm.constant64(T1, Value.false);
 				asm.sub64(T1, from, T1);
 				finishImmediate(other ? "hi" : "ls", 64, T1, 1, true);
 				return;
