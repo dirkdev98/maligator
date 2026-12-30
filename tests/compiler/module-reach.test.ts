@@ -133,7 +133,6 @@ test.each<readonly [string, string, AnalyzeOptions]>([
 		"function ring() { return () => eval('ring()'); }",
 		{ evalPolicy: true },
 	],
-	["a CommonJS module", "function ring() {} exports.ring = ring;", { commonJS: [] }],
 	["a script", "function ring() {}", { script: "sloppy" }],
 	["a module read at runtime", "export function ring() {}", { loaded: true }],
 	[

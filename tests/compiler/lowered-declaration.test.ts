@@ -2,7 +2,10 @@ import { expect, test } from "vitest";
 import { PositionInitializer, PositionName } from "../../src/compiler/abi.ts";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import { lowerModule as lowerModuleDeclarations } from "../../src/compiler/frontend/module.ts";
-import { optimizeDeclaration } from "../../src/compiler/lowered-declaration.ts";
+import {
+	absoluteOrigin,
+	optimizeDeclaration,
+} from "../../src/compiler/lowered-declaration.ts";
 import { sha256 } from "./program.ts";
 
 function lowered(source: string) {
@@ -31,14 +34,17 @@ function expectReplay(source: string) {
 
 	const replayed = declarations.flatMap((declaration) => {
 		const result = optimizeDeclaration(declaration, inputs, describesCalls);
-		return result.summaries.map((summary) => {
+		return result.summaries.map(({ relativeOrigin, ...summary }) => {
 			const { name } = summary;
 			expect(result.lowered.get(name)).toEqual(module.family(name));
 			expect(result.positions.get(name)).toEqual(module.positions(name));
 			expect(result.callSites.get(name) ?? []).toEqual(module.callSites(name));
 			expect(result.revisits.get(name)).toEqual(module.revisits(name));
 			expect(result.growth.get(name)).toEqual(module.growth(name));
-			return { ...summary, origin: declaration.origin };
+			return {
+				...summary,
+				origin: absoluteOrigin(relativeOrigin, declaration.origin),
+			};
 		});
 	});
 	expect(replayed).toEqual(

@@ -41,6 +41,8 @@ test.each<readonly [string, source: string]>([
 	["reads and writes typed arrays", filled("a[i] = a[i] * 0.5 + i")],
 	["updates an element in place", filled("a[i] += 2; a[i]--")],
 	["builds a string", filled("text += a[i]", 'let text = ""')],
+	["is in an async function", filled("a[i] = i").replace("function", "async function")],
+	["is in a generator", filled("a[i] = i").replace("function", "function*")],
 	["leaves early", filled("if (a[i] > 3) break; if (a[i] < 0) continue; a[i] = 1")],
 	["stores what may be a Number", filled("a[i] = given")],
 	["stores a field of what it was given", filled("a[i] = given.size")],
@@ -307,19 +309,11 @@ export function use(rules, seen) {
 }`,
 	],
 	[
-		"waits",
+		"waits in every turn",
 		`export async function use(n) {
 	const a = new Float64Array(n)
-	for (let i = 0; i < a.length; i++) a[i] = i
+	for (let i = 0; i < a.length; i++) a[i] = await i
 	return a
-}`,
-	],
-	[
-		"is in a generator",
-		`export function* use(n) {
-	const a = new Float64Array(n)
-	for (let i = 0; i < a.length; i++) a[i] = i
-	yield a
 }`,
 	],
 	[
