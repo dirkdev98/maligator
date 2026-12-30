@@ -421,6 +421,7 @@ export const PlainVm = {
 	freshMark: 21_252,
 	shapeRoot: 21_264,
 	codeUnitStrings: 70_096,
+	chainRows: 336,
 } as const;
 
 /** Offsets in or to the saved frame of a running coroutine. */
@@ -444,6 +445,7 @@ export const RealmVm = {
 	codeUnitStrings: 67_512,
 	intrinsics: 21_976,
 	currentRealm: 21_992,
+	chainRows: 320,
 } as const;
 
 /** Intrinsics in the VM of a pack without realms. */
@@ -583,6 +585,21 @@ export const STORAGE_FIELDS_OFFSET = 8;
 export const STORAGE_OVERFLOW_OFFSET = 16;
 /** `MalTable`'s byte that says that its values are still those of an object literal. */
 export const TABLE_AS_MADE_OFFSET = 39;
+/** `MalTable`'s u32 count of rows, and where those are. */
+export const TABLE_COUNT_OFFSET = 24;
+export const TABLE_ROWS_OFFSET = 48;
+/**
+ * A `MalTableEntry`: a word with the address of the name, whose upper half says from
+ * `TABLE_KIND_SHIFT` on what the row is, and then the value.
+ */
+export const TABLE_ROW_SIZE = 16;
+export const TABLE_ROW_VALUE_OFFSET = 8;
+export const TABLE_KIND_SHIFT = 48;
+export const TABLE_KIND_BITS = 2;
+export const TABLE_STRING_KIND = 2;
+export const TABLE_ACCESSOR_BIT = 53;
+/** Set when a private element owns what its row points at. */
+export const TABLE_OWNS_DATA_BIT = 57;
 /** `MalString`'s u32 length in UTF-16 code units, where a `MalBigInt` has its sign. */
 export const STRING_LENGTH_OFFSET = 4;
 /**
@@ -617,6 +634,8 @@ export const CACHE_KEY_OFFSET = 8;
 export const CACHE_MODE_OFFSET = 67;
 export const CACHE_VALUE_OFFSET = 16;
 export const CACHE_OBJECT_OFFSET = 24;
+/** The position of a row in an object's table, plus one. Whether it still has the name is for the reader to see. */
+export const CACHE_TABLE_ROW_OFFSET = 24;
 /** How often a `MalPocLayout`, which has a site's cache, was asked to learn, and when it stops. */
 export const LAYOUT_ATTEMPTS_OFFSET = 12;
 export const LAYOUT_ATTEMPTS = 32;
@@ -632,6 +651,23 @@ export const CACHE_RECEIVER_TYPE_OFFSET = 68;
 export const CACHE_MODE_INHERITED_VALUE = 1;
 export const CACHE_MODE_TYPED_ARRAY_LENGTH = 10;
 export const CACHE_MODE_WATCHED_VALUE = 15;
+export const CACHE_MODE_OWN_TABLE = 9;
+/**
+ * A name that isn't there. With `CACHE_MISSING_EXACT` as its receiver type and a count, the row
+ * goes for the prototype at `CACHE_PROTO_OFFSET` and for the shape of any row, for the one at
+ * `CACHE_MISSING_SHAPE_OFFSET` and for the two at `CACHE_MISSING_SHAPES_OFFSET`.
+ */
+export const CACHE_MODE_MISSING = 7;
+export const CACHE_MISSING_EXACT = 1;
+export const CACHE_MISSING_SHAPE_OFFSET = 16;
+export const CACHE_MISSING_SHAPES_OFFSET = 40;
+export const CACHE_SIZE = 72;
+/**
+ * The VM's rows for names that ordinary objects inherit or lack, at `chainRows`: two for each
+ * hash of a shape, a prototype and a name, the second so many rows behind the first.
+ */
+export const CHAIN_ROWS_BITS = 12;
+export const CHAIN_ROWS_SPREAD = 0x9e3779b97f4a7c15n;
 /**
  * A store that gives an object of the row's shape its next field, with the shape at
  * `CACHE_CHILD_OFFSET`. It goes for the prototype at `CACHE_OBJECT_OFFSET` and for those at

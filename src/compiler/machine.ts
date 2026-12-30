@@ -302,6 +302,8 @@ export interface Machine<Relocation = unknown> {
 	and32(to: General, a: General, b: General): void;
 	or32(to: General, a: General, b: General): void;
 	xor32(to: General, a: General, b: General): void;
+	/** `a ^ (b >>> by | b << 64 - by)`. Clobbers TAG, which may be `b`. */
+	xorRotated64(to: General, a: General, b: General, by: number): void;
 	not32(to: General, a: General): void;
 	/**
 	 * The low bytes of `from`, as many as `kind` has, in the other order. 16-bit kinds extend

@@ -52,6 +52,7 @@ import {
 	csel,
 	cset,
 	csnegW,
+	eorRotated,
 	eorW,
 	fabs,
 	fadd,
@@ -740,6 +741,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	xor32(to: General, a: General, b: General): void {
 		this.emit(eorW(to, a, b));
+	}
+
+	xorRotated64(to: General, a: General, b: General, by: number): void {
+		this.emit(eorRotated(to, a, b, by));
 	}
 
 	not32(to: General, a: General): void {

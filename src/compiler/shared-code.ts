@@ -2,13 +2,30 @@ import {
 	ARRAY_ELEMENTS_OFFSET,
 	BoundFunction,
 	CACHE_KEY_OFFSET,
+	CACHE_MISSING_EXACT,
+	CACHE_MISSING_SHAPES_OFFSET,
+	CACHE_MISSING_SHAPE_OFFSET,
+	CACHE_MODE_INHERITED_VALUE,
+	CACHE_MODE_MISSING,
 	CACHE_MODE_OFFSET,
+	CACHE_MODE_OWN_TABLE,
+	CACHE_MODE_WATCHED_VALUE,
+	CACHE_OBJECT_OFFSET,
 	CACHE_OTHER_SHAPES,
 	CACHE_OTHER_SHAPES_OFFSET,
 	CACHE_OTHER_SLOTS_OFFSET,
 	CACHE_POLY_COUNT_OFFSET,
+	CACHE_PROTO_OFFSET,
+	CACHE_RECEIVER_TYPE_OFFSET,
 	CACHE_SHAPE_OFFSET,
+	CACHE_SIZE,
 	CACHE_SLOT_OFFSET,
+	CACHE_TABLE_ROW_OFFSET,
+	CACHE_VALUE_OFFSET,
+	CACHE_WATCHED_EPOCH_OFFSET,
+	CALLABLE_CLASS,
+	CHAIN_ROWS_BITS,
+	CHAIN_ROWS_SPREAD,
 	DISPATCHED_ARGUMENTS,
 	FUNCTION_ENVIRONMENT_OFFSET,
 	FUNCTION_INDEX_OFFSET,
@@ -19,6 +36,7 @@ import {
 	NATIVE_DIRECT_ARGUMENTS,
 	NATIVE_DIRECT_OFFSET,
 	NATIVE_HAS_DIRECT_OFFSET,
+	OBJECT_CLASS,
 	OBJECT_COMPACT_FIELDS_OFFSET,
 	OBJECT_EXTERNAL_STORAGE,
 	OBJECT_FLAGS_OFFSET,
@@ -26,6 +44,7 @@ import {
 	OBJECT_SHAPE_OFFSET,
 	OBJECT_STORAGE_MASK,
 	OBJECT_STORAGE_OFFSET,
+	OBJECT_STORAGE_RECORD,
 	PlainIntrinsic,
 	PlainVm,
 	PLAIN_FUNCTION_ENTRY_OFFSET,
@@ -45,9 +64,20 @@ import {
 	SITE_CACHE_OFFSET,
 	SITE_OWN_SHAPE_OFFSET,
 	STORAGE_FIELDS_OFFSET,
+	STORAGE_OVERFLOW_OFFSET,
+	STORAGE_PROTOTYPE_OFFSET,
 	SYMBOL_FLAGS_OFFSET,
 	SYMBOL_HINT_SHIFT,
 	SYMBOL_PRIVATE_SHAPE_OFFSET,
+	TABLE_ACCESSOR_BIT,
+	TABLE_COUNT_OFFSET,
+	TABLE_KIND_BITS,
+	TABLE_KIND_SHIFT,
+	TABLE_OWNS_DATA_BIT,
+	TABLE_ROWS_OFFSET,
+	TABLE_ROW_SIZE,
+	TABLE_ROW_VALUE_OFFSET,
+	TABLE_STRING_KIND,
 	TypedArrayKind,
 	Value,
 	VM_CALL_ENTRIES_OFFSET,
@@ -402,14 +432,6 @@ export const SHARED_BODIES: Readonly<
 > = { viewElement, privateShape, movedFields, sparseElement, siteSlot };
 
 /**
- * Branches to `miss` unless the site at `site` remembers own fields, whose mode is zero. Most
- * sites that ask a helper don't, so this comes before anything else.
- */
-function requireOwnFields(asm: Machine, site: General, miss: Label): void {
-	asm.branchByteAt(site, SITE_CACHE_OFFSET + CACHE_MODE_OFFSET, true, asm.near(miss));
-}
-
-/**
  * `slot` = where the shape in `shape` has the name of the site at `site`, which remembers own
  * fields: a store's as one that it may write. `known` emits what follows then, and the code
  * goes on behind this without an answer. Clobbers `temp` and TAG.
@@ -473,7 +495,8 @@ function siteSlot(asm: Machine, target: SharedCodeTarget): void {
 	const unknown = asm.label();
 	const done = asm.label();
 	const operands = { shape: T0, site: ROW, slot: LOADED, temp: T1 };
-	requireOwnFields(asm, ROW, unknown);
+	// The mode of a row of own fields is zero.
+	asm.branchByteAt(ROW, SITE_CACHE_OFFSET + CACHE_MODE_OFFSET, true, asm.near(unknown));
 	rememberedSlot(asm, target, operands, true, () => {
 		asm.add64Immediate(ROW, LOADED, OBJECT_COMPACT_FIELDS_OFFSET / KEY_SIZE);
 		asm.jump(asm.near(done));
@@ -486,7 +509,8 @@ function siteSlot(asm: Machine, target: SharedCodeTarget): void {
 /**
  * Answers a named read whose site has met other shapes than the last one, when one of them, or
  * the slot that the first has the name in, fits the receiver. The site then expects this shape
- * next. Everything that it doesn't know is the helper's, which has the same arguments still.
+ * next. A receiver without such a field may still get its answer from a row for something else.
+ * Everything that no row knows is the helper's, which has the same arguments still.
  */
 function siteField(asm: Machine, target: SharedCodeTarget): void {
 	const { ARGS, CELL, LOADED, RET, ROW, TAG } = target.roles;
@@ -494,7 +518,10 @@ function siteField(asm: Machine, target: SharedCodeTarget): void {
 	const missed = asm.label();
 	const elsewhere = asm.label();
 	const open = asm.label();
-	requireOwnFields(asm, site, missed);
+	const notOwn = asm.label();
+	// The mode of a row of own fields is zero. Most sites that ask have another, so it's first.
+	asm.load8(ROW, site, SITE_CACHE_OFFSET + CACHE_MODE_OFFSET);
+	asm.branchZero32(ROW, false, asm.near(notOwn));
 	asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
 	asm.branch64("lo", RET, TAG, asm.near(missed));
 	asm.payload(CELL, RET);
@@ -515,7 +542,214 @@ function siteField(asm: Machine, target: SharedCodeTarget): void {
 		asm.branchZero64(CELL, false, asm.near(open));
 		asm.jump(missed);
 	});
+	siteChain(asm, target, asm.near(missed));
+	asm.bind(notOwn);
+	siteRow(asm, target, asm.near(missed));
 	asm.bind(missed);
+}
+
+/**
+ * Answers a named read whose site has a row of the mode in ROW, not that of own fields: a name
+ * of the prototype chain or one that isn't there, an entry in the table of an object with many
+ * names, or a member of a built-in object. Each is the runtime's own test of such a row, and
+ * the runtime clears a row or moves its epoch when anything that it depends on changes.
+ */
+function siteRow(asm: Machine, target: SharedCodeTarget, miss: Label): void {
+	const { ARGS, CELL, LOADED, RET, ROW, SPARE, TAG, VM } = target.roles;
+	const site = ARGS[3];
+	const cache = (offset: number) => SITE_CACHE_OFFSET + offset;
+	const elsewhere = asm.label();
+	const chain = asm.label();
+	const watched = asm.label();
+	const openObject = () => {
+		asm.constant64(TAG, BigInt(Value.objectClass) << 48n);
+		asm.branch64("lo", RET, TAG, miss);
+		asm.payload(CELL, RET);
+	};
+	asm.branch32Immediate("eq", ROW, CACHE_MODE_INHERITED_VALUE, asm.near(chain));
+	asm.branch32Immediate("ne", ROW, CACHE_MODE_MISSING, asm.near(elsewhere));
+	asm.bind(chain);
+	siteChain(asm, target, miss);
+
+	asm.bind(elsewhere);
+	asm.branch32Immediate("ne", ROW, CACHE_MODE_OWN_TABLE, asm.near(watched));
+	openObject();
+	siteTable(asm, target, miss);
+	asm.load64(RET, CELL, TABLE_ROW_VALUE_OFFSET);
+	asm.returnFromShared();
+
+	asm.bind(watched);
+	asm.branch32Immediate("ne", ROW, CACHE_MODE_WATCHED_VALUE, miss);
+	openObject();
+	asm.branch64At("ne", CELL, site, cache(CACHE_OBJECT_OFFSET), SPARE, miss);
+	const { watchedMethodsEpoch } = target.realms ? RealmVm : PlainVm;
+	asm.loadFar64(TAG, VM, watchedMethodsEpoch);
+	asm.load32(LOADED, site, cache(CACHE_WATCHED_EPOCH_OFFSET));
+	asm.branch64("ne", TAG, LOADED, miss);
+	asm.load64(RET, site, cache(CACHE_VALUE_OFFSET));
+	asm.returnFromShared();
+}
+
+/**
+ * Answers a named read of an ordinary object that has all its properties in its shape, which
+ * lacks the name: from the site's row for a name on the prototype chain, or else from the
+ * VM's rows for all sites, since a site has room for only one such prototype. A row with a
+ * value may come from an object of another type. It says what the chain has, which is what an
+ * ordinary object of that shape and prototype gets. An empty site has no key and finds none.
+ */
+function siteChain(asm: Machine, target: SharedCodeTarget, miss: Label): void {
+	const { ARGS, CELL, LOADED, RET, ROW, SPARE, TAG, VM } = target.roles;
+	const site = ARGS[3];
+	const cache = (offset: number) => SITE_CACHE_OFFSET + offset;
+	const recorded = asm.label();
+	const opened = asm.label();
+	const missing = asm.label();
+	const absent = asm.label();
+	const others = asm.label();
+	const record = Math.log2(OBJECT_STORAGE_RECORD) + 8 * OBJECT_FLAGS_OFFSET;
+	// The count and the mode. A row has a count when a change to its chain clears it.
+	const counted = (mode: number) => (mode << 8) | 1;
+
+	asm.branchClass(RET, OBJECT_CLASS, false, miss);
+	asm.payload(CELL, RET);
+	asm.loadPair64(LOADED, ROW, CELL, 0);
+	asm.add64Immediate(CELL, CELL, OBJECT_STORAGE_OFFSET);
+	// Only an ordinary object is compact, and another type may have the name in its own way.
+	asm.branchBit(LOADED, record, true, asm.near(recorded));
+	asm.branchBit(LOADED, record - 1, true, miss);
+	// The prototype is at the start of a record, or in its place.
+	asm.bind(opened);
+	asm.load64(LOADED, CELL, STORAGE_PROTOTYPE_OFFSET);
+	asm.branch64At("ne", LOADED, site, cache(CACHE_PROTO_OFFSET), SPARE, asm.near(others));
+	asm.load16(CELL, site, cache(CACHE_POLY_COUNT_OFFSET));
+	asm.branch32Immediate(
+		"ne",
+		CELL,
+		counted(CACHE_MODE_INHERITED_VALUE),
+		asm.near(missing),
+	);
+	asm.branch64At("ne", ROW, site, cache(CACHE_SHAPE_OFFSET), SPARE, asm.near(others));
+	asm.load64(RET, site, cache(CACHE_VALUE_OFFSET));
+	asm.returnFromShared();
+	asm.bind(missing);
+	asm.branch32Immediate("ne", CELL, counted(CACHE_MODE_MISSING), asm.near(others));
+	asm.load8(TAG, site, cache(CACHE_RECEIVER_TYPE_OFFSET));
+	asm.branch32Immediate("ne", TAG, CACHE_MISSING_EXACT, asm.near(others));
+	for (const offset of [
+		CACHE_SHAPE_OFFSET,
+		CACHE_MISSING_SHAPE_OFFSET,
+		CACHE_MISSING_SHAPES_OFFSET,
+		CACHE_MISSING_SHAPES_OFFSET + KEY_SIZE,
+	])
+		asm.branch64At("eq", ROW, site, cache(offset), SPARE, asm.near(absent));
+
+	// The hash of `mal_inherited_stub_hash`.
+	asm.bind(others);
+	asm.xorRotated64(CELL, ROW, LOADED, 32);
+	asm.load64(TAG, site, cache(CACHE_KEY_OFFSET));
+	asm.xorRotated64(CELL, CELL, TAG, 48);
+	asm.constant64(TAG, CHAIN_ROWS_SPREAD);
+	asm.multiply64(CELL, CELL, TAG);
+	asm.shiftRight64(CELL, CELL, 64 - CHAIN_ROWS_BITS);
+	asm.add64Shifted(CELL, CELL, CELL, Math.log2(CACHE_SIZE / KEY_SIZE - 1));
+	asm.load64(TAG, VM, (target.realms ? RealmVm : PlainVm).chainRows);
+	asm.branchZero64(TAG, true, miss);
+	asm.add64Shifted(CELL, TAG, CELL, Math.log2(KEY_SIZE));
+	for (const last of [false, true]) {
+		const other = asm.label();
+		const next = last ? miss : asm.near(other);
+		asm.branch64At("ne", ROW, CELL, CACHE_SHAPE_OFFSET, SPARE, next);
+		asm.branch64At("ne", LOADED, CELL, CACHE_PROTO_OFFSET, SPARE, next);
+		asm.load64(TAG, site, cache(CACHE_KEY_OFFSET));
+		asm.branch64At("ne", TAG, CELL, CACHE_KEY_OFFSET, SPARE, next);
+		const lacks = asm.label();
+		asm.load16(TAG, CELL, CACHE_POLY_COUNT_OFFSET);
+		asm.branch32Immediate(
+			"ne",
+			TAG,
+			counted(CACHE_MODE_INHERITED_VALUE),
+			asm.near(lacks),
+		);
+		asm.load64(RET, CELL, CACHE_VALUE_OFFSET);
+		asm.returnFromShared();
+		asm.bind(lacks);
+		asm.branch32Immediate("ne", TAG, counted(CACHE_MODE_MISSING), miss);
+		asm.load8(TAG, CELL, CACHE_RECEIVER_TYPE_OFFSET);
+		asm.branch32Immediate("eq", TAG, CACHE_MISSING_EXACT, asm.near(absent));
+		asm.jump(miss);
+		if (last) break;
+		asm.bind(other);
+		asm.addOffset64(CELL, CELL, CACHE_SIZE << CHAIN_ROWS_BITS);
+	}
+	asm.bind(absent);
+	asm.constant64(RET, Value.undefined);
+	asm.returnFromShared();
+
+	asm.bind(recorded);
+	const heapType = target.realms ? RealmHeapType : HeapType;
+	asm.lowBits32(TAG, LOADED, 8);
+	asm.branch32Immediate("ne", TAG, heapType.object, miss);
+	storageRecord(asm, target);
+	asm.load64(TAG, CELL, STORAGE_OVERFLOW_OFFSET);
+	asm.branchZero64(TAG, false, miss);
+	asm.jump(opened);
+}
+
+/**
+ * CELL = the storage record of an object that has one, from CELL, which is where that begins
+ * or a pointer to it is. LOADED = the object's first word.
+ */
+function storageRecord(
+	asm: Machine,
+	{ roles: { CELL, LOADED } }: SharedCodeTarget,
+): void {
+	const embedded = asm.label();
+	const external = Math.log2(OBJECT_EXTERNAL_STORAGE) + 8 * OBJECT_FLAGS_OFFSET;
+	asm.branchBit(LOADED, external, false, asm.near(embedded));
+	asm.load64(CELL, CELL, 0);
+	asm.bind(embedded);
+}
+
+/**
+ * CELL = the row that the site remembers in the table of CELL, the object in RET, when that
+ * still has the site's name there with a value. The name proves the row, whichever object
+ * the site met before. Only the runtime can read the table of an object of another type.
+ */
+function siteTable(asm: Machine, target: SharedCodeTarget, miss: Label): void {
+	const { ARGS, CELL, LOADED, RET, ROW, TAG } = target.roles;
+	const heapType = target.realms ? RealmHeapType : HeapType;
+	const site = ARGS[3];
+	const ordinary = asm.label();
+	asm.loadPair64(LOADED, ROW, CELL, 0);
+	asm.branchClass(RET, CALLABLE_CLASS, true, asm.near(ordinary));
+	asm.lowBits32(TAG, LOADED, 8);
+	asm.branch32Immediate("ne", TAG, heapType.object, miss);
+	asm.bind(ordinary);
+	// The keys of a table don't repeat those of the shape only while that has none.
+	asm.load16(TAG, ROW, SHAPE_COUNT_OFFSET);
+	asm.branchZero32(TAG, false, miss);
+	const record = Math.log2(OBJECT_STORAGE_RECORD) + 8 * OBJECT_FLAGS_OFFSET;
+	asm.branchBit(LOADED, record, false, miss);
+	asm.add64Immediate(CELL, CELL, OBJECT_STORAGE_OFFSET);
+	storageRecord(asm, target);
+	asm.load64(CELL, CELL, STORAGE_OVERFLOW_OFFSET);
+	asm.branchZero64(CELL, true, miss);
+	asm.load32(ROW, site, SITE_CACHE_OFFSET + CACHE_TABLE_ROW_OFFSET);
+	asm.sub32Immediate(ROW, ROW, 1);
+	asm.load32(TAG, CELL, TABLE_COUNT_OFFSET);
+	asm.branch32("hs", ROW, TAG, miss);
+	asm.load64(CELL, CELL, TABLE_ROWS_OFFSET);
+	asm.add64Shifted(CELL, CELL, ROW, Math.log2(TABLE_ROW_SIZE));
+	asm.load64(ROW, CELL, 0);
+	asm.payload(LOADED, ROW);
+	asm.load64(TAG, site, SITE_CACHE_OFFSET + CACHE_KEY_OFFSET);
+	asm.payload(TAG, TAG);
+	asm.branch64("ne", LOADED, TAG, miss);
+	asm.shiftRight64(ROW, ROW, TABLE_KIND_SHIFT);
+	asm.branchTest32(ROW, 1 << (TABLE_ACCESSOR_BIT - TABLE_KIND_SHIFT), true, miss);
+	asm.branchTest32(ROW, 1 << (TABLE_OWNS_DATA_BIT - TABLE_KIND_SHIFT), true, miss);
+	asm.lowBits32(ROW, ROW, TABLE_KIND_BITS);
+	asm.branch32Immediate("ne", ROW, TABLE_STRING_KIND, miss);
 }
 
 /**

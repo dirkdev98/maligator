@@ -620,6 +620,13 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#commute32("xor", to, a, b);
 	}
 
+	xorRotated64(to: number, a: number, b: number, by: number): void {
+		this.move64(TAG, b);
+		this.#asm.shift("ror", 64, TAG, by);
+		if (to !== a) this.move64(to, a);
+		this.#asm.alu("xor", 64, to, TAG);
+	}
+
 	not32(to: number, a: number): void {
 		if (to !== a) this.move32(to, a);
 		this.#asm.unary("not", 32, to);

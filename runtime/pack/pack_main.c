@@ -219,6 +219,7 @@ static_assert(MAL_POC_VM_FUNCTION_CALL_OFFSET == offsetof(MalVm, intrinsics[MAL_
 static_assert(MAL_POC_VM_DATA_VIEW_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_DATA_VIEW_PROTOTYPE]), "mal_poc.h vm_data_view_prototype_offset");
 static_assert(MAL_POC_VM_CODE_UNIT_STRINGS_OFFSET == offsetof(MalVm, code_unit_strings), "mal_poc.h vm_code_unit_strings_offset");
 static_assert(MAL_POC_CODE_UNIT_STRINGS == sizeof(((MalVm *) nullptr)->code_unit_strings) / sizeof(MalString *), "mal_poc.h code unit strings");
+static_assert(MAL_POC_VM_CHAIN_ROWS_OFFSET == offsetof(MalVm, inherited_property_stub), "mal_poc.h vm_chain_rows_offset");
 static_assert(MAL_POC_VM_ARRAY_POP_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP]), "mal_poc.h vm_array_pop_offset");
 #endif
 static_assert(MAL_REALMS || MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.array_elements), "mal_poc.h vm_array_elements_epoch_offset");

@@ -254,6 +254,13 @@ export function eorW(d: Register, n: Register, m: Register): number {
 	return (0x4a000000 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
 }
 
+/** EOR x<d>, x<n>, x<m>, ROR #shift */
+export function eorRotated(d: Register, n: Register, m: Register, shift: number): number {
+	unsigned(shift, 6, "eor ror shift");
+	const from = (register(m) << 16) | (shift << 10) | (register(n) << 5);
+	return (0xcac00000 | from | register(d)) >>> 0;
+}
+
 /** MVN w<d>, w<m> */
 export function mvnW(d: Register, m: Register): number {
 	return (0x2a2003e0 | (register(m) << 16) | register(d)) >>> 0;

@@ -246,6 +246,13 @@ function contract(target: Target) {
 			binary("and32", u32(x & p), (m) => m.and32(out, a, b));
 			binary("or32", u32(x | p), (m) => m.or32(out, a, b));
 			binary("xor32", u32(x ^ p), (m) => m.xor32(out, a, b));
+			for (const by of [16, 32, 48])
+				binary(
+					`xorRotated64 ${by}`,
+					x ^ ((BigInt.asUintN(64, p) >> BigInt(by)) | (p << BigInt(64 - by))),
+					(m) => m.xorRotated64(out, a, b, by),
+					[tag],
+				);
 			binary("add64Index", x + u32(p), (m) => m.add64Index(out, a, b), [tag]);
 			const rest = i32(x) - i32(p);
 			if (out !== b)

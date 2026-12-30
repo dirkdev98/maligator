@@ -5,6 +5,8 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 const fixture = "tests/local/kept-slow-paths.mjs";
 const receivers = "tests/local/site-receivers.mjs";
+const names = "tests/local/site-names.mjs";
+const nameReceivers = "tests/local/site-name-receivers.mjs";
 
 describe.each([
 	{ nativeStackRoots: "conservative", realms: false },
@@ -27,18 +29,31 @@ describe.each([
 			).toBe(nodeReferenceOutput(["--expose-gc", fixture]));
 		});
 
-		it("reads the field that each object has, whatever its site read before", () => {
-			const binaryPath = buildNativeBinary({
-				fixture: receivers,
-				name: `site-receivers-${nativeStackRoots}-${realms}`,
+		const build = (fixture: string, name: string) =>
+			buildNativeBinary({
+				fixture,
+				name: `${name}-${nativeStackRoots}-${realms}`,
 				nativeStackRoots,
 				config: resolveBuildConfig({ engine: { realms } }),
 			});
+
+		it("reads the field that each object has, whatever its site read before", () => {
+			const binaryPath = build(receivers, "site-receivers");
 			const expected = nodeReferenceOutput([receivers]);
 			expect(runToStdout(binaryPath, {})).toBe(expected);
 			expect(runToStdout(binaryPath, { env: STRESS_ENV, timeoutMs: 120_000 })).toBe(
 				expected,
 			);
+		});
+
+		it("reads what each object inherits, lacks or has in a table, also after those change", () => {
+			const binaryPath = build(names, "site-names");
+			expect(runToStdout(binaryPath, {})).toBe(nodeReferenceOutput([names]));
+		});
+
+		it("reads names of other types of objects and of tables whose entries come and go", () => {
+			const binaryPath = build(nameReceivers, "site-name-receivers");
+			expect(runToStdout(binaryPath, {})).toBe(nodeReferenceOutput([nameReceivers]));
 		});
 	},
 );

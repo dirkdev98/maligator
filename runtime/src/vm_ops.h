@@ -874,7 +874,12 @@ static inline u32 mal_stub_hash(const struct MalShape *shape, MalValue key) {
         (spread >> (32 - MAL_STUB_CACHE_BITS));
 }
 
-/** Set index for an exact inherited receiver family. */
+#define MAL_INHERITED_STUB_SPREAD UINT64_C(0x9e3779b97f4a7c15)
+
+/**
+ * Set index for an exact inherited receiver family. `shared-code.ts` finds rows by this too.
+ * If the two differ, reads take longer.
+ */
 static inline u32 mal_inherited_stub_hash(
     const struct MalShape *shape, const struct MalObject *prototype, MalValue key
 ) {
@@ -887,7 +892,7 @@ static inline u32 mal_inherited_stub_hash(
     u64 p = (u64) (uptr) prototype;
     u64 k = (u64) key;
     u64 h = ((u64) (uptr) shape ^ ((p << 32) | (p >> 32)) ^ ((k << 16) | (k >> 48))) *
-        UINT64_C(0x9e3779b97f4a7c15);
+        MAL_INHERITED_STUB_SPREAD;
     return (u32) (h >> (64 - MAL_INHERITED_STUB_CACHE_BITS));
 }
 
