@@ -427,6 +427,11 @@ for (let value = -4; value <= 4; value += 4) {
 		await agreeWithNode(readFileSync(results, "utf8"), undefined, [[]]);
 	});
 
+	test("elements agree whose keys share one comparison with a length that is too short for some", async () => {
+		const elements = path.join(repositoryRoot, "tests/local/bounded-elements.mjs");
+		await agreeWithNode(readFileSync(elements, "utf8"), undefined, [[]]);
+	});
+
 	test("a spill-only build emits other code than the allocated build sharing its store", async () => {
 		const { allocated, spillOnly } = await loopProducts();
 		expect(readFileSync(spillOnly).equals(readFileSync(allocated))).toBe(false);

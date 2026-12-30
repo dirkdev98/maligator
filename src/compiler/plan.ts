@@ -80,6 +80,7 @@ import { namedFieldsOf } from "./sites.ts";
 import { lowerSuspensions, releasesReceiver } from "./suspend.ts";
 import { narrowSwitches } from "./switches.ts";
 import { ANY, Type } from "./value-types.ts";
+import { shareBounds } from "./view-bounds.ts";
 import { ViewPlace } from "./views.ts";
 
 /**
@@ -379,7 +380,7 @@ function planPreparedFamily(
 	const switched = narrowSwitches(versioned);
 	const narrowed = keepLoops
 		? switched
-		: openReceivers(pollCountedLoops(shareViews(switched)));
+		: openReceivers(pollCountedLoops(shareBounds(shareViews(switched))));
 	if (narrowed !== ir) lap("suspend");
 	ir = narrowed;
 	if (ir !== verified) {

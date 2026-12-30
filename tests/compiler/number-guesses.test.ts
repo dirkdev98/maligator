@@ -104,7 +104,7 @@ const rounds = (step: (at: number) => string) =>
 
 test("a function takes the elements of a typed array that it mostly computes with for Numbers", () => {
 	const source = table(
-		`let x = at | 0; ${rounds((at) => `x ^= a[x & ${at}]`)}; return x`,
+		`let x = at | 0; ${rounds((at) => `x ^= a[x + ${at}]`)}; return x`,
 	);
 	expect(guessed(source)).toEqual(Array(8).fill(Op.GetElement));
 });

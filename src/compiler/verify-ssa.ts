@@ -37,6 +37,7 @@ import type { FamilyIr } from "./ir.ts";
 import { RUNTIME, takesOperands } from "./runtime-operations.ts";
 import { Scratch } from "./scratch.ts";
 import { numberAt, turnOf, waysInto } from "./turns.ts";
+import { leastAndMost } from "./types.ts";
 import { ANY, TYPEOF_ANSWERS } from "./value-types.ts";
 import { dataViewMethod } from "./views.ts";
 
@@ -1082,7 +1083,11 @@ function verifyFound(
 			// that allows for holes how many elements are known to be present.
 			const sparse = ir.op[base] === Op.ViewBase && ir.c[base] === ViewTest.holes;
 			const asks = ir.op[base] === Op.ViewBase && ir.c[base] === ViewTest.asks;
-			const counted = end - at - 1 - (sparse ? 1 : 0);
+			const last = ir.operands[end - 1]!;
+			const key = ir.operands[b + 1]!;
+			const bounded = !sparse && end - at === 3;
+			const [least, most] = leastAndMost(ir, key);
+			const counted = end - at - 1 - (sparse || bounded ? 1 : 0);
 			const counts = (value: number, what: number) =>
 				ir.op[value] === Op.ViewLength &&
 				ir.a[value] === view &&
@@ -1095,7 +1100,13 @@ function verifyFound(
 				ir.b[base] !== a ||
 				(counted !== 0 && counted !== 1) ||
 				(counted === 1 && !counts(ir.operands[at + 1]!, asks ? ViewTest.asks : 0)) ||
-				(sparse && !counts(ir.operands[end - 1]!, ViewTest.holes)) ||
+				(sparse && !counts(last, ViewTest.holes)) ||
+				(bounded &&
+					(a === STRING_VIEW ||
+						(last !== key &&
+							(ir.op[last] !== Op.Number ||
+								least < 0 ||
+								most > ir.constants[ir.a[last]!]!)))) ||
 				// A store where an element may be missing asks the prototypes.
 				(op === Op.ViewWrite && sparse)
 			)

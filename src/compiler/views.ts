@@ -268,16 +268,27 @@ export function accessedObject(ir: FamilyIr, index: number): number {
 		: ir.a[index]!;
 }
 
+/**
+ * Whether a `ViewRead` or `ViewWrite` only counts on the place of its array for the kind, and
+ * looks for the element itself where the `ViewBase` found something else. One that shares its
+ * comparison with others leaves the code that guesses instead.
+ */
+export function looksElsewhere(ir: FamilyIr, index: number): boolean {
+	const hints = ir.b[index]! + (ir.op[index] === Op.ViewWrite ? 3 : 2);
+	return (
+		ir.c[ir.operands[hints]!] === ViewTest.asks &&
+		ir.b[index]! + ir.c[index]! === hints + 2 &&
+		expectsByPlace(ir, accessedObject(ir, index))
+	);
+}
+
 /** The `TypedArrayKind` of the element that an operation is expected to read, or -1. */
 export function expectedElement(ir: FamilyIr, index: number): number {
 	const op = ir.op[index];
 	if (op === Op.GetElement)
 		return expectsByPlace(ir, ir.a[index]!) ? -1 : expectedView(ir, ir.a[index]!);
 	if (op === Op.ViewRead) {
-		const base = ir.operands[ir.b[index]! + 2]!;
-		const mayBeOther =
-			ir.c[base] === ViewTest.asks && expectsByPlace(ir, accessedObject(ir, index));
-		if (mayBeOther) return -1;
+		if (looksElsewhere(ir, index)) return -1;
 		// A string with a view has a byte for each unit.
 		return ir.a[index] === STRING_VIEW ? TypedArrayKind.uint8 : ir.a[index]!;
 	}

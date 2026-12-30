@@ -12,6 +12,7 @@ import type {
 	Shift,
 	SwappedKind,
 } from "../../src/compiler/machine.ts";
+import { FIXED_ELEMENTS } from "../../src/compiler/machine.ts";
 import type { X64Relocation } from "../../src/compiler/x64/assembler.ts";
 import { roles as x64Roles, X64Machine } from "../../src/compiler/x64/machine.ts";
 import { executeProbes, registers } from "./machine-contract-harness.ts";
@@ -1236,6 +1237,78 @@ function contract(target: Target) {
 			}
 		}
 	}
+	for (const fixed of [0, 3, FIXED_ELEMENTS - 1])
+		for (const [out, base] of [
+			[dest, left],
+			[left, left],
+		] as const) {
+			const value = Value.true;
+			for (const [kind, size, signed] of [
+				["i8", 1, true],
+				["u8", 1, false],
+				["i16", 2, true],
+				["u16", 2, false],
+				["i32", 4, false],
+				["word", 8, false],
+			] as const) {
+				const width = size * 8;
+				const loaded = signed
+					? u32(BigInt.asIntN(width, fixture))
+					: BigInt.asUintN(width, fixture);
+				const at: Values = [[base, pointer(64 - size * fixed)]];
+				add(
+					`load element ${fixed} ${kind} ${out},${base}`,
+					at,
+					[[out, loaded]],
+					[tag],
+					(m) =>
+						size === 8
+							? m.loadIndexed64(out, base, { fixed })
+							: m.loadInteger(kind, out, base, { fixed }),
+					read,
+				);
+				if (out === base || signed) continue;
+				const mask = (1n << BigInt(width)) - 1n;
+				add(
+					`store element ${fixed} ${kind} ${out},${base}`,
+					[...at, [out, value]],
+					[],
+					[tag],
+					(m) =>
+						size === 8
+							? m.storeIndexed64(out, base, { fixed })
+							: m.storeInteger(size, out, base, { fixed }),
+					read,
+					new Map([[64, (fixture & ~mask) | (value & mask)]]),
+				);
+			}
+			if (out === base) continue;
+			for (const size of [4, 8] as const) {
+				const x = -2.5;
+				encoded.setFloat32(0, x, true);
+				const floatBits = BigInt(encoded.getUint32(0, true));
+				const data =
+					size === 8 ? bits(x) : floatBits | (fixture & 0xffff_ffff_0000_0000n);
+				const at: Values = [[base, pointer(64 - size * fixed)]];
+				add(
+					`load element ${fixed} Float${size * 8} ${base}`,
+					at,
+					[[gp + d3, double(x)]],
+					[tag],
+					(m) => m.loadFloat(size, d3, base, { fixed }),
+					new Map([[64, data]]),
+				);
+				add(
+					`store element ${fixed} Float${size * 8} ${base}`,
+					[...at, [gp + d3, bits(x)]],
+					[],
+					{ registers: [tag, gp + 3], operands: [gp + 3] },
+					(m) => m.storeFloat(size, d3, base, { fixed }),
+					read,
+					new Map([[64, data]]),
+				);
+			}
+		}
 	for (const [kind, size] of [
 		["u8", 1],
 		["u16", 2],

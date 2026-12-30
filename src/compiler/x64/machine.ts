@@ -10,6 +10,7 @@ import { divisionMagic, divisionMagic32 } from "../division.ts";
 import type {
 	DoubleRelation,
 	DoubleTest,
+	ElementIndex,
 	IntegerKind,
 	Logical,
 	Machine,
@@ -454,52 +455,69 @@ export class X64Machine implements Machine<X64Relocation> {
 		return TAG;
 	}
 
-	loadIndexed64(to: number, base: number, index: number, zeroExtendedIndex?: true): void {
-		this.#asm.loadAt(
-			64,
-			to,
-			base,
-			0,
-			zeroExtendedIndex ? index : this.#index(index, base),
-			8,
-		);
+	/** The displacement and the register that reach an element of `bytes` from its base. */
+	#element(
+		index: ElementIndex,
+		bytes: number,
+		...used: ReadonlyArray<number>
+	): readonly [number, number | undefined] {
+		return typeof index === "number"
+			? [0, this.#index(index, ...used)]
+			: [index.fixed * bytes, undefined];
+	}
+
+	loadIndexed64(
+		to: number,
+		base: number,
+		index: ElementIndex,
+		zeroExtendedIndex?: true,
+	): void {
+		if (zeroExtendedIndex && typeof index === "number")
+			this.#asm.loadAt(64, to, base, 0, index, 8);
+		else this.#asm.loadAt(64, to, base, ...this.#element(index, 8, base), 8);
 	}
 
 	storeIndexed64(
 		from: number,
 		base: number,
-		index: number,
+		index: ElementIndex,
 		zeroExtendedIndex?: true,
 	): void {
-		const reg = zeroExtendedIndex ? index : this.#index(index, from, base);
-		this.#asm.storeAt(64, base, 0, from, reg, 8);
+		const [offset, reg] =
+			zeroExtendedIndex && typeof index === "number"
+				? [0, index]
+				: this.#element(index, 8, from, base);
+		this.#asm.storeAt(64, base, offset, from, reg, 8);
 	}
 
-	loadInteger(kind: IntegerKind, to: number, base: number, index: number): void {
-		const reg = this.#index(index, base);
-		if (kind === "i32") this.#asm.loadAt(32, to, base, 0, reg, 4);
+	loadInteger(kind: IntegerKind, to: number, base: number, index: ElementIndex): void {
+		const bytes = kind === "i32" ? 4 : kind === "i8" || kind === "u8" ? 1 : 2;
+		const [offset, reg] = this.#element(index, bytes, base);
+		if (bytes === 4) this.#asm.loadAt(32, to, base, offset, reg, 4);
 		else {
-			const bytes = kind === "i8" || kind === "u8" ? 1 : 2;
-			this.#asm.loadNarrowAt(bytes, kind === "i8" || kind === "i16", to, base, 0, reg);
+			const signed = kind === "i8" || kind === "i16";
+			this.#asm.loadNarrowAt(bytes, signed, to, base, offset, reg);
 		}
 	}
 
-	storeInteger(bytes: 1 | 2 | 4, from: number, base: number, index: number): void {
+	storeInteger(bytes: 1 | 2 | 4, from: number, base: number, index: ElementIndex): void {
 		const width = bytes === 1 ? 8 : bytes === 2 ? 16 : 32;
-		this.#asm.storeAt(width, base, 0, from, this.#index(index, from, base), bytes);
+		const [offset, reg] = this.#element(index, bytes, from, base);
+		this.#asm.storeAt(width, base, offset, from, reg, bytes);
 	}
 
-	loadFloat(bytes: 2 | 4 | 8, to: number, base: number, index: number): void {
+	loadFloat(bytes: 2 | 4 | 8, to: number, base: number, index: ElementIndex): void {
 		if (bytes === 2) throw new RangeError("x64 does not support inline Float16");
 		const op = bytes === 4 ? "cvtss2sd" : "movsd";
-		this.#asm.sseAt(op, to, base, 0, this.#index(index, base), bytes);
+		this.#asm.sseAt(op, to, base, ...this.#element(index, bytes, base), bytes);
 	}
 
-	storeFloat(bytes: 2 | 4 | 8, from: number, base: number, index: number): void {
+	storeFloat(bytes: 2 | 4 | 8, from: number, base: number, index: ElementIndex): void {
 		if (bytes === 2) throw new RangeError("x64 does not support inline Float16");
 		if (bytes === 4) this.#asm.sse("cvtsd2ss", D3, from);
 		const value = bytes === 4 ? D3 : from;
-		this.#asm.storeFloatAt(bytes, base, 0, value, this.#index(index, base));
+		const [offset, reg] = this.#element(index, bytes, base);
+		this.#asm.storeFloatAt(bytes, base, offset, value, reg);
 	}
 
 	/** The lowest word is the return address in a shared body. */

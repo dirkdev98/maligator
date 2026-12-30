@@ -609,14 +609,17 @@ export function ldrW(t: Register, n: Register, offset: number): number {
 	);
 }
 
+/** A register whose low 32 bits count elements, or their number in the instruction. */
+type Index = Register | { readonly fixed: number };
+
 /** LDR x<t>, [x<n>, w<m>, UXTW #3]: the 64-bit element at an unsigned 32-bit index. */
-export function ldrIndexed(t: Register, n: Register, m: Register): number {
-	return (0xf8605800 | (register(m) << 16) | (register(n) << 5) | register(t)) >>> 0;
+export function ldrIndexed(t: Register, n: Register, m: Index): number {
+	return indexed(0xf8605800, t, n, m);
 }
 
 /** STR x<t>, [x<n>, w<m>, UXTW #3] */
-export function strIndexed(t: Register, n: Register, m: Register): number {
-	return (0xf8205800 | (register(m) << 16) | (register(n) << 5) | register(t)) >>> 0;
+export function strIndexed(t: Register, n: Register, m: Index): number {
+	return indexed(0xf8205800, t, n, m);
 }
 
 const indexedIntegerLoads = {
@@ -630,15 +633,20 @@ const indexedIntegerStores = { 1: 0x38204800, 2: 0x78205800, 4: 0xb8205800 } as 
 const indexedFloatLoads = { 2: 0x7c605800, 4: 0xbc605800, 8: 0xfc605800 } as const;
 const indexedFloatStores = { 2: 0x7c205800, 4: 0xbc205800, 8: 0xfc205800 } as const;
 
-function indexed(base: number, t: Register, n: Register, m: Register): number {
-	return (base | (register(m) << 16) | (register(n) << 5) | register(t)) >>> 0;
+/** An access by register, `base`, or its form with an unsigned immediate, which scales alike. */
+function indexed(base: number, t: Register, n: Register, m: Index): number {
+	const [form, index] =
+		typeof m === "number"
+			? [base, register(m) << 16]
+			: [(base & 0xffc0_0000) | 0x0100_0000, unsigned(m.fixed, 12, "element") << 10];
+	return (form | index | (register(n) << 5) | register(t)) >>> 0;
 }
 
 /** Integer load into w<t>, sign-extended for i8 and i16, with a scaled UXTW index. */
 export function ldrIntIndexed(
 	t: Register,
 	n: Register,
-	m: Register,
+	m: Index,
 	kind: keyof typeof indexedIntegerLoads,
 ): number {
 	return indexed(indexedIntegerLoads[kind], t, n, m);
@@ -648,7 +656,7 @@ export function ldrIntIndexed(
 export function strIntIndexed(
 	t: Register,
 	n: Register,
-	m: Register,
+	m: Index,
 	bytes: 1 | 2 | 4,
 ): number {
 	return indexed(indexedIntegerStores[bytes], t, n, m);
@@ -658,7 +666,7 @@ export function strIntIndexed(
 export function ldrFloatIndexed(
 	t: FRegister,
 	n: Register,
-	m: Register,
+	m: Index,
 	bytes: 2 | 4 | 8,
 ): number {
 	return indexed(indexedFloatLoads[bytes], t, n, m);
@@ -668,7 +676,7 @@ export function ldrFloatIndexed(
 export function strFloatIndexed(
 	t: FRegister,
 	n: Register,
-	m: Register,
+	m: Index,
 	bytes: 2 | 4 | 8,
 ): number {
 	return indexed(indexedFloatStores[bytes], t, n, m);

@@ -1,3 +1,4 @@
+import { int32Of } from "./abi.ts";
 import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { builtinOf, BUILTINS } from "./builtins.ts";
 import { dominates } from "./dominators.ts";
@@ -2028,6 +2029,32 @@ function lacksExit(op: number, hazards: number): boolean {
 	return (possible & ~hazards) !== 0;
 }
 
+/** How far `leastAndMost` looks back, since the operands of operands can grow without end. */
+const BITWISE_DEPTH = 4;
+
+/**
+ * The least and the most that a value can be by a constant or the bitwise operations that
+ * make it, whatever they are given. Any int32 when that says nothing, which also goes for a
+ * result of `>>>` past int32, since the next operator reads that one as negative.
+ */
+export function leastAndMost(
+	ir: FamilyIr,
+	value: number,
+	depth = BITWISE_DEPTH,
+): readonly [number, number] {
+	const op = ir.op[value]!;
+	if (op === Op.Number) {
+		const constant = int32Of(ir.constants[ir.a[value]!]!);
+		if (constant !== undefined) return [constant, constant];
+	} else if (depth > 0 && isBitwise(op)) {
+		const [aMin, aMax] = leastAndMost(ir, ir.a[value]!, depth - 1);
+		const [bMin, bMax] = leastAndMost(ir, ir.b[value]!, depth - 1);
+		bitwiseBounds(op, aMin, aMax, bMin, bMax);
+		if (bitwiseMax <= INT32_MAX) return [bitwiseMin, bitwiseMax];
+	}
+	return [INT32_MIN, INT32_MAX];
+}
+
 let bitwiseMin = 0;
 let bitwiseMax = 0;
 /**
@@ -2057,7 +2084,8 @@ function bitwiseBounds(
 		case Op.BitXor:
 			if (aMin >= 0 && bMin >= 0) {
 				bitwiseMin = op === Op.BitOr ? Math.max(aMin, bMin) : 0;
-				bitwiseMax = 2 ** bitLength(Math.max(aMax, bMax)) - 1;
+				// Neither has a bit that no operand has, nor counts one twice.
+				bitwiseMax = Math.min(2 ** bitLength(Math.max(aMax, bMax)) - 1, aMax + bMax);
 			}
 			return;
 		case Op.ShiftLeft:

@@ -1,6 +1,7 @@
 import { KEPT_REGISTERS, keptDoubles } from "../abi.ts";
 import type {
 	Double,
+	ElementIndex,
 	General,
 	IntegerKind,
 	Label,
@@ -130,13 +131,13 @@ class NarrowArm64Machine extends Arm64Machine {
 		this.#spoil([TAG]);
 	}
 
-	override loadIndexed64(to: General, base: General, index: General): void {
+	override loadIndexed64(to: General, base: General, index: ElementIndex): void {
 		super.loadIndexed64(to, base, index);
 		if (index === TAG) this.#spoilIndex(to);
 		else this.#spoilBut(to, [TAG]);
 	}
 
-	override storeIndexed64(from: General, base: General, index: General): void {
+	override storeIndexed64(from: General, base: General, index: ElementIndex): void {
 		super.storeIndexed64(from, base, index);
 		if (index === TAG) this.#spoilIndex();
 		else this.#spoil([TAG]);
@@ -146,7 +147,7 @@ class NarrowArm64Machine extends Arm64Machine {
 		kind: IntegerKind,
 		to: General,
 		base: General,
-		index: General,
+		index: ElementIndex,
 	): void {
 		super.loadInteger(kind, to, base, index);
 		if (index === TAG) this.#spoilIndex(to);
@@ -157,14 +158,19 @@ class NarrowArm64Machine extends Arm64Machine {
 		bytes: 1 | 2 | 4,
 		from: General,
 		base: General,
-		index: General,
+		index: ElementIndex,
 	): void {
 		super.storeInteger(bytes, from, base, index);
 		if (index === TAG) this.#spoilIndex();
 		else this.#spoil([TAG]);
 	}
 
-	override loadFloat(bytes: 2 | 4 | 8, to: Double, base: General, index: General): void {
+	override loadFloat(
+		bytes: 2 | 4 | 8,
+		to: Double,
+		base: General,
+		index: ElementIndex,
+	): void {
 		super.loadFloat(bytes, to, base, index);
 		if (index === TAG) this.#spoilIndex();
 		else this.#spoil([TAG]);
@@ -174,7 +180,7 @@ class NarrowArm64Machine extends Arm64Machine {
 		bytes: 2 | 4 | 8,
 		from: Double,
 		base: General,
-		index: General,
+		index: ElementIndex,
 	): void {
 		super.storeFloat(bytes, from, base, index);
 		if (index === TAG) this.#spoilIndex();

@@ -322,7 +322,9 @@ export const Op = {
 	 * a: a `TypedArrayKind` or `ARRAY_VIEW`, b: first entry in `operands`: an array of
 	 * that kind, a key, the array's `ViewBase`, unless the key is known to be an index
 	 * below it, its `ViewLength`, and for a base with `ViewTest.holes` the `ViewLength`
-	 * of the elements that are known to be present, c: entry count. `array[key]`, as
+	 * of the elements that are known to be present, c: entry count. With the key again behind
+	 * the first `ViewLength`, or a Number that is an index not below the key, code that guesses
+	 * compares that one and leaves unless it finds the element. `array[key]`, as
 	 * `GetElement` reads it. Code that guesses reads the element at the base for a key that
 	 * is an index, where past those known to be present a missing one is `undefined`, and
 	 * leaves for the version without guesses after any other read, since that may have run
@@ -331,7 +333,8 @@ export const Op = {
 	 *
 	 * Past the length of a base with `ViewTest.asks`, code that guesses looks for the elements
 	 * of an Array or another typed array first when only the place told what to expect. So
-	 * the element needn't be one of that kind then.
+	 * the element needn't be one of that kind then. One that leaves without its element, or
+	 * that has no `ViewLength` since another one did, only finds one of that kind.
 	 *
 	 * With `STRING_VIEW` for a it is `string.charCodeAt(key)` for a key that is a Number, which
 	 * only a string gets here for, so it gives a Number in every version. Code that guesses reads

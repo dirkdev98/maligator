@@ -246,10 +246,11 @@ import type {
 import { forEachLiveIn, liveAfter, markedLiveIn, RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
 import { operationsRunOnce, proofOfAccess } from "./loops.ts";
-import { BranchRange } from "./machine.ts";
+import { BranchRange, FIXED_ELEMENTS } from "./machine.ts";
 import type {
 	Double,
 	DoubleRelation,
+	ElementIndex,
 	General,
 	IntegerKind,
 	Label,
@@ -314,6 +315,7 @@ import {
 	expectedStore,
 	expectedView,
 	expectsByPlace,
+	looksElsewhere,
 	likelyView,
 	callsCharCodeAt,
 	callsForUnit,
@@ -6530,6 +6532,11 @@ function encode<Relocation>(
 		else requireInt32Word(key, reg, miss);
 		return { reg, boxed: true };
 	};
+	/** The key of an element that an instruction can name without a register, or -1. */
+	const fixedElement = (key: number): number => {
+		const index = ir.op[key] === Op.Number ? int32Of(constantNumber(key)) : undefined;
+		return index !== undefined && index >= 0 && index < FIXED_ELEMENTS ? index : -1;
+	};
 	/** ARG2 = the boxed key `elementIndex` read. */
 	const boxedKey = ({ reg, boxed }: { reg: General; boxed: boolean }) => {
 		if (!boxed) asm.boxInt32(ARG2, reg);
@@ -7429,7 +7436,7 @@ function encode<Relocation>(
 		});
 	};
 	/** Reads the element of `kind` at `at` from `base`. */
-	const loadElementOf = (index: number, kind: number, at: General, base = WORD) => {
+	const loadElementOf = (index: number, kind: number, at: ElementIndex, base = WORD) => {
 		if (kind === TypedArrayKind.float32 || kind === TypedArrayKind.float64) {
 			const to = defDouble(index);
 			asm.loadFloat(kind === TypedArrayKind.float64 ? 8 : 4, to, base, at);
@@ -7447,7 +7454,7 @@ function encode<Relocation>(
 	const storeElementOf = (
 		kind: number,
 		value: number,
-		at: General,
+		at: ElementIndex,
 		miss: number,
 		base = WORD,
 	) => {
@@ -7488,6 +7495,9 @@ function encode<Relocation>(
 		const last = start + count - 1;
 		const present = (ir.c[base]! & ViewTest.holes) !== 0 ? ir.operands[last]! : -1;
 		const length = last - (present < 0 ? 0 : 1) > hints ? ir.operands[hints + 1]! : -1;
+		// What comes behind the length: the key again, or an index that stands in for it.
+		const bounded = present < 0 && last > hints + 1;
+		const standIn = bounded && ir.operands[last] !== key ? ir.operands[last]! : -1;
 		if (!current.guesses) {
 			if (writes) emitElementWrite(index, true, view, key, value);
 			else if (ir.op[index] === Op.PresentRead)
@@ -7502,7 +7512,7 @@ function encode<Relocation>(
 			return;
 		}
 		const asks = ir.c[base] === ViewTest.asks;
-		if (asks && expectsByPlace(ir, view)) {
+		if (looksElsewhere(ir, index)) {
 			const found = { kind, base, length };
 			if (writes) emitElementWrite(index, true, view, key, value, found);
 			else emitElementRead(index, view, key, found);
@@ -7510,10 +7520,23 @@ function encode<Relocation>(
 		}
 		const miss = asm.label();
 		const done = asm.label();
-		const at = elementIndex(key, miss, length < 0);
+		const fixed = kind === ARRAY_VIEW && writes ? -1 : fixedElement(key);
+		const register = fixed < 0 ? elementIndex(key, miss, length < 0) : undefined;
+		const at: ElementIndex = register?.reg ?? { fixed };
+		const boxKey = () => {
+			if (register !== undefined) boxedKey(register);
+			else asm.constant64(ARG2, boxNumber(fixed));
+		};
+		/** Goes `to` unless there are more elements than `count` says there have to be. */
+		const requireCounted = (count: number, to: Label) => {
+			const counted = lengthWord(count, LOADED);
+			if (standIn >= 0) asm.branch32Immediate("ls", counted, constantNumber(standIn), to);
+			else if (typeof at === "number") asm.branch32("hs", at, counted, to);
+			else asm.branch32Immediate("ls", counted, fixed, to);
+		};
 		laterAt(miss, () => {
 			if (kind === STRING_VIEW) {
-				if (at.boxed) {
+				if (register?.boxed) {
 					callStringMethod(CHAR_CODE_AT, start, 2);
 					checkException();
 				} else asm.constant64(RET, Value.nan);
@@ -7523,7 +7546,7 @@ function encode<Relocation>(
 				} else exitTo(generic, index, RET);
 				return;
 			}
-			boxedKey(at);
+			boxKey();
 			const firstArg: FirstArgument = (to) => readInto(to, view);
 			if (writes) {
 				readInto(ARG3, value);
@@ -7540,21 +7563,21 @@ function encode<Relocation>(
 		});
 		if (kind === ARRAY_VIEW) {
 			const sparse = present >= 0 && !holeFeedsNullish(index) ? asm.label() : -1;
-			if (sparse >= 0) asm.branch32("hs", at.reg, lengthWord(present, LOADED), sparse);
-			else if (length >= 0) asm.branch32("hs", at.reg, lengthWord(length, LOADED), miss);
+			if (sparse >= 0) requireCounted(present, sparse);
+			else if (length >= 0) requireCounted(length, miss);
 			if (!writes) {
 				const from = readBoxed(base, ELEMENTS);
 				// Nothing after the load can miss, so it may overwrite an operand.
 				const guess = locationOf(index) === IN_SLOT ? guessOf(index) : undefined;
 				const to = guess === undefined ? defGeneral(index) : LOADED;
-				asm.loadIndexed64(to, from, at.reg);
+				asm.loadIndexed64(to, from, at);
 				asm.bind(done);
 				if (guess === undefined) commitGeneral(index, to);
 				else loadedForGuess = guess;
 				if (sparse >= 0)
 					laterAt(sparse, () => {
-						if (length >= 0) asm.branch32("hs", at.reg, lengthWord(length, LOADED), miss);
-						asm.loadIndexed64(to, readBoxed(base, ELEMENTS), at.reg);
+						if (length >= 0) requireCounted(length, miss);
+						asm.loadIndexed64(to, readBoxed(base, ELEMENTS), at);
 						asm.branch64Constant("ne", to, Value.hole, TAG, done);
 						// The guard found the prototypes that answer for a missing element.
 						asm.constant64(to, Value.undefined);
@@ -7567,14 +7590,14 @@ function encode<Relocation>(
 			requireNoMarking(barrier);
 			if (mayBeHeap(value)) {
 				asm.payload(CELL, readBoxed(view, T0));
-				requireCarded(stored, at.reg, barrier);
+				requireCarded(stored, register!.reg, barrier);
 			}
-			asm.storeIndexed64(stored, readBoxed(base, ELEMENTS), at.reg);
+			asm.storeIndexed64(stored, readBoxed(base, ELEMENTS), at);
 			asm.bind(done);
 			laterAt(barrier, () => {
 				// The store that the collector has to hear of is one over an element that is
 				// there and can be written, which runs no code and leaves the elements in place.
-				boxedKey(at);
+				boxKey();
 				readInto(ARG3, value);
 				callHelper(HELPERS.setElement, (to) => readInto(to, view));
 				checkException();
@@ -7585,23 +7608,13 @@ function encode<Relocation>(
 		// A read past the end gives `undefined`. A store there only converts its value, which
 		// does nothing for a Number. For a base that asks it may be another object, though.
 		if (length >= 0) {
-			const converts = writes && current.rep[value] === BOXED;
-			asm.branch32(
-				"hs",
-				at.reg,
-				lengthWord(length, LOADED),
-				writes && !converts && !asks ? done : miss,
-			);
+			const ignored = writes && current.rep[value] !== BOXED && !asks;
+			requireCounted(length, ignored && !bounded ? done : miss);
 		}
 		const from = readBoxed(base, ELEMENTS);
-		if (writes) storeElementOf(kind, value, at.reg, miss, from);
+		if (writes) storeElementOf(kind, value, at, miss, from);
 		else
-			loadElementOf(
-				index,
-				kind === STRING_VIEW ? TypedArrayKind.uint8 : kind,
-				at.reg,
-				from,
-			);
+			loadElementOf(index, kind === STRING_VIEW ? TypedArrayKind.uint8 : kind, at, from);
 		asm.bind(done);
 	};
 	/**

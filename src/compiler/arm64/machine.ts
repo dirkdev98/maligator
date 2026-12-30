@@ -4,6 +4,7 @@ import type {
 	Double,
 	DoubleRelation,
 	DoubleTest,
+	ElementIndex,
 	General,
 	IntegerKind,
 	Label,
@@ -558,34 +559,39 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(stlr(from, TAG));
 	}
 
-	loadIndexed64(to: General, base: General, index: General): void {
+	loadIndexed64(to: General, base: General, index: ElementIndex): void {
 		requireNot(TAG, base);
 		this.emit(ldrIndexed(to, base, index));
 	}
 
-	storeIndexed64(from: General, base: General, index: General): void {
+	storeIndexed64(from: General, base: General, index: ElementIndex): void {
 		requireNot(TAG, from, base);
 		this.emit(strIndexed(from, base, index));
 	}
 
-	loadInteger(kind: IntegerKind, to: General, base: General, index: General): void {
+	loadInteger(kind: IntegerKind, to: General, base: General, index: ElementIndex): void {
 		requireNot(TAG, base);
 		this.emit(ldrIntIndexed(to, base, index, kind));
 	}
 
-	storeInteger(bytes: 1 | 2 | 4, from: General, base: General, index: General): void {
+	storeInteger(
+		bytes: 1 | 2 | 4,
+		from: General,
+		base: General,
+		index: ElementIndex,
+	): void {
 		requireNot(TAG, from, base);
 		this.emit(strIntIndexed(from, base, index, bytes));
 	}
 
-	loadFloat(bytes: 2 | 4 | 8, to: Double, base: General, index: General): void {
+	loadFloat(bytes: 2 | 4 | 8, to: Double, base: General, index: ElementIndex): void {
 		requireNot(TAG, base);
 		this.emit(ldrFloatIndexed(to, base, index, bytes));
 		if (bytes === 2) this.emit(fcvtDFromH(to, to));
 		if (bytes === 4) this.emit(fcvtDFromS(to, to));
 	}
 
-	storeFloat(bytes: 2 | 4 | 8, from: Double, base: General, index: General): void {
+	storeFloat(bytes: 2 | 4 | 8, from: Double, base: General, index: ElementIndex): void {
 		requireNot(TAG, base);
 		if (bytes === 2) this.emit(fcvtHFromD(D3, from));
 		if (bytes === 4) this.emit(fcvtSFromD(D3, from));

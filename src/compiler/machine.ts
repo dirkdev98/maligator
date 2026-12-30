@@ -46,6 +46,10 @@ export type IntegerKind = "i8" | "u8" | "i16" | "u16" | "i32";
 export type SwappedKind = "i16" | "u16" | "i32" | "i64";
 export type Shift = "left" | "right" | "rightUnsigned";
 export type Logical = "and" | "or" | "xor";
+/** Which element an access takes: that of a register, or one of the first `FIXED_ELEMENTS`. */
+export type ElementIndex = General | { readonly fixed: number };
+/** How many elements every target can reach from their base with no index in a register. */
+export const FIXED_ELEMENTS = 4096;
 export type Rounding = "floor" | "ceil" | "trunc" | "round";
 
 /** Instructions, with zeros where a relocation will put what it stands for. */
@@ -238,24 +242,24 @@ export interface Machine<Relocation = unknown> {
 	loadIndexed64(
 		to: General,
 		base: General,
-		index: General,
+		index: ElementIndex,
 		zeroExtendedIndex?: true,
 	): void;
 	/** Clobbers TAG. `zeroExtendedIndex` as for `loadIndexed64`. */
 	storeIndexed64(
 		from: General,
 		base: General,
-		index: General,
+		index: ElementIndex,
 		zeroExtendedIndex?: true,
 	): void;
 	/** 8- and 16-bit kinds extend to 32 bits by their sign. Clobbers TAG. */
-	loadInteger(kind: IntegerKind, to: General, base: General, index: General): void;
+	loadInteger(kind: IntegerKind, to: General, base: General, index: ElementIndex): void;
 	/** Clobbers TAG. */
-	storeInteger(bytes: 1 | 2 | 4, from: General, base: General, index: General): void;
+	storeInteger(bytes: 1 | 2 | 4, from: General, base: General, index: ElementIndex): void;
 	/** Reads a float of `bytes` as a double. Two bytes only where `Target.float16` holds. Clobbers TAG. */
-	loadFloat(bytes: 2 | 4 | 8, to: Double, base: General, index: General): void;
+	loadFloat(bytes: 2 | 4 | 8, to: Double, base: General, index: ElementIndex): void;
 	/** Clobbers TAG and D3, which may be `from`. */
-	storeFloat(bytes: 2 | 4 | 8, from: Double, base: General, index: General): void;
+	storeFloat(bytes: 2 | 4 | 8, from: Double, base: General, index: ElementIndex): void;
 
 	// The frame, by offset from its lowest address
 	loadFrame(to: General, offset: number): void;
