@@ -29,11 +29,14 @@ export const COMMONJS_WHOLE = ["default", "module.exports"] as const;
 
 /**
  * How many of a module's cells the definition of a family counts. A module body owns them. The
- * cells of a CommonJS module stand for its names, which its wrapper gets an object for.
+ * cells of a CommonJS module stand for its names, which its wrapper gets an object for. That
+ * can have a `default` as well, which no cell stands for.
  */
 export function countedCells(family: string, moduleCells = 0): number {
-	if (family === COMMONJS_WRAPPER)
-		return Math.max(0, moduleCells - COMMONJS_WHOLE.length);
+	if (family === COMMONJS_WRAPPER) {
+		const names = moduleCells - COMMONJS_WHOLE.length;
+		return names > 0 ? names + 1 : 0;
+	}
 	return family === MODULE_BODY ? moduleCells : 0;
 }
 

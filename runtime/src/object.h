@@ -97,7 +97,7 @@ typedef struct MalObject {
     /**
      * Original cell size class capacity beyond the prototype word, in eight-byte units. An
      * ordinary object that only has its cell has zero here, and one of the first of its literal
-     * more than its `slot_capacity`.
+     * or constructor more than its `slot_capacity`.
      */
     u8 inline_payload_eights;
     /** The shape, with `MAL_OBJECT_SHAPE_BITS` below it. See `mal_object_shape`. */
@@ -619,10 +619,27 @@ typedef struct MalLiteralRoom {
     u8 needed[MAL_LITERAL_FIRST_OBJECTS];
 } MalLiteralRoom;
 
+#define MAL_CONSTRUCT_ROOMS 64
+#define MAL_CONSTRUCT_ROOM_CLOSURES 32
+
 /**
- * One of the first objects of a literal. Its cell has `capacity` slots, of which it shows
- * `slots` for a start, and it tells `room` when it needs more. `room` has to live as long as
- * the isolate.
+ * The same for the first instances of a constructor. Each function has its place in a small
+ * table of the VM, for the closure of it that last made an instance. Of a function that a
+ * program makes a constructor of over and over only so many closures get one, since the room
+ * that nothing uses would add up.
+ */
+typedef struct MalConstructRoom {
+    MalLiteralRoom room;
+    /** Only to compare with, as it may be gone. */
+    const struct MalFunctionObject *closure;
+    i32 function_index;
+    i32 closures;
+} MalConstructRoom;
+
+/**
+ * One of the first objects of a literal or a constructor. Its cell has `capacity` slots, of
+ * which it shows `slots` for a start, and it tells `room` when it needs more. `room` has to
+ * live as long as the isolate.
  */
 MalObject *mal_object_try_new_first(
     MalHeap *heap, MalObject *prototype, MalShape *shape, const MalValue *values, u32 count,

@@ -453,22 +453,27 @@ function rowsOf(
 }
 
 /**
- * How many slots literals need for the fields that the function adds to them. One that is
- * full moves its fields into storage of its own for the next, which costs more than ten
- * fields that have a slot.
+ * How many slots literals need for the fields that the function adds to them: all that every
+ * run adds and a few of the others. One that is full moves its fields into storage of its own
+ * for the next, which costs more than ten fields that have a slot.
  */
 function roomsOf(ir: FamilyIr): ReadonlyMap<number, number> {
 	const { op, a, b, operands, names, literals } = ir;
 	const rooms = new Map<number, number>();
-	const added = new Map<number, Set<string | number>>();
+	const added = new Map<number, { always: number; names: Set<string | number> }>();
+	let block = 0;
 	const add = (object: number, name: string | number) => {
 		if (op[object] !== Op.Object) return;
 		if (literals[a[object]!]!.some((property) => property.name === name)) return;
-		const others = added.get(object);
-		if (others === undefined) added.set(object, new Set([name]));
-		else others.add(name);
+		let others = added.get(object);
+		if (others === undefined)
+			added.set(object, (others = { always: 0, names: new Set() }));
+		if (others.names.has(name)) return;
+		others.names.add(name);
+		if (object >= ir.blockStart[block]!) others.always++;
 	};
 	for (let index = 0; index < ir.length; index++) {
+		if (index === ir.blockStart[block + 1]) block++;
 		const code = op[index];
 		if (code === Op.Object && literals[a[index]!]!.length === 0)
 			rooms.set(index, EMPTY_ROOM);
@@ -483,9 +488,13 @@ function roomsOf(ir: FamilyIr): ReadonlyMap<number, number> {
 			add(operands[b[index]!]!, op[key] === Op.String ? names[a[key]!]! : key);
 		}
 	}
-	for (const [object, { size }] of added) {
+	for (const [object, { always, names }] of added) {
+		const own = literals[a[object]!]!.length;
 		const slots = (SMALL_CELL_LIMIT - OBJECT_COMPACT_FIELDS_OFFSET) / 8;
-		const room = Math.min(size, MAX_ROOM, slots - literals[a[object]!]!.length);
+		const room = Math.max(
+			Math.min(always, MAX_SHAPED_FIELDS - own),
+			Math.min(names.size, MAX_ROOM, slots - own),
+		);
 		if (room > (rooms.get(object) ?? 0)) rooms.set(object, room);
 	}
 	return rooms;

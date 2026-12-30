@@ -1079,8 +1079,33 @@ void mal_vm_construct_learn_receiver_slow(
         if (slack->slots < MAL_CONSTRUCT_SLACK_MAX_SLOTS) slack->slots = MAL_CONSTRUCT_SLACK_MAX_SLOTS;
         return;
     }
-    // One that outgrew its cell in here asked for more room than it turned out to need.
-    if (count > slack->slots || object->slots_owned) slack->slots = (u8) count;
+    if (count > slack->slots) slack->slots = (u8) count;
+}
+
+MalValue mal_vm_create_first_construct_receiver(MalVm *vm, MalValue new_target, u8 slots) {
+    MalObject *prototype;
+    if (!mal_vm_get_prototype_from_constructor(
+            vm, new_target, MAL_INTRINSIC_OBJECT_PROTOTYPE, &prototype)) return MAL_VALUE_UNDEFINED;
+    MalFunctionObject *constructor = mal_value_to_function_object(new_target);
+    MalConstructRoom *place = &vm->construct_rooms[(u32) constructor->function_index % MAL_CONSTRUCT_ROOMS];
+    if (place->closure != constructor) {
+        const bool known = place->closure != nullptr && place->function_index == constructor->function_index;
+        const i32 closures = known ? place->closures + 1 : 1;
+        if (closures <= MAL_CONSTRUCT_ROOM_CLOSURES)
+            *place = (MalConstructRoom) {
+                .closure = constructor, .function_index = constructor->function_index, .closures = closures};
+    }
+    MalLiteralRoom *room = &place->room;
+    const u32 capacity = slots + MAL_CONSTRUCT_FIRST_MORE_SLOTS;
+    MalObject *object = place->closure == constructor && room->made < MAL_LITERAL_FIRST_OBJECTS &&
+            capacity <= MAL_SHAPE_ORDINARY_SLOTS
+        ? mal_object_try_new_first(&vm->heap, prototype, nullptr, nullptr, 0, slots, (u8) capacity, room)
+        : mal_object_try_new_reserved(&vm->heap, prototype, slots);
+    if (object == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return MAL_VALUE_UNDEFINED;
+    }
+    return mal_value_from_ordinary_object(object);
 }
 
 MalValue mal_vm_create_base_construct_receiver_slow(

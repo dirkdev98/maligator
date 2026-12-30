@@ -1416,6 +1416,8 @@ typedef struct MalVm {
     void (*stop_at_left_out)(MalVm *vm, const char *name);
     /** Set by node:crypto: a key's bytes, which its properties leave out, for deep equality. */
     bool (*crypto_key_material)(MalValue value, const byte **data, usize *length);
+    /** By the index of the function, modulo their number. */
+    MalConstructRoom construct_rooms[MAL_CONSTRUCT_ROOMS];
     /** A frame whose stack reservation failed and whose record cannot be read. */
     uptr native_unreserved_frame;
 #if MAL_NATIVE_FRAME_WALK
@@ -2257,6 +2259,12 @@ MalCompletion mal_vm_construct_direct(
     const MalValue *args,
     i32 arg_count
 );
+
+/**
+ * Whether [[Construct]] of `callee` leaves an instance as its constructor makes it. In `super()`
+ * it returns to a derived constructor, which goes on with the instance.
+ */
+bool mal_vm_construct_completes(const MalVm *vm, MalValue callee, MalValue new_target);
 
 /** mal_vm_construct_direct with a distinct new.target, as super() constructs its parent. */
 MalCompletion mal_vm_construct_direct_with_target(

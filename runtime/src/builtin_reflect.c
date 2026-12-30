@@ -71,6 +71,16 @@ static MalValue mal_reflect_apply(MalVm *vm, MalValue this_value, const MalValue
     return mal_reflect_forward(vm, completion);
 }
 
+static MalCompletion mal_reflect_construct_with(
+    MalVm *vm, MalValue target, const MalValue *args, i32 arg_count, MalValue new_target) {
+    MalCompletion completion = mal_vm_construct_value_with_target(vm, target, args, arg_count, new_target);
+    // The target takes this for the `super()` of another constructor, but that one doesn't run.
+    if (completion.kind == MAL_COMPLETION_NORMAL && !mal_vm_construct_completes(vm, target, new_target))
+        mal_vm_construct_learn_receiver(
+            mal_vm_construct_slack(new_target), MAL_VALUE_EMPTY, completion.value);
+    return completion;
+}
+
 static MalValue mal_reflect_construct(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
     (void) new_target;
@@ -96,13 +106,13 @@ static MalValue mal_reflect_construct(MalVm *vm, MalValue this_value, const MalV
         return mal_value_new_undefined();
     }
     if (count == 0) {
-        return mal_reflect_forward(vm, mal_vm_construct_value_with_target(
+        return mal_reflect_forward(vm, mal_reflect_construct_with(
             vm, target, nullptr, 0, new_target_arg));
     }
 
     MalRootSpan list_root;
     mal_gc_root(&list_root, list, count);
-    MalCompletion completion = mal_vm_construct_value_with_target(
+    MalCompletion completion = mal_reflect_construct_with(
         vm, target, list, count, new_target_arg);
     mal_gc_unroot(&list_root);
     if (list != inline_list) free(list);

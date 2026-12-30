@@ -2610,6 +2610,9 @@ static inline void mal_vm_construct_learn_receiver(
 MalValue mal_vm_create_base_construct_receiver_slow(
     MalVm *vm, MalValue new_target, u8 capacity);
 
+/** The receiver of a construction that `new_target` learns from, with more room than `slots`. */
+MalValue mal_vm_create_first_construct_receiver(MalVm *vm, MalValue new_target, u8 slots);
+
 /**
  * The receiver of a base-class construct with `capacity` slots for the fields its
  * constructor stores. Inlined like a shaped literal, so a site's constant capacity

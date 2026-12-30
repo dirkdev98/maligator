@@ -66,10 +66,14 @@ typedef struct MalClosureMetadata {
  * Other code adds fields later: a parser completes its nodes, a framework marks what it is
  * given. An object that outgrows its cell keeps its fields elsewhere from then on, and each
  * access to it takes several times as long. So the closure also hears of each instance that
- * outgrows its cell, and gives later ones more room once a fair share of them does.
+ * outgrows its cell, and gives later ones more room once a fair share of them does. That is
+ * late for a parser or a renderer, of which there are only a few that all of the program uses,
+ * so the cells of the first instances hold some more from the start.
  */
 #define MAL_CONSTRUCT_SLACK_WINDOW 8
 #define MAL_CONSTRUCT_SLACK_MAX_SLOTS 16
+/** What the cells of those instances hold besides. */
+#define MAL_CONSTRUCT_FIRST_MORE_SLOTS 8
 /** What one instance that outgrows its cell adds to `outgrown`, and each new one takes off. */
 #define MAL_CONSTRUCT_OUTGROWN_STEP 8
 #define MAL_CONSTRUCT_OUTGROWN_LIMIT 32

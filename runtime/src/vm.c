@@ -3119,6 +3119,12 @@ MalCompletion mal_vm_construct_value(MalVm *vm, MalValue callee, const MalValue 
 static MalCompletion mal_vm_construct_general(
     MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count, MalValue new_target);
 
+bool mal_vm_construct_completes(const MalVm *vm, MalValue callee, MalValue new_target) {
+    return callee == new_target || !mal_value_is_function_object(new_target) ||
+        !mal_vm_function(vm, mal_function_object_function_index(mal_value_to_function_object(new_target)))
+             ->is_derived_constructor;
+}
+
 MalCompletion mal_vm_construct_direct_with_target(
     MalVm *vm,
     i32 expected_function_index,
@@ -3165,7 +3171,9 @@ MalCompletion mal_vm_construct_direct_with_target(
         // Reflect.construct can supply an unrelated new.target, so the constructor's own
         // fields still count.
         u8 capacity = mal_vm_construct_receiver_reserve(slack, function->constructor_slot_reserve);
-        this_value = mal_vm_op_create_base_construct_receiver(vm, new_target, capacity);
+        this_value = slack->window != 0
+            ? mal_vm_create_first_construct_receiver(vm, new_target, capacity)
+            : mal_vm_op_create_base_construct_receiver(vm, new_target, capacity);
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
 #if MAL_REALMS
             mal_vm_realm_switch_to(vm, saved_realm);
@@ -3194,7 +3202,8 @@ MalCompletion mal_vm_construct_direct_with_target(
             .kind = MAL_COMPLETION_NORMAL,
             .value = mal_vm_compiled_construct_result(value, this_value),
         };
-        mal_vm_construct_learn_receiver(slack, this_value, completion.value);
+        if (mal_vm_construct_completes(vm, callee, new_target))
+            mal_vm_construct_learn_receiver(slack, this_value, completion.value);
     }
 
 #if MAL_REALMS
@@ -3363,8 +3372,9 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
                 // `.prototype`, with the fallback taken from new.target's realm.
                 u8 capacity = mal_vm_construct_receiver_reserve(
                     slack, function->constructor_slot_reserve);
-                this_value = mal_vm_op_create_base_construct_receiver(
-                    vm, effective_new_target, capacity);
+                this_value = slack->window != 0
+                    ? mal_vm_create_first_construct_receiver(vm, effective_new_target, capacity)
+                    : mal_vm_op_create_base_construct_receiver(vm, effective_new_target, capacity);
                 if (vm->completion.kind == MAL_COMPLETION_THROW) {
 #if MAL_REALMS
                     mal_vm_realm_switch_to(vm, saved_realm);
@@ -3397,8 +3407,8 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
                     .kind = MAL_COMPLETION_NORMAL,
                     .value = mal_vm_compiled_construct_result(value, this_value),
                 };
-                mal_vm_construct_learn_receiver(
-                    slack, this_value, completion.value);
+                if (mal_vm_construct_completes(vm, resolution.callee, effective_new_target))
+                    mal_vm_construct_learn_receiver(slack, this_value, completion.value);
             }
         }
     } else {
