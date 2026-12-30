@@ -146,12 +146,17 @@ console.log(first(record), noise(), use(record), other(record))
 					emitted: [],
 				},
 				{
-					// For a caller this equals the body over the size: there is none to copy, and
-					// the record of `use.js` still holds that product.
-					change: "the body, which now calls itself",
+					change: "the body, which now calls itself on one path",
 					files: {
 						"pick.js": picking('name === "kind" ? pick(record, "to") : record[name]', 2),
 					},
+					emitted: ["pick.js#first", "pick.js#pick", "use.js#use"],
+				},
+				{
+					// For a caller this equals the earlier body over the size: there is none to
+					// copy, and the record of `use.js` still holds that product.
+					change: "the body, again over the size that is copied",
+					files: { "pick.js": picking(`${wide} + 1`, 2) },
 					emitted: ["pick.js#first", "pick.js#pick"],
 				},
 			],
