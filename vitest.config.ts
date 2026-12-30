@@ -97,8 +97,10 @@ export default defineConfig({
 					// Every thread of a build strips types in WebAssembly, which V8 compiles as it runs
 					// and patches while the other threads run it. On Apple silicon one of those now
 					// and then stops with SIGILL at a valid instruction, so here V8 compiles it first.
+					// Only with the baseline compiler, since optimizing all of it costs each process
+					// more than most builds.
 					execArgv: runningFullOnlyUnitTests
-						? ["--no-wasm-lazy-compilation", "--no-wasm-dynamic-tiering"]
+						? ["--no-wasm-lazy-compilation", "--liftoff-only"]
 						: [],
 					maxWorkers: testWorkers,
 					// Many unit tests compile programs or spawn the CLI, and a loaded CI
