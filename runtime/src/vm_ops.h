@@ -3159,10 +3159,40 @@ void mal_vm_stub_note(MalVm *vm, const MalObject *object, MalValue key);
  */
 MalValue mal_vm_in_operator(MalVm *vm, MalValue key, MalValue object);
 
-// The shape owns this private array. Its identity proves all its keys still exist.
-static inline bool mal_for_in_snapshot_holds(MalValue source, MalValue keys) {
-    return mal_value_is_heap_type(source, MAL_HEAP_OBJECT) &&
-        mal_value_to_object(source)->shape->for_in_keys == mal_value_to_array_object(keys);
+/**
+ * The keys of `for..in` over an object with a shape, a prototype and no other properties. To
+ * walk the prototypes for each object costs far more than its loop, above all where a class
+ * assigns its methods, whose names are enumerable. A row holds until any prototype changes or
+ * dies.
+ */
+typedef struct MalForInList {
+    const MalShape *shape;
+    const MalObject *prototype;
+    u64 epoch;
+    MalArrayObject *keys;
+} MalForInList;
+
+#define MAL_FOR_IN_LIST_COUNT 128
+
+/** Where the keys of `object` would be, and whether they are there. */
+static inline MalForInList *mal_for_in_list_of(const MalVm *vm, const MalObject *object, bool *held) {
+    const MalObject *prototype = mal_object_prototype(object);
+    const usize hash = ((uptr) object->shape >> 4) * 31 + ((uptr) prototype >> 4);
+    MalForInList *row = &vm->for_in_lists[(hash ^ (hash >> 7)) % MAL_FOR_IN_LIST_COUNT];
+    *held = row->shape == object->shape && row->prototype == prototype &&
+        row->epoch == vm->isolate->prototype_chain_epoch;
+    return row;
+}
+
+/** Whether nothing happened since `keys` were collected that could have taken one away. */
+static inline bool mal_for_in_snapshot_holds(const MalVm *vm, MalValue source, MalValue keys) {
+    if (!mal_value_is_heap_type(source, MAL_HEAP_OBJECT)) return false;
+    const MalObject *object = mal_value_to_object(source);
+    const MalArrayObject *list = mal_value_to_array_object(keys);
+    if (object->shape->for_in_keys == list) return true;
+    if (vm->for_in_lists == nullptr) return false;
+    bool held;
+    return mal_for_in_list_of(vm, object, &held)->keys == list && held;
 }
 
 /**

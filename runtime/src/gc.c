@@ -2765,6 +2765,12 @@ static void mal_gc_scan_roots(MalVm *vm) {
     for (usize i = 0; i < MAL_WIDE_CODE_UNIT_CACHE_CAPACITY; i++) {
         mal_gc_mark_string(vm->wide_code_unit_strings[i]);
     }
+    if (vm->for_in_lists != nullptr) {
+        for (usize i = 0; i < MAL_FOR_IN_LIST_COUNT; i++) {
+            if (vm->for_in_lists[i].keys != nullptr)
+                mal_gc_mark_value(mal_value_from_array_object(vm->for_in_lists[i].keys));
+        }
+    }
     if (vm->tiny_string_cache != nullptr) {
         for (usize i = 0; i < MAL_TINY_STRING_CACHE_CAPACITY; ++i) {
             mal_gc_mark_string(vm->tiny_string_cache[i]);

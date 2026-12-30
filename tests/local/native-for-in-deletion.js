@@ -66,6 +66,33 @@ expectValue(
 	"a key deleted from the prototype is skipped",
 );
 
+function Branch() {
+	this.left = 1;
+	this.right = 2;
+}
+Branch.prototype.grow = function () {};
+for (let round = 0; round < 3; round++)
+	expectValue(
+		visit(new Branch(), () => {}),
+		"left,right,grow",
+		"own keys and an assigned method",
+	);
+const pruned = new Branch();
+expectValue(
+	visit(pruned, (key) => {
+		if (key === "left") delete pruned.right;
+	}),
+	"left,grow",
+	"an own key deleted from one of many alike",
+);
+expectValue(
+	visit(new Branch(), (key) => {
+		if (key === "left") delete Branch.prototype.grow;
+	}),
+	"left,right",
+	"a method deleted from the prototype of many alike",
+);
+
 const shadowed = Object.create({ name: "inherited" });
 shadowed.name = "own";
 expectValue(

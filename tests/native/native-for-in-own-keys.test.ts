@@ -15,7 +15,7 @@ const expected = nodeReferenceOutput([fixture]).trimEnd().split("\n");
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-for-in-own-keys-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-describe("native for-in over silent prototype chains", () => {
+describe("native for-in over prototype chains", () => {
 	let compiled: string;
 	let interpreted: string;
 

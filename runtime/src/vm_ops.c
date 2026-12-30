@@ -6411,14 +6411,47 @@ static bool mal_for_in_proxy_keys(
     return ok;
 }
 
+/** Whether a chain has nothing but objects whose every change advances the epoch. */
+static bool mal_for_in_chain_is_plain(const MalObject *head) {
+    for (const MalObject *at = head; at != nullptr; at = mal_object_prototype(at)) {
+        if (at->header.type != MAL_HEAP_OBJECT && at->header.type != MAL_HEAP_ARRAY_OBJECT) return false;
+    }
+    return true;
+}
+
+static void mal_for_in_remember(MalVm *vm, const MalObject *object, MalArrayObject *keys) {
+    const u64 epoch = mal_prototype_chain_epoch;
+    if (epoch == 0 || !mal_for_in_chain_is_plain(mal_object_prototype(object))) return;
+    if (vm->for_in_lists == nullptr) {
+        vm->for_in_lists = calloc(MAL_FOR_IN_LIST_COUNT, sizeof(MalForInList));
+        if (vm->for_in_lists == nullptr) return;
+    }
+    bool held;
+    *mal_for_in_list_of(vm, object, &held) = (MalForInList) {
+        .shape = object->shape,
+        .prototype = mal_object_prototype(object),
+        .epoch = epoch,
+        .keys = keys,
+    };
+}
+
 MalValue mal_for_in_keys(MalVm *vm, MalValue source) {
-    // Shaped storage holds string and symbol keys only, in insertion order, so a
-    // plain object without overflow has its whole for-in result in its shape.
-    if (mal_value_is_heap_type(source, MAL_HEAP_OBJECT) &&
-        mal_object_overflow(mal_value_to_object(source)) == nullptr &&
-        mal_for_in_own_keys_suffice(&vm->heap, mal_value_to_object(source))) {
-        return mal_value_from_array_object(
-            mal_vm_shape_key_list(vm, mal_value_to_object(source)->shape));
+    // Shaped storage holds string and symbol keys only, in insertion order, so the keys of a
+    // plain object without overflow follow from its shape and its prototypes.
+    const bool shaped = mal_value_is_heap_type(source, MAL_HEAP_OBJECT) &&
+        mal_object_overflow(mal_value_to_object(source)) == nullptr;
+    if (shaped) {
+        MalObject *object = mal_value_to_object(source);
+        if (vm->for_in_lists != nullptr) {
+            bool held;
+            const MalForInList *row = mal_for_in_list_of(vm, object, &held);
+            if (held) return mal_value_from_array_object(row->keys);
+        }
+        if (mal_for_in_own_keys_suffice(&vm->heap, object)) {
+            MalArrayObject *keys = mal_vm_shape_key_list(vm, object->shape);
+            mal_for_in_remember(vm, object, keys);
+            return mal_value_from_array_object(keys);
+        }
     }
     MalArrayObject *result = mal_intrinsic_new_array(vm, 0);
     u32 count = 0;
@@ -6590,6 +6623,7 @@ MalValue mal_for_in_keys(MalVm *vm, MalValue source) {
         mal_for_in_advance(vm, &live[2], &proxies);
     }
 
+    if (shaped) mal_for_in_remember(vm, mal_value_to_object(source), result);
     mal_gc_unroot(&span);
     return mal_value_from_array_object(result);
 }

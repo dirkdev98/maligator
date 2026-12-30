@@ -425,6 +425,7 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->property_stub = nullptr;
     vm->inherited_property_stub = nullptr;
     vm->builtin_missing_rows = nullptr;
+    vm->for_in_lists = nullptr;
     vm->native_unreserved_frame = 0;
 #if MAL_NATIVE_FRAME_WALK
     vm->native_code_ranges = nullptr;
@@ -910,6 +911,7 @@ void mal_vm_free(MalVm *vm) {
         free(vm->inherited_property_stub);
     }
     free(vm->builtin_missing_rows);
+    free(vm->for_in_lists);
     free(vm->value_stack);
 #if !MAL_REALMS
     free(vm->global_environment.bindings);

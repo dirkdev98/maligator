@@ -7113,7 +7113,7 @@ MalValue mal_poc_for_in_has(MalVm *vm, MalValue source, MalValue keys, MalValue 
     MAL_POC_HELPER_VALUES(vm, forInHas, source, keys, key);
     mal_poc_stress_effect(vm);
     return MAL_OPERATION_RESULT(mal_value_new_boolean(
-        mal_for_in_snapshot_holds(source, keys) || mal_for_in_has(vm, source, key)));
+        mal_for_in_snapshot_holds(vm, source, keys) || mal_for_in_has(vm, source, key)));
 }
 
 void mal_poc_install_direct_eval(MalVm *vm, MalPocDirectEval eval) {

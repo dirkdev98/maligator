@@ -1404,6 +1404,8 @@ typedef struct MalVm {
     MalValue module_loader_state;
 #endif
 
+    /** The keys of `for..in` over objects whose prototypes add some; see MalForInList. */
+    struct MalForInList *for_in_lists;
     /** Doesn't return: a program that checks its own link stops where it uses what that left out. */
     void (*stop_at_left_out)(MalVm *vm, const char *name);
     /** Set by node:crypto: a key's bytes, which its properties leave out, for deep equality. */

@@ -73,6 +73,54 @@ if (readByStrings(holey) !== "1,inherited,3,named,undefined")
 delete Array.prototype[1];
 expectKeys([1, , 3], "0,2", "the deleted prototype element disappears");
 
+/** Lists the keys of several objects, so that the later ones find what the first left. */
+function expectSettled(make, expected, message) {
+	for (let round = 0; round < 3; round++) expectKeys(make(), expected, message);
+}
+function Statement(type) {
+	this.type = type;
+	this.start = 0;
+}
+Statement.prototype.type = "default";
+Statement.prototype.walk = function () {};
+expectSettled(() => new Statement("if"), "type,start,walk", "assigned methods follow");
+Statement.prototype.clone = function () {};
+expectSettled(() => new Statement("if"), "type,start,walk,clone", "a method added later");
+Object.defineProperty(Statement.prototype, "walk", { enumerable: false });
+expectSettled(() => new Statement("if"), "type,start,clone", "a method that is hidden");
+function Expression(type) {
+	this.type = type;
+	this.start = 0;
+}
+Expression.prototype.evaluate = function () {};
+expectSettled(
+	() => new Expression("call"),
+	"type,start,evaluate",
+	"the same fields over another prototype",
+);
+Object.setPrototypeOf(Statement.prototype, Expression.prototype);
+expectSettled(() => new Statement("if"), "type,start,clone,evaluate", "a longer chain");
+expectSettled(
+	() => Object.assign(new Statement("if"), { 0: "first" }),
+	"0,type,start,clone,evaluate",
+	"an index of the object itself",
+);
+expectSettled(
+	() => Object.defineProperty(new Statement("if"), "clone", { value: 1 }),
+	"type,start,evaluate",
+	"a hidden own key shadows a method",
+);
+expectSettled(
+	() => Object.setPrototypeOf(new Statement("if"), null),
+	"type,start",
+	"the same fields without a prototype",
+);
+for (let round = 0; round < 300; round++) {
+	const child = Object.create({ [`inherited${round % 7}`]: round });
+	child.own = round;
+	expectKeys(child, `own,inherited${round % 7}`, "prototypes that come and go");
+}
+
 let total = 0;
 const counted = { alpha: 1, beta: 2, gamma: 3 };
 for (let i = 0; i < 1000; i++) for (const key in counted) total += counted[key];
