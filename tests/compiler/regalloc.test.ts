@@ -251,3 +251,38 @@ test("a reserved scratch bars a dying operand and a newly defined value even wit
 	expect(location[2]).toBe(IN_SLOT);
 	expect(location[3]).toBe(register);
 });
+
+test("a value gives up its register once what it kept out was used more", () => {
+	// v0 is read five times at the end, and each of the values after it twice right away.
+	const short = 5;
+	const length = 2 * short + 2;
+	const ir = { length, op: new Uint8Array(length).fill(Op.Add) } as FamilyIr;
+	const values = Array.from({ length }, (_, value) => value);
+	const isShort = (value: number) => value % 2 === 1 && value < 2 * short;
+	const end = values.map((value) =>
+		value === 0 ? 2 * length - 2 : isShort(value) ? 2 * value + 2 : -1,
+	);
+	const live: Liveness = {
+		end: Int32Array.from(end),
+		rangeIndex: Int32Array.from(
+			[...values, length],
+			(value) => 2 * end.slice(0, value).filter((last) => last >= 0).length,
+		),
+		ranges: Int32Array.from(
+			values.flatMap((value) => (end[value]! < 0 ? [] : [2 * value + 1, end[value]!])),
+		),
+		weight: Float64Array.from(values, (value) =>
+			value === 0 ? 5 : isShort(value) ? 2 : 0,
+		),
+	};
+	const { location } = allocate(
+		ir,
+		live,
+		Uint8Array.from(end, (last) => (last < 0 ? RegClass.none : RegClass.general)),
+		new Uint8Array(length),
+		{ general: registerPool([7], []), double: registerPool([], []) },
+	);
+	const placed = values.filter(isShort).map((value) => location[value]);
+	expect(location[0]).toBe(IN_SLOT);
+	expect(placed).toEqual([IN_SLOT, IN_SLOT, 7, 7, 7]);
+});

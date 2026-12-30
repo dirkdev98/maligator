@@ -298,6 +298,8 @@ export function allocate(
 		}
 		return conflicting;
 	};
+	/** Per item: the weight of what got no register while it had the cheapest one. */
+	const denied = alloc.float64(2 * count);
 	const registerOf = (at: number) => (at >= DOUBLE_BASE ? at - DOUBLE_BASE : at);
 	const isFree = (held: Array<Holders | undefined>, register: number, value: number) => {
 		const heap = held[register];
@@ -364,8 +366,9 @@ export function allocate(
 			}
 		}
 		if (chosen < 0) {
-			// Every allowed register is taken: evict the items in the way of the
-			// cheapest one if together they weigh less.
+			// Every allowed register is taken: evict the items in the way of the cheapest one if
+			// together they weigh less. What had to go without a register for an item counts
+			// against it, or one with many uses would keep a whole row of short values out.
 			let best = -1;
 			let bestWeight = Infinity;
 			for (const register of candidates) {
@@ -374,11 +377,16 @@ export function allocate(
 				const heap = held[register];
 				const overlapping = heap === undefined ? 0 : conflicts(heap, value, true, false);
 				for (let entry = 0; entry < overlapping; entry++)
-					total += weight[valueOf(found[entry]!)]!;
+					total += weight[valueOf(found[entry]!)]! - denied[found[entry]!]!;
 				if (total < bestWeight) {
 					best = register;
 					bestWeight = total;
 				}
+			}
+			if (best >= 0 && bestWeight >= weight[value]!) {
+				const overlapping = conflicts(held[best]!, value, true, false);
+				for (let entry = 0; entry < overlapping; entry++)
+					denied[found[entry]!]! += weight[value]! / overlapping;
 			}
 			if (best >= 0 && bestWeight < weight[value]!) {
 				chosen = best;
