@@ -72,13 +72,14 @@ const UPDATES = new Set([
 	"andpd",
 	"orpd",
 	"xorpd",
+	"xorps",
 	"pcmpeqd",
 	"psllq",
 	"psrlq",
 	...CONDITION_CODES.map((code) => `cmov${code}`),
 ]);
 /** The result does not depend on the register when both operands name it. */
-const CLEARS = new Set(["xor", "sub", "xorpd", "pcmpeqd"]);
+const CLEARS = new Set(["xor", "sub", "xorpd", "xorps", "pcmpeqd"]);
 /** What an instruction with at most one operand reads and writes besides it. */
 const IMPLICIT: Record<string, { reads: Array<string>; writes: Array<string> }> = {
 	nop: { reads: [], writes: [] },

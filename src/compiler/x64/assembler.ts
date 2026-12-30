@@ -144,6 +144,7 @@ export const SSE = {
 	andpd: { prefix: 0x66, opcode: [0x0f, 0x54] },
 	orpd: { prefix: 0x66, opcode: [0x0f, 0x56] },
 	xorpd: { prefix: 0x66, opcode: [0x0f, 0x57] },
+	xorps: { prefix: 0, opcode: [0x0f, 0x57] },
 	addsd: { prefix: 0xf2, opcode: [0x0f, 0x58] },
 	mulsd: { prefix: 0xf2, opcode: [0x0f, 0x59] },
 	subsd: { prefix: 0xf2, opcode: [0x0f, 0x5c] },
@@ -153,7 +154,7 @@ export const SSE = {
 	ucomisd: { prefix: 0x66, opcode: [0x0f, 0x2e] },
 } as const satisfies Record<
 	string,
-	{ prefix: 0x66 | 0xf2 | 0xf3; opcode: ReadonlyArray<number> }
+	{ prefix: 0 | 0x66 | 0xf2 | 0xf3; opcode: ReadonlyArray<number> }
 >;
 export type SseOp = keyof typeof SSE;
 

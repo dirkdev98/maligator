@@ -252,6 +252,7 @@ function cases(): Array<Case> {
 			op === "andpd" ||
 			op === "orpd" ||
 			op === "xorpd" ||
+			op === "xorps" ||
 			op === "pcmpeqd";
 		const memoryWidth = packed ? 128 : op === "cvtss2sd" ? 32 : 64;
 		for (const register of REGISTERS)

@@ -964,7 +964,7 @@ export class X64Machine implements Machine<X64Relocation> {
 		const integer = this.label();
 		const done = this.label();
 		this.#asm.cvttsd2si(32, TAG, from);
-		this.#asm.cvtsi2sd(SCRATCH, 32, TAG);
+		this.#integerToDouble(SCRATCH, 32, TAG);
 		this.#asm.sse("ucomisd", from, SCRATCH);
 		this.#asm.jcc(Cc.ne, notInt);
 		this.#asm.jcc(Cc.p, notInt);
@@ -1169,7 +1169,7 @@ export class X64Machine implements Machine<X64Relocation> {
 		// that the input can be returned directly.
 		this.#asm.aluImm("cmp", 64, TAG, 1);
 		this.#asm.jcc(Cc.o, keep);
-		this.#asm.cvtsi2sd(SCRATCH, 64, TAG);
+		this.#integerToDouble(SCRATCH, 64, TAG);
 		this.#asm.sse("ucomisd", from, SCRATCH);
 		this.#asm.jcc(Cc.e, keep);
 		if (kind === "round") {
@@ -1192,7 +1192,7 @@ export class X64Machine implements Machine<X64Relocation> {
 		} else if (kind === "floor" || kind === "ceil") {
 			this.#asm.jcc(kind === "floor" ? Cc.a : Cc.b, rounded);
 			this.#asm.aluImm(kind === "floor" ? "sub" : "add", 64, TAG, 1);
-			this.#asm.cvtsi2sd(SCRATCH, 64, TAG);
+			this.#integerToDouble(SCRATCH, 64, TAG);
 		}
 		this.bind(rounded);
 		if (kind !== "floor") {
@@ -1208,8 +1208,17 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.bind(done);
 	}
 
+	/**
+	 * The conversion leaves the upper half of its register alone, so on its own it waits for
+	 * whatever computed that last, such as the conversion before it.
+	 */
+	#integerToDouble(to: number, width: 32 | 64, from: number): void {
+		this.#asm.sse("xorps", to, to);
+		this.#asm.cvtsi2sd(to, width, from);
+	}
+
 	int32ToDouble(to: number, from: number): void {
-		this.#asm.cvtsi2sd(to, 32, from);
+		this.#integerToDouble(to, 32, from);
 	}
 
 	uint32ToDouble(to: number, from: number): void {
@@ -1218,7 +1227,7 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	int64ToDouble(to: number, from: number): void {
-		this.#asm.cvtsi2sd(to, 64, from);
+		this.#integerToDouble(to, 64, from);
 	}
 
 	truncateToInt32(to: number, from: number): void {
@@ -1262,7 +1271,7 @@ export class X64Machine implements Machine<X64Relocation> {
 
 	toInt64Exact(to: number, from: number, fail: number): void {
 		this.#asm.cvttsd2si(64, to, from);
-		this.#asm.cvtsi2sd(SCRATCH, 64, to);
+		this.#integerToDouble(SCRATCH, 64, to);
 		this.#asm.sse("ucomisd", from, SCRATCH);
 		this.#asm.jcc(Cc.p, fail);
 		this.#asm.jcc(Cc.ne, fail);
