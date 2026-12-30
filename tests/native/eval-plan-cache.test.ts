@@ -268,7 +268,8 @@ parentPort.onmessage = ({ data }) => {
 /**
  * Rounds of distinct sources whose closures stay live past eviction and a collection. A
  * stale word on the conservatively scanned stack can keep the closures of one round alive
- * while the next one runs, so memory settles after two rounds.
+ * while the next one runs, so memory settles after two rounds. The allocator returns pages
+ * now and then and takes them again in the next round, so two rounds are compared with two.
  */
 const LIVE_CLOSURES = `${COLLECT}function round() {
 	const kept = [];
@@ -278,14 +279,16 @@ const LIVE_CLOSURES = `${COLLECT}function round() {
 	for (const read of kept) sum += read();
 	return sum;
 }
-round();
-collect();
-const first = round();
-collect();
-const before = process.memoryUsage().rss;
-const second = round();
-collect();
-console.log(first, second, process.memoryUsage().rss - before < 16 * 2 ** 20, (0, eval)("6 * 7"));
+let sum = round();
+const resident = [];
+for (let i = 0; i < 4; i++) {
+	collect();
+	sum += round();
+	collect();
+	resident.push(process.memoryUsage().rss);
+}
+const growth = Math.min(resident[2], resident[3]) - Math.max(resident[0], resident[1]);
+console.log(sum, growth < 16 * 2 ** 20, (0, eval)("6 * 7"));
 `;
 
 const REPEATED_HITS = `const text = "[1, 2, 3].length";
@@ -639,7 +642,7 @@ try { eval("/x" + backslash + "/"); } catch (error) { console.log(error.name); }
 			...residentMemoryEnvironment(),
 			MAL_HOST_GC: "1",
 		});
-		expect(stdout).toBe("499500 499500 true 42\n");
+		expect(stdout).toBe("2497500 true 42\n");
 		expect(report.evictions).toBeGreaterThan(0);
 		expect(report.entries).toBeLessThanOrEqual(report.capacity);
 		expect(report.peakBytes).toBeLessThanOrEqual(report.byteLimit);
