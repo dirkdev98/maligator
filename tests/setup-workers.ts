@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import { afterEach, beforeEach, expect } from "vitest";
+import { enableDriverCompileCache } from "../src/driver/compile-cache.ts";
 import {
 	PACK_BUILD_LOG_DIR,
 	PACK_BUILD_TEST,
@@ -17,6 +18,11 @@ Object.assign(
 	process.env,
 	workerEnvironment(Math.max(1, Math.floor(budget / testWorkers))),
 );
+
+// As the CLI does. Without it each helper thread of a build strips the types of the whole
+// compiler in WebAssembly, and on Apple silicon such a thread now and then stops with SIGILL
+// at a valid instruction that V8 had just written.
+enableDriverCompileCache();
 
 const testPath = expect.getState().testPath;
 if (process.env[PACK_BUILD_LOG_DIR] && testPath) {

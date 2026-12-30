@@ -94,14 +94,6 @@ export default defineConfig({
 					// another thread forks meanwhile inherits the descriptor the linker writes
 					// to, and Linux refuses to start a file that anyone has open for writing.
 					pool: runningFullOnlyUnitTests ? "forks" : "threads",
-					// Every thread of a build strips types in WebAssembly, which V8 compiles as it runs
-					// and patches while the other threads run it. On Apple silicon one of those now
-					// and then stops with SIGILL at a valid instruction, so here V8 compiles it first.
-					// Only with the baseline compiler, since optimizing all of it costs each process
-					// more than most builds.
-					execArgv: runningFullOnlyUnitTests
-						? ["--no-wasm-lazy-compilation", "--liftoff-only"]
-						: [],
 					maxWorkers: testWorkers,
 					// Many unit tests compile programs or spawn the CLI, and a loaded CI
 					// runner stretches them past the 5 s default without any hang. The
