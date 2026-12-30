@@ -389,7 +389,7 @@ export const Op = {
 	 * name of the `SiteMethod`, as `GetNamed` reads it. Code that guesses only looks at the
 	 * prototype of the object, and leaves for the version without guesses after the read when
 	 * that isn't the `MethodHome`. The value has no place of its own there, as it is the
-	 * `SiteMethod`, so only the version without guesses may read it: see `CalleeTest.found`.
+	 * `SiteMethod`: code that guesses uses that instead. See `CalleeTest.found`.
 	 */
 	MethodRead: 106,
 	/**
@@ -420,6 +420,13 @@ export const Op = {
 	 * stands for. That version ignores the base.
 	 */
 	AccessorCall: 110,
+	/**
+	 * a: a function, b: slot, c: kinds excluded by its maker. What a `CaptureRead` in that
+	 * function would give. Only for a place that nothing reaches with another function than one
+	 * whose vector has the slot: behind the `IsCallee` of a copied body, or in the place of a
+	 * certain call.
+	 */
+	ClosureRead: 111,
 } as const;
 
 /** What a loop does with a field whose site its guard asks. */
@@ -516,7 +523,7 @@ export const BINARY_OPERATORS: Readonly<Record<string, OpCode>> = {
 };
 
 /** The highest operation code. */
-export const LAST_OP = Op.AccessorCall;
+export const LAST_OP = Op.ClosureRead;
 
 export const Suspension = {
 	await: 0,
@@ -916,6 +923,7 @@ export const TRAITS = (() => {
 		Op.Not,
 		Op.TypeOf,
 		Op.CaptureRead,
+		Op.ClosureRead,
 		Op.Element,
 		Op.This,
 		Op.Invocation,
@@ -1230,6 +1238,7 @@ export const OPERAND_SHAPE = (() => {
 		Op.ViewBase,
 		Op.ViewLength,
 		Op.GuessNumber,
+		Op.ClosureRead,
 	])
 		shape[op] = A;
 	shape[Op.Closure] = shape[Op.IsCallee] = B;

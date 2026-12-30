@@ -2492,6 +2492,7 @@ export function typeOf(
 		case Op.ModuleRead:
 			return cellKinds(ir.c[index]!);
 		case Op.CaptureRead:
+		case Op.ClosureRead:
 			return captureKinds(ir.c[index]!);
 		case Op.MathCall:
 			return speculate ? NUMBER : ANY;

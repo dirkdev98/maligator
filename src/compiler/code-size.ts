@@ -45,6 +45,7 @@ for (const [bytes, ops] of [
 			Op.This,
 			Op.Jump,
 			Op.CaptureRead,
+			Op.ClosureRead,
 			Op.Element,
 			Op.Restore,
 			Op.ViewLength,

@@ -315,6 +315,8 @@ export function reuseAvailableValues(rewriting: Rewriting): ReadonlyArray<number
 			op === Op.CaptureRead
 		)
 			key = intern(op, graph.a[value]!, 0);
+		else if (op === Op.ClosureRead)
+			key = intern(op, keyOf(graph.a[value]!), graph.b[value]!);
 		else key = intern(Key.unique, value, 0);
 		valueKey[value] = key;
 		return key;
@@ -331,6 +333,8 @@ export function reuseAvailableValues(rewriting: Rewriting): ReadonlyArray<number
 	 */
 	let written: Array<number> = [];
 
+	/** When the family last stored in the vector of a closure, which a `ClosureRead` can be of. */
+	let published = 0;
 	/** Per slot, when the family last wrote to a module cell with it, whatever the module. */
 	let assigned: Map<number, number> | undefined;
 
@@ -512,11 +516,19 @@ export function reuseAvailableValues(rewriting: Rewriting): ReadonlyArray<number
 
 	/** Per key of a private name, when the family last stored a field of that name. */
 	let stored: Map<number, number> | undefined;
+	/**
+	 * When it last stored any private field, and one whose name can be the same as that of
+	 * another key. Only two captured bindings of the family itself have different names: a
+	 * copied body brings along what its own function captured.
+	 */
+	let storedLast = 0;
+	let storedUnclear = 0;
 	/** Whether operation `index` on a private name does nothing that isn't known already. */
 	const accessPrivate = (index: number, block: number): boolean => {
 		const start = graph.b[index]!;
 		const object = keyOf(graph.operands[start]!);
 		const name = keyOf(graph.operands[start + 1]!);
+		const isOwn = keyKind[name] === Op.CaptureRead;
 		const home = homeOf(analysis, index, block);
 		const has = intern(Key.private, object, name);
 		const had = known(has, block, 0) !== 0;
@@ -524,7 +536,10 @@ export function reuseAvailableValues(rewriting: Rewriting): ReadonlyArray<number
 		if (graph.a[index] === REQUIRE_PRIVATE) return had;
 		const field = intern(Key.field, object, name);
 		if (graph.a[index] === LOAD_PRIVATE) {
-			const fact = known(field, block, Math.max(memory, stored?.get(name) ?? 0));
+			const changed = isOwn
+				? Math.max(storedUnclear, stored?.get(name) ?? 0)
+				: storedLast;
+			const fact = known(field, block, Math.max(memory, changed));
 			if (fact === 0) {
 				learn(field, index, home);
 				return false;
@@ -532,7 +547,9 @@ export function reuseAvailableValues(rewriting: Rewriting): ReadonlyArray<number
 			rewriting.replace(index, factValue[fact]!);
 			return true;
 		}
-		(stored ??= new Map()).set(name, ++tick);
+		storedLast = ++tick;
+		if (isOwn) (stored ??= new Map()).set(name, tick);
+		else storedUnclear = tick;
 		learn(field, find(graph.operands[start + 2]!), home);
 		return false;
 	};
@@ -681,7 +698,16 @@ export function reuseAvailableValues(rewriting: Rewriting): ReadonlyArray<number
 					continue;
 				}
 				learn(key, index, block);
-			} else if (op === Op.ModuleRead) {
+			} else if (op === Op.ClosureRead) {
+				const key = keyOf(index);
+				const fact = known(key, block, Math.max(memory, published));
+				if (fact !== 0) {
+					rewriting.replace(index, factValue[fact]!);
+					continue;
+				}
+				learn(key, index, homeOf(analysis, index, block));
+			} else if (op === Op.CaptureStore) published = ++tick;
+			else if (op === Op.ModuleRead) {
 				if (readCell(index, block)) continue;
 			} else if (op === Op.ModuleInitialize || op === Op.ModuleAssign)
 				writeCell(index, block);

@@ -62,6 +62,7 @@ const OPERATIONS = (() => {
 		effects[op] = NONE;
 	for (const op of [
 		Op.CaptureRead,
+		Op.ClosureRead,
 		Op.Element,
 		Op.Restore,
 		Op.ResumeMode,
@@ -182,6 +183,7 @@ const OPERATIONS = (() => {
 				Op.CallMethod,
 				Op.ModuleRead,
 				Op.CaptureRead,
+				Op.ClosureRead,
 				Op.ViewRead,
 				Op.LengthRead,
 				Op.AccessorRead,

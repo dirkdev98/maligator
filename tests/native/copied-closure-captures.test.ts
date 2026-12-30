@@ -49,6 +49,22 @@ describe.each(["conservative", "precise"] as const)(
 					scenario: "uninitialized",
 					behavior: "preserves temporal dead zones before captured initialization",
 				},
+				{
+					scenario: "replaced methods",
+					behavior: "reads the state of the function that a method is by then",
+				},
+				{
+					scenario: "private names",
+					behavior: "keeps the private names of two evaluations of a class apart",
+				},
+				{
+					scenario: "suspended",
+					behavior: "reads again what others wrote while the caller waited",
+				},
+				{
+					scenario: "initialized late",
+					behavior: "keeps the error of a copied call before its function has a value",
+				},
 			] as const)("$behavior", ({ scenario }) => {
 				const env = { COPIED_CAPTURE_CASE: scenario };
 				const key = JSON.stringify([fixture, scenario]);

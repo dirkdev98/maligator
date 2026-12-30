@@ -23,6 +23,7 @@ import {
 	OPERAND_SHAPE,
 	OperandColumn,
 	READ_CONTEXT,
+	successors,
 	Suspension,
 	ViewTest,
 } from "./ir.ts";
@@ -455,6 +456,61 @@ function isPast(
 	return false;
 }
 
+/**
+ * Whether the function in `value` is known at `block`: by a test on every way there, which a
+ * jump past a repeated one may have made two ways, or by how the value was made. The read
+ * doesn't name the function whose slots it counts, so a test for another one passes too.
+ * What a suspension kept was known before it, so a phi can give that or the value itself.
+ */
+function isKnownFunction(
+	ir: FamilyIr,
+	value: number,
+	block: number,
+	phis = new Set<number>(),
+): boolean {
+	const { op, a, b, blocks, blockStart } = ir;
+	switch (op[value]) {
+		case Op.Closure:
+		case Op.FunctionValue:
+		case Op.CaptureRead:
+		case Op.ConstantRead:
+		case Op.Restore:
+			return true;
+		case Op.Runtime:
+			if (a[value] === READ_CONTEXT) return true;
+	}
+	const reached = new Uint8Array(blocks);
+	const pending = [0];
+	reached[0] = 1;
+	for (const from of pending) {
+		if (from === block) return op[value] === Op.Phi && entersKnown(ir, value, phis);
+		const last = blockStart[from + 1]! - 1;
+		const isTest =
+			op[last] === Op.Branch && op[a[last]!] === Op.IsCallee && b[a[last]!] === value;
+		for (const to of successors(ir, from)) {
+			if (reached[to] === 1 || (isTest && to === b[last])) continue;
+			reached[to] = 1;
+			pending.push(to);
+		}
+	}
+	return true;
+}
+
+/** Whether every jump gives `phi` a known function. Adds the phis it looks at to `phis`. */
+function entersKnown(ir: FamilyIr, phi: number, phis: Set<number>): boolean {
+	if (phis.has(phi)) return true;
+	phis.add(phi);
+	const { op, a, b, blocks, blockStart, operands } = ir;
+	const block = blockStart.findLastIndex((start) => start <= phi);
+	for (let from = 0; from < blocks; from++) {
+		const last = blockStart[from + 1]! - 1;
+		if (op[last] !== Op.Jump || a[last] !== block) continue;
+		const given = operands[b[last]! + phi - blockStart[block]!]!;
+		if (!isKnownFunction(ir, given, from, phis)) return false;
+	}
+	return true;
+}
+
 function hasOneWayIn({ op, a, b, c, blocks, blockStart }: FamilyIr, block: number) {
 	let ways = 0;
 	for (let from = 0; from < blocks; from++) {
@@ -630,6 +686,12 @@ function verifyRule(
 			if (b < 0) failure(ir, `v${index}: capture read of slot ${b}`);
 			if (!inRange(c, ANY)) failure(ir, `v${index}: invalid capture kind mask ${c}`);
 			if (ir.kind !== "closure") failure(ir, `v${index}: capture read outside a closure`);
+			break;
+		case Op.ClosureRead:
+			if (b < 0) failure(ir, `v${index}: read of slot ${b} of closure v${a}`);
+			if (!inRange(c, ANY)) failure(ir, `v${index}: invalid capture kind mask ${c}`);
+			if (!isKnownFunction(ir, a, block))
+				failure(ir, `v${index}: nothing found what function v${a} is`);
 			break;
 		case Op.CaptureStore:
 			if (!isVector(ir, c)) failure(ir, `v${index}: capture store into v${c}`);

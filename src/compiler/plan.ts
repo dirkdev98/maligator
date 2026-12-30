@@ -19,6 +19,7 @@ import {
 	sourcePosition,
 	withCopiedPositions,
 } from "./copies.ts";
+import type { CopySizes } from "./copies.ts";
 import type { RecordUse } from "./demand.ts";
 import { isConstruct } from "./effects.ts";
 import { EntryContradiction, fieldOrder } from "./entries.ts";
@@ -132,7 +133,7 @@ interface FamilyPlanSource extends Identity {
 	readonly positions: PositionTable;
 	readonly revisits: number;
 	readonly growth: Growth;
-	readonly largestCopy: number;
+	readonly largestCopy: CopySizes;
 	readonly requests: FamilyCalls["requests"] | undefined;
 	readonly callbacks: () => Callbacks;
 	readonly growthWithLoop: () => Growth;

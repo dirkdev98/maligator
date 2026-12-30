@@ -119,3 +119,17 @@ test.each<readonly [string, string, (ir: FamilyIr) => FamilyIr, message: string]
 	verifySsa(ir);
 	expect(() => verifySsa(broken(ir))).toThrow(message);
 });
+
+test("rejects a read from a function that the test found to be another one", () => {
+	const { ir } = planUse({
+		"main.js": `class Box { #held = 1; get() { return this.#held } }
+const box = new Box()
+export function use() { return box.get() }`,
+	});
+	verifySsa(ir);
+	const branch = ir.op.indexOf(Op.IsCallee) + 1;
+	const [found, other] = [ir.b[branch]!, ir.c[branch]!];
+	const b = ir.b.with(branch, other);
+	const c = ir.c.with(branch, found);
+	expect(() => verifySsa({ ...ir, b, c })).toThrow("nothing found what function");
+});

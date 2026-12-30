@@ -6,6 +6,7 @@ import { familySymbol } from "../../src/compiler/graph.ts";
 import { Op, OP_NAMES } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { LIMITS, shareOf } from "../../src/compiler/limits.ts";
+import { runtime } from "../../src/compiler/runtime-operations.ts";
 import { analyzeProgram, planUse, watched } from "./program.ts";
 
 /**
@@ -184,27 +185,29 @@ const blended = (left: string, right: string) =>
 	`${left} - ${right}${` * ${left} + ${right}`.repeat(longest / 3)}`;
 const blend = `function blend(left, right) { return ${blended("left", "right")} }\n`;
 
-describe("a call that passes Numbers computes them itself", () => {
+/** A function that adds up what a call gives in each turn of a loop. */
+const summing = (call: string, before = "") =>
+	`export function use(a, b) { ${before} let sum = 0; for (let i = 0; i < 9; i++) sum += ${call}; return sum }`;
+
+describe("a call in a loop that passes Numbers computes them itself", () => {
 	test.each<Case>([
-		["directly", main(`${blend}export function use(a, b) { return blend(+a, +b) }`)],
+		["directly", main(`${blend}${summing("blend(+a, +b)")}`)],
 		[
 			"under other names",
 			main(`function mixed(p, q) { return ${blended("p", "q")} }
-export function use(m, n) { return mixed(m >>> 0, n >>> 0) }`),
+${summing("mixed(a >>> 0, b >>> 0)")}`),
 		],
 		[
 			"through locals",
-			main(`${blend}export function use(a, b) {
-	const from = blend
-	const left = +a
-	return from(left, left * 2)
-}`),
+			main(
+				`${blend}${summing("from(left, left * 2)", "const from = blend; const left = +a;")}`,
+			),
 		],
 		[
 			"from an imported helper",
 			{
 				"main.js": `import { blend } from "./blend.js"
-export function use(a, b) { return blend(+a, +b) }`,
+${summing("blend(+a, +b)")}`,
 				"blend.js": `export ${blend}`,
 			},
 		],
@@ -213,10 +216,59 @@ export function use(a, b) { return blend(+a, +b) }`,
 	});
 
 	test("but not values of any kind, whose conversions it would repeat", () => {
-		expect(
-			calls(main(`${blend}export function use(a, b) { return blend(a, b) }`)),
-		).toEqual(["Call"]);
+		expect(calls(main(`${blend}${summing("blend(a, b)")}`))).toEqual(["Call"]);
 	});
+
+	test("but not outside of a loop, where the copy is longer than the call it saves", () => {
+		const files = main(`${blend}export function use(a, b) { return blend(+a, +b) }`);
+		expect(calls(files)).toEqual(["Call"]);
+	});
+});
+
+describe("a body that reads what its function captured", () => {
+	const box = `class Box { #held = 1; get() { return this.#held } }\n`;
+
+	test("is copied behind the test of the function it reads that from", () => {
+		const { ir } = planUse(
+			main(`${box}const box = new Box()\nexport function use() { return box.get() }`),
+		);
+		guardedMethod(ir, 1);
+		expect(ir.op).toContain(Op.ClosureRead);
+	});
+
+	test("is copied for each of the functions that a method can be", () => {
+		const { ir } = planUse(
+			main(`${box}class Cup { #held = 2; get() { return this.#held } }
+export function use(held) { let sum = 0; for (const each of held) sum += each.get(); return sum }`),
+		);
+		guardedMethod(ir, 2);
+	});
+
+	test("reads a private field again after a copy of another function stored it", () => {
+		const { ir } = planUse({
+			"main.js": `import { BASE } from "./base.js"
+export class Box {
+	#held = 1
+	swapper() {
+		const get = () => this.#held
+		const set = (held) => { this.#held = held }
+		const use = (held) => { const before = get(); set(held); return [before, get(), BASE] }
+		return use
+	}
+}`,
+			"base.js": "export const BASE = 100",
+		});
+		const reads = ir.op.filter(
+			(op, at) => op === Op.Runtime && ir.a[at] === runtime("loadPrivate"),
+		);
+		expect(reads).toHaveLength(2);
+	});
+});
+
+test("no call on the way to a throw gets a copy", () => {
+	const source = `const end = (record) => record.end
+export function use(record) { if (end(record) > 1) throw end(record); return 0 }`;
+	expect(outcomes(source)).toEqual(["copied", "no gain"]);
 });
 
 describe("a record a small function makes for its caller is never made", () => {
@@ -803,7 +855,7 @@ export function use(record) { return [${names.join(", ")}] }`),
 					isGuarded: () => false,
 					calleeOf: String,
 					callbacks: () => [],
-					largest: longest,
+					largest: { once: longest, repeated: longest },
 					growth: module.growth("use"),
 				},
 				new OptionalRevisits(revisits),

@@ -311,6 +311,7 @@ function isQuietOperation(op: number): boolean {
 		case Op.Int32Of:
 		case Op.GuessNumber:
 		case Op.CaptureRead:
+		case Op.ClosureRead:
 		case Op.ModuleRead:
 		case Op.This:
 		case Op.BuiltinCall:
@@ -696,7 +697,11 @@ function chooseLoops(
 		}
 		for (let use = userStart[read]!; use < userStart[read + 1]!; use++) {
 			const user = users[use]!;
-			if (user !== found && others[blockOf[user]!] !== found + 1) return -1;
+			// A copied body reads the vector of the function that the guard found.
+			const isCopied =
+				ir.op[user] === Op.ClosureRead &&
+				innermost[blockOf[user]!] === innermost[blockOf[read]!];
+			if (user !== found && !isCopied && others[blockOf[user]!] !== found + 1) return -1;
 		}
 		return found;
 	};

@@ -4,6 +4,7 @@ import type { CallSites, FamilyCalls } from "./calls.ts";
 import type { Growth } from "./code-size.ts";
 import type { ConstantObject, MemberReads } from "./constant-objects.ts";
 import type { FamilyContract } from "./contracts.ts";
+import type { CopySizes } from "./copies.ts";
 import type { PrivateEntry } from "./entries.ts";
 import type { EvalScopeLayout } from "./eval-scope.ts";
 import type { ConstantExpression } from "./facts.ts";
@@ -283,8 +284,8 @@ export interface AnalyzedModule {
 	/** Of a module read at run time: the body's cell for the namespace of each request. */
 	readonly requestCells?: ReadonlyMap<string, number>;
 	readonly text: string;
-	/** The `copy` of its `LimitsProfile`. */
-	readonly largestCopy: number;
+	/** `copy` and `copyOnce` of its `LimitsProfile`. */
+	readonly largestCopy: CopySizes;
 	/**
 	 * The optimized SSA of a family, before facts specialize it. A declaration whose
 	 * summaries were reused opens the requested body on demand and checks its summary. A private

@@ -978,29 +978,6 @@ new Box().read(() => {})
 		expect(reads("i = i + 1;")).toEqual([]);
 	});
 
-	test("never have to choose between a read and one of a copied body", () => {
-		const { families } = analyzeProgram(
-			new Map([
-				[
-					"main.js",
-					`class Box {
-	#hidden = 1
-	shown = 1
-	static hidden(box) { return box.#hidden }
-	static shown(box) { return box.shown }
-}
-console.log(Box.hidden(new Box()), Box.shown(new Box()))
-`,
-				],
-			]),
-			"main.js",
-		).get("main.js")!.outline;
-		const isCopyable = (name: string) =>
-			families.find((family) => family.name.includes(name))!.calls?.copy !== undefined;
-		expect(isCopyable("shown")).toBe(true);
-		expect(isCopyable("hidden")).toBe(false);
-	});
-
 	test("are chosen with looks that the function has left, or not at all", () => {
 		const all = Array.from({ length: severalInLoop }, (_, at) => at);
 		expect(unguardedInLoop(severalInLoop, "", 0)).toEqual(all);

@@ -942,6 +942,7 @@ for (const op of [
 	Op.This,
 	Op.Invocation,
 	Op.CaptureRead,
+	Op.ClosureRead,
 	Op.Jump,
 	Op.Check,
 	Op.IsEmpty,
@@ -1462,9 +1463,9 @@ function callClassAt(
 
 /**
  * The private reads of `runs` that get one of `count` guards: the first in the source, so
- * that the order of the blocks doesn't decide. No two have the same position, and none is
- * from a copied body, since reading the private name captures it. The next one is at the head
- * of some run, and `revisits` pay for the look at each head. When they run out, the other
+ * that the order of the blocks doesn't decide. Those of copied bodies have their positions
+ * behind all others, so they only get what the function itself leaves. The next one is at the
+ * head of some run, and `revisits` pay for the look at each head. When they run out, the other
  * reads get none.
  */
 function firstPrivateAccesses(
@@ -2312,6 +2313,7 @@ function encode<Relocation>(
 			case Op.Phi:
 			case Op.Restore:
 			case Op.CaptureRead:
+			case Op.ClosureRead:
 			case Op.Captures:
 			case Op.Invocation:
 			case Op.FieldSlot:
@@ -8142,6 +8144,15 @@ function encode<Relocation>(
 			case Op.CaptureRead: {
 				const to = defGeneral(index);
 				asm.loadFrame(T1, envSlot);
+				asm.load64(to, T1, captureOffset(b));
+				resultBoxed(index, to);
+				return;
+			}
+			case Op.ClosureRead: {
+				const to = defGeneral(index);
+				const closure = current.guesses ? foundMethod(a) : a;
+				asm.payload(T1, readBoxed(closure, T1));
+				asm.load64(T1, T1, FUNCTION_ENVIRONMENT_OFFSET);
 				asm.load64(to, T1, captureOffset(b));
 				resultBoxed(index, to);
 				return;

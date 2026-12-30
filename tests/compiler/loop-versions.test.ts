@@ -328,15 +328,12 @@ export function use(rules, seen) {
 
 test("a loop gets a fast version where its function was copied into one without a loop", () => {
 	expect(
-		versions(`function distance(a, b) {
+		versions(`function total(a) {
 	let sum = 0
-	for (let i = 0; i < a.length; i++) {
-		const apart = a[i] * 3 - b[i] * 2
-		sum += apart * apart
-	}
+	for (let i = 0; i < a.length; i++) sum += a[i]
 	return sum
 }
-export function use(a, given) { return distance(a, given) * 2 }`),
+export function use(a, given) { return total(a) * given }`),
 	).toBe(1);
 });
 
