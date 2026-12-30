@@ -1,5 +1,13 @@
 import { DATA_VIEW_CALLBACKS, TypedArrayKind } from "./abi.ts";
-import { callsMethod, cellSlot, cellView, Op, STRING_VIEW, ViewTest } from "./ir.ts";
+import {
+	callsMethod,
+	cellSlot,
+	cellView,
+	Op,
+	receiverOf,
+	STRING_VIEW,
+	ViewTest,
+} from "./ir.ts";
 import type { FamilyIr, UseIndex } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
 import { Type } from "./value-types.ts";
@@ -92,7 +100,7 @@ export function keepsKind(ir: FamilyIr, call: number): number | undefined {
 	if (ir.op[call] !== Op.CallMethod) return undefined;
 	const method = ir.a[call]!;
 	return ir.op[method] === Op.GetNamed && SAME_KIND.has(ir.names[ir.b[method]!]!)
-		? ir.a[method]!
+		? receiverOf(ir, ir.a[method]!)
 		: undefined;
 }
 
@@ -128,7 +136,7 @@ function madeView(ir: FamilyIr, value: number): number {
 	if (op !== Op.CallMethod) return -1;
 	const method = ir.a[value]!;
 	if (ir.op[method] !== Op.GetNamed) return -1;
-	if (makesView(ir.names[ir.b[method]!]!)) return made(ir.a[method]!);
+	if (makesView(ir.names[ir.b[method]!]!)) return made(receiverOf(ir, ir.a[method]!));
 	const kept = keepsKind(ir, value);
 	return kept === undefined ? -1 : expectedView(ir, kept);
 }
@@ -206,7 +214,7 @@ export function callsForUnit(ir: FamilyIr, use: number, read: number): boolean {
 	return (
 		callsCharCodeAt(ir, use) &&
 		operands[0] === read &&
-		operands[1] === ir.a[read] &&
+		operands[1] === receiverOf(ir, ir.a[read]!) &&
 		operands[2] !== read
 	);
 }

@@ -16,6 +16,7 @@ import {
 	isSettledCell,
 	mayThrow,
 	Op,
+	receiverOf,
 	toGraph,
 } from "./ir.ts";
 import type { Graph } from "./ir.ts";
@@ -495,7 +496,7 @@ export function reuseAvailableValues(rewriting: Rewriting): ReadonlyArray<number
 	};
 
 	const access = (index: number, block: number): boolean => {
-		const object = find(graph.a[index]!);
+		const object = find(receiverOf(graph, graph.a[index]!));
 		if (described?.has(object) !== true) return false;
 		const name = nameKeys!.get(graph.names[graph.b[index]!]!)!;
 		const layout = intern(Key.layout, object, name);

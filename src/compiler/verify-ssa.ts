@@ -17,6 +17,7 @@ import {
 	GlobalRead,
 	guardedPrefix,
 	hasMethods,
+	keptBy,
 	isTerminator,
 	LAST_OP,
 	mayThrow,
@@ -28,6 +29,7 @@ import {
 	READ_CONTEXT,
 	successors,
 	Suspension,
+	takesCell,
 	ViewTest,
 	STRING_VIEW,
 } from "./ir.ts";
@@ -100,6 +102,7 @@ export function verifySsa(ir: FamilyIr): DominatorTree | undefined {
 	if (census[FamilyFlag.handlers] !== 0) verifyExceptions(ir, phiCount);
 	if (ir.op[0] === Op.Resuming) verifyRestores(ir);
 	if (census[FamilyFlag.loop] !== 0) verifyCounts(ir);
+	if (ir.op.includes(Op.Cell)) verifyCells(ir);
 	verifyCensus(ir, census);
 	return tree;
 }
@@ -166,6 +169,31 @@ function verifyCounts(ir: FamilyIr): void {
 		if (op[index] !== Op.CountsBelow) continue;
 		const broken = brokenCount(ir, index, homes, ways);
 		if (broken !== undefined) failure(ir, `v${index}: ${broken}`);
+	}
+}
+
+/**
+ * A `Cell` is no value, so only an access that starts at the shape of its object reads one,
+ * as that object. Where the shape is none that its site knows, the access needs the value
+ * itself, which isn't among its operands. Whoever says where values are live keeps the value
+ * of a `Cell` for as long as the cell, and finds that by the value, so it has one cell at
+ * most. Only `this` is in the frame instead, for as long as a call runs, and a resumption is
+ * another call.
+ */
+function verifyCells(ir: FamilyIr): void {
+	const { op } = ir;
+	const kept = new Set<number>();
+	for (let index = 0; index < ir.length; index++) {
+		if (op[index] === Op.Cell) {
+			const value = keptBy(ir, index);
+			if (value < 0 ? op[0] === Op.Resuming : kept.has(value) || isConstant(op[value]!))
+				failure(ir, `v${index}: cell of v${ir.a[index]}, which no access can read again`);
+			kept.add(value);
+		}
+		forEachValueOperand(ir, index, (value, slot) => {
+			if (op[value] === Op.Cell && (slot !== "a" || !takesCell(ir, index)))
+				failure(ir, `v${index}: reads the cell v${value} as a value`);
+		});
 	}
 }
 

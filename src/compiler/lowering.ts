@@ -222,7 +222,9 @@ import {
 	returnedFields,
 	SIGNATURE_REGISTERS,
 	Suspension,
+	keptBy,
 	positionRow,
+	receiverOf,
 	successors,
 	ARRAY_VIEW,
 	callsMethod,
@@ -1103,6 +1105,7 @@ for (const op of [
 	Op.MethodHome,
 	Op.ModuleInitialize,
 	Op.NextPoll,
+	Op.Cell,
 ])
 	CALLS_NOTHING[op] = 1;
 
@@ -1524,13 +1527,13 @@ function callClassAt(
 		case Op.MethodRead:
 			return (kindsOf(a) & Type.object) !== 0 ? miss : call;
 		case Op.GetNamed: {
-			const receiver = kindsOf(a);
+			const receiver = kindsOf(receiverOf(ir, a));
 			const inline = ir.names[b] === "length" ? Type.object | Type.string : Type.object;
 			return (receiver & inline) !== 0 ? miss : call;
 		}
 		case Op.SetNamed:
 		case Op.SetNamedSloppy:
-			return (kindsOf(a) & Type.object) !== 0 ? miss : call;
+			return (kindsOf(receiverOf(ir, a)) & Type.object) !== 0 ? miss : call;
 		case Op.FieldWrite:
 			return guesses || (kindsOf(a) & Type.object) !== 0 ? miss : call;
 		case Op.AccessorCall:
@@ -2207,6 +2210,8 @@ function encode<Relocation>(
 			if (value < 0) asm.loadFrame(TAG, word);
 			else {
 				if (current.rep[value] !== BOXED) continue;
+				// The value that it is of keeps the object, which doesn't move.
+				if (ir.op[value] === Op.Cell) continue;
 				// Its `SiteMethod` is live for as long, and has the same word.
 				if (current.guesses && ir.op[value] === Op.MethodRead) continue;
 				const at = current.location[value]!;
@@ -2531,6 +2536,7 @@ function encode<Relocation>(
 			case Op.MethodHome:
 			case Op.ViewBase:
 			case Op.ViewLength:
+			case Op.Cell:
 				return 0;
 			case Op.AccessorRead:
 				return 0;
@@ -6027,6 +6033,38 @@ function encode<Relocation>(
 		asm.payload(CELL, object);
 		asm.loadPair64(LOADED, T0, CELL, OBJECT_SHAPE_OFFSET - 8);
 	};
+	/**
+	 * LOADED and T0 as `openObject` leaves them, for what `cell` is the `Cell` of. Returns the
+	 * register that has the cell: its own, or CELL for one in the frame.
+	 */
+	const openCell = (cell: number): General => {
+		const from = readBoxed(cell, CELL);
+		asm.loadPair64(LOADED, T0, from, OBJECT_SHAPE_OFFSET - 8);
+		return from;
+	};
+	/**
+	 * As `openCell`, unless the access right before left it open. That one also left a cell
+	 * from the frame in CELL.
+	 */
+	const openCellUnless = (held: Opened | undefined, cell: number): General => {
+		for (let open = held; open !== undefined && !open.used; open = open.before)
+			open.used = true;
+		if (held === undefined) return openCell(cell);
+		const at = locationOf(cell);
+		return at >= 0 ? at : CELL;
+	};
+	/**
+	 * The register with the boxed value that an access is on, `temp` when it is in none. The
+	 * frame has `this`, and a `Cell` keeps any other value where it is.
+	 */
+	const readReceiver = (operand: number, temp: General): General => {
+		const value = ir.op[operand] === Op.Cell ? keptBy(ir, operand) : operand;
+		if (value >= 0) return readBoxed(value, temp);
+		asm.loadFrame(temp, thisSlot);
+		return temp;
+	};
+	const readReceiverInto = (to: General, operand: number) =>
+		asm.move64(to, readReceiver(operand, to));
 	/** Where code goes that has to open `object` before it continues at `to`. */
 	const reopened = (object: number, to: number): number => {
 		const from = asm.label();
@@ -6043,6 +6081,11 @@ function encode<Relocation>(
 	};
 	/** Opens `object` for the accesses at `to`. */
 	const reopen = (object: number, to: number) => {
+		if (ir.op[object] === Op.Cell) {
+			openCell(object);
+			asm.jump(to);
+			return;
+		}
 		const other = asm.label();
 		openObject(readBoxed(object, T1), other);
 		asm.jump(to);
@@ -6138,7 +6181,9 @@ function encode<Relocation>(
 	 * Moves the CELL of `openObject` for an object whose fields aren't in it, so that a field
 	 * is where its index says. Branches to `differ` unless `a` equals `b` and the object has
 	 * none of the flags `observed`, and to `miss` when only the runtime can find its fields.
-	 * The half that moves CELL is out of line and ends in `moved` if that returns true.
+	 * The half that moves CELL is out of line and ends in `moved` if that returns true. With
+	 * the object in another register, `cell`, that half leaves the moved fields in CELL all
+	 * the same, so `moved` has to end it.
 	 */
 	const fieldsInCell = (
 		a: General,
@@ -6147,6 +6192,7 @@ function encode<Relocation>(
 		miss: number,
 		differ = miss,
 		moved = () => false,
+		cell: General = CELL,
 	) => {
 		const elsewhere = asm.label();
 		const found = asm.label();
@@ -6164,6 +6210,7 @@ function encode<Relocation>(
 				else asm.branchUnlessMatch(LOADED, flagsInHeader(observed), a, b, differ);
 			} else if (observed !== 0)
 				asm.branchUnlessMatch(LOADED, flagsInHeader(observed), a, a, differ);
+			if (cell !== CELL) asm.move64(CELL, cell);
 			callBody("movedFields");
 			asm.branchZero64(CELL, true, miss);
 			if (!moved()) asm.jump(found);
@@ -6188,6 +6235,7 @@ function encode<Relocation>(
 		store: boolean,
 		moved: () => boolean,
 		stateInRow = false,
+		cell: General = CELL,
 	) => {
 		const offset = stateOffset + SITE_OWN_SHAPE_OFFSET;
 		const at = stateInRow ? offset : siteBase(offset, 8);
@@ -6199,12 +6247,14 @@ function encode<Relocation>(
 			miss,
 			miss,
 			moved,
+			cell,
 		);
 	};
 	/**
 	 * What the store of `value`, which is in `from`, in a field of `object` owes the collector:
 	 * all of it at `barrier`, and at `old`, for an old object, only what that finds needed.
-	 * Goes on where it ends or at `done`. The field is at `row` from `cell`.
+	 * Goes on where it ends or at `done`. The field is at `row` from `cell`. With `opened`,
+	 * the `Cell` of the object, `object` isn't read.
 	 */
 	const rememberStore = (
 		object: General,
@@ -6216,6 +6266,7 @@ function encode<Relocation>(
 		done: number,
 		cell = CELL,
 		row = ROW,
+		opened?: number,
 	) => {
 		if (mayBeHeap(value)) {
 			asm.bind(old);
@@ -6223,14 +6274,16 @@ function encode<Relocation>(
 			asm.payload(TAG, from);
 			asm.load8(TAG, TAG, HEAP_MARK_OFFSET);
 			asm.branchTest32(TAG, HEAP_OLD, true, done);
-			asm.payload(TAG, object);
-			asm.load8(TAG, TAG, HEAP_DIRTY_OFFSET);
+			if (opened === undefined) {
+				asm.payload(TAG, object);
+				asm.load8(TAG, TAG, HEAP_DIRTY_OFFSET);
+			} else asm.load8(TAG, readBoxed(opened, TAG), HEAP_DIRTY_OFFSET);
 			asm.branch32Immediate("eq", TAG, HEAP_REMEMBERED, done);
 		}
 		asm.bind(barrier);
 		asm.add64Shifted(ARG2, cell, row, 3);
 		asm.move64(ARG3, from);
-		callHelper(HELPERS.storeField, (to) => readInto(to, receiver));
+		callHelper(HELPERS.storeField, (to) => readReceiverInto(to, receiver));
 	};
 	/**
 	 * LOADED = the value that a named read's site keeps for a name on the prototype chain
@@ -6244,6 +6297,7 @@ function encode<Relocation>(
 		stateOffset: number,
 		miss: number,
 		receiver?: "function" | "regexp",
+		cell: General = CELL,
 	) => {
 		const at = siteBase(stateOffset + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
 		asm.load16(TAG, ROW, at + CACHE_POLY_COUNT_OFFSET);
@@ -6260,22 +6314,22 @@ function encode<Relocation>(
 			);
 		if (receiver === "regexp") {
 			branchOtherShape(flagsInHeader(OBJECT_EXTERNAL_STORAGE));
-			asm.load16(TAG, CELL, OBJECT_FLAGS_OFFSET);
+			asm.load16(TAG, cell, OBJECT_FLAGS_OFFSET);
 			asm.branchTest32(TAG, OBJECT_STORAGE_RECORD, false, miss);
-			asm.load64(TAG, CELL, OBJECT_STORAGE_OFFSET + STORAGE_OVERFLOW_OFFSET);
+			asm.load64(TAG, cell, OBJECT_STORAGE_OFFSET + STORAGE_OVERFLOW_OFFSET);
 			asm.branchZero64(TAG, false, miss);
-			asm.load64(TAG, CELL, OBJECT_STORAGE_OFFSET + STORAGE_PROTOTYPE_OFFSET);
+			asm.load64(TAG, cell, OBJECT_STORAGE_OFFSET + STORAGE_PROTOTYPE_OFFSET);
 		} else if (receiver === "function") {
 			asm.branch64At("ne", T0, ROW, at + CACHE_SHAPE_OFFSET, WORD, miss);
 			asm.lowBits32(TAG, LOADED, 8);
 			asm.branch32Immediate("ne", TAG, heapType.function, miss);
-			asm.load8(TAG, CELL, OBJECT_BORROWS_OFFSET);
+			asm.load8(TAG, cell, OBJECT_BORROWS_OFFSET);
 			asm.branch32Immediate("ne", TAG, OBJECT_BORROWS, miss);
-			asm.load64(TAG, CELL, OBJECT_STORAGE_OFFSET);
+			asm.load64(TAG, cell, OBJECT_STORAGE_OFFSET);
 			asm.load64(TAG, TAG, STORAGE_PROTOTYPE_OFFSET);
 		} else {
 			branchOtherShape(flagsInHeader(OBJECT_STORAGE_RECORD));
-			asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
+			asm.load64(TAG, cell, OBJECT_PROTOTYPE_OFFSET);
 		}
 		asm.branch64At("ne", TAG, ROW, at + CACHE_PROTO_OFFSET, WORD, miss);
 		asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
@@ -8960,6 +9014,24 @@ function encode<Relocation>(
 				commitGeneral(index, to);
 				return;
 			}
+			case Op.Cell: {
+				const at = locationOf(index);
+				const to = at >= 0 && at < DOUBLE_BASE ? at : CELL;
+				const value = readBoxed(a, T1);
+				const done = asm.label();
+				if (boxedKindsHere(a) !== Type.object) {
+					const other = asm.label();
+					asm.branch64Constant("lo", value, BigInt(Value.objectClass) << 48n, TAG, other);
+					laterAt(other, () => {
+						siteAddress(to, sites.noObject);
+						asm.jump(done);
+					});
+				}
+				asm.payload(to, value);
+				asm.bind(done);
+				commitGeneral(index, to);
+				return;
+			}
 			case Op.String: {
 				const offset = sites.offsets.get(index)!;
 				const key = sites.state.get(index)!;
@@ -9389,16 +9461,21 @@ function encode<Relocation>(
 		const stateOffset = sites.state.get(named)!;
 		const held = stillOpen()?.object === a ? opened : undefined;
 		const leaves: Opened = { object: a, at: -1, used: false };
-		const object = readBoxed(a, T2);
+		const isCell = ir.op[a] === Op.Cell;
+		const receiver = receiverOf(ir, a);
+		const object = isCell ? CELL : readBoxed(a, T2);
 		const value = readBoxed(stored, ARG3);
 		const miss = asm.label();
 		const done = asm.label();
-		openUnless(held, object, miss, a);
+		// A store has the object in CELL whatever register its `Cell` is in, so that the half
+		// that moves the fields goes on as the other does.
+		if (isCell) asm.move64(CELL, openCellUnless(held, a));
+		else openUnless(held, object, miss, a);
 		// Most stores into the receiver of a constructor add a field.
 		const constructed =
-			ir.op[a] === Op.This
+			ir.op[receiver] === Op.This
 				? ir.constructible
-				: ir.op[a] === Op.Runtime && ir.a[a] === NEW_RECEIVER;
+				: ir.op[receiver] === Op.Runtime && ir.a[receiver] === NEW_RECEIVER;
 		const stateInRow =
 			constructed &&
 			stateOffset + SITE_CACHE_OFFSET + CACHE_MODE_OFFSET <= target.reach.byte &&
@@ -9427,7 +9504,8 @@ function encode<Relocation>(
 				requireNoMarking(barrier);
 				whenOld(barrier);
 				asm.storeIndexed64(value, CELL, ROW);
-				asm.payload(CELL, object);
+				if (isCell) asm.move64(CELL, readBoxed(a, CELL));
+				else asm.payload(CELL, object);
 				asm.jump(done);
 				return true;
 			},
@@ -9442,7 +9520,18 @@ function encode<Relocation>(
 			opened = leaves;
 		}
 		later(() => {
-			rememberStore(object, value, stored, a, barrier, old, done);
+			rememberStore(
+				object,
+				value,
+				stored,
+				a,
+				barrier,
+				old,
+				done,
+				CELL,
+				ROW,
+				isCell ? a : undefined,
+			);
 			if (leaves.used) reopen(a, done);
 			else asm.jump(done);
 		});
@@ -9451,7 +9540,7 @@ function encode<Relocation>(
 			siteAddress(ARG2, siteOffset);
 			stateAddress(ARG3, stateOffset);
 			callHelper(strict ? HELPERS.setNamed : HELPERS.setNamedSloppy, (to) =>
-				readInto(to, a),
+				readReceiverInto(to, a),
 			);
 			checkException();
 			if (leaves.used) reopen(a, done);
@@ -9787,8 +9876,9 @@ function encode<Relocation>(
 				// A `FieldRead` has the name and the site of its slot, and a `MethodRead` those of its method.
 				const named =
 					op === Op.FieldRead ? c : op === Op.MethodRead ? ir.operands[b + 2]! : index;
+				const receiver = receiverOf(ir, a);
 				// Its only named reads are of the length.
-				if (isNeverBuilt(a)) {
+				if (isNeverBuilt(receiver)) {
 					asm.loadFrame(LOADED, argcSlot);
 					const compared = comparisonOfLength(index);
 					if (compared !== undefined) {
@@ -9800,7 +9890,7 @@ function encode<Relocation>(
 					return;
 				}
 				const stringMethod = stringReads.has(index);
-				if (stringMethod && boxedKindsHere(a) === Type.string) {
+				if (stringMethod && boxedKindsHere(receiver) === Type.string) {
 					asm.constant64(LOADED, Value.empty);
 					resultBoxed(index, LOADED);
 					return;
@@ -9809,28 +9899,49 @@ function encode<Relocation>(
 				const stateOffset = sites.state.get(named)!;
 				const held = stillOpen()?.object === a ? opened : undefined;
 				const leaves: Opened = { object: a, at: -1, used: false };
-				const object = readBoxed(a, T1);
+				const name = ir.names[ir.b[named]!]!;
+				const methodOf =
+					name === "push" || name === "pop"
+						? heapType.array
+						: dataViewMethod(name) !== undefined && !viewReads.has(index)
+							? heapType.dataView
+							: -1;
+				const builtinMember = ir.op[receiver] === Op.Global;
+				const specialized =
+					given >= 0 && (methodOf >= 0 || builtinMember || name === "length");
+				// Whether the read starts at the shape of what its `Cell` found, without the value.
+				const fromCell =
+					receiver !== a &&
+					!stringMethod &&
+					given >= 0 &&
+					!specialized &&
+					!viewReads.has(index) &&
+					!argumentsIn.of.has(receiver);
+				const object = fromCell ? CELL : readReceiver(a, T1);
 				const miss = asm.label();
 				const done = asm.label();
 				let fused = false;
-				const name = ir.names[ir.b[named]!]!;
-				if (stringMethod && mayBeString(a)) {
+				if (stringMethod && mayBeString(receiver)) {
 					const text = asm.label();
 					asm.branchClass(object, STRING_CLASS, true, text);
 					laterAt(text, () => {
 						asm.constant64(LOADED, Value.empty);
 						resultBoxed(index, LOADED);
-						if (leaves.used) openNothing();
-						asm.jump(done);
+						if (!leaves.used) asm.jump(done);
+						else if (receiver !== a) reopen(a, done);
+						else {
+							openNothing();
+							asm.jump(done);
+						}
 					});
 				}
-				if (argumentsIn.of.has(a)) {
+				if (argumentsIn.of.has(receiver)) {
 					const materialized = asm.label();
 					asm.branch64Constant("ne", object, Value.undefined, TAG, materialized);
 					asm.loadFrame(LOADED, argcSlot);
-					const { object: isObject } = argumentsIn.of.get(a)!;
-					if (isObject === undefined && ir.a[a] !== 0) {
-						asm.constant32(TAG, ir.a[a]!);
+					const { object: isObject } = argumentsIn.of.get(receiver)!;
+					if (isObject === undefined && ir.a[receiver] !== 0) {
+						asm.constant32(TAG, ir.a[receiver]!);
 						asm.sub32OrZero(LOADED, LOADED, TAG);
 					}
 					asm.boxInt32(LOADED, LOADED);
@@ -9845,54 +9956,62 @@ function encode<Relocation>(
 					laterAt(miss, () => {
 						siteAddress(ARG2, siteOffset);
 						stateAddress(ARG3, stateOffset);
-						callHelper(HELPERS.getNamed, (to) => readInto(to, a));
+						callHelper(HELPERS.getNamed, (to) => readReceiverInto(to, a));
 						guessedResult(index);
 						asm.jump(done);
 					});
 					return;
 				}
-				const methodOf =
-					name === "push" || name === "pop"
-						? heapType.array
-						: dataViewMethod(name) !== undefined && !viewReads.has(index)
-							? heapType.dataView
-							: -1;
-				const builtinMember = ir.op[a] === Op.Global;
-				const specialized =
-					given >= 0 && (methodOf >= 0 || builtinMember || name === "length");
+				// The register that has the object once it is open.
+				let cell: General = CELL;
+				// What a read that starts at a `Cell` left open isn't in CELL for one that doesn't.
+				const open = () => {
+					if (fromCell) cell = openCellUnless(held, a);
+					else openUnless(receiver === a ? held : undefined, object, miss, receiver);
+				};
 				const loadOwnField = (fallback: number) => {
-					const load = () => {
+					const load = (from: General) => {
 						const at = locationOf(index);
 						const to = at >= 0 && at < DOUBLE_BASE ? at : ROW;
-						asm.loadIndexed64(to, CELL, ROW);
+						asm.loadIndexed64(to, from, ROW);
 						resultBoxed(index, to);
 					};
-					ownField(stateOffset, fallback, false, () => {
-						if (!leaves.used) return false;
-						load();
-						asm.payload(CELL, object);
-						asm.jump(done);
-						return true;
-					});
-					load();
+					ownField(
+						stateOffset,
+						fallback,
+						false,
+						() => {
+							if (!leaves.used && cell === CELL) return false;
+							load(CELL);
+							if (cell === CELL) {
+								if (fromCell) readBoxed(a, CELL);
+								else asm.payload(CELL, object);
+							}
+							asm.jump(done);
+							return true;
+						},
+						false,
+						cell,
+					);
+					load(cell);
 				};
 				let leavesOpen = false;
 				if (given < 0) {
-					branchUnlessAsMade(a, object, miss);
+					branchUnlessAsMade(receiver, object, miss);
 					const to = defGeneral(index);
 					asm.constant64(to, Value.int32Tag | BigInt(~given));
 					resultBoxed(index, to);
 				} else if (methodOf >= 0) {
 					if (methodOf === heapType.array)
-						emitCachedArrayMethod(a, object, stateOffset, miss);
-					else emitCachedMethod(a, object, methodOf, stateOffset, miss);
+						emitCachedArrayMethod(receiver, object, stateOffset, miss);
+					else emitCachedMethod(receiver, object, methodOf, stateOffset, miss);
 					resultBoxed(index, LOADED);
 				} else if (builtinMember) {
-					emitCachedBuiltinMember(a, object, stateOffset, miss);
+					emitCachedBuiltinMember(receiver, object, stateOffset, miss);
 					resultBoxed(index, LOADED);
 				} else if (name === "length") {
 					// A string's length is its own property, which no prototype can shadow.
-					const string = boxedKindsHere(a) === Type.string;
+					const string = boxedKindsHere(receiver) === Type.string;
 					// Only a loop makes up for the code that the length of a typed array takes, or a
 					// place that most likely has one.
 					const view =
@@ -9906,14 +10025,14 @@ function encode<Relocation>(
 					if (string) readLength();
 					else {
 						const measured = asm.label();
-						if (mayBeString(a)) {
+						if (mayBeString(receiver)) {
 							const array = asm.label();
 							asm.branchClass(object, STRING_CLASS, false, asm.near(array));
 							readLength();
 							asm.jump(measured);
 							asm.bind(array);
 						}
-						arrayReceiver(a, object, view);
+						arrayReceiver(receiver, object, view);
 						asm.load32(LOADED, CELL, ARRAY_LENGTH_OFFSET);
 						// Only an Array can have a length that is no int32.
 						asm.branchBit(LOADED, 31, true, miss);
@@ -9942,13 +10061,13 @@ function encode<Relocation>(
 						});
 				} else if (viewReads.has(index)) {
 					const other = asm.label();
-					requireCell(CELL, object, heapType.dataView, other, a);
+					requireCell(CELL, object, heapType.dataView, other, receiver);
 					requirePrototype("dataViewPrototype", other);
 					asm.constant64(LOADED, Value.empty);
 					resultBoxed(index, LOADED);
 					laterAt(other, () => {
 						const own = asm.label();
-						openObject(object, miss, a);
+						openObject(object, miss, receiver);
 						inheritedValue(stateOffset, own);
 						resultBoxed(index, LOADED);
 						asm.jump(done);
@@ -9960,13 +10079,13 @@ function encode<Relocation>(
 					// Most methods are on the prototype.
 					const other = asm.label();
 					const own = asm.label();
-					const receiver = USUAL_RECEIVERS.get(name);
-					openUnless(held, object, miss, a);
-					inheritedValue(stateOffset, receiver === undefined ? own : other, receiver);
+					const usual = USUAL_RECEIVERS.get(name);
+					open();
+					inheritedValue(stateOffset, usual === undefined ? own : other, usual, cell);
 					resultBoxed(index, LOADED);
-					if (receiver !== undefined)
+					if (usual !== undefined)
 						laterAt(other, () => {
-							inheritedValue(stateOffset, own);
+							inheritedValue(stateOffset, own, undefined, cell);
 							resultBoxed(index, LOADED);
 							asm.jump(done);
 						});
@@ -9975,9 +10094,9 @@ function encode<Relocation>(
 						asm.jump(done);
 					});
 				} else {
-					openUnless(held, object, miss, a);
+					open();
 					loadOwnField(miss);
-					leavesOpen = !argumentsIn.of.has(a);
+					leavesOpen = !argumentsIn.of.has(receiver);
 				}
 				if (!fused) asm.bind(done);
 				if (leavesOpen) {
@@ -9988,12 +10107,12 @@ function encode<Relocation>(
 				laterAt(miss, () => {
 					if (specialized) {
 						const fallback = asm.label();
-						openObject(object, fallback, a);
+						openObject(object, fallback, receiver);
 						loadOwnField(fallback);
 						asm.jump(done);
 						asm.bind(fallback);
 					}
-					const firstArg: FirstArgument = (to) => readInto(to, a);
+					const firstArg: FirstArgument = (to) => readReceiverInto(to, a);
 					if (isShared(shared.named)) {
 						const row = siteOffset / NAME_SIZE;
 						if (row * SITE_SIZE !== stateOffset)

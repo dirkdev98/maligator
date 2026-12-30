@@ -9,11 +9,12 @@ import {
 	MAX_SHAPED_FIELDS,
 	NAME_SIZE,
 	OBJECT_COMPACT_FIELDS_OFFSET,
+	OBJECT_SHAPE_OFFSET,
 	SITE_SIZE,
 	SMALL_CELL_LIMIT,
 } from "./abi.ts";
 import { BUILTINS } from "./builtins.ts";
-import { FieldAccess, FieldsTest, Op, STRING_VIEW } from "./ir.ts";
+import { FieldAccess, FieldsTest, Op, receiverOf, STRING_VIEW } from "./ir.ts";
 import type { FamilyIr, LiteralProperty } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
 
@@ -54,8 +55,12 @@ const NO_ROOMS: ReadonlyMap<number, number> = new Map();
  */
 export function namedFieldsOf(ir: FamilyIr): number {
 	const { op, a, b, c, operands, names } = ir;
-	const isInstance = (value: number) =>
-		op[value] === Op.This || (op[value] === Op.Runtime && INSTANCES.has(a[value]!));
+	const isInstance = (operand: number) => {
+		const value = receiverOf(ir, operand);
+		return (
+			op[value] === Op.This || (op[value] === Op.Runtime && INSTANCES.has(a[value]!))
+		);
+	};
 	const fields = new Set<string | number>();
 	for (let index = 0; index < ir.length; index++) {
 		const code = op[index]!;
@@ -121,6 +126,9 @@ function definitionsOf(ir: FamilyIr, index: number): ReadonlyArray<LiteralProper
 	return properties;
 }
 
+/** What a section has for the cell that is no object's: all that an access reads of one. */
+const NO_OBJECT_SIZE = OBJECT_SHAPE_OFFSET + 8;
+
 /** A family's names and literals, and where its state lives in each isolate's block. */
 export interface SiteLayout {
 	/**
@@ -140,6 +148,11 @@ export interface SiteLayout {
 	 * the literal state, the closures' state and interned string keys.
 	 */
 	readonly state: ReadonlyMap<number, number>;
+	/**
+	 * The section offset of the cell that is no object's, for a family with a `Cell`: a first
+	 * word without a flag and a shape that no site remembers. Otherwise -1.
+	 */
+	readonly noObject: number;
 	/** The slots that a literal has besides those of its own fields, if any. */
 	readonly rooms: ReadonlyMap<number, number>;
 	/** The row and key of the first distinct string. The n-th has the n-th after them. */
@@ -357,11 +370,13 @@ export function layoutSites(
 		}
 		offsets.set(index, row);
 	}
-	if (size === 0)
+	const hasCell = ir.op.includes(Op.Cell);
+	if (size === 0 && !hasCell)
 		return {
 			bytes: new Uint8Array(0),
 			offsets,
 			state,
+			noObject: -1,
 			rooms: NO_ROOMS,
 			strings: firstString,
 			siteCount,
@@ -377,10 +392,14 @@ export function layoutSites(
 		pool.set(name, { at: poolSize, bytes });
 		poolSize += bytes.length;
 	}
-	const bytes = new Uint8Array(Math.ceil(poolSize / 8) * 8);
+	const noObject = hasCell ? Math.ceil(poolSize / 8) * 8 : -1;
+	const bytes = new Uint8Array(
+		Math.ceil(poolSize / 8) * 8 + (hasCell ? NO_OBJECT_SIZE : 0),
+	);
 	const rooms = objects.length === 0 ? NO_ROOMS : roomsOf(ir);
 	const rows = rowsOf(ir, objects, once);
 	const view = new DataView(bytes.buffer);
+	if (hasCell) view.setBigInt64(noObject + OBJECT_SHAPE_OFFSET, -1n, true);
 	for (const { at, bytes: text } of pool.values()) bytes.set(text, at);
 	for (const { row, name } of names) {
 		const text = pool.get(name)!;
@@ -400,7 +419,16 @@ export function layoutSites(
 			);
 		});
 	}
-	return { bytes, offsets, state, rooms, strings: firstString, siteCount, keyCount };
+	return {
+		bytes,
+		offsets,
+		state,
+		noObject,
+		rooms,
+		strings: firstString,
+		siteCount,
+		keyCount,
+	};
 }
 
 /** The object literals that run once at most and give another literal a value: rows of a table. */
@@ -440,7 +468,7 @@ function roomsOf(ir: FamilyIr): ReadonlyMap<number, number> {
 		if (code === Op.Object && literals[a[index]!]!.length === 0)
 			rooms.set(index, EMPTY_ROOM);
 		else if (code === Op.SetNamed || code === Op.SetNamedSloppy)
-			add(a[index]!, names[b[index]!]!);
+			add(receiverOf(ir, a[index]!), names[b[index]!]!);
 		else if (code === Op.Runtime && a[index] === CLONE_OBJECT) {
 			const defined = ir.constants[a[operands[b[index]! + 1]!]!]!;
 			const others = defined - (ir.c[index]! - COPY_NAMES) / 2;

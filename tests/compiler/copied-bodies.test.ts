@@ -858,6 +858,8 @@ describe("a caller grows by its share at most, all that a copy brings included",
 	const names = Array.from({ length: share.least / 3 }, (_, at) => `from${at}`);
 	const several = (call: (name: string) => string) => `[${names.map(call).join(", ")}]`;
 	const shareOfSize = (operations: number) => shareOf(share, operations);
+	/** A `Cell` is no growth: it has the test that each of its accesses leaves out. */
+	const sizeOf = (ir: FamilyIr) => ir.op.filter((op) => op !== Op.Cell).length;
 	test.each<readonly [string, string]>([
 		[
 			"calls of a function by its name",
@@ -875,8 +877,8 @@ export function use(${names.join(", ")}) { return ${several((name) => `reader.en
 export function use(${names.join(", ")}) { return ${several((name) => `first(${name})`)} }`,
 		],
 	])("%s", (_, source) => {
-		const before = planUse(main(source), { keepCalls: true }).ir.length;
-		const after = planUse(main(source)).ir.length;
+		const before = sizeOf(planUse(main(source), { keepCalls: true }).ir);
+		const after = sizeOf(planUse(main(source)).ir);
 		expect(after - before).toBeLessThanOrEqual(shareOfSize(before));
 		expect(new Set(outcomes(source))).toEqual(new Set(["copied", "budget"]));
 	});
@@ -901,8 +903,8 @@ export function use(${names.join(", ")}) { return ${several((name) => `first(${n
 			const growth = Array.from({ length: 40 }, (_, at) => 5 * at).map((count) => {
 				const files = main(`${marks}
 export function use(text, a, b) { return [${elements(count)}, ${several(() => 'marks(text, a, b, "(")')}] }`);
-				const before = planUse(files, { keepCalls: true }).ir.length;
-				return (planUse(files).ir.length - before) / shareOfSize(before);
+				const before = sizeOf(planUse(files, { keepCalls: true }).ir);
+				return (sizeOf(planUse(files).ir) - before) / shareOfSize(before);
 			});
 			expect(Math.max(...growth)).toBeGreaterThan(0);
 			expect(Math.max(...growth)).toBeLessThanOrEqual(1);

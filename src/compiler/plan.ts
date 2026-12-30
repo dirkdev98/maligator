@@ -11,6 +11,7 @@ import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import type { InPlaceReason } from "./analysis.ts";
 import type { AnalyzedModule, ModuleOutline } from "./analyzed-module.ts";
 import type { CallSites, FamilyCalls, ResultFact } from "./calls.ts";
+import { openReceivers } from "./cells.ts";
 import { growthLeft, GUARDED_READ_BYTES } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import {
@@ -373,7 +374,9 @@ function planPreparedFamily(
 				)
 			: resumable;
 	const switched = narrowSwitches(versioned);
-	const narrowed = keepLoops ? switched : pollCountedLoops(shareViews(switched));
+	const narrowed = keepLoops
+		? switched
+		: openReceivers(pollCountedLoops(shareViews(switched)));
 	if (narrowed !== ir) lap("suspend");
 	ir = narrowed;
 	if (ir !== verified) {

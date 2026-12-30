@@ -467,6 +467,16 @@ export const Op = {
 	 * turn. `verifyCounts` has what a turn of such a loop can't do.
 	 */
 	CountsBelow: 113,
+	/**
+	 * a: a value. The address of the object that it is, or that of a cell which is no object's
+	 * for anything else: a word that is no value of the language. An object keeps its address
+	 * and a value never turns into another, so it holds wherever the value does and nothing
+	 * ends it. A named access takes it for its object in place of the value, and then has to
+	 * find out neither what the value is nor where. The cell of nothing has a shape that no
+	 * site remembers and no flag that code looks for, so such an access asks the runtime, with
+	 * the value.
+	 */
+	Cell: 114,
 } as const;
 
 /** The turns of a loop between two polls where a `NextPoll` counts them: some microseconds. */
@@ -584,7 +594,7 @@ export const BINARY_OPERATORS: Readonly<Record<string, OpCode>> = {
 };
 
 /** The highest operation code. */
-export const LAST_OP = Op.CountsBelow;
+export const LAST_OP = Op.Cell;
 
 export const Suspension = {
 	await: 0,
@@ -1025,6 +1035,7 @@ export const TRAITS = (() => {
 		Op.SiteMethod,
 		Op.MethodHome,
 		Op.NextPoll,
+		Op.Cell,
 	])
 		traits[op] = Trait.value;
 	for (const op of [
@@ -1341,7 +1352,7 @@ export const OPERAND_SHAPE = (() => {
 	])
 		shape[op] = A;
 	shape[Op.Closure] = shape[Op.IsCallee] = B;
-	shape[Op.FieldSlot] = shape[Op.MethodHome] = A;
+	shape[Op.FieldSlot] = shape[Op.MethodHome] = shape[Op.Cell] = A;
 	shape[Op.SiteMethod] = C;
 	shape[Op.Fields] = A | B;
 	shape[Op.MethodRead] = shape[Op.FieldWrite] = A | LIST;
@@ -1406,6 +1417,41 @@ export function guardedObject(ir: FamilyIr, index: number): number {
 			return -1;
 	}
 	return ir.operands[ir.b[index]!]!;
+}
+
+/**
+ * Whether an operation is a named access that starts at the shape of its object, so that it
+ * can have a `Cell` for that. The length is that of a string or an Array first, and a read
+ * that says more of its object or its result is one that the types ask about.
+ */
+export function takesCell(
+	ir: Pick<FamilyIr, "op" | "b" | "c" | "names">,
+	index: number,
+): boolean {
+	const op = ir.op[index];
+	if (op === Op.SetNamed || op === Op.SetNamedSloppy) return true;
+	return op === Op.GetNamed && ir.c[index] === 0 && ir.names[ir.b[index]!] !== "length";
+}
+
+/** The value that an access is on: its operand, or what that is the `Cell` of. */
+export function receiverOf(
+	ir: { readonly op: ArrayLike<number>; readonly a: ArrayLike<number> },
+	operand: number,
+): number {
+	return ir.op[operand] === Op.Cell ? ir.a[operand]! : operand;
+}
+
+/**
+ * The value that a `Cell` keeps for the accesses that read it, which need it where the shape
+ * is none that their site knows: it is live as long as the cell. None, -1, for `this`, which
+ * is in the frame as long as the call runs.
+ */
+export function keptBy(
+	ir: { readonly op: ArrayLike<number>; readonly a: ArrayLike<number> },
+	cell: number,
+): number {
+	const value = ir.a[cell]!;
+	return ir.op[value] === Op.This ? -1 : value;
 }
 
 /** Calls `visit` with every value operand of operation `index`, and its slot for rewriting. */
@@ -3193,7 +3239,7 @@ export function argumentVectors(
 export function callsMethod(ir: FamilyIr, use: number, read: number): boolean {
 	if (ir.op[use] !== Op.CallMethod || ir.a[use] !== read) return false;
 	const operands = ir.operands.subarray(ir.b[use], ir.b[use]! + ir.c[use]!);
-	return operands[0] === ir.a[read] && !operands.includes(read);
+	return operands[0] === receiverOf(ir, ir.a[read]!) && !operands.includes(read);
 }
 
 /** How many arguments there have to be for the read of a fixed index `key` to find one. */

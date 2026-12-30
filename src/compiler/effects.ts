@@ -60,6 +60,8 @@ const OPERATIONS = (() => {
 		Op.Resuming,
 		// The loop moves it on, but that only decides when it polls.
 		Op.NextPoll,
+		// An object stays where it is.
+		Op.Cell,
 	])
 		effects[op] = NONE;
 	for (const op of [

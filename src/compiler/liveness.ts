@@ -1,5 +1,5 @@
 import type { FamilyAnalysis } from "./analysis.ts";
-import { definesValue, guardedObject, hasLoop, isConstant, Op } from "./ir.ts";
+import { definesValue, guardedObject, hasLoop, isConstant, keptBy, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { loopDepths } from "./loops.ts";
 import { fresh } from "./scratch.ts";
@@ -141,6 +141,14 @@ export function liveness(
 	const rangeIndex = alloc.int32(count + 1);
 	let ranges = alloc.int32(Math.max(16, 2 * count));
 	let used = 0;
+	const cells = cellsOf(ir, alloc);
+	/** The last operation that needs `value`, which the readers of its `Cell` do as well. */
+	const lastUser = (value: number, lastUse: number): number => {
+		const last = users[lastUse - 1]!;
+		const cell = cells?.[value] ?? -1;
+		if (cell < 0 || userStart[cell] === userStart[cell + 1]) return last;
+		return Math.max(last, users[userStart[cell + 1]! - 1]!);
+	};
 	if (blocks === 1) {
 		for (let value = 0; value < count; value++) {
 			rangeIndex[value] = used;
@@ -149,7 +157,7 @@ export function liveness(
 			const first = userStart[value]!;
 			const last = userStart[value + 1]!;
 			if (first === last || !isLive(ir.op[value]!)) continue;
-			end[value] = 2 * users[last - 1]!;
+			end[value] = 2 * lastUser(value, last);
 			ranges[used++] = 2 * value + 1;
 			ranges[used++] = end[value]!;
 			weight[value] = last - first;
@@ -185,7 +193,7 @@ export function liveness(
 			ranges = grown;
 		}
 		// Uses are ordered by site, and the definition dominates every use.
-		const last = users[lastUse - 1]!;
+		const last = lastUser(value, lastUse);
 		if (blockOf[last] === home) {
 			ranges[used++] = 2 * value + 1;
 			ranges[used++] = 2 * last;
@@ -199,10 +207,14 @@ export function liveness(
 		touchedFor[home] = value;
 		lastRead[home] = -1;
 		touched[touchedCount++] = home;
-		for (let use = firstUse; use < lastUse; use++) {
-			const user = users[use]!;
+		const cell = cells?.[value] ?? -1;
+		// After its own readers those of its `Cell`, which only read it where they miss.
+		const more = cell < 0 ? 0 : userStart[cell + 1]! - userStart[cell]!;
+		for (let use = firstUse; use < lastUse + more; use++) {
+			const own = use < lastUse;
+			const user = users[own ? use : userStart[cell]! + use - lastUse]!;
 			const block = blockOf[user]!;
-			total += blockWeight?.[block] ?? 1;
+			if (own) total += blockWeight?.[block] ?? 1;
 			if (touchedFor[block] !== value) {
 				touchedFor[block] = value;
 				lastRead[block] = -1;
@@ -252,6 +264,20 @@ export function liveness(
 	}
 	rangeIndex[count] = used;
 	return { end, rangeIndex, ranges, weight };
+}
+
+/**
+ * Per value that a `Cell` keeps: that cell. Nothing for a family without one.
+ */
+function cellsOf(ir: FamilyIr, alloc: Allocator): Int32Array | undefined {
+	let cell = ir.op.indexOf(Op.Cell);
+	if (cell < 0) return undefined;
+	const cells = alloc.int32(ir.length).fill(-1);
+	for (; cell >= 0; cell = ir.op.indexOf(Op.Cell, cell + 1)) {
+		const kept = keptBy(ir, cell);
+		if (kept >= 0) cells[kept] = cell;
+	}
+	return cells;
 }
 
 function isPlaced(op: number): boolean {
