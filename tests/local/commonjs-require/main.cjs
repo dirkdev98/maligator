@@ -51,3 +51,7 @@ new (function (require) {
 	console.log(require("./handed-on/constructor.cjs"));
 })(require);
 console.log("bundled", require("./bundle.cjs"));
+console.log(
+	"a tagged template keeps its strings",
+	require("./tagged.cjs").keepsStrings(),
+);

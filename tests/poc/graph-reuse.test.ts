@@ -409,6 +409,25 @@ describe.skipIf(!buildsNative)("placement by the closed graph", () => {
 		expect(expectCorrect(target, pack)).toBe("9\n");
 	});
 
+	test("a CommonJS module that was only required evaluates once an edit imports it", () => {
+		const requiring =
+			'import { ring } from "./bell.cjs";\nconsole.log(ring(Number(process.argv[2])));\n';
+		const target = sourceProject({
+			"main.js": requiring,
+			"bell.cjs": 'exports.ring = (tolls) => tolls + require("./tone.cjs").pitch;\n',
+			"tone.cjs": 'console.log("tuned");\nexports.pitch = 4;\n',
+		});
+		expect(traced(target, pack).counters.unreachedUnits).toBe(1);
+		expect(expectCorrect(target, pack)).toBe("tuned\n11\n");
+		save(target, {
+			"main.js": `import { pitch } from "./tone.cjs";\nconsole.log(pitch);\n${requiring}`,
+		});
+		const { counters, details } = traced(target, pack);
+		expect(details.rediscoverBecause).toBeUndefined();
+		expect(counters.unreachedUnits).toBe(0);
+		expect(expectCorrect(target, pack)).toBe("tuned\n4\n11\n");
+	});
+
 	test("an edit that declares a function above one that was left out leaves the same one out", () => {
 		const target = sourceProject(LEDGER);
 		traced(target, pack);

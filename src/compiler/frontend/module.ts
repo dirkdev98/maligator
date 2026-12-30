@@ -628,6 +628,23 @@ export function* lowerModuleSteps(
 			);
 	let reach: ModuleShape["reach"];
 	if (
+		commonJSExports !== undefined &&
+		role === "dependency" &&
+		!moduleEval &&
+		// The arrays of tagged templates live in the state of the module body.
+		(program.templates?.length ?? 0) === 0
+	) {
+		reach = {
+			root: {
+				imports: imports.flatMap(({ resolveOnly, names }, request) =>
+					resolveOnly ? [] : names.map((name) => [request, name] as const),
+				),
+			},
+			units: [{ name: MODULE_BODY }],
+			exports: [],
+			evaluation: 0,
+		};
+	} else if (
 		!script &&
 		commonJS === undefined &&
 		!runtimeSource &&
@@ -1403,6 +1420,7 @@ export function* lowerModuleSteps(
 		runtimeSource,
 		contracts: publishesContracts(),
 		loaded: options.loaded === true,
+		commonJS: commonJS !== undefined,
 		mutablePrimordials: options.mutablePrimordials === true,
 		digest: options.digest,
 		hostInitializers,
@@ -1424,11 +1442,12 @@ export function* lowerModuleSteps(
 	if (options.sourceBuiltin !== undefined && sourceBuiltinName === undefined)
 		throw new Error(`${options.sourceBuiltin} must export its CommonJS value as default`);
 	if (
-		(role !== "dependency" && !(options.loaded && commonJS)) ||
-		bodyStatements.length > 0 ||
-		moduleCells > 0 ||
-		hostInitializers.size > 0 ||
-		(scriptDeclarations?.functions.length ?? 0) > 0
+		droppedNames?.has(MODULE_BODY) !== true &&
+		((role !== "dependency" && !(options.loaded && commonJS)) ||
+			bodyStatements.length > 0 ||
+			moduleCells > 0 ||
+			hostInitializers.size > 0 ||
+			(scriptDeclarations?.functions.length ?? 0) > 0)
 	) {
 		const plan: ModuleBodyPlacement = {
 			script: script

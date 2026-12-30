@@ -755,7 +755,7 @@ export function declarationSummaryInputs(
 			const specifier = canonicalHostSpecifier(require);
 			if (hostImportSlot(specifier, "default") >= 0) required.add(specifier);
 		}
-		return [...members, [...required], loaded];
+		return [...members, [...required], [...hostInitializers], loaded];
 	}
 	return members;
 }

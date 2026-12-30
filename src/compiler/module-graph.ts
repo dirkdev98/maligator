@@ -50,6 +50,11 @@ export interface ModuleReach {
 	readonly units: ReadonlyArray<ReachUnit>;
 	/** The exports that name a unit: the exported name and the unit's index. */
 	readonly exports: ReadonlyArray<readonly [name: string, unit: number]>;
+	/**
+	 * The unit that evaluates a CommonJS module as an ES module and fills its namespace.
+	 * `require` runs the wrapper itself, so only an import mentions it.
+	 */
+	readonly evaluation?: number;
 }
 
 /**
@@ -327,25 +332,28 @@ function wholeModules(
 	resolve: ImportResolver,
 ): Set<string> {
 	const whole = new Set<string>();
-	const add = (importer: string, specifier: string) => {
-		const target = resolve(importer, specifier);
-		if (target !== undefined) whole.add(target);
-	};
 	for (const [id, { role, sourceBuiltin, imports, exports }] of modules) {
 		// A thread and `process.getBuiltinModule` find the namespace by the module's name.
 		if (role === undefined || startsThread(role) || sourceBuiltin !== undefined)
 			whole.add(id);
-		for (const record of imports)
+		for (const record of imports) {
+			if (record.resolveOnly) continue;
+			const target = resolve(id, record.specifier);
+			if (target === undefined) continue;
 			if (
-				!record.resolveOnly &&
-				(record.namespace ||
-					record.require !== undefined ||
-					record.dynamic ||
-					record.phase === "defer")
+				record.namespace ||
+				record.dynamic ||
+				record.phase === "defer" ||
+				(record.require !== undefined &&
+					modules.get(target)?.reach?.evaluation === undefined)
 			)
-				add(id, record.specifier);
-		for (const { interface: entry } of exports)
-			if (entry.kind === "namespace") add(id, entry.specifier);
+				whole.add(target);
+		}
+		for (const { interface: entry } of exports) {
+			if (entry.kind !== "namespace") continue;
+			const target = resolve(id, entry.specifier);
+			if (target !== undefined) whole.add(target);
+		}
 	}
 	return whole;
 }
@@ -375,13 +383,15 @@ function unmentioned(
 
 	for (const [id, { reach, imports }] of modules) {
 		if (reach !== undefined) uses.push([id, reach.root]);
-		else
-			for (const record of imports) {
-				if (record.resolveOnly) continue;
-				const target = resolve(id, record.specifier);
-				if (target !== undefined)
-					for (const name of record.names) reachExport(target, name);
-			}
+		for (const record of imports) {
+			if (record.resolveOnly) continue;
+			const target = resolve(id, record.specifier);
+			if (target === undefined) continue;
+			const evaluation =
+				record.require === undefined ? modules.get(target)?.reach?.evaluation : undefined;
+			if (evaluation !== undefined) reachUnit(target, evaluation);
+			if (reach === undefined) for (const name of record.names) reachExport(target, name);
+		}
 	}
 	for (const id of wholeModules(modules, resolve)) {
 		for (const unit of modules.get(id)?.reach?.units.keys() ?? []) reachUnit(id, unit);

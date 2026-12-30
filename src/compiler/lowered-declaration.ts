@@ -100,6 +100,7 @@ export interface OptimizeDeclarationInputs {
 	/** Whether each summary carries the contract of its function. */
 	readonly contracts: boolean;
 	readonly loaded: boolean;
+	readonly commonJS: boolean;
 	readonly mutablePrimordials: boolean;
 	readonly digest: ((bytes: Uint8Array) => string) | undefined;
 	readonly hostInitializers: ReadonlySet<string>;
@@ -774,6 +775,7 @@ function summarize(
 		role,
 		runtimeSource,
 		loaded,
+		commonJS,
 		digest,
 		hostInitializers,
 		imports,
@@ -785,7 +787,8 @@ function summarize(
 	relativeOrigin: SourceOrigin,
 ): LoweredSummary {
 	const uses = new FamilyUses(ir, (offset) => objects.place(offset), lateTables);
-	if (ir.name === MODULE_BODY)
+	// A program that only requires a CommonJS module has its wrapper and no module body.
+	if (ir.name === (commonJS ? COMMONJS_WRAPPER : MODULE_BODY))
 		for (const specifier of hostInitializers) {
 			const isOwn = specifier.startsWith("maligator:");
 			const imported = isOwn ? NODE_HOST_NAMESPACE : "default";
