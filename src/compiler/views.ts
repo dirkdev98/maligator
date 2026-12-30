@@ -57,6 +57,8 @@ export function expectedView(ir: FamilyIr, value: number): number {
 	if (op === Op.Runtime)
 		return ir.a[value] === CONSTRUCT ? made(ir.operands[ir.b[value]!]!) : -1;
 	if (op === Op.ModuleRead) return cellView(ir.c[value]!);
+	if (op === Op.Call || op === Op.GuardedCallValue || op === Op.GuardedCallMethod)
+		return returnedView(ir, value);
 	if (op !== Op.CallMethod) return -1;
 	const method = ir.a[value]!;
 	if (ir.op[method] !== Op.GetNamed) return -1;
@@ -64,6 +66,15 @@ export function expectedView(ir: FamilyIr, value: number): number {
 	const receiver = ir.a[method]!;
 	if (makesView(name)) return made(receiver);
 	return SAME_KIND.has(name) ? expectedView(ir, receiver) : -1;
+}
+
+/** The `TypedArrayKind` that a call of a known function most likely returns, or -1. */
+export function returnedView(ir: FamilyIr, value: number): number {
+	const op = ir.op[value];
+	if (op !== Op.Call && op !== Op.GuardedCallValue && op !== Op.GuardedCallMethod)
+		return -1;
+	const callee = ir.callees[ir.a[value]!];
+	return callee?.kind === "symbol" ? (callee.view ?? -1) : -1;
 }
 
 export interface DataViewAccess {

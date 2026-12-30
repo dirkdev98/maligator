@@ -561,6 +561,8 @@ export type CalleeRef =
 			readonly symbol: string;
 			/** The `Type` bits of what a call of it returns, when they are known. */
 			readonly returns?: number;
+			/** The `TypedArrayKind` of what a call most likely returns: every access checks it. */
+			readonly view?: number;
 			/** A guarded call loads no other function, so it needs no guard and `returns` holds. */
 			readonly certain?: true;
 			/**

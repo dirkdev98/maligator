@@ -292,6 +292,7 @@ import {
 	passedTo,
 	readsAccessor,
 	readsViewLength,
+	returnedView,
 } from "./views.ts";
 import type { DataViewAccess } from "./views.ts";
 
@@ -6314,7 +6315,8 @@ function encode<Relocation>(
 		const proof = loopChecks.proofOf[access]! - 1;
 		const check = () => {
 			requireCell(CELL, object, heapType.typedArray, miss, ir.a[access]);
-			fixedTypedElement(index, miss);
+			elementBase(index, miss);
+			asm.load8(ROW, CELL, TYPED_ARRAY_INLINE_KIND_OFFSET);
 			asm.branch32Immediate("ne", ROW, kind, miss);
 		};
 		if (proof < 0) {
@@ -7406,7 +7408,7 @@ function encode<Relocation>(
 			checkException();
 			asm.jump(done);
 		};
-		const expected = current.guesses ? expectedView(ir, a) : -1;
+		const expected = current.guesses ? expectedView(ir, a) : returnedView(ir, a);
 		if (expected >= 0) {
 			expectedTypedElement(index, object, key.reg, expected, miss);
 			storeElementOf(expected, c, key.reg, miss, ELEMENTS);
@@ -7470,7 +7472,7 @@ function encode<Relocation>(
 		const object = readBoxed(a, T1);
 		const miss = asm.label();
 		const done = asm.label();
-		const expected = current.guesses ? expectedElement(ir, index) : -1;
+		const expected = current.guesses ? expectedElement(ir, index) : returnedView(ir, a);
 		shared.element.sites++;
 		if (expected >= 0) {
 			const key = elementIndex(b, miss, inBounds(index));

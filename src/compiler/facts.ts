@@ -1261,7 +1261,7 @@ function resolveRequest(
 		return found === undefined ? [] : givenBy(found);
 	});
 	const result =
-		consumes === undefined || !(consumes.kinds || consumes.fields)
+		consumes === undefined || !(consumes.kinds || consumes.fields || consumes.view)
 			? undefined
 			: consumes.kinds && givesNumber(entry)
 				? { kinds: Type.number }
@@ -1357,17 +1357,24 @@ function entryFor(
 
 function consumedPart(
 	fact: ResultFact,
-	{ kinds: asksKinds, fields: converted = [], others = [] }: ConsumedResult,
+	{
+		kinds: asksKinds,
+		view: asksView,
+		fields: converted = [],
+		others = [],
+	}: ConsumedResult,
 ): ResultFact | undefined {
 	const kinds = asksKinds ? fact.kinds : ANY;
+	const view = asksView ? fact.view : undefined;
 	const defined = fact.fields ?? {};
 	const defines = (name: string) => Object.hasOwn(defined, name);
 	const known = [...converted, ...others].every(defines)
 		? converted.filter((name) => defined[name] !== ANY)
 		: [];
-	if (kinds === ANY && known.length === 0) return undefined;
+	if (kinds === ANY && known.length === 0 && view === undefined) return undefined;
 	return {
 		kinds,
+		...(view === undefined ? {} : { view }),
 		...(known.length === 0
 			? {}
 			: { fields: Object.fromEntries(known.map((name) => [name, defined[name]!])) }),
@@ -1418,11 +1425,13 @@ function resultFacts(
 		if (nodes.has(key)) continue;
 		if (nodes.size === RESULT_STEPS) return UNKNOWN_RESULT;
 		const origins = resolver.ask(at, Question.origins, name);
+		const view = consumes.view ? resolver.ask(at, Question.view, name) : undefined;
 		let own: ResultFact = origins.nothing
 			? NOTHING
 			: {
 					kinds: consumes.kinds ? resolver.ask(at, Question.kinds, name) : ANY,
 					fields: fieldsOf(at, name, Question.field, Question.hasField),
+					...(view === undefined ? {} : { view }),
 				};
 		const calls: Array<string> = [];
 		for (const origin of origins.constructs ?? []) {
@@ -1473,11 +1482,15 @@ function resultFacts(
 		join: joinResults,
 		equal: (left, right) => JSON.stringify(left) === JSON.stringify(right),
 	});
-	const { kinds, fields } = solution.values.get(keyed(module, family))!;
+	const { kinds, fields, view } = solution.values.get(keyed(module, family))!;
 	// Nothing returned means the call never does, which says nothing about a value.
 	return kinds === 0
 		? UNKNOWN_RESULT
-		: { kinds, ...(fields === undefined ? {} : { fields }) };
+		: {
+				kinds,
+				...(fields === undefined ? {} : { fields }),
+				...(view === undefined ? {} : { view }),
+			};
 }
 
 /** A call into another module: the import binding and the symbol it links under. */

@@ -682,6 +682,7 @@ function linkTargets(
 						kind: "symbol",
 						symbol: entry.symbol,
 						...(returns === undefined ? {} : { returns }),
+						...(result?.view === undefined ? {} : { view: result.view }),
 						...(kinds.length === 0 ? {} : { fields: kinds }),
 						...(entry.signature === undefined
 							? {}
@@ -709,6 +710,7 @@ function linkTargets(
 						kind: "symbol",
 						symbol,
 						...(known ? { returns: returned.kinds } : {}),
+						...(returned?.view === undefined ? {} : { view: returned.view }),
 						...(target.certain ? { certain: true } : {}),
 						...(numeric === undefined ? {} : { entry: numeric }),
 					}) - 1;

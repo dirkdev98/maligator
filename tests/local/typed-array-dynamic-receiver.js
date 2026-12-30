@@ -122,3 +122,32 @@ write(detachableSlot, 0, 7);
 output.push(`detached ${read(detachableSlot, 1)},${read(detachableSlot, 0)}`);
 
 for (const line of output) console.log(line);
+
+function columnOf(rows) {
+	return new Uint32Array(rows);
+}
+
+function lastOf(rows, value) {
+	const column = columnOf(rows);
+	column[rows - 1] = value;
+	return [column[rows - 1], column[rows], column.length];
+}
+
+{
+	const original = globalThis.Uint32Array;
+	const results = [lastOf(3, 4_294_967_295)];
+	const replacements = {
+		wider: Float64Array,
+		narrower: Uint8Array,
+		signed: Int32Array,
+		plain: function (rows) {
+			return { length: rows * 2, [rows]: "past the end" };
+		},
+	};
+	for (const replacement of Object.values(replacements)) {
+		globalThis.Uint32Array = replacement;
+		results.push(lastOf(3, 4_294_967_295.5));
+	}
+	globalThis.Uint32Array = original;
+	console.log("returned columns of another kind", JSON.stringify(results));
+}

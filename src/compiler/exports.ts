@@ -98,6 +98,8 @@ export const Question = {
 	origins: "o",
 	/** The kinds of what a family returns. */
 	kinds: "k",
+	/** The kind of the typed array a family most likely returns. */
+	view: "v",
 	/** The kinds of a field of what a family returns. */
 	field: ".",
 	/** Whether what a family returns has a field, whatever that holds. */

@@ -40,6 +40,7 @@ import {
 } from "./value-answers.ts";
 import type { ValueSource, ValueSources } from "./value-answers.ts";
 import { ANY, Type } from "./value-types.ts";
+import { expectedView } from "./views.ts";
 
 /**
  * Which function a call reaches, and what that function returns.
@@ -107,10 +108,12 @@ export function importOf(root: Origin): readonly [imported: string, specifier: s
 /**
  * The kinds a result can have, as `Type` bits, and those of the fields of an object
  * nothing else refers to yet. A field is listed only while the object defines it itself.
+ * `view` is the `TypedArrayKind` it most likely is, a guess that each access checks.
  */
 export interface ResultFact {
 	readonly kinds: number;
 	readonly fields?: Readonly<Record<string, number>>;
+	readonly view?: number;
 }
 
 /** The family's own result facts and the callees whose results contribute to them. */
@@ -144,6 +147,8 @@ export interface MadeRecord {
 /** What a call's own family does with the result, so that nothing else becomes a dependency. */
 export interface ConsumedResult {
 	readonly kinds?: true;
+	/** It indexes the result or reads its length. */
+	readonly view?: true;
 	readonly fields?: ReadonlyArray<string>;
 	/**
 	 * The other names it reads of the result. Reading one the object doesn't define itself
@@ -2541,11 +2546,20 @@ function consumedResult(
 ): ConsumedResult | undefined {
 	const { ir, fates } = analysis;
 	let kinds = false;
+	let view = false;
 	let onlyFields = true;
 	const converted = new Set<string>();
 	const names = new Set<string>();
 	for (const { site: user, flags } of fates.of(call)) {
 		if (convertsOperands(ir.op[user]!)) kinds = true;
+		if (
+			ir.a[user] === call &&
+			(ir.op[user] === Op.GetElement ||
+				ir.op[user] === Op.SetElement ||
+				ir.op[user] === Op.SetElementSloppy ||
+				(ir.op[user] === Op.GetNamed && ir.names[ir.b[user]!] === "length"))
+		)
+			view = true;
 		if ((flags & Fate.nullish) !== 0) continue;
 		if (ir.op[user] !== Op.GetNamed) {
 			onlyFields = false;
@@ -2559,10 +2573,11 @@ function consumedResult(
 	const reads = onlyFields && converted.size > 0;
 	const carried = callsLocal(ir, call) ? demands.carried(call) : undefined;
 	const demanded = carried ?? (callsLocal(ir, call) ? late.of(call) : undefined);
-	if (!kinds && !reads && demanded === undefined) return undefined;
+	if (!kinds && !view && !reads && demanded === undefined) return undefined;
 	const others = [...names].filter((name) => !converted.has(name));
 	return {
 		...(kinds ? { kinds: true } : {}),
+		...(view ? { view: true } : {}),
 		...(reads ? { fields: [...converted].sort() } : {}),
 		...(reads && others.length > 0 ? { others: others.sort() } : {}),
 		...(demanded === undefined ? {} : { demand: demanded.names }),
@@ -2586,11 +2601,13 @@ export function joinResults(left: ResultFact, right: ResultFact): ResultFact {
 	if (left.kinds === 0) return right;
 	if (right.kinds === 0) return left;
 	const kinds = left.kinds | right.kinds;
-	if (left.fields === undefined || right.fields === undefined) return { kinds };
+	const { view } = left;
+	const own = { kinds, ...(view === undefined || view !== right.view ? {} : { view }) };
+	if (left.fields === undefined || right.fields === undefined) return own;
 	const fields: Record<string, number> = {};
 	for (const [name, kind] of Object.entries(left.fields))
 		if (Object.hasOwn(right.fields, name)) fields[name] = kind | right.fields[name]!;
-	return { kinds, fields };
+	return { ...own, fields };
 }
 
 /** Nothing returned yet: the bottom that a recursion starts from. */
@@ -2712,7 +2729,8 @@ function resultOf(
 		reads === undefined && calls.length === passedOn.size && constructs.length === 0;
 	for (const value of values) {
 		const kinds = kindsOf(analysis, value);
-		if (kinds === ANY) {
+		const view = expectedView(ir, value);
+		if (kinds === ANY && view < 0) {
 			resultObserver?.(ir, "unrestricted return", value);
 			return undefined;
 		}
@@ -2720,7 +2738,11 @@ function resultOf(
 			? literalFields(analysis, returns, value)
 			: undefined;
 		record &&= fields !== undefined && isUnwritten(analysis, value);
-		known = joinResults(known, { kinds, ...(fields === undefined ? {} : { fields }) });
+		known = joinResults(known, {
+			kinds,
+			...(fields === undefined ? {} : { fields }),
+			...(view < 0 ? {} : { view }),
+		});
 	}
 	// Most functions return nothing, and no caller's code gets shorter for knowing it.
 	if (

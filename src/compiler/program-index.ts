@@ -338,6 +338,8 @@ const ANSWERS = {
 	},
 	[Question.kinds]: (module: ModuleView, name: string) =>
 		(callsOf(module, name)?.result ?? UNKNOWN_RESULT).kinds,
+	[Question.view]: (module: ModuleView, name: string) =>
+		callsOf(module, name)?.result?.view,
 	[Question.field]: (module: ModuleView, subject: string) =>
 		ofField(subject, (name) => callsOf(module, name)?.result?.fields),
 	[Question.hasField]: (module: ModuleView, subject: string) =>
@@ -434,8 +436,8 @@ export function changedAnswers(
 	compare(
 		({ families }) => families,
 		(name, had, has) => {
-			const { family, terms, copy, origins, kinds } = Question;
-			about(family, terms, copy, origins, kinds)(name);
+			const { family, terms, copy, origins, kinds, view } = Question;
+			about(family, terms, copy, origins, kinds, view)(name);
 			const { field, hasField, made, hasMade } = Question;
 			const [before, after] = [had?.calls, has?.calls];
 			aboutFields(field, hasField)(name, before?.result?.fields, after?.result?.fields);
