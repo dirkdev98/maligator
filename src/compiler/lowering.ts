@@ -6356,14 +6356,15 @@ function encode<Relocation>(
 		asm.branch64At("eq", TAG, ROW, at + CACHE_PROTOTYPES_OFFSET, WORD, proven);
 		asm.branch64At("ne", TAG, ROW, at + CACHE_PROTOTYPES_OFFSET + 8, WORD, miss);
 		asm.bind(proven);
-		asm.load64(ROW, ROW, at + CACHE_CHILD_OFFSET);
-		asm.load16(TAG, ROW, SHAPE_COUNT_OFFSET);
+		// ROW stays what `miss` goes on with.
+		asm.load64(LOADED, ROW, at + CACHE_CHILD_OFFSET);
+		asm.load16(TAG, LOADED, SHAPE_COUNT_OFFSET);
 		asm.load8(WORD, CELL, OBJECT_SLOT_CAPACITY_OFFSET);
 		asm.branch32("hi", TAG, WORD, miss);
 		asm.add64Shifted(WORD, CELL, TAG, 3);
 		// The field is there before the shape that makes the collector look at it.
 		asm.store64(value, WORD, OBJECT_COMPACT_FIELDS_OFFSET - 8);
-		asm.store64(ROW, CELL, OBJECT_SHAPE_OFFSET);
+		asm.store64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
 	};
 	/**
 	 * Finds the own field of a private name, which remembers where it is in the shape that it
@@ -9483,7 +9484,7 @@ function encode<Relocation>(
 		if (constructed) {
 			const present = asm.label();
 			addField(value, stateOffset, present);
-			if (accessesNext(index, a)) asm.move64(T0, ROW);
+			if (accessesNext(index, a)) asm.move64(T0, LOADED);
 			asm.jump(done);
 			asm.bind(present);
 		}
