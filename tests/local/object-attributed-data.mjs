@@ -8,26 +8,28 @@ function keys(record) {
 
 const cases = {
 	descriptors() {
-		for (let flags = 0; flags < 8; flags++) {
-			const record = { head: 1 };
-			const value = { flags };
-			const writable = (flags & 1) !== 0;
-			const enumerable = (flags & 2) !== 0;
-			const configurable = (flags & 4) !== 0;
-			Object.defineProperty(record, "value", {
-				value,
-				writable,
-				enumerable,
-				configurable,
-			});
-			collect();
-			const descriptor = Object.getOwnPropertyDescriptor(record, "value");
-			check(record.value === value && descriptor.value === value, "value identity");
-			check(descriptor.writable === writable, "writable");
-			check(descriptor.enumerable === enumerable, "enumerable");
-			check(descriptor.configurable === configurable, "configurable");
-			check(keys(record) === "head,value", "own order");
-			check(Reflect.defineProperty(record, "value", { value }), "same descriptor");
+		for (const withPrefix of [false, true]) {
+			for (let flags = 0; flags < 8; flags++) {
+				const record = withPrefix ? { head: 1 } : {};
+				const value = { flags };
+				const writable = (flags & 1) !== 0;
+				const enumerable = (flags & 2) !== 0;
+				const configurable = (flags & 4) !== 0;
+				Object.defineProperty(record, "value", {
+					value,
+					writable,
+					enumerable,
+					configurable,
+				});
+				collect();
+				const descriptor = Object.getOwnPropertyDescriptor(record, "value");
+				check(record.value === value && descriptor.value === value, "value identity");
+				check(descriptor.writable === writable, "writable");
+				check(descriptor.enumerable === enumerable, "enumerable");
+				check(descriptor.configurable === configurable, "configurable");
+				check(keys(record) === (withPrefix ? "head,value" : "value"), "own order");
+				check(Reflect.defineProperty(record, "value", { value }), "same descriptor");
+			}
 		}
 	},
 	compatibility() {

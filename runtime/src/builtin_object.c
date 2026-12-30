@@ -347,6 +347,18 @@ static MalDefineOwnStatus mal_builtin_object_try_define_parsed_impl(
                 return MAL_DEFINE_OWN_APPLIED;
             }
         }
+    } else if (target->header.type == MAL_HEAP_OBJECT && target->extensible &&
+               target->storage_kind == MAL_OBJECT_COMPACT && target->shape->inline_count == 0 &&
+               !target->is_arguments && !target->is_prototype && !target->watched_method_proto &&
+               !target->primordial_locked && key.kind == MAL_KEY_STRING &&
+               !(desc.flags & MAL_PROPERTY_ACCESSOR)) {
+        // A CommonJS module's `exports` often starts with a hidden `__esModule`. Kept in a
+        // shape, the object answers its importers from their sites instead of from a table.
+        // Compact means that it has no properties yet. Prototypes and intrinsics take the
+        // general way, which also tells what depends on them.
+        MalShape *child = mal_shape_add_property(target->shape, key, (u8) desc.flags);
+        mal_object_append_shaped_field(target, child, desc.value);
+        return MAL_DEFINE_OWN_APPLIED;
     }
 
     // Array exotic [[DefineOwnProperty]] (10.4.2.1) grows length when a definition
