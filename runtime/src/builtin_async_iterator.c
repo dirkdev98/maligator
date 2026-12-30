@@ -1,6 +1,7 @@
 #include "builtin_async_iterator.h"
 
 #include "builtin_generator.h"
+#include "generator_object.h"
 #include "builtin_promise.h"
 #include "error_text.h"
 #include "function_object.h"
@@ -188,7 +189,7 @@ static MalValue mal_async_from_sync_next(MalVm *vm, MalValue this_value, const M
         bool done;
         mal_gc_native_rooted_begin(vm);
         int generator_step = mal_generator_try_iterator_resume(
-            vm, sync_iterator, sync_next, MAL_VALUE_UNDEFINED, false, &value, &done);
+            vm, sync_iterator, sync_next, MAL_VALUE_UNDEFINED, MAL_GENERATOR_RESUME_NEXT, &value, &done);
         mal_gc_native_rooted_end(vm);
         if (generator_step != 0) {
             MalValue result = generator_step == 1

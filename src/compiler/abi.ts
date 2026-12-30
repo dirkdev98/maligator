@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 167;
+export const PACK_ABI_VERSION = 168;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
 export const DelegateResult = {
@@ -85,6 +85,7 @@ export const HELPERS = {
 	toString: "_mal_poc_to_string",
 	runtime: "_mal_poc_runtime",
 	getIterator: "_mal_poc_get_iterator",
+	getDelegateIterator: "_mal_poc_get_delegate_iterator",
 	iteratedCall: "_mal_poc_iterated_call",
 	openIterator: "_mal_poc_open_iterator",
 	iteratorStep: "_mal_poc_iterator_step",

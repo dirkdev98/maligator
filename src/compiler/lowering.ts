@@ -10472,13 +10472,19 @@ function encode<Relocation>(
 	 * How many of the values that a yield saves the collector looks at: up to the last that
 	 * can be a reference. A Number behind them is saved as the double it is, whatever its bits.
 	 */
-	const savedReferences = (suspend: number) => {
+	const referencesAt = suspends.map((suspend) => {
 		const start = ir.b[suspend]! + 2;
 		let count = ir.c[suspend]! - 2;
 		while (count > 0 && (settled[ir.operands[start + count - 1]!]! & ~UNTRACED) === 0)
 			count--;
 		return count;
-	};
+	});
+	const savedReferences = (suspend: number) =>
+		referencesAt[ir.a[suspend]! >> Suspension.kindBits]!;
+	const snapshotDouble = (suspend: number, slot: number, references: number) =>
+		writesSnapshot(ir, suspend) &&
+		slot >= references &&
+		settled[ir.operands[ir.b[suspend]! + 2 + slot]!] === Type.number;
 	const snapshot = ir.generator ? CoroutineFrame.generator : CoroutineFrame.asyncFunction;
 	const snapshotRegisters = snapshot + CoroutineFrame.registers;
 	const snapshotReferences = snapshot + CoroutineFrame.references;
@@ -10619,12 +10625,7 @@ function encode<Relocation>(
 				const suspend = suspends[c]!;
 				// What the slot holds goes by the value that was saved, as `Suspend` does. This one
 				// can be a Number where a branch proves it, while the slot has it boxed.
-				const saved = ir.operands[ir.b[suspend]! + 2 + b]!;
-				if (
-					writesSnapshot(ir, suspend) &&
-					b >= savedReferences(suspend) &&
-					settled[saved] === Type.number
-				) {
+				if (snapshotDouble(suspend, b, savedReferences(suspend))) {
 					asm.loadDouble(D0, CELL, from);
 					resultDouble(index, D0);
 					return;
@@ -10661,17 +10662,29 @@ function encode<Relocation>(
 				if (writesSnapshot(ir, index)) {
 					// The activation has the receiver, callee and captures since it started.
 					const references = savedReferences(index);
-					if (c > 2) loadSnapshot(CELL);
+					let snapshotLoaded = false;
 					for (let entry = 2; entry < c; entry++) {
 						const value = ir.operands[b + entry]!;
+						const slot = entry - 2;
+						const isDouble = snapshotDouble(index, slot, references);
+						// Native resume retires the traced prefix without clearing its slots.
+						// A restored value already occupies its slot if its representation agrees.
+						if (ir.op[value] === Op.Restore && ir.b[value] === slot) {
+							const prior = suspends[ir.c[value]!]!;
+							if (snapshotDouble(prior, slot, savedReferences(prior)) === isDouble)
+								continue;
+						}
+						if (!snapshotLoaded) {
+							loadSnapshot(CELL);
+							snapshotLoaded = true;
+						}
 						let base = CELL;
-						if ((entry - 2) * 8 > target.reach.word) {
+						if (slot * 8 > target.reach.word) {
 							asm.move64(LOADED, CELL);
 							base = LOADED;
 						}
-						const offset = snapshotOffset(base, entry - 2);
-						if (entry - 2 >= references && settled[value] === Type.number)
-							asm.storeDouble(readDouble(value, D0), base, offset);
+						const offset = snapshotOffset(base, slot);
+						if (isDouble) asm.storeDouble(readDouble(value, D0), base, offset);
 						else asm.store64(readBoxed(value, T0), base, offset);
 					}
 					readInto(ARG2, ir.operands[b]!);
@@ -10728,7 +10741,7 @@ function encode<Relocation>(
 		asm.call(HELPERS.stackOverflow);
 		endExit(taken);
 		answer("leave");
-		asm.constant64(RET, Value.undefined);
+		asm.constant64(RET, ir.generator ? Value.empty : Value.undefined);
 		asm.leaveFrame();
 		asm.bind(fits);
 	}
@@ -10856,7 +10869,8 @@ function encode<Relocation>(
 		});
 		asm.call(leave);
 		endExit(taken);
-		if (returnsDouble) asm.loadFrameDouble(D0, slotBase);
+		if (ir.generator) asm.constant64(RET, Value.empty);
+		else if (returnsDouble) asm.loadFrameDouble(D0, slotBase);
 		epilogue();
 	}
 

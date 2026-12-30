@@ -40,7 +40,6 @@ static MalGeneratorObject *mal_generator_object_alloc(
     generator->activation.async_data = nullptr;
     generator->activation.is_async_generator = with_async_data;
     generator->activation.agen_running = false;
-    generator->activation.terminal_yield_pending = false;
     generator->activation.yielded_result = false;
     generator->activation.await_yields = false;
 

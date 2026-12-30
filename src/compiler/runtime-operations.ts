@@ -1343,6 +1343,11 @@ const OPERATIONS = [
 			{ ...row(Type.number, MUTATION, uses([R | M, 0, U])), by: "iteratorDelegate" },
 		],
 	},
+	{
+		name: "getDelegateIterator",
+		operands: exactly(1),
+		paths: direct("getDelegateIterator", Type.object, LOOKUP, uses([COERCED | A])),
+	},
 ] as const satisfies ReadonlyArray<RuntimeOperation>;
 
 export type RuntimeName = (typeof OPERATIONS)[number]["name"];

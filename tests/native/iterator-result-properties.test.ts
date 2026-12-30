@@ -67,6 +67,11 @@ describe.each(["conservative", "precise"] as const)("%s roots", (nativeStackRoot
 				"keeps Map key and value iteration live across deletion, growth and collection",
 		},
 		{
+			scenario: "map-entry-exhaustion",
+			behavior:
+				"exhausts a destructuring Map loop without invalidating a concurrent cursor",
+		},
+		{
 			scenario: "map-protocols",
 			behavior:
 				"preserves captured Map iterator protocols, external advancement and exhaustion",

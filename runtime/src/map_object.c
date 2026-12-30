@@ -1327,6 +1327,11 @@ bool mal_map_iter_next_member(MalMapIter *iter, MalValue *key, MalValue *value) 
     return mal_map_iter_next_projected(iter, key, value, true, true);
 }
 
+u32 mal_map_object_next_pair(const MalMapObject *map, u32 index, MalValue entry[static 2]) {
+    MalMapIter iter = {.storage = map->entries, .index = index};
+    return mal_map_iter_next_projected(&iter, &entry[0], &entry[1], true, true) ? (u32) iter.index : 0;
+}
+
 void mal_map_storage_pin(MalMapStorage *storage) {
     if (storage == nullptr) return;
     MalMapPins *pins = mal_map_pins(storage);

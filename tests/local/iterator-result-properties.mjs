@@ -256,6 +256,27 @@ if (scenario === "shapes") {
 	}
 	keys();
 	values();
+} else if (scenario === "map-entry-exhaustion") {
+	const source = new Map([
+		[0, { label: "first" }],
+		[1, { label: "deleted" }],
+		[2, { label: "old" }],
+	]);
+	const otherCursor = source.entries();
+	events.push(otherCursor.next().value);
+	for (const [key, value] of source) {
+		events.push([key, value.label]);
+		if (key === 0) {
+			source.clear();
+			source.set("grown", { label: "new" });
+			for (let index = 3; index < 19; index++)
+				source.set(index, { label: String(index) });
+			for (let index = 3; index < 18; index++) source.delete(index);
+			events.push(otherCursor.next().value);
+		}
+	}
+	source.set("after", { label: "after exhaustion" });
+	events.push([...otherCursor], [...source]);
 } else if (scenario === "map-protocols") {
 	const map = new Map([
 		[0, "zero"],

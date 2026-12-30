@@ -53,7 +53,6 @@ typedef struct MalCoroutineActivation {
     /** Guards against re-entrant driving while the body is mid-step (awaiting). */
     bool agen_running : 1;
     /** The current call must still package a terminal yield as done:false. */
-    bool terminal_yield_pending : 1;
     /** yielded_value is a sync yield*'s inner result object, handed out unchanged. */
     bool yielded_result : 1;
     /** The pending await is an async generator's Yield: fulfillment yields its value. */
@@ -186,16 +185,28 @@ static inline void mal_vm_generator_suspend_compiled(
 }
 
 /* The caller publishes the owner and handles completion, including an entry that fails. */
-static inline void mal_vm_call_compiled_coroutine(
+static inline MalValue mal_vm_call_compiled_coroutine(
     MalVm *vm, MalHeapHeader *owner, MalCoroutineActivation *activation,
     const MalFunction *function, MalValue sent_value, i32 resume_mode
 ) {
     const MalVmFrame *suspended = &activation->frame;
     activation->state = MAL_GENERATOR_EXECUTING;
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
-    MAL_OPERATION_PROGRAM_CALL(vm, suspended->callee,
+    return MAL_OPERATION_PROGRAM_CALL(vm, suspended->callee,
         function->compiled(vm, suspended->this_value, nullptr, resume_mode,
             sent_value, suspended->env, suspended->callee, owner));
+}
+
+/*
+ * A native synchronous generator carries a plain yield back in its return register.
+ * Completion, throws and yield*'s forwarded objects use the activation instead.
+ */
+static inline bool mal_generator_take_direct_yield(
+    MalVm *vm, MalCoroutineActivation *activation, MalValue yielded
+) {
+    if (yielded == MAL_VALUE_EMPTY || vm->isolate->gc_marking_active) return false;
+    activation->yielded_value = MAL_VALUE_UNDEFINED;
+    return true;
 }
 
 /**

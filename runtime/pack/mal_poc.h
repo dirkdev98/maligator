@@ -851,6 +851,7 @@ typedef enum MalPocRuntimeFunction {
     /* An array literal up to its first spread: the iterable, its text, how many elements follow, then those before it. */
     MAL_POC_RUNTIME_ARRAY_FROM,
     MAL_POC_RUNTIME_ITERATOR_DELEGATE,
+    MAL_POC_RUNTIME_GET_DELEGATE_ITERATOR,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -1364,6 +1365,7 @@ void mal_poc_throw_uninitialized(MalVm *vm, MalValue name);
  * fills. The words are the caller's roots: the first two can be heap references.
  */
 MalValue mal_poc_get_iterator(MalVm *vm, MalValue iterable);
+MalValue mal_poc_get_delegate_iterator(MalVm *vm, MalValue iterable);
 MalValue mal_poc_open_iterator(MalVm *vm, MalValue iterable, MalValue *words);
 MalValue mal_poc_iterator_step(MalVm *vm, MalValue record);
 /*

@@ -166,7 +166,7 @@ export function emitYieldDelegate(
 	const undefinedValue = builder.emit(Op.Undefined, position);
 	const record = emitRuntime(
 		builder,
-		async ? "getAsyncIterator" : "getIterator",
+		async ? "getAsyncIterator" : "getDelegateIterator",
 		position,
 		[iterable],
 	);

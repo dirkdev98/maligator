@@ -5,6 +5,7 @@
 #include "array_object.h"
 #include "builtin_array.h"
 #include "builtin_generator.h"
+#include "generator_object.h"
 #include "regexp_engine.h"
 #include "error_text.h"
 #include "function_object.h"
@@ -977,11 +978,12 @@ bool mal_vm_deferred_values_entry_pair_step(
     bool *done_out
 ) {
     if (cursor->collection) {
-        if (cursor->done || !mal_value_is_map_object(source) ||
-            !mal_vm_deferred_map_take_entry(source, cursor, first_out, second_out)) {
-            return false;
+        if (!mal_value_is_map_object(source)) return false;
+        if (!cursor->done && !mal_vm_deferred_map_take_entry(source, cursor, first_out, second_out)) {
+            cursor->done = true;
+            mal_vm_deferred_collection_release(source, cursor);
         }
-        *done_out = false;
+        *done_out = cursor->done;
         return true;
     }
     return !cursor->done && !cursor->string &&
@@ -1520,7 +1522,7 @@ static __attribute__((noinline)) int mal_vm_iterator_builtin_step(
 
     if (mal_value_is_heap_type(record->iterator, MAL_HEAP_GENERATOR_OBJECT)) {
         int generator_step = mal_generator_try_iterator_resume(
-            vm, record->iterator, record->next_method, MAL_VALUE_UNDEFINED, false, value_out, done_out);
+            vm, record->iterator, record->next_method, MAL_VALUE_UNDEFINED, MAL_GENERATOR_RESUME_NEXT, value_out, done_out);
         if (generator_step == 2) {
             MalValue result = *value_out;
             *value_out = mal_value_new_undefined();
@@ -1677,7 +1679,7 @@ static bool mal_vm_iterator_close_normal_impl(MalVm *vm, const MalIteratorRecord
         MalValue value;
         bool done;
         int closed = mal_generator_try_iterator_resume(
-            vm, record->iterator, return_method, MAL_VALUE_UNDEFINED, true, &value, &done);
+            vm, record->iterator, return_method, MAL_VALUE_UNDEFINED, MAL_GENERATOR_RESUME_RETURN, &value, &done);
         if (closed != 0) return closed > 0;
     }
 

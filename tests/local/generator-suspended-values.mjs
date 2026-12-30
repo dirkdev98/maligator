@@ -72,6 +72,29 @@ function* wide(object) {
 }
 
 const scenarios = {
+	reusedSlots() {
+		function* hold(object, optional) {
+			const number = 1 / object.weight;
+			let discarded = { unrelated: true };
+			try {
+				yield discarded;
+				discarded = undefined;
+				yield undefined;
+				if (optional) yield object;
+				yield number;
+				return [number, object];
+			} finally {
+				object.closed = discarded === undefined;
+			}
+		}
+
+		const object = { weight: -Infinity };
+		const generator = hold(object, true);
+		const observed = [generator.next(), generator.next()];
+		churn();
+		observed.push(generator.next(), generator.next(), generator.next());
+		return [observed, collect(hold({ weight: 4 }, false)), object.closed];
+	},
 	numbers() {
 		const closed = [];
 		const generator = counting(2, { kept: true }, closed);
@@ -157,6 +180,46 @@ const scenarios = {
 		const steps = [generator.next("x"), generator.next("y"), generator.throw("t")];
 		for (let i = 0; i < 8; i++) steps.push(generator.next(i));
 		return [steps, collect(outer()), [...outer()]];
+	},
+	capturedDelegate() {
+		const events = [];
+		function* leaf() {
+			try {
+				yield "start";
+				yield "captured";
+			} catch (error) {
+				yield error.message;
+			} finally {
+				events.push("finally");
+			}
+			return "end";
+		}
+		function* pass(inner) {
+			return yield* inner;
+		}
+		const inner = leaf();
+		const middle = pass(inner);
+		const outer = pass(middle);
+		const steps = [outer.next()];
+		Object.defineProperty(inner, "next", {
+			get() {
+				throw new Error("next was read twice");
+			},
+		});
+		steps.push(outer.next());
+		steps.push(outer.throw(new Error("sent")));
+		Object.defineProperty(inner, "return", {
+			get() {
+				events.push("late return");
+				return function (value) {
+					events.push(this === inner);
+					return { done: true, value };
+				};
+			},
+		});
+		steps.push(outer.return("closed"));
+		attempt(() => inner.throw(new Error("finish the still-suspended leaf")));
+		return [steps, events];
 	},
 	delegatedResultGetters() {
 		const calls = [];
