@@ -7582,22 +7582,25 @@ static inline __attribute__((always_inline)) MalValue mal_poc_runtime_operation(
         return mal_poc_receiver_of(vm, mal_value_to_function_object(operands[0]));
     case MAL_POC_RUNTIME_RAW_CONTEXT:
     case MAL_POC_RUNTIME_READ_CONTEXT: {
-        if (count != (function == MAL_POC_RUNTIME_READ_CONTEXT ? 3 : 2)) abort();
+        if (count != 2 && (function == MAL_POC_RUNTIME_RAW_CONTEXT || count != 3)) abort();
         MalEnv *context = mal_poc_context(operands[0]);
         i32 slot = mal_poc_context_slot(context, operands[1]);
         MalValue value = mal_env_slot_load(context, slot);
-        if (function == MAL_POC_RUNTIME_READ_CONTEXT && value == MAL_VALUE_EMPTY)
+        if (function == MAL_POC_RUNTIME_READ_CONTEXT && value == MAL_VALUE_EMPTY) {
+            if (count != 3) abort();
             mal_poc_throw_uninitialized(vm, operands[2]);
+        }
         return value;
     }
     case MAL_POC_RUNTIME_INITIALIZE_CONTEXT:
     case MAL_POC_RUNTIME_ASSIGN_CONTEXT: {
-        if (count != (function == MAL_POC_RUNTIME_ASSIGN_CONTEXT ? 4 : 3)) abort();
+        if (count != 3 && (function == MAL_POC_RUNTIME_INITIALIZE_CONTEXT || count != 4)) abort();
         MalEnv *context = mal_poc_context(operands[0]);
         i32 slot = mal_poc_context_slot(context, operands[1]);
-        if (function == MAL_POC_RUNTIME_ASSIGN_CONTEXT && mal_env_slot_load(context, slot) == MAL_VALUE_EMPTY)
+        if (function == MAL_POC_RUNTIME_ASSIGN_CONTEXT && mal_env_slot_load(context, slot) == MAL_VALUE_EMPTY) {
+            if (count != 4) abort();
             mal_poc_throw_uninitialized(vm, operands[3]);
-        else mal_poc_captures_store(vm, context, slot, operands[2]);
+        } else mal_poc_captures_store(vm, context, slot, operands[2]);
         return MAL_VALUE_UNDEFINED;
     }
     case MAL_POC_RUNTIME_BIGINT_LITERAL: {

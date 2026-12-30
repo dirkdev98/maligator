@@ -44,8 +44,8 @@ export type OuterPlace =
 	| { readonly kind: "literal"; readonly literal: CapturedLiteral }
 	/** A copy, which the function holds. Nothing checks whether it was initialized. */
 	| { readonly kind: "value"; readonly binding: CapturedBinding }
-	/** A cell that others can write. Each read checks whether it was initialized. */
-	| ({ readonly kind: "cell" } & CapturedCell)
+	/** A cell that others can write. Unless it is set, each use checks whether it has a value. */
+	| ({ readonly kind: "cell"; readonly isSet?: true } & CapturedCell)
 	/** The declaration is still to come whenever the function runs, so any use throws. */
 	| { readonly kind: "unset" }
 	/** The class that the function is the constructor of, which is the function itself. */

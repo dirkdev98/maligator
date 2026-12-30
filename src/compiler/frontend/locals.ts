@@ -63,6 +63,11 @@ const DECLARES = operationSet([
  * in a cell has its value in a context instead, and the first local with a cell in the same scope
  * stands for the context.
  *
+ * The lowering goes through a function once and in the order of the source, and each way into a
+ * scope makes a new context. So what comes after a declaration only runs once its local has a
+ * value, and neither that code nor a function made there looks whether it has. The one exception
+ * is a clause of a `switch`, which can run without the one before it that has the declaration.
+ *
  * Most functions have none in cells and share none, so all that is for those comes when needed.
  */
 export class Locals {
@@ -77,6 +82,10 @@ export class Locals {
 	readonly #sources: Int32Array;
 	/** By slot: 1 for a local that has no value yet, wherever the code is that runs then. */
 	#unset: Uint8Array | undefined;
+	/** By slot: 1 for a cell that has a value wherever code from here on uses it. */
+	#filled: Uint8Array | undefined;
+	/** The cells of names that a `switch` declares, which are never in `#filled`. */
+	#ofClauses: Set<number> | undefined;
 	/** By slot: one more than the slot that stands for the context of its cell, or 0. */
 	#contexts: Int32Array | undefined;
 	/** By slot that stands for a context: the operation with the size of that. */
@@ -165,8 +174,8 @@ export class Locals {
 		}
 	}
 
-	/** Makes the context of a scope for its `cells`. */
-	enter(cells: ReadonlyArray<Cell>): void {
+	/** Makes the context of a scope for its `cells`, which can be that of all clauses of a `switch`. */
+	enter(cells: ReadonlyArray<Cell>, isSwitch = false): void {
 		const count = this.#reader.header(Header.locals);
 		const contexts = (this.#contexts ??= new Int32Array(count));
 		const places = (this.#places ??= new Int32Array(count));
@@ -181,6 +190,7 @@ export class Locals {
 			contexts[slot] = first + 1;
 			places[slot] = place;
 			capturedAt[slot] = captured;
+			if (isSwitch) (this.#ofClauses ??= new Set()).add(slot);
 		}
 		const size = this.#builder.number(cells.length, NO_SOURCE);
 		(this.#sizes ??= new Int32Array(count))[first] = size;
@@ -258,14 +268,16 @@ export class Locals {
 	/** Gives a local its first value. */
 	initialize(slot: number, value: number): void {
 		if (this.#unset !== undefined) this.#unset[slot] = 0;
-		if (this.hasCell(slot))
-			emitRuntime(
-				this.#builder,
-				"initializeContext",
-				NO_SOURCE,
-				this.#cellOperands(slot, NO_SOURCE, value),
-			);
-		else this.#write(slot, value);
+		if (!this.hasCell(slot)) {
+			this.#write(slot, value);
+			return;
+		}
+		emitRuntime(this.#builder, "initializeContext", NO_SOURCE, [
+			...this.#cellOf(slot, NO_SOURCE),
+			value,
+		]);
+		if (!this.#ofClauses?.has(slot))
+			(this.#filled ??= new Uint8Array(this.#reader.header(Header.locals)))[slot] = 1;
 	}
 
 	/** Gives the function of a declaration to its local, which may have had a value already. */
@@ -276,15 +288,15 @@ export class Locals {
 	}
 
 	read(slot: number, position: number): number {
-		if (this.hasCell(slot)) {
-			const name = this.#nameOf(this.#reader.bindingName(slot), position);
-			return emitRuntime(
-				this.#builder,
-				"readContext",
-				position,
-				this.#cellOperands(slot, position, name),
-			);
-		}
+		if (this.hasCell(slot))
+			return emitRuntime(this.#builder, "readContext", position, [
+				...this.#cellOf(slot, position),
+				...this.#nameUnless(
+					this.#isFilled(slot),
+					this.#reader.bindingName(slot),
+					position,
+				),
+			]);
 		return this.isSet(slot)
 			? this.#valueOf(slot, position)
 			: this.#uninitialized(this.#reader.bindingName(slot), position);
@@ -301,13 +313,19 @@ export class Locals {
 			this.#uninitialized(this.#reader.bindingName(slot), position);
 		else if (kind === LocalKind.const) {
 			// One that has no value yet is the error that comes first.
-			if (isCell) this.read(slot, position);
+			if (isCell && !this.#isFilled(slot)) this.read(slot, position);
 			emitRuntime(builder, "assignConstant", position, []);
-		} else if (isCell) {
-			const operands = this.#cellOperands(slot, position, value);
-			operands.push(this.#nameOf(this.#reader.bindingName(slot), position));
-			emitRuntime(builder, "assignContext", position, operands);
-		} else this.#write(slot, value);
+		} else if (isCell)
+			emitRuntime(builder, "assignContext", position, [
+				...this.#cellOf(slot, position),
+				value,
+				...this.#nameUnless(
+					this.#isFilled(slot),
+					this.#reader.bindingName(slot),
+					position,
+				),
+			]);
+		else this.#write(slot, value);
 	}
 
 	/** Reads a local of a function around this one, given what this one knows of it. */
@@ -321,7 +339,7 @@ export class Locals {
 			case "cell":
 				return emitRuntime(builder, "readContext", position, [
 					...this.#outerCell(at, position),
-					this.#nameOf(name, position),
+					...this.#nameUnless(at.isSet, name, position),
 				]);
 			case "unset":
 				return this.#uninitialized(name, position);
@@ -339,13 +357,13 @@ export class Locals {
 		} else if (at.kind === "unset") this.#uninitialized(name, position);
 		else if (local === LocalKind.const) {
 			// One that has no value yet is the error that comes first.
-			if (at.kind === "cell") this.readOuter(outer, position);
+			if (at.kind === "cell" && !at.isSet) this.readOuter(outer, position);
 			emitRuntime(builder, "assignConstant", position, []);
 		} else if (at.kind === "cell")
 			emitRuntime(builder, "assignContext", position, [
 				...this.#outerCell(at, position),
 				value,
-				this.#nameOf(name, position),
+				...this.#nameUnless(at.isSet, name, position),
 			]);
 		else this.#fail(`it assigns a copy of ${name}, which needs a cell`);
 	}
@@ -402,7 +420,8 @@ export class Locals {
 
 	#placeOf(slot: number, position: number): OuterPlace {
 		const cell = this.cell(slot);
-		if (cell !== undefined) return { kind: "cell", ...cell };
+		if (cell !== undefined)
+			return { kind: "cell", ...cell, ...(this.#isFilled(slot) ? { isSet: true } : {}) };
 		const shared = this.#shared?.get(slot);
 		if (shared?.awaited !== undefined)
 			return { kind: "value", binding: shared.reference };
@@ -464,6 +483,10 @@ export class Locals {
 		return this.#unset?.[slot] !== 1;
 	}
 
+	#isFilled(slot: number): boolean {
+		return this.#filled?.[slot] === 1;
+	}
+
 	/** The binding that the functions in this one have for the local, or for the context it stands for. */
 	#own(slot: number): OwnBinding {
 		const known = this.#shared?.get(slot);
@@ -514,12 +537,11 @@ export class Locals {
 		throw new VerificationError(`the closure plan of ${this.#builder.name}`, rule);
 	}
 
-	/** Where the cell of a local is, for an operation on it that also takes `value`. */
-	#cellOperands(slot: number, position: number, value: number): Array<number> {
+	/** Where the cell of a local is, for an operation on it. */
+	#cellOf(slot: number, position: number): [number, number] {
 		return [
 			this.context(slot, position),
 			this.#builder.number(this.#places![slot]!, position),
-			value,
 		];
 	}
 
@@ -534,6 +556,11 @@ export class Locals {
 		return emitRuntime(this.#builder, "uninitialized", position, [
 			this.#nameOf(name, position),
 		]);
+	}
+
+	/** What a use of a cell takes to say that it has no value, unless it `isSet`. */
+	#nameUnless(isSet: boolean | undefined, name: string, position: number): Array<number> {
+		return isSet ? [] : [this.#nameOf(name, position)];
 	}
 
 	#nameOf(name: string, position: number): number {

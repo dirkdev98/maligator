@@ -166,6 +166,11 @@ function exactly(count: number): OperandCount {
 	return { least: count, most: count, group: 1 };
 }
 
+/** The last operand can be left out. */
+function optionally(most: number): OperandCount {
+	return { least: most - 1, most, group: 1 };
+}
+
 function atLeast(least: number, { most = Infinity, group = 1 } = {}): OperandCount {
 	return { least, most, group };
 }
@@ -686,9 +691,10 @@ const OPERATIONS = [
 			...dispatched(ANY, READS, uses([R | A, 0])),
 		],
 	},
+	/** The context, the slot, and the name of the variable if it can be uninitialized. */
 	{
 		name: "readContext",
-		operands: exactly(3),
+		operands: optionally(3),
 		paths: [
 			inline(KNOWN_SLOT, ANY, READS, uses([R | A, 0, 0])),
 			UNINITIALIZED,
@@ -704,9 +710,10 @@ const OPERATIONS = [
 			dispatch(CAPTURE_STORE),
 		],
 	},
+	/** The context, the slot, the value, and the name if it can be uninitialized. */
 	{
 		name: "assignContext",
-		operands: exactly(4),
+		operands: optionally(4),
 		paths: [
 			inline(KNOWN_SLOT, Type.undefined, READS | WRITES, uses([R | M, 0, K, 0])),
 			BARRIER,

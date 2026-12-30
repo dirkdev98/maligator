@@ -89,6 +89,7 @@ function valueIn(context: unknown, slot: unknown, name: unknown): unknown {
 }
 
 function uninitialized(name: unknown): never {
+	if (name === undefined) throw new Error("a use that nothing checks comes too early");
 	throw new ReferenceError(`Cannot access '${String(name)}' before initialization`);
 }
 

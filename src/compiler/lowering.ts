@@ -9332,7 +9332,8 @@ function encode<Relocation>(
 				const context = ir.operands[b]!;
 				const owner = readBoxed(context, T1);
 				asm.payload(T1, owner);
-				const tdz = name === "readContext" || name === "assignContext";
+				const tdz =
+					(name === "readContext" && c === 3) || (name === "assignContext" && c === 4);
 				const miss = tdz ? asm.label() : -1;
 				const done = asm.label();
 				if (read || tdz) asm.load64(LOADED, T1, offset);

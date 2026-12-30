@@ -66,9 +66,9 @@ function runtimeCalls(ir: FamilyIr, name: string): Array<ReadonlyArray<number>> 
 	);
 }
 
-/** The variables that a function reads from a cell, so with what they are given later. */
-function cellsRead(ir: FamilyIr): Array<string> {
-	return runtimeCalls(ir, "readContext").map(([, , name]) => ir.names[ir.a[name!]!]!);
+/** How often a function reads a cell, which has what its variable is given later. */
+function cellsRead(ir: FamilyIr): number {
+	return runtimeCalls(ir, "readContext").length;
 }
 
 test.each<[string, string, ReadonlyArray<unknown>, unknown]>([
@@ -88,33 +88,29 @@ test.each<[string, string, ReadonlyArray<unknown>, unknown]>([
 	expect(evaluated(loweredFunctions(source, SLOPPY)[0]!, values)).toEqual(expected);
 });
 
-test.each<[string, string, string, string]>([
+test.each([
 	[
 		"in a list ahead of its declaration",
 		"const size = 1; let reads = [() => count]; let count = 1; use(size, reads);",
 		"<module>/<arrow 1>",
-		"count",
 	],
 	[
 		"of a variable that is assigned again after its use",
 		"var read = () => count; var count = 1; use(read); read = 2;",
 		"<module>/read",
-		"count",
 	],
 	[
 		"in a loop over what the head assigns to its variable",
 		"function each(use) { for (var count of (count = [1, 2])) use(() => count); }",
 		"each/<arrow 1>",
-		"count",
 	],
 	[
 		"in the update of a loop that a class in its test assigns to",
 		"function each(use) { for (let count = 0; class { static { count = 1; } }; use(() => count)); }",
 		"each/<arrow 1>",
-		"count",
 	],
-])("a function %s sees what its variable gets later", (_, source, family, name) => {
-	expect(cellsRead(familiesOf("module", source).get(family)!)).toEqual([name]);
+])("a function %s sees what its variable gets later", (_, source, family) => {
+	expect(cellsRead(familiesOf("module", source).get(family)!)).toBe(1);
 });
 
 test.each([
@@ -129,8 +125,28 @@ test.each([
 		"<module>/<arrow 1>",
 	],
 ])("a function %s has the value itself", (_, source, family) => {
-	expect(cellsRead(familiesOf("sloppy", source).get(family)!)).toEqual([]);
+	expect(cellsRead(familiesOf("sloppy", source).get(family)!)).toBe(0);
 });
+
+test.each([
+	["after the declaration", "let count = 0; use(() => count); count++;", 0],
+	["ahead of it", "use(() => count); let count = 0; count++;", 1],
+	[
+		"in a clause that can run without it",
+		"switch (use) { case 0: let count = 0; count++; case 1: use(() => count); }",
+		1,
+	],
+])(
+	"a function made %s checks for its value as often as it may be missing",
+	(_, body, checks) => {
+		const read = familiesOf("module", `function make(use) { ${body} }`).get(
+			"make/<arrow 1>",
+		)!;
+		// The name of the variable is for the error.
+		const [operands] = runtimeCalls(read, "readContext");
+		expect(operands!.length - 2).toBe(checks);
+	},
+);
 
 test("a `var` with a function that reads it needs no cell where `eval` is only a word", () => {
 	const source = "var read = () => read; 'eval';";
@@ -717,7 +733,7 @@ test("a closure captures a hoisted function that shadows the wrapper's module by
 	const source = "pack(); function module() {} function pack() { return module; }";
 	const pack = familiesOf("commonjs", source).get("<commonjs>/pack")!;
 	expect(pack.bindings).toEqual(["module"]);
-	expect(cellsRead(pack)).toEqual([]);
+	expect(cellsRead(pack)).toBe(0);
 });
 
 test("an overwritten strict-script function cannot start a host module", () => {

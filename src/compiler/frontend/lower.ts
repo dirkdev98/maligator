@@ -2614,7 +2614,8 @@ class FunctionLowering {
 				: this.#reader.localScope(planned[0]?.slot ?? this.#declaredBy(functions[0]!));
 		resources?.enter(pc, start - 1);
 		const cells = this.#ownCells(planned);
-		if (cells.length > 0) locals.enter(cells);
+		// Nothing else starts at this operation, since what it tests comes before it.
+		if (cells.length > 0) locals.enter(cells, this.#reader.op === HirOp.Switch);
 		if (functions.length === 0) return;
 		if (!isStart) resources?.enter(pc, start);
 		for (const each of functions) locals.tie(this.#declaredBy(each));

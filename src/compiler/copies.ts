@@ -585,9 +585,8 @@ function sizeOf(
 /** Which operand of an operation is the name of a variable, which only its error needs, or -1. */
 function placeOfName(op: number, a: number, count: number): number {
 	if (op === Op.ModuleAssign) return 1;
-	return op === Op.Runtime && (a === READ_CONTEXT || a === ASSIGN_CONTEXT)
-		? count - 1
-		: -1;
+	const at = a === READ_CONTEXT ? 2 : a === ASSIGN_CONTEXT ? 3 : count;
+	return op === Op.Runtime && at < count ? at : -1;
 }
 
 /** What an operation takes from its operands, all of which come before it. */
