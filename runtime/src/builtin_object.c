@@ -375,7 +375,7 @@ static MalDefineOwnStatus mal_builtin_object_try_define_parsed_impl(
         }
     }
 
-    MalDefineOwnStatus status = mal_object_define_own(target, key, &desc);
+    MalDefineOwnStatus status = mal_object_define_own_script(target, key, &desc);
     if (status == MAL_DEFINE_OWN_APPLIED && grows_array_length) {
         mal_array_object_set_length((MalArrayObject *) target, mal_key_index_value(key) + 1);
     }
@@ -2963,7 +2963,7 @@ static MalValue mal_builtin_object_prototype_define_accessor(MalVm *vm, MalValue
         desc.getter = args[1];
     }
 
-    if (mal_object_define_own(object, key, &desc) == MAL_DEFINE_OWN_REJECTED) {
+    if (mal_object_define_own_script(object, key, &desc) == MAL_DEFINE_OWN_REJECTED) {
         mal_error_throw_refused(vm, mal_value_from_object(object), key, MAL_REFUSED_DEFINE);
     }
 

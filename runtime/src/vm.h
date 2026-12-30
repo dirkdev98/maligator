@@ -1351,12 +1351,13 @@ typedef struct MalVm {
 
     /** Tail-only semantic versions: do not perturb established hot VM offsets. */
     MalSemanticEpochs semantic_epochs;
-    /** The last non-atom string converted to a property key and its atom. */
+    /** Recent non-atom property queries. The heap epoch guards weak string identities. */
     struct {
         const struct MalString *string;
         struct MalString *atom;
         u32 heap_epoch;
-    } key_atom_cache;
+        u32 atom_count;
+    } key_atom_cache[32];
     /**
      * Shapes reached by installing a run of private elements, keyed by the source
      * shape and first name. Shapes are immortal and their transitions immutable, so

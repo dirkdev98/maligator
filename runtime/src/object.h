@@ -217,7 +217,25 @@ static inline __attribute__((always_inline)) MalValue mal_object_field_load(
     return mal_object_field_load_shaped(object, ordinal);
 }
 
-/** The unmapped arguments poison accessor uses one field for its identical getter and setter. */
+typedef struct MalShapedAccessors {
+    MalHeapHeader header;
+    MalPropertyAccessors accessors;
+} MalShapedAccessors;
+
+MalValue mal_object_new_accessor_pair(MalHeap *heap, MalValue getter, MalValue setter);
+
+static inline MalPropertyAccessors mal_object_shaped_accessors(const MalObject *object, u32 slot) {
+    MalValue field = mal_object_field_load_shaped(object, slot);
+    if ((field & MAL_VALUE_CLASS_MASK) == MAL_VALUE_OBJECT &&
+        mal_value_heap_type(field) == MAL_HEAP_PROPERTY_ACCESSORS) {
+        return ((const MalShapedAccessors *) mal_value_to_heap(field))->accessors;
+    }
+    // EMPTY is the native constructor placeholder, whose descriptor tells
+    // function reflection to materialize it.
+    return (MalPropertyAccessors) {
+        .getter = field, .setter = mal_value_is_empty(field) ? field : MAL_VALUE_UNDEFINED,
+    };
+}
 static inline MalPropertyDesc mal_object_shaped_descriptor(const MalObject *object, const MalShapeProp *prop) {
     u8 attrs = prop->attrs;
     if (__builtin_expect((attrs & MAL_PROPERTY_ACCESSOR) == 0, 1)) {
@@ -233,9 +251,10 @@ static inline MalPropertyDesc mal_object_shaped_descriptor(const MalObject *obje
             .getter = MAL_VALUE_UNDEFINED, .setter = MAL_VALUE_UNDEFINED,
         };
     }
-    MalValue field = mal_object_field_load_shaped(object, prop->slot);
+    MalPropertyAccessors accessors = mal_object_shaped_accessors(object, prop->slot);
     return (MalPropertyDesc) {
-        .flags = attrs, .value = MAL_VALUE_UNDEFINED, .getter = field, .setter = field,
+        .flags = attrs, .value = MAL_VALUE_UNDEFINED,
+        .getter = accessors.getter, .setter = accessors.setter,
     };
 }
 
@@ -466,7 +485,8 @@ bool mal_object_register_prototype_cache(
 
 /** Add a further receiver's chain through `holder` to a registered row's dependencies.
  * On failure every dependency of the row is gone, so the caller must clear it. */
-bool mal_object_extend_prototype_cache(MalObject *receiver, MalObject *holder, void *cache);
+bool mal_object_extend_prototype_cache(
+    MalObject *receiver, MalObject *holder, void *cache, bool include_receiver);
 
 void mal_object_unregister_prototype_cache(void *cache);
 void mal_object_invalidate_prototype_dependents(MalObject *object);

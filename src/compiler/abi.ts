@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 162;
+export const PACK_ABI_VERSION = 163;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
 export const DelegateResult = {
@@ -686,6 +686,7 @@ export const CACHE_MODE_INHERITED_VALUE = 1;
 export const CACHE_MODE_TYPED_ARRAY_LENGTH = 10;
 export const CACHE_MODE_WATCHED_VALUE = 15;
 export const CACHE_MODE_OWN_TABLE = 9;
+export const CACHE_MODE_OWN_ACCESSOR_SLOT = 27;
 /**
  * A name that isn't there. With `CACHE_MISSING_EXACT` as its receiver type and a count, the row
  * goes for the prototype at `CACHE_PROTO_OFFSET` and for the shape of any row, for the one at

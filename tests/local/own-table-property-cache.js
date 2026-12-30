@@ -11,16 +11,20 @@ function dictionary(object) {
 		value: 0,
 		configurable: true,
 	});
-	// A change of attributes moves the shaped fields into the table, and an object that lost
-	// a name from its table keeps the others there.
-	Object.defineProperty(object, "gone", { value: 0, configurable: true });
-	Object.defineProperty(object, "gone", { enumerable: true });
-	delete object.gone;
+	// Cross the shaped-object capacity and keep the compact cases narrow enough
+	// to exercise table handle validation against a different allocation.
+	for (let index = 0; index < 72; index++) object["temporary" + index] = index;
+	for (let index = 0; index < 72; index++) delete object["temporary" + index];
+	Object.defineProperty(object, "reserved", { get: () => undefined });
 	return object;
 }
 
 function read(object) {
 	return object.target;
+}
+
+function readMissing(object) {
+	return object.dictionaryFixtureMissing;
 }
 
 function indexed(object, key) {
@@ -125,6 +129,18 @@ write(dictionaryPrototype, 709);
 check(
 	"cached prototype writes invalidate inherited reads",
 	read(dictionaryChild) === 709,
+);
+
+const missingLeft = dictionary({ target: 0 });
+const missingRight = dictionary({ other: 0 });
+for (let index = 0; index < 32; index++) {
+	readMissing(missingLeft);
+	readMissing(missingRight);
+}
+missingRight.dictionaryFixtureMissing = 43;
+check(
+	"a dictionary addition invalidates polymorphic missing rows",
+	readMissing(missingLeft) === undefined && readMissing(missingRight) === 43,
 );
 
 const reordered = dictionary({ first: -1, target: 17 });

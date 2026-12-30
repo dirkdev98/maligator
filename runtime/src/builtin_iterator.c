@@ -1447,7 +1447,8 @@ __attribute__((noinline)) bool mal_vm_iterator_read_result_general(
     if (object->header.type == MAL_HEAP_OBJECT && object->storage_kind == MAL_OBJECT_COMPACT) {
         // Creating the shared shape lets later `{ value, done }` literals take the inline read.
         mal_vm_iterator_result_shape(vm);
-        // The shape's immutable keys prove each property is an own data slot.
+        // The key and attributes must agree before reading the slots together:
+        // a getter on done may change what a subsequent read of value returns.
         const MalShape *shape = object->shape;
         const MalShapeProp *props = shape->props;
         MalValue done_key = mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_DONE]);
@@ -1455,7 +1456,8 @@ __attribute__((noinline)) bool mal_vm_iterator_read_result_general(
             MalValue value_key = mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_VALUE]);
             u32 done = props[0].key == done_key ? 0 : 1;
             u32 value = done ^ 1;
-            if (props[done].key == done_key && props[value].key == value_key) {
+            if (props[done].key == done_key && props[value].key == value_key &&
+                ((props[done].attrs | props[value].attrs) & MAL_PROPERTY_ACCESSOR) == 0) {
                 const MalValue *fields = mal_object_fields_nonempty(object);
                 if (mal_value_is_truthy(fields[props[done].slot])) {
                     *done_out = true;
@@ -1464,7 +1466,8 @@ __attribute__((noinline)) bool mal_vm_iterator_read_result_general(
                 }
                 return true;
             }
-        } else if (shape->inline_count == 1 && props[0].key == done_key) {
+        } else if (shape->inline_count == 1 && props[0].key == done_key &&
+                   !(props[0].attrs & MAL_PROPERTY_ACCESSOR)) {
             // A finished `{ done: true }` is never asked for its value. An unfinished
             // one inherits `value`, which the prototype walk below reads.
             const MalValue *fields = mal_object_fields_nonempty(object);

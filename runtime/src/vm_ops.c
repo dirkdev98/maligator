@@ -79,7 +79,11 @@ static bool mal_module_namespace_ensure_for_key(
         mal_module_namespace_ensure_evaluated(vm, ns);
 }
 static bool mal_vm_key_is_prototype(MalKey key);
+static bool mal_ic_chain_object_admits(const MalObject *object, MalKey key);
 static bool mal_vm_key_is_legacy_function_property(MalKey key);
+static void mal_ic_detach_prototype_cache(MalInlineCache *ic);
+static MalStubAnswer mal_vm_plain_chain_answer(
+    const MalObject *object, MalKey key, bool allow_functions);
 
 // Diagnostic counter for the isolate on the current mutator thread.
 MalValue mal_vm_add(MalVm *vm, MalValue left, MalValue right) {
@@ -310,6 +314,18 @@ bool mal_vm_string_is_canonical_numeric_index(MalVm *vm, MalString *string) {
     return mal_string_equals(string, round_trip);
 }
 
+static inline usize mal_vm_atom_memo_slot(const MalVm *vm, const MalString *string) {
+    uptr address = (uptr) string >> 5;
+    return (address ^ (address >> 5)) % countof(vm->key_atom_cache);
+}
+
+static inline MalString *mal_vm_memoized_atom(const MalVm *vm, const MalString *string) {
+    const usize slot = mal_vm_atom_memo_slot(vm, string);
+    return vm->key_atom_cache[slot].string == string &&
+        vm->key_atom_cache[slot].heap_epoch == vm->heap.epoch
+        ? vm->key_atom_cache[slot].atom : nullptr;
+}
+
 static __attribute__((noinline)) bool mal_vm_string_to_property_key_slow(
     MalVm *vm, MalValue value, MalKey *key_out, bool atomize
 ) {
@@ -320,22 +336,26 @@ static __attribute__((noinline)) bool mal_vm_string_to_property_key_slow(
     }
 
     MalString *string = mal_value_to_string(value);
-    // `counts[word] = (counts[word] ?? 0) + 1` converts one fresh string twice. An
-    // address names the same immutable string until a sweep can reuse it.
-    MalString *atom;
-    if (vm->key_atom_cache.string == string && vm->key_atom_cache.heap_epoch == vm->heap.epoch) {
-        atom = vm->key_atom_cache.atom;
-    } else {
-        atom = mal_vm_string_constant_atom(vm, string, atomize);
-        if (atom == nullptr) {
-            atom = atomize
-                ? mal_property_atomize_string(vm, string)
-                : mal_property_query_string(vm, string);
-        }
-        if (atom != string && atom->property_atom) {
-            vm->key_atom_cache.string = string;
-            vm->key_atom_cache.atom = atom;
-            vm->key_atom_cache.heap_epoch = vm->heap.epoch;
+    MalString *atom = string;
+    if (!string->property_atom) {
+        const usize slot = mal_vm_atom_memo_slot(vm, string);
+        const bool same_string = vm->key_atom_cache[slot].string == string &&
+            vm->key_atom_cache[slot].heap_epoch == vm->heap.epoch;
+        if (same_string && vm->key_atom_cache[slot].atom != nullptr) {
+            atom = vm->key_atom_cache[slot].atom;
+        } else if (atomize || !same_string || vm->key_atom_cache[slot].atom_count != vm->atoms.size) {
+            atom = mal_vm_string_constant_atom(vm, string, atomize);
+            if (atom == nullptr) {
+                atom = atomize
+                    ? mal_property_atomize_string(vm, string)
+                    : mal_property_query_string(vm, string);
+            }
+            // An interned atom is retained. A query without one is reusable only
+            // until the atom store grows. Defining a new property still interns it.
+            vm->key_atom_cache[slot].string = string;
+            vm->key_atom_cache[slot].atom = atom->property_atom ? atom : nullptr;
+            vm->key_atom_cache[slot].heap_epoch = vm->heap.epoch;
+            vm->key_atom_cache[slot].atom_count = vm->atoms.size;
         }
     }
     *key_out = (MalKey) {
@@ -1414,6 +1434,10 @@ void mal_vm_builtin_chain_note_missing(MalVm *vm, MalValue receiver, MalValue ke
         // A negative integer names an ordinary array property. The indexed
         // protector cannot rule out this property on the array's prototype.
         if (!mal_vm_to_property_query(vm, key, &query)) return;
+    } else if (mal_value_is_symbol(key)) {
+        const MalSymbol *symbol = mal_value_to_symbol(key);
+        if (!symbol->well_known && !symbol->registered && !symbol->shape_resident) return;
+        query = mal_key_from_value(key);
     } else {
         if (!mal_ic_key_is_stable_string(key)) return;
         query = (MalKey) {.kind = MAL_KEY_STRING, .value = key};
@@ -1516,7 +1540,7 @@ static inline __attribute__((always_inline)) MalValue mal_vm_load_stub_hit(
     // a site cycling between keys keeps its row while a new phase still
     // moves the row. A real-slot shape row leaves `value` free to remember
     // the candidate; stable keys make the identity comparison ABA-safe.
-    if (mal_ic_key_is_stable_string(key_value) &&
+    if ((mal_ic_key_is_stable_string(key_value) || mal_value_is_symbol(key_value)) &&
         (ic->megamorphic || ic->value == key_value)) {
         return mal_vm_load_stub_adopt(ic, object, key_value, e->slot);
     }
@@ -1543,6 +1567,65 @@ static __attribute__((noinline)) MalValue mal_vm_indexed_load_keyed_full(
     return mal_vm_indexed_fast_load_full(vm, object_value, key_value, ic);
 }
 
+static MalValue mal_vm_load_unretained_symbol(
+    MalVm *vm, MalValue receiver, MalValue key, const MalSymbol *symbol, MalInlineCache *ic
+) {
+    const MalObject *object = mal_vm_as_object(receiver);
+    if (object == nullptr || object->is_arguments || mal_object_has_public_overflow(object))
+        return mal_vm_op_load_property(vm, receiver, key);
+
+    const u64 chain_epoch = vm->isolate->prototype_chain_epoch;
+    if (ic->mode == MAL_IC_MODE_WEAK_SYMBOL_MISSING && ic->key == key &&
+        ic->obj == mal_object_prototype(object) && ic->watched_epoch == vm->heap.epoch &&
+        ic->weak_symbol_chain_epoch == chain_epoch) {
+        MAL_PERF_COUNT(ic_load_missing_hits);
+        return MAL_VALUE_UNDEFINED;
+    }
+
+    MalValue result = mal_vm_op_load_property(vm, receiver, key);
+    // A symbol that has never been admitted to a shape needs only a prototype
+    // proof. The generic read can invoke a getter that admits it in the meantime.
+    if (mal_value_is_undefined(result) && vm->completion.kind != MAL_COMPLETION_THROW &&
+        !symbol->shape_resident && vm->isolate->prototype_chain_epoch != 0 &&
+        mal_vm_plain_chain_answer(object, mal_key_from_value(key), false) == MAL_STUB_ABSENT) {
+        mal_ic_detach_prototype_cache(ic);
+        *ic = (MalInlineCache) {
+            .key = key,
+            .obj = mal_object_prototype(object),
+            .watched_epoch = vm->heap.epoch,
+            .weak_symbol_chain_epoch = vm->isolate->prototype_chain_epoch,
+            .mode = MAL_IC_MODE_WEAK_SYMBOL_MISSING,
+        };
+    }
+    return result;
+}
+
+MalValue mal_vm_load_symbol_property(
+    MalVm *vm, MalValue receiver, MalValue key_value, MalInlineCache *ic
+) {
+    const MalSymbol *symbol = mal_value_to_symbol(key_value);
+    if (!symbol->shape_resident && !symbol->well_known && !symbol->registered && !symbol->is_private)
+        return mal_vm_load_unretained_symbol(vm, receiver, key_value, symbol, ic);
+    const MalObject *object = mal_vm_as_own_slot_object(receiver);
+    if (object != nullptr && vm->property_stub != nullptr) {
+        const MalPropertyStubEntry *row = &vm->property_stub[mal_stub_hash(object->shape, key_value)];
+        if (row->shape == object->shape && row->key == key_value) {
+            MAL_PERF_COUNT(ic_load_mega_hits);
+            return mal_object_field_load_shaped(object, row->slot);
+        }
+        if (mal_vm_stub_answer(vm, object, key_value, row) == MAL_STUB_ABSENT) {
+            return MAL_VALUE_UNDEFINED;
+        }
+    }
+    if (mal_vm_builtin_chain_missing(vm, receiver, key_value)) return MAL_VALUE_UNDEFINED;
+    MalValue result = mal_vm_indexed_load_keyed_full(vm, receiver, key_value, ic);
+    if (mal_value_is_undefined(result) && vm->completion.kind != MAL_COMPLETION_THROW) {
+        if (object != nullptr) mal_vm_stub_note(vm, object, key_value);
+        mal_vm_builtin_chain_note_missing(vm, receiver, key_value);
+    }
+    return result;
+}
+
 MalValue mal_vm_indexed_load_keyed(
     MalVm *vm, MalValue object_value, MalValue key_value, MalInlineCache *ic
 ) {
@@ -1559,11 +1642,19 @@ MalValue mal_vm_indexed_load_keyed(
     // Keys cycling through one record miss the site's row on most reads; answer them
     // from the shared stub, which holds only stable names, before the complete load.
     if (vm->property_stub != nullptr && mal_value_is_heap_type(object_value, MAL_HEAP_OBJECT) &&
-        mal_ic_key_is_stable_string(key_value)) {
+        mal_value_is_string(key_value)) {
+        if (!mal_ic_key_is_stable_string(key_value)) {
+            const MalString *string = mal_value_to_string(key_value);
+            MalString *atom = string->array_index_impossible ? mal_vm_memoized_atom(vm, string) : nullptr;
+            if (atom == nullptr) return mal_vm_indexed_load_keyed_full(vm, object_value, key_value, ic);
+            key_value = mal_value_from_string(atom);
+        }
         const MalObject *object = (const MalObject *) mal_value_to_heap(object_value);
         const MalPropertyStubEntry *e =
             mal_vm_load_stub_probe(vm->property_stub, object, key_value, ic);
         if (e != nullptr) return mal_vm_load_stub_hit(ic, object, key_value, e);
+    } else if (mal_value_is_symbol(key_value)) {
+        return mal_vm_load_symbol_property(vm, object_value, key_value, ic);
     }
     return mal_vm_indexed_load_keyed_full(vm, object_value, key_value, ic);
 }
@@ -1719,6 +1810,10 @@ mal_vm_property_try_load_static_missing(
     // The epoch is isolate-local, and reading it calls out. A call here would make every
     // entry save and restore the registers preserve_most keeps, so only rows that need
     // the epoch continue to a tier of their own.
+    if (object == nullptr && ic->receiver_type == MAL_IC_MISSING_TRACKED_RECEIVER &&
+        mal_value_is_object(receiver)) {
+        object = mal_value_to_object(receiver);
+    }
     if (object != nullptr && mal_vm_missing_row_matches(object, ic)) {
         if (mal_vm_missing_row_needs_epoch(ic)) {
             MAL_TAIL_RETURN mal_vm_property_try_load_static_missing_epoch(
@@ -4185,13 +4280,14 @@ static bool mal_ic_key_is_stable_name(MalValue key) {
 }
 
 /**
- * A key a per-site or shared inherited row may hold: a stable name, or a
- * well-known symbol, which the VM's intrinsics root. The own-slot stub, keyed by
- * atom identity, takes stable strings only.
+ * A key a per-site or shared inherited row may hold. Shape transitions,
+ * intrinsics and the symbol registry also retain their symbols for the VM's lifetime.
  */
 static bool mal_ic_key_is_stable(MalValue key) {
-    return mal_ic_key_is_stable_name(key) ||
-        (mal_value_is_symbol(key) && mal_value_to_symbol(key)->well_known);
+    if (mal_ic_key_is_stable_name(key)) return true;
+    if (!mal_value_is_symbol(key)) return false;
+    const MalSymbol *symbol = mal_value_to_symbol(key);
+    return symbol->well_known || symbol->registered;
 }
 
 static void mal_ic_detach_prototype_cache(MalInlineCache *ic) {
@@ -4205,7 +4301,7 @@ static void mal_ic_detach_prototype_cache(MalInlineCache *ic) {
         ic->mode == MAL_IC_MODE_TYPED_ARRAY_BYTE_LENGTH ||
         ic->mode == MAL_IC_MODE_ARRAY_BUFFER_BYTE_LENGTH ||
 		(ic->mode == MAL_IC_MODE_MISSING &&
-         ic->receiver_type == MAL_IC_MISSING_EXACT_CHAIN &&
+         ic->receiver_type != MAL_IC_MISSING_SHAPE_CHAIN &&
          ic->poly_count > 0)) {
         mal_object_unregister_prototype_cache(ic);
     }
@@ -4288,15 +4384,17 @@ static void mal_ic_record_watched(
 // MAL_IC_POLY_EXTRA, after which the site is marked megamorphic and stops growing.
 // A key change (computed-key site) or a site currently holding a protector-gated
 // special entry (prim-method / watched-value) restarts monomorphic for this slot.
-void mal_vm_record_own_slot(MalInlineCache *ic, const MalShape *shape, MalValue key, u32 slot) {
+static void mal_ic_record_own_slot(
+    MalInlineCache *ic, const MalShape *shape, MalValue key, u32 slot, u8 mode
+) {
     mal_ic_detach_prototype_cache(ic);
-    if (ic->mode != MAL_IC_MODE_SHAPE || key != ic->key || ic->shape == nullptr ||
+    if (ic->mode != mode || key != ic->key || ic->shape == nullptr ||
         ic->prim_kind != 0) {
         ic->shape = shape;
         ic->key = key;
         ic->slot = slot;
         ic->prim_kind = 0;
-        ic->mode = MAL_IC_MODE_SHAPE;
+        ic->mode = mode;
 #if MAL_REALMS
         ic->realm = nullptr;
 #endif
@@ -4339,10 +4437,15 @@ void mal_vm_record_own_slot(MalInlineCache *ic, const MalShape *shape, MalValue 
     }
 }
 
+void mal_vm_record_own_slot(MalInlineCache *ic, const MalShape *shape, MalValue key, u32 slot) {
+    mal_ic_record_own_slot(ic, shape, key, slot, MAL_IC_MODE_SHAPE);
+}
+
 __attribute__((noinline)) bool mal_vm_inherited_missing_try_load(
     MalValue receiver, const MalInlineCache *ic, MalValue *out
 ) {
-    if (!mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT)) {
+    if (!mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT) &&
+        (ic->receiver_type != MAL_IC_MISSING_TRACKED_RECEIVER || !mal_value_is_object(receiver))) {
         return false;
     }
     const MalObject *object = mal_value_to_object(receiver);
@@ -4514,7 +4617,7 @@ static bool mal_ic_extend_transition(MalObject *object, MalInlineCache *ic) {
     if (ic->poly_count == MAL_IC_POLY_EXTRA - 1)
         return ic->poly_data[0]++ < MAL_IC_TRANSITION_PATIENCE;
     // A failure leaves the row unregistered, so it has to be filled again.
-    if (!mal_object_extend_prototype_cache(object, nullptr, ic)) return false;
+    if (!mal_object_extend_prototype_cache(object, nullptr, ic, false)) return false;
     ic->poly_count++;
     ic->proto_object[ic->poly_count] = prototype;
     return true;
@@ -4567,7 +4670,7 @@ static bool mal_prototype_chain_allows_transition_store(
     const MalObject *prototype, MalKey key
 ) {
     for (const MalObject *cursor = prototype; cursor != nullptr; cursor = mal_object_prototype(cursor)) {
-        if (cursor->header.type != MAL_HEAP_OBJECT) {
+        if (!mal_ic_chain_object_admits(cursor, key)) {
             return false;
         }
         MalPropertyLookup lookup = mal_object_get_own(cursor, key);
@@ -4592,7 +4695,7 @@ static bool mal_ic_chain_object_admits(const MalObject *object, MalKey key) {
     }
     return object->header.type == MAL_HEAP_OBJECT ||
         (mal_tag_for_heap_type(object->header.type) == MAL_VALUE_CALLABLE &&
-         !mal_vm_key_is_prototype(key));
+         !mal_vm_key_is_prototype(key) && !mal_vm_key_is_legacy_function_property(key));
 }
 
 static bool mal_ic_try_record_inherited_slot(
@@ -4753,6 +4856,7 @@ static MalMissingRowResult mal_ic_try_record_missing(
         }
     }
     if (shape_chain) {
+        mal_ic_detach_prototype_cache(ic);
         for (u32 i = 0; i < depth; i++) {
             ic->poly_shape[i] = prototype_shapes[i];
         }
@@ -4783,6 +4887,71 @@ static MalMissingRowResult mal_ic_try_record_missing(
     return MAL_MISSING_ROW_RECORDED;
 }
 
+/** Exclude virtual keys and prototype links whose own-property lookup can observe a read. */
+static bool mal_ic_can_track_named_receiver(MalVm *vm, MalObject *object, MalKey key) {
+    if (object->header.type == MAL_HEAP_PROXY_OBJECT ||
+        object->header.type == MAL_HEAP_MODULE_NAMESPACE_OBJECT) return false;
+    if (key.kind == MAL_KEY_SYMBOL) return true;
+    if (key.kind != MAL_KEY_STRING) return false;
+    if ((object->header.type == MAL_HEAP_ARRAY_OBJECT ||
+         object->header.type == MAL_HEAP_PRIMITIVE_WRAPPER_OBJECT) && mal_array_key_is_length(key)) {
+        return false;
+    }
+    if (object->header.type == MAL_HEAP_TYPED_ARRAY_OBJECT &&
+        mal_vm_string_is_canonical_numeric_index(vm, mal_value_to_string(key.value))) return false;
+    if (object->header.type == MAL_HEAP_FUNCTION_OBJECT) {
+        if (mal_vm_key_is_legacy_function_property(key)) return false;
+        if (mal_vm_key_is_prototype(key) &&
+            mal_vm_script_function_has_prototype(vm, mal_value_from_object(object))) return false;
+    }
+    return true;
+}
+
+static void mal_ic_try_record_tracked_missing(
+    MalVm *vm, MalObject *object, MalKey key, MalInlineCache *ic
+) {
+    bool exact = mal_object_overflow_may_hold(object, key.value);
+    if (exact) {
+        const MalTable *table = mal_object_overflow(object);
+        // Installing a dependency on the receiver itself also changes its store path.
+        // Leave growing dictionaries alone until lookup commits them to table storage.
+        if (!object->watched_method_proto && table->named_reads != MAL_TABLE_KEEPS_NAMES)
+            return;
+    }
+    exact = exact ||
+        (object->header.type == MAL_HEAP_FUNCTION_OBJECT && mal_vm_key_is_prototype(key));
+    for (MalObject *cursor = object; cursor != nullptr; cursor = mal_object_prototype(cursor)) {
+        if (!mal_ic_can_track_named_receiver(vm, cursor, key)) return;
+    }
+    if (exact && ic->mode == MAL_IC_MODE_MISSING &&
+        ic->receiver_type == MAL_IC_MISSING_TRACKED_RECEIVER &&
+        ic->obj != nullptr && ic->key == key.value && ic->poly_count < MAL_IC_POLY_EXTRA &&
+        object != ic->obj) {
+        for (u8 row = 1; row < ic->poly_count; row++) {
+            if (ic->proto_object[row] == object) return;
+        }
+        if (mal_object_extend_prototype_cache(object, nullptr, ic, true)) {
+            ic->proto_object[ic->poly_count++] = object;
+            return;
+        }
+    }
+    MalObject *prototype = mal_object_prototype(object);
+    mal_ic_detach_prototype_cache(ic);
+    if (!mal_object_register_prototype_cache(object, nullptr, ic, exact)) return;
+    *ic = (MalInlineCache) {
+        .shape = object->shape,
+        .key = key.value,
+        .obj = exact ? object : nullptr,
+        .proto_object = {prototype},
+        .slot = MAL_IC_VALUE_SLOT,
+        .prim_kind = object->header.type,
+        .poly_count = 1,
+        .mode = MAL_IC_MODE_MISSING,
+        .receiver_type = MAL_IC_MISSING_TRACKED_RECEIVER,
+    };
+    MAL_PERF_COUNT(ic_load_missing_fills);
+}
+
 /**
  * Admit a second receiver layout into an accessor row, with the holder and accessor its
  * own chain resolves. Its chain joins the row's dependencies, so a mutation along either
@@ -4797,7 +4966,7 @@ static bool mal_ic_try_extend_inherited_accessor(
         (object->shape == ic->shape && mal_object_prototype(object) == ic->proto_object[0])) {
         return false;
     }
-    if (!mal_object_extend_prototype_cache(object, holder, ic)) {
+    if (!mal_object_extend_prototype_cache(object, holder, ic, false)) {
         mal_vm_property_cache_invalidate(ic);
         return false;
     }
@@ -4997,9 +5166,9 @@ static MalInlineCache *mal_vm_inherited_stub_for_fill(
 }
 
 static void mal_ic_try_record_inherited(
-    MalVm *vm, MalValue receiver, MalValue key_value, MalValue result,
-    MalInlineCache *ic, bool fill_shared
+    MalVm *vm, MalValue receiver, MalKey key, MalValue result, MalInlineCache *ic, bool fill_shared
 ) {
+    MalValue key_value = key.value;
     if (!mal_value_is_object(receiver) || mal_value_is_proxy_object(receiver)) {
         return;
     }
@@ -5008,10 +5177,6 @@ static void mal_ic_try_record_inherited(
     }
 
     MalObject *object = mal_value_to_object(receiver);
-    MalKey key;
-    if (!mal_vm_value_to_property_key(vm, key_value, &key)) {
-        return;
-    }
     // A numeric name of a typed array never reaches its prototypes.
     if (object->header.type == MAL_HEAP_TYPED_ARRAY_OBJECT && key.kind == MAL_KEY_STRING &&
         mal_vm_string_is_canonical_numeric_index(vm, mal_value_to_string(key.value))) return;
@@ -5019,7 +5184,11 @@ static void mal_ic_try_record_inherited(
     if (!resolution.found) {
         if (result != MAL_VALUE_UNDEFINED) return;
         MalMissingRowResult missing = mal_ic_try_record_missing(receiver, key_value, ic, true);
-        if (!fill_shared || missing == MAL_MISSING_ROW_UNAVAILABLE) return;
+        if (missing == MAL_MISSING_ROW_UNAVAILABLE) {
+            mal_ic_try_record_tracked_missing(vm, object, key, ic);
+            return;
+        }
+        if (!fill_shared) return;
 
         // A site may keep its first exact chain while the isolate learns other chains.
         MalInlineCache *stub = mal_vm_inherited_stub_for_fill(vm, object, key_value, ic);
@@ -5106,7 +5275,8 @@ static void mal_ic_try_record_inherited(
 }
 
 static inline bool mal_ic_is_getter_row(const MalInlineCache *ic) {
-    return ic->mode == MAL_IC_MODE_INHERITED_GETTER || ic->mode == MAL_IC_MODE_OWN_GETTER;
+    return ic->mode == MAL_IC_MODE_INHERITED_GETTER || ic->mode == MAL_IC_MODE_OWN_GETTER ||
+        ic->mode == MAL_IC_MODE_OWN_ACCESSOR_SLOT;
 }
 
 /**
@@ -5118,7 +5288,18 @@ __attribute__((noinline)) bool mal_vm_getter_row_try_load(
     MalValue *out
 ) {
     MalValue getter;
-    if (ic->mode == MAL_IC_MODE_INHERITED_GETTER &&
+    if (ic->mode == MAL_IC_MODE_OWN_ACCESSOR_SLOT) {
+        const MalObject *object = mal_vm_as_own_slot_object(object_value);
+        u32 slot;
+        if (object == nullptr || !mal_ic_own_accessor_slot(object, ic, key_value, &slot)) return false;
+        getter = mal_object_shaped_accessors(object, slot).getter;
+        if (mal_value_is_empty(getter)) return false;
+        MAL_PERF_COUNT(ic_load_own_getter_hits);
+        if (!mal_value_is_callable(getter)) {
+            *out = MAL_VALUE_UNDEFINED;
+            return true;
+        }
+    } else if (ic->mode == MAL_IC_MODE_INHERITED_GETTER &&
         mal_vm_inherited_accessor_row_holds(object_value, key_value, ic, &getter)) {
     } else {
         // Own table keys never repeat a shaped key only while the shape is empty.
@@ -5161,7 +5342,7 @@ static MalValue mal_vm_op_load_property_ic_keyed(
         // As for a shared value row below. The getter runs code, so its row is kept first.
         if (ic->mode == MAL_IC_MODE_SHAPE && ic->shape == nullptr) {
             mal_ic_try_record_inherited(
-                vm, object_value, key_value, MAL_VALUE_UNDEFINED, ic, false);
+                vm, object_value, key, MAL_VALUE_UNDEFINED, ic, false);
         }
         if (mal_vm_getter_row_try_load(vm, object_value, key_value, getter_stub, &getter_value)) {
             return getter_value;
@@ -5197,7 +5378,7 @@ static MalValue mal_vm_op_load_property_ic_keyed(
             // An empty site would otherwise reach this shared row through the slow path forever.
             if (ic->mode == MAL_IC_MODE_SHAPE && ic->shape == nullptr) {
                 // The shared hit already occupies a way; copying it again could evict its peer.
-                mal_ic_try_record_inherited(vm, object_value, key_value, inherited_value, ic, false);
+                mal_ic_try_record_inherited(vm, object_value, key, inherited_value, ic, false);
             }
             return inherited_value;
         }
@@ -5318,8 +5499,19 @@ static MalValue mal_vm_op_load_property_ic_keyed(
             i32 idx = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_LOAD_IC);
             if (idx >= 0) {
                 const MalShapeProp *prop = &object->shape->props[idx];
-                if (prop->attrs & MAL_PROPERTY_ACCESSOR)
-                    return mal_vm_op_load_property_keyed(vm, object_value, key);
+                if (prop->attrs & MAL_PROPERTY_ACCESSOR) {
+                    if ((prop->attrs & MAL_SHAPE_DEFERRED_DATA) ||
+                        mal_value_is_empty(mal_object_field_load_shaped(object, prop->slot))) {
+                        return mal_vm_op_load_property_keyed(vm, object_value, key);
+                    }
+                    if (mal_ic_key_is_stable_name(key_value)) {
+                        mal_ic_record_own_slot(ic, object->shape, key_value, prop->slot,
+                            MAL_IC_MODE_OWN_ACCESSOR_SLOT);
+                    }
+                    MalValue value = MAL_VALUE_UNDEFINED;
+                    mal_vm_desc_read(vm, mal_object_shaped_descriptor(object, prop), object_value, &value);
+                    return value;
+                }
                 // Canonical string atoms are rooted by the VM, and shape symbols by
                 // the transition tree, for the lifetime of this VM-owned cache row,
                 // so pointer identity is ABA-safe even when the source expression
@@ -5372,7 +5564,7 @@ static MalValue mal_vm_op_load_property_ic_keyed(
             }
             if (!own.present && vm->completion.kind != MAL_COMPLETION_THROW) {
                 mal_ic_try_record_inherited(
-                    vm, object_value, key_value, result, ic, true);
+                    vm, object_value, key, result, ic, true);
             }
             return result;
         }
@@ -5395,7 +5587,7 @@ static MalValue mal_vm_op_load_property_ic_keyed(
         MAL_PERF_COUNT(ic_load_plain_generic);
         MalValue result = mal_vm_op_load_property_keyed(vm, object_value, key);
         if (vm->completion.kind != MAL_COMPLETION_THROW) {
-            mal_ic_try_record_inherited(vm, object_value, key_value, result, ic, true);
+            mal_ic_try_record_inherited(vm, object_value, key, result, ic, true);
         }
         return result;
     }
@@ -5422,9 +5614,9 @@ static MalValue mal_vm_op_load_property_ic_keyed(
         // accessor (whose getter must run each time).
         if (mal_vm_watched_rows_fillable(vm)
             && vm->completion.kind != MAL_COMPLETION_THROW
-            && mal_ic_key_is_stable_string(key_value)) {
-            MalKey key = {.kind = MAL_KEY_STRING, .value = key_value};
-            bool string_exotic = prim_kind == MAL_PRIM_KIND_STRING &&
+            && mal_ic_key_is_stable(key_value)) {
+            MalKey key = mal_key_from_value(key_value);
+            bool string_exotic = prim_kind == MAL_PRIM_KIND_STRING && key.kind == MAL_KEY_STRING &&
                 (mal_array_key_is_length(key) ||
                     mal_vm_string_is_canonical_numeric_index(vm, mal_value_to_string(key_value)));
             if (!string_exotic) {
@@ -5484,7 +5676,7 @@ static MalValue mal_vm_op_load_property_ic_keyed(
     }
     MalValue result = mal_vm_op_load_property_keyed(vm, object_value, key);
     if (vm->completion.kind != MAL_COMPLETION_THROW) {
-        mal_ic_try_record_inherited(vm, object_value, key_value, result, ic, true);
+        mal_ic_try_record_inherited(vm, object_value, key, result, ic, true);
     }
     return result;
 }
@@ -5813,11 +6005,31 @@ static MalShape *mal_vm_try_add_shaped(MalObject *object, MalKey key, MalValue v
     return child;
 }
 
+static bool mal_vm_store_accessor_slot(
+    MalVm *vm, MalValue receiver, MalValue key, MalValue value, bool strict,
+    const MalInlineCache *ic
+) {
+    const MalObject *object = mal_vm_as_own_slot_object(receiver);
+    u32 slot;
+    if (object == nullptr || !mal_ic_own_accessor_slot(object, ic, key, &slot)) return false;
+    MalValue setter = mal_object_shaped_accessors(object, slot).setter;
+    if (object->primordial_locked || mal_value_is_empty(setter)) return false;
+    if (mal_value_is_callable(setter)) {
+        MalCompletion completion = mal_vm_call_value(vm, setter, receiver, &value, 1);
+        if (completion.kind != MAL_COMPLETION_NORMAL) vm->completion = completion;
+    } else if (strict) {
+        mal_error_throw_refused(vm, receiver, mal_key_from_value(key), MAL_REFUSED_SET);
+    }
+    return true;
+}
+
 static void mal_vm_op_store_object_property_ic(
     MalVm *vm, MalValue object_value, MalValue key_value, const MalKey *converted_key,
     MalValue value, bool strict, MalInlineCache *ic
 ) {
     MalObject *object = (MalObject *) mal_value_to_heap(object_value);
+    if (ic->mode == MAL_IC_MODE_OWN_ACCESSOR_SLOT &&
+        mal_vm_store_accessor_slot(vm, object_value, key_value, value, strict, ic)) return;
     MalValue setter;
     if (ic->mode == MAL_IC_MODE_INHERITED_SETTER &&
         mal_vm_inherited_accessor_row_holds(object_value, key_value, ic, &setter)) {
@@ -5896,6 +6108,12 @@ static void mal_vm_op_store_object_property_ic(
             mal_object_field_store(object, prop->slot, value);
             return;
         }
+        if (idx >= 0 && mal_ic_key_is_stable_name(key_value) &&
+            (object->shape->props[idx].attrs & (MAL_PROPERTY_ACCESSOR | MAL_SHAPE_DEFERRED_DATA)) ==
+                MAL_PROPERTY_ACCESSOR) {
+            mal_ic_record_own_slot(ic, object->shape, key_value, object->shape->props[idx].slot,
+                MAL_IC_MODE_OWN_ACCESSOR_SLOT);
+        }
         MalShape *source = object->shape;
         MalShape *child = idx < 0 && mal_ic_key_is_stable_name(key_value)
             ? mal_vm_try_add_shaped(object, key, value) : nullptr;
@@ -5960,7 +6178,7 @@ static void mal_vm_callable_store_slot(MalObject *object, u32 slot, MalValue val
  * installed lazily, such as an ordinary function's `prototype`.
  */
 static bool mal_vm_callable_try_store_own_slot(
-    MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, MalInlineCache *ic
+    MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict, MalInlineCache *ic
 ) {
     if ((object_value & MAL_VALUE_CLASS_MASK) != MAL_VALUE_CALLABLE ||
         !mal_ic_key_is_stable_string(key_value)) {
@@ -5982,8 +6200,15 @@ static bool mal_vm_callable_try_store_own_slot(
         return false;
     }
     i32 idx = mal_shape_find(object->shape, key, MAL_SHAPE_FIND_STORE_IC);
-    if (idx < 0 || !mal_vm_can_overwrite_data(object->shape->props[idx].attrs)) return false;
-    slot = object->shape->props[idx].slot;
+    if (idx < 0) return false;
+    const MalShapeProp *prop = &object->shape->props[idx];
+    if ((prop->attrs & (MAL_PROPERTY_ACCESSOR | MAL_SHAPE_DEFERRED_DATA)) == MAL_PROPERTY_ACCESSOR &&
+        !mal_value_is_empty(mal_object_field_load_shaped(object, prop->slot))) {
+        mal_ic_record_own_slot(ic, object->shape, key_value, prop->slot, MAL_IC_MODE_OWN_ACCESSOR_SLOT);
+        return mal_vm_store_accessor_slot(vm, object_value, key_value, value, strict, ic);
+    }
+    if (!mal_vm_can_overwrite_data(prop->attrs)) return false;
+    slot = prop->slot;
     mal_vm_record_own_slot(ic, object->shape, key_value, slot);
     mal_vm_callable_store_slot(object, slot, value);
     return true;
@@ -5993,6 +6218,8 @@ static __attribute__((noinline)) void mal_vm_op_store_property_ic_slow(
     MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict, MalInlineCache *ic
 ) {
     // Setter rows hit before key conversion; the caller has rooted its operands.
+    if (ic->mode == MAL_IC_MODE_OWN_ACCESSOR_SLOT &&
+        mal_vm_store_accessor_slot(vm, object_value, key_value, value, strict, ic)) return;
     MalValue setter;
     if (ic->mode == MAL_IC_MODE_INHERITED_SETTER &&
         mal_vm_inherited_accessor_row_holds(object_value, key_value, ic, &setter)) {
@@ -6015,7 +6242,24 @@ static __attribute__((noinline)) void mal_vm_op_store_property_ic_slow(
     if (mal_vm_dictionary_try_overwrite(vm, object_value, key_value, value, ic)) return;
     MAL_PERF_COUNT(ic_store_fallbacks);
     if (!mal_vm_store_ic_receiver(object_value)) {
-        if (mal_vm_callable_try_store_own_slot(vm, object_value, key_value, value, ic)) return;
+        if (mal_vm_callable_try_store_own_slot(vm, object_value, key_value, value, strict, ic)) return;
+        if (mal_ic_key_is_stable_string(key_value) &&
+            (mal_value_is_array_object(object_value) ||
+             (object_value & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE)) {
+            MalObject *object = mal_value_to_object(object_value);
+            MalKey key;
+            if (!object->primordial_locked && !object->watched_method_proto &&
+                mal_vm_string_to_property_key(vm, key_value, &key) &&
+                key.kind == MAL_KEY_STRING && mal_ic_chain_object_admits(object, key)) {
+                if (mal_object_storage_is_borrowed(object)) {
+                    mal_object_materialize_borrowed_storage(object);
+                }
+                if (mal_vm_object_try_store(object, key.value, value, ic)) return;
+                mal_vm_op_store_object_property_ic(
+                    vm, object_value, key.value, &key, value, strict, ic);
+                return;
+            }
+        }
         MAL_PERF_COUNT(ic_store_other_generic);
         mal_vm_op_store_property(vm, object_value, key_value, value, strict);
         return;
@@ -6095,14 +6339,19 @@ static __attribute__((noinline)) void mal_vm_op_store_property_named_slow(
     MalObject *object = mal_value_to_object(object_value);
     if (mal_vm_dictionary_try_overwrite(vm, object_value, key_value, value, nullptr)) return;
     MalKey key;
-    if (!mal_vm_string_to_property_key(vm, key_value, &key)) return;
-    if (key.kind == MAL_KEY_STRING && !object->is_arguments && !object->primordial_locked &&
+    if (mal_value_is_symbol(key_value)) {
+        key = mal_key_from_value(key_value);
+    } else if (!mal_vm_string_to_property_key(vm, key_value, &key)) {
+        return;
+    }
+    if ((key.kind == MAL_KEY_STRING || mal_ic_key_is_shape_symbol(key_value)) &&
+        !object->is_arguments && !object->primordial_locked &&
         object_value != vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]) {
         MalShape *shape = object->shape;
         i32 index = mal_shape_find(shape, key, MAL_SHAPE_FIND_STORE_IC);
         if (index >= 0 && mal_vm_can_overwrite_data(shape->props[index].attrs)) {
             const MalShapeProp *prop = &shape->props[index];
-            if (mal_ic_key_is_stable_string(key.value)) mal_vm_stub_note_own(vm, shape, key.value, prop);
+            if (mal_ic_key_is_stable_name(key.value)) mal_vm_stub_note_own(vm, shape, key.value, prop);
             mal_object_note_prototype_mutation(object);
             mal_object_field_store(object, prop->slot, value);
             return;
@@ -6132,10 +6381,27 @@ void mal_vm_op_store_property_named(
             mal_object_field_store_shaped(object, own->slot, value);
             return;
         }
-        MalShape *child = mal_object_cached_string_add_shape(vm->isolate, object, key_value);
-        if (child != nullptr) {
-            mal_object_append_shaped_field(object, child, value);
-            return;
+        if (mal_value_is_string(key_value) && !mal_ic_key_is_stable_string(key_value)) {
+            const MalString *string = mal_value_to_string(key_value);
+            MalString *atom = string->array_index_impossible ? mal_vm_memoized_atom(vm, string) : nullptr;
+            if (atom != nullptr) {
+                key_value = mal_value_from_string(atom);
+                own = &vm->property_stub[mal_stub_hash(object->shape, key_value)];
+                if (own->shape == object->shape && own->key == key_value &&
+                    mal_vm_can_overwrite_data(own->attrs)) {
+                    mal_object_field_store_shaped(object, own->slot, value);
+                    return;
+                }
+            }
+        }
+        if (mal_value_is_symbol(key_value)) {
+            if (mal_object_add_cached(object, mal_key_from_value(key_value), value)) return;
+        } else {
+            MalShape *child = mal_object_cached_string_add_shape(vm->isolate, object, key_value);
+            if (child != nullptr) {
+                mal_object_append_shaped_field(object, child, value);
+                return;
+            }
         }
     }
     mal_vm_op_store_property_named_slow(vm, object_value, key_value, value, strict);
@@ -7017,8 +7283,8 @@ static bool mal_vm_copy_own_properties(
     return ok;
 }
 
-// A hidden accessor lives in the overflow table but CopyDataProperties never reads it.
-// Check the current table even on a shape-cache hit: its descriptors can change in place.
+// An overflow descriptor can become enumerable without changing the shape.
+// Recheck the table before copying from a cached shaped key list.
 static bool mal_vm_copy_keys_are_shaped(const MalObject *source) {
     if (source->is_arguments || source->shape == nullptr) return false;
     if (!mal_object_has_public_overflow(source)) return true;
@@ -7348,7 +7614,7 @@ void mal_vm_op_define_accessor(
     // 'prototype', which is non-configurable on the constructor) throws. The
     // object-literal and fresh-prototype callers only define configurable own
     // properties, which never reject.
-    if (mal_object_define_own(object, key, &desc) != MAL_DEFINE_OWN_APPLIED) {
+    if (mal_object_define_own_script(object, key, &desc) != MAL_DEFINE_OWN_APPLIED) {
         mal_error_throw_refused(vm, mal_value_from_object(object), key, MAL_REFUSED_DEFINE);
     }
 }

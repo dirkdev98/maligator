@@ -667,6 +667,7 @@ static MalJsonResult mal_json_serialize_object(MalJsonState *state, MalJsonBuild
             }
             bool direct = shape_snapshot != nullptr &&
                 object->shape == shape_snapshot &&
+                !(shape_snapshot->props[i].attrs & MAL_PROPERTY_ACCESSOR) &&
                 !mal_object_has_public_overflow(object);
             MalJsonResult result = mal_json_serialize_member(
                 state, builder, key, key_string, value, direct,

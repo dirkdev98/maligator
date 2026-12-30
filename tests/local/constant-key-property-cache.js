@@ -113,6 +113,66 @@ results.push([
 	longChecksum === longSuffixes.length * 12,
 ]);
 
+function readExtra(value) {
+	return value.cacheFixtureName;
+}
+function writeExtra(value, next) {
+	value.cacheFixtureName = next;
+}
+const arrayReceiver = [];
+const callableReceiver = () => {};
+for (let i = 0; i < 32; i++) {
+	readExtra(arrayReceiver);
+	readExtra(callableReceiver);
+}
+writeExtra(arrayReceiver, 11);
+writeExtra(callableReceiver, 13);
+results.push([
+	"named stores invalidate array and callable misses",
+	readExtra(arrayReceiver) === 11 &&
+		readExtra(callableReceiver) === 13 &&
+		arrayReceiver.length === 0,
+]);
+delete arrayReceiver.cacheFixtureName;
+const prototype = {
+	get cacheFixtureName() {
+		return this === arrayReceiver ? 17 : 19;
+	},
+};
+Object.setPrototypeOf(arrayReceiver, prototype);
+results.push([
+	"an array observes its replacement prototype",
+	readExtra(arrayReceiver) === 17,
+]);
+
+function readPrototype(value) {
+	return value.prototype;
+}
+const arrow = () => {};
+function Constructor() {}
+for (let i = 0; i < 32; i++) readPrototype(arrow);
+results.push([
+	"a missing arrow prototype does not hide a constructor's prototype",
+	readPrototype(arrow) === undefined &&
+		readPrototype(Constructor).constructor === Constructor,
+]);
+
+const later = {};
+const pendingName = JSON.parse('"lateFixtureName"');
+let before = true;
+for (let i = 0; i < 32; i++) before &&= later[pendingName] === undefined;
+const equalName = ["late", "FixtureName"].join("");
+Object.defineProperty(later, equalName, {
+	configurable: true,
+	writable: true,
+	value: 7,
+});
+for (let i = 0; i < 32; i++) later[pendingName] += 1;
+results.push([
+	"a previously unknown string resolves and writes after its name is defined",
+	before && later[equalName] === 39 && Reflect.ownKeys(later)[0] === equalName,
+]);
+
 let passed = 0;
 for (const [name, ok] of results) {
 	if (ok) passed++;

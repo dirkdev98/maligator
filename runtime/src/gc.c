@@ -1305,6 +1305,7 @@ static const char *const mal_gc_census_type_names[MAL_HEAP_TYPE_COUNT] = {
     [MAL_HEAP_ASYNC_RUN_SCOPE_STATE] = "async_run_scope_state",
     [MAL_HEAP_DYNAMIC_CODE] = "dynamic_code",
     [MAL_HEAP_DYNAMIC_STACK] = "dynamic_stack",
+    [MAL_HEAP_PROPERTY_ACCESSORS] = "property_accessors",
     [MAL_HEAP_STRING_CURSOR] = "string_cursor",
     [MAL_HEAP_WEAK_MAP_OBJECT] = "weak_map",
     [MAL_HEAP_WEAK_SET_OBJECT] = "weak_set",
@@ -1932,7 +1933,13 @@ static inline __attribute__((always_inline)) void mal_gc_trace_object_common_in(
     // A cell found on the stack may have been abandoned before its constructor ran.
     u32 count = shape == nullptr ? 0 : shape->inline_count;
     if (__builtin_expect(ctx->verifying, 0)) {
-        for (u32 i = 0; i < count; ++i) mal_gc_mark_value_in(ctx, shape->props[i].key);
+        const MalValue *fields = object->slot_capacity == 0 ? nullptr : mal_object_fields(object);
+        for (u32 i = 0; i < count; ++i) {
+            mal_gc_mark_value_in(ctx, shape->props[i].key);
+            // A reader that takes the field for a value would hand the cell to the program.
+            assert(fields == nullptr || (shape->props[i].attrs & MAL_PROPERTY_ACCESSOR) ||
+                !mal_value_is_heap_type(fields[i], MAL_HEAP_PROPERTY_ACCESSORS));
+        }
     }
     if (object->storage_kind == MAL_OBJECT_COMPACT) {
         mal_gc_mark_object_in(ctx, mal_object_prototype(object));
@@ -2203,6 +2210,12 @@ static void mal_gc_trace_cell_in(MalGcThreadContext *ctx, MalHeapHeader *cell) {
         case MAL_HEAP_SYMBOL:
             mal_gc_mark_string_in(ctx, mal_gc_racy_symbol_description((const MalSymbol *) cell));
             return;
+        case MAL_HEAP_PROPERTY_ACCESSORS: {
+            const MalShapedAccessors *pair = (const MalShapedAccessors *) cell;
+            mal_gc_mark_value_in(ctx, pair->accessors.getter);
+            mal_gc_mark_value_in(ctx, pair->accessors.setter);
+            return;
+        }
         case MAL_HEAP_ENV: {
             // Binding storage traces its own slots without consulting the function table.
             MalEnv *env = (MalEnv *) cell;
@@ -2960,6 +2973,7 @@ static __attribute__((noinline)) void mal_gc_finalize_cell_owned(MalHeapHeader *
             return;
         }
         case MAL_HEAP_SYMBOL:
+        case MAL_HEAP_PROPERTY_ACCESSORS:
         case MAL_HEAP_BIGINT:
         case MAL_HEAP_ENV:
         case MAL_HEAP_ASYNC_CONTEXT:
@@ -3178,6 +3192,7 @@ static inline bool mal_gc_object_owns_nothing(const MalObject *object) {
 static void mal_gc_finalize_cell(MalHeapHeader *cell) {
     switch (cell->type) {
         case MAL_HEAP_SYMBOL:
+        case MAL_HEAP_PROPERTY_ACCESSORS:
         case MAL_HEAP_BIGINT:
         case MAL_HEAP_ENV:
         case MAL_HEAP_PROMISE_COMBINATOR_STATE:

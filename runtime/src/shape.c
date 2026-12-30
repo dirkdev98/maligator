@@ -482,6 +482,35 @@ MalShape *mal_shape_remove_property(MalHeap *heap, MalShape *shape, u32 index) {
     return next;
 }
 
+MalShape *mal_shape_redefine_property(MalHeap *heap, MalShape *shape, u32 index, u8 attrs) {
+    if (shape->tree_root == nullptr || shape->inline_count > MAL_SHAPE_ORDINARY_SLOTS) return nullptr;
+
+    typedef struct {
+        const MalShape *source;
+        MalShape *result;
+        u64 heap_identity;
+        u32 index;
+        u8 attrs;
+    } MalShapeRedefinition;
+    static MAL_ISOLATE_LOCAL MalShapeRedefinition rows[16];
+    const usize hash = ((uptr) shape >> 4) ^ index ^ attrs;
+    MalShapeRedefinition *row = &rows[hash % countof(rows)];
+    if (row->heap_identity == heap->identity && row->source == shape &&
+        row->index == index && row->attrs == attrs) return row->result;
+
+    MalShape *next = shape->tree_root;
+    for (u32 i = 0; i < shape->inline_count; i++) {
+        const MalShapeProp *prop = &shape->props[i];
+        next = mal_shape_replay_property(heap, next, mal_key_from_value(prop->key),
+            i == index ? attrs : prop->attrs);
+        if (next == nullptr) return nullptr;
+    }
+    *row = (MalShapeRedefinition) {
+        .source = shape, .result = next, .heap_identity = heap->identity, .index = index, .attrs = attrs,
+    };
+    return next;
+}
+
 MalShape *mal_shape_add_property(MalShape *shape, MalKey key, u8 attrs) {
     if (shape->inline_count >= MAL_SHAPE_MAX_INLINE_SLOTS) abort();
     u64 comparisons = 0;

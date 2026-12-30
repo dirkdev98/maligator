@@ -88,6 +88,10 @@ MalPropertyResolution mal_object_resolve_property_with_entry(
  */
 MalDefineOwnStatus mal_object_define_own(MalObject *object, MalKey key, const MalPropertyDesc *desc);
 
+/** Define a descriptor from JavaScript without changing host table layout contracts. */
+MalDefineOwnStatus mal_object_define_own_script(
+    MalObject *object, MalKey key, const MalPropertyDesc *desc);
+
 /** Insert a fresh private data element without replacing an existing brand entry. */
 bool mal_object_add_private(MalObject *object, MalKey key, MalValue value);
 

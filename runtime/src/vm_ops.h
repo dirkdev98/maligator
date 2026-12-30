@@ -592,7 +592,8 @@ typedef struct MalInlineCache {
         const MalTable *global_table;
     };
     // Computed sites can change keys. Only stable names, such as a program literal,
-    // a property atom or a retained symbol, can serve as untraced identities.
+    // a property atom or a retained symbol, can serve as untraced identities
+    // across a collection.
     // MAL_IC_MODE_GLOBAL_DATA uses this word for the receiver identity. Its
     // fixed property name is owned by the access site.
     MalValue key;
@@ -616,6 +617,7 @@ typedef struct MalInlineCache {
         u64 table_handle_epoch;
         // A super data row validates the identity stored in the holder's table.
         u64 table_key_identity;
+        u64 weak_symbol_chain_epoch;
     };
     // For a watched-value entry, the exact watched
     // object the value belongs to. Shape is NOT a unique discriminator — the
@@ -788,9 +790,13 @@ static inline void mal_ic_set_recorded_prototype_epoch(MalInlineCache *ic, u64 e
 #define MAL_IC_MODE_SUPER_SLOT 24u
 #define MAL_IC_MODE_SUPER_TABLE 25u
 #define MAL_IC_MODE_GLOBAL_DATA 26u
+#define MAL_IC_MODE_OWN_ACCESSOR_SLOT 27u
+// An unretained symbol is an identity only until this heap collects.
+#define MAL_IC_MODE_WEAK_SYMBOL_MISSING 28u
 
 #define MAL_IC_MISSING_SHAPE_CHAIN 0u
 #define MAL_IC_MISSING_EXACT_CHAIN 1u
+#define MAL_IC_MISSING_TRACKED_RECEIVER 2u
 #define MAL_IC_RECEIVER_DICTIONARY UINT8_MAX
 
 // Primitive kinds for MAL_IC_MODE_PRIMITIVE_VALUE (0 = not cacheable).
@@ -958,6 +964,8 @@ static inline __attribute__((always_inline)) i32 mal_vm_builtin_chain_slot(
     if (mal_value_is_string(receiver)) return MAL_INTRINSIC_STRING_PROTOTYPE;
     if (mal_ops_is_number(receiver)) return MAL_INTRINSIC_NUMBER_PROTOTYPE;
     if (mal_value_is_boolean(receiver)) return MAL_INTRINSIC_BOOLEAN_PROTOTYPE;
+    if (mal_value_is_symbol(receiver)) return MAL_INTRINSIC_SYMBOL_PROTOTYPE;
+    if (mal_value_is_bigint(receiver)) return MAL_INTRINSIC_BIGINT_PROTOTYPE;
     MalIntrinsic slot;
     bool typed_array = false;
     if (mal_value_is_heap_type(receiver, MAL_HEAP_ARRAY_OBJECT)) {
@@ -1039,6 +1047,25 @@ static inline MalObject *mal_vm_as_own_slot_object(MalValue v) {
 }
 
 void mal_vm_record_own_slot(MalInlineCache *ic, const MalShape *shape, MalValue key, u32 slot);
+
+/** Own accessor rows remember a layout and slot, never a receiver's closure. */
+static inline bool mal_ic_own_accessor_slot(
+    const MalObject *object, const MalInlineCache *ic, MalValue key, u32 *slot
+) {
+    if (ic->mode != MAL_IC_MODE_OWN_ACCESSOR_SLOT || ic->key != key) return false;
+    const MalShape *shape = object->shape;
+    if (shape == ic->shape) {
+        *slot = ic->slot;
+        return true;
+    }
+    for (u8 row = 0; row < ic->poly_count; row++) {
+        if (shape == ic->poly_shape[row]) {
+            *slot = mal_ic_poly_slot(ic, row);
+            return true;
+        }
+    }
+    return false;
+}
 
 /** `static_name` sites only name strings, so their rows skip the key-kind dispatch. */
 static inline bool mal_vm_own_table_row_try_load(
@@ -1224,6 +1251,19 @@ static inline bool mal_vm_missing_row_needs_epoch(const MalInlineCache *ic) {
 static inline __attribute__((always_inline)) bool mal_vm_missing_row_matches(
     const MalObject *object, const MalInlineCache *ic
 ) {
+    if (ic->receiver_type == MAL_IC_MISSING_TRACKED_RECEIVER) {
+        if (ic->obj != nullptr && object != ic->obj) {
+            // The alternate dictionaries register both the receiver and its chain,
+            // so changing any name or prototype invalidates their identity proof.
+            for (u8 row = 1; row < ic->poly_count; row++) {
+                if (object == ic->proto_object[row]) return true;
+            }
+            return false;
+        }
+        return object->header.type == ic->prim_kind && object->shape == ic->shape &&
+            mal_object_prototype(object) == ic->proto_object[0] &&
+            (ic->obj != nullptr ? object == ic->obj : !mal_object_overflow_may_hold(object, ic->key));
+    }
     const MalShape *shape = object->shape;
     if (shape != ic->shape && shape != ic->alternate_missing_shape &&
         (ic->receiver_type != MAL_IC_MISSING_EXACT_CHAIN ||
@@ -1892,6 +1932,10 @@ static inline bool mal_vm_typed_array_try_get_element(
 static inline bool mal_vm_typed_array_try_get_index(MalValue receiver, f64 index, MalValue *out) {
     return mal_vm_typed_array_try_get_element(receiver, mal_vm_typed_array_numeric_index(index), out);
 }
+
+/** Keyed symbol access shares the site's rows and the isolate's retained-key caches. */
+MalValue mal_vm_load_symbol_property(
+    MalVm *vm, MalValue receiver, MalValue key_value, MalInlineCache *ic);
 
 /* The same registration traces the string key and owns this private cache site. */
 MalValue mal_vm_load_registered_string_property(

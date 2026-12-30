@@ -91,6 +91,47 @@ results.push([
 	"unique symbol keys",
 	read({ [unique]: 7 }, unique) === 7 && read({ [unique]: 7 }, lookalike) === undefined,
 ]);
+const dictionary = Object.create(null);
+for (let i = 0; i < 80; i++) dictionary[`field${i}`] = i;
+const absent = Symbol("absent");
+const inheritor = Object.create(dictionary);
+for (let i = 0; i < 32; i++) read(inheritor, absent);
+dictionary[absent] = 9;
+results.push([
+	"a cached symbol miss sees a prototype dictionary write",
+	read(inheritor, absent) === 9,
+]);
+
+const named = Symbol.for("fixture-accessor");
+function makeAttributed(initial) {
+	return Object.defineProperty({ name: "test" }, named, {
+		configurable: true,
+		get() {
+			return initial;
+		},
+		set(value) {
+			initial = value;
+		},
+	});
+}
+const left = makeAttributed(11);
+const right = makeAttributed(13);
+function write(value, key, next) {
+	value[key] = next;
+}
+for (let i = 0; i < 32; i++) {
+	read(left, named);
+	write(right, named, i);
+}
+results.push([
+	"same-layout symbol accessors retain their own endpoints",
+	read(left, named) === 11 && read(right, named) === 31,
+]);
+Object.defineProperty(right, named, { value: 17 });
+results.push([
+	"symbol redefinition keeps its position and changes what reads return",
+	read(right, named) === 17 && Reflect.ownKeys(right)[1] === named,
+]);
 results.push([
 	"exotic and primitive receivers",
 	read([], Symbol.iterator) === Array.prototype.values &&

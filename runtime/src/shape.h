@@ -184,6 +184,9 @@ MalShape *mal_shape_add_property(MalShape *shape, MalKey key, u8 attrs);
  */
 MalShape *mal_shape_remove_property(MalHeap *heap, MalShape *shape, u32 index);
 
+/** Replay the same keys with different attributes at one position, within the churn budget. */
+MalShape *mal_shape_redefine_property(MalHeap *heap, MalShape *shape, u32 index, u8 attrs);
+
 /**
  * The child for adding a property that an object has already, or null once this
  * has created the heap's budget of shapes.

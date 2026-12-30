@@ -209,9 +209,13 @@ bool mal_object_register_prototype_cache(
     return false;
 }
 
-bool mal_object_extend_prototype_cache(MalObject *receiver, MalObject *holder, void *cache) {
+bool mal_object_extend_prototype_cache(
+    MalObject *receiver, MalObject *holder, void *cache, bool include_receiver
+) {
     MAL_PERF_COUNT(prototype_dependency_register_calls);
-    if (mal_prototype_dependency_link_chain(mal_object_prototype(receiver), holder, cache)) {
+    if (include_receiver) mal_object_mark_as_prototype(receiver);
+    if (mal_prototype_dependency_link_chain(
+            include_receiver ? receiver : mal_object_prototype(receiver), holder, cache)) {
         return true;
     }
     mal_object_unregister_prototype_cache(cache);
@@ -392,6 +396,13 @@ void mal_object_field_initialize(
     assert(ordinal < shape->inline_count);
     ((MalValue *) mal_object_fields(object))[ordinal] = value;
     mal_gc_card(&object->header, value);
+}
+
+MalValue mal_object_new_accessor_pair(MalHeap *heap, MalValue getter, MalValue setter) {
+    MalShapedAccessors *pair = mal_heap_alloc(heap, sizeof(*pair), MAL_HEAP_PROPERTY_ACCESSORS);
+    pair->accessors = (MalPropertyAccessors) {.getter = getter, .setter = setter};
+    mal_gc_remember_if_old(&pair->header);
+    return mal_value_from_heap(&pair->header);
 }
 
 MalValue mal_object_materialize_empty_array(MalObject *object, u32 ordinal) {

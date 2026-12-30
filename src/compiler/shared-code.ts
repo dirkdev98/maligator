@@ -8,6 +8,7 @@ import {
 	CACHE_MODE_INHERITED_VALUE,
 	CACHE_MODE_MISSING,
 	CACHE_MODE_OFFSET,
+	CACHE_MODE_OWN_ACCESSOR_SLOT,
 	CACHE_MODE_OWN_TABLE,
 	CACHE_MODE_WATCHED_VALUE,
 	CACHE_OBJECT_OFFSET,
@@ -565,6 +566,7 @@ function siteRow(asm: Machine, target: SharedCodeTarget, miss: Label): void {
 	const elsewhere = asm.label();
 	const chain = asm.label();
 	const watched = asm.label();
+	const accessor = asm.label();
 	const openObject = () => {
 		asm.branch64Constant("lo", RET, BigInt(Value.objectClass) << 48n, TAG, miss);
 		asm.payload(CELL, RET);
@@ -582,7 +584,7 @@ function siteRow(asm: Machine, target: SharedCodeTarget, miss: Label): void {
 	asm.returnFromShared();
 
 	asm.bind(watched);
-	asm.branch32Immediate("ne", ROW, CACHE_MODE_WATCHED_VALUE, miss);
+	asm.branch32Immediate("ne", ROW, CACHE_MODE_WATCHED_VALUE, asm.near(accessor));
 	openObject();
 	asm.branch64At("ne", CELL, site, cache(CACHE_OBJECT_OFFSET), SPARE, miss);
 	const { watchedMethodsEpoch } = target.realms ? RealmVm : PlainVm;
@@ -590,6 +592,23 @@ function siteRow(asm: Machine, target: SharedCodeTarget, miss: Label): void {
 	asm.load32(LOADED, site, cache(CACHE_WATCHED_EPOCH_OFFSET));
 	asm.branch64("ne", TAG, LOADED, miss);
 	asm.load64(RET, site, cache(CACHE_VALUE_OFFSET));
+	asm.returnFromShared();
+
+	asm.bind(accessor);
+	asm.branch32Immediate("ne", ROW, CACHE_MODE_OWN_ACCESSOR_SLOT, miss);
+	openObject();
+	asm.load64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
+	asm.branch64At("ne", LOADED, site, cache(CACHE_SHAPE_OFFSET), SPARE, miss);
+	asm.load16(TAG, CELL, OBJECT_FLAGS_OFFSET);
+	asm.branchTest32(TAG, OBJECT_STORAGE_MASK, true, miss);
+	asm.load8(ROW, site, cache(CACHE_SLOT_OFFSET));
+	asm.add64Immediate(ROW, ROW, OBJECT_COMPACT_FIELDS_OFFSET / KEY_SIZE);
+	// A bare undefined field is an accessor without either endpoint. Other
+	// payloads go through the helper, where calls and throws have rooted operands.
+	asm.constant64(TAG, Value.undefined);
+	asm.loadIndexed64(LOADED, CELL, ROW, true);
+	asm.branch64("ne", LOADED, TAG, miss);
+	asm.move64(RET, LOADED);
 	asm.returnFromShared();
 }
 

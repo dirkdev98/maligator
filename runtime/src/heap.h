@@ -608,6 +608,7 @@ typedef enum MalHeapType : u8 {
 
     MAL_HEAP_DYNAMIC_CODE,
     MAL_HEAP_DYNAMIC_STACK,
+    MAL_HEAP_PROPERTY_ACCESSORS,
 
     /**
      * Sentinel: number of distinct heap types. Must stay last. Sizes the baked
@@ -1054,6 +1055,7 @@ static inline bool mal_heap_type_finalizes_at_birth(MalHeapType type) {
         case MAL_HEAP_STRING:
         case MAL_HEAP_ITERATOR_OBJECT:
         case MAL_HEAP_SYMBOL:
+        case MAL_HEAP_PROPERTY_ACCESSORS:
         case MAL_HEAP_BIGINT:
         case MAL_HEAP_ENV:
         case MAL_HEAP_PROMISE_COMBINATOR_STATE:

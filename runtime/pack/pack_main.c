@@ -2552,7 +2552,14 @@ static __attribute__((noinline)) MalValue mal_poc_get_missing(
 ) {
     const MalInlineCache *cache = mal_poc_cache(site);
     const MalObject *own = mal_vm_as_object(object);
-    if (own == nullptr) MAL_TAIL_RETURN mal_poc_get_lacking(vm, object, name, site);
+    if (own == nullptr) {
+        if (cache->receiver_type == MAL_IC_MISSING_TRACKED_RECEIVER && mal_value_is_object(object) &&
+            mal_vm_missing_row_matches(mal_value_to_object(object), cache)) {
+            MAL_PERF_COUNT(ic_load_missing_hits);
+            return MAL_VALUE_UNDEFINED;
+        }
+        MAL_TAIL_RETURN mal_poc_get_lacking(vm, object, name, site);
+    }
     // A chain that ends in Object.prototype has a table, so its row names the first prototype.
     if (own->storage_kind == MAL_OBJECT_COMPACT && cache->receiver_type == MAL_IC_MISSING_EXACT_CHAIN &&
         cache->poly_count > 0 && mal_object_prototype(own) == cache->exact_missing.prototype) {
@@ -2584,14 +2591,20 @@ static __attribute__((noinline)) MalValue mal_poc_get_own_getter(
     const MalInlineCache *cache = mal_poc_cache(site);
     const MalObject *own = mal_vm_as_own_slot_object(object);
     MalValue getter;
-    // The keys of the table don't repeat those of the shape only while that has none.
-    if (own != nullptr && own->shape->inline_count == 0 && mal_object_overflow(own) != nullptr &&
-        mal_property_read_getter_hint(mal_object_overflow(own), cache->entry, cache->key, &getter) &&
-        mal_value_is_function_object(getter)) {
-        MAL_PERF_COUNT(ic_load_own_getter_hits);
-        return mal_poc_call_script(vm, getter, object, nullptr, 0);
+    if (own == nullptr) MAL_TAIL_RETURN mal_poc_get_slow(vm, object, name, site);
+    if (cache->mode == MAL_IC_MODE_OWN_ACCESSOR_SLOT) {
+        u32 slot;
+        if (!mal_ic_own_accessor_slot(own, cache, cache->key, &slot))
+            MAL_TAIL_RETURN mal_poc_get_slow(vm, object, name, site);
+        getter = mal_object_shaped_accessors(own, slot).getter;
+        if (mal_value_is_undefined(getter)) return MAL_VALUE_UNDEFINED;
+    } else if (own->shape->inline_count != 0 || mal_object_overflow(own) == nullptr ||
+               !mal_property_read_getter_hint(mal_object_overflow(own), cache->entry, cache->key, &getter)) {
+        MAL_TAIL_RETURN mal_poc_get_slow(vm, object, name, site);
     }
-    return mal_poc_get_slow(vm, object, name, site);
+    if (!mal_value_is_function_object(getter)) MAL_TAIL_RETURN mal_poc_get_slow(vm, object, name, site);
+    MAL_PERF_COUNT(ic_load_own_getter_hits);
+    return mal_poc_call_script(vm, getter, object, nullptr, 0);
 }
 
 /**
@@ -2651,6 +2664,7 @@ static __attribute__((noinline)) MalValue mal_poc_get_other(
     MalValue out;
     switch (cache->mode) {
         case MAL_IC_MODE_OWN_GETTER:
+        case MAL_IC_MODE_OWN_ACCESSOR_SLOT:
             MAL_TAIL_RETURN mal_poc_get_own_getter(vm, object, name, site);
         case MAL_IC_MODE_OWN_TABLE:
             MAL_TAIL_RETURN mal_poc_get_own_table(vm, object, name, site);
@@ -2836,7 +2850,17 @@ static __attribute__((noinline)) MalValue mal_poc_get_other_element(
     }
     // The keyed cache admits stable names. Coercing keys stay on the generic path
     // so converting them and looking up the result happen within the same rooted operation.
-    if (mal_value_is_string(key)) return mal_vm_indexed_fast_load(vm, object, key, mal_poc_cache(site));
+    if (mal_value_is_symbol(key))
+        return mal_vm_load_symbol_property(vm, object, key, mal_poc_cache(site));
+    if (mal_value_is_string(key)) {
+        if (!mal_value_to_string(key)->array_index_impossible)
+            return mal_vm_indexed_fast_load(vm, object, key, mal_poc_cache(site));
+        if (mal_vm_builtin_chain_missing(vm, object, key)) return MAL_VALUE_UNDEFINED;
+        MalValue value = mal_vm_indexed_fast_load(vm, object, key, mal_poc_cache(site));
+        if (mal_value_is_undefined(value) && vm->completion.kind != MAL_COMPLETION_THROW)
+            mal_vm_builtin_chain_note_missing(vm, object, key);
+        return value;
+    }
     return mal_vm_op_load_property(vm, object, key);
 }
 
@@ -2889,7 +2913,8 @@ static inline void mal_poc_store_element(
 ) {
     MalArrayObject *array = mal_vm_as_array(object);
     if (array != nullptr && mal_vm_array_try_store_value_index(array, key, value)) return;
-    if (mal_value_is_string(key) && mal_value_is_heap_type(object, MAL_HEAP_OBJECT)) {
+    if ((mal_value_is_string(key) || mal_value_is_symbol(key)) &&
+        mal_value_is_heap_type(object, MAL_HEAP_OBJECT)) {
         mal_vm_op_store_property_named(vm, object, key, value, strict);
         return;
     }

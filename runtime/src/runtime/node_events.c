@@ -342,7 +342,7 @@ static MalValue ee_listener_value(MalObject *events, MalKey event) {
     }
     if (event.kind == MAL_KEY_STRING) {
         i32 index = mal_shape_find(shape, event, MAL_SHAPE_FIND_GET_OWN);
-        if (index >= 0) return mal_object_field_read(events, shape->props[index].slot);
+        if (index >= 0) return mal_object_shaped_descriptor(events, &shape->props[index]).value;
         MalTable *overflow = mal_object_overflow(events);
         if (overflow == nullptr || events->overflow_private_only) return mal_value_new_undefined();
         MalPropertyLookup lookup = mal_property_lookup(overflow, event);

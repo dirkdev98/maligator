@@ -560,7 +560,8 @@ static const MalObject *mal_headers_plain_string_record(MalValue input) {
     const MalShape *shape = object->shape;
     for (u32 i = 0; i < shape->inline_count; i++) {
         const MalShapeProp *prop = &shape->props[i];
-        if (!mal_value_is_string(prop->key) || !(prop->attrs & MAL_PROPERTY_ENUMERABLE) ||
+        if (!mal_value_is_string(prop->key) ||
+            (prop->attrs & (MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_ACCESSOR)) != MAL_PROPERTY_ENUMERABLE ||
             !mal_value_is_string(mal_object_field_load(object, prop->slot))) {
             return nullptr;
         }

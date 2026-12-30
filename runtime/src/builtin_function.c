@@ -407,12 +407,10 @@ void mal_builtin_function_install(MalVm *vm) {
     // %ThrowTypeError%: the shared poison function. Anonymous (name ""), length 0
     // — both non-writable/non-enumerable/non-configurable — and frozen (the
     // object is non-extensible).
-    MalNativeFunctionObject *thrower = mal_native_function_object_new_arity(
-        &vm->heap,
-        prototype,
-        mal_intrinsic_ascii(vm, ""),
-        0,
-        mal_builtin_throw_type_error
+    MalValue slot = MAL_VALUE_UNDEFINED;
+    MalNativeFunctionObject *thrower = mal_native_function_object_new_with_slots_arity(
+        &vm->heap, prototype, mal_intrinsic_ascii(vm, ""), 0,
+        mal_builtin_throw_type_error, &slot, 1
     );
     MalObject *thrower_object = (MalObject *) thrower;
     MalPropertyDesc thrower_length = mal_intrinsic_data_desc(mal_value_from_i32(0), MAL_PROPERTY_NONE);
@@ -422,6 +420,9 @@ void mal_builtin_function_install(MalVm *vm) {
     mal_object_set_extensible(thrower_object, false);
     MalValue thrower_value = mal_value_from_native_function_object(thrower);
     vm->intrinsics[MAL_INTRINSIC_THROW_TYPE_ERROR] = thrower_value;
+    // Unmapped arguments in this realm share the immutable callee descriptor payload.
+    mal_native_function_object_set_slot(thrower, 0,
+        mal_object_new_accessor_pair(&vm->heap, thrower_value, thrower_value));
 
     // AddRestrictedFunctionProperties: poison `caller`/`arguments` on
     // %Function.prototype% as accessors { get/set: %ThrowTypeError%,

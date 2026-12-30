@@ -38,7 +38,8 @@ MalArgumentsObject *mal_arguments_object_new(
     arguments->dense_count = (u32) count;
     arguments->named[0] = mal_value_from_i32(count);
     arguments->named[1] = vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_VALUES];
-    arguments->named[2] = mapped ? callee : vm->intrinsics[MAL_INTRINSIC_THROW_TYPE_ERROR];
+    arguments->named[2] = mapped ? callee : mal_native_function_object_get_slot(
+        mal_value_to_native_function_object(vm->intrinsics[MAL_INTRINSIC_THROW_TYPE_ERROR]), 0);
     arguments->object_storage.fields = arguments->named;
     arguments->object.slot_capacity = 3;
     arguments->object.shape = shape;
