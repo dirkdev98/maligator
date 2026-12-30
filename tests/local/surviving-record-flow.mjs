@@ -221,4 +221,79 @@ for (const mode of [1, 2, 3]) {
 		rows.push(error.name, error.message);
 	}
 }
+/** Records that only other records hold, while loops, joins and calls move them between holders. */
+const holders = {
+	swapped(count) {
+		const pair = [{ x: observed() }, { x: 1 }];
+		pair[1] = pair[0];
+		pair[0] = { x: count };
+		const [first, second] = pair;
+		first.x += 10;
+		return [pair[0].x, pair[1].x, second.x];
+	},
+	joined(count) {
+		const holder = { held: { x: observed() } };
+		holder.held = count ? holder.held : { x: 8 };
+		holder.held.x++;
+		return holder.held.x;
+	},
+	replaced(count) {
+		const holder = { held: { x: observed() }, turn: 0 };
+		while (holder.turn < count) {
+			holder.held = { x: holder.held.x + 1 };
+			holder.turn++;
+		}
+		return holder.held.x;
+	},
+	sharedByTwo(count) {
+		let holder = { held: { x: observed() } };
+		for (let index = 0; index < count; index++) {
+			const previous = holder;
+			holder = { held: { x: previous.held.x + index } };
+			previous.held = holder.held;
+			previous.held.x++;
+		}
+		return holder.held.x;
+	},
+	leftEarly(count) {
+		const holder = { held: { x: observed() } };
+		outer: for (let row = 0; row < 3; row++)
+			for (let column = 0; column < 3; column++) {
+				if (row * column === count) break outer;
+				holder.held = { x: holder.held.x + row + column };
+				if (column === count) continue outer;
+			}
+		return holder.held.x;
+	},
+	movedInward(count) {
+		const holder = { held: { inner: { x: observed() } } };
+		holder.held.inner = { x: count };
+		const before = holder.held;
+		holder.held = { inner: before.inner };
+		before.inner = { x: 77 };
+		return [holder.held.inner.x, before.inner.x];
+	},
+	published(count) {
+		const held = { x: observed() };
+		const holder = { held, other: held };
+		if (count > 1) observe({ head: holder, end: count, parts: [holder, count] });
+		holder.other.x++;
+		return [holder.held.x, held === holder.held];
+	},
+	async awaited(count) {
+		let holder = { held: { x: observed() } };
+		for (let index = 0; index < count; index++) {
+			const { held } = holder;
+			holder = { held: { x: held.x + (await index) } };
+		}
+		return holder.held.x;
+	},
+};
+function observed() {
+	collect();
+	return events.push("made");
+}
+observerMode = 0;
+for (const [name, use] of Object.entries(holders))
+	for (const count of [0, 1, 2, 5]) rows.push(name, await use(count));
 console.log(JSON.stringify([rows, events]));

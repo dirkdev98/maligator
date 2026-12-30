@@ -86,13 +86,9 @@ const MAX_FOLDED_SUM_LENGTH = 2 ** 20;
 export function optimize(ir: FamilyIr, given: OptimizeOptions = {}): FamilyIr {
 	const options = { ...given, revisits: given.revisits ?? OptionalRevisits.of(ir) };
 	let analysis = FamilyAnalysis.begin(ir, "optimize", options.revisits);
-	for (const pass of [
-		leadPastBranches,
-		takeLiteralsApart,
-		propagateConstants,
-		fuseMathCalls,
-		fuseCodeUnits,
-	])
+	analysis = analysis.replace(leadPastBranches(analysis));
+	analysis = takeLiteralsApart(analysis, options);
+	for (const pass of [propagateConstants, fuseMathCalls, fuseCodeUnits])
 		analysis = analysis.replace(pass(analysis, options));
 	analysis = countEnumerations(analysis, options);
 	analysis.handOver();

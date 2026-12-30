@@ -70,6 +70,18 @@ describe("a record that never leaves its function is no object", () => {
 			"function f(flag, a) { const p = flag ? { n: 1 } : { n: a }; p.n = p.n + 1; return p.n }",
 		],
 		[
+			"records stored in a joined holder",
+			"function f(flag, a, b) { const p = flag ? { box: { x: a() } } : { box: { x: b() } }; return p.box.x }",
+		],
+		[
+			"a field overwritten with a new record before it is read",
+			"function f(a, b) { const p = { value: { x: a() } }; p.value = { x: b() }; return p.value.x }",
+		],
+		[
+			"a cycle of private fields that nobody reads",
+			"function f(a) { const p = { next: null, x: a() }; const q = { next: p }; p.next = q; return p.x }",
+		],
+		[
 			"updated in a loop",
 			"function f(go) { const p = { n: 0, last: 1 }; while (go(p.n)) { p.last = p.n; p.n++ } return p.last }",
 		],
@@ -399,12 +411,13 @@ describe("finding out about many records or fields looks at each of them a few t
 			literals: ir.literals.map((literal) => watched(literal, look)),
 			operands: watched(ir.operands, look),
 		};
-		const analysis = FamilyAnalysis.begin(seen, "optimize");
+		let analysis = FamilyAnalysis.begin(seen, "optimize");
 		const get = vi.spyOn(Map.prototype, "get");
 		try {
-			const { op } = takeLiteralsApart(analysis, {
+			analysis = takeLiteralsApart(analysis, {
 				revisits: new OptionalRevisits(quota ?? ir.length),
 			});
+			const { op } = analysis.ir;
 			const total = count + get.mock.calls.length;
 			expect([...op].filter((code) => code === Op.GetNamed)).toHaveLength(reads);
 			return total;

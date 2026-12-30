@@ -100,28 +100,56 @@ export function separableCalls(
  * fields can observe the object, so that nothing makes it. A literal with an accessor or a
  * prototype runs other code, and so may a name it does not define itself, which its
  * prototype can answer.
+ *
+ * A record that others hold goes away with its holders. What a read of a holder gives out is
+ * only visible once the holder is gone, so those literals get another look.
  */
 export function takeLiteralsApart(
 	analysis: FamilyAnalysis,
 	{ revisits }: { readonly revisits: OptionalRevisits },
-): FamilyIr {
+): FamilyAnalysis {
+	let pending: Array<number> | undefined;
+	for (;;) {
+		const { ir, exposed } = takeLiteralGraph(analysis, revisits, pending);
+		analysis = analysis.replace(ir);
+		if (exposed === undefined || exposed.length === 0 || revisits.left === 0)
+			return analysis;
+		pending = exposed;
+	}
+}
+
+function takeLiteralGraph(
+	analysis: FamilyAnalysis,
+	revisits: OptionalRevisits,
+	pending: Array<number> | undefined,
+): { ir: FamilyIr; exposed?: Array<number> | undefined } {
 	const { ir } = analysis;
 	if (lacksFamilyFlag(ir, FamilyFlag.objects) && lacksFamilyFlag(ir, FamilyFlag.arrays))
-		return ir;
-	const literals: Array<number> = [];
-	for (let index = 0; index < ir.length; index++)
-		if (isLiteral(ir.op[index]!)) literals.push(index);
-	if (literals.length === 0) return ir;
-	const fields = new RecordFields(analysis, revisits);
+		return { ir };
+	const literals = pending ?? [];
+	if (pending === undefined)
+		for (let index = 0; index < ir.length; index++)
+			if (isLiteral(ir.op[index]!)) literals.push(index);
+	if (literals.length === 0) return { ir };
+	const fields = new RecordFields(analysis, revisits, { followsStores: true });
 	// A literal comes after those it holds, and whether they are private depends on it.
-	for (const literal of literals.reverse()) fields.add(literal);
+	for (const literal of literals.reverse()) {
+		if (pending !== undefined && !revisits.spend()) break;
+		fields.add(literal);
+	}
 	const leaves = fields.follow();
 	fields.report("literals");
-	if (!leaves) return ir;
+	if (!leaves) return { ir };
 	const graph = toGraph(ir);
 	const forward = new Forwarding();
 	fields.edit(graph, forward, false);
-	return compact(graph, forward.find);
+	const exposed = fields.exposed();
+	const places = exposed === undefined ? undefined : new Int32Array(ir.length);
+	const body = compact(graph, forward.find, places);
+	return {
+		ir: body,
+		exposed: exposed?.flatMap((value) => (places![value]! < 0 ? [] : [places![value]!])),
+	};
 }
 
 /** What a pass that folds branches has found out about a family. */
@@ -366,6 +394,8 @@ export function readOf(graph: Graph, name: string): readonly [op: number, key: n
 export type KeptBecause =
 	/** An operation may observe the object, keep it or hand it on. */
 	| "use"
+	/** A surviving field, or a read of one, still carries the record. */
+	| "containment"
 	/** A phi joins it with something that is no private record. */
 	| "join"
 	/** A literal has an accessor or a prototype, so an access may run other code. */
@@ -492,6 +522,15 @@ interface Access {
 	found: number;
 }
 
+/** A record that another literal or one of its fields holds, which follows what happens to the holder. */
+interface Transfer {
+	readonly record: PrivateRecord;
+	readonly value: number;
+	readonly holder: number;
+	readonly at: number;
+	readonly store: boolean;
+}
+
 /**
  * A field of a record, with its definitions: the blocks that give it a value, in the order
  * of the walk, and the value each leaves. The block of the record comes first and
@@ -565,6 +604,11 @@ class RecordFields {
 	readonly #entries = new Map<number, ReadonlyMap<string, number>>();
 	/** Per literal that holds records: the accesses of each value's field. */
 	readonly #holdings = new Map<number, Holdings | undefined>();
+	#transfers: Array<Transfer> | undefined;
+	/** Whether giving a record to another one is a transfer instead of a use that keeps it. */
+	readonly #followsStores: boolean;
+	/** Per group of holders: the held records that a read or a joined field gives out again. */
+	#projected: Map<Group, Set<Group>> | undefined;
 	/** Per call: the reads of its other fields. */
 	readonly #elements = new Map<number, Array<number>>();
 	/** The constants that stand for a field no operand holds, by value. */
@@ -590,6 +634,7 @@ class RecordFields {
 			readonly copied?: ReadonlyMap<number, RecordUse>;
 			readonly taking?: ReadonlyMap<number, ReadonlyArray<TakenRecord>>;
 			readonly folded?: Folded;
+			readonly followsStores?: boolean;
 		} = {},
 	) {
 		this.#analysis = analysis;
@@ -599,6 +644,7 @@ class RecordFields {
 		this.#taking = split.taking ?? new Map();
 		this.#returned = split.returned;
 		this.#folded = split.folded;
+		this.#followsStores = split.followsStores === true;
 	}
 
 	/** What a value is in the end: a phi that branches leave one input is that input. */
@@ -680,7 +726,9 @@ class RecordFields {
 	addLate(maker: number, isPaid: boolean): void {
 		const { ir } = this.#analysis;
 		const kept = this.#records.get(maker)?.group;
-		if (kept?.keeper?.because !== "use" || kept.records.length > 1) return;
+		const because = kept?.keeper?.because;
+		if ((because !== "use" && because !== "containment") || kept!.records.length > 1)
+			return;
 		const made = this.#madeOf(maker);
 		if (made === undefined) return;
 		const given: Array<readonly [call: number, parameter: number, name: string]> = [];
@@ -873,7 +921,7 @@ class RecordFields {
 		let lastTaken = -1;
 		let doubled = false;
 		let previous = -1;
-		for (const { site: user, name: field, flags } of fates.of(name)) {
+		for (const { site: user, name: field, flags, slot } of fates.of(name)) {
 			if (group.keeper !== undefined) break;
 			const isRepeated = user === previous;
 			previous = user;
@@ -893,11 +941,25 @@ class RecordFields {
 				case Op.GetNamed:
 				case Op.GetElement: {
 					const isWrite = (flags & Fate.write) !== 0;
-					// The object that gets the record can be anything, also the record itself.
-					const isGiven =
-						isWrite &&
-						(ir.c[user] === name || this.#resolve(ir.c[user]!) === record.value);
-					if (field === undefined || isGiven) keep(group, "use", user);
+					if (this.#followsStores && slot === "c") {
+						const holder = ir.a[user]!;
+						if (isLiteral(ir.op[holder]!) || ir.op[holder] === Op.Phi) {
+							(this.#transfers ??= []).push({
+								record,
+								value: name,
+								holder,
+								at: user,
+								store: true,
+							});
+							isPassed = true;
+						} else keep(group, "use", user);
+					} else if (
+						field === undefined ||
+						(!this.#followsStores &&
+							isWrite &&
+							this.#resolve(ir.c[user]!) === record.value)
+					)
+						keep(group, "use", user);
 					else if (isWrite) {
 						group.written = true;
 						access(user, field, ir.c[user]);
@@ -930,7 +992,7 @@ class RecordFields {
 					break;
 				case Op.Object:
 				case Op.Array:
-					if (!isRepeated) this.#hold(user, name, group, names);
+					if (!isRepeated) isPassed = this.#hold(user, name, record, names) || isPassed;
 					break;
 				case Op.Call:
 				case Op.CallValue:
@@ -977,20 +1039,40 @@ class RecordFields {
 	 * each read of it is another name of the record. A literal that other records meet at a
 	 * phi doesn't tell which one a read gets.
 	 */
-	#hold(literal: number, name: number, group: Group, names: Set<number>): void {
+	#hold(
+		literal: number,
+		name: number,
+		record: PrivateRecord,
+		names: Set<number>,
+	): boolean {
 		const holder = this.#records.get(literal);
-		if (
-			holder === undefined ||
-			holder.group.keeper !== undefined ||
-			holder.group.records.length > 1
-		)
-			return keep(group, "use", literal);
-		const holdings = this.#holdingsOf(literal, holder.group);
-		if (holdings === undefined) return keep(group, "use", literal);
-		for (const { index, gives } of holdings.get(name) ?? [])
-			if (gives === undefined) return keep(group, "use", index);
-			else names.add(gives);
+		const { group } = record;
+		if (holder === undefined || holder.group.keeper !== undefined) {
+			keep(group, "containment", literal);
+			return false;
+		}
+		const fields =
+			holder.group.records.length === 1
+				? this.#holdingsOf(literal, holder.group)
+				: undefined;
+		const holdings = fields?.get(name);
+		if (fields === undefined || holdings?.some(({ gives }) => gives === undefined)) {
+			if (this.#followsStores) {
+				(this.#transfers ??= []).push({
+					record,
+					value: name,
+					holder: literal,
+					at: literal,
+					store: false,
+				});
+				return true;
+			}
+			keep(group, "containment", literal);
+			return false;
+		}
+		for (const { gives } of holdings ?? []) names.add(gives!);
 		group.holders.add(holder.group);
+		return false;
 	}
 
 	/**
@@ -1261,8 +1343,70 @@ class RecordFields {
 					phi.inputs[edge] = this.#valueIn(field, block);
 		}
 		this.#keepShorter();
+		if (this.#transfers !== undefined) this.#followTransfers(accesses, this.#transfers);
 		this.#keepTogether();
 		return this.#groups.some(({ keeper }) => keeper === undefined);
+	}
+
+	/**
+	 * A removed holder's stores need no object for the value being stored. A surviving
+	 * holder needs every object it could have held. Reads and field phis expose the
+	 * exact values they carry, which can get their own turn on the rewritten SSA.
+	 */
+	#followTransfers(
+		accesses: ReadonlyArray<Access>,
+		transfers: ReadonlyArray<Transfer>,
+	): void {
+		const stores = new Set<number>();
+		for (const { index, stored } of accesses) if (stored !== undefined) stores.add(index);
+		const transferred = new Map<number, Group>();
+		const groups = new Set<Group>();
+		for (const { record, value, holder, at, store } of transfers) {
+			const { group } = record;
+			if (group.keeper !== undefined) continue;
+			const owner = this.#groupOf(holder);
+			if (
+				owner === undefined ||
+				owner.keeper !== undefined ||
+				(store && !stores.has(at))
+			) {
+				keep(group, "containment", at);
+				continue;
+			}
+			group.holders.add(owner);
+			transferred.set(value, group);
+			groups.add(group);
+		}
+		if (groups.size === 0) return;
+		const expose = (holder: Group, value: number, at: number) => {
+			const group = transferred.get(value) ?? this.#groupOf(value);
+			if (group === undefined || !groups.has(group)) return;
+			keep(group, "containment", at);
+			const projected = (this.#projected ??= new Map<Group, Set<Group>>());
+			const holders = projected.get(group);
+			if (holders === undefined) projected.set(group, new Set([holder]));
+			else holders.add(holder);
+		};
+		for (const { record, index, found, gives } of accesses)
+			if (gives !== undefined && record.group.keeper === undefined)
+				expose(record.group, found, index);
+		for (const { field, inputs } of this.#phis) {
+			const { group } = field.record;
+			if (group.keeper !== undefined) continue;
+			for (const input of inputs) expose(group, input, field.record.value);
+		}
+	}
+
+	/** Makes another look at members whose containing access is gone. */
+	exposed(): Array<number> | undefined {
+		if (this.#projected === undefined) return undefined;
+		const makers: Array<number> = [];
+		for (const [group, holders] of this.#projected) {
+			if (![...holders].some(({ keeper }) => keeper === undefined)) continue;
+			for (const { value } of group.records)
+				if (isLiteral(this.#analysis.ir.op[value]!)) makers.push(value);
+		}
+		return makers.length === 0 ? undefined : makers.sort((left, right) => left - right);
 	}
 
 	/**
@@ -1293,7 +1437,7 @@ class RecordFields {
 		for (const leader of kept)
 			for (const [group, at] of following.get(leader) ?? []) {
 				if (group.keeper !== undefined) continue;
-				keep(group, "use", at);
+				keep(group, "containment", at);
 				kept.push(group);
 			}
 	}
