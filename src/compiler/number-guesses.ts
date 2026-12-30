@@ -149,13 +149,6 @@ function outermost(
  * a second time, so it fits in `growth`.
  */
 export function guessNumbers(ir: FamilyIr, growth: Growth): FamilyIr {
-	if (
-		ir.async === true ||
-		ir.generator === true ||
-		hasFamilyFlag(ir, FamilyFlag.await) ||
-		hasFamilyFlag(ir, FamilyFlag.suspend)
-	)
-		return ir;
 	let steps = 0;
 	for (const op of ir.op) if (op === Op.Add || isArithmetic(op)) steps++;
 	// Most functions end here, before anything is analyzed.
@@ -342,16 +335,27 @@ function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
 		return fitsWhole(ir, growth, steps.filter((step) => ir.op[step] !== Op.Phi).length)
 			? sites.sort((one, other) => one.at - other.at)
 			: [];
-	const { innermost } = loops;
+	const { innermost, repeats } = loops;
 	// What a wrong guess can have emitted again: the loops that the site is in.
 	const sizes = new Map<number, number>();
 	for (const { block } of sites) sizes.set(outermost(loops, block), 0);
-	for (let block = 0; block < ir.blocks; block++) {
-		if (innermost[block] === 0) continue;
-		const header = outermost(loops, block);
-		const size = sizes.get(header);
-		if (size !== undefined)
-			sizes.set(header, size + ir.blockStart[block + 1]! - ir.blockStart[block]!);
+	if (hasFamilyFlag(ir, FamilyFlag.suspend)) {
+		// A loop that suspends is none of `loops`, yet what it holds is emitted again as well.
+		for (const header of sizes.keys()) {
+			let first = header;
+			let end = header + 1;
+			while (repeats[first - 1] === 1) first--;
+			while (repeats[end] === 1) end++;
+			sizes.set(header, ir.blockStart[end]! - ir.blockStart[first]!);
+		}
+	} else {
+		for (let block = 0; block < ir.blocks; block++) {
+			if (innermost[block] === 0) continue;
+			const header = outermost(loops, block);
+			const size = sizes.get(header);
+			if (size !== undefined)
+				sizes.set(header, size + ir.blockStart[block + 1]! - ir.blockStart[block]!);
+		}
 	}
 	const gains = new Map<number, number>();
 	for (const step of steps) {

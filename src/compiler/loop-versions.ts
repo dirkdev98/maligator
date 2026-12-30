@@ -15,7 +15,6 @@ import {
 	FieldAccess,
 	FieldsTest,
 	forEachValueOperand,
-	hasFamilyFlag,
 	hasLoop,
 	isBinary,
 	isComparison,
@@ -1106,10 +1105,6 @@ function stepsIterations(ir: FamilyIr): boolean {
 export function versionLoops(ir: FamilyIr, growth: Growth): FamilyIr {
 	if (
 		!hasLoop(ir) ||
-		ir.async === true ||
-		ir.generator === true ||
-		hasFamilyFlag(ir, FamilyFlag.await) ||
-		hasFamilyFlag(ir, FamilyFlag.suspend) ||
 		(lacksFamilyFlag(ir, FamilyFlag.elementReads) &&
 			lacksFamilyFlag(ir, FamilyFlag.elementWrites) &&
 			lacksFamilyFlag(ir, FamilyFlag.namedReads) &&

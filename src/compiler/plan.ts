@@ -34,6 +34,7 @@ import {
 	calledSignature,
 	compact,
 	FamilyFlag,
+	hasFamilyFlag,
 	familyIr,
 	Forwarding,
 	guardedPrefix,
@@ -320,10 +321,10 @@ function planPreparedFamily(
 	}
 	const together = ir;
 	const growth = hasLoop(ir) && !hasLoop(body) ? source.growthWithLoop() : source.growth;
-	if (!keepLoops) {
-		const left = growthLeft(growth, [[linked, called]]);
-		ir = versionLoops(guessNumbers(ir, left), left);
-	}
+	const suspends = hasFamilyFlag(ir, FamilyFlag.await);
+	const withVersions = (before: FamilyIr, left: Growth): FamilyIr =>
+		keepLoops ? before : versionLoops(guessNumbers(before, left), left);
+	if (!suspends) ir = withVersions(ir, growthLeft(growth, [[linked, called]]));
 	ir = makeObjectsLate(ir, {
 		revisits,
 		growth: growthLeft(growth, [
@@ -339,7 +340,19 @@ function planPreparedFamily(
 		lap("verify");
 	}
 	const resumable = lowerSuspensions(ir);
-	const narrowed = narrowSwitches(resumable);
+	// A loop that suspends can be entered where the function resumes, which leaves it out. The
+	// others may take a value for a Number that was no such thing before the function suspended.
+	const versioned =
+		suspends && hasLoop(ir)
+			? withVersions(
+					resumable,
+					growthLeft(growth, [
+						[linked, called],
+						[together, late],
+					]),
+				)
+			: resumable;
+	const narrowed = narrowSwitches(versioned);
 	if (narrowed !== ir) {
 		ir = narrowed;
 		lap("suspend");
@@ -359,6 +372,7 @@ function planPreparedFamily(
 			const left = growthLeft(growth, [
 				[linked, called],
 				[together, late],
+				[resumable, versioned],
 			]);
 			return Math.min(left.operations, Math.floor(left.bytes / GUARDED_READ_BYTES));
 		},

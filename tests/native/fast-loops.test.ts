@@ -37,11 +37,17 @@ describe.each(["conservative", "precise"] as const)(
 				);
 		});
 
-		it("read the module variables that have a value by then", () => {
-			const fixture = "tests/local/loop-module-variables.mjs";
+		it.each([
+			[
+				"read the module variables that have a value by then",
+				"loop-module-variables.mjs",
+			],
+			["see what changed while their function was suspended", "loops-in-coroutines.mjs"],
+		])("%s", (_, file) => {
+			const fixture = `tests/local/${file}`;
 			const binary = buildNativeBinary({
 				fixture,
-				name: `loop-module-variables-${nativeStackRoots}`,
+				name: `${file.replace(".", "-")}-${nativeStackRoots}`,
 				nativeStackRoots,
 				config,
 			});
