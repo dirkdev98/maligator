@@ -345,6 +345,8 @@ export interface Machine<Relocation = unknown> {
 	sub64Immediate(to: General, a: General, imm: number): void;
 	/** Adds any positive int32. */
 	addOffset64(to: General, a: General, offset: number): void;
+	/** The low part of a nonnegative offset that fits the loads through `tail`. */
+	loadDisplacement?(offset: number, tail: number): number;
 	/** `a + (b << shift)`. A shift above 3 clobbers TAG, which may be `a` unless `to` is too. */
 	add64Shifted(to: General, a: General, b: General, shift: number): void;
 	/** `a` plus the low 32 bits of `b`, unsigned. Clobbers TAG. */
@@ -493,9 +495,9 @@ export interface Machine<Relocation = unknown> {
 	): void;
 
 	// Boxed values
-	/** Whether the upper 16 bits of `a` are those of a value class. Leaves them in TAG. */
+	/** Whether `a` has that class. TAG gets the sign-extended upper 16 bits of `a`. */
 	branchClass(a: General, valueClass: number, is: boolean, to: Label): void;
-	/** `branchClass` for the value whose class another one left in TAG. Clobbers TAG. */
+	/** `branchClass` for the signed class already in TAG. Keeps TAG. */
 	branchOtherClass(valueClass: number, is: boolean, to: Label): void;
 	/** Clobbers TAG. */
 	branchUnlessNumber(a: General, to: Label): void;

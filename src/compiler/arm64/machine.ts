@@ -724,6 +724,11 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(subImm(to, a, imm));
 	}
 
+	loadDisplacement(offset: number, tail: number): number {
+		const low = offset & 0xfff;
+		return offset < 2 ** 24 && low % 8 === 0 && low + tail <= PAIR_OFFSET ? low : 0;
+	}
+
 	addOffset64(to: General, a: General, offset: number): void {
 		if (offset >= 2 ** 24) {
 			this.movInt32(SCRATCH, offset);

@@ -3296,8 +3296,9 @@ function encode<Relocation>(
 			asm.jump(truthy);
 			asm.bind(notInt32);
 			const heap = asm.label();
-			if (left !== 0) asm.branch64Constant("hs", from, Value.heapLow, TAG, heap);
-			asm.unbox(D0, from);
+			if (left !== 0) asm.branch32Immediate("hs", TAG, STRING_CLASS, heap);
+			// The int32 arm already branched away, so the remaining Number is in IEEE bits.
+			asm.bitsToDouble(D0, from);
 			asm.branchDoubleFalsy(D0, falsy);
 			if (left === 0) {
 				jumpTruthy();
@@ -3308,7 +3309,11 @@ function encode<Relocation>(
 		}
 		if ((left & Type.symbol) !== 0) {
 			left &= ~Type.symbol;
-			if (left !== 0) asm.branchClass(from, SYMBOL_CLASS, true, truthy);
+			if (left !== 0) {
+				// The heap edge of the numeric dispatch already carries this word's class.
+				if ((types & Type.number) !== 0) asm.branchOtherClass(SYMBOL_CLASS, true, truthy);
+				else asm.branchClass(from, SYMBOL_CLASS, true, truthy);
+			}
 		}
 		if (left === 0) {
 			jumpTruthy();
@@ -4232,7 +4237,10 @@ function encode<Relocation>(
 						asm.branch64Constant("hs", left, BigInt(Value.objectClass) << 48n, TAG, no);
 					}
 					if (mayShare(Type.string)) asm.branchClass(left, STRING_CLASS, true, strings);
-					if (mayShare(Type.bigint)) asm.branchClass(left, BIGINT_CLASS, true, slow);
+					if (mayShare(Type.bigint)) {
+						if (mayShare(Type.string)) asm.branchOtherClass(BIGINT_CLASS, true, slow);
+						else asm.branchClass(left, BIGINT_CLASS, true, slow);
+					}
 					if (mayShare(Type.number)) {
 						asm.bind(number);
 						finishDoubles(readNumber(a, D0, no, T0), readNumber(b, D1, no, T1));
@@ -4385,7 +4393,7 @@ function encode<Relocation>(
 			const proxy = asm.label();
 			const from = readBoxed(ir.operands[b]!, T0);
 			asm.branchClass(from, ARRAY_CLASS, true, yes);
-			asm.branchClass(from, OBJECT_CLASS, false, no);
+			asm.branchOtherClass(OBJECT_CLASS, false, no);
 			asm.payload(T2, from);
 			asm.load8(TAG, T2, HEAP_TYPE_OFFSET);
 			asm.branch32Immediate("eq", TAG, heapType.proxy, proxy);
@@ -6822,8 +6830,9 @@ function encode<Relocation>(
 			asm.loadFrame(ROW, stateSlot);
 			return offset;
 		}
-		stateAddress(ROW, offset);
-		return 0;
+		const displacement = asm.loadDisplacement?.(offset, last) ?? 0;
+		stateAddress(ROW, offset - displacement);
+		return displacement;
 	};
 	/**
 	 * Branches to `differ` unless the shape word in T0 says that the object in CELL has the
@@ -7135,9 +7144,10 @@ function encode<Relocation>(
 		return index !== undefined && index >= 0 && index < FIXED_ELEMENTS ? index : -1;
 	};
 	/** ARG2 = the boxed key `elementIndex` read. */
-	const boxedKey = ({ reg, boxed }: { reg: General; boxed: boolean }) => {
-		if (!boxed) asm.boxInt32(ARG2, reg);
-		else asm.move64(ARG2, reg);
+	const boxedKey = (key: { reg: General; boxed: boolean } | { fixed: number }) => {
+		if ("fixed" in key) asm.constant64(ARG2, boxNumber(key.fixed));
+		else if (!key.boxed) asm.boxInt32(ARG2, key.reg);
+		else asm.move64(ARG2, key.reg);
 	};
 	/**
 	 * ELEMENTS = the dense elements of the Array in CELL when they hold a present element at the
@@ -7415,9 +7425,10 @@ function encode<Relocation>(
 	};
 
 	/** ELEMENTS = the current base of the view in CELL when it has an element at `index`. */
-	const elementBase = (index: General, miss: number) => {
+	const elementBase = (index: ElementIndex, miss: number) => {
 		asm.load32(TAG, CELL, TYPED_ARRAY_LENGTH_OFFSET);
-		asm.branch32("hs", index, TAG, miss);
+		if (typeof index === "number") asm.branch32("hs", index, TAG, miss);
+		else asm.branch32Immediate("ls", TAG, index.fixed, miss);
 		viewBase(miss);
 	};
 	/** ELEMENTS = the current base of the view in CELL, which has at least one element. */
@@ -7494,7 +7505,7 @@ function encode<Relocation>(
 		return proof >= 0 && loopChecks.limit[proof]! >= 0;
 	};
 	/** ELEMENTS = the current base of the view in CELL, about which the loop's proof holds. */
-	const provenElement = (access: number, index: General, miss: number) => {
+	const provenElement = (access: number, index: ElementIndex, miss: number) => {
 		if (!inBounds(access)) elementBase(index, miss);
 		else viewBase(miss);
 	};
@@ -7557,7 +7568,7 @@ function encode<Relocation>(
 	const expectedTypedElement = (
 		access: number,
 		object: General,
-		index: General,
+		index: ElementIndex,
 		kind: number,
 		miss: number,
 	) => {
@@ -7586,8 +7597,16 @@ function encode<Relocation>(
 	};
 
 	/** CELL = the Array `value`, which is in `object`. Only those have its class. Clobbers TAG. */
-	const arrayReceiver = (value: number, object: General, miss: number) => {
-		if (ir.op[value] !== Op.Array) asm.branchClass(object, ARRAY_CLASS, false, miss);
+	const arrayReceiver = (
+		value: number,
+		object: General,
+		miss: number,
+		hasClass = false,
+	) => {
+		if (ir.op[value] !== Op.Array) {
+			if (hasClass) asm.branchOtherClass(ARRAY_CLASS, false, miss);
+			else asm.branchClass(object, ARRAY_CLASS, false, miss);
+		}
 		asm.payload(CELL, object);
 	};
 
@@ -8761,8 +8780,7 @@ function encode<Relocation>(
 		const object = found === undefined ? readBoxed(a, T1) : T1;
 		const miss = asm.label();
 		const done = asm.label();
-		const key = elementIndex(b, miss, inBounds(index));
-		const store = () => {
+		const store = (key: ReturnType<typeof elementIndex> | { fixed: number }) => {
 			boxedKey(key);
 			readInto(ARG3, c);
 			callHelper(strict ? HELPERS.setElement : HELPERS.setElementSloppy, (to) =>
@@ -8777,12 +8795,16 @@ function encode<Relocation>(
 				? expectedView(ir, a)
 				: returnedView(ir, a);
 		if (expected >= 0) {
-			expectedTypedElement(index, object, key.reg, expected, miss);
-			storeElementOf(expected, c, key.reg, miss, ELEMENTS);
+			const fixed = fixedElement(b);
+			const key = fixed >= 0 ? { fixed } : elementIndex(b, miss, inBounds(index));
+			const at = "fixed" in key ? key : key.reg;
+			expectedTypedElement(index, object, at, expected, miss);
+			storeElementOf(expected, c, at, miss, ELEMENTS);
 			asm.bind(done);
-			laterAt(miss, store);
+			laterAt(miss, () => store(key));
 			return;
 		}
+		const key = elementIndex(b, miss, inBounds(index));
 		const typed = found !== undefined || mayBeTypedArray(a, b) ? asm.label() : miss;
 		const outside = asm.label();
 		const writable = asm.label();
@@ -8838,14 +8860,13 @@ function encode<Relocation>(
 			addHole(key.reg, miss);
 			asm.jump(writable);
 		});
-		laterAt(miss, store);
+		laterAt(miss, () => store(key));
 	};
 	/** RET = `object[key]` from the runtime, for the access at `index`. Nothing is pending then. */
 	const getElement = (
 		index: number,
 		receiver: number,
-		object: General,
-		key: ReturnType<typeof elementIndex>,
+		key: ReturnType<typeof elementIndex> | { fixed: number },
 	) => {
 		const state = sites.state.get(index)!;
 		const firstArg: FirstArgument = (to) => readInto(to, receiver);
@@ -8937,7 +8958,7 @@ function encode<Relocation>(
 			asm.jump(boxed);
 		});
 		laterAt(miss, () => {
-			getElement(index, a, object, key);
+			getElement(index, a, key);
 			if (leavesAfter(a)) {
 				exitTo(generic, index, RET);
 				return;
@@ -9024,12 +9045,14 @@ function encode<Relocation>(
 		const expected = current.guesses ? expectedElement(ir, index) : returnedView(ir, a);
 		shared.element.sites++;
 		if (expected >= 0) {
-			const key = elementIndex(b, miss, inBounds(index));
-			expectedTypedElement(index, object, key.reg, expected, miss);
-			loadElementOf(index, expected, key.reg, ELEMENTS);
+			const fixed = fixedElement(b);
+			const key = fixed >= 0 ? { fixed } : elementIndex(b, miss, inBounds(index));
+			const at = "fixed" in key ? key : key.reg;
+			expectedTypedElement(index, object, at, expected, miss);
+			loadElementOf(index, expected, at, ELEMENTS);
 			asm.bind(done);
 			laterAt(miss, () => {
-				getElement(index, a, object, key);
+				getElement(index, a, key);
 				if (leavesAfter(a)) {
 					exitTo(generic, index, RET);
 					return;
@@ -9068,7 +9091,7 @@ function encode<Relocation>(
 		if (typed !== miss)
 			laterAt(typed, () => loadTypedElement(index, object, key.reg, miss, done, landing));
 		laterAt(miss, () => {
-			getElement(index, a, object, key);
+			getElement(index, a, key);
 			if (leavesAfter(a)) {
 				exitTo(generic, index, RET);
 				return;
@@ -11260,14 +11283,15 @@ function encode<Relocation>(
 					if (string) readLength();
 					else {
 						const measured = asm.label();
-						if (mayBeString(receiver)) {
+						const maybeString = mayBeString(receiver);
+						if (maybeString) {
 							const array = asm.label();
 							asm.branchClass(object, STRING_CLASS, false, asm.near(array));
 							readLength();
 							asm.jump(measured);
 							asm.bind(array);
 						}
-						arrayReceiver(receiver, object, view);
+						arrayReceiver(receiver, object, view, maybeString);
 						asm.load32(LOADED, CELL, ARRAY_LENGTH_OFFSET);
 						// Only an Array can have a length that is no int32.
 						asm.branchBit(LOADED, 31, true, miss);
