@@ -598,6 +598,7 @@ function isKnownFunction(
 		case Op.Closure:
 		case Op.FunctionValue:
 		case Op.CaptureRead:
+		case Op.ClosureRead:
 		case Op.ConstantRead:
 		case Op.Restore:
 			return true;

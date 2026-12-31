@@ -14,6 +14,12 @@ export interface LimitsProfile {
 	/** What copies of other functions and guards may add to a function together. */
 	readonly growth: Share;
 	/**
+	 * How much of that the versions of loops with guards in front of them may take. A copied body
+	 * saves its call wherever it is, but a version replaces a loop that had its integers in
+	 * registers, and a larger one loses more by that than its guards save.
+	 */
+	readonly versions: Share;
+	/**
 	 * The largest body that a call which a loop repeats gets a copy of, in operations that
 	 * leave code. A copy saves the same whatever its size, so a longer one gains less for the
 	 * code it takes, and keeps a call from an entry that would do without its records.
@@ -37,6 +43,11 @@ export interface LimitsProfile {
 	readonly copyPartial: number;
 	/** The same for any other call. */
 	readonly copyPartialOnce: number;
+	/**
+	 * The largest body with calls of its own that a call gets a copy of, in operations that leave
+	 * code. Those calls cost the same in either place, so it only saves the one that it replaces.
+	 */
+	readonly calling: number;
 	/** The size of an entry for Numbers, in operations of the usual size, per call that asks for it. */
 	readonly entry: number;
 	/** The same for an entry that returns fields, each call of which makes one small object less. */
@@ -66,7 +77,7 @@ export interface LimitsProfile {
 	readonly moved: number;
 }
 
-interface Share {
+export interface Share {
 	readonly percent: number;
 	/** What a small function gets instead. */
 	readonly least: number;
@@ -77,19 +88,21 @@ interface Share {
 const STANDARD: LimitsProfile = {
 	revisits: { percent: 25, least: 8, looping: 48 },
 	late: { percent: 100, least: 48, looping: 256 },
-	growth: { percent: 10, least: 48, looping: 224 },
-	copy: 20,
+	growth: { percent: 10, least: 48, looping: 448 },
+	versions: { percent: 10, least: 48, looping: 224 },
+	copy: 40,
 	copyOnce: 10,
 	copyConverting: 650,
 	copyPartial: 650,
 	copyPartialOnce: 580,
+	calling: 24,
 	entry: 8,
 	record: 64,
 	running: 24,
 	runningGrowth: 48,
-	placed: 4,
-	repeated: 16,
-	callback: 24,
+	placed: 8,
+	repeated: 32,
+	callback: 48,
 	moved: 400,
 };
 
@@ -101,19 +114,21 @@ export const LIMITS = {
 	wide: {
 		revisits: { percent: 50, least: 16, looping: 96 },
 		late: { percent: 200, least: 96, looping: 512 },
-		growth: { percent: 20, least: 96, looping: 448 },
-		copy: 40,
+		growth: { percent: 20, least: 96, looping: 896 },
+		versions: { percent: 20, least: 96, looping: 448 },
+		copy: 80,
 		copyOnce: 20,
 		copyConverting: 1300,
 		copyPartial: 1300,
 		copyPartialOnce: 1160,
+		calling: 48,
 		entry: 16,
 		record: 128,
 		running: 48,
 		runningGrowth: 96,
-		placed: 8,
-		repeated: 32,
-		callback: 48,
+		placed: 16,
+		repeated: 64,
+		callback: 96,
 		moved: 800,
 	},
 } as const satisfies Record<string, LimitsProfile>;
@@ -127,6 +142,12 @@ export function shareOf(
 ): number {
 	return Math.max(hasLoop ? looping : least, Math.floor((size * percent) / 100));
 }
+
+/**
+ * How many bodies deep the calls in copied bodies get copies themselves. Functions that call
+ * each other have no last one.
+ */
+export const CALLING_DEPTH = 3;
 
 /** Operations, operand occurrences and revisits a family contract may examine. */
 export const CONTRACT_WORK = 32_768;

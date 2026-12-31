@@ -1,15 +1,18 @@
 import { describe, expect, test } from "vitest";
 import * as A from "../../src/compiler/arm64/assembler.ts";
 import { Arm64Machine, roles } from "../../src/compiler/arm64/machine.ts";
-import { BranchRange } from "../../src/compiler/machine.ts";
+import { BranchRange, Reach } from "../../src/compiler/machine.ts";
 import type { Machine } from "../../src/compiler/machine.ts";
 
 const { TAG, T1, VM, D1, D3, D4 } = roles;
 /** The machine's scratch register for an aliased quotient. */
 const SCRATCH = 17;
 
-function words(emit: (machine: Machine) => void, far = false): Array<number> {
-	const machine = new Arm64Machine(far, true);
+function words(
+	emit: (machine: Machine) => void,
+	reach: Reach = Reach.usual,
+): Array<number> {
+	const machine = new Arm64Machine(reach, true);
 	emit(machine);
 	const { code } = machine.finish();
 	const view = new DataView(code.buffer, code.byteOffset, code.byteLength);
@@ -23,12 +26,15 @@ const skip = (cond: A.Condition, count: number) =>
 	(0x54000000 | ((count + 1) << 5) | cond) >>> 0;
 
 /** The words before the label that `emit` branches to, which follows them at once. */
-const before = (emit: (machine: Machine, to: number) => void, far = false) =>
+const before = (
+	emit: (machine: Machine, to: number) => void,
+	reach: Reach = Reach.usual,
+) =>
 	words((machine) => {
 		const to = machine.label();
 		emit(machine, to);
 		machine.bind(to);
-	}, far);
+	}, reach);
 
 describe("moves", () => {
 	test("a 64-bit or double move to itself takes no instruction", () => {
@@ -112,19 +118,19 @@ describe("offsets", () => {
 });
 
 describe("branches", () => {
-	test("a machine for far branches reaches any label but a near one through B", () => {
-		expect(before((m, to) => m.branch64("eq", 1, 2, to), true)).toEqual([
+	test("the machine of the longest reach goes to any label but a near one through B", () => {
+		expect(before((m, to) => m.branch64("eq", 1, 2, to), Reach.any)).toEqual([
 			A.cmp(1, 2),
 			skip(A.Cond.NE, 1),
 			0x14000001,
 		]);
-		expect(before((m, to) => m.branch64("eq", 1, 2, m.near(to)), true)).toEqual([
+		expect(before((m, to) => m.branch64("eq", 1, 2, m.near(to)), Reach.any)).toEqual([
 			A.cmp(1, 2),
 			skip(A.Cond.EQ, 0),
 		]);
 	});
 
-	test("a conditional branch out of reach asks for that machine", () => {
+	test("a branch out of reach asks for the machine of the next one", () => {
 		const body = (m: Machine) => {
 			const end = m.label();
 			m.branchZero32(1, true, end);
@@ -132,7 +138,40 @@ describe("branches", () => {
 			m.bind(end);
 		};
 		expect(() => words(body)).toThrow(BranchRange);
-		expect(words(body, true)).toHaveLength(2 ** 18 + 2);
+		expect(words(body, Reach.any)).toHaveLength(2 ** 18 + 2);
+	});
+
+	test("a test of one bit takes one instruction, and two for a label that may be far", () => {
+		const tests = [
+			(m: Machine, to: number) => m.branchTest32(1, 8, true, to),
+			(m: Machine, to: number) => m.branchNegative32(1, to),
+			(m: Machine, to: number) => m.branch64Immediate("ge", 1, 0, to),
+			(m: Machine, to: number) => m.branchBit(1, 31, false, to),
+		];
+		for (const emit of tests) {
+			expect(before(emit, Reach.short)).toHaveLength(1);
+			expect(before(emit)).toHaveLength(2);
+		}
+		expect(before((m, to) => m.branchTest32(1, 6, true, to), Reach.short)).toHaveLength(
+			2,
+		);
+		const body = (m: Machine) => {
+			const end = m.label();
+			m.branchTest32(1, 8, true, end);
+			for (let index = 0; index < 2 ** 13; index++) m.move32(1, 1);
+			m.bind(end);
+		};
+		expect(() => words(body, Reach.short)).toThrow(BranchRange);
+		expect(words(body)).toHaveLength(2 ** 13 + 2);
+	});
+
+	test("a comparison with zero takes none", () => {
+		expect(before((m, to) => m.branch32Immediate("ne", 1, 0, to))).toEqual(
+			before((m, to) => m.branchZero32(1, false, to)),
+		);
+		expect(before((m, to) => m.branch64Immediate("ls", 1, 0, to))).toEqual(
+			before((m, to) => m.branchZero64(1, true, to)),
+		);
 	});
 
 	test("only the sign bit is tested for a label that isn't near", () => {
@@ -189,6 +228,55 @@ describe("a destination that is an operand", () => {
 			A.cmp(1, TAG),
 			A.cset(TAG, A.Cond.EQ),
 		]);
+	});
+});
+
+describe("two stores next to each other", () => {
+	test("take one instruction, in either order", () => {
+		const pair = [A.stp(2, 3, 1, 8)];
+		expect(
+			words((m) => {
+				m.store64(2, 1, 8);
+				m.store64(3, 1, 16);
+			}),
+		).toEqual(pair);
+		expect(
+			words((m) => {
+				m.store64(3, 1, 16);
+				m.store64(2, 1, 8);
+			}),
+		).toEqual(pair);
+	});
+
+	test("stay apart when code can come in between or asked where it was", () => {
+		const between = [
+			(m: Machine) => m.bind(m.label()),
+			(m: Machine) => void m.offset,
+			(m: Machine) => m.load64(4, 1, 8),
+		];
+		for (const emit of between)
+			expect(
+				words((m) => {
+					m.storeFrame(2, 8);
+					emit(m);
+					m.storeFrame(3, 16);
+				}),
+			).toContain(A.str(3, A.SP, 16));
+	});
+
+	test("stay apart when they are on different objects or out of reach", () => {
+		const stores = [
+			[1, 8, 2, 16],
+			[1, 8, 1, 24],
+			[1, 512, 1, 520],
+		] as const;
+		for (const [first, at, second, next] of stores)
+			expect(
+				words((m) => {
+					m.store64(3, first, at);
+					m.store64(4, second, next);
+				}),
+			).toEqual([A.str(3, first, at), A.str(4, second, next)]);
 	});
 });
 

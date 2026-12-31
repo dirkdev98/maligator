@@ -1222,6 +1222,8 @@ export class Assembler {
 	// Operation index, target label and displacement width for each local branch.
 	#fixups: Array<number> = [];
 	#relocations: Array<Relocation> = [];
+	/** The first word that nothing outside of the code so far refers to. */
+	#open = 0;
 
 	static #take(): Uint32Array {
 		const words = Assembler.#idle ?? new Uint32Array(1024);
@@ -1230,6 +1232,7 @@ export class Assembler {
 	}
 
 	get offset(): number {
+		this.#open = this.#size;
 		return this.#size * 4;
 	}
 
@@ -1294,6 +1297,26 @@ export class Assembler {
 	bind(label: number): void {
 		if (this.#labels[label]! >= 0) fail(`label ${label} bound twice`);
 		this.#labels[label] = this.#size;
+		this.#open = this.#size;
+	}
+
+	/**
+	 * Makes one STP of the store of x<reg> at `offset` from x<base> and the instruction right
+	 * before it, when that stores what is next to it.
+	 */
+	joinStore(reg: Register, base: Register, offset: number): boolean {
+		const last = this.#size - 1;
+		if (last < this.#open) return false;
+		const word = this.#words[last]!;
+		// STR <Xt>, [<Xn|SP>, #imm12 * 8]
+		if (word >>> 22 !== 0x3e4 || ((word >>> 5) & 31) !== base) return false;
+		const before = ((word >>> 10) & 0xfff) * 8;
+		const low = Math.min(before, offset);
+		if (Math.abs(before - offset) !== 8 || low > 63 * 8) return false;
+		const other = word & 31;
+		this.#words[last] =
+			before < offset ? stp(other, reg, base, low) : stp(reg, other, base, low);
+		return true;
 	}
 
 	#branch(word: number, label: number, width: 14 | 19 | 26): void {
