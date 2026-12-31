@@ -1047,6 +1047,21 @@ export interface Relocation {
 /** `constantWords` for x0, per constant; a family repeats the same few constants. */
 const constantSequences = new Map<bigint, ReadonlyArray<number>>();
 
+function constantSequence(value: bigint): ReadonlyArray<number> {
+	const key = BigInt.asUintN(64, value);
+	let words = constantSequences.get(key);
+	if (words === undefined) {
+		words = constantWords(0, key);
+		constantSequences.set(key, words);
+	}
+	return words;
+}
+
+/** How many instructions `movConstant` takes for `value`. */
+export function constantLength(value: bigint): number {
+	return constantSequence(value).length;
+}
+
 /**
  * The shortest sequence that puts a 64-bit constant in x<d>: MOVZ or MOVN with MOVKs
  * for the remaining halfwords, or an ORR of a bitmask immediate, alone or followed by
@@ -1406,14 +1421,8 @@ export class Assembler {
 
 	/** Materializes a 64-bit constant with MOVZ and the fewest MOVKs. */
 	movConstant(d: Register, value: bigint): void {
-		const key = BigInt.asUintN(64, value);
-		let words = constantSequences.get(key);
-		if (words === undefined) {
-			words = constantWords(0, key);
-			constantSequences.set(key, words);
-		}
 		// Every form in the sequence names its destination in bits 0-4.
-		for (const word of words) this.emit(word | register(d));
+		for (const word of constantSequence(value)) this.emit(word | register(d));
 	}
 
 	/** Materializes an int32 in w<d>, clearing the upper half of x<d>. */

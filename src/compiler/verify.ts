@@ -486,7 +486,8 @@ function verifyArm64Adapter(
 		const spare = (register: number) => register === 8 || register === 9;
 		const scratch = rd === 2 || rd === 3 || rd === 6 || spare(rd);
 		const form = (instruction & 0xffc00000) >>> 0;
-		const load = form === 0xf9400000 && spare(rn);
+		// A register that has the VM gives it the constants in there.
+		const load = form === 0xf9400000 && (spare(rn) || rn === 20);
 		const compare = (form === 0x31000000 || form === 0x71000000) && rn === 1 && rd === 31;
 		const constant =
 			(instruction & 0x7f800000) === 0x52800000 ||
