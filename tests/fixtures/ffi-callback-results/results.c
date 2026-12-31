@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "results.h"
+// Zig defines NDEBUG for optimized code, and some of these assertions make the callback's call.
+#undef NDEBUG
 #include <assert.h>
 #include <pthread.h>
 #include <stdatomic.h>
