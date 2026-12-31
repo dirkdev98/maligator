@@ -3,6 +3,7 @@ import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { expect, it } from "vitest";
+import { hostPack } from "../poc/support.ts";
 const repository = path.resolve(import.meta.dirname, "../..");
 it("preserves compound resource owners", () => {
 	const directory = mkdtempSync(path.join(tmpdir(), "mal-ffi-owner-fields-"));
@@ -15,7 +16,13 @@ it("preserves compound resource owners", () => {
 			[path.join(repository, "src/index.ts"), "build", "--production"],
 			{
 				cwd: directory,
-				env: { ...process.env, MALIGATOR_RUNTIME_PACK: undefined },
+				env: {
+					...process.env,
+					MALIGATOR_RUNTIME_PACK: hostPack({
+						primordials: "mutable",
+						realmsEnabled: true,
+					}),
+				},
 				encoding: "utf8",
 				timeout: 240_000,
 			},

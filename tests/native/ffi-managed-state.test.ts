@@ -3,6 +3,7 @@ import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { hostPack } from "../poc/support.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const cliEntry = path.join(repositoryRoot, "src/index.ts");
@@ -20,7 +21,7 @@ describe("retained byte ranges in caller-owned C state", () => {
 	it("retains and bounds C-mutated buffers", () => {
 		const built = spawnSync(process.execPath, [cliEntry, "build", "--production"], {
 			cwd: project,
-			env: { ...process.env, MALIGATOR_RUNTIME_PACK: undefined },
+			env: { ...process.env, MALIGATOR_RUNTIME_PACK: hostPack({ realmsEnabled: true }) },
 			encoding: "utf8",
 			timeout: 240_000,
 		});
@@ -40,7 +41,10 @@ describe("retained byte ranges in caller-owned C state", () => {
 			[cliEntry, "build", "shutdown.ts", "--production"],
 			{
 				cwd: project,
-				env: { ...process.env, MALIGATOR_RUNTIME_PACK: undefined },
+				env: {
+					...process.env,
+					MALIGATOR_RUNTIME_PACK: hostPack({ realmsEnabled: true }),
+				},
 				encoding: "utf8",
 				timeout: 240_000,
 			},
