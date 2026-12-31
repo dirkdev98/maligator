@@ -11,6 +11,7 @@
 #include "utf16.h"
 #include "number_text.h"
 #include "vm.h"
+#include "vm_ops.h"
 
 static void mal_string_require_valid_length(usize length) {
     // Raw constructors have no VM/completion channel. VM-aware producers must
@@ -1309,11 +1310,10 @@ static inline bool mal_string_appends(const MalString *left, const MalString *ri
          left->right->storage == MAL_STRING_STORAGE_CONS);
 }
 
-static __attribute__((noinline)) bool mal_string_append(
-    MalHeap *heap, MalString *left, MalString *right, MalString **out
+static inline MalString *mal_string_extend_buffer(
+    MalHeap *heap, MalString *left, MalString *right, MalString *buffer
 ) {
     usize length = (usize) left->length + right->length;
-    MalString *buffer = left->storage == MAL_STRING_STORAGE_DEPENDENT ? left->parent : nullptr;
     bool latin1 = buffer != nullptr ? buffer->latin1 : left->latin1 && right->latin1;
     usize unit = latin1 ? sizeof(u8) : sizeof(c16);
     if (buffer == nullptr || length > buffer->hash) {
@@ -1332,7 +1332,15 @@ static __attribute__((noinline)) bool mal_string_append(
     if (latin1) mal_string_copy_latin1_to(right, tail);
     else mal_string_copy_range_to(right, 0, right->length, (c16 *) tail);
     buffer->length = (u32) length;
-    *out = mal_string_new_dependent_resolved(heap, buffer, 0, length);
+    return buffer;
+}
+
+static __attribute__((noinline)) bool mal_string_append(
+    MalHeap *heap, MalString *left, MalString *right, MalString **out
+) {
+    MalString *buffer = left->storage == MAL_STRING_STORAGE_DEPENDENT ? left->parent : nullptr;
+    buffer = mal_string_extend_buffer(heap, left, right, buffer);
+    *out = mal_string_new_dependent_resolved(heap, buffer, 0, buffer->length);
     mal_string_carry_hash(*out, left, right);
     return true;
 }
@@ -1511,6 +1519,62 @@ MalValue mal_vm_concat_strings_known(MalVm *vm, MalString *left, MalString *righ
     MalString *result = mal_string_try_extend_prefix(&vm->heap, left, right, length);
     if (result != nullptr) return mal_value_from_string(result);
     MAL_TAIL_RETURN mal_vm_concat_nonempty_other(vm, left, right);
+}
+
+MalValue mal_vm_seal_owned_text(MalValue value) {
+    if (mal_value_is_string(value)) {
+        MalString *string = mal_value_to_string(value);
+        if (string->storage == MAL_STRING_STORAGE_BUILDER) {
+            // A published string keeps its extent even if the binding appends again.
+            string->hash = 0;
+            mal_string_set_storage(string, MAL_STRING_STORAGE_OWNED);
+        }
+    }
+    return value;
+}
+
+MalValue mal_vm_append_owned_text(MalVm *vm, MalValue left, MalValue right) {
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    if (!mal_value_is_string(left) || !mal_value_is_string(right)) {
+        // Conversion can reenter a closure that writes the same binding.
+        return mal_vm_binary_op(vm, MAL_BIN_ADD, mal_vm_seal_owned_text(left), right);
+    }
+
+    MalString *prefix = mal_value_to_string(left);
+    MalString *piece = mal_value_to_string(right);
+    if (piece->length == 0) return left;
+    if (prefix->storage == MAL_STRING_STORAGE_BUILDER) {
+        const usize length = (usize) prefix->length + piece->length;
+        if (length > MAL_STRING_MAX_CODE_UNITS) {
+            mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid string length");
+            return MAL_VALUE_UNDEFINED;
+        }
+        if (prefix->latin1 && piece->length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS &&
+            length <= prefix->hash) {
+            const u8 *units = mal_string_contiguous_latin1(piece);
+            if (units != nullptr) {
+                mal_string_copy_inline_latin1(
+                    (u8 *) prefix->latin1_units + prefix->length, units, piece->length);
+                prefix->length = (u32) length;
+                return left;
+            }
+        }
+        MalString *buffer = !prefix->latin1 || piece->latin1 ? prefix : nullptr;
+        return mal_value_from_string(mal_string_extend_buffer(&vm->heap, prefix, piece, buffer));
+    }
+
+    MalValue result = mal_vm_concat_strings_known(vm, prefix, piece);
+    if (prefix->length != 0 && mal_value_is_string(result)) {
+        MalString *view = mal_value_to_string(result);
+        // Only a new longest view can own the buffer. Every published prefix
+        // ends before the nonempty suffix that just extended it.
+        if (view->storage == MAL_STRING_STORAGE_DEPENDENT && view->slice_offset == 0 &&
+            !view->hash_valid && view->parent->storage == MAL_STRING_STORAGE_BUILDER &&
+            view->length == view->parent->length) {
+            return mal_value_from_string(view->parent);
+        }
+    }
+    return result;
 }
 
 static MalString *mal_string_new_latin1(

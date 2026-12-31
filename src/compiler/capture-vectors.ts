@@ -22,7 +22,9 @@ import {
 import type { FamilyIr } from "./ir.ts";
 import { CONTEXT_KIND_WORK } from "./limits.ts";
 import { isInLoopOf } from "./loops.ts";
-import { Operand, operandUse } from "./runtime-operations.ts";
+import { assignOwnedText } from "./owned-context-text.ts";
+import type { OwnedTextEdits } from "./owned-context-text.ts";
+import { Operand, operandUse, runtime } from "./runtime-operations.ts";
 import { kindsByOperation, kindsIn, registeredSymbolName } from "./types.ts";
 import { DeclarationCaptures } from "./value-answers.ts";
 import type { CaptureWrite, ContextWrite, ValueSources } from "./value-answers.ts";
@@ -364,11 +366,14 @@ interface ContextFamily {
 }
 
 interface Cell {
+	readonly owner: ContextFamily;
 	kinds: number;
+	ambiguousWrite: boolean;
 	readonly stores: Array<readonly [ContextFamily, ContextWrite]>;
 }
 
 interface ContextCells {
+	readonly ownershipClosed: boolean;
 	readonly reads: ReadonlyMap<ContextFamily, ReadonlyMap<number, ReadonlyArray<Cell>>>;
 	readonly omitted: ReadonlyMap<ContextFamily, ReadonlyMap<number, string>> | undefined;
 }
@@ -397,6 +402,7 @@ export function layOutContextKinds(
 	families: Map<string, FamilyIr>,
 	reachable: ReadonlyArray<string>,
 	ownerOf: (family: string) => string | null,
+	ownedText?: Map<string, OwnedTextEdits>,
 ): boolean {
 	if (!reachable.some((name) => countOf(families.get(name)!, FamilyFlag.contextReads)))
 		return false;
@@ -411,6 +417,18 @@ export function layOutContextKinds(
 	const complete = solveCells(reads, quota);
 	if (observeKinds !== undefined) observeCells(bodies, complete ? input : "quota");
 	if (!complete) return false;
+	if (ownedText !== undefined && input.ownershipClosed) {
+		const edits = assignOwnedText(reads);
+		const copyContext = runtime("copyContext");
+		if (
+			edits.size !== 0 &&
+			![...bodies.values()].some(({ ir }) =>
+				ir.op.some((op, site) => op === Op.Runtime && ir.a[site] === copyContext),
+			)
+		) {
+			for (const [family, edit] of edits) ownedText.set(family, edit);
+		}
+	}
 	let published = false;
 	for (const [body, sites] of reads) {
 		const contextKinds = readCellKinds(sites, false);
@@ -452,11 +470,17 @@ function contextCells(
 			for (const { body: root, site } of roots) {
 				const name = key(root, site, write.slot);
 				let cell = cells.get(name);
-				if (cell === undefined) cells.set(name, (cell = { kinds: 0, stores: [] }));
+				if (cell === undefined)
+					cells.set(
+						name,
+						(cell = { owner: root, kinds: 0, ambiguousWrite: false, stores: [] }),
+					);
+				cell.ambiguousWrite ||= roots.length !== 1;
 				cell.stores.push([body, write]);
 			}
 		}
 	}
+	let ownershipClosed = true;
 	const reads = new Map<ContextFamily, Map<number, ReadonlyArray<Cell>>>();
 	const omitted =
 		observeKinds === undefined
@@ -469,23 +493,28 @@ function contextCells(
 		for (const [slot, site] of contextSources(body).contextReads) {
 			// A raw read also returns the empty marker which the TDZ test consumes.
 			if (ir.a[site] !== READ_CONTEXT) {
+				ownershipClosed = false;
 				skipped?.set(site, "raw read");
 				continue;
 			}
 			const roots = contexts.contexts(body, ir.operands[ir.b[site]!]!);
 			if (roots === undefined || !Number.isSafeInteger(slot)) {
+				ownershipClosed = false;
 				skipped?.set(site, "unknown read");
 				continue;
 			}
 			if (quota?.spend(roots.length) === false) return "quota";
 			const possible = roots.map(({ body, site }) => cells.get(key(body, site, slot)));
 			if (possible.every((cell) => cell !== undefined)) found.set(site, possible);
-			else skipped?.set(site, "no store");
+			else {
+				ownershipClosed = false;
+				skipped?.set(site, "no store");
+			}
 		}
 		if (found.size !== 0) reads.set(body, found);
 		if (skipped?.size) omitted!.set(body, skipped);
 	}
-	return { reads, omitted };
+	return { reads, omitted, ownershipClosed };
 }
 
 function observeCells(

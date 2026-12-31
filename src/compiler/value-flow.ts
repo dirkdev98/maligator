@@ -198,6 +198,7 @@ const Runtime = {
 	objectSpread: runtime("objectSpread"),
 	rawContext: runtime("rawContext"),
 	readContext: runtime("readContext"),
+	readSealedContext: runtime("readSealedContext"),
 	requireCommonJS: runtime("requireCommonJS"),
 	requireDestructurable: runtime("requireDestructurable"),
 	requireThis: runtime("requireThis"),
@@ -2761,7 +2762,11 @@ export function file<K, V>(lists: Map<K, Array<V>>, key: K, entry: V): void {
 }
 
 function isContextRead(operation: number): boolean {
-	return operation === Runtime.readContext || operation === Runtime.rawContext;
+	return (
+		operation === Runtime.readContext ||
+		operation === Runtime.readSealedContext ||
+		operation === Runtime.rawContext
+	);
 }
 
 function isEmpty(record: object): boolean {

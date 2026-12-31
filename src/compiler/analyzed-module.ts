@@ -158,6 +158,12 @@ export type CapturedReads = readonly [family: string, bindings: ReadonlyArray<st
 
 /** Declaration answers needed to open one family from a summary hit. */
 export interface FamilyReconstruction {
+	readonly ownedText?:
+		| {
+				readonly appends: ReadonlyArray<number>;
+				readonly seals: ReadonlyArray<number>;
+		  }
+		| undefined;
 	readonly revisits: number;
 	readonly sites?: CallSites | undefined;
 	/** The calls that gave way to the body of their function. */

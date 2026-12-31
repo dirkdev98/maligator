@@ -114,6 +114,7 @@ interface BindingSites {
 const CONTEXT_IN = runtime("initializeContext");
 const CONTEXT_SET = runtime("assignContext");
 const CONTEXT_READ = runtime("readContext");
+const CONTEXT_SEAL = runtime("readSealedContext");
 const CONTEXT_RAW = runtime("rawContext");
 const CONTEXT_NEW = runtime("newContext");
 const CONTEXT_COPY = runtime("copyContext");
@@ -389,13 +390,18 @@ function bindingSites(ir: FamilyIr): BindingSites {
 					}
 				} else if (
 					operation === CONTEXT_READ ||
+					operation === CONTEXT_SEAL ||
 					operation === CONTEXT_RAW ||
 					operation === CONTEXT_IN ||
 					operation === CONTEXT_SET
 				) {
 					const key = ir.operands[start + 1]!;
 					const slot = ir.op[key] === Op.Number ? ir.constants[ir.a[key]!]! : NaN;
-					if (operation === CONTEXT_READ || operation === CONTEXT_RAW)
+					if (
+						operation === CONTEXT_READ ||
+						operation === CONTEXT_SEAL ||
+						operation === CONTEXT_RAW
+					)
 						contextReads.push([slot, site]);
 					else
 						contextWrites.push({

@@ -2393,12 +2393,13 @@ export const CENSUS_CLASSES = (() => {
 			name === "initializeContext" ||
 			name === "assignContext" ||
 			name === "readContext" ||
+			name === "readSealedContext" ||
 			name === "rawContext" ||
 			name === "directEval" ||
 			name === "argumentsObject"
 		)
 			join(row, FamilyFlag.contextAccesses);
-		if (name === "readContext" || name === "rawContext")
+		if (name === "readContext" || name === "readSealedContext" || name === "rawContext")
 			join(row, FamilyFlag.contextReads);
 	}
 	return rows;

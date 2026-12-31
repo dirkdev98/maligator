@@ -1848,6 +1848,11 @@ MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
     return MAL_OPERATION_RESULT(mal_vm_binary_op(vm, binary, left, right));
 }
 
+MalValue mal_poc_append_owned_text(MalVm *vm, MalValue left, MalValue right) {
+    MAL_POC_HELPER_VALUES(vm, appendOwnedText, left, right);
+    MAL_SCOPED_TAIL_RETURN(mal_vm_append_owned_text(vm, left, right));
+}
+
 bool mal_poc_strict_equals(MalVm *vm, MalValue left, MalValue right) {
     MAL_POC_HELPER_VALUES(vm, strictEquals, left, right);
     (void) vm;
@@ -8643,17 +8648,22 @@ static inline __attribute__((always_inline)) MalValue mal_poc_runtime_operation(
         if (count != 1 || !mal_value_is_function_object(operands[0])) abort();
         return mal_poc_receiver_of(vm, mal_value_to_function_object(operands[0]));
     case MAL_POC_RUNTIME_RAW_CONTEXT:
-    case MAL_POC_RUNTIME_READ_CONTEXT: {
+    case MAL_POC_RUNTIME_READ_CONTEXT:
+    case MAL_POC_RUNTIME_READ_SEALED_CONTEXT: {
         if (count != 2 && (function == MAL_POC_RUNTIME_RAW_CONTEXT || count != 3)) abort();
         MalEnv *context = mal_poc_context(operands[0]);
         i32 slot = mal_poc_context_slot(context, operands[1]);
         MalValue value = mal_env_slot_load(context, slot);
-        if (function == MAL_POC_RUNTIME_READ_CONTEXT && value == MAL_VALUE_EMPTY) {
+        if (function != MAL_POC_RUNTIME_RAW_CONTEXT && value == MAL_VALUE_EMPTY) {
             if (count != 3) abort();
             mal_poc_throw_uninitialized(vm, operands[2]);
         }
-        return value;
+        return function == MAL_POC_RUNTIME_READ_SEALED_CONTEXT
+            ? mal_vm_seal_owned_text(value) : value;
     }
+    case MAL_POC_RUNTIME_APPEND_OWNED_TEXT:
+        if (count != 2) abort();
+        return mal_vm_append_owned_text(vm, operands[0], operands[1]);
     case MAL_POC_RUNTIME_INITIALIZE_CONTEXT:
     case MAL_POC_RUNTIME_ASSIGN_CONTEXT: {
         if (count != 3 && (function == MAL_POC_RUNTIME_INITIALIZE_CONTEXT || count != 4)) abort();

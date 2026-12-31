@@ -61,6 +61,8 @@ import {
 	NODE_HOST_NAMESPACE,
 } from "./node-host.ts";
 import { optimize } from "./optimize.ts";
+import { applyOwnedText } from "./owned-context-text.ts";
+import type { OwnedTextEdits } from "./owned-context-text.ts";
 import { placeBodies, placeCalls, waitsForOthers } from "./placements.ts";
 import type { PlacedFamily } from "./placements.ts";
 import { describeFlow } from "./value-flow.ts";
@@ -308,10 +310,26 @@ export function optimizeDeclaration(
 	// A maker can store what it read from a cell, so the vectors take their kinds again once
 	// the cells have theirs.
 	const makersFirst = [...reachable];
-	if (layOutContextKinds(optimized, makersFirst, ownerOf))
+	const ownedText = new Map<string, OwnedTextEdits>();
+	if (
+		layOutContextKinds(
+			optimized,
+			makersFirst,
+			ownerOf,
+			inputs.runtimeSource ? undefined : ownedText,
+		)
+	)
 		for (const name of reachable) layOutVectors(name, optimized);
 	if (checksAnswers()) checkCaptureKinds(optimized, makersFirst, ownerOf);
 	observeCopyKinds(optimized, makersFirst);
+	for (const [family, edits] of ownedText) {
+		const before = optimized.get(family)!;
+		const after = applyOwnedText(before, edits);
+		if (after === undefined) throw new Error(`${family}: invalid owned text accesses`);
+		if (checksAnswers()) FamilyAnalysis.verify(after);
+		FamilyAnalysis.revise(before, after, "values", [...edits.appends, ...edits.seals]);
+		optimized.set(family, after);
+	}
 	lap?.("optimize");
 
 	const kept = new Map<string, DeclaredFamily>();
@@ -421,7 +439,7 @@ export function optimizeDeclaration(
 		);
 		if (
 			beforeVectors !== undefined ||
-			(digest !== undefined && ir.contextKinds !== undefined)
+			(digest !== undefined && (ir.contextKinds !== undefined || ownedText.has(name)))
 		)
 			summary.reconstruction = reconstructionOf(
 				ir,
@@ -431,6 +449,7 @@ export function optimizeDeclaration(
 				placed?.get(name),
 				inlined.has(name),
 				uses,
+				ownedText.get(name),
 			);
 		summaries.push(summary);
 		lap?.("summarize");
@@ -454,6 +473,7 @@ function reconstructionOf(
 	placed: PlacedFamily | undefined,
 	inlined: boolean,
 	uses: ObjectUses,
+	ownedText: OwnedTextEdits | undefined,
 ): FamilyReconstruction {
 	const captures: Array<number> = [];
 	const closureCalls: Array<number> = [];
@@ -488,6 +508,7 @@ function reconstructionOf(
 		captures: orNone(captures),
 		closureCalls: orNone(closureCalls),
 		contextKinds: ir.contextKinds === undefined ? undefined : [...ir.contextKinds],
+		ownedText,
 		vectors: orNone(vectors),
 		global: orNone(uses.global),
 		intl: orNone(uses.intl),
@@ -560,10 +581,15 @@ export function reconstructFamily(
 	};
 	const body = bodyOf(name);
 	if (body === undefined) return undefined;
-	const ir = reconstructVectors(
+	const withVectors = reconstructVectors(
 		reconstruction.inlined ? withoutBody(body.ir) : body.ir,
 		reconstruction,
 	);
+	if (withVectors === undefined) return undefined;
+	const ir =
+		reconstruction.ownedText === undefined
+			? withVectors
+			: applyOwnedText(withVectors, reconstruction.ownedText);
 	if (ir === undefined) return undefined;
 	const originOf = (family: string) =>
 		absoluteOrigin(summaries.get(family)!.relativeOrigin, unit.origin);

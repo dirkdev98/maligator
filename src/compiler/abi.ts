@@ -33,6 +33,7 @@ export const GeneratorSpread = {
 /** Every helper a family may call, by role. */
 export const HELPERS = {
 	binary: "_mal_poc_binary",
+	appendOwnedText: "_mal_poc_append_owned_text",
 	strictEquals: "_mal_poc_strict_equals",
 	typeof: "_mal_poc_typeof",
 	stringEqualsCodeUnit: "_mal_poc_string_equals_code_unit",

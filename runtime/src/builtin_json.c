@@ -1165,16 +1165,23 @@ typedef struct MalJsonPlainState {
     MalJsonFrame inline_frames[MAL_JSON_INLINE_FRAMES];
 } MalJsonPlainState;
 
-static bool mal_json_plain_prototype(MalJsonPlainState *state, MalObject *prototype) {
-    MalHeap *heap = &state->vm->heap;
-    u64 chain_epoch = mal_prototype_chain_epoch;
+static bool mal_json_cached_plain_prototype(const MalHeap *heap, const MalObject *prototype) {
+    if (prototype == nullptr) return true;
+    const u64 chain_epoch = mal_prototype_chain_epoch;
     for (usize i = 0; i < countof(heap->json_plain_prototypes); i++) {
-        if (heap->json_plain_prototypes[i].object == prototype && prototype != nullptr &&
+        if (heap->json_plain_prototypes[i].object == prototype &&
             chain_epoch != 0 && heap->json_plain_prototypes[i].chain_epoch == chain_epoch &&
             heap->json_plain_prototypes[i].heap_epoch == heap->epoch) {
             return true;
         }
     }
+    return false;
+}
+
+static bool mal_json_plain_prototype(MalJsonPlainState *state, MalObject *prototype) {
+    MalHeap *heap = &state->vm->heap;
+    if (mal_json_cached_plain_prototype(heap, prototype)) return true;
+    const u64 chain_epoch = mal_prototype_chain_epoch;
     MalObject *proven = prototype;
     MalObject *current = prototype;
     while (current != nullptr) {
@@ -1213,11 +1220,15 @@ static bool mal_json_plain_prototype(MalJsonPlainState *state, MalObject *protot
     return true;
 }
 
+static inline bool mal_json_has_plain_record_storage(const MalObject *object) {
+    return mal_object_shape(object) != nullptr && !mal_object_has_public_overflow(object) &&
+        !object->is_arguments && !object->is_raw_json;
+}
+
 static bool mal_json_plain_shape(
     MalJsonPlainState *state, MalObject *object, MalJsonFrame *frame
 ) {
-    if (mal_object_shape(object) == nullptr || mal_object_has_public_overflow(object) ||
-        object->is_arguments || object->is_raw_json) return false;
+    if (!mal_json_has_plain_record_storage(object)) return false;
     state->call_shapes++;
     MalJsonPointerEntry *cached = mal_json_pointer_find(state->shapes, mal_object_shape(object));
     if (cached != nullptr && cached->value != nullptr) {
@@ -1736,6 +1747,32 @@ static __attribute__((noinline)) bool mal_json_plain_flat_nested_record(
     return true;
 }
 
+/** Returns the first member that needs more than the flat scalar writer. */
+static inline usize mal_json_classify_flat_members(
+    const MalObject *object, const MalJsonShapePlan *plan,
+    MalJsonFlatMember *members, u64 *record_bytes
+) {
+    // At most MAL_JSON_FLAT_RECORD_MEMBERS bounded widths fit in u64.
+    u64 bytes = 1 + plan->count;
+    for (usize i = 0; i < plan->count; i++) {
+        const MalJsonKeyPlan *key = &plan->keys[i];
+        if (key->length == 0) {
+            members[i].scalar.value = MAL_VALUE_UNDEFINED;
+            *record_bytes = bytes;
+            return i;
+        }
+        const MalValue value = mal_object_field_load(object, key->slot);
+        MalJsonFlatMember *member = &members[i];
+        if (!mal_json_flat_scalar(value, member)) {
+            *record_bytes = bytes;
+            return i;
+        }
+        bytes += (u64) key->length + member->width;
+    }
+    *record_bytes = bytes;
+    return plan->count;
+}
+
 /**
  * Writes a cached-plan record with readily representable scalar members in one reservation.
  * Without indentation a member can also be such a record itself. Any other record
@@ -1751,19 +1788,13 @@ static bool mal_json_plain_flat_record(
         plan->count > MAL_JSON_FLAT_RECORD_MEMBERS) return false;
     if (state->gap_length != 0 && state->latin1_gap == nullptr) return false;
     MalJsonFlatMember members[MAL_JSON_FLAT_RECORD_MEMBERS];
-    // Bounded scalar/key widths fit in u64; narrowing must not wrap a 32-bit reservation.
-    u64 record_bytes = 1 + plan->count;
-    for (usize i = 0; i < plan->count; i++) {
-        const MalJsonKeyPlan *key = &plan->keys[i];
-        if (key->length == 0) return false;
-        MalValue value = mal_object_field_load(object, key->slot);
-        MalJsonFlatMember *member = &members[i];
-        if (!mal_json_flat_scalar(value, member)) {
-            return state->gap_length == 0 && mal_value_is_object(value) &&
-                mal_json_plain_flat_nested_record(
-                    plain, builder, object, plan, members, i, record_bytes);
-        }
-        record_bytes += (u64) key->length + member->width;
+    u64 record_bytes;
+    const usize first = mal_json_classify_flat_members(object, plan, members, &record_bytes);
+    if (first < plan->count) {
+        const MalValue value = members[first].scalar.value;
+        return state->gap_length == 0 && mal_value_is_object(value) &&
+            mal_json_plain_flat_nested_record(
+                plain, builder, object, plan, members, first, record_bytes);
     }
     if (record_bytes > SIZE_MAX) return false;
     usize needed = (usize) record_bytes;
@@ -2505,6 +2536,30 @@ done:
     return handled;
 }
 
+// A warmed shape plan proves its own descriptors. Its prototype proof is separate
+// because changing a prototype does not have to change the receiver's shape.
+static __attribute__((noinline)) MalString *mal_json_try_flat_root(
+    MalVm *vm, const MalObject *object
+) {
+    MalJsonPointerEntry *cached =
+        mal_json_pointer_find(&vm->json_plan_cache->shapes, mal_object_shape(object));
+    if (cached == nullptr || cached->value == nullptr) return nullptr;
+    const MalJsonShapePlan *plan = cached->value;
+    if (plan->count == 0 || plan->count > MAL_JSON_FLAT_RECORD_MEMBERS ||
+        plan->escaped_keys.buffer.utf16 ||
+        !mal_json_cached_plain_prototype(&vm->heap, mal_object_prototype(object))) return nullptr;
+
+    MalJsonFlatMember members[MAL_JSON_FLAT_RECORD_MEMBERS];
+    u64 bytes;
+    if (mal_json_classify_flat_members(object, plan, members, &bytes) != plan->count ||
+        bytes > MAL_STRING_CELL_LATIN1_CODE_UNITS) return nullptr;
+    MalString *result = mal_string_new_latin1_cell(&vm->heap, (usize) bytes);
+    mal_json_write_flat_record(mal_string_inline_latin1(result), plan,
+        &plan->escaped_keys.buffer, members, nullptr, nullptr, 0, 0);
+    MAL_PERF_COUNT(json_flat_records);
+    return result;
+}
+
 static MalValue mal_builtin_json_stringify(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
     (void) new_target;
@@ -2513,6 +2568,16 @@ static MalValue mal_builtin_json_stringify(MalVm *vm, MalValue this_value, const
     MalValue value = arg_count >= 1 ? args[0] : mal_value_new_undefined();
     MalValue replacer = arg_count >= 2 ? args[1] : mal_value_new_undefined();
     MalValue space = arg_count >= 3 ? args[2] : mal_value_new_undefined();
+
+    if (mal_value_is_undefined(replacer) && mal_value_is_undefined(space) &&
+        vm->json_plan_cache != nullptr && !vm->json_plan_cache->borrowed &&
+        mal_value_is_heap_type(value, MAL_HEAP_OBJECT)) {
+        const MalObject *object = mal_value_to_object(value);
+        if (mal_json_has_plain_record_storage(object)) {
+            MalString *flat = mal_json_try_flat_root(vm, object);
+            if (flat != nullptr) return mal_value_from_string(flat);
+        }
+    }
 
     // Field by field: a designated initializer would zero the inline cycle table.
     MalJsonState state;

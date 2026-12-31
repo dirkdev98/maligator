@@ -956,6 +956,8 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_DESTRUCTURE_GENERATOR_CALL,
     MAL_POC_RUNTIME_ARRAY_FROM_GENERATOR_CALL,
     MAL_POC_RUNTIME_GENERATOR_FIRST_RUN,
+    MAL_POC_RUNTIME_APPEND_OWNED_TEXT,
+    MAL_POC_RUNTIME_READ_SEALED_CONTEXT,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -1161,6 +1163,7 @@ MalValue mal_poc_native(
     MalVm *vm, MalPocNative callback, MalValue receiver, const MalValue *args, int32_t count);
 /** A binary operator (MalPocBinaryOp) with the complete language semantics. */
 MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right);
+MalValue mal_poc_append_owned_text(MalVm *vm, MalValue left, MalValue right);
 /** `value === s` for a one-unit string `s`. Never runs JavaScript, allocates or throws. */
 MalValue mal_poc_string_equals_code_unit(MalVm *vm, MalValue value, uint32_t unit);
 /* Strict equality. It neither throws nor collects, unlike the other operators of `mal_poc_binary`. */

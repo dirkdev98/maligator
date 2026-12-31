@@ -292,6 +292,9 @@ MalValue mal_vm_add(MalVm *vm, MalValue left, MalValue right);
 
 // Inputs are rooted primitive strings; pending throws and length-limit errors are preserved.
 MalValue mal_vm_concat_strings_known(MalVm *vm, MalString *left, MalString *right);
+/* Only code whose slot keeps an unobserved builder may return it from append. */
+MalValue mal_vm_append_owned_text(MalVm *vm, MalValue left, MalValue right);
+MalValue mal_vm_seal_owned_text(MalValue value);
 // `+` over a String and a primitive whose ToString cannot call user code or throw.
 MalValue mal_vm_concat_primitive_strings(MalVm *vm, MalValue left, MalValue right);
 MalValue mal_vm_string_concat_length_slow(

@@ -1470,6 +1470,19 @@ const OPERATIONS = [
 			},
 		],
 	},
+	{
+		name: "appendOwnedText",
+		operands: exactly(2),
+		paths: acrossEngines(
+			"appendOwnedText",
+			row(Type.string | Type.number | Type.bigint, UNKNOWN, uses([U, U])),
+		),
+	},
+	{
+		name: "readSealedContext",
+		operands: optionally(3),
+		paths: dispatched(ANY, RAISES | READS | WRITES, uses([R | A, 0, 0])),
+	},
 ] as const satisfies ReadonlyArray<RuntimeOperation>;
 
 export type RuntimeName = (typeof OPERATIONS)[number]["name"];
