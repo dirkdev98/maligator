@@ -211,6 +211,9 @@ MalValue *mal_table_private_value_slot(MalTable *table, MalSymbol *symbol);
 /** Publish a data descriptor during construction, when the caller knows the key is absent. */
 void mal_table_append_new_data(MalTable *table, MalKey key, MalValue value, u8 flags);
 
+/** Fill a row of a reserved, unpublished dictionary using its prepared probe slot. */
+bool mal_table_import_data(MalTable *table, u32 slot, MalKey key, MalValue value);
+
 /**
  * Insert a new entry for key, or return the existing live entry if present.
  * When non-null, `inserted` reports which result was returned.

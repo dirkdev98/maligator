@@ -8,6 +8,8 @@ import {
 	ENTRY_NAME_LENGTH,
 	DefinitionField,
 	MAX_SHAPED_FIELDS,
+	MODULE_IMAGE_HEADER,
+	MODULE_IMAGE_REFERENCE,
 	SITE_SECTION,
 	SITE_SEGMENT,
 	SITE_SYMBOL,
@@ -282,9 +284,29 @@ export function isMachoPathReference(
 export function rowPointers(
 	size: number,
 	symbol: string,
-	{ copied, numbers, iteratorNext }: RowTargets = { copied: [] },
-): Array<{ readonly offset: number; readonly symbol: string; readonly copied?: true }> {
+	{ copied, numbers, iteratorNext, image }: RowTargets = { copied: [] },
+): Array<{
+	readonly offset: number;
+	readonly symbol: string;
+	readonly relativeOnX64?: true;
+}> {
 	const start = size - copied.length * COPIED_ROW_SIZE;
+	const references =
+		image === undefined
+			? []
+			: image.definitions.map((definition, index) => {
+					const attachmentSize =
+						Math.ceil(image.bytes / DEFINITION_ALIGNMENT) * DEFINITION_ALIGNMENT;
+					return {
+						offset:
+							start -
+							attachmentSize +
+							MODULE_IMAGE_HEADER +
+							index * MODULE_IMAGE_REFERENCE,
+						symbol: definition,
+						relativeOnX64: true as const,
+					};
+				});
 	return [
 		{ offset: 0, symbol },
 		...(numbers === undefined
@@ -293,10 +315,11 @@ export function rowPointers(
 		...(iteratorNext === undefined
 			? []
 			: [{ offset: DefinitionField.iteratorNext, symbol: iteratorNext }]),
+		...references,
 		...copied.map((definition, index) => ({
 			offset: start + index * COPIED_ROW_SIZE,
 			symbol: definition,
-			copied: true as const,
+			relativeOnX64: true as const,
 		})),
 	];
 }
@@ -479,7 +502,7 @@ export function verifyDefinitionRow(
 	const flags = field(DefinitionField.flags);
 	const wide = flags & DefinitionFlag.wideName ? 1 : 0;
 	const file = field(DefinitionField.file);
-	const aliasBytes = field(DefinitionField.workerAliasBytes);
+	const attachmentBytes = field(DefinitionField.attachmentBytes);
 	if (nameLength < ENTRY_NAME_LENGTH) fail("definition row name");
 	if (
 		(flags >>> DefinitionFlag.countShift > MAX_SHAPED_FIELDS &&
@@ -495,11 +518,12 @@ export function verifyDefinitionRow(
 		fail("definition row flags");
 	if (file !== fileAddend) fail("definition row file addend");
 	if (
-		aliasBytes < 0 ||
-		(aliasBytes > 0 && !(flags & DefinitionFlag.workerEntry)) ||
+		attachmentBytes < 0 ||
+		(attachmentBytes > 0 &&
+			!(flags & (DefinitionFlag.workerEntry | DefinitionFlag.commonJS))) ||
 		(flags & DefinitionFlag.poolEntry && !(flags & DefinitionFlag.workerEntry))
 	)
-		fail("definition row worker entry");
+		fail("definition row attachment");
 	const padded = (bytes: number) =>
 		Math.ceil(bytes / DEFINITION_ALIGNMENT) * DEFINITION_ALIGNMENT;
 	const nameBytes = Math.max(0, nameLength) * (wide + 1);
@@ -507,11 +531,11 @@ export function verifyDefinitionRow(
 	const positionCount = field(DefinitionField.positionCount);
 	if (copiedCount < 0 || copiedCount > positionCount)
 		fail(`${copiedCount} copied positions of ${positionCount}`);
-	const texts = padded(nameBytes) + padded(aliasBytes);
+	const texts = padded(nameBytes) + padded(attachmentBytes);
 	const copiedAt = DEFINITION_HEADER_SIZE + texts;
 	if (size !== copiedAt + copiedCount * COPIED_ROW_SIZE)
 		fail(
-			`definition row of ${size} bytes for a name of ${nameBytes} and aliases of ${aliasBytes}`,
+			`definition row of ${size} bytes for a name of ${nameBytes} and an attachment of ${attachmentBytes}`,
 		);
 	const length = field(DefinitionField.length);
 	const params = field(DefinitionField.parameterCount);

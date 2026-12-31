@@ -155,6 +155,7 @@ struct Family {
     uint32_t definition_size;
     /* What the copied positions of its definition stand for. */
     MalPocCopiedPosition *copied;
+    MalPocImageAttachment *module_image;
     const uint8_t *symbol;
     uint32_t symbol_length;
     /* The function its frames name: itself, or the public one of a private entry. */
@@ -715,21 +716,34 @@ static const char *read_definition(Family *family, const uint8_t *bytes, uint32_
     const MalPocDefinition *row = &definition->row;
     uint64_t name = row->flags & MAL_POC_DEFINITION_WIDE_NAME ? (uint64_t) row->name_length * 2
                                                               : (uint64_t) row->name_length;
-    uint64_t aliases = sizeof(MalPocDefinition) + padded(name) + padded((uint64_t) (uint32_t) row->file);
-    uint64_t copied = aliases + padded((uint64_t) (uint32_t) row->worker_alias_bytes);
+    uint64_t attachment = sizeof(MalPocDefinition) + padded(name) + padded((uint64_t) (uint32_t) row->file);
+    uint64_t copied = attachment + padded((uint64_t) (uint32_t) row->attachment_bytes);
     uint64_t row_size = copied + (uint64_t) (uint32_t) row->copied_count * sizeof(MalPocCopiedPosition);
-    if (row->name_length < 0 || row->file < 0 || row->worker_alias_bytes < 0 || row->position_count < 0 ||
+    if (row->name_length < 0 || row->file < 0 || row->attachment_bytes < 0 || row->position_count < 0 ||
         row->copied_count < 0 || row->copied_count > row->position_count ||
-        (!(row->flags & MAL_POC_DEFINITION_WORKER_ENTRY) &&
-            (row->worker_alias_bytes > 0 || (row->flags & MAL_POC_DEFINITION_POOL_ENTRY))) ||
+        (row->attachment_bytes > 0 &&
+            !(row->flags & (MAL_POC_DEFINITION_WORKER_ENTRY | MAL_POC_DEFINITION_COMMONJS))) ||
+        ((row->flags & MAL_POC_DEFINITION_POOL_ENTRY) &&
+            !(row->flags & MAL_POC_DEFINITION_WORKER_ENTRY)) ||
         (uint64_t) row->positions != row_size ||
         row_size > row_bytes ||
         row->entry != nullptr || row->numbers != nullptr || row->iterator_next != nullptr ||
         row->function != 0 || row->site_count != 0 || row->key_count != 0 ||
         row->parameter_count != (int32_t) parameters || row->line < 1 || row->column < 0)
         return "a definition row is malformed";
-    if (row->worker_alias_bytes > 0 && bytes[aliases + (uint32_t) row->worker_alias_bytes - 1] != '\0')
+    if ((row->flags & MAL_POC_DEFINITION_WORKER_ENTRY) && row->attachment_bytes > 0 &&
+        bytes[attachment + (uint32_t) row->attachment_bytes - 1] != '\0')
         return "a worker entry alias is unterminated";
+    if ((row->flags & MAL_POC_DEFINITION_COMMONJS) && row->attachment_bytes > 0) {
+        uint8_t *image = (uint8_t *) &definition->row + attachment;
+        if (image[0] != '2') {
+            MalPocImageAttachment *graph = (MalPocImageAttachment *) image;
+            size_t prefix;
+            if (!mal_poc_image_reference_bytes(graph, (size_t) row->attachment_bytes, &prefix) ||
+                image[prefix] != '2') return "a prepared module graph is malformed";
+            family->module_image = graph;
+        }
+    }
     const uint8_t *table = (const uint8_t *) row;
     MalPocPositionReader positions = {.at = table + row->positions, .end = table + row_bytes};
     for (const uint8_t *byte = positions.at; byte < positions.end; byte++)
@@ -799,6 +813,11 @@ static const char *read_family(
     family->kind = (FamilyKind) kind;
     const char *error = read_definition(family, definition, definition_size, parameters);
     if (error != nullptr) return error;
+    if (family->module_image != nullptr)
+        for (uint32_t ref = 0; ref < family->module_image->count; ref++) {
+            int64_t source = family->module_image->refs[ref].source;
+            if (source < 0 || source >= closure_count) return "a prepared module graph names no closure";
+        }
     for (int32_t row = 0; row < family->definition->row.copied_count; row++) {
         const MalPocCopiedPosition *copied = &family->copied[row];
         int32_t positions = family->definition->row.position_count;
@@ -1193,6 +1212,15 @@ static const char *load_image(
             if (source == nullptr) return "a copied position comes from no function of the image";
             copied->source = source->index;
         }
+        if (family->module_image != nullptr)
+            for (uint32_t ref = 0; ref < family->module_image->count; ref++) {
+                MalPocImageReference *reference = &family->module_image->refs[ref];
+                const Text *symbol = &closures[index][reference->source];
+                const Family *definition = find_family(by_symbol, image->count, symbol->bytes, symbol->length);
+                if (definition == nullptr || definition->kind != FAMILY_CLOSURE)
+                    return "a prepared module graph does not name a closure family";
+                reference->source = definition->index;
+            }
         for (uint32_t op = 0; op < family->length; op++) {
             Operation *operation = &family->operations[op];
             if (operation->op == MAL_OP_CALL) {
@@ -2109,13 +2137,19 @@ static void release_binding(void *data) {
     free(binding);
 }
 
-/* Points the copied positions of a bound family at the rows they come from. */
-static void link_copied(const MalPortableBinding *binding, uint32_t index) {
+/* Rebase a bound family's definition references to this binding's rows. */
+static void link_definition_references(const MalPortableBinding *binding, uint32_t index) {
     const Family *family = &binding->plan->families[index];
     MalPocCopiedPosition *copied = (MalPocCopiedPosition *) ((uint8_t *) binding->rows[index] +
         ((const uint8_t *) family->copied - (const uint8_t *) &family->definition->row));
     for (int32_t row = 0; row < family->definition->row.copied_count; row++)
         copied[row].function = binding->rows[copied[row].source];
+    if (family->module_image != nullptr) {
+        MalPocImageAttachment *module_image = (MalPocImageAttachment *) ((uint8_t *) binding->rows[index] +
+            ((const uint8_t *) family->module_image - (const uint8_t *) &family->definition->row));
+        for (uint32_t ref = 0; ref < module_image->count; ref++)
+            module_image->refs[ref].definition = binding->rows[module_image->refs[ref].source];
+    }
 }
 
 static MalPortableBinding *bind_plan(MalPortablePlan *plan, MalVm *vm) {
@@ -2154,7 +2188,7 @@ static MalPortableBinding *bind_plan(MalPortablePlan *plan, MalVm *vm) {
             definition->row.entry = (void *) (MalPocEntry) closure_entry;
             binding->rows[i] = &definition->row;
             if (i + 1 < plan->count) continue;
-            for (uint32_t at = 0; at < plan->count; at++) link_copied(binding, at);
+            for (uint32_t at = 0; at < plan->count; at++) link_definition_references(binding, at);
             return binding;
         }
     }

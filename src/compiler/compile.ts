@@ -3,6 +3,7 @@ import { DefinitionField, definitionSymbol } from "./abi.ts";
 import type { AnalyzedModule } from "./analyzed-module.ts";
 import { narrowArm64 } from "./arm64/narrow.ts";
 import { arm64Elf, arm64MachO } from "./arm64/target.ts";
+import { moduleImageHeader } from "./closed-commonjs-graph.ts";
 import { CompileError } from "./diagnostics.ts";
 import type { FamilyInputs } from "./facts.ts";
 import { countedCells, familySymbol } from "./graph.ts";
@@ -218,7 +219,7 @@ export function emitNativePlan(
 			format,
 			target,
 		);
-		const { copied, numbers, iteratorNext } = rowTargets(plan, (target) => {
+		const { copied, numbers, iteratorNext, image } = rowTargets(plan, (target) => {
 			references.add(format.symbol(target));
 			return referenceRow(definitionSymbol(target));
 		});
@@ -241,6 +242,7 @@ export function emitNativePlan(
 				: { moduleRecords: source.moduleRecords }),
 			role,
 			workerAliases: source.workerAliases,
+			moduleImage: plan.moduleImage,
 			...(target.preciseRoots ? { preciseRoots: true } : {}),
 			siteCount: machine.siteCount,
 			keyCount: machine.keyCount,
@@ -253,6 +255,13 @@ export function emitNativePlan(
 			referencedRows,
 			rows: {
 				copied: copied.map(format.symbol),
+				image:
+					image === undefined
+						? undefined
+						: {
+								bytes: image.bytes,
+								definitions: image.definitions.map(format.symbol),
+							},
 				numbers: pointed === undefined ? undefined : format.symbol(pointed),
 				iteratorNext:
 					iteratorNext === undefined ? undefined : format.symbol(iteratorNext),
@@ -279,6 +288,7 @@ export function emitNativePlan(
 				machine.relocations.length +
 				2 +
 				copied.length +
+				(image?.definitions.length ?? 0) +
 				Number(pointed !== undefined) +
 				Number(iteratorNext !== undefined) +
 				Number(target.arch === "arm64" && target.format !== "elf"),
@@ -304,11 +314,19 @@ export function emitNativePlan(
  * like a guarded call.
  */
 function rowTargets(
-	{ positions: { copied = [] }, numbers, iteratorNext }: FamilyPlan,
+	{ positions: { copied = [] }, numbers, iteratorNext, moduleImage }: FamilyPlan,
 	rowOf: (symbol: string) => string,
 ): RowTargets {
 	return {
 		copied: copied.map(({ symbol }) => rowOf(symbol)),
+		image:
+			moduleImage === undefined || moduleImage.references.length === 0
+				? undefined
+				: {
+						bytes:
+							moduleImage.data.length + moduleImageHeader(moduleImage.references.length),
+						definitions: moduleImage.references.map(rowOf),
+					},
 		numbers: numbers === undefined ? undefined : rowOf(numbers),
 		iteratorNext: iteratorNext === undefined ? undefined : rowOf(iteratorNext),
 	};

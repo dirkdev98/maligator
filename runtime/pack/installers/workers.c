@@ -25,7 +25,7 @@ static bool bind_entries(MalVm *vm) {
         if (row == nullptr) continue;
         count++;
         const char *alias = mal_poc_worker_aliases(row);
-        const char *end = alias + row->worker_alias_bytes;
+        const char *end = alias + row->attachment_bytes;
         for (; alias < end; alias += strlen(alias) + 1) count++;
     }
     if (count == 0) return true;
@@ -47,7 +47,7 @@ static bool bind_entries(MalVm *vm) {
             if (pool == nullptr) goto failed;
         }
         const char *alias = mal_poc_worker_aliases(row);
-        const char *end = alias + row->worker_alias_bytes;
+        const char *end = alias + row->attachment_bytes;
         for (; alias < end; alias += strlen(alias) + 1) {
             entries[next] = entries[next - 1];
             entries[next++].href = mal_poc_worker_alias_url(alias);

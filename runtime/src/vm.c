@@ -24,6 +24,7 @@
 #include "generator_object.h"
 #include "heap_string.h"
 #include "intrinsics.h"
+#include "module_data.h"
 #include "module_loader.h"
 #include "microtask.h"
 #include "object_ops.h"
@@ -656,7 +657,7 @@ void mal_vm_init(MalVm *vm, const MalRuntimeImage *program) {
 
 MalValue mal_vm_cjs_require(MalVm *vm, i32 id) {
     return mal_vm_cjs_require_wrapper(vm, id, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,
-        MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, false);
+        MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, false, nullptr);
 }
 
 bool mal_vm_cjs_add_child(MalVm *vm, MalValue parent, MalValue child, bool cached) {
@@ -741,7 +742,7 @@ MalValue mal_vm_cjs_new_module(
 }
 
 MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValue filename,
-    MalValue dirname, MalValue parent, bool main) {
+    MalValue dirname, MalValue parent, bool main, const MalModuleDataImage *image) {
     if (id < 0 || id >= vm->runtime_image->cjs_module_count) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "invalid CommonJS module id");
         return mal_value_new_undefined();
@@ -786,11 +787,27 @@ MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValu
     if (has_path && vm->module_loader != nullptr) vm->module_loader->enter(vm, filename, args[Module]);
 #endif
 
-    MAL_OPERATION_PROGRAM_CALL(vm, wrapper,
-        function->compiled(
-            args[Exports], 5, args, mal_value_new_undefined(), nullptr,
-            wrapper, nullptr, vm
-        ));
+    bool prepared = false;
+    if (image != nullptr && vm->completion.kind != MAL_COMPLETION_THROW) {
+        MalObject *module = mal_value_to_object(args[Module]);
+        MalPropertyLookup exports = mal_object_get_own(module, exports_key);
+        // The module is already visible to its parent and the cache. An observer
+        // can replace the exports property before the original assignment.
+        if (exports.present && exports.desc.flags == (MAL_PROPERTY_WRITABLE |
+                MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE)) {
+            prepared = true;
+            args[Exports] = mal_module_data_image(vm, image);
+            if (vm->completion.kind != MAL_COMPLETION_THROW &&
+                !mal_object_set(module, exports_key, args[Exports])) abort();
+        }
+    }
+    if (!prepared) {
+        MAL_OPERATION_PROGRAM_CALL(vm, wrapper,
+            function->compiled(
+                args[Exports], 5, args, mal_value_new_undefined(), nullptr,
+                wrapper, nullptr, vm
+            ));
+    }
     if (has_path && vm->completion.kind != MAL_COMPLETION_THROW) {
         MalKey loaded_key = mal_intrinsic_string_key(vm, "loaded");
         if (!mal_vm_set_property(vm, args[Module], loaded_key, MAL_VALUE_TRUE, args[Module])

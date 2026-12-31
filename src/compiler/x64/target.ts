@@ -51,10 +51,10 @@ export const x64Elf: Target<X64Relocation> = {
 						kind: "pc32",
 						addend: 0,
 					},
-					...pointers.map(({ offset, symbol, copied }) => ({
+					...pointers.map(({ offset, symbol, relativeOnX64 }) => ({
 						offset,
 						symbol,
-						kind: copied ? ("pc64" as const) : ("abs64" as const),
+						kind: relativeOnX64 ? ("pc64" as const) : ("abs64" as const),
 						addend: 0,
 					})),
 				],

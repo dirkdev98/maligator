@@ -880,7 +880,7 @@ export const DefinitionField = {
 	siteCount: 48,
 	/** The interned-key words that follow them. */
 	keyCount: 52,
-	workerAliasBytes: 56,
+	attachmentBytes: 56,
 	/** How many of the last position rows a copied body reports; see `COPIED_ROW_SIZE`. */
 	copiedCount: 60,
 	/**
@@ -956,6 +956,9 @@ export const AwaitWord = {
  * replaced.
  */
 export const COPIED_ROW_SIZE = 16;
+export const MODULE_IMAGE_HEADER = 8;
+export const MODULE_IMAGE_REFERENCE = 8;
+export const ATTACHED_GRAPH = 0x47;
 /**
  * The largest line delta or column a position table holds. A row is the lines after the
  * family's origin line and the 1-based column, counted from the origin's column on the
@@ -1053,6 +1056,9 @@ export const NAME_HASH_BUCKET_BITS = 18;
 export const NAME_HASH_SHORT_SEED = 0xcbf29ce484222325n;
 export const NAME_HASH_SHORT_BASE = 0x9e3779b185ebca87n;
 export const NAME_HASH_SHORT_MASK = (1n << 57n) - 1n;
+export const NAME_HASH_LONG_SEED = 0x1f29ce484222846n;
+export const NAME_HASH_LONG_BASE = 0x100000001b3n;
+export const NAME_HASH_LONG_PRIME = NAME_HASH_SHORT_MASK - 12n;
 export const NAME_HASH_MIX = 0xa0761d6478bd642fn;
 /** `MalPocLiteral`'s header: the entry count and padding. */
 export const LITERAL_HEADER_SIZE = 8;

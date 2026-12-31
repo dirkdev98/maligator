@@ -9,6 +9,7 @@
 #include "set_object.h"
 #include "shape.h"
 #include "vm.h"
+#include "vm_ops.h"
 
 typedef struct MalModuleDataShape {
     MalShape *shape;
@@ -17,6 +18,7 @@ typedef struct MalModuleDataShape {
 
 typedef struct MalModuleData {
     MalVm *vm;
+    const MalModuleDataImage *image;
     const u8 *next;
     const u8 *end;
     const MalValue *keys;
@@ -90,22 +92,139 @@ static MalValue mal_module_data_record(MalModuleData *data, MalModuleDataShape r
     return answer;
 }
 
-static MalValue mal_module_data_object(MalModuleData *data, u32 count, unsigned depth) {
+static MalKey mal_module_data_key(MalModuleData *data, bool indexed) {
+    u32 key = mal_module_data_word(data);
+    if (indexed) {
+        if (key == 1) {
+            u32 index = mal_module_data_word(data);
+            if (index != UINT32_MAX && !data->broken) return mal_key_index(index);
+            data->broken = true;
+        }
+        if (key & 1) data->broken = true;
+        key >>= 1;
+    }
+    if (key < data->key_count && !data->broken) return mal_key_from_value(data->keys[key]);
+    data->broken = true;
+    return (MalKey) {0};
+}
+
+static MalValue mal_module_data_object(MalModuleData *data, u32 count, unsigned depth, bool indexed) {
     MalValue values[] = {mal_value_from_object(mal_intrinsic_new_object(data->vm)), MAL_VALUE_UNDEFINED};
     MalRootSpan root;
     mal_gc_root(&root, values, countof(values));
     for (u32 i = 0; i < count; i++) {
-        u32 index = mal_module_data_word(data);
-        if (index >= data->key_count) data->broken = true;
+        MalKey key = mal_module_data_key(data, indexed);
         if (data->broken) break;
         values[1] = mal_module_data_value(data, depth + 1);
         if (data->broken || data->vm->completion.kind == MAL_COMPLETION_THROW) break;
         MalPropertyDesc property = mal_intrinsic_data_desc(values[1],
             MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
-        mal_object_define_own(mal_value_to_object(values[0]), mal_key_from_value(data->keys[index]), &property);
+        mal_object_define_own(mal_value_to_object(values[0]), key, &property);
     }
     mal_gc_unroot(&root);
     return values[0];
+}
+
+static MalValue mal_module_data_dictionary(MalModuleData *data, u32 count, unsigned depth, bool indexed) {
+    if (count <= MAL_SHAPE_ORDINARY_SLOTS || count > (usize) (data->end - data->next) / 3) {
+        data->broken = true;
+        return MAL_VALUE_UNDEFINED;
+    }
+    typedef struct {
+        MalKey key;
+        u32 slot;
+    } Fixup;
+    MalVm *vm = data->vm;
+    MalValue *values = malloc((usize) count * (sizeof *values + sizeof(Fixup)));
+    if (values == nullptr) {
+        mal_vm_throw_allocation_error(vm);
+        return MAL_VALUE_UNDEFINED;
+    }
+    Fixup *fixups = (Fixup *) (values + count);
+    for (u32 i = 0; i < count; i++) values[i] = MAL_VALUE_UNDEFINED;
+    MalRootSpan root;
+    mal_gc_root(&root, values, (i32) count);
+    MalValue result = MAL_VALUE_UNDEFINED;
+    for (u32 i = 0; i < count; i++) {
+        MalKey key = mal_module_data_key(data, indexed);
+        u32 slot = mal_module_data_word(data);
+        if (data->broken) goto done;
+        fixups[i] = (Fixup) {.key = key, .slot = slot};
+        values[i] = mal_module_data_value(data, depth + 1);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) goto done;
+    }
+    if (data->broken) goto done;
+
+    // Keep the table unattached until its pointer rows are complete. The raw
+    // storage is invisible to the tracer; the input values are rooted separately.
+    MalTable *table = mal_table_new();
+    if (!mal_table_reserve(table, count)) {
+        mal_table_free(table);
+        mal_vm_throw_allocation_error(vm);
+        goto done;
+    }
+    for (u32 i = 0; i < count; i++) {
+        if (!mal_table_import_data(table, fixups[i].slot, fixups[i].key, values[i])) {
+            mal_table_free(table);
+            data->broken = true;
+            goto done;
+        }
+    }
+    MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
+    MalObject *object = mal_object_try_new_dictionary(&vm->heap, prototype, table);
+    if (object == nullptr) {
+        mal_table_free(table);
+        mal_vm_throw_allocation_error(vm);
+        goto done;
+    }
+    result = mal_value_from_ordinary_object(object);
+
+done:
+    mal_gc_unroot(&root);
+    free(values);
+    return result;
+}
+
+static MalValue mal_module_data_captures(MalModuleData *data, unsigned depth) {
+    if (depth > 64 || data->next == data->end) goto invalid;
+    u8 tag = *data->next++;
+    if (tag == 'u') return MAL_VALUE_UNDEFINED;
+    u32 reference = mal_module_data_word(data);
+    if (data->broken || reference >= data->reference_count) goto invalid;
+    if (tag == 'v') {
+        MalValue prior = data->references[reference];
+        if (mal_value_is_heap_type(prior, MAL_HEAP_ENV)) return prior;
+        goto invalid;
+    }
+    if (tag != 'c' || data->references[reference] != MAL_VALUE_EMPTY ||
+        data->next == data->end || *data->next++ != 'e') goto invalid;
+    u32 count = mal_module_data_word(data);
+    if (data->broken || count == 0 || count > (usize) (data->end - data->next)) goto invalid;
+    MalEnv *env = mal_env_new_detached(data->vm, (i32) count, MAL_VALUE_UNDEFINED);
+    MalValue captures = mal_value_from_heap(&env->header);
+    data->references[reference] = captures;
+    for (u32 slot = 0; slot < count; slot++) {
+        MalValue value;
+        if (data->next != data->end && *data->next == 'E') {
+            data->next++;
+            value = mal_module_data_captures(data, depth + 1);
+            if (value == MAL_VALUE_UNDEFINED && data->vm->completion.kind != MAL_COMPLETION_THROW)
+                goto invalid;
+        } else if (data->next != data->end && *data->next == 'h') {
+            data->next++;
+            value = MAL_VALUE_EMPTY;
+        } else {
+            value = mal_module_data_value(data, depth + 1);
+        }
+        if (data->broken || data->vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+        mal_vm_replace_capture(env, (i32) slot, value);
+        mal_gc_card(&env->header, value);
+    }
+    return captures;
+
+invalid:
+    data->broken = true;
+    return MAL_VALUE_UNDEFINED;
 }
 
 static MalValue mal_module_data_value(MalModuleData *data, unsigned depth) {
@@ -142,9 +261,21 @@ static MalValue mal_module_data_value(MalModuleData *data, unsigned depth) {
         }
         case 'v': {
             u32 index = mal_module_data_word(data);
-            if (!data->broken && index < data->reference_count && data->references[index] != MAL_VALUE_EMPTY)
-                return data->references[index];
+            if (!data->broken && index < data->reference_count) {
+                MalValue prior = data->references[index];
+                if (prior != MAL_VALUE_EMPTY && !mal_value_is_heap_type(prior, MAL_HEAP_ENV)) return prior;
+            }
             break;
+        }
+        case 'F': {
+            u32 index = mal_module_data_word(data);
+            const MalModuleDataImage *image = data->image;
+            if (data->broken || image == nullptr || image->closure == nullptr ||
+                index >= image->reference_count) break;
+            MalValue captures = mal_module_data_captures(data, depth + 1);
+            if (data->broken || data->vm->completion.kind == MAL_COMPLETION_THROW) break;
+            MalEnv *env = captures == MAL_VALUE_UNDEFINED ? nullptr : (MalEnv *) mal_value_to_heap(captures);
+            return image->closure(data->vm, image, index, env);
         }
         case 't': return MAL_VALUE_TRUE;
         case 'f': return MAL_VALUE_FALSE;
@@ -159,12 +290,16 @@ static MalValue mal_module_data_value(MalModuleData *data, unsigned depth) {
                 return mal_module_data_record(data, data->shapes[index], depth);
             break;
         }
+        case 'k':
+        case 'p':
+            return mal_module_data_dictionary(data, mal_module_data_word(data), depth, tag == 'k');
         case 'a':
+        case 'j':
         case 'o': {
             u32 count = mal_module_data_word(data);
             if (data->broken || (usize) count > (usize) (data->end - data->next)) break;
             return tag == 'a' ? mal_module_data_array(data, count, depth) :
-                mal_module_data_object(data, count, depth);
+                mal_module_data_object(data, count, depth, tag == 'j');
         }
         }
     }
@@ -253,16 +388,14 @@ static MalValue mal_module_data_fill_collection(MalModuleData *data, bool map) {
 }
 
 static MalValue mal_module_data_read(
-    MalVm *vm, MalValue source, const MalValue *inputs, u32 input_count, MalModuleDataTarget target
+    MalVm *vm, const u8 *bytes, usize length, MalValue owner,
+    const MalValue *inputs, u32 input_count, MalModuleDataTarget target,
+    const MalModuleDataImage *image
 ) {
-    if (!mal_value_is_string(source)) goto invalid;
-    MalString *text = mal_value_to_string(source);
-    const u8 *bytes = mal_string_contiguous_latin1(text);
-    usize length = mal_string_length(text);
     if (bytes == nullptr || length == 0 || bytes[0] != '2') goto invalid;
 
     MalModuleData data = {
-        .vm = vm, .next = bytes + 1, .end = bytes + length,
+        .vm = vm, .image = image, .next = bytes + 1, .end = bytes + length,
         .inputs = inputs, .input_count = input_count,
     };
     data.key_count = mal_module_data_word(&data);
@@ -286,7 +419,7 @@ static MalValue mal_module_data_read(
         return MAL_VALUE_UNDEFINED;
     }
 
-    cells[0] = source;
+    cells[0] = owner;
     for (usize i = 1; i <= strings; i++) cells[i] = MAL_VALUE_UNDEFINED;
     for (usize i = strings + 1; i <= words; i++) cells[i] = MAL_VALUE_EMPTY;
     MalRootSpan root;
@@ -313,12 +446,24 @@ invalid:
 
 
 
+static MalValue mal_module_data_string(MalVm *vm, MalValue source, const MalValue *inputs,
+    u32 input_count, MalModuleDataTarget target) {
+    MalString *text = mal_value_is_string(source) ? mal_value_to_string(source) : nullptr;
+    return mal_module_data_read(vm, text == nullptr ? nullptr : mal_string_contiguous_latin1(text),
+        text == nullptr ? 0 : mal_string_length(text), source, inputs, input_count, target, nullptr);
+}
+
 MalValue mal_module_data_materialize(
     MalVm *vm, MalValue source, const MalValue *inputs, u32 input_count
 ) {
-    return mal_module_data_read(vm, source, inputs, input_count, MAL_MODULE_DATA_VALUE);
+    return mal_module_data_string(vm, source, inputs, input_count, MAL_MODULE_DATA_VALUE);
+}
+
+MalValue mal_module_data_image(MalVm *vm, const MalModuleDataImage *image) {
+    return mal_module_data_read(vm, image->bytes, image->length,
+        MAL_VALUE_UNDEFINED, nullptr, 0, MAL_MODULE_DATA_VALUE, image);
 }
 
 MalValue mal_module_data_collection(MalVm *vm, MalValue source, bool map) {
-    return mal_module_data_read(vm, source, nullptr, 0, map ? MAL_MODULE_DATA_MAP : MAL_MODULE_DATA_SET);
+    return mal_module_data_string(vm, source, nullptr, 0, map ? MAL_MODULE_DATA_MAP : MAL_MODULE_DATA_SET);
 }

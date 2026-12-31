@@ -336,8 +336,8 @@ typedef MAL_POC_COMPILED_CALL MalValue (*MalPocEntry)(
  * alignment. A private entry of a function has MAL_POC_ENTRY_NAME_LENGTH there and no name.
  * Native rows refer to a shared NUL-terminated URL path relative to the source
  * root. Launch rows carry their `file` bytes of UTF-8 path after the name, padded
- * the same way. Worker entry rows can then carry NUL-terminated URLs relative to
- * the source root, together padded to the row alignment.
+ * the same way. The row can then carry an attachment padded to its alignment:
+ * worker entry aliases or the prepared root of a CommonJS wrapper.
  * Last come `copied_count` MalPocCopiedPosition entries.
  */
 typedef struct MalPocDefinition {
@@ -374,7 +374,7 @@ typedef struct MalPocDefinition {
      */
     int32_t site_count;
     int32_t key_count;
-    int32_t worker_alias_bytes;
+    int32_t attachment_bytes;
     /*
      * How many of the last position table rows operations of copied bodies report. The
      * stack walk shows such a row as a frame of the function the body came from, above
@@ -390,6 +390,32 @@ typedef struct MalPocDefinition {
     /* The entry that gives an iterator consumer done and value, or null. */
     const struct MalPocDefinition *iterator_next;
 } MalPocDefinition;
+
+#define MAL_POC_ATTACHED_GRAPH UINT32_C(0x47)
+typedef union MalPocImageReference {
+    const MalPocDefinition *definition;
+    int64_t source;
+} MalPocImageReference;
+
+typedef struct MalPocImageAttachment {
+    uint32_t kind;
+    uint32_t count;
+    MalPocImageReference refs[];
+} MalPocImageAttachment;
+
+static_assert(sizeof(MalPocImageReference) == 8 && sizeof(MalPocImageAttachment) == 8,
+    "prepared graph reference layout");
+
+/* The attachment starts at a definition-row alignment boundary. */
+static inline bool mal_poc_image_reference_bytes(
+    const MalPocImageAttachment *attachment, size_t length, size_t *bytes
+) {
+    if (length <= sizeof(*attachment) || attachment->kind != MAL_POC_ATTACHED_GRAPH ||
+        attachment->count == 0 ||
+        attachment->count > (length - sizeof(*attachment) - 1) / sizeof(*attachment->refs)) return false;
+    *bytes = sizeof(*attachment) + (size_t) attachment->count * sizeof(*attachment->refs);
+    return true;
+}
 
 #define MAL_POC_ENTRY_NAME_LENGTH (-1)
 

@@ -1,5 +1,6 @@
 #include "./table.h"
 
+#include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -560,6 +561,18 @@ void mal_table_append_new_data(MalTable *table, MalKey key, MalValue value, u8 f
     mal_table_append_row(table, key, encoded, hash, slot, flags, value);
     MAL_PERF_COUNT(table.upserts);
     MAL_PERF_COUNT(table.upsert_inserts);
+}
+
+bool mal_table_import_data(MalTable *table, u32 slot, MalKey key, MalValue value) {
+    if (slot >= table->slot_capacity || table->entry_count >= table->entry_capacity ||
+        mal_hash_controls(table->slots, table->slot_capacity)[slot] != MAL_HASH_EMPTY) return false;
+    u64 encoded = mal_table_encode_key(key);
+    u64 hash = mal_table_key_hash(encoded);
+#if MAL_OPERATION_ASSERTIONS
+    if (mal_hash_index_empty_slot(table->slots, table->slot_capacity, hash) != slot) abort();
+#endif
+    mal_table_append_row(table, key, encoded, hash, slot, MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE, value);
+    return true;
 }
 
 void *mal_table_upsert_entry(MalTable *table, MalKey key, bool *inserted) {

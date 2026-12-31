@@ -247,7 +247,7 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 		if (
 			pointer === undefined ||
 			offset !== pointer.offset ||
-			type !== (pointer.copied ? RelocationType.pc64 : RelocationType.abs64) ||
+			type !== (pointer.relativeOnX64 ? RelocationType.pc64 : RelocationType.abs64) ||
 			addend !== 0 ||
 			name !== pointer.symbol
 		)

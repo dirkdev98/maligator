@@ -1,6 +1,7 @@
 import { doubleBits, ORDINARY_SHAPED_FIELDS } from "./abi.ts";
 import { isArrayIndex, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
+import { moduleDictionarySlots } from "./module-dictionary.ts";
 
 const NON_ASCII = /[\u0080-\u{10ffff}]/u;
 const MAX_DEPTH = 32;
@@ -17,6 +18,11 @@ function word(value: number): string {
 /** Keys in the plan's shape and dictionary rows use the ordinary string path. */
 export function moduleDataKey(name: string): boolean {
 	return !NON_ASCII.test(name) && !isArrayIndex(name);
+}
+
+/** Ordinary data definitions may also use stored integer indices. */
+export function moduleDataProperty(name: string): boolean {
+	return !NON_ASCII.test(name);
 }
 
 /** Whether the plan can carry this primitive without a runtime input. */
@@ -57,9 +63,26 @@ export class ModuleData {
 		this.#body.push("a", word(count));
 	}
 
+	environment(count: number): void {
+		this.#body.push("e", word(count));
+	}
+
+	contextSlot(): void {
+		this.#body.push("E");
+	}
+
+	uninitializedSlot(): void {
+		this.#body.push("h");
+	}
+
+	closure(reference: number): void {
+		this.#body.push("F", word(reference));
+	}
+
 	object(fields: ReadonlyArray<string>, value: (index: number) => boolean): boolean {
-		const keys = fields.map((field) => this.#intern(this.#keys, field));
-		if (keys.length > 0 && keys.length <= ORDINARY_SHAPED_FIELDS) {
+		const indexed = fields.some(isArrayIndex);
+		if (!indexed && fields.length > 0 && fields.length <= ORDINARY_SHAPED_FIELDS) {
+			const keys = fields.map((field) => this.#intern(this.#keys, field));
 			const signature = keys.join(",");
 			let shape = this.#shapes.get(signature);
 			if (shape === undefined) {
@@ -70,9 +93,22 @@ export class ModuleData {
 			this.#body.push("r", word(shape));
 			for (let index = 0; index < keys.length; index++) if (!value(index)) return false;
 		} else {
-			this.#body.push("o", word(keys.length));
-			for (const [index, key] of keys.entries()) {
-				this.#body.push(word(key));
+			const slots =
+				fields.length > ORDINARY_SHAPED_FIELDS
+					? moduleDictionarySlots(fields)
+					: undefined;
+			const tag = indexed
+				? slots === undefined
+					? "j"
+					: "k"
+				: slots === undefined
+					? "o"
+					: "p";
+			this.#body.push(tag, word(fields.length));
+			for (const [index, field] of fields.entries()) {
+				if (indexed && isArrayIndex(field)) this.#body.push(word(1), word(Number(field)));
+				else this.#body.push(word(this.#intern(this.#keys, field) * (indexed ? 2 : 1)));
+				if (slots !== undefined) this.#body.push(word(slots[index]!));
 				if (!value(index)) return false;
 			}
 		}
@@ -158,7 +194,7 @@ export function jsonModuleData(value: unknown, limit: number): string | undefine
 		const entries = Object.entries(item);
 		const fields = entries.map(([key]) => key);
 		return (
-			fields.every(moduleDataKey) &&
+			fields.every(moduleDataProperty) &&
 			data.object(fields, (index) => emit(entries[index]![1], depth + 1))
 		);
 	};

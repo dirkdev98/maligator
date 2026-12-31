@@ -25,6 +25,9 @@ export interface MachineFunction<Relocation = unknown> {
 export interface RowTargets {
 	/** Per copied position: the function that came from. */
 	readonly copied: ReadonlyArray<string>;
+	readonly image?:
+		| { readonly bytes: number; readonly definitions: ReadonlyArray<string> }
+		| undefined;
 	/** The function's entry that takes Numbers from C, or the function that an entry is one of. */
 	readonly numbers?: string | undefined;
 	/** The function's entry that gives an iterator step `done` and leaves `value` in the arguments. */

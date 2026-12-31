@@ -88,16 +88,13 @@ static void mal_string_init_inline(
     MAL_PERF_COUNT(string_inline_allocations);
 }
 
-#define MAL_STRING_HASH_PRIME (MAL_STRING_HASH_MASK - 12)
-#define MAL_STRING_HASH_LONG_SEED UINT64_C(0x1f29ce484222846)
-
 /* The prime fits the cached state and permits continuation across arbitrary
  * segments. Reducing an unrolled polynomial breaks the serial multiply chain. */
 static u64 mal_string_hash_reduce(unsigned __int128 value) {
     // The unrolled sum is below 2^115, so two folds leave less than twice the modulus.
     u64 folded = (u64) (value & MAL_STRING_HASH_MASK) + (u64) (value >> 57) * 13;
     u64 reduced = (folded & MAL_STRING_HASH_MASK) + (folded >> 57) * 13;
-    return reduced >= MAL_STRING_HASH_PRIME ? reduced - MAL_STRING_HASH_PRIME : reduced;
+    return reduced >= MAL_STRING_HASH_LONG_PRIME ? reduced - MAL_STRING_HASH_LONG_PRIME : reduced;
 }
 static u64 mal_string_hash_long_latin1(u64 hash, const u8 *units, usize length) {
     usize index = 0;
@@ -109,12 +106,12 @@ static u64 mal_string_hash_long_latin1(u64 hash, const u8 *units, usize length) 
         value += (unsigned __int128) (units[index + 3] + 1) * UINT64_C(0x255ca396556721);
         value += (unsigned __int128) (units[index + 4] + 1) * UINT64_C(0xa97b212768291f);
         value += (unsigned __int128) (units[index + 5] + 1) * UINT64_C(0x366000682e329);
-        value += (unsigned __int128) (units[index + 6] + 1) * UINT64_C(0x100000001b3);
+        value += (unsigned __int128) (units[index + 6] + 1) * MAL_STRING_HASH_LONG_BASE;
         value += (unsigned __int128) (units[index + 7] + 1);
         hash = mal_string_hash_reduce(value);
     }
     for (; index < length; index++) {
-        hash = mal_string_hash_reduce((unsigned __int128) hash * UINT64_C(0x100000001b3)
+        hash = mal_string_hash_reduce((unsigned __int128) hash * MAL_STRING_HASH_LONG_BASE
             + units[index] + 1);
     }
     return hash;
@@ -130,12 +127,12 @@ static u64 mal_string_hash_long_utf16(u64 hash, const c16 *units, usize length) 
         value += (unsigned __int128) (units[index + 3] + 1) * UINT64_C(0x255ca396556721);
         value += (unsigned __int128) (units[index + 4] + 1) * UINT64_C(0xa97b212768291f);
         value += (unsigned __int128) (units[index + 5] + 1) * UINT64_C(0x366000682e329);
-        value += (unsigned __int128) (units[index + 6] + 1) * UINT64_C(0x100000001b3);
+        value += (unsigned __int128) (units[index + 6] + 1) * MAL_STRING_HASH_LONG_BASE;
         value += (unsigned __int128) (units[index + 7] + 1);
         hash = mal_string_hash_reduce(value);
     }
     for (; index < length; index++) {
-        hash = mal_string_hash_reduce((unsigned __int128) hash * UINT64_C(0x100000001b3)
+        hash = mal_string_hash_reduce((unsigned __int128) hash * MAL_STRING_HASH_LONG_BASE
             + units[index] + 1);
     }
     return hash;

@@ -371,9 +371,10 @@ static bool mal_poc_row_well_formed(const MalPocDefinition *row, bool launched) 
         (!(row->flags & MAL_POC_DEFINITION_SLOPPY) ||
             (row->flags & (MAL_POC_DEFINITION_CONSTRUCTOR | MAL_POC_DEFINITION_CLASS)) ==
                 MAL_POC_DEFINITION_CONSTRUCTOR) &&
-        (launched ? row->file >= 0 : row->file != 0) && row->worker_alias_bytes >= 0 &&
-        (!(row->worker_alias_bytes || (row->flags & MAL_POC_DEFINITION_POOL_ENTRY)) ||
-            (row->flags & MAL_POC_DEFINITION_WORKER_ENTRY)) &&
+        (launched ? row->file >= 0 : row->file != 0) && row->attachment_bytes >= 0 &&
+        (!row->attachment_bytes ||
+            (row->flags & (MAL_POC_DEFINITION_WORKER_ENTRY | MAL_POC_DEFINITION_COMMONJS))) &&
+        (!(row->flags & MAL_POC_DEFINITION_POOL_ENTRY) || (row->flags & MAL_POC_DEFINITION_WORKER_ENTRY)) &&
         row->position_count >= 0 && row->positions > 0 && row->line >= 1 &&
         row->column >= 0 && row->site_count >= 0 && row->key_count >= 0 &&
         row->copied_count >= 0 && row->copied_count <= row->position_count;
@@ -418,18 +419,18 @@ static inline const char *mal_poc_linked_file(const MalPocDefinition *row) {
     return (const char *) ((uptr) &row->file + (uptr) row->file);
 }
 
-static const char *mal_poc_row_aliases(const MalPocDefinition *row, bool launched) {
+static const char *mal_poc_row_attachment(const MalPocDefinition *row, bool launched) {
     return mal_poc_launch_file(row) + (launched ? mal_poc_padded((usize) row->file) : 0);
 }
 
 static const MalPocCopiedPosition *mal_poc_copied_positions(const MalPocDefinition *row, bool launched) {
     return (const MalPocCopiedPosition *)
-        (mal_poc_row_aliases(row, launched) + mal_poc_padded((usize) row->worker_alias_bytes));
+        (mal_poc_row_attachment(row, launched) + mal_poc_padded((usize) row->attachment_bytes));
 }
 
 static usize mal_poc_definition_size(const MalPocDefinition *row) {
     return sizeof *row + mal_poc_padded(mal_poc_name_bytes(row))
-        + mal_poc_padded((usize) row->worker_alias_bytes)
+        + mal_poc_padded((usize) row->attachment_bytes)
         + (usize) row->copied_count * sizeof(MalPocCopiedPosition);
 }
 
@@ -438,8 +439,17 @@ static MalPocDefinition *mal_poc_next_definition(MalPocDefinition *row, const by
     usize left = (usize) (end - (byte *) row);
     if (left < sizeof *row || !mal_poc_row_well_formed(row, false)) return nullptr;
     usize size = mal_poc_definition_size(row);
-    if (size > left || (row->worker_alias_bytes > 0 &&
-        mal_poc_row_aliases(row, false)[row->worker_alias_bytes - 1] != '\0')) return nullptr;
+    if (size > left) return nullptr;
+    if (row->attachment_bytes > 0) {
+        const char *bytes = mal_poc_row_attachment(row, false);
+        if ((row->flags & MAL_POC_DEFINITION_WORKER_ENTRY) && bytes[row->attachment_bytes - 1] != '\0')
+            return nullptr;
+        if ((row->flags & MAL_POC_DEFINITION_COMMONJS) && bytes[0] != '2') {
+            size_t prefix;
+            if (!mal_poc_image_reference_bytes((const MalPocImageAttachment *) bytes, (size_t) row->attachment_bytes, &prefix) ||
+                bytes[prefix] != '2') return nullptr;
+        }
+    }
     return (MalPocDefinition *) ((byte *) row + size);
 }
 
@@ -497,7 +507,35 @@ static bool mal_poc_launched_row(i32 function) {
 }
 
 const char *mal_poc_worker_aliases(const MalPocDefinition *row) {
-    return mal_poc_row_aliases(row, mal_poc_launched_row(row->function));
+    return mal_poc_row_attachment(row, mal_poc_launched_row(row->function));
+}
+
+static MalValue mal_poc_image_closure(MalVm *vm, const MalModuleDataImage *image, u32 index, MalEnv *captures) {
+    const MalPocImageReference *reference = &((const MalPocImageReference *) image->references)[index];
+    const MalPocDefinition *definition = image->relative_references
+        ? (const MalPocDefinition *) ((uptr) reference + (uptr) reference->source)
+        : reference->definition;
+    return mal_poc_closure_new(vm, definition, captures, nullptr);
+}
+
+static MalModuleDataImage mal_poc_commonjs_image(const MalPocDefinition *row) {
+    if (row == nullptr || !(row->flags & MAL_POC_DEFINITION_COMMONJS) || row->attachment_bytes == 0)
+        return (MalModuleDataImage) {0};
+    bool launched = mal_poc_launched_row(row->function);
+    const u8 *bytes = (const u8 *) mal_poc_row_attachment(row, launched);
+    usize length = (usize) row->attachment_bytes;
+    if (bytes[0] == '2') return (MalModuleDataImage) {.bytes = bytes, .length = length};
+    const MalPocImageAttachment *attachment = (const MalPocImageAttachment *) bytes;
+    size_t prefix;
+    if (!mal_poc_image_reference_bytes(attachment, length, &prefix)) return (MalModuleDataImage) {0};
+    return (MalModuleDataImage) {
+        .bytes = bytes + prefix, .length = length - prefix,
+        .references = attachment->refs, .reference_count = attachment->count,
+#if defined(__x86_64__) && defined(__ELF__)
+        .relative_references = !launched,
+#endif
+        .closure = mal_poc_image_closure,
+    };
 }
 
 static MalString *mal_poc_source_path(MalVm *vm, const MalPocDefinition *row) {
@@ -5890,7 +5928,8 @@ static MalValue mal_poc_require_commonjs(MalVm *vm, MalValue wrapper, MalValue p
     if (mal_poc_commonjs_replaced(vm, function, parent, &replaced)) return replaced;
 #endif
     if (vm->cjs_registry[id].loaded)
-        return mal_vm_cjs_require_wrapper(vm, id, wrapper, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, parent, false);
+        return mal_vm_cjs_require_wrapper(vm, id, wrapper, MAL_VALUE_UNDEFINED,
+            MAL_VALUE_UNDEFINED, parent, false, nullptr);
     i32 file = vm->runtime_image->functions[function].file_index;
     char *filename = mal_poc_entry_path(vm->runtime_image->files[file]);
     MalValue paths[2] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
@@ -5907,7 +5946,9 @@ static MalValue mal_poc_require_commonjs(MalVm *vm, MalValue wrapper, MalValue p
         }
         free(filename);
     }
-    MalValue result = mal_vm_cjs_require_wrapper(vm, id, wrapper, paths[0], paths[1], parent, main);
+    MalModuleDataImage image = mal_poc_commonjs_image(definition_rows[function]);
+    MalValue result = mal_vm_cjs_require_wrapper(vm, id, wrapper, paths[0], paths[1], parent, main,
+        image.bytes == nullptr ? nullptr : &image);
     mal_poc_finish_cjs_constants(vm, &vm->cjs_registry[id], result);
     mal_gc_unroot(&root);
     return result;
@@ -8337,9 +8378,14 @@ static inline __attribute__((always_inline)) MalValue mal_poc_runtime_operation(
         mal_gc_unroot(&roots);
         return result;
     }
-    case MAL_POC_RUNTIME_MATERIALIZE_MODULE_DATA:
+    case MAL_POC_RUNTIME_MATERIALIZE_MODULE_DATA: {
         if (count < 1) abort();
+        if (count == 1 && mal_value_is_function_object(operands[0])) {
+            MalModuleDataImage image = mal_poc_commonjs_image(mal_poc_callee_definition(vm, operands[0]));
+            if (image.bytes != nullptr) return mal_module_data_image(vm, &image);
+        }
         return mal_module_data_materialize(vm, operands[0], operands + 1, (u32) count - 1);
+    }
     case MAL_POC_RUNTIME_BYTES_MODULE:
         if (count != 1) abort();
         return mal_poc_bytes_module(vm, operands[0]);

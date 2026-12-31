@@ -124,6 +124,9 @@ static inline c16 *mal_string_inline_utf16(const MalString *string) {
 #define MAL_STRING_LONG_HASH_THRESHOLD 64
 #define MAL_STRING_HASH_SHORT_SEED UINT64_C(0xcbf29ce484222325)
 #define MAL_STRING_HASH_SHORT_BASE UINT64_C(0x9e3779b185ebca87)
+#define MAL_STRING_HASH_LONG_SEED UINT64_C(0x1f29ce484222846)
+#define MAL_STRING_HASH_LONG_BASE UINT64_C(0x100000001b3)
+#define MAL_STRING_HASH_LONG_PRIME (MAL_STRING_HASH_MASK - 12)
 static_assert(MAL_STRING_MAX_CODE_UNITS <= INT32_MAX, "string length must fit regexp/i32 indices");
 
 /**

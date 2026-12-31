@@ -212,6 +212,9 @@ export function emitPortableFamily(
 	const { copied = [] } = positions;
 	// A callback may be from a function further in, which only the record names then.
 	const sources = copied.map((position) => created.indexOf(position.symbol));
+	const imageReferences = plan.moduleImage?.references.map((symbol) =>
+		created.indexOf(symbol),
+	);
 
 	const located = Uint8Array.from(op, (code) =>
 		definesValue(code) && !isConstant(code) ? RegClass.general : RegClass.none,
@@ -253,6 +256,8 @@ export function emitPortableFamily(
 		...(inputs.moduleGraph ? { moduleRecords: inputs.moduleGraph.length } : {}),
 		role,
 		workerAliases: inputs.workerAliases,
+		moduleImage: plan.moduleImage,
+		imageReferences,
 		...(preciseRoots ? { preciseRoots: true } : {}),
 		siteCount: 0,
 		keyCount: 0,

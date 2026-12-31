@@ -5,7 +5,7 @@ import { FamilyFlag, hasFamilyFlag, isConstant, Op, toGraph } from "./ir.ts";
 import type { FamilyIr, UseIndex } from "./ir.ts";
 import { isModuleCollection, prepareModuleCollection } from "./module-collections.ts";
 import type { ModuleCollection } from "./module-collections.ts";
-import { ModuleData, moduleDataKey, writeModuleConstant } from "./module-data.ts";
+import { ModuleData, moduleDataProperty, writeModuleConstant } from "./module-data.ts";
 import { runtime } from "./runtime-operations.ts";
 
 const MATERIALIZE = runtime("materializeModuleData");
@@ -78,7 +78,7 @@ function columns(ir: FamilyIr, index: number): ReadonlyArray<string> | undefined
 	const fields = literalNames(ir, index);
 	return fields !== undefined &&
 		new Set(fields).size === fields.length &&
-		fields.every(moduleDataKey)
+		fields.every(moduleDataProperty)
 		? fields
 		: undefined;
 }

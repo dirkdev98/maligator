@@ -1,10 +1,13 @@
 import {
+	ATTACHED_GRAPH,
 	COPIED_ROW_SIZE,
 	DEFINITION_ALIGNMENT,
 	DEFINITION_HEADER_SIZE,
 	DefinitionField,
 	DefinitionFlag,
 	ENTRY_NAME_LENGTH,
+	MODULE_IMAGE_HEADER,
+	MODULE_IMAGE_REFERENCE,
 	ORDINARY_SHAPED_FIELDS,
 } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
@@ -13,6 +16,8 @@ import type { InPlaceReason } from "./analysis.ts";
 import type { AnalyzedModule, ModuleOutline } from "./analyzed-module.ts";
 import type { CallSites, FamilyCalls, ResultFact } from "./calls.ts";
 import { openReceivers } from "./cells.ts";
+import { moduleImageHeader } from "./closed-commonjs-graph.ts";
+import type { PreparedGraph } from "./closed-commonjs-graph.ts";
 import { familyBytes, growthLeft, GUARDED_READ_BYTES } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import {
@@ -39,6 +44,7 @@ import { gatherFirstStores } from "./first-stores.ts";
 import type { ConstantValue } from "./folding.ts";
 import { COMMONJS_WRAPPER, familySymbol, MODULE_BODY } from "./graph.ts";
 import type { ModuleRole } from "./graph.ts";
+import { prepareFreshEdges } from "./initializers/fresh-edge.ts";
 import {
 	calledSignature,
 	ClosureCall,
@@ -73,6 +79,7 @@ import { versionLoops } from "./loop-versions.ts";
 import { prepareModuleInitialization } from "./module-initialization.ts";
 import { guessNumbers } from "./number-guesses.ts";
 import { optimize, simplifyConversions } from "./optimize.ts";
+import { preparedCommonJS } from "./prepared-commonjs.ts";
 import { prepareTypedViews } from "./prepared-views.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
@@ -101,6 +108,7 @@ import { ViewPlace } from "./views.ts";
  */
 export interface FamilyPlan {
 	readonly directEntry?: DirectEntry;
+	readonly moduleImage?: PreparedGraph | undefined;
 	readonly ir: FamilyIr;
 	readonly symbol: string;
 	/**
@@ -364,7 +372,7 @@ function planPreparedFamily(
 	const together = ir;
 	if (inputs.preparedViewCallbacks !== undefined)
 		ir = prepareTypedViews(ir, inputs.preparedViewCallbacks);
-	ir = prepareModuleInitialization(ir);
+	ir = prepareModuleInitialization(prepareFreshEdges(ir));
 	const growth = hasLoop(ir) && !hasLoop(body) ? source.growthWithLoop() : source.growth;
 	const suspends = hasFamilyFlag(ir, FamilyFlag.await);
 	const withVersions = (before: FamilyIr, left: Growth): FamilyIr => {
@@ -415,6 +423,14 @@ function planPreparedFamily(
 			);
 	if (narrowed !== ir) lap("suspend");
 	ir = narrowed;
+	const prepared = preparedCommonJS(
+		ir,
+		symbol,
+		(closure) => familySymbol(id, role, closure),
+		symbolOf,
+		inputs.targets ?? [],
+	);
+	if (prepared !== undefined) ir = prepared.ir;
 	if (ir !== verified) {
 		FamilyAnalysis.verify(ir);
 		lap("verify");
@@ -438,6 +454,7 @@ function planPreparedFamily(
 	return {
 		ir,
 		symbol,
+		moduleImage: prepared?.image,
 		...(direct === undefined ? {} : { directEntry: direct }),
 		reported: familySymbol(id, role, entry?.family ?? name),
 		callees: ir.callees.map(symbolOf),
@@ -917,6 +934,8 @@ export interface RowSource {
 	readonly moduleRecords?: number;
 	readonly role?: ModuleRole;
 	readonly workerAliases?: ReadonlyArray<string> | undefined;
+	readonly moduleImage?: PreparedGraph | undefined;
+	readonly imageReferences?: ReadonlyArray<number> | undefined;
 	readonly preciseRoots?: true;
 	readonly siteCount: number;
 	readonly keyCount: number;
@@ -939,15 +958,20 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 	const nameBytes = name.length * (wide ? 2 : 1);
 	const encoder = new TextEncoder();
 	const file = source.file === undefined ? undefined : encoder.encode(source.file);
-	const aliases = encoder.encode(
-		source.workerAliases?.map((alias) => `${alias}\0`).join("") ?? "",
+	const attachment = encoder.encode(
+		worker
+			? (source.workerAliases?.map((alias) => `${alias}\0`).join("") ?? "")
+			: (source.moduleImage?.data ?? ""),
 	);
+	const references = source.moduleImage?.references.length ?? 0;
+	const imageHeader = moduleImageHeader(references);
+	const attachmentBytes = attachment.length + imageHeader;
 	const padded = (bytes: number) =>
 		Math.ceil(bytes / DEFINITION_ALIGNMENT) * DEFINITION_ALIGNMENT;
 	const fileAt = DEFINITION_HEADER_SIZE + padded(nameBytes);
-	const aliasesAt = fileAt + padded(file?.length ?? 0);
+	const attachmentAt = fileAt + padded(file?.length ?? 0);
 	const copied = source.copied ?? [];
-	const copiedAt = aliasesAt + padded(aliases.length);
+	const copiedAt = attachmentAt + padded(attachmentBytes);
 	const row = new Uint8Array(copiedAt + copied.length * COPIED_ROW_SIZE);
 	const view = new DataView(row.buffer);
 	let count = ir.constructible
@@ -987,7 +1011,7 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 	view.setInt32(DefinitionField.positionCount, source.positionCount, true);
 	view.setInt32(DefinitionField.positions, source.positions, true);
 	view.setInt32(DefinitionField.file, file?.length ?? 0, true);
-	view.setInt32(DefinitionField.workerAliasBytes, aliases.length, true);
+	view.setInt32(DefinitionField.attachmentBytes, attachmentBytes, true);
 	view.setInt32(DefinitionField.line, source.origin.line, true);
 	view.setInt32(DefinitionField.column, source.origin.column, true);
 	view.setInt32(DefinitionField.siteCount, source.siteCount, true);
@@ -998,7 +1022,17 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 		else row[DEFINITION_HEADER_SIZE + index] = name.charCodeAt(index);
 	}
 	if (file !== undefined) row.set(file, fileAt);
-	row.set(aliases, aliasesAt);
+	if (references > 0) {
+		view.setUint32(attachmentAt, ATTACHED_GRAPH, true);
+		view.setUint32(attachmentAt + 4, references, true);
+		for (const [index, reference] of (source.imageReferences ?? []).entries())
+			view.setBigUint64(
+				attachmentAt + MODULE_IMAGE_HEADER + index * MODULE_IMAGE_REFERENCE,
+				BigInt(reference),
+				true,
+			);
+	}
+	row.set(attachment, attachmentAt + imageHeader);
 	view.setInt32(DefinitionField.copiedCount, copied.length, true);
 	for (const [index, { caller, constructs }] of copied.entries()) {
 		const at = copiedAt + index * COPIED_ROW_SIZE;
