@@ -10745,23 +10745,17 @@ function encode<Relocation>(
 		};
 		const differ = asm.label();
 		const found = asm.label();
-		ownField(
-			stateOffset,
-			miss,
-			differ,
-			() => {
-				if (!leaves.used) return false;
-				requireNoMarking(barrier);
-				whenOld(barrier);
-				asm.storeIndexed64(value, CELL, ROW, true);
-				if (isCell) asm.move64(CELL, readBoxed(a, CELL));
-				else asm.payload(CELL, object);
-				asm.jump(done);
-				return true;
-			},
-			stateInRow,
-			remembers,
-		);
+		const storeMoved = () => {
+			if (!leaves.used) return false;
+			requireNoMarking(barrier);
+			whenOld(barrier);
+			asm.storeIndexed64(value, CELL, ROW, true);
+			if (isCell) asm.move64(CELL, readBoxed(a, CELL));
+			else asm.payload(CELL, object);
+			asm.jump(done);
+			return true;
+		};
+		ownField(stateOffset, miss, differ, storeMoved, stateInRow, remembers);
 		asm.bind(found);
 		requireNoMarking(barrier);
 		asm.storeIndexed64(value, CELL, ROW, true);
@@ -10793,7 +10787,10 @@ function encode<Relocation>(
 				asm.move64(ARG3, value);
 				stateAddress(ROW, stateOffset);
 				callBody("siteStore");
-				asm.branchZero64(ROW, false, found);
+				if (leaves.used) {
+					asm.branchZero64(ROW, true, miss);
+					storeMoved();
+				} else asm.branchZero64(ROW, false, found);
 			}
 			asm.bind(miss);
 			asm.move64(ARG4, value);

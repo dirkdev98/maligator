@@ -8,6 +8,8 @@ const attempt = (f) => {
 		return e.constructor.name + " " + e.message;
 	}
 };
+/** What `f` throws, where the text that describes the object is not the point. */
+const kind = (f) => attempt(f).split(" ")[0];
 const show = (o) => Reflect.ownKeys(o).map(String).join() + " " + JSON.stringify(o);
 /** Shapes that a site meets in turn, so that it can't keep them all. */
 const seeds = [
@@ -192,6 +194,101 @@ for (let i = 0; i < 20; i++) {
 setRun(middle, () => "between");
 log("shadowed", run(leaf));
 
+// Objects whose fields lie outside their cell, at sites that also use the object afterwards.
+class Extended extends Map {}
+const holders = {
+	map: () => new Map(),
+	set: () => new Set(),
+	array: () => [1, 2, 3],
+	function: () => function () {},
+	arrow: () => () => 1,
+	class: () => class {},
+	bound: () => Math.max.bind(),
+	date: () => new Date(0),
+	regexp: () => /x/g,
+	buffer: () => new ArrayBuffer(8),
+	bytes: () => new Uint8Array(2),
+	promise: () => Promise.resolve(),
+	error: () => new Error("e"),
+	weak: () => new WeakMap(),
+	boxed: () => new String("ab"),
+	extended: () => new Extended(),
+	outgrown: () => {
+		const o = {};
+		for (let i = 0; i < 40; i++) o["f" + i] = i;
+		return o;
+	},
+	dictionary: () => {
+		const o = { gone: 1, slot: 0 };
+		for (let i = 0; i < 200; i++) o["k" + i] = i;
+		delete o.gone;
+		return o;
+	},
+};
+const overwrite = (o, v) => {
+	o.slot = v;
+	o.other = o;
+	return o.slot;
+};
+/** `overwrite` meets every kind of object, and each of these only one. */
+const sites = {
+	map: (o, v) => ((o.slot = v), (o.other = o), o.slot),
+	array: (o, v) => ((o.slot = v), (o.other = o), o.slot),
+	function: (o, v) => ((o.slot = v), (o.other = o), o.slot),
+	regexp: (o, v) => ((o.slot = v), (o.other = o), o.slot),
+	bytes: (o, v) => ((o.slot = v), (o.other = o), o.slot),
+	boxed: (o, v) => ((o.slot = v), (o.other = o), o.slot),
+	outgrown: (o, v) => ((o.slot = v), (o.other = o), o.slot),
+	dictionary: (o, v) => ((o.slot = v), (o.other = o), o.slot),
+};
+const holder = (make, extra) => Object.assign(make(), extra, { slot: 0, other: 0 });
+for (const [name, make] of Object.entries(holders)) {
+	const site = sites[name] ?? overwrite;
+	const made = [{}, { a: 1 }, { b: 1 }, { a: 1, b: 1 }, { c: 1 }, { d: 1 }, { e: 1 }].map(
+		(extra) => holder(make, extra),
+	);
+	let right = 0;
+	for (const shapes of [1, 4, 7])
+		for (let i = 0; i < 80; i++) {
+			const o = made[i % shapes];
+			const value = i & 1 ? [i] : i;
+			if (site(o, value) === value && overwrite(o, value) === value && o.other === o)
+				right++;
+		}
+	Object.defineProperty(made[0], "slot", { writable: false });
+	log(
+		"in " + name,
+		right +
+			" " +
+			kind(() => site(made[0], 1)) +
+			" " +
+			// Node refuses to freeze a typed array with elements, so nothing is stored there either.
+			kind(() => site(Object.freeze(made[1]), 1)),
+	);
+}
+
+// The closures of one definition share the fields they were made with until one is written.
+const closure = () => function named() {};
+const setPrototype = (f, v) => {
+	f.prototype = v;
+	return f.prototype === v;
+};
+const untouched = closure();
+let own = 0;
+for (let i = 0; i < 60; i++) {
+	const f = closure();
+	own += setPrototype(i % 3 ? f : new Map(), { i });
+	own += attempt(() => (f.name = i)).startsWith("TypeError");
+	Object.defineProperty(f, "name", { writable: true });
+	own += (f.name = i) === i;
+}
+log("closures", [
+	own,
+	untouched.name,
+	untouched.prototype.constructor === untouched,
+	closure().name,
+]);
+
 // Old objects, which the collector has to hear of when they get a young value.
 const kept = [];
 for (let i = 0; i < 200; i++) kept.push(seeds[i % seeds.length]());
@@ -205,6 +302,17 @@ for (let i = 0; i < 20000; i++) garbage += [i, { i }].length;
 log(
 	"old",
 	garbage + " " + kept.every((o, i) => o.a[0] === i && o.after === o.a && o.end.i === i),
+);
+const keptHolders = [];
+for (let i = 0; i < 40; i++)
+	for (const make of Object.values(holders))
+		keptHolders.push(holder(make, i & 1 ? { a: 1 } : {}));
+for (let i = 0; i < 20000; i++) garbage += [i, { i }].length;
+keptHolders.forEach((o, i) => overwrite(o, [i]));
+for (let i = 0; i < 20000; i++) garbage += [i, { i }].length;
+log(
+	"old holders",
+	garbage + " " + keptHolders.every((o, i) => o.slot[0] === i && o.other === o),
 );
 
 console.log(out.join("\n"));

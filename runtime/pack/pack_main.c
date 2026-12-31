@@ -224,6 +224,7 @@ static_assert(MAL_POC_FUNCTION_SIZE == sizeof(MalFunctionObject), "mal_poc.h fun
 static_assert(MAL_POC_ARRAY_INLINE_ELEMENTS_OFFSET == sizeof(MalArrayObject), "mal_poc.h array inline elements");
 #if !MAL_REALMS
 static_assert(MAL_POC_HEAP_TYPE_ENV == MAL_HEAP_ENV, "mal_poc.h environment heap type");
+static_assert(MAL_POC_HEAP_TYPE_ACCESSORS == MAL_HEAP_PROPERTY_ACCESSORS, "mal_poc.h accessors heap type");
 static_assert(MAL_POC_VM_CELL_CURSORS_OFFSET == offsetof(MalVm, heap.cell_cursors), "mal_poc.h vm_cell_cursors_offset");
 static_assert(MAL_POC_VM_FRESH_MARK_OFFSET == offsetof(MalVm, heap.fresh_mark), "mal_poc.h vm_fresh_mark_offset");
 static_assert(MAL_POC_VM_SHAPE_ROOT_OFFSET == offsetof(MalVm, heap.shape_root), "mal_poc.h vm_shape_root_offset");
@@ -2400,12 +2401,7 @@ static MalString *mal_poc_intern_prepared_name(MalVm *vm, const byte *bytes, u32
     return mal_atom_store_intern(&vm->atoms, atom);
 }
 
-/**
- * The interned string of `name`, which the calling isolate caches in `*key`, or 0
- * with a pending throw.
- */
-static MalValue mal_poc_name_key(MalVm *vm, const MalPocName *name, MalValue *key) {
-    if (*key != 0) return *key;
+static __attribute__((noinline)) MalValue mal_poc_intern_name(MalVm *vm, const MalPocName *name, MalValue *key) {
     const byte *bytes = (const byte *) name + name->offset;
     MalString *atom;
     if (name->length < 0) {
@@ -2420,6 +2416,16 @@ static MalValue mal_poc_name_key(MalVm *vm, const MalPocName *name, MalValue *ke
     }
     *key = mal_value_from_string(atom);
     return *key;
+}
+
+/**
+ * The interned string of `name`, which the calling isolate caches in `*key`, or 0
+ * with a pending throw.
+ */
+static inline __attribute__((always_inline)) MalValue mal_poc_name_key(
+    MalVm *vm, const MalPocName *name, MalValue *key
+) {
+    return __builtin_expect(*key != 0, 1) ? *key : mal_poc_intern_name(vm, name, key);
 }
 
 /* How often an `instanceof` site records a constructor. */
@@ -2472,15 +2478,10 @@ static inline __attribute__((always_inline)) bool mal_poc_try_store_global_data(
     return true;
 }
 
-/*
- * Each store site fills only for ordinary writable data, since a direct write
- * bypasses the setter, descriptor checks, and primordial invalidation.
- */
-static MalTableEntry *mal_poc_note_global_data(
-    MalVm *vm, MalValue receiver, MalKey key, MalInlineCache *cache, bool store
+static __attribute__((noinline)) MalTableEntry *mal_poc_note_global_object(
+    MalValue receiver, MalKey key, MalInlineCache *cache, bool store
 ) {
-    if (receiver != vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS] ||
-        !mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT)) return nullptr;
+    if (!mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT)) return nullptr;
     MalObject *object = mal_value_to_object(receiver);
     MalTable *table = mal_object_overflow(object);
     if (table == nullptr || table->process_environment || object->is_arguments) return nullptr;
@@ -2499,6 +2500,17 @@ static MalTableEntry *mal_poc_note_global_data(
         .mode = MAL_IC_MODE_GLOBAL_DATA,
     };
     return row;
+}
+
+/*
+ * Each store site fills only for ordinary writable data, since a direct write
+ * bypasses the setter, descriptor checks, and primordial invalidation.
+ */
+static inline __attribute__((always_inline)) MalTableEntry *mal_poc_note_global_data(
+    MalVm *vm, MalValue receiver, MalKey key, MalInlineCache *cache, bool store
+) {
+    if (receiver != vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]) return nullptr;
+    return mal_poc_note_global_object(receiver, key, cache, store);
 }
 
 /* Throws a ReferenceError whose words print the name. */
@@ -3123,27 +3135,40 @@ static __attribute__((noinline)) bool mal_poc_set_inherited(
     return true;
 }
 
-static inline void mal_poc_store_named(
-    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value, bool strict
+/* Tries what the row of the site has for `object`. */
+static inline __attribute__((always_inline)) bool mal_poc_store_by_row(
+    MalVm *vm, MalValue object, MalPocSite *site, MalValue value
 ) {
     MalInlineCache *cache = mal_poc_cache(site);
-    if (cache->mode == MAL_IC_MODE_INHERITED_SETTER && mal_poc_set_inherited(vm, object, cache, value)) return;
-    if (mal_poc_try_store_global_data(vm, object, cache, value)) return;
+    if (cache->mode == MAL_IC_MODE_INHERITED_SETTER && mal_poc_set_inherited(vm, object, cache, value)) return true;
+    if (mal_poc_try_store_global_data(vm, object, cache, value)) return true;
     if (cache->mode == MAL_IC_MODE_GLOBAL_DATA) *cache = (MalInlineCache) {0};
     if (mal_vm_property_try_store_static(vm, object, value, cache)) {
         mal_poc_note_cached_field(site);
-        return;
+        return true;
     }
     // A tokenizer sets the `lastIndex` of each of its rules at every token.
     if (cache->mode == MAL_IC_MODE_SHAPE && mal_value_is_heap_type(object, MAL_HEAP_REGEXP_OBJECT)) {
         MalObject *regexp = (MalObject *) mal_value_to_heap(object);
         if (mal_object_shape(regexp) == cache->shape && !regexp->is_prototype) {
             mal_vm_object_store_hit(vm, regexp, cache->slot, value);
-            return;
+            return true;
         }
     }
+    return false;
+}
+
+static inline void mal_poc_store_named(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value, bool strict
+) {
+    MalInlineCache *cache = mal_poc_cache(site);
+    const bool filled = cache->shape != nullptr || cache->mode != MAL_IC_MODE_SHAPE;
+    if (filled && mal_poc_store_by_row(vm, object, site, value)) return;
     MalValue key = mal_poc_name_key(vm, name, &site->key);
     if (key == 0) return;
+    // Overwriting a name of a dictionary leaves the row empty, so every one of them comes here.
+    if (!filled && mal_value_is_heap_type(object, MAL_HEAP_OBJECT) &&
+        mal_vm_dictionary_try_overwrite(vm, object, key, value, cache)) return;
     MalTableEntry *row = mal_poc_note_global_data(vm, object, mal_key_from_value(key), cache, true);
     if (row != nullptr) {
         mal_vm_object_store_data_hit(vm, mal_value_to_object(object), &row->payload.value, value);

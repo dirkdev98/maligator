@@ -3213,6 +3213,15 @@ static inline MalStubAnswer mal_vm_stub_find(const MalVm *vm, MalValue object_va
 
 /** A data hit or proven absence on a plain object that keeps its properties in a table. */
 bool mal_vm_dictionary_try_read(MalValue object_value, MalValue key_value, MalValue *out);
+/**
+ * Overwrite an existing plain writable data property of a dictionary receiver. A caller
+ * without a row passes null.
+ * Prototypes, watched or locked primordials and the global object keep the
+ * generic path because their stores carry cache invalidation duties.
+ */
+bool mal_vm_dictionary_try_overwrite(
+    MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, MalInlineCache *ic
+);
 
 /** Lets the shared stub answer for a name of `object` from now on, if a row can say it. */
 void mal_vm_stub_note(MalVm *vm, const MalObject *object, MalValue key);

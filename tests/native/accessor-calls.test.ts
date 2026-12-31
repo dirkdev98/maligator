@@ -103,4 +103,17 @@ describe("class accessor calls", () => {
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
 		}
 	}, 600000);
+	it("enters the own accessors of a site only as far as each object has them", () => {
+		const fixture = "tests/local/own-accessor-halves.cjs";
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "own-accessor-halves",
+			outDir,
+		});
+		const expected = nodeReferenceOutput([fixture]);
+		for (const binary of [pair.compiled, pair.interpreted]) {
+			expect(runToStdout(binary)).toBe(expected);
+			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
+		}
+	}, 600000);
 });

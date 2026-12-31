@@ -207,6 +207,7 @@ const REALM_TABLES: typeof TABLES = {
 		date: "MAL_HEAP_DATE_OBJECT",
 		regexp: "MAL_HEAP_REGEXP_OBJECT",
 		env: "MAL_HEAP_ENV",
+		accessors: "MAL_HEAP_PROPERTY_ACCESSORS",
 	}),
 	RealmVm: expressions({
 		primordialEpoch: "offsetof(MalVm, semantic_epochs.primordial_bindings)",
@@ -329,6 +330,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	CACHE_MODE_OWN_ACCESSOR_SLOT: "MAL_IC_MODE_OWN_ACCESSOR_SLOT",
 	CACHE_MODE_INHERITED_GETTER: "MAL_IC_MODE_INHERITED_GETTER",
 	CACHE_MODE_INHERITED_SETTER: "MAL_IC_MODE_INHERITED_SETTER",
+	ACCESSORS_GETTER_OFFSET: "offsetof(MalShapedAccessors, accessors.getter)",
 	CACHE_NO_SLOT: "MAL_IC_VALUE_SLOT",
 	CACHE_ACCESSOR_ROWS: "MAL_IC_ACCESSOR_ROWS",
 	CACHE_OTHER_ACCESSOR_SHAPE_OFFSET: "offsetof(MalInlineCache, entry)",

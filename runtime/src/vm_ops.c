@@ -6011,13 +6011,7 @@ bool mal_vm_get_static(MalVm *vm, MalValue receiver, const byte *name, MalValue 
     return vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
-/*
- * Overwrite an existing plain writable data property of a dictionary receiver. A caller
- * without a row passes null.
- * Prototypes, watched or locked primordials and the global object keep the
- * generic path because their stores carry cache invalidation duties.
- */
-static bool mal_vm_dictionary_try_overwrite(
+bool mal_vm_dictionary_try_overwrite(
     MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, MalInlineCache *ic
 ) {
     MalTable *table = mal_vm_dictionary_receiver_table(object_value, key_value);

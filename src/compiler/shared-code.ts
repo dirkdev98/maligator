@@ -1,4 +1,5 @@
 import {
+	ACCESSORS_GETTER_OFFSET,
 	ADDITION_CHILD_OFFSET,
 	ADDITION_EPOCH_OFFSET,
 	ADDITION_KEY_OFFSET,
@@ -245,8 +246,7 @@ export function emitNamedHelper(
 	const known = asm.label();
 	if (leavesReads !== true) {
 		asm.load8(TAG, site, cache(CACHE_MODE_OFFSET));
-		if (reads)
-			asm.branch32Immediate("eq", TAG, CACHE_MODE_OWN_ACCESSOR_SLOT, asm.near(own));
+		asm.branch32Immediate("eq", TAG, CACHE_MODE_OWN_ACCESSOR_SLOT, asm.near(own));
 		asm.branch32Immediate(
 			"ne",
 			TAG,
@@ -260,9 +260,9 @@ export function emitNamedHelper(
 			asm.branch32Immediate("ne", TAG, heapType.object, miss);
 			asm.load64(T0, cell, OBJECT_SHAPE_OFFSET);
 			asm.branchBit(T0, OBJECT_RECORDED_BIT, true, miss);
-			asm.and64Constant(T0, T0, ShapeWord.address);
 		};
 		openOrdinary();
+		asm.and64Constant(T0, T0, ShapeWord.address);
 		asm.load64(LOADED, cell, OBJECT_PROTOTYPE_OFFSET);
 		asm.branch64At("ne", T0, site, cache(CACHE_SHAPE_OFFSET), SPARE, asm.near(second));
 		asm.branch64At(
@@ -294,18 +294,28 @@ export function emitNamedHelper(
 			miss,
 		);
 		asm.load64(CALLEE, site, cache(CACHE_OTHER_ACCESSOR_OFFSET));
-		if (reads) {
-			asm.jump(asm.near(known));
-			// An accessor without a setter lies in the field itself.
-			asm.bind(own);
-			openOrdinary();
-			asm.branch64At("ne", T0, site, cache(CACHE_SHAPE_OFFSET), SPARE, miss);
-			asm.load8(TAG, site, cache(CACHE_SLOT_OFFSET));
-			asm.add64Immediate(TAG, TAG, OBJECT_COMPACT_FIELDS_OFFSET / KEY_SIZE);
-			asm.loadIndexed64(T0, cell, TAG, true);
-			asm.branch64Constant("lo", T0, CALLABLE_LOW, TAG, miss);
-			asm.move64(CALLEE, T0);
-		}
+		asm.jump(asm.near(known));
+
+		asm.bind(own);
+		const field = asm.label();
+		openOrdinary();
+		// The runtime refuses a store into one of its own objects that a program can't change.
+		if (!reads) asm.branchBit(T0, OBJECT_OBSERVED_BIT, true, miss);
+		asm.and64Constant(T0, T0, ShapeWord.address);
+		asm.load8(LOADED, site, cache(CACHE_SLOT_OFFSET));
+		asm.branch64At("eq", T0, site, cache(CACHE_SHAPE_OFFSET), SPARE, asm.near(field));
+		otherShapes(asm, { shape: T0, site, slot: LOADED, temp: TAG }, asm.near(field), miss);
+		asm.jump(miss);
+		asm.bind(field);
+		asm.add64Immediate(TAG, LOADED, OBJECT_COMPACT_FIELDS_OFFSET / KEY_SIZE);
+		asm.loadIndexed64(CALLEE, cell, TAG, true);
+		if (reads) asm.branch64Constant("hs", CALLEE, CALLABLE_LOW, TAG, asm.near(known));
+		asm.branchClass(CALLEE, OBJECT_CLASS, false, miss);
+		asm.payload(cell, CALLEE);
+		asm.load8(TAG, cell, HEAP_TYPE_OFFSET);
+		asm.branch32Immediate("ne", TAG, heapType.accessors, miss);
+		asm.load64(CALLEE, cell, ACCESSORS_GETTER_OFFSET + (reads ? 0 : KEY_SIZE));
+		asm.branch64Constant("lo", CALLEE, CALLABLE_LOW, TAG, miss);
 		asm.bind(known);
 		if (!reads) asm.move64(ARGS[EntryArgument.first], value);
 		asm.move64(ARGS[EntryArgument.receiver], object);
@@ -790,20 +800,34 @@ function rememberedSlot(
 	asm.bind(found);
 	known();
 	asm.bind(others);
-	for (let other = 0; other < CACHE_OTHER_SHAPES; ++other) {
-		asm.load8(TAG, site, cache(CACHE_POLY_COUNT_OFFSET));
-		asm.branch32Immediate("ls", TAG, other, asm.near(none));
-		asm.load8(slot, site, cache(CACHE_OTHER_SLOTS_OFFSET) + other);
-		asm.branch64At(
-			"eq",
-			shape,
-			site,
-			cache(CACHE_OTHER_SHAPES_OFFSET) + other * KEY_SIZE,
-			TAG,
-			asm.near(found),
-		);
-	}
+	otherShapes(asm, { shape, site, slot, temp: TAG }, asm.near(found), asm.near(none));
 	asm.bind(none);
+}
+
+/**
+ * Goes to `found` with the slot that the row of the site at `site` has for the shape at
+ * `shape`, when that is one of the shapes after the first. Otherwise it ends at `none` or
+ * goes on behind this.
+ */
+function otherShapes(
+	asm: Machine,
+	{
+		shape,
+		site,
+		slot,
+		temp,
+	}: Readonly<Record<"shape" | "site" | "slot" | "temp", General>>,
+	found: Label,
+	none: Label,
+): void {
+	const cache = (offset: number) => SITE_CACHE_OFFSET + offset;
+	for (let other = 0; other < CACHE_OTHER_SHAPES; ++other) {
+		asm.load8(temp, site, cache(CACHE_POLY_COUNT_OFFSET));
+		asm.branch32Immediate("ls", temp, other, none);
+		asm.load8(slot, site, cache(CACHE_OTHER_SLOTS_OFFSET) + other);
+		const at = cache(CACHE_OTHER_SHAPES_OFFSET) + other * KEY_SIZE;
+		asm.branch64At("eq", shape, site, at, temp, found);
+	}
 }
 
 /**
@@ -828,11 +852,12 @@ function siteSlot(asm: Machine, target: SharedCodeTarget): void {
 }
 
 /**
- * ROW = the word, counted from the object in CELL, that a named store of the value in the
- * fourth argument writes, or zero when neither the site at ROW nor the isolate knows. An
- * object that lacks the field has it with the value then. T0 = the shape word, as it came in
- * or with that field, and LOADED = the first word of the object. The registers of the first
- * three arguments keep what they have.
+ * ROW = the word, counted from CELL, that a named store of the value in the fourth argument
+ * writes, or zero when neither the site at ROW nor the isolate knows. An object that lacks the
+ * field has it with the value then. In: CELL = the object. Like `movedFields`, this moves it
+ * for an object whose fields aren't in its cell. T0 = the shape word, as it came in or with
+ * that field, and LOADED = the first word of the object. The registers of the first three
+ * arguments keep what they have.
  */
 function siteStore(asm: Machine, target: SharedCodeTarget): void {
 	const { ARGS, CELL, LOADED, ROW, SPARE, T0, TAG, VM, WORD } = target.roles;
@@ -847,12 +872,13 @@ function siteStore(asm: Machine, target: SharedCodeTarget): void {
 	const others = asm.label();
 	const proven = asm.label();
 	const added = asm.label();
+	const recorded = asm.label();
 	const done = asm.label();
-	// `NO_SHAPE` has both.
+	// `NO_SHAPE`, which stands for a value that isn't an object, has this bit as well.
 	asm.branchBit(T0, OBJECT_OBSERVED_BIT, true, unknown);
-	asm.branchBit(T0, OBJECT_RECORDED_BIT, true, unknown);
-	asm.and64Constant(T0, T0, ShapeWord.address);
 	asm.load8(TAG, ROW, cache(CACHE_MODE_OFFSET));
+	asm.branchBit(T0, OBJECT_RECORDED_BIT, true, asm.near(recorded));
+	asm.and64Constant(T0, T0, ShapeWord.address);
 	// The mode of a row of own fields is zero.
 	asm.branchZero32(TAG, false, asm.near(adds));
 	const operands = { shape: T0, site: ROW, slot: LOADED, temp: WORD };
@@ -896,9 +922,9 @@ function siteStore(asm: Machine, target: SharedCodeTarget): void {
 	asm.jump(asm.near(added));
 
 	// What the runtime tests for a site that adds a field, whose row it clears when one of the
-	// prototypes changes.
+	// prototypes changes. A setter or a table is for the helper that follows.
 	asm.bind(adds);
-	asm.branch32Immediate("ne", TAG, CACHE_MODE_TRANSITION, asm.near(others));
+	asm.branch32Immediate("ne", TAG, CACHE_MODE_TRANSITION, unknown);
 	asm.branch64At("ne", T0, ROW, cache(CACHE_SHAPE_OFFSET), SPARE, asm.near(others));
 	asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
 	for (const offset of [CACHE_OBJECT_OFFSET, CACHE_PROTOTYPES_OFFSET])
@@ -922,6 +948,21 @@ function siteStore(asm: Machine, target: SharedCodeTarget): void {
 	asm.storeIndexed64(ARGS[3], CELL, ROW, true);
 	asm.store64(T0, CELL, OBJECT_SHAPE_OFFSET);
 	asm.jump(asm.near(done));
+
+	// Only the runtime adds a field outside the cell.
+	asm.bind(recorded);
+	asm.branchZero32(TAG, false, unknown);
+	asm.and64Constant(T0, T0, ShapeWord.address);
+	rememberedSlot(asm, target, operands, true, () => {
+		asm.load64(T0, CELL, OBJECT_SHAPE_OFFSET);
+		asm.and64Constant(TAG, T0, ShapeWord.unrecorded);
+		asm.add64Immediate(LOADED, LOADED, OBJECT_COMPACT_FIELDS_OFFSET / KEY_SIZE);
+		asm.storePair64(TAG, LOADED, ROW, SITE_OWN_SHAPE_OFFSET);
+		asm.move64(ROW, LOADED);
+		asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
+		movedFields(asm, target, CELL, unknown);
+		asm.jump(asm.near(done));
+	});
 	asm.bind(missed);
 	asm.zero(ROW);
 	asm.bind(done);

@@ -590,6 +590,7 @@ export const HeapType = {
 	date: 23,
 	regexp: 26,
 	env: 28,
+	accessors: 66,
 } as const;
 export const RealmHeapType = {
 	object: 4,
@@ -606,6 +607,7 @@ export const RealmHeapType = {
 	date: 24,
 	regexp: 27,
 	env: 29,
+	accessors: 67,
 } as const;
 /** Whether a Proxy has a [[Call]] internal method, a byte that never changes. */
 export const PROXY_CALLABLE_OFFSET = 40;
@@ -813,6 +815,11 @@ export const CACHE_MODE_OWN_TABLE = 9;
 export const CACHE_MODE_OWN_ACCESSOR_SLOT = 27;
 export const CACHE_MODE_INHERITED_GETTER = 13;
 export const CACHE_MODE_INHERITED_SETTER = 14;
+/**
+ * The getter of the cell that the field of an own accessor has when that has a setter, which
+ * is the next word. Without one the field has the getter itself.
+ */
+export const ACCESSORS_GETTER_OFFSET = 8;
 /** What `CACHE_SLOT_OFFSET` has in a row that says no slot. */
 export const CACHE_NO_SLOT = 0xff;
 /**
