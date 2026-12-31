@@ -186,6 +186,15 @@ const unsignedOnTheLeft = (t, n, seed) => {
 	for (let i = 0; i < n; i++) c = (c + (wide + (t[i] ^ b))) | 0;
 	return c;
 };
+const remainderOfSum = (t, n, seed) => {
+	let c = 0;
+	for (let i = 0; i < n; i++)
+		c = (c * 31 + ((((t[i] ^ seed) & 63) + 2147483600) % 256)) | 0;
+	return c;
+};
+const bucketOf = (x) => ((x >>> 31) + 0x7fffffff) % 1000;
+const bucketsOnce = (t, n, seed) =>
+	`${bucketOf(t[0] ^ seed)} ${bucketOf(t[n - 1] ^ ~seed)}`;
 /** Has more values than there are registers, so that some wait in the frame. */
 const crowded = (t, n, s) => {
 	let [a, b, c, d] = [s | 0, s ^ 0x5a, ~s, (s * 7) | 0];
@@ -217,6 +226,8 @@ for (const table of [signed, unsigned])
 		takenFromIt,
 		unsignedOnTheRight,
 		unsignedOnTheLeft,
+		remainderOfSum,
+		bucketsOnce,
 		crowded,
 	}))
 		for (const seed of [0, 77, -5, 0x7fffffff, -0x80000000])

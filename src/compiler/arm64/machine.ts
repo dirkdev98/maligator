@@ -423,9 +423,9 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	branchBit(a: General, bit: number, set: boolean, to: Label): void {
 		if (this.#branchOnBit(a, bit, set, to)) return;
-		if (bit !== 31) throw new RangeError(`arm64: bit ${bit} to a label that isn't near`);
-		this.emit(cmpWImm(a, 0));
-		this.#branchOn(set ? Cond.MI : Cond.PL, to);
+		// A single bit always fits the immediate.
+		this.emit(tstImm(a, 1n << BigInt(bit))!);
+		this.#branchOn(set ? Cond.NE : Cond.EQ, to);
 	}
 
 	branchTest32(a: General, mask: number, any: boolean, to: Label): void {

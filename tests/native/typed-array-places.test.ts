@@ -31,6 +31,7 @@ describe.each([
 		["adds what is wider than an int32 to what came right before", "digest-rounds"],
 		["finds the length of whatever comes to a place", "lengths-by-place"],
 		["takes fields out of whatever comes", "destructured-receivers"],
+		["adds and removes the last element of whatever comes", "array-ends"],
 	])("%s", (_behaviour, name) => {
 		const fixture = `tests/local/${name}.mjs`;
 		const binary = buildNativeBinary({

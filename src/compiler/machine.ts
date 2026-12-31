@@ -196,7 +196,6 @@ export interface Machine<Relocation = unknown> {
 	branchNegation64(a: General, b: General, negation: boolean, to: Label): void;
 	branchNegative32(a: General, to: Label): void;
 	branchNegative64(a: General, to: Label): void;
-	/** The sign bit goes to any label, another one to a `near` label. */
 	branchBit(a: General, bit: number, set: boolean, to: Label): void;
 	/** Whether the low 32 bits of `a` have any bit of `mask`. */
 	branchTest32(a: General, mask: number, any: boolean, to: Label): void;

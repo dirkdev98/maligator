@@ -147,6 +147,7 @@ describe("branches", () => {
 			(m: Machine, to: number) => m.branchNegative32(1, to),
 			(m: Machine, to: number) => m.branch64Immediate("ge", 1, 0, to),
 			(m: Machine, to: number) => m.branchBit(1, 31, false, to),
+			(m: Machine, to: number) => m.branchBit(1, 40, true, to),
 		];
 		for (const emit of tests) {
 			expect(before(emit, Reach.short)).toHaveLength(1);
@@ -172,14 +173,6 @@ describe("branches", () => {
 		expect(before((m, to) => m.branch64Immediate("ls", 1, 0, to))).toEqual(
 			before((m, to) => m.branchZero64(1, true, to)),
 		);
-	});
-
-	test("only the sign bit is tested for a label that isn't near", () => {
-		expect(before((m, to) => m.branchBit(1, 31, true, to))).toEqual([
-			A.cmpWImm(1, 0),
-			skip(A.Cond.MI, 0),
-		]);
-		expect(() => before((m, to) => m.branchBit(1, 30, true, to))).toThrow(RangeError);
 	});
 });
 
