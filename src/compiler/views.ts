@@ -33,8 +33,18 @@ const KINDS: Readonly<Record<string, number>> = {
 	Float64Array: TypedArrayKind.float64,
 };
 
-/** The global constructors that `viewNamed` knows. */
-export const VIEW_NAMES: ReadonlyArray<string> = Object.keys(KINDS);
+/**
+ * The names by which a module tells that it handles typed arrays. `Buffer` is most often no
+ * global but the export of a package, so only what its methods are called says what they make.
+ */
+export const VIEW_NAMES: ReadonlyArray<string> = [...Object.keys(KINDS), "Buffer"];
+
+/** Methods whose name alone says that they make bytes. */
+const MAKE_BYTES: ReadonlySet<string> = new Set([
+	"alloc",
+	"allocUnsafe",
+	"allocUnsafeSlow",
+]);
 
 /** The `TypedArrayKind` of the arrays that the global constructor `name` makes, or -1. */
 export function viewNamed(name: string): number {
@@ -142,14 +152,36 @@ function madeView(ir: FamilyIr, value: number): number {
 	if (op === Op.Runtime)
 		return ir.a[value] === CONSTRUCT ? made(ir.operands[ir.b[value]!]!) : -1;
 	if (op === Op.ModuleRead) return cellView(ir.c[value]!);
-	if (op === Op.Call || op === Op.GuardedCallValue || op === Op.GuardedCallMethod)
-		return returnedView(ir, value);
+	if (op === Op.Call || op === Op.GuardedCallValue) return returnedView(ir, value);
+	if (op === Op.GuardedCallMethod) {
+		const kind = returnedView(ir, value);
+		return kind < 0 && makesBytes(ir, value, ir.operands[ir.b[value]!]!, 2)
+			? TypedArrayKind.uint8
+			: kind;
+	}
 	if (op !== Op.CallMethod) return -1;
 	const method = ir.a[value]!;
 	if (ir.op[method] !== Op.GetNamed) return -1;
+	if (makesBytes(ir, value, method, 1)) return TypedArrayKind.uint8;
 	if (makesView(ir.names[ir.b[method]!]!)) return made(receiverOf(ir, ir.a[method]!));
 	const kept = keepsKind(ir, value);
 	return kept === undefined ? -1 : expectedView(ir, kept);
+}
+
+/**
+ * Whether a call of `method` most likely gives a `Buffer`, by what the source names. Its
+ * arguments start `before` operands in.
+ */
+function makesBytes(ir: FamilyIr, call: number, method: number, before: number): boolean {
+	if (ir.op[method] !== Op.GetNamed) return false;
+	const name = ir.names[ir.b[method]!]!;
+	if (MAKE_BYTES.has(name)) return true;
+	// Only the bytes of a text take an encoding, where `Array.from` has a function.
+	return (
+		name === "from" &&
+		ir.c[call]! > before + 1 &&
+		ir.op[ir.operands[ir.b[call]! + before + 1]!] === Op.String
+	);
 }
 
 /** The `TypedArrayKind` that a call of a known function most likely returns, or -1. */
@@ -311,8 +343,7 @@ export function expectedElement(ir: FamilyIr, index: number): number {
 		return expectsByPlace(ir, ir.a[index]!) ? -1 : expectedView(ir, ir.a[index]!);
 	if (op === Op.ViewRead) {
 		if (looksElsewhere(ir, index)) return -1;
-		// A string with a view has a byte for each unit.
-		return ir.a[index] === STRING_VIEW ? TypedArrayKind.uint8 : ir.a[index]!;
+		return ir.a[index] === STRING_VIEW ? TypedArrayKind.uint16 : ir.a[index]!;
 	}
 	const access = namedAccess(ir, index);
 	return access === undefined || access.writes ? -1 : access.kind;
@@ -378,6 +409,14 @@ export function expectedRange(ir: FamilyIr, index: number): Range | undefined {
 		op === Op.FieldSlot
 	)
 		return LENGTHS;
+	if (op === Op.KeptRead) {
+		const found = ir.op[ir.c[index]!];
+		return found === Op.Int32Of
+			? RANGES[TypedArrayKind.int32]
+			: found === Op.ToNumber
+				? REALS
+				: undefined;
+	}
 	const kind = expectedElement(ir, index);
 	if (kind < 0) return undefined;
 	return mayReadPastEnd(ir, index) ? REALS : (RANGES[kind] ?? REALS);

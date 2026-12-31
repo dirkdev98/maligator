@@ -52,6 +52,7 @@ for (const [bytes, ops] of [
 			Op.LengthRead,
 			Op.AccessorRead,
 			Op.FieldRead,
+			Op.KeptRead,
 			Op.MethodHome,
 		],
 	],

@@ -296,8 +296,7 @@ export const Op = {
 	 * over a buffer that has its memory, or an Array whose dense store has a place for every
 	 * index below its length, each with an element unless `ViewTest.holes` allows for holes,
 	 * or a `DataView` over writable memory that has every member from its prototype, or a string
-	 * in one piece with a byte for each unit. Each with fewer than 2^31 elements, bytes or
-	 * units. Runs no code.
+	 * in one piece. Each with fewer than 2^31 elements, bytes or units. Runs no code.
 	 */
 	IsView: 92,
 	/**
@@ -305,8 +304,9 @@ export const Op = {
 	 * c: `ViewTest.holes` if it asked that. The address of its first element, which is no
 	 * value of the language. It holds until code of the program or a built-in function runs:
 	 * only those detach a buffer, move its bytes, give an Array another store or another
-	 * prototype, and the collector moves nothing. For a string it also ends where an operation
-	 * takes the text of any string: some read it as UTF-16, which replaces its units.
+	 * prototype, and the collector moves nothing. For a string it also says how wide the units
+	 * are, and it ends where an operation takes the text of any string: some read it as UTF-16,
+	 * which replaces its units.
 	 *
 	 * With `ViewTest.asks` for c no `IsView` came before: code that guesses asks here, and
 	 * another object has no element there, as its `ViewLength` says. The other version asks
@@ -391,7 +391,8 @@ export const Op = {
 	 * Where the fields of the object count from, which is no value of the language and holds
 	 * until a property is added to the object. For fields in the object that is its own
 	 * address. Code that guesses leaves for the version without guesses for anything but an
-	 * object of that shape. That version has no use for it.
+	 * object of that shape, or gives 0 to the branch behind it where that `asks`. That version
+	 * has no use for it, and takes the way that the branch takes for 0.
 	 *
 	 * Where it may be of `several` shapes, code that guesses takes on the shape of an object
 	 * whose slots the sites of all its `FieldSlot`s remember: from there on, the `SiteShape`
@@ -499,6 +500,14 @@ export const Op = {
 	Layout: 115,
 	/** a: builtin identity, b: loaded call target, c: its receiver for a forwarding test. */
 	IsBuiltin: 116,
+	/**
+	 * a: an object, b: an index into `names`, c: what the guard before the loop read there, or
+	 * its conversion to the Number that the guard found it to be. `object.name`, as `GetNamed`
+	 * reads it. Nothing in the loop stores to a field with the name, so code that guesses
+	 * takes c. The version without guesses reads as `GetNamed` does, since there other code
+	 * may run in the loop and store to it.
+	 */
+	KeptRead: 117,
 } as const;
 
 /** The turns of a loop between two polls where a `NextPoll` counts them: some microseconds. */
@@ -520,6 +529,8 @@ export const FieldsTest = {
 	stores: 2,
 	/** Not that it is of the shape: any that the sites of its slots know will do. */
 	several: 4,
+	/** The branch right behind it takes the other way for an object that doesn't have them. */
+	asks: 8,
 } as const;
 
 /** What a `GuessNumber` most likely gives, which decides how to keep it. */
@@ -624,7 +635,7 @@ export const BINARY_OPERATORS: Readonly<Record<string, OpCode>> = {
 };
 
 /** The highest operation code. */
-export const LAST_OP = Op.IsBuiltin;
+export const LAST_OP = Op.KeptRead;
 
 export const Suspension = {
 	await: 0,
@@ -1517,7 +1528,7 @@ export const OPERAND_SHAPE = (() => {
 	shape[Op.GetElement] = shape[Op.PresentElement] = shape[Op.CodeUnit] = A | B;
 	shape[Op.UnitEq] = shape[Op.UnitNe] = A | B;
 	shape[Op.UnitElement] = A | B | C;
-	shape[Op.LengthRead] = shape[Op.AccessorRead] = A | C;
+	shape[Op.LengthRead] = shape[Op.AccessorRead] = shape[Op.KeptRead] = A | C;
 	shape[Op.PropertyKey] = A | B;
 	shape[Op.NextPoll] = A | B;
 	shape[Op.CountsBelow] = A | B | C;
@@ -1556,6 +1567,7 @@ export function guardedObject(ir: FamilyIr, index: number): number {
 	switch (op) {
 		case Op.LengthRead:
 		case Op.FieldRead:
+		case Op.KeptRead:
 		case Op.MethodRead:
 		case Op.AccessorRead:
 			return ir.a[index]!;
@@ -2368,7 +2380,14 @@ export const CENSUS_CLASSES = (() => {
 		[FamilyFlag.captures, [Op.Captures]],
 		[
 			FamilyFlag.namedReads,
-			[Op.GetNamed, Op.LengthRead, Op.FieldRead, Op.MethodRead, Op.AccessorRead],
+			[
+				Op.GetNamed,
+				Op.LengthRead,
+				Op.FieldRead,
+				Op.KeptRead,
+				Op.MethodRead,
+				Op.AccessorRead,
+			],
 		],
 		[FamilyFlag.namedWrites, [Op.SetNamed, Op.SetNamedSloppy, Op.FieldWrite]],
 		[

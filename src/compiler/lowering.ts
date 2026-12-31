@@ -468,6 +468,8 @@ const LOAD_PRIVATE = runtime("loadPrivate");
 const REQUIRE_PRIVATE = runtime("requirePrivate");
 const STORE_PRIVATE = runtime("storePrivate");
 const CHAR_CODE_AT = STRING_BUILTINS.get("charCodeAt")!;
+/** Set in the `ViewBase` of a string whose units take two bytes each: no address has it. */
+const WIDE_UNITS_BIT = 63;
 const HAS_OWN_PROPERTY = builtinIndex("Object.prototype.hasOwnProperty")!;
 /** The accesses of a private name that compare the object's shape in line when they get a guard. */
 const PRIVATE_ACCESSES = new Uint8Array(RUNTIME.length);
@@ -843,7 +845,11 @@ function knownMethods(ir: FamilyIr, uses: UseIndex) {
 function asksForGuard(ir: FamilyIr, test: number): boolean {
 	const op = ir.op[test];
 	return (
-		op === Op.IsView || op === Op.IsCursor || op === Op.FieldSlot || op === Op.SiteMethod
+		op === Op.IsView ||
+		op === Op.IsCursor ||
+		op === Op.FieldSlot ||
+		op === Op.SiteMethod ||
+		op === Op.Fields
 	);
 }
 
@@ -1831,6 +1837,7 @@ function callClassAt(
 		case Op.SetElementSloppy:
 			return elementCall(kindsOf(a), kindsOf(b));
 		case Op.FieldRead:
+		case Op.KeptRead:
 		case Op.LengthRead:
 		case Op.AccessorRead:
 			if (guesses) return none;
@@ -3523,6 +3530,11 @@ function encode<Relocation>(
 
 	/** Branches on ToBoolean of a value, which takes a test per type that it may have. */
 	const truthiness = (value: number, targets: BranchTargets) => {
+		if (ir.op[value] === Op.Fields) {
+			const fields = readBoxed(value, T0);
+			decide(targets, (holds, to) => asm.branchZero64(fields, !holds, to));
+			return;
+		}
 		const { truthy, falsy, next } = targets;
 		const jumpTruthy = () => {
 			if (truthy !== next) asm.jump(truthy);
@@ -4382,20 +4394,12 @@ function encode<Relocation>(
 				if (b === STRING_VIEW) {
 					requireString(a, from, no);
 					asm.payload(CELL, from);
-					const loadFlags = () => {
-						asm.load64(TAG, CELL, STRING_FLAGS_OFFSET);
-						asm.shiftRight64(TAG, TAG, STRING_STORAGE_SHIFT);
-					};
-					loadFlags();
+					asm.load64(TAG, CELL, STRING_FLAGS_OFFSET);
+					asm.shiftRight64(TAG, TAG, STRING_STORAGE_SHIFT);
 					const flat = asm.label();
 					asm.branchTest32(TAG, STRING_INDIRECT_STORAGE, false, asm.near(flat));
 					asm.branchTest32(TAG, STRING_ROPE_STORAGE, true, no);
-					// A slice doesn't know when the string that it is of gets other units.
-					asm.load64(CELL, CELL, STRING_PARENT_OFFSET);
-					loadFlags();
 					asm.bind(flat);
-					const latin1 = 1 << (STRING_LATIN1_BIT - STRING_STORAGE_SHIFT);
-					asm.branchTest32(TAG, latin1, false, no);
 					return;
 				}
 				if (b === ARRAY_VIEW) {
@@ -8604,6 +8608,23 @@ function encode<Relocation>(
 			asm.storeInteger(elementBytes(kind) as 1 | 2 | 4, from, base, at);
 		}
 	};
+	/** Reads a unit at a `ViewBase` of a string, which says itself how wide its units are. */
+	const loadViewedUnit = (index: number, at: ElementIndex, base: General) => {
+		if (locationOf(index) === NO_LOCATION) return;
+		const own = defGeneral(index);
+		const to = own === T0 && current.loop === undefined ? LOADED : own;
+		const narrow = asm.label();
+		const loaded = asm.label();
+		asm.branchBit(base, WIDE_UNITS_BIT, false, asm.near(narrow));
+		const units = current.loop === undefined ? LOADED : T0;
+		asm.and64Constant(units, base, (1n << BigInt(WIDE_UNITS_BIT)) - 1n);
+		asm.loadInteger("u16", to, units, at);
+		asm.jump(asm.near(loaded));
+		asm.bind(narrow);
+		asm.loadInteger("u8", to, base, at);
+		asm.bind(loaded);
+		integerResult(index, TypedArrayKind.uint16, to);
+	};
 	/** The register whose low word holds a `ViewLength`, which is an int32 in any form. */
 	const lengthWord = (length: number, temp: General): General => {
 		if (current.rep[length] === DOUBLE) {
@@ -8758,13 +8779,8 @@ function encode<Relocation>(
 		}
 		const from = readBoxed(base, pooled ? T1 : ELEMENTS);
 		if (writes) storeElementOf(kind, value, at, miss, from);
-		else
-			loadElementOf(
-				guessedRead?.guess ?? index,
-				kind === STRING_VIEW ? TypedArrayKind.uint8 : kind,
-				at,
-				from,
-			);
+		else if (kind === STRING_VIEW) loadViewedUnit(index, at, from);
+		else loadElementOf(guessedRead?.guess ?? index, kind, at, from);
 		asm.bind(done);
 		if (guessedRead !== undefined) guessed = guessedRead;
 	};
@@ -11573,7 +11589,13 @@ function encode<Relocation>(
 				}
 				if (b === STRING_VIEW) {
 					const slice = asm.label();
+					const wide = asm.label();
 					const known = asm.label();
+					const latin1 = 1 << (STRING_LATIN1_BIT - STRING_STORAGE_SHIFT);
+					const loadStorage = () => {
+						asm.load64(ROW, CELL, STRING_FLAGS_OFFSET);
+						asm.shiftRight64(ROW, ROW, STRING_STORAGE_SHIFT);
+					};
 					const loadUnits = () => {
 						asm.lowBits32(ROW, ROW, 3);
 						asm.embeddedOrPointer(
@@ -11585,21 +11607,30 @@ function encode<Relocation>(
 							LOADED,
 						);
 					};
-					const loadStorage = () => {
-						asm.load64(ROW, CELL, STRING_FLAGS_OFFSET);
-						asm.shiftRight64(ROW, ROW, STRING_STORAGE_SHIFT);
-					};
 					loadStorage();
 					asm.branchTest32(ROW, STRING_INDIRECT_STORAGE, true, slice);
+					asm.branchTest32(ROW, latin1, false, wide);
 					loadUnits();
 					asm.bind(known);
 					commitGeneral(index, WORD);
+					laterAt(wide, () => {
+						loadUnits();
+						asm.constant64(T1, 1n << BigInt(WIDE_UNITS_BIT));
+						asm.add64(WORD, WORD, T1);
+						asm.jump(known);
+					});
 					laterAt(slice, () => {
+						const both = asm.label();
 						asm.load32(T1, CELL, STRING_SLICE_START_OFFSET);
 						asm.load64(CELL, CELL, STRING_PARENT_OFFSET);
 						loadStorage();
+						asm.branchTest32(ROW, latin1, true, asm.near(both));
+						asm.constant64(T0, 1n << BigInt(WIDE_UNITS_BIT));
+						asm.add64(T0, T0, T1);
+						asm.add64(T1, T1, T0);
+						asm.bind(both);
 						loadUnits();
-						asm.add64Index(WORD, WORD, T1);
+						asm.add64(WORD, WORD, T1);
 						asm.jump(known);
 					});
 					return;
@@ -11722,6 +11753,8 @@ function encode<Relocation>(
 				const stores = (c & FieldsTest.stores) !== 0;
 				if ((c & FieldsTest.inCell) === 0) fieldsInCell(shape, stores, miss, other);
 				else asm.branch64("ne", T0, shape, miss);
+				const known = asm.label();
+				if ((c & FieldsTest.asks) !== 0) asm.bind(known);
 				commitGeneral(index, CELL);
 				if (slots !== undefined)
 					laterAt(other, () => {
@@ -11743,7 +11776,8 @@ function encode<Relocation>(
 					// An exit moves the result like any value, so it has to be a word of this code,
 					// though the version without guesses never reads it.
 					asm.zero(CELL);
-					exitTo(generic, index, CELL);
+					if ((c & FieldsTest.asks) !== 0) asm.jump(known);
+					else exitTo(generic, index, CELL);
 				});
 				return;
 			}
@@ -11794,6 +11828,7 @@ function encode<Relocation>(
 		const c = projected ? 0 : ir.c[index]!;
 		switch (op) {
 			case Op.FieldRead:
+			case Op.KeptRead:
 			case Op.LengthRead:
 			case Op.MethodRead:
 			case Op.AccessorRead:
@@ -11847,6 +11882,14 @@ function encode<Relocation>(
 						{ value: found, at: locationOf(found), rep: current.rep[found]! },
 						{ value: index, at: locationOf(index), rep: current.rep[index]! },
 					);
+					return;
+				}
+				if (op === Op.KeptRead && current.guesses) {
+					if (locationOf(index) !== NO_LOCATION)
+						move(
+							{ value: c, at: locationOf(c), rep: current.rep[c]! },
+							{ value: index, at: locationOf(index), rep: current.rep[index]! },
+						);
 					return;
 				}
 				if (op === Op.GetNamed && ir.op[a] === Op.Layout && !proofMissed) {

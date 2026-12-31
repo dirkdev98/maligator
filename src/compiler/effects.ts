@@ -134,7 +134,7 @@ const OPERATIONS = (() => {
 	effects[Op.ViewRead] = effects[Op.GetElement]!;
 	effects[Op.ViewWrite] = effects[Op.SetElement]!;
 	effects[Op.LengthRead] = effects[Op.AccessorRead] = effects[Op.GetNamed]!;
-	effects[Op.FieldRead] = effects[Op.GetNamed]!;
+	effects[Op.FieldRead] = effects[Op.KeptRead] = effects[Op.GetNamed]!;
 	effects[Op.MethodRead] = effects[Op.GetNamed]!;
 	effects[Op.FieldWrite] = effects[Op.SetNamed]!;
 	// Assigning an uninitialized binding throws a new ReferenceError.
@@ -208,6 +208,7 @@ const OPERATIONS = (() => {
 				Op.AccessorRead,
 				Op.AccessorCall,
 				Op.FieldRead,
+				Op.KeptRead,
 				Op.MethodRead,
 				Op.GuessNumber,
 			],
@@ -511,6 +512,7 @@ const BRIEF: ReadonlySet<number> = new Set([
 	Op.AccessorCall,
 	Op.Fields,
 	Op.FieldRead,
+	Op.KeptRead,
 	Op.FieldWrite,
 ]);
 

@@ -1090,6 +1090,7 @@ function isRead(op: number): boolean {
 		op === Op.ViewRead ||
 		op === Op.ViewLength ||
 		op === Op.LengthRead ||
+		op === Op.KeptRead ||
 		op === Op.FieldSlot
 	);
 }
@@ -1865,6 +1866,7 @@ function mayBeCertain(ir: FamilyIr, index: number): boolean {
 		isRead(op) ||
 		isInt32Operator(op) ||
 		isBitwiseCall(ir, index) ||
+		op === Op.Int32Of ||
 		op === Op.NextPoll
 	);
 }
@@ -2793,6 +2795,7 @@ export function typeOf(
 		case Op.CallMethod:
 		case Op.AccessorCall:
 		case Op.LengthRead:
+		case Op.KeptRead:
 			return speculate && expectedRange(ir, index) !== undefined ? NUMBER : ANY;
 		case Op.Call:
 			return returnedKinds(ir, index);

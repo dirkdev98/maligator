@@ -21,6 +21,8 @@ describe.each([
 		["looks at a string again after a key that ran code", "loop-string-keys"],
 		["takes one value for a string and for a `DataView`", "loop-string-or-view"],
 		["keeps the sign of a counter that starts below zero", "loop-negative-counters"],
+		["reads a field again where a loop may have changed it", "loop-kept-fields"],
+		["finds what a method named like one of `Buffer` really gave", "loop-named-buffers"],
 	])("%s", (_behaviour, name) => {
 		const fixture = `tests/local/${name}.mjs`;
 		const binary = buildNativeBinary({

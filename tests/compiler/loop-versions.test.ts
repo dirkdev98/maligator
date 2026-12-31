@@ -554,7 +554,8 @@ test.each<readonly [string, body: string, once: ReadonlyArray<boolean>]>([
 		"if (i & 1) sum += held.gain",
 		[false],
 	],
-	["of what it reads there on every turn", "sum += held.inner.gain * i", [true, false]],
+	["of what a field of it keeps once", "sum += held.inner.gain * i", [true, true]],
+	["of what it reads there on every turn", "sum += given[i].gain", [false]],
 ])("a loop over fields tests the shape %s", (_, body, once) => {
 	expect(testedOnce(ofFields(body))).toEqual(once);
 });
