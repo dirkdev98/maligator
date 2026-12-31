@@ -3915,19 +3915,22 @@ static bool mal_poc_is_closing(MalValue key) {
 }
 
 /* The empty `shape` with what the next of the names that an object keeps adds, or null for a throw. */
-static MalShape *mal_poc_shape_with_slot(MalVm *vm, MalShape *shape, const MalPocName *name) {
+static MalShape *mal_poc_shape_with_slot(
+    MalVm *vm, MalShape *shape, const MalPocName *name, MalLayoutSearch *search
+) {
     MalValue known = 0;
     MalValue value = mal_poc_name_key(vm, name, &known);
     if (value == 0) return nullptr;
-    return mal_poc_is_closing(value) ? mal_shape_close(shape, mal_key_from_value(value))
-        : mal_shape_reserve(shape, mal_key_from_value(value));
+    return mal_poc_is_closing(value) ? mal_shape_close(shape, mal_key_from_value(value), search)
+        : mal_shape_reserve(shape, mal_key_from_value(value), search);
 }
 
 /* The empty shape that keeps a slot for each of `count` names in order, or null for a throw. */
 static MalShape *mal_poc_shape_keeping(MalVm *vm, const MalPocName *const *names, u32 count) {
     MalShape *shape = mal_shape_root(&vm->heap);
+    MalLayoutSearch search = {0};
     for (u32 slot = 0; slot < count && shape != nullptr; slot++)
-        shape = mal_poc_shape_with_slot(vm, shape, names[slot]);
+        shape = mal_poc_shape_with_slot(vm, shape, names[slot], &search);
     return shape;
 }
 
@@ -8927,8 +8930,9 @@ static MalShape *mal_poc_shape_keeping_more(MalVm *vm, const MalShape *shape, co
     if (next == nullptr || shape->slot_end != next->slot_end ||
         next->slot_end + (u32) placement->count - 1 > MAL_SHAPE_ORDINARY_SLOTS) return nullptr;
     const u16 before = next->layout;
+    MalLayoutSearch search = {0};
     for (i32 index = 0; index < placement->count; index++) {
-        next = mal_poc_shape_with_slot(vm, next, &placement->names[index]);
+        next = mal_poc_shape_with_slot(vm, next, &placement->names[index], &search);
         if (next == nullptr) abort();
     }
     if (next->layout == before) return nullptr;

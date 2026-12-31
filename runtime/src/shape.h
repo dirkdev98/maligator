@@ -30,6 +30,7 @@
 #define MAL_SHAPE_SYMBOL_BUDGET 1024
 
 typedef struct MalShape MalShape;
+typedef struct MalLayoutSearch MalLayoutSearch;
 typedef struct MalShapeTransition MalShapeTransition;
 typedef struct MalShapeTransitionIndex MalShapeTransitionIndex;
 typedef struct MalShapeFindIndex MalShapeFindIndex;
@@ -220,12 +221,13 @@ static inline i32 mal_shape_find(
  * The empty shape that keeps one more slot than `shape`, which is empty too, for a property
  * named `key`, whenever an object gets that. So a compiler can choose where the objects that
  * start with this shape have a name, while the shape goes on listing the names in the order in
- * which they came. Interned, like the shapes that add a property.
+ * which they came. Interned, like the shapes that add a property. Whoever adds slots one after
+ * another hands each call the same `search`.
  */
-MalShape *mal_shape_reserve(MalShape *shape, MalKey key);
+MalShape *mal_shape_reserve(MalShape *shape, MalKey key, MalLayoutSearch *search);
 
 /** The same shape without a slot more, after which its layout goes on with the types in `key`. */
-MalShape *mal_shape_close(MalShape *shape, MalKey key);
+MalShape *mal_shape_close(MalShape *shape, MalKey key, MalLayoutSearch *search);
 
 /** Whether the names of `shape` have the slots of their order, one after another. */
 static inline bool mal_shape_is_in_order(const MalShape *shape) {
