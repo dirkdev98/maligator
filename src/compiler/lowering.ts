@@ -280,6 +280,8 @@ import type { KindEntry } from "./kind-entry.ts";
 import { layoutSymbols } from "./layout-symbols.ts";
 import { forEachLiveIn, liveAfter, markedLiveIn, RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
+import { loopHomes, REGION_BARRIER } from "./loop-homes.ts";
+import type { LoopHomes } from "./loop-homes.ts";
 import { NO_LOOP_CHECKS, operationsRunOnce, proofOfAccess } from "./loops.ts";
 import { BranchRange, EntryArgument, FIXED_ELEMENTS } from "./machine.ts";
 import type {
@@ -333,6 +335,7 @@ import {
 	kindsAt,
 	leastCounts,
 	markNarrowed,
+	truncatingDivisionShift,
 	mayGiveBigInt,
 	speculatesResult,
 } from "./types.ts";
@@ -671,6 +674,9 @@ interface Plan {
 	readonly nonNegative: Uint8Array;
 	/** `Int32Facts.wrapped`, or all zero. */
 	readonly wrapped: Uint8Array;
+	/** When only the low bits of a division are read, the shift of its exact dividend. */
+	readonly quotientShifts?: Uint8Array;
+	readonly loop?: { readonly homes: LoopHomes; readonly cold: Plan };
 	/** `INT32` or `WIDE` for an integer, `DOUBLE` for another unboxed Number, else `BOXED`. */
 	readonly rep: Uint8Array;
 	/** Per value: a general register, `DOUBLE_BASE` + a double register, or a sentinel. */
@@ -1101,6 +1107,7 @@ function onlyComputes(
 	const op = ir.op[index]!;
 	const isInteger = (value: number) => integers[value] !== Integer.none;
 	if (op === Op.BitNot) return isInteger(ir.a[index]!);
+	if (op === Op.Div) return isInteger(ir.a[index]!);
 	return (
 		(op === Op.Add || op === Op.Sub || op === Op.Mul || isBitwise(op)) &&
 		isInteger(ir.a[index]!) &&
@@ -1244,6 +1251,79 @@ function callClasses(
 	return classes;
 }
 
+/** The inline path's fixed general registers. A call or an unaudited path ends a region. */
+function regionalRegisters(
+	body: Body,
+	plan: Plan,
+	target: Target,
+	index: number,
+	call: CallClass,
+): number {
+	const { ir } = body.analysis;
+	const op = ir.op[index]!;
+	const { RET, ARGS, CELL, ROW, LOADED } = target.roles;
+	if (call === CallClass.call) return REGION_BARRIER;
+	if (isConstant(op) || op === Op.Phi || body.halves.has(index)) return 0;
+	if (isBitwise(op) || op === Op.BitNot)
+		return call === CallClass.none ? 1 << RET : REGION_BARRIER;
+	switch (op) {
+		case Op.Add:
+		case Op.Sub:
+		case Op.Mul:
+		case Op.Div:
+		case Op.Neg:
+		case Op.Lt:
+		case Op.Le:
+		case Op.Gt:
+		case Op.Ge:
+		case Op.Eq:
+		case Op.Ne:
+		case Op.StrictEq:
+		case Op.StrictNe:
+			return call === CallClass.none ? 1 << RET : REGION_BARRIER;
+		case Op.Branch: {
+			const test = ir.a[index]!;
+			if (body.fused[test] === 1 && isComparison(ir.op[test]!)) return 0;
+			return plan.integers[test] !== Integer.none ? 1 << RET : REGION_BARRIER;
+		}
+		case Op.Jump: {
+			const header = ir.a[index]!;
+			const checks = body.analysis.loopChecks;
+			if (
+				checks.header.subarray(0, checks.count).includes(header) &&
+				!dominates(body.analysis.dominators, header, body.analysis.blockOf[index]!)
+			)
+				return (1 << ARGS[2]) | (1 << CELL) | (1 << ROW) | (1 << LOADED);
+			return 0;
+		}
+		case Op.GuessNumber:
+			return 1 << RET;
+		case Op.ViewBase:
+		case Op.ViewLength:
+			return INTEGER_KINDS[ir.b[index]!] === undefined ? REGION_BARRIER : 0;
+		case Op.ViewRead:
+		case Op.ViewWrite:
+			return regionalView(ir, index) ? 0 : REGION_BARRIER;
+		case Op.GetElement:
+			return regionalElement(ir, index) >= 0 ? 1 << RET : REGION_BARRIER;
+		case Op.ModuleRead:
+			return ir.c[index]! < 0 && plan.rep[index] === BOXED ? 0 : REGION_BARRIER;
+		default:
+			return REGION_BARRIER;
+	}
+}
+
+function regionalView(ir: FamilyIr, index: number): boolean {
+	return INTEGER_KINDS[ir.a[index]!] !== undefined;
+}
+
+function regionalElement(ir: FamilyIr, index: number): number {
+	if (ir.op[ir.a[index]!] === Op.Param) return -1;
+	const kind = expectedElement(ir, index);
+	const suited = kind >= 0 ? kind : likelyView(ir, index);
+	return INTEGER_KINDS[suited] !== undefined ? suited : -1;
+}
+
 /** Sweep the crossings in the final homes, independently of the call classification. */
 function volatileAcross(
 	live: Liveness,
@@ -1296,6 +1376,8 @@ interface Versions {
 	readonly live: Liveness;
 	readonly savedGeneral: ReadonlyArray<number>;
 	readonly savedDouble: ReadonlyArray<number>;
+	readonly regional?: ReadonlyArray<Plan | undefined>;
+	readonly regionalSlots?: Uint8Array;
 }
 
 function planVersions(
@@ -1321,6 +1403,7 @@ function planVersions(
 	const firstRep = alloc.uint8(count);
 	const doublesRep = alloc.uint8(count);
 	let bitGuesses: Uint8Array | undefined;
+	let quotientShifts: Uint8Array | undefined;
 	for (let value = 0; value < count; value++) {
 		const op = ir.op[value]!;
 		const keep = kept[value]!;
@@ -1328,6 +1411,21 @@ function planVersions(
 			// What could be past an int32 but isn't by its bounds takes one.
 			const isWide = isConstant(op) ? keep === Integer.wide : wide[value] === 1;
 			integers[value] = isWide ? Integer.wide : Integer.int32;
+		}
+		if (op === Op.Div) {
+			const dividend = ir.a[value]!;
+			if (
+				integers[dividend] !== Integer.none &&
+				(nonNegative[dividend] === 1 || integers[dividend] === Integer.wide) &&
+				wrapped[dividend] === 0
+			) {
+				const shift = truncatingDivisionShift(ir, analysis, value);
+				if (shift !== 0 && (nonNegative[dividend] === 1 || shift <= 32)) {
+					quotientShifts ??= alloc.uint8(count);
+					quotientShifts[value] = shift;
+					integers[value] = Integer.int32;
+				}
+			}
 		}
 		const usesBits = op === Op.GuessNumber && guessUsesBits(ir, analysis, value);
 		if (usesBits) {
@@ -1409,7 +1507,7 @@ function planVersions(
 			markNarrowed(ir, analysis, kept, ranges, certain, marked, alloc);
 	}
 	const handed =
-		mode === "spill-only" || mode === "narrow-spill-only"
+		mode === "spill-only" || mode === "narrow-spill-only" || mode === "loop-homes"
 			? undefined
 			: handedOn(body, integers, hazards);
 	const live = analysis.liveness;
@@ -1452,20 +1550,29 @@ function planVersions(
 		classes,
 		calls,
 		registers,
-		{ shadowClass, inMemory, mode, reservedGeneral },
+		{
+			shadowClass,
+			inMemory,
+			mode: mode === "loop-homes" ? "spill-only" : mode,
+			reservedGeneral,
+		},
 		alloc,
 	);
 	const { T0, T1 } = target.roles;
 	// From the last on, since `x | 0` needs no code when `x` is where its result goes.
-	for (const [value, reader] of [...(handed ?? [])].reverse()) {
-		const home = allocation.location[reader]!;
-		const other = ir.b[reader]!;
-		const isSame =
-			ir.op[reader] === Op.BitOr &&
-			ir.op[other] === Op.Number &&
-			(ir.constants[ir.a[other]!]! | 0) === 0;
-		allocation.location[value] = isSame && home >= 0 ? home : other === value ? T1 : T0;
-	}
+	const handoffs = [...(handed ?? [])].reverse();
+	const placeHandoffs = (locations: Int16Array) => {
+		for (const [value, reader] of handoffs) {
+			const home = locations[reader]!;
+			const other = ir.b[reader]!;
+			const isSame =
+				ir.op[reader] === Op.BitOr &&
+				ir.op[other] === Op.Number &&
+				(ir.constants[ir.a[other]!]! | 0) === 0;
+			locations[value] = isSame && home >= 0 ? home : other === value ? T1 : T0;
+		}
+	};
+	placeHandoffs(allocation.location);
 	const first: Plan = {
 		guesses: true,
 		types,
@@ -1473,6 +1580,7 @@ function planVersions(
 		hazards,
 		nonNegative,
 		wrapped,
+		...(quotientShifts !== undefined ? { quotientShifts } : {}),
 		rep: firstRep,
 		location: allocation.location,
 		volatileAcross: crossing(allocation.location),
@@ -1506,6 +1614,66 @@ function planVersions(
 	}
 	const savedGeneral = new Set(allocation.savedGeneral);
 	const savedDouble = new Set(allocation.savedDouble);
+	let regional: Array<Plan | undefined> | undefined;
+	let regionalSlots: Uint8Array | undefined;
+	if (
+		(mode === "linear-scan" || mode === "loop-homes") &&
+		hasLoop(ir) &&
+		!target.narrowEntries &&
+		(mode === "loop-homes" || allocation.location.includes(IN_SLOT))
+	) {
+		let guessCalls = speculates ? undefined : calls;
+		const homes = loopHomes(analysis, allocation.location, {
+			registers,
+			extra: target.name === "arm64" ? 0xff : 0,
+			mask: (index) =>
+				(body.unguessed?.[analysis.blockOf[index]!] ?? 0) !== 0
+					? REGION_BARRIER
+					: regionalRegisters(
+							body,
+							first,
+							target,
+							index,
+							(guessCalls ??= callClasses(
+								body,
+								types,
+								integers,
+								true,
+								body.unguessed,
+								alloc,
+							))[index]! as CallClass,
+						) |
+						(wordRegister !== undefined && reservesWord(ir, index)
+							? 1 << wordRegister
+							: 0),
+			fixed: (value) => firstRep[value] === DOUBLE || inMemory(value),
+			handed,
+			hand: placeHandoffs,
+			forced: mode === "loop-homes",
+		});
+		if (homes !== undefined) {
+			regionalSlots = homes.needsSlot;
+			const byHomes = new Map<LoopHomes, Plan>();
+			regional = homes.blocks.map((home) => {
+				if (home === undefined) return undefined;
+				let planned = byHomes.get(home);
+				if (planned === undefined) {
+					const volatile = crossing(home.location);
+					const cold = { ...first, location: home.cold, volatileAcross: volatile };
+					planned = {
+						...first,
+						location: home.location,
+						volatileAcross: volatile,
+						loop: { homes: home, cold },
+					};
+					byHomes.set(home, planned);
+				}
+				return planned;
+			});
+			for (const reg of registers.general.kept)
+				if ((homes.saved & (1 << reg)) !== 0) savedGeneral.add(reg);
+		}
+	}
 	let generic: Plan | undefined;
 	if (analysis.guessesResults) {
 		const genericTypes = analysis.types;
@@ -1566,6 +1734,7 @@ function planVersions(
 		live,
 		savedGeneral: [...savedGeneral].sort((left, right) => left - right),
 		savedDouble: [...savedDouble].sort((left, right) => left - right),
+		...(regional === undefined ? {} : { regional, regionalSlots }),
 	};
 }
 
@@ -2028,7 +2197,8 @@ function planFunction(
 		(value) =>
 			first.location[value] === IN_SLOT ||
 			doubles?.location[value] === IN_SLOT ||
-			generic?.location[value] === IN_SLOT,
+			generic?.location[value] === IN_SLOT ||
+			versions.regionalSlots?.[value] === 1,
 		takes === undefined ? [] : parametersOf(ir),
 		scratch,
 	);
@@ -2119,6 +2289,7 @@ function planFunction(
 		capacity,
 		savedGeneral,
 		savedDouble,
+		regional: versions.regional,
 		loopHeader,
 		cellsAgain,
 		cellsSlot,
@@ -2247,6 +2418,7 @@ function encode<Relocation>(
 		enterStateSlot,
 		exitRoots,
 		rootCapacity,
+		regional,
 		valueRegions,
 		frameSize,
 		leavePolls,
@@ -2259,7 +2431,12 @@ function encode<Relocation>(
 	/** Where the returns that poll go while a collection waits. */
 	const leavePoll = leavePolls.size > 0 ? asm.label() : -1;
 	const returnsDouble = ir.signature?.returns === Type.number;
+	const auditRegional =
+		regional !== undefined && process.env.MAL_VERIFY_LOOP_HOMES === "1";
 	let current = first;
+	let currentVersion = first;
+	const planAt = (block: number) =>
+		(currentVersion === first ? regional?.[block] : undefined) ?? currentVersion;
 	/** A fallthrough from strict equality already proved the kind of every unboxed argument. */
 	const hasKindEntries = ir.callees.some(
 		(callee) => callee.kind === "symbol" && callee.version !== undefined,
@@ -2310,6 +2487,7 @@ function encode<Relocation>(
 		readonly site: number;
 		readonly label: Label | undefined;
 		readonly code: () => void;
+		readonly plan: Plan;
 	}> = [];
 	const exits: Array<ExitRequest> = [];
 	/** Where an exception pending after the current block's helper calls goes. */
@@ -2447,6 +2625,36 @@ function encode<Relocation>(
 		asm.loadFrame(TAG, rootBase + RootFrame.prev);
 		asm.store64(TAG, VM, VM_ROOT_FRAME_HEAD_OFFSET);
 	};
+	const atPosition = (value: number, position: number): boolean => {
+		const { rangeIndex, ranges } = live;
+		for (let at = rangeIndex[value]!; at < rangeIndex[value + 1]!; at += 2) {
+			if (ranges[at]! > position) return false;
+			if (ranges[at + 1]! >= position) return true;
+		}
+		return false;
+	};
+	/** A miss can use the argument registers only after their live contents have slots. */
+	const withMissHomes = (
+		before: number,
+		after: number,
+		emit: (resume: () => void) => void,
+	) => {
+		const hot = current;
+		const loop = hot.loop;
+		if (loop === undefined) {
+			emit(() => {});
+			return;
+		}
+		for (const value of loop.homes.extraValues)
+			if (atPosition(value, before)) asm.storeFrame(hot.location[value]!, slot(value));
+		current = loop.cold;
+		emit(() => {
+			for (const value of loop.homes.extraValues)
+				if (atPosition(value, after)) asm.loadFrame(hot.location[value]!, slot(value));
+			current = hot;
+		});
+		current = hot;
+	};
 	/** The last helper or function called whose exception the code after it has yet to answer. */
 	let unanswered: TakenExit | undefined;
 	const requireAnswered = () => {
@@ -2490,6 +2698,8 @@ function encode<Relocation>(
 		reused = 0,
 	): TakenExit => {
 		requireAnswered();
+		if (current.loop !== undefined)
+			throw new Error(`${ir.name}: regional v${site} calls ${symbol} outside a miss`);
 		const exit = exitOf(symbol, { ir, index: site });
 		const kept =
 			from.taker === undefined
@@ -2630,6 +2840,8 @@ function encode<Relocation>(
 		});
 	const callShared = (body: SharedBody, firstArg: FirstArgument | undefined) => {
 		requireAnswered();
+		if (current.loop !== undefined)
+			throw new Error(`${ir.name}: regional v${site} calls a shared body outside a miss`);
 		body.used = true;
 		const exit = exitOf(body.helper);
 		const kept = needsKept(exit);
@@ -2677,6 +2889,8 @@ function encode<Relocation>(
 	};
 	/** Runs a body that the sites of every function share, and goes on here. */
 	const callBody = (name: keyof typeof SHARED_BODIES) => {
+		if (current.loop !== undefined)
+			throw new Error(`${ir.name}: regional v${site} calls ${name} outside a miss`);
 		if (target.sharedCode) asm.call(SHARED_CODE[name]);
 		else SHARED_BODIES[name](asm, { ...target, realms });
 	};
@@ -2711,14 +2925,14 @@ function encode<Relocation>(
 	};
 	/** Emits `code` after the current version's blocks, for the same operation and handler. */
 	const later = (code: () => void) => {
-		deferred.push({ handler, site, label: undefined, code });
+		deferred.push({ handler, site, label: undefined, code, plan: current });
 	};
 	/**
 	 * The same for the code at `label`, unless nothing goes there. Another label that it binds
 	 * has to be one that only this code goes to.
 	 */
 	const laterAt = (label: Label, code: () => void) => {
-		deferred.push({ handler, site, label, code });
+		deferred.push({ handler, site, label, code, plan: current });
 	};
 	const emitDeferred = () => {
 		for (let emitted = true; emitted;) {
@@ -2736,12 +2950,14 @@ function encode<Relocation>(
 				}
 				emitted = true;
 				({ handler, site } = entry);
+				current = entry.plan;
 				asm.reserveWordScratch?.(reservesWord(ir, site));
 				entry.code();
 				requireAnswered();
 			}
 		}
 		deferred = [];
+		current = currentVersion;
 	};
 
 	const constantBoxed = (index: number): bigint => {
@@ -3202,8 +3418,8 @@ function encode<Relocation>(
 	};
 
 	const branchTargets = (branch: number): BranchTargets => ({
-		truthy: blockLabels[ir.b[branch]!]!,
-		falsy: blockLabels[ir.c[branch]!]!,
+		truthy: edgeLabel(ir.b[branch]!),
+		falsy: edgeLabel(ir.c[branch]!),
 		next: following >= 0 ? blockLabels[following] : undefined,
 	});
 
@@ -3708,6 +3924,32 @@ function encode<Relocation>(
 	};
 
 	const emitArithmetic = (index: number) => {
+		const shift = current.quotientShifts?.[index] ?? 0;
+		if (shift !== 0) {
+			const dividend = ir.a[index]!;
+			const to = defGeneral(index);
+			const from = readWide(dividend, T0);
+			const signed = current.nonNegative[dividend] === 0;
+			const negative = signed ? asm.label() : -1;
+			const done = signed ? asm.label() : -1;
+			if (signed) asm.branch64Immediate("lt", from, 0, negative);
+			asm.shiftRight64(to, from, shift);
+			commitGeneral(index, to);
+			if (signed) {
+				asm.bind(done);
+				laterAt(negative, () => {
+					// Bias to truncate toward zero. At shifts up to 32, the sign
+					// fill of an arithmetic shift is above the bits the readers take.
+					const bias = from === T1 ? T2 : T1;
+					asm.constant64(bias, (1n << BigInt(shift)) - 1n);
+					asm.add64(bias, from, bias);
+					asm.shiftRight64(to, bias, shift);
+					commitGeneral(index, to);
+					asm.jump(done);
+				});
+			}
+			return;
+		}
 		if (isInteger(index)) {
 			// What wraps around takes the low halves of its operands, however wide those are.
 			const isExact = current.wrapped[index] !== 1;
@@ -4973,7 +5215,12 @@ function encode<Relocation>(
 		const shift = SHIFTS[op];
 		if (shift !== undefined ? (bits & 31) === 0 : op !== Op.BitAnd && bits === 0) {
 			// What gets a tag needs a clear upper half, which an instruction gives.
-			if (to !== left || !isInteger(index)) asm.move32(to, left);
+			if (
+				to !== left ||
+				!isInteger(index) ||
+				(current.loop !== undefined && isWide(index))
+			)
+				asm.move32(to, left);
 		} else if (shift !== undefined) asm.shift32Immediate(shift, to, left, bits & 31);
 		else if (op === Op.BitAnd && bits === 0) asm.zero(to);
 		else if (op === Op.BitXor && bits === -1) asm.not32(to, left);
@@ -5053,7 +5300,7 @@ function encode<Relocation>(
 			}
 		} else asm.jump(slow);
 		if (helps) asm.bind(back);
-		if (isWide(index)) asm.move32(dest, dest);
+		if (isWide(index) && current.loop === undefined) asm.move32(dest, dest);
 		if (isKept) commitGeneral(index, dest);
 		else if (located && op === Op.ShiftRightUnsigned) {
 			asm.uint32ToDouble(D2, dest);
@@ -6188,6 +6435,57 @@ function encode<Relocation>(
 		}
 	};
 
+	/** Values a control-flow edge carries besides the destination's phis. */
+	const liveIns = new Map<number, ReadonlyArray<number>>();
+	const liveIntoBlock = (block: number): ReadonlyArray<number> => {
+		let known = liveIns.get(block);
+		if (known !== undefined) return known;
+		const first = ir.blockStart[block]!;
+		const here: Array<number> = [];
+		for (let value = 0; value < first; value++)
+			if (body.located[value] !== RegClass.none && atPosition(value, 2 * first))
+				here.push(value);
+		liveIns.set(block, (known = here));
+		return known;
+	};
+	const includeEdgeMoves = (
+		from: Plan,
+		to: Plan,
+		block: number,
+		moves: Array<{ from: Place; to: Place }>,
+	) => {
+		if (from === to) return;
+		for (const value of liveIntoBlock(block)) {
+			const source = placeIn(from, value);
+			const destination = placeIn(to, value);
+			if (
+				destination.at !== NO_LOCATION &&
+				(source.at !== destination.at || source.rep !== destination.rep)
+			)
+				moves.push({ from: source, to: destination });
+		}
+	};
+	let edgeLabels = new Map<Plan, Map<number, Label>>();
+	const edgeLabel = (block: number): Label => {
+		const to = planAt(block);
+		const label = blockLabels[block]!;
+		if (regional === undefined || currentVersion !== first || current === to)
+			return label;
+		let edges = edgeLabels.get(current);
+		if (edges === undefined) edgeLabels.set(current, (edges = new Map<number, Label>()));
+		const found = edges.get(block);
+		if (found !== undefined) return found;
+		const moves: Array<{ from: Place; to: Place }> = [];
+		includeEdgeMoves(current, to, block, moves);
+		if (moves.length === 0) return label;
+		const entry = asm.label();
+		edges.set(block, entry);
+		laterAt(entry, () => {
+			parallelMove(moves);
+			asm.jump(label);
+		});
+		return entry;
+	};
 	/** Continues at a block, which takes no jump when its code is next. */
 	const goTo = (block: number) => {
 		const label = blockLabels[block]!;
@@ -6222,6 +6520,11 @@ function encode<Relocation>(
 			)
 				continue;
 			const target = ir.a[jump]!;
+			if (
+				currentVersion === first &&
+				(planAt(block) !== first || planAt(target) !== first)
+			)
+				continue;
 			if (target <= block && rotated !== undefined && rotated[target] !== 0) continue;
 			const guards = loopChecks.header.subarray(0, loopChecks.count).includes(target);
 			if (!guards && staysPut(jump)) blockLabels[block] = blockLabels[target]!;
@@ -6257,14 +6560,17 @@ function encode<Relocation>(
 	/** Moves the arguments of a jump into its target's phis. */
 	const jumpMoves = (index: number) => {
 		const target = ir.a[index]!;
+		const destination = planAt(target);
 		const pending: Array<{ from: Place; to: Place }> = [];
+		if (regional !== undefined && currentVersion === first)
+			includeEdgeMoves(current, destination, target, pending);
 		for (let entry = 0; entry < ir.c[index]!; entry++) {
 			const phi = ir.blockStart[target]! + entry;
-			if (locationOf(phi) === NO_LOCATION) continue;
+			if (destination.location[phi] === NO_LOCATION) continue;
 			const value = ir.operands[ir.b[index]! + entry]!;
 			pending.push({
 				from: { value, at: locationOf(value), rep: current.rep[value]! },
-				to: { value: phi, at: locationOf(phi), rep: current.rep[phi]! },
+				to: { value: phi, at: destination.location[phi]!, rep: destination.rep[phi]! },
 			});
 		}
 		parallelMove(pending);
@@ -6276,15 +6582,20 @@ function encode<Relocation>(
 	 * overflow here; what it leaves pending is a termination, which leaves past
 	 * every handler, as `Op.Exception` sends it.
 	 */
-	const poll = (block: number) => {
+	const poll = (block: number, at?: number) => {
 		const slow = asm.label();
 		const resume = asm.label();
 		asm.branchStackBelow(VM_ENTRY_STACK_LIMIT_OFFSET, slow);
 		asm.bind(resume);
 		laterAt(slow, () => {
-			callHelper(HELPERS.enter, undefined, { taker: { poll: block } });
-			leaveUnlessEntered();
-			asm.jump(resume);
+			let position = at === undefined ? ir.blockStart[block]! : at;
+			while (ir.op[position] === Op.Phi) position++;
+			withMissHomes(2 * position, 2 * position, (restore) => {
+				callHelper(HELPERS.enter, undefined, { taker: { poll: block } });
+				leaveUnlessEntered();
+				restore();
+				asm.jump(resume);
+			});
 		});
 	};
 
@@ -6391,7 +6702,7 @@ function encode<Relocation>(
 				const last = readDouble(limit, D1);
 				asm.branchDouble({ relation: "lt", negated: true }, D0, last, targets.falsy);
 			}
-			poll(analysis.blockOf[test]!);
+			poll(analysis.blockOf[test]!, test);
 			if (isInt) moveNextPoll(next, count, limit);
 			else moveNextPollBelow(next, count, limit);
 			// The turn begins whatever that gave, so a count can't stay where it is.
@@ -6498,21 +6809,47 @@ function encode<Relocation>(
 		}
 		return true;
 	};
+	/** Checks the inline template against the same register declaration used by the allocator. */
+	const emitInline = (block: number, index: number) => {
+		const version = current;
+		const op = ir.op[index]!;
+		if (version.loop === undefined || op === Op.Jump) {
+			emitOperation(block, index);
+			return;
+		}
+		const offset = asm.offset;
+		emitOperation(block, index);
+		const destination = (value: number) => {
+			const home = version.location[value]!;
+			return home >= 0 && home < DOUBLE_BASE ? 1 << home : 0;
+		};
+		let declared = regionalRegisters(body, version, target, index, CallClass.none);
+		declared |= destination(index);
+		if (op === Op.ViewBase || guessed?.guess === index + 1)
+			declared |= destination(index + 1);
+		const extras = target.name === "arm64" ? 0xff : 0;
+		const unexpected = (asm.generalWritesSince?.(offset) ?? 0) & extras & ~declared;
+		if (unexpected !== 0)
+			throw new Error(
+				`${ir.name}: regional v${index} ${OP_NAMES[op]} writes registers 0x${unexpected.toString(16)}`,
+			);
+	};
 	/** Emits the test of a loop where a turn of it ends. */
 	const testAgain = (header: number) => {
 		forget();
+		const emit = auditRegional ? emitInline : emitOperation;
 		for (
 			let index = ir.blockStart[header]!;
 			index < ir.blockStart[header + 1]!;
 			index++
 		) {
 			asm.reserveWordScratch?.(reservesWord(ir, index));
-			emitOperation(header, index);
+			emit(header, index);
 		}
 	};
 	const emitVersion = (version: Plan, region?: Uint8Array) => {
 		comparedEntries.clear();
-		current = version;
+		current = currentVersion = version;
 		emittedBlocks = region;
 		guarded = undefined;
 		blockLabels = [];
@@ -6524,6 +6861,7 @@ function encode<Relocation>(
 		rotated = rotatedLoops(version, region);
 		counted = countedLoops(version, region);
 		duePolls = new Map();
+		edgeLabels = new Map();
 		if (region === undefined) {
 			firstRotated = rotated;
 			firstCounted = counted;
@@ -6550,6 +6888,7 @@ function encode<Relocation>(
 		 * optimizes a function as a whole, and a JIT throws all of it away when a case turns up
 		 * that it hadn't seen.
 		 */
+		const emit = auditRegional ? emitInline : emitOperation;
 		const emitOperations = (block: number) => {
 			for (
 				let index = ir.blockStart[block]!;
@@ -6564,7 +6903,7 @@ function encode<Relocation>(
 				}
 				enteredAfter = entry < entries.length ? entries[entry]!.after : Infinity;
 				asm.reserveWordScratch?.(reservesWord(ir, index));
-				emitOperation(block, index);
+				emit(block, index);
 				requireAnswered();
 				if (instance?.last === index) {
 					asm.bind(instance.made);
@@ -6581,6 +6920,7 @@ function encode<Relocation>(
 		};
 		for (let block = nextBlock(-1); block >= 0; block = following) {
 			following = nextBlock(block);
+			current = planAt(block);
 			asm.enterCode?.((analysis.loops?.innermost[block] ?? 0) !== 0);
 			asm.bind(blockLabels[block]!);
 			opened = openedIn.get(block);
@@ -6643,17 +6983,23 @@ function encode<Relocation>(
 				for (const next of waysFrom(version, block))
 					if (region[next] === 0 && !isSkipped(version, next)) joined.set(next, []);
 		for (let value = 0; value < ir.length; value++) {
-			// What nothing reads has no place in any version.
+			if (first.location[value] === NO_LOCATION) continue;
 			if (
-				first.location[value] === NO_LOCATION ||
-				(version.location[value] === first.location[value] &&
-					version.rep[value] === first.rep[value])
+				regional === undefined &&
+				version.location[value] === first.location[value] &&
+				version.rep[value] === first.rep[value]
 			)
 				continue;
-			const moves = { from: placeIn(version, value), to: placeIn(first, value) };
+			const from = placeIn(version, value);
+			const carry = (block: number) => {
+				const moves = joined.get(block);
+				if (moves === undefined) return;
+				const to = placeIn(regional?.[block] ?? first, value);
+				if (from.at !== to.at || from.rep !== to.rep) moves.push({ from, to });
+			};
 			const home = analysis.blockOf[value]!;
-			if (ir.op[value] === Op.Phi) joined.get(home)?.push(moves);
-			forEachLiveIn(ir, live, value, home, (block) => joined.get(block)?.push(moves));
+			if (ir.op[value] === Op.Phi) carry(home);
+			forEachLiveIn(ir, live, value, home, carry);
 		}
 		for (const [block, moves] of joined) {
 			const to = firstLabels[block]!;
@@ -6668,7 +7014,7 @@ function encode<Relocation>(
 					return;
 				}
 				// The object is where the first version has it.
-				current = first;
+				current = regional?.[block] ?? first;
 				reopen(expected.object, to);
 				current = version;
 			});
@@ -6814,7 +7160,11 @@ function encode<Relocation>(
 	/** Hands `held` to `block`, when nothing but the end of `from` gets there. */
 	const passOn = (held: Opened | undefined, from: number, block: number) => {
 		const { predecessorStart } = analysis.predecessors;
-		if (held === undefined || predecessorStart[block + 1]! - predecessorStart[block]! > 1)
+		if (
+			held === undefined ||
+			planAt(from) !== planAt(block) ||
+			predecessorStart[block + 1]! - predecessorStart[block]! > 1
+		)
 			return;
 		openedIn.set(block, {
 			object: held.object,
@@ -6829,7 +7179,7 @@ function encode<Relocation>(
 		const expected = openedIn.get(block);
 		return expected?.used === true
 			? reopened(expected.object, blockLabels[block]!)
-			: blockLabels[block]!;
+			: edgeLabel(block);
 	};
 	/**
 	 * Whether a test that is fused with a branch leaves T0 to the shape that is open: it does
@@ -7162,17 +7512,18 @@ function encode<Relocation>(
 		key: number,
 		miss: number,
 		checked = false,
+		temp = ARG2,
 	): { reg: General; boxed: boolean } => {
 		if (ir.op[key] === Op.Number && (int32Of(constantNumber(key)) ?? -1) >= 0) {
-			asm.constant32(ARG2, constantNumber(key));
-			return { reg: ARG2, boxed: false };
+			asm.constant32(temp, constantNumber(key));
+			return { reg: temp, boxed: false };
 		}
 		if (current.rep[key] === INT32) {
-			const reg = readInt(key, ARG2);
+			const reg = readInt(key, temp);
 			if (checked && current.nonNegative[key] !== 1) asm.branchNegative32(reg, miss);
 			return { reg, boxed: false };
 		}
-		const reg = readBoxed(key, ARG2);
+		const reg = readBoxed(key, temp);
 		if (checked) asm.branchUnlessIndex(reg, miss);
 		else requireInt32Word(key, reg, miss);
 		return { reg, boxed: true };
@@ -7383,7 +7734,7 @@ function encode<Relocation>(
 			ir.op[index + 1] === Op.IsEmpty &&
 			ir.a[index + 1] === index &&
 			body.fused[index + 1] === 1
-				? blockLabels[ir.b[branch]!]
+				? edgeLabel(ir.b[branch]!)
 				: undefined;
 		if (end !== undefined) decided = branch;
 		loadWord(WORD, 2);
@@ -7590,13 +7941,20 @@ function encode<Relocation>(
 	 * its memory and with fewer than 2^31 elements, and TAG = that memory. Anything else goes
 	 * to `miss`. Clobbers LOADED.
 	 */
-	const requireView = (object: General, value: number, kind: number, miss: Label) => {
-		requireCell(CELL, object, heapType.typedArray, miss, value);
-		asm.load8(TAG, CELL, TYPED_ARRAY_INLINE_KIND_OFFSET);
+	const requireView = (
+		object: General,
+		value: number,
+		kind: number,
+		miss: Label,
+		cell = CELL,
+		length = LOADED,
+	) => {
+		requireCell(cell, object, heapType.typedArray, miss, value);
+		asm.load8(TAG, cell, TYPED_ARRAY_INLINE_KIND_OFFSET);
 		asm.branch32Immediate("ne", TAG, kind, miss);
-		asm.load32(LOADED, CELL, TYPED_ARRAY_LENGTH_OFFSET);
-		asm.branchBit(LOADED, 31, true, miss);
-		asm.load64(TAG, CELL, TYPED_ARRAY_BUFFER_OFFSET);
+		asm.load32(length, cell, TYPED_ARRAY_LENGTH_OFFSET);
+		asm.branchBit(length, 31, true, miss);
+		asm.load64(TAG, cell, TYPED_ARRAY_BUFFER_OFFSET);
 		asm.load64(TAG, TAG, ARRAY_BUFFER_DATA_OFFSET);
 		asm.branchZero64(TAG, true, miss);
 	};
@@ -8137,9 +8495,16 @@ function encode<Relocation>(
 		if (locationOf(index) === NO_LOCATION) return;
 		// Nothing after the load can miss, so it may overwrite an operand.
 		const own = defGeneral(index);
-		const to = own === T0 ? LOADED : own;
+		const to = own === T0 && current.loop === undefined ? LOADED : own;
 		asm.loadInteger(INTEGER_KINDS[kind]!, to, base, at);
-		integerResult(index, kind, to);
+		// Unsigned 32-bit loads already clear the upper word.
+		if (
+			current.loop !== undefined &&
+			current.rep[index] === WIDE &&
+			kind === TypedArrayKind.uint32
+		)
+			commitGeneral(index, to);
+		else integerResult(index, kind, to);
 	};
 	/** Writes `value` as an element of `kind` at `at` from `base`. */
 	const storeElementOf = (
@@ -8156,7 +8521,7 @@ function encode<Relocation>(
 			asm.clampToUint8(LOADED, readNumber(value, D3, miss, LOADED));
 			asm.storeInteger(1, LOADED, base, at);
 		} else {
-			const from = toInt32(value, LOADED, miss);
+			const from = toInt32(value, current.loop === undefined ? LOADED : T0, miss);
 			asm.storeInteger(elementBytes(kind) as 1 | 2 | 4, from, base, at);
 		}
 	};
@@ -8203,7 +8568,9 @@ function encode<Relocation>(
 			return;
 		}
 		const asks = ir.c[base] === ViewTest.asks;
-		if (looksElsewhere(ir, index)) {
+		const pooled = current.loop !== undefined;
+		const elsewhere = looksElsewhere(ir, index);
+		if (elsewhere && !pooled) {
 			const found = { kind, base, length };
 			if (writes) emitElementWrite(index, true, view, key, value, found);
 			else emitElementRead(index, view, key, found);
@@ -8211,21 +8578,24 @@ function encode<Relocation>(
 		}
 		const miss = asm.label();
 		const done = asm.label();
+		const guessedRead = pooled && !writes ? regionalReadGuess(index, kind) : undefined;
 		const fixed = kind === ARRAY_VIEW && writes ? -1 : fixedElement(key);
-		const register = fixed < 0 ? elementIndex(key, miss, length < 0) : undefined;
+		const register =
+			fixed < 0 ? elementIndex(key, miss, length < 0, pooled ? T2 : ARG2) : undefined;
 		const at: ElementIndex = register?.reg ?? { fixed };
 		const boxKey = () => {
-			if (register !== undefined) boxedKey(register);
+			if (pooled) readInto(ARG2, key);
+			else if (register !== undefined) boxedKey(register);
 			else asm.constant64(ARG2, boxNumber(fixed));
 		};
 		/** Goes `to` unless there are more elements than `count` says there have to be. */
 		const requireCounted = (count: number, to: Label) => {
-			const counted = lengthWord(count, LOADED);
+			const counted = lengthWord(count, pooled ? T0 : LOADED);
 			if (standIn >= 0) asm.branch32Immediate("ls", counted, constantNumber(standIn), to);
 			else if (typeof at === "number") asm.branch32("hs", at, counted, to);
 			else asm.branch32Immediate("ls", counted, fixed, to);
 		};
-		laterAt(miss, () => {
+		const missAccess = (restore: () => void) => {
 			if (kind === STRING_VIEW) {
 				if (register?.boxed) {
 					callStringMethod(CHAR_CODE_AT, start, 2);
@@ -8250,8 +8620,13 @@ function encode<Relocation>(
 				callHelper(HELPERS.getElement, firstArg);
 			}
 			checkException();
-			exitTo(generic, index, RET);
-		});
+			if (pooled && elsewhere && !leavesAfter(view)) {
+				if (!writes) resultBoxed(index, RET);
+				restore();
+				asm.jump(guessedRead?.boxed ?? done);
+			} else exitTo(generic, index, RET);
+		};
+		laterAt(miss, () => withMissHomes(2 * index, 2 * index + 1, missAccess));
 		if (kind === ARRAY_VIEW) {
 			const sparse = present >= 0 && !holeFeedsNullish(index) ? asm.label() : -1;
 			if (sparse >= 0) requireCounted(present, sparse);
@@ -8302,11 +8677,17 @@ function encode<Relocation>(
 			const ignored = writes && current.rep[value] !== BOXED && !asks;
 			requireCounted(length, ignored && !bounded ? done : miss);
 		}
-		const from = readBoxed(base, ELEMENTS);
+		const from = readBoxed(base, pooled ? T1 : ELEMENTS);
 		if (writes) storeElementOf(kind, value, at, miss, from);
 		else
-			loadElementOf(index, kind === STRING_VIEW ? TypedArrayKind.uint8 : kind, at, from);
+			loadElementOf(
+				guessedRead?.guess ?? index,
+				kind === STRING_VIEW ? TypedArrayKind.uint8 : kind,
+				at,
+				from,
+			);
 		asm.bind(done);
+		if (guessedRead !== undefined) guessed = guessedRead;
 	};
 	/**
 	 * RET = what the method of strings at `builtin` in `BUILTINS` gives, for a string and its
@@ -9044,8 +9425,62 @@ function encode<Relocation>(
 			? bitGuesses?.[guess] === 1
 			: kind !== TypedArrayKind.float32 && kind !== TypedArrayKind.float64;
 	};
+	/** A typed hit can define the unboxed guess directly. The miss checks its boxed result. */
+	const regionalReadGuess = (index: number, kind: number) => {
+		if (current.rep[index] !== BOXED) return undefined;
+		const guess = guessOf(index);
+		if (guess === undefined || !takesElement(guess, kind)) return undefined;
+		if (current.rep[guess] === WIDE && kind !== TypedArrayKind.uint32) return undefined;
+		return { guess, label: asm.label(), boxed: asm.label() };
+	};
+
+	const emitRegionalElement = (
+		index: number,
+		object: number,
+		key: number,
+		kind: number,
+	) => {
+		const miss = asm.label();
+		const done = asm.label();
+		const guessedRead = regionalReadGuess(index, kind);
+		const fixed = fixedElement(key);
+		const at = fixed >= 0 ? { fixed } : elementIndex(key, miss, true, T2).reg;
+		requireCell(T0, readBoxed(object, T1), heapType.typedArray, miss, object);
+		asm.load8(TAG, T0, TYPED_ARRAY_INLINE_KIND_OFFSET);
+		asm.branch32Immediate("ne", TAG, kind, miss);
+		asm.load32(TAG, T0, TYPED_ARRAY_LENGTH_OFFSET);
+		if (typeof at === "number") asm.branch32("hs", at, TAG, miss);
+		else asm.branch32Immediate("ls", TAG, at.fixed, miss);
+		asm.load64(T1, T0, TYPED_ARRAY_BUFFER_OFFSET);
+		asm.load32(T0, T0, TYPED_ARRAY_BYTE_OFFSET);
+		asm.load64(T1, T1, ARRAY_BUFFER_DATA_OFFSET);
+		asm.branchZero64(T1, true, miss);
+		asm.add64Index(T1, T1, T0);
+		loadElementOf(guessedRead?.guess ?? index, kind, at, T1);
+		asm.bind(done);
+		if (guessedRead !== undefined) guessed = guessedRead;
+		laterAt(miss, () => {
+			withMissHomes(2 * index, 2 * index + 1, (restore) => {
+				readInto(ARG2, key);
+				getElement(index, object, { reg: ARG2, boxed: true });
+				if (leavesAfter(object)) {
+					exitTo(generic, index, RET);
+					return;
+				}
+				if (expectedElement(ir, index) >= 0) speculatedResult(index);
+				else resultBoxed(index, RET);
+				restore();
+				asm.jump(guessedRead?.boxed ?? done);
+			});
+		});
+	};
 	/** `object[key]`: Array and typed-array elements inline, anything else through the pack. */
 	const emitElementRead = (index: number, a: number, b: number, found?: FoundView) => {
+		if (current.loop !== undefined && ir.op[index] === Op.GetElement) {
+			shared.element.sites++;
+			emitRegionalElement(index, a, b, regionalElement(ir, index));
+			return;
+		}
 		const vector = argumentsIn.of.get(a);
 		if (vector?.object !== undefined) {
 			emitArgumentRead(index, a, b, vector.object, vector.built);
@@ -11026,29 +11461,32 @@ function encode<Relocation>(
 		const b = ir.b[index]!;
 		const c = ir.c[index]!;
 		switch (op) {
-			case Op.ViewBase:
+			case Op.ViewBase: {
+				const cell = current.loop === undefined ? CELL : T0;
+				const word = current.loop === undefined ? WORD : T1;
+				const size = current.loop === undefined ? LOADED : T2;
 				if (c === ViewTest.asks) {
 					// The version without guesses looks at the array for each access.
 					if (!current.guesses) return;
 					const other = asm.label();
 					const known = asm.label();
-					requireView(readBoxed(a, T0), a, b, other);
-					asm.load32(WORD, CELL, TYPED_ARRAY_BYTE_OFFSET);
-					asm.add64Index(WORD, TAG, WORD);
+					requireView(readBoxed(a, T0), a, b, other, cell, size);
+					asm.load32(word, cell, TYPED_ARRAY_BYTE_OFFSET);
+					asm.add64Index(word, TAG, word);
 					asm.bind(known);
 					// Before the length, whose own place can be WORD.
-					commitGeneral(index, WORD);
+					commitGeneral(index, word);
 					// The `ViewLength` right behind it.
-					integerResult(index + 1, TypedArrayKind.int32);
+					integerResult(index + 1, TypedArrayKind.int32, size);
 					laterAt(other, () => {
-						asm.zero(LOADED);
+						asm.zero(size);
 						// Nothing reads there, but an exit moves the address like any value.
-						asm.zero(WORD);
+						asm.zero(word);
 						asm.jump(known);
 					});
 					return;
 				}
-				asm.payload(CELL, readBoxed(a, T0));
+				asm.payload(cell, readBoxed(a, T0));
 				if (b === ARRAY_VIEW) {
 					asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
 					commitGeneral(index, WORD);
@@ -11088,19 +11526,20 @@ function encode<Relocation>(
 					return;
 				}
 				asm.load64(
-					WORD,
-					CELL,
+					word,
+					cell,
 					b === DATA_VIEW ? DATA_VIEW_BUFFER_OFFSET : TYPED_ARRAY_BUFFER_OFFSET,
 				);
 				asm.load32(
-					LOADED,
-					CELL,
+					size,
+					cell,
 					b === DATA_VIEW ? DATA_VIEW_BYTE_OFFSET : TYPED_ARRAY_BYTE_OFFSET,
 				);
-				asm.load64(WORD, WORD, ARRAY_BUFFER_DATA_OFFSET);
-				asm.add64Index(WORD, WORD, LOADED);
-				commitGeneral(index, WORD);
+				asm.load64(word, word, ARRAY_BUFFER_DATA_OFFSET);
+				asm.add64Index(word, word, size);
+				commitGeneral(index, word);
 				return;
+			}
 			case Op.SiteShape: {
 				const from =
 					a === 1 ? SITE_CACHE_OFFSET + CACHE_SHAPE_OFFSET : SITE_OWN_SHAPE_OFFSET;
@@ -11229,17 +11668,19 @@ function encode<Relocation>(
 				});
 				return;
 			}
-			case Op.ViewLength:
+			case Op.ViewLength: {
+				const cell = current.loop === undefined ? CELL : T0;
+				const size = current.loop === undefined ? LOADED : T2;
 				if (c === ViewTest.asks) {
 					if (current.guesses) return;
-					asm.zero(LOADED);
-					integerResult(index, TypedArrayKind.int32);
+					asm.zero(size);
+					integerResult(index, TypedArrayKind.int32, size);
 					return;
 				}
-				asm.payload(CELL, readBoxed(a, T0));
+				asm.payload(cell, readBoxed(a, T0));
 				asm.load32(
-					LOADED,
-					CELL,
+					size,
+					cell,
 					b === ARRAY_VIEW
 						? ARRAY_DENSE_COUNT_OFFSET
 						: b === DATA_VIEW
@@ -11250,13 +11691,14 @@ function encode<Relocation>(
 				);
 				if ((c & ViewTest.holes) !== 0) {
 					const whole = asm.label();
-					asm.load32(TAG, CELL, ARRAY_FLAGS_OFFSET);
+					asm.load32(TAG, cell, ARRAY_FLAGS_OFFSET);
 					asm.branchTest32(TAG, ARRAY_HOLEY_FLAG, false, asm.near(whole));
-					asm.zero(LOADED);
+					asm.zero(size);
 					asm.bind(whole);
 				}
-				integerResult(index, TypedArrayKind.int32);
+				integerResult(index, TypedArrayKind.int32, size);
 				return;
+			}
 		}
 	};
 	/** Emits an operation on the properties of an object. */
@@ -11893,6 +12335,7 @@ function encode<Relocation>(
 				if (loopChecks.count > 0 && !dominates(analysis.dominators, a, block))
 					guardLoop(a);
 				jumpMoves(index);
+				current = planAt(a);
 				if (a <= block && rotated !== undefined && rotated[a] !== 0) {
 					if (counted?.[a] !== 1) poll(a);
 					if (rotated[a] === Rotated.here) {
@@ -11926,10 +12369,12 @@ function encode<Relocation>(
 				} else truthiness(a, targets);
 				return;
 			}
-			case Op.Check:
+			case Op.Check: {
 				passOn(stillOpen(), block, b);
-				goTo(b);
+				const to = edgeLabel(b);
+				if (following < 0 || to !== blockLabels[following]) asm.jump(to);
 				return;
+			}
 			case Op.Throw: {
 				callHelper(HELPERS.throw, (to) => readInto(to, a));
 				leaveWithException(exceptionExit);

@@ -1209,6 +1209,36 @@ export class Assembler {
 		return this.#size * 4;
 	}
 
+	/** General register destinations of the native instructions just emitted, for lowering audits. */
+	generalWritesSince(offset: number): number {
+		let writes = 0;
+		for (let at = offset >>> 2; at < this.#size; at++) {
+			const word = this.#words[at]!;
+			const group = (word >>> 25) & 15;
+			const destination = 1 << (word & 31);
+			if ((group & 7) === 4) {
+				if ((word & 0x04400000) !== 0x00400000) continue;
+				writes |= destination;
+				if (((word >>> 27) & 7) === 5) writes |= 1 << ((word >>> 10) & 31);
+				continue;
+			}
+			if ((group & 14) === 8 || (group & 7) === 5) {
+				writes |= destination;
+				continue;
+			}
+			switch ((word & 0xfffffc00) >>> 0) {
+				case 0x9e660000: // FMOV Xd, Dn
+				case 0x1e260000: // FMOV Wd, Sn
+				case 0x1e7e0000: // FJCVTZS
+				case 0x1e780000: // FCVTZS Wd
+				case 0x9e780000: // FCVTZS Xd
+				case 0x1e610000: // FCVTNU Wd
+					writes |= destination;
+			}
+		}
+		return writes;
+	}
+
 	emit(word: number): void {
 		const at = this.#size;
 		if (at === this.#capacity) {

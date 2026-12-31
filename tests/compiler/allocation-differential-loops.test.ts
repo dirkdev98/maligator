@@ -1081,3 +1081,130 @@ return [search([1, 2, 3], 2), search(["1", 2, 3], 2), search([5], 2), search([0.
 		);
 	},
 );
+
+describe.skipIf(!buildsNative)("regional register homes", () => {
+	test("keeps live state through nested exits, misses and generator resumption", () => {
+		const loops = Object.fromEntries(
+			[5, 23, 79].map((seed) => {
+				const width = 12 + (seed % 5);
+				const words = Array.from({ length: width }, (_, index) => `w${index}`);
+				const initial = words.map((word, index) => `${word} = input[${index}] | 0`);
+				const rotate = words
+					.slice(0, -1)
+					.map((word, index) => `${word} = ${words[index + 1]}`)
+					.join("\n");
+				const total = words.join(" + ");
+				return [
+					`seed ${seed}`,
+					`
+const seed = ${seed}
+const typed = new Uint32Array(27)
+for (let k = 0; k < typed.length; k++) typed[k] = (seed * (k + 3) * 991) ^ -k
+const sparse = Array.from(typed)
+Object.defineProperty(sparse, 3, {
+  get() {
+    seen.push("get");
+    return { valueOf() { seen.push("coerce"); return -123 } }
+  }
+})
+const stamp = { label: "seed " + seed }
+const cold = (turn, item) => {
+  seen.push(item.label, turn)
+  if ((turn & 1) === 0) throw new RangeError(item.label)
+  return turn / 3
+}
+function* step(input, turns, interrupt) {
+  let ${initial.join(", ")}
+  let double = seed / 7
+  let mixed = stamp
+  outer: for (let i = 0; i < turns; i++) {
+    for (let j = 0; j < (i & 3) + 2; j++) {
+      const key = (i * 3 + j + seed) & 31
+      const next = (${words[0]} ^ ${words[3]} ^ (input[key] | 0) ^ j) | 0
+      ${rotate}
+      ${words.at(-1)} = next
+      double += (next & 15) / 7
+      if (interrupt !== 0 && key === (seed & 31)) {
+        try {
+          double += cold(i, mixed)
+        } catch (error) {
+          mixed = { label: error.name }
+          if (interrupt === 2) break outer
+        }
+      }
+      if ((next & 127) === seed) continue outer
+    }
+    if ((i & 3) === 1) {
+      const received = yield [(${total}) | 0, double, mixed.label]
+      if (received === 1) break
+    }
+  }
+  return [(${total}) | 0, double, mixed.label]
+}
+const stream = step(round === 0 ? typed : sparse, n, round)
+const output = []
+for (let delivery = 0; ; delivery++) {
+  const part = stream.next(round === 1 && delivery === 5 ? 1 : 0)
+  output.push(part.value)
+  if (part.done) break
+}
+return output`,
+				];
+			}),
+		);
+		return agreeWithNodeInBothRootModes(
+			program(loops),
+			[["0"], ["1"], ["20"], ["61"]],
+			[["20"], ["61"]],
+			stress,
+			undefined,
+			true,
+		);
+	}, 360_000);
+
+	test("preserves quotient bits and whole Numbers at integer range boundaries", () => {
+		const bodies = Object.fromEntries(
+			[3, 10, 19, 32, 53].map((shift) => [
+				`shift ${shift}`,
+				`
+function positive(a, b, c) {
+  const total = (a >>> 0) + (b >>> 0) + (c >>> 0)
+  return [(total / 2 ** ${shift}) | 0, total | 0]
+}
+function negative(a, b) {
+  const total = (a >>> 0) - (b >>> 0)
+  return (total / 2 ** ${shift}) | 0
+}
+function boundary(a, b) {
+  const total = (a >>> 0) * 2 ** 21 + (b >>> 0)
+  const quotient = total / 2 ** ${shift}
+  const zero = (a + b) / 2 ** ${shift}
+  return [quotient, quotient | 0, text(zero)]
+}
+const edges = [-0, 0, -1, 0.5, -(2 ** 31), 2 ** 31 - 1, 2 ** 31,
+  2 ** 32 - 1, 2 ** 32, 2 ** 53 - 1, 2 ** 53, 2 ** 53 + 2, -(2 ** 53)]
+let random = (${shift} * (round + 1)) | 0
+function word() {
+  random ^= random << 13; random ^= random >>> 17; random ^= random << 5
+  return random
+}
+const result = []
+for (const a of edges) for (const b of edges)
+  result.push([positive(a, b, word()), negative(a, b), boundary(a, b)])
+for (let i = 0; i < n; i++) {
+  const a = word(), b = word()
+  result.push([positive(a, b, word()), negative(a, b), boundary(a, b)])
+}
+return JSON.stringify(result)`,
+			]),
+		);
+		return agreeWithNodeInBothRootModes(
+			program(bodies),
+			[["0"], ["256"]],
+			[["64"]],
+			stress,
+			undefined,
+			true,
+		);
+	}, 360_000);
+});

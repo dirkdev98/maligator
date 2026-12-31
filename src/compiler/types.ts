@@ -768,6 +768,12 @@ function widens(
 			const op = ir.op[user]!;
 			if (takesBits(ir, user)) continue;
 			if (op === Op.Mod && ir.b[user] !== value) continue;
+			if (
+				op === Op.Div &&
+				ir.a[user] === value &&
+				truncatingDivisionShift(ir, analysis, user)
+			)
+				continue;
 			if (isExactArithmetic(op) && isTaken(user)) continue;
 			const store = expectedStore(ir, user);
 			if (store?.value !== value || !storesBits(store.kind)) return false;
@@ -1110,6 +1116,25 @@ export function guessUsesBits(ir: FamilyIr, analysis: Indices, guess: number): b
 	for (let entry = first; entry < end; entry++)
 		if (!takesBits(ir, users[entry]!)) return false;
 	return true;
+}
+
+/** Shift for a positive power-of-two divisor when the quotient is used only as bits. */
+export function truncatingDivisionShift(
+	ir: FamilyIr,
+	analysis: Indices,
+	index: number,
+): number {
+	const by = ir.b[index]!;
+	if (ir.op[by] !== Op.Number) return 0;
+	const divisor = ir.constants[ir.a[by]!]!;
+	const shift = Math.log2(divisor);
+	if (!Number.isInteger(shift) || shift < 1 || shift > 53 || 2 ** shift !== divisor)
+		return 0;
+	const { userStart } = analysis.uses;
+	return userStart[index + 1]! - userStart[index]! <= WIDE_BUDGET &&
+		guessUsesBits(ir, analysis, index)
+		? shift
+		: 0;
 }
 
 /** Whether `op` converts its operands with ToInt32 or ToUint32. */

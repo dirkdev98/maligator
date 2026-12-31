@@ -158,6 +158,8 @@ export interface Machine<Relocation = unknown> {
 	readonly offset: number;
 	/** The operation reserves the target's conditional word scratch. */
 	reserveWordScratch?(reserved: boolean): void;
+	/** Debug audit of the fixed general registers used by one inline template. */
+	generalWritesSince?(offset: number): number;
 	// Labels and branches
 	label(): Label;
 	/** Whether a branch so far goes to the label. */

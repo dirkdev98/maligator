@@ -30,7 +30,8 @@ export type AllocationMode =
 	| "linear-scan"
 	| "spill-only"
 	| "narrow"
-	| "narrow-spill-only";
+	| "narrow-spill-only"
+	| "loop-homes";
 
 /** How many times more uses for its length a value needs to evict one with a longer life. */
 const OFTEN = 4;

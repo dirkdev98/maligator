@@ -14,9 +14,9 @@ import { repositoryRoot } from "./program.ts";
 /**
  * Register allocation checked against a spill-only frame: each fixture compiles to a
  * native executable with allocated registers, one that keeps every value in its frame
- * slot, on arm64 two with x64's few registers and garbage in whatever an operation may
- * change, and a portable image whose runner evaluates the same verified plan without any
- * machine code. All of them and Node must print the same output and exit alike.
+ * slot, one with forced loop homes, and on arm64 two with x64's register pressure.
+ * A portable image exercises the verified plan without native code. These products
+ * agree with Node on output and process termination.
  */
 
 const INPUTS = [["7"], ["0"], ["-3"], ["2.5"], ["2147483647"], ["abc"], []];
@@ -30,11 +30,15 @@ export let runners: ReturnType<typeof prepareRunner>;
 /** Each file registers its own hooks because the full-only workers reuse modules. */
 export function setupAllocationTests(): void {
 	if (!buildsNative) return;
+	const audit = process.env.MAL_VERIFY_LOOP_HOMES;
 	beforeAll(() => {
+		process.env.MAL_VERIFY_LOOP_HOMES = "1";
 		pack = preparedPack();
 		runners = prepareRunner(pack);
 	}, 30 * 60_000);
 	afterAll(() => {
+		if (audit === undefined) delete process.env.MAL_VERIFY_LOOP_HOMES;
+		else process.env.MAL_VERIFY_LOOP_HOMES = audit;
 		for (const directory of scratch.splice(0))
 			rmSync(directory, { recursive: true, force: true });
 	});
@@ -209,7 +213,18 @@ async function buildProducts(
 		mutablePack ?? pack,
 		preciseRoots,
 	);
-	const products: Array<FixtureBuildOptions> = [allocated, spillOnly];
+	const loopHomes = path.join(space.root, "loop-homes");
+	const products: Array<FixtureBuildOptions> = [
+		allocated,
+		spillOnly,
+		{
+			...allocated,
+			output: loopHomes,
+			allocation: "loop-homes",
+			persistence: "off",
+			schedule: { helpers: 0, coordinatorCompiles: true, spawn: "eager" },
+		},
+	];
 	const narrow = buildsNarrow
 		? {
 				narrow: path.join(space.root, "narrow"),
@@ -238,6 +253,7 @@ async function buildProducts(
 		space,
 		allocated: allocated.output,
 		spillOnly: spillOnly.output,
+		loopHomes,
 		...narrow,
 		image: image.output,
 	};
@@ -263,6 +279,7 @@ export async function agreeWithNodeInBothRootModes(
 	preciseInputs: ReadonlyArray<ReadonlyArray<string>>,
 	stress: NodeJS.ProcessEnv,
 	entry?: string,
+	stressConservative = false,
 ) {
 	const space = workspace(source, entry);
 	const references = new Map<string, ReturnType<typeof run>>();
@@ -272,7 +289,12 @@ export async function agreeWithNodeInBothRootModes(
 		references.set(key, expected);
 		return expected;
 	};
-	compareWithNode(await buildProducts(space), undefined, conservativeInputs, node);
+	compareWithNode(
+		await buildProducts(space),
+		stressConservative ? [undefined, stress] : undefined,
+		conservativeInputs,
+		node,
+	);
 	compareWithNode(
 		await buildProducts(space, undefined, true),
 		stress,
