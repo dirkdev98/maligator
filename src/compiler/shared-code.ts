@@ -123,7 +123,9 @@ import {
 	SHAPE_WRITABLE_BIT,
 	SHARED_CODE,
 	SITE_CACHE_OFFSET,
+	SITE_FIXED_OBJECTS,
 	SITE_OWN_FIELD_OFFSET,
+	SITE_SIZE,
 	SITE_OWN_SHAPE_OFFSET,
 	STORAGE_FIELDS_OFFSET,
 	STORAGE_OVERFLOW_OFFSET,
@@ -245,7 +247,7 @@ export function emitDispatch(
 	runtime(HELPERS.callDispatched);
 }
 
-export type NamedHelper = Exclude<keyof typeof RUNTIME_HALVES, "getElement">;
+export type NamedHelper = Exclude<keyof typeof RUNTIME_HALVES, "getElement" | "getFixed">;
 
 /**
  * `object[key]` in RET for an ordinary object that has its fields in its cell, and then it
@@ -450,6 +452,26 @@ export function emitNamedHelper(
 	}
 	asm.bind(other);
 	asm.continueAt(RUNTIME_HALVES[name]);
+}
+
+/**
+ * The helper of a read whose site keeps the one object that it reads. A site that met too many
+ * is one like any other, and all else is for the C function with the same arguments.
+ */
+export function emitFixedHelper(
+	asm: Machine,
+	{ roles, leavesReads }: SharedCodeTarget,
+): void {
+	const { ARGS, T0 } = roles;
+	const [, , , site] = ARGS;
+	const keeps = asm.label();
+	if (leavesReads !== true) {
+		asm.load64(T0, site, SITE_SIZE + SITE_OWN_FIELD_OFFSET);
+		asm.branch64Immediate("lo", T0, SITE_FIXED_OBJECTS, asm.near(keeps));
+		asm.continueAt(HELPERS.getNamed);
+	}
+	asm.bind(keeps);
+	asm.continueAt(RUNTIME_HALVES.getFixed);
 }
 
 /**

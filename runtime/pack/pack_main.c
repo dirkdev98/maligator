@@ -3151,9 +3151,6 @@ found:
     return MAL_OPERATION_RESULT(mal_object_field_load_shaped(own, slot));
 }
 
-/* As many objects as a site may take for the one that it reads each time. */
-#define MAL_POC_FIXED_OBJECTS 4
-
 /* Whether all that changes a property of `object` tells who watches it. */
 static bool mal_poc_tells_changes(const MalObject *object) {
     switch (object->header.type) {
@@ -3201,13 +3198,13 @@ static __attribute__((noinline)) void mal_poc_learn_fixed(
     fixed[0] = object;
 }
 
-MalValue mal_poc_get_fixed(
+MalValue mal_poc_get_fixed_in_runtime(
     MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, const void *entry
 ) {
-    if (site[1].own_field >= MAL_POC_FIXED_OBJECTS) return mal_poc_get(vm, object, name, site);
+    if (site[1].own_field >= MAL_POC_SITE_FIXED_OBJECTS) return mal_poc_get_in_runtime(vm, object, name, site);
     MalRootSpan root;
     mal_gc_root(&root, &object, 1);
-    const MalValue value = mal_poc_get(vm, object, name, site);
+    const MalValue value = mal_poc_get_in_runtime(vm, object, name, site);
     mal_gc_unroot(&root);
     if (vm->completion.kind != MAL_COMPLETION_THROW) mal_poc_learn_fixed(object, value, site, entry);
     return value;

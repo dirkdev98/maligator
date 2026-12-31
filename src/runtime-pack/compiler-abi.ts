@@ -24,6 +24,7 @@ import {
 import {
 	emitDispatch,
 	emitElementRead,
+	emitFixedHelper,
 	emitNamedHelper,
 	SHARED_BODIES,
 } from "../compiler/shared-code.ts";
@@ -599,7 +600,9 @@ function sharedRows(leavesReads: boolean): ReadonlyArray<string> {
 							const object = target.roles.ARGS[1];
 							emitElementRead(asm, { ...target, leavesReads }, object);
 							asm.continueAt(abi.RUNTIME_HALVES[name]);
-						} else emitNamedHelper(asm, { ...target, leavesReads }, name);
+						} else if (name === "getFixed")
+							emitFixedHelper(asm, { ...target, leavesReads });
+						else emitNamedHelper(asm, { ...target, leavesReads }, name);
 					}),
 			),
 		].join(" ");

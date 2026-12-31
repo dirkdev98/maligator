@@ -282,6 +282,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_ENUMERATION_MISS_LIMIT 8
 #define MAL_POC_SITE_OWN_SHAPE_OFFSET 0
 #define MAL_POC_SITE_OWN_FIELD_OFFSET 8
+#define MAL_POC_SITE_FIXED_OBJECTS 4
 #define MAL_POC_SITE_CONSTANT_OFFSET 8
 #define MAL_POC_SITE_KEY_OFFSET 16
 #define MAL_POC_SITE_CACHE_OFFSET 24
@@ -1409,10 +1410,12 @@ MalValue mal_poc_get_fixed(
 void mal_poc_set(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value);
 void mal_poc_set_sloppy(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value);
 /**
- * What the three above leave to C, and what C itself calls: they enter an accessor with the
+ * What the four above leave to C, and what C itself calls: they enter an accessor with the
  * registers of the code that called them, which only compiled code has.
  */
 MalValue mal_poc_get_in_runtime(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site);
+MalValue mal_poc_get_fixed_in_runtime(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, const void *entry);
 void mal_poc_set_in_runtime(
     MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value);
 void mal_poc_set_sloppy_in_runtime(
