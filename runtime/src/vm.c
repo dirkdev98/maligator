@@ -1940,6 +1940,13 @@ static __attribute__((noinline, no_sanitize("address", "thread"))) usize mal_vm_
     return count;
 }
 
+// Sanitizers have no shadow for a frame record, and the store has to reach the epilogue's load.
+__attribute__((noinline, no_sanitize("address", "thread"))) void mal_vm_return_to_handler(MalVm *vm, void *frame) {
+    volatile uptr *record = frame;
+    const MalNativeReturn *caller = vm->native_return == nullptr ? nullptr : vm->native_return(vm, record[1]);
+    if (caller != nullptr && caller->handler != 0) record[1] = caller->handler;
+}
+
 #if MAL_PROFILE
 usize mal_vm_profile_frames(MalVm *vm, MalProfileFrame *frames, usize capacity, u32 *total) {
     MalCompiledFrameWalk walk = mal_compiled_frame_walk_start(vm);
@@ -2471,8 +2478,7 @@ __attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_vm_call_native_declined
     struct { MalValue slots[MAL_NATIVE_REGISTER_ARGUMENTS]; } values = {
         {first, second, (MalValue) (uptr) entry_state}};
     const MalValue *args = count < 0 ? values.slots : (const MalValue *) (uptr) first;
-    MalValue value = mal_vm_call_native_value(vm, callee, receiver, args, count < 0 ? ~count : count);
-    return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : value;
+    MAL_COMPILED_RETURN(vm, mal_vm_call_native_value(vm, callee, receiver, args, count < 0 ? ~count : count));
 }
 
 __attribute__((noinline)) MalCompletion mal_vm_call_value(

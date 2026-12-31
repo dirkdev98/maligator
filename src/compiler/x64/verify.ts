@@ -958,6 +958,9 @@ function verifyCode(
 	// targets need all starts, so only branch offsets and targets survive the walk.
 	if (unreadableRelocations !== undefined) throw unreadableRelocations.error;
 	if (relocationError !== undefined) fail(relocationError);
+	// A callee that leaves with an exception goes to the handler as if the call branched there.
+	for (const { offset, handler } of returns)
+		if (handler !== undefined) branches.push(offset, handler);
 	for (let index = 0; index < branches.length; index += 2) {
 		const target = branches[index + 1]!;
 		if (

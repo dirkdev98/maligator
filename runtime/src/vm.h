@@ -574,6 +574,8 @@ typedef struct MalNativeReturn {
     MalNativeFrame frame;
     /** Whether the call is a `new`, for a callee that is no class constructor. */
     bool constructs;
+    /** Where the callee returns to instead with an exception, or zero if the caller tests for one. */
+    uptr handler;
 } MalNativeReturn;
 
 #if MAL_NATIVE_FRAME_WALK
@@ -1750,6 +1752,30 @@ bool mal_vm_enter_compiled_limit(MalVm *vm);
 bool mal_vm_leave_compiled_limit(MalVm *vm);
 /** mal_vm_leave_compiled_limit with `result` rooted: undefined after a termination. */
 MalValue mal_vm_leave_with_result(MalVm *vm, MalValue result);
+/**
+ * Compiled code doesn't test for an exception after it enters a function. Whatever it can enter
+ * leaves with a pending one by this, which makes the activation with the frame record at
+ * `frame` return to its caller's handler. It does nothing if that caller tests, as C does. Once
+ * per activation: the handler can be where another call returns to.
+ */
+void mal_vm_return_to_handler(MalVm *vm, void *frame);
+
+/** Returns `result` from a function that compiled code can enter. */
+#define MAL_COMPILED_RETURN(vm, result) \
+    do { \
+        const MalValue mal_compiled_result = (result); \
+        if (__builtin_expect((vm)->completion.kind == MAL_COMPLETION_THROW, 0)) \
+            mal_vm_return_to_handler(vm, __builtin_frame_address(0)); \
+        return mal_compiled_result; \
+    } while (0)
+
+/** The same for the call of another such function, which can take the place of this one. */
+#if MAL_TAIL_RETURN_KEEPS_FRAME
+#define MAL_COMPILED_TAIL_RETURN(vm, call) MAL_COMPILED_RETURN(vm, call)
+#else
+#define MAL_COMPILED_TAIL_RETURN(vm, call) MAL_TAIL_RETURN call
+#endif
+
 /** The service of mal_vm_poll_returned. */
 MalValue mal_vm_poll_returned_slow(MalVm *vm, MalValue result);
 

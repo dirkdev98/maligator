@@ -55,8 +55,10 @@ typedef size_t usize;
 #if defined(__clang__) && __has_attribute(musttail) && \
     (!defined(__apple_build_version__) || __apple_build_version__ >= 21000000)
 #define MAL_TAIL_RETURN __attribute__((musttail)) return
+#define MAL_TAIL_RETURN_KEEPS_FRAME 0
 #else
 #define MAL_TAIL_RETURN return
+#define MAL_TAIL_RETURN_KEEPS_FRAME 1
 #endif
 
 // What compiled code enters takes the VM in the register that compiled code keeps it in, so

@@ -146,7 +146,8 @@ typedef MalValue (*MalNativeFunctionCallback)(
  * a compiled function's entry: `count` is the complement of how many arguments there are when
  * `first` and `second` hold them, at most `MAL_NATIVE_DIRECT_ARGUMENTS`, and otherwise `first` is the address
  * of a vector. Before it has changed anything, it passes on whatever it doesn't answer, such
- * as another kind of receiver or an error, with `MAL_NATIVE_DECLINE`.
+ * as another kind of receiver or an error, with `MAL_NATIVE_DECLINE`. It never throws by itself,
+ * since compiled code doesn't look for an exception where it returns.
  */
 #define MAL_NATIVE_DIRECT_ARGUMENTS 2
 #define MAL_NATIVE_DIRECT_PARAMETERS \
@@ -158,8 +159,8 @@ typedef MAL_COMPILED_CALL MalValue (*MalNativeDirect)(MAL_NATIVE_DIRECT_PARAMETE
 /** Calls a built-in function by its callback, with everything that it is given in roots. */
 MAL_COMPILED_CALL MalValue mal_vm_call_native_declined(MAL_NATIVE_DIRECT_PARAMETERS);
 #define MAL_NATIVE_DECLINE() \
-    MAL_TAIL_RETURN mal_vm_call_native_declined( \
-        receiver, count, first, second, env, callee, entry_state, vm)
+    MAL_COMPILED_TAIL_RETURN(vm, mal_vm_call_native_declined( \
+        receiver, count, first, second, env, callee, entry_state, vm))
 
 /**
  * Defines the direct entry `name` that runs `callback` itself where `applies`, with which that

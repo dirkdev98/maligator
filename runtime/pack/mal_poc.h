@@ -303,7 +303,8 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * pack function receives, except the resumption of a suspended async function:
  * there `entry_state` is the suspended activation, `args` null, `arg_count` the
  * resume mode and `new_target` the value sent. A throw leaves the exception pending
- * and returns anything.
+ * and returns anything, to the handler that the caller lists for the call: after a call
+ * that lists one, the caller doesn't test for an exception.
  *
  * The VM comes in the register that generated code keeps it in for its whole body, which
  * every function preserves, so a call between two of them doesn't have to pass it.
@@ -467,6 +468,14 @@ typedef enum MalPocNameKind {
     MAL_POC_NAME_ITERATED,
     MAL_POC_NAME_PRIVATE,
 } MalPocNameKind;
+
+/* What a callee does that leaves with an exception, by where the call returns to. */
+typedef enum MalPocReturnKind {
+    MAL_POC_RETURN_PLAIN,
+    MAL_POC_RETURN_SHARED,
+    MAL_POC_RETURN_OTHER,
+    MAL_POC_RETURN_NEW,
+} MalPocReturnKind;
 
 /* What a private method or accessor has no function for. */
 typedef enum MalPocPrivateRefusal {
@@ -1357,6 +1366,12 @@ MalValue mal_poc_leave(MalVm *vm, MalValue result);
  * vector of its caller.
  */
 MalValue mal_poc_leave_fields(MalVm *vm, MalValue result, MalValue *fields, int32_t count);
+/**
+ * The last call of a function that leaves with a pending exception, which makes it return to
+ * its caller's handler; see MalPocEntry. The function has its frame record linked. Returns
+ * undefined.
+ */
+MAL_POC_COMPILED_CALL MalValue mal_poc_leave_thrown(MAL_POC_COMPILED_VM MalVm *vm);
 /** Throws the RangeError of a stack overflow, for a frame that would cross the stack limit. */
 void mal_poc_stack_overflow(MalVm *vm);
 /*

@@ -603,7 +603,8 @@ describe("the bounds of int32 values", () => {
 
 		/** The operations of a loop after `updates` of a variable, or a field, and its code. */
 		const compiled = (updates: number, record: boolean, allocation: AllocationMode) => {
-			const [made, total] = record ? ["p = { n: 0 }", "p.n"] : ["n = 0", "n"];
+			// Equally long, as the size includes the positions of what follows.
+			const [made, total] = record ? ["p = { n: 0 }", "p.n"] : ["n = 0       ", "n  "];
 			const source = `export function f(go, x) {
 	let ${made}; ${Array.from({ length: updates }, (_, at) => `if (x.p${at}) ${total} = ${at};`).join(" ")}
 	for (let i = 0; i < 1000; i++) go(i * 3);

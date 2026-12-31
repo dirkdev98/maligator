@@ -39,7 +39,7 @@ export function linuxPackBaseline(target: LinuxPackTarget): {
 	};
 }
 
-export const PACK_MANIFEST_SCHEMA = 6;
+export const PACK_MANIFEST_SCHEMA = 7;
 
 /** Compiled code reads a host import by its number, which a pack's installers fill in. */
 export const PACK_HOST_IMPORT_SLOTS = createHash("sha256")

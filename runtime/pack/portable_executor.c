@@ -1512,7 +1512,7 @@ static MalValue execute(
 /*
  * Runs one family with the receiver, capture vector and arguments a caller passed.
  * Like native code, a pending exception leaves through the block's `Check` edge into
- * its handler, or returns undefined for the caller's own check to propagate.
+ * its handler, or returns undefined to the caller, which tests for it.
  *
  * While it runs, its frame holds the record the runtime's stack walk reads, as a
  * compiled function's does. The walk finds the record in the frame of the caller of
@@ -2041,8 +2041,11 @@ static MAL_POC_COMPILED_CALL MalValue closure_entry(
     const Definition *definition = (const Definition *) ((const uint8_t *) row - offsetof(Definition, row));
     MalValue result = enter_binding(vm, definition->binding, definition->family,
         this_value, captures, args, arg_count, new_target, callee, entry_state);
-    if ((row->flags & MAL_POC_DEFINITION_GENERATOR) && exception_pending(vm))
-        return mal_poc_generator_complete(vm, entry_state, MAL_POC_UNDEFINED);
+    if (!exception_pending(vm)) return result;
+    if (row->flags & MAL_POC_DEFINITION_GENERATOR)
+        result = mal_poc_generator_complete(vm, entry_state, MAL_POC_UNDEFINED);
+    // Its caller can be compiled code. Not a tail call, since this frame is the one that returns.
+    if (exception_pending(vm)) mal_poc_leave_thrown(vm);
     return result;
 }
 

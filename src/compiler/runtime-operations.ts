@@ -93,7 +93,10 @@ export interface OperandUses {
 	readonly repeat?: ReadonlyArray<number>;
 }
 
-/** How generated code observes the runtime's completion. */
+/**
+ * How generated code observes the runtime's completion. After `return` the function has nothing
+ * left to do but that, or to pass an exception on to its caller.
+ */
 export type ExitAnswer = "none" | "test" | "leave" | "flag" | "terminated" | "return";
 
 /** The types an operation gives, or how they follow from those of its first operand. */
@@ -1640,6 +1643,13 @@ const STANDALONE_HELPERS: Partial<Record<Exclude<HelperRole, "toString">, Operat
 			traces: false,
 		}),
 		enter: row(Type.boolean, RAISES, uses(), { answer: "flag" }),
+		// The exception it is called for stays, and the function that calls it only returns.
+		leaveThrown: row(Type.undefined, READS | WRITES, uses(), {
+			exception: "always",
+			answer: "none",
+			rooted: true,
+			traces: false,
+		}),
 		stackOverflow: row(0, RAISES, uses(), {
 			exception: "always",
 			rooted: true,
@@ -1667,7 +1677,7 @@ const STANDALONE_HELPERS: Partial<Record<Exclude<HelperRole, "toString">, Operat
 			...RETURNS_TO_CALLER,
 			polls: true,
 		}),
-		yield: row(Type.undefined, WRITES, uses([R | M], [K]), RETURNS_TO_CALLER),
+		yield: row(Type.undefined, WRITES, uses([R | M], [K])),
 		resume: row(Type.number, READS | WRITES, uses([R | M])),
 	};
 

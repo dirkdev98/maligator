@@ -576,26 +576,33 @@ static const MalPocDefinition *mal_poc_code_before(const MalPocCode *code, uptr 
 #define MAL_POC_CODE_UNIT 1
 #endif
 
-/* Finds `address` among the returns that the table of `row` starts with. */
+/* Finds `address` among the returns that the table of `row` starts with; see `encodePositions`. */
 static MalNativeReturn mal_poc_read_return(const MalPocDefinition *row, uptr address) {
     MalPocPositionReader returns = {
         .at = (const uint8_t *) row->entry + row->positions, .end = (const uint8_t *) UINTPTR_MAX};
     const u32 listed = mal_poc_read_number(&returns);
     returns.end = returns.at + listed;
     const u32 wanted = (u32) (address - (uptr) row->entry) / MAL_POC_CODE_UNIT;
+    const u32 shared = listed == 0 ? 0 : mal_poc_read_number(&returns);
     u32 after = 0;
     u32 entry = 0;
     u32 moved = 0;
+    // As the table has it: none, the shared one, or where one of its own is.
+    u32 handler = 0;
     while (after < wanted && returns.at < returns.end) {
         after += mal_poc_read_number(&returns);
         moved = mal_poc_read_number(&returns);
-        entry += (u32) mal_poc_read_difference(moved >> 1);
+        entry += (u32) mal_poc_read_difference(moved >> 2);
+        handler = moved & 3;
+        if (handler > MAL_POC_RETURN_SHARED) handler = mal_poc_read_number(&returns);
     }
     if (after != wanted) return (MalNativeReturn) {.frame = {.function_index = -1}};
     const MalPocDefinition *shown = row->name_length == MAL_POC_ENTRY_NAME_LENGTH ? row->numbers : row;
     return (MalNativeReturn) {
         .frame = {.function_index = shown->function, .position_entry = (i32) entry, .code_index = row->function},
-        .constructs = moved & 1,
+        .constructs = (moved & 3) == MAL_POC_RETURN_NEW,
+        .handler = handler == 0 ? 0 : (uptr) row->entry + (uptr) MAL_POC_CODE_UNIT *
+            (handler == 1 ? shared : after + (u32) mal_poc_read_difference(handler - 2)),
     };
 }
 
@@ -3586,9 +3593,9 @@ static __attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_poc_call_with_ve
     if (count < 0) count = ~count;
     MalNativeDirect direct;
     if (mal_poc_direct_entry(callee, &direct))
-        return MAL_OPERATION_NATIVE_CALL(vm, callee,
-            direct(receiver, count, (MalValue) (uptr) args, MAL_VALUE_UNDEFINED, env, callee, nullptr, vm));
-    return mal_poc_call_resolved(vm, receiver, args, count, callee);
+        MAL_COMPILED_RETURN(vm, MAL_OPERATION_NATIVE_CALL(vm, callee,
+            direct(receiver, count, (MalValue) (uptr) args, MAL_VALUE_UNDEFINED, env, callee, nullptr, vm)));
+    MAL_COMPILED_RETURN(vm, mal_poc_call_resolved(vm, receiver, args, count, callee));
 }
 
 // Out of line, since each caller in this file would otherwise get a copy.
@@ -3599,15 +3606,15 @@ __attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_poc_call_dispatched(MAL
         MalNativeDirect direct;
         if (!native->has_direct) {
             if (mal_poc_calls_callback(vm, callee))
-                MAL_SCOPED_TAIL_RETURN(mal_vm_call_native_declined(
+                MAL_SCOPED_COMPILED_RETURN(vm, mal_vm_call_native_declined(
                     receiver, count, first, second, env, callee, entry_state, vm));
         } else if (count >= ~MAL_NATIVE_DIRECT_ARGUMENTS) {
             memcpy(&direct, native->trailing, sizeof direct);
-            MAL_SCOPED_TAIL_RETURN(MAL_OPERATION_NATIVE_CALL(vm, callee,
+            MAL_SCOPED_COMPILED_RETURN(vm, MAL_OPERATION_NATIVE_CALL(vm, callee,
                 direct(receiver, count, first, second, env, callee, entry_state, vm)));
         }
     }
-    MAL_SCOPED_TAIL_RETURN(mal_poc_call_with_vector(receiver, count, first, second, env, callee, entry_state, vm));
+    MAL_SCOPED_COMPILED_RETURN(vm, mal_poc_call_with_vector(receiver, count, first, second, env, callee, entry_state, vm));
 }
 
 // Keep the ordinary call's argument vector out of the guarded entries' frames.
@@ -3820,6 +3827,12 @@ MalValue mal_poc_leave_fields(MalVm *vm, MalValue result, MalValue *fields, int3
     result = mal_poc_leave(vm, result);
     mal_gc_unroot(&span);
     return MAL_OPERATION_RESULT(result);
+}
+
+MAL_COMPILED_CALL MalValue mal_poc_leave_thrown(MAL_COMPILED_VM MalVm *vm) {
+    MAL_POC_HELPER_SCOPE(vm, leaveThrown);
+    mal_vm_return_to_handler(vm, *(void **) __builtin_frame_address(0));
+    return MAL_VALUE_UNDEFINED;
 }
 
 void mal_poc_stack_overflow(MalVm *vm) {

@@ -4,14 +4,10 @@ import {
 	ELF_DEFINITION_SECTION,
 	HELPERS,
 	SHARED_CODE,
-	Value,
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ROOT_FRAME_HEAD_OFFSET,
-	VM_WORDS,
-	VM_WORDS_OFFSET,
 } from "../../src/compiler/abi.ts";
 import {
-	Assembler,
 	Cond,
 	decodeLocalBranch,
 	isAddImm,
@@ -25,6 +21,7 @@ import { readElf } from "../../src/compiler/elf.ts";
 import { exitOf, publishesRoots } from "../../src/compiler/exits.ts";
 import { readMachO, relocationsOf } from "../../src/compiler/macho.ts";
 import { verifyPositions } from "../../src/compiler/positions.ts";
+import type { ReturnPosition } from "../../src/compiler/positions.ts";
 import { HELPER_SYMBOLS } from "../../src/compiler/runtime-operations.ts";
 import { disassemble } from "./x64-disassembler.ts";
 import type { Disassembly } from "./x64-disassembler.ts";
@@ -40,11 +37,12 @@ interface Step {
 	 * function isn't in the trace.
 	 */
 	readonly names?: number | undefined;
+	/** The call goes into a function, which returns to `lands` when it leaves with an exception. */
+	readonly entersFunction?: boolean;
+	readonly lands?: number | undefined;
 	/** Looks whether an exception is pending, or at the flag that a call returned. */
 	readonly tests?: "exception" | "flag";
 	readonly returns?: boolean;
-	/** Puts undefined where the function returns its result. */
-	readonly clearsResult?: boolean;
 	/** The instruction it can go to besides the next one. */
 	readonly target?: number;
 	/** What the look before it found when it goes to `target`. */
@@ -80,11 +78,15 @@ export function helperOf(symbol: string | undefined): string | undefined {
 
 function called(symbol: string): Step {
 	const calls = helperOf(symbol);
-	return calls === undefined ? {} : { calls };
+	if (calls === undefined) return {};
+	return {
+		calls,
+		entersFunction: symbol === SHARED_CODE.dispatch || !HELPER_SYMBOLS.has(calls),
+	};
 }
 
-/** Which entries a function's position table has for its calls, by where they return to. */
-export function positionsOf(object: Uint8Array): ReadonlyMap<number, number> {
+/** What a function's position table has for its calls, by where they return to. */
+export function positionsOf(object: Uint8Array): ReadonlyMap<number, ReturnPosition> {
 	const { sections } = object[0] === 0x7f ? readElf(object) : readMachO(object);
 	const bytesOf = (...names: ReadonlyArray<string>) => {
 		const { offset, size } = sections.find(({ name }) => names.includes(name))!;
@@ -99,7 +101,7 @@ export function positionsOf(object: Uint8Array): ReadonlyMap<number, number> {
 	const returns = verifyPositions(table, count, (message) => {
 		throw new Error(message);
 	});
-	return new Map(returns.map(({ offset, entry }) => [offset, entry]));
+	return new Map(returns.map((position) => [position.offset, position]));
 }
 
 /** The registers that code of either backend keeps the VM in and copies roots through. */
@@ -116,7 +118,6 @@ function arm64Code(object: Uint8Array): Code {
 	);
 	const setHead = str(ARM64.scratch, ARM64.vm, VM_ROOT_FRAME_HEAD_OFFSET);
 	const readCompletion = ldrb(ARM64.scratch, ARM64.vm, VM_COMPLETION_KIND_OFFSET);
-	const undefinedResult = constant(0, Value.undefined);
 	const positions = positionsOf(object);
 	return {
 		places: [...words.keys()],
@@ -127,8 +128,6 @@ function arm64Code(object: Uint8Array): Code {
 		step(at) {
 			const word = words[at]!;
 			if (word === RET) return { returns: true, ends: true };
-			if (undefinedResult.every((each, index) => words[at - index] === each))
-				return { clearsResult: true };
 			// Leaving restores the previous frame from memory, entering takes an address.
 			if (word === setHead)
 				return { roots: isAddImm(words[at - 1]!) ? "publish" : "withdraw" };
@@ -137,7 +136,8 @@ function arm64Code(object: Uint8Array): Code {
 			const symbol = symbols.get(at);
 			if (isBl(word))
 				return {
-					names: positions.get(at + 1),
+					names: positions.get(at + 1)?.entry,
+					lands: positions.get(at + 1)?.handler,
 					...(symbol === undefined
 						? { enters: at + (((word & 0x3ffffff) << 6) >> 6) }
 						: called(symbol)),
@@ -169,13 +169,6 @@ function arm64Outcome(word: number, loaded: boolean): Pick<Step, "on"> {
 	return (word & 0xf) === Cond.NE ? { on: "clear" } : {};
 }
 
-/** The instructions that put a value in a register, the last one first. */
-function constant(register: number, value: bigint): ReadonlyArray<number> {
-	const asm = new Assembler();
-	asm.movConstant(register, value);
-	return [...new Uint32Array(asm.finish().code.slice().buffer)].toReversed();
-}
-
 /** Whether x64 code compares the VM's completion kind with zero here, in memory or once it is loaded. */
 export function testsCompletion(
 	instructions: Disassembly["instructions"],
@@ -191,9 +184,6 @@ export function testsCompletion(
 		operands.every((operand) => operand === loaded[0])
 	);
 }
-
-/** Where the VM has `undefined`, as objdump writes it. */
-const UNDEFINED = `qword ptr [r13 + 0x${(VM_WORDS_OFFSET + 8 * VM_WORDS.indexOf(Value.undefined)).toString(16)}]`;
 
 function x64Code(object: Uint8Array): Code {
 	const { instructions, relocations } = disassemble(object);
@@ -215,8 +205,6 @@ function x64Code(object: Uint8Array): Code {
 			const instruction = instructions[index]!;
 			const { mnemonic, operands, target } = instruction;
 			if (mnemonic === "ret") return { returns: true, ends: true };
-			if (operands[0] === "rax" && operands[1] === UNDEFINED)
-				return { clearsResult: true };
 			if (operands[0] === head)
 				return {
 					roots: instructions[index - 1]!.mnemonic === "lea" ? "publish" : "withdraw",
@@ -226,7 +214,8 @@ function x64Code(object: Uint8Array): Code {
 			if (mnemonic === "call") {
 				const symbol = symbols.get(after(at) - 4);
 				return {
-					names: positions.get(after(at)),
+					names: positions.get(after(at))?.entry,
+					lands: positions.get(after(at))?.handler,
 					...(symbol === undefined ? { enters: target! } : called(symbol)),
 				};
 			}
@@ -250,10 +239,11 @@ const opposite = (outcome: "pending" | "clear") =>
 interface Pending {
 	readonly call: string;
 	/**
-	 * Nothing looked yet, the instruction before compared, or there is one: the path is
-	 * the edge of a test that found it, or the call always throws.
+	 * Nothing looked yet, the instruction before compared, or there is one: the path is the edge
+	 * of a test that found it or where a callee went with it, or the call always throws. It is
+	 * passed on once the function will return to its caller's handler.
 	 */
-	readonly known: "unknown" | "compared" | "thrown";
+	readonly known: "unknown" | "compared" | "thrown" | "passed on";
 }
 
 /** What the instructions so far left for those that follow. */
@@ -265,8 +255,6 @@ interface State {
 	readonly returnsTo: number | undefined;
 	/** What a trace shows during a call of that shared body. */
 	readonly position: number | undefined;
-	/** Whether the function would return undefined. */
-	readonly isCleared: boolean;
 }
 
 /** Whether a handler of the function may catch what the call throws. */
@@ -274,10 +262,10 @@ const isCaught = ({ call }: Pending) =>
 	exitOf(call).answer === "test" || exitOf(call).answer === "leave";
 
 /** The states that differ in what the code has to do next. */
-function kindOf({ pending, isCleared }: State): string {
+function kindOf({ pending }: State): string {
 	if (pending === undefined) return "none";
-	if (pending.known === "thrown")
-		return `${isCaught(pending) ? "caught" : "ending"}${isCleared ? ", cleared" : ""}`;
+	if (pending.known === "passed on") return pending.known;
+	if (pending.known === "thrown") return isCaught(pending) ? "caught" : "ending";
 	return `${pending.known} ${exitOf(pending.call).answer}`;
 }
 
@@ -296,9 +284,10 @@ export interface WalkedCall {
 /**
  * Follows every path through the machine code of a function and checks each exit on it by
  * itself: what the call's description asks for is done before the next call, a return or a
- * throw, so nothing later can hide what an exit left behind. The two edges of a test are
- * different paths: only one with an exception may reach a handler, and it may reach nothing
- * else but the end of the function, which then returns undefined. A shared body continues
+ * throw, so nothing later can hide what an exit left behind. The two edges of a test, or of a
+ * call that goes into a function, are different paths: only one with an exception may reach a
+ * handler, and it may reach nothing else but the end of the function, which passes it on to its
+ * caller's handler and returns. A shared body continues
  * in the state of each site that calls it, and the site in that of the body.
  * Returns the calls it met.
  */
@@ -331,7 +320,7 @@ export function walkExits(
 			if (
 				published !== state.published ||
 				// What a handler may catch and what passes every handler leave by one exit.
-				(kind !== other && ![kind, other].every((each) => /^(caught|ending)/.test(each)))
+				(kind !== other && ![kind, other].every((each) => /^(caught|ending)$/.test(each)))
 			)
 				refuse(at, "is reached with different roots or exceptions");
 		if (known.has(kind)) return;
@@ -344,11 +333,10 @@ export function walkExits(
 		pending: undefined,
 		returnsTo: undefined,
 		position: undefined,
-		isCleared: false,
 	});
 	for (let path = open.pop(); path !== undefined; path = open.pop()) {
 		const [at, state] = path;
-		let { published, pending, isCleared } = state;
+		let { published, pending } = state;
 		const { returnsTo } = state;
 		const answer = pending && exitOf(pending.call).answer;
 		const step = stepAt(at);
@@ -358,7 +346,6 @@ export function walkExits(
 			if (published === (step.roots === "publish")) refuse(at, `${step.roots}s twice`);
 			published = !published;
 		}
-		if (step.clearsResult === true) isCleared = true;
 		if (step.enters !== undefined) {
 			if (pending !== undefined) refuse(at, `calls on after ${pending.call}`);
 			if (returnsTo !== undefined) refuse(at, "calls a shared body from another");
@@ -370,7 +357,12 @@ export function walkExits(
 			});
 			continue;
 		}
-		if (step.calls !== undefined) {
+		if (step.calls === HELPERS.leaveThrown) {
+			if (pending?.known !== "thrown")
+				refuse(at, "passes on an exception that isn't there");
+			if (published) refuse(at, "leaves with a root frame");
+			pending = { ...pending!, known: "passed on" };
+		} else if (step.calls !== undefined) {
 			const symbol = step.calls;
 			const exit = exitOf(symbol);
 			const catches = symbol === HELPERS.catch;
@@ -391,22 +383,38 @@ export function walkExits(
 			if (position === undefined ? exit.traces && !mayHide : launcher || !exit.traces)
 				refuse(at, `calls ${symbol} with position ${position}`);
 			const after = code.next(at);
-			isCleared = false;
+			const { lands } = step;
+			// Only the launcher's caller finds what its callees throw.
+			if ((lands !== undefined) !== (step.entersFunction === true && !launcher))
+				refuse(at, `calls ${symbol} with${lands === undefined ? "out" : ""} a handler`);
 			calls.set(`${at} ${returnsTo}`, {
 				symbol,
 				position,
 				handledAt: () =>
 					exit.answer === "none" || exit.answer === "return"
 						? []
-						: handlersFrom(after, exit.answer === "leave").flatMap(firstPositions),
+						: handlersFrom(
+								lands ?? after,
+								lands !== undefined || exit.answer === "leave",
+							).flatMap(firstPositions),
 			});
+			if (lands !== undefined)
+				reach(lands, {
+					published,
+					pending: { call: symbol, known: "thrown" },
+					returnsTo: undefined,
+					position: undefined,
+				});
 			pending =
-				exit.answer === "none"
+				exit.answer === "none" || lands !== undefined
 					? undefined
 					: { call: symbol, known: exit.answer === "leave" ? "thrown" : "unknown" };
 		}
 		if (step.tests === "exception") {
-			if (pending?.known !== "unknown" || (answer !== "test" && answer !== "terminated"))
+			if (
+				pending?.known !== "unknown" ||
+				(answer !== "test" && answer !== "terminated" && answer !== "return")
+			)
 				refuse(at, `tests for an exception of ${pending?.call}`);
 			pending = { ...pending!, known: "compared" };
 		}
@@ -415,10 +423,8 @@ export function walkExits(
 			pending = { ...pending!, known: "compared" };
 		if (step.returns) {
 			if (published && returnsTo === undefined) refuse(at, "returns with a root frame");
-			if (pending !== undefined && pending.known !== "thrown" && answer !== "return")
-				refuse(at, `returns after ${pending.call}`);
-			if (pending?.known === "thrown" && !isCleared)
-				refuse(at, `returns a value next to an exception of ${pending.call}`);
+			if (pending !== undefined && pending.known !== "passed on")
+				refuse(at, `returns without passing on an exception of ${pending.call}`);
 			if (returnsTo !== undefined) {
 				if (pending !== undefined)
 					refuse(at, `goes back to a site with an exception of ${pending.call}`);
@@ -440,13 +446,12 @@ export function walkExits(
 						: undefined
 					: pending;
 			// With an exception a shared body leaves for the end of the function.
-			const isShared = left?.known !== "thrown";
+			const isShared = left?.known !== "thrown" && left?.known !== "passed on";
 			reach(to, {
 				published,
 				pending: left,
 				returnsTo: isShared ? returnsTo : undefined,
 				position: isShared ? state.position : undefined,
-				isCleared,
 			});
 		};
 		if (step.target !== undefined) go(step.target, step.on);

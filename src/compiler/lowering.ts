@@ -345,12 +345,14 @@ import type { DataViewAccess } from "./views.ts";
  * runtime's pending exception, tested after every helper that can throw. The entry body is
  * `mal_app_main(vm)` and reads only the VM.
  *
- * A pending exception leaves through the block's `Check` edge into its handler, or
- * else returns undefined so the caller's own test propagates it. Every entry
- * compares the stack pointer with the VM's entry limit once the frame is allocated: below it, the
- * runtime throws a stack overflow or services a collection or termination that
- * waits for the next entry. Loop headers poll the same limit, and so does the return
- * of a family that calls another. The runtime polls after the calls it makes for an
+ * A pending exception leaves through the block's `Check` edge into its handler, or else out of
+ * the function. A call that enters another function has no test: the callee returns to the
+ * handler that `returns` lists for it, by `HELPERS.leaveThrown`, and so does this one.
+ *
+ * Every entry compares the stack pointer with the VM's entry limit once the frame is
+ * allocated: below it, the runtime throws a stack overflow or services a collection or
+ * termination that waits for the next entry. Loop headers poll the same limit, and so does the
+ * return of a family that calls another. The runtime polls after the calls it makes for an
  * operation, such as a getter's, so between two safepoints runs at most one path
  * through one body, however deep the recursion it unwinds. Only a loop with a
  * `CountsBelow` can do up to `POLLED_TURNS` turns in between, none of which calls code or
@@ -2146,6 +2148,8 @@ function encode<Relocation>(
 
 	const asm = target.machine(far);
 	const exceptionExit = asm.label();
+	/** Where the function leaves with an exception that nothing in it answers any more. */
+	const thrown = ir.generator ? asm.label() : exceptionExit;
 	/** Where the returns that poll go while a collection waits. */
 	const leavePoll = leavePolls.size > 0 ? asm.label() : -1;
 	const returnsDouble = ir.signature?.returns === Type.number;
@@ -2239,12 +2243,23 @@ function encode<Relocation>(
 		shownRow = positionRow(inputs.positions, offset, Math.max(0, shownRow));
 		return { entry: shownRow + 1, constructs };
 	};
-	const returns: Array<TakenExit["shown"] & { readonly label: Label }> = [];
-	/** For the call of an exit, whose return address then tells a trace the position. */
-	const returnOf = ({ shown }: Pick<TakenExit, "shown">): Label | undefined => {
+	const returns: Array<
+		NonNullable<TakenExit["shown"]> &
+			Pick<TakenExit, "handler"> & { readonly label: Label }
+	> = [];
+	/** The labels that only the position table may name, as where an exception returns to. */
+	const landed = new Set<Label>();
+	/**
+	 * For the call of an exit, whose return address then tells a trace the position, and what it
+	 * enters where to go with an exception.
+	 */
+	const returnOf = ({
+		shown,
+		handler: to,
+	}: Pick<TakenExit, "shown" | "handler">): Label | undefined => {
 		if (shown === undefined) return undefined;
 		const label = asm.label();
-		returns.push({ ...shown, label });
+		returns.push({ ...shown, handler: to, label });
 		return label;
 	};
 	/**
@@ -2359,7 +2374,27 @@ function encode<Relocation>(
 		const entry = requireEntry(symbol, kept | reused, preserving);
 		const read = exitRead(ir, from.taker ?? site, symbol, exit);
 		if (publishesRoots(exit)) publishRoots(read, from);
-		return { symbol: entry, exit, shown: shownDuring(exit, from) };
+		const shown = shownDuring(exit, from);
+		return {
+			symbol: entry,
+			exit,
+			shown,
+			handler: from.enters === true && shown !== undefined ? landingOf(exit) : undefined,
+		};
+	};
+	/** The current handler, for a callee that returns there instead of behind the exit. */
+	const landingOf = (exit: Exit): Label => {
+		if (exitRoots === undefined || !publishesRoots(exit)) {
+			landed.add(handler);
+			return handler;
+		}
+		const landing = asm.label();
+		later(() => {
+			asm.bind(landing);
+			unpublishRoots();
+			asm.jump(handler);
+		});
+		return landing;
 	};
 	const proofs: Array<number> = [];
 	for (let index = 0; index < ir.length; index++)
@@ -2420,14 +2455,15 @@ function encode<Relocation>(
 	/** Branches to `to` when an exception is pending. Clobbers TAG. */
 	const branchIfPending = (to: Label) =>
 		asm.branchByteAt(VM, VM_COMPLETION_KIND_OFFSET, true, to);
-	/** Leaves for the handler when an exception is pending. Clobbers TAG. */
+	/** Leaves for the handler when an exception is pending and nobody went there. Clobbers TAG. */
 	const checkException = () => {
 		// Lowering ends a protected block only after operations that may throw, so an
 		// exception it does not expect would skip the handler.
 		if (!mayThrow(ir.op[site]!))
 			throw new Error(`${ir.name}: v${site} tests for an exception it cannot throw`);
+		const landed = unanswered?.handler !== undefined;
 		answer("test");
-		branchIfPending(handler);
+		if (!landed) branchIfPending(handler);
 	};
 	/** Ends the function past its handlers unless the flag that a helper returned says that it goes on. */
 	const leaveUnlessEntered = () => {
@@ -2475,8 +2511,11 @@ function encode<Relocation>(
 		exitRead(ir, site, body.helper, exit);
 		// The body's final entry depends on the union of its sites' live registers.
 		firstArg?.(RET);
-		asm.callLocal(body.label, returnOf({ shown: shownDuring(exit, {}) }));
-		endProofs({ symbol: body.helper, exit, shown: undefined });
+		asm.callLocal(
+			body.label,
+			returnOf({ shown: shownDuring(exit, {}), handler: undefined }),
+		);
+		endProofs({ symbol: body.helper, exit, shown: undefined, handler: undefined });
 	};
 	/** A shared call of `helper`, during which a trace finds the site by where the body returns. */
 	const emitSharedCall = (
@@ -2492,7 +2531,7 @@ function encode<Relocation>(
 		passOperands(RET);
 		if (!preserving) writeCallArguments((to) => asm.move64(to, RET));
 		asm.callFromShared(entry);
-		endExit({ symbol: helper, exit, shown: undefined }, true);
+		endExit({ symbol: helper, exit, shown: undefined, handler: undefined }, true);
 		if (exit.answer === "leave") {
 			answer("leave");
 			asm.leaveShared(exceptionExit);
@@ -2558,7 +2597,7 @@ function encode<Relocation>(
 			for (const entry of pending) {
 				if (entry.label !== undefined) {
 					// What is still to come may go there.
-					if (!asm.isUsed(entry.label)) {
+					if (!asm.isUsed(entry.label) && !landed.has(entry.label)) {
 						deferred.push(entry);
 						continue;
 					}
@@ -5445,7 +5484,7 @@ function encode<Relocation>(
 		start: number,
 		count: number,
 	) => {
-		const taken = beginExit(HELPERS.callMethod);
+		const taken = beginExit(HELPERS.callMethod, { enters: true });
 		const counted = passOrdinary(start, count);
 		readInto(CALLEE, callee);
 		passCounted(
@@ -5484,7 +5523,7 @@ function encode<Relocation>(
 			signature === undefined && target.kind === "symbol" ? target.direct : undefined;
 		const version = target.kind === "symbol" ? target.version : undefined;
 		const constructs = target.kind === "symbol" && target.constructs === true;
-		const taken = beginExit(HELPERS.callMethod, { constructs });
+		const taken = beginExit(HELPERS.callMethod, { constructs, enters: true });
 		// A signature is the callee's own, so a miss passes them the ordinary way first.
 		const counted =
 			signature === undefined && direct === undefined
@@ -9148,10 +9187,6 @@ function encode<Relocation>(
 		resultBoxed(site, RET);
 		checkException();
 	};
-	/** Whether nothing reads a value, or its readers compute it where they need it. */
-	const isUnneeded = (index: number): boolean =>
-		locationOf(index) === NO_LOCATION &&
-		(effectsOf(ir, index, versionFacts) & OBSERVABLE) === 0;
 	/**
 	 * Makes the receiver of a copied constructor with the fields that its first stores give it,
 	 * and goes on behind the last of them. While their sites don't know those fields, the code
@@ -9208,7 +9243,7 @@ function encode<Relocation>(
 		const signature = calledSignature(ir, index);
 		if (signature !== undefined) {
 			const callee = inputs.callee(targetIndex);
-			const taken = beginExit(callee);
+			const taken = beginExit(callee, { enters: true });
 			passArguments(signature, start, count);
 			asm.constant64(CAPTURES, 0n);
 			passUndefined(RECEIVER);
@@ -9222,7 +9257,7 @@ function encode<Relocation>(
 		const target = ir.callees[targetIndex]!;
 		const direct = target.kind === "symbol" ? target.direct : undefined;
 		if (direct !== undefined) {
-			const taken = beginExit(inputs.callee(targetIndex));
+			const taken = beginExit(inputs.callee(targetIndex), { enters: true });
 			if (direct.environment) asm.constant64(CAPTURES, 0n);
 			const receiver = () => {
 				if (direct.receiver) passUndefined(RECEIVER);
@@ -9250,7 +9285,7 @@ function encode<Relocation>(
 		}
 		const inRegisters = passesInRegisters(count) && furtherFields(ir, index) === 0;
 		const callee = inputs.callee(targetIndex);
-		const taken = beginExit(callee);
+		const taken = beginExit(callee, { enters: true });
 		const counted = passOrdinary(start, count, inRegisters);
 		asm.constant64(CAPTURES, 0n);
 		asm.constant64(CALLEE, Value.undefined);
@@ -9278,6 +9313,10 @@ function encode<Relocation>(
 		});
 	};
 
+	/** Whether nothing reads a value, or its readers compute it where they need it. */
+	const isUnneeded = (index: number): boolean =>
+		locationOf(index) === NO_LOCATION &&
+		(effectsOf(ir, index, versionFacts) & OBSERVABLE) === 0;
 	const emitOperation = (block: number, index: number) => {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
@@ -11216,7 +11255,7 @@ function encode<Relocation>(
 		asm.call(HELPERS.stackOverflow);
 		endExit(taken);
 		answer("leave");
-		asm.constant64(RET, ir.generator ? Value.empty : Value.undefined);
+		leaveThrown();
 		asm.leaveFrame();
 		asm.bind(fits);
 	}
@@ -11346,7 +11385,6 @@ function encode<Relocation>(
 
 	asm.reserveWordScratch?.(false);
 	emitSharedBodies();
-	// A pending exception returns undefined; the caller's own check propagates it.
 	asm.bind(exceptionExit);
 	if (ir.generator) {
 		asm.constant64(ARG2, Value.undefined);
@@ -11358,7 +11396,10 @@ function encode<Relocation>(
 				words: [enterStateSlot],
 			},
 		);
-	} else asm.constant64(RET, Value.undefined);
+		epilogue();
+		asm.bind(thrown);
+	}
+	leaveThrown();
 	epilogue();
 
 	if (incomplete !== undefined) {
@@ -11371,9 +11412,10 @@ function encode<Relocation>(
 
 	const { code, relocations } = asm.finish();
 	const table = encodePositions(inputs.positions, {
-		returns: returns.map(({ label, ...shown }) => ({
-			offset: asm.labelOffset(label),
+		returns: returns.map(({ label, handler: to, ...shown }) => ({
 			...shown,
+			offset: asm.labelOffset(label),
+			handler: to === undefined ? undefined : asm.labelOffset(to),
 		})),
 		unit: target.codeUnit,
 	});
@@ -11392,9 +11434,19 @@ function encode<Relocation>(
 		keyCount: sites.keyCount,
 	};
 
-	/** Returns, which leaves a pending exception to the caller's own test. */
+	/** Makes the function return to its caller's handler, with the exception that is pending. */
+	function leaveThrown(): void {
+		asm.call(HELPERS.leaveThrown);
+		// A generator's caller takes anything else for what it yields.
+		if (ir.generator) asm.constant64(RET, Value.empty);
+	}
+
+	/** Returns, unless what the function did last left an exception. */
 	function epilogue(): void {
-		if (unanswered !== undefined) answer("return");
+		if (unanswered !== undefined) {
+			answer("return");
+			branchIfPending(thrown);
+		}
 		asm.restoreRegisters(savedGeneral, saveBase, savedByAllocation);
 		savedDouble.forEach((reg, entry) =>
 			asm.loadFrameDouble(reg, saveBase + (savedGeneral.length + entry) * 8),

@@ -272,9 +272,10 @@ const wordOf = (offset: number) => offset - (((offset % 8) + 8) % 8);
  * 8 modulo 16. `undefinedReads` are the reads of a register that a symbol call may have
  * changed, of a callee-saved register that still belongs to the caller, and of a frame
  * word that some path left alone and no call can have stored. An instruction this model
- * does not classify fails the analysis.
+ * does not classify fails the analysis. `handlers` tells where a callee goes with an
+ * exception, by where it returns to without one.
  */
-export function walkPaths(read: Disassembly) {
+export function walkPaths(read: Disassembly, handlers: ReadonlyMap<number, number>) {
 	const instructions = read.instructions;
 	const symbolCalls = new Map(
 		read.relocations.get(".text")?.map(({ offset, symbol }) => [offset - 1, symbol]),
@@ -282,7 +283,10 @@ export function walkPaths(read: Disassembly) {
 	const indexOf = new Map(
 		instructions.map((instruction, index) => [instruction.offset, index]),
 	);
-	const targets = new Set(instructions.map(({ target }) => target));
+	const targets = new Set([
+		...instructions.map(({ target }) => target),
+		...handlers.values(),
+	]);
 	/** The states at branch targets and behind branches; other code has one way in. */
 	const states = new Map<number, AbstractState>();
 	const calls = new Map<number, number>();
@@ -444,6 +448,13 @@ export function walkPaths(read: Disassembly) {
 				const written = writesOfPack(symbol);
 				if (written === undefined)
 					clobbers(symbol).forEach((register) => state.registers.set(register, LOST));
+				const handler = handlers.get(next!);
+				if (handler !== undefined) {
+					// Where the result would be is nothing there.
+					const thrown = clone(state);
+					for (const register of RETURNED) thrown.registers.set(register, LOST);
+					flow(handler, thrown);
+				}
 				for (const register of written ?? RETURNED) state.registers.set(register, OWN);
 			} else if (mnemonic === "push") {
 				state.rsp -= 8;

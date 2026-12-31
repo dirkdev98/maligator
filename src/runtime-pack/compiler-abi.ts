@@ -156,6 +156,7 @@ const TABLES: Readonly<Record<string, (member: string) => string | undefined>> =
 	}),
 	PrivateRefusal: prefixed("MAL_POC_REFUSAL_"),
 	NameEscape: prefixed("MAL_POC_NAME_ESCAPE_"),
+	ReturnKind: prefixed("MAL_POC_RETURN_"),
 	PositionInitializer: expressions({
 		instance: "MAL_STACK_INITIALIZER_INSTANCE << MAL_POC_POSITION_INITIALIZER_SHIFT",
 		static: "MAL_STACK_INITIALIZER_STATIC << MAL_POC_POSITION_INITIALIZER_SHIFT",

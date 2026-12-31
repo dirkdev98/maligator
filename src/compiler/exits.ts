@@ -6,6 +6,7 @@ import { Op, successors } from "./ir.ts";
 import type { ArgumentVectors, FamilyIr } from "./ir.ts";
 import { liveAfter } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
+import type { Label } from "./machine.ts";
 import type { ReturnPosition } from "./positions.ts";
 import {
 	captureVectors,
@@ -70,6 +71,8 @@ export interface TakenExit {
 	readonly exit: Exit;
 	/** What a trace taken during the call shows of the function, or nothing to leave it out. */
 	readonly shown: Pick<ReturnPosition, "entry" | "constructs"> | undefined;
+	/** Where what it enters returns to with an exception. Otherwise the code after it tests. */
+	readonly handler: Label | undefined;
 }
 
 function exitFromRow(row: OperationRow): Exit {
@@ -216,6 +219,8 @@ export interface ExitSite {
 	readonly usedOperands?: boolean;
 	/** The callee constructs, which a stack trace can't tell from the function itself. */
 	readonly constructs?: boolean;
+	/** The call goes into a function, not a helper, and all of those leave for a handler. */
+	readonly enters?: boolean;
 }
 
 /** The live references at the exits of a family, for a build with exact roots. */

@@ -46,6 +46,7 @@ import {
 	R14,
 } from "../../src/compiler/x64/assembler.ts";
 import { verifyX64Object } from "../../src/compiler/x64/verify.ts";
+import { positionsOf } from "./exit-walk.ts";
 import { analyzeProgram, repositoryRoot } from "./program.ts";
 import { disassemble, objdump } from "./x64-disassembler.ts";
 import type { Disassembly, Instruction } from "./x64-disassembler.ts";
@@ -406,6 +407,17 @@ function disassembleCode(object: Uint8Array): Disassembly {
 	};
 }
 
+/** What every path does, with those on which a callee throws. */
+const pathsOf = ({ read, family }: Compiled) =>
+	walkPaths(
+		read,
+		new Map(
+			[...positionsOf(family.object)].flatMap(([offset, { handler }]) =>
+				handler === undefined ? [] : [[offset, handler]],
+			),
+		),
+	);
+
 const relocationsOf = (entry: Compiled, section: string) =>
 	entry.read.relocations.get(section) ?? [];
 
@@ -709,7 +721,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 
 	test("every call runs with RSP 16-byte aligned on every path", () => {
 		const misaligned = compiled.flatMap((entry) =>
-			walkPaths(entry.read)
+			pathsOf(entry)
 				.calls.filter((call) => ((call.rsp % 16) + 16) % 16 !== 8)
 				.map(
 					(call) =>
@@ -722,7 +734,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 	test("every return pops the frame and restores rbx, rbp and r12-r15 on every path", () => {
 		const problems: Array<string> = [];
 		for (const entry of compiled) {
-			const { returns } = walkPaths(entry.read);
+			const { returns } = pathsOf(entry);
 			expect(returns.length).toBeGreaterThan(0);
 			for (const { offset, state } of returns) {
 				if (state.rsp !== 0)
@@ -741,9 +753,10 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 
 	test("no path reads a register a call may have changed, the caller's callee-saved registers or a frame word it did not store", () => {
 		expect(
-			compiled.flatMap(({ program, allocation, family, read }) =>
-				walkPaths(read).undefinedReads.map(
-					(problem) => `${program} (${allocation}) ${family.symbol}+${problem}`,
+			compiled.flatMap((entry) =>
+				pathsOf(entry).undefinedReads.map(
+					(problem) =>
+						`${entry.program} (${entry.allocation}) ${entry.family.symbol}+${problem}`,
 				),
 			),
 		).toEqual([]);
@@ -808,7 +821,7 @@ for (const view of [new Float64Array(8)]) console.log(sum(view, view, 8, () => {
 			const namedReads = relocationsOf(entry, ".text").filter(
 				({ symbol, type }) => helpers.includes(symbol) && type === "R_X86_64_PLT32",
 			);
-			const shared = walkPaths(read).bodies.find((start) => {
+			const shared = pathsOf(entry).bodies.find((start) => {
 				const end = read.instructions.find(
 					({ mnemonic, offset }) => offset >= start && mnemonic === "ret",
 				)?.offset;
@@ -892,7 +905,10 @@ function verifierFixture(
 	const positions = encodePositions(
 		{ rows: Int32Array.of(0, 1), names: [] },
 		// The step after the call is where it returns to.
-		{ returns: [{ offset: at.address, entry: 1, constructs: false }], unit: 1 },
+		{
+			returns: [{ offset: at.address, entry: 1, constructs: false, handler: at.value }],
+			unit: 1,
+		},
 	);
 	const text = new Uint8Array(codeSize + positions.length);
 	text.set(code);
@@ -1178,24 +1194,30 @@ test.each<[string, (fixture: VerifierFixture) => void, string]>([
 	],
 	[
 		"checks source positions",
-		({ view, textOffset, codeSize }) => view.setUint8(textOffset + codeSize + 3, 0),
+		({ view, textOffset, codeSize }) => view.setUint8(textOffset + codeSize + 4, 0),
 		"position row 0 is 0:0",
 	],
 	[
 		"requires a call before each place that a trace can meet",
 		({ view, textOffset, codeSize, at }) =>
-			view.setUint8(textOffset + codeSize + 1, at.callShared),
+			view.setUint8(textOffset + codeSize + 2, at.callShared),
 		"no call returns to",
 	],
 	[
+		"requires an instruction where a callee returns to with an exception",
+		({ view, textOffset, codeSize, at }) =>
+			view.setUint8(textOffset + codeSize + 1, at.value + 1),
+		"splits an instruction",
+	],
+	[
 		"rejects a position that the table doesn't have",
-		({ view, textOffset, codeSize }) => view.setUint8(textOffset + codeSize + 2, 8),
+		({ view, textOffset, codeSize }) => view.setUint8(textOffset + codeSize + 3, 17),
 		"has entry 2 of 1",
 	],
 	[
 		"rejects bytes after the source positions",
 		({ view, textOffset, codeSize }) => view.setUint8(textOffset + codeSize + 7, 1),
-		"a position table of 8 bytes ends at 6",
+		"a position table of 8 bytes ends at 7",
 	],
 	[
 		"rejects padding before the last instructions",

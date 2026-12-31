@@ -378,12 +378,23 @@ export function verifyArm64Text(
 	const lowersSp = (instruction: number) =>
 		(instruction & 0xffc003ff) >>> 0 === 0xd14003ff ||
 		(instruction & 0xffc003ff) >>> 0 === 0xd10003ff;
+	// A callee returns there with the whole frame in place.
+	const verifyHandlers = (body: number) => {
+		const code = wordsOf(view, textOffset, size);
+		for (const { offset, handler } of returns)
+			if (
+				handler !== undefined &&
+				(handler * 4 < body || handler * 4 >= size || endsFrame(code, handler))
+			)
+				fail(`the call that returns to ${offset * 4} has its handler at ${handler * 4}`);
+	};
 	const save = size >= prologue + 12 ? frameSave(word(prologue + 8)) : undefined;
 	if (save !== undefined) {
 		if (save.size !== frameSize)
 			fail(`prologue reserves ${save.size} bytes, expected ${frameSize}`);
 		if (frameSize % 16 !== 0)
 			fail(`frame size ${frameSize} breaks 16-byte stack alignment`);
+		verifyHandlers(prologue + 12);
 		verifyInstructions(
 			view,
 			textOffset,
@@ -411,6 +422,7 @@ export function verifyArm64Text(
 	if (frame !== frameSize)
 		fail(`prologue reserves ${frame} bytes, expected ${frameSize}`);
 	if (frame % 16 !== 0) fail(`frame size ${frame} breaks 16-byte stack alignment`);
+	verifyHandlers(offset);
 	verifyInstructions(view, textOffset, size, offset, size, frame, fail);
 }
 
@@ -533,6 +545,14 @@ function isCall(instruction: number): boolean {
 	return isBl(instruction) || (instruction & 0xfffffc1f) >>> 0 === 0xd63f0000;
 }
 
+/** Whether the instruction at `at` is one of the two after a frame is gone. */
+function endsFrame(code: ArrayLike<number>, at: number): boolean {
+	return (
+		(code[at] === LDP_FRAME && code[at + 1] === RET) ||
+		(code[at] === RET && code[at - 1] === LDP_FRAME)
+	);
+}
+
 /** Checks the instructions from byte `start` up to `end` of a function `size` bytes long. */
 function verifyInstructions(
 	view: DataView,
@@ -597,15 +617,11 @@ function verifyInstructions(
 				if (target !== undefined) {
 					if (target < 0 || target >= size || target % 4 !== 0)
 						fail(`branch at ${offset} leaves the function`);
-					if (returnRestore !== MOV_SP_FP) {
-						const at = target / 4;
-						if (
-							target < start ||
-							(code[at] === LDP_FRAME && code[at + 1] === RET) ||
-							(code[at] === RET && code[at - 1] === LDP_FRAME)
-						)
-							fail(`branch at ${offset} changes the frame state`);
-					}
+					if (
+						returnRestore !== MOV_SP_FP &&
+						(target < start || endsFrame(code, target / 4))
+					)
+						fail(`branch at ${offset} changes the frame state`);
 				}
 				break;
 			}

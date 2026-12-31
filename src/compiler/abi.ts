@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 171;
+export const PACK_ABI_VERSION = 172;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
 export const DelegateResult = {
@@ -82,6 +82,7 @@ export const HELPERS = {
 	enter: "_mal_poc_enter",
 	leave: "_mal_poc_leave",
 	leaveFields: "_mal_poc_leave_fields",
+	leaveThrown: "_mal_poc_leave_thrown",
 	stackOverflow: "_mal_poc_stack_overflow",
 	string: "_mal_poc_string",
 	toString: "_mal_poc_to_string",
@@ -974,6 +975,12 @@ export const PositionName = { called: 0, iterated: 1, private: 2 } as const;
 export const PrivateRefusal = { assign: 0, get: 1, set: 2 } as const;
 /** Stands before a byte of a name that a position table can't hold as it is. */
 export const NameEscape = { high: 1, control: 2 } as const;
+/**
+ * What a callee does that leaves with an exception, by where the call returns to: return there,
+ * go on in the handler that most calls of the function share, or in another one. A `new` has
+ * a number of its own that tells the same.
+ */
+export const ReturnKind = { plain: 0, shared: 1, other: 2, new: 3 } as const;
 /** Ends every position table. */
 export const POSITIONS_END = 1;
 

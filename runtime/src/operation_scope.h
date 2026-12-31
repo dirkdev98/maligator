@@ -95,6 +95,7 @@ void mal_operation_program_leave(MalOperationScope **boundary);
 
 // The cleanup must run after the called helper returns.
 #define MAL_SCOPED_TAIL_RETURN(value) return MAL_OPERATION_RESULT(value)
+#define MAL_SCOPED_COMPILED_RETURN(vm, value) MAL_COMPILED_RETURN(vm, MAL_OPERATION_RESULT(value))
 
 #else
 
@@ -108,6 +109,7 @@ void mal_operation_program_leave(MalOperationScope **boundary);
 #define MAL_OPERATION_NATIVE_CALL(vm, callee, call) (call)
 #define MAL_OPERATION_COLLECTION(vm) ((void) 0)
 #define MAL_SCOPED_TAIL_RETURN(value) MAL_TAIL_RETURN value
+#define MAL_SCOPED_COMPILED_RETURN(vm, value) MAL_COMPILED_TAIL_RETURN(vm, value)
 
 #endif
 #endif

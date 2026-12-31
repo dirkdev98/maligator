@@ -1,4 +1,10 @@
-import { NameEscape, PositionName, POSITIONS_END, validPositionRow } from "./abi.ts";
+import {
+	NameEscape,
+	PositionName,
+	POSITIONS_END,
+	ReturnKind,
+	validPositionRow,
+} from "./abi.ts";
 import type { PositionTable } from "./ir.ts";
 
 /** Keeps the size of the next object section or record field a whole number of words. */
@@ -15,6 +21,11 @@ export interface ReturnPosition {
 	readonly entry: number;
 	/** Whether the call is a `new`, which its callee doesn't tell by itself. */
 	readonly constructs: boolean;
+	/**
+	 * Where a callee returns to instead when it leaves with an exception. After any other call
+	 * the code itself looks whether there is one.
+	 */
+	readonly handler?: number | undefined;
 }
 
 /** The returns of a function, with the bytes that every offset is a multiple of. */
@@ -34,9 +45,11 @@ const NO_RETURNS: ReturnTable = { returns: [], unit: 1 };
  * last word that isn't zero as room for other families. So every byte stays below `0x80`,
  * since the top byte of an ARM64 `BL` or `ADRP` doesn't, and `POSITIONS_END` closes the table.
  *
- * It starts with how many bytes the returns take. Per return, the units of code since the
- * one before it, then the zigzag difference in entry with that one, times two, plus one for
- * a `new`.
+ * It starts with how many bytes the returns take, and, if there are any, the units of code to
+ * the handler that most of them share, or zero. Per return follow the units of code since the
+ * one before it, then the zigzag difference in entry with that one, times four, plus its
+ * `ReturnKind`. An `other` or a `new` has another number, for its handler: zero for none, one
+ * for the shared one, or two more than the zigzag units of code from the return to it.
  *
  * Per row, the zigzag difference in column with the row before it, times two, plus one
  * when the line changed. In that case the column counts from zero, and the zigzag
@@ -76,15 +89,41 @@ function zigzag(value: number): number {
 
 function encodeReturns({ returns, unit }: ReturnTable): Array<number> {
 	const bytes: Array<number> = [];
+	if (returns.length === 0) return bytes;
+	const shared = mostSharedHandler(returns);
+	writeNumber(bytes, shared / unit);
 	let after = 0;
 	let shown = 0;
-	for (const { offset, entry, constructs } of returns) {
+	for (const { offset, entry, constructs, handler } of returns) {
+		const own = handler !== undefined && handler !== shared;
+		const kind = constructs
+			? ReturnKind.new
+			: own
+				? ReturnKind.other
+				: handler === undefined
+					? ReturnKind.plain
+					: ReturnKind.shared;
 		writeNumber(bytes, (offset - after) / unit);
-		writeNumber(bytes, zigzag(entry - shown) * 2 + Number(constructs));
+		writeNumber(bytes, zigzag(entry - shown) * 4 + kind);
+		if (own) writeNumber(bytes, zigzag((handler - offset) / unit) + 2);
+		else if (constructs) writeNumber(bytes, handler === undefined ? 0 : 1);
 		after = offset;
 		shown = entry;
 	}
 	return bytes;
+}
+
+/** The handler of most returns, or zero, where a function has its entry. */
+function mostSharedHandler(returns: ReadonlyArray<ReturnPosition>): number {
+	const counts = new Map<number, number>();
+	let shared = 0;
+	for (const { handler } of returns) {
+		if (handler === undefined) continue;
+		const count = (counts.get(handler) ?? 0) + 1;
+		counts.set(handler, count);
+		if (count > (counts.get(shared) ?? 0)) shared = handler;
+	}
+	return shared;
 }
 
 function writeRows(bytes: Array<number>, rows: Int32Array): void {
@@ -161,15 +200,22 @@ export function verifyPositions(
 	const returns: Array<ReturnPosition> = [];
 	const listed = number();
 	const rowsAt = at + listed;
+	const shared = listed === 0 ? 0 : number();
 	for (let offset = 0, entry = 0; at < rowsAt;) {
 		const distance = number();
 		const moved = number();
+		const kind = moved & 3;
 		offset += distance;
-		entry += signed(moved >>> 1);
+		entry += signed(moved >>> 2);
 		if (distance === 0) fail(`two calls return to ${offset}`);
 		if (entry < 0 || entry > count)
 			fail(`the call that returns to ${offset} has entry ${entry} of ${count}`);
-		returns.push({ offset, entry, constructs: (moved & 1) !== 0 });
+		const from = kind === ReturnKind.other || kind === ReturnKind.new ? number() : kind;
+		const handler =
+			from === 0 ? undefined : from === 1 ? shared : offset + signed(from - 2);
+		if (handler !== undefined && handler <= 0)
+			fail(`the call that returns to ${offset} has a handler at ${handler}`);
+		returns.push({ offset, entry, constructs: kind === ReturnKind.new, handler });
 	}
 	if (at !== rowsAt) fail(`${listed} bytes of returns end at ${at}`);
 	let line = 0;

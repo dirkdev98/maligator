@@ -69,7 +69,7 @@ interface Exit {
 	readonly position: number | undefined;
 	/**
 	 * Where the code after the call goes for a pending exception, if it tests for one or
-	 * the call answers with a flag.
+	 * the call answers with a flag, or where a function that it enters goes with one.
 	 */
 	readonly handler: number | undefined;
 	/** Where that code goes without any test, if it does. */
@@ -98,6 +98,10 @@ function arm64Exits(object: Uint8Array): Array<Exit> {
 	const setHead = str(ARM64.scratch, ARM64.vm, VM_ROOT_FRAME_HEAD_OFFSET);
 	const readCompletion = ldrb(ARM64.scratch, ARM64.vm, VM_COMPLETION_KIND_OFFSET);
 	const positions = positionsOf(object);
+	const listedAt = (at: number) => {
+		const handler = positions.get(at)?.handler;
+		return handler && handler * 4;
+	};
 	const isJump = (word: number) => word >>> 26 === 0b000101;
 	const firstReturn = words.indexOf(RET);
 	const calls = [...words.keys()].filter(
@@ -119,11 +123,12 @@ function arm64Exits(object: Uint8Array): Array<Exit> {
 			rooted: before.some(
 				(word, next) => word === setHead && isAddImm(before[next - 1]!),
 			),
-			position: positions.get(at + 1),
+			position: positions.get(at + 1)?.entry,
 			handler:
-				test < 0
+				listedAt(at + 1) ??
+				(test < 0
 					? undefined
-					: decodeLocalBranch(after[test + 1]!, (at + 1 + test + 1) * 4),
+					: decodeLocalBranch(after[test + 1]!, (at + 1 + test + 1) * 4)),
 			leaves: isJump(after[branch] ?? 0)
 				? decodeLocalBranch(after[branch]!, (at + 1 + branch) * 4)
 				: undefined,
@@ -160,14 +165,15 @@ function x64Exits(object: Uint8Array): Array<Exit> {
 				(helper === HELPERS.enter && mnemonic === "test" && operands[0] === "al"),
 		);
 		const branch = after.find(({ target }) => target !== undefined);
+		const listed = positions.get(instructions[at + 1]!.offset);
 		return {
 			helper,
 			rooted: before.some(
 				({ operands }, next) =>
 					operands[0] === head && before[next - 1]!.mnemonic === "lea",
 			),
-			position: positions.get(instructions[at + 1]!.offset),
-			handler: test < 0 ? undefined : after[test + 1]!.target,
+			position: listed?.entry,
+			handler: listed?.handler ?? (test < 0 ? undefined : after[test + 1]!.target),
 			leaves: branch?.mnemonic === "jmp" ? branch.target : undefined,
 			outOfLine: at > firstReturn,
 		};
@@ -489,7 +495,7 @@ console.log(outer(() => {})())
 		for (const preciseRoots of [true, false]) {
 			const { object } = compiledFunctions(
 				arch,
-				{ "main.js": "function f(g) { return g() }\nconsole.log(f(() => 1))\n" },
+				{ "main.js": "function f(g) { return -g() }\nconsole.log(f(() => 1))\n" },
 				preciseRoots,
 				["f"],
 			).get("f")!;
@@ -497,7 +503,10 @@ console.log(outer(() => {})())
 			expect(walk(object)).not.toThrow();
 			const inverted = invertedTests(arch, object);
 			expect(inverted).not.toHaveLength(0);
-			for (const broken of inverted) expect(walk(broken)).toThrow("next to an exception");
+			for (const broken of inverted)
+				expect(walk(broken)).toThrow(
+					/pass(es|ing) on an exception|different roots or exceptions/,
+				);
 		}
 	});
 
