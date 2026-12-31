@@ -174,6 +174,7 @@ const TABLES: Readonly<Record<string, (member: string) => string | undefined>> =
 	}),
 	Suspension: prefixed("MAL_POC_SUSPENSION_"),
 	DelegateResult: prefixed("MAL_POC_DELEGATE_"),
+	GeneratorSpread: prefixed("MAL_POC_GENERATOR_SPREAD_"),
 	ResumeMode: expressions({
 		next: "MAL_POC_RESUME_NEXT",
 		throw: "MAL_POC_RESUME_THROW",

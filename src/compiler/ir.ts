@@ -884,11 +884,20 @@ export interface FamilyIr extends FamilyHeader, FamilyFacts {
 /** A region of outputs that an operation leaves in the caller's frame. */
 export function outputRegionWords(ir: FamilyIr, index: number): number | undefined {
 	if (ir.op[index] === Op.Destructure) return ir.c[index];
-	if (ir.op[index] === Op.Runtime && ir.a[index] === ITERATOR_DELEGATE) return 1;
+	if (ir.op[index] === Op.Runtime) {
+		const operation = ir.a[index];
+		if (operation === ITERATOR_DELEGATE) return 1;
+		if (operation === DELEGATE_START || operation === DELEGATE_CALL) return 2;
+		if (operation === DESTRUCTURE_GENERATOR_CALL)
+			return ir.constants[ir.a[ir.operands[ir.b[index]! + 3]!]!];
+	}
 	return undefined;
 }
 
 const ITERATOR_DELEGATE = runtime("iteratorDelegate");
+const DELEGATE_START = runtime("delegateStart");
+const DELEGATE_CALL = runtime("delegateCall");
+const DESTRUCTURE_GENERATOR_CALL = runtime("destructureGeneratorCall");
 
 /** How many of a class there are. */
 export function countOf(ir: FamilyIr, flag: FamilyFlag): number {
@@ -984,48 +993,76 @@ export function positionRow(table: PositionTable, offset: number, near = 0): num
 	return offsets[low] === offset ? low : -1;
 }
 
-/** The runtime operations that leave the name for their TypeError to the position table. */
-const NAMED_RUNTIME: ReadonlyMap<number, number> = new Map(
-	RUNTIME.flatMap(({ name }, index): Array<readonly [number, number]> => {
-		switch (name) {
-			case "regexpExecCall":
-			case "regexpTestCall":
-			case "stringCharCodeAtCall":
-			case "definePropertyFields":
-				return [[index, PositionName.called]];
-			case "loadPrivate":
-			case "storePrivate":
-			case "hasPrivate":
-			case "requirePrivate":
-				return [[index, PositionName.private]];
-			case "arraySpread":
-			case "callIterable":
-			case "constructIterable":
-			case "superConstructIterable":
-			case "getIterator":
-			case "getAsyncIterator":
-				return [[index, PositionName.iterated]];
-			default:
-				return [];
-		}
-	}),
+interface NameSite {
+	readonly kind: number;
+	/** With an operand, the position comes from the source offset stored in that operand. */
+	readonly operand?: number;
+}
+
+const NO_NAMES: ReadonlyArray<NameSite> = [];
+const CALL_NAME = [{ kind: PositionName.called }];
+const ITERATION_NAME = [{ kind: PositionName.iterated }];
+const PRIVATE_NAME = [{ kind: PositionName.private }];
+const GENERATOR_CALL_NAME = { kind: PositionName.called, operand: 2 };
+const GENERATOR_ITERATION_NAMES = [...ITERATION_NAME, GENERATOR_CALL_NAME];
+const GENERATOR_ARRAY_FROM_NAMES = [...CALL_NAME, GENERATOR_CALL_NAME];
+
+/** The runtime operations that leave their TypeError names to the position table. */
+const NAMED_RUNTIME: ReadonlyMap<number, ReadonlyArray<NameSite>> = new Map(
+	RUNTIME.flatMap(
+		({ name }, index): Array<readonly [number, ReadonlyArray<NameSite>]> => {
+			switch (name) {
+				case "regexpExecCall":
+				case "regexpTestCall":
+				case "stringCharCodeAtCall":
+				case "definePropertyFields":
+					return [[index, CALL_NAME]];
+				case "loadPrivate":
+				case "storePrivate":
+				case "hasPrivate":
+				case "requirePrivate":
+					return [[index, PRIVATE_NAME]];
+				case "arraySpread":
+				case "callIterable":
+				case "constructIterable":
+				case "superConstructIterable":
+				case "getIterator":
+				case "getAsyncIterator":
+				case "delegateStart":
+					return [[index, ITERATION_NAME]];
+				case "delegateCall":
+				case "spreadGeneratorCall":
+				case "iteratorGeneratorCall":
+				case "destructureGeneratorCall":
+					return [[index, GENERATOR_ITERATION_NAMES]];
+				case "arrayFromGeneratorCall":
+					return [[index, GENERATOR_ARRAY_FROM_NAMES]];
+				default:
+					return [];
+			}
+		},
+	),
 );
 
-/** Which `PositionName` the TypeError of an operation shows, if it has one. */
-export function namedKind(
-	ir: Pick<FamilyIr, "op" | "a">,
-	index: number,
-): number | undefined {
+/** Which TypeError names an operation can report. */
+export function nameSites(ir: FamilyIr, index: number): ReadonlyArray<NameSite> {
 	const op = ir.op[index]!;
-	if (op === Op.Runtime) return NAMED_RUNTIME.get(ir.a[index]!);
+	if (op === Op.Runtime) return NAMED_RUNTIME.get(ir.a[index]!) ?? NO_NAMES;
 	if (
 		op === Op.CallValue ||
 		op === Op.CallMethod ||
 		op === Op.AccessorCall ||
 		isGuardedCall(op)
 	)
-		return PositionName.called;
-	return op === Op.Destructure ? PositionName.iterated : undefined;
+		return CALL_NAME;
+	return op === Op.Destructure ? ITERATION_NAME : NO_NAMES;
+}
+
+export function namePosition(ir: FamilyIr, index: number, { operand }: NameSite): number {
+	if (operand === undefined) return ir.position[index]!;
+	const source = ir.operands[ir.b[index]! + operand]!;
+	if (ir.op[source] !== Op.Number) throw new Error("a name position must be constant");
+	return ir.constants[ir.a[source]!]!;
 }
 
 /** What the passes ask about nearly every operation, as bits per operation. */

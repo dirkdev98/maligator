@@ -1347,11 +1347,6 @@ const OPERATIONS = [
 		],
 	},
 	{
-		name: "getDelegateIterator",
-		operands: exactly(1),
-		paths: direct("getDelegateIterator", Type.object, LOOKUP, uses([COERCED | A])),
-	},
-	{
 		name: "materializeModuleData",
 		operands: atLeast(1),
 		paths: dispatched(ANY, RAISES, uses([0], [K]), { fresh: true }),
@@ -1402,6 +1397,75 @@ const OPERATIONS = [
 				...row(ANY, UNKNOWN, uses([U, U, U, R])),
 				by: "applyRest",
 				when: "it forwards the incoming rest array",
+				engine: "native",
+			},
+		],
+	},
+	{
+		name: "delegateStart",
+		operands: exactly(1),
+		paths: [{ ...row(Type.number, UNKNOWN, uses([U])), by: "delegateStart" }],
+	},
+	{
+		name: "delegateCall",
+		operands: atLeast(3),
+		paths: [helper("delegateCall", row(Type.number, UNKNOWN, uses([], [U])), "vector")],
+	},
+	{
+		name: "spreadGeneratorCall",
+		operands: atLeast(6),
+		paths: [
+			{
+				...row(ANY, UNKNOWN, uses([], [U])),
+				by: "spreadGeneratorCall",
+				passes: "vector",
+				engine: "native",
+			},
+		],
+	},
+	{
+		name: "iteratorGeneratorCall",
+		operands: atLeast(3),
+		paths: [
+			{
+				...row(Type.object, UNKNOWN, uses([], [U])),
+				by: "iteratorGeneratorCall",
+				passes: "vector",
+				engine: "native",
+			},
+		],
+	},
+	{
+		name: "destructureGeneratorCall",
+		operands: atLeast(5),
+		paths: [
+			{
+				...row(Type.undefined, UNKNOWN, uses([], [U])),
+				by: "destructureGeneratorCall",
+				passes: "vector",
+				engine: "native",
+			},
+		],
+	},
+	{
+		name: "arrayFromGeneratorCall",
+		operands: atLeast(5),
+		paths: [
+			{
+				...row(Type.object, UNKNOWN, uses([], [U])),
+				by: "arrayFromGeneratorCall",
+				passes: "vector",
+				engine: "native",
+			},
+		],
+	},
+	{
+		name: "generatorFirstRun",
+		operands: exactly(0),
+		paths: [
+			{
+				...row(Type.boolean, READS, uses([])),
+				by: "generatorFirstRun",
 				engine: "native",
 			},
 		],
@@ -1690,6 +1754,10 @@ const STANDALONE_HELPERS: Partial<Record<Exclude<HelperRole, "toString">, Operat
 		moduleRead: row(ANY, RAISES | READS, uses(), { answer: "leave" }),
 		functionValue: row(Type.object, ALLOCATES, uses(), { exception: "never" }),
 		await: row(Type.object | Type.undefined, MUTATION, uses([], [U]), {
+			...RETURNS_TO_CALLER,
+			polls: true,
+		}),
+		firstGeneratorYield: row(Type.undefined, MUTATION, uses([], [U]), {
 			...RETURNS_TO_CALLER,
 			polls: true,
 		}),

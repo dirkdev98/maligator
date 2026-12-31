@@ -1194,25 +1194,21 @@ static bool mal_vm_iterator_record_from(
     return true;
 }
 
-/**
- * The record of a generator that iterates itself with the intrinsic `next`: neither it nor
- * its function's `prototype` object, which nothing watches, has a property of its own.
- */
-static bool mal_vm_generator_iterator_record(MalVm *vm, MalValue value, MalIteratorRecord *record_out) {
-    if (!mal_value_is_heap_type(value, MAL_HEAP_GENERATOR_OBJECT) || !mal_vm_generator_protocol_intact(vm)) {
-        return false;
-    }
+bool mal_vm_generator_prototype_iterates_itself(MalVm *vm, const MalObject *prototype) {
+    if (!mal_vm_generator_protocol_intact(vm)) return false;
     const MalObject *intrinsic = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GENERATOR_PROTOTYPE]);
+    return prototype == intrinsic ||
+        (prototype != nullptr && prototype->header.type == MAL_HEAP_OBJECT &&
+            !mal_vm_may_have_own_iterator_properties(prototype) &&
+            mal_object_prototype(prototype) == intrinsic);
+}
+
+/* Both the instance and its private prototype can shadow the intrinsic methods. */
+static bool mal_vm_generator_iterator_record(MalVm *vm, MalValue value, MalIteratorRecord *record_out) {
+    if (!mal_value_is_heap_type(value, MAL_HEAP_GENERATOR_OBJECT)) return false;
     const MalObject *object = mal_value_to_object(value);
-    if (mal_vm_may_have_own_iterator_properties(object)) return false;
-    const MalObject *prototype = mal_object_prototype(object);
-    if (prototype != intrinsic) {
-        if (prototype == nullptr || prototype->header.type != MAL_HEAP_OBJECT ||
-            mal_vm_may_have_own_iterator_properties(prototype) ||
-            mal_object_prototype(prototype) != intrinsic) {
-            return false;
-        }
-    }
+    if (mal_vm_may_have_own_iterator_properties(object) ||
+        !mal_vm_generator_prototype_iterates_itself(vm, mal_object_prototype(object))) return false;
     *record_out = (MalIteratorRecord) {
         .iterator = value,
         .next_method = vm->intrinsics[MAL_INTRINSIC_GENERATOR_PROTOTYPE_NEXT],

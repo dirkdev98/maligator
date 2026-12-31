@@ -15,7 +15,11 @@ const outDir = mkdtempSync(join(tmpdir(), "mal-spread-and-yield-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 describe.each(["locked", "mutable"] as const)("with %s primordials", (primordials) => {
-	describe.each(["array-literal-spread", "generator-suspended-values"])("%s", (name) => {
+	describe.each([
+		"array-literal-spread",
+		"generator-suspended-values",
+		"generator-first-consumer",
+	])("%s", (name) => {
 		const fixture = `tests/local/${name}.mjs`;
 		let pair: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 		beforeAll(() => {

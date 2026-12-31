@@ -163,13 +163,9 @@ export function emitYieldDelegate(
 	async: boolean,
 	position: number,
 ): number {
+	if (!async) return emitSyncDelegation(builder, stack, iterable, position);
 	const undefinedValue = builder.emit(Op.Undefined, position);
-	const record = emitRuntime(
-		builder,
-		async ? "getAsyncIterator" : "getDelegateIterator",
-		position,
-		[iterable],
-	);
+	const record = emitRuntime(builder, "getAsyncIterator", position, [iterable]);
 	const sent = builder.newVariable();
 	const mode = builder.newVariable();
 	builder.write(sent, undefinedValue);
@@ -186,22 +182,16 @@ export function emitYieldDelegate(
 		receivedMode,
 		builder.number(ResumeMode.return, position),
 	);
-	const delegation = async
-		? undefined
-		: emitRuntime(builder, "iteratorDelegate", position, [
-				record,
-				receivedMode,
-				receivedValue,
-			]);
-	const invocation =
-		delegation ??
-		iteratorInvoke(builder, record, receivedMode, receivedValue, true, position);
-	const statusIs = (status: number) =>
-		builder.emit(Op.StrictEq, position, invocation, builder.number(status, position));
+	const invocation = iteratorInvoke(
+		builder,
+		record,
+		receivedMode,
+		receivedValue,
+		true,
+		position,
+	);
 	builder.branch(
-		delegation === undefined
-			? builder.emit(Op.IsEmpty, position, invocation)
-			: statusIs(DelegateResult.missing),
+		builder.emit(Op.IsEmpty, position, invocation),
 		missing,
 		resultBlock,
 		position,
@@ -223,78 +213,45 @@ export function emitYieldDelegate(
 
 	builder.seal(resultBlock);
 	builder.switchTo(resultBlock);
-	const result =
-		delegation === undefined
-			? emitRuntime(builder, "iteratorResult", position, [
-					suspend(builder, stack, invocation, position),
-				])
-			: builder.emit(Op.Element, position, delegation, 0);
+	const result = emitRuntime(builder, "iteratorResult", position, [
+		suspend(builder, stack, invocation, position),
+	]);
 	const done = builder.newBlock();
 	const yielding = builder.newBlock();
 	builder.branch(
-		delegation === undefined
-			? iteratorField(builder, result, "done", position)
-			: statusIs(DelegateResult.done),
+		iteratorField(builder, result, "done", position),
 		done,
 		yielding,
 		position,
 	);
 	builder.seal(yielding);
 	builder.switchTo(yielding);
-	let resumed: number;
-	if (delegation === undefined) {
-		resumed = suspend(
-			builder,
-			stack,
-			iteratorField(builder, result, "value", position),
-			position,
-			Suspension.yield,
-		);
-	} else {
-		const forwarded = builder.newBlock();
-		const yielded = builder.newBlock();
-		const after = builder.newBlock();
-		const resumeValue = builder.newVariable();
-		builder.branch(statusIs(DelegateResult.forwarded), forwarded, yielded, position);
-		builder.seal(forwarded);
-		builder.switchTo(forwarded);
-		builder.write(
-			resumeValue,
-			suspend(builder, stack, result, position, Suspension.delegate),
-		);
-		builder.jump(after, position);
-		builder.seal(yielded);
-		builder.switchTo(yielded);
-		builder.write(
-			resumeValue,
-			suspend(builder, stack, result, position, Suspension.yield),
-		);
-		builder.jump(after, position);
-		builder.seal(after);
-		builder.switchTo(after);
-		resumed = builder.read(resumeValue, position);
-	}
+	const resumed = suspend(
+		builder,
+		stack,
+		iteratorField(builder, result, "value", position),
+		position,
+		Suspension.yield,
+	);
 	const resumedMode = builder.emit(Op.ResumeMode, position);
-	if (async) {
-		const unwrap = builder.newBlock();
-		const proceed = builder.newBlock();
-		builder.branch(
-			builder.emit(
-				Op.StrictEq,
-				position,
-				resumedMode,
-				builder.number(ResumeMode.return, position),
-			),
-			unwrap,
-			proceed,
+	const unwrap = builder.newBlock();
+	const proceed = builder.newBlock();
+	builder.branch(
+		builder.emit(
+			Op.StrictEq,
 			position,
-		);
-		builder.seal(unwrap);
-		builder.switchTo(unwrap);
-		delegateAwaitReturn(builder, (stack ??= []), resumed, sent, mode, header, position);
-		builder.seal(proceed);
-		builder.switchTo(proceed);
-	}
+			resumedMode,
+			builder.number(ResumeMode.return, position),
+		),
+		unwrap,
+		proceed,
+		position,
+	);
+	builder.seal(unwrap);
+	builder.switchTo(unwrap);
+	delegateAwaitReturn(builder, (stack ??= []), resumed, sent, mode, header, position);
+	builder.seal(proceed);
+	builder.switchTo(proceed);
 	builder.write(sent, resumed);
 	builder.write(mode, resumedMode);
 	builder.jump(header, position);
@@ -302,8 +259,7 @@ export function emitYieldDelegate(
 
 	builder.seal(done);
 	builder.switchTo(done);
-	const value =
-		delegation === undefined ? iteratorField(builder, result, "value", position) : result;
+	const value = iteratorField(builder, result, "value", position);
 	const returned = builder.newBlock();
 	const next = builder.newBlock();
 	builder.branch(isReturn, returned, next, position);
@@ -313,6 +269,103 @@ export function emitYieldDelegate(
 	builder.seal(next);
 	builder.switchTo(next);
 	return value;
+}
+
+function emitSyncDelegation(
+	builder: SsaBuilder,
+	stack: ProtectionStack | undefined,
+	iterable: number,
+	position: number,
+): number {
+	const first = emitRuntime(builder, "delegateStart", position, [iterable]);
+	const record = builder.emit(Op.Element, position, first, 0);
+	const status = builder.newVariable();
+	const value = builder.newVariable();
+	const mode = builder.newVariable();
+	const sent = builder.newVariable();
+	builder.write(status, first);
+	builder.write(value, builder.emit(Op.Element, position, first, 1));
+	builder.write(mode, builder.number(ResumeMode.next, position));
+	builder.write(sent, builder.emit(Op.Undefined, position));
+
+	const header = builder.enterLoop(position);
+	const response = builder.read(status, position);
+	const received = builder.read(value, position);
+	const is = (code: number) =>
+		builder.emit(Op.StrictEq, position, response, builder.number(code, position));
+	const returning = builder.emit(
+		Op.StrictEq,
+		position,
+		builder.read(mode, position),
+		builder.number(ResumeMode.return, position),
+	);
+	const missing = builder.newBlock();
+	const result = builder.newBlock();
+	builder.branch(is(DelegateResult.missing), missing, result, position);
+	builder.seal(missing);
+	builder.switchTo(missing);
+	const returnSent = builder.newBlock();
+	const missingThrow = builder.newBlock();
+	builder.branch(returning, returnSent, missingThrow, position);
+	builder.seal(returnSent);
+	builder.switchTo(returnSent);
+	emitGeneratorReturn(builder, stack, builder.read(sent, position), false, position);
+	builder.seal(missingThrow);
+	builder.switchTo(missingThrow);
+	iteratorClose(builder, stack, record, position, false);
+	emitRuntime(builder, "missingIteratorThrow", position, []);
+	emitThrow(builder, stack, builder.emit(Op.Undefined, position), position);
+
+	builder.seal(result);
+	builder.switchTo(result);
+	const done = builder.newBlock();
+	const yielding = builder.newBlock();
+	builder.branch(is(DelegateResult.done), done, yielding, position);
+	builder.seal(yielding);
+	builder.switchTo(yielding);
+	const forwarded = builder.newBlock();
+	const ordinary = builder.newBlock();
+	const again = builder.newBlock();
+	const resumed = builder.newVariable();
+	builder.branch(is(DelegateResult.forwarded), forwarded, ordinary, position);
+	builder.seal(forwarded);
+	builder.switchTo(forwarded);
+	builder.write(
+		resumed,
+		suspend(builder, stack, received, position, Suspension.delegate),
+	);
+	builder.jump(again, position);
+	builder.seal(ordinary);
+	builder.switchTo(ordinary);
+	builder.write(resumed, suspend(builder, stack, received, position, Suspension.yield));
+	builder.jump(again, position);
+	builder.seal(again);
+	builder.switchTo(again);
+	const nextMode = builder.emit(Op.ResumeMode, position);
+	const nextValue = builder.read(resumed, position);
+	builder.write(mode, nextMode);
+	builder.write(sent, nextValue);
+	const next = emitRuntime(builder, "iteratorDelegate", position, [
+		record,
+		nextMode,
+		nextValue,
+	]);
+	builder.write(status, next);
+	builder.write(value, builder.emit(Op.Element, position, next, 0));
+	builder.jump(header, position);
+	builder.seal(header);
+
+	builder.seal(done);
+	builder.switchTo(done);
+	const returned = builder.newBlock();
+	const continuing = builder.newBlock();
+	builder.branch(returning, returned, continuing, position);
+	builder.seal(returned);
+	builder.switchTo(returned);
+	emitGeneratorReturn(builder, stack, received, false, position);
+	builder.seal(continuing);
+	builder.switchTo(continuing);
+	return received;
 }
 
 /** Rejection of the return's operand becomes a throw sent to the delegate. */

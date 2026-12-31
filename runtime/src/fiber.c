@@ -173,6 +173,7 @@ MalFiber *mal_fiber_create(
     f->exec.async_execution = vm->async_execution;
     f->exec.root_frame_head = nullptr;
     f->exec.root_span_head = nullptr;
+    f->exec.native_call_position = nullptr;
 #if MAL_REALMS
     /* A spawned fiber begins in whatever realm was active where it was spawned. */
     f->exec.current_realm = vm->current_realm;
@@ -239,6 +240,7 @@ void mal_fiber_save_exec(MalFiber *f, MalVm *vm) {
     f->exec.async_execution = vm->async_execution;
     f->exec.root_frame_head = vm->root_frame_head;
     f->exec.root_span_head = mal_root_span_head;
+    f->exec.native_call_position = vm->isolate->native_call_position;
 #if MAL_REALMS
     f->exec.current_realm = vm->current_realm;
 #endif
@@ -258,6 +260,7 @@ void mal_fiber_load_exec(MalFiber *f, MalVm *vm) {
     vm->async_execution = f->exec.async_execution;
     vm->root_frame_head = f->exec.root_frame_head;
     mal_root_span_head = f->exec.root_span_head;
+    vm->isolate->native_call_position = f->exec.native_call_position;
 #if MAL_REALMS
     /* Re-enter the fiber's realm through the one choke point so vm->current_realm,
      * vm->intrinsics, and heap.current_realm are restored together with the slice. */

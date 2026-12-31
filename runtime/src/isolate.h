@@ -89,6 +89,7 @@ typedef struct MalIsolateLocals {
     u64 promise_direct_async_results;
     /* Weak summaries of the ordinary suffix above a receiver's immediate prototype. */
     MalPrototypeAncestry *prototype_ancestry;
+    struct MalNativeCallPosition *native_call_position;
 } MalIsolateLocals;
 
 extern MAL_ISOLATE_LOCAL MalIsolateLocals mal_isolate;

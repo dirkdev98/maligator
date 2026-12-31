@@ -1121,6 +1121,7 @@ export interface CallTarget {
 	/** The callee's symbol. */
 	readonly symbol: string;
 	readonly version?: KindEntry;
+	readonly syncGenerator?: true;
 	readonly direct?: DirectEntry;
 	/** The part of the result the family uses, when it is known. */
 	readonly result?: ResultFact;
@@ -1285,8 +1286,11 @@ function resolveRequest(
 		const callable = resolver.exactFunctionOf(module, callee[0]!);
 		const target = callable && targetAt(asking, request, callable);
 		if (target === undefined) return undefined;
-		const { copy, direct, entry, result, version } = target;
-		if (exact && (copy ?? direct ?? entry ?? result ?? version) === undefined)
+		const { copy, direct, entry, result, version, syncGenerator } = target;
+		if (
+			exact &&
+			(copy ?? direct ?? entry ?? result ?? version ?? syncGenerator) === undefined
+		)
 			return undefined;
 		return {
 			targets: [target],
@@ -1363,6 +1367,7 @@ function targetAt(
 				: consumedPart(resultFacts(resolver, target, consumes, work), consumes);
 	return {
 		symbol: symbolOf(target),
+		...(family.syncGenerator ? { syncGenerator: true } : {}),
 		...(version === undefined ? {} : { version }),
 		...(direct === undefined ? {} : { direct }),
 		...(result === undefined ? {} : { result }),

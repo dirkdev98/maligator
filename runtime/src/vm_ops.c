@@ -8035,20 +8035,10 @@ MalObject *mal_vm_generator_instance_prototype(
     return fallback;
 }
 
-MalGeneratorObject *mal_vm_op_generator_start_compiled(
+MalGeneratorObject *mal_vm_op_generator_start_with_prototype(
     MalVm *vm, MalValue callee, i32 function_index, MalValue this_value, MalEnv *env,
-    i32 register_count, const u32 *trace_mask, const MalValue *arguments, i32 argument_count,
-    bool retain_arguments, i32 resume_ip, bool is_async_generator) {
-    MalValue *owned_arguments = mal_compiled_coroutine_arguments(
-        vm, arguments, argument_count, retain_arguments
-    );
-    // The instance inherits the generator function's own .prototype (which
-    // inherits %GeneratorPrototype% / %AsyncGeneratorPrototype%), else the
-    // intrinsic prototype. The caller roots each snapshot value until adoption,
-    // so a getter on .prototype cannot sweep the pending activation.
-    MalObject *generator_prototype = mal_vm_generator_instance_prototype(
-        vm, callee, is_async_generator);
-
+    i32 register_count, const u32 *trace_mask, MalValue *owned_arguments,
+    i32 argument_count, i32 resume_ip, bool is_async_generator, MalObject *generator_prototype) {
     MalGeneratorObject *generator = is_async_generator
         ? mal_generator_object_new_async(&vm->heap, generator_prototype, register_count)
         : mal_generator_object_new(&vm->heap, generator_prototype, register_count);
@@ -8080,6 +8070,19 @@ MalGeneratorObject *mal_vm_op_generator_start_compiled(
     // old, remember it so a minor collection traces that frame.
     mal_gc_remember_if_old(&generator->object.header);
     return generator;
+}
+
+MalGeneratorObject *mal_vm_op_generator_start_compiled(
+    MalVm *vm, MalValue callee, i32 function_index, MalValue this_value, MalEnv *env,
+    i32 register_count, const u32 *trace_mask, const MalValue *arguments, i32 argument_count,
+    bool retain_arguments, i32 resume_ip, bool is_async_generator) {
+    MalValue *owned_arguments = mal_compiled_coroutine_arguments(
+        vm, arguments, argument_count, retain_arguments);
+    // The caller roots the pending activation across a possible .prototype getter.
+    MalObject *prototype = mal_vm_generator_instance_prototype(vm, callee, is_async_generator);
+    return mal_vm_op_generator_start_with_prototype(vm, callee, function_index, this_value,
+        env, register_count, trace_mask, owned_arguments, argument_count, resume_ip,
+        is_async_generator, prototype);
 }
 
 void mal_vm_op_yield_compiled(

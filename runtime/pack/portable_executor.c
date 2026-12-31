@@ -465,9 +465,11 @@ static const char *prepare_operation(
             return nullptr;
         }
         if (!(producer->op == MAL_OP_DESTRUCTURE && in_range(b, (uint32_t) producer->c)) &&
-            !(producer->op == MAL_OP_RUNTIME && producer->a == MAL_POC_RUNTIME_ITERATOR_DELEGATE && b == 0))
+            !(producer->op == MAL_OP_RUNTIME &&
+                ((producer->a == MAL_POC_RUNTIME_ITERATOR_DELEGATE && b == 0) ||
+                 (producer->a == MAL_POC_RUNTIME_DELEGATE_START && in_range(b, 2)))))
             return "an element reads no earlier frame region";
-        operation->element = producer->op == MAL_OP_RUNTIME ? producer->output : producer->element + b;
+        operation->element = (producer->op == MAL_OP_RUNTIME ? producer->output : producer->element) + b;
         return nullptr;
     }
     case MAL_OP_GLOBAL:
@@ -568,9 +570,15 @@ static const char *prepare_operation(
         int32_t least = runtime_operands[a].least;
         if (c < least || c > runtime_operands[a].most || (c - least) % runtime_operands[a].group != 0)
             return "a runtime operation has the wrong number of operands";
-        if (a == MAL_POC_RUNTIME_ITERATOR_DELEGATE) {
-            if (family->elements == INT32_MAX) return "too many frame results";
-            operation->output = family->elements++;
+        if (a == MAL_POC_RUNTIME_DELEGATE_CALL || a == MAL_POC_RUNTIME_GENERATOR_FIRST_RUN ||
+            a == MAL_POC_RUNTIME_SPREAD_GENERATOR_CALL || a == MAL_POC_RUNTIME_ITERATOR_GENERATOR_CALL ||
+            a == MAL_POC_RUNTIME_DESTRUCTURE_GENERATOR_CALL || a == MAL_POC_RUNTIME_ARRAY_FROM_GENERATOR_CALL)
+            return "a native-only generator operation";
+        if (a == MAL_POC_RUNTIME_ITERATOR_DELEGATE || a == MAL_POC_RUNTIME_DELEGATE_START) {
+            int32_t count = a == MAL_POC_RUNTIME_DELEGATE_START ? 2 : 1;
+            if (family->elements > INT32_MAX - count) return "too many frame results";
+            operation->output = family->elements;
+            family->elements += count;
         }
         return nullptr;
     }
@@ -1854,6 +1862,16 @@ static __attribute__((noinline)) MalValue execute(
 #pragma GCC diagnostic error "-Wswitch"
             switch ((MalPocRuntimeFunction) a) {
             MAL_RUNNER_RUNTIME_CALLS(RUNTIME_OPERAND)
+            case MAL_POC_RUNTIME_DESTRUCTURE_GENERATOR_CALL:
+            case MAL_POC_RUNTIME_ARRAY_FROM_GENERATOR_CALL:
+            case MAL_POC_RUNTIME_ITERATOR_GENERATOR_CALL:
+            case MAL_POC_RUNTIME_SPREAD_GENERATOR_CALL:
+            case MAL_POC_RUNTIME_DELEGATE_CALL:
+            case MAL_POC_RUNTIME_GENERATOR_FIRST_RUN:
+                abort();
+            case MAL_POC_RUNTIME_DELEGATE_START:
+                result = mal_poc_delegate_start(vm, RUNTIME_OPERAND(0), &elements[operation->output]);
+                break;
             case MAL_POC_RUNTIME_ITERATOR_DELEGATE:
                 result = mal_poc_iterator_delegate(vm, RUNTIME_OPERAND(0), RUNTIME_OPERAND(1),
                     RUNTIME_OPERAND(2), &elements[operation->output]);

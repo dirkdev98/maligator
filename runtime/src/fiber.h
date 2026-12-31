@@ -70,6 +70,7 @@ typedef struct MalFiberExec {
      * cache all move together with the rest of the swapped-in execution slice. */
     MalRealm *current_realm;
 #endif
+    struct MalNativeCallPosition *native_call_position;
 } MalFiberExec;
 
 typedef struct MalFiber {

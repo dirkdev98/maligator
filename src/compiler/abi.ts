@@ -20,6 +20,16 @@ export const DelegateResult = {
 	done: 3,
 } as const;
 
+/** The consumer carried with the inner call's argument count. */
+export const GeneratorSpread = {
+	append: 0,
+	array: 1,
+	call: 2,
+	construct: 3,
+	derived: 4,
+	bits: 3,
+} as const;
+
 /** Every helper a family may call, by role. */
 export const HELPERS = {
 	binary: "_mal_poc_binary",
@@ -91,12 +101,17 @@ export const HELPERS = {
 	getIterator: "_mal_poc_get_iterator",
 	preparedViewSafe: "_mal_poc_prepared_view_safe",
 	preparedViewData: "_mal_poc_prepared_view_data",
-	getDelegateIterator: "_mal_poc_get_delegate_iterator",
 	iteratedCall: "_mal_poc_iterated_call",
 	openIterator: "_mal_poc_open_iterator",
 	iteratorStep: "_mal_poc_iterator_step",
 	iteratorStepEntry: "_mal_poc_iterator_step_entry",
 	iteratorSkip: "_mal_poc_iterator_skip",
+	delegateStart: "_mal_poc_delegate_start",
+	delegateCall: "_mal_poc_delegate_call",
+	spreadGeneratorCall: "_mal_poc_spread_generator_call",
+	iteratorGeneratorCall: "_mal_poc_iterator_generator_call",
+	destructureGeneratorCall: "_mal_poc_destructure_generator_call",
+	arrayFromGeneratorCall: "_mal_poc_array_from_generator_call",
 	iteratorDelegate: "_mal_poc_iterator_delegate",
 	iteratorRest: "_mal_poc_iterator_rest",
 	entriesIterator: "_mal_poc_entries_iterator",
@@ -121,6 +136,8 @@ export const HELPERS = {
 	throwUninitialized: "_mal_poc_throw_uninitialized",
 	functionValue: "_mal_poc_function_value",
 	await: "_mal_poc_await",
+	generatorFirstRun: "_mal_poc_generator_first_run",
+	firstGeneratorYield: "_mal_poc_first_generator_yield",
 	generatorComplete: "_mal_poc_generator_complete",
 	yield: "_mal_poc_yield",
 	resume: "_mal_poc_resume",
@@ -942,6 +959,8 @@ export const DefinitionFlag = {
 	releasesReceiver: 8192,
 	/** Nothing of its arguments is observable but what a call can pass in registers. */
 	readsRegistersAlone: 16384,
+	/** Synchronous generator rows use one otherwise unused count bit. */
+	firstGeneratorRun: 32768,
 	/**
 	 * Higher bits carry the number of binding cells owned by a module body, the number of
 	 * module records of a `moduleGraph` launcher, which owns no cells, the number of

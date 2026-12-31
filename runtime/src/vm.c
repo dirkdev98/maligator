@@ -1925,6 +1925,8 @@ static __attribute__((noinline, no_sanitize("address", "thread"))) usize mal_vm_
     // Another walk may have run since the last chunk.
     walk->returned_to = 0;
     pthread_once(&g_compiled_frames_once, mal_compiled_frames_load);
+    const MalNativeCallPosition *position = walk->vm->isolate->native_call_position;
+    while (position != nullptr && position->helper_frame < frame) position = position->previous;
     while (count < capacity) {
         const uptr *link = (const uptr *) frame;
         uptr caller = link[0];
@@ -1942,6 +1944,8 @@ static __attribute__((noinline, no_sanitize("address", "thread"))) usize mal_vm_
                     .row = native->frame,
                     .constructor = mal_vm_function(walk->vm, native->frame.code_index)->is_class_constructor,
                 };
+                if (position != nullptr && position->helper_frame == frame && position->entry != 0)
+                    out[count - 1].row.position_entry = position->entry;
                 out[count - 1].constructor |= mal_vm_called_by_new(walk, ((const uptr *) caller)[1]);
             }
         } else if ((record = mal_compiled_frame_record(frame, caller)) != nullptr) {
@@ -1951,6 +1955,7 @@ static __attribute__((noinline, no_sanitize("address", "thread"))) usize mal_vm_
                     mal_vm_called_by_new(walk, ((const uptr *) caller)[1]),
             };
         }
+        if (position != nullptr && position->helper_frame == frame) position = position->previous;
         frame = caller;
     }
     walk->frame = frame;

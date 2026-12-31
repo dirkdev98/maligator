@@ -44,7 +44,7 @@ function recomputable(ir: FamilyIr, value: number): boolean {
  * definition dominates a resume block, so SSA verification checks that every use
  * reaches the restored value, including through joins and exception handlers.
  */
-export function lowerSuspensions(ir: FamilyIr): FamilyIr {
+export function lowerSuspensions(ir: FamilyIr, enableFirstRun = false): FamilyIr {
 	if (!hasFamilyFlag(ir, FamilyFlag.await)) return ir;
 	const analysis = FamilyAnalysis.begin(ir, "suspend");
 	const { blockOf } = analysis;
@@ -108,6 +108,11 @@ export function lowerSuspensions(ir: FamilyIr): FamilyIr {
 		return { at, exit, saved, recomputed };
 	});
 	const capacity = Math.max(...plans.map((plan) => plan.saved.length));
+	const firstRun =
+		enableFirstRun &&
+		ir.generator &&
+		!ir.async &&
+		!ir.op.some((op, index) => op === Op.Invocation && ir.a[index] === 0);
 
 	const graph = toGraph(ir);
 	const operation = (op: number, position: number, a = 0, b = 0, c = 0) => {
@@ -188,6 +193,20 @@ export function lowerSuspensions(ir: FamilyIr): FamilyIr {
 		graph.b[exit.last] = graph.operands.length;
 		graph.c[exit.last] = 2 + saved.length;
 		graph.operands.push(ir.a[at]!, promise < 0 ? ir.a[at]! : promise, ...saved);
+		if (firstRun && kind === Suspension.start && exit.handler < 0) {
+			// Parameters are initialized before the prototype can be checked. On the
+			// first-run edge their SSA values still dominate the body in this frame.
+			const suspend = awaitBody.pop()!;
+			const ordinary = newBlock([suspend]);
+			const entered = operation(Op.Runtime, position, GENERATOR_FIRST_RUN);
+			const sent = operation(Op.Undefined, position);
+			const intoBody = newBlock([sent, operation(Op.Jump, position, exit.next)]);
+			define(at, intoBody, sent);
+			awaitBody.push(
+				entered,
+				operation(Op.Branch, position, entered, intoBody, ordinary),
+			);
+		}
 		return block;
 	});
 
@@ -239,3 +258,13 @@ export function releasesReceiver(ir: FamilyIr): boolean {
 }
 
 const ASYNC_START = runtime("asyncStart");
+
+const GENERATOR_FIRST_RUN = runtime("generatorFirstRun");
+
+export function allowsFirstGeneratorRun(ir: FamilyIr): boolean {
+	return (
+		ir.generator === true &&
+		!ir.async &&
+		ir.op.some((op, index) => op === Op.Runtime && ir.a[index] === GENERATOR_FIRST_RUN)
+	);
+}

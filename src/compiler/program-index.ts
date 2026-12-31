@@ -456,6 +456,7 @@ const ANSWERS = {
 				needsNew: family.calls?.needsNew === true,
 				direct: family.calls?.direct,
 				fills: family.calls?.fills === true,
+				syncGenerator: family.syncGenerator,
 			}
 		);
 	},

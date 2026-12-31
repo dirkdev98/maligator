@@ -16,6 +16,9 @@
  */
 void mal_builtin_array_install(MalVm *vm);
 
+bool mal_builtin_array_from_is_intrinsic(MalVm *vm, MalValue callee, MalValue receiver);
+MalValue mal_builtin_array_from_started_generator(MalVm *vm, MalValue iterator, MalValue first);
+
 /** Numeric SameValueZero search using the runtime's vectorized word scan. */
 bool mal_builtin_array_dense_numeric_includes(
     const MalArrayObject *array, MalValue search, u32 start);

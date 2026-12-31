@@ -569,6 +569,13 @@ typedef struct MalNativeFrame {
     i32 code_index;
 } MalNativeFrame;
 
+/** A combined call and consumer report the source position of the active phase. */
+typedef struct MalNativeCallPosition {
+    struct MalNativeCallPosition *previous;
+    uptr helper_frame;
+    i32 entry;
+} MalNativeCallPosition;
+
 /** What the address that a call returns to tells about the activation that made it. */
 typedef struct MalNativeReturn {
     MalNativeFrame frame;

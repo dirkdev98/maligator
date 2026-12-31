@@ -264,6 +264,11 @@ export class Solved {
 		return this.#calls.get(at) ?? UNKNOWN_CALL;
 	}
 
+	/** The operations for which this function has a call answer. */
+	callAnswers(): Iterable<readonly [number, SolvedCall]> {
+		return this.#operations.calls ?? [];
+	}
+
 	access(at: number): SolvedAccess {
 		this.#accesses ??= new Map(this.#operations.accesses);
 		return this.#accesses.get(at) ?? UNKNOWN_ACCESS;

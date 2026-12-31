@@ -38,7 +38,8 @@ import {
 	familyIr,
 	hasLoop,
 	mayThrow,
-	namedKind,
+	namePosition,
+	nameSites,
 	NO_SOURCE,
 	Op,
 	PLACED_POSITIONS,
@@ -704,8 +705,11 @@ function positionTable(
 			if (count > 0 && offset < offsets[count - 1]!) isSorted = false;
 			offsets[count++] = offset;
 		}
-		const kind = namedKind(ir, index);
-		if (kind !== undefined) (named[kind] ??= new Set()).add(offset);
+		const names = nameSites(ir, index);
+		for (let which = 0; which < names.length; which++) {
+			const name = names[which]!;
+			(named[name.kind] ??= new Set()).add(namePosition(ir, index, name));
+		}
 	}
 	if (placed !== undefined && placed.length > 0) {
 		// A trace goes on from a body to the call it took the place of, which is gone.
@@ -840,6 +844,7 @@ function summarize(
 		...(uses.createdRequires ? { createdRequires: true as const } : {}),
 		symbol: familySymbol(id, role, ir.name),
 		kind: ir.kind,
+		...(ir.generator && !ir.async ? { syncGenerator: true as const } : {}),
 		owner,
 		exported,
 		params: ir.params,

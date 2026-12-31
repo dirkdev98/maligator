@@ -924,6 +924,36 @@ static bool mal_builtin_array_copy_set_members(
     return true;
 }
 
+static void mal_builtin_array_from_store_plain(MalValue array, u32 index, MalValue value) {
+    MalArrayObject *result = mal_value_to_array_object(array);
+    if (!mal_array_object_fresh_dense_append(result, value))
+        mal_builtin_array_store_index(result, index, value);
+}
+
+MalValue mal_builtin_array_from_started_generator(MalVm *vm, MalValue iterator, MalValue first) {
+    MalValue values[] = {iterator, first, MAL_VALUE_UNDEFINED};
+    MalRootSpan roots;
+    mal_gc_root(&roots, values, 3);
+    values[2] = mal_value_from_array_object(mal_intrinsic_new_array(vm, 0));
+    if (values[1] != MAL_VALUE_EMPTY) {
+        MalIteratorRecord record = {
+            values[0], vm->intrinsics[MAL_INTRINSIC_GENERATOR_PROTOTYPE_NEXT],
+        };
+        bool done;
+        u32 index = 0;
+        do {
+            mal_builtin_array_from_store_plain(values[2], index++, values[1]);
+            if (!mal_vm_iterator_step_fast(vm, &record, &values[1], &done)) {
+                values[2] = MAL_VALUE_UNDEFINED;
+                break;
+            }
+        } while (!done);
+    }
+    MalValue result = values[2];
+    mal_gc_unroot(&roots);
+    return result;
+}
+
 static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) new_target;
     (void) callee;
@@ -1060,13 +1090,7 @@ static MalValue mal_builtin_array_from(MalVm *vm, MalValue this_value, const Mal
 
             bool ok;
             if (plain_mode) {
-                MalArrayObject *result_array =
-                    mal_value_to_array_object(roots[0]);
-                if (!mal_array_object_fresh_dense_append(
-                        result_array, element)) {
-                    mal_builtin_array_store_index(
-                        result_array, index, element);
-                }
+                mal_builtin_array_from_store_plain(roots[0], index, element);
                 ok = true;
             } else {
                 ok = mal_builtin_array_create_data_property(vm, roots[0], index, element);
@@ -1157,6 +1181,13 @@ done:
  * indexed-element fast path (keeping `length` in step); any other receiver, such as
  * the result of a species constructor, defines through its [[DefineOwnProperty]].
  */
+bool mal_builtin_array_from_is_intrinsic(MalVm *vm, MalValue callee, MalValue receiver) {
+    return receiver == vm->intrinsics[MAL_INTRINSIC_ARRAY_CONSTRUCTOR] &&
+        mal_value_is_native_function_object(callee) &&
+        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) ==
+            mal_builtin_array_from;
+}
+
 static bool mal_builtin_array_create_data_property_wide(MalVm *vm, MalValue target, f64 index, MalValue value) {
     if (mal_value_is_array_object(target) && index >= 0 &&
         index < (f64) UINT32_MAX) {

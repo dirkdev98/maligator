@@ -308,6 +308,7 @@ import {
 	slotsOfSeveral,
 	takesText,
 } from "./sites.ts";
+import { allowsFirstGeneratorRun } from "./suspend.ts";
 import { fixedSymbolKey } from "./symbol-access.ts";
 import type { MachineFunction, Target } from "./target.ts";
 import {
@@ -452,6 +453,7 @@ const PRIVATE_ACCESSES = new Uint8Array(RUNTIME.length);
 for (const code of [runtime("hasPrivate"), LOAD_PRIVATE, REQUIRE_PRIVATE, STORE_PRIVATE])
 	PRIVATE_ACCESSES[code] = 1;
 const GET_ITERATOR = runtime("getIterator");
+const ITERATOR_GENERATOR_CALL = runtime("iteratorGeneratorCall");
 /** The runtime operations that call their first operand. */
 const APPLY_LIST = runtime("applyList");
 const CALLS_FIRST: ReadonlySet<number> = new Set([
@@ -898,6 +900,10 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 				: RegClass.general;
 		if (isOnlyText(ir, index, analysis.uses)) {
 			cellNames.add(index);
+			located[index] = RegClass.none;
+		}
+		if (op === Op.Runtime && ir.a[index] === ITERATOR_GENERATOR_CALL) {
+			iterators.add(index);
 			located[index] = RegClass.none;
 		}
 		if (op === Op.Runtime && ir.a[index] === GET_ITERATOR) {
@@ -1831,6 +1837,7 @@ function planFunction(
 	// a module's cells between two accesses, the callee-saved registers, a word per loop
 	// proof, the slots of values, then the frame
 	// record right below the frame pointer.
+	const firstGeneratorRun = allowsFirstGeneratorRun(ir);
 	let vectorBytes = 0;
 	let callsCompiled = false;
 	const regions = new Map<number, number>();
@@ -1903,7 +1910,7 @@ function planFunction(
 			);
 		else if (isGuardedCall(op))
 			vectorBytes = Math.max(vectorBytes, (ir.c[index]! - guardedPrefix(op)) * 8);
-		else if (op === Op.Suspend && !writesSnapshot(ir, index))
+		else if (op === Op.Suspend && (!writesSnapshot(ir, index) || firstGeneratorRun))
 			vectorBytes = Math.max(vectorBytes, (AwaitWord.operands + ir.c[index]!) * 8);
 		const outputs = outputRegionWords(ir, index);
 		if (outputs !== undefined) {
@@ -2026,6 +2033,7 @@ function planFunction(
 		sites,
 		once,
 		stateful,
+		firstGeneratorRun,
 		regions,
 		instances,
 		calledMembers,
@@ -2138,6 +2146,7 @@ function encode<Relocation>(
 		sites,
 		once,
 		stateful,
+		firstGeneratorRun,
 		regions,
 		instances,
 		calledMembers,
@@ -10112,6 +10121,53 @@ function encode<Relocation>(
 					helperResult();
 					return;
 				}
+				if (name === "generatorFirstRun") {
+					const ordinary = asm.label();
+					const done = asm.label();
+					asm.loadFrame(T0, invocationSlot);
+					asm.branch64Constant("eq", T0, Value.undefined, TAG, ordinary);
+					callHelper(HELPERS.generatorFirstRun, (to) =>
+						asm.loadFrame(to, invocationSlot),
+					);
+					asm.jump(done);
+					asm.bind(ordinary);
+					asm.constant64(RET, Value.false);
+					asm.bind(done);
+					resultBoxed(index, RET);
+					return;
+				}
+				if (name === "delegateStart") {
+					asm.frameAddress(ARG2, regionBase + regions.get(index)!);
+					callHelper(HELPERS.delegateStart, (to) => readInto(to, ir.operands[b]!));
+					helperResult();
+					return;
+				}
+				if (
+					name === "delegateCall" ||
+					name === "spreadGeneratorCall" ||
+					name === "iteratorGeneratorCall" ||
+					name === "destructureGeneratorCall" ||
+					name === "arrayFromGeneratorCall"
+				) {
+					for (let entry = 0; entry < c; entry++) {
+						if (entry === 2) continue;
+						asm.storeFrame(
+							readBoxed(ir.operands[b + entry]!, T0),
+							vectorWord(entry < 2 ? entry : entry - 1),
+						);
+					}
+					asm.constant32(ARG2, c - 1);
+					const hasOutputs =
+						name !== "spreadGeneratorCall" && name !== "arrayFromGeneratorCall";
+					if (hasOutputs) asm.frameAddress(ARG3, regionBase + regions.get(index)!);
+					asm.constant32(
+						hasOutputs ? ARG4 : ARG3,
+						positionRow(inputs.positions, constantNumber(ir.operands[b + 2]!)) + 1,
+					);
+					callHelper(HELPERS[name], (to) => asm.frameAddress(to, vectorBase));
+					helperResult();
+					return;
+				}
 				if (name === "iteratorDelegate") {
 					readInto(ARG2, ir.operands[b + 1]!);
 					readInto(ARG3, ir.operands[b + 2]!);
@@ -11423,7 +11479,12 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.Suspend: {
+				const first = firstGeneratorRun && writesSnapshot(ir, index) ? asm.label() : -1;
 				if (writesSnapshot(ir, index)) {
+					if (first >= 0) {
+						loadActivation(CELL);
+						asm.branchZero64(CELL, true, first);
+					}
 					// The activation has the receiver, callee and captures since it started.
 					const references = savedReferences(index);
 					let snapshotLoaded = false;
@@ -11457,27 +11518,38 @@ function encode<Relocation>(
 					asm.constant32(ARG5, a);
 					callHelper(HELPERS.yield, loadActivation);
 					epilogue();
-					return;
+					if (first < 0) return;
+					asm.bind(first);
 				}
-				for (let entry = 0; entry < c; entry++)
-					asm.storeFrame(
-						readBoxed(ir.operands[b + entry]!, T0),
-						vectorWord(AwaitWord.operands + entry),
-					);
+				const firstReferences = first >= 0 ? savedReferences(index) : 0;
+				for (let entry = 0; entry < c; entry++) {
+					const value = ir.operands[b + entry]!;
+					const to = vectorWord(AwaitWord.operands + entry);
+					if (
+						first >= 0 &&
+						entry >= 2 &&
+						snapshotDouble(index, entry - 2, firstReferences)
+					)
+						asm.storeFrameDouble(readDouble(value, D0), to);
+					else asm.storeFrame(readBoxed(value, T0), to);
+				}
 				asm.loadFrame(T0, thisSlot);
 				asm.storeFrame(T0, vectorWord(AwaitWord.this));
 				const owner = ir.generator && (a & 3) !== Suspension.start;
-				asm.loadFrame(T0, invocationSlot + (owner ? 16 : 8));
+				asm.loadFrame(T0, invocationSlot + (first >= 0 ? 0 : owner ? 16 : 8));
 				asm.storeFrame(T0, vectorWord(AwaitWord.callee));
 				asm.loadFrame(T0, envSlot);
 				asm.storeFrame(T0, vectorWord(AwaitWord.captures));
-				asm.constant32(T0, positionRow(inputs.positions, ir.position[index]!) + 1);
+				const position = positionRow(inputs.positions, ir.position[index]!) + 1;
+				asm.constant64(T0, (BigInt(firstReferences) << 32n) | BigInt(position));
 				asm.storeFrame(T0, vectorWord(AwaitWord.position));
 				asm.constant32(ARG2, c);
 				asm.constant32(ARG3, a);
 				asm.constant32(ARG4, capacity);
 				asm.symbolAddress(ARG5, inputs.row);
-				callHelper(HELPERS.await, (to) => asm.frameAddress(to, vectorBase));
+				callHelper(first >= 0 ? HELPERS.firstGeneratorYield : HELPERS.await, (to) =>
+					asm.frameAddress(to, vectorBase),
+				);
 				epilogue();
 				return;
 			}
@@ -11643,8 +11715,15 @@ function encode<Relocation>(
 		});
 		asm.call(leave);
 		endExit(taken);
-		if (ir.generator) asm.constant64(RET, Value.empty);
-		else if (returnsDouble) asm.loadFrameDouble(D0, slotBase);
+		if (ir.generator) {
+			if (firstGeneratorRun) {
+				const complete = asm.label();
+				loadActivation(CELL);
+				asm.branchZero64(CELL, true, asm.near(complete));
+				asm.constant64(RET, Value.empty);
+				asm.bind(complete);
+			} else asm.constant64(RET, Value.empty);
+		} else if (returnsDouble) asm.loadFrameDouble(D0, slotBase);
 		epilogue();
 	}
 

@@ -16,7 +16,7 @@ import {
 	GlobalRead,
 	GlobalWrite,
 	isFilledCell,
-	namedKind,
+	nameSites,
 	Op,
 	ResumeMode,
 	Suspension,
@@ -1149,6 +1149,7 @@ function destructured(iterable: unknown, holes: number, count: number): Array<un
 
 /** The value of the function that the operation at `index` calls, if it calls one. */
 function calledValue(ir: FamilyIr, index: number): number | undefined {
-	if (namedKind(ir, index) !== PositionName.called) return undefined;
+	if (!nameSites(ir, index).some(({ kind }) => kind === PositionName.called))
+		return undefined;
 	return ir.op[index] === Op.Runtime ? ir.operands[ir.b[index]!] : ir.a[index];
 }

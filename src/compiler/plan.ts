@@ -43,6 +43,7 @@ import { decodeConstant } from "./facts.ts";
 import type { CallTarget, FamilyInputs, ResolvedCall } from "./facts.ts";
 import { gatherFirstStores } from "./first-stores.ts";
 import type { ConstantValue } from "./folding.ts";
+import { prepareGeneratorConsumers } from "./generator-consumers.ts";
 import { COMMONJS_WRAPPER, familySymbol, MODULE_BODY } from "./graph.ts";
 import type { ModuleRole } from "./graph.ts";
 import { prepareFreshEdges } from "./initializers/fresh-edge.ts";
@@ -58,7 +59,8 @@ import {
 	hasLoop,
 	isGuardedCall,
 	lacksFamilyFlag,
-	namedKind,
+	namePosition,
+	nameSites,
 	Op,
 	positionRow,
 	readsRegistersAlone,
@@ -95,7 +97,11 @@ import type {
 } from "./records.ts";
 import { shareViews } from "./shared-views.ts";
 import { namedFieldsOf } from "./sites.ts";
-import { lowerSuspensions, releasesReceiver } from "./suspend.ts";
+import {
+	allowsFirstGeneratorRun,
+	lowerSuspensions,
+	releasesReceiver,
+} from "./suspend.ts";
 import { narrowSwitches } from "./switches.ts";
 import { ANY, Type } from "./value-types.ts";
 import { shareBounds } from "./view-bounds.ts";
@@ -422,7 +428,11 @@ function planPreparedFamily(
 		FamilyAnalysis.verify(ir);
 		lap("verify");
 	}
-	const resumable = lowerSuspensions(ir);
+	const resumable = lowerSuspensions(
+		keepCalls ? ir : prepareGeneratorConsumers(ir, body, sites, inputs, symbol),
+		!keepCalls,
+	);
+
 	// A loop that suspends can be entered where the function resumes, which leaves it out. The
 	// others may take a value for a Number that was no such thing before the function suspended.
 	const versioned =
@@ -543,10 +553,10 @@ function shownNames(table: PositionTable, before: FamilyIr, ir: FamilyIr): Posit
 function namedBy(table: PositionTable, ir: FamilyIr) {
 	const shown = new Map<number, Set<number>>();
 	for (let index = 0; index < ir.length; index++) {
-		const kind = namedKind(ir, index);
-		if (kind === undefined) continue;
-		const rows = shown.get(kind) ?? new Set();
-		shown.set(kind, rows.add(positionRow(table, ir.position[index]!)));
+		for (const name of nameSites(ir, index)) {
+			const rows = shown.get(name.kind) ?? new Set();
+			shown.set(name.kind, rows.add(positionRow(table, namePosition(ir, index, name))));
+		}
 	}
 	return ({ row, kind }: PositionTable["names"][number]): boolean =>
 		shown.get(kind)?.has(row) === true;
@@ -1002,6 +1012,8 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 		: (source.moduleRecords ?? source.moduleCells ?? 0);
 	// Room for more would keep the object shaped, and one of that size takes less as a table.
 	if (ir.name === COMMONJS_WRAPPER && count > ORDINARY_SHAPED_FIELDS) count = 0;
+	if (ir.generator && count !== 0)
+		throw new Error("a generator row cannot also carry a count");
 	if (count >= 2 ** (32 - DefinitionFlag.countShift))
 		throw new Error(`unsupported module graph or module of ${count} records or bindings`);
 	view.setInt32(DefinitionField.length, ir.functionLength, true);
@@ -1023,6 +1035,7 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 			(ir.sloppy ? DefinitionFlag.sloppy : 0) |
 			(releasesReceiver(ir) ? DefinitionFlag.releasesReceiver : 0) |
 			(readsRegistersAlone(ir) ? DefinitionFlag.readsRegistersAlone : 0) |
+			(allowsFirstGeneratorRun(ir) ? DefinitionFlag.firstGeneratorRun : 0) |
 			(source.moduleRecords !== undefined ? DefinitionFlag.moduleGraph : 0) |
 			(ir.moduleEntry ? DefinitionFlag.moduleEntry : 0) |
 			(source.preciseRoots ? DefinitionFlag.preciseRoots : 0) |

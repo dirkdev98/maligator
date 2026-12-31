@@ -193,6 +193,9 @@ MalValue mal_vm_new_builtin_iterator(MalVm *vm, MalIteratorKind kind, MalValue t
  */
 typedef void (*MalIteratorTypeError)(MalVm *vm, MalValue iterable, MalValue context);
 
+/** Whether a fresh generator with this prototype uses the intrinsic iteration protocol. */
+bool mal_vm_generator_prototype_iterates_itself(MalVm *vm, const MalObject *prototype);
+
 /* Report an absent or non-callable iterator method at the source expression. */
 bool mal_vm_get_iterator_with_error(
     MalVm *vm, MalValue value, MalIteratorRecord *record_out,

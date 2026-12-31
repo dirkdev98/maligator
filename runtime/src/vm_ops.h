@@ -3267,6 +3267,11 @@ static inline bool mal_for_in_has(MalVm *vm, MalValue source, MalValue key) {
 // Replacing suspended heap edges must retain the marker's previous snapshot.
 void mal_coroutine_clear_snapshot(MalValue *registers, i32 slot_count, const u32 *trace_mask);
 
+MalGeneratorObject *mal_vm_op_generator_start_with_prototype(
+    MalVm *vm, MalValue callee, i32 function_index, MalValue this_value, MalEnv *env,
+    i32 register_count, const u32 *trace_mask, MalValue *owned_arguments,
+    i32 argument_count, i32 resume_ip, bool is_async_generator, MalObject *generator_prototype);
+
 // GENERATOR_START: build the generator instance (prototype from callee.prototype,
 // else the intrinsic generator/async-generator prototype) and allocate its snapshot.
 // The caller publishes the live locals before returning the suspended generator.

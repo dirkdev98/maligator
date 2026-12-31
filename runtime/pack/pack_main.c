@@ -402,7 +402,7 @@ static bool mal_poc_row_well_formed(const MalPocDefinition *row, bool launched) 
 /* The binding cells a row owns, unless its high bits count something else. */
 static i32 mal_poc_module_cells(const MalPocDefinition *row) {
     return row->flags & (MAL_POC_DEFINITION_MODULE_GRAPH | MAL_POC_DEFINITION_CONSTRUCTOR |
-            MAL_POC_DEFINITION_COMMONJS)
+            MAL_POC_DEFINITION_COMMONJS | MAL_POC_DEFINITION_GENERATOR)
         ? 0 : row->flags >> MAL_POC_DEFINITION_COUNT_SHIFT;
 }
 
@@ -4020,6 +4020,71 @@ static inline __attribute__((always_inline)) void mal_poc_save_snapshot(
     frame->compiled_register_count = traced;
 }
 
+typedef enum MalPocFirstGeneratorRoot {
+    MAL_FIRST_GENERATOR_CALLEE,
+    MAL_FIRST_GENERATOR_PROTOTYPE,
+    MAL_FIRST_GENERATOR_OBJECT,
+    MAL_FIRST_GENERATOR_ROOTS,
+} MalPocFirstGeneratorRoot;
+
+typedef struct MalPocFirstGenerator {
+    MalValue roots[MAL_FIRST_GENERATOR_ROOTS];
+    MalNativeCallPosition position;
+} MalPocFirstGenerator;
+
+static inline MalPocFirstGenerator mal_poc_first_generator(
+    MalVm *vm, MalValue callee, void *frame, i32 call_position) {
+    return (MalPocFirstGenerator) {
+        .roots = {callee, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED},
+        .position = {
+            .previous = vm->isolate->native_call_position,
+            .helper_frame = (uptr) frame,
+            .entry = call_position,
+        },
+    };
+}
+
+MalValue mal_poc_generator_first_run(MalVm *vm, MalPocFirstGenerator *start) {
+    MAL_POC_HELPER_SCOPE(vm, generatorFirstRun);
+    MalString *name = vm->hot_intrinsic_keys[MAL_HOT_KEY_PROTOTYPE];
+    if (name == nullptr) return MAL_VALUE_FALSE;
+    MalKey key = {.kind = MAL_KEY_STRING, .value = mal_value_from_string(name)};
+    MalPropertyLookup own = mal_object_get_own(
+        mal_value_to_object(start->roots[MAL_FIRST_GENERATOR_CALLEE]), key);
+    if (!own.present || (own.desc.flags & MAL_PROPERTY_ACCESSOR)) return MAL_VALUE_FALSE;
+    MalValue prototype_value = mal_value_is_object(own.desc.value)
+        ? own.desc.value : vm->intrinsics[MAL_INTRINSIC_GENERATOR_PROTOTYPE];
+    if (!mal_vm_generator_prototype_iterates_itself(vm, mal_value_to_object(prototype_value)))
+        return MAL_VALUE_FALSE;
+    start->roots[MAL_FIRST_GENERATOR_PROTOTYPE] = prototype_value;
+    start->position.entry = 0;
+    return MAL_VALUE_TRUE;
+}
+
+MalValue mal_poc_first_generator_yield(
+    MalVm *vm, const MalValue *words, i32 count, i32 suspension, i32 capacity,
+    const MalPocDefinition *definition) {
+    const MalValue *operands = words + MAL_POC_AWAIT_OPERANDS;
+    i32 references = (i32) (words[MAL_POC_AWAIT_POSITION] >> 32);
+    MAL_POC_HELPER_VECTOR(vm, firstGeneratorYield, operands, references + 2);
+    MalPocFirstGenerator *start = (MalPocFirstGenerator *) (uptr) words[MAL_POC_AWAIT_CALLEE];
+    i32 point = suspension >> MAL_POC_SUSPENSION_KIND_BITS;
+    i32 kind = suspension & ((1 << MAL_POC_SUSPENSION_KIND_BITS) - 1);
+    MalEnv *env = (MalEnv *) (uptr) words[MAL_POC_AWAIT_CAPTURES];
+    i32 position = (i32) words[MAL_POC_AWAIT_POSITION];
+    MalValue receiver = (definition->flags & MAL_POC_DEFINITION_RELEASES_RECEIVER)
+        ? MAL_VALUE_UNDEFINED : words[MAL_POC_AWAIT_THIS];
+    MalGeneratorObject *generator = mal_vm_op_generator_start_with_prototype(
+        vm, start->roots[MAL_FIRST_GENERATOR_CALLEE], definition->function, receiver, env, capacity, nullptr, nullptr, 0,
+        point, false, mal_value_to_object(start->roots[MAL_FIRST_GENERATOR_PROTOTYPE]));
+    // The mutator publishes the owner after every live slot has an initialized value.
+    mal_poc_save_snapshot(&generator->activation.frame, operands + 2, count - 2, references);
+    mal_vm_generator_suspend_compiled(
+        vm, generator, operands[0], kind == MAL_POC_SUSPENSION_DELEGATE, point, position);
+    start->roots[MAL_FIRST_GENERATOR_OBJECT] = mal_value_from_object(&generator->object);
+    return MAL_OPERATION_RESULT(MAL_VALUE_EMPTY);
+}
+
 MalValue mal_poc_yield(
     MalVm *vm, void *entry_state, MalValue yielded, int32_t position, int32_t references, int32_t suspension
 ) {
@@ -4090,7 +4155,8 @@ MalValue mal_poc_generator_complete(MalVm *vm, void *entry_state, MalValue value
     MAL_POC_HELPER_VALUES(vm, generatorComplete, entry_state == nullptr ? MAL_VALUE_UNDEFINED :
         mal_value_from_heap(entry_state), value);
     MalGeneratorObject *generator = entry_state;
-    if (generator == nullptr) return MAL_VALUE_EMPTY;
+    if (generator == nullptr)
+        return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_EMPTY : value;
     if (vm->completion.kind == MAL_COMPLETION_THROW)
         mal_vm_op_coroutine_throw_compiled(vm, generator);
     else
@@ -4190,6 +4256,10 @@ static void mal_poc_record_store(MalValue record, i32 word, MalValue value) {
 #define MAL_POC_FRAME_GENERATOR (1ULL << 7)
 #define MAL_POC_FRAME_BYTE_ITERATOR (1ULL << 8)
 #define MAL_POC_FRAME_SIGNED_BYTE_ITERATOR (MAL_POC_FRAME_BYTE_ITERATOR | 1ULL)
+
+#define MAL_POC_FRAME_GENERATOR_FIRST (1ULL << 9)
+#define MAL_POC_FRAME_GENERATOR_FORWARDED (MAL_POC_FRAME_GENERATOR_FIRST + 1)
+#define MAL_POC_FRAME_GENERATOR_DONE (MAL_POC_FRAME_GENERATOR_FIRST + 2)
 
 static_assert(MAL_POC_DEFERRED_ENTRIES < MAL_POC_FRAME_GENERATOR, "iterator flag ranges overlap");
 
@@ -4387,8 +4457,7 @@ MalValue mal_poc_open_iterator(MalVm *vm, MalValue iterable, MalValue *words) {
     return MAL_VALUE_UNDEFINED;
 }
 
-MalValue mal_poc_get_delegate_iterator(MalVm *vm, MalValue iterable) {
-    MAL_POC_HELPER_VALUES(vm, getDelegateIterator, iterable);
+static MalValue mal_poc_get_delegate_iterator(MalVm *vm, MalValue iterable) {
     mal_poc_stress_effect(vm);
     MalValue words[MAL_POC_ITERATOR_RECORD_WORDS];
     if (!mal_poc_acquire_iterator(vm, iterable, words, false)) return MAL_VALUE_UNDEFINED;
@@ -4398,9 +4467,9 @@ MalValue mal_poc_get_delegate_iterator(MalVm *vm, MalValue iterable) {
         words[1] == vm->intrinsics[MAL_INTRINSIC_GENERATOR_PROTOTYPE_NEXT] &&
         mal_value_is_heap_type(words[0], MAL_HEAP_GENERATOR_OBJECT) &&
         !((MalGeneratorObject *) mal_value_to_object(words[0]))->activation.is_async_generator)
-        return MAL_OPERATION_RESULT(words[0]);
+        return words[0];
 #endif
-    return MAL_OPERATION_RESULT(mal_poc_new_iterator_record(vm, words));
+    return mal_poc_new_iterator_record(vm, words);
 }
 
 static bool mal_poc_bare_delegate(MalValue record_value) {
@@ -4456,6 +4525,24 @@ static MalValue mal_poc_iterator_invoke(
     return mal_poc_invoke(vm, record.next_method, record.iterator, &sent, pass_value ? 1 : 0);
 }
 
+static MalValue mal_poc_delegate_result(
+    MalVm *vm, MalValue result, bool done, i32 resumed, MalValue *out) {
+    if (resumed < 0) return MAL_VALUE_UNDEFINED;
+    if (resumed == 1) {
+        *out = result;
+        return MAL_OPERATION_RESULT(mal_value_from_i32(done ? MAL_POC_DELEGATE_DONE : MAL_POC_DELEGATE_YIELDED));
+    }
+
+    MalRootSpan span;
+    mal_gc_root(&span, &result, 1);
+    bool ok = mal_vm_iterator_read_result_general(vm, result, nullptr, &done);
+    if (ok && done)
+        ok = mal_vm_get_property(vm, result, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_VALUE), out);
+    else if (ok) *out = result;
+    mal_gc_unroot(&span);
+    return ok ? MAL_OPERATION_RESULT(mal_value_from_i32(done ? MAL_POC_DELEGATE_DONE : MAL_POC_DELEGATE_FORWARDED))
+              : MAL_VALUE_UNDEFINED;
+}
 MalValue mal_poc_iterator_delegate(
     MalVm *vm, MalValue record_value, MalValue mode, MalValue sent, MalValue *out
 ) {
@@ -4496,21 +4583,130 @@ MalValue mal_poc_iterator_delegate(
             }
         }
     }
-    if (resumed < 0) return MAL_VALUE_UNDEFINED;
-    if (resumed == 1) {
-        *out = result;
-        return MAL_OPERATION_RESULT(mal_value_from_i32(done ? MAL_POC_DELEGATE_DONE : MAL_POC_DELEGATE_YIELDED));
-    }
+    return mal_poc_delegate_result(vm, result, done, resumed, out);
+}
 
-    MalRootSpan span;
-    mal_gc_root(&span, &result, 1);
-    bool ok = mal_vm_iterator_read_result_general(vm, result, nullptr, &done);
-    if (ok && done)
-        ok = mal_vm_get_property(vm, result, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_VALUE), out);
-    else if (ok) *out = result;
-    mal_gc_unroot(&span);
-    return ok ? MAL_OPERATION_RESULT(mal_value_from_i32(done ? MAL_POC_DELEGATE_DONE : MAL_POC_DELEGATE_FORWARDED))
-              : MAL_VALUE_UNDEFINED;
+static MalValue mal_poc_delegate_begin(MalVm *vm, MalValue iterable, MalValue *out) {
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalValue initial = mal_poc_get_delegate_iterator(vm, iterable);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalValue values[] = {initial, MAL_VALUE_UNDEFINED};
+    MalRootSpan roots;
+    mal_gc_root(&roots, values, 2);
+    MalValue status = mal_poc_iterator_delegate(vm, values[0],
+        mal_value_from_i32(MAL_GENERATOR_RESUME_NEXT), MAL_VALUE_UNDEFINED, &values[1]);
+    out[0] = values[0];
+    out[1] = values[1];
+    mal_gc_unroot(&roots);
+    return status;
+}
+
+MalValue mal_poc_delegate_start(MalVm *vm, MalValue iterable, MalValue *out) {
+    MAL_POC_HELPER_VALUES(vm, delegateStart, iterable);
+    return MAL_OPERATION_RESULT(mal_poc_delegate_begin(vm, iterable, out));
+}
+
+static MalValue mal_poc_call_first_generator(
+    MalVm *vm, MalPocFirstGenerator *start, MalValue receiver, const MalValue *args, i32 count, bool willing) {
+    MalNativeCallPosition *shown = &start->position;
+    vm->isolate->native_call_position = shown;
+    MalValue callee = start->roots[MAL_FIRST_GENERATOR_CALLEE];
+    MalValue value;
+#if !MAL_REALMS
+    i32 index = mal_vm_compiled_call_index(vm, callee);
+    if (willing && index > 0 && index <= program_row_count &&
+        (definition_rows[index]->flags & MAL_POC_DEFINITION_FIRST_GENERATOR_RUN) != 0) {
+        MalFunctionObject *closure = mal_value_to_function_object(callee);
+        value = MAL_OPERATION_PROGRAM_CALL(vm, callee,
+            ((MalPocEntry) definition_rows[index]->entry)(receiver, count, args,
+                (MalValue) (uptr) start, closure->creation_env, callee, nullptr, vm));
+    } else
+#else
+    (void) willing;
+#endif
+    {
+        value = mal_poc_invoke(vm, callee, receiver, args, count);
+    }
+    vm->isolate->native_call_position = shown->previous;
+    // The fallback iterable must survive construction of a consumer's result.
+    if (start->roots[MAL_FIRST_GENERATOR_PROTOTYPE] == MAL_VALUE_UNDEFINED)
+        start->roots[MAL_FIRST_GENERATOR_OBJECT] = value;
+    return value;
+}
+
+__attribute__((noinline)) MalValue mal_poc_delegate_call(
+    MalVm *vm, const MalValue *words, i32 count, MalValue *out, i32 call_position) {
+    MAL_POC_HELPER_VECTOR(vm, delegateCall, words, count);
+    mal_poc_stress_effect(vm);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalPocFirstGenerator start = mal_poc_first_generator(
+        vm, words[0], __builtin_frame_address(0), call_position);
+    MalRootSpan roots;
+    mal_gc_root(&roots, start.roots, MAL_FIRST_GENERATOR_ROOTS);
+    MalValue value = mal_poc_call_first_generator(vm, &start, words[1], words + 2, count - 2, true);
+    MalValue status = MAL_VALUE_UNDEFINED;
+    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        if (start.roots[MAL_FIRST_GENERATOR_PROTOTYPE] == MAL_VALUE_UNDEFINED) {
+            status = mal_poc_delegate_begin(vm, value, out);
+        } else if (start.roots[MAL_FIRST_GENERATOR_OBJECT] == MAL_VALUE_UNDEFINED) {
+            out[0] = MAL_VALUE_UNDEFINED;
+            out[1] = value;
+            status = mal_value_from_i32(MAL_POC_DELEGATE_DONE);
+        } else {
+            bool done = false;
+            MalValue yielded = MAL_VALUE_UNDEFINED;
+            out[0] = start.roots[MAL_FIRST_GENERATOR_OBJECT];
+            MalGeneratorObject *generator = (MalGeneratorObject *) mal_value_to_object(out[0]);
+            i32 resumed = mal_generator_finish_iterator_resume(vm, generator, &yielded, &done);
+            status = mal_poc_delegate_result(vm, yielded, done, resumed, out + 1);
+        }
+    }
+    mal_gc_unroot(&roots);
+    return MAL_OPERATION_RESULT(status);
+}
+
+static bool mal_poc_generator_iterator_open(
+    MalVm *vm, MalPocFirstGenerator *start, MalValue receiver, const MalValue *args, i32 count,
+    MalValue *out) {
+    MalRootSpan roots;
+    mal_gc_root(&roots, start->roots, MAL_FIRST_GENERATOR_ROOTS);
+    MalValue iterable = mal_poc_call_first_generator(vm, start, receiver, args, count, true);
+    bool opened = false;
+    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        if (start->roots[MAL_FIRST_GENERATOR_PROTOTYPE] == MAL_VALUE_UNDEFINED) {
+            opened = mal_poc_acquire_iterator(vm, iterable, out, true);
+        } else if (start->roots[MAL_FIRST_GENERATOR_OBJECT] == MAL_VALUE_UNDEFINED) {
+            out[0] = MAL_VALUE_UNDEFINED;
+            out[1] = MAL_VALUE_UNDEFINED;
+            out[2] = MAL_POC_FRAME_GENERATOR_DONE;
+            opened = true;
+        } else {
+            bool done = false;
+            MalValue yielded = MAL_VALUE_UNDEFINED;
+            MalValue iterator = start->roots[MAL_FIRST_GENERATOR_OBJECT];
+            i32 resumed = mal_generator_finish_iterator_resume(
+                vm, (MalGeneratorObject *) mal_value_to_object(iterator), &yielded, &done);
+            if (resumed > 0) {
+                out[0] = iterator;
+                out[1] = yielded;
+                out[2] = resumed == 2 ? MAL_POC_FRAME_GENERATOR_FORWARDED : MAL_POC_FRAME_GENERATOR_FIRST;
+                opened = true;
+            }
+        }
+    }
+    mal_gc_unroot(&roots);
+    return opened;
+}
+
+__attribute__((noinline)) MalValue mal_poc_iterator_generator_call(
+    MalVm *vm, const MalValue *words, i32 count, MalValue *out, i32 call_position) {
+    MAL_POC_HELPER_VECTOR(vm, iteratorGeneratorCall, words, count);
+    mal_poc_stress_effect(vm);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalPocFirstGenerator start = mal_poc_first_generator(
+        vm, words[0], __builtin_frame_address(0), call_position);
+    (void) mal_poc_generator_iterator_open(vm, &start, words[1], words + 2, count - 2, out);
+    return MAL_VALUE_UNDEFINED;
 }
 
 static __attribute__((noinline)) MalValue mal_poc_deferred_step_slow(
@@ -4598,6 +4794,23 @@ static inline MalValue mal_poc_iterator_resumed_value(
     return done ? MAL_VALUE_EMPTY : value;
 }
 
+static __attribute__((noinline)) MalValue mal_poc_iterator_first_value(
+    MalVm *vm, MalValue record, MalValue flags, bool skip) {
+    if (flags == MAL_POC_FRAME_GENERATOR_DONE) return MAL_VALUE_EMPTY;
+    MalValue *words = (MalValue *) (uptr) record;
+    MalValue value = words[1];
+    mal_gc_write_barrier(value);
+    words[1] = vm->intrinsics[MAL_INTRINSIC_GENERATOR_PROTOTYPE_NEXT];
+    words[2] = vm->gc_stress_enabled ? MAL_VALUE_EMPTY : MAL_POC_FRAME_GENERATOR;
+    if (flags == MAL_POC_FRAME_GENERATOR_FIRST) return skip ? MAL_VALUE_UNDEFINED : value;
+    bool done = false;
+    MalRootSpan root;
+    mal_gc_root(&root, &value, 1);
+    bool ok = mal_vm_iterator_read_result_general(vm, value, skip ? nullptr : &value, &done);
+    mal_gc_unroot(&root);
+    return done && ok ? MAL_VALUE_EMPTY : ok && !skip ? value : MAL_VALUE_UNDEFINED;
+}
+
 static __attribute__((noinline)) MalValue mal_poc_iterator_step_general(
     MalVm *vm, MalValue record_value, MalValue flags
 ) {
@@ -4633,6 +4846,8 @@ static __attribute__((noinline)) MalValue mal_poc_iterator_step_general(
         mal_poc_record_store(record_value, 1, mal_poc_cursor_index(cursor.index));
         return MAL_OPERATION_RESULT(value);
     }
+    if (__builtin_expect(flags - MAL_POC_FRAME_GENERATOR_FIRST <= 2, 0))
+        return MAL_OPERATION_RESULT(mal_poc_iterator_first_value(vm, record_value, flags, false));
     MalIteratorRecord record = mal_poc_record_of(record_value);
     MalValue value = MAL_VALUE_UNDEFINED;
     bool done = false;
@@ -4789,6 +5004,9 @@ MalValue mal_poc_iterator_step_entry(MalVm *vm, MalValue record_value, MalValue 
 
 MalValue mal_poc_iterator_skip(MalVm *vm, MalValue record_value) {
     MAL_POC_HELPER_VALUES(vm, iteratorSkip, record_value);
+    MalValue flags = mal_poc_record_load(record_value, 2);
+    if (__builtin_expect(flags - MAL_POC_FRAME_GENERATOR_FIRST <= 2, 0))
+        return MAL_OPERATION_RESULT(mal_poc_iterator_first_value(vm, record_value, flags, true));
     // A builtin iterator's result has no getter to observe.
     if (mal_poc_record_deferred(record_value)) return MAL_OPERATION_RESULT(mal_poc_iterator_step(vm, record_value));
     mal_poc_stress_effect(vm);
@@ -4893,6 +5111,7 @@ MalValue mal_poc_entries_iterator(MalVm *vm, MalValue object) {
 /* IteratorClose for a normal completion, or a quiet one that discards what `return` does. */
 static void mal_poc_iterator_close_record(MalVm *vm, MalValue record_value, bool normal) {
     bool bare = mal_poc_bare_delegate(record_value);
+    if (!bare && mal_poc_record_load(record_value, 2) == MAL_POC_FRAME_GENERATOR_DONE) return;
     if (!bare && mal_poc_record_deferred(record_value)) {
         MalDeferredValuesCursor cursor = mal_poc_cursor_of(record_value);
         if (!cursor.collection &&
@@ -4943,6 +5162,18 @@ MalValue mal_poc_iterator_close_quietly(MalVm *vm, MalValue record_value) {
     return MAL_VALUE_UNDEFINED;
 }
 
+static void mal_poc_destructure_record(
+    MalVm *vm, MalValue record, MalValue *out, i32 count, i32 skipped) {
+    bool done = false;
+    for (i32 index = 0; index < count && !done; index++) {
+        bool elision = index < 31 && (skipped >> index & 1) != 0;
+        MalValue value = elision ? mal_poc_iterator_skip(vm, record) : mal_poc_iterator_step(vm, record);
+        done = mal_value_is_empty(value) || vm->completion.kind == MAL_COMPLETION_THROW;
+        if (!done && !elision) out[index] = value;
+    }
+    if (!done) (void) mal_poc_iterator_close(vm, record);
+}
+
 static inline __attribute__((always_inline)) void mal_poc_destructure_steps(
     MalVm *vm, MalValue iterable, MalValue *out, int32_t count, int32_t skipped
 ) {
@@ -4954,15 +5185,7 @@ static inline __attribute__((always_inline)) void mal_poc_destructure_steps(
     MalRootSpan outputs;
     mal_gc_root(&outputs, out, count);
     if (mal_poc_acquire_iterator(vm, iterable, words, true)) {
-        MalValue record = (MalValue) (uptr) words;
-        bool done = false;
-        for (int32_t index = 0; index < count && !done; index++) {
-            bool elision = index < 31 && (skipped >> index & 1) != 0;
-            MalValue value = elision ? mal_poc_iterator_skip(vm, record) : mal_poc_iterator_step(vm, record);
-            done = mal_value_is_empty(value) || vm->completion.kind == MAL_COMPLETION_THROW;
-            if (!done && !elision) out[index] = value;
-        }
-        if (!done) (void) mal_poc_iterator_close(vm, record);
+        mal_poc_destructure_record(vm, (MalValue) (uptr) words, out, count, skipped);
     }
     // The cached dispatch that calls the iterator's methods is also that of compiled
     // calls, whose caller polls, so it doesn't poll itself.
@@ -4979,6 +5202,30 @@ void mal_poc_destructure(MalVm *vm, MalValue iterable, MalValue *out, int32_t co
 void mal_poc_destructure_skipping(MalVm *vm, MalValue iterable, MalValue *out, int32_t count, int32_t skipped) {
     MAL_POC_HELPER_VALUES(vm, destructureSkipping, iterable);
     mal_poc_destructure_steps(vm, iterable, out, count, skipped);
+}
+
+__attribute__((noinline)) MalValue mal_poc_destructure_generator_call(
+    MalVm *vm, const MalValue *words, i32 argc, MalValue *out, i32 call_position) {
+    MAL_POC_HELPER_VECTOR(vm, destructureGeneratorCall, words, argc);
+    mal_poc_stress_effect(vm);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalPocFirstGenerator start = mal_poc_first_generator(
+        vm, words[0], __builtin_frame_address(0), call_position);
+    i32 count = mal_value_to_i32(words[2]);
+    i32 skipped = mal_value_to_i32(words[3]);
+    for (i32 index = 0; index < count; index++) out[index] = MAL_VALUE_UNDEFINED;
+    MalValue record[MAL_POC_ITERATOR_RECORD_WORDS] = {
+        MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_EMPTY,
+    };
+    MalRootSpan record_roots, results;
+    mal_gc_root(&record_roots, record, 2);
+    mal_gc_root(&results, out, count);
+    if (mal_poc_generator_iterator_open(vm, &start, words[1], words + 4, argc - 4, record))
+        mal_poc_destructure_record(vm, (MalValue) (uptr) record, out, count, skipped);
+    (void) mal_vm_poll_returned(vm, MAL_VALUE_UNDEFINED);
+    mal_gc_unroot(&results);
+    mal_gc_unroot(&record_roots);
+    return MAL_VALUE_UNDEFINED;
 }
 
 /*
@@ -5051,6 +5298,38 @@ static void mal_poc_array_spread(MalVm *vm, MalValue array, MalValue iterable, M
         }
     }
     mal_gc_unroot(&span);
+}
+
+__attribute__((noinline)) MalValue mal_poc_array_from_generator_call(
+    MalVm *vm, const MalValue *words, i32 count, i32 call_position) {
+    MAL_POC_HELPER_VECTOR(vm, arrayFromGeneratorCall, words, count);
+    mal_poc_stress_effect(vm);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalPocFirstGenerator start = mal_poc_first_generator(
+        vm, words[0], __builtin_frame_address(0), call_position);
+    MalRootSpan roots;
+    mal_gc_root(&roots, start.roots, MAL_FIRST_GENERATOR_ROOTS);
+    bool intrinsic = mal_builtin_array_from_is_intrinsic(vm, words[2], words[3]);
+    MalValue value = mal_poc_call_first_generator(vm, &start, words[1], words + 4, count - 4, intrinsic);
+    MalValue result = MAL_VALUE_UNDEFINED;
+    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        if (start.roots[MAL_FIRST_GENERATOR_PROTOTYPE] == MAL_VALUE_UNDEFINED) {
+            result = mal_poc_invoke(vm, words[2], words[3], &value, 1);
+        } else if (start.roots[MAL_FIRST_GENERATOR_OBJECT] == MAL_VALUE_UNDEFINED) {
+            result = mal_value_from_array_object(mal_intrinsic_new_array(vm, 0));
+        } else {
+            MalValue iterator = start.roots[MAL_FIRST_GENERATOR_OBJECT];
+            MalValue first = MAL_VALUE_UNDEFINED;
+            bool done = false;
+            i32 resumed = mal_generator_finish_iterator_resume(
+                vm, (MalGeneratorObject *) mal_value_to_object(iterator), &first, &done);
+            first = mal_poc_iterator_resumed_value(vm, resumed, first, done);
+            if (vm->completion.kind != MAL_COMPLETION_THROW)
+                result = mal_builtin_array_from_started_generator(vm, iterator, first);
+        }
+    }
+    mal_gc_unroot(&roots);
+    return MAL_OPERATION_RESULT(result);
 }
 
 /* Calls `callee`, whose source text is `name`, with the elements of the array `list`. */
@@ -5126,16 +5405,20 @@ static __attribute__((noinline)) MalValue mal_poc_invoke_wide_arguments(
     return result;
 }
 
+static void mal_poc_spread_started_generator(MalVm *vm, MalValue array, MalValue generator);
+
 static __attribute__((noinline)) MalValue mal_poc_spread_iterated(
-    MalVm *vm, int32_t function, const MalValue *operands, int32_t leading
-) {
+    MalVm *vm, int32_t function, const MalValue *operands, int32_t leading, MalValue generator) {
     int32_t prefix = mal_poc_spread_prefix(function);
     MalValue listed[4] = {operands[0], operands[1], operands[2], MAL_VALUE_UNDEFINED};
     MalValue *list = &listed[prefix];
     *list = mal_poc_array_new(vm, operands + prefix + 1, leading);
     MalRootSpan span;
     mal_gc_root(&span, list, 1);
-    mal_poc_array_spread(vm, *list, operands[prefix], MAL_VALUE_UNDEFINED);
+    if (generator == MAL_VALUE_EMPTY)
+        mal_poc_array_spread(vm, *list, operands[prefix], MAL_VALUE_UNDEFINED);
+    else
+        mal_poc_spread_started_generator(vm, *list, generator);
     MalValue result = MAL_VALUE_UNDEFINED;
     if (vm->completion.kind != MAL_COMPLETION_THROW)
         result = function == MAL_POC_RUNTIME_CALL_ITERABLE
@@ -5169,7 +5452,7 @@ static inline __attribute__((always_inline)) MalValue mal_poc_spread_of(
                     vm, function, operands, leading, source->elements, (int32_t) source->length);
         }
     }
-    return mal_poc_spread_iterated(vm, function, operands, leading);
+    return mal_poc_spread_iterated(vm, function, operands, leading, MAL_VALUE_EMPTY);
 }
 
 MalValue mal_poc_spread(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
@@ -5247,15 +5530,8 @@ static __attribute__((noinline)) MalValue mal_poc_array_from_range(
     return mal_value_from_array_object(array);
 }
 
-MalValue mal_poc_array_from(MalVm *vm, int32_t function, const MalValue *operands, int32_t count) {
-    MAL_POC_HELPER_VECTOR(vm, arrayFrom, operands, count);
-    (void) function;
-    mal_poc_stress_effect(vm);
-    if (count < 3 || !mal_value_is_int32(operands[2])) abort();
-    MalValue iterable = operands[0];
-    const MalValue *leading = operands + 3;
-    u32 before = (u32) count - 3;
-    u32 after = (u32) mal_value_to_i32(operands[2]);
+static MalValue mal_poc_array_from_parts(
+    MalVm *vm, MalValue iterable, MalValue name, u32 after, const MalValue *leading, u32 before) {
     MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]);
     MalDeferredValuesCursor cursor;
     if (mal_vm_deferred_array_values_try_begin(vm, iterable, &cursor)) {
@@ -5277,9 +5553,86 @@ MalValue mal_poc_array_from(MalVm *vm, int32_t function, const MalValue *operand
         &vm->heap, prototype, leading, before, nullptr, 0, (u32) bound));
     MalRootSpan span;
     mal_gc_root(&span, &array, 1);
-    mal_poc_array_spread(vm, array, iterable, operands[1]);
+    mal_poc_array_spread(vm, array, iterable, name);
     mal_gc_unroot(&span);
     return MAL_OPERATION_RESULT(array);
+}
+
+MalValue mal_poc_array_from(MalVm *vm, i32 function, const MalValue *operands, i32 count) {
+    MAL_POC_HELPER_VECTOR(vm, arrayFrom, operands, count);
+    (void) function;
+    mal_poc_stress_effect(vm);
+    if (count < 3 || !mal_value_is_int32(operands[2])) abort();
+    return MAL_OPERATION_RESULT(mal_poc_array_from_parts(
+        vm, operands[0], operands[1], (u32) mal_value_to_i32(operands[2]), operands + 3, (u32) count - 3));
+}
+
+static void mal_poc_spread_started_generator(MalVm *vm, MalValue array, MalValue generator) {
+    if (generator == MAL_VALUE_UNDEFINED) return;
+    MalIteratorRecord record = {generator, vm->intrinsics[MAL_INTRINSIC_GENERATOR_PROTOTYPE_NEXT]};
+    MalValue values[] = {array, MAL_VALUE_UNDEFINED};
+    MalRootSpan roots;
+    mal_gc_root(&roots, values, 2);
+    bool done = false;
+    i32 resumed = mal_generator_finish_iterator_resume(vm,
+        (MalGeneratorObject *) mal_value_to_object(generator), &values[1], &done);
+    values[1] = mal_poc_iterator_resumed_value(vm, resumed, values[1], done);
+    while (vm->completion.kind != MAL_COMPLETION_THROW && values[1] != MAL_VALUE_EMPTY) {
+        mal_poc_append(vm, values[0], values[1]);
+        if (vm->completion.kind == MAL_COMPLETION_THROW ||
+            !mal_vm_iterator_step_fast(vm, &record, &values[1], &done) || done) break;
+    }
+    mal_gc_unroot(&roots);
+}
+
+__attribute__((noinline)) MalValue mal_poc_spread_generator_call(
+    MalVm *vm, MalValue *words, i32 count, i32 call_position) {
+    MAL_POC_HELPER_VECTOR(vm, spreadGeneratorCall, words, count);
+    mal_poc_stress_effect(vm);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    u32 dispatch = (u32) mal_value_to_i32(words[2]);
+    i32 argc = (i32) (dispatch >> MAL_POC_GENERATOR_SPREAD_BITS);
+    u32 mode = dispatch & ((1U << MAL_POC_GENERATOR_SPREAD_BITS) - 1);
+    MalValue *suffix = words + 3 + argc;
+    MalPocFirstGenerator start = mal_poc_first_generator(
+        vm, words[0], __builtin_frame_address(0), call_position);
+    MalRootSpan roots;
+    mal_gc_root(&roots, start.roots, MAL_FIRST_GENERATOR_ROOTS);
+    MalValue value = mal_poc_call_first_generator(vm, &start, words[1], words + 3, argc, true);
+    MalValue result = MAL_VALUE_UNDEFINED;
+    if (vm->completion.kind != MAL_COMPLETION_THROW) {
+        bool started = start.roots[MAL_FIRST_GENERATOR_PROTOTYPE] != MAL_VALUE_UNDEFINED;
+        if (mode >= MAL_POC_GENERATOR_SPREAD_CALL) {
+            i32 function = mode == MAL_POC_GENERATOR_SPREAD_CALL ? MAL_POC_RUNTIME_CALL_ITERABLE
+                : mode == MAL_POC_GENERATOR_SPREAD_CONSTRUCT ? MAL_POC_RUNTIME_CONSTRUCT_ITERABLE
+                : MAL_POC_RUNTIME_SUPER_CONSTRUCT_ITERABLE;
+            i32 prefix = mal_poc_spread_prefix(function);
+            if (started) {
+                result = mal_poc_spread_iterated(vm, function, suffix, count - argc - 4 - prefix,
+                    start.roots[MAL_FIRST_GENERATOR_OBJECT]);
+            } else {
+                suffix[prefix] = value;
+                result = mal_poc_spread_of(vm, function, suffix, count - argc - 3);
+            }
+        } else if (mode == MAL_POC_GENERATOR_SPREAD_ARRAY) {
+            u32 before = (u32) (count - argc - 5);
+            u32 after = (u32) mal_value_to_i32(suffix[1]);
+            if (started) {
+                result = mal_value_from_array_object(mal_array_object_new_joined(
+                    &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
+                    suffix + 2, before, nullptr, 0, after));
+                mal_poc_spread_started_generator(vm, result, start.roots[MAL_FIRST_GENERATOR_OBJECT]);
+            } else {
+                result = mal_poc_array_from_parts(vm, value, suffix[0], after, suffix + 2, before);
+            }
+        } else if (started) {
+            mal_poc_spread_started_generator(vm, suffix[0], start.roots[MAL_FIRST_GENERATOR_OBJECT]);
+        } else {
+            mal_poc_array_spread(vm, suffix[0], value, suffix[1]);
+        }
+    }
+    mal_gc_unroot(&roots);
+    return MAL_OPERATION_RESULT(result);
 }
 
 /*

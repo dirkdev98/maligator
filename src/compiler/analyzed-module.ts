@@ -201,6 +201,7 @@ export interface FamilySummary {
 	readonly name: string;
 	readonly symbol: string;
 	readonly kind: FamilyIr["kind"];
+	readonly syncGenerator?: true;
 	/** The family that creates this closure, or null. */
 	readonly owner: string | null;
 	readonly exported: boolean;

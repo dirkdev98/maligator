@@ -485,6 +485,8 @@ typedef enum MalPocDefinitionFlag {
     MAL_POC_DEFINITION_RELEASES_RECEIVER = 8192,
     /* Nothing of its arguments is observable but the first three. */
     MAL_POC_DEFINITION_READS_REGISTERS_ALONE = 16384,
+    /* Synchronous generator rows do not carry a cell or field count. */
+    MAL_POC_DEFINITION_FIRST_GENERATOR_RUN = 32768,
     /*
      * Higher bits carry the number of binding cells owned by a module body, the number of
      * module records of a MODULE_GRAPH launcher, which owns no cells, the number of
@@ -931,7 +933,6 @@ typedef enum MalPocRuntimeFunction {
     /* An array literal up to its first spread: the iterable, its text, how many elements follow, then those before it. */
     MAL_POC_RUNTIME_ARRAY_FROM,
     MAL_POC_RUNTIME_ITERATOR_DELEGATE,
-    MAL_POC_RUNTIME_GET_DELEGATE_ITERATOR,
     MAL_POC_RUNTIME_MATERIALIZE_MODULE_DATA,
     MAL_POC_RUNTIME_REQUIRE_BUILTIN,
     MAL_POC_RUNTIME_PREPARE_COMMON_JS_EXPORTS,
@@ -940,6 +941,13 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_PREPARED_VIEW_SAFE,
     MAL_POC_RUNTIME_PREPARED_VIEW_DATA,
     MAL_POC_RUNTIME_APPLY_LIST,
+    MAL_POC_RUNTIME_DELEGATE_START,
+    MAL_POC_RUNTIME_DELEGATE_CALL,
+    MAL_POC_RUNTIME_SPREAD_GENERATOR_CALL,
+    MAL_POC_RUNTIME_ITERATOR_GENERATOR_CALL,
+    MAL_POC_RUNTIME_DESTRUCTURE_GENERATOR_CALL,
+    MAL_POC_RUNTIME_ARRAY_FROM_GENERATOR_CALL,
+    MAL_POC_RUNTIME_GENERATOR_FIRST_RUN,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -1470,7 +1478,6 @@ void mal_poc_throw_uninitialized(MalVm *vm, MalValue name);
  * fills. The words are the caller's roots: the first two can be heap references.
  */
 MalValue mal_poc_get_iterator(MalVm *vm, MalValue iterable);
-MalValue mal_poc_get_delegate_iterator(MalVm *vm, MalValue iterable);
 MalValue mal_poc_open_iterator(MalVm *vm, MalValue iterable, MalValue *words);
 MalValue mal_poc_iterator_step(MalVm *vm, MalValue record);
 /*
@@ -1488,6 +1495,26 @@ typedef enum MalPocDelegateResult {
 } MalPocDelegateResult;
 
 /* A synchronous yield* step. The status says whether the slot holds a value or a result object. */
+MalValue mal_poc_delegate_start(MalVm *vm, MalValue iterable, MalValue *out);
+MalValue mal_poc_destructure_generator_call(
+    MalVm *vm, const MalValue *words, int32_t count, MalValue *out, int32_t call_position);
+MalValue mal_poc_array_from_generator_call(
+    MalVm *vm, const MalValue *words, int32_t count, int32_t call_position);
+MalValue mal_poc_iterator_generator_call(
+    MalVm *vm, const MalValue *words, int32_t count, MalValue *out, int32_t call_position);
+typedef enum MalPocGeneratorSpread {
+    MAL_POC_GENERATOR_SPREAD_APPEND,
+    MAL_POC_GENERATOR_SPREAD_ARRAY,
+    MAL_POC_GENERATOR_SPREAD_CALL,
+    MAL_POC_GENERATOR_SPREAD_CONSTRUCT,
+    MAL_POC_GENERATOR_SPREAD_DERIVED,
+    MAL_POC_GENERATOR_SPREAD_BITS = 3,
+} MalPocGeneratorSpread;
+
+MalValue mal_poc_spread_generator_call(
+    MalVm *vm, MalValue *words, int32_t count, int32_t call_position);
+MalValue mal_poc_delegate_call(
+    MalVm *vm, const MalValue *words, int32_t count, MalValue *out, int32_t call_position);
 MalValue mal_poc_iterator_delegate(
     MalVm *vm, MalValue record, MalValue mode, MalValue sent, MalValue *out);
 /* An array of all values that are left. */
@@ -1543,6 +1570,11 @@ typedef enum MalPocSuspension {
 
 /* Stores live slots and returns the result of the function's current entry. */
 MalValue mal_poc_await(
+    MalVm *vm, const MalValue *words, int32_t count, int32_t suspension, int32_t capacity,
+    const MalPocDefinition *definition);
+typedef struct MalPocFirstGenerator MalPocFirstGenerator;
+MalValue mal_poc_generator_first_run(MalVm *vm, MalPocFirstGenerator *start);
+MalValue mal_poc_first_generator_yield(
     MalVm *vm, const MalValue *words, int32_t count, int32_t suspension, int32_t capacity,
     const MalPocDefinition *definition);
 MalValue mal_poc_generator_complete(MalVm *vm, void *entry_state, MalValue value);
