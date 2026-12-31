@@ -7,16 +7,18 @@
 /** The named reads of `every`. */
 export const MISSED_READS = ["a", "b", "c", "d", "e", "f"];
 
-/** The six reads of `every` never find a value of their own. */
+/**
+ * The six reads of `every` never find a value of their own. Their getters are defined where
+ * the compiler doesn't see them, or it copies them into `every`.
+ */
 export const EVERY_SITE_MISSES = `
 const n = +process.argv[2]
 const log = []
 let effects = 0
-const caller = (error, depth) => /at (\\w+).*:(\\d+:\\d+)/.exec(error.stack.split("\\n")[depth]).slice(1).join(" ")
+const caller = (error, depth) => /at (?:\\w+\\.)?(\\w+).*:(\\d+:\\d+)/.exec(error.stack.split("\\n")[depth]).slice(1).join(" ")
 const churn = () => { let last; for (let i = 0; i < 12; i++) last = { i, list: [i] }; return last.list.length }
 class Row {
   constructor(refused) { this.refused = refused }
-  ${MISSED_READS.map((name) => `get ${name}() { return this.miss("${name}") }`).join("\n  ")}
   miss(name) {
     churn()
     log.push(name + " " + ++effects + " " + caller(new Error(), 3))
@@ -24,6 +26,7 @@ class Row {
     return { name, n }
   }
 }
+for (const name of ${JSON.stringify(MISSED_READS)}) Object.defineProperty(Row.prototype, name, { get() { return this.miss(name) } })
 // Six sites with more live at each, none of which ever finds a value of its own.
 function every(row, scale) {
   const own = { n }, size = scale * 1.5
@@ -62,12 +65,9 @@ const valueOf = (site, at, refused) => {
 }
 class Asked {
   constructor(at, refused) { this.at = at; this.refused = refused }
-  get first() { return valueOf("first", this.at, this.refused) }
-  get a() { return valueOf("a", this.at, this.refused) }
-  get b() { return valueOf("b", this.at, this.refused) }
-  get c() { return valueOf("c", this.at, this.refused) }
-  get last() { return valueOf("last", this.at, this.refused) }
 }
+for (const site of ["first", "a", "b", "c", "last"])
+  Object.defineProperty(Asked.prototype, site, { get() { return valueOf(site, this.at, this.refused) } })
 const asked = [(at) => new Asked(at), (at) => new Proxy({}, { get: (_, key) => valueOf(key, at) })]
 const elsewhere = [(at) => Object.create(hit(at)), (at) => ({ ["other" + at]: 0, ...hit(at) })]
 function read(row, scale) {

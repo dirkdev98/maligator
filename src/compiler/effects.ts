@@ -94,6 +94,7 @@ const OPERATIONS = (() => {
 		Op.FieldSlot,
 		Op.Fields,
 		Op.SiteMethod,
+		Op.SiteGetter,
 		Op.MethodHome,
 		Op.Layout,
 	])
@@ -214,7 +215,7 @@ const OPERATIONS = (() => {
 				Op.GuessNumber,
 			],
 		],
-		[Type.object | Type.undefined, [Op.SiteMethod]],
+		[Type.object | Type.undefined, [Op.SiteMethod, Op.SiteGetter]],
 		[
 			Type.number,
 			[

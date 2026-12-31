@@ -8,6 +8,7 @@ import {
 	CACHE_WATCHED_EPOCH_OFFSET,
 	CACHE_POLY_COUNT_OFFSET,
 	CACHE_RECEIVER_TYPE_OFFSET,
+	CACHE_MODE_INHERITED_GETTER,
 	CACHE_MODE_INHERITED_VALUE,
 	CACHE_MODE_WATCHED_VALUE,
 	CACHE_MODE_TYPED_ARRAY_LENGTH,
@@ -1028,6 +1029,13 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			ir.a[index + 1] === index
 		)
 			fused[index] = 1;
+		if (
+			op === Op.SiteGetter &&
+			reads === 1 &&
+			ir.op[index + 1] === Op.IsCallee &&
+			ir.b[index + 1] === index
+		)
+			fused[index] = 1;
 		located[index] =
 			!definesValue(op) ||
 			reads === 0 ||
@@ -1395,6 +1403,7 @@ for (const op of [
 	Op.FieldSlot,
 	Op.Fields,
 	Op.SiteMethod,
+	Op.SiteGetter,
 	Op.MethodHome,
 	Op.ModuleInitialize,
 	Op.NextPoll,
@@ -5094,14 +5103,17 @@ function encode<Relocation>(
 				return;
 			}
 			// A class has no entry for an ordinary call, and with realms no function has one.
+			const asksSite = ir.op[b] === Op.SiteGetter && body.fused[b] === 1;
+			if (asksSite) loadGetter(b, targets.falsy);
 			if (!realms && ir.c[index] !== CalleeTest.constructs) {
-				openCallable(T1, readBoxed(b, T0), targets.falsy);
+				if (asksSite) asm.payload(T1, LOADED);
+				else openCallable(T1, readBoxed(b, T0), targets.falsy);
 				asm.load64(TAG, T1, PLAIN_FUNCTION_ENTRY_OFFSET);
 				asm.symbolAddress(T2, inputs.entry(a));
 				decide(targets, (holds, to) => asm.branchNegation64(TAG, T2, holds, to));
 				return;
 			}
-			openCallee(readBoxed(b, T0), a, targets.falsy, b);
+			openCallee(asksSite ? LOADED : readBoxed(b, T0), a, targets.falsy, b);
 			const constructs = ir.c[index] === CalleeTest.constructs;
 			if (constructs || realms) asm.branch32("ne", TAG, T2, targets.falsy);
 			if (realms) {
@@ -7617,6 +7629,25 @@ function encode<Relocation>(
 		asm.symbolAddress(T2, inputs.calleeRow(callee));
 		asm.load32(T2, T2, DefinitionField.function);
 		asm.load32(TAG, T1, FUNCTION_INDEX_OFFSET);
+	};
+	/** LOADED = the getter that a `SiteGetter` gives; branches to `none` where it gives undefined. */
+	const loadGetter = (index: number, none: Label) => {
+		const value = ir.a[index]!;
+		requireCell(CELL, readBoxed(value, T1), heapType.object, none, value);
+		// Any change to the prototypes that a row of this mode passed clears the row.
+		const { row, at } = siteRow(
+			sites.state.get(index)! + SITE_CACHE_OFFSET,
+			CACHE_MODE_OFFSET,
+		);
+		asm.load8(TAG, row, at + CACHE_MODE_OFFSET);
+		asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_GETTER, none);
+		asm.load64(T0, CELL, OBJECT_SHAPE_OFFSET);
+		// A site has no such bit, so an object with a record differs from every one.
+		asm.and64Constant(T0, T0, ShapeWord.address | OBJECT_RECORDED);
+		asm.branch64At("ne", T0, row, at + CACHE_SHAPE_OFFSET, TAG, none);
+		asm.load64(T0, CELL, OBJECT_PROTOTYPE_OFFSET);
+		asm.branch64At("ne", T0, row, at + CACHE_PROTO_OFFSET, TAG, none);
+		asm.load64(LOADED, row, at + CACHE_VALUE_OFFSET);
 	};
 	const requireObject = (object: General, miss: Label, value?: number) => {
 		if (value !== undefined && boxedKindsHere(value) === Type.object) return;
@@ -12438,6 +12469,20 @@ function encode<Relocation>(
 				});
 				return;
 			}
+			case Op.SiteGetter: {
+				// The test behind it asks the site itself.
+				if (body.fused[index] === 1) return;
+				const none = asm.label();
+				const known = asm.label();
+				loadGetter(index, none);
+				asm.bind(known);
+				resultBoxed(index, LOADED);
+				laterAt(none, () => {
+					asm.constant64(LOADED, Value.undefined);
+					asm.jump(known);
+				});
+				return;
+			}
 			case Op.MethodHome: {
 				const from = SITE_CACHE_OFFSET + CACHE_PROTO_OFFSET;
 				const { row, at } = siteRow(sites.state.get(a)! + from, 0);
@@ -13135,6 +13180,7 @@ function encode<Relocation>(
 			case Op.ViewBase:
 			case Op.SiteShape:
 			case Op.SiteMethod:
+			case Op.SiteGetter:
 			case Op.MethodHome:
 			case Op.FieldSlot:
 			case Op.Fields:

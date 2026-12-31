@@ -153,6 +153,8 @@ export function shareOf(
  * each other have no last one.
  */
 export const CALLING_DEPTH = 1;
+/** The same for the getters that a read runs, whose bodies read others of the object. */
+export const GETTER_DEPTH = 2;
 
 /** Operations, operand occurrences and revisits a family contract may examine. */
 export const CONTRACT_WORK = 32_768;
