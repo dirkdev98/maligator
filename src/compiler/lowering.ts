@@ -719,6 +719,17 @@ function int32OperandsInline(
 }
 
 /** What the versions of one body share, since none of it depends on representations. */
+/** A branch that only decides which value a phi gets. */
+interface Choice {
+	readonly phi: number;
+	readonly yes: number;
+	readonly no: number;
+	/** The blocks behind it, which take no code, and the one with the phi. */
+	readonly truthy: number;
+	readonly falsy: number;
+	readonly target: number;
+}
+
 interface Body {
 	readonly numericUse: Uint8Array;
 	/** A comparison emitted as part of the branch that follows it. */
@@ -2629,6 +2640,8 @@ function encode<Relocation>(
 	let rotated: Uint8Array | undefined;
 	/** The loops of the current version that only poll at a `NextPoll`, by header. */
 	let counted: Uint8Array | undefined;
+	/** The branches of the current version that only choose between two values. */
+	let choices = new Map<number, Choice>();
 	let deferred: Array<{
 		readonly handler: Label;
 		readonly site: number;
@@ -6723,6 +6736,7 @@ function encode<Relocation>(
 	 * that goes on has no jump over them. A loop header has its poll.
 	 */
 	const placeJumps = (region?: Uint8Array): Uint8Array | undefined => {
+		choices = findChoices(region);
 		const loopOf = analysis.loops?.innermost;
 		/** Whether a block is where the one before it leaves a loop or goes when it throws. */
 		const leavesFor = (block: number) => {
@@ -6734,6 +6748,10 @@ function encode<Relocation>(
 						loopOf !== undefined &&
 						loopOf[block] !== loopOf[block - 1];
 		};
+		const chosen = new Set(
+			[...choices.values()].flatMap(({ truthy, falsy }) => [truthy, falsy]),
+		);
+		if (region === undefined) firstChosen = chosen;
 		let placed: Uint8Array | undefined;
 		for (let block = ir.blocks - 1; block > 0; block--) {
 			const jump = ir.blockStart[block]!;
@@ -6745,6 +6763,11 @@ function encode<Relocation>(
 			)
 				continue;
 			const target = ir.a[jump]!;
+			if (chosen.has(block)) {
+				placed ??= scratch.uint8(ir.blocks);
+				placed[block] = 1;
+				continue;
+			}
 			if (
 				currentVersion === first &&
 				(planAt(block) !== first || planAt(target) !== first)
@@ -6763,6 +6786,90 @@ function encode<Relocation>(
 			placed[block] = 1;
 		}
 		return placed;
+	};
+	/**
+	 * The branches on a comparison of int32 values after which both ways only jump to one
+	 * block, and give it values that are the same or in place but for one: `if (a > b) a = b`.
+	 * The comparison then selects that value, which a processor can't mispredict.
+	 */
+	const findChoices = (region?: Uint8Array): Map<number, Choice> => {
+		const found = new Map<number, Choice>();
+		const { predecessorStart } = analysis.predecessors;
+		const onlyJumps = (block: number) =>
+			ir.op[ir.blockStart[block]!] === Op.Jump &&
+			ir.blockStart[block + 1] === ir.blockStart[block]! + 1 &&
+			predecessorStart[block + 1]! - predecessorStart[block]! === 1;
+		const outer = current;
+		for (let block = 0; block < ir.blocks; block++) {
+			if (region !== undefined && region[block] !== 1) continue;
+			const branch = ir.blockStart[block + 1]! - 1;
+			const [test, truthy, falsy] = [ir.a[branch]!, ir.b[branch]!, ir.c[branch]!];
+			if (
+				ir.op[branch] !== Op.Branch ||
+				!onlyJumps(truthy) ||
+				!onlyJumps(falsy) ||
+				body.fused[test] !== 1 ||
+				!isComparison(ir.op[test]!)
+			)
+				continue;
+			const [one, other] = [ir.blockStart[truthy]!, ir.blockStart[falsy]!];
+			const target = ir.a[one]!;
+			const plan = planAt(block);
+			if (
+				target !== ir.a[other] ||
+				loopHeader[target] === 1 ||
+				[truthy, falsy, target].some((to) => planAt(to) !== plan)
+			)
+				continue;
+			current = plan;
+			const phi = chosenBy(one, other, target);
+			if (phi >= 0 && isInt32(ir.a[test]!) && isInt32(ir.b[test]!)) {
+				const place = phi - ir.blockStart[target]!;
+				const [yes, no] = [one, other].map((jump) => ir.operands[ir.b[jump]! + place]!);
+				found.set(branch, { phi, yes: yes!, no: no!, truthy, falsy, target });
+			}
+		}
+		current = outer;
+		return found;
+	};
+	/** The only phi of `target` that gets different values from two jumps, or -1. */
+	const chosenBy = (one: number, other: number, target: number): number => {
+		let chosen = -1;
+		for (let entry = 0; entry < ir.c[one]!; entry++) {
+			const phi = ir.blockStart[target]! + entry;
+			const at = locationOf(phi);
+			if (at === NO_LOCATION) continue;
+			const [left, right] = [one, other].map((jump) => ir.operands[ir.b[jump]! + entry]!);
+			if (left === right && locationOf(left!) === at && !isConstant(ir.op[left!]!)) {
+				if (current.rep[left!] !== current.rep[phi]) return -1;
+				continue;
+			}
+			if (chosen >= 0 || at < 0 || at >= DOUBLE_BASE) return -1;
+			for (const value of [left!, right!]) {
+				const from = locationOf(value);
+				if (
+					isConstant(ir.op[value]!) ||
+					from < 0 ||
+					current.rep[value] !== current.rep[phi]
+				)
+					return -1;
+			}
+			chosen = phi;
+		}
+		return chosen;
+	};
+	const emitChoice = (test: number, { phi, yes, no }: Choice) => {
+		const op = ir.op[test]!;
+		const [a, b] = [ir.a[test]!, ir.b[test]!];
+		const right = int32Right(a, b, op);
+		const isSwapped = right === a && a !== b;
+		const relation = isSwapped ? SWAPPED[RELATIONS[op]!] : RELATIONS[op]!;
+		const left = readInt(isSwapped ? b : a, T0);
+		const immediate = int32Immediate(right, op);
+		const [to, whenTrue, whenFalse] = [phi, yes, no].map(locationOf);
+		if (immediate !== undefined)
+			asm.select64Immediate(to!, relation, 32, left, immediate, whenTrue!, whenFalse!);
+		else asm.select64(to!, relation, 32, left, readInt(right, T1), whenTrue!, whenFalse!);
 	};
 	/** Whether every value that a jump passes is where the block it goes to has it. */
 	const staysPut = (jump: number): boolean => {
@@ -6949,6 +7056,8 @@ function encode<Relocation>(
 	 * version there.
 	 */
 	let firstLabels: Array<number> = [];
+	/** The blocks that the first version has no code for, as it chooses between two values. */
+	let firstChosen: ReadonlySet<number> = new Set();
 	let firstRotated: Uint8Array | undefined;
 	let firstCounted: Uint8Array | undefined;
 	/** Whether `version` never gets to a block, so that it has no code for it. */
@@ -7186,6 +7295,8 @@ function encode<Relocation>(
 	 */
 	const regionOf = (version: Plan): Uint8Array => {
 		const region = scratch.uint8(ir.blocks);
+		const canRejoin = (block: number) =>
+			version.apart![block] === 0 && !firstChosen.has(block);
 		const stack: Array<number> = [];
 		for (const exit of exits) {
 			if (exit.target !== version) continue;
@@ -7196,8 +7307,7 @@ function encode<Relocation>(
 		}
 		while (stack.length > 0) {
 			for (const next of waysFrom(version, stack.pop()!)) {
-				if (region[next] === 1 || version.apart![next] === 0 || isSkipped(version, next))
-					continue;
+				if (region[next] === 1 || canRejoin(next) || isSkipped(version, next)) continue;
 				region[next] = 1;
 				stack.push(next);
 			}
@@ -12639,11 +12749,23 @@ function encode<Relocation>(
 				if (decided === index) {
 					// Another version of the body may decide it here.
 					decided = -1;
+					const choice = choices.get(index);
+					for (const way of choice === undefined ? [] : [choice.truthy, choice.falsy])
+						later(() => {
+							asm.bind(blockLabels[way]!);
+							emitControl(way, ir.blockStart[way]!);
+						});
 					return;
 				}
 				if (!current.guesses && asksForGuard(ir, a)) {
 					passOn(stillOpen(), block, c);
 					goTo(c);
+					return;
+				}
+				const choice = choices.get(index);
+				if (choice !== undefined) {
+					emitChoice(a, choice);
+					goTo(choice.target);
 					return;
 				}
 				const targets = branchTargets(index);
