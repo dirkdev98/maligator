@@ -13,6 +13,7 @@
 
 #include "./array_buffer_object.h"
 #include "./array_object.h"
+#include "./layout.h"
 #include "./arguments_object.h"
 #include "./async_context.h"
 #include "./async_function.h"
@@ -3420,9 +3421,43 @@ static void mal_gc_verify_spare_slots(const MalObject *object) {
     }
 }
 
+/* What compiled code counts on once it saw that an object keeps slots for names: each has
+ * the value of a plain property of that name, which nobody watches, or is vacant. */
+static void mal_gc_verify_kept_slots(const MalObject *object) {
+    const u32 kept = object->storage_kind == MAL_OBJECT_DEFERRED ? 0 : mal_object_kept_slots(object);
+    if (kept == 0) return;
+    const MalShape *shape = mal_object_shape(object);
+    const MalValue *slots = (const MalValue *) ((const u8 *) (object + 1) + sizeof(void *));
+    const bool in_cell = object->storage_kind != MAL_OBJECT_EMBEDDED && mal_object_fields(object) == slots;
+    for (u32 slot = 0; slot < kept; slot++) {
+        const MalShapeProp *prop = mal_shape_prop_in(shape, slot);
+        const bool plain = in_cell && prop != nullptr && mal_shape_attrs_are_default(prop->attrs) &&
+            !mal_object_is_observed(object);
+        if (object->storage_kind != MAL_OBJECT_EMBEDDED && (plain || slots[slot] == MAL_VALUE_VACANT)) continue;
+        fprintf(stderr, "[gc verify] object (storage=%d, layout=%u, observed=%d) holds %llx in kept slot %u of %u, "
+            "%s\n", object->storage_kind, shape->layout, mal_object_is_observed(object),
+            (unsigned long long) slots[slot], slot, kept,
+            prop == nullptr ? "whose name it lacks" : "whose property is not plain or elsewhere");
+        abort();
+    }
+    const MalLayoutType *type = mal_layout_types(shape->tree_root->layout);
+    for (; type != nullptr && type->slot != MAL_LAYOUT_NO_SLOT; type++) {
+        if (mal_layout_admits(type, slots[type->slot])) continue;
+        // One that has its properties in a table by now had the right number before that.
+        const MalShape *held = mal_object_shape(mal_value_to_object(slots[type->slot]));
+        if (held != nullptr && held->tree_root == nullptr) continue;
+        fprintf(stderr, "[gc verify] object (layout=%u) holds %llx in slot %u, which its type leaves out\n",
+            shape->tree_root->layout, (unsigned long long) slots[type->slot], type->slot);
+        abort();
+    }
+}
+
 static void mal_gc_verify_cell(MalHeapHeader *cell) {
     g_gc_verify_source = (i32) cell->type;
-    if (cell->type == MAL_HEAP_OBJECT) mal_gc_verify_spare_slots((const MalObject *) cell);
+    if (cell->type == MAL_HEAP_OBJECT) {
+        mal_gc_verify_spare_slots((const MalObject *) cell);
+        mal_gc_verify_kept_slots((const MalObject *) cell);
+    }
     if (cell->type == MAL_HEAP_ARRAY_OBJECT) mal_gc_verify_pointer_free((MalArrayObject *) cell);
     mal_gc_trace_cell(cell);
     g_gc_verify_source = -1;

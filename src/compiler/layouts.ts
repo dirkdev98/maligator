@@ -1,24 +1,36 @@
+import { ORDINARY_SHAPED_FIELDS } from "./abi.ts";
 import type { FamilyAnalysis } from "./analysis.ts";
 import { Root, SEVERAL, stepOf } from "./calls.ts";
 import type { Found, Origin } from "./calls.ts";
 import type { CopyableBody } from "./copies.ts";
 import type { PrivateEntry } from "./entries.ts";
-import { orderFields } from "./field-order.ts";
+import { keepsAll, keptNames, orderFields } from "./field-order.ts";
 import type { AddedNames, Maker } from "./field-order.ts";
 import { definedFieldName, namesKey } from "./fields.ts";
+import { COMMONJS_WRAPPER } from "./graph.ts";
 import {
+	CLOSED,
+	closingText,
 	countOf,
+	fieldTypes,
 	FamilyFlag,
+	FREE,
+	freeText,
+	isClosedLayout,
 	isConstant,
+	isKeptLayout,
+	KEPT,
 	lacksFamilyFlag,
+	layoutId,
+	layoutNames,
 	layoutText,
 	Op,
 	PRIVATE_FIELD,
 } from "./ir.ts";
-import type { FamilyIr } from "./ir.ts";
+import type { FamilyIr, FieldType } from "./ir.ts";
 import { Effect, runtime, runtimeEffects } from "./runtime-operations.ts";
 import { FIRST_ARGUMENT, isOnInstance, nameAfterInstance } from "./sites.ts";
-import { placeOf } from "./views.ts";
+import { placeOf, ViewPlace } from "./views.ts";
 
 /**
  * Where an object most likely has its fields. An ordinary object keeps the first field that it
@@ -55,7 +67,7 @@ export interface LayoutUse {
 /** The part of a family. */
 export interface FamilyLayouts {
 	readonly literals?: ReadonlyArray<
-		readonly [literal: Origin, names: Layout, at: number]
+		readonly [literal: Origin, names: Layout, at: number, isTable: boolean]
 	>;
 	/** The names that a literal adds to a copy of another object. */
 	readonly copies?: ReadonlyArray<Layout>;
@@ -136,6 +148,9 @@ export function keptByInstances(
 }
 
 export const THIS = "t";
+
+/** The `place` of a layout that a value has for the field that it was read from. */
+const FROM_FIELD = CLOSED;
 
 /** Methods that can put any property on the object that they get. */
 const ADDS_ANYTHING: ReadonlySet<string> = new Set([
@@ -248,6 +263,8 @@ export function describeLayouts(
 	const parts = new Int32Array(ir.length);
 	/** The names of the values that have several. No layout is worth a look for one. */
 	const uses = new Map<number, Set<string>>();
+	/** The first value that comes from each field, which is most likely what the others are. */
+	const fromFields = new Map<number, number>();
 	const ownNames = new Set<string>();
 	/** Literals whose names most likely end up in another object. */
 	const merged = new Set<number>();
@@ -276,6 +293,7 @@ export function describeLayouts(
 			else fills = fillsFirst || ir.literals[a[value]!]!.length === 0;
 		}
 	};
+	const runsOnce = ir.kind === "module" || ir.name === COMMONJS_WRAPPER;
 	for (let index = 0; index < ir.length; index++) {
 		switch (op[index]) {
 			case Op.Call:
@@ -298,8 +316,13 @@ export function describeLayouts(
 			case Op.GetNamed:
 			case Op.SetNamed:
 			case Op.SetNamedSloppy: {
-				const value = a[index]!;
+				let value = a[index]!;
 				const name = b[index]!;
+				if (op[value] === Op.GetNamed) {
+					const first = fromFields.get(b[value]!);
+					if (first === undefined) fromFields.set(b[value]!, value);
+					else value = first;
+				}
 				const part = parts[value]!;
 				if (part === UNSEEN)
 					parts[value] = !mayHaveLayout(ir, value)
@@ -363,11 +386,13 @@ export function describeLayouts(
 			((adds.length > 0 && adds[0] !== LOOSE) || receiver.includes(self)));
 	const described: Array<LayoutUse> = [];
 	// A constructor finds its object without most of the fields that it is to have.
-	if (!constructs && ownNames.size > 1) uses.set(-1, ownNames);
+	if (!constructs && ownNames.size > (receiver.length > 0 ? 0 : 1))
+		uses.set(-1, ownNames);
 	for (const [value, used] of uses) {
 		const names = [...used].filter(isField);
-		if (names.length < 2) continue;
 		const object = value < 0 ? receiver : (functionsOf(originOf(value)) ?? []);
+		// The caller of a method may know what it passes, which leaves no look to pay for.
+		if (names.length < (value < 0 && object.length > 0 ? 1 : 2)) continue;
 		const place = value < 0 ? THIS : placeOf(ir, value);
 		described.push({
 			...(place === undefined ? {} : { place }),
@@ -375,13 +400,18 @@ export function describeLayouts(
 			...(object.length === 0 ? {} : { object }),
 		});
 	}
-	const made: Array<readonly [Origin, Layout, number]> = [];
+	const made: Array<readonly [Origin, Layout, number, boolean]> = [];
 	const copies: Array<Layout> = [];
 	for (const [literal, names] of literals)
 		if (names.size === 0) continue;
 		else if (merged.has(literal)) copies.push([LOOSE, ...names]);
 		else if (op[literal] === Op.Object)
-			made.push([literalOf(literal), [...names], literal]);
+			made.push([
+				literalOf(literal),
+				[...names],
+				literal,
+				runsOnce && holdsConstants(ir, literal),
+			]);
 		else copies.push([...names]);
 	const count = made.length + copies.length + adds.length + described.length;
 	if (count === 0 && !constructs) return undefined;
@@ -489,7 +519,7 @@ function addsOf(
 	if (others.size === 0 && open) return names;
 	others.delete(LOOSE);
 	const all = others.delete(LOCKED)
-		? [MAYBE, ...names, ...others]
+		? [LOCKED, ...names, ...others]
 		: [
 				...names.slice(0, ordered),
 				LOOSE,
@@ -553,6 +583,11 @@ function literalNames(ir: FamilyIr, literal: number): Set<string> {
 	return names;
 }
 
+function holdsConstants(ir: FamilyIr, literal: number): boolean {
+	const values = ir.operands.subarray(ir.b[literal], ir.b[literal]! + ir.c[literal]!);
+	return values.every((value) => isConstant(ir.op[value]!) || ir.op[value] === Op.String);
+}
+
 /** What the solver reads of a family. */
 interface DescribedFamily {
 	readonly name: string;
@@ -566,6 +601,17 @@ export interface LayoutScope {
 	readonly objectOf: (origins: ReadonlyArray<Origin>) => Origin | undefined;
 	readonly functionOf: (origins: ReadonlyArray<Origin>) => string | undefined;
 	readonly parentOf: (family: string) => string | undefined;
+	/** A name for a maker that is no other's in the program. */
+	readonly idOf: (maker: Origin) => string;
+	/**
+	 * What the stores to a member of a maker and to the same one of `others` lead to, and whether
+	 * some give no object. Undefined unless all of them most likely lead to the same one, and
+	 * those of the maker itself for sure.
+	 */
+	readonly heldAt: (
+		own: Origin,
+		others: ReadonlyArray<Origin>,
+	) => { readonly object: Origin; readonly isOptional: boolean } | undefined;
 }
 
 /** What a module tells of the objects in it. */
@@ -578,7 +624,7 @@ export interface SolvedLayouts<Family> {
 
 export function solveLayouts<Family extends DescribedFamily>(
 	families: ReadonlyArray<Family>,
-	{ objectOf, functionOf, parentOf }: LayoutScope,
+	{ objectOf, functionOf, parentOf, idOf, heldAt }: LayoutScope,
 ): SolvedLayouts<Family> {
 	const byName = new Map(families.map((family) => [family.name, family.calls?.layouts]));
 	const adds = new Map<string, AddedNames>();
@@ -600,11 +646,20 @@ export function solveLayouts<Family extends DescribedFamily>(
 	const copies: Array<Layout> = [];
 	const rebuilt = rebuiltObjects(families);
 	for (const [name, described] of byName) {
-		for (const [origin, names, at] of described?.literals ?? []) {
+		for (const [origin, names, at, isTable] of described?.literals ?? []) {
 			const isMovable = !names.includes(LOCKED) && !rebuilt.has(namesKey(names));
 			const added = gather(names, () => undefined);
 			makers.set(
-				{ ...added, origin, constructs: undefined, parent: undefined, isMovable },
+				{
+					...added,
+					origin,
+					constructs: undefined,
+					parent: undefined,
+					isMovable,
+					// Its module most likely exports it as constants, which the runtime then has to
+					// see any store to. So it would leave its slots.
+					isFixed: isMovable && !isTable,
+				},
 				[name, at],
 			);
 		}
@@ -619,7 +674,9 @@ export function solveLayouts<Family extends DescribedFamily>(
 				origin: stepOf(Root.function + name, "new"),
 				constructs: name,
 				parent: inherits ? parentOf(name) : undefined,
-				isMovable: !inherits,
+				isMovable: !inherits && described.adds?.includes(LOCKED) !== true,
+				// One that is locked leaves the slots that it keeps.
+				isFixed: !inherits && described.adds?.includes(LOCKED) !== true,
 			},
 			[name, INSTANCE],
 		);
@@ -630,20 +687,102 @@ export function solveLayouts<Family extends DescribedFamily>(
 			origin: object === undefined ? undefined : objectOf(object),
 		})),
 	);
-	const placements = new Map<string, Array<Placement>>();
+	const orders = orderFields([...makers.keys()], reads);
+	const constructors = new Map(
+		[...makers.keys()].map((maker) => [maker.constructs, maker] as const),
+	);
+	const byOrigin = new Map([...makers.keys()].map((maker) => [maker.origin, maker]));
+	/** The makers that add their names to the same object before this one does, the last first. */
+	const parentsOf = (maker: Maker): ReadonlyArray<Maker> => {
+		const parents: Array<Maker> = [];
+		for (let at = maker; at.parent !== undefined && parents.length < MOST_PARENTS;) {
+			const parent = constructors.get(at.parent);
+			if (parent === undefined) break;
+			parents.push((at = parent));
+		}
+		return parents;
+	};
+	const keepers = new Map<Maker, Keeper | undefined>();
+	/** What the objects of a maker keep slots for: names of its own or only those of a parent. */
+	const keeperOf = (maker: Maker): Keeper | undefined => {
+		if (keepers.has(maker)) return keepers.get(maker);
+		// A parent in a circle, which no program runs.
+		keepers.set(maker, undefined);
+		const names = keptNames(maker, orders.get(maker)!);
+		let keeper: Keeper | undefined;
+		if (maker.parent === undefined) {
+			if (keepsAll(maker)) keeper = { maker, names, above: undefined };
+		} else {
+			const parent = constructors.get(maker.parent);
+			const above = parent === undefined ? undefined : keeperOf(parent);
+			const known = new Set<string>();
+			for (let at = above; at !== undefined; at = at.above)
+				for (const name of at.names) known.add(name);
+			const own = names.filter((name) => !known.has(name));
+			const fits = own.length > 0 && known.size + own.length <= ORDINARY_SHAPED_FIELDS;
+			keeper = above !== undefined && fits ? { maker, names: own, above } : above;
+		}
+		keepers.set(maker, keeper);
+		return keeper;
+	};
+	/** Per keeper, all whose objects have its slots. */
+	const makersBy = new Map<Keeper, Array<Maker>>();
+	for (const maker of makers.keys())
+		for (let at = keeperOf(maker); at !== undefined; at = at.above) {
+			const same = makersBy.get(at);
+			if (same === undefined) makersBy.set(at, [maker]);
+			else same.push(maker);
+		}
+	const types = typedFields(byName.values(), makersBy.keys(), (keeper, name) => {
+		// A method of a parent can store to a field that only its children have.
+		const others = new Set([...makersBy.get(keeper)!, ...parentsOf(keeper.maker)]);
+		others.delete(keeper.maker);
+		const held = heldAt(
+			stepOf(keeper.maker.origin, `.${name}`),
+			[...others].map(({ origin }) => stepOf(origin, `.${name}`)),
+		);
+		const maker = held === undefined ? undefined : byOrigin.get(held.object);
+		const type = maker === undefined ? undefined : keeperOf(maker);
+		return type && { type, isOptional: held!.isOptional };
+	});
+	const isNamed = new Set(
+		[...types.values()].flatMap((fields) => [...fields.values()].map(({ type }) => type)),
+	);
+	const wholes = new Map<Keeper, Layout>();
+	/** All that an object of a maker that keeps every name has from birth. */
+	const wholeOf = (keeper: Keeper): Layout => {
+		const known = wholes.get(keeper);
+		if (known !== undefined) return known;
+		const { maker, names, above } = keeper;
+		const fields: Array<readonly [string, FieldType]> = [];
+		// Its last mark stands for the parts of its parents as well.
+		for (let at: Keeper | undefined = keeper; at !== undefined; at = at.above)
+			for (const [name, { type, isOptional }] of types.get(at) ?? [])
+				fields.push([name, { id: idOf(type.maker.origin), isOptional }]);
+		const closing =
+			above === undefined && fields.length === 0 && !isNamed.has(keeper)
+				? CLOSED
+				: closingText(idOf(maker.origin), fields);
+		const whole = [...(above === undefined ? [] : wholeOf(above)), ...names, closing];
+		wholes.set(keeper, whole);
+		return whole;
+	};
+	const byId = new Map(
+		[...isNamed].map((keeper) => [
+			idOf(keeper.maker.origin),
+			layoutText([KEPT, ...wholeOf(keeper)]),
+		]),
+	);
 	const tree = new LayoutTree();
 	const layouts = new Map<Origin, LayoutNode>();
-	for (const [maker, { kept, names }] of orderFields([...makers.keys()], reads)) {
+	for (const [maker, order] of orders) {
+		const keeper = keeperOf(maker);
+		const kept = keeper === undefined ? [] : wholeOf(keeper);
+		const names = kept.length === 0 ? order.names : [KEPT, ...kept];
 		const known = new Set(names);
 		const rest = [...maker.names, ...maker.others].filter((name) => !known.has(name));
 		const path = rest.length === 0 ? names : [...names, LOOSE, ...rest];
 		layouts.set(maker.origin, tree.add(path));
-		if (kept.length === 0) continue;
-		const [family, at] = makers.get(maker)!;
-		const placement = [at, layoutText(kept)] as const;
-		const placed = placements.get(family);
-		if (placed === undefined) placements.set(family, [placement]);
-		else placed.push(placement);
 	}
 	for (const names of copies) tree.add(names);
 	/** What each use expects, or the layouts that its names alone can't tell apart. */
@@ -666,7 +805,12 @@ export function solveLayouts<Family extends DescribedFamily>(
 		for (const use of described.uses) {
 			const object = use.object === undefined ? undefined : objectOf(use.object);
 			const layout = object === undefined ? undefined : layouts.get(object);
-			let expected = layout === undefined ? undefined : upTo(layout, new Set(use.names));
+			let expected =
+				layout === undefined
+					? undefined
+					: isKept(layout)
+						? layout
+						: upTo(layout, new Set(use.names));
 			if (expected === undefined) {
 				const { nodes } = tree.likeliest(use.names, (own ??= ownOf(name)));
 				expected = onlyOne(nodes);
@@ -681,17 +825,123 @@ export function solveLayouts<Family extends DescribedFamily>(
 		}
 	}
 	tree.sumNoted();
-	const expected = (family: Family) =>
-		(family.calls?.layouts?.uses ?? []).flatMap((use) => {
-			const { place, names } = use;
-			const found = known.get(use);
-			const node = isOneOf(found) ? mostNoted(found) : found;
-			const layout = node === undefined ? undefined : ordered(node, new Set(names));
+	const chosen = new Map<LayoutUse, LayoutNode>();
+	for (const [use, found] of known) {
+		const node = isOneOf(found) ? mostNoted(found) : found;
+		if (node === undefined) continue;
+		// Every method that may get the object asks for all that it keeps, so that one can pass
+		// on to another what it knows. A copied body can also read more of it than this use.
+		const layout = isKept(node)
+			? ordered(commonEnd(node), undefined)
+			: ordered(node, new Set(use.names));
+		if (layout === undefined) continue;
+		chosen.set(use, layout);
+		layout.asked = true;
+	}
+	const isAsked = (layout: LayoutNode) => {
+		for (let at: LayoutNode | undefined = layout; at !== undefined; at = at.parent)
+			if (at.asked) return true;
+		return false;
+	};
+	const placements = new Map<string, Array<Placement>>();
+	// Without anything that looks for its layout, an object only keeps what sets others right.
+	const placedBy = new Set<Keeper>();
+	for (const keeper of makersBy.keys())
+		if (isNamed.has(keeper) || isAsked(layouts.get(keeper.maker.origin)!))
+			for (let at: Keeper | undefined = keeper; at !== undefined; at = at.above)
+				placedBy.add(at);
+	for (const [maker, order] of orders) {
+		const keeper = keeperOf(maker);
+		const kept =
+			keeper?.maker === maker && placedBy.has(keeper) ? wholeOf(keeper) : order.kept;
+		if (kept.length === 0) continue;
+		const [family, at] = makers.get(maker)!;
+		const placement = [at, layoutText(kept)] as const;
+		const placed = placements.get(family);
+		if (placed === undefined) placements.set(family, [placement]);
+		else placed.push(placement);
+	}
+	const texts = new Map<LayoutNode, string>();
+	const textFor = (layout: LayoutNode) => {
+		let text = texts.get(layout);
+		if (text === undefined) texts.set(layout, (text = askedText(layout)));
+		return text;
+	};
+	const expected = (family: Family) => {
+		const uses = family.calls?.layouts?.uses ?? [];
+		const found = uses.flatMap((use): ReadonlyArray<ExpectedLayout> => {
+			const { place } = use;
+			const layout = chosen.get(use);
 			if (place === undefined)
-				return layout === undefined ? [] : [{ layout: textOf(layout) }];
-			return [{ place, layout: layout === undefined ? "" : textOf(layout) }];
+				return layout === undefined ? [] : [{ layout: textFor(layout) }];
+			return [{ place, layout: layout === undefined ? "" : textFor(layout) }];
 		});
+		const names = new Set(uses.flatMap((use) => use.names));
+		const held = new Set<string>();
+		// Goes on with the fields of what it adds.
+		for (const { layout } of found)
+			for (const [name, { id }] of fieldTypes(layout)) {
+				if (!names.has(name) || held.has(id)) continue;
+				held.add(id);
+				found.push({ place: FROM_FIELD, layout: byId.get(id)! });
+			}
+		return found;
+	};
 	return { expected, placements };
+}
+
+/** A maker whose objects keep a slot for each name that it adds, behind those of its parents. */
+interface Keeper {
+	readonly maker: Maker;
+	readonly names: ReadonlyArray<string>;
+	/** What the object keeps slots for before the maker gets it. */
+	readonly above: Keeper | undefined;
+}
+
+/** What a field holds: objects of a maker, and with `isOptional` also what is no object. */
+interface TypedField {
+	readonly type: Keeper;
+	readonly isOptional: boolean;
+}
+
+/** What the text of a type can hold. */
+const PLAIN_NAME = /^[\w$]+$/;
+
+/**
+ * Per maker, the fields that only get objects of one maker as far as the module can tell, and
+ * that something reads the fields of in turn.
+ */
+function typedFields(
+	families: Iterable<FamilyLayouts | undefined>,
+	keepers: Iterable<Keeper>,
+	typeOf: (keeper: Keeper, name: string) => TypedField | undefined,
+): ReadonlyMap<Keeper, ReadonlyMap<string, TypedField>> {
+	const read = new Set<string>();
+	for (const described of families)
+		for (const { place } of described?.uses ?? [])
+			if (place?.startsWith(ViewPlace.member) === true) read.add(place.slice(1));
+	const types = new Map<Keeper, Map<string, TypedField>>();
+	for (const keeper of keepers)
+		for (const name of keeper.names) {
+			const type =
+				read.has(name) && PLAIN_NAME.test(name) ? typeOf(keeper, name) : undefined;
+			if (type === undefined) continue;
+			const fields = types.get(keeper);
+			if (fields === undefined) types.set(keeper, new Map([[name, type]]));
+			else fields.set(name, type);
+		}
+	return types;
+}
+
+/** More classes than this one after another only come from a circle. */
+const MOST_PARENTS = 32;
+
+/** The kept layout that a family most likely gets its `this` with, by `layoutText`. */
+export function receivedLayout(
+	expected: ReadonlyArray<ExpectedLayout>,
+): string | undefined {
+	return expected.find(({ place, layout }) => place === THIS && isKeptLayout(layout))
+		?.layout;
 }
 
 /**
@@ -777,31 +1027,52 @@ export function layoutFinder(
 	const places = new Map<string, Array<LayoutNode>>();
 	const unknown = new Set<string>();
 	for (const { place, layout } of expected) {
+		if (place === FROM_FIELD) continue;
 		if (layout === "") {
 			unknown.add(place!);
 			continue;
 		}
-		const node = tree.add(layout.split(","));
+		const last = tree.add(layout.split(","));
 		if (place === undefined) continue;
+		const node = last.name.startsWith(FREE) ? last.parent! : last;
 		const known = places.get(place);
 		if (known === undefined) places.set(place, [node]);
 		else known.push(node);
 	}
 	return (place, names) => {
 		const named = tree.likeliest(names);
-		let best = onlyOne(named.nodes);
-		let most = best === undefined ? 0 : named.count;
+		const guess = onlyOne(named.nodes);
+		let best = guess;
+		let most = guess === undefined ? 0 : named.count;
+		let mostThere = 0;
 		const read = new Set(names);
 		for (const node of (place === undefined ? undefined : places.get(place)) ?? []) {
 			let count = 0;
 			for (let at: LayoutNode | undefined = node; at !== undefined; at = at.parent)
 				if (read.has(at.name)) count++;
-			// By name alone, what most of them are in can be anything's.
-			if (count > 0 && count >= most) [best, most] = [upTo(node, read)!, count];
+			if (count === 0) continue;
+			// By name alone, what most of them are in can be anything's. Several kinds of object that
+			// start as this one get here when that goes on with it.
+			const isStart = count >= mostThere && isKept(node) && startsWith(guess, node);
+			if (count >= most || isStart)
+				[best, most] = [isKept(node) ? node : upTo(node, read)!, count];
+			mostThere = Math.max(mostThere, count);
 		}
 		if (place !== undefined && unknown.has(place) && !places.has(place)) return undefined;
-		return best === undefined ? undefined : namesOf(best);
+		if (best === undefined) return undefined;
+		const free = [...best.nexts.keys()].find((name) => name.startsWith(FREE));
+		return free === undefined ? namesOf(best) : [...namesOf(best), free];
 	};
+}
+
+/** The whole layouts that the types of fields name, by their ids. */
+export function typesExpected(
+	expected: ReadonlyArray<ExpectedLayout>,
+): ReadonlyMap<string, Layout> {
+	const types = new Map<string, Layout>();
+	for (const { layout } of expected)
+		if (layoutId(layout) !== "") types.set(layoutId(layout), layout.split(","));
+	return types;
 }
 
 /** One more name of the layouts that start with those before it. */
@@ -813,6 +1084,8 @@ interface LayoutNode {
 	made: number;
 	/** How many values that aren't a `this` are known to have it, or one that goes on with it. */
 	noted: number;
+	/** Whether generated code looks for it. */
+	asked: boolean;
 	/** Its place in the order in which each comes right before those that go on with it. */
 	order: number;
 	/** The place after those. */
@@ -831,6 +1104,38 @@ function namesOf(node: LayoutNode): Layout {
 }
 
 const textOf = (node: LayoutNode) => layoutText(namesOf(node));
+
+/** The names of kept slots that have a type in a layout which goes on with this one. */
+function typedBelow(node: LayoutNode, typed = new Set<string>()): ReadonlySet<string> {
+	if (node.name.startsWith(CLOSED))
+		for (const name of fieldTypes(node.name).keys()) typed.add(name);
+	for (const next of node.nexts.values()) typedBelow(next, typed);
+	return typed;
+}
+
+/** What the code that looks for a layout is told of it. */
+function askedText(node: LayoutNode): string {
+	const text = textOf(node);
+	if (!isKeptLayout(text) || isClosedLayout(text)) return text;
+	const typed = typedBelow(node);
+	return `${text},${freeText(layoutNames(text).filter((name) => !typed.has(name)))}`;
+}
+
+/** What all layouts that go on with this one go on with first. */
+function commonEnd(layout: LayoutNode): LayoutNode {
+	while (layout.nexts.size === 1) {
+		const [next] = layout.nexts.values();
+		if (next!.made !== layout.made) break;
+		layout = next!;
+	}
+	return layout;
+}
+
+/** Whether `layout` goes on with `start` or is the same. */
+function startsWith(layout: LayoutNode | undefined, start: LayoutNode): boolean {
+	while (layout !== undefined && layout !== start) layout = layout.parent;
+	return layout !== undefined;
+}
 
 /** The layout up to the last of `names` that it has. */
 function upTo(layout: LayoutNode, names: ReadonlySet<string>): LayoutNode | undefined {
@@ -859,12 +1164,22 @@ function commonStart(
 /** How many of some layouts are each one or go on with it. */
 type Parts = ReadonlyMap<LayoutNode, number>;
 
-/** The part of a layout with a known order, up to the last of `names` in it. */
-function ordered(layout: LayoutNode, names: ReadonlySet<string>): LayoutNode | undefined {
+/** Whether the objects keep the slots of the layout for its names. */
+function isKept(layout: LayoutNode): boolean {
+	let first = layout;
+	while (first.parent !== undefined) first = first.parent;
+	return first.name === KEPT;
+}
+
+/** The part of a layout with a known order, up to the last of `names` in it if there are any. */
+function ordered(
+	layout: LayoutNode,
+	names: ReadonlySet<string> | undefined,
+): LayoutNode | undefined {
 	let last: LayoutNode | undefined = layout;
 	for (let at: LayoutNode | undefined = layout; at !== undefined; at = at.parent)
 		if (at.name === LOOSE) last = at.parent;
-	return last === undefined ? undefined : upTo(last, names);
+	return last === undefined || names === undefined ? last : upTo(last, names);
 }
 
 /** The one that most other values have, when that tells it from the next. */
@@ -897,6 +1212,7 @@ class LayoutTree {
 					nexts: new Map(),
 					made: 0,
 					noted: 0,
+					asked: false,
 					order: 0,
 					end: 0,
 				};

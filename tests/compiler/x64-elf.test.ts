@@ -600,7 +600,11 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 					instruction?.mnemonic !== (stateRead ? "movsxd" : "lea") ||
 					!instruction.operands[1]?.endsWith("[rip]") ||
 					nextOffset(entry.read, instruction) - 4 !== relocation.offset ||
-					!(relocation.symbol === SITES || addressed.has(relocation.symbol))
+					!(
+						relocation.symbol === SITES ||
+						relocation.symbol === "mal_poc_vacant_object" ||
+						addressed.has(relocation.symbol)
+					)
 				)
 					problems.push(
 						`${entry.family.symbol}: ${JSON.stringify(relocation)} on ${JSON.stringify(instruction)}`,

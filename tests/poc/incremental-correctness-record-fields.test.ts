@@ -250,8 +250,6 @@ console.log(use(7), other(7), noise())
 						"span.js#span",
 						"span.js#span:numbers",
 						"span.js#use",
-						// Without the entry that gave its fields, the object has them where `shared` does.
-						"span.js#width",
 					],
 				},
 				{
@@ -268,6 +266,8 @@ console.log(use(7), other(7), noise())
 						"span.js#span",
 						"span.js#span/<get end>",
 						"span.js#use",
+						// An object with a getter has no fixed place for that name, so it looks for `shared`.
+						"span.js#width",
 					],
 				},
 				{

@@ -99,6 +99,8 @@ export const Question = {
 	storing: "a",
 	/** Asked by a module that does, of the same id. No answer depends on it. */
 	stores: "b",
+	/** What a store or a result can be besides what is known of it, by the path to it. */
+	gap: "g",
 	/** The private entry of a family. */
 	entry: "e",
 	/** Which calls can take a copy of a family's body. */
@@ -110,6 +112,8 @@ export const Question = {
 	runner: "w",
 	/** The slots that the objects which it makes keep for names. */
 	placements: "l",
+	/** The kept layout that a family most likely gets its `this` with. */
+	receives: "y",
 	/** The calls and classes that decide a family's result next to what it returns itself. */
 	origins: "o",
 	/** The kinds of what a family returns. */

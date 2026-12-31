@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 180;
+export const PACK_ABI_VERSION = 181;
 export const BUILTIN_RESULT_WORDS = 8;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
@@ -138,8 +138,10 @@ export const HELPERS = {
 	copyContext: "_mal_poc_copy_context",
 	newReceiver: "_mal_poc_new_receiver",
 	keepSlots: "_mal_poc_keep_slots",
+	keepMoreSlots: "_mal_poc_keep_more_slots",
 	newInstance: "_mal_poc_new_instance",
 	learnInstance: "_mal_poc_learn_instance",
+	learnFields: "_mal_poc_learn_fields",
 	construct: "_mal_poc_construct",
 	superConstruct: "_mal_poc_super_construct",
 	constructed: "_mal_poc_constructed",
@@ -207,6 +209,7 @@ export const KEPT_HELPERS = [
 	HELPERS.storeField,
 	HELPERS.newInstance,
 	HELPERS.learnInstance,
+	HELPERS.learnFields,
 	HELPERS.setElement,
 	HELPERS.setElementSloppy,
 	HELPERS.binary,
@@ -706,10 +709,11 @@ export const SHAPE_PROPERTIES_OFFSET = 8;
 export const SHAPE_SLOT_END_OFFSET = 5;
 export const SHAPE_BY_SLOT_OFFSET = 56;
 export const SHAPE_PROPERTY_SIZE = 16;
-export const SHAPE_PROPERTY_SLOT_OFFSET = 8;
 export const SHAPE_PROPERTY_PLACE_OFFSET = 8;
 /** The byte of a row whose bit `SHAPE_ACCESSOR_BIT` says that the property has no value. */
 export const SHAPE_PROPERTY_ATTRIBUTES_OFFSET = 12;
+/** Right behind the attributes, and zero unless the field has a type. */
+export const SHAPE_PROPERTY_TYPED_OFFSET = 13;
 export const SHAPE_WRITABLE_BIT = 0;
 export const SHAPE_ACCESSOR_BIT = 3;
 export const ENUMERATION_MISS_LIMIT = 8;
@@ -798,6 +802,8 @@ export const LAYOUT_SHAPE_OFFSET = 8;
 /** How often it was asked to learn, and when it stops. */
 export const LAYOUT_ATTEMPTS_OFFSET = 16;
 export const LAYOUT_ATTEMPTS = 32;
+/** In the counts for `learnFields`: the object has slots from the constructor of a parent. */
+export const FIELDS_BEHIND_PARENT = 1 << 15;
 export const LAYOUT_SETTLED_OFFSET = 20;
 export const LAYOUT_CONSTRUCTOR_OFFSET = 24;
 export const LAYOUT_PROTOTYPE_OFFSET = 32;
@@ -876,6 +882,11 @@ export const SHAPE_ADDRESS_SHIFT = 6;
  */
 export const CACHE_MODE_TRANSITION = 8;
 export const CACHE_CHILD_OFFSET = 16;
+/** The same for a field that has a type: which layouts its objects have, or if it can have none. */
+export const CACHE_MODE_TYPED_TRANSITION = 30;
+export const CACHE_TYPE_FIRST_OFFSET = 58;
+export const CACHE_TYPE_COUNT_OFFSET = 60;
+export const CACHE_TYPE_OPTIONAL_OFFSET = 62;
 export const CACHE_PROTOTYPES_OFFSET = 40;
 /** `MalArrayObject`'s dense elements, the u32 count of leading dense slots, and flags. */
 export const ARRAY_ELEMENTS_OFFSET = 24;

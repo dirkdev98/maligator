@@ -9,6 +9,7 @@
 #include "ascii.h"
 #include "gc.h"
 #include "heap_symbol.h"
+#include "layout.h"
 #include "perf_stats.h"
 #include "value_ops.h"
 #include "vm.h"
@@ -413,6 +414,7 @@ static void mal_object_dictionarize(MalObject *object) {
     }
     mal_object_note_prototype_mutation(object);
     MalShape *shape = mal_object_shape(object);
+    mal_object_leave_slots(object);
     MalTable *table = mal_object_ensure_overflow(object);
     MalTable *destination = mal_object_has_public_overflow(object)
         && mal_table_size(table) != 0 ? mal_table_new() : table;
@@ -549,7 +551,7 @@ static bool mal_object_evict_shaped_private(MalObject *object) {
     MalTable *table = mal_object_ensure_overflow(object);
     MalShape *public_shape = shape->tree_root;
     MalValue values[MAL_SHAPE_MAX_INLINE_SLOTS];
-    for (u32 slot = 0; slot < public_shape->slot_end; slot++) values[slot] = MAL_VALUE_EMPTY;
+    for (u32 slot = 0; slot < public_shape->slot_end; slot++) values[slot] = MAL_VALUE_VACANT;
     for (u32 i = 0; i < count; i++) {
         const MalShapeProp *prop = &shape->props[i];
         MalValue value = mal_object_field_load(object, prop->slot);
@@ -659,6 +661,7 @@ void mal_object_set_integrity_level(MalObject *object, bool clear_writable) {
         mal_invalidate_watched_attributes();
     }
     if (!noted_prototype_mutation) mal_object_note_prototype_mutation(object);
+    mal_object_leave_slots(object);
     // Seal/freeze changes the attributes of shaped data uniformly, so move to the
     // canonical integrity variant without moving any values.
     if (has_shape_properties) mal_object_set_shape(object, mal_shape_set_integrity(mal_object_shape(object), clear_writable));
@@ -687,6 +690,7 @@ void mal_object_lock_originals(MalObject *object) {
         array->length_shown_writable = array->length_writable;
         array->length_writable = false;
     }
+    mal_object_leave_slots(object);
     mal_object_set_shape(object, mal_shape_lock(mal_object_shape(object)));
     if (!mal_object_has_public_overflow(object)) return;
     MalTable *table = mal_object_overflow(object);
@@ -1124,6 +1128,7 @@ static inline __attribute__((always_inline)) MalDefineOwnStatus mal_object_defin
                     if (mal_object_storage_is_borrowed(object)) {
                         mal_object_materialize_borrowed_storage(object);
                     }
+                    if (next != mal_object_shape(object)) mal_object_leave_slots(object);
                     MalValue field = mal_object_descriptor_field(desc);
                     bool layout = next != mal_object_shape(object) && mal_heap_concurrent_objects_possible() &&
                         mal_heap_layout_begin(mal_gc_current_heap(), &object->header);
@@ -1298,6 +1303,7 @@ bool mal_object_try_append_shaped_values(
         mal_gc_card(&object->header, prop->key);
     }
     mal_object_set_shape(object, plan->final);
+    mal_object_check_types(object);
     return true;
 }
 
@@ -1314,7 +1320,7 @@ static void mal_object_close_gap(MalValue *fields, const MalShape *shape, const 
     MalValue values[MAL_SHAPE_MAX_INLINE_SLOTS];
     for (u32 i = 0; i < next->inline_count; i++)
         values[next->props[i].slot] = fields[shape->props[i < index ? i : i + 1].slot];
-    if (shape->props[index].slot < kept) fields[shape->props[index].slot] = MAL_VALUE_EMPTY;
+    if (shape->props[index].slot < kept) fields[shape->props[index].slot] = MAL_VALUE_VACANT;
     for (u32 slot = kept; slot < shape->slot_end; slot++)
         fields[slot] = slot < next->slot_end ? values[slot] : mal_value_new_undefined();
 }
@@ -1326,6 +1332,9 @@ static bool mal_object_remove_shaped(MalObject *object, u32 index) {
     MalShape *next = mal_shape_remove_property(mal_gc_current_heap(), shape, index);
     if (next == nullptr) return false;
     if (mal_object_storage_is_borrowed(object)) mal_object_materialize_borrowed_storage(object);
+    const bool dictionary = next->inline_count == 0 && !mal_object_strings_shaped(object);
+    // The table can move names back to shaped storage in a different slot order.
+    if (dictionary) mal_object_leave_slots(object);
     MalValue *fields = mal_object_fields_nonempty(object);
     // Every moved slot is overwritten, so shade each for the snapshot barrier.
     for (u32 slot = mal_shape_is_in_order(shape) ? index : 0; slot < shape->slot_end; slot++)
@@ -1334,8 +1343,7 @@ static bool mal_object_remove_shaped(MalObject *object, u32 index) {
         mal_heap_layout_begin(mal_gc_current_heap(), &object->header);
     mal_object_close_gap(fields, shape, next, index);
     // Names in the table stay behind every name that the object gets later.
-    mal_object_set_shape(object, next->inline_count == 0 && !mal_object_strings_shaped(object)
-        ? mal_shape_dictionary_empty() : next);
+    mal_object_set_shape(object, dictionary ? mal_shape_dictionary_empty() : next);
     mal_heap_layout_end(&object->header, layout);
     return true;
 }
@@ -1501,7 +1509,8 @@ static void mal_object_record_add(
     const MalShape *child = mal_object_shape(object);
     if (child->inline_count != shape->inline_count + 1 ||
         child->props[child->inline_count - 1].key != key.value ||
-        child->props[child->inline_count - 1].attrs != (u8) MAL_DEFAULT_DATA_FLAGS) {
+        child->props[child->inline_count - 1].attrs != (u8) MAL_DEFAULT_DATA_FLAGS ||
+        child->props[child->inline_count - 1].typed) {
         return;
     }
     for (const MalObject *cursor = mal_object_prototype(object); cursor != nullptr;
@@ -1534,11 +1543,11 @@ void mal_object_set_fields(
         cache->epoch == mal_prototype_chain_epoch) {
         MalShape *final = cache->final;
         mal_object_grow_slots(object, start->slot_end, final->slot_end);
-        for (u32 index = 0; index < count; index++) {
+        for (u32 index = 0; index < count; index++)
             mal_object_field_initialize(
                 object, final, final->props[start->inline_count + index].slot, values[index]);
-        }
         mal_object_set_shape(object, final);
+        mal_object_check_types(object);
         return;
     }
     for (u32 index = 0; index < count; index++) {

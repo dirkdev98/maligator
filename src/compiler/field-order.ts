@@ -28,8 +28,10 @@ export interface Maker extends AddedNames {
 	readonly constructs: string | undefined;
 	/** The function that adds its names first, so that only that can keep slots for any. */
 	readonly parent: string | undefined;
-	/** Whether it can keep slots at all. */
+	/** Whether it can have its names in another order than it adds them in. */
 	readonly isMovable: boolean;
+	/** Whether its objects most likely keep a slot for a name until they go. */
+	readonly isFixed: boolean;
 }
 
 /** The names that code reads of one value, and the maker of it, when that is known. */
@@ -120,6 +122,20 @@ export function orderFields(
 	}
 	for (const maker of makers) if (!orders.has(maker)) orders.set(maker, inOrder(maker));
 	return orders;
+}
+
+/** Whether the objects of a maker can keep a slot for each name that it may add. */
+export function keepsAll({ names, others, isFixed }: Maker): boolean {
+	return (
+		isFixed &&
+		names.length + others.length <= ORDINARY_SHAPED_FIELDS &&
+		(names.some(isPublic) || others.some(isPublic))
+	);
+}
+
+/** All of those names by slot, those that something reads before the others. */
+export function keptNames(maker: Maker, { names }: FieldOrder): ReadonlyArray<string> {
+	return [...new Set([...names, ...maker.names, ...maker.others])].filter(isPublic);
 }
 
 const inOrder = ({ names, ordered }: Maker): FieldOrder => ({

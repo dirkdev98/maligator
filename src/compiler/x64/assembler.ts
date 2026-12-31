@@ -565,6 +565,8 @@ export class Assembler {
 	readonly #relocations: Array<X64Relocation & { offset: number }> = [];
 	#removed: Uint32Array | undefined;
 	#hasRoom = false;
+	/** Where the last label is. */
+	#bound = -1;
 	/** Whether a jump gets room that keeps it within a `JUMP_BLOCK`, as one in a loop should. */
 	#fixedBranch = -1;
 	keepsJumpsWhole = false;
@@ -590,11 +592,19 @@ export class Assembler {
 
 	bind(label: number): void {
 		if (this.#labels[label]! >= 0) fail(`label ${label} bound twice`);
-		this.#labels[label] = this.#out.size;
+		this.#labels[label] = this.#bound = this.#out.size;
 		this.#labelFixups[label] = this.#fixups.length / 2;
 		this.#out.lastAt = -1;
 		if (this.#out.holdsSlots) forgetSlots(this.#out);
 		this.#out.narrow = 0;
+	}
+
+	takeBack(offset: number): boolean {
+		if (this.#bound === this.#out.size) return false;
+		this.#out.size = offset;
+		this.#out.lastAt = -1;
+		while (this.#fixups.at(-2)! >= offset) this.#fixups.length -= 2;
+		return true;
 	}
 
 	/**

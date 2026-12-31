@@ -353,6 +353,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.branch32Immediate("lt", a, 0, to);
 	}
 
+	branchNegative64(a: General, to: Label): void {
+		this.branch64Immediate("lt", a, 0, to);
+	}
+
 	branchBit(a: General, bit: number, set: boolean, to: Label): void {
 		if (to >= NEAR) {
 			if (set) this.tbnz(a, bit, to - NEAR);

@@ -2460,6 +2460,7 @@ class BodyCopier {
 	/** The copies that differ in nothing, laid out once. */
 	readonly #bodies = new Map<string, FamilyIr>();
 	#captured: ReadonlyMap<number, ReadonlyMap<string, number | undefined>> | undefined;
+	#read: Uint8Array | undefined;
 	readsOwn = false;
 
 	constructor(
@@ -2696,6 +2697,9 @@ class BodyCopier {
 				this.#forward.set(value, only.values[at]!);
 			return block;
 		}
+		// A phi that nothing reads would still take a register on every way there.
+		const isRead = this.#isRead(call);
+		if (!isRead) results.shift();
 		const last = this.#writer.newBlock();
 		if (calls !== undefined) {
 			const remaining = graph.blocks[calls]!;
@@ -2703,13 +2707,23 @@ class BodyCopier {
 			returned.push({ block: remaining, values: [missed] });
 		}
 		for (const { block: from, values } of returned)
-			from.push(this.#writer.jump(last, position, values));
+			from.push(this.#writer.jump(last, position, isRead ? values : values.slice(1)));
 		for (const value of results) {
 			const result = this.#writer.operation(Op.Phi, position);
 			this.#forward.set(value, result);
 			graph.blocks[last]!.push(result);
 		}
 		return last;
+	}
+
+	/** Whether the family reads what a call returns. */
+	#isRead(call: number): boolean {
+		if (this.#read === undefined) {
+			const read = (this.#read = new Uint8Array(this.#ir.length));
+			for (let index = 0; index < read.length; index++)
+				forEachValueOperand(this.#ir, index, (value) => (read[value] = 1));
+		}
+		return this.#read[call] === 1;
 	}
 
 	/** Has the receiver that a copied constructor fills in keep the slots that its own does. */

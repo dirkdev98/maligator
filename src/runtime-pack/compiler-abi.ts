@@ -293,7 +293,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	SHAPE_SLOT_END_OFFSET: "offsetof(MalShape, slot_end)",
 	SHAPE_PROPERTY_PLACE_OFFSET: "offsetof(MalShapeProp, slot)",
 	SHAPE_PROPERTY_ATTRIBUTES_OFFSET: "offsetof(MalShapeProp, attrs)",
-	SHAPE_PROPERTY_SLOT_OFFSET: "offsetof(MalShapeProp, slot)",
+	SHAPE_PROPERTY_TYPED_OFFSET: "offsetof(MalShapeProp, typed)",
 	SHAPE_WRITABLE_BIT: "__builtin_ctz(MAL_PROPERTY_WRITABLE)",
 	SHAPE_ACCESSOR_BIT: "__builtin_ctz(MAL_PROPERTY_ACCESSOR)",
 	SHAPE_SPECIAL_ATTRIBUTES:
@@ -330,6 +330,13 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	CACHE_SLOT_OFFSET: "offsetof(MalInlineCache, slot)",
 	CACHE_OTHER_SHAPES_OFFSET: "offsetof(MalInlineCache, poly_shape)",
 	CACHE_OTHER_SLOTS_OFFSET: "offsetof(MalInlineCache, poly_data)",
+	CACHE_MODE_TYPED_TRANSITION: "MAL_IC_MODE_TYPED_TRANSITION",
+	CACHE_TYPE_FIRST_OFFSET:
+		"offsetof(MalInlineCache, poly_data) + MAL_IC_TYPE_START + offsetof(MalIcType, first)",
+	CACHE_TYPE_COUNT_OFFSET:
+		"offsetof(MalInlineCache, poly_data) + MAL_IC_TYPE_START + offsetof(MalIcType, count)",
+	CACHE_TYPE_OPTIONAL_OFFSET:
+		"offsetof(MalInlineCache, poly_data) + MAL_IC_TYPE_START + offsetof(MalIcType, optional)",
 	CACHE_OTHER_SHAPES: "MAL_IC_POLY_EXTRA",
 	CACHE_TABLE_ROW_OFFSET: "offsetof(MalInlineCache, entry)",
 	CACHE_MODE_OWN_TABLE: "MAL_IC_MODE_OWN_TABLE",

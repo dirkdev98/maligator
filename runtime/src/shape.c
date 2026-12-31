@@ -100,7 +100,7 @@ static void mal_shape_set_row(MalShape *child, u32 index, MalShapeProp row) {
     child->props[index] = row;
     if (child->by_slot == child->props) return;
     ((MalShapeProp *) child->by_slot)[row.slot] =
-        (MalShapeProp) {.key = row.key, .slot = index, .attrs = row.attrs};
+        (MalShapeProp) {.key = row.key, .slot = index, .attrs = row.attrs, .typed = row.typed};
 }
 
 static MalShapeTransition *mal_shape_new_child(
@@ -395,11 +395,6 @@ MalShape *mal_shape_dictionary_empty(void) {
     return &g_dictionary_empty_shape;
 }
 
-bool mal_shape_attrs_are_default(u8 attrs) {
-    return attrs
-        == (u8) (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
-}
-
 i32 mal_shape_find_wide(const MalShape *shape, MalKey key, MalShapeFindCaller caller) {
     // Empty and single-property shapes are handled by the header fast path.
     if (shape->inline_count <= 1) abort();
@@ -566,9 +561,9 @@ static u32 mal_shape_slot_for(const MalShape *shape, MalKey key) {
     return shape->slot_end;
 }
 
-MalShape *mal_shape_reserve(MalShape *shape, MalKey key) {
+static MalShape *mal_shape_reserve_slots(MalShape *shape, MalKey key, u32 added) {
     const u32 slot = shape->slot_end;
-    if (shape->inline_count != 0 || slot >= MAL_SHAPE_ORDINARY_SLOTS) abort();
+    if (shape->inline_count != 0 || slot + added > MAL_SHAPE_ORDINARY_SLOTS) abort();
     u32 comparisons = 0;
     u64 hash;
     if (shape->transition_index != nullptr &&
@@ -585,16 +580,17 @@ MalShape *mal_shape_reserve(MalShape *shape, MalKey key) {
         }
     }
     // The names of an empty shape are in the order of their slots already.
-    MalShapeProps *list = mal_shape_props_new(mal_shape_dictionary_empty(), slot + 1);
+    MalShapeProps *list = mal_shape_props_new(mal_shape_dictionary_empty(), slot + added);
     if (slot > 0) memcpy(list->rows, shape->props, sizeof(MalShapeProp) * slot);
-    list->rows[slot] = (MalShapeProp) {.key = key.value, .slot = slot};
-    list->count = (u16) (slot + 1);
+    if (added > 0) list->rows[slot] = (MalShapeProp) {.key = key.value, .slot = slot};
+    list->count = (u16) (slot + added);
     MalShapeTransition *transition = mal_shape_new_child(shape, 0, list, true);
     MalShape *child = transition->child;
-    child->slot_end = (u8) (slot + 1);
+    child->slot_end = (u8) (slot + added);
     child->tree_root = child;
     child->by_slot = child->props;
     child->append_parent = shape;
+    child->layout = mal_layout_keeping(shape->layout, list->rows, slot + added, added > 0 ? 0 : key.value);
     transition->key = key.value;
     transition->attrs = MAL_SHAPE_RESERVED_ATTRS;
     transition->kind = MAL_SHAPE_TRANSITION_RESERVE;
@@ -608,6 +604,14 @@ MalShape *mal_shape_reserve(MalShape *shape, MalKey key) {
         shape->transition_index = mal_shape_transition_index_build(shape->transitions);
     }
     return child;
+}
+
+MalShape *mal_shape_reserve(MalShape *shape, MalKey key) {
+    return mal_shape_reserve_slots(shape, key, 1);
+}
+
+MalShape *mal_shape_close(MalShape *shape, MalKey key) {
+    return mal_shape_reserve_slots(shape, key, 0);
 }
 
 MalShape *mal_shape_add_property(MalShape *shape, MalKey key, u8 attrs) {
@@ -667,12 +671,17 @@ MalShape *mal_shape_add_property(MalShape *shape, MalKey key, u8 attrs) {
     MalShape *child = transition->child;
     if (!shares)
         for (u32 index = 0; index < count; index++) mal_shape_set_row(child, index, shape->props[index]);
-    mal_shape_set_row(child, count, (MalShapeProp) {.key = key.value, .attrs = attrs, .slot = slot});
+    mal_shape_set_row(child, count, (MalShapeProp) {
+        .key = key.value, .attrs = attrs, .slot = slot, .typed = mal_layout_types_slot(shape, slot)});
     list->count = (u16) (count + 1);
 
     if (slot >= child->slot_end) child->slot_end = (u8) (slot + 1);
     child->append_parent = shape;
-    child->layout = mal_layout_after(child, shape->layout);
+    // Objects with kept slots have their number from birth, except where one holds an accessor or
+    // such. Nothing gives one to an object that was made without it.
+    const u32 kept = mal_shape_kept_slots(shape);
+    if (kept == 0) child->layout = mal_layout_after(child, shape->layout);
+    else child->layout = slot >= kept || mal_shape_attrs_are_default(attrs) ? shape->layout : 0;
     transition->key = key.value;
     transition->attrs = attrs;
     transition->kind = MAL_SHAPE_TRANSITION_ADD;

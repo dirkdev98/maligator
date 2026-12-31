@@ -108,7 +108,7 @@ export function verifySsa(ir: FamilyIr): DominatorTree | undefined {
 	if (census[FamilyFlag.handlers] !== 0) verifyExceptions(ir, phiCount);
 	if (ir.op[0] === Op.Resuming) verifyRestores(ir);
 	if (census[FamilyFlag.loop] !== 0) verifyCounts(ir);
-	if (ir.op.includes(Op.Cell) || ir.op.includes(Op.Layout)) verifyAddresses(ir);
+	if (census[FamilyFlag.addresses] !== 0) verifyAddresses(ir);
 	verifyCensus(ir, census);
 	return tree;
 }
@@ -197,6 +197,14 @@ function verifyAddresses(ir: FamilyIr): void {
 		}
 		forEachValueOperand(ir, index, (value, slot) => {
 			if (!isAddress(op[value]!)) return;
+			// A call tells a method that is known what it found of the receiver.
+			if (
+				op[value] === Op.Layout &&
+				op[index] === Op.GuardedCallMethod &&
+				typeof slot === "object" &&
+				slot.list === b[index]! + 1
+			)
+				return;
 			if (slot !== "a" || !takesCell(ir, index))
 				failure(ir, `v${index}: reads the address v${value} as a value`);
 			if (op[value] !== Op.Layout) return;

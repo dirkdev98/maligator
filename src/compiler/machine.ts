@@ -165,6 +165,11 @@ export interface Machine<Relocation = unknown> {
 	/** Whether a branch so far goes to the label. */
 	isUsed(label: Label): boolean;
 	bind(label: Label): void;
+	/**
+	 * Takes back a branch that compared a register with zero, which is all the code from `offset`
+	 * on, unless a label is behind it.
+	 */
+	takeBack(offset: number): boolean;
 	/** Says whether a loop runs the code from here on, for a target that places jumps by that. */
 	enterCode?(inLoop: boolean): void;
 	/** Native entry offsets that callers name cannot move when local branches relax. */
@@ -190,6 +195,7 @@ export interface Machine<Relocation = unknown> {
 	/** Whether `b` is the negation of `a`, or isn't. Clobbers `a`. */
 	branchNegation64(a: General, b: General, negation: boolean, to: Label): void;
 	branchNegative32(a: General, to: Label): void;
+	branchNegative64(a: General, to: Label): void;
 	/** The sign bit goes to any label, another one to a `near` label. */
 	branchBit(a: General, bit: number, set: boolean, to: Label): void;
 	/** Whether the low 32 bits of `a` have any bit of `mask`. */

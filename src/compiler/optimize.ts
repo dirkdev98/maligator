@@ -47,8 +47,8 @@ import type { FoldedRecords } from "./records.ts";
 import { takeFoldedApart, takeLiteralsApart } from "./records.ts";
 import { runtime } from "./runtime-operations.ts";
 import { suspensionBetween } from "./suspend.ts";
-import { kindsByOperation, kindsIn } from "./types.ts";
-import { ANY, Type, TYPEOF_ANSWERS } from "./value-types.ts";
+import { kindsAtMost, kindsIn } from "./types.ts";
+import { Type, TYPEOF_ANSWERS } from "./value-types.ts";
 
 export interface OptimizeOptions {
 	/** The value of each `constantRefs` entry, when facts resolved it. */
@@ -1147,11 +1147,44 @@ function countEnumerations(
 }
 
 /**
+ * Whether the answer of a test is known, or that of a branch on some way there. Function bodies
+ * that were copied into a family leave these: what the call passes settles a test of its
+ * callee, and a constant that the callee returns settles one of its caller.
+ */
+export function hasKnownAnswer(ir: FamilyIr): boolean {
+	const kindsHere = (value: number) => kindsAtMost(ir, value);
+	/** Per phi: whether a jump before it brings a constant. */
+	const mayBeConstant = new Uint8Array(ir.length);
+	for (let index = 0; index < ir.length; index++) {
+		const op = ir.op[index]!;
+		if (TESTS.has(op)) {
+			if (settledByKinds(ir, index, kindsHere) !== undefined) return true;
+		} else if (op === Op.Jump) {
+			const phis = ir.blockStart[ir.a[index]!]!;
+			const start = ir.b[index]!;
+			for (let at = 0; at < ir.c[index]!; at++)
+				if (isConstant(ir.op[ir.operands[start + at]!]!)) mayBeConstant[phis + at] = 1;
+		} else if (op === Op.Branch && mayBeConstant[ir.a[index]!] === 1) return true;
+	}
+	return false;
+}
+
+const TESTS: ReadonlySet<number> = new Set([
+	Op.Eq,
+	Op.Ne,
+	Op.StrictEq,
+	Op.StrictNe,
+	Op.IsNullish,
+	Op.TypeofIs,
+	Op.Not,
+]);
+
+/**
  * The kinds of a value in `block` as far as its operation and the branches on the way there
  * tell, without the solve that a phi needs.
  */
 function kindsOf(analysis: FamilyAnalysis, value: number, block: number): number {
-	return kindsIn(analysis, value, kindsByOperation(analysis.ir, value) ?? ANY, block);
+	return kindsIn(analysis, value, kindsAtMost(analysis.ir, value), block);
 }
 
 /**

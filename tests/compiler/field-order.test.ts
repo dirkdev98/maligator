@@ -11,6 +11,7 @@ const literal = (origin: string, ...names: ReadonlyArray<string>): Maker => ({
 	constructs: undefined,
 	parent: undefined,
 	isMovable: true,
+	isFixed: true,
 });
 
 const constructor = (

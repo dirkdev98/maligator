@@ -1375,7 +1375,16 @@ function targetAt(
 	const { resolver, module, requests, keepCalls, work } = asking;
 	const family = resolver.ask(target.module, Question.family, target.family)!;
 	if (family.needsNew) return undefined;
-	const direct = keepCalls ? undefined : family.direct;
+	const receives =
+		family.direct?.receiver === true && !keepCalls
+			? resolver.ask(target.module, Question.receives, target.family)
+			: undefined;
+	const direct = keepCalls
+		? undefined
+		: family.direct && {
+				...family.direct,
+				...(receives === undefined ? {} : { receives }),
+			};
 	const { consumes, kept } = request;
 	// Without a store that says so: methods of a prototype read `this`.
 	const isOwn =

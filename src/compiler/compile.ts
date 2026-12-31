@@ -7,7 +7,15 @@ import { moduleImageHeader } from "./closed-commonjs-graph.ts";
 import { CompileError } from "./diagnostics.ts";
 import type { FamilyInputs } from "./facts.ts";
 import { countedCells, familySymbol } from "./graph.ts";
-import { Op } from "./ir.ts";
+import {
+	closingText,
+	FamilyFlag,
+	fieldTypes,
+	hasFamilyFlag,
+	KEPT,
+	MADE,
+	Op,
+} from "./ir.ts";
 import { CodegenLimit, generate } from "./lowering.ts";
 import { calledSymbol, checkEntries, definitionRow, planFamily } from "./plan.ts";
 import type { FamilyPlan } from "./plan.ts";
@@ -15,6 +23,7 @@ import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import type { AllocationMode } from "./regalloc.ts";
 import { sourceFile } from "./request-names.ts";
+import { keepsSlots, keptTextOf } from "./sites.ts";
 import type { FamilySymbols, RowTargets, Target } from "./target.ts";
 import { x64Elf } from "./x64/target.ts";
 
@@ -272,8 +281,16 @@ export function emitNativePlan(
 		format.verify(written.bytes, machine, names);
 		lap("verify");
 		const layouts = new Set<string>();
-		for (let index = 0; index < ir.length; index++)
-			if (ir.op[index] === Op.Layout) layouts.add(ir.names[ir.b[index]!]!);
+		/** The runtime has to know the types of the fields of what this makes, and who has its type. */
+		const askFor = (kept: string) => {
+			layouts.add(`${MADE}${KEPT},${kept}`);
+			for (const { id } of fieldTypes(kept).values()) layouts.add(closingText(id, []));
+		};
+		if (hasFamilyFlag(ir, FamilyFlag.layouts) || hasFamilyFlag(ir, FamilyFlag.receivers))
+			for (let index = 0; index < ir.length; index++)
+				if (ir.op[index] === Op.Layout) layouts.add(ir.names[ir.b[index]!]!);
+				else if (keepsSlots(ir, index)) askFor(keptTextOf(ir, index));
+		for (const kept of ir.kept?.values() ?? []) askFor(kept);
 		return {
 			name,
 			symbol: names.symbol,

@@ -143,6 +143,10 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.bind(label);
 	}
 
+	takeBack(offset: number): boolean {
+		return this.#asm.takeBack(offset);
+	}
+
 	keepLastBranchSize(): void {
 		this.#asm.keepLastBranchSize();
 	}
@@ -213,6 +217,11 @@ export class X64Machine implements Machine<X64Relocation> {
 
 	branchNegative32(a: number, to: number): void {
 		this.#asm.test(32, a, a);
+		this.#asm.jcc(Cc.s, to);
+	}
+
+	branchNegative64(a: number, to: number): void {
+		this.#asm.test(64, a, a);
 		this.#asm.jcc(Cc.s, to);
 	}
 

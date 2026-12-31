@@ -8,6 +8,7 @@
 #include "gc.h"
 #include "heap.h"
 #include "intrinsics.h"
+#include "layout.h"
 #include "perf_stats.h"
 #include "profile.h"
 #include "vm.h"
@@ -172,6 +173,7 @@ static void *mal_own_data_guard(MalValue *guard) {
 }
 
 void mal_object_watch_own_data(MalObject *object, MalValue *guard) {
+    mal_object_leave_slots(object);
     object->shape_word |= MAL_OBJECT_OBSERVED;
     mal_heap_cell_needs_finalizer(&object->header);
     mal_prototype_dependency_link(mal_prototype_dependency_alloc(), object, mal_own_data_guard(guard));
@@ -349,6 +351,55 @@ static void mal_object_reserve_field_storage(MalObject *object, u32 capacity) {
     mal_heap_cell_needs_finalizer(&object->header);
 }
 
+static MalValue *mal_object_cell_slots(MalObject *object) {
+    return (MalValue *) ((u8 *) (object + 1) + sizeof(void *));
+}
+
+/** Empties the kept slots of an object whose fields are elsewhere by now. */
+static void mal_object_clear_kept_slots(MalObject *object, u32 kept) {
+    // A helper thread may read them.
+    _Atomic(MalValue) *slots = (_Atomic(MalValue) *) mal_object_cell_slots(object);
+    for (u32 slot = 0; slot < kept; slot++)
+        atomic_store_explicit(&slots[slot], MAL_VALUE_VACANT, memory_order_relaxed);
+}
+
+static MalValue *mal_object_slots_alloc(u32 capacity);
+
+void mal_object_vacate_slots(MalObject *object) {
+    const u32 kept = mal_object_kept_slots(object);
+    if (kept == 0 || mal_object_fields(object) != mal_object_cell_slots(object)) return;
+    const u32 count = mal_object_shape(object)->slot_end;
+    const u32 capacity = object->slot_capacity;
+    bool layout = mal_object_layout_begin(object);
+    if (object->storage_kind == MAL_OBJECT_COMPACT) {
+        mal_object_reserve_field_storage(object, capacity);
+    } else {
+        MalValue *slots = mal_object_slots_alloc(capacity);
+        memcpy(slots, mal_object_fields(object), sizeof(MalValue) * count);
+        mal_object_clear_spare_slots(slots, count, capacity);
+        mal_object_set_fields_pointer(object, slots);
+        object->slots_owned = true;
+    }
+    mal_object_clear_kept_slots(object, kept);
+    mal_heap_layout_end(&object->header, layout);
+}
+
+void mal_object_check_type_slow(MalObject *object, u32 slot, MalValue value) {
+    if (mal_object_fields(object) != mal_object_cell_slots(object)) return;
+    const MalLayoutType *type = mal_layout_type_of(mal_object_shape(object), slot);
+    if (type != nullptr && !mal_layout_admits(type, value)) mal_object_vacate_slots(object);
+}
+
+void mal_object_check_types_slow(MalObject *object) {
+    const MalLayoutType *type = mal_layout_types(mal_object_shape(object)->tree_root->layout);
+    if (type == nullptr || mal_object_fields(object) != mal_object_cell_slots(object)) return;
+    for (const MalValue *slots = mal_object_cell_slots(object); type->slot != MAL_LAYOUT_NO_SLOT; type++) {
+        if (mal_layout_admits(type, slots[type->slot])) continue;
+        mal_object_vacate_slots(object);
+        return;
+    }
+}
+
 void mal_object_materialize_borrowed_storage(MalObject *object) {
     assert(mal_object_storage_is_borrowed(object));
     mal_object_reserve_field_storage(object, object->slot_capacity);
@@ -412,6 +463,8 @@ static u32 mal_object_inline_slot_capacity(MalObject *object) {
 void mal_object_append_shaped_field(MalObject *object, MalShape *child, MalValue value) {
     const MalShapeProp *added = &child->props[child->inline_count - 1];
     assert(child->inline_count == mal_object_shape(object)->inline_count + 1);
+    if (!mal_shape_attrs_are_default(added->attrs) && added->slot < mal_object_kept_slots(object))
+        mal_object_vacate_slots(object);
     mal_object_grow_slots(object, mal_object_shape(object)->slot_end, child->slot_end);
     ((MalValue *) mal_object_fields_nonempty(object))[added->slot] = value;
     mal_object_set_shape(object, child);
@@ -420,6 +473,7 @@ void mal_object_append_shaped_field(MalObject *object, MalShape *child, MalValue
         mal_gc_card(&object->header, value);
         mal_gc_card(&object->header, added->key);
     }
+    if (added->typed) mal_object_check_type(object, added->slot, value);
 }
 
 void mal_object_field_initialize(
@@ -573,15 +627,27 @@ bool mal_object_try_copy_dictionary_into(MalObject *target, const MalObject *sou
     return true;
 }
 
-void mal_object_keep_slots(MalHeap *heap, MalObject *object, MalShape *shape) {
-    assert(shape->inline_count == 0);
-    if (object->shape_word != mal_shape_word(mal_shape_root(heap)) ||
-        object->storage_kind != MAL_OBJECT_COMPACT || object->slot_capacity < shape->slot_end) return;
+static bool mal_object_is_first(const MalObject *object);
+static void mal_object_teach_constructor(MalObject *object, u32 count);
+
+void mal_object_keep_slots(MalObject *object, const MalShape *before, MalShape *shape) {
+    assert(shape->inline_count == before->inline_count);
+    if (object->shape_word != mal_shape_word(before) || object->storage_kind != MAL_OBJECT_COMPACT) return;
+    if (object->slot_capacity < shape->slot_end) {
+        // One of the first instances, which shows less than its cell has room for, has to get the
+        // shape that all others will have.
+        if (!mal_object_is_first(object) || shape->slot_end >= mal_object_inline_slot_capacity(object)) {
+            mal_object_teach_constructor(object, shape->slot_end);
+            return;
+        }
+        mal_object_grow_slots(object, before->slot_end, shape->slot_end);
+    }
     // A helper thread may read them.
     _Atomic(MalValue) *fields = mal_object_fields_nonempty(object);
-    for (u32 slot = 0; slot < shape->slot_end; slot++)
-        atomic_store_explicit(&fields[slot], MAL_VALUE_EMPTY, memory_order_relaxed);
+    for (u32 slot = before->slot_end; slot < shape->slot_end; slot++)
+        atomic_store_explicit(&fields[slot], MAL_VALUE_VACANT, memory_order_relaxed);
     mal_object_set_shape(object, shape);
+    mal_gc_remember_if_old(&object->header);
 }
 
 MalObject *mal_object_new_reserved(MalHeap *heap, MalObject *prototype, u8 capacity) {
@@ -822,10 +888,13 @@ static void mal_object_grow_slots_bracketed(MalObject *object, u32 old_count, u3
     if (old_count > 0 && object->header.storage == MAL_HEAP_STORAGE_DYNAMIC) {
         mal_object_slot_grow_migrations++;
     }
-    bool embed_storage = object->storage_kind == MAL_OBJECT_COMPACT &&
+    // A record in the cell would lie in the kept slots.
+    const u32 kept = mal_object_fields(object) == mal_object_cell_slots(object) ? mal_object_kept_slots(object) : 0;
+    bool embed_storage = object->storage_kind == MAL_OBJECT_COMPACT && kept == 0 &&
         sizeof(void *) + sizeof(MalValue) * inline_capacity >= sizeof(MalObjectStorage);
     if (object->storage_kind == MAL_OBJECT_COMPACT && !embed_storage) {
         mal_object_reserve_field_storage(object, capacity);
+        mal_object_clear_kept_slots(object, kept);
         return;
     }
 
@@ -841,6 +910,7 @@ static void mal_object_grow_slots_bracketed(MalObject *object, u32 old_count, u3
         *mal_object_storage(object) = (MalObjectStorage) {.prototype = prototype, .fields = slots};
     } else {
         mal_object_set_fields_pointer(object, slots);
+        mal_object_clear_kept_slots(object, kept);
     }
     object->slots_owned = true;
     mal_heap_cell_needs_finalizer(&object->header);

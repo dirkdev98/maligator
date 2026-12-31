@@ -89,12 +89,13 @@ import {
 import { versionLoops } from "./loop-versions.ts";
 import { prepareModuleInitialization } from "./module-initialization.ts";
 import { guessNumbers } from "./number-guesses.ts";
-import { optimize, simplifyConversions } from "./optimize.ts";
+import { hasKnownAnswer, optimize, simplifyConversions } from "./optimize.ts";
 import { preparedCommonJS } from "./prepared-commonjs.ts";
 import { prepareTypedViews } from "./prepared-views.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import { calleesWithin, viewOf } from "./program-index.ts";
+import type { ModuleView } from "./program-index.ts";
 import { separableCalls, takeApart, withTakenRecords } from "./records.ts";
 import type {
 	PlannedRecords,
@@ -225,11 +226,19 @@ function planningSource(
 		revisits: module.revisits(name),
 		growth: module.growth(name),
 		largestCopy: module.largestCopy,
-		direct: viewOf(module.outline).families.get(name)?.calls?.direct,
+		direct: directOf(viewOf(module.outline), name),
 		requests: viewOf(module.outline).families.get(name)?.calls?.requests,
 		callbacks: () => callbackRequests(module.outline, name),
 		growthWithLoop: () => module.growthWithLoop(name),
 	};
+}
+
+function directOf(view: ModuleView, name: string): DirectEntry | undefined {
+	const direct = view.families.get(name)?.calls?.direct;
+	const receives = view.receivedBy(name);
+	return direct === undefined || receives === undefined
+		? direct
+		: { ...direct, receives };
 }
 
 /** Captures the family facts planning uses, with local call contracts checked by the owner. */
@@ -406,7 +415,7 @@ function planPreparedFamily(
 						(op === Op.ClosureRead || asksKind(ir, index))) ||
 					(readsOwn && op === Op.GetNamed && ir.op[ir.a[index]!] === Op.Object),
 			);
-		if (shortens || asksOwn) {
+		if (shortens || asksOwn || (placesCalls && hasKnownAnswer(ir))) {
 			ir = optimize(ir, { revisits });
 			lap("optimize");
 		}
@@ -477,12 +486,14 @@ function planPreparedFamily(
 	const versioned =
 		suspends && hasLoop(ir) ? withVersions(resumable, afterObjects) : resumable;
 	const switched = narrowSwitches(versioned);
+	const direct = entry === undefined && !keepCalls ? source.direct : undefined;
 	const narrowed = keepLoops
 		? switched
 		: openReceivers(
 				proveLayouts(
 					pollCountedLoops(shareBounds(shareViews(switched))),
 					inputs.layouts ?? [],
+					direct?.receives,
 				),
 			);
 	if (narrowed !== ir) lap("suspend");
@@ -514,7 +525,6 @@ function planPreparedFamily(
 		familyBytes(ir) > Math.min(1_536, familyBytes(source.body) * 0.6)
 	)
 		throw new EntryContradiction(symbol, `${ir.name}: the kind entry is too large`);
-	const direct = entry === undefined && !keepCalls ? source.direct : undefined;
 	if (direct !== undefined) checkDirectEntry(ir, direct);
 	return {
 		ir,

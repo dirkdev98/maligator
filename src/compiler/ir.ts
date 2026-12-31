@@ -495,6 +495,12 @@ export const Op = {
 	 * An object keeps the fields of a layout where they are until something runs that may
 	 * change any object. Code that calls such a thing gives 0 to what is still to be read, so
 	 * it is no matter for correctness where one is, only for what it saves.
+	 *
+	 * Of a `KEPT` layout it holds for good, and gives an object with nothing but vacant slots
+	 * instead of 0. An access asks for its property by name where it finds the slot vacant. With 1
+	 * as c, for `this`, it is what the function `receives` by its `DirectEntry`: the caller may
+	 * have said so. With 2 it follows the read of a field that only holds such objects, and what
+	 * isn't an object, so a value that came out of the slot isn't looked up.
 	 */
 	Layout: 115,
 	/** a: builtin identity, b: loaded call target, c: its receiver for a forwarding test. */
@@ -825,7 +831,7 @@ export const FamilyFlag = {
 	objects: 17,
 	arrays: 18,
 	captures: 19,
-	/** The object that a constructor makes for its caller. */
+	/** What makes the object of a constructor, and what has that keep slots. */
 	receivers: 20,
 	classes: 21,
 	/** The other runtime operations whose result is an object that nobody has yet. */
@@ -851,11 +857,14 @@ export const FamilyFlag = {
 	contextAccesses: 37,
 	branches: 38,
 	contextReads: 39,
+	layouts: 40,
+	/** `Cell` and `Layout`. */
+	addresses: 41,
 } as const;
 
 export type FamilyFlag = (typeof FamilyFlag)[keyof typeof FamilyFlag];
 
-const CENSUS_SIZE = FamilyFlag.contextReads + 1;
+const CENSUS_SIZE = FamilyFlag.addresses + 1;
 
 interface FamilyFacts {
 	/** Per `FamilyFlag`: how many there are. One column, as most families are small and stay. */
@@ -1588,9 +1597,131 @@ export function layoutText(names: ReadonlyArray<string>): string {
 	return names.join(",");
 }
 
+/**
+ * Comes before the names of a layout whose slots the object keeps for them, which no name is
+ * like. An object has such a layout from birth and for as long as it lives. Each of its slots
+ * has the value of its name or is vacant, whatever happened to the object: see
+ * `mal_object_kept_slots`. So whoever saw once that a value has it can count on that for good.
+ */
+export const KEPT = "\u0001";
+
+export function isKeptLayout(layout: string): boolean {
+	return layout.startsWith(KEPT);
+}
+
+/**
+ * Comes after the last name that a maker keeps a slot for, and says which objects its fields
+ * can hold: `id:name=id;name=id`, with the id of each layout. A field of such a type never has
+ * an object that lacks that layout, while it can have anything else. The runtime sees to it:
+ * an object that gets another one leaves its kept slots. Nothing follows it in the layout of
+ * a maker without any, which no other needs to name.
+ *
+ * A class keeps its slots behind those of its parent, so the names of that and its mark come
+ * first in the layout. The last mark says the types of all fields before it.
+ */
+export const CLOSED = "\u0002";
+
+/**
+ * Comes last where a layout is only the start of some, and lists fields of it as `name;name`
+ * that have a type in none of those. So a store to one of them can go by the layout. No object
+ * has that layout as soon as one that starts with it has a type for such a field, which only
+ * the program as a whole tells.
+ */
+export const FREE = "\u0003";
+
+export const freeText = (names: Iterable<string>): string => FREE + [...names].join(";");
+
+/**
+ * Comes before the layout of what a constructor or a literal makes, for the numbers that the
+ * layouts of a program get. Only an object can have a number, so the others need none.
+ */
+export const MADE = "\u0004";
+
+/** Whether a store to a field can go by the layout when the value is right for `fieldTypes`. */
+export function writesBy(layout: string, name: string): boolean {
+	const names = layout.split(",");
+	const last = names.at(-1)!;
+	return (
+		names.lastIndexOf(name) < names.findLastIndex((each) => each.startsWith(CLOSED)) ||
+		(last.startsWith(FREE) && last.slice(FREE.length).split(";").includes(name))
+	);
+}
+
+/** What a field holds as long as its object keeps the slot for it. */
+export interface FieldType {
+	/** The `layoutId` of its object. */
+	readonly id: string;
+	/** Whether it can have what is no object as well. */
+	readonly isOptional: boolean;
+}
+
+const OPTIONAL = "?";
+
+export function closingText(
+	id: string,
+	types: Iterable<readonly [string, FieldType]>,
+): string {
+	const fields = [...types].map(
+		([name, type]) => `${name}=${type.isOptional ? OPTIONAL : ""}${type.id}`,
+	);
+	return `${CLOSED}${id}:${fields.join(";")}`;
+}
+
+/** Whether it has all names that some maker keeps slots for. */
+export const isClosedLayout = (layout: string): boolean =>
+	layout.startsWith(CLOSED, layout.lastIndexOf(",") + 1);
+
+/** What a layout says of the types of its fields, up to the last part that is whole. */
+function closing(layout: string): string {
+	const at = layout.lastIndexOf(CLOSED);
+	if (at < 0) return "";
+	const end = layout.indexOf(",", at);
+	return layout.slice(at + CLOSED.length, end < 0 ? undefined : end);
+}
+
+/** The id of a layout that others name in the types of their fields, or empty. */
+export const layoutId = (layout: string): string =>
+	isClosedLayout(layout) ? closing(layout).split(":", 1)[0]! : "";
+
+/** The part of the names that a maker keeps slots for which are those of its parent. */
+export function inheritedPart(names: string): string {
+	const last = names.lastIndexOf(CLOSED);
+	const mark = last <= 0 ? -1 : names.lastIndexOf(CLOSED, last - 1);
+	return mark < 0 ? "" : names.slice(0, names.indexOf(",", mark));
+}
+
+const NO_TYPES: ReadonlyMap<string, FieldType> = new Map();
+const typesOf = new Map<string, ReadonlyMap<string, FieldType>>();
+const MOST_TYPES = 1_024;
+
+/** The types of the fields of a layout, by name. */
+export function fieldTypes(layout: string): ReadonlyMap<string, FieldType> {
+	const text = closing(layout);
+	const start = text.indexOf(":");
+	if (start < 0 || start === text.length - 1) return NO_TYPES;
+	let types = typesOf.get(text);
+	if (types === undefined) {
+		types = new Map(
+			text
+				.slice(start + 1)
+				.split(";")
+				.map((pair) => {
+					const at = pair.indexOf("=");
+					const isOptional = pair.startsWith(OPTIONAL, at + 1);
+					const id = pair.slice(at + (isOptional ? 2 : 1));
+					return [pair.slice(0, at), { id, isOptional }];
+				}),
+		);
+		if (typesOf.size < MOST_TYPES) typesOf.set(text, types);
+	}
+	return types;
+}
+
 /** The names of a `layoutText`, by slot. */
 export function layoutNames(layout: string): ReadonlyArray<string> {
-	return layout.split(",");
+	return layout
+		.split(",")
+		.filter((name) => ![KEPT, CLOSED, FREE].some((mark) => name.startsWith(mark)));
 }
 
 /** Where an object with that layout has field `name`, counted from its first field, or -1. */
@@ -2376,6 +2507,8 @@ export const CENSUS_CLASSES = (() => {
 		[FamilyFlag.constantReads, [Op.ConstantRead]],
 		[FamilyFlag.functionValues, [Op.FunctionValue]],
 		[FamilyFlag.strictEquality, [Op.StrictEq, Op.StrictNe]],
+		[FamilyFlag.layouts, [Op.Layout]],
+		[FamilyFlag.addresses, [Op.Cell, Op.Layout]],
 	];
 	for (const [flag, members] of ops) for (const op of members) join(op, flag);
 	for (let op: number = Op.Param; op <= LAST_OP; op++) {
@@ -2399,7 +2532,8 @@ export const CENSUS_CLASSES = (() => {
 		if (name.startsWith("construct") || name.startsWith("superConstruct"))
 			join(row, FamilyFlag.constructions);
 		else if (name === "classLink") join(row, FamilyFlag.classes);
-		else if (name === "newReceiver") join(row, FamilyFlag.receivers);
+		else if (name === "newReceiver" || name === "keepSlots")
+			join(row, FamilyFlag.receivers);
 		else if (
 			resultIsFresh(operation) &&
 			paths.some(

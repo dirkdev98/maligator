@@ -1195,6 +1195,8 @@ export class Assembler {
 	#capacity = this.#words.length;
 	#size = 0;
 	#labels: Array<number> = [];
+	/** Where the last label is. */
+	#bound = -1;
 	// Operation index, target label and displacement width for each local branch.
 	#fixups: Array<number> = [];
 	#relocations: Array<Relocation> = [];
@@ -1270,6 +1272,14 @@ export class Assembler {
 	bind(label: number): void {
 		if (this.#labels[label]! >= 0) fail(`label ${label} bound twice`);
 		this.#labels[label] = this.#size;
+		this.#bound = this.#size;
+	}
+
+	takeBack(offset: number): boolean {
+		if (this.#bound === this.#size) return false;
+		this.#size = offset / 4;
+		while (this.#fixups.at(-3)! >= this.#size) this.#fixups.length -= 3;
+		return true;
 	}
 
 	#branch(word: number, label: number, width: 14 | 19 | 26): void {

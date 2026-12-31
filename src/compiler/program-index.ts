@@ -2,6 +2,7 @@ import type { CommonJSExportPrediction } from "./analyzed-module.ts";
 import type { FamilySummary, ModuleOutline } from "./analyzed-module.ts";
 import {
 	EXPORTS,
+	Gap,
 	importOf,
 	join,
 	Root,
@@ -38,9 +39,10 @@ import {
 } from "./exports.ts";
 import type { ExportScope, ReadKey } from "./exports.ts";
 import { decodeConstant } from "./facts.ts";
+import { fingerprint } from "./fingerprint.ts";
 import { COMMONJS_WRAPPER } from "./graph.ts";
 import { cellSlot } from "./ir.ts";
-import { solveLayouts } from "./layouts.ts";
+import { receivedLayout, solveLayouts } from "./layouts.ts";
 import type { ExpectedLayout, Placement, SolvedLayouts } from "./layouts.ts";
 import { moduleDataKey, moduleDataPrimitive } from "./module-data.ts";
 import type { ProgramWork } from "./program-work.ts";
@@ -54,6 +56,8 @@ export interface ModuleStores {
 	readonly slots: ReadonlyMap<number, { readonly value: Found; readonly exact: boolean }>;
 	/** By the path to the member. */
 	readonly members: ReadonlyMap<Origin, Found>;
+	/** The `Gap` of a slot, a member or a result, by the path to it. */
+	readonly gaps: ReadonlyMap<Origin, number>;
 	readonly parents: ReadonlyMap<string, Origin>;
 	readonly instances: ReadonlyMap<string, Found>;
 	/** The functions that any object holds, by member name. */
@@ -217,6 +221,14 @@ export class ModuleView {
 		return layouts;
 	}
 
+	/** What a caller that enters a family directly can tell it of its receiver. */
+	receivedBy(name: string): string | undefined {
+		const family = this.families.get(name);
+		return family?.calls?.direct?.receiver === true
+			? receivedLayout(this.layoutsOf(family))
+			: undefined;
+	}
+
 	/** Where the objects that its families make have their fields. */
 	get layouts(): SolvedLayouts<FamilySummary> {
 		return (this.#layouts ??= solveLayouts(this.outline.families, {
@@ -225,6 +237,11 @@ export class ModuleView {
 			parentOf: (name) => {
 				const parent = this.stores.parents.get(name);
 				return parent === undefined ? undefined : this.#functionOf([parent]);
+			},
+			heldAt: (own, others) => this.#resolver.heldAt(this, own, others),
+			idOf: (maker) => {
+				const text = new TextEncoder().encode(`${this.outline.id}\n${maker}`);
+				return fingerprint(text).split(":", 1)[0]!;
 			},
 		}));
 	}
@@ -247,6 +264,10 @@ export class ModuleView {
 		const { families } = this.outline;
 		const slots = new Map<number, { value: Found; exact: boolean }>();
 		const members = new Map<Origin, Found>();
+		const gaps = new Map<Origin, number>();
+		const addGap = (path: Origin, gap: number) =>
+			gaps.set(path, (gaps.get(path) ?? 0) | gap);
+		const farGaps: Array<readonly [from: Origin, next: Step, gap: number]> = [];
 		const parents = new Map<string, Origin>();
 		const instances = new Map<string, Found>();
 		const methods = new Map<string, Found>();
@@ -255,7 +276,10 @@ export class ModuleView {
 		// Declarations of one module may store to the same place.
 		const store = <Key>(map: Map<Key, Found>, key: Key, value: Found) =>
 			map.set(key, join(map.get(key) ?? [], value));
-		// `module.exports.read = read` names the object by the path to it.
+		// `module.exports.read = read` names the object by the path to it, and `state.read = read`
+		// by the variable that has it.
+		const leadsOn = (object: Origin) =>
+			rootOf(object) !== object || object.startsWith(Root.slot);
 		const paths: Array<readonly [object: Origin, name: string, value: Found]> = [];
 		for (const { calls } of families) {
 			if (calls?.definitions === undefined) continue;
@@ -269,7 +293,14 @@ export class ModuleView {
 			for (const member of calls.definitions.members) {
 				const [object, name, value] = member;
 				store(members, stepOf(object, `.${name}`), value);
-				if (rootOf(object) !== object) paths.push(member);
+				if (leadsOn(object)) paths.push(member);
+			}
+			for (const [from, gap, steps] of calls.definitions.gaps ?? []) {
+				if (steps.length === 0) addGap(from, gap);
+				for (const next of steps) {
+					addGap(stepOf(from, next), gap);
+					if (leadsOn(from)) farGaps.push([from, next, gap]);
+				}
 			}
 			for (const [child, parent] of calls.definitions.parents) parents.set(child, parent);
 			for (const [name, value] of calls.definitions.instances)
@@ -277,13 +308,17 @@ export class ModuleView {
 			for (const [name, value] of calls.definitions.methods) store(methods, name, value);
 			for (const [name, value] of calls.definitions.returns) returns.set(name, value);
 		}
-		const stores = { slots, members, parents, instances, methods, returns };
+		const stores = { slots, members, gaps, parents, instances, methods, returns };
 		// Following a path asks this view for the stores found so far.
 		this.#stores = stores;
 		for (const [object, name, value] of paths) {
 			const place = this.#resolver.placeOf(this, object);
 			if (place !== undefined && place !== object)
 				store(members, stepOf(place, `.${name}`), value);
+		}
+		for (const [from, next, gap] of farGaps) {
+			const place = this.#resolver.placeOf(this, from);
+			if (place !== undefined && place !== from) addGap(stepOf(place, next), gap);
 		}
 		return stores;
 	}
@@ -517,6 +552,7 @@ const ANSWERS = {
 		stores.instances.get(name),
 	[Question.method]: ({ stores }: ModuleView, name: string) => stores.methods.get(name),
 	[Question.returned]: ({ stores }: ModuleView, name: string) => stores.returns.get(name),
+	[Question.gap]: ({ stores }: ModuleView, path: string) => stores.gaps.get(path) ?? 0,
 	[Question.entry]: ({ entries }: ModuleView, name: string) => {
 		const found = entries.get(name);
 		return found && { symbol: found.symbol, ...found.entry! };
@@ -528,6 +564,7 @@ const ANSWERS = {
 		callsOf(module, name)?.runner?.runs ?? 0,
 	[Question.runner]: (module: ModuleView, name: string) => callsOf(module, name)?.runner,
 	[Question.placements]: (module: ModuleView, name: string) => module.placementsOf(name),
+	[Question.receives]: (module: ModuleView, name: string) => module.receivedBy(name),
 	[Question.origins]: (module: ModuleView, name: string) => {
 		const { kinds, calls, constructs, reads }: FamilyResult =
 			callsOf(module, name)?.result ?? UNKNOWN_RESULT;
@@ -677,9 +714,11 @@ export function changedAnswers(
 		about(Question.changes),
 	);
 
-	// Any function of the module can change what the objects of another one keep.
+	// Any function of the module can change what the objects of another one keep, and with it
+	// what a third one knows of its receiver.
 	for (const key of asked.keys())
-		if (key.startsWith(Question.placements)) edited.add(key);
+		if (key.startsWith(Question.placements) || key.startsWith(Question.receives))
+			edited.add(key);
 
 	const starsOf = ({ exports }: ModuleOutline) =>
 		JSON.stringify(exports.filter((entry) => entry.interface.kind === "star"));
@@ -776,6 +815,10 @@ export class Resolver {
 	/** The stores whose values it is following. */
 	readonly #walking: Array<Found> = [];
 	#steps = 0;
+	/** The `Gap` so far of the value that the steps at hand lead to, when that is asked for. */
+	#gap: number | undefined;
+	/** Whether a way came back to where it was, which adds nothing to the value. */
+	#circled = false;
 
 	constructor(scope: ExportScope) {
 		this.#scope = scope;
@@ -801,6 +844,41 @@ export class Resolver {
 		this.#steps = 0;
 		const place = onlyPlace(this.#walk(module, origins));
 		return place?.module === module ? place.origin : undefined;
+	}
+
+	/**
+	 * The one object of its own module that all stores to `own` and `others` lead to, and whether
+	 * some give no object. Undefined when one certainly gives something else, or when that isn't
+	 * known of a store to `own`.
+	 */
+	heldAt(
+		module: ModuleView,
+		own: Origin,
+		others: ReadonlyArray<Origin>,
+	): { readonly object: Origin; readonly isOptional: boolean } | undefined {
+		const first = this.#heldBy(module, [own]);
+		if (first.place?.module !== module || (first.gap & Gap.unknown) !== 0)
+			return undefined;
+		const { place, gap } = this.#heldBy(module, [own, ...others]);
+		return place !== undefined && (gap & Gap.other) === 0
+			? { object: place.origin, isOptional: (gap & Gap.unset) !== 0 }
+			: undefined;
+	}
+
+	#heldBy(
+		module: ModuleView,
+		paths: ReadonlyArray<Origin>,
+	): { readonly place: Place | undefined; readonly gap: number } {
+		this.#steps = 0;
+		this.#gap = 0;
+		const place = onlyPlace(this.#walk(module, paths));
+		const gap = this.#gap;
+		this.#gap = undefined;
+		return { place, gap };
+	}
+
+	#addGap(module: ModuleView, path: Origin): void {
+		if (this.#gap !== undefined) this.#gap |= this.ask(module, Question.gap, path);
 	}
 
 	/** The function a value most likely is: the only one its known origins lead to. */
@@ -895,12 +973,11 @@ export class Resolver {
 	#walk(module: ModuleView, origins: Found): Places {
 		if (origins === SEVERAL) return SEVERAL;
 		// A store can name itself, such as `this.lexer = this.lexer || new Lexer()`.
-		if (
-			origins.length === 0 ||
-			this.#walking.includes(origins) ||
-			++this.#steps > RESOLUTION_STEPS
-		)
+		if (this.#walking.includes(origins)) {
+			this.#circled = true;
 			return NOWHERE;
+		}
+		if (origins.length === 0 || ++this.#steps > RESOLUTION_STEPS) return NOWHERE;
 		this.#walking.push(origins);
 		const found = gather(origins, (origin) => this.#follow(module, origin));
 		this.#walking.pop();
@@ -909,17 +986,26 @@ export class Resolver {
 
 	#follow(module: ModuleView, origin: Origin): Places {
 		if (origin.startsWith(Root.method)) return NOWHERE;
+		// Only the last step gives the value.
+		const gap = this.#gap;
+		const circled = this.#circled;
+		this.#circled = false;
 		let end = origin.indexOf("\n");
+		if (end >= 0) this.#gap = undefined;
 		let places = this.#root(module, end < 0 ? origin : origin.slice(0, end));
 		while (end >= 0) {
 			const start = end + 1;
 			end = origin.indexOf("\n", start);
+			if (end < 0) this.#gap = gap;
 			const next = origin.slice(start, end < 0 ? undefined : end) as Step;
 			places =
 				places.length > 0 || next === "()"
 					? this.#step(places, next)
 					: this.#instanceUnder(module, next);
 		}
+		if (places.length === 0 && !this.#circled && this.#gap !== undefined)
+			this.#gap |= Gap.unknown;
+		this.#circled = circled || (places.length === 0 && this.#circled);
 		return places;
 	}
 
@@ -928,6 +1014,7 @@ export class Resolver {
 			case Root.member:
 				return this.#instanceUnder(module, `.${root.slice(1)}`);
 			case Root.slot:
+				this.#addGap(module, root);
 				return this.#walk(
 					module,
 					this.ask(module, Question.slot, root.slice(1))?.value ?? [],
@@ -960,6 +1047,7 @@ export class Resolver {
 		if (++this.#steps > RESOLUTION_STEPS) return NOWHERE;
 		if (next === "()") {
 			if (!origin.startsWith(Root.function) || rootOf(origin) !== origin) return NOWHERE;
+			this.#addGap(module, stepOf(origin, next));
 			return this.#walk(
 				module,
 				this.ask(module, Question.returned, origin.slice(1)) ?? [],
@@ -971,6 +1059,7 @@ export class Resolver {
 				: this.#root(module, `${Root.import}${next.slice(1)}\t${origin.slice(1)}`);
 		const path = stepOf(origin, next);
 		if (next === "new") return [{ module, origin: path }];
+		this.#addGap(module, path);
 		const stored = this.ask(module, Question.member, path);
 		if (stored !== undefined) return this.#walk(module, stored);
 		if (origin === Root.module && next === ".exports")
@@ -993,6 +1082,8 @@ export class Resolver {
 
 	/** The instances a module stores under a member name, whatever object has the member. */
 	#instanceUnder(module: ModuleView, next: Step): Places {
+		// Other objects can have anything under that name.
+		if (this.#gap !== undefined) this.#gap |= Gap.unknown;
 		return this.#walk(module, this.ask(module, Question.instance, next.slice(1)) ?? []);
 	}
 

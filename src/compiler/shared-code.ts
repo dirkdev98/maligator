@@ -25,6 +25,10 @@ import {
 	CACHE_MODE_OWN_ACCESSOR_SLOT,
 	CACHE_MODE_OWN_TABLE,
 	CACHE_MODE_TRANSITION,
+	CACHE_MODE_TYPED_TRANSITION,
+	CACHE_TYPE_COUNT_OFFSET,
+	CACHE_TYPE_FIRST_OFFSET,
+	CACHE_TYPE_OPTIONAL_OFFSET,
 	CACHE_MODE_TYPED_ARRAY_LENGTH,
 	CACHE_MODE_WATCHED_VALUE,
 	CACHE_NO_SLOT,
@@ -89,6 +93,7 @@ import {
 	OBJECT_EXTENSIBLE_FLAG,
 	OBJECT_EXTERNAL_STORAGE,
 	OBJECT_FLAGS_OFFSET,
+	OBJECT_LAYOUT_OFFSET,
 	OBJECT_OBSERVED_BIT,
 	OBJECT_PROTOTYPE_OFFSET,
 	OBJECT_RECORDED_BIT,
@@ -108,6 +113,7 @@ import {
 	SEMANTIC_EPOCH_INITIAL,
 	SHAPE_ACCESSOR_BIT,
 	SHAPE_COUNT_OFFSET,
+	SHAPE_PROPERTY_TYPED_OFFSET,
 	SHAPE_BY_SLOT_OFFSET,
 	SHAPE_PROPERTY_ATTRIBUTES_OFFSET,
 	SHAPE_PROPERTY_SIZE,
@@ -918,11 +924,17 @@ function rememberedSlot(
 	asm.bind(named);
 	asm.load64(TAG, temp, 0);
 	asm.branch64At("ne", TAG, site, cache(CACHE_KEY_OFFSET), SPARE, asm.near(others));
-	asm.load8(TAG, temp, SHAPE_PROPERTY_ATTRIBUTES_OFFSET);
 	if (writable) {
-		asm.branchTest32(TAG, SHAPE_SPECIAL_ATTRIBUTES, true, asm.near(none));
+		// What a field with a type gets is for the runtime to look at.
+		asm.load16(TAG, temp, SHAPE_PROPERTY_ATTRIBUTES_OFFSET);
+		const typed =
+			0xff << (8 * (SHAPE_PROPERTY_TYPED_OFFSET - SHAPE_PROPERTY_ATTRIBUTES_OFFSET));
+		asm.branchTest32(TAG, SHAPE_SPECIAL_ATTRIBUTES | typed, true, asm.near(none));
 		asm.branchBit(TAG, SHAPE_WRITABLE_BIT, false, asm.near(none));
-	} else asm.branchBit(TAG, SHAPE_ACCESSOR_BIT, true, asm.near(none));
+	} else {
+		asm.load8(TAG, temp, SHAPE_PROPERTY_ATTRIBUTES_OFFSET);
+		asm.branchBit(TAG, SHAPE_ACCESSOR_BIT, true, asm.near(none));
+	}
 	asm.bind(found);
 	known();
 	// Behind a slot that is still kept, a row may be of a shape that goes on with this one.
@@ -982,6 +994,26 @@ function siteSlot(asm: Machine, target: SharedCodeTarget): void {
 	asm.bind(unknown);
 	asm.zero(ROW);
 	asm.bind(done);
+}
+
+/**
+ * Goes to `miss` with an object that the field added by a row of `CACHE_MODE_TYPED_TRANSITION`
+ * leaves out. The row is `offset` bytes from `row`.
+ */
+function objectFits(
+	asm: Machine,
+	value: General,
+	row: General,
+	offset: number,
+	{ scratch, tag }: { scratch: General; tag: General },
+	miss: Label,
+): void {
+	asm.payload(scratch, value);
+	asm.load16(tag, scratch, OBJECT_LAYOUT_OFFSET);
+	asm.load16(scratch, row, offset + CACHE_TYPE_FIRST_OFFSET);
+	asm.sub32(tag, tag, scratch);
+	asm.load16(scratch, row, offset + CACHE_TYPE_COUNT_OFFSET);
+	asm.branch32("hs", tag, scratch, miss);
 }
 
 /**
@@ -1057,7 +1089,10 @@ function siteStore(asm: Machine, target: SharedCodeTarget): void {
 	// What the runtime tests for a site that adds a field, whose row it clears when one of the
 	// prototypes changes. A setter or a table is for the helper that follows.
 	asm.bind(adds);
-	asm.branch32Immediate("ne", TAG, CACHE_MODE_TRANSITION, unknown);
+	const typed = asm.label();
+	const fits = asm.label();
+	asm.branch32Immediate("ne", TAG, CACHE_MODE_TRANSITION, asm.near(typed));
+	asm.bind(fits);
 	asm.branch64At("ne", T0, ROW, cache(CACHE_SHAPE_OFFSET), SPARE, asm.near(others));
 	asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
 	for (const offset of [CACHE_OBJECT_OFFSET, CACHE_PROTOTYPES_OFFSET])
@@ -1096,6 +1131,23 @@ function siteStore(asm: Machine, target: SharedCodeTarget): void {
 		movedFields(asm, target, CELL, unknown);
 		asm.jump(asm.near(done));
 	});
+	asm.jump(unknown);
+
+	asm.bind(typed);
+	asm.branch32Immediate("ne", TAG, CACHE_MODE_TYPED_TRANSITION, unknown);
+	const other = asm.label();
+	asm.branch64Constant(
+		"lo",
+		ARGS[3],
+		BigInt(Value.objectClass) << 48n,
+		TAG,
+		asm.near(other),
+	);
+	objectFits(asm, ARGS[3], ROW, SITE_CACHE_OFFSET, { scratch: WORD, tag: TAG }, unknown);
+	asm.jump(asm.near(fits));
+	asm.bind(other);
+	asm.load8(TAG, ROW, cache(CACHE_TYPE_OPTIONAL_OFFSET));
+	asm.branchZero32(TAG, false, asm.near(fits));
 	asm.bind(missed);
 	asm.zero(ROW);
 	asm.bind(done);

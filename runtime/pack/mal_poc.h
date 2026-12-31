@@ -292,6 +292,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_LAYOUT_SHAPE_OFFSET 8
 #define MAL_POC_LAYOUT_ATTEMPTS_OFFSET 16
 #define MAL_POC_LAYOUT_ATTEMPTS 32
+#define MAL_POC_FIELDS_BEHIND_PARENT (1 << 15)
 /* The rows that an isolate has besides, and where the address of a function begins to tell them apart. */
 #define MAL_POC_CONSTRUCTION_ROWS_BITS 6
 #define MAL_POC_CONSTRUCTION_ADDRESS_SHIFT 5
@@ -1133,6 +1134,10 @@ typedef struct MalPocLaunch {
 /* The source root a link records; the pack's own definition is empty. */
 extern const char mal_poc_source_root[];
 
+/* Where code goes on that looked for an object that keeps certain slots and found another: a
+ * cell whose slots are all vacant, so that each access asks for its property by name. */
+extern const uint64_t mal_poc_vacant_object[];
+
 /*
  * Called once before the VM starts, with no VM to call helpers on. The pack's own
  * definition changes nothing; an application that loads code at run time defines it
@@ -1289,6 +1294,13 @@ MalValue mal_poc_new_receiver(MalVm *vm, MalValue constructor, MalPocLayout *lay
 MalValue mal_poc_keep_slots(
     MalVm *vm, MalValue value, const MalPocPlacement *placement, uint64_t *start);
 /*
+ * The same behind the slots that an object has from the constructor of a parent, for names that
+ * it has none of yet. `known` has the shape word that the last object came with and the one it
+ * got, zero for an object that has to stay as it is.
+ */
+void mal_poc_keep_more_slots(
+    MalVm *vm, MalValue value, const MalPocPlacement *placement, uint64_t *known);
+/*
  * That object with the shape it has once the constructor made its first stores, whose values
  * the caller has to put in its fields before it calls anything. MAL_POC_EMPTY, with nothing
  * done, when `layout` doesn't know the constructor's prototype, or no cell is at hand.
@@ -1302,6 +1314,17 @@ MalValue mal_poc_new_instance(MalVm *vm, MalValue constructor, MalPocLayout *lay
  */
 void mal_poc_learn_instance(
     MalVm *vm, MalValue constructor, MalPocLayout *layout, const MalPocSite *defined,
+    const MalPocSite *assigned, int32_t counts);
+/*
+ * Has `row` remember what the first stores of a constructor make of an object like `value`, which
+ * comes to them through `mal_poc_keep_slots` or, with MAL_POC_FIELDS_BEHIND_PARENT in `counts`,
+ * `mal_poc_keep_more_slots`, either with its state at `start`. The rows of the stores have to say
+ * that each only adds or replaces a field: those of the definitions follow `row`, those of the
+ * assignments start at `assigned`. The high half of `counts` is how many of the former there
+ * are, its low bits how many of the latter. Answers whether the row serves the object.
+ */
+bool mal_poc_learn_fields(
+    MalVm *vm, MalValue value, MalPocSite *row, const uint64_t *start,
     const MalPocSite *assigned, int32_t counts);
 /* Ends a construction that compiled code did with what a class that extends another returned, which is no object: throws. */
 MalValue mal_poc_constructed(MalVm *vm, MalValue value);

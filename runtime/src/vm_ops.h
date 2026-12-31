@@ -12,6 +12,7 @@
 #include "float16.h"
 #include "function_object.h" // mal_function_object_function_index, for the call guard
 #include "heap_symbol.h"
+#include "layout.h"
 #include "map_object.h"
 #include "module_namespace_object.h"
 #include "number_text.h"
@@ -719,13 +720,6 @@ typedef struct MalInlineCache {
 
 static_assert(sizeof(MalInlineCache) == (sizeof(void *) == 8 ? 72 : 56), "MalInlineCache must retain its pointer-width-specific layout");
 
-/** Says what the store of a transition row adds to an object of the row's shape. */
-static inline void mal_ic_set_child(MalInlineCache *ic, const MalShape *child) {
-    ic->poly_shape[0] = child;
-    ic->child_word = mal_shape_word(child);
-    ic->slot = (u8) mal_shape_last_slot(child);
-}
-
 /** Whether a transition row was proven for a receiver with this prototype. */
 static inline __attribute__((always_inline)) bool mal_ic_transition_serves(
     const MalInlineCache *ic, const struct MalObject *prototype
@@ -835,6 +829,47 @@ static inline void mal_ic_set_recorded_prototype_epoch(MalInlineCache *ic, u64 e
 #define MAL_IC_MODE_WEAK_SYMBOL_MISSING 28u
 // The binding behind a module namespace's export is read per hit.
 #define MAL_IC_MODE_EXPORT 29u
+// A transition whose new slot has a type, which `MalIcType` repeats: whoever takes it has to
+// look at the value.
+#define MAL_IC_MODE_TYPED_TRANSITION 30u
+
+static inline bool mal_ic_adds_field(const MalInlineCache *ic) {
+    return ic->mode == MAL_IC_MODE_TRANSITION || ic->mode == MAL_IC_MODE_TYPED_TRANSITION;
+}
+
+/** What a row of `MAL_IC_MODE_TYPED_TRANSITION` has of the `MalLayoutType` of its slot. */
+typedef struct MalIcType {
+    u16 first;
+    u16 count;
+    bool optional;
+} MalIcType;
+
+/** Where that is in `poly_data`, behind what counts the prototypes of the row. */
+#define MAL_IC_TYPE_START 1u
+static_assert((offsetof(MalInlineCache, poly_data) + MAL_IC_TYPE_START) % alignof(MalIcType) == 0);
+static_assert(MAL_IC_TYPE_START + sizeof(MalIcType) <= sizeof((MalInlineCache) {}.poly_data));
+
+/** Makes a row one that adds the last field of `child` to an object of the row's shape. */
+static inline void mal_ic_set_transition(MalInlineCache *ic, const MalShape *child) {
+    const MalShapeProp *added = &child->props[child->inline_count - 1];
+    ic->poly_shape[0] = child;
+    ic->child_word = mal_shape_word(child);
+    ic->slot = (u8) added->slot;
+    ic->mode = MAL_IC_MODE_TRANSITION;
+    if (!added->typed) return;
+    ic->mode = MAL_IC_MODE_TYPED_TRANSITION;
+    const MalLayoutType *type = mal_layout_type_of(child, added->slot);
+    memcpy(&ic->poly_data[MAL_IC_TYPE_START], &(MalIcType) {type->first, type->count, type->optional != 0}, sizeof(MalIcType));
+}
+
+/**
+ * Has `ic` say that a store of `key` takes `object` from the shape `source` to `child`, as long
+ * as nothing changes about the prototypes of the object. False when it can't.
+ */
+bool mal_ic_record_transition(
+    struct MalObject *object, const struct MalShape *source, MalValue key,
+    const struct MalShape *child, MalInlineCache *ic
+);
 
 #define MAL_IC_MISSING_SHAPE_CHAIN 0u
 #define MAL_IC_MISSING_EXACT_CHAIN 1u
@@ -1753,7 +1788,7 @@ static inline bool mal_vm_object_try_store(MalObject *object, MalValue key, MalV
     // The slow fill proved that the ordinary prototype chain permits creating
     // this own property and registered the cache row against every prototype.
     // Structural mutations eagerly invalidate it, leaving an O(1) hit guard.
-    if (ic->mode == MAL_IC_MODE_TRANSITION && mal_object_shape(object) == ic->shape &&
+    if (mal_ic_adds_field(ic) && mal_object_shape(object) == ic->shape &&
         key == ic->key && mal_ic_transition_serves(ic, mal_object_prototype(object)) &&
         mal_object_strings_shaped(object) && object->extensible) {
         MalShape *child = (MalShape *) ic->poly_shape[0];
@@ -1799,10 +1834,22 @@ static inline __attribute__((always_inline)) void mal_vm_object_store_data_hit(
     }
 }
 
+/** No row of a store has a field with a type, so what the object says of those stays true. */
 static inline __attribute__((always_inline)) void mal_vm_object_store_hit(
     const MalVm *vm, MalObject *object, u32 slot, MalValue value
 ) {
+    assert(!mal_object_has_kept_layout(object) || !mal_layout_types_slot(mal_object_shape(object), slot));
     mal_vm_object_store_data_hit(vm, object, (MalValue *) mal_object_fields_nonempty(object) + slot, value);
+}
+
+/** A shape lookup can find a typed field that write caches intentionally omit. */
+static inline __attribute__((always_inline)) void mal_vm_object_store_shape_prop(
+    const MalVm *vm, MalObject *object, const MalShapeProp *prop, MalValue value
+) {
+    mal_vm_object_store_data_hit(vm, object,
+        (MalValue *) mal_object_fields_nonempty(object) + prop->slot, value);
+    if (__builtin_expect(prop->typed, 0))
+        mal_object_check_type_slow(object, prop->slot, value);
 }
 
 /*
@@ -1814,6 +1861,7 @@ static inline __attribute__((always_inline)) void mal_vm_object_store_hit(
 static inline __attribute__((always_inline)) void mal_vm_object_store_hit_primitive(
     const MalVm *vm, MalObject *object, u32 slot, MalValue value
 ) {
+    assert(!mal_object_has_kept_layout(object) || !mal_layout_types_slot(mal_object_shape(object), slot));
     MalValue *field = (MalValue *) mal_object_fields_nonempty(object) + slot;
     if (__builtin_expect(vm->isolate->gc_marking_active, 0)) mal_gc_satb_record(*field);
     *field = value;
