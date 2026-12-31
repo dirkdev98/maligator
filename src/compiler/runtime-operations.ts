@@ -1358,6 +1358,11 @@ const OPERATIONS = [
 		operands: exactly(1),
 		paths: dispatched(ANY, UNKNOWN, uses([0])),
 	},
+	{
+		name: "definePropertyFields",
+		operands: atLeast(3, { most: 11 }),
+		paths: dispatched(ANY, UNKNOWN, uses([U, U, 0], [U])),
+	},
 ] as const satisfies ReadonlyArray<RuntimeOperation>;
 
 export type RuntimeName = (typeof OPERATIONS)[number]["name"];

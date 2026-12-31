@@ -85,6 +85,11 @@ MalValue mal_builtin_object_parsed_descriptor_object(
  */
 MalDefineOwnStatus mal_builtin_object_try_define(MalVm *vm, MalObject *target, MalKey key, MalValue descriptor_value);
 
+/** Defines from a private descriptor literal encoded in argument order. */
+MalValue mal_builtin_object_define_property_fields(MalVm *vm, const MalValue *args, i32 count, u32 recipe);
+bool mal_builtin_object_define_property_matches(MalVm *vm, MalValue callee);
+MalValue mal_builtin_object_materialize_descriptor(MalVm *vm, u32 recipe, const MalValue *values, i32 count);
+
 /** Apply an already converted internal property descriptor to a non-Proxy target. */
 MalDefineOwnStatus mal_builtin_object_try_define_parsed(
     MalVm *vm, MalObject *target, MalKey key,

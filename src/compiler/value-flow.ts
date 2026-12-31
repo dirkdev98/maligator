@@ -1,4 +1,5 @@
 import { FamilyAnalysis } from "./analysis.ts";
+import { BUILTINS, recordFields } from "./builtins.ts";
 import { EXPORTS, importOf, Root, rootOf, stepOf } from "./calls.ts";
 import type { Declaration, Origin } from "./calls.ts";
 import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
@@ -173,6 +174,7 @@ const Runtime = {
 	construct: runtime("construct"),
 	deleteGlobal: runtime("deleteGlobal"),
 	countedCall: runtime("countedCall"),
+	definePropertyFields: runtime("definePropertyFields"),
 	deleteProperty: runtime("deleteProperty"),
 	directEval: runtime("directEval"),
 	forInHas: runtime("forInHas"),
@@ -1782,10 +1784,28 @@ class FlowReader {
 		if (ir.op[literal] !== Op.Object) return opaque();
 		// Another use can add an accessor, or replace one.
 		if (this.#fatesIn(body).count(literal) !== 1) return opaque();
+		const properties = ir.literals[ir.a[literal]!]!;
+		if (properties.some(({ kind }) => kind !== "data")) return opaque();
+		return this.#describedAs(
+			properties.map(({ name }, entry) => [
+				name,
+				base + ir.operands[ir.b[literal]! + entry]!,
+			]),
+			at,
+			uses,
+			reach,
+		);
+	}
+
+	#describedAs(
+		fields: ReadonlyArray<readonly [name: string, value: Value]>,
+		at: UseSite,
+		uses: Array<RawUse>,
+		reach: (value: Value) => void,
+	): Found {
 		const values: Array<Found> = [];
-		for (const [entry, { kind, name }] of ir.literals[ir.a[literal]!]!.entries()) {
-			if (kind !== "data") return opaque();
-			const found = this.#originOf(base + ir.operands[ir.b[literal]! + entry]!);
+		for (const [name, value] of fields) {
+			const found = this.#originOf(value);
 			if (name === "value") values.push(found);
 			if ((name !== "get" && name !== "set") || !found.some(mayCall)) continue;
 			this.#received(found, undefined, at, uses, reach);
@@ -1878,6 +1898,23 @@ class FlowReader {
 					uses.push({ ...at, kind: "[", key: UNKNOWN });
 				else uses.push({ ...at, kind: "!", why: "converted or copied" });
 				return;
+			case Runtime.definePropertyFields: {
+				const { fields, callee } = describedFields(ir, index);
+				if (
+					position !== 0 ||
+					(callee !== undefined && !isOnly(this.#originOf(base + callee), DEFINED))
+				)
+					return void uses.push({ ...at, kind: "!", why: "converted or copied" });
+				const described = fields.map(([name, value]) => [name, base + value] as const);
+				this.#defined(
+					operand(1),
+					this.#describedAs(described, at, uses, reach),
+					at,
+					uses,
+				);
+				reach(base + index);
+				return;
+			}
 			case Runtime.initializeContext:
 			case Runtime.assignContext:
 				if (position === 2)
@@ -2924,6 +2961,23 @@ export function positionOf(ir: FamilyIr, index: number): number {
 		if (position < 0) position = ir.position[value]!;
 	});
 	return position;
+}
+
+const DEFINED = `${Known.builtin}Object.defineProperty`;
+const DESCRIPTOR = BUILTINS.find(
+	({ record }) => record?.operation === "definePropertyFields",
+)!.record!;
+
+/** What an operation that took a descriptor apart defines, and what it called if that can differ. */
+function describedFields(ir: FamilyIr, index: number) {
+	const start = ir.b[index]!;
+	const recipe = numberAt(ir, ir.operands[start + 2]!);
+	return {
+		fields: recordFields(DESCRIPTOR, recipe < 0 ? ~recipe : recipe).map(
+			(name, field) => [name, ir.operands[start + 3 + field]!] as const,
+		),
+		callee: recipe < 0 ? ir.operands[start + ir.c[index]! - 2]! : undefined,
+	};
 }
 
 function numberAt(ir: FamilyIr, value: number): number {

@@ -72,6 +72,8 @@ export function foldBuiltin(
 			return Number.isSafeInteger(first);
 		case "String":
 			return String(first);
+		case "defineProperty":
+			return undefined;
 	}
 	if (builtin.owner !== "Math") throw new Error(`cannot fold ${builtin.name}`);
 	return FOLDED_MATH[builtin.name]?.(...values.map((value) => Number(value)));

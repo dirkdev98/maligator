@@ -1640,6 +1640,7 @@ function callClassAt(
 			const first = ir.operands[b]!;
 			switch (BUILTINS[a]!.owner) {
 				case "Array":
+				case "Object":
 					return call;
 				case "Number":
 					return none;
@@ -4958,12 +4959,12 @@ function encode<Relocation>(
 
 	/** A call of a built-in function that nothing can replace. */
 	const emitBuiltinCall = (index: number) => {
-		const { name } = BUILTINS[ir.a[index]!]!;
+		const { name, owner } = BUILTINS[ir.a[index]!]!;
 		if (isBuiltinTest(ir, index)) {
 			if (body.fused[index] === 0) emitComparison(index);
 			return;
 		}
-		if (callsMath(ir, index)) {
+		if (owner === "Object" || callsMath(ir, index)) {
 			callBuiltin(index);
 			resultBoxed(index, RET);
 			return;

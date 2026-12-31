@@ -1,5 +1,6 @@
 import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { Taken } from "./available.ts";
+import { builtinOf, BUILTINS } from "./builtins.ts";
 import type { CallSites } from "./calls.ts";
 import { MOVE_BYTES, operationBytes } from "./code-size.ts";
 import { definedNames } from "./demand.ts";
@@ -17,6 +18,7 @@ import {
 	literalNames,
 	madeOf,
 } from "./fields.ts";
+import { makeConstant } from "./folding.ts";
 import {
 	compact,
 	FamilyFlag,
@@ -30,6 +32,7 @@ import {
 } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
 import { lateUse } from "./late-objects.ts";
+import { runtime } from "./runtime-operations.ts";
 import { kindsByOperation } from "./types.ts";
 import { Fate } from "./value-answers.ts";
 import { ANY, PRIMITIVE } from "./value-types.ts";
@@ -95,6 +98,85 @@ export function separableCalls(
 	return calls;
 }
 
+/** Passes the fields of a private record to a builtin whose contract can take them. */
+function takeBuiltinRecords(analysis: FamilyAnalysis): FamilyIr {
+	const { ir } = analysis;
+	if (
+		lacksFamilyFlag(ir, FamilyFlag.objects) ||
+		(lacksFamilyFlag(ir, FamilyFlag.builtinCalls) &&
+			(ir.fixedBuiltins || lacksFamilyFlag(ir, FamilyFlag.methodCalls)))
+	)
+		return ir;
+	let graph: Graph | undefined;
+	for (let call = 0; call < ir.length; call++) {
+		const guarded = ir.op[call] === Op.CallMethod;
+		const builtin = guarded
+			? guardedBuiltin(ir, call)
+			: ir.op[call] === Op.BuiltinCall
+				? BUILTINS[ir.a[call]!]
+				: undefined;
+		const contract = builtin?.record;
+		if (contract === undefined) continue;
+		const start = ir.b[call]! + Number(guarded);
+		const maker = ir.operands[start + contract.argument]!;
+		if (ir.op[maker] !== Op.Object) continue;
+		const names = literalNames(ir, maker);
+		if (names === undefined || names.length > contract.fields.length) continue;
+		const { userStart, users } = analysis.uses;
+		if (
+			userStart[maker]! + 1 !== userStart[maker + 1] ||
+			users[userStart[maker]!] !== call
+		)
+			continue;
+		let recipe = 0;
+		let present = 0;
+		for (const name of names) {
+			const field = contract.fields.indexOf(name) + 1;
+			if (field === 0 || (present & (1 << field)) !== 0) {
+				present = 0;
+				break;
+			}
+			present |= 1 << field;
+			recipe = (recipe << 3) | field;
+		}
+		if (present === 0 && names.length !== 0) continue;
+		graph ??= toGraph(ir);
+		// The runtime can need the original insertion order if inherited getters see the literal.
+		makeConstant(graph, maker, guarded ? ~recipe : recipe);
+		const fieldStart = ir.b[maker]!;
+		const values = ir.operands.subarray(fieldStart, fieldStart + names.length);
+		graph.op[call] = Op.Runtime;
+		graph.a[call] = runtime(contract.operation);
+		graph.b[call] = graph.operands.length;
+		graph.operands.push(
+			...ir.operands.subarray(start, start + contract.argument + 1),
+			...values,
+		);
+		if (guarded) graph.operands.push(ir.a[call]!, ir.operands[start - 1]!);
+		graph.c[call] = graph.operands.length - graph.b[call]!;
+	}
+	return graph === undefined ? ir : compact(graph);
+}
+
+/** A call through a mutable global and its member keeps both reads in source order. */
+function guardedBuiltin(ir: FamilyIr, call: number) {
+	if (ir.fixedBuiltins) return undefined;
+	const read = ir.a[call]!;
+	const receiver = ir.operands[ir.b[call]!]!;
+	if (
+		ir.op[read] !== Op.GetNamed ||
+		ir.a[read] !== receiver ||
+		ir.op[receiver] !== Op.Global
+	)
+		return undefined;
+	const owner = ir.names[ir.a[receiver]!]!;
+	const name = ir.names[ir.b[read]!]!;
+	const count = ir.c[call]! - 1;
+	const builtin = BUILTINS[builtinOf(owner, name, count)];
+	// A replacement would observe surplus arguments.
+	return builtin?.arity === count ? builtin : undefined;
+}
+
 /**
  * Keeps the fields of object and array literals in SSA when only the reads and writes of those
  * fields can observe the object, so that nothing makes it. A literal with an accessor or a
@@ -108,6 +190,7 @@ export function takeLiteralsApart(
 	analysis: FamilyAnalysis,
 	{ revisits }: { readonly revisits: OptionalRevisits },
 ): FamilyAnalysis {
+	analysis = analysis.replace(takeBuiltinRecords(analysis));
 	let pending: Array<number> | undefined;
 	for (;;) {
 		const { ir, exposed } = takeLiteralGraph(analysis, revisits, pending);

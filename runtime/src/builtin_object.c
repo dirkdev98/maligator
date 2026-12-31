@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #include "array_object.h"
+#include "ascii.h"
 #include "builtin_error.h"
 #include "builtin_reflect.h"
 #include "arguments_object.h"
@@ -29,16 +30,22 @@ static MalValue mal_builtin_object_arg(const MalValue *args, i32 arg_count, i32 
 
 static MalObject *mal_builtin_object_receiver_holder(MalVm *vm, MalValue this_value);
 
+static bool mal_builtin_object_descriptor_prototype_is_empty(
+    MalVm *vm, const MalObject *object
+) {
+    // None of the descriptor fields are installed on the original Object.prototype.
+    const MalObject *prototype = mal_object_prototype(object);
+    return prototype == nullptr || (mal_vm_watched_objects_intact(vm) &&
+        prototype == mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]));
+}
+
 static bool mal_builtin_object_descriptor_field(
     MalVm *vm, MalValue descriptor, const byte *name, bool *present_out, MalValue *value_out) {
     if (mal_value_is_heap_type(descriptor, MAL_HEAP_OBJECT)) {
         const MalObject *object = mal_value_to_object(descriptor);
-        const MalObject *prototype = mal_object_prototype(object);
-        // None of the descriptor fields are installed on the original Object.prototype.
         // An earlier field getter can change either the prototype or its properties.
         if (!mal_object_is_process_environment(object) &&
-            (prototype == nullptr || (mal_vm_watched_objects_intact(vm) &&
-                prototype == mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE])))) {
+            mal_builtin_object_descriptor_prototype_is_empty(vm, object)) {
             MalPropertyLookup own = mal_object_get_own_static(vm, object, name);
             *present_out = own.present;
             if (!own.present) return true;
@@ -58,6 +65,105 @@ static bool mal_builtin_object_descriptor_field(
     return !present || mal_vm_get_property(vm, descriptor, key, value_out);
 }
 
+typedef enum MalDescriptorField {
+    MAL_DESCRIPTOR_ENUMERABLE,
+    MAL_DESCRIPTOR_CONFIGURABLE,
+    MAL_DESCRIPTOR_VALUE,
+    MAL_DESCRIPTOR_WRITABLE,
+    MAL_DESCRIPTOR_GET,
+    MAL_DESCRIPTOR_SET,
+    MAL_DESCRIPTOR_FIELD_COUNT,
+} MalDescriptorField;
+
+static MalDescriptorField mal_builtin_object_descriptor_name(MalValue key) {
+    if (!mal_value_is_string(key)) return MAL_DESCRIPTOR_FIELD_COUNT;
+    const MalString *name = mal_value_to_string(key);
+    switch (name->length) {
+    case 3:
+        if (mal_string_equals_ascii(name, "get")) return MAL_DESCRIPTOR_GET;
+        if (mal_string_equals_ascii(name, "set")) return MAL_DESCRIPTOR_SET;
+        break;
+    case 5:
+        if (mal_string_equals_ascii(name, "value")) return MAL_DESCRIPTOR_VALUE;
+        break;
+    case 8:
+        if (mal_string_equals_ascii(name, "writable")) return MAL_DESCRIPTOR_WRITABLE;
+        break;
+    case 10:
+        if (mal_string_equals_ascii(name, "enumerable")) return MAL_DESCRIPTOR_ENUMERABLE;
+        break;
+    case 12:
+        if (mal_string_equals_ascii(name, "configurable")) return MAL_DESCRIPTOR_CONFIGURABLE;
+        break;
+    }
+    return MAL_DESCRIPTOR_FIELD_COUNT;
+}
+
+static bool mal_builtin_object_valid_descriptor_accessor(MalValue value) {
+    return mal_value_is_undefined(value) || mal_value_is_callable(value);
+}
+
+/* A shape and the prototype guard can prove that all six queries are own data or
+ * absent. Their order then has no effect, so one shape scan answers them together.
+ * The ordered parser handles accessors, inherited fields and diagnostics. */
+static bool mal_builtin_object_parse_shaped_descriptor(
+    MalVm *vm, MalValue descriptor, MalPropertyDescriptorParse *out
+) {
+    if (!mal_value_is_heap_type(descriptor, MAL_HEAP_OBJECT)) return false;
+    const MalObject *object = mal_value_to_object(descriptor);
+    const MalShape *shape = mal_object_shape(object);
+    if (shape->inline_count > MAL_DESCRIPTOR_FIELD_COUNT ||
+            mal_object_has_public_overflow(object) ||
+            !mal_builtin_object_descriptor_prototype_is_empty(vm, object)) return false;
+
+    MalValue fields[MAL_DESCRIPTOR_FIELD_COUNT];
+    u32 present = 0;
+    for (u32 index = 0; index < shape->inline_count; index++) {
+        const MalShapeProp *property = &shape->props[index];
+        MalDescriptorField field = mal_builtin_object_descriptor_name(property->key);
+        if (field == MAL_DESCRIPTOR_FIELD_COUNT) continue;
+        if (property->attrs & MAL_PROPERTY_ACCESSOR) return false;
+        MalValue value = mal_object_field_load_shaped(object, property->slot);
+#if !MAL_REALMS
+        if (value == MAL_VALUE_LAZY_ARRAY) return false;
+#endif
+        fields[field] = value;
+        present |= 1u << field;
+    }
+
+    bool has_get = present & (1u << MAL_DESCRIPTOR_GET);
+    bool has_set = present & (1u << MAL_DESCRIPTOR_SET);
+    bool has_value = present & (1u << MAL_DESCRIPTOR_VALUE);
+    bool has_writable = present & (1u << MAL_DESCRIPTOR_WRITABLE);
+    bool has_enumerable = present & (1u << MAL_DESCRIPTOR_ENUMERABLE);
+    bool has_configurable = present & (1u << MAL_DESCRIPTOR_CONFIGURABLE);
+    if ((has_get || has_set) && (has_value || has_writable)) return false;
+    MalValue getter = has_get ? fields[MAL_DESCRIPTOR_GET] : MAL_VALUE_UNDEFINED;
+    MalValue setter = has_set ? fields[MAL_DESCRIPTOR_SET] : MAL_VALUE_UNDEFINED;
+    if (!mal_builtin_object_valid_descriptor_accessor(getter) ||
+            !mal_builtin_object_valid_descriptor_accessor(setter)) return false;
+
+    MalPropertyFlags flags = has_get || has_set ? MAL_PROPERTY_ACCESSOR : MAL_PROPERTY_NONE;
+    if (has_writable && mal_value_is_truthy(fields[MAL_DESCRIPTOR_WRITABLE]))
+        flags |= MAL_PROPERTY_WRITABLE;
+    if (has_enumerable && mal_value_is_truthy(fields[MAL_DESCRIPTOR_ENUMERABLE]))
+        flags |= MAL_PROPERTY_ENUMERABLE;
+    if (has_configurable && mal_value_is_truthy(fields[MAL_DESCRIPTOR_CONFIGURABLE]))
+        flags |= MAL_PROPERTY_CONFIGURABLE;
+    *out = (MalPropertyDescriptorParse) {
+        .has_value = has_value, .has_writable = has_writable,
+        .has_get = has_get, .has_set = has_set,
+        .has_enumerable = has_enumerable, .has_configurable = has_configurable,
+        .desc = {
+            .flags = flags,
+            .value = has_value ? fields[MAL_DESCRIPTOR_VALUE] : MAL_VALUE_UNDEFINED,
+            .getter = getter,
+            .setter = setter,
+        },
+    };
+    return true;
+}
+
 bool mal_builtin_object_to_property_descriptor(
     MalVm *vm, MalValue descriptor, MalPropertyDescriptorParse *out) {
     if (!mal_value_is_object(descriptor)) {
@@ -65,6 +171,8 @@ bool mal_builtin_object_to_property_descriptor(
             "Property description must be an object");
         return false;
     }
+
+    if (mal_builtin_object_parse_shaped_descriptor(vm, descriptor, out)) return true;
 
     *out = (MalPropertyDescriptorParse) {
         .desc = mal_intrinsic_data_desc(mal_value_new_undefined(), MAL_PROPERTY_NONE),
@@ -109,7 +217,7 @@ bool mal_builtin_object_to_property_descriptor(
             vm, roots[0], "get", &out->has_get, &roots[3])) {
         goto done;
     }
-    if (out->has_get && !mal_value_is_callable(roots[3]) && !mal_value_is_undefined(roots[3])) {
+    if (out->has_get && !mal_builtin_object_valid_descriptor_accessor(roots[3])) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Getter must be a function");
         goto done;
     }
@@ -117,7 +225,7 @@ bool mal_builtin_object_to_property_descriptor(
             vm, roots[0], "set", &out->has_set, &roots[4])) {
         goto done;
     }
-    if (out->has_set && !mal_value_is_callable(roots[4]) && !mal_value_is_undefined(roots[4])) {
+    if (out->has_set && !mal_builtin_object_valid_descriptor_accessor(roots[4])) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Setter must be a function");
         goto done;
     }
@@ -349,8 +457,7 @@ static MalDefineOwnStatus mal_builtin_object_try_define_parsed_impl(
         }
     } else if (target->header.type == MAL_HEAP_OBJECT && target->extensible &&
                target->storage_kind == MAL_OBJECT_COMPACT && mal_object_shape(target)->inline_count == 0 &&
-               !target->is_arguments && !target->is_prototype && !target->watched_method_proto &&
-               !target->primordial_locked && key.kind == MAL_KEY_STRING &&
+               !target->is_arguments && !mal_object_is_observed(target) && key.kind == MAL_KEY_STRING &&
                !(desc.flags & MAL_PROPERTY_ACCESSOR)) {
         // A CommonJS module's `exports` often starts with a hidden `__esModule`. Kept in a
         // shape, the object answers its importers from their sites instead of from a table.
@@ -685,6 +792,124 @@ static MalValue mal_builtin_object_define_property(MalVm *vm, MalValue this_valu
 
     mal_builtin_object_define_value(vm, args[0], key, mal_builtin_object_arg(args, arg_count, 2));
     return args[0];
+}
+
+enum { DESCRIPTOR_ENUMERABLE, DESCRIPTOR_CONFIGURABLE, DESCRIPTOR_VALUE,
+    DESCRIPTOR_WRITABLE, DESCRIPTOR_GET, DESCRIPTOR_SET, DESCRIPTOR_FIELDS };
+static const byte *const mal_descriptor_field_names[DESCRIPTOR_FIELDS] = {
+    "enumerable", "configurable", "value", "writable", "get", "set",
+};
+
+/* The compiler passes plain fields in insertion order. Each three-bit recipe digit
+ * identifies one field by its position in ToPropertyDescriptor. */
+MalValue mal_builtin_object_materialize_descriptor(MalVm *vm, u32 recipe, const MalValue *values, i32 count) {
+    MalValue descriptor = mal_value_from_object(mal_intrinsic_new_object(vm));
+    MalRootSpan span;
+    mal_gc_root(&span, &descriptor, 1);
+    for (i32 i = 0; i < count; i++) {
+        u32 field = ((recipe >> (3 * (count - i - 1))) & 7) - 1;
+        if (field >= DESCRIPTOR_FIELDS) abort();
+        mal_intrinsic_define_data(vm, mal_value_to_object(descriptor), mal_descriptor_field_names[field], values[i],
+            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    }
+    mal_gc_unroot(&span);
+    return descriptor;
+}
+
+bool mal_builtin_object_define_property_matches(MalVm *vm, MalValue callee) {
+    if (!mal_value_is_native_function_object(callee) ||
+        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) != mal_builtin_object_define_property)
+        return false;
+#if MAL_REALMS
+    return mal_vm_callee_realm(vm, callee) == vm->current_realm;
+#else
+    (void) vm;
+    return true;
+#endif
+}
+
+MalValue mal_builtin_object_define_property_fields(MalVm *vm, const MalValue *args, i32 count, u32 recipe) {
+    const u32 order = recipe;
+    MalValue target = args[0];
+    if (!mal_value_is_object(target)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Object.defineProperty called on non-object");
+        return MAL_VALUE_UNDEFINED;
+    }
+
+    MalKey key;
+    if (!mal_vm_to_property_key(vm, args[1], &key)) return target;
+    MalValue fields[DESCRIPTOR_FIELDS] = {
+        MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,
+        MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED,
+    };
+    u32 presence = 0;
+    for (i32 i = count - 1; i >= 3; i--, recipe >>= 3) {
+        u32 field = (recipe & 7) - 1;
+        if (field >= DESCRIPTOR_FIELDS || (presence & (1u << field))) abort();
+        fields[field] = args[i];
+        presence |= 1u << field;
+    }
+    if (recipe != 0) abort();
+
+    MalValue roots[] = {target, key.value, MAL_VALUE_UNDEFINED};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
+    // Key coercion may have added an inherited getter. It must see the actual
+    // descriptor as its receiver, with the original own keys and their order.
+    if (!mal_vm_watched_objects_intact(vm)) {
+        MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
+        for (u32 field = 0; field < DESCRIPTOR_FIELDS; field++) {
+            if ((presence & (1u << field)) || !mal_object_get_own_static(vm, prototype, mal_descriptor_field_names[field]).present)
+                continue;
+            roots[2] = mal_builtin_object_materialize_descriptor(vm, order, args + 3, count - 3);
+            mal_builtin_object_define_value(vm, roots[0], key, roots[2]);
+            goto done;
+        }
+    }
+
+    MalPropertyDescriptorParse parsed = {
+        .has_enumerable = (presence & (1u << DESCRIPTOR_ENUMERABLE)) != 0,
+        .has_configurable = (presence & (1u << DESCRIPTOR_CONFIGURABLE)) != 0,
+        .has_value = (presence & (1u << DESCRIPTOR_VALUE)) != 0,
+        .has_writable = (presence & (1u << DESCRIPTOR_WRITABLE)) != 0,
+        .has_get = (presence & (1u << DESCRIPTOR_GET)) != 0,
+        .has_set = (presence & (1u << DESCRIPTOR_SET)) != 0,
+        .desc = mal_intrinsic_data_desc(fields[DESCRIPTOR_VALUE], MAL_PROPERTY_NONE),
+    };
+    if (mal_value_is_truthy(fields[DESCRIPTOR_ENUMERABLE])) parsed.desc.flags |= MAL_PROPERTY_ENUMERABLE;
+    if (mal_value_is_truthy(fields[DESCRIPTOR_CONFIGURABLE])) parsed.desc.flags |= MAL_PROPERTY_CONFIGURABLE;
+    if (mal_value_is_truthy(fields[DESCRIPTOR_WRITABLE])) parsed.desc.flags |= MAL_PROPERTY_WRITABLE;
+    if (!mal_value_is_undefined(fields[DESCRIPTOR_GET]) && !mal_value_is_callable(fields[DESCRIPTOR_GET])) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Getter must be a function");
+        goto done;
+    }
+    if (!mal_value_is_undefined(fields[DESCRIPTOR_SET]) && !mal_value_is_callable(fields[DESCRIPTOR_SET])) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Setter must be a function");
+        goto done;
+    }
+    if ((parsed.has_value || parsed.has_writable) && (parsed.has_get || parsed.has_set)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE,
+            "Property descriptors must not mix data and accessor fields");
+        goto done;
+    }
+    parsed.desc.getter = fields[DESCRIPTOR_GET];
+    parsed.desc.setter = fields[DESCRIPTOR_SET];
+    if (parsed.has_get || parsed.has_set) parsed.desc.flags |= MAL_PROPERTY_ACCESSOR;
+    bool accepted;
+    if (mal_value_is_proxy_object(roots[0]) || mal_value_is_module_namespace_object(roots[0])) {
+        accepted = mal_builtin_object_define_own_property_parsed(vm, roots[0], key, &parsed);
+    } else {
+        accepted = mal_builtin_object_try_define_parsed(vm, mal_value_to_object(roots[0]), key, &parsed)
+            == MAL_DEFINE_OWN_APPLIED;
+    }
+    if (!accepted && vm->completion.kind != MAL_COMPLETION_THROW) {
+        mal_error_throw_refused(vm, roots[0], key, MAL_REFUSED_DEFINE);
+    }
+
+done:
+    mal_gc_unroot(&span);
+    return target;
 }
 
 static MalValue mal_builtin_object_define_properties(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -1627,7 +1852,7 @@ static bool mal_builtin_object_assign_from(MalVm *vm, MalValue target, MalValue 
 static bool mal_builtin_object_assign_plain_target(MalVm *vm, MalValue target_value) {
     if (!mal_value_is_heap_type(target_value, MAL_HEAP_OBJECT)) return false;
     const MalObject *target = mal_value_to_object(target_value);
-    if (!target->extensible || target->is_prototype || mal_object_has_public_overflow(target) ||
+    if (!target->extensible || mal_object_is_observed(target) || mal_object_has_public_overflow(target) ||
         mal_object_prototype(target) !=
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE])) {
         return false;
@@ -3116,3 +3341,5 @@ void mal_builtin_object_install(MalVm *vm) {
         "set __proto__", 1, mal_builtin_object_proto_setter,
         MAL_PROPERTY_CONFIGURABLE);
 }
+
+#include "generated/known_native_builtin_object_c.inc"

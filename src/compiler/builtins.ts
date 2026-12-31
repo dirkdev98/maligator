@@ -1,6 +1,6 @@
 import { MATH_ENTRIES } from "./abi.ts";
 import { ANY_OPERAND, Effect, Operand, UNKNOWN, useOf } from "./runtime-operations.ts";
-import type { OperandUses, OperationRow } from "./runtime-operations.ts";
+import type { OperandUses, OperationRow, RuntimeName } from "./runtime-operations.ts";
 import { ANY, Type } from "./value-types.ts";
 
 const STRING_METHODS = "String.prototype";
@@ -10,6 +10,13 @@ const CONVERTED =
 	Operand.converts | Operand.reads | Operand.changes | Operand.keeps | Operand.calls;
 const RAISES = Effect.throws | Effect.collects;
 const CONVERTS = RAISES | Effect.reads | Effect.reenters;
+
+export interface BuiltinRecordUse {
+	readonly argument: number;
+	/** The contract's field-reading order, also used to encode the literal recipe. */
+	readonly fields: ReadonlyArray<string>;
+	readonly operation: RuntimeName;
+}
 
 export interface Builtin extends OperationRow {
 	readonly owner: string;
@@ -23,6 +30,7 @@ export interface Builtin extends OperationRow {
 	readonly called?: true;
 	/** Whether any operand may be converted. */
 	readonly converts: boolean;
+	readonly record?: BuiltinRecordUse;
 }
 
 function builtin<Owner extends string, Name extends string>(
@@ -36,8 +44,11 @@ function builtin<Owner extends string, Name extends string>(
 		leaf,
 		called,
 		primitive,
+		record,
 		exception = "possible",
-	}: Partial<Pick<Builtin, "leaf" | "called" | "primitive" | "exception">> = {},
+	}: Partial<
+		Pick<Builtin, "leaf" | "called" | "primitive" | "exception" | "record">
+	> = {},
 ) {
 	return {
 		owner,
@@ -57,6 +68,7 @@ function builtin<Owner extends string, Name extends string>(
 		),
 		...(leaf === undefined ? {} : { leaf }),
 		...(called === undefined ? {} : { called }),
+		...(record === undefined ? {} : { record }),
 		...(primitive === undefined ? {} : { primitive }),
 	} satisfies Builtin;
 }
@@ -216,6 +228,23 @@ export const BUILTINS = [
 	math("acosh", 1),
 	math("atanh", 1),
 	numberTest("isSafeInteger"),
+	builtin(
+		"Object",
+		"defineProperty",
+		3,
+		Type.object,
+		UNKNOWN,
+		{
+			prefix: [ANY_OPERAND, CONVERTED, ANY_OPERAND],
+		},
+		{
+			record: {
+				argument: 2,
+				fields: ["enumerable", "configurable", "value", "writable", "get", "set"],
+				operation: "definePropertyFields",
+			},
+		},
+	),
 ] as const satisfies ReadonlyArray<Builtin>;
 
 export type BuiltinName = (typeof BUILTINS)[number]["name"];
@@ -234,6 +263,14 @@ export function builtinResultIsFresh(index: number): boolean {
 
 export function builtinMayThrow(index: number): boolean {
 	return BUILTINS[index]?.exception !== "never";
+}
+
+/** The names that the recipe of a record spells, in the order of the values it goes with. */
+export function recordFields(use: BuiltinRecordUse, recipe: number): Array<string> {
+	const names: Array<string> = [];
+	for (let left = recipe; left !== 0; left >>>= 3)
+		names.unshift(use.fields[(left & 7) - 1]!);
+	return names;
 }
 
 /** By name, the indices in `BUILTINS` of the methods of strings. */

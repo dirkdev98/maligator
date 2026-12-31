@@ -14,6 +14,7 @@ import {
 } from "../../src/compiler/macho.ts";
 import { calledSymbol, checkEntries, planFamily } from "../../src/compiler/plan.ts";
 import type { FamilyPlan } from "../../src/compiler/plan.ts";
+import { runtime } from "../../src/compiler/runtime-operations.ts";
 import { Type } from "../../src/compiler/value-types.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { analyzeProgram, mapTargets, planUse } from "./program.ts";
@@ -106,6 +107,63 @@ function codeOf(source: string, name: string) {
 }
 
 type Case = readonly [name: string, source: string];
+
+describe("Object.defineProperty can take private descriptor fields", () => {
+	test("passes a private descriptor's own data, including an accessor function", () => {
+		const { ir } = planUse({
+			"main.js": `export function use(target, key, value) {
+				return Object.defineProperty(target, key, { configurable: true, get: () => value });
+			}`,
+		});
+		verifySsa(ir);
+		expect(objects(ir)).toBe(0);
+		expect(
+			ir.op.some(
+				(op, at) => op === Op.Runtime && ir.a[at] === runtime("definePropertyFields"),
+			),
+		).toBe(true);
+	});
+
+	test("preserves a descriptor whose own accessor can publish it", () => {
+		const { ir } = planUse({
+			"main.js": `export function use(target, key, publish) {
+				return Object.defineProperty(target, key, { get value() { publish(this); return 1 } });
+			}`,
+		});
+		verifySsa(ir);
+		expect(objects(ir)).toBe(1);
+	});
+
+	test("keeps the fetched callee of a mutable built-in", () => {
+		const { ir } = planUse(
+			{
+				"main.js": `export function use(target, key, value) {
+				return Object.defineProperty(target, key, { value });
+			}`,
+			},
+			{ mutablePrimordials: true },
+		);
+		verifySsa(ir);
+		expect(objects(ir)).toBe(0);
+		expect(
+			ir.op.some(
+				(op, at) => op === Op.GetNamed && ir.names[ir.b[at]!] === "defineProperty",
+			),
+		).toBe(true);
+	});
+
+	test("preserves the diagnostic name if a replaced built-in is not callable", () => {
+		const { positions } = planUse(
+			{
+				"main.js": `export const use = (target) => Object.defineProperty(target, "x", { value: 1 });`,
+			},
+			{ mutablePrimordials: true },
+		);
+		expect(positions.names.some(({ text }) => text === "Object.defineProperty")).toBe(
+			true,
+		);
+	});
+});
 
 describe("a function that only reads fields of its argument gets those alone", () => {
 	test.each<readonly [name: string, source: string, called: ReadonlyArray<string>]>([

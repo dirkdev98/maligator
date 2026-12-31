@@ -854,6 +854,7 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_GET_DELEGATE_ITERATOR,
     MAL_POC_RUNTIME_MATERIALIZE_MODULE_DATA,
     MAL_POC_RUNTIME_REQUIRE_BUILTIN,
+    MAL_POC_RUNTIME_DEFINE_PROPERTY_FIELDS,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -1043,7 +1044,7 @@ MalValue mal_poc_process_argv(MalVm *vm, int32_t index);
 /** ToNumber, including ToPrimitive on objects. */
 MalValue mal_poc_number(MalVm *vm, MalValue value);
 MalValue mal_poc_to_number(MalVm *vm, MalValue value);
-#define MAL_POC_BUILTIN_COUNT 70
+#define MAL_POC_BUILTIN_COUNT 71
 /** Calls the function that the compiler's `BUILTINS` has at `builtin`, and roots its operands. */
 MalValue mal_poc_builtin(
     MalVm *vm, int32_t builtin, MalValue receiver, const MalValue *args, int32_t count);

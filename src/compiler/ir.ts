@@ -974,6 +974,7 @@ const NAMED_RUNTIME: ReadonlyMap<number, number> = new Map(
 			case "regexpExecCall":
 			case "regexpTestCall":
 			case "stringCharCodeAtCall":
+			case "definePropertyFields":
 				return [[index, PositionName.called]];
 			case "loadPrivate":
 			case "storePrivate":

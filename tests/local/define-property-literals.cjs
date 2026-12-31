@@ -1,0 +1,100 @@
+// Each scenario changes what `Object.defineProperty` or its descriptor inherits, then
+// defines properties with literal descriptors and prints what they became.
+const define = Object.defineProperty;
+const describe = Object.getOwnPropertyDescriptor;
+const shared = Object.prototype;
+const events = [];
+const show = (object, name) => {
+	const found = describe(object, name);
+	return found === undefined
+		? null
+		: Object.entries(found).map(
+				([key, value]) => `${key}:${typeof value === "function" ? value.name : value}`,
+			);
+};
+const key = (name, coerced) => ({
+	toString() {
+		events.push(`key ${name}`);
+		coerced?.();
+		return name;
+	},
+});
+const inherit = (name, get) =>
+	define(shared, name, { __proto__: null, get, configurable: true });
+
+const scenarios = {
+	ordinary() {},
+	inheritedData() {
+		shared.enumerable = true;
+		shared.writable = "yes";
+	},
+	inheritedGetters() {
+		for (const name of ["writable", "configurable", "enumerable"])
+			inherit(name, function () {
+				events.push(`${name} of ${Reflect.ownKeys(this)}`);
+				return name !== "writable";
+			});
+	},
+	collectingGetter() {
+		inherit("configurable", function () {
+			let junk = [];
+			for (let index = 0; index < 400; index++) junk.push({ index });
+			return junk.length === 400;
+		});
+	},
+	throwingGetter() {
+		inherit("writable", () => {
+			throw new RangeError("inherited");
+		});
+	},
+	replaced() {
+		Object.defineProperty = function (object, name, descriptor) {
+			events.push(
+				`replaced ${Reflect.ownKeys(descriptor)} ${Object.getPrototypeOf(descriptor) === shared}`,
+			);
+			return define(object, name, descriptor);
+		};
+	},
+	notCallable() {
+		Object.defineProperty = undefined;
+	},
+};
+
+const uses = {
+	data: (object) =>
+		Object.defineProperty(object, key("data"), { value: 1, enumerable: true }),
+	accessor: (object) =>
+		Object.defineProperty(object, key("accessor"), {
+			get() {
+				return 2;
+			},
+			set: undefined,
+		}),
+	empty: (object) => Object.defineProperty(object, key("empty"), {}),
+	changedByKey: (object) =>
+		Object.defineProperty(
+			object,
+			key("changedByKey", () => {
+				shared.configurable = true;
+			}),
+			{ value: 3 },
+		),
+	refused: (object) =>
+		Object.defineProperty(Object.freeze(object), key("refused"), { value: 4 }),
+};
+
+const outcomes = {};
+scenarios[process.env.DEFINE_CASE]();
+for (const [name, use] of Object.entries(uses)) {
+	const object = {};
+	let outcome;
+	try {
+		outcome = use(object) === object;
+	} catch (error) {
+		outcome = error.constructor.name;
+	}
+	outcomes[name] = [outcome, show(object, name)];
+}
+for (const name of ["enumerable", "writable", "configurable"]) delete shared[name];
+Object.defineProperty = define;
+console.log(JSON.stringify({ events, outcomes }));

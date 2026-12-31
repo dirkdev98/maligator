@@ -7627,6 +7627,27 @@ static inline __attribute__((always_inline)) MalValue mal_poc_runtime_operation(
         if (count != 3) abort();
         mal_poc_require_destructurable(vm, operands[0], operands[1], operands[2]);
         return MAL_VALUE_UNDEFINED;
+    case MAL_POC_RUNTIME_DEFINE_PROPERTY_FIELDS: {
+        if (count < 3 || count > 11 || !mal_value_is_int32(operands[2])) abort();
+        i32 recipe = mal_value_to_i32(operands[2]);
+        if (recipe >= 0) {
+            if (count > 9) abort();
+            return mal_builtin_object_define_property_fields(vm, operands, count, (u32) recipe);
+        }
+        if (count < 5) abort();
+        MalValue callee = operands[count - 2], receiver = operands[count - 1];
+        count -= 2;
+        if (mal_builtin_object_define_property_matches(vm, callee)) {
+            return mal_builtin_object_define_property_fields(vm, operands, count, (u32) ~recipe);
+        }
+        MalValue args[] = {operands[0], operands[1], MAL_VALUE_UNDEFINED};
+        MalRootSpan span;
+        mal_gc_root(&span, args, countof(args));
+        args[2] = mal_builtin_object_materialize_descriptor(vm, (u32) ~recipe, operands + 3, count - 3);
+        MalValue result = mal_poc_call_script(vm, callee, receiver, args, 3);
+        mal_gc_unroot(&span);
+        return result;
+    }
     case MAL_POC_RUNTIME_OBJECT_REST:
         if (count < 1) abort();
         return mal_vm_op_copy_data_properties(vm, operands[0], operands + 1, count - 1, 0, 0);

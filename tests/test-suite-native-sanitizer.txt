@@ -7,6 +7,7 @@
 # workloads when the owning test already forces collection at the vulnerable edge.
 
 # Allocator, GC roots, suspended work, and re-entrant lifetime.
+tests/native/define-property-literals.test.ts
 tests/native/kept-slow-paths.test.ts
 tests/native/operation-rows.test.ts
 tests/native/operation-row-claims.test.ts
