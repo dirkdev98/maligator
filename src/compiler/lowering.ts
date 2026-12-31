@@ -71,7 +71,6 @@ import {
 	HEAP_OLD,
 	HEAP_REMEMBERED,
 	HEAP_REMEMBERED_RANGE,
-	ISOLATE_MARKING_OFFSET,
 	ISOLATE_PROTOTYPE_ANCESTRY_OFFSET,
 	ISOLATE_PROTOTYPE_EPOCH_OFFSET,
 	PROTOTYPE_ANCESTRY_BITS,
@@ -79,6 +78,7 @@ import {
 	PROTOTYPE_ANCESTRY_ROW_SHIFT,
 	PROTOTYPE_ANCESTRY_STAMP_SHIFT,
 	VM_ISOLATE_OFFSET,
+	VM_MARKING_OFFSET,
 	DefinitionField,
 	EXHAUSTED_ARRAY_CURSOR,
 	HEAP_TYPE_OFFSET,
@@ -7714,8 +7714,7 @@ function encode<Relocation>(
 
 	/** Leaves for `miss` while the collector marks, when an overwritten reference is its business. */
 	const requireNoMarking = (miss: number) => {
-		asm.load64(TAG, VM, VM_ISOLATE_OFFSET);
-		asm.load8(TAG, TAG, ISOLATE_MARKING_OFFSET);
+		asm.load8(TAG, VM, VM_MARKING_OFFSET);
 		asm.branchZero32(TAG, false, miss);
 	};
 	/**

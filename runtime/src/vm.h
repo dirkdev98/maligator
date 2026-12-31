@@ -931,6 +931,8 @@ typedef struct MalVm {
      */
     const MalCompiledFunction *call_entries;
     i32 function_capacity;
+    /** What the isolate's flag of that name says, for compiled code. */
+    bool gc_marking_active;
     /** Constants that code an embedder compiled reads through the VM. They come with `compiled_state`. */
     u64 compiled_words[16];
 

@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 182;
+export const PACK_ABI_VERSION = 183;
 export const BUILTIN_RESULT_WORDS = 8;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
@@ -399,9 +399,9 @@ export const CALLABLE_CLASS = -1;
 /** The least value of that class, which is the last one. */
 export const CALLABLE_LOW = 0xffff_0000_0000_0000n;
 
-/** Capture stores check the isolate's SATB flag and the heap's remembered set. */
 export const VM_ISOLATE_OFFSET = 16;
-export const ISOLATE_MARKING_OFFSET = 60;
+/** Whether a store has to tell the collector what it replaces. */
+export const VM_MARKING_OFFSET = 76;
 export const ISOLATE_PROTOTYPE_EPOCH_OFFSET = 8;
 export const ISOLATE_ADDITIONS_OFFSET = 64;
 /** The isolate's rows of how the objects of a constructor begin, each a `MalPocLayout`. */

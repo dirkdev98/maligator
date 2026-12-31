@@ -62,7 +62,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 
 /* The native capture store's fast-path inputs. */
 #define MAL_POC_VM_ISOLATE_OFFSET 16
-#define MAL_POC_ISOLATE_MARKING_OFFSET 60
+#define MAL_POC_VM_MARKING_OFFSET 76
 #define MAL_POC_HEAP_MARK_OFFSET 2
 #define MAL_POC_HEAP_DIRTY_OFFSET 3
 #define MAL_POC_HEAP_OLD 1

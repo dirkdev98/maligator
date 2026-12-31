@@ -738,6 +738,12 @@ static _Thread_local MalGcThreadContext g_gc_thread = {.verify_source = -1};
 #define g_gc_verifying (g_gc_thread.verifying)
 #define g_gc_verify_source (g_gc_thread.verify_source)
 
+/* The runtime asks the isolate, and compiled code the VM, which it has in a register. */
+static void mal_gc_set_marking(bool active) {
+    mal_gc_marking_active = active;
+    g_gc_vm->gc_marking_active = active;
+}
+
 /* Every traced edge asks whether its cell is claimed, so the question is settled once per
  * trace: a major tests the color, a minor the generation, and verification, which visits
  * marked cells again, tests for a mark no byte has. Runs on the tracing thread whenever
@@ -1550,7 +1556,7 @@ void mal_gc_init(MalVm *vm) {
         (concurrent_objects == nullptr || strcmp(concurrent_objects, "0") != 0);
     g_gc = g;
     g_gc_vm = vm;
-    mal_gc_marking_active = false;
+    mal_gc_set_marking(false);
     mal_gc_poll = false;
     mal_perf_stats_init();
     g->major_every = 8;
@@ -1664,7 +1670,7 @@ void mal_gc_begin_teardown(MalVm *vm) {
     g->stress_interval = 0;
     g->grey_count = 0;
     g->satb_count = 0;
-    mal_gc_marking_active = false;
+    mal_gc_set_marking(false);
     mal_heap_set_black_alloc(&vm->heap, false);
     mal_gc_poll = false;
     vm->heap.next_gc_at = SIZE_MAX;
@@ -4249,7 +4255,7 @@ static void mal_gc_weak_cleanup(void) {
     u64 start_ns = g_gc->stats_enabled ? mal_monotonic_now_ns() : 0;
     // Collector-owned deletion of dead weak entries must not put those edges back
     // into SATB after the ephemeron fixpoint has completed.
-    mal_gc_marking_active = false;
+    mal_gc_set_marking(false);
 
     MalGcSources *sources = g_gc_sources;
     if (sources != nullptr) {
@@ -4493,11 +4499,11 @@ static usize mal_gc_sweep_deferred(MalVm *vm, usize max_cells) {
     usize cells = vm->heap.deferred_cells;
     usize buffers = mal_heap_backing_store_bytes(&vm->heap);
     bool marking = mal_gc_marking_active;
-    mal_gc_marking_active = false;
+    mal_gc_set_marking(false);
     bool done = mal_heap_sweep_deferred(&vm->heap,
         g_gc->stats_enabled ? mal_gc_finalize_deferred_counted : mal_gc_finalize_cell,
         mal_gc_prefetch_owned, max_cells);
-    mal_gc_marking_active = marking;
+    mal_gc_set_marking(marking);
     if (mal_heap_backing_store_bytes(&vm->heap) < buffers) {
         g_gc->deferred_backing_store_released += buffers - mal_heap_backing_store_bytes(&vm->heap);
     }
@@ -4885,7 +4891,7 @@ static void mal_gc_minor_during_cycle(MalVm *vm) {
     g_gc->cycle_lists = nullptr;
     g_gc->cycle_young = false;
     // The minor's weak pass ends the barrier as a remark would; the cycle still marks.
-    mal_gc_marking_active = true;
+    mal_gc_set_marking(true);
     MalGcMarkLists minor = mal_gc_swap_mark_lists(major);
     free(minor.grey);
     free(minor.weak_sets);
@@ -4930,7 +4936,7 @@ static void mal_gc_cycle_begin(MalVm *vm) {
     // marked now (root-reachable) or preserved by the barrier for the rest of the
     // cycle. Cells born while marking carry the current color, so the major treats
     // them as marked, and the cycle's minors settle them.
-    mal_gc_marking_active = true;
+    mal_gc_set_marking(true);
     mal_heap_set_black_alloc(&vm->heap, false);
     mal_gc_scan_roots(vm);
 
@@ -4997,7 +5003,7 @@ static void mal_gc_cycle_remark(MalVm *vm) {
     // hand off to the sweep. Allocation is black through the sweep so a cell born
     // in a block ahead of the cursor is retained.
     mal_heap_set_black_alloc(&vm->heap, true);
-    mal_gc_marking_active = false;
+    mal_gc_set_marking(false);
     g_gc->satb_count = 0;
     g_gc->satb_drained = 0;
 
@@ -5619,9 +5625,9 @@ void mal_gc_state_free(MalVm *vm) {
     free(g);
     vm->gc = nullptr;
     if (g_gc == g) {
+        mal_gc_set_marking(false);
         g_gc = nullptr;
         g_gc_vm = nullptr;
-        mal_gc_marking_active = false;
         mal_heap_set_black_alloc(&vm->heap, false);
         mal_gc_poll = false;
     }

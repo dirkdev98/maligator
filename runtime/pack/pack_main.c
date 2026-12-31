@@ -206,8 +206,7 @@ static_assert(sizeof(((MalTypedArrayObject *) nullptr)->byte_offset) == 4, "mal_
 static_assert(sizeof(((MalTypedArrayObject *) nullptr)->length) == 4, "mal_poc.h typed array length size");
 static_assert(sizeof(((MalTypedArrayObject *) nullptr)->fixed_element_bounds) == 1, "mal_poc.h typed array fixed_element_bounds size");
 static_assert(MAL_POC_VM_ISOLATE_OFFSET == offsetof(MalVm, isolate), "mal_poc.h VM isolate");
-static_assert(MAL_POC_ISOLATE_MARKING_OFFSET == offsetof(MalIsolateLocals, gc_marking_active),
-    "mal_poc.h isolate marking");
+static_assert(MAL_POC_VM_MARKING_OFFSET == offsetof(MalVm, gc_marking_active), "mal_poc.h VM marking");
 static_assert(MAL_POC_HEAP_MARK_OFFSET == offsetof(MalHeapHeader, mark), "mal_poc.h heap mark");
 static_assert(MAL_POC_HEAP_DIRTY_OFFSET == offsetof(MalHeapHeader, dirty), "mal_poc.h heap dirty");
 static_assert(MAL_POC_HEAP_OLD == MAL_MARK_OLD, "mal_poc.h old heap mark");
