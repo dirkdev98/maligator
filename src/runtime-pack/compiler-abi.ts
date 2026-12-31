@@ -276,6 +276,12 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	SHAPE_ACCESSOR_BIT: "__builtin_ctz(MAL_PROPERTY_ACCESSOR)",
 	SHAPE_SPECIAL_ATTRIBUTES:
 		"MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_INTERNAL_FLAGS | MAL_SHAPE_DEFERRED_DATA",
+	ISOLATE_PROTOTYPE_EPOCH_OFFSET: "offsetof(MalIsolateLocals, prototype_chain_epoch)",
+	ISOLATE_PROTOTYPE_ANCESTRY_OFFSET: "offsetof(MalIsolateLocals, prototype_ancestry)",
+	PROTOTYPE_ANCESTRY_BITS: "MAL_PROTOTYPE_ANCESTRY_BITS",
+	PROTOTYPE_ANCESTRY_STAMP_SHIFT: "MAL_PROTOTYPE_ANCESTRY_STAMP_SHIFT",
+	PROTOTYPE_ANCESTRY_ROW_SHIFT: "__builtin_ctz(sizeof(MalPrototypeAncestry))",
+	PROTOTYPE_ANCESTRY_MEMBERS_OFFSET: "offsetof(MalPrototypeAncestry, members)",
 	CACHE_KEY_OFFSET: "offsetof(MalInlineCache, key)",
 	CACHE_SLOT_OFFSET: "offsetof(MalInlineCache, slot)",
 	CACHE_OTHER_SHAPES_OFFSET: "offsetof(MalInlineCache, poly_shape)",

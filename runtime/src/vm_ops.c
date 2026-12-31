@@ -4071,6 +4071,64 @@ static bool mal_vm_inherits_default_has_instance(MalVm *vm, MalValue target) {
     return false;
 }
 
+static u32 mal_prototype_ancestry_bit(const MalObject *prototype) {
+    const uptr address = (uptr) prototype >> 4;
+    return UINT32_C(1) << ((address ^ (address >> 7)) & 31);
+}
+
+// A site that churns on many heads otherwise pays a runtime fill on every miss.
+#define MAL_PROTOTYPE_ANCESTRY_MISS_LIMIT 16u
+
+static u32 mal_vm_note_prototype_ancestry(MalVm *vm, const MalObject *head, u64 *misses) {
+    MalIsolateLocals *isolate = vm->isolate;
+    const u64 epoch = isolate->prototype_chain_epoch;
+    if (epoch == 0) return UINT32_MAX;
+    if (isolate->prototype_ancestry == nullptr) {
+        isolate->prototype_ancestry = calloc(
+            MAL_PROTOTYPE_ANCESTRY_COUNT, sizeof(*isolate->prototype_ancestry));
+        if (isolate->prototype_ancestry == nullptr) return UINT32_MAX;
+    }
+    const u32 index = ((uptr) head >> 4) & (MAL_PROTOTYPE_ANCESTRY_COUNT - 1);
+    MalPrototypeAncestry *row = &isolate->prototype_ancestry[index];
+    const u64 stamp = (uptr) head | (epoch << MAL_PROTOTYPE_ANCESTRY_STAMP_SHIFT);
+    if (row->stamp == stamp) return row->members;
+    if (++*misses >= MAL_PROTOTYPE_ANCESTRY_MISS_LIMIT) return UINT32_MAX;
+
+    const MalObject *link = head;
+    u32 members = 0;
+    for (u32 hop = 0; hop < MAL_INSTANCEOF_WALK_LIMIT; hop++) {
+        // Only participating links advance the epoch before reparenting or reuse.
+        if (!link->is_prototype || link->header.type == MAL_HEAP_PROXY_OBJECT) break;
+        link = mal_object_prototype(link);
+        if (link == nullptr) {
+            *row = (MalPrototypeAncestry) {.stamp = stamp, .members = members};
+            return members;
+        }
+        members |= mal_prototype_ancestry_bit(link);
+    }
+    // A Proxy or an untracked link makes a negative answer unsound.
+    *row = (MalPrototypeAncestry) {.stamp = stamp, .members = UINT32_MAX};
+    return UINT32_MAX;
+}
+
+bool mal_vm_cached_instanceof_walk(
+    MalVm *vm, MalValue value, MalInlineCache *ic, u64 *misses, MalValue *out
+) {
+    const u32 target_bit = (u32) ic->value;
+    if (target_bit != 0 && mal_value_is_object(value) && !mal_value_is_proxy_object(value)) {
+        const MalObject *head = mal_object_prototype(mal_value_to_object(value));
+        if (head != nullptr && head != ic->prototype) {
+            u32 members = mal_vm_note_prototype_ancestry(vm, head, misses);
+            if (*misses >= MAL_PROTOTYPE_ANCESTRY_MISS_LIMIT) ic->value = 0;
+            if ((members & target_bit) == 0) {
+                *out = MAL_VALUE_FALSE;
+                return true;
+            }
+        }
+    }
+    return mal_vm_instanceof_prototype_walk(value, ic->prototype, out);
+}
+
 void mal_vm_record_instance_target(MalVm *vm, MalValue target, MalInlineCache *ic) {
     MalValue prototype;
     if (!(mal_value_is_function_object(target) || mal_value_is_native_function_object(target)) ||
@@ -4083,8 +4141,9 @@ void mal_vm_record_instance_target(MalVm *vm, MalValue target, MalInlineCache *i
     // or to a class it extends clears the row.
     if (!mal_object_register_prototype_cache(constructor, holder, ic, true)) return;
     *ic = (MalInlineCache) {
-        .value = prototype,
-        .obj = constructor,
+        .prototype = mal_value_to_object(prototype),
+        .key = target,
+        .value = mal_prototype_ancestry_bit(mal_value_to_object(prototype)),
         .proto_object = {mal_object_prototype(constructor), holder},
         .slot = MAL_IC_VALUE_SLOT,
         .poly_count = 1,

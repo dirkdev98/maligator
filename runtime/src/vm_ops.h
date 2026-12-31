@@ -363,20 +363,16 @@ MalValue mal_vm_binary_op(MalVm *vm, MalBinaryOp op, MalValue left, MalValue rig
 #define MAL_INSTANCEOF_WALK_LIMIT 64u
 
 /**
- * OrdinaryHasInstance once the target is known to use it and its `prototype` is read.
- * Declines a non-object `prototype`, a Proxy in the chain and a chain past the walk
- * limit.
+ * OrdinaryHasInstance once the target is known to use it and its object prototype
+ * is available. A Proxy or a walk past the limit needs the full operator.
  */
-static inline __attribute__((always_inline)) bool mal_vm_default_instanceof_walk(
-    MalValue value, MalValue prototype_value, MalValue *out
+static inline __attribute__((always_inline)) bool mal_vm_instanceof_prototype_walk(
+    MalValue value, const MalObject *prototype, MalValue *out
 ) {
-    // OrdinaryHasInstance answers a primitive before it reads `prototype`.
     if (!mal_value_is_object(value)) {
         *out = MAL_VALUE_FALSE;
         return true;
     }
-    if (!mal_value_is_object(prototype_value)) return false;
-    const MalObject *prototype = mal_value_to_object(prototype_value);
     const MalObject *link = mal_value_to_object(value);
     // Leaf entries share this walk and keep their work bounded, so a longer chain
     // declines to the full operator.
@@ -389,6 +385,18 @@ static inline __attribute__((always_inline)) bool mal_vm_default_instanceof_walk
         }
     }
     return false;
+}
+
+static inline __attribute__((always_inline)) bool mal_vm_default_instanceof_walk(
+    MalValue value, MalValue prototype_value, MalValue *out
+) {
+    // OrdinaryHasInstance answers a primitive before it reads the prototype.
+    if (!mal_value_is_object(value)) {
+        *out = MAL_VALUE_FALSE;
+        return true;
+    }
+    return mal_value_is_object(prototype_value) &&
+        mal_vm_instanceof_prototype_walk(value, mal_value_to_object(prototype_value), out);
 }
 
 /**
@@ -419,11 +427,16 @@ static inline __attribute__((always_inline)) bool mal_vm_try_default_instanceof(
 }
 
 /**
- * Records in `ic` that `target` tests its instances the ordinary way: `obj` is the
- * constructor and `value` its `prototype`, for as long as the row isn't cleared. Leaves the
- * row alone for any other target. Never allocates or throws.
+ * Records the constructor's boxed identity and its unboxed prototype under the
+ * constructor-chain dependencies. Both operands can then be checked directly by
+ * generated code. Leaves the row alone for other targets.
  */
 void mal_vm_record_instance_target(MalVm *vm, MalValue target, struct MalInlineCache *ic);
+
+/** Answers or learns a negative proof after validating the receiver's current first link. */
+bool mal_vm_cached_instanceof_walk(
+    MalVm *vm, MalValue value, struct MalInlineCache *ic, u64 *misses, MalValue *out
+);
 
 /** `value instanceof target`, the operator compiled code calls. */
 MalValue mal_vm_instanceof_value(MalVm *vm, MalValue value, MalValue target);

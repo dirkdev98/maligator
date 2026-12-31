@@ -3272,17 +3272,16 @@ MalValue mal_poc_instance_of(MalVm *vm, MalValue value, MalValue target, MalPocS
     mal_poc_stress_effect(vm);
     MalInlineCache *cache = mal_poc_cache(site);
     MalValue result;
-    if ((target & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE) {
-        const MalObject *constructor = mal_value_to_object(target);
-        // A site that tests against many constructors, or one whose own properties keep
-        // changing, would record them over and over.
-        if (cache->obj != constructor && site->own_field < MAL_POC_INSTANCE_RECORDS) {
-            site->own_field++;
-            mal_vm_record_instance_target(vm, target, cache);
-        }
-        if (cache->obj == constructor && mal_vm_default_instanceof_walk(value, cache->value, &result))
-            return MAL_OPERATION_RESULT(result);
+    // A site with many constructors or changing dependencies has a limited fill budget.
+    if (cache->key != target && (target & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE &&
+        site->own_field < MAL_POC_INSTANCE_RECORDS) {
+        site->own_field++;
+        mal_vm_record_instance_target(vm, target, cache);
+        if (cache->key == target) site->ancestry_misses = 0;
     }
+    if (cache->key == target && cache->prototype != nullptr &&
+        mal_vm_cached_instanceof_walk(vm, value, cache, &site->ancestry_misses, &result))
+        return MAL_OPERATION_RESULT(result);
     return MAL_OPERATION_RESULT(mal_vm_instanceof_value(vm, value, target));
 }
 

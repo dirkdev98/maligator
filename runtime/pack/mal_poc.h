@@ -571,7 +571,10 @@ typedef struct MalPocName {
  * replaced but never cleared.
  */
 typedef struct MalPocSite {
-    const void *own_shape;
+    union {
+        const void *own_shape;
+        uint64_t ancestry_misses;
+    };
     union {
         uint64_t own_field;
         /* An immutable own global data property's value remains rooted by its slot. */
@@ -1208,8 +1211,8 @@ MalValue mal_poc_clone_object(
 /** Defines plain data under a key that is the same string each time `site` is used. */
 MalValue mal_poc_define(MalVm *vm, MalValue object, MalValue key, MalValue value, MalPocSite *site);
 /*
- * `value instanceof target`. While `target` tests its instances the ordinary way, the
- * site's cache has it as its object and `target.prototype` as its value.
+ * `value instanceof target`. The site's dependency row validates the constructor
+ * identity and its ordinary prototype before consulting the receiver's current chain.
  */
 MalValue mal_poc_instance_of(MalVm *vm, MalValue value, MalValue target, MalPocSite *site);
 void mal_poc_set_element_sloppy(MalVm *vm, MalValue object, MalValue key, MalValue value);

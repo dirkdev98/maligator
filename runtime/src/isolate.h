@@ -10,6 +10,15 @@ struct MalObject;
 struct MalRootSpan;
 struct MalObjectSetSite;
 
+#define MAL_PROTOTYPE_ANCESTRY_BITS 10
+#define MAL_PROTOTYPE_ANCESTRY_COUNT (1u << MAL_PROTOTYPE_ANCESTRY_BITS)
+#define MAL_PROTOTYPE_ANCESTRY_STAMP_SHIFT 48u
+
+typedef struct MalPrototypeAncestry {
+    u64 stamp;
+    u32 members;
+} MalPrototypeAncestry;
+
 /**
  * Isolate-local state that generated code and hot runtime paths read on nearly every
  * call. On macOS every thread-local is reached through its own lookup call, so these
@@ -78,6 +87,8 @@ typedef struct MalIsolateLocals {
     u64 promise_direct_fallback_pairs;
     u64 promise_direct_intrinsic_creations;
     u64 promise_direct_async_results;
+    /* Weak summaries of the ordinary suffix above a receiver's immediate prototype. */
+    MalPrototypeAncestry *prototype_ancestry;
 } MalIsolateLocals;
 
 extern MAL_ISOLATE_LOCAL MalIsolateLocals mal_isolate;

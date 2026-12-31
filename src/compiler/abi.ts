@@ -348,6 +348,12 @@ export const CALLABLE_LOW = 0xffff_0000_0000_0000n;
 /** Capture stores check the isolate's SATB flag and the heap's remembered set. */
 export const VM_ISOLATE_OFFSET = 16;
 export const ISOLATE_MARKING_OFFSET = 60;
+export const ISOLATE_PROTOTYPE_EPOCH_OFFSET = 8;
+export const ISOLATE_PROTOTYPE_ANCESTRY_OFFSET = 240;
+export const PROTOTYPE_ANCESTRY_BITS = 10;
+export const PROTOTYPE_ANCESTRY_STAMP_SHIFT = 48;
+export const PROTOTYPE_ANCESTRY_ROW_SHIFT = 4;
+export const PROTOTYPE_ANCESTRY_MEMBERS_OFFSET = 8;
 export const HEAP_MARK_OFFSET = 2;
 export const HEAP_DIRTY_OFFSET = 3;
 export const HEAP_OLD = 1;

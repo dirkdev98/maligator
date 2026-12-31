@@ -1,4 +1,5 @@
 import {
+	CACHE_KEY_OFFSET,
 	CACHE_VALUE_OFFSET,
 	CACHE_OBJECT_OFFSET,
 	CACHE_PROTO_OFFSET,
@@ -67,6 +68,12 @@ import {
 	HEAP_REMEMBERED,
 	HEAP_REMEMBERED_RANGE,
 	ISOLATE_MARKING_OFFSET,
+	ISOLATE_PROTOTYPE_ANCESTRY_OFFSET,
+	ISOLATE_PROTOTYPE_EPOCH_OFFSET,
+	PROTOTYPE_ANCESTRY_BITS,
+	PROTOTYPE_ANCESTRY_MEMBERS_OFFSET,
+	PROTOTYPE_ANCESTRY_ROW_SHIFT,
+	PROTOTYPE_ANCESTRY_STAMP_SHIFT,
 	VM_ISOLATE_OFFSET,
 	CONSTRUCTING_ROW,
 	DefinitionField,
@@ -7096,28 +7103,62 @@ function encode<Relocation>(
 		const miss = asm.label();
 		const done = asm.label();
 		const right = readBoxed(target, T1);
-		asm.branchClass(right, CALLABLE_CLASS, false, miss);
-		const at = siteBase(state + SITE_CACHE_OFFSET, CACHE_OBJECT_OFFSET);
-		asm.load64(TAG, ROW, at + CACHE_OBJECT_OFFSET);
-		asm.payload(CELL, right);
-		asm.branch64("ne", TAG, CELL, miss);
-		asm.load64(ROW, ROW, at + CACHE_VALUE_OFFSET);
-		asm.payload(ROW, ROW);
+		stateAddress(T2, state);
+		asm.branch64At("ne", right, T2, SITE_CACHE_OFFSET + CACHE_KEY_OFFSET, WORD, miss);
+		asm.load64(ROW, T2, SITE_CACHE_OFFSET + CACHE_SHAPE_OFFSET);
+		asm.branchZero64(ROW, true, miss);
 		const left = readBoxed(value, T0);
 		const step = asm.label();
-		const direct = asm.label();
 		const found = targets?.truthy ?? asm.label();
 		const no = targets?.falsy ?? asm.label();
 		requireObject(left, targets === undefined ? asm.near(no) : no, value);
 		asm.payload(CELL, left);
+		asm.load32(T1, T2, SITE_CACHE_OFFSET + CACHE_VALUE_OFFSET);
+		asm.branchZero32(T1, true, step);
+		const prototype = asm.label();
+		const unusual = asm.label();
+		const inline = asm.label();
+		asm.load16(TAG, CELL, OBJECT_FLAGS_OFFSET);
+		// Compact and embedded objects keep the ordinary prototype in the cell.
+		// Proxies are deferred, so checking their tag belongs with external storage.
+		asm.branchBit(TAG, Math.log2(OBJECT_EXTERNAL_STORAGE), false, asm.near(inline));
+		asm.jump(unusual);
+		asm.bind(inline);
+		asm.load64(CELL, CELL, OBJECT_STORAGE_OFFSET);
+		asm.bind(prototype);
+		asm.branch64("eq", CELL, ROW, targets === undefined ? asm.near(found) : found);
+		laterAt(unusual, () => {
+			asm.load8(LOADED, CELL, HEAP_TYPE_OFFSET);
+			asm.branch32Immediate("eq", LOADED, heapType.proxy, miss);
+			asm.load64(CELL, CELL, OBJECT_STORAGE_OFFSET);
+			asm.branchTest32(TAG, OBJECT_STORAGE_RECORD, false, prototype);
+			asm.load64(CELL, CELL, 0);
+			asm.jump(prototype);
+		});
+		asm.branchZero64(CELL, true, no);
+		// Only a missing bit can settle the answer. A possible member still walks the
+		// suffix, so colliding prototype addresses never produce a positive answer.
+		asm.load64(WORD, VM, VM_ISOLATE_OFFSET);
+		asm.load64(T0, WORD, ISOLATE_PROTOTYPE_ANCESTRY_OFFSET);
+		asm.branchZero64(T0, true, miss);
+		asm.load64(LOADED, WORD, ISOLATE_PROTOTYPE_EPOCH_OFFSET);
+		asm.add64Shifted(WORD, CELL, LOADED, PROTOTYPE_ANCESTRY_STAMP_SHIFT);
+		asm.shiftRight64(TAG, CELL, CELL_UNIT_SHIFT);
+		asm.lowBits32(LOADED, TAG, PROTOTYPE_ANCESTRY_BITS);
+		asm.add64Shifted(LOADED, T0, LOADED, PROTOTYPE_ANCESTRY_ROW_SHIFT);
+		asm.branch64At("ne", WORD, LOADED, 0, TAG, miss);
+		asm.load32(LOADED, LOADED, PROTOTYPE_ANCESTRY_MEMBERS_OFFSET);
+		asm.and32(LOADED, LOADED, T1);
+		asm.branchZero32(LOADED, false, step);
+		asm.storeZero64(T2, SITE_OWN_SHAPE_OFFSET);
+		asm.jump(no);
 		asm.bind(step);
+		// The prototypes of classes keep their storage elsewhere, so that way is inline here.
+		const direct = asm.label();
 		asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
-		// The handler of a Proxy can say what its prototype is.
 		asm.lowBits32(TAG, LOADED, 8);
 		asm.branch32Immediate("eq", TAG, heapType.proxy, miss);
 		asm.load64(CELL, CELL, OBJECT_STORAGE_OFFSET);
-		// Only a storage record elsewhere, which begins with the prototype, takes the place of
-		// that word.
 		for (const flag of [OBJECT_STORAGE_RECORD, OBJECT_EXTERNAL_STORAGE])
 			asm.branchBit(
 				LOADED,

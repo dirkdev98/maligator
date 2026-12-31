@@ -744,7 +744,6 @@ bool mal_object_set_prototype(MalObject *object, MalObject *prototype) {
     if (object->watched_method_proto) {
         mal_invalidate_watched_protectors();
     }
-    mal_object_note_prototype_mutation(object);
 
     // SATB: reparenting overwrites the traced prototype edge; shade the old
     // prototype (boxed, since prototype is a MalObject* not a MalValue) before it
