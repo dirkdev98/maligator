@@ -212,6 +212,7 @@ import { LEAVING, mapFrame } from "./frame-maps.ts";
 import type { FrameCall, FrameStores } from "./frame-maps.ts";
 import { blocksOfOtherAnswers, blocksWithoutGuesses } from "./granted-tests.ts";
 import { COMMONJS_WRAPPER, ENTRY_LAUNCHER } from "./graph.ts";
+import { clearHalves } from "./int-halves.ts";
 import {
 	isConstant,
 	argumentVectors,
@@ -301,6 +302,7 @@ import type {
 	RowShape,
 	Shift,
 } from "./machine.ts";
+import { goesOverNumber } from "./overwritten.ts";
 import { encodePositions } from "./positions.ts";
 import {
 	allocate,
@@ -3369,11 +3371,25 @@ function encode<Relocation>(
 		else if (current.wrapped[value] === 1) asm.uint32ToDouble(to, from);
 		else asm.int32ToDouble(to, from);
 	};
+	/** What `clearHalves` says of the version with these representations. */
+	let clear: { readonly rep: Uint8Array; readonly halves: Uint8Array } | undefined;
+	const hasClearHalf = (value: number): boolean => {
+		const { rep } = current;
+		if (clear?.rep !== rep) {
+			const holds = {
+				boxed: (value: number) => rep[value] === BOXED,
+				int32: (value: number) => rep[value] === INT32,
+			};
+			clear = { rep, halves: clearHalves(ir, holds, analysis.phis) };
+		}
+		return clear.halves[value] === 1;
+	};
 	/** `to` = the box of an integer held in `from`. Clobbers TAG, and D3 when it may be past an int32. */
 	const boxInt = (to: General, value: number, from: General, temp = D3) => {
-		if (current.rep[value] === INT32 && current.wrapped[value] !== 1)
-			asm.boxInt32(to, from);
-		else {
+		if (current.rep[value] === INT32 && current.wrapped[value] !== 1) {
+			if (hasClearHalf(value)) asm.tagInt32(to, from);
+			else asm.boxInt32(to, from);
+		} else {
 			intToDouble(temp, value, from);
 			asm.box(to, temp);
 		}
@@ -9180,7 +9196,9 @@ function encode<Relocation>(
 			}
 			const barrier = asm.label();
 			const stored = readBoxed(value, ARG3);
-			requireNoMarking(barrier);
+			const kindsOf = (value: number) => current.types[value]!;
+			if (!current.guesses || !goesOverNumber(analysis, index, kindsOf, mayBeHeap))
+				requireNoMarking(barrier);
 			if (mayBeHeap(value)) {
 				asm.payload(CELL, readBoxed(view, T0));
 				requireCarded(stored, register!.reg, barrier);
