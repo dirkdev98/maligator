@@ -11,18 +11,17 @@ import type {
 const entry = createWorkerUrl("./worker.ts", import.meta.url);
 
 /**
- * Queue bounds of every helper endpoint. The defaults (16 MiB per message) are sized
- * for application messages; a compile request carries a whole module's source with
- * its facts, and a bundled library alone can approach that. Six requests at most are
- * posted to a helper at once (`HELPER_MAX_DEPTH` in the scheduler), and releases are
- * small but one per module, so the count bound covers a large graph's releases
- * queued behind a long job. The runtime's process-wide bounds (65536 messages,
- * 512 MiB) still apply across all endpoints.
+ * Queue bounds of every helper endpoint, as wide as the runtime's process-wide bound of
+ * 512 MiB. The defaults (16 MiB per message) are sized for application messages, and a
+ * module's analysis with its facts takes a multiple of its source: more than 100 MiB for
+ * the TypeScript compiler, which is one file. Six requests at most are posted to a helper
+ * at once (`HELPER_MAX_DEPTH` in the scheduler), and releases are small but one per
+ * module, so the count bound covers a large graph's releases queued behind a long job.
  */
 const QUEUE_LIMITS = {
 	maxQueuedMessages: 16_384,
-	maxQueuedBytes: 256 * 2 ** 20,
-	maxMessageBytes: 128 * 2 ** 20,
+	maxQueuedBytes: 512 * 2 ** 20,
+	maxMessageBytes: 512 * 2 ** 20,
 } as const;
 
 /**
