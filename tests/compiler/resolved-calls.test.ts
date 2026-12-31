@@ -350,8 +350,11 @@ describe("a call that can reach several functions", () => {
 function allAddedTypes({ ir }: ReturnType<typeof planUse>, speculate = false) {
 	const analysis = FamilyAnalysis.begin(ir, "arm64");
 	const types = speculate ? analysis.speculativeTypes : analysis.types;
+	/** The type of a value before a test for Numbers, which says nothing about what made it. */
+	const typeOf = (value: number) =>
+		types[ir.op[value] === Op.GuessNumber ? ir.a[value]! : value]!;
 	const added = [...ir.op].flatMap((op, index) =>
-		op === Op.Add ? [[types[ir.a[index]!]!, types[ir.b[index]!]!] as const] : [],
+		op === Op.Add ? [[typeOf(ir.a[index]!), typeOf(ir.b[index]!)] as const] : [],
 	);
 	analysis.finish();
 	return added;
