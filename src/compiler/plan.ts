@@ -45,6 +45,7 @@ import type { DirectEntry } from "./direct-entry.ts";
 import { isConstruct } from "./effects.ts";
 import { EntryContradiction, fieldOrder, passedTo } from "./entries.ts";
 import type { PrivateEntry, TakenRecord } from "./entries.ts";
+import { keepEnumerationPositions } from "./enum-positions.ts";
 import { decodeConstant } from "./facts.ts";
 import type { CallTarget, FamilyInputs, ResolvedCall } from "./facts.ts";
 import { gatherFirstStores } from "./first-stores.ts";
@@ -462,10 +463,10 @@ function planPreparedFamily(
 		verified = ir;
 		lap("verify");
 	}
-	const resumable = lowerSuspensions(
-		keepCalls ? ir : prepareGeneratorConsumers(ir, body, sites, inputs, symbol),
-		!keepCalls,
-	);
+	const generated = keepCalls
+		? ir
+		: prepareGeneratorConsumers(ir, body, sites, inputs, symbol);
+	const resumable = lowerSuspensions(keepEnumerationPositions(generated), !keepCalls);
 
 	// A loop that suspends can be entered where the function resumes, which leaves it out. The
 	// others may take a value for a Number that was no such thing before the function suspended.

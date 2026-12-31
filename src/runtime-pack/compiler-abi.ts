@@ -127,6 +127,7 @@ const TABLES: Readonly<Record<string, (member: string) => string | undefined>> =
 		heapLow: "MAL_POC_HEAP_LOW",
 		objectClass: "MAL_VALUE_OBJECT >> 48",
 		empty: "MAL_POC_EMPTY",
+		lazyArray: "MAL_VALUE_LAZY_ARRAY",
 		payload: "MAL_POC_PAYLOAD_MASK",
 	}),
 	HeapType: prefixed("MAL_POC_HEAP_TYPE_"),
@@ -285,6 +286,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	OBJECT_LAYOUT_OFFSET:
 		"offsetof(MalObject, shape_word) + MAL_POC_OBJECT_LAYOUT_SHIFT / 8",
 	SHAPE_PROPERTY_ATTRIBUTES_OFFSET: "offsetof(MalShapeProp, attrs)",
+	SHAPE_PROPERTY_SLOT_OFFSET: "offsetof(MalShapeProp, slot)",
 	SHAPE_WRITABLE_BIT: "__builtin_ctz(MAL_PROPERTY_WRITABLE)",
 	SHAPE_ACCESSOR_BIT: "__builtin_ctz(MAL_PROPERTY_ACCESSOR)",
 	SHAPE_SPECIAL_ATTRIBUTES:

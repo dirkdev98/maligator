@@ -273,6 +273,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_TA_NONE 255
 
 /* The words of a MalPocSite, and the fields of the runtime's inline cache inside it. */
+#define MAL_POC_ENUMERATION_MISS_LIMIT 8
 #define MAL_POC_SITE_OWN_SHAPE_OFFSET 0
 #define MAL_POC_SITE_OWN_FIELD_OFFSET 8
 #define MAL_POC_SITE_CONSTANT_OFFSET 8
@@ -649,6 +650,7 @@ typedef struct MalPocSite {
     union {
         uintptr_t own_shape;
         uint64_t ancestry_misses;
+        uint64_t enumeration_misses;
         /* Dedicated sites use this word to stop projecting after their first miss. */
         uint64_t projection_disabled;
     };
@@ -973,6 +975,9 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_BUILTIN_RESULT_WHOLE,
     MAL_POC_RUNTIME_BUILTIN_RESULT_DISCARD,
     MAL_POC_RUNTIME_TABLE_ELEMENT,
+    MAL_POC_RUNTIME_ENUMERATED_READ,
+    MAL_POC_RUNTIME_ENUMERATED_TEST,
+    MAL_POC_RUNTIME_ENUMERATED_WRITE,
     MAL_POC_RUNTIME_TRY_INSTALL_MODULE_DATA,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
@@ -1407,6 +1412,12 @@ MalValue mal_poc_builtin_result_discard(MalVm *vm, MalValue callee, MalValue rec
 MalValue mal_poc_builtin_result_whole(MalVm *vm, MalValue result, MalValue argument, MalValue recipe);
 MalValue mal_poc_counted_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 /** A call with one argument whose result the next operation iterates and nothing else sees. */
+MalValue mal_poc_get_enumerated_element(MalVm *vm, MalValue receiver, MalValue key,
+    MalValue index, MalValue cursor_mode, MalPocSite *site);
+MalValue mal_poc_test_enumerated_element(MalVm *vm, MalValue receiver, MalValue key,
+    MalValue index, MalValue own);
+MalValue mal_poc_set_enumerated_element(MalVm *vm, MalValue receiver, MalValue key,
+    MalValue index, MalValue value, MalValue strict);
 MalValue mal_poc_iterated_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 /** The arguments a function got, as its frame keeps them. */
 typedef struct MalPocArguments {

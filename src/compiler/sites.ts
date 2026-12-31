@@ -25,6 +25,7 @@ import { fixedSymbolKey } from "./symbol-access.ts";
 const DEFINE_FIELD = runtime("defineField");
 const LITERAL_DEFINE = runtime("literalDefine");
 const CLONE_OBJECT = runtime("cloneObject");
+const ENUMERATED_READ = runtime("enumeratedRead");
 const RESULT_CALL = runtime("builtinResultCall");
 const RESULT_READ = runtime("builtinResultRead");
 const RESULT_DISCARD = runtime("builtinResultDiscard");
@@ -345,6 +346,7 @@ export function layoutSites(
 			(op === Op.Runtime &&
 				(ir.a[index] === INSTANCE_OF ||
 					ir.a[index] === NEW_RECEIVER ||
+					ir.a[index] === ENUMERATED_READ ||
 					ir.a[index] === RESULT_CALL ||
 					ir.a[index] === RESULT_READ ||
 					ir.a[index] === RESULT_DISCARD)) ||

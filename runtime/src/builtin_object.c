@@ -1915,6 +1915,33 @@ static bool mal_builtin_object_assign_source_defines(MalVm *vm, const MalObject 
     return true;
 }
 
+/* Preflight every write before doing one. Both ordinary objects have the
+ * same own descriptors, so neither the read nor the overwrite may reenter. */
+static bool mal_builtin_object_assign_same_shape(MalVm *vm, MalValue target_value, MalValue source_value) {
+    if (!mal_value_is_heap_type(target_value, MAL_HEAP_OBJECT) ||
+        !mal_value_is_heap_type(source_value, MAL_HEAP_OBJECT)) return false;
+    MalObject *target = mal_value_to_object(target_value);
+    const MalObject *source = mal_value_to_object(source_value);
+    const MalShape *shape = mal_object_shape(source);
+    if (shape->inline_count == 0 || mal_object_shape(target) != shape ||
+        mal_object_is_observed(target) || source->is_arguments || target->is_arguments ||
+        mal_object_has_public_overflow(source)) return false;
+    for (u32 i = 0; i < shape->inline_count; i++) {
+        const MalShapeProp *prop = &shape->props[i];
+        if (!(prop->attrs & MAL_PROPERTY_ENUMERABLE)) continue;
+        if (!mal_vm_can_overwrite_data(prop->attrs) ||
+            mal_object_field_load_shaped(source, prop->slot) == MAL_VALUE_LAZY_ARRAY) return false;
+    }
+    if (target == source) return true;
+    for (u32 i = 0; i < shape->inline_count; i++) {
+        const MalShapeProp *prop = &shape->props[i];
+        if (prop->attrs & MAL_PROPERTY_ENUMERABLE)
+            mal_vm_object_store_hit(vm, target, prop->slot,
+                mal_object_field_load_shaped(source, prop->slot));
+    }
+    return true;
+}
+
 static MalValue mal_builtin_object_assign(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
     (void) new_target;
@@ -1929,6 +1956,9 @@ static MalValue mal_builtin_object_assign(MalVm *vm, MalValue this_value, const 
     if (!mal_value_is_object(target_value)) {
         target_value = mal_builtin_object_box_primitive(vm, target_value);
     }
+
+    if (arg_count == 2 && mal_builtin_object_assign_same_shape(vm, target_value, args[1]))
+        return target_value;
 
     // A plain data copy cannot reenter or collect; rooting is needed only after it declines.
     if (arg_count == 2 && mal_builtin_object_assign_plain_target(vm, target_value) &&
@@ -1966,6 +1996,7 @@ static MalValue mal_builtin_object_assign(MalVm *vm, MalValue this_value, const 
             source_value = mal_builtin_object_box_primitive(vm, source_value);
         }
         roots[1] = source_value;
+        if (arg_count > 2 && mal_builtin_object_assign_same_shape(vm, target_value, source_value)) continue;
         if (mal_builtin_object_assign_plain_target(vm, target_value) &&
             mal_value_is_heap_type(source_value, MAL_HEAP_OBJECT) &&
             mal_builtin_object_assign_source_defines(vm, mal_value_to_object(source_value)) &&

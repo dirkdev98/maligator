@@ -98,6 +98,13 @@ import {
 	OBJECT_PROTOTYPE_FLAG,
 	OBJECT_SHAPE_OFFSET,
 	SHAPE_LAYOUT_OFFSET,
+	SHAPE_COUNT_OFFSET,
+	SHAPE_PROPERTIES_OFFSET,
+	SHAPE_PROPERTY_SIZE,
+	SHAPE_PROPERTY_SLOT_OFFSET,
+	SHAPE_PROPERTY_ATTRIBUTES_OFFSET,
+	SHAPE_ACCESSOR_BIT,
+	ENUMERATION_MISS_LIMIT,
 	ShapeWord,
 	SHARED_CODE,
 	SHAPE_FOR_IN_KEYS_OFFSET,
@@ -491,6 +498,7 @@ const FORWARDING_CONSTRUCTIONS: ReadonlyMap<
 ]);
 const INSTANCE_OF = runtime("instanceOf");
 const HAS_PROPERTY = runtime("hasProperty");
+const ENUMERATED_READ = runtime("enumeratedRead");
 const COPY_CONTEXT = runtime("copyContext");
 /** The operations on an iterator record that take its address in the frame as well. */
 const ITERATOR_STEPS: ReadonlySet<number> = new Set(
@@ -855,7 +863,8 @@ function isOnlyText(
 function stepsIterator(ir: FamilyIr, index: number): boolean {
 	return (
 		ir.op[index] === Op.IsCursor ||
-		(ir.op[index] === Op.Runtime && ITERATOR_STEPS.has(ir.a[index]!))
+		(ir.op[index] === Op.Runtime &&
+			(ITERATOR_STEPS.has(ir.a[index]!) || ir.a[index] === ENUMERATED_READ))
 	);
 }
 
@@ -3079,6 +3088,10 @@ function encode<Relocation>(
 			firstArg = (to) => asm.constant32(to, code);
 			asm.frameAddress(ARG2, vectorBase);
 			asm.constant32(ARG3, count);
+		}
+		if (code === ENUMERATED_READ) {
+			if (count === 3) asm.constant64(ARG4, Value.undefined);
+			stateAddress(ARG5, sites.state.get(index)!);
 		}
 		callHelper(symbol, firstArg);
 		// The low word of a boxed int32 is the int32.
@@ -10189,6 +10202,57 @@ function encode<Relocation>(
 						callRuntime(index, a, b, c);
 						asm.jump(done);
 					});
+					return;
+				}
+				if (name === "enumeratedRead" || name === "enumeratedTest") {
+					const reads = name === "enumeratedRead";
+					if (reads && c === 4 && ir.op[ir.operands[b + 3]!] === Op.Boolean) {
+						callRuntime(index, a, b, c);
+						return;
+					}
+					const miss = asm.label();
+					const done = asm.label();
+					const generic = reads ? asm.label() : miss;
+					const object = ir.operands[b]!;
+					if (reads) {
+						const at = siteBase(sites.state.get(index)! + SITE_OWN_SHAPE_OFFSET, 4);
+						asm.load32(WORD, ROW, at);
+						asm.branch32Immediate("hs", WORD, ENUMERATION_MISS_LIMIT, generic);
+					}
+					requireCell(CELL, readBoxed(object, T1), heapType.object, miss, object);
+					asm.load64(T0, CELL, OBJECT_SHAPE_OFFSET);
+					if (reads) asm.branch64Immediate("lt", T0, 0, miss);
+					asm.and64Constant(T0, T0, ShapeWord.address);
+					const ordinal = readInt32Operand(ir.operands[b + 2]!, T2, miss);
+					asm.load8(WORD, T0, SHAPE_COUNT_OFFSET);
+					asm.branch32("hs", ordinal, WORD, miss);
+					asm.load64(ROW, T0, SHAPE_PROPERTIES_OFFSET);
+					asm.shift32Immediate("left", T2, ordinal, Math.log2(SHAPE_PROPERTY_SIZE));
+					asm.add64(ROW, ROW, T2);
+					const key = readBoxed(ir.operands[b + 1]!, T1);
+					asm.branch64At("ne", key, ROW, 0, TAG, miss);
+					if (reads) {
+						asm.load8(TAG, ROW, SHAPE_PROPERTY_ATTRIBUTES_OFFSET);
+						asm.branchTest32(TAG, 1 << SHAPE_ACCESSOR_BIT, true, miss);
+						asm.load32(ROW, ROW, SHAPE_PROPERTY_SLOT_OFFSET);
+						asm.add32Immediate(ROW, ROW, OBJECT_COMPACT_FIELDS_OFFSET / 8);
+						asm.loadIndexed64(LOADED, CELL, ROW, true);
+						asm.branch64Constant("eq", LOADED, Value.lazyArray, TAG, miss);
+					} else asm.constant64(LOADED, Value.true);
+					resultBoxed(index, LOADED);
+					asm.bind(done);
+					laterAt(miss, () => {
+						callRuntime(index, a, b, c);
+						asm.jump(done);
+					});
+					if (reads)
+						laterAt(generic, () => {
+							readInto(ARG2, ir.operands[b + 1]!);
+							stateAddress(ARG3, sites.state.get(index)!);
+							callHelper(HELPERS.getElement, (to) => readInto(to, object));
+							helperResult();
+							asm.jump(done);
+						});
 					return;
 				}
 				if (name === "forInHas") {

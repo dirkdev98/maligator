@@ -1547,6 +1547,56 @@ const OPERATIONS = [
 		paths: direct("tableElement", ANY, LOOKUP, uses([0, COERCED | A])),
 	},
 	{
+		name: "enumeratedRead",
+		operands: { least: 3, most: 4, group: 1 },
+		paths: [
+			inline(
+				"the compact object's shape has the indexed data field",
+				ANY,
+				READS,
+				uses([R, 0, 0, 0]),
+			),
+			...acrossEngines(
+				"enumeratedRead",
+				row(ANY, LOOKUP, uses([EXPOSED | A, COERCED | A, R, R])),
+			),
+			{
+				...helper(
+					"getElement",
+					row(ANY, LOOKUP, uses([EXPOSED | A, COERCED | A]), { polls: true }),
+				),
+				when: "the site has exhausted its ordinal misses",
+				engine: "native",
+			},
+		],
+	},
+	{
+		name: "enumeratedTest",
+		operands: exactly(4),
+		paths: [
+			inline(
+				"the ordinary object's shape has the indexed property",
+				Type.boolean,
+				READS,
+				uses([R, 0, 0, 0]),
+			),
+			...direct("enumeratedTest", Type.boolean, LOOKUP, uses([COERCED, COERCED, 0, 0]), {
+				polls: true,
+			}),
+		],
+	},
+	{
+		name: "enumeratedWrite",
+		operands: exactly(5),
+		paths: direct(
+			"enumeratedWrite",
+			Type.undefined,
+			MUTATION,
+			uses([EXPOSED, COERCED, 0, COERCED, 0]),
+			{ polls: true },
+		),
+	},
+	{
 		name: "tryInstallModuleData",
 		operands: atLeast(3),
 		paths: dispatched(

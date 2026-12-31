@@ -3269,6 +3269,56 @@ MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key, MalPocSit
     MAL_SCOPED_TAIL_RETURN(mal_poc_get_computed(vm, object, key, site));
 }
 
+/* The enumeration ordinal is only a prediction. A full key comparison at
+ * the current receiver's row also admits a different object or shape. */
+static inline const MalShapeProp *mal_poc_enumerated_field(
+    const MalObject *object, MalValue key, u32 position
+) {
+    const MalShape *shape = mal_object_shape(object);
+    if (!mal_shape_slot_holds_data_key(shape, position, key)) return nullptr;
+    return &shape->props[position];
+}
+
+/* A dictionary's insertion position can differ from its current order after
+ * sorting, filtering or deletion. The live row must still name this key. */
+static bool mal_poc_enumerated_data(const MalObject *object, MalValue key,
+    u32 position, MalValue *out) {
+    const MalShapeProp *prop = mal_poc_enumerated_field(object, key, position);
+    if (prop != nullptr) {
+        *out = mal_object_field_load_shaped(object, prop->slot);
+        return *out != MAL_VALUE_LAZY_ARRAY;
+    }
+    if (mal_object_shape(object)->inline_count != 0 || object->is_arguments) return false;
+    MalTable *table = mal_object_overflow(object);
+    if (table != nullptr) {
+        u8 flags;
+        return position < table->entry_count && !table->process_environment &&
+            mal_table_named_hint_read(table, (void *) ((uptr) position + 1), key, out, &flags) &&
+            !(flags & MAL_PROPERTY_ACCESSOR) && *out != MAL_VALUE_LAZY_ARRAY;
+    }
+    return false;
+}
+
+static MalValue mal_poc_enumeration_cursor_position(MalValue cursor);
+
+MalValue mal_poc_get_enumerated_element(MalVm *vm, MalValue receiver, MalValue key,
+    MalValue index, MalValue cursor_mode, MalPocSite *site) {
+    MAL_POC_HELPER_VALUES(vm, enumeratedRead, receiver, key, index, cursor_mode);
+    // The true marker supplies the private cursor in place of its ordinal.
+    if (cursor_mode == MAL_VALUE_TRUE) index = mal_poc_enumeration_cursor_position(index);
+    MalValue value;
+    if (mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT) && mal_value_is_int32(index)) {
+        const MalObject *object = mal_value_to_object(receiver);
+        u32 position = (u32) mal_value_to_i32(index);
+        if (mal_poc_enumerated_data(object, key, position, &value))
+            return MAL_OPERATION_RESULT(value);
+    }
+    if (site == nullptr) return MAL_OPERATION_RESULT(mal_vm_op_load_property(vm, receiver, key));
+    // The site stops trying an ordinal that repeatedly falls through to lookup.
+    if (site->enumeration_misses < MAL_POC_ENUMERATION_MISS_LIMIT) site->enumeration_misses++;
+    return MAL_OPERATION_RESULT(mal_poc_get_element(vm, receiver, key, site));
+}
+
 enum { MAL_POC_TABLE_LIMIT = 4096 };
 
 /* The text and the literal of `data`, or two empty words where they can go. */
@@ -3479,6 +3529,22 @@ void mal_poc_set_fixed_symbol(
 void mal_poc_set_element(MalVm *vm, MalValue object, MalValue key, MalValue value) {
     MAL_POC_HELPER_VALUES(vm, setElement, object, key, value);
     mal_poc_store_element(vm, object, key, value, true);
+}
+
+MalValue mal_poc_set_enumerated_element(MalVm *vm, MalValue receiver, MalValue key,
+    MalValue index, MalValue value, MalValue strict) {
+    MAL_POC_HELPER_VALUES(vm, enumeratedWrite, receiver, key, index, value, strict);
+    if (mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT) && mal_value_is_int32(index)) {
+        MalObject *object = mal_value_to_object(receiver);
+        const MalShapeProp *prop = mal_poc_enumerated_field(object, key, (u32) mal_value_to_i32(index));
+        if (prop != nullptr && mal_vm_can_overwrite_data(prop->attrs) &&
+            !mal_object_is_observed(object)) {
+            mal_vm_object_store_hit(vm, object, prop->slot, value);
+            return MAL_OPERATION_RESULT(MAL_VALUE_UNDEFINED);
+        }
+    }
+    mal_poc_store_element(vm, receiver, key, value, strict == MAL_VALUE_TRUE);
+    return MAL_OPERATION_RESULT(MAL_VALUE_UNDEFINED);
 }
 
 void mal_poc_set_element_sloppy(MalVm *vm, MalValue object, MalValue key, MalValue value) {
@@ -4583,6 +4649,17 @@ static MalDeferredValuesCursor mal_poc_cursor_of(MalValue record) {
         .collection = (flags & MAL_POC_DEFERRED_COLLECTION) != 0,
         .pinned = (flags & MAL_POC_DEFERRED_PINNED) != 0,
     };
+}
+
+static MalValue mal_poc_enumeration_cursor_position(MalValue cursor) {
+    MalValue flags = mal_poc_record_load(cursor, 2);
+    if (flags != MAL_POC_DEFERRED_ARRAY && flags != MAL_POC_DEFERRED_ENTRIES)
+        return mal_value_from_i32(-1);
+    MalValue next = mal_poc_record_load(cursor, 1);
+    if (!mal_value_is_int32(next)) return mal_value_from_i32(-1);
+    u32 index = (u32) mal_value_to_i32(next);
+    if (flags == MAL_POC_DEFERRED_ENTRIES) index /= 2;
+    return mal_value_from_i32((i32) (index - 1));
 }
 
 static MalValue mal_poc_cursor_index(u64 index) {
@@ -8479,6 +8556,18 @@ MalValue mal_poc_has_property(MalVm *vm, MalValue key, MalValue object) {
     return MAL_OPERATION_RESULT(mal_value_new_boolean(answer != MAL_STUB_ABSENT));
 }
 
+MalValue mal_poc_test_enumerated_element(MalVm *vm, MalValue receiver, MalValue key,
+    MalValue index, MalValue own) {
+    MAL_POC_HELPER_VALUES(vm, enumeratedTest, receiver, key, index, own);
+    MalValue ignored;
+    if (mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT) && mal_value_is_int32(index) &&
+        mal_poc_enumerated_data(mal_value_to_object(receiver), key, (u32) mal_value_to_i32(index),
+            &ignored)) return MAL_OPERATION_RESULT(MAL_VALUE_TRUE);
+    return MAL_OPERATION_RESULT(own == MAL_VALUE_TRUE
+        ? mal_poc_has_own_property(vm, receiver, key)
+        : mal_poc_has_property(vm, key, receiver));
+}
+
 MalValue mal_poc_for_in_has(MalVm *vm, MalValue source, MalValue keys, MalValue key) {
     MAL_POC_HELPER_VALUES(vm, forInHas, source, keys, key);
     mal_poc_stress_effect(vm);
@@ -9346,6 +9435,13 @@ static inline __attribute__((always_inline)) MalValue mal_poc_runtime_operation(
         return mal_vm_string_concat_length(vm, operands[0], operands[1], (u32) mal_value_to_i32(operands[2]));
     case MAL_POC_RUNTIME_TEMPLATE_CONCAT:
         return mal_vm_concat_strings(vm, operands, count);
+    case MAL_POC_RUNTIME_ENUMERATED_READ: {
+        MalValue cursor_mode = count == 4 ? operands[3] : MAL_VALUE_UNDEFINED;
+        if (cursor_mode == MAL_VALUE_TRUE && (!mal_value_is_heap_type(operands[2], MAL_HEAP_ENV) ||
+            ((const MalEnv *) mal_value_to_heap(operands[2]))->slot_count != MAL_POC_ITERATOR_RECORD_WORDS))
+            return mal_vm_op_load_property(vm, operands[0], operands[1]);
+        return mal_poc_get_enumerated_element(vm, operands[0], operands[1], operands[2], cursor_mode, nullptr);
+    }
     MAL_POC_RUNTIME_ELSEWHERE
     case MAL_POC_RUNTIME_FUNCTION_COUNT:
         break;

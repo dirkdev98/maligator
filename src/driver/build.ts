@@ -676,7 +676,7 @@ interface HeadGraph {
 	readonly index: HeadIndex;
 }
 
-const HEAD_SCHEMA = 39;
+const HEAD_SCHEMA = 40;
 
 /**
  * The graph of a head as a build that discovered it stored it, in a blob named by its

@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 175;
+export const PACK_ABI_VERSION = 176;
 export const BUILTIN_RESULT_WORDS = 8;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
@@ -64,6 +64,9 @@ export const HELPERS = {
 	storeField: "_mal_poc_store_field",
 	setNamedSloppy: "_mal_poc_set_sloppy",
 	getElement: "_mal_poc_get_element",
+	enumeratedRead: "_mal_poc_get_enumerated_element",
+	enumeratedTest: "_mal_poc_test_enumerated_element",
+	enumeratedWrite: "_mal_poc_set_enumerated_element",
 	getFixedSymbol: "_mal_poc_get_fixed_symbol",
 	setFixedSymbol: "_mal_poc_set_fixed_symbol",
 	presentElement: "_mal_poc_present_element",
@@ -366,6 +369,8 @@ export const Value = {
 	objectClass: 0xfffd,
 	/** The marker of an uninitialized binding and of a finished iterator step; no JavaScript value. */
 	empty: 0xfff9_0000_0000_0009n,
+	/** A deferred array in an ordinary own field, materialized by the runtime. */
+	lazyArray: 0xfff9_0000_0000_000bn,
 	/** The bits of a heap reference that hold the cell address. */
 	payload: 0x0000_ffff_ffff_ffffn,
 } as const;
@@ -687,10 +692,12 @@ export const SHAPE_COUNT_OFFSET = 4;
 export const SHAPE_LAYOUT_OFFSET = 6;
 export const SHAPE_PROPERTIES_OFFSET = 8;
 export const SHAPE_PROPERTY_SIZE = 16;
+export const SHAPE_PROPERTY_SLOT_OFFSET = 8;
 /** The byte of a row whose bit `SHAPE_ACCESSOR_BIT` says that the property has no value. */
 export const SHAPE_PROPERTY_ATTRIBUTES_OFFSET = 12;
 export const SHAPE_WRITABLE_BIT = 0;
 export const SHAPE_ACCESSOR_BIT = 3;
+export const ENUMERATION_MISS_LIMIT = 8;
 /** What a property has none of unless a store has to do more than write its value. */
 export const SHAPE_SPECIAL_ATTRIBUTES = 0xf8;
 /** The Array of names that every `for…in` over an object of the shape reads. */
