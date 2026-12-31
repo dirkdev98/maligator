@@ -11,6 +11,7 @@ import {
 	family,
 	graphWork,
 	kept,
+	mark,
 	KEPT_GRAPH,
 	output,
 	pack,
@@ -85,10 +86,10 @@ describe.skipIf(!buildsNative)("incremental correctness across CLI restarts", ()
 		added: "exports.added = 2\n",
 	};
 	const dependency = (divisor: number, ...lines: Array<keyof typeof LINES>) =>
-		`${kept}function half(n) { mark(); return n / ${divisor} }\n${lines.map((line) => LINES[line]).join("")}`;
+		`${kept}function half(n) { ${mark} return n / ${divisor} }\n${lines.map((line) => LINES[line]).join("")}`;
 	const counted = (factor: number, start = "") =>
-		`${kept}${start}function times(n) { mark(); return n * ${factor} }
-export function counted(n) { mark(); return times(n) }
+		`${kept}${start}function times(n) { ${mark} return n * ${factor} }
+export function counted(n) { ${mark} return times(n) }
 `;
 	const wrapperMain = (names: string, printed: string) =>
 		`import { ${names} } from "./wrapper.cjs"
@@ -97,15 +98,15 @@ import "./side.js"
 console.log(${printed}, counted(3))
 `;
 	const scale = (factor: number, rest = "") =>
-		`${kept}function times(n) { mark(); return n * ${factor} }
-export function scale(n) { mark(); return times(n) }
+		`${kept}function times(n) { ${mark} return n * ${factor} }
+export function scale(n) { ${mark} return times(n) }
 ${rest}`;
 	const bare = (name: string) => `if (globalThis.missing) exports.${name} = 1\n`;
 	const leafOfBoth = (factor: number, constant: number, passed = "message") =>
-		`${kept}function times(n) { mark(); return n * ${factor} }
-export function leaf(n) { mark(); return times(n) }
+		`${kept}function times(n) { ${mark} return n * ${factor} }
+export function leaf(n) { ${mark} return times(n) }
 export const LIMIT = ${constant}
-export function ${passed}(n) { mark(); return "from " + n }
+export function ${passed}(n) { ${mark} return "from " + n }
 `;
 	const child = (
 		label: string,
@@ -146,7 +147,7 @@ export function start() { return load().then(({ Worker }) => url() && Worker && 
 console.log("child", ${value})
 `;
 	const use = (added: number) => `const { scale } = require("./scale.js")
-function add(n) { mark(); return n + ${added} }
+function add(n) { ${mark} return n + ${added} }
 function mark() {}
 exports.scaled = (n) => add(scale(n))
 exports.kept = "kept"
@@ -163,7 +164,7 @@ const { add } = require("./add.js")
 const data = require("./data.json")
 console.log(require("./nested/package.json").type)
 require("./nested/format.js")
-function times(n) { mark(); return add(n) * ${factor} }
+function times(n) { ${mark} return add(n) * ${factor} }
 function mark() {}
 exports.step = times
 ${lines.join("\n")}
@@ -518,7 +519,7 @@ threads()
 `,
 				"threads.js": threads(),
 				"both.mjs": `import { isMainThread, parentPort } from "node:worker_threads"
-${kept}export function both(n) { mark(); return "both " + n }
+${kept}export function both(n) { ${mark} return "both " + n }
 if (!isMainThread) parentPort.postMessage(both(2))
 `,
 			},
@@ -802,7 +803,7 @@ parentPort.postMessage(import.meta.url.split("/").at(-1))
 `;
 		const files = {
 			// Its call to `half` gives it inputs, all of which its own module decides.
-			"plain.js": `${kept}function half(n) { mark(); return n / 2 | 0 }
+			"plain.js": `${kept}function half(n) { ${mark} return n / 2 | 0 }
 export function plain(n) { return half(n) + 1 }
 export const twice = (n) => n * 2
 `,
@@ -854,7 +855,7 @@ if (isMainThread) {
 			"main.js": `import { plain } from "./plain.js"
 console.log(plain(7))
 `,
-			"plain.js": `${kept}function half(n) { mark(); return n / 2 | 0 }
+			"plain.js": `${kept}function half(n) { ${mark} return n / 2 | 0 }
 export function plain(n) { return half(n) + 1 }
 `,
 		});

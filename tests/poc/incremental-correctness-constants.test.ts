@@ -10,6 +10,7 @@ import {
 	family,
 	graphWork,
 	kept,
+	mark,
 	KEPT_GRAPH,
 	output,
 	pack,
@@ -206,7 +207,7 @@ new Worker(new URL("./child.mjs", import.meta.url))
 	);
 
 	const LAST_MAIN = `import { LAST } from "./last.js"
-${kept}function last(n) { mark(); return n * LAST }
+${kept}function last(n) { ${mark} return n * LAST }
 console.log(last(3))
 `;
 	/** Modules that each add 1 to the constant of the module before. */
@@ -565,7 +566,7 @@ try { console.log("early", value()) } catch (error) { console.log(error.name) }
 console.log(consume(3))
 `,
 			"consumer.js": `import { value } from "./values.js"
-${kept}export function consume(x) { mark(); return x * value }
+${kept}export function consume(x) { ${mark} return x * value }
 `,
 			"values.js": values(4),
 		});

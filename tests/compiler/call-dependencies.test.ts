@@ -4,11 +4,13 @@ import type { ModuleOutline } from "../../src/compiler/analyzed-module.ts";
 import type { ReadKey } from "../../src/compiler/exports.ts";
 import { resolveCalls } from "../../src/compiler/facts.ts";
 import { resolveSpecifier } from "../../src/compiler/graph.ts";
+import { LIMITS } from "../../src/compiler/limits.ts";
 import { changedAnswers } from "../../src/compiler/program-index.ts";
 import { sha256 } from "./program.ts";
 
-/** A call keeps a function from being copied into its callers. */
-const marked = (body: string) => `mark(); ${body}`;
+/** More calls than a function that always makes them may have to be copied into its callers. */
+const marked = (body: string) =>
+	`${"mark();".repeat(LIMITS.standard.calling + 1)} ${body}`;
 
 const TOKENS = {
 	"two Numbers": marked("return { start: s | 0, end: s + 1 | 0 }"),
