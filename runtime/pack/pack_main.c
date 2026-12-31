@@ -3060,6 +3060,8 @@ static __attribute__((noinline)) MalValue mal_poc_get_array_negative(
 static __attribute__((noinline)) MalValue mal_poc_get_other_element(
     MalVm *vm, MalValue object, MalValue key, MalPocSite *site
 ) {
+    if (mal_value_is_symbol(key))
+        return mal_vm_load_symbol_property(vm, object, key, mal_poc_cache(site));
     MalArrayObject *array = mal_vm_as_array(object);
     MalValue out;
     if (array != nullptr && mal_vm_array_try_get_value_index(array, key, &out)) return out;
@@ -3084,8 +3086,6 @@ static __attribute__((noinline)) MalValue mal_poc_get_other_element(
     }
     // The keyed cache admits stable names. Coercing keys stay on the generic path
     // so converting them and looking up the result happen within the same rooted operation.
-    if (mal_value_is_symbol(key))
-        return mal_vm_load_symbol_property(vm, object, key, mal_poc_cache(site));
     if (mal_value_is_string(key)) {
         if (!mal_value_to_string(key)->array_index_impossible)
             return mal_vm_indexed_fast_load(vm, object, key, mal_poc_cache(site));

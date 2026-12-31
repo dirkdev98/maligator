@@ -1433,25 +1433,42 @@ bool mal_string_new_cons_checked(MalHeap *heap, MalString *left, MalString *righ
     MAL_TAIL_RETURN mal_string_new_rope_concat(heap, left, right, out);
 }
 
-bool mal_string_append_checked(MalHeap *heap, MalString *left, MalString *right, MalString **out) {
-    if (left->length == 0 || right->length == 0) abort();
-    usize length;
-    if (!mal_checked_size_add(left->length, right->length, MAL_STRING_MAX_CODE_UNITS, &length)) {
-        return false;
+static __attribute__((noinline)) MalString *mal_string_view_hashed_prefix(
+    MalHeap *heap, MalString *buffer, MalString *left, MalString *right, usize length
+) {
+    MalString *result = mal_string_new_dependent_resolved(heap, buffer, 0, length);
+    mal_string_carry_hash(result, left, right);
+    return result;
+}
+
+static inline __attribute__((always_inline)) MalString *mal_string_try_extend_prefix(
+    MalHeap *heap, MalString *left, MalString *right, usize length
+) {
+    if (left->storage != MAL_STRING_STORAGE_DEPENDENT ||
+        left->slice_offset != 0 || right->length > MAL_STRING_INLINE_LATIN1_CODE_UNITS) {
+        return nullptr;
     }
-    // A loop that builds a string mostly appends a short piece to a buffer with room for it.
-    if (left->storage == MAL_STRING_STORAGE_DEPENDENT && right->length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS &&
-        left->parent->latin1 && mal_string_appends(left, right) && length <= left->parent->hash) {
-        MalString *buffer = left->parent;
-        const u8 *units = mal_string_contiguous_latin1(right);
-        if (units != nullptr) {
-            mal_string_copy_inline_latin1((u8 *) buffer->latin1_units + buffer->length, units, right->length);
-            buffer->length = (u32) length;
-            *out = mal_string_new_dependent_resolved(heap, buffer, 0, length);
-            mal_string_carry_hash(*out, left, right);
-            return true;
-        }
+    MalString *buffer = left->parent;
+    if (buffer->storage != MAL_STRING_STORAGE_BUILDER || !buffer->latin1 ||
+        buffer->length != left->length || length > buffer->hash) {
+        return nullptr;
     }
+    const u8 *units = mal_string_contiguous_latin1(right);
+    if (units == nullptr) return nullptr;
+
+    // Existing views keep their old lengths. Publish the new bytes before extending
+    // the buffer and exposing a view that can read them.
+    mal_string_copy_inline_latin1((u8 *) buffer->latin1_units + left->length, units, right->length);
+    buffer->length = (u32) length;
+    if (left->hash_valid) return mal_string_view_hashed_prefix(heap, buffer, left, right, length);
+    return mal_string_new_dependent_resolved(heap, buffer, 0, length);
+}
+
+static __attribute__((noinline)) bool mal_string_append_other_checked(
+    MalHeap *heap, MalString *left, MalString *right, MalString **out
+) {
+    const usize length = (usize) left->length + right->length;
+    if (length > MAL_STRING_MAX_CODE_UNITS) return false;
     if (length > 4 && length <= MAL_STRING_SHORT_CONCAT_MAX &&
         left->latin1 && right->latin1 &&
         left->storage < MAL_STRING_STORAGE_DEPENDENT && right->storage < MAL_STRING_STORAGE_DEPENDENT) {
@@ -1460,7 +1477,40 @@ bool mal_string_append_checked(MalHeap *heap, MalString *left, MalString *right,
     if (length > MAL_STRING_INLINE_LATIN1_CODE_UNITS && mal_string_appends(left, right)) {
         MAL_TAIL_RETURN mal_string_append(heap, left, right, out);
     }
-    return mal_string_new_cons_checked(heap, left, right, out);
+    MAL_TAIL_RETURN mal_string_new_cons_checked(heap, left, right, out);
+}
+
+bool mal_string_append_checked(MalHeap *heap, MalString *left, MalString *right, MalString **out) {
+    if (left->length == 0 || right->length == 0) abort();
+    const usize length = (usize) left->length + right->length;
+    MalString *result = mal_string_try_extend_prefix(heap, left, right, length);
+    if (result != nullptr) {
+        *out = result;
+        return true;
+    }
+    MAL_TAIL_RETURN mal_string_append_other_checked(heap, left, right, out);
+}
+
+static __attribute__((noinline)) MalValue mal_vm_concat_nonempty_other(
+    MalVm *vm, MalString *left, MalString *right
+) {
+    MalString *result;
+    if (!mal_string_append_other_checked(&vm->heap, left, right, &result)) {
+        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid string length");
+        return MAL_VALUE_UNDEFINED;
+    }
+    return mal_value_from_string(result);
+}
+
+MalValue mal_vm_concat_strings_known(MalVm *vm, MalString *left, MalString *right) {
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    if (left->length == 0) return mal_value_from_string(right);
+    if (right->length == 0) return mal_value_from_string(left);
+    // A view whose reserved buffer can hold the pair also proves the String length limit.
+    const usize length = (usize) left->length + right->length;
+    MalString *result = mal_string_try_extend_prefix(&vm->heap, left, right, length);
+    if (result != nullptr) return mal_value_from_string(result);
+    MAL_TAIL_RETURN mal_vm_concat_nonempty_other(vm, left, right);
 }
 
 static MalString *mal_string_new_latin1(

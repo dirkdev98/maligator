@@ -104,18 +104,6 @@ MalValue mal_vm_add(MalVm *vm, MalValue left, MalValue right) {
     return result;
 }
 
-MalValue mal_vm_concat_strings_known(MalVm *vm, MalString *left, MalString *right) {
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
-    if (mal_string_length(left) == 0) return mal_value_from_string(right);
-    if (mal_string_length(right) == 0) return mal_value_from_string(left);
-    MalString *result;
-    if (!mal_string_append_checked(&vm->heap, left, right, &result)) {
-        mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid string length");
-        return MAL_VALUE_UNDEFINED;
-    }
-    return mal_value_from_string(result);
-}
-
 MalValue mal_vm_concat_primitive_strings(MalVm *vm, MalValue left, MalValue right) {
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     if (mal_value_is_object(left) || mal_value_is_object(right) || mal_value_is_symbol(left) ||
@@ -1625,30 +1613,46 @@ static MalValue mal_vm_load_unretained_symbol(
     return result;
 }
 
-MalValue mal_vm_load_symbol_property(
-    MalVm *vm, MalValue receiver, MalValue key_value, MalInlineCache *ic
+static __attribute__((noinline)) MalValue mal_vm_load_retained_symbol_slow(
+    MalVm *vm, MalValue receiver, MalValue key, MalInlineCache *ic
 ) {
-    const MalSymbol *symbol = mal_value_to_symbol(key_value);
-    if (!symbol->shape_resident && !symbol->well_known && !symbol->registered && !symbol->is_private)
-        return mal_vm_load_unretained_symbol(vm, receiver, key_value, symbol, ic);
     const MalObject *object = mal_vm_as_own_slot_object(receiver);
     if (object != nullptr && vm->property_stub != nullptr) {
-        const MalPropertyStubEntry *row = &vm->property_stub[mal_stub_hash(mal_object_shape(object), key_value)];
-        if (row->shape == mal_object_shape(object) && row->key == key_value) {
+        const MalPropertyStubEntry *row = &vm->property_stub[mal_stub_hash(mal_object_shape(object), key)];
+        if (row->shape == mal_object_shape(object) && row->key == key) {
             MAL_PERF_COUNT(ic_load_mega_hits);
             return mal_object_field_load_shaped(object, row->slot);
         }
-        if (mal_vm_stub_answer(vm, object, key_value, row) == MAL_STUB_ABSENT) {
+        if (mal_vm_stub_answer(vm, object, key, row) == MAL_STUB_ABSENT) {
             return MAL_VALUE_UNDEFINED;
         }
     }
-    if (mal_vm_builtin_chain_missing(vm, receiver, key_value)) return MAL_VALUE_UNDEFINED;
-    MalValue result = mal_vm_indexed_load_keyed_full(vm, receiver, key_value, ic);
+    if (mal_vm_builtin_chain_missing(vm, receiver, key)) return MAL_VALUE_UNDEFINED;
+    MalValue result = mal_vm_op_load_property_ic(vm, receiver, key, ic);
     if (mal_value_is_undefined(result) && vm->completion.kind != MAL_COMPLETION_THROW) {
-        if (object != nullptr) mal_vm_stub_note(vm, object, key_value);
-        mal_vm_builtin_chain_note_missing(vm, receiver, key_value);
+        if (object != nullptr) mal_vm_stub_note(vm, object, key);
+        mal_vm_builtin_chain_note_missing(vm, receiver, key);
     }
     return result;
+}
+
+MalValue mal_vm_load_symbol_property(
+    MalVm *vm, MalValue receiver, MalValue key, MalInlineCache *ic
+) {
+    const MalSymbol *symbol = mal_value_to_symbol(key);
+    if (!symbol->shape_resident && !symbol->well_known && !symbol->registered && !symbol->is_private)
+        return mal_vm_load_unretained_symbol(vm, receiver, key, symbol, ic);
+    // A repeat site can use the same guarded rows as a named read. The stub
+    // remains the next probe for sites that alternate between retained keys.
+    if (ic->key == key) {
+        MalValue out;
+        if (ic->mode == MAL_IC_MODE_INHERITED_VALUE) {
+            if (mal_vm_inherited_value_row_try_load(vm, receiver, ic, &out)) return out;
+        } else if (mal_vm_property_try_load(vm, receiver, key, ic, &out)) {
+            return out;
+        }
+    }
+    return mal_vm_load_retained_symbol_slow(vm, receiver, key, ic);
 }
 
 MalValue mal_vm_indexed_load_keyed(
