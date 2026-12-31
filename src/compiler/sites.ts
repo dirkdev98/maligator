@@ -340,7 +340,7 @@ export function slotsOfSeveral(ir: FamilyIr): ReadonlyMap<number, ReadonlyArray<
  * copy. A shape has a name at the same slot whichever site remembers it, so any read of the
  * name would do. One without such an access has a site of its own, which nothing teaches.
  */
-function borrowedSites(ir: FamilyIr): ReadonlyMap<number, number> {
+export function borrowedSites(ir: FamilyIr): ReadonlyMap<number, number> {
 	if (!ir.op.includes(Op.SiteShape)) return NO_BORROWED;
 	const reads = new Map<number, number>();
 	const stores = new Map<number, number>();

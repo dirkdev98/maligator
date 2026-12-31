@@ -212,6 +212,7 @@ import { LEAVING, mapFrame } from "./frame-maps.ts";
 import type { FrameCall, FrameStores } from "./frame-maps.ts";
 import { blocksOfOtherAnswers, blocksWithoutGuesses } from "./granted-tests.ts";
 import { COMMONJS_WRAPPER, ENTRY_LAUNCHER } from "./graph.ts";
+import { clearHalves } from "./int-halves.ts";
 import {
 	isConstant,
 	argumentVectors,
@@ -302,6 +303,7 @@ import type {
 	RowShape,
 	Shift,
 } from "./machine.ts";
+import { goesOverNumber } from "./overwritten.ts";
 import { encodePositions } from "./positions.ts";
 import {
 	allocate,
@@ -3318,7 +3320,7 @@ function encode<Relocation>(
 		ir.op[value] === Op.Int32Of;
 	const requireInt32Word = (value: number, from: General, miss: Label) => {
 		if (!alreadyInt32Word(value))
-			asm.branchClass(from, INT32_CLASS, false, failing(value, from, miss));
+			asm.branchInt32(from, false, failing(value, from, miss));
 	};
 	const requireString = (value: number, from: General, miss: Label) => {
 		if (boxedKindsHere(value) !== Type.string)
@@ -3372,11 +3374,25 @@ function encode<Relocation>(
 		else if (current.wrapped[value] === 1) asm.uint32ToDouble(to, from);
 		else asm.int32ToDouble(to, from);
 	};
+	/** What `clearHalves` says of the version with these representations. */
+	let clear: { readonly rep: Uint8Array; readonly halves: Uint8Array } | undefined;
+	const hasClearHalf = (value: number): boolean => {
+		const { rep } = current;
+		if (clear?.rep !== rep) {
+			const holds = {
+				boxed: (value: number) => rep[value] === BOXED,
+				int32: (value: number) => rep[value] === INT32,
+			};
+			clear = { rep, halves: clearHalves(ir, holds, analysis.phis) };
+		}
+		return clear.halves[value] === 1;
+	};
 	/** `to` = the box of an integer held in `from`. Clobbers TAG, and D3 when it may be past an int32. */
 	const boxInt = (to: General, value: number, from: General, temp = D3) => {
-		if (current.rep[value] === INT32 && current.wrapped[value] !== 1)
-			asm.boxInt32(to, from);
-		else {
+		if (current.rep[value] === INT32 && current.wrapped[value] !== 1) {
+			if (hasClearHalf(value)) asm.tagInt32(to, from);
+			else asm.boxInt32(to, from);
+		} else {
 			intToDouble(temp, value, from);
 			asm.box(to, temp);
 		}
@@ -3847,7 +3863,9 @@ function encode<Relocation>(
 		if ((left & Type.number) !== 0) {
 			left &= ~Type.number;
 			const notInt32 = asm.label();
-			asm.branchClass(from, INT32_CLASS, false, notInt32);
+			// What is left may be told apart by the class that this leaves in TAG.
+			if (left === 0) asm.branchInt32(from, false, notInt32);
+			else asm.branchClass(from, INT32_CLASS, false, notInt32);
 			asm.branch32Immediate("eq", from, 0, falsy);
 			asm.jump(truthy);
 			asm.bind(notInt32);
@@ -5724,7 +5742,7 @@ function encode<Relocation>(
 			}
 			if (exits) {
 				const notInt32 = asm.label();
-				asm.branchClass(RET, INT32_CLASS, false, notInt32);
+				asm.branchInt32(RET, false, notInt32);
 				asm.move32(dest, RET);
 				asm.jump(back);
 				asm.bind(notInt32);
@@ -8967,7 +8985,7 @@ function encode<Relocation>(
 				exitTo(generic, index, RET);
 				return;
 			}
-			asm.branchClass(RET, INT32_CLASS, false, other);
+			asm.branchInt32(RET, false, other);
 			if (min === 0) asm.branchNegative32(RET, other);
 			commitGeneral(index, RET);
 		} else {
@@ -9212,7 +9230,13 @@ function encode<Relocation>(
 			}
 			const barrier = asm.label();
 			const stored = readBoxed(value, ARG3);
-			requireNoMarking(barrier);
+			const kindsOf = (value: number) => current.types[value]!;
+			const isTested = (guess: number) => locationOf(guess) !== NO_LOCATION;
+			if (
+				!current.guesses ||
+				!goesOverNumber(analysis, index, kindsOf, mayBeHeap, isTested)
+			)
+				requireNoMarking(barrier);
 			if (mayBeHeap(value)) {
 				asm.payload(CELL, readBoxed(view, T0));
 				requireCarded(stored, register!.reg, barrier);
@@ -9909,7 +9933,7 @@ function encode<Relocation>(
 			asm.branch64Constant("eq", LOADED, Value.empty, TAG, miss);
 			if (current.rep[guess] === INT32) {
 				const double = asm.label();
-				asm.branchClass(LOADED, INT32_CLASS, false, double);
+				asm.branchInt32(LOADED, false, double);
 				commitGeneral(guess, LOADED);
 				asm.jump(landing);
 				asm.bind(double);

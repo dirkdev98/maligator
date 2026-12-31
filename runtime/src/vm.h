@@ -1971,7 +1971,8 @@ void mal_vm_init(MalVm *vm, const MalRuntimeImage *program);
 /**
  * The low half of the address of every VM, which is the high half of the least object. AArch64
  * code has the VM in a register, and a compare can shift that by 32 bits. So what tests for an
- * object there, which nearly every access to a property does, needs no constant.
+ * object there, which nearly every access to a property does, needs no constant, and neither
+ * does a test for an int32.
  */
 #define MAL_VM_ADDRESS_LOW ((u32) (MAL_VALUE_OBJECT >> 32))
 

@@ -46,7 +46,7 @@ typedef struct MalEnv MalEnv;
 #define MAL_POC_UNDEFINED ((MalValue) 0xFFF9000000000001u)
 #define MAL_POC_TRUE ((MalValue) 0xFFF9000000000003u)
 #define MAL_POC_FALSE ((MalValue) 0xFFF9000000000002u)
-#define MAL_POC_INT32_TAG ((MalValue) 0xFFF8000000000000u)
+#define MAL_POC_INT32_TAG ((MalValue) 0xFFF4000000000000u)
 #define MAL_POC_ARRAY_HOLE ((MalValue) 0xFFF9000000000008u)
 /*
  * No JavaScript value: an uninitialized binding holds it, and the runtime operation

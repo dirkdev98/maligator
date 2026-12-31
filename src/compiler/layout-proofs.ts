@@ -21,7 +21,7 @@ import type { FamilyIr } from "./ir.ts";
 import { layoutFinder, mayHaveLayout, THIS, typesExpected } from "./layouts.ts";
 import type { ExpectedLayout, Layout } from "./layouts.ts";
 import { Effect, runtime, runtimeEffects } from "./runtime-operations.ts";
-import { isOnInstance } from "./sites.ts";
+import { borrowedSites, isOnInstance } from "./sites.ts";
 import { callsCharCodeAt, placeOf } from "./views.ts";
 
 /** The layout that a call passes on what it knows of its receiver for, if it asks for one. */
@@ -192,6 +192,9 @@ export function proveLayouts(
 		const type = fieldTypes(layoutText(holder.names)).get(nameOf(key));
 		return type === undefined ? undefined : types.get(type.id);
 	};
+	// A fast version of a loop waits for what the sites of the loop as it was learn, and an
+	// access by a proof teaches its site nothing. No site learns a store to a typed field.
+	const teaches = new Set(borrowedSites(ir).values());
 	// One access pays for a look only when that is outside a loop that the access is in.
 	const least = hasLoop(ir) ? 1 : 2;
 	for (const [key, every] of accesses) {
@@ -218,10 +221,15 @@ export function proveLayouts(
 			layoutNames(layoutText(layout)).map((name, slot) => [name, slot]),
 		);
 		slots.delete(PRIVATE_FIELD);
-		const found = all.filter((access) => slots.has(nameOf(access)));
+		const fields = fieldTypes(layoutText(layout));
+		const found = all.filter(
+			(access) =>
+				slots.has(nameOf(access)) &&
+				(!teaches.has(access) ||
+					(ir.op[access] !== Op.GetNamed && fields.has(nameOf(access)))),
+		);
 		if (stores && !isPassed && type === undefined) {
 			// No site remembers a field with a type, so a store to one always pays for a look.
-			const fields = fieldTypes(layoutText(layout));
 			if (
 				!found.some(
 					(access) => ir.op[access] !== Op.GetNamed && fields.has(nameOf(access)),
