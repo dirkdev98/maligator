@@ -1291,6 +1291,39 @@ typedef enum {
     DATE_FIELD_MS,
 } DateField;
 
+/**
+ * The components of the time value `tv`, in local time or UTC. They stay valid until the
+ * next call. Code that reads one field of a date usually reads its others next, often
+ * alternating between two dates it compares. The process never changes its time zone.
+ */
+static const DateComponents *date_recent_components(f64 tv, bool utc, u32 mask) {
+    typedef struct {
+        f64 time;
+        u32 known;
+        bool utc;
+        DateComponents components;
+    } RecentDate;
+    static MAL_ISOLATE_LOCAL struct {
+        RecentDate dates[2];
+        u32 newest;
+    } recent = {.dates = {{.time = NAN}, {.time = NAN}}};
+    RecentDate *entry = &recent.dates[recent.newest];
+    if (entry->time != tv || entry->utc != utc) {
+        recent.newest ^= 1;
+        entry = &recent.dates[recent.newest];
+        if (entry->time != tv || entry->utc != utc) {
+            entry->time = tv;
+            entry->utc = utc;
+            entry->known = 0;
+        }
+    }
+    if ((entry->known & mask) != mask) {
+        date_project_components(utc ? tv : date_local_time(tv), mask, &entry->components);
+        entry->known |= mask;
+    }
+    return &entry->components;
+}
+
 // One copy for all getters and their direct entries.
 static __attribute__((noinline)) MalValue date_get_field(MalVm *vm, MalValue this_value, bool utc, DateField field) {
     MalDateObject *date;
@@ -1301,7 +1334,6 @@ static __attribute__((noinline)) MalValue date_get_field(MalVm *vm, MalValue thi
     if (isnan(tv)) {
         return mal_value_new_nan();
     }
-    f64 t = utc ? tv : date_local_time(tv);
     u32 mask;
     switch (field) {
         case DATE_FIELD_FULL_YEAR:
@@ -1313,18 +1345,21 @@ static __attribute__((noinline)) MalValue date_get_field(MalVm *vm, MalValue thi
         case DATE_FIELD_SECONDS: mask = DATE_COMPONENT_SECOND; break;
         default: mask = DATE_COMPONENT_MILLISECOND; break;
     }
-    DateComponents components;
-    date_project_components(t, mask, &components);
+    DateComponents clock;
+    const DateComponents *components = &clock;
+    // The day of the week and the clock of a UTC time cost less to work out than to look up.
+    if (utc && mask != DATE_COMPONENT_CIVIL) date_project_components(tv, mask, &clock);
+    else components = date_recent_components(tv, utc, mask);
     f64 value;
     switch (field) {
-        case DATE_FIELD_FULL_YEAR: value = components.year; break;
-        case DATE_FIELD_MONTH: value = components.month; break;
-        case DATE_FIELD_DATE: value = components.date; break;
-        case DATE_FIELD_DAY: value = components.week_day; break;
-        case DATE_FIELD_HOURS: value = components.hour; break;
-        case DATE_FIELD_MINUTES: value = components.minute; break;
-        case DATE_FIELD_SECONDS: value = components.second; break;
-        default: value = components.millisecond; break;
+        case DATE_FIELD_FULL_YEAR: value = components->year; break;
+        case DATE_FIELD_MONTH: value = components->month; break;
+        case DATE_FIELD_DATE: value = components->date; break;
+        case DATE_FIELD_DAY: value = components->week_day; break;
+        case DATE_FIELD_HOURS: value = components->hour; break;
+        case DATE_FIELD_MINUTES: value = components->minute; break;
+        case DATE_FIELD_SECONDS: value = components->second; break;
+        default: value = components->millisecond; break;
     }
     return mal_ops_number_value(value);
 }
