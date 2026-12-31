@@ -226,7 +226,7 @@ function withoutPlacement(value: unknown): unknown {
 
 /**
  * Decodes every branch relocation of every family object at its place in the
- * executable and checks that it lands on its callee's linked address. A family
+ * executable and checks that it lands on the entry of its callee that it names. A family
  * missing from the executable fails, unless `deadStripped` allows it: a real program
  * linked with `-dead_strip` loses the families nothing reaches, which are then
  * counted and named in the digest.
@@ -279,8 +279,9 @@ export function callTargets(
 			const pc = base + relocation.address;
 			const target = decodeBranch26(wordAt(image, pc), pc);
 			const callee = addressOf(relocation.symbol);
+			const entry = relocation.addend ?? 0;
 			// Calls into the runtime may go through a stub; only calls between compiled families must land exactly.
-			if (callee !== undefined && target !== callee) wrong++;
+			if (callee !== undefined && target !== callee + entry) wrong++;
 			edges.push(
 				`${family.symbol}+${relocation.address}->${relocation.symbol}@${target}`,
 			);

@@ -19,6 +19,7 @@ import { PatchDeclined, PublishedImage } from "../src/driver/image/image.ts";
 import type { FamilyChange, PreparedPatch } from "../src/driver/image/image.ts";
 import { findSection, readMetadata } from "../src/driver/image/macho.ts";
 import type { Placement, TextMarker } from "../src/driver/image/placement.ts";
+import { branchEntryOffset } from "../src/driver/image/relocations.ts";
 import { Trace } from "../src/driver/trace.ts";
 import { identityOf } from "../src/store/store.ts";
 import {
@@ -184,7 +185,9 @@ describe.skipIf(!patchesMachO)("development placement", () => {
 		expect(image.references(right)).toEqual([call]);
 		const moved = textWord(image.path, call!.address);
 		expect(moved).not.toBe(callWord);
-		expect(blTarget(moved, call!.address)).toBe(image.extent(right)!.start);
+		expect(blTarget(moved, call!.address)).toBe(
+			image.extent(right)!.start + branchEntryOffset(call!.kind),
+		);
 		const fresh = link(root, "fresh", latest.program, GROUPED);
 		expect(compareImages(readFileSync(image.path), readFileSync(fresh.path)).match).toBe(
 			"placement",

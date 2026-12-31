@@ -18,6 +18,8 @@ import type { FamilyChange } from "../src/driver/image/image.ts";
 import { findSection, readMetadata } from "../src/driver/image/macho.ts";
 import {
 	BRANCH,
+	branchEntryOffset,
+	DIRECT_BRANCH,
 	loadIndex,
 	PAGE,
 	persistIndex,
@@ -115,7 +117,12 @@ describe.skipIf(!patchesMachO)("the relocation index of a development image", ()
 			).toEqual(
 				relocations.map((relocation) => ({
 					offset: relocation.address,
-					kind: relocation.type === RelocationType.branch26 ? BRANCH : PAGE,
+					kind:
+						relocation.type !== RelocationType.branch26
+							? PAGE
+							: relocation.addend === undefined
+								? BRANCH
+								: DIRECT_BRANCH,
 					target: linked.has(relocation.symbol!) ? relocation.symbol : "fixed",
 				})),
 			);
@@ -202,7 +209,9 @@ describe.skipIf(!patchesMachO)("the relocation index of a development image", ()
 			expect(changed).toEqual(calls.map((call) => call.address).sort((l, r) => l - r));
 			for (const call of calls) {
 				const word = next.readUInt32LE(text.fileOffset + call.address - text.address);
-				expect(blTarget(word, call.address)).toBe(after.start);
+				expect(blTarget(word, call.address)).toBe(
+					after.start + branchEntryOffset(call.kind),
+				);
 			}
 			expect(matchesOracle(staged, expected).ok).toBe(true);
 		},
