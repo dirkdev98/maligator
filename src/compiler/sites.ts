@@ -17,6 +17,7 @@ import { BUILTINS } from "./builtins.ts";
 import { FieldAccess, FieldsTest, Op, receiverOf, STRING_VIEW } from "./ir.ts";
 import type { FamilyIr, LiteralProperty } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
+import { fixedSymbolKey } from "./symbol-access.ts";
 
 const DEFINE_FIELD = runtime("defineField");
 const LITERAL_DEFINE = runtime("literalDefine");
@@ -291,6 +292,8 @@ export function layoutSites(
 			siteCount++;
 		} else if (
 			op === Op.GetElement ||
+			((op === Op.SetElement || op === Op.SetElementSloppy) &&
+				fixedSymbolKey(ir, ir.b[index]!)) ||
 			(op === Op.ViewRead && ir.a[index] !== STRING_VIEW) ||
 			op === Op.UnitElement ||
 			(op === Op.Runtime &&

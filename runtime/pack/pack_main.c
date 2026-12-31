@@ -300,6 +300,7 @@ static_assert(offsetof(MalPocAliasFrameRecord, reported) == offsetof(MalNativeAl
 static_assert(sizeof(((MalPocSite *) nullptr)->cache) == sizeof(MalInlineCache), "mal_poc.h site cache size");
 static_assert(_Alignof(MalInlineCache) <= _Alignof(uint64_t), "mal_poc.h site cache alignment");
 static_assert(MAL_POC_SITE_CONSTANT_OFFSET == offsetof(MalPocSite, constant), "mal_poc.h site constant");
+static_assert(MAL_POC_SITE_KEY_OFFSET == offsetof(MalPocSite, key), "mal_poc.h site key");
 static_assert(sizeof(MalPocLiteralState) == 3 * sizeof(MalValue), "mal_poc.h literal state size");
 static_assert(sizeof(MalLiteralRoom) <= sizeof(((MalPocLiteralState *) nullptr)->room), "mal_poc.h literal room");
 static_assert(MAL_POC_EMPTY == MAL_VALUE_EMPTY, "mal_poc.h empty encoding");
@@ -2162,7 +2163,7 @@ static inline __attribute__((always_inline)) bool mal_poc_try_store_global_data(
     if (row == nullptr) return false;
     MalObject *object = mal_value_to_object(receiver);
     // A receiver can become a prototype even while its own descriptor stays the same.
-    if (object->is_prototype || object->watched_method_proto || object->primordial_locked) return false;
+    if (mal_object_is_observed(object)) return false;
     mal_vm_object_store_data_hit(vm, object, &row->payload.value, value);
     return true;
 }
@@ -2179,8 +2180,7 @@ static MalTableEntry *mal_poc_note_global_data(
     MalObject *object = mal_value_to_object(receiver);
     MalTable *table = mal_object_overflow(object);
     if (table == nullptr || table->process_environment || object->is_arguments) return nullptr;
-    if (store && (object->is_prototype || object->watched_method_proto || object->primordial_locked))
-        return nullptr;
+    if (store && mal_object_is_observed(object)) return nullptr;
     MalPropertyLookup own = mal_property_lookup(table, key);
     if (!own.present || (store ? !mal_vm_can_overwrite_data(own.desc.flags)
                                : (own.desc.flags & MAL_PROPERTY_ACCESSOR))) return nullptr;
@@ -2435,8 +2435,12 @@ static __attribute__((noinline)) MalValue mal_poc_get_slow(
     if (row != nullptr) return row->payload.value;
     if (own == nullptr || own->header.type != MAL_HEAP_OBJECT)
         return mal_poc_get_from_builtin(vm, object, key, cache);
+    uptr loaded = own->shape_word & ~MAL_OBJECT_RECORDED;
     value = mal_vm_op_load_property_ic(vm, object, key, cache);
     mal_poc_note_cached_field(site);
+    // The cache has the shape alone. Without the other bit the site would take the long way to
+    // an object that other code depends on for as long as it exists.
+    if (site->own_shape == (const void *) (loaded & ~MAL_OBJECT_OBSERVED)) site->own_shape = (const void *) loaded;
     return value;
 }
 
@@ -2955,6 +2959,43 @@ MalValue mal_poc_get_registered_element(MalVm *vm, MalValue object, MalValue key
     return mal_vm_load_registered_string_property(vm, object, key, mal_poc_cache(site));
 }
 
+/*
+ * Whether the site answers for `key`, a symbol that one binding holds. It takes only symbols
+ * that the isolate keeps for as long as the site. A site whose code belongs to several bindings,
+ * as closures of a function called twice do, becomes a keyed one at its second symbol.
+ */
+static __attribute__((noinline)) bool mal_poc_fixed_symbol_admit_other(MalPocSite *site, MalValue key) {
+    if (!mal_value_is_symbol(key)) return false;
+    if (site->key != 0) {
+        mal_object_unregister_prototype_cache(mal_poc_cache(site));
+        *mal_poc_cache(site) = (MalInlineCache) {0};
+        site->key = MAL_VALUE_NULL;
+        return false;
+    }
+    const MalSymbol *symbol = mal_value_to_symbol(key);
+    if (!symbol->shape_resident && !symbol->registered && !symbol->well_known) return false;
+    site->key = key;
+    return true;
+}
+
+static inline bool mal_poc_fixed_symbol_admit(MalPocSite *site, MalValue key) {
+    return __builtin_expect(site->key == key, 1) ||
+        (site->key != MAL_VALUE_NULL && mal_poc_fixed_symbol_admit_other(site, key));
+}
+
+MalValue mal_poc_get_fixed_symbol(MalVm *vm, MalValue object, MalValue key, MalPocSite *site) {
+    MAL_POC_HELPER_VALUES(vm, getFixedSymbol, object, key);
+    if (!mal_poc_fixed_symbol_admit(site, key)) {
+        // Only a keyed site's rows name their symbol.
+        if (site->key == MAL_VALUE_NULL) MAL_SCOPED_TAIL_RETURN(mal_poc_get_other_element(vm, object, key, site));
+        return MAL_OPERATION_RESULT(mal_vm_op_load_property(vm, object, key));
+    }
+    // The named path's cold lookup takes the site's initialized key.
+    if (mal_poc_cache(site)->mode == MAL_IC_MODE_MISSING)
+        return MAL_OPERATION_RESULT(mal_poc_get_missing(vm, object, nullptr, site));
+    return MAL_OPERATION_RESULT(mal_poc_get(vm, object, nullptr, site));
+}
+
 static inline void mal_poc_store_element(
     MalVm *vm, MalValue object, MalValue key, MalValue value, bool strict
 ) {
@@ -2966,6 +3007,28 @@ static inline void mal_poc_store_element(
         return;
     }
     mal_vm_op_store_property(vm, object, key, value, strict);
+}
+
+/* The site keeps the first shape. The tables that all sites share answer for any other one. */
+void mal_poc_set_fixed_symbol(
+    MalVm *vm, MalValue object, MalValue key, MalValue value, MalPocSite *site, int32_t strict
+) {
+    MAL_POC_HELPER_VALUES(vm, setFixedSymbol, object, key, value);
+    if (!mal_poc_fixed_symbol_admit(site, key)) {
+        mal_poc_store_element(vm, object, key, value, strict != 0);
+        return;
+    }
+    const MalInlineCache *cache = mal_poc_cache(site);
+    // An unused row has the mode of one for a shape.
+    if (cache->mode == MAL_IC_MODE_SHAPE && cache->shape != nullptr &&
+        mal_value_is_heap_type(object, MAL_HEAP_OBJECT)) {
+        MalObject *own = (MalObject *) mal_value_to_heap(object);
+        if (mal_object_shape(own) == cache->shape && !mal_object_is_observed(own))
+            mal_vm_object_store_hit(vm, own, cache->slot, value);
+        else mal_vm_op_store_property_named(vm, object, key, value, strict != 0);
+        return;
+    }
+    mal_poc_store_named(vm, object, nullptr, site, value, strict != 0);
 }
 
 void mal_poc_set_element(MalVm *vm, MalValue object, MalValue key, MalValue value) {
@@ -2983,8 +3046,8 @@ void mal_poc_set_element_sloppy(MalVm *vm, MalValue object, MalValue key, MalVal
  * fields are remembered elsewhere, and an overflow table can have the key as well.
  */
 static inline bool mal_poc_defines_in_shape(const MalObject *object) {
-    return mal_object_shape(object)->tree_root != nullptr && object->extensible && !object->is_prototype &&
-        !object->is_arguments && !object->watched_method_proto && !object->primordial_locked &&
+    return mal_object_shape(object)->tree_root != nullptr && object->extensible && !mal_object_is_observed(object) &&
+        !object->is_arguments &&
         !mal_object_has_public_overflow(object);
 }
 

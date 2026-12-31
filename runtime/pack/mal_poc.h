@@ -273,6 +273,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_SITE_OWN_SHAPE_OFFSET 0
 #define MAL_POC_SITE_OWN_FIELD_OFFSET 8
 #define MAL_POC_SITE_CONSTANT_OFFSET 8
+#define MAL_POC_SITE_KEY_OFFSET 16
 #define MAL_POC_SITE_CACHE_OFFSET 24
 #define MAL_POC_CACHE_SHAPE_OFFSET 0
 #define MAL_POC_CACHE_MODE_OFFSET 67
@@ -1183,6 +1184,8 @@ void mal_poc_set_sloppy(MalVm *vm, MalValue object, const MalPocName *name, MalP
 void mal_poc_store_field(MalVm *vm, MalValue object, MalValue *field, MalValue value);
 /** `object[key]`. */
 MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key, MalPocSite *site);
+MalValue mal_poc_get_fixed_symbol(MalVm *vm, MalValue object, MalValue key, MalPocSite *site);
+void mal_poc_set_fixed_symbol(MalVm *vm, MalValue object, MalValue key, MalValue value, MalPocSite *site, int32_t strict);
 /**
  * An array's element. A missing one is MAL_POC_EMPTY, or with `reads` what `array[index]`
  * gives.

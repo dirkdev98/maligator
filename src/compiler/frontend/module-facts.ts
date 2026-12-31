@@ -434,16 +434,17 @@ export function valueKinds(
 						isBuiltin("Symbol")
 						? Type.symbol
 						: ANY;
-				if (
-					reader.op !== HirOp.PeekNamed ||
-					!MAKE_OBJECTS.has(reader.name(reader.operand))
-				)
-					return ANY;
+				if (reader.op !== HirOp.PeekNamed) return ANY;
+				const name = reader.name(reader.operand);
+				const makesObject = MAKE_OBJECTS.has(name);
+				if (!makesObject && name !== "for") return ANY;
 				const receiver = stack.input(0);
-				if (receiver < from) return ANY;
-				return moduleOpAt(reader, receiver) === HirOp.ReadBinding &&
-					reader.bindingName(reader.operand) === "Object" &&
-					isBuiltin("Object")
+				if (receiver < from || moduleOpAt(reader, receiver) !== HirOp.ReadBinding)
+					return ANY;
+				const binding = reader.bindingName(reader.operand);
+				if (binding === "Symbol" && name === "for" && isBuiltin(binding))
+					return Type.symbol;
+				return binding === "Object" && makesObject && isBuiltin(binding)
 					? Type.object
 					: ANY;
 			}

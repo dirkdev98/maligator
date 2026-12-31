@@ -110,6 +110,7 @@ import {
 	SITE_CACHE_OFFSET,
 	SITE_CONSTANT_OFFSET,
 	SITE_OWN_SHAPE_OFFSET,
+	SITE_KEY_OFFSET,
 	SITE_SIZE,
 	UnaryCode,
 	SITE_SYMBOL,
@@ -283,6 +284,7 @@ import {
 	slotsOfSeveral,
 	takesText,
 } from "./sites.ts";
+import { fixedSymbolKey } from "./symbol-access.ts";
 import type { MachineFunction, Target } from "./target.ts";
 import {
 	certainInt32,
@@ -8115,6 +8117,15 @@ function encode<Relocation>(
 		c: number,
 		found?: FoundView,
 	) => {
+		if (fixedSymbolKey(ir, b) && !leavesAfter(a)) {
+			readInto(ARG2, b);
+			readInto(ARG3, c);
+			stateAddress(ARG4, sites.state.get(index)!);
+			asm.constant32(ARG5, strict ? 1 : 0);
+			callHelper(HELPERS.setFixedSymbol, (to) => readInto(to, a));
+			checkException();
+			return;
+		}
 		// With `found` it is read where its elements turn out to be elsewhere.
 		const object = found === undefined ? readBoxed(a, T1) : T1;
 		const miss = asm.label();
@@ -8347,6 +8358,34 @@ function encode<Relocation>(
 		const vector = argumentsIn.of.get(a);
 		if (vector?.object !== undefined) {
 			emitArgumentRead(index, a, b, vector.object, vector.built);
+			return;
+		}
+		if (fixedSymbolKey(ir, b) && !leavesAfter(a)) {
+			const state = sites.state.get(index)!;
+			const read = () => {
+				readInto(ARG2, b);
+				stateAddress(ARG3, state);
+				callHelper(HELPERS.getFixedSymbol, (to) => readInto(to, a));
+				helperResult();
+			};
+			if (ir.op[b] !== Op.CaptureRead && ir.op[a] !== Op.This) {
+				read();
+				return;
+			}
+			const miss = asm.label();
+			const done = asm.label();
+			const key = readBoxed(b, T2);
+			const at = siteBase(state + SITE_KEY_OFFSET, 8);
+			asm.branch64At("ne", key, ROW, at, WORD, miss);
+			openObject(readBoxed(a, T1), miss, a);
+			ownField(state, miss, false, () => false);
+			asm.loadIndexed64(LOADED, CELL, ROW, true);
+			resultBoxed(index, LOADED);
+			asm.bind(done);
+			laterAt(miss, () => {
+				read();
+				asm.jump(done);
+			});
 			return;
 		}
 		// With `found` it is read where its elements turn out to be elsewhere.

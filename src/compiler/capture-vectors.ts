@@ -6,6 +6,8 @@ import {
 	captureKindMask,
 	ClosureCall,
 	countOf,
+	contextReadKinds,
+	CONTEXT_FIXED_SYMBOL,
 	FamilyFlag,
 	familyIr,
 	hasFamilyFlag,
@@ -21,10 +23,10 @@ import type { FamilyIr } from "./ir.ts";
 import { CONTEXT_KIND_WORK } from "./limits.ts";
 import { isInLoopOf } from "./loops.ts";
 import { Operand, operandUse } from "./runtime-operations.ts";
-import { kindsByOperation, kindsIn } from "./types.ts";
+import { kindsByOperation, kindsIn, registeredSymbolName } from "./types.ts";
 import { DeclarationCaptures } from "./value-answers.ts";
 import type { CaptureWrite, ContextWrite, ValueSources } from "./value-answers.ts";
-import { ANY } from "./value-types.ts";
+import { ANY, Type } from "./value-types.ts";
 
 type StoredValue = { readonly ir: FamilyIr; readonly value: number };
 type KindsObserver = (
@@ -512,6 +514,19 @@ function observeCells(
 		}
 }
 
+function holdsFixedSymbol(cells: ReadonlyArray<Cell>): boolean {
+	let name: string | undefined;
+	for (const cell of cells)
+		for (const [body, { value, assigned }] of cell.stores) {
+			const { ir } = body;
+			if (!assigned && ir.op[value] === Op.Undefined) continue;
+			const stored = registeredSymbolName(ir, value);
+			if (stored === undefined || (name !== undefined && name !== stored)) return false;
+			name = stored;
+		}
+	return name !== undefined;
+}
+
 function readCellKinds(
 	reads: ReadonlyMap<number, ReadonlyArray<Cell>>,
 	solving: boolean,
@@ -520,7 +535,14 @@ function readCellKinds(
 	for (const [site, possible] of reads) {
 		let kinds = 0;
 		for (const cell of possible) kinds |= cell.kinds;
-		if (solving || (kinds !== ANY && kinds !== 0)) known.set(site, kinds);
+		if (solving) known.set(site, kinds);
+		else if (kinds !== ANY && kinds !== 0)
+			known.set(
+				site,
+				(kinds & ~Type.undefined) === Type.symbol && holdsFixedSymbol(possible)
+					? kinds | CONTEXT_FIXED_SYMBOL
+					: kinds,
+			);
 	}
 	return known;
 }
@@ -599,10 +621,13 @@ export function checkCaptureKinds(
 	if (typeof input === "string") throw new Error(`Invalid context kinds: ${input}`);
 	const callers = new Map<ContextFamily, Array<readonly [number, ContextWrite]>>();
 	for (const [reader, reads] of input.reads)
-		for (const [site, kinds] of reader.ir.contextKinds ?? []) {
+		for (const [site, facts] of reader.ir.contextKinds ?? []) {
 			const cells = reads.get(site);
 			if (cells === undefined)
 				throw new Error(`${reader.name}: context read v${site} has no known stores`);
+			if ((facts & CONTEXT_FIXED_SYMBOL) !== 0 && !holdsFixedSymbol(cells))
+				throw new Error(`${reader.name}: context read v${site} has no fixed symbol`);
+			const kinds = contextReadKinds(facts);
 			for (const cell of cells)
 				for (const [body, store] of cell.stores) {
 					const promised = callers.get(body);

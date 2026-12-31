@@ -65,6 +65,7 @@ import {
 	SHAPE_WRITABLE_BIT,
 	SITE_CACHE_OFFSET,
 	SITE_OWN_SHAPE_OFFSET,
+	SITE_KEY_OFFSET,
 	STORAGE_FIELDS_OFFSET,
 	STORAGE_OVERFLOW_OFFSET,
 	STORAGE_PROTOTYPE_OFFSET,
@@ -795,6 +796,14 @@ function siteTable(asm: Machine, target: SharedCodeTarget, miss: Label): void {
 	asm.branch32Immediate("ne", ROW, TABLE_STRING_KIND, miss);
 }
 
+function fixedSymbolField(asm: Machine, target: SharedCodeTarget): void {
+	const { ARGS, SPARE } = target.roles;
+	const miss = asm.label();
+	asm.branch64At("ne", ARGS[2], ARGS[3], SITE_KEY_OFFSET, SPARE, asm.near(miss));
+	siteField(asm, target);
+	asm.bind(miss);
+}
+
 /**
  * What the entry of a helper that keeps its caller's registers tries before it saves them. Each
  * returns with the answer in RET, or goes on with every operand where it was.
@@ -802,4 +811,7 @@ function siteTable(asm: Machine, target: SharedCodeTarget, miss: Label): void {
 export const KEPT_ANSWERS: ReadonlyMap<
 	string,
 	(asm: Machine, target: SharedCodeTarget) => void
-> = new Map([[HELPERS.getNamed, siteField]]);
+> = new Map([
+	[HELPERS.getNamed, siteField],
+	[HELPERS.getFixedSymbol, fixedSymbolField],
+]);

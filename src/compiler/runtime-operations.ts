@@ -1589,6 +1589,13 @@ const STANDALONE_HELPERS: Partial<Record<Exclude<HelperRole, "toString">, Operat
 			POLLING_LOOKUP,
 		),
 		getElement: row(ANY, LOOKUP, uses([EXPOSED | A, COERCED | A]), POLLING_LOOKUP),
+		getFixedSymbol: row(ANY, LOOKUP, uses([EXPOSED | A, COERCED | A]), POLLING_LOOKUP),
+		setFixedSymbol: row(
+			Type.undefined,
+			MUTATION,
+			uses([EXPOSED, COERCED, COERCED]),
+			POLLING_LOOKUP,
+		),
 		presentElement: row(ANY, LOOKUP, uses([EXPOSED | A, COERCED | A, 0]), POLLING_LOOKUP),
 		setElement: row(
 			Type.undefined,

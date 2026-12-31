@@ -43,6 +43,7 @@ import {
 	PLACED_POSITIONS,
 	positionRow,
 	READ_CONTEXT,
+	validContextFacts,
 	toGraph,
 	visitClosures,
 } from "./ir.ts";
@@ -656,9 +657,7 @@ function reconstructVectors(
 		if (
 			ir.op[site] !== Op.Runtime ||
 			ir.a[site] !== READ_CONTEXT ||
-			!Number.isInteger(kinds) ||
-			kinds <= 0 ||
-			kinds >= ANY
+			!validContextFacts(kinds)
 		)
 			return undefined;
 	return familyIr({ ...ir, contextKinds: known }, { ...ir, b, c, vectors: layout }, ir);

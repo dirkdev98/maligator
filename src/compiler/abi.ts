@@ -52,6 +52,8 @@ export const HELPERS = {
 	storeField: "_mal_poc_store_field",
 	setNamedSloppy: "_mal_poc_set_sloppy",
 	getElement: "_mal_poc_get_element",
+	getFixedSymbol: "_mal_poc_get_fixed_symbol",
+	setFixedSymbol: "_mal_poc_set_fixed_symbol",
 	presentElement: "_mal_poc_present_element",
 	arrayLoop: "_mal_poc_array_loop",
 	setElement: "_mal_poc_set_element",
@@ -147,6 +149,8 @@ export const KEPT_HELPERS = [
 	HELPERS.enter,
 	HELPERS.getNamed,
 	HELPERS.getElement,
+	HELPERS.getFixedSymbol,
+	HELPERS.setFixedSymbol,
 	HELPERS.presentElement,
 	HELPERS.argumentsElement,
 	HELPERS.setNamed,
@@ -672,6 +676,7 @@ export const STRING_UNITS_OFFSET = 16;
  */
 export const SITE_OWN_SHAPE_OFFSET = 0;
 export const SITE_OWN_FIELD_OFFSET = 8;
+export const SITE_KEY_OFFSET = 16;
 /** The `MalInlineCache` inside a `MalPocSite`, and its fields. */
 export const SITE_CACHE_OFFSET = 24;
 export const CACHE_SHAPE_OFFSET = 0;

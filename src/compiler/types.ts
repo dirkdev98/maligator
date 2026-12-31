@@ -9,6 +9,7 @@ import {
 	CalleeTest,
 	captureKinds,
 	cellKinds,
+	contextReadKinds,
 	countOf,
 	FamilyFlag,
 	GuessedNumber,
@@ -2648,6 +2649,31 @@ function readsKinds(ir: FamilyIr, index: number): boolean {
 	}
 }
 
+function callsSymbolConstructor(ir: FamilyIr, index: number): boolean {
+	if (!ir.fixedBuiltins) return false;
+	const callee = ir.a[index]!;
+	const op = ir.op[index]!;
+	if (op === Op.CallValue)
+		return ir.op[callee] === Op.Global && ir.names[ir.a[callee]!] === "Symbol";
+	if (
+		op !== Op.CallMethod ||
+		ir.op[callee] !== Op.GetNamed ||
+		ir.names[ir.b[callee]!] !== "for"
+	)
+		return false;
+	const owner = ir.a[callee]!;
+	return ir.op[owner] === Op.Global && ir.names[ir.a[owner]!] === "Symbol";
+}
+
+/** The registry spelling proved by a locked call with a literal argument. */
+export function registeredSymbolName(ir: FamilyIr, index: number): string | undefined {
+	if (ir.op[index] !== Op.CallMethod || !callsSymbolConstructor(ir, index))
+		return undefined;
+	if (ir.c[index] === 1) return "undefined";
+	const argument = ir.operands[ir.b[index]! + 1]!;
+	return ir.op[argument] === Op.String ? ir.names[ir.a[argument]!] : undefined;
+}
+
 /** The kinds of a value when its operation decides them whatever it reads. */
 export function kindsByOperation(ir: FamilyIr, index: number): number | undefined {
 	const kinds = opcodeResultKinds(ir.op[index]!);
@@ -2667,6 +2693,8 @@ export function typeOf(
 	places?: Pick<Places, "kindsAt">,
 ): number {
 	const op = ir.op[index]!;
+	if ((op === Op.CallValue || op === Op.CallMethod) && callsSymbolConstructor(ir, index))
+		return Type.symbol;
 	const kinds = opcodeResultKinds(op);
 	if (kinds === ANY && op === Op.This) return receiverKinds(ir);
 	if (kinds !== 0) return kinds;
@@ -2679,7 +2707,7 @@ export function typeOf(
 		);
 	switch (op) {
 		case Op.Runtime: {
-			if (a === READ_CONTEXT) return ir.contextKinds?.get(index) ?? ANY;
+			if (a === READ_CONTEXT) return contextReadKinds(ir.contextKinds?.get(index) ?? ANY);
 			const result = runtimeResultRule(a);
 			return typeof result === "number"
 				? result

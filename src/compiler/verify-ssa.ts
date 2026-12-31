@@ -28,6 +28,7 @@ import {
 	OperandColumn,
 	POLLED_TURNS,
 	READ_CONTEXT,
+	validContextFacts,
 	successors,
 	Suspension,
 	takesCell,
@@ -88,8 +89,7 @@ export function verifySsa(ir: FamilyIr): DominatorTree | undefined {
 			if (
 				ir.op[site] !== Op.Runtime ||
 				ir.a[site] !== READ_CONTEXT ||
-				!Number.isInteger(kinds) ||
-				!inRange(kinds - 1, ANY - 1)
+				!validContextFacts(kinds)
 			)
 				failure(ir, `v${site}: invalid context kinds ${kinds}`);
 

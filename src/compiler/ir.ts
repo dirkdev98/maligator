@@ -758,7 +758,7 @@ export interface FamilyHeader {
 	readonly entry: number;
 	/** In a private entry: how its callers pass the arguments and take the result. */
 	readonly signature?: Signature | undefined;
-	/** Successful context reads with kinds proved by the declaration's stores, by operation. */
+	/** Facts proved by the declaration's stores for successful context reads, by operation. */
 	readonly contextKinds?: ReadonlyMap<number, number> | undefined;
 	/**
 	 * The `TypedArrayKind` of the array that its module most often puts in a place this family
@@ -1194,6 +1194,22 @@ export function definesValue(op: number): boolean {
 
 export function isModuleBinding(op: number): boolean {
 	return op === Op.ModuleRead || op === Op.ModuleInitialize || op === Op.ModuleAssign;
+}
+
+/** The context reads a registered symbol of a single spelling or its initial undefined. */
+export const CONTEXT_FIXED_SYMBOL = 1 << 8;
+
+export function contextReadKinds(facts: number): number {
+	return facts & ANY;
+}
+
+export function validContextFacts(facts: number): boolean {
+	if (!Number.isInteger(facts)) return false;
+	const kinds = contextReadKinds(facts);
+	if (facts === kinds) return kinds > 0 && kinds < ANY;
+	return (
+		facts === (kinds | CONTEXT_FIXED_SYMBOL) && (kinds & ~Type.undefined) === Type.symbol
+	);
 }
 
 const SETTLED_CELL = 1 << 30;

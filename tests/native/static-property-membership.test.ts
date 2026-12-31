@@ -20,6 +20,8 @@ const fixtures = [
 		fixture: "tests/local/object-predicate-results.mjs",
 	},
 	{ name: "membership", fixture: "tests/local/static-property-membership.mjs" },
+	{ name: "fixed symbol properties", fixture: "tests/local/fixed-symbol-access.mjs" },
+	{ name: "fixed symbols in closures", fixture: "tests/local/fixed-symbol-context.cjs" },
 	{ name: "enumerability", fixture: "tests/local/own-enumerability.mjs" },
 	{ name: "joined key bounds", fixture: "tests/local/joined-object-key-bounds.mjs" },
 ];
