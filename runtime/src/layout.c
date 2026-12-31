@@ -104,12 +104,18 @@ static void mal_layout_search_name(MalLayoutSearch *search, MalValue key) {
     if (search->first >= search->end) return;
     MalString *name = mal_value_to_string(key);
     const u32 at = search->length + 1;
-    const u32 first = mal_layout_bound(search->first, search->end, at, name, false);
-    search->end = mal_layout_bound(first, search->end, at, name, true);
-    search->first = first;
+    search->first = mal_layout_bound(search->first, search->end, at, name, false);
     search->length = at + mal_string_length(name);
-    if (first < search->end && mal_layout_node(first)->length == search->length)
+    if (search->first == search->end) return;
+    const MalLayoutNode *node = mal_layout_node(search->first);
+    if (mal_layout_compare_name(node, at, name) != 0) {
+        search->end = search->first;
+    } else if (node->length == search->length) {
         search->number = search->first++;
+        search->end = node->end;
+    } else {
+        search->end = mal_layout_bound(search->first + 1, search->end, at, name, true);
+    }
 }
 
 /* The search with the names that the empty `shape` keeps slots for. */
