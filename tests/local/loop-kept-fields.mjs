@@ -158,4 +158,45 @@ function* lazily(holder) {
 }
 log.push(...lazily({ values }), ...lazily(holders[2]));
 
+// A string that is something else after a conversion in the loop.
+function weighted(holder, factors, at) {
+	let sum = 0;
+	for (let turn = 0; turn < factors.length; turn++)
+		sum += holder.text.charCodeAt(at) * factors[turn];
+	return sum;
+}
+function joined(holder, factors) {
+	const codes = [];
+	for (let turn = 0; turn < factors.length; turn++)
+		codes.push(holder.text.charCodeAt(turn) + factors[turn]);
+	return codes.join();
+}
+const replacements = [
+	"bcd",
+	"",
+	wide,
+	5,
+	null,
+	undefined,
+	{ charCodeAt: () => 1000 },
+	{ charCodeAt: () => "text" },
+	{ charCodeAt: (at) => ({ valueOf: () => at }) },
+	{ charCodeAt: () => 3n },
+	{ charCodeAt: 4 },
+	["a"],
+	new String("xyz"),
+];
+for (const text of replacements)
+	for (const run of [weighted, joined])
+		for (const at of [0, 1, 50]) {
+			const holder = { text: "abcdefgh" };
+			log.push(run(holder, [1, 2, 3, 4], at));
+			const factors = [1, { valueOf: () => ((holder.text = text), 2) }, 3, 4];
+			try {
+				log.push(run(holder, factors, at));
+			} catch (error) {
+				log.push(`${error.name}: ${error.message}`);
+			}
+		}
+
 console.log(log.join("\n"));

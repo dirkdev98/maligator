@@ -16,6 +16,9 @@ import { FIXED_ELEMENTS } from "./machine.ts";
 import { leastAndMost } from "./types.ts";
 import { looksElsewhere } from "./views.ts";
 
+/** The accesses of a block whose own keys the array may lack from which on it likely has all. */
+const MIN_UNCERTAIN = 4;
+
 /**
  * One comparison with the length of an array for several accesses whose keys have bounds:
  * `state[0]` to `state[15]`, or `box[0x300 | (word & 0xff)]`. Code that guesses leaves after
@@ -26,7 +29,8 @@ import { looksElsewhere } from "./views.ts";
  * their keys turn out to be, in place of its own key. In an array without that index one of
  * them leaves in any case, so to leave early costs nothing. That isn't so for the largest
  * index that a mask allows: a table of 128 can do for `table[word & 0xff]`. Nor for one
- * that only a store needs, which a typed array ignores past its end.
+ * that only a store needs, which a typed array ignores past its end. Those count when a
+ * block has enough of them, as a round of a cipher does, whose arrays then hold them all.
  */
 export function shareBounds(ir: FamilyIr): FamilyIr {
 	if (
@@ -71,6 +75,9 @@ export function shareBounds(ir: FamilyIr): FamilyIr {
 			let needed = -1;
 			for (const { least, leaves } of accesses)
 				if (leaves) needed = Math.max(needed, least);
+			const uncertain = accesses.filter(({ most }) => most > needed);
+			if (uncertain.length >= MIN_UNCERTAIN)
+				needed = Math.max(...uncertain.map(({ most }) => most));
 			const isProvable = (most: number) => most <= needed;
 			const lastProvable = isProvable(below.get(block) ?? Infinity)
 				? Infinity

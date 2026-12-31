@@ -387,6 +387,21 @@ export function readsViewLength(ir: FamilyIr, index: number): boolean {
 }
 
 /**
+ * Whether an operation reads a unit of a string that a field had before the loop. Code
+ * without guesses reads the field again, and calls the `charCodeAt` of whatever is there.
+ */
+export function readsKeptString(
+	ir: Pick<FamilyIr, "op" | "a" | "b" | "operands">,
+	index: number,
+): boolean {
+	return (
+		ir.op[index] === Op.ViewRead &&
+		ir.a[index] === STRING_VIEW &&
+		ir.op[ir.operands[ir.b[index]!]!] === Op.KeptRead
+	);
+}
+
+/**
  * Whether an operation reads a unit of a string that may have none there, which gives NaN. A
  * scan often finds the end that way, so this is no wrong guess.
  */

@@ -566,6 +566,24 @@ export function cmpLsl(n: Register, m: Register, amount: number): number {
 	return (cmp(n, m) | (unsigned(amount, 6, "cmp shift") << 10)) >>> 0;
 }
 
+/** ADD or SUB x<d>, x<n>, w<m>, SXTW or UXTW */
+export function arithmeticExtended(
+	op: "add" | "sub",
+	d: Register,
+	n: Register,
+	m: Register,
+	signed: boolean,
+): number {
+	return (
+		((op === "add" ? 0x8b204000 : 0xcb204000) |
+			(signed ? 0x8000 : 0) |
+			(register(m) << 16) |
+			(register(n) << 5) |
+			register(d)) >>>
+		0
+	);
+}
+
 /** CMP x<n>, x<m>, LSR #amount */
 export function cmpLsr(n: Register, m: Register, amount: number): number {
 	return (
@@ -1119,6 +1137,21 @@ export interface Relocation {
 /** `constantWords` for x0, per constant; a family repeats the same few constants. */
 const constantSequences = new Map<bigint, ReadonlyArray<number>>();
 
+function constantSequence(value: bigint): ReadonlyArray<number> {
+	const key = BigInt.asUintN(64, value);
+	let words = constantSequences.get(key);
+	if (words === undefined) {
+		words = constantWords(0, key);
+		constantSequences.set(key, words);
+	}
+	return words;
+}
+
+/** How many instructions `movConstant` takes for `value`. */
+export function constantLength(value: bigint): number {
+	return constantSequence(value).length;
+}
+
 /**
  * The shortest sequence that puts a 64-bit constant in x<d>: MOVZ or MOVN with MOVKs
  * for the remaining halfwords, or an ORR of a bitmask immediate, alone or followed by
@@ -1267,8 +1300,8 @@ export class Assembler {
 	#capacity = this.#words.length;
 	#size = 0;
 	#labels: Array<number> = [];
-	/** Where the last label is. */
-	#bound = -1;
+	/** Where the last label is bound, from which on code doesn't know what came before. */
+	#bound = 0;
 	// Operation index, target label and displacement width for each local branch.
 	#fixups: Array<number> = [];
 	#relocations: Array<Relocation> = [];
@@ -1342,6 +1375,24 @@ export class Assembler {
 		const at = this.#labels[label];
 		if (at === undefined || at < 0) fail(`unbound label ${label}`);
 		return at * 4;
+	}
+
+	/** Whether the last instruction wrote x<register> by its lower half, which clears the other. */
+	isNarrow(register: Register): boolean {
+		if (this.#size === this.#bound) return false;
+		const word = this.#words[this.#size - 1]!;
+		if ((word & 31) !== register) return false;
+		// Loads of a word or less without a sign.
+		if ((word & 0x3e000000) === 0x38000000)
+			return (word & 0x00c00000) === 0x00400000 && word >>> 30 !== 3;
+		// Processing with an immediate, but no address, or with registers.
+		return (
+			word >>> 31 === 0 &&
+			(((word & 0x1c000000) === 0x10000000 && (word & 0x1f000000) !== 0x10000000) ||
+				((word & 0x0e000000) === 0x0a000000 &&
+					// A conditional comparison has flags there.
+					(word & 0x1fe00000) !== 0x1a400000))
+		);
 	}
 
 	bind(label: number): void {
@@ -1487,14 +1538,8 @@ export class Assembler {
 
 	/** Materializes a 64-bit constant with MOVZ and the fewest MOVKs. */
 	movConstant(d: Register, value: bigint): void {
-		const key = BigInt.asUintN(64, value);
-		let words = constantSequences.get(key);
-		if (words === undefined) {
-			words = constantWords(0, key);
-			constantSequences.set(key, words);
-		}
 		// Every form in the sequence names its destination in bits 0-4.
-		for (const word of words) this.emit(word | register(d));
+		for (const word of constantSequence(value)) this.emit(word | register(d));
 	}
 
 	/** Materializes an int32 in w<d>, clearing the upper half of x<d>. */

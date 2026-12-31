@@ -4246,9 +4246,11 @@ MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue r
                     mal_builtin_string_char_code_at_callback))) {
         return MAL_OPERATION_RESULT(mal_builtin_string_char_code_at_number(receiver, mal_ops_number_as_f64(argument)));
     }
-    if (known)
+    if (known && mal_value_is_string(receiver))
         return MAL_OPERATION_RESULT(mal_vm_call_known_native(
             vm, mal_builtin_string_char_code_at_callback, receiver, &argument, 1));
+    if (known && !mal_vm_get_property(vm, receiver, mal_intrinsic_string_key(vm, "charCodeAt"), &callee))
+        return MAL_VALUE_UNDEFINED;
     return MAL_OPERATION_RESULT(mal_poc_call_single_argument(vm, callee, receiver, argument));
 }
 

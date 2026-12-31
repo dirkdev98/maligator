@@ -73,6 +73,7 @@ function randomFunction(seed: number) {
 		rangeIndex,
 		ranges: Int32Array.from(ranges),
 		weight: Float64Array.from({ length: VALUES }, () => 1 + next(100)),
+		blockWeight: Int32Array.of(1),
 	};
 	const ir = {
 		length: VALUES,
@@ -169,6 +170,7 @@ describe.each([
 			rangeIndex: Int32Array.of(0, 2, 2, 4, 4, 4),
 			ranges: Int32Array.of(1, 4, 5, 8),
 			weight: Float64Array.of(1, 0, 1, 0, 0),
+			blockWeight: Int32Array.of(1),
 		};
 		const classes = Uint8Array.of(
 			RegClass.double,
@@ -223,6 +225,7 @@ test("a reserved scratch bars a dying operand and a newly defined value even wit
 		rangeIndex: Int32Array.of(0, 2, 2, 4, 6, 6, 6),
 		ranges: Int32Array.of(1, 4, 5, 6, 7, 8),
 		weight: Float64Array.of(3, 0, 10, 4, 0, 0),
+		blockWeight: Int32Array.of(1),
 	};
 	const register = 7;
 	const registers = {
@@ -269,6 +272,7 @@ function placeInOne(values: ReadonlyArray<{ end: number; weight: number } | unde
 			),
 		),
 		weight: Float64Array.from(values, (value) => value?.weight ?? 0),
+		blockWeight: Int32Array.of(1),
 	};
 	const { location } = allocate(
 		{ length, op: new Uint8Array(length).fill(Op.Add) } as FamilyIr,

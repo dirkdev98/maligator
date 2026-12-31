@@ -357,6 +357,15 @@ const MAX_FIELDS = 12;
  */
 const OPERATIONS_PER_UNIT = 32;
 
+/**
+ * What the copy of one loop may have in any function when all that it reads and stores are
+ * elements of typed arrays, such as the rounds of a hash: those run for each block of the input
+ * and are most of their function, whose share of growth would leave them out for their length.
+ */
+const MOST_PACKED_OPERATIONS = 400;
+/** The accesses from which a loop is one of those. */
+const LEAST_PACKED_ACCESSES = 4;
+
 /** Operations that run no code of the program and call no built-in function, given primitives. */
 function isQuietOperation(op: number): boolean {
 	switch (op) {
@@ -888,6 +897,7 @@ function chooseLoops(
 
 	const chosen: Array<Version> = [];
 	let left = growth.operations;
+	let packed = MOST_PACKED_OPERATIONS;
 	const candidates = Array.from(members, ([header, blocks]) => ({
 		header,
 		blocks,
@@ -897,7 +907,7 @@ function chooseLoops(
 		if (chosen.length === MAX_VERSIONS) break;
 		let size = 0;
 		for (const block of blocks) size += ir.blockStart[block + 1]! - ir.blockStart[block]!;
-		if (size > left) continue;
+		if (size > Math.max(left, packed)) continue;
 		let entering = -1;
 		let entries = 0;
 		const returning: Array<number> = [];
@@ -1360,8 +1370,14 @@ function chooseLoops(
 			repeated.size +
 			2 +
 			(cursor === undefined ? 0 : CURSOR_OPERATIONS);
-		if (size + guards > left) continue;
-		left -= size + guards;
+		if (size + guards > left) {
+			const isPacked =
+				accesses.size >= LEAST_PACKED_ACCESSES &&
+				fields.size === 0 &&
+				[...receivers.values()].every(({ kind }) => kind >= 0);
+			if (!isPacked || size + guards > packed) continue;
+			packed = 0;
+		} else left -= size + guards;
 		const lasting = [...new Set(fields.values())].filter((access) => opened.has(access));
 		// The guard finds any other object in such a place, so the loop has to be as fast for the
 		// Array that it is then most likely as without the first copy.
@@ -1675,7 +1691,15 @@ class Copies {
 					);
 		// What stands for a read in the copy that takes it for a Number, right after it.
 		const guesses = new Map<number, number>();
+		// The element of a typed array at a base is a Number without that.
+		const readsNumber = (read: number) =>
+			ir.op[read] === Op.GetElement && (accesses.get(read)?.receiver.kind ?? -1) >= 0;
+		for (const block of blocks)
+			for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++)
+				if (ir.op[index] === Op.GuessNumber && readsNumber(ir.a[index]!))
+					guesses.set(index, copyOf[ir.a[index]!]!);
 		for (const value of taken) {
+			if (readsNumber(value)) continue;
 			const read = value === cursor?.step ? counted!.each : copyOf[value]!;
 			const guess = this.#add(Op.GuessNumber, read, 0, 0, ir.position[value]!);
 			guesses.set(value, guess);

@@ -36,7 +36,7 @@ import { LIMITS, shareOf } from "./limits.ts";
 import type { LimitsProfile } from "./limits.ts";
 import { liveness } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
-import { analyzeLoopChecks, findLoops } from "./loops.ts";
+import { analyzeLoopChecks, findLoops, repeatedBlocks } from "./loops.ts";
 import type { LoopChecks, Loops } from "./loops.ts";
 import { fresh, Scratch } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
@@ -578,11 +578,12 @@ const QUESTIONS: { readonly [Asked in Question]: Rule<AnswerTypes[Asked]> } = {
 			});
 			return live;
 		},
-		copy: ({ end, rangeIndex, ranges, weight }, column) => ({
+		copy: ({ end, rangeIndex, ranges, weight, blockWeight }, column) => ({
 			end: column(end),
 			rangeIndex: column(rangeIndex),
 			ranges: column(ranges),
 			weight: column(weight),
+			blockWeight: column(blockWeight),
 		}),
 		keep: keepAll,
 	},
@@ -1118,6 +1119,7 @@ export class FamilyAnalysis {
 	#answers: Answers;
 	readonly #tooWide = new Set<TypeQuestion>();
 	#guesses: boolean | undefined;
+	#repeats: { readonly ir: FamilyIr; readonly blocks: Uint8Array } | undefined;
 	#laidOut:
 		| (Pick<Change, "changed"> & {
 				readonly ir: FamilyIr;
@@ -1479,7 +1481,16 @@ export class FamilyAnalysis {
 	 * Only to read: the families without a loop share one array.
 	 */
 	get repeats(): Uint8Array {
-		return this.loops?.repeats ?? zeroes(this.ir.blocks);
+		const { ir } = this;
+		if (!hasLoop(ir)) {
+			this.#assertLive();
+			return zeroes(ir.blocks);
+		}
+		const { loops } = this.#answers;
+		if (loops !== undefined) return this.loops!.repeats;
+		if (this.#repeats?.ir !== ir)
+			this.#repeats = { ir, blocks: repeatedBlocks(this, this.scratch) };
+		return this.#repeats.blocks;
 	}
 
 	/** Which checks of element accesses a guard before their loop can answer. */

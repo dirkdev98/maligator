@@ -283,6 +283,20 @@ function contract(target: Target) {
 						);
 			}
 			binary("add64Index", x + u32(p), (m) => m.add64Index(out, a, b), [tag]);
+			for (const [op, sign] of [
+				["add", 1n],
+				["sub", -1n],
+			] as const)
+				for (const [signed, half] of [
+					[true, i32(p)],
+					[false, u32(p)],
+				] as const)
+					binary(
+						`arithmeticExtended64 ${op} ${signed}`,
+						x + sign * half,
+						(m) => m.arithmeticExtended64(op, out, a, b, signed),
+						[tag],
+					);
 			const rest = i32(x) - i32(p);
 			if (out !== b)
 				binary("sub32OrZero", rest < 0n ? 0n : u32(rest), (m) =>

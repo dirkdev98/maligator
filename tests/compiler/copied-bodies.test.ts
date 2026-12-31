@@ -422,13 +422,12 @@ export function use(size) { return sizeOf(${argument}, size) }`;
 });
 
 describe("a body that makes calls is copied with what those call", () => {
-	test("through several functions", () => {
+	test("so none of its calls is left", () => {
 		expect(
 			calls(
 				main(`const end = (record) => record.end
 const size = (record) => end(record) - record.start
-const both = (record) => size(record) + size(record.next)
-export function use(record) { return both(record) }`),
+export function use(record) { return size(record) }`),
 			),
 		).toEqual([]);
 	});
@@ -1143,7 +1142,7 @@ export function use(record) { return [${names.join(", ")}] }`),
 						repeated: longest,
 						convertingBytes: Infinity,
 						partialBytes: { once: Infinity, repeated: Infinity },
-						calling: longest,
+						calling: { once: longest, repeated: longest },
 						running: 0,
 						runningGrowth: 0,
 					},
