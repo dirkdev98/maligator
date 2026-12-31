@@ -741,7 +741,16 @@ function verifyRule(
 				failure(ir, `v${index}: parameter outside the entry block`);
 			break;
 		case Op.ToNumber:
-			if (b !== 0 && b !== 1) failure(ir, `v${index}: invalid numeric conversion`);
+			if (b !== 0 && b !== 1 && b !== 2)
+				failure(ir, `v${index}: invalid numeric conversion`);
+			break;
+		case Op.Add:
+			if (
+				c < 0 ||
+				c > 2 ||
+				(c !== 0 && ![Number.NaN, c === 1 ? 1 : -1].includes(numberAt(ir, b)))
+			)
+				failure(ir, `v${index}: an update by something else than its unit`);
 			break;
 		case Op.Boolean:
 			if (a !== 0 && a !== 1) failure(ir, `v${index}: boolean ${a}`);

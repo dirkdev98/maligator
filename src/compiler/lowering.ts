@@ -240,6 +240,7 @@ import {
 	guardedPrefix,
 	hasFamilyFlag,
 	hasLoop,
+	keepsBigInt,
 	LAST_OP,
 	isBinary,
 	isBitwise,
@@ -3601,10 +3602,15 @@ function encode<Relocation>(
 	const binarySlowPath = (index: number, slow: number, done: number) => {
 		laterAt(slow, () => {
 			readInto(ARG2, ir.a[index]!);
-			readInto(ARG3, ir.b[index]!);
-			callHelper(HELPERS.binary, (to) =>
-				asm.constant32(to, BINARY_CODES[ir.op[index]!]!),
-			);
+			if (keepsBigInt(ir, index)) {
+				const code = ir.c[index] === 1 ? UnaryCode.increment : UnaryCode.decrement;
+				callHelper(HELPERS.unary, (to) => asm.constant32(to, code));
+			} else {
+				readInto(ARG3, ir.b[index]!);
+				callHelper(HELPERS.binary, (to) =>
+					asm.constant32(to, BINARY_CODES[ir.op[index]!]!),
+				);
+			}
 			checkException();
 			resultBoxed(index, RET);
 			asm.jump(done);
@@ -5184,9 +5190,13 @@ function encode<Relocation>(
 		resultBoxed(index, from);
 		asm.bind(done);
 		laterAt(slow, () => {
-			callHelper(ir.b[index] === 1 ? HELPERS.number : HELPERS.toNumber, (to) =>
-				asm.move64(to, from),
-			);
+			if (keepsBigInt(ir, index)) {
+				asm.move64(ARG2, from);
+				callHelper(HELPERS.unary, (to) => asm.constant32(to, UnaryCode.toNumeric));
+			} else
+				callHelper(ir.b[index] === 1 ? HELPERS.number : HELPERS.toNumber, (to) =>
+					asm.move64(to, from),
+				);
 			checkException();
 			resultBoxed(index, RET);
 			asm.jump(done);

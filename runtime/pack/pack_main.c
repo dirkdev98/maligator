@@ -1823,6 +1823,9 @@ static const MalBinaryOp binary_ops[] = {
 static const MalUnaryOp unary_ops[] = {
     [MAL_POC_BIT_NOT] = MAL_UNARY_BIT_NOT,
     [MAL_POC_TYPEOF] = MAL_UNARY_TYPEOF,
+    [MAL_POC_TO_NUMERIC] = MAL_UNARY_TO_NUMERIC,
+    [MAL_POC_INCREMENT] = MAL_UNARY_INCREMENT,
+    [MAL_POC_DECREMENT] = MAL_UNARY_DECREMENT,
 };
 
 /* Pack operation entries are collecting boundaries even when they never call JS. */

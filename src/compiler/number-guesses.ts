@@ -13,13 +13,14 @@ import {
 	isBinary,
 	isComparison,
 	isConstant,
+	keepsBigInt,
 	Op,
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { kindsIn } from "./types.ts";
 import { Type } from "./value-types.ts";
-import { likelyView } from "./views.ts";
+import { callsCharCodeAt, likelyView } from "./views.ts";
 
 /**
  * Guesses which values are Numbers where a loop, or a function without one that does
@@ -59,6 +60,17 @@ function isArithmetic(op: number): boolean {
 	return op === Op.Sub || op === Op.Mul || op === Op.Div || op === Op.Mod;
 }
 
+/** Whether an operation gives a Number for Numbers, and never a string. */
+function computes(ir: FamilyIr, index: number): boolean {
+	return isArithmetic(ir.op[index]!) || keepsBigInt(ir, index);
+}
+
+/** The operands of a step that computes. */
+function operandsOf(ir: FamilyIr, step: number): readonly [number, number] {
+	const left = ir.a[step]!;
+	return [left, ir.op[step] === Op.ToNumber ? left : ir.b[step]!];
+}
+
 /**
  * Per value: 1 when it is a Number as long as what comes from elsewhere is one. A `+` needs
  * a sign of that, since two unknown operands are as likely strings: an operand that is a
@@ -73,9 +85,10 @@ function numericChains(
 	const { phiStart, phiValues } = analysis.phis;
 	const chained = new Uint8Array(ir.length);
 	const mayBeNumber = (value: number) => (types[value]! & Type.number) !== 0;
-	const isStep = (op: number) => op === Op.Phi || op === Op.Add || isArithmetic(op);
+	const isStep = (index: number) =>
+		ir.op[index] === Op.Phi || ir.op[index] === Op.Add || computes(ir, index);
 	for (let index = 0; index < ir.length; index++)
-		if (types[index] === Type.number || (mayBeNumber(index) && isStep(ir.op[index]!)))
+		if (types[index] === Type.number || (mayBeNumber(index) && isStep(index)))
 			chained[index] = 1;
 	// A handler takes the exception before anything else runs, so the jumps to it can't ask
 	// about what they pass, nor can the ones to a block that joins some of them first. Those
@@ -102,7 +115,7 @@ function numericChains(
 	/** Whether a step can count on `value`: a link of a chain, or a value to guess about. */
 	const fits = (value: number) =>
 		chained[value] === 1 ||
-		(mayBeNumber(value) && ir.op[value] !== Op.Add && !isArithmetic(ir.op[value]!));
+		(mayBeNumber(value) && ir.op[value] !== Op.Add && !computes(ir, value));
 	const grounded = new Uint8Array(ir.length);
 	for (let round = 0; round < MAX_ROUNDS; round++) {
 		let changed = false;
@@ -120,7 +133,7 @@ function numericChains(
 			for (let index = 0; index < ir.length; index++) {
 				if (chained[index] === 0) continue;
 				const op = ir.op[index]!;
-				if (types[index] === Type.number || isArithmetic(op)) ground(index);
+				if (types[index] === Type.number || computes(ir, index)) ground(index);
 				else if (op === Op.Phi) {
 					for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
 						if (grounded[phiValues[entry]!] === 1) ground(index);
@@ -140,7 +153,7 @@ function numericChains(
 			if (ir.op[index] === Op.Phi)
 				for (let entry = phiStart[index]!; entry < phiStart[index + 1]!; entry++)
 					holds &&= fits(phiValues[entry]!);
-			else holds &&= fits(ir.a[index]!) && fits(ir.b[index]!);
+			else holds &&= operandsOf(ir, index).every(fits);
 			if (holds) continue;
 			chained[index] = 0;
 			changed = true;
@@ -241,8 +254,7 @@ export function guessNumbers(ir: FamilyIr, growth: Growth): FamilyIr {
 		(looping || ir.name !== MODULE_BODY)
 	)
 		for (let index = 0; index < ir.length; index++) {
-			const op = ir.op[index]!;
-			if (op === Op.Add || isArithmetic(op)) steps++;
+			if (ir.op[index] === Op.Add || computes(ir, index)) steps++;
 			if (looping && steps > 0) break;
 		}
 	const hasElements =
@@ -287,7 +299,7 @@ export function guessNumbers(ir: FamilyIr, growth: Growth): FamilyIr {
 		if (entry >= 0) graph.operands[entry] = guess;
 		else {
 			if (graph.a[at] === value) graph.a[at] = guess;
-			if (graph.b[at] === value) graph.b[at] = guess;
+			if (graph.b[at] === value && ir.op[at] !== Op.ToNumber) graph.b[at] = guess;
 		}
 	}
 	const guessed = analysis.layOut(graph);
@@ -351,9 +363,8 @@ function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
 	const mayBeNumber = (value: number) => (types[value]! & Type.number) !== 0;
 	/** Whether a step may need a guess about an operand. Few functions have one. */
 	const needsGuess = (index: number) => {
-		const op = ir.op[index]!;
-		if ((op !== Op.Add && !isArithmetic(op)) || !counts(index)) return false;
-		const [left, right] = [ir.a[index]!, ir.b[index]!];
+		if ((ir.op[index] !== Op.Add && !computes(ir, index)) || !counts(index)) return false;
+		const [left, right] = operandsOf(ir, index);
 		return (
 			mayBeNumber(left) &&
 			mayBeNumber(right) &&
@@ -374,6 +385,7 @@ function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
 			// A typed array takes a Number that isn't boxed as well.
 			const takesNumber =
 				isBinary(op) ||
+				keepsBigInt(ir, user) ||
 				((op === Op.SetElement || op === Op.SetElementSloppy) && ir.c[user] === value);
 			if (takesNumber && counts(user)) return true;
 		}
@@ -389,10 +401,9 @@ function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
 		steps.push(value);
 	};
 	for (let index = 0; index < ir.length; index++) {
-		const op = ir.op[index]!;
 		if (
 			chained[index] === 1 &&
-			(op === Op.Add || isArithmetic(op)) &&
+			(ir.op[index] === Op.Add || computes(ir, index)) &&
 			counts(index) &&
 			isUsed(index)
 		)
@@ -410,15 +421,14 @@ function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
 		if (
 			chained[value] === 1 &&
 			counts(value) &&
-			(op === Op.Phi || op === Op.Add || isArithmetic(op))
+			(op === Op.Phi || op === Op.Add || computes(ir, value))
 		)
 			take(value);
 		else sites.push({ value, at, entry, block: blockOf[step]! });
 	};
 	for (const step of steps) {
 		if (ir.op[step] !== Op.Phi) {
-			count(ir.a[step]!, step, step, -1);
-			if (ir.b[step] !== ir.a[step]) count(ir.b[step]!, step, step, -1);
+			for (const operand of new Set(operandsOf(ir, step))) count(operand, step, step, -1);
 			continue;
 		}
 		const place = step - ir.blockStart[blockOf[step]!]!;
@@ -454,10 +464,23 @@ function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
 		}
 	}
 	const gains = new Map<number, number>();
-	for (const step of steps) {
-		if (ir.op[step] === Op.Phi) continue;
-		const header = outermost(loops, blockOf[step]!);
+	const gain = (at: number) => {
+		if (innermost[blockOf[at]!] === 0) return;
+		const header = outermost(loops, blockOf[at]!);
 		gains.set(header, (gains.get(header) ?? 0) + 1);
+	};
+	for (const step of steps) {
+		if (ir.op[step] !== Op.Phi) gain(step);
+		// A comparison and an access by an index ask the same of their operands as a step does.
+		if (types[step] === Type.number) continue;
+		for (let entry = userStart[step]!; entry < userStart[step + 1]!; entry++) {
+			const user = users[entry]!;
+			const op = ir.op[user]!;
+			const takesIndex =
+				(op === Op.GetElement || op === Op.SetElement || op === Op.SetElementSloppy) &&
+				ir.b[user] === step;
+			if (isComparison(op) || takesIndex || callsCharCodeAt(ir, user)) gain(user);
+		}
 	}
 	let left = Math.min(growth.operations, MAX_LOOP);
 	for (const [header, size] of [...sizes].sort(([one], [other]) => one - other)) {

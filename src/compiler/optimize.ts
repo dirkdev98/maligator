@@ -31,6 +31,7 @@ import {
 	isArrayIndex,
 	isConstant,
 	isBinary,
+	keepsBigInt,
 	isTerminator,
 	lacksFamilyFlag,
 	literalCodeUnit,
@@ -130,9 +131,7 @@ export function optimizeAnalyzed(
  * that made some of those values Numbers.
  */
 export function simplifyConversions(ir: FamilyIr, revisits: OptionalRevisits): FamilyIr {
-	const converts = (op: number, index: number) =>
-		op === Op.Runtime && (ir.a[index] === TO_NUMERIC || ir.a[index] === NUMERIC_UPDATE);
-	if (!ir.op.some(converts)) return ir;
+	if (!ir.op.some((_, index) => keepsBigInt(ir, index))) return ir;
 	const analysis = FamilyAnalysis.begin(ir, "optimize", revisits);
 	const next = analysis.replace(propagateConstants(analysis, { revisits }));
 	next.handOver();

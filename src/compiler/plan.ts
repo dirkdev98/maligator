@@ -90,6 +90,7 @@ import {
 import { versionLoops } from "./loop-versions.ts";
 import { prepareModuleInitialization } from "./module-initialization.ts";
 import { guessNumbers } from "./number-guesses.ts";
+import { updatesAsSums } from "./numeric-updates.ts";
 import { optimize, simplifyConversions, simplifyJumps } from "./optimize.ts";
 import { preparedCommonJS } from "./prepared-commonjs.ts";
 import { prepareTypedViews } from "./prepared-views.ts";
@@ -427,6 +428,7 @@ function planPreparedFamily(
 	ir = prepareModuleInitialization(prepareFreshEdges(ir));
 	// A function that runs here now may have got the literal or the key from this one.
 	ir = readConstantTables(ir);
+	if (!keepLoops) ir = updatesAsSums(ir);
 	const share = hasLoop(ir) && !hasLoop(body) ? source.growthWithLoop() : source.growth;
 	const growth = {
 		operations: share.operations + placed.running.operations,
@@ -438,7 +440,7 @@ function planPreparedFamily(
 		const guessed = guessNumbers(before, left);
 		const versioned = versionLoops(guessed, left);
 		// What a guard found to be a Number is one all through the copy of the loop.
-		return versioned === guessed ? guessed : simplifyConversions(versioned, revisits);
+		return versioned === before ? before : simplifyConversions(versioned, revisits);
 	};
 	const afterCalls = growthLeft(growth, [[linked, called]]);
 	if (!suspends) ir = withVersions(ir, afterCalls);

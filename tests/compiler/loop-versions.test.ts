@@ -636,14 +636,12 @@ test("the guard asks once about an object, however often the loop reads the vari
 	expect(count(ir, Op.IsView)).toBe(1);
 });
 
-test("the guard finds an integer where a key counts from what the function is given", () => {
+test("a loop asks once ahead of it about each integer that a key counts from", () => {
 	const source = (key: string) => `export function use(a, from, by) {
-	let sum = 0
-	for (let i = from; i < a.length; i++) sum += a[${key}]
-	return sum
+	for (let i = from; i < a.length; i++) a[${key}] = 0
 }`;
 	const integers = (key: string) =>
-		count(planUse({ "main.js": source(key) }).ir, Op.Int32Of);
+		count(planUse({ "main.js": source(key) }).ir, Op.Int32Of, Op.GuessNumber);
 	expect(integers("i")).toBe(1);
 	expect(integers("i + by")).toBe(2);
 });

@@ -20,6 +20,7 @@ import {
 	hasLoop,
 	hasMethods,
 	isBinary,
+	keepsBigInt,
 	isComparison,
 	isDeclaredCell,
 	isFilledCell,
@@ -102,8 +103,6 @@ const ITERATOR_CLOSE = runtime("iteratorClose");
 const ITERATOR_CLOSE_QUIETLY = runtime("iteratorCloseQuietly");
 const INITIALIZE_CONTEXT = runtime("initializeContext");
 const ASSIGN_CONTEXT = runtime("assignContext");
-const TO_NUMERIC = runtime("toNumeric");
-const NUMERIC_UPDATE = runtime("numericUpdate");
 const TYPEOF_NUMBER = TYPEOF_ANSWERS.findIndex(({ answer }) => answer === "number");
 const TYPEOF_UNDEFINED = TYPEOF_ANSWERS.findIndex(({ answer }) => answer === "undefined");
 
@@ -376,10 +375,11 @@ function isRelational(op: number): boolean {
 }
 
 /** Operators that a program hardly uses on anything but Numbers, whatever their operands are. */
-function isForNumbers(op: number, a: number): boolean {
+function isForNumbers(ir: FamilyIr, index: number): boolean {
+	const op = ir.op[index]!;
 	return (
-		(op === Op.Runtime && (a === TO_NUMERIC || a === NUMERIC_UPDATE)) ||
-		(op === Op.BuiltinCall && BUILTINS[a]!.owner === "Math") ||
+		keepsBigInt(ir, index) ||
+		(op === Op.BuiltinCall && BUILTINS[ir.a[index]!]!.owner === "Math") ||
 		op === Op.Neg ||
 		op === Op.ToNumber ||
 		op === Op.BitNot ||
@@ -927,7 +927,7 @@ function chooseLoops(
 					unitReads.add(index);
 					views.set(firstOf(ir.a[index]!), STRING_VIEW);
 				}
-				if (isForNumbers(ir.op[index]!, ir.a[index]!))
+				if (isForNumbers(ir, index))
 					forEachValueOperand(ir, index, (value) => {
 						if (isFieldRead(ir, value)) numeric.add(ir.b[value]!);
 					});
@@ -1208,7 +1208,7 @@ function chooseLoops(
 						(isFieldRead(ir, value) && numeric.has(ir.b[value]!)) ||
 						(readsVariable(ir, value) && holdsNumbers(value));
 					const saysSo =
-						isForNumbers(op, a) ||
+						isForNumbers(ir, index) ||
 						(op === Op.Add && (isNumeric(a) || isNumeric(b))) ||
 						(isRelational(op) &&
 							(!(isUnknownRead(a) && isUnknownRead(b)) || isNumeric(a) || isNumeric(b)));

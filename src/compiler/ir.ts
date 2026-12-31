@@ -34,7 +34,7 @@ export const Op = {
 	Undefined: 4,
 	/** a: 0 or 1. */
 	Boolean: 5,
-	/** a, b: operands. JS `+`. */
+	/** a, b: operands. JS `+`. c: one for `++` and two for `--`, as `keepsBigInt` has it. */
 	Add: 6,
 	Sub: 7,
 	Mul: 8,
@@ -61,7 +61,7 @@ export const Op = {
 	Neg: 26,
 	/** a: operand. `!`, which never runs user code. */
 	Not: 27,
-	/** a: operand. b: one for an explicit Number conversion, which accepts BigInt. */
+	/** a: operand. b: one for an explicit Number conversion, which accepts BigInt, or two for ToNumeric. */
 	ToNumber: 28,
 	/** a: operand. `~`. */
 	BitNot: 29,
@@ -1443,6 +1443,21 @@ export function namesCallee(op: number): boolean {
 
 export function isBinary(op: number): boolean {
 	return op >= Op.Add && op <= Op.StrictNe;
+}
+
+/**
+ * Whether an operation is one of the two that `++` and `--` take of a value that is guessed to
+ * be a Number: a conversion that leaves a BigInt one, or a `+` that adds 1 or -1 of the kind
+ * that its left operand is. With a Number they are the plain operations.
+ */
+export function keepsBigInt(
+	{ op, b, c }: Readonly<Record<"op" | "b" | "c", ArrayLike<number>>>,
+	index: number,
+): boolean {
+	return (
+		(op[index] === Op.ToNumber && b[index] === 2) ||
+		(op[index] === Op.Add && c[index] !== 0)
+	);
 }
 
 export function isComparison(op: number): boolean {

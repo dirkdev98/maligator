@@ -823,6 +823,9 @@ typedef enum MalPocUnaryOp {
     MAL_POC_BIT_NOT,
     /* Never runs JavaScript or throws; the result is an interned string. */
     MAL_POC_TYPEOF,
+    MAL_POC_TO_NUMERIC,
+    MAL_POC_INCREMENT,
+    MAL_POC_DECREMENT,
 } MalPocUnaryOp;
 
 /*

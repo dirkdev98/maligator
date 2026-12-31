@@ -354,6 +354,9 @@ export const BinaryCode = {
 export const UnaryCode = {
 	bitNot: 0,
 	typeOf: 1,
+	toNumeric: 2,
+	increment: 3,
+	decrement: 4,
 } as const;
 
 /** NaN-boxed immediates from `runtime/src/value.h`. */

@@ -16,6 +16,7 @@ import {
 	hasFamilyFlag,
 	hasLoop,
 	isBinary,
+	keepsBigInt,
 	isBitwise,
 	isComparison,
 	isConstant,
@@ -30,7 +31,12 @@ import {
 	STRING_VIEW,
 } from "./ir.ts";
 import type { FamilyIr, PhiIndex, SavedOperands } from "./ir.ts";
-import { runtime, runtimeResultRule } from "./runtime-operations.ts";
+import {
+	numeric,
+	runtime,
+	runtimeResultRule,
+	sameNumeric,
+} from "./runtime-operations.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
 import {
@@ -2678,6 +2684,8 @@ function readsKinds(ir: FamilyIr, index: number): boolean {
 		case Op.BitNot:
 		case Op.GuessNumber:
 			return true;
+		case Op.ToNumber:
+			return keepsBigInt(ir, index);
 		case Op.Runtime: {
 			return typeof runtimeResultRule(ir.a[index]!) === "function";
 		}
@@ -2736,6 +2744,10 @@ export function typeOf(
 	if (kinds === ANY && op === Op.This) return receiverKinds(ir);
 	if (kinds !== 0) return kinds;
 	const a = ir.a[index]!;
+	if (keepsBigInt(ir, index)) {
+		const given = kindsWhere(places, types, a, index);
+		return op === Op.Add ? sameNumeric(given) : numeric(given);
+	}
 	if (isBinary(op))
 		return binaryKinds(
 			op,
@@ -2756,6 +2768,8 @@ export function typeOf(
 			return (kindsWhere(places, types, a, index) & ~NOT_NUMERIC_BIGINT) === 0
 				? NUMBER
 				: NUMBER | Type.bigint;
+		case Op.ToNumber:
+			return NUMBER;
 		case Op.ConstantRead:
 			// Only a primitive initializer makes a constant that its own module reads this way.
 			return ir.constantRefs[ir.a[index]!]!.specifier === null ? PRIMITIVE : ANY;
