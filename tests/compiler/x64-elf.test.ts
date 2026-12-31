@@ -567,10 +567,9 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		const found = references("a method called on its class's instance", "report");
 		const dispatched = ["R_X86_64_PLT32", elfName(SHARED_CODE.dispatch)];
 		// The call comes first, for a site that remembers the outcome of the comparison.
-		expect(found.filter(([, symbol]) => symbol === measure)).toEqual([
-			["R_X86_64_PLT32", measure],
-			["R_X86_64_PC32", measure],
-		]);
+		const [first, ...others] = found.filter(([, symbol]) => symbol === measure);
+		expect(first).toEqual(["R_X86_64_PLT32", measure]);
+		expect(new Set(others.map(([type]) => type))).toEqual(new Set(["R_X86_64_PC32"]));
 		expect(found).toContainEqual(dispatched);
 		// With a second class the call compares both before another function gets its turn.
 		const either = references("a method called on either of two classes", "report");

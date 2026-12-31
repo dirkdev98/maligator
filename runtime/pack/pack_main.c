@@ -3177,14 +3177,16 @@ static __attribute__((noinline)) void mal_poc_learn_fixed(
     // To watch an object takes its slots away, which other code reads without a test.
     if (mal_object_kept_slots(own) != 0) return;
     const MalKey key = {.kind = MAL_KEY_STRING, .value = site->key};
-    for (MalObject *holder = own;; holder = mal_object_prototype(holder)) {
-        if (holder == nullptr || !mal_poc_tells_changes(holder)) return;
+    MalObject *holder = own;
+    for (; holder != nullptr; holder = mal_object_prototype(holder)) {
+        if (!mal_poc_tells_changes(holder)) return;
         const MalPropertyLookup found = mal_object_get_own(holder, key);
         if (!found.present) continue;
         if ((found.desc.flags & MAL_PROPERTY_ACCESSOR) != 0 || found.desc.value != value) return;
-        if (holder != own) mal_object_watch_prototypes(mal_object_prototype(own), fixed);
         break;
     }
+    if (holder == nullptr && !mal_value_is_undefined(value)) return;
+    if (holder != own) mal_object_watch_prototypes(mal_object_prototype(own), fixed);
     mal_object_watch_own_data(own, fixed);
     fixed[1] = value;
     fixed[0] = object;

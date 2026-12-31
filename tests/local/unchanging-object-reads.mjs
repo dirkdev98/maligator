@@ -1,5 +1,5 @@
 // Reads of objects that closures share, whose sites keep the object and what it has.
-const { EventEmitter } = require("node:events");
+import { EventEmitter } from "node:events";
 
 const WARM = 12;
 function warm(read) {
@@ -7,7 +7,50 @@ function warm(read) {
 	return read();
 }
 
+const settings = { mode: "plain", describe: () => "first" };
+const readSettings = () => `${settings.mode} ${settings.describe()} ${settings.extra}`;
+
 const cases = {
+	"an object of the module that other functions change"() {
+		const seen = [warm(readSettings)];
+		settings.mode = "changed";
+		settings.describe = () => "second";
+		seen.push(warm(readSettings));
+		settings.extra = 1;
+		seen.push(warm(readSettings));
+		delete settings.extra;
+		seen.push(readSettings());
+		return seen;
+	},
+	"a name that nothing has until a prototype or the object gets it"() {
+		const top = {};
+		const holder = Object.create(top);
+		const bare = Object.create(null);
+		const read = () => `${holder.late} ${bare.late}`;
+		const seen = [warm(read)];
+		top.late = 1;
+		seen.push(warm(read));
+		delete top.late;
+		seen.push(warm(read));
+		holder.late = 2;
+		bare.late = 3;
+		seen.push(warm(read));
+		return seen;
+	},
+	"a variable that closures read before it is set"() {
+		const read = () => late.value;
+		const seen = [];
+		try {
+			read();
+		} catch (error) {
+			seen.push(error.constructor.name);
+		}
+		const late = { value: 1 };
+		seen.push(warm(read));
+		late.value = 2;
+		seen.push(read());
+		return seen;
+	},
 	"a field that changes, goes and comes back"() {
 		const table = { count: 1, name: "first" };
 		const read = () => `${table.count} ${table.name}`;

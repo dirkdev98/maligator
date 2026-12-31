@@ -1,4 +1,4 @@
-import { captureKinds, Op } from "./ir.ts";
+import { captureKinds, Op, READ_CONTEXT } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { Type } from "./value-types.ts";
 
@@ -23,7 +23,10 @@ function isFixedObject(ir: FamilyIr, value: number): boolean {
 		case Op.CaptureRead:
 			return (captureKinds(ir.c[value]!) & Type.object) !== 0;
 		case Op.Global:
+		case Op.ModuleRead:
 			return true;
+		case Op.Runtime:
+			return ir.a[value] === READ_CONTEXT;
 		case Op.GetNamed:
 			return ir.names[ir.b[value]!] === "prototype" && isFixedObject(ir, ir.a[value]!);
 		default:

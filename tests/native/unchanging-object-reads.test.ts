@@ -11,7 +11,7 @@ import {
 import type { BackendPairResult } from "../../src/test-harness.ts";
 import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
-const fixture = "tests/local/unchanging-object-reads.cjs";
+const fixture = "tests/local/unchanging-object-reads.mjs";
 const outDir = mkdtempSync(join(tmpdir(), "mal-unchanging-object-reads-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
