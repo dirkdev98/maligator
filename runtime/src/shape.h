@@ -34,6 +34,12 @@ typedef struct MalShapeTransition MalShapeTransition;
 typedef struct MalShapeTransitionIndex MalShapeTransitionIndex;
 typedef struct MalShapeFindIndex MalShapeFindIndex;
 
+typedef enum MalShapeThenStatus : u8 {
+    MAL_SHAPE_THEN_UNCHECKED,
+    MAL_SHAPE_THEN_ABSENT,
+    MAL_SHAPE_THEN_PRESENT,
+} MalShapeThenStatus;
+
 /**
  * Immutable proof that one shaped-object layout is the exact default-data
  * extension of another. Plans are built once and then reused by guarded bulk
@@ -83,9 +89,11 @@ struct MalShape {
     MalHeapHeader header;
     u16 inline_count;
     /** Whether `Object.keys` made a list for this shape already, so the next one keeps it. */
-    bool keys_listed;
+    bool keys_listed : 1;
     /** Whether the `MalShapeProps` of `props` go when this shape does. */
-    bool owns_props;
+    bool owns_props : 1;
+    /** A layout-stable answer about its inline properties only. */
+    MalShapeThenStatus then_status;
     /** The rows of a `MalShapeProps`; null for an empty shape. */
     MalShapeProp *props;
     MalShapeTransitionIndex *transition_index;

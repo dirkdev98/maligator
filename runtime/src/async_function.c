@@ -74,10 +74,11 @@ static void mal_async_function_release_completed(MalVm *vm, MalAsyncFunctionStat
 }
 
 void mal_async_function_await(MalVm *vm, MalHeapHeader *state, MalValue awaited) {
-    // PromiseResolve(%Promise%, primitive) creates a fulfilled Promise whose
-    // identity cannot escape Await. Preserve the mandatory asynchronous turn
-    // by queueing the already-typed continuation directly.
-    if (!mal_value_is_object(awaited)) {
+    // An unobserved, immediately fulfilled wrapper has no role after the
+    // continuation is queued. A plain object's absent then has no effects.
+    if (!mal_value_is_object(awaited) ||
+        (mal_value_is_heap_type(awaited, MAL_HEAP_OBJECT) && vm->async_hook_flags == 0 &&
+         mal_promise_plain_object_lacks_then(vm, mal_value_to_object(awaited)))) {
         mal_vm_enqueue_await_job(
             vm,
             mal_value_from_heap(state),

@@ -122,23 +122,25 @@ static bool mal_promise_is_canonical_intrinsic(
     return mal_object_prototype(object) == promise_prototype;
 }
 
-/*
- * Async iteration and Web Streams resolve a promise with a `{ value, done }` or
- * `{ done, value }` result per element. Such an object on its shared final shape with
- * no overflow table has only those two data properties, and the watched protector
- * proves the intrinsic Object.prototype chain still lacks `then`, so the Get that
- * resolution performs can only return undefined.
- */
-static bool mal_promise_resolution_is_plain_result(MalVm *vm, MalValue value) {
-    if (!mal_vm_watched_methods_intact(vm) || !mal_value_is_heap_type(value, MAL_HEAP_OBJECT)) {
-        return false;
+bool mal_promise_plain_object_lacks_then(MalVm *vm, const MalObject *object) {
+    if (mal_object_has_public_overflow(object)) return false;
+    const MalObject *prototype = mal_object_prototype(object);
+    if (prototype != nullptr &&
+        (prototype != mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]) ||
+         !mal_vm_watched_methods_intact(vm))) return false;
+
+    MalShape *shape = mal_object_shape(object);
+    if (shape == nullptr) return false;
+    if (shape->inline_count == 0) return true;
+    if (shape->then_status == MAL_SHAPE_THEN_UNCHECKED) {
+        // The VM-owned atom keeps this proof free of allocation during resolution.
+        MalString *name = vm->hot_intrinsic_keys[MAL_HOT_KEY_THEN];
+        if (name == nullptr) return false;
+        MalKey key = {.kind = MAL_KEY_STRING, .value = mal_value_from_string(name)};
+        i32 index = mal_shape_find(shape, key, MAL_SHAPE_FIND_GET_OWN);
+        shape->then_status = index < 0 ? MAL_SHAPE_THEN_ABSENT : MAL_SHAPE_THEN_PRESENT;
     }
-    const MalObject *object = mal_value_to_object(value);
-    return mal_object_shape(object) != nullptr &&
-        (mal_object_shape(object) == vm->iterator_result_shape || mal_object_shape(object) == vm->read_result_shape) &&
-        !mal_object_has_public_overflow(object) &&
-        mal_object_prototype(object) ==
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
+    return shape->then_status == MAL_SHAPE_THEN_ABSENT;
 }
 
 // --- Resolving functions -----------------------------------------------------
@@ -178,7 +180,9 @@ static bool mal_promise_settle_internal(
         return false;
     }
 
-    if (!mal_value_is_object(roots[1]) || mal_promise_resolution_is_plain_result(vm, roots[1])) {
+    if (!mal_value_is_object(roots[1]) ||
+        (mal_value_is_heap_type(roots[1], MAL_HEAP_OBJECT) &&
+         mal_promise_plain_object_lacks_then(vm, mal_value_to_object(roots[1])))) {
         mal_promise_fulfill(vm, promise, roots[1]);
         mal_gc_unroot(&span);
         return false;
