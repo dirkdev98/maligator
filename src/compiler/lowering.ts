@@ -3317,7 +3317,7 @@ function encode<Relocation>(
 		ir.op[value] === Op.Int32Of;
 	const requireInt32Word = (value: number, from: General, miss: Label) => {
 		if (!alreadyInt32Word(value))
-			asm.branchClass(from, INT32_CLASS, false, failing(value, from, miss));
+			asm.branchInt32(from, false, failing(value, from, miss));
 	};
 	const requireString = (value: number, from: General, miss: Label) => {
 		if (boxedKindsHere(value) !== Type.string)
@@ -3860,7 +3860,9 @@ function encode<Relocation>(
 		if ((left & Type.number) !== 0) {
 			left &= ~Type.number;
 			const notInt32 = asm.label();
-			asm.branchClass(from, INT32_CLASS, false, notInt32);
+			// What is left may be told apart by the class that this leaves in TAG.
+			if (left === 0) asm.branchInt32(from, false, notInt32);
+			else asm.branchClass(from, INT32_CLASS, false, notInt32);
 			asm.branch32Immediate("eq", from, 0, falsy);
 			asm.jump(truthy);
 			asm.bind(notInt32);
@@ -5708,7 +5710,7 @@ function encode<Relocation>(
 			}
 			if (exits) {
 				const notInt32 = asm.label();
-				asm.branchClass(RET, INT32_CLASS, false, notInt32);
+				asm.branchInt32(RET, false, notInt32);
 				asm.move32(dest, RET);
 				asm.jump(back);
 				asm.bind(notInt32);
@@ -8951,7 +8953,7 @@ function encode<Relocation>(
 				exitTo(generic, index, RET);
 				return;
 			}
-			asm.branchClass(RET, INT32_CLASS, false, other);
+			asm.branchInt32(RET, false, other);
 			if (min === 0) asm.branchNegative32(RET, other);
 			commitGeneral(index, RET);
 		} else {
@@ -9899,7 +9901,7 @@ function encode<Relocation>(
 			asm.branch64Constant("eq", LOADED, Value.empty, TAG, miss);
 			if (current.rep[guess] === INT32) {
 				const double = asm.label();
-				asm.branchClass(LOADED, INT32_CLASS, false, double);
+				asm.branchInt32(LOADED, false, double);
 				commitGeneral(guess, LOADED);
 				asm.jump(landing);
 				asm.bind(double);

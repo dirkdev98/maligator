@@ -60,7 +60,6 @@ import {
 	cmpImm,
 	cmpLsl,
 	constantLength,
-	cmpLsr,
 	cmpSp,
 	cmpSxtw,
 	cmpW,
@@ -138,6 +137,7 @@ import {
 	mvnW,
 	negsW,
 	orrImm,
+	orrLsl,
 	orrW,
 	RET as RETURN,
 	scvtfW,
@@ -161,6 +161,7 @@ import {
 	stur,
 	sturW,
 	sub,
+	subAsr,
 	subImm,
 	subImmHigh,
 	subsW,
@@ -232,6 +233,8 @@ const PAIR_OFFSET = 63 * 8;
 const LEAST_OBJECT = BigInt(VM_ADDRESS_LOW) << 32n;
 /** What it is when an addition shifts it by one more. */
 const LEAST_STRING = BigInt.asUintN(64, LEAST_OBJECT << 1n);
+/** The shift that leaves the bits of the VM's address in the low half of an int32. */
+const INT32_SHIFT = 34;
 /** Set in a label from `near`. */
 const NEAR = 2 ** 30;
 
@@ -1134,16 +1137,19 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.#branchOn(is ? Cond.EQ : Cond.NE, to);
 	}
 
+	branchInt32(a: General, is: boolean, to: Label): void {
+		this.emit(subAsr(TAG, VM, a, INT32_SHIFT));
+		this.branchZero32(TAG, is, to);
+	}
+
 	branchUnlessNumber(a: General, to: Label): void {
 		this.emit(movz(TAG, STATIC_CLASS_HIGH, 3));
 		this.branch64("hs", a, TAG, to);
 	}
 
-	// Bits 31-63 of such a value are the int32 tag followed by a clear sign bit.
 	branchUnlessIndex(a: General, to: Label): void {
-		this.movConstant(TAG, Value.int32Tag >> 31n);
-		this.emit(cmpLsr(TAG, a, 31));
-		this.#branchOn(Cond.NE, to);
+		this.branchInt32(a, false, to);
+		this.branchBit(a, 31, true, to);
 	}
 
 	boxInt32(to: General, from: General): void {
@@ -1152,7 +1158,7 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	tagInt32(to: General, from = to): void {
-		this.emit(orrImm(to, from, Value.int32Tag));
+		this.emit(orrLsl(to, from, VM, INT32_SHIFT));
 	}
 
 	/** Clobbers d31. */
