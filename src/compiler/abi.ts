@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 188;
+export const PACK_ABI_VERSION = 191;
 export const BUILTIN_RESULT_WORDS = 8;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
@@ -373,7 +373,8 @@ export const Value = {
 	true: 0xfff9_0000_0000_0003n,
 	false: 0xfff9_0000_0000_0002n,
 	nan: 0x7ff8_0000_0000_0000n,
-	int32Tag: 0xfff8_0000_0000_0000n,
+	/** Taken so that an int32 shifted right by 34 bits ends in `VM_ADDRESS_LOW`. */
+	int32Tag: 0xfff4_0000_0000_0000n,
 	/** An absent slot of an array's dense elements. */
 	hole: 0xfff9_0000_0000_0008n,
 	/** The least heap reference; every heap reference compares at or above it, unsigned. */
@@ -388,7 +389,7 @@ export const Value = {
 } as const;
 
 /** `value >> 48` (arithmetic) of an int32-tagged value. */
-export const INT32_CLASS = -8;
+export const INT32_CLASS = -12;
 /** `value >> 48` of the first non-number class; numbers compare below it as unsigned. */
 export const STATIC_CLASS_HIGH = 0xfff9;
 /** `value >> 48` (arithmetic) of a string. */
@@ -1307,7 +1308,7 @@ export function boxNumber(value: number): bigint {
 
 /** The int32 a boxed constant holds on the fast path, or undefined when it boxes as a double. */
 export function int32Of(value: number): number | undefined {
-	return boxNumber(value) >> 48n === 0xfff8n ? value : undefined;
+	return boxNumber(value) >= Value.int32Tag ? value : undefined;
 }
 
 /**

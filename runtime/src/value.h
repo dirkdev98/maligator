@@ -44,7 +44,7 @@ typedef struct MalReadableStreamObject MalReadableStreamObject;
  * NaN-boxed MalValue representation.
  *
  * Every double, including the infinities and -0, is stored as its own bits.
- * Boxed kinds live in the negative quiet-NaN range at and above
+ * Boxed kinds live in the negative NaN range at and above
  * MAL_VALUE_TAG_BASE: the top 16 bits select the class and the low 48 bits carry
  * the payload. So that range never holds a double, every NaN is boxed as the
  * one canonical MAL_VALUE_NAN.
@@ -54,6 +54,10 @@ typedef struct MalReadableStreamObject MalReadableStreamObject;
  * follow with the object family (object, array, callable) at the top, so `is_heap`
  * and `is_object` are unsigned range compares that never dereference the pointer.
  * A value's class is fixed at allocation and never changes.
+ *
+ * The class of an int32 is the one that ends in MAL_VM_ADDRESS_LOW when a value with it is
+ * shifted right by 34 bits. Compiled code for AArch64 has the VM's address in a register, so
+ * it tests for an int32 and boxes one without a constant.
  */
 typedef u64 MalValue;
 
@@ -62,8 +66,8 @@ typedef u64 MalValue;
 #define MASK_UINT32_SIGN 0x0000000080000000
 #define MAKS_PTR 0x0000FFFFFFFFFFFF
 
-#define MAL_VALUE_TAG_BASE 0xFFF8000000000000
-#define MAL_VALUE_INT32 0xFFF8000000000000
+#define MAL_VALUE_TAG_BASE 0xFFF4000000000000
+#define MAL_VALUE_INT32 0xFFF4000000000000
 #define MAL_VALUE_STATIC 0xFFF9000000000000
 #define MAL_VALUE_STRING 0xFFFA000000000000
 #define MAL_VALUE_SYMBOL 0xFFFB000000000000

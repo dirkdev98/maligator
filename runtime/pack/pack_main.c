@@ -298,6 +298,7 @@ static_assert(MAL_POC_VM_CALL_ENTRIES_OFFSET == offsetof(MalVm, call_entries), "
 static_assert(MAL_POC_VM_CALL_ENTRY_COUNT_OFFSET == offsetof(MalVm, function_capacity), "mal_poc.h call entry count offset");
 static_assert(sizeof(((MalVm *) nullptr)->function_capacity) == 4, "mal_poc.h call entry count size");
 static_assert(MAL_POC_VM_ADDRESS_LOW == MAL_VM_ADDRESS_LOW, "mal_poc.h VM address");
+static_assert((u64) MAL_VM_ADDRESS_LOW << 34 == MAL_VALUE_INT32, "int32 class from the VM address");
 static_assert(MAL_POC_VM_WORDS_OFFSET == offsetof(MalVm, compiled_words), "mal_poc.h compiled words offset");
 static_assert(
     MAL_REALMS || MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.primordial_bindings),
@@ -4245,8 +4246,9 @@ MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue r
     MAL_POC_HELPER_VALUES(vm, stringCharCodeAtCall, callee, receiver, argument);
     mal_poc_stress_effect(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    bool asks = callee == MAL_POC_EMPTY;
     // Reading a method that a string has from its prototype gives the string itself.
-    bool known = callee == receiver && mal_value_is_string(receiver);
+    bool known = (asks || callee == receiver) && mal_value_is_string(receiver);
     if (mal_value_is_string(receiver) && mal_ops_is_number(argument) &&
         (known ||
             (mal_value_is_native_function_object(callee) &&
@@ -4257,7 +4259,7 @@ MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue r
     if (known && mal_value_is_string(receiver))
         return MAL_OPERATION_RESULT(mal_vm_call_known_native(
             vm, mal_builtin_string_char_code_at_callback, receiver, &argument, 1));
-    if (known && !mal_vm_get_property(vm, receiver, mal_intrinsic_string_key(vm, "charCodeAt"), &callee))
+    if (asks && !mal_vm_get_property(vm, receiver, mal_intrinsic_string_key(vm, "charCodeAt"), &callee))
         return MAL_VALUE_UNDEFINED;
     return MAL_OPERATION_RESULT(mal_poc_call_single_argument(vm, callee, receiver, argument));
 }

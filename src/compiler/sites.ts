@@ -342,10 +342,11 @@ export function slotsOfSeveral(ir: FamilyIr): ReadonlyMap<number, ReadonlyArray<
  * Per operation that asks what a site remembers: the `GetNamed` or `SetNamed` whose site it
  * asks. That is the access at its position with its name, which a fast version of a loop
  * copied: the site learns where the loop runs as it was, and what it learned answers for the
- * copy. A `SiteGetter` asks that of the read which runs what no copy has. A shape has a name at the same slot whichever site remembers it, so any read of the
- * name would do. One without such an access has a site of its own, which nothing teaches.
+ * copy. A `SiteGetter` asks that of the read which runs what no copy has. A shape has a name at
+ * the same slot whichever site remembers it, so any read of the name would do. One without such
+ * an access has a site of its own, which nothing teaches.
  */
-function borrowedSites(ir: FamilyIr): ReadonlyMap<number, number> {
+export function borrowedSites(ir: FamilyIr): ReadonlyMap<number, number> {
 	if (!ir.op.includes(Op.SiteShape) && !ir.op.includes(Op.SiteGetter)) return NO_BORROWED;
 	const reads = new Map<number, number>();
 	const stores = new Map<number, number>();

@@ -105,6 +105,7 @@ describe.each(["arm64/machine.ts", "x64/machine.ts"])("%s", (machine) => {
 			"VM_ADDRESS_LOW",
 			"Value",
 			"doubleBits",
+			"VM_ADDRESS_LOW",
 			"VM_WORDS",
 			"VM_WORDS_OFFSET",
 		]).toEqual(expect.arrayContaining(names));

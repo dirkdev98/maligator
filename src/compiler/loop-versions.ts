@@ -1255,9 +1255,11 @@ function chooseLoops(
 						(value) => receivers.has(value),
 						(value) => numbers.has(value),
 					);
-					// No handler is where the guard is.
+					// No handler is where the guard is. A field that the loop keeps can have another
+					// string once the loop left the copy, and what follows then has to read that.
 					const still =
 						!isInside(key!) &&
+						!kept.has(string!) &&
 						countsUp(key!) &&
 						ir.op[ir.blockStart[block + 1]! - 1] !== Op.Check;
 					accesses.set(index, {
@@ -1309,8 +1311,9 @@ function chooseLoops(
 					// Converting a Number for an object runs no code.
 					fits = receiverOf(a) !== undefined && asNumber(b, true);
 				else if (op === Op.GuessNumber && kept.has(a) && guesses) {
+					// The guard finds a fraction as well, and one that has to be an int32 keeps the
+					// loop out of the copy for good.
 					numbers.add(firstOf(a));
-					if (b === GuessedNumber.int32) whole.add(firstOf(a));
 				} else if (op === Op.GuessNumber) {
 					guessed.add(a);
 					const read = readOf(a);
@@ -1888,6 +1891,11 @@ class Copies {
 					continue;
 				}
 				if (isTestOfPresent(ir, index)) graph.b[copy] = 1;
+				if (op === Op.GuessNumber && kept.has(ir.a[index]!)) {
+					const read = cells.get(ir.a[index]!)!;
+					if (!integers.has(read) && !whole.has(read))
+						graph.b[copy] = GuessedNumber.double;
+				}
 				const shape = OPERAND_SHAPE[op]!;
 				if ((shape & OperandColumn.a) !== 0) graph.a[copy] = inCopy(ir.a[index]!);
 				if ((shape & OperandColumn.b) !== 0) graph.b[copy] = inCopy(ir.b[index]!);

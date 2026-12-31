@@ -54,29 +54,33 @@ export function usesOfState(
 	return uses;
 }
 
-/** How often code reads what an allocation left in the frame. */
-function readsOfSlots({ location, shadow }: Allocation, { weight }: Liveness): number {
-	let reads = 0;
-	for (let value = 0; value < location.length; value++) {
-		if (location[value] === IN_SLOT) reads += weight[value]!;
-		if (shadow[value] === IN_SLOT) reads += weight[value]!;
-	}
-	return reads;
-}
-
-/** The least often that code reads what one of `registers` holds. */
-function leastHeld(
+/** The one of `registers` whose values code reads the least often, and how often that is. */
+function leastRead(
 	{ location, shadow }: Allocation,
 	{ weight }: Liveness,
 	registers: ReadonlyArray<number>,
-): number {
+): { readonly register: number; readonly reads: number } {
 	const held = new Map(registers.map((register) => [register, 0]));
 	for (const locations of [location, shadow])
 		for (let value = 0; value < locations.length; value++) {
 			const reads = held.get(locations[value]!);
 			if (reads !== undefined) held.set(locations[value]!, reads + weight[value]!);
 		}
-	return Math.min(...held.values());
+	let register = registers[0]!;
+	for (const [other, reads] of held) if (reads <= held.get(register)!) register = other;
+	return { register, reads: held.get(register)! };
+}
+
+/** The allocation with what it has in `register` in the frame instead. */
+function movedToFrame(allocation: Allocation, register: number): Allocation {
+	const moved = (locations: Int16Array) =>
+		locations.map((at) => (at === register ? IN_SLOT : at));
+	return {
+		...allocation,
+		location: moved(allocation.location),
+		shadow: moved(allocation.shadow),
+		savedGeneral: allocation.savedGeneral.filter((other) => other !== register),
+	};
 }
 
 /**
@@ -96,21 +100,18 @@ export function placeWithState(
 } {
 	const allocation = place(registers);
 	const { kept } = registers.general;
-	const last = kept.at(-1);
-	if (uses <= LEAST_USES || last === undefined)
+	if (uses <= LEAST_USES || kept.length === 0)
 		return { allocation, registers, stateHome: undefined };
 	const free = kept.find((register) => !allocation.savedGeneral.includes(register));
 	if (free !== undefined)
 		return { allocation, registers: withoutGeneral(registers, free), stateHome: free };
-	// What the registers hold can seldom move together, so the least that one of them holds
-	// tells whether it is worth allocating again.
-	if (COST_OF_SLOT * leastHeld(allocation, live, kept) >= uses)
-		return { allocation, registers, stateHome: undefined };
-	const others = withoutGeneral(registers, last);
-	const without = place(others);
-	const costs = readsOfSlots(without, live) - readsOfSlots(allocation, live);
-	return COST_OF_SLOT * costs < uses
-		? { allocation: without, registers: others, stateHome: last }
+	const { register, reads } = leastRead(allocation, live, kept);
+	return COST_OF_SLOT * reads < uses
+		? {
+				allocation: movedToFrame(allocation, register),
+				registers: withoutGeneral(registers, register),
+				stateHome: register,
+			}
 		: { allocation, registers, stateHome: undefined };
 }
 
