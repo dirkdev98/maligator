@@ -171,6 +171,13 @@ function joined(holder, factors) {
 		codes.push(holder.text.charCodeAt(turn) + factors[turn]);
 	return codes.join();
 }
+function nested(holder, factors, ends) {
+	let sum = 0;
+	for (let at = 0; at < ends; at++)
+		for (let turn = 0; turn < factors.length; turn++)
+			sum += holder.text.charCodeAt(at) * factors[turn];
+	return sum;
+}
 const replacements = [
 	"bcd",
 	"",
@@ -187,7 +194,7 @@ const replacements = [
 	new String("xyz"),
 ];
 for (const text of replacements)
-	for (const run of [weighted, joined])
+	for (const run of [weighted, joined, nested])
 		for (const at of [0, 1, 50]) {
 			const holder = { text: "abcdefgh" };
 			log.push(run(holder, [1, 2, 3, 4], at));

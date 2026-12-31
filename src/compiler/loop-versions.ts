@@ -1255,9 +1255,11 @@ function chooseLoops(
 						(value) => receivers.has(value),
 						(value) => numbers.has(value),
 					);
-					// No handler is where the guard is.
+					// No handler is where the guard is. A field that the loop keeps can have another
+					// string once the loop left the copy, and what follows then has to read that.
 					const still =
 						!isInside(key!) &&
+						!kept.has(string!) &&
 						countsUp(key!) &&
 						ir.op[ir.blockStart[block + 1]! - 1] !== Op.Check;
 					accesses.set(index, {
