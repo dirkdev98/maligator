@@ -47,6 +47,8 @@ export function sha256(data: Uint8Array | string): string {
 	return hash("sha256", data);
 }
 
+const RECORD_TEXT = new TextEncoder();
+
 type RecordArea = "records" | "local";
 
 /** A record key over canonical JSON of its parts. Callers order the parts deterministically. */
@@ -578,8 +580,11 @@ export class Store {
 			...(session === undefined ? {} : { boot: session }),
 			value,
 		};
-		const json = JSON.stringify(envelope);
-		const bytes = new TextEncoder().encode(`${sha256(json)}\n${json}`);
+		const json = RECORD_TEXT.encode(JSON.stringify(envelope));
+		const header = RECORD_TEXT.encode(`${sha256(json)}\n`);
+		const bytes = new Uint8Array(header.length + json.length);
+		bytes.set(header);
+		bytes.set(json, header.length);
 		const fault =
 			area === "local"
 				? this.#takeFault("fail-local-write")
@@ -787,6 +792,8 @@ const MEMBER_START = [
 	"0".padEnd(6),
 	"644".padEnd(8),
 ].join("");
+const ARCHIVE_MAGIC_BYTES = Buffer.from(ARCHIVE_MAGIC, "ascii");
+const MEMBER_START_BYTES = Buffer.from(MEMBER_START, "ascii");
 
 /**
  * Encodes payloads as a BSD `ar` archive without a symbol table; the system linker
@@ -801,18 +808,20 @@ export function encodeSegment(payloads: ReadonlyArray<Uint8Array>): {
 	for (const payload of payloads)
 		size += MEMBER_HEADER + MEMBER_NAME + padded(payload.length);
 	const bytes = new Uint8Array(size);
-	const ascii = (text: string, at: number) => {
-		for (let index = 0; index < text.length; index++)
-			bytes[at + index] = text.charCodeAt(index);
-	};
-	ascii(ARCHIVE_MAGIC, 0);
+	const text = Buffer.from(bytes.buffer);
+	bytes.set(ARCHIVE_MAGIC_BYTES);
 	let at = ARCHIVE_MAGIC.length;
 	const entries: Array<SegmentEntry> = [];
 	for (const payload of payloads) {
 		const digest = sha256(payload);
 		const memberSize = MEMBER_NAME + padded(payload.length);
-		ascii(`${MEMBER_START}${String(memberSize).padEnd(10)}\`\n`, at);
-		ascii(digest, at + MEMBER_HEADER);
+		bytes.set(MEMBER_START_BYTES, at);
+		text.write(
+			`${String(memberSize).padEnd(10)}\`\n`,
+			at + MEMBER_START_BYTES.length,
+			"ascii",
+		);
+		text.write(digest, at + MEMBER_HEADER, DIGEST_LENGTH, "ascii");
 		const offset = at + MEMBER_HEADER + MEMBER_NAME;
 		bytes.set(payload, offset);
 		entries.push({ offset, length: payload.length, digest });

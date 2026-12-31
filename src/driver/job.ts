@@ -246,26 +246,30 @@ export class JobHandler {
 				request.type === "emit"
 					? new Set(Object.keys(request.facts))
 					: request.want && new Set(request.want);
-			const wanted = familiesOf(outline, request.output)
-				.filter(({ name }) => names?.has(name) ?? true)
-				.map((family) => ({
-					name: family.name,
-					inputs: Object.hasOwn(request.facts, family.name)
-						? request.facts[family.name]
-						: this.#ownInputs(familyInputs(outline, family, keepCalls)?.inputs),
-				}));
-			// A family whose inputs follow from its own module needs nothing from the
-			// coordinator. Emitting only those now would split the module's objects over
-			// two segments that the coordinator then reads back and joins into its link
-			// input after the last job; deferring them keeps every module in one segment.
-			const deferAll =
-				names === null && wanted.some(({ inputs }) => inputs === undefined);
+			const sliced =
+				batches !== undefined &&
+				request.type === "emit" &&
+				request.output.kind === "native" &&
+				this.#fault === undefined;
+			const wanted: Array<{ name: string; inputs: FamilyInputs }> = [];
+			if (!sliced)
+				for (const family of familiesOf(outline, request.output)) {
+					const { name } = family;
+					if (names !== null && !names.has(name)) continue;
+					const inputs = Object.hasOwn(request.facts, name)
+						? request.facts[name]
+						: this.#ownInputs(familyInputs(outline, family, keepCalls)?.inputs);
+					if (inputs !== undefined) wanted.push({ name, inputs });
+					else if (names === null) {
+						// The coordinator will request the whole module in one segment.
+						wanted.length = 0;
+						break;
+					}
+				}
 			const families: Array<{ output: UnplacedOutput; object: Uint8Array }> = [];
 			const started = performance.now();
-			const emitOne = ({ name, inputs }: (typeof wanted)[number]) => {
-				if (!deferAll && inputs !== undefined)
-					families.push(this.#emit(module, name, inputs, request.output, stats));
-			};
+			const emitOne = ({ name, inputs }: (typeof wanted)[number]) =>
+				families.push(this.#emit(module, name, inputs, request.output, stats));
 			const finish = (): JobReply => {
 				batches?.check();
 				// One segment per job: a file per object costs more than emitting it.
@@ -310,12 +314,7 @@ export class JobHandler {
 					stats,
 				};
 			};
-			if (
-				batches !== undefined &&
-				request.type === "emit" &&
-				request.output.kind === "native" &&
-				this.#fault === undefined
-			)
+			if (sliced)
 				return this.#emitNativeInSlices(
 					module,
 					request.output.target,

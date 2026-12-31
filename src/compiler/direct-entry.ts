@@ -3,7 +3,6 @@ import {
 	FamilyFlag,
 	hasFamilyFlag,
 	Op,
-	parametersOf,
 	REGISTER_ARGUMENTS,
 	returnedFields,
 } from "./ir.ts";
@@ -21,10 +20,6 @@ export interface DirectEntry {
 export const ARM64_DIRECT_ENTRY = 12;
 export const X64_DIRECT_ENTRY = 9;
 
-function parameterMask(ir: FamilyIr): number {
-	return parametersOf(ir).reduce((mask, value) => mask | (1 << ir.a[value]!), 0);
-}
-
 /** Facts about incoming bindings must survive linking and copying into this family. */
 export function directEntryOf(ir: FamilyIr): DirectEntry | undefined {
 	if (
@@ -37,12 +32,17 @@ export function directEntryOf(ir: FamilyIr): DirectEntry | undefined {
 		ir.op[0] === Op.Resuming ||
 		hasFamilyFlag(ir, FamilyFlag.rest) ||
 		hasFamilyFlag(ir, FamilyFlag.invocation) ||
-		returnedFields(ir) !== 0 ||
-		parametersOf(ir).some((value) => ir.a[value]! >= REGISTER_ARGUMENTS)
+		returnedFields(ir) !== 0
 	)
 		return undefined;
+	let parameters = 0;
+	for (let at = ir.op.indexOf(Op.Param); at >= 0; at = ir.op.indexOf(Op.Param, at + 1)) {
+		const parameter = ir.a[at]!;
+		if (parameter >= REGISTER_ARGUMENTS) return undefined;
+		parameters |= 1 << parameter;
+	}
 	return {
-		parameters: parameterMask(ir),
+		parameters,
 		receiver: ir.op.includes(Op.This),
 		environment: hasFamilyFlag(ir, FamilyFlag.captureReads),
 	};

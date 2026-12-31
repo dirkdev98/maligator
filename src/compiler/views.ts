@@ -338,8 +338,8 @@ type Range = readonly [number, number];
 export function readsViewLength(ir: FamilyIr, index: number): boolean {
 	return (
 		ir.op[index] === Op.GetNamed &&
-		expectedView(ir, ir.a[index]!) >= 0 &&
 		ir.names[ir.b[index]!] === "length" &&
+		expectedView(ir, ir.a[index]!) >= 0 &&
 		!expectsByPlace(ir, ir.a[index]!)
 	);
 }

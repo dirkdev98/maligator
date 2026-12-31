@@ -25,6 +25,7 @@ import {
 	FamilyFlag,
 	fillsReceiver,
 	hasFamilyFlag,
+	isConstant,
 	hasLoop,
 	isBinary,
 	isComparison,
@@ -981,6 +982,8 @@ class CallOrigins {
 	 * Answers are kept for the declaration, so the time is that of its size.
 	 */
 	originOf(body: Body, value: number): Found {
+		const op = body.ir.op[value]!;
+		if (isConstant(op) || op === Op.String) return NONE;
 		return (
 			body.origins.get(value) ??
 			this.#within(newSearch(true), () => this.#find(body, value))
@@ -1169,11 +1172,13 @@ class CallOrigins {
 	 * longest path, and stop elsewhere for each place where a search can begin.
 	 */
 	#finishFrom(first: Followed): Followed | undefined {
-		const cycle = this.#search.begun.splice(first.place);
+		const { begun } = this.#search;
 		if (first.lowest === SETTLED) {
+			begun.length = first.place;
 			this.#finish(first);
 			return undefined;
 		}
+		const cycle = begun.splice(first.place);
 		const ranks = cycle.map(cutOf);
 		const best = ranks.reduce((least, rank) => Math.min(least, rank));
 		const cuts = cycle.filter((_, at) => ranks[at] === best);

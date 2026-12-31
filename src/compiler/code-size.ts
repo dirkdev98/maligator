@@ -131,6 +131,12 @@ export function operationBytes(op: number, numeric: boolean, integers = 0): numb
 	return 8 + (numeric ? 52 : 76) * ((op === Op.BitNot ? 1 : 2) - integers);
 }
 
+// Knowing that a bitwise operand is an integer can only reduce its estimate.
+const MOST_OPERATION_BYTES = BYTES.reduce(
+	(most, _, op) => Math.max(most, operationBytes(op, false), operationBytes(op, true)),
+	0,
+);
+
 /** How many operands of an operation `operationBytes` takes for integers. */
 export function integersIn(ir: FamilyIr, index: number): number {
 	const op = ir.op[index]!;
@@ -176,13 +182,14 @@ export function growthLimit(
 	{ growth }: LimitsProfile,
 	loops = hasLoop(ir),
 ): Growth {
-	return {
-		operations: shareOf(growth, ir.length, loops),
-		bytes: Math.max(
-			(loops ? growth.looping : growth.least) * MEAN_BYTES,
-			Math.floor((familyBytes(ir) * growth.percent) / 100),
-		),
-	};
+	const minimum = (loops ? growth.looping : growth.least) * MEAN_BYTES;
+	const most = FRAME_BYTES + ir.length * MOST_OPERATION_BYTES;
+	// The estimate matters only when its share can exceed the fixed allowance.
+	const bytes =
+		Math.floor((most * growth.percent) / 100) <= minimum
+			? minimum
+			: Math.max(minimum, Math.floor((familyBytes(ir) * growth.percent) / 100));
+	return { operations: shareOf(growth, ir.length, loops), bytes };
 }
 
 /** What is left for a family without a loop once a copied body gave it one. */

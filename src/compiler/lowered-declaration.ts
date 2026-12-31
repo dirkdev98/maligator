@@ -286,7 +286,8 @@ export function optimizeDeclaration(
 		);
 		lap?.("optimize");
 		for (const [name, { ir, growth: left }] of placed) {
-			FamilyAnalysis.verify(ir);
+			// A placement that kept the same revision already has its local verification.
+			if (ir !== optimized.get(name)) FamilyAnalysis.verify(ir);
 			optimized.set(name, ir);
 			if (left !== undefined) growth.set(name, left);
 		}

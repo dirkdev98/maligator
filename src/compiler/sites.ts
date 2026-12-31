@@ -7,6 +7,7 @@ import {
 	LITERAL_STATE_SIZE,
 	LiteralKind,
 	MAX_SHAPED_FIELDS,
+	NAME_HASH_LENGTH_BITS,
 	NAME_SIZE,
 	OBJECT_COMPACT_FIELDS_OFFSET,
 	OBJECT_PROTOTYPE_OFFSET,
@@ -52,6 +53,27 @@ export const FIRST_ARGUMENT: ReadonlyMap<number, number> = new Map([
 const DEFINE_PRIVATE = runtime("definePrivate");
 
 const NO_ROOMS: ReadonlyMap<number, number> = new Map();
+
+interface SiteNameText {
+	readonly bytes: Uint8Array;
+	readonly encodedLength: number;
+}
+
+const siteNameEncoder = new TextEncoder();
+const siteNameTexts = new Map<string, SiteNameText>();
+const HASHABLE_NAME_BYTES = 1 << NAME_HASH_LENGTH_BITS;
+const MAX_SITE_NAME_TEXTS = 1_024;
+
+/** Short names repeat across site tables. The offsets still belong to each table. */
+function siteNameText(name: string): SiteNameText {
+	const known = name.length < HASHABLE_NAME_BYTES ? siteNameTexts.get(name) : undefined;
+	if (known !== undefined) return known;
+	const bytes = siteNameEncoder.encode(name);
+	const text = { bytes, encodedLength: preparedNameLength(bytes, name.length) };
+	if (bytes.length < HASHABLE_NAME_BYTES && siteNameTexts.size < MAX_SITE_NAME_TEXTS)
+		siteNameTexts.set(name, text);
+	return text;
+}
 
 /** Whether an access of a constructor's own code is on the instance that it makes. */
 export function isOnInstance(ir: FamilyIr, operand: number): boolean {
@@ -404,21 +426,13 @@ export function layoutSites(
 			keyCount,
 		};
 
-	const encoder = new TextEncoder();
-	const pool = new Map<
-		string,
-		{ at: number; bytes: Uint8Array; encodedLength: number }
-	>();
+	const pool = new Map<string, { at: number; text: SiteNameText }>();
 	let poolSize = size;
 	for (const { name } of names) {
 		if (pool.has(name)) continue;
-		const bytes = encoder.encode(name);
-		pool.set(name, {
-			at: poolSize,
-			bytes,
-			encodedLength: preparedNameLength(bytes, name.length),
-		});
-		poolSize += bytes.length;
+		const text = siteNameText(name);
+		pool.set(name, { at: poolSize, text });
+		poolSize += text.bytes.length;
 	}
 	const noObject = hasCell ? Math.ceil(poolSize / 8) * 8 : -1;
 	const bytes = new Uint8Array(
@@ -428,10 +442,10 @@ export function layoutSites(
 	const rows = rowsOf(ir, objects, once);
 	const view = new DataView(bytes.buffer);
 	if (hasCell) view.setBigInt64(noObject + OBJECT_SHAPE_OFFSET, NO_SHAPE, true);
-	for (const { at, bytes: text } of pool.values()) bytes.set(text, at);
+	for (const { at, text } of pool.values()) bytes.set(text.bytes, at);
 	for (const { row, name } of names) {
-		const text = pool.get(name)!;
-		view.setInt32(row, text.at - row, true);
+		const { at, text } = pool.get(name)!;
+		view.setInt32(row, at - row, true);
 		view.setInt32(row + 4, text.encodedLength, true);
 	}
 	for (const { row, index } of literals) {

@@ -2,7 +2,15 @@ import type { FamilyAnalysis } from "./analysis.ts";
 import { Root, SEVERAL, stepOf } from "./calls.ts";
 import type { Found, Origin } from "./calls.ts";
 import { definedFieldName } from "./fields.ts";
-import { isConstant, layoutText, Op, PRIVATE_FIELD } from "./ir.ts";
+import {
+	countOf,
+	FamilyFlag,
+	isConstant,
+	lacksFamilyFlag,
+	layoutText,
+	Op,
+	PRIVATE_FIELD,
+} from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { Effect, runtime, runtimeEffects } from "./runtime-operations.ts";
 import { FIRST_ARGUMENT, isOnInstance, nameAfterInstance } from "./sites.ts";
@@ -147,8 +155,17 @@ export function describeLayouts(
 	originOf: (value: number) => Found,
 	literalOf: (literal: number) => Origin,
 ): FamilyLayouts | undefined {
-	const { ir, blockOf } = analysis;
+	const { ir } = analysis;
 	const { op, a, b, c, operands } = ir;
+	// Without a literal, a receiver, or two named accesses there is no layout to describe.
+	if (
+		lacksFamilyFlag(ir, FamilyFlag.objects) &&
+		lacksFamilyFlag(ir, FamilyFlag.allocations) &&
+		lacksFamilyFlag(ir, FamilyFlag.constructions) &&
+		countOf(ir, FamilyFlag.namedReads) + countOf(ir, FamilyFlag.namedWrites) < 2 &&
+		!op.includes(Op.This)
+	)
+		return ir.classConstructor === undefined ? undefined : { constructs: true };
 	const literals = new Map<number, Set<string>>();
 	/** Per value, its part in this: one of the numbers below, or ~name for the only one read. */
 	const parts = new Int32Array(ir.length);
@@ -161,6 +178,7 @@ export function describeLayouts(
 	let hasThis = false;
 	const addToLiteral = (literal: number, index: number, name: string) => {
 		const names = literals.get(literal)!;
+		const { blockOf } = analysis;
 		if (blockOf[literal] !== blockOf[index]) names.add(LOOSE);
 		addField(names, name);
 	};
@@ -198,7 +216,7 @@ export function describeLayouts(
 				hasThis = true;
 				break;
 			case Op.Return:
-				returns.push(blockOf[index]!);
+				returns.push(index);
 				break;
 			case Op.GetNamed:
 			case Op.SetNamed:
@@ -250,15 +268,16 @@ export function describeLayouts(
 	const isMethod = receiver.some(
 		(origin) => origin !== self && origin.endsWith(stepOf("", "new")),
 	);
-	const adds =
-		hasThis && returns.length > 0
-			? addsOf(
-					analysis,
-					originOf,
-					returns,
-					ir.constructible && !isMethod ? self : undefined,
-				)
-			: [];
+	let adds: ReadonlyArray<Added> = [];
+	if (hasThis && returns.length > 0) {
+		const { blockOf } = analysis;
+		adds = addsOf(
+			analysis,
+			originOf,
+			returns.map((index) => blockOf[index]!),
+			ir.constructible && !isMethod ? self : undefined,
+		);
+	}
 	const constructs =
 		ir.classConstructor !== undefined ||
 		(ir.constructible &&

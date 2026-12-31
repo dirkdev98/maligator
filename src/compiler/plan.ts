@@ -411,15 +411,13 @@ function planPreparedFamily(
 		// What a guard found to be a Number is one all through the copy of the loop.
 		return versioned === guessed ? guessed : simplifyConversions(versioned, revisits);
 	};
-	if (!suspends) ir = withVersions(ir, growthLeft(growth, [[linked, called]]));
-	ir = makeObjectsLate(ir, {
-		revisits,
-		growth: growthLeft(growth, [
-			[linked, called],
-			[together, ir],
-		]),
-	});
-	const late = ir;
+	const afterCalls = growthLeft(growth, [[linked, called]]);
+	if (!suspends) ir = withVersions(ir, afterCalls);
+	const beforeObjects = ir;
+	const forObjects = growthLeft(afterCalls, [[together, beforeObjects]]);
+	ir = makeObjectsLate(ir, { revisits, growth: forObjects });
+	const afterObjects =
+		ir === beforeObjects ? forObjects : growthLeft(afterCalls, [[together, ir]]);
 	ir = gatherFirstStores(makeBirthsLate(ir));
 	// What doesn't suspend is only verified after the passes below, which leave most of it alone.
 	const verified = suspends ? ir : together;
@@ -436,15 +434,7 @@ function planPreparedFamily(
 	// A loop that suspends can be entered where the function resumes, which leaves it out. The
 	// others may take a value for a Number that was no such thing before the function suspended.
 	const versioned =
-		suspends && hasLoop(ir)
-			? withVersions(
-					resumable,
-					growthLeft(growth, [
-						[linked, called],
-						[together, late],
-					]),
-				)
-			: resumable;
+		suspends && hasLoop(ir) ? withVersions(resumable, afterObjects) : resumable;
 	const switched = narrowSwitches(versioned);
 	const narrowed = keepLoops
 		? switched
@@ -497,11 +487,7 @@ function planPreparedFamily(
 		positions: withCopiedPositions(shownNames(source.positions, source.body, ir), copied),
 		sourceOffset: (position) => sourcePosition(position, copied, source.positions),
 		guards: () => {
-			const left = growthLeft(growth, [
-				[linked, called],
-				[together, late],
-				[resumable, versioned],
-			]);
+			const left = growthLeft(afterObjects, [[resumable, versioned]]);
 			return Math.min(left.operations, Math.floor(left.bytes / GUARDED_READ_BYTES));
 		},
 		revisits: revisits.left,
@@ -539,7 +525,7 @@ function viewsIn(
  * the body had is for the functions that it runs in.
  */
 function shownNames(table: PositionTable, before: FamilyIr, ir: FamilyIr): PositionTable {
-	if (table.names.length === 0) return table;
+	if (before === ir || table.names.length === 0) return table;
 	const isShown = namedBy(table, ir);
 	if (table.names.every(isShown)) return table;
 	const wasShown = namedBy(table, before);
@@ -551,15 +537,18 @@ function shownNames(table: PositionTable, before: FamilyIr, ir: FamilyIr): Posit
 
 /** Whether an operation of `ir` can show a name of its table. */
 function namedBy(table: PositionTable, ir: FamilyIr) {
-	const shown = new Map<number, Set<number>>();
+	// Row -1 is the result for a position that has no row in this table.
+	const shown = new Uint8Array(table.offsets.length + 1);
 	for (let index = 0; index < ir.length; index++) {
-		for (const name of nameSites(ir, index)) {
-			const rows = shown.get(name.kind) ?? new Set();
-			shown.set(name.kind, rows.add(positionRow(table, namePosition(ir, index, name))));
+		const names = nameSites(ir, index);
+		for (let which = 0; which < names.length; which++) {
+			const name = names[which]!;
+			const row = positionRow(table, namePosition(ir, index, name)) + 1;
+			shown[row]! |= 1 << name.kind;
 		}
 	}
 	return ({ row, kind }: PositionTable["names"][number]): boolean =>
-		shown.get(kind)?.has(row) === true;
+		(shown[row + 1]! & (1 << kind)) !== 0;
 }
 
 /** What the callers of a private entry count on, per result. */
@@ -689,36 +678,29 @@ function isWorthGuessing({ kinds, fields }: ResultFact, operations: number): boo
 	);
 }
 
-/** The requests with one target, which are the ones that can pass or get a record by its fields. */
-function onlyTargets(
-	calls: FamilyInputs["targets"] = [],
-): ReadonlyArray<CallTarget & Pick<ResolvedCall, "request">> {
-	return calls.flatMap(({ request, targets }) =>
-		targets.length === 1 ? [{ request, ...targets[0]! }] : [],
-	);
-}
-
 /** The calls a private entry answers, each with the fields that entry returns. */
 function separateCalls(
 	requests: FamilyPlanSource["requests"],
-	{ targets }: FamilyInputs,
+	{ targets = [] }: FamilyInputs,
 	ir: FamilyIr,
 	sites: CallSites,
 	copies: ReadonlyMap<number, unknown>,
 	copied: ReadonlyMap<number, RecordUse>,
 ): SplitResults {
 	const calls = new Map<number, SplitResult>();
-	for (const { request, entry } of onlyTargets(targets))
-		if (entry !== undefined && entry.fields.length > 0) {
-			const { hands, whole } = requests?.[request]?.consumes ?? {};
-			const result = {
-				entry: entry.symbol,
-				fields: entry.fields.map(([field]) => field),
-				isOptional: hands !== undefined || whole === true,
-				whole: entry.whole,
-			};
-			for (const at of sites[request]!) if (!copies.has(at)) calls.set(at, result);
-		}
+	for (const { request, targets: reached } of targets) {
+		if (reached.length !== 1) continue;
+		const { entry } = reached[0]!;
+		if (entry === undefined || entry.fields.length === 0) continue;
+		const { hands, whole } = requests?.[request]?.consumes ?? {};
+		const result = {
+			entry: entry.symbol,
+			fields: entry.fields.map(([field]) => field),
+			isOptional: hands !== undefined || whole === true,
+			whole: entry.whole,
+		};
+		for (const at of sites[request]!) if (!copies.has(at)) calls.set(at, result);
+	}
 	if (calls.size === 0) return calls;
 	const analysis = FamilyAnalysis.begin(ir, "calls");
 	const separable = separableCalls(analysis, calls, copied);
@@ -733,20 +715,23 @@ function separateCalls(
 function takingCalls(
 	ir: FamilyIr,
 	sites: CallSites,
-	{ targets }: FamilyInputs,
+	{ targets = [] }: FamilyInputs,
 	copies: ReadonlyMap<number, unknown>,
 	separable: SplitResults,
 ): Map<number, ReadonlyArray<TakenRecord>> {
 	const calls = new Map<number, ReadonlyArray<TakenRecord>>();
-	for (const { request, entry } of onlyTargets(targets))
-		if (entry?.takes !== undefined)
-			for (const at of sites[request]!)
-				if (
-					ir.op[at] === Op.Call &&
-					!copies.has(at) &&
-					(entry.fields.length === 0 || separable.has(at))
-				)
-					calls.set(at, entry.takes);
+	for (const { request, targets: reached } of targets) {
+		if (reached.length !== 1) continue;
+		const { entry } = reached[0]!;
+		if (entry?.takes === undefined) continue;
+		for (const at of sites[request]!)
+			if (
+				ir.op[at] === Op.Call &&
+				!copies.has(at) &&
+				(entry.fields.length === 0 || separable.has(at))
+			)
+				calls.set(at, entry.takes);
+	}
 	return calls;
 }
 
@@ -811,24 +796,9 @@ function linkTargets(
 	readonly reason: InPlaceReason;
 	readonly changed: Array<number>;
 } {
-	// An exact call already names its callee, so a body it may copy links nothing.
-	const calls = (inputs.targets ?? []).filter(
-		({ guarded, targets }) =>
-			guarded ||
-			targets.some(
-				({ direct, entry, result, version }) =>
-					direct !== undefined ||
-					entry !== undefined ||
-					result !== undefined ||
-					version !== undefined,
-			),
-	);
-	if (calls.length === 0) return { linked: ir, reason: "values", changed: [] };
-	const op = ir.op.slice();
-	const a = ir.a.slice();
-	const b = ir.b.slice();
-	const c = ir.c.slice();
-	const callees = [...ir.callees];
+	if (inputs.targets === undefined) return { linked: ir, reason: "values", changed: [] };
+	let { op, a, b, c } = ir;
+	let callees: Array<FamilyIr["callees"][number]> | undefined;
 	const added: Array<number> = [];
 	/** The calls that name another callee now, and then the reads that learned of a field. */
 	const changed: Array<number> = [];
@@ -843,7 +813,19 @@ function linkTargets(
 		lacksFamilyFlag(ir, FamilyFlag.await) &&
 		lacksFamilyFlag(ir, FamilyFlag.suspend);
 	let changedOperands = false;
-	for (const call of calls)
+	for (const call of inputs.targets) {
+		// An exact call already names its callee. An offer to copy its body changes nothing here.
+		if (
+			!call.guarded &&
+			!call.targets.some(
+				({ direct, entry, result, version }) =>
+					direct !== undefined ||
+					entry !== undefined ||
+					result !== undefined ||
+					version !== undefined,
+			)
+		)
+			continue;
 		for (const at of sites[call.request]!) {
 			if (isConstruct(ir, at)) continue;
 			// The call that a copy leaves for some paths reaches the callee on those. What stays
@@ -853,6 +835,8 @@ function linkTargets(
 			const isOnly = call.targets.length === 1;
 			const target = isOnly ? call.targets[0]! : chains.get(at)?.rest;
 			if (target === undefined) continue;
+			callees ??= ir.callees.slice();
+			if (a === ir.a) a = a.slice();
 			let known = entries.get(target);
 			if (known === undefined) entries.set(target, (known = {}));
 			const { entry, result } = target;
@@ -910,12 +894,18 @@ function linkTargets(
 				fields.set(at, returned.fields);
 			if (!guarded && !environment) {
 				changedOperands ||= readsCallee;
-				op[at] = Op.Call;
+				if (op[at] !== Op.Call) {
+					if (op === ir.op) op = op.slice();
+					op[at] = Op.Call;
+				}
 				continue;
 			}
 			// A guarded value call keeps its read of the callee as the list's first operand, for
 			// which a closure that is certain passes its environment.
 			changedOperands ||= !readsCallee || environment;
+			if (op === ir.op) op = op.slice();
+			if (b === ir.b) b = b.slice();
+			if (c === ir.c) c = c.slice();
 			op[at] = isMethod ? Op.GuardedCallMethod : Op.GuardedCallValue;
 			const start = b[at]!;
 			b[at] = ir.operands.length + added.length;
@@ -924,21 +914,26 @@ function linkTargets(
 				added.push(ir.operands[start + entry]!);
 			c[at]!++;
 		}
-	if (changed.length === 0) return { linked: ir, reason: "values", changed };
-	// Two targets can be about one call.
-	const facts = recounted(ir, op, a, new Set(changed));
+	}
+	if (callees === undefined) return { linked: ir, reason: "values", changed };
+	// A new callee index changes no operation class by itself. Two targets can name one call.
+	const facts = op === ir.op ? ir : recounted(ir, op, a, new Set(changed));
 	if (fields.size > 0 && !lacksFamilyFlag(ir, FamilyFlag.namedReads))
 		for (let index = 0; index < ir.length; index++) {
 			if (op[index] !== Op.GetNamed) continue;
 			const known = fields.get(a[index]!);
 			const member = ir.names[b[index]!]!;
 			if (known === undefined || !Object.hasOwn(known, member)) continue;
+			if (c === ir.c) c = c.slice();
 			c[index] = known[member]!;
 			changed.push(index);
 		}
-	const operands = new Int32Array(ir.operands.length + added.length);
-	operands.set(ir.operands);
-	operands.set(added, ir.operands.length);
+	let operands = ir.operands;
+	if (added.length > 0) {
+		operands = new Int32Array(ir.operands.length + added.length);
+		operands.set(ir.operands);
+		operands.set(added, ir.operands.length);
+	}
 	return {
 		linked: familyIr(ir, { ...ir, op, a, b, c, operands, callees }, facts),
 		reason: changedOperands ? "operands" : "values",

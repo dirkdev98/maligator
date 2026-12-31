@@ -5,6 +5,7 @@ import type { Growth } from "./code-size.ts";
 import { dominates } from "./dominators.ts";
 import { MODULE_BODY } from "./graph.ts";
 import {
+	countOf,
 	FamilyFlag,
 	GuessedNumber,
 	hasFamilyFlag,
@@ -232,13 +233,21 @@ function outermost(
  * a second time, so it fits in `growth`.
  */
 export function guessNumbers(ir: FamilyIr, growth: Growth): FamilyIr {
+	const looping = hasLoop(ir);
+	const minimum = looping ? 1 : MIN_STEPS;
 	let steps = 0;
-	for (const op of ir.op) if (op === Op.Add || isArithmetic(op)) steps++;
+	if (
+		countOf(ir, FamilyFlag.conversions) >= minimum &&
+		(looping || ir.name !== MODULE_BODY)
+	)
+		for (let index = 0; index < ir.length; index++) {
+			const op = ir.op[index]!;
+			if (op === Op.Add || isArithmetic(op)) steps++;
+			if (looping && steps > 0) break;
+		}
 	const hasElements =
 		ir.views !== undefined && ir.op.some((_, index) => isLikelyNumber(ir, index));
-	const hasSteps = hasLoop(ir)
-		? steps > 0
-		: ir.name !== MODULE_BODY && fitsWhole(ir, growth, steps);
+	const hasSteps = looping ? steps > 0 : fitsWhole(ir, growth, steps);
 	// Most functions end here, before anything is analyzed.
 	if (!hasSteps && !hasElements) return ir;
 	const analysis = FamilyAnalysis.begin(ir, "optimize");

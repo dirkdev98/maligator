@@ -23,6 +23,7 @@ import {
 	fixedCount,
 	forEachValueOperand,
 	Forwarding,
+	hasLoop,
 	hasOperandList,
 	isBinary,
 	isComparison,
@@ -1096,6 +1097,7 @@ export function chooseCopies(
 	},
 	revisits: OptionalRevisits,
 ): PlacedCalls {
+	if (targets.length === 0 && observer === undefined) return NO_PLACED_CALLS;
 	const copies = new Map<number, Copy>();
 	const constructions = new Map<number, Construction>();
 	const chains = new Map<number, Chain>();
@@ -1129,9 +1131,16 @@ export function chooseCopies(
 		isCallback || asked().repeats[blockHolding(ir, at)] === 1;
 	const isNumber = (value: number) =>
 		(kindsByOperation(ir, value) ?? asked().types[value]) === Type.number;
-	for (const target of targets)
+	for (const target of targets) {
+		const { targets: reached, fills, certain } = target;
+		if (
+			observer === undefined &&
+			fills === undefined &&
+			reached.length === 1 &&
+			reached[0]!.copy === undefined
+		)
+			continue;
 		for (const at of sites[target.request]!) {
-			const { targets: reached, fills, certain } = target;
 			const refusal = refuses(at);
 			if (reached.length > 1) {
 				if (refusal === undefined) compared.set(at, reached);
@@ -1165,6 +1174,7 @@ export function chooseCopies(
 			if (offers.length > 0)
 				candidates.push({ at, guarded: isGuarded(target, at), certain, offers });
 		}
+	}
 	if (candidates.length + entered.size + compared.size === 0) {
 		analysis?.handOver();
 		return placed;
@@ -1742,6 +1752,7 @@ export function refusedCopies(
 	analysis: () => FamilyAnalysis,
 ): (at: number) => "no gain" | undefined {
 	const runsOnce = ir.kind === "module" || ir.name === COMMONJS_WRAPPER;
+	if (runsOnce && !hasLoop(ir)) return () => "no gain";
 	let throwing: Uint8Array | undefined;
 	return (at) => {
 		const block = blockHolding(ir, at);
@@ -2577,28 +2588,26 @@ export function withCopiedPositions(
 	positions: ReadonlyArray<CopiedPosition>,
 ): PositionTable {
 	if (positions.length === 0) return table;
-	return {
-		names: table.names,
-		offsets: Int32Array.from([
-			...table.offsets,
-			...positions.map((_, at) => COPIED_POSITIONS + at),
-		]),
-		rows: Int32Array.from([
-			...table.rows,
-			...positions.flatMap(({ line, column }) => [line, column]),
-		]),
-		copied: [
-			...(table.copied ?? []),
-			...positions.map(({ symbol, call, constructs }) => ({
-				symbol,
-				caller:
-					call < COPIED_POSITIONS
-						? positionRow(table, call) + 1
-						: table.offsets.length + call - COPIED_POSITIONS + 1,
-				constructs,
-			})),
-		],
-	};
+	const offsets = new Int32Array(table.offsets.length + positions.length);
+	const rows = new Int32Array(table.rows.length + 2 * positions.length);
+	const copied = table.copied?.slice() ?? [];
+	offsets.set(table.offsets);
+	rows.set(table.rows);
+	for (let at = 0; at < positions.length; at++) {
+		const { line, column, symbol, call, constructs } = positions[at]!;
+		offsets[table.offsets.length + at] = COPIED_POSITIONS + at;
+		rows[table.rows.length + 2 * at] = line;
+		rows[table.rows.length + 2 * at + 1] = column;
+		copied.push({
+			symbol,
+			caller:
+				call < COPIED_POSITIONS
+					? positionRow(table, call) + 1
+					: table.offsets.length + call - COPIED_POSITIONS + 1,
+			constructs,
+		});
+	}
+	return { names: table.names, offsets, rows, copied };
 }
 
 /** The source offset a diagnostic about an operation names: the call, for one of another body. */

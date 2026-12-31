@@ -461,12 +461,13 @@ class Rewriting {
 		for (let target = 0; target < ir.blocks; target++)
 			if (executable[target] !== 0)
 				this.#keepLive(target, live, foldedPhis.get(target) ?? NO_PHIS);
-		placeFieldPhis(
-			analysis,
-			graph,
-			executable,
-			[...fieldPhis.values()].filter(({ phi }) => live[phi] === 1),
-		);
+		if (fieldPhis.size > 0)
+			placeFieldPhis(
+				analysis,
+				graph,
+				executable,
+				[...fieldPhis.values()].filter(({ phi }) => live[phi] === 1),
+			);
 		graph.blocks[0]!.unshift(...fieldConstants.filter((value) => live[value] === 1));
 		// Small functions often have nothing to fold, and laying one out costs more than a look.
 		if (records !== undefined || live.includes(0) || !isUntouched(ir, graph, forward))
@@ -720,7 +721,7 @@ class Rewriting {
 						markLive(store);
 				}
 			}
-			forEachValueOperand(graph, index, (operand) => markLive(operand));
+			forEachValueOperand(graph, index, markLive);
 		}
 		return live;
 	}
@@ -769,12 +770,18 @@ class Rewriting {
 	/** Has a jump pass only what the phis that are left take. */
 	#passLive(jump: number, live: Uint8Array): void {
 		const { ir } = this.#analysis;
+		if (ir.c[jump] === 0) return;
+		const phis = this.#phisOf(ir.a[jump]!);
+		// Layout forwards the surviving values. A new list is needed only if a phi goes away.
+		const firstRemoved = phis.findIndex((phi) => !this.#isKept(phi, live));
+		if (firstRemoved < 0) return;
 		const graph = this.#graph;
 		const passed = ir.b[jump]!;
 		graph.b[jump] = graph.operands.length;
-		for (const [at, phi] of this.#phisOf(ir.a[jump]!).entries())
-			if (this.#isKept(phi, live))
-				graph.operands.push(this.#find(ir.operands[passed + at]!));
+		for (let at = 0; at < firstRemoved; at++)
+			graph.operands.push(ir.operands[passed + at]!);
+		for (let at = firstRemoved + 1; at < phis.length; at++)
+			if (this.#isKept(phis[at]!, live)) graph.operands.push(ir.operands[passed + at]!);
 		graph.c[jump] = graph.operands.length - graph.b[jump];
 	}
 

@@ -221,6 +221,7 @@ import {
 	cellSlot,
 	equalityImmediate,
 	FamilyFlag,
+	forEachValueOperand,
 	isFilledCell,
 	fixedCount,
 	spreadOperand,
@@ -836,8 +837,24 @@ function stepsIterator(ir: FamilyIr, index: number): boolean {
 	);
 }
 
+const NUMERIC_USER = new Uint8Array(LAST_OP + 1);
+NUMERIC_USER.fill(1, Op.Add, Op.StrictNe + 1);
+for (const op of [
+	Op.CountsBelow,
+	Op.Neg,
+	Op.BitNot,
+	Op.ToNumber,
+	Op.Not,
+	Op.Branch,
+	Op.MathCall,
+	Op.BuiltinCall,
+	Op.Jump,
+])
+	NUMERIC_USER[op] = 1;
+
 function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
-	const { userStart, users } = analysis.uses;
+	const { uses } = analysis;
+	const { userStart, users } = uses;
 	const alloc = analysis.scratch;
 	const numericUse = alloc.uint8(ir.length);
 	const fused = alloc.uint8(ir.length);
@@ -848,27 +865,13 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 	const cellNames = new Set<number>();
 	const rotations = new Map<number, Rotation>();
 	const halves = new Set<number>();
+	const markNumeric = (value: number) => {
+		numericUse[value] = 1;
+	};
 	for (let index = 0; index < ir.length; index++) {
-		const reads = userStart[index + 1]! - userStart[index]!;
-		for (let use = userStart[index]!; use < userStart[index + 1]!; use++) {
-			const user = ir.op[users[use]!]!;
-			if (
-				isBinary(user) ||
-				user === Op.CountsBelow ||
-				user === Op.Neg ||
-				user === Op.BitNot ||
-				user === Op.ToNumber ||
-				user === Op.Not ||
-				user === Op.Branch ||
-				user === Op.MathCall ||
-				user === Op.BuiltinCall ||
-				user === Op.Jump
-			) {
-				numericUse[index] = 1;
-				break;
-			}
-		}
 		const op = ir.op[index]!;
+		const reads = userStart[index + 1]! - userStart[index]!;
+		if (NUMERIC_USER[op] !== 0) forEachValueOperand(ir, index, markNumeric);
 		if (
 			(isComparison(op) ||
 				(op === Op.Runtime &&
@@ -898,7 +901,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			op === Op.Destructure
 				? RegClass.none
 				: RegClass.general;
-		if (isOnlyText(ir, index, analysis.uses)) {
+		if (isOnlyText(ir, index, uses)) {
 			cellNames.add(index);
 			located[index] = RegClass.none;
 		}
@@ -932,19 +935,18 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 				run.push(index);
 			else privateAccesses.push([index]);
 		}
+		const store = expectedStore(ir, index);
+		if (store !== undefined) numericUse[store.value] = 1;
+		// A typed array takes a Number as it is, and an Array has it boxed just as well later.
+		if (op === Op.SetElement || op === Op.SetElementSloppy) {
+			const stored = ir.c[index]!;
+			if (userStart[stored + 1]! - userStart[stored]! === 1) numericUse[stored] = 1;
+		}
 	}
 	const entries = new Map<number, number>();
 	for (const pattern of patterns) {
 		const step = iterators.has(pattern) ? ir.operands[ir.b[pattern]!]! : ir.a[pattern]!;
 		if (takesEntryApart(ir, step, pattern, analysis)) entries.set(step, pattern);
-	}
-	for (let index = 0; index < ir.length; index++) {
-		const store = expectedStore(ir, index);
-		if (store !== undefined) numericUse[store.value] = 1;
-		// A typed array takes a Number as it is, and an Array has it boxed just as well later.
-		if (ir.op[index] !== Op.SetElement && ir.op[index] !== Op.SetElementSloppy) continue;
-		const stored = ir.c[index]!;
-		if (userStart[stored + 1]! - userStart[stored]! === 1) numericUse[stored] = 1;
 	}
 	// An entry takes and gives its Numbers unboxed.
 	const unboxes =

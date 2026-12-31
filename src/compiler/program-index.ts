@@ -98,11 +98,13 @@ export class ModuleView {
 	readonly entries: ReadonlyMap<string, FamilySummary>;
 	readonly #bySymbol = new Map<string, FamilySummary>();
 	readonly #resolver = new Resolver(LOCAL_SCOPE);
+	readonly #callees = new WeakMap<CallRequest, string | null>();
 	#stores: ModuleStores | undefined;
 	#flow: ModuleFlow | undefined;
 	#changed: ReadonlySet<string> | undefined;
 	#views: ReturnType<typeof solveViews<FamilySummary>> | undefined;
 	#layouts: ReturnType<typeof solveLayouts<FamilySummary>> | undefined;
+	#hasLayoutUses: boolean | undefined;
 
 	constructor(outline: ModuleOutline) {
 		const families = new Map<string, FamilySummary>();
@@ -123,12 +125,17 @@ export class ModuleView {
 	}
 
 	/** The function of this module that a request most likely reaches. */
-	calleeOf({ callee, exact, certain }: CallRequest): string | undefined {
-		return (
+	calleeOf(request: CallRequest): string | undefined {
+		const known = this.#callees.get(request);
+		if (known !== undefined) return known ?? undefined;
+		const { callee, exact, certain } = request;
+		const resolved = (
 			exact || certain
 				? this.#resolver.exactFunctionOf(this, callee[0]!)
 				: this.#resolver.functionOf(this, callee)
 		)?.family;
+		this.#callees.set(request, resolved ?? null);
+		return resolved;
 	}
 
 	get stores(): ModuleStores {
@@ -158,6 +165,12 @@ export class ModuleView {
 	 * a function brings the values along that this one reads.
 	 */
 	layoutsOf(family: FamilySummary): ReadonlyArray<ExpectedLayout> {
+		if (family.calls?.layouts?.uses === undefined && family.calls?.requests === undefined)
+			return [];
+		this.#hasLayoutUses ??= this.outline.families.some(
+			({ calls }) => calls?.layouts?.uses !== undefined,
+		);
+		if (!this.#hasLayoutUses) return [];
 		const copied = new Set([family]);
 		for (const { calls } of copied)
 			for (const request of calls?.requests ?? []) {
