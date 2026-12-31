@@ -442,6 +442,22 @@ done:
     return result;
 }
 
+static MAL_COMPILED_CALL MalValue mal_number_direct_parse_int(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count > ~1 || !mal_value_is_string(first)) MAL_NATIVE_DECLINE();
+    i32 radix = 0;
+    if (count != ~1 && !mal_value_is_undefined(second)) {
+        if (!mal_value_is_int32(second)) MAL_NATIVE_DECLINE();
+        radix = mal_value_to_i32(second);
+        if (radix != 0 && radix != 10) MAL_NATIVE_DECLINE();
+    }
+    const MalString *string = mal_value_to_string(first);
+    i32 small;
+    if (mal_ops_string_try_small_decimal(string, &small)) return mal_value_from_i32(small);
+    f64 result;
+    if (!mal_builtin_parse_short_int(string, 0, string->length, radix, &result)) MAL_NATIVE_DECLINE();
+    return mal_ops_number_value(result);
+}
+
 static MalValue mal_builtin_parse_float(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
     (void) new_target;
@@ -889,7 +905,8 @@ void mal_builtin_number_install(MalVm *vm) {
     mal_intrinsic_define_data(vm, constructor_object, "NaN", mal_value_new_nan(), MAL_PROPERTY_NONE);
 
     mal_builtin_members_define(vm, constructor_object, MAL_BUILTIN_MEMBER_number_members_1);
-    vm->intrinsics[MAL_INTRINSIC_PARSE_INT] = mal_intrinsic_define_method_n(vm, constructor_object, "parseInt", 2, mal_builtin_parse_int);
+    vm->intrinsics[MAL_INTRINSIC_PARSE_INT] = mal_intrinsic_define_direct_method(
+        vm, constructor_object, "parseInt", 2, mal_builtin_parse_int, mal_number_direct_parse_int);
     vm->intrinsics[MAL_INTRINSIC_PARSE_FLOAT] = mal_intrinsic_define_method_n(vm, constructor_object, "parseFloat", 1, mal_builtin_parse_float);
 
     mal_builtin_members_define(vm, prototype, MAL_BUILTIN_MEMBER_number_members_2);

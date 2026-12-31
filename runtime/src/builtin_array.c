@@ -5376,6 +5376,14 @@ static MAL_COMPILED_CALL MalValue mal_builtin_array_at_direct_entry(MAL_NATIVE_D
     return element;
 }
 
+static MAL_COMPILED_CALL MalValue mal_builtin_array_slice_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count > ~0) MAL_NATIVE_DECLINE();
+    MalValue bounds[] = {first, second};
+    MalValue result;
+    if (!mal_builtin_array_slice_dense(vm, receiver, bounds, ~count, &result)) MAL_NATIVE_DECLINE();
+    return result;
+}
+
 static MAL_COMPILED_CALL MalValue mal_builtin_array_index_of_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     MalArrayObject *array = mal_builtin_array_clean_dense(vm, receiver);
     if (count != ~1 || array == nullptr) MAL_NATIVE_DECLINE();
@@ -5422,7 +5430,7 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(array_iteration, MAL_ARRAY_ITERATION_MEMBERS)
     X(array_methods_pop, "pop", 0, mal_builtin_array_pop) \
     X(array_methods_shift, "shift", 0, mal_builtin_array_shift) \
     X(array_methods_unshift, "unshift", 1, mal_builtin_array_unshift) \
-    X(array_methods_slice, "slice", 2, mal_builtin_array_slice) \
+    X(array_methods_slice, "slice", 2, mal_builtin_array_slice, mal_builtin_array_slice_direct_entry) \
     X(array_methods_concat, "concat", 1, mal_builtin_array_concat) \
     X(array_methods_join, "join", 1, mal_builtin_array_join) \
     X(array_methods_reverse, "reverse", 0, mal_builtin_array_reverse) \

@@ -2076,6 +2076,10 @@ static MalValue mal_builtin_object_create(MalVm *vm, MalValue this_value, const 
     return result;
 }
 
+MAL_DEFINE_NATIVE_DIRECT(mal_object_direct_create, mal_builtin_object_create, 1,
+    (mal_value_is_object(first) || mal_value_is_null(first)) &&
+    (count == ~1 || mal_value_is_undefined(second)))
+
 static MalValue mal_builtin_object_get_prototype_of(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
     (void) new_target;
@@ -2100,7 +2104,7 @@ static MalValue mal_builtin_object_get_prototype_of(MalVm *vm, MalValue this_val
         return proto;
     }
 
-    MalObject *prototype = mal_object_get_prototype(mal_value_to_object(target));
+    MalObject *prototype = mal_object_prototype(mal_value_to_object(target));
     return prototype != nullptr ? mal_value_from_object(prototype) : mal_value_new_null();
 }
 
@@ -2810,6 +2814,12 @@ MalValue mal_builtin_object_prototype_to_string(MalVm *vm, MalValue this_value, 
     return mal_value_is_empty(common) ? mal_builtin_object_to_string_full(vm, this_value) : common;
 }
 
+static MAL_COMPILED_CALL MalValue mal_object_direct_to_string(MAL_NATIVE_DIRECT_PARAMETERS) {
+    MalValue common = mal_builtin_object_to_string_common(vm, receiver);
+    if (mal_value_is_empty(common)) MAL_NATIVE_DECLINE();
+    return common;
+}
+
 static MalValue mal_builtin_object_get_own_property_symbols(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
     MalValue target = mal_builtin_object_arg(args, arg_count, 0);
@@ -3339,7 +3349,7 @@ static MalValue mal_builtin_object_prototype_lookup_setter(MalVm *vm, MalValue t
     X(object_members_1_values, "values", 1, mal_builtin_object_values) \
     X(object_members_1_entries, "entries", 1, mal_builtin_object_entries) \
     X(object_members_1_assign, "assign", 2, mal_builtin_object_assign) \
-    X(object_members_1_create, "create", 2, mal_builtin_object_create) \
+    X(object_members_1_create, "create", 2, mal_builtin_object_create, mal_object_direct_create) \
     X(object_members_1_getPrototypeOf, "getPrototypeOf", 1, mal_builtin_object_get_prototype_of, \
         mal_object_direct_get_prototype_of) \
     X(object_members_1_setPrototypeOf, "setPrototypeOf", 2, mal_builtin_object_set_prototype_of) \
@@ -3362,7 +3372,8 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(object_members_1, MAL_OBJECT_MEMBERS_1)
     X(object_members_2_isPrototypeOf, "isPrototypeOf", 1, mal_builtin_object_prototype_is_prototype_of) \
     X(object_members_2_propertyIsEnumerable, "propertyIsEnumerable", 1, mal_builtin_object_prototype_property_is_enumerable) \
     X(object_members_2_valueOf, "valueOf", 0, mal_builtin_object_prototype_value_of) \
-    X(object_members_2_toString, "toString", 0, mal_builtin_object_prototype_to_string) \
+    X(object_members_2_toString, "toString", 0, mal_builtin_object_prototype_to_string, \
+        mal_object_direct_to_string) \
     X(object_members_2_toLocaleString, "toLocaleString", 0, mal_builtin_object_prototype_to_locale_string) \
     X(object_members_2___defineGetter__, "__defineGetter__", 2, mal_builtin_object_prototype_define_getter) \
     X(object_members_2___defineSetter__, "__defineSetter__", 2, mal_builtin_object_prototype_define_setter) \
