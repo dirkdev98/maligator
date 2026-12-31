@@ -28,6 +28,7 @@ use regress::{find_byte, AsciiScratch, Flags, Regex, WideScratch};
 use crate::ffi::{nullable_slice, nullable_u16_slice};
 
 mod dfa;
+mod latin1;
 mod scalar;
 mod words;
 use dfa::WholeInputDfa;
@@ -2960,6 +2961,8 @@ struct CompiledPattern {
     last_groups: i32,
     /// Offset pairs per group, with room for every group and for any plan's slots.
     last_captures: Box<[i32]>,
+    latin1_plan: Option<Box<latin1::Plan>>,
+    latin1_attempts: u8,
 }
 
 const SCRATCH_LIMIT_PER_ENCODING: usize = 32 * 1024;
@@ -3090,6 +3093,8 @@ impl CompiledPattern {
             latin1_ascii_ranges: [None, None],
             last_groups: 0,
             last_captures: vec![-1; slots].into(),
+            latin1_plan: None,
+            latin1_attempts: 0,
         }
     }
 }
@@ -3805,6 +3810,55 @@ fn fast_words_exec(
     1
 }
 
+// Defer parsing the extra plan until the pattern demonstrates reuse on this
+// subject representation. The ordinary pattern cache already owns its source.
+const LATIN1_PLAN_WARMUP: u8 = 8;
+
+#[inline(never)]
+fn adaptive_latin1(
+    cp: &mut CompiledPattern,
+    subject: &[u8],
+    start: usize,
+    caps_out: *mut i32,
+) -> i32 {
+    if caps_out.is_null() {
+        return EXEC_NO_FAST_PLAN;
+    }
+    if cp.latin1_attempts < LATIN1_PLAN_WARMUP {
+        cp.latin1_attempts += 1;
+        if cp.latin1_attempts == LATIN1_PLAN_WARMUP {
+            cp.latin1_plan = PATTERN_CACHE.with(|cache| {
+                let cache = cache.borrow();
+                let (key, _) = cache
+                    .built
+                    .iter()
+                    .find(|(_, built)| Arc::ptr_eq(&built.re, &cp.re))?;
+                if key.pattern.len() > 1024 {
+                    return None;
+                }
+                let syntax = parse_pattern(&key.pattern, key.compile_flags).ok()?;
+                latin1::Plan::compile(&syntax.node, cp.re.group_count()).map(Box::new)
+            });
+        }
+    }
+    let Some(plan) = cp.latin1_plan.as_mut() else {
+        return EXEC_NO_FAST_PLAN;
+    };
+    let slots = unsafe { &mut *caps_out.cast::<[i32; FAST_CAPTURE_SLOTS]>() };
+    match plan.search(subject, start, cp.sticky, slots) {
+        Some(groups) => {
+            cp.last_groups = 0;
+            groups
+        }
+        None => {
+            if plan.exhausted() {
+                cp.latin1_plan = None;
+            }
+            EXEC_NO_FAST_PLAN
+        }
+    }
+}
+
 /// `mal_regexp_exec_fast` over compact Latin-1 bytes.
 #[no_mangle]
 pub unsafe extern "C" fn mal_regexp_exec_fast_latin1(
@@ -3826,7 +3880,10 @@ pub unsafe extern "C" fn mal_regexp_exec_fast_latin1(
         if cp.re.rejects_search_latin1(subj, start, cp.sticky) {
             return general_search_rejected(cp);
         }
-        return EXEC_NO_FAST_PLAN;
+        if cp.latin1_attempts == LATIN1_PLAN_WARMUP && cp.latin1_plan.is_none() {
+            return EXEC_NO_FAST_PLAN;
+        }
+        return adaptive_latin1(cp, subj, start, caps_out);
     };
     if let FastProgram::Words(words) = &fast.program {
         if !caps_out.is_null() {
