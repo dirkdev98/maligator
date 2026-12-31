@@ -14,9 +14,9 @@ import type { Allocator } from "./scratch.ts";
  * A value live across a call keeps a callee-saved register or its slot. One that crosses
  * only misses may have any register, since the site then calls an entry of the helper that
  * saves the others. Both rules also keep heap references visible to the runtime: its
- * collector scans native stacks conservatively and spills callee-saved registers before it
- * scans, so a boxed value in a callee-saved register, in a frame slot or in the words that
- * such an entry saves is a root.
+ * collector spills callee-saved registers before it scans native stacks, where a boxed value
+ * is a root in the words that saved a register, and in a frame slot that the code still needs
+ * after the call (see `describeFrame`).
  */
 
 /**

@@ -201,6 +201,8 @@ import {
 import type { Exit, ExitSite, TakenExit } from "./exits.ts";
 import { firstStoresOf } from "./first-stores.ts";
 import type { FirstStores } from "./first-stores.ts";
+import { LEAVING, mapFrame } from "./frame-maps.ts";
+import type { FrameCall, FrameStores } from "./frame-maps.ts";
 import { blocksWithoutGuesses } from "./granted-tests.ts";
 import { COMMONJS_WRAPPER, ENTRY_LAUNCHER } from "./graph.ts";
 import {
@@ -2023,6 +2025,15 @@ function planFunction(
 	};
 	// The end of a function that returns a double puts it in the first slot.
 	const rootBase = slotBase + Math.max(slots.count, 1) * 8;
+	/** The regions by the values they are live with, which for a step's parts is what it gives. */
+	const valueRegions = new Map<number, readonly [from: number, to: number]>();
+	let regionEnd = regionBase + regionBytes;
+	for (const [producer, at] of [...regions].reverse()) {
+		valueRegions.set(producer, [regionBase + at, regionEnd]);
+		regionEnd = regionBase + at;
+	}
+	for (const [step, pattern] of body.entries)
+		valueRegions.set(step, valueRegions.get(pattern)!);
 	const enterStateSlot = invocationSlot + 16;
 	const exitRoots = options.preciseRoots
 		? describeExitRoots(
@@ -2107,6 +2118,7 @@ function planFunction(
 		enterStateSlot,
 		exitRoots,
 		rootCapacity,
+		valueRegions,
 		frameSize,
 		leavePolls: pollingReturns(ir, (generic ?? first).types),
 	};
@@ -2221,6 +2233,7 @@ function encode<Relocation>(
 		enterStateSlot,
 		exitRoots,
 		rootCapacity,
+		valueRegions,
 		frameSize,
 		leavePolls,
 	} = plan;
@@ -2331,9 +2344,19 @@ function encode<Relocation>(
 		return { entry: shownRow + 1, constructs };
 	};
 	const returns: Array<
-		NonNullable<TakenExit["shown"]> &
-			Pick<TakenExit, "handler"> & { readonly label: Label }
+		Pick<TakenExit, "shown" | "handler"> & FrameCall & { readonly label: Label }
 	> = [];
+	/** What maps of the frame need besides the values, unless exact roots do without them. */
+	const frameStores: FrameStores | undefined = options.preciseRoots
+		? undefined
+		: { offsets: [], sites: [] };
+	const storedInFrame = (offset: number) => {
+		if (frameStores === undefined || offset < vectorBase || offset >= slotBase) return;
+		if (offset >= regionBase && offset < cellsSlot) return;
+		frameStores.offsets.push(offset);
+		frameStores.sites.push(site);
+	};
+	asm.onFrameStore = storedInFrame;
 	/** The labels that only the position table may name, as where an exception returns to. */
 	const landed = new Set<Label>();
 	/**
@@ -2342,11 +2365,13 @@ function encode<Relocation>(
 	 */
 	const returnOf = ({
 		shown,
+		read,
 		handler: to,
-	}: Pick<TakenExit, "shown" | "handler">): Label | undefined => {
-		if (shown === undefined) return undefined;
+	}: Pick<TakenExit, "shown" | "read" | "handler">): Label | undefined => {
+		if (shown === undefined && (read === undefined || frameStores === undefined))
+			return undefined;
 		const label = asm.label();
-		returns.push({ ...shown, handler: to, label });
+		returns.push({ shown, read, locations: current.location, site, handler: to, label });
 		return label;
 	};
 	/**
@@ -2466,6 +2491,7 @@ function encode<Relocation>(
 			symbol: entry,
 			exit,
 			shown,
+			read: exit.collects ? (from.taker === "end" ? LEAVING : read) : undefined,
 			handler: from.enters === true && shown !== undefined ? landingOf(exit) : undefined,
 		};
 	};
@@ -2595,12 +2621,16 @@ function encode<Relocation>(
 		const kept = needsKept(exit);
 		requireEntry(body.helper, kept, true);
 		body.kept |= kept;
-		exitRead(ir, site, body.helper, exit);
+		const read = exitRead(ir, site, body.helper, exit);
 		// The body's final entry depends on the union of its sites' live registers.
 		firstArg?.(RET);
 		asm.callLocal(
 			body.label,
-			returnOf({ shown: shownDuring(exit, {}), handler: undefined }),
+			returnOf({
+				shown: shownDuring(exit, {}),
+				handler: undefined,
+				read: exit.collects ? read : undefined,
+			}),
 		);
 		endProofs({ symbol: body.helper, exit, shown: undefined, handler: undefined });
 	};
@@ -3021,14 +3051,14 @@ function encode<Relocation>(
 		return left;
 	};
 	/**
-	 * A loop that ended lets go of what it went over. The conservative scan reads the record
-	 * also after its last use, and so it does the home of what was `left` behind. Either
-	 * would keep the iterable alive for as long as the frame.
+	 * A loop that ended lets go of what it went over. A callee saves the registers of its
+	 * callers without a look at what they still need, so what was `left` behind in one would
+	 * keep the iterable alive for as long as the frame.
 	 */
-	const forgetIterable = (record: number, left: ReadonlyArray<number>) => {
-		asm.constant64(WORD, Value.undefined);
-		asm.storeFrame(WORD, recordWord(record, 0));
-		for (const value of left) commitGeneral(value, WORD);
+	const forgetIterable = (left: ReadonlyArray<number>) => {
+		const kept = left.filter((value) => locationOf(value) >= 0);
+		if (kept.length > 0) asm.constant64(WORD, Value.undefined);
+		for (const value of kept) commitGeneral(value, WORD);
 	};
 	const recordAddress = (to: General, record: number) =>
 		asm.frameAddress(to, recordWord(record, 0));
@@ -7342,7 +7372,7 @@ function encode<Relocation>(
 			asm.branch32("lo", T2, WORD, miss);
 			asm.constant64(WORD, BigInt(EXHAUSTED_ARRAY_CURSOR));
 			storeWord(WORD, 2);
-			if (inFrame) forgetIterable(record, left);
+			if (inFrame) forgetIterable(left);
 			asm.constant64(LOADED, Value.empty);
 			resultBoxed(index, LOADED);
 			asm.jump(end ?? done);
@@ -9655,8 +9685,11 @@ function encode<Relocation>(
 			passArguments(signature, start, count);
 			asm.constant64(CAPTURES, 0n);
 			passUndefined(RECEIVER);
-			if (furtherFields(ir, index) > 0 || usesVector(signature))
+			const further = furtherFields(ir, index);
+			if (further > 0 || usesVector(signature))
 				asm.frameAddress(ARGS[ENTRY_VECTOR], vectorBase);
+			// The callee may collect once it stored them.
+			for (let entry = 0; entry < further; entry++) storedInFrame(vectorWord(entry));
 			asm.call(callee, returnOf(taken));
 			endExit(taken);
 			takeResult(index, signature);
@@ -10446,7 +10479,7 @@ function encode<Relocation>(
 					const inFrame = body.iterators.has(record);
 					if (inFrame && name === "iteratorClose") emitIteratorClose(index, a, b, c);
 					else callRuntime(index, a, b, c);
-					if (inFrame) forgetIterable(record, leftBehind(record, index));
+					if (inFrame) forgetIterable(leftBehind(record, index));
 					return;
 				}
 				const read = name === "rawContext" || name === "readContext";
@@ -11980,7 +12013,7 @@ function encode<Relocation>(
 			if (further > 0) asm.loadFrame(to, receiverSlot);
 			else asm.move64(to, RET);
 		});
-		asm.call(leave);
+		asm.call(leave, returnOf(taken));
 		endExit(taken);
 		if (ir.generator) {
 			if (firstGeneratorRun) {
@@ -12022,13 +12055,40 @@ function encode<Relocation>(
 	}
 
 	const { code, relocations } = asm.finish();
+	const maps =
+		frameStores === undefined
+			? undefined
+			: mapFrame(
+					{
+						size: frameSize,
+						from: vectorBase,
+						isTemporary: (offset) =>
+							offset < argsSlot || offset === receiverSlot || offset === methodSlot,
+						slotBase,
+						slots,
+						regions: valueRegions,
+						saved: [
+							Math.max(saveBase, vectorBase),
+							saveBase + (savedGeneral.length + savedDouble.length) * 8,
+						],
+						entered: takes === undefined ? [] : parametersOf(ir),
+						returnsDouble,
+					},
+					live,
+					frameStores,
+					returns,
+				);
 	const table = encodePositions(inputs.positions, {
-		returns: returns.map(({ label, handler: to, ...shown }) => ({
-			...shown,
+		returns: returns.map(({ shown, handler: to, label }, index) => ({
 			offset: asm.labelOffset(label),
+			entry: shown?.entry ?? 0,
+			constructs: shown?.constructs ?? false,
+			hidden: shown === undefined,
+			map: maps?.of[index],
 			handler: to === undefined ? undefined : asm.labelOffset(to),
 		})),
 		unit: target.codeUnit,
+		maps,
 	});
 	const text = new Uint8Array(code.length + table.length);
 	text.set(code);

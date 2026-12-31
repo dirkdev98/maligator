@@ -904,7 +904,7 @@ function verifierFixture(
 	) as Record<FunctionStep, number>;
 	const codeSize = Math.ceil(code.length / 8) * 8;
 	const positions = encodePositions(
-		{ rows: Int32Array.of(0, 1), names: [] },
+		{ rows: Int32Array.of(0, 40), names: [] },
 		// The step after the call is where it returns to.
 		{
 			returns: [{ offset: at.address, entry: 1, constructs: false, handler: at.value }],
@@ -1193,30 +1193,30 @@ test.each<[string, (fixture: VerifierFixture) => void, string]>([
 	],
 	[
 		"checks source positions",
-		({ view, textOffset, codeSize }) => view.setUint8(textOffset + codeSize + 4, 0),
+		({ view, textOffset, codeSize }) => view.setUint8(textOffset + codeSize + 5, 0),
 		"position row 0 is 0:0",
 	],
 	[
 		"requires a call before each place that a trace can meet",
 		({ view, textOffset, codeSize, at }) =>
-			view.setUint8(textOffset + codeSize + 2, at.callShared),
+			view.setUint8(textOffset + codeSize + 3, at.callShared),
 		"no call returns to",
 	],
 	[
 		"requires an instruction where a callee returns to with an exception",
 		({ view, textOffset, codeSize, at }) =>
-			view.setUint8(textOffset + codeSize + 1, at.value + 1),
+			view.setUint8(textOffset + codeSize + 1, 0x40 | ((2 * (at.value + 1)) & 0x3f)),
 		"splits an instruction",
 	],
 	[
 		"rejects a position that the table doesn't have",
-		({ view, textOffset, codeSize }) => view.setUint8(textOffset + codeSize + 3, 17),
+		({ view, textOffset, codeSize }) => view.setUint8(textOffset + codeSize + 4, 17),
 		"has entry 2 of 1",
 	],
 	[
 		"rejects bytes after the source positions",
-		({ view, textOffset, codeSize }) => view.setUint8(textOffset + codeSize + 7, 1),
-		"a position table of 8 bytes ends at 7",
+		({ view, textOffset, codeSize }) => view.setUint8(textOffset + codeSize + 9, 1),
+		"a position table of 12 bytes ends at 9",
 	],
 	[
 		"rejects padding before the last instructions",

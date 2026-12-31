@@ -325,6 +325,8 @@ export interface Machine<Relocation = unknown> {
 	loadFrame32(to: General, offset: number): void;
 	storeFrame(from: General, offset: number): void;
 	storeFrameZero(offset: number): void;
+	/** Is told each store to the frame, but for the registers that the prologue saves there. */
+	onFrameStore?: (offset: number) => void;
 	/** Stores registers in words that follow each other, the first at `offset`. */
 	saveRegisters(registers: ReadonlyArray<General>, offset: number, first?: number): void;
 	restoreRegisters(

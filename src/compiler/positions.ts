@@ -5,6 +5,8 @@ import {
 	ReturnKind,
 	validPositionRow,
 } from "./abi.ts";
+import { WORDS_PER_BYTE } from "./frame-maps.ts";
+import type { FrameMaps } from "./frame-maps.ts";
 import type { PositionTable } from "./ir.ts";
 
 /** Keeps the size of the next object section or record field a whole number of words. */
@@ -21,6 +23,10 @@ export interface ReturnPosition {
 	readonly entry: number;
 	/** Whether the call is a `new`, which its callee doesn't tell by itself. */
 	readonly constructs: boolean;
+	/** Whether a trace leaves the function out after all: only the collector needs the entry. */
+	readonly hidden?: boolean;
+	/** Which of the `FrameMaps` holds during the call. Without one every word may be needed. */
+	readonly map?: number | undefined;
 	/**
 	 * Where a callee returns to instead when it leaves with an exception. After any other call
 	 * the code itself looks whether there is one.
@@ -32,6 +38,7 @@ export interface ReturnPosition {
 export interface ReturnTable {
 	readonly returns: ReadonlyArray<ReturnPosition>;
 	readonly unit: number;
+	readonly maps?: FrameMaps | undefined;
 }
 
 const NO_RETURNS: ReturnTable = { returns: [], unit: 1 };
@@ -46,10 +53,13 @@ const NO_RETURNS: ReturnTable = { returns: [], unit: 1 };
  * since the top byte of an ARM64 `BL` or `ADRP` doesn't, and `POSITIONS_END` closes the table.
  *
  * It starts with how many bytes the returns take, and, if there are any, the units of code to
- * the handler that most of them share, or zero. Per return follow the units of code since the
- * one before it, then the zigzag difference in entry with that one, times four, plus its
- * `ReturnKind`. An `other` or a `new` has another number, for its handler: zero for none, one
- * for the shared one, or two more than the zigzag units of code from the return to it.
+ * the handler that most of them share, or zero, times two, plus one when the `FrameMaps`
+ * follow: the words, the number of maps, and each with its length. Per return follow the units
+ * of code since the one before it, then the zigzag difference in entry with that one, times
+ * four, plus its `ReturnKind`. An `other` or a `new` has another number, for its handler: zero
+ * for none, one for the shared one, or two more than the zigzag units of code from the return
+ * to it. In a table with maps follows the one of the return, counted from one, or zero for
+ * none, times two, plus one for a call that a trace doesn't show.
  *
  * Per row, the zigzag difference in column with the row before it, times two, plus one
  * when the line changed. In that case the column counts from zero, and the zigzag
@@ -87,14 +97,25 @@ function zigzag(value: number): number {
 	return ((value << 1) ^ (value >> 31)) >>> 0;
 }
 
-function encodeReturns({ returns, unit }: ReturnTable): Array<number> {
+function encodeReturns({ returns, unit, maps }: ReturnTable): Array<number> {
 	const bytes: Array<number> = [];
 	if (returns.length === 0) return bytes;
 	const shared = mostSharedHandler(returns);
-	writeNumber(bytes, shared / unit);
+	const hasMaps = maps !== undefined && maps.maps.length > 0;
+	writeNumber(bytes, (shared / unit) * 2 + Number(hasMaps));
+	if (hasMaps) {
+		writeNumber(bytes, maps.words);
+		writeNumber(bytes, maps.maps.length);
+		for (const map of maps.maps) {
+			writeNumber(bytes, map.length);
+			for (const byte of map) bytes.push(byte);
+		}
+	}
 	let after = 0;
 	let shown = 0;
-	for (const { offset, entry, constructs, handler } of returns) {
+	for (const row of returns) {
+		const { offset, constructs, handler, hidden = false, map } = row;
+		const entry = hidden ? shown : row.entry;
 		const own = handler !== undefined && handler !== shared;
 		const kind = constructs
 			? ReturnKind.new
@@ -107,6 +128,8 @@ function encodeReturns({ returns, unit }: ReturnTable): Array<number> {
 		writeNumber(bytes, zigzag(entry - shown) * 4 + kind);
 		if (own) writeNumber(bytes, zigzag((handler - offset) / unit) + 2);
 		else if (constructs) writeNumber(bytes, handler === undefined ? 0 : 1);
+		if (hasMaps)
+			writeNumber(bytes, (map === undefined ? 0 : map + 1) * 2 + Number(hidden));
 		after = offset;
 		shown = entry;
 	}
@@ -181,6 +204,7 @@ export function verifyPositions(
 	bytes: Uint8Array,
 	count: number,
 	fail: (message: string) => never,
+	frameSize = Infinity,
 ): ReadonlyArray<ReturnPosition> {
 	const { length: size } = bytes;
 	for (let index = 0; index < size; index++)
@@ -200,7 +224,23 @@ export function verifyPositions(
 	const returns: Array<ReturnPosition> = [];
 	const listed = number();
 	const rowsAt = at + listed;
-	const shared = listed === 0 ? 0 : number();
+	const header = listed === 0 ? 0 : number();
+	const shared = header >>> 1;
+	let maps = 0;
+	if ((header & 1) !== 0) {
+		const words = number();
+		if (words * 8 > frameSize) fail(`the maps have ${words} words of the frame`);
+		maps = number();
+		for (let map = 0; map < maps; map++) {
+			const length = number();
+			at += length;
+			if (at > rowsAt || length > Math.ceil(words / WORDS_PER_BYTE))
+				fail(`map ${map} is longer than ${words} words`);
+			const last = length * WORDS_PER_BYTE - words;
+			if (length > 0 && last > 0 && bytes[at - 1]! >>> (WORDS_PER_BYTE - last) !== 0)
+				fail(`map ${map} has more than ${words} words`);
+		}
+	}
 	for (let offset = 0, entry = 0; at < rowsAt;) {
 		const distance = number();
 		const moved = number();
@@ -215,7 +255,19 @@ export function verifyPositions(
 			from === 0 ? undefined : from === 1 ? shared : offset + signed(from - 2);
 		if (handler !== undefined && handler <= 0)
 			fail(`the call that returns to ${offset} has a handler at ${handler}`);
-		returns.push({ offset, entry, constructs: kind === ReturnKind.new, handler });
+		const place = maps === 0 ? 0 : number();
+		const map = (place >>> 1) - 1;
+		const hidden = (place & 1) !== 0;
+		if (map >= maps || (hidden && (map < 0 || moved !== 0)))
+			fail(`the call that returns to ${offset} has map ${map} of ${maps}`);
+		returns.push({
+			offset,
+			entry,
+			constructs: kind === ReturnKind.new,
+			hidden,
+			map: map < 0 ? undefined : map,
+			handler,
+		});
 	}
 	if (at !== rowsAt) fail(`${listed} bytes of returns end at ${at}`);
 	let line = 0;

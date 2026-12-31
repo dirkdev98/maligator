@@ -670,7 +670,22 @@ static MalNativeReturn mal_poc_read_return(const MalPocDefinition *row, uptr add
     const u32 listed = mal_poc_read_number(&returns);
     returns.end = returns.at + listed;
     const u32 wanted = (u32) (address - (uptr) row->entry) / MAL_POC_CODE_UNIT;
-    const u32 shared = listed == 0 ? 0 : mal_poc_read_number(&returns);
+    const u32 header = listed == 0 ? 0 : mal_poc_read_number(&returns);
+    const u32 shared = header >> 1;
+    MalNativeFrameMap map = {0};
+    u32 maps = 0;
+    MalPocPositionReader map_rows = returns;
+    if ((header & 1) != 0) {
+        map.words = mal_poc_read_number(&returns);
+        maps = mal_poc_read_number(&returns);
+        map_rows = returns;
+        for (u32 index = 0; index < maps; index++) {
+            const u32 bytes = mal_poc_read_number(&returns);
+            returns.at += bytes;
+        }
+    }
+    // Which map it has, from one up, times two, plus whether traces leave the call out.
+    u32 mapped = 0;
     u32 after = 0;
     u32 entry = 0;
     u32 moved = 0;
@@ -682,12 +697,24 @@ static MalNativeReturn mal_poc_read_return(const MalPocDefinition *row, uptr add
         entry += (u32) mal_poc_read_difference(moved >> 2);
         handler = moved & 3;
         if (handler > MAL_POC_RETURN_SHARED) handler = mal_poc_read_number(&returns);
+        if (maps != 0) mapped = mal_poc_read_number(&returns);
     }
     if (after != wanted) return (MalNativeReturn) {.frame = {.function_index = -1}};
+    if (mapped >> 1 == 0) map.words = 0;
+    for (u32 index = 0; index < mapped >> 1; index++) {
+        map_rows.at += map.bytes;
+        map.bytes = mal_poc_read_number(&map_rows);
+        map.live = map_rows.at;
+    }
     const MalPocDefinition *shown = row->name_length == MAL_POC_ENTRY_NAME_LENGTH ? row->numbers : row;
     return (MalNativeReturn) {
-        .frame = {.function_index = shown->function, .position_entry = (i32) entry, .code_index = row->function},
+        .frame = {
+            .function_index = (mapped & 1) == 0 ? shown->function : -1,
+            .position_entry = (i32) entry,
+            .code_index = row->function,
+        },
         .constructs = (moved & 3) == MAL_POC_RETURN_NEW,
+        .map = map,
         .handler = handler == 0 ? 0 : (uptr) row->entry + (uptr) MAL_POC_CODE_UNIT *
             (handler == 1 ? shared : after + (u32) mal_poc_read_difference(handler - 2)),
     };

@@ -257,7 +257,12 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 		fail("definition row does not point at the family and the rows it names");
 
 	const textBytes = image.content(text!);
-	const returns = verifyPositions(textBytes.subarray(codeSize), positionCount, fail);
+	const returns = verifyPositions(
+		textBytes.subarray(codeSize),
+		positionCount,
+		fail,
+		expected.frameSize,
+	);
 	verifyCode(
 		textBytes.subarray(0, codeSize),
 		image,

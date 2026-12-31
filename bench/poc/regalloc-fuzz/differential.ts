@@ -200,7 +200,7 @@ export class Differential {
 			const runs = await Promise.all(
 				plans.map(async ({ input, gcStress: stressed, node }): Promise<Run> => {
 					const env = stressed
-						? { ...process.env, MAL_GC_STRESS: String(gcStress) }
+						? { ...process.env, MAL_GC_STRESS: String(gcStress), MAL_GC_VERIFY: "1" }
 						: undefined;
 					const limit = stressed ? timeoutMs * STRESS_TIMEOUT_FACTOR : timeoutMs;
 					const outcomes = await Promise.all(

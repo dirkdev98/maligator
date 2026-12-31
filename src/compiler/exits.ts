@@ -71,6 +71,8 @@ export interface TakenExit {
 	readonly exit: Exit;
 	/** What a trace taken during the call shows of the function, or nothing to leave it out. */
 	readonly shown: Pick<ReturnPosition, "entry" | "constructs"> | undefined;
+	/** Where the values are read that the collector still needs, unless it can't run during it. */
+	readonly read?: number | undefined;
 	/** Where what it enters returns to with an exception. Otherwise the code after it tests. */
 	readonly handler: Label | undefined;
 }

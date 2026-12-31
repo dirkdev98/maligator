@@ -578,6 +578,18 @@ typedef struct MalNativeCallPosition {
     i32 entry;
 } MalNativeCallPosition;
 
+/* A table that follows code never has a byte with its top bit set. */
+#define MAL_NATIVE_FRAME_MAP_BITS 7
+
+/** Which words of a compiled frame its function still needs after a call. */
+typedef struct MalNativeFrameMap {
+    /** How many words it is about, from the frame record down. Without any, all may be needed. */
+    u32 words;
+    u32 bytes;
+    /** `MAL_NATIVE_FRAME_MAP_BITS` words to a byte from its lowest bit. Those past the last are not needed. */
+    const u8 *live;
+} MalNativeFrameMap;
+
 /** What the address that a call returns to tells about the activation that made it. */
 typedef struct MalNativeReturn {
     MalNativeFrame frame;
@@ -585,6 +597,7 @@ typedef struct MalNativeReturn {
     bool constructs;
     /** Where the callee returns to instead with an exception, or zero if the caller tests for one. */
     uptr handler;
+    MalNativeFrameMap map;
 } MalNativeReturn;
 
 #if MAL_NATIVE_FRAME_WALK

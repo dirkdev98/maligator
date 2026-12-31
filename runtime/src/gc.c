@@ -434,6 +434,10 @@ struct MalGcState {
     /* Lowest mutator stack address of the current pause, after its callee-saved
      * registers were spilled; zero outside a pause. */
     uptr conservative_stack_low;
+#if MAL_NATIVE_FRAME_WALK
+    /* The frame record of the function that spilled them. */
+    uptr conservative_stack_frame;
+#endif
     // Heap allocation when the event loop last asked whether to clear its stack.
     usize stack_clear_allocated;
     bool explicit_collections;
@@ -2677,20 +2681,70 @@ static void mal_gc_scan_fiber_exec(
     }
 }
 
+static inline void mal_gc_scan_native_word(const MalHeapCellIndex *index, uptr word) {
+    // Raw pointers and boxed heap values both keep the address in the low 48 bits.
+    if ((word >> 48) != 0 && word < MAL_VALUE_STRING) return;
+    mal_gc_shade_in(&g_gc_thread, mal_heap_cell_index_find(index, word & MAKS_PTR));
+}
+
 /* Sanitizers poison parts of live frames; a conservative scan reads them as plain words. */
 __attribute__((no_sanitize("address", "thread")))
 static void mal_gc_scan_native_stack(const MalHeapCellIndex *index, uptr low, uptr high) {
     low = (low + sizeof(uptr) - 1) & ~(uptr) (sizeof(uptr) - 1);
-    for (uptr cursor = low; cursor < high && high - cursor >= sizeof(uptr);
-            cursor += sizeof(uptr)) {
-        uptr word = *(const volatile uptr *) cursor;
-        // Raw pointers and boxed heap values both keep the address in the low 48 bits.
-        if ((word >> 48) != 0 && word < MAL_VALUE_STRING) continue;
-        MalHeapHeader *cell = mal_heap_cell_index_find(index, word & MAKS_PTR);
-        if (cell == nullptr) continue;
-        mal_gc_shade_in(&g_gc_thread, cell);
+    for (uptr cursor = low; cursor < high && high - cursor >= sizeof(uptr); cursor += sizeof(uptr)) {
+        mal_gc_scan_native_word(index, *(const volatile uptr *) cursor);
     }
 }
+
+#if MAL_NATIVE_FRAME_WALK
+/* A frame reserves its words at entry and leaves in them what earlier calls or values that
+ * are no longer needed wrote, which a function that runs long would keep alive. */
+__attribute__((no_sanitize("address", "thread")))
+static void mal_gc_scan_mapped_frame(const MalHeapCellIndex *index, const MalNativeFrameMap *map, uptr frame) {
+    volatile uptr *record = (volatile uptr *) frame;
+    u32 live = 0;
+    for (u32 word = 0; word < map->words; word++) {
+        const u32 byte = word / MAL_NATIVE_FRAME_MAP_BITS;
+        volatile uptr *at = record - 1 - word;
+        if (byte < map->bytes && (map->live[byte] >> word % MAL_NATIVE_FRAME_MAP_BITS & 1) != 0) {
+            mal_gc_scan_native_word(index, *at);
+            live++;
+        } else if (g_gc->verify_enabled) {
+            // Code that still reads a word that its map leaves out has to fail.
+            *at = UINT64_C(0xdddddddddddddddd);
+        }
+    }
+    g_gc->compiled_root_slots_scanned += live;
+    g_gc->compiled_root_slots_skipped += map->words - live;
+}
+
+/* Follows the frame records from `frame`, whose function goes on at `resumes`. Compiled code
+ * tells by the address a call returns to which words of its frame are live. Every other word
+ * is scanned conservatively: the frames of the runtime, and the registers that a function
+ * saved for its callers. */
+__attribute__((no_sanitize("address", "thread")))
+static void mal_gc_scan_native_frames(
+    MalVm *vm, const MalHeapCellIndex *index, uptr low, uptr top, uptr frame, uptr resumes
+) {
+    const uptr record_size = 2 * sizeof(uptr);
+    uptr scanned = low;
+    while (frame >= scanned && frame <= top - record_size && frame % sizeof(uptr) == 0) {
+        const MalNativeReturn *site = vm->native_return(vm, resumes);
+        if (site != nullptr && site->map.words != 0) {
+            const uptr mapped = frame - site->map.words * sizeof(uptr);
+            if (mapped < scanned) break;
+            mal_gc_scan_native_stack(index, scanned, mapped);
+            mal_gc_scan_mapped_frame(index, &site->map, frame);
+            scanned = frame;
+        }
+        const uptr *record = (const uptr *) frame;
+        if (record[0] <= frame) break;
+        frame = record[0];
+        resumes = record[1];
+    }
+    mal_gc_scan_native_stack(index, scanned, top);
+}
+#endif
 
 /* Has to reach below the frame of the task the loop runs next: a stale word left under
  * it can keep a dead cell through every collection that task requests. */
@@ -2739,14 +2793,21 @@ static uptr mal_gc_fiber_stack_top(const MalVm *vm, const struct MalFiber *fiber
 }
 
 /* Compiled code keeps JavaScript values in C locals and registers. The collector
- * never moves cells, so every stack word that addresses a live cell is a root. */
+ * never moves cells, so every stack word that addresses a live cell is a root, unless
+ * compiled code knows that it no longer needs the word. */
 static void mal_gc_scan_native_stacks(MalVm *vm) {
     uptr low = g_gc->conservative_stack_low;
     uptr top = mal_gc_fiber_stack_top(vm, vm->current_fiber);
     if (low == 0 || top == 0 || low > top) abort();
     MalHeapCellIndex index;
     mal_heap_cell_index_init(&vm->heap, &index);
+#if MAL_NATIVE_FRAME_WALK
+    const bool walked = vm->native_return != nullptr;
+    if (walked) mal_gc_scan_native_frames(vm, &index, low, top, g_gc->conservative_stack_frame, 0);
+    else mal_gc_scan_native_stack(&index, low, top);
+#else
     mal_gc_scan_native_stack(&index, low, top);
+#endif
     for (struct MalFiber *f = vm->fibers_head; f != nullptr; f = f->next) {
         if (f == vm->current_fiber || f->state == MAL_FIBER_FINISHED ||
             f->state == MAL_FIBER_NEW) {
@@ -2754,6 +2815,14 @@ static void mal_gc_scan_native_stacks(MalVm *vm) {
         }
         uptr fiber_top = mal_gc_fiber_stack_top(vm, f);
         if (fiber_top == 0 || (uptr) f->ctx_sp > fiber_top) abort();
+#if MAL_NATIVE_FRAME_WALK
+        if (walked) {
+            uptr resumes;
+            const uptr frame = mal_fiber_saved_frame(f, &resumes);
+            mal_gc_scan_native_frames(vm, &index, (uptr) f->ctx_sp, fiber_top, frame, resumes);
+            continue;
+        }
+#endif
         mal_gc_scan_native_stack(&index, (uptr) f->ctx_sp, fiber_top);
     }
     mal_heap_cell_index_free(&index);
@@ -4989,7 +5058,12 @@ static __attribute__((noinline)) void mal_gc_pause_with_native_roots(
     uptr marker = 0;
     __asm__ volatile("" : : "r"(&marker) : "memory");
     uptr previous = g_gc->conservative_stack_low;
-    if (previous == 0) g_gc->conservative_stack_low = (uptr) &marker;
+    if (previous == 0) {
+        g_gc->conservative_stack_low = (uptr) &marker;
+#if MAL_NATIVE_FRAME_WALK
+        g_gc->conservative_stack_frame = (uptr) __builtin_frame_address(0);
+#endif
+    }
     pause(vm);
     g_gc->conservative_stack_low = previous;
 }

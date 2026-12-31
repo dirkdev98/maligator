@@ -572,11 +572,15 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.load64(to, RSP, this.#frameOffset(offset));
 	}
 
+	onFrameStore?: (offset: number) => void;
+
 	storeFrame(from: number, offset: number): void {
+		this.onFrameStore?.(offset);
 		this.store64(from, RSP, this.#frameOffset(offset));
 	}
 
 	storeFrameZero(offset: number): void {
+		this.onFrameStore?.(offset);
 		this.#asm.storeImmAt(64, RSP, this.#frameOffset(offset), 0);
 	}
 
@@ -595,6 +599,7 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	storeFrameDouble(from: number, offset: number): void {
+		this.onFrameStore?.(offset);
 		this.#asm.storeFloatAt(8, RSP, this.#frameOffset(offset), from);
 	}
 

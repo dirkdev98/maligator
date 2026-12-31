@@ -101,7 +101,11 @@ export function positionsOf(object: Uint8Array): ReadonlyMap<number, ReturnPosit
 	const returns = verifyPositions(table, count, (message) => {
 		throw new Error(message);
 	});
-	return new Map(returns.map((position) => [position.offset, position]));
+	return new Map(
+		returns
+			.filter(({ hidden }) => !hidden)
+			.map((position) => [position.offset, position]),
+	);
 }
 
 /** The registers that code of either backend keeps the VM in and copies roots through. */

@@ -660,7 +660,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		else this.emit(ldr(to, this.#farFrame(offset), offset & 0xfff));
 	}
 
+	onFrameStore?: (offset: number) => void;
+
 	storeFrame(from: General, offset: number): void {
+		this.onFrameStore?.(offset);
 		if (offset <= DIRECT_OFFSET) this.emit(str(from, SP, offset));
 		else this.emit(str(from, this.#farFrame(offset), offset & 0xfff));
 	}
@@ -695,6 +698,7 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	storeFrameDouble(from: Double, offset: number): void {
+		this.onFrameStore?.(offset);
 		if (offset <= DIRECT_OFFSET) this.emit(strD(from, SP, offset));
 		else this.emit(strD(from, this.#farFrame(offset), offset & 0xfff));
 	}

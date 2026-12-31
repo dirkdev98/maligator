@@ -125,6 +125,7 @@ tests/native/gc-root-source-lifecycle.test.ts
 tests/native/gc-many-root-sources.test.ts
 tests/native/gc-satb-overflow.test.ts
 tests/native/gc-snapshot-overlap.test.ts
+tests/native/native-frame-maps.test.ts
 tests/native/gc-worker-capacity.test.ts
 tests/native/gc-weak-cleanup.test.ts
 tests/native/platform-execution.test.ts

@@ -383,6 +383,7 @@ export function verifyArm64Text(
 		new Uint8Array(view.buffer, view.byteOffset + textOffset + size, textSize - size),
 		positionCount,
 		fail,
+		frameSize,
 	);
 	for (const { offset } of returns)
 		if (offset * 4 > size || !isCall(word(offset * 4 - 4)))

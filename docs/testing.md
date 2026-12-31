@@ -1131,12 +1131,13 @@ recursion, closures over mutable locals, handlers around throwing callees and al
 in loops. Each program builds in-process through the driver as an executable with
 allocated registers, a spill-only executable, with an arm64 pack a narrow one of either
 kind, and a portable image, and each must print what Node prints and exit alike, also
-under `MAL_GC_STRESS`. A narrow executable has the few registers of x64 and garbage in
-every register that an operation of the machine may change, so it finds lowering that is
-right only by what ARM64 leaves alone. A mismatch is reduced while it persists, and the
-run directory under `.cache/regalloc-fuzz/` keeps its seed with the original and reduced
-programs. `--print` shows the program of a seed, and `tests/poc/regalloc-fuzz.test.ts`
-keeps a fixed sample in the driver lane.
+under `MAL_GC_STRESS` with `MAL_GC_VERIFY`, where a collection overwrites every frame
+word that the code says it no longer needs. A narrow executable has the few registers of
+x64 and garbage in every register that an operation of the machine may change, so it
+finds lowering that is right only by what ARM64 leaves alone. A mismatch is reduced
+while it persists, and the run directory under `.cache/regalloc-fuzz/` keeps its seed
+with the original and reduced programs. `--print` shows the program of a seed, and
+`tests/poc/regalloc-fuzz.test.ts` keeps a fixed sample in the driver lane.
 
 ```sh
 node bench/poc/regalloc-fuzz/run.ts --seed 42 --count 200

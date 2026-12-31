@@ -91,6 +91,14 @@ __asm__(
 #error "mal_fiber_switch: unsupported architecture (need aarch64 or x86_64)"
 #endif
 
+#if MAL_NATIVE_FRAME_WALK
+uptr mal_fiber_saved_frame(const MalFiber *fiber, uptr *return_address) {
+    const uptr *record = (const uptr *) ((uptr) fiber->ctx_sp + MAL_FIBER_RET_OFFSET);
+    *return_address = record[0];
+    return record[-1];
+}
+#endif
+
 /* ---------------------------------------------------------------------------
  * Bootstrap: the return target baked into a fresh fiber's fake frame.
  * --------------------------------------------------------------------------- */

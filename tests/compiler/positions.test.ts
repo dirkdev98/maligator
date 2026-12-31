@@ -90,7 +90,34 @@ test("a table gives back where each call returns to and where its exception goes
 		}));
 	for (const unit of [1, 4])
 		for (const listed of [returns, returns.slice(2, 4), []])
-			expect(read(unit, listed)).toEqual(listed);
+			expect(read(unit, listed)).toMatchObject(listed);
+});
+
+test("a table gives back which words of the frame a call needs, also for one that a trace doesn't show", () => {
+	const maps = [[0x7f, 0x01], [0x05]];
+	const returns = [
+		{ offset: 8, entry: 1, constructs: false, map: 1 },
+		{ offset: 12, entry: 0, constructs: false, map: 0, hidden: true },
+		{ offset: 20, entry: 2, constructs: true },
+	];
+	const read = (frameSize: number) =>
+		verifyPositions(
+			encodePositions(
+				{ rows: Int32Array.of(0, 1, 0, 9), names: [] },
+				{ returns, unit: 1, maps: { words: 9, maps } },
+			),
+			2,
+			(message) => {
+				throw new Error(message);
+			},
+			frameSize,
+		).map(({ offset, map, hidden }) => ({ offset, map, hidden }));
+	expect(read(72)).toEqual([
+		{ offset: 8, map: 1, hidden: false },
+		{ offset: 12, map: 0, hidden: true },
+		{ offset: 20, map: undefined, hidden: false },
+	]);
+	expect(() => read(64)).toThrow("the maps have 9 words of the frame");
 });
 
 test("a function's line counts every ECMAScript line terminator before it", () => {

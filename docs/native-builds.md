@@ -131,8 +131,8 @@ definition rows have names of their own (`src/driver/component.ts`), so a progra
 contain the same modules as the compiler, or be the compiler. The process numbers the
 component's functions after the program's on the first `eval`, and each isolate that
 calls `eval` then creates the state they need. Until then a program pays for the
-component only with the size of its executable. The component has no root maps, which
-would nearly double its code, so while it runs a collection scans the stack
+component only with the size of its executable. The component doesn't publish exact
+roots, which would nearly double its code, so while it runs a collection scans the stack
 conservatively, also in a program built with `--precise-roots`.
 
 The component also carries the built-ins implemented in TypeScript as portable images,

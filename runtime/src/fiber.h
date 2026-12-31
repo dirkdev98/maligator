@@ -130,6 +130,11 @@ void mal_fiber_switch(void **from_sp, void **to_sp);
 MalFiber *mal_fiber_create(
     MalVm *vm, void (*entry)(void *), void *arg, usize stack_size, i32 value_stack_capacity);
 
+#if MAL_NATIVE_FRAME_WALK
+/* The suspended context restores both the frame pointer and the resume PC. */
+uptr mal_fiber_saved_frame(const MalFiber *fiber, uptr *return_address);
+#endif
+
 /* Initialize the main fiber in place: it adopts the OS stack and the MalVm's
  * already-allocated argument buffer. Registered on the list. */
 void mal_fiber_init_main(MalFiber *main_fiber, MalVm *vm);
