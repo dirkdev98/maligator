@@ -9197,7 +9197,11 @@ function encode<Relocation>(
 			const barrier = asm.label();
 			const stored = readBoxed(value, ARG3);
 			const kindsOf = (value: number) => current.types[value]!;
-			if (!current.guesses || !goesOverNumber(analysis, index, kindsOf, mayBeHeap))
+			const isTested = (guess: number) => locationOf(guess) !== NO_LOCATION;
+			if (
+				!current.guesses ||
+				!goesOverNumber(analysis, index, kindsOf, mayBeHeap, isTested)
+			)
 				requireNoMarking(barrier);
 			if (mayBeHeap(value)) {
 				asm.payload(CELL, readBoxed(view, T0));

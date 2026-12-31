@@ -87,6 +87,23 @@ for (const [name, make] of Object.entries(shapes)) {
 	);
 }
 
+/** Puts an object over the number that it read, in a loop between the read and its own store. */
+function passThrough(list, at, value, rounds) {
+	const was = list[at];
+	for (let round = 0; ; round++) {
+		if (round >= rounds) break;
+		list[at] = value;
+	}
+	list[at] = was + 1;
+	return list[at];
+}
+
+let passed = 0;
+const counters = [1, 2, 3, 4];
+for (let turn = 0; turn < 20000; turn++)
+	passed += passThrough(counters, turn & 3, { turn }, turn % 3);
+console.log(passed, counters.join());
+
 let total = 0;
 for (let turn = 0; turn < 300; turn++) {
 	const list = Array.from({ length: 200 }, (_, index) =>
