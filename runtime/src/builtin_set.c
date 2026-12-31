@@ -1302,34 +1302,34 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(set_methods, MAL_SET_METHODS)
 #undef MAL_SET_METHODS
 
 // What compiled code enters, which only answers for a Set and the argument that the method reads.
-static MalValue mal_builtin_set_add_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+static MAL_COMPILED_CALL MalValue mal_builtin_set_add_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     if (count != ~1 || !mal_value_is_set_object(receiver)) MAL_NATIVE_DECLINE();
     mal_set_object_add(mal_value_to_set_object(receiver), first);
     return receiver;
 }
 
-static MalValue mal_builtin_set_has_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+static MAL_COMPILED_CALL MalValue mal_builtin_set_has_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     if (count != ~1 || !mal_value_is_set_object(receiver)) MAL_NATIVE_DECLINE();
     return mal_value_new_boolean(mal_set_object_has(mal_value_to_set_object(receiver), first));
 }
 
-static MalValue mal_builtin_set_delete_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+static MAL_COMPILED_CALL MalValue mal_builtin_set_delete_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     if (count != ~1 || !mal_value_is_set_object(receiver)) MAL_NATIVE_DECLINE();
     return mal_value_new_boolean(mal_set_object_delete(mal_value_to_set_object(receiver), first));
 }
 
-static MalValue mal_builtin_weak_set_add_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+static MAL_COMPILED_CALL MalValue mal_builtin_weak_set_add_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     if (count != ~1 || !mal_value_is_weak_set_object(receiver)) MAL_NATIVE_DECLINE();
     if (!mal_weak_key_can_be_held(first)) MAL_NATIVE_DECLINE();
     return mal_builtin_weak_set_add_key(vm, receiver, first);
 }
 
-static MalValue mal_builtin_weak_set_has_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+static MAL_COMPILED_CALL MalValue mal_builtin_weak_set_has_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     if (count != ~1 || !mal_value_is_weak_set_object(receiver)) MAL_NATIVE_DECLINE();
     return mal_value_new_boolean(mal_weak_set_object_has(mal_value_to_weak_set_object(receiver), first));
 }
 
-static MalValue mal_builtin_weak_set_delete_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+static MAL_COMPILED_CALL MalValue mal_builtin_weak_set_delete_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     if (count != ~1 || !mal_value_is_weak_set_object(receiver)) MAL_NATIVE_DECLINE();
     return mal_value_new_boolean(mal_weak_set_object_delete(mal_value_to_weak_set_object(receiver), first));
 }

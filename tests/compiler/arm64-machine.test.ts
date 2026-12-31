@@ -194,7 +194,4 @@ describe("a destination that is an operand", () => {
 
 test("a constant is stored through the zero register when it is 0", () => {
 	expect(words((m) => m.storeConstant32(0, VM, 8))).toEqual([A.strW(A.ZR, VM, 8)]);
-	expect(words((m) => m.storeWithConstant32(1, 0, VM, 8))).toEqual([
-		A.stpW(1, A.ZR, VM, 8),
-	]);
 });

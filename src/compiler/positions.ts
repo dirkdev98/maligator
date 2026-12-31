@@ -5,6 +5,27 @@ import type { PositionTable } from "./ir.ts";
 const ALIGNMENT = 4;
 
 /**
+ * Where the calls of a function return to, by ascending `offset` in its code. A trace that
+ * finds such an address shows the entry of the position table there: one more than its row,
+ * or zero for the function without a position. An address that isn't listed leaves the
+ * function out.
+ */
+export interface ReturnPosition {
+	readonly offset: number;
+	readonly entry: number;
+	/** Whether the call is a `new`, which its callee doesn't tell by itself. */
+	readonly constructs: boolean;
+}
+
+/** The returns of a function, with the bytes that every offset is a multiple of. */
+export interface ReturnTable {
+	readonly returns: ReadonlyArray<ReturnPosition>;
+	readonly unit: number;
+}
+
+const NO_RETURNS: ReturnTable = { returns: [], unit: 1 };
+
+/**
  * A position table as the runtime reads it: a stream of numbers and names. A number has
  * six bits per byte, the lowest first, and `0x40` in every byte but its last.
  *
@@ -12,6 +33,10 @@ const ALIGNMENT = 4;
  * scans every word for calls and address computations to repair, and takes what follows the
  * last word that isn't zero as room for other families. So every byte stays below `0x80`,
  * since the top byte of an ARM64 `BL` or `ADRP` doesn't, and `POSITIONS_END` closes the table.
+ *
+ * It starts with how many bytes the returns take. Per return, the units of code since the
+ * one before it, then the zigzag difference in entry with that one, times two, plus one for
+ * a `new`.
  *
  * Per row, the zigzag difference in column with the row before it, times two, plus one
  * when the line changed. In that case the column counts from zero, and the zigzag
@@ -23,26 +48,60 @@ const ALIGNMENT = 4;
  * `NameEscape.high` there gives the next byte its high bit, and `NameEscape.control` stands before
  * a byte that is itself one of the two.
  */
-export function encodePositions({ rows, names }: PositionTable): Uint8Array {
+export function encodePositions(
+	{ rows, names }: Pick<PositionTable, "rows" | "names">,
+	returns: ReturnTable = NO_RETURNS,
+): Uint8Array {
 	const bytes: Array<number> = [];
-	if (rows.length === 0) return Uint8Array.from(bytes);
-	const number = (value: number) => {
-		for (; value > 0x3f; value >>>= 6) bytes.push((value & 0x3f) | 0x40);
-		bytes.push(value);
-	};
-	const zigzag = (value: number) => ((value << 1) ^ (value >> 31)) >>> 0;
+	const listed = encodeReturns(returns);
+	writeNumber(bytes, listed.length);
+	for (const byte of listed) bytes.push(byte);
+	if (rows.length > 0) {
+		writeRows(bytes, rows);
+		writeNames(bytes, names);
+	}
+	bytes.push(POSITIONS_END);
+	while (bytes.length % ALIGNMENT !== 0) bytes.push(0);
+	return Uint8Array.from(bytes);
+}
+
+function writeNumber(bytes: Array<number>, value: number): void {
+	for (; value > 0x3f; value >>>= 6) bytes.push((value & 0x3f) | 0x40);
+	bytes.push(value);
+}
+
+function zigzag(value: number): number {
+	return ((value << 1) ^ (value >> 31)) >>> 0;
+}
+
+function encodeReturns({ returns, unit }: ReturnTable): Array<number> {
+	const bytes: Array<number> = [];
+	let after = 0;
+	let shown = 0;
+	for (const { offset, entry, constructs } of returns) {
+		writeNumber(bytes, (offset - after) / unit);
+		writeNumber(bytes, zigzag(entry - shown) * 2 + Number(constructs));
+		after = offset;
+		shown = entry;
+	}
+	return bytes;
+}
+
+function writeRows(bytes: Array<number>, rows: Int32Array): void {
 	let line = 0;
 	let column = 0;
 	for (let at = 0; at < rows.length; at += 2) {
 		const moved = rows[at]! !== line;
 		if (moved) column = 0;
-		number(zigzag(rows[at + 1]! - column) * 2 + Number(moved));
-		if (moved) number(zigzag(rows[at]! - line));
+		writeNumber(bytes, zigzag(rows[at + 1]! - column) * 2 + Number(moved));
+		if (moved) writeNumber(bytes, zigzag(rows[at]! - line));
 		line = rows[at]!;
 		column = rows[at + 1]!;
 	}
+}
 
-	number(names.length);
+function writeNames(bytes: Array<number>, names: PositionTable["names"]): void {
+	writeNumber(bytes, names.length);
 	const encoder = new TextEncoder();
 	const known = new Map<string, number>();
 	let previous = 0;
@@ -56,9 +115,9 @@ export function encodePositions({ rows, names }: PositionTable): Uint8Array {
 		const { length } = added;
 		let escapes = 0;
 		for (let at = 0; at < length; at++) if (isEscaped(added[at]!)) escapes++;
-		number((row - previous) * 4 + kind);
-		number(known.get(name.slice(0, shared)) ?? 0);
-		number(length + escapes);
+		writeNumber(bytes, (row - previous) * 4 + kind);
+		writeNumber(bytes, known.get(name.slice(0, shared)) ?? 0);
+		writeNumber(bytes, length + escapes);
 		for (let at = 0; at < length; at++) {
 			const byte = added[at]!;
 			if (isEscaped(byte)) bytes.push(byte > 0x7f ? NameEscape.high : NameEscape.control);
@@ -67,9 +126,6 @@ export function encodePositions({ rows, names }: PositionTable): Uint8Array {
 		previous = row;
 		if (!known.has(name)) known.set(name, index + 1);
 	});
-	bytes.push(POSITIONS_END);
-	while (bytes.length % ALIGNMENT !== 0) bytes.push(0);
-	return Uint8Array.from(bytes);
 }
 
 /** Whether another byte precedes this one of a name. */
@@ -79,13 +135,14 @@ function isEscaped(byte: number): boolean {
 
 /**
  * Checks that `bytes` hold a table of `count` rows and nothing after it, and that a patch
- * can't take them for code or for free room.
+ * can't take them for code or for free room. Returns what it lists of the function's calls,
+ * with offsets in units of code.
  */
 export function verifyPositions(
 	bytes: Uint8Array,
 	count: number,
 	fail: (message: string) => never,
-): void {
+): ReadonlyArray<ReturnPosition> {
 	const { length: size } = bytes;
 	for (let index = 0; index < size; index++)
 		if (bytes[index]! > 0x7f) fail("a position table word can look like code");
@@ -101,6 +158,20 @@ export function verifyPositions(
 		}
 	};
 	const signed = (value: number) => (value >>> 1) ^ -(value & 1);
+	const returns: Array<ReturnPosition> = [];
+	const listed = number();
+	const rowsAt = at + listed;
+	for (let offset = 0, entry = 0; at < rowsAt;) {
+		const distance = number();
+		const moved = number();
+		offset += distance;
+		entry += signed(moved >>> 1);
+		if (distance === 0) fail(`two calls return to ${offset}`);
+		if (entry < 0 || entry > count)
+			fail(`the call that returns to ${offset} has entry ${entry} of ${count}`);
+		returns.push({ offset, entry, constructs: (moved & 1) !== 0 });
+	}
+	if (at !== rowsAt) fail(`${listed} bytes of returns end at ${at}`);
 	let line = 0;
 	let column = 0;
 	for (let row = 0; row < count; row++) {
@@ -124,9 +195,10 @@ export function verifyPositions(
 			const length = number();
 			at += length;
 		}
-		if (bytes[at++] !== POSITIONS_END) fail("the position table has no end");
 	}
+	if (bytes[at++] !== POSITIONS_END) fail("the position table has no end");
 	const left = bytes.length - at;
 	if (left < 0 || left >= ALIGNMENT || bytes.subarray(at).some((byte) => byte !== 0))
 		fail(`a position table of ${bytes.length} bytes ends at ${at}`);
+	return returns;
 }

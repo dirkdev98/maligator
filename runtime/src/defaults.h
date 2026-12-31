@@ -59,6 +59,17 @@ typedef size_t usize;
 #define MAL_TAIL_RETURN return
 #endif
 
+// What compiled code enters takes the VM in the register that compiled code keeps it in, so
+// that a call between two compiled functions neither passes nor saves it. Clang has one for
+// that which every C function preserves: x20 on AArch64 and r13 on x86-64.
+#if defined(__aarch64__) || defined(__x86_64__)
+#define MAL_COMPILED_CALL __attribute__((swiftcall))
+#define MAL_COMPILED_VM __attribute__((swift_context))
+#else
+#define MAL_COMPILED_CALL
+#define MAL_COMPILED_VM
+#endif
+
 /* Production-faithful source profiler. Profile builds opt in explicitly so
  * ordinary binaries retain identical generated/runtime code and cache identity. */
 #ifndef MAL_PROFILE

@@ -304,10 +304,20 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * there `entry_state` is the suspended activation, `args` null, `arg_count` the
  * resume mode and `new_target` the value sent. A throw leaves the exception pending
  * and returns anything.
+ *
+ * The VM comes in the register that generated code keeps it in for its whole body, which
+ * every function preserves, so a call between two of them doesn't have to pass it.
  */
-typedef MalValue (*MalPocEntry)(
-    MalVm *vm, MalValue this_value, const MalValue *args, int32_t arg_count, MalValue new_target,
-    MalEnv *captures, MalValue callee, void *entry_state);
+#if defined(__aarch64__) || defined(__x86_64__)
+#define MAL_POC_COMPILED_CALL __attribute__((swiftcall))
+#define MAL_POC_COMPILED_VM __attribute__((swift_context))
+#else
+#define MAL_POC_COMPILED_CALL
+#define MAL_POC_COMPILED_VM
+#endif
+typedef MAL_POC_COMPILED_CALL MalValue (*MalPocEntry)(
+    MalValue this_value, int32_t arg_count, const MalValue *args, MalValue new_target,
+    MalEnv *captures, MalValue callee, void *entry_state, MAL_POC_COMPILED_VM MalVm *vm);
 
 /* A resumption continues with the sent value, or throws it at the suspension. */
 #define MAL_POC_RESUME_NEXT 0
@@ -322,7 +332,7 @@ typedef MalValue (*MalPocEntry)(
  *
  * The function's `name` follows the row: `name_length` Latin-1 bytes, or UTF-16
  * units under MAL_POC_DEFINITION_WIDE_NAME, zero-padded to a multiple of the row's
- * alignment.
+ * alignment. A private entry of a function has MAL_POC_ENTRY_NAME_LENGTH there and no name.
  * Native rows refer to a shared NUL-terminated URL path relative to the source
  * root. Launch rows carry their `file` bytes of UTF-8 path after the name, padded
  * the same way. Worker entry rows can then carry NUL-terminated URLs relative to
@@ -342,7 +352,8 @@ typedef struct MalPocDefinition {
     uint32_t flags;
     /*
      * The rows of the function's position table, which starts `positions` bytes after
-     * `entry`, or after the row itself for a row added at launch.
+     * `entry`, or after the row itself for a row added at launch. A table also says where
+     * the function's calls return to, so a function without rows has one too.
      */
     int32_t position_count;
     int32_t positions;
@@ -371,12 +382,15 @@ typedef struct MalPocDefinition {
     int32_t copied_count;
     /*
      * The row of the function's entry that takes its two or three parameters as Numbers
-     * and returns one, which a builtin calls for a callback. Null when it has none.
+     * and returns one, which a builtin calls for a callback. Null when it has none. In the
+     * row of a private entry, the row of the function that a trace shows for it.
      */
     const struct MalPocDefinition *numbers;
     /* The entry that gives an iterator consumer done and value, or null. */
     const struct MalPocDefinition *iterator_next;
 } MalPocDefinition;
+
+#define MAL_POC_ENTRY_NAME_LENGTH (-1)
 
 /* What one copied position stands for, in the order of the position table. */
 typedef struct MalPocCopiedPosition {
@@ -522,17 +536,6 @@ typedef struct MalPocFrameDescriptor {
 #define MAL_POC_FRAMES_SECTION "mal_js_frames"
 #endif
 
-/* A native body's payload. The saved return address identifies its code. */
-typedef struct MalPocFrameRecord {
-    int32_t function;
-    int32_t position;
-} MalPocFrameRecord;
-
-typedef struct MalPocAliasFrameRecord {
-    int32_t reported;
-    MalPocFrameRecord frame;
-} MalPocAliasFrameRecord;
-
 /* Marks the descriptor in the record of a class constructor. */
 #define MAL_POC_CONSTRUCTOR_FRAME ((uintptr_t) 1)
 
@@ -543,8 +546,10 @@ typedef struct MalPocAliasFrameRecord {
 typedef struct MalPocFrame {
     const MalPocFrameDescriptor *descriptor;
     uintptr_t frame;
+    /* What a trace shows, and the function whose table has the position. */
     int32_t function;
     int32_t position;
+    int32_t code;
 } MalPocFrame;
 
 #define MAL_POC_NAME_HASH_LENGTH_BITS 6
@@ -1240,24 +1245,22 @@ MalValue mal_poc_object_new(
  * only changes its target. `count` is the complement of how many arguments there are when
  * `first`, `second` and `third` hold them, and otherwise `first` is the address of a vector.
  */
-MalValue mal_poc_call_dispatched(
-    MalVm *vm,
+MAL_POC_COMPILED_CALL MalValue mal_poc_call_dispatched(
     MalValue receiver,
-    MalValue first,
     int32_t count,
+    MalValue first,
     MalValue second,
     MalEnv *environment,
     MalValue callee,
-    void *third
+    void *third,
+    MAL_POC_COMPILED_VM MalVm *vm
 );
-/** `callee(...args)` with `receiver` as `this`. `new_target` and `environment` hold nothing. */
+/** `callee(...args)` with `receiver` as `this`. */
 MalValue mal_poc_call_method(
     MalVm *vm,
     MalValue receiver,
     const MalValue *args,
     int32_t count,
-    MalValue new_target,
-    void *environment,
     MalValue callee
 );
 MalValue mal_poc_regexp_exec_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
@@ -1355,7 +1358,7 @@ MalValue mal_poc_leave(MalVm *vm, MalValue result);
  */
 MalValue mal_poc_leave_fields(MalVm *vm, MalValue result, MalValue *fields, int32_t count);
 /** Throws the RangeError of a stack overflow, for a frame that would cross the stack limit. */
-void mal_poc_stack_overflow(MalVm *vm, uintptr_t unreserved_frame);
+void mal_poc_stack_overflow(MalVm *vm);
 /*
  * The interned string of `name`, which the calling isolate caches in `key` once it
  * interned it. Never throws: interning fails only when memory is exhausted, which

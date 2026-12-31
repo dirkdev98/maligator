@@ -6,6 +6,7 @@ import { Op, successors } from "./ir.ts";
 import type { ArgumentVectors, FamilyIr } from "./ir.ts";
 import { liveAfter } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
+import type { ReturnPosition } from "./positions.ts";
 import {
 	captureVectors,
 	exactRootCandidates,
@@ -33,7 +34,7 @@ import { ANY } from "./value-types.ts";
 
 /**
  * What a call out of compiled code does and asks of the code that makes it. Both backends
- * publish roots, store a position and look for an exception by this one description, so
+ * publish roots, name a position and look for an exception by this one description, so
  * an exit cannot be a leaf in one of them and collect in the other.
  */
 export interface Exit {
@@ -67,6 +68,8 @@ export interface Exit {
 export interface TakenExit {
 	readonly symbol: string;
 	readonly exit: Exit;
+	/** What a trace taken during the call shows of the function, or nothing to leave it out. */
+	readonly shown: Pick<ReturnPosition, "entry" | "constructs"> | undefined;
 }
 
 function exitFromRow(row: OperationRow): Exit {
@@ -238,10 +241,10 @@ export function exitRead(
 	symbol: string,
 	exit: Exit,
 ): number {
-	const { collects, reenters, polls, traces } = exit;
+	const { collects, reenters, polls } = exit;
 	if (taker === "end") return NO_READ;
 	if (typeof taker !== "number") {
-		if (reenters || traces)
+		if (reenters)
 			throw new Error(`${ir.name}: a check of the stack calls a helper that may do more`);
 		return taker === "entry" ? 0 : 2 * pollPosition(ir, taker.poll);
 	}

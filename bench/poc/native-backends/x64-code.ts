@@ -6,6 +6,7 @@ import {
 	RBX,
 	RCX,
 	RDX,
+	R13,
 	RSP,
 } from "../../../src/compiler/x64/assembler.ts";
 
@@ -36,7 +37,7 @@ export interface X64Ceilings {
 		/** Reloads of a slot that a register of the same block held since the last call. */
 		repeatedLoads: number;
 	};
-	/** Uses of `rbx`, which holds the VM. Without it every block below needs a reload. */
+	/** Uses of `r13`, which holds the VM. Without it every block below needs a reload. */
 	vm: { uses: number; usesInLoops: number; blocks: number; blocksInLoops: number };
 }
 
@@ -95,7 +96,7 @@ const ARGUMENTS = [7, 6, RDX, RCX, 8, 9, 10].reduce(
 	(mask, reg) => mask | bit(reg),
 	0xff << DOUBLE,
 );
-const KEPT_BY_CALLS = [RBX, RBP, RSP, 12, 13, 14, 15].reduce(
+const KEPT_BY_CALLS = [RBX, RBP, RSP, 12, R13, 14, 15].reduce(
 	(mask, reg) => mask | bit(reg),
 	0,
 );
@@ -512,7 +513,7 @@ export function measureX64(code: Uint8Array): X64Ceilings {
 			}
 			held.add(disp);
 		}
-		if (reads & bit(RBX)) {
+		if (reads & bit(R13)) {
 			result.vm.uses++;
 			result.vm.usesInLoops += looped;
 			if (!blockUsesVm) {
@@ -528,7 +529,7 @@ export function measureX64(code: Uint8Array): X64Ceilings {
 				row.loads++;
 				row.inLoops += looped;
 				if (base === RSP) row.fromFrame++;
-				if (base === RBX) row.fromVm++;
+				if (base === R13) row.fromVm++;
 				// The memory form keeps the address bytes, so the register form is what goes.
 				row.bytes += use.length;
 			}

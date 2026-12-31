@@ -20,14 +20,14 @@ import { Arm64Machine, DIRECT_OFFSET, roles } from "./machine.ts";
 type Format = ObjectFormat<MachineFunction<Relocation>>;
 
 /**
- * AAPCS64 keeps x19-x28 and the low halves of v8-v15 across calls. x19 holds the VM. No
+ * AAPCS64 keeps x19-x28 and the low halves of v8-v15 across calls. x20 holds the VM. No
  * value is allocated to x0-x7, which pass arguments, to the temporaries among x9-x17, to
  * x18, which macOS reserves, or to d0-d7 and d28-d31.
  */
 const registers = {
 	general: registerPool(
 		KEPT_REGISTERS.arm64.general,
-		[20, 21, 22, 23, 24, 25, 26, 27, 28],
+		[19, 21, 22, 23, 24, 25, 26, 27, 28],
 	),
 	double: registerPool(KEPT_REGISTERS.arm64.double, [8, 9, 10, 11, 12, 13, 14, 15]),
 };
@@ -72,6 +72,7 @@ function machO(minimumOs: string, sdk: string): Format {
 					segment: DEFINITION_SEGMENT,
 					name: DEFINITION_SECTION,
 					bytes: row,
+					isLiveSupport: true,
 					relocations: [
 						{ ...entry!, kind: "pointer64" },
 						{
@@ -122,7 +123,6 @@ function machO(minimumOs: string, sdk: string): Format {
 				referencedRows,
 				...(code.entryAdapter === undefined ? {} : { entryAdapter: code.entryAdapter }),
 				frameSize: code.frameSize,
-				frameRecordSize: code.frameRecordSize,
 			});
 		},
 	};
@@ -135,6 +135,7 @@ function arm64(format: Format, baseline: boolean): Target<Relocation> {
 		registers,
 		roles,
 		stackArguments: 0,
+		codeUnit: 4,
 		immediates: 0xfff,
 		int32Immediates: { min: -0xfff, factor: 1 },
 		reach: { word: DIRECT_OFFSET, byte: 0xfff },

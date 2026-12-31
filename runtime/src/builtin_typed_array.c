@@ -822,7 +822,7 @@ static MalValue mal_ta_fill(MalVm *vm, MalValue this_value, const MalValue *args
 }
 
 /** What compiled code enters, which only answers when every argument is a Number. */
-static MalValue mal_ta_fill_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+static MAL_COMPILED_CALL MalValue mal_ta_fill_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     MalValue values[3] = {first, count == ~2 ? second : MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     if (count == 3) memcpy(values, (const MalValue *) (uptr) first, sizeof values);
     else if (count != ~1 && count != ~2) MAL_NATIVE_DECLINE();

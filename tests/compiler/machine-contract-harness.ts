@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect } from "vitest";
+import { VM_WORDS, VM_WORDS_OFFSET } from "../../src/compiler/abi.ts";
 import type { Relocation } from "../../src/compiler/arm64/assembler.ts";
 import { elfSymbol, EM_AARCH64, writeElfObject } from "../../src/compiler/elf.ts";
 import type { MachineCode } from "../../src/compiler/machine.ts";
@@ -23,6 +24,9 @@ export interface Probe {
 	readonly memory: ReadonlyMap<number, Word>;
 	readonly initialMemory: ReadonlyMap<number, bigint>;
 }
+
+/** Where the memory of a probe has a VM, of which only the words that code reads are filled in. */
+export const PROBE_VM = { address: 4096 } satisfies Word;
 
 const width = { x64: { gp: 16, fp: 16 }, arm64: { gp: 31, fp: 32 } } as const;
 
@@ -316,7 +320,8 @@ export function executeProbes(arch: Architecture, probes: ReadonlyArray<Probe>):
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-_Alignas(16) unsigned char memory[${Math.max(0, ...windows) + 8}];
+_Alignas(16) unsigned char memory[${PROBE_VM.address + VM_WORDS_OFFSET + 8 * VM_WORDS.length}];
+static const uint64_t vm_words[] = {${VM_WORDS.map(word).join(",")}};
 void run_probe(void (*code)(void), const uint64_t *, uint64_t *);
 ${probes.map((_, i) => `void probe_${i}(void);`).join("\n")}
 static const struct {
@@ -329,6 +334,7 @@ ${fixtures.join("\n")}
 int main(void) {
   uint64_t address = (uintptr_t)memory;
   uint64_t output[${gp + fp}] = {0};
+  memcpy(memory + ${PROBE_VM.address + VM_WORDS_OFFSET}, vm_words, sizeof(vm_words));
   fwrite(&address, 8, 1, stdout);
   fflush(stdout);
   for (size_t i = 0; i < sizeof(fixtures)/sizeof(*fixtures); i++) {

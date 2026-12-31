@@ -4985,7 +4985,7 @@ static MalValue mal_string_leaf_pad(
         if (result != MAL_VALUE_EMPTY) return result; \
         return mal_vm_call_known_native(vm, method, receiver, args, count); \
     } \
-    [[maybe_unused]] static MalValue mal_string_direct_##name(MAL_NATIVE_DIRECT_PARAMETERS) { \
+    [[maybe_unused]] static MAL_COMPILED_CALL MalValue mal_string_direct_##name(MAL_NATIVE_DIRECT_PARAMETERS) { \
         if (count < 0) { \
             MalValue values[2] = {first, second}; \
             MalValue result = mal_string_answer_##name(vm, receiver, values, ~count); \

@@ -282,7 +282,7 @@ static_assert(_Generic((MalPocEntry) nullptr, MalCompiledFunction: true, default
 static_assert(offsetof(MalPocCopiedPosition, caller) == 8, "mal_poc.h copied position caller");
 static_assert(offsetof(MalPocCopiedPosition, constructs) == 12, "mal_poc.h copied position constructs");
 #if !MAL_NATIVE_FRAME_WALK
-#error "compiled frames name themselves through frame records, which this target's stack walk does not read"
+#error "a trace finds compiled code by the addresses that calls return to, which this target's stack walk does not follow"
 #endif
 static_assert(sizeof(MalPocFrameDescriptor) == sizeof(MalCompiledFrameDesc), "mal_poc.h frame descriptor size");
 static_assert(
@@ -294,11 +294,7 @@ static_assert(offsetof(MalPocFrame, frame) == offsetof(MalExecutorFrameRecord, f
 static_assert(offsetof(MalPocFrame, function) == offsetof(MalExecutorFrameRecord, row.function_index), "mal_poc.h record function");
 static_assert(
     offsetof(MalPocFrame, position) == offsetof(MalExecutorFrameRecord, row.position_entry), "mal_poc.h record position");
-static_assert(sizeof(MalPocFrameRecord) == sizeof(MalNativeFrame), "mal_poc.h native frame record size");
-static_assert(offsetof(MalPocFrameRecord, function) == offsetof(MalNativeFrame, function_index), "mal_poc.h native frame function");
-static_assert(offsetof(MalPocFrameRecord, position) == offsetof(MalNativeFrame, position_entry), "mal_poc.h native frame position");
-static_assert(sizeof(MalPocAliasFrameRecord) == sizeof(MalNativeAliasFrame), "mal_poc.h alias frame record size");
-static_assert(offsetof(MalPocAliasFrameRecord, reported) == offsetof(MalNativeAliasFrame, reported), "mal_poc.h alias frame function");
+static_assert(offsetof(MalPocFrame, code) == offsetof(MalExecutorFrameRecord, row.code_index), "mal_poc.h record code");
 static_assert(sizeof(((MalPocSite *) nullptr)->cache) == sizeof(MalInlineCache), "mal_poc.h site cache size");
 static_assert(_Alignof(MalInlineCache) <= _Alignof(uint64_t), "mal_poc.h site cache alignment");
 static_assert(MAL_POC_SITE_CONSTANT_OFFSET == offsetof(MalPocSite, constant), "mal_poc.h site constant");
@@ -367,7 +363,7 @@ static usize mal_poc_padded(usize bytes) {
 }
 
 static bool mal_poc_row_well_formed(const MalPocDefinition *row, bool launched) {
-    return row->name_length >= 0 &&
+    return (row->name_length >= 0 || (row->name_length == MAL_POC_ENTRY_NAME_LENGTH && row->numbers != nullptr)) &&
         (!(row->flags & (MAL_POC_DEFINITION_CONSTRUCTOR | MAL_POC_DEFINITION_COMMONJS)) ||
             row->flags >> MAL_POC_DEFINITION_COUNT_SHIFT <= MAL_SHAPE_MAX_INLINE_SLOTS) &&
         (!(row->flags & (MAL_POC_DEFINITION_ASYNC | MAL_POC_DEFINITION_GENERATOR)) ||
@@ -378,7 +374,7 @@ static bool mal_poc_row_well_formed(const MalPocDefinition *row, bool launched) 
         (launched ? row->file >= 0 : row->file != 0) && row->worker_alias_bytes >= 0 &&
         (!(row->worker_alias_bytes || (row->flags & MAL_POC_DEFINITION_POOL_ENTRY)) ||
             (row->flags & MAL_POC_DEFINITION_WORKER_ENTRY)) &&
-        row->position_count >= 0 && (row->position_count == 0 || row->positions > 0) && row->line >= 1 &&
+        row->position_count >= 0 && row->positions > 0 && row->line >= 1 &&
         row->column >= 0 && row->site_count >= 0 && row->key_count >= 0 &&
         row->copied_count >= 0 && row->copied_count <= row->position_count;
 }
@@ -409,6 +405,7 @@ static void mal_poc_layout_add(MalPocDefinitionLayout *layout, const MalPocDefin
 }
 
 static usize mal_poc_name_bytes(const MalPocDefinition *row) {
+    if (row->name_length == MAL_POC_ENTRY_NAME_LENGTH) return 0;
     return (usize) row->name_length * (row->flags & MAL_POC_DEFINITION_WIDE_NAME ? sizeof(c16) : sizeof(u8));
 }
 
@@ -509,37 +506,138 @@ static MalString *mal_poc_source_path(MalVm *vm, const MalPocDefinition *row) {
     return mal_string_from_utf8(&vm->heap, (const byte *) file, launched ? (usize) row->file : strlen(file));
 }
 #if MAL_NATIVE_FRAME_WALK
-/*
- * Native code belongs to its linked definition. Bounding the program and the
- * component separately keeps the common C frames out of the definition walk.
- */
-static MalNativeCodeRange mal_poc_frame_range(const byte *start, const byte *end) {
-    uptr low = UINTPTR_MAX;
-    uptr high = 0;
-    MalPocDefinition *row = (MalPocDefinition *) start;
-    while (row != nullptr && (const byte *) row < end) {
-        uptr first = (uptr) row->entry;
-        uptr past = first + (uptr) row->positions;
-        if (first < low) low = first;
-        if (past > high) high = past;
-        row = mal_poc_next_definition(row, end);
+/* The linked code of a program or a component, by address. */
+typedef struct MalPocCode {
+    /* Around all of it, which keeps the runtime's own frames out of the search. */
+    uptr start;
+    usize size;
+    MalPocDefinition *const *rows;
+    i32 count;
+} MalPocCode;
+
+static int mal_poc_compare_entries(const void *left, const void *right) {
+    uptr first = (uptr) (*(MalPocDefinition *const *) left)->entry;
+    uptr second = (uptr) (*(MalPocDefinition *const *) right)->entry;
+    return (first > second) - (first < second);
+}
+
+static MalPocCode mal_poc_code_of(MalPocDefinition *const *rows, i32 count) {
+    if (count == 0) return (MalPocCode) {0};
+    bool ordered = true;
+    for (i32 index = 1; ordered && index < count; index++) ordered = rows[index - 1]->entry <= rows[index]->entry;
+    if (!ordered) {
+        // A patch of a development image moves a function that grew.
+        MalPocDefinition **sorted = malloc((usize) count * sizeof *sorted);
+        if (sorted == nullptr) abort();
+        memcpy(sorted, rows, (usize) count * sizeof *sorted);
+        qsort(sorted, (usize) count, sizeof *sorted, mal_poc_compare_entries);
+        rows = sorted;
     }
-    return high > low ? (MalNativeCodeRange) {.start = low, .size = high - low} : (MalNativeCodeRange) {0};
+    const uptr start = (uptr) rows[0]->entry;
+    const MalPocDefinition *last = rows[count - 1];
+    return (MalPocCode) {
+        .start = start,
+        .size = (uptr) last->entry + (uptr) last->positions - start,
+        .rows = rows,
+        .count = count,
+    };
 }
 
-static MalNativeCodeRanges native_ranges;
-
-static void mal_poc_load_frame_ranges(void) {
-    native_ranges.program = mal_poc_frame_range(mal_poc_definitions_start, mal_poc_definitions_end);
+/* Null until the first trace, and for the component until an isolate adds it. */
+static _Atomic(const MalPocCode *) program_code;
 #if MAL_REALMS
-    native_ranges.component = mal_poc_frame_range(mal_poc_component.definitions_start, mal_poc_component.definitions_end);
+static _Atomic(const MalPocCode *) component_code;
 #endif
+
+static void mal_poc_load_program_code(void) {
+    static MalPocCode code;
+    code = mal_poc_code_of(&definition_rows[1], linked_row_count);
+    atomic_store_explicit(&program_code, &code, memory_order_release);
 }
 
-static const MalNativeCodeRanges *mal_poc_native_code_ranges(void) {
-    static pthread_once_t once = PTHREAD_ONCE_INIT;
-    if (pthread_once(&once, mal_poc_load_frame_ranges) != 0) abort();
-    return &native_ranges;
+/* The row of the function that a call before `address` belongs to, or nullptr. */
+static const MalPocDefinition *mal_poc_code_before(const MalPocCode *code, uptr address) {
+    if (address - code->start - 1 >= code->size) return nullptr;
+    i32 low = 0;
+    i32 high = code->count - 1;
+    while (low < high) {
+        i32 middle = low + (high - low + 1) / 2;
+        if ((uptr) code->rows[middle]->entry < address) low = middle;
+        else high = middle - 1;
+    }
+    const MalPocDefinition *row = code->rows[low];
+    return address - (uptr) row->entry - 1 < (uptr) row->positions ? row : nullptr;
+}
+
+/* The bytes that every distance in a list of returns is a multiple of. */
+#if defined(__aarch64__)
+#define MAL_POC_CODE_UNIT 4
+#else
+#define MAL_POC_CODE_UNIT 1
+#endif
+
+/* Finds `address` among the returns that the table of `row` starts with. */
+static MalNativeReturn mal_poc_read_return(const MalPocDefinition *row, uptr address) {
+    MalPocPositionReader returns = {
+        .at = (const uint8_t *) row->entry + row->positions, .end = (const uint8_t *) UINTPTR_MAX};
+    const u32 listed = mal_poc_read_number(&returns);
+    returns.end = returns.at + listed;
+    const u32 wanted = (u32) (address - (uptr) row->entry) / MAL_POC_CODE_UNIT;
+    u32 after = 0;
+    u32 entry = 0;
+    u32 moved = 0;
+    while (after < wanted && returns.at < returns.end) {
+        after += mal_poc_read_number(&returns);
+        moved = mal_poc_read_number(&returns);
+        entry += (u32) mal_poc_read_difference(moved >> 1);
+    }
+    if (after != wanted) return (MalNativeReturn) {.frame = {.function_index = -1}};
+    const MalPocDefinition *shown = row->name_length == MAL_POC_ENTRY_NAME_LENGTH ? row->numbers : row;
+    return (MalNativeReturn) {
+        .frame = {.function_index = shown->function, .position_entry = (i32) entry, .code_index = row->function},
+        .constructs = moved & 1,
+    };
+}
+
+/*
+ * What traces found before, by address, since a program that throws a lot captures the same
+ * calls over and over and a table has to be read from its start.
+ */
+#define MAL_POC_KNOWN_RETURNS 256
+struct MalPocKnownReturns {
+    struct {
+        uptr address;
+        MalNativeReturn found;
+    } rows[MAL_POC_KNOWN_RETURNS];
+};
+
+static MalPocIsolateState *mal_poc_state_of(MalVm *vm);
+
+static const MalNativeReturn *mal_poc_native_return(MalVm *vm, uptr address) {
+    const MalPocCode *code = atomic_load_explicit(&program_code, memory_order_acquire);
+    if (code == nullptr) {
+        static pthread_once_t once = PTHREAD_ONCE_INIT;
+        if (pthread_once(&once, mal_poc_load_program_code) != 0) abort();
+        code = atomic_load_explicit(&program_code, memory_order_acquire);
+    }
+#if MAL_REALMS
+    const MalPocCode *component = atomic_load_explicit(&component_code, memory_order_acquire);
+    if (component != nullptr && address - component->start - 1 < component->size) code = component;
+#endif
+    if (address - code->start - 1 >= code->size) return nullptr;
+    MalPocIsolateState *state = mal_poc_state_of(vm);
+    if (state->known_returns == nullptr) {
+        state->known_returns = calloc(1, sizeof *state->known_returns);
+        if (state->known_returns == nullptr) abort();
+    }
+    const usize slot = address / MAL_POC_CODE_UNIT % MAL_POC_KNOWN_RETURNS;
+    if (state->known_returns->rows[slot].address != address) {
+        const MalPocDefinition *row = mal_poc_code_before(code, address);
+        if (row == nullptr) return nullptr;
+        state->known_returns->rows[slot].address = address;
+        state->known_returns->rows[slot].found = mal_poc_read_return(row, address);
+    }
+    return &state->known_returns->rows[slot].found;
 }
 #endif
 
@@ -677,13 +775,16 @@ static char *mal_poc_entry_path(const char *url) {
 
 /*
  * A linked row's table follows its function's code. A launch row has no code of its
- * own to follow, so its table follows the row.
+ * own to follow, so its table follows the row. The rows come after the function's returns.
  */
 MalPocPositionReader mal_poc_row_positions(const MalPocDefinition *row, bool launched) {
     const byte *base = launched ? (const byte *) row : (const byte *) row->entry;
     // The compiler checked what it wrote, and a runner what it loaded.
-    return (MalPocPositionReader) {
+    MalPocPositionReader rows = {
         .at = (const uint8_t *) (base + row->positions), .end = (const uint8_t *) UINTPTR_MAX};
+    const u32 returns = mal_poc_read_number(&rows);
+    rows.at += returns;
+    return rows;
 }
 
 static const MalPocDefinition *mal_poc_copied_function(const MalPocCopiedPosition *copied, bool launched) {
@@ -768,13 +869,13 @@ static MalFunction mal_poc_function_of(const MalPocDefinition *row, bool launche
         .takes_register_arguments = !launched,
         .ignores_further_arguments = (row->flags & MAL_POC_DEFINITION_READS_REGISTERS_ALONE) != 0,
         .consecutive_positions = true,
-        .native_code_size = launched ? 0 : (u32) row->positions,
         .has_iterator_next = row->iterator_next != nullptr,
     };
     if (function.has_iterator_next) {
         function.iterator_next = (MalCompiledFunction) row->iterator_next->entry;
-    } else {
-        function.numbers = row->numbers != nullptr ? (MalNumbersFunction) row->numbers->entry : nullptr;
+    } else if (row->numbers != nullptr && row->name_length != MAL_POC_ENTRY_NAME_LENGTH) {
+        // In the row of a private entry it is the row of the function.
+        function.numbers = (MalNumbersFunction) row->numbers->entry;
     }
     return function;
 }
@@ -976,9 +1077,9 @@ void mal_poc_prepare_image(void) {
     if (pthread_once(&image_prepared, mal_poc_prepare_pending) != 0) abort();
 }
 
-MalValue mal_poc_entry(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
-    MalEnv *env, MalValue callee, void *entry_state) {
+MAL_COMPILED_CALL MalValue mal_poc_entry(
+    MalValue this_value, i32 arg_count, const MalValue *args, MalValue new_target,
+    MalEnv *env, MalValue callee, void *entry_state, MAL_COMPILED_VM MalVm *vm) {
     (void) this_value;
     (void) args;
     (void) arg_count;
@@ -1266,6 +1367,7 @@ static void mal_poc_isolate_cleanup(MalVm *vm) {
     vm->compiled_state = nullptr;
     free(state->module_cells);
     free(state->function_values);
+    free(state->known_returns);
     free(state->bigint_literals);
     free(state->own.cells);
     free(state->own.blocks);
@@ -1339,7 +1441,7 @@ static void mal_poc_initialize_isolate(MalVm *vm) {
     static_assert(sizeof words <= sizeof vm->compiled_words);
     memcpy(vm->compiled_words, words, sizeof words);
 #if MAL_NATIVE_FRAME_WALK
-    vm->native_code_ranges = mal_poc_native_code_ranges;
+    vm->native_return = mal_poc_native_return;
 #endif
     mal_gc_register_root_source(mal_poc_mark_isolate_state, nullptr);
     if (!mal_vm_register_runtime_cleanup(vm, mal_poc_isolate_cleanup)) abort();
@@ -1374,6 +1476,11 @@ static void mal_poc_number_component(void) {
         row = mal_poc_next_definition(row, end);
     }
     component_function_end = function + 1;
+#if MAL_NATIVE_FRAME_WALK
+    static MalPocCode code;
+    code = mal_poc_code_of(&definition_rows[program_row_count + 1], function - program_row_count);
+    atomic_store_explicit(&component_code, &code, memory_order_release);
+#endif
 }
 
 void mal_poc_add_component(MalVm *vm) {
@@ -1776,10 +1883,10 @@ __attribute__((cold, noinline)) static bool mal_poc_append_site_name(
     MalVm *vm, MalPocNameKind kind, MalTextBuffer *text) {
     MalNativeFrame frame;
     if (!mal_vm_innermost_compiled_frame(vm, &frame) || frame.position_entry < 1) return false;
-    const MalPocDefinition *definition = mal_poc_definition_at(vm, frame.function_index);
+    const MalPocDefinition *definition = mal_poc_definition_at(vm, frame.code_index);
     i32 row = frame.position_entry - 1;
     if (definition == nullptr || row >= definition->position_count) return false;
-    bool launched = mal_poc_launched_row(frame.function_index);
+    bool launched = mal_poc_launched_row(frame.code_index);
     i32 own = definition->position_count - definition->copied_count;
     if (row >= own) {
         // The function a copied body came from has the name, at the position the copy kept.
@@ -1925,7 +2032,7 @@ static inline __attribute__((always_inline)) MalValue mal_poc_invoke_any(
             MAL_PERF_COUNT(call_cache_compiled_dispatches);
             MalValue result = MAL_OPERATION_PROGRAM_CALL(vm, callee,
                 ((MalPocEntry) definition->entry)(
-                    vm, receiver, args, count, MAL_VALUE_UNDEFINED, closure->creation_env, callee, nullptr));
+                    receiver, count, args, MAL_VALUE_UNDEFINED, closure->creation_env, callee, nullptr, vm));
             mal_vm_realm_switch_to(vm, realm);
             return result;
 #else
@@ -1934,7 +2041,7 @@ static inline __attribute__((always_inline)) MalValue mal_poc_invoke_any(
             MAL_PERF_COUNT(call_cache_compiled_dispatches);
             return MAL_OPERATION_PROGRAM_CALL(vm, callee,
                 ((MalPocEntry) definition->entry)(
-                    vm, receiver, args, count, MAL_VALUE_UNDEFINED, closure->creation_env, callee, nullptr));
+                    receiver, count, args, MAL_VALUE_UNDEFINED, closure->creation_env, callee, nullptr, vm));
 #endif
 #endif
         }
@@ -1978,16 +2085,13 @@ static inline __attribute__((always_inline)) MalValue mal_poc_invoke(
     MalPocEntry entry = mal_poc_plain_entry(vm, callee);
     if (__builtin_expect(entry == nullptr, 0)) return mal_poc_invoke_resolved(vm, callee, receiver, args, count);
     return MAL_OPERATION_PROGRAM_CALL(vm, callee,
-        entry(vm, receiver, args, count, MAL_VALUE_UNDEFINED,
-            mal_value_to_function_object(callee)->creation_env, callee, nullptr));
+        entry(receiver, count, args, MAL_VALUE_UNDEFINED,
+            mal_value_to_function_object(callee)->creation_env, callee, nullptr, vm));
 }
 
 /* Takes the registers of `mal_poc_call_method`, which then needs to move none of them. */
 static __attribute__((noinline)) MalValue mal_poc_call_resolved(
-    MalVm *vm, MalValue receiver, const MalValue *args, int32_t count,
-    MalValue new_target, void *environment, MalValue callee) {
-    (void) new_target;
-    (void) environment;
+    MalVm *vm, MalValue receiver, const MalValue *args, int32_t count, MalValue callee) {
     if (__builtin_expect(vm->gc_stress_enabled, 0)) mal_gc_safepoint(vm);
     return mal_poc_invoke_any(vm, callee, receiver, args, count);
 }
@@ -1998,13 +2102,13 @@ static MalValue mal_poc_call_script(
     MalPocEntry entry = mal_poc_plain_entry(vm, callee);
     if (__builtin_expect(entry == nullptr, 0)) {
         if (count > MAL_NATIVE_DIRECT_ARGUMENTS)
-            return mal_poc_call_resolved(vm, receiver, args, count, MAL_VALUE_UNDEFINED, nullptr, callee);
-        return mal_poc_call_dispatched(vm, receiver, count > 0 ? args[0] : MAL_VALUE_UNDEFINED, ~count,
-            count > 1 ? args[1] : MAL_VALUE_UNDEFINED, nullptr, callee, nullptr);
+            return mal_poc_call_resolved(vm, receiver, args, count, callee);
+        return mal_poc_call_dispatched(receiver, ~count, count > 0 ? args[0] : MAL_VALUE_UNDEFINED,
+            count > 1 ? args[1] : MAL_VALUE_UNDEFINED, nullptr, callee, nullptr, vm);
     }
     return MAL_OPERATION_PROGRAM_CALL(vm, callee,
-        entry(vm, receiver, args, count, MAL_VALUE_UNDEFINED,
-            mal_value_to_function_object(callee)->creation_env, callee, nullptr));
+        entry(receiver, count, args, MAL_VALUE_UNDEFINED,
+            mal_value_to_function_object(callee)->creation_env, callee, nullptr, vm));
 }
 
 MalValue mal_poc_call(MalVm *vm, MalValue callee, const MalValue *args, int32_t count) {
@@ -3442,13 +3546,9 @@ MalValue mal_poc_call_method(
     MalValue receiver,
     const MalValue *args,
     int32_t count,
-    MalValue new_target,
-    void *environment,
     MalValue callee
 ) {
     MAL_POC_HELPER_SCOPE(vm, callMethod);
-    (void) new_target;
-    (void) environment;
     return MAL_OPERATION_RESULT(mal_poc_call_script(vm, callee, receiver, args, count));
 }
 
@@ -3480,19 +3580,19 @@ static inline __attribute__((always_inline)) bool mal_poc_calls_callback(const M
 static_assert(MAL_POC_DISPATCHED_ARGUMENTS == MAL_NATIVE_REGISTER_ARGUMENTS, "arguments in registers");
 
 // Keeps the vector out of the frame of `mal_poc_call_dispatched`, which needs none.
-static __attribute__((noinline)) MalValue mal_poc_call_with_vector(MAL_NATIVE_DIRECT_PARAMETERS) {
+static __attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_poc_call_with_vector(MAL_NATIVE_DIRECT_PARAMETERS) {
     MalValue values[MAL_POC_DISPATCHED_ARGUMENTS] = {first, second, (MalValue) (uptr) entry_state};
     const MalValue *args = count < 0 ? values : (const MalValue *) (uptr) first;
     if (count < 0) count = ~count;
     MalNativeDirect direct;
     if (mal_poc_direct_entry(callee, &direct))
         return MAL_OPERATION_NATIVE_CALL(vm, callee,
-            direct(vm, receiver, (MalValue) (uptr) args, count, MAL_VALUE_UNDEFINED, env, callee, nullptr));
-    return mal_poc_call_resolved(vm, receiver, args, count, MAL_VALUE_UNDEFINED, nullptr, callee);
+            direct(receiver, count, (MalValue) (uptr) args, MAL_VALUE_UNDEFINED, env, callee, nullptr, vm));
+    return mal_poc_call_resolved(vm, receiver, args, count, callee);
 }
 
 // Out of line, since each caller in this file would otherwise get a copy.
-__attribute__((noinline)) MalValue mal_poc_call_dispatched(MAL_NATIVE_DIRECT_PARAMETERS) {
+__attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_poc_call_dispatched(MAL_NATIVE_DIRECT_PARAMETERS) {
     MAL_POC_HELPER_SCOPE(vm, callDispatched);
     if (mal_value_is_native_function_object(callee)) {
         const MalNativeFunctionObject *native = mal_value_to_native_function_object(callee);
@@ -3500,14 +3600,14 @@ __attribute__((noinline)) MalValue mal_poc_call_dispatched(MAL_NATIVE_DIRECT_PAR
         if (!native->has_direct) {
             if (mal_poc_calls_callback(vm, callee))
                 MAL_SCOPED_TAIL_RETURN(mal_vm_call_native_declined(
-                    vm, receiver, first, count, second, env, callee, entry_state));
+                    receiver, count, first, second, env, callee, entry_state, vm));
         } else if (count >= ~MAL_NATIVE_DIRECT_ARGUMENTS) {
             memcpy(&direct, native->trailing, sizeof direct);
             MAL_SCOPED_TAIL_RETURN(MAL_OPERATION_NATIVE_CALL(vm, callee,
-                direct(vm, receiver, first, count, second, env, callee, entry_state)));
+                direct(receiver, count, first, second, env, callee, entry_state, vm)));
         }
     }
-    MAL_SCOPED_TAIL_RETURN(mal_poc_call_with_vector(vm, receiver, first, count, second, env, callee, entry_state));
+    MAL_SCOPED_TAIL_RETURN(mal_poc_call_with_vector(receiver, count, first, second, env, callee, entry_state, vm));
 }
 
 // Keep the ordinary call's argument vector out of the guarded entries' frames.
@@ -3722,12 +3822,9 @@ MalValue mal_poc_leave_fields(MalVm *vm, MalValue result, MalValue *fields, int3
     return MAL_OPERATION_RESULT(result);
 }
 
-void mal_poc_stack_overflow(MalVm *vm, uintptr_t unreserved_frame) {
+void mal_poc_stack_overflow(MalVm *vm) {
     MAL_POC_HELPER_SCOPE(vm, stackOverflow);
-    const uptr previous = vm->native_unreserved_frame;
-    if (unreserved_frame != 0) vm->native_unreserved_frame = unreserved_frame;
     mal_vm_throw_stack_overflow(vm);
-    vm->native_unreserved_frame = previous;
 }
 
 /** Aborts on an allocation failure of an operation that reports no exception. */
@@ -7720,7 +7817,7 @@ static inline __attribute__((always_inline)) bool mal_poc_construct_compiled(
     mal_gc_callee_roots_begin(vm, &roots, receiver, new_target, callee, args, count);
     MalValue value = MAL_OPERATION_PROGRAM_CALL(vm, callee,
         function->compiled(
-            vm, receiver, args, count, new_target, object->creation_env, callee, nullptr));
+            receiver, count, args, new_target, object->creation_env, callee, nullptr, vm));
     mal_gc_callee_roots_end(vm, &roots);
     if (vm->completion.kind == MAL_COMPLETION_THROW ||
         (derived && !mal_vm_check_derived_construct_result(vm, value))) *result = MAL_VALUE_UNDEFINED;

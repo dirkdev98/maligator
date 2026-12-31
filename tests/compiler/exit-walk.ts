@@ -1,7 +1,8 @@
 import {
-	FrameRecord,
+	DEFINITION_SECTION,
+	DefinitionField,
+	ELF_DEFINITION_SECTION,
 	HELPERS,
-	HIDDEN_FRAME,
 	SHARED_CODE,
 	Value,
 	VM_COMPLETION_KIND_OFFSET,
@@ -13,25 +14,17 @@ import {
 	Assembler,
 	Cond,
 	decodeLocalBranch,
-	FP,
 	isAddImm,
 	isBl,
-	ldpPost,
 	ldrb,
-	LR,
-	movSp,
-	movnW,
-	movzW,
 	RET,
-	SP,
 	str,
-	sturW,
 	tstByte,
-	ZR,
 } from "../../src/compiler/arm64/assembler.ts";
 import { readElf } from "../../src/compiler/elf.ts";
 import { exitOf, publishesRoots } from "../../src/compiler/exits.ts";
 import { readMachO, relocationsOf } from "../../src/compiler/macho.ts";
+import { verifyPositions } from "../../src/compiler/positions.ts";
 import { HELPER_SYMBOLS } from "../../src/compiler/runtime-operations.ts";
 import { disassemble } from "./x64-disassembler.ts";
 import type { Disassembly } from "./x64-disassembler.ts";
@@ -40,22 +33,18 @@ import type { Disassembly } from "./x64-disassembler.ts";
 interface Step {
 	/** Makes the function's own root frame the newest one, or the one that was before. */
 	readonly roots?: "publish" | "withdraw";
-	/**
-	 * Stores the entry of the position table that a trace reads, or the one a site passed.
-	 * `HIDDEN_FRAME` leaves the function out of the trace.
-	 */
-	readonly names?: number | "passed";
-	/** The position that a site passes to the shared body it calls. */
-	readonly passes?: number;
 	/** The helper or function it calls. */
 	readonly calls?: string;
+	/**
+	 * The entry of the position table that a trace shows during its call. Without one the
+	 * function isn't in the trace.
+	 */
+	readonly names?: number | undefined;
 	/** Looks whether an exception is pending, or at the flag that a call returned. */
 	readonly tests?: "exception" | "flag";
 	readonly returns?: boolean;
 	/** Puts undefined where the function returns its result. */
 	readonly clearsResult?: boolean;
-	/** Takes down the function's frame, also from inside a shared body. */
-	readonly unwinds?: boolean;
 	/** The instruction it can go to besides the next one. */
 	readonly target?: number;
 	/** What the look before it found when it goes to `target`. */
@@ -94,8 +83,27 @@ function called(symbol: string): Step {
 	return calls === undefined ? {} : { calls };
 }
 
+/** Which entries a function's position table has for its calls, by where they return to. */
+export function positionsOf(object: Uint8Array): ReadonlyMap<number, number> {
+	const { sections } = object[0] === 0x7f ? readElf(object) : readMachO(object);
+	const bytesOf = (...names: ReadonlyArray<string>) => {
+		const { offset, size } = sections.find(({ name }) => names.includes(name))!;
+		return object.subarray(offset, offset + size);
+	};
+	const row = bytesOf(DEFINITION_SECTION, ELF_DEFINITION_SECTION);
+	const fields = new DataView(row.buffer, row.byteOffset);
+	const table = bytesOf(".text", "__text").subarray(
+		fields.getInt32(DefinitionField.positions, true),
+	);
+	const count = fields.getInt32(DefinitionField.positionCount, true);
+	const returns = verifyPositions(table, count, (message) => {
+		throw new Error(message);
+	});
+	return new Map(returns.map(({ offset, entry }) => [offset, entry]));
+}
+
 /** The registers that code of either backend keeps the VM in and copies roots through. */
-const ARM64 = { vm: 19, scratch: 16, passed: 3 };
+const ARM64 = { vm: 20, scratch: 16 };
 
 function arm64Code(object: Uint8Array): Code {
 	const image = readMachO(object);
@@ -108,16 +116,8 @@ function arm64Code(object: Uint8Array): Code {
 	);
 	const setHead = str(ARM64.scratch, ARM64.vm, VM_ROOT_FRAME_HEAD_OFFSET);
 	const readCompletion = ldrb(ARM64.scratch, ARM64.vm, VM_COMPLETION_KIND_OFFSET);
-	const storePosition = sturW(ARM64.scratch, FP, FrameRecord.position);
-	const storeNone = sturW(ZR, FP, FrameRecord.position);
-	const storePassed = sturW(ARM64.passed, FP, FrameRecord.position);
-	const hidden = movnW(ARM64.scratch, 0);
-	const unwind = movSp(SP, FP);
-	const leave = ldpPost(FP, LR, SP, 16);
 	const undefinedResult = constant(0, Value.undefined);
-	/** What a MOVZ of a small number into w<to> puts there. */
-	const small = (word: number, to: number) =>
-		(word & 0xffe0001f) >>> 0 === movzW(to, 0) ? (word >>> 5) & 0xffff : undefined;
+	const positions = positionsOf(object);
 	return {
 		places: [...words.keys()],
 		// CBZ and CBNZ differ in the opcode, B.cond in the condition.
@@ -127,38 +127,21 @@ function arm64Code(object: Uint8Array): Code {
 		step(at) {
 			const word = words[at]!;
 			if (word === RET) return { returns: true, ends: true };
-			// A shared body also reloads the frame pointer and LR, but only the
-			// function's exit releases its local storage before that reload.
-			if (
-				word === unwind ||
-				(words[at + 1] === leave &&
-					words[at + 2] === RET &&
-					((word & 0xffc003e0) >>> 0 === 0xa8c003e0 ||
-						(word & 0xffe00fe0) >>> 0 === 0xf84007e0))
-			)
-				return { unwinds: true };
 			if (undefinedResult.every((each, index) => words[at - index] === each))
 				return { clearsResult: true };
 			// Leaving restores the previous frame from memory, entering takes an address.
 			if (word === setHead)
 				return { roots: isAddImm(words[at - 1]!) ? "publish" : "withdraw" };
-			if (word === storePosition) {
-				const previous = words[at - 1]!;
-				return {
-					names: previous === hidden ? HIDDEN_FRAME : small(previous, ARM64.scratch),
-				};
-			}
-			if (word === storeNone) return { names: 0 };
-			if (word === storePassed) return { names: "passed" };
-			const passes = small(word, ARM64.passed);
-			if (passes !== undefined) return { passes };
 			if (word === readCompletion) return { tests: "exception" };
 			if (word === tstByte(0)) return { tests: "flag" };
 			const symbol = symbols.get(at);
 			if (isBl(word))
-				return symbol === undefined
-					? { enters: at + (((word & 0x3ffffff) << 6) >> 6) }
-					: called(symbol);
+				return {
+					names: positions.get(at + 1),
+					...(symbol === undefined
+						? { enters: at + (((word & 0x3ffffff) << 6) >> 6) }
+						: called(symbol)),
+				};
 			const target = decodeLocalBranch(word, at * 4);
 			if (target === undefined) return {};
 			return {
@@ -199,7 +182,7 @@ export function testsCompletion(
 	index: number,
 ): boolean {
 	const { mnemonic, operands } = instructions[index]!;
-	const kind = "byte ptr [rbx]";
+	const kind = "byte ptr [r13]";
 	if (mnemonic === "cmp" && operands[0] === kind) return Number(operands[1]) === 0;
 	const loaded = instructions[index - 1]?.operands;
 	return (
@@ -209,11 +192,8 @@ export function testsCompletion(
 	);
 }
 
-/** `undefined` as objdump writes it: where the VM has it, or as an immediate before that is known. */
-const UNDEFINED = [
-	`qword ptr [rbx + 0x${(VM_WORDS_OFFSET + 8 * VM_WORDS.indexOf(Value.undefined)).toString(16)}]`,
-	`-0x${(-BigInt.asIntN(64, Value.undefined)).toString(16)}`,
-];
+/** Where the VM has `undefined`, as objdump writes it. */
+const UNDEFINED = `qword ptr [r13 + 0x${(VM_WORDS_OFFSET + 8 * VM_WORDS.indexOf(Value.undefined)).toString(16)}]`;
 
 function x64Code(object: Uint8Array): Code {
 	const { instructions, relocations } = disassemble(object);
@@ -222,14 +202,9 @@ function x64Code(object: Uint8Array): Code {
 	);
 	const places = new Map(instructions.map(({ offset }, index) => [offset, index]));
 	const text = readElf(object).sections.find(({ name }) => name === ".text")!.offset;
-	const head = `qword ptr [rbx + 0x${VM_ROOT_FRAME_HEAD_OFFSET.toString(16)}]`;
-	const inRecord = (field: number) => `dword ptr [rbp - 0x${(-field).toString(16)}]`;
-	const position = inRecord(FrameRecord.position);
-	// The prologue names the position of the function itself.
-	const entry = instructions.find(({ operands }) => operands[0] === position);
+	const head = `qword ptr [r13 + 0x${VM_ROOT_FRAME_HEAD_OFFSET.toString(16)}]`;
+	const positions = positionsOf(object);
 	const after = (at: number) => instructions[places.get(at)! + 1]?.offset ?? -1;
-	const small = (operand: string | undefined) =>
-		/^(0x)?[0-9a-f]+$/.test(operand ?? "") ? Number(operand) : undefined;
 	return {
 		places: [...places.keys()],
 		// A branch out of reach of the short form has an escape byte in front.
@@ -240,27 +215,20 @@ function x64Code(object: Uint8Array): Code {
 			const instruction = instructions[index]!;
 			const { mnemonic, operands, target } = instruction;
 			if (mnemonic === "ret") return { returns: true, ends: true };
-			if (mnemonic === "leave") return { unwinds: true };
-			if (operands[0] === "rax" && UNDEFINED.includes(operands[1]!))
+			if (operands[0] === "rax" && operands[1] === UNDEFINED)
 				return { clearsResult: true };
 			if (operands[0] === head)
 				return {
 					roots: instructions[index - 1]!.mnemonic === "lea" ? "publish" : "withdraw",
 				};
-			if (operands[0] === position && instruction !== entry)
-				return {
-					names:
-						Number(operands[1]) === HIDDEN_FRAME >>> 0
-							? HIDDEN_FRAME
-							: (small(operands[1]) ?? "passed"),
-				};
-			if (mnemonic === "mov" && operands[0] === "ecx" && small(operands[1]) !== undefined)
-				return { passes: small(operands[1])! };
 			if (testsCompletion(instructions, index)) return { tests: "exception" };
 			if (mnemonic === "test" && operands[0] === "al") return { tests: "flag" };
 			if (mnemonic === "call") {
 				const symbol = symbols.get(after(at) - 4);
-				return symbol === undefined ? { enters: target! } : called(symbol);
+				return {
+					names: positions.get(after(at)),
+					...(symbol === undefined ? { enters: target! } : called(symbol)),
+				};
 			}
 			if (target === undefined) return {};
 			// A completion is zero without an exception, and a flag with one.
@@ -293,14 +261,10 @@ interface State {
 	/** Whether the collector sees a root frame of this function. */
 	readonly published: boolean;
 	readonly pending: Pending | undefined;
-	/** Where the shared body that this is part of goes back to. */
+	/** Where the shared body that this is part of goes back to, unless it met an exception. */
 	readonly returnsTo: number | undefined;
-	/** The jump that led to the shared body that this is part of, when it doesn't go back. */
-	readonly jumpedFrom: number | undefined;
-	/** The position that a trace would show. */
+	/** What a trace shows during a call of that shared body. */
 	readonly position: number | undefined;
-	/** The position that the instruction before this one passes to a shared body. */
-	readonly passed: number | undefined;
 	/** Whether the function would return undefined. */
 	readonly isCleared: boolean;
 }
@@ -335,7 +299,7 @@ export interface WalkedCall {
  * throw, so nothing later can hide what an exit left behind. The two edges of a test are
  * different paths: only one with an exception may reach a handler, and it may reach nothing
  * else but the end of the function, which then returns undefined. A shared body continues
- * in the state of each site that calls it or jumps there, and the site in that of the body.
+ * in the state of each site that calls it, and the site in that of the body.
  * Returns the calls it met.
  */
 export function walkExits(
@@ -359,7 +323,7 @@ export function walkExits(
 		throw new Error(`the instruction at ${at.toString(16)} ${reason}`);
 	};
 	const reach = (at: number, state: State) => {
-		const place = `${at} ${state.returnsTo} ${state.jumpedFrom}`;
+		const place = `${at} ${state.returnsTo}`;
 		const known = states.get(place) ?? new Map<string, State>();
 		states.set(place, known);
 		const kind = kindOf(state);
@@ -379,14 +343,13 @@ export function walkExits(
 		published: false,
 		pending: undefined,
 		returnsTo: undefined,
-		jumpedFrom: undefined,
-		position: launcher ? HIDDEN_FRAME : undefined,
-		passed: undefined,
+		position: undefined,
 		isCleared: false,
 	});
 	for (let path = open.pop(); path !== undefined; path = open.pop()) {
 		const [at, state] = path;
-		let { published, pending, returnsTo, jumpedFrom, position, isCleared } = state;
+		let { published, pending, isCleared } = state;
+		const { returnsTo } = state;
 		const answer = pending && exitOf(pending.call).answer;
 		const step = stepAt(at);
 		if (pending?.known === "compared" && step.on === undefined)
@@ -396,15 +359,15 @@ export function walkExits(
 			published = !published;
 		}
 		if (step.clearsResult === true) isCleared = true;
-		const jumps = step.ends === true && step.target !== undefined;
-		const passed = step.passes ?? (jumps ? state.passed : undefined);
-		if (step.names !== undefined)
-			position = step.names === "passed" ? state.passed : step.names;
 		if (step.enters !== undefined) {
 			if (pending !== undefined) refuse(at, `calls on after ${pending.call}`);
-			if (returnsTo !== undefined || jumpedFrom !== undefined)
-				refuse(at, "calls a shared body from another");
-			reach(step.enters, { ...state, published, returnsTo: code.next(at) });
+			if (returnsTo !== undefined) refuse(at, "calls a shared body from another");
+			reach(step.enters, {
+				...state,
+				published,
+				returnsTo: code.next(at),
+				position: step.names,
+			});
 			continue;
 		}
 		if (step.calls !== undefined) {
@@ -421,13 +384,17 @@ export function walkExits(
 				refuse(at, `calls on after ${pending.call}`);
 			if (published !== (preciseRoots && publishesRoots(exit)))
 				refuse(at, `calls ${symbol} with${published ? "" : "out"} a root frame`);
-			if (exit.traces && position === undefined)
-				refuse(at, `calls ${symbol} without its position`);
+			const position = returnsTo === undefined ? step.names : state.position;
+			// A function that has no frame yet, or only ends, needn't be in a trace.
+			const mayHide =
+				launcher || exit.answer === "return" || symbol === HELPERS.stackOverflow;
+			if (position === undefined ? exit.traces && !mayHide : launcher || !exit.traces)
+				refuse(at, `calls ${symbol} with position ${position}`);
 			const after = code.next(at);
 			isCleared = false;
-			calls.set(`${at} ${returnsTo} ${jumpedFrom}`, {
+			calls.set(`${at} ${returnsTo}`, {
 				symbol,
-				position: exit.traces ? position : undefined,
+				position,
 				handledAt: () =>
 					exit.answer === "none" || exit.answer === "return"
 						? []
@@ -437,7 +404,6 @@ export function walkExits(
 				exit.answer === "none"
 					? undefined
 					: { call: symbol, known: exit.answer === "leave" ? "thrown" : "unknown" };
-			position = launcher ? HIDDEN_FRAME : undefined;
 		}
 		if (step.tests === "exception") {
 			if (pending?.known !== "unknown" || (answer !== "test" && answer !== "terminated"))
@@ -447,7 +413,6 @@ export function walkExits(
 		// Helpers return flags of other kinds too.
 		if (step.tests === "flag" && answer === "flag" && pending!.known === "unknown")
 			pending = { ...pending!, known: "compared" };
-		if (step.unwinds) returnsTo = jumpedFrom = undefined;
 		if (step.returns) {
 			if (published && returnsTo === undefined) refuse(at, "returns with a root frame");
 			if (pending !== undefined && pending.known !== "thrown" && answer !== "return")
@@ -461,8 +426,7 @@ export function walkExits(
 					...state,
 					published,
 					returnsTo: undefined,
-					position,
-					passed: undefined,
+					position: undefined,
 				});
 			}
 			continue;
@@ -475,18 +439,16 @@ export function walkExits(
 						? found
 						: undefined
 					: pending;
+			// With an exception a shared body leaves for the end of the function.
+			const isShared = left?.known !== "thrown";
 			reach(to, {
 				published,
 				pending: left,
-				returnsTo,
-				jumpedFrom,
-				position,
-				passed,
+				returnsTo: isShared ? returnsTo : undefined,
+				position: isShared ? state.position : undefined,
 				isCleared,
 			});
 		};
-		// Only a site that jumps to a shared body passes it anything.
-		if (jumps && passed !== undefined) jumpedFrom = at;
 		if (step.target !== undefined) go(step.target, step.on);
 		if (!step.ends) go(code.next(at), opposite(step.on ?? "clear"));
 	}
@@ -551,12 +513,12 @@ function destinations(stepAt: (at: number) => Step, next: (at: number) => number
 			handlers.set(from, known);
 			return known;
 		},
-		/** The entries that the first calls with a position name in the code of `handler`. */
+		/** The entries that a trace shows during the first calls in the code of `handler`. */
 		firstPositions: (handler: number): ReadonlyArray<number> => {
 			const [, handles] = edgesOf(next(handler));
 			return follow(handles, ({ names }) => names !== undefined).flatMap((at) => {
 				const { names } = stepAt(at);
-				return typeof names === "number" ? [names] : [];
+				return names === undefined ? [] : [names];
 			});
 		},
 	};

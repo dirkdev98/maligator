@@ -93,7 +93,7 @@ describe.each(["arm64/machine.ts", "x64/machine.ts"])("%s", (machine) => {
 		).toEqual([]);
 	});
 
-	test("knows of the runtime how values are encoded, where the VM has such words and where the frame record is", () => {
+	test("knows of the runtime how values are encoded and where the VM has such words", () => {
 		const names = importsOf(path.join(compiler, machine)).flatMap(({ file, names }) =>
 			file === path.join(compiler, "abi.ts") ? names : [],
 		);
@@ -104,7 +104,6 @@ describe.each(["arm64/machine.ts", "x64/machine.ts"])("%s", (machine) => {
 			"STATIC_CLASS_HIGH",
 			"Value",
 			"doubleBits",
-			"FrameRecord",
 			"VM_WORDS",
 			"VM_WORDS_OFFSET",
 		]).toEqual(expect.arrayContaining(names));

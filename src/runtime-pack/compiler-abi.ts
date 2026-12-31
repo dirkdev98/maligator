@@ -160,11 +160,6 @@ const TABLES: Readonly<Record<string, (member: string) => string | undefined>> =
 		instance: "MAL_STACK_INITIALIZER_INSTANCE << MAL_POC_POSITION_INITIALIZER_SHIFT",
 		static: "MAL_STACK_INITIALIZER_STATIC << MAL_POC_POSITION_INITIALIZER_SHIFT",
 	}),
-	// The record lies directly below the frame pointer its fields are addressed from.
-	FrameRecord: (member) =>
-		`(int) offsetof(MalPocFrameRecord, ${member}) - (int) sizeof(MalPocFrameRecord)`,
-	FrameAliasRecord: (member) =>
-		`(int) offsetof(MalPocAliasFrameRecord, ${member}) - (int) sizeof(MalPocAliasFrameRecord)`,
 	RootFrame: expressions({
 		prev: "offsetof(MalRootFrame, prev)",
 		descriptor: "offsetof(MalRootFrame, desc)",
@@ -264,8 +259,6 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	POSITIONS_END: "MAL_POC_POSITIONS_END",
 	POSITION_LIMIT: "MAL_POC_POSITION_COLUMN_MASK",
 	COPIED_ROW_SIZE: "sizeof(MalPocCopiedPosition)",
-	FRAME_RECORD_SIZE: "sizeof(MalPocFrameRecord)",
-	FRAME_ALIAS_RECORD_SIZE: "sizeof(MalPocAliasFrameRecord)",
 	NAME_SIZE: "sizeof(MalPocName)",
 	NAME_HASH_SHORT_SEED: "MAL_STRING_HASH_SHORT_SEED",
 	NAME_HASH_SHORT_BASE: "MAL_STRING_HASH_SHORT_BASE",
@@ -304,7 +297,6 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	CACHE_MISSING_SHAPE_OFFSET: "offsetof(MalInlineCache, alternate_missing_shape)",
 	CACHE_MISSING_SHAPES_OFFSET: "offsetof(MalInlineCache, exact_missing.shapes)",
 	CACHE_SIZE: "sizeof(MalInlineCache)",
-	CONSTRUCTING_ROW: "MAL_NATIVE_CONSTRUCTING_ROW",
 	CHAIN_ROWS_BITS: "MAL_INHERITED_STUB_CACHE_BITS",
 	CHAIN_ROWS_SPREAD: "MAL_INHERITED_STUB_SPREAD",
 	TABLE_COUNT_OFFSET: "offsetof(MalTable, entry_count)",
@@ -322,8 +314,6 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 const COMPILER_ONLY: ReadonlySet<string> = new Set([
 	// Goes into the manifest of the pack, which the driver compares.
 	"PACK_ABI_VERSION",
-	// A hidden frame has no source position to encode.
-	"HIDDEN_FRAME",
 	// Names of symbols, segments and sections, which the linker resolves.
 	"MATH_CALLBACKS",
 	"MATH_ENTRIES",
@@ -350,6 +340,9 @@ const HEADER_ONLY: ReadonlySet<string> = new Set([
 	"MAL_POC_FRAMES_SECTION",
 	// Code stores this one and tests for it as a zero word.
 	"MAL_POC_ACTIVE_ARRAY_CURSOR",
+	// Attributes, which keep the VM where `Roles.VM` has it.
+	"MAL_POC_COMPILED_CALL",
+	"MAL_POC_COMPILED_VM",
 ]);
 
 type RuntimeOperation = (typeof RUNTIME)[number];
@@ -558,7 +551,7 @@ function keptAssembly(): ReadonlyArray<string> {
 				`sub sp, sp, #${offset}`,
 				...save,
 				"mov x1, x0",
-				"mov x0, x19",
+				`mov x0, x${arm64Roles.VM}`,
 			]),
 			instructions(`ARM64_LOAD_${mode}`, [...load, `add sp, sp, #${offset}`]),
 		);
@@ -573,7 +566,7 @@ function keptAssembly(): ReadonlyArray<string> {
 			`sub sp, sp, #${narrowBytes}`,
 			"stp x1, x0, [sp]",
 			...narrowDoubles.map((reg, index) => `str d${reg}, [sp, #${(index + 2) * 8}]`),
-			"mov x0, x19",
+			`mov x0, x${arm64Roles.VM}`,
 			"mov x1, x8",
 		]),
 		instructions("ARM64_LOAD_NARROW", [
@@ -594,7 +587,7 @@ function keptAssembly(): ReadonlyArray<string> {
 				"movq %rsi, (%rsp)",
 				"movq %rdi, 8(%rsp)",
 				...fp.map((reg, index) => `movsd %xmm${reg}, ${(index + 2) * 8}(%rsp)`),
-				"movq %rbx, %rdi",
+				"movq %r13, %rdi",
 				"movq %rax, %rsi",
 			]),
 			instructions(`X64_LOAD_${mode}`, [

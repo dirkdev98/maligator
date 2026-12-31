@@ -852,7 +852,7 @@ export const DefinitionField = {
 	parameterCount: 12,
 	/** Zero in an object; the pack's function index for the row once it runs. */
 	function: 16,
-	/** The name's length in code units. */
+	/** The name's length in code units, or `ENTRY_NAME_LENGTH`. */
 	nameLength: 20,
 	/** `DefinitionFlag` bits. */
 	flags: 24,
@@ -877,11 +877,17 @@ export const DefinitionField = {
 	workerAliasBytes: 56,
 	/** How many of the last position rows a copied body reports; see `COPIED_ROW_SIZE`. */
 	copiedCount: 60,
-	/** Points at the row of the function's entry that takes Numbers from C, or null. */
+	/**
+	 * Points at the row of the function's entry that takes Numbers from C, or null. In the
+	 * row of a private entry, at that of its function.
+	 */
 	numbers: 64,
 	/** Points at the row returning iterator result fields, when available. */
 	iteratorNext: 72,
 } as const;
+
+/** The name length of a private entry, which traces show as its function. */
+export const ENTRY_NAME_LENGTH = -1;
 
 /** `MalPocDefinitionFlag`: what a definition row says about its function besides its fields. */
 export const DefinitionFlag = {
@@ -963,7 +969,7 @@ export const PositionName = { called: 0, iterated: 1, private: 2 } as const;
 export const PrivateRefusal = { assign: 0, get: 1, set: 2 } as const;
 /** Stands before a byte of a name that a position table can't hold as it is. */
 export const NameEscape = { high: 1, control: 2 } as const;
-/** Ends every position table that has rows. */
+/** Ends every position table. */
 export const POSITIONS_END = 1;
 
 export function validPositionRow(line: number, column: number): boolean {
@@ -1007,24 +1013,6 @@ export interface SourceOrigin {
 	readonly column: number;
 }
 
-/**
- * `MalPocFrameRecord` lies directly below the frame pointer. The saved return address
- * authenticates the activation before the walk uses the function and position below it.
- */
-export const FRAME_RECORD_SIZE = 8;
-export const FrameRecord = {
-	function: -8,
-	position: -4,
-} as const;
-/** A private entry reports its public function from one extra word. */
-export const FRAME_ALIAS_RECORD_SIZE = 12;
-export const FrameAliasRecord = {
-	reported: -12,
-} as const;
-/** A position that leaves this frame out of the walk. */
-export const HIDDEN_FRAME = -1;
-/** Added to the position of a call that is a `new`, whose callee doesn't tell by itself. */
-export const CONSTRUCTING_ROW = 1 << 30;
 /** Tags a portable executor record when its invocation constructs the receiver. */
 export const CONSTRUCTOR_FRAME = 1;
 

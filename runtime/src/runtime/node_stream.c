@@ -2828,8 +2828,8 @@ static void stream_flow_deliver(MalVm *vm, MalValue receiver, StreamView *view, 
             if (route->leaf_entry != nullptr) {
                 MalHostCallback probe = {.probe_only=true};
                 MalValue result = MAL_OPERATION_PROGRAM_CALL(vm, listener,
-                    route->leaf_entry(vm, receiver, chunk, 1, MAL_VALUE_UNDEFINED,
-                        mal_value_to_function_object(listener)->creation_env, listener, &probe));
+                    route->leaf_entry(receiver, 1, chunk, MAL_VALUE_UNDEFINED,
+                        mal_value_to_function_object(listener)->creation_env, listener, &probe, vm));
                 if (!mal_value_is_empty(result)) {
                     route->ready = mal_value_is_nil(result);
                     if (!route->ready) mal_node_events_flow_listener_result(vm, receiver, chunk, result);
@@ -4105,7 +4105,7 @@ static __attribute__((noinline)) void stream_flow_sync(MalVm *vm, MalValue recei
         if (repeat) {
             MalValue read = route.pins[STREAM_FLOW_PRODUCER];
             MAL_OPERATION_PROGRAM_CALL(vm, read,
-                producer(vm, receiver, &size, 1, MAL_VALUE_UNDEFINED, mal_value_to_function_object(read)->creation_env, read, &pull.scope));
+                producer(receiver, 1, &size, MAL_VALUE_UNDEFINED, mal_value_to_function_object(read)->creation_env, read, &pull.scope, vm));
         } else if (own_read) {
             mal_vm_call_host_callback(vm, frame.values[4], receiver, &size, 1, &pull.scope);
             if (pull.scope.handled) {
@@ -5531,8 +5531,8 @@ static MalValue stream_route_call(MalVm *vm, StreamFlowRoute *route, const MalVa
         MalValue leaf = route->pins[STREAM_FLOW_CONSUMER];
         MalHostCallback probe = {.probe_only=true};
         MalValue value = MAL_OPERATION_PROGRAM_CALL(vm, leaf,
-            route->leaf_entry(vm, MAL_VALUE_UNDEFINED, args + route->first_argument, route->argument_count,
-                MAL_VALUE_UNDEFINED, mal_value_to_function_object(leaf)->creation_env, leaf, &probe));
+            route->leaf_entry(MAL_VALUE_UNDEFINED, route->argument_count, args + route->first_argument,
+                MAL_VALUE_UNDEFINED, mal_value_to_function_object(leaf)->creation_env, leaf, &probe, vm));
         if (!mal_value_is_empty(value)) {
             stream_complete_forwarded_write(&offer);
             stream_native_set_flag(native, STREAM_FLAG_SYNC, false);
@@ -5707,8 +5707,8 @@ static bool stream_probe_transform_stage(MalVm *vm, StreamFlowRoute *route, u32 
         };
         MalCompiledFunction entry = terminal ? route->leaf_entry : route->middle_entries[index];
         MAL_OPERATION_PROGRAM_CALL(vm, function,
-            entry(vm, side->owner, args, countof(args), MAL_VALUE_UNDEFINED,
-                mal_value_to_function_object(function)->creation_env, function, &offer.scope));
+            entry(side->owner, countof(args), args, MAL_VALUE_UNDEFINED,
+                mal_value_to_function_object(function)->creation_env, function, &offer.scope, vm));
         complete = offer.scope.handled;
     }
     data[STREAM_WRITABLE_DATA_LENGTH] = mal_value_from_i32(0);

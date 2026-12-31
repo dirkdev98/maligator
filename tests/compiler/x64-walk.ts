@@ -136,7 +136,9 @@ const addressRegisters = (operand: string) =>
 const OWN = "own";
 /** What a call left behind, or on some path the caller's own value. */
 const LOST = "lost";
-const isCallers = (value: string) => value === LOST || value.startsWith("entry ");
+/** What the caller's own values are read as. The VM comes in r13, for this function to read too. */
+const isCallers = (value: string) =>
+	value === LOST || (value.startsWith("entry ") && value !== "entry r13");
 
 /** Whether a call can have stored a frame word that this code did not store itself. */
 const isFilled = ({ areas }: AbstractState, word: number) =>
@@ -225,10 +227,13 @@ const sharedWrites = (
 				return undefined;
 		}
 		const register = REGISTER.get(operands[0] ?? "");
-		if (register !== undefined && !COMPARES.has(mnemonic)) written.add(register);
+		const reads = COMPARES.has(mnemonic) || mnemonic === "push";
+		if (register !== undefined && !reads) written.add(register);
 		if (operands.length <= 1)
 			IMPLICIT[mnemonic]?.writes.forEach((name) => written.add(name));
 	}
+	// It puts the frame pointer back that it moved for its call.
+	if (body.some(({ mnemonic }) => mnemonic === "leave")) written.delete("rbp");
 	return { written, calls };
 };
 
@@ -465,6 +470,7 @@ export function walkPaths(read: Disassembly) {
 				leaveBody(state);
 			} else if (
 				mnemonic === "mov" &&
+				!REGISTER.has(second!) &&
 				frameOffset(state, first!) === state.rsp &&
 				instructions[index - 1]?.mnemonic === "sub" &&
 				instructions[index - 1]!.operands[0] === "rsp"

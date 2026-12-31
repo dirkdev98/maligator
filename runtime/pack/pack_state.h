@@ -35,6 +35,8 @@ typedef struct MalPocIsolateState {
     MalValue *bigint_literals;
     /* What mal_poc_function_value created, by function index. */
     MalValue *function_values;
+    /* What traces found at the addresses that calls return to. Null until the first one. */
+    struct MalPocKnownReturns *known_returns;
 #if MAL_REALMS
     /* What the component's definitions own, once this isolate added it. */
     MalPocDefinitionState component;

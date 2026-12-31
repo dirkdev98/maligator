@@ -10,7 +10,6 @@ export interface MachineFunction<Relocation = unknown> {
 	readonly positionCount: number;
 	readonly relocations: ReadonlyArray<Relocation>;
 	readonly frameSize: number;
-	readonly frameRecordSize: number;
 	/**
 	 * The family's site section, addressed through `SITE_SYMBOL`: its names and object
 	 * literal rows, which nothing writes at run time. Empty when the family names
@@ -26,7 +25,7 @@ export interface MachineFunction<Relocation = unknown> {
 export interface RowTargets {
 	/** Per copied position: the function that came from. */
 	readonly copied: ReadonlyArray<string>;
-	/** The function's entry that takes Numbers from C. */
+	/** The function's entry that takes Numbers from C, or the function that an entry is one of. */
 	readonly numbers?: string | undefined;
 	/** The function's entry that gives an iterator step `done` and leaves `value` in the arguments. */
 	readonly iteratorNext?: string | undefined;
@@ -99,6 +98,8 @@ export interface Target<Relocation = unknown> extends ObjectFormat<
 	 * adding to the base first.
 	 */
 	readonly reach: { readonly word: number; readonly byte: number };
+	/** What the size of every instruction is a multiple of, in bytes. */
+	readonly codeUnit: number;
 	/** The machine loads and stores half-precision floats. */
 	readonly float16: boolean;
 	/** The pack holds `SHARED_CODE` for these roles. Without it every site has its own copy. */

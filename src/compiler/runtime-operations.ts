@@ -1639,7 +1639,7 @@ const STANDALONE_HELPERS: Partial<Record<Exclude<HelperRole, "toString">, Operat
 			answer: "terminated",
 			traces: false,
 		}),
-		enter: row(Type.boolean, RAISES, uses(), { answer: "flag", traces: false }),
+		enter: row(Type.boolean, RAISES, uses(), { answer: "flag" }),
 		stackOverflow: row(0, RAISES, uses(), {
 			exception: "always",
 			rooted: true,

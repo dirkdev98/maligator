@@ -515,7 +515,7 @@ console.log(preserve({ name: "plum" }, () => {}))`,
 				const end = words.indexOf(RET, body);
 				const save = words.indexOf(SAVE, body);
 				expect(save).toBeGreaterThanOrEqual(body);
-				const restore = save + 2;
+				const restore = save + 3;
 				expect(restore).toBeLessThan(end);
 				expect(words[restore]).toBe(ldpPost(FP, LR, SP, 16));
 				words[restore] = NOP;

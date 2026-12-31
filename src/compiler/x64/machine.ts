@@ -30,7 +30,6 @@ import {
 	invert,
 	RAX,
 	RBP,
-	RBX,
 	RCX,
 	RDI,
 	RDX,
@@ -41,6 +40,7 @@ import {
 	R9,
 	R10,
 	R11,
+	R13,
 } from "./assembler.ts";
 import type { AluOp, Condition, ShiftOp, SseOp, X64Relocation } from "./assembler.ts";
 
@@ -48,20 +48,20 @@ const ARGUMENTS = [RDI, RSI, RDX, RCX, R8, R9] as const;
 export const roles: Roles = {
 	ARGS: ARGUMENTS,
 	RET: RAX,
-	ENTRY: [RDX, R8, R10, RCX],
+	ENTRY: [RDX, RCX, R10, R9],
 	CELL: R8,
 	ROW: R9,
 	WORD: WORD_SCRATCH,
 	LOADED: R10,
 	ELEMENTS: RAX,
-	CALLEE: RAX,
+	CALLEE: R9,
 	T0: RAX,
 	T1: RCX,
 	T2: RDX,
 	DIVIDEND: R8,
 	TAG: R11,
 	SPARE: R11,
-	VM: RBX,
+	VM: R13,
 	FP: RBP,
 	D0: 0,
 	D1: 1,
@@ -72,7 +72,7 @@ export const roles: Roles = {
 	CYCLE_DOUBLE: 13,
 };
 
-const { TAG, D3, LOADED } = roles;
+const { TAG, VM, D3, LOADED } = roles;
 const SCRATCH = 14;
 const OTHER_SCRATCH = 15;
 const PAGE = 4096;
@@ -110,15 +110,12 @@ const SHIFT_OPS: Readonly<Record<Shift, ShiftOp>> = {
 export class X64Machine implements Machine<X64Relocation> {
 	readonly #asm = new Assembler();
 	#shared = false;
-	/** Whether RBX has the VM. */
-	#vm = false;
-
 	/**
 	 * Where the VM has `value`, or 0. An ALU operation that reads it there is 6 to 10 bytes
 	 * shorter than one that first puts it in a register.
 	 */
 	#wordAt(value: bigint): number {
-		return this.#vm ? (WORDS.get(BigInt.asUintN(64, value)) ?? 0) : 0;
+		return WORDS.get(BigInt.asUintN(64, value)) ?? 0;
 	}
 
 	get offset(): number {
@@ -147,10 +144,6 @@ export class X64Machine implements Machine<X64Relocation> {
 
 	keepLastBranchSize(): void {
 		this.#asm.keepLastBranchSize();
-	}
-
-	labelOffset(label: number): number {
-		return this.#asm.labelOffset(label);
 	}
 
 	near(label: number): number {
@@ -195,7 +188,7 @@ export class X64Machine implements Machine<X64Relocation> {
 	): void {
 		const word = this.#wordAt(value);
 		if (word !== 0) {
-			this.#asm.cmpLoadAt(64, a, RBX, word);
+			this.#asm.cmpLoadAt(64, a, VM, word);
 			this.#asm.jcc(CONDITIONS[relation], to);
 			return;
 		}
@@ -335,7 +328,7 @@ export class X64Machine implements Machine<X64Relocation> {
 		else {
 			const word = this.#wordAt(value);
 			if (word === 0) this.#asm.movImm(to, value);
-			else this.#asm.loadAt(64, to, RBX, word);
+			else this.#asm.loadAt(64, to, VM, word);
 		}
 	}
 
@@ -454,11 +447,6 @@ export class X64Machine implements Machine<X64Relocation> {
 
 	storeConstant32(value: number, base: number, offset: number): void {
 		this.#asm.storeImmAt(32, base, offset, value);
-	}
-
-	storeWithConstant32(from: number, value: number, base: number, offset: number): void {
-		this.store32(from, base, offset);
-		this.storeConstant32(value, base, offset + 4);
 	}
 
 	loadFar64(to: number, base: number, offset: number): void {
@@ -699,7 +687,7 @@ export class X64Machine implements Machine<X64Relocation> {
 		const lead = Math.clz32(Number(mask >> 32n));
 		if (word !== 0) {
 			this.move64(to, a);
-			this.#asm.aluLoadAt("and", 64, to, RBX, word);
+			this.#asm.aluLoadAt("and", 64, to, VM, word);
 		} else if (lead === 0) {
 			// One clear bit in the upper half, or as many as leave no shorter way.
 			if (to === a) throw new Error("a mask from the highest bit needs a register");
@@ -1060,7 +1048,7 @@ export class X64Machine implements Machine<X64Relocation> {
 	tagInt32(to: number, from = to): void {
 		this.move64(to, from);
 		const word = this.#wordAt(Value.int32Tag);
-		if (word !== 0) this.#asm.aluLoadAt("or", 64, to, RBX, word);
+		if (word !== 0) this.#asm.aluLoadAt("or", 64, to, VM, word);
 		else if (to === TAG) {
 			// SPARE aliases TAG. Rotate the empty tag field into reach of an immediate OR.
 			this.#asm.shift("rol", 64, to, 16);
@@ -1130,7 +1118,7 @@ export class X64Machine implements Machine<X64Relocation> {
 		const word = this.#wordAt(Value.payload);
 		if (word !== 0) {
 			this.move64(to, from);
-			this.#asm.aluLoadAt("and", 64, to, RBX, word);
+			this.#asm.aluLoadAt("and", 64, to, VM, word);
 			return;
 		}
 		if (to !== from) {
@@ -1426,12 +1414,18 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.bind(done);
 	}
 
-	call(symbol: string, entryOffset?: number): void {
+	call(symbol: string, returnsTo?: number, entryOffset?: number): void {
 		this.#asm.call(symbol, entryOffset);
+		if (returnsTo !== undefined) this.bind(returnsTo);
 	}
 
-	callRegister(to: number): void {
+	callRegister(to: number, returnsTo?: number): void {
 		this.#asm.callRegister(to);
+		if (returnsTo !== undefined) this.bind(returnsTo);
+	}
+
+	labelOffset(label: number): number {
+		return this.#asm.labelOffset(label);
 	}
 
 	continueAt(symbol: string): void {
@@ -1486,7 +1480,7 @@ export class X64Machine implements Machine<X64Relocation> {
 
 	branchIfFrameFits(limitOffset: number, size: number, fits: number): void {
 		this.#asm.leaAt(RAX, RSP, -size);
-		this.#asm.cmpLoadAt(64, RAX, RDI, limitOffset);
+		this.#asm.cmpLoadAt(64, RAX, VM, limitOffset);
 		this.#asm.jcc(Cc.ae, fits);
 	}
 
@@ -1503,31 +1497,25 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.ret();
 	}
 
-	holdVm(): void {
-		this.move64(RBX, RDI);
-		this.#vm = true;
-	}
-
 	branchStackBelow(limitOffset: number, below: number): void {
-		this.#asm.cmpLoadAt(64, RSP, RBX, limitOffset);
+		this.#asm.cmpLoadAt(64, RSP, VM, limitOffset);
 		this.#asm.jcc(Cc.b, below);
 	}
 
-	callLocal(body: number): void {
+	callLocal(body: number, returnsTo?: number): void {
 		this.#asm.callLocal(body);
+		if (returnsTo !== undefined) this.bind(returnsTo);
 	}
 
-	/** Only code that has the VM in its register calls a shared body. */
 	beginShared(): void {
 		this.#shared = true;
-		this.#vm = true;
 	}
 
 	callFromShared(symbol: string): void {
-		// The return address of the body takes one word, and a call needs an even number.
-		this.#asm.aluImm("sub", 64, RSP, 8);
+		this.enterFrame();
 		this.call(symbol);
-		this.#asm.aluImm("add", 64, RSP, 8);
+		// The call left the stack where the frame pointer is.
+		this.#asm.leave();
 	}
 
 	returnFromShared(): void {
@@ -1535,9 +1523,15 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#shared = false;
 	}
 
+	leaveShared(to: number): void {
+		this.#asm.aluImm("add", 64, RSP, 8);
+		this.jump(to);
+		this.#shared = false;
+	}
+
 	leaveSharedUnlessZero(byteOffset: number, to: number): void {
 		const keep = this.label();
-		this.branchByteAt(RBX, byteOffset, false, keep);
+		this.branchByteAt(VM, byteOffset, false, keep);
 		this.#asm.aluImm("add", 64, RSP, 8);
 		this.jump(to);
 		this.bind(keep);

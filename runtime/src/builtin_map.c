@@ -773,45 +773,45 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(map_members_4, MAL_MAP_MEMBERS_4)
 #undef MAL_MAP_MEMBERS_4
 
 // What compiled code enters, which only answers for a Map and the arguments that the method reads.
-static MalValue mal_builtin_map_get_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+static MAL_COMPILED_CALL MalValue mal_builtin_map_get_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     if (count != ~1 || !mal_value_is_map_object(receiver)) MAL_NATIVE_DECLINE();
     return mal_map_object_get_hinted(mal_value_to_map_object(receiver), first);
 }
 
-static MalValue mal_builtin_map_set_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+static MAL_COMPILED_CALL MalValue mal_builtin_map_set_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     if (count != ~2 || !mal_value_is_map_object(receiver)) MAL_NATIVE_DECLINE();
     mal_map_object_set_hinted(mal_value_to_map_object(receiver), first, second);
     return receiver;
 }
 
-static MalValue mal_builtin_map_has_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+static MAL_COMPILED_CALL MalValue mal_builtin_map_has_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     if (count != ~1 || !mal_value_is_map_object(receiver)) MAL_NATIVE_DECLINE();
     return mal_value_new_boolean(mal_map_object_find_hinted(mal_value_to_map_object(receiver), first) != 0);
 }
 
-static MalValue mal_builtin_map_delete_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+static MAL_COMPILED_CALL MalValue mal_builtin_map_delete_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     if (count != ~1 || !mal_value_is_map_object(receiver)) MAL_NATIVE_DECLINE();
     return mal_value_new_boolean(mal_map_object_delete(mal_value_to_map_object(receiver), first));
 }
 
-static MalValue mal_builtin_weak_map_get_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+static MAL_COMPILED_CALL MalValue mal_builtin_weak_map_get_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     if (count != ~1 || !mal_value_is_weak_map_object(receiver)) MAL_NATIVE_DECLINE();
     return mal_weak_map_object_get(mal_value_to_weak_map_object(receiver), first);
 }
 
-static MalValue mal_builtin_weak_map_set_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+static MAL_COMPILED_CALL MalValue mal_builtin_weak_map_set_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     if (count != ~2 || !mal_value_is_weak_map_object(receiver)) MAL_NATIVE_DECLINE();
     if (!mal_weak_key_can_be_held(first)) MAL_NATIVE_DECLINE();
     mal_weak_map_object_set(mal_value_to_weak_map_object(receiver), first, second);
     return receiver;
 }
 
-static MalValue mal_builtin_weak_map_has_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+static MAL_COMPILED_CALL MalValue mal_builtin_weak_map_has_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     if (count != ~1 || !mal_value_is_weak_map_object(receiver)) MAL_NATIVE_DECLINE();
     return mal_value_new_boolean(mal_weak_map_object_has(mal_value_to_weak_map_object(receiver), first));
 }
 
-static MalValue mal_builtin_weak_map_delete_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+static MAL_COMPILED_CALL MalValue mal_builtin_weak_map_delete_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     if (count != ~1 || !mal_value_is_weak_map_object(receiver)) MAL_NATIVE_DECLINE();
     return mal_value_new_boolean(mal_weak_map_object_delete(mal_value_to_weak_map_object(receiver), first));
 }

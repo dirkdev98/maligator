@@ -90,7 +90,7 @@ describe.each([
 						? [
 								"movq %rsi, (%rsp)",
 								"movq %rdi, 8(%rsp)",
-								"movq %rbx, %rdi",
+								"movq %r13, %rdi",
 								"movq %rax, %rsi",
 							]
 						: ["movq (%rsp), %rsi", "movq 8(%rsp), %rdi"],
@@ -99,7 +99,7 @@ describe.each([
 				continue;
 			}
 			// The entry takes its first argument and the VM from registers that are no homes.
-			const passes = direction === "SAVE" ? ["x1", "x0", "x0", "x19"] : [];
+			const passes = direction === "SAVE" ? ["x1", "x0", "x0", "x20"] : [];
 			expect(asm.match(/(?:x|d)[0-9]+/g)).toEqual([...registers, ...passes]);
 			const generalAsm = generated
 				.split("\n")

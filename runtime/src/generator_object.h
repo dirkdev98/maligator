@@ -193,8 +193,8 @@ static inline MalValue mal_vm_call_compiled_coroutine(
     activation->state = MAL_GENERATOR_EXECUTING;
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = mal_value_new_undefined()};
     return MAL_OPERATION_PROGRAM_CALL(vm, suspended->callee,
-        function->compiled(vm, suspended->this_value, nullptr, resume_mode,
-            sent_value, suspended->env, suspended->callee, owner));
+        function->compiled(suspended->this_value, resume_mode, nullptr,
+            sent_value, suspended->env, suspended->callee, owner, vm));
 }
 
 /*

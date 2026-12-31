@@ -16,7 +16,7 @@ export interface LimitsProfile {
 	readonly copy: number;
 	/**
 	 * The same for any other call. A direct call costs as much as ten operations: moving the
-	 * arguments, both frame records, the entry check and unwinding.
+	 * arguments, the frame, the entry check and unwinding.
 	 */
 	readonly copyOnce: number;
 	/**

@@ -426,10 +426,8 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->inherited_property_stub = nullptr;
     vm->builtin_missing_rows = nullptr;
     vm->for_in_lists = nullptr;
-    vm->native_unreserved_frame = 0;
 #if MAL_NATIVE_FRAME_WALK
-    vm->native_code_ranges = nullptr;
-    vm->native_code_bounds = nullptr;
+    vm->native_return = nullptr;
 #endif
     vm->launch = (MalHostLaunchContext) {0};
     vm->iterator_result_shape = nullptr;
@@ -790,8 +788,8 @@ MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValu
 
     MAL_OPERATION_PROGRAM_CALL(vm, wrapper,
         function->compiled(
-            vm, args[Exports], args, 5, mal_value_new_undefined(), nullptr,
-            wrapper, nullptr
+            args[Exports], 5, args, mal_value_new_undefined(), nullptr,
+            wrapper, nullptr, vm
         ));
     if (has_path && vm->completion.kind != MAL_COMPLETION_THROW) {
         MalKey loaded_key = mal_intrinsic_string_key(vm, "loaded");
@@ -1486,7 +1484,7 @@ static void mal_vm_call_image_entry(MalVm *vm, MalCallable *callable) {
     vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
     MalValue value = MAL_OPERATION_PROGRAM_CALL(vm, MAL_VALUE_UNDEFINED,
         entry->compiled(
-            vm, entry_this, nullptr, 0, MAL_VALUE_UNDEFINED, nullptr, MAL_VALUE_UNDEFINED, nullptr
+            entry_this, 0, nullptr, MAL_VALUE_UNDEFINED, nullptr, MAL_VALUE_UNDEFINED, nullptr, vm
         ));
     // A top-level-await module returns a promise whose rejection fails the run.
     if (entry->kind == MAL_FUNCTION_KIND_ASYNC) vm->entry_async_promise = value;
@@ -1837,13 +1835,8 @@ static bool mal_vm_returns_to_construct(uptr return_address) {
     return return_address > g_construct_text_start && return_address < g_construct_text_end;
 }
 
-/* The row of the source position that `frame` published, or -1 for a hidden one. */
-static i32 mal_native_frame_row(const MalNativeFrame *frame) {
-    return frame->position_entry < 0 ? -1 : frame->position_entry & ~MAL_NATIVE_CONSTRUCTING_ROW;
-}
-
 typedef struct MalWalkedFrame {
-    /** The record as of the walk. */
+    /** The activation as of the walk. */
     MalNativeFrame row;
     bool constructor;
 } MalWalkedFrame;
@@ -1873,42 +1866,32 @@ typedef struct MalCompiledFrameWalk {
     /** The frame whose caller the walk examines next; zero before the first chunk. */
     uptr frame;
     uptr top;
-    const MalRuntimeImage *image;
-    const MalNativeCodeRanges *code_ranges;
-    uptr unreserved;
+    MalVm *vm;
+    /** The last address that it looked up, which is the first one of the next frame. */
+    uptr returned_to;
+    /** What was there, or nothing for code of the runtime. */
+    const MalNativeReturn *found;
     bool ended;
 } MalCompiledFrameWalk;
 
 static MalCompiledFrameWalk mal_compiled_frame_walk_start(MalVm *vm) {
-    if (vm->native_code_bounds == nullptr && vm->native_code_ranges != nullptr)
-        vm->native_code_bounds = vm->native_code_ranges();
-    return (MalCompiledFrameWalk) {
-        .top = mal_vm_running_stack_top(vm),
-        .image = vm->runtime_image,
-        .code_ranges = vm->native_code_bounds,
-        .unreserved = vm->native_unreserved_frame,
-    };
+    return (MalCompiledFrameWalk) {.top = mal_vm_running_stack_top(vm), .vm = vm};
 }
 
-static bool mal_vm_in_compiled_code(const MalNativeCodeRanges *ranges, uptr pc) {
-    if (ranges == nullptr) return false;
-#if MAL_REALMS
-    if (pc - ranges->component.start < ranges->component.size) return true;
-#endif
-    return pc - ranges->program.start < ranges->program.size;
+static inline const MalNativeReturn *mal_vm_native_return(MalCompiledFrameWalk *walk, uptr address) {
+    if (address != walk->returned_to) {
+        walk->returned_to = address;
+        walk->found = walk->vm->native_return == nullptr ? nullptr : walk->vm->native_return(walk->vm, address);
+    }
+    return walk->found;
 }
 
-/* Whether the function whose frame record is `link` runs for a `new`: the runtime made the
- * call, or compiled code did and said so where it keeps its position. */
-static __attribute__((no_sanitize("address", "thread"))) bool mal_vm_called_by_new(
-    const uptr *link, uptr top, const MalNativeCodeRanges *ranges
-) {
-    if (mal_vm_returns_to_construct(link[1])) return true;
-    const uptr caller = link[0];
-    if (caller <= (uptr) link || caller >= top || (caller & (sizeof(uptr) - 1)) != 0 ||
-        !mal_vm_in_compiled_code(ranges, link[1])) return false;
-    const i32 position = ((const MalNativeFrame *) caller - 1)->position_entry;
-    return position > 0 && (position & MAL_NATIVE_CONSTRUCTING_ROW) != 0;
+/* Whether the function that returns to `address` runs for a `new`, which the runtime or
+ * compiled code made. */
+static bool mal_vm_called_by_new(MalCompiledFrameWalk *walk, uptr address) {
+    if (mal_vm_returns_to_construct(address)) return true;
+    const MalNativeReturn *caller = mal_vm_native_return(walk, address);
+    return caller != nullptr && caller->constructs;
 }
 
 /* The next compiled frames outwards, at most `capacity`. The walk ends at the first
@@ -1922,10 +1905,8 @@ static __attribute__((noinline, no_sanitize("address", "thread"))) usize mal_vm_
     uptr frame = walk->frame != 0 ? walk->frame : (uptr) __builtin_frame_address(0);
     usize count = 0;
     const uptr top = walk->top;
-    const uptr unreserved = walk->unreserved;
-    const MalNativeCodeRanges *ranges = walk->code_ranges;
-    const MalFunction *functions = ranges != nullptr ? walk->image->functions : nullptr;
-    const u32 function_count = ranges != nullptr ? (u32) walk->image->function_count : 0;
+    // Another walk may have run since the last chunk.
+    walk->returned_to = 0;
     pthread_once(&g_compiled_frames_once, mal_compiled_frames_load);
     while (count < capacity) {
         const uptr *link = (const uptr *) frame;
@@ -1934,33 +1915,23 @@ static __attribute__((noinline, no_sanitize("address", "thread"))) usize mal_vm_
             walk->ended = true;
             break;
         }
-        const uptr pc = link[1];
-        if (mal_vm_in_compiled_code(ranges, pc) && caller != unreserved && caller - frame >= 2 * sizeof(uptr)) {
-            const MalNativeFrame *payload = (const MalNativeFrame *) caller - 1;
-            const i32 function = payload->function_index;
-            const u32 index = function < 0 ? 0u - (u32) function : (u32) function;
-            if (index < function_count) {
-                const MalFunction *code = &functions[index];
-                if (code->consecutive_positions && pc - (uptr) code->compiled < code->native_code_size) {
-                    const i32 position = mal_native_frame_row(payload);
-                    const MalNativeAliasFrame *alias = (const MalNativeAliasFrame *) caller - 1;
-                    const i32 reported = position < 0 ? -1 : (function < 0 ? alias->reported : function);
-                    out[count++] = (MalWalkedFrame) {
-                        .row = {.function_index = reported, .position_entry = position},
-                        .constructor = code->is_class_constructor ||
-                            mal_vm_called_by_new((const uptr *) caller, top, ranges),
-                    };
-                    frame = caller;
-                    continue;
-                }
+        const MalNativeReturn *native = mal_vm_native_return(walk, link[1]);
+        const MalExecutorFrameRecord *record;
+        if (native != nullptr) {
+            // The frames that a trace leaves out include the one a shared call makes, whose
+            // caller is the function itself.
+            if (!mal_native_frame_hidden(&native->frame)) {
+                out[count++] = (MalWalkedFrame) {
+                    .row = native->frame,
+                    .constructor = mal_vm_function(walk->vm, native->frame.code_index)->is_class_constructor,
+                };
+                out[count - 1].constructor |= mal_vm_called_by_new(walk, ((const uptr *) caller)[1]);
             }
-        }
-        const MalExecutorFrameRecord *record = mal_compiled_frame_record(frame, caller);
-        if (record != nullptr) {
+        } else if ((record = mal_compiled_frame_record(frame, caller)) != nullptr) {
             out[count++] = (MalWalkedFrame) {
                 .row = record->row,
                 .constructor = ((uptr) record->desc & MAL_NATIVE_CONSTRUCTOR_FRAME) != 0 ||
-                    mal_vm_called_by_new((const uptr *) caller, top, ranges),
+                    mal_vm_called_by_new(walk, ((const uptr *) caller)[1]),
             };
         }
         frame = caller;
@@ -2495,7 +2466,7 @@ __attribute__((noinline)) MalValue mal_vm_call_known_native(
     return result;
 }
 
-__attribute__((noinline)) MalValue mal_vm_call_native_declined(MAL_NATIVE_DIRECT_PARAMETERS) {
+__attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_vm_call_native_declined(MAL_NATIVE_DIRECT_PARAMETERS) {
     (void) env;
     struct { MalValue slots[MAL_NATIVE_REGISTER_ARGUMENTS]; } values = {
         {first, second, (MalValue) (uptr) entry_state}};
@@ -2539,8 +2510,8 @@ __attribute__((noinline)) MalCompletion mal_vm_call_value(
 #endif
                 MalValue value = MAL_OPERATION_PROGRAM_CALL(vm, callee,
                     function->compiled(
-                        vm, this_value, args, arg_count, mal_value_new_undefined(),
-                        function_object->creation_env, callee, nullptr));
+                        this_value, arg_count, args, mal_value_new_undefined(),
+                        function_object->creation_env, callee, nullptr, vm));
 #if MAL_REALMS
                 mal_vm_realm_switch_to(vm, saved_realm);
 #endif
@@ -2627,7 +2598,7 @@ static __attribute__((noinline)) MalCompletion mal_vm_call_value_general(
         } else {
             MalValue this_value = mal_vm_callee_this(vm, function, resolution.this_value);
             MalValue value = MAL_OPERATION_PROGRAM_CALL(vm, resolution.callee,
-                function->compiled(vm, this_value, resolution.args, resolution.arg_count, MAL_VALUE_UNDEFINED, env, resolution.callee, nullptr));
+                function->compiled(this_value, resolution.arg_count, resolution.args, MAL_VALUE_UNDEFINED, env, resolution.callee, nullptr, vm));
             completion = vm->completion.kind == MAL_COMPLETION_THROW
                 ? vm->completion
                 : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
@@ -2847,7 +2818,7 @@ MalValue mal_vm_construct_compiled(
     MalValue callee
 ) {
     return MAL_OPERATION_PROGRAM_CALL(vm, callee,
-        function->compiled(vm, this_value, args, arg_count, new_target, env, callee, nullptr));
+        function->compiled(this_value, arg_count, args, new_target, env, callee, nullptr, vm));
 }
 
 /** A sloppy callee's primitive or nullish receiver needs OrdinaryCallBindThis first. */
@@ -2861,9 +2832,9 @@ __attribute__((noinline)) static MalValue mal_vm_call_compiled_bound_this(
 ) {
     return MAL_OPERATION_PROGRAM_CALL(vm, callee,
         function->compiled(
-            vm, mal_vm_callee_this(vm, function, this_value), args, arg_count,
+            mal_vm_callee_this(vm, function, this_value), arg_count, args,
             mal_value_new_undefined(), mal_value_to_function_object(callee)->creation_env, callee,
-            nullptr));
+            nullptr, vm));
 }
 
 MalValue mal_vm_call_cached_value(
@@ -2903,8 +2874,8 @@ static inline __attribute__((always_inline)) MalValue mal_vm_dispatch_cached_val
 #endif
                 MalValue value = MAL_OPERATION_PROGRAM_CALL(vm, callee,
                     function->compiled(
-                        vm, mal_vm_callee_this(vm, function, this_value), args, arg_count,
-                        mal_value_new_undefined(), function_object->creation_env, callee, nullptr));
+                        mal_vm_callee_this(vm, function, this_value), arg_count, args,
+                        mal_value_new_undefined(), function_object->creation_env, callee, nullptr, vm));
 #if MAL_REALMS
                 mal_vm_realm_switch_to(vm, saved_realm);
 #endif
@@ -2919,8 +2890,8 @@ static inline __attribute__((always_inline)) MalValue mal_vm_dispatch_cached_val
                 MAL_PERF_COUNT(call_cache_compiled_dispatches);
                 return MAL_OPERATION_PROGRAM_CALL(vm, callee,
                     strict_entry(
-                        vm, this_value, args, arg_count, mal_value_new_undefined(),
-                        function_object->creation_env, callee, nullptr));
+                        this_value, arg_count, args, mal_value_new_undefined(),
+                        function_object->creation_env, callee, nullptr, vm));
             }
             const MalFunction *function = mal_vm_function(vm, function_index);
             if (function->compiled != nullptr && !function->is_class_constructor) {
@@ -2930,8 +2901,8 @@ static inline __attribute__((always_inline)) MalValue mal_vm_dispatch_cached_val
                         vm, function, callee, this_value, args, arg_count);
                 return MAL_OPERATION_PROGRAM_CALL(vm, callee,
                     function->compiled(
-                        vm, this_value, args, arg_count, mal_value_new_undefined(),
-                        function_object->creation_env, callee, nullptr));
+                        this_value, arg_count, args, mal_value_new_undefined(),
+                        function_object->creation_env, callee, nullptr, vm));
             }
         }
 #endif
@@ -3044,7 +3015,7 @@ MalCompletion mal_vm_call_exact_script(
         MalValue callee_this = mal_vm_callee_this(vm, function, this_value);
         MalValue value = MAL_OPERATION_PROGRAM_CALL(vm, callee,
             function->compiled(
-                vm, callee_this, args, arg_count, MAL_VALUE_UNDEFINED, env, callee, nullptr));
+                callee_this, arg_count, args, MAL_VALUE_UNDEFINED, env, callee, nullptr, vm));
         completion = vm->completion.kind == MAL_COMPLETION_THROW
             ? vm->completion
             : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};

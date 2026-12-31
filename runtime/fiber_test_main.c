@@ -48,10 +48,10 @@ static int g_finished = 0;    /* fibers that ran their entry to completion */
 static int g_corruptions = 0; /* held-string mismatches after a GC */
 static int g_callback_context_corruptions = 0;
 
-static MalValue exact_probe_callback(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
+static MAL_COMPILED_CALL MalValue exact_probe_callback(
+    MalValue this_value, i32 arg_count, const MalValue *args,
     MalValue new_target, MalEnv *env, MalValue callee,
-    void *entry_state
+    void *entry_state, MAL_COMPILED_VM MalVm *vm
 ) {
     (void) vm;
     (void) this_value;

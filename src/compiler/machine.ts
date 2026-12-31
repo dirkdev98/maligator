@@ -59,18 +59,40 @@ export interface MachineCode<Relocation = unknown> {
 }
 
 /**
+ * Which argument of a compiled function is what. The VM isn't one of them: it is in
+ * `Roles.VM`, which every function preserves, so a call neither passes nor saves it.
+ *
+ * The first two registers can be homes of values, and other arguments may still read those.
+ * So they get what a site can write last: the receiver, and then a count, which is no value.
+ */
+export const EntryArgument = {
+	receiver: 0,
+	/** The complement of the number of arguments in registers, or the length of the vector. */
+	count: 1,
+	/** The first argument, or the vector. */
+	first: 2,
+	/** The second argument, or new.target. */
+	second: 3,
+	captures: 4,
+	callee: 5,
+	/** The third argument, or what a coroutine resumes. */
+	third: 6,
+} as const;
+
+/**
  * The registers that the lowering names, by what it uses them for. No value is allocated to
  * any of them. A target may give two roles one register where the lowering never needs both
  * at once, which the comments here say.
  */
 export interface Roles {
-	/** The first six arguments of any call. A function's other arguments go by position. */
+	/** The first six arguments of any call, by their position. */
 	readonly ARGS: readonly [General, General, General, General, General, General];
 	/** The result of a call. */
 	readonly RET: General;
 	/**
 	 * Where a private entry takes its parameters by position: a Number in the double register
-	 * of that number, anything else in one of these.
+	 * of that number, anything else in one of these. The first three are those of any call that
+	 * passes arguments in registers. The fourth is that of the callee, which it doesn't take.
 	 */
 	readonly ENTRY: readonly [General, General, General, General];
 	// A property hit keeps its state in these four, next to an object and a key in the second
@@ -81,9 +103,9 @@ export interface Roles {
 	readonly LOADED: General;
 	/** Where the elements of an Array or a view are. May be WORD, or T0. */
 	readonly ELEMENTS: General;
-	/** The loaded function of a guarded call, while the arguments before it are set up. */
+	/** Where a call has its callee, which a guarded one compares before it passes the rest. */
 	readonly CALLEE: General;
-	/** Temporaries for operands and results. T0 may be RET or CALLEE. */
+	/** Temporaries for operands and results. T0 may be RET. */
 	readonly T0: General;
 	readonly T1: General;
 	readonly T2: General;
@@ -98,7 +120,7 @@ export interface Roles {
 	readonly HELD?: General;
 	/** Only a `temp` next to a TAG that holds an operand, and may be TAG itself. */
 	readonly SPARE: General;
-	/** The VM, for the whole body. */
+	/** The VM, always: a function gets it there and no code writes the register. */
 	readonly VM: General;
 	/** The frame record, for the whole body. */
 	readonly FP: General;
@@ -137,7 +159,6 @@ export interface Machine<Relocation = unknown> {
 	enterCode?(inLoop: boolean): void;
 	/** Native entry offsets that callers name cannot move when local branches relax. */
 	keepLastBranchSize?(): void;
-	labelOffset?(label: Label): number;
 	near(label: Label): Label;
 	jump(label: Label): void;
 	branch32(relation: Relation, a: General, b: General, to: Label): void;
@@ -244,8 +265,6 @@ export interface Machine<Relocation = unknown> {
 	storeZero64(base: General, offset: number): void;
 	/** Clobbers TAG. */
 	storeConstant32(value: number, base: General, offset: number): void;
-	/** Stores the low half of `from` at `offset` and an int32 `value` behind it. */
-	storeWithConstant32(from: General, value: number, base: General, offset: number): void;
 	/** For any positive offset below 16 MiB, where the direct forms may not reach. */
 	loadFar64(to: General, base: General, offset: number): void;
 	/** Publishes `from` to other threads after everything stored before it. Clobbers TAG. */
@@ -524,9 +543,15 @@ export interface Machine<Relocation = unknown> {
 	clampToUint8(to: General, from: Double): void;
 
 	// Calls and the frame's own shape. Positions count the arguments of a compiled call or a helper.
-	call(symbol: string, entryOffset?: number): void;
+	/**
+	 * Binds `returnsTo` where the call returns to, by which a stack walk finds the site.
+	 * `entryOffset` is that of an entry behind the start of the function.
+	 */
+	call(symbol: string, returnsTo?: Label, entryOffset?: number): void;
 	/** Calls the code at the address in `to`. */
-	callRegister(to: General): void;
+	callRegister(to: General, returnsTo?: Label): void;
+	/** The byte offset of a bound label, which is only known once the code is finished. */
+	labelOffset(label: Label): number;
 	/** Goes on in other code, which returns where this code would. Only code of the pack does. */
 	continueAt(symbol: string): void;
 	continueAtRegister(to: General): void;
@@ -542,7 +567,7 @@ export interface Machine<Relocation = unknown> {
 	storeIncomingArgument(position: number, offset: number): void;
 	/** Saves the caller's frame pointer and return address and points the frame pointer here. */
 	enterFrame(): void;
-	/** To `fits` when `size` more bytes stay above the limit in the VM, which is still in ARG0. Clobbers TAG and T0. */
+	/** To `fits` when `size` more bytes stay above the limit in the VM. Clobbers TAG and T0. */
 	branchIfFrameFits(limitOffset: number, size: number, fits: Label): void;
 	/**
 	 * Reserves the frame, touching every page on the way. Returns how many registers it
@@ -551,17 +576,18 @@ export interface Machine<Relocation = unknown> {
 	allocateFrame(size: number, savedAtBase?: ReadonlyArray<General>): number;
 	/** Undoes both and returns to the caller. */
 	leaveFrame(): void;
-	/** Moves the VM from ARG0 to its own register, where it stays until `restoreRegisters`. */
-	holdVm(): void;
 	/** To `below` when the stack pointer is below the limit in the VM. Clobbers TAG. */
 	branchStackBelow(limitOffset: number, below: Label): void;
 
 	// Bodies that sites of this function share. They run on the frame of the site that called them.
-	callLocal(body: Label): void;
-	/** At the first instruction of a body that returns. */
+	callLocal(body: Label, returnsTo?: Label): void;
+	/** At the first instruction of a body. */
 	beginShared(): void;
+	/** Links a frame for the call, so that a stack walk finds the site by where the body returns. */
 	callFromShared(symbol: string): void;
 	returnFromShared(): void;
+	/** Leaves the body and the site for `to`. */
+	leaveShared(to: Label): void;
 	/** Leaves the body and the site for `to`, a `near` label, unless a byte in the VM is zero. Clobbers TAG. */
 	leaveSharedUnlessZero(byteOffset: number, to: Label): void;
 

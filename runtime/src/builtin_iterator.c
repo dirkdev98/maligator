@@ -1565,8 +1565,8 @@ int mal_vm_try_script_iterator_next(
     // IteratorNext supplies no arguments, so the one word is output storage alone.
     MalValue out = mal_value_new_undefined();
     MalValue completed = MAL_OPERATION_PROGRAM_CALL(vm, callee,
-        entry(vm, record->iterator, &out, 0, MAL_VALUE_UNDEFINED,
-            closure->creation_env, callee, nullptr));
+        entry(record->iterator, 0, &out, MAL_VALUE_UNDEFINED,
+            closure->creation_env, callee, nullptr, vm));
     if (vm->completion.kind == MAL_COMPLETION_THROW) return -1;
     *done = mal_value_is_truthy(completed);
     *value = out;

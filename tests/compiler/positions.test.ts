@@ -17,7 +17,6 @@ function wordsOf(
 	names: ReadonlyArray<string> = [],
 ): Array<number> {
 	const bytes = encodePositions({
-		offsets: Int32Array.from(rows.keys()),
 		rows: Int32Array.from(rows.flat()),
 		names: names.map((text, row) => ({ row, kind: PositionName.called, text })),
 	});

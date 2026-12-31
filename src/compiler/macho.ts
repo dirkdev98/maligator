@@ -23,6 +23,7 @@ const LC_BUILD_VERSION = 0x32;
 const PLATFORM_MACOS = 1;
 const S_ATTR_PURE_INSTRUCTIONS = 0x80000000;
 const S_ATTR_SOME_INSTRUCTIONS = 0x00000400;
+const S_ATTR_LIVE_SUPPORT = 0x08000000;
 const N_EXT = 0x01;
 const N_ABS = 0x02;
 const N_SECT = 0x0e;
@@ -65,6 +66,8 @@ export interface SectionSpec {
 	readonly bytes: Uint8Array;
 	/** In increasing order of their offsets, as code is assembled and rows are laid out. */
 	readonly relocations: ReadonlyArray<SectionRelocation>;
+	/** Whether the linker keeps it once something it refers to is kept. */
+	readonly isLiveSupport?: boolean;
 }
 
 export interface ObjectSpec {
@@ -227,7 +230,9 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 				? S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS
 				: roles[index] === "strings"
 					? CSTRING_LITERALS
-					: 0,
+					: section.isLiveSupport === true
+						? S_ATTR_LIVE_SUPPORT
+						: 0,
 			0,
 			0,
 			0,

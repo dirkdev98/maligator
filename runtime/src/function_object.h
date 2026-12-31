@@ -15,11 +15,10 @@ typedef struct MalRealm MalRealm;
  * point to storage supplied by the caller, and the environment carries captured
  * bindings. A throw sets vm->completion, which takes precedence over the return value.
  */
-typedef MalValue (*MalCompiledFunction)(
-    MalVm *vm,
+typedef MAL_COMPILED_CALL MalValue (*MalCompiledFunction)(
     MalValue this_value,
-    const MalValue *args,
     i32 arg_count,
+    const MalValue *args,
     MalValue new_target,
     MalEnv *env,
     // The invoked function object, for a sloppy-mode `arguments.callee` (the
@@ -29,7 +28,8 @@ typedef MalValue (*MalCompiledFunction)(
     // A coroutine resume receives the activation owner here, the completion
     // mode in arg_count, and its value in new_target. Ordinary direct calls may
     // use this as a native-argument entry tag. Other calls pass null.
-    void *entry_state
+    void *entry_state,
+    MAL_COMPILED_VM MalVm *vm
 );
 
 typedef enum MalFunctionOwnKey {
@@ -150,23 +150,23 @@ typedef MalValue (*MalNativeFunctionCallback)(
  */
 #define MAL_NATIVE_DIRECT_ARGUMENTS 2
 #define MAL_NATIVE_DIRECT_PARAMETERS \
-    MalVm *vm, MalValue receiver, MalValue first, i32 count, MalValue second, MalEnv *env, \
-    MalValue callee, void *entry_state
-typedef MalValue (*MalNativeDirect)(MAL_NATIVE_DIRECT_PARAMETERS);
+    MalValue receiver, i32 count, MalValue first, MalValue second, MalEnv *env, \
+    MalValue callee, void *entry_state, MAL_COMPILED_VM MalVm *vm
+typedef MAL_COMPILED_CALL MalValue (*MalNativeDirect)(MAL_NATIVE_DIRECT_PARAMETERS);
 /** How many arguments a call can have in registers, of which the third is `entry_state`. */
 #define MAL_NATIVE_REGISTER_ARGUMENTS 3
 /** Calls a built-in function by its callback, with everything that it is given in roots. */
-MalValue mal_vm_call_native_declined(MAL_NATIVE_DIRECT_PARAMETERS);
+MAL_COMPILED_CALL MalValue mal_vm_call_native_declined(MAL_NATIVE_DIRECT_PARAMETERS);
 #define MAL_NATIVE_DECLINE() \
     MAL_TAIL_RETURN mal_vm_call_native_declined( \
-        vm, receiver, first, count, second, env, callee, entry_state)
+        receiver, count, first, second, env, callee, entry_state, vm)
 
 /**
  * Defines the direct entry `name` that runs `callback` itself where `applies`, with which that
  * reaches no safepoint. There are at least `least` arguments then, which `applies` can use.
  */
 #define MAL_DEFINE_NATIVE_DIRECT(name, callback, least, applies) \
-    static MalValue name(MAL_NATIVE_DIRECT_PARAMETERS) { \
+    static MAL_COMPILED_CALL MalValue name(MAL_NATIVE_DIRECT_PARAMETERS) { \
         if (count > ~(least) || !(applies)) MAL_NATIVE_DECLINE(); \
         const struct { MalValue slots[MAL_NATIVE_DIRECT_ARGUMENTS]; } args = {{first, second}}; \
         [[clang::always_inline]] return callback( \

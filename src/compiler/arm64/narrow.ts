@@ -18,26 +18,26 @@ import { Arm64Machine } from "./machine.ts";
 
 /**
  * As x64 has them, where one register plays several of these parts: x8 stands for rax, x0
- * to x5 for the argument registers, x7 for r10, where the runtime passes a third argument
- * of a compiled function, and x16 for r11.
+ * to x5 for the argument registers, x7 for r10 and x16 for r11. A third argument of a compiled
+ * function is in x6, where the runtime passes it.
  */
 const roles: Roles = {
 	ARGS: [0, 1, 2, 3, 4, 5],
 	RET: 8,
-	ENTRY: [2, 4, 7, 3],
+	ENTRY: [2, 3, 6, 5],
 	CELL: 4,
 	ROW: 5,
 	WORD: 0,
 	LOADED: 7,
 	ELEMENTS: 8,
-	CALLEE: 8,
+	CALLEE: 5,
 	T0: 8,
 	T1: 3,
 	T2: 2,
 	DIVIDEND: 4,
 	TAG: 16,
 	SPARE: 16,
-	VM: 19,
+	VM: 20,
 	FP,
 	D0: 0,
 	D1: 1,
@@ -51,7 +51,7 @@ const { ARGS, RET, T0, T1, T2, TAG, D0, D1, D2, D3, D4 } = roles;
 const ARG2 = ARGS[2];
 
 const registers = {
-	general: registerPool([ARGS[1], ARGS[0]], [20, 21, 22, 23]),
+	general: registerPool([ARGS[1], ARGS[0]], [19, 21, 22, 23]),
 	double: registerPool(
 		KEPT_REGISTERS.arm64.double.slice(0, KEPT_REGISTERS.x64.double.length),
 		[],
@@ -377,13 +377,13 @@ class NarrowArm64Machine extends Arm64Machine {
 		}
 	}
 
-	override call(symbol: string, entryOffset?: number): void {
-		super.call(symbol, entryOffset);
+	override call(symbol: string, returnsTo?: Label, entryOffset?: number): void {
+		super.call(symbol, returnsTo, entryOffset);
 		this.#afterCall(symbol);
 	}
 
-	override callRegister(to: General): void {
-		super.callRegister(to);
+	override callRegister(to: General, returnsTo?: Label): void {
+		super.callRegister(to, returnsTo);
 		this.#afterCall();
 	}
 

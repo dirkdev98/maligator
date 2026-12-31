@@ -2,20 +2,17 @@ import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
-	FrameRecord,
 	HELPERS,
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ROOT_FRAME_HEAD_OFFSET,
 } from "../../src/compiler/abi.ts";
 import {
 	decodeLocalBranch,
-	FP,
 	isAddImm,
 	isBl,
 	ldrb,
 	RET,
 	str,
-	sturW,
 	tstByte,
 } from "../../src/compiler/arm64/assembler.ts";
 import { GUARDED_READ_BYTES, MEAN_BYTES } from "../../src/compiler/code-size.ts";
@@ -41,7 +38,13 @@ import {
 	MIXED_RATES,
 	MIXED_READS,
 } from "./exit-programs.ts";
-import { invertedTests, helperOf, testsCompletion, walkExits } from "./exit-walk.ts";
+import {
+	helperOf,
+	invertedTests,
+	positionsOf,
+	testsCompletion,
+	walkExits,
+} from "./exit-walk.ts";
 import type { WalkedCall } from "./exit-walk.ts";
 import { analyzeProgram, repositoryRoot } from "./program.ts";
 import { disassemble, objdump } from "./x64-disassembler.ts";
@@ -62,9 +65,8 @@ interface Exit {
 	readonly helper: string;
 	/** Whether the call runs with a root frame of its function that the collector sees. */
 	readonly rooted: boolean;
-	readonly positioned: boolean;
-	/** The entry of the function's position table that the frame names, if the code is arm64. */
-	readonly position?: number;
+	/** The entry of the function's position table that a trace shows during the call. */
+	readonly position: number | undefined;
 	/**
 	 * Where the code after the call goes for a pending exception, if it tests for one or
 	 * the call answers with a flag.
@@ -79,7 +81,7 @@ interface Exit {
 }
 
 /** The registers that code of either backend keeps the VM in and copies roots through. */
-const ARM64 = { vm: 19, scratch: 16 };
+const ARM64 = { vm: 20, scratch: 16 };
 
 function arm64Exits(object: Uint8Array): Array<Exit> {
 	const image = readMachO(object);
@@ -95,8 +97,7 @@ function arm64Exits(object: Uint8Array): Array<Exit> {
 	);
 	const setHead = str(ARM64.scratch, ARM64.vm, VM_ROOT_FRAME_HEAD_OFFSET);
 	const readCompletion = ldrb(ARM64.scratch, ARM64.vm, VM_COMPLETION_KIND_OFFSET);
-	const isPosition = (word: number) =>
-		(word & 0xffffffe0) >>> 0 === sturW(0, FP, FrameRecord.position);
+	const positions = positionsOf(object);
 	const isJump = (word: number) => word >>> 26 === 0b000101;
 	const firstReturn = words.indexOf(RET);
 	const calls = [...words.keys()].filter(
@@ -111,7 +112,6 @@ function arm64Exits(object: Uint8Array): Array<Exit> {
 			(word) =>
 				word === readCompletion || (helper === HELPERS.enter && word === tstByte(0)),
 		);
-		const named = before.findIndex(isPosition);
 		const branch = after.findIndex((word) => decodeLocalBranch(word, 0) !== undefined);
 		return {
 			helper,
@@ -119,9 +119,7 @@ function arm64Exits(object: Uint8Array): Array<Exit> {
 			rooted: before.some(
 				(word, next) => word === setHead && isAddImm(before[next - 1]!),
 			),
-			positioned: named >= 0,
-			// MOVZ w16, #entry
-			position: (before[named - 1]! >>> 5) & 0xffff,
+			position: positions.get(at + 1),
 			handler:
 				test < 0
 					? undefined
@@ -140,10 +138,8 @@ function arm64Exits(object: Uint8Array): Array<Exit> {
 
 function x64Exits(object: Uint8Array): Array<Exit> {
 	const { instructions, relocations } = disassemble(object);
-	const head = `qword ptr [rbx + 0x${VM_ROOT_FRAME_HEAD_OFFSET.toString(16)}]`;
-	const position = `dword ptr [rbp - 0x${(-FrameRecord.position).toString(16)}]`;
-	// The prologue names the position of the function itself.
-	const entry = instructions.find(({ operands }) => operands[0] === position);
+	const head = `qword ptr [r13 + 0x${VM_ROOT_FRAME_HEAD_OFFSET.toString(16)}]`;
+	const positions = positionsOf(object);
 	const firstReturn = instructions.findIndex(({ mnemonic }) => mnemonic === "ret");
 	const helpers = new Map(
 		relocations
@@ -170,9 +166,7 @@ function x64Exits(object: Uint8Array): Array<Exit> {
 				({ operands }, next) =>
 					operands[0] === head && before[next - 1]!.mnemonic === "lea",
 			),
-			positioned: before.some(
-				(instruction) => instruction !== entry && instruction.operands[0] === position,
-			),
+			position: positions.get(instructions[at + 1]!.offset),
 			handler: test < 0 ? undefined : after[test + 1]!.target,
 			leaves: branch?.mnemonic === "jmp" ? branch.target : undefined,
 			outOfLine: at > firstReturn,
@@ -309,12 +303,13 @@ describe.each(["arm64", "x86-64"] as const)("exits on %s", (arch) => {
 				for (const exit of callsOf(HELPERS.strictEquals, body))
 					expect(exit).toMatchObject({
 						rooted: false,
-						positioned: false,
+						position: undefined,
 						handler: undefined,
 					});
 			for (const body of ["return o == g", "if (g() != o) g()"])
 				for (const exit of callsOf(HELPERS.binary, body)) {
-					expect(exit).toMatchObject({ rooted: true, positioned: true });
+					expect(exit.rooted).toBe(true);
+					expect(exit.position).toBeDefined();
 					expect(exit.handler).toBeDefined();
 				}
 		},
@@ -330,7 +325,7 @@ describe.each(["arm64", "x86-64"] as const)("exits on %s", (arch) => {
 			for (const exit of callsOf(helper, body))
 				expect(exit).toMatchObject({
 					rooted: true,
-					positioned: false,
+					position: undefined,
 					handler: undefined,
 				});
 		for (const [helper, body] of [
@@ -339,7 +334,8 @@ describe.each(["arm64", "x86-64"] as const)("exits on %s", (arch) => {
 			[HELPERS.unary, "g(~o); return o"],
 		] as const)
 			for (const exit of callsOf(helper, body)) {
-				expect(exit).toMatchObject({ rooted: true, positioned: true });
+				expect(exit.rooted).toBe(true);
+				expect(exit.position).toBeDefined();
 				expect(exit.handler).toBeDefined();
 			}
 	});
@@ -409,7 +405,6 @@ console.log(outer({}, () => {})())`,
 			for (const exit of throwing)
 				expect(exit).toMatchObject({
 					rooted: preciseRoots,
-					positioned: true,
 					handler: undefined,
 					leaves: handler,
 				});
@@ -420,7 +415,8 @@ console.log(outer({}, () => {})())`,
 		// Without roots of their own, enough sites of one function throw from one body.
 		expect(reading(5, false)).toBe(1);
 		for (const exit of callsOf(HELPERS.moduleRead, "g(o.a); return count")) {
-			expect(exit).toMatchObject({ rooted: true, positioned: true, handler: undefined });
+			expect(exit).toMatchObject({ rooted: true, handler: undefined });
+			expect(exit.position).toBeDefined();
 			expect(exit.leaves).toBeDefined();
 		}
 	});
@@ -614,9 +610,9 @@ console.log(await f({}))
 			const conservative = exitsOf(arch, files, false);
 			const precise = exitsOf(arch, files, true);
 			const summary = (exits: typeof conservative) =>
-				exits.map(({ helper, positioned, handler }) => ({
+				exits.map(({ helper, position, handler }) => ({
 					helper,
-					positioned,
+					position,
 					tested: handler !== undefined,
 				}));
 			expect(conservative.some(({ rooted }) => rooted)).toBe(false);
@@ -736,7 +732,7 @@ test("an exit that does more than the passes were told stops the build", () => {
 	for (const slotAccess of [4, 5, 6])
 		expect(take(slotAccess, HELPERS.getNamed)).toThrow("may run other code");
 	expect(take({ poll: 0 }, HELPERS.getNamed)).toThrow("may do more");
-	expect(take("entry", HELPERS.captures)).toThrow("may do more");
+	expect(take("entry", HELPERS.getNamed)).toThrow("may do more");
 	for (const allowed of [
 		take(0, HELPERS.strictEquals),
 		take(1, HELPERS.string),

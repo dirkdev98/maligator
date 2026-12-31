@@ -63,17 +63,13 @@ export function writeArm64FamilyObject(
 		...(sites ? { sites: { bytes: machine.sites, relocations: [] } } : {}),
 		symbols: [
 			{ name: "$x", section: "text", offset: 0, size: 0, local: true },
-			...(machine.positionCount > 0
-				? [
-						{
-							name: "$d",
-							section: "text" as const,
-							offset: machine.codeSize,
-							size: 0,
-							local: true,
-						},
-					]
-				: []),
+			{
+				name: "$d",
+				section: "text",
+				offset: machine.codeSize,
+				size: 0,
+				local: true,
+			},
 			{ name: symbol, section: "text", offset: 0, size: machine.codeSize },
 			{ name: definition, section: "data", offset: 0, size: row.length },
 			{
@@ -145,7 +141,6 @@ export function verifyArm64ElfObject(
 		field(DefinitionField.positionCount),
 		machine.frameSize,
 		fail,
-		machine.frameRecordSize,
 		machine.entryAdapter,
 	);
 

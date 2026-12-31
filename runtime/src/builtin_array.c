@@ -314,8 +314,8 @@ static inline bool mal_builtin_array_invoke_numbers(
     if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
     *result = MAL_OPERATION_PROGRAM_CALL(vm, prepared->callee,
         prepared->numbers(
-            vm, prepared->this_value, nullptr, 0, MAL_VALUE_UNDEFINED, prepared->env, prepared->callee,
-            nullptr, first, second, third));
+            prepared->this_value, 0, nullptr, MAL_VALUE_UNDEFINED, prepared->env, prepared->callee,
+            nullptr, first, second, third, vm));
     return vm->completion.kind != MAL_COMPLETION_THROW;
 #else
     // No function has such an entry, so no caller finds one.
@@ -822,7 +822,7 @@ static MalValue mal_builtin_array_is_array(MalVm *vm, MalValue this_value, const
     return mal_value_new_boolean(is_array);
 }
 
-static MalValue mal_array_direct_is_array(MAL_NATIVE_DIRECT_PARAMETERS) {
+static MAL_COMPILED_CALL MalValue mal_array_direct_is_array(MAL_NATIVE_DIRECT_PARAMETERS) {
     if (count > ~1 || mal_value_is_proxy_object(first)) MAL_NATIVE_DECLINE();
     return mal_value_new_boolean(mal_value_is_array_object(first));
 }
@@ -5301,7 +5301,7 @@ bool mal_builtin_array_default_species(MalVm *vm, MalValue receiver) {
 }
 
 // What compiled code enters, which only answers for an Array whose elements are all it has to read.
-static MalValue mal_builtin_array_push_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+static MAL_COMPILED_CALL MalValue mal_builtin_array_push_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     MalArrayObject *array = mal_builtin_array_clean_dense(vm, receiver);
     if (array == nullptr) MAL_NATIVE_DECLINE();
     MalValue values[2] = {first, second};
@@ -5311,7 +5311,7 @@ static MalValue mal_builtin_array_push_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS
     return mal_value_from_u32(array->length);
 }
 
-static MalValue mal_builtin_array_at_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+static MAL_COMPILED_CALL MalValue mal_builtin_array_at_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     MalArrayObject *array = mal_builtin_array_clean_dense(vm, receiver);
     if (count != ~1 || array == nullptr || !mal_value_is_int32(first)) MAL_NATIVE_DECLINE();
     i64 index = mal_value_to_i32(first);
@@ -5322,7 +5322,7 @@ static MalValue mal_builtin_array_at_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) 
     return element;
 }
 
-static MalValue mal_builtin_array_index_of_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+static MAL_COMPILED_CALL MalValue mal_builtin_array_index_of_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     MalArrayObject *array = mal_builtin_array_clean_dense(vm, receiver);
     if (count != ~1 || array == nullptr) MAL_NATIVE_DECLINE();
     if (mal_ops_is_number(first)) return mal_builtin_array_dense_numeric_index_of(array, first, 0);
@@ -5330,7 +5330,7 @@ static MalValue mal_builtin_array_index_of_direct_entry(MAL_NATIVE_DIRECT_PARAME
     return found == UINT32_MAX ? mal_value_from_i32(-1) : mal_value_from_u32(found);
 }
 
-static MalValue mal_builtin_array_includes_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+static MAL_COMPILED_CALL MalValue mal_builtin_array_includes_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     MalArrayObject *array = mal_builtin_array_clean_dense(vm, receiver);
     // A hole counts as undefined.
     if (count != ~1 || array == nullptr || mal_value_is_undefined(first)) MAL_NATIVE_DECLINE();

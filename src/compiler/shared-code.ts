@@ -87,6 +87,7 @@ import {
 	VM_CALL_ENTRY_COUNT_OFFSET,
 } from "./abi.ts";
 import type { SHARED_CODE } from "./abi.ts";
+import { EntryArgument } from "./machine.ts";
 import type { General, Label, Machine, Roles } from "./machine.ts";
 
 export type SharedCode = keyof typeof SHARED_CODE;
@@ -109,7 +110,7 @@ export interface Dispatch {
 }
 
 /**
- * Enters the function in CALLEE: its own code, whose captures go in ARG5, a built-in one that
+ * Enters the function in CALLEE: its own code, which gets its captures, a built-in one that
  * answers without a safepoint, or the runtime for anything else. The site passed all other
  * arguments already, and only code that this compiler made takes all of those in registers.
  */
@@ -120,8 +121,8 @@ export function emitDispatch(
 ): void {
 	const { ARGS, CALLEE, ENTRY, T0, TAG, VM } = roles;
 	const heapType = realms ? RealmHeapType : HeapType;
-	const count = ARGS[3];
-	const cell = ARGS[5];
+	const count = ARGS[EntryArgument.count];
+	const cell = ARGS[EntryArgument.captures];
 	const builtin = asm.label();
 	const other = asm.label();
 	const exotic = bound ? asm.label() : other;
@@ -160,7 +161,7 @@ export function emitDispatch(
 	}
 	asm.bind(other);
 	// The register of the last argument need not be one that C passes anything in.
-	asm.passArgument(7, ENTRY[DISPATCHED_ARGUMENTS - 1]!);
+	asm.passArgument(EntryArgument.third, ENTRY[DISPATCHED_ARGUMENTS - 1]!);
 	runtime(HELPERS.callDispatched);
 }
 
@@ -172,12 +173,13 @@ export function emitDispatch(
 function boundDispatch(
 	asm: Machine,
 	{
-		roles: { ARGS, ENTRY, T0, TAG, VM },
+		roles: { ARGS, CALLEE, ENTRY, T0, TAG, VM },
 		realms,
 	}: Pick<SharedCodeTarget, "roles" | "realms">,
 	enter: Dispatch["enter"],
 ): void {
-	const [scratch, receiver, , count, , bound] = ARGS;
+	const count = ARGS[EntryArgument.count];
+	const bound = ARGS[EntryArgument.captures];
 	const [first, second, third] = ENTRY;
 	const missed = asm.label();
 	const miss = asm.near(missed);
@@ -190,32 +192,29 @@ function boundDispatch(
 	// IsCallable was required by bind, so the target has a heap cell.
 	asm.load64(TAG, bound, BoundFunction.target);
 	asm.payload(TAG, TAG);
-	asm.load8(scratch, TAG, HEAP_TYPE_OFFSET);
-	asm.branch32Immediate(
-		"ne",
-		scratch,
-		(realms ? RealmHeapType : HeapType).function,
-		miss,
-	);
+	asm.load8(T0, TAG, HEAP_TYPE_OFFSET);
+	asm.branch32Immediate("ne", T0, (realms ? RealmHeapType : HeapType).function, miss);
 	if (realms) {
-		asm.load64(scratch, TAG, RealmFunction.realm);
+		// Every other register has an argument, and the bound function is in CALLEE as well.
+		asm.load64(bound, TAG, RealmFunction.realm);
 		asm.loadFar64(T0, VM, RealmVm.currentRealm);
-		asm.branch64("ne", scratch, T0, miss);
-		asm.load32(scratch, TAG, FUNCTION_INDEX_OFFSET);
-		asm.branch32At("hs", scratch, VM, VM_CALL_ENTRY_COUNT_OFFSET, T0, miss);
+		asm.branch64("ne", bound, T0, miss);
+		asm.load32(bound, TAG, FUNCTION_INDEX_OFFSET);
+		asm.branch32At("hs", bound, VM, VM_CALL_ENTRY_COUNT_OFFSET, T0, miss);
 		asm.load64(T0, VM, VM_CALL_ENTRIES_OFFSET);
-		asm.loadIndexed64(T0, T0, scratch, true);
+		asm.loadIndexed64(T0, T0, bound, true);
+		asm.payload(bound, CALLEE);
 	} else {
 		asm.load64(T0, TAG, PLAIN_FUNCTION_ENTRY_OFFSET);
 		asm.negate64(T0, T0);
 	}
 	asm.branchZero64(T0, true, miss);
 
-	asm.load32(scratch, bound, BoundFunction.count);
-	asm.branchZero32(scratch, true, asm.near(ready));
-	asm.branch32Immediate("eq", scratch, 1, asm.near(one));
-	asm.branch32Immediate("eq", scratch, 2, asm.near(two));
-	asm.branch32Immediate("eq", scratch, 3, asm.near(three));
+	asm.load32(TAG, bound, BoundFunction.count);
+	asm.branchZero32(TAG, true, asm.near(ready));
+	asm.branch32Immediate("eq", TAG, 1, asm.near(one));
+	asm.branch32Immediate("eq", TAG, 2, asm.near(two));
+	asm.branch32Immediate("eq", TAG, 3, asm.near(three));
 	asm.jump(missed);
 	asm.bind(one);
 	// A count stored in registers is complemented. An unsigned test also
@@ -237,19 +236,14 @@ function boundDispatch(
 	asm.load64(second, bound, BoundFunction.args + 8);
 	asm.load64(third, bound, BoundFunction.args + 16);
 	asm.bind(merged);
-	asm.sub32(count, count, scratch);
+	asm.sub32(count, count, TAG);
 	asm.bind(ready);
-	asm.load64(receiver, bound, BoundFunction.receiver);
-	// On x64 the original callee is already in its stack word, and CALLEE
-	// now holds the entry address. Use the VM argument to write the new callee.
-	asm.load64(scratch, bound, BoundFunction.target);
-	asm.passArgument(6, scratch);
-	asm.payload(TAG, scratch);
+	asm.load64(ARGS[EntryArgument.receiver], bound, BoundFunction.receiver);
+	asm.load64(CALLEE, bound, BoundFunction.target);
+	asm.payload(TAG, CALLEE);
 	asm.load64(bound, TAG, FUNCTION_ENVIRONMENT_OFFSET);
-	asm.move64(scratch, VM);
 	enter();
 	asm.bind(missed);
-	asm.move64(scratch, VM);
 }
 
 /**

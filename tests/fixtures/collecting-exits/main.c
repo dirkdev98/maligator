@@ -97,29 +97,16 @@ static void require_balanced(const MalVm *vm, Stacks before, i32 index) {
     abort();
 }
 
-static MalValue probe(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalEnv *env,
-    MalValue callee, void *entry_state
+static MAL_COMPILED_CALL MalValue probe(
+    MalValue this_value, i32 arg_count, const MalValue *args, MalValue new_target, MalEnv *env,
+    MalValue callee, void *entry_state, MAL_COMPILED_VM MalVm *vm
 ) {
     // The program itself runs without a function object.
     i32 index = mal_value_is_function_object(callee)
         ? mal_function_object_function_index(mal_value_to_function_object(callee)) : 0;
     Stacks before = stacks_of(vm);
     MalValue result =
-        own[index].compiled(vm, this_value, args, arg_count, new_target, env, callee, entry_state);
-    require_balanced(vm, before, index);
-    return result;
-}
-
-/* The entry that steps an iterator shares the field of the numbers entry, and `next` has no other. */
-static MalValue probe_step(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalEnv *env,
-    MalValue callee, void *entry_state
-) {
-    i32 index = mal_function_object_function_index(mal_value_to_function_object(callee));
-    Stacks before = stacks_of(vm);
-    MalValue result =
-        own[index].iterator_next(vm, this_value, args, arg_count, new_target, env, callee, entry_state);
+        own[index].compiled(this_value, arg_count, args, new_target, env, callee, entry_state, vm);
     require_balanced(vm, before, index);
     return result;
 }
@@ -138,8 +125,9 @@ int main(int argc, char **argv) {
     for (usize index = 0; index < count; index++) {
         if (functions[index].compiled == nullptr) continue;
         functions[index].compiled = probe;
-        if (functions[index].has_iterator_next) functions[index].iterator_next = probe_step;
-        else functions[index].numbers = nullptr;
+        // Without an entry of their own, callbacks and iterator steps come here as well.
+        functions[index].numbers = nullptr;
+        functions[index].has_iterator_next = false;
     }
     int status = mal_poc_isolate_run(isolate);
     fprintf(stderr, "balanced calls: %lld\n", (long long) calls);

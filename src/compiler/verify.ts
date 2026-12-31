@@ -5,8 +5,8 @@ import {
 	DEFINITION_SECTION,
 	DEFINITION_SEGMENT,
 	DefinitionFlag,
+	ENTRY_NAME_LENGTH,
 	DefinitionField,
-	FRAME_RECORD_SIZE,
 	MAX_SHAPED_FIELDS,
 	SITE_SECTION,
 	SITE_SEGMENT,
@@ -56,7 +56,6 @@ export interface ObjectExpectation {
 	readonly referencedRows?: ReadonlySet<string>;
 	readonly entryAdapter?: number;
 	readonly frameSize: number;
-	readonly frameRecordSize?: number;
 }
 
 const STP_FRAME = 0xa9bf7bfd; // stp x29, x30, [sp, #-16]!
@@ -65,6 +64,8 @@ const MOV_SP_FP = 0x910003bf; // mov sp, x29
 const LDP_FRAME = 0xa8c17bfd; // ldp x29, x30, [sp], #16
 const PROBE = 0xf90003ff; // str xzr, [sp]
 const SCRATCH_BASE = 17;
+/** The register that the VM is in when a function is entered, and stays in. */
+const VM = 20;
 const littleEndian = new Uint8Array(Uint32Array.of(1).buffer)[0] === 1;
 const instructionClass = {
 	loadStore: 1,
@@ -181,7 +182,6 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 		positionCount,
 		expected.frameSize,
 		fail,
-		expected.frameRecordSize,
 		expected.entryAdapter,
 	);
 	const word = (offset: number) => view.getUint32(text!.offset + offset, true);
@@ -301,20 +301,27 @@ export function rowPointers(
 	];
 }
 
+/** Whether a function has to give a register back, so may write it once it is saved. */
+const isKept = (register: number) => register >= 19 && register <= 28 && register !== VM;
+
 /** The save that reserves a small frame, and the inverse load its returns need. */
 function frameSave(instruction: number): { size: number; restore: number } | undefined {
-	if ((instruction & 0x1f) !== 19) return undefined;
+	const first = instruction & 31;
+	if (!isKept(first)) return undefined;
 	if ((instruction & 0xffc003e0) >>> 0 === 0xa98003e0) {
 		const second = (instruction >>> 10) & 31;
-		if (second < 20 || second > 28) return undefined;
+		if (!isKept(second) || second === first) return undefined;
 		const size = -((instruction << 10) >> 25) * 8;
 		if (size <= 0 || size > 504) return undefined;
-		return { size, restore: (0xa8c003f3 | ((size / 8) << 15) | (second << 10)) >>> 0 };
+		return {
+			size,
+			restore: (0xa8c003e0 | ((size / 8) << 15) | (second << 10) | first) >>> 0,
+		};
 	}
-	if ((instruction & 0xffe00fff) >>> 0 === 0xf8000ff3) {
+	if ((instruction & 0xffe00fe0) >>> 0 === 0xf8000fe0) {
 		const size = -((instruction << 11) >> 23);
 		if (size <= 0 || size > 255) return undefined;
-		return { size, restore: (0xf84007f3 | (size << 12)) >>> 0 };
+		return { size, restore: (0xf84007e0 | (size << 12) | first) >>> 0 };
 	}
 	return undefined;
 }
@@ -328,7 +335,6 @@ export function verifyArm64Text(
 	positionCount: number,
 	frameSize: number,
 	fail: (message: string) => never,
-	frameRecordSize = FRAME_RECORD_SIZE,
 	entryAdapter?: number,
 ): void {
 	if (size % 4 !== 0 || size <= 0 || positionCount < 0)
@@ -336,11 +342,14 @@ export function verifyArm64Text(
 	if (textSize < size)
 		fail(`text of ${textSize} bytes for ${size} of code and ${positionCount} positions`);
 	const word = (offset: number) => view.getUint32(textOffset + offset, true);
-	verifyPositions(
+	const returns = verifyPositions(
 		new Uint8Array(view.buffer, view.byteOffset + textOffset + size, textSize - size),
 		positionCount,
 		fail,
 	);
+	for (const { offset } of returns)
+		if (offset * 4 > size || !isCall(word(offset * 4 - 4)))
+			fail(`no call returns to ${offset * 4}`);
 
 	// Prologue: frame record, code that runs before any frame exists, such as a check
 	// that a large frame fits, then SP lowered in steps of at most 4 KiB, each probed.
@@ -383,7 +392,6 @@ export function verifyArm64Text(
 			size,
 			frameSize,
 			fail,
-			frameRecordSize,
 			save.restore,
 		);
 		return;
@@ -403,7 +411,7 @@ export function verifyArm64Text(
 	if (frame !== frameSize)
 		fail(`prologue reserves ${frame} bytes, expected ${frameSize}`);
 	if (frame % 16 !== 0) fail(`frame size ${frame} breaks 16-byte stack alignment`);
-	verifyInstructions(view, textOffset, size, offset, size, frame, fail, frameRecordSize);
+	verifyInstructions(view, textOffset, size, offset, size, frame, fail);
 }
 
 /** The adapter executes before the callee has saved any registers or opened its frame. */
@@ -423,12 +431,13 @@ function verifyArm64Adapter(
 		}
 		const rd = instruction & 31;
 		const rn = (instruction >>> 5) & 31;
-		// The narrow machine's temporary is x8 instead of x9.
-		const temporary = (register: number) => register === 8 || register === 9;
-		const scratch = rd === 2 || rd === 4 || rd === 7 || temporary(rd);
+		// The vector and the fallback are in the lowering's T0, which passes no argument on any
+		// machine that writes these instructions.
+		const spare = (register: number) => register === 8 || register === 9;
+		const scratch = rd === 2 || rd === 3 || rd === 6 || spare(rd);
 		const form = (instruction & 0xffc00000) >>> 0;
-		const load = form === 0xf9400000 && temporary(rn);
-		const compare = (form === 0x31000000 || form === 0x71000000) && rn === 3 && rd === 31;
+		const load = form === 0xf9400000 && spare(rn);
+		const compare = (form === 0x31000000 || form === 0x71000000) && rn === 1 && rd === 31;
 		const constant =
 			(instruction & 0x7f800000) === 0x52800000 ||
 			(instruction & 0x7f800000) === 0x72800000 ||
@@ -459,7 +468,7 @@ export function verifyDefinitionRow(
 	const wide = flags & DefinitionFlag.wideName ? 1 : 0;
 	const file = field(DefinitionField.file);
 	const aliasBytes = field(DefinitionField.workerAliasBytes);
-	if (nameLength < 0) fail("definition row name");
+	if (nameLength < ENTRY_NAME_LENGTH) fail("definition row name");
 	if (
 		(flags >>> DefinitionFlag.countShift > MAX_SHAPED_FIELDS &&
 			flags & (DefinitionFlag.constructor | DefinitionFlag.commonJS)) ||
@@ -481,7 +490,7 @@ export function verifyDefinitionRow(
 		fail("definition row worker entry");
 	const padded = (bytes: number) =>
 		Math.ceil(bytes / DEFINITION_ALIGNMENT) * DEFINITION_ALIGNMENT;
-	const nameBytes = nameLength * (wide + 1);
+	const nameBytes = Math.max(0, nameLength) * (wide + 1);
 	const copiedCount = field(DefinitionField.copiedCount);
 	const positionCount = field(DefinitionField.positionCount);
 	if (copiedCount < 0 || copiedCount > positionCount)
@@ -504,22 +513,24 @@ export function verifyDefinitionRow(
 }
 
 /**
- * The bytes from the frame pointer that a load or store based on it reaches, for
- * the forms that keep the frame pointer, or undefined for any other form.
+ * Whether an instruction names `register` as one that it writes. A store of it counts as well,
+ * which only code that is about to write it has a use for. Conversions from a double aren't told.
  */
-function framePointerAccess(instruction: number): readonly [number, number] | undefined {
-	const pair = (instruction & 0xff800000) >>> 0;
-	if (pair === 0xa9000000 || pair === 0x29000000) {
-		const scale = pair === 0xa9000000 ? 8 : 4;
-		const offset = (((instruction >>> 15) & 0x7f) << 25) >> 25;
-		return [offset * scale, offset * scale + 2 * scale];
+function writesGeneral(instruction: number, register: number): boolean {
+	const group = (instruction >>> 25) & 15;
+	const named = (instruction & 31) === register;
+	// Loads and stores, of which bit 26 marks those of a double or vector register.
+	if ((group & 7) === 4) {
+		const isPair = ((instruction >>> 27) & 7) === 5;
+		return named || (isPair && ((instruction >>> 10) & 31) === register);
 	}
-	const unscaled = (instruction & 0xffa00c00) >>> 0;
-	if (unscaled === 0xf8000000 || unscaled === 0xb8000000) {
-		const offset = (((instruction >>> 12) & 0x1ff) << 23) >> 23;
-		return [offset, offset + (unscaled === 0xf8000000 ? 8 : 4)];
-	}
-	return undefined;
+	// Data processing with an immediate or registers.
+	return named && ((group & 14) === 8 || (group & 7) === 5);
+}
+
+/** Whether an instruction calls a symbol, a body of the function or an address. */
+function isCall(instruction: number): boolean {
+	return isBl(instruction) || (instruction & 0xfffffc1f) >>> 0 === 0xd63f0000;
 }
 
 /** Checks the instructions from byte `start` up to `end` of a function `size` bytes long. */
@@ -531,7 +542,6 @@ function verifyInstructions(
 	end: number,
 	frame: number,
 	fail: (message: string) => never,
-	frameRecordSize = 0,
 	returnRestore = MOV_SP_FP,
 ): void {
 	const code = wordsOf(view, textOffset, size);
@@ -551,14 +561,15 @@ function verifyInstructions(
 				fail(`frame restored at ${offset} without leaving the function`);
 			continue;
 		}
-		// Code addresses only its frame record through the frame pointer, which keeps
-		// the saved frame pointer and return address above it out of reach.
-		if (((instruction >>> 25) & 5) === 4 && ((instruction >>> 5) & 0x1f) === 29) {
-			const access = framePointerAccess(instruction);
-			if (!access || access[0] < -frameRecordSize || access[1] > 0)
-				fail(`frame pointer access at ${offset} outside the frame record`);
-			continue;
-		}
+		// The bits that a double register shares say nothing of the general one.
+		if (
+			(rd === VM || ((instruction >>> 10) & 31) === VM) &&
+			writesGeneral(instruction, VM)
+		)
+			fail(`x20 no longer holds the VM at ${offset}`);
+		// The saved frame pointer and return address are all that is at the frame pointer.
+		if (((instruction >>> 25) & 5) === 4 && ((instruction >>> 5) & 0x1f) === 29)
+			fail(`frame pointer access at ${offset}`);
 		switch (instructionClasses[instruction >>> 24]) {
 			case instructionClass.loadStore:
 				if ((instruction & 0x00800000) === 0) {
@@ -620,7 +631,10 @@ function verifyInstructions(
 				// there, so no access to the frame sees the moved stack pointer.
 				if (
 					instruction === STP_FRAME &&
-					(offset + 8 >= end || !isBl(code[index + 1]!) || code[index + 2] !== LDP_FRAME)
+					(offset + 12 >= end ||
+						code[index + 1] !== MOV_FP ||
+						!isBl(code[index + 2]!) ||
+						code[index + 3] !== LDP_FRAME)
 				)
 					fail(`return address saved at ${offset} for more than a call`);
 				if (
@@ -692,7 +706,7 @@ function isBodyReturn(
 	for (const start of bodies) if (start <= offset && start > body) body = start;
 	if (body <= lastReturn) return false;
 	if (lastCall < body) return true;
-	return code[lastCall / 4 - 1] === STP_FRAME && code[lastCall / 4 + 1] === LDP_FRAME;
+	return code[lastCall / 4 - 2] === STP_FRAME && code[lastCall / 4 + 1] === LDP_FRAME;
 }
 
 /**

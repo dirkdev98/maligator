@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { measureX64 } from "../bench/poc/native-backends/x64-code.ts";
-import { Assembler, Cc, RAX, RBX, RCX, RSP } from "../src/compiler/x64/assembler.ts";
+import { Assembler, Cc, R13, RAX, RCX, RSP } from "../src/compiler/x64/assembler.ts";
 
 const R12 = 12;
 
@@ -14,7 +14,7 @@ function measure(emit: (asm: Assembler) => void) {
 describe("x64 code ceilings", () => {
 	it("counts a load that its only use could read from memory", () => {
 		const { memoryOperands } = measure((asm) => {
-			asm.loadAt(64, RCX, RBX, 16);
+			asm.loadAt(64, RCX, R13, 16);
 			asm.alu("add", 64, RAX, RCX);
 		});
 		expect(memoryOperands).toMatchObject({ loads: 1, fromVm: 1, bytes: 3 });
@@ -26,7 +26,7 @@ describe("x64 code ceilings", () => {
 		["a byte swap", 0, (asm) => asm.bswap(64, RCX)],
 	])("lets %s take %d loads from memory", (_, loads, use) => {
 		const { memoryOperands } = measure((asm) => {
-			asm.loadAt(64, RCX, RBX, 16);
+			asm.loadAt(64, RCX, R13, 16);
 			use(asm);
 		});
 		expect(memoryOperands.loads).toBe(loads);
@@ -45,7 +45,7 @@ describe("x64 code ceilings", () => {
 		],
 	])("leaves a load with %s alone", (_, use) => {
 		const { memoryOperands } = measure((asm) => {
-			asm.loadAt(64, RCX, RBX, 16);
+			asm.loadAt(64, RCX, R13, 16);
 			asm.alu("add", 64, RAX, RCX);
 			use(asm);
 		});
@@ -54,7 +54,7 @@ describe("x64 code ceilings", () => {
 
 	it("leaves a load alone when a store may change its address first", () => {
 		const { memoryOperands } = measure((asm) => {
-			asm.loadAt(64, RCX, RBX, 16);
+			asm.loadAt(64, RCX, R13, 16);
 			asm.storeAt(64, R12, 0, RAX);
 			asm.alu("add", 64, RAX, RCX);
 		});

@@ -188,14 +188,13 @@ export function emitNativePlan(
 			referencedRows.add(named);
 			return row;
 		};
-		const reported = referenceRow(definitionSymbol(plan.reported));
+		const isEntry = plan.reported !== symbol;
 		const calleeRows: Array<string | undefined> = [];
 		const machine = generate(
 			ir,
 			{
 				...(plan.directEntry === undefined ? {} : { direct: plan.directEntry }),
 				row: definition,
-				reported,
 				positions,
 				callee: (index) => {
 					const called = calledSymbol(plan, index);
@@ -223,13 +222,15 @@ export function emitNativePlan(
 			references.add(format.symbol(target));
 			return referenceRow(definitionSymbol(target));
 		});
+		const pointed = isEntry ? referenceRow(definitionSymbol(plan.reported)) : numbers;
 		references.delete(format.symbol(symbol));
 		references.delete(format.symbol(definition));
 		lap("encode");
 
 		// Every family carries its definition row, which the pack turns into a runtime
-		// function before the program starts, to create its closures and name its frames.
+		// function before the program starts, to create its closures and name it in traces.
 		const row = definitionRow(ir, {
+			isEntry,
 			origin: source.origin,
 			positionCount: machine.positionCount,
 			positions: machine.codeSize,
@@ -252,7 +253,7 @@ export function emitNativePlan(
 			referencedRows,
 			rows: {
 				copied: copied.map(format.symbol),
-				numbers: numbers === undefined ? undefined : format.symbol(numbers),
+				numbers: pointed === undefined ? undefined : format.symbol(pointed),
 				iteratorNext:
 					iteratorNext === undefined ? undefined : format.symbol(iteratorNext),
 			},
@@ -278,7 +279,7 @@ export function emitNativePlan(
 				machine.relocations.length +
 				2 +
 				copied.length +
-				Number(numbers !== undefined) +
+				Number(pointed !== undefined) +
 				Number(iteratorNext !== undefined) +
 				Number(target.arch === "arm64" && target.format !== "elf"),
 			frameSize: machine.frameSize,

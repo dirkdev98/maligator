@@ -81,20 +81,6 @@ export function ldp(a: Register, b: Register, base: Register, offset: number): n
 	return (stp(a, b, base, offset) | (1 << 22)) >>> 0;
 }
 
-/** STP w<a>, w<b>, [x<base>, #offset] */
-export function stpW(a: Register, b: Register, base: Register, offset: number): number {
-	if (!(offset % 4 === 0 && offset >= -256 && offset <= 252))
-		fail(`stp w offset ${offset}`);
-	return (
-		(0x29000000 |
-			(((offset / 4) & 0x7f) << 15) |
-			(register(b) << 10) |
-			(register(base) << 5) |
-			register(a)) >>>
-		0
-	);
-}
-
 /** STUR x<t>, [x<n>, #offset] with an unscaled signed 9-bit offset. */
 export function stur(t: Register, n: Register, offset: number): number {
 	if (!(Number.isInteger(offset) && offset >= -256 && offset <= 255))
@@ -1000,7 +986,7 @@ export function isDirectEntryPrelude(
 	slow: number,
 ): boolean {
 	return (
-		(compare & 0xffc003ff) >>> 0 === 0x3100007f &&
+		(compare & 0xffc003ff) >>> 0 === 0x3100003f &&
 		early === 0x5400004d &&
 		slow >>> 26 === 0b000101
 	);
@@ -1222,6 +1208,12 @@ export class Assembler {
 	/** Whether a branch so far goes to the label. */
 	isUsed(label: number): boolean {
 		return this.#labels[label] !== UNUSED;
+	}
+
+	labelOffset(label: number): number {
+		const at = this.#labels[label];
+		if (at === undefined || at < 0) fail(`unbound label ${label}`);
+		return at * 4;
 	}
 
 	bind(label: number): void {

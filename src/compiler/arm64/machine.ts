@@ -138,7 +138,6 @@ import {
 	stp,
 	stpPre,
 	strPre,
-	stpW,
 	str,
 	strD,
 	strFloatIndexed,
@@ -172,13 +171,13 @@ import type { Condition, Relocation } from "./assembler.ts";
 export const roles: Roles = {
 	ARGS: [0, 1, 2, 3, 4, 5],
 	RET: 0,
-	ENTRY: [2, 4, 7, 3],
+	ENTRY: [2, 3, 6, 5],
 	CELL: 4,
 	ROW: 5,
 	WORD: 6,
 	LOADED: 7,
 	ELEMENTS: 6,
-	CALLEE: 6,
+	CALLEE: 5,
 	T0: 9,
 	T1: 10,
 	T2: 11,
@@ -186,7 +185,7 @@ export const roles: Roles = {
 	TAG: 16,
 	HELD: 1,
 	SPARE: 17,
-	VM: 19,
+	VM: 20,
 	FP,
 	D0: 0,
 	D1: 1,
@@ -563,11 +562,6 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	storeConstant32(value: number, base: General, offset: number): void {
 		if (value !== 0) this.movInt32(TAG, value);
 		this.store32(value === 0 ? ZR : TAG, base, offset);
-	}
-
-	storeWithConstant32(from: General, value: number, base: General, offset: number): void {
-		if (value !== 0) this.movInt32(SCRATCH, value);
-		this.emit(stpW(from, value === 0 ? ZR : SCRATCH, base, offset));
 	}
 
 	loadFar64(to: General, base: General, offset: number): void {
@@ -1239,12 +1233,14 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(csel(to, to, TAG, Cond.LS));
 	}
 
-	call(symbol: string, entryOffset?: number): void {
+	call(symbol: string, returnsTo?: Label, entryOffset?: number): void {
 		this.bl(symbol, entryOffset);
+		if (returnsTo !== undefined) this.bind(returnsTo);
 	}
 
-	callRegister(to: General): void {
+	callRegister(to: General, returnsTo?: Label): void {
 		this.emit(blr(to));
+		if (returnsTo !== undefined) this.bind(returnsTo);
 	}
 
 	continueAt(symbol: string): void {
@@ -1273,28 +1269,32 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	enterFrame(): void {
 		this.#popFrame = 0;
+		this.#linkFrame();
+	}
+
+	#linkFrame(): void {
 		this.emit(stpPre(FP, LR, SP, -16));
 		this.emit(movSp(FP, SP));
 	}
 
 	branchIfFrameFits(limitOffset: number, size: number, fits: Label): void {
-		this.emit(ldr(TAG, 0, limitOffset));
+		this.emit(ldr(TAG, VM, limitOffset));
 		this.addOffset64(TAG, TAG, size);
 		this.emit(movSp(T0, SP));
 		this.branch64("hs", T0, TAG, fits);
 	}
 
 	allocateFrame(size: number, savedAtBase?: ReadonlyArray<General>): number {
-		if (savedAtBase?.[0] === VM && size > 0 && size % 16 === 0) {
-			const second = savedAtBase[1];
-			if (second !== undefined && second >= 20 && second <= 28 && size <= PAIR_OFFSET) {
-				this.emit(stpPre(VM, second, SP, -size));
-				this.#popFrame = ldpPost(VM, second, SP, size);
+		const [first, second] = savedAtBase ?? [];
+		if (first !== undefined && size > 0 && size % 16 === 0) {
+			if (second !== undefined && size <= PAIR_OFFSET) {
+				this.emit(stpPre(first, second, SP, -size));
+				this.#popFrame = ldpPost(first, second, SP, size);
 				return 2;
 			}
 			if (size <= 255) {
-				this.emit(strPre(VM, SP, -size));
-				this.#popFrame = ldrPost(VM, SP, size);
+				this.emit(strPre(first, SP, -size));
+				this.#popFrame = ldrPost(first, SP, size);
 				return 1;
 			}
 		}
@@ -1313,31 +1313,32 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(RETURN);
 	}
 
-	holdVm(): void {
-		this.move64(VM, roles.ARGS[0]);
-	}
-
 	branchStackBelow(limitOffset: number, below: Label): void {
 		this.emit(ldr(TAG, VM, limitOffset));
 		this.emit(cmpSp(TAG));
 		this.#branchOn(Cond.LO, below);
 	}
 
-	callLocal(body: Label): void {
+	callLocal(body: Label, returnsTo?: Label): void {
 		this.blLocal(body);
+		if (returnsTo !== undefined) this.bind(returnsTo);
 	}
 
 	/** The return address stays in LR until the body calls. */
 	beginShared(): void {}
 
 	callFromShared(symbol: string): void {
-		this.emit(stpPre(FP, LR, SP, -16));
+		this.#linkFrame();
 		this.bl(symbol);
 		this.emit(ldpPost(FP, LR, SP, 16));
 	}
 
 	returnFromShared(): void {
 		this.emit(RETURN);
+	}
+
+	leaveShared(to: Label): void {
+		this.jump(to);
 	}
 
 	leaveSharedUnlessZero(byteOffset: number, to: Label): void {

@@ -15,7 +15,7 @@ import type {
 import { FIXED_ELEMENTS } from "../../src/compiler/machine.ts";
 import type { X64Relocation } from "../../src/compiler/x64/assembler.ts";
 import { roles as x64Roles, X64Machine } from "../../src/compiler/x64/machine.ts";
-import { executeProbes, registers } from "./machine-contract-harness.ts";
+import { executeProbes, PROBE_VM, registers } from "./machine-contract-harness.ts";
 import type { Architecture, Probe, Word } from "./machine-contract-harness.ts";
 
 const encoded = new DataView(new ArrayBuffer(8));
@@ -66,7 +66,7 @@ const X64: Target = {
 	roles: x64Roles,
 	left: x64Roles.CELL,
 	right: x64Roles.ROW,
-	dest: 13,
+	dest: 3,
 	marker: x64Roles.LOADED,
 	skip: [4, 14 + 16, 15 + 16],
 	doubleOperand: (name) => name,
@@ -138,6 +138,7 @@ function contract(target: Target) {
 				? 0x7654_3210_0000_0000n | BigInt(register + 1)
 				: bits(register + 0.125),
 		);
+		input[roles.VM] = PROBE_VM;
 		for (const [register, value] of inputs) input[register] = value;
 		const output: Array<Word | undefined> = [...input];
 		for (const register of [...target.skip, ...registers]) output[register] = undefined;
@@ -1396,18 +1397,6 @@ function contract(target: Target) {
 		(m) => m.storeConstant32(constant | 0, left, 0),
 		read,
 		new Map([[64, (fixture & 0xffff_ffff_0000_0000n) | BigInt(constant)]]),
-	);
-	add(
-		"storeWithConstant32 puts two adjacent words",
-		[
-			[left, pointer(64)],
-			[right, fixture],
-		],
-		[],
-		[],
-		(m) => m.storeWithConstant32(right, constant | 0, left, 0),
-		read,
-		new Map([[64, (BigInt(constant) << 32n) | u32(fixture)]]),
 	);
 	add(
 		"storeZero64 clears the whole word",

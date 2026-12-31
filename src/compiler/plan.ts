@@ -4,6 +4,7 @@ import {
 	DEFINITION_HEADER_SIZE,
 	DefinitionField,
 	DefinitionFlag,
+	ENTRY_NAME_LENGTH,
 	ORDINARY_SHAPED_FIELDS,
 } from "./abi.ts";
 import type { SourceOrigin } from "./abi.ts";
@@ -899,6 +900,8 @@ function linkTargets(
 export interface RowSource {
 	/** The portable record's inline source path. Native paths are placed by the linker. */
 	readonly file?: string;
+	/** A private entry goes by the name of its function, whose row it points at. */
+	readonly isEntry?: boolean;
 	readonly origin: SourceOrigin;
 	readonly positionCount: number;
 	/** Where the position table starts, in bytes from the entry or, at launch, the row. */
@@ -924,7 +927,7 @@ export interface RowSource {
  * an object and a runner fills in when it loads the portable record.
  */
 export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
-	const name = ir.functionName;
+	const name = source.isEntry === true ? "" : ir.functionName;
 	const worker =
 		ir.name === MODULE_BODY &&
 		(source.role === "worker" ||
@@ -956,7 +959,11 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 		throw new Error(`unsupported module graph or module of ${count} records or bindings`);
 	view.setInt32(DefinitionField.length, ir.functionLength, true);
 	view.setInt32(DefinitionField.parameterCount, ir.params, true);
-	view.setInt32(DefinitionField.nameLength, name.length, true);
+	view.setInt32(
+		DefinitionField.nameLength,
+		source.isEntry === true ? ENTRY_NAME_LENGTH : name.length,
+		true,
+	);
 	view.setInt32(
 		DefinitionField.flags,
 		(wide ? DefinitionFlag.wideName : 0) |

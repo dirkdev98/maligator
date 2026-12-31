@@ -76,15 +76,9 @@ import {
 	PROTOTYPE_ANCESTRY_ROW_SHIFT,
 	PROTOTYPE_ANCESTRY_STAMP_SHIFT,
 	VM_ISOLATE_OFFSET,
-	CONSTRUCTING_ROW,
 	DefinitionField,
 	EXHAUSTED_ARRAY_CURSOR,
-	FRAME_ALIAS_RECORD_SIZE,
-	FRAME_RECORD_SIZE,
-	FrameAliasRecord,
-	FrameRecord,
 	HEAP_TYPE_OFFSET,
-	HIDDEN_FRAME,
 	HeapType,
 	HELPERS,
 	KEEP_DOUBLE,
@@ -158,8 +152,6 @@ import {
 	VM_ROOT_FRAME_HEAD_OFFSET,
 	RootFrame,
 	VM_COMPLETION_KIND_OFFSET,
-	VM_WORDS,
-	VM_WORDS_OFFSET,
 	VM_ENTRY_STACK_LIMIT_OFFSET,
 	RealmFunction,
 	PlainIntrinsic,
@@ -263,7 +255,7 @@ import { layoutSymbols } from "./layout-symbols.ts";
 import { forEachLiveIn, liveAfter, markedLiveIn, RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
 import { operationsRunOnce, proofOfAccess } from "./loops.ts";
-import { BranchRange, FIXED_ELEMENTS } from "./machine.ts";
+import { BranchRange, EntryArgument, FIXED_ELEMENTS } from "./machine.ts";
 import type {
 	Double,
 	DoubleRelation,
@@ -347,10 +339,9 @@ import type { DataViewAccess } from "./views.ts";
 
 /**
  * Lowers one family to the code of any machine, for the runtime's `MalCompiledFunction`
- * ABI. The arguments by position are vm, this, args, arg_count, new_target, env, callee
- * and entry_state. A throw is reported through the runtime's pending exception, tested
- * after every helper that can throw. The entry body is `mal_app_main(vm)` and reads only
- * the VM.
+ * ABI, whose arguments are those of `EntryArgument`. A throw is reported through the
+ * runtime's pending exception, tested after every helper that can throw. The entry body is
+ * `mal_app_main(vm)` and reads only the VM.
  *
  * A pending exception leaves through the block's `Check` edge into its handler, or
  * else returns undefined so the caller's own test propagates it. Every entry
@@ -380,9 +371,7 @@ interface CodegenInputs {
 	readonly direct?: DirectEntry;
 	/** The family's own definition row, whose function index finds its state. */
 	readonly row: string;
-	/** The definition row of the function its frame record names. */
-	readonly reported: string;
-	/** The family's position table, whose rows its frame record names during calls. */
+	/** The family's position table, whose rows its calls name for a stack trace. */
 	readonly positions: PositionTable;
 	/** The symbol each `callees` entry links to. */
 	readonly callee: (index: number) => string;
@@ -469,8 +458,11 @@ const ITERATOR_STEPS: ReadonlySet<number> = new Set(
 		] as const
 	).map((name) => runtime(name)),
 );
-/** Position of the vector that a private entry leaves its further fields in. */
-const ENTRY_VECTOR = 6;
+/**
+ * Where a private entry takes the vector that it leaves its further fields in. It takes no count,
+ * and the address of a vector is no value either.
+ */
+const ENTRY_VECTOR = EntryArgument.count;
 
 const BOXED = 0;
 const DOUBLE = 1;
@@ -1838,8 +1830,7 @@ function planFunction(
 			op === Op.CallMethod ||
 			op === Op.AccessorCall ||
 			isGuardedCall(op);
-		// The fallback of a `MathCall` calls whatever took the place of the built-in.
-		if (op === Op.Call || op === Op.MathCall || dispatched) callsCompiled = true;
+		if (op === Op.Call || dispatched) callsCompiled = true;
 		if (op === Op.Runtime && ir.a[index] === NEW_RECEIVER) {
 			const stores = firstStoresOf(ir, index, analysis.predecessors.predecessorStart);
 			if (stores !== undefined) instances.set(index, stores);
@@ -1890,7 +1881,7 @@ function planFunction(
 			regionBytes += ITERATOR_RECORD_WORDS * 8;
 		}
 	}
-	const savedGeneral = [target.roles.VM, ...versions.savedGeneral];
+	const savedGeneral = versions.savedGeneral;
 	const savedDouble = versions.savedDouble;
 	const saveBytes = (savedGeneral.length + savedDouble.length) * 8;
 	// When callees take no stack arguments, saving the first registers at SP can reserve the frame.
@@ -1978,9 +1969,7 @@ function planFunction(
 			? 0
 			: exitRoots.capacity + vectorBytes / 8 + REGISTER_ARGUMENTS;
 	const rootBytes = exitRoots === undefined ? 0 : RootFrame.values + 8 * rootCapacity;
-	const reportedAlias = inputs.reported !== inputs.row;
-	const frameRecordSize = reportedAlias ? FRAME_ALIAS_RECORD_SIZE : FRAME_RECORD_SIZE;
-	const frameSize = Math.ceil((rootBase + rootBytes + frameRecordSize) / 16) * 16;
+	const frameSize = Math.ceil((rootBase + rootBytes) / 16) * 16;
 	if (frameSize > MAX_FRAME) {
 		throw new CodegenLimit(
 			`unsupported function size: ${ir.length} operations need a ${frameSize}-byte frame (limit ${MAX_FRAME})`,
@@ -2038,8 +2027,6 @@ function planFunction(
 		exitRoots,
 		rootCapacity,
 		frameSize,
-		frameRecordSize,
-		reportedAlias,
 		leavePolls: pollingReturns(ir, (generic ?? first).types),
 	};
 }
@@ -2085,7 +2072,6 @@ function encode<Relocation>(
 		HELD,
 		SPARE,
 		VM,
-		FP,
 		D0,
 		D1,
 		D2,
@@ -2094,6 +2080,11 @@ function encode<Relocation>(
 		CYCLE_DOUBLE,
 	} = target.roles;
 	const [ARG0, ARG1, ARG2, ARG3, ARG4, ARG5] = ARGS;
+	const RECEIVER = ARGS[EntryArgument.receiver];
+	const COUNT = ARGS[EntryArgument.count];
+	const FIRST = ARGS[EntryArgument.first];
+	const SECOND = ARGS[EntryArgument.second];
+	const CAPTURES = ARGS[EntryArgument.captures];
 	const realms = options.realms === true;
 	const heapType = realms ? RealmHeapType : HeapType;
 	const vm = realms ? RealmVm : PlainVm;
@@ -2148,8 +2139,6 @@ function encode<Relocation>(
 		exitRoots,
 		rootCapacity,
 		frameSize,
-		frameRecordSize,
-		reportedAlias,
 		leavePolls,
 	} = plan;
 
@@ -2241,25 +2230,21 @@ function encode<Relocation>(
 		asm.loadFrame(to, stateSlot);
 		asm.addOffset64(to, to, offset);
 	};
-	/** The row of the last position that the code stored. */
-	let storedRow = 0;
+	/** The row of the last position that a call named, where the search for the next starts. */
+	let shownRow = 0;
 	const launcher = ir.name === ENTRY_LAUNCHER;
-	/**
-	 * Names the current operation's position in the frame record, for a stack trace
-	 * captured during the call that follows. Clobbers TAG.
-	 */
-	const storePosition = (constructs = false) => {
-		if (launcher) return;
-		storedRow = positionRow(inputs.positions, ir.position[site]!, Math.max(0, storedRow));
-		const entry = storedRow + 1;
-		asm.storeConstant32(
-			constructs && entry > 0 ? entry + CONSTRUCTING_ROW : entry,
-			FP,
-			FrameRecord.position,
-		);
+	const shownAt = (offset: number, constructs = false) => {
+		shownRow = positionRow(inputs.positions, offset, Math.max(0, shownRow));
+		return { entry: shownRow + 1, constructs };
 	};
-	/** Leaves the function out of a trace that is captured from here on. Clobbers TAG. */
-	const hideFrame = () => asm.storeConstant32(HIDDEN_FRAME, FP, FrameRecord.position);
+	const returns: Array<TakenExit["shown"] & { readonly label: Label }> = [];
+	/** For the call of an exit, whose return address then tells a trace the position. */
+	const returnOf = ({ shown }: Pick<TakenExit, "shown">): Label | undefined => {
+		if (shown === undefined) return undefined;
+		const label = asm.label();
+		returns.push({ ...shown, label });
+		return label;
+	};
 	/**
 	 * Publishes the allocation's live values before the callee can collect.
 	 * The copy area is private to the collector. No allocator home can be cleared
@@ -2346,6 +2331,14 @@ function encode<Relocation>(
 			);
 		return entry;
 	};
+	/** What a trace shows of this function that is taken during the call of an exit. */
+	const shownDuring = (
+		{ traces }: Exit,
+		{ taker, constructs }: ExitSite,
+	): TakenExit["shown"] => {
+		if (!traces || launcher || taker === "end") return undefined;
+		return shownAt(taker === "entry" ? ir.entry : ir.position[site]!, constructs);
+	};
 	/** What an exit asks before the call of `symbol`. */
 	const beginExit = (
 		symbol: string,
@@ -2363,12 +2356,8 @@ function encode<Relocation>(
 					: 0;
 		const entry = requireEntry(symbol, kept | reused, preserving);
 		const read = exitRead(ir, from.taker ?? site, symbol, exit);
-		if (exit.traces) {
-			if (from.taker === "end") hideFrame();
-			else storePosition(from.constructs);
-		}
 		if (publishesRoots(exit)) publishRoots(read, from);
-		return { symbol: entry, exit };
+		return { symbol: entry, exit, shown: shownDuring(exit, from) };
 	};
 	const proofs: Array<number> = [];
 	for (let index = 0; index < ir.length; index++)
@@ -2395,9 +2384,9 @@ function encode<Relocation>(
 	};
 	type FirstArgument = (to: General) => void;
 	/**
-	 * The last that a site does before a call, as both registers may be homes of values that
-	 * other arguments still read. A preserving entry gets the first argument in RET and
-	 * knows where the VM is, which leaves those homes to save.
+	 * The last that a site does before it calls a helper, as both registers may be homes of
+	 * values that other arguments still read. A preserving entry gets the first argument in RET
+	 * and knows where the VM is, which leaves those homes to save.
 	 */
 	const writeCallArguments = (emit: FirstArgument | undefined, preserving = false) => {
 		emit?.(preserving ? RET : ARG1);
@@ -2411,7 +2400,7 @@ function encode<Relocation>(
 	) => {
 		const taken = beginExit(symbol, from, true, reused);
 		writeCallArguments(firstArg, symbol !== taken.symbol);
-		asm.call(taken.symbol);
+		asm.call(taken.symbol, returnOf(taken));
 		endExit(taken);
 	};
 	/** Leaves the block after a call that always throws. */
@@ -2477,13 +2466,10 @@ function encode<Relocation>(
 		exitRead(ir, site, body.helper, exit);
 		// The body's final entry depends on the union of its sites' live registers.
 		firstArg?.(RET);
-		if (exit.traces && !launcher)
-			asm.constant32(ARG3, positionRow(inputs.positions, ir.position[site]!) + 1);
-		if (exit.answer === "leave") asm.jump(body.label);
-		else asm.callLocal(body.label);
-		endProofs({ symbol: body.helper, exit });
+		asm.callLocal(body.label, returnOf({ shown: shownDuring(exit, {}) }));
+		endProofs({ symbol: body.helper, exit, shown: undefined });
 	};
-	/** A shared call of `helper`, whose site passed its position in ARG3 if the exit traces. */
+	/** A shared call of `helper`, during which a trace finds the site by where the body returns. */
 	const emitSharedCall = (
 		{ label, helper, kept }: SharedBody,
 		passOperands: (first: General) => void,
@@ -2493,18 +2479,16 @@ function encode<Relocation>(
 		const exit = exitOf(helper);
 		const entry = requireEntry(helper, kept, true);
 		const preserving = entry !== helper;
-		if (exit.answer !== "leave") asm.beginShared();
-		if (exit.traces && !launcher) asm.store32(ARG3, FP, FrameRecord.position);
+		asm.beginShared();
 		passOperands(RET);
 		if (!preserving) writeCallArguments((to) => asm.move64(to, RET));
+		asm.callFromShared(entry);
+		endExit({ symbol: helper, exit, shown: undefined }, true);
 		if (exit.answer === "leave") {
-			asm.call(entry);
-			endExit({ symbol: helper, exit }, true);
-			leaveWithException(exceptionExit);
+			answer("leave");
+			asm.leaveShared(exceptionExit);
 			return;
 		}
-		asm.callFromShared(entry);
-		endExit({ symbol: helper, exit }, true);
 		if (exit.answer !== "none") {
 			answer("test");
 			// The exit follows the shared bodies, whatever the size of the function.
@@ -5038,7 +5022,7 @@ function encode<Relocation>(
 			});
 			checkException();
 			asm.storeFrame(RET, methodSlot);
-			passLate(6, RET);
+			asm.move64(ARG4, RET);
 			asm.frameAddress(ARG2, vectorBase);
 			asm.constant32(ARG3, count);
 			callHelper(HELPERS.callMethod, (to) => asm.loadFrame(to, receiverSlot), {
@@ -5160,14 +5144,19 @@ function encode<Relocation>(
 		}
 	};
 	const directOffset = target.name === "arm64" ? ARM64_DIRECT_ENTRY : X64_DIRECT_ENTRY;
-	const callDirect = (index: number, direct: DirectEntry) =>
-		asm.call(inputs.callee(index), direct.parameters === 0 ? 0 : directOffset);
+	const callDirect = (index: number, direct: DirectEntry, taken: TakenExit) =>
+		asm.call(
+			inputs.callee(index),
+			returnOf(taken),
+			direct.parameters === 0 ? 0 : directOffset,
+		);
 	/**
 	 * Selects an entry with Number arguments after their producer and callee have
 	 * been chosen. Each path commits the result from its own return register.
 	 */
 	const callKindEntry = (
 		version: KindEntry | undefined,
+		taken: TakenExit,
 		start: number,
 		count: number,
 		receiver: () => void,
@@ -5215,7 +5204,7 @@ function encode<Relocation>(
 		}
 		passArguments(signature, start, count, true, integers);
 		receiver();
-		asm.call(inputs.version(version.symbol));
+		asm.call(inputs.version(version.symbol), returnOf(taken));
 		finish(signature);
 		asm.bind(done);
 		laterAt(miss, () => {
@@ -5223,10 +5212,6 @@ function encode<Relocation>(
 			finish(undefined);
 			asm.jump(done);
 		});
-	};
-	const passRegisters = (start: number, count: number) => {
-		for (let at = 0; at < count; at++) passBoxed(ir.operands[start + at]!, at);
-		asm.constant32(ARG3, ~count);
 	};
 	/** Takes the result of a call that a private entry with this signature answered. */
 	const takeResult = (index: number, { returns }: Signature) => {
@@ -5349,30 +5334,21 @@ function encode<Relocation>(
 	};
 
 	/** Gets the parameters of an ordinary call into the registers its body reads. */
-	const supplyParameters = (
-		read: ReadonlyArray<number>,
-		taken: Label,
-		beforeFrame = false,
-	) => {
+	const supplyParameters = (read: ReadonlyArray<number>, taken: Label) => {
 		const vector = asm.label();
-		const undefinedInto = (reg: General) => {
-			if (beforeFrame && target.name === "x64")
-				asm.load64(reg, ARG0, VM_WORDS_OFFSET + VM_WORDS.indexOf(Value.undefined) * 8);
-			else asm.constant64(reg, Value.undefined);
-		};
-		undefinedInto(T0);
-		asm.branchBit(ARG3, 31, false, asm.near(vector));
+		asm.constant64(T0, Value.undefined);
+		asm.branchBit(COUNT, 31, false, asm.near(vector));
 		for (const at of read) {
 			const to = ENTRY[at]!;
-			asm.select64Immediate(to, "le", 32, ARG3, -(at + 2), to, T0);
+			asm.select64Immediate(to, "le", 32, COUNT, -(at + 2), to, T0);
 		}
 		asm.jump(taken);
 		asm.bind(vector);
-		asm.move64(T0, ARG2);
+		asm.move64(T0, FIRST);
 		for (const at of read) {
 			const missing = asm.label();
-			undefinedInto(ENTRY[at]!);
-			asm.branch32Immediate("le", ARG3, at, asm.near(missing));
+			asm.constant64(ENTRY[at]!, Value.undefined);
+			asm.branch32Immediate("le", COUNT, at, asm.near(missing));
 			asm.load64(ENTRY[at]!, T0, at * 8);
 			asm.bind(missing);
 		}
@@ -5384,7 +5360,7 @@ function encode<Relocation>(
 		const incomplete = asm.label();
 		const taken = asm.label();
 		const read = [...new Set(parameters.map((index) => ir.a[index]!))];
-		asm.branch32Immediate("gt", ARG3, -(Math.max(...read) + 2), incomplete);
+		asm.branch32Immediate("gt", COUNT, -(Math.max(...read) + 2), incomplete);
 		asm.bind(taken);
 		laterAt(incomplete, () => supplyParameters(read, taken));
 	};
@@ -5392,46 +5368,52 @@ function encode<Relocation>(
 	const buildVector = () => {
 		const passed = asm.label();
 		const built = asm.label();
-		asm.branchNegative32(ARG3, passed);
+		asm.branchNegative32(COUNT, passed);
 		asm.bind(built);
 		laterAt(passed, () => {
 			for (let at = 0; at < REGISTER_ARGUMENTS; at++)
 				asm.storeFrame(ENTRY[at]!, passedSlot + at * 8);
-			asm.frameAddress(ARG2, passedSlot);
-			asm.not32(ARG3, ARG3);
-			asm.replaceIncomingArgument(4, Value.undefined);
-			asm.replaceIncomingArgument(7, 0n);
+			asm.frameAddress(FIRST, passedSlot);
+			asm.not32(COUNT, COUNT);
+			asm.replaceIncomingArgument(EntryArgument.second, Value.undefined);
+			asm.replaceIncomingArgument(EntryArgument.third, 0n);
 			asm.jump(built);
 		});
 	};
 
-	/** Passes `count` operands from `start` as an ordinary call does. */
-	const passOrdinary = (start: number, count: number) => {
-		if (passesInRegisters(count)) {
-			passRegisters(start, count);
-			return;
+	/**
+	 * Passes `count` operands from `start` as an ordinary call does, or in a vector if they don't
+	 * fit in registers or if that is asked for. `passCounted` passes the rest.
+	 */
+	const passOrdinary = (
+		start: number,
+		count: number,
+		inRegisters = passesInRegisters(count),
+	): number => {
+		if (inRegisters) {
+			for (let at = 0; at < count; at++) passBoxed(ir.operands[start + at]!, at);
+			return ~count;
 		}
+		if (!callsCompiled) throw new Error(`${ir.name}: the frame has no stack arguments`);
 		storeArguments(start, count);
-		asm.frameAddress(ARG2, vectorBase);
-		asm.constant32(ARG3, count);
-		asm.constant64(ARG4, Value.undefined);
-		asm.passArgumentConstant(7, 0n);
+		asm.frameAddress(FIRST, vectorBase);
+		asm.constant64(SECOND, Value.undefined);
+		asm.passArgumentConstant(EntryArgument.third, 0n);
+		return count;
 	};
-	/** Passes an argument that has no register on every machine. */
-	const passLate = (position: number, from: General) => {
-		if (!callsCompiled)
-			throw new Error(`${ir.name}: the frame keeps no word for argument ${position}`);
-		asm.passArgument(position, from);
-	};
-	/** Comes behind the arguments, since those in memory go through T0, which may be CALLEE. */
-	const passCallee = (callee: number) => {
-		readInto(CALLEE, callee);
-		passLate(6, CALLEE);
+	const passUndefined: FirstArgument = (to) => asm.constant64(to, Value.undefined);
+	/**
+	 * The last that a site does before it enters a function, as both registers may be homes of
+	 * values that other arguments still read.
+	 */
+	const passCounted = (receiver: FirstArgument, count: number) => {
+		receiver(RECEIVER);
+		asm.constant32(COUNT, count);
 	};
 	/** Calls the value in CALLEE, whatever it is, with everything passed but its captures. */
-	const callDispatched = () => {
+	const callDispatched = (taken: TakenExit) => {
 		if (target.sharedCode) {
-			asm.call(SHARED_CODE.dispatch);
+			asm.call(SHARED_CODE.dispatch, returnOf(taken));
 			return;
 		}
 		const entered = asm.label();
@@ -5444,7 +5426,7 @@ function encode<Relocation>(
 			},
 		);
 		asm.bind(entered);
-		asm.callRegister(T0);
+		asm.callRegister(T0, returnOf(taken));
 	};
 	/** Calls a value that this function knows nothing of. */
 	const emitDispatchedCall = (
@@ -5455,13 +5437,13 @@ function encode<Relocation>(
 		count: number,
 	) => {
 		const taken = beginExit(HELPERS.callMethod);
-		passOrdinary(start, count);
-		passCallee(callee);
-		writeCallArguments((to) => {
-			if (receiver === undefined) asm.constant64(to, Value.undefined);
-			else readInto(to, receiver);
-		});
-		callDispatched();
+		const counted = passOrdinary(start, count);
+		readInto(CALLEE, callee);
+		passCounted(
+			receiver === undefined ? passUndefined : (to) => readInto(to, receiver),
+			counted,
+		);
+		callDispatched(taken);
 		endExit(taken);
 		guessedResult(index);
 	};
@@ -5482,7 +5464,7 @@ function encode<Relocation>(
 		const returned = asm.label();
 		const speculative = current.guesses && speculatesResult(ir, index);
 		const callLoaded = () => {
-			callDispatched();
+			callDispatched(taken);
 			if (!speculative) return;
 			endExit(taken);
 			checkException();
@@ -5495,57 +5477,57 @@ function encode<Relocation>(
 		const constructs = target.kind === "symbol" && target.constructs === true;
 		const taken = beginExit(HELPERS.callMethod, { constructs });
 		// A signature is the callee's own, so a miss passes them the ordinary way first.
-		if (signature === undefined && direct === undefined)
-			passOrdinary(start + prefix, count);
-		if (direct !== undefined) {
-			if (!environment) readInto(CALLEE, ir.operands[start]!);
-		} else if (environment) asm.passArgumentConstant(6, Value.undefined);
-		else passCallee(ir.operands[start]!);
-		const passReceiver = () =>
-			writeCallArguments((to) => {
-				if (op === Op.GuardedCallMethod) {
-					// Late receiver boxing must leave all four signature arguments intact.
-					readInto(to, ir.operands[start + 1]!, SLOT_DOUBLE);
-				} else asm.constant64(to, Value.undefined);
-			});
+		const counted =
+			signature === undefined && direct === undefined
+				? passOrdinary(start + prefix, count)
+				: 0;
+		if (!environment) readInto(CALLEE, ir.operands[start]!);
+		else if (direct === undefined) asm.constant64(CALLEE, Value.undefined);
+		const passReceiver: FirstArgument = (to) => {
+			if (op === Op.GuardedCallMethod) {
+				// Late receiver boxing must leave all four signature arguments intact.
+				readInto(to, ir.operands[start + 1]!, SLOT_DOUBLE);
+			} else passUndefined(to);
+		};
 		const miss = asm.label();
 		// The function that made this one, in this realm, made a certain callee as well.
 		if (environment) {
-			if (direct?.environment !== false) readInto(ARG5, ir.operands[start]!);
-		} else if (certain) asm.payload(ARG5, CALLEE);
+			if (direct?.environment !== false) readInto(CAPTURES, ir.operands[start]!);
+		} else if (certain) asm.payload(CAPTURES, CALLEE);
 		else if (realms) {
-			requireCell(ARG5, CALLEE, heapType.function, miss, ir.operands[start]);
+			requireCell(CAPTURES, CALLEE, heapType.function, miss, ir.operands[start]);
 			asm.symbolAddress(T0, inputs.calleeRow(ir.a[index]!));
 			asm.load32(T0, T0, DefinitionField.function);
-			asm.load32(TAG, ARG5, FUNCTION_INDEX_OFFSET);
+			asm.load32(TAG, CAPTURES, FUNCTION_INDEX_OFFSET);
 			asm.branch32("ne", TAG, T0, miss);
 			// Entering a function of another realm switches realms, which the runtime does.
-			asm.load64(T0, ARG5, RealmFunction.realm);
+			asm.load64(T0, CAPTURES, RealmFunction.realm);
 			loadVmWord(TAG, RealmVm.currentRealm);
 			asm.branch64("ne", TAG, T0, miss);
 		} else {
-			openCallable(ARG5, CALLEE, miss);
+			openCallable(CAPTURES, CALLEE, miss);
 			if (direct?.environment === false)
-				asm.load64(T0, ARG5, PLAIN_FUNCTION_ENTRY_OFFSET);
-			else asm.loadPair64(ARG5, T0, ARG5, FUNCTION_ENVIRONMENT_OFFSET);
+				asm.load64(T0, CAPTURES, PLAIN_FUNCTION_ENTRY_OFFSET);
+			else asm.loadPair64(CAPTURES, T0, CAPTURES, FUNCTION_ENVIRONMENT_OFFSET);
 			asm.symbolAddress(TAG, inputs.entry(ir.a[index]!));
 			asm.branchNegation64(T0, TAG, false, miss);
 		}
 		if (!environment && (certain || realms) && direct?.environment !== false)
-			asm.load64(ARG5, ARG5, FUNCTION_ENVIRONMENT_OFFSET);
+			asm.load64(CAPTURES, CAPTURES, FUNCTION_ENVIRONMENT_OFFSET);
 		if (direct !== undefined) {
-			const receiver = direct.receiver
-				? passReceiver
-				: () => writeCallArguments(undefined);
+			const receiver = () => {
+				if (direct.receiver) passReceiver(RECEIVER);
+			};
 			const ordinary = () => {
 				passDirect(direct, start + prefix, count);
 				receiver();
-				callDirect(ir.a[index]!, direct);
+				callDirect(ir.a[index]!, direct, taken);
 			};
 			if (version === undefined) ordinary();
 			else
 				callKindEntry(
 					version,
+					taken,
 					start + prefix,
 					count,
 					receiver,
@@ -5562,9 +5544,12 @@ function encode<Relocation>(
 					comparedEntries.has(index),
 				);
 		} else {
-			if (signature !== undefined) passArguments(signature, start + prefix, count);
-			passReceiver();
-			asm.call(inputs.callee(ir.a[index]!));
+			if (signature === undefined) passCounted(passReceiver, counted);
+			else {
+				passArguments(signature, start + prefix, count);
+				passReceiver(RECEIVER);
+			}
+			asm.call(inputs.callee(ir.a[index]!), returnOf(taken));
 		}
 		const unboxed = signature?.returns === Type.number;
 		const separate = (direct !== undefined && version !== undefined) || unboxed;
@@ -5575,12 +5560,12 @@ function encode<Relocation>(
 		if (separate) asm.bind(returned);
 		if (!certain)
 			laterAt(miss, () => {
-				if (signature !== undefined || direct !== undefined)
-					passOrdinary(start + prefix, count);
-				// The comparison went through T0 as well.
-				if (direct !== undefined) passCallee(ir.operands[start]!);
-				else if (CALLEE === T0) readInto(CALLEE, ir.operands[start]!);
-				passReceiver();
+				passCounted(
+					passReceiver,
+					signature === undefined && direct === undefined
+						? counted
+						: passOrdinary(start + prefix, count),
+				);
 				callLoaded();
 				if (speculative) return;
 				if (separate) {
@@ -9185,20 +9170,16 @@ function encode<Relocation>(
 	const emitExactCall = (index: number, integers: boolean) => {
 		const { a, b, c } = ir;
 		const [targetIndex, start, count] = [a[index]!, b[index]!, c[index]!];
-		const passUndefined = () =>
-			writeCallArguments((to) => asm.constant64(to, Value.undefined));
 		const signature = calledSignature(ir, index);
 		if (signature !== undefined) {
 			const callee = inputs.callee(targetIndex);
 			const taken = beginExit(callee);
 			passArguments(signature, start, count);
-			asm.constant64(ARG5, 0n);
-			if (furtherFields(ir, index) > 0 || usesVector(signature)) {
-				asm.frameAddress(CALLEE, vectorBase);
-				passLate(ENTRY_VECTOR, CALLEE);
-			}
-			passUndefined();
-			asm.call(callee);
+			asm.constant64(CAPTURES, 0n);
+			passUndefined(RECEIVER);
+			if (furtherFields(ir, index) > 0 || usesVector(signature))
+				asm.frameAddress(ARGS[ENTRY_VECTOR], vectorBase);
+			asm.call(callee, returnOf(taken));
 			endExit(taken);
 			takeResult(index, signature);
 			return;
@@ -9207,19 +9188,20 @@ function encode<Relocation>(
 		const direct = target.kind === "symbol" ? target.direct : undefined;
 		if (direct !== undefined) {
 			const taken = beginExit(inputs.callee(targetIndex));
-			if (direct.environment) asm.constant64(ARG5, 0n);
-			const receiver = direct.receiver
-				? passUndefined
-				: () => writeCallArguments(undefined);
+			if (direct.environment) asm.constant64(CAPTURES, 0n);
+			const receiver = () => {
+				if (direct.receiver) passUndefined(RECEIVER);
+			};
 			callKindEntry(
 				target.kind === "symbol" ? target.version : undefined,
+				taken,
 				start,
 				count,
 				receiver,
 				() => {
 					passDirect(direct, start, count);
 					receiver();
-					callDirect(targetIndex, direct);
+					callDirect(targetIndex, direct, taken);
 				},
 				(signature) => {
 					endExit(taken);
@@ -9232,23 +9214,15 @@ function encode<Relocation>(
 			return;
 		}
 		const inRegisters = passesInRegisters(count) && furtherFields(ir, index) === 0;
-		if (!inRegisters) storeArguments(start, count);
 		const callee = inputs.callee(targetIndex);
 		const taken = beginExit(callee);
-		if (inRegisters) passRegisters(start, count);
-		else {
-			asm.frameAddress(ARG2, vectorBase);
-			asm.constant32(ARG3, count);
-			asm.constant64(ARG4, Value.undefined);
-			asm.passArgumentConstant(7, 0n);
-		}
-		asm.constant64(ARG5, 0n);
-		asm.passArgumentConstant(6, Value.undefined);
-		passUndefined();
-		asm.call(callee);
+		const counted = passOrdinary(start, count, inRegisters);
+		asm.constant64(CAPTURES, 0n);
+		asm.constant64(CALLEE, Value.undefined);
+		passCounted(passUndefined, counted);
+		asm.call(callee, returnOf(taken));
 		endExit(taken);
 		helperResult();
-		return;
 	};
 
 	const emitComparedCall = (
@@ -11185,17 +11159,17 @@ function encode<Relocation>(
 	if (ready !== undefined) {
 		const minimum = Math.clz32(directParameters) - 33;
 		if (target.name === "arm64") {
-			asm.branch32Immediate("le", ARG3, minimum, asm.near(ready));
+			asm.branch32Immediate("le", COUNT, minimum, asm.near(ready));
 			asm.jump(incomplete!);
 		} else {
-			asm.branch32Immediate("gt", ARG3, minimum, incomplete!);
+			asm.branch32Immediate("gt", COUNT, minimum, incomplete!);
 			asm.keepLastBranchSize?.();
 		}
 		asm.bind(ready);
 		if (asm.offset !== directOffset) throw new Error(`${ir.name}: direct entry moved`);
 	}
-	// Prologue: the frame, then the record the runtime's stack walk reads. A frame too large for
-	// the stack throws before it has one, so its overflow names no frame of its own.
+	// A frame too large for the stack throws before it has one, so its overflow names no frame
+	// of its own.
 	asm.enterFrame();
 	if (frameSize > UNCHECKED_FRAME) {
 		// No callee-saved register is in use yet, so overflowing returns through the
@@ -11203,7 +11177,7 @@ function encode<Relocation>(
 		const fits = asm.label();
 		asm.branchIfFrameFits(VM_STACK_LIMIT_OFFSET, frameSize, asm.near(fits));
 		const taken = beginExit(HELPERS.stackOverflow, { taker: "entry" });
-		asm.move64(ARG1, FP);
+		writeCallArguments(undefined);
 		asm.call(HELPERS.stackOverflow);
 		endExit(taken);
 		answer("leave");
@@ -11215,31 +11189,22 @@ function encode<Relocation>(
 		frameSize,
 		saveBase === 0 ? savedGeneral : undefined,
 	);
-	// Before the entry check, whose stack overflow captures a trace through this frame.
-	asm.loadSymbol32(TAG, inputs.row, DefinitionField.function);
 	if (stateful) {
-		asm.load64(T0, ARG0, VM_COMPILED_STATE_OFFSET);
+		asm.loadSymbol32(TAG, inputs.row, DefinitionField.function);
+		asm.load64(T0, VM, VM_COMPILED_STATE_OFFSET);
 		asm.loadIndexed64(T0, T0, TAG);
 		asm.storeFrame(T0, stateSlot);
-	}
-	if (reportedAlias) asm.negate32(TAG, TAG);
-	const entryRow = launcher ? HIDDEN_FRAME : positionRow(inputs.positions, ir.entry) + 1;
-	asm.storeWithConstant32(TAG, entryRow, FP, FrameRecord.function);
-	if (reportedAlias) {
-		asm.loadSymbol32(TAG, inputs.reported, DefinitionField.function);
-		asm.store32(TAG, FP, FrameAliasRecord.reported);
 	}
 	asm.saveRegisters(savedGeneral, saveBase, savedByAllocation);
 	savedDouble.forEach((reg, entry) =>
 		asm.storeFrameDouble(reg, saveBase + (savedGeneral.length + entry) * 8),
 	);
-	asm.holdVm();
 	// A module body reads no arguments, unless top-level await makes it resumable.
 	if (ir.kind !== "module" || resumable) {
 		if (takesVector) {
 			buildVector();
-			asm.storeIncomingArgument(2, argsSlot);
-			asm.storeIncomingArgument(3, argcSlot);
+			asm.storeIncomingArgument(EntryArgument.first, argsSlot);
+			asm.storeIncomingArgument(EntryArgument.count, argcSlot);
 		} else if (ir.signature === undefined) {
 			if (parameters.length > 0 && ready === undefined) loadParameters();
 			if (!inRegisters) spillParameters();
@@ -11254,13 +11219,14 @@ function encode<Relocation>(
 				hasFamilyFlag(ir, FamilyFlag.captureReads) ||
 				hasFamilyFlag(ir, FamilyFlag.suspend))
 		)
-			asm.storeIncomingArgument(5, envSlot);
-		if (resumable || ir.op.includes(Op.This)) asm.storeIncomingArgument(1, thisSlot);
+			asm.storeIncomingArgument(EntryArgument.captures, envSlot);
+		if (resumable || ir.op.includes(Op.This))
+			asm.storeIncomingArgument(EntryArgument.receiver, thisSlot);
 		if (resumable || invocation) {
-			asm.storeIncomingArgument(4, invocationSlot);
-			asm.storeIncomingArgument(6, invocationSlot + 8);
+			asm.storeIncomingArgument(EntryArgument.second, invocationSlot);
+			asm.storeIncomingArgument(EntryArgument.callee, invocationSlot + 8);
 		}
-		if (resumable) asm.storeIncomingArgument(7, invocationSlot + 16);
+		if (resumable) asm.storeIncomingArgument(EntryArgument.third, invocationSlot + 16);
 	}
 	if (options.preciseRoots) {
 		asm.load64(TAG, VM, VM_ROOT_FRAME_HEAD_OFFSET);
@@ -11360,17 +11326,22 @@ function encode<Relocation>(
 	} else asm.constant64(RET, Value.undefined);
 	epilogue();
 
-	const adapter = incomplete === undefined ? undefined : asm.offset;
 	if (incomplete !== undefined) {
 		asm.bind(incomplete);
 		const read: Array<number> = [];
 		for (let at = 0; at < REGISTER_ARGUMENTS; at++)
 			if ((directParameters & (1 << at)) !== 0) read.push(at);
-		supplyParameters(read, ready!, true);
+		supplyParameters(read, ready!);
 	}
 
 	const { code, relocations } = asm.finish();
-	const table = encodePositions(inputs.positions);
+	const table = encodePositions(inputs.positions, {
+		returns: returns.map(({ label, ...shown }) => ({
+			offset: asm.labelOffset(label),
+			...shown,
+		})),
+		unit: target.codeUnit,
+	});
 	const text = new Uint8Array(code.length + table.length);
 	text.set(code);
 	text.set(table, code.length);
@@ -11379,11 +11350,8 @@ function encode<Relocation>(
 		codeSize: code.length,
 		positionCount: inputs.positions.offsets.length,
 		relocations,
-		...(adapter === undefined
-			? {}
-			: { entryAdapter: asm.labelOffset?.(incomplete!) ?? adapter }),
+		...(incomplete === undefined ? {} : { entryAdapter: asm.labelOffset(incomplete) }),
 		frameSize,
-		frameRecordSize,
 		sites: sites.bytes,
 		siteCount: sites.siteCount,
 		keyCount: sites.keyCount,

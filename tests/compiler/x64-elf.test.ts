@@ -43,6 +43,7 @@ import {
 	R11,
 	R12,
 	R13,
+	R14,
 } from "../../src/compiler/x64/assembler.ts";
 import { verifyX64Object } from "../../src/compiler/x64/verify.ts";
 import { analyzeProgram, repositoryRoot } from "./program.ts";
@@ -690,7 +691,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 	});
 
 	test.each([
-		["general", /\br1[2-5]\b/],
+		["general", /\b(?:rbx|r1[245])\b/],
 		["double", /\bxmm(?:[5-9]|1[01])\b/],
 	])(
 		"linear scan gives values %s registers, which a spill-only build never names",
@@ -841,30 +842,31 @@ const FUNCTION = {
 	setFrame: (asm) => asm.mov(64, RBP, RSP),
 	preFrame: () => {},
 	frame: (asm) => asm.aluImm("sub", 64, RSP, 64),
-	saveVm: (asm) => asm.storeAt(64, RSP, 16, RBX),
+	saveReceiver: (asm) => asm.storeAt(64, RSP, 16, RBX),
 	saveValue: (asm) => asm.storeAt(64, RSP, 24, R12),
-	vm: (asm) => asm.mov(64, RBX, RDI),
+	receiver: (asm) => asm.mov(64, RBX, RDI),
 	call: (asm) => asm.call("callee"),
 	address: (asm) => asm.leaSymbol(RCX, SITES, 0),
 	callShared: (asm, to) => asm.callLocal(to("shared")),
 	branch: (asm, to) => asm.jmp(to("incoming")),
-	incoming: (asm) => asm.loadAt(64, RAX, RBP, 24),
+	incoming: (asm) => asm.loadAt(64, RAX, RBP, 16),
 	value: (asm) => asm.mov(64, R12, RAX),
 	read: (asm) => asm.loadAt(64, RAX, RSP, 32),
 	write: (asm) => asm.storeAt(64, RSP, 32, RAX),
 	register: (asm) => asm.mov(64, RAX, RCX),
-	restoreVm: (asm) => asm.loadAt(64, RBX, RSP, 16),
+	restoreReceiver: (asm) => asm.loadAt(64, RBX, RSP, 16),
 	restoreValue: (asm) => asm.loadAt(64, R12, RSP, 24),
 	leave: (asm) => asm.leave(),
 	ret: (asm) => asm.ret(),
 	shared: (asm) => asm.loadAt(64, RAX, RSP, 40),
-	lower: (asm) => asm.aluImm("sub", 64, RSP, 8),
+	link: (asm) => asm.push(RBP),
+	setSharedFrame: (asm) => asm.mov(64, RBP, RSP),
 	callFromShared: (asm) => asm.call("callee"),
-	raise: (asm) => asm.aluImm("add", 64, RSP, 8),
+	unlink: (asm) => asm.leave(),
 	test: (asm) => asm.aluImm("cmp", 32, RAX, 1),
 	keep: (asm, to) => asm.jcc(Cc.ne, to("sharedReturn")),
 	drop: (asm) => asm.aluImm("add", 64, RSP, 8),
-	out: (asm, to) => asm.jmp(to("restoreVm")),
+	out: (asm, to) => asm.jmp(to("restoreReceiver")),
 	sharedReturn: (asm) => asm.ret(),
 } satisfies Record<string, Step>;
 type FunctionStep = keyof typeof FUNCTION;
@@ -887,11 +889,11 @@ function verifierFixture(
 		[...labels].map(([step, label]) => [step, asm.labelOffset(label)]),
 	) as Record<FunctionStep, number>;
 	const codeSize = Math.ceil(code.length / 8) * 8;
-	const positions = encodePositions({
-		offsets: Int32Array.of(0),
-		rows: Int32Array.of(0, 1),
-		names: [],
-	});
+	const positions = encodePositions(
+		{ rows: Int32Array.of(0, 1), names: [] },
+		// The step after the call is where it returns to.
+		{ returns: [{ offset: at.address, entry: 1, constructs: false }], unit: 1 },
+	);
 	const text = new Uint8Array(codeSize + positions.length);
 	text.set(code);
 	text.fill(0xcc, code.length, codeSize);
@@ -1067,7 +1069,7 @@ test.each<[string, (fixture: VerifierFixture) => void, string]>([
 	[
 		"checks the text size including positions",
 		({ view, dataOffset, codeSize }) =>
-			view.setInt32(dataOffset + DefinitionField.positions, codeSize + 8, true),
+			view.setInt32(dataOffset + DefinitionField.positions, codeSize + 16, true),
 		"bytes for",
 	],
 	[
@@ -1176,13 +1178,24 @@ test.each<[string, (fixture: VerifierFixture) => void, string]>([
 	],
 	[
 		"checks source positions",
-		({ view, textOffset, codeSize }) => view.setUint8(textOffset + codeSize, 0),
+		({ view, textOffset, codeSize }) => view.setUint8(textOffset + codeSize + 3, 0),
 		"position row 0 is 0:0",
 	],
 	[
+		"requires a call before each place that a trace can meet",
+		({ view, textOffset, codeSize, at }) =>
+			view.setUint8(textOffset + codeSize + 1, at.callShared),
+		"no call returns to",
+	],
+	[
+		"rejects a position that the table doesn't have",
+		({ view, textOffset, codeSize }) => view.setUint8(textOffset + codeSize + 2, 8),
+		"has entry 2 of 1",
+	],
+	[
 		"rejects bytes after the source positions",
-		({ view, textOffset, codeSize }) => view.setUint8(textOffset + codeSize + 3, 1),
-		"a position table of 4 bytes ends at 3",
+		({ view, textOffset, codeSize }) => view.setUint8(textOffset + codeSize + 7, 1),
+		"a position table of 8 bytes ends at 6",
 	],
 	[
 		"rejects padding before the last instructions",
@@ -1339,8 +1352,6 @@ test("the x64 verifier rejects a shared body that passes an argument on the stac
 			asm.loadAt(64, RAX, RSP, 40);
 			asm.storeAt(64, RSP, -24, RAX);
 		},
-		lower: (asm) => asm.aluImm("sub", 64, RSP, 24),
-		raise: (asm) => asm.aluImm("add", 64, RSP, 24),
 	});
 	expect(() => verifyX64Object(bytes, expected)).toThrow("RSP-relative access");
 });
@@ -1397,41 +1408,25 @@ test.each<
 		"skips a page of the stack",
 		8192,
 	],
-	["a VM register that is not saved", { saveVm: nothing }, "rbx is not saved"],
-	[
-		"a VM register without the VM",
-		{ vm: (asm) => asm.mov(64, RAX, RDI) },
-		"rbx does not take the VM",
-	],
-	[
-		"a VM register that takes what the prologue put in RDI",
-		{ saveValue: and("saveValue", (asm) => asm.mov(64, RDI, RAX)) },
-		"rbx does not take the VM",
-	],
-	[
-		"a register saved in the frame record",
-		{ saveValue: (asm) => asm.storeAt(64, RSP, 56, R12) },
-		"callee-saved register 12 written",
-	],
 	[
 		"a register saved among the arguments of a call",
-		{ saveValue: (asm) => asm.storeAt(64, RSP, 8, R12) },
+		{ saveValue: (asm) => asm.storeAt(64, RSP, 0, R12) },
 		"callee-saved register 12 written",
 	],
 	[
 		"a register written before it is saved",
-		{ saveValue: and("saveValue", nothing), saveVm: writeValue },
+		{ saveValue: and("saveValue", nothing), saveReceiver: writeValue },
 		"callee-saved register 12 written",
 	],
 	[
 		"a register written that is not saved",
-		{ value: (asm) => asm.mov(64, R13, RAX) },
-		"callee-saved register 13 written",
+		{ value: (asm) => asm.mov(64, R14, RAX) },
+		"callee-saved register 14 written",
 	],
 	[
 		"a register combined with a word of memory that is not saved",
-		{ value: (asm) => asm.aluLoadAt("and", 64, R13, RBX, 80) },
-		"callee-saved register 13 written",
+		{ value: (asm) => asm.aluLoadAt("and", 64, R14, R13, 80) },
+		"callee-saved register 14 written",
 	],
 	[
 		"a register saved after a call",
@@ -1444,7 +1439,6 @@ test.each<
 		"over saved register 12",
 	],
 	["a register that is not restored", { restoreValue: nothing }, "restore register 12"],
-	["a VM register that is not restored", { restoreVm: nothing }, "restore register 3"],
 	[
 		"a register restored from another place",
 		{ restoreValue: (asm) => asm.loadAt(64, R12, RSP, 32) },
@@ -1452,7 +1446,7 @@ test.each<
 	],
 	[
 		"a call in an epilogue",
-		{ restoreVm: and("restoreVm", (asm) => asm.call("callee")) },
+		{ restoreReceiver: and("restoreReceiver", (asm) => asm.call("callee")) },
 		"more than restore registers",
 	],
 	["a frame left without a return", { ret: nothing }, "does not return"],
@@ -1474,8 +1468,8 @@ test.each<
 	],
 	[
 		"another value in the VM register",
-		{ register: (asm) => asm.mov(64, RBX, RCX) },
-		"rbx written",
+		{ register: (asm) => asm.mov(64, R13, RCX) },
+		"r13 written",
 	],
 	[
 		"another value in the frame pointer",
@@ -1485,27 +1479,27 @@ test.each<
 	[
 		"an access to the return address",
 		{ incoming: (asm) => asm.loadAt(64, RAX, RBP, 8) },
-		"outside the frame record",
+		"outside the arguments",
 	],
 	[
 		"an access past the arguments on the stack",
-		{ incoming: (asm) => asm.loadAt(64, RAX, RBP, 32) },
-		"outside the frame record",
+		{ incoming: (asm) => asm.loadAt(64, RAX, RBP, 24) },
+		"outside the arguments",
 	],
 	[
 		"half an argument on the stack",
 		{ incoming: (asm) => asm.loadAt(32, RAX, RBP, 24) },
-		"outside the frame record",
+		"outside the arguments",
 	],
 	[
 		"an access across two arguments on the stack",
 		{ incoming: (asm) => asm.loadAt(64, RAX, RBP, 20) },
-		"outside the frame record",
+		"outside the arguments",
 	],
 	[
 		"an address from the frame pointer",
 		{ incoming: (asm) => asm.leaAt(RAX, RBP, 16) },
-		"outside the frame record",
+		"outside the arguments",
 	],
 	[
 		"an access past the frame",
@@ -1539,7 +1533,7 @@ test.each<
 	],
 	[
 		"a branch out of a shared body that keeps its return address",
-		{ keep: (asm, to) => asm.jcc(Cc.ne, to("restoreVm")) },
+		{ test: (asm, to) => asm.jcc(Cc.ne, to("restoreReceiver")) },
 		"to another part of the function",
 	],
 	[
@@ -1554,28 +1548,33 @@ test.each<
 	],
 	[
 		"a shared body without a return",
-		{ keep: nothing, sharedReturn: nothing },
+		{ sharedReturn: (asm, to) => asm.jmp(to("shared")) },
 		"does not return",
 	],
 	[
 		"a shared body that calls with a misaligned stack",
-		{ lower: nothing, raise: nothing },
+		{ link: nothing, setSharedFrame: nothing, unlink: nothing },
 		"RSP misaligned",
 	],
 	[
-		"a shared body that reserves more than its alignment word",
-		{ lower: (asm) => asm.aluImm("sub", 64, RSP, 24) },
+		"a shared body that moves the stack for something else",
+		{ test: (asm) => asm.aluImm("sub", 64, RSP, 24) },
 		"moves RSP by 24",
 	],
 	[
-		"a shared body that does more on a moved stack than a call",
+		"a shared body that saves the frame pointer without a frame of its own",
+		{ setSharedFrame: nothing },
+		"does not link its frame",
+	],
+	[
+		"a shared body that does more in its own frame than a call",
 		{ callFromShared: and("read", FUNCTION.callFromShared) },
 		"for something else than a call",
 	],
 	[
-		"a shared body that puts back another size",
-		{ raise: (asm) => asm.aluImm("add", 64, RSP, 24) },
-		"RSP is not put back",
+		"a shared body that stays in its own frame",
+		{ unlink: nothing },
+		"frame stays linked",
 	],
 	[
 		"a shared body that drops its return address and stays",

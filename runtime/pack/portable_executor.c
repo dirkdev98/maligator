@@ -734,6 +734,8 @@ static const char *read_definition(Family *family, const uint8_t *bytes, uint32_
     MalPocPositionReader positions = {.at = table + row->positions, .end = table + row_bytes};
     for (const uint8_t *byte = positions.at; byte < positions.end; byte++)
         if (*byte > 0x7f) return "a position table word can look like code";
+    // The executor keeps its frames' positions itself.
+    if (mal_poc_read_number(&positions) != 0) return "a portable position table lists returns";
     for (int32_t i = 0; i < row->position_count; i++) {
         const MalPocPosition at = mal_poc_read_position(&positions);
         if (at.line < 0 || at.line > INT32_MAX - row->line || at.column < 1 ||
@@ -752,11 +754,10 @@ static const char *read_definition(Family *family, const uint8_t *bytes, uint32_
             return "a position table name is malformed";
         positions.at += length;
     }
-    if (row->position_count > 0 && (positions.failed || positions.at == positions.end ||
-        *positions.at++ != MAL_POC_POSITIONS_END))
+    if (positions.failed || positions.at == positions.end || *positions.at++ != MAL_POC_POSITIONS_END)
         return "a position table has no end";
     // Padding follows it.
-    if (positions.failed || positions.end - positions.at >= 4) return "a position table has another length";
+    if (positions.end - positions.at >= 4) return "a position table has another length";
     if (memchr((const uint8_t *) (row + 1) + padded(name), '\0', (size_t) row->file) != nullptr)
         return "a file name holds a NUL";
     definition->family = family;
@@ -1184,10 +1185,7 @@ static const char *load_image(
         Family *family = &image->families[index];
         family->reported = reported[index].length == 0 ? family :
             find_family(by_symbol, image->count, reported[index].bytes, reported[index].length);
-        // Its frames hold rows of its own position table, which only the same body shares.
-        if (family->reported == nullptr ||
-            family->reported->definition->row.position_count != family->definition->row.position_count)
-            return "a private entry stands for no function of the image";
+        if (family->reported == nullptr) return "a private entry stands for no function of the image";
         for (int32_t row = 0; row < family->definition->row.copied_count; row++) {
             MalPocCopiedPosition *copied = &family->copied[row];
             const Text *symbol = &closures[index][copied->source];
@@ -1542,12 +1540,13 @@ static __attribute__((noinline, no_sanitize("address"))) MalValue run(
         .function = family == binding->plan->entry ? -1 :
             binding->rows[family->reported->index]->function,
         .position = (int32_t) family->entry,
+        .code = row->function,
     };
     // Isolates on other threads measure the same.
     __atomic_store_n(&run_frames.record_offset, (int32_t) ((uintptr_t) &record - record.frame), __ATOMIC_RELAXED);
     MalValue result = MAL_POC_UNDEFINED;
     if (limit != 0 && (sp < frame || sp - frame < limit))
-        mal_poc_stack_overflow(vm, 0);
+        mal_poc_stack_overflow(vm);
     else {
         const bool poll_entry = sp - frame < entry_stack_limit(vm);
         // `execute` names the live values of each operation that can collect before it runs.
@@ -1766,7 +1765,7 @@ static __attribute__((noinline)) MalValue execute(
         case MAL_OP_CALL_METHOD:
             gather(list, values, family->operands, b, c);
             result = mal_poc_call_method(
-                vm, list[0], list + 1, c - 1, MAL_POC_UNDEFINED, nullptr, values[a]);
+                vm, list[0], list + 1, c - 1, values[a]);
             break;
         case MAL_OP_ARRAY:
             gather(list, values, family->operands, b, c);
@@ -1936,7 +1935,7 @@ static __attribute__((noinline)) MalValue execute(
             if (exception_pending(vm)) break;
             gather(list, values, family->operands, b, c);
             result = mal_poc_call_method(
-                vm, found[0], list, c, MAL_POC_UNDEFINED, nullptr, found[1]);
+                vm, found[0], list, c, found[1]);
             break;
         case MAL_OP_BUILTIN_CALL:
             gather(list, values, family->operands, b, c);
@@ -2034,9 +2033,9 @@ static MalValue enter_binding(
 }
 
 /* Every function object of the image enters here; the row it was created from names its family. */
-static MalValue closure_entry(
-    MalVm *vm, MalValue this_value, const MalValue *args, int32_t arg_count, MalValue new_target, MalEnv *captures,
-    MalValue callee, void *entry_state) {
+static MAL_POC_COMPILED_CALL MalValue closure_entry(
+    MalValue this_value, int32_t arg_count, const MalValue *args, MalValue new_target, MalEnv *captures,
+    MalValue callee, void *entry_state, MAL_POC_COMPILED_VM MalVm *vm) {
     const MalPocDefinition *row = mal_poc_callee_definition(vm, callee);
     if (row == nullptr) abort();
     const Definition *definition = (const Definition *) ((const uint8_t *) row - offsetof(Definition, row));

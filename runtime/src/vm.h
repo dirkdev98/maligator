@@ -188,9 +188,10 @@ MalValue mal_vm_construct_compiled(
  */
 #if defined(__aarch64__) || defined(__x86_64__)
 #define MAL_NUMBERS_ARGUMENTS 3
-typedef f64 (*MalNumbersFunction)(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
-    MalEnv *env, MalValue callee, void *entry_state, f64 first, f64 second, f64 third);
+typedef MAL_COMPILED_CALL f64 (*MalNumbersFunction)(
+    MalValue this_value, i32 arg_count, const MalValue *args, MalValue new_target,
+    MalEnv *env, MalValue callee, void *entry_state, f64 first, f64 second, f64 third,
+    MAL_COMPILED_VM MalVm *vm);
 #else
 #define MAL_NUMBERS_ARGUMENTS 0
 typedef MalCompiledFunction MalNumbersFunction;
@@ -211,12 +212,8 @@ typedef struct MalFunction {
     };
     union {
         const u16 *native_positions;
-        struct {
-            /** The first position id of a function with consecutive positions. */
-            i32 first_position;
-            /** Bytes of native instructions that can return into this function's frame. */
-            u32 native_code_size;
-        };
+        /** The first position id of a function with consecutive positions. */
+        i32 first_position;
     };
 
     i32 name_string_index;
@@ -562,24 +559,24 @@ static inline __attribute__((always_inline)) void mal_env_slot_store(
 
 struct MalCompiledFrameDesc;
 
-/** Added to the position of a call that is a `new`, for a callee that is no class constructor. */
-#define MAL_NATIVE_CONSTRUCTING_ROW (1 << 30)
-
-/** Function and current source position, published in its native activation. */
+/** Function and current source position of a native activation. */
 typedef struct MalNativeFrame {
-    /** In a raw native record, a negative index names a private entry. */
+    /** What a trace shows, or negative for a frame that it leaves out. */
     i32 function_index;
-    /** One past the current position. Zero means no position, and negative hides a native frame. */
+    /** One past the current position, or zero without one. */
     i32 position_entry;
+    /** The function whose positions have it: a private entry of `function_index` has its own. */
+    i32 code_index;
 } MalNativeFrame;
 
-#if MAL_NATIVE_FRAME_WALK
-/** A private entry's record includes the function that the walk reports. */
-typedef struct MalNativeAliasFrame {
-    i32 reported;
-    MalNativeFrame row;
-} MalNativeAliasFrame;
+/** What the address that a call returns to tells about the activation that made it. */
+typedef struct MalNativeReturn {
+    MalNativeFrame frame;
+    /** Whether the call is a `new`, for a callee that is no class constructor. */
+    bool constructs;
+} MalNativeReturn;
 
+#if MAL_NATIVE_FRAME_WALK
 /** A portable activation uses a C frame that serves many functions. */
 typedef struct MalExecutorFrameRecord {
     /** The writer's descriptor, tagged in bit 0 for a class constructor. Null while absent. */
@@ -588,18 +585,6 @@ typedef struct MalExecutorFrameRecord {
     uptr frame;
     MalNativeFrame row;
 } MalExecutorFrameRecord;
-
-typedef struct MalNativeCodeRange {
-    uptr start;
-    usize size;
-} MalNativeCodeRange;
-
-typedef struct MalNativeCodeRanges {
-    MalNativeCodeRange program;
-#if MAL_REALMS
-    MalNativeCodeRange component;
-#endif
-} MalNativeCodeRanges;
 
 /**
  * One kind of code that keeps frame records, all at the same distance from their frame
@@ -1425,12 +1410,9 @@ typedef struct MalVm {
     bool (*crypto_key_material)(MalValue value, const byte **data, usize *length);
     /** By the index of the function, modulo their number. */
     MalConstructRoom construct_rooms[MAL_CONSTRUCT_ROOMS];
-    /** A frame whose stack reservation failed and whose record cannot be read. */
-    uptr native_unreserved_frame;
 #if MAL_NATIVE_FRAME_WALK
-    /** The pack supplies ranges for its linked code on the first frame walk. */
-    const MalNativeCodeRanges *(*native_code_ranges)(void);
-    const MalNativeCodeRanges *native_code_bounds;
+    /** Set by the pack: null for an address outside its linked code. The next call may reuse the result. */
+    const MalNativeReturn *(*native_return)(MalVm *vm, uptr address);
 #endif
 } MalVm;
 
@@ -1820,7 +1802,7 @@ static inline i32 mal_function_position_entry_id(const MalFunction *function, i3
 
 static inline i32 mal_vm_native_frame_pos_id(const MalVm *vm, const MalNativeFrame *frame) {
     return mal_function_position_entry_id(
-        mal_vm_function(vm, frame->function_index), frame->position_entry - 1);
+        mal_vm_function(vm, frame->code_index), frame->position_entry - 1);
 }
 
 // A numeric leaf cannot throw, call or poll, so only the sampling profiler sees its frame.
@@ -2104,8 +2086,8 @@ static inline __attribute__((always_inline)) MalCompletion mal_vm_call_prepared(
         MAL_PERF_COUNT(call_cache_probes);
         MAL_PERF_COUNT(call_cache_compiled_dispatches);
         value = MAL_OPERATION_PROGRAM_CALL(vm, callee,
-            entry(vm, this_value, args, arg_count, mal_value_new_undefined(),
-                mal_value_to_function_object(callee)->creation_env, callee, nullptr));
+            entry(this_value, arg_count, args, mal_value_new_undefined(),
+                mal_value_to_function_object(callee)->creation_env, callee, nullptr, vm));
     } else
 #else
     (void) function_index;
@@ -2157,8 +2139,8 @@ static inline MalCompletion mal_vm_call_host_callback(MalVm *vm, MalValue callee
 #if !MAL_REALMS && !MAL_PROFILE
     if (index >= 0 && vm->call_entries[index] != nullptr && mal_vm_function(vm, index)->kind == MAL_FUNCTION_KIND_NORMAL) {
         MalValue value = MAL_OPERATION_PROGRAM_CALL(vm, callee,
-            vm->call_entries[index](vm, receiver, args, argc, MAL_VALUE_UNDEFINED,
-                mal_value_to_function_object(callee)->creation_env, callee, scope));
+            vm->call_entries[index](receiver, argc, args, MAL_VALUE_UNDEFINED,
+                mal_value_to_function_object(callee)->creation_env, callee, scope, vm));
         return vm->completion.kind == MAL_COMPLETION_THROW ? vm->completion
             : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
     }
@@ -2338,14 +2320,14 @@ mal_vm_call_exact_script_compiled_callback(
 
     MalValue value = MAL_OPERATION_PROGRAM_CALL(vm, exact->callee,
         exact->compiled_callback(
-            vm,
             mal_vm_callee_this(vm, mal_vm_function(vm, exact->function_index), this_value),
-            args,
             arg_count,
+            args,
             MAL_VALUE_UNDEFINED,
             exact->env,
             exact->callee,
-            nullptr));
+            nullptr,
+            vm));
     MalCompletion completion = vm->completion.kind == MAL_COMPLETION_THROW
         ? vm->completion
         : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
@@ -2422,8 +2404,8 @@ static inline __attribute__((always_inline)) bool mal_vm_call_prepared_callback(
     if (prepared->arg_count < 0) {
         *result = MAL_OPERATION_PROGRAM_CALL(vm, prepared->callee,
             prepared->entry(
-                vm, prepared->this_value, (const MalValue *) (uintptr_t) first, prepared->arg_count, second,
-                prepared->env, prepared->callee, (void *) (uintptr_t) third));
+                prepared->this_value, prepared->arg_count, (const MalValue *) (uintptr_t) first, second,
+                prepared->env, prepared->callee, (void *) (uintptr_t) third, vm));
         return vm->completion.kind != MAL_COMPLETION_THROW;
     }
     prepared->args[0] = first;
@@ -2433,8 +2415,8 @@ static inline __attribute__((always_inline)) bool mal_vm_call_prepared_callback(
     if (prepared->entry != nullptr) {
         *result = MAL_OPERATION_PROGRAM_CALL(vm, prepared->callee,
             prepared->entry(
-                vm, prepared->this_value, prepared->args, prepared->arg_count, MAL_VALUE_UNDEFINED,
-                prepared->env, prepared->callee, nullptr));
+                prepared->this_value, prepared->arg_count, prepared->args, MAL_VALUE_UNDEFINED,
+                prepared->env, prepared->callee, nullptr, vm));
         return vm->completion.kind != MAL_COMPLETION_THROW;
     }
     MalCompletion completion = mal_vm_call_value(

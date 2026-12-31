@@ -27,9 +27,9 @@
  * Values can live in native registers and frames. The image defaults to
  * conservative root scanning until the linked program selects its root policy.
  */
-extern MalValue mal_poc_entry(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
-    MalEnv *env, MalValue callee, void *entry_state);
+extern MAL_COMPILED_CALL MalValue mal_poc_entry(
+    MalValue this_value, i32 arg_count, const MalValue *args, MalValue new_target,
+    MalEnv *env, MalValue callee, void *entry_state, MAL_COMPILED_VM MalVm *vm);
 
 static const MalFunction default_functions[] = {
     {

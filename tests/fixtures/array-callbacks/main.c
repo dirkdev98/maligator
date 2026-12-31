@@ -42,23 +42,23 @@ static bool comes_from_preparation(const MalValue *args) {
     return prepared->args == args && prepared->entry != nullptr;
 }
 
-static MalValue probe(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalEnv *env,
-    MalValue callee, void *entry_state
+static MAL_COMPILED_CALL MalValue probe(
+    MalValue this_value, i32 arg_count, const MalValue *args, MalValue new_target, MalEnv *env,
+    MalValue callee, void *entry_state, MAL_COMPILED_VM MalVm *vm
 ) {
     bool prepared = comes_from_preparation(args) ||
                     (vm->exact_script_call != nullptr && vm->exact_script_call->callee == callee);
     i32 index = index_of(callee, arg_count < 0 ? REGISTERS : prepared ? PREPARED : ORDINARY);
-    return own[index].compiled(vm, this_value, args, arg_count, new_target, env, callee, entry_state);
+    return own[index].compiled(this_value, arg_count, args, new_target, env, callee, entry_state, vm);
 }
 
-static f64 probe_numbers(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalEnv *env,
-    MalValue callee, void *entry_state, f64 first, f64 second, f64 third
+static MAL_COMPILED_CALL f64 probe_numbers(
+    MalValue this_value, i32 arg_count, const MalValue *args, MalValue new_target, MalEnv *env,
+    MalValue callee, void *entry_state, f64 first, f64 second, f64 third, MAL_COMPILED_VM MalVm *vm
 ) {
     i32 index = index_of(callee, NUMBERS);
     return own[index].numbers(
-        vm, this_value, args, arg_count, new_target, env, callee, entry_state, first, second, third);
+        this_value, arg_count, args, new_target, env, callee, entry_state, first, second, third, vm);
 }
 
 int main(int argc, char **argv) {

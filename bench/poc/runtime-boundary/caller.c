@@ -31,9 +31,9 @@
 #define READ_OWNER_INDEX 1
 
 /* Function 0 stays the pack's entry; see pack_main.c. */
-extern MalValue mal_poc_entry(
-    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target,
-    MalEnv *env, MalValue callee, void *entry_state);
+extern MAL_COMPILED_CALL MalValue mal_poc_entry(
+    MalValue this_value, i32 arg_count, const MalValue *args, MalValue new_target,
+    MalEnv *env, MalValue callee, void *entry_state, MAL_COMPILED_VM MalVm *vm);
 
 static MalValue read_owner(MalVm *vm, MalValue owner, bool root_owner);
 
@@ -179,10 +179,10 @@ static bool enter_read_owner(MalVm *vm, volatile MalPocFrame *record, void *fram
     read_owner_frames.record_offset = (i32) ((uptr) record - (uptr) frame_address);
     record->descriptor = &read_owner_frames;
     record->frame = (uptr) frame_address;
-    record->function = READ_OWNER_INDEX;
+    record->function = record->code = READ_OWNER_INDEX;
     record->position = 0;
     if (mal_vm_native_stack_address() >= vm->stack_limit) return true;
-    mal_poc_stack_overflow(vm, 0);
+    mal_poc_stack_overflow(vm);
     return false;
 }
 
