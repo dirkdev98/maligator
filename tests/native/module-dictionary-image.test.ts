@@ -450,3 +450,184 @@ console.log(values.left, values.right);`,
 		rmSync(directory, { recursive: true, force: true });
 	}
 }, 600_000);
+
+it("runs the original descriptor loop when an observer changes its target", () => {
+	const directory = mkdtempSync(join(tmpdir(), "mal-prepared-descriptor-loop-"));
+	try {
+		const fixture = join(directory, "main.cjs");
+		const rows = Array.from(
+			{ length: 24 },
+			(_, index) => `key${index}: () => seed + ${index}`,
+		);
+		const source = `const define = Object.defineProperty;
+let seed = 12;
+const target = {};
+require("./observe.cjs")(target);
+function attach(receiver, fields) {
+  for (const key in fields) define(receiver, key, { get: fields[key], enumerable: true });
+}
+attach(target, { ${rows.join(", ")} });
+target.setSeed = (value) => { seed = value; };
+module.exports = target;`;
+		const module = analyzeModule("state.cjs", "dependency", source, {
+			commonJS: ["./observe.cjs"],
+		});
+		const plan = planFamily(module, COMMONJS_WRAPPER, {
+			constants: [],
+			calls: [],
+			requires: [{ kind: "commonjs", specifier: "./observe.cjs", symbol: "observe" }],
+		});
+		expect(plan.moduleImage?.kind).toBe("exportRegions");
+		writeFileSync(join(directory, "state.cjs"), source);
+		writeFileSync(
+			join(directory, "observe.cjs"),
+			`module.exports = target => {
+  module.exports.target = target;
+  if (process.env.MAL_IMAGE_TEST_CASE === "observed")
+    Object.defineProperty(target, "key1", { value: 70, configurable: false });
+};`,
+		);
+		writeFileSync(
+			fixture,
+			`const observe = require("./observe.cjs");
+try {
+  const state = require("./state.cjs");
+  console.log(state.key0, state.key1);
+  state.setSeed(40);
+  console.log(state.key0, state.key1);
+} catch (error) {
+  console.log(error.name, typeof Object.getOwnPropertyDescriptor(observe.target, "key0").get, observe.target.key1);
+}`,
+		);
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "prepared-descriptor-loop",
+			outDir: directory,
+			config: resolveBuildConfig({ engine: { primordials: "locked" } }),
+		});
+		for (const scenario of ["fresh", "observed"]) {
+			const env = { ...STRESS_ENV, MAL_IMAGE_TEST_CASE: scenario };
+			const expected = nodeReferenceOutput([fixture], {
+				env: { ...process.env, ...env },
+			});
+			for (const executable of [pair.compiled, pair.interpreted])
+				expect(runToStdout(executable, { env })).toBe(expected);
+		}
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+}, 600_000);
+
+it("runs a replacement descriptor helper live when its captured intrinsic changes", () => {
+	const directory = mkdtempSync(join(tmpdir(), "mal-prepared-descriptor-call-"));
+	try {
+		const fixture = join(directory, "main.cjs");
+		const rows = Array.from(
+			{ length: 540 },
+			(_, index) => `key${index}: () => seed + ${index}`,
+		);
+		const source = `"use strict";
+((module) => {
+  let define = Object.defineProperty;
+  if (process.env.MAL_IMAGE_TEST_CASE === "observed") {
+    define = function (target, key, descriptor) {
+      if (key === "key0") console.log("observed descriptor");
+      return Object.defineProperty(target, key, descriptor);
+    };
+  }
+  const attach = (target, fields) => {
+    for (const key in fields)
+      define(target, key, { get: fields[key], enumerable: true });
+  };
+  const target = {};
+  const alternate = {};
+  let seed = 12;
+  attach(target, { ${rows.join(", ")} });
+  attach(alternate, { value: () => seed });
+  target.alternate = alternate;
+  target.setSeed = (value) => { seed = value; };
+  module.exports = target;
+})(module);`;
+		const module = analyzeModule("state.cjs", "dependency", source, { commonJS: [] });
+		const family = module.outline.families.find(
+			({ name, initializerCallbacks }) =>
+				name !== COMMONJS_WRAPPER && initializerCallbacks?.length,
+		)!;
+		const initializerCallbackRevisions = family.initializerCallbacks!.map((name) => {
+			const body = module.outline.families.find((entry) => entry.name === name)!.body;
+			return [name, body] as const;
+		});
+		const plan = planFamily(module, family.name, {
+			constants: [],
+			calls: [],
+			requires: [],
+			initializerCallbackRevisions,
+		});
+		expect(plan.moduleImage?.kind).toBe("exportRegions");
+		expect(plan.moduleImage?.references).toHaveLength(rows.length);
+		writeFileSync(join(directory, "state.cjs"), source);
+		writeFileSync(
+			fixture,
+			`const result = require("./state.cjs");
+console.log(result.key0, result.key${rows.length - 1}, result.alternate.value);
+result.setSeed(40);
+console.log(result.key0, result.key${rows.length - 1}, result.alternate.value);`,
+		);
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "prepared-descriptor-call",
+			outDir: directory,
+			config: resolveBuildConfig({ engine: { primordials: "locked" } }),
+		});
+		for (const scenario of ["fresh", "observed"]) {
+			const env = { ...STRESS_ENV, MAL_IMAGE_TEST_CASE: scenario };
+			const expected = nodeReferenceOutput([fixture], {
+				env: { ...process.env, ...env },
+			});
+			for (const executable of [pair.compiled, pair.interpreted])
+				expect(runToStdout(executable, { env })).toBe(expected);
+		}
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+}, 600_000);
+
+it("catches what a prepared descriptor helper throws where the helper is called", () => {
+	const directory = mkdtempSync(join(tmpdir(), "mal-prepared-descriptor-throw-"));
+	try {
+		const fixture = join(directory, "main.cjs");
+		const rows = Array.from(
+			{ length: 120 },
+			(_, index) => `k${index}: () => n + ${index}`,
+		);
+		writeFileSync(
+			fixture,
+			`const define = Object.defineProperty;
+((module) => {
+  let n = 1;
+  function attach(target, fields) {
+    for (const key in fields) define(target, key, { enumerable: true, get: fields[key] });
+  }
+  const target = define({}, "k4", { value: 9 });
+  attach.used = true;
+  try {
+    attach(target, { ${rows.join(", ")} });
+    console.log("defined");
+  } catch (error) {
+    console.log("caught", error.name, Object.keys(target).join());
+  }
+})(module);`,
+		);
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "prepared-descriptor-throw",
+			outDir: directory,
+			config: resolveBuildConfig({ engine: { primordials: "locked" } }),
+		});
+		const expected = nodeReferenceOutput([fixture]);
+		for (const executable of [pair.compiled, pair.interpreted])
+			expect(runToStdout(executable, { env: STRESS_ENV })).toBe(expected);
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+}, 600_000);

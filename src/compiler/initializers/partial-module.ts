@@ -100,6 +100,7 @@ function prepareExportRegions(
 	let attempts = MAX_REGIONS;
 	for (let block = 0; block < ir.blocks && attempts > 0; block++) {
 		const end = ir.blockStart[block + 1]!;
+		if (ir.op[end - 1] === Op.Check) continue;
 		let next = ir.blockStart[block]!;
 		for (let from = next; from < end - 1 && attempts > 0; from++) {
 			const op = ir.op[from];
@@ -141,14 +142,31 @@ function prepareExportRegions(
 			}
 		}
 	}
-	if (regions.length === 0) return undefined;
+	return regions.length === 0
+		? undefined
+		: applyGuardedRegions(ir, symbol, analysis, regions);
+}
 
+/**
+ * Publishes each region behind a guard, with its operations as they were on the other path. No
+ * region is in a block that ends in a `Check`, whose handler that path would miss.
+ */
+export function applyGuardedRegions(
+	ir: FamilyIr,
+	symbol: string,
+	analysis: FamilyAnalysis,
+	regions: ReadonlyArray<{
+		block: number;
+		value: NonNullable<ReturnType<typeof graphRegion>>;
+	}>,
+): { readonly ir: FamilyIr; readonly image: PreparedGraph } {
 	const writer = new GraphWriter(toGraph(ir));
 	const graph = writer.graph;
 	const outgoing = graph.edges.flatMap((edges) =>
 		edges.map((edge, index) => ({ edges, index, edge })),
 	);
 	const joins = new Map<number, number>();
+	const deferred = new Set(regions.flatMap(({ value }) => value.deferred ?? []));
 	const callee = graph.callees.push({ kind: "symbol", symbol }) - 1;
 	const products: Array<number> = [];
 	let ordinal = 0;
@@ -176,7 +194,7 @@ function prepareExportRegions(
 				graph.constants.push(ordinal) - 1,
 			);
 			const operands = graph.operands.length;
-			graph.operands.push(source, exports, selected, ...region.inputs);
+			graph.operands.push(source, region.root, selected, ...region.inputs);
 			const accepted = writer.operation(
 				Op.Runtime,
 				position,
@@ -185,7 +203,8 @@ function prepareExportRegions(
 				3 + region.inputs.length,
 			);
 			const body = graph.blocks[block]!;
-			body.push(...instructions.slice(before, region.from - start));
+			for (let at = before; at < region.from - start; at++)
+				if (!deferred.has(instructions[at]!)) body.push(instructions[at]!);
 			if (block === original) body.push(source);
 			// A constant is available to both continuations from the guard block.
 			const removed = instructions.slice(region.from - start, region.end - start);
@@ -196,6 +215,7 @@ function prepareExportRegions(
 				writer.operation(Op.Branch, position, accepted, join, miss),
 			);
 			graph.blocks[miss]!.push(
+				...(region.deferred ?? []),
 				...removed.filter((at) => !constant(at)),
 				writer.jump(join, position, []),
 			);
@@ -206,7 +226,8 @@ function prepareExportRegions(
 			before = region.end - start;
 			ordinal++;
 		}
-		graph.blocks[block]!.push(...instructions.slice(before));
+		for (let at = before; at < instructions.length; at++)
+			if (!deferred.has(instructions[at]!)) graph.blocks[block]!.push(instructions[at]!);
 		joins.set(original, block);
 	}
 	for (const { edges, index, edge } of outgoing) {

@@ -514,6 +514,23 @@ typedef enum MalPocDefinitionFlag {
     MAL_POC_DEFINITION_COUNT_SHIFT = 15,
 } MalPocDefinitionFlag;
 
+/* The caller checks that the attachment fits in the row before inspecting its bytes. */
+static inline bool mal_poc_definition_attachment_valid(
+    const MalPocDefinition *row, const uint8_t *bytes, bool *has_graph
+) {
+    if (has_graph != nullptr) *has_graph = false;
+    if (row->attachment_bytes == 0) return true;
+    if (row->flags & MAL_POC_DEFINITION_WORKER_ENTRY) return bytes[row->attachment_bytes - 1] == '\0';
+    const bool commonjs = (row->flags & MAL_POC_DEFINITION_COMMONJS) != 0;
+    if (commonjs && bytes[0] == '2') return true;
+    const MalPocImageAttachment *image = (const MalPocImageAttachment *) bytes;
+    size_t prefix;
+    if (!mal_poc_image_reference_bytes(image, (size_t) row->attachment_bytes, &prefix) ||
+            bytes[prefix] != '2' || (!commonjs && image->kind != MAL_POC_ATTACHED_EXPORT_REGIONS)) return false;
+    if (has_graph != nullptr) *has_graph = true;
+    return true;
+}
+
 #define MAL_POC_POSITION_INITIALIZER_SHIFT 24
 #define MAL_POC_POSITION_COLUMN_MASK ((1 << MAL_POC_POSITION_INITIALIZER_SHIFT) - 1)
 

@@ -751,8 +751,6 @@ static const char *read_definition(Family *family, const uint8_t *bytes, uint32_
     uint64_t row_size = copied + (uint64_t) (uint32_t) row->copied_count * sizeof(MalPocCopiedPosition);
     if (row->name_length < 0 || row->file < 0 || row->attachment_bytes < 0 || row->position_count < 0 ||
         row->copied_count < 0 || row->copied_count > row->position_count ||
-        (row->attachment_bytes > 0 &&
-            !(row->flags & (MAL_POC_DEFINITION_WORKER_ENTRY | MAL_POC_DEFINITION_COMMONJS))) ||
         ((row->flags & MAL_POC_DEFINITION_POOL_ENTRY) &&
             !(row->flags & MAL_POC_DEFINITION_WORKER_ENTRY)) ||
         (uint64_t) row->positions != row_size ||
@@ -761,19 +759,12 @@ static const char *read_definition(Family *family, const uint8_t *bytes, uint32_
         row->function != 0 || row->site_count != 0 || row->key_count != 0 ||
         row->parameter_count != (int32_t) parameters || row->line < 1 || row->column < 0)
         return "a definition row is malformed";
-    if ((row->flags & MAL_POC_DEFINITION_WORKER_ENTRY) && row->attachment_bytes > 0 &&
-        bytes[attachment + (uint32_t) row->attachment_bytes - 1] != '\0')
-        return "a worker entry alias is unterminated";
-    if ((row->flags & MAL_POC_DEFINITION_COMMONJS) && row->attachment_bytes > 0) {
-        uint8_t *image = (uint8_t *) &definition->row + attachment;
-        if (image[0] != '2') {
-            MalPocImageAttachment *graph = (MalPocImageAttachment *) image;
-            size_t prefix;
-            if (!mal_poc_image_reference_bytes(graph, (size_t) row->attachment_bytes, &prefix) ||
-                image[prefix] != '2') return "a prepared module graph is malformed";
-            family->module_image = graph;
-        }
-    }
+    uint8_t *attached = (uint8_t *) &definition->row + attachment;
+    bool has_graph;
+    if (!mal_poc_definition_attachment_valid(row, attached, &has_graph))
+        return row->flags & MAL_POC_DEFINITION_WORKER_ENTRY ? "a worker entry alias is unterminated" :
+            "a prepared module graph is malformed";
+    if (has_graph) family->module_image = (MalPocImageAttachment *) attached;
     const uint8_t *table = (const uint8_t *) row;
     MalPocPositionReader positions = {.at = table + row->positions, .end = table + row_bytes};
     for (const uint8_t *byte = positions.at; byte < positions.end; byte++)

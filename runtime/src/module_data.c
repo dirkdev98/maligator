@@ -2,6 +2,7 @@
 
 #include <stdlib.h>
 
+#include "builtin_object.h"
 #include "gc.h"
 #include "heap_string.h"
 #include "map_object.h"
@@ -195,6 +196,8 @@ static MalValue mal_module_data_guarded_exports(MalModuleData *data, u32 count, 
         return MAL_VALUE_UNDEFINED;
     }
     MalObject *receiver = mal_value_to_object(object);
+    const bool empty = mal_object_shape(receiver) == mal_shape_root(&data->vm->heap) &&
+        mal_object_overflow(receiver) == nullptr;
     Property local[16];
     Property *properties = count <= countof(local) ? local : malloc((usize) count * sizeof(*properties));
     if (properties == nullptr) {
@@ -207,9 +210,13 @@ static MalValue mal_module_data_guarded_exports(MalModuleData *data, u32 count, 
         MalKey key = mal_module_data_key(data, true);
         u32 flags = mal_module_data_word(data);
         if (data->broken) goto done;
-        MalPropertyLookup prior = mal_object_get_own(receiver, key);
-        bool existing = (flags & MODULE_DATA_EXISTING) != 0;
-        if (prior.present != existing || (existing && prior.desc.flags != MODULE_DATA_DEFAULT_FLAGS)) {
+        const bool existing = (flags & MODULE_DATA_EXISTING) != 0;
+        bool matches = !existing;
+        if (!empty) {
+            MalPropertyLookup prior = mal_object_get_own(receiver, key);
+            matches = prior.present == existing && (!existing || prior.desc.flags == MODULE_DATA_DEFAULT_FLAGS);
+        }
+        if (!matches) {
             data->next = data->end;
             answer = MAL_VALUE_FALSE;
             goto done;
@@ -402,6 +409,16 @@ static MalValue mal_module_data_value_at(MalModuleData *data, unsigned depth, bo
         case 'x': {
             u32 index = mal_module_data_word(data);
             if (!data->broken && index < data->input_count) return data->inputs[index];
+            break;
+        }
+        case 'X': {
+            const u32 index = mal_module_data_word(data);
+            const MalKey key = mal_module_data_key(data, true);
+            if (data->broken || index >= data->input_count ||
+                    !mal_value_is_heap_type(data->inputs[index], MAL_HEAP_OBJECT)) break;
+            const MalObject *source = mal_value_to_object(data->inputs[index]);
+            MalPropertyLookup member = mal_object_get_own(source, key);
+            if (member.present && member.desc.flags == MODULE_DATA_DEFAULT_FLAGS) return member.desc.value;
             break;
         }
         case 'c': {
@@ -651,6 +668,24 @@ bool mal_module_data_select_exports(const MalModuleDataImage *image, i32 index, 
     return false;
 }
 
+static bool mal_module_data_guards(MalVm *vm, MalModuleDataImage *image, const MalValue *inputs, u32 input_count) {
+    if (image->length == 0 || image->bytes[0] != 'B') return true;
+    MalModuleData data = {.next = image->bytes + 1, .end = image->bytes + image->length};
+    const u32 count = mal_module_data_word(&data);
+    if (data.broken || count > 16) return false;
+    for (u32 guard = 0; guard < count; guard++) {
+        const u32 input = mal_module_data_word(&data);
+        const u32 capture = mal_module_data_word(&data);
+        if (data.broken || input >= input_count || !mal_value_is_function_object(inputs[input])) return false;
+        const MalEnv *env = mal_value_to_function_object(inputs[input])->creation_env;
+        if (env == nullptr || capture >= (u32) env->slot_count ||
+                !mal_builtin_object_define_property_matches(vm, mal_env_slot_load(env, (i32) capture))) return false;
+    }
+    image->bytes = data.next;
+    image->length = (usize) (data.end - data.next);
+    return image->length > 0;
+}
+
 bool mal_module_data_try_exports(MalVm *vm, const MalModuleDataImage *image,
     MalValue target, const MalValue *inputs, u32 input_count) {
     if (!mal_value_is_object(target)) return false;
@@ -663,6 +698,7 @@ bool mal_module_data_try_exports(MalVm *vm, const MalModuleDataImage *image,
             (mal_object_shape(object) != mal_shape_root(&vm->heap) ||
              mal_object_overflow(object) != nullptr)) return false;
     MalModuleDataImage named = *image;
+    if (!mal_module_data_guards(vm, &named, inputs, input_count)) return false;
     named.kind = MAL_MODULE_IMAGE_INITIALIZE_EXPORTS;
     return mal_module_data_image(vm, &named, target, inputs, input_count) != MAL_VALUE_FALSE;
 }

@@ -9,6 +9,7 @@ import { FamilyFlag, hasFamilyFlag, isArrayIndex, isConstant, Op } from "./ir.ts
 import type { CalleeRef, FamilyIr, UseIndex } from "./ir.ts";
 import { LOCKED_FUNCTIONS } from "./locked-members.generated.ts";
 import {
+	guardDescriptorCaptures,
 	MODULE_DATA_ACCESSOR,
 	MODULE_DATA_EXISTING,
 	MODULE_DATA_ASSIGNMENT,
@@ -79,7 +80,8 @@ interface Collection {
 }
 
 type GraphNode =
-	| { readonly kind: "input"; readonly source: number }
+	| { readonly kind: "input"; readonly source: number; readonly callable?: true }
+	| { readonly kind: "inputProperty"; readonly source: number; readonly property: string }
 	| DenseArray
 	| Collection
 	| {
@@ -168,13 +170,18 @@ const MAX_CALL_DEPTH = 8;
 
 /** Finds local bodies that the initializer can call before publishing its graph. */
 export function initializerCallbacks(ir: FamilyIr): ReadonlyArray<string> | undefined {
-	if (
-		!ir.fixedBuiltins ||
-		ir.length > MAX_OPERATIONS ||
-		!hasFamilyFlag(ir, FamilyFlag.closures)
-	)
-		return undefined;
+	if (!ir.fixedBuiltins || !hasFamilyFlag(ir, FamilyFlag.closures)) return undefined;
 	const callbacks = new Set<string>();
+	if (ir.length > MAX_OPERATIONS) {
+		for (let index = 0; index < ir.length; index++) {
+			if (ir.op[index] !== Op.CallValue || ir.c[index] !== 2) continue;
+			const callee = ir.a[index]!;
+			const source = ir.operands[ir.b[index]! + 1]!;
+			if (ir.op[callee] === Op.Closure && isWideInitializerObject(ir, source))
+				callbacks.add(ir.closures[ir.a[callee]!]!);
+		}
+		return callbacks.size === 0 ? undefined : [...callbacks];
+	}
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index];
 		let callback: number;
@@ -214,6 +221,7 @@ function prepareRoot(
 	kind?: PreparedGraph["kind"],
 	inputs = new Map<number, number>(),
 	shared?: ReadonlySet<InitializerValue>,
+	guards: ReadonlyArray<readonly [number, number]> = [],
 ): PreparedRoot | undefined {
 	if (!isNode(root) || isEnvironment(root)) return undefined;
 	let data = new ModuleData();
@@ -221,6 +229,14 @@ function prepareRoot(
 	const references = new Map<string, number>();
 	const active = new Set<GraphNode>();
 	const saved = new Map<GraphNode, number>();
+	function inputSlot(source: number): number | undefined {
+		let slot = inputs.get(source);
+		if (slot === undefined && inputs.size < 256) {
+			slot = inputs.size;
+			inputs.set(source, slot);
+		}
+		return slot;
+	}
 	function emitSlot(value: SlotValue, depth: number): boolean {
 		if (value === UNINITIALIZED) {
 			data.uninitializedSlot();
@@ -234,15 +250,16 @@ function prepareRoot(
 			return data.primitive(value);
 		}
 		if (value.kind === "iterator" || value.kind === "builtin") return false;
-		if (value.kind === "input" || value.kind === "borrowedCaptures") {
+		if (
+			value.kind === "input" ||
+			value.kind === "borrowedCaptures" ||
+			value.kind === "inputProperty"
+		) {
 			if (kind !== "value" && kind !== "exportRegions") return false;
-			let slot = inputs.get(value.source);
-			if (slot === undefined) {
-				if (inputs.size === 256) return false;
-				slot = inputs.size;
-				inputs.set(value.source, slot);
-			}
-			data.input(slot, value.kind === "borrowedCaptures");
+			const slot = inputSlot(value.source);
+			if (slot === undefined) return false;
+			if (value.kind === "inputProperty") data.inputProperty(slot, value.property);
+			else data.input(slot, value.kind === "borrowedCaptures");
 			return true;
 		}
 		if (depth > MAX_DEPTH) return false;
@@ -321,7 +338,16 @@ function prepareRoot(
 		saved.clear();
 		if (!emit(root, 0)) return undefined;
 	}
-	const encoded = data.finish(Infinity)!;
+	let encoded = data.finish(Infinity)!;
+	if (guards.length > 0) {
+		const captured: Array<readonly [number, number]> = [];
+		for (const [source, capture] of guards) {
+			const slot = inputSlot(source);
+			if (slot === undefined) return undefined;
+			captured.push([slot, capture]);
+		}
+		encoded = guardDescriptorCaptures(captured) + encoded;
+	}
 	return {
 		data: encoded,
 		references: [...references.keys()],
@@ -816,7 +842,10 @@ function stringCall(
 }
 
 function knownCollectionKey(value: Value): boolean {
-	return !isNode(value) || (value.kind !== "input" && !isEnvironment(value));
+	return (
+		!isNode(value) ||
+		(value.kind !== "input" && value.kind !== "inputProperty" && !isEnvironment(value))
+	);
 }
 
 function collectionCall(
@@ -917,7 +946,7 @@ function defineInitializerProperty(
 		if (
 			(name === "writable" || name === "enumerable" || name === "configurable") &&
 			isNode(given) &&
-			given.kind === "input"
+			(given.kind === "input" || given.kind === "inputProperty")
 		)
 			return UNRESOLVED;
 		switch (name) {
@@ -938,7 +967,13 @@ function defineInitializerProperty(
 				break;
 			case "get":
 			case "set":
-				if (given !== undefined && (!isNode(given) || given.kind !== "closure"))
+				if (
+					given !== undefined &&
+					(!isNode(given) ||
+						(given.kind !== "closure" &&
+							given.kind !== "inputProperty" &&
+							!(given.kind === "input" && given.callable)))
+				)
 					return UNRESOLVED;
 				accessor = true;
 				if (name === "get") getter = given;
@@ -1081,6 +1116,165 @@ function evaluateRuntime(
 	return undefined;
 }
 
+/** Recognizes offers with enough known fields to pay for scanning a large caller. */
+export function isWideInitializerObject(ir: FamilyIr, index: number): boolean {
+	return ir.op[index] === Op.Object && ir.c[index]! >= 16 && ir.c[index]! <= 16_384;
+}
+
+function descriptorRecord(
+	caller: FamilyIr,
+	source: number,
+	member?: (operand: number) => InitializerValue | typeof UNRESOLVED,
+): Extract<GraphNode, { kind: "object" }> | undefined {
+	const names = initializerFields(caller, source);
+	if (names === undefined || !names.every(moduleDataProperty)) return undefined;
+	const fields = new Map<string, Value>();
+	for (const [index, property] of names.entries()) {
+		const operand = caller.operands[caller.b[source]! + index]!;
+		const value = literal(caller, operand);
+		if (value !== UNRESOLVED) fields.set(property, value);
+		else if (member !== undefined) {
+			const resolved = member(operand);
+			if (resolved === UNRESOLVED) return undefined;
+			fields.set(property, resolved);
+		} else if (
+			caller.op[operand] === Op.Closure ||
+			caller.op[operand] === Op.FunctionValue
+		)
+			fields.set(property, { kind: "inputProperty", source, property });
+		else return undefined;
+	}
+	return { kind: "object", fields };
+}
+
+/** Evaluates a local descriptor helper over a literal with existing callable members. */
+export function graphDescriptorCall(
+	caller: FamilyIr,
+	callee: FamilyIr,
+	target: number,
+	source: number,
+	closureSymbol: Evaluation["closureSymbol"],
+	capture:
+		| {
+				readonly owner: number;
+				readonly names: ReadonlyArray<string>;
+				readonly guards: ReadonlyArray<number>;
+		  }
+		| undefined,
+	member?: (operand: number) => InitializerValue | typeof UNRESOLVED,
+): PreparedRegion | undefined {
+	const sourceObject = descriptorRecord(caller, source, member);
+	if (sourceObject === undefined) return undefined;
+	const initial: GraphNode = {
+		kind: "object",
+		fields: new Map(),
+		existingKeys: new Set(),
+	};
+	const captures: Environment | undefined =
+		capture === undefined
+			? undefined
+			: {
+					kind: "environment",
+					names: capture.names,
+					values: capture.names.map((_, slot) =>
+						capture.guards.includes(slot) ? DEFINE_PROPERTY_BUILTIN : undefined,
+					),
+				};
+	let work = 128 + sourceObject.fields.size * 40;
+	const result = evaluate(
+		callee,
+		[initial, sourceObject],
+		captures,
+		UNAVAILABLE,
+		{
+			symbol: () => undefined,
+			closureSymbol,
+			body: () => undefined,
+			fixedBuiltins: true,
+			charge: (units) => (work -= units) >= 0,
+		},
+		0,
+	);
+	if (result === UNRESOLVED || !initial.accessors?.size || initial.fields.size < 16)
+		return undefined;
+	const inputs = new Map<number, number>();
+	const guards = capture?.guards.map((slot) => [capture.owner, slot] as const);
+	const image = prepareRoot(initial, -1, "exportRegions", inputs, undefined, guards);
+	return image === undefined
+		? undefined
+		: { ...image, from: -1, end: -1, root: target, inputs: [...inputs.keys()] };
+}
+
+/** Evaluates a loop left by inlining a descriptor helper into its caller. */
+export function graphDescriptorLoop(
+	ir: FamilyIr,
+	start: { readonly block: number; readonly index: number },
+	source: number,
+	target: number,
+	closureSymbol: Evaluation["closureSymbol"],
+	take: (block: number) => "enter" | "stop" | "reject",
+): PreparedRegion | undefined {
+	const sourceObject = descriptorRecord(ir, source);
+	if (sourceObject === undefined) return undefined;
+	const initial: GraphNode = {
+		kind: "object",
+		fields: new Map(),
+		existingKeys: new Set(),
+	};
+	const values = new Array<FrameValue | typeof UNRESOLVED>(ir.length).fill(UNRESOLVED);
+	values[source] = sourceObject;
+	values[target] = initial;
+	let work = 128 + sourceObject.fields.size * 40;
+	const charge = (units: number) => (work -= units) >= 0;
+	const read: ReadValue = (index) => {
+		const value = values[index];
+		if (value !== UNRESOLVED) return value!;
+		const constant = literal(ir, index);
+		if (constant !== UNRESOLVED) return constant;
+		if (ir.op[index] === Op.GetNamed && ir.op[ir.a[index]!] === Op.Global)
+			return readsOwn(
+				GLOBAL_BUILTINS.get(ir.names[ir.a[ir.a[index]!]!]!),
+				ir.names[ir.b[index]!]!,
+				true,
+			);
+		return UNRESOLVED;
+	};
+	const step = initializationStep(
+		ir,
+		read,
+		[],
+		undefined,
+		UNAVAILABLE,
+		{
+			symbol: () => undefined,
+			closureSymbol,
+			body: () => undefined,
+			fixedBuiltins: true,
+			charge,
+		},
+		0,
+	);
+	const expected = walkInitialization(
+		ir,
+		{
+			values,
+			first: start,
+			take,
+			complete: () => true,
+			charge,
+			branch: (value) => (visible(value) ? Boolean(value) : UNRESOLVED),
+		},
+		(index) => (index < 0 ? initial : step(index)),
+	);
+	if (expected !== initial || !initial.accessors?.size || initial.fields.size < 16)
+		return undefined;
+	const inputs = new Map<number, number>();
+	const image = prepareRoot(initial, -1, "exportRegions", inputs);
+	return image === undefined
+		? undefined
+		: { ...image, from: start.index, end: -1, root: target, inputs: [...inputs.keys()] };
+}
+
 /** Evaluates private allocations and capture writes before a single CommonJS publication. */
 export function closedCommonJSGraph(
 	ir: FamilyIr,
@@ -1195,6 +1389,7 @@ interface PreparedRegion extends PreparedGraph {
 	readonly from: number;
 	readonly end: number;
 	readonly inputs: ReadonlyArray<number>;
+	readonly deferred?: ReadonlyArray<number>;
 }
 
 export function isInitializerBirth(ir: FamilyIr, index: number): boolean {

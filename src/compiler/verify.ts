@@ -534,8 +534,6 @@ export function verifyDefinitionRow(
 	if (file !== fileAddend) fail("definition row file addend");
 	if (
 		attachmentBytes < 0 ||
-		(attachmentBytes > 0 &&
-			!(flags & (DefinitionFlag.workerEntry | DefinitionFlag.commonJS))) ||
 		(flags & DefinitionFlag.poolEntry && !(flags & DefinitionFlag.workerEntry))
 	)
 		fail("definition row attachment");

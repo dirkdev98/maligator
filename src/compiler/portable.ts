@@ -169,10 +169,22 @@ export function emitPortableFamily(
 					? runtimeCell(c[index]!) ^ (1 << 29)
 					: runtimeCell(c[index]!);
 				break;
+			case Op.FunctionValue: {
+				const target = callees[a[index]!]!;
+				if (
+					target === symbol &&
+					ir.kind === "closure" &&
+					plan.moduleImage?.kind === "exportRegions"
+				) {
+					// A portable closure always has its actual callee, which owns the same definition.
+					op[index] = Op.Invocation;
+					a[index] = 1;
+				} else a[index] = called.indexOf(target);
+				break;
+			}
 			case Op.Call:
 			case Op.ModuleInitialize:
 			case Op.ModuleAssign:
-			case Op.FunctionValue:
 				a[index] = called.indexOf(callees[a[index]!]!);
 				break;
 			// The runner finds any callee through its function object, so a guess about it

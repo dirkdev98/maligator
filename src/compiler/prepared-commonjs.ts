@@ -3,6 +3,8 @@ import type { PreparedGraph } from "./closed-commonjs-graph.ts";
 import { readCopyBody } from "./copies.ts";
 import type { ResolvedCall } from "./facts.ts";
 import { COMMONJS_WRAPPER, CommonJSParameter } from "./graph.ts";
+import { prepareDescriptorCalls } from "./initializers/descriptor-call.ts";
+import { prepareDescriptorLoops } from "./initializers/descriptor-loop.ts";
 import { preparePartialModule } from "./initializers/partial-module.ts";
 import { familyIr, Op, recounted } from "./ir.ts";
 import type { CalleeRef, FamilyIr } from "./ir.ts";
@@ -19,7 +21,11 @@ export function preparedCommonJS(
 	targets: ReadonlyArray<ResolvedCall>,
 	callbacks: ReadonlyArray<readonly [string, FamilyIr]> = [],
 ): { readonly ir: FamilyIr; readonly image: PreparedGraph } | undefined {
-	if (ir.name !== COMMONJS_WRAPPER) return undefined;
+	if (ir.name !== COMMONJS_WRAPPER)
+		return (
+			prepareDescriptorCalls(ir, symbol, closureSymbol, callbacks) ??
+			prepareDescriptorLoops(ir, symbol, closureSymbol)
+		);
 	const whole = ir.blocks === 1 ? preparedMaterialization(ir, symbol) : undefined;
 	if (whole !== undefined) return whole;
 	const bodies = new Map<string, FamilyIr | undefined>(callbacks);
@@ -38,7 +44,9 @@ export function preparedCommonJS(
 		symbolOf,
 	);
 	return graph === undefined
-		? preparePartialModule(ir, symbol, closureSymbol)
+		? (prepareDescriptorCalls(ir, symbol, closureSymbol, callbacks) ??
+				prepareDescriptorLoops(ir, symbol, closureSymbol) ??
+				preparePartialModule(ir, symbol, closureSymbol))
 		: {
 				ir:
 					graph.kind === "exports" ? ir : preparedFallback(ir, symbol, graph.publication),

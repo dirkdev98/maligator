@@ -880,7 +880,10 @@ function summarize(
 	for (const { name, index, why } of objects.global)
 		uses.useGlobal(name ?? GLOBAL_OBJECT, true, index, why);
 	const { reads, closures, members, globals } = uses;
-	const callbacks = ir.name === COMMONJS_WRAPPER ? initializerCallbacks(ir) : undefined;
+	const callbacks =
+		ir.name === COMMONJS_WRAPPER || ir.length > 512
+			? initializerCallbacks(ir)
+			: undefined;
 	return {
 		name: ir.name,
 		...(uses.importMeta ? { importMeta: true as const } : {}),

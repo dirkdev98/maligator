@@ -33,6 +33,17 @@ export function moduleDataRegions(
 	].join("");
 }
 
+/** Checks the helper's captured native before decoding a descriptor region. */
+export function guardDescriptorCaptures(
+	guards: ReadonlyArray<readonly [number, number]>,
+): string {
+	return [
+		"B",
+		word(guards.length),
+		...guards.flatMap(([input, slot]) => [word(input), word(slot)]),
+	].join("");
+}
+
 /** Keys in the plan's shape and dictionary rows use the ordinary string path. */
 export function moduleDataKey(name: string): boolean {
 	return !NON_ASCII.test(name) && !isArrayIndex(name);
@@ -75,6 +86,12 @@ export class ModuleData {
 
 	input(index: number, captures = false): void {
 		this.#body.push(captures ? "Q" : "x", word(index));
+	}
+
+	inputProperty(index: number, property: string): void {
+		this.#body.push("X", word(index));
+		if (isArrayIndex(property)) this.#body.push(word(1), word(Number(property)));
+		else this.#body.push(word(this.#intern(this.#keys, property) * 2));
 	}
 
 	array(count: number): void {
