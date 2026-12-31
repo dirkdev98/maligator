@@ -190,6 +190,7 @@ export function emitNativePlan(
 		const machine = generate(
 			ir,
 			{
+				...(plan.directEntry === undefined ? {} : { direct: plan.directEntry }),
 				row: definition,
 				reported,
 				positions,

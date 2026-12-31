@@ -144,6 +144,14 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.bind(label);
 	}
 
+	keepLastBranchSize(): void {
+		this.#asm.keepLastBranchSize();
+	}
+
+	labelOffset(label: number): number {
+		return this.#asm.labelOffset(label);
+	}
+
 	near(label: number): number {
 		return label;
 	}
@@ -1386,8 +1394,8 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.bind(done);
 	}
 
-	call(symbol: string): void {
-		this.#asm.call(symbol);
+	call(symbol: string, entryOffset?: number): void {
+		this.#asm.call(symbol, entryOffset);
 	}
 
 	callRegister(to: number): void {

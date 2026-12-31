@@ -405,6 +405,7 @@ const ANSWERS = {
 		return (
 			family && {
 				needsNew: family.calls?.needsNew === true,
+				direct: family.calls?.direct,
 				fills: family.calls?.fills === true,
 			}
 		);
@@ -541,6 +542,7 @@ export function changedAnswers(
 		({ calls }) => [
 			calls?.needsNew,
 			calls?.fills,
+			calls?.direct,
 			calls?.copy,
 			calls?.result,
 			calls?.instance,

@@ -1218,8 +1218,8 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(csel(to, to, TAG, Cond.LS));
 	}
 
-	call(symbol: string): void {
-		this.bl(symbol);
+	call(symbol: string, entryOffset?: number): void {
+		this.bl(symbol, entryOffset);
 	}
 
 	callRegister(to: General): void {

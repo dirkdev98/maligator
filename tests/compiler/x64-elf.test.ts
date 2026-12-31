@@ -16,6 +16,7 @@ import {
 } from "../../src/compiler/abi.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
 import type { EmittedFamily } from "../../src/compiler/compile.ts";
+import { X64_DIRECT_ENTRY } from "../../src/compiler/direct-entry.ts";
 import {
 	ELF_PATH_SECTION,
 	ELF_PATH_SYMBOL,
@@ -499,9 +500,22 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 				// What several places of a function share, it calls itself.
 				if (relocation === undefined && starts.has(call.target)) continue;
 				symbolCalls++;
+				const direct =
+					relocation?.addend === X64_DIRECT_ENTRY - 4
+						? compiled.find(
+								({ program, allocation, family }) =>
+									program === entry.program &&
+									allocation === entry.allocation &&
+									family.symbol === relocation.symbol,
+							)
+						: undefined;
+				const prologue = direct?.read.instructions.find(
+					({ offset }) => offset === X64_DIRECT_ENTRY,
+				);
 				if (
 					relocation?.type !== "R_X86_64_PLT32" ||
-					relocation.addend !== -4 ||
+					(relocation.addend !== -4 &&
+						!(prologue?.mnemonic === "push" && prologue.operands[0] === "rbp")) ||
 					!(HELPER_NAMES.has(relocation.symbol) || targets.has(relocation.symbol))
 				)
 					problems.push(

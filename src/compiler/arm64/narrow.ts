@@ -377,8 +377,8 @@ class NarrowArm64Machine extends Arm64Machine {
 		}
 	}
 
-	override call(symbol: string): void {
-		super.call(symbol);
+	override call(symbol: string, entryOffset?: number): void {
+		super.call(symbol, entryOffset);
 		this.#afterCall(symbol);
 	}
 

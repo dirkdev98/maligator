@@ -27,6 +27,8 @@ import {
 import type { CopySizes, PlacedCalls } from "./copies.ts";
 import { pollCountedLoops } from "./counted-loops.ts";
 import type { RecordUse } from "./demand.ts";
+import { checkDirectEntry } from "./direct-entry.ts";
+import type { DirectEntry } from "./direct-entry.ts";
 import { isConstruct } from "./effects.ts";
 import { EntryContradiction, fieldOrder, passedTo } from "./entries.ts";
 import type { PrivateEntry, TakenRecord } from "./entries.ts";
@@ -95,6 +97,7 @@ import { ViewPlace } from "./views.ts";
  * fact the other did not.
  */
 export interface FamilyPlan {
+	readonly directEntry?: DirectEntry;
 	readonly ir: FamilyIr;
 	readonly symbol: string;
 	/**
@@ -153,6 +156,7 @@ interface FamilyPlanSource extends Identity {
 	readonly revisits: number;
 	readonly growth: Growth;
 	readonly largestCopy: CopySizes;
+	readonly direct: DirectEntry | undefined;
 	readonly requests: FamilyCalls["requests"] | undefined;
 	readonly callbacks: () => Callbacks;
 	readonly growthWithLoop: () => Growth;
@@ -187,6 +191,7 @@ function planningSource(
 		revisits: module.revisits(name),
 		growth: module.growth(name),
 		largestCopy: module.largestCopy,
+		direct: viewOf(module.outline).families.get(name)?.calls?.direct,
 		requests: viewOf(module.outline).families.get(name)?.calls?.requests,
 		callbacks: () => callbackRequests(module.outline, name),
 		growthWithLoop: () => module.growthWithLoop(name),
@@ -413,9 +418,12 @@ function planPreparedFamily(
 			symbol,
 			`${ir.name}: iterator next does not return two boxed results`,
 		);
+	const direct = entry === undefined && !keepCalls ? source.direct : undefined;
+	if (direct !== undefined) checkDirectEntry(ir, direct);
 	return {
 		ir,
 		symbol,
+		...(direct === undefined ? {} : { directEntry: direct }),
 		reported: familySymbol(id, role, entry?.family ?? name),
 		callees: ir.callees.map(symbolOf),
 		numbers: inputs.numbers,
@@ -742,7 +750,10 @@ function linkTargets(
 	const calls = (inputs.targets ?? []).filter(
 		({ guarded, targets }) =>
 			guarded ||
-			targets.some(({ entry, result }) => entry !== undefined || result !== undefined),
+			targets.some(
+				({ direct, entry, result }) =>
+					direct !== undefined || entry !== undefined || result !== undefined,
+			),
 	);
 	if (calls.length === 0) return { linked: ir, reason: "values", changed: [] };
 	const op = ir.op.slice();

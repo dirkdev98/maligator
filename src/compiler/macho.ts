@@ -34,6 +34,7 @@ export const RelocationType = {
 	branch26: 2,
 	page21: 3,
 	pageoff12: 4,
+	addend: 10,
 } as const;
 
 type SectionRelocation =
@@ -158,9 +159,15 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 		size += section.bytes.length;
 	}
 	let relocationOffset = align(contentOffset + size, 8);
-	const relocationOffsets = sections.map((section) => {
+	const relocationCounts = sections.map(({ relocations }) => {
+		let count = relocations.length;
+		for (const relocation of relocations)
+			if ("addend" in relocation && relocation.addend !== undefined) count++;
+		return count;
+	});
+	const relocationOffsets = relocationCounts.map((count) => {
 		const offset = relocationOffset;
-		relocationOffset += section.relocations.length * 8;
+		relocationOffset += count * 8;
 		return offset;
 	});
 	const symbolOffset = relocationOffset;
@@ -211,7 +218,7 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 			contentOffset + addresses[index]!,
 			index === 0 ? 2 : roles[index] === "strings" ? 0 : 3,
 			section.relocations.length > 0 ? relocationOffsets[index]! : 0,
-			section.relocations.length,
+			relocationCounts[index]!,
 			index === 0
 				? S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS
 				: roles[index] === "strings"
@@ -232,6 +239,15 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 				throw new Error(`relocations of ${section.name} are out of order`);
 			after = relocation.offset;
 			const form = RELOCATION_FORMS[relocation.kind];
+			if ("addend" in relocation && relocation.addend !== undefined) {
+				view.setUint32(offset, relocation.offset, true);
+				view.setUint32(
+					offset + 4,
+					(relocation.addend & 0xffffff) | (2 << 25) | (RelocationType.addend << 28),
+					true,
+				);
+				offset += 8;
+			}
 			view.setUint32(offset, relocation.offset, true);
 			// r_symbolnum:24, r_pcrel:1, r_length:2, r_extern:1, r_type:4
 			view.setUint32(
@@ -326,6 +342,7 @@ export interface MachSymbol {
 }
 
 export interface MachRelocation {
+	readonly addend?: number;
 	readonly address: number;
 	readonly symbol: string | undefined;
 	readonly pcRelative: boolean;
@@ -429,7 +446,12 @@ export function forEachRelocation(
 	image: MachImage,
 	section: MachSection,
 	view: DataView,
-	visit: (address: number, symbol: string | undefined, info: number) => void,
+	visit: (
+		address: number,
+		symbol: string | undefined,
+		info: number,
+		addend?: number,
+	) => void,
 ): void {
 	let entry = section.relocationOffset;
 	const end = entry + section.relocationCount * 8;
@@ -437,10 +459,25 @@ export function forEachRelocation(
 	if (entry < end && end > view.byteLength)
 		throw new RangeError("Offset is outside the bounds of the DataView");
 	for (; entry < end; entry += 8) {
-		const info = view.getUint32(entry + 4, true);
+		const address = view.getInt32(entry, true);
+		let info = view.getUint32(entry + 4, true);
+		let addend: number | undefined;
+		if (info >>> 28 === RelocationType.addend) {
+			addend = (info << 8) >> 8;
+			entry += 8;
+			if (
+				(info & 0x0f000000) !== 2 << 25 ||
+				entry >= end ||
+				view.getInt32(entry, true) !== address
+			)
+				throw new Error("unpaired Mach-O relocation addend");
+			info = view.getUint32(entry + 4, true);
+			if (info >>> 28 !== RelocationType.branch26)
+				throw new Error("Mach-O relocation addend without a branch");
+		}
 		const symbol =
 			(info & 0x08000000) !== 0 ? image.symbols[info & 0xffffff]?.name : undefined;
-		visit(view.getInt32(entry, true), symbol, info);
+		visit(address, symbol, info, addend);
 	}
 }
 
@@ -454,8 +491,9 @@ export function relocationsOf(
 		image.bytes.byteLength,
 	);
 	const relocations: Array<MachRelocation> = [];
-	forEachRelocation(image, section, view, (address, symbol, info) => {
+	forEachRelocation(image, section, view, (address, symbol, info, addend) => {
 		relocations.push({
+			...(addend === undefined ? {} : { addend }),
 			address,
 			symbol,
 			pcRelative: (info & 0x01000000) !== 0,

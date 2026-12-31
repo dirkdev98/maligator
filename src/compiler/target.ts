@@ -5,6 +5,7 @@ import type { RegisterFile } from "./regalloc.ts";
 export interface MachineFunction<Relocation = unknown> {
 	/** The instructions, then the position table at `codeSize`. */
 	readonly code: Uint8Array;
+	readonly entryAdapter?: number;
 	readonly codeSize: number;
 	readonly positionCount: number;
 	readonly relocations: ReadonlyArray<Relocation>;

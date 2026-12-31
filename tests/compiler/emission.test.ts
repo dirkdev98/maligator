@@ -472,7 +472,8 @@ console.log(preserve({ name: "plum" }, () => {}))`,
 
 	test("a local branch aimed past the last instruction is rejected", () => {
 		const family = compile({
-			"main.js": "function f(n) { return n ? 2 : 3 }\nconsole.log(f(2))\n",
+			"main.js":
+				"function f(a, b, c, d) { return d ? 2 : 3 }\nconsole.log(f(0, 0, 0, 2))\n",
 		}).emit("main.js", "f");
 		const object = family.object.slice();
 		const text = readMachO(object).sections[0]!;

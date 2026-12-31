@@ -157,6 +157,8 @@ import {
 	VM_ROOT_FRAME_HEAD_OFFSET,
 	RootFrame,
 	VM_COMPLETION_KIND_OFFSET,
+	VM_WORDS,
+	VM_WORDS_OFFSET,
 	VM_ENTRY_STACK_LIMIT_OFFSET,
 	RealmFunction,
 	PlainIntrinsic,
@@ -170,6 +172,8 @@ import type { Intrinsic } from "./abi.ts";
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { BUILTINS, GLOBAL_FUNCTIONS, STRING_BUILTINS } from "./builtins.ts";
 import type { BuiltinName } from "./builtins.ts";
+import { ARM64_DIRECT_ENTRY, X64_DIRECT_ENTRY } from "./direct-entry.ts";
+import type { DirectEntry } from "./direct-entry.ts";
 import { dominates } from "./dominators.ts";
 import {
 	effectsOf,
@@ -368,6 +372,7 @@ import type { DataViewAccess } from "./views.ts";
  */
 
 interface CodegenInputs {
+	readonly direct?: DirectEntry;
 	/** The family's own definition row, whose function index finds its state. */
 	readonly row: string;
 	/** The definition row of the function its frame record names. */
@@ -1896,7 +1901,9 @@ function planFunction(
 	// resumption receives its mode, sent value and activation in their registers.
 	const resumable = ir.op[0] === Op.Resuming;
 	const invocation = hasFamilyFlag(ir, FamilyFlag.invocation);
-	const takes = ir.signature ?? (readsRegistersAlone(ir) ? IN_REGISTERS : undefined);
+	const takes =
+		ir.signature ??
+		(inputs.direct !== undefined || readsRegistersAlone(ir) ? IN_REGISTERS : undefined);
 	/** Where a function that needs a vector writes the arguments it gets in registers. */
 	const passedSlot = invocationSlot + (resumable ? 24 : invocation ? 16 : 0);
 	const takesVector = takes === undefined && (ir.kind !== "module" || resumable);
@@ -5055,6 +5062,16 @@ function encode<Relocation>(
 			else passBoxed(value, at);
 		}
 	};
+	const passDirect = ({ parameters }: DirectEntry, start: number, count: number) => {
+		for (let at = 0; at < REGISTER_ARGUMENTS; at++) {
+			if ((parameters & (1 << at)) === 0) continue;
+			if (at < count) passBoxed(ir.operands[start + at]!, at);
+			else asm.constant64(ENTRY[at]!, Value.undefined);
+		}
+	};
+	const directOffset = target.name === "arm64" ? ARM64_DIRECT_ENTRY : X64_DIRECT_ENTRY;
+	const callDirect = (index: number, direct: DirectEntry) =>
+		asm.call(inputs.callee(index), direct.parameters === 0 ? 0 : directOffset);
 	const passRegisters = (start: number, count: number) => {
 		for (let at = 0; at < count; at++) passBoxed(ir.operands[start + at]!, at);
 		asm.constant32(ARG3, ~count);
@@ -5179,37 +5196,45 @@ function encode<Relocation>(
 		});
 	};
 
-	/**
-	 * Gets the parameters the body reads into their registers when they are not there: from
-	 * the vector an ordinary call passes, or `undefined` for one that a direct call left out.
-	 */
+	/** Gets the parameters of an ordinary call into the registers its body reads. */
+	const supplyParameters = (
+		read: ReadonlyArray<number>,
+		taken: Label,
+		beforeFrame = false,
+	) => {
+		const vector = asm.label();
+		const undefinedInto = (reg: General) => {
+			if (beforeFrame && target.name === "x64")
+				asm.load64(reg, ARG0, VM_WORDS_OFFSET + VM_WORDS.indexOf(Value.undefined) * 8);
+			else asm.constant64(reg, Value.undefined);
+		};
+		undefinedInto(T0);
+		asm.branchBit(ARG3, 31, false, asm.near(vector));
+		for (const at of read) {
+			const to = ENTRY[at]!;
+			asm.select64Immediate(to, "le", 32, ARG3, -(at + 2), to, T0);
+		}
+		asm.jump(taken);
+		asm.bind(vector);
+		asm.move64(T0, ARG2);
+		for (const at of read) {
+			const missing = asm.label();
+			undefinedInto(ENTRY[at]!);
+			asm.branch32Immediate("le", ARG3, at, asm.near(missing));
+			asm.load64(ENTRY[at]!, T0, at * 8);
+			asm.bind(missing);
+		}
+		asm.jump(taken);
+	};
+
+	/** Normalizes arguments inside the frame for bodies that offer only the checked entry. */
 	const loadParameters = () => {
 		const incomplete = asm.label();
-		const vector = asm.label();
 		const taken = asm.label();
 		const read = [...new Set(parameters.map((index) => ir.a[index]!))];
-		// The complement of a count is at most that of a smaller one.
 		asm.branch32Immediate("gt", ARG3, -(Math.max(...read) + 2), incomplete);
 		asm.bind(taken);
-		laterAt(incomplete, () => {
-			asm.constant64(T0, Value.undefined);
-			asm.branchBit(ARG3, 31, false, asm.near(vector));
-			for (const at of read) {
-				const to = ENTRY[at]!;
-				asm.select64Immediate(to, "le", 32, ARG3, -(at + 2), to, T0);
-			}
-			asm.jump(taken);
-			asm.bind(vector);
-			asm.move64(T0, ARG2);
-			for (const at of read) {
-				const missing = asm.label();
-				asm.constant64(ENTRY[at]!, Value.undefined);
-				asm.branch32Immediate("le", ARG3, at, asm.near(missing));
-				asm.load64(ENTRY[at]!, T0, at * 8);
-				asm.bind(missing);
-			}
-			asm.jump(taken);
-		});
+		laterAt(incomplete, () => supplyParameters(read, taken));
 	};
 	/** Writes arguments that came in registers to a vector of the function's own. */
 	const buildVector = () => {
@@ -5312,11 +5337,16 @@ function encode<Relocation>(
 			exitTo(generic, index, RET);
 		};
 		const signature = calledSignature(ir, index);
+		const direct =
+			signature === undefined && target.kind === "symbol" ? target.direct : undefined;
 		const constructs = target.kind === "symbol" && target.constructs === true;
 		const taken = beginExit(HELPERS.callMethod, { constructs });
 		// A signature is the callee's own, so a miss passes them the ordinary way first.
-		if (signature === undefined) passOrdinary(start + prefix, count);
-		if (environment) asm.passArgumentConstant(6, Value.undefined);
+		if (signature === undefined && direct === undefined)
+			passOrdinary(start + prefix, count);
+		if (direct !== undefined) {
+			if (!environment) readInto(CALLEE, ir.operands[start]!);
+		} else if (environment) asm.passArgumentConstant(6, Value.undefined);
 		else passCallee(ir.operands[start]!);
 		const passReceiver = () =>
 			writeCallArguments((to) => {
@@ -5327,8 +5357,9 @@ function encode<Relocation>(
 			});
 		const miss = asm.label();
 		// The function that made this one, in this realm, made a certain callee as well.
-		if (environment) readInto(ARG5, ir.operands[start]!);
-		else if (certain) asm.payload(ARG5, CALLEE);
+		if (environment) {
+			if (direct?.environment !== false) readInto(ARG5, ir.operands[start]!);
+		} else if (certain) asm.payload(ARG5, CALLEE);
 		else if (realms) {
 			requireCell(ARG5, CALLEE, heapType.function, miss, ir.operands[start]);
 			asm.symbolAddress(T0, inputs.calleeRow(ir.a[index]!));
@@ -5341,15 +5372,24 @@ function encode<Relocation>(
 			asm.branch64("ne", TAG, T0, miss);
 		} else {
 			openCallable(ARG5, CALLEE, miss);
-			asm.loadPair64(ARG5, T0, ARG5, FUNCTION_ENVIRONMENT_OFFSET);
+			if (direct?.environment === false)
+				asm.load64(T0, ARG5, PLAIN_FUNCTION_ENTRY_OFFSET);
+			else asm.loadPair64(ARG5, T0, ARG5, FUNCTION_ENVIRONMENT_OFFSET);
 			asm.symbolAddress(TAG, inputs.entry(ir.a[index]!));
 			asm.branchNegation64(T0, TAG, false, miss);
 		}
-		if (!environment && (certain || realms))
+		if (!environment && (certain || realms) && direct?.environment !== false)
 			asm.load64(ARG5, ARG5, FUNCTION_ENVIRONMENT_OFFSET);
-		if (signature !== undefined) passArguments(signature, start + prefix, count);
-		passReceiver();
-		asm.call(inputs.callee(ir.a[index]!));
+		if (direct !== undefined) {
+			passDirect(direct, start + prefix, count);
+			if (direct.receiver) passReceiver();
+			else writeCallArguments(undefined);
+			callDirect(ir.a[index]!, direct);
+		} else {
+			if (signature !== undefined) passArguments(signature, start + prefix, count);
+			passReceiver();
+			asm.call(inputs.callee(ir.a[index]!));
+		}
 		const unboxed = signature?.returns === Type.number;
 		if (unboxed) {
 			endExit(taken);
@@ -5358,9 +5398,11 @@ function encode<Relocation>(
 		}
 		if (!certain)
 			laterAt(miss, () => {
-				if (signature !== undefined) passOrdinary(start + prefix, count);
+				if (signature !== undefined || direct !== undefined)
+					passOrdinary(start + prefix, count);
 				// The comparison went through T0 as well.
-				if (CALLEE === T0) readInto(CALLEE, ir.operands[start]!);
+				if (direct !== undefined) passCallee(ir.operands[start]!);
+				else if (CALLEE === T0) readInto(CALLEE, ir.operands[start]!);
 				passReceiver();
 				callLoaded();
 				if (speculative) return;
@@ -9085,6 +9127,19 @@ function encode<Relocation>(
 					takeResult(index, signature);
 					return;
 				}
+				const target = ir.callees[a]!;
+				const direct = target.kind === "symbol" ? target.direct : undefined;
+				if (direct !== undefined) {
+					const taken = beginExit(inputs.callee(a));
+					passDirect(direct, b, c);
+					if (direct.environment) asm.constant64(ARG5, 0n);
+					if (direct.receiver) passUndefined();
+					else writeCallArguments(undefined);
+					callDirect(a, direct);
+					endExit(taken);
+					helperResult();
+					return;
+				}
 				const inRegisters = passesInRegisters(c) && furtherFields(ir, index) === 0;
 				if (!inRegisters) storeArguments(b, c);
 				const callee = inputs.callee(a);
@@ -10815,6 +10870,21 @@ function encode<Relocation>(
 		}
 	};
 
+	const directParameters = inputs.direct?.parameters ?? 0;
+	const ready = directParameters === 0 ? undefined : asm.label();
+	const incomplete = ready === undefined ? undefined : asm.label();
+	if (ready !== undefined) {
+		const minimum = Math.clz32(directParameters) - 33;
+		if (target.name === "arm64") {
+			asm.branch32Immediate("le", ARG3, minimum, asm.near(ready));
+			asm.jump(incomplete!);
+		} else {
+			asm.branch32Immediate("gt", ARG3, minimum, incomplete!);
+			asm.keepLastBranchSize?.();
+		}
+		asm.bind(ready);
+		if (asm.offset !== directOffset) throw new Error(`${ir.name}: direct entry moved`);
+	}
 	// Prologue: the frame, then the record the runtime's stack walk reads. A frame too large for
 	// the stack throws before it has one, so its overflow names no frame of its own.
 	asm.enterFrame();
@@ -10862,16 +10932,18 @@ function encode<Relocation>(
 			asm.storeIncomingArgument(2, argsSlot);
 			asm.storeIncomingArgument(3, argcSlot);
 		} else if (ir.signature === undefined) {
-			if (parameters.length > 0) loadParameters();
+			if (parameters.length > 0 && ready === undefined) loadParameters();
+			if (!inRegisters) spillParameters();
 		} else {
 			if (returnedFields(ir) > 0 || usesVector(ir.signature))
 				asm.storeIncomingArgument(ENTRY_VECTOR, argsSlot);
 			if (!inRegisters) spillParameters();
 		}
 		if (
-			options.preciseRoots ||
-			hasFamilyFlag(ir, FamilyFlag.captureReads) ||
-			hasFamilyFlag(ir, FamilyFlag.suspend)
+			inputs.direct?.environment ??
+			(options.preciseRoots ||
+				hasFamilyFlag(ir, FamilyFlag.captureReads) ||
+				hasFamilyFlag(ir, FamilyFlag.suspend))
 		)
 			asm.storeIncomingArgument(5, envSlot);
 		if (resumable || ir.op.includes(Op.This)) asm.storeIncomingArgument(1, thisSlot);
@@ -10979,6 +11051,15 @@ function encode<Relocation>(
 	} else asm.constant64(RET, Value.undefined);
 	epilogue();
 
+	const adapter = incomplete === undefined ? undefined : asm.offset;
+	if (incomplete !== undefined) {
+		asm.bind(incomplete);
+		const read: Array<number> = [];
+		for (let at = 0; at < REGISTER_ARGUMENTS; at++)
+			if ((directParameters & (1 << at)) !== 0) read.push(at);
+		supplyParameters(read, ready!, true);
+	}
+
 	const { code, relocations } = asm.finish();
 	const table = encodePositions(inputs.positions);
 	const text = new Uint8Array(code.length + table.length);
@@ -10989,6 +11070,9 @@ function encode<Relocation>(
 		codeSize: code.length,
 		positionCount: inputs.positions.offsets.length,
 		relocations,
+		...(adapter === undefined
+			? {}
+			: { entryAdapter: asm.labelOffset?.(incomplete!) ?? adapter }),
 		frameSize,
 		frameRecordSize,
 		sites: sites.bytes,

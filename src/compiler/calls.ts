@@ -6,6 +6,8 @@ import { isProtected, refusedCopies, varyingArguments } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { argumentUse, definedNames, Demands } from "./demand.ts";
 import type { ArgumentUse, CarriedDemand, Demand, Hand } from "./demand.ts";
+import { directEntryOf } from "./direct-entry.ts";
+import type { DirectEntry } from "./direct-entry.ts";
 import { isConstruct } from "./effects.ts";
 import {
 	accessedField,
@@ -291,6 +293,7 @@ export interface CallDefinitions {
 
 /** A family's part of its declaration's description. */
 export interface FamilyCalls {
+	readonly direct?: DirectEntry;
 	/** A class constructor, which a call without `new` never enters. */
 	readonly needsNew?: true;
 	/** As `fillsReceiver` says. */
@@ -498,7 +501,9 @@ export function describeCalls(
 		analysis.handOver();
 		const passed = callbacksOf(reader, body, revisits);
 		const callbacks = passed.map(({ request }) => request);
+		const direct = directEntryOf(ir);
 		const calls: Description["calls"] = {
+			...(direct === undefined ? {} : { direct }),
 			needsNew: isClass ? true : undefined,
 			fills: !body.evaluates && fillsReceiver(ir) ? true : undefined,
 			evaluates: body.evaluates ? true : undefined,

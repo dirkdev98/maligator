@@ -1,3 +1,5 @@
+import { isDirectEntryPrelude } from "../../compiler/arm64/assembler.ts";
+import { ARM64_DIRECT_ENTRY } from "../../compiler/direct-entry.ts";
 import type { Store } from "../../store/store.ts";
 import * as a from "./arm64.ts";
 
@@ -27,7 +29,13 @@ import * as a from "./arm64.ts";
 export const BRANCH = 1;
 /** An ADRP at the site and the ADD that completes the address in the next word. */
 export const PAGE = 2;
-export type SiteKind = typeof BRANCH | typeof PAGE;
+/** A BL to the fixed interior entry of a compiled family. */
+export const DIRECT_BRANCH = 3;
+export type SiteKind = typeof BRANCH | typeof PAGE | typeof DIRECT_BRANCH;
+
+export function branchEntryOffset(kind: SiteKind): number {
+	return kind === DIRECT_BRANCH ? ARM64_DIRECT_ENTRY : 0;
+}
 
 export interface Site {
 	/** Byte offset of the site within its family's code. */
@@ -334,6 +342,14 @@ export function computeIndex(
 			if (a.isBl(instruction)) {
 				resolved = a.blTarget(instruction, site);
 				siteKind = BRANCH;
+				const entry = resolved - ARM64_DIRECT_ENTRY;
+				if (familyAt.has(entry) && !contains(program.textStarts, resolved)) {
+					const first = (entry - program.start) >>> 2;
+					if (isDirectEntryPrelude(words[first]!, words[first + 1]!, words[first + 2]!)) {
+						resolved = entry;
+						siteKind = DIRECT_BRANCH;
+					}
+				}
 				// A call to a body the family's own misses share moves along with its code.
 				if (resolved > at && resolved < at + bytesOf) continue;
 				if (!familyAt.has(resolved) && !contains(program.textStarts, resolved))
@@ -523,7 +539,7 @@ function decodeIndex(bytes: Uint8Array, digest: string): RelocationIndex {
 			const reach =
 				kind[site] === PAGE
 					? 8
-					: kind[site] === BRANCH
+					: kind[site] === BRANCH || kind[site] === DIRECT_BRANCH
 						? 4
 						: fail("a site kind is damaged");
 			if (offset[site]! % 4 !== 0 || offset[site]! + reach > bytesOf)

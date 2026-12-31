@@ -565,6 +565,7 @@ export class Assembler {
 	#removed: Uint32Array | undefined;
 	#hasRoom = false;
 	/** Whether a jump gets room that keeps it within a `JUMP_BLOCK`, as one in a loop should. */
+	#fixedBranch = -1;
 	keepsJumpsWhole = false;
 
 	/** The offset in the emission stream, where every jump still occupies its long form. */
@@ -626,6 +627,10 @@ export class Assembler {
 		if (this.#labels[label]! < 0) this.#labels[label] = USED;
 	}
 
+	keepLastBranchSize(): void {
+		this.#fixedBranch = this.#fixups.length / 2 - 1;
+	}
+
 	jmp(label: number): void {
 		if (this.keepsJumpsWhole) this.#makeRoom(false);
 		this.#branch(FORMS.jmp, label);
@@ -651,8 +656,8 @@ export class Assembler {
 	}
 
 	/** CALL rel32 to a symbol; the linker routes it through the PLT when the symbol is preemptible. */
-	call(symbol: string): void {
-		this.#symbolic(FORMS.call, symbol);
+	call(symbol: string, addend = 0): void {
+		this.#symbolic(FORMS.call, symbol, addend);
 	}
 
 	/** JMP rel32 to a symbol, as `call`. */
@@ -660,13 +665,13 @@ export class Assembler {
 		this.#symbolic(FORMS.jmp, symbol);
 	}
 
-	#symbolic(form: Form, symbol: string): void {
+	#symbolic(form: Form, symbol: string, addend = 0): void {
 		encode(this.#out, form, 0);
 		this.#relocations.push({
 			offset: this.#out.size - 4,
 			symbol,
 			kind: "plt32",
-			addend: -4,
+			addend: addend - 4,
 		});
 	}
 
@@ -992,7 +997,7 @@ export class Assembler {
 				if (target === undefined || target < 0) fail(`unbound label ${label}`);
 				const opcode = bytes[at]!;
 				if (oldAfter !== oldBefore) saved += oldAfter - oldBefore;
-				else if (opcode !== 0xe8) {
+				else if (opcode !== 0xe8 && i !== this.#fixedBranch) {
 					const longSize = opcode === 0xe9 ? 5 : 6;
 					const to = this.#labelFixups[label]!;
 					// Backward targets see this pass's prefix and forward targets see the

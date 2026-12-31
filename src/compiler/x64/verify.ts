@@ -1,4 +1,5 @@
 import { DefinitionField, FRAME_RECORD_SIZE, SITE_SYMBOL } from "../abi.ts";
+import { X64_DIRECT_ENTRY } from "../direct-entry.ts";
 import {
 	ELF_PATH_SECTION,
 	ELF_PATH_SYMBOL,
@@ -22,6 +23,7 @@ import {
 	Opcode,
 	R8,
 	R9,
+	RAX,
 	RBP,
 	RBX,
 	RCX,
@@ -46,6 +48,7 @@ export interface X64ObjectExpectation {
 	readonly references: ReadonlySet<string>;
 	/** The definition rows among `references`: data, which no code calls. */
 	readonly referencedRows?: ReadonlySet<string>;
+	readonly entryAdapter?: number;
 	readonly frameSize: number;
 	readonly frameRecordSize?: number;
 }
@@ -370,6 +373,7 @@ function verifyFrameEntry(
  */
 class FrameCheck {
 	readonly #frameSize: number;
+	readonly #prologue: number;
 	readonly #frameRecordSize: number;
 	#phase: number = Phase.unreserved;
 	#following: number = Following.frame;
@@ -395,7 +399,13 @@ class FrameCheck {
 	/** Code that starts in the middle of a sequence, where no branch may land. */
 	readonly #closed: Uint32Array;
 
-	constructor(frameSize: number, codeSize: number, frameRecordSize = FRAME_RECORD_SIZE) {
+	constructor(
+		frameSize: number,
+		codeSize: number,
+		frameRecordSize = FRAME_RECORD_SIZE,
+		prologue = 0,
+	) {
+		this.#prologue = prologue;
 		this.#frameRecordSize = frameRecordSize;
 		this.#frameSize = frameSize;
 		this.#closed = new Uint32Array(Math.ceil(codeSize / 32));
@@ -422,7 +432,7 @@ class FrameCheck {
 
 	#step(at: number, next: number, instruction: InstructionDecoder, calls: number): void {
 		const { opcode, reg, base } = instruction;
-		if (at === 0) {
+		if (at === this.#prologue) {
 			this.#close(at);
 			if (opcode !== Opcode.push || reg !== RBP)
 				this.#fail("prologue does not set up the frame pointer");
@@ -763,6 +773,69 @@ class FrameCheck {
 	}
 }
 
+/** The adapter uses only incoming argument registers and temporary registers. */
+function verifyX64Adapter(
+	decoder: InstructionDecoder,
+	start: number,
+	code: Uint8Array,
+	fail: (message: string) => never,
+): void {
+	const end = code.length;
+	const compared = decoder.read(0);
+	const compare =
+		decoder.opcode === 0x83 && decoder.rm === RCX && decoder.reg === ALU_CMP;
+	const entered = decoder.read(compared);
+	const branch = decoder.opcode === 0x0f8f && decoder.target === start;
+	if (
+		start <= X64_DIRECT_ENTRY ||
+		start >= end ||
+		compared !== 3 ||
+		!compare ||
+		entered !== X64_DIRECT_ENTRY ||
+		!branch
+	)
+		fail("invalid branch to the argument adapter");
+	const starts = new Set<number>([X64_DIRECT_ENTRY]);
+	const branches: Array<number> = [];
+	let final = false;
+	for (let at = start; at < end;) {
+		if (code[at] === INT3) {
+			if (!final || end - at >= 8) fail("invalid argument adapter padding");
+			at++;
+			continue;
+		}
+		const next = decoder.read(at);
+		const { opcode, reg, rm, base, target, prefix } = decoder;
+		starts.add(at);
+		const jump = Opcode.isJmp(opcode);
+		if (jump || Opcode.isJcc(opcode)) {
+			if (target !== X64_DIRECT_ENTRY && (target <= at || target >= end))
+				fail(`argument adapter branch at ${at} leaves its entry`);
+			branches.push(target);
+		} else if (
+			movesRsp(decoder) ||
+			opcode === Opcode.push ||
+			opcode === Opcode.leave ||
+			opcode === Opcode.call ||
+			opcode === Opcode.callRegister ||
+			opcode === Opcode.ret ||
+			(base >= 0 && ((base !== RAX && base !== RDI) || opcode !== Opcode.movLoad)) ||
+			(rm >= 0 &&
+				((PROTECTED | (1 << RDI) | (1 << RSI) | (1 << RCX) | (1 << R9)) & (1 << rm)) !==
+					0 &&
+				writesRm(opcode, reg, prefix)) ||
+			(((PROTECTED | (1 << RDI) | (1 << RSI) | (1 << RCX) | (1 << R9)) & (1 << reg)) !==
+				0 &&
+				writesReg(opcode, prefix))
+		)
+			fail(`invalid argument adapter instruction at ${at}`);
+		final = jump && target === X64_DIRECT_ENTRY;
+		at = next;
+	}
+	if (!final || branches.some((target) => !starts.has(target)))
+		fail("argument adapter does not branch to its entry or an instruction");
+}
+
 function verifyCode(
 	code: Uint8Array,
 	image: ElfTables,
@@ -784,7 +857,8 @@ function verifyCode(
 			}
 			let operation = type;
 			if (type === RelocationType.plt32) {
-				if (addend !== -4) relocationError = `PLT32 at ${offset} has addend ${addend}`;
+				if (addend !== -4 && (addend !== X64_DIRECT_ENTRY - 4 || ELF_HELPERS.has(name)))
+					relocationError = `PLT32 at ${offset} has addend ${addend}`;
 				else if (
 					name === SITES ||
 					name === expected.definition.symbol ||
@@ -814,10 +888,13 @@ function verifyCode(
 	const starts = new Uint32Array(Math.ceil(code.length / 32));
 	const branches: Array<number> = [];
 	const decoder = new InstructionDecoder(code);
-	const frame = new FrameCheck(expected.frameSize, code.length, expected.frameRecordSize);
+	const start = expected.entryAdapter === undefined ? 0 : X64_DIRECT_ENTRY;
+	const end = expected.entryAdapter ?? code.length;
+	const frame = new FrameCheck(expected.frameSize, end, expected.frameRecordSize, start);
+	if (expected.entryAdapter !== undefined) verifyX64Adapter(decoder, end, code, fail);
 	let linked = 0;
 	let linkError: string | undefined;
-	for (let at = 0; at < code.length;) {
+	for (let at = start; at < end;) {
 		// Padding up to the table, which no branch reaches.
 		if (code[at] === INT3) {
 			if (code.length - at >= 8)
@@ -868,8 +945,8 @@ function verifyCode(
 	for (let index = 0; index < branches.length; index += 2) {
 		const target = branches[index + 1]!;
 		if (
-			target < 0 ||
-			target >= code.length ||
+			target < start ||
+			target >= end ||
 			(starts[target >>> 5]! & (1 << (target & 31))) === 0
 		)
 			fail(`branch at ${branches[index]!} leaves the function or splits an instruction`);

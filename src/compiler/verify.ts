@@ -12,7 +12,15 @@ import {
 	SITE_SEGMENT,
 	SITE_SYMBOL,
 } from "./abi.ts";
-import { decodeLocalBranch, isAddImm, isAdrp, isBl, RET } from "./arm64/assembler.ts";
+import {
+	decodeLocalBranch,
+	isAddImm,
+	isAdrp,
+	isBl,
+	isDirectEntryPrelude,
+	RET,
+} from "./arm64/assembler.ts";
+import { ARM64_DIRECT_ENTRY } from "./direct-entry.ts";
 import {
 	CSTRING_LITERALS,
 	MACHO_PATH_SECTION,
@@ -44,6 +52,7 @@ export interface ObjectExpectation {
 	readonly references: ReadonlySet<string>;
 	/** The definition rows among `references`: data, which no code calls. */
 	readonly referencedRows?: ReadonlySet<string>;
+	readonly entryAdapter?: number;
 	readonly frameSize: number;
 	readonly frameRecordSize?: number;
 }
@@ -170,6 +179,7 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 		expected.frameSize,
 		fail,
 		expected.frameRecordSize,
+		expected.entryAdapter,
 	);
 	const word = (offset: number) => view.getUint32(text!.offset + offset, true);
 
@@ -177,7 +187,7 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 	// table, so the pairs are checked once it has been read.
 	const pages: Array<{ readonly address: number; readonly symbol: string }> = [];
 	const pageOffsets = new Map<number, string>();
-	forEachRelocation(image, text!, view, (address, symbol, info) => {
+	forEachRelocation(image, text!, view, (address, symbol, info, addend) => {
 		if (address % 4 !== 0 || address < 0 || address >= size)
 			fail(`relocation at ${address} is outside the code`);
 		if (symbol === undefined) return fail(`section relocation at ${address}`);
@@ -190,6 +200,11 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 				expected.referencedRows?.has(symbol) === true)
 		)
 			fail(`branch into data at ${address}`);
+		if (
+			addend !== undefined &&
+			(addend !== ARM64_DIRECT_ENTRY || HELPER_SYMBOLS.has(symbol))
+		)
+			fail(`invalid direct entry relocation at ${address}`);
 		const instruction = word(address);
 		switch (type) {
 			case RelocationType.branch26:
@@ -307,6 +322,7 @@ export function verifyArm64Text(
 	frameSize: number,
 	fail: (message: string) => never,
 	frameRecordSize = FRAME_RECORD_SIZE,
+	entryAdapter?: number,
 ): void {
 	if (size % 4 !== 0 || size <= 0 || positionCount < 0)
 		fail(`code size ${size} with ${positionCount} positions`);
@@ -321,12 +337,32 @@ export function verifyArm64Text(
 
 	// Prologue: frame record, code that runs before any frame exists, such as a check
 	// that a large frame fits, then SP lowered in steps of at most 4 KiB, each probed.
-	if (word(0) !== STP_FRAME || word(4) !== MOV_FP)
+	if (
+		entryAdapter === undefined &&
+		size >= ARM64_DIRECT_ENTRY &&
+		isDirectEntryPrelude(word(0), word(4), word(8))
+	)
+		entryAdapter = decodeLocalBranch(word(8), 8);
+	const prologue = entryAdapter === undefined ? 0 : ARM64_DIRECT_ENTRY;
+	if (entryAdapter !== undefined) {
+		if (
+			!isDirectEntryPrelude(word(0), word(4), word(8)) ||
+			entryAdapter % 4 !== 0 ||
+			entryAdapter <= prologue + 8 ||
+			entryAdapter >= size ||
+			decodeLocalBranch(word(4), 4) !== prologue ||
+			decodeLocalBranch(word(8), 8) !== entryAdapter
+		)
+			fail("invalid branches to the direct entry or its adapter");
+		verifyArm64Adapter(word, entryAdapter, size, fail);
+		size = entryAdapter;
+	}
+	if (word(prologue) !== STP_FRAME || word(prologue + 4) !== MOV_FP)
 		fail("prologue does not save the frame record");
 	const lowersSp = (instruction: number) =>
 		(instruction & 0xffc003ff) >>> 0 === 0xd14003ff ||
 		(instruction & 0xffc003ff) >>> 0 === 0xd10003ff;
-	const save = size >= 12 ? frameSave(word(8)) : undefined;
+	const save = size >= prologue + 12 ? frameSave(word(prologue + 8)) : undefined;
 	if (save !== undefined) {
 		if (save.size !== frameSize)
 			fail(`prologue reserves ${save.size} bytes, expected ${frameSize}`);
@@ -336,7 +372,7 @@ export function verifyArm64Text(
 			view,
 			textOffset,
 			size,
-			12,
+			prologue + 12,
 			size,
 			frameSize,
 			fail,
@@ -345,9 +381,9 @@ export function verifyArm64Text(
 		);
 		return;
 	}
-	let offset = 8;
+	let offset = prologue + 8;
 	while (offset < size && !lowersSp(word(offset))) offset += 4;
-	verifyInstructions(view, textOffset, size, 8, offset, 0, fail);
+	verifyInstructions(view, textOffset, size, prologue + 8, offset, 0, fail);
 	let frame = 0;
 	for (; offset < size; offset += 4) {
 		const instruction = word(offset);
@@ -361,6 +397,43 @@ export function verifyArm64Text(
 		fail(`prologue reserves ${frame} bytes, expected ${frameSize}`);
 	if (frame % 16 !== 0) fail(`frame size ${frame} breaks 16-byte stack alignment`);
 	verifyInstructions(view, textOffset, size, offset, size, frame, fail, frameRecordSize);
+}
+
+/** The adapter executes before the callee has saved any registers or opened its frame. */
+function verifyArm64Adapter(
+	word: (offset: number) => number,
+	start: number,
+	end: number,
+	fail: (message: string) => never,
+): void {
+	for (let at = start; at < end; at += 4) {
+		const instruction = word(at);
+		const branch = decodeLocalBranch(instruction, at);
+		if (branch !== undefined) {
+			if (branch !== ARM64_DIRECT_ENTRY && (branch <= at || branch >= end))
+				fail(`argument adapter branch at ${at} leaves its entry`);
+			continue;
+		}
+		const rd = instruction & 31;
+		const rn = (instruction >>> 5) & 31;
+		// The narrow machine's temporary is x8 instead of x9.
+		const temporary = (register: number) => register === 8 || register === 9;
+		const scratch = rd === 2 || rd === 4 || rd === 7 || temporary(rd);
+		const form = (instruction & 0xffc00000) >>> 0;
+		const load = form === 0xf9400000 && temporary(rn);
+		const compare = (form === 0x31000000 || form === 0x71000000) && rn === 3 && rd === 31;
+		const constant =
+			(instruction & 0x7f800000) === 0x52800000 ||
+			(instruction & 0x7f800000) === 0x72800000 ||
+			(instruction & 0x7f800000) === 0x12800000 ||
+			(form === 0xb2000000 && rn === 31);
+		const move = (instruction & 0xffe0ffe0) >>> 0 === 0xaa0003e0;
+		const select = form === 0x9a800000;
+		if (!compare && !(scratch && (load || constant || move || select)))
+			fail(`invalid argument adapter instruction at ${at}`);
+	}
+	if (decodeLocalBranch(word(end - 4), end - 4) !== ARM64_DIRECT_ENTRY)
+		fail("argument adapter falls past the direct entry");
 }
 
 /**

@@ -147,6 +147,25 @@ describe.skipIf(!buildsNative)("R10 reverse dependencies", () => {
 		expectCorrect(target, pack);
 	});
 
+	test("an unchanged caller passes a parameter the edited callee now reads", () => {
+		const target = sourceProject({
+			"main.js": [
+				'import { read } from "./lib.js";',
+				'const source = { first: "a", last: "z" };',
+				'console.log(read(source, "middle", source));',
+			].join("\n"),
+			"lib.js": `export function read(first, middle, last) {
+				const values = [first.first, last.last, first.first, last.last];
+				values.push(first.first, last.last, first.first, last.last);
+				return values.join(".");
+			}`,
+		});
+		traced(target, pack);
+		rewrite(target, "lib.js", "[first.first,", "[middle,");
+		traced(target, pack);
+		expectCorrect(target, pack);
+	});
+
 	test("an export that no importer names reopens none of them and emits nothing", () => {
 		const target = fanOut();
 		traced(target, pack);

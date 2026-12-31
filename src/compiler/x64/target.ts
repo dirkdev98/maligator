@@ -92,6 +92,7 @@ export const x64Elf: Target<X64Relocation> = {
 			...(code.sites.length > 0 ? { sites: code.sites.length } : {}),
 			references: new Set([...references, symbol]),
 			referencedRows,
+			...(code.entryAdapter === undefined ? {} : { entryAdapter: code.entryAdapter }),
 			frameSize: code.frameSize,
 			frameRecordSize: code.frameRecordSize,
 		});

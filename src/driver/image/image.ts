@@ -71,6 +71,8 @@ import {
 	SITE_RESERVE_SEGMENT,
 } from "./placement.ts";
 import {
+	branchEntryOffset,
+	DIRECT_BRANCH,
 	BRANCH,
 	computeIndex,
 	loadIndex,
@@ -327,6 +329,7 @@ function siteSpace(source: Source, section: ImageSection | undefined): FreeSpace
 interface FamilyObject {
 	readonly text: Buffer;
 	readonly relocations: ReadonlyArray<{
+		readonly addend?: number;
 		readonly offset: number;
 		readonly symbol: string;
 		readonly type: number;
@@ -356,6 +359,7 @@ function parseFamily(bytes: Uint8Array, symbol: string): FamilyObject {
 			text = {
 				text: Buffer.from(content.buffer, content.byteOffset, content.byteLength),
 				relocations: relocations.map((relocation) => ({
+					...(relocation.addend === undefined ? {} : { addend: relocation.addend }),
 					offset: relocation.address,
 					symbol: relocation.symbol!,
 					type: relocation.type,
@@ -1257,7 +1261,8 @@ class PatchPlan {
 		}> = [];
 		for (const relocation of object.relocations) {
 			let kind: SiteKind;
-			if (relocation.type === RelocationType.branch26) kind = BRANCH;
+			if (relocation.type === RelocationType.branch26)
+				kind = relocation.addend === undefined ? BRANCH : DIRECT_BRANCH;
 			else if (relocation.type === RelocationType.page21) {
 				if (low.get(relocation.offset + 4) !== relocation.symbol)
 					decline(`a PAGE21 at ${relocation.offset} has no PAGEOFF12 after it`);
@@ -1337,8 +1342,11 @@ class PatchPlan {
 		let low = -Infinity;
 		let high = Infinity;
 		for (const reference of this.#index.references(family)) {
-			if (reference.kind !== BRANCH) continue;
-			const site = this.#start(reference.source) + reference.offset;
+			if (reference.kind === PAGE) continue;
+			const site =
+				this.#start(reference.source) +
+				reference.offset -
+				branchEntryOffset(reference.kind);
 			low = Math.max(low, site - a.BRANCH_REACH);
 			high = Math.min(high, site + a.BRANCH_REACH - 4);
 		}
@@ -1351,8 +1359,9 @@ class PatchPlan {
 					? this.#start(target)
 					: this.#image.symbols.get(relocation.symbol)?.address;
 			if (address === undefined) continue;
-			low = Math.max(low, address - relocation.offset - a.BRANCH_REACH + 4);
-			high = Math.min(high, address - relocation.offset + a.BRANCH_REACH);
+			const entry = address + (relocation.addend ?? 0);
+			low = Math.max(low, entry - relocation.offset - a.BRANCH_REACH + 4);
+			high = Math.min(high, entry - relocation.offset + a.BRANCH_REACH);
 		}
 		this.#free.release(from, size);
 		const start =
@@ -1523,7 +1532,8 @@ class PatchPlan {
 								`${symbol} references ${relocation.symbol}, which the image lacks`,
 							));
 			let encoded: number | undefined;
-			if (relocation.type === RelocationType.branch26) encoded = a.encodeBl(site, target);
+			if (relocation.type === RelocationType.branch26)
+				encoded = a.encodeBl(site, target + (relocation.addend ?? 0));
 			else if (relocation.type === RelocationType.page21 && a.isAdrp(word))
 				encoded = a.encodeAdrp(word, site, target);
 			else if (relocation.type === RelocationType.pageoff12 && a.isAddImm(word))
@@ -1698,7 +1708,8 @@ function decodeSite(
 ): number | undefined {
 	const word = code.readUInt32LE(site.offset);
 	const at = start + site.offset;
-	if (site.kind === BRANCH) return a.isBl(word) ? a.blTarget(word, at) : undefined;
+	if (site.kind !== PAGE)
+		return a.isBl(word) ? a.blTarget(word, at) - branchEntryOffset(site.kind) : undefined;
 	const add = code.readUInt32LE(site.offset + 4);
 	return a.isAdrp(word) && a.isAddImm(add)
 		? a.addTarget(add, a.adrpTarget(word, at))
@@ -1715,9 +1726,10 @@ function encodeSite(
 ): void {
 	const at = start + site.offset;
 	const word = code.readUInt32LE(site.offset);
-	if (site.kind === BRANCH) {
+	if (site.kind !== PAGE) {
 		code.writeUInt32LE(
-			a.encodeBl(at, target) ?? decline(`${name} cannot reach 0x${target.toString(16)}`),
+			a.encodeBl(at, target + branchEntryOffset(site.kind)) ??
+				decline(`${name} cannot reach 0x${target.toString(16)}`),
 			site.offset,
 		);
 		return;

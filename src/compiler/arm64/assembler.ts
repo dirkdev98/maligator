@@ -993,6 +993,19 @@ export function decodeLocalBranch(word: number, pc: number): number | undefined 
 	return undefined;
 }
 
+/** The checked entry tests argc, jumps to its adapter, and shares the frame at +12. */
+export function isDirectEntryPrelude(
+	compare: number,
+	early: number,
+	slow: number,
+): boolean {
+	return (
+		(compare & 0xffc003ff) >>> 0 === 0x3100007f &&
+		early === 0x5400004d &&
+		slow >>> 26 === 0b000101
+	);
+}
+
 export function isBl(word: number): boolean {
 	return word >>> 26 === 0b100101;
 }
@@ -1015,6 +1028,7 @@ export interface Relocation {
 	readonly offset: number;
 	readonly symbol: string;
 	readonly kind: "branch26" | "page21" | "pageoff12" | "pointer64";
+	readonly addend?: number;
 }
 
 /** `constantWords` for x0, per constant; a family repeats the same few constants. */
@@ -1270,8 +1284,13 @@ export class Assembler {
 	}
 
 	/** BL to an external symbol; the linker fills the displacement. */
-	bl(symbol: string): void {
-		this.#relocations.push({ offset: this.offset, symbol, kind: "branch26" });
+	bl(symbol: string, addend = 0): void {
+		this.#relocations.push({
+			offset: this.offset,
+			symbol,
+			kind: "branch26",
+			...(addend === 0 ? {} : { addend }),
+		});
 		this.emit(0x94000000);
 	}
 

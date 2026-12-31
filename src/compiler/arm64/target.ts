@@ -120,6 +120,7 @@ function machO(minimumOs: string, sdk: string): Format {
 				...(code.sites.length > 0 ? { sites: code.sites.length } : {}),
 				references,
 				referencedRows,
+				...(code.entryAdapter === undefined ? {} : { entryAdapter: code.entryAdapter }),
 				frameSize: code.frameSize,
 				frameRecordSize: code.frameRecordSize,
 			});

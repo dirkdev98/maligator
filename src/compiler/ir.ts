@@ -1,4 +1,5 @@
 import { DISPATCHED_ARGUMENTS, doubleBits, PositionName } from "./abi.ts";
+import type { DirectEntry } from "./direct-entry.ts";
 import {
 	Operand,
 	operandUse,
@@ -650,6 +651,7 @@ export type CalleeRef =
 	| { readonly kind: "local"; readonly family: string }
 	| {
 			readonly kind: "symbol";
+			readonly direct?: DirectEntry;
 			readonly symbol: string;
 			/** The `Type` bits of what a call of it returns, when they are known. */
 			readonly returns?: number;

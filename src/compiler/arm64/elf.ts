@@ -1,4 +1,5 @@
 import { DefinitionField, ELF_DEFINITION_SECTION, SITE_SYMBOL } from "../abi.ts";
+import { ARM64_DIRECT_ENTRY } from "../direct-entry.ts";
 import {
 	Arm64RelocationType,
 	ELF_PATH_SECTION,
@@ -32,11 +33,11 @@ export function writeArm64FamilyObject(
 		machine: EM_AARCH64,
 		text: {
 			bytes: machine.code,
-			relocations: machine.relocations.map(({ offset, symbol, kind }) => ({
+			relocations: machine.relocations.map(({ offset, symbol, kind, addend }) => ({
 				offset,
 				symbol: elfSymbol(symbol),
 				kind,
-				addend: 0,
+				addend: addend ?? 0,
 			})),
 		},
 		data: {
@@ -144,6 +145,7 @@ export function verifyArm64ElfObject(
 		machine.frameSize,
 		fail,
 		machine.frameRecordSize,
+		machine.entryAdapter,
 	);
 
 	for (const expected of [
@@ -214,7 +216,15 @@ export function verifyArm64ElfObject(
 	const byOffset = new Map(relocations.map((entry) => [entry.offset, entry]));
 	for (const entry of relocations) {
 		const { offset, type, symbol } = entry;
-		if (offset % 4 !== 0 || offset < 0 || offset >= codeSize || entry.addend !== 0)
+		if (
+			offset % 4 !== 0 ||
+			offset < 0 ||
+			offset >= codeSize ||
+			(entry.addend !== 0 &&
+				(type !== Arm64RelocationType.branch26 ||
+					entry.addend !== ARM64_DIRECT_ENTRY ||
+					ELF_HELPERS.has(symbol.name)))
+		)
 			fail(`invalid code relocation at ${offset}`);
 		const word = data.getUint32(text.offset + offset, true);
 		switch (type) {

@@ -135,6 +135,9 @@ export interface Machine<Relocation = unknown> {
 	bind(label: Label): void;
 	/** Says whether a loop runs the code from here on, for a target that places jumps by that. */
 	enterCode?(inLoop: boolean): void;
+	/** Native entry offsets that callers name cannot move when local branches relax. */
+	keepLastBranchSize?(): void;
+	labelOffset?(label: Label): number;
 	near(label: Label): Label;
 	jump(label: Label): void;
 	branch32(relation: Relation, a: General, b: General, to: Label): void;
@@ -509,7 +512,7 @@ export interface Machine<Relocation = unknown> {
 	clampToUint8(to: General, from: Double): void;
 
 	// Calls and the frame's own shape. Positions count the arguments of a compiled call or a helper.
-	call(symbol: string): void;
+	call(symbol: string, entryOffset?: number): void;
 	/** Calls the code at the address in `to`. */
 	callRegister(to: General): void;
 	/** Goes on in other code, which returns where this code would. Only code of the pack does. */

@@ -12,6 +12,7 @@ import { mayCopy } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { formatDiagnostic, NO_SOURCE_OBJECT } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
+import type { DirectEntry } from "./direct-entry.ts";
 import { givenBy, satisfies } from "./entries.ts";
 import type { TakenRecord } from "./entries.ts";
 import {
@@ -1114,6 +1115,7 @@ const RESULT_STEPS = 16;
 export interface CallTarget {
 	/** The callee's symbol. */
 	readonly symbol: string;
+	readonly direct?: DirectEntry;
 	/** The part of the result the family uses, when it is known. */
 	readonly result?: ResultFact;
 	/** The private entry that gives all the family asks for. */
@@ -1193,7 +1195,9 @@ export function resolveCalls(
 
 /** What a product that copies no body does with an answer: it makes one call in place of one. */
 function withoutBodies(found: ResolvedTargets): ResolvedTargets | undefined {
-	const [{ copy: _, ...target }, ...others] = found.targets as [CallTarget];
+	const [{ copy: _, direct: _direct, ...target }, ...others] = found.targets as [
+		CallTarget,
+	];
 	if (others.length > 0 || found.fills !== undefined) return undefined;
 	return found.guarded || target.result !== undefined || target.entry !== undefined
 		? { ...found, targets: [target] }
@@ -1270,8 +1274,8 @@ function resolveRequest(
 		const callable = resolver.exactFunctionOf(module, callee[0]!);
 		const target = callable && targetAt(asking, request, callable);
 		if (target === undefined) return undefined;
-		const { copy, entry, result } = target;
-		if (exact && (copy ?? entry ?? result) === undefined) return undefined;
+		const { copy, direct, entry, result } = target;
+		if (exact && (copy ?? direct ?? entry ?? result) === undefined) return undefined;
 		return {
 			targets: [target],
 			guarded: exact !== true,
@@ -1318,8 +1322,9 @@ function targetAt(
 	target: Callee,
 ): CallTarget | undefined {
 	const { resolver, module, requests, keepCalls, work } = asking;
-	if (resolver.ask(target.module, Question.family, target.family)!.needsNew)
-		return undefined;
+	const family = resolver.ask(target.module, Question.family, target.family)!;
+	if (family.needsNew) return undefined;
+	const direct = keepCalls ? undefined : family.direct;
 	const { consumes, kept } = request;
 	const copy = kept || keepCalls ? undefined : offeredCopy(asking, request, target);
 	const entry = entryFor(resolver, target, request, (made) => {
@@ -1335,6 +1340,7 @@ function targetAt(
 				: consumedPart(resultFacts(resolver, target, consumes, work), consumes);
 	return {
 		symbol: symbolOf(target),
+		...(direct === undefined ? {} : { direct }),
 		...(result === undefined ? {} : { result }),
 		...(entry === undefined ? {} : { entry }),
 		...(copy === undefined ? {} : { copy }),
