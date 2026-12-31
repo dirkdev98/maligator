@@ -10157,6 +10157,35 @@ function encode<Relocation>(
 					emitStringConversion(index, ir.operands[b]!, true);
 					return;
 				}
+				if (
+					name === "templateLength" &&
+					boxedKindsHere(ir.operands[b + 1]!) === Type.string
+				) {
+					const slow = asm.label();
+					const done = asm.label();
+					const part = ir.operands[b + 1]!;
+					if (ir.op[part] === Op.String) {
+						asm.constant32(T0, ir.names[ir.a[part]!]!.length);
+					} else {
+						asm.payload(T0, readBoxed(part, T1));
+						asm.load32(T0, T0, STRING_LENGTH_OFFSET);
+					}
+					// All lengths are nonnegative. Signed overflow picks up the
+					// original RangeError before any following substitution runs.
+					for (const length of [ir.operands[b]!, ir.operands[b + 2]!]) {
+						const immediate = int32Immediate(length, Op.Add);
+						if (immediate === 0) continue;
+						if (immediate !== undefined) asm.add32Immediate(T0, T0, immediate, slow);
+						else asm.add32(T0, T0, readInt32Operand(length, T1, slow), slow);
+					}
+					integerResult(index, TypedArrayKind.int32, T0);
+					asm.bind(done);
+					laterAt(slow, () => {
+						callRuntime(index, a, b, c);
+						asm.jump(done);
+					});
+					return;
+				}
 				if (name === "arrayAppend" && c === 2) {
 					readInto(ARG2, ir.operands[b + 1]!);
 					callHelper(HELPERS.arrayAppend, (to) => readInto(to, ir.operands[b]!));

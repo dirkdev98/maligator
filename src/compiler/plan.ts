@@ -72,6 +72,7 @@ import {
 import type { FamilyIr, PositionTable, Signature } from "./ir.ts";
 import { makeBirthsLate } from "./late-births.ts";
 import { asksKind, makeObjectsLate, returnParts } from "./late-objects.ts";
+import { makeTextLate } from "./late-text.ts";
 import { proveLayouts } from "./layout-proofs.ts";
 import {
 	callNamed,
@@ -438,6 +439,10 @@ function planPreparedFamily(
 		growth: forObjects,
 	});
 	if (parts !== undefined) ir = returnParts(ir, parts.length);
+	ir = makeTextLate(ir, {
+		revisits,
+		growth: growthLeft(forObjects, [[beforeObjects, ir]]),
+	});
 	const afterObjects =
 		ir === beforeObjects ? forObjects : growthLeft(afterCalls, [[together, ir]]);
 	ir = gatherFirstStores(makeBirthsLate(ir, readsOwn || placed.made.size > 0));
