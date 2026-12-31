@@ -404,7 +404,7 @@ console.log(outer({}, () => {})())`,
 				"outer/f",
 			);
 			const taken = arch === "arm64" ? arm64Exits(object) : x64Exits(object);
-			const { handler } = taken.find(({ helper }) => helper === HELPERS.getNamed)!;
+			const { handler } = taken.find(({ helper }) => helper === HELPERS.getFixed)!;
 			const throwing = taken.filter(
 				({ helper }) => helper === HELPERS.throwUninitialized,
 			);

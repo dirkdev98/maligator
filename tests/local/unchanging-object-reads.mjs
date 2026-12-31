@@ -76,6 +76,27 @@ const cases = {
 		seen.push(read());
 		return seen;
 	},
+	"getters of a prototype"() {
+		const level = Object.create({}, { depth: { value: 1, writable: true } });
+		const answer = (prefix) =>
+			Object.defineProperty(Object.getPrototypeOf(level), "name", {
+				configurable: true,
+				get() {
+					return `${prefix} ${this.depth}`;
+				},
+			});
+		const read = () => level.name;
+		const seen = [];
+		answer("first");
+		seen.push(warm(read));
+		level.depth = 2;
+		seen.push(read());
+		answer("second");
+		seen.push(warm(read));
+		Object.defineProperty(level, "name", { value: "own" });
+		seen.push(warm(read));
+		return seen;
+	},
 	"a method that is replaced behind a call of the known one"() {
 		const table = {
 			step: 2,

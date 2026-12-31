@@ -183,6 +183,7 @@ export const SHARED_CODE = {
  */
 export const RUNTIME_HALVES = {
 	getElement: "_mal_poc_get_element_in_runtime",
+	getFixed: "_mal_poc_get_fixed_in_runtime",
 	getNamed: "_mal_poc_get_in_runtime",
 	setNamed: "_mal_poc_set_in_runtime",
 	setNamedSloppy: "_mal_poc_set_sloppy_in_runtime",
@@ -803,6 +804,11 @@ export const STRING_UNITS_OFFSET = 16;
  */
 export const SITE_OWN_SHAPE_OFFSET = 0;
 export const SITE_OWN_FIELD_OFFSET = 8;
+/**
+ * As many objects as a site may take for the one that it reads each time. The row behind the
+ * site counts them where another one has `SITE_OWN_FIELD_OFFSET`.
+ */
+export const SITE_FIXED_OBJECTS = 4;
 export const SITE_KEY_OFFSET = 16;
 /** The `MalInlineCache` inside a `MalPocSite`, and its fields. */
 export const SITE_CACHE_OFFSET = 24;
