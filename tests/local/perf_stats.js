@@ -58,10 +58,13 @@ Object.defineProperty(dictionary, "value", {
 	},
 });
 if (dictionary.value !== 7) throw new Error("broken accessor sidecar");
+// The getter makes defining from this descriptor read each field by name.
 Object.defineProperty(dictionary, "value", {
 	configurable: true,
 	writable: true,
-	value: 8,
+	get value() {
+		return 8;
+	},
 });
 if (dictionary.value !== 8) throw new Error("broken accessor-to-data transition");
 

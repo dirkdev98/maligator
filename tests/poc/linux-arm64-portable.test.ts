@@ -15,6 +15,9 @@ import { prepareRunner, runnerForImage } from "../../src/runtime-pack/runner.ts"
 import { ProgramHarness, preparedPack } from "../compiler/program.ts";
 import { canLinkLinuxPack, removeProjects, scratchRoot } from "./support.ts";
 
+/** What preparing a runtime pack may take when no cache has it. */
+const PACK_TIMEOUT_MS = 20 * 60_000;
+
 const root = path.resolve(import.meta.dirname, "../..");
 const cli = path.join(root, "src/driver/cli.ts");
 const target = "aarch64-unknown-linux-gnu";
@@ -116,7 +119,7 @@ describe.skipIf(!runnable || !canLinkLinuxPack(target))(
 			runners = prepareRunner(packJson);
 			for (const executable of new Set([runners.runner, runners.fullRunner]))
 				cpSync(executable, path.join(scratch, path.basename(executable)));
-		}, 20 * 60_000);
+		}, PACK_TIMEOUT_MS);
 
 		test.each(fixtures)(
 			"runs $entry with the same stdout and exit status as Node",
@@ -193,7 +196,7 @@ describe.skipIf(!runnable || !canLinkLinuxPack(target))("ARM64 Linux native PIE"
 	beforeAll(() => {
 		scratch = realpathSync(scratchRoot());
 		packJson = prepareLinuxPack({ target }).packJson;
-	}, 20 * 60_000);
+	}, PACK_TIMEOUT_MS);
 
 	test.each([
 		...fixtures,
@@ -295,6 +298,7 @@ test.skipIf(!runnable || !canLinkLinuxPack(target))(
 			});
 		}
 	},
+	PACK_TIMEOUT_MS,
 );
 
 test.skipIf(!onX64Linux || !canLinkLinuxPack(x64Target))(
@@ -314,6 +318,7 @@ test.skipIf(!onX64Linux || !canLinkLinuxPack(x64Target))(
 			stdout: "8 14\n",
 		});
 	},
+	PACK_TIMEOUT_MS,
 );
 
 test.skipIf(!canLinkLinuxPack(x64Target))(
@@ -327,6 +332,7 @@ test.skipIf(!canLinkLinuxPack(x64Target))(
 		expect(rejected.stderr).toContain(`runtime pack for ${x64Target}, not ${target}`);
 		expect(existsSync(publicOutput(scratch, target))).toBe(false);
 	},
+	PACK_TIMEOUT_MS,
 );
 
 test.skipIf(!onArm64Mac)("baseline arm64 Mach-O bitwise conversion matches Node", () => {

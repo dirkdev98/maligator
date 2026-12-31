@@ -163,7 +163,7 @@ describe("opt-in performance statistics", () => {
 		// Overlong intrinsic names and a full attribution table can omit individual names.
 		expect(attributedNameCalls).toBeGreaterThan(0);
 		expect(attributedNameCalls).toBeLessThanOrEqual(field(intrinsics, "calls"));
-		// ToPropertyDescriptor reads each descriptor field by its interned name.
+		// ToPropertyDescriptor reads the fields of a descriptor with a getter by their interned names.
 		const intrinsicName = reportLine(
 			result.stderr,
 			"[perf-intrinsic-name]",
