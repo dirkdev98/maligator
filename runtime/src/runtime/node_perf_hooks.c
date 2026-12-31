@@ -1680,20 +1680,12 @@ void mal_host_install_node_perf_hooks(
     bool shared = mal_value_is_object(existing);
     if (shared) {
         roots[2] = existing;
-        // Marks must share the clock of the web platform's performance.now().
-        MalValue now_fn, now_value;
-        if (mal_vm_get_property(vm, existing, mal_intrinsic_string_key(vm, (const byte *) "now"), &now_fn)
-            && mal_value_is_callable(now_fn)) {
-            MalCompletion now = mal_vm_call_value(vm, now_fn, existing, nullptr, 0);
-            now_value = now.value;
-            if (now.kind != MAL_COMPLETION_THROW && mal_ops_is_number(now_value)) {
-                node_perf_hooks_origin_ns = mal_monotonic_now_ns() - (i64) (mal_ops_number_as_f64(now_value) * 1.0e6);
-                perf_bootstrap_ms = perf_now();
-            }
-        }
-        if (vm->completion.kind == MAL_COMPLETION_THROW) {
-            mal_gc_unroot(&root);
-            return;
+        // Entries share the clock of the web platform's performance.now(). Its origin comes as it
+        // is: one worked out from a reading of `now` is late by the time that the reading took.
+        const u64 origin = mal_web_performance_origin_ns();
+        if (origin != 0) {
+            node_perf_hooks_origin_ns = (i64) origin;
+            perf_bootstrap_ms = perf_now();
         }
     } else {
         if (mal_web_events_ensure(vm) == nullptr) {

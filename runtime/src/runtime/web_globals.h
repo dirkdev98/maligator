@@ -40,6 +40,8 @@ void mal_microtask_global_install(MalVm *vm, MalObject *global_this);
 
 /* performance (now / timeOrigin); the first install in an isolate fixes its time origin. */
 void mal_web_performance_install(MalVm *vm, MalObject *global_this);
+/* The origin of performance.now() on the monotonic clock, or 0 before the install. */
+u64 mal_web_performance_origin_ns(void);
 
 /* crypto (randomUUID / getRandomValues) over the engine-neutral host entropy API. */
 void mal_web_crypto_install(MalVm *vm, MalObject *global_this);

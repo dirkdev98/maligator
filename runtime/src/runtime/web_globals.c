@@ -1144,6 +1144,10 @@ void mal_navigator_global_install(MalVm *vm, MalObject *global_this) {
     mal_gc_unroot(&root);
 }
 
+u64 mal_web_performance_origin_ns(void) {
+    return mal_web_mono_base_ns;
+}
+
 void mal_web_performance_install(MalVm *vm, MalObject *global_this) {
     // Host installs run before the entry, so the first install is the program's start.
     if (mal_web_mono_base_ns == 0) {
