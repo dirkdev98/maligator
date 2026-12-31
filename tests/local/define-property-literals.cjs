@@ -81,6 +81,25 @@ const uses = {
 		),
 	refused: (object) =>
 		Object.defineProperty(Object.freeze(object), key("refused"), { value: 4 }),
+	several: (object) =>
+		Object.defineProperties(object, {
+			several: { value: 5, writable: true },
+			size: {
+				get() {
+					return 6;
+				},
+				configurable: true,
+			},
+			lid: { value: 7, enumerable: true, configurable: true },
+		}),
+	created(object) {
+		const made = Object.create(object, {
+			mass: { value: 8 },
+			lid: { value: 9, writable: true, enumerable: true, configurable: true },
+		});
+		events.push(`created ${show(made, "mass")} ${show(made, "lid")}`);
+		return Object.getPrototypeOf(made);
+	},
 };
 
 const outcomes = {};
@@ -93,7 +112,7 @@ for (const [name, use] of Object.entries(uses)) {
 	} catch (error) {
 		outcome = error.constructor.name;
 	}
-	outcomes[name] = [outcome, show(object, name)];
+	outcomes[name] = [outcome, ...Reflect.ownKeys(object).map((own) => show(object, own))];
 }
 for (const name of ["enumerable", "writable", "configurable"]) delete shared[name];
 Object.defineProperty = define;

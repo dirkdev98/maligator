@@ -116,11 +116,18 @@ static bool mal_builtin_object_parse_shaped_descriptor(
             mal_object_has_public_overflow(object) ||
             !mal_builtin_object_descriptor_prototype_is_empty(vm, object)) return false;
 
+    // The layout of a descriptor that came from the runtime tells its names.
+    static const MalDescriptorField made_data[] = {
+        MAL_DESCRIPTOR_VALUE, MAL_DESCRIPTOR_WRITABLE,
+        MAL_DESCRIPTOR_ENUMERABLE, MAL_DESCRIPTOR_CONFIGURABLE,
+    };
+    const bool made = shape == vm->data_descriptor_shape;
     MalValue fields[MAL_DESCRIPTOR_FIELD_COUNT];
     u32 present = 0;
     for (u32 index = 0; index < shape->inline_count; index++) {
         const MalShapeProp *property = &shape->props[index];
-        MalDescriptorField field = mal_builtin_object_descriptor_name(property->key);
+        MalDescriptorField field = made ? made_data[index]
+            : mal_builtin_object_descriptor_name(property->key);
         if (field == MAL_DESCRIPTOR_FIELD_COUNT) continue;
         if (property->attrs & MAL_PROPERTY_ACCESSOR) return false;
         MalValue value = mal_object_field_load_shaped(object, property->slot);
@@ -646,10 +653,50 @@ static bool mal_builtin_object_define_value(
     return vm->completion.kind != MAL_COMPLETION_THROW;
 }
 
+typedef struct MalPlainDefinition {
+    MalKey key;
+    MalPropertyDescriptorParse parsed;
+} MalPlainDefinition;
+
+#define MAL_PLAIN_DEFINITIONS 32
+
+/**
+ * Reads what to define when that can't run code of the program, so that nothing can collect or
+ * change in between. Returns how many there are, or -1 with nothing done.
+ */
+static i32 mal_builtin_object_plain_definitions(
+    MalVm *vm, MalValue properties, MalPlainDefinition *definitions
+) {
+    if (!mal_value_is_heap_type(properties, MAL_HEAP_OBJECT)) return -1;
+    MalPropertyIter iter;
+    mal_property_iter_init(&iter, mal_value_to_object(properties), MAL_PROPERTY_ITER_OWN_PROPERTY_ORDER);
+    MalPropertyDesc desc;
+    i32 count = 0;
+    for (MalKey key; mal_property_iter_next(&iter, &key, &desc);) {
+        if (!(desc.flags & MAL_PROPERTY_ENUMERABLE)) continue;
+        if (count == MAL_PLAIN_DEFINITIONS || (desc.flags & MAL_PROPERTY_ACCESSOR) ||
+            !mal_builtin_object_parse_shaped_descriptor(vm, desc.value, &definitions[count].parsed)) return -1;
+        definitions[count++].key = key;
+    }
+    return count;
+}
+
 /** ObjectDefineProperties: collect and validate every descriptor before defining. */
 static bool mal_builtin_object_define_properties_impl(
     MalVm *vm, MalValue target, MalValue properties
 ) {
+    if (mal_value_is_heap_type(target, MAL_HEAP_OBJECT)) {
+        MalPlainDefinition definitions[MAL_PLAIN_DEFINITIONS];
+        i32 count = mal_builtin_object_plain_definitions(vm, properties, definitions);
+        for (i32 index = 0; index < count; index++) {
+            const MalPlainDefinition *definition = &definitions[index];
+            if (mal_builtin_object_define_own_property_parsed(
+                    vm, target, definition->key, &definition->parsed)) continue;
+            mal_error_throw_refused(vm, target, definition->key, MAL_REFUSED_DEFINE);
+            return false;
+        }
+        if (count >= 0) return true;
+    }
     MalValue object_roots[2] = {target, properties};
     MalRootSpan object_span;
     mal_gc_root(&object_span, object_roots, 2);
