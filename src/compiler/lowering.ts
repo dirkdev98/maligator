@@ -5282,7 +5282,8 @@ function encode<Relocation>(
 			}
 			if (isUnboxed) {
 				if (int32) asm.int32ToDouble(at, readBoxed(value!, T0));
-				else asm.moveDouble(at, readDouble(value!, at));
+				// Reading one from the frame takes a register, and T1 can be that of an argument.
+				else asm.moveDouble(at, readDouble(value!, at, T0));
 				continue;
 			}
 			if (value === undefined) asm.constant64(ENTRY[at]!, Value.undefined);
