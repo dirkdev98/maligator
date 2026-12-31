@@ -56,6 +56,7 @@ import { commonJSExportEntries } from "./program-index.ts";
 import { LOCAL_SCOPE, ProgramIndex, Resolver, viewOf } from "./program-index.ts";
 import type { Callee, ModuleView } from "./program-index.ts";
 import type { ProgramWork } from "./program-work.ts";
+import type { SolvedInputs } from "./solver/answers.ts";
 import { ANY, Type } from "./value-types.ts";
 import { preparedViewKind } from "./views.ts";
 
@@ -1727,6 +1728,11 @@ export interface FamilyInputs {
 	readonly preparedViewCallbacks?: ReadonlyArray<readonly [string, CopyableBody]>;
 	/** Where the objects that it gets most likely have their fields. */
 	readonly layouts?: ReadonlyArray<ExpectedLayout>;
+	/**
+	 * What the solver of the whole program says about its operations and those of the bodies it
+	 * can copy. Left out by a build that solves nothing, which reads as unknown.
+	 */
+	readonly solved?: SolvedInputs;
 	readonly constants: ReadonlyArray<ConstantInput>;
 	readonly objects?: ReadonlyArray<ObjectInput>;
 	readonly moduleReads?: ReadonlyArray<ModuleReadInput>;
