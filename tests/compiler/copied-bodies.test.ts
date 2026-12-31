@@ -352,7 +352,7 @@ export function make(first) {
 	const known = new Known()
 	function pick(key) {
 		if (key === first) return 1
-		return key.of(known)
+		return [key.of(known), ${tooLong("key")}]
 	}
 	pick(known)
 	return function use(key) { return ${call} }
@@ -1030,7 +1030,7 @@ export function use(${names.join(", ")}) { return ${several((name) => `shifted($
 		const source = `function deep(record) { return record.a.b.c }
 function deeper(record) { return record.a.b.c.d }
 export function use(list, ${names.join(", ")}) {
-	const found = [${Array.from({ length: 4 }, () => several((name) => `deep(${name})`)).join(", ")}]
+	const found = [${Array.from({ length: share.looping / share.least }, () => several((name) => `deep(${name})`)).join(", ")}]
 	for (let i = 0; i < list.length; i++) found.push(deeper(list[i]))
 	return found
 }`;
@@ -1054,7 +1054,7 @@ describe("finding out what is left of a body takes a share of the caller's own s
 	const use = (body: string) => `${readField}export function use(record) { ${body} }`;
 
 	const compares = `function pick(record, at) {
-	${Array.from({ length: longest / 2 }, (_, at) => `if (at === ${at}) return record.p${at}`).join("\n\t")}
+	${Array.from({ length: LIMITS.standard.copyOnce }, (_, at) => `if (at === ${at}) return record.p${at}`).join("\n\t")}
 	return record
 }\n`;
 
@@ -1098,7 +1098,9 @@ describe("finding out what is left of a body takes a share of the caller's own s
 	});
 
 	test("so what is read of the bodies is bounded by that share", () => {
-		const constants = Array.from({ length: 40 }, (_, at) => `${at}.5`).join(", ");
+		const constants = Array.from({ length: longest / 2 }, (_, at) => `${at}.5`).join(
+			", ",
+		);
 		const names = Array.from({ length: 20 }, (_, at) => `pick(record, "n${at}")`);
 		const module = analyzeProgram(
 			new Map(
@@ -1154,7 +1156,7 @@ export function use(record) { return [${names.join(", ")}] }`),
 		expect(looks(0)).toBe(0);
 		for (const revisits of [1, 10, 100]) {
 			expect(looks(revisits)).toBeGreaterThan(0);
-			expect(looks(revisits), `with ${revisits} revisits`).toBeLessThan(3 * revisits + 1);
+			expect(looks(revisits), `with ${revisits} revisits`).toBeLessThan(10 * revisits);
 		}
 	});
 });

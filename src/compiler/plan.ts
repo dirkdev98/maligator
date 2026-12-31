@@ -22,7 +22,7 @@ import type { CallSites, FamilyCalls, ResultFact } from "./calls.ts";
 import { openReceivers } from "./cells.ts";
 import { moduleImageHeader } from "./closed-commonjs-graph.ts";
 import type { PreparedGraph } from "./closed-commonjs-graph.ts";
-import { familyBytes, growthLeft, GUARDED_READ_BYTES } from "./code-size.ts";
+import { familyBytes, growthLeft, growthLimit, GUARDED_READ_BYTES } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import { readConstantTables } from "./constant-tables.ts";
 import {
@@ -79,6 +79,7 @@ import { makeBirthsLate } from "./late-births.ts";
 import { asksKind, makeObjectsLate, returnParts } from "./late-objects.ts";
 import { makeTextLate } from "./late-text.ts";
 import { proveLayouts } from "./layout-proofs.ts";
+import type { Share } from "./limits.ts";
 import {
 	callNamed,
 	constantNamed,
@@ -184,6 +185,7 @@ interface FamilyPlanSource extends Identity {
 	readonly revisits: number;
 	readonly growth: Growth;
 	readonly largestCopy: CopySizes;
+	readonly versionGrowth: Share;
 	readonly direct: DirectEntry | undefined;
 	readonly requests: FamilyCalls["requests"] | undefined;
 	readonly callbacks: () => Callbacks;
@@ -226,6 +228,7 @@ function planningSource(
 		revisits: module.revisits(name),
 		growth: module.growth(name),
 		largestCopy: module.largestCopy,
+		versionGrowth: module.versionGrowth,
 		direct: viewOf(module.outline).families.get(name)?.calls?.direct,
 		requests: viewOf(module.outline).families.get(name)?.calls?.requests,
 		callbacks: () => callbackRequests(module.outline, name),
@@ -450,8 +453,13 @@ function planPreparedFamily(
 	const suspends = hasFamilyFlag(ir, FamilyFlag.await);
 	const withVersions = (before: FamilyIr, left: Growth): FamilyIr => {
 		if (keepLoops) return before;
-		const guessed = guessNumbers(before, left);
-		const versioned = versionLoops(guessed, left);
+		const most = growthLimit(body, { growth: source.versionGrowth }, hasLoop(ir));
+		const room = {
+			operations: Math.min(left.operations, most.operations),
+			bytes: Math.min(left.bytes, most.bytes),
+		};
+		const guessed = guessNumbers(before, room);
+		const versioned = versionLoops(guessed, room);
 		// What a guard found to be a Number is one all through the copy of the loop.
 		return versioned === guessed ? guessed : simplifyConversions(versioned, revisits);
 	};

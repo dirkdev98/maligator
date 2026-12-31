@@ -16,7 +16,7 @@ import { rejectionError } from "./frontend/rejection-diagnostics.ts";
 import { Rejection } from "./frontend/rejection.ts";
 import type { ExportInterface, ModuleRole } from "./graph.ts";
 import type { FamilyIr, PositionTable } from "./ir.ts";
-import type { LimitsName } from "./limits.ts";
+import type { LimitsName, Share } from "./limits.ts";
 import type { LockedWrite } from "./locked-write-policy.ts";
 import { optimizeDeclaration } from "./lowered-declaration.ts";
 import type {
@@ -327,6 +327,8 @@ export interface AnalyzedModule {
 	readonly text: string;
 	/** What its `LimitsProfile` lets a copy take. */
 	readonly largestCopy: CopySizes;
+	/** What the versions of loops may add to a family. */
+	readonly versionGrowth: Share;
 	/**
 	 * The optimized SSA of a family, before facts specialize it. A declaration whose
 	 * summaries were reused opens the requested body on demand and checks its summary. A private
