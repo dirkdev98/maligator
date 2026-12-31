@@ -145,10 +145,10 @@ int main(void) {
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, nullptr);
     mal_gc_test_before_worker_join_hook = release_at_teardown;
     mal_vm_free(vm);
-    mal_vm_release(vm, &mal_runtime_image);
     mal_gc_test_trace_env_hook = nullptr;
     mal_gc_test_before_worker_join_hook = nullptr;
     if (!teardown_release_called || mal_gc_marking_active || mal_gc_cycle_active(vm) || mal_gc_poll) return 9;
+    mal_vm_release(vm, &mal_runtime_image);
     MalVm *next_vm = mal_vm_allocate(&mal_runtime_image, sizeof *next_vm);
     mal_vm_init(next_vm, &mal_runtime_image);
     mal_gc_collect(next_vm);

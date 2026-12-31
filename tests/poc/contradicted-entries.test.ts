@@ -101,7 +101,7 @@ function scaled(n) { return n * 2 - 1; }
 function point(x, y) { return { x: scaled(+x) + scaled(+y), y: scaled(+y) }; }
 function length(x, y) { const { x: a, y: b } = point(x, y); return x * y - a * b; }
 function area(n) { return length(+n, 5) | 0; }
-function kept(x, y) { const at = point(x, y); if (at) last = at; return at.x; }
+function kept(x, y) { last = point(x, y); return last.x; }
 function span(from, to) { return { from: from * 2, to: to * 3 }; }
 function width(from, to) { const { from: a, to: b } = span(from, to); return b - a; }
 const n = process.argv.length;

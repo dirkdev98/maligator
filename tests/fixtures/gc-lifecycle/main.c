@@ -30,8 +30,8 @@ int main(void) {
             if (mal_gc_marking_active || !vm->heap.sweeping) return 4;
         }
         mal_vm_free(vm);
-        mal_vm_release(vm, &mal_runtime_image);
         if (mal_gc_marking_active || mal_gc_cycle_active(vm) || mal_gc_poll) return 3;
+        mal_vm_release(vm, &mal_runtime_image);
     }
     puts("gc-lifecycle PASS");
     return 0;
