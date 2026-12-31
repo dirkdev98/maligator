@@ -49,15 +49,15 @@ typedef struct MalRegExpGroupLayout {
 typedef struct MalRegExpObject {
     MalObject object;
     MalObjectStorage object_storage;
-    // [[RegExpMatcher]], a mal_regexp handle that the finalizer frees. Null in a literal
-    // that nothing has matched with yet.
+    // [[RegExpMatcher]], a mal_regexp handle. Null until something matches with the object,
+    // unless the constructor found the program in the pattern cache.
     void *matcher;
     MalString *source;    // [[OriginalSource]] (the raw pattern; .source escapes it)
     MalString *flags;     // [[OriginalFlags]] (the flags string as given)
     u32 flag_bits;        // parsed MalRegExpFlag bits (cache of `flags`)
     // [[LegacyFeaturesEnabled]]: false only for instances of RegExp subclasses.
     bool legacy_features;
-    // The VM's literal templates own the matcher, so the object holds no reference.
+    // One of the VM's templates owns the matcher, so the finalizer leaves it alone.
     bool matcher_borrowed;
     // The lastIndex slot's storage until another property grows the fields.
     MalValue last_index_field;

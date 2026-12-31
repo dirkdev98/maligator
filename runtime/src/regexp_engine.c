@@ -12,6 +12,7 @@ static const MalBuiltinMemberList *regexp_members(MalBuiltinMemberGroup group) {
 
 static const MalRegExpEngine regexp_engine = {
     .compile = mal_regexp_compile,
+    .check = mal_regexp_check,
     .retain = mal_regexp_retain,
     .release = mal_regexp_release,
     .scratch_delta = mal_regexp_scratch_delta,

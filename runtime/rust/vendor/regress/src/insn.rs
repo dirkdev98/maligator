@@ -4,7 +4,7 @@
 use alloc::{boxed::Box, vec::Vec};
 
 use crate::api;
-use crate::bytesearch::{AsciiBitmap, ByteArraySet, ByteBitmap, ByteSearcher, ByteSet};
+use crate::bytesearch::{AsciiBitmap, ByteArraySet, ByteBitmap, ByteSearcher};
 use crate::quickcheck::{QuickCheck, QuickCheckId, Switch};
 use crate::types::{BracketContents, CaptureGroupID, LoopID};
 extern crate memchr;

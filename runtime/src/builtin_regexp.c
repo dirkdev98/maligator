@@ -493,7 +493,7 @@ enum {
 typedef struct RegexpTemplate {
     const MalString *pattern;
     const MalString *flags;
-    // Null until something matches with the pair, when only literals named it so far.
+    // Null until something matches with the pair.
     void *matcher;
     // The object `mal_regexp_shared` gives, or null. `regexp_mark_shared` roots it.
     MalRegExpObject *shared;
@@ -618,8 +618,10 @@ static bool regexp_computed_template_units_equal(MalString *string, const c16 *u
     return true;
 }
 
+// The pair's entry, or with `reserves` a free one once the pair comes back soon enough. A
+// first match must not count as coming back.
 static RegexpComputedTemplate *regexp_computed_template_slot(
-    MalVm *vm, MalString *pattern, MalString *flags
+    MalVm *vm, MalString *pattern, MalString *flags, bool reserves
 ) {
     usize pattern_length = mal_string_length(pattern);
     usize flags_length = mal_string_length(flags);
@@ -638,7 +640,7 @@ static RegexpComputedTemplate *regexp_computed_template_slot(
     for (;;) {
         RegexpComputedTemplate *entry = &computed->entries[index];
         if (entry->units == nullptr) {
-            if (computed->count >= REGEXP_COMPUTED_TEMPLATE_LIMIT) return nullptr;
+            if (!reserves || computed->count >= REGEXP_COMPUTED_TEMPLATE_LIMIT) return nullptr;
             // Require recent reuse before reserving a slot for the VM's lifetime.
             usize miss_index = hash >> (64 - REGEXP_COMPUTED_TEMPLATE_MISS_INDEX_BITS);
             u64 miss_bit = UINT64_C(1) << miss_index;
@@ -682,9 +684,13 @@ static bool regexp_computed_template_fill(
     return true;
 }
 
-// Compiles a pattern under parsed flags; null with a pending SyntaxError for a
-// pattern the engine rejects.
-static void *regexp_compile_matcher(MalVm *vm, MalString *pattern, MalString *flags, u32 bits) {
+/*
+ * Checks a pattern under parsed flags, and sets `matcher` to null or to what matches it, which
+ * `matching` needs now. False with a pending SyntaxError for a pattern the engine rejects.
+ */
+static bool regexp_compile_pattern(
+    MalVm *vm, MalString *pattern, MalString *flags, u32 bits, bool matching, void **matcher
+) {
     // Copy instead of bridging: widening would permanently double the storage
     // of a compact pattern string that the engine only reads during compilation.
     usize pattern_length = mal_string_length(pattern);
@@ -696,16 +702,24 @@ static void *regexp_compile_matcher(MalVm *vm, MalString *pattern, MalString *fl
     // The engine's reason completes the words, so it can't have a directive of its own.
     char words[128] = "Invalid regular expression: /%1/%2: ";
     usize prefix = strlen(words);
-    void *matcher = mal_regexp_require_engine()->compile(
-        (const uint16_t *) pattern_units, pattern_length, regexp_regress_flags(bits),
-        words + prefix, sizeof words - prefix
-    );
+    const MalRegExpEngine *engine = mal_regexp_require_engine();
+    const uint16_t *units = (const uint16_t *) pattern_units;
+    u32 engine_flags = regexp_regress_flags(bits);
+    bool accepted;
+    if (matching) {
+        *matcher = engine->compile(
+            units, pattern_length, engine_flags, words + prefix, sizeof words - prefix);
+        accepted = *matcher != nullptr;
+    } else {
+        accepted = engine->check(
+            units, pattern_length, engine_flags, matcher, words + prefix, sizeof words - prefix);
+    }
     if (pattern_units != stack_units) free(pattern_units);
-    if (matcher == nullptr) {
+    if (!accepted) {
         mal_error_throw_words(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE, words,
             mal_value_from_string(pattern), mal_value_from_string(flags));
     }
-    return matcher;
+    return accepted;
 }
 
 static void regexp_template_fill(
@@ -722,47 +736,56 @@ static void regexp_template_fill(
 }
 
 typedef struct RegexpMatcherBinding {
+    // Null until something matches with the pair.
     void *matcher;
     u32 bits;
     // A VM template owns the matcher; otherwise the caller owns one reference.
     bool borrowed;
 } RegexpMatcherBinding;
 
-// RegExpInitialize's flag validation and pattern parse, answered from the VM's
-// templates when the pair has one. Throws the SyntaxError without touching any
-// object, so a failed RegExp.prototype.compile leaves its receiver unchanged.
+/*
+ * RegExpInitialize's flag validation and pattern parse, answered from the VM's templates when
+ * the pair has one. Throws the SyntaxError without touching any object, so a failed
+ * RegExp.prototype.compile leaves its receiver unchanged.
+ *
+ * Programs make many RegExps while their modules load and match with few of them, and the
+ * matcher costs several times the parse. So a new RegExp gets a matcher only when a template or
+ * the engine has one, and `regexp_matcher` asks again with `matching` for the first match.
+ */
 static bool regexp_bind_matcher(
-    MalVm *vm, MalString *pattern, MalString *flags_str, RegexpMatcherBinding *out
+    MalVm *vm, MalString *pattern, MalString *flags_str, bool matching, RegexpMatcherBinding *out
 ) {
     RegexpTemplate *template = nullptr;
     RegexpComputedTemplate *computed = nullptr;
+    void **kept = nullptr;
+    u32 bits;
     if (regexp_template_has_identity(pattern, flags_str)) {
         template = regexp_template_slot(vm, pattern, flags_str);
-        if (template != nullptr && template->matcher != nullptr) {
-            *out = (RegexpMatcherBinding) { template->matcher, template->bits, true };
-            return true;
-        }
         if (template != nullptr && template->pattern != nullptr) {
-            template->matcher = regexp_compile_matcher(vm, pattern, flags_str, template->bits);
-            *out = (RegexpMatcherBinding) { template->matcher, template->bits, true };
-            return template->matcher != nullptr;
+            kept = &template->matcher;
+            bits = template->bits;
         }
     } else {
-        computed = regexp_computed_template_slot(vm, pattern, flags_str);
-        if (computed != nullptr && computed->matcher != nullptr) {
-            *out = (RegexpMatcherBinding) { computed->matcher, computed->bits, true };
-            return true;
+        computed = regexp_computed_template_slot(vm, pattern, flags_str, !matching);
+        if (computed != nullptr && computed->units != nullptr) {
+            kept = &computed->matcher;
+            bits = computed->bits;
         }
     }
-    u32 bits;
+    if (kept != nullptr) {
+        if (matching && *kept == nullptr &&
+            !regexp_compile_pattern(vm, pattern, flags_str, bits, true, kept)) return false;
+        *out = (RegexpMatcherBinding) { *kept, bits, true };
+        return true;
+    }
     if (!regexp_parse_flags(flags_str, &bits)) {
         MalValue flags = mal_value_from_string(flags_str);
         mal_error_throw_words(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE,
             "Invalid flags supplied to RegExp constructor '%1'", flags, flags);
         return false;
     }
-    void *matcher = regexp_compile_matcher(vm, pattern, flags_str, bits);
-    if (matcher == nullptr) return false;
+    void *matcher;
+    if (!regexp_compile_pattern(vm, pattern, flags_str, bits, matching, &matcher)) return false;
     if (template != nullptr) {
         regexp_template_fill(vm, template, pattern, flags_str, matcher, bits);
     }
@@ -772,11 +795,7 @@ static bool regexp_bind_matcher(
     return true;
 }
 
-/*
- * The compiler has checked a literal's grammar, and a program can evaluate many that
- * never match anything, most of all while its modules load. So a literal borrows its
- * template without a matcher, and `regexp_matcher` compiles that for the first match.
- */
+// The compiler has checked a literal's grammar, so it borrows its template without a parse.
 static bool regexp_initialize_literal(
     MalVm *vm, MalRegExpObject *re, MalString *pattern, MalString *flags_str
 ) {
@@ -792,22 +811,22 @@ static bool regexp_initialize_literal(
     return true;
 }
 
-static __attribute__((noinline)) void *regexp_literal_matcher(MalVm *vm, MalRegExpObject *re) {
+static __attribute__((noinline)) void *regexp_first_matcher(MalVm *vm, MalRegExpObject *re) {
     RegexpMatcherBinding binding;
-    if (!regexp_bind_matcher(vm, re->source, re->flags, &binding)) return nullptr;
-    assert(binding.borrowed);
+    if (!regexp_bind_matcher(vm, re->source, re->flags, true, &binding)) return nullptr;
     re->matcher = binding.matcher;
+    re->matcher_borrowed = binding.borrowed;
     return re->matcher;
 }
 
 // The object's matcher, or null with a pending SyntaxError.
 static inline __attribute__((always_inline)) void *regexp_matcher(MalVm *vm, MalRegExpObject *re) {
-    return __builtin_expect(re->matcher != nullptr, 1) ? re->matcher : regexp_literal_matcher(vm, re);
+    return __builtin_expect(re->matcher != nullptr, 1) ? re->matcher : regexp_first_matcher(vm, re);
 }
 
 static bool regexp_initialize(MalVm *vm, MalRegExpObject *re, MalString *pattern, MalString *flags_str) {
     RegexpMatcherBinding binding;
-    if (!regexp_bind_matcher(vm, pattern, flags_str, &binding)) return false;
+    if (!regexp_bind_matcher(vm, pattern, flags_str, false, &binding)) return false;
     regexp_initialize_state(
         vm, re, binding.matcher, binding.borrowed, pattern, flags_str, binding.bits);
     return true;
@@ -1674,7 +1693,7 @@ static MalValue regexp_proto_compile(MalVm *vm, MalValue this_value, const MalVa
         }
     }
     RegexpMatcherBinding binding;
-    if (!regexp_bind_matcher(vm, p_str, f_str, &binding)) {
+    if (!regexp_bind_matcher(vm, p_str, f_str, false, &binding)) {
         return mal_value_new_undefined();
     }
     // No exec keeps the old matcher across user code, so it can go right away.

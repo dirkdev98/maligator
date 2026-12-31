@@ -56,10 +56,12 @@ A rejected pattern reaches the program as `Invalid regular expression: /…/: ` 
 parser's text, so the parser uses the words of V8 where it can tell the same reasons
 apart.
 
-# Runtime plan construction
+# Parsing apart from building
 
-`Regex::from_unicode_with_plan` supplies the validated syntax to a runtime plan
-builder before engine optimization rewrites it. Code-point plans use the
+`Regex::parse` checks a pattern, and `Regex::from_syntax` optimizes and emits the result.
+The runtime checks a pattern when a program makes a RegExp and builds it at the first
+match, and derives its own plans from the validated syntax before engine optimization
+rewrites it. Code-point plans use the
 engine's parsed anchors, Unicode sets and case folding. The public `ir` module
 describes that syntax, and `BracketContents::ranges` exposes the inclusive
 intervals before inversion so a plan can build its own character tests.

@@ -449,15 +449,12 @@ impl Regex {
         I: Iterator<Item = u32> + Clone,
         F: Into<Flags>,
     {
-        Self::from_unicode_with_plan(pattern, flags, |_| ()).map(|(regex, ())| regex)
+        Self::parse(pattern, flags).map(Self::from_syntax)
     }
 
-    /// Constructs a regex and supplies its validated syntax to a plan builder before optimization.
-    pub fn from_unicode_with_plan<I, F, P>(
-        pattern: I,
-        flags: F,
-        plan: impl FnOnce(&ir::Node) -> P,
-    ) -> Result<(Regex, P), Error>
+    /// Parses `pattern` as `from_unicode` does, without building the program that matches it.
+    /// Only the parse can reject a pattern.
+    pub fn parse<I, F>(pattern: I, flags: F) -> Result<ir::Regex, Error>
     where
         I: Iterator<Item = u32> + Clone,
         F: Into<Flags>,
@@ -465,13 +462,15 @@ impl Regex {
         let mut flags = flags.into();
         // Both Unicode flags select code point parsing and simple case folding.
         flags.unicode |= flags.unicode_sets;
-        let mut ire = parse::try_parse(pattern, flags)?;
-        let plan = plan(&ire.node);
-        if !flags.no_opt {
-            optimizer::optimize(&mut ire);
+        parse::try_parse(pattern, flags)
+    }
+
+    /// Builds the program for a parsed pattern.
+    pub fn from_syntax(mut syntax: ir::Regex) -> Regex {
+        if !syntax.flags.no_opt {
+            optimizer::optimize(&mut syntax);
         }
-        let cr = emit::emit(&ire);
-        Ok((Regex { cr }, plan))
+        Regex { cr: emit::emit(&syntax) }
     }
 
     /// Searches `text` to find the first match.

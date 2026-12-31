@@ -129,6 +129,41 @@ for (let i = 0; i < 2; i++) {
 }
 check("invalid computed patterns throw on each construction", invalidComputedCount === 2);
 
+// Each pattern comes from strings made here, so no two objects share a matcher by identity.
+const unmatched = Array.from(
+	{ length: 80 },
+	(_, index) => new RegExp(["(?<item>", index, ")x"].join(""), index % 2 ? "g" : "gi"),
+);
+check(
+	"patterns first matched long after they were made keep their own program and flags",
+	unmatched.every((pattern, index) => {
+		const other = index % 2 ? null : `${index}X`;
+		return (
+			pattern.exec(`-${index}x`).groups.item === String(index) &&
+			pattern.lastIndex === String(index).length + 2 &&
+			((pattern.lastIndex = 0), pattern.exec(`${index}X`)?.[0] ?? null) === other
+		);
+	}),
+);
+
+const reinitialized = new RegExp(["fir", "st"].join(""), "g");
+const invalidSource = ["seco", "nd("].join("");
+const refused = caught(() => reinitialized.compile(invalidSource));
+check(
+	"a refused compile keeps the pattern of a RegExp that never matched",
+	refused instanceof SyntaxError &&
+		refused.message.includes(invalidSource) &&
+		reinitialized.test("the first") &&
+		reinitialized.lastIndex === 9,
+);
+reinitialized.compile(["seco", "nd"].join(""), "i");
+check(
+	"compile replaces the matcher of the earlier pattern",
+	reinitialized.test("SECOND") &&
+		!reinitialized.test("first") &&
+		reinitialized.flags === "i",
+);
+
 const fastRecord = /^level=([A-Z]+);user=([a-z]+)-([0-9]+);action=([a-z]+);/.exec(
 	"level=INFO;user=alpha-17;action=read;tail",
 );

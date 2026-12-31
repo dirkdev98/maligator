@@ -9,6 +9,7 @@
 
 typedef struct MalRegExpEngine {
     typeof(&mal_regexp_compile) compile;
+    typeof(&mal_regexp_check) check;
     typeof(&mal_regexp_retain) retain;
     typeof(&mal_regexp_release) release;
     typeof(&mal_regexp_scratch_delta) scratch_delta;

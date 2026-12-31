@@ -35,7 +35,7 @@ use scalar::ScalarRun;
 use words::FastWords;
 
 /// Ownership and execution contract mirrored by `mal_regexp.h`.
-pub const MAL_REGEXP_ABI_VERSION: u32 = 17;
+pub const MAL_REGEXP_ABI_VERSION: u32 = 18;
 
 const EXEC_ASCII: u32 = 1 << 0;
 const EXEC_CACHE_HIT: u32 = 1 << 1;
@@ -55,6 +55,8 @@ const COMPILE_FLAGS: u32 =
     FLAG_IGNORE_CASE | FLAG_MULTILINE | FLAG_DOT_ALL | FLAG_UNICODE | FLAG_UNICODE_SETS;
 
 const PATTERN_CACHE_CAPACITY: usize = 24;
+/// Only a pattern that isn't among the built ones looks here, which costs less than a parse.
+const PARSED_CACHE_CAPACITY: usize = 128;
 const ASCII_SUBJECT_CACHE_MAX_BYTES: usize = 64 * 1024;
 const LATIN1_WIDE_RETAINED_UNITS: usize = 64 * 1024;
 const FAST_CAPTURE_CAPACITY: usize = 31;
@@ -2897,17 +2899,26 @@ struct PatternCacheKey {
     compile_flags: u32,
 }
 
-struct PatternCacheEntry {
-    key: PatternCacheKey,
+/// A program with the plan that spares most searches the engine.
+#[derive(Clone)]
+struct BuiltPattern {
     re: Arc<Regex>,
     fast: Option<Arc<FastPattern>>,
+}
+
+/// Most recently used first. A pattern is in one of the two at most.
+struct PatternCache {
+    built: VecDeque<(PatternCacheKey, BuiltPattern)>,
+    /// What `check_pattern` accepted and nothing has matched with yet. A module that defines
+    /// many patterns before it uses any would otherwise parse them all a second time.
+    parsed: VecDeque<(PatternCacheKey, regress::ir::Regex)>,
 }
 
 crate::thread_local! {
     /// RegExp construction is thread-confined by the runtime, so a small local
     /// cache avoids synchronization while bounding retained patterns.
-    static PATTERN_CACHE: RefCell<VecDeque<PatternCacheEntry>> =
-        const { RefCell::new(VecDeque::new()) };
+    static PATTERN_CACHE: RefCell<PatternCache> =
+        const { RefCell::new(PatternCache { built: VecDeque::new(), parsed: VecDeque::new() }) };
 }
 
 /// A compiled pattern plus its most recent match. The C runtime drives one exec
@@ -3199,88 +3210,171 @@ fn regress_flags(bits: u32) -> Flags {
     flags
 }
 
-struct CompiledPatternParts {
-    re: Arc<Regex>,
-    fast: Option<Arc<FastPattern>>,
-    unicode_mode: bool,
+/// Takes the pattern out of the cache, for `cache_pattern` to put back at the front.
+impl PatternCacheKey {
+    fn new(units: &[u16], compile_flags: u32) -> Self {
+        Self {
+            pattern: units.into(),
+            compile_flags,
+        }
+    }
+
+    fn is(&self, units: &[u16], compile_flags: u32) -> bool {
+        self.compile_flags == compile_flags && self.pattern.as_ref() == units
+    }
+}
+
+fn cached_program(units: &[u16], semantic_flags: u32) -> Option<BuiltPattern> {
+    PATTERN_CACHE.with(|cache| {
+        let built = &mut cache.borrow_mut().built;
+        let index = built.iter().position(|(key, _)| key.is(units, semantic_flags))?;
+        let entry = built.remove(index)?;
+        let program = entry.1.clone();
+        built.push_front(entry);
+        Some(program)
+    })
+}
+
+fn take_cached_syntax(units: &[u16], semantic_flags: u32) -> Option<regress::ir::Regex> {
+    PATTERN_CACHE.with(|cache| {
+        let parsed = &mut cache.borrow_mut().parsed;
+        let index = parsed.iter().position(|(key, _)| key.is(units, semantic_flags))?;
+        parsed.remove(index).map(|(_, syntax)| syntax)
+    })
+}
+
+fn parse_pattern(
+    units: &[u16],
+    semantic_flags: u32,
+) -> Result<regress::ir::Regex, regress::Error> {
+    let regress = regress_flags(semantic_flags);
+    let characters = pattern_characters(units, regress.unicode || regress.unicode_sets);
+    Regex::parse(characters.into_iter(), regress)
+}
+
+fn build_pattern(units: &[u16], semantic_flags: u32, syntax: regress::ir::Regex) -> BuiltPattern {
+    let fast = compile_fast_pattern(units, semantic_flags).or_else(|| {
+        if !syntax.flags.unicode || units.len() > 2048 {
+            return None;
+        }
+        let (program, anchored_start) =
+            if let Some((run, anchored_start)) = ScalarRun::compile(&syntax.node) {
+                (FastProgram::ScalarRun(run), anchored_start)
+            } else {
+                (
+                    FastProgram::WholeInput(WholeInputDfa::compile(&syntax.node)?),
+                    true,
+                )
+            };
+        Some(FastPattern {
+            preferred: false,
+            anchored_start,
+            engine_quick_check: false,
+            leading_unit: None,
+            behind: Box::new([]),
+            program,
+            capture_count: 0,
+            first: None,
+            leading_run: None,
+            prefix: Box::new([]),
+            byte_prefix: FastBytePrefix::default(),
+            plan_offset: 0,
+        })
+    });
+    BuiltPattern {
+        re: Arc::new(Regex::from_syntax(syntax)),
+        fast: fast.map(Arc::new),
+    }
 }
 
 /// Every evaluation of a regex literal constructs a new RegExp; the engine
 /// program and the allocation-free plan depend only on the pattern and
 /// semantic flags, so both are shared through the cache.
-fn compile_pattern(units: &[u16], flags: u32) -> Result<CompiledPatternParts, regress::Error> {
+fn compile_pattern(units: &[u16], flags: u32) -> Result<BuiltPattern, regress::Error> {
     let semantic_flags = flags & COMPILE_FLAGS;
-    let cached = PATTERN_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let index = cache.iter().position(|entry| {
-            entry.key.compile_flags == semantic_flags && entry.key.pattern.as_ref() == units
-        })?;
-        let entry = cache.remove(index)?;
-        let parts = (Arc::clone(&entry.re), entry.fast.clone());
-        cache.push_front(entry);
-        Some(parts)
-    });
-
-    let regress = regress_flags(semantic_flags);
-    let unicode_mode = regress.unicode || regress.unicode_sets;
-    if let Some((re, fast)) = cached {
-        return Ok(CompiledPatternParts {
-            re,
-            fast,
-            unicode_mode,
-        });
+    if let Some(program) = cached_program(units, semantic_flags) {
+        return Ok(program);
     }
-
-    let characters = pattern_characters(units, unicode_mode);
-    let (re, fast) = Regex::from_unicode_with_plan(characters.into_iter(), regress, |syntax| {
-        compile_fast_pattern(units, semantic_flags).or_else(|| {
-            if !unicode_mode || units.len() > 2048 {
-                return None;
-            }
-            let (program, anchored_start) =
-                if let Some((run, anchored_start)) = ScalarRun::compile(syntax) {
-                    (FastProgram::ScalarRun(run), anchored_start)
-                } else {
-                    (
-                        FastProgram::WholeInput(WholeInputDfa::compile(syntax)?),
-                        true,
-                    )
-                };
-            Some(FastPattern {
-                preferred: false,
-                anchored_start,
-                engine_quick_check: false,
-                leading_unit: None,
-                behind: Box::new([]),
-                program,
-                capture_count: 0,
-                first: None,
-                leading_run: None,
-                prefix: Box::new([]),
-                byte_prefix: FastBytePrefix::default(),
-                plan_offset: 0,
-            })
-        })
-    })?;
-    let re = Arc::new(re);
-    let fast = fast.map(Arc::new);
+    let syntax = match take_cached_syntax(units, semantic_flags) {
+        Some(syntax) => syntax,
+        None => parse_pattern(units, semantic_flags)?,
+    };
+    let program = build_pattern(units, semantic_flags, syntax);
     PATTERN_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        cache.push_front(PatternCacheEntry {
-            key: PatternCacheKey {
-                pattern: units.into(),
-                compile_flags: semantic_flags,
-            },
-            re: Arc::clone(&re),
-            fast: fast.clone(),
-        });
-        cache.truncate(PATTERN_CACHE_CAPACITY);
+        let built = &mut cache.borrow_mut().built;
+        built.push_front((PatternCacheKey::new(units, semantic_flags), program.clone()));
+        built.truncate(PATTERN_CACHE_CAPACITY);
     });
-    Ok(CompiledPatternParts {
-        re,
-        fast,
+    Ok(program)
+}
+
+/// Accepts what `compile_pattern` does, but only parses: nothing else can fail. The cache keeps
+/// the syntax for the compile that follows once something matches. A program the cache has
+/// already comes back.
+fn check_pattern(units: &[u16], flags: u32) -> Result<Option<BuiltPattern>, regress::Error> {
+    let semantic_flags = flags & COMPILE_FLAGS;
+    if let Some(program) = cached_program(units, semantic_flags) {
+        return Ok(Some(program));
+    }
+    let syntax = match take_cached_syntax(units, semantic_flags) {
+        Some(syntax) => syntax,
+        None => parse_pattern(units, semantic_flags)?,
+    };
+    PATTERN_CACHE.with(|cache| {
+        let parsed = &mut cache.borrow_mut().parsed;
+        parsed.push_front((PatternCacheKey::new(units, semantic_flags), syntax));
+        parsed.truncate(PARSED_CACHE_CAPACITY);
+    });
+    Ok(None)
+}
+
+/// A handle with one reference, which the caller owns.
+fn new_handle(built: BuiltPattern, flags: u32) -> *mut core::ffi::c_void {
+    let regress = regress_flags(flags);
+    let unicode_mode = regress.unicode || regress.unicode_sets;
+    let boxed = Box::new(CompiledPattern::fresh(
+        built.re,
+        built.fast,
         unicode_mode,
-    })
+        flags & FLAG_IGNORE_CASE == 0 || !unicode_mode,
+        flags & FLAG_STICKY != 0,
+    ));
+    Box::into_raw(boxed) as *mut core::ffi::c_void
+}
+
+/// Writes the NUL-terminated reason a pattern is invalid, cut off at `size` bytes.
+unsafe fn write_reason(error: &regress::Error, reason: *mut u8, size: usize) {
+    if size != 0 {
+        let length = error.text.len().min(size - 1);
+        unsafe {
+            core::ptr::copy_nonoverlapping(error.text.as_ptr(), reason, length);
+            reason.add(length).write(0);
+        }
+    }
+}
+
+/// Whether `mal_regexp_compile` accepts the pattern, without building what matches it. Stores
+/// a handle as that returns when building takes no work, and null otherwise.
+#[no_mangle]
+pub unsafe extern "C" fn mal_regexp_check(
+    pattern: *const u16,
+    pattern_len: usize,
+    flags: u32,
+    handle: *mut *mut core::ffi::c_void,
+    reason: *mut u8,
+    reason_size: usize,
+) -> bool {
+    match check_pattern(unsafe { nullable_u16_slice(pattern, pattern_len) }, flags) {
+        Ok(built) => {
+            let made = built.map_or(core::ptr::null_mut(), |built| new_handle(built, flags));
+            unsafe { handle.write(made) };
+            true
+        }
+        Err(error) => {
+            unsafe { write_reason(&error, reason, reason_size) };
+            false
+        }
+    }
 }
 
 /// Compile a pattern (UTF-16) with the given flag bitmask. Returns an opaque,
@@ -3300,28 +3394,9 @@ pub unsafe extern "C" fn mal_regexp_compile(
     let units = unsafe { nullable_u16_slice(pattern, pattern_len) };
 
     match compile_pattern(units, flags) {
-        Ok(CompiledPatternParts {
-            re,
-            fast,
-            unicode_mode,
-        }) => {
-            let boxed = Box::new(CompiledPattern::fresh(
-                re,
-                fast,
-                unicode_mode,
-                flags & FLAG_IGNORE_CASE == 0 || !unicode_mode,
-                flags & FLAG_STICKY != 0,
-            ));
-            Box::into_raw(boxed) as *mut core::ffi::c_void
-        }
+        Ok(built) => new_handle(built, flags),
         Err(error) => {
-            if reason_size != 0 {
-                let length = error.text.len().min(reason_size - 1);
-                unsafe {
-                    core::ptr::copy_nonoverlapping(error.text.as_ptr(), reason, length);
-                    reason.add(length).write(0);
-                }
-            }
+            unsafe { write_reason(&error, reason, reason_size) };
             core::ptr::null_mut()
         }
     }
@@ -4423,11 +4498,18 @@ mod tests {
     }
 
     fn clear_cache() {
-        PATTERN_CACHE.with(|cache| cache.borrow_mut().clear());
+        PATTERN_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            cache.built.clear();
+            cache.parsed.clear();
+        });
     }
 
     fn cache_len() -> usize {
-        PATTERN_CACHE.with(|cache| cache.borrow().len())
+        PATTERN_CACHE.with(|cache| {
+            let cache = cache.borrow();
+            cache.built.len() + cache.parsed.len()
+        })
     }
 
     unsafe fn handle(pattern: &[u16], flags: u32) -> *mut core::ffi::c_void {
@@ -6166,8 +6248,35 @@ mod tests {
         let pattern = utf16("(");
 
         assert!(compile_pattern(&pattern, 0).is_err());
-        assert!(compile_pattern(&pattern, 0).is_err());
+        assert!(check_pattern(&pattern, 0).is_err());
         assert_eq!(cache_len(), 0);
+    }
+
+    #[test]
+    fn checking_a_pattern_leaves_its_program_unchanged() {
+        clear_cache();
+        let pattern = utf16("(?<word>b+)c");
+        assert!(check_pattern(&pattern, 0).is_ok());
+        let first = compile_pattern(&pattern, 0).unwrap().re;
+        assert!(check_pattern(&pattern, 0).is_ok());
+        let second = compile_pattern(&pattern, 0).unwrap().re;
+
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(cache_len(), 1);
+        assert_eq!(first.find_from_ucs2(&utf16("abbc"), 0).next().unwrap().range(), 1..4);
+    }
+
+    #[test]
+    fn checked_patterns_wait_in_a_bounded_cache_of_their_own() {
+        clear_cache();
+        let program = utf16("used");
+        let first = compile_pattern(&program, 0).unwrap().re;
+        for index in 0..=PARSED_CACHE_CAPACITY {
+            assert!(check_pattern(&utf16(&format!("defined-{index}")), 0).unwrap().is_none());
+        }
+
+        assert_eq!(cache_len(), PARSED_CACHE_CAPACITY + 1);
+        assert!(Arc::ptr_eq(&first, &compile_pattern(&program, 0).unwrap().re));
     }
 
     #[test]

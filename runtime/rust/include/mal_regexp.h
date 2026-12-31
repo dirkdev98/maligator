@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 /* Bump with regexp.rs when the ownership or execution contract changes. */
-#define MAL_REGEXP_ABI_VERSION 17u
+#define MAL_REGEXP_ABI_VERSION 18u
 
 /* Returns the ABI version compiled into the linked archive. */
 uint32_t mal_regexp_abi_version(void);
@@ -53,6 +53,12 @@ uint32_t mal_regexp_abi_version(void);
  * SyntaxError with the terminated `reason`, cut off at `reason_size` bytes. */
 void *mal_regexp_compile(const uint16_t *pattern, size_t pattern_len, uint32_t flags,
     char *reason, size_t reason_size);
+
+/* Whether mal_regexp_compile accepts the pattern, with the same `reason` when it doesn't.
+ * Building the matcher costs several times this check, so `handle` gets one as from
+ * mal_regexp_compile only when a recent RegExp has built it, and NULL otherwise. */
+bool mal_regexp_check(const uint16_t *pattern, size_t pattern_len, uint32_t flags,
+    void **handle, char *reason, size_t reason_size);
 
 /* Add an owner to a live handle and return it; NULL returns NULL. Owners share
  * the last-match state, which every exec consumer reads before the next exec. */
