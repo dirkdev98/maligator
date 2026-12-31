@@ -996,48 +996,48 @@ export function run(mode, n) {
 						{
 							mode: "hit",
 							calls: {
-								"private.getNamed": [1, Infinity],
-								getNamed: noSlowPath,
+								"private.getFixed": [1, Infinity],
+								getFixed: noSlowPath,
 							},
 						},
 						{
 							mode: "miss",
 							calls: {
-								"private.getNamed": noSlowPath,
-								getNamed: [1, Infinity],
+								"private.getFixed": noSlowPath,
+								getFixed: [1, Infinity],
 							},
 						},
 						{
 							mode: "change",
 							calls: {
-								"private.getNamed": [half - 1, half + warmup],
-								getNamed: [half, iterations],
+								"private.getFixed": [half - 1, half + warmup],
+								getFixed: [half, iterations],
 							},
 						},
 					]
 				: [
 						{
 							mode: "hit",
-							calls: { "private.getNamed": everyTime, getNamed: noSlowPath },
+							calls: { "private.getFixed": everyTime, getFixed: noSlowPath },
 						},
 						{
 							mode: "right",
-							calls: { "private.getNamed": everyTime, getNamed: noSlowPath },
+							calls: { "private.getFixed": everyTime, getFixed: noSlowPath },
 						},
 						{
 							mode: "miss",
-							calls: { "private.getNamed": noSlowPath, getNamed: everyTime },
+							calls: { "private.getFixed": noSlowPath, getFixed: everyTime },
 						},
 						{
 							mode: "change",
-							calls: { "private.getNamed": afterChange, getNamed: afterChange },
+							calls: { "private.getFixed": afterChange, getFixed: afterChange },
 						},
 						{
 							mode: "throw",
 							calls: {
-								"private.getNamed": [half, half + warmup],
+								"private.getFixed": [half, half + warmup],
 								"private.throw": [1, 1],
-								getNamed: noSlowPath,
+								getFixed: noSlowPath,
 							},
 						},
 					],
@@ -1494,7 +1494,7 @@ export function run(mode, n) {
   finally { Object.defineProperty(Array, "isArray", descriptor); }
   return [result, gets];
 }`,
-		runs: guarded("getNamed"),
+		runs: guarded("getFixed"),
 	},
 	{
 		name: "watched Math member after its value becomes an accessor",
@@ -1520,7 +1520,7 @@ export function run(mode, n) {
   finally { Object.defineProperty(Math, "max", descriptor); }
   return [result, gets];
 }`,
-		runs: guarded("getNamed"),
+		runs: guarded("getFixed"),
 	},
 	{
 		name: "Math falls back after watched primordials change",

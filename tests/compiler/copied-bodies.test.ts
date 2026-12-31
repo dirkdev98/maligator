@@ -15,7 +15,13 @@ import { analyzeProgram, planUse, watched } from "./program.ts";
  * Each case reads the linked plan of `use`.
  */
 
-const { copy: longest, calling, growth: share } = LIMITS.standard;
+const {
+	copy: longest,
+	calling,
+	callingSeldom,
+	callingSeldomOnce,
+	growth: share,
+} = LIMITS.standard;
 
 type Case = readonly [name: string, files: Readonly<Record<string, string>>];
 
@@ -94,9 +100,9 @@ function guardedMethod(ir: FamilyIr, copies: number): void {
 const tooLong = (record: string) =>
 	Array.from({ length: longest + 1 }, (_, at) => `${record}.f${at}`).join(", ");
 
-/** The same for a body that makes calls. */
+/** The same for a body that can return without the calls that it makes. */
 const tooLongToCall = (record: string) =>
-	Array.from({ length: calling + 1 }, (_, at) => `${record}.f${at}`).join(", ");
+	Array.from({ length: callingSeldomOnce + 1 }, (_, at) => `${record}.f${at}`).join(", ");
 
 /** A constant field name lets this reader fit within the copy limit. */
 const readField = `function readField(record, name) {
@@ -426,7 +432,7 @@ describe("a body that makes calls is copied with what those call", () => {
 		expect(
 			calls(
 				main(`const end = (record) => record.end
-const size = (record) => end(record) - record.start
+const size = (record) => end(record.range)
 export function use(record) { return size(record) }`),
 			),
 		).toEqual([]);
@@ -469,12 +475,28 @@ export function use(value) { return even(value) }`),
 		).not.toEqual([]);
 	});
 
-	test("but not when it is longer than what its call would save", () => {
-		expect(
-			outcomes(`function other(value) { return [value, other] }
-function long(record) { return other([${tooLongToCall("record")}]) }
-export function use(record) { return long(record) }`),
-		).toEqual(["call"]);
+	/** A call of a body that reads that many fields for a call of its own, after `first`. */
+	const longCall = (fields: number, call: string, first = "") => `
+function other(value) { return [value, other] }
+function long(record) { ${first}
+	return other([${Array.from({ length: fields }, (_, at) => `record.f${at}`).join(", ")}])
+}
+export function use(record) { ${call} }`;
+	const ONCE = "return long(record)";
+	const REPEATED = "for (let at = 0; at < 9; at++) record.push(long(record))";
+	const RETURNS_FIRST = "if (record.done) return 0";
+
+	test("also when it is longer, where a loop repeats a call that can return without them", () => {
+		const fields = callingSeldomOnce + 1;
+		expect(outcomes(longCall(fields, REPEATED, RETURNS_FIRST))).not.toContain("call");
+		expect(outcomes(longCall(fields, ONCE, RETURNS_FIRST))).toEqual(["call"]);
+	});
+
+	test.each([
+		["always makes them", longCall(calling + 1, REPEATED)],
+		["can return without them", longCall(callingSeldom + 1, REPEATED, RETURNS_FIRST)],
+	])("but not when it is too long for one that %s", (_, source) => {
+		expect(outcomes(source)).toEqual(["call"]);
 	});
 });
 
@@ -1097,7 +1119,7 @@ describe("finding out what is left of a body takes a share of the caller's own s
 	});
 
 	test("so what is read of the bodies is bounded by that share", () => {
-		const constants = Array.from({ length: longest / 2 }, (_, at) => `${at}.5`).join(
+		const constants = Array.from({ length: longest / 8 }, (_, at) => `${at}.5`).join(
 			", ",
 		);
 		const names = Array.from({ length: 20 }, (_, at) => `pick(record, "n${at}")`);
@@ -1142,7 +1164,7 @@ export function use(record) { return [${names.join(", ")}] }`),
 						repeated: longest,
 						convertingBytes: Infinity,
 						partialBytes: { once: Infinity, repeated: Infinity },
-						calling: { once: longest, repeated: longest },
+						calling: { always: longest, seldom: { once: longest, repeated: longest } },
 						running: 0,
 						runningGrowth: 0,
 					},
