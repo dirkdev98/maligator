@@ -3,6 +3,7 @@ import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { hostPack } from "../poc/support.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 describe("foreign call effects", () => {
@@ -15,18 +16,18 @@ describe("foreign call effects", () => {
 	});
 	afterAll(() => rmSync(project, { recursive: true, force: true }));
 	it.each([
-		[".", "foreign effects passed"],
-		["callback", "nested foreign callback passed"],
+		[".", "foreign effects passed", { realmsEnabled: true, runtimeCompiler: true }],
+		["callback", "nested foreign callback passed", {}],
 	])(
 		"preserves %s C effects",
-		(directory, output) => {
+		(directory, output, engine) => {
 			const cwd = path.join(project, directory);
 			const built = spawnSync(
 				process.execPath,
 				[path.join(repositoryRoot, "src/index.ts"), "build", "--production"],
 				{
 					cwd,
-					env: { ...process.env, MALIGATOR_RUNTIME_PACK: undefined },
+					env: { ...process.env, MALIGATOR_RUNTIME_PACK: hostPack(engine) },
 					encoding: "utf8",
 					timeout: 240_000,
 				},

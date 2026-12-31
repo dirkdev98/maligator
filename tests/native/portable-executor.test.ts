@@ -8,7 +8,7 @@ import { compilePackEntry } from "../../src/runtime-pack/prepare.ts";
 import { prepareRunner } from "../../src/runtime-pack/runner.ts";
 import {
 	buildsNative,
-	prepareHostPack,
+	hostPack,
 	removeProjects,
 	residentMemoryEnvironment,
 	scratchRoot,
@@ -214,13 +214,7 @@ function run(
 	environment: NodeJS.ProcessEnv = {},
 ): string {
 	if (fixtureRunner === undefined) {
-		const sanitizer =
-			process.env.MAL_ASAN === "1"
-				? "asan"
-				: process.env.MAL_UBSAN === "1"
-					? "ubsan"
-					: "none";
-		const pack = prepareHostPack({ sanitizer }).packJson;
+		const pack = hostPack();
 		const object = path.join(scratchRoot(), "fixture.o");
 		compilePackEntry(pack, fixture, object);
 		fixtureRunner = prepareRunner(pack, readFileSync(object)).runner;

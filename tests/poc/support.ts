@@ -128,19 +128,29 @@ export function prepareHostPack(options: PreparePackOptions) {
 		: preparePack(options);
 }
 
-export function prepareHostEvalPack(primordials: PrimordialPolicy = "locked"): string {
+/**
+ * The manifest of the host's pack for a test's own sanitizer. A pack that the runner of the
+ * native tests prepared is taken by its variant instead of its identity: the identity covers
+ * the tools of the host, so on a CI runner with a newer image than the one that prepared the
+ * packs a test would build the runtime within its own time limit. The runner may also have
+ * put another compiler in them.
+ */
+export function hostPack({
+	primordials = "locked",
+	realmsEnabled = false,
+	runtimeCompiler = false,
+}: Pick<
+	PreparePackOptions,
+	"primordials" | "realmsEnabled" | "runtimeCompiler"
+> = {}): string {
 	const sanitizer = sanitizerMode();
-	if (!supportsRuntimeCompiler(hostTarget, sanitizer))
-		throw new Error(
-			`the ${hostTarget} pack has no ${sanitizer} runtime compiler component`,
-		);
-	// The runner of the native tests has prepared those that its files use, and it may have put
-	// another compiler in them.
 	const prepared = JSON.parse(process.env[NATIVE_FIXTURE_PACKS] ?? "[]") as Array<string>;
 	const found = prepared.find((file) => {
 		const pack = readPackManifest(file);
 		return (
-			pack.runtimeCompiler !== undefined &&
+			pack.target === hostTarget &&
+			(pack.runtimeCompiler !== undefined) === runtimeCompiler &&
+			(pack.realmsEnabled ?? false) === realmsEnabled &&
 			(pack.primordials ?? "locked") === primordials &&
 			(pack.sanitizer ?? "none") === sanitizer &&
 			!pack.profileEnabled &&
@@ -149,13 +159,17 @@ export function prepareHostEvalPack(primordials: PrimordialPolicy = "locked"): s
 	});
 	return (
 		found ??
-		prepareHostPack({
-			sanitizer,
-			primordials,
-			realmsEnabled: true,
-			runtimeCompiler: true,
-		}).packJson
+		prepareHostPack({ sanitizer, primordials, realmsEnabled, runtimeCompiler }).packJson
 	);
+}
+
+export function prepareHostEvalPack(primordials: PrimordialPolicy = "locked"): string {
+	const sanitizer = sanitizerMode();
+	if (!supportsRuntimeCompiler(hostTarget, sanitizer))
+		throw new Error(
+			`the ${hostTarget} pack has no ${sanitizer} runtime compiler component`,
+		);
+	return hostPack({ primordials, realmsEnabled: true, runtimeCompiler: true });
 }
 
 /**

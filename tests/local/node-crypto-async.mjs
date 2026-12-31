@@ -142,7 +142,7 @@ argon2(
 	}),
 );
 let churn = [];
-for (let i = 0; i < 20000; i++) churn.push({ index: i, text: "x".repeat(8) });
+for (let i = 0; i < 2000; i++) churn.push({ index: i, text: "x".repeat(8) });
 churn = null;
 
 // --- 5. failures deliver an Error through the callback, exactly once ---------

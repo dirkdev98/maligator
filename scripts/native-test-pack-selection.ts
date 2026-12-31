@@ -128,7 +128,7 @@ function variantOf(options: Value, harness: string): NativeTestPackVariant | und
 			? { primordials, realmsEnabled: true, runtimeCompiler: true }
 			: undefined;
 	}
-	const preparesPack = harness === "prepareHostPack";
+	const preparesPack = harness === "hostPack" || harness === "prepareHostPack";
 	const config = property(options, "config");
 	const engine = property(config, "engine");
 	const primordials = preparesPack
@@ -199,7 +199,7 @@ function collectEngineVariants(
 					imports.set(name.text, { harness });
 				} else if (
 					support &&
-					(harness === "prepareHostEvalPack" || harness === "prepareHostPack")
+					["hostPack", "prepareHostEvalPack", "prepareHostPack"].includes(harness)
 				) {
 					imports.set(name.text, { harness });
 				} else if (support && harness === "hostTarget" && hostTarget !== undefined) {

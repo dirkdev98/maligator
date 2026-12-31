@@ -3,6 +3,7 @@ import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { hostPack } from "../poc/support.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 describe("async C callback ownership", () => {
@@ -34,7 +35,10 @@ describe("async C callback ownership", () => {
 				[path.join(repositoryRoot, "src/index.ts"), "build", entry, "--production"],
 				{
 					cwd: project,
-					env: { ...process.env, MALIGATOR_RUNTIME_PACK: undefined },
+					env: {
+						...process.env,
+						MALIGATOR_RUNTIME_PACK: hostPack({ realmsEnabled: true }),
+					},
 					encoding: "utf8",
 					timeout: 240_000,
 				},
