@@ -76,6 +76,28 @@ const PROGRAMS: ReadonlyArray<Program> = [
 		run: (executable, _work, environment) => runProgram(executable, [], environment),
 	},
 	{
+		// The others leave most built-ins cold, and Clang compiles a function that no run
+		// reached for size. These cases reach nearly all of them, each for a short time.
+		name: "runtime-gap",
+		entry: (work) => {
+			const directory = path.join(root, "bench/runtime-gap");
+			const { cases } = JSON.parse(
+				readFileSync(path.join(directory, "catalog.json"), "utf8"),
+			) as { cases: ReadonlyArray<{ fixture: string }> };
+			const entry = path.join(work, "runtime-gap.mjs");
+			writeFileSync(
+				entry,
+				[...new Set(cases.map(({ fixture }) => path.join(directory, fixture)))]
+					.map((file) => `import ${JSON.stringify(file)};\n`)
+					.join(""),
+			);
+			return entry;
+		},
+		run: (executable, _work, environment) => {
+			runProgram(executable, ["1", "1"], environment);
+		},
+	},
+	{
 		name: "app-batch",
 		entry: () => path.join(root, "bench/quick/app-batch.mts"),
 		run: (executable, work, environment) => {
