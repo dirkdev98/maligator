@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 179;
+export const PACK_ABI_VERSION = 180;
 export const BUILTIN_RESULT_WORDS = 8;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */

@@ -9,6 +9,7 @@ import {
 	ADDITION_ROW_SIZE,
 	ADDITION_SHAPE_OFFSET,
 	ADDITION_SLOT_OFFSET,
+	ARRAY_BUFFER_DATA_OFFSET,
 	ARRAY_ELEMENTS_OFFSET,
 	BoundFunction,
 	CACHE_ACCESSOR_ROWS,
@@ -24,6 +25,7 @@ import {
 	CACHE_MODE_OWN_ACCESSOR_SLOT,
 	CACHE_MODE_OWN_TABLE,
 	CACHE_MODE_TRANSITION,
+	CACHE_MODE_TYPED_ARRAY_LENGTH,
 	CACHE_MODE_WATCHED_VALUE,
 	CACHE_NO_SLOT,
 	CACHE_OBJECT_OFFSET,
@@ -134,6 +136,9 @@ import {
 	TABLE_ROW_SIZE,
 	TABLE_ROW_VALUE_OFFSET,
 	TABLE_STRING_KIND,
+	TYPED_ARRAY_BUFFER_OFFSET,
+	TYPED_ARRAY_FIXED_BOUNDS_OFFSET,
+	TYPED_ARRAY_LENGTH_OFFSET,
 	TypedArrayKind,
 	VM_CALL_ENTRIES_OFFSET,
 	VM_CALL_ENTRY_COUNT_OFFSET,
@@ -329,6 +334,7 @@ export function emitNamedHelper(
 	const second = asm.label();
 	const own = asm.label();
 	const known = asm.label();
+	const view = asm.label();
 	if (leavesReads !== true) {
 		asm.load8(TAG, site, cache(CACHE_MODE_OFFSET));
 		asm.branch32Immediate("eq", TAG, CACHE_MODE_OWN_ACCESSOR_SLOT, asm.near(own));
@@ -336,7 +342,7 @@ export function emitNamedHelper(
 			"ne",
 			TAG,
 			reads ? CACHE_MODE_INHERITED_GETTER : CACHE_MODE_INHERITED_SETTER,
-			miss,
+			reads ? asm.near(view) : miss,
 		);
 		const openOrdinary = () => {
 			asm.branchClass(object, OBJECT_CLASS, false, miss);
@@ -406,6 +412,36 @@ export function emitNamedHelper(
 		asm.move64(ARGS[EntryArgument.receiver], object);
 		asm.constant32(ARGS[EntryArgument.count], reads ? ~0 : ~1);
 		asm.continueAtLikeSite(SHARED_CODE.dispatch);
+
+		if (reads) {
+			// The length of a typed array whose prototype chain has the row's intrinsic getter.
+			asm.bind(view);
+			asm.branch32Immediate("ne", TAG, CACHE_MODE_TYPED_ARRAY_LENGTH, miss);
+			asm.branchClass(object, OBJECT_CLASS, false, miss);
+			asm.payload(cell, object);
+			asm.load8(TAG, cell, HEAP_TYPE_OFFSET);
+			asm.branch32Immediate("ne", TAG, heapType.typedArray, miss);
+			asm.load64(T0, cell, OBJECT_SHAPE_OFFSET);
+			asm.and64Constant(T0, T0, ShapeWord.address);
+			asm.branch64At("ne", T0, site, cache(CACHE_SHAPE_OFFSET), SPARE, miss);
+			asm.load64(LOADED, cell, OBJECT_PROTOTYPE_OFFSET);
+			asm.branch64At("ne", LOADED, site, cache(CACHE_PROTO_OFFSET), SPARE, miss);
+			// Properties past the shape's sit in external storage or in the overflow.
+			asm.load16(TAG, cell, OBJECT_FLAGS_OFFSET);
+			asm.branchTest32(TAG, OBJECT_EXTERNAL_STORAGE, true, miss);
+			asm.load64(TAG, cell, OBJECT_PROTOTYPE_OFFSET + STORAGE_OVERFLOW_OFFSET);
+			asm.branchZero64(TAG, false, miss);
+			asm.load8(TAG, cell, TYPED_ARRAY_FIXED_BOUNDS_OFFSET);
+			asm.branchZero32(TAG, true, miss);
+			// A detached buffer makes the length zero, and has no data.
+			asm.load64(LOADED, cell, TYPED_ARRAY_BUFFER_OFFSET);
+			asm.load64(LOADED, LOADED, ARRAY_BUFFER_DATA_OFFSET);
+			asm.branchZero64(LOADED, true, miss);
+			asm.load32(LOADED, cell, TYPED_ARRAY_LENGTH_OFFSET);
+			asm.branchBit(LOADED, 31, true, miss);
+			asm.boxInt32(roles.RET, LOADED);
+			asm.returnFromShared();
+		}
 	}
 	asm.bind(other);
 	asm.continueAt(RUNTIME_HALVES[name]);
