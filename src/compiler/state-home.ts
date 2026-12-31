@@ -3,7 +3,6 @@ import { Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import type { Liveness } from "./liveness.ts";
 import type { RegionalHomes } from "./loop-homes.ts";
-import { loopDepths } from "./loops.ts";
 import { IN_SLOT, withoutGeneral } from "./regalloc.ts";
 import type { Allocation, RegisterFile } from "./regalloc.ts";
 import type { SiteLayout } from "./sites.ts";
@@ -46,12 +45,12 @@ export function usesOfState(
 	sites: SiteLayout,
 	known: ReadonlyArray<ReadonlyMap<number, unknown>>,
 ): number {
-	const { ir, blockOf, scratch } = analysis;
-	const depths = loopDepths(analysis, scratch);
+	const { ir, blockOf } = analysis;
+	const { blockWeight } = analysis.liveness;
 	let uses = 0;
 	for (const index of sites.state.keys())
 		if (!leavesStateAlone(ir, index) && !known.some((reads) => reads.has(index)))
-			uses += 4 ** Math.min(depths[blockOf[index]!]!, 6);
+			uses += blockWeight[blockOf[index]!]!;
 	return uses;
 }
 
@@ -63,6 +62,21 @@ function readsOfSlots({ location, shadow }: Allocation, { weight }: Liveness): n
 		if (shadow[value] === IN_SLOT) reads += weight[value]!;
 	}
 	return reads;
+}
+
+/** The least often that code reads what one of `registers` holds. */
+function leastHeld(
+	{ location, shadow }: Allocation,
+	{ weight }: Liveness,
+	registers: ReadonlyArray<number>,
+): number {
+	const held = new Map(registers.map((register) => [register, 0]));
+	for (const locations of [location, shadow])
+		for (let value = 0; value < locations.length; value++) {
+			const reads = held.get(locations[value]!);
+			if (reads !== undefined) held.set(locations[value]!, reads + weight[value]!);
+		}
+	return Math.min(...held.values());
 }
 
 /**
@@ -88,6 +102,10 @@ export function placeWithState(
 	const free = kept.find((register) => !allocation.savedGeneral.includes(register));
 	if (free !== undefined)
 		return { allocation, registers: withoutGeneral(registers, free), stateHome: free };
+	// What the registers hold can seldom move together, so the least that one of them holds
+	// tells whether it is worth allocating again.
+	if (COST_OF_SLOT * leastHeld(allocation, live, kept) >= uses)
+		return { allocation, registers, stateHome: undefined };
 	const others = withoutGeneral(registers, last);
 	const without = place(others);
 	const costs = readsOfSlots(without, live) - readsOfSlots(allocation, live);

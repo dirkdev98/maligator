@@ -25,6 +25,7 @@ import {
 	MODULE_BODY,
 	scriptFile,
 } from "./graph.ts";
+import { inputText } from "./input-text.ts";
 import {
 	forEachValueOperand,
 	isComparison,
@@ -136,6 +137,15 @@ export function linkInputs(
  */
 const linkedBodies = new WeakMap<CopyableBody["op"], Map<string, CopyableBody>>();
 
+const bodyNames = new WeakMap<CopyableBody["op"], string>();
+let namedBodies = 0;
+
+function bodyName({ op }: CopyableBody): string {
+	let name = bodyNames.get(op);
+	if (name === undefined) bodyNames.set(op, (name = String(namedBodies++)));
+	return name;
+}
+
 /** Whether a body still has to get what it reads of modules, or which functions it calls. */
 function readsModules(copy: CopyableBody | undefined): boolean {
 	return (
@@ -155,7 +165,7 @@ export function linkCopies(
 		if (copy === undefined || !readsModules(copy)) return target;
 		const linked = linkedBodies.get(copy.op) ?? new Map<string, CopyableBody>();
 		linkedBodies.set(copy.op, linked);
-		const key = JSON.stringify(copy.inputs);
+		const key = inputText(copy.inputs!, bodyName);
 		let body = linked.get(key);
 		if (body === undefined) {
 			const inputs = { calls: [], constants: [], ...copy.inputs };

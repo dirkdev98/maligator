@@ -28,6 +28,7 @@ function mapsOf(slots: number, operations: number, lastRead: (value: number) => 
 				values.flatMap((value) => [2 * value + 1, 2 * lastRead(value)]),
 			),
 			weight: new Float64Array(operations),
+			blockWeight: Int32Array.of(1),
 		},
 		{ offsets: [], sites: [] },
 		values.map((site) => ({ read: 2 * site, locations, site })),

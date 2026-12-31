@@ -5,6 +5,8 @@ import {
 	STATIC_CLASS_HIGH,
 	Value,
 	VM_ADDRESS_LOW,
+	VM_WORDS,
+	VM_WORDS_OFFSET,
 } from "../abi.ts";
 import { divisionMagic } from "../division.ts";
 import type {
@@ -56,6 +58,7 @@ import {
 	cmp,
 	cmpImm,
 	cmpLsl,
+	constantLength,
 	cmpLsr,
 	cmpSp,
 	cmpSxtw,
@@ -207,6 +210,12 @@ export const roles: Roles = {
 	CYCLE_DOUBLE: 29,
 };
 const { T0, T1, T2, TAG, VM, D0, D1, D3, D4 } = roles;
+/** Where the VM has the constants that take more than one instruction to make. */
+const WORDS: ReadonlyMap<bigint, number> = new Map(
+	VM_WORDS.map((word, index) => [word, VM_WORDS_OFFSET + index * 8] as const).filter(
+		([word]) => constantLength(word) > 1,
+	),
+);
 
 /** Frame addressing out of direct reach; the verifier tracks it as a frame base. */
 const SCRATCH = 17;
@@ -519,7 +528,9 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	constant64(to: General, value: bigint): void {
-		this.movConstant(to, value);
+		const word = WORDS.get(BigInt.asUintN(64, value));
+		if (word === undefined) this.movConstant(to, value);
+		else this.load64(to, VM, word);
 	}
 
 	moveDouble(to: Double, from: Double): void {
@@ -1393,11 +1404,11 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	passArgumentConstant(position: number, value: bigint): void {
-		this.movConstant(position, value);
+		this.constant64(position, value);
 	}
 
 	replaceIncomingArgument(position: number, value: bigint): void {
-		this.movConstant(position, value);
+		this.constant64(position, value);
 	}
 
 	storeIncomingArgument(position: number, offset: number): void {

@@ -139,6 +139,22 @@ export interface Loops {
 	readonly repeats: Uint8Array;
 }
 
+/** Finds `Loops.repeats`, which takes none of what tells the loops of the forest apart. */
+export function repeatedBlocks(
+	{ ir, predecessors: index }: Pick<FamilyAnalysis, "ir" | "predecessors">,
+	alloc: Allocator = fresh,
+): Uint8Array {
+	const { predecessorStart, predecessors } = index;
+	const repeats = alloc.uint8(ir.blocks);
+	for (let block = 0, last = -1; block < ir.blocks; block++) {
+		const end = predecessorStart[block + 1]!;
+		// Predecessors are in order, so the last one is the furthest that jumps back.
+		if (end > predecessorStart[block]!) last = Math.max(last, predecessors[end - 1]!);
+		if (block <= last) repeats[block] = 1;
+	}
+	return repeats;
+}
+
 /**
  * Finds what a family runs again, or nothing when no edge leads back. Whoever needs that asks
  * its `FamilyAnalysis`. Finds each block's loops from the innermost header out. A header
@@ -158,15 +174,9 @@ export function findLoops(
 		parent: alloc.int32(ir.blocks),
 		start: alloc.int32(ir.blocks),
 		end: alloc.int32(ir.blocks),
-		repeats: alloc.uint8(ir.blocks),
+		repeats: repeatedBlocks(analysis, alloc),
 	};
-	const { innermost, parent, start: outer, repeats } = found;
-	for (let block = 0, last = -1; block < ir.blocks; block++) {
-		const end = predecessorStart[block + 1]!;
-		// Predecessors are in order, so the last one is the furthest that jumps back.
-		if (end > predecessorStart[block]!) last = Math.max(last, predecessors[end - 1]!);
-		if (block <= last) repeats[block] = 1;
-	}
+	const { innermost, parent, start: outer } = found;
 	const pending: Array<number> = [];
 	for (let header = ir.blocks - 1; header >= 0; header--) {
 		for (let at = predecessorStart[header]!; at < predecessorStart[header + 1]!; at++) {
