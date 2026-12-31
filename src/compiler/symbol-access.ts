@@ -25,3 +25,17 @@ export function fixedSymbolKey(ir: FamilyIr, key: number): boolean {
 			return false;
 	}
 }
+
+/**
+ * Whether a read of `object[key]` likely finds the same symbol whenever it runs, so that its site
+ * can keep the key with what it found. A method that reads `this[kState]` often has the symbol
+ * from another module, of which nothing is known here. Any other key takes the runtime.
+ */
+export function likelySymbolKey(ir: FamilyIr, object: number, key: number): boolean {
+	return (
+		fixedSymbolKey(ir, key) ||
+		(ir.op[object] === Op.This &&
+			ir.op[key] === Op.CaptureRead &&
+			(captureKinds(ir.c[key]!) & Type.symbol) !== 0)
+	);
+}

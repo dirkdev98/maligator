@@ -3529,11 +3529,6 @@ MalValue mal_poc_get_registered_element(MalVm *vm, MalValue object, MalValue key
     return mal_vm_load_registered_string_property(vm, object, key, mal_poc_keyed_cache(site));
 }
 
-MalValue mal_poc_get_fixed_symbol(MalVm *vm, MalValue object, MalValue key, MalPocSite *site) {
-    MAL_POC_HELPER_VALUES(vm, getFixedSymbol, object, key);
-    MAL_SCOPED_TAIL_RETURN(mal_poc_get_other_element(vm, object, key, site));
-}
-
 static inline void mal_poc_store_element(
     MalVm *vm, MalValue object, MalValue key, MalValue value, bool strict
 ) {

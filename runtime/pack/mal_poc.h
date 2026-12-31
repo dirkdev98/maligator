@@ -1380,7 +1380,6 @@ void mal_poc_store_field(MalVm *vm, MalValue object, MalValue *field, MalValue v
 MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key, MalPocSite *site);
 MalValue mal_poc_get_element_in_runtime(
     MalVm *vm, MalValue object, MalValue key, MalPocSite *site);
-MalValue mal_poc_get_fixed_symbol(MalVm *vm, MalValue object, MalValue key, MalPocSite *site);
 void mal_poc_set_fixed_symbol(MalVm *vm, MalValue object, MalValue key, MalValue value, MalPocSite *site, int32_t strict);
 /**
  * An array's element. A missing one is MAL_POC_EMPTY, or with `reads` what `array[index]`

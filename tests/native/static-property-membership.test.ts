@@ -22,6 +22,10 @@ const fixtures = [
 	{ name: "membership", fixture: "tests/local/static-property-membership.mjs" },
 	{ name: "fixed symbol properties", fixture: "tests/local/fixed-symbol-access.mjs" },
 	{ name: "fixed symbols in closures", fixture: "tests/local/fixed-symbol-context.cjs" },
+	{
+		name: "a captured key of any kind on this",
+		fixture: "tests/local/captured-key-on-this.cjs",
+	},
 	{ name: "a key that repeats", fixture: "tests/local/repeated-key-reads.mjs" },
 	{ name: "enumerability", fixture: "tests/local/own-enumerability.mjs" },
 	{ name: "joined key bounds", fixture: "tests/local/joined-object-key-bounds.mjs" },

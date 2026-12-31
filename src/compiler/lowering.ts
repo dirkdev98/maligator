@@ -325,7 +325,7 @@ import {
 	takesText,
 } from "./sites.ts";
 import { allowsFirstGeneratorRun } from "./suspend.ts";
-import { fixedSymbolKey } from "./symbol-access.ts";
+import { fixedSymbolKey, likelySymbolKey } from "./symbol-access.ts";
 import type { MachineFunction, Target } from "./target.ts";
 import {
 	certainInt32,
@@ -9509,12 +9509,12 @@ function encode<Relocation>(
 			emitArgumentRead(index, a, b, vector.object, vector.built);
 			return;
 		}
-		if (fixedSymbolKey(ir, b) && !leavesAfter(a)) {
+		if (likelySymbolKey(ir, a, b) && !leavesAfter(a)) {
 			const state = sites.state.get(index)!;
 			const read = () => {
 				readInto(ARG2, b);
 				stateAddress(ARG3, state);
-				callHelper(HELPERS.getFixedSymbol, (to) => readInto(to, a));
+				callHelper(HELPERS.getElement, (to) => readInto(to, a));
 				helperResult();
 			};
 			const miss = asm.label();
