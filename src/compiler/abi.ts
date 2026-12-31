@@ -1049,6 +1049,7 @@ export const COPIED_ROW_SIZE = 16;
 export const MODULE_IMAGE_HEADER = 8;
 export const MODULE_IMAGE_REFERENCE = 8;
 export const ATTACHED_GRAPH = 0x47;
+export const ATTACHED_VALUE_GRAPH = 0x48;
 /**
  * The largest line delta or column a position table holds. A row is the lines after the
  * family's origin line and the 1-based column, counted from the origin's column on the

@@ -576,6 +576,8 @@ static MalModuleDataImage mal_poc_commonjs_image(const MalPocDefinition *row) {
     return (MalModuleDataImage) {
         .bytes = bytes + prefix, .length = length - prefix,
         .references = attachment->refs, .reference_count = attachment->count,
+        .kind = attachment->kind == MAL_POC_ATTACHED_VALUE_GRAPH ? MAL_MODULE_IMAGE_VALUE :
+            MAL_MODULE_IMAGE_REPLACE_EXPORTS,
 #if defined(__x86_64__) && defined(__ELF__)
         .relative_references = !launched,
 #endif
@@ -9149,9 +9151,10 @@ static inline __attribute__((always_inline)) MalValue mal_poc_runtime_operation(
     }
     case MAL_POC_RUNTIME_MATERIALIZE_MODULE_DATA: {
         if (count < 1) abort();
-        if (count == 1 && mal_value_is_function_object(operands[0])) {
+        if (mal_value_is_function_object(operands[0])) {
             MalModuleDataImage image = mal_poc_commonjs_image(mal_poc_callee_definition(vm, operands[0]));
-            if (image.bytes != nullptr) return mal_module_data_image(vm, &image);
+            if (image.bytes != nullptr)
+                return mal_module_data_image(vm, &image, operands + 1, (u32) count - 1);
         }
         return mal_module_data_materialize(vm, operands[0], operands + 1, (u32) count - 1);
     }

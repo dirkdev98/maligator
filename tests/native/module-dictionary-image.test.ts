@@ -2,6 +2,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { resolveBuildConfig } from "../../src/build-config.ts";
+import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
+import { COMMONJS_WRAPPER } from "../../src/compiler/graph.ts";
+import { planFamily } from "../../src/compiler/plan.ts";
 import {
 	buildBackendPairFromOneProgramImage,
 	runToStdout,
@@ -130,13 +134,18 @@ it("keeps prepared closures joined through their mutable capture", () => {
 	const directory = mkdtempSync(join(tmpdir(), "mal-prepared-closures-"));
 	try {
 		const fixture = join(directory, "main.mjs");
-		writeFileSync(
-			join(directory, "state.cjs"),
-			`let state = { count: 15 };
+		const state = `let state = { count: 15 };
 function read() { return state; }
 function replace(count) { state = { count }; }
-module.exports = { read, replace, alias: read };`,
-		);
+module.exports = { read, replace, alias: read };`;
+		const module = analyzeModule("state.cjs", "dependency", state, { commonJS: [] });
+		const plan = planFamily(module, COMMONJS_WRAPPER, {
+			constants: [],
+			calls: [],
+			requires: [],
+		});
+		expect(plan.moduleImage?.references).toHaveLength(2);
+		writeFileSync(join(directory, "state.cjs"), state);
 		writeFileSync(
 			join(directory, "worker.cjs"),
 			`const state = require("./state.cjs");
@@ -163,6 +172,131 @@ worker.on("message", (value) => console.log(value));`,
 		});
 		for (const executable of [pair.compiled, pair.interpreted]) {
 			expect(runToStdout(executable, { env: STRESS_ENV })).toBe(expected);
+		}
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+}, 600_000);
+
+it("prepares distinct closures that share a function-scoped loop variable", () => {
+	const directory = mkdtempSync(join(tmpdir(), "mal-prepared-loop-"));
+	try {
+		const source = `const exportsByKey = { a: null, b: null };
+for (var index = 0; index < 2; index++) exportsByKey["ab"[index]] = () => index;
+module.exports = exportsByKey;`;
+		const module = analyzeModule("loop.cjs", "dependency", source, { commonJS: [] });
+		const plan = planFamily(module, COMMONJS_WRAPPER, {
+			constants: [],
+			calls: [],
+			requires: [],
+		});
+		expect(plan.moduleImage?.references).toHaveLength(1);
+		writeFileSync(join(directory, "loop.cjs"), source);
+		const fixture = join(directory, "main.cjs");
+		writeFileSync(
+			fixture,
+			`const { a, b } = require("./loop.cjs");
+console.log(a(), b(), a === b);`,
+		);
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "prepared-loop",
+			outDir: directory,
+		});
+		const expected = nodeReferenceOutput([fixture]);
+		for (const executable of [pair.compiled, pair.interpreted]) {
+			expect(runToStdout(executable, { env: STRESS_ENV })).toBe(expected);
+		}
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+}, 600_000);
+
+it("prepares a closure with a live required object while preserving the require cycle", () => {
+	const directory = mkdtempSync(join(tmpdir(), "mal-prepared-required-object-"));
+	try {
+		const fixture = join(directory, "main.cjs");
+		const source = `exports.ready = false;
+const peer = require("./peer.cjs");
+const read = function read() { return peer.value; };
+const doubled = function doubled() { return peer.value * 2; };
+const doubledAgain = function doubledAgain() { return peer.value * 2; };
+const ready = function ready() { return peer.readyAtLoad; };
+exports.readers = { read, doubled, doubledAgain, ready };
+exports.ready = true;`;
+		const module = analyzeModule("state.cjs", "dependency", source, {
+			commonJS: ["./peer.cjs"],
+		});
+		const plan = planFamily(module, COMMONJS_WRAPPER, {
+			constants: [],
+			calls: [],
+			requires: [{ kind: "commonjs", specifier: "./peer.cjs", symbol: "peer" }],
+		});
+		expect(plan.moduleImage).toMatchObject({ kind: "value" });
+		writeFileSync(join(directory, "state.cjs"), source);
+		writeFileSync(
+			join(directory, "peer.cjs"),
+			`const state = require("./state.cjs");
+exports.readyAtLoad = state.ready;
+exports.value = 25;`,
+		);
+		writeFileSync(
+			fixture,
+			`const state = require("./state.cjs");
+const peer = require("./peer.cjs");
+console.log(state.readers.read(), state.ready, state.readers.ready(), state.readers.doubled());
+Object.defineProperty(peer, "value", { get() { console.log("getter"); return 40; } });
+console.log(state.readers.read(), state.readers.doubledAgain());`,
+		);
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "prepared-required-object",
+			outDir: directory,
+		});
+		for (const executable of [pair.compiled, pair.interpreted]) {
+			expect(runToStdout(executable, { env: STRESS_ENV })).toBe(
+				nodeReferenceOutput([fixture]),
+			);
+		}
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+}, 600_000);
+
+it("keeps a replacement export's read of the original exports live", () => {
+	const directory = mkdtempSync(join(tmpdir(), "mal-prepared-observed-exports-"));
+	try {
+		const fixture = join(directory, "main.cjs");
+		writeFileSync(
+			join(directory, "observed.cjs"),
+			`const read = () => 1;
+module.exports = { observed: exports.observed, read };`,
+		);
+		writeFileSync(
+			fixture,
+			`module.children = new Proxy(module.children, {
+  set(children, key, child, receiver) {
+    if (typeof child === "object" && child !== null) {
+      Object.defineProperty(child.exports, "observed", {
+        get() { console.log("observed"); return 40; }
+      });
+    }
+    return Reflect.set(children, key, child, receiver);
+  }
+});
+const result = require("./observed.cjs");
+console.log(result.observed + result.read());`,
+		);
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "prepared-observed-exports",
+			outDir: directory,
+			config: resolveBuildConfig({ engine: { primordials: "locked" } }),
+		});
+		for (const executable of [pair.compiled, pair.interpreted]) {
+			expect(runToStdout(executable, { env: STRESS_ENV })).toBe(
+				nodeReferenceOutput([fixture]),
+			);
 		}
 	} finally {
 		rmSync(directory, { recursive: true, force: true });

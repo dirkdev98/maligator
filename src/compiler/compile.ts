@@ -323,8 +323,7 @@ function rowTargets(
 			moduleImage === undefined || moduleImage.references.length === 0
 				? undefined
 				: {
-						bytes:
-							moduleImage.data.length + moduleImageHeader(moduleImage.references.length),
+						bytes: moduleImage.data.length + moduleImageHeader(moduleImage),
 						definitions: moduleImage.references.map(rowOf),
 					},
 		numbers: numbers === undefined ? undefined : rowOf(numbers),

@@ -459,9 +459,11 @@ MalValue mal_module_data_materialize(
     return mal_module_data_string(vm, source, inputs, input_count, MAL_MODULE_DATA_VALUE);
 }
 
-MalValue mal_module_data_image(MalVm *vm, const MalModuleDataImage *image) {
+MalValue mal_module_data_image(MalVm *vm, const MalModuleDataImage *image,
+    const MalValue *inputs, u32 input_count
+) {
     return mal_module_data_read(vm, image->bytes, image->length,
-        MAL_VALUE_UNDEFINED, nullptr, 0, MAL_MODULE_DATA_VALUE, image);
+        MAL_VALUE_UNDEFINED, inputs, input_count, MAL_MODULE_DATA_VALUE, image);
 }
 
 MalValue mal_module_data_collection(MalVm *vm, MalValue source, bool map) {

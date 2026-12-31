@@ -18,7 +18,7 @@ export function walkInitialization<Value>(
 	{ values, first, charge, branch, take, complete }: WalkOptions<Value>,
 	step: (index: number) => Value | typeof UNRESOLVED,
 ): Value | typeof UNRESOLVED {
-	let block = first?.block ?? ir.entry;
+	let block = first?.block ?? 0;
 	let index = first?.index ?? ir.blockStart[block]!;
 	let incoming: ReadonlyArray<Value | typeof UNRESOLVED> = [];
 	for (;;) {

@@ -417,6 +417,7 @@ typedef struct MalPocDefinition {
 } MalPocDefinition;
 
 #define MAL_POC_ATTACHED_GRAPH UINT32_C(0x47)
+#define MAL_POC_ATTACHED_VALUE_GRAPH UINT32_C(0x48)
 typedef union MalPocImageReference {
     const MalPocDefinition *definition;
     int64_t source;
@@ -435,8 +436,8 @@ static_assert(sizeof(MalPocImageReference) == 8 && sizeof(MalPocImageAttachment)
 static inline bool mal_poc_image_reference_bytes(
     const MalPocImageAttachment *attachment, size_t length, size_t *bytes
 ) {
-    if (length <= sizeof(*attachment) || attachment->kind != MAL_POC_ATTACHED_GRAPH ||
-        attachment->count == 0 ||
+    if (length <= sizeof(*attachment) || (attachment->kind != MAL_POC_ATTACHED_VALUE_GRAPH &&
+            (attachment->kind != MAL_POC_ATTACHED_GRAPH || attachment->count == 0)) ||
         attachment->count > (length - sizeof(*attachment) - 1) / sizeof(*attachment->refs)) return false;
     *bytes = sizeof(*attachment) + (size_t) attachment->count * sizeof(*attachment->refs);
     return true;

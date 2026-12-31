@@ -1,17 +1,23 @@
 import { FamilyAnalysis } from "./analysis.ts";
-import { literalNames } from "./fields.ts";
+import {
+	encodeInitializerLiteral,
+	initializerAllocation,
+	initializerFields,
+} from "./closed-commonjs-graph.ts";
+import type { InitializerValue } from "./closed-commonjs-graph.ts";
 import { COMMONJS_WRAPPER, MODULE_BODY } from "./graph.ts";
+import { literal } from "./initializers/primitive.ts";
+import { UNRESOLVED } from "./initializers/walk.ts";
 import { FamilyFlag, hasFamilyFlag, isConstant, Op, toGraph } from "./ir.ts";
 import type { FamilyIr, UseIndex } from "./ir.ts";
 import { isModuleCollection, prepareModuleCollection } from "./module-collections.ts";
 import type { ModuleCollection } from "./module-collections.ts";
-import { ModuleData, moduleDataProperty, writeModuleConstant } from "./module-data.ts";
+import { moduleDataPrimitive } from "./module-data.ts";
 import { runtime } from "./runtime-operations.ts";
 
 const MATERIALIZE = runtime("materializeModuleData");
 const CONSTRUCT_COLLECTION = runtime("constructModuleCollection");
 const MIN_SAVED_VALUES = 24;
-const MAX_INPUTS = 256;
 const MAX_DEPTH = 24;
 const MAX_VISITS = 16_384;
 
@@ -73,16 +79,6 @@ function candidates(ir: FamilyIr): {
 	return { literals, collections };
 }
 
-function columns(ir: FamilyIr, index: number): ReadonlyArray<string> | undefined {
-	if (ir.op[index] === Op.Array) return [];
-	const fields = literalNames(ir, index);
-	return fields !== undefined &&
-		new Set(fields).size === fields.length &&
-		fields.every(moduleDataProperty)
-		? fields
-		: undefined;
-}
-
 function useCount({ userStart }: UseIndex, index: number): number {
 	return userStart[index + 1]! - userStart[index]!;
 }
@@ -102,7 +98,7 @@ function evaluate(
 	const visit = (index: number, depth: number): void => {
 		const count = ir.c[index]!;
 		if (!charge(count + 1)) return;
-		const fields = columns(ir, index);
+		const fields = initializerFields(ir, index);
 		if (
 			fields === undefined ||
 			!charge(fields.reduce((units, field) => units + Math.ceil(field.length / 16), 0))
@@ -139,61 +135,60 @@ function evaluate(
 		}
 	}
 
-	const data = new ModuleData();
 	const constants = new Set<number>();
-	const inputs = new Map<number, number>();
-	const saved = new Map<number, number>();
+	const shared = new Set<InitializerValue>();
+	const saved = new Map<number, InitializerValue>();
 	let inlined = 0;
-	const emit = (index: number, depth: number): boolean => {
-		if (depth > MAX_DEPTH + 1 || !charge(1)) return false;
+	const read = (index: number, depth: number): InitializerValue | typeof UNRESOLVED => {
+		if (depth > MAX_DEPTH + 1 || !charge(1)) return UNRESOLVED;
 		const count = allocations.get(index);
 		if (count !== undefined) {
 			const prior = saved.get(index);
-			if (prior !== undefined) {
-				data.reference(prior);
-				return true;
-			}
-			if (count > 1) saved.set(index, data.save());
+			if (prior !== undefined) return prior;
 			const start = ir.b[index]!;
 			const size = ir.c[index]!;
-			if (ir.op[index] === Op.Object) {
-				return data.object(visited.get(index)!, (field) =>
-					emit(ir.operands[start + field]!, depth + 1),
-				);
+			const fields: Array<InitializerValue> = [];
+			for (let field = start, end = start + size; field < end; field++) {
+				const value = read(ir.operands[field]!, depth + 1);
+				if (value === UNRESOLVED) return UNRESOLVED;
+				fields.push(value);
 			}
-			data.array(size);
-			for (let field = start, end = start + size; field < end; field++)
-				if (!emit(ir.operands[field]!, depth + 1)) return false;
-			return true;
+			const value = initializerAllocation(
+				ir.op[index] === Op.Array,
+				visited.get(index)!,
+				fields,
+			);
+			if (count > 1) {
+				saved.set(index, value);
+				shared.add(value);
+			}
+			return value;
 		}
 
 		if (
 			ir.op[index] === Op.String &&
 			!charge(Math.ceil(ir.names[ir.a[index]!]!.length / 16))
 		)
-			return false;
-		if (writeModuleConstant(data, ir, index)) {
+			return UNRESOLVED;
+		const value = literal(ir, index);
+		if (value !== UNRESOLVED && moduleDataPrimitive(value)) {
 			constants.add(index);
 			inlined++;
-			return true;
+			return value;
 		}
-		let input = inputs.get(index);
-		if (input === undefined) {
-			input = inputs.size;
-			if (input === MAX_INPUTS) return false;
-			inputs.set(index, input);
-		}
-		data.input(input);
-		return true;
+		return { kind: "input", source: index };
 	};
-	if (!emit(root, 0) || inlined + (allocations.size - 1) * 4 < MIN_SAVED_VALUES)
+	const value = read(root, 0);
+	if (value === UNRESOLVED || inlined + (allocations.size - 1) * 4 < MIN_SAVED_VALUES)
 		return undefined;
+	const prepared = encodeInitializerLiteral(value, shared);
+	if (prepared === undefined) return undefined;
+	const { data, inputs } = prepared;
 	// The estimate charges each removed constant or allocation against the
 	// plan's bytes, so it leaves short expressions and low-density tables alone.
-	const text = data.finish(inlined * 8 + allocations.size * 24 + inputs.size * 4);
-	return text === undefined
+	return data.length >= inlined * 8 + allocations.size * 24 + inputs.length * 4
 		? undefined
-		: { root, allocations, inputs: [...inputs.keys()], constants, data: text };
+		: { root, allocations, inputs, constants, data };
 }
 
 /** Replaces closed pieces of a module's initialization with isolate-local allocations. */

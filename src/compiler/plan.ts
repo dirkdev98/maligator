@@ -1,5 +1,6 @@
 import {
 	ATTACHED_GRAPH,
+	ATTACHED_VALUE_GRAPH,
 	COPIED_ROW_SIZE,
 	DEFINITION_ALIGNMENT,
 	DEFINITION_HEADER_SIZE,
@@ -1019,7 +1020,7 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 			: (source.moduleImage?.data ?? ""),
 	);
 	const references = source.moduleImage?.references.length ?? 0;
-	const imageHeader = moduleImageHeader(references);
+	const imageHeader = moduleImageHeader(source.moduleImage);
 	const attachmentBytes = attachment.length + imageHeader;
 	const padded = (bytes: number) =>
 		Math.ceil(bytes / DEFINITION_ALIGNMENT) * DEFINITION_ALIGNMENT;
@@ -1080,8 +1081,13 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 		else row[DEFINITION_HEADER_SIZE + index] = name.charCodeAt(index);
 	}
 	if (file !== undefined) row.set(file, fileAt);
-	if (references > 0) {
-		view.setUint32(attachmentAt, ATTACHED_GRAPH, true);
+	if (imageHeader > 0) {
+		const kind = source.moduleImage?.kind;
+		view.setUint32(
+			attachmentAt,
+			kind === "value" ? ATTACHED_VALUE_GRAPH : ATTACHED_GRAPH,
+			true,
+		);
 		view.setUint32(attachmentAt + 4, references, true);
 		for (const [index, reference] of (source.imageReferences ?? []).entries())
 			view.setBigUint64(

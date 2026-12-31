@@ -3,6 +3,7 @@ import type { PreparedGraph } from "./closed-commonjs-graph.ts";
 import { readCopyBody } from "./copies.ts";
 import type { ResolvedCall } from "./facts.ts";
 import { COMMONJS_WRAPPER, CommonJSParameter } from "./graph.ts";
+import { preparePartialModule } from "./initializers/partial-module.ts";
 import { familyIr, Op, recounted } from "./ir.ts";
 import type { CalleeRef, FamilyIr } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
@@ -36,8 +37,11 @@ export function preparedCommonJS(
 		symbolOf,
 	);
 	return graph === undefined
-		? undefined
-		: { ir: preparedFallback(ir, symbol, graph.publication), image: graph };
+		? preparePartialModule(ir, symbol, closureSymbol)
+		: {
+				ir: preparedFallback(ir, symbol, graph.publication),
+				image: graph,
+			};
 }
 
 function preparedMaterialization(ir: FamilyIr, symbol: string) {
@@ -107,30 +111,33 @@ function attachImage(ir: FamilyIr, symbol: string, source: number) {
 function preparedFallback(ir: FamilyIr, symbol: string, publication: number): FamilyIr {
 	const store = ir.op[publication]!;
 	const site = ir.position[publication]!;
-	return familyIr(ir, {
-		length: 6,
-		blocks: 1,
-		blockStart: Int32Array.of(0, 6),
-		op: Uint8Array.of(
-			Op.Param,
-			Op.FunctionValue,
-			Op.Runtime,
-			store,
-			Op.Undefined,
-			Op.Return,
-		),
-		a: Int32Array.of(CommonJSParameter.module, 0, MATERIALIZE, 0, 0, 4),
-		b: Int32Array.of(0, 0, 0, 0, 0, 1),
-		c: Int32Array.of(0, 0, 1, 2, 0, 0),
-		position: Int32Array.of(site, site, site, site, site, site),
-		operands: Int32Array.of(1),
-		constants: new Float64Array(),
-		bindings: [],
-		callees: [{ kind: "symbol", symbol }],
-		closures: [],
-		vectors: [],
-		constantRefs: [],
-		names: ["exports"],
-		literals: [],
-	});
+	return familyIr(
+		{ ...ir, contextKinds: undefined },
+		{
+			length: 6,
+			blocks: 1,
+			blockStart: Int32Array.of(0, 6),
+			op: Uint8Array.of(
+				Op.Param,
+				Op.FunctionValue,
+				Op.Runtime,
+				store,
+				Op.Undefined,
+				Op.Return,
+			),
+			a: Int32Array.of(CommonJSParameter.module, 0, MATERIALIZE, 0, 0, 4),
+			b: Int32Array.of(0, 0, 0, 0, 0, 1),
+			c: Int32Array.of(0, 0, 1, 2, 0, 0),
+			position: Int32Array.of(site, site, site, site, site, site),
+			operands: Int32Array.of(1),
+			constants: new Float64Array(),
+			bindings: [],
+			callees: [{ kind: "symbol", symbol }],
+			closures: [],
+			vectors: [],
+			constantRefs: [],
+			names: ["exports"],
+			literals: [],
+		},
+	);
 }

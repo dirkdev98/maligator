@@ -808,16 +808,17 @@ MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValu
 
     bool prepared = false;
     if (image != nullptr && vm->completion.kind != MAL_COMPLETION_THROW) {
-        MalObject *module = mal_value_to_object(args[Module]);
-        MalPropertyLookup exports = mal_object_get_own(module, exports_key);
-        // The module is already visible to its parent and the cache. An observer
-        // can replace the exports property before the original assignment.
-        if (exports.present && exports.desc.flags == (MAL_PROPERTY_WRITABLE |
-                MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE)) {
-            prepared = true;
-            args[Exports] = mal_module_data_image(vm, image);
-            if (vm->completion.kind != MAL_COMPLETION_THROW &&
-                !mal_object_set(module, exports_key, args[Exports])) abort();
+        if (image->kind == MAL_MODULE_IMAGE_REPLACE_EXPORTS) {
+            MalObject *module = mal_value_to_object(args[Module]);
+            MalPropertyLookup exports = mal_object_get_own(module, exports_key);
+            // An observer can replace the exports property before the original assignment.
+            if (exports.present && exports.desc.flags == (MAL_PROPERTY_WRITABLE |
+                    MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE)) {
+                prepared = true;
+                args[Exports] = mal_module_data_image(vm, image, nullptr, 0);
+                if (vm->completion.kind != MAL_COMPLETION_THROW &&
+                        !mal_object_set(module, exports_key, args[Exports])) abort();
+            }
         }
     }
     if (!prepared) {
