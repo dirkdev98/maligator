@@ -825,6 +825,25 @@ static i32 mal_module_namespace_export_for_key(const MalModuleNamespaceObject *n
     return -1;
 }
 
+bool mal_vm_note_export(MalValue receiver, MalValue key, MalInlineCache *ic) {
+    MalModuleNamespaceObject *ns = mal_value_to_module_namespace_object(receiver);
+    if (ns->deferred) return false;
+    i32 index = mal_module_namespace_export_for_key(ns, mal_key_from_value(key));
+    if (index < 0) return false;
+    // A hit compares the interned name of the site by its address.
+    mal_gc_write_barrier(mal_value_from_string(ns->exports[index].name));
+    ns->exports[index].name = mal_value_to_string(key);
+    mal_gc_card(&ns->object.header, key);
+    mal_object_unregister_prototype_cache(ic);
+    *ic = (MalInlineCache) {
+        .key = key,
+        .export_index = (u32) index,
+        .slot = MAL_IC_VALUE_SLOT,
+        .mode = MAL_IC_MODE_EXPORT,
+    };
+    return true;
+}
+
 static void mal_vm_throw_uninitialized(MalVm *vm, MalString *name) {
     MalValue printed = mal_value_from_string(name);
     mal_error_throw_words(

@@ -2749,8 +2749,11 @@ static __attribute__((noinline)) MalValue mal_poc_get_slow(
     if (key == 0) return MAL_VALUE_UNDEFINED;
     MalTableEntry *row = mal_poc_note_global_data(vm, object, mal_key_from_value(key), cache, false);
     if (row != nullptr) return row->payload.value;
-    if (own == nullptr || own->header.type != MAL_HEAP_OBJECT)
+    if (own == nullptr || own->header.type != MAL_HEAP_OBJECT) {
+        if (mal_value_is_module_namespace_object(object) && mal_vm_note_export(object, key, cache) &&
+            mal_vm_export_row_try_load(vm, object, cache, &value)) return value;
         return mal_poc_get_from_builtin(vm, object, key, cache);
+    }
     uptr loaded = own->shape_word & ~MAL_OBJECT_RECORDED;
     value = mal_vm_op_load_property_ic(vm, object, key, cache);
     mal_poc_note_cached_field(site);
@@ -3053,6 +3056,9 @@ static __attribute__((noinline)) MalValue mal_poc_get_other(
             break;
         case MAL_IC_MODE_FUNCTION_METADATA:
             if (mal_vm_function_metadata_try_load(object, cache, &out)) return out;
+            break;
+        case MAL_IC_MODE_EXPORT:
+            if (mal_vm_export_row_try_load(vm, object, cache, &out)) return out;
             break;
         case MAL_IC_MODE_GLOBAL_DATA: {
             MalTableEntry *row = mal_poc_global_data_row(object, cache);

@@ -13,6 +13,7 @@
 #include "function_object.h" // mal_function_object_function_index, for the call guard
 #include "heap_symbol.h"
 #include "map_object.h"
+#include "module_namespace_object.h"
 #include "number_text.h"
 #include "set_object.h"
 #include "weak_collection.h"
@@ -695,6 +696,8 @@ typedef struct MalInlineCache {
             const struct MalShape *shapes[MAL_IC_POLY_EXTRA - 1];
         } exact_missing;
         u32 watched_epoch;
+        // MAL_IC_MODE_EXPORT: which export of a namespace has the key.
+        u32 export_index;
 #if UINTPTR_MAX == UINT64_MAX
         // Exact encoded descriptor key for the 64-bit pack's global-data row.
         u64 global_key_word;
@@ -830,6 +833,8 @@ static inline void mal_ic_set_recorded_prototype_epoch(MalInlineCache *ic, u64 e
 #define MAL_IC_MODE_OWN_ACCESSOR_SLOT 27u
 // An unretained symbol is an identity only until this heap collects.
 #define MAL_IC_MODE_WEAK_SYMBOL_MISSING 28u
+// The binding behind a module namespace's export is read per hit.
+#define MAL_IC_MODE_EXPORT 29u
 
 #define MAL_IC_MISSING_SHAPE_CHAIN 0u
 #define MAL_IC_MISSING_EXACT_CHAIN 1u
@@ -1415,6 +1420,23 @@ static inline bool mal_vm_admit_data_view_byte_length(
     }
     *length = view->byte_length;
     return true;
+}
+
+/** Has the site keep which export of the namespace `receiver` its key names, if there is one. */
+bool mal_vm_note_export(MalValue receiver, MalValue key, MalInlineCache *ic);
+
+/** What an export holds, unless its binding isn't initialized yet. */
+static inline bool mal_vm_export_row_try_load(
+    MalVm *vm, MalValue receiver, const MalInlineCache *ic, MalValue *value
+) {
+    if (!mal_value_is_module_namespace_object(receiver)) return false;
+    const MalModuleNamespaceObject *ns = mal_value_to_module_namespace_object(receiver);
+    // Reading a deferred namespace evaluates its module.
+    if (ns->deferred || ic->export_index >= (u32) ns->export_count) return false;
+    const MalModuleNamespaceExport *entry = &ns->exports[ic->export_index];
+    if (mal_value_from_string(entry->name) != ic->key) return false;
+    *value = mal_module_namespace_read(vm, entry);
+    return !mal_value_is_empty(*value);
 }
 
 /**

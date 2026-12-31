@@ -112,6 +112,13 @@ const scenarios = {
 		console.log(trade.label, trade.default.label, trade.missing);
 		console.log(trade.self() === trade, trade.default.self() === trade.default);
 	},
+	passed() {
+		const amounts = () =>
+			[stock, ns, { amount: "own" }, data, other, stock].map((from) => from.amount);
+		console.log(amounts(), amounts());
+		add(10);
+		console.log(amounts());
+	},
 	async elsewhere() {
 		console.log(partly.named);
 		const whole = await loadPartly();

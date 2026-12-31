@@ -33,6 +33,7 @@ describe.each(["compiled", "interpreted"] as const)(
 			["errors", "fails for writes, missing methods and names before their time"],
 			["object", "is an object with the exports as its properties"],
 			["reexported", "is the same through other modules"],
+			["passed", "gives what the binding holds then to code that gets it as a value"],
 			["others", "names a built-in, JSON or CommonJS module"],
 			["elsewhere", "leaves the object whole for a module that loads it"],
 		] as const)("%s: %s", (scenario, _) => {
