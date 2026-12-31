@@ -806,8 +806,16 @@ const ENTRY_POINTS_SOURCE = "pack_main.c";
  * Limits for inlining across the engine and its entry points. Clang's defaults are
  * meant for units that each see a small part of a program: on a module this size they
  * copy so much that every executable grows by more than the calls it saves are worth.
+ * With a profile, upstream Clang also weighs the cycles that a copy saves in a hot call
+ * against its size, and then copies past every limit. Apple's doesn't, so without that
+ * rule both compile the same amount of code.
  */
-const ENGINE_INLINE_LIMITS = ["-hot-callsite-threshold=300", "-inline-threshold=50"];
+const ENGINE_INLINE_LIMITS = [
+	"-hot-callsite-threshold=600",
+	"-inlinehint-threshold=100",
+	"-inline-threshold=50",
+	"-inline-enable-cost-benefit-analysis=false",
+];
 
 /**
  * Compiles the pack's units one by one, except for the entry points, which generated
