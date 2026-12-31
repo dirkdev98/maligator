@@ -77,6 +77,7 @@ for (const opcode of [0x14, 0x34, 0xb4])
 	instructionClasses.fill(instructionClass.branch, opcode, opcode + 4);
 instructionClasses[0x54] = instructionClass.branch;
 instructionClasses.fill(instructionClass.call, 0x94, 0x98);
+instructionClasses[0xa8] = instructionClass.pair;
 instructionClasses[0xa9] = instructionClass.pair;
 instructionClasses[0xd6] = instructionClass.return;
 for (const opcode of [0x11, 0x51, 0x91, 0xd1])
@@ -278,6 +279,24 @@ export function rowPointers(
 	];
 }
 
+/** The save that reserves a small frame, and the inverse load its returns need. */
+function frameSave(instruction: number): { size: number; restore: number } | undefined {
+	if ((instruction & 0x1f) !== 19) return undefined;
+	if ((instruction & 0xffc003e0) >>> 0 === 0xa98003e0) {
+		const second = (instruction >>> 10) & 31;
+		if (second < 20 || second > 28) return undefined;
+		const size = -((instruction << 10) >> 25) * 8;
+		if (size <= 0 || size > 504) return undefined;
+		return { size, restore: (0xa8c003f3 | ((size / 8) << 15) | (second << 10)) >>> 0 };
+	}
+	if ((instruction & 0xffe00fff) >>> 0 === 0xf8000ff3) {
+		const size = -((instruction << 11) >> 23);
+		if (size <= 0 || size > 255) return undefined;
+		return { size, restore: (0xf84007f3 | (size << 12)) >>> 0 };
+	}
+	return undefined;
+}
+
 /** Checks the embedded source positions, local branches and frame of a family. */
 export function verifyArm64Text(
 	view: DataView,
@@ -307,6 +326,25 @@ export function verifyArm64Text(
 	const lowersSp = (instruction: number) =>
 		(instruction & 0xffc003ff) >>> 0 === 0xd14003ff ||
 		(instruction & 0xffc003ff) >>> 0 === 0xd10003ff;
+	const save = size >= 12 ? frameSave(word(8)) : undefined;
+	if (save !== undefined) {
+		if (save.size !== frameSize)
+			fail(`prologue reserves ${save.size} bytes, expected ${frameSize}`);
+		if (frameSize % 16 !== 0)
+			fail(`frame size ${frameSize} breaks 16-byte stack alignment`);
+		verifyInstructions(
+			view,
+			textOffset,
+			size,
+			12,
+			size,
+			frameSize,
+			fail,
+			frameRecordSize,
+			save.restore,
+		);
+		return;
+	}
 	let offset = 8;
 	while (offset < size && !lowersSp(word(offset))) offset += 4;
 	verifyInstructions(view, textOffset, size, 8, offset, 0, fail);
@@ -414,6 +452,7 @@ function verifyInstructions(
 	frame: number,
 	fail: (message: string) => never,
 	frameRecordSize = 0,
+	returnRestore = MOV_SP_FP,
 ): void {
 	const code = wordsOf(view, textOffset, size);
 	// A body that several places of the function enter by a local call has one return, the
@@ -427,6 +466,11 @@ function verifyInstructions(
 		const offset = index * 4;
 		const instruction = code[index]!;
 		const rd = instruction & 0x1f;
+		if (returnRestore !== MOV_SP_FP && instruction === returnRestore) {
+			if (code[index + 1] !== LDP_FRAME || code[index + 2] !== RET)
+				fail(`frame restored at ${offset} without leaving the function`);
+			continue;
+		}
 		// Code addresses only its frame record through the frame pointer, which keeps
 		// the saved frame pointer and return address above it out of reach.
 		if (((instruction >>> 25) & 5) === 4 && ((instruction >>> 5) & 0x1f) === 29) {
@@ -459,8 +503,19 @@ function verifyInstructions(
 			}
 			case instructionClass.branch: {
 				const target = decodeLocalBranch(instruction, offset);
-				if (target !== undefined && (target < 0 || target >= size || target % 4 !== 0))
-					fail(`branch at ${offset} leaves the function`);
+				if (target !== undefined) {
+					if (target < 0 || target >= size || target % 4 !== 0)
+						fail(`branch at ${offset} leaves the function`);
+					if (returnRestore !== MOV_SP_FP) {
+						const at = target / 4;
+						if (
+							target < start ||
+							(code[at] === LDP_FRAME && code[at + 1] === RET) ||
+							(code[at] === RET && code[at - 1] === LDP_FRAME)
+						)
+							fail(`branch at ${offset} changes the frame state`);
+					}
+				}
 				break;
 			}
 			case instructionClass.call: {
@@ -488,6 +543,15 @@ function verifyInstructions(
 					(offset + 8 >= end || !isBl(code[index + 1]!) || code[index + 2] !== LDP_FRAME)
 				)
 					fail(`return address saved at ${offset} for more than a call`);
+				if (
+					(instruction & 0x008003e0) === 0x008003e0 &&
+					instruction !== STP_FRAME &&
+					(instruction !== LDP_FRAME ||
+						(returnRestore !== MOV_SP_FP &&
+							code[index - 1] !== returnRestore &&
+							!isBl(code[index - 1]!)))
+				)
+					fail(`unexpected stack pointer writeback at ${offset}`);
 				// Saved registers go in pairs, at an offset from SP that has a sign.
 				if (
 					(instruction & 0xff8003e0) >>> 0 === 0xa90003e0 &&
@@ -503,12 +567,17 @@ function verifyInstructions(
 					break;
 				}
 				lastReturn = offset;
-				if (offset < 8 || code[index - 1] !== LDP_FRAME || code[index - 2] !== MOV_SP_FP)
+				if (
+					offset < 8 ||
+					code[index - 1] !== LDP_FRAME ||
+					code[index - 2] !== returnRestore
+				)
 					fail(`return at ${offset} without the epilogue`);
 				break;
 			case instructionClass.addSub:
 				// Moving SP would invalidate subsequent frame bounds checks.
-				if (rd === 31 && instruction !== MOV_SP_FP) fail(`SP written at ${offset}`);
+				if (rd === 31 && (instruction !== MOV_SP_FP || returnRestore !== MOV_SP_FP))
+					fail(`SP written at ${offset}`);
 				break;
 		}
 		if (rd === SCRATCH_BASE) {

@@ -16,7 +16,9 @@ import {
 	FP,
 	isAddImm,
 	isBl,
+	ldpPost,
 	ldrb,
+	LR,
 	movSp,
 	movnW,
 	movzW,
@@ -111,6 +113,7 @@ function arm64Code(object: Uint8Array): Code {
 	const storePassed = sturW(ARM64.passed, FP, FrameRecord.position);
 	const hidden = movnW(ARM64.scratch, 0);
 	const unwind = movSp(SP, FP);
+	const leave = ldpPost(FP, LR, SP, 16);
 	const undefinedResult = constant(0, Value.undefined);
 	/** What a MOVZ of a small number into w<to> puts there. */
 	const small = (word: number, to: number) =>
@@ -124,7 +127,16 @@ function arm64Code(object: Uint8Array): Code {
 		step(at) {
 			const word = words[at]!;
 			if (word === RET) return { returns: true, ends: true };
-			if (word === unwind) return { unwinds: true };
+			// A shared body also reloads the frame pointer and LR, but only the
+			// function's exit releases its local storage before that reload.
+			if (
+				word === unwind ||
+				(words[at + 1] === leave &&
+					words[at + 2] === RET &&
+					((word & 0xffc003e0) >>> 0 === 0xa8c003e0 ||
+						(word & 0xffe00fe0) >>> 0 === 0xf84007e0))
+			)
+				return { unwinds: true };
 			if (undefinedResult.every((each, index) => words[at - index] === each))
 				return { clearsResult: true };
 			// Leaving restores the previous frame from memory, entering takes an address.

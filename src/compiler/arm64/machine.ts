@@ -90,6 +90,7 @@ import {
 	fsub,
 	ldp,
 	ldpPost,
+	ldrPost,
 	ldr,
 	ldrb,
 	ldrD,
@@ -130,6 +131,7 @@ import {
 	stlr,
 	stp,
 	stpPre,
+	strPre,
 	stpW,
 	str,
 	strD,
@@ -242,6 +244,8 @@ function isScaled(offset: number, bytes: number): boolean {
 
 /** A64 code for one function. */
 export class Arm64Machine extends Assembler implements Machine<Relocation> {
+	/** Restores the registers which allocated the frame, and brings SP back to FP. */
+	#popFrame = 0;
 	/** Whether conditional branches take the form that reaches any label. */
 	readonly #far: boolean;
 	readonly #fjcvtzs: boolean;
@@ -483,6 +487,11 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.address(to, symbol);
 	}
 
+	loadSymbol32(to: General, symbol: string, offset: number): void {
+		this.symbolAddress(to, symbol);
+		this.load32(to, to, offset);
+	}
+
 	load8(to: General, base: General, offset: number): void {
 		this.emit(ldrb(to, base, offset));
 	}
@@ -622,9 +631,9 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.storeFrame(ZR, offset);
 	}
 
-	saveRegisters(registers: ReadonlyArray<General>, offset: number): void {
+	saveRegisters(registers: ReadonlyArray<General>, offset: number, first = 0): void {
 		const paired = offset + registers.length * 8 <= PAIR_OFFSET + 16;
-		for (let at = 0; at < registers.length; at += paired ? 2 : 1) {
+		for (let at = first; at < registers.length; at += paired ? 2 : 1) {
 			const into = offset + at * 8;
 			if (paired && at + 1 < registers.length)
 				this.emit(stp(registers[at]!, registers[at + 1]!, SP, into));
@@ -632,9 +641,9 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		}
 	}
 
-	restoreRegisters(registers: ReadonlyArray<General>, offset: number): void {
+	restoreRegisters(registers: ReadonlyArray<General>, offset: number, first = 0): void {
 		const paired = offset + registers.length * 8 <= PAIR_OFFSET + 16;
-		for (let at = 0; at < registers.length; at += paired ? 2 : 1) {
+		for (let at = first; at < registers.length; at += paired ? 2 : 1) {
 			const from = offset + at * 8;
 			if (paired && at + 1 < registers.length)
 				this.emit(ldp(registers[at]!, registers[at + 1]!, SP, from));
@@ -1242,6 +1251,7 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	enterFrame(): void {
+		this.#popFrame = 0;
 		this.emit(stpPre(FP, LR, SP, -16));
 		this.emit(movSp(FP, SP));
 	}
@@ -1253,17 +1263,31 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.branch64("hs", T0, TAG, fits);
 	}
 
-	allocateFrame(size: number): void {
+	allocateFrame(size: number, savedAtBase?: ReadonlyArray<General>): number {
+		if (savedAtBase?.[0] === VM && size > 0 && size % 16 === 0) {
+			const second = savedAtBase[1];
+			if (second !== undefined && second >= 20 && second <= 28 && size <= PAIR_OFFSET) {
+				this.emit(stpPre(VM, second, SP, -size));
+				this.#popFrame = ldpPost(VM, second, SP, size);
+				return 2;
+			}
+			if (size <= 255) {
+				this.emit(strPre(VM, SP, -size));
+				this.#popFrame = ldrPost(VM, SP, size);
+				return 1;
+			}
+		}
 		for (let remaining = size; remaining > 0;) {
 			const step = Math.min(remaining, PROBE_STEP);
 			this.emit(step === PROBE_STEP ? subImmHigh(SP, SP, 1) : subImm(SP, SP, step));
 			remaining -= step;
 			if (size > PROBE_STEP) this.emit(str(ZR, SP, 0));
 		}
+		return 0;
 	}
 
 	leaveFrame(): void {
-		this.emit(movSp(SP, FP));
+		this.emit(this.#popFrame || movSp(SP, FP));
 		this.emit(ldpPost(FP, LR, SP, 16));
 		this.emit(RETURN);
 	}

@@ -39,6 +39,7 @@ import {
 	RCX,
 	RDI,
 	RSP,
+	R11,
 	R12,
 	R13,
 } from "../../src/compiler/x64/assembler.ts";
@@ -553,7 +554,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		expect(new Set(compared.map(([, symbol]) => symbol)).size).toBe(2);
 	});
 
-	test("a site table, a definition row or an entry is addressed through a PC32 relocation", () => {
+	test("each RIP-relative operand has a PC32 relocation of the appropriate kind", () => {
 		const problems: Array<string> = [];
 		for (const entry of compiled) {
 			const addressed = new Set(
@@ -564,9 +565,12 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 				(candidate) => candidate.type === "R_X86_64_PC32",
 			)) {
 				const instruction = instructionAt(entry.read, relocation.offset);
+				const indexRead =
+					relocation.symbol.endsWith("$def") &&
+					relocation.addend === DefinitionField.function - 4;
 				if (
-					instruction?.mnemonic !== "lea" ||
-					instruction.operands[1] !== "[rip]" ||
+					instruction?.mnemonic !== (indexRead ? "mov" : "lea") ||
+					!instruction.operands[1]?.endsWith("[rip]") ||
 					nextOffset(entry.read, instruction) - 4 !== relocation.offset ||
 					!(relocation.symbol === SITES || addressed.has(relocation.symbol))
 				)
@@ -997,6 +1001,18 @@ test("a jump in a loop, with its comparison, ends before the 32-byte block that 
 test("the x64 verifier accepts a complete family with frame, symbols and relocations", () => {
 	const { bytes, expected } = verifierFixture();
 	expect(() => verifyX64Object(bytes, expected)).not.toThrow();
+});
+
+test("the function index relocation names a 32-bit read from the definition row", () => {
+	const fixture = verifierFixture({
+		address: (asm) => asm.loadSymbol32(R11, "definition", DefinitionField.function),
+	});
+	const { bytes, expected, writeCode, at } = fixture;
+	expect(() => verifyX64Object(bytes, expected)).not.toThrow();
+	writeCode(at.address, 0x4c);
+	expect(() => verifyX64Object(bytes, expected)).toThrow(
+		/not a 32-bit function index load/,
+	);
 });
 
 test.each<[string, (fixture: VerifierFixture) => void, string]>([

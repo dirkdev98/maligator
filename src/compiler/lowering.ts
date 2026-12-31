@@ -1871,8 +1871,12 @@ function planFunction(
 			regionBytes += ITERATOR_RECORD_WORDS * 8;
 		}
 	}
-	// A callee may write its stack arguments, also those that a call has no use for.
-	const vectorBase = callsCompiled ? target.stackArguments : 0;
+	const savedGeneral = [target.roles.VM, ...versions.savedGeneral];
+	const savedDouble = versions.savedDouble;
+	const saveBytes = (savedGeneral.length + savedDouble.length) * 8;
+	// When callees take no stack arguments, saving the first registers at SP can reserve the frame.
+	const savesAtBase = target.stackArguments === 0;
+	const vectorBase = savesAtBase ? saveBytes : callsCompiled ? target.stackArguments : 0;
 	const argsSlot = vectorBase + vectorBytes;
 	const argcSlot = argsSlot + 8;
 	const envSlot = argsSlot + 16;
@@ -1891,8 +1895,6 @@ function planFunction(
 	const takesVector = takes === undefined && (ir.kind !== "module" || resumable);
 	const regionBase = passedSlot + (takesVector ? REGISTER_ARGUMENTS * 8 : 0);
 	const capacity = resumable ? ir.a[ir.op.indexOf(Op.Resume)]! : 0;
-	const savedGeneral = [target.roles.VM, ...versions.savedGeneral];
-	const savedDouble = versions.savedDouble;
 	// A loop that calls nothing never reaches a function entry, so each loop header
 	// polls the entry limit too, or the code of its `CountsBelow` does once per so many
 	// turns. In reverse postorder, an edge that does not go forward enters a loop header.
@@ -1907,8 +1909,9 @@ function planFunction(
 		}
 	}
 	const cellsSlot = regionBase + regionBytes;
-	const saveBase = cellsSlot + (cellsAgain.size > 0 ? 8 : 0);
-	const proofBase = saveBase + (savedGeneral.length + savedDouble.length) * 8;
+	const cellsEnd = cellsSlot + (cellsAgain.size > 0 ? 8 : 0);
+	const saveBase = savesAtBase ? 0 : cellsEnd;
+	const proofBase = cellsEnd + (savesAtBase ? 0 : saveBytes);
 	const { loopChecks } = analysis;
 	const slotBase = proofBase + loopChecks.count * 8;
 	// A parameter that comes in a register is put in its slot at the entry.
@@ -10788,10 +10791,12 @@ function encode<Relocation>(
 		asm.leaveFrame();
 		asm.bind(fits);
 	}
-	asm.allocateFrame(frameSize);
+	const savedByAllocation = asm.allocateFrame(
+		frameSize,
+		saveBase === 0 ? savedGeneral : undefined,
+	);
 	// Before the entry check, whose stack overflow captures a trace through this frame.
-	asm.symbolAddress(TAG, inputs.row);
-	asm.load32(TAG, TAG, DefinitionField.function);
+	asm.loadSymbol32(TAG, inputs.row, DefinitionField.function);
 	if (stateful) {
 		asm.load64(T0, ARG0, VM_COMPILED_STATE_OFFSET);
 		asm.loadIndexed64(T0, T0, TAG);
@@ -10801,11 +10806,10 @@ function encode<Relocation>(
 	const entryRow = launcher ? HIDDEN_FRAME : positionRow(inputs.positions, ir.entry) + 1;
 	asm.storeWithConstant32(TAG, entryRow, FP, FrameRecord.function);
 	if (reportedAlias) {
-		asm.symbolAddress(TAG, inputs.reported);
-		asm.load32(TAG, TAG, DefinitionField.function);
+		asm.loadSymbol32(TAG, inputs.reported, DefinitionField.function);
 		asm.store32(TAG, FP, FrameAliasRecord.reported);
 	}
-	asm.saveRegisters(savedGeneral, saveBase);
+	asm.saveRegisters(savedGeneral, saveBase, savedByAllocation);
 	savedDouble.forEach((reg, entry) =>
 		asm.storeFrameDouble(reg, saveBase + (savedGeneral.length + entry) * 8),
 	);
@@ -10954,7 +10958,7 @@ function encode<Relocation>(
 	/** Returns, which leaves a pending exception to the caller's own test. */
 	function epilogue(): void {
 		if (unanswered !== undefined) answer("return");
-		asm.restoreRegisters(savedGeneral, saveBase);
+		asm.restoreRegisters(savedGeneral, saveBase, savedByAllocation);
 		savedDouble.forEach((reg, entry) =>
 			asm.loadFrameDouble(reg, saveBase + (savedGeneral.length + entry) * 8),
 		);

@@ -378,6 +378,10 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.leaSymbol(to, symbol, 0);
 	}
 
+	loadSymbol32(to: number, symbol: string, offset: number): void {
+		this.#asm.loadSymbol32(to, symbol, offset);
+	}
+
 	load8(to: number, base: number, offset: number): void {
 		this.#asm.loadNarrowAt(1, false, to, base, offset);
 	}
@@ -1446,11 +1450,12 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.jcc(Cc.ae, fits);
 	}
 
-	allocateFrame(size: number): void {
+	allocateFrame(size: number): number {
 		for (let remaining = size; remaining > 0; remaining -= PAGE) {
 			this.#asm.aluImm("sub", 64, RSP, Math.min(remaining, PAGE));
 			if (size > PAGE) this.#asm.storeImmAt(64, RSP, 0, 0);
 		}
+		return 0;
 	}
 
 	leaveFrame(): void {

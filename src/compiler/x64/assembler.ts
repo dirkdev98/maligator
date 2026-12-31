@@ -672,7 +672,16 @@ export class Assembler {
 
 	/** LEA dst, [RIP + symbol + addend]. */
 	leaSymbol(dst: Gpr, symbol: string, addend: number): void {
-		const at = encode(this.#out, FORMS.lea | REX_W, dst, RIP, 0, ByteRegs.none, 0);
+		this.#ripRelative(FORMS.lea | REX_W, dst, symbol, addend);
+	}
+
+	/** MOV dst, dword ptr [RIP + symbol + addend]. */
+	loadSymbol32(dst: Gpr, symbol: string, addend: number): void {
+		this.#ripRelative(FORMS.movLoad, dst, symbol, addend);
+	}
+
+	#ripRelative(form: Form, dst: Gpr, symbol: string, addend: number): void {
+		const at = encode(this.#out, form, dst, RIP, 0, ByteRegs.none, 0);
 		this.#relocations.push({ offset: at, symbol, kind: "pc32", addend: addend - 4 });
 	}
 

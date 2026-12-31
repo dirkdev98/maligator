@@ -212,6 +212,8 @@ export interface Machine<Relocation = unknown> {
 	/** The bits of the nearest single, with a zero upper half. Clobbers D3, which may be `from`. */
 	doubleToSingleBits(to: General, from: Double): void;
 	symbolAddress(to: General, symbol: string): void;
+	/** Reads a word at a fixed offset from a symbol. */
+	loadSymbol32(to: General, symbol: string, offset: number): void;
 
 	// Memory: a base and a signed byte offset, or a base and an index
 	load8(to: General, base: General, offset: number): void;
@@ -268,8 +270,12 @@ export interface Machine<Relocation = unknown> {
 	storeFrame(from: General, offset: number): void;
 	storeFrameZero(offset: number): void;
 	/** Stores registers in words that follow each other, the first at `offset`. */
-	saveRegisters(registers: ReadonlyArray<General>, offset: number): void;
-	restoreRegisters(registers: ReadonlyArray<General>, offset: number): void;
+	saveRegisters(registers: ReadonlyArray<General>, offset: number, first?: number): void;
+	restoreRegisters(
+		registers: ReadonlyArray<General>,
+		offset: number,
+		first?: number,
+	): void;
 	loadFrameDouble(to: Double, offset: number): void;
 	storeFrameDouble(from: Double, offset: number): void;
 	frameAddress(to: General, offset: number): void;
@@ -523,8 +529,11 @@ export interface Machine<Relocation = unknown> {
 	enterFrame(): void;
 	/** To `fits` when `size` more bytes stay above the limit in the VM, which is still in ARG0. Clobbers TAG and T0. */
 	branchIfFrameFits(limitOffset: number, size: number, fits: Label): void;
-	/** Moves the stack pointer down, touching every page on the way. */
-	allocateFrame(size: number): void;
+	/**
+	 * Reserves the frame, touching every page on the way. Returns how many registers it
+	 * saved at the base while reserving, so the caller can start its separate saves after those.
+	 */
+	allocateFrame(size: number, savedAtBase?: ReadonlyArray<General>): number;
 	/** Undoes both and returns to the caller. */
 	leaveFrame(): void;
 	/** Moves the VM from ARG0 to its own register, where it stays until `restoreRegisters`. */

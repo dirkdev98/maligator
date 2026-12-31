@@ -109,6 +109,16 @@ export function ldur(t: Register, n: Register, offset: number): number {
 	return (0xf8400000 | ((offset & 0x1ff) << 12) | (register(n) << 5) | register(t)) >>> 0;
 }
 
+/** STR x<t>, [x<n>, #offset]! */
+export function strPre(t: Register, n: Register, offset: number): number {
+	return (stur(t, n, offset) | 0xc00) >>> 0;
+}
+
+/** LDR x<t>, [x<n>], #offset */
+export function ldrPost(t: Register, n: Register, offset: number): number {
+	return (ldur(t, n, offset) | 0x400) >>> 0;
+}
+
 /** STUR w<t>, [x<n>, #offset] with an unscaled signed 9-bit offset. */
 export function sturW(t: Register, n: Register, offset: number): number {
 	if (!(Number.isInteger(offset) && offset >= -256 && offset <= 255))
