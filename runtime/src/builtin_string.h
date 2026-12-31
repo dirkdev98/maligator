@@ -21,79 +21,9 @@ static inline MalValue mal_builtin_string_char_code_at_number(
 ) {
     position = mal_ops_number_to_integer_or_infinity(position);
     MalString *string = mal_value_to_string(this_value);
-    MalValue result = position < 0 || position >= (f64) mal_string_length(string)
-        ? mal_value_new_nan()
-        : mal_value_from_i32(mal_string_code_unit_at(string, (usize) position));
-    return result;
-}
-
-/** Stronger compiler kernel when a dominating loop test proves the exact Number
- * position is non-negative and below this same primitive String's length. */
-static inline MalValue mal_builtin_string_char_code_at_in_bounds(
-    MalValue this_value, usize position
-) {
-    MalString *string = mal_value_to_string(this_value);
-    MalValue result = mal_value_from_i32(mal_string_code_unit_at(string, position));
-    return result;
-}
-
-typedef struct MalStringLeafReadCache {
-    const MalString *source;
-    const MalString *leaf;
-    usize start;
-    usize end;
-    usize leaf_offset;
-    u32 heap_epoch;
-    /** Consecutive leaf misses on `source` within one heap epoch. */
-    u32 misses;
-} MalStringLeafReadCache;
-
-#define MAL_STRING_LEAF_READ_FLATTEN_MISSES 16u
-#define MAL_STRING_LEAF_READ_FLATTEN_CODE_UNITS ((usize) 1 << 20)
-
-/** Rope and slice tail of `mal_builtin_string_char_code_at_cached_in_bounds`. */
-MalValue mal_builtin_string_char_code_at_rope_in_bounds(
-    MalVm *vm, MalStringLeafReadCache *cache, MalValue this_value, usize position
-);
-
-/** Flat in-range reads can finish inline. The caller handles ropes and conversion. */
-static inline __attribute__((always_inline)) bool mal_builtin_string_char_code_at_flat(
-    MalValue this_value, f64 position, MalValue *out
-) {
-    const MalString *string = mal_value_to_string(this_value);
-    // Truncating a non-negative in-range position is its ToIntegerOrInfinity.
-    if (string->storage < MAL_STRING_STORAGE_DEPENDENT && position >= 0 &&
-        position < (f64) string->length) {
-        *out = mal_value_from_i32(mal_string_flat_code_unit_at(string, (usize) position));
-        return true;
-    }
-    return false;
-}
-
-/** A read within the rope leaf the site's cache last resolved. */
-static inline __attribute__((always_inline)) bool mal_builtin_string_char_code_at_cached_leaf(
-    const MalVm *vm, const MalStringLeafReadCache *cache, MalValue this_value, usize position,
-    MalValue *out
-) {
-    // Sweep epochs protect unrooted leaf identities; payload addresses are reacquired each read.
-    if (cache->source != mal_value_to_string(this_value) || cache->heap_epoch != vm->heap.epoch ||
-        position < cache->start || position >= cache->end) {
-        return false;
-    }
-    *out = mal_value_from_i32(mal_string_flat_code_unit_at(
-        cache->leaf, cache->leaf_offset + position - cache->start));
-    return true;
-}
-
-static inline __attribute__((always_inline)) MalValue mal_builtin_string_char_code_at_cached_in_bounds(
-    MalVm *vm, MalStringLeafReadCache *cache, MalValue this_value, usize position
-) {
-    MalValue result;
-    if (mal_builtin_string_char_code_at_flat(this_value, (f64) position, &result) ||
-        mal_builtin_string_char_code_at_cached_leaf(vm, cache, this_value, position, &result)) {
-        return result;
-    }
-    return mal_builtin_string_char_code_at_rope_in_bounds(vm, cache, this_value, position);
+    if (position < 0 || position >= (f64) mal_string_length(string)) return mal_value_new_nan();
+    mal_string_note_read(string);
+    return mal_value_from_i32(mal_string_code_unit_at(string, (usize) position));
 }
 
 /** Identifies a callee as the unreplaced `String.prototype.charCodeAt`. */
@@ -139,6 +69,7 @@ static inline MalValue mal_builtin_string_character_numeric(
             ? mal_value_from_string(mal_intrinsic_ascii(vm, "")) : mal_value_new_undefined();
     }
     usize index = start + (usize) position;
+    mal_string_note_read(string);
     if (operation == MAL_STRING_CHARACTER_CODE_POINT_AT)
         return mal_value_from_i32((i32) mal_builtin_string_code_point_in_range(string, index, end));
     c16 unit = mal_string_code_unit_at(string, index);

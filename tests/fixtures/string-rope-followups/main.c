@@ -276,14 +276,6 @@ static bool traversal_and_balancing(MalVm *vm, usize leaves, usize construction)
     CHECK(check_range(rope, expected, 17, 34));
     CHECK(check_range(rope, expected, length - 19, 19));
     CHECK(check_range(rope, expected, length, 0));
-    for (usize i = 0; i < length; i += 31) {
-        const MalString *leaf;
-        usize offset, available;
-        mal_string_get_leaf_range(rope, i, &leaf, &offset, &available);
-        CHECK(available > 0 && available <= length - i);
-        CHECK(mal_string_code_unit_at((MalString *) leaf, offset) == expected[i]);
-        CHECK(mal_string_code_unit_at((MalString *) leaf, offset + available - 1) == expected[i + available - 1]);
-    }
     MalValue rooted = mal_value_from_string(rope);
     MalRootSpan span;
     mal_gc_root(&span, &rooted, 1);
@@ -490,35 +482,55 @@ static bool full_hash_collisions_preserve_key_identity(MalVm *vm) {
     return true;
 }
 
-static bool leaf_cache_survives_materialization_and_collection(MalVm *vm) {
-    MalStringLeafReadCache cache = {0};
-    MalValue roots[3] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+static bool reads_by_position_flatten_a_rope_that_is_scanned(MalVm *vm) {
+    c16 units[4096];
+    for (usize i = 0; i < countof(units); i++) units[i] = (c16) ('a' + i % 23);
+    units[4095] = 0x100;
+    MalValue rooted = MAL_VALUE_UNDEFINED;
+    MalRootSpan span;
+    mal_gc_root(&span, &rooted, 1);
+    MalString *left = mal_string_new_copy(&vm->heap, units, 2048);
+    MalString *right = mal_string_new_copy(&vm->heap, units + 2048, 2048);
+    MalString *rope;
+    CHECK(mal_string_new_cons_checked(&vm->heap, left, right, &rope));
+    rooted = mal_value_from_string(rope);
+    mal_string_note_read(rope);
+    CHECK(rope->storage == MAL_STRING_STORAGE_CONS);
+    for (usize i = 0; i < countof(units); i++) {
+        if (i == 20 || i == 3000) mal_gc_collect(vm);
+        CHECK(mal_value_to_i32(mal_builtin_string_char_code_at_number(rooted, (f64) i)) == units[i]);
+    }
+    CHECK(rope->storage != MAL_STRING_STORAGE_CONS);
+    CHECK(mal_string_hash(rope) == reference_hash(units, countof(units)));
+    mal_gc_unroot(&span);
+    return true;
+}
+
+static bool reads_between_appends_copy_little(MalVm *vm, bool hashed) {
+    enum { LENGTH = 1 << 16, APPENDS = 1024, PIECE = 400 };
+    c16 *units = malloc(sizeof(c16) * LENGTH);
+    CHECK(units != nullptr);
+    for (usize i = 0; i < LENGTH; i++) units[i] = (c16) (0x100 + i % 23);
+    MalValue roots[2] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
-    for (usize pass = 0; pass < 32; pass++) {
-        for (usize i = 0; i < countof(roots); i++) roots[i] = MAL_VALUE_UNDEFINED;
-        mal_gc_collect(vm);
-        c16 units[128];
-        for (usize i = 0; i < countof(units); i++) units[i] = (c16) ('a' + (i + pass) % 23);
-        units[127] = 0x100;
-        roots[0] = mal_value_from_string(mal_string_new_copy(&vm->heap, units, 64));
-        roots[1] = mal_value_from_string(mal_string_new_copy(&vm->heap, units + 64, 64));
-        MalString *source;
+    roots[0] = mal_value_from_string(mal_string_new_copy(&vm->heap, units, LENGTH));
+    roots[1] = mal_value_from_string(mal_string_new_copy(&vm->heap, units, PIECE));
+    free(units);
+    if (hashed) mal_string_hash(mal_value_to_string(roots[0]));
+#if MAL_PERF_STATS
+    u64 copied = mal_perf_stats.string_flatten_code_units;
+#endif
+    for (usize i = 0; i < APPENDS; i++) {
+        MalString *grown;
         CHECK(mal_string_new_cons_checked(&vm->heap,
-            mal_value_to_string(roots[0]), mal_value_to_string(roots[1]), &source));
-        roots[2] = mal_value_from_string(source);
-        for (usize i = 0; i < countof(units); i++) {
-            if (i == 4) mal_string_code_units(mal_value_to_string(roots[0]));
-            if (i == 20) mal_gc_collect(vm);
-            if (i == 48) {
-                mal_string_code_units(source);
-                roots[0] = roots[1] = MAL_VALUE_UNDEFINED;
-                mal_gc_collect(vm);
-            }
-            CHECK(mal_value_to_i32(mal_builtin_string_char_code_at_cached_in_bounds(
-                vm, &cache, roots[2], i)) == units[i]);
-        }
+            mal_value_to_string(roots[0]), mal_value_to_string(roots[1]), &grown));
+        roots[0] = mal_value_from_string(grown);
+        CHECK(mal_value_to_i32(mal_builtin_string_char_code_at_number(roots[0], (f64) i)) == 0x100 + (i32) (i % 23));
     }
+#if MAL_PERF_STATS
+    CHECK(mal_perf_stats.string_flatten_code_units - copied < 8 * (LENGTH + APPENDS * PIECE));
+#endif
     mal_gc_unroot(&span);
     return true;
 }
@@ -547,7 +559,9 @@ int main(void) {
         && alternating_sides_of_a_large_leaf(vm)
         && rope_shape_keys_share_and_survive_collection(vm, 1024)
         && full_hash_collisions_preserve_key_identity(vm)
-        && leaf_cache_survives_materialization_and_collection(vm);
+        && reads_by_position_flatten_a_rope_that_is_scanned(vm)
+        && reads_between_appends_copy_little(vm, false)
+        && reads_between_appends_copy_little(vm, true);
     mal_vm_free(vm);
     mal_vm_release(vm, &mal_runtime_image);
     if (!passed) return 1;

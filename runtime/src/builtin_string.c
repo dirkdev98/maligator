@@ -1429,6 +1429,7 @@ static MalValue mal_builtin_string_prototype_char_code_at(MalVm *vm, MalValue th
         return mal_value_new_nan();
     }
 
+    mal_string_note_read(string);
     MalValue result = mal_value_from_i32(
         mal_string_code_unit_at(string, (usize) position));
     mal_builtin_string_root_dispose(&string_root);
@@ -1437,47 +1438,6 @@ static MalValue mal_builtin_string_prototype_char_code_at(MalVm *vm, MalValue th
 
 const MalNativeFunctionCallback mal_builtin_string_char_code_at_callback =
     mal_builtin_string_prototype_char_code_at;
-
-MalValue mal_builtin_string_char_code_at_rope_in_bounds(
-    MalVm *vm, MalStringLeafReadCache *cache, MalValue this_value, usize position
-) {
-    MalString *string = mal_value_to_string(this_value);
-    if (string->storage != MAL_STRING_STORAGE_CONS) {
-        return mal_builtin_string_char_code_at_in_bounds(this_value, position);
-    }
-    if (cache->heap_epoch != vm->heap.epoch || cache->source != string) {
-        // One-off reads need no leaf range; resolve it only after this rope is read again.
-        cache->source = string;
-        cache->heap_epoch = vm->heap.epoch;
-        cache->end = 0;
-        cache->misses = 0;
-        return mal_builtin_string_char_code_at_in_bounds(this_value, position);
-    }
-    // Sweep epochs protect unrooted leaf identities; payload addresses are reacquired each read.
-    if (position < cache->start || position >= cache->end) {
-        // Repeated misses on one rope mean a scan across its leaves: flatten it
-        // once in its compact encoding. Append loops read a new rope each time,
-        // which resets the count, so they never recopy. Allocation only requests
-        // a later safepoint, so this read still cannot collect.
-        cache->misses++;
-        if (cache->misses >= MAL_STRING_LEAF_READ_FLATTEN_MISSES &&
-            string->length <= MAL_STRING_LEAF_READ_FLATTEN_CODE_UNITS) {
-            mal_string_flat_segment(string);
-            cache->source = nullptr;
-            cache->misses = 0;
-            return mal_builtin_string_char_code_at_in_bounds(this_value, position);
-        }
-        usize available;
-        mal_string_get_leaf_range(string, position, &cache->leaf, &cache->leaf_offset, &available);
-        cache->source = string;
-        cache->start = position;
-        cache->end = position + available;
-        cache->heap_epoch = vm->heap.epoch;
-    }
-    MalValue result = mal_value_from_i32(mal_string_flat_code_unit_at(
-        cache->leaf, cache->leaf_offset + position - cache->start));
-    return result;
-}
 
 static MalValue mal_builtin_string_prototype_at(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     f64 primitive_position;

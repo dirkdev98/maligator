@@ -316,6 +316,18 @@ static inline c16 mal_string_code_unit_at(MalString *string, usize index) {
     return mal_string_flat_code_unit_at(string, index);
 }
 
+/** Counts a read of `rope` by position, and flattens it once it is read often for its length. */
+void mal_string_note_rope_read(MalString *rope);
+
+/**
+ * JavaScript reads a unit of `string` by position. Every such read of a rope walks its tree
+ * again, which a scanner over the whole text pays per unit. May allocate a RAW payload, never
+ * collects.
+ */
+static inline void mal_string_note_read(MalString *string) {
+    if (string->storage == MAL_STRING_STORAGE_CONS) mal_string_note_rope_read(string);
+}
+
 typedef struct MalStringSegment {
     bool latin1;
     usize length;
@@ -334,13 +346,6 @@ bool mal_string_try_get_segment(
 /** The first span of a nonempty range that lies in one leaf, or with `reverse` the last. */
 MalStringSegment mal_string_edge_segment(
     const MalString *string, usize offset, usize length, bool reverse);
-
-/** Find the flat leaf at an in-bounds offset. Available units stop at the
- * visible input range, including dependent slices. Leaf identity can be rooted
- * across reentry; obtain its payload afresh after possible materialization. */
-void mal_string_get_leaf_range(
-    const MalString *string, usize offset, const MalString **leaf_out,
-    usize *leaf_offset_out, usize *available_out);
 
 MalStringSegment mal_string_flat_segment_resolved(MalString *string);
 

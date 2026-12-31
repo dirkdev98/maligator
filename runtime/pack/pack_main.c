@@ -1910,9 +1910,8 @@ int32_t mal_poc_code_unit(MalVm *vm, MalValue object, MalValue key) {
     if (!mal_value_is_string(object) || !mal_value_is_int32(key)) return -1;
     MalString *string = mal_value_to_string(object);
     i32 index = mal_value_to_i32(key);
-    // Ropes resolve through their leaves without flattening, so the read stays
-    // allocation-free like the string's own indexed property.
     if (index < 0 || (u32) index >= string->length) return -1;
+    mal_string_note_read(string);
     return mal_string_code_unit_at(string, (u32) index);
 }
 

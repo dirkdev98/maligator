@@ -1928,6 +1928,7 @@ static inline MalValue mal_vm_exact_numeric_typed_array_load(
 
 /** Read an in-bounds UTF-16 code unit. An uncached unit can allocate. */
 static inline MalValue mal_vm_string_index_value(MalVm *vm, MalString *string, usize index) {
+    mal_string_note_read(string);
     c16 unit = mal_string_code_unit_at(string, index);
     MalString *cached = mal_vm_cached_code_unit(vm, unit);
     return mal_value_from_string(cached != nullptr ? cached : mal_intrinsic_code_unit(vm, unit));

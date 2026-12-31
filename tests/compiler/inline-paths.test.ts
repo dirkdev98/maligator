@@ -43,6 +43,8 @@ const everyTime = [iterations, iterations + warmup] as const;
 const afterChange = [half, half + warmup] as const;
 /** The runtime constructs until it knows what the instances of a class end up like. */
 const untilLearned = [1, 40] as const;
+/** The runtime reads a concatenated text by position until that costs as much as a flat copy. */
+const untilFlat = [1, half - 1] as const;
 
 function guarded(counter: BoundedHelper): ReadonlyArray<Run> {
 	return [
@@ -1772,7 +1774,11 @@ export function run(mode, n) {
   const rope = "ab".repeat(n) + "cd".repeat(n);
   return probe(n, mode === "miss" ? 0 : mode === "change" ? n / 2 : n, slice, rope);
 }`,
-		runs: guarded("codeUnit"),
+		runs: [
+			{ mode: "hit", calls: { codeUnit: noSlowPath } },
+			{ mode: "miss", calls: { codeUnit: untilFlat } },
+			{ mode: "change", calls: { codeUnit: untilFlat } },
+		],
 	},
 	{
 		name: "a method of a string",

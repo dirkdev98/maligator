@@ -568,35 +568,6 @@ MalStringSegment mal_string_edge_segment(
     }
 }
 
-void mal_string_get_leaf_range(
-    const MalString *string, usize offset, const MalString **leaf_out,
-    usize *leaf_offset_out, usize *available_out
-) {
-    if (string == nullptr || offset >= string->length) abort();
-    usize available = string->length - offset;
-    for (;;) {
-        MAL_PERF_COUNT(string_iterator_nodes);
-        if (string->storage == MAL_STRING_STORAGE_DEPENDENT) {
-            offset += string->slice_offset;
-            string = string->parent;
-        } else if (string->storage == MAL_STRING_STORAGE_CONS) {
-            usize left_length = string->left->length;
-            if (offset >= left_length) {
-                offset -= left_length;
-                string = string->right;
-            } else {
-                if (available > left_length - offset) available = left_length - offset;
-                string = string->left;
-            }
-        } else {
-            *leaf_out = string;
-            *leaf_offset_out = offset;
-            *available_out = available;
-            return;
-        }
-    }
-}
-
 static void mal_string_iterator_push(MalStringIterator *iterator, MalStringIteratorPart part) {
     if (part.length == 0) return;
     if (iterator->count == iterator->capacity) {
@@ -1902,6 +1873,29 @@ MalStringSegment mal_string_flat_segment_resolved(MalString *string) {
     }
     if (!mal_string_try_get_segment(string, 0, string->length, &segment)) abort();
     return segment;
+}
+
+// Units copied in the time of one walk through a rope, on the low side.
+#define MAL_STRING_UNITS_PER_ROPE_READ 64
+#define MAL_STRING_ROPE_READS_MIN 8
+
+/** How often the ropes that were read last were. A rope is only compared, so it may be gone. */
+static _Thread_local struct {
+    const MalString *rope;
+    usize reads;
+} g_rope_reads[8];
+
+void mal_string_note_rope_read(MalString *rope) {
+    typeof(g_rope_reads[0]) *row = &g_rope_reads[(uptr) rope / sizeof(MalString) % countof(g_rope_reads)];
+    if (row->rope != rope) {
+        row->rope = rope;
+        row->reads = 0;
+    }
+    // Copying waits until the reads of this rope together cost as much. A text that grows between
+    // a few reads is another rope every time, and would otherwise be copied for every append.
+    if (++row->reads < MAL_STRING_ROPE_READS_MIN + rope->length / MAL_STRING_UNITS_PER_ROPE_READ) return;
+    row->rope = nullptr;
+    (void) mal_string_flat_segment_resolved(rope);
 }
 
 static u64 mal_string_hash_segment(u64 hash, const MalStringSegment *segment, bool long_hash) {
