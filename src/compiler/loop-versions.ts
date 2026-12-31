@@ -144,6 +144,11 @@ interface Access {
 	 * finds it at most the length of this receiver. Or -1, and the access compares.
 	 */
 	readonly limit: number;
+	/**
+	 * Whether every turn reads the same unit of a string, which nothing can change. The guard
+	 * reads that where it finds the key below the length, and no version reads it again.
+	 */
+	readonly still?: boolean;
 }
 
 /**
@@ -510,10 +515,13 @@ function staysQuiet(analysis: FamilyAnalysis): boolean {
 				innermost[block] === innermost[analysis.blockOf[fields]!]
 			)
 				continue;
+			if (op === Op.ViewRead && ir.a[index] === STRING_VIEW) {
+				const base = ir.operands[ir.b[index]! + 2]!;
+				if (innermost[block] === innermost[analysis.blockOf[base]!]) continue;
+				readsUnits.add(innermost[block]!);
+			}
 			if (innermost[block] === 0) return false;
 			fast.add(innermost[block]!);
-			if (op === Op.ViewRead && ir.a[index] === STRING_VIEW)
-				readsUnits.add(innermost[block]!);
 		}
 	const unguessed = blocksWithoutGuesses(ir, analysis);
 	const types = analysis.speculativeTypes;
@@ -1237,7 +1245,17 @@ function chooseLoops(
 						(value) => receivers.has(value),
 						(value) => numbers.has(value),
 					);
-					accesses.set(index, { receiver: receiver!, key: key!, limit });
+					// No handler is where the guard is.
+					const still =
+						!isInside(key!) &&
+						countsUp(key!) &&
+						ir.op[ir.blockStart[block + 1]! - 1] !== Op.Check;
+					accesses.set(index, {
+						receiver: receiver!,
+						key: key!,
+						limit: still ? -1 : limit,
+						still,
+					});
 					accessed++;
 				} else if (accessors.has(index)) fits = receiverOf(a)?.kind === DATA_VIEW;
 				else if (op === Op.CallMethod) {
@@ -1547,6 +1565,8 @@ class Copies {
 			);
 		}
 
+		// The units of strings that are the same in every turn.
+		const stillReads = new Map<number, number>();
 		// What the guard finds of each receiver, in the block after its test.
 		const bases = new Map<Receiver, number>();
 		const lengths = new Map<Receiver, number>();
@@ -1610,6 +1630,12 @@ class Copies {
 			else known.add(value);
 		}
 
+		for (const [index, { receiver, key, still }] of accesses) {
+			if (still !== true) continue;
+			const operands = [early(receiver.value), fromBefore(key), bases.get(receiver)!];
+			const [list, count] = [this.#list(operands), operands.length];
+			stillReads.set(index, this.#add(Op.ViewRead, STRING_VIEW, list, count, position));
+		}
 		for (const block of blocks) {
 			const body = graph.blocks[copied.get(block)!]!;
 			for (
@@ -1619,8 +1645,9 @@ class Copies {
 			) {
 				if (unitReads.has(index)) continue;
 				owner[index] = number;
+				const read = cellReads.get(index) ?? stillReads.get(index);
 				copyOf[index] =
-					cellReads.get(index) ??
+					read ??
 					this.#add(
 						ir.op[index]!,
 						ir.a[index]!,
@@ -1628,7 +1655,7 @@ class Copies {
 						ir.c[index]!,
 						ir.position[index]!,
 					);
-				if (!cellReads.has(index)) body.push(copyOf[index]!);
+				if (read === undefined) body.push(copyOf[index]!);
 				if (index === ir.blockStart[block + 1]! - 1) continue;
 				const others = this.definitions.get(index) ?? new Map<number, number>();
 				for (const copy of copied.values()) others.set(copy, copyOf[index]!);
@@ -1750,7 +1777,8 @@ class Copies {
 				// The step, the test for the end and the branch on it are in place.
 				if (cursor !== undefined && index >= cursor.step && index <= cursor.step + 2)
 					continue;
-				if (cellReads.has(index) || unitReads.has(index)) continue;
+				if (cellReads.has(index) || unitReads.has(index) || stillReads.has(index))
+					continue;
 				const copy = copyOf[index]!;
 				const op = ir.op[index]!;
 				if (kept.has(index)) {
@@ -1953,6 +1981,12 @@ class Copies {
 				}
 				test(this.#add(Op.Le, limit, lengths.get(receiver)!, 0, position));
 			}
+		for (const [index, read] of stillReads) {
+			const { receiver, key } = accesses.get(index)!;
+			const length = lengths.get(receiver)!;
+			test(this.#add(Op.Lt, fromBefore(key), length, 0, position));
+			body.push(read);
+		}
 		for (const access of lasting) askFields(access);
 		const passed: Array<number> = [];
 		for (let entry = 0; entry < ir.c[last]!; entry++)
