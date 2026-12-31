@@ -78,3 +78,17 @@ for (let at = 0; at < 40; at++)
 for (let at = 0; at < 40; at++)
 	reads.push(memo((made) => at + made, ["second", at].join("-")));
 console.log(reads.map((read) => read(true) + read(false)).join(" "));
+
+// Each half of a rotation converts an object by itself, which allocates.
+const rotate = (value) => (value >>> 25) | (value << 7);
+const converted = [];
+let conversions = 0;
+const counting = {
+	valueOf() {
+		converted.push({ text: `conversion ${conversions}` });
+		return 0x12345678 + conversions++;
+	},
+};
+const rotations = [];
+for (let at = 0; at < 20; at++) rotations.push(rotate(at % 2 === 0 ? counting : at));
+console.log(rotations.join(" "), converted.at(-1).text);

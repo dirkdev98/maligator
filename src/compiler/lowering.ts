@@ -3018,6 +3018,10 @@ function encode<Relocation>(
 	};
 	/** The frame offset of an entry of the vector that a call or helper reads from memory. */
 	const vectorWord = (entry: number) => vectorBase + entry * 8;
+	/** For the map of the next call: its callee may collect once it stored these fields. */
+	const keepFurtherFields = (count: number) => {
+		for (let entry = 0; entry < count; entry++) storedInFrame(vectorWord(entry));
+	};
 	/** Puts a boxed value in a register that the caller names, such as an argument's. */
 	const readInto = (to: General, value: number, doubleTemp = D3) =>
 		asm.move64(to, readBoxed(value, to, doubleTemp));
@@ -4966,18 +4970,22 @@ function encode<Relocation>(
 	 */
 	const rotateSlowly = (index: number, value: number, to: General) => {
 		const [object, first] = [vectorWord(0), vectorWord(1)];
+		const early = Math.min(ir.a[index]!, ir.b[index]!);
+		const late = Math.max(ir.a[index]!, ir.b[index]!);
 		const shift = (half: number) => {
-			site = half;
 			readInto(ARG3, ir.b[half]!);
 			callHelper(HELPERS.binary, (to) => asm.constant32(to, BINARY_CODES[ir.op[half]!]!));
 			checkException();
 		};
 		readInto(ARG2, value);
+		// The map of a call has the words that were stored for its own operation.
+		site = early;
 		asm.storeFrame(ARG2, object);
-		shift(Math.min(ir.a[index]!, ir.b[index]!));
+		shift(early);
+		site = late;
 		asm.storeFrame(RET, first);
 		asm.loadFrame(ARG2, object);
-		shift(Math.max(ir.a[index]!, ir.b[index]!));
+		shift(late);
 		asm.unbox(D3, RET);
 		asm.toInt32(T2, D3);
 		asm.loadFrame(T0, first);
@@ -5722,11 +5730,11 @@ function encode<Relocation>(
 		const checked = asm.label();
 		if (unchecked !== undefined) asm.bind(checked);
 		const taken = beginExit(HELPERS.callMethod, { constructs, enters: true });
-		const takesFields = furtherFields(ir, index) > 0;
+		const further = furtherFields(ir, index);
 		// A signature is the callee's own, so a miss passes them the ordinary way first.
 		const counted =
 			signature === undefined && direct === undefined
-				? passOrdinary(start + prefix, count, !takesFields && passesInRegisters(count))
+				? passOrdinary(start + prefix, count, further === 0 && passesInRegisters(count))
 				: 0;
 		// The read of a checked callee leaves out what only its captures need.
 		const needsCallee = unchecked === undefined || direct?.environment !== false;
@@ -5803,8 +5811,9 @@ function encode<Relocation>(
 			else {
 				passArguments(signature, start + prefix, count);
 				passReceiver(RECEIVER);
-				if (takesFields || usesVector(signature))
+				if (further > 0 || usesVector(signature))
 					asm.frameAddress(ARGS[ENTRY_VECTOR], vectorBase);
+				keepFurtherFields(further);
 			}
 			asm.call(inputs.callee(ir.a[index]!), returnOf(taken));
 		}
@@ -9724,8 +9733,7 @@ function encode<Relocation>(
 			const further = furtherFields(ir, index);
 			if (further > 0 || usesVector(signature))
 				asm.frameAddress(ARGS[ENTRY_VECTOR], vectorBase);
-			// The callee may collect once it stored them.
-			for (let entry = 0; entry < further; entry++) storedInFrame(vectorWord(entry));
+			keepFurtherFields(further);
 			asm.call(callee, returnOf(taken));
 			endExit(taken);
 			takeResult(index, signature);
