@@ -1511,8 +1511,10 @@ static void mal_poc_isolate_cleanup(MalVm *vm) {
 static usize mal_poc_own_state(MalPocIsolateState *state, MalPocDefinitionState *own, MalVm *vm,
     usize after, MalPocDefinition **rows, i32 first, i32 end, MalPocDefinitionLayout layout) {
     const usize bytes = mal_poc_layout_bytes(&layout);
-    own->allocated = vm == nullptr && bytes > 0 ? calloc(1, bytes) : nullptr;
-    if (vm == nullptr && bytes > 0 && own->allocated == nullptr) abort();
+    // Without cells and blocks there is no address to count from.
+    if (bytes == 0) return 0;
+    own->allocated = vm == nullptr ? calloc(1, bytes) : nullptr;
+    if (vm == nullptr && own->allocated == nullptr) abort();
     MalValue *cell = (MalValue *) (vm == nullptr ? own->allocated : (byte *) vm - after - bytes);
     own->cells = layout.cell_count > 0 ? cell : nullptr;
     own->cell_count = layout.cell_count;
