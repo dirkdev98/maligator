@@ -704,8 +704,8 @@ export function run(mode, n) {
 					stringEqualsCodeUnit: noSlowPath,
 				},
 			},
-			{ mode: "miss", calls: { codeUnit: everyTime } },
-			{ mode: "change", calls: { codeUnit: afterChange } },
+			{ mode: "miss", calls: { codeUnit: untilFlat } },
+			{ mode: "change", calls: { codeUnit: untilFlat } },
 			{
 				mode: "outside",
 				calls: { getElement: everyTime, stringEqualsCodeUnit: everyTime },
