@@ -4,6 +4,7 @@ import {
 	OBJECT_LAYOUT_OFFSET,
 	STATIC_CLASS_HIGH,
 	Value,
+	VM_ADDRESS_LOW,
 } from "../abi.ts";
 import { divisionMagic } from "../division.ts";
 import type {
@@ -54,6 +55,7 @@ import {
 	cmnImm,
 	cmp,
 	cmpImm,
+	cmpLsl,
 	cmpLsr,
 	cmpSp,
 	cmpSxtw,
@@ -210,6 +212,8 @@ export const DIRECT_OFFSET = 4095 * 8;
 const PROBE_STEP = 4096;
 /** Largest offset that a pair of 8-byte registers encodes. */
 const PAIR_OFFSET = 63 * 8;
+/** What the VM's register is when a compare shifts it by 32 bits. */
+const LEAST_OBJECT = BigInt(VM_ADDRESS_LOW) << 32n;
 /** Set in a label from `near`. */
 const NEAR = 2 ** 30;
 
@@ -313,6 +317,11 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		temp: General,
 		to: Label,
 	): void {
+		if (value === LEAST_OBJECT) {
+			this.emit(cmpLsl(a, VM, 32));
+			this.#branchOn(CONDITIONS[relation], to);
+			return;
+		}
 		const constant = temp === a ? TAG : temp;
 		this.constant64(constant, value);
 		this.branch64(relation, a, constant, to);
@@ -1110,10 +1119,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	/** `to` = true or false from a condition already in the flags: true is one above false. */
-	#booleanFromFlags(to: General, cond: Condition, temp: General): void {
-		this.emit(cset(temp, cond));
-		this.movConstant(to, Value.false);
-		this.emit(add(to, to, temp));
+	#booleanFromFlags(to: General, cond: Condition): void {
+		this.emit(cset(to, cond));
+		this.emit(orrImm(to, to, Value.false - Value.null));
+		this.emit(movk(to, STATIC_CLASS_HIGH, 3));
 	}
 
 	boolean(
@@ -1122,10 +1131,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		bits: 32 | 64,
 		a: General,
 		b: General,
-		temp: General,
+		_temp: General,
 	): void {
 		this.emit(bits === 32 ? cmpW(a, b) : cmp(a, b));
-		this.#booleanFromFlags(to, CONDITIONS[relation], temp);
+		this.#booleanFromFlags(to, CONDITIONS[relation]);
 	}
 
 	booleanImmediate(
@@ -1134,11 +1143,11 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		bits: 32 | 64,
 		a: General,
 		imm: number,
-		temp: General,
+		_temp: General,
 	): void {
 		if (bits === 32) this.#compare32Immediate(a, imm);
 		else this.#compare64Immediate(a, imm);
-		this.#booleanFromFlags(to, CONDITIONS[relation], temp);
+		this.#booleanFromFlags(to, CONDITIONS[relation]);
 	}
 
 	booleanDouble(
@@ -1146,10 +1155,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		test: DoubleTest,
 		a: Double,
 		b: Double,
-		temp: General,
+		_temp: General,
 	): void {
 		this.emit(fcmp(a, b));
-		this.#booleanFromFlags(to, doubleCondition(test), temp);
+		this.#booleanFromFlags(to, doubleCondition(test));
 	}
 
 	addDouble(to: Double, a: Double, b: Double): void {

@@ -494,6 +494,11 @@ export function addUxtw(d: Register, n: Register, m: Register): number {
 	return (0x8b204000 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
 }
 
+/** CMP x<n>, x<m>, LSL #amount */
+export function cmpLsl(n: Register, m: Register, amount: number): number {
+	return (cmp(n, m) | (unsigned(amount, 6, "cmp shift") << 10)) >>> 0;
+}
+
 /** CMP x<n>, x<m>, LSR #amount */
 export function cmpLsr(n: Register, m: Register, amount: number): number {
 	return (

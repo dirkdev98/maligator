@@ -293,6 +293,7 @@ static_assert(
 static_assert(MAL_POC_VM_CALL_ENTRIES_OFFSET == offsetof(MalVm, call_entries), "mal_poc.h call entries offset");
 static_assert(MAL_POC_VM_CALL_ENTRY_COUNT_OFFSET == offsetof(MalVm, function_capacity), "mal_poc.h call entry count offset");
 static_assert(sizeof(((MalVm *) nullptr)->function_capacity) == 4, "mal_poc.h call entry count size");
+static_assert(MAL_POC_VM_ADDRESS_LOW == MAL_VM_ADDRESS_LOW, "mal_poc.h VM address");
 static_assert(MAL_POC_VM_WORDS_OFFSET == offsetof(MalVm, compiled_words), "mal_poc.h compiled words offset");
 static_assert(
     MAL_REALMS || MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.primordial_bindings),

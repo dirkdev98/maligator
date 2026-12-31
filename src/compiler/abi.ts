@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 181;
+export const PACK_ABI_VERSION = 182;
 export const BUILTIN_RESULT_WORDS = 8;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
@@ -475,6 +475,8 @@ export const VM_ROOT_FRAME_HEAD_OFFSET = 48;
  */
 export const VM_CALL_ENTRIES_OFFSET = 64;
 export const VM_CALL_ENTRY_COUNT_OFFSET = 72;
+/** The low half of the address of every VM, which is the high half of the least object. */
+export const VM_ADDRESS_LOW = 0xfffd_0000;
 /** `offsetof(MalVm, compiled_words)`: where the VM has `VM_WORDS`. */
 export const VM_WORDS_OFFSET = 80;
 

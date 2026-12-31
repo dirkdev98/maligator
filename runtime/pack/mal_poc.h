@@ -118,6 +118,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * generated header lists. The pack writes them before the isolate runs any code.
  */
 #define MAL_POC_VM_WORDS_OFFSET 80
+#define MAL_POC_VM_ADDRESS_LOW 0xFFFD0000u
 
 /*
  * offsetof(MalVm, semantic_epochs.primordial_bindings): a uint64_t that equals

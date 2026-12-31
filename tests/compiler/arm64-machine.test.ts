@@ -184,10 +184,10 @@ describe("a destination that is an operand", () => {
 		expect(own).toContain(A.fadd(D3, D3, D4));
 	});
 
-	test("a boolean's temporary may hold the value it compares with", () => {
+	test("a boolean may replace the value it compares", () => {
 		expect(words((m) => m.boolean(1, "eq", 64, 1, TAG, TAG)).slice(0, 2)).toEqual([
 			A.cmp(1, TAG),
-			A.cset(TAG, A.Cond.EQ),
+			A.cset(1, A.Cond.EQ),
 		]);
 	});
 });

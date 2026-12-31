@@ -1949,6 +1949,13 @@ typedef struct MalCallable {
 void mal_vm_init(MalVm *vm, const MalRuntimeImage *program);
 
 /**
+ * The low half of the address of every VM, which is the high half of the least object. AArch64
+ * code has the VM in a register, and a compare can shift that by 32 bits. So what tests for an
+ * object there, which nearly every access to a property does, needs no constant.
+ */
+#define MAL_VM_ADDRESS_LOW ((u32) (MAL_VALUE_OBJECT >> 32))
+
+/**
  * `size` zeroed bytes that start with a MalVm for `mal_vm_init`, or null without memory. The
  * image's `isolate_bytes` lie in front of them, so that its code finds what it keeps per
  * isolate at the same distance from every VM.
