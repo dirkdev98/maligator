@@ -212,7 +212,7 @@ import { firstStoresOf } from "./first-stores.ts";
 import type { FirstStores } from "./first-stores.ts";
 import { LEAVING, mapFrame } from "./frame-maps.ts";
 import type { FrameCall, FrameStores } from "./frame-maps.ts";
-import { blocksWithoutGuesses } from "./granted-tests.ts";
+import { blocksOfOtherAnswers, blocksWithoutGuesses } from "./granted-tests.ts";
 import { COMMONJS_WRAPPER, ENTRY_LAUNCHER } from "./graph.ts";
 import {
 	isConstant,
@@ -2450,6 +2450,10 @@ function encode<Relocation>(
 	 * gave it.
 	 */
 	let checkedCall: { call: number; unchecked: Label; remembers: Label } | undefined;
+	/** The same for the test before a copied body, which the code goes on with. */
+	let checkedTest: { test: number; unchecked: Label; remembers: Label } | undefined;
+	/** Per block: one more than the test for a function that only another one gets past, or 0. */
+	let otherFunctions: Int32Array | undefined;
 	/** The next operation behind which code of another version comes in. */
 	let enteredAfter = Infinity;
 	/** The branch that an operation before it already took. */
@@ -4744,6 +4748,15 @@ function encode<Relocation>(
 				finishImmediate("eq", 32, TAG, 0, true);
 				return;
 			}
+			if (checkedTest?.test === index) {
+				const { unchecked, remembers } = checkedTest;
+				checkedTest = undefined;
+				if (targets.truthy !== targets.next) asm.jump(targets.truthy);
+				laterAt(unchecked, () =>
+					checkMethod(b, a, remembers, targets.falsy, targets.truthy),
+				);
+				return;
+			}
 			// A class has no entry for an ordinary call, and with realms no function has one.
 			if (!realms && ir.c[index] !== CalleeTest.constructs) {
 				openCallable(T1, readBoxed(b, T0), targets.falsy);
@@ -5978,6 +5991,33 @@ function encode<Relocation>(
 	};
 
 	/**
+	 * Goes to `checked` when the method that was read is the callee that code expects, and
+	 * otherwise to `miss`. From `remembers` on, the site at ROW keeps that it is.
+	 */
+	const checkMethod = (
+		read: number,
+		expected: number,
+		remembers: Label,
+		miss: Label,
+		checked: Label,
+	) => {
+		asm.zero(ROW);
+		asm.bind(remembers);
+		const callee = readBoxed(read, T1);
+		openCallable(LOADED, callee, miss);
+		asm.load64(T0, LOADED, PLAIN_FUNCTION_ENTRY_OFFSET);
+		asm.symbolAddress(TAG, inputs.entry(expected));
+		asm.branchNegation64(T0, TAG, false, miss);
+		asm.branchZero64(ROW, true, checked);
+		// A row that has it already goes for another shape than this one.
+		asm.load64(TAG, ROW, SITE_CACHE_OFFSET + CACHE_ANSWERED_SHAPE_OFFSET);
+		asm.branchTest32(TAG, 1, true, checked);
+		asm.move64(LOADED, callee);
+		callBody("checkedMethod");
+		asm.jump(checked);
+	};
+
+	/**
 	 * Calls the loaded function directly when its code is the callee's. The property or
 	 * binding read that loaded it already ran, so the comparison also covers a replaced
 	 * method, an override, a getter and a borrowed receiver.
@@ -6104,23 +6144,9 @@ function encode<Relocation>(
 		}
 		if (separate) asm.bind(returned);
 		if (unchecked !== undefined)
-			laterAt(unchecked, () => {
-				asm.zero(ROW);
-				asm.bind(remembers!);
-				const read = ir.operands[start]!;
-				const callee = readBoxed(read, T1);
-				openCallable(LOADED, callee, miss);
-				asm.load64(T0, LOADED, PLAIN_FUNCTION_ENTRY_OFFSET);
-				asm.symbolAddress(TAG, inputs.entry(ir.a[index]!));
-				asm.branchNegation64(T0, TAG, false, miss);
-				asm.branchZero64(ROW, true, checked);
-				// A row that has it already goes for another shape than this one.
-				asm.load64(TAG, ROW, SITE_CACHE_OFFSET + CACHE_ANSWERED_SHAPE_OFFSET);
-				asm.branchTest32(TAG, 1, true, checked);
-				asm.move64(LOADED, callee);
-				callBody("checkedMethod");
-				asm.jump(checked);
-			});
+			laterAt(unchecked, () =>
+				checkMethod(ir.operands[start]!, ir.a[index]!, remembers!, miss, checked),
+			);
 		if (!certain)
 			laterAt(miss, () => {
 				const passed = signature === undefined && direct === undefined;
@@ -6255,6 +6281,39 @@ function encode<Relocation>(
 		for (let between = index + 1; between < call; between++)
 			if (!isConstant(ir.op[between]!)) return -1;
 		return call;
+	};
+	/**
+	 * The test that ends the block of the method read at `index`, when that comes right behind
+	 * the read and asks whether it gave the function whose body follows, or -1.
+	 */
+	const testBehind = (index: number): number => {
+		const last = ir.blockStart[analysis.blockOf[index]! + 1]! - 1;
+		if (realms || ir.op[last] !== Op.Branch || enteredAfter < last) return -1;
+		const test = ir.a[last]!;
+		if (
+			ir.op[test] !== Op.IsCallee ||
+			ir.b[test] !== index ||
+			ir.c[test] !== CalleeTest.calls ||
+			test < index ||
+			body.fused[test] !== 1
+		)
+			return -1;
+		for (let between = index + 1; between < last; between++)
+			if (between !== test && !isConstant(ir.op[between]!)) return -1;
+		return test;
+	};
+	/** Whether only `test`, and code for another function than it asks for, needs the method. */
+	const onlyOthersRead = (index: number, test: number): boolean => {
+		otherFunctions ??=
+			blocksOfOtherAnswers(ir, analysis, (each) => ir.op[each] === Op.IsCallee) ??
+			new Int32Array(ir.blocks);
+		const { userStart, users } = analysis.uses;
+		for (let use = userStart[index]!; use < userStart[index + 1]!; use++) {
+			const user = users[use]!;
+			if (user !== test && otherFunctions[analysis.blockOf[user]!] !== test + 1)
+				return false;
+		}
+		return true;
 	};
 	/** The `SiteMethod` that a `MethodRead` gives in code that guesses, or the value itself. */
 	const foundMethod = (value: number) =>
@@ -12006,10 +12065,20 @@ function encode<Relocation>(
 					const isPlain = usual === undefined && op === Op.GetNamed;
 					const ownFirst = isPlain && readsOwnMethod(index);
 					// What a layout doesn't have is read out of line, where no call follows.
-					const call = isPlain && !ownFirst && !proofMissed ? callBehind(index) : -1;
+					const merges = isPlain && !ownFirst && !proofMissed;
+					const call = merges ? callBehind(index) : -1;
+					const test = merges && call < 0 ? testBehind(index) : -1;
 					open();
 					if (ownFirst) loadOwnField(miss);
-					else if (call >= 0) {
+					else if (test >= 0) {
+						fused = true;
+						checkedTest = { test, unchecked: done, remembers: asm.label() };
+						const at = rowOfPrototype("complemented", stateOffset, other, cell);
+						if (exitRoots !== undefined || !onlyOthersRead(index, test)) {
+							asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
+							resultBoxed(index, LOADED);
+						}
+					} else if (call >= 0) {
 						fused = true;
 						const remembers = asm.label();
 						checkedCall = { call, unchecked: done, remembers };
@@ -12029,8 +12098,9 @@ function encode<Relocation>(
 						inheritedValue(stateOffset, usual === undefined ? own : other, usual, cell);
 						resultBoxed(index, LOADED);
 					}
-					if (checkedCall !== undefined) {
-						const { remembers } = checkedCall;
+					const checks = checkedCall ?? checkedTest;
+					if (checks !== undefined) {
+						const { remembers } = checks;
 						// An own function misses the row each time, and one of the prototype once.
 						laterAt(other, () => {
 							loadOwnField(miss, remembers);
