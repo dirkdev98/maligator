@@ -28,6 +28,7 @@ describe.each([
 		["takes whatever comes for what a method reads of its receiver", "guessed-fields"],
 		["stores a number over an element that it just read", "numbers-over-elements"],
 		["never takes the bits of a NaN for another value", "nan-payloads"],
+		["adds what is wider than an int32 to what came right before", "digest-rounds"],
 	])("%s", (_behaviour, name) => {
 		const fixture = `tests/local/${name}.mjs`;
 		const binary = buildNativeBinary({
