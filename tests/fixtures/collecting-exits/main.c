@@ -111,6 +111,19 @@ static MalValue probe(
     return result;
 }
 
+/* The entry that steps an iterator shares the field of the numbers entry, and `next` has no other. */
+static MalValue probe_step(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalEnv *env,
+    MalValue callee, void *entry_state
+) {
+    i32 index = mal_function_object_function_index(mal_value_to_function_object(callee));
+    Stacks before = stacks_of(vm);
+    MalValue result =
+        own[index].iterator_next(vm, this_value, args, arg_count, new_target, env, callee, entry_state);
+    require_balanced(vm, before, index);
+    return result;
+}
+
 int main(int argc, char **argv) {
     MalPocIsolate *isolate = mal_poc_isolate_new(argc, argv);
     MalVm *vm = mal_poc_isolate_vm(isolate);
@@ -125,7 +138,8 @@ int main(int argc, char **argv) {
     for (usize index = 0; index < count; index++) {
         if (functions[index].compiled == nullptr) continue;
         functions[index].compiled = probe;
-        functions[index].numbers = nullptr;
+        if (functions[index].has_iterator_next) functions[index].iterator_next = probe_step;
+        else functions[index].numbers = nullptr;
     }
     int status = mal_poc_isolate_run(isolate);
     fprintf(stderr, "balanced calls: %lld\n", (long long) calls);
