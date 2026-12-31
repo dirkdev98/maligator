@@ -2977,6 +2977,9 @@ static inline bool mal_vm_accessor_row_receiver(MalValue value) {
     return type == MAL_HEAP_OBJECT || mal_ic_internal_state_receiver(type);
 }
 
+/** The receiver layouts that an inherited accessor row can hold. */
+#define MAL_IC_ACCESSOR_ROWS 2
+
 /** An inherited accessor row's second receiver shape, kept where those rows store no
  * other pointer; its first prototype is `proto_object[2]`. */
 static inline const struct MalShape *mal_ic_accessor_alternate_shape(const MalInlineCache *ic) {
@@ -3023,7 +3026,8 @@ static inline bool mal_vm_inherited_accessor_row_holds(
         *accessor = ic->value;
         return true;
     }
-    if (ic->poly_count == 2 && mal_object_shape(object) == mal_ic_accessor_alternate_shape(ic) &&
+    if (ic->poly_count == MAL_IC_ACCESSOR_ROWS &&
+        mal_object_shape(object) == mal_ic_accessor_alternate_shape(ic) &&
         prototype == ic->proto_object[2]) {
         *accessor = mal_ic_accessor_alternate_value(ic);
         return true;

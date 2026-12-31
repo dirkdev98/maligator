@@ -368,6 +368,12 @@ static inline bool mal_vm_string_to_property_key_impl(
         *key_out = (MalKey) {.kind = MAL_KEY_STRING, .value = value};
         return true;
     }
+    // Only strings that are no index get into the memo.
+    MalString *atom = mal_vm_memoized_atom(vm, string);
+    if (atom != nullptr) {
+        *key_out = (MalKey) {.kind = MAL_KEY_STRING, .value = mal_value_from_string(atom)};
+        return true;
+    }
     return mal_vm_string_to_property_key_slow(vm, value, key_out, atomize);
 }
 
@@ -2059,7 +2065,7 @@ mal_vm_property_try_load_static_mode(
         }
         // A script getter's call belongs to the miss path, outside this noncollecting probe.
         if (!mal_value_is_native_function_object(ic->value) &&
-            (ic->poly_count != 2 ||
+            (ic->poly_count != MAL_IC_ACCESSOR_ROWS ||
              !mal_value_is_native_function_object(mal_ic_accessor_alternate_value(ic)))) {
             return (MalStaticPropertyProbeResult) {.hit = false};
         }
@@ -5073,7 +5079,7 @@ static bool mal_ic_try_extend_inherited_accessor(
     ic->entry = (void *) mal_object_shape(object);
     ic->proto_object[2] = mal_object_prototype(object);
     mal_ic_set_accessor_alternate_value(ic, accessor);
-    ic->poly_count = 2;
+    ic->poly_count = MAL_IC_ACCESSOR_ROWS;
     return true;
 }
 
@@ -6465,6 +6471,22 @@ static __attribute__((noinline)) void mal_vm_op_store_property_named_slow(
 }
 
 /*
+ * A store under a name that the program just made. The tables know it by its atom, and the
+ * search for that is apart so that the other stores need no frame.
+ */
+static __attribute__((noinline)) void mal_vm_op_store_property_made(
+    MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict
+) {
+    MalKey name;
+    if (mal_vm_to_property_query(vm, key_value, &name) && name.kind == MAL_KEY_STRING &&
+        name.value != key_value) {
+        mal_vm_op_store_property_named(vm, object_value, name.value, value, strict);
+        return;
+    }
+    mal_vm_op_store_property_named_slow(vm, object_value, key_value, value, strict);
+}
+
+/*
  * The keys of a computed store vary, so it asks the tables that all sites share instead of
  * keeping a row. Objects whose stores have more to do than change a field take the slow path.
  */
@@ -6482,16 +6504,17 @@ void mal_vm_op_store_property_named(
             return;
         }
         if (mal_value_is_string(key_value) && !mal_ic_key_is_stable_string(key_value)) {
-            const MalString *string = mal_value_to_string(key_value);
-            MalString *atom = string->array_index_impossible ? mal_vm_memoized_atom(vm, string) : nullptr;
-            if (atom != nullptr) {
-                key_value = mal_value_from_string(atom);
-                own = &vm->property_stub[mal_stub_hash(mal_object_shape(object), key_value)];
-                if (own->shape == mal_object_shape(object) && own->key == key_value &&
-                    mal_vm_can_overwrite_data(own->attrs)) {
-                    mal_object_field_store_shaped(object, own->slot, value);
-                    return;
-                }
+            MalString *atom = mal_vm_memoized_atom(vm, mal_value_to_string(key_value));
+            if (atom == nullptr) {
+                mal_vm_op_store_property_made(vm, object_value, key_value, value, strict);
+                return;
+            }
+            key_value = mal_value_from_string(atom);
+            own = &vm->property_stub[mal_stub_hash(mal_object_shape(object), key_value)];
+            if (own->shape == mal_object_shape(object) && own->key == key_value &&
+                mal_vm_can_overwrite_data(own->attrs)) {
+                mal_object_field_store_shaped(object, own->slot, value);
+                return;
             }
         }
         if (mal_value_is_symbol(key_value)) {

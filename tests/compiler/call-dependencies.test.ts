@@ -204,3 +204,35 @@ test("an edit that changes what a call resolves to changes an answer its reader 
 	expect(missed).toEqual([]);
 	expect([...differing]).toEqual([...readers.keys()]);
 });
+
+test("moving a method to a prototype changes an answer that its callers asked for", () => {
+	const outline = (id: string, source: string) =>
+		analyzeModule(id, "dependency", source, { digest: sha256 }).outline;
+	const run = `function run(s) { ${marked("return s + 1")} }`;
+	const reader = outline("reader.js", "export function read(o, s) { return o.run(s) }");
+	const before = outline(
+		"method.js",
+		`function mark() {} const made = {}; made.run = ${run};`,
+	);
+	const after = outline(
+		"method.js",
+		`function mark() {} function Made() {} Made.prototype.run = ${run};`,
+	);
+	const read = (method: ModuleOutline) => {
+		const asked = new Map<ReadKey, true>();
+		const scope = {
+			exportsOf: (id: string) => (id === method.id ? method : reader).exports,
+			resolve: resolveSpecifier,
+			outlineOf: (id: string) => (id === method.id ? method : reader),
+			storing: () => [method.id],
+			read: (id: string, key: ReadKey) => void (id === method.id && asked.set(key, true)),
+		};
+		const targets = reader.families.map(({ calls }) =>
+			resolveCalls(scope, reader, calls),
+		);
+		return { answer: JSON.stringify(targets), asked };
+	};
+	const { answer, asked } = read(before);
+	expect(answer).not.toBe(read(after).answer);
+	expect(changedAnswers(before, after, asked).changed).not.toEqual([]);
+});

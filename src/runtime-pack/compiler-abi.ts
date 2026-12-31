@@ -20,8 +20,12 @@ import {
 	RUNTIME,
 	runtimeEntrySymbol,
 } from "../compiler/runtime-operations.ts";
-import { emitDispatch, SHARED_BODIES } from "../compiler/shared-code.ts";
-import type { SharedCode, SharedCodeTarget } from "../compiler/shared-code.ts";
+import { emitDispatch, emitNamedHelper, SHARED_BODIES } from "../compiler/shared-code.ts";
+import type {
+	NamedHelper,
+	SharedCode,
+	SharedCodeTarget,
+} from "../compiler/shared-code.ts";
 import { TYPEOF_ANSWERS } from "../compiler/value-types.ts";
 import type { X64Relocation } from "../compiler/x64/assembler.ts";
 import { roles as x64Roles, X64Machine } from "../compiler/x64/machine.ts";
@@ -287,6 +291,18 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 		"MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_INTERNAL_FLAGS | MAL_SHAPE_DEFERRED_DATA",
 	ISOLATE_PROTOTYPE_EPOCH_OFFSET: "offsetof(MalIsolateLocals, prototype_chain_epoch)",
 	ISOLATE_ADDITIONS_OFFSET: "offsetof(MalIsolateLocals, object_set_sites)",
+	ISOLATE_CONSTRUCTIONS_OFFSET: "offsetof(MalIsolateLocals, constructions)",
+	CONSTRUCTION_ROWS_BITS: "MAL_POC_CONSTRUCTION_ROWS_BITS",
+	CONSTRUCTION_ADDRESS_SHIFT: "MAL_POC_CONSTRUCTION_ADDRESS_SHIFT",
+	VM_RUNTIME_IMAGE_OFFSET: "offsetof(MalVm, runtime_image)",
+	IMAGE_FUNCTION_COUNT_OFFSET: "offsetof(MalRuntimeImage, function_count)",
+	IMAGE_FUNCTIONS_OFFSET: "offsetof(MalRuntimeImage, functions)",
+	DEFINITION_SIZE: "sizeof(MalFunction)",
+	DEFINITION_CODE_OFFSET: "offsetof(MalFunction, compiled)",
+	DEFINITION_KIND_OFFSET: "offsetof(MalFunction, kind)",
+	DEFINITION_KIND_NORMAL: "MAL_FUNCTION_KIND_NORMAL",
+	DEFINITION_DERIVED_OFFSET: "offsetof(MalFunction, is_derived_constructor)",
+	DEFINITION_HAS_PROTOTYPE_OFFSET: "offsetof(MalFunction, has_prototype)",
 	ADDITION_ROWS_BITS: "__builtin_ctz(MAL_OBJECT_SET_SITES)",
 	ADDITION_ROW_SIZE: "sizeof(MalObjectSetSite)",
 	ADDITION_KEY_SPREAD: "MAL_OBJECT_SET_KEY_SPREAD",
@@ -309,6 +325,12 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	CACHE_TABLE_ROW_OFFSET: "offsetof(MalInlineCache, entry)",
 	CACHE_MODE_OWN_TABLE: "MAL_IC_MODE_OWN_TABLE",
 	CACHE_MODE_OWN_ACCESSOR_SLOT: "MAL_IC_MODE_OWN_ACCESSOR_SLOT",
+	CACHE_MODE_INHERITED_GETTER: "MAL_IC_MODE_INHERITED_GETTER",
+	CACHE_MODE_INHERITED_SETTER: "MAL_IC_MODE_INHERITED_SETTER",
+	CACHE_NO_SLOT: "MAL_IC_VALUE_SLOT",
+	CACHE_ACCESSOR_ROWS: "MAL_IC_ACCESSOR_ROWS",
+	CACHE_OTHER_ACCESSOR_SHAPE_OFFSET: "offsetof(MalInlineCache, entry)",
+	CACHE_OTHER_ACCESSOR_OFFSET: "offsetof(MalInlineCache, poly_data)",
 	CACHE_MODE_MISSING: "MAL_IC_MODE_MISSING",
 	CACHE_MISSING_SHAPES_OFFSET: "offsetof(MalInlineCache, exact_missing.shapes)",
 	CACHE_SIZE: "sizeof(MalInlineCache)",
@@ -335,6 +357,7 @@ const COMPILER_ONLY: ReadonlySet<string> = new Set([
 	"DATA_VIEW_CALLBACKS",
 	"KEPT_HELPERS",
 	"SHARED_CODE",
+	"RUNTIME_HALVES",
 	"KEPT_REGISTERS",
 	"KEEP_GENERAL",
 	"KEEP_DOUBLE",
@@ -487,14 +510,16 @@ function perPack(
 
 /** The bodies whose sites keep no value in the word scratch. */
 const WORD_SCRATCH_BODIES: ReadonlySet<SharedCode> = new Set([
+	"construct",
 	"newObject",
 	"privateShape",
 	"siteStore",
 ]);
 
 /**
- * The machine code of `SHARED_CODE`, as rows of `MAL_POC_SHARED_CODE(M)` per kind of pack. A
- * pack that counts what its helpers do, or checks each call of one, leaves every read to them.
+ * The machine code of `SHARED_CODE` and of the helpers in `RUNTIME_HALVES`, as rows of
+ * `MAL_POC_SHARED_CODE(M)` per kind of pack. A pack that counts what its helpers do, or checks
+ * each call of one, leaves every access to C.
  */
 function sharedAssembly(): ReadonlyArray<string> {
 	return [
@@ -507,28 +532,46 @@ function sharedAssembly(): ReadonlyArray<string> {
 }
 
 function sharedRows(leavesReads: boolean): ReadonlyArray<string> {
-	return perPack("MAL_POC_SHARED_CODE(M)", (write) =>
-		(Object.keys(abi.SHARED_CODE) as Array<SharedCode>)
-			.map((name) => {
-				const code = write((asm, target) => {
-					asm.beginShared();
-					asm.reserveWordScratch?.(WORD_SCRATCH_BODIES.has(name));
-					if (name === "dispatch")
-						emitDispatch(asm, target, {
-							enter: () => asm.continueAtRegister(target.roles.T0),
-							bound: true,
-							runtime: (symbol) => asm.continueAt(symbol),
-						});
-					else {
-						const leave = () => asm.returnFromShared();
-						SHARED_BODIES[name](asm, { ...target, leavesReads }, leave);
-						leave();
-					}
-				});
-				return `M(${abi.SHARED_CODE[name].slice(1)}, ${code})`;
-			})
-			.join(" "),
-	);
+	return perPack("MAL_POC_SHARED_CODE(M)", (write) => {
+		const row = (
+			symbol: string,
+			body: (asm: Machine, target: SharedCodeTarget) => void,
+			usesWordScratch = false,
+		) => {
+			const code = write((asm, target) => {
+				asm.beginShared();
+				asm.reserveWordScratch?.(usesWordScratch);
+				body(asm, target);
+			});
+			return `M(${symbol.slice(1)}, ${code})`;
+		};
+		return [
+			...(Object.keys(abi.SHARED_CODE) as Array<SharedCode>).map((name) =>
+				row(
+					abi.SHARED_CODE[name],
+					(asm, target) => {
+						if (name === "dispatch")
+							emitDispatch(asm, target, {
+								enter: () => asm.continueAtRegister(target.roles.T0),
+								bound: true,
+								runtime: (symbol) => asm.continueAt(symbol),
+							});
+						else {
+							const leave = () => asm.returnFromShared();
+							SHARED_BODIES[name](asm, { ...target, leavesReads }, leave);
+							leave();
+						}
+					},
+					WORD_SCRATCH_BODIES.has(name),
+				),
+			),
+			...(Object.keys(abi.RUNTIME_HALVES) as Array<NamedHelper>).map((name) =>
+				row(abi.HELPERS[name], (asm, target) =>
+					emitNamedHelper(asm, { ...target, leavesReads }, name),
+				),
+			),
+		].join(" ");
+	});
 }
 
 function keptAssembly(): ReadonlyArray<string> {

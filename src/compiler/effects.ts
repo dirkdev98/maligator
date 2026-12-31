@@ -334,6 +334,16 @@ export function callsProgram(ir: Pick<FamilyIr, "op" | "a">, index: number): boo
 }
 
 /**
+ * Whether operation `op` enters a function, after which nothing waits for a poll: the code
+ * of the program polls at its entry, and `mal_poc_poll_call` does it for any other callee.
+ */
+function entersFunction(op: number): boolean {
+	return (
+		op === Op.Call || op === Op.CallValue || op === Op.CallMethod || isGuardedCall(op)
+	);
+}
+
+/**
  * Whether operation `index` may allocate more than its code says, such as the text of a
  * concatenation, the digits of a BigInt or whatever a callee makes. A literal or a
  * closure takes no more than a few words per activation, which the stack bounds, and a
@@ -384,7 +394,7 @@ function allocatesByData(
  * neither, so the garbage its frames make on the way up would grow with its depth and
  * its data. An activation is only part of such a recursion while it waits for code of
  * the program, and what it called polled for itself, so a return needs a poll where
- * something may have allocated since a call.
+ * something may have allocated since the last call.
  *
  * Other operations reach such code through the runtime, for a getter or a conversion.
  * The runtime polls when that returns, so the function needs no poll for them. `exitRead`
@@ -395,15 +405,16 @@ export function pollingReturns(
 	types: ArrayLike<number>,
 ): ReadonlySet<number> {
 	const returns = new Set<number>();
-	/** Per block, from its start: 0 before any call, 1 after one, 2 after an allocation since. */
+	/** Per block, from its start: 0 before any call, 1 after one, 2 after an allocation since the last. */
 	const since = new Int8Array(ir.blocks).fill(-1);
 	since[0] = 0;
 	const work = [0];
 	for (let block = work.pop(); block !== undefined; block = work.pop()) {
 		let state = since[block]!;
 		const end = ir.blockStart[block + 1]!;
-		for (let index = ir.blockStart[block]!; index < end && state < 2; index++) {
-			if (state === 1 && allocatesByData(ir, types, index)) state = 2;
+		for (let index = ir.blockStart[block]!; index < end; index++) {
+			if (entersFunction(ir.op[index]!)) state = 1;
+			else if (state === 1 && allocatesByData(ir, types, index)) state = 2;
 			else if (state === 0 && callsProgram(ir, index)) state = 1;
 		}
 		if (state === 2 && ir.op[end - 1] === Op.Return) returns.add(end - 1);

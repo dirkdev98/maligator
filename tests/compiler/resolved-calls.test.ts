@@ -109,6 +109,41 @@ describe("a CommonJS export with one source is called directly", () => {
 	])("not with %s", staysDynamic);
 });
 
+describe("a guard expects a method where the program stores it", () => {
+	/** Per method that `use` compares one with: whether the receiver itself has it. */
+	const places = (source: string) => {
+		const { ir } = planUse({ "main.js": source });
+		return ir.op.reduce<Array<boolean>>((found, op, index) => {
+			if (op !== Op.GuardedCallMethod) return found;
+			const callee = ir.callees[ir.a[index]!]!;
+			return [...found, callee.kind === "symbol" && callee.own === true];
+		}, []);
+	};
+	const use = "export function use(o, i) { return o.run(i) }";
+	test.each([
+		[
+			"an object literal",
+			`export const a = { k: 1, run(i) { return this.k + i } }; ${use}`,
+		],
+		[
+			"an object, by an assignment",
+			`export const a = { k: 1 }; a.run = function (i) { return this.k + i }; ${use}`,
+		],
+		["a class itself", `export class A { static run(i) { return i + 1 } } ${use}`],
+	])("%s", (_, source) => expect(places(source)).toEqual([true]));
+	test.each([
+		["the prototype of a class", `export class A { run(i) { return i + 1 } } ${use}`],
+		[
+			"the prototype of a function",
+			`export function A() {} A.prototype.run = function (i) { return i + 1 }; ${use}`,
+		],
+		[
+			"an object that is the prototype of a function",
+			`export function A() {} A.prototype = { run(i) { return i + 1 } }; ${use}`,
+		],
+	])("%s", (_, source) => expect(places(source)).toEqual([false]));
+});
+
 describe("a method of the one class a receiver can have is called directly", () => {
 	test.each<Case>([
 		[

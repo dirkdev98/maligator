@@ -298,6 +298,9 @@ export interface CallDefinitions {
 	readonly returns: ReadonlyArray<readonly [family: string, value: Found]>;
 }
 
+/** The object that a method is called on, or the prototype of that. */
+export type MemberPlace = "receiver" | "prototype";
+
 /** A family's part of its declaration's description. */
 export interface FamilyCalls {
 	readonly numberEntry?: Signature;
@@ -306,6 +309,8 @@ export interface FamilyCalls {
 	readonly needsNew?: true;
 	/** As `fillsReceiver` says. */
 	readonly fills?: true;
+	/** Which object has it where a call reads it as a member, when the module stores it in one. */
+	readonly place?: MemberPlace;
 	/** It runs direct `eval`, which can store to any binding of the module. */
 	readonly evaluates?: true;
 	readonly requests?: ReadonlyArray<CallRequest>;
@@ -529,6 +534,7 @@ export function describeCalls(
 			...(direct === undefined ? {} : { direct }),
 			needsNew: isClass ? true : undefined,
 			fills: !body.evaluates && fillsReceiver(ir) ? true : undefined,
+			place: reader.placeOf(body),
 			evaluates: body.evaluates ? true : undefined,
 			requests: requests.length > 0 ? requests : undefined,
 			callbacks: callbacks.length > 0 ? callbacks : undefined,
@@ -771,6 +777,7 @@ class CallOrigins {
 	#privateCells: ReadonlyMap<Origin, ReadonlyArray<Store>> | undefined;
 	#links: ReadonlyMap<Origin, Store> | undefined;
 	#methodStores: Map<Body, Array<Store>> | undefined;
+	#prototypes: Set<Origin> | undefined;
 	#exactContexts: ReadonlyMap<string, ReadonlyArray<CellStore>> | null | undefined;
 	#instances: ReadonlyMap<string, ReadonlyArray<Store>> | undefined;
 
@@ -1704,6 +1711,32 @@ class CallOrigins {
 		return isClass || body.ir.constructible
 			? step(rooted(Root.function, body.name), "new")
 			: NONE;
+	}
+
+	/** Where a call finds the method of a family, by all that the module stores it in. */
+	placeOf(body: Body): MemberPlace | undefined {
+		let place: MemberPlace | undefined;
+		for (const store of this.#storesOfMethods().get(body) ?? []) {
+			const objects = this.originOf(store.body, store.object);
+			if (objects.length === 0) return undefined;
+			for (const object of objects) {
+				const isPrototype = object.endsWith(PROTOTYPE) || this.#isPrototype(object);
+				const found = isPrototype ? "prototype" : "receiver";
+				if (place !== undefined && place !== found) return undefined;
+				place = found;
+			}
+		}
+		return place;
+	}
+
+	/** Whether the module makes an object the `prototype` of a function, as older classes do. */
+	#isPrototype(object: Origin): boolean {
+		this.#prototypes ??= new Set(
+			(this.#stores.get("prototype") ?? []).flatMap((store) =>
+				this.originOf(store.body, store.value),
+			),
+		);
+		return this.#prototypes.has(object);
 	}
 
 	/** The stores of each closure that isn't a class to a member of some object. */

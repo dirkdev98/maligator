@@ -1,6 +1,16 @@
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { buildNativeBinary, runToStdout, STRESS_ENV } from "../../src/test-harness.ts";
+import { resolveBuildConfig } from "../../src/build-config.ts";
+import {
+	buildBackendPairFromOneProgramImage,
+	buildNativeBinary,
+	runToStdout,
+	STRESS_ENV,
+} from "../../src/test-harness.ts";
+import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 
 function icStat(stderr: string, name: string): number {
 	const line = stderr
@@ -33,5 +43,25 @@ describe("inherited properties on builtin receivers", () => {
 		expect(runToStdout(binary, { env: STRESS_ENV })).toBe(
 			"INHERITED BUILTIN RECEIVER PASS\n",
 		);
+	});
+
+	it("come from the prototype at a site that knows the receiver, until something changes", () => {
+		const fixture = "tests/local/exotic-method-rows.cjs";
+		const outDir = mkdtempSync(join(tmpdir(), "mal-exotic-method-rows-"));
+		try {
+			const expected = nodeReferenceOutput([fixture]);
+			const { compiled, interpreted } = buildBackendPairFromOneProgramImage({
+				fixture,
+				name: "exotic-method-rows",
+				outDir,
+				config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
+			});
+			for (const binary of [compiled, interpreted]) {
+				expect(runToStdout(binary)).toBe(expected);
+				expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+			}
+		} finally {
+			rmSync(outDir, { recursive: true, force: true });
+		}
 	});
 });

@@ -41,6 +41,8 @@ interface PathRow {
 const noSlowPath = [0, warmup] as const;
 const everyTime = [iterations, iterations + warmup] as const;
 const afterChange = [half, half + warmup] as const;
+/** The runtime constructs until it knows what the instances of a class end up like. */
+const untilLearned = [1, 40] as const;
 
 function guarded(counter: BoundedHelper): ReadonlyArray<Run> {
 	return [
@@ -1213,7 +1215,6 @@ function inheritedMethod(
 	make: string,
 	name: string,
 	call: string,
-	otherPrototype: Bounds = { getNamed: [1, 2 * warmup] },
 ): PathRow {
 	return {
 		name: `a method that ${kind} inherits`,
@@ -1251,7 +1252,7 @@ export function run(mode, n) {
 			{ mode: "hit", calls: { getNamed: noSlowPath } },
 			{ mode: "own", calls: {} },
 			{ mode: "getter", calls: {} },
-			{ mode: "prototype", calls: otherPrototype },
+			{ mode: "prototype", calls: { getNamed: [1, 2 * warmup] } },
 			{ mode: "dictionary", calls: {} },
 		],
 	};
@@ -1262,14 +1263,7 @@ const builtinMethods: ReadonlyArray<PathRow> = [
 	inheritedMethod("a Set", "(at) => new Set([at])", "delete", "i & 3"),
 	inheritedMethod("an Array", "(at) => [at, 2]", "indexOf", "i & 3"),
 	inheritedMethod("a RegExp", "(at) => (at === 0 ? /a/ : /b/)", "test", '"a"'),
-	inheritedMethod(
-		"a function",
-		"(at) => () => at",
-		"call",
-		"undefined",
-		// It has a storage record of its own then.
-		{ getNamed: afterChange },
-	),
+	inheritedMethod("a function", "(at) => () => at", "call", "undefined"),
 	{
 		name: "method names that built-in objects can have as their own",
 		source: `
@@ -1827,17 +1821,13 @@ export function run(mode, n) {
   return total;
 }`,
 		runs: [
-			...["hit", "lead", "new"].map((mode) => ({
+			...["hit", "lead"].map((mode) => ({
 				mode,
 				calls: { array: [0, 0], spread: [0, 0], spreadRest: everyTime } as const,
 			})),
-			...["default", "super"].map((mode) => ({
+			...["new", "default", "super"].map((mode) => ({
 				mode,
-				calls: {
-					array: [0, 0],
-					spread: [0, 0],
-					spreadRest: [2 * iterations, 2 * iterations + warmup],
-				} as const,
+				calls: { array: [0, 0], spread: [0, 0], spreadRest: untilLearned } as const,
 			})),
 			{
 				mode: "kept",

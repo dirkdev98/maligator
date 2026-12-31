@@ -479,6 +479,7 @@ const ANSWERS = {
 				needsNew: family.calls?.needsNew === true,
 				direct: family.calls?.direct,
 				fills: family.calls?.fills === true,
+				place: family.calls?.place,
 				syncGenerator: family.syncGenerator,
 			}
 		);
@@ -615,6 +616,7 @@ export function changedAnswers(
 		({ calls }) => [
 			calls?.needsNew,
 			calls?.fills,
+			calls?.place,
 			calls?.direct,
 			calls?.copy,
 			calls?.result,

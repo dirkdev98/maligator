@@ -1968,13 +1968,13 @@ static __attribute__((noinline)) MalValue execute(
         case MAL_OP_GET_NAMED:
             result = binding->vm != nullptr
                 ? mal_poc_dynamic_get(vm, values[a], operation->name, site_at(state, operation->state))
-                : mal_poc_get(vm, values[a], operation->name, site_at(state, operation->state));
+                : mal_poc_get_in_runtime(vm, values[a], operation->name, site_at(state, operation->state));
             break;
         case MAL_OP_SET_NAMED:
-            mal_poc_set(vm, values[a], operation->name, site_at(state, operation->state), values[c]);
+            mal_poc_set_in_runtime(vm, values[a], operation->name, site_at(state, operation->state), values[c]);
             break;
         case MAL_OP_SET_NAMED_SLOPPY:
-            mal_poc_set_sloppy(vm, values[a], operation->name, site_at(state, operation->state), values[c]);
+            mal_poc_set_sloppy_in_runtime(vm, values[a], operation->name, site_at(state, operation->state), values[c]);
             break;
         case MAL_OP_GET_ELEMENT: {
             MalPocSite *site = site_at(state, operation->state);
@@ -2017,7 +2017,7 @@ static __attribute__((noinline)) MalValue execute(
             // generic path is the same program.
             found[0] = mal_poc_global(vm, operation->math, site_at(state, operation->state));
             if (exception_pending(vm)) break;
-            found[1] = mal_poc_get(vm, found[0], operation->name, site_at(state, operation->state) + 1);
+            found[1] = mal_poc_get_in_runtime(vm, found[0], operation->name, site_at(state, operation->state) + 1);
             if (exception_pending(vm)) break;
             gather(list, values, family->operands, b, c);
             result = mal_poc_call_method(

@@ -578,6 +578,11 @@ export interface Machine<Relocation = unknown> {
 	labelOffset(label: Label): number;
 	/** Goes on in other code, which returns where this code would. Only code of the pack does. */
 	continueAt(symbol: string): void;
+	/**
+	 * The same for code that writes to the `Target.stackArguments` of its caller, whether or not
+	 * this code's caller keeps any.
+	 */
+	continueAtLikeSite(symbol: string): void;
 	continueAtRegister(to: General): void;
 	/**
 	 * One without a register goes to the lowest words of the frame, `Target.stackArguments`

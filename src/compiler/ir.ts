@@ -669,6 +669,8 @@ export type CalleeRef =
 			readonly version?: KindEntry;
 			readonly direct?: DirectEntry;
 			readonly symbol: string;
+			/** A guard most likely finds it in the object itself instead of in a prototype. */
+			readonly own?: true;
 			/** The `Type` bits of what a call of it returns, when they are known. */
 			readonly returns?: number;
 			/** The `TypedArrayKind` of what a call most likely returns: every access checks it. */

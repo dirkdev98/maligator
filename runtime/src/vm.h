@@ -1790,8 +1790,9 @@ MalValue mal_vm_poll_returned_slow(MalVm *vm, MalValue result);
 
 /**
  * Polls once a call that C made has returned, and hands on its result. Compiled code
- * polls after its own calls, but not after a getter, a setter or a conversion that the
- * runtime called for it, so a deep recursion through those would unwind without a poll.
+ * polls where it allocated after its own calls, but doesn't know what the runtime did after
+ * a getter, a setter or a conversion that it called for an operation, so a deep recursion
+ * through those would unwind without a poll.
  * May collect, as the call before it could, and may leave a termination pending.
  */
 static inline __attribute__((always_inline)) MalValue mal_vm_poll_returned(

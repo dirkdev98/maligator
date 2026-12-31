@@ -973,6 +973,8 @@ class Table<Entry> {
 /** A call that a copy of its callee's body replaces. */
 export interface Copy {
 	readonly symbol: string;
+	/** As `CallTarget` says. */
+	readonly own?: true;
 	readonly body: CopyableBody;
 	/** Whether code has to compare the function it loaded with the callee. */
 	readonly guarded: boolean;
@@ -1147,7 +1149,7 @@ export function chooseCopies(
 				else chains.set(at, { steps: [], rest: reached[0] });
 			}
 			const offers: Array<Offer> = [];
-			for (const { symbol, copy, entry } of reached) {
+			for (const { symbol, own, copy, entry } of reached) {
 				const refused =
 					copy?.captures && ir.op[at] === Op.Call ? ("captures" as const) : refusal;
 				if (fills !== undefined && refused === undefined)
@@ -1169,7 +1171,7 @@ export function chooseCopies(
 				const given = argumentsOf(ir, at, copy, isNumber);
 				const isLong = operationsWith(copy, given.numbers) > largest.once;
 				const most = isLong && isRepeated(at) ? largest.repeated : largest.once;
-				offers.push({ symbol, body: copy, given, most });
+				offers.push({ symbol, own, body: copy, given, most });
 			}
 			if (offers.length > 0)
 				candidates.push({ at, guarded: isGuarded(target, at), certain, offers });
@@ -1228,7 +1230,7 @@ export function chooseCopies(
 		const chosen: Array<Copy> = [];
 		let growth = NO_GROWTH;
 		for (const offer of offers) {
-			const { symbol, body, given } = offer;
+			const { symbol, own, body, given } = offer;
 			const placed = placedOf(at, offer);
 			if (typeof placed === "string") {
 				report(at, symbol, placed);
@@ -1238,6 +1240,7 @@ export function chooseCopies(
 			const { constants, numbers, passed } = given;
 			const copy: Copy = {
 				symbol,
+				...(own ? { own } : {}),
 				body,
 				guarded,
 				...(certain ? { certain } : {}),
@@ -1312,6 +1315,7 @@ export function chooseCopies(
 /** A body that a function offers one call, which takes at most `most` operations of it. */
 interface Offer {
 	readonly symbol: string;
+	readonly own: true | undefined;
 	readonly body: CopyableBody;
 	readonly given: Given;
 	readonly most: number;
@@ -2129,7 +2133,7 @@ class BodyCopier {
 			this.#writer.newBlock(),
 			this.#writer.newBlock(),
 		];
-		this.#guard(replaced, symbol, certain, blocks[block]!, hit, miss);
+		this.#guard(replaced, { symbol }, certain, blocks[block]!, hit, miss);
 		const callee =
 			callees.push({
 				kind: "symbol",
@@ -2241,7 +2245,7 @@ class BodyCopier {
 						? (calls ??= this.#writer.newBlock())
 						: this.#writer.newBlock();
 				const certain = "body" in step && step.certain === true;
-				this.#guard(replaced, step.symbol, certain, body, hit, miss);
+				this.#guard(replaced, step, certain, body, hit, miss);
 				body = graph.blocks[hit]!;
 			}
 			isPlain &&= miss === undefined && callee?.blocks === 1;
@@ -2318,13 +2322,14 @@ class BodyCopier {
 	/** Ends `body` with the test whether the call reaches the function of `symbol`. */
 	#guard(
 		{ position, loaded, constructs }: ReplacedCall,
-		symbol: string,
+		{ symbol, own }: Pick<CallTarget, "symbol" | "own">,
 		certain: boolean,
 		body: Array<number>,
 		hit: number,
 		miss: number,
 	): void {
-		const entry = this.#graph.callees.push({ kind: "symbol", symbol }) - 1;
+		const entry =
+			this.#graph.callees.push({ kind: "symbol", symbol, ...(own ? { own } : {}) }) - 1;
 		const test = this.#writer.operation(
 			Op.IsCallee,
 			position,
@@ -2381,7 +2386,7 @@ class BodyCopier {
  * `gives` that the family counts on what the target returns.
  */
 export function directCallee(
-	{ symbol, direct, result, entry, version }: CallTarget,
+	{ symbol, direct, own, result, entry, version }: CallTarget,
 	certain: boolean,
 	gives: boolean,
 ): CalleeRef {
@@ -2392,6 +2397,7 @@ export function directCallee(
 		symbol,
 		...(version === undefined ? {} : { version }),
 		...(direct === undefined ? {} : { direct }),
+		...(own ? { own } : {}),
 		...(gives && returned !== undefined ? { returns: returned.kinds } : {}),
 		...(returned?.view === undefined ? {} : { view: returned.view }),
 		...(certain ? { certain } : {}),

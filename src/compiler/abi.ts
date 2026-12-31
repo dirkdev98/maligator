@@ -137,6 +137,7 @@ export const HELPERS = {
 	learnInstance: "_mal_poc_learn_instance",
 	construct: "_mal_poc_construct",
 	superConstruct: "_mal_poc_super_construct",
+	constructed: "_mal_poc_constructed",
 	assetHandle: "_mal_poc_asset_handle",
 	moduleRead: "_mal_poc_module_read",
 	throwUninitialized: "_mal_poc_throw_uninitialized",
@@ -164,6 +165,17 @@ export const SHARED_CODE = {
 	siteStore: "_mal_poc_shared_site_store",
 	checkedMethod: "_mal_poc_shared_checked_method",
 	newObject: "_mal_poc_shared_new_object",
+	construct: "_mal_poc_shared_construct",
+} as const;
+
+/**
+ * The helpers that are shared code as well, which starts like the C function here and leaves to
+ * that what only the runtime can do.
+ */
+export const RUNTIME_HALVES = {
+	getNamed: "_mal_poc_get_in_runtime",
+	setNamed: "_mal_poc_set_in_runtime",
+	setNamedSloppy: "_mal_poc_set_sloppy_in_runtime",
 } as const;
 
 /** The scalar caller-saved value registers. Pack shims save exactly these homes. */
@@ -381,6 +393,11 @@ export const VM_ISOLATE_OFFSET = 16;
 export const ISOLATE_MARKING_OFFSET = 60;
 export const ISOLATE_PROTOTYPE_EPOCH_OFFSET = 8;
 export const ISOLATE_ADDITIONS_OFFSET = 64;
+/** The isolate's rows of how the objects of a constructor begin, each a `MalPocLayout`. */
+export const ISOLATE_CONSTRUCTIONS_OFFSET = 72;
+export const CONSTRUCTION_ROWS_BITS = 6;
+/** What of a function's address no two functions share. */
+export const CONSTRUCTION_ADDRESS_SHIFT = 5;
 /** The isolate's rows for names that ordinary objects got, by shape, prototype and key. */
 export const ADDITION_ROWS_BITS = 9;
 export const ADDITION_ROW_SIZE = 48;
@@ -392,7 +409,7 @@ export const ADDITION_EPOCH_OFFSET = 24;
 /** The shape word that an object has then, or zero. */
 export const ADDITION_CHILD_OFFSET = 32;
 export const ADDITION_SLOT_OFFSET = 40;
-export const ISOLATE_PROTOTYPE_ANCESTRY_OFFSET = 240;
+export const ISOLATE_PROTOTYPE_ANCESTRY_OFFSET = 248;
 export const PROTOTYPE_ANCESTRY_BITS = 10;
 export const PROTOTYPE_ANCESTRY_STAMP_SHIFT = 48;
 export const PROTOTYPE_ANCESTRY_ROW_SHIFT = 4;
@@ -593,6 +610,16 @@ export const FUNCTION_SETTLED_OFFSET = 28;
 /** Zero once a function has settled how many slots the objects it constructs get. */
 export const FUNCTION_WINDOW_OFFSET = 30;
 export const FUNCTION_ENVIRONMENT_OFFSET = 32;
+/** The `MalFunction` rows of the program, by that index, and what a construction asks of one. */
+export const VM_RUNTIME_IMAGE_OFFSET = 208;
+export const IMAGE_FUNCTION_COUNT_OFFSET = 0;
+export const IMAGE_FUNCTIONS_OFFSET = 8;
+export const DEFINITION_SIZE = 64;
+export const DEFINITION_CODE_OFFSET = 0;
+export const DEFINITION_KIND_OFFSET = 28;
+export const DEFINITION_KIND_NORMAL = 0;
+export const DEFINITION_DERIVED_OFFSET = 51;
+export const DEFINITION_HAS_PROTOTYPE_OFFSET = 54;
 /** The negated address of its entry, or 0; see `negated_call_entry`. */
 export const PLAIN_FUNCTION_ENTRY_OFFSET = 40;
 /** The realm a function was created in, which only a pack with realms records. */
@@ -776,6 +803,17 @@ export const CACHE_MODE_TYPED_ARRAY_LENGTH = 10;
 export const CACHE_MODE_WATCHED_VALUE = 15;
 export const CACHE_MODE_OWN_TABLE = 9;
 export const CACHE_MODE_OWN_ACCESSOR_SLOT = 27;
+export const CACHE_MODE_INHERITED_GETTER = 13;
+export const CACHE_MODE_INHERITED_SETTER = 14;
+/** What `CACHE_SLOT_OFFSET` has in a row that says no slot. */
+export const CACHE_NO_SLOT = 0xff;
+/**
+ * A row of an inherited accessor has it for a second shape as well, whose prototype lies two
+ * words behind the first one.
+ */
+export const CACHE_ACCESSOR_ROWS = 2;
+export const CACHE_OTHER_ACCESSOR_SHAPE_OFFSET = 24;
+export const CACHE_OTHER_ACCESSOR_OFFSET = 57;
 /** A name that isn't there. A row that answers also does for the two shapes behind the prototype. */
 export const CACHE_MODE_MISSING = 7;
 export const CACHE_MISSING_SHAPES_OFFSET = 40;

@@ -1457,6 +1457,15 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.jmpSymbol(symbol);
 	}
 
+	continueAtLikeSite(symbol: string): void {
+		this.enterFrame();
+		// Twice what the argument takes, as the stack is aligned at a call.
+		this.#asm.aluImm("sub", 64, RSP, 16);
+		this.call(symbol);
+		this.#asm.leave();
+		this.#asm.ret();
+	}
+
 	continueAtRegister(to: number): void {
 		this.#asm.jmpRegister(to);
 	}

@@ -287,6 +287,9 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_LAYOUT_SHAPE_OFFSET 8
 #define MAL_POC_LAYOUT_ATTEMPTS_OFFSET 16
 #define MAL_POC_LAYOUT_ATTEMPTS 32
+/* The rows that an isolate has besides, and where the address of a function begins to tell them apart. */
+#define MAL_POC_CONSTRUCTION_ROWS_BITS 6
+#define MAL_POC_CONSTRUCTION_ADDRESS_SHIFT 5
 #define MAL_POC_LAYOUT_SETTLED_OFFSET 20
 #define MAL_POC_LAYOUT_CONSTRUCTOR_OFFSET 24
 #define MAL_POC_LAYOUT_PROTOTYPE_OFFSET 32
@@ -1237,6 +1240,8 @@ MalValue mal_poc_new_instance(MalVm *vm, MalValue constructor, MalPocLayout *lay
 void mal_poc_learn_instance(
     MalVm *vm, MalValue constructor, MalPocLayout *layout, const MalPocSite *defined,
     const MalPocSite *assigned, int32_t counts);
+/* Ends a construction that compiled code did with what a class that extends another returned, which is no object: throws. */
+MalValue mal_poc_constructed(MalVm *vm, MalValue value);
 MalValue mal_poc_copy_context(MalVm *vm, MalValue context);
 /*
  * Per-isolate template for closures of one definition. The words before the environment
@@ -1294,6 +1299,15 @@ MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocS
 /** `object.name = value` in strict code, through the site's inline cache. */
 void mal_poc_set(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value);
 void mal_poc_set_sloppy(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value);
+/**
+ * What the three above leave to C, and what C itself calls: they enter an accessor with the
+ * registers of the code that called them, which only compiled code has.
+ */
+MalValue mal_poc_get_in_runtime(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site);
+void mal_poc_set_in_runtime(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value);
+void mal_poc_set_sloppy_in_runtime(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value);
 /**
  * Overwrites the own data field at `field`, which the caller's site found, with the
  * collector's write barrier. Never throws.

@@ -92,4 +92,85 @@ try {
 expectValue(mathRejected, true, "Math.PI stays read-only");
 expectValue(Math.PI > 3.14, true, "and keeps its value");
 
+// Every call cuts its words from the text again, so no key is a string that a store saw before.
+function storeWords(object, base) {
+	const outcomes = [];
+	"alpha beta 7 07 delta fresh".split(" ").forEach((word, index) => {
+		try {
+			object[word] = base + index;
+			outcomes.push("stored");
+		} catch (error) {
+			outcomes.push(error.constructor.name);
+		}
+	});
+	return outcomes.join();
+}
+function entriesOf(object) {
+	return JSON.stringify(
+		Object.getOwnPropertyNames(object).map((name) => [name, object[name]]),
+	);
+}
+const allStored = "stored,stored,stored,stored,stored,stored";
+for (let round = 0; round < 3; round++) {
+	const words = {};
+	expectValue(storeWords(words, 0), allStored, "words add their fields");
+	expectValue(
+		entriesOf(words),
+		'[["7",2],["alpha",0],["beta",1],["07",3],["delta",4],["fresh",5]]',
+		"in the order of the text",
+	);
+	expectValue(storeWords(words, 10), allStored, "words overwrite their fields");
+	expectValue(
+		words.alpha + words[7] + words["07"] + words.fresh,
+		50,
+		"with the new values",
+	);
+	Object.defineProperty(words, "beta", { writable: false });
+	const seen = [];
+	Object.defineProperty(words, "delta", { set: (value) => seen.push(value) });
+	expectValue(
+		storeWords(words, 20),
+		"stored,TypeError,stored,stored,stored,stored",
+		"words see a field that became read-only",
+	);
+	expectValue(seen.join(), "24", "and one that became a setter");
+	Object.freeze(words);
+	expectValue(
+		storeWords(words, 30),
+		"TypeError,TypeError,TypeError,TypeError,stored,TypeError",
+		"words see a frozen object",
+	);
+	expectValue(words.alpha, 20, "which keeps its values");
+}
+const closed = Object.preventExtensions({ alpha: 0 });
+expectValue(
+	storeWords(closed, 0),
+	"stored,TypeError,TypeError,TypeError,TypeError,TypeError",
+	"words add nothing to a non-extensible object",
+);
+const inherited = [];
+const parent = {
+	set alpha(value) {
+		inherited.push(value);
+	},
+};
+Object.defineProperty(parent, "beta", { value: 0 });
+for (let round = 0; round < 3; round++) {
+	const child = Object.create(parent);
+	expectValue(
+		storeWords(child, round),
+		"stored,TypeError,stored,stored,stored,stored",
+		"words see what the prototype refuses",
+	);
+	expectValue(Object.hasOwn(child, "alpha"), false, "an inherited setter adds no field");
+}
+expectValue(inherited.join(), "0,1,2", "but gets every value");
+const grandparent = { marker: "inherited" };
+for (let round = 0; round < 3; round++) {
+	const linked = {};
+	linked["__proto__ rest".split(" ")[0]] = grandparent;
+	expectValue(linked.marker, "inherited", "a word can name the prototype");
+	expectValue(Object.keys(linked).length, 0, "without adding a field");
+}
+
 console.log("native-computed-stores PASS");

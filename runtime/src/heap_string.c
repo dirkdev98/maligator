@@ -490,6 +490,12 @@ MalString *mal_string_new_external(MalHeap *heap, const c16 *code_units, usize l
 
 #define MAL_STRING_SLICE_SMALL_PARENT_CODE_UNITS ((usize) 4096)
 #define MAL_STRING_SLICE_MAX_RETAINED_RATIO ((usize) 8)
+/*
+ * A longer slice may keep more alive, since what it takes to copy grows with it: a parser that
+ * matches a pattern against the rest of its input would copy up to an eighth of that each time.
+ */
+#define MAL_STRING_SLICE_LONG_CODE_UNITS ((usize) 4096)
+#define MAL_STRING_SLICE_LONG_MAX_RETAINED_RATIO ((usize) 64)
 
 static MalStringSegment mal_string_leaf_segment(
     const MalString *string, usize offset, usize length
@@ -1143,10 +1149,10 @@ MalString *mal_string_new_slice(MalHeap *heap, MalString *parent, usize offset, 
         usize unit_size = parent->latin1 ? 1 : sizeof(c16);
         retained_units = (mal_string_retained_capacity(heap, parent) + unit_size - 1) / unit_size;
     }
-    usize minimum_dependent_length =
-        (retained_units + MAL_STRING_SLICE_MAX_RETAINED_RATIO - 1) / MAL_STRING_SLICE_MAX_RETAINED_RATIO;
+    usize ratio = length < MAL_STRING_SLICE_LONG_CODE_UNITS
+        ? MAL_STRING_SLICE_MAX_RETAINED_RATIO : MAL_STRING_SLICE_LONG_MAX_RETAINED_RATIO;
     bool use_dependent = parent->storage == MAL_STRING_STORAGE_EXTERNAL ||
-        retained_units <= MAL_STRING_SLICE_SMALL_PARENT_CODE_UNITS || length >= minimum_dependent_length;
+        retained_units <= MAL_STRING_SLICE_SMALL_PARENT_CODE_UNITS || length >= (retained_units + ratio - 1) / ratio;
     if (!use_dependent) {
         return mal_string_copy_range(heap, parent, offset, length);
     }

@@ -2212,10 +2212,20 @@ static inline __attribute__((always_inline)) MalValue mal_poc_invoke(
             mal_value_to_function_object(callee)->creation_env, callee, nullptr, vm));
 }
 
+/**
+ * Services a collection that waits, before a call whose callee may not do it. Compiled code
+ * counts on a poll per call and has none of its own where it returns after one. The caller
+ * has rooted what it passes.
+ */
+static inline __attribute__((always_inline)) void mal_poc_poll_call(MalVm *vm) {
+    if (__builtin_expect(mal_vm_entry_stack_limit(vm) == UINTPTR_MAX, 0)) mal_gc_safepoint(vm);
+}
+
 /* Takes the registers of `mal_poc_call_method`, which then needs to move none of them. */
 static __attribute__((noinline)) MalValue mal_poc_call_resolved(
     MalVm *vm, MalValue receiver, const MalValue *args, int32_t count, MalValue callee) {
     if (__builtin_expect(vm->gc_stress_enabled, 0)) mal_gc_safepoint(vm);
+    else mal_poc_poll_call(vm);
     return mal_poc_invoke_any(vm, callee, receiver, args, count);
 }
 
@@ -3034,7 +3044,7 @@ static __attribute__((noinline)) MalValue mal_poc_get_inheriting(
     MAL_TAIL_RETURN mal_poc_get_other(vm, object, name, site);
 }
 
-MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site) {
+MalValue mal_poc_get_in_runtime(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site) {
     MAL_POC_HELPER_VALUES(vm, getNamed, object);
     const MalInlineCache *cache = mal_poc_cache(site);
     if (__builtin_expect(cache->mode != MAL_IC_MODE_SHAPE, 0))
@@ -3069,10 +3079,22 @@ found:
     return MAL_OPERATION_RESULT(mal_object_field_load_shaped(own, slot));
 }
 
+/** Calls the setter that the row has for `object`. The caller has rooted what it passes. */
+static __attribute__((noinline)) bool mal_poc_set_inherited(
+    MalVm *vm, MalValue object, const MalInlineCache *cache, MalValue value
+) {
+    MalValue setter;
+    if (!mal_vm_inherited_accessor_row_holds(object, cache->key, cache, &setter) ||
+        !mal_value_is_function_object(setter)) return false;
+    mal_poc_call_script(vm, setter, object, &value, 1);
+    return true;
+}
+
 static inline void mal_poc_store_named(
     MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value, bool strict
 ) {
     MalInlineCache *cache = mal_poc_cache(site);
+    if (cache->mode == MAL_IC_MODE_INHERITED_SETTER && mal_poc_set_inherited(vm, object, cache, value)) return;
     if (mal_poc_try_store_global_data(vm, object, cache, value)) return;
     if (cache->mode == MAL_IC_MODE_GLOBAL_DATA) *cache = (MalInlineCache) {0};
     if (mal_vm_property_try_store_static(vm, object, value, cache)) {
@@ -3103,12 +3125,16 @@ void mal_poc_store_field(MalVm *vm, MalValue object, MalValue *field, MalValue v
     mal_vm_object_store_data_hit(vm, mal_value_to_object(object), field, value);
 }
 
-void mal_poc_set(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value) {
+void mal_poc_set_in_runtime(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value
+) {
     MAL_POC_HELPER_VALUES(vm, setNamed, object, value);
     mal_poc_store_named(vm, object, name, site, value, true);
 }
 
-void mal_poc_set_sloppy(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value) {
+void mal_poc_set_sloppy_in_runtime(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value
+) {
     MAL_POC_HELPER_VALUES(vm, setNamedSloppy, object, value);
     mal_poc_store_named(vm, object, name, site, value, false);
 }
@@ -3119,6 +3145,19 @@ static __attribute__((noinline)) MalValue mal_poc_get_computed(
 ) {
     MalValue value;
     if (mal_vm_dictionary_try_read(object, key, &value)) return value;
+    // A name that the program just made, such as a word of its input, finds the rows by its atom.
+    MalKey name;
+    if (!mal_ic_key_is_stable_string(key) && mal_vm_to_property_query(vm, key, &name) &&
+        name.kind == MAL_KEY_STRING && name.value != key) {
+        key = name.value;
+        if (vm->property_stub != nullptr) {
+            const MalObject *own = mal_value_to_object(object);
+            const MalPropertyStubEntry *row = &vm->property_stub[mal_stub_hash(mal_object_shape(own), key)];
+            const MalStubAnswer answer = mal_vm_stub_answer(vm, own, key, row);
+            if (answer == MAL_STUB_OWN) return mal_object_field_load_shaped(own, row->slot);
+            if (answer == MAL_STUB_ABSENT) return MAL_VALUE_UNDEFINED;
+        }
+    }
     value = mal_vm_indexed_fast_load(vm, object, key, mal_poc_cache(site));
     if (mal_value_is_undefined(value) && vm->completion.kind != MAL_COMPLETION_THROW)
         mal_vm_stub_note(vm, mal_value_to_object(object), key);
@@ -3254,7 +3293,7 @@ MalValue mal_poc_get_fixed_symbol(MalVm *vm, MalValue object, MalValue key, MalP
     // The named path's cold lookup takes the site's initialized key.
     if (mal_poc_cache(site)->mode == MAL_IC_MODE_MISSING)
         return MAL_OPERATION_RESULT(mal_poc_get_missing(vm, object, nullptr, site));
-    return MAL_OPERATION_RESULT(mal_poc_get(vm, object, nullptr, site));
+    return MAL_OPERATION_RESULT(mal_poc_get_in_runtime(vm, object, nullptr, site));
 }
 
 static inline void mal_poc_store_element(
@@ -3714,9 +3753,24 @@ static __attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_poc_call_with_ve
     MAL_COMPILED_RETURN(vm, mal_poc_call_resolved(vm, receiver, args, count, callee));
 }
 
+/*
+ * `mal_poc_call_dispatched` with a collection that waits. Apart, since the arguments have to
+ * survive the collection, for which the other calls would save their registers as well.
+ */
+static __attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_poc_call_polled(MAL_NATIVE_DIRECT_PARAMETERS) {
+    mal_gc_safepoint(vm);
+    MalNativeDirect direct;
+    if (count >= ~MAL_NATIVE_DIRECT_ARGUMENTS && mal_poc_direct_entry(callee, &direct))
+        MAL_COMPILED_RETURN(vm, MAL_OPERATION_NATIVE_CALL(vm, callee,
+            direct(receiver, count, first, second, env, callee, entry_state, vm)));
+    MAL_COMPILED_RETURN(vm, mal_poc_call_with_vector(receiver, count, first, second, env, callee, entry_state, vm));
+}
+
 // Out of line, since each caller in this file would otherwise get a copy.
 __attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_poc_call_dispatched(MAL_NATIVE_DIRECT_PARAMETERS) {
     MAL_POC_HELPER_SCOPE(vm, callDispatched);
+    if (__builtin_expect(mal_vm_entry_stack_limit(vm) == UINTPTR_MAX, 0))
+        MAL_SCOPED_COMPILED_RETURN(vm, mal_poc_call_polled(receiver, count, first, second, env, callee, entry_state, vm));
     if (mal_value_is_native_function_object(callee)) {
         const MalNativeFunctionObject *native = mal_value_to_native_function_object(callee);
         MalNativeDirect direct;
@@ -4150,14 +4204,10 @@ static inline MalPocFirstGenerator mal_poc_first_generator(
 
 MalValue mal_poc_generator_first_run(MalVm *vm, MalPocFirstGenerator *start) {
     MAL_POC_HELPER_SCOPE(vm, generatorFirstRun);
-    MalString *name = vm->hot_intrinsic_keys[MAL_HOT_KEY_PROTOTYPE];
-    if (name == nullptr) return MAL_VALUE_FALSE;
-    MalKey key = {.kind = MAL_KEY_STRING, .value = mal_value_from_string(name)};
-    MalPropertyLookup own = mal_object_get_own(
-        mal_value_to_object(start->roots[MAL_FIRST_GENERATOR_CALLEE]), key);
-    if (!own.present || (own.desc.flags & MAL_PROPERTY_ACCESSOR)) return MAL_VALUE_FALSE;
-    MalValue prototype_value = mal_value_is_object(own.desc.value)
-        ? own.desc.value : vm->intrinsics[MAL_INTRINSIC_GENERATOR_PROTOTYPE];
+    MalValue prototype_value;
+    if (!mal_vm_constructor_prototype_data(
+            vm, mal_value_to_object(start->roots[MAL_FIRST_GENERATOR_CALLEE]), &prototype_value)) return MAL_VALUE_FALSE;
+    if (!mal_value_is_object(prototype_value)) prototype_value = vm->intrinsics[MAL_INTRINSIC_GENERATOR_PROTOTYPE];
     if (!mal_vm_generator_prototype_iterates_itself(vm, mal_value_to_object(prototype_value)))
         return MAL_VALUE_FALSE;
     start->roots[MAL_FIRST_GENERATOR_PROTOTYPE] = prototype_value;
@@ -8395,7 +8445,12 @@ static void mal_poc_learn_layout(
     MalInlineCache *known = (MalInlineCache *) &layout->constructor;
     bool ordinary = mal_vm_try_constructor_prototype_object(vm, constructor, &prototype);
     // It is here for want of a cell.
-    if (ordinary && layout->prototype == mal_value_from_object(prototype) && layout->slots == slots) return;
+    if (ordinary && layout->prototype == mal_value_from_object(prototype) && layout->slots == slots) {
+        // Or the constructor itself changed, which code asks before the prototype.
+        if (layout->constructor != target->object.shape_word || layout->settled != mal_poc_settled_word(target))
+            mal_poc_layout_meets(vm, target, layout);
+        return;
+    }
     // Prototypes that have a setter, or keep changing, cost more than this saves.
     layout->attempts++;
     if (!ordinary) return;
@@ -8451,6 +8506,33 @@ MalValue mal_poc_new_receiver(MalVm *vm, MalValue constructor, MalPocLayout *lay
 }
 
 /*
+ * How the objects begin that a constructor gets from a `new` or a `super()` without a place of
+ * its own for that, by the function that is new.target. Compiled code finds the row as here.
+ */
+static MAL_ISOLATE_LOCAL MalPocLayout g_constructions[1 << MAL_POC_CONSTRUCTION_ROWS_BITS];
+/* Learning costs more than a few misses, so two constructors with one row take turns of this many. */
+#define MAL_POC_CONSTRUCTION_MISSES 8
+
+static __attribute__((noinline)) void mal_poc_learn_construction(MalVm *vm, MalFunctionObject *target) {
+#if !MAL_REALMS
+    MalPocLayout *rows = vm->isolate->constructions;
+    if (__builtin_expect(rows == nullptr, 0)) {
+        memset(g_constructions, 0, sizeof(g_constructions));
+        rows = vm->isolate->constructions = g_constructions;
+    }
+    uptr hash = (uptr) target >> MAL_POC_CONSTRUCTION_ADDRESS_SHIFT;
+    MalPocLayout *row = &rows[(hash ^ hash >> MAL_POC_CONSTRUCTION_ROWS_BITS) & ((1 << MAL_POC_CONSTRUCTION_ROWS_BITS) - 1)];
+    u32 misses = row->attempts;
+    if (misses % MAL_POC_CONSTRUCTION_MISSES == 0)
+        mal_poc_learn_layout(vm, mal_value_from_function_object(target), row, nullptr, nullptr, 0);
+    row->attempts = misses + 1;
+#else
+    (void) vm;
+    (void) target;
+#endif
+}
+
+/*
  * [[Construct]] of a compiled function of this realm, once new.target has settled how many
  * slots a receiver gets. False leaves every other callee to the runtime, with nothing done.
  * Always inlined: what a caller knows of the callee and new.target decides most tests.
@@ -8470,6 +8552,7 @@ static inline __attribute__((always_inline)) bool mal_poc_construct_compiled(
     bool derived = function->is_derived_constructor;
     MalValue receiver = MAL_VALUE_EMPTY;
     if (!derived) {
+        mal_poc_learn_construction(vm, target);
         receiver = mal_poc_receiver_of(vm, target);
         if (vm->completion.kind == MAL_COMPLETION_THROW) {
             *result = MAL_VALUE_UNDEFINED;
@@ -8492,6 +8575,12 @@ static MAL_CONSTRUCT_TEXT bool mal_poc_construct_compiled_out_of_line(
     MalVm *vm, MalValue callee, const MalValue *args, i32 count, MalValue new_target, MalValue *result
 ) {
     return mal_poc_construct_compiled(vm, callee, args, count, new_target, result);
+}
+
+MalValue mal_poc_constructed(MalVm *vm, MalValue value) {
+    MAL_POC_HELPER_VALUES(vm, constructed, value);
+    if (mal_vm_check_derived_construct_result(vm, value)) return MAL_OPERATION_RESULT(value);
+    return MAL_VALUE_UNDEFINED;
 }
 
 MAL_CONSTRUCT_TEXT MalValue mal_poc_construct(

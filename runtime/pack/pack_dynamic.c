@@ -400,5 +400,5 @@ MalValue mal_poc_dynamic_get(MalVm *vm, MalValue object, const MalPocName *name,
         if (!is_atom(key)) return mal_vm_op_load_property(vm, object, key);
         site->key = key;
     }
-    return mal_poc_get(vm, object, name, site);
+    return mal_poc_get_in_runtime(vm, object, name, site);
 }

@@ -1123,6 +1123,8 @@ export interface CallTarget {
 	readonly version?: KindEntry;
 	readonly syncGenerator?: true;
 	readonly direct?: DirectEntry;
+	/** A call most likely reads it from the object that it calls it on. */
+	readonly own?: true;
 	/** The part of the result the family uses, when it is known. */
 	readonly result?: ResultFact;
 	/** The private entry that gives all the family asks for. */
@@ -1346,6 +1348,9 @@ function targetAt(
 	if (family.needsNew) return undefined;
 	const direct = keepCalls ? undefined : family.direct;
 	const { consumes, kept } = request;
+	// Without a store that says so: methods of a prototype read `this`.
+	const isOwn =
+		family.place === undefined ? direct?.receiver === false : family.place === "receiver";
 	const copy = kept || keepCalls ? undefined : offeredCopy(asking, request, target);
 	const entry = entryFor(resolver, target, request, (made) => {
 		const maker = resolver.exactFunctionOf(module, requests[made]!.callee[0]!);
@@ -1370,6 +1375,7 @@ function targetAt(
 		...(family.syncGenerator ? { syncGenerator: true } : {}),
 		...(version === undefined ? {} : { version }),
 		...(direct === undefined ? {} : { direct }),
+		...(isOwn ? { own: true } : {}),
 		...(result === undefined ? {} : { result }),
 		...(entry === undefined ? {} : { entry }),
 		...(copy === undefined ? {} : { copy }),

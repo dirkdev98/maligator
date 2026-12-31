@@ -308,7 +308,20 @@ function acrossEngines(
 
 function constructed(by: "construct" | "superConstruct", use: OperandUses): Paths {
 	// Even a base constructor may return an existing object.
-	return acrossEngines(by, row(Type.object, UNKNOWN, use), "vector");
+	return [
+		...acrossEngines(by, row(Type.object, UNKNOWN, use), "vector"),
+		withoutObject(use),
+	];
+}
+
+function withoutObject(use: OperandUses): OperationPath {
+	return {
+		...row(Type.undefined, UNKNOWN, use),
+		by: "constructed",
+		auxiliary: true,
+		when: "a class that extends another returned no object",
+		engine: "native",
+	};
 }
 
 function spread(returns: ResultRule, use: OperandUses): Paths {
@@ -410,13 +423,19 @@ const OPERATIONS = [
 	{
 		name: "constructIterable",
 		operands: atLeast(3),
-		paths: spread(Type.object, uses([U, 0, U], [U])),
+		paths: [
+			...spread(Type.object, uses([U, 0, U], [U])),
+			withoutObject(uses([U, 0, U], [U])),
+		],
 	},
 	/** As `callIterable` for `super()`: parent, new.target, receiver, iterable, the leading arguments. */
 	{
 		name: "superConstructIterable",
 		operands: atLeast(4),
-		paths: spread(Type.object, uses([U, U, U, U], [U])),
+		paths: [
+			...spread(Type.object, uses([U, U, U, U], [U])),
+			withoutObject(uses([U, U, U, U], [U])),
+		],
 	},
 	/** Appends each value after the array's last element: the array, then the values. */
 	{
@@ -581,6 +600,7 @@ const OPERATIONS = [
 		paths: [
 			...dispatched(Type.object, UNKNOWN, uses([U, U, 0, U])),
 			spreadRest(row(Type.object, UNKNOWN, uses([U, U, 0, U]))),
+			withoutObject(uses([U, U, 0, U])),
 		],
 	},
 	{

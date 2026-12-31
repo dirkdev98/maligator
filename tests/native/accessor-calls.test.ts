@@ -90,4 +90,17 @@ describe("class accessor calls", () => {
 			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
 		}
 	}, 600000);
+	it("enters the accessors that a site knows, until one of them, its receiver or a prototype changes", () => {
+		const fixture = "tests/local/accessor-entries.cjs";
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "accessor-entries",
+			outDir,
+		});
+		const expected = nodeReferenceOutput([fixture]);
+		for (const binary of [pair.compiled, pair.interpreted]) {
+			expect(runToStdout(binary)).toBe(expected);
+			expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 60000 })).toBe(expected);
+		}
+	}, 600000);
 });

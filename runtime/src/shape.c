@@ -340,6 +340,7 @@ void mal_shape_heap_free(MalHeap *heap) {
     if (heap->shape_root == nullptr) return;
     // A later heap can reuse the addresses in this thread's set sites.
     mal_isolate.object_set_sites = nullptr;
+    mal_isolate.constructions = nullptr;
     free(mal_isolate.prototype_ancestry);
     mal_isolate.prototype_ancestry = nullptr;
     mal_shape_free_children(heap->shape_root);

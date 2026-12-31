@@ -70,6 +70,39 @@ check(
 	replacedTrace === "replaced" && shouldTrace(tracing) === false,
 );
 
+const grown = diagnostics.tracingChannel("compat.grown");
+for (let index = 0; index < 40; index++) grown[`extra${index}`] = index;
+const reduced = diagnostics.tracingChannel("compat.reduced");
+for (let index = 0; index < 3; index++) reduced[`extra${index}`] = index;
+delete reduced.extra0;
+function activeWhileSubscribed(group, event) {
+	const before = group.hasSubscribers;
+	group[event].subscribe(onStart);
+	const during = group.hasSubscribers;
+	group[event].unsubscribe(onStart);
+	return before === false && during === true && group.hasSubscribers === false;
+}
+for (const [kind, group] of Object.entries({ tracing, grown, reduced })) {
+	for (const event of ["start", "end", "asyncStart", "asyncEnd", "error"])
+		check(
+			`${kind} has subscribers while ${event} has`,
+			activeWhileSubscribed(group, event),
+		);
+}
+const { get: tracingActive } = Object.getOwnPropertyDescriptor(
+	Object.getPrototypeOf(tracing),
+	"hasSubscribers",
+);
+for (const other of [{}, Object.create(tracing), tracing.start, 1, undefined]) {
+	let refused = false;
+	try {
+		tracingActive.call(other);
+	} catch (error) {
+		refused = error instanceof TypeError;
+	}
+	check(`hasSubscribers refuses ${typeof other}`, refused);
+}
+
 for (const [name, ok] of results) {
 	if (!ok) console.log(`FAIL: ${name}`);
 }

@@ -427,6 +427,17 @@ static MalValue dc_module_unsubscribe(
     return dc_channel_unsubscribe(vm, channel, &subscription, 1, mal_value_new_undefined(), callee);
 }
 
+/*
+ * The channels are the first fields of a tracing, and none of them can be written, redefined or
+ * removed. Null for any other receiver and for a tracing that became a dictionary.
+ */
+static const MalShapeProp *dc_trace_fields(MalValue callee, MalValue tracing) {
+    if (!mal_value_is_object(tracing)) return nullptr;
+    const MalShape *shape = mal_object_shape(mal_value_to_object(tracing));
+    return shape->inline_count >= countof(dc_trace_events) &&
+        shape->props[0].key == dc_state_slot(callee, DC_WINDOW_KEYS) ? shape->props : nullptr;
+}
+
 static MalValue dc_trace_channel(MalVm *vm, MalValue callee, MalValue tracing, i32 index) {
     if (index == DC_WINDOW_CHANNELS) return dc_get(vm, tracing, "error");
     return mal_vm_op_load_private(vm, tracing, dc_state_slot(callee, DC_WINDOW_KEYS + index));
@@ -439,9 +450,14 @@ static bool dc_channel_active(MalVm *vm, MalValue callee, MalValue channel) {
 }
 
 static bool dc_tracing_active(MalVm *vm, MalValue callee, MalValue tracing) {
+    const MalObject *active = mal_value_to_object(dc_state_slot(callee, DC_ACTIVE_PROTOTYPE));
+    const MalShapeProp *fields = dc_trace_fields(callee, tracing);
     for (usize i = 0; i < countof(dc_trace_events); i++) {
-        if (dc_channel_active(vm, callee, dc_trace_channel(vm, callee, tracing, (i32) i))) return true;
+        MalValue channel = fields != nullptr
+            ? mal_object_field_load_shaped(mal_value_to_object(tracing), fields[i].slot)
+            : dc_trace_channel(vm, callee, tracing, (i32) i);
         if (vm->completion.kind == MAL_COMPLETION_THROW) return false;
+        if (mal_value_is_object(channel) && mal_object_prototype(mal_value_to_object(channel)) == active) return true;
     }
     return false;
 }

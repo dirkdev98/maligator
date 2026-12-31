@@ -365,8 +365,9 @@ import type { DataViewAccess } from "./views.ts";
  *
  * Every entry compares the stack pointer with the VM's entry limit once the frame is
  * allocated: below it, the runtime throws a stack overflow or services a collection or
- * termination that waits for the next entry. Loop headers poll the same limit, and so does the
- * return of a family that calls another. The runtime polls after the calls it makes for an
+ * termination that waits for the next entry. Loop headers poll the same limit, and so does a
+ * return that comes after an allocation since the last call. The runtime polls before it calls
+ * a function that isn't compiled, and after the calls it makes for an
  * operation, such as a getter's, so between two safepoints runs at most one path
  * through one body, however deep the recursion it unwinds. Only a loop with a
  * `CountsBelow` can do up to `POLLED_TURNS` turns in between, none of which calls code or
@@ -466,6 +467,23 @@ const CALLS_FIRST: ReadonlySet<number> = new Set([
 const ITERATOR_STEP = runtime("iteratorStep");
 const NEW_CONTEXT = runtime("newContext");
 const NEW_RECEIVER = runtime("newReceiver");
+const SUPER_SPREAD = runtime("superConstructSpread");
+const GET_PROTOTYPE = runtime("getPrototype");
+/** Per operation that constructs: the operand that is new.target, and how many come before the arguments. */
+const CONSTRUCTIONS: ReadonlyMap<number, readonly [target: number, prefix: number]> =
+	new Map([
+		[runtime("construct"), [0, 2]],
+		[runtime("superConstruct"), [1, 3]],
+	]);
+/** The same for those that pass on the arguments that the function around them got. */
+const FORWARDING_CONSTRUCTIONS: ReadonlyMap<
+	number,
+	readonly [target: number, prefix: number]
+> = new Map([
+	[runtime("constructIterable"), [0, 2]],
+	[runtime("superConstructIterable"), [1, 3]],
+	[SUPER_SPREAD, [1, 3]],
+]);
 const INSTANCE_OF = runtime("instanceOf");
 const HAS_PROPERTY = runtime("hasProperty");
 const COPY_CONTEXT = runtime("copyContext");
@@ -1787,6 +1805,15 @@ function writesSnapshot(ir: FamilyIr, suspend: number): boolean {
  */
 type FunctionPlan = ReturnType<typeof planFunction>;
 
+/**
+ * Whether the code of a `new` or `super()` enters the constructor. With realms that can switch
+ * to another one, and a collector that has every root listed doesn't look for the new object
+ * where such code keeps it meanwhile.
+ */
+function entersConstructors(target: Target, options: CodegenOptions): boolean {
+	return target.sharedCode && !options.realms && !options.preciseRoots;
+}
+
 function planFunction(
 	ir: FamilyIr,
 	analysis: FamilyAnalysis,
@@ -1844,6 +1871,7 @@ function planFunction(
 	const instances = new Map<number, FirstStores>();
 	/** The named reads whose value a call calls. */
 	const calledMembers = new Set<number>();
+	const constructs = entersConstructors(target, options);
 	/** Accesses of a module's cells that another access of them follows in the block. */
 	const cellsAgain = new Set<number>();
 	let access = -1;
@@ -1869,6 +1897,9 @@ function planFunction(
 			op === Op.CallValue ||
 			op === Op.CallMethod ||
 			op === Op.AccessorCall ||
+			(constructs &&
+				op === Op.Runtime &&
+				(CONSTRUCTIONS.has(ir.a[index]!) || argumentsIn.calls.has(index))) ||
 			isGuardedCall(op);
 		if (op === Op.Call || dispatched) callsCompiled = true;
 		if (op === Op.Runtime && ir.a[index] === NEW_RECEIVER) {
@@ -2128,6 +2159,7 @@ function encode<Relocation>(
 	const SECOND = ARGS[EntryArgument.second];
 	const CAPTURES = ARGS[EntryArgument.captures];
 	const realms = options.realms === true;
+	const constructs = entersConstructors(target, options);
 	const heapType = realms ? RealmHeapType : HeapType;
 	const vm = realms ? RealmVm : PlainVm;
 	const { scratch } = analysis;
@@ -5840,15 +5872,19 @@ function encode<Relocation>(
 			? call
 			: -1;
 	};
-	/**
-	 * Whether the method read at `index` is most likely of a field of the object itself: the
-	 * function that its call expects doesn't read `this`, as methods of a prototype do.
-	 */
+	/** Whether the method that a guard expects of the read at `index` is of the object itself. */
 	const readsOwnMethod = (index: number): boolean => {
-		const call = guardedCallOf(index);
-		if (call < 0) return false;
-		const callee = ir.callees[ir.a[call]!]!;
-		return callee.kind === "symbol" && callee.direct?.receiver === false;
+		const { userStart, users } = analysis.uses;
+		for (let use = userStart[index]!; use < userStart[index + 1]!; use++) {
+			const user = users[use]!;
+			const isGuard =
+				(ir.op[user] === Op.IsCallee && ir.b[user] === index) ||
+				(ir.op[user] === Op.GuardedCallMethod && ir.operands[ir.b[user]!] === index);
+			if (!isGuard) continue;
+			const callee = ir.callees[ir.a[user]!]!;
+			return callee.kind === "symbol" && callee.own === true;
+		}
+		return false;
 	};
 	/**
 	 * The guarded call that comes right behind the method read at `index`, if that alone reads
@@ -8613,6 +8649,9 @@ function encode<Relocation>(
 	/** `f(...rest)`, `new C(...rest)` and `super(...rest)`, which find the array unbuilt or not. */
 	const emitRestCall = (index: number, value: number) => {
 		storeArguments(ir.b[index]!, ir.c[index]!);
+		callWithRest(index, value);
+	};
+	const callWithRest = (index: number, value: number) => {
 		asm.frameAddress(ARG2, vectorBase);
 		asm.constant32(ARG3, ir.c[index]!);
 		asm.frameAddress(ARG4, argsSlot);
@@ -9489,6 +9528,112 @@ function encode<Relocation>(
 			asm.jump(done);
 		});
 	};
+	/** The class that the class of the running constructor extends, which the program can change. */
+	const emitParent = (index: number) => {
+		const miss = asm.label();
+		const done = asm.label();
+		const constructor = ir.operands[ir.b[index]!]!;
+		asm.payload(CELL, readBoxed(constructor, T0));
+		asm.load16(TAG, CELL, OBJECT_FLAGS_OFFSET);
+		for (const flag of [OBJECT_STORAGE_RECORD, OBJECT_EXTERNAL_STORAGE])
+			asm.branchTest32(TAG, flag, false, miss);
+		asm.load64(T0, CELL, OBJECT_STORAGE_OFFSET);
+		asm.load64(LOADED, T0, STORAGE_PROTOTYPE_OFFSET);
+		asm.branchZero64(LOADED, true, miss);
+		asm.load8(TAG, LOADED, HEAP_TYPE_OFFSET);
+		asm.branch32Immediate("ne", TAG, heapType.function, miss);
+		asm.constant64(TAG, CALLABLE_LOW);
+		asm.add64(LOADED, LOADED, TAG);
+		commitGeneral(index, LOADED);
+		asm.bind(done);
+		laterAt(miss, () => {
+			callHelper(HELPERS.getPrototype, (to) => readInto(to, constructor));
+			resultBoxed(index, RET);
+			asm.jump(done);
+		});
+	};
+	/**
+	 * Enters the constructor of a `new` or a `super()` with the object that it starts with, or
+	 * has the runtime do all of it. The operands stay in the frame, where the first word then
+	 * keeps that object until the constructor returned. `rest` is the rest array that it passes
+	 * on, as long as nothing built that.
+	 */
+	const emitConstruction = (
+		index: number,
+		[targetOperand, prefix]: readonly [target: number, prefix: number],
+		rest?: number,
+	) => {
+		const code = ir.a[index]!;
+		const start = ir.b[index]!;
+		const count = ir.c[index]!;
+		const { symbol } = nativeCall(code);
+		const miss = asm.label();
+		const other = asm.label();
+		const made = asm.label();
+		const done = asm.label();
+		storeArguments(start, count);
+		if (prefix > 2) {
+			// The runtime throws for a `this` that is bound already, once it constructed.
+			asm.loadFrame(TAG, vectorWord(2));
+			asm.branch64Constant("ne", TAG, Value.empty, T0, miss);
+		}
+		if (rest !== undefined) {
+			asm.loadFrame(TAG, vectorWord(prefix));
+			asm.branch64Constant("ne", TAG, Value.undefined, T0, miss);
+			// A default constructor passes on what it got without iterating it.
+			if (code !== SUPER_SPREAD) requireArrayIteration(miss);
+		}
+		asm.loadFrame(COUNT, vectorWord(0));
+		asm.loadFrame(LOADED, vectorWord(targetOperand));
+		callBody("construct");
+		asm.branchZero64(T0, true, miss);
+		const taken = beginExit(symbol, { constructs: true, enters: true });
+		asm.loadFrame(CALLEE, vectorWord(0));
+		asm.loadFrame(SECOND, vectorWord(targetOperand));
+		asm.storeFrame(RECEIVER, vectorWord(0));
+		asm.passArgumentConstant(EntryArgument.third, 0n);
+		if (rest === undefined) {
+			asm.frameAddress(FIRST, vectorWord(prefix));
+			asm.constant32(COUNT, count - prefix);
+		} else {
+			const named = ir.a[rest]!;
+			asm.loadFrame(FIRST, argsSlot);
+			asm.loadFrame(COUNT, argcSlot);
+			if (named > 0) {
+				asm.add64Immediate(FIRST, FIRST, named * 8);
+				asm.constant32(TAG, named);
+				asm.sub32OrZero(COUNT, COUNT, TAG);
+			}
+		}
+		asm.callRegister(T0, returnOf(taken));
+		endExit(taken);
+		checkException();
+		const objects = BigInt(Value.objectClass) << 48n;
+		asm.branch64Constant("lo", RET, objects, TAG, other);
+		asm.bind(made);
+		resultBoxed(index, RET);
+		laterAt(other, () => {
+			asm.move64(T1, RET);
+			asm.loadFrame(RET, vectorWord(0));
+			asm.branch64Constant("ne", RET, Value.empty, TAG, made);
+			callHelper(HELPERS.constructed, (to) => asm.move64(to, T1));
+			checkException();
+			asm.jump(made);
+		});
+		asm.bind(done);
+		laterAt(miss, () => {
+			if (rest !== undefined) {
+				callWithRest(index, rest);
+				asm.jump(done);
+				return;
+			}
+			asm.frameAddress(ARG2, vectorBase);
+			asm.constant32(ARG3, count);
+			callHelper(symbol, (to) => asm.constant32(to, code));
+			checkException();
+			asm.jump(made);
+		});
+	};
 	const emitExactCall = (index: number, integers: boolean) => {
 		const { a, b, c } = ir;
 		const [targetIndex, start, count] = [a[index]!, b[index]!, c[index]!];
@@ -9939,9 +10084,21 @@ function encode<Relocation>(
 					emitReceiver(index);
 					return;
 				}
+				if (a === GET_PROTOTYPE && ir.op[ir.operands[b]!] === Op.Invocation) {
+					emitParent(index);
+					return;
+				}
+				const construction = constructs ? CONSTRUCTIONS.get(a) : undefined;
+				if (construction !== undefined) {
+					emitConstruction(index, construction);
+					return;
+				}
 				const spread = argumentsIn.calls.get(index);
 				if (spread !== undefined) {
-					if (a === APPLY_LIST) emitArgumentsCall(index, spread);
+					const forwarding = constructs ? FORWARDING_CONSTRUCTIONS.get(a) : undefined;
+					if (forwarding !== undefined && c === forwarding[1] + 1)
+						emitConstruction(index, forwarding, spread);
+					else if (a === APPLY_LIST) emitArgumentsCall(index, spread);
 					else emitRestCall(index, spread);
 					return;
 				}

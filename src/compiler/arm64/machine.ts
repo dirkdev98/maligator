@@ -1274,6 +1274,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.bSymbol(symbol);
 	}
 
+	continueAtLikeSite(symbol: string): void {
+		this.continueAt(symbol);
+	}
+
 	continueAtRegister(to: General): void {
 		this.emit(br(to));
 	}

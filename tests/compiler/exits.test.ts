@@ -347,21 +347,21 @@ describe.each(["arm64", "x86-64"] as const)("exits on %s", (arch) => {
 	});
 
 	readsCode(
-		"a function polls as it returns where it may have made garbage since a call",
+		"a function polls as it returns where it may have made garbage since its last call",
 		() => {
 			const polls = (body: string) =>
 				exits(body).some(({ helper }) => helper === HELPERS.leave);
 			for (const body of [
-				"return g(g(o))",
 				"const text = o.text(g); return text + o",
 				"return -new g(o)",
-				"g(o); return Array.from(o)",
 				"g(o); [][o] = g",
 				"for (const each of o) count++",
-				"if (count) g(o); return g(o)",
+				"if (count) g(o); return o + g",
 			])
 				expect(polls(body), body).toBe(true);
 			for (const body of [
+				"return g(g(o))",
+				"g(o); return Array.from(o)",
 				"return g(o)",
 				"return o.text(g)",
 				"return new g(o)",

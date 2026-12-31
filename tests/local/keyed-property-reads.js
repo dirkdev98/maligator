@@ -164,6 +164,41 @@ reconstructed.push(readReconstructed(changing, "name"));
 reconstructed.push(readReconstructed(changing, "name"));
 results["reconstructed names and deleted fields survive collection"] = reconstructed;
 
+function answers(table) {
+	const rounds = [];
+	for (let round = 0; round < 3; round++) {
+		rounds.push(
+			"alpha beta gamma toString 7 07 unheard-of".split(" ").map((word) => {
+				const value = read(table, word);
+				return typeof value === "function" ? "function" : value;
+			}),
+		);
+		if (round === 1) collect();
+	}
+	return rounds;
+}
+const table = { alpha: 1, beta: 2, 7: "index", "07": "text" };
+const tableAnswers = [answers(table)];
+table.gamma = 3;
+tableAnswers.push(answers(table));
+let betaReads = 0;
+Object.defineProperty(table, "beta", { configurable: true, get: () => ++betaReads });
+tableAnswers.push(answers(table));
+delete table.alpha;
+tableAnswers.push(answers(table));
+Object.defineProperty(Object.prototype, "alpha", {
+	configurable: true,
+	value: "root",
+});
+tableAnswers.push(answers(table));
+Object.setPrototypeOf(table, { alpha: "parent", toString: "shadowed" });
+delete Object.prototype.alpha;
+tableAnswers.push(answers(table));
+Object.setPrototypeOf(table, null);
+tableAnswers.push(answers(table));
+results["words cut from a text see every change of the table they are looked up in"] =
+	tableAnswers;
+
 function readFunctionName(receiver) {
 	return receiver.fixtureFlag;
 }
