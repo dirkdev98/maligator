@@ -52,6 +52,7 @@ import {
 	expectedRange,
 	expectedStore,
 	mayReadPastEnd,
+	readsKeptString,
 	storesBits,
 } from "./views.ts";
 
@@ -2787,7 +2788,7 @@ export function typeOf(
 		case Op.BuiltinCall:
 			return BUILTINS[ir.a[index]!]!.returns;
 		case Op.ViewRead:
-			return ir.a[index] === STRING_VIEW ||
+			return (ir.a[index] === STRING_VIEW && !readsKeptString(ir, index)) ||
 				(speculate && expectedRange(ir, index) !== undefined)
 				? NUMBER
 				: ANY;

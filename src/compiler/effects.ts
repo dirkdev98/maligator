@@ -24,6 +24,7 @@ import {
 } from "./runtime-operations.ts";
 import type { HelperRole } from "./runtime-operations.ts";
 import { ANY, PRIMITIVE, Type } from "./value-types.ts";
+import { readsKeptString } from "./views.ts";
 
 /** The effects a program can observe. Without them an unread operation need not run. */
 export const OBSERVABLE = Effect.throws | Effect.writes | Effect.reenters;
@@ -353,7 +354,7 @@ function entersFunction(op: number): boolean {
  * field that a write adds belongs to an object that somebody made.
  */
 function allocatesByData(
-	ir: Pick<FamilyIr, "op" | "a" | "b" | "c">,
+	ir: Pick<FamilyIr, "op" | "a" | "b" | "c" | "operands">,
 	types: ArrayLike<number>,
 	index: number,
 ): boolean {
@@ -383,9 +384,9 @@ function allocatesByData(
 		case Op.Runtime:
 		case Op.BuiltinCall:
 			return mayCollect(ir, index);
-		// A unit of a string is no text.
+		// A unit of a string is no text, but a `charCodeAt` of the program can make some.
 		case Op.ViewRead:
-			return false;
+			return readsKeptString(ir, index);
 		default:
 			return callsProgram(ir, index);
 	}
@@ -404,7 +405,10 @@ function allocatesByData(
  * checks which of the two holds per helper.
  */
 export function pollingReturns(
-	ir: Pick<FamilyIr, "op" | "a" | "b" | "c" | "length" | "blocks" | "blockStart">,
+	ir: Pick<
+		FamilyIr,
+		"op" | "a" | "b" | "c" | "length" | "blocks" | "blockStart" | "operands"
+	>,
 	types: ArrayLike<number>,
 ): ReadonlySet<number> {
 	const returns = new Set<number>();

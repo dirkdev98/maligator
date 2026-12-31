@@ -1450,7 +1450,10 @@ MalValue mal_poc_regexp_test_call(MalVm *vm, MalValue callee, MalValue receiver,
  * is then the same object at every evaluation of the pattern and flags, else a new one.
  */
 MalValue mal_poc_regexp_shared(MalVm *vm, MalValue pattern, MalValue flags, MalValue receiver);
-/** `callee` is MAL_POC_EMPTY where the receiver is a string whose method nothing can replace. */
+/**
+ * `callee` is MAL_POC_EMPTY where nothing can replace the method of strings. A receiver that
+ * turns out to be no string is then asked for its own.
+ */
 MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 /*
  * A call with one argument whose result code asks for its `length` and nothing else.

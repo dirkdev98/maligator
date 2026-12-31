@@ -8767,7 +8767,12 @@ function encode<Relocation>(
 				emitPresentElement(index, view, key, ir.a[index]!);
 			else if (kind === STRING_VIEW)
 				emitCodeUnit(index, view, key, () => {
-					callStringMethod(CHAR_CODE_AT, start, 2);
+					// A field may give something else than the string that the guard found.
+					readInto(ARG2, view);
+					readInto(ARG3, key);
+					callHelper(HELPERS.stringCharCodeAtCall, (to) =>
+						asm.constant64(to, Value.empty),
+					);
 					checkException();
 					resultBoxed(index, RET);
 				});
