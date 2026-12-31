@@ -1483,6 +1483,41 @@ const OPERATIONS = [
 		operands: optionally(3),
 		paths: dispatched(ANY, RAISES | READS | WRITES, uses([R | A, 0, 0])),
 	},
+	{
+		name: "builtinResultCall",
+		operands: exactly(4),
+		paths: [{ ...row(ANY, UNKNOWN, uses([U, U, U, 0])), by: "builtinResultCall" }],
+	},
+	{
+		name: "builtinResultRead",
+		operands: exactly(4),
+		paths: [
+			{
+				...row(ANY, UNKNOWN, uses([0, A, U, 0])),
+				by: "builtinResultRead",
+				engine: "portable",
+			},
+			{ ...row(ANY, UNKNOWN, uses([0, A, U, 0])), by: "getNamed", engine: "native" },
+			{ ...row(ANY, UNKNOWN, uses([0, A, U, 0])), by: "getElement", engine: "native" },
+		],
+	},
+	{
+		name: "builtinResultWhole",
+		operands: exactly(3),
+		paths: direct(
+			"builtinResultWhole",
+			ANY,
+			Effect.collects | Effect.throws,
+			uses([A, R, 0]),
+		),
+	},
+	{
+		name: "builtinResultDiscard",
+		operands: exactly(4),
+		paths: [
+			{ ...row(Type.undefined, UNKNOWN, uses([U, U, U, U])), by: "builtinResultDiscard" },
+		],
+	},
 ] as const satisfies ReadonlyArray<RuntimeOperation>;
 
 export type RuntimeName = (typeof OPERATIONS)[number]["name"];

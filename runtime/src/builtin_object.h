@@ -42,6 +42,7 @@ typedef enum MalObjectEnumerationKind {
  * has the answer: a list that others have too, for iterating at once and nothing else.
  */
 MalArrayObject *mal_builtin_object_keys_shared(MalVm *vm, MalValue callee, MalValue target);
+bool mal_builtin_object_keys_array(MalVm *vm, MalValue callee, MalValue target, MalValue *out);
 
 bool mal_builtin_object_enumeration_count(MalValue callee, MalValue target, bool locked, MalObjectEnumerationKind kind, u32 *count_out);
 

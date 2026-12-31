@@ -641,6 +641,8 @@ typedef struct MalPocSite {
     union {
         uintptr_t own_shape;
         uint64_t ancestry_misses;
+        /* Dedicated sites use this word to stop projecting after their first miss. */
+        uint64_t projection_disabled;
     };
     union {
         uint64_t own_field;
@@ -958,6 +960,10 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_GENERATOR_FIRST_RUN,
     MAL_POC_RUNTIME_APPEND_OWNED_TEXT,
     MAL_POC_RUNTIME_READ_SEALED_CONTEXT,
+    MAL_POC_RUNTIME_BUILTIN_RESULT_CALL,
+    MAL_POC_RUNTIME_BUILTIN_RESULT_READ,
+    MAL_POC_RUNTIME_BUILTIN_RESULT_WHOLE,
+    MAL_POC_RUNTIME_BUILTIN_RESULT_DISCARD,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -1371,6 +1377,13 @@ MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue r
  * as a value only mal_poc_get reads, or whatever the call returns.
  */
 MalValue mal_poc_has_own_property(MalVm *vm, MalValue receiver, MalValue key);
+#define MAL_POC_BUILTIN_RESULT_WORDS 8
+MalValue mal_poc_builtin_result_call(MalVm *vm, const MalValue *args, MalValue *fields, MalPocSite *site);
+MalValue mal_poc_builtin_result_read(MalVm *vm, MalValue result, MalValue field,
+    MalValue receiver, MalValue key, const MalPocName *name, MalPocSite *site);
+MalValue mal_poc_builtin_result_discard(MalVm *vm, MalValue callee, MalValue receiver,
+    MalValue first, MalValue second, MalPocSite *site);
+MalValue mal_poc_builtin_result_whole(MalVm *vm, MalValue result, MalValue argument, MalValue recipe);
 MalValue mal_poc_counted_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 /** A call with one argument whose result the next operation iterates and nothing else sees. */
 MalValue mal_poc_iterated_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);

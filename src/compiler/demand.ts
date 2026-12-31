@@ -96,8 +96,8 @@ export class Demands {
 	 * The demand for `value`, or undefined when the family does anything but read it, asks
 	 * for more than `MAX_FIELDS` or has no revisits left to find out.
 	 */
-	of(value: number): Demand | undefined {
-		return this.#ask(value)?.names;
+	of(value: number, canMaterialize?: (site: number) => boolean): Demand | undefined {
+		return this.#ask(value, canMaterialize)?.names;
 	}
 
 	/**
@@ -130,10 +130,11 @@ export class Demands {
 
 	#ask(
 		value: number,
+		canMaterialize?: (site: number) => boolean,
 	): (CarriedDemand & { readonly groups: ReadonlySet<PhiGroup> }) | undefined {
 		const names = new Set<string>();
 		const hands: Array<Hand> = [];
-		const reads = this.#readsOf(value, names, hands);
+		const reads = this.#readsOf(value, names, hands, canMaterialize);
 		if (reads === undefined) return undefined;
 		const groups = new Set<PhiGroup>();
 		if (reads.isTaken)
@@ -194,6 +195,7 @@ export class Demands {
 		value: number,
 		names: Set<string>,
 		hands: Array<Hand>,
+		canMaterialize?: (site: number) => boolean,
 	): { count: number; isTaken: boolean } | undefined {
 		const { ir, fates } = this.#analysis;
 		let count = 0;
@@ -212,7 +214,7 @@ export class Demands {
 			else if ((flags & Fate.transfer) !== 0) isTaken = true;
 			else if (ir.op[site] === Op.Call && this.#mayTake?.(site, argument) === true)
 				hands.push([site, argument]);
-			else return undefined;
+			else if (canMaterialize?.(site) !== true) return undefined;
 		}
 		return { count, isTaken };
 	}

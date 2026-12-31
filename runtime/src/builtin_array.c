@@ -4325,6 +4325,29 @@ done:
     return ret;
 }
 
+bool mal_builtin_array_try_discard_splice(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue start_value, MalValue count_value
+) {
+    if (!mal_value_is_native_function_object(callee) ||
+        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) != mal_builtin_array_splice ||
+        !mal_ops_is_number(start_value) || !mal_ops_is_number(count_value)) return false;
+#if MAL_REALMS
+    if (mal_vm_callee_realm(vm, callee) != vm->current_realm) return false;
+#endif
+
+    MalArrayObject *array = mal_builtin_array_clean_dense(vm, receiver);
+    if (array == nullptr || !array->object.extensible || !array->length_writable ||
+        array->dense_count != array->length || !mal_array_default_species(vm, receiver)) return false;
+
+    // The species creates a private plain array, and the removed indices can
+    // invoke no getters. Keep the same mutation and argument conversion as splice.
+    MalValue args[] = {start_value, count_value};
+    f64 length = (f64) array->length;
+    f64 start = mal_builtin_array_clamp_relative_wide(vm, start_value, 0, length);
+    f64 count = mal_builtin_array_delete_count(vm, args, 2, start, length);
+    return mal_array_object_dense_splice(array, (u32) start, (u32) count, nullptr, 0);
+}
+
 bool mal_builtin_array_slice_arguments(
     MalVm *vm, MalValue callee, const MalValue *values, i32 count,
     const MalValue *bounds, i32 bound_count, MalValue *out

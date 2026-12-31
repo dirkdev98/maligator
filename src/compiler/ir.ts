@@ -1,3 +1,4 @@
+import { BUILTIN_RESULT_WORDS } from "./abi.ts";
 import { DISPATCHED_ARGUMENTS, doubleBits, PositionName } from "./abi.ts";
 import type { DirectEntry } from "./direct-entry.ts";
 import type { KindEntry } from "./kind-entry.ts";
@@ -887,6 +888,7 @@ export function outputRegionWords(ir: FamilyIr, index: number): number | undefin
 	if (ir.op[index] === Op.Runtime) {
 		const operation = ir.a[index];
 		if (operation === ITERATOR_DELEGATE) return 1;
+		if (operation === BUILTIN_RESULT_CALL) return BUILTIN_RESULT_WORDS;
 		if (operation === DELEGATE_START || operation === DELEGATE_CALL) return 2;
 		if (operation === DESTRUCTURE_GENERATOR_CALL)
 			return ir.constants[ir.a[ir.operands[ir.b[index]! + 3]!]!];
@@ -898,6 +900,7 @@ const ITERATOR_DELEGATE = runtime("iteratorDelegate");
 const DELEGATE_START = runtime("delegateStart");
 const DELEGATE_CALL = runtime("delegateCall");
 const DESTRUCTURE_GENERATOR_CALL = runtime("destructureGeneratorCall");
+const BUILTIN_RESULT_CALL = runtime("builtinResultCall");
 
 /** How many of a class there are. */
 export function countOf(ir: FamilyIr, flag: FamilyFlag): number {
@@ -1012,6 +1015,8 @@ const NAMED_RUNTIME: ReadonlyMap<number, ReadonlyArray<NameSite>> = new Map(
 	RUNTIME.flatMap(
 		({ name }, index): Array<readonly [number, ReadonlyArray<NameSite>]> => {
 			switch (name) {
+				case "builtinResultCall":
+				case "builtinResultDiscard":
 				case "regexpExecCall":
 				case "regexpTestCall":
 				case "stringCharCodeAtCall":

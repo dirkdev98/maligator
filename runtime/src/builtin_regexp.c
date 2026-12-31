@@ -3695,6 +3695,69 @@ bool mal_regexp_try_exact_string_dispatch(
     return true;
 }
 
+bool mal_regexp_try_project_string_match(
+    MalVm *vm, MalValue callee, MalValue subject, MalValue regexp,
+    const u8 *selected, usize count, MalValue *fields, MalValue *out
+) {
+    if (!mal_value_is_native_function_object(callee) ||
+        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) !=
+            mal_builtin_string_match_callback || !mal_value_is_string(subject)) return false;
+#if MAL_REALMS
+    if (mal_vm_callee_realm(vm, callee) != vm->current_realm) return false;
+#endif
+
+    MalRegExpObject *canonical;
+    i64 last_index;
+    if (!regexp_canonical_instance(vm, regexp, &canonical) ||
+        (canonical->flag_bits & MAL_REGEXP_JS_GLOBAL) != 0 ||
+        !regexp_plain_last_index(vm, regexp, &last_index)) return false;
+    bool truth_only = count == 1 && selected[0] == '-';
+    i32 last_capture = -1;
+    for (usize i = 0; !truth_only && i < count; i++) {
+        u8 field = selected[i];
+        if (field == '!' || field == '?' || field == '.') continue;
+        i32 capture = field - 'A';
+        if ((u32) capture >= 32) return false;
+        if (capture > last_capture) last_capture = capture;
+    }
+
+    RegexpMatchOffsets offsets = {0};
+    MalString *string = mal_value_to_string(subject);
+    MalCalleeRoots roots;
+    mal_gc_callee_roots_begin(vm, &roots, subject, MAL_VALUE_UNDEFINED, callee, &regexp, 1);
+    vm->gc_native_frames++;
+    MalValue result = regexp_builtin_exec_at(vm, canonical, regexp, string,
+        truth_only ? REGEXP_BUILTIN_EXEC_MATCH_ONLY : REGEXP_BUILTIN_EXEC_OFFSETS, last_index, &offsets);
+    if (result == MAL_VALUE_TRUE && !truth_only) {
+        if (last_capture < offsets.groups) {
+            for (usize i = 0; i < count; i++) {
+                u8 field = selected[i];
+                if (field == '!') fields[i] = mal_value_from_i32(offsets.pairs[0]);
+                else if (field == '?') fields[i] = mal_value_from_i32(offsets.groups);
+                else if (field == '.') fields[i] = subject;
+                else {
+                    i32 capture = field - 'A';
+                    i32 start = offsets.pairs[2 * capture];
+                    i32 end = offsets.pairs[2 * capture + 1];
+                    fields[i] = start < 0 ? MAL_VALUE_UNDEFINED
+                        : (capture == 0 && end - start == (i32) mal_string_length(string)) ? subject
+                        : regexp_substring(vm, string, start, end);
+                }
+            }
+            result = MAL_VALUE_EMPTY;
+        } else {
+            // The match already settled lastIndex and the legacy statics. An inherited
+            // indexed read must see the ordinary result, built from these same offsets.
+            result = regexp_new_result(vm, canonical, string, offsets.pairs, offsets.groups);
+        }
+    }
+    regexp_match_offsets_dispose(&offsets);
+    vm->gc_native_frames--;
+    mal_gc_callee_roots_end(vm, &roots);
+    *out = result;
+    return true;
+}
+
 bool mal_regexp_try_canonical_match_all(
     MalVm *vm, MalValue regexp, MalValue string, MalValue *out
 ) {

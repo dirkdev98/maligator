@@ -459,6 +459,7 @@ const CALLS_FIRST: ReadonlySet<number> = new Set([
 	APPLY_LIST,
 	runtime("callIterable"),
 	runtime("callSpread"),
+	runtime("builtinResultCall"),
 	runtime("regexpExecCall"),
 	runtime("regexpTestCall"),
 ]);
@@ -10167,6 +10168,47 @@ function encode<Relocation>(
 					helperResult();
 					return;
 				}
+				if (name === "builtinResultRead") {
+					const miss = asm.label();
+					const done = asm.label();
+					asm.branch64Constant(
+						"ne",
+						readBoxed(ir.operands[b]!, T0),
+						Value.empty,
+						TAG,
+						miss,
+					);
+					resultBoxed(index, readBoxed(ir.operands[b + 1]!, T0));
+					asm.bind(done);
+					const receiver = ir.operands[b + 2]!;
+					const key = ir.operands[b + 3]!;
+					openNothing();
+					laterAt(miss, () => {
+						if (ir.op[key] === Op.Undefined) resultBoxed(index, readBoxed(receiver, T0));
+						else if (ir.op[key] === Op.String)
+							emitProperty(block, index, true, { receiver, name: ir.a[key]! });
+						else emitElementRead(index, receiver, key);
+						asm.jump(done);
+					});
+					return;
+				}
+				if (name === "builtinResultCall") {
+					storeArguments(b, c);
+					asm.frameAddress(ARG2, regionBase + regions.get(index)!);
+					stateAddress(ARG3, sites.state.get(index)!);
+					callHelper(HELPERS.builtinResultCall, (to) => asm.frameAddress(to, vectorBase));
+					helperResult();
+					return;
+				}
+				if (name === "builtinResultDiscard") {
+					readInto(ARG2, ir.operands[b + 1]!);
+					readInto(ARG3, ir.operands[b + 2]!);
+					readInto(ARG4, ir.operands[b + 3]!);
+					stateAddress(ARG5, sites.state.get(index)!);
+					callHelper(HELPERS.builtinResultDiscard, (to) => readInto(to, ir.operands[b]!));
+					helperResult();
+					return;
+				}
 				if (name === "iteratorDelegate") {
 					readInto(ARG2, ir.operands[b + 1]!);
 					readInto(ARG3, ir.operands[b + 2]!);
@@ -10751,11 +10793,16 @@ function encode<Relocation>(
 	};
 	/** Emits an operation on the properties of an object. */
 	/** With `proofMissed` it is for an object that hasn't the layout that its `Layout` asks for. */
-	const emitProperty = (block: number, index: number, proofMissed = false) => {
-		const op = ir.op[index]!;
-		const a = ir.a[index]!;
-		const b = ir.b[index]!;
-		const c = ir.c[index]!;
+	const emitProperty = (
+		block: number,
+		index: number,
+		proofMissed = false,
+		projected?: { receiver: number; name: number },
+	) => {
+		const op = projected ? Op.GetNamed : ir.op[index]!;
+		const a = projected?.receiver ?? ir.a[index]!;
+		const b = projected?.name ?? ir.b[index]!;
+		const c = projected ? 0 : ir.c[index]!;
 		switch (op) {
 			case Op.FieldRead:
 			case Op.LengthRead:
@@ -10830,7 +10877,7 @@ function encode<Relocation>(
 					return;
 				}
 				// In the others that column has what a guard found, not a hint.
-				const given = op === Op.GetNamed ? ir.c[index]! : 0;
+				const given = op === Op.GetNamed ? c : 0;
 				// A `FieldRead` has the name and the site of its slot, and a `MethodRead` those of its method.
 				const named =
 					op === Op.FieldRead ? c : op === Op.MethodRead ? ir.operands[b + 2]! : index;
@@ -10857,7 +10904,7 @@ function encode<Relocation>(
 				const stateOffset = sites.state.get(named)!;
 				const held = stillOpen()?.object === a ? opened : undefined;
 				const leaves: Opened = { object: a, at: -1, used: false };
-				const name = ir.names[ir.b[named]!]!;
+				const name = ir.names[projected?.name ?? ir.b[named]!]!;
 				const methodOf =
 					name === "push" || name === "pop"
 						? heapType.array

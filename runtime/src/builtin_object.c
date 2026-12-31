@@ -1526,6 +1526,18 @@ static bool mal_builtin_object_enumeration_callee_matches(MalValue callee, bool 
         mal_native_function_object_callback(mal_value_to_native_function_object(callee)) == expected);
 }
 
+bool mal_builtin_object_keys_array(MalVm *vm, MalValue callee, MalValue target, MalValue *out) {
+    if (!mal_value_is_array_object(target) ||
+        !mal_builtin_object_enumeration_callee_matches(callee, false, MAL_OBJECT_ENUMERATION_KEYS))
+        return false;
+#if MAL_REALMS
+    if (mal_vm_callee_realm(vm, callee) != vm->current_realm) return false;
+#endif
+    // Key enumeration of an ordinary array has no traps or getters.
+    *out = mal_builtin_object_keys_known(vm, &target, 1);
+    return true;
+}
+
 MalArrayObject *mal_builtin_object_keys_shared(MalVm *vm, MalValue callee, MalValue target) {
     if (!mal_builtin_object_enumeration_callee_matches(callee, false, MAL_OBJECT_ENUMERATION_KEYS) ||
         !mal_value_is_heap_type(target, MAL_HEAP_OBJECT) ||

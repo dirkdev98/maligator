@@ -25,6 +25,9 @@ import { fixedSymbolKey } from "./symbol-access.ts";
 const DEFINE_FIELD = runtime("defineField");
 const LITERAL_DEFINE = runtime("literalDefine");
 const CLONE_OBJECT = runtime("cloneObject");
+const RESULT_CALL = runtime("builtinResultCall");
+const RESULT_READ = runtime("builtinResultRead");
+const RESULT_DISCARD = runtime("builtinResultDiscard");
 /** How much a literal can have for fields that not every path adds. */
 const MAX_ROOM = 8;
 /**
@@ -309,7 +312,13 @@ export function layoutSites(
 	const borrowed = borrowedSites(ir);
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
+		const key =
+			op === Op.Runtime && ir.a[index] === RESULT_READ
+				? ir.operands[ir.b[index]! + 3]!
+				: -1;
+		const projectedName = ir.op[key] === Op.String ? ir.a[key]! : -1;
 		const named =
+			projectedName >= 0 ||
 			op === Op.GetNamed ||
 			op === Op.LengthRead ||
 			op === Op.AccessorRead ||
@@ -321,7 +330,9 @@ export function layoutSites(
 			state.set(index, siteCount * SITE_SIZE);
 			names.push({
 				row: size,
-				name: ir.names[named ? ir.b[index]! : ir.a[index]!]!,
+				name: ir.names[
+					projectedName >= 0 ? projectedName : named ? ir.b[index]! : ir.a[index]!
+				]!,
 			});
 			size += NAME_SIZE;
 			siteCount++;
@@ -332,7 +343,11 @@ export function layoutSites(
 			(op === Op.ViewRead && ir.a[index] !== STRING_VIEW) ||
 			op === Op.UnitElement ||
 			(op === Op.Runtime &&
-				(ir.a[index] === INSTANCE_OF || ir.a[index] === NEW_RECEIVER)) ||
+				(ir.a[index] === INSTANCE_OF ||
+					ir.a[index] === NEW_RECEIVER ||
+					ir.a[index] === RESULT_CALL ||
+					ir.a[index] === RESULT_READ ||
+					ir.a[index] === RESULT_DISCARD)) ||
 			definesConstantName(ir, index)
 		)
 			elements.push(index);

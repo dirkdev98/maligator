@@ -110,11 +110,9 @@ typedef struct Operation {
      * named access, followed by the member's site for MathCall; the key words of a
      * literal's entries or a string's name.
      */
-    union {
-        int32_t state;
-        /* IteratorDelegate: the output in the frame's element area. */
-        int32_t output;
-    };
+    int32_t state;
+    /* A runtime producer's frame region is independent of its persistent state. */
+    int32_t output;
     /* Global, GetNamed and SetNamed; the member of Math for MathCall; String's name. */
     MalPocName *name;
     union {
@@ -467,7 +465,9 @@ static const char *prepare_operation(
         if (!(producer->op == MAL_OP_DESTRUCTURE && in_range(b, (uint32_t) producer->c)) &&
             !(producer->op == MAL_OP_RUNTIME &&
                 ((producer->a == MAL_POC_RUNTIME_ITERATOR_DELEGATE && b == 0) ||
-                 (producer->a == MAL_POC_RUNTIME_DELEGATE_START && in_range(b, 2)))))
+                 (producer->a == MAL_POC_RUNTIME_DELEGATE_START && in_range(b, 2)) ||
+                 (producer->a == MAL_POC_RUNTIME_BUILTIN_RESULT_CALL &&
+                    in_range(b, MAL_POC_BUILTIN_RESULT_WORDS)))))
             return "an element reads no earlier frame region";
         operation->element = (producer->op == MAL_OP_RUNTIME ? producer->output : producer->element) + b;
         return nullptr;
@@ -574,8 +574,10 @@ static const char *prepare_operation(
             a == MAL_POC_RUNTIME_SPREAD_GENERATOR_CALL || a == MAL_POC_RUNTIME_ITERATOR_GENERATOR_CALL ||
             a == MAL_POC_RUNTIME_DESTRUCTURE_GENERATOR_CALL || a == MAL_POC_RUNTIME_ARRAY_FROM_GENERATOR_CALL)
             return "a native-only generator operation";
-        if (a == MAL_POC_RUNTIME_ITERATOR_DELEGATE || a == MAL_POC_RUNTIME_DELEGATE_START) {
-            int32_t count = a == MAL_POC_RUNTIME_DELEGATE_START ? 2 : 1;
+        if (a == MAL_POC_RUNTIME_ITERATOR_DELEGATE || a == MAL_POC_RUNTIME_DELEGATE_START ||
+            a == MAL_POC_RUNTIME_BUILTIN_RESULT_CALL) {
+            int32_t count = a == MAL_POC_RUNTIME_DELEGATE_START ? 2
+                : a == MAL_POC_RUNTIME_BUILTIN_RESULT_CALL ? MAL_POC_BUILTIN_RESULT_WORDS : 1;
             if (family->elements > INT32_MAX - count) return "too many frame results";
             operation->output = family->elements;
             family->elements += count;
@@ -603,6 +605,17 @@ static void state_of(const Family *family, int32_t index, int32_t *sites, int32_
     case MAL_OP_SET_NAMED:
     case MAL_OP_SET_NAMED_SLOPPY:
         *sites = 1;
+        break;
+    case MAL_OP_RUNTIME:
+        switch (family->operations[index].a) {
+        case MAL_POC_RUNTIME_BUILTIN_RESULT_CALL:
+        case MAL_POC_RUNTIME_BUILTIN_RESULT_READ:
+        case MAL_POC_RUNTIME_BUILTIN_RESULT_DISCARD:
+            *sites = 1;
+            break;
+        default:
+            break;
+        }
         break;
     case MAL_OP_MATH_CALL:
         *sites = 2;
@@ -700,7 +713,12 @@ static const char *lay_out_state(Family *family) {
         int32_t sites;
         int32_t keys;
         state_of(family, (int32_t) index, &sites, &keys);
-        if (sites > 0) family->operations[index].state = site * (int32_t) sizeof(MalPocSite);
+        Operation *operation = &family->operations[index];
+        if (operation->op == MAL_OP_RUNTIME && operation->a == MAL_POC_RUNTIME_BUILTIN_RESULT_READ) {
+            const Operation *key_op = &family->operations[family->operands[operation->b + 3]];
+            if (key_op->op == MAL_OP_STRING) operation->name = key_op->name;
+        }
+        if (sites > 0) operation->state = site * (int32_t) sizeof(MalPocSite);
         if (keys > 0)
             family->operations[index].state =
                 (int32_t) site_count * (int32_t) sizeof(MalPocSite) + key * (int32_t) sizeof(MalValue);
@@ -1871,6 +1889,21 @@ static __attribute__((noinline)) MalValue execute(
                 abort();
             case MAL_POC_RUNTIME_DELEGATE_START:
                 result = mal_poc_delegate_start(vm, RUNTIME_OPERAND(0), &elements[operation->output]);
+                break;
+            case MAL_POC_RUNTIME_BUILTIN_RESULT_CALL: {
+                const MalValue args[] = {RUNTIME_OPERAND(0), RUNTIME_OPERAND(1),
+                    RUNTIME_OPERAND(2), RUNTIME_OPERAND(3)};
+                result = mal_poc_builtin_result_call(vm, args, &elements[operation->output],
+                    site_at(state, operation->state));
+                break;
+            }
+            case MAL_POC_RUNTIME_BUILTIN_RESULT_READ:
+                result = mal_poc_builtin_result_read(vm, RUNTIME_OPERAND(0), RUNTIME_OPERAND(1),
+                    RUNTIME_OPERAND(2), RUNTIME_OPERAND(3), operation->name, site_at(state, operation->state));
+                break;
+            case MAL_POC_RUNTIME_BUILTIN_RESULT_DISCARD:
+                result = mal_poc_builtin_result_discard(vm, RUNTIME_OPERAND(0), RUNTIME_OPERAND(1),
+                    RUNTIME_OPERAND(2), RUNTIME_OPERAND(3), site_at(state, operation->state));
                 break;
             case MAL_POC_RUNTIME_ITERATOR_DELEGATE:
                 result = mal_poc_iterator_delegate(vm, RUNTIME_OPERAND(0), RUNTIME_OPERAND(1),

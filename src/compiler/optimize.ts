@@ -5,6 +5,7 @@ import {
 	reuseAvailableValues,
 	Taken,
 } from "./available.ts";
+import { projectBuiltinResults } from "./builtin-results.ts";
 import { BUILTINS, builtinOf } from "./builtins.ts";
 import { takeClosureReadsApart } from "./capture-vectors.ts";
 import { Demands } from "./demand.ts";
@@ -44,6 +45,7 @@ import { leadPastBranches } from "./known-branches.ts";
 import type { FoldedRecords } from "./records.ts";
 import { takeFoldedApart, takeLiteralsApart } from "./records.ts";
 import { RUNTIME, runtime } from "./runtime-operations.ts";
+import { suspensionBetween } from "./suspend.ts";
 import { kindsByOperation, kindsIn } from "./types.ts";
 import { ANY, Type, TYPEOF_ANSWERS } from "./value-types.ts";
 
@@ -101,6 +103,7 @@ export function optimize(ir: FamilyIr, given: OptimizeOptions = {}): FamilyIr {
 	for (const pass of [propagateConstants, fuseMathCalls, fuseCodeUnits])
 		analysis = analysis.replace(pass(analysis, options));
 	analysis = countEnumerations(analysis, options);
+	analysis = projectBuiltinResults(analysis, options.revisits);
 	analysis.handOver();
 	return analysis.ir;
 }
@@ -1001,8 +1004,8 @@ const GET_ITERATOR = runtime("getIterator");
 /**
  * Lets `Object.keys(value)` and `Object.values(value)` count when nothing asks more of
  * the array than its length, and a loop over `Object.keys(value)` do without an array of
- * its own. The reads of `Object`, its member and the length stay where they are, so the
- * call can still be of any function and return anything.
+ * its own. Locked indexed reads can also share the snapshot. The reads of
+ * `Object`, its member and the result stay where they are on the ordinary path.
  */
 function countEnumerations(
 	analysis: FamilyAnalysis,
@@ -1023,6 +1026,23 @@ function countEnumerations(
 		ir.a[call + 1] === GET_ITERATOR &&
 		ir.operands[ir.b[call + 1]!] === call &&
 		analysis.uses.userStart[call + 1]! - analysis.uses.userStart[call]! === 1;
+	const lockedIndexed = (call: number) => {
+		if (!ir.fixedBuiltins) return false;
+		let indexed = false;
+		const { userStart, users } = analysis.uses;
+		for (let use = userStart[call]!; use < userStart[call + 1]!; use++) {
+			const user = users[use]!;
+			if (ir.a[user] !== call) return false;
+			if (ir.op[user] === Op.GetNamed && names[ir.b[user]!] === "length") continue;
+			if (ir.op[user] !== Op.GetElement) return false;
+			const key = ir.b[user]!;
+			if (key === call) return false;
+			const kinds = analysis.kindsIn(key, analysis.blockOf[user]!);
+			if ((kinds & ~(Type.number | Type.bigint)) !== 0) return false;
+			indexed = true;
+		}
+		return indexed;
+	};
 	const demands = new Demands(analysis, revisits);
 	const changed: Array<readonly [call: number, operation: number]> = [];
 	for (let call = 0; call < ir.length; call++) {
@@ -1038,7 +1058,9 @@ function countEnumerations(
 			continue;
 		const name = names[ir.b[member]!];
 		if (name !== "keys" && name !== "values") continue;
-		if (name === "keys" && iteratedAtOnce(call)) {
+		// In locked realms the intrinsic Array prototype chain has no indexed
+		// interceptors. A numeric key cannot expose the borrowed list as a receiver.
+		if (name === "keys" && (iteratedAtOnce(call) || lockedIndexed(call))) {
 			changed.push([call, ITERATED_CALL]);
 			continue;
 		}
@@ -1069,30 +1091,6 @@ function countEnumerations(
 	);
 	// Each call passes the same reads in the same order, now in one list.
 	return analysis.replace(counted, "values", calls);
-}
-
-/** Whether a path from `value` to its use at `user` passes a suspension. */
-function suspensionBetween(
-	analysis: FamilyAnalysis,
-): (value: number, user: number) => boolean {
-	const { ir, blockOf } = analysis;
-	const { predecessorStart, predecessors } = analysis.predecessors;
-	const suspended = new Uint8Array(ir.blocks);
-	for (let index = 0; index < ir.length; index++)
-		if (ir.op[index] === Op.Await) suspended[blockOf[index]!] = 1;
-	return (value, user) => {
-		const home = blockOf[value]!;
-		if (blockOf[user] === home) return false;
-		const seen = new Set([blockOf[user]!]);
-		for (const block of seen)
-			for (let at = predecessorStart[block]!; at < predecessorStart[block + 1]!; at++) {
-				const predecessor = predecessors[at]!;
-				// An await ends its block, so it follows the value in a shared one.
-				if (suspended[predecessor] === 1) return true;
-				if (predecessor !== home) seen.add(predecessor);
-			}
-		return false;
-	};
 }
 
 /**

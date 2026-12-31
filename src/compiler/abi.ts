@@ -11,6 +11,7 @@
  */
 
 export const PACK_ABI_VERSION = 174;
+export const BUILTIN_RESULT_WORDS = 8;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
 export const DelegateResult = {
@@ -80,6 +81,10 @@ export const HELPERS = {
 	regexpTestCall: "_mal_poc_regexp_test_call",
 	regexpShared: "_mal_poc_regexp_shared",
 	stringCharCodeAtCall: "_mal_poc_string_char_code_at_call",
+	builtinResultCall: "_mal_poc_builtin_result_call",
+	builtinResultWhole: "_mal_poc_builtin_result_whole",
+	builtinResultDiscard: "_mal_poc_builtin_result_discard",
+	builtinResultRead: "_mal_poc_builtin_result_read",
 	countedCall: "_mal_poc_counted_call",
 	ownPropertyTest: "_mal_poc_has_own_property",
 	argumentsElement: "_mal_poc_arguments_element",

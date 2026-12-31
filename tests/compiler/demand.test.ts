@@ -281,12 +281,16 @@ describe("what is asked of results that meet at phis is found out once", () => {
 	});
 });
 
-describe("keys and values that are only counted make no array", () => {
+describe("private key and value reads can share enumeration results", () => {
 	const callsMethod = (source: string) =>
 		planUse({ "main.js": source }).ir.op.includes(Op.CallMethod);
 
 	test.each<Case>([
 		["keys", "export function use(o) { return Object.keys(o).length }"],
+		[
+			"keys counted and read by index",
+			"export function use(o) { const all = Object.keys(o); return all.length + all[0] }",
+		],
 		[
 			"values under other names, through a local",
 			"export function use(table) { const all = Object.values(table); return all.length > 2 }",
@@ -309,8 +313,8 @@ describe("keys and values that are only counted make no array", () => {
 
 	test.each<Case>([
 		[
-			"a second use of the array",
-			"export function use(o) { const all = Object.keys(o); return all.length + all[0] }",
+			"a write through the array",
+			"export function use(o) { const all = Object.keys(o); all[0] = 'updated'; return all.length }",
 		],
 		["an array that escapes", "export function use(o) { return Object.keys(o) }"],
 		["a computed key", "export function use(o, key) { return Object.keys(o)[key] }"],

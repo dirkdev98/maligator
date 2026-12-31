@@ -65,6 +65,9 @@ MalValue mal_builtin_array_pop(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue new_target, MalValue callee
 );
 
+bool mal_builtin_array_try_discard_splice(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue start, MalValue count);
+
 /**
  * What `callee`, when it is this realm's own `Array.prototype.slice`, copies from an
  * arguments object that holds `values`. Declines a bound that has to be converted.

@@ -14,6 +14,30 @@ import { readReaching } from "./reaching-values.ts";
 import { runtime } from "./runtime-operations.ts";
 import { UNTRACED } from "./value-types.ts";
 
+/** Whether a path from `value` to its use at `user` passes a suspension. */
+export function suspensionBetween(
+	analysis: FamilyAnalysis,
+): (value: number, user: number) => boolean {
+	const { ir, blockOf } = analysis;
+	const { predecessorStart, predecessors } = analysis.predecessors;
+	const suspended = new Uint8Array(ir.blocks);
+	for (let index = 0; index < ir.length; index++)
+		if (ir.op[index] === Op.Await) suspended[blockOf[index]!] = 1;
+	return (value, user) => {
+		const home = blockOf[value]!;
+		if (blockOf[user] === home) return false;
+		const seen = new Set([blockOf[user]!]);
+		for (const block of seen)
+			for (let at = predecessorStart[block]!; at < predecessorStart[block + 1]!; at++) {
+				const predecessor = predecessors[at]!;
+				// An await ends its block, so it follows the value in a shared one.
+				if (suspended[predecessor] === 1) return true;
+				if (predecessor !== home) seen.add(predecessor);
+			}
+		return false;
+	};
+}
+
 /**
  * Operations a resume block recomputes instead of saving: they read nothing a
  * suspension changes. A resumption enters with the receiver, callee and capture

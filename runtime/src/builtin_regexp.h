@@ -38,6 +38,10 @@ bool mal_regexp_try_exact_string_dispatch(
     const MalValue *extra, i32 extra_count, MalValue *out
 );
 
+bool mal_regexp_try_project_string_match(
+    MalVm *vm, MalValue callee, MalValue subject, MalValue regexp,
+    const u8 *selected, usize count, MalValue *fields, MalValue *out);
+
 /**
  * Handle String.prototype.matchAll's validation and exact dispatch for a
  * canonical RegExp. Returns false when observable customization requires the

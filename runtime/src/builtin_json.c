@@ -4570,6 +4570,146 @@ static __attribute__((aligned(32))) MalValue mal_builtin_json_parse(MalVm *vm, M
     return result;
 }
 
+typedef struct MalJsonProjectedKey {
+    const u8 *name;
+    usize width;
+    u8 mode;
+} MalJsonProjectedKey;
+
+static bool mal_json_is_json_whitespace(c16 c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+static inline void mal_json_project_skip(const u8 **cursor, const u8 *end) {
+    while (*cursor != end && mal_json_is_json_whitespace(**cursor)) {
+        (*cursor)++;
+    }
+}
+
+static inline bool mal_json_project_take(const u8 **cursor, const u8 *end, u8 unit) {
+    if (*cursor == end || **cursor != unit) return false;
+    (*cursor)++;
+    return true;
+}
+
+static bool mal_json_project_string(const u8 **cursor, const u8 *end, usize *width) {
+    *width = mal_json_latin1_safe_run(*cursor, (usize) (end - *cursor));
+    *cursor += *width;
+    return mal_json_project_take(cursor, end, '"');
+}
+
+static bool mal_json_project_integer(const u8 **cursor, const u8 *end, MalValue *value) {
+    bool negative = mal_json_project_take(cursor, end, '-');
+    if (*cursor == end || (u32) (**cursor - '0') > 9) return false;
+    u64 integer = *(*cursor)++ - '0';
+    if (integer != 0) {
+        for (usize digits = 1; *cursor != end && (u32) (**cursor - '0') < 10; digits++) {
+            if (digits == 15) return false;
+            integer = integer * 10 + *(*cursor)++ - '0';
+        }
+    }
+    *value = negative && integer == 0 ? MAL_VALUE_NEGATIVE_ZERO
+        : mal_ops_number_value(negative ? -(f64) integer : (f64) integer);
+    return true;
+}
+
+static bool mal_json_project_value(const u8 **cursor, const u8 *end, u8 mode, MalValue *value) {
+    if (mode != 'n' && mal_json_project_take(cursor, end, '"')) {
+        usize width;
+        if (!mal_json_project_string(cursor, end, &width)) return false;
+        *value = mal_value_from_i32((i32) width);
+        return true;
+    }
+    if (mode == 'l') return false;
+    if (mode == 0 && *cursor != end) {
+        const char *literal = nullptr;
+        usize width = 4;
+        switch (**cursor) {
+            case 't': literal = "true"; break;
+            case 'f': literal = "false"; width = 5; break;
+            case 'n': literal = "null"; break;
+        }
+        if (literal != nullptr) {
+            if ((usize) (end - *cursor) < width || memcmp(*cursor, literal, width) != 0)
+                return false;
+            *cursor += width;
+            return true;
+        }
+    }
+    return mal_json_project_integer(cursor, end, value);
+}
+
+bool mal_builtin_json_project(MalVm *vm, MalValue callee, MalValue text,
+    const u8 *recipe, usize length, MalValue *fields, usize capacity) {
+    if (!mal_value_is_native_function_object(callee) ||
+        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) != mal_builtin_json_parse ||
+        !mal_value_is_string(text) || length == 0) return false;
+#if MAL_REALMS
+    if (mal_vm_callee_realm(vm, callee) != vm->current_realm) return false;
+#else
+    (void) vm;
+#endif
+    MalString *source = mal_value_to_string(text);
+    MalStringSegment segment;
+    if (!mal_string_try_get_segment(source, 0, mal_string_length(source), &segment) ||
+        !segment.latin1) return false;
+
+    MalJsonProjectedKey requested[8];
+    MalJsonProjectedKey names[16];
+    MalValue values[countof(requested)];
+    u32 count = recipe[0] - '0';
+    if (count == 0 || count > capacity || count > countof(requested)) return false;
+    usize offset = 1;
+    for (u32 i = 0; i < count; i++) {
+        if (length - offset < 2) return false;
+        u8 mode = recipe[offset++];
+        usize width = recipe[offset++];
+        if ((mode != 'n' && mode != 'l') || width == 0 || width > length - offset) return false;
+        requested[i] = (MalJsonProjectedKey) {.name = recipe + offset, .width = width, .mode = mode};
+        offset += width;
+    }
+    if (offset != length) return false;
+
+    const u8 *cursor = segment.latin1_units;
+    const u8 *end = cursor + segment.length;
+    mal_json_project_skip(&cursor, end);
+    if (!mal_json_project_take(&cursor, end, '{')) return false;
+    u32 seen = 0;
+    usize named = 0;
+    for (;;) {
+        mal_json_project_skip(&cursor, end);
+        if (!mal_json_project_take(&cursor, end, '"') || named == countof(names)) return false;
+        const u8 *key = cursor;
+        usize width;
+        if (!mal_json_project_string(&cursor, end, &width)) return false;
+        if (width == 9 && memcmp(key, "__proto__", width) == 0) return false;
+        for (usize i = 0; i < named; i++)
+            if (width == names[i].width && memcmp(key, names[i].name, width) == 0) return false;
+        names[named++] = (MalJsonProjectedKey) {.name = key, .width = width};
+        mal_json_project_skip(&cursor, end);
+        if (!mal_json_project_take(&cursor, end, ':')) return false;
+        mal_json_project_skip(&cursor, end);
+        u32 field = 0;
+        for (; field < count; field++)
+            if (width == requested[field].width && memcmp(key, requested[field].name, width) == 0) break;
+        MalValue value;
+        if (!mal_json_project_value(&cursor, end, field < count ? requested[field].mode : 0, &value))
+            return false;
+        if (field < count) {
+            values[field] = value;
+            seen |= (u32) 1 << field;
+        }
+        mal_json_project_skip(&cursor, end);
+        if (mal_json_project_take(&cursor, end, '}')) break;
+        if (!mal_json_project_take(&cursor, end, ',')) return false;
+    }
+    mal_json_project_skip(&cursor, end);
+    if (cursor != end || seen != ((u32) 1 << count) - 1) return false;
+    // Until the complete document validates, the ordinary parser owns every diagnostic.
+    memcpy(fields, values, count * sizeof(*fields));
+    return true;
+}
+
 MalValue mal_builtin_json_stringify_intrinsic(MalVm *vm, MalValue value) {
     return mal_builtin_json_stringify(vm, MAL_VALUE_UNDEFINED, &value, 1, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
 }
@@ -4578,10 +4718,6 @@ MalValue mal_builtin_json_parse_intrinsic(MalVm *vm, MalValue text) {
     return mal_builtin_json_parse(
         vm, mal_value_new_undefined(), &text, 1,
         mal_value_new_undefined(), mal_value_new_undefined());
-}
-
-static bool mal_json_is_json_whitespace(c16 c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
 }
 
 /** JSON.isRawJSON(O): true iff O is an object with the [[IsRawJSON]] slot. */
