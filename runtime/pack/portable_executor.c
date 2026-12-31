@@ -1975,7 +1975,7 @@ static __attribute__((noinline)) MalValue execute(
             MalPocSite *site = site_at(state, operation->state);
             result = binding->strings != nullptr && operation->registered_key
                 ? mal_poc_get_registered_element(vm, values[a], values[b], site)
-                : mal_poc_get_element(vm, values[a], values[b], site);
+                : mal_poc_get_element_in_runtime(vm, values[a], values[b], site);
             break;
         }
         case MAL_OP_PRESENT_ELEMENT:
@@ -1986,7 +1986,7 @@ static __attribute__((noinline)) MalValue execute(
             runtime = false;
             break;
         case MAL_OP_UNIT_ELEMENT:
-            result = mal_poc_get_element(vm, values[a], values[b], site_at(state, operation->state));
+            result = mal_poc_get_element_in_runtime(vm, values[a], values[b], site_at(state, operation->state));
             break;
         case MAL_OP_UNIT_EQ:
         case MAL_OP_UNIT_NE: {

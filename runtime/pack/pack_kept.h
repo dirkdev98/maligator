@@ -34,24 +34,25 @@
 #endif
 
 #define MAL_KEPT_SYMBOL(helper, suffix) MAL_KEPT_PREFIX #helper suffix
-#define MAL_KEPT_ASM(helper, suffix, save, load) \
+/* `first` answers what needs no register besides the caller's scratch, before anything is saved. */
+#define MAL_KEPT_ASM(helper, suffix, first, save, load) \
     __asm__(".text\n.p2align 2\n.globl " MAL_KEPT_SYMBOL(helper, suffix) "\n" \
         MAL_KEPT_TYPE(MAL_KEPT_SYMBOL(helper, suffix)) \
         MAL_KEPT_SYMBOL(helper, suffix) ":\n.cfi_startproc\n" \
-        MAL_KEPT_FRAME save MAL_KEPT_CALL MAL_KEPT_PREFIX #helper "\n" load MAL_KEPT_UNFRAME \
+        first MAL_KEPT_FRAME save MAL_KEPT_CALL MAL_KEPT_PREFIX #helper "\n" load MAL_KEPT_UNFRAME \
         ".cfi_endproc\n" MAL_KEPT_SIZE(MAL_KEPT_SYMBOL(helper, suffix)));
 
 #if defined(__aarch64__)
-#define MAL_KEPT(helper) \
-    MAL_KEPT_ASM(helper, "_kept_general", MAL_POC_KEPT_ARM64_SAVE_GENERAL, MAL_POC_KEPT_ARM64_LOAD_GENERAL) \
-    MAL_KEPT_ASM(helper, "_kept", MAL_POC_KEPT_ARM64_SAVE_ALL, MAL_POC_KEPT_ARM64_LOAD_ALL) \
-    MAL_KEPT_ASM(helper, "_kept_narrow", MAL_POC_KEPT_ARM64_SAVE_NARROW, MAL_POC_KEPT_ARM64_LOAD_NARROW)
+#define MAL_KEPT(helper, first) \
+    MAL_KEPT_ASM(helper, "_kept_general", first, MAL_POC_KEPT_ARM64_SAVE_GENERAL, MAL_POC_KEPT_ARM64_LOAD_GENERAL) \
+    MAL_KEPT_ASM(helper, "_kept", first, MAL_POC_KEPT_ARM64_SAVE_ALL, MAL_POC_KEPT_ARM64_LOAD_ALL) \
+    MAL_KEPT_ASM(helper, "_kept_narrow", "", MAL_POC_KEPT_ARM64_SAVE_NARROW, MAL_POC_KEPT_ARM64_LOAD_NARROW)
 #elif defined(__x86_64__) && !defined(__APPLE__)
-#define MAL_KEPT(helper) \
-    MAL_KEPT_ASM(helper, "_kept_general", MAL_POC_KEPT_X64_SAVE_GENERAL, MAL_POC_KEPT_X64_LOAD_GENERAL) \
-    MAL_KEPT_ASM(helper, "_kept", MAL_POC_KEPT_X64_SAVE_ALL, MAL_POC_KEPT_X64_LOAD_ALL)
+#define MAL_KEPT(helper, first) \
+    MAL_KEPT_ASM(helper, "_kept_general", first, MAL_POC_KEPT_X64_SAVE_GENERAL, MAL_POC_KEPT_X64_LOAD_GENERAL) \
+    MAL_KEPT_ASM(helper, "_kept", first, MAL_POC_KEPT_X64_SAVE_ALL, MAL_POC_KEPT_X64_LOAD_ALL)
 #else
-#define MAL_KEPT(helper)
+#define MAL_KEPT(helper, first)
 #endif
 
 MAL_POC_KEPT_HELPERS(MAL_KEPT)

@@ -908,13 +908,15 @@ typedef enum MalStubAnswer : i32 {
 static_assert(sizeof(MalPropertyStubEntry) == 32,
               "compiled code finds a stub entry with a shift");
 
-/** Direct-mapped index for (shape, key) in the stub cache. */
+#define MAL_STUB_SPREAD UINT32_C(0x9e3779b1)
+
+/** Direct-mapped index for (shape, key) in the stub cache. `shared-code.ts` finds rows by this too. */
 static inline u32 mal_stub_hash(const struct MalShape *shape, MalValue key) {
     // Shapes are cells of one size, so the bits above that size already tell nearby ones
     // apart. Key atoms come in runs too: the product's high bits spread those over the
     // table, where a small step from one shape to the next can't undo the step between keys.
     // The low half of a key is enough, as heaps are far smaller than what it addresses.
-    const u32 spread = (u32) key * UINT32_C(0x9e3779b1);
+    const u32 spread = (u32) key * MAL_STUB_SPREAD;
     return ((u32) ((uptr) shape >> MAL_SHAPE_SIZE_BITS) & (MAL_STUB_CACHE_SIZE - 1)) ^
         (spread >> (32 - MAL_STUB_CACHE_BITS));
 }

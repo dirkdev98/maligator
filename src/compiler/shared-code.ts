@@ -141,6 +141,17 @@ import {
 	VM_ISOLATE_OFFSET,
 	VM_RUNTIME_IMAGE_OFFSET,
 	Value,
+	PROPERTY_ROWS_BITS,
+	PROPERTY_ROWS_SPREAD,
+	PROPERTY_ROW_ABSENT,
+	PROPERTY_ROW_KEY_OFFSET,
+	PROPERTY_ROW_PROTOTYPE_OFFSET,
+	PROPERTY_ROW_SIZE,
+	PROPERTY_ROW_SLOT_OFFSET,
+	SHAPE_ADDRESS_SHIFT,
+	SITE_KEY_OFFSET,
+	STRING_CLASS,
+	SYMBOL_CLASS,
 } from "./abi.ts";
 import { EntryArgument } from "./machine.ts";
 import type { General, Label, Machine, Roles } from "./machine.ts";
@@ -224,7 +235,79 @@ export function emitDispatch(
 	runtime(HELPERS.callDispatched);
 }
 
-export type NamedHelper = keyof typeof RUNTIME_HALVES;
+export type NamedHelper = Exclude<keyof typeof RUNTIME_HALVES, "getElement">;
+
+/**
+ * `object[key]` in RET for an ordinary object that has its fields in its cell, and then it
+ * returns: a name that the VM's rows have, also one that the object lacks, or the one symbol
+ * that the site at `ARGS[3]` is for. Goes on behind this with the operands where they were
+ * when only the runtime can answer.
+ */
+export function emitElementRead(
+	asm: Machine,
+	target: SharedCodeTarget,
+	object: General,
+): void {
+	if (target.leavesReads === true) return;
+	const { roles, realms } = target;
+	const { ARGS, CELL, LOADED, RET, ROW, SPARE, T0, T1, T2, TAG, VM } = roles;
+	const [, , key, site] = ARGS;
+	const other = asm.label();
+	const miss = asm.near(other);
+	const absent = asm.label();
+	const symbol = asm.label();
+	asm.branchClass(object, OBJECT_CLASS, false, miss);
+	asm.payload(CELL, object);
+	requireOrdinary(asm, target, miss);
+	asm.branchClass(key, STRING_CLASS, false, asm.near(symbol));
+	asm.load64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
+	asm.branchBit(LOADED, OBJECT_RECORDED_BIT, true, miss);
+	asm.and64Constant(LOADED, LOADED, ShapeWord.address);
+	// The hash of `mal_stub_hash`.
+	asm.constant64(TAG, PROPERTY_ROWS_SPREAD);
+	asm.multiply32(ROW, key, TAG);
+	asm.shiftRight64(ROW, ROW, 32 - PROPERTY_ROWS_BITS);
+	asm.shiftRight64(TAG, LOADED, SHAPE_ADDRESS_SHIFT);
+	asm.xor32(ROW, ROW, TAG);
+	asm.lowBits32(ROW, ROW, PROPERTY_ROWS_BITS);
+	asm.load64(TAG, VM, (realms ? RealmVm : PlainVm).propertyRows);
+	asm.branchZero64(TAG, true, miss);
+	asm.add64Shifted(ROW, TAG, ROW, Math.log2(PROPERTY_ROW_SIZE));
+	asm.branch64At("ne", LOADED, ROW, 0, SPARE, miss);
+	asm.load64(TAG, ROW, PROPERTY_ROW_KEY_OFFSET);
+	asm.branch64("ne", TAG, key, asm.near(absent));
+	asm.load32(TAG, ROW, PROPERTY_ROW_SLOT_OFFSET);
+	asm.add64Immediate(TAG, TAG, OBJECT_COMPACT_FIELDS_OFFSET / KEY_SIZE);
+	asm.loadIndexed64(RET, CELL, TAG, true);
+	asm.returnFromShared();
+
+	asm.bind(absent);
+	asm.sub64(TAG, TAG, key);
+	asm.branch64Immediate("ne", TAG, PROPERTY_ROW_ABSENT, miss);
+	asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
+	asm.branch64At("ne", TAG, ROW, PROPERTY_ROW_PROTOTYPE_OFFSET, SPARE, miss);
+	asm.load32(LOADED, ROW, PROPERTY_ROW_SLOT_OFFSET);
+	asm.load64(TAG, VM, VM_ISOLATE_OFFSET);
+	asm.load64(TAG, TAG, ISOLATE_PROTOTYPE_EPOCH_OFFSET);
+	asm.branch64("ne", TAG, LOADED, miss);
+	asm.constant64(RET, Value.undefined);
+	asm.returnFromShared();
+
+	asm.bind(symbol);
+	// `siteValue` needs these registers, and the runtime the operands that they may hold.
+	const operands = [object, key, site];
+	if (![T0, T1, T2].some((register) => operands.includes(register))) {
+		asm.branchClass(key, SYMBOL_CLASS, false, miss);
+		asm.branch64At("ne", key, site, SITE_KEY_OFFSET, SPARE, miss);
+		asm.load64(T0, CELL, OBJECT_SHAPE_OFFSET);
+		asm.move64(ROW, site);
+		siteValue(asm, target, () => {
+			asm.move64(RET, LOADED);
+			asm.returnFromShared();
+		});
+	}
+	asm.bind(other);
+}
 
 /**
  * The helper of a named read or store that its site has no answer for. Where the site's row

@@ -228,6 +228,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_VM_CODE_UNIT_STRINGS_OFFSET 70224
 #define MAL_POC_CODE_UNIT_STRINGS 256
 #define MAL_POC_VM_CHAIN_ROWS_OFFSET 464
+#define MAL_POC_VM_PROPERTY_ROWS_OFFSET 456
 #define MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET 76032
 #define MAL_POC_VM_ARRAY_ITERATION_EPOCH_OFFSET 76064
 #define MAL_POC_OBJECT_PROTOTYPE_OFFSET 16
@@ -1376,6 +1377,8 @@ void mal_poc_set_sloppy_in_runtime(
 void mal_poc_store_field(MalVm *vm, MalValue object, MalValue *field, MalValue value);
 /** `object[key]`. */
 MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key, MalPocSite *site);
+MalValue mal_poc_get_element_in_runtime(
+    MalVm *vm, MalValue object, MalValue key, MalPocSite *site);
 MalValue mal_poc_get_fixed_symbol(MalVm *vm, MalValue object, MalValue key, MalPocSite *site);
 void mal_poc_set_fixed_symbol(MalVm *vm, MalValue object, MalValue key, MalValue value, MalPocSite *site, int32_t strict);
 /**

@@ -178,6 +178,7 @@ export const SHARED_CODE = {
  * that what only the runtime can do.
  */
 export const RUNTIME_HALVES = {
+	getElement: "_mal_poc_get_element_in_runtime",
 	getNamed: "_mal_poc_get_in_runtime",
 	setNamed: "_mal_poc_set_in_runtime",
 	setNamedSloppy: "_mal_poc_set_sloppy_in_runtime",
@@ -519,6 +520,7 @@ export const PlainVm = {
 	shapeRoot: 21392,
 	codeUnitStrings: 70224,
 	chainRows: 464,
+	propertyRows: 456,
 } as const;
 
 /** Offsets in or to the saved frame of a running coroutine. */
@@ -543,6 +545,7 @@ export const RealmVm = {
 	intrinsics: 22104,
 	currentRealm: 22120,
 	chainRows: 448,
+	propertyRows: 440,
 } as const;
 
 /** Intrinsics in the VM of a pack without realms. */
@@ -849,6 +852,21 @@ export const CACHE_SIZE = 72;
  */
 export const CHAIN_ROWS_BITS = 12;
 export const CHAIN_ROWS_SPREAD = 0x9e3779b97f4a7c15n;
+/**
+ * The VM's rows for the properties of ordinary objects, at `propertyRows`, by shape and name. A
+ * row with the name has the slot of the field. With `PROPERTY_ROW_ABSENT` added to that, it says
+ * that nothing on the prototype chain has the name, while the epoch in place of the slot is the
+ * isolate's.
+ */
+export const PROPERTY_ROWS_BITS = 14;
+export const PROPERTY_ROWS_SPREAD = 0x9e3779b1n;
+export const PROPERTY_ROW_SIZE = 32;
+export const PROPERTY_ROW_KEY_OFFSET = 8;
+export const PROPERTY_ROW_PROTOTYPE_OFFSET = 16;
+export const PROPERTY_ROW_SLOT_OFFSET = 24;
+export const PROPERTY_ROW_ABSENT = 1;
+/** Shapes are cells of one size, so these bits of their addresses are the same. */
+export const SHAPE_ADDRESS_SHIFT = 6;
 /**
  * A store that gives an object of the row's shape its next field, which has the slot at
  * `CACHE_SLOT_OFFSET`, and with that the shape word at `CACHE_CHILD_OFFSET`. It goes for the

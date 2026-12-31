@@ -20,12 +20,13 @@ import {
 	RUNTIME,
 	runtimeEntrySymbol,
 } from "../compiler/runtime-operations.ts";
-import { emitDispatch, emitNamedHelper, SHARED_BODIES } from "../compiler/shared-code.ts";
-import type {
-	NamedHelper,
-	SharedCode,
-	SharedCodeTarget,
+import {
+	emitDispatch,
+	emitElementRead,
+	emitNamedHelper,
+	SHARED_BODIES,
 } from "../compiler/shared-code.ts";
+import type { SharedCode, SharedCodeTarget } from "../compiler/shared-code.ts";
 import { TYPEOF_ANSWERS } from "../compiler/value-types.ts";
 import type { X64Relocation } from "../compiler/x64/assembler.ts";
 import { roles as x64Roles, X64Machine } from "../compiler/x64/machine.ts";
@@ -219,6 +220,7 @@ const REALM_TABLES: typeof TABLES = {
 		shapeRoot: "offsetof(MalVm, heap.shape_root)",
 		codeUnitStrings: "offsetof(MalVm, code_unit_strings)",
 		chainRows: "offsetof(MalVm, inherited_property_stub)",
+		propertyRows: "offsetof(MalVm, property_stub)",
 		currentRealm: "offsetof(MalVm, current_realm)",
 		intrinsics: "offsetof(MalVm, intrinsics)",
 	}),
@@ -344,6 +346,14 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	CACHE_SIZE: "sizeof(MalInlineCache)",
 	CHAIN_ROWS_BITS: "MAL_INHERITED_STUB_CACHE_BITS",
 	CHAIN_ROWS_SPREAD: "MAL_INHERITED_STUB_SPREAD",
+	PROPERTY_ROWS_BITS: "MAL_STUB_CACHE_BITS",
+	PROPERTY_ROWS_SPREAD: "MAL_STUB_SPREAD",
+	PROPERTY_ROW_SIZE: "sizeof(MalPropertyStubEntry)",
+	PROPERTY_ROW_KEY_OFFSET: "offsetof(MalPropertyStubEntry, key)",
+	PROPERTY_ROW_PROTOTYPE_OFFSET: "offsetof(MalPropertyStubEntry, prototype)",
+	PROPERTY_ROW_SLOT_OFFSET: "offsetof(MalPropertyStubEntry, slot)",
+	PROPERTY_ROW_ABSENT: "MAL_STUB_ABSENT",
+	SHAPE_ADDRESS_SHIFT: "MAL_SHAPE_SIZE_BITS",
 	TABLE_COUNT_OFFSET: "offsetof(MalTable, entry_count)",
 	TABLE_ROWS_OFFSET: "offsetof(MalTable, entries)",
 	TABLE_ROW_SIZE: "sizeof(MalTableEntry)",
@@ -573,10 +583,15 @@ function sharedRows(leavesReads: boolean): ReadonlyArray<string> {
 					WORD_SCRATCH_BODIES.has(name),
 				),
 			),
-			...(Object.keys(abi.RUNTIME_HALVES) as Array<NamedHelper>).map((name) =>
-				row(abi.HELPERS[name], (asm, target) =>
-					emitNamedHelper(asm, { ...target, leavesReads }, name),
-				),
+			...(Object.keys(abi.RUNTIME_HALVES) as Array<keyof typeof abi.RUNTIME_HALVES>).map(
+				(name) =>
+					row(abi.HELPERS[name], (asm, target) => {
+						if (name === "getElement") {
+							const object = target.roles.ARGS[1];
+							emitElementRead(asm, { ...target, leavesReads }, object);
+							asm.continueAt(abi.RUNTIME_HALVES[name]);
+						} else emitNamedHelper(asm, { ...target, leavesReads }, name);
+					}),
 			),
 		].join(" ");
 	});
@@ -662,8 +677,23 @@ function keptAssembly(): ReadonlyArray<string> {
 			]),
 		);
 	}
+	const helpers = abi.KEPT_HELPERS.map((name) => {
+		const first = name === abi.HELPERS.getElement ? "MAL_POC_KEPT_ELEMENT_READ" : '""';
+		return `M(${name.slice(1)}, ${first})`;
+	});
 	result.push(
-		`#define MAL_POC_KEPT_HELPERS(M) ${abi.KEPT_HELPERS.map((name) => `M(${name.slice(1)})`).join(" ")}`,
+		"#if MAL_PERF_STATS || MAL_OPERATION_ASSERTIONS",
+		'#define MAL_POC_KEPT_ELEMENT_READ ""',
+		"#else",
+		...perPack("MAL_POC_KEPT_ELEMENT_READ", (write) =>
+			write((asm, target) => {
+				asm.beginShared();
+				asm.reserveWordScratch?.(false);
+				emitElementRead(asm, target, target.roles.RET);
+			}),
+		),
+		"#endif",
+		`#define MAL_POC_KEPT_HELPERS(M) ${helpers.join(" ")}`,
 	);
 	return result;
 }

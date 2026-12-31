@@ -238,6 +238,7 @@ static_assert(MAL_POC_VM_DATA_VIEW_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsic
 static_assert(MAL_POC_VM_CODE_UNIT_STRINGS_OFFSET == offsetof(MalVm, code_unit_strings), "mal_poc.h vm_code_unit_strings_offset");
 static_assert(MAL_POC_CODE_UNIT_STRINGS == sizeof(((MalVm *) nullptr)->code_unit_strings) / sizeof(MalString *), "mal_poc.h code unit strings");
 static_assert(MAL_POC_VM_CHAIN_ROWS_OFFSET == offsetof(MalVm, inherited_property_stub), "mal_poc.h vm_chain_rows_offset");
+static_assert(MAL_POC_VM_PROPERTY_ROWS_OFFSET == offsetof(MalVm, property_stub), "mal_poc.h vm_property_rows_offset");
 static_assert(MAL_POC_VM_ARRAY_POP_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP]), "mal_poc.h vm_array_pop_offset");
 #endif
 static_assert(MAL_REALMS || MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.array_elements), "mal_poc.h vm_array_elements_epoch_offset");
@@ -3192,6 +3193,50 @@ void mal_poc_set_sloppy_in_runtime(
     mal_poc_store_named(vm, object, name, site, value, false);
 }
 
+/*
+ * Whether the site answers for `key` alone, a symbol, as the site of a name does. It takes only
+ * symbols that the isolate keeps for as long as the site. At a second one it turns into a keyed
+ * site for good, whose rows name what they are for. Closures of a function called twice share
+ * their sites, and so do the turns of a loop over symbols.
+ */
+static __attribute__((noinline)) bool mal_poc_fixed_symbol_admit_other(MalPocSite *site, MalValue key) {
+    if (!mal_value_is_symbol(key)) return false;
+    const MalSymbol *symbol = mal_value_to_symbol(key);
+    const bool first = site->key == 0;
+    if (first && !symbol->shape_resident && !symbol->registered && !symbol->well_known) return false;
+    mal_object_unregister_prototype_cache(mal_poc_cache(site));
+    *mal_poc_cache(site) = (MalInlineCache) {0};
+    site->key = first ? key : MAL_VALUE_NULL;
+    return first;
+}
+
+static inline bool mal_poc_fixed_symbol_admit(MalPocSite *site, MalValue key) {
+    return __builtin_expect(site->key == key, 1) ||
+        (site->key != MAL_VALUE_NULL && mal_poc_fixed_symbol_admit_other(site, key));
+}
+
+/* The rows of a site for a key that varies. Those of one symbol don't say which one it was. */
+static inline MalInlineCache *mal_poc_keyed_cache(MalPocSite *site) {
+    MalInlineCache *cache = mal_poc_cache(site);
+    if (__builtin_expect(site->key != 0 && site->key != MAL_VALUE_NULL, 0)) {
+        mal_object_unregister_prototype_cache(cache);
+        *cache = (MalInlineCache) {0};
+        site->key = MAL_VALUE_NULL;
+    }
+    return cache;
+}
+
+static MalValue mal_poc_get_symbol_element(
+    MalVm *vm, MalValue object, MalValue key, MalPocSite *site
+) {
+    if (!mal_poc_fixed_symbol_admit(site, key))
+        return mal_vm_load_symbol_property(vm, object, key, mal_poc_cache(site));
+    // The named path's cold lookup takes the site's initialized key.
+    if (mal_poc_cache(site)->mode == MAL_IC_MODE_MISSING)
+        return mal_poc_get_missing(vm, object, nullptr, site);
+    return mal_poc_get_in_runtime(vm, object, nullptr, site);
+}
+
 /* A name on a plain object that the shared stub has no answer for. */
 static __attribute__((noinline)) MalValue mal_poc_get_computed(
     MalVm *vm, MalValue object, MalValue key, MalPocSite *site
@@ -3211,7 +3256,7 @@ static __attribute__((noinline)) MalValue mal_poc_get_computed(
             if (answer == MAL_STUB_ABSENT) return MAL_VALUE_UNDEFINED;
         }
     }
-    value = mal_vm_indexed_fast_load(vm, object, key, mal_poc_cache(site));
+    value = mal_vm_indexed_fast_load(vm, object, key, mal_poc_keyed_cache(site));
     if (mal_value_is_undefined(value) && vm->completion.kind != MAL_COMPLETION_THROW)
         mal_vm_stub_note(vm, mal_value_to_object(object), key);
     return value;
@@ -3231,7 +3276,7 @@ static __attribute__((noinline)) MalValue mal_poc_get_other_element(
     MalVm *vm, MalValue object, MalValue key, MalPocSite *site
 ) {
     if (mal_value_is_symbol(key))
-        return mal_vm_load_symbol_property(vm, object, key, mal_poc_cache(site));
+        return mal_poc_get_symbol_element(vm, object, key, site);
     MalArrayObject *array = mal_vm_as_array(object);
     MalValue out;
     if (array != nullptr && mal_vm_array_try_get_value_index(array, key, &out)) return out;
@@ -3258,9 +3303,9 @@ static __attribute__((noinline)) MalValue mal_poc_get_other_element(
     // so converting them and looking up the result happen within the same rooted operation.
     if (mal_value_is_string(key)) {
         if (!mal_value_to_string(key)->array_index_impossible)
-            return mal_vm_indexed_fast_load(vm, object, key, mal_poc_cache(site));
+            return mal_vm_indexed_fast_load(vm, object, key, mal_poc_keyed_cache(site));
         if (mal_vm_builtin_chain_missing(vm, object, key)) return MAL_VALUE_UNDEFINED;
-        MalValue value = mal_vm_indexed_fast_load(vm, object, key, mal_poc_cache(site));
+        MalValue value = mal_vm_indexed_fast_load(vm, object, key, mal_poc_keyed_cache(site));
         if (mal_value_is_undefined(value) && vm->completion.kind != MAL_COMPLETION_THROW)
             mal_vm_builtin_chain_note_missing(vm, object, key);
         return value;
@@ -3270,7 +3315,7 @@ static __attribute__((noinline)) MalValue mal_poc_get_other_element(
 
 // The keys of a computed read vary, so it asks the stub before the site's own row. All else
 // leaves through a tail call, which spares a hit the frame.
-MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key, MalPocSite *site) {
+MalValue mal_poc_get_element_in_runtime(MalVm *vm, MalValue object, MalValue key, MalPocSite *site) {
     MAL_POC_HELPER_VALUES(vm, getElement, object, key);
     if (!mal_value_is_string(key) || !mal_value_is_heap_type(object, MAL_HEAP_OBJECT))
         MAL_SCOPED_TAIL_RETURN(mal_poc_get_other_element(vm, object, key, site));
@@ -3337,7 +3382,7 @@ MalValue mal_poc_get_enumerated_element(MalVm *vm, MalValue receiver, MalValue k
     if (site == nullptr) return MAL_OPERATION_RESULT(mal_vm_op_load_property(vm, receiver, key));
     // The site stops trying an ordinal that repeatedly falls through to lookup.
     if (site->enumeration_misses < MAL_POC_ENUMERATION_MISS_LIMIT) site->enumeration_misses++;
-    return MAL_OPERATION_RESULT(mal_poc_get_element(vm, receiver, key, site));
+    return MAL_OPERATION_RESULT(mal_poc_get_element_in_runtime(vm, receiver, key, site));
 }
 
 enum { MAL_POC_TABLE_LIMIT = 4096 };
@@ -3471,45 +3516,13 @@ MalValue mal_poc_array_loop(MalVm *vm, MalValue method, MalValue receiver, MalVa
 }
 
 MalValue mal_poc_get_registered_element(MalVm *vm, MalValue object, MalValue key, MalPocSite *site) {
-    if (mal_ic_key_is_stable_string(key)) return mal_poc_get_element(vm, object, key, site);
-    return mal_vm_load_registered_string_property(vm, object, key, mal_poc_cache(site));
-}
-
-/*
- * Whether the site answers for `key`, a symbol that one binding holds. It takes only symbols
- * that the isolate keeps for as long as the site. A site whose code belongs to several bindings,
- * as closures of a function called twice do, becomes a keyed one at its second symbol.
- */
-static __attribute__((noinline)) bool mal_poc_fixed_symbol_admit_other(MalPocSite *site, MalValue key) {
-    if (!mal_value_is_symbol(key)) return false;
-    if (site->key != 0) {
-        mal_object_unregister_prototype_cache(mal_poc_cache(site));
-        *mal_poc_cache(site) = (MalInlineCache) {0};
-        site->key = MAL_VALUE_NULL;
-        return false;
-    }
-    const MalSymbol *symbol = mal_value_to_symbol(key);
-    if (!symbol->shape_resident && !symbol->registered && !symbol->well_known) return false;
-    site->key = key;
-    return true;
-}
-
-static inline bool mal_poc_fixed_symbol_admit(MalPocSite *site, MalValue key) {
-    return __builtin_expect(site->key == key, 1) ||
-        (site->key != MAL_VALUE_NULL && mal_poc_fixed_symbol_admit_other(site, key));
+    if (mal_ic_key_is_stable_string(key)) return mal_poc_get_element_in_runtime(vm, object, key, site);
+    return mal_vm_load_registered_string_property(vm, object, key, mal_poc_keyed_cache(site));
 }
 
 MalValue mal_poc_get_fixed_symbol(MalVm *vm, MalValue object, MalValue key, MalPocSite *site) {
     MAL_POC_HELPER_VALUES(vm, getFixedSymbol, object, key);
-    if (!mal_poc_fixed_symbol_admit(site, key)) {
-        // Only a keyed site's rows name their symbol.
-        if (site->key == MAL_VALUE_NULL) MAL_SCOPED_TAIL_RETURN(mal_poc_get_other_element(vm, object, key, site));
-        return MAL_OPERATION_RESULT(mal_vm_op_load_property(vm, object, key));
-    }
-    // The named path's cold lookup takes the site's initialized key.
-    if (mal_poc_cache(site)->mode == MAL_IC_MODE_MISSING)
-        return MAL_OPERATION_RESULT(mal_poc_get_missing(vm, object, nullptr, site));
-    return MAL_OPERATION_RESULT(mal_poc_get_in_runtime(vm, object, nullptr, site));
+    MAL_SCOPED_TAIL_RETURN(mal_poc_get_other_element(vm, object, key, site));
 }
 
 static inline void mal_poc_store_element(
@@ -4174,7 +4187,7 @@ MalValue mal_poc_builtin_result_read(MalVm *vm, MalValue result, MalValue field,
     if (result == MAL_VALUE_EMPTY) return MAL_OPERATION_RESULT(field);
     if (mal_value_is_undefined(key)) return MAL_OPERATION_RESULT(receiver);
     return MAL_OPERATION_RESULT(name != nullptr ? mal_poc_get_in_runtime(vm, receiver, name, site)
-        : mal_poc_get_element(vm, receiver, key, site));
+        : mal_poc_get_element_in_runtime(vm, receiver, key, site));
 }
 
 MalValue mal_poc_builtin_result_discard(MalVm *vm, MalValue callee, MalValue receiver,
@@ -4251,7 +4264,7 @@ MalValue mal_poc_arguments_element(
     mal_gc_root(&key_span, &key, 1);
     if (mal_value_is_undefined(*object))
         *object = mal_poc_arguments_object(vm, incoming, callee);
-    MalValue result = mal_poc_get_element(vm, *object, key, site);
+    MalValue result = mal_poc_get_element_in_runtime(vm, *object, key, site);
     mal_gc_unroot(&key_span);
     mal_gc_unroot(&object_span);
     return MAL_OPERATION_RESULT(result);
