@@ -624,8 +624,8 @@ typedef struct MalInlineCache {
     // A plain object-shape entry has `prim_kind` 0 and a real `slot` (uses
     // object->slots).
     union {
+        // A missing row holds undefined here.
         MalValue value;
-        const struct MalShape *alternate_missing_shape;
         // MAL_IC_MODE_INHERITED_TABLE: generation of the holder's entry handle.
         u64 table_handle_epoch;
         // A super data row validates the identity stored in the holder's table.
@@ -648,11 +648,13 @@ typedef struct MalInlineCache {
         const struct MalObject *obj;
         const MalRealm *realm;
         void *entry;
+        const struct MalShape *alternate_missing_shape;
     };
 #else
     union {
         const struct MalObject *obj;
         void *entry;
+        const struct MalShape *alternate_missing_shape;
     };
 #endif
     // Polymorphic overflow, stored SoA (parallel `poly_shape[i]` / `poly_slot[i]`)
@@ -697,6 +699,10 @@ typedef struct MalInlineCache {
     u8 mode;
     u8 receiver_type;
     bool megamorphic;
+    // Whether `value` is what an object of `shape` with the prototype `proto_object[0]` has for
+    // the key, or lacks, when all its properties are in its shape. Any change to the prototypes
+    // clears the row, so compiled code takes the value after two comparisons.
+    bool answers;
 } MalInlineCache;
 
 static_assert(sizeof(MalInlineCache) == (sizeof(void *) == 8 ? 72 : 56), "MalInlineCache must retain its pointer-width-specific layout");

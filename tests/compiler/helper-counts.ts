@@ -243,7 +243,7 @@ unsigned long long ask_poc_get(void *vm, unsigned long long object, const void *
 }
 
 ${shims.join("\n")}
-#define MAL_POC_KEPT_HELPERS(M) M(ask_poc_get, "")
+#define MAL_POC_KEPT_HELPERS(M) M(ask_poc_get)
 #define MAL_POC_SHARED_CODE(M)
 #include "${kept}"
 

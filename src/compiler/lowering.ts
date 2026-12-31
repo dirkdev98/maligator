@@ -6,6 +6,7 @@ import {
 	CACHE_WATCHED_EPOCH_OFFSET,
 	CACHE_POLY_COUNT_OFFSET,
 	CACHE_RECEIVER_TYPE_OFFSET,
+	CACHE_ANSWERS_OFFSET,
 	CACHE_MODE_INHERITED_VALUE,
 	CACHE_MODE_WATCHED_VALUE,
 	CACHE_MODE_TYPED_ARRAY_LENGTH,
@@ -6532,9 +6533,7 @@ function encode<Relocation>(
 	 * access that only the runtime can do. LOADED = the first word of the object when `flags`
 	 * asks for that.
 	 *
-	 * The half that moves CELL is out of line and ends in `moved` if that returns true. With
-	 * the object in another register, `cell`, that half leaves the moved fields in CELL all
-	 * the same, so `moved` has to end it.
+	 * The half that moves CELL is out of line and ends in `moved` if that returns true.
 	 */
 	const fieldsInCell = (
 		shape: General | { offset: number },
@@ -6542,7 +6541,6 @@ function encode<Relocation>(
 		miss: number,
 		differ = miss,
 		moved = () => false,
-		cell: General = CELL,
 		flags = false,
 	) => {
 		const unlike = asm.label();
@@ -6552,7 +6550,7 @@ function encode<Relocation>(
 			asm.branch64At("ne", T0, ROW, shape.offset, WORD, unlike);
 			asm.load32(ROW, ROW, shape.offset + 8);
 		}
-		if (flags) asm.load64(LOADED, cell, HEAP_TYPE_OFFSET);
+		if (flags) asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
 		asm.bind(found);
 		laterAt(unlike, () => {
 			if (typeof shape === "number") asm.xor64(TAG, T0, shape);
@@ -6566,18 +6564,48 @@ function encode<Relocation>(
 				asm.branchZero64(LOADED, false, differ);
 			}
 			if (stores) asm.branch64Constant("ne", TAG, OBJECT_RECORDED, LOADED, miss);
-			if (cell !== CELL) asm.move64(CELL, cell);
 			callBody("movedFields");
 			asm.branchZero64(CELL, true, miss);
 			if (!moved()) asm.jump(found);
 		});
 	};
 	/**
-	 * ROW = the index, in words from CELL, of the own data field that a named access's site
+	 * ROW = the index, in words from CELL, of the own data field that a named read's site
+	 * expects in the shape of the object that `openObject` opened; otherwise branches to
+	 * `unlike`. The object has it in its cell, as the shape word says.
+	 */
+	const expectedField = (stateOffset: number, unlike: number) => {
+		const at = siteBase(stateOffset + SITE_OWN_SHAPE_OFFSET, 8);
+		if (target.comparesMemory) {
+			asm.branch64At("ne", T0, ROW, at, WORD, unlike);
+			asm.load32(ROW, ROW, at + 8);
+			return;
+		}
+		asm.loadPair64(LOADED, ROW, ROW, at);
+		asm.branch64("ne", T0, LOADED, unlike);
+	};
+	/**
+	 * Ends the named read at `index` of an object that isn't as its site expects, with what the
+	 * site knows of other objects, or goes to `miss`. What `openObject` opened stays open.
+	 */
+	const readOtherShape = (
+		index: number,
+		stateOffset: number,
+		miss: number,
+		done: number,
+	) => {
+		stateAddress(ROW, stateOffset);
+		callBody("siteValue");
+		asm.branchZero64(ROW, true, miss);
+		resultBoxed(index, LOADED);
+		asm.jump(done);
+	};
+	/**
+	 * ROW = the index, in words from CELL, of the own data field that a named store's site
 	 * keeps for the shape of the object that `openObject` opened; otherwise branches to
 	 * `miss`. A shape says all about its fields but where an object has them, and only
-	 * ordinary objects and callables without special fields keep them in their cell. A store
-	 * also needs an object whose writes nothing else has to know of.
+	 * ordinary objects and callables without special fields keep them in their cell. Nothing
+	 * else may have to know of a write to the object.
 	 *
 	 * An object that outgrew its cell keeps its fields behind a storage record. Exotic
 	 * objects always do, and `movedFields` knows which of them have fields that only the
@@ -6588,17 +6616,15 @@ function encode<Relocation>(
 	const ownField = (
 		stateOffset: number,
 		miss: number,
-		store: boolean,
 		moved: () => boolean,
-		stateInRow = false,
-		cell: General = CELL,
-		flags = false,
+		stateInRow: boolean,
+		flags: boolean,
 	) => {
 		const offset = stateOffset + SITE_OWN_SHAPE_OFFSET;
 		const at = stateInRow ? offset : siteBase(offset, 8);
 		if (!target.comparesMemory) asm.loadPair64(LOADED, ROW, ROW, at);
 		const shape = target.comparesMemory ? { offset: at } : LOADED;
-		fieldsInCell(shape, store, miss, miss, moved, cell, flags);
+		fieldsInCell(shape, true, miss, miss, moved, flags);
 	};
 	/**
 	 * What the store of `value`, which is in `from`, in a field of `object` owes the collector:
@@ -6650,9 +6676,8 @@ function encode<Relocation>(
 		receiver?: "function" | "regexp",
 		cell: General = CELL,
 	) => {
-		const at = siteBase(stateOffset + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
-		asm.load16(TAG, ROW, at + CACHE_POLY_COUNT_OFFSET);
-		asm.branch32Immediate("ne", TAG, (CACHE_MODE_INHERITED_VALUE << 8) | 1, miss);
+		const at = siteBase(stateOffset + SITE_CACHE_OFFSET, CACHE_ANSWERS_OFFSET);
+		asm.branchByteAt(ROW, at + CACHE_ANSWERS_OFFSET, false, miss);
 		if (receiver === undefined) {
 			asm.and64Constant(LOADED, T0, ShapeWord.recorded);
 			asm.branch64At("ne", LOADED, ROW, at + CACHE_SHAPE_OFFSET, WORD, miss);
@@ -6734,7 +6759,7 @@ function encode<Relocation>(
 		asm.payload(ROW, readBoxed(name, ROW));
 		asm.loadPair64(WORD, ROW, ROW, 0);
 		if (access) {
-			fieldsInCell(ROW, false, miss, differ, undefined, CELL, flags);
+			fieldsInCell(ROW, false, miss, differ, undefined, flags);
 			asm.shiftRight64(ROW, WORD, 8 * SYMBOL_FLAGS_OFFSET + SYMBOL_HINT_SHIFT);
 			// The hint counts from one.
 			asm.add32Immediate(ROW, ROW, OBJECT_COMPACT_FIELDS_OFFSET / 8 - 1);
@@ -8634,20 +8659,18 @@ function encode<Relocation>(
 				callHelper(HELPERS.getFixedSymbol, (to) => readInto(to, a));
 				helperResult();
 			};
-			if (ir.op[b] !== Op.CaptureRead && ir.op[a] !== Op.This) {
-				read();
-				return;
-			}
 			const miss = asm.label();
 			const done = asm.label();
+			const unlike = asm.label();
 			const key = readBoxed(b, T2);
 			const at = siteBase(state + SITE_KEY_OFFSET, 8);
 			asm.branch64At("ne", key, ROW, at, WORD, miss);
 			openObject(readBoxed(a, T1), miss, a);
-			ownField(state, miss, false, () => false);
+			expectedField(state, unlike);
 			asm.loadIndexed64(LOADED, CELL, ROW, true);
 			resultBoxed(index, LOADED);
 			asm.bind(done);
+			laterAt(unlike, () => readOtherShape(index, state, miss, done));
 			laterAt(miss, () => {
 				read();
 				asm.jump(done);
@@ -10007,7 +10030,6 @@ function encode<Relocation>(
 		ownField(
 			stateOffset,
 			miss,
-			true,
 			() => {
 				if (!leaves.used) return false;
 				requireNoMarking(barrier);
@@ -10019,7 +10041,6 @@ function encode<Relocation>(
 				return true;
 			},
 			stateInRow,
-			CELL,
 			remembers,
 		);
 		requireNoMarking(barrier);
@@ -10552,30 +10573,16 @@ function encode<Relocation>(
 					else openUnless(receiver === a ? held : undefined, object, miss, receiver);
 				};
 				const loadOwnField = (fallback: number) => {
-					const load = (from: General) => {
-						const at = locationOf(index);
-						const to = at >= 0 && at < DOUBLE_BASE ? at : ROW;
-						asm.loadIndexed64(to, from, ROW, true);
-						resultBoxed(index, to);
-					};
-					ownField(
-						stateOffset,
-						fallback,
-						false,
-						() => {
-							if (!leaves.used && cell === CELL) return false;
-							load(CELL);
-							if (cell === CELL) {
-								if (fromCell) readBoxed(a, CELL);
-								else asm.payload(CELL, object);
-							}
-							asm.jump(done);
-							return true;
-						},
-						false,
-						cell,
-					);
-					load(cell);
+					const unlike = asm.label();
+					expectedField(stateOffset, unlike);
+					const at = locationOf(index);
+					const to = at >= 0 && at < DOUBLE_BASE ? at : ROW;
+					asm.loadIndexed64(to, cell, ROW, true);
+					resultBoxed(index, to);
+					laterAt(unlike, () => {
+						if (cell !== CELL) asm.move64(CELL, cell);
+						readOtherShape(index, stateOffset, fallback, done);
+					});
 				};
 				let leavesOpen = false;
 				if (given < 0) {

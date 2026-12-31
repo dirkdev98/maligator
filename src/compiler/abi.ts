@@ -135,6 +135,7 @@ export const SHARED_CODE = {
 	movedFields: "_mal_poc_shared_moved_fields",
 	sparseElement: "_mal_poc_shared_sparse_element",
 	siteSlot: "_mal_poc_shared_site_slot",
+	siteValue: "_mal_poc_shared_site_value",
 } as const;
 
 /** The scalar caller-saved value registers. Pack shims save exactly these homes. */
@@ -722,19 +723,23 @@ export const CACHE_OTHER_SHAPES = 3;
 export const CACHE_WATCHED_EPOCH_OFFSET = 32;
 export const CACHE_POLY_COUNT_OFFSET = 66;
 export const CACHE_RECEIVER_TYPE_OFFSET = 68;
+/**
+ * Whether the row's value is what an object with the row's shape and first prototype has for the
+ * name, or lacks, when it has no property outside its shape. A change to the prototypes clears it.
+ */
+export const CACHE_ANSWERS_OFFSET = 70;
 export const CACHE_MODE_INHERITED_VALUE = 1;
 export const CACHE_MODE_TYPED_ARRAY_LENGTH = 10;
 export const CACHE_MODE_WATCHED_VALUE = 15;
 export const CACHE_MODE_OWN_TABLE = 9;
 export const CACHE_MODE_OWN_ACCESSOR_SLOT = 27;
 /**
- * A name that isn't there. With `CACHE_MISSING_EXACT` as its receiver type and a count, the row
- * goes for the prototype at `CACHE_PROTO_OFFSET` and for the shape of any row, for the one at
- * `CACHE_MISSING_SHAPE_OFFSET` and for the two at `CACHE_MISSING_SHAPES_OFFSET`.
+ * A name that isn't there. A row that answers goes for the prototype at `CACHE_PROTO_OFFSET` and
+ * for the shape of any row, for the one at `CACHE_MISSING_SHAPE_OFFSET` and for the two at
+ * `CACHE_MISSING_SHAPES_OFFSET`.
  */
 export const CACHE_MODE_MISSING = 7;
-export const CACHE_MISSING_EXACT = 1;
-export const CACHE_MISSING_SHAPE_OFFSET = 16;
+export const CACHE_MISSING_SHAPE_OFFSET = 24;
 export const CACHE_MISSING_SHAPES_OFFSET = 40;
 export const CACHE_SIZE = 72;
 /**

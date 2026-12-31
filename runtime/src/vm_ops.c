@@ -4373,6 +4373,7 @@ static bool mal_ic_key_is_stable(MalValue key) {
 }
 
 static void mal_ic_detach_prototype_cache(MalInlineCache *ic) {
+    ic->answers = false;
     if ((ic->mode == MAL_IC_MODE_INHERITED_VALUE && ic->poly_count > 0) ||
 		ic->mode == MAL_IC_MODE_INHERITED_SLOT ||
 		ic->mode == MAL_IC_MODE_INHERITED_TABLE ||
@@ -4585,6 +4586,7 @@ static bool mal_ic_record_local_prototype_chain(
     MalObject *receiver, MalObject *holder, MalInlineCache *ic,
     bool include_receiver
 ) {
+    ic->answers = false;
     if (mal_object_prototype(receiver) == nullptr) {
         return false;
     }
@@ -4726,6 +4728,7 @@ static bool mal_ic_record_transition(
         mal_vm_property_cache_invalidate(ic);
         return false;
     }
+    ic->answers = false;
     ic->shape = source;
     ic->key = key;
     ic->obj = mal_object_prototype(object);
@@ -4838,6 +4841,7 @@ static bool mal_ic_try_record_inherited_slot(
         ic->receiver_type = dictionary_receiver
             ? MAL_IC_RECEIVER_DICTIONARY
             : (u8) receiver_type;
+        ic->answers = !dictionary_receiver;
         if (dictionary_receiver) ic->obj = object;
         if (count_fill) MAL_PERF_COUNT(ic_inherited_fills);
         return true;
@@ -4928,7 +4932,8 @@ static MalMissingRowResult mal_ic_try_record_missing(
     const MalShape *alternate[MAL_IC_POLY_EXTRA] = {0};
     if (site_row && ic->mode == MAL_IC_MODE_MISSING && ic->key == key_value) {
         const bool exact = ic->receiver_type == MAL_IC_MISSING_EXACT_CHAIN;
-        const MalShape *prior[] = {ic->shape, ic->alternate_missing_shape,
+        const bool tracked = ic->receiver_type == MAL_IC_MISSING_TRACKED_RECEIVER;
+        const MalShape *prior[] = {ic->shape, tracked ? nullptr : ic->alternate_missing_shape,
             exact ? ic->exact_missing.shapes[0] : nullptr,
             exact ? ic->exact_missing.shapes[1] : nullptr};
         u32 count = 0;
@@ -4953,12 +4958,14 @@ static MalMissingRowResult mal_ic_try_record_missing(
             mal_ic_set_recorded_prototype_epoch(ic, mal_prototype_chain_epoch);
             ic->poly_count = 0;
         }
+        ic->answers = ic->poly_count > 0;
         ic->exact_missing.shapes[0] = alternate[1];
         ic->exact_missing.shapes[1] = alternate[2];
         ic->receiver_type = MAL_IC_MISSING_EXACT_CHAIN;
     }
     ic->shape = mal_object_shape(object);
     ic->key = key_value;
+    ic->value = MAL_VALUE_UNDEFINED;
     ic->slot = MAL_IC_VALUE_SLOT;
     ic->prim_kind = 0;
     ic->alternate_missing_shape = alternate[0];
@@ -5022,6 +5029,7 @@ static void mal_ic_try_record_tracked_missing(
     *ic = (MalInlineCache) {
         .shape = mal_object_shape(object),
         .key = key.value,
+        .value = MAL_VALUE_UNDEFINED,
         .obj = exact ? object : nullptr,
         .proto_object = {prototype},
         .slot = MAL_IC_VALUE_SLOT,
@@ -5219,6 +5227,7 @@ static bool mal_ic_try_record_inherited_constant_getter(
     ic->megamorphic = false;
     ic->mode = MAL_IC_MODE_INHERITED_VALUE;
     ic->receiver_type = MAL_HEAP_OBJECT;
+    ic->answers = true;
     MAL_PERF_COUNT(ic_inherited_fills);
     return true;
 }
