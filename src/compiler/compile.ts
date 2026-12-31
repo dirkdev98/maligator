@@ -199,6 +199,10 @@ export function emitNativePlan(
 					references.add(format.symbol(called));
 					return called;
 				},
+				version: (symbol) => {
+					references.add(format.symbol(symbol));
+					return symbol;
+				},
 				entry: (index) => {
 					references.add(format.symbol(callees[index]!));
 					return callees[index]!;

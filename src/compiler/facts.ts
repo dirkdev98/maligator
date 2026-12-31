@@ -42,6 +42,7 @@ import {
 import type { ImportResolver } from "./graph.ts";
 import { BINARY_OPERATORS, numberText, Op, runtimeCell } from "./ir.ts";
 import type { Signature } from "./ir.ts";
+import type { KindEntry } from "./kind-entry.ts";
 import { ignoresNamespaceReceiver, namespaceRequired } from "./module-graph.ts";
 import type { GraphLinks, MemberResolver, SealedGraph } from "./module-graph.ts";
 import {
@@ -1116,6 +1117,7 @@ const RESULT_STEPS = 16;
 export interface CallTarget {
 	/** The callee's symbol. */
 	readonly symbol: string;
+	readonly version?: KindEntry;
 	readonly direct?: DirectEntry;
 	/** The part of the result the family uses, when it is known. */
 	readonly result?: ResultFact;
@@ -1196,9 +1198,8 @@ export function resolveCalls(
 
 /** What a product that copies no body does with an answer: it makes one call in place of one. */
 function withoutBodies(found: ResolvedTargets): ResolvedTargets | undefined {
-	const [{ copy: _, direct: _direct, ...target }, ...others] = found.targets as [
-		CallTarget,
-	];
+	const [{ copy: _, direct: _direct, version: _version, ...target }, ...others] =
+		found.targets as [CallTarget];
 	if (others.length > 0 || found.fills !== undefined) return undefined;
 	return found.guarded || target.result !== undefined || target.entry !== undefined
 		? { ...found, targets: [target] }
@@ -1275,8 +1276,9 @@ function resolveRequest(
 		const callable = resolver.exactFunctionOf(module, callee[0]!);
 		const target = callable && targetAt(asking, request, callable);
 		if (target === undefined) return undefined;
-		const { copy, direct, entry, result } = target;
-		if (exact && (copy ?? direct ?? entry ?? result) === undefined) return undefined;
+		const { copy, direct, entry, result, version } = target;
+		if (exact && (copy ?? direct ?? entry ?? result ?? version) === undefined)
+			return undefined;
 		return {
 			targets: [target],
 			guarded: exact !== true,
@@ -1333,6 +1335,13 @@ function targetAt(
 		const found = maker && resolver.ask(maker.module, Question.entry, maker.family);
 		return found === undefined ? [] : givenBy(found);
 	});
+	const alternate =
+		direct !== undefined && (request.repeated || request.numbers !== undefined)
+			? resolver.ask(target.module, Question.entry, target.family)
+			: undefined;
+	const version = alternate?.kindVersion
+		? { symbol: alternate.symbol, signature: alternate.signature! }
+		: undefined;
 	const result =
 		consumes === undefined || !(consumes.kinds || consumes.fields || consumes.view)
 			? undefined
@@ -1341,6 +1350,7 @@ function targetAt(
 				: consumedPart(resultFacts(resolver, target, consumes, work), consumes);
 	return {
 		symbol: symbolOf(target),
+		...(version === undefined ? {} : { version }),
 		...(direct === undefined ? {} : { direct }),
 		...(result === undefined ? {} : { result }),
 		...(entry === undefined ? {} : { entry }),
@@ -1444,7 +1454,7 @@ function entryFor(
 	)
 		return undefined;
 	const found = resolver.ask(module, Question.entry, family);
-	if (found === undefined) return undefined;
+	if (found === undefined || found.kindVersion) return undefined;
 	if (!satisfies(request, found, fieldsGiven)) return undefined;
 	const { symbol, fields, signature, takes } = found;
 	const shared = {

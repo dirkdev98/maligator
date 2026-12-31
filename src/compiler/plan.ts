@@ -12,7 +12,7 @@ import type { InPlaceReason } from "./analysis.ts";
 import type { AnalyzedModule, ModuleOutline } from "./analyzed-module.ts";
 import type { CallSites, FamilyCalls, ResultFact } from "./calls.ts";
 import { openReceivers } from "./cells.ts";
-import { growthLeft, GUARDED_READ_BYTES } from "./code-size.ts";
+import { familyBytes, growthLeft, GUARDED_READ_BYTES } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import {
 	chooseCopies,
@@ -421,6 +421,11 @@ function planPreparedFamily(
 			symbol,
 			`${ir.name}: iterator next does not return two boxed results`,
 		);
+	if (
+		entry?.kindVersion &&
+		familyBytes(ir) > Math.min(1_536, familyBytes(source.body) * 0.6)
+	)
+		throw new EntryContradiction(symbol, `${ir.name}: the kind entry is too large`);
 	const direct = entry === undefined && !keepCalls ? source.direct : undefined;
 	if (direct !== undefined) checkDirectEntry(ir, direct);
 	return {
@@ -754,8 +759,11 @@ function linkTargets(
 		({ guarded, targets }) =>
 			guarded ||
 			targets.some(
-				({ direct, entry, result }) =>
-					direct !== undefined || entry !== undefined || result !== undefined,
+				({ direct, entry, result, version }) =>
+					direct !== undefined ||
+					entry !== undefined ||
+					result !== undefined ||
+					version !== undefined,
 			),
 	);
 	if (calls.length === 0) return { linked: ir, reason: "values", changed: [] };

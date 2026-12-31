@@ -85,6 +85,25 @@ for (const x of values)
   )
 `;
 
+const NUMBER_VERSIONS = `
+function compare(x, y) {
+  if (x === null || x === undefined) return 5
+  if (y === null || y === undefined) return 6
+  if (typeof x === "symbol") return 7
+  if (typeof y === "symbol") return 8
+  return x > y ? 1 : x < y ? -1 : 0
+}
+const values = [1, 2.5, "3", null]
+const results = []
+for (let i = 0; i < values.length; i++)
+  for (let j = 0; j < values.length; j++) {
+    const a = values[i], b = values[j]
+    if (a !== b) results.push(compare(a, b))
+    else results.push(compare(b, a))
+  }
+console.log(results.join())
+`;
+
 /**
  * The frames of a stack trace that lie in the modules under `source`, as the function
  * name and the location from `source`.
@@ -281,6 +300,7 @@ console.log(
 		["closures, methods, accessors and per-iteration loop closures", CLOSURES, INPUTS],
 		["tests of what a value is", KINDS, [[]]],
 		["switches over integers", INTEGER_SWITCHES, [[]]],
+		["calls that a native build gives a Number version", NUMBER_VERSIONS, [[]]],
 	] as const)("%s in an image run as Node does", (_, program, inputs) => {
 		const space = workspace();
 		const main = path.join(space.source, "main.js");

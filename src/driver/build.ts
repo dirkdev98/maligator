@@ -260,6 +260,7 @@ import { LostJob, SCHEDULER_FAULTS, Scheduler } from "./pool.ts";
 import type { JobPlacement, JobResult, SchedulePolicy, SchedulerFault } from "./pool.ts";
 import { bucketRecords } from "./portable.ts";
 import {
+	familiesOf,
 	inputsDigest,
 	keepsCalls,
 	OUTPUT_FAULTS,
@@ -4626,7 +4627,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		const inputScope = this.#inputScope(node);
 		const again =
 			kept === undefined
-				? node.outline.families
+				? familiesOf(node.outline, output)
 				: [...kept.again]
 						.filter((position) => position !== LINKS)
 						.sort((left, right) => left - right)

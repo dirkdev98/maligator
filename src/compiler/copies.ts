@@ -2370,7 +2370,7 @@ class BodyCopier {
  * `gives` that the family counts on what the target returns.
  */
 export function directCallee(
-	{ symbol, direct, result, entry }: CallTarget,
+	{ symbol, direct, result, entry, version }: CallTarget,
 	certain: boolean,
 	gives: boolean,
 ): CalleeRef {
@@ -2379,6 +2379,7 @@ export function directCallee(
 	return {
 		kind: "symbol",
 		symbol,
+		...(version === undefined ? {} : { version }),
 		...(direct === undefined ? {} : { direct }),
 		...(gives && returned !== undefined ? { returns: returned.kinds } : {}),
 		...(returned?.view === undefined ? {} : { view: returned.view }),

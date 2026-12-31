@@ -81,6 +81,20 @@ export function keepsCalls(output: OutputRequest): boolean {
 }
 
 /**
+ * The families an output consists of. Only direct calls enter the Number version of a
+ * function, so an output that keeps its calls goes without. The coordinator and the jobs both
+ * ask here, since a module's bucket holds exactly the families the coordinator counts.
+ */
+export function familiesOf(
+	outline: ModuleOutline,
+	output: OutputRequest,
+): ReadonlyArray<FamilySummary> {
+	return keepsCalls(output)
+		? outline.families.filter(({ entry }) => !entry?.kindVersion)
+		: outline.families;
+}
+
+/**
  * Names the inputs of a family. An output carries the one a job emitted it from, and the
  * coordinator files the output under the one it found itself, only when they are the same.
  */

@@ -32,7 +32,8 @@ import {
 	lacksFamilyFlag,
 	Op,
 } from "./ir.ts";
-import type { FamilyIr } from "./ir.ts";
+import type { FamilyIr, Signature } from "./ir.ts";
+import { numberEntry } from "./kind-entry.ts";
 import { lateUse } from "./late-objects.ts";
 import { LOCKED_FUNCTIONS } from "./locked-members.generated.ts";
 import { runtime } from "./runtime-operations.ts";
@@ -293,6 +294,7 @@ export interface CallDefinitions {
 
 /** A family's part of its declaration's description. */
 export interface FamilyCalls {
+	readonly numberEntry?: Signature;
 	readonly direct?: DirectEntry;
 	/** A class constructor, which a call without `new` never enters. */
 	readonly needsNew?: true;
@@ -502,7 +504,14 @@ export function describeCalls(
 		const passed = callbacksOf(reader, body, revisits);
 		const callbacks = passed.map(({ request }) => request);
 		const direct = directEntryOf(ir);
+		const specialized = body.evaluates ? undefined : numberEntry(ir, direct);
+		const numericResult = result?.calls === undefined && result?.kinds === Type.number;
 		const calls: Description["calls"] = {
+			...(specialized === undefined
+				? {}
+				: {
+						numberEntry: { ...specialized, returns: numericResult ? Type.number : ANY },
+					}),
 			...(direct === undefined ? {} : { direct }),
 			needsNew: isClass ? true : undefined,
 			fills: !body.evaluates && fillsReceiver(ir) ? true : undefined,

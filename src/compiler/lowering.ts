@@ -255,6 +255,7 @@ import type {
 	Signature,
 	UseIndex,
 } from "./ir.ts";
+import type { KindEntry } from "./kind-entry.ts";
 import { forEachLiveIn, liveAfter, markedLiveIn, RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
 import { operationsRunOnce, proofOfAccess } from "./loops.ts";
@@ -381,6 +382,7 @@ interface CodegenInputs {
 	readonly positions: PositionTable;
 	/** The symbol each `callees` entry links to. */
 	readonly callee: (index: number) => string;
+	readonly version: (symbol: string) => string;
 	/** The symbol of the ordinary entry of each. */
 	readonly entry: (index: number) => string;
 	/** The definition row symbol of each `closures` entry. */
@@ -2152,6 +2154,11 @@ function encode<Relocation>(
 	const leavePoll = leavePolls.size > 0 ? asm.label() : -1;
 	const returnsDouble = ir.signature?.returns === Type.number;
 	let current = first;
+	/** A fallthrough from strict equality already proved the kind of every unboxed argument. */
+	const hasKindEntries = ir.callees.some(
+		(callee) => callee.kind === "symbol" && callee.version !== undefined,
+	);
+	const comparedEntries = new Map<number, Label>();
 	/** The branch that an operation before it already took. */
 	let decided = -1;
 	/** Marks the blocks that the current version has, when it doesn't have all of them. */
@@ -3673,6 +3680,55 @@ function encode<Relocation>(
 	};
 
 	/**
+	 * The unequal arm of boxed strict equality checks both tags before it falls
+	 * through. A call at that edge can consume the proof while the other paths
+	 * to the same block still enter the ordinary call.
+	 */
+	const comparedEntry = (
+		branch: number,
+		comparison: number,
+		targets: BranchTargets,
+		otherwise: Label,
+	): Label | undefined => {
+		if (!hasKindEntries || branch < 0 || targets.next !== otherwise) return undefined;
+		const block = ir.op[comparison] === Op.StrictNe ? ir.b[branch]! : ir.c[branch]!;
+		if (loopHeader[block] !== 0) return undefined;
+		let call = ir.blockStart[block]!;
+		while (isConstant(ir.op[call]!)) call++;
+		const op = ir.op[call]!;
+		if (!isGuardedCall(op) && op !== Op.Call) return undefined;
+		const callee = ir.callees[ir.a[call]!]!;
+		if (
+			callee.kind !== "symbol" ||
+			callee.direct === undefined ||
+			callee.version === undefined ||
+			callee.entry !== undefined ||
+			(op !== Op.Call && !callee.certain)
+		)
+			return undefined;
+		const start = ir.b[call]! + (op === Op.Call ? 0 : guardedPrefix(op));
+		const end = ir.b[call]! + ir.c[call]!;
+		const left = ir.a[comparison]!;
+		const right = ir.b[comparison]!;
+		if (
+			!callee.version.signature.parameters.every((kinds, at) => {
+				if (kinds !== Type.number) return true;
+				const arg = ir.operands[start + at];
+				return start + at < end && (arg === left || arg === right);
+			})
+		)
+			return undefined;
+		const known = comparedEntries.get(call);
+		if (known !== undefined) return known;
+		guards ??= Math.max(0, inputs.guards());
+		if (guards === 0) return undefined;
+		guards--;
+		const entry = asm.label();
+		comparedEntries.set(call, entry);
+		return entry;
+	};
+
+	/**
 	 * A comparison, as a branch when `targets` is given and as a boolean otherwise.
 	 * Numbers compare inline; boxed operands try int32, then Numbers, then the helper.
 	 */
@@ -3969,6 +4025,7 @@ function encode<Relocation>(
 				isAtom(right);
 			};
 			asm.branch64("eq", left, right, mayShare(Type.number) ? same : yes);
+			let compared: Label | undefined;
 			const onlyStrings = !mayShare(Type.number | Type.bigint);
 			if (onlyStrings) {
 				if (kindsHere(fewer) !== Type.string)
@@ -3977,6 +4034,7 @@ function encode<Relocation>(
 			} else if (mayShare(Type.number)) {
 				requireInt32Word(fewer, left, others);
 				requireInt32Word(otherValue, right, number);
+				if (targets !== undefined) compared = comparedEntry(branch, index, targets, no);
 			} else asm.jump(others);
 			if (!targets) {
 				asm.bind(no);
@@ -3985,7 +4043,8 @@ function encode<Relocation>(
 				asm.bind(yes);
 				constantResult(!unequal);
 				asm.bind(done);
-			} else if (targets.next !== no) asm.jump(no);
+			} else if (compared !== undefined) asm.jump(compared);
+			else if (targets.next !== no) asm.jump(no);
 			later(() => {
 				if (mayShare(Type.number)) {
 					asm.bind(same);
@@ -5033,7 +5092,13 @@ function encode<Relocation>(
 		readInto(to, value);
 	};
 	/** Puts the arguments of a call where a private entry with this signature takes them. */
-	const passArguments = ({ parameters }: Signature, start: number, count: number) => {
+	const passArguments = (
+		{ parameters }: Signature,
+		start: number,
+		count: number,
+		checked = false,
+		int32 = false,
+	) => {
 		// Those in memory go first, since a register for one can be that of an argument.
 		const places = [...parameters.keys()];
 		const inMemory = places.splice(SIGNATURE_REGISTERS);
@@ -5041,7 +5106,7 @@ function encode<Relocation>(
 			const kinds = parameters[at];
 			const value = at < count ? ir.operands[start + at]! : undefined;
 			const isUnboxed = kinds === Type.number;
-			if (isUnboxed && (value === undefined || !isNumberOrNone(value)))
+			if (isUnboxed && !checked && (value === undefined || !isNumberOrNone(value)))
 				throw new Error(`${ir.name}: v${site} passes no Number as argument ${at}`);
 			if (at >= SIGNATURE_REGISTERS) {
 				const to = vectorWord(at - SIGNATURE_REGISTERS);
@@ -5054,8 +5119,8 @@ function encode<Relocation>(
 				continue;
 			}
 			if (isUnboxed) {
-				const from = readDouble(value!, at);
-				asm.moveDouble(at, from);
+				if (int32) asm.int32ToDouble(at, readBoxed(value!, T0));
+				else asm.moveDouble(at, readDouble(value!, at));
 				continue;
 			}
 			if (value === undefined) asm.constant64(ENTRY[at]!, Value.undefined);
@@ -5072,6 +5137,68 @@ function encode<Relocation>(
 	const directOffset = target.name === "arm64" ? ARM64_DIRECT_ENTRY : X64_DIRECT_ENTRY;
 	const callDirect = (index: number, direct: DirectEntry) =>
 		asm.call(inputs.callee(index), direct.parameters === 0 ? 0 : directOffset);
+	/**
+	 * Selects an entry with Number arguments after their producer and callee have
+	 * been chosen. Each path commits the result from its own return register.
+	 */
+	const callKindEntry = (
+		version: KindEntry | undefined,
+		start: number,
+		count: number,
+		receiver: () => void,
+		ordinary: () => void,
+		finish: (signature: Signature | undefined) => void,
+		integers: boolean,
+		checkedByComparison: boolean,
+	) => {
+		if (version === undefined) {
+			ordinary();
+			finish(undefined);
+			return;
+		}
+		const { signature } = version;
+		const readings = signature.parameters.flatMap((kinds, at) =>
+			kinds === Type.number ? [at] : [],
+		);
+		if (
+			!integers &&
+			readings.some(
+				(at) => at >= count || (kindsHere(ir.operands[start + at]!) & Type.number) === 0,
+			)
+		) {
+			ordinary();
+			finish(undefined);
+			return;
+		}
+		const missing = integers
+			? []
+			: readings.filter((at) => !isNumberOrNone(ir.operands[start + at]!));
+		if (missing.length > 0) {
+			guards ??= Math.max(0, inputs.guards());
+			if (checkedByComparison || guards === 0) {
+				ordinary();
+				finish(undefined);
+				return;
+			}
+			guards--;
+		}
+		const miss = asm.label();
+		const done = asm.label();
+		for (const at of missing) {
+			const value = ir.operands[start + at]!;
+			requireNumber(value, readBoxed(value, T0), miss);
+		}
+		passArguments(signature, start, count, true, integers);
+		receiver();
+		asm.call(inputs.version(version.symbol));
+		finish(signature);
+		asm.bind(done);
+		laterAt(miss, () => {
+			ordinary();
+			finish(undefined);
+			asm.jump(done);
+		});
+	};
 	const passRegisters = (start: number, count: number) => {
 		for (let at = 0; at < count; at++) passBoxed(ir.operands[start + at]!, at);
 		asm.constant32(ARG3, ~count);
@@ -5319,7 +5446,7 @@ function encode<Relocation>(
 	 * binding read that loaded it already ran, so the comparison also covers a replaced
 	 * method, an override, a getter and a borrowed receiver.
 	 */
-	const emitGuardedCall = (index: number) => {
+	const emitGuardedCall = (index: number, integers: boolean) => {
 		const op = ir.op[index]!;
 		const start = ir.b[index]!;
 		const prefix = guardedPrefix(op);
@@ -5339,6 +5466,7 @@ function encode<Relocation>(
 		const signature = calledSignature(ir, index);
 		const direct =
 			signature === undefined && target.kind === "symbol" ? target.direct : undefined;
+		const version = target.kind === "symbol" ? target.version : undefined;
 		const constructs = target.kind === "symbol" && target.constructs === true;
 		const taken = beginExit(HELPERS.callMethod, { constructs });
 		// A signature is the callee's own, so a miss passes them the ordinary way first.
@@ -5381,21 +5509,45 @@ function encode<Relocation>(
 		if (!environment && (certain || realms) && direct?.environment !== false)
 			asm.load64(ARG5, ARG5, FUNCTION_ENVIRONMENT_OFFSET);
 		if (direct !== undefined) {
-			passDirect(direct, start + prefix, count);
-			if (direct.receiver) passReceiver();
-			else writeCallArguments(undefined);
-			callDirect(ir.a[index]!, direct);
+			const receiver = direct.receiver
+				? passReceiver
+				: () => writeCallArguments(undefined);
+			const ordinary = () => {
+				passDirect(direct, start + prefix, count);
+				receiver();
+				callDirect(ir.a[index]!, direct);
+			};
+			if (version === undefined) ordinary();
+			else
+				callKindEntry(
+					version,
+					start + prefix,
+					count,
+					receiver,
+					ordinary,
+					(signature) => {
+						endExit(taken);
+						if (signature !== undefined) takeResult(index, signature);
+						else {
+							resultBoxed(index, RET);
+							checkException();
+						}
+					},
+					integers,
+					comparedEntries.has(index),
+				);
 		} else {
 			if (signature !== undefined) passArguments(signature, start + prefix, count);
 			passReceiver();
 			asm.call(inputs.callee(ir.a[index]!));
 		}
 		const unboxed = signature?.returns === Type.number;
+		const separate = (direct !== undefined && version !== undefined) || unboxed;
 		if (unboxed) {
 			endExit(taken);
 			takeResult(index, signature);
-			asm.bind(returned);
 		}
+		if (separate) asm.bind(returned);
 		if (!certain)
 			laterAt(miss, () => {
 				if (signature !== undefined || direct !== undefined)
@@ -5406,14 +5558,14 @@ function encode<Relocation>(
 				passReceiver();
 				callLoaded();
 				if (speculative) return;
-				if (unboxed) {
+				if (separate) {
 					endExit(taken);
 					resultBoxed(index, RET);
 					checkException();
 				}
 				asm.jump(returned);
 			});
-		if (unboxed) return;
+		if (separate) return;
 		asm.bind(returned);
 		endExit(taken);
 		resultBoxed(index, RET);
@@ -5997,6 +6149,7 @@ function encode<Relocation>(
 		}
 	};
 	const emitVersion = (version: Plan, region?: Uint8Array) => {
+		comparedEntries.clear();
 		current = version;
 		emittedBlocks = region;
 		guarded = undefined;
@@ -6030,6 +6183,11 @@ function encode<Relocation>(
 		};
 		// Apart from the loop over the blocks: an engine that optimizes the one inside it while
 		// that runs has to leave that code again after every block.
+		/**
+		 * Emits one operation. The switch goes on in `emitProperty` and `emitControl`: a compiler
+		 * optimizes a function as a whole, and a JIT throws all of it away when a case turns up
+		 * that it hadn't seen.
+		 */
 		const emitOperations = (block: number) => {
 			for (
 				let index = ir.blockStart[block]!;
@@ -8995,11 +9153,93 @@ function encode<Relocation>(
 		});
 		instance = { last, made };
 	};
-	/**
-	 * Emits one operation. The switch goes on in `emitProperty` and `emitControl`: a compiler
-	 * optimizes a function as a whole, and a JIT throws all of it away when a case turns up
-	 * that it hadn't seen.
-	 */
+	const emitExactCall = (index: number, integers: boolean) => {
+		const { a, b, c } = ir;
+		const [targetIndex, start, count] = [a[index]!, b[index]!, c[index]!];
+		const passUndefined = () =>
+			writeCallArguments((to) => asm.constant64(to, Value.undefined));
+		const signature = calledSignature(ir, index);
+		if (signature !== undefined) {
+			const callee = inputs.callee(targetIndex);
+			const taken = beginExit(callee);
+			passArguments(signature, start, count);
+			asm.constant64(ARG5, 0n);
+			if (furtherFields(ir, index) > 0 || usesVector(signature)) {
+				asm.frameAddress(CALLEE, vectorBase);
+				passLate(ENTRY_VECTOR, CALLEE);
+			}
+			passUndefined();
+			asm.call(callee);
+			endExit(taken);
+			takeResult(index, signature);
+			return;
+		}
+		const target = ir.callees[targetIndex]!;
+		const direct = target.kind === "symbol" ? target.direct : undefined;
+		if (direct !== undefined) {
+			const taken = beginExit(inputs.callee(targetIndex));
+			if (direct.environment) asm.constant64(ARG5, 0n);
+			const receiver = direct.receiver
+				? passUndefined
+				: () => writeCallArguments(undefined);
+			callKindEntry(
+				target.kind === "symbol" ? target.version : undefined,
+				start,
+				count,
+				receiver,
+				() => {
+					passDirect(direct, start, count);
+					receiver();
+					callDirect(targetIndex, direct);
+				},
+				(signature) => {
+					endExit(taken);
+					if (signature !== undefined) takeResult(index, signature);
+					else helperResult();
+				},
+				integers,
+				comparedEntries.has(index),
+			);
+			return;
+		}
+		const inRegisters = passesInRegisters(count) && furtherFields(ir, index) === 0;
+		if (!inRegisters) storeArguments(start, count);
+		const callee = inputs.callee(targetIndex);
+		const taken = beginExit(callee);
+		if (inRegisters) passRegisters(start, count);
+		else {
+			asm.frameAddress(ARG2, vectorBase);
+			asm.constant32(ARG3, count);
+			asm.constant64(ARG4, Value.undefined);
+			asm.passArgumentConstant(7, 0n);
+		}
+		asm.constant64(ARG5, 0n);
+		asm.passArgumentConstant(6, Value.undefined);
+		passUndefined();
+		asm.call(callee);
+		endExit(taken);
+		helperResult();
+		return;
+	};
+
+	const emitComparedCall = (
+		index: number,
+		call: (index: number, integers: boolean) => void,
+	) => {
+		const entry = comparedEntries.get(index);
+		if (entry === undefined) {
+			call(index, false);
+			return;
+		}
+		const joined = asm.label();
+		call(index, false);
+		asm.bind(joined);
+		laterAt(entry, () => {
+			call(index, true);
+			asm.jump(joined);
+		});
+	};
+
 	const emitOperation = (block: number, index: number) => {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
@@ -9108,57 +9348,9 @@ function encode<Relocation>(
 			case Op.BuiltinCall:
 				emitBuiltinCall(index);
 				return;
-			case Op.Call: {
-				const passUndefined = () =>
-					writeCallArguments((to) => asm.constant64(to, Value.undefined));
-				const signature = calledSignature(ir, index);
-				if (signature !== undefined) {
-					const callee = inputs.callee(a);
-					const taken = beginExit(callee);
-					passArguments(signature, b, c);
-					asm.constant64(ARG5, 0n);
-					if (furtherFields(ir, index) > 0 || usesVector(signature)) {
-						asm.frameAddress(CALLEE, vectorBase);
-						passLate(ENTRY_VECTOR, CALLEE);
-					}
-					passUndefined();
-					asm.call(callee);
-					endExit(taken);
-					takeResult(index, signature);
-					return;
-				}
-				const target = ir.callees[a]!;
-				const direct = target.kind === "symbol" ? target.direct : undefined;
-				if (direct !== undefined) {
-					const taken = beginExit(inputs.callee(a));
-					passDirect(direct, b, c);
-					if (direct.environment) asm.constant64(ARG5, 0n);
-					if (direct.receiver) passUndefined();
-					else writeCallArguments(undefined);
-					callDirect(a, direct);
-					endExit(taken);
-					helperResult();
-					return;
-				}
-				const inRegisters = passesInRegisters(c) && furtherFields(ir, index) === 0;
-				if (!inRegisters) storeArguments(b, c);
-				const callee = inputs.callee(a);
-				const taken = beginExit(callee);
-				if (inRegisters) passRegisters(b, c);
-				else {
-					asm.frameAddress(ARG2, vectorBase);
-					asm.constant32(ARG3, c);
-					asm.constant64(ARG4, Value.undefined);
-					asm.passArgumentConstant(7, 0n);
-				}
-				asm.constant64(ARG5, 0n);
-				asm.passArgumentConstant(6, Value.undefined);
-				passUndefined();
-				asm.call(callee);
-				endExit(taken);
-				helperResult();
+			case Op.Call:
+				emitComparedCall(index, emitExactCall);
 				return;
-			}
 			case Op.CallValue:
 				emitDispatchedCall(index, a, undefined, b, c);
 				return;
@@ -10596,7 +10788,7 @@ function encode<Relocation>(
 			}
 			case Op.GuardedCallValue:
 			case Op.GuardedCallMethod:
-				emitGuardedCall(index);
+				emitComparedCall(index, emitGuardedCall);
 				return;
 			default:
 				emitControl(block, index);

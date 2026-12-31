@@ -31,7 +31,7 @@ import type { StagedSegments } from "../store/store.ts";
 import { sha256, Store } from "../store/store.ts";
 import type { Emission, FamilyBatchClient } from "./family-batch.ts";
 import { SourceProfile } from "./frontend-trace.ts";
-import { inputsDigest, keepsCalls, nodeSurfacePlatform } from "./protocol.ts";
+import { familiesOf, inputsDigest, keepsCalls, nodeSurfacePlatform } from "./protocol.ts";
 import type {
 	CompileRequest,
 	FamilyOutput,
@@ -246,7 +246,7 @@ export class JobHandler {
 				request.type === "emit"
 					? new Set(Object.keys(request.facts))
 					: request.want && new Set(request.want);
-			const wanted = outline.families
+			const wanted = familiesOf(outline, request.output)
 				.filter(({ name }) => names?.has(name) ?? true)
 				.map((family) => ({
 					name: family.name,

@@ -203,12 +203,20 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 			/:(?:fields|numbers|iterator-next)/.test(name) ? [name] : [],
 		),
 	);
-	const entryName = ({ family, fields, takes, iteratorNext }: PrivateEntry) => {
+	const entryName = ({
+		family,
+		fields,
+		takes,
+		iteratorNext,
+		kindVersion,
+	}: PrivateEntry) => {
 		const suffix = iteratorNext
 			? "iterator-next"
 			: fields.length > 0 || takes !== undefined
 				? "fields"
-				: "numbers";
+				: kindVersion
+					? "number-kinds"
+					: "numbers";
 		const first = `${family}:${suffix}`;
 		let name = first;
 		for (let number = 2; taken.has(name); number++) name = `${first}#${number}`;
@@ -248,6 +256,7 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 							entry.kinds,
 							entry.whole,
 							entry.iterated,
+							entry.kindVersion,
 							entry.iteratorNext,
 						]),
 					),

@@ -51,6 +51,8 @@ export interface PrivateEntry {
 	readonly takes?: ReadonlyArray<TakenRecord>;
 	/** Left out when it takes an argument vector like the public entry. */
 	readonly signature?: Signature;
+	/** A guarded version chosen only where a caller knows the argument kinds. */
+	readonly kindVersion?: true;
 	/** A builtin that the function is passed to calls it with Numbers. */
 	readonly callback?: true;
 	/** An iterator consumer can use this entry after resolving the actual next method. */
@@ -172,10 +174,22 @@ export function privateEntries(
 	const shapes = recordEntries(families, limits);
 	const passed = passedNumbers(families, shapes);
 	const numbers = numericEntries(families, shapes, passed, calleeOf, limits);
+	const repeated = new Set<string>();
+	if (families.some(({ calls }) => calls?.numberEntry !== undefined))
+		for (const { calls } of families)
+			for (const request of calls?.requests ?? []) {
+				if (!request.repeated || request.constructs) continue;
+				const callee = calleeOf(request);
+				if (callee !== undefined) repeated.add(callee);
+			}
 	const entries = families.flatMap(({ name, calls, kind }): Array<PrivateEntry> => {
 		const { fields, takes, whole, iterated } = shapes.get(name) ?? WHOLE;
 		const numeric = numbers.get(name);
 		if (fields.length === 0 && takes.length === 0 && numeric === undefined) {
+			if (calls?.numberEntry !== undefined && repeated.has(name))
+				return [
+					{ family: name, fields, signature: calls.numberEntry, kindVersion: true },
+				];
 			const { result } = calls ?? {};
 			const record = result?.record;
 			const own = result?.fields;
