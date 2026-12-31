@@ -1435,7 +1435,9 @@ function offeredCopy(
 	if (!runner && !isShort && request !== RUN) {
 		if ((asking.depth ?? 0) >= CALLING_DEPTH) return undefined;
 		const calling = resolver.ask(module, Question.runner, family);
-		return calling?.calling ? withInputs(asking, calling, module, family) : undefined;
+		return calling?.calling && (calling.short !== "repeated" || isCallback || repeated)
+			? withInputs(asking, calling, module, family, isCallback || repeated)
+			: undefined;
 	}
 	const body = resolver.ask(
 		module,
@@ -1451,6 +1453,8 @@ function withInputs(
 	body: CopyableBody,
 	module: ModuleView,
 	family: string,
+	/** Whether the call that asks for it runs many times, which repeats all of its calls. */
+	isRepeated = false,
 ): CopyableBody | undefined {
 	const { resolver, scope } = asking;
 	const { refs = [], members = [], asks = [] } = body;
@@ -1466,7 +1470,7 @@ function withInputs(
 		...asking,
 		module,
 		requests: [],
-		isCallback: false,
+		isCallback: isRepeated,
 		depth: (asking.depth ?? 0) + 1,
 	};
 	const targets = asks.flatMap(({ calls: _calls, ...asked }, request) => {

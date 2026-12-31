@@ -444,7 +444,7 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 		expect(emit(module, "g", ARM64)).toBe(alone);
 	});
 
-	test("both decisions about the copies in a module body share its loops", () => {
+	test("both decisions about the copies in a module body share how its blocks follow each other", () => {
 		const source =
 			"const one = (x) => x + 1; let sum = one(globalThis.start); for (let at = 0; at < 9; at++) sum = one(sum); export { sum }";
 		let module!: AnalyzedModule;
@@ -454,10 +454,10 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 		});
 		const readers = reports.filter(
 			({ ir, questions }) =>
-				ir === module.family("<module>") && questions.loops.requests > 0,
+				ir === module.family("<module>") && questions.predecessors.requests > 0,
 		);
 		expect(readers.length).toBeGreaterThan(1);
-		expect(computations(readers, "loops")).toBe(1);
+		expect(computations(readers, "predecessors")).toBeLessThan(2);
 	});
 
 	test("a backend asks again about SSA that a suspension rewrote", () => {

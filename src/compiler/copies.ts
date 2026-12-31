@@ -114,7 +114,7 @@ export interface CopySizes {
 	/** The bytes that one may add when it lacks paths of its function. */
 	readonly partialBytes: { readonly once: number; readonly repeated: number };
 	/** How many operations a body may have that makes calls of its own. */
-	readonly calling: number;
+	readonly calling: { readonly once: number; readonly repeated: number };
 	/** How many operations a body may have that runs a function which its call makes. */
 	readonly running: number;
 	/** How many operations of the usual size such bodies and those functions may add together. */
@@ -127,7 +127,7 @@ export function copySizes(limits: LimitsProfile): CopySizes {
 		repeated: limits.copy,
 		convertingBytes: limits.copyConverting,
 		partialBytes: { once: limits.copyPartialOnce, repeated: limits.copyPartial },
-		calling: limits.calling,
+		calling: { once: limits.callingOnce, repeated: limits.calling },
 		running: limits.running,
 		runningGrowth: limits.runningGrowth,
 	};
@@ -882,7 +882,9 @@ function copyableBody(
 	const short =
 		runs === undefined
 			? shortFor(size, leaves !== undefined, isLinked, largest)
-			: undefined;
+			: runs === 0 && size.operations > largest.calling.once
+				? "repeated"
+				: undefined;
 	// What its arguments don't make shorter is of no use to any call.
 	if (runs === undefined && short === undefined && size.decides.length === 0)
 		return undefined;
@@ -967,7 +969,8 @@ function runningPaths(
 	if (vector !== undefined || bodyRejection(ir, vector, isRun) !== undefined)
 		return undefined;
 	const size = sizeOf(ir, headOf(ir), undefined, false);
-	const most = runs !== 0 ? running : isPassed ? Math.max(repeated, calling) : calling;
+	const longest = Math.max(calling.once, calling.repeated);
+	const most = runs !== 0 ? running : isPassed ? Math.max(repeated, longest) : longest;
 	return size.operations > most
 		? undefined
 		: { paths: ir, size, vector: undefined, params, runs };
@@ -1503,7 +1506,7 @@ export function chooseCopies(
 					copy.runs !== undefined
 						? largest.running
 						: copy.calling
-							? largest.calling
+							? largest.calling[isRepeated(at) ? "repeated" : "once"]
 							: isLong && isRepeated(at)
 								? largest.repeated
 								: largest.once;
@@ -3272,10 +3275,20 @@ export function placeBody(
 
 /** Where a table that holds each entry once has an equal one, after adding it if it had none. */
 function entryOf<Entry extends object>(table: Array<Entry>, entry: Entry): number {
-	const text = JSON.stringify(entry);
-	const known = table.findIndex((other) => JSON.stringify(other) === text);
-	return known < 0 ? table.push(entry) - 1 : known;
+	let known = knownEntries.get(table);
+	if (known === undefined) knownEntries.set(table, (known = { read: 0, at: new Map() }));
+	// Others add entries of their own.
+	for (; known.read < table.length; known.read++) {
+		const text = JSON.stringify(table[known.read]);
+		if (!known.at.has(text)) known.at.set(text, known.read);
+	}
+	return known.at.get(JSON.stringify(entry)) ?? table.push(entry) - 1;
 }
+
+const knownEntries = new WeakMap<
+	ReadonlyArray<object>,
+	{ read: number; readonly at: Map<string, number> }
+>();
 
 /**
  * The position table of a family whose copies report `positions`. It keeps the rows that

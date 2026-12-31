@@ -1,13 +1,5 @@
 import type { FamilyAnalysis } from "./analysis.ts";
-import {
-	definesValue,
-	guardedObject,
-	hasLoop,
-	isAddress,
-	isConstant,
-	keptBy,
-	Op,
-} from "./ir.ts";
+import { definesValue, guardedObject, isAddress, isConstant, keptBy, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { loopDepths } from "./loops.ts";
 import { fresh } from "./scratch.ts";
@@ -42,6 +34,8 @@ export interface Liveness {
 	readonly ranges: Int32Array;
 	/** Per value: how often code reads it, without the reads that guesses save. */
 	readonly weight: Float64Array;
+	/** Per block: what one read in it counts in `weight`, by how deep it is nested. */
+	readonly blockWeight: Int32Array;
 }
 
 /** Whether `value` is live just after `position`, as `ranges` define it. */
@@ -173,14 +167,15 @@ export function liveness(
 			weight[value] = last - first;
 		}
 		rangeIndex[count] = used;
-		return { end, rangeIndex, ranges, weight };
+		return { end, rangeIndex, ranges, weight, blockWeight: alloc.int32(1).fill(1) };
 	}
 
 	const { blockOf } = analysis;
 	const { predecessorStart, predecessors } = analysis.predecessors;
-	const depth = hasLoop(ir) ? loopDepths(analysis, alloc) : undefined;
+	const blockWeight = loopDepths(analysis, alloc);
 	// One use weighs 4 to the power of how deep its block is nested, up to 6.
-	const blockWeight = depth?.map((loops) => 4 ** Math.min(loops, 6));
+	for (let block = 0; block < blocks; block++)
+		blockWeight[block] = 4 ** Math.min(blockWeight[block]!, 6);
 	// Per block, the value it was last marked for: touched at all, live in, live out.
 	const touchedFor = alloc.int32(blocks).fill(-1);
 	const liveInFor = alloc.int32(blocks).fill(-1);
@@ -192,7 +187,7 @@ export function liveness(
 		rangeIndex[value] = used;
 		// What an operation reads comes before it, so the weight of that is complete.
 		const guarded = guardedObject(ir, value);
-		if (guarded >= 0) weight[guarded]! -= blockWeight?.[blockOf[value]!] ?? 1;
+		if (guarded >= 0) weight[guarded]! -= blockWeight[blockOf[value]!]!;
 		const firstUse = userStart[value]!;
 		const lastUse = userStart[value + 1]!;
 		if (firstUse === lastUse || !isLive(ir.op[value]!)) continue;
@@ -208,7 +203,7 @@ export function liveness(
 			ranges[used++] = 2 * value + 1;
 			ranges[used++] = 2 * last;
 			end[value] = 2 * last;
-			weight[value] = (lastUse - firstUse) * (blockWeight?.[home] ?? 1);
+			weight[value] = (lastUse - firstUse) * blockWeight[home]!;
 			continue;
 		}
 
@@ -230,7 +225,7 @@ export function liveness(
 			if (use === until) break;
 			const user = users[use]!;
 			const block = blockOf[user]!;
-			if (address === value) total += blockWeight?.[block] ?? 1;
+			if (address === value) total += blockWeight[block]!;
 			if (touchedFor[block] !== value) {
 				touchedFor[block] = value;
 				lastRead[block] = -1;
@@ -279,7 +274,7 @@ export function liveness(
 		end[value] = ranges[used - 1]!;
 	}
 	rangeIndex[count] = used;
-	return { end, rangeIndex, ranges, weight };
+	return { end, rangeIndex, ranges, weight, blockWeight };
 }
 
 /** The addresses that keep a value: the `first` one per value and the `next` one after each. */

@@ -22,7 +22,13 @@ import type { CallSites, FamilyCalls, ResultFact } from "./calls.ts";
 import { openReceivers } from "./cells.ts";
 import { moduleImageHeader } from "./closed-commonjs-graph.ts";
 import type { PreparedGraph } from "./closed-commonjs-graph.ts";
-import { familyBytes, growthLeft, growthLimit, GUARDED_READ_BYTES } from "./code-size.ts";
+import {
+	familyBytes,
+	growthLeft,
+	growthLimit,
+	growthWithin,
+	GUARDED_READ_BYTES,
+} from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import { readConstantTables } from "./constant-tables.ts";
 import {
@@ -453,11 +459,9 @@ function planPreparedFamily(
 	const suspends = hasFamilyFlag(ir, FamilyFlag.await);
 	const withVersions = (before: FamilyIr, left: Growth): FamilyIr => {
 		if (keepLoops) return before;
-		const most = growthLimit(body, { growth: source.versionGrowth }, hasLoop(ir));
-		const room = {
-			operations: Math.min(left.operations, most.operations),
-			bytes: Math.min(left.bytes, most.bytes),
-		};
+		const room = growthWithin(left, () =>
+			growthLimit(body, { growth: source.versionGrowth }, hasLoop(ir)),
+		);
 		const guessed = guessNumbers(before, room);
 		const versioned = versionLoops(guessed, room);
 		// What a guard found to be a Number is one all through the copy of the loop.
