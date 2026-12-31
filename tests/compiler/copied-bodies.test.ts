@@ -15,7 +15,7 @@ import { analyzeProgram, planUse, watched } from "./program.ts";
  * Each case reads the linked plan of `use`.
  */
 
-const { copy: longest, growth: share } = LIMITS.standard;
+const { copy: longest, calling, growth: share } = LIMITS.standard;
 
 type Case = readonly [name: string, files: Readonly<Record<string, string>>];
 
@@ -93,6 +93,10 @@ function guardedMethod(ir: FamilyIr, copies: number): void {
 /** The reads of as many fields as a copy has room for, and one more. */
 const tooLong = (record: string) =>
 	Array.from({ length: longest + 1 }, (_, at) => `${record}.f${at}`).join(", ");
+
+/** The same for a body that makes calls. */
+const tooLongToCall = (record: string) =>
+	Array.from({ length: calling + 1 }, (_, at) => `${record}.f${at}`).join(", ");
 
 /** A constant field name lets this reader fit within the copy limit. */
 const readField = `function readField(record, name) {
@@ -359,7 +363,7 @@ export function make(first) {
 
 	test("but not when only a symbol or a bigint takes those paths", () => {
 		const source = (type: string) => `function other(value) { return [value, other] }
-function test(value) { return typeof value === "${type}" || other(value) }
+function test(value) { return typeof value === "${type}" || other(${tooLongToCall("value")}) }
 export function use(value) { return test(value) }`;
 		expect(outcomes(source("string"))).toEqual(["copied"]);
 		expect(outcomes(source("symbol"))).toEqual(["call"]);
@@ -397,7 +401,7 @@ export function use(value) { return isOther(value) }`),
 function sizeOf(record) {
 	const found = ${read}
 	if (found === 0) return "empty"
-	return other(record, found)
+	return other(record, found, ${tooLongToCall("record")})
 }
 export function use(record) { return sizeOf(record) }`),
 		).toEqual(["call"]);
@@ -414,6 +418,64 @@ function sizeOf(record, size) {
 export function use(size) { return sizeOf(${argument}, size) }`;
 		expect(outcomes(source("size"))).toEqual(["copied"]);
 		expect(outcomes(source("{ size }"))).toEqual(["no gain"]);
+	});
+});
+
+describe("a body that makes calls is copied with what those call", () => {
+	test("through several functions", () => {
+		expect(
+			calls(
+				main(`const end = (record) => record.end
+const size = (record) => end(record) - record.start
+const both = (record) => size(record) + size(record.next)
+export function use(record) { return both(record) }`),
+			),
+		).toEqual([]);
+	});
+
+	test("also when those are methods, each behind a test of the function it loaded", () => {
+		const { ir } = planUse(
+			main(`class Reader {
+	look() { return this.text[this.at] }
+	advance() { const found = this.look(); this.at = 1; return found }
+}
+export function use(reader) { return reader.advance() }
+export const make = () => new Reader()`),
+		);
+		const guards = [...ir.op.keys()].filter((at) => ir.op[at] === Op.IsCallee);
+		const callees = guards.map((at) => ir.callees[ir.a[at]!]!);
+		expect(new Set(callees.map((callee) => JSON.stringify(callee))).size).toBe(2);
+	});
+
+	test("and with the values of the module that it is from", () => {
+		expect(
+			calls({
+				"main.js": `import { sizeOf } from "./sizes.js"
+const step = 7
+export function use(record) { return sizeOf(record) + step }`,
+				"sizes.js": `const step = 3
+const stepped = (value) => value + step
+export function sizeOf(record) { return stepped(record.size) }`,
+			}),
+		).toEqual([]);
+	});
+
+	test("until functions that call each other come round", () => {
+		expect(
+			calls(
+				main(`const even = (value) => value === 0 || odd(value - 1)
+const odd = (value) => value !== 0 && even(value - 1)
+export function use(value) { return even(value) }`),
+			),
+		).not.toEqual([]);
+	});
+
+	test("but not when it is longer than what its call would save", () => {
+		expect(
+			outcomes(`function other(value) { return [value, other] }
+function long(record) { return other([${tooLongToCall("record")}]) }
+export function use(record) { return long(record) }`),
+		).toEqual(["call"]);
 	});
 });
 
@@ -650,7 +712,9 @@ export function use() { return [first, last] }`;
 	test("a private entry copies what its public function copies, for one position table", () => {
 		const { ir, planOf, symbolOf } = planUse(
 			main(`function read(record) { return record.value }
-function scale(value, record) { return value * 2 + value / 3 - read(record) }
+function scale(value, record) {
+	return value > 9 ? scale(value / 3, record) : value * 2 - read(record)
+}
 export function use(value, record) { return scale(+value, record) + 1 }`),
 		);
 		const entries = ir.callees.flatMap((callee) =>
@@ -1077,6 +1141,7 @@ export function use(record) { return [${names.join(", ")}] }`),
 						repeated: longest,
 						convertingBytes: Infinity,
 						partialBytes: { once: Infinity, repeated: Infinity },
+						calling: longest,
 						running: 0,
 						runningGrowth: 0,
 					},

@@ -88,6 +88,7 @@ import {
 } from "./link-inputs.ts";
 import { versionLoops } from "./loop-versions.ts";
 import { prepareModuleInitialization } from "./module-initialization.ts";
+import { copyWithin } from "./nested-copies.ts";
 import { guessNumbers } from "./number-guesses.ts";
 import { optimize, simplifyConversions } from "./optimize.ts";
 import { preparedCommonJS } from "./prepared-commonjs.ts";
@@ -386,8 +387,21 @@ function planPreparedFamily(
 		positions: copied,
 		readsOwn,
 	} = placesCalls
-		? copyBodies(linked, body, placed, records?.edit, revisits)
-		: { ir: edited(linked, records?.edit), positions: [], readsOwn: false };
+		? copyWithin(
+				linked,
+				copyBodies(linked, body, placed, records?.edit, revisits),
+				{
+					isCallback: inputs.numbers !== undefined || entry?.callback === true,
+					largest: source.largestCopy,
+					growth: source.growth,
+				},
+				revisits,
+			)
+		: {
+				ir: edited(linked, records?.edit),
+				positions: [],
+				readsOwn: false,
+			};
 	let ir = linkInputs(called, inputs, revisits, body);
 	// The kinds of its parameters let an entry drop the conversions its body has, and those
 	// of fields that entries return do the same in their caller.

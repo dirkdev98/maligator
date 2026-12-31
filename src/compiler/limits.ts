@@ -37,6 +37,11 @@ export interface LimitsProfile {
 	readonly copyPartial: number;
 	/** The same for any other call. */
 	readonly copyPartialOnce: number;
+	/**
+	 * The largest body with calls of its own that a call gets a copy of, in operations that leave
+	 * code. Those calls cost the same in either place, so it only saves the one that it replaces.
+	 */
+	readonly calling: number;
 	/** The size of an entry for Numbers, in operations of the usual size, per call that asks for it. */
 	readonly entry: number;
 	/** The same for an entry that returns fields, each call of which makes one small object less. */
@@ -83,6 +88,7 @@ const STANDARD: LimitsProfile = {
 	copyConverting: 650,
 	copyPartial: 650,
 	copyPartialOnce: 580,
+	calling: 24,
 	entry: 8,
 	record: 64,
 	running: 24,
@@ -107,6 +113,7 @@ export const LIMITS = {
 		copyConverting: 1300,
 		copyPartial: 1300,
 		copyPartialOnce: 1160,
+		calling: 48,
 		entry: 16,
 		record: 128,
 		running: 48,
@@ -127,6 +134,12 @@ export function shareOf(
 ): number {
 	return Math.max(hasLoop ? looping : least, Math.floor((size * percent) / 100));
 }
+
+/**
+ * How many bodies deep the calls in copied bodies get copies themselves. Functions that call
+ * each other have no last one.
+ */
+export const CALLING_DEPTH = 3;
 
 /** Operations, operand occurrences and revisits a family contract may examine. */
 export const CONTRACT_WORK = 32_768;
