@@ -510,6 +510,9 @@ static inline bool mal_image_source_position(
 typedef struct MalCjsModuleSlot {
     MalValue module_object;
     bool loaded;
+    MalValue pending_constants;
+    /* Points into the image's isolate state. A guard belongs to a completed load. */
+    MalValue *constant_guard;
 } MalCjsModuleSlot;
 
 // Lexical cells and capture vectors share the same tracing layout.

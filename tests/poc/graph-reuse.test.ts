@@ -415,7 +415,7 @@ describe.skipIf(!buildsNative)("placement by the closed graph", () => {
 		const target = sourceProject({
 			"main.js": requiring,
 			"bell.cjs": 'exports.ring = (tolls) => tolls + require("./tone.cjs").pitch;\n',
-			"tone.cjs": 'console.log("tuned");\nexports.pitch = 4;\n',
+			"tone.cjs": 'console.log("tuned");\nexports.pitch = Number("4");\n',
 		});
 		expect(traced(target, pack).counters.unreachedUnits).toBe(1);
 		expect(expectCorrect(target, pack)).toBe("tuned\n11\n");

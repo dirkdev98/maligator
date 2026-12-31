@@ -1359,9 +1359,19 @@ const OPERATIONS = [
 		paths: dispatched(ANY, UNKNOWN, uses([0])),
 	},
 	{
+		name: "prepareCommonJSExports",
+		operands: exactly(5),
+		paths: dispatched(Type.undefined, Effect.writes, uses([0, R, 0, 0, K])),
+	},
+	{
 		name: "definePropertyFields",
 		operands: atLeast(3, { most: 11 }),
 		paths: dispatched(ANY, UNKNOWN, uses([U, U, 0], [U])),
+	},
+	{
+		name: "constructModuleCollection",
+		operands: exactly(4),
+		paths: dispatched(Type.object, UNKNOWN, uses([U, 0, 0, 0])),
 	},
 ] as const satisfies ReadonlyArray<RuntimeOperation>;
 

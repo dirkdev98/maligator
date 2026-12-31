@@ -1766,7 +1766,7 @@ static inline __attribute__((always_inline)) void mal_vm_object_store_hit_primit
 static inline __attribute__((always_inline)) bool mal_vm_object_try_store_static(
     const MalVm *vm, MalObject *object, MalValue value, MalInlineCache *ic
 ) {
-    if (ic->mode == MAL_IC_MODE_SHAPE && mal_object_shape(object) == ic->shape && !object->is_prototype) {
+    if (ic->mode == MAL_IC_MODE_SHAPE && mal_object_shape(object) == ic->shape && !mal_object_is_observed(object)) {
         mal_perf_ic_store_mono_hit();
         mal_vm_object_store_hit(vm, object, ic->slot, value);
         return true;

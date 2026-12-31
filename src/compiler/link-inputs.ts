@@ -4,6 +4,7 @@ import { directRequires } from "./commonjs-initialization.ts";
 import type { DirectRequires } from "./commonjs-initialization.ts";
 import { linkedBody } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
+import { effectsOf } from "./effects.ts";
 import { byName } from "./exports.ts";
 import { decodeConstant } from "./facts.ts";
 import type {
@@ -18,17 +19,29 @@ import { makeConstant } from "./folding.ts";
 import type { ConstantValue } from "./folding.ts";
 import {
 	CommonJSParameter,
+	COMMONJS_EXPORT_GUARD,
 	COMMONJS_WRAPPER,
 	isLibraryModule,
 	MODULE_BODY,
 	scriptFile,
 } from "./graph.ts";
-import { forEachValueOperand, mayThrow, Op, symbolCallee, toGraph } from "./ir.ts";
+import {
+	forEachValueOperand,
+	isComparison,
+	mayThrow,
+	moduleCell,
+	NO_SOURCE,
+	Op,
+	symbolCallee,
+	toGraph,
+} from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
+import { ModuleData } from "./module-data.ts";
 import { optimize } from "./optimize.ts";
 import { moduleFile, sourceFile } from "./request-names.ts";
-import { runtime } from "./runtime-operations.ts";
+import { Effect, runtime } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
+import { Type } from "./value-types.ts";
 
 /** What a read of a module's name is called. A name of the module itself has no specifier. */
 export function readName(specifier: string | null, name: string): string {
@@ -80,6 +93,8 @@ function resolvesReads(inputs: FamilyInputs): boolean {
 		inputs.importMeta !== undefined ||
 		!!inputs.trackedEvaluation?.length ||
 		inputs.requires !== undefined ||
+		inputs.commonJSVerification !== undefined ||
+		inputs.requiredMembers !== undefined ||
 		!!inputs.initializers?.length ||
 		inputs.moduleGraph !== undefined
 	);
@@ -90,6 +105,7 @@ export function linkInputs(
 	ir: FamilyIr,
 	inputs: FamilyInputs,
 	revisits: OptionalRevisits,
+	source = ir,
 ): FamilyIr {
 	if (!resolvesReads(inputs)) return ir;
 	const analysis = FamilyAnalysis.begin(ir, "optimize", revisits);
@@ -100,6 +116,10 @@ export function linkInputs(
 		"local",
 		directRequires(analysis, inputs.requires),
 	).resolve();
+	if (inputs.commonJSVerification !== undefined)
+		prepareCommonJSExports(graph, inputs.commonJSVerification);
+	if (inputs.requiredMembers !== undefined)
+		linkCommonJSReads(graph, source, inputs.requiredMembers);
 	if (
 		inputs.initializers?.length ||
 		inputs.namespaces?.length ||
@@ -222,6 +242,212 @@ class Appender {
 
 	#symbol(symbol: string): number {
 		return this.#graph.callees.push({ kind: "symbol", symbol }) - 1;
+	}
+}
+
+/** Prepares validation only on a normal exit, after the wrapper's finally blocks. */
+function prepareCommonJSExports(
+	graph: Graph,
+	verification: NonNullable<FamilyInputs["commonJSVerification"]>,
+): void {
+	const data = new ModuleData();
+	data.array(verification.entries.length * 2);
+	for (const [name, prediction] of verification.entries) {
+		data.primitive(name);
+		if (prediction.kind === "constant") data.primitive(decodeConstant(prediction.value));
+		else {
+			data.array(prediction.fields.length * 2);
+			for (const [field, value] of prediction.fields) {
+				data.primitive(field);
+				data.primitive(decodeConstant(value));
+			}
+		}
+	}
+	const text = data.finish(Infinity)!;
+	const entry: Array<number> = [];
+	const at = new Appender(graph, entry, NO_SOURCE);
+	const module = at.add(Op.Param, CommonJSParameter.module);
+	graph.blocks[0]!.unshift(...entry);
+	for (const block of graph.blocks) {
+		const last = block.at(-1)!;
+		if (graph.op[last] !== Op.Return) continue;
+		block.pop();
+		const before = new Appender(graph, block, NO_SOURCE);
+		before.runtime("prepareCommonJSExports", [
+			before.fn(verification.wrapper),
+			module,
+			before.fn(verification.body),
+			before.number(verification.guard),
+			before.text(text),
+		]);
+		block.push(last);
+	}
+}
+
+function linkCommonJSReads(
+	graph: Graph,
+	source: FamilyIr,
+	members: NonNullable<FamilyInputs["requiredMembers"]>,
+): void {
+	const sites = new Map<number, Array<(typeof members)[number]>>();
+	for (const member of members) {
+		if (source.op[member.site] !== Op.GetNamed) continue;
+		const name = source.names[source.b[member.site]!]!;
+		if (name !== member.name) continue;
+		const position = source.position[member.site]!;
+		const at = sites.get(position);
+		if (at === undefined) sites.set(position, [member]);
+		else at.push(member);
+	}
+	const uses = new Uint32Array(graph.op.length);
+	for (const block of graph.blocks)
+		for (const index of block)
+			forEachValueOperand(graph, index, (value) => uses[value]!++);
+	const unknown = { isPrimitive: () => false, mayBeString: () => true };
+	const originalBlocks = graph.blocks.length;
+	for (let block = 0; block < originalBlocks; block++) {
+		const operations = graph.blocks[block]!;
+		if (graph.op[operations.at(-1)!] === Op.Check) continue;
+		// Parameters must stay in the block that receives the incoming arguments.
+		const first = operations.findLastIndex((index) => graph.op[index] === Op.Param) + 1;
+		let current = block;
+		let start = 0;
+		let proof:
+			| { readonly receiver: number; readonly body: string; readonly same: number }
+			| undefined;
+		for (let at = first; at < operations.length - 1; at++) {
+			const index = operations[at]!;
+			if (graph.op[index] !== Op.GetNamed) {
+				if (
+					proof !== undefined &&
+					(effectsOf(graph, index, unknown) & (Effect.writes | Effect.reenters)) !== 0
+				)
+					proof = undefined;
+				continue;
+			}
+			const name = graph.names[graph.b[index]!]!;
+			const nested = operations[at + 1]!;
+			const nestedEntry =
+				uses[index] === 1 && graph.op[nested] === Op.GetNamed && graph.a[nested] === index
+					? sites
+							.get(graph.position[nested]!)
+							?.find(
+								(entry) =>
+									entry.name === graph.names[graph.b[nested]!]! &&
+									entry.outer?.name === name,
+							)
+					: undefined;
+			const entry =
+				nestedEntry ??
+				sites
+					.get(graph.position[index]!)
+					?.find((entry) => entry.name === name && entry.outer === undefined);
+			if (entry === undefined) {
+				proof = undefined;
+				continue;
+			}
+			const head =
+				current === block
+					? operations.slice(start, at)
+					: graph.blocks[current]!.concat(operations.slice(start, at));
+			const slow: Array<number> = [];
+			const fast: Array<number> = [];
+			const hit = graph.blocks.push(fast) - 1;
+			const miss = graph.blocks.push(slow) - 1;
+			const join = graph.blocks.push([]) - 1;
+			graph.edges.push([], [], []);
+			graph.blocks[current] = head;
+			const before = new Appender(graph, head, graph.position[index]!);
+			const read = new Appender(graph, fast, graph.position[index]!);
+			const ordinary = new Appender(graph, slow, graph.position[index]!);
+			const callee = symbolCallee(graph, entry.body);
+			const receiver = graph.a[index]!;
+			if (proof?.receiver !== receiver || proof.body !== entry.body) {
+				const guard = before.add(
+					Op.ModuleRead,
+					callee,
+					graph.names.push(COMMONJS_EXPORT_GUARD) - 1,
+					// Naming the guard an object makes the comparison one of words. What it holds
+					// without one is no value that a program can have.
+					moduleCell(entry.guard, { hoisted: true, filled: true, kinds: Type.object }),
+				);
+				proof = {
+					receiver,
+					body: entry.body,
+					same: before.add(Op.StrictEq, receiver, guard),
+				};
+			}
+			before.add(Op.Branch, proof.same, hit, miss);
+			const old = ordinary.add(Op.GetNamed, receiver, graph.b[index], graph.c[index]);
+			let selected: number;
+			let fallback = old;
+			if (entry.outer !== undefined && entry.prediction.kind === "object") {
+				fallback = new Appender(graph, slow, graph.position[nested]!).add(
+					Op.GetNamed,
+					old,
+					graph.b[nested],
+					graph.c[nested],
+				);
+				selected = read.constant(
+					decodeConstant(entry.prediction.fields.find(([key]) => key === entry.name)![1]),
+				);
+				at++;
+			} else if (entry.prediction.kind === "constant") {
+				selected = read.constant(decodeConstant(entry.prediction.value));
+			} else throw new Error("Missing CommonJS field for literal prediction");
+
+			// A literal read that feeds an adjacent comparison can give the
+			// comparison its constant on a hit, without a phi hiding it from folding.
+			const readValue = operations[at]!;
+			const comparison = operations[at + 1]!;
+			const compareOp = graph.op[comparison]!;
+			if (
+				uses[readValue] === 1 &&
+				isComparison(compareOp) &&
+				(graph.a[comparison] === readValue || graph.b[comparison] === readValue)
+			) {
+				const left = graph.a[comparison]!;
+				const right = graph.b[comparison]!;
+				selected = read.add(
+					compareOp,
+					left === readValue ? selected : left,
+					right === readValue ? selected : right,
+				);
+				fallback = ordinary.add(
+					compareOp,
+					left === readValue ? fallback : left,
+					right === readValue ? fallback : right,
+				);
+				at++;
+			}
+			const exit = operations[at + 1]!;
+			if (
+				at + 2 === operations.length &&
+				uses[operations[at]!] === 1 &&
+				graph.op[exit] === Op.Branch &&
+				graph.a[exit] === operations[at]
+			) {
+				const yes = graph.b[exit]!;
+				const no = graph.c[exit]!;
+				read.add(Op.Branch, selected, yes, no);
+				ordinary.add(Op.Branch, fallback, yes, no);
+				graph.blocks.pop();
+				graph.edges.pop();
+				start = operations.length;
+				break;
+			}
+			read.add(Op.Jump, join, listOperands(graph, [selected]), 1);
+			ordinary.add(Op.Jump, join, listOperands(graph, [fallback]), 1);
+			const value = operations[at]!;
+			graph.op[value] = Op.Phi;
+			graph.a[value] = 0;
+			graph.b[value] = 0;
+			graph.c[value] = 0;
+			graph.blocks[join]!.push(value);
+			current = join;
+			start = at + 1;
+		}
+		if (current !== block) graph.blocks[current]!.push(...operations.slice(start));
 	}
 }
 

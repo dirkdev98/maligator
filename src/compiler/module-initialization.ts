@@ -3,10 +3,13 @@ import { literalNames } from "./fields.ts";
 import { COMMONJS_WRAPPER, MODULE_BODY } from "./graph.ts";
 import { FamilyFlag, hasFamilyFlag, isConstant, Op, toGraph } from "./ir.ts";
 import type { FamilyIr, UseIndex } from "./ir.ts";
-import { ModuleData, moduleDataKey } from "./module-data.ts";
+import { isModuleCollection, prepareModuleCollection } from "./module-collections.ts";
+import type { ModuleCollection } from "./module-collections.ts";
+import { ModuleData, moduleDataKey, writeModuleConstant } from "./module-data.ts";
 import { runtime } from "./runtime-operations.ts";
 
 const MATERIALIZE = runtime("materializeModuleData");
+const CONSTRUCT_COLLECTION = runtime("constructModuleCollection");
 const MIN_SAVED_VALUES = 24;
 const MAX_INPUTS = 256;
 const MAX_DEPTH = 24;
@@ -41,27 +44,33 @@ function staysPrivate(op: number): boolean {
 	);
 }
 
-function candidates(ir: FamilyIr): Array<Literal> {
-	const result: Array<Literal> = [];
+function candidates(ir: FamilyIr): {
+	readonly literals: Array<Literal>;
+	readonly collections: Array<Literal>;
+} {
+	const literals: Array<Literal> = [];
+	const collections: Array<Literal> = [];
 	for (let block = 0; block < ir.blocks; block++) {
 		const start = ir.blockStart[block]!;
 		const end = ir.blockStart[block + 1]!;
-		// Keep every throwing operation and the value positions read by a handler.
-		if (ir.op[end - 1] === Op.Check) continue;
+		// Collection plans preserve the constructor's throwing operation, including its handler.
+		const checked = ir.op[end - 1] === Op.Check;
 		let from = start;
 		let fields = 0;
 		for (let index = start; index < end; index++) {
 			const op = ir.op[index]!;
+			if (isModuleCollection(ir, index)) collections.push({ index, from: start });
+			if (checked) continue;
 			if (isAllocation(op)) {
 				fields += ir.c[index]!;
-				if (fields >= MIN_SAVED_VALUES) result.push({ index, from });
+				if (fields >= MIN_SAVED_VALUES) literals.push({ index, from });
 			} else if (!staysPrivate(op)) {
 				from = index + 1;
 				fields = 0;
 			}
 		}
 	}
-	return result;
+	return { literals, collections };
 }
 
 function columns(ir: FamilyIr, index: number): ReadonlyArray<string> | undefined {
@@ -158,27 +167,12 @@ function evaluate(
 			return true;
 		}
 
-		const op = ir.op[index]!;
-		const a = ir.a[index]!;
-		if (op === Op.String && !charge(Math.ceil(ir.names[a]!.length / 16))) return false;
-		const constant =
-			op === Op.String
-				? ir.names[a]!
-				: op === Op.Number
-					? ir.constants[a]!
-					: op === Op.Boolean
-						? a !== 0
-						: op === Op.Null
-							? null
-							: undefined;
 		if (
-			(op === Op.String ||
-				op === Op.Number ||
-				op === Op.Boolean ||
-				op === Op.Null ||
-				op === Op.Undefined) &&
-			data.primitive(constant)
-		) {
+			ir.op[index] === Op.String &&
+			!charge(Math.ceil(ir.names[ir.a[index]!]!.length / 16))
+		)
+			return false;
+		if (writeModuleConstant(data, ir, index)) {
 			constants.add(index);
 			inlined++;
 			return true;
@@ -209,14 +203,27 @@ export function prepareModuleInitialization(ir: FamilyIr): FamilyIr {
 		(!hasFamilyFlag(ir, FamilyFlag.objects) && !hasFamilyFlag(ir, FamilyFlag.arrays))
 	)
 		return ir;
-	const pending = candidates(ir);
-	if (pending.length === 0) return ir;
+	const found = candidates(ir);
+	if (found.literals.length + found.collections.length === 0) return ir;
 	const analysis = FamilyAnalysis.begin(ir, "optimize");
-	const uses = analysis.uses;
+	const { uses, blockOf, repeats } = analysis;
+	// A recipe saves code, but reading it takes longer than running that code would. That is
+	// worth it only for what runs once.
+	const once = ({ index }: Literal) => repeats[blockOf[index]!] === 0;
+	const pending = found.literals.filter(once);
+	const collections = found.collections.filter(once);
 	const plans: Array<Plan> = [];
 	const replaced = new Set<number>();
 	let work = MAX_VISITS;
 	const charge = (count: number) => (work -= count) >= 0;
+	const constructors = new Map<number, ModuleCollection>();
+	for (const { index, from } of collections) {
+		if (work <= 0) break;
+		const plan = prepareModuleCollection(ir, uses, index, from, charge);
+		if (plan === undefined) continue;
+		constructors.set(index, plan);
+		for (const value of plan.arrays) replaced.add(value);
+	}
 	for (let cursor = pending.length - 1; cursor >= 0 && work > 0; cursor--) {
 		const next = pending[cursor]!;
 		if (replaced.has(next.index)) continue;
@@ -225,7 +232,7 @@ export function prepareModuleInitialization(ir: FamilyIr): FamilyIr {
 		plans.push(plan);
 		for (const index of plan.allocations.keys()) replaced.add(index);
 	}
-	if (plans.length === 0) {
+	if (plans.length + constructors.size === 0) {
 		analysis.handOver();
 		return ir;
 	}
@@ -241,6 +248,11 @@ export function prepareModuleInitialization(ir: FamilyIr): FamilyIr {
 		for (const value of plan.inputs) inputs.add(value);
 		for (const constant of plan.constants) constants.add(constant);
 	}
+	for (const { constants: values, ctor, diagnostic } of constructors.values()) {
+		inputs.add(ctor);
+		inputs.add(diagnostic);
+		for (const value of values) constants.add(value);
+	}
 	for (const index of constants) {
 		if (inputs.has(index)) continue;
 		const users = uses.users.subarray(uses.userStart[index], uses.userStart[index + 1]);
@@ -250,25 +262,42 @@ export function prepareModuleInitialization(ir: FamilyIr): FamilyIr {
 		const body: Array<number> = [];
 		for (const index of indexes) {
 			if (removed.has(index)) continue;
-			const plan = plansAt.get(index);
-			if (plan !== undefined) {
+			const literal = plansAt.get(index);
+			const collection = constructors.get(index);
+			const data = literal?.data ?? collection?.data;
+			if (data !== undefined) {
+				const position = graph.position[index]!;
 				const text = graph.op.push(Op.String) - 1;
-				graph.a.push(graph.names.push(plan.data) - 1);
+				graph.a.push(graph.names.push(data) - 1);
 				graph.b.push(0);
 				graph.c.push(0);
-				graph.position.push(graph.position[index]!);
-				graph.op[index] = Op.Runtime;
-				graph.a[index] = MATERIALIZE;
-				graph.b[index] = graph.operands.length;
-				graph.c[index] = plan.inputs.length + 1;
-				graph.operands.push(text, ...plan.inputs);
+				graph.position.push(position);
 				body.push(text);
+
+				let operands: ReadonlyArray<number>;
+				if (collection !== undefined) {
+					const map = graph.op.push(Op.Boolean) - 1;
+					graph.a.push(Number(collection.map));
+					graph.b.push(0);
+					graph.c.push(0);
+					graph.position.push(position);
+					body.push(map);
+					operands = [collection.ctor, collection.diagnostic, text, map];
+				} else operands = [text, ...literal!.inputs];
+				graph.op[index] = Op.Runtime;
+				graph.a[index] = collection === undefined ? MATERIALIZE : CONSTRUCT_COLLECTION;
+				graph.b[index] = graph.operands.length;
+				graph.c[index] = operands.length;
+				graph.operands.push(...operands);
 			}
 			body.push(index);
 		}
 		graph.blocks[block] = body;
 	}
-	const prepared = analysis.layOut(graph, undefined, plansAt.keys());
+	const prepared = analysis.layOut(graph, undefined, [
+		...plansAt.keys(),
+		...constructors.keys(),
+	]);
 	analysis.replace(prepared).handOver();
 	return prepared;
 }

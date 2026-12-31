@@ -23,6 +23,7 @@ export const ENTRY_LAUNCHER = "<main>";
 export const MODULE_INSTANTIATE = "<instantiate>";
 
 export const COMMONJS_WRAPPER = "<commonjs>";
+export const COMMONJS_EXPORT_GUARD = "<CommonJS exports>";
 
 /** What an ES module can import of any CommonJS module, before the names that it exports. */
 export const COMMONJS_WHOLE = ["default", "module.exports"] as const;

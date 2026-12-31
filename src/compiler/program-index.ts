@@ -1,3 +1,4 @@
+import type { CommonJSExportPrediction } from "./analyzed-module.ts";
 import type { FamilySummary, ModuleOutline } from "./analyzed-module.ts";
 import {
 	EXPORTS,
@@ -35,7 +36,10 @@ import {
 	resolveExport,
 } from "./exports.ts";
 import type { ExportScope, ReadKey } from "./exports.ts";
+import { decodeConstant } from "./facts.ts";
+import { COMMONJS_WRAPPER } from "./graph.ts";
 import { cellSlot } from "./ir.ts";
+import { moduleDataKey, moduleDataPrimitive } from "./module-data.ts";
 import type { ProgramWork } from "./program-work.ts";
 import { file } from "./value-flow.ts";
 import type { Place as FlowPlace, FunctionFlow, Uses, ValueFlow } from "./value-flow.ts";
@@ -300,6 +304,56 @@ export function calleesWithin(
 	return (request) => view.calleeOf(request);
 }
 
+interface CommonJSExportEntry {
+	readonly guard: number;
+	readonly prediction: CommonJSExportPrediction;
+}
+
+const certifiedExports = new WeakMap<
+	ModuleView,
+	ReadonlyMap<string, CommonJSExportEntry>
+>();
+const noCertifiedExports = new Map<string, CommonJSExportEntry>();
+
+/** What a bundled wrapper can certify, by export name. */
+export function commonJSExportEntries(
+	view: ModuleView,
+): ReadonlyMap<string, CommonJSExportEntry> {
+	const { outline, families } = view;
+	const guard = outline.commonJSGuard;
+	if (guard === undefined) return noCertifiedExports;
+	const known = certifiedExports.get(view);
+	if (known !== undefined) return known;
+	const entries = new Map<string, CommonJSExportEntry>();
+	const symbols = new Map(families.get(COMMONJS_WRAPPER)?.commonJSExports);
+	for (const [name, object] of outline.commonJSEnums ?? [])
+		if (symbols.has(name)) symbols.set(name, object);
+	for (const { name, interface: entry } of outline.exports) {
+		const prediction = symbols.get(name);
+		if (
+			prediction === undefined ||
+			entry.kind !== "state" ||
+			name === "default" ||
+			name === "module.exports" ||
+			!moduleDataKey(name)
+		)
+			continue;
+		if (prediction.kind === "constant") {
+			if (moduleDataPrimitive(decodeConstant(prediction.value)))
+				entries.set(name, { guard, prediction });
+		} else {
+			const fields = prediction.fields.filter(
+				([key, value]) =>
+					moduleDataKey(key) && moduleDataPrimitive(decodeConstant(value)),
+			);
+			if (fields.length !== 0)
+				entries.set(name, { guard, prediction: { kind: "object", fields } });
+		}
+	}
+	certifiedExports.set(view, entries);
+	return entries;
+}
+
 /**
  * How a module answers each question but the one for a constant's fact. Resolution looks
  * nothing up in another module but through these, so a module that answers what was asked
@@ -310,6 +364,8 @@ export function calleesWithin(
  * has no line break in its name.
  */
 const ANSWERS = {
+	[Question.commonJSExport]: (view: ModuleView, name: string) =>
+		commonJSExportEntries(view).get(name),
 	[Question.export]: (view: ModuleView, name: string) => {
 		const { outline } = view;
 		const found = explicitExport(outline.exports, name);
@@ -442,6 +498,8 @@ export function changedAnswers(
 					about(...questions)(`${name}\n${field}`);
 		};
 
+	if (before.commonJSGuard !== undefined || after.commonJSGuard !== undefined)
+		compare(commonJSExportEntries, about(Question.commonJSExport));
 	compare(explicitExports, about(Question.export), ({ entry, called }) => [
 		exportShape(entry),
 		called,

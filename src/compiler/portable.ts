@@ -11,6 +11,7 @@ import {
 	outputRegionWords,
 	positionRow,
 	runtimeCell,
+	isFilledCell,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { RegClass } from "./liveness.ts";
@@ -74,7 +75,7 @@ import { frameInputRoots, liveRootCandidates, exactRootCandidates } from "./root
  * families around it. `reported` is the function a private entry's frames name, and
  * empty for every other family, whose frames name itself. The entry is the family whose symbol is `ENTRY_SYMBOL`.
  */
-export const PORTABLE_IMAGE_VERSION = 107;
+export const PORTABLE_IMAGE_VERSION = 108;
 
 const IMAGE_MAGIC = "MALIMAGE";
 
@@ -164,7 +165,9 @@ export function emitPortableFamily(
 				);
 			case Op.ModuleRead:
 				a[index] = called.indexOf(callees[a[index]!]!);
-				c[index] = runtimeCell(c[index]!);
+				c[index] = isFilledCell(c[index]!)
+					? runtimeCell(c[index]!) ^ (1 << 29)
+					: runtimeCell(c[index]!);
 				break;
 			case Op.Call:
 			case Op.ModuleInitialize:

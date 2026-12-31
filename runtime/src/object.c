@@ -129,7 +129,7 @@ static void mal_prototype_dependency_link(
     g_prototype_cache_dependencies[cache_bucket] = dependency;
 }
 
-void mal_object_bump_prototype_chain_epoch(void) {
+static void mal_object_bump_prototype_chain_epoch(void) {
     // Zero is the fail-closed exhausted state: exact-chain fills and hits reject
     // it permanently, so no dormant cache row can become valid after wraparound.
     if (mal_prototype_chain_epoch != 0) {
@@ -159,7 +159,23 @@ void mal_object_unregister_prototype_cache(void *cache) {
     }
 }
 
-void mal_object_invalidate_prototype_dependents(MalObject *object) {
+/* Cache rows and separately rooted binding words share the same invalidation
+ * table. The word is aligned and belongs to a VM that unregisters it at teardown. */
+static void *mal_own_data_guard(MalValue *guard) {
+    return (void *) ((uptr) guard | 1);
+}
+
+void mal_object_watch_own_data(MalObject *object, MalValue *guard) {
+    object->shape_word |= MAL_OBJECT_OBSERVED;
+    mal_heap_cell_needs_finalizer(&object->header);
+    mal_prototype_dependency_link(mal_prototype_dependency_alloc(), object, mal_own_data_guard(guard));
+}
+
+void mal_object_unwatch_own_data(MalValue *guard) {
+    mal_object_unregister_prototype_cache(mal_own_data_guard(guard));
+}
+
+static void mal_object_invalidate_dependents(MalObject *object) {
     if (g_prototype_object_dependencies == nullptr) {
         return;
     }
@@ -174,11 +190,21 @@ void mal_object_invalidate_prototype_dependents(MalObject *object) {
             break;
         }
         void *cache = dependency->cache;
-        mal_vm_property_cache_invalidate(cache);
+        if ((uptr) cache & 1) {
+            MalValue *guard = (MalValue *) ((uptr) cache & ~(uptr) 1);
+            mal_gc_write_barrier(*guard);
+            *guard = MAL_VALUE_ARRAY_HOLE;
+        } else mal_vm_property_cache_invalidate(cache);
         // Remove the complete registration, not only the node for `object`.
         // Otherwise sibling prototype nodes could later invalidate a reused row.
         mal_object_unregister_prototype_cache(cache);
     }
+}
+
+void mal_object_note_observed_mutation(MalObject *object) {
+    mal_object_invalidate_dependents(object);
+    if (object->is_prototype) mal_object_bump_prototype_chain_epoch();
+    else if (!object->watched_method_proto && !object->primordial_locked) object->shape_word &= ~MAL_OBJECT_OBSERVED;
 }
 
 // Links every object from `first` through `holder`, or the whole chain without a holder.
@@ -525,7 +551,7 @@ MalTable *mal_object_try_copy_dictionary(const MalObject *source) {
 
 bool mal_object_try_copy_dictionary_into(MalObject *target, const MalObject *source) {
     if (mal_object_shape(target)->inline_count != 0 || target->is_arguments ||
-        target->is_prototype || target->watched_method_proto || target->primordial_locked ||
+        mal_object_is_observed(target) ||
         mal_object_storage_is_borrowed(target) || mal_object_overflow(target) != nullptr) {
         return false;
     }

@@ -1,5 +1,6 @@
 import { doubleBits, ORDINARY_SHAPED_FIELDS } from "./abi.ts";
-import { isArrayIndex } from "./ir.ts";
+import { isArrayIndex, Op } from "./ir.ts";
+import type { FamilyIr } from "./ir.ts";
 
 const NON_ASCII = /[\u0080-\u{10ffff}]/u;
 const MAX_DEPTH = 32;
@@ -18,6 +19,11 @@ export function moduleDataKey(name: string): boolean {
 	return !NON_ASCII.test(name) && !isArrayIndex(name);
 }
 
+/** Whether the plan can carry this primitive without a runtime input. */
+export function moduleDataPrimitive(value: unknown): boolean {
+	return typeof value !== "string" || !NON_ASCII.test(value);
+}
+
 /** Serializes decoded values and allocation recipes independently of their isolate. */
 export class ModuleData {
 	readonly #keys = new Map<string, number>();
@@ -32,7 +38,7 @@ export class ModuleData {
 		else if (value === null || typeof value === "boolean")
 			this.#body.push(value === null ? "n" : value ? "t" : "f");
 		else if (typeof value === "string") {
-			if (NON_ASCII.test(value)) return false;
+			if (!moduleDataPrimitive(value)) return false;
 			this.#body.push("s", word(this.#intern(this.#values, value)));
 		} else if (value === (value | 0) && !Object.is(value, -0)) {
 			this.#body.push("i", word(((value << 1) ^ (value >> 31)) >>> 0));
@@ -106,6 +112,28 @@ export class ModuleData {
 		const index = table.size;
 		table.set(text, index);
 		return index;
+	}
+}
+
+export function writeModuleConstant(
+	data: ModuleData,
+	ir: FamilyIr,
+	index: number,
+): boolean {
+	const operand = ir.a[index]!;
+	switch (ir.op[index]) {
+		case Op.String:
+			return data.primitive(ir.names[operand]);
+		case Op.Number:
+			return data.primitive(ir.constants[operand]);
+		case Op.Boolean:
+			return data.primitive(operand !== 0);
+		case Op.Null:
+			return data.primitive(null);
+		case Op.Undefined:
+			return data.primitive(undefined);
+		default:
+			return false;
 	}
 }
 

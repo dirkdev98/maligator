@@ -1322,8 +1322,8 @@ static bool mal_object_remove_shaped(MalObject *object, u32 index) {
 
 bool mal_object_try_delete_shaped_field(MalObject *object, MalKey key, u32 field) {
     const MalShape *shape = mal_object_shape(object);
-    if (object->header.type != MAL_HEAP_OBJECT || object->is_prototype
-        || object->watched_method_proto || object->primordial_locked || field >= shape->inline_count) {
+    if (object->header.type != MAL_HEAP_OBJECT || mal_object_is_observed(object)
+        || field >= shape->inline_count) {
         return false;
     }
     const MalShapeProp *prop = &shape->props[field];
@@ -1442,7 +1442,7 @@ static bool mal_object_set_receiver_cacheable(const MalObject *object, MalKey ke
             (key.kind == MAL_KEY_SYMBOL && mal_value_to_symbol(key.value)->shape_resident)) &&
         (object->header.type == MAL_HEAP_OBJECT ||
          object->header.type == MAL_HEAP_NODE_STREAM_STATE_OBJECT) &&
-        !object->is_prototype && !object->watched_method_proto && object->extensible &&
+        !mal_object_is_observed(object) && object->extensible &&
         !mal_object_has_public_overflow(object);
 }
 

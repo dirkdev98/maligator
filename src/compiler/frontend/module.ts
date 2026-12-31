@@ -119,6 +119,7 @@ import {
 	enumFields,
 	foldPrivateModuleEnums,
 	isEnumTable,
+	mayExportConstants,
 	moduleEnums,
 } from "./module-enums.ts";
 import type { ModuleEnum } from "./module-enums.ts";
@@ -611,6 +612,29 @@ export function* lowerModuleSteps(
 	const imports =
 		loaders.imports.length === 0 ? linkedImports : [...loaders.imports, ...linkedImports];
 	const commonJSExports = options.loaded ? undefined : commonJS;
+	const commonJSEnums: Array<NonNullable<ModuleShape["commonJSEnums"]>[number]> = [];
+	const predictable =
+		commonJSExports !== undefined &&
+		commonJSExports.length > COMMONJS_WHOLE.length &&
+		!json &&
+		!runtimeSource &&
+		!moduleEval &&
+		!options.mutablePrimordials;
+	if (predictable)
+		for (const literal of moduleEnums(program, names, true, [], true)) {
+			const name = literal.commonJSExport;
+			if (name === undefined) continue;
+			const fields = (enumFields(literal, names) ?? []).flatMap(([key, value]) =>
+				value.kind === "literal" ? [[key, value.value] as const] : [],
+			);
+			if (fields.length !== 0) commonJSEnums.push([name, { kind: "object", fields }]);
+		}
+	const commonJSGuard =
+		predictable &&
+		(commonJSEnums.length > 0 || mayExportConstants(program, names, commonJSExports))
+			? commonJSExports.length
+			: undefined;
+
 	for (const [slot, name] of (commonJSExports ?? []).entries())
 		exports.push({
 			name,
@@ -680,7 +704,9 @@ export function* lowerModuleSteps(
 		commonJSExports !== undefined &&
 		role === "dependency" &&
 		!moduleEval &&
-		// The arrays of tagged templates live in the state of the module body.
+		// Both live in the state of the module body: the guard that the wrapper sets for its
+		// constant exports, and the arrays of tagged templates.
+		commonJSGuard === undefined &&
 		(program.templates?.length ?? 0) === 0
 	) {
 		reach = {
@@ -1048,7 +1074,9 @@ export function* lowerModuleSteps(
 	});
 	const bodySet = new Set(bodyStatements);
 	let moduleCells =
-		commonJSExports?.length ?? (options.loaded ? (requestCells?.size ?? 0) : 0);
+		commonJSGuard !== undefined
+			? commonJSGuard + 1
+			: (commonJSExports?.length ?? (options.loaded ? (requestCells?.size ?? 0) : 0));
 	const cells = new Map<number, ModuleCell>();
 	const targets = new Map<number, ModuleTarget>();
 	const kinds = new Map<string, number>();
@@ -1753,6 +1781,8 @@ export function* lowerModuleSteps(
 			? {}
 			: { sourceBuiltin: options.sourceBuiltin }),
 		...(commonJS !== undefined ? { commonJS: true } : {}),
+		...(commonJSGuard === undefined ? {} : { commonJSGuard }),
+		...(commonJSEnums.length === 0 ? {} : { commonJSEnums }),
 		...(meta !== undefined ? { importMetaSpecifiers: loaders.metaSpecifiers } : {}),
 		...(hostInitializers.has("node:worker_threads") ? { nodeWorkers: true } : {}),
 		...(loaders.workerRequests.length === 0

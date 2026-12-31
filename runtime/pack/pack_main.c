@@ -1256,6 +1256,10 @@ static void mal_poc_isolate_cleanup(MalVm *vm) {
         for (i32 site = 0; site < definition_rows[function]->site_count; site++)
             mal_object_unregister_prototype_cache(sites[site].cache);
     }
+    for (i32 index = 0; index < vm->runtime_image->cjs_module_count; index++) {
+        MalValue *guard = vm->cjs_registry[index].constant_guard;
+        if (guard != nullptr) mal_object_unwatch_own_data(guard);
+    }
     vm->compiled_state = nullptr;
     free(state->module_cells);
     free(state->function_values);
@@ -4950,11 +4954,13 @@ MalValue mal_poc_module_read(MalVm *vm, const MalPocDefinition *row, const MalPo
     MAL_POC_HELPER_SCOPE(vm, moduleRead);
     bool var = slot < 0;
     if (var) slot = ~slot;
+    bool filled = (slot & (1 << 29)) != 0;
+    slot &= ~(1 << 29);
     if (slot >= mal_poc_module_cells(row)) abort();
     i32 index = row->function;
     MalHeapHeader *owner;
     MalValue value = mal_poc_function_state(vm, &index, &owner)->module_cells[index][slot];
-    if (value != MAL_VALUE_EMPTY) return MAL_OPERATION_RESULT(value);
+    if (filled || value != MAL_VALUE_EMPTY) return MAL_OPERATION_RESULT(value);
     if (!var) mal_poc_throw_name(vm, name, "Cannot access '%1' before initialization");
     return MAL_VALUE_UNDEFINED;
 }
@@ -4964,6 +4970,8 @@ MalValue mal_poc_module_binding(MalVm *vm, const MalPocDefinition *row, const Ma
     i32 slot = mal_value_to_i32(operands[0]);
     bool var = slot < 0;
     if (var) slot = ~slot;
+    bool filled = (slot & (1 << 29)) != 0;
+    slot &= ~(1 << 29);
     if (slot >= mal_poc_module_cells(row)) abort();
     i32 index = row->function;
     MalHeapHeader *owner;
@@ -4971,7 +4979,7 @@ MalValue mal_poc_module_binding(MalVm *vm, const MalPocDefinition *row, const Ma
     MalValue *cell = &state->module_cells[index][slot];
     switch (operation) {
     case MAL_POC_MODULE_READ:
-        if (*cell != MAL_VALUE_EMPTY) return *cell;
+        if (filled || *cell != MAL_VALUE_EMPTY) return *cell;
         if (!var) mal_poc_throw_uninitialized(vm, operands[1]);
         break;
     case MAL_POC_MODULE_INITIALIZE:
@@ -5462,6 +5470,86 @@ static MalValue mal_poc_string_code_units(MalVm *vm, MalString *hex) {
     return mal_value_from_string(result);
 }
 
+static void mal_poc_clear_cjs_constants(MalCjsModuleSlot *slot) {
+    if (slot->constant_guard != nullptr) {
+        mal_object_unwatch_own_data(slot->constant_guard);
+        mal_gc_write_barrier(*slot->constant_guard);
+        *slot->constant_guard = MAL_VALUE_ARRAY_HOLE;
+    }
+    mal_gc_write_barrier(slot->pending_constants);
+    slot->pending_constants = MAL_VALUE_UNDEFINED;
+}
+
+static bool mal_poc_read_cjs_data(
+    MalVm *vm, MalValue object, MalValue name, MalValue *out
+) {
+    if (!mal_value_is_heap_type(object, MAL_HEAP_OBJECT) || !mal_value_is_string(name)) return false;
+    MalObject *holder = mal_value_to_object(object);
+    if (holder->is_arguments || mal_object_is_process_environment(holder)) return false;
+    MalKey key;
+    if (!mal_vm_to_property_query(vm, name, &key)) return false;
+    MalPropertyLookup own = mal_object_get_own(holder, key);
+    if (!own.present || (own.desc.flags & MAL_PROPERTY_ACCESSOR)) return false;
+    *out = own.desc.value;
+    return true;
+}
+
+/* Validate own data before publishing a value that a reader could compare. */
+static void mal_poc_finish_cjs_constants(MalVm *vm, MalCjsModuleSlot *slot, MalValue result) {
+    if (!mal_value_is_string(slot->pending_constants)) return;
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        mal_poc_clear_cjs_constants(slot);
+        return;
+    }
+    MalValue *guard = slot->constant_guard;
+    MalValue roots[] = {result, slot->pending_constants, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    mal_gc_write_barrier(slot->pending_constants);
+    slot->pending_constants = MAL_VALUE_UNDEFINED;
+    MalValue own;
+    MalValue exports = mal_value_from_string(mal_intrinsic_ascii(vm, "exports"));
+    if (!mal_poc_read_cjs_data(vm, slot->module_object, exports, &own) ||
+        own != result || !mal_value_is_heap_type(result, MAL_HEAP_OBJECT)) goto refused;
+
+    MalCompletion pending = vm->completion;
+    roots[2] = mal_module_data_materialize(vm, roots[1], nullptr, 0);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) {
+        // Verification is optional. Its scratch plan cannot become a module error.
+        vm->completion = pending;
+        goto refused;
+    }
+    if (!mal_value_is_array_object(roots[2])) goto refused;
+    MalArrayObject *entries = mal_value_to_array_object(roots[2]);
+    if (entries->dense_count % 2 != 0) goto refused;
+    for (u32 entry = 0; entry < entries->dense_count; entry += 2) {
+        MalValue predicted = entries->elements[entry + 1];
+        MalValue value;
+        if (!mal_poc_read_cjs_data(vm, result, entries->elements[entry], &value)) goto refused;
+        if (!mal_value_is_array_object(predicted)) {
+            if (!mal_ops_same_value(value, predicted)) goto refused;
+            continue;
+        }
+        MalArrayObject *fields = mal_value_to_array_object(predicted);
+        if (!mal_value_is_heap_type(value, MAL_HEAP_OBJECT) || fields->dense_count % 2 != 0) goto refused;
+        for (u32 field = 0; field < fields->dense_count; field += 2) {
+            MalValue property;
+            if (!mal_poc_read_cjs_data(vm, value, fields->elements[field], &property) ||
+                !mal_ops_same_value(property, fields->elements[field + 1])) goto refused;
+        }
+        mal_object_watch_own_data(mal_value_to_object(value), guard);
+    }
+    mal_object_watch_own_data(mal_value_to_object(slot->module_object), guard);
+    mal_object_watch_own_data(mal_value_to_object(result), guard);
+    *guard = result;
+    mal_gc_unroot(&root);
+    return;
+
+refused:
+    mal_poc_clear_cjs_constants(slot);
+    mal_gc_unroot(&root);
+}
+
 #if MAL_REALMS
 /*
  * A CommonJS module of code registered while the program runs, such as the compiler's own.
@@ -5502,11 +5590,13 @@ static bool mal_poc_commonjs_replaced(MalVm *vm, i32 function, MalValue parent, 
     MalCjsModuleSlot *slot = &vm->cjs_registry[commonjs_ids[function]];
     MalValue cached = vm->module_loader->cached(vm, path, slot->loaded ? slot->module_object : MAL_VALUE_UNDEFINED);
     if (!mal_value_is_object(cached)) {
+        mal_poc_clear_cjs_constants(slot);
         slot->loaded = false;
         slot->module_object = MAL_VALUE_UNDEFINED;
         return false;
     }
     if (slot->loaded && cached == slot->module_object) return false;
+    mal_poc_clear_cjs_constants(slot);
     if (mal_vm_cjs_add_child(vm, parent, cached, true))
         mal_vm_get_property(vm, cached, mal_intrinsic_string_key(vm, "exports"), exports);
     return true;
@@ -5548,6 +5638,7 @@ static MalValue mal_poc_require_commonjs(MalVm *vm, MalValue wrapper, MalValue p
         free(filename);
     }
     MalValue result = mal_vm_cjs_require_wrapper(vm, id, wrapper, paths[0], paths[1], parent, main);
+    mal_poc_finish_cjs_constants(vm, &vm->cjs_registry[id], result);
     mal_gc_unroot(&root);
     return result;
 }
@@ -7840,6 +7931,27 @@ static inline __attribute__((always_inline)) MalValue mal_poc_runtime_operation(
     case MAL_POC_RUNTIME_REQUIRE_COMMON_JS:
         if (count < 1 || count > 2) abort();
         return mal_poc_require_commonjs(vm, operands[0], count == 2 ? operands[1] : MAL_VALUE_UNDEFINED);
+    case MAL_POC_RUNTIME_PREPARE_COMMON_JS_EXPORTS: {
+        if (count != 5 || !mal_value_is_function_object(operands[0]) ||
+            !mal_value_is_function_object(operands[2]) || !mal_value_is_int32(operands[3]) ||
+            !mal_value_is_string(operands[4])) return MAL_VALUE_UNDEFINED;
+        i32 wrapper = mal_function_object_function_index(mal_value_to_function_object(operands[0]));
+        i32 body = mal_function_object_function_index(mal_value_to_function_object(operands[2]));
+        i32 index = mal_value_to_i32(operands[3]);
+        if (wrapper <= 0 || wrapper > program_row_count || body <= 0 || body > program_row_count ||
+            !(definition_rows[wrapper]->flags & MAL_POC_DEFINITION_COMMONJS) ||
+            index < 0 || index >= mal_poc_module_cells(definition_rows[body]))
+            return MAL_VALUE_UNDEFINED;
+        MalCjsModuleSlot *slot = &vm->cjs_registry[commonjs_ids[wrapper]];
+        if (slot->module_object != operands[1] || slot->constant_guard != nullptr)
+            return MAL_VALUE_UNDEFINED;
+        MalValue *guard = &mal_poc_state_of(vm)->module_cells[body][index];
+        if (*guard == MAL_VALUE_EMPTY) {
+            slot->pending_constants = operands[4];
+            slot->constant_guard = guard;
+        }
+        return MAL_VALUE_UNDEFINED;
+    }
     case MAL_POC_RUNTIME_REQUIRE_BUILTIN:
         if (count != 1 || !mal_value_is_string(operands[0])) abort();
         return mal_node_module_get_linked(vm, mal_value_to_string(operands[0]));
@@ -7937,6 +8049,24 @@ static inline __attribute__((always_inline)) MalValue mal_poc_runtime_operation(
     case MAL_POC_RUNTIME_JSON_MODULE:
         if (count != 1) abort();
         return mal_poc_json_module(vm, operands[0]);
+    case MAL_POC_RUNTIME_CONSTRUCT_MODULE_COLLECTION: {
+        if (count != 4) abort();
+        bool map = operands[3] == MAL_VALUE_TRUE;
+        MalIntrinsic constructor = map ? MAL_INTRINSIC_MAP_CONSTRUCTOR : MAL_INTRINSIC_SET_CONSTRUCTOR;
+        if (mal_value_is_native_function_object(operands[0]) &&
+                operands[0] == vm->intrinsics[constructor] && mal_vm_watched_methods_intact(vm) && mal_builtin_array_iterator_protocol_guard(vm)) {
+            return mal_module_data_collection(vm, operands[2], map);
+        }
+        MalValue arguments[] = {
+            operands[0], operands[1], mal_module_data_materialize(vm, operands[2], nullptr, 0),
+        };
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+        MalRootSpan roots;
+        mal_gc_root(&roots, arguments, countof(arguments));
+        MalValue result = mal_poc_construct(vm, MAL_POC_RUNTIME_CONSTRUCT, arguments, countof(arguments));
+        mal_gc_unroot(&roots);
+        return result;
+    }
     case MAL_POC_RUNTIME_MATERIALIZE_MODULE_DATA:
         if (count < 1) abort();
         return mal_module_data_materialize(vm, operands[0], operands + 1, (u32) count - 1);

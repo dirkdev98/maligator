@@ -373,6 +373,8 @@ export function optimizeDeclaration(
 			methods: objects.methods.filter(({ family }) => family === name),
 			place: (position: number) => placeOf(position, name),
 			flow: name === standing ? objects.flow : undefined,
+			commonJSExports: name === COMMONJS_WRAPPER ? objects.commonJSExports : undefined,
+			requiredMembers: objects.requiredMembers?.get(name),
 		};
 		const sites = calls?.sites ?? [];
 		const left = { revisits: optional.get(name)!.left, growth: growth.get(name)! };
@@ -595,6 +597,8 @@ export function reconstructFamily(
 			methods: reconstruction.methods ?? [],
 			place,
 			flow: expected.flow,
+			commonJSExports: expected.commonJSExports,
+			requiredMembers: expected.requiredMembers,
 		},
 		inputs,
 		expected.relativeOrigin,
@@ -868,6 +872,12 @@ function summarize(
 					...uses.at(index, why),
 				})),
 		...(objects.flow === undefined ? {} : { flow: objects.flow }),
+		...(objects.commonJSExports === undefined
+			? {}
+			: { commonJSExports: objects.commonJSExports }),
+		...(objects.requiredMembers === undefined
+			? {}
+			: { requiredMembers: objects.requiredMembers }),
 		...(calls === undefined ? {} : { calls }),
 		operations: ir.length,
 		blocks: ir.blocks,
@@ -881,6 +891,8 @@ interface ObjectUses {
 	readonly intl: ReadonlyArray<NamedUse>;
 	readonly methods: ReadonlyArray<NamedUse>;
 	readonly flow: ValueFlow | undefined;
+	readonly commonJSExports: FamilySummary["commonJSExports"];
+	readonly requiredMembers: FamilySummary["requiredMembers"];
 	place(offset: number): readonly [line: number, column: number];
 }
 

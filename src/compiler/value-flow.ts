@@ -1,7 +1,10 @@
 import { FamilyAnalysis } from "./analysis.ts";
+import type { CommonJSExportPrediction, RequiredMemberRead } from "./analyzed-module.ts";
 import { BUILTINS, recordFields } from "./builtins.ts";
 import { EXPORTS, importOf, Root, rootOf, stepOf } from "./calls.ts";
 import type { Declaration, Origin } from "./calls.ts";
+import { encodeConstant } from "./facts.ts";
+import { constantValue } from "./folding.ts";
 import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
 import {
 	cellSlot,
@@ -10,6 +13,7 @@ import {
 	lacksFamilyFlag,
 	GlobalRead,
 	isBinary,
+	isConstant,
 	Op,
 } from "./ir.ts";
 import type { FamilyIr, OperandSlot } from "./ir.ts";
@@ -148,6 +152,8 @@ export interface NamedUse {
 
 export interface DescribedFlow {
 	readonly flow: ValueFlow | undefined;
+	readonly commonJSExports?: ReadonlyArray<readonly [string, CommonJSExportPrediction]>;
+	readonly requiredMembers?: ReadonlyMap<string, ReadonlyArray<RequiredMemberRead>>;
 	readonly global: ReadonlyArray<NamedUse>;
 	readonly intl: ReadonlyArray<NamedUse>;
 	/** The locale methods that calls by a computed name can reach. */
@@ -504,6 +510,13 @@ class FlowReader {
 	readonly #named = new Set<string>();
 	/** Per function: the values of its `return` statements. */
 	readonly #returnValues = new Map<string, Array<Value>>();
+	readonly #commonJSExports = new Map<string, CommonJSExportPrediction>();
+	/**
+	 * Whether a function writes to the module's exports. One such write ends the guard that all
+	 * predictions share, after which each read pays for a comparison that fails.
+	 */
+	#changesExports = false;
+	readonly #requiredMembers = new Map<string, Array<RequiredMemberRead>>();
 	#evaluates = false;
 	readonly #mutable: boolean;
 	/** Null when they can be any. */
@@ -599,6 +612,12 @@ class FlowReader {
 		};
 		return {
 			flow: isEmpty(flow) ? undefined : flow,
+			...(this.#commonJSExports.size === 0
+				? {}
+				: { commonJSExports: [...this.#commonJSExports] }),
+			...(this.#requiredMembers.size === 0
+				? {}
+				: { requiredMembers: this.#requiredMembers }),
 			...names,
 			methods: methods.reached,
 		};
@@ -785,16 +804,26 @@ class FlowReader {
 			else if (ir.op[index] === Op.This)
 				parameters[CommonJSParameter.exports]!.push(base + index);
 		}
-		let exported: Uses = this.#fateOf(parameters[CommonJSParameter.exports]!, 0, true);
+		const originals = parameters[CommonJSParameter.exports]!;
+		this.#predictExports(wrapper, originals);
+		let exported: Uses = this.#fateOf(originals, 0, true);
 		for (const use of this.#follow(parameters[CommonJSParameter.module]!)) {
 			if (use.kind === "." && use.name === "exports")
 				exported = both(
 					exported,
 					use.result === undefined ? 0 : this.#fateOf([use.result], 0, true),
 				);
-			else if (use.kind === "=" && use.name === "exports")
+			else if (use.kind === "=" && use.name === "exports") {
+				if (use.body === wrapper && ir.op[use.index] === Op.SetNamed) {
+					const members = this.#ownExports(wrapper, ir.c[use.index]!);
+					if (members !== undefined && !this.#changesExports)
+						for (const [name, value] of members) {
+							const prediction = this.#exportPrediction(ir, value);
+							if (prediction !== undefined) this.#commonJSExports.set(name, prediction);
+						}
+				}
 				exported = both(exported, this.#wholeExports(use));
-			else if (use.kind !== "." || LEADING_TO_MODULES.has(use.name)) {
+			} else if (use.kind !== "." || LEADING_TO_MODULES.has(use.name)) {
 				exported = 0;
 				loads = "any";
 			}
@@ -811,11 +840,100 @@ class FlowReader {
 				const at = Root.require + request;
 				const site = (use as RawUse & { kind: "call" }).site;
 				reads.set(at, both(reads.get(at), this.#resultUses(site, 0, true)));
+				this.#readRequired(request, site);
 			} else if (use.kind === "call") loads ??= "own";
 			else if ((use.kind !== "." && use.kind !== "(") || use.name !== "resolve")
 				loads = "any";
 		}
 		return loads;
+	}
+
+	#predictExports(wrapper: Body, originals: ReadonlyArray<Value>): void {
+		for (const use of this.#follow(originals)) {
+			if (use.kind !== "=") continue;
+			if (use.body !== wrapper) {
+				this.#changesExports = true;
+				break;
+			}
+			const { ir } = wrapper;
+			const value = ir.c[use.index]!;
+			const prediction = this.#exportPrediction(ir, value);
+			if (
+				prediction !== undefined &&
+				(ir.op[value] !== Op.Undefined || !this.#commonJSExports.has(use.name))
+			)
+				this.#commonJSExports.set(use.name, prediction);
+			else if (ir.op[value] !== Op.Undefined) this.#commonJSExports.delete(use.name);
+		}
+		if (this.#changesExports) this.#commonJSExports.clear();
+	}
+
+	#constant(ir: FamilyIr, value: number) {
+		const op = ir.op[value]!;
+		const operand = ir.a[value]!;
+		return constantValue(
+			op,
+			op === Op.String
+				? ir.names[operand]!
+				: op === Op.Number
+					? ir.constants[operand]!
+					: operand,
+		);
+	}
+
+	#readRequired(request: string, site: Site): void {
+		for (const use of this.#follow([callResult(site)])) {
+			if (
+				use.kind !== "." ||
+				use.body.ir.op[use.index] !== Op.GetNamed ||
+				use.result === undefined
+			)
+				continue;
+			file(this.#requiredMembers, use.body.name, {
+				request,
+				site: use.index,
+				name: use.name,
+			});
+			const { ir } = use.body;
+			for (const next of this.#fatesIn(use.body).of(use.index)) {
+				if (next.slot === "a" && ir.op[next.site] === Op.GetNamed)
+					file(this.#requiredMembers, use.body.name, {
+						request,
+						site: next.site,
+						name: ir.names[ir.b[next.site]!]!,
+						outer: { site: use.index, name: use.name },
+					});
+			}
+		}
+	}
+
+	#exportPrediction(ir: FamilyIr, value: number): CommonJSExportPrediction | undefined {
+		const op = ir.op[value]!;
+		if (op === Op.String || isConstant(op))
+			return { kind: "constant", value: encodeConstant(this.#constant(ir, value)) };
+		if (op === Op.CallMethod && ir.c[value] === 2) {
+			const callee = ir.a[value]!;
+			const receiver = ir.a[callee]!;
+			if (
+				ir.op[callee] === Op.GetNamed &&
+				ir.names[ir.b[callee]!] === "freeze" &&
+				ir.op[receiver] === Op.Global &&
+				ir.names[ir.a[receiver]!] === "Object"
+			) {
+				value = ir.operands[ir.b[value]! + 1]!;
+			}
+		}
+		if (ir.op[value] !== Op.Object) return undefined;
+		const properties = ir.literals[ir.a[value]!]!;
+		if (!properties.every(({ kind }) => kind === "data")) return undefined;
+		const fields = new Map<string, ReturnType<typeof encodeConstant>>();
+		for (const [index, { name }] of properties.entries()) {
+			const field = ir.operands[ir.b[value]! + index]!;
+			if (ir.op[field] === Op.String || isConstant(ir.op[field]!))
+				fields.set(name, encodeConstant(this.#constant(ir, field)));
+			else fields.delete(name);
+		}
+		return { kind: "object", fields: [...fields] };
 	}
 
 	/** The members of an object literal that becomes `module.exports`, or the value itself. */

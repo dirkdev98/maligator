@@ -4,7 +4,9 @@
 
 #include "gc.h"
 #include "heap_string.h"
+#include "map_object.h"
 #include "object_ops.h"
+#include "set_object.h"
 #include "shape.h"
 #include "vm.h"
 
@@ -206,8 +208,52 @@ static void mal_module_data_shapes(MalModuleData *data, MalModuleDataShape *shap
     }
 }
 
-MalValue mal_module_data_materialize(
-    MalVm *vm, MalValue source, const MalValue *inputs, u32 input_count
+typedef enum MalModuleDataTarget {
+    MAL_MODULE_DATA_VALUE,
+    MAL_MODULE_DATA_SET,
+    MAL_MODULE_DATA_MAP,
+} MalModuleDataTarget;
+
+static MalValue mal_module_data_fill_collection(MalModuleData *data, bool map) {
+    if (data->broken || data->next == data->end || *data->next++ != 'a') {
+        data->broken = true;
+        return MAL_VALUE_UNDEFINED;
+    }
+    u32 count = mal_module_data_word(data);
+    if (data->broken || (usize) count > (usize) (data->end - data->next)) {
+        data->broken = true;
+        return MAL_VALUE_UNDEFINED;
+    }
+    MalVm *vm = data->vm;
+    MalObject *prototype = mal_value_to_object(vm->intrinsics[
+        map ? MAL_INTRINSIC_MAP_PROTOTYPE : MAL_INTRINSIC_SET_PROTOTYPE]);
+    MalValue roots[3] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    if (map) {
+        roots[0] = mal_value_from_map_object(mal_map_object_new_with_hint(&vm->heap, prototype, count));
+    } else {
+        roots[0] = mal_value_from_set_object(mal_set_object_new(&vm->heap, prototype));
+        (void) mal_set_object_reserve(mal_value_to_set_object(roots[0]), count);
+    }
+    for (u32 row = 0; row < count; row++) {
+        if (map && (data->next == data->end || *data->next++ != 'a' || mal_module_data_word(data) != 2)) {
+            data->broken = true;
+            break;
+        }
+        if (!mal_module_data_values(data, roots + 1, map ? 2 : 1, 0)) break;
+        if (map) {
+            mal_map_object_set(mal_value_to_map_object(roots[0]), roots[1], roots[2]);
+        } else {
+            mal_set_object_add(mal_value_to_set_object(roots[0]), roots[1]);
+        }
+    }
+    mal_gc_unroot(&root);
+    return roots[0];
+}
+
+static MalValue mal_module_data_read(
+    MalVm *vm, MalValue source, const MalValue *inputs, u32 input_count, MalModuleDataTarget target
 ) {
     if (!mal_value_is_string(source)) goto invalid;
     MalString *text = mal_value_to_string(source);
@@ -252,7 +298,8 @@ MalValue mal_module_data_materialize(
     mal_module_data_strings(&data, cells + 1, data.key_count, true);
     if (!data.broken) mal_module_data_strings(&data, cells + 1 + data.key_count, data.value_count, false);
     if (!data.broken) mal_module_data_shapes(&data, shapes);
-    MalValue answer = mal_module_data_value(&data, 0);
+    MalValue answer = target == MAL_MODULE_DATA_VALUE ? mal_module_data_value(&data, 0) :
+        mal_module_data_fill_collection(&data, target == MAL_MODULE_DATA_MAP);
     mal_gc_unroot(&root);
     if (shapes != local_shapes) free(shapes);
     if (cells != local_cells) free(cells);
@@ -264,3 +311,14 @@ invalid:
     return MAL_VALUE_UNDEFINED;
 }
 
+
+
+MalValue mal_module_data_materialize(
+    MalVm *vm, MalValue source, const MalValue *inputs, u32 input_count
+) {
+    return mal_module_data_read(vm, source, inputs, input_count, MAL_MODULE_DATA_VALUE);
+}
+
+MalValue mal_module_data_collection(MalVm *vm, MalValue source, bool map) {
+    return mal_module_data_read(vm, source, nullptr, 0, map ? MAL_MODULE_DATA_MAP : MAL_MODULE_DATA_SET);
+}

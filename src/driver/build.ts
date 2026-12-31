@@ -7268,6 +7268,8 @@ function traitsOf({
 	id: _id,
 	role: _role,
 	commonJS: _commonJS,
+	commonJSGuard: _guard,
+	commonJSEnums: _enums,
 	imports,
 	exports,
 	constants: _constants,

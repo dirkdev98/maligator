@@ -197,8 +197,7 @@ static void ee_reset_events(MalVm *vm, MalValue receiver) {
     MalObject *object = mal_value_to_object(receiver);
     if (object->header.type == MAL_HEAP_OBJECT && mal_shape_slot_holds_data_key(mal_object_shape(object), 0,
             mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_EVENTS]))
-        && (mal_object_shape(object)->props[0].attrs & MAL_PROPERTY_WRITABLE) && !object->is_prototype
-        && !object->watched_method_proto && !object->primordial_locked) {
+        && (mal_object_shape(object)->props[0].attrs & MAL_PROPERTY_WRITABLE) && !mal_object_is_observed(object)) {
         mal_object_field_store_shaped(object, 0, fresh);
         return;
     }
@@ -267,8 +266,7 @@ static inline i32 ee_constructed_count_field(MalVm *vm, const MalObject *object)
             index = (u32) found;
         }
     }
-    if (!(shape->props[index].attrs & MAL_PROPERTY_WRITABLE) || object->is_prototype
-        || object->watched_method_proto || object->primordial_locked) return -1;
+    if (!(shape->props[index].attrs & MAL_PROPERTY_WRITABLE) || mal_object_is_observed(object)) return -1;
     return (i32) shape->props[index].slot;
 }
 
@@ -720,7 +718,7 @@ static EeLookup ee_lookup(MalVm *vm, MalObject *events, MalKey event, MalHotIntr
     bool identity = event.kind == MAL_KEY_SYMBOL
         || (event.kind == MAL_KEY_STRING && mal_value_to_string(event.value)->property_atom);
     if (identity && shape->inline_count <= EE_EVENT_SCAN_SLOTS && mal_object_overflow(events) == nullptr) {
-        bool plain = !events->is_prototype && !events->watched_method_proto && !events->primordial_locked;
+        bool plain = !mal_object_is_observed(events);
         EeLookup found = {.listeners = mal_value_new_undefined(), .field = -1, .meta = false};
         u32 i = 0;
         for (; i < shape->inline_count; i++) {
@@ -1354,14 +1352,14 @@ static inline __attribute__((always_inline)) bool ee_change_singleton(
     MalVm *vm, MalValue receiver, MalValue type, MalValue listener, bool add, bool once) {
     if (!mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT) || !mal_value_is_callable(listener)) return false;
     MalObject *object = mal_value_to_object(receiver);
-    if (object->is_prototype || object->watched_method_proto || object->primordial_locked) return false;
+    if (mal_object_is_observed(object)) return false;
     struct MalNodeEmitLoads *loads = vm->node_emit_loads;
     if (loads == nullptr && (loads = ee_emit_loads_create(vm)) == nullptr) return false;
     EeEventField *row = ee_event_field_row(loads, object, type, add);
     MalValue *fields = mal_object_fields_nonempty(object);
     MalObject *table = ee_event_field_table(vm, row, object, type, fields);
     if (table == nullptr && (table = ee_fill_event_field(vm, row, object, type)) == nullptr) return false;
-    if (object == table || table->is_prototype || table->watched_method_proto || table->primordial_locked
+    if (object == table || mal_object_is_observed(table)
         || mal_object_has_public_overflow(table)) return false;
     i32 slot = row->event_slot;
     if (slot < 0) {

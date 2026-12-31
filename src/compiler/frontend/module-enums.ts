@@ -1,6 +1,7 @@
 import { CALLED_WITH_OBJECT } from "../constant-objects.ts";
 import type { ConstantObject } from "../constant-objects.ts";
 import type { ConstantExpression } from "../facts.ts";
+import { CommonJSParameter } from "../graph.ts";
 import { isArrayIndex, Op } from "../ir.ts";
 import type { LiteralProperty } from "../ir.ts";
 import type { SsaBuilder } from "../ssa.ts";
@@ -13,6 +14,7 @@ import {
 	LocalKind,
 	OperandKind,
 	OPERATIONS,
+	operationSet,
 	withOperations,
 } from "./hir.ts";
 import type { ChangedOperation, FunctionHir } from "./hir.ts";
@@ -33,6 +35,7 @@ export interface ModuleEnum {
 	readonly statement: ModuleStatement;
 	readonly following?: ModuleStatement;
 	readonly assignment?: number;
+	readonly commonJSExport?: string;
 	readonly from: number;
 	readonly to: number;
 	readonly position: number;
@@ -114,12 +117,66 @@ export function enumFields(
 	return fields.size > 0 ? [...fields] : undefined;
 }
 
+const CONSTANTS = operationSet([
+	HirOp.String,
+	HirOp.SmallInt,
+	HirOp.Number,
+	HirOp.Boolean,
+	HirOp.Null,
+	HirOp.Neg,
+	HirOp.Not,
+	HirOp.BitNot,
+]);
+const ASSIGNMENTS = operationSet([HirOp.SetNamed]);
+
+/**
+ * Whether a CommonJS module may export a constant, which takes no more than its operations.
+ * A module that doesn't can do without the cell that guards them, and so without its body
+ * where nothing imports it.
+ */
+export function mayExportConstants(
+	program: ProgramBody,
+	names: NameTable,
+	exported: ReadonlyArray<string>,
+): boolean {
+	const reader = new BodyReader(program.body, names);
+	const constants = new Set<number>();
+	/** Whether the value whose last operation is at `last` is a constant or holds one. */
+	const isConstant = (last: number): boolean => {
+		const op = moduleOpAt(reader, last);
+		if (op === HirOp.ReadBinding) return constants.has(reader.operand);
+		// `Object.freeze` gives its argument.
+		if (op === HirOp.Call && moduleOpAt(reader, last - 1) === HirOp.EndObject)
+			return isConstant(last - 1);
+		if (op !== HirOp.EndObject) return CONSTANTS[op] !== 0;
+		for (let pc = last - 1, depth = 1; pc >= 0; pc--) {
+			const inside = moduleOpAt(reader, pc);
+			if (inside === HirOp.EndObject) depth++;
+			else if (inside === HirOp.Object && --depth === 0) break;
+			else if (inside === HirOp.EndObjectField && depth === 1 && isConstant(pc - 1))
+				return true;
+		}
+		return false;
+	};
+	for (const { slot, pattern, from, to } of program.declarators ?? [])
+		if (pattern === undefined && to > from && isConstant(to - 1)) constants.add(slot);
+	const targets = new Set(["exports", ...exported]);
+	reader.seek(0);
+	while (reader.nextOf(ASSIGNMENTS)) {
+		const { pc } = reader;
+		if (targets.has(reader.name(reader.operand)) && isConstant(pc - 1)) return true;
+		reader.seek(pc);
+	}
+	return false;
+}
+
 /** Recognizes provisional folds so the caller can check uniqueness after their writes are removed. */
 export function moduleEnums(
 	program: ProgramBody,
 	names: NameTable,
 	fixedPrimordials: boolean,
 	topFunctions: ReadonlyArray<{ readonly start: number }> = [],
+	commonJS = false,
 ): ReadonlyArray<ModuleEnum> {
 	if (!fixedPrimordials || !program.enumSyntax || program.declarators === undefined)
 		return [];
@@ -186,29 +243,42 @@ export function moduleEnums(
 				start + 2 + reader.operand !== end - 2
 			)
 				continue;
-			if (moduleOpAt(reader, start + 3) !== HirOp.Object || reader.operand !== 1)
-				continue;
-			if (moduleOpAt(reader, start + 4) !== HirOp.EndObject) continue;
-			if (following !== undefined) {
-				if (
-					moduleOpAt(reader, start + 5) !== HirOp.WriteBinding ||
-					reader.operand !== declaration.slot
-				)
-					continue;
-			}
+			let object = start + 3;
+			let commonJSExport: string | undefined;
 			if (
-				moduleOpAt(reader, start + (following === undefined ? 5 : 6)) !==
-					HirOp.EndLogical ||
-				reader.pc !== end - 2
+				commonJS &&
+				following !== undefined &&
+				moduleOpAt(reader, object) === HirOp.ReadBinding &&
+				Number(reader.operand) === CommonJSParameter.exports &&
+				moduleOpAt(reader, object + 1) === HirOp.NamedTarget
+			) {
+				commonJSExport = reader.name(reader.operand);
+				object += 2;
+			}
+			if (moduleOpAt(reader, object) !== HirOp.Object || reader.operand !== 1) continue;
+			if (moduleOpAt(reader, object + 1) !== HirOp.EndObject) continue;
+			let finish = object + 2;
+			if (
+				following !== undefined &&
+				(moduleOpAt(reader, finish++) !== HirOp.WriteBinding ||
+					reader.operand !== declaration.slot)
 			)
 				continue;
+			if (
+				commonJSExport !== undefined &&
+				(moduleOpAt(reader, finish++) !== HirOp.SetNamed ||
+					reader.name(reader.operand) !== commonJSExport)
+			)
+				continue;
+			if (finish !== end - 2 || moduleOpAt(reader, finish) !== HirOp.EndLogical) continue;
 			const members = enumMembers(body, names, following === undefined);
 			if (members === undefined) continue;
 			found.push({
 				declaration,
 				statement,
 				following,
-				assignment: following === undefined ? undefined : start + 5,
+				assignment: following === undefined ? undefined : object + 2,
+				commonJSExport,
 				from: start,
 				to: end,
 				position: following?.start ?? declaration.enumCallStart ?? bodyStart,

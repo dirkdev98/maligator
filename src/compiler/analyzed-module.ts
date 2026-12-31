@@ -7,7 +7,7 @@ import type { FamilyContract } from "./contracts.ts";
 import type { CopySizes } from "./copies.ts";
 import type { PrivateEntry } from "./entries.ts";
 import type { EvalScopeLayout } from "./eval-scope.ts";
-import type { ConstantExpression } from "./facts.ts";
+import type { ConstantExpression, EncodedConstant } from "./facts.ts";
 import type { FrontendProfile } from "./frontend-profile.ts";
 import type { FamilyBatches } from "./frontend/family-store.ts";
 import { lowerModuleSteps } from "./frontend/module.ts";
@@ -181,6 +181,22 @@ export interface FamilyReconstruction {
 	readonly methods?: ReadonlyArray<NamedUse> | undefined;
 }
 
+/** What a wrapper may leave in its original exports object. */
+export type CommonJSExportPrediction =
+	| { readonly kind: "constant"; readonly value: EncodedConstant }
+	| {
+			readonly kind: "object";
+			readonly fields: ReadonlyArray<readonly [string, EncodedConstant]>;
+	  };
+
+export interface RequiredMemberRead {
+	readonly request: string;
+	readonly site: number;
+	readonly name: string;
+	/** The outer read for a direct chain such as `require("x").Enum.Member`. */
+	readonly outer?: { readonly site: number; readonly name: string };
+}
+
 export interface FamilySummary {
 	readonly name: string;
 	readonly symbol: string;
@@ -193,6 +209,8 @@ export interface FamilySummary {
 	readonly optionalInitializer?: boolean;
 	readonly requires?: true;
 	readonly createdRequires?: true;
+	readonly requiredMembers?: ReadonlyArray<RequiredMemberRead>;
+	readonly commonJSExports?: ReadonlyArray<readonly [string, CommonJSExportPrediction]>;
 	/**
 	 * The digest of what the family's code is generated from: the optimized body's
 	 * operations, constants and the names it refers to, and the positions it reports,
@@ -274,6 +292,10 @@ export interface ModuleOutline {
 	readonly lockedWrites?: ReadonlyArray<LockedWrite>;
 	readonly nodeWorkers?: true;
 	readonly commonJS?: true;
+	readonly commonJSGuard?: number;
+	readonly commonJSEnums?: ReadonlyArray<
+		readonly [string, CommonJSExportPrediction & { readonly kind: "object" }]
+	>;
 	/** The body awaits outside any function, so evaluating it returns a promise. */
 	readonly topLevelAwait?: true;
 	readonly computedImports?: true;

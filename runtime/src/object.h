@@ -110,7 +110,11 @@ typedef struct MalObject {
  * object, which has no room for a new one either.
  */
 #define MAL_OBJECT_RECORDED ((uptr) 1)
-/** Set for an object that other code depends on: a prototype, and a watched or locked built-in. */
+/**
+ * Set for an object that other code depends on: a prototype, a watched or locked built-in, and
+ * one whose own data a guard watches. Only the last has no flag for it, and it loses the bit at
+ * its first change, which clears the guard.
+ */
 #define MAL_OBJECT_OBSERVED ((uptr) 2)
 /** One comparison of the word with a shape proves to compiled code that none of them is set. */
 #define MAL_OBJECT_SHAPE_BITS (MAL_OBJECT_RECORDED | MAL_OBJECT_OBSERVED)
@@ -131,6 +135,11 @@ static inline uptr mal_object_shape_word(const MalShape *shape, MalObjectStorage
 
 static inline void mal_object_set_shape(MalObject *object, const MalShape *shape) {
     object->shape_word = (uptr) shape | (object->shape_word & MAL_OBJECT_SHAPE_BITS);
+}
+
+/** Whether a change of the object has more to do than the change. */
+static inline bool mal_object_is_observed(const MalObject *object) {
+    return (object->shape_word & MAL_OBJECT_OBSERVED) != 0;
 }
 
 /** Gives an object a `MalObjectStorage`, which it never loses again. */
@@ -356,7 +365,7 @@ static inline bool mal_object_storage_is_borrowed(const MalObject *object) {
 
 /** Whether a dead object has finalizer work: outside storage to free or caches to invalidate. */
 static inline bool mal_object_finalizes(const MalObject *object) {
-    return object->has_captured_stack || object->is_prototype || object->slots_owned ||
+    return object->has_captured_stack || mal_object_is_observed(object) || object->slots_owned ||
         (object->storage_kind == MAL_OBJECT_EXTERNAL && !mal_object_storage_is_borrowed(object)) ||
 #if MAL_REALMS
         // A definition compiled at run time dies with its last closure, and a sweep may
@@ -438,7 +447,7 @@ static inline MalObjectSetSite *mal_object_set_entry(
 static inline MalShape *mal_object_cached_string_add_shape(
     const MalIsolateLocals *isolate, const MalObject *object, MalValue key
 ) {
-    if (object->is_prototype || object->watched_method_proto || !object->extensible ||
+    if (mal_object_is_observed(object) || !object->extensible ||
         mal_object_has_public_overflow(object) || mal_object_is_process_environment(object)) return nullptr;
     MalObjectSetSite *sites = isolate->object_set_sites;
     if (sites == nullptr) return nullptr;
@@ -519,9 +528,6 @@ static inline bool mal_object_is_locked_primordial(const MalObject *object) {
 }
 
 
-/** Cold half of prototype-chain invalidation; callers use the inline flag guard. */
-void mal_object_bump_prototype_chain_epoch(void);
-
 /** Register/remove VM-owned cache rows from chain-local mutation dependencies. */
 bool mal_object_register_prototype_cache(
 	MalObject *receiver, MalObject *holder, void *cache,
@@ -532,22 +538,26 @@ bool mal_object_register_prototype_cache(
 bool mal_object_extend_prototype_cache(
     MalObject *receiver, MalObject *holder, void *cache, bool include_receiver);
 
+/** Clears a VM-owned value when a watched ordinary object changes. */
+void mal_object_watch_own_data(MalObject *object, MalValue *guard);
+void mal_object_unwatch_own_data(MalValue *guard);
+
 void mal_object_unregister_prototype_cache(void *cache);
-void mal_object_invalidate_prototype_dependents(MalObject *object);
+/** Tells everything that depends on an observed object that it changes, or is gone. */
+void mal_object_note_observed_mutation(MalObject *object);
 /** Release pooled dependency storage when the current thread has no live rows. */
 void mal_object_release_idle_prototype_dependencies(void);
 
 /**
  * Invalidate inherited/negative cache guards when a structurally-relevant
- * mutation occurs on an object that has served as a prototype. The overwhelmingly
+ * mutation occurs on an object that other code observes. The overwhelmingly
  * common instance-object case folds to one flag test and no call.
  */
 static inline bool mal_object_note_prototype_mutation(MalObject *object) {
-    if (object == nullptr || !object->is_prototype) {
+    if (object == nullptr || !mal_object_is_observed(object)) {
         return false;
     }
-    mal_object_invalidate_prototype_dependents(object);
-    mal_object_bump_prototype_chain_epoch();
+    mal_object_note_observed_mutation(object);
     return true;
 }
 

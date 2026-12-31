@@ -69,6 +69,8 @@ export type ReadKey = string;
 export const Question = {
 	/** What a module exports under a name. */
 	export: "x",
+	/** The descriptor and cell a CommonJS wrapper can certify for a named read. */
+	commonJSExport: "C",
 	/** The solved fact of a module constant, which other modules decide too. */
 	constant: "=",
 	/** Whether it has a family of that name, and whether a call of it needs `new`. */

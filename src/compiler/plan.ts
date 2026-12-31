@@ -321,7 +321,7 @@ function planPreparedFamily(
 	const { ir: called, positions: copied } = placesCalls
 		? copyBodies(linked, body, placed, records?.edit, revisits)
 		: { ir: edited(linked, records?.edit), positions: [] };
-	let ir = linkInputs(called, inputs, revisits);
+	let ir = linkInputs(called, inputs, revisits, body);
 	// The kinds of its parameters let an entry drop the conversions its body has, and those
 	// of fields that entries return do the same in their caller.
 	const shortens =

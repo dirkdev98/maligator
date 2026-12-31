@@ -1930,10 +1930,10 @@ static inline __attribute__((always_inline)) void mal_gc_trace_object_common_in(
     MalGcThreadContext *ctx, MalObject *object
 ) {
     const MalShape *shape = mal_object_shape(object);
-    assert(object->shape_word == 0 || (object->shape_word & MAL_OBJECT_SHAPE_BITS) ==
-        ((object->storage_kind >= MAL_OBJECT_EMBEDDED ? MAL_OBJECT_RECORDED : 0) |
-         (object->is_prototype || object->watched_method_proto || object->primordial_locked
-             ? MAL_OBJECT_OBSERVED : 0)));
+    assert(object->shape_word == 0 || (object->shape_word & MAL_OBJECT_RECORDED) ==
+        (object->storage_kind >= MAL_OBJECT_EMBEDDED ? MAL_OBJECT_RECORDED : 0));
+    assert(object->shape_word == 0 || mal_object_is_observed(object) ||
+        !(object->is_prototype || object->watched_method_proto || object->primordial_locked));
     assert(object->storage_kind != MAL_OBJECT_DEFERRED || shape == nullptr ||
         (shape->inline_count == 0 && object->slot_capacity == 0));
     // A cell found on the stack may have been abandoned before its constructor ran.
@@ -2927,6 +2927,7 @@ static void mal_gc_scan_roots(MalVm *vm) {
     if (vm->cjs_registry != nullptr) {
         for (i32 i = 0; i < vm->runtime_image->cjs_module_count; ++i) {
             mal_gc_mark_value(vm->cjs_registry[i].module_object);
+            mal_gc_mark_value(vm->cjs_registry[i].pending_constants);
         }
     }
 
@@ -3166,10 +3167,7 @@ static __attribute__((noinline)) void mal_gc_finalize_cell_owned(MalHeapHeader *
     // identities. Invalidate them before a prototype cell can enter a free list
     // and have its address reused; ordinary collections with no dead prototypes
     // leave the cache epoch untouched.
-    if (object->is_prototype) {
-        mal_object_invalidate_prototype_dependents(object);
-        mal_object_bump_prototype_chain_epoch();
-    }
+    mal_object_note_prototype_mutation(object);
     if (
 #if MAL_REALMS
         // As in mal_object_finalizes: the lender may be gone.

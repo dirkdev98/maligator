@@ -3800,8 +3800,7 @@ bool mal_vm_set_property(MalVm *vm, MalValue target, MalKey key, MalValue value,
             mal_vm_throw_locked_assignment(vm, object, key);
             return false;
         }
-        if (mal_object_is_arguments(object) && !object->is_prototype &&
-            !object->watched_method_proto && !object->primordial_locked) {
+        if (mal_object_is_arguments(object) && !mal_object_is_observed(object)) {
             MalArgumentsObject *arguments = (MalArgumentsObject *) object;
             if (key.kind == MAL_KEY_INDEX && mal_key_index_value(key) < arguments->dense_count) {
                 mal_arguments_element_store(arguments, mal_key_index_value(key), value);
@@ -5940,7 +5939,7 @@ static bool mal_vm_dictionary_try_overwrite(
     MalTable *table = mal_vm_dictionary_receiver_table(object_value, key_value);
     if (table == nullptr) return false;
     MalObject *object = (MalObject *) mal_value_to_heap(object_value);
-    if (object->is_prototype || object->watched_method_proto || object->primordial_locked ||
+    if (mal_object_is_observed(object) ||
         object_value == vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]) {
         return false;
     }
@@ -6301,8 +6300,7 @@ static __attribute__((noinline)) void mal_vm_op_store_property_ic_slow(
     MalObject *receiver = (MalObject *) mal_value_to_heap(object_value);
     if (vm->property_stub != nullptr &&
         (ic->megamorphic || (ic->shape != nullptr && key_value != ic->key)) &&
-        !receiver->is_prototype &&
-        !receiver->watched_method_proto && !receiver->primordial_locked &&
+        !mal_object_is_observed(receiver) &&
         object_value != vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]) {
         const MalPropertyStubEntry *stub =
             &vm->property_stub[mal_stub_hash(mal_object_shape(receiver), key_value)];
@@ -6396,8 +6394,8 @@ void mal_vm_op_store_property_named(
     MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict
 ) {
     MalObject *object = mal_value_to_object(object_value);
-    if (vm->property_stub != nullptr && !object->is_prototype && !object->watched_method_proto &&
-        !object->primordial_locked && object_value != vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]) {
+    if (vm->property_stub != nullptr && !mal_object_is_observed(object) &&
+        object_value != vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]) {
         const MalPropertyStubEntry *own =
             &vm->property_stub[mal_stub_hash(mal_object_shape(object), key_value)];
         if (own->shape == mal_object_shape(object) && own->key == key_value &&

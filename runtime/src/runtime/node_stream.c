@@ -342,8 +342,7 @@ static void stream_set(MalVm *vm, MalValue value_object, const char *name, MalVa
     if (native != nullptr && stream_state_set_named(native, name, value)) return;
     MalObject *object = mal_value_to_object(value_object);
     if ((object->header.type == MAL_HEAP_OBJECT || object->header.type == MAL_HEAP_NODE_STREAM_STATE_OBJECT)
-        && !object->is_prototype && !object->watched_method_proto
-        && !object->primordial_locked && !mal_object_is_process_environment(object)) {
+        && !mal_object_is_observed(object) && !mal_object_is_process_environment(object)) {
         const MalShape *shape = mal_object_shape(object);
         const MalStaticSlotCacheEntry *set = mal_static_slot_cache_set(vm, shape, (const byte *) name);
         // Fields that are only ever written here would otherwise never enter the cache.
@@ -731,7 +730,7 @@ static inline __attribute__((always_inline)) i32 stream_field_value(StreamField 
 
 // A store into a shaped slot is ordinary [[Set]] unless the object reports its stores.
 static inline __attribute__((always_inline)) bool stream_plain_store_target(const MalObject *object) {
-    return !object->is_prototype && !object->watched_method_proto && !object->primordial_locked
+    return !mal_object_is_observed(object)
         && !mal_object_is_process_environment(object);
 }
 
@@ -2075,7 +2074,7 @@ static void stream_init_legacy_receiver(MalVm *vm, MalValue receiver, MalValue o
 static bool stream_can_initialize_empty(MalObject *object, MalVm *vm) {
     return object->header.type == MAL_HEAP_OBJECT && object->extensible && !object->slots_owned &&
         mal_object_shape(object) == mal_shape_root(&vm->heap) && mal_object_overflow(object) == nullptr &&
-        !object->is_prototype && !object->primordial_locked && !object->watched_method_proto;
+        !mal_object_is_observed(object);
 }
 
 static MalValue stream_construct(

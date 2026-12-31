@@ -1,3 +1,4 @@
+import type { CommonJSExportPrediction } from "./analyzed-module.ts";
 import type {
 	FamilySummary,
 	ImportRecord,
@@ -48,6 +49,7 @@ import {
 	sourceBuiltinNames,
 	sourceNodeModule,
 } from "./node-host.ts";
+import { commonJSExportEntries } from "./program-index.ts";
 import { LOCAL_SCOPE, ProgramIndex, Resolver, viewOf } from "./program-index.ts";
 import type { Callee, ModuleView } from "./program-index.ts";
 import type { ProgramWork } from "./program-work.ts";
@@ -1718,6 +1720,22 @@ export interface FamilyInputs {
 	readonly trackedEvaluation?: ReadonlyArray<string>;
 	readonly workerAliases?: ReadonlyArray<string>;
 	readonly importMeta?: ImportMetaResolution;
+	readonly commonJSVerification?: {
+		readonly wrapper: string;
+		readonly body: string;
+		readonly guard: number;
+		readonly entries: ReadonlyArray<
+			readonly [name: string, prediction: CommonJSExportPrediction]
+		>;
+	};
+	readonly requiredMembers?: ReadonlyArray<{
+		readonly site: number;
+		readonly name: string;
+		readonly body: string;
+		readonly guard: number;
+		readonly prediction: CommonJSExportPrediction;
+		readonly outer?: { readonly site: number; readonly name: string };
+	}>;
 	readonly requires?: ReadonlyArray<
 		{ readonly specifier: string; readonly base?: string } & (
 			| { readonly kind: "commonjs"; readonly symbol: string }
@@ -1873,6 +1891,7 @@ export function familyInputs(
 			startsThread(outline.role) ||
 			summary.requires ||
 			summary.createdRequires ||
+			summary.requiredMembers !== undefined ||
 			// It starts whatever the program loads, which is just the entry without imports.
 			summary.initializesImports ||
 			(isLauncher && (outline.computedImports || outline.imports.length > 0)) ||
@@ -1905,6 +1924,7 @@ export function familyInputs(
 		summary.name === MODULE_BODY ? (solved?.aliasesOf?.(outline.id) ?? []) : [];
 	const inputs: FamilyInputs = {
 		...imported,
+		...commonJSBindingInputs(outline, summary, solved, scope, read),
 		...(objects.length === 0 ? {} : { objects }),
 		...(calls.length === 0 ? {} : { targets: calls }),
 		...(!keepCalls && second?.entry!.callback ? { numbers: second.symbol } : {}),
@@ -2257,6 +2277,68 @@ function evaluationInputs(
 			program.entry,
 			(id, name) => name === MODULE_BODY && hasFamily(id, name),
 		),
+	};
+}
+
+function commonJSBindingInputs(
+	outline: ModuleOutline,
+	summary: FamilySummary,
+	solved: SolvedProgram | undefined,
+	scope: InputScope | undefined,
+	read: (id: string, key: ReadKey) => void,
+): Pick<FamilyInputs, "commonJSVerification" | "requiredMembers"> {
+	if (
+		summary.requiredMembers === undefined &&
+		(summary.name !== COMMONJS_WRAPPER || outline.commonJSGuard === undefined)
+	)
+		return {};
+
+	let verification: FamilyInputs["commonJSVerification"];
+	if (summary.name === COMMONJS_WRAPPER && outline.commonJSGuard !== undefined) {
+		const entries = commonJSExportEntries(viewOf(outline, scope?.work));
+		if (entries.size > 0)
+			verification = {
+				wrapper: summary.symbol,
+				body: familySymbol(outline.id, outline.role, MODULE_BODY),
+				guard: outline.commonJSGuard,
+				entries: [...entries].map(([name, { prediction }]) => [name, prediction]),
+			};
+	}
+	const members: Array<NonNullable<FamilyInputs["requiredMembers"]>[number]> = [];
+	for (const { request, site, name, outer } of summary.requiredMembers ?? []) {
+		const record = outline.imports.find(
+			(entry) =>
+				(entry.written ?? entry.require) === request &&
+				!entry.resolveOnly &&
+				entry.createdRequireBase === undefined,
+		);
+		const id =
+			record === undefined ? undefined : scope?.resolve(outline.id, record.specifier);
+		if (id === undefined) continue;
+		const asked = outer?.name ?? name;
+		read(id, Question.commonJSExport + asked);
+		const target = solved?.outlineOf(id);
+		if (target?.commonJSGuard === undefined) continue;
+		const entry = commonJSExportEntries(viewOf(target, scope?.work)).get(asked);
+		if (entry === undefined) continue;
+		if (outer === undefined) {
+			if (entry.prediction.kind !== "constant") continue;
+		} else if (
+			entry.prediction.kind !== "object" ||
+			!entry.prediction.fields.some(([key]) => key === name)
+		)
+			continue;
+		members.push({
+			...entry,
+			body: familySymbol(id, target.role, MODULE_BODY),
+			name,
+			site,
+			...(outer === undefined ? {} : { outer }),
+		});
+	}
+	return {
+		...(verification === undefined ? {} : { commonJSVerification: verification }),
+		...(members.length === 0 ? {} : { requiredMembers: members }),
 	};
 }
 
