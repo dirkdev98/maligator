@@ -34,6 +34,7 @@ import {
 	removeAtProcessEnd,
 	removeBeforeProcessEnd,
 } from "./process-scratch.ts";
+import { preparedFixturePacks } from "./test-harness-defaults.ts";
 import { nativeRustTarget } from "./toolchain.ts";
 
 /** A path a definition was computed from, with its file's digest, or null for nothing there. */
@@ -166,6 +167,10 @@ export async function runDefinitionProgram(
 	const defaults = resolveBuildConfig({});
 	const pack = await locatePack(host, target, defaults.engine, {
 		prepareFixtureVariant: true,
+		// By variant, as fixtures take them: the identity of a pack covers the host's tools,
+		// so a runner with another image than the one that prepared the packs would build one.
+		preparedFixturePacks: preparedFixturePacks(host.environment),
+		fixturePacksMayMiss: true,
 	});
 	const directory = path.join(maligatorBuildDirectory(host.projectRoot), "definitions");
 	const source = entrySource(directory, file);

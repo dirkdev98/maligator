@@ -474,10 +474,13 @@ export async function locatePack(
 		prepareFixtureVariant = false,
 		profileEnabled = false,
 		preparedFixturePacks,
+		fixturePacksMayMiss = false,
 	}: {
 		prepareFixtureVariant?: boolean;
 		profileEnabled?: boolean;
 		preparedFixturePacks?: ReadonlyArray<string>;
+		/** For a build that the runner's selection of packs doesn't cover. */
+		fixturePacksMayMiss?: boolean;
 	} = {},
 ): Promise<string> {
 	const { readPackManifest, supportsPackSanitizer } = await import("./driver/pack.ts");
@@ -534,9 +537,10 @@ export async function locatePack(
 			(manifest) => variantMismatch(manifest) === undefined,
 		);
 		if (match !== undefined) return match;
-		throw new ApplicationBuildError(
-			`No prepared fixture pack for ${target} with sanitizer=${sanitizer}, primordials=${primordials}, realms=${packRealms}, runtime compiler=${runtimeCompiler}, profiling=${profileEnabled}, counters=${perfStats}. The native test pack selection must include this variant.`,
-		);
+		if (!fixturePacksMayMiss)
+			throw new ApplicationBuildError(
+				`No prepared fixture pack for ${target} with sanitizer=${sanitizer}, primordials=${primordials}, realms=${packRealms}, runtime compiler=${runtimeCompiler}, profiling=${profileEnabled}, counters=${perfStats}. The native test pack selection must include this variant.`,
+			);
 	}
 	let manifest: string;
 	try {

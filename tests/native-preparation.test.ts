@@ -149,6 +149,7 @@ describe("fixture pack resolution", () => {
 	async function fixturePack(
 		prepare: () => Promise<string>,
 		preparedFixturePacks?: Array<string>,
+		fixturePacksMayMiss = false,
 	) {
 		return locatePack(
 			{
@@ -159,7 +160,7 @@ describe("fixture pack resolution", () => {
 			},
 			target,
 			{ primordials: "mutable", realms: true },
-			{ prepareFixtureVariant: true, preparedFixturePacks },
+			{ prepareFixtureVariant: true, preparedFixturePacks, fixturePacksMayMiss },
 		);
 	}
 
@@ -167,6 +168,12 @@ describe("fixture pack resolution", () => {
 		const prepare = vi.fn(() => Promise.resolve(alternate));
 		await expect(fixturePack(prepare, [plain, alternate])).resolves.toBe(alternate);
 		expect(prepare).not.toHaveBeenCalled();
+	});
+
+	it("prepares a variant that the plan doesn't cover when it may miss", async () => {
+		const prepare = vi.fn(() => Promise.resolve(alternate));
+		await expect(fixturePack(prepare, [plain], true)).resolves.toBe(alternate);
+		expect(prepare).toHaveBeenCalledOnce();
 	});
 
 	it("identifies a missing planned variant before it starts a build", async () => {

@@ -16,7 +16,7 @@ import { developmentInstallation } from "./installation-node.ts";
 import { executionTarget, resolveExecution } from "./platform/execution.ts";
 import { compilePackEntry } from "./runtime-pack/prepare.ts";
 import { prepareRunner, runnerForImage } from "./runtime-pack/runner.ts";
-import { NATIVE_FIXTURE_PACKS } from "./test-harness-defaults.ts";
+import { preparedFixturePacks } from "./test-harness-defaults.ts";
 import type { FixtureBuildResponse } from "./test-harness-measurement.ts";
 import { nativeRustTarget } from "./toolchain.ts";
 
@@ -73,12 +73,10 @@ async function buildFixture(
 		runtimePack: installation.runtimePack,
 		report,
 	};
-	const prepared = process.env[NATIVE_FIXTURE_PACKS];
 	const pack = await locatePack(definitions, target, config.engine, {
 		prepareFixtureVariant: true,
 		profileEnabled,
-		preparedFixturePacks:
-			prepared === undefined ? undefined : (JSON.parse(prepared) as Array<string>),
+		preparedFixturePacks: preparedFixturePacks(process.env),
 	});
 	function compileEntry(source: string, fixtureSource?: string): Uint8Array {
 		const object = path.join(scratch, "main.o");
