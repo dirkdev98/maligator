@@ -266,8 +266,7 @@ export function emitElementRead(
 	const miss = asm.near(other);
 	const absent = asm.label();
 	const symbol = asm.label();
-	asm.branchClass(object, OBJECT_CLASS, false, miss);
-	asm.payload(CELL, object);
+	asm.takeClass(CELL, object, OBJECT_CLASS, miss);
 	requireOrdinary(asm, target, miss);
 	asm.branchClass(key, STRING_CLASS, false, asm.near(symbol));
 	asm.load64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
@@ -350,8 +349,7 @@ export function emitNamedHelper(
 			reads ? asm.near(view) : miss,
 		);
 		const openOrdinary = () => {
-			asm.branchClass(object, OBJECT_CLASS, false, miss);
-			asm.payload(cell, object);
+			asm.takeClass(cell, object, OBJECT_CLASS, miss);
 			asm.load8(TAG, cell, HEAP_TYPE_OFFSET);
 			asm.branch32Immediate("ne", TAG, heapType.object, miss);
 			asm.load64(T0, cell, OBJECT_SHAPE_OFFSET);
@@ -422,8 +420,7 @@ export function emitNamedHelper(
 			// The length of a typed array whose prototype chain has the row's intrinsic getter.
 			asm.bind(view);
 			asm.branch32Immediate("ne", TAG, CACHE_MODE_TYPED_ARRAY_LENGTH, miss);
-			asm.branchClass(object, OBJECT_CLASS, false, miss);
-			asm.payload(cell, object);
+			asm.takeClass(cell, object, OBJECT_CLASS, miss);
 			asm.load8(TAG, cell, HEAP_TYPE_OFFSET);
 			asm.branch32Immediate("ne", TAG, heapType.typedArray, miss);
 			asm.load64(T0, cell, OBJECT_SHAPE_OFFSET);
