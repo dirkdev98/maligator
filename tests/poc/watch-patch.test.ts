@@ -15,6 +15,7 @@ import { build as driverBuild, BuildSession } from "../../src/driver/build.ts";
 import type { BuildOptions } from "../../src/driver/build.ts";
 import { Trace } from "../../src/driver/trace.ts";
 import { watchBuilds } from "../../src/driver/watch.ts";
+import { kept, mark } from "./incremental-testing.ts";
 import {
 	build,
 	cleanCopy,
@@ -37,17 +38,17 @@ const INPUTS = [["7"], ["-3"], ["0"]];
 
 /**
  * `step` with `statements` extra lines of work, so its code grows with the count. It
- * comes last, so that growing it moves no other declaration to another line. It calls
- * `twice`, so its own callers call it, while `twice` is small enough that they copy it.
+ * comes last, so that growing it moves no other declaration to another line. Its calls
+ * keep it from being copied, so its own callers call it, while they copy `twice`.
  */
 function lib(statements = 0, added = false): string {
 	const work = Array.from(
 		{ length: statements },
 		(_, index) => `\tn = (n * 3 + ${index + 2}) % 1000003;\n`,
 	).join("");
-	return `function twice(n) { return n * 2; }
+	return `${kept}function twice(n) { return n * 2; }
 ${added ? "function added(n) { return n - 1; }\n" : ""}export function probe(n) { return step(n) + twice(n) + step(n + 1)${added ? " + added(n)" : ""}; }
-function step(n) {\n${work}\treturn twice(n) + 1000;\n}
+function step(n) {\n\t${mark}\n${work}\treturn twice(n) + 1000;\n}
 `;
 }
 
