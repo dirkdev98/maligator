@@ -112,6 +112,182 @@ results["uses the callee read before evaluating the argument"] = [
 	savedTest.test("a"),
 ];
 
+function traces(rx, action) {
+	const result = action(rx);
+	return [
+		result,
+		result?.index,
+		result?.groups && { ...result.groups },
+		rx.lastIndex,
+		RegExp.$1,
+		RegExp.$9,
+		RegExp.lastParen,
+		RegExp.lastMatch,
+		RegExp.leftContext,
+		RegExp.rightContext,
+	];
+}
+const stringMethods = {
+	match: (subject) => (rx) => subject.match(rx),
+	replace: (subject) => (rx) => subject.replace(rx, "[$1|$&|$2]"),
+	"replace without a pattern": (subject) => (rx) => subject.replace(rx, "-"),
+	"replace by a function": (subject) => (rx) =>
+		subject.replace(rx, (...values) => values.length),
+	search: (subject) => (rx) => subject.search(rx),
+	split: (subject) => (rx) => subject.split(rx),
+	"split with a limit": (subject) => (rx) => subject.split(rx, 2),
+	exec: (subject) => (rx) => rx.exec(subject),
+	test: (subject) => (rx) => rx.test(subject),
+};
+const long = "0123456789".repeat(4);
+const subjects = {
+	empty: "",
+	flat: "xaby aab",
+	"a part of another string": `${long}xaby aab${long}`.slice(
+		long.length,
+		long.length + 8,
+	),
+	"two joined strings": `${long}xaby`.concat(` aab${long}`),
+	"UTF-16": "xab\u{1f600}y aab\u20ac",
+};
+const wide = "(a)" + "(b)?".repeat(34) + "(y)";
+for (const [method, call] of Object.entries(stringMethods)) {
+	for (const [kind, subject] of Object.entries(subjects)) {
+		results[`${method} on ${kind} subject`] = [
+			["(a)(b)", ""],
+			["(a)(b)", "g"],
+			["(a)(b)", "y"],
+			["(a)|(z)", "gy"],
+			["(?<first>a)b", "d"],
+			["(a*)(?!b)", "gu"],
+			["q", "g"],
+			["", "g"],
+			[wide, ""],
+			[wide, "g"],
+		].map(([source, flags]) => {
+			const rx = new RegExp(source, flags);
+			rx.lastIndex = 1;
+			return traces(rx, call(subject));
+		});
+	}
+}
+results["methods of a string keep or convert an unusual lastIndex"] = [
+	-1,
+	1.5,
+	-0,
+	1e10,
+	"1",
+	null,
+	NaN,
+].flatMap((lastIndex) =>
+	["", "g", "y"].flatMap((flags) =>
+		Object.values(stringMethods).map((call) => {
+			const rx = new RegExp("(a)(b)", flags);
+			rx.lastIndex = lastIndex;
+			const [result, index] = traces(rx, call("xabab"));
+			return [
+				result,
+				index,
+				String(rx.lastIndex),
+				Object.is(rx.lastIndex, -0),
+				typeof rx.lastIndex,
+			];
+		}),
+	),
+);
+const outcomes = (rx) =>
+	Object.values(stringMethods).map((call) => {
+		try {
+			return [call("xabab")(rx), rx.lastIndex];
+		} catch (error) {
+			return error.constructor.name;
+		}
+	});
+results["methods of a string respect a RegExp that was changed"] = [
+	Object.freeze(/(a)(b)/),
+	Object.freeze(/(a)(b)/g),
+	Object.preventExtensions(/(a)(b)/y),
+	Object.assign(/(a)(b)/g, { own: 1 }),
+	Object.defineProperty(/(a)(b)/g, "lastIndex", { writable: false, value: 1 }),
+	Object.setPrototypeOf(
+		/(a)(b)/g,
+		Object.create(RegExp.prototype, { flags: { value: "" } }),
+	),
+	Object.assign(/(a)(b)/, { exec: () => null }),
+	new CustomRegExp("(a)(b)", "g"),
+].map(outcomes);
+results["sticky replace uses the first match when captures exceed the inline capacity"] =
+	(() => {
+		const pattern = new RegExp("(a)".repeat(34), "y");
+		const subject = "x" + "a".repeat(34) + "b";
+		pattern.lastIndex = 1;
+		const value = subject.replace(pattern, "[$1:$34]");
+		return [value, pattern.lastIndex, RegExp.lastParen];
+	})();
+
+results["replace saves its captures before calling a reentrant replacer"] = (() => {
+	const pattern = /(a)(b)/g;
+	const observed = [];
+	const result = "abab".replace(pattern, (_, first, second, index) => {
+		observed.push([index, pattern.lastIndex, RegExp.$2]);
+		pattern.exec("xab");
+		collect();
+		return second + first;
+	});
+	return [result, observed, pattern.lastIndex, RegExp.input];
+})();
+
+results["match calls an own symbol method with the original receiver and subject"] =
+	(() => {
+		const pattern = /a/;
+		Object.defineProperty(pattern, Symbol.match, {
+			get() {
+				return function (subject) {
+					return [this === pattern, subject];
+				};
+			},
+		});
+		return "ba".match(pattern);
+	})();
+
+results["search preserves lastIndex when exec throws"] = (() => {
+	const pattern = /a/g;
+	pattern.lastIndex = 2;
+	const failure = new Error("exec failed");
+	pattern.exec = () => {
+		throw failure;
+	};
+	try {
+		"ba".search(pattern);
+	} catch (error) {
+		return [error === failure, pattern.lastIndex];
+	}
+})();
+
+results["split constructs the species with sticky flags"] = (() => {
+	const calls = [];
+	class Splitter extends RegExp {
+		static get [Symbol.species]() {
+			calls.push("get species");
+			return class extends RegExp {
+				constructor(pattern, flags) {
+					super(pattern, flags);
+					calls.push([pattern.source, flags]);
+				}
+			};
+		}
+	}
+	return ["aba".split(new Splitter("b", "g")), calls];
+})();
+
+results["replaceAll needs a global RegExp"] = [/b/, /b/y].map((rx) => {
+	try {
+		return "abc".replaceAll(rx, "-");
+	} catch (error) {
+		return error.constructor.name;
+	}
+});
+
 RegExp.prototype.exec = function (subject) {
 	collect();
 	return subject === this.source ? { receiver: this.source } : null;

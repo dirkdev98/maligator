@@ -78,14 +78,6 @@ bool mal_value_is_intl_object(MalValue value) {
     return mal_value_is_heap_type(value, MAL_HEAP_INTL_OBJECT);
 }
 
-bool mal_value_is_regexp_object(MalValue value) {
-    return mal_value_is_heap_type(value, MAL_HEAP_REGEXP_OBJECT);
-}
-
-MalRegExpObject *mal_value_to_regexp_object(MalValue value) {
-    return (MalRegExpObject *) mal_value_to_heap(value);
-}
-
 MalValue mal_value_from_regexp_object(MalRegExpObject *regexp) {
     return mal_value_from_heap((MalHeapHeader *) regexp);
 }

@@ -4024,20 +4024,32 @@ static __attribute__((noinline)) MalValue mal_poc_call_single_argument(
     return mal_poc_invoke(vm, callee, receiver, &argument, 1);
 }
 
+static __attribute__((noinline)) MalValue mal_poc_regexp_other_call(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue argument
+) {
+    MAL_COMPILED_RETURN(vm, mal_poc_call_single_argument(vm, callee, receiver, argument));
+}
+
+static __attribute__((noinline)) MalValue mal_poc_regexp_call_stressed(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue argument, typeof(&mal_regexp_exec_call) call
+) {
+    mal_gc_safepoint(vm);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MAL_COMPILED_RETURN(vm, call(vm, callee, receiver, argument, mal_poc_regexp_other_call));
+}
+
 MalValue mal_poc_regexp_exec_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument) {
     MAL_POC_HELPER_VALUES(vm, regexpExecCall, callee, receiver, argument);
-    mal_poc_stress_effect(vm);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
-    MalValue result = mal_regexp_try_exec_call(vm, callee, receiver, argument);
-    return MAL_OPERATION_RESULT(result == MAL_VALUE_EMPTY ? mal_poc_call_single_argument(vm, callee, receiver, argument) : result);
+    if (__builtin_expect(vm->gc_stress_enabled, 0))
+        return MAL_OPERATION_RESULT(mal_poc_regexp_call_stressed(vm, callee, receiver, argument, mal_regexp_exec_call));
+    return MAL_OPERATION_RESULT(mal_regexp_exec_call(vm, callee, receiver, argument, mal_poc_regexp_other_call));
 }
 
 MalValue mal_poc_regexp_test_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument) {
     MAL_POC_HELPER_VALUES(vm, regexpTestCall, callee, receiver, argument);
-    mal_poc_stress_effect(vm);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
-    MalValue result = mal_regexp_try_test_call(vm, callee, receiver, argument);
-    return MAL_OPERATION_RESULT(result == MAL_VALUE_EMPTY ? mal_poc_call_single_argument(vm, callee, receiver, argument) : result);
+    if (__builtin_expect(vm->gc_stress_enabled, 0))
+        return MAL_OPERATION_RESULT(mal_poc_regexp_call_stressed(vm, callee, receiver, argument, mal_regexp_test_call));
+    return MAL_OPERATION_RESULT(mal_regexp_test_call(vm, callee, receiver, argument, mal_poc_regexp_other_call));
 }
 
 MalValue mal_poc_regexp_shared(MalVm *vm, MalValue pattern, MalValue flags, MalValue receiver) {

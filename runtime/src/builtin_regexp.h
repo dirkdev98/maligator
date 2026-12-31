@@ -51,13 +51,34 @@ bool mal_regexp_try_canonical_match_all(
     MalVm *vm, MalValue regexp, MalValue string, MalValue *out
 );
 
+/** The ordinary call of a method that turned out to be another one. */
+typedef MalValue (*MalRegExpOtherCall)(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
+
 /**
- * Try the already loaded RegExp.prototype method without entering a native frame.
- * A guard miss returns MAL_VALUE_EMPTY before any observable effects. A match attempt
- * returns the builtin's result, or undefined with a pending throw.
+ * A call that compiled code makes of a method which it loaded by the name `exec` or `test`. A
+ * match that can neither run JavaScript nor reach a safepoint takes neither roots nor a native
+ * frame; every other call goes to `other` before it has changed anything.
  */
-MalValue mal_regexp_try_exec_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
-MalValue mal_regexp_try_test_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
+MalValue mal_regexp_exec_call(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue argument, MalRegExpOtherCall other);
+MalValue mal_regexp_test_call(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue argument, MalRegExpOtherCall other);
+
+typedef enum MalRegExpStringMethod {
+    MAL_REGEXP_STRING_MATCH,
+    MAL_REGEXP_STRING_REPLACE,
+    MAL_REGEXP_STRING_REPLACE_ALL,
+    MAL_REGEXP_STRING_SEARCH,
+    MAL_REGEXP_STRING_SPLIT,
+} MalRegExpStringMethod;
+
+/**
+ * The result of a String method for a primitive string and a RegExp that nothing changed, with
+ * the method's second argument or undefined as `operand`. It is the empty value, and nothing
+ * has changed, when the answer could run JavaScript or reach a safepoint.
+ */
+MalValue mal_regexp_string_method(
+    MalVm *vm, MalRegExpStringMethod method, MalValue subject, MalValue regexp, MalValue operand);
 
 /**
  * Advance an exact RegExp String Iterator without materializing its disposable

@@ -418,8 +418,14 @@ MalValue mal_value_from_intl_object(MalIntlObject *intl);
  * RegExp object predicate + box/unbox (holds the [[RegExpMatcher]] slot). The
  * predicate is the spec's "has [[RegExpMatcher]]" brand test.
  */
-bool mal_value_is_regexp_object(MalValue value);
-MalRegExpObject *mal_value_to_regexp_object(MalValue value);
+static inline bool mal_value_is_regexp_object(MalValue value) {
+    return mal_value_is_heap_type(value, MAL_HEAP_REGEXP_OBJECT);
+}
+
+static inline MalRegExpObject *mal_value_to_regexp_object(MalValue value) {
+    return (MalRegExpObject *) mal_value_to_heap(value);
+}
+
 MalValue mal_value_from_regexp_object(MalRegExpObject *regexp);
 
 /** WinterTC fetch Response predicate + box/unbox. */

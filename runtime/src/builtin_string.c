@@ -4955,6 +4955,18 @@ static MalValue mal_string_leaf_pad(
         : mal_string_leaf_fill(vm, string, (usize) target, (u8) unit, pad_start);
 }
 
+/** The methods that take a RegExp, with the second argument as the replacement or the limit. */
+static MalValue mal_string_leaf_pattern(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalRegExpStringMethod method
+) {
+    if (count < 1 || !mal_value_is_string(receiver)) return MAL_VALUE_EMPTY;
+    MalValue operand = count > 1 ? args[1] : MAL_VALUE_UNDEFINED;
+    if ((method == MAL_REGEXP_STRING_REPLACE || method == MAL_REGEXP_STRING_REPLACE_ALL) &&
+        !mal_value_is_string(operand)) return MAL_VALUE_EMPTY;
+    if (!mal_value_is_regexp_object(args[0])) return MAL_VALUE_EMPTY;
+    return mal_regexp_require_engine()->string_method(vm, method, receiver, args[0], operand);
+}
+
 // Each method's leaf, and what a call of an unknown function enters for it.
 #define MAL_STRING_LEAVES(X) \
     X(at, mal_string_leaf_character(vm, receiver, args, count, MAL_STRING_CHARACTER_AT)) \
@@ -4964,10 +4976,15 @@ static MalValue mal_string_leaf_pad(
     X(ends_with, mal_string_leaf_search(receiver, args, count, MAL_STRING_SEARCH_ENDS_WITH)) \
     X(includes, mal_string_leaf_search(receiver, args, count, MAL_STRING_SEARCH_INCLUDES)) \
     X(index_of, mal_string_leaf_search(receiver, args, count, MAL_STRING_SEARCH_INDEX_OF)) \
+    X(match, mal_string_leaf_pattern(vm, receiver, args, count, MAL_REGEXP_STRING_MATCH)) \
     X(pad_end, mal_string_leaf_pad(vm, receiver, args, count, false)) \
     X(pad_start, mal_string_leaf_pad(vm, receiver, args, count, true)) \
     X(repeat, mal_string_leaf_repeat(vm, receiver, args, count)) \
+    X(replace, mal_string_leaf_pattern(vm, receiver, args, count, MAL_REGEXP_STRING_REPLACE)) \
+    X(replace_all, mal_string_leaf_pattern(vm, receiver, args, count, MAL_REGEXP_STRING_REPLACE_ALL)) \
+    X(search, mal_string_leaf_pattern(vm, receiver, args, count, MAL_REGEXP_STRING_SEARCH)) \
     X(slice, mal_string_leaf_range(vm, receiver, args, count, MAL_STRING_RANGE_SLICE)) \
+    X(split, mal_string_leaf_pattern(vm, receiver, args, count, MAL_REGEXP_STRING_SPLIT)) \
     X(starts_with, mal_string_leaf_search(receiver, args, count, MAL_STRING_SEARCH_STARTS_WITH)) \
     X(substring, mal_string_leaf_range(vm, receiver, args, count, MAL_STRING_RANGE_SUBSTRING)) \
     X(trim, mal_string_leaf_trim(vm, receiver, true, true)) \
@@ -4989,7 +5006,7 @@ static MalValue mal_string_leaf_pad(
         if (count < 0) { \
             MalValue values[2] = {first, second}; \
             MalValue result = mal_string_answer_##name(vm, receiver, values, ~count); \
-            if (result != MAL_VALUE_EMPTY) return result; \
+            if (result != MAL_VALUE_EMPTY) MAL_COMPILED_RETURN(vm, result); \
         } \
         MAL_NATIVE_DECLINE(); \
     }
@@ -5049,12 +5066,12 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(string_members_3, MAL_STRING_MEMBERS_3)
     X(string_members_4_toLocaleLowerCase, "toLocaleLowerCase", 0, mal_builtin_string_prototype_to_locale_lower_case) \
     X(string_members_4_isWellFormed, "isWellFormed", 0, mal_builtin_string_prototype_is_well_formed) \
     X(string_members_4_toWellFormed, "toWellFormed", 0, mal_builtin_string_prototype_to_well_formed) \
-    X(string_members_4_match, "match", 1, mal_builtin_string_prototype_match) \
+    X(string_members_4_match, "match", 1, mal_builtin_string_prototype_match, mal_string_direct_match) \
     X(string_members_4_matchAll, "matchAll", 1, mal_builtin_string_prototype_match_all) \
-    X(string_members_4_search, "search", 1, mal_builtin_string_prototype_search) \
-    X(string_members_4_split, "split", 2, mal_builtin_string_prototype_split) \
-    X(string_members_4_replace, "replace", 2, mal_builtin_string_prototype_replace) \
-    X(string_members_4_replaceAll, "replaceAll", 2, mal_builtin_string_prototype_replace_all) \
+    X(string_members_4_search, "search", 1, mal_builtin_string_prototype_search, mal_string_direct_search) \
+    X(string_members_4_split, "split", 2, mal_builtin_string_prototype_split, mal_string_direct_split) \
+    X(string_members_4_replace, "replace", 2, mal_builtin_string_prototype_replace, mal_string_direct_replace) \
+    X(string_members_4_replaceAll, "replaceAll", 2, mal_builtin_string_prototype_replace_all, mal_string_direct_replace_all) \
     X(string_members_4_padStart, "padStart", 1, mal_builtin_string_prototype_pad_start, mal_string_direct_pad_start) \
     X(string_members_4_padEnd, "padEnd", 1, mal_builtin_string_prototype_pad_end, mal_string_direct_pad_end) \
     X(string_members_4_toString, "toString", 0, mal_builtin_string_prototype_to_string) \

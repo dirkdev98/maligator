@@ -138,10 +138,20 @@ function method<Name extends string>(
 }
 
 /** A symbol method can return any value outright, before String conversion. */
-function symbolMethod<Name extends string>(name: Name, args: ReadonlyArray<number>) {
-	return builtin(STRING_METHODS, name, 0, ANY, UNKNOWN, {
-		prefix: [ANY_OPERAND, ...args],
-	});
+function symbolMethod<Name extends string>(
+	name: Name,
+	args: ReadonlyArray<number>,
+	leaf?: true,
+) {
+	return builtin(
+		STRING_METHODS,
+		name,
+		0,
+		ANY,
+		UNKNOWN,
+		{ prefix: [ANY_OPERAND, ...args] },
+		leaf === undefined ? {} : { leaf },
+	);
 }
 
 /** Direct callback indices shared with the runtime pack and portable executor. */
@@ -191,17 +201,17 @@ export const BUILTINS = [
 	method("indexOf", Type.number, 2, true),
 	method("lastIndexOf", Type.number, 2),
 	method("localeCompare", Type.number, 3),
-	symbolMethod("match", [ANY_OPERAND]),
+	symbolMethod("match", [ANY_OPERAND], true),
 	symbolMethod("matchAll", [ANY_OPERAND]),
 	method("normalize", Type.string, 1),
 	method("padEnd", Type.string, 2, true),
 	method("padStart", Type.string, 2, true),
 	method("repeat", Type.string, 1, true),
-	symbolMethod("replace", [ANY_OPERAND, ANY_OPERAND]),
-	symbolMethod("replaceAll", [ANY_OPERAND, ANY_OPERAND]),
-	symbolMethod("search", [ANY_OPERAND]),
+	symbolMethod("replace", [ANY_OPERAND, ANY_OPERAND], true),
+	symbolMethod("replaceAll", [ANY_OPERAND, ANY_OPERAND], true),
+	symbolMethod("search", [ANY_OPERAND], true),
 	method("slice", Type.string, 2, true),
-	symbolMethod("split", [ANY_OPERAND, ANY_OPERAND]),
+	symbolMethod("split", [ANY_OPERAND, ANY_OPERAND], true),
 	method("startsWith", Type.boolean, 2, true),
 	method("substring", Type.string, 2, true),
 	method("toLowerCase", Type.string, 0),
