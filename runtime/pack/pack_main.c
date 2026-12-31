@@ -1800,6 +1800,9 @@ MalValue mal_poc_number(MalVm *vm, MalValue value) {
 MalValue mal_poc_to_number(MalVm *vm, MalValue value) {
     MAL_POC_HELPER_VALUES(vm, toNumber, value);
     if (mal_ops_is_number(value)) return MAL_OPERATION_RESULT(value);
+    i32 small;
+    if (mal_value_is_string(value) && mal_ops_string_try_small_decimal(mal_value_to_string(value), &small))
+        return MAL_OPERATION_RESULT(mal_value_from_i32(small));
     f64 number;
     if (!mal_vm_to_number(vm, value, &number)) return MAL_OPERATION_RESULT(mal_value_new_undefined());
     return MAL_OPERATION_RESULT(mal_ops_number_value(number));
@@ -1870,30 +1873,36 @@ MalValue mal_poc_native(
     return MAL_OPERATION_RESULT(mal_vm_call_known_native(vm, callback, receiver, args, count));
 }
 
-MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
-    MAL_POC_HELPER_VALUES(vm, binary, left, right);
-    if (op == MAL_POC_STRICT_EQ || op == MAL_POC_STRICT_NE) {
+static __attribute__((noinline)) MalValue mal_poc_binary_other(MalVm *vm, int32_t op, MalValue left, MalValue right) {
+    const bool strings = mal_value_is_string(left) && mal_value_is_string(right);
+    if (op == MAL_POC_STRICT_EQ || op == MAL_POC_STRICT_NE || (strings && (op == MAL_POC_EQ || op == MAL_POC_NE))) {
         bool equal = mal_ops_strict_equal_boxed(left, right);
-        return MAL_OPERATION_RESULT(mal_value_new_boolean(equal == (op == MAL_POC_STRICT_EQ)));
-    }
-    if (op == MAL_POC_ADD && mal_value_is_string(left) && mal_value_is_string(right)) {
-        return MAL_OPERATION_RESULT(mal_vm_concat_strings_known(vm, mal_value_to_string(left), mal_value_to_string(right)));
+        return mal_value_new_boolean(equal == (op == MAL_POC_STRICT_EQ || op == MAL_POC_EQ));
     }
     MalValue text;
-    if (op == MAL_POC_ADD && mal_ops_try_add_string_int32(&vm->heap, left, right, &text)) return MAL_OPERATION_RESULT(text);
-    if (op >= MAL_POC_LT && op <= MAL_POC_GE && mal_value_is_string(left) && mal_value_is_string(right)) {
+    if (op == MAL_POC_ADD && mal_ops_try_add_string_int32(&vm->heap, left, right, &text)) return text;
+    if (op >= MAL_POC_LT && op <= MAL_POC_GE && strings) {
         i32 order = mal_string_compare(mal_value_to_string(left), mal_value_to_string(right));
-        return MAL_OPERATION_RESULT(mal_value_new_boolean(op == MAL_POC_LT ? order < 0 : op == MAL_POC_LE ? order <= 0
-            : op == MAL_POC_GT ? order > 0 : order >= 0));
+        return mal_value_new_boolean(op == MAL_POC_LT ? order < 0 : op == MAL_POC_LE ? order <= 0
+            : op == MAL_POC_GT ? order > 0 : order >= 0);
     }
     if (op < 0 || op >= (int32_t) countof(binary_ops)) abort();
     MalBinaryOp binary = binary_ops[op];
     MalValue result;
     if ((binary == MAL_BIN_EQ || binary == MAL_BIN_NEQ) &&
         mal_vm_try_binary_equality_fast(binary, left, right, &result)) {
-        return MAL_OPERATION_RESULT(result);
+        return result;
     }
-    return MAL_OPERATION_RESULT(mal_vm_binary_op(vm, binary, left, right));
+    return mal_vm_binary_op(vm, binary, left, right);
+}
+
+/** The sum of two strings, by far the commonest, keeps no registers for the other operations. */
+MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
+    MAL_POC_HELPER_VALUES(vm, binary, left, right);
+    if (op == MAL_POC_ADD && mal_value_is_string(left) && mal_value_is_string(right)) {
+        return MAL_OPERATION_RESULT(mal_vm_concat_strings_known(vm, mal_value_to_string(left), mal_value_to_string(right)));
+    }
+    return MAL_OPERATION_RESULT(mal_poc_binary_other(vm, op, left, right));
 }
 
 MalValue mal_poc_append_owned_text(MalVm *vm, MalValue left, MalValue right) {

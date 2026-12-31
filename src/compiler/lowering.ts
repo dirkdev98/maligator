@@ -4719,20 +4719,42 @@ function encode<Relocation>(
 				commitGeneral(index, to);
 			}
 		};
+		/** Has the runtime compare, out of line. */
+		const compareInRuntime = () => {
+			readInto(ARG2, ir.a[index]!);
+			readInto(ARG3, ir.b[index]!);
+			callHelper(HELPERS.binary, (to) => asm.constant32(to, BINARY_CODES[op]!));
+			checkException();
+			if (targets) {
+				asm.branch64Constant("eq", RET, Value.true, T0, afterCall(true));
+				asm.jump(afterCall(false));
+			} else {
+				commitGeneral(index, RET);
+				asm.jump(done);
+			}
+		};
 		/**
-		 * Strict equality with a literal. That is an atom, which no other atom is equal to and
-		 * no other kind of value either, so only a string that isn't one has to be compared.
+		 * Equality with a literal. That is an atom, which no other atom is equal to and, when
+		 * strict, no other kind of value either, so only a string that isn't one has to be
+		 * compared.
 		 */
 		const equalsLiteral = (value: number, literal: number) => {
-			const unequal = op === Op.StrictNe;
+			const unequal = op === Op.StrictNe || op === Op.Ne;
+			const converts = op === Op.Eq || op === Op.Ne;
 			const yes = targets ? (unequal ? targets.falsy : targets.truthy) : asm.label();
 			const no = targets ? (unequal ? targets.truthy : targets.falsy) : asm.label();
 			const slow = asm.label();
 			const from = readBoxed(value, T0);
 			const unit = literalCodeUnit(ir, literal);
 			if (unit === undefined) asm.branch64("eq", from, readBoxed(literal, T1), yes);
-			if (kindsHere(value) !== Type.string)
-				asm.branchClass(from, STRING_CLASS, false, no);
+			if (kindsHere(value) !== Type.string) {
+				const other = converts ? asm.label() : no;
+				asm.branchClass(from, STRING_CLASS, false, other);
+				if (converts)
+					laterAt(other, () => {
+						compareInRuntime();
+					});
+			}
 			asm.payload(T2, from);
 			if (unit === undefined) {
 				asm.load32(TAG, T2, STRING_FLAGS_OFFSET + 4);
@@ -5215,11 +5237,14 @@ function encode<Relocation>(
 			asm.bind(done);
 			return;
 		}
-		if (strict && (ir.op[a] === Op.String || ir.op[b] === Op.String)) {
+		if (equality && (ir.op[a] === Op.String || ir.op[b] === Op.String)) {
 			const value = ir.op[a] === Op.String ? b : a;
-			if ((kindsHere(value) & Type.string) === 0) constantResult(unequal);
-			else equalsLiteral(value, value === a ? b : a);
-			return;
+			const mayBeString = (kindsHere(value) & Type.string) !== 0;
+			if (mayBeString || strict) {
+				if (mayBeString) equalsLiteral(value, value === a ? b : a);
+				else constantResult(unequal);
+				return;
+			}
 		}
 		if (strict) {
 			if (comparesWords(kindsHere(a), kindsHere(b)))
@@ -5247,17 +5272,7 @@ function encode<Relocation>(
 				if (!targets) asm.jump(done);
 			} else asm.jump(slow);
 			asm.bind(slow);
-			readInto(ARG2, a);
-			readInto(ARG3, b);
-			callHelper(HELPERS.binary, (to) => asm.constant32(to, BINARY_CODES[op]!));
-			checkException();
-			if (targets) {
-				asm.branch64Constant("eq", RET, Value.true, T0, afterCall(true));
-				asm.jump(afterCall(false));
-			} else {
-				commitGeneral(index, RET);
-				asm.jump(done);
-			}
+			compareInRuntime();
 		});
 		asm.bind(done);
 	};

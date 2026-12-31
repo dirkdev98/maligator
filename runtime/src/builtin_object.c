@@ -906,6 +906,16 @@ MalValue mal_builtin_object_define_property_fields(MalVm *vm, const MalValue *ar
     }
     if (recipe != 0) abort();
 
+    const u32 accessors = 1u << DESCRIPTOR_GET | 1u << DESCRIPTOR_SET;
+    // The watched objects have no field that the literal could inherit.
+    const bool data = (presence & accessors) == 0 && mal_vm_watched_objects_intact(vm);
+    MalPropertyFlags flags = MAL_PROPERTY_NONE;
+    if (mal_value_is_truthy(fields[DESCRIPTOR_ENUMERABLE])) flags |= MAL_PROPERTY_ENUMERABLE;
+    if (mal_value_is_truthy(fields[DESCRIPTOR_CONFIGURABLE])) flags |= MAL_PROPERTY_CONFIGURABLE;
+    if (mal_value_is_truthy(fields[DESCRIPTOR_WRITABLE])) flags |= MAL_PROPERTY_WRITABLE;
+    if (data && mal_object_define_cached(mal_value_to_object(target), key, fields[DESCRIPTOR_VALUE], flags)) return target;
+    const MalShape *before = data ? mal_object_shape(mal_value_to_object(target)) : nullptr;
+
     MalValue roots[] = {target, key.value, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
@@ -929,11 +939,8 @@ MalValue mal_builtin_object_define_property_fields(MalVm *vm, const MalValue *ar
         .has_writable = (presence & (1u << DESCRIPTOR_WRITABLE)) != 0,
         .has_get = (presence & (1u << DESCRIPTOR_GET)) != 0,
         .has_set = (presence & (1u << DESCRIPTOR_SET)) != 0,
-        .desc = mal_intrinsic_data_desc(fields[DESCRIPTOR_VALUE], MAL_PROPERTY_NONE),
+        .desc = mal_intrinsic_data_desc(fields[DESCRIPTOR_VALUE], flags),
     };
-    if (mal_value_is_truthy(fields[DESCRIPTOR_ENUMERABLE])) parsed.desc.flags |= MAL_PROPERTY_ENUMERABLE;
-    if (mal_value_is_truthy(fields[DESCRIPTOR_CONFIGURABLE])) parsed.desc.flags |= MAL_PROPERTY_CONFIGURABLE;
-    if (mal_value_is_truthy(fields[DESCRIPTOR_WRITABLE])) parsed.desc.flags |= MAL_PROPERTY_WRITABLE;
     if (!mal_value_is_undefined(fields[DESCRIPTOR_GET]) && !mal_value_is_callable(fields[DESCRIPTOR_GET])) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Getter must be a function");
         goto done;
@@ -960,6 +967,8 @@ MalValue mal_builtin_object_define_property_fields(MalVm *vm, const MalValue *ar
     if (!accepted && vm->completion.kind != MAL_COMPLETION_THROW) {
         mal_error_throw_refused(vm, roots[0], key, MAL_REFUSED_DEFINE);
     }
+    if (accepted && before != nullptr)
+        mal_object_note_defined_property(mal_value_to_object(roots[0]), before, key, flags);
 
 done:
     mal_gc_unroot(&span);
