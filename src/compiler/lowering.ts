@@ -285,6 +285,7 @@ import type {
 import type { FieldType } from "./ir.ts";
 import type { KindEntry } from "./kind-entry.ts";
 import { layoutSymbols, typeSymbols } from "./layout-symbols.ts";
+import { likelyStrings } from "./likely-strings.ts";
 import { forEachLiveIn, liveAfter, markedLiveIn, RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
 import { loopHomes, REGION_BARRIER } from "./loop-homes.ts";
@@ -2729,6 +2730,7 @@ function encode<Relocation>(
 	let handler = exceptionExit;
 	/** The operation whose code is being emitted. */
 	let site = 0;
+	let isLikelyString: ((value: number) => boolean) | undefined;
 	/**
 	 * The vector or context allocated by the last operation of the block that can collect,
 	 * or -1. A store into it needs no barrier: it holds nothing yet, and no value is
@@ -7611,23 +7613,25 @@ function encode<Relocation>(
 		current.rep[value] === BOXED &&
 		!isConstant(ir.op[value]!) &&
 		(kindsHere(value) & (Type.string | Type.object | Type.bigint | Type.symbol)) !== 0;
-	const loadHeapLow = (into = TAG) => asm.constant64(into, Value.heapLow);
-	/** `cell` = what `word` references when that has heap type `type`; else branches to `miss`. */
+	/** `cell` = what `word` references when that is an object of heap type `type`; else branches to `miss`. */
 	const requireCell = (
 		cell: General,
 		word: General,
 		type: number,
 		miss: number,
 		value?: number,
-		heapLow?: General,
 	) => {
-		if (value === undefined || !alreadyHeap(value)) {
-			const failed = value === undefined ? miss : failing(value, word, miss);
-			if (heapLow === undefined)
-				asm.branch64Constant("lo", word, Value.heapLow, TAG, failed);
-			else asm.branch64("lo", word, heapLow, failed);
+		if (value !== undefined && alreadyHeap(value)) asm.payload(cell, word);
+		else {
+			const isFunction = type === heapType.function || type === heapType.nativeFunction;
+			const valueClass = isFunction ? CALLABLE_CLASS : OBJECT_CLASS;
+			asm.takeClass(
+				cell,
+				word,
+				valueClass,
+				value === undefined ? miss : failing(value, word, miss),
+			);
 		}
-		asm.payload(cell, word);
 		asm.load8(TAG, cell, HEAP_TYPE_OFFSET);
 		asm.branch32Immediate("ne", TAG, type, miss);
 	};
@@ -9314,27 +9318,11 @@ function encode<Relocation>(
 			asm.branch64Constant("ne", readBoxed(callee, T1), Value.empty, TAG, miss);
 			asm.payload(CELL, readBoxed(receiver, T1));
 		} else {
-			const bound = alreadyHeap(callee) || alreadyHeap(receiver) ? undefined : ROW;
-			if (bound !== undefined) loadHeapLow(bound);
-			requireCell(
-				CELL,
-				readBoxed(callee, T1),
-				heapType.nativeFunction,
-				miss,
-				callee,
-				bound,
-			);
+			requireCell(CELL, readBoxed(callee, T1), heapType.nativeFunction, miss, callee);
 			asm.symbolAddress(WORD, callback);
 			asm.load64(TAG, CELL, NATIVE_CALLBACK_OFFSET);
 			asm.branch64("ne", TAG, WORD, miss);
-			requireCell(
-				CELL,
-				readBoxed(receiver, T1),
-				heapType.dataView,
-				miss,
-				receiver,
-				bound,
-			);
+			requireCell(CELL, readBoxed(receiver, T1), heapType.dataView, miss, receiver);
 		}
 		asm.load64(ROW, CELL, DATA_VIEW_BUFFER_OFFSET);
 		asm.load32(TAG, ROW, ARRAY_BUFFER_STATE_OFFSET);
@@ -12917,27 +12905,39 @@ function encode<Relocation>(
 						!string && (analysis.repeats[block] === 1 || likelyView(ir, index) >= 0)
 							? asm.label()
 							: miss;
-					const readLength = () => {
+					const measured = asm.label();
+					// Only an Array can have a length that is no int32.
+					const loadArrayLength = () => {
+						asm.load32(LOADED, CELL, ARRAY_LENGTH_OFFSET);
+						asm.branchBit(LOADED, 31, true, miss);
+					};
+					if (string) {
 						asm.payload(CELL, object);
 						asm.load32(LOADED, CELL, STRING_LENGTH_OFFSET);
-					};
-					if (string) readLength();
-					else {
-						const measured = asm.label();
-						const maybeString = mayBeString(receiver);
-						if (maybeString) {
-							const array = asm.label();
-							asm.takeClass(CELL, object, STRING_CLASS, asm.near(array));
+					} else if (!mayBeString(receiver)) {
+						arrayReceiver(receiver, object, view);
+						loadArrayLength();
+					} else if ((isLikelyString ??= likelyStrings(ir))(receiver)) {
+						const array = asm.label();
+						asm.takeClass(CELL, object, STRING_CLASS, failing(receiver, object, array));
+						asm.load32(LOADED, CELL, STRING_LENGTH_OFFSET);
+						laterAt(array, () => {
+							arrayReceiver(receiver, object, view, STRING_CLASS);
+							loadArrayLength();
+							asm.jump(measured);
+						});
+					} else {
+						const other = asm.label();
+						arrayReceiver(receiver, object, other);
+						loadArrayLength();
+						laterAt(other, () => {
+							asm.branchMissedClass(ARRAY_CLASS, STRING_CLASS, false, view);
+							asm.payload(CELL, object);
 							asm.load32(LOADED, CELL, STRING_LENGTH_OFFSET);
 							asm.jump(measured);
-							asm.bind(array);
-						}
-						arrayReceiver(receiver, object, view, maybeString ? STRING_CLASS : undefined);
-						asm.load32(LOADED, CELL, ARRAY_LENGTH_OFFSET);
-						// Only an Array can have a length that is no int32.
-						asm.branchBit(LOADED, 31, true, miss);
-						asm.bind(measured);
+						});
 					}
+					asm.bind(measured);
 					const compared = comparisonOfLength(index);
 					if (compared !== undefined) {
 						const { test } = compared;
