@@ -272,8 +272,8 @@ export function nativeLibraryInputs(
 }
 
 /**
- * The machine compiler's ordinary direct call is a platform C ABI call. Keep the
- * JS entry and the actual library call in C so Clang handles the target's record,
+ * Compiled code calls the entry of an export like a function of the program. Keep the
+ * entry and the actual library call in C so Clang handles the target's record,
  * variadic and callback ABI using the same headers as contract extraction.
  */
 function compiledBindingSource(
@@ -283,16 +283,15 @@ function compiledBindingSource(
 	const retained = new Set(unit.exports);
 	return [
 		unit.source,
-		"struct MalEnv;",
 		...entry.unit.exports.flatMap((name, index) => {
 			const symbol = ffiExportSymbol(entry.contract.name, index);
 			// Keep the module's cell layout stable when another module changes which
 			// exports it reads. Unobserved cells need no native function or constant.
 			const body = retained.has(name)
-				? `return mal_ffi_export(vm, &mal_ffi_library, ${JSON.stringify(name)});`
-				: "(void) vm; return mal_ffi_undefined();";
+				? `MAL_FFI_ENTRY_RETURN(vm, mal_ffi_export(vm, &mal_ffi_library, ${JSON.stringify(name)}));`
+				: "return mal_ffi_undefined();";
 			return [
-				`MalValue ${symbol}(MalVm *vm, MalValue, const MalValue *, int32_t, MalValue, struct MalEnv *, MalValue, void *) {`,
+				`MAL_FFI_COMPILED_CALL MalValue ${symbol}(MAL_FFI_ENTRY_PARAMETERS) {`,
 				`	${body}`,
 				"}",
 			];

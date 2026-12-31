@@ -63,6 +63,35 @@ typedef struct MalFfiLibrary {
 /* Materialize an export of a statically linked C module in the current isolate. */
 MalValue mal_ffi_export(MalVm *vm, const MalFfiLibrary *library, const char *name);
 
+/*
+ * The function that compiled code calls to read an export. It is entered like a function of
+ * the program: the VM comes in the register that compiled code keeps it in, and the caller
+ * doesn't test for an exception, so one that is pending has to return to its handler.
+ */
+#if defined(__aarch64__) || defined(__x86_64__)
+#define MAL_FFI_COMPILED_CALL __attribute__((swiftcall))
+#define MAL_FFI_COMPILED_VM __attribute__((swift_context))
+#else
+#define MAL_FFI_COMPILED_CALL
+#define MAL_FFI_COMPILED_VM
+#endif
+struct MalEnv;
+#define MAL_FFI_ENTRY_PARAMETERS \
+    MalValue this_value, int32_t arg_count, const MalValue *args, MalValue new_target, \
+    struct MalEnv *env, MalValue callee, void *entry_state, MAL_FFI_COMPILED_VM MalVm *vm
+typedef MAL_FFI_COMPILED_CALL MalValue (*MalFfiEntry)(MAL_FFI_ENTRY_PARAMETERS);
+
+/** Makes the entry with the frame record at `frame` return a pending exception to its caller. */
+void mal_ffi_leave_entry(MalVm *vm, void *frame);
+
+/** Returns `value` from an entry, once per call. */
+#define MAL_FFI_ENTRY_RETURN(vm, value) \
+    do { \
+        const MalValue mal_ffi_result = (value); \
+        mal_ffi_leave_entry(vm, __builtin_frame_address(0)); \
+        return mal_ffi_result; \
+    } while (0)
+
 /** How a property load reads a scalar field without calling its getter. */
 typedef enum MalFfiFieldScalar {
     /** Only the getter reads the field. */

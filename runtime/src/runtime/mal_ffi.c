@@ -34,6 +34,7 @@
 static_assert(sizeof(MalFfiRoots) == sizeof(MalRootSpan));
 static_assert(offsetof(MalFfiRoots, slots) == offsetof(MalRootSpan, slots));
 static_assert(offsetof(MalFfiRoots, count) == offsetof(MalRootSpan, count));
+static_assert(_Generic((MalFfiEntry) nullptr, MalCompiledFunction: true, default: false));
 static_assert(MAL_FFI_VALUE_TAG_BASE == MAL_VALUE_TAG_BASE);
 static_assert(MAL_FFI_VALUE_CLASS_MASK == MAL_VALUE_CLASS_MASK);
 static_assert(MAL_FFI_VALUE_INT32 == MAL_VALUE_INT32);
@@ -5147,6 +5148,10 @@ static MalValue ffi_export_named(MalVm *vm, const MalFfiLibrary *library, const 
 MalValue mal_ffi_export(MalVm *vm, const MalFfiLibrary *library, const char *name) {
     ffi_register_runtime();
     return ffi_export_named(vm, library, name);
+}
+
+void mal_ffi_leave_entry(MalVm *vm, void *frame) {
+    if (vm->completion.kind == MAL_COMPLETION_THROW) mal_vm_return_to_handler(vm, frame);
 }
 
 void mal_ffi_install(
