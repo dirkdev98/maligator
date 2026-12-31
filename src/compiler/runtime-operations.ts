@@ -1893,6 +1893,7 @@ const STANDALONE_HELPERS: Partial<Record<Exclude<HelperRole, "toString">, Operat
 			traces: false,
 		}),
 		enter: row(Type.boolean, RAISES, uses(), { answer: "flag" }),
+		loopBoundary: row(Type.boolean, RAISES, uses(), { answer: "flag" }),
 		// The exception it is called for stays, and the function that calls it only returns.
 		leaveThrown: row(Type.undefined, READS | WRITES, uses(), {
 			exception: "always",

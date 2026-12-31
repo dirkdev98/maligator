@@ -431,6 +431,23 @@ struct MalGcState {
     MalVm *vm;
     MalGcProcessParticipant *process;
     bool process_pressure;
+    /* The original trigger remains the debt; the allocator rearms at the hard limit. */
+    usize boundary_soft_at;
+    uptr boundary_frame;
+    const MalFiber *boundary_fiber;
+    bool boundary_is_host;
+    uptr boundary_return;
+    MalGcHostTurn *host_turn;
+    usize trigger_base;
+    usize boundary_delay;
+    usize last_boundary_at;
+    usize last_minor_promoted;
+    uptr boundary_backoff_return;
+    usize boundary_backoff_until;
+    usize boundary_backoff_bytes;
+    u64 boundary_waits;
+    u64 boundary_collections;
+    u64 boundary_forced;
     /* Lowest mutator stack address of the current pause, after its callee-saved
      * registers were spilled; zero outside a pause. */
     uptr conservative_stack_low;
@@ -952,6 +969,11 @@ static void mal_gc_print_stats_now(void) {
             (unsigned long long) mal_object_slot_coallocation_count(),
             (unsigned long long) mal_object_slot_grow_migration_count(),
             (unsigned long long) mal_object_slot_dictionary_migration_count());
+    if (g->boundary_waits != 0)
+        fprintf(stderr, " boundary_waits=%llu boundary_collections=%llu boundary_forced=%llu",
+            (unsigned long long) g->boundary_waits,
+            (unsigned long long) g->boundary_collections,
+            (unsigned long long) g->boundary_forced);
     fprintf(stderr,
             " cycles=%llu sync_backstop=%llu marking_minors=%llu cycle_allocated_bytes=%llu "
             "over_tenure_bytes=%llu "
@@ -1235,6 +1257,8 @@ usize mal_gc_worker_limit(MalVm *vm) {
  * the process has never touched, so a larger one costs short programs page faults,
  * while survival grows the steps of programs that build a large live set anyway. */
 #define MAL_GC_MIN_INCREMENT ((usize) 4 * 1024 * 1024)
+#define MAL_GC_BOUNDARY_MARGIN ((usize) 16 * 1024 * 1024)
+#define MAL_GC_BOUNDARY_BUDGET_MAX (2 * MAL_GC_BOUNDARY_MARGIN)
 /* The allocation increment otherwise follows twice the live set, so a large heap
  * carves fresh blocks for hundreds of megabytes of young cells between minors. On
  * native self-compile this cap cut peak footprint by a fifth and the longest minor
@@ -4466,9 +4490,35 @@ static void mal_gc_deferred_sweep_pause(MalVm *vm, usize max_cells, u64 *finaliz
 
 // --- Synchronous (stop-the-world) collection -------------------------------
 
+uptr mal_gc_loop_boundary(const MalVm *vm) {
+    const MalGcState *g = vm->gc;
+    if (g == nullptr || g->boundary_frame == 0 || g->boundary_is_host ||
+            g->boundary_fiber != vm->current_fiber)
+        return UINTPTR_MAX;
+    return g->boundary_frame;
+}
+
+static void mal_gc_clear_boundary(MalVm *vm) {
+    if (g_gc->boundary_frame == 0) return;
+    g_gc->boundary_frame = 0;
+    g_gc->boundary_fiber = nullptr;
+    mal_vm_sync_entry_stack_limit(vm);
+}
+
+void mal_gc_retire_boundary_stack(MalVm *vm, const MalFiber *fiber) {
+    MalGcState *g = vm->gc;
+    if (g == nullptr || g->boundary_frame == 0 || g->boundary_fiber != fiber) return;
+    vm->heap.next_gc_at = g->boundary_soft_at;
+    mal_gc_clear_boundary(vm);
+    mal_gc_request_safepoint(g->poll_target);
+}
+
 /* Collect again only after twice the live set of allocation, with a floor. */
-static usize mal_gc_advance_trigger(MalVm *vm) {
+static usize mal_gc_advance_trigger(MalVm *vm, usize minor_budget) {
+    mal_gc_clear_boundary(vm);
+    g_gc->trigger_base = vm->heap.bytes_allocated;
     usize grow = vm->heap.live_bytes > SIZE_MAX / 2 ? SIZE_MAX : vm->heap.live_bytes * 2;
+    if (grow < minor_budget) grow = minor_budget;
     if (g_gc->nursery_max_bytes != 0 && grow > g_gc->nursery_max_bytes)
         grow = g_gc->nursery_max_bytes;
     if (grow < MAL_GC_MIN_INCREMENT) {
@@ -4559,7 +4609,27 @@ static u64 mal_gc_trace_remembered_counted(MalHeapHeader *owner, u64 start_ns) {
 
 static void mal_gc_keep_cycle_young(MalGcThreadContext *ctx, const struct MalGcMarkLists *major);
 
-static void mal_gc_collect_sync(MalVm *vm, bool major) {
+/* Amortize an effective pause over the work that produced its garbage. The delay
+ * measures how far a turn ran past the ordinary trigger, so small turns cannot
+ * keep inflating the budget just because several of them fit between collections. */
+static usize mal_gc_boundary_budget(MalVm *vm, usize freed, usize promoted) {
+    const usize allocated = vm->heap.bytes_allocated;
+    const usize delayed = allocated - g_gc->boundary_soft_at;
+    const usize sampled = delayed < MAL_GC_BOUNDARY_MARGIN ? delayed : MAL_GC_BOUNDARY_MARGIN;
+    const usize span = allocated - g_gc->trigger_base;
+    g_gc->boundary_delay = g_gc->last_boundary_at != g_gc->trigger_base ? sampled
+        : (3 * g_gc->boundary_delay + sampled) / 4;
+    g_gc->last_boundary_at = allocated;
+
+    usize budget = MAL_GC_MIN_INCREMENT + 2 * g_gc->boundary_delay;
+    if (budget > MAL_GC_BOUNDARY_BUDGET_MAX) budget = MAL_GC_BOUNDARY_BUDGET_MAX;
+    if (span < budget && span * 3 / 2 < budget) budget = span * 3 / 2;
+    if (freed == 0) return 0;
+    const double efficiency = (double) freed / ((double) freed + 4.0 * (double) promoted);
+    return (usize) ((double) budget * efficiency);
+}
+
+static void mal_gc_collect_sync(MalVm *vm, bool major, bool at_boundary) {
     usize live_before = vm->heap.live_bytes;
     u64 minor_mark_start = g_gc->stats_enabled && !major ? mal_monotonic_now_ns() : 0;
     g_gc->grey_count = 0;
@@ -4628,8 +4698,9 @@ static void mal_gc_collect_sync(MalVm *vm, bool major) {
     u64 minor_sweep_start = g_gc->stats_enabled && !major ? mal_monotonic_now_ns() : 0;
     if (minor_sweep_start != 0) g_gc->minor_mark_ns += minor_sweep_start - minor_mark_start;
 
+    usize freed = 0;
     if (!major) {
-        mal_heap_sweep_minor(&vm->heap, mal_gc_finalize_cell);
+        freed = mal_heap_sweep_minor(&vm->heap, mal_gc_finalize_cell);
         if (g_gc->stats_enabled) {
             g_gc->minor_cells_inspected = vm->heap.minor_cells_inspected;
             g_gc->minor_blocks_inspected = vm->heap.minor_blocks_inspected;
@@ -4641,13 +4712,14 @@ static void mal_gc_collect_sync(MalVm *vm, bool major) {
     if (minor_sweep_start != 0) {
         g_gc->minor_sweep_ns += mal_monotonic_now_ns() - minor_sweep_start;
     }
+    usize promoted = 0;
     if (major) {
         g_gc->last_major_live_bytes = vm->heap.live_bytes;
         g_gc->last_major_raw_owned_bytes = vm->heap.current_usage.raw_owned_bytes;
         g_gc->last_major_backing_store_bytes = mal_heap_backing_store_bytes(&vm->heap);
         g_gc->promotion_debt = 0;
     } else if (vm->heap.live_bytes > live_before) {
-        usize promoted = vm->heap.live_bytes - live_before;
+        promoted = vm->heap.live_bytes - live_before;
         g_gc->promotion_debt += promoted;
         g_gc->promoted_bytes += promoted;
     }
@@ -4662,7 +4734,8 @@ static void mal_gc_collect_sync(MalVm *vm, bool major) {
     }
     if (g_gc->census_enabled && major) mal_gc_print_census(vm, "major");
 
-    mal_gc_advance_trigger(vm);
+    g_gc->last_minor_promoted = promoted;
+    mal_gc_advance_trigger(vm, at_boundary ? mal_gc_boundary_budget(vm, freed, promoted) : 0);
 
 	if (g_gc->stats_enabled) {
         g_gc->collections++;
@@ -4773,7 +4846,7 @@ static void mal_gc_minor_during_cycle(MalVm *vm) {
     mal_gc_workers_collect_batch(g_gc, true);
     MalGcMarkLists major = mal_gc_swap_mark_lists((MalGcMarkLists) {0});
     if (g_gc->cycle_young) g_gc->cycle_lists = &major;
-    mal_gc_collect_sync(vm, false);
+    mal_gc_collect_sync(vm, false, false);
     g_gc->cycle_lists = nullptr;
     g_gc->cycle_young = false;
     // The minor's weak pass ends the barrier as a remark would; the cycle still marks.
@@ -4798,7 +4871,7 @@ static void mal_gc_minor_during_cycle(MalVm *vm) {
 static void mal_gc_cycle_begin(MalVm *vm) {
     // Keep another nursery's allocation headroom beyond the next minor, so a
     // marking minor can run before the backstop.
-    mal_gc_advance_trigger(vm);
+    mal_gc_advance_trigger(vm, 0);
     usize grow = vm->heap.next_gc_at - vm->heap.bytes_allocated;
     g_gc->backstop_at = grow > SIZE_MAX - vm->heap.next_gc_at
         ? SIZE_MAX : vm->heap.next_gc_at + grow;
@@ -4926,7 +4999,7 @@ static void mal_gc_cycle_finish_sweep(MalVm *vm) {
         mal_gc_verify(vm);
     }
     if (g_gc->census_enabled) mal_gc_print_census(vm, "major");
-    mal_gc_advance_trigger(vm);
+    mal_gc_advance_trigger(vm, 0);
 
     if (g_gc->stats_enabled) {
         g_gc->collections++;
@@ -5054,7 +5127,7 @@ static void mal_gc_cycle_finish_sync(MalVm *vm) {
  * callee-saved registers into this frame puts register-held values on the stack
  * the conservative scan reads, which ends below this frame's locals. */
 static __attribute__((noinline)) void mal_gc_pause_with_native_roots(
-    MalVm *vm, void (*pause)(MalVm *)
+    MalVm *vm, void (*pause)(MalVm *, uptr), uptr frame
 ) {
     __builtin_unwind_init();
     uptr marker = 0;
@@ -5066,11 +5139,12 @@ static __attribute__((noinline)) void mal_gc_pause_with_native_roots(
         g_gc->conservative_stack_frame = (uptr) __builtin_frame_address(0);
 #endif
     }
-    pause(vm);
+    pause(vm, frame);
     g_gc->conservative_stack_low = previous;
 }
 
-static void mal_gc_finish_pending_pause(MalVm *vm) {
+static void mal_gc_finish_pending_pause(MalVm *vm, uptr frame) {
+    (void) frame;
     u64 start_ns = mal_gc_pause_begin(vm, true);
     mal_gc_cycle_finish_sync(vm);
     mal_gc_pause_end(vm, true, MAL_GC_PAUSE_FINISH_PENDING, start_ns);
@@ -5089,7 +5163,7 @@ bool mal_gc_finish_pending_cycle(MalVm *vm) {
         mal_gc_deferred_sweep_pause(vm, (usize) -1, &g_gc->deferred_idle_cells);
         return true;
     }
-    mal_gc_pause_with_native_roots(vm, mal_gc_finish_pending_pause);
+    mal_gc_pause_with_native_roots(vm, mal_gc_finish_pending_pause, 0);
     return true;
 }
 
@@ -5099,13 +5173,14 @@ bool mal_gc_finish_pending_cycle(MalVm *vm) {
  * objects that died after it began (SATB floating garbage) — and then run a fresh
  * synchronous major, which snapshots the CURRENT roots and reclaims that floating
  * garbage too. So gc() matches the STW collector's "reclaim everything dead now". */
-static void mal_gc_collect_pause(MalVm *vm) {
+static void mal_gc_collect_pause(MalVm *vm, uptr frame) {
+    (void) frame;
     u64 start_ns = mal_gc_pause_begin(vm, true);
     g_gc->collection_index++;
     if (g_gc->phase != MAL_GC_PHASE_IDLE) {
         mal_gc_cycle_finish_sync(vm);
     }
-    mal_gc_collect_sync(vm, true); // fresh full major over the current snapshot
+    mal_gc_collect_sync(vm, true, false); // fresh full major over the current snapshot
     mal_gc_pause_end(vm, true, MAL_GC_PAUSE_EXPLICIT, start_ns);
 }
 
@@ -5116,7 +5191,7 @@ void mal_gc_expect_explicit_collections(MalVm *vm) {
 void mal_gc_collect(MalVm *vm) {
     if (g_gc_vm != vm) abort();
     mal_gc_expect_explicit_collections(vm);
-    mal_gc_pause_with_native_roots(vm, mal_gc_collect_pause);
+    mal_gc_pause_with_native_roots(vm, mal_gc_collect_pause, 0);
 }
 
 /* Advance an in-flight cycle by one step, or (if idle) decide whether a collection
@@ -5176,7 +5251,101 @@ static void mal_gc_stress_choose_cells(MalVm *vm) {
     if (!watched) mal_heap_offer_cells(&vm->heap);
 }
 
-static void mal_gc_incremental_safepoint(MalVm *vm) {
+#define MAL_GC_BOUNDARY_BACKOFF_MAX ((usize) 1024 * 1024 * 1024)
+
+static usize mal_gc_allocation_after(usize at, usize bytes) {
+    return bytes > SIZE_MAX - at ? SIZE_MAX : at + bytes;
+}
+
+#if MAL_NATIVE_FRAME_WALK
+/* Frame ordering is valid up to this stack's top, including when a fiber suspended
+ * another compiled loop. Only the running stack can deliver the deferred poll. */
+__attribute__((no_sanitize("address", "thread")))
+static bool mal_gc_wait_for_boundary(MalVm *vm, uptr reached) {
+    if (!vm->native_boundary_polls || g_gc->conservative_stack_frame == 0) return false;
+
+    const uptr top = mal_gc_fiber_stack_top(vm, vm->current_fiber);
+    if (top < 2 * sizeof(uptr)) return false;
+    uptr selected = 0;
+    bool host = false;
+    for (const MalGcHostTurn *turn = g_gc->host_turn; turn != nullptr; turn = turn->previous) {
+        if (turn->fiber == vm->current_fiber) {
+            selected = turn->frame;
+            host = true;
+        }
+    }
+
+    uptr candidate = 0;
+    if (!host) {
+        // With little promotion an ordinary pause already reuses the nursery. Probe
+        // a loop only when that pause carried enough young data into the old heap.
+        const bool kept_a_boundary = g_gc->last_boundary_at != 0 &&
+            g_gc->last_boundary_at == g_gc->trigger_base;
+        if (!kept_a_boundary && g_gc->last_minor_promoted < MAL_GC_MIN_INCREMENT / 64) return false;
+        uptr frame = g_gc->conservative_stack_frame;
+        uptr resumes = 0;
+        while (frame <= top - 2 * sizeof(uptr) && frame % sizeof(uptr) == 0) {
+            const MalNativeReturn *site = vm->native_return(vm, resumes);
+            if (site != nullptr && site->in_loop) {
+                selected = frame;
+                candidate = resumes;
+            }
+            const uptr *record = (const uptr *) frame;
+            if (record[0] <= frame) break;
+            frame = record[0];
+            resumes = record[1];
+        }
+    }
+
+    const usize allocated = vm->heap.bytes_allocated;
+    if (selected <= reached ||
+            (candidate == g_gc->boundary_backoff_return && allocated < g_gc->boundary_backoff_until))
+        return false;
+    const usize soft = vm->heap.next_gc_at;
+    const usize budget = soft > g_gc->trigger_base ? soft - g_gc->trigger_base : 0;
+    const usize margin = budget > MAL_GC_BOUNDARY_MARGIN ? budget : MAL_GC_BOUNDARY_MARGIN;
+    usize hard = mal_gc_allocation_after(soft, margin);
+    if (g_gc->nursery_max_bytes != 0) {
+        const usize cap = mal_gc_allocation_after(g_gc->trigger_base, g_gc->nursery_max_bytes);
+        if (hard > cap) hard = cap;
+    }
+    if (allocated >= hard) return false;
+    g_gc->boundary_frame = selected;
+    g_gc->boundary_fiber = vm->current_fiber;
+    g_gc->boundary_is_host = host;
+    g_gc->boundary_return = candidate;
+    g_gc->boundary_soft_at = soft;
+    g_gc->boundary_waits++;
+    vm->heap.next_gc_at = hard;
+    mal_vm_sync_entry_stack_limit(vm);
+    return true;
+}
+#else
+static bool mal_gc_wait_for_boundary(MalVm *vm, uptr reached) {
+    (void) vm;
+    (void) reached;
+    return false;
+}
+#endif
+
+static void mal_gc_boundary_backoff(usize allocated) {
+    const uptr site = g_gc->boundary_return;
+    usize bytes = MAL_GC_BOUNDARY_MARGIN;
+    if (site == g_gc->boundary_backoff_return && g_gc->boundary_backoff_bytes != 0) {
+        bytes = g_gc->boundary_backoff_bytes * 2;
+        if (bytes > MAL_GC_BOUNDARY_BACKOFF_MAX) bytes = MAL_GC_BOUNDARY_BACKOFF_MAX;
+    }
+    g_gc->boundary_backoff_return = site;
+    g_gc->boundary_backoff_bytes = bytes;
+    g_gc->boundary_backoff_until = mal_gc_allocation_after(allocated, bytes);
+}
+
+static bool mal_gc_boundary_reached(const MalVm *vm, uptr frame) {
+    const MalGcState *g = vm->gc;
+    return g->boundary_frame != 0 && frame >= g->boundary_frame && g->boundary_fiber == vm->current_fiber;
+}
+
+static void mal_gc_incremental_safepoint(MalVm *vm, uptr frame) {
     if (g_gc_vm != vm) abort();
     bool polled = mal_gc_poll;
     if (g_gc->stress_interval == 0) {
@@ -5198,7 +5367,7 @@ static void mal_gc_incremental_safepoint(MalVm *vm) {
             g_gc->stress_counter = 0;
             bool major = (g_gc->collection_index++ % g_gc->major_every) == 0;
             u64 start_ns = mal_gc_pause_begin(vm, major);
-            mal_gc_collect_sync(vm, major);
+            mal_gc_collect_sync(vm, major, false);
             mal_gc_pause_end(vm, major,
                 major ? MAL_GC_PAUSE_STRESS_MAJOR : MAL_GC_PAUSE_STRESS_MINOR, start_ns);
             mal_gc_stress_choose_cells(vm);
@@ -5231,18 +5400,21 @@ static void mal_gc_incremental_safepoint(MalVm *vm) {
         return;
     }
 
-    if (!polled && !pressure) {
-        return;
-    }
+    const bool arrived = mal_gc_boundary_reached(vm, frame);
+    if (!polled && !pressure && !arrived) return;
     bool buffers_due = mal_heap_backing_store_bytes(&vm->heap) >= vm->heap.next_backing_store_gc_at;
-    if (!pressure && !buffers_due && vm->heap.bytes_allocated < vm->heap.next_gc_at) {
-        return; // polled for preemption only; nothing owed
+    if (!pressure && !buffers_due && !arrived && vm->heap.bytes_allocated < vm->heap.next_gc_at) {
+        if (g_gc->boundary_frame != 0) mal_vm_sync_entry_stack_limit(vm);
+        return;
     }
     // The decision below reads storage that deferred finalizers release.
     if (vm->heap.deferred_blocks != nullptr) {
         mal_gc_deferred_sweep_pause(vm, (usize) -1, &g_gc->deferred_deadline_cells);
         buffers_due = mal_heap_backing_store_bytes(&vm->heap) >= vm->heap.next_backing_store_gc_at;
-        if (!pressure && !buffers_due && vm->heap.bytes_allocated < vm->heap.next_gc_at) return;
+        if (!pressure && !buffers_due && !arrived && vm->heap.bytes_allocated < vm->heap.next_gc_at) {
+            if (g_gc->boundary_frame != 0) mal_vm_sync_entry_stack_limit(vm);
+            return;
+        }
     }
 
     // Promotions and growing side buffers can both add old garbage. A cycle reclaims
@@ -5270,11 +5442,19 @@ static void mal_gc_incremental_safepoint(MalVm *vm) {
             buffer_growth >= buffer_major_debt ||
             (pressure && raw_growth >= required_debt - g_gc->promotion_debt);
     if (!major) {
+        if (g_gc->boundary_frame == 0 && !pressure && !buffers_due && !mal_gc_termination &&
+                mal_gc_wait_for_boundary(vm, frame)) return;
+        if (g_gc->boundary_frame != 0) {
+            if (arrived) g_gc->boundary_collections++;
+            else if (vm->heap.bytes_allocated >= vm->heap.next_gc_at) {
+                g_gc->boundary_forced++;
+                mal_gc_boundary_backoff(vm->heap.bytes_allocated);
+            }
+        }
         g_gc->process_pressure = false;
-        // Minor: STW-inline, exactly as today (short by construction).
         g_gc->collection_index++;
         u64 start_ns = mal_gc_pause_begin(vm, false);
-        mal_gc_collect_sync(vm, false);
+        mal_gc_collect_sync(vm, false, arrived && !pressure && !buffers_due);
         mal_gc_pause_end(vm, false, MAL_GC_PAUSE_MINOR, start_ns);
         return;
     }
@@ -5285,10 +5465,10 @@ static void mal_gc_incremental_safepoint(MalVm *vm) {
     mal_gc_pause_end(vm, true, MAL_GC_PAUSE_MAJOR_SLICE, start_ns);
 }
 
-static void gc_safepoint_step(MalVm *vm);
+static void gc_safepoint_step(MalVm *vm, uptr frame);
 
-void mal_gc_safepoint(MalVm *vm) {
-    mal_gc_pause_with_native_roots(vm, gc_safepoint_step);
+static void mal_gc_safepoint_at(MalVm *vm, uptr frame) {
+    mal_gc_pause_with_native_roots(vm, gc_safepoint_step, frame);
     // Preemption: this is a safe point to switch fibers (no un-rooted native frame is
     // live — the gate in the step). It runs after the pause so a collection never
     // scans one fiber's stack from another's captured boundary.
@@ -5299,7 +5479,31 @@ void mal_gc_safepoint(MalVm *vm) {
     if (mal_gc_termination) mal_isolate_request_poll(mal_isolate_locals());
 }
 
-static void gc_safepoint_step(MalVm *vm) {
+void mal_gc_safepoint(MalVm *vm) {
+    mal_gc_safepoint_at(vm, 0);
+}
+
+void mal_gc_safepoint_at_loop(MalVm *vm, uptr frame) {
+    if (mal_gc_entry_poll_due()) mal_gc_safepoint_at(vm, frame);
+    mal_vm_sync_entry_stack_limit(vm);
+}
+
+void mal_gc_enter_host_turn(MalVm *vm, MalGcHostTurn *turn, uptr frame) {
+    *turn = (MalGcHostTurn) { vm->gc->host_turn, vm->current_fiber, frame };
+    vm->gc->host_turn = turn;
+}
+
+void mal_gc_host_turn_boundary(MalVm *vm, const MalGcHostTurn *turn, bool service_poll) {
+    if ((service_poll && mal_gc_poll) || mal_gc_boundary_reached(vm, turn->frame))
+        mal_gc_safepoint_at(vm, turn->frame);
+}
+
+void mal_gc_leave_host_turn(MalVm *vm, MalGcHostTurn *turn) {
+    mal_gc_host_turn_boundary(vm, turn, false);
+    vm->gc->host_turn = turn->previous;
+}
+
+static void gc_safepoint_step(MalVm *vm, uptr frame) {
     // An unrooted builtin may hold a derived pointer after losing its owner.
     // Wait until it returns or publishes roots for the temporaries it retains.
 	if (vm->gc_native_frames != 0) {
@@ -5317,14 +5521,14 @@ static void gc_safepoint_step(MalVm *vm) {
 #endif
         // A fresh major retires unused cursor cells and reclaims floating garbage
         // from an in-flight cycle before we judge the surviving heap.
-        mal_gc_collect_pause(vm);
+        mal_gc_collect_pause(vm, 0);
         if (mal_heap_over_limit(&vm->heap)) {
             vm->heap.heap_limit_exceeded = true;
             mal_gc_request_termination(mal_gc_current_termination_target(), mal_gc_current_poll_target());
         }
         return;
     }
-    mal_gc_incremental_safepoint(vm);
+    mal_gc_incremental_safepoint(vm, frame);
 }
 
 /* Teardown helper: free EVERY cell's owned side allocations (overflow tables,

@@ -162,6 +162,7 @@ import {
 	RootFrame,
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ENTRY_STACK_LIMIT_OFFSET,
+	VM_LOOP_BOUNDARY_OFFSET,
 	RealmFunction,
 	RealmNativeFunction,
 	PlainIntrinsic,
@@ -382,8 +383,9 @@ import type { DataViewAccess } from "./views.ts";
  *
  * Every entry compares the stack pointer with the VM's entry limit once the frame is
  * allocated: below it, the runtime throws a stack overflow or services a collection or
- * termination that waits for the next entry. Loop headers poll the same limit, and so does a
- * return that comes after an allocation since the last call. The runtime polls before it calls
+ * termination that waits for the next entry. Inner loops and returns after an allocation
+ * share the entry limit. Outermost loops compare the frame record with a separate limit
+ * so they can also run a collection that waited for the end of a turn. The runtime polls before it calls
  * a function that isn't compiled, and after the calls it makes for an
  * operation, such as a getter's, so between two safepoints runs at most one path
  * through one body, however deep the recursion it unwinds. Only a loop with a
@@ -2171,9 +2173,8 @@ function planFunction(
 	const takesVector = takes === undefined && (ir.kind !== "module" || resumable);
 	const regionBase = passedSlot + (takesVector ? REGISTER_ARGUMENTS * 8 : 0);
 	const capacity = resumable ? ir.a[ir.op.indexOf(Op.Resume)]! : 0;
-	// A loop that calls nothing never reaches a function entry, so each loop header
-	// polls the entry limit too, or the code of its `CountsBelow` does once per so many
-	// turns. In reverse postorder, an edge that does not go forward enters a loop header.
+	// A loop that calls nothing still needs a poll, either at its header or at a
+	// counted checkpoint. In reverse postorder, a back edge identifies a loop header.
 	const loopHeader = scratch.uint8(ir.blocks);
 	const looping = hasLoop(ir);
 	for (let block = 0; looping && block < ir.blocks; block++) {
@@ -2350,6 +2351,7 @@ function encode<Relocation>(
 		HELD,
 		SPARE,
 		VM,
+		FP,
 		D0,
 		D1,
 		D2,
@@ -2536,7 +2538,8 @@ function encode<Relocation>(
 		return { entry: shownRow + 1, constructs };
 	};
 	const returns: Array<
-		Pick<TakenExit, "shown" | "handler"> & FrameCall & { readonly label: Label }
+		Pick<TakenExit, "shown" | "handler"> &
+			FrameCall & { readonly label: Label; readonly inLoop: boolean }
 	> = [];
 	/** What maps of the frame need besides the values, unless exact roots do without them. */
 	const frameStores: FrameStores | undefined = options.preciseRoots
@@ -2563,7 +2566,19 @@ function encode<Relocation>(
 		if (shown === undefined && (read === undefined || frameStores === undefined))
 			return undefined;
 		const label = asm.label();
-		returns.push({ shown, read, locations: current.location, site, handler: to, label });
+		const inLoop =
+			read !== undefined &&
+			read >= 0 &&
+			(analysis.loops?.innermost[analysis.blockOf[read >>> 1]!] ?? 0) !== 0;
+		returns.push({
+			shown,
+			read,
+			locations: current.location,
+			site,
+			handler: to,
+			label,
+			inLoop,
+		});
 		return label;
 	};
 	/**
@@ -6577,7 +6592,7 @@ function encode<Relocation>(
 	};
 
 	/**
-	 * Services a collection or termination that waits for the next function entry.
+	 * Services a safepoint between iterations. A boundary poll can also settle a minor that waited.
 	 * The stack pointer is the one the entry check passed, so the helper cannot throw a stack
 	 * overflow here; what it leaves pending is a termination, which leaves past
 	 * every handler, as `Op.Exception` sends it.
@@ -6585,13 +6600,21 @@ function encode<Relocation>(
 	const poll = (block: number, at?: number) => {
 		const slow = asm.label();
 		const resume = asm.label();
-		asm.branchStackBelow(VM_ENTRY_STACK_LIMIT_OFFSET, slow);
+		const loops = analysis.loops;
+		const boundary = loops?.innermost[block] === block + 1 && loops.parent[block] === 0;
+		if (boundary) asm.branchFrameAtOrAbove(VM_LOOP_BOUNDARY_OFFSET, slow);
+		else asm.branchStackBelow(VM_ENTRY_STACK_LIMIT_OFFSET, slow);
 		asm.bind(resume);
 		laterAt(slow, () => {
 			let position = at === undefined ? ir.blockStart[block]! : at;
 			while (ir.op[position] === Op.Phi) position++;
 			withMissHomes(2 * position, 2 * position, (restore) => {
-				callHelper(HELPERS.enter, undefined, { taker: { poll: block } });
+				const taker = { poll: block };
+				if (boundary)
+					callHelper(HELPERS.loopBoundary, (to) => asm.move64(to, FP), {
+						taker,
+					});
+				else callHelper(HELPERS.enter, undefined, { taker });
 				leaveUnlessEntered();
 				restore();
 				asm.jump(resume);
@@ -12749,7 +12772,8 @@ function encode<Relocation>(
 					returns,
 				);
 	const table = encodePositions(inputs.positions, {
-		returns: returns.map(({ shown, handler: to, label }, index) => ({
+		returns: returns.map(({ shown, handler: to, label, inLoop }, index) => ({
+			inLoop,
 			offset: asm.labelOffset(label),
 			entry: shown?.entry ?? 0,
 			constructs: shown?.constructs ?? false,

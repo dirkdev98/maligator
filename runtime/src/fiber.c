@@ -222,6 +222,7 @@ void mal_fiber_destroy(MalVm *vm, MalFiber *fiber) {
     if (!fiber->is_main) {
         free(fiber->exec.value_stack);
     }
+    mal_gc_retire_boundary_stack(vm, fiber);
     if (fiber->stack_base != nullptr) {
         munmap(fiber->stack_base, fiber->stack_size);
     }
@@ -261,7 +262,6 @@ void mal_fiber_load_exec(MalFiber *f, MalVm *vm) {
     vm->proxy_dispatch_depth = f->exec.proxy_dispatch_depth;
     vm->exact_script_call = f->exec.exact_script_call;
     vm->stack_limit = f->exec.stack_limit;
-    mal_vm_sync_entry_stack_limit(vm);
     vm->gc_native_frames = f->exec.gc_native_frames;
     vm->completion = f->exec.completion;
     vm->async_context = f->exec.async_context;
@@ -276,4 +276,5 @@ void mal_fiber_load_exec(MalFiber *f, MalVm *vm) {
 #endif
     vm->current_fiber = f;
     mal_current_fiber = f;
+    mal_vm_sync_entry_stack_limit(vm);
 }

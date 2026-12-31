@@ -1735,8 +1735,9 @@ static void mal_heap_sweep_minor_words(MalGcBlock *block, usize *freed, usize *d
     }
 }
 
-void mal_heap_sweep_minor(MalHeap *heap, MalHeapFinalizeFn finalize) {
+usize mal_heap_sweep_minor(MalHeap *heap, MalHeapFinalizeFn finalize) {
     mal_heap_retire_cursors(heap);
+    const usize owned_before = heap->current_usage.managed_owned_bytes;
     heap->epoch++;
     // Observers of every death expect to see it at the collection.
     bool defer = !mal_heap_finalizes_every_dead_cell(heap);
@@ -1800,6 +1801,8 @@ void mal_heap_sweep_minor(MalHeap *heap, MalHeapFinalizeFn finalize) {
         }
         large = next;
     }
+    const usize owned_after = heap->current_usage.managed_owned_bytes;
+    return owned_before > owned_after ? owned_before - owned_after : 0;
 }
 
 bool mal_heap_sweep_deferred(

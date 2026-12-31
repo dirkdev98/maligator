@@ -84,11 +84,11 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_VM_COMPLETION_KIND_OFFSET 0
 
 /*
- * offsetof(MalVm, stack_limit) and offsetof(MalVm, entry_stack_limit), uintptr_t
+ * offsetof(MalVm, stack_limit) and offsetof(MalVm, stack_poll_limits.entry), uintptr_t
  * words. Every function compares SP against the entry limit once its frame is
- * allocated, and again at each loop header, and calls mal_poc_enter when SP is below
- * it; the entry limit rises above every address while a collection or termination
- * waits for the next poll. A function that calls another also tests for that raised
+ * allocated, and again at inner loop polls, and calls mal_poc_enter when SP is below
+ * it. Outermost loop polls call mal_poc_loop_boundary when FP is at or above the
+ * boundary word. An urgent request raises the entry limit and lowers the boundary. A function that calls another also tests for that raised
  * limit when it returns, and then calls mal_poc_leave with its result. The runtime
  * tests it after the calls it makes itself, such as a getter's or a conversion's. A frame
  * too large for the runtime's stack margin first checks that SP minus the frame
@@ -97,6 +97,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
  */
 #define MAL_POC_VM_STACK_LIMIT_OFFSET 24
 #define MAL_POC_VM_ENTRY_STACK_LIMIT_OFFSET 32
+#define MAL_POC_VM_LOOP_BOUNDARY_OFFSET 40
 
 /*
  * offsetof(MalVm, compiled_state): the isolate's array of definition state blocks,
@@ -1538,6 +1539,7 @@ MalValue mal_poc_catch(MalVm *vm);
  * request. Returns false when an exception is pending afterwards.
  */
 bool mal_poc_enter(MalVm *vm);
+bool mal_poc_loop_boundary(MalVm *vm, const void *frame);
 /**
  * A return while the entry limit is above every address: services the waiting request
  * with `result` rooted and returns it, or undefined when that left an exception pending.

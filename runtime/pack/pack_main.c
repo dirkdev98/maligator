@@ -283,8 +283,10 @@ static_assert(MAL_COMPLETION_NORMAL == 0, "mal_poc.h normal completion");
 static_assert(MAL_POC_VM_STACK_LIMIT_OFFSET == offsetof(MalVm, stack_limit), "mal_poc.h stack limit offset");
 static_assert(sizeof(((MalVm *) nullptr)->stack_limit) == 8, "mal_poc.h stack limit size");
 static_assert(
-    MAL_POC_VM_ENTRY_STACK_LIMIT_OFFSET == offsetof(MalVm, entry_stack_limit), "mal_poc.h entry stack limit offset");
-static_assert(sizeof(((MalVm *) nullptr)->entry_stack_limit) == 8, "mal_poc.h entry stack limit size");
+    MAL_POC_VM_ENTRY_STACK_LIMIT_OFFSET == offsetof(MalVm, stack_poll_limits.entry), "mal_poc.h entry stack limit");
+static_assert(
+    MAL_POC_VM_LOOP_BOUNDARY_OFFSET == offsetof(MalVm, stack_poll_limits.boundary), "mal_poc.h loop boundary");
+static_assert(sizeof(_Atomic(uptr)) == 8, "mal_poc.h poll limit size");
 static_assert(
     MAL_POC_VM_COMPILED_STATE_OFFSET == offsetof(MalVm, compiled_state), "mal_poc.h compiled state offset");
 static_assert(MAL_POC_VM_CALL_ENTRIES_OFFSET == offsetof(MalVm, call_entries), "mal_poc.h call entries offset");
@@ -690,7 +692,7 @@ static MalNativeReturn mal_poc_read_return(const MalPocDefinition *row, uptr add
     while (after < wanted && returns.at < returns.end) {
         after += mal_poc_read_number(&returns);
         moved = mal_poc_read_number(&returns);
-        entry += (u32) mal_poc_read_difference(moved >> 2);
+        entry += (u32) mal_poc_read_difference(moved >> 3);
         handler = moved & 3;
         if (handler > MAL_POC_RETURN_SHARED) handler = mal_poc_read_number(&returns);
         if (maps != 0) mapped = mal_poc_read_number(&returns);
@@ -710,6 +712,7 @@ static MalNativeReturn mal_poc_read_return(const MalPocDefinition *row, uptr add
             .code_index = row->function,
         },
         .constructs = (moved & 3) == MAL_POC_RETURN_NEW,
+        .in_loop = (moved & 4) != 0,
         .map = map,
         .handler = handler == 0 ? 0 : (uptr) row->entry + (uptr) MAL_POC_CODE_UNIT *
             (handler == 1 ? shared : after + (u32) mal_poc_read_difference(handler - 2)),
@@ -1565,6 +1568,7 @@ static void mal_poc_initialize_isolate(MalVm *vm) {
     memcpy(vm->compiled_words, words, sizeof words);
 #if MAL_NATIVE_FRAME_WALK
     vm->native_return = mal_poc_native_return;
+    vm->native_boundary_polls = linked_row_count != 0;
 #endif
     mal_gc_register_root_source(mal_poc_mark_isolate_state, nullptr);
     if (!mal_vm_register_runtime_cleanup(vm, mal_poc_isolate_cleanup)) abort();
@@ -4363,6 +4367,12 @@ void mal_poc_pop_root_frame(MalVm *vm, MalRootFrame *frame) {
 bool mal_poc_enter(MalVm *vm) {
     MAL_POC_HELPER_SCOPE(vm, enter);
     return mal_vm_enter_compiled_limit(vm);
+}
+
+bool mal_poc_loop_boundary(MalVm *vm, const void *frame) {
+    MAL_POC_HELPER_SCOPE(vm, loopBoundary);
+    mal_gc_safepoint_at_loop(vm, (uptr) frame);
+    return !mal_gc_poll_termination(vm);
 }
 
 MalValue mal_poc_leave(MalVm *vm, MalValue result) {

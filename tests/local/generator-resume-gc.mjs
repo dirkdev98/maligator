@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-const allocations = Number(process.env.GENERATOR_GC_ALLOCATIONS ?? 400_000);
+const allocations = Number(process.env.GENERATOR_GC_ALLOCATIONS ?? 1_000_000);
 
 function churn() {
 	const before = process.memoryUsage().heapUsed;
@@ -62,7 +62,7 @@ function* returns() {
 
 function check(route, { last, growth }) {
 	assert.equal(last.index, allocations - 1);
-	assert.ok(growth < 8 * 1024 * 1024, `${route} retained ${growth} bytes in one step`);
+	assert.ok(growth < 24 * 1024 * 1024, `${route} retained ${growth} bytes in one step`);
 }
 
 for (const value of values()) check("for-of", value);

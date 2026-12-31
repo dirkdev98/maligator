@@ -429,6 +429,7 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->for_in_lists = nullptr;
 #if MAL_NATIVE_FRAME_WALK
     vm->native_return = nullptr;
+    vm->native_boundary_polls = false;
 #endif
     vm->launch = (MalHostLaunchContext) {0};
     vm->iterator_result_shape = nullptr;
@@ -1612,21 +1613,21 @@ void mal_vm_sync_entry_stack_limit(MalVm *vm) {
     bool poll_entries = vm->runtime_image != nullptr &&
         (vm->runtime_image->compiled_entry_polls || vm->runtime_image->conservative_stack_roots);
     atomic_store_explicit(
-        &vm->isolate->entry_stack_limit, poll_entries ? &vm->entry_stack_limit : nullptr,
+        &vm->isolate->stack_poll_limits, poll_entries ? &vm->stack_poll_limits : nullptr,
         memory_order_release);
-    atomic_store_explicit(&vm->entry_stack_limit, vm->stack_limit, memory_order_relaxed);
-    // Stored after the real limit, so a request between the two is not lost.
-    if (poll_entries && mal_vm_gc_poll_requested(vm)) {
-        atomic_store_explicit(&vm->entry_stack_limit, UINTPTR_MAX, memory_order_relaxed);
-    }
+    mal_stack_poll_limits_set(&vm->stack_poll_limits, vm->stack_limit, mal_gc_loop_boundary(vm));
+    // Recheck after resetting both words, so a concurrent request keeps its next poll. The
+    // fence keeps this load behind those stores, which may have overwritten the request.
+    atomic_thread_fence(memory_order_seq_cst);
+    if (poll_entries && mal_vm_gc_poll_requested(vm))
+        mal_stack_poll_limits_set(&vm->stack_poll_limits, UINTPTR_MAX, 0);
 }
 
 void mal_vm_detach_entry_stack_limit(MalVm *vm) {
     MalIsolateLocals *isolate = vm->isolate;
-    _Atomic(uptr) *expected = &vm->entry_stack_limit;
-    if (!atomic_compare_exchange_strong(&isolate->entry_stack_limit, &expected, nullptr)) return;
-    // A request from another thread may still hold the word; it is a few instructions long.
-    while (atomic_load(&isolate->entry_stack_limit_requests) != 0) {
+    MalStackPollLimits *expected = &vm->stack_poll_limits;
+    if (!atomic_compare_exchange_strong(&isolate->stack_poll_limits, &expected, nullptr)) return;
+    while (atomic_load(&isolate->stack_poll_requests) != 0) {
     }
 }
 

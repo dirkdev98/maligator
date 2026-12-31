@@ -98,6 +98,21 @@ __attribute__((cold, noinline)) void mal_gc_satb_shade_frame(MalVmFrame *frame);
 /* The mutator publishes its roots before service. Keep the collector and scheduler
  * out of generated loops even when link-time optimization sees their bodies. */
 __attribute__((cold, noinline)) void mal_gc_safepoint(MalVm *vm);
+__attribute__((cold, noinline)) void mal_gc_safepoint_at_loop(MalVm *vm, uptr frame);
+
+/** A host loop can run reentrantly and on different stacks. */
+struct MalFiber;
+typedef struct MalGcHostTurn {
+    struct MalGcHostTurn *previous;
+    const struct MalFiber *fiber;
+    uptr frame;
+} MalGcHostTurn;
+
+void mal_gc_enter_host_turn(MalVm *vm, MalGcHostTurn *turn, uptr frame);
+void mal_gc_host_turn_boundary(MalVm *vm, const MalGcHostTurn *turn, bool service_poll);
+void mal_gc_leave_host_turn(MalVm *vm, MalGcHostTurn *turn);
+uptr mal_gc_loop_boundary(const MalVm *vm);
+void mal_gc_retire_boundary_stack(MalVm *vm, const struct MalFiber *fiber);
 
 /* Preemption hook. Null in a plain
  * run; the scheduler installs one so a safepoint can yield the running fiber (a context switch is

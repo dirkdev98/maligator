@@ -613,6 +613,8 @@ export interface Machine<Relocation = unknown> {
 	leaveFrame(): void;
 	/** To `below` when the stack pointer is below the limit in the VM. Clobbers TAG. */
 	branchStackBelow(limitOffset: number, below: Label): void;
+	/** To `reached` when the frame record is at or above the address in the VM. Clobbers TAG. */
+	branchFrameAtOrAbove(limitOffset: number, reached: Label): void;
 
 	// Bodies that sites of this function share. They run on the frame of the site that called them.
 	callLocal(body: Label, returnsTo?: Label): void;

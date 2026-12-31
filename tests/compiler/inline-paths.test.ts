@@ -1087,11 +1087,16 @@ export function run(mode, n) {
   return ${kind === "return" ? "Reflect.apply(probeRequest, null, [n, marker, (value) => value]);" : "probeRequest(n, marker);"}
 }`,
 		runs: [
-			{ mode: "clear", calls: { enter: [0, 0], leave: [0, 0] } },
+			{ mode: "clear", calls: { enter: [0, 0], loopBoundary: [0, 0], leave: [0, 0] } },
 			{
 				mode: "pending",
 				env: pollEnvironment,
-				calls: kind === "return" ? { leave: [1, warmup] } : { enter: [1, warmup] },
+				calls: {
+					[kind === "return" ? "leave" : kind === "entry" ? "enter" : "loopBoundary"]: [
+						1,
+						warmup,
+					],
+				},
 			},
 		],
 	})),

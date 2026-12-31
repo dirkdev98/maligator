@@ -93,11 +93,11 @@ test("a table gives back where each call returns to and where its exception goes
 			expect(read(unit, listed)).toMatchObject(listed);
 });
 
-test("a table gives back which words of the frame a call needs, also for one that a trace doesn't show", () => {
+test("a return records live frame words and loop membership even when hidden from traces", () => {
 	const maps = [[0x7f, 0x01], [0x05]];
 	const returns = [
 		{ offset: 8, entry: 1, constructs: false, map: 1 },
-		{ offset: 12, entry: 0, constructs: false, map: 0, hidden: true },
+		{ offset: 12, entry: 0, constructs: false, map: 0, hidden: true, inLoop: true },
 		{ offset: 20, entry: 2, constructs: true },
 	];
 	const read = (frameSize: number) =>
@@ -111,11 +111,11 @@ test("a table gives back which words of the frame a call needs, also for one tha
 				throw new Error(message);
 			},
 			frameSize,
-		).map(({ offset, map, hidden }) => ({ offset, map, hidden }));
+		).map(({ offset, map, hidden, inLoop = false }) => ({ offset, map, hidden, inLoop }));
 	expect(read(72)).toEqual([
-		{ offset: 8, map: 1, hidden: false },
-		{ offset: 12, map: 0, hidden: true },
-		{ offset: 20, map: undefined, hidden: false },
+		{ offset: 8, map: 1, hidden: false, inLoop: false },
+		{ offset: 12, map: 0, hidden: true, inLoop: true },
+		{ offset: 20, map: undefined, hidden: false, inLoop: false },
 	]);
 	expect(() => read(64)).toThrow("the maps have 9 words of the frame");
 });

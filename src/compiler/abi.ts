@@ -100,6 +100,7 @@ export const HELPERS = {
 	throw: "_mal_poc_throw",
 	catch: "_mal_poc_catch",
 	enter: "_mal_poc_enter",
+	loopBoundary: "_mal_poc_loop_boundary",
 	leave: "_mal_poc_leave",
 	leaveFields: "_mal_poc_leave_fields",
 	leaveThrown: "_mal_poc_leave_thrown",
@@ -196,6 +197,7 @@ export const KEPT_REGISTERS = {
 /** Helpers callable with register arguments alone on both targets. */
 export const KEPT_HELPERS = [
 	HELPERS.enter,
+	HELPERS.loopBoundary,
 	HELPERS.getNamed,
 	HELPERS.getElement,
 	HELPERS.getFixedSymbol,
@@ -461,6 +463,8 @@ export const VM_STACK_LIMIT_OFFSET = 24;
  * while the collector or a termination request waits for the next function entry.
  */
 export const VM_ENTRY_STACK_LIMIT_OFFSET = 32;
+/** Outermost loop polls compare their frame record against this address. */
+export const VM_LOOP_BOUNDARY_OFFSET = 40;
 
 export const VM_ROOT_FRAME_HEAD_OFFSET = 48;
 /**

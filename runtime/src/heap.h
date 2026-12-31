@@ -894,8 +894,9 @@ void mal_heap_sweep(MalHeap *heap, MalHeapFinalizeFn finalize);
  * until mal_heap_sweep_deferred finalizes them, unless every dead cell finalizes, which
  * keeps the whole sweep in this call. `live_bytes` is exact on return, and the sweep
  * reads no dead cell. An empty block outside the current allocation block can be
- * reused by any size class. Its pages stay warm until a major. */
-void mal_heap_sweep_minor(MalHeap *heap, MalHeapFinalizeFn finalize);
+ * reused by any size class. Its pages stay warm until a major. Returns the managed
+ * bytes reclaimed before deferred finalizers run. */
+usize mal_heap_sweep_minor(MalHeap *heap, MalHeapFinalizeFn finalize);
 
 /**
  * Finalize the dead owners minors deferred, a block at a time, until at least

@@ -24,6 +24,17 @@ typedef struct MalPrototypeAncestry {
  * call. On macOS every thread-local is reached through its own lookup call, so these
  * share one record and a function that touches several pays one lookup.
  */
+typedef struct MalStackPollLimits {
+    _Atomic(uptr) entry;
+    _Atomic(uptr) boundary;
+} MalStackPollLimits;
+
+/* Both directions have to see a request, including requests from a signal handler. */
+static inline void mal_stack_poll_limits_set(MalStackPollLimits *limits, uptr entry, uptr boundary) {
+    atomic_store_explicit(&limits->entry, entry, memory_order_relaxed);
+    atomic_store_explicit(&limits->boundary, boundary, memory_order_relaxed);
+}
+
 typedef struct MalIsolateLocals {
     /* Innermost explicit root span; see mal_gc_root. */
     struct MalRootSpan *root_span_head;
@@ -47,13 +58,10 @@ typedef struct MalIsolateLocals {
      * throw through mal_gc_poll_termination. */
     _Atomic bool gc_poll;
     _Atomic bool gc_termination;
-    /* The compiled-entry stack limit word of the running VM when its calls skip return
-     * polls, else null. A request raises the word to UINTPTR_MAX so the next compiled
-     * entry services the safepoint. */
-    _Atomic(_Atomic(uptr) *) entry_stack_limit;
-    /* Requests between loading entry_stack_limit and storing through it; a VM withdrawing
-     * its word waits for these, since a request may come from another thread. */
-    _Atomic(u32) entry_stack_limit_requests;
+    /* The running VM's poll limits, or null until its image can service these requests. */
+    _Atomic(MalStackPollLimits *) stack_poll_limits;
+    /* A VM withdrawing its limits waits for requests that could still address them. */
+    _Atomic(u32) stack_poll_requests;
     /* Set during an incremental major mark cycle (init-mark → remark). */
     bool gc_marking_active;
     /* True while the inherited chains of default-prototype arrays and primitive
@@ -140,14 +148,11 @@ void mal_isolate_thread_joined(void);
 /* Async-signal-safe: request the isolate's next safepoint at a poll or compiled entry. */
 static inline void mal_isolate_request_poll(MalIsolateLocals *isolate) {
     atomic_store_explicit(&isolate->gc_poll, true, memory_order_release);
-    // Sequentially consistent with mal_vm_detach_entry_stack_limit: either the detach
-    // sees this request counted, or the request sees the word withdrawn.
-    atomic_fetch_add(&isolate->entry_stack_limit_requests, 1);
-    _Atomic(uptr) *entry_stack_limit = atomic_load(&isolate->entry_stack_limit);
-    if (entry_stack_limit != nullptr) {
-        atomic_store_explicit(entry_stack_limit, UINTPTR_MAX, memory_order_relaxed);
-    }
-    atomic_fetch_sub_explicit(&isolate->entry_stack_limit_requests, 1, memory_order_release);
+    // Either the detach sees this request counted, or the request sees the limits withdrawn.
+    atomic_fetch_add(&isolate->stack_poll_requests, 1);
+    MalStackPollLimits *limits = atomic_load(&isolate->stack_poll_limits);
+    if (limits != nullptr) mal_stack_poll_limits_set(limits, UINTPTR_MAX, 0);
+    atomic_fetch_sub_explicit(&isolate->stack_poll_requests, 1, memory_order_release);
 }
 #define mal_gc_termination (mal_isolate_locals()->gc_termination)
 #define mal_gc_marking_active (mal_isolate_locals()->gc_marking_active)

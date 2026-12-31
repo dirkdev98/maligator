@@ -23,6 +23,8 @@ export interface ReturnPosition {
 	readonly entry: number;
 	/** Whether the call is a `new`, which its callee doesn't tell by itself. */
 	readonly constructs: boolean;
+	/** Whether the call is inside a loop that reaches a boundary poll. */
+	readonly inLoop?: boolean;
 	/** Whether a trace leaves the function out after all: only the collector needs the entry. */
 	readonly hidden?: boolean;
 	/** Which of the `FrameMaps` holds during the call. Without one every word may be needed. */
@@ -56,7 +58,8 @@ const NO_RETURNS: ReturnTable = { returns: [], unit: 1 };
  * the handler that most of them share, or zero, times two, plus one when the `FrameMaps`
  * follow: the words, the number of maps, and each with its length. Per return follow the units
  * of code since the one before it, then the zigzag difference in entry with that one, times
- * four, plus its `ReturnKind`. An `other` or a `new` has another number, for its handler: zero
+ * eight, plus four for a call in a loop and its `ReturnKind`. An `other` or a `new`
+ * has another number, for its handler: zero
  * for none, one for the shared one, or two more than the zigzag units of code from the return
  * to it. In a table with maps follows the one of the return, counted from one, or zero for
  * none, times two, plus one for a call that a trace doesn't show.
@@ -114,7 +117,7 @@ function encodeReturns({ returns, unit, maps }: ReturnTable): Array<number> {
 	let after = 0;
 	let shown = 0;
 	for (const row of returns) {
-		const { offset, constructs, handler, hidden = false, map } = row;
+		const { offset, constructs, handler, hidden = false, inLoop = false, map } = row;
 		const entry = hidden ? shown : row.entry;
 		const own = handler !== undefined && handler !== shared;
 		const kind = constructs
@@ -125,7 +128,7 @@ function encodeReturns({ returns, unit, maps }: ReturnTable): Array<number> {
 					? ReturnKind.plain
 					: ReturnKind.shared;
 		writeNumber(bytes, (offset - after) / unit);
-		writeNumber(bytes, zigzag(entry - shown) * 4 + kind);
+		writeNumber(bytes, zigzag(entry - shown) * 8 + Number(inLoop) * 4 + kind);
 		if (own) writeNumber(bytes, zigzag((handler - offset) / unit) + 2);
 		else if (constructs) writeNumber(bytes, handler === undefined ? 0 : 1);
 		if (hasMaps)
@@ -246,7 +249,7 @@ export function verifyPositions(
 		const moved = number();
 		const kind = moved & 3;
 		offset += distance;
-		entry += signed(moved >>> 2);
+		entry += signed(moved >>> 3);
 		if (distance === 0) fail(`two calls return to ${offset}`);
 		if (entry < 0 || entry > count)
 			fail(`the call that returns to ${offset} has entry ${entry} of ${count}`);
@@ -258,12 +261,13 @@ export function verifyPositions(
 		const place = maps === 0 ? 0 : number();
 		const map = (place >>> 1) - 1;
 		const hidden = (place & 1) !== 0;
-		if (map >= maps || (hidden && (map < 0 || moved !== 0)))
+		if (map >= maps || (hidden && (map < 0 || (moved & ~4) !== 0)))
 			fail(`the call that returns to ${offset} has map ${map} of ${maps}`);
 		returns.push({
 			offset,
 			entry,
 			constructs: kind === ReturnKind.new,
+			...((moved & 4) !== 0 && { inLoop: true }),
 			hidden,
 			map: map < 0 ? undefined : map,
 			handler,

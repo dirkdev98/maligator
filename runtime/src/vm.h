@@ -595,6 +595,7 @@ typedef struct MalNativeReturn {
     MalNativeFrame frame;
     /** Whether the call is a `new`, for a callee that is no class constructor. */
     bool constructs;
+    bool in_loop;
     /** Where the callee returns to instead with an exception, or zero if the caller tests for one. */
     uptr handler;
     MalNativeFrameMap map;
@@ -908,15 +909,8 @@ typedef struct MalVm {
      * address.
      */
     uptr stack_limit;
-    /**
-     * An entry-polling image compares against this word. A poll request raises it
-     * through the isolate's entry_stack_limit pointer, and the next function entry
-     * or loop header publishes its roots and services the request.
-     */
-    _Atomic(uptr) entry_stack_limit;
-    /** Highest address of the OS thread stack the isolate was created on, or zero
-     * when unknown; the main fiber's conservative root scan ends here. */
-    uptr native_stack_top;
+    /** The generated entry and loop polls compare in opposite directions. */
+    MalStackPollLimits stack_poll_limits;
 
     /** Innermost compiled-function root frame; a field, not a thread-local, so
      * generated prologues and epilogues need no thread-local lookup. */
@@ -1434,9 +1428,12 @@ typedef struct MalVm {
     bool (*crypto_key_material)(MalValue value, const byte **data, usize *length);
     /** By the index of the function, modulo their number. */
     MalConstructRoom construct_rooms[MAL_CONSTRUCT_ROOMS];
+    /** Highest known address of the OS thread stack, where its root scan ends. */
+    uptr native_stack_top;
 #if MAL_NATIVE_FRAME_WALK
     /** Set by the pack: null for an address outside its linked code. The next call may reuse the result. */
     const MalNativeReturn *(*native_return)(MalVm *vm, uptr address);
+    bool native_boundary_polls;
 #endif
 } MalVm;
 
@@ -1761,12 +1758,12 @@ static inline void mal_gc_callee_roots_end(MalVm *vm, MalCalleeRoots *roots) {
 void mal_vm_throw_stack_overflow(MalVm *vm);
 
 static inline uptr mal_vm_entry_stack_limit(const MalVm *vm) {
-    return atomic_load_explicit(&vm->entry_stack_limit, memory_order_relaxed);
+    return atomic_load_explicit(&vm->stack_poll_limits.entry, memory_order_relaxed);
 }
 
-/** Load the running stack's limit, which compiled entries also use for poll requests. */
+/** Publish both poll limits for the running stack. */
 void mal_vm_sync_entry_stack_limit(MalVm *vm);
-/** Withdraw the VM's limit word from poll requests before its memory goes away. */
+/** Withdraw the VM's limits from poll requests before its memory goes away. */
 void mal_vm_detach_entry_stack_limit(MalVm *vm);
 /** An entry below its limit: false after an overflow or termination, else polls serviced. */
 bool mal_vm_enter_compiled_limit(MalVm *vm);

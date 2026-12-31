@@ -413,6 +413,14 @@ class NarrowArm64Machine extends Arm64Machine {
 		);
 	}
 
+	override branchFrameAtOrAbove(limitOffset: number, reached: Label): void {
+		this.#onBothEdges(
+			reached,
+			(label) => super.branchFrameAtOrAbove(limitOffset, label),
+			() => this.#spoil([TAG]),
+		);
+	}
+
 	override branch64At(
 		relation: Relation,
 		a: General,

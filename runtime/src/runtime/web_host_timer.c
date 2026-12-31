@@ -447,6 +447,8 @@ bool mal_host_recover_uncaught(MalVm *vm) {
 
 void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), void *data) {
     mal_gc_set_mutator_busy(vm, true);
+    MalGcHostTurn turn;
+    mal_gc_enter_host_turn(vm, &turn, (uptr) __builtin_frame_address(0));
     // Tracks whether the loop did anything since the last idle notification, so a
     // `beforeExit` listener that schedules new work is notified again next time
     // the loop drains, while one that schedules nothing does not spin forever.
@@ -479,7 +481,7 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
         if (mal_host_run_priority_macrotask(vm)) {
             progressed = true;
             macrotasks_since_poll++;
-            if (mal_gc_poll) mal_gc_safepoint(vm);
+            mal_gc_host_turn_boundary(vm, &turn, true);
             continue;
         }
         bool timer_due = host->reactor.timer_count > 0 &&
@@ -498,7 +500,7 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
                 progressed = true;
                 prefer_reactor = true;
                 macrotasks_since_poll++;
-                if (mal_gc_poll) mal_gc_safepoint(vm);
+                mal_gc_host_turn_boundary(vm, &turn, true);
                 continue;
             }
             poll_bound = next_poll_bound;
@@ -509,7 +511,7 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
                 progressed = true;
                 prefer_reactor = true;
                 macrotasks_since_poll++;
-                if (mal_gc_poll) mal_gc_safepoint(vm);
+                mal_gc_host_turn_boundary(vm, &turn, true);
                 continue;
             }
             poll_drain_finished = true;
@@ -523,7 +525,7 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
                 mal_host_cancel_check(host, job);
                 waker.fn(waker.data);
                 macrotasks_since_poll++;
-                if (mal_gc_poll) mal_gc_safepoint(vm);
+                mal_gc_host_turn_boundary(vm, &turn, true);
             } while (host->check_head != nullptr && vm->completion.kind != MAL_COMPLETION_THROW && !mal_gc_terminating());
             native_checks_ran = true;
             progressed = true;
@@ -535,7 +537,7 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
             && mal_host_immediate_drain(vm, &immediate_cutoff)) {
             progressed = true;
             macrotasks_since_poll++;
-            if (mal_gc_poll) mal_gc_safepoint(vm);
+            mal_gc_host_turn_boundary(vm, &turn, true);
             continue;
         }
         bool finished_immediates = immediate_cutoff != 0 || native_checks_ran;
@@ -548,25 +550,26 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
             progressed = true;
             prefer_reactor = false;
             macrotasks_since_poll++;
-            if (mal_gc_poll) mal_gc_safepoint(vm);
+            mal_gc_host_turn_boundary(vm, &turn, true);
             continue;
         }
         if (mal_host_run_runtime_macrotask(vm, MAL_HOST_ARRIVAL_NONE)) {
             progressed = true;
             prefer_reactor = true;
             macrotasks_since_poll++;
-            if (mal_gc_poll) mal_gc_safepoint(vm);
+            mal_gc_host_turn_boundary(vm, &turn, true);
             continue;
         }
         if (mal_host_drain_ready_timer(vm)) {
             progressed = true;
             prefer_reactor = false;
             macrotasks_since_poll++;
-            if (mal_gc_poll) mal_gc_safepoint(vm);
+            mal_gc_host_turn_boundary(vm, &turn, true);
             continue;
         }
         // A nested immediate or a message outside the batch needs another turn.
         if (finished_immediates || finished_poll_batch) continue;
+        mal_gc_host_turn_boundary(vm, &turn, false);
         if (mal_gc_finish_pending_cycle(vm)) {
             continue;
         }
@@ -581,7 +584,7 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
             poll_bound = mal_host_tasks_arrival(&host->tasks);
             next_poll_bound = 0;
             mal_gc_set_mutator_busy(vm, true);
-			if (mal_gc_poll) mal_gc_safepoint(vm);
+			mal_gc_host_turn_boundary(vm, &turn, true);
 			continue;
         }
         if (stop != nullptr || !progressed || mal_host_idle_notify == nullptr) {
@@ -591,12 +594,13 @@ void mal_host_run_event_loop_until(MalVm *vm, bool (*stop)(MalVm *, void *), voi
         if (!mal_host_idle_notify(vm)) {
             break;
         }
-        if (mal_gc_poll) mal_gc_safepoint(vm);
+        mal_gc_host_turn_boundary(vm, &turn, true);
     }
     if (spare_timer != nullptr) {
         free(spare_timer);
         spare_timer = nullptr;
     }
+    mal_gc_leave_host_turn(vm, &turn);
     mal_gc_set_mutator_busy(vm, false);
 }
 

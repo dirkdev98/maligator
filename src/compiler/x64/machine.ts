@@ -1541,6 +1541,11 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.jcc(Cc.b, below);
 	}
 
+	branchFrameAtOrAbove(limitOffset: number, reached: number): void {
+		this.#asm.cmpLoadAt(64, RBP, VM, limitOffset);
+		this.#asm.jcc(Cc.ae, reached);
+	}
+
 	callLocal(body: number, returnsTo?: number): void {
 		this.#asm.callLocal(body);
 		if (returnsTo !== undefined) this.bind(returnsTo);

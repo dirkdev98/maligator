@@ -1359,6 +1359,12 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.#branchOn(Cond.LO, below);
 	}
 
+	branchFrameAtOrAbove(limitOffset: number, reached: Label): void {
+		this.emit(ldr(TAG, VM, limitOffset));
+		this.emit(cmp(FP, TAG));
+		this.#branchOn(Cond.HS, reached);
+	}
+
 	callLocal(body: Label, returnsTo?: Label): void {
 		this.blLocal(body);
 		if (returnsTo !== undefined) this.bind(returnsTo);

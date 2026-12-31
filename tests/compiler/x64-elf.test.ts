@@ -903,14 +903,15 @@ function verifierFixture(
 		[...labels].map(([step, label]) => [step, asm.labelOffset(label)]),
 	) as Record<FunctionStep, number>;
 	const codeSize = Math.ceil(code.length / 8) * 8;
-	const positions = encodePositions(
-		{ rows: Int32Array.of(0, 40), names: [] },
-		// The step after the call is where it returns to.
-		{
-			returns: [{ offset: at.address, entry: 1, constructs: false, handler: at.value }],
-			unit: 1,
-		},
-	);
+	const positionsFor = (entry: number) =>
+		encodePositions(
+			{ rows: Int32Array.of(0, 40), names: [] },
+			{
+				returns: [{ offset: at.address, entry, constructs: false, handler: at.value }],
+				unit: 1,
+			},
+		);
+	const positions = positionsFor(1);
 	const text = new Uint8Array(codeSize + positions.length);
 	text.set(code);
 	text.fill(0xcc, code.length, codeSize);
@@ -985,6 +986,8 @@ function verifierFixture(
 		symbolIndex,
 		symbolRow,
 		writeCode,
+		writePositionEntry: (entry: number) =>
+			bytes.set(positionsFor(entry), textOffset + codeSize),
 	};
 }
 
@@ -1210,7 +1213,7 @@ test.each<[string, (fixture: VerifierFixture) => void, string]>([
 	],
 	[
 		"rejects a position that the table doesn't have",
-		({ view, textOffset, codeSize }) => view.setUint8(textOffset + codeSize + 4, 17),
+		({ writePositionEntry }) => writePositionEntry(2),
 		"has entry 2 of 1",
 	],
 	[
