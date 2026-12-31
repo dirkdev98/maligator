@@ -77,6 +77,7 @@ import type { FamilyIr, PositionTable, Signature } from "./ir.ts";
 import { keepingInInstances, keepingInLiterals } from "./kept-slots.ts";
 import { makeBirthsLate } from "./late-births.ts";
 import { asksKind, makeObjectsLate, returnParts } from "./late-objects.ts";
+import { testsLate } from "./late-tests.ts";
 import { makeTextLate } from "./late-text.ts";
 import { proveLayouts } from "./layout-proofs.ts";
 import {
@@ -89,7 +90,7 @@ import {
 import { versionLoops } from "./loop-versions.ts";
 import { prepareModuleInitialization } from "./module-initialization.ts";
 import { guessNumbers } from "./number-guesses.ts";
-import { optimize, simplifyConversions } from "./optimize.ts";
+import { optimize, simplifyConversions, simplifyJumps } from "./optimize.ts";
 import { preparedCommonJS } from "./prepared-commonjs.ts";
 import { prepareTypedViews } from "./prepared-views.ts";
 import { stageTimer } from "./profile.ts";
@@ -406,10 +407,8 @@ function planPreparedFamily(
 						(op === Op.ClosureRead || asksKind(ir, index))) ||
 					(readsOwn && op === Op.GetNamed && ir.op[ir.a[index]!] === Op.Object),
 			);
-		if (shortens || asksOwn) {
-			ir = optimize(ir, { revisits });
-			lap("optimize");
-		}
+		ir = shortens || asksOwn ? optimize(ir, { revisits }) : simplifyJumps(ir, revisits);
+		lap("optimize");
 	}
 	if (linksConstants) {
 		const constants: Array<ConstantValue> = ir.constantRefs.map((ref) => {
@@ -459,6 +458,7 @@ function planPreparedFamily(
 	const afterObjects =
 		ir === beforeObjects ? forObjects : growthLeft(afterCalls, [[together, ir]]);
 	ir = gatherFirstStores(makeBirthsLate(ir, readsOwn || placed.made.size > 0));
+	ir = testsLate(ir);
 	if (ir !== together) lap("optimize");
 	// One check after the last pass covers all of them. Lowering a suspension needs its own first.
 	let verified = linksConstants || shortens || placesCalls ? undefined : together;

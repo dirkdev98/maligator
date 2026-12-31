@@ -139,6 +139,15 @@ export function simplifyConversions(ir: FamilyIr, revisits: OptionalRevisits): F
 	return next.ir;
 }
 
+/** Leads the jumps of one family past what they decide, for the answers of copied bodies. */
+export function simplifyJumps(ir: FamilyIr, revisits: OptionalRevisits): FamilyIr {
+	if (lacksFamilyFlag(ir, FamilyFlag.phis)) return ir;
+	const analysis = FamilyAnalysis.begin(ir, "optimize", revisits);
+	const next = analysis.replace(leadPastBranches(analysis));
+	next.handOver();
+	return next.ir;
+}
+
 /**
  * Sparse conditional constant propagation followed by dead-code removal, in one
  * forward pass over executable blocks and one backward liveness sweep. A branch on a

@@ -4881,12 +4881,27 @@ function encode<Relocation>(
 		if (strict && (isNumber(a) || isNumber(b))) {
 			// A Number is strictly equal only to a Number.
 			const notNumber = asm.label();
-			const left = readNumber(a, D0, notNumber, T0);
-			const right = readNumber(b, D1, notNumber, T1);
-			finishDoubles(left, right);
-			if (!targets) asm.jump(done);
-			asm.bind(notNumber);
-			constantResult(op === Op.StrictNe);
+			const doubles = () => {
+				const left = readNumber(a, D0, notNumber, T0);
+				const right = readNumber(b, D1, notNumber, T1);
+				finishDoubles(left, right);
+				if (!targets) asm.jump(done);
+				asm.bind(notNumber);
+				constantResult(op === Op.StrictNe);
+			};
+			const integer = isInt32(a) ? a : isInt32(b) ? b : -1;
+			const other = integer === a ? b : a;
+			if (integer >= 0 && current.rep[other] === BOXED && mayBeInt32(other)) {
+				const notInt32 = asm.label();
+				finishInt32(a, b, notInt32);
+				asm.bind(done);
+				laterAt(notInt32, () => {
+					doubles();
+					if (!targets) asm.jump(done);
+				});
+				return;
+			}
+			doubles();
 			asm.bind(done);
 			return;
 		}

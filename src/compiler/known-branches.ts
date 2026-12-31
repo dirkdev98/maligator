@@ -51,8 +51,12 @@ const COPYABLE: ReadonlySet<number> = new Set<number>([
 
 /**
  * Leads a jump past the branches that it decides, by what it gives a phi there: how a
- * protected block ended, or the answer of a copied body. It then goes straight to where the
- * last of them leads, with its own copies of the operations on the way.
+ * protected block ended, the answer of a copied body, or what the branch before it found. It
+ * then goes straight to where the last of them leads, with its own copies of the operations
+ * on the way.
+ *
+ * A jump that gives a branch the answer of its own last test ends in that branch instead. The
+ * two then become one, where the join would have to be told the answer as a value.
  *
  * The blocks on the way stay for whatever else enters them. So a value that one defines has
  * another definition where the jump is, and what both reach reads a phi of them.
@@ -72,10 +76,11 @@ export function leadPastBranches(analysis: FamilyAnalysis): FamilyIr {
 		if (op[first] !== Op.Phi) continue;
 		const last = blockStart[a[jump]! + 1]! - 1;
 		if (op[last] === Op.Branch ? a[last]! < first : op[last] !== Op.Jump) continue;
-		if (!passesKnown(ir, jump)) continue;
+		const found = truthOnEntry(analysis, block);
+		if (!passesKnown(ir, jump, found)) continue;
 		headers ??= loopHeaders(ir);
-		const path = new Path(ir);
-		const way = path.follow(jump, headers);
+		const path = new Path(ir, found);
+		const way = path.follow(jump, headers) ?? path.end(jump, analysis);
 		if (way === undefined) continue;
 		graph ??= toGraph(ir);
 		path.take(way, block, jump, graph);
@@ -98,14 +103,37 @@ export function leadPastBranches(analysis: FamilyAnalysis): FamilyIr {
 	return analysis.layOut(graph, find);
 }
 
+/** What a branch asked, and the answer behind it. */
+interface Found {
+	readonly value: number;
+	readonly holds: boolean;
+}
+
+/** What the only way into `block` found, when that is a branch. */
+function truthOnEntry(analysis: FamilyAnalysis, block: number): Found | undefined {
+	const { op, a, b, c, blockStart } = analysis.ir;
+	const { predecessorStart, predecessors } = analysis.predecessors;
+	const edge = predecessorStart[block]!;
+	if (predecessorStart[block + 1]! - edge !== 1) return undefined;
+	const branch = blockStart[predecessors[edge]! + 1]! - 1;
+	if (op[branch] !== Op.Branch || b[branch] === c[branch]) return undefined;
+	return { value: a[branch]!, holds: b[branch] === block };
+}
+
 /** Whether a jump gives a phi something that can decide a branch. */
-function passesKnown(ir: FamilyIr, jump: number): boolean {
+function passesKnown(ir: FamilyIr, jump: number, found: Found | undefined): boolean {
 	const { op, b, c, operands } = ir;
 	for (let input = b[jump]!; input < b[jump]! + c[jump]!; input++) {
 		const value = operands[input]!;
+		if (value === found?.value) return true;
 		if (op[value] !== Op.Phi && kindsByOperation(ir, value) !== undefined) return true;
 	}
 	return false;
+}
+
+/** A test that the code of a branch right after it takes over, whatever its operands are. */
+function joinsBranch(op: number): boolean {
+	return isComparison(op) || op === Op.IsNullish || op === Op.TypeofIs;
 }
 
 /** The blocks that start a loop. A jump past one would give its loop another start. */
@@ -126,8 +154,12 @@ function loopHeaders(ir: FamilyIr): Uint8Array {
 
 /** Where a jump can go straight to. */
 interface Way {
+	/** The block, or -1 for the two that the branch `from` leads to. */
 	readonly target: number;
-	/** The jump that leads there, whose inputs its phis get. A branch leads to no phis. */
+	/**
+	 * The jump that leads there, whose inputs its phis get, or the branch that the jump
+	 * becomes a copy of. A decided branch leads to no phis.
+	 */
 	readonly from: number | undefined;
 	/** The blocks that it passes. */
 	readonly blocks: ReadonlyArray<number>;
@@ -144,10 +176,16 @@ class Path {
 	readonly #operations: Array<number> = [];
 	/** The tests among those that have one answer on this path. */
 	readonly #answers = new Map<number, boolean>();
+	readonly #found: Found | undefined;
+	/** The branch that the path doesn't decide, with the blocks up to its own. */
+	#open: { readonly branch: number; readonly blocks: ReadonlyArray<number> } | undefined;
 	#bytes = 0;
 
-	constructor(ir: FamilyIr) {
+	constructor(ir: FamilyIr, found: Found | undefined) {
 		this.#ir = ir;
+		this.#found = found;
+		if (found !== undefined && kindsByOperation(ir, found.value) === Type.boolean)
+			this.#answers.set(found.value, found.holds);
 	}
 
 	/** What is in the place of a value where the jump is. */
@@ -178,7 +216,10 @@ class Path {
 			from = last;
 			if (op[last] === Op.Branch) {
 				const answer = this.#truth(a[last]!);
-				if (answer === undefined) break;
+				if (answer === undefined) {
+					this.#open = { branch: last, blocks };
+					break;
+				}
 				target = answer ? b[last]! : c[last]!;
 				way = this.#wayTo(target, undefined, blocks);
 			} else {
@@ -189,6 +230,19 @@ class Path {
 			}
 		}
 		return way;
+	}
+
+	/** The way to the branch that `follow` found open, if it only asks the last test before `jump`. */
+	end(jump: number, { uses: { userStart } }: FamilyAnalysis): Way | undefined {
+		if (this.#open === undefined || this.#operations.length > 0) return undefined;
+		const { op, a } = this.#ir;
+		const { branch, blocks } = this.#open;
+		const test = this.standIn(a[branch]!);
+		const isLast =
+			test === jump - 1 &&
+			joinsBranch(op[test]!) &&
+			userStart[test + 1]! - userStart[test]! === 1;
+		return isLast ? this.#wayTo(-1, branch, blocks) : undefined;
 	}
 
 	#wayTo(target: number, from: number | undefined, blocks: ReadonlyArray<number>): Way {
@@ -202,6 +256,10 @@ class Path {
 		body.pop();
 		for (const index of this.#operations.slice(0, operations))
 			body.push(this.#copy(index, graph));
+		if (target < 0) {
+			body.push(this.#copy(from!, graph));
+			return;
+		}
 		body.push(jump);
 		graph.a[jump] = target;
 		graph.b[jump] = graph.operands.length;
@@ -245,6 +303,7 @@ class Path {
 	}
 
 	#truth(value: number): boolean | undefined {
+		if (this.standIn(value) === this.#found?.value) return this.#found.holds;
 		const constant = this.#constant(value);
 		return constant === undefined ? truthOf(this.#kinds(value)) : Boolean(constant.value);
 	}
