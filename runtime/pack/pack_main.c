@@ -2102,19 +2102,51 @@ static void mal_poc_site_not_iterable(MalVm *vm, MalValue iterable, MalValue asy
     else mal_error_throw_not_iterable(vm, iterable);
 }
 
+static MalString *mal_poc_intern_prepared_name(MalVm *vm, const byte *bytes, u32 packed) {
+    enum {
+        BUCKETS = 1u << MAL_POC_NAME_HASH_BUCKET_BITS,
+        LENGTH_MASK = (1u << MAL_POC_NAME_HASH_LENGTH_BITS) - 1,
+        TAG_SHIFT = MAL_POC_NAME_HASH_LENGTH_BITS + MAL_POC_NAME_HASH_BUCKET_BITS,
+    };
+    static_assert(LENGTH_MASK < MAL_STRING_LONG_HASH_THRESHOLD);
+    usize length = packed & LENGTH_MASK;
+    MalString probe;
+    mal_string_init_external_latin1(&probe, (const u8 *) bytes, length);
+    MalString *atom;
+    if (vm->atoms.capacity <= BUCKETS) {
+        u64 bucket = (packed >> MAL_POC_NAME_HASH_LENGTH_BITS) & (BUCKETS - 1);
+        u64 tag = (packed >> TAG_SHIFT) & 0x7f;
+        atom = mal_atom_store_find_prehashed(&vm->atoms, &probe, (tag << 57) | bucket);
+    } else {
+        atom = mal_atom_store_find(&vm->atoms, &probe);
+    }
+    if (atom != nullptr) return atom;
+    // The table keeps only heap cells. An inline copy on a miss also gives compiled
+    // string operations the same layout as they get for an ordinary ASCII string.
+    atom = mal_string_new_ascii(&vm->heap, bytes, length);
+    if (atom->property_atom) return atom;
+    return mal_atom_store_intern(&vm->atoms, atom);
+}
+
 /**
  * The interned string of `name`, which the calling isolate caches in `*key`, or 0
  * with a pending throw.
  */
 static MalValue mal_poc_name_key(MalVm *vm, const MalPocName *name, MalValue *key) {
     if (*key != 0) return *key;
-    MalString *string = mal_string_from_utf8(
-        &vm->heap, (const byte *) name + name->offset, (usize) name->length);
-    if (string == nullptr) {
+    const byte *bytes = (const byte *) name + name->offset;
+    MalString *atom;
+    if (name->length < 0) {
+        atom = mal_poc_intern_prepared_name(vm, bytes, (u32) name->length);
+    } else {
+        MalString *string = mal_string_from_utf8(&vm->heap, bytes, (usize) name->length);
+        atom = string == nullptr ? nullptr : mal_property_atomize_string(vm, string);
+    }
+    if (atom == nullptr) {
         mal_vm_throw_allocation_error(vm);
         return 0;
     }
-    *key = mal_value_from_string(mal_property_atomize_string(vm, string));
+    *key = mal_value_from_string(atom);
     return *key;
 }
 

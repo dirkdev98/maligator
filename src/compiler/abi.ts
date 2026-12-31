@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 169;
+export const PACK_ABI_VERSION = 170;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
 export const DelegateResult = {
@@ -1022,8 +1022,14 @@ export const SITE_SEGMENT = "__DATA";
 export const SITE_SECTION = "__data";
 export const SITE_SYMBOL = "_mal_poc_sites";
 
-/** `MalPocName`: the self-relative offset and length of its UTF-8 bytes in the same section. */
+/** `MalPocName`: its self-relative text offset and length with an optional atom probe. */
 export const NAME_SIZE = 8;
+export const NAME_HASH_LENGTH_BITS = 6;
+export const NAME_HASH_BUCKET_BITS = 18;
+export const NAME_HASH_SHORT_SEED = 0xcbf29ce484222325n;
+export const NAME_HASH_SHORT_BASE = 0x9e3779b185ebca87n;
+export const NAME_HASH_SHORT_MASK = (1n << 57n) - 1n;
+export const NAME_HASH_MIX = 0xa0761d6478bd642fn;
 /** `MalPocLiteral`'s header: the entry count and padding. */
 export const LITERAL_HEADER_SIZE = 8;
 /** What a `MalPocCopyState` has before its key word per name. */

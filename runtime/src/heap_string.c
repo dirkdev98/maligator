@@ -88,7 +88,6 @@ static void mal_string_init_inline(
     MAL_PERF_COUNT(string_inline_allocations);
 }
 
-#define MAL_STRING_LONG_HASH_THRESHOLD 64
 #define MAL_STRING_HASH_PRIME (MAL_STRING_HASH_MASK - 12)
 #define MAL_STRING_HASH_LONG_SEED UINT64_C(0x1f29ce484222846)
 
@@ -144,8 +143,6 @@ static u64 mal_string_hash_long_utf16(u64 hash, const c16 *units, usize length) 
 
 // The cached prefix is reduced modulo 2^57. Unsigned multiplication commutes
 // with that reduction, so a four-unit block and four individual units agree.
-#define MAL_STRING_HASH_SHORT_SEED UINT64_C(0xcbf29ce484222325)
-#define MAL_STRING_HASH_SHORT_BASE UINT64_C(0x9e3779b185ebca87)
 #define MAL_STRING_HASH_SHORT_SQUARE (MAL_STRING_HASH_SHORT_BASE * MAL_STRING_HASH_SHORT_BASE)
 
 static inline __attribute__((always_inline)) u64 mal_string_hash_short(

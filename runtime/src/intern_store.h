@@ -34,6 +34,8 @@ typedef struct MalNativeSourceCache {
 
 // Finds accept borrowed stack probes and never retain them. Intern retains only heap/immortal candidates.
 MalString *mal_atom_store_find(const MalAtomStore *store, const MalString *probe);
+/** `hash` carries all the bucket and tag bits that the current table reads. */
+MalString *mal_atom_store_find_prehashed(const MalAtomStore *store, const MalString *probe, u64 hash);
 MalString *mal_atom_store_intern(MalAtomStore *store, MalString *candidate);
 MalSymbol *mal_symbol_registry_find(const MalSymbolRegistry *store, const MalString *description);
 // The candidate must have an immutable, nonnull description; insertion marks the canonical symbol registered.

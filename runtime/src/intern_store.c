@@ -90,10 +90,12 @@ static void mal_atom_store_reserve_recent(MalAtomStore *store, u32 count) {
     store->recent_capacity = capacity;
 }
 
-MalString *mal_atom_store_find(const MalAtomStore *store, const MalString *probe) {
+static inline MalString *mal_atom_store_find_at_hash(
+    const MalAtomStore *store, const MalString *probe, u64 hash
+) {
     MAL_PERF_COUNT(intern_stores[MAL_PERF_INTERN_ATOMS].lookups);
     if (store->size != 0) {
-        u32 slot = mal_atom_store_slot(store, probe, mal_intern_hash(probe));
+        u32 slot = mal_atom_store_slot(store, probe, hash);
         if (mal_atom_store_controls(store)[slot] != MAL_HASH_EMPTY) {
             MAL_PERF_COUNT(intern_stores[MAL_PERF_INTERN_ATOMS].hits);
             return store->buckets[slot];
@@ -101,6 +103,14 @@ MalString *mal_atom_store_find(const MalAtomStore *store, const MalString *probe
     }
     MAL_PERF_COUNT(intern_stores[MAL_PERF_INTERN_ATOMS].misses);
     return nullptr;
+}
+
+MalString *mal_atom_store_find(const MalAtomStore *store, const MalString *probe) {
+    return mal_atom_store_find_at_hash(store, probe, store->size == 0 ? 0 : mal_intern_hash(probe));
+}
+
+MalString *mal_atom_store_find_prehashed(const MalAtomStore *store, const MalString *probe, u64 hash) {
+    return mal_atom_store_find_at_hash(store, probe, hash);
 }
 
 MalString *mal_atom_store_intern(MalAtomStore *store, MalString *candidate) {

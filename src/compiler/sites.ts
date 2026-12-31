@@ -17,6 +17,7 @@ import { BUILTINS } from "./builtins.ts";
 import { FieldAccess, FieldsTest, Op, receiverOf, STRING_VIEW } from "./ir.ts";
 import type { FamilyIr, LiteralProperty } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
+import { preparedNameLength } from "./string-name-hash.ts";
 import { fixedSymbolKey } from "./symbol-access.ts";
 
 const DEFINE_FIELD = runtime("defineField");
@@ -392,12 +393,19 @@ export function layoutSites(
 		};
 
 	const encoder = new TextEncoder();
-	const pool = new Map<string, { at: number; bytes: Uint8Array }>();
+	const pool = new Map<
+		string,
+		{ at: number; bytes: Uint8Array; encodedLength: number }
+	>();
 	let poolSize = size;
 	for (const { name } of names) {
 		if (pool.has(name)) continue;
 		const bytes = encoder.encode(name);
-		pool.set(name, { at: poolSize, bytes });
+		pool.set(name, {
+			at: poolSize,
+			bytes,
+			encodedLength: preparedNameLength(bytes, name.length),
+		});
 		poolSize += bytes.length;
 	}
 	const noObject = hasCell ? Math.ceil(poolSize / 8) * 8 : -1;
@@ -412,7 +420,7 @@ export function layoutSites(
 	for (const { row, name } of names) {
 		const text = pool.get(name)!;
 		view.setInt32(row, text.at - row, true);
-		view.setInt32(row + 4, text.bytes.length, true);
+		view.setInt32(row + 4, text.encodedLength, true);
 	}
 	for (const { row, index } of literals) {
 		const literal = definitionsOf(ir, index);

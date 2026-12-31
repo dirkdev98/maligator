@@ -153,8 +153,10 @@ static inline u32 mal_collection_small_find(const MalValue *keys, u32 count, Mal
 
 // Every lookup waits on this: one folded 64x64->128 multiply reaches both the group bits
 // (low) and the tag bits (high) in half the latency of a two-round finalizer.
+#define MAL_KEY_HASH_MIX_MULTIPLIER UINT64_C(0xa0761d6478bd642f)
+
 static inline u64 mal_key_hash_mix(u64 value) {
-    u128 product = (u128) value * 0xa0761d6478bd642full;
+    u128 product = (u128) value * MAL_KEY_HASH_MIX_MULTIPLIER;
     return (u64) product ^ (u64) (product >> 64);
 }
 

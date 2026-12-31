@@ -544,10 +544,14 @@ typedef struct MalPocFrame {
     int32_t position;
 } MalPocFrame;
 
+#define MAL_POC_NAME_HASH_LENGTH_BITS 6
+#define MAL_POC_NAME_HASH_BUCKET_BITS 18
+
 /*
- * A name the application refers to: `length` UTF-8 bytes `offset` bytes from the
- * row, in the same section, so a row needs no relocation. Rows and bytes are
- * immutable; what an isolate interns from a name lives in that isolate's state.
+ * A name refers to immutable UTF-8 bytes `offset` bytes away. Short ASCII names can
+ * use the high bit of `length` to carry an atom probe. From least to most significant,
+ * the other bits then hold length, bucket and tag. The probe never owns an atom;
+ * every isolate interns against its own table.
  */
 typedef struct MalPocName {
     int32_t offset;
