@@ -2828,7 +2828,7 @@ static __attribute__((noinline)) MalValue mal_poc_get_length(
             mal_object_shape(&array->object) == cache->shape && !mal_object_has_public_overflow(&array->object) &&
             mal_object_prototype(&array->object) == cache->proto_object[0];
         if (held || (mal_vm_has_intrinsic_chain(vm, array) &&
-                     cache->poly_data[0]++ < MAL_POC_VIEW_PATIENCE))
+                     (u8) cache->poly_data[0]++ < MAL_POC_VIEW_PATIENCE))
             return mal_value_from_u32(mal_vm_typed_array_length(array));
     }
     MAL_TAIL_RETURN mal_poc_get_lacking(vm, object, name, site);
