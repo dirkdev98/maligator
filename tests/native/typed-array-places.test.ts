@@ -30,6 +30,7 @@ describe.each([
 		["never takes the bits of a NaN for another value", "nan-payloads"],
 		["adds what is wider than an int32 to what came right before", "digest-rounds"],
 		["finds the length of whatever comes to a place", "lengths-by-place"],
+		["takes fields out of whatever comes", "destructured-receivers"],
 	])("%s", (_behaviour, name) => {
 		const fixture = `tests/local/${name}.mjs`;
 		const binary = buildNativeBinary({

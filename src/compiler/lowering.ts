@@ -3017,22 +3017,43 @@ function encode<Relocation>(
 	/** The read whose `Layout` comes next, which it goes to `other` for with what no type covers. */
 	let typedRead: { value: number; other: Label; isObject: boolean } | undefined;
 	/**
-	 * The last read of a slot that is vacant when it is zero: the code from `offset` to `end`
-	 * goes to `vacant` for that, which has the value read by its name and goes on at `offset`.
+	 * The last look for a `value` that no test of a class passes: zero, which a slot has while
+	 * it is vacant, or null and undefined. The code from `offset` to `end` goes to `found` for
+	 * that, which has nothing to go on with or goes on at `offset`.
 	 */
-	let slotRead: { value: number; offset: number; end: number; vacant: Label } | undefined;
+	let ruledOut:
+		| { value: number; offset: number; end: number; found: Label; isNullish: boolean }
+		| undefined;
+	/** Goes to `found` if `from` has null or undefined. Clobbers TAG. */
+	const branchNullish = (from: General, found: Label) => {
+		asm.constant64(TAG, Value.null);
+		asm.sub64(TAG, from, TAG);
+		asm.branch64Immediate("ls", TAG, 1, found);
+	};
 	/**
-	 * Where a test of `value`, which is in `from`, goes to for `miss`. A vacant slot fails it as
-	 * well, so right behind the read of one it is the only test unless it fails.
+	 * Where a test for a class of `value`, which is in `from`, goes to for `miss`. What was
+	 * ruled out right before fails it as well, so this is the only test unless it fails. With
+	 * `losesTag` what is at `miss` has no use for TAG.
 	 */
-	const failing = (value: number, from: General, miss: Label): Label => {
-		const read = slotRead;
-		if (read?.value !== value || read.end !== asm.offset || !asm.takeBack(read.offset))
+	const failing = (
+		value: number,
+		from: General,
+		miss: Label,
+		losesTag = false,
+	): Label => {
+		const last = ruledOut;
+		if (
+			last?.value !== value ||
+			last.end !== asm.offset ||
+			(last.isNullish && !losesTag) ||
+			!asm.takeBack(last.offset)
+		)
 			return miss;
-		slotRead = undefined;
+		ruledOut = undefined;
 		const failed = asm.label();
 		laterAt(failed, () => {
-			asm.branchZero64(from, true, read.vacant);
+			if (last.isNullish) branchNullish(from, last.found);
+			else asm.branchZero64(from, true, last.found);
 			asm.jump(miss);
 		});
 		return failed;
@@ -7629,7 +7650,7 @@ function encode<Relocation>(
 				cell,
 				word,
 				valueClass,
-				value === undefined ? miss : failing(value, word, miss),
+				value === undefined ? miss : failing(value, word, miss, true),
 			);
 		}
 		asm.load8(TAG, cell, HEAP_TYPE_OFFSET);
@@ -7651,7 +7672,7 @@ function encode<Relocation>(
 	};
 	const requireObject = (object: General, miss: Label, value?: number) => {
 		if (value !== undefined && boxedKindsHere(value) === Type.object) return;
-		const failed = value === undefined ? miss : failing(value, object, miss);
+		const failed = value === undefined ? miss : failing(value, object, miss, true);
 		asm.branch64Constant("lo", object, BigInt(Value.objectClass) << 48n, TAG, failed);
 	};
 	/** CELL = the object in `object` and T0 its shape word; otherwise branches to `miss`. */
@@ -11623,16 +11644,17 @@ function encode<Relocation>(
 				if (name === "requireDestructurable") {
 					const nullish = asm.label();
 					const done = asm.label();
-					const from = readBoxed(ir.operands[b]!, T0);
-					asm.constant64(TAG, Value.null);
-					asm.sub64(T1, from, TAG);
-					asm.branch64Immediate("ls", T1, 1, nullish);
+					const value = ir.operands[b]!;
+					const from = readBoxed(value, T0);
+					const { offset } = asm;
 					asm.bind(done);
+					branchNullish(from, nullish);
+					ruledOut = { value, offset, end: asm.offset, found: nullish, isNullish: true };
 					for (const text of ir.operands.subarray(b + 1, b + c))
 						if (body.messageNames.has(text)) shared.string.sites++;
 					laterAt(nullish, () => {
 						// A call for one of the names may take the register that has the value.
-						asm.storeFrame(from, vectorWord(0));
+						asm.storeFrame(readBoxed(value, T0), vectorWord(0));
 						for (let entry = 1; entry < c; entry++) {
 							const text = ir.operands[b + entry]!;
 							if (body.messageNames.has(text)) {
@@ -12172,7 +12194,7 @@ function encode<Relocation>(
 					from,
 					BigInt(Value.objectClass) << 48n,
 					TAG,
-					failing(value, from, failed),
+					failing(value, from, failed, true),
 				);
 			asm.payload(to, from);
 			if (!isTyped) asm.branchUnlessLayout(to, symbols, failed);
@@ -12722,7 +12744,14 @@ function encode<Relocation>(
 					const offset = asm.offset;
 					if (free) asm.bind(done);
 					asm.branchZero64(to, true, vacant);
-					if (free) slotRead = { value: index, offset, end: asm.offset, vacant };
+					if (free)
+						ruledOut = {
+							value: index,
+							offset,
+							end: asm.offset,
+							found: vacant,
+							isNullish: false,
+						};
 					resultBoxed(index, to);
 					if (!free) asm.bind(done);
 					laterAt(vacant, () => {
