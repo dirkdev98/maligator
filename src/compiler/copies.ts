@@ -922,7 +922,7 @@ export function linkedBody(
 	body: CopyableBody,
 	link: (graph: Graph) => void,
 ): CopyableBody {
-	const graph = toGraph(decode(body));
+	const graph = toGraph(readCopyBody(body));
 	link(graph);
 	const used = new Set<number>();
 	for (let index = 0; index < graph.op.length; index++)
@@ -1779,7 +1779,7 @@ function slotsOf({ captures, op, a }: CopyableBody): Array<string> {
 }
 
 /** A body as SSA of its own. Its positions are its rows, plus one. */
-function decode(body: CopyableBody): FamilyIr {
+export function readCopyBody(body: CopyableBody): FamilyIr {
 	return familyIr(
 		{
 			name: "copy",
@@ -1827,7 +1827,7 @@ function specialized(
 	{ given, left }: CopiedFields,
 	revisits: OptionalRevisits,
 ): FamilyIr {
-	const ir = decode(body);
+	const ir = readCopyBody(body);
 	const vector = body.arguments;
 	if (
 		constants.size === 0 &&

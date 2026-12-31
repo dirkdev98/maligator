@@ -865,6 +865,8 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_PREPARE_COMMON_JS_EXPORTS,
     MAL_POC_RUNTIME_DEFINE_PROPERTY_FIELDS,
     MAL_POC_RUNTIME_CONSTRUCT_MODULE_COLLECTION,
+    MAL_POC_RUNTIME_PREPARED_VIEW_SAFE,
+    MAL_POC_RUNTIME_PREPARED_VIEW_DATA,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -1415,6 +1417,8 @@ MalValue mal_poc_require_private(MalVm *vm, MalValue object, MalValue key, MalVa
 MalValue mal_poc_has_property(MalVm *vm, MalValue key, MalValue object);
 MalValue mal_poc_for_in_has(MalVm *vm, MalValue source, MalValue keys, MalValue key);
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);
+MalValue mal_poc_prepared_view_safe(MalVm *vm);
+MalValue mal_poc_prepared_view_data(MalVm *vm, MalValue kind, MalValue data);
 /** `mal_poc_runtime` for `new callee(...)` and `super(...)`, short for a compiled constructor. */
 MalValue mal_poc_construct(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);
 MalValue mal_poc_super_construct(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);

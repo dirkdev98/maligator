@@ -71,6 +71,7 @@ import { versionLoops } from "./loop-versions.ts";
 import { prepareModuleInitialization } from "./module-initialization.ts";
 import { guessNumbers } from "./number-guesses.ts";
 import { optimize, simplifyConversions } from "./optimize.ts";
+import { prepareTypedViews } from "./prepared-views.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import { calleesWithin, viewOf } from "./program-index.ts";
@@ -359,6 +360,8 @@ function planPreparedFamily(
 	}
 	if (inputs.views !== undefined) ir = expecting(ir, viewsIn(inputs.views, source));
 	const together = ir;
+	if (inputs.preparedViewCallbacks !== undefined)
+		ir = prepareTypedViews(ir, inputs.preparedViewCallbacks);
 	ir = prepareModuleInitialization(ir);
 	const growth = hasLoop(ir) && !hasLoop(body) ? source.growthWithLoop() : source.growth;
 	const suspends = hasFamilyFlag(ir, FamilyFlag.await);

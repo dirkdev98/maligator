@@ -87,6 +87,8 @@ export const HELPERS = {
 	toString: "_mal_poc_to_string",
 	runtime: "_mal_poc_runtime",
 	getIterator: "_mal_poc_get_iterator",
+	preparedViewSafe: "_mal_poc_prepared_view_safe",
+	preparedViewData: "_mal_poc_prepared_view_data",
 	getDelegateIterator: "_mal_poc_get_delegate_iterator",
 	iteratedCall: "_mal_poc_iterated_call",
 	openIterator: "_mal_poc_open_iterator",

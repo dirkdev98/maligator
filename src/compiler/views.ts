@@ -41,6 +41,12 @@ export function viewNamed(name: string): number {
 	return Object.hasOwn(KINDS, name) ? KINDS[name]! : -1;
 }
 
+/** The kinds whose exact integer element bytes a prepared view can carry. */
+export function preparedViewKind(name: string): number {
+	const kind = viewNamed(name);
+	return kind >= TypedArrayKind.int8 && kind <= TypedArrayKind.uint32 ? kind : -1;
+}
+
 /** Whether a typed array constructor makes an array of its kind with its method `name`. */
 export function makesView(name: string): boolean {
 	return name === "from" || name === "of";

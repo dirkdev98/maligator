@@ -1373,6 +1373,16 @@ const OPERATIONS = [
 		operands: exactly(4),
 		paths: dispatched(Type.object, UNKNOWN, uses([U, 0, 0, 0])),
 	},
+	{
+		name: "preparedViewSafe",
+		operands: exactly(0),
+		paths: direct("preparedViewSafe", Type.boolean, READS, uses([])),
+	},
+	{
+		name: "preparedViewData",
+		operands: exactly(2),
+		paths: direct("preparedViewData", Type.object, RAISES, uses([0, 0]), { fresh: true }),
+	},
 ] as const satisfies ReadonlyArray<RuntimeOperation>;
 
 export type RuntimeName = (typeof OPERATIONS)[number]["name"];

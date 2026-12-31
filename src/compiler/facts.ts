@@ -55,6 +55,7 @@ import { LOCAL_SCOPE, ProgramIndex, Resolver, viewOf } from "./program-index.ts"
 import type { Callee, ModuleView } from "./program-index.ts";
 import type { ProgramWork } from "./program-work.ts";
 import { ANY, Type } from "./value-types.ts";
+import { preparedViewKind } from "./views.ts";
 
 /**
  * Facts are what one family may assume about others: the symbol an imported
@@ -1712,6 +1713,7 @@ export interface FamilyInputs {
 	readonly iteratorNext?: string;
 	/** The `TypedArrayKind` its module expects in places it takes elements from, by `placeOf`. */
 	readonly views?: ReadonlyArray<readonly [place: string, kind: number]>;
+	readonly preparedViewCallbacks?: ReadonlyArray<readonly [string, CopyableBody]>;
 	readonly constants: ReadonlyArray<ConstantInput>;
 	readonly objects?: ReadonlyArray<ObjectInput>;
 	readonly moduleReads?: ReadonlyArray<ModuleReadInput>;
@@ -1931,6 +1933,11 @@ export function familyInputs(
 	);
 	const aliases =
 		summary.name === MODULE_BODY ? (solved?.aliasesOf?.(outline.id) ?? []) : [];
+	const viewCallbacks =
+		(summary.name === MODULE_BODY || summary.name === COMMONJS_WRAPPER) &&
+		summary.globals.some(({ name }) => preparedViewKind(name) >= 0)
+			? preparedViewCallbacks(summary, module)
+			: undefined;
 	const inputs: FamilyInputs = {
 		...imported,
 		...commonJSBindingInputs(outline, summary, solved, scope, read),
@@ -1939,6 +1946,7 @@ export function familyInputs(
 		...(!keepCalls && second?.entry!.callback ? { numbers: second.symbol } : {}),
 		...(second?.entry!.iteratorNext ? { iteratorNext: second.symbol } : {}),
 		...(views.length === 0 ? {} : { views }),
+		...(viewCallbacks === undefined ? {} : { preparedViewCallbacks: viewCallbacks }),
 		...(summary.importMeta && scope?.importMeta
 			? { importMeta: scope.importMeta(outline) }
 			: {}),
@@ -1949,6 +1957,25 @@ export function familyInputs(
 		...(solved === undefined ? {} : launcherInputs(outline, summary, solved, work)),
 	};
 	return { inputs, reads };
+}
+
+function preparedViewCallbacks(
+	summary: FamilySummary,
+	module: ModuleView,
+): ReadonlyArray<readonly [string, CopyableBody]> {
+	const callbacks: Array<readonly [string, CopyableBody]> = [];
+	for (const name of summary.closures) {
+		const body = module.families.get(name)?.calls?.copy;
+		if (
+			body !== undefined &&
+			body.leaves === undefined &&
+			body.captures === undefined &&
+			body.arguments === undefined &&
+			body.op.length <= 128
+		)
+			callbacks.push([name, body]);
+	}
+	return callbacks;
 }
 
 /** For the family that prepares the program's modules before the entry runs. */
