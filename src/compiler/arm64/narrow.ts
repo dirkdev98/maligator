@@ -213,6 +213,17 @@ class NarrowArm64Machine extends Arm64Machine {
 		this.#spoil([TAG]);
 	}
 
+	override arithmeticExtended64(
+		op: "add" | "sub",
+		to: General,
+		a: General,
+		b: General,
+		signed: boolean,
+	): void {
+		super.arithmeticExtended64(op, to, a, b, signed);
+		this.#spoil([TAG]);
+	}
+
 	override shift32(kind: Shift, to: General, a: General, by: General): void {
 		super.shift32(kind, to, a, by);
 		this.#spoilBut(to, by === T1 ? [TAG] : [TAG, T1]);

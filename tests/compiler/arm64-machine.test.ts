@@ -128,7 +128,7 @@ describe("branches", () => {
 		const body = (m: Machine) => {
 			const end = m.label();
 			m.branchZero32(1, true, end);
-			for (let index = 0; index < 2 ** 18; index++) m.move32(1, 1);
+			for (let index = 0; index < 2 ** 18; index++) m.move32(2, 1);
 			m.bind(end);
 		};
 		expect(() => words(body)).toThrow(BranchRange);

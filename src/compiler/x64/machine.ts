@@ -665,6 +665,20 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.add64(to, a, reg);
 	}
 
+	arithmeticExtended64(
+		op: "add" | "sub",
+		to: number,
+		a: number,
+		b: number,
+		signed: boolean,
+	): void {
+		const reg = to === a || op === "sub" ? TAG : to;
+		if (signed) this.signExtend64(reg, b);
+		else this.move32(reg, b);
+		if (op === "add") this.add64(to, a, reg);
+		else this.sub64(to, a, reg);
+	}
+
 	takeLowestBit64(index: number, bits: number): void {
 		this.#asm.bsf(64, index, bits);
 		this.#asm.leaAt(TAG, bits, -1);

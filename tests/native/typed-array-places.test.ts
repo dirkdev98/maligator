@@ -23,6 +23,7 @@ describe.each([
 		["keeps the sign of a counter that starts below zero", "loop-negative-counters"],
 		["reads a field again where a loop may have changed it", "loop-kept-fields"],
 		["finds what a method named like one of `Buffer` really gave", "loop-named-buffers"],
+		["leaves a long round over typed arrays wherever a guess fails", "packed-rounds"],
 	])("%s", (_behaviour, name) => {
 		const fixture = `tests/local/${name}.mjs`;
 		const binary = buildNativeBinary({

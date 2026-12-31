@@ -1163,19 +1163,31 @@ function handedOn(
 	{ analysis, rotations, halves }: Body,
 	integers: Uint8Array,
 	hazards: Uint8Array,
+	folds?: ReadonlyMap<number, Fold>,
 ): ReadonlyMap<number, number> {
 	const { ir } = analysis;
-	const { userStart } = analysis.uses;
+	const { userStart, users } = analysis.uses;
 	const handed = new Map<number, number>();
 	for (let block = 0; block < ir.blocks; block++) {
 		let last = -1;
 		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++) {
 			if (isConstant(ir.op[index]!) || halves.has(index)) continue;
+			// A shift that its reader does itself is no code between that and what comes before.
+			if (folds !== undefined && SHIFTS[ir.op[index]!] !== undefined) {
+				const reader = users[userStart[index]!]!;
+				if (folds.get(reader)?.shift === index) {
+					handed.set(index, reader);
+					continue;
+				}
+			}
 			const rotation = rotations.get(index);
+			const fold = folds?.get(index);
 			const operands =
-				rotation === undefined
-					? [ir.a[index], ir.b[index]]
-					: [rotation.high, rotation.low];
+				fold !== undefined
+					? [fold.other, fold.shifted]
+					: rotation !== undefined
+						? [rotation.high, rotation.low]
+						: [ir.a[index], ir.b[index]];
 			if (
 				!onlyComputes(ir, index, integers, hazards) ||
 				(rotation !== undefined &&
@@ -1184,8 +1196,9 @@ function handedOn(
 				last = -1;
 				continue;
 			}
-			// Both halves of a rotation of one value read that.
-			const reads = rotation !== undefined && rotation.high === rotation.low ? 2 : 1;
+			// Both halves of a rotation of one value read that, and so do both sides of a fold.
+			const reads =
+				(rotation ?? fold) !== undefined && operands[0] === operands[1] ? 2 : 1;
 			if (
 				last >= 0 &&
 				operands.includes(last) &&
@@ -1597,10 +1610,15 @@ function planVersions(
 		if (certain !== undefined)
 			markNarrowed(ir, analysis, kept, ranges, certain, marked, alloc);
 	}
-	const handed =
+	const shifts =
 		mode === "spill-only" || mode === "narrow-spill-only" || mode === "loop-homes"
 			? undefined
 			: handedOn(body, integers, hazards);
+	const folds = shifts === undefined ? undefined : foldShifts(ir, body, shifts);
+	const handed =
+		folds === undefined || folds.size === 0
+			? shifts
+			: handedOn(body, integers, hazards, folds);
 	const live = analysis.liveness;
 	const liveInto = (marks: Uint8Array) =>
 		markedLiveIn(ir, live, analysis.blockOf, marks, alloc);
@@ -1656,9 +1674,11 @@ function planVersions(
 		for (const [value, reader] of handoffs) {
 			const home = locations[reader]!;
 			const rotation = body.rotations.get(reader);
-			const other = rotation?.low ?? ir.b[reader]!;
+			// A fold loads what it shifts into T0 first.
+			const other = folds?.get(reader)?.other ?? rotation?.low ?? ir.b[reader]!;
 			const isSame =
 				rotation === undefined &&
+				folds?.has(reader) !== true &&
 				ir.op[reader] === Op.BitOr &&
 				ir.op[other] === Op.Number &&
 				(ir.constants[ir.a[other]!]! | 0) === 0;
@@ -1666,7 +1686,6 @@ function planVersions(
 		}
 	};
 	placeHandoffs(allocation.location);
-	const folds = handed === undefined ? undefined : foldShifts(ir, body, handed);
 	const first: Plan = {
 		guesses: true,
 		types,
@@ -4020,6 +4039,22 @@ function encode<Relocation>(
 			unlessNegativeZero(T2, [left]);
 			commitGeneral(index, T2);
 			return;
+		}
+		if (op !== Op.Mul) {
+			const isHalf = (value: number) =>
+				current.rep[value] === INT32 && ir.op[value] !== Op.Number;
+			const swaps = op === Op.Add && !isHalf(b) && isHalf(a);
+			const [whole, half] = swaps ? [b, a] : [a, b];
+			if (isHalf(half)) {
+				const left = readWide(whole, T0);
+				const right = readInt(half, T1);
+				const dest = defGeneral(index);
+				const isSigned = current.wrapped[half] !== 1;
+				const name = op === Op.Add ? "add" : "sub";
+				asm.arithmeticExtended64(name, dest, left, right, isSigned);
+				commitGeneral(index, dest);
+				return;
+			}
 		}
 		const left = readWide(a, T0);
 		const literal = numericLiteral(b);
