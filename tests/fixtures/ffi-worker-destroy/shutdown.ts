@@ -15,24 +15,26 @@ if (mode === "mandatory") {
 	}
 } else if (mode === "queued") {
 	c.worker_hold();
-	let failed = false;
+	// Collecting the handle would close it on this thread, which then waits for the held worker.
+	let rejected: { resource: ReturnType<typeof c.worker_open>; value: number } | undefined;
 	try {
-		for (let value = 0; value < 4096 && !failed; value++) {
+		for (let value = 0; value < 4096 && rejected === undefined; value++) {
 			const resource = c.worker_open(value)!;
 			c.worker_watch(resource, () => {});
 			void c.worker_close_async(resource).catch((error: unknown) => {
 				if (!(error instanceof Error) || !error.message.includes("scheduled"))
 					throw error;
-				if (c.worker_value(resource) !== value)
-					throw new Error("rejected close lost its handle");
-				failed = true;
+				rejected = { resource, value };
 			});
 			await Promise.resolve();
 		}
-		if (!failed) throw new Error("worker queue did not reject within the test budget");
 	} finally {
 		c.worker_unblock_later();
 	}
+	if (rejected === undefined)
+		throw new Error("worker queue did not reject within the test budget");
+	if (c.worker_value(rejected.resource!) !== rejected.value)
+		throw new Error("rejected close lost its handle");
 } else {
 	if (mode === "running") c.worker_hold();
 	const resource = c.worker_open(19)!;
