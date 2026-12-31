@@ -116,6 +116,8 @@ export interface OptimizeDeclarationInputs {
 	readonly mutablePrimordials: boolean;
 	/** Whether the module names a constructor of typed arrays. */
 	readonly makesViews: boolean;
+	/** The names that the module gives a getter, as `gettersIn` has them. */
+	readonly getters: ReadonlyArray<string>;
 	readonly digest: ((bytes: Uint8Array) => string) | undefined;
 	readonly hostInitializers: ReadonlySet<string>;
 	readonly imports: ReadonlyArray<Pick<ImportRecord, "require">>;
@@ -343,7 +345,9 @@ export function optimizeDeclaration(
 		if (ir.kind === "closure" && !reachable.has(name) && !inlined.has(name)) continue;
 		kept.set(name, { ir, owner, revisits: optional.get(name)! });
 	}
-	const described = describesCalls ? describeCalls(kept, inputs.makesViews) : undefined;
+	const described = describesCalls
+		? describeCalls(kept, inputs.makesViews, inputs.getters)
+		: undefined;
 	lap?.("calls");
 	const origins = new Map<string, SourceOrigin>();
 	const originOf = (name: string): SourceOrigin => {

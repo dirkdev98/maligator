@@ -8,6 +8,7 @@ import {
 	CACHE_WATCHED_EPOCH_OFFSET,
 	CACHE_POLY_COUNT_OFFSET,
 	CACHE_RECEIVER_TYPE_OFFSET,
+	CACHE_MODE_INHERITED_GETTER,
 	CACHE_MODE_INHERITED_VALUE,
 	CACHE_MODE_WATCHED_VALUE,
 	CACHE_MODE_TYPED_ARRAY_LENGTH,
@@ -1030,6 +1031,13 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			ir.a[index + 1] === index
 		)
 			fused[index] = 1;
+		if (
+			op === Op.SiteGetter &&
+			reads === 1 &&
+			ir.op[index + 1] === Op.IsCallee &&
+			ir.b[index + 1] === index
+		)
+			fused[index] = 1;
 		located[index] =
 			!definesValue(op) ||
 			reads === 0 ||
@@ -1397,6 +1405,7 @@ for (const op of [
 	Op.FieldSlot,
 	Op.Fields,
 	Op.SiteMethod,
+	Op.SiteGetter,
 	Op.MethodHome,
 	Op.ModuleInitialize,
 	Op.NextPoll,
@@ -3322,9 +3331,18 @@ function encode<Relocation>(
 		if (!alreadyInt32Word(value))
 			asm.branchInt32(from, false, failing(value, from, miss));
 	};
-	const requireString = (value: number, from: General, miss: Label) => {
-		if (boxedKindsHere(value) !== Type.string)
-			asm.branchClass(from, STRING_CLASS, false, failing(value, from, miss));
+	/** `cell` = the cell of the string `value`, which is in `from`. Clobbers TAG. */
+	const openString = (cell: General, value: number, from: General, miss: Label) => {
+		if (boxedKindsHere(value) !== Type.string) {
+			const other = failing(value, from, miss);
+			// Where an argument register is a temporary as well, both can be the same.
+			if (cell !== from) {
+				asm.takeClass(cell, from, STRING_CLASS, other);
+				return;
+			}
+			asm.branchClass(from, STRING_CLASS, false, other);
+		}
+		asm.payload(cell, from);
 	};
 	const requireNumber = (value: number, from: General, miss: Label) => {
 		if (boxedKindsHere(value) !== Type.number) asm.branchUnlessNumber(from, miss);
@@ -4674,8 +4692,7 @@ function encode<Relocation>(
 					return;
 				}
 				if (b === STRING_VIEW) {
-					requireString(a, from, no);
-					asm.payload(CELL, from);
+					openString(CELL, a, from, no);
 					asm.load64(TAG, CELL, STRING_FLAGS_OFFSET);
 					asm.shiftRight64(TAG, TAG, STRING_STORAGE_SHIFT);
 					const flat = asm.label();
@@ -4687,8 +4704,7 @@ function encode<Relocation>(
 				if (b === ARRAY_VIEW) {
 					// An Array that left its dense store counts none, and one that never made
 					// it or has room past the last element counts fewer than its length.
-					asm.branchClass(from, ARRAY_CLASS, false, no);
-					asm.payload(CELL, from);
+					asm.takeClass(CELL, from, ARRAY_CLASS, no);
 					asm.load32(TAG, CELL, ARRAY_FLAGS_OFFSET);
 					if ((ir.c[index]! & ViewTest.holes) === 0)
 						asm.branchTest32(TAG, ARRAY_HOLEY_FLAG, true, no);
@@ -4769,15 +4785,15 @@ function encode<Relocation>(
 			const from = readBoxed(value, T0);
 			const unit = literalCodeUnit(ir, literal);
 			if (unit === undefined) asm.branch64("eq", from, readBoxed(literal, T1), yes);
-			if (kindsHere(value) !== Type.string) {
+			if (kindsHere(value) === Type.string) asm.payload(T2, from);
+			else {
 				const other = converts ? asm.label() : no;
-				asm.branchClass(from, STRING_CLASS, false, other);
+				asm.takeClass(T2, from, STRING_CLASS, other);
 				if (converts)
 					laterAt(other, () => {
 						compareInRuntime();
 					});
 			}
-			asm.payload(T2, from);
 			if (unit === undefined) {
 				asm.load32(TAG, T2, STRING_FLAGS_OFFSET + 4);
 				asm.branchTest32(TAG, 1 << (STRING_ATOM_BIT - 32), false, slow);
@@ -4835,16 +4851,20 @@ function encode<Relocation>(
 			const right = readBoxed(otherValue, T1);
 			const shared = kindsHere(a) & kindsHere(b);
 			const mayShare = (kind: number) => (shared & kind) !== 0;
-			const isAtom = (from: General) => {
-				asm.payload(T2, from);
+			/** Goes on when the string whose cell is in T2 is an atom. */
+			const requireAtom = () => {
 				asm.load32(TAG, T2, STRING_FLAGS_OFFSET + 4);
 				asm.branchTest32(TAG, 1 << (STRING_ATOM_BIT - 32), false, texts);
 			};
-			const compareStrings = () => {
+			/** What `left` needs to be a string, with its cell in T2 after that. */
+			const compareStrings = (isString: boolean) => {
+				if (isString) asm.payload(T2, left);
+				else asm.takeClass(T2, left, STRING_CLASS, no);
 				if (kindsHere(otherValue) !== Type.string)
 					asm.branchClass(right, STRING_CLASS, false, no);
-				isAtom(left);
-				isAtom(right);
+				requireAtom();
+				asm.payload(T2, right);
+				requireAtom();
 				laterAt(texts, () => {
 					asm.payload(T2, left);
 					asm.load32(TAG, T2, STRING_LENGTH_OFFSET);
@@ -4857,9 +4877,7 @@ function encode<Relocation>(
 			let compared: Label | undefined;
 			const onlyStrings = !mayShare(Type.number | Type.bigint);
 			if (onlyStrings) {
-				if (kindsHere(fewer) !== Type.string)
-					asm.branchClass(left, STRING_CLASS, false, no);
-				compareStrings();
+				compareStrings(kindsHere(fewer) === Type.string);
 			} else if (mayShare(Type.number)) {
 				requireInt32Word(fewer, left, others);
 				requireInt32Word(otherValue, right, number);
@@ -4898,7 +4916,7 @@ function encode<Relocation>(
 					} else asm.jump(no);
 					if (mayShare(Type.string)) {
 						asm.bind(strings);
-						compareStrings();
+						compareStrings(true);
 						asm.jump(no);
 					}
 				}
@@ -5113,14 +5131,17 @@ function encode<Relocation>(
 				return;
 			}
 			// A class has no entry for an ordinary call, and with realms no function has one.
+			const asksSite = ir.op[b] === Op.SiteGetter && body.fused[b] === 1;
+			if (asksSite) loadGetter(b, targets.falsy);
 			if (!realms && ir.c[index] !== CalleeTest.constructs) {
-				openCallable(T1, readBoxed(b, T0), targets.falsy);
+				if (asksSite) asm.payload(T1, LOADED);
+				else openCallable(T1, readBoxed(b, T0), targets.falsy);
 				asm.load64(TAG, T1, PLAIN_FUNCTION_ENTRY_OFFSET);
 				asm.symbolAddress(T2, inputs.entry(a));
 				decide(targets, (holds, to) => asm.branchNegation64(TAG, T2, holds, to));
 				return;
 			}
-			openCallee(readBoxed(b, T0), a, targets.falsy, b);
+			openCallee(asksSite ? LOADED : readBoxed(b, T0), a, targets.falsy, b);
 			const constructs = ir.c[index] === CalleeTest.constructs;
 			if (constructs || realms) asm.branch32("ne", TAG, T2, targets.falsy);
 			if (realms) {
@@ -7624,8 +7645,7 @@ function encode<Relocation>(
 	};
 	/** `cell` = the cell of `word` if that is callable; else branches to `miss`. */
 	const openCallable = (cell: General, word: General, miss: Label) => {
-		asm.branch64Constant("lo", word, CALLABLE_LOW, TAG, miss);
-		asm.payload(cell, word);
+		asm.takeClass(cell, word, CALLABLE_CLASS, miss);
 	};
 	/**
 	 * T1 = the function in `word`, TAG = the number of its definition and T2 = that of
@@ -7636,6 +7656,25 @@ function encode<Relocation>(
 		asm.symbolAddress(T2, inputs.calleeRow(callee));
 		asm.load32(T2, T2, DefinitionField.function);
 		asm.load32(TAG, T1, FUNCTION_INDEX_OFFSET);
+	};
+	/** LOADED = the getter that a `SiteGetter` gives; branches to `none` where it gives undefined. */
+	const loadGetter = (index: number, none: Label) => {
+		const value = ir.a[index]!;
+		requireCell(CELL, readBoxed(value, T1), heapType.object, none, value);
+		// Any change to the prototypes that a row of this mode passed clears the row.
+		const { row, at } = siteRow(
+			sites.state.get(index)! + SITE_CACHE_OFFSET,
+			CACHE_MODE_OFFSET,
+		);
+		asm.load8(TAG, row, at + CACHE_MODE_OFFSET);
+		asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_GETTER, none);
+		asm.load64(T0, CELL, OBJECT_SHAPE_OFFSET);
+		// A site has no such bit, so an object with a record differs from every one.
+		asm.and64Constant(T0, T0, ShapeWord.address | OBJECT_RECORDED);
+		asm.branch64At("ne", T0, row, at + CACHE_SHAPE_OFFSET, TAG, none);
+		asm.load64(T0, CELL, OBJECT_PROTOTYPE_OFFSET);
+		asm.branch64At("ne", T0, row, at + CACHE_PROTO_OFFSET, TAG, none);
+		asm.load64(LOADED, row, at + CACHE_VALUE_OFFSET);
 	};
 	const requireObject = (object: General, miss: Label, value?: number) => {
 		if (value !== undefined && boxedKindsHere(value) === Type.object) return;
@@ -8478,20 +8517,24 @@ function encode<Relocation>(
 	};
 	/**
 	 * `fixedTypedElement` for the access at `access`, right after a look for the class of an
-	 * Array, which leaves out what a proof of its loop holds. A detach can still have taken
-	 * the memory since the guard, or since the last access, so the data pointer is loaded and
-	 * tested here every time.
+	 * Array, or with `isMissed` a `takeClass` of one. It leaves out what a proof of its loop
+	 * holds. A detach can still have taken the memory since the guard, or since the last
+	 * access, so the data pointer is loaded and tested here every time.
 	 */
 	const typedElement = (
 		access: number,
 		object: General,
 		index: General,
 		miss: number,
+		isMissed = false,
 	) => {
 		const check = (isClassInTag = false) => {
-			if (isClassInTag) asm.branchOtherClass(OBJECT_CLASS, false, miss);
-			else asm.branchClass(object, OBJECT_CLASS, false, miss);
-			asm.payload(CELL, object);
+			if (!isClassInTag) asm.takeClass(CELL, object, OBJECT_CLASS, miss);
+			else {
+				if (isMissed) asm.branchMissedClass(ARRAY_CLASS, OBJECT_CLASS, false, miss);
+				else asm.branchOtherClass(OBJECT_CLASS, false, miss);
+				asm.payload(CELL, object);
+			}
 			asm.load8(TAG, CELL, HEAP_TYPE_OFFSET);
 			fixedTypedElement(index, miss);
 		};
@@ -8570,18 +8613,22 @@ function encode<Relocation>(
 		});
 	};
 
-	/** CELL = the Array `value`, which is in `object`. Only those have its class. Clobbers TAG. */
+	/**
+	 * CELL = the Array `value`, which is in `object`. Only those have its class. With `missed`
+	 * a `takeClass` found that it hasn't that one. Clobbers TAG, which has the class for
+	 * `branchMissedClass` at `miss`.
+	 */
 	const arrayReceiver = (
 		value: number,
 		object: General,
 		miss: Label,
-		hasClass = false,
+		missed?: number,
 	) => {
-		if (ir.op[value] !== Op.Array) {
-			const other = failing(value, object, miss);
-			if (hasClass) asm.branchOtherClass(ARRAY_CLASS, false, other);
-			else asm.branchClass(object, ARRAY_CLASS, false, other);
+		if (missed === undefined && ir.op[value] !== Op.Array) {
+			asm.takeClass(CELL, object, ARRAY_CLASS, failing(value, object, miss));
+			return;
 		}
+		if (missed !== undefined) asm.branchMissedClass(missed, ARRAY_CLASS, false, miss);
 		asm.payload(CELL, object);
 	};
 
@@ -9524,7 +9571,7 @@ function encode<Relocation>(
 		done: number,
 		guess?: { readonly guess: number; readonly label: number },
 	) => {
-		typedElement(access, object, key, miss);
+		typedElement(access, object, key, miss, true);
 		// Nothing after the load can miss, so it may overwrite an operand.
 		const to = defGeneral(access);
 		const integers = [
@@ -9844,7 +9891,7 @@ function encode<Relocation>(
 			}
 			if (typed !== miss) {
 				asm.bind(typed);
-				if (likely < 0) typedElement(index, object, key.reg, miss);
+				if (likely < 0) typedElement(index, object, key.reg, miss, true);
 				storeTypedElement(c, key.reg, miss, done);
 			}
 			if (likely >= 0) {
@@ -10170,13 +10217,12 @@ function encode<Relocation>(
 		const object = readBoxed(a, T1);
 		const indirect = asm.label();
 		const loaded = asm.label();
-		requireString(a, object, miss);
+		openString(ARG3, a, object, miss);
 		// A boxed int32's low word is the int32, so the bounds check and the
 		// indexed load take either form.
 		const unboxed = current.rep[b] === INT32;
 		const key = unboxed ? readInt(b, ARG2) : readBoxed(b, ARG2);
 		if (!unboxed) requireInt32Word(b, key, miss);
-		asm.payload(ARG3, object);
 		asm.load32(CELL, ARG3, STRING_LENGTH_OFFSET);
 		asm.branch32("hs", key, CELL, outside);
 		const loadStorage = () => {
@@ -12463,6 +12509,20 @@ function encode<Relocation>(
 				});
 				return;
 			}
+			case Op.SiteGetter: {
+				// The test behind it asks the site itself.
+				if (body.fused[index] === 1) return;
+				const none = asm.label();
+				const known = asm.label();
+				loadGetter(index, none);
+				asm.bind(known);
+				resultBoxed(index, LOADED);
+				laterAt(none, () => {
+					asm.constant64(LOADED, Value.undefined);
+					asm.jump(known);
+				});
+				return;
+			}
 			case Op.MethodHome: {
 				const from = SITE_CACHE_OFFSET + CACHE_PROTO_OFFSET;
 				const { row, at } = siteRow(sites.state.get(a)! + from, 0);
@@ -12912,12 +12972,12 @@ function encode<Relocation>(
 						const maybeString = mayBeString(receiver);
 						if (maybeString) {
 							const array = asm.label();
-							asm.branchClass(object, STRING_CLASS, false, asm.near(array));
-							readLength();
+							asm.takeClass(CELL, object, STRING_CLASS, asm.near(array));
+							asm.load32(LOADED, CELL, STRING_LENGTH_OFFSET);
 							asm.jump(measured);
 							asm.bind(array);
 						}
-						arrayReceiver(receiver, object, view, maybeString);
+						arrayReceiver(receiver, object, view, maybeString ? STRING_CLASS : undefined);
 						asm.load32(LOADED, CELL, ARRAY_LENGTH_OFFSET);
 						// Only an Array can have a length that is no int32.
 						asm.branchBit(LOADED, 31, true, miss);
@@ -13160,6 +13220,7 @@ function encode<Relocation>(
 			case Op.ViewBase:
 			case Op.SiteShape:
 			case Op.SiteMethod:
+			case Op.SiteGetter:
 			case Op.MethodHome:
 			case Op.FieldSlot:
 			case Op.Fields:

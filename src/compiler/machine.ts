@@ -537,6 +537,14 @@ export interface Machine<Relocation = unknown> {
 	branchClass(a: General, valueClass: number, is: boolean, to: Label): void;
 	/** `branchClass` for the signed class already in TAG. Keeps TAG. */
 	branchOtherClass(valueClass: number, is: boolean, to: Label): void;
+	/**
+	 * `to` = the payload of `a` when `a` has that class, and else to `other`, where
+	 * `branchMissedClass` can ask for another one. That is the class of a string, a BigInt or
+	 * an object. `to` isn't `a`, and has nothing of use at `other`. Clobbers TAG.
+	 */
+	takeClass(to: General, a: General, valueClass: number, other: Label): void;
+	/** `branchOtherClass` for a value that `takeClass` found not to have class `missed`. Keeps TAG. */
+	branchMissedClass(missed: number, valueClass: number, is: boolean, to: Label): void;
 	/** Whether `a` is an int32. Clobbers TAG. */
 	branchInt32(a: General, is: boolean, to: Label): void;
 	/** Clobbers TAG. */

@@ -168,6 +168,20 @@ export function runtimeSectionFlags(
 		: [];
 }
 
+/**
+ * Apple's clang gives functions with buffers a stack canary unless it is told not to, and Zig,
+ * which compiles the Linux runtime, gives them none. The runtime does without on both. C that a
+ * program brings along keeps the default of its compiler.
+ */
+export function runtimeStackFlags(
+	platform: NodeJS.Platform,
+	env: NodeJS.ProcessEnv,
+): Array<string> {
+	return platform === "darwin" && sanitizerMode(env) === "none"
+		? ["-fno-stack-protector"]
+		: [];
+}
+
 export function unwindTableCcFlags(
 	platform: NodeJS.Platform,
 	env: NodeJS.ProcessEnv,

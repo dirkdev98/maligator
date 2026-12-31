@@ -46,7 +46,7 @@ import type { Signature } from "./ir.ts";
 import type { KindEntry } from "./kind-entry.ts";
 import { placementsIn } from "./layouts.ts";
 import type { ExpectedLayout, Placement } from "./layouts.ts";
-import { CALLING_DEPTH } from "./limits.ts";
+import { CALLING_DEPTH, GETTER_DEPTH } from "./limits.ts";
 import { ignoresNamespaceReceiver, namespaceRequired } from "./module-graph.ts";
 import type { GraphLinks, MemberResolver, SealedGraph } from "./module-graph.ts";
 import {
@@ -1165,6 +1165,8 @@ export interface ResolvedTargets {
 	 * the `new` then gives. A stack trace knows a class constructor by itself.
 	 */
 	readonly fills?: "class" | "function";
+	/** They are the getters that a read may run. */
+	readonly reads?: true;
 	/** The functions of the family that a body in `targets` runs, by the name of each. */
 	readonly made?: ReadonlyArray<readonly [family: string, target: CallTarget]>;
 }
@@ -1291,6 +1293,7 @@ function resolveRequest(
 	const { resolver, module, keepCalls } = asking;
 	const { callee, exact, certain, constructs } = request;
 	if (constructs) return resolveConstruct(asking, request);
+	if (request.reads) return resolveGetters(asking, request);
 	if (certain && callee[0]?.startsWith(Root.builtin)) {
 		const builtin = builtinIdentity(callee[0].slice(1));
 		return builtin === undefined ? undefined : { targets: [], guarded: false, builtin };
@@ -1341,6 +1344,22 @@ function madeFor(
 		return target === undefined ? [] : [[family, target] as const];
 	});
 	return made.length === 0 ? {} : { made };
+}
+
+/** The getters that a read may run and that offer a body. The read itself runs any other one. */
+function resolveGetters(
+	asking: Asking,
+	request: CallRequest,
+): ResolvedTargets | undefined {
+	const { resolver, module, keepCalls } = asking;
+	if (keepCalls || (asking.depth ?? 0) >= GETTER_DEPTH) return undefined;
+	const known = resolver.functionsOf(module, request.callee);
+	const found = known.length > 0 ? known : resolver.methodsOf(module, request.callee);
+	const targets = found.flatMap((getter) => {
+		const copy = offeredCopy(asking, request, getter);
+		return copy === undefined ? [] : [{ symbol: symbolOf(getter), copy }];
+	});
+	return targets.length === 0 ? undefined : { targets, guarded: true, reads: true };
 }
 
 /** The function that a `new` can call with an object that machine code made. */

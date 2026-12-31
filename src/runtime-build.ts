@@ -30,6 +30,7 @@ import {
 	ccExtraFlags,
 	runtimeOptimizationFlags,
 	runtimeSectionFlags,
+	runtimeStackFlags,
 	sanitizerMode,
 } from "./build-flags.ts";
 import { hashDirectoryTrees, hashDirectoryTreesCached } from "./file-tree.ts";
@@ -188,6 +189,7 @@ function runtimeLayout(context: NativeBuildContext): RuntimeLayout {
 	const flags = [
 		...ccExtraFlags(context.environment, platform),
 		...runtimeSectionFlags(platform, context.toolchain.probes.sectionGcLinkArgs),
+		...runtimeStackFlags(platform, context.environment),
 		...context.features.cDefines,
 		`-ffile-prefix-map=${context.runtimeDirectory}=<runtime>`,
 	];

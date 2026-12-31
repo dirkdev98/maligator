@@ -1,5 +1,15 @@
 import { expect, test } from "vitest";
-import { boxNumber, INT32_CLASS, Value } from "../../src/compiler/abi.ts";
+import {
+	ARRAY_CLASS,
+	BIGINT_CLASS,
+	boxNumber,
+	CALLABLE_CLASS,
+	INT32_CLASS,
+	OBJECT_CLASS,
+	STRING_CLASS,
+	SYMBOL_CLASS,
+	Value,
+} from "../../src/compiler/abi.ts";
 import type { Relocation } from "../../src/compiler/arm64/assembler.ts";
 import { Arm64Machine, roles as arm64Roles } from "../../src/compiler/arm64/machine.ts";
 import type {
@@ -27,6 +37,24 @@ function bits(value: number): bigint {
 function double(value: number): Word {
 	return Number.isNaN(value) ? "nan" : bits(value);
 }
+
+const BOXED_CLASSES = [
+	INT32_CLASS,
+	STRING_CLASS,
+	SYMBOL_CLASS,
+	BIGINT_CLASS,
+	OBJECT_CLASS,
+	ARRAY_CLASS,
+	CALLABLE_CLASS,
+];
+
+const TAKEN_CLASSES = [
+	STRING_CLASS,
+	BIGINT_CLASS,
+	OBJECT_CLASS,
+	ARRAY_CLASS,
+	CALLABLE_CLASS,
+];
 
 const tagged = (value: number) => 0xfedc_ba98_0000_0000n | BigInt(value >>> 0);
 const u32 = (value: bigint) => BigInt.asUintN(32, value);
@@ -1575,6 +1603,36 @@ function contract(target: Target) {
 			m.load64(dest, dest, 0);
 		},
 	);
+
+	for (const valueClass of BOXED_CLASSES)
+		for (const taken of TAKEN_CLASSES) {
+			const payload = 0x1234_5678_9abcn;
+			const value = (BigInt(valueClass & 0xffff) << 48n) | payload;
+			branch(
+				`takeClass ${taken} of ${valueClass}`,
+				[[left, value]],
+				taken !== valueClass,
+				valueClass === taken ? [tag] : [tag, dest],
+				(m, exit) => m.takeClass(dest, left, taken, exit),
+				valueClass === taken ? [[dest, payload]] : [],
+			);
+			if (valueClass === taken) continue;
+			for (const other of BOXED_CLASSES) {
+				if (other === taken) continue;
+				branch(
+					`branchMissedClass ${other} after ${taken} of ${valueClass}`,
+					[[left, value]],
+					other === valueClass,
+					[tag, dest],
+					(m, exit) => {
+						const missed = m.label();
+						m.takeClass(dest, left, taken, missed);
+						m.bind(missed);
+						m.branchMissedClass(taken, other, true, exit);
+					},
+				);
+			}
+		}
 
 	const vmInput: Values = [[roles.VM, pointer(64)]];
 	// Below and above every stack: Linux ARM64 places one near the top of 48-bit addresses.

@@ -561,6 +561,11 @@ export function subAsr(d: Register, n: Register, m: Register, amount: number): n
 	return (sub(d, n, m) | (2 << 22) | (unsigned(amount, 6, "sub shift") << 10)) >>> 0;
 }
 
+/** EOR x<d>, x<n>, x<m>, LSL #amount */
+export function eorLsl(d: Register, n: Register, m: Register, amount: number): number {
+	return (orrLsl(d, n, m, amount) ^ 0x60000000) >>> 0;
+}
+
 /** ORR x<d>, x<n>, x<m>, LSL #amount */
 export function orrLsl(d: Register, n: Register, m: Register, amount: number): number {
 	const from = (register(m) << 16) | (unsigned(amount, 6, "orr shift") << 10);

@@ -15,6 +15,7 @@ import { evalImportReader } from "../eval-call-emission.ts";
 import { readsOf } from "../facts.ts";
 import { runGrammar } from "../frontend-grammar.ts";
 import type { FrontendProfile } from "../frontend-profile.ts";
+import { gettersIn } from "../getter-reads.ts";
 import {
 	COMMONJS_WHOLE,
 	COMMONJS_WRAPPER,
@@ -1510,6 +1511,7 @@ export function* lowerModuleSteps(
 		commonJS: commonJS !== undefined,
 		mutablePrimordials: options.mutablePrimordials === true,
 		makesViews: makesViews(),
+		getters: runtimeSource ? [] : gettersIn(input),
 		digest: options.digest,
 		hostInitializers,
 		imports,
@@ -2286,6 +2288,7 @@ export function* lowerModuleSteps(
 				options.limits ?? "standard",
 				inputs.mutablePrimordials,
 				inputs.makesViews,
+				inputs.getters,
 				runtimeSource,
 				inputs.contracts,
 				inputs.loaded,
