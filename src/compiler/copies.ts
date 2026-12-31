@@ -251,7 +251,14 @@ export type BodyInputs = Partial<
 /** The calls of a body that load the same function. */
 interface BodyCalls extends Pick<
 	CallRequest,
-	"callee" | "exact" | "certain" | "constructs" | "varying" | "repeated" | "consumes"
+	| "callee"
+	| "exact"
+	| "certain"
+	| "constructs"
+	| "reads"
+	| "varying"
+	| "repeated"
+	| "consumes"
 > {
 	readonly calls: ReadonlyArray<number>;
 }
@@ -805,8 +812,18 @@ export function offeredBodies(
 	const runner =
 		running && copyableBody(running, undefined, positions, symbolOf, largest);
 	const asks = runner === undefined ? [] : asksOf(ir, requests, sites);
+	const reads =
+		copy === undefined || copy.leaves
+			? []
+			: asksOf(
+					ir,
+					requests.map((request) => (request.reads ? request : undefined)),
+					sites,
+				);
 	return {
-		...(copy === undefined ? {} : { copy }),
+		...(copy === undefined
+			? {}
+			: { copy: reads.length === 0 ? copy : { ...copy, asks: reads } }),
 		...(runner === undefined
 			? {}
 			: { runner: asks.length === 0 ? runner : { ...runner, asks } }),
@@ -827,14 +844,24 @@ function makersOf(paths: FamilyIr, ir: FamilyIr): Pick<CopyableBody, "makers"> {
 	return makers.length === 0 ? {} : { makers };
 }
 
-/** The calls of a body that find out which function they reach. */
+/** The calls of a body that find out which function they reach, and the reads that run a getter. */
 function asksOf(
 	ir: FamilyIr,
-	requests: ReadonlyArray<CallRequest>,
+	requests: ReadonlyArray<CallRequest | undefined>,
 	sites: CallSites,
 ): ReadonlyArray<BodyCalls> {
 	return requests.flatMap((asked, request): ReadonlyArray<BodyCalls> => {
+		if (asked === undefined) return [];
 		const { callee, exact, certain, constructs, varying, repeated, consumes } = asked;
+		if (asked.reads)
+			return [
+				{
+					callee,
+					reads: true,
+					...(repeated ? { repeated } : {}),
+					calls: sites[request]!,
+				},
+			];
 		const calls = (sites[request] ?? []).filter(
 			(at) =>
 				(isAsking(ir.op[at]!) || ir.op[at] === Op.Call || isConstruct(ir, at)) &&
@@ -1205,7 +1232,7 @@ export function linkedBody(
 		members: undefined,
 		makers: undefined,
 		inputs: placements && { placements },
-		...(body.calling ? { within: reachedWithin(body) } : {}),
+		...withinOf(body),
 		arguments: vector,
 		...sizeOf(ir, head, vector, true),
 		...encode(ir, head, vector, () => ""),
@@ -1213,15 +1240,22 @@ export function linkedBody(
 	};
 }
 
-/** What the calls of a body reach, by the row that each reports. */
-function reachedWithin({
+/**
+ * What the calls of a body reach, by the row that each reports. Of a body that isn't there for
+ * its calls, that is what its reads run.
+ */
+function withinOf({
 	asks = [],
+	calling,
 	inputs,
 	row,
-}: CopyableBody): NonNullable<CopyableBody["within"]> {
-	return (inputs?.targets ?? []).flatMap(({ request, ...reached }) =>
-		asks[request]!.calls.map((call) => [row[call]!, reached] as const),
+}: CopyableBody): Pick<CopyableBody, "within"> {
+	const within = (inputs?.targets ?? []).flatMap(({ request, ...reached }) =>
+		calling || reached.reads
+			? asks[request]!.calls.map((call) => [row[call]!, reached] as const)
+			: [],
 	);
+	return within.length === 0 && !calling ? {} : { within };
 }
 
 /** Has the calls of a body name what they reach, as its own function does. */
@@ -1230,7 +1264,8 @@ export function linkAsks(
 	asks: ReadonlyArray<BodyCalls>,
 	targets: ReadonlyArray<ResolvedCall>,
 ): void {
-	for (const { request, targets: reached, certain = false, fills } of targets) {
+	for (const { request, targets: reached, certain = false, fills, reads } of targets) {
+		if (reads) continue;
 		const [target] = reached;
 		// A built-in has none, and keeps the call of the function that was read. So does a `new`.
 		if (target === undefined || fills !== undefined) continue;
@@ -1692,6 +1727,7 @@ export function chooseCopies(
 		if (!fits) return false;
 		const reached = compared.get(at);
 		if (reached === undefined) copies.set(at, chosen[0]!);
+		else if (isGetterRead(ir, at)) chains.set(at, { steps: chosen, rest: undefined });
 		else chains.set(at, chainOf(reached, chosen, splitsAt(at)));
 		return true;
 	};
@@ -1726,7 +1762,7 @@ export function chooseCopies(
 		if (!copies.has(at) && takes(CONSTRUCTION_GROWTH))
 			constructions.set(at, construction);
 	for (const [at, reached] of compared) {
-		if (chains.has(at)) continue;
+		if (chains.has(at) || isGetterRead(ir, at)) continue;
 		const fits = takes(sumOf(NO_GROWTH, STEP_GROWTH, reached.length - 1));
 		const left = fits ? reached : reached.slice(0, 1);
 		chains.set(at, chainOf(left, [], fits ? splitsAt(at) : []));
@@ -1799,7 +1835,7 @@ function functionsRun(
 	runs: ParameterSet,
 ): ReadonlyMap<number, number> {
 	const start = firstArgument(ir, call);
-	const passed = ir.operands.subarray(start, ir.b[call]! + ir.c[call]!);
+	const passed = ir.operands.subarray(start, argumentsEnd(ir, call));
 	const made = new Map<number, number>();
 	for (const [parameter, value] of passed.entries())
 		if (
@@ -1821,7 +1857,7 @@ function savesRecord(
 ): boolean {
 	if (guarded || records === undefined) return false;
 	if (records.returns !== undefined) return true;
-	const passed = ir.operands.subarray(firstArgument(ir, call), ir.b[call]! + ir.c[call]!);
+	const passed = ir.operands.subarray(firstArgument(ir, call), argumentsEnd(ir, call));
 	return records.parameters.some((use, at) => {
 		const value = passed[at];
 		if (use === null || use.names.length === 0 || value === undefined) return false;
@@ -1848,7 +1884,7 @@ function hasRecordEntry(entry: CallTarget["entry"]): boolean {
 
 function passesLiteral(ir: FamilyIr, call: number): boolean {
 	return ir.operands
-		.subarray(firstArgument(ir, call), ir.b[call]! + ir.c[call]!)
+		.subarray(firstArgument(ir, call), argumentsEnd(ir, call))
 		.some((value) => isLiteral(ir.op[value]!));
 }
 
@@ -1863,11 +1899,19 @@ interface Given {
 	readonly constants: ReadonlyMap<number, readonly [op: number, value: number | string]>;
 }
 
-/** Where the arguments of a call start among the operands. */
+/** Whether what a copy takes the place of is no call but a read that may run a getter. */
+const isGetterRead = (ir: FamilyIr, call: number): boolean => ir.op[call] === Op.GetNamed;
+
+/** Where the arguments of a call start among the operands. A getter gets none. */
 export function firstArgument(ir: FamilyIr, call: number): number {
+	if (isGetterRead(ir, call)) return 0;
 	const others = isConstruct(ir, call) ? 2 : ir.op[call] === Op.CallMethod ? 1 : 0;
 	return ir.b[call]! + others;
 }
+
+/** Where they end. */
+const argumentsEnd = (ir: FamilyIr, call: number): number =>
+	isGetterRead(ir, call) ? 0 : ir.b[call]! + ir.c[call]!;
 
 function argumentsOf(
 	ir: FamilyIr,
@@ -1876,7 +1920,7 @@ function argumentsOf(
 	isNumber: (value: number) => boolean,
 ): Given {
 	const start = firstArgument(ir, call);
-	const end = ir.b[call]! + ir.c[call]!;
+	const end = argumentsEnd(ir, call);
 	let converted = converts.reduce((all, [needs]) => all | needs, 0);
 	// Which of these a conversion reads can depend on how many there are.
 	for (const [, argument] of vector?.reads ?? [])
@@ -1914,7 +1958,7 @@ function argumentsOf(
  */
 export function varyingArguments(ir: FamilyIr, call: number): ParameterSet {
 	const start = firstArgument(ir, call);
-	const end = Math.min(ir.b[call]! + ir.c[call]!, start + OFFERED_PARAMS);
+	const end = Math.min(argumentsEnd(ir, call), start + OFFERED_PARAMS);
 	let varying = 0;
 	for (let at = start; at < end; at++) {
 		const op = ir.op[ir.operands[at]!]!;
@@ -1965,10 +2009,11 @@ function growthOf(
 	{ operations: placed, bytes }: Placed,
 	guarded: boolean,
 ): Placed {
-	const isMethod = ir.op[call] === Op.CallMethod;
+	const isGetter = isGetterRead(ir, call);
+	const isMethod = isGetter || ir.op[call] === Op.CallMethod;
 	const constructs = isConstruct(ir, call);
 	const lacks =
-		ir.b[call]! + ir.c[call]! - firstArgument(ir, call) < params ||
+		argumentsEnd(ir, call) - firstArgument(ir, call) < params ||
 		(!isMethod && !constructs && op.slice(0, head).includes(Op.This));
 	// Whatever the call doesn't pass is one `undefined` in the caller.
 	const missing = lacks ? 1 : 0;
@@ -1977,6 +2022,11 @@ function growthOf(
 	if (guarded) {
 		const tested =
 			bytes + operationBytes(Op.Branch, false) + operationBytes(Op.Jump, false);
+		if (isGetter)
+			return {
+				operations: placed + missing + 5,
+				bytes: tested + operationBytes(Op.SiteGetter, false),
+			};
 		// A construction has no test of its own to lose, and its copy makes the receiver.
 		if (constructs)
 			return {
@@ -2469,7 +2519,7 @@ export function copiedRecords(
 		copied.set(call, body.records);
 		if (body.records.returns !== undefined) passed.add(call);
 		const first = firstArgument(ir, call);
-		const end = ir.b[call]! + ir.c[call]!;
+		const end = argumentsEnd(ir, call);
 		for (const [parameter, use] of body.records.parameters.entries()) {
 			if (first + parameter >= end) break;
 			const value = ir.operands[first + parameter]!;
@@ -2548,6 +2598,8 @@ interface ReplacedCall {
 	readonly constructs: boolean;
 	/** The function that it calls. */
 	readonly loaded: number;
+	/** Whether the copy has to load that itself, for a read that may run a getter. */
+	readonly loads: boolean;
 	readonly receiver: number;
 	readonly passed: ReadonlyArray<number>;
 	/** What stands for a parameter that nothing is passed for. */
@@ -2724,14 +2776,21 @@ class BodyCopier {
 		const ir = this.#unlinked;
 		const { operands } = this.#graph;
 		const position = ir.position[call]!;
-		const isMethod = ir.op[call] === Op.CallMethod;
+		const loads = isGetterRead(ir, call);
+		const isMethod = loads || ir.op[call] === Op.CallMethod;
 		const constructs = isConstruct(ir, call);
 		const start = ir.b[call]!;
-		const loaded = constructs ? ir.operands[start]! : ir.a[call]!;
+		const loaded = loads
+			? this.#writer.operation(Op.SiteGetter, position, ir.a[call], start)
+			: constructs
+				? ir.operands[start]!
+				: ir.a[call]!;
 		const missing = this.#writer.operation(Op.Undefined, position);
 		const receiver = constructs
 			? this.#writer.operation(Op.Runtime, NOWHERE, NEW_RECEIVER, operands.length, 1)
-			: this.#forward.find(isMethod ? ir.operands[start]! : missing);
+			: this.#forward.find(
+					loads ? ir.a[call]! : isMethod ? ir.operands[start]! : missing,
+				);
 		if (constructs) operands.push(loaded);
 		const fields = this.#fields?.get(call) ?? NO_FIELDS;
 		return {
@@ -2740,9 +2799,10 @@ class BodyCopier {
 			isMethod,
 			constructs,
 			loaded,
+			loads,
 			receiver,
 			passed: Array.from(
-				ir.operands.subarray(firstArgument(ir, call), start + ir.c[call]!),
+				ir.operands.subarray(firstArgument(ir, call), argumentsEnd(ir, call)),
 			),
 			missing,
 			fields,
@@ -2767,6 +2827,7 @@ class BodyCopier {
 		let body = graph.blocks[block]!;
 		let isPlain = true;
 		let hasMissing = false;
+		if (replaced.loads) body.push(replaced.loaded);
 		for (const [at, step] of steps.entries()) {
 			const callee = "body" in step ? this.#bodyOf(step, fields) : undefined;
 			if (

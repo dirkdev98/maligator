@@ -27,6 +27,7 @@ import {
 	ccExtraFlags,
 	perfStatsEnabled,
 	runtimeSectionFlags,
+	runtimeStackFlags,
 	sanitizerMode,
 } from "../build-flags.ts";
 import type { SanitizerMode } from "../build-flags.ts";
@@ -1352,6 +1353,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	const compileArguments = [
 		"-std=c2x",
 		...ccExtraFlags(environment, "darwin"),
+		...runtimeStackFlags("darwin", environment),
 		...context.features.cDefines,
 		...(options.test262 ? ["-DMAL_POC_TEST262=1"] : []),
 		`-mmacosx-version-min=${minimumOs}`,

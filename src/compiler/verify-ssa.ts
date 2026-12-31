@@ -404,6 +404,7 @@ const TABLE_OF_B = tableColumn([
 			Op.SiteShape,
 			Op.FieldSlot,
 			Op.SiteMethod,
+			Op.SiteGetter,
 		],
 	],
 ]);

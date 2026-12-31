@@ -764,8 +764,8 @@ export function optimizationKey(
 	inputs: OptimizeDeclarationInputs,
 	summaryInputs: ReadonlyArray<unknown>,
 ): string {
-	const { limits, runtimeSource, contracts, mutablePrimordials, makesViews, id, role } =
-		inputs;
+	const { limits, runtimeSource, contracts, mutablePrimordials, id, role } = inputs;
+	const { makesViews, getters } = inputs;
 	return familyKey(digest, [
 		"declaration-optimization-v3",
 		limits,
@@ -773,6 +773,7 @@ export function optimizationKey(
 		contracts,
 		mutablePrimordials,
 		makesViews,
+		getters,
 		id,
 		role,
 		summaryInputs,

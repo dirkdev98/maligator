@@ -19,6 +19,7 @@ import {
 	literalNames,
 	namesKey,
 } from "./fields.ts";
+import { GETTER, getterReads } from "./getter-reads.ts";
 import { CommonJSParameter, COMMONJS_WRAPPER } from "./graph.ts";
 import {
 	cellSlot,
@@ -232,6 +233,8 @@ export interface CallRequest {
 	readonly certain?: true;
 	/** They are a `new` of the callee, which can only take a copy of its body. */
 	readonly constructs?: true;
+	/** They are reads of a property that may run a getter, which can only take a copy of its body. */
+	readonly reads?: true;
 	readonly consumes?: ConsumedResult;
 	/**
 	 * Per argument: the parameters of the calling family that have to be Numbers for it to
@@ -542,11 +545,12 @@ interface Description {
 
 /**
  * Describes the calls of one declaration, by family. `makesViews` says whether its module names
- * a constructor of typed arrays.
+ * a constructor of typed arrays, and `getters` has the names that it gives a getter.
  */
 export function describeCalls(
 	declaration: Declaration,
 	makesViews = false,
+	getters: ReadonlyArray<string> = [],
 ): Map<string, { readonly calls: FamilyCalls; readonly sites: CallSites }> & {
 	readonly contractOrigins: ContractOrigins;
 	/** The functions that a call gets where the declaration makes them. */
@@ -576,6 +580,7 @@ export function describeCalls(
 			passedOn,
 			revisits,
 			views,
+			getters,
 		);
 		const result = isClass
 			? undefined
@@ -654,6 +659,8 @@ const Runtime = {
 	copyContext: runtime("copyContext"),
 	defineField: runtime("defineField"),
 	defineMethod: runtime("defineMethod"),
+	defineGetter: runtime("defineGetter"),
+	defineSetter: runtime("defineSetter"),
 	definePrivate: runtime("definePrivate"),
 	directEval: runtime("directEval"),
 	initializeContext: runtime("initializeContext"),
@@ -832,6 +839,14 @@ function shareFound(cycle: ReadonlyArray<Followed>): void {
 	}
 }
 
+/** The object that a method of a class is stored on, as a key. */
+const homeOf = ({ body, object }: Store): string => `${object} ${body.name}`;
+
+/** The function that a class stores, by name. */
+function functionStored({ body: { ir }, value }: Store): string | undefined {
+	return ir.op[value] === Op.Closure ? ir.closures[ir.a[value]!] : undefined;
+}
+
 /** Reads the origins of values across the families of one declaration. */
 class CallOrigins {
 	readonly bodies: ReadonlyArray<Body>;
@@ -846,6 +861,13 @@ class CallOrigins {
 	readonly #stores = new Map<string, Array<Store>>();
 	/** The accessors that object literals and `Object.defineProperty` give a name. */
 	readonly #getters: Array<Store & { readonly name: string }> = [];
+	/** Those of classes. */
+	readonly #classGetters: Array<Store & { readonly name: string }> = [];
+	readonly #classMethods: Array<Store> = [];
+	/** The names that a class has a setter for. */
+	readonly #setters = new Set<string>();
+	/** Per function that a class has as a method or an accessor: the object it is stored on. */
+	#homes: ReadonlyMap<string, string> | undefined;
 	#contexts: ReadonlyArray<CellStore> | undefined;
 	readonly #contextWriters = new Set<Body>();
 	#contextStoresCount = 0;
@@ -924,6 +946,38 @@ class CallOrigins {
 		)
 			return Object.assign([...found], { classPrototype: true as const });
 		return op === Op.GetNamed ? undefined : found;
+	}
+
+	/**
+	 * What a read of `name` asks for that may run a getter: the code of a class mostly reads its
+	 * own objects, and any other code asks for all that have the name. That code most likely finds
+	 * a field where something stores one by the name, instead of a setter taking what is stored.
+	 */
+	gettersFor(body: Body, name: string): ReadonlyArray<Origin> {
+		const homes = (this.#homes ??= this.#findHomes());
+		let within: Body | undefined = body;
+		while (within !== undefined && !homes.has(within.name))
+			within = within.owner === null ? undefined : this.#byName.get(within.owner);
+		const home = within && homes.get(within.name);
+		const own = this.#classGetters.flatMap((getter) =>
+			home !== undefined && getter.name === name && homeOf(getter) === home
+				? (functionStored(getter) ?? [])
+				: [],
+		);
+		if (own.length > 0) return own.map((family): Origin => `${Root.function}${family}`);
+		return this.#stores.has(name) && !this.#setters.has(name)
+			? NONE
+			: rooted(Root.method, GETTER + name);
+	}
+
+	#findHomes(): ReadonlyMap<string, string> {
+		const homes = new Map<string, string>();
+		const stores = [...this.#classGetters, ...this.#classMethods];
+		for (const store of stores) {
+			const family = functionStored(store);
+			if (family !== undefined) homes.set(family, homeOf(store));
+		}
+		return homes;
 	}
 
 	/** Files every store of a family under what it stores to, and lists its calls. */
@@ -1009,6 +1063,20 @@ class CallOrigins {
 						const name = stringAt(ir, second);
 						if (name !== undefined) this.#store(name, body, first, third);
 						this.#override(body, first, second, third);
+						if (ir.a[index] === Runtime.defineMethod)
+							this.#classMethods.push({ body, object: first, value: third });
+						break;
+					}
+					case Runtime.defineGetter: {
+						const name = stringAt(ir, second);
+						if (name !== undefined)
+							this.#classGetters.push({ body, object: first, name, value: third });
+						break;
+					}
+					case Runtime.defineSetter: {
+						const name = stringAt(ir, second);
+						if (name !== undefined) this.#setters.add(name);
+						this.#classMethods.push({ body, object: first, value: third });
 						break;
 					}
 					case Runtime.definePrivate:
@@ -1696,6 +1764,14 @@ class CallOrigins {
 			}, NONE);
 			if (functions.length > 0) methods.push([name, functions]);
 		}
+		const getters = new Map<string, Found>();
+		for (const { body, name, value } of this.#classGetters) {
+			const getter = onlyOrigin(this.originOf(body, value));
+			if (getter === undefined || !isFunctionRoot(getter) || name.includes("\n"))
+				continue;
+			getters.set(name, join(getters.get(name) ?? NONE, [getter]));
+		}
+		for (const [name, found] of getters) methods.push([GETTER + name, found]);
 
 		for (const { body, object, name, value } of this.#getters) {
 			if (name.includes("\n")) continue;
@@ -2112,6 +2188,7 @@ function requestsOf(
 	passedOn: ReadonlySet<number>,
 	revisits: OptionalRevisits,
 	views: ViewReader | undefined,
+	getters: ReadonlyArray<string>,
 ): { requests: Array<CallRequest>; sites: Array<Array<number>> } {
 	const { ir } = body;
 	const requests: Array<CallRequest> = [];
@@ -2217,6 +2294,12 @@ function requestsOf(
 			...(makes === undefined ? {} : { makes }),
 		});
 	}
+	for (const [name, reads] of getterReads(ir, getters)) {
+		const callee = reader.gettersFor(body, name);
+		if (callee.length === 0) continue;
+		sites.push(reads);
+		requests.push({ callee, reads: true });
+	}
 	for (const [index, at] of sites.entries()) {
 		const taking = at.filter((call) => refuses(call) === undefined);
 		const varying = taking.reduce((all, call) => all & varyingArguments(ir, call), -1);
@@ -2234,15 +2317,17 @@ function requestsOf(
 	// A call of the function itself counts even then: it has to reach the same entry.
 	const itself = Root.function + body.name;
 	const asks = requests.map(
-		({ callee, exact, consumes, numbers, records, kept }, index) =>
-			!(
+		({ callee, exact, consumes, numbers, records, kept, reads }, index) =>
+			!(reads && kept) &&
+			(!(
 				exact &&
 				kept &&
 				callee[0] !== itself &&
 				consumes === undefined &&
 				numbers === undefined &&
 				records === undefined
-			) || views?.passesAny(sites, index) === true,
+			) ||
+				views?.passesAny(sites, index) === true),
 	);
 	const asking = sites.filter((_, index) => asks[index]);
 	return {

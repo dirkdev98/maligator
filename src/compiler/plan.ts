@@ -913,7 +913,7 @@ function linkTargets(
 		)
 			continue;
 		for (const at of sites[call.request]!) {
-			if (isConstruct(ir, at)) continue;
+			if (isConstruct(ir, at) || op[at] === Op.GetNamed) continue;
 			// The call that a copy leaves for some paths reaches the callee on those. What stays
 			// for a guard that fails calls another function.
 			const copy = copies.get(at);

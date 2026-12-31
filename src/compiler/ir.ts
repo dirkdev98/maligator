@@ -515,6 +515,12 @@ export const Op = {
 	 * may run in the loop and store to it.
 	 */
 	KeptRead: 117,
+	/**
+	 * a: a value, b: an index into `names`. The getter that the value inherits by the name, as
+	 * the site of the `GetNamed` at the same position remembers it, or undefined when that site
+	 * remembers something else. Runs no code.
+	 */
+	SiteGetter: 118,
 } as const;
 
 /** The turns of a loop between two polls where a `NextPoll` counts them: some microseconds. */
@@ -642,7 +648,7 @@ export const BINARY_OPERATORS: Readonly<Record<string, OpCode>> = {
 };
 
 /** The highest operation code. */
-export const LAST_OP = Op.KeptRead;
+export const LAST_OP = Op.SiteGetter;
 
 export const Suspension = {
 	await: 0,
@@ -1148,6 +1154,7 @@ export const TRAITS = (() => {
 		Op.FieldSlot,
 		Op.Fields,
 		Op.SiteMethod,
+		Op.SiteGetter,
 		Op.MethodHome,
 		Op.NextPoll,
 		Op.Cell,
@@ -1522,6 +1529,7 @@ export const OPERAND_SHAPE = (() => {
 		Op.ViewLength,
 		Op.GuessNumber,
 		Op.ClosureRead,
+		Op.SiteGetter,
 	])
 		shape[op] = A;
 	shape[Op.Closure] = shape[Op.IsCallee] = B;
