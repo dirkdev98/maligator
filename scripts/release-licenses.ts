@@ -261,7 +261,7 @@ const nativeCliComponents = [
 const packFiles: ReadonlyMap<string, FileRecord> = new Map<string, FileRecord>([
 	["include/ffi/mal_ffi.h", [["maligator"], "runtime/src/ffi/mal_ffi.h"]],
 	["include/ffi/mal_ffi_api.h", [["maligator"], "runtime/src/ffi/mal_ffi_api.h"]],
-	["objects/pack_main.o", [["maligator"], "runtime/pack/pack_main.c"]],
+	["objects/pack_main.o", [["maligator"], "runtime/pack and runtime/src"]],
 	["lib/libmal_poc_image.a", [["maligator"], "runtime/pack"]],
 	["lib/libmal_poc_installers.a", [["maligator"], "runtime/pack"]],
 	["lib/libmal_runtime.a", [runtimeComponents, "runtime/src"]],

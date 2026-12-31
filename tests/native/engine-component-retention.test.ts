@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, expect, it } from "vitest";
@@ -43,4 +43,23 @@ it("formats in English by default and still maps case for every language", () =>
 		config: resolveBuildConfig({}),
 	});
 	expect(runToStdout(binary)).toBe("1,234.5\näz\ntrue\n0\n");
+});
+
+it("leaves a component out of a program that doesn't reach it", () => {
+	const [reaching, plain] = ["toTemporalInstant().epochMilliseconds", "getTime()"].map(
+		(call, index) => {
+			const file = path.join(outDir, `component-${index}.mjs`);
+			writeFileSync(file, `console.log(new Date(0).${call});\n`);
+			const binary = buildNativeBinary({
+				fixture: file,
+				name: `engine-component-${index}`,
+				outDir,
+				config: resolveBuildConfig({}),
+			});
+			expect(runToStdout(binary)).toBe("0\n");
+			return statSync(binary).size;
+		},
+	);
+	// Temporal alone takes several hundred kilobytes.
+	expect(reaching! - plain!).toBeGreaterThan(256 * 1024);
 });

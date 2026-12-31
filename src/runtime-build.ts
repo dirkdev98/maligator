@@ -30,6 +30,7 @@ import {
 	ccExtraFlags,
 	runtimeOptimizationFlags,
 	runtimeSectionFlags,
+	sanitizerMode,
 } from "./build-flags.ts";
 import { hashDirectoryTrees, hashDirectoryTreesCached } from "./file-tree.ts";
 import type { NativeBuildContext } from "./native-build-context.ts";
@@ -55,13 +56,14 @@ import {
 import type { RustArtifacts } from "./rust-build.ts";
 import { clangMajorVersion, toolArguments } from "./toolchain.ts";
 
-const RUNTIME_OBJECT_PRODUCER = artifactProducer("runtime-object", 3, "cc");
-const RUNTIME_ARCHIVE_PRODUCER = artifactProducer("runtime-archive", 7, "ar");
+const RUNTIME_OBJECT_PRODUCER = artifactProducer("runtime-object", 4, "cc");
+const RUNTIME_ARCHIVE_PRODUCER = artifactProducer("runtime-archive", 9, "ar");
 const RUNTIME_ARCHIVES = {
 	runtime: "libMalRuntime.a",
 	host: "libMalHost.a",
 	engine: "libLibMaligator.a",
 } as const;
+const ENGINE_BITCODE = "libLibMaligator.bc";
 
 function runtimeSourceSnapshot(
 	runtimeDirectory: string,
@@ -145,6 +147,12 @@ interface RuntimeArchives {
 	runtime: string;
 	host: string;
 	engine: string;
+	/**
+	 * The engine as one LLVM module, which a pack compiles together with its entry
+	 * points so that calls between them can be inlined. The engine archive then holds
+	 * only the units that register themselves. Absent where the engine isn't merged.
+	 */
+	engineBitcode?: string;
 	/** Static archive link order: runtime, host, engine. */
 	linkArgs: Array<string>;
 }
@@ -163,6 +171,7 @@ interface RuntimeLayout {
 	sqliteSourceArguments: Array<string>;
 	cacheKey: string;
 	sourceVersion: string;
+	mergesEngine: boolean;
 }
 
 interface RuntimeSource {
@@ -232,6 +241,9 @@ function runtimeLayout(context: NativeBuildContext): RuntimeLayout {
 		toolchainFingerprint: context.toolchain.fingerprint,
 		target: context.toolchain.target,
 	});
+	const compilesWithClang =
+		context.runtimeObjectCompiler !== undefined ||
+		clangMajorVersion(context.toolchain.tools.cc.version) !== undefined;
 	return {
 		flags,
 		profile,
@@ -239,6 +251,11 @@ function runtimeLayout(context: NativeBuildContext): RuntimeLayout {
 		sqliteSourceArguments,
 		cacheKey,
 		sourceVersion: source.version,
+		// A sanitizer build or a training run gains nothing from it and builds slower.
+		mergesEngine:
+			compilesWithClang &&
+			sanitizerMode(context.environment) === "none" &&
+			profile.kind !== "generate",
 	};
 }
 
@@ -303,12 +320,12 @@ function runtimeSources(
 function objectActionKey(
 	context: NativeBuildContext,
 	layout: RuntimeLayout,
-	source: RuntimeSource,
-	preprocessedDigest: string,
+	{ source, digest, bitcode }: ProjectedRuntimeSource,
 ): string {
 	return artifactActionKey(RUNTIME_OBJECT_PRODUCER, {
 		source: source.logicalPath,
-		preprocessedDigest,
+		preprocessedDigest: digest,
+		bitcode,
 		arguments: runtimeObjectCodegenArguments(context, layout),
 		environment: context.environmentFingerprint,
 		cc: context.toolchain.ccFingerprint,
@@ -319,6 +336,7 @@ function objectActionKey(
 interface RuntimeObject {
 	source: RuntimeSource;
 	path: string;
+	bitcode: boolean;
 	action: string;
 }
 
@@ -326,6 +344,17 @@ interface ProjectedRuntimeSource {
 	source: RuntimeSource;
 	digest: string;
 	path: string;
+	/** Compiles to a part of the merged engine instead of to an archive member. */
+	bitcode: boolean;
+}
+
+/**
+ * A unit with a constructor registers a component when a program links it, and a
+ * program links it for the symbols it uses. In the merged engine, which every program
+ * links, it would register always and keep everything it refers to.
+ */
+function registersItself(projected: string): boolean {
+	return projected.includes("__attribute__((constructor))");
 }
 
 function sourceIncludeArguments(
@@ -399,11 +428,18 @@ function projectRuntimeSources(
 		})),
 		{ jobs },
 	);
-	const projected = outputs.map(({ source, path: output }) => ({
-		source,
-		path: output,
-		digest: artifactDigest(new Uint8Array(readFileSync(output))),
-	}));
+	const projected = outputs.map(({ source, path: output }) => {
+		const contents = readFileSync(output);
+		return {
+			source,
+			path: output,
+			digest: artifactDigest(new Uint8Array(contents)),
+			bitcode:
+				layout.mergesEngine &&
+				source.layer === "engine" &&
+				!registersItself(contents.toString("latin1")),
+		};
+	});
 	context.onBuildPhase?.({
 		phase: "runtime C projection",
 		durationMs: performance.now() - startedAt,
@@ -431,8 +467,9 @@ function ensureRuntimeObjects(
 			"Runtime sources changed during preprocessing; no objects were published",
 		);
 	const results = new Map<string, RuntimeObject>();
-	const pending = projected.flatMap(({ source, digest, path: projectedPath }) => {
-		const action = objectActionKey(context, layout, source, digest);
+	const pending = projected.flatMap((unit) => {
+		const { source, bitcode, path: projectedPath } = unit;
+		const action = objectActionKey(context, layout, unit);
 		const cached = readArtifactAction(
 			context.cacheDirectory,
 			"runtime-object",
@@ -441,11 +478,11 @@ function ensureRuntimeObjects(
 		);
 		if (cached !== undefined) {
 			const output = artifactOutput(cached, "object.o");
-			results.set(source.path, { source, path: output.path, action });
+			results.set(source.path, { source, path: output.path, bitcode, action });
 			return [];
 		}
 		const output = path.join(directory, `${artifactDigest(source.path).slice(0, 12)}.o`);
-		return [{ source, action, output, projectedPath }];
+		return [{ source, bitcode, action, output, projectedPath }];
 	});
 	const hits = sources.length - pending.length;
 	if (hits > 0) {
@@ -463,7 +500,7 @@ function ensureRuntimeObjects(
 				(left, right) =>
 					statSync(right.source.path).size - statSync(left.source.path).size,
 			)
-			.map(({ output, projectedPath }) => ({
+			.map(({ bitcode, output, projectedPath }) => ({
 				tool: compiler.path,
 				args: toolArguments(compiler, [
 					"-std=c2x",
@@ -471,12 +508,16 @@ function ensureRuntimeObjects(
 					...profileCompileArguments(layout.profile),
 					// Expansion loses macro provenance, so Clang warns on intentional macro parentheses.
 					...(clangVersion === undefined ? [] : ["-Wno-parentheses-equality"]),
+					...(bitcode ? ["-flto=full"] : []),
 					"-c",
 					// The .i suffix selects preprocessed C across drivers; compile the keyed snapshot.
-					projectedPath,
+					bitcode ? path.basename(projectedPath) : projectedPath,
 					"-o",
 					output,
 				]),
+				// Bitcode records the path it was compiled from, which would put the name of
+				// this build's temporary directory into the pack's identity.
+				...(bitcode ? { cwd: path.dirname(projectedPath) } : {}),
 			})),
 		{ jobs },
 	);
@@ -487,7 +528,7 @@ function ensureRuntimeObjects(
 			units: pending.length,
 		});
 	}
-	for (const { source, action, output } of pending) {
+	for (const { source, bitcode, action, output } of pending) {
 		const published = publishArtifactAction(
 			context.cacheDirectory,
 			"runtime-object",
@@ -499,6 +540,7 @@ function ensureRuntimeObjects(
 		results.set(source.path, {
 			source,
 			path: artifact.path,
+			bitcode,
 			action,
 		});
 	}
@@ -554,7 +596,35 @@ function archivesFromAction(
 	const runtime = artifactOutput(action, RUNTIME_ARCHIVES.runtime).path;
 	const host = artifactOutput(action, RUNTIME_ARCHIVES.host).path;
 	const engine = artifactOutput(action, RUNTIME_ARCHIVES.engine).path;
-	return { runtime, host, engine, linkArgs: [runtime, host, engine] };
+	const engineBitcode = action.outputs.find(({ name }) => name === ENGINE_BITCODE)?.path;
+	return { runtime, host, engine, engineBitcode, linkArgs: [runtime, host, engine] };
+}
+
+/** Links bitcode units into one module without optimizing them, which its user does. */
+function mergeBitcode(
+	context: NativeBuildContext,
+	units: ReadonlyArray<string>,
+	output: string,
+): void {
+	const compiler = context.runtimeObjectCompiler ?? context.toolchain.tools.cc;
+	const [first, ...others] = units;
+	runNativeCommand(
+		context,
+		compiler.path,
+		toolArguments(compiler, [
+			"-Wno-override-module",
+			"-emit-llvm",
+			"-Xclang",
+			"-disable-llvm-passes",
+			"-c",
+			"-x",
+			"ir",
+			first!,
+			...others.flatMap((unit) => ["-Xclang", "-mlink-bitcode-file", "-Xclang", unit]),
+			"-o",
+			output,
+		]),
+	);
 }
 
 function buildRuntimeArchives(
@@ -576,7 +646,9 @@ function buildRuntimeArchives(
 		const publications: Array<{ name: string; file: string }> = [];
 		for (const layer of ["engine", "host", "runtime"] as const) {
 			const layerStartedAt = performance.now();
-			const layerObjects = objects.filter((object) => object.source.layer === layer);
+			const layerObjects = objects.filter(
+				(object) => object.source.layer === layer && !object.bitcode,
+			);
 			const objectDirectory = path.join(temporaryDirectory, "objects", layer);
 			mkdirSync(objectDirectory, { recursive: true });
 			const materialized = layerObjects.map((object, index) => {
@@ -606,6 +678,23 @@ function buildRuntimeArchives(
 				durationMs: performance.now() - layerStartedAt,
 				units: layerObjects.length,
 				path: archive,
+			});
+		}
+		const bitcode = objects.filter((object) => object.bitcode);
+		if (bitcode.length > 0) {
+			const mergeStartedAt = performance.now();
+			const file = path.join(temporaryDirectory, ENGINE_BITCODE);
+			mergeBitcode(
+				context,
+				bitcode.map((object) => object.path),
+				file,
+			);
+			publications.push({ name: ENGINE_BITCODE, file });
+			context.onBuildPhase?.({
+				phase: "runtime C · engine bitcode",
+				durationMs: performance.now() - mergeStartedAt,
+				units: bitcode.length,
+				path: file,
 			});
 		}
 		const published = publishArtifactAction(

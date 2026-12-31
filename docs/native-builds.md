@@ -42,6 +42,12 @@ Cargo the rest through a jobserver it shares with rustc and the build scripts' C
 compiles. When the C compile finishes, Cargo receives its jobs, up to
 `CARGO_BUILD_JOBS`.
 
+Clang compiles the units of the engine layer to LLVM bitcode. The pack compiles that
+bitcode as one unit with `runtime/pack/pack_main.c`, whose functions generated code
+calls, so that calls between them can be inlined. A unit with a constructor stays in the
+engine archive: it registers a component, and a program should link it only when it uses
+that component. Sanitizer packs and packs that train the profile keep all units apart.
+
 Native test fixtures compile each product in a Node process with the coordinator
 doing the compiler work. The native runners prepare the base packs and the
 [engine and profiling variants used by the selected files](../scripts/native-test-pack-selection.ts)
@@ -169,9 +175,10 @@ to train them and how a release checks them.
 
 Each pack lives under `<user-cache>/maligator/v1/runtime-packs/<identity>/`, and
 preparation reuses the pack whose identity matches the sources and toolchain. The
-identity covers the digest of each runtime archive, so archives record no member
-dates or owners, and the Rust build maps the checkout, Cargo home and toolchain
-directories out of its panic locations and debug info.
+identity covers the digest of each runtime archive and of the engine's bitcode, so
+archives record no member dates or owners, the bitcode records no build directory, and
+the Rust build maps the checkout, Cargo home and toolchain directories out of its panic
+locations and debug info.
 
 `pack.json` records the size and SHA-256 of every file a link reads from the pack,
 including the glibc stubs. Preparation checks them before it reuses a pack and

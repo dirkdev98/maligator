@@ -251,6 +251,14 @@ interface PackInput {
 	readonly digest: string;
 }
 
+function inputDigests(
+	inputs: ReadonlyArray<PackInput | undefined>,
+): Record<string, string> {
+	return Object.fromEntries(
+		inputs.flatMap((input) => (input === undefined ? [] : [[input.name, input.digest]])),
+	);
+}
+
 /**
  * Splits the runtime's final-link order, written for the C driver, into files the
  * pack copies and flags for `ld`. An unknown driver flag stops preparation: guessing
@@ -258,6 +266,8 @@ interface PackInput {
  */
 function runtimeLinkPlan(artifacts: NativeArtifacts): {
 	inputs: Array<PackInput>;
+	/** Compiled into the pack's own object rather than linked. */
+	engineBitcode: PackInput | undefined;
 	flags: Array<string>;
 } {
 	const names = new Map<string, string>([
@@ -283,7 +293,15 @@ function runtimeLinkPlan(artifacts: NativeArtifacts): {
 			throw new Error(`runtime link argument has no ld equivalent: ${argument}`);
 		}
 	}
-	return { inputs, flags };
+	const bitcode = artifacts.c.engineBitcode;
+	return {
+		inputs,
+		engineBitcode:
+			bitcode === undefined
+				? undefined
+				: { name: "libmal_engine.bc", source: bitcode, digest: inputDigest(bitcode) },
+		flags,
+	};
 }
 
 const MACOS_PLATFORM = "1";
@@ -782,6 +800,73 @@ type CompileUnit = (
 	defines?: ReadonlyArray<string>,
 ) => void;
 
+const ENTRY_POINTS_SOURCE = "pack_main.c";
+
+/**
+ * Limits for inlining across the engine and its entry points. Clang's defaults are
+ * meant for units that each see a small part of a program: on a module this size they
+ * copy so much that every executable grows by more than the calls it saves are worth.
+ */
+const ENGINE_INLINE_LIMITS = ["-hot-callsite-threshold=300", "-inline-threshold=50"];
+
+/**
+ * Compiles the pack's units one by one, except for the entry points, which generated
+ * code calls and which mostly call on into the engine: those compile as one unit with
+ * the merged engine where there is one.
+ */
+function unitCompiler(
+	context: NativeBuildContext,
+	compileArguments: ReadonlyArray<string>,
+	profile: NativeProfile,
+	engineBitcode: PackInput | undefined,
+): CompileUnit {
+	const { cc } = context.toolchain.tools;
+	const compile = (source: string, object: string, defines: ReadonlyArray<string>) =>
+		run(
+			cc.path,
+			toolArguments(cc, [
+				...compileArguments,
+				...profileCompileArguments(profile),
+				...defines,
+				"-c",
+				path.join(sourceDirectory, source),
+				"-o",
+				object,
+			]),
+			context.environment,
+		);
+	return (source, object, defines = []) => {
+		if (source !== ENTRY_POINTS_SOURCE || engineBitcode === undefined) {
+			compile(source, object, defines);
+			return;
+		}
+		const merging = context.runtimeObjectCompiler ?? cc;
+		const bitcode = `${object}.bc`;
+		compile(source, bitcode, [...defines, "-flto=full"]);
+		run(
+			merging.path,
+			toolArguments(merging, [
+				// The bitcode carries what the preprocessor and the front end decided.
+				...compileArguments.filter((argument) => /^-[fmO]/.test(argument)),
+				...ENGINE_INLINE_LIMITS.flatMap((limit) => ["-mllvm", limit]),
+				"-Wno-override-module",
+				"-c",
+				"-x",
+				"ir",
+				bitcode,
+				"-Xclang",
+				"-mlink-bitcode-file",
+				"-Xclang",
+				engineBitcode.source,
+				"-o",
+				object,
+			]),
+			context.environment,
+		);
+		rmSync(bitcode);
+	};
+}
+
 interface ShimUnit {
 	readonly source: string;
 	readonly object: string;
@@ -799,7 +884,7 @@ function shimUnits(generated: string, platform: NodeJS.Platform): Array<ShimUnit
 	);
 	return [
 		{
-			source: "pack_main.c",
+			source: ENTRY_POINTS_SOURCE,
 			object: "pack_main.o",
 			defines: [
 				"-I",
@@ -1307,7 +1392,12 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 	);
 	const { directory, packJson, includeDirectory, planned, hit } = findPack<
 		RuntimePack,
-		{ identity: string; inputs: Array<PackInput>; runtimeFlags: Array<string> }
+		{
+			identity: string;
+			inputs: Array<PackInput>;
+			engineBitcode: PackInput | undefined;
+			runtimeFlags: Array<string>;
+		}
 	>(
 		context,
 		"aarch64-apple-darwin",
@@ -1327,6 +1417,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 					compilerAbi: sha256(compilerAbi),
 					runtimeHeaders: runtimeHeaderHash(runtimeDirectory, context.cacheDirectory),
 					inputs: inputs.map(({ name, digest }) => [name, digest]),
+					engineBitcode: runtime.engineBitcode?.digest,
 					intlData: intlDataIdentity(runtimeDirectory),
 					compiler: context.toolchain.ccFingerprint,
 					compileArguments: [
@@ -1343,11 +1434,11 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 				}),
 			);
 
-			return { identity, inputs, runtimeFlags };
+			return { identity, inputs, engineBitcode: runtime.engineBitcode, runtimeFlags };
 		},
 		phase,
 	);
-	const { identity, inputs, runtimeFlags } = planned;
+	const { identity, inputs, engineBitcode, runtimeFlags } = planned;
 	if (hit !== undefined) {
 		return {
 			packJson,
@@ -1369,24 +1460,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 
 	const staging = stagePack(store, identity);
 	try {
-		const compile = (
-			source: string,
-			object: string,
-			defines: ReadonlyArray<string> = [],
-		) =>
-			run(
-				cc.path,
-				toolArguments(cc, [
-					...compileArguments,
-					...profileCompileArguments(profile),
-					...defines,
-					"-c",
-					path.join(sourceDirectory, source),
-					"-o",
-					object,
-				]),
-				environment,
-			);
+		const compile = unitCompiler(context, compileArguments, profile, engineBitcode);
 		compileShim(context, compile, staging, environment, compilerAbi);
 		phase("compileShim");
 		const intlData = prepareIntlData(context, staging);
@@ -1490,7 +1564,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 				...(runtimeCompiler ? [runtimeCompiler.archive] : []),
 				...PACK_FFI_HEADERS,
 			].map((file) => packFile(staging, file)),
-			inputDigests: Object.fromEntries(inputs.map(({ name, digest }) => [name, digest])),
+			inputDigests: inputDigests([...inputs, engineBitcode]),
 		};
 		publishPack(staging, directory, pack);
 		phase("publish");
@@ -1707,6 +1781,7 @@ export function prepareLinuxPack(
 					compilerAbi: sha256(compilerAbi),
 					runtimeHeaders: runtimeHeaderHash(runtimeDirectory, context.cacheDirectory),
 					inputs: runtime.inputs.map(({ name, digest }) => [name, digest]),
+					engineBitcode: runtime.engineBitcode?.digest,
 					intlData: intlDataIdentity(runtimeDirectory),
 					compiler: toolchain.ccFingerprint,
 					compileArguments: [
@@ -1735,24 +1810,12 @@ export function prepareLinuxPack(
 	const staging = stagePack(store, identity);
 	try {
 		const { cc } = context.toolchain.tools;
-		const compile = (
-			source: string,
-			object: string,
-			defines: ReadonlyArray<string> = [],
-		) =>
-			run(
-				cc.path,
-				toolArguments(cc, [
-					...compileArguments,
-					...profileCompileArguments(profile),
-					...defines,
-					"-c",
-					path.join(sourceDirectory, source),
-					"-o",
-					object,
-				]),
-				context.environment,
-			);
+		const compile = unitCompiler(
+			context,
+			compileArguments,
+			profile,
+			runtime.engineBitcode,
+		);
 		compileShim(context, compile, staging, context.environment, compilerAbi);
 		phase("compileShim");
 		const intlData = prepareIntlData(context, staging);
@@ -1890,9 +1953,7 @@ export function prepareLinuxPack(
 				...componentFiles,
 				...PACK_FFI_HEADERS,
 			].map((file) => packFile(staging, file)),
-			inputDigests: Object.fromEntries(
-				runtime.inputs.map(({ name, digest }) => [name, digest]),
-			),
+			inputDigests: inputDigests([...runtime.inputs, runtime.engineBitcode]),
 		};
 		publishPack(staging, directory, pack);
 		phase("publish");

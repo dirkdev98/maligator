@@ -15,6 +15,7 @@ interface NativeBuildPhaseEvent {
 		| "runtime C object reuse"
 		| "runtime C object compile"
 		| "runtime C · engine"
+		| "runtime C · engine bitcode"
 		| "runtime C · host"
 		| "runtime C · runtime"
 		| "rust"

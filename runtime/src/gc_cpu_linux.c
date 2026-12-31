@@ -419,7 +419,8 @@ static MalGcCpuQuota mal_gc_linux_cpu_quota(usize available_cpus) {
 }
 #endif
 
-MalGcCpuQuota mal_gc_available_cpus(void) {
+// Weak, so that a test program can link a capacity of its own.
+__attribute__((weak)) MalGcCpuQuota mal_gc_available_cpus(void) {
     long online = sysconf(_SC_NPROCESSORS_ONLN);
     usize cpus = online > 0 ? (usize) online : 1;
 #if defined(__linux__)
