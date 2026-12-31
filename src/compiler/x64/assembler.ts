@@ -249,6 +249,7 @@ const FORMS = {
 	// A shift by zero writes nothing.
 	shiftCl: digitForms(SHIFT, (digit) => intoRm(0xd3, 0, digit) | KEEPS_UPPER),
 	bt: modrm(0x0fba, 1, 4, 0, true),
+	btr: intoRm(0x0fba, 1, 6, 0, true),
 	imul: intoReg(0x0faf),
 	// Neither do these when there is no bit to find.
 	bsf: intoReg(0x0fbc) | KEEPS_UPPER,
@@ -891,6 +892,12 @@ export class Assembler {
 	bt(operand: Gpr, bit: number): void {
 		if (!(Number.isInteger(bit) && bit >= 0 && bit < 64)) fail(`bit ${bit}`);
 		encode(this.#out, FORMS.bt, 0, operand, bit);
+	}
+
+	/** Clears a bit of a 64-bit operand, which says nothing of what is left. */
+	btr(operand: Gpr, bit: number): void {
+		if (!(Number.isInteger(bit) && bit >= 0 && bit < 64)) fail(`bit ${bit}`);
+		encode(this.#out, FORMS.btr, 0, operand, bit);
 	}
 
 	/** Sign-extends EAX into EDX, for a 32-bit IDIV. */

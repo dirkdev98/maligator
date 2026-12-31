@@ -298,9 +298,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	CACHE_TABLE_ROW_OFFSET: "offsetof(MalInlineCache, entry)",
 	CACHE_MODE_OWN_TABLE: "MAL_IC_MODE_OWN_TABLE",
 	CACHE_MODE_OWN_ACCESSOR_SLOT: "MAL_IC_MODE_OWN_ACCESSOR_SLOT",
-	CACHE_ANSWERS_OFFSET: "offsetof(MalInlineCache, answers)",
 	CACHE_MODE_MISSING: "MAL_IC_MODE_MISSING",
-	CACHE_MISSING_SHAPE_OFFSET: "offsetof(MalInlineCache, alternate_missing_shape)",
 	CACHE_MISSING_SHAPES_OFFSET: "offsetof(MalInlineCache, exact_missing.shapes)",
 	CACHE_SIZE: "sizeof(MalInlineCache)",
 	CHAIN_ROWS_BITS: "MAL_INHERITED_STUB_CACHE_BITS",
@@ -494,8 +492,8 @@ function sharedRows(leavesReads: boolean): ReadonlyArray<string> {
 			.map((name) => {
 				const code = write((asm, target) => {
 					asm.beginShared();
-					// Its sites are the only ones that keep no value there.
-					asm.reserveWordScratch?.(name === "privateShape");
+					// The sites of these are the only ones that keep no value there.
+					asm.reserveWordScratch?.(name === "privateShape" || name === "newObject");
 					if (name === "dispatch")
 						emitDispatch(asm, target, {
 							enter: () => asm.continueAtRegister(target.roles.T0),

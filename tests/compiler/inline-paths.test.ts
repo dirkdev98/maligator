@@ -2405,8 +2405,8 @@ const instanceRows: ReadonlyArray<PathRow> = [
 		"a value read from an object, whose getter runs before the store",
 		"const from = { get value() { log[8] = (log[8] ?? 0) + 1; return 3; } }; class Made { constructor(a, b) { this.first = from.value; this.second = b; } }",
 		[
-			{ mode: "hit", calls: { newReceiver: nearlyAlways } },
-			{ mode: "change", calls: { newReceiver: nearlyAlways } },
+			{ mode: "hit", calls: { newReceiver: seldom } },
+			{ mode: "change", calls: { newReceiver: seldom } },
 		],
 	),
 	instances(

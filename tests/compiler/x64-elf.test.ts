@@ -551,7 +551,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 		expect(compiled.some(callsFamily)).toBe(true);
 	});
 
-	test("a method with one candidate is called directly after a comparison with its entry", () => {
+	test("a method with one candidate is called directly, once a comparison finds its entry", () => {
 		/** What `caller` of the program refers to, in the order of its code. */
 		const references = (program: string, caller: string) => {
 			const entry = compiled.find(
@@ -565,13 +565,13 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 			...familySymbols("a method called on its class's instance"),
 		].filter((symbol) => symbol.includes("measure"));
 		const found = references("a method called on its class's instance", "report");
-		const guard = found.findIndex(([, symbol]) => symbol === measure);
-		expect(found.slice(guard, guard + 2)).toEqual([
-			["R_X86_64_PC32", measure],
-			["R_X86_64_PLT32", measure],
-		]);
 		const dispatched = ["R_X86_64_PLT32", elfName(SHARED_CODE.dispatch)];
-		expect(found.slice(guard + 2)).toContainEqual(dispatched);
+		// The call comes first, for a site that remembers the outcome of the comparison.
+		expect(found.filter(([, symbol]) => symbol === measure)).toEqual([
+			["R_X86_64_PLT32", measure],
+			["R_X86_64_PC32", measure],
+		]);
+		expect(found).toContainEqual(dispatched);
 		// With a second class the call compares both before another function gets its turn.
 		const either = references("a method called on either of two classes", "report");
 		expect(either).toContainEqual(dispatched);

@@ -63,6 +63,7 @@ const UPDATES = new Set([
 	"ror",
 	"sar",
 	"bswap",
+	"btr",
 	"addsd",
 	"subsd",
 	"mulsd",

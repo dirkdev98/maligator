@@ -643,18 +643,27 @@ typedef struct MalInlineCache {
     // pointer is stable (never freed/reused — no ABA). Under MAL_REALMS this
     // storage is the realm tag for primitive-method entries; the modes are
     // mutually exclusive. NULL for other entries.
+    //
+    // `answered_shape` is the negated word of `shape` in a row whose `value` is what every object
+    // of that shape with the prototype `proto_object[0]` has for the key, or lacks, when all its
+    // properties are in its shape. Any change to the prototypes clears the row, so compiled code
+    // takes the value after comparing those two, without the mode. It is negated because other
+    // rows keep addresses here. Complemented, it also says that the value is the function that
+    // the site calls.
 #if MAL_REALMS
     union {
         const struct MalObject *obj;
         const MalRealm *realm;
         void *entry;
         const struct MalShape *alternate_missing_shape;
+        uptr answered_shape;
     };
 #else
     union {
         const struct MalObject *obj;
         void *entry;
         const struct MalShape *alternate_missing_shape;
+        uptr answered_shape;
     };
 #endif
     // Polymorphic overflow, stored SoA (parallel `poly_shape[i]` / `poly_slot[i]`)
@@ -676,7 +685,8 @@ typedef struct MalInlineCache {
         const struct MalShape *poly_shape[MAL_IC_POLY_EXTRA];
         const struct MalObject *proto_object[MAL_IC_POLY_EXTRA];
         // An exact missing chain retains only its first prototype. The other
-        // words can remember additional receiver shapes that lack the same key.
+        // words can remember additional receiver shapes that lack the same key,
+        // where a row that compares all shapes has `alternate_missing_shape`.
         struct {
             const struct MalObject *prototype;
             const struct MalShape *shapes[MAL_IC_POLY_EXTRA - 1];
@@ -699,10 +709,6 @@ typedef struct MalInlineCache {
     u8 mode;
     u8 receiver_type;
     bool megamorphic;
-    // Whether `value` is what an object of `shape` with the prototype `proto_object[0]` has for
-    // the key, or lacks, when all its properties are in its shape. Any change to the prototypes
-    // clears the row, so compiled code takes the value after two comparisons.
-    bool answers;
 } MalInlineCache;
 
 static_assert(sizeof(MalInlineCache) == (sizeof(void *) == 8 ? 72 : 56), "MalInlineCache must retain its pointer-width-specific layout");
@@ -1293,9 +1299,10 @@ static inline __attribute__((always_inline)) bool mal_vm_missing_row_matches(
             (ic->obj != nullptr ? object == ic->obj : !mal_object_overflow_may_hold(object, ic->key));
     }
     const MalShape *shape = mal_object_shape(object);
-    if (shape != ic->shape && shape != ic->alternate_missing_shape &&
-        (ic->receiver_type != MAL_IC_MISSING_EXACT_CHAIN ||
-         (shape != ic->exact_missing.shapes[0] && shape != ic->exact_missing.shapes[1]))) {
+    if (shape != ic->shape &&
+        (ic->receiver_type == MAL_IC_MISSING_EXACT_CHAIN
+            ? shape != ic->exact_missing.shapes[0] && shape != ic->exact_missing.shapes[1]
+            : shape != ic->alternate_missing_shape)) {
         return false;
     }
     if (mal_object_overflow_may_hold(object, ic->key)) {

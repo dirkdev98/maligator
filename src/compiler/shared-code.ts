@@ -1,10 +1,9 @@
 import {
 	ARRAY_ELEMENTS_OFFSET,
 	BoundFunction,
-	CACHE_ANSWERS_OFFSET,
+	CACHE_ANSWERED_SHAPE_OFFSET,
 	CACHE_KEY_OFFSET,
 	CACHE_MISSING_SHAPES_OFFSET,
-	CACHE_MISSING_SHAPE_OFFSET,
 	CACHE_MODE_INHERITED_VALUE,
 	CACHE_MODE_MISSING,
 	CACHE_MODE_OFFSET,
@@ -23,18 +22,31 @@ import {
 	CACHE_TABLE_ROW_OFFSET,
 	CACHE_VALUE_OFFSET,
 	CACHE_WATCHED_EPOCH_OFFSET,
+	CELL_CURSOR_ADDRESS_OFFSET,
 	CHAIN_ROWS_BITS,
 	CHAIN_ROWS_SPREAD,
 	DISPATCHED_ARGUMENTS,
 	FUNCTION_ENVIRONMENT_OFFSET,
 	FUNCTION_INDEX_OFFSET,
+	FUNCTION_SETTLED_OFFSET,
 	HeapType,
 	HEAP_TYPE_OFFSET,
 	HELPERS,
 	KEY_SIZE,
+	LAYOUT_CELL_SIZE_OFFSET,
+	LAYOUT_CONSTRUCTOR_OFFSET,
+	LAYOUT_CURSOR_OFFSET,
+	LAYOUT_HEADER_OFFSET,
+	LAYOUT_PROTOTYPE_OFFSET,
+	LAYOUT_PROTOTYPE_SLOT_OFFSET,
+	LAYOUT_SETTLED_OFFSET,
+	LAYOUT_SPARE_END_OFFSET,
+	LAYOUT_SPARE_START_OFFSET,
 	NATIVE_DIRECT_ARGUMENTS,
 	NATIVE_DIRECT_OFFSET,
 	NATIVE_HAS_DIRECT_OFFSET,
+	OBJECT_CLASS,
+	OBJECT_SHAPE_OFFSET,
 	OBJECT_COMPACT_FIELDS_OFFSET,
 	OBJECT_EXTERNAL_STORAGE,
 	OBJECT_FLAGS_OFFSET,
@@ -444,7 +456,91 @@ export const SHARED_BODIES: Readonly<
 	sparseElement,
 	siteSlot,
 	siteValue,
+	checkedMethod,
+	newObject,
 };
+
+/**
+ * Remembers in the row of the site at ROW that its value is the function that the site calls,
+ * if it is the one in LOADED, which the site has just compared. A hit then needs no other
+ * test. The row keeps that until the runtime fills or clears it. A value may be in `WORD`.
+ */
+function checkedMethod(asm: Machine, target: SharedCodeTarget): void {
+	const { LOADED, ROW, SPARE, TAG } = target.roles;
+	const cache = (offset: number) => SITE_CACHE_OFFSET + offset;
+	const done = asm.label();
+	const other = asm.near(done);
+	asm.branch64At("ne", LOADED, ROW, cache(CACHE_VALUE_OFFSET), SPARE, other);
+	branchUnlessAnswers(asm, target, ROW, cache(0), other);
+	asm.branchBit(TAG, 0, true, other);
+	asm.sub64Immediate(TAG, TAG, 1);
+	asm.store64(TAG, ROW, cache(CACHE_ANSWERED_SHAPE_OFFSET));
+	asm.bind(done);
+}
+
+/**
+ * CELL = the object that `new` of the function in LOADED starts with, and RET = that as a
+ * value, where the `MalPocLayout` at ROW is for the function's prototype and for how many
+ * fields its objects get. Zero in CELL otherwise, and when the runtime has to take the cell.
+ * The fields that the layout begins with are for the caller to fill, before anything can
+ * collect. Leaves ROW.
+ */
+function newObject(asm: Machine, { roles, realms }: SharedCodeTarget): void {
+	const { CELL, LOADED, RET, ROW, T0, T1, T2, TAG, VM, WORD } = roles;
+	const other = asm.label();
+	const miss = asm.near(other);
+	const done = asm.label();
+	const filled = asm.label();
+	const clear = asm.label();
+	asm.payload(CELL, LOADED);
+	// The shape says in which field a function has `prototype`, but not what is there now.
+	asm.load64(T0, CELL, OBJECT_SHAPE_OFFSET);
+	asm.branch64At("ne", T0, ROW, LAYOUT_CONSTRUCTOR_OFFSET, TAG, miss);
+	asm.load64(T0, CELL, OBJECT_STORAGE_OFFSET);
+	asm.load64(T0, T0, STORAGE_FIELDS_OFFSET);
+	asm.load32(T1, ROW, LAYOUT_PROTOTYPE_SLOT_OFFSET);
+	asm.loadIndexed64(T0, T0, T1, true);
+	asm.branch64At("ne", T0, ROW, LAYOUT_PROTOTYPE_OFFSET, TAG, miss);
+	asm.load32(T1, CELL, FUNCTION_SETTLED_OFFSET);
+	asm.branch32At("ne", T1, ROW, LAYOUT_SETTLED_OFFSET, TAG, miss);
+	asm.payload(T0, T0);
+	const { freshMark } = realms ? RealmVm : PlainVm;
+	asm.addOffset64(WORD, VM, freshMark & ~0xfff);
+	asm.load32(WORD, WORD, freshMark & 0xfff);
+	asm.branchZero32(WORD, true, miss);
+	asm.load32(T1, ROW, LAYOUT_CURSOR_OFFSET);
+	asm.add64(T1, VM, T1);
+	asm.load64(LOADED, T1, 0);
+	asm.branchZero64(LOADED, true, miss);
+	asm.takeLowestBit64(T2, LOADED);
+	asm.store64(LOADED, T1, 0);
+	asm.load64(CELL, T1, CELL_CURSOR_ADDRESS_OFFSET);
+	asm.payload(CELL, CELL);
+	asm.load32(T1, ROW, LAYOUT_CELL_SIZE_OFFSET);
+	asm.multiply32(T2, T2, T1);
+	asm.add64(CELL, CELL, T2);
+	// What the constructor doesn't fill right away must not hold what an earlier cell left.
+	asm.load32(T1, ROW, LAYOUT_SPARE_START_OFFSET);
+	asm.load32(T2, ROW, LAYOUT_SPARE_END_OFFSET);
+	asm.branch32("hs", T1, T2, asm.near(filled));
+	asm.add64(T1, CELL, T1);
+	asm.add64(T2, CELL, T2);
+	asm.bind(clear);
+	asm.storeZeroPair64(T1, 0);
+	asm.add64Immediate(T1, T1, 16);
+	asm.branch64("lo", T1, T2, asm.near(clear));
+	asm.bind(filled);
+	asm.loadPair64(T1, T2, ROW, LAYOUT_HEADER_OFFSET);
+	asm.add64(WORD, WORD, T1);
+	asm.storePair64(T2, T0, CELL, OBJECT_SHAPE_OFFSET);
+	asm.storeRelease64(WORD, CELL, 0);
+	asm.constant64(TAG, BigInt.asUintN(64, BigInt(OBJECT_CLASS) << 48n));
+	asm.add64(RET, CELL, TAG);
+	asm.jump(done);
+	asm.bind(other);
+	asm.zero(CELL);
+	asm.bind(done);
+}
 
 /**
  * `slot` = where the shape at `shape` has the name of the site at `site`, which remembers own
@@ -547,7 +643,7 @@ function siteValue(asm: Machine, target: SharedCodeTarget, leave?: () => void): 
 		const other = asm.label();
 		const cache = (offset: number) => SITE_CACHE_OFFSET + offset;
 		asm.and64Constant(T2, T0, ShapeWord.address);
-		asm.branchByteAt(ROW, cache(CACHE_ANSWERS_OFFSET), false, asm.near(own));
+		branchUnlessAnswers(asm, target, ROW, cache(0), asm.near(own));
 		asm.branchBit(T0, OBJECT_RECORDED_BIT, true, asm.near(chain));
 		asm.branch64At("ne", T2, ROW, cache(CACHE_SHAPE_OFFSET), T1, asm.near(chain));
 		requireOrdinary(asm, target, unknown);
@@ -662,16 +758,19 @@ function siteChain(
 	asm.load64(LOADED, CELL, OBJECT_PROTOTYPE_OFFSET);
 	asm.bind(opened);
 	asm.branch64At("ne", LOADED, ROW, cache(CACHE_PROTO_OFFSET), SPARE, asm.near(others));
-	asm.branchByteAt(ROW, cache(CACHE_ANSWERS_OFFSET), false, asm.near(others));
+	branchUnlessAnswers(asm, target, ROW, cache(0), asm.near(others));
 	asm.branch64At("eq", T2, ROW, cache(CACHE_SHAPE_OFFSET), SPARE, asm.near(known));
 	asm.load8(TAG, ROW, cache(CACHE_MODE_OFFSET));
 	asm.branch32Immediate("ne", TAG, CACHE_MODE_MISSING, asm.near(others));
-	for (const offset of [
-		CACHE_MISSING_SHAPE_OFFSET,
-		CACHE_MISSING_SHAPES_OFFSET,
-		CACHE_MISSING_SHAPES_OFFSET + KEY_SIZE,
-	])
-		asm.branch64At("eq", T2, ROW, cache(offset), SPARE, asm.near(known));
+	for (const offset of [0, KEY_SIZE])
+		asm.branch64At(
+			"eq",
+			T2,
+			ROW,
+			cache(CACHE_MISSING_SHAPES_OFFSET) + offset,
+			SPARE,
+			asm.near(known),
+		);
 
 	// The hash of `mal_inherited_stub_hash`.
 	asm.bind(others);
@@ -692,7 +791,7 @@ function siteChain(
 		asm.branch64At("ne", LOADED, T1, CACHE_PROTO_OFFSET, SPARE, next);
 		asm.load64(TAG, ROW, cache(CACHE_KEY_OFFSET));
 		asm.branch64At("ne", TAG, T1, CACHE_KEY_OFFSET, SPARE, next);
-		asm.branchByteAt(T1, CACHE_ANSWERS_OFFSET, false, unknown);
+		branchUnlessAnswers(asm, target, T1, 0, unknown);
 		asm.load64(LOADED, T1, CACHE_VALUE_OFFSET);
 		answer();
 		if (last) break;
@@ -710,6 +809,21 @@ function siteChain(
 	asm.branchZero64(TAG, false, unknown);
 	asm.load64(LOADED, T1, STORAGE_PROTOTYPE_OFFSET);
 	asm.jump(opened);
+}
+
+/**
+ * Goes to `other` unless the value of the row at `offset` from `base` answers for its shape and
+ * prototype. Only a shape word that is negated or complemented has the highest bit.
+ */
+function branchUnlessAnswers(
+	asm: Machine,
+	{ roles: { TAG } }: SharedCodeTarget,
+	base: General,
+	offset: number,
+	other: Label,
+): void {
+	asm.load64(TAG, base, offset + CACHE_ANSWERED_SHAPE_OFFSET);
+	asm.branchBit(TAG, 63, false, other);
 }
 
 /**

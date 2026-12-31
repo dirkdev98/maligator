@@ -1052,6 +1052,7 @@ function contract(target: Target) {
 		}
 
 	const fixture = 0x817e_f461_dc88_b7d1n;
+	const shape = 0x0fff_7f12_3456_7890n;
 	const read = new Map([[64, fixture]]);
 	const pointer = (address: number): Word => ({ address });
 	function directOffset(width: number, offset: number, unscaled: boolean): boolean {
@@ -1108,6 +1109,64 @@ function contract(target: Target) {
 					(m) => m.loadPair64(first, second, base, offset),
 					new Map([...read, [72, ~fixture & 0xffff_ffff_ffff_ffffn]]),
 				);
+		if (offset >= 0 && offset < 4096 && directOffset(64, offset, false))
+			for (const [form, row, other] of [
+				["negated", BigInt.asUintN(64, -shape), BigInt.asUintN(64, ~shape)],
+				["complemented", BigInt.asUintN(64, ~shape), BigInt.asUintN(64, -shape)],
+			] as const)
+				for (const [first, second, word] of [
+					[shape, 7n, row],
+					[shape + (1n << 62n), 7n, row],
+					[shape + (1n << 63n), 7n, row],
+					[shape + 1n, 7n, row],
+					[2n * shape, 7n, row],
+					[shape, 8n, row],
+					[shape + 8n, 7n, row],
+					[shape, 7n, other],
+					[shape, 7n, shape],
+					[shape, 7n, 0n],
+				] as const)
+					add(
+						`branchUnlessPairAt ${form} of ${first} and ${second} with ${word} at ${offset}`,
+						[
+							[left, first],
+							[right, second],
+							[tag, pointer(64 - offset)],
+							[marker, 0n],
+						],
+						[
+							[
+								marker,
+								(first & ~(1n << 62n)) === shape && second === 7n && word === row
+									? 0n
+									: 1n,
+							],
+						],
+						{ registers: [tag, dest, count], operands: [tag] },
+						(m) => {
+							const unlike = m.label();
+							const done = m.label();
+							m.branchUnlessPairAt(
+								form,
+								left,
+								right,
+								tag,
+								offset,
+								62,
+								dest,
+								count,
+								m.near(unlike),
+							);
+							m.jump(done);
+							m.bind(unlike);
+							m.constant64(marker, 1n);
+							m.bind(done);
+						},
+						new Map([
+							[64, word],
+							[72, 7n],
+						]),
+					);
 		for (const width of [32, 64] as const) {
 			if (!directOffset(width, offset, true)) continue;
 			const data = 0x8877_6655_4433_2211n;
@@ -1406,6 +1465,18 @@ function contract(target: Target) {
 		(m) => m.storeZero64(left, 0),
 		read,
 		new Map([[64, 0n]]),
+	);
+	add(
+		"storeZeroPair64 clears two words",
+		[[left, pointer(64)]],
+		[],
+		[],
+		(m) => m.storeZeroPair64(left, 0),
+		read,
+		new Map([
+			[64, 0n],
+			[72, 0n],
+		]),
 	);
 	add(
 		"storePair64 keeps the base when it is also a value",

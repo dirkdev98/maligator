@@ -2,11 +2,11 @@ import {
 	CACHE_KEY_OFFSET,
 	CACHE_VALUE_OFFSET,
 	CACHE_OBJECT_OFFSET,
+	CACHE_ANSWERED_SHAPE_OFFSET,
 	CACHE_PROTO_OFFSET,
 	CACHE_WATCHED_EPOCH_OFFSET,
 	CACHE_POLY_COUNT_OFFSET,
 	CACHE_RECEIVER_TYPE_OFFSET,
-	CACHE_ANSWERS_OFFSET,
 	CACHE_MODE_INHERITED_VALUE,
 	CACHE_MODE_WATCHED_VALUE,
 	CACHE_MODE_TYPED_ARRAY_LENGTH,
@@ -21,6 +21,7 @@ import {
 	CELL_UNIT_SHIFT,
 	CODE_UNIT_STRINGS,
 	SMALL_CELL_LIMIT,
+	OBJECT_OBSERVED_BIT,
 	OBJECT_PROTOTYPE_OFFSET,
 	ARRAY_LENGTH_OFFSET,
 	ARRAY_CAPACITY_OFFSET,
@@ -279,6 +280,7 @@ import type {
 	Label,
 	Logical,
 	Relation,
+	RowShape,
 	Shift,
 } from "./machine.ts";
 import { encodePositions } from "./positions.ts";
@@ -2188,6 +2190,14 @@ function encode<Relocation>(
 		(callee) => callee.kind === "symbol" && callee.version !== undefined,
 	);
 	const comparedEntries = new Map<number, Label>();
+	/**
+	 * The guarded call that the code goes on with when a read hit a row that has its callee.
+	 * With any other value the read goes to `unchecked`, or to `remembers` when the site at ROW
+	 * gave it.
+	 */
+	let checkedCall: { call: number; unchecked: Label; remembers: Label } | undefined;
+	/** The next operation behind which code of another version comes in. */
+	let enteredAfter = Infinity;
 	/** The branch that an operation before it already took. */
 	let decided = -1;
 	/** Marks the blocks that the current version has, when it doesn't have all of them. */
@@ -5595,10 +5605,10 @@ function encode<Relocation>(
 		const environment = target.kind === "symbol" && target.environment === true;
 		const returned = asm.label();
 		const speculative = current.guesses && speculatesResult(ir, index);
-		const callLoaded = () => {
-			callDispatched(taken);
+		const callLoaded = (exit = taken) => {
+			callDispatched(exit);
 			if (!speculative) return;
-			endExit(taken);
+			endExit(exit);
 			checkException();
 			exitTo(generic, index, RET);
 		};
@@ -5607,14 +5617,21 @@ function encode<Relocation>(
 			signature === undefined && target.kind === "symbol" ? target.direct : undefined;
 		const version = target.kind === "symbol" ? target.version : undefined;
 		const constructs = target.kind === "symbol" && target.constructs === true;
+		const { unchecked, remembers } = checkedCall?.call === index ? checkedCall : {};
+		checkedCall = undefined;
+		const checked = asm.label();
+		if (unchecked !== undefined) asm.bind(checked);
 		const taken = beginExit(HELPERS.callMethod, { constructs, enters: true });
 		// A signature is the callee's own, so a miss passes them the ordinary way first.
 		const counted =
 			signature === undefined && direct === undefined
 				? passOrdinary(start + prefix, count)
 				: 0;
-		if (!environment) readInto(CALLEE, ir.operands[start]!);
-		else if (direct === undefined) asm.constant64(CALLEE, Value.undefined);
+		// The read of a checked callee leaves out what only its captures need.
+		const needsCallee = unchecked === undefined || direct?.environment !== false;
+		if (environment) {
+			if (direct === undefined) asm.constant64(CALLEE, Value.undefined);
+		} else if (needsCallee) readInto(CALLEE, ir.operands[start]!);
 		const passReceiver: FirstArgument = (to) => {
 			if (op === Op.GuardedCallMethod) {
 				// Late receiver boxing must leave all four signature arguments intact.
@@ -5625,8 +5642,9 @@ function encode<Relocation>(
 		// The function that made this one, in this realm, made a certain callee as well.
 		if (environment) {
 			if (direct?.environment !== false) readInto(CAPTURES, ir.operands[start]!);
-		} else if (certain) asm.payload(CAPTURES, CALLEE);
-		else if (realms) {
+		} else if (certain || unchecked !== undefined) {
+			if (needsCallee) asm.payload(CAPTURES, CALLEE);
+		} else if (realms) {
 			requireCell(CAPTURES, CALLEE, heapType.function, miss, ir.operands[start]);
 			asm.symbolAddress(T0, inputs.calleeRow(ir.a[index]!));
 			asm.load32(T0, T0, DefinitionField.function);
@@ -5644,7 +5662,11 @@ function encode<Relocation>(
 			asm.symbolAddress(TAG, inputs.entry(ir.a[index]!));
 			asm.branchNegation64(T0, TAG, false, miss);
 		}
-		if (!environment && (certain || realms) && direct?.environment !== false)
+		if (
+			!environment &&
+			(certain || realms || unchecked !== undefined) &&
+			direct?.environment !== false
+		)
 			asm.load64(CAPTURES, CAPTURES, FUNCTION_ENVIRONMENT_OFFSET);
 		if (direct !== undefined) {
 			const receiver = () => {
@@ -5690,18 +5712,44 @@ function encode<Relocation>(
 			takeResult(index, signature);
 		}
 		if (separate) asm.bind(returned);
+		if (unchecked !== undefined)
+			laterAt(unchecked, () => {
+				asm.zero(ROW);
+				asm.bind(remembers!);
+				const read = ir.operands[start]!;
+				const callee = readBoxed(read, T1);
+				openCallable(LOADED, callee, miss);
+				asm.load64(T0, LOADED, PLAIN_FUNCTION_ENTRY_OFFSET);
+				asm.symbolAddress(TAG, inputs.entry(ir.a[index]!));
+				asm.branchNegation64(T0, TAG, false, miss);
+				asm.branchZero64(ROW, true, checked);
+				// A row that has it already goes for another shape than this one.
+				asm.load64(TAG, ROW, SITE_CACHE_OFFSET + CACHE_ANSWERED_SHAPE_OFFSET);
+				asm.branchTest32(TAG, 1, true, checked);
+				asm.move64(LOADED, callee);
+				callBody("checkedMethod");
+				asm.jump(checked);
+			});
 		if (!certain)
 			laterAt(miss, () => {
-				passCounted(
-					passReceiver,
-					signature === undefined && direct === undefined
-						? counted
-						: passOrdinary(start + prefix, count),
-				);
-				callLoaded();
+				const passed = signature === undefined && direct === undefined;
+				let missed = taken;
+				if (unchecked === undefined)
+					passCounted(
+						passReceiver,
+						passed ? counted : passOrdinary(start + prefix, count),
+					);
+				else {
+					// Nothing of the call came before the test of a read's value.
+					missed = beginExit(HELPERS.callMethod, { constructs, enters: true });
+					const all = passOrdinary(start + prefix, count);
+					readInto(CALLEE, ir.operands[start]!);
+					passCounted(passReceiver, all);
+				}
+				callLoaded(missed);
 				if (speculative) return;
 				if (separate) {
-					endExit(taken);
+					endExit(missed);
 					resultBoxed(index, RET);
 					checkException();
 				}
@@ -5773,6 +5821,45 @@ function encode<Relocation>(
 	const placeIn = (version: Plan, given: number): Place => {
 		const value = version.guesses ? foundMethod(given) : given;
 		return { value, at: version.location[value]!, rep: version.rep[value]! };
+	};
+	/** The guarded call that alone reads the method at `index`, or -1. */
+	const guardedCallOf = (index: number): number => {
+		const { userStart, users } = analysis.uses;
+		if (userStart[index + 1]! - userStart[index]! !== 1) return -1;
+		const call = users[userStart[index]!]!;
+		return ir.op[call] === Op.GuardedCallMethod && ir.operands[ir.b[call]!] === index
+			? call
+			: -1;
+	};
+	/**
+	 * Whether the method read at `index` is most likely of a field of the object itself: the
+	 * function that its call expects doesn't read `this`, as methods of a prototype do.
+	 */
+	const readsOwnMethod = (index: number): boolean => {
+		const call = guardedCallOf(index);
+		if (call < 0) return false;
+		const callee = ir.callees[ir.a[call]!]!;
+		return callee.kind === "symbol" && callee.direct?.receiver === false;
+	};
+	/**
+	 * The guarded call that comes right behind the method read at `index`, if that alone reads
+	 * the method, or -1. Nothing can then run between the test of the row and the call.
+	 */
+	const callBehind = (index: number): number => {
+		const call = guardedCallOf(index);
+		if (
+			call < 0 ||
+			realms ||
+			analysis.blockOf[call] !== analysis.blockOf[index] ||
+			comparedEntries.has(call) ||
+			enteredAfter < call
+		)
+			return -1;
+		const callee = ir.callees[ir.a[call]!]!;
+		if (callee.kind !== "symbol" || callee.certain || callee.environment) return -1;
+		for (let between = index + 1; between < call; between++)
+			if (!isConstant(ir.op[between]!)) return -1;
+		return call;
 	};
 	/** The `SiteMethod` that a `MethodRead` gives in code that guesses, or the value itself. */
 	const foundMethod = (value: number) =>
@@ -6342,6 +6429,7 @@ function encode<Relocation>(
 					// The version that this comes from may have had no use for an access.
 					cellsOf = -1;
 				}
+				enteredAfter = entry < entries.length ? entries[entry]!.after : Infinity;
 				asm.reserveWordScratch?.(reservesWord(ir, index));
 				emitOperation(block, index);
 				requireAnswered();
@@ -6545,10 +6633,13 @@ function encode<Relocation>(
 		});
 		return from;
 	};
-	/** Leaves a shape that no access knows, for a value that isn't an object. */
+	/**
+	 * Leaves a shape that no access knows, for a value that isn't an object. An access can read
+	 * the prototype before it has compared the shape, which any memory will do for.
+	 */
 	const openNothing = () => {
 		asm.constant64(T0, NO_SHAPE);
-		asm.constant64(CELL, 0n);
+		asm.move64(CELL, VM);
 	};
 	/** Opens `object` for the accesses at `to`. */
 	const reopen = (object: number, to: number) => {
@@ -6734,7 +6825,8 @@ function encode<Relocation>(
 	 * objects always do, and `movedFields` knows which of them have fields that only the
 	 * runtime can read. The fields that a closure shares with the others of its definition are
 	 * all read-only, so no store finds one here. The out-of-line half moves CELL so that the
-	 * index holds, and ends in `moved` if that returns true.
+	 * index holds, and ends in `moved` if that returns true. Another shape goes to `differ`,
+	 * where only ROW has changed.
 	 */
 	const ownField = (
 		stateOffset: number,
@@ -6786,6 +6878,33 @@ function encode<Relocation>(
 		callHelper(HELPERS.storeField, (to) => readReceiverInto(to, receiver));
 	};
 	/**
+	 * Branches to `miss` unless the row of a named read's site has the shape, in this `form`,
+	 * and the prototype of the object that `openObject` opened. Returns where the row is
+	 * from ROW.
+	 */
+	const rowOfPrototype = (
+		form: RowShape,
+		stateOffset: number,
+		miss: number,
+		cell: General,
+	): number => {
+		const at = siteBase(stateOffset + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
+		const pair = at + CACHE_ANSWERED_SHAPE_OFFSET;
+		asm.load64(TAG, cell, OBJECT_PROTOTYPE_OFFSET);
+		asm.branchUnlessPairAt(
+			form,
+			T0,
+			TAG,
+			ROW,
+			pair,
+			OBJECT_OBSERVED_BIT,
+			LOADED,
+			WORD,
+			miss,
+		);
+		return at;
+	};
+	/**
 	 * LOADED = the value that a named read's site keeps for a name on the prototype chain
 	 * of the object that `openObject` opened; otherwise branches to `miss` with what that
 	 * left intact. This is the runtime's hit on a row that a change to the chain clears:
@@ -6799,17 +6918,17 @@ function encode<Relocation>(
 		receiver?: "function" | "regexp",
 		cell: General = CELL,
 	) => {
-		const at = siteBase(stateOffset + SITE_CACHE_OFFSET, CACHE_ANSWERS_OFFSET);
-		asm.branchByteAt(ROW, at + CACHE_ANSWERS_OFFSET, false, miss);
 		if (receiver === undefined) {
-			asm.and64Constant(LOADED, T0, ShapeWord.recorded);
-			asm.branch64At("ne", LOADED, ROW, at + CACHE_SHAPE_OFFSET, WORD, miss);
-			asm.load64(TAG, cell, OBJECT_PROTOTYPE_OFFSET);
-		} else {
-			// Both have a storage record.
-			asm.and64Constant(LOADED, T0, ShapeWord.address);
-			asm.branch64At("ne", LOADED, ROW, at + CACHE_SHAPE_OFFSET, WORD, miss);
+			const at = rowOfPrototype("negated", stateOffset, miss, cell);
+			asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
+			return;
 		}
+		const at = siteBase(stateOffset + SITE_CACHE_OFFSET, CACHE_PROTO_OFFSET);
+		// Both have a storage record.
+		asm.and64Constant(LOADED, T0, ShapeWord.layout);
+		asm.load64(TAG, ROW, at + CACHE_ANSWERED_SHAPE_OFFSET);
+		asm.add64(LOADED, LOADED, TAG);
+		asm.branchZero64(LOADED, false, miss);
 		if (receiver === "regexp") {
 			asm.load16(TAG, cell, OBJECT_FLAGS_OFFSET);
 			asm.branchTest32(TAG, OBJECT_EXTERNAL_STORAGE, true, miss);
@@ -9279,31 +9398,30 @@ function encode<Relocation>(
 		checkException();
 	};
 	/**
+	 * CELL and RET = the object that the `newReceiver` at `index` answers, as the layout at
+	 * `layout` has it. Goes to `miss` when that or the cells at hand don't serve it.
+	 */
+	const takeReceiver = (constructor: number, layout: number, miss: Label) => {
+		readInto(LOADED, constructor);
+		stateAddress(ROW, layout);
+		callBody("newObject");
+		asm.branchZero64(CELL, true, miss);
+	};
+	/**
 	 * Makes the receiver of a copied constructor with the fields that its first stores give it,
 	 * and goes on behind the last of them. While their sites don't know those fields, the code
 	 * from here on makes the receiver and stores them one by one.
 	 */
 	const emitInstance = (index: number, stores: FirstStores) => {
 		const { defined, assigned, fields, last } = stores;
-		if (emittedBlocks !== undefined && emittedBlocks[analysis.blockOf[last]!] === 0)
-			return;
-		const other = asm.label();
+		const miss = asm.label();
+		const taken = asm.label();
 		const separate = asm.label();
 		const made = asm.label();
 		const constructor = ir.operands[ir.b[index]!]!;
-		// If neither layout helper produces a receiver, the ordinary allocation still
-		// reads the constructor, even when it has no other use in the IR.
-		const kept = lostInCalls(target.registers, current.location[constructor]!)
-			? KEEP_GENERAL
-			: 0;
 		const layout = sites.state.get(index)!;
-		stateAddress(ARG2, layout);
-		asm.load64(TAG, ARG2, SITE_CACHE_OFFSET + CACHE_OBJECT_OFFSET);
-		asm.branchZero64(TAG, true, other);
-		const firstArg: FirstArgument = (to) => readInto(to, constructor);
-		callHelper(HELPERS.newInstance, firstArg, undefined, kept);
-		asm.branch64Constant("eq", RET, Value.empty, TAG, other);
-		asm.payload(CELL, RET);
+		takeReceiver(constructor, layout, miss);
+		asm.bind(taken);
 		// A value may pass through the register that has the result.
 		resultBoxed(index, RET);
 		// Nothing can collect before all fields are there.
@@ -9311,22 +9429,58 @@ function encode<Relocation>(
 			asm.store64(readBoxed(value, T0), CELL, OBJECT_COMPACT_FIELDS_OFFSET + entry * 8);
 		asm.jump(made);
 		asm.bind(separate);
-		laterAt(other, () => {
+		laterAt(miss, () => {
+			// If neither helper produces a receiver, the ordinary allocation still reads the
+			// constructor, even when it has no other use in the IR.
+			const kept = lostInCalls(target.registers, current.location[constructor]!)
+				? KEEP_GENERAL
+				: 0;
+			const firstArg: FirstArgument = (to) => readInto(to, constructor);
 			stateAddress(ARG2, layout);
 			asm.load32(TAG, ARG2, LAYOUT_ATTEMPTS_OFFSET);
 			asm.branch32Immediate("eq", TAG, LAYOUT_ATTEMPTS, separate);
+			callHelper(HELPERS.newInstance, firstArg, undefined, kept);
+			asm.payload(CELL, RET);
+			asm.branch64Constant("ne", RET, Value.empty, TAG, taken);
+			stateAddress(ARG2, layout);
 			stateAddress(ARG3, sites.state.get(defined[0] ?? last)!);
 			stateAddress(ARG4, sites.state.get(assigned[0] ?? last)!);
 			asm.constant32(ARG5, defined.length * 2 ** 16 + assigned.length);
-			callHelper(
-				HELPERS.learnInstance,
-				(to) => readInto(to, constructor),
-				undefined,
-				kept,
-			);
+			callHelper(HELPERS.learnInstance, firstArg, undefined, kept);
 			asm.jump(separate);
 		});
 		instance = { last, made };
+	};
+	const emitReceiver = (index: number) => {
+		const constructor = ir.operands[ir.b[index]!]!;
+		const layout = sites.state.get(index)!;
+		const call = (remembers: boolean) => {
+			if (remembers) stateAddress(ARG2, layout);
+			else asm.constant64(ARG2, 0n);
+			callHelper(HELPERS.newReceiver, (to) => readInto(to, constructor));
+			helperResult();
+		};
+		const stores = instances.get(index);
+		if (stores !== undefined) {
+			// Where this version leaves before the last store, a layout with fields is no use.
+			if (emittedBlocks?.[analysis.blockOf[stores.last]!] !== 0)
+				emitInstance(index, stores);
+			call(false);
+			return;
+		}
+		if (once?.[index] === 1) {
+			call(false);
+			return;
+		}
+		const miss = asm.label();
+		const done = asm.label();
+		takeReceiver(constructor, layout, miss);
+		resultBoxed(index, RET);
+		asm.bind(done);
+		laterAt(miss, () => {
+			call(true);
+			asm.jump(done);
+		});
 	};
 	const emitExactCall = (index: number, integers: boolean) => {
 		const { a, b, c } = ir;
@@ -9774,8 +9928,10 @@ function encode<Relocation>(
 					);
 					return;
 				}
-				const stores = instances.get(index);
-				if (stores !== undefined) emitInstance(index, stores);
+				if (a === NEW_RECEIVER) {
+					emitReceiver(index);
+					return;
+				}
 				const spread = argumentsIn.calls.get(index);
 				if (spread !== undefined) {
 					if (a === APPLY_LIST) emitArgumentsCall(index, spread);
@@ -10704,7 +10860,7 @@ function encode<Relocation>(
 					if (fromCell) cell = openCellUnless(held, a);
 					else openUnless(receiver === a ? held : undefined, object, miss, receiver);
 				};
-				const loadOwnField = (fallback: number) => {
+				const loadOwnField = (fallback: number, answered = done) => {
 					const unlike = asm.label();
 					expectedField(stateOffset, unlike);
 					const at = locationOf(index);
@@ -10713,7 +10869,7 @@ function encode<Relocation>(
 					resultBoxed(index, to);
 					laterAt(unlike, () => {
 						if (cell !== CELL) asm.move64(CELL, cell);
-						readOtherShape(index, stateOffset, fallback, done);
+						readOtherShape(index, stateOffset, fallback, answered);
 					});
 				};
 				let leavesOpen = false;
@@ -10799,10 +10955,40 @@ function encode<Relocation>(
 					const other = asm.label();
 					const own = asm.label();
 					const usual = USUAL_RECEIVERS.get(name);
+					const isPlain = usual === undefined && op === Op.GetNamed;
+					const ownFirst = isPlain && readsOwnMethod(index);
+					// What a layout doesn't have is read out of line, where no call follows.
+					const call = isPlain && !ownFirst && !proofMissed ? callBehind(index) : -1;
 					open();
-					inheritedValue(stateOffset, usual === undefined ? own : other, usual, cell);
-					resultBoxed(index, LOADED);
-					if (usual !== undefined)
+					if (ownFirst) loadOwnField(miss);
+					else if (call >= 0) {
+						fused = true;
+						const remembers = asm.label();
+						checkedCall = { call, unchecked: done, remembers };
+						const callee = ir.callees[ir.a[call]!]!;
+						const at = rowOfPrototype("complemented", stateOffset, other, cell);
+						// Otherwise nothing asks for the function before the frame of the callee.
+						if (
+							exitRoots !== undefined ||
+							callee.kind !== "symbol" ||
+							calledSignature(ir, call) !== undefined ||
+							callee.direct?.environment !== false
+						) {
+							asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
+							resultBoxed(index, LOADED);
+						}
+					} else {
+						inheritedValue(stateOffset, usual === undefined ? own : other, usual, cell);
+						resultBoxed(index, LOADED);
+					}
+					if (checkedCall !== undefined) {
+						const { remembers } = checkedCall;
+						// An own function misses the row each time, and one of the prototype once.
+						laterAt(other, () => {
+							loadOwnField(miss, remembers);
+							asm.jump(done);
+						});
+					} else if (usual !== undefined)
 						laterAt(other, () => {
 							inheritedValue(stateOffset, own, undefined, cell);
 							resultBoxed(index, LOADED);

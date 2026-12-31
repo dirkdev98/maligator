@@ -17,6 +17,7 @@ import type {
 	Machine,
 	MachineCode,
 	Relation,
+	RowShape,
 	Roles,
 	Rounding,
 	Shift,
@@ -252,6 +253,26 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.jcc(CONDITIONS[relation], to);
 	}
 
+	branchUnlessPairAt(
+		form: RowShape,
+		a: number,
+		b: number,
+		base: number,
+		offset: number,
+		ignored: number,
+		temp: number,
+		_other: number,
+		to: number,
+	): void {
+		this.load64(temp, base, offset);
+		if (form === "negated") this.#asm.alu("add", 64, temp, a);
+		else this.#asm.leaAt(temp, temp, 1, a, 1);
+		this.#asm.btr(temp, ignored);
+		this.#asm.test(64, temp, temp);
+		this.#asm.jcc(Cc.ne, to);
+		this.branch64At("ne", b, base, offset + 8, temp, to);
+	}
+
 	branchUnlessCounted(
 		counted: number,
 		index: number,
@@ -437,6 +458,11 @@ export class X64Machine implements Machine<X64Relocation> {
 	storePair64(a: number, b: number, base: number, offset: number): void {
 		this.store64(a, base, offset);
 		this.store64(b, base, offset + 8);
+	}
+
+	storeZeroPair64(base: number, offset: number): void {
+		this.storeZero64(base, offset);
+		this.storeZero64(base, offset + 8);
 	}
 
 	storeZero64(base: number, offset: number): void {

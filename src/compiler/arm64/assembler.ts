@@ -262,6 +262,11 @@ export function eorRotated(d: Register, n: Register, m: Register, shift: number)
 	return (0xcac00000 | from | register(d)) >>> 0;
 }
 
+/** EON x<d>, x<n>, x<m>: `n` with the bits flipped that `m` doesn't have. */
+export function eon(d: Register, n: Register, m: Register): number {
+	return (0xca200000 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
 /** MVN w<d>, w<m> */
 export function mvnW(d: Register, m: Register): number {
 	return (0x2a2003e0 | (register(m) << 16) | register(d)) >>> 0;
@@ -560,6 +565,11 @@ export function tstImm(n: Register, bitmask: bigint): number | undefined {
 /** CCMP w<n>, w<m>, #0, eq: compares when Z is set, and otherwise leaves that w<n> is lower. */
 export function ccmpWEq(n: Register, m: Register): number {
 	return (0x7a400000 | (register(m) << 16) | (register(n) << 5)) >>> 0;
+}
+
+/** CCMP x<n>, x<m>, #0, eq: compares when Z is set, and otherwise clears it. */
+export function ccmpEq(n: Register, m: Register): number {
+	return (0xfa400000 | (register(m) << 16) | (register(n) << 5)) >>> 0;
 }
 
 /** EOR x<d>, x<n>, #bitmask */

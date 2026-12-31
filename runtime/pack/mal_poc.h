@@ -144,6 +144,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_HEAP_TYPE_ARRAY 9
 #define MAL_POC_HEAP_TYPE_FUNCTION 6
 #define MAL_POC_FUNCTION_INDEX_OFFSET 24
+#define MAL_POC_FUNCTION_SETTLED_OFFSET 28
 #define MAL_POC_FUNCTION_WINDOW_OFFSET 30
 #define MAL_POC_FUNCTION_ENVIRONMENT_OFFSET 32
 #define MAL_POC_PLAIN_FUNCTION_ENTRY_OFFSET 40
@@ -168,6 +169,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * and the number of the layout that its shape starts with. */
 #define MAL_POC_OBJECT_RECORDED_BIT 63
 #define MAL_POC_OBJECT_RECORDED (1ull << 63)
+#define MAL_POC_OBJECT_OBSERVED_BIT 62
 #define MAL_POC_OBJECT_OBSERVED (1ull << 62)
 #define MAL_POC_OBJECT_LAYOUT_SHIFT 48
 #define MAL_POC_SHAPE_COUNT_OFFSET 4
@@ -283,8 +285,19 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_CACHE_MODE_OFFSET 67
 #define MAL_POC_CACHE_VALUE_OFFSET 16
 #define MAL_POC_CACHE_OBJECT_OFFSET 24
-#define MAL_POC_LAYOUT_ATTEMPTS_OFFSET 12
+#define MAL_POC_CACHE_ANSWERED_SHAPE_OFFSET 24
+#define MAL_POC_LAYOUT_HEADER_OFFSET 0
+#define MAL_POC_LAYOUT_SHAPE_OFFSET 8
+#define MAL_POC_LAYOUT_ATTEMPTS_OFFSET 16
 #define MAL_POC_LAYOUT_ATTEMPTS 32
+#define MAL_POC_LAYOUT_SETTLED_OFFSET 20
+#define MAL_POC_LAYOUT_CONSTRUCTOR_OFFSET 24
+#define MAL_POC_LAYOUT_PROTOTYPE_OFFSET 32
+#define MAL_POC_LAYOUT_CURSOR_OFFSET 40
+#define MAL_POC_LAYOUT_CELL_SIZE_OFFSET 44
+#define MAL_POC_LAYOUT_PROTOTYPE_SLOT_OFFSET 48
+#define MAL_POC_LAYOUT_SPARE_START_OFFSET 52
+#define MAL_POC_LAYOUT_SPARE_END_OFFSET 56
 #define MAL_POC_CACHE_PROTO_OFFSET 32
 #define MAL_POC_CACHE_WATCHED_EPOCH_OFFSET 32
 #define MAL_POC_CACHE_POLY_COUNT_OFFSET 66
@@ -629,18 +642,32 @@ typedef struct MalPocSite {
 } MalPocSite;
 
 /*
- * What the object of a constructor is like after its first stores, in one isolate. It holds
- * for the prototype in the runtime's cache, which is cleared when anything changes about that.
- * It has the size of a site and lies among those.
+ * How the objects of a constructor begin, in one isolate: with the fields of its first stores
+ * where a site has those. It has the size of a site and lies among those. From `constructor` on
+ * it is where a site has its cache, so all of that is cleared when anything changes about the
+ * prototypes that the object gets.
  */
 typedef struct MalPocLayout {
-    const void *shape;
-    uint16_t slots;
-    uint16_t size_class;
+    /* The first two words of the object, without its mark. */
+    uint64_t header;
+    uint64_t shape;
     /* Up to MAL_POC_LAYOUT_ATTEMPTS, after which code no longer asks. */
     uint32_t attempts;
-    uint64_t reserved;
-    uint64_t cache[9];
+    /* The word of the constructor that says how many fields its objects have room for. */
+    uint32_t settled;
+    /* The shape word of the constructor, in which `prototype_slot` has `prototype`. */
+    uint64_t constructor;
+    MalValue prototype;
+    /* Where the VM has the cells for the object, and what such a cell measures. */
+    uint32_t cursor;
+    uint32_t cell_size;
+    uint32_t prototype_slot;
+    /* The bytes of the object behind the fields that it begins with. */
+    uint32_t spare_start;
+    uint32_t spare_end;
+    uint32_t slots;
+    uint32_t size_class;
+    uint32_t reserved[7];
 } MalPocLayout;
 
 typedef enum MalPocLiteralKind {
@@ -1165,14 +1192,17 @@ void mal_poc_captures_store(MalVm *vm, MalEnv *captures, int32_t slot, MalValue 
  * a ReferenceError naming `name` while the binding is uninitialized.
  */
 MalValue mal_poc_new_context(MalVm *vm, MalValue count);
-/* The object that `new constructor` starts with, for a constructor that has settled its size. */
-MalValue mal_poc_new_receiver(MalVm *vm, MalValue constructor);
+/*
+ * The object that `new constructor` starts with, for a constructor that has settled its size.
+ * Has `layout` remember it, unless that is null.
+ */
+MalValue mal_poc_new_receiver(MalVm *vm, MalValue constructor, MalPocLayout *layout);
 /*
  * That object with the shape it has once the constructor made its first stores, whose values
  * the caller has to put in its fields before it calls anything. MAL_POC_EMPTY, with nothing
  * done, when `layout` doesn't know the constructor's prototype, or no cell is at hand.
  */
-MalValue mal_poc_new_instance(MalVm *vm, MalValue constructor, const MalPocLayout *layout);
+MalValue mal_poc_new_instance(MalVm *vm, MalValue constructor, MalPocLayout *layout);
 /*
  * After such a miss: has `layout` remember what the first stores lead to, once their sites say
  * that each of them only adds or replaces a field. The sites of the definitions start at

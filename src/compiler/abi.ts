@@ -138,6 +138,8 @@ export const SHARED_CODE = {
 	sparseElement: "_mal_poc_shared_sparse_element",
 	siteSlot: "_mal_poc_shared_site_slot",
 	siteValue: "_mal_poc_shared_site_value",
+	checkedMethod: "_mal_poc_shared_checked_method",
+	newObject: "_mal_poc_shared_new_object",
 } as const;
 
 /** The scalar caller-saved value registers. Pack shims save exactly these homes. */
@@ -564,6 +566,8 @@ export const RealmHeapType = {
 export const PROXY_CALLABLE_OFFSET = 40;
 /** `MalFunctionObject`'s i32 index of its definition row, and its creation environment. */
 export const FUNCTION_INDEX_OFFSET = 24;
+/** The word that has how many slots the objects of a function get, and changes with that. */
+export const FUNCTION_SETTLED_OFFSET = 28;
 /** Zero once a function has settled how many slots the objects it constructs get. */
 export const FUNCTION_WINDOW_OFFSET = 30;
 export const FUNCTION_ENVIRONMENT_OFFSET = 32;
@@ -611,7 +615,8 @@ export const OBJECT_SHAPE_OFFSET = 8;
 export const OBJECT_RECORDED_BIT = 63;
 export const OBJECT_RECORDED = 1n << BigInt(OBJECT_RECORDED_BIT);
 /** Set in the shape word of an object whose writes other code has to know of. */
-export const OBJECT_OBSERVED = 1n << 62n;
+export const OBJECT_OBSERVED_BIT = 62;
+export const OBJECT_OBSERVED = 1n << BigInt(OBJECT_OBSERVED_BIT);
 /** Where the shape word has the number of the object's layout, which `MalShape` has as well. */
 export const OBJECT_LAYOUT_SHIFT = 48;
 /** Where the number of the layout and the state bits above it are, as a halfword. */
@@ -715,9 +720,26 @@ export const CACHE_VALUE_OFFSET = 16;
 export const CACHE_OBJECT_OFFSET = 24;
 /** The position of a row in an object's table, plus one. Whether it still has the name is for the reader to see. */
 export const CACHE_TABLE_ROW_OFFSET = 24;
-/** How often a `MalPocLayout`, which has a site's cache, was asked to learn, and when it stops. */
-export const LAYOUT_ATTEMPTS_OFFSET = 12;
+/** The words of a `MalPocLayout`, which takes the place of a site. */
+export const LAYOUT_HEADER_OFFSET = 0;
+export const LAYOUT_SHAPE_OFFSET = 8;
+/** How often it was asked to learn, and when it stops. */
+export const LAYOUT_ATTEMPTS_OFFSET = 16;
 export const LAYOUT_ATTEMPTS = 32;
+export const LAYOUT_SETTLED_OFFSET = 20;
+export const LAYOUT_CONSTRUCTOR_OFFSET = 24;
+export const LAYOUT_PROTOTYPE_OFFSET = 32;
+export const LAYOUT_CURSOR_OFFSET = 40;
+export const LAYOUT_CELL_SIZE_OFFSET = 44;
+export const LAYOUT_PROTOTYPE_SLOT_OFFSET = 48;
+export const LAYOUT_SPARE_START_OFFSET = 52;
+export const LAYOUT_SPARE_END_OFFSET = 56;
+/**
+ * The shape for which the row's value is what an object has for the name, or lacks, as a
+ * `RowShape`. The object has the prototype behind it, at `CACHE_PROTO_OFFSET`, and no property
+ * outside its shape. A change to the prototypes clears the row.
+ */
+export const CACHE_ANSWERED_SHAPE_OFFSET = 24;
 export const CACHE_PROTO_OFFSET = 32;
 /** A row of own fields: the slot in the row's shape, then more shapes and the slot in each. */
 export const CACHE_SLOT_OFFSET = 56;
@@ -727,23 +749,13 @@ export const CACHE_OTHER_SHAPES = 3;
 export const CACHE_WATCHED_EPOCH_OFFSET = 32;
 export const CACHE_POLY_COUNT_OFFSET = 66;
 export const CACHE_RECEIVER_TYPE_OFFSET = 68;
-/**
- * Whether the row's value is what an object with the row's shape and first prototype has for the
- * name, or lacks, when it has no property outside its shape. A change to the prototypes clears it.
- */
-export const CACHE_ANSWERS_OFFSET = 70;
 export const CACHE_MODE_INHERITED_VALUE = 1;
 export const CACHE_MODE_TYPED_ARRAY_LENGTH = 10;
 export const CACHE_MODE_WATCHED_VALUE = 15;
 export const CACHE_MODE_OWN_TABLE = 9;
 export const CACHE_MODE_OWN_ACCESSOR_SLOT = 27;
-/**
- * A name that isn't there. A row that answers goes for the prototype at `CACHE_PROTO_OFFSET` and
- * for the shape of any row, for the one at `CACHE_MISSING_SHAPE_OFFSET` and for the two at
- * `CACHE_MISSING_SHAPES_OFFSET`.
- */
+/** A name that isn't there. A row that answers also does for the two shapes behind the prototype. */
 export const CACHE_MODE_MISSING = 7;
-export const CACHE_MISSING_SHAPE_OFFSET = 24;
 export const CACHE_MISSING_SHAPES_OFFSET = 40;
 export const CACHE_SIZE = 72;
 /**

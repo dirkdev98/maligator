@@ -9,6 +9,7 @@ import {
 	MAX_SHAPED_FIELDS,
 	NAME_SIZE,
 	OBJECT_COMPACT_FIELDS_OFFSET,
+	OBJECT_PROTOTYPE_OFFSET,
 	OBJECT_SHAPE_OFFSET,
 	SITE_SIZE,
 	SMALL_CELL_LIMIT,
@@ -143,7 +144,7 @@ function definitionsOf(ir: FamilyIr, index: number): ReadonlyArray<LiteralProper
 }
 
 /** What a section has for the cell that is no object's: all that an access reads of one. */
-const NO_OBJECT_SIZE = OBJECT_SHAPE_OFFSET + 8;
+const NO_OBJECT_SIZE = OBJECT_PROTOTYPE_OFFSET + 8;
 /** A shape word that no object has and that doesn't say that one is guarded. */
 export const NO_SHAPE = -2n;
 

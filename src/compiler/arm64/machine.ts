@@ -17,6 +17,7 @@ import type {
 	Logical,
 	Machine,
 	Relation,
+	RowShape,
 	Roles,
 	Rounding,
 	Shift,
@@ -44,6 +45,7 @@ import {
 	asrvW,
 	asrW,
 	Assembler,
+	ccmpEq,
 	ccmpWEq,
 	eorImm,
 	blr,
@@ -61,6 +63,7 @@ import {
 	csel,
 	cset,
 	csnegW,
+	eon,
 	eorRotated,
 	eorW,
 	fabs,
@@ -390,6 +393,26 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.branch64(relation, a, temp, to);
 	}
 
+	branchUnlessPairAt(
+		form: RowShape,
+		a: General,
+		b: General,
+		base: General,
+		offset: number,
+		ignored: number,
+		temp: General,
+		other: General,
+		to: Label,
+	): void {
+		this.loadPair64(temp, other, base, offset);
+		this.emit(form === "negated" ? add(temp, a, temp) : eon(temp, a, temp));
+		const test = tstImm(temp, BigInt.asUintN(64, ~(1n << BigInt(ignored))));
+		if (test === undefined) throw new RangeError(`arm64: bit ${ignored}`);
+		this.emit(test);
+		this.emit(ccmpEq(b, other));
+		this.#branchOn(Cond.NE, to);
+	}
+
 	branchUnlessCounted(
 		counted: General,
 		index: General,
@@ -553,6 +576,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	storePair64(a: General, b: General, base: General, offset: number): void {
 		this.emit(stp(a, b, base, offset));
+	}
+
+	storeZeroPair64(base: General, offset: number): void {
+		this.emit(stp(ZR, ZR, base, offset));
 	}
 
 	storeZero64(base: General, offset: number): void {

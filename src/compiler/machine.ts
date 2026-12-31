@@ -136,6 +136,14 @@ export interface Roles {
 	readonly CYCLE_DOUBLE: Double;
 }
 
+/**
+ * How a row for a name on the prototype chain has its shape word: `negated` from the runtime,
+ * and `complemented` once the value is the function that the site calls. Shape words are even
+ * and leave two high bits clear, so neither form answers for the other, for an address or for
+ * a small number, which rows of other kinds have there.
+ */
+export type RowShape = "negated" | "complemented";
+
 /** Refuses an operand that an operation overwrites before it reads it. */
 export function requireNot(
 	clobbered: General,
@@ -201,6 +209,21 @@ export interface Machine<Relocation = unknown> {
 		to: Label,
 	): void;
 	/**
+	 * Unless the word at `offset` is `a` in this `form`, whether or not `a` has the bit
+	 * `ignored`, and the one behind it is `b`. Clobbers `temp` and `other`.
+	 */
+	branchUnlessPairAt(
+		form: RowShape,
+		a: General,
+		b: General,
+		base: General,
+		offset: number,
+		ignored: number,
+		temp: General,
+		other: General,
+		to: Label,
+	): void;
+	/**
 	 * Unless the low half of `counted` is above `index`, unsigned 32 bits each, and its upper
 	 * half has every bit of `set` and none of `clear`, which adjoin. Clobbers TAG.
 	 */
@@ -262,6 +285,8 @@ export interface Machine<Relocation = unknown> {
 	/** Stores `a` at `offset` and `b` behind it. */
 	storePair64(a: General, b: General, base: General, offset: number): void;
 	storeZero64(base: General, offset: number): void;
+	/** Clears the words at `offset` and behind it. */
+	storeZeroPair64(base: General, offset: number): void;
 	/** Clobbers TAG. */
 	storeConstant32(value: number, base: General, offset: number): void;
 	/** For any positive offset below 16 MiB, where the direct forms may not reach. */
