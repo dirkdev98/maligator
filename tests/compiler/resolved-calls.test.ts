@@ -93,7 +93,7 @@ describe("a CommonJS export with one source is called directly", () => {
 			"the name on an object that module.exports replaced",
 			{
 				"main.cjs":
-					'const parse = require("./parse.cjs"); exports.use = function use(s) { return parse.read(s) }',
+					'const { read } = require("./parse.cjs"); exports.use = function use(s) { return read(s) }',
 				"parse.cjs":
 					"exports.read = function target(s) { return s }; module.exports = { other: 1 }",
 			},
@@ -194,6 +194,72 @@ describe("a method of the one class a receiver can have is called directly", () 
 			},
 		],
 	])("not with %s", staysDynamic);
+});
+
+describe("a function that a value leads to on its way through other modules", () => {
+	test.each<Case>([
+		[
+			"an export passed on by a getter",
+			{
+				"main.cjs":
+					'const kinds = require("./index.cjs"); exports.use = function use(s) { return kinds.read(s) }',
+				"index.cjs":
+					'const inner = require("./parse.cjs"); Object.defineProperty(exports, "read", { enumerable: true, get: function () { return inner.read } })',
+				"parse.cjs": "exports.read = function target(s) { return s }",
+			},
+		],
+		[
+			"a getter of an object literal",
+			{
+				"main.js":
+					"function target(s) { return s } const all = { get read() { return target } }; export function use(s) { const { read } = all; return read(s) }",
+			},
+		],
+		[
+			"a closure that a function returns",
+			{
+				"main.js":
+					'import { matcher } from "./matcher.js"; const match = matcher("a"); export function use(s) { return match(s) }',
+				"matcher.js":
+					"export function matcher(p) { return function target(s) { return s === p } }",
+			},
+		],
+		[
+			"a method of an object that a function returns",
+			{
+				"main.js":
+					'import { reader } from "./reader.js"; const { read } = reader("a"); export function use(s) { return read(s) }',
+				"reader.js":
+					"export function reader(p) { return { read: function target(s) { return s === p } } }",
+			},
+		],
+		[
+			"a method of another module's class, by its name alone",
+			{
+				"main.js":
+					'import { Reader } from "./reader.js"; export const make = () => new Reader(); export function use(reader, s) { return reader.read(s) }',
+				"reader.js":
+					"export class Reader { count = 0; read(s) { return target(this, s) } } function target(r, s) { r.count += s.length; return [r, s, r.count, s.a, s.b, s.c, s.d, s.e, s.f] }",
+			},
+		],
+	])("%s", (_, files) => {
+		expect(directCallees(planUse(files))).toHaveLength(1);
+	});
+
+	test("not by a name that many modules have a function under", () => {
+		const names = Array.from({ length: 9 }, (_, at) => `m${at}`);
+		const files = Object.fromEntries(
+			names.map((name) => [
+				`${name}.js`,
+				`export class ${name} { read(s) { return "${name}" + s } }`,
+			]),
+		);
+		const plan = planUse({
+			"main.js": `${names.map((name) => `export * from "./${name}.js";`).join(" ")} export function use(reader, s) { return reader.read(s) }`,
+			...files,
+		});
+		expect(directCallees(plan)).toEqual([]);
+	});
 });
 
 describe("a call that can reach several functions", () => {

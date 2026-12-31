@@ -83,15 +83,15 @@ export const Root = {
 	/** Whatever the module stores under this member name, for an object nothing is known of. */
 	member: "u",
 	/**
-	 * Whatever the classes of the module have as a method of this name, for an object whose
-	 * other origins lead nowhere.
+	 * Whatever the program stores as a function under this name, for a method whose other origins
+	 * lead nowhere.
 	 */
 	method: "d",
 } as const;
 type RootLetter = (typeof Root)[keyof typeof Root];
 
-/** `new` for an instance the value constructs, or a member name after a dot. */
-export type Step = "new" | `.${string}`;
+/** `new` for an instance the value constructs, `()` for what a call of it gives, or a member. */
+export type Step = "new" | "()" | `.${string}`;
 
 export const EXPORTS: Origin = `${Root.object}exports`;
 
@@ -285,6 +285,8 @@ export interface CallDefinitions {
 	readonly instances: ReadonlyArray<readonly [name: string, value: Found]>;
 	/** Per member name: the functions stored under it, whatever object has the member. */
 	readonly methods: ReadonlyArray<readonly [name: string, value: Found]>;
+	/** Per function whose calls give a value of its own: where that comes from. */
+	readonly returns: ReadonlyArray<readonly [family: string, value: Found]>;
 }
 
 /** A family's part of its declaration's description. */
@@ -374,6 +376,11 @@ export function join(left: Found, right: Found): Found {
 	const joined = [...left];
 	for (const origin of right) if (!joined.includes(origin)) joined.push(origin);
 	return joined.length > GUARDED_ALTERNATIVES ? SEVERAL : joined;
+}
+
+/** Whether a value is the function whose body has it, which a named expression calls itself by. */
+function isRunningFunction(ir: FamilyIr, value: number): boolean {
+	return ir.op[value] === Op.Invocation && ir.a[value] === 1;
 }
 
 /** The root for `name`, or nothing for a name that holds what separates the parts of an origin. */
@@ -721,6 +728,8 @@ class CallOrigins {
 	readonly #cells = new Map<ReadonlyArray<Store>, Found>();
 	#namedStores = 0;
 	readonly #stores = new Map<string, Array<Store>>();
+	/** The accessors that object literals and `Object.defineProperty` give a name. */
+	readonly #getters: Array<Store & { readonly name: string }> = [];
 	#contexts: ReadonlyArray<CellStore> | undefined;
 	readonly #contextWriters = new Set<Body>();
 	#contextStoresCount = 0;
@@ -822,6 +831,7 @@ class CallOrigins {
 			case Op.CallValue:
 			case Op.CallMethod:
 				body.calls.push(index);
+				this.#fileDefined(body, index);
 				break;
 			case Op.SetNamed:
 			case Op.SetNamedSloppy:
@@ -831,7 +841,10 @@ class CallOrigins {
 				const start = ir.b[index]!;
 				body.literals.set(index, body.literals.size);
 				ir.literals[ir.a[index]!]!.forEach(({ kind, name }, entry) => {
-					if (kind === "data") this.#store(name, body, index, operands[start + entry]!);
+					const value = operands[start + entry]!;
+					if (kind === "data") this.#store(name, body, index, value);
+					else if (kind === "getter")
+						this.#getters.push({ body, object: index, name, value });
 				});
 				break;
 			}
@@ -881,6 +894,33 @@ class CallOrigins {
 				}
 			}
 		}
+	}
+
+	/** Transpilers pass on the export of another module by a getter on their own `exports`. */
+	#fileDefined(body: Body, call: number): void {
+		const { ir } = body;
+		const method = ir.a[call]!;
+		if (
+			ir.op[method] !== Op.GetNamed ||
+			ir.names[ir.b[method]!] !== "defineProperty" ||
+			ir.op[ir.a[method]!] !== Op.Global ||
+			ir.names[ir.a[ir.a[method]!]!] !== "Object" ||
+			ir.c[call] !== 4
+		)
+			return;
+		const [, object, key, descriptor] = ir.operands.subarray(ir.b[call]);
+		const name = stringAt(ir, key!);
+		if (name === undefined || ir.op[descriptor!] !== Op.Object) return;
+		const first = ir.b[descriptor!]!;
+		ir.literals[ir.a[descriptor!]!]!.forEach(({ kind, name: part }, entry) => {
+			if (kind === "data" && part === "get")
+				this.#getters.push({
+					body,
+					object: object!,
+					name,
+					value: ir.operands[first + entry]!,
+				});
+		});
 	}
 
 	#sourcesOf(body: Body): ValueSources {
@@ -1181,12 +1221,16 @@ class CallOrigins {
 				const b = ir.b[value]!;
 				if (ir.op[value] === Op.CallValue) {
 					const specifier = ir.c[value] === 1 ? stringAt(ir, ir.operands[b]!) : undefined;
-					return specifier !== undefined &&
-						!isBuiltin(specifier) &&
-						this.#isRequire(body, ir.a[value]!)
-						? rooted(Root.require, specifier)
-						: NONE;
+					if (specifier !== undefined && this.#isRequire(body, ir.a[value]!))
+						return isBuiltin(specifier) ? NONE : rooted(Root.require, specifier);
 				}
+				if (ir.op[value] === Op.Call) {
+					const called = calledFamily(ir, value);
+					return called === undefined ? NONE : step([called], "()");
+				}
+				if (ir.op[value] === Op.CallValue || ir.op[value] === Op.CallMethod)
+					return this.#valueOf(body, ir.a[value]!, (callee) => step(callee, "()"));
+				if (isRunningFunction(ir, value)) return rooted(Root.function, body.name);
 				return ir.op[value] === Op.Runtime ? this.#readRuntime(body, value) : NONE;
 			}
 		}
@@ -1280,7 +1324,8 @@ class CallOrigins {
 	/** The exact result is usable only for a complete function origin. */
 	certainCallee(body: Body, value: number): Origin | undefined {
 		const { ir } = body;
-		if (ir.op[value] === Op.Closure) return this.exactOf(body, value);
+		if (ir.op[value] === Op.Closure || isRunningFunction(ir, value))
+			return this.exactOf(body, value);
 		if (
 			ir.op[value] !== Op.CaptureRead &&
 			(ir.op[value] !== Op.Runtime || ir.a[value] !== Runtime.readContext)
@@ -1353,6 +1398,10 @@ class CallOrigins {
 						result = join(result, origin);
 						break;
 					}
+					case Op.Invocation:
+						if (!isRunningFunction(ir, value)) return NONE;
+						result = join(result, rooted(Root.function, body.name));
+						break;
 					case Op.CaptureRead: {
 						const owner = body.owner === null ? undefined : this.#byName.get(body.owner);
 						if (owner !== undefined && revisits !== undefined) {
@@ -1454,6 +1503,27 @@ class CallOrigins {
 			if (functions.length > 0) methods.push([name, functions]);
 		}
 
+		for (const { body, object, name, value } of this.#getters) {
+			if (name.includes("\n")) continue;
+			const getter = onlyOrigin(this.originOf(body, value));
+			const target = onlyOrigin(this.originOf(body, object));
+			if (
+				getter === undefined ||
+				target === undefined ||
+				members.has(stepOf(target, `.${name}`))
+			)
+				continue;
+			members.set(stepOf(target, `.${name}`), {
+				object: target,
+				name,
+				value: step([getter], "()"),
+			});
+		}
+		const returns = this.bodies.flatMap((body) => {
+			const found = this.#returnedBy(body);
+			return found.length === 0 ? [] : [[body.name, found] as const];
+		});
+
 		const literals = new Map<Origin, Array<Found>>();
 		const reached = new Set<Origin>([EXPORTS]);
 		const reach = (found: Found) => {
@@ -1470,6 +1540,7 @@ class CallOrigins {
 		for (const { callee } of requests) reach(callee);
 		for (const { value } of slots.values()) reach(value);
 		for (const [, value] of instances) reach(value);
+		for (const [, value] of returns) reach(value);
 		for (const literal of reached) literals.get(literal)?.forEach(reach);
 
 		const kept = [...members.values()].filter(
@@ -1479,7 +1550,8 @@ class CallOrigins {
 			kept.length +
 			parents.length +
 			instances.length +
-			methods.length ===
+			methods.length +
+			returns.length ===
 			0
 			? undefined
 			: {
@@ -1488,7 +1560,19 @@ class CallOrigins {
 					parents,
 					instances,
 					methods,
+					returns,
 				};
+	}
+
+	/** Where what a call of a function gives comes from. */
+	#returnedBy(body: Body): Found {
+		const { ir } = body;
+		if (ir.async || ir.generator || ir.classConstructor !== undefined) return NONE;
+		let found: Found = NONE;
+		for (let index = 0; index < ir.length && found !== SEVERAL; index++)
+			if (ir.op[index] === Op.Return)
+				found = join(found, this.originOf(body, ir.a[index]!));
+		return found;
 	}
 
 	/** `require` itself, which only the wrapper of a CommonJS module receives. */

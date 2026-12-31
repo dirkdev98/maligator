@@ -32,6 +32,7 @@ import {
 	explicitExport,
 	ExportMemo,
 	exportShape,
+	memberId,
 	Question,
 	resolveExport,
 } from "./exports.ts";
@@ -54,6 +55,8 @@ export interface ModuleStores {
 	readonly instances: ReadonlyMap<string, Found>;
 	/** The functions that any object holds, by member name. */
 	readonly methods: ReadonlyMap<string, Found>;
+	/** What calls of a function give, by its name. */
+	readonly returns: ReadonlyMap<string, Found>;
 }
 
 /** What a declaration of a module does with a value. */
@@ -150,6 +153,7 @@ export class ModuleView {
 		const parents = new Map<string, Origin>();
 		const instances = new Map<string, Found>();
 		const methods = new Map<string, Found>();
+		const returns = new Map<string, Found>();
 		const evaluates = families.some(({ calls }) => calls?.evaluates === true);
 		// Declarations of one module may store to the same place.
 		const store = <Key>(map: Map<Key, Found>, key: Key, value: Found) =>
@@ -174,8 +178,9 @@ export class ModuleView {
 			for (const [name, value] of calls.definitions.instances)
 				store(instances, name, value);
 			for (const [name, value] of calls.definitions.methods) store(methods, name, value);
+			for (const [name, value] of calls.definitions.returns) returns.set(name, value);
 		}
-		const stores = { slots, members, parents, instances, methods };
+		const stores = { slots, members, parents, instances, methods, returns };
 		// Following a path asks this view for the stores found so far.
 		this.#stores = stores;
 		for (const [object, name, value] of paths) {
@@ -243,6 +248,7 @@ export class ProgramIndex {
 		}
 	>();
 	#changed: ImportedChanges | undefined;
+	#storing: ReadonlyMap<string, ReadonlyArray<string>> | undefined;
 
 	/** `memo` can hold answers already when it is one for the exports of the same modules. */
 	constructor(scope: IndexScope, memo: ExportMemo = new ExportMemo()) {
@@ -281,6 +287,23 @@ export class ProgramIndex {
 	isChanged(id: string, name: string): boolean {
 		this.#changed ??= this.#joinChanges();
 		return namesObject(this.#changed, id, name);
+	}
+
+	/** The modules that store a function under a member name. */
+	storing(name: string): ReadonlyArray<string> {
+		this.#storing ??= this.#indexMembers();
+		return this.#storing.get(name) ?? [];
+	}
+
+	#indexMembers(): ReadonlyMap<string, ReadonlyArray<string>> {
+		const storing = new Map<string, Array<string>>();
+		for (const id of [...this.scope.evaluation.keys()].sort())
+			for (const name of this.view(id)?.stores.methods.keys() ?? []) {
+				const known = storing.get(name);
+				if (known === undefined) storing.set(name, [id]);
+				else known.push(id);
+			}
+		return storing;
 	}
 
 	/** What all modules may change, by the module that has the objects. */
@@ -393,6 +416,7 @@ const ANSWERS = {
 	[Question.instance]: ({ stores }: ModuleView, name: string) =>
 		stores.instances.get(name),
 	[Question.method]: ({ stores }: ModuleView, name: string) => stores.methods.get(name),
+	[Question.returned]: ({ stores }: ModuleView, name: string) => stores.returns.get(name),
 	[Question.entry]: ({ entries }: ModuleView, name: string) => {
 		const found = entries.get(name);
 		return found && { symbol: found.symbol, ...found.entry! };
@@ -532,6 +556,7 @@ export function changedAnswers(
 	compare(({ stores }) => stores.parents, about(Question.parent));
 	compare(({ stores }) => stores.instances, about(Question.instance));
 	compare(({ stores }) => stores.methods, about(Question.method));
+	compare(({ stores }) => stores.returns, about(Question.returned));
 	compare(
 		({ outline }) => new Map(outline.objects?.map((object) => [object.name, object])),
 		(name, had, has) => {
@@ -587,6 +612,9 @@ const NOWHERE: ReadonlyArray<Place> = [];
 
 /** With how many functions a call is compared at most. */
 export const MOST_TARGETS = 4;
+
+/** In how many modules a method is looked up by its name. They can pass on one function. */
+const MODULES_WITH_METHOD = 8;
 
 /** The different places that `follow` finds from each of `starts`. */
 function gather<Start>(
@@ -672,20 +700,37 @@ export class Resolver {
 	 */
 	functionsOf(module: ModuleView, origins: ReadonlyArray<Origin>): ReadonlyArray<Callee> {
 		this.#steps = 0;
-		const places = this.#walk(module, origins);
+		return this.#calleesAt(this.#walk(module, origins));
+	}
+
+	#calleesAt(places: Places): ReadonlyArray<Callee> {
 		if (places === SEVERAL) return [];
 		return places.flatMap((place) => this.#calleeAt(place.module, place.origin) ?? []);
 	}
 
 	/**
-	 * The functions that a module stores under the name that a method is read by, whatever object
-	 * has them.
+	 * The functions that are stored under the name that a method is read by, whatever object has
+	 * them: those of the module itself, or else the only one of the program. Names say less the
+	 * more modules use them, and each guess takes code.
 	 */
 	methodsOf(module: ModuleView, origins: ReadonlyArray<Origin>): ReadonlyArray<Callee> {
 		const origin = origins.find((each) => each.startsWith(Root.method));
 		if (origin === undefined) return [];
-		const stored = this.ask(module, Question.method, origin.slice(1)) ?? [];
-		return stored === SEVERAL ? [] : this.functionsOf(module, stored);
+		const name = origin.slice(1);
+		const own = this.ask(module, Question.method, name);
+		if (own !== undefined) return own === SEVERAL ? [] : this.functionsOf(module, own);
+		this.leaves = true;
+		this.#scope.read?.(memberId(name), Question.storing);
+		const modules = this.#scope.storing?.(name) ?? [];
+		if (modules.length > MODULES_WITH_METHOD) return [];
+		const found = gather(modules, (id) => {
+			const other = this.#module(id);
+			if (other === undefined) return NOWHERE;
+			this.#steps = 0;
+			return this.#walk(other, this.ask(other, Question.method, name) ?? []);
+		});
+		const only = onlyPlace(found);
+		return only === undefined ? [] : this.#calleesAt([only]);
 	}
 
 	/** The function an exact origin holds, which every store on the way has to guarantee. */
@@ -738,7 +783,9 @@ export class Resolver {
 			end = origin.indexOf("\n", start);
 			const next = origin.slice(start, end < 0 ? undefined : end) as Step;
 			places =
-				places.length > 0 ? this.#step(places, next) : this.#instanceUnder(module, next);
+				places.length > 0 || next === "()"
+					? this.#step(places, next)
+					: this.#instanceUnder(module, next);
 		}
 		return places;
 	}
@@ -778,6 +825,13 @@ export class Resolver {
 
 	#stepFrom({ module, origin }: Place, next: Step): Places {
 		if (++this.#steps > RESOLUTION_STEPS) return NOWHERE;
+		if (next === "()") {
+			if (!origin.startsWith(Root.function) || rootOf(origin) !== origin) return NOWHERE;
+			return this.#walk(
+				module,
+				this.ask(module, Question.returned, origin.slice(1)) ?? [],
+			);
+		}
 		if (origin.startsWith(Root.namespace))
 			return next === "new"
 				? NOWHERE

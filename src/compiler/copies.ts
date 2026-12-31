@@ -1236,6 +1236,8 @@ export function chooseCopies(
 				passed,
 			};
 			if (
+				// The call runs one of several bodies, and the others are only code.
+				(compared.has(at) && added.bytes > 2 * STEP_GROWTH.bytes) ||
 				(added.bytes > largest.convertingBytes &&
 					convertsAnything(body, numbers) &&
 					!isRepeated(at) &&

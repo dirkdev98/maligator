@@ -668,7 +668,11 @@ exports.settle = function settle() { parse.settle() }
 							'const { use } = require("./use.cjs")\nexports.settle = () => { console.log(typeof use) }\n',
 						),
 					},
-					emitted: ["parse.cjs#<commonjs>", "parse.cjs#<commonjs>/<arrow 1>"],
+					emitted: [
+						"parse.cjs#<commonjs>",
+						"parse.cjs#<commonjs>/<arrow 1>",
+						"use.cjs#<commonjs>/settle",
+					],
 				},
 				{
 					change: "a write through an alias in a third module",

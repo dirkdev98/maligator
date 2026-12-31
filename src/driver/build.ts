@@ -55,6 +55,9 @@ import {
 	constantKey,
 	ExportMemo,
 	exportShape,
+	memberId,
+	memberName,
+	Question,
 	resolveExport,
 } from "../compiler/exports.ts";
 import type { ReadKey } from "../compiler/exports.ts";
@@ -1994,6 +1997,8 @@ class BuildRun {
 	#constants: Constants | undefined;
 	/** In a build on the head's graph: what the modules it reached may change of others. */
 	readonly #objectChanges = new Map<string, ImportedChanges>();
+	/** In the same build, the member names that a compiled module stores functions under. */
+	readonly #storedNames = new Map<string, { has(name: string): boolean }>();
 	/** Modules whose resolution waits for the program's facts. */
 	readonly #deferred = new Set<Node>();
 	/** Why a module of the previous head's graph can't be resolved on it, which takes rediscovery. */
@@ -2441,6 +2446,8 @@ class BuildRun {
 			for (const id of changes.objectChanged(module, name))
 				if (!reopen.has(id)) reopen.set(id, false);
 		}
+		for (const name of this.#restored(previous, edited))
+			for (const id of changes.stored(name)) if (!reopen.has(id)) reopen.set(id, false);
 		const compiled = [...edited, ...(regraphed?.added ?? [])];
 		for (const node of compiled) reopen.delete(node.id);
 		// A failed constant fails the build at the next drain; resolving first also
@@ -2678,6 +2685,54 @@ class BuildRun {
 		return answers;
 	}
 
+	/** The modules that store a function under a member name, in a build on the head's graph. */
+	#storing(name: string): ReadonlyArray<string> {
+		const { modules, index } = this.#base!;
+		const storing = (own(index.readers, memberId(name)) ?? []).flatMap(
+			([by, questions]) =>
+				questions.includes(Question.stores)
+					? by.map((position) => modules[position]!.id)
+					: [],
+		);
+		return [
+			...storing.filter((id) => !this.#storedNames.has(id)),
+			...[...this.#storedNames].flatMap(([id, names]) => (names.has(name) ? [id] : [])),
+		].sort();
+	}
+
+	/** The member names that a module no longer stores a function under, or didn't before. */
+	#restored(previous: ProductHead, edited: ReadonlyArray<Node>): Set<string> {
+		const { added = [], removed = [] } = this.#regraphed ?? {};
+		const namesOf = (outline: ModuleOutline) =>
+			viewOf(outline, this.#c.trace.programWork).stores.methods;
+		const changed = new Set<string>();
+		for (const { id, outline } of added) {
+			const names = namesOf(outline!);
+			this.#storedNames.set(id, names);
+			for (const name of names.keys()) changed.add(name);
+		}
+		for (const node of edited) {
+			const had = namesOf(this.#priorRecord(node)!.outline);
+			const has = namesOf(node.outline!);
+			this.#storedNames.set(node.id, has);
+			for (const name of had.keys()) if (!has.has(name)) changed.add(name);
+			for (const name of has.keys()) if (!had.has(name)) changed.add(name);
+		}
+		const gone = new Set(removed.map(({ id }) => previous.index.positions[id]!));
+		if (gone.size > 0)
+			for (const [id, groups] of Object.entries(previous.index.readers)) {
+				const name = memberName(id);
+				if (name === undefined) continue;
+				for (const [by, questions] of groups)
+					if (
+						questions.includes(Question.stores) &&
+						by.some((position) => gone.has(position))
+					)
+						changed.add(name);
+			}
+		return changed;
+	}
+
 	/** Whether an edited module passes on exports of other modules than it did in `previous`. */
 	#passesOnElsewhere(previous: ProductHead, { id, prior, exports }: Node): boolean {
 		const targets = (
@@ -2854,6 +2909,7 @@ class BuildRun {
 		this.#waiters.clear();
 		this.#constants = undefined;
 		this.#objectChanges.clear();
+		this.#storedNames.clear();
 		this.#program = undefined;
 		this.#headProgram = undefined;
 		this.#regraphed = undefined;
@@ -4545,6 +4601,8 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 						: changesImported({ ...scope, read }, node.outline);
 				for (const [id, names] of changes)
 					for (const name of names) ask(id, changedByKey(name), LINKS);
+				for (const name of viewOf(node.outline, trace.programWork).stores.methods.keys())
+					ask(memberId(name), Question.stores, LINKS);
 			}
 		}
 		// These rest on the module alone.
@@ -4960,6 +5018,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 					this.#program === undefined
 						? this.#changesObject(id, name)
 						: this.#program.computedImports || this.#program.index.isChanged(id, name),
+				storing: (name) => this.#program?.index.storing(name) ?? this.#storing(name),
 				hasFamily: (id, name) => {
 					const current = this.#nodes.get(id)?.outline;
 					return current
@@ -8269,6 +8328,11 @@ class ChangedAnswers {
 	/** Takes in that the program may change a constant object now, or no longer can. */
 	objectChanged(id: string, name: string): Array<string> {
 		return this.#readersOf(id, changesKey(name));
+	}
+
+	/** Takes in that other modules store a function under a member name than before. */
+	stored(name: string): Array<string> {
+		return this.#readersOf(memberId(name), Question.storing);
 	}
 
 	/** Takes in that a module passes on others now, and returns who lets out its namespace. */

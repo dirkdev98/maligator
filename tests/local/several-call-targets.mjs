@@ -144,6 +144,57 @@ attempt("the result of either", () => [
 	pick(0)("3", 4),
 ]);
 
+// A function by its own name, whatever else holds it.
+let walk = function step(depth, seen = []) {
+	seen.push(depth);
+	if (depth === 2) walk = () => "replaced";
+	return depth === 0 ? seen : step(depth - 1, seen);
+};
+attempt("a named function expression", () => [walk(3), walk(3)]);
+const fixed = function own(assign) {
+	if (assign) own = null;
+	return typeof own;
+};
+attempt("an assignment to its own name", () => [fixed(false), fixed(true)]);
+const inner = function outer(count) {
+	const again = () => outer(count - 1);
+	return count === 0 ? "done" : again();
+};
+attempt("its own name in a closure", () => inner(3));
+
+// Members that a getter gives, and what calls give.
+const library = { read: (value) => `read ${value}` };
+const passedOn = {};
+let gets = 0;
+Object.defineProperty(passedOn, "read", {
+	enumerable: true,
+	get: function () {
+		if (++gets === 3) throw new TypeError("no third time");
+		return library.read;
+	},
+});
+const readAll = () => passedOn.read("a") + passedOn.read("b");
+attempt("a getter for the member of another object", () => [readAll(), gets]);
+attempt("a getter that throws", readAll);
+library.read = (value) => `changed ${value}`;
+attempt("another function behind the getter", () => [readAll(), gets]);
+const matcher = (pattern) => {
+	const matches = (text) => text === pattern;
+	return pattern === "none" ? undefined : matches;
+};
+const counter = (from) => ({ next: () => from++, reset: (to) => (from = to) });
+const matchesA = matcher("a");
+const [one, two] = [counter(1), counter(10)];
+attempt("a closure that a call gives", () => [matchesA("a"), matchesA("b")]);
+attempt("nothing where another call gives a closure", () => matcher("none")("a"));
+attempt("methods of what a call gives", () => [
+	one.next(),
+	two.next(),
+	one.reset(5),
+	one.next(),
+	two.next(),
+]);
+
 // Everything before the call runs once and in order, whichever function it reaches.
 attempt("order of evaluation", () => {
 	const order = [];

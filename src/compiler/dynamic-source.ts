@@ -80,6 +80,7 @@ const OWN_PROGRAM: InputScope = {
 		moduleOf: () => undefined,
 		factOf: () => undefined,
 		isChanged: () => true,
+		storing: () => [],
 		hasFamily: () => false,
 		startup: { order: () => [] },
 	},

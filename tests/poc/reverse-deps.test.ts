@@ -444,6 +444,36 @@ export function other(a) { return a + last.v }
 		expectCorrect(target, pack);
 	});
 
+	test("a method called by name follows the only function of the program that has the name", () => {
+		const target = sourceProject({
+			"reader.js":
+				"export class Reader {\n\tread(s) {\n\t\treturn [s, 1, this.a, this.b, this.c, this.d, this.e]\n\t}\n}\n",
+			"other.js":
+				"export class Other {\n\tscan(s) {\n\t\treturn [s, 2, this.a, this.b, this.c, this.d, this.e]\n\t}\n}\n",
+			"third.js": "globalThis.third = { read: (s) => [s, 4] }\n",
+			"use.js":
+				"export function use(x, s) {\n\treturn x.read?.(s) ?? x.read(s)\n}\nexport function apart(x) {\n\treturn x + 1\n}\n",
+			"main.js":
+				'import { Reader } from "./reader.js"\nimport { Other } from "./other.js"\nimport { use, apart } from "./use.js"\nfor (const x of [new Reader(), new Other()]) try { console.log(use(x, apart(1))) } catch (error) { console.log(error.name) }\n',
+		});
+		traced(target, pack);
+		const reopens = (file: string, before: string, after: string) => {
+			rewrite(target, file, before, after);
+			const { modulesReopened, rediscoverBecause } = work(traced(target, pack));
+			expect(rediscoverBecause).toBe(null);
+			const clean = expectCorrect(target, pack);
+			return { modulesReopened, clean };
+		};
+		const second = reopens("other.js", "scan(s)", "read(s)");
+		expect(second.modulesReopened).toBe(1);
+		expectCleanHead(target, pack, second.clean);
+		expect(reopens("other.js", "read(s)", "scan(s)").modulesReopened).toBe(1);
+		expect(reopens("other.js", "s, 2", "s, 3").modulesReopened).toBe(0);
+		const importing = 'import "./third.js"\n';
+		reopens("other.js", "export class", `${importing}export class`);
+		reopens("other.js", importing, "");
+	});
+
 	/** Another program of a project, which shares its store. */
 	function from(target: Project, entry: string): Project {
 		return {

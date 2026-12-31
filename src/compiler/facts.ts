@@ -1791,6 +1791,8 @@ export interface SolvedProgram {
 	readonly factOf: (binding: string) => ConstantFact | undefined;
 	/** Whether a module other than its own may change a constant object. */
 	readonly isChanged: (moduleId: string, name: string) => boolean;
+	/** The modules that store a function under a member name. */
+	readonly storing: (name: string) => ReadonlyArray<string>;
 	/** Whether a module has code for a family, which an omitted initializer doesn't. */
 	readonly hasFamily: (moduleId: string, name: string) => boolean;
 	/** The other names under which threads start a module. */
@@ -1828,6 +1830,7 @@ export function programScope(program: ProgramFacts, work?: ProgramWork): InputSc
 			isChanged: (id, name) =>
 				// Such an import gives the namespace of any module.
 				program.computedImports || index.isChanged(id, name),
+			storing: (name) => index.storing(name),
 			hasFamily: (id, name) => {
 				const module = index.view(id, work);
 				const family = module?.families.get(name);
@@ -1910,7 +1913,7 @@ export function familyInputs(
 			? work === undefined
 				? LOCAL_SCOPE
 				: { ...LOCAL_SCOPE, work }
-			: { ...scope, outlineOf: solved.outlineOf, read },
+			: { ...scope, outlineOf: solved.outlineOf, storing: solved.storing, read },
 		outline,
 		summary.calls,
 		keepCalls,

@@ -20,6 +20,8 @@ export type ExportScope = {
 	readonly resolve: ImportResolver;
 	/** The outline of a module whose calls may be read; without it they stay unresolved. */
 	outlineOf?(moduleId: string): ModuleOutline | undefined;
+	/** The modules that store a function under a member name, in an order of their own. */
+	storing?(name: string): ReadonlyArray<string>;
 	/** Told of each question about a module before it is looked up, found or not. */
 	read?(moduleId: string, key: ReadKey): void;
 	/** Answers found before; see `ExportMemo` for which scopes may share one. */
@@ -89,8 +91,14 @@ export const Question = {
 	parent: "p",
 	/** The instance stored under a member name. */
 	instance: "i",
-	/** What classes have as a method of a name. */
+	/** The functions stored under a member name, whatever object has the member. */
 	method: "d",
+	/** Where what a call of a function gives comes from. */
+	returned: "r",
+	/** Which modules store any under a member name. It is asked of the `memberId`. */
+	storing: "a",
+	/** Asked by a module that does, of the same id. No answer depends on it. */
+	stores: "b",
 	/** The private entry of a family. */
 	entry: "e",
 	/** Which calls can take a copy of a family's body. */
@@ -114,6 +122,16 @@ export const Question = {
 /** Whether a question is what a name of an export resolves to. */
 export function asksExport(key: ReadKey): boolean {
 	return key.startsWith(Question.export);
+}
+
+/** What questions about a member name of all objects of the program have for a module id. */
+export function memberId(name: string): string {
+	return `*${name}`;
+}
+
+/** The member name that `id` stands for, unless it is that of a module. */
+export function memberName(id: string): string | undefined {
+	return id.startsWith("*") ? id.slice(1) : undefined;
 }
 
 /** The key for the fact of a module's constant. */
