@@ -556,6 +556,17 @@ export function addLsl(d: Register, n: Register, m: Register, amount: number): n
 	);
 }
 
+/** SUB x<d>, x<n>, x<m>, ASR #amount */
+export function subAsr(d: Register, n: Register, m: Register, amount: number): number {
+	return (sub(d, n, m) | (2 << 22) | (unsigned(amount, 6, "sub shift") << 10)) >>> 0;
+}
+
+/** ORR x<d>, x<n>, x<m>, LSL #amount */
+export function orrLsl(d: Register, n: Register, m: Register, amount: number): number {
+	const from = (register(m) << 16) | (unsigned(amount, 6, "orr shift") << 10);
+	return (0xaa000000 | from | (register(n) << 5) | register(d)) >>> 0;
+}
+
 /** ADD x<d>, x<n>, w<m>, UXTW. */
 export function addUxtw(d: Register, n: Register, m: Register): number {
 	return (0x8b204000 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
@@ -580,17 +591,6 @@ export function arithmeticExtended(
 			(register(m) << 16) |
 			(register(n) << 5) |
 			register(d)) >>>
-		0
-	);
-}
-
-/** CMP x<n>, x<m>, LSR #amount */
-export function cmpLsr(n: Register, m: Register, amount: number): number {
-	return (
-		(0xeb40001f |
-			(register(m) << 16) |
-			(unsigned(amount, 6, "cmp shift") << 10) |
-			(register(n) << 5)) >>>
 		0
 	);
 }

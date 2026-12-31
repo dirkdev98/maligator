@@ -168,6 +168,43 @@ static TestCell *sweep_all_but_one(MalHeap *heap, TestCell **live) {
     return dead;
 }
 
+static void finish_major_in_steps(MalHeap *heap, TestCell *live) {
+    mal_heap_begin_major(heap);
+    live->header.mark = heap->mark_color | MAL_MARK_OLD | MAL_MARK_BLOCK;
+    mal_heap_sweep_begin(heap);
+    while (!mal_heap_sweep_step(heap, finalize_cell, 64)) {}
+}
+
+static usize free_blocks_without_pages(const MalHeap *heap) {
+    usize count = 0;
+    for (const MalGcBlock *block = heap->free_blocks; block != nullptr; block = block->next_free) {
+        count += block->recycled == MAL_GC_RECYCLED_RETURNED;
+    }
+    return count;
+}
+
+static bool only_blocks_that_nothing_takes_return_their_pages(void) {
+    MalHeap heap;
+    mal_heap_init(&heap, 0);
+    TestCell *live = mal_heap_alloc(&heap, sizeof(TestCell), MAL_HEAP_BIGINT);
+    const usize per_block = MAL_GC_BLOCK_SIZE / mal_heap_allocation_charge(sizeof(TestCell));
+    for (usize i = 0; i < 16 * per_block; i++) mal_heap_alloc(&heap, sizeof(TestCell), MAL_HEAP_BIGINT);
+    finish_major_in_steps(&heap, live);
+    const usize emptied = mal_heap_usage(&heap).recycled_block_bytes / MAL_GC_BLOCK_SIZE;
+    CHECK(emptied > 8 && free_blocks_without_pages(&heap) == 0);
+
+    for (usize i = 0; i < 4 * per_block; i++) mal_heap_alloc(&heap, sizeof(TestCell), MAL_HEAP_BIGINT);
+    finish_major_in_steps(&heap, live);
+    const usize returned = free_blocks_without_pages(&heap);
+    CHECK(returned > 0 && returned < emptied);
+
+    mal_heap_return_kept_pages(&heap);
+    CHECK(free_blocks_without_pages(&heap) ==
+        mal_heap_usage(&heap).recycled_block_bytes / MAL_GC_BLOCK_SIZE);
+    mal_heap_free(&heap);
+    return true;
+}
+
 static bool released_blocks_stay_out_of_memory_through_majors_and_lookups(void) {
     MalHeap heap;
     mal_heap_init(&heap, 0);
@@ -312,7 +349,8 @@ int main(void) {
     if (result != 0) return result;
     if (!warm_classes_charge_and_trim() || !partial_neighbors_preserve_live_buffers()) return 1;
     if (!released_blocks_stay_out_of_memory_through_majors_and_lookups() ||
-        !allocation_reuses_released_blocks_before_mapping_chunks()) return 1;
+        !allocation_reuses_released_blocks_before_mapping_chunks() ||
+        !only_blocks_that_nothing_takes_return_their_pages()) return 1;
     puts("gc-heap-usage PASS");
     return 0;
 }

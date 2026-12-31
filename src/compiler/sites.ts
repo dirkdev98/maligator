@@ -17,6 +17,7 @@ import {
 	SMALL_CELL_LIMIT,
 } from "./abi.ts";
 import { BUILTINS } from "./builtins.ts";
+import { readsFixedObject } from "./fixed-reads.ts";
 import {
 	FieldAccess,
 	FieldsTest,
@@ -280,6 +281,8 @@ export interface SiteLayout {
 	 * stores after it lead to. Those of the definitions among them follow it.
 	 */
 	readonly fields: ReadonlyMap<number, number>;
+	/** Per read of what most likely is one object: the state block offset of the row for that. */
+	readonly fixed: ReadonlyMap<number, number>;
 	/**
 	 * The section offset of the cell that is no object's, for a family with a `Cell`: a first
 	 * word without a flag and a shape that no site remembers. Otherwise -1.
@@ -337,7 +340,7 @@ export function slotsOfSeveral(ir: FamilyIr): ReadonlyMap<number, ReadonlyArray<
  * copy. A shape has a name at the same slot whichever site remembers it, so any read of the
  * name would do. One without such an access has a site of its own, which nothing teaches.
  */
-function borrowedSites(ir: FamilyIr): ReadonlyMap<number, number> {
+export function borrowedSites(ir: FamilyIr): ReadonlyMap<number, number> {
 	if (!ir.op.includes(Op.SiteShape)) return NO_BORROWED;
 	const reads = new Map<number, number>();
 	const stores = new Map<number, number>();
@@ -401,6 +404,7 @@ export function layoutSites(
 	const texts: Array<number> = [];
 	const reads: Array<number> = [];
 	const borrowed = borrowedSites(ir);
+	const fixed = new Map<number, number>();
 	const addSite = (index: number, name: number) => {
 		offsets.set(index, size);
 		state.set(index, siteCount * SITE_SIZE);
@@ -411,6 +415,15 @@ export function layoutSites(
 	for (let index = 0; index < ir.length; index++)
 		switch (ir.op[index]) {
 			case Op.GetNamed:
+				addSite(index, ir.b[index]!);
+				if (once?.[index] !== 1 && readsFixedObject(ir, index)) {
+					fixed.set(index, siteCount * SITE_SIZE);
+					// The rows of the section and those of the state go together.
+					names.push({ row: size, name: ir.names[ir.b[index]!]! });
+					size += NAME_SIZE;
+					siteCount++;
+				}
+				break;
 			case Op.LengthRead:
 			case Op.KeptRead:
 			case Op.AccessorRead:
@@ -576,6 +589,7 @@ export function layoutSites(
 			offsets,
 			state,
 			fields,
+			fixed,
 			noObject: -1,
 			rooms: NO_ROOMS,
 			placed,
@@ -634,6 +648,7 @@ export function layoutSites(
 		offsets,
 		state,
 		fields,
+		fixed,
 		noObject,
 		rooms,
 		placed,

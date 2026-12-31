@@ -26,6 +26,7 @@ describe.each([
 		["leaves a long round over typed arrays wherever a guess fails", "packed-rounds"],
 		["finds what a table lacks that a round of a cipher counts on", "table-rounds"],
 		["takes whatever comes for what a method reads of its receiver", "guessed-fields"],
+		["stores a number over an element that it just read", "numbers-over-elements"],
 	])("%s", (_behaviour, name) => {
 		const fixture = `tests/local/${name}.mjs`;
 		const binary = buildNativeBinary({

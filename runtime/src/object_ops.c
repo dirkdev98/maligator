@@ -1584,6 +1584,42 @@ bool mal_object_add_cached(MalObject *object, MalKey key, MalValue value) {
     return mal_object_try_cached_set(object, key, value, true);
 }
 
+/**
+ * Stands for the prototype in the row of a definition, which asks nothing of the prototypes
+ * but has flags of its own. No object is at this address, so a row for a store never matches.
+ */
+static inline const MalObject *mal_object_definition_mark(MalPropertyFlags flags) {
+    return (const MalObject *) (uptr) (((uptr) flags << 1) | 1);
+}
+
+bool mal_object_define_cached(MalObject *object, MalKey key, MalValue value, MalPropertyFlags flags) {
+    if (!mal_object_set_receiver_cacheable(object, key)) return false;
+    MalObjectSetSite *sites = mal_isolate_locals()->object_set_sites;
+    if (sites == nullptr) return false;
+    const MalObject *mark = mal_object_definition_mark(flags);
+    const MalObjectSetSite *site = mal_object_set_entry(sites, mal_object_shape(object), mark, key.value);
+    if (site->shape != mal_object_shape(object) || site->key != key.value || site->prototype != mark) return false;
+    mal_object_append_shaped_field(object, mal_shape_of_word(site->child_word), value);
+    return true;
+}
+
+void mal_object_note_defined_property(
+    const MalObject *object, const MalShape *shape, MalKey key, MalPropertyFlags flags
+) {
+    const MalShape *child = mal_object_shape(object);
+    if (!mal_object_set_receiver_cacheable(object, key) || child->inline_count != shape->inline_count + 1) return;
+    const MalShapeProp *added = &child->props[child->inline_count - 1];
+    if (added->key != key.value || added->attrs != (u8) flags || added->typed) return;
+    const MalObject *mark = mal_object_definition_mark(flags);
+    *mal_object_set_site(shape, mark, key.value) = (MalObjectSetSite) {
+        .shape = shape,
+        .key = key.value,
+        .prototype = mark,
+        .child_word = mal_shape_word(child),
+        .slot = added->slot,
+    };
+}
+
 void mal_object_note_added_property(const MalObject *object, const MalShape *shape, MalKey key) {
     if (mal_object_set_is_cacheable(object, key)) mal_object_record_add(object, shape, key);
 }

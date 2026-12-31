@@ -44,6 +44,7 @@ typedef struct MalGcLarge MalGcLarge;
 #define MAL_GC_POISON_VALUE (UINT64_C(0x0101010101010101) * MAL_GC_POISON_BYTE)
 #define MAL_GC_RECYCLED_WARM 1u
 #define MAL_GC_RECYCLED_RETURNED 2u
+#define MAL_GC_RECYCLED_KEPT 3u
 
 /*
  * Block header, stored at the BLOCK_SIZE-aligned block base so a cell's block is one
@@ -59,9 +60,10 @@ typedef struct MalGcLarge MalGcLarge;
 struct MalGcBlock {
     u8 kind;
     u8 on_young;
-    /* On the heap free-block list: MAL_GC_RECYCLED_WARM keeps its pages until the
-     * next major completion, MAL_GC_RECYCLED_RETURNED has given them to the OS. Sweeps
-     * skip it until mal_gc_new_block reclaims it. */
+    /* On the heap free-block list: MAL_GC_RECYCLED_WARM since the last major completed,
+     * MAL_GC_RECYCLED_KEPT since before that and still with its pages, and
+     * MAL_GC_RECYCLED_RETURNED once the OS has them. Sweeps skip it until
+     * mal_gc_new_block reclaims it. */
     u8 recycled;
     /* RAW: on heap->raw_partial[size_class]. CELL: on heap->cell_avail[size_class]. */
     u8 on_partial;
@@ -165,7 +167,7 @@ typedef struct MalHeap {
     MalGcBlock *cell_blocks[MAL_GC_NUM_SIZE_CLASSES];
     // An empty current RAW block stays reusable until major completion or allocation pressure.
     MalGcBlock *raw_blocks[MAL_GC_NUM_SIZE_CLASSES];
-    /** Fully-empty blocks reclaimed by the sweep (pages madvised to the OS),
+    /** Fully-empty blocks reclaimed by the sweep,
      * recycled by mal_gc_new_block before carving a fresh block from a chunk.
      * A blank block can serve any size class / kind after re-init. */
     MalGcBlock *free_blocks;
@@ -231,6 +233,8 @@ typedef struct MalHeap {
     /** Something watches allocations, so compiled code may not take cells itself.
      * Changed only through mal_heap_set_cells_watched. */
     bool cells_watched;
+    /** A free block may be MAL_GC_RECYCLED_KEPT; see mal_heap_return_kept_pages. */
+    bool keeps_free_pages;
     /** `alloc_mark` where a cell's header word has it, for compiled code that takes a cell
      * from its class's cursor. Zero while it has to call the runtime for one; see
      * mal_heap_update_fresh_mark. */
@@ -709,6 +713,9 @@ void mal_heap_begin_major(MalHeap *heap);
  */
 void mal_heap_free(MalHeap *heap);
 MalHeapUsage mal_heap_usage(const MalHeap *heap);
+
+/** Return the pages that free blocks kept since the last major, for when the mutator stops. */
+void mal_heap_return_kept_pages(MalHeap *heap);
 
 /**
  * Return every free block's pages to the OS, so they leave the resident set and not

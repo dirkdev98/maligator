@@ -537,6 +537,8 @@ export interface Machine<Relocation = unknown> {
 	branchClass(a: General, valueClass: number, is: boolean, to: Label): void;
 	/** `branchClass` for the signed class already in TAG. Keeps TAG. */
 	branchOtherClass(valueClass: number, is: boolean, to: Label): void;
+	/** Whether `a` is an int32. Clobbers TAG. */
+	branchInt32(a: General, is: boolean, to: Label): void;
 	/** Clobbers TAG. */
 	branchUnlessNumber(a: General, to: Label): void;
 	/** To `to` unless `a` is an int32 that isn't negative. Clobbers TAG. */

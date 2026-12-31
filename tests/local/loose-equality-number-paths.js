@@ -120,3 +120,29 @@ for (let round = 0; round < 2000; round++) {
 	}
 }
 console.log("hits", hits, "coercions", coercions);
+
+// Comparisons with a literal, by strings that are and aren't the same object as it.
+const spelled = (text) => text.split("").join("");
+const literals = {
+	word: [(value) => value == "abc", (value) => (value != "abc" ? 1 : 0)],
+	digits: [(value) => "1" == value, (value) => ("1" != value ? 1 : 0)],
+	decimal: [(value) => value == "1.5", (value) => (value != "1.5" ? 1 : 0)],
+	nothing: [(value) => value == "", (value) => (value != "" ? 1 : 0)],
+};
+const texts = ["abc", "abd", "ab", "1", "1.5", ""].flatMap((text) => [
+	text,
+	spelled(text),
+	new String(text),
+]);
+for (const [name, [equal, unequal]] of Object.entries(literals)) {
+	let row = "";
+	for (const value of [...values, ...texts])
+		row += equal(value) === (unequal(value) === 0) ? (equal(value) ? "1" : "0") : "!";
+	console.log(name, row);
+}
+try {
+	console.log(literals.word[0](throwing));
+} catch (error) {
+	console.log("throwing literal", error.message);
+}
+console.log("coercions", coercions);

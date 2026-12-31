@@ -212,6 +212,7 @@ import { LEAVING, mapFrame } from "./frame-maps.ts";
 import type { FrameCall, FrameStores } from "./frame-maps.ts";
 import { blocksOfOtherAnswers, blocksWithoutGuesses } from "./granted-tests.ts";
 import { COMMONJS_WRAPPER, ENTRY_LAUNCHER } from "./graph.ts";
+import { clearHalves } from "./int-halves.ts";
 import {
 	isConstant,
 	argumentVectors,
@@ -247,6 +248,7 @@ import {
 	leavesFields,
 	isModuleBinding,
 	literalCodeUnit,
+	literalLength,
 	mayThrow,
 	Op,
 	outputRegionWords,
@@ -301,6 +303,7 @@ import type {
 	RowShape,
 	Shift,
 } from "./machine.ts";
+import { goesOverNumber } from "./overwritten.ts";
 import { encodePositions } from "./positions.ts";
 import {
 	allocate,
@@ -460,6 +463,8 @@ const MAX_FRAME = 4095 * 4096;
 const UNCHECKED_FRAME = 64 * 1024;
 /** The longest array pattern whose elements an Array hands over without a call. */
 const MAX_INLINE_PATTERN = 8;
+/** The longest String literal whose length fits a compare instruction. */
+const MAX_COMPARED_LENGTH = 4095;
 /** From how many sites on a function's code out of line shares a body. */
 const SHARED_SITES = 4;
 /** What a program mostly calls a method on, for those that keep a storage record. */
@@ -3315,7 +3320,7 @@ function encode<Relocation>(
 		ir.op[value] === Op.Int32Of;
 	const requireInt32Word = (value: number, from: General, miss: Label) => {
 		if (!alreadyInt32Word(value))
-			asm.branchClass(from, INT32_CLASS, false, failing(value, from, miss));
+			asm.branchInt32(from, false, failing(value, from, miss));
 	};
 	const requireString = (value: number, from: General, miss: Label) => {
 		if (boxedKindsHere(value) !== Type.string)
@@ -3369,11 +3374,25 @@ function encode<Relocation>(
 		else if (current.wrapped[value] === 1) asm.uint32ToDouble(to, from);
 		else asm.int32ToDouble(to, from);
 	};
+	/** What `clearHalves` says of the version with these representations. */
+	let clear: { readonly rep: Uint8Array; readonly halves: Uint8Array } | undefined;
+	const hasClearHalf = (value: number): boolean => {
+		const { rep } = current;
+		if (clear?.rep !== rep) {
+			const holds = {
+				boxed: (value: number) => rep[value] === BOXED,
+				int32: (value: number) => rep[value] === INT32,
+			};
+			clear = { rep, halves: clearHalves(ir, holds, analysis.phis) };
+		}
+		return clear.halves[value] === 1;
+	};
 	/** `to` = the box of an integer held in `from`. Clobbers TAG, and D3 when it may be past an int32. */
 	const boxInt = (to: General, value: number, from: General, temp = D3) => {
-		if (current.rep[value] === INT32 && current.wrapped[value] !== 1)
-			asm.boxInt32(to, from);
-		else {
+		if (current.rep[value] === INT32 && current.wrapped[value] !== 1) {
+			if (hasClearHalf(value)) asm.tagInt32(to, from);
+			else asm.boxInt32(to, from);
+		} else {
 			intToDouble(temp, value, from);
 			asm.box(to, temp);
 		}
@@ -3844,7 +3863,9 @@ function encode<Relocation>(
 		if ((left & Type.number) !== 0) {
 			left &= ~Type.number;
 			const notInt32 = asm.label();
-			asm.branchClass(from, INT32_CLASS, false, notInt32);
+			// What is left may be told apart by the class that this leaves in TAG.
+			if (left === 0) asm.branchInt32(from, false, notInt32);
+			else asm.branchClass(from, INT32_CLASS, false, notInt32);
 			asm.branch32Immediate("eq", from, 0, falsy);
 			asm.jump(truthy);
 			asm.bind(notInt32);
@@ -4719,20 +4740,42 @@ function encode<Relocation>(
 				commitGeneral(index, to);
 			}
 		};
+		/** Has the runtime compare, out of line. */
+		const compareInRuntime = () => {
+			readInto(ARG2, ir.a[index]!);
+			readInto(ARG3, ir.b[index]!);
+			callHelper(HELPERS.binary, (to) => asm.constant32(to, BINARY_CODES[op]!));
+			checkException();
+			if (targets) {
+				asm.branch64Constant("eq", RET, Value.true, T0, afterCall(true));
+				asm.jump(afterCall(false));
+			} else {
+				commitGeneral(index, RET);
+				asm.jump(done);
+			}
+		};
 		/**
-		 * Strict equality with a literal. That is an atom, which no other atom is equal to and
-		 * no other kind of value either, so only a string that isn't one has to be compared.
+		 * Equality with a literal. That is an atom, which no other atom is equal to and, when
+		 * strict, no other kind of value either, so only a string that isn't one has to be
+		 * compared.
 		 */
 		const equalsLiteral = (value: number, literal: number) => {
-			const unequal = op === Op.StrictNe;
+			const unequal = op === Op.StrictNe || op === Op.Ne;
+			const converts = op === Op.Eq || op === Op.Ne;
 			const yes = targets ? (unequal ? targets.falsy : targets.truthy) : asm.label();
 			const no = targets ? (unequal ? targets.truthy : targets.falsy) : asm.label();
 			const slow = asm.label();
 			const from = readBoxed(value, T0);
 			const unit = literalCodeUnit(ir, literal);
 			if (unit === undefined) asm.branch64("eq", from, readBoxed(literal, T1), yes);
-			if (kindsHere(value) !== Type.string)
-				asm.branchClass(from, STRING_CLASS, false, no);
+			if (kindsHere(value) !== Type.string) {
+				const other = converts ? asm.label() : no;
+				asm.branchClass(from, STRING_CLASS, false, other);
+				if (converts)
+					laterAt(other, () => {
+						compareInRuntime();
+					});
+			}
 			asm.payload(T2, from);
 			if (unit === undefined) {
 				asm.load32(TAG, T2, STRING_FLAGS_OFFSET + 4);
@@ -4752,6 +4795,11 @@ function encode<Relocation>(
 			laterAt(slow, () => {
 				const firstArg: FirstArgument = (to) => readInto(to, value);
 				if (unit === undefined) {
+					const length = literalLength(ir, literal);
+					if (length !== undefined && length <= MAX_COMPARED_LENGTH) {
+						asm.load32(TAG, T2, STRING_LENGTH_OFFSET);
+						asm.branch32Immediate("ne", TAG, length, no);
+					}
 					readInto(ARG2, literal);
 					callHelper(HELPERS.strictEquals, firstArg);
 					asm.branchByte(RET, true, targets ? afterCall(!unequal) : yes);
@@ -4777,6 +4825,8 @@ function encode<Relocation>(
 			const others = asm.label();
 			const number = asm.label();
 			const slow = asm.label();
+			/** Two strings of which one may be equal to another string without being the same. */
+			const texts = asm.label();
 			const fewer = (kindsHere(a) & ~kindsHere(b)) === 0 ? a : b;
 			const kinds = kindsHere(fewer);
 			const left = readBoxed(fewer, T0);
@@ -4787,13 +4837,20 @@ function encode<Relocation>(
 			const isAtom = (from: General) => {
 				asm.payload(T2, from);
 				asm.load32(TAG, T2, STRING_FLAGS_OFFSET + 4);
-				asm.branchTest32(TAG, 1 << (STRING_ATOM_BIT - 32), false, slow);
+				asm.branchTest32(TAG, 1 << (STRING_ATOM_BIT - 32), false, texts);
 			};
 			const compareStrings = () => {
 				if (kindsHere(otherValue) !== Type.string)
 					asm.branchClass(right, STRING_CLASS, false, no);
 				isAtom(left);
 				isAtom(right);
+				laterAt(texts, () => {
+					asm.payload(T2, left);
+					asm.load32(TAG, T2, STRING_LENGTH_OFFSET);
+					asm.payload(T2, right);
+					asm.branch32At("eq", TAG, T2, STRING_LENGTH_OFFSET, T2, slow);
+					asm.jump(no);
+				});
 			};
 			asm.branch64("eq", left, right, mayShare(Type.number) ? same : yes);
 			let compared: Label | undefined;
@@ -5215,11 +5272,14 @@ function encode<Relocation>(
 			asm.bind(done);
 			return;
 		}
-		if (strict && (ir.op[a] === Op.String || ir.op[b] === Op.String)) {
+		if (equality && (ir.op[a] === Op.String || ir.op[b] === Op.String)) {
 			const value = ir.op[a] === Op.String ? b : a;
-			if ((kindsHere(value) & Type.string) === 0) constantResult(unequal);
-			else equalsLiteral(value, value === a ? b : a);
-			return;
+			const mayBeString = (kindsHere(value) & Type.string) !== 0;
+			if (mayBeString || strict) {
+				if (mayBeString) equalsLiteral(value, value === a ? b : a);
+				else constantResult(unequal);
+				return;
+			}
 		}
 		if (strict) {
 			if (comparesWords(kindsHere(a), kindsHere(b)))
@@ -5247,17 +5307,7 @@ function encode<Relocation>(
 				if (!targets) asm.jump(done);
 			} else asm.jump(slow);
 			asm.bind(slow);
-			readInto(ARG2, a);
-			readInto(ARG3, b);
-			callHelper(HELPERS.binary, (to) => asm.constant32(to, BINARY_CODES[op]!));
-			checkException();
-			if (targets) {
-				asm.branch64Constant("eq", RET, Value.true, T0, afterCall(true));
-				asm.jump(afterCall(false));
-			} else {
-				commitGeneral(index, RET);
-				asm.jump(done);
-			}
+			compareInRuntime();
 		});
 		asm.bind(done);
 	};
@@ -5692,7 +5742,7 @@ function encode<Relocation>(
 			}
 			if (exits) {
 				const notInt32 = asm.label();
-				asm.branchClass(RET, INT32_CLASS, false, notInt32);
+				asm.branchInt32(RET, false, notInt32);
 				asm.move32(dest, RET);
 				asm.jump(back);
 				asm.bind(notInt32);
@@ -8935,7 +8985,7 @@ function encode<Relocation>(
 				exitTo(generic, index, RET);
 				return;
 			}
-			asm.branchClass(RET, INT32_CLASS, false, other);
+			asm.branchInt32(RET, false, other);
 			if (min === 0) asm.branchNegative32(RET, other);
 			commitGeneral(index, RET);
 		} else {
@@ -9180,7 +9230,13 @@ function encode<Relocation>(
 			}
 			const barrier = asm.label();
 			const stored = readBoxed(value, ARG3);
-			requireNoMarking(barrier);
+			const kindsOf = (value: number) => current.types[value]!;
+			const isTested = (guess: number) => locationOf(guess) !== NO_LOCATION;
+			if (
+				!current.guesses ||
+				!goesOverNumber(analysis, index, kindsOf, mayBeHeap, isTested)
+			)
+				requireNoMarking(barrier);
 			if (mayBeHeap(value)) {
 				asm.payload(CELL, readBoxed(view, T0));
 				requireCarded(stored, register!.reg, barrier);
@@ -9877,7 +9933,7 @@ function encode<Relocation>(
 			asm.branch64Constant("eq", LOADED, Value.empty, TAG, miss);
 			if (current.rep[guess] === INT32) {
 				const double = asm.label();
-				asm.branchClass(LOADED, INT32_CLASS, false, double);
+				asm.branchInt32(LOADED, false, double);
 				commitGeneral(guess, LOADED);
 				asm.jump(landing);
 				asm.bind(double);
@@ -12531,7 +12587,44 @@ function encode<Relocation>(
 		}
 	};
 	/** Emits an operation on the properties of an object. */
-	/** With `proofMissed` it is for an object that hasn't the layout that its `Layout` asks for. */
+	/** The callee that code behind a read of a fixed object expects it to give. */
+	const expectedOfFixed = new Map<number, number>();
+	/**
+	 * What the `GetNamed` at `index` gives, from the row at `row` when that has its object. The
+	 * row has none that gives another function than a guard right behind the read expects.
+	 */
+	const emitFixedRead = (block: number, index: number, row: number) => {
+		const object = readReceiver(ir.a[index]!, T1);
+		const miss = asm.label();
+		const done = asm.label();
+		const at = locationOf(index);
+		const free = at >= 0 && at < DOUBLE_BASE && at !== object;
+		const to = free ? at : LOADED;
+		const found = siteRow(row + SITE_CACHE_OFFSET, 8);
+		asm.loadPair64(T0, to, found.row, found.at);
+		asm.branch64("ne", T0, object, miss);
+		resultBoxed(index, to);
+		// With realms the entry of its code doesn't tell a callee.
+		const calls = !realms && calledMembers.has(index);
+		const call = calls ? callBehind(index) : -1;
+		const test = calls && call < 0 ? testBehind(index) : -1;
+		if (call >= 0) {
+			expectedOfFixed.set(index, ir.a[call]!);
+			checkedCall = { call, unchecked: done, remembers: asm.label() };
+		} else if (test >= 0) {
+			expectedOfFixed.set(index, ir.a[test]!);
+			checkedTest = { test, unchecked: done, remembers: asm.label() };
+		} else asm.bind(done);
+		laterAt(miss, () => {
+			emitProperty(block, index, true);
+			asm.jump(done);
+		});
+	};
+
+	/**
+	 * With `proofMissed` it is for an object that hasn't the layout that its `Layout` asks for,
+	 * or for another one than its row for a fixed object has.
+	 */
 	const emitProperty = (
 		block: number,
 		index: number,
@@ -12664,6 +12757,17 @@ function encode<Relocation>(
 						emitProperty(block, index, true);
 						asm.jump(done);
 					});
+					return;
+				}
+				const fixed = op === Op.GetNamed ? sites.fixed.get(index) : undefined;
+				if (
+					fixed !== undefined &&
+					!proofMissed &&
+					!stringReads.has(index) &&
+					!viewReads.has(index)
+				) {
+					shared.named.sites++;
+					emitFixedRead(block, index, fixed);
 					return;
 				}
 				// In the others that column has what a guard found, not a hint.
@@ -12933,7 +13037,15 @@ function encode<Relocation>(
 						asm.bind(fallback);
 					}
 					const firstArg: FirstArgument = (to) => readReceiverInto(to, a);
-					if (isShared(shared.named)) {
+					if (fixed !== undefined && proofMissed) {
+						siteAddress(ARG2, siteOffset);
+						stateAddress(ARG3, stateOffset);
+						const callee = expectedOfFixed.get(index);
+						if (callee === undefined) asm.constant64(ARG4, 0n);
+						else asm.symbolAddress(ARG4, inputs.entry(callee));
+						callHelper(HELPERS.getFixed, firstArg);
+						helperResult();
+					} else if (isShared(shared.named)) {
 						const row = siteOffset / NAME_SIZE;
 						if (row * SITE_SIZE !== stateOffset)
 							throw new Error(`${ir.name}: v${index} has no site at its name's row`);

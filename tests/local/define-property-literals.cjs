@@ -92,6 +92,59 @@ const uses = {
 			},
 			lid: { value: 7, enumerable: true, configurable: true },
 		}),
+	repeated() {
+		class Named {
+			constructor(first) {
+				this.first = first;
+			}
+		}
+		const add = {
+			hidden: (made, value) =>
+				Object.defineProperty(made, "added", { value, configurable: true }),
+			shown: (made, value) =>
+				Object.defineProperty(made, "added", {
+					value,
+					enumerable: true,
+					configurable: true,
+					writable: true,
+				}),
+			asked: (made, value, enumerable) =>
+				Object.defineProperty(made, "added", { value, enumerable }),
+			bare: (made) => Object.defineProperty(made, "added", { enumerable: true }),
+		};
+		const states = {
+			fresh: (made) => made,
+			assigned: (made) => Object.assign(made, { added: "own" }),
+			locked: (made) => Object.freeze(made),
+			parent: (made) => (Object.create(made), made),
+			setter: (made) =>
+				Object.setPrototypeOf(made, {
+					set added(value) {
+						events.push(`setter ${value}`);
+					},
+				}),
+		};
+		const makes = [() => ({}), () => ({ first: 1 }), () => new Named(1), () => [1]];
+		const counts = {};
+		for (let round = 0; round < 4; round++)
+			for (const make of makes)
+				for (const [state, change] of Object.entries(states))
+					for (const [how, define] of Object.entries(add)) {
+						const made = change(make());
+						let result;
+						try {
+							define(made, round, round % 2 === 0);
+							made.after = round;
+							result = `${Object.keys(made)} ${show(made, "added")}`;
+						} catch (error) {
+							result = error.constructor.name;
+						}
+						(counts[`${state} ${how}`] ??= new Set()).add(result);
+					}
+		for (const [name, results] of Object.entries(counts))
+			events.push(`${name}: ${[...results].join(" | ")}`);
+		return undefined;
+	},
 	created(object) {
 		const made = Object.create(object, {
 			mass: { value: 8 },

@@ -1351,7 +1351,7 @@ static int mal_gc_advise_block_payload(MalGcBlock *block, int advice) {
  * Put an empty block on the free list with its pages kept. Blocks empty and refill
  * many times between majors when short-lived buffers cycle through a size class, and
  * returning their pages each time cost a pair of syscalls per block;
- * mal_gc_return_free_block_pages returns the ones still free at major completion.
+ * mal_gc_age_free_blocks returns those that nothing takes.
  */
 static void mal_gc_recycle_block(MalHeap *heap, MalGcBlock *block) {
     block->bump = (u8 *) block + MAL_GC_CELL_DATA_OFFSET;
@@ -1364,14 +1364,31 @@ static void mal_gc_recycle_block(MalHeap *heap, MalGcBlock *block) {
 /* Preserve the header and free-list metadata; only complete payload pages can
  * become undefined. Darwin's reusable advice also removes idle payload from
  * physical-footprint accounting, paired with REUSE before the next payload write. */
-static void mal_gc_return_free_block_pages(MalHeap *heap) {
-    for (MalGcBlock *block = heap->free_blocks; block != nullptr; block = block->next_free) {
-        if (block->recycled != MAL_GC_RECYCLED_WARM) continue;
+static void mal_gc_return_block_pages(MalGcBlock *block) {
 #if defined(__APPLE__) && defined(MADV_FREE_REUSABLE) && defined(MADV_FREE_REUSE)
-        if (mal_gc_advise_block_payload(block, MADV_FREE_REUSABLE) != 0)
+    if (mal_gc_advise_block_payload(block, MADV_FREE_REUSABLE) != 0)
 #endif
-            mal_gc_advise_block_payload(block, MAL_GC_MADV_DISCARD);
-        block->recycled = MAL_GC_RECYCLED_RETURNED;
+        mal_gc_advise_block_payload(block, MAL_GC_MADV_DISCARD);
+    block->recycled = MAL_GC_RECYCLED_RETURNED;
+}
+
+/* At major completion: a program that keeps running soon fills the blocks that the major
+ * emptied, so only those that nothing took since the last one give their pages back. */
+static void mal_gc_age_free_blocks(MalHeap *heap) {
+    for (MalGcBlock *block = heap->free_blocks; block != nullptr; block = block->next_free) {
+        if (block->recycled == MAL_GC_RECYCLED_KEPT) mal_gc_return_block_pages(block);
+        else if (block->recycled == MAL_GC_RECYCLED_WARM) {
+            block->recycled = MAL_GC_RECYCLED_KEPT;
+            heap->keeps_free_pages = true;
+        }
+    }
+}
+
+void mal_heap_return_kept_pages(MalHeap *heap) {
+    if (!heap->keeps_free_pages) return;
+    heap->keeps_free_pages = false;
+    for (MalGcBlock *block = heap->free_blocks; block != nullptr; block = block->next_free) {
+        if (block->recycled == MAL_GC_RECYCLED_KEPT) mal_gc_return_block_pages(block);
     }
 }
 
@@ -1690,7 +1707,9 @@ void mal_heap_sweep(MalHeap *heap, MalHeapFinalizeFn finalize) {
 
     heap->live_bytes = live_bytes;
     mal_gc_trim_empty_raw_blocks(heap);
-    mal_gc_return_free_block_pages(heap);
+    mal_gc_age_free_blocks(heap);
+    // Whoever asks for a whole collection gets the memory that it frees.
+    mal_heap_return_kept_pages(heap);
 }
 
 /* After a minor or deferred sweep: recycle an empty block, or offer freed cells to
@@ -1878,7 +1897,7 @@ bool mal_heap_sweep_step(MalHeap *heap, MalHeapFinalizeFn finalize, usize max_bl
     // Cursor exhausted: the whole heap is swept.
     heap->live_bytes = heap->sweep_live_bytes;
     mal_gc_trim_empty_raw_blocks(heap);
-    mal_gc_return_free_block_pages(heap);
+    mal_gc_age_free_blocks(heap);
     heap->sweeping = false;
     return true;
 }

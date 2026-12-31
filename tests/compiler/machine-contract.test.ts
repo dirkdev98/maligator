@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { boxNumber, Value } from "../../src/compiler/abi.ts";
+import { boxNumber, INT32_CLASS, Value } from "../../src/compiler/abi.ts";
 import type { Relocation } from "../../src/compiler/arm64/assembler.ts";
 import { Arm64Machine, roles as arm64Roles } from "../../src/compiler/arm64/machine.ts";
 import type {
@@ -900,7 +900,7 @@ function contract(target: Target) {
 				branch(`branchByte ${when} of ${x}`, input, when === nonzero, [], (m, exit) =>
 					m.branchByte(a, when, exit),
 				);
-				for (const valueClass of [-8, -7])
+				for (const valueClass of [INT32_CLASS, -7])
 					branch(
 						`branchClass ${valueClass} ${when} of ${x}`,
 						input,
@@ -908,6 +908,13 @@ function contract(target: Target) {
 						[tag],
 						(m, exit) => m.branchClass(a, valueClass, when, exit),
 					);
+				branch(
+					`branchInt32 ${when} of ${x}`,
+					input,
+					when === (BigInt.asUintN(64, x) >> 32n === Value.int32Tag >> 32n),
+					[tag],
+					(m, exit) => m.branchInt32(a, when, exit),
+				);
 				for (const bit of [0, 31, 32, 63])
 					branch(
 						`branchBit ${bit} ${when} of ${x}`,
@@ -1563,7 +1570,10 @@ function contract(target: Target) {
 		[],
 		[[dest, pointer(0)]],
 		[],
-		(m) => m.symbolAddress(dest, "_memory"),
+		(m) => {
+			m.symbolAddress(dest, "_memory");
+			m.load64(dest, dest, 0);
+		},
 	);
 
 	const vmInput: Values = [[roles.VM, pointer(64)]];

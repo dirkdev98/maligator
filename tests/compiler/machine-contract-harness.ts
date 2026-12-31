@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect } from "vitest";
-import { VM_WORDS, VM_WORDS_OFFSET } from "../../src/compiler/abi.ts";
+import { VM_ADDRESS_LOW, VM_WORDS, VM_WORDS_OFFSET } from "../../src/compiler/abi.ts";
 import type { Relocation } from "../../src/compiler/arm64/assembler.ts";
 import { elfSymbol, EM_AARCH64, writeElfObject } from "../../src/compiler/elf.ts";
 import type { MachineCode } from "../../src/compiler/machine.ts";
@@ -25,8 +25,12 @@ export interface Probe {
 	readonly initialMemory: ReadonlyMap<number, bigint>;
 }
 
-/** Where the memory of a probe has a VM, of which only the words that code reads are filled in. */
-export const PROBE_VM = { address: 4096 } satisfies Word;
+/**
+ * Where the memory of a probe has a VM, of which only the words that code reads are filled in.
+ * That memory is mapped where the VM's address has the low half that every VM has, so this is a
+ * whole number of pages.
+ */
+export const PROBE_VM = { address: 16384 } satisfies Word;
 
 const width = { x64: { gp: 16, fp: 16 }, arm64: { gp: 31, fp: 32 } } as const;
 
@@ -320,7 +324,18 @@ export function executeProbes(arch: Architecture, probes: ReadonlyArray<Probe>):
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-_Alignas(16) unsigned char memory[${PROBE_VM.address + VM_WORDS_OFFSET + 8 * VM_WORDS.length}];
+#include <sys/mman.h>
+unsigned char *memory;
+static unsigned char *map_memory(void) {
+  const size_t size = ${PROBE_VM.address + VM_WORDS_OFFSET + 8 * VM_WORDS.length};
+  for (uint64_t high = 2; high < 0x7000; high++) {
+    void *wanted = (void *)(uintptr_t)((high << 32 | ${VM_ADDRESS_LOW}u) - ${PROBE_VM.address});
+    void *mapped = mmap(wanted, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (mapped == wanted) return mapped;
+    if (mapped != MAP_FAILED) munmap(mapped, size);
+  }
+  return 0;
+}
 static const uint64_t vm_words[] = {${VM_WORDS.map(word).join(",")}};
 void run_probe(void (*code)(void), const uint64_t *, uint64_t *);
 ${probes.map((_, i) => `void probe_${i}(void);`).join("\n")}
@@ -332,6 +347,8 @@ static const struct {
 ${fixtures.join("\n")}
 };
 int main(void) {
+  memory = map_memory();
+  if (!memory) return 1;
   uint64_t address = (uintptr_t)memory;
   uint64_t output[${gp + fp}] = {0};
   memcpy(memory + ${PROBE_VM.address + VM_WORDS_OFFSET}, vm_words, sizeof(vm_words));
