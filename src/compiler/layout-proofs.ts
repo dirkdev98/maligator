@@ -15,7 +15,7 @@ import type { FamilyIr } from "./ir.ts";
 import { layoutFinder, mayHaveLayout, THIS } from "./layouts.ts";
 import type { ExpectedLayout } from "./layouts.ts";
 import { Effect, runtimeEffects } from "./runtime-operations.ts";
-import { isOnInstance } from "./sites.ts";
+import { borrowedSites, isOnInstance } from "./sites.ts";
 import { callsCharCodeAt, placeOf } from "./views.ts";
 
 /** The accesses on `this`, whose reads are all of one value, go by this instead of one. */
@@ -118,9 +118,12 @@ export function proveLayouts(
 	if (expected.length === 0 || ir.op[0] === Op.Resuming) return ir;
 	// A constructor finds its object before that has the fields, so nothing is expected of it.
 	const isConstructor = !expected.some(({ place }) => place === THIS);
+	// A fast version of a loop waits for what the sites of the loop as it was learn, and an
+	// access by a proof teaches its site nothing.
+	const teaches = new Set(borrowedSites(ir).values());
 	const accesses = new Map<number, Array<number>>();
 	for (let index = 0; index < ir.length; index++) {
-		if (!takesCell(ir, index)) continue;
+		if (!takesCell(ir, index) || teaches.has(index)) continue;
 		const value = ir.a[index]!;
 		if (isConstructor && isOnInstance(ir, value)) continue;
 		if (!mayHaveLayout(ir, value)) continue;

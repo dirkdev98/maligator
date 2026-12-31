@@ -206,4 +206,33 @@ for (const text of replacements)
 			}
 		}
 
+// Objects of one literal, whose fields the compiler knows the places of, and factors that are
+// an integer in one call and something else in the next or halfway.
+const scaled = (scale, offset, bias) => ({ scale, offset, bias });
+function scale(settings, values) {
+	let sum = 0;
+	for (let at = 0; at < values.length; at++)
+		sum += settings.scale * values[at] + settings.offset - settings.bias;
+	return sum;
+}
+const weights = [2, 0.25, -0, NaN, 2 ** 31, "3", null, undefined, { valueOf: () => 7 }];
+for (const weight of weights)
+	for (const at of [0, 1, 2]) {
+		const fields = [3, 4, 5];
+		fields[at] = weight;
+		log.push(scale(scaled(3, 4, 5), [1, 2, 3]), scale(scaled(...fields), [1, 2, 3]));
+		const settings = scaled(3, 4, 5);
+		const changes = {
+			valueOf() {
+				settings[["scale", "offset", "bias"][at]] = weight;
+				return 2;
+			},
+		};
+		log.push(scale(settings, [1, changes, 3, 4]), scale(settings, [1, 2, 3, 4]));
+		delete settings.offset;
+		log.push(scale(settings, [1, 2]));
+		Object.defineProperty(settings, "bias", { get: () => at });
+		log.push(scale(settings, [1, 2]));
+	}
+
 console.log(log.join("\n"));
