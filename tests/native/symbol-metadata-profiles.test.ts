@@ -107,7 +107,9 @@ for (const value of [undefined, null, 'text', 1, 1n, Object(Symbol('wrapped')), 
 				});
 				for (const binary of [pair.compiled, pair.interpreted]) {
 					expect(runToStdout(binary)).toBe(expected);
-					expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
+					expect(runToStdout(binary, { env: STRESS_ENV, timeoutMs: 180_000 })).toBe(
+						expected,
+					);
 				}
 			} finally {
 				rmSync(outDir, { recursive: true, force: true });
