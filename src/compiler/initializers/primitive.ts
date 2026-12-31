@@ -47,6 +47,9 @@ export function evaluatePrimitive(
 		case Op.IsNullish:
 		case Op.TypeofIs:
 			return units <= 16 || charge(units) ? foldUnary(op, left, b, c) : UNRESOLVED;
+		// The value is known here, so nothing has to be guessed about it.
+		case Op.GuessNumber:
+			return left;
 		default:
 			return UNRESOLVED;
 	}
