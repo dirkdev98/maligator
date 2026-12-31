@@ -26,6 +26,9 @@ export const FOLLOWS: ReadonlySet<number> = new Set([
 /** The accesses on `this`, whose reads are all of one value, go by this instead of one. */
 const RECEIVER = -1;
 
+/** The accesses that a value needs for a `Cell` in a function that has none on `this`. */
+const LEAST_WITHOUT_RECEIVER = 4;
+
 /**
  * Whether a `Cell` of a value has something to find. A rest array and an arguments object
  * may only be built where an access finds that it needs one, a global is read by name, and
@@ -63,9 +66,10 @@ export function mayKnowMethod(ir: FamilyIr, read: number): boolean {
  */
 export function openReceivers(ir: FamilyIr): FamilyIr {
 	// A family with a `Cell` is laid out and verified again, which is most of what one costs
-	// the compiler, and the accesses on `this` pay that. The ones on other values come along.
+	// the compiler. The accesses on `this` pay that, and the ones on other values come along.
+	// Without any on `this`, a value has to have several of its own.
 	// A resumption has the receiver of the call again, but none of what the call computed.
-	if (ir.op[0] === Op.Resuming || !ir.op.includes(Op.This)) return ir;
+	if (ir.op[0] === Op.Resuming) return ir;
 	const served = new Map<number, Array<number>>();
 	for (let index = 0; index < ir.length; index++) {
 		if (!takesCell(ir, index)) continue;
@@ -78,9 +82,10 @@ export function openReceivers(ir: FamilyIr): FamilyIr {
 		if (known === undefined) served.set(key, [index]);
 		else known.push(index);
 	}
-	if (!served.has(RECEIVER)) return ir;
+	const least = served.has(RECEIVER) ? 1 : LEAST_WITHOUT_RECEIVER;
 	for (const [key, accesses] of served)
 		if (
+			accesses.length < least ||
 			(accesses.length < MIN_ACCESSES && ir.blocks === 1) ||
 			(key !== RECEIVER && !mayOpen(ir, key))
 		)
@@ -122,7 +127,7 @@ export function openReceivers(ir: FamilyIr): FamilyIr {
 		);
 		found.push({ key, before, inside });
 	}
-	if (!found.some(({ key }) => key === RECEIVER)) {
+	if (found.length === 0) {
 		analysis.handOver();
 		return ir;
 	}

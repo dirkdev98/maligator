@@ -71,15 +71,22 @@ test("a value that is read again after a call gets a cell next to the one of `th
 	expect(of.toSorted()).toEqual([Op.This, Op.Param].toSorted());
 });
 
-test("a family without accesses on `this` has no cell", () => {
-	const { ir } = planUse(
-		{
-			"main.js": `function noted(value) { return value }
-				export function use(from) { const x = from.x; noted(x); return x + from.y }`,
-		},
-		{ keepCalls: true },
-	);
-	expect(cellsOf(ir).cells).toEqual([]);
+test("without accesses on `this`, only a value with several of its own has a cell", () => {
+	const cellsOfUse = (result: string) =>
+		cellsOf(
+			planUse(
+				{
+					"main.js": `function noted(value) { return value }
+				export function use(from) { const x = from.x; noted(x); return ${result} }`,
+				},
+				{ keepCalls: true },
+			).ir,
+		);
+	expect(cellsOfUse("x + from.y").cells).toEqual([]);
+	expect(cellsOfUse("x + from.y + noted(from.z) + from.w")).toMatchObject({
+		of: [Op.Param],
+		served: 4,
+	});
 });
 
 test("an object the family made has no cell, since its accesses test nothing", () => {
