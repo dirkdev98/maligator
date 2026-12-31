@@ -268,7 +268,7 @@ import type { KindEntry } from "./kind-entry.ts";
 import { layoutSymbols } from "./layout-symbols.ts";
 import { forEachLiveIn, liveAfter, markedLiveIn, RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
-import { operationsRunOnce, proofOfAccess } from "./loops.ts";
+import { NO_LOOP_CHECKS, operationsRunOnce, proofOfAccess } from "./loops.ts";
 import { BranchRange, EntryArgument, FIXED_ELEMENTS } from "./machine.ts";
 import type {
 	Double,
@@ -1279,47 +1279,44 @@ function planVersions(
 	const ranges = analysis.ranges(optional);
 	const { hazards: exits, nonNegative, wrapped, wide } = ranges;
 	const integers = alloc.uint8(count);
-	for (let value = 0; value < count; value++) {
-		if (kept[value] === Integer.none) continue;
-		// What could be past an int32 but isn't by its bounds takes one.
-		const isWide = isConstant(ir.op[value]!)
-			? kept[value] === Integer.wide
-			: wide[value] === 1;
-		integers[value] = isWide ? Integer.wide : Integer.int32;
-	}
-	// The answer is shared with the other consumers, and the loop below adds to it.
+	// The range answer is shared with the other consumers.
 	const hazards = alloc.uint8(count);
 	hazards.set(exits);
+	const firstRep = alloc.uint8(count);
+	const doublesRep = alloc.uint8(count);
 	let bitGuesses: Uint8Array | undefined;
 	for (let value = 0; value < count; value++) {
-		if (ir.op[value] === Op.GuessNumber && guessUsesBits(ir, analysis, value)) {
+		const op = ir.op[value]!;
+		const keep = kept[value]!;
+		if (keep !== Integer.none) {
+			// What could be past an int32 but isn't by its bounds takes one.
+			const isWide = isConstant(op) ? keep === Integer.wide : wide[value] === 1;
+			integers[value] = isWide ? Integer.wide : Integer.int32;
+		}
+		const usesBits = op === Op.GuessNumber && guessUsesBits(ir, analysis, value);
+		if (usesBits) {
 			bitGuesses ??= alloc.uint8(count);
 			bitGuesses[value] = 1;
 			integers[value] = Integer.int32;
 			hazards[value] = 0;
 		}
+		const integer = integers[value];
+		// A bitwise operation only asks about earlier definitions, whose forms are settled.
 		if (
-			integers[value] !== Integer.none &&
+			integer !== Integer.none &&
+			isInt32Operator(op) &&
 			mayGiveBigInt(analysis, types, integers, value)
 		)
 			hazards[value]! |= Hazard.bigint;
-	}
-	const firstRep = alloc.uint8(count);
-	const doublesRep = alloc.uint8(count);
-	for (let value = 0; value < count; value++) {
-		doublesRep[value] =
-			bitGuesses?.[value] === 1 ||
-			ir.op[value] === Op.NextPoll ||
-			(ir.op[value] === Op.ViewLength && ir.c[value] === ViewTest.asks)
+		const double =
+			usesBits ||
+			op === Op.NextPoll ||
+			(op === Op.ViewLength && ir.c[value] === ViewTest.asks)
 				? INT32
 				: unboxedRep(ir, body, types, value);
-		const integer = integers[value];
+		doublesRep[value] = double;
 		firstRep[value] =
-			integer === Integer.none
-				? doublesRep[value]!
-				: integer === Integer.wide
-					? WIDE
-					: INT32;
+			integer === Integer.none ? double : integer === Integer.wide ? WIDE : INT32;
 	}
 	const none = alloc.uint8(count);
 	let overflows = none;
@@ -1954,7 +1951,8 @@ function planFunction(
 	// polls the entry limit too, or the code of its `CountsBelow` does once per so many
 	// turns. In reverse postorder, an edge that does not go forward enters a loop header.
 	const loopHeader = scratch.uint8(ir.blocks);
-	for (let block = 0; block < ir.blocks; block++) {
+	const looping = hasLoop(ir);
+	for (let block = 0; looping && block < ir.blocks; block++) {
 		const last = ir.blockStart[block + 1]! - 1;
 		const op = ir.op[last];
 		if (op === Op.Jump && ir.a[last]! <= block) loopHeader[ir.a[last]!] = 1;
@@ -1967,7 +1965,7 @@ function planFunction(
 	const cellsEnd = cellsSlot + (cellsAgain.size > 0 ? 8 : 0);
 	const saveBase = savesAtBase ? 0 : cellsEnd;
 	const proofBase = cellsEnd + (savesAtBase ? 0 : saveBytes);
-	const { loopChecks } = analysis;
+	const loopChecks = looping ? analysis.loopChecks : NO_LOOP_CHECKS;
 	const slotBase = proofBase + loopChecks.count * 8;
 	// A parameter that comes in a register is put in its slot at the entry.
 	const slots = assignSlots(

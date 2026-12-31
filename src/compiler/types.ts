@@ -2178,7 +2178,7 @@ export interface Proofs {
 }
 
 /** For a family without a branch. Reading a fact or a condition from it finds none. */
-const NO_PROOFS: Proofs = {
+export const NO_PROOFS: Proofs = {
 	conditions: new Int32Array(),
 	factStart: new Int32Array(),
 	factValues: new Int32Array(),

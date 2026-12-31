@@ -44,7 +44,7 @@ export interface LoopChecks {
 }
 
 const NONE = new Int32Array();
-const NO_CHECKS: LoopChecks = {
+export const NO_LOOP_CHECKS: LoopChecks = {
 	count: 0,
 	proofOf: NONE,
 	header: NONE,
@@ -299,11 +299,11 @@ export function analyzeLoopChecks(
 			lacksFamilyFlag(ir, FamilyFlag.elementWrites) &&
 			lacksFamilyFlag(ir, FamilyFlag.namedReads))
 	)
-		return NO_CHECKS;
+		return NO_LOOP_CHECKS;
 	let first = 0;
 	while (first < length && !isAccess(first)) first++;
 	const loops = first < length ? analysis.loops : undefined;
-	if (loops === undefined) return NO_CHECKS;
+	if (loops === undefined) return NO_LOOP_CHECKS;
 	const proofOf = alloc.int32(length);
 	const header = alloc.int32(MAX_PROOFS);
 	const receiver = alloc.int32(MAX_PROOFS);

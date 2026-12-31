@@ -524,7 +524,8 @@ export class FamilyBatchClient implements FamilyBatches {
 	}
 
 	offerEmission(
-		families: ReadonlyArray<Emission>,
+		prepare: () => ReadonlyArray<Emission>,
+		count: number,
 		target: TargetOptions,
 		operations: number,
 		costUs: number,
@@ -532,6 +533,7 @@ export class FamilyBatchClient implements FamilyBatches {
 		const ticket = this.#offer(
 			() => {
 				const started = performance.now();
+				const families = prepare();
 				const data = { families, target, operations };
 				const bytes = measure(data);
 				// A plan can share storage with the resident module, which the owner
@@ -546,7 +548,7 @@ export class FamilyBatchClient implements FamilyBatches {
 						}
 					: undefined;
 			},
-			families.length,
+			count,
 			costUs,
 		);
 		if (ticket === undefined) return undefined;

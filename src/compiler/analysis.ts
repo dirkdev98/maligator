@@ -43,6 +43,7 @@ import type { Allocator } from "./scratch.ts";
 import {
 	analyzeInt32,
 	findProofs,
+	NO_PROOFS,
 	guessesResults,
 	inferInt32,
 	kindsIn,
@@ -735,8 +736,27 @@ const NO_ANSWERS = Object.fromEntries(
 	QUESTION_NAMES.map((question) => [question, undefined]),
 ) as Answers;
 
-function noAnswers(): Answers {
-	return { ...NO_ANSWERS };
+function copyAnswers(from = NO_ANSWERS, keepsSolved = true): Answers {
+	const solved = keepsSolved ? from : NO_ANSWERS;
+	return {
+		phis: from.phis,
+		uses: from.uses,
+		takers: from.takers,
+		blocks: from.blocks,
+		predecessors: from.predecessors,
+		dominators: from.dominators,
+		loops: from.loops,
+		loopChecks: from.loopChecks,
+		liveness: from.liveness,
+		sources: from.sources,
+		fates: from.fates,
+		proofs: from.proofs,
+		ownData: from.ownData,
+		types: solved.types,
+		speculativeTypes: solved.speculativeTypes,
+		int32: solved.int32,
+		ranges: solved.ranges,
+	};
 }
 
 /**
@@ -843,7 +863,7 @@ function wait(
 		if (answer === undefined) continue;
 		const rule = ruleOf(question);
 		if (from !== undefined && rule.handoff?.(from) === false) {
-			if (kept === answers) kept = { ...answers };
+			if (kept === answers) kept = copyAnswers(answers);
 			kept[question] = undefined;
 		} else if (answer === taken.answers[question]) {
 			retainsTaken = true;
@@ -858,7 +878,7 @@ function wait(
 	bytes += copied + (retainsTaken ? taken.bytes : 0);
 	if (bytes === 0 || bytes > MAX_WAITING_BYTES) return;
 	if (copied !== 0) {
-		if (kept === answers) kept = { ...answers };
+		if (kept === answers) kept = copyAnswers(answers);
 		const copies = new ArrayBuffer(copied);
 		let used = 0;
 		const copy: Column = (view) => {
@@ -923,8 +943,8 @@ function visitInputs(
 
 function retained(answers: Answers, change: Change): Answers {
 	if (change.reason === "positions") return answers;
-	if (change.reason === "control flow") return noAnswers();
-	const kept: Record<Question, unknown> = noAnswers();
+	if (change.reason === "control flow") return copyAnswers();
+	const kept: Record<Question, unknown> = copyAnswers();
 	for (const question of QUESTION_NAMES)
 		if (answers[question] !== undefined)
 			kept[question] = ruleOf(question).keep(answers[question], change);
@@ -1110,13 +1130,8 @@ export class FamilyAnalysis {
 		this.#revisits = revisits;
 		this.#alloc = alloc;
 		this.#taken = taken;
-		this.#answers = {
-			...taken.answers,
-			types: undefined,
-			speculativeTypes: undefined,
-			int32: undefined,
-			ranges: undefined,
-		};
+		// Each consumer pays for the solved answers it reads.
+		this.#answers = copyAnswers(taken.answers, false);
 		if (observer !== undefined && consumer !== undefined)
 			this.#diary = openDiary(
 				observer,
@@ -1157,7 +1172,9 @@ export class FamilyAnalysis {
 		)
 			return;
 		const taken = takeWaiting(ir);
-		wait(ir, { ...taken.answers, dominators }, taken);
+		const answers = copyAnswers(taken.answers);
+		answers.dominators = dominators;
+		wait(ir, answers, taken);
 	}
 
 	/**
@@ -1483,6 +1500,10 @@ export class FamilyAnalysis {
 	/** What the branches that lead to a block prove there. */
 	get proofs(): Proofs {
 		if (this.#diary !== undefined) this.#requested("proofs");
+		if (lacksFamilyFlag(this.ir, FamilyFlag.branches)) {
+			this.#assertLive();
+			return NO_PROOFS;
+		}
 		return this.#answers.proofs ?? this.#compute("proofs");
 	}
 
@@ -1687,7 +1708,7 @@ export class FamilyAnalysis {
 		const liveBytes = buffer.bytes + this.#taken.bytes + waitingBytes;
 		buffer.reset();
 		this.#report(ended, liveBytes);
-		this.#answers = noAnswers();
+		this.#answers = copyAnswers();
 	}
 
 	#report(ended: AnalysisReport["ended"], liveBytes: number): void {

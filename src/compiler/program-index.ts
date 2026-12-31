@@ -105,6 +105,7 @@ export class ModuleView {
 	#views: ReturnType<typeof solveViews<FamilySummary>> | undefined;
 	#layouts: ReturnType<typeof solveLayouts<FamilySummary>> | undefined;
 	#hasLayoutUses: boolean | undefined;
+	#expectedLayouts: WeakMap<FamilySummary, ReadonlyArray<ExpectedLayout>> | undefined;
 
 	constructor(outline: ModuleOutline) {
 		const families = new Map<string, FamilySummary>();
@@ -171,6 +172,9 @@ export class ModuleView {
 			({ calls }) => calls?.layouts?.uses !== undefined,
 		);
 		if (!this.#hasLayoutUses) return [];
+		const finished = (this.#expectedLayouts ??= new WeakMap());
+		const known = finished.get(family);
+		if (known !== undefined) return known;
 		const copied = new Set([family]);
 		for (const { calls } of copied)
 			for (const request of calls?.requests ?? []) {
@@ -178,7 +182,11 @@ export class ModuleView {
 				const callee = this.families.get(this.calleeOf(request) ?? "");
 				if (callee?.calls?.copy !== undefined) copied.add(callee);
 			}
-		if (![...copied].some(({ calls }) => calls?.layouts?.uses !== undefined)) return [];
+		if (![...copied].some(({ calls }) => calls?.layouts?.uses !== undefined)) {
+			const none: ReadonlyArray<ExpectedLayout> = [];
+			finished.set(family, none);
+			return none;
+		}
 		this.#layouts ??= solveLayouts(this.outline.families, {
 			objectOf: (origins) => this.#resolver.objectOf(this, origins),
 			functionOf: (origins) => this.#functionOf(origins),
@@ -200,7 +208,9 @@ export class ModuleView {
 			}
 		// A place without an order only keeps a layout away from what comes from there.
 		const found = [...expected.values()];
-		return found.some(({ layout }) => layout !== "") ? found : [];
+		const layouts = found.some(({ layout }) => layout !== "") ? found : [];
+		finished.set(family, layouts);
+		return layouts;
 	}
 
 	#functionOf(origins: ReadonlyArray<Origin>): string | undefined {

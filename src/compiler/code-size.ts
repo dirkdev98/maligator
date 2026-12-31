@@ -119,21 +119,39 @@ export function givesInteger(op: number): boolean {
 	return isBitwise(op) || op === Op.BitNot;
 }
 
+const NUMBER_CONVERSION_BYTES = 52;
+const BOXED_CONVERSION_BYTES = 76;
+const NUMBER_BYTES = BYTES.slice();
+for (let op = 0; op <= LAST_OP; op++) {
+	if (!converts(op)) continue;
+	if (isComparison(op)) {
+		BYTES[op] = 72;
+		NUMBER_BYTES[op] = 16;
+	} else if (givesInteger(op)) {
+		const operands = op === Op.BitNot ? 1 : 2;
+		BYTES[op] = 8 + BOXED_CONVERSION_BYTES * operands;
+		NUMBER_BYTES[op] = 8 + NUMBER_CONVERSION_BYTES * operands;
+	} else {
+		BYTES[op] = 160;
+		NUMBER_BYTES[op] = 48;
+	}
+}
+
 /**
  * The code of an operation, `numeric` when all its operands are known to be Numbers. Of the
  * operands, `integers` are a number or what an operation leaves that `givesInteger`. That
  * can still be a BigInt, which is so rare that it doesn't count.
  */
 export function operationBytes(op: number, numeric: boolean, integers = 0): number {
-	if (!converts(op)) return BYTES[op]!;
-	if (isComparison(op)) return numeric ? 16 : 72;
-	if (!givesInteger(op)) return numeric ? 48 : 160;
-	return 8 + (numeric ? 52 : 76) * ((op === Op.BitNot ? 1 : 2) - integers);
+	const base = (numeric ? NUMBER_BYTES : BYTES)[op]!;
+	return integers !== 0 && givesInteger(op)
+		? base - (numeric ? NUMBER_CONVERSION_BYTES : BOXED_CONVERSION_BYTES) * integers
+		: base;
 }
 
 // Knowing that a bitwise operand is an integer can only reduce its estimate.
 const MOST_OPERATION_BYTES = BYTES.reduce(
-	(most, _, op) => Math.max(most, operationBytes(op, false), operationBytes(op, true)),
+	(most, bytes, op) => Math.max(most, bytes, NUMBER_BYTES[op]!),
 	0,
 );
 

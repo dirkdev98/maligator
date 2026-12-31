@@ -1071,7 +1071,7 @@ export function namePosition(ir: FamilyIr, index: number, { operand }: NameSite)
 }
 
 /** What the passes ask about nearly every operation, as bits per operation. */
-export const Trait = { terminator: 1, throws: 2, value: 4 } as const;
+export const Trait = { terminator: 1, throws: 2, value: 4, callee: 8 } as const;
 
 export const TRAITS = (() => {
 	const traits = new Uint8Array(LAST_OP + 1).fill(Trait.throws | Trait.value);
@@ -1137,6 +1137,16 @@ export const TRAITS = (() => {
 	])
 		traits[op] = Trait.throws;
 	traits[Op.CaptureStore] = 0;
+	for (let op: number = Op.Param; op <= LAST_OP; op++)
+		if (
+			op === Op.Call ||
+			op === Op.IsCallee ||
+			isGuardedCall(op) ||
+			op === Op.FunctionValue ||
+			op === Op.SiteMethod ||
+			isModuleBinding(op)
+		)
+			traits[op]! |= Trait.callee;
 	return traits;
 })();
 
@@ -1416,14 +1426,7 @@ export function symbolCallee({ callees }: Graph, symbol: string): number {
 
 /** Whether column `a` of an operation is an index into `callees`. */
 export function namesCallee(op: number): boolean {
-	return (
-		op === Op.Call ||
-		op === Op.IsCallee ||
-		isGuardedCall(op) ||
-		op === Op.FunctionValue ||
-		op === Op.SiteMethod ||
-		isModuleBinding(op)
-	);
+	return (TRAITS[op]! & Trait.callee) !== 0;
 }
 
 export function isBinary(op: number): boolean {
@@ -3058,13 +3061,17 @@ function listOf(column: Int32Array | Float64Array): Array<number> {
 	return list;
 }
 
-/** A graph holding the operations of a compact family, for rewriting passes. */
-export function toGraph(ir: FamilyIr): Graph {
+/** A graph holding the operations of a compact family. A rewrite that rebuilds a block
+ * can leave its original body out, so only blocks it keeps need their operation lists.
+ */
+export function toGraph(ir: FamilyIr, rebuilt?: Uint8Array): Graph {
 	const blocks: Array<Array<number>> = [];
 	const edges: Graph["edges"] = [];
 	for (let block = 0; block < ir.blocks; block++) {
 		const start = ir.blockStart[block]!;
-		const body = new Array<number>(ir.blockStart[block + 1]! - start);
+		const body = new Array<number>(
+			rebuilt?.[block] ? 0 : ir.blockStart[block + 1]! - start,
+		);
 		for (let entry = 0; entry < body.length; entry++) body[entry] = start + entry;
 		blocks.push(body);
 		edges.push([]);

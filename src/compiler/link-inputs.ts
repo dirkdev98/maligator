@@ -37,7 +37,7 @@ import {
 } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
 import { ModuleData } from "./module-data.ts";
-import { optimize } from "./optimize.ts";
+import { optimizeAnalyzed } from "./optimize.ts";
 import { moduleFile, sourceFile } from "./request-names.ts";
 import { Effect, runtime } from "./runtime-operations.ts";
 import type { RuntimeName } from "./runtime-operations.ts";
@@ -127,8 +127,7 @@ export function linkInputs(
 	)
 		prepareModules(graph, inputs);
 	const linked = analysis.layOut(graph);
-	analysis.replace(linked).handOver();
-	return optimize(linked, { revisits });
+	return optimizeAnalyzed(analysis.replace(linked), { revisits });
 }
 
 /**
@@ -541,14 +540,21 @@ class InputReads {
 	resolve(): void {
 		const graph = this.#graph;
 		const { blocks } = graph;
+		const inserted: Array<number> = [];
 		for (let block = 0, count = blocks.length; block < count; block++) {
 			const before = blocks[block]!;
-			const body: Array<number> = [];
-			for (const index of before) {
-				this.#resolveOne(index, body);
-				body.push(index);
+			let body: Array<number> | undefined;
+			for (let at = 0; at < before.length; at++) {
+				const index = before[at]!;
+				this.#resolveOne(index, inserted);
+				if (inserted.length > 0) {
+					body ??= before.slice(0, at);
+					for (const addition of inserted) body.push(addition);
+					inserted.length = 0;
+				}
+				body?.push(index);
 			}
-			if (body.length === before.length) continue;
+			if (body === undefined) continue;
 			blocks[block] = body;
 			endAtThrows(graph, block);
 		}

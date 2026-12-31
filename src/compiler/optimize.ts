@@ -88,7 +88,17 @@ const MAX_FOLDED_SUM_LENGTH = 2 ** 20;
  */
 export function optimize(ir: FamilyIr, given: OptimizeOptions = {}): FamilyIr {
 	const options = { ...given, revisits: given.revisits ?? OptionalRevisits.of(ir) };
-	let analysis = FamilyAnalysis.begin(ir, "optimize", options.revisits);
+	return optimizeAnalyzed(
+		FamilyAnalysis.begin(ir, "optimize", options.revisits),
+		options,
+	);
+}
+
+/** Continues in the optimizer's current analysis when a preceding edit already opened it. */
+export function optimizeAnalyzed(
+	analysis: FamilyAnalysis,
+	options: OptimizeOptions & { readonly revisits: OptionalRevisits },
+): FamilyIr {
 	analysis = analysis.replace(leadPastBranches(analysis));
 	analysis = analysis.replace(takeClosureReadsApart(analysis));
 	for (;;) {
@@ -391,14 +401,15 @@ function takenEdges(
 class Rewriting {
 	readonly #analysis: FamilyAnalysis;
 	readonly #graph: Graph;
+	readonly #blockOf: Int32Array;
 	/** Per value and block, as propagation left them. */
 	readonly #state: Uint8Array;
 	readonly #value: ReadonlyArray<ConstantValue>;
 	readonly #executable: Uint8Array;
 	readonly #phisOf: (target: number) => ReadonlyArray<number>;
 	readonly #taken: Uint8Array;
-	/** What stands for each value: itself, or one that leads there. */
-	readonly #forward: Array<number> = [];
+	/** Zero keeps the original value. Other entries hold one more than its replacement. */
+	readonly #forward: Int32Array;
 
 	constructor(
 		analysis: FamilyAnalysis,
@@ -408,13 +419,14 @@ class Rewriting {
 		phisOf: (target: number) => ReadonlyArray<number>,
 	) {
 		this.#analysis = analysis;
-		this.#graph = toGraph(analysis.ir);
+		this.#graph = toGraph(analysis.ir, executable);
+		this.#blockOf = analysis.blockOf;
 		this.#state = state;
 		this.#value = value;
 		this.#executable = executable;
 		this.#phisOf = phisOf;
 		this.#taken = takenEdges(analysis, executable, state, value);
-		for (let index = 0; index < analysis.ir.length; index++) this.#forward.push(index);
+		this.#forward = new Int32Array(analysis.ir.length);
 	}
 
 	run({ revisits, readsOf }: OptimizeOptions): FamilyIr {
@@ -437,9 +449,7 @@ class Rewriting {
 			taken,
 			effects,
 			find,
-			replace: (index, by) => {
-				forward[index] = by;
-			},
+			replace: (index, by) => this.#replace(index, by),
 		});
 
 		// What kept the object of a record may be in a block that no longer runs.
@@ -456,9 +466,8 @@ class Rewriting {
 				: undefined;
 		const fieldPhis = new Map(records?.phis.map((phi) => [phi.phi, phi]));
 		const fieldConstants = records?.constants ?? [];
-		for (const value of [...fieldPhis.keys(), ...fieldConstants]) forward[value] = value;
 		for (const index of records?.removed ?? []) effects[index] = 0;
-		for (const [read, by] of records?.reads ?? []) forward[read] = by;
+		for (const [read, by] of records?.reads ?? []) this.#replace(read, by);
 
 		const live = this.#findLive(effects, fieldPhis, readsOf);
 		for (let target = 0; target < ir.blocks; target++)
@@ -479,14 +488,20 @@ class Rewriting {
 		return ir;
 	}
 
+	#replace(index: number, by: number): void {
+		this.#forward[index] = by === index ? 0 : by + 1;
+	}
+
 	#find(index: number): number {
 		const forward = this.#forward;
-		while (forward[index] !== index) index = forward[index]!;
+		// Record folding can add values that never had an entry in this table.
+		for (let next = forward[index] ?? 0; next !== 0; next = forward[index] ?? 0)
+			index = next - 1;
 		return index;
 	}
 
 	#isReachable(index: number): boolean {
-		return this.#executable[this.#analysis.blockOf[index]!] === 1;
+		return this.#executable[this.#blockOf[index]!] === 1;
 	}
 
 	/**
@@ -528,7 +543,7 @@ class Rewriting {
 					if (this.#graph.op[phi] !== Op.Phi || this.#find(phi) !== phi) continue;
 					const same = this.#onlyInput(phi);
 					if (same < 0) continue;
-					this.#forward[phi] = same;
+					this.#replace(phi, same);
 					changed = true;
 				}
 			}
@@ -579,7 +594,7 @@ class Rewriting {
 			}
 			if (op === Op.PropertyKey) {
 				if (this.#isReachable(index) && graph.op[find(ir.b[index]!)] === Op.String)
-					this.#forward[index] = find(ir.b[index]!);
+					this.#replace(index, find(ir.b[index]!));
 				continue;
 			}
 			const named = NAMED_ACCESS.get(op);
@@ -604,7 +619,7 @@ class Rewriting {
 			if (op === Op.Runtime) this.#simplifyConversion(index);
 			// A value that is a Number only here stays boxed, and this is what unboxes it.
 			else if (analysis.types[ir.a[index]!] === Type.number)
-				this.#forward[index] = find(ir.a[index]!);
+				this.#replace(index, find(ir.a[index]!));
 		}
 	}
 
@@ -624,17 +639,17 @@ class Rewriting {
 		const kinds = this.#analysis.kindsIn(input, blockOf[index]!);
 		if (name === "sloppyThis" || name === "requireThis") {
 			// What a `new` or a `super()` made, or an object that a method is called on.
-			if (kinds === Type.object) this.#forward[index] = this.#find(input);
+			if (kinds === Type.object) this.#replace(index, this.#find(input));
 			return;
 		}
 		if (name === "templatePart") {
 			if ((kinds & ~(Type.number | Type.string)) === 0)
-				this.#forward[index] = this.#find(input);
+				this.#replace(index, this.#find(input));
 			return;
 		}
 		if (kinds !== Type.number) return;
 		if (name === "toNumeric") {
-			this.#forward[index] = this.#find(input);
+			this.#replace(index, this.#find(input));
 			return;
 		}
 		// Number-only updates use the same arithmetic and loop representation as `x += 1`.
@@ -643,6 +658,27 @@ class Rewriting {
 		graph.a[index] = input;
 		graph.b[index] = ir.operands[first + 1]!;
 		graph.c[index] = 0;
+	}
+
+	/** Every operand in straight-line code has been defined before its use. */
+	#straightLineLive(effects: Uint8Array): Uint8Array {
+		const { ir } = this.#analysis;
+		const graph = this.#graph;
+		const live = new Uint8Array(ir.length);
+		const mark = (value: number) => {
+			live[this.#find(value)] = 1;
+		};
+		for (let index = ir.length - 1; index >= 0; index--) {
+			if (
+				live[index] === 0 &&
+				!isTerminator(ir.op[index]!) &&
+				((effects[index]! & OBSERVABLE) === 0 || this.#forward[index] !== 0)
+			)
+				continue;
+			live[index] = 1;
+			forEachValueOperand(graph, index, mark);
+		}
+		return live;
 	}
 
 	/**
@@ -656,6 +692,12 @@ class Rewriting {
 	): Uint8Array {
 		const { ir, blockOf } = this.#analysis;
 		const graph = this.#graph;
+		if (
+			ir.blocks === 1 &&
+			graph.op.length === ir.length &&
+			lacksFamilyFlag(ir, FamilyFlag.captureStores)
+		)
+			return this.#straightLineLive(effects);
 		const live = new Uint8Array(graph.op.length);
 		const work: Array<number> = [];
 		const markLive = (index: number) => {
@@ -734,7 +776,8 @@ class Rewriting {
 		const { ir } = this.#analysis;
 		const graph = this.#graph;
 		const phis = this.#phisOf(target);
-		const body = phis.filter((phi) => this.#isKept(phi, live));
+		const body = graph.blocks[target]!;
+		for (const phi of phis) if (this.#isKept(phi, live)) body.push(phi);
 		let first = ir.blockStart[target]! + phis.length;
 		// Taking the pending exception must precede materializing any folded phis.
 		if (ir.op[first] === Op.Exception) body.push(first++);
@@ -767,7 +810,6 @@ class Rewriting {
 			graph.b[last] = graph.operands.length;
 			graph.c[last] = 0;
 		}
-		graph.blocks[target] = body;
 	}
 
 	/** Has a jump pass only what the phis that are left take. */
@@ -797,16 +839,12 @@ class Rewriting {
  * Whether `graph` still has the operations of `ir`, which it was read from. The inputs of a
  * jump are not looked at: they stay the same if every phi and every value does.
  */
-function isUntouched(
-	ir: FamilyIr,
-	graph: Graph,
-	forward: ReadonlyArray<number>,
-): boolean {
+function isUntouched(ir: FamilyIr, graph: Graph, forward: Int32Array): boolean {
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		if (
 			graph.op[index] !== op ||
-			forward[index] !== index ||
+			forward[index] !== 0 ||
 			graph.a[index] !== ir.a[index] ||
 			graph.c[index] !== ir.c[index] ||
 			graph.position[index] !== ir.position[index] ||

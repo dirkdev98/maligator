@@ -29,7 +29,7 @@ import { VerificationError } from "../compiler/verify-ssa.ts";
 import { DiskFullError } from "../disk-full.ts";
 import type { StagedSegments } from "../store/store.ts";
 import { sha256, Store } from "../store/store.ts";
-import type { Emission, FamilyBatchClient } from "./family-batch.ts";
+import type { FamilyBatchClient } from "./family-batch.ts";
 import { SourceProfile } from "./frontend-trace.ts";
 import { familiesOf, inputsDigest, keepsCalls, nodeSurfacePlatform } from "./protocol.ts";
 import type {
@@ -252,7 +252,7 @@ export class JobHandler {
 				request.output.kind === "native" &&
 				this.#fault === undefined;
 			const wanted: Array<{ name: string; inputs: FamilyInputs }> = [];
-			if (!sliced)
+			if (!sliced && names?.size !== 0)
 				for (const family of familiesOf(outline, request.output)) {
 					const { name } = family;
 					if (names !== null && !names.has(name)) continue;
@@ -414,7 +414,7 @@ export class JobHandler {
 			}
 			if (pending.length < 6 && batches.room() > 0) {
 				const first = at;
-				const planned: Array<Emission> = [];
+				const planned: Array<{ name: string; inputs: FamilyInputs }> = [];
 				let operations = 0;
 				while (
 					at < ordered.length &&
@@ -422,29 +422,32 @@ export class JobHandler {
 					planned.length < maximumFamilies
 				) {
 					const { name } = ordered[at++]!;
-					const inputs = facts[name]!;
-					const packed = packFamilyPlanSource(module, name, inputs);
-					planned.push({
-						packed,
-						inputs,
-						source: nativeFamilySource(module, name, inputs),
-					});
-					operations += packed.body.length;
+					planned.push({ name, inputs: facts[name]! });
+					operations += module.family(name).length;
 				}
 				const finish = (remote: ReadonlyArray<EmittedFamily> | undefined) => {
-					for (const [index, { source, inputs }] of planned.entries()) {
+					for (const [index, { name, inputs }] of planned.entries()) {
 						const family = remote?.[index];
 						save(
-							family?.name === source.name
-								? family
-								: emitFamily(module, source.name, inputs, target),
+							family?.name === name ? family : emitFamily(module, name, inputs, target),
 							first + index,
 						);
 					}
 				};
 				const ticket =
 					operations * operationUs >= minimumUs || planned.length === maximumFamilies
-						? batches.offerEmission(planned, target, operations, operations * operationUs)
+						? batches.offerEmission(
+								() =>
+									planned.map(({ name, inputs }) => ({
+										packed: packFamilyPlanSource(module, name, inputs),
+										inputs,
+										source: nativeFamilySource(module, name, inputs),
+									})),
+								planned.length,
+								target,
+								operations,
+								operations * operationUs,
+							)
 						: undefined;
 				if (ticket === undefined) finish(undefined);
 				else {

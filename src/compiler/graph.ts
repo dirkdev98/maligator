@@ -243,13 +243,38 @@ function normalizeId(segments: ReadonlyArray<string>): string {
  */
 export function familySymbol(moduleId: string, role: ModuleRole, family: string): string {
 	if (family === ENTRY_LAUNCHER && isEntryRole(role)) return ENTRY_SYMBOL;
-	if (prefix.id !== moduleId)
-		prefix = { id: moduleId, text: `_mal$${escapeSymbolPart(moduleId)}$` };
-	return prefix.text + escapeSymbolPart(family);
+	if (symbols.id !== moduleId) {
+		let known = moduleSymbols.get(moduleId);
+		if (known === undefined) {
+			if (moduleSymbols.size === 8) moduleSymbols.clear();
+			known = {
+				id: moduleId,
+				prefix: `_mal$${escapeSymbolPart(moduleId)}$`,
+				names: new Map(),
+			};
+			moduleSymbols.set(moduleId, known);
+		}
+		symbols = known;
+	}
+	let symbol = symbols.names.get(family);
+	if (symbol === undefined) {
+		symbol = symbols.prefix + escapeSymbolPart(family);
+		if (family.length <= 256 && symbols.names.size < 1024)
+			symbols.names.set(family, symbol);
+	}
+	return symbol;
 }
 
-/** What the symbols of the module asked for last begin with; most calls ask for it again. */
-let prefix = { id: "", text: "_mal$$" };
+interface ModuleSymbols {
+	readonly id: string;
+	readonly prefix: string;
+	readonly names: Map<string, string>;
+}
+
+// Calls repeatedly name families of the module being emitted and its neighbors. Bound
+// the names retained by each worker, which may be reused for a different build.
+const moduleSymbols = new Map<string, ModuleSymbols>();
+let symbols: ModuleSymbols = { id: "", prefix: "_mal$$", names: new Map() };
 
 const encoder = new TextEncoder();
 
