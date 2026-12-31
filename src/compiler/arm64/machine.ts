@@ -497,15 +497,15 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.load32(to, to, offset);
 	}
 
-	addressIfLayout(
-		to: General,
+	branchUnlessLayout(
 		object: General,
 		{ number, count }: { number: string; count: string },
+		to: Label,
 	): void {
 		this.emit(ldrh(TAG, object, OBJECT_LAYOUT_OFFSET));
 		this.subSymbol(TAG, TAG, number);
 		this.subSymbol(ZR, TAG, count, true);
-		this.emit(csel(to, object, ZR, Cond.LO));
+		this.#branchOn(Cond.HS, to);
 	}
 
 	load8(to: General, base: General, offset: number): void {

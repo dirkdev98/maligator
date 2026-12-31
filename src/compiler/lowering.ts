@@ -237,6 +237,7 @@ import {
 	receiverOf,
 	slotIn,
 	successors,
+	takesCell,
 	ARRAY_VIEW,
 	callsMethod,
 	DATA_VIEW,
@@ -2362,6 +2363,13 @@ function encode<Relocation>(
 	const proofs: Array<number> = [];
 	for (let index = 0; index < ir.length; index++)
 		if (ir.op[index] === Op.Layout) proofs.push(index);
+	/** Has the accesses by a `Layout` that are still to come go without it. */
+	const endProof = (proof: number) => {
+		const at = current.location[proof]!;
+		if (at === NO_LOCATION || !liveAfter(live, proof, 2 * site)) return;
+		if (at === IN_SLOT) asm.storeFrameZero(slot(proof));
+		else asm.zero(at);
+	};
 	/**
 	 * Takes away each `Layout` that is still to be read after a call that may have given an
 	 * object other fields or put them elsewhere.
@@ -2369,13 +2377,13 @@ function encode<Relocation>(
 	const endProofs = ({ symbol, exit }: TakenExit) => {
 		if (proofs.length === 0 || exit.answer === "leave") return;
 		if ((!exit.reenters && !exit.writes) || symbol === HELPERS.storeField) return;
-		for (const proof of proofs) {
-			const at = current.location[proof]!;
-			if (at === NO_LOCATION || !liveAfter(live, proof, 2 * site)) continue;
-			if (at === IN_SLOT) asm.storeFrameZero(slot(proof));
-			else asm.zero(at);
-		}
+		for (const proof of proofs) endProof(proof);
 	};
+	/**
+	 * The `Layout` right before the access at hand, whose look at the object is the one of that
+	 * access too: where it fails, code goes to `failed`, and else `cell` has the object.
+	 */
+	let looked: { proof: number; failed: Label; cell: General } | undefined;
 	/** What it asks after the call, for the site itself or for code that several share. */
 	const endExit = (taken: TakenExit, isShared = false) => {
 		if (publishesRoots(taken.exit)) unpublishRoots();
@@ -9117,6 +9125,10 @@ function encode<Relocation>(
 		resultBoxed(site, RET);
 		checkException();
 	};
+	/** Whether nothing reads a value, or its readers compute it where they need it. */
+	const isUnneeded = (index: number): boolean =>
+		locationOf(index) === NO_LOCATION &&
+		(effectsOf(ir, index, versionFacts) & OBSERVABLE) === 0;
 	/**
 	 * Makes the receiver of a copied constructor with the fields that its first stores give it,
 	 * and goes on behind the last of them. While their sites don't know those fields, the code
@@ -9249,13 +9261,7 @@ function encode<Relocation>(
 		const b = ir.b[index]!;
 		const c = ir.c[index]!;
 		site = index;
-		if (body.halves.has(index)) return;
-		// Nothing reads the value, or its readers compute it where they need it.
-		if (
-			locationOf(index) === NO_LOCATION &&
-			(effectsOf(ir, index, versionFacts) & OBSERVABLE) === 0
-		)
-			return;
+		if (body.halves.has(index) || isUnneeded(index)) return;
 		switch (op) {
 			case Op.Phi:
 			case Op.Number:
@@ -9503,30 +9509,35 @@ function encode<Relocation>(
 			case Op.Layout: {
 				const at = locationOf(index);
 				const to = at >= 0 && at < DOUBLE_BASE ? at : CELL;
-				const done = asm.label();
-				let object: General = CELL;
-				if (ir.op[a] === Op.Cell) object = readBoxed(a, CELL);
+				const failed = asm.label();
+				let object = to;
+				if (ir.op[a] === Op.Cell) object = readBoxed(a, to);
 				else {
 					const value = readBoxed(a, T1);
-					if (boxedKindsHere(a) !== Type.object) {
-						const other = asm.label();
+					if (boxedKindsHere(a) !== Type.object)
 						asm.branch64Constant(
 							"lo",
 							value,
 							BigInt(Value.objectClass) << 48n,
 							TAG,
-							other,
+							failed,
 						);
-						laterAt(other, () => {
-							asm.zero(to);
-							asm.jump(done);
-						});
-					}
-					asm.payload(CELL, value);
+					asm.payload(to, value);
 				}
-				asm.addressIfLayout(to, object, layoutSymbols(ir.names[ir.b[index]!]!));
+				asm.branchUnlessLayout(object, layoutSymbols(ir.names[ir.b[index]!]!), failed);
+				asm.move64(to, object);
+				if (isAccessBy(index, index + 1)) {
+					commitGeneral(index, to);
+					looked = { proof: index, failed, cell: to };
+					return;
+				}
+				const done = asm.label();
 				asm.bind(done);
 				commitGeneral(index, to);
+				laterAt(failed, () => {
+					asm.zero(to);
+					asm.jump(done);
+				});
 				return;
 			}
 			case Op.String: {
@@ -10050,11 +10061,28 @@ function encode<Relocation>(
 	/** Where an object with the layout that `proof` looks for has field `name`. */
 	const provenField = (proof: number, name: string): number =>
 		OBJECT_COMPACT_FIELDS_OFFSET + 8 * slotIn(ir.names[ir.b[proof]!]!, name);
-	/** A store to a field of an object with a proven layout. */
-	const emitProvenWrite = (index: number, proof: number, stored: number) => {
+	/**
+	 * Has the object of a `Layout` in a register, or goes to `miss`. The first access by it
+	 * has to end the proof there, as nothing else did.
+	 */
+	const openProven = (
+		proof: number,
+	): { cell: General; miss: Label; isFirst: boolean } => {
+		const found = looked;
+		looked = undefined;
+		if (found !== undefined)
+			return { cell: found.cell, miss: found.failed, isFirst: true };
 		const miss = asm.label();
 		const cell = readBoxed(proof, CELL);
 		asm.branchZero64(cell, true, miss);
+		return { cell, miss, isFirst: false };
+	};
+	/** Whether operation `index` goes by `proof`, which comes right before it. */
+	const isAccessBy = (proof: number, index: number): boolean =>
+		ir.a[index] === proof && takesCell(ir, index) && !isUnneeded(index);
+	/** A store to a field of an object with a proven layout. */
+	const emitProvenWrite = (index: number, proof: number, stored: number) => {
+		const { cell, miss, isFirst } = openProven(proof);
 		const value = readBoxed(stored, ARG3);
 		const offset = provenField(proof, ir.names[ir.b[index]!]!);
 		const barrier = asm.label();
@@ -10074,6 +10102,7 @@ function encode<Relocation>(
 			asm.jump(done);
 		});
 		laterAt(miss, () => {
+			if (isFirst) endProof(proof);
 			emitNamedWrite(index, index, proof, stored, ir.op[index] === Op.SetNamed);
 			asm.jump(done);
 		});
@@ -10410,16 +10439,15 @@ function encode<Relocation>(
 				}
 				if (op === Op.GetNamed && ir.op[a] === Op.Layout && !proofMissed) {
 					shared.named.sites++;
-					const miss = asm.label();
+					const { cell, miss, isFirst } = openProven(a);
 					const done = asm.label();
-					const cell = readBoxed(a, CELL);
-					asm.branchZero64(cell, true, miss);
 					const at = locationOf(index);
 					const to = at >= 0 && at < DOUBLE_BASE ? at : ROW;
 					asm.load64(to, cell, provenField(a, ir.names[b]!));
 					resultBoxed(index, to);
 					asm.bind(done);
 					laterAt(miss, () => {
+						if (isFirst) endProof(a);
 						emitProperty(block, index, true);
 						asm.jump(done);
 					});

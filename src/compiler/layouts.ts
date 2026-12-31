@@ -104,13 +104,24 @@ const MOST_FIELDS = 128;
 /** The layouts with one name that a guess by names looks into. */
 const MOST_PLACES = 64;
 
+const HASH = 0x23;
+const COMMA = 0x2c;
+const DIGITS = 0x30;
+
 /**
  * Whether a property of this name is one that the runtime can look up in a layout. An index
  * has no place in the shape of an object, and `__proto__` can be the prototype. What starts as
  * `PRIVATE_FIELD` does is left out.
  */
 function isField(name: string): boolean {
-	return name !== "__proto__" && /^(?![\d#])[\x20-\x2b\x2d-\x7e]{1,255}$/.test(name);
+	if (name.length === 0 || name.length > 255 || name === "__proto__") return false;
+	const first = name.charCodeAt(0);
+	if (first === HASH || (first >= DIGITS && first < DIGITS + 10)) return false;
+	for (let at = 0; at < name.length; at++) {
+		const code = name.charCodeAt(at);
+		if (code < 0x20 || code > 0x7e || code === COMMA) return false;
+	}
+	return true;
 }
 
 /**
@@ -123,6 +134,13 @@ export function mayHaveLayout(ir: FamilyIr, value: number): boolean {
 	return !isConstant(op) && op !== Op.Global && op !== Op.Closure;
 }
 
+/** What a value is to `describeLayouts`. */
+const UNSEEN = 0;
+const NO_OBJECT = 1;
+const LITERAL = 2;
+const INSTANCE = 3;
+const SEVERAL_NAMES = 4;
+
 /** Describes one family. `originOf` tells where a value comes from. */
 export function describeLayouts(
 	analysis: Pick<FamilyAnalysis, "ir" | "blockOf" | "predecessors">,
@@ -132,8 +150,11 @@ export function describeLayouts(
 	const { ir, blockOf } = analysis;
 	const { op, a, b, c, operands } = ir;
 	const literals = new Map<number, Set<string>>();
-	/** One name needs no set, and no layout is worth a look for it. */
-	const uses = new Map<number, string | Set<string>>();
+	/** Per value, its part in this: one of the numbers below, or ~name for the only one read. */
+	const parts = new Int32Array(ir.length);
+	/** The names of the values that have several. No layout is worth a look for one. */
+	const uses = new Map<number, Set<string>>();
+	const ownNames = new Set<string>();
 	/** Literals whose names most likely end up in another object. */
 	const merged = new Set<number>();
 	const returns: Array<number> = [];
@@ -171,6 +192,7 @@ export function describeLayouts(
 				break;
 			case Op.Object:
 				literals.set(index, literalNames(ir, index));
+				parts[index] = LITERAL;
 				break;
 			case Op.This:
 				hasThis = true;
@@ -182,17 +204,22 @@ export function describeLayouts(
 			case Op.SetNamed:
 			case Op.SetNamedSloppy: {
 				const value = a[index]!;
-				if (!mayHaveLayout(ir, value)) break;
-				const name = ir.names[b[index]!]!;
-				if (literals.has(value)) {
-					if (op[index] !== Op.GetNamed) addToLiteral(value, index, name);
-					break;
+				const name = b[index]!;
+				const part = parts[value]!;
+				if (part === UNSEEN)
+					parts[value] = !mayHaveLayout(ir, value)
+						? NO_OBJECT
+						: isOnInstance(ir, value)
+							? INSTANCE
+							: ~name;
+				else if (part === SEVERAL_NAMES) uses.get(value)!.add(ir.names[name]!);
+				else if (part === LITERAL) {
+					if (op[index] !== Op.GetNamed) addToLiteral(value, index, ir.names[name]!);
+				} else if (part < 0 && part !== ~name) {
+					uses.set(value, new Set([ir.names[~part]!, ir.names[name]!]));
+					parts[value] = SEVERAL_NAMES;
 				}
-				const key = isOnInstance(ir, value) ? -1 : value;
-				const names = uses.get(key);
-				if (names === undefined) uses.set(key, name);
-				else if (typeof names === "object") names.add(name);
-				else if (names !== name) uses.set(key, new Set([names, name]));
+				if (parts[value] === INSTANCE) ownNames.add(ir.names[name]!);
 				break;
 			}
 			case Op.Runtime: {
@@ -203,6 +230,7 @@ export function describeLayouts(
 					for (let at = 2; at < c[index]!; at += 2)
 						addField(names, stringOf(operands[first + at]!));
 					literals.set(index, names);
+					parts[index] = LITERAL;
 				} else if (
 					c[index]! > 0 &&
 					literals.has(operands[first]!) &&
@@ -238,9 +266,9 @@ export function describeLayouts(
 			// A method can add a field too, but most do so on some ways through them.
 			((adds.length > 0 && adds[0] !== LOOSE) || receiver.includes(self)));
 	const described: Array<LayoutUse> = [];
+	// A constructor finds its object without most of the fields that it is to have.
+	if (!constructs && ownNames.size > 1) uses.set(-1, ownNames);
 	for (const [value, used] of uses) {
-		// A constructor finds its object without most of the fields that it is to have.
-		if (typeof used === "string" || (value < 0 && constructs)) continue;
 		const names = [...used].filter(isField);
 		if (names.length < 2) continue;
 		const object = value < 0 ? receiver : (functionsOf(originOf(value)) ?? []);

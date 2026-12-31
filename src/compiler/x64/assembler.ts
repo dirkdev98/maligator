@@ -597,8 +597,8 @@ export class Assembler {
 	}
 
 	/**
-	 * Reserves room before a jump, or before the comparison that it runs as one with. Nothing
-	 * else knows where that is yet: it has no relocation, and a label after it ends the pair.
+	 * Reserves room before a jump, or before the comparison that it runs as one with. Only a
+	 * relocation of that knows where it is yet, as a label after it ends the pair.
 	 */
 	#makeRoom(isConditional: boolean): void {
 		const out = this.#out;
@@ -608,6 +608,8 @@ export class Assembler {
 		while (out.size + ROOM_SIZE > out.bytes.length) out.grow();
 		out.bytes.copyWithin(from + ROOM_SIZE, from, out.size);
 		out.size += ROOM_SIZE;
+		const last = this.#relocations.at(-1);
+		if (last !== undefined && last.offset >= from) last.offset += ROOM_SIZE;
 		this.#fixups.push(from, ROOM);
 		this.#hasRoom = true;
 	}

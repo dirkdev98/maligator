@@ -239,14 +239,13 @@ export interface Machine<Relocation = unknown> {
 	/** Reads a word at a fixed offset from a symbol. */
 	loadSymbol32(to: General, symbol: string, offset: number): void;
 	/**
-	 * `to` = `object`, the address of an object, if the number in its shape word is one of the
-	 * `count` from `number` on, and else 0. Both are symbols with those values. Clobbers TAG and
-	 * LOADED.
+	 * Branches unless the number in the shape word of the object at address `object` is one of
+	 * the `count` from `number` on. Both are symbols with those values. Clobbers TAG.
 	 */
-	addressIfLayout(
-		to: General,
+	branchUnlessLayout(
 		object: General,
 		layout: { readonly number: string; readonly count: string },
+		to: Label,
 	): void;
 
 	// Memory: a base and a signed byte offset, or a base and an index

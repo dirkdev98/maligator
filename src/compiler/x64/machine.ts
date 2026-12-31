@@ -72,7 +72,7 @@ export const roles: Roles = {
 	CYCLE_DOUBLE: 13,
 };
 
-const { TAG, VM, D3, LOADED } = roles;
+const { TAG, VM, D3 } = roles;
 const SCRATCH = 14;
 const OTHER_SCRATCH = 15;
 const PAGE = 4096;
@@ -388,17 +388,15 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.loadNarrowAt(1, false, to, base, offset);
 	}
 
-	addressIfLayout(
-		to: number,
+	branchUnlessLayout(
 		object: number,
 		{ number, count }: { number: string; count: string },
+		to: number,
 	): void {
 		this.load16(TAG, object, OBJECT_LAYOUT_OFFSET);
 		this.#asm.aluSymbol("sub", TAG, number);
-		this.zero(LOADED);
-		this.move64(to, object);
 		this.#asm.aluSymbol("cmp", TAG, count);
-		this.#asm.cmov(Cc.ae, 64, to, LOADED);
+		this.#asm.jcc(Cc.ae, to);
 	}
 
 	load16(to: number, base: number, offset: number): void {

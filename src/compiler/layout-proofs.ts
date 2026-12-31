@@ -5,7 +5,6 @@ import { firstBlock, homeFinder } from "./homes.ts";
 import {
 	hasLoop,
 	isConstant,
-	isGuardedCall,
 	layoutText,
 	Op,
 	PRIVATE_FIELD,
@@ -25,31 +24,37 @@ const RECEIVER = -1;
 /** Methods that a call most likely does right where it is. */
 const HAS_OWN_CODE: ReadonlySet<string> = new Set(["pop", "push"]);
 
+/** What may end a proof, as most operations don't and a function has many. */
+const MAY_END = new Uint8Array(256);
+for (const op of [
+	Op.Call,
+	Op.CallValue,
+	Op.CallMethod,
+	Op.AccessorCall,
+	Op.GuardedCallValue,
+	Op.GuardedCallMethod,
+	Op.SetGlobal,
+	Op.ModuleInitialize,
+	Op.Runtime,
+])
+	MAY_END[op] = 1;
+
 /**
  * Whether what comes after an operation can't count on a proof from before it: its usual way
  * runs something that may change any object. Another operation may do so where it misses, and
  * takes the proof away there.
  */
 function endsProofs(ir: FamilyIr, index: number): boolean {
-	const op = ir.op[index]!;
-	switch (op) {
-		case Op.Call:
-		case Op.CallValue:
-		case Op.AccessorCall:
-		case Op.SetGlobal:
-		case Op.ModuleInitialize:
-			return true;
+	switch (ir.op[index]) {
 		case Op.CallMethod: {
 			const method = ir.a[index]!;
 			return ir.op[method] !== Op.GetNamed || !HAS_OWN_CODE.has(ir.names[ir.b[method]!]!);
 		}
-		case Op.BuiltinCall:
-			return false;
 		case Op.Runtime:
 			if (callsCharCodeAt(ir, index)) return false;
 			return (runtimeEffects(ir.a[index]!) & (Effect.reenters | Effect.writes)) !== 0;
 		default:
-			return isGuardedCall(op);
+			return true;
 	}
 }
 
@@ -66,7 +71,7 @@ function sinceWhen(
 	const last = new Int32Array(ir.blocks).fill(-1);
 	for (let block = 0; block < ir.blocks; block++)
 		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++)
-			if (endsProofs(ir, index)) {
+			if (MAY_END[ir.op[index]!] !== 0 && endsProofs(ir, index)) {
 				ends.push(index);
 				last[block] = index;
 			}
@@ -116,7 +121,6 @@ export function proveLayouts(
 	const accesses = new Map<number, Array<number>>();
 	for (let index = 0; index < ir.length; index++) {
 		if (!takesCell(ir, index)) continue;
-		if (ir.op[index] === Op.GetNamed && mayKnowMethod(ir, index)) continue;
 		const value = ir.a[index]!;
 		if (isConstructor && isOnInstance(ir, value)) continue;
 		if (!mayHaveLayout(ir, value)) continue;
@@ -134,7 +138,11 @@ export function proveLayouts(
 	>();
 	// One access pays for a look only when that is outside a loop that the access is in.
 	const least = hasLoop(ir) ? 1 : 2;
-	for (const [key, all] of accesses) {
+	for (const [key, every] of accesses) {
+		if (every.length < least) continue;
+		const all = every.filter(
+			(access) => ir.op[access] !== Op.GetNamed || !mayKnowMethod(ir, access),
+		);
 		if (all.length < least) continue;
 		const names = [...new Set(all.map(nameOf))];
 		const place = key === RECEIVER || isOnInstance(ir, key) ? THIS : placeOf(ir, key);
@@ -212,15 +220,17 @@ export function proveLayouts(
 	};
 	const texts = new Map<string, number>();
 	const changed: Array<number> = [];
+	// The last first, so that what comes before the others stays in its place.
+	found.sort((left, right) => right.before - left.before);
 	for (const { key, before, layout, inside } of found) {
 		let text = texts.get(layout);
 		if (text === undefined) texts.set(layout, (text = graph.names.push(layout) - 1));
 		const position = ir.position[before]!;
 		const value = key === RECEIVER ? add(Op.This, 0, 0, position) : key;
 		const proof = add(Op.Layout, value, text, position);
-		const body = graph.blocks[blockOf[before]!]!;
-		body.splice(
-			body.indexOf(before),
+		const block = blockOf[before]!;
+		graph.blocks[block]!.splice(
+			before - ir.blockStart[block]!,
 			0,
 			...(key === RECEIVER ? [value, proof] : [proof]),
 		);
