@@ -3518,18 +3518,18 @@ function encode<Relocation>(
 		}
 		const from = readBoxed(value, T0);
 		/** The types that no test has ruled out yet. */
-		let types = kindsHere(value);
-		if ((types & Type.object) !== 0 && types !== Type.object) {
-			// Objects have the highest words, so one comparison settles what most tests see.
-			types &= ~Type.object;
-			const least = BigInt(Value.objectClass) << 48n;
-			if ((types & ~NULLISH) === 0) {
-				decide(targets, (holds, to) =>
-					asm.branch64Constant(holds ? "hs" : "lo", from, least, TAG, to),
-				);
-				return;
-			}
-			asm.branch64Constant("hs", from, least, TAG, truthy);
+		const types = kindsHere(value);
+		const least = BigInt(Value.objectClass) << 48n;
+		if (
+			types !== Type.object &&
+			(types & Type.object) !== 0 &&
+			(types & ~(Type.object | NULLISH)) === 0
+		) {
+			// Objects have the highest words.
+			decide(targets, (holds, to) =>
+				asm.branch64Constant(holds ? "hs" : "lo", from, least, TAG, to),
+			);
+			return;
 		}
 		let left = types & ~(NULLISH | Type.boolean);
 		if (types === Type.boolean) {
@@ -3537,21 +3537,25 @@ function encode<Relocation>(
 			return;
 		}
 		if (left !== types) {
-			// True needs its own branch when a later test would inspect it as a different type.
+			// Null, undefined and false are next to each other, and most values that a program
+			// asks this about are one of them or true.
 			asm.constant64(TAG, Value.null);
 			asm.sub64(T1, from, TAG);
 			const hasBoolean = (types & Type.boolean) !== 0;
 			const last = Number((hasBoolean ? Value.false : Value.undefined) - Value.null);
-			if ((left & ~Type.symbol) === 0) {
+			if ((left & ~(Type.symbol | Type.object)) === 0) {
 				decide(targets, (holds, to) =>
 					asm.branch64Immediate(holds ? "hi" : "ls", T1, last, to),
 				);
 				return;
 			}
 			asm.branch64Immediate("ls", T1, last, falsy);
+			// True needs its own branch when a later test would inspect it as a different type.
 			if (hasBoolean)
 				asm.branch64Immediate("eq", T1, Number(Value.true - Value.null), truthy);
 		}
+		if ((left & Type.object) !== 0 && left !== Type.object)
+			asm.branch64Constant("hs", from, least, TAG, truthy);
 		left &= ~Type.object;
 		if ((left & Type.number) !== 0) {
 			left &= ~Type.number;
