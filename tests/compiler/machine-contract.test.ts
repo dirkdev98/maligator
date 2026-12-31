@@ -257,6 +257,31 @@ function contract(target: Target) {
 					(m) => m.xorRotated64(out, a, b, by),
 					[tag],
 				);
+			for (const by of [1, 13, 31]) {
+				const amount = BigInt(by);
+				binary(
+					`rotateRight32 of two ${by}`,
+					u32((u32(p) >> amount) | (u32(x) << (32n - amount))),
+					(m) => m.rotateRight32(out, a, b, by),
+					[tag],
+				);
+				for (const [kind, shifted] of [
+					["left", p << amount],
+					["right", i32(p) >> amount],
+					["rightUnsigned", u32(p) >> amount],
+				] satisfies Array<[Shift, bigint]>)
+					for (const [op, value] of [
+						["and", x & shifted],
+						["or", x | shifted],
+						["xor", x ^ shifted],
+					] satisfies Array<[Logical, bigint]>)
+						binary(
+							`logicalShifted32 ${op} ${kind} ${by}`,
+							u32(value),
+							(m) => m.logicalShifted32(op, out, a, b, kind, by),
+							[tag],
+						);
+			}
 			binary("add64Index", x + u32(p), (m) => m.add64Index(out, a, b), [tag]);
 			const rest = i32(x) - i32(p);
 			if (out !== b)
@@ -582,7 +607,19 @@ function contract(target: Target) {
 				unary(
 					`rotateRight32 ${by}`,
 					u32((u32(x) >> BigInt(by)) | (u32(x) << BigInt(32 - by))),
-					(m) => m.rotateRight32(to, from, by),
+					(m) => m.rotateRight32(to, from, from, by),
+					[tag],
+				);
+			for (const [at, bits] of [
+				[0, 8],
+				[3, 1],
+				[8, 24],
+				[31, 1],
+			] as const)
+				unary(
+					`extractBits32 ${at} ${bits}`,
+					(u32(x) >> BigInt(at)) & ((1n << BigInt(bits)) - 1n),
+					(m) => m.extractBits32(to, from, at, bits),
 				);
 			for (const mask of [1, 0xff, 0xff00, ~7, 0xf0f0f0f0, 0x8000_0001, 0x1234_5678]) {
 				const by = BigInt(mask);

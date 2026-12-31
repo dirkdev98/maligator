@@ -682,6 +682,8 @@ interface Plan {
 	readonly wrapped: Uint8Array;
 	/** When only the low bits of a division are read, the shift of its exact dividend. */
 	readonly quotientShifts?: Uint8Array;
+	/** By a logical operation, the shift that it does as well. */
+	readonly folds?: ReadonlyMap<number, Fold>;
 	readonly loop?: { readonly homes: LoopHomes; readonly cold: Plan };
 	/** `INT32` or `WIDE` for an integer, `DOUBLE` for another unboxed Number, else `BOXED`. */
 	readonly rep: Uint8Array;
@@ -743,15 +745,17 @@ interface Body {
 	readonly analysis: FamilyAnalysis;
 }
 
+/** The lowest 32 bits of the pair of `high` and `low`, which is one value in most, shifted. */
 interface Rotation {
-	readonly value: number;
+	readonly high: number;
+	readonly low: number;
 	/** By how many bits to the right, 1 to 31. */
 	readonly by: number;
 }
 
 /**
- * What `index` rotates when it joins `x << n` and `x >>> 32 - n`, which only it reads. No
- * operation is in between, so `x` is still where the second shift would read it.
+ * What `index` rotates when it joins `x << n` and `y >>> 32 - n`, which only it reads. No
+ * operation is in between, so `x` and `y` are still where those shifts would read them.
  */
 function rotationOf(analysis: FamilyAnalysis, index: number): Rotation | undefined {
 	const { ir } = analysis;
@@ -760,10 +764,9 @@ function rotationOf(analysis: FamilyAnalysis, index: number): Rotation | undefin
 	const right = left === a ? b : a;
 	if (ir.op[left] !== Op.ShiftLeft || ir.op[right] !== Op.ShiftRightUnsigned)
 		return undefined;
-	const value = ir.a[left]!;
+	const [high, low] = [ir.a[left]!, ir.a[right]!];
 	const [up, by] = [ir.b[left]!, ir.b[right]!];
-	if (ir.a[right] !== value || ir.op[up] !== Op.Number || ir.op[by] !== Op.Number)
-		return undefined;
+	if (ir.op[up] !== Op.Number || ir.op[by] !== Op.Number) return undefined;
 	const count = ir.constants[ir.a[by]!]! & 31;
 	if (count === 0 || (((ir.constants[ir.a[up]!]! | 0) + count) & 31) !== 0)
 		return undefined;
@@ -773,7 +776,7 @@ function rotationOf(analysis: FamilyAnalysis, index: number): Rotation | undefin
 	for (let between = index - 1; between > Math.min(left, right); between--)
 		if (between !== left && between !== right && !isConstant(ir.op[between]!))
 			return undefined;
-	return { value, by: count };
+	return { high, low, by: count };
 }
 
 /** Whether an operation is a call of a built-in that a branch can take the answer of. */
@@ -1168,22 +1171,74 @@ function handedOn(
 		let last = -1;
 		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++) {
 			if (isConstant(ir.op[index]!) || halves.has(index)) continue;
-			if (!onlyComputes(ir, index, integers, hazards)) {
+			const rotation = rotations.get(index);
+			const operands =
+				rotation === undefined
+					? [ir.a[index], ir.b[index]]
+					: [rotation.high, rotation.low];
+			if (
+				!onlyComputes(ir, index, integers, hazards) ||
+				(rotation !== undefined &&
+					operands.some((value) => integers[value!] === Integer.none))
+			) {
 				last = -1;
 				continue;
 			}
-			const rotated = rotations.get(index)?.value;
-			const isRead =
-				rotated === undefined
-					? ir.a[index] === last || ir.b[index] === last
-					: rotated === last;
-			const reads = rotated === undefined ? 1 : 2;
-			if (last >= 0 && isRead && userStart[last + 1]! - userStart[last]! === reads)
+			// Both halves of a rotation of one value read that.
+			const reads = rotation !== undefined && rotation.high === rotation.low ? 2 : 1;
+			if (
+				last >= 0 &&
+				operands.includes(last) &&
+				userStart[last + 1]! - userStart[last]! === reads
+			)
 				handed.set(last, index);
 			last = index;
 		}
 	}
 	return handed;
+}
+
+/** What a logical operation shifts itself on its way to the other operand. */
+interface Fold {
+	readonly shift: number;
+	readonly shifted: number;
+	readonly kind: Shift;
+	/** By 1 to 31. */
+	readonly by: number;
+	readonly other: number;
+	/** How many of the lowest bits it takes, when the other operand is a mask of those. */
+	readonly bits: number | undefined;
+}
+
+/**
+ * The shifts by a constant that are handed on to a logical operation, by that. It reads what
+ * they shift, which nothing in between can change, and leaves them without code.
+ */
+function foldShifts(
+	ir: FamilyIr,
+	{ rotations }: Body,
+	handed: ReadonlyMap<number, number>,
+): ReadonlyMap<number, Fold> {
+	const folds = new Map<number, Fold>();
+	for (const [shift, reader] of handed) {
+		const kind = SHIFTS[ir.op[shift]!];
+		const count = ir.b[shift]!;
+		if (kind === undefined || LOGICAL[ir.op[reader]!] === undefined) continue;
+		if (ir.op[count] !== Op.Number || rotations.has(reader)) continue;
+		const by = ir.constants[ir.a[count]!]! & 31;
+		if (by === 0) continue;
+		const other = ir.a[reader] === shift ? ir.b[reader]! : ir.a[reader]!;
+		let bits: number | undefined;
+		if (isConstant(ir.op[other]!)) {
+			if (ir.op[reader] !== Op.BitAnd || ir.op[other] !== Op.Number) continue;
+			bits = Math.log2(ir.constants[ir.a[other]!]! + 1);
+			// A mask that reaches past what the shift leaves would take copies of the sign.
+			if (!Number.isInteger(bits) || bits < 1 || kind === "left" || by + bits > 32)
+				continue;
+		}
+		folds.set(reader, { shift, shifted: ir.a[shift]!, kind, by, other, bits });
+	}
+	return folds;
 }
 
 /** Whether a call of `push` or `pop` has the one form that needs no call. */
@@ -1281,8 +1336,8 @@ function callClasses(
 	for (; index < ir.length; index++) {
 		if (CALLS_NOTHING[ir.op[index]!] !== 0) continue;
 		if (skipped !== undefined && skipped[blockOf[index]!] !== 0) continue;
-		const rotated = rotations.get(index)?.value;
-		classes[index] = callClassAt(ir, index, kindsOf, int32, guesses, rotated);
+		const rotation = rotations.get(index);
+		classes[index] = callClassAt(ir, index, kindsOf, int32, guesses, rotation);
 	}
 	return classes;
 }
@@ -1600,8 +1655,10 @@ function planVersions(
 	const placeHandoffs = (locations: Int16Array) => {
 		for (const [value, reader] of handoffs) {
 			const home = locations[reader]!;
-			const other = ir.b[reader]!;
+			const rotation = body.rotations.get(reader);
+			const other = rotation?.low ?? ir.b[reader]!;
 			const isSame =
+				rotation === undefined &&
 				ir.op[reader] === Op.BitOr &&
 				ir.op[other] === Op.Number &&
 				(ir.constants[ir.a[other]!]! | 0) === 0;
@@ -1609,6 +1666,7 @@ function planVersions(
 		}
 	};
 	placeHandoffs(allocation.location);
+	const folds = handed === undefined ? undefined : foldShifts(ir, body, handed);
 	const first: Plan = {
 		guesses: true,
 		types,
@@ -1620,6 +1678,7 @@ function planVersions(
 		rep: firstRep,
 		location: allocation.location,
 		volatileAcross: crossing(allocation.location),
+		...(folds !== undefined && folds.size > 0 ? { folds } : {}),
 	};
 	let doubles: Plan | undefined;
 	if (shadowClass && marked) {
@@ -1804,12 +1863,12 @@ function callClassAt(
 	kindsOf: (value: number) => number,
 	integers: Uint8Array,
 	guesses: boolean,
-	rotated?: number,
+	rotation?: Rotation,
 ): CallClass {
 	const { none, miss, call } = CallClass;
 	const op = ir.op[index]!;
-	const a = rotated ?? ir.a[index]!;
-	const b = op === Op.BitNot ? a : (rotated ?? ir.b[index]!);
+	const a = rotation?.high ?? ir.a[index]!;
+	const b = op === Op.BitNot ? a : (rotation?.low ?? ir.b[index]!);
 	if (isInt32Operator(op)) {
 		if (int32OperandsInline(ir, [a, b], kindsOf, integers)) return none;
 		if (
@@ -2151,7 +2210,9 @@ function planFunction(
 		// What an object converts to for the first shift, and that object for the second.
 		else if (
 			body.rotations.has(index) &&
-			analysis.types[body.rotations.get(index)!.value] !== Type.number
+			[body.rotations.get(index)!.high, body.rotations.get(index)!.low].some(
+				(value) => analysis.types[value] !== Type.number,
+			)
 		)
 			vectorBytes = Math.max(vectorBytes, 16);
 		// The key, for a `charCodeAt` that the runtime answers.
@@ -5304,10 +5365,10 @@ function encode<Relocation>(
 	};
 
 	/**
-	 * The rotation of `value` at `index` by the two shifts and in their order: an object gives
-	 * each a Number of its own, and a BigInt throws in the first.
+	 * The rotation at `index` by the two shifts and in their order: an object gives each a
+	 * Number of its own, and a BigInt throws in the first that has one.
 	 */
-	const rotateSlowly = (index: number, value: number, to: General) => {
+	const rotateSlowly = (index: number, to: General) => {
 		const [object, first] = [vectorWord(0), vectorWord(1)];
 		const early = Math.min(ir.a[index]!, ir.b[index]!);
 		const late = Math.max(ir.a[index]!, ir.b[index]!);
@@ -5316,10 +5377,11 @@ function encode<Relocation>(
 			callHelper(HELPERS.binary, (to) => asm.constant32(to, BINARY_CODES[ir.op[half]!]!));
 			checkException();
 		};
-		readInto(ARG2, value);
 		// The map of a call has the words that were stored for its own operation.
 		site = early;
+		readInto(ARG2, ir.a[late]!);
 		asm.storeFrame(ARG2, object);
+		if (ir.a[early] !== ir.a[late]) readInto(ARG2, ir.a[early]!);
 		shift(early);
 		site = late;
 		asm.storeFrame(RET, first);
@@ -5342,8 +5404,9 @@ function encode<Relocation>(
 	const emitBitwise = (index: number) => {
 		const op = ir.op[index]!;
 		const rotation = body.rotations.get(index);
-		const a = rotation?.value ?? ir.a[index]!;
-		const b = op === Op.BitNot ? a : (rotation?.value ?? ir.b[index]!);
+		const fold = current.folds?.get(index);
+		const a = fold?.other ?? rotation?.high ?? ir.a[index]!;
+		const b = op === Op.BitNot ? a : (fold?.shifted ?? rotation?.low ?? ir.b[index]!);
 		const slow = asm.label();
 		const back = asm.label();
 		const done = asm.label();
@@ -5357,10 +5420,19 @@ function encode<Relocation>(
 			(kindsHere(value) & Type.number) !== 0;
 		// The encoder knows less past a label, so one that nothing jumps to isn't bound.
 		const helps = !int32OperandsInline(ir, [a, b], kindsHere, current.integers);
-		if (inline(a) && inline(b)) {
+		if (fold !== undefined) {
+			const { kind, by, bits } = fold;
+			const from = readInt(b, T0);
+			if (bits !== undefined) asm.extractBits32(dest, from, by, bits);
+			else {
+				const other = readInt(a, from === T0 ? T1 : T0);
+				asm.logicalShifted32(LOGICAL[op]!, dest, other, from, kind, by);
+			}
+		} else if (inline(a) && inline(b)) {
 			const left = toInt32(a, T0, slow);
 			const literal = op === Op.BitNot ? undefined : numericLiteral(b);
-			if (rotation !== undefined) asm.rotateRight32(dest, left, rotation.by);
+			if (rotation !== undefined)
+				asm.rotateRight32(dest, left, a === b ? left : toInt32(b, T1, slow), rotation.by);
 			else if (op === Op.BitNot) asm.not32(dest, left);
 			else if (literal === undefined || !emitBitwiseImmediate(index, dest, left, literal))
 				bitwise(op, dest, left, toInt32(b, T1, slow));
@@ -5393,7 +5465,7 @@ function encode<Relocation>(
 		asm.bind(done);
 		laterAt(slow, () => {
 			if (rotation !== undefined) {
-				rotateSlowly(index, a, dest);
+				rotateSlowly(index, dest);
 				asm.jump(back);
 				return;
 			}
@@ -10456,6 +10528,12 @@ function encode<Relocation>(
 	const isUnneeded = (index: number): boolean =>
 		locationOf(index) === NO_LOCATION &&
 		(effectsOf(ir, index, versionFacts) & OBSERVABLE) === 0;
+	/** Whether the operation that alone reads a shift does that itself. */
+	const isFolded = (index: number): boolean => {
+		if (SHIFTS[ir.op[index]!] === undefined) return false;
+		const { userStart, users } = analysis.uses;
+		return current.folds!.get(users[userStart[index]!]!)?.shift === index;
+	};
 	const emitOperation = (block: number, index: number) => {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
@@ -10463,6 +10541,7 @@ function encode<Relocation>(
 		const c = ir.c[index]!;
 		site = index;
 		if (body.halves.has(index) || isUnneeded(index)) return;
+		if (current.folds !== undefined && isFolded(index)) return;
 		switch (op) {
 			case Op.Phi:
 			case Op.Number:

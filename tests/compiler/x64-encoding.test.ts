@@ -245,6 +245,9 @@ function cases(): Array<Case> {
 			add(`${op} ${name(register, 64)}, 0x30`, (asm) => asm.shift(op, 64, register, 48));
 			add(`${op} ${name(register, 32)}, cl`, (asm) => asm.shiftCl(op, 32, register));
 		}
+		add(`shrd ${name(register, 32)}, ${name(15 - register, 32)}, 0x1f`, (asm) =>
+			asm.shrd(register, 15 - register, 31),
+		);
 		add(`bt ${name(register, 64)}, 0x3f`, (asm) => asm.bt(register, 63));
 	}
 	for (const op of Object.keys(SSE) as Array<SseOp>) {
@@ -629,6 +632,7 @@ describe("the upper half of a register", () => {
 		["sub r32, imm", (asm) => asm.aluImm("sub", 32, R12, 1)],
 		["neg r32", (asm) => asm.unary("neg", 32, R12)],
 		["shr r32, imm", (asm) => asm.shift("shr", 32, R12, 3)],
+		["shrd r32, r32, imm", (asm) => asm.shrd(R12, RAX, 3)],
 		["imul r32, r32", (asm) => asm.imul(32, R12, RAX)],
 	])("is zero after `%s`", (_, before) => {
 		expect(isNarrow(before)).toBe(true);

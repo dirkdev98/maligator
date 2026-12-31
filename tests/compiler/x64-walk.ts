@@ -59,6 +59,7 @@ const UPDATES = new Set([
 	"not",
 	"shl",
 	"shr",
+	"shrd",
 	"rol",
 	"ror",
 	"sar",

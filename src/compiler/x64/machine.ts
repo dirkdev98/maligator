@@ -748,6 +748,25 @@ export class X64Machine implements Machine<X64Relocation> {
 		return true;
 	}
 
+	logicalShifted32(
+		op: Logical,
+		to: number,
+		a: number,
+		b: number,
+		kind: Shift,
+		by: number,
+	): void {
+		this.move32(TAG, b);
+		this.#asm.shift(SHIFT_OPS[kind], 32, TAG, by);
+		this.#commute32(op, to, a, TAG);
+	}
+
+	extractBits32(to: number, a: number, from: number, bits: number): void {
+		if (to !== a) this.move32(to, a);
+		if (from > 0) this.#asm.shift("shr", 32, to, from);
+		if (from + bits < 32) this.#asm.aluImm("and", 32, to, (2 ** bits - 1) | 0);
+	}
+
 	xorRotated64(to: number, a: number, b: number, by: number): void {
 		this.move64(TAG, b);
 		this.#asm.shift("ror", 64, TAG, by);
@@ -787,9 +806,12 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.shift(SHIFT_OPS[kind], 32, to, by);
 	}
 
-	rotateRight32(to: number, a: number, by: number): void {
-		if (to !== a) this.move32(to, a);
-		this.#asm.shift("ror", 32, to, by);
+	rotateRight32(to: number, high: number, low: number, by: number): void {
+		const reg = to === high && high !== low ? TAG : to;
+		if (reg !== low) this.move32(reg, low);
+		if (high === low) this.#asm.shift("ror", 32, reg, by);
+		else this.#asm.shrd(reg, high, by);
+		if (reg !== to) this.move32(to, reg);
 	}
 
 	add32(to: number, a: number, b: number, overflow?: number): void {

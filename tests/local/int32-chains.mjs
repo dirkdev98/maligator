@@ -99,8 +99,33 @@ const rotateHalfKept = (x) => {
 	return ((low | (value >>> 23)) + low) | 0;
 };
 
+const joinHalves = (high, low) => (high << 5) | (low >>> 27);
+const joinHalvesBackwards = (high, low) => (low >>> 11) ^ (high << 21);
+const joinNumbers = (high, low) => {
+	const [x, y] = [+high, +low];
+	return (x << 14) | (y >>> 18);
+};
+
+function shiftsJoined(a, b) {
+	a |= 0;
+	b |= 0;
+	let sum = 0;
+	for (let i = 0; i < 6; i++) {
+		a ^= a >>> 3;
+		sum = (sum + (b ^ (a << 7))) | 0;
+		b = (b | (a >> 5)) ^ i;
+		sum ^= ((a >>> 8) & 255) + ((b >> 24) & 255) + ((b >> 4) & 0xf);
+		sum = (sum & (b >>> 1)) ^ ((a >> 30) & 0xf);
+		a = (a << 1) & 0xffff & (b >>> 0);
+		sum += (a >>> 0) & 0xffffffff;
+		a = (a ^ (sum << 3) ^ (sum >>> 9)) | 0;
+	}
+	return `${a} ${b} ${sum}`;
+}
+
 for (const a of EDGES)
 	for (const b of EDGES) {
+		log.push(shiftsJoined(a, b));
 		log.push(mixed(a, b, a ^ b), twoSums(a, b, b, a), twoSums(a, a, b, ~b));
 		log.push(
 			[nearLimit, pastLimit, zeroed, shared, remainder, compared, rotateOther]
@@ -166,5 +191,28 @@ for (const rotated of [
 	])
 		report(rotated.name, () => rotated(value));
 log.push(conversions);
+
+const order = [];
+const told = (name, value) => ({
+	valueOf() {
+		order.push(name);
+		return value;
+	},
+});
+const OPERANDS = [
+	() => 0x12345678,
+	() => -7.5,
+	() => "9",
+	() => 3n,
+	() => told("object", 0x7654321),
+	() => told("bigint", 7n),
+	() => Symbol.iterator,
+];
+for (const join of [joinHalves, joinHalvesBackwards, joinNumbers])
+	for (const high of OPERANDS)
+		for (const low of OPERANDS) {
+			report(join.name, () => join(high(), low()));
+			log.push(order.splice(0).join());
+		}
 
 console.log(log.join("\n"));

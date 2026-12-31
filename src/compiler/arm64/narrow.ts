@@ -5,6 +5,7 @@ import type {
 	General,
 	IntegerKind,
 	Label,
+	Logical,
 	Roles,
 	Rounding,
 	Relation,
@@ -215,6 +216,23 @@ class NarrowArm64Machine extends Arm64Machine {
 	override shift32(kind: Shift, to: General, a: General, by: General): void {
 		super.shift32(kind, to, a, by);
 		this.#spoilBut(to, by === T1 ? [TAG] : [TAG, T1]);
+	}
+
+	override logicalShifted32(
+		op: Logical,
+		to: General,
+		a: General,
+		b: General,
+		kind: Shift,
+		by: number,
+	): void {
+		super.logicalShifted32(op, to, a, b, kind, by);
+		this.#spoil([TAG]);
+	}
+
+	override rotateRight32(to: General, high: General, low: General, by: number): void {
+		super.rotateRight32(to, high, low, by);
+		this.#spoil([TAG]);
 	}
 
 	override remainder32(to: General, a: General, b: General): void {

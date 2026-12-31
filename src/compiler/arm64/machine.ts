@@ -66,6 +66,7 @@ import {
 	eon,
 	eorRotated,
 	eorW,
+	extrW,
 	fabs,
 	fadd,
 	fcmp,
@@ -110,6 +111,7 @@ import {
 	ldrW,
 	ldur,
 	LR,
+	logicalShiftedW,
 	logicalWImm,
 	lslvW,
 	lslW,
@@ -129,7 +131,6 @@ import {
 	orrImm,
 	orrW,
 	RET as RETURN,
-	rorW,
 	scvtfW,
 	scvtfX,
 	sdiv,
@@ -164,6 +165,7 @@ import {
 	tstWImm,
 	ucvtfW,
 	ZR,
+	ubfxW,
 } from "./assembler.ts";
 import type { Condition, Relocation } from "./assembler.ts";
 
@@ -802,6 +804,21 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		return true;
 	}
 
+	logicalShifted32(
+		op: Logical,
+		to: General,
+		a: General,
+		b: General,
+		kind: Shift,
+		by: number,
+	): void {
+		this.emit(logicalShiftedW(op, to, a, b, kind, by));
+	}
+
+	extractBits32(to: General, a: General, from: number, bits: number): void {
+		this.emit(ubfxW(to, a, from, bits));
+	}
+
 	xorRotated64(to: General, a: General, b: General, by: number): void {
 		this.emit(eorRotated(to, a, b, by));
 	}
@@ -830,8 +847,8 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		else this.emit(lsrW(to, a, by));
 	}
 
-	rotateRight32(to: General, a: General, by: number): void {
-		this.emit(rorW(to, a, by));
+	rotateRight32(to: General, high: General, low: General, by: number): void {
+		this.emit(extrW(to, high, low, by));
 	}
 
 	add32(to: General, a: General, b: General, overflow?: Label): void {

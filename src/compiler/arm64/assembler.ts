@@ -460,11 +460,35 @@ export function asrW(d: Register, n: Register, shift: number): number {
 	return (0x13007c00 | (shift << 16) | (register(n) << 5) | register(d)) >>> 0;
 }
 
-/** ROR w<d>, w<n>, #shift, which is EXTR with one source. */
-export function rorW(d: Register, n: Register, shift: number): number {
-	unsigned(shift, 5, "ror shift");
-	const from = register(n);
-	return (0x13800000 | (from << 16) | (shift << 10) | (from << 5) | register(d)) >>> 0;
+const LOGICAL_SHIFTED_W = { and: 0x0a000000, or: 0x2a000000, xor: 0x4a000000 } as const;
+const SHIFTED_BY = { left: 0, rightUnsigned: 1, right: 2 } as const;
+
+/** AND, ORR or EOR w<d>, w<n>, w<m>, LSL, LSR or ASR #shift */
+export function logicalShiftedW(
+	op: keyof typeof LOGICAL_SHIFTED_W,
+	d: Register,
+	n: Register,
+	m: Register,
+	kind: keyof typeof SHIFTED_BY,
+	shift: number,
+): number {
+	unsigned(shift, 5, "logical shift");
+	const from = (SHIFTED_BY[kind] << 22) | (register(m) << 16) | (shift << 10);
+	return (LOGICAL_SHIFTED_W[op] | from | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** UBFX w<d>, w<n>, #lsb, #width */
+export function ubfxW(d: Register, n: Register, lsb: number, width: number): number {
+	if (!(lsb >= 0 && width >= 1 && lsb + width <= 32)) fail(`ubfx ${lsb} ${width}`);
+	const field = (lsb << 16) | ((lsb + width - 1) << 10);
+	return (0x53000000 | field | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** EXTR w<d>, w<n>, w<m>, #shift, which is a ROR where both sources are one register. */
+export function extrW(d: Register, n: Register, m: Register, shift: number): number {
+	unsigned(shift, 5, "extr shift");
+	const from = (register(m) << 16) | (shift << 10) | (register(n) << 5);
+	return (0x13800000 | from | register(d)) >>> 0;
 }
 
 /** MOV to or from SP, which the ORR form of MOV cannot name: ADD x<d>, x<n>, #0. */
