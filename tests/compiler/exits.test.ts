@@ -923,7 +923,7 @@ console.log(new Box().read(() => {}, deep({ left: { right: { left: { right: {} }
 	});
 
 	test("share what a function may grow with the bodies copied into it", () => {
-		const calls = "g(deep(a), deep(b));";
+		const calls = "g(deep(a), deep(b));".repeat(2);
 		expect(unguarded(several, calls)).toBeGreaterThan(
 			unguarded(several, calls.replaceAll("deep", "g")),
 		);
@@ -1019,7 +1019,7 @@ new Box().read(() => {})
 	});
 
 	test("take no more code than the limit counts for one", () => {
-		const unguardedRead = several + 4;
+		const unguardedRead = 2 * several;
 		const objects = new Map(
 			[1, 2, 3, 4, unguardedRead - 1, unguardedRead].map((reads) => [
 				reads,

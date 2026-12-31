@@ -256,7 +256,7 @@ export const use = (i) => store.add(i, { size: i })`,
 
 test("a call without room for the fields takes the result for the object that it is", () => {
 	const calls = Array.from(
-		{ length: 4 },
+		{ length: LIMITS.standard.growth.least / 12 },
 		(_, at) =>
 			`const o${at} = things[(i + ${at}) % 2].make(i); if (o${at}) out.push(o${at}.b)`,
 	);

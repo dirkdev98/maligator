@@ -4,6 +4,7 @@ import {
 	edit,
 	expectConsumedFamilies,
 	kept,
+	mark,
 	pack,
 	rebuild,
 	setupIncrementalTests,
@@ -33,15 +34,15 @@ exports.noise = function noise() { return ${noise} }
 	const numbers = (
 		a: string,
 		b: string,
-	) => `${kept}export function A(s) { mark(); return ${a} }
-export function B(s) { mark(); return ${b} }
+	) => `${kept}export function A(s) { ${mark} return ${a} }
+export function B(s) { ${mark} return ${b} }
 `;
 	const forwarding = (read: "A" | "B") => `import { A, B } from "./numbers.js"
-export function read(s) { return ${read}(s) }
+${kept}export function read(s) { ${mark} return ${read}(s) }
 `;
 	const store = (at: string, noise = 1) => `${kept}export class Store {
 	constructor(base) { this.base = base }
-	at(i) { mark(); return ${at} }
+	at(i) { ${mark} return ${at} }
 	noise() { return ${noise} }
 }
 `;
@@ -62,9 +63,9 @@ ${members}`;
 		result: string,
 		passed = "+i",
 		noise = 1,
-	) => `${kept}export function scale(a, b) { mark(); return ${result} }
-export function use(i) { return scale(${passed}, 2) + 1 }
-export function label(i) { return [scale(i, 2)] }
+	) => `${kept}export function scale(a, b) { ${mark} return ${result} }
+export function use(i) { ${mark} return scale(${passed}, 2) + 1 }
+export function label(i) { ${mark} return [scale(i, 2)] }
 export function noise() { return ${noise} }
 `;
 	const sorting = (order: string, passed = "ascending", noise = 1) => `
@@ -80,9 +81,9 @@ export function use(i) { return [scale(i, 2)] }
 export function noise() { return ${noise} }
 export class Box { constructor(of) { this.of = of } get(key) { return this.of[key] } }
 `;
-	/** Too long for a copy unless a constant picks the field. */
+	/** Too long for a copy unless a constant picks the field, and just short enough to offer one. */
 	const picking = (last: string, noise = 1) => `export function pick(record, name) {
-	${Array.from({ length: LIMITS.standard.copy / 4 }, (_, at) => `if (name === "f${at}") return record.f${at}`).join("\n\t")}
+	${Array.from({ length: LIMITS.standard.copy / 4 - 3 }, (_, at) => `if (name === "f${at}") return record.f${at}`).join("\n\t")}
 	if (name === "from") return record.from
 	if (name === "to") return record.to
 	if (name === "by") return record.by
@@ -109,7 +110,7 @@ export function back() { return same(${zero}) }
 	const making = (
 		constructor: string,
 		noise = 1,
-	) => `${kept}export ${constructor.replace("BODY", `mark(); this.all = [${passing.map((name) => `value.${name}`).join(", ")}]; this.value = value`)}
+	) => `${kept}export ${constructor.replace("BODY", `${mark} this.all = [${passing.map((name) => `value.${name}`).join(", ")}]; this.value = value`)}
 export function noise() { return ${noise} }
 `;
 	const wide = Array.from({ length: 12 }, (_, at) => `record.r${at}`).join(" + ");
@@ -371,7 +372,7 @@ console.log(use(7), other(7), typeof A)
 				"numbers.js": numbers("s | 0", "s | 0"),
 				"parse.js": forwarding("A"),
 				"use.js": `import { read } from "./parse.js"
-export function use(s) { return read(s) + 1 }
+${kept}export function use(s) { ${mark} return read(s) + 1 }
 export function other(s) { return s + 1 }
 `,
 			},
@@ -402,8 +403,8 @@ for (const i of [7, 12]) console.log(use(i), label(i), area(i), other(i))
 `,
 				"scale.js": scaling("a * b - 1"),
 				"use.js": `import { scale } from "./scale.js"
-export function area(i) { return scale(+i, 3) + 1 }
-export function other(i) { return scale(i, 3) }
+${kept}export function area(i) { ${mark} return scale(+i, 3) + 1 }
+export function other(i) { ${mark} return scale(i, 3) }
 `,
 			},
 			edits: [

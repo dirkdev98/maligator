@@ -95,6 +95,7 @@ for (const [bytes, ops] of [
 			Op.PresentRead,
 			Op.FieldWrite,
 			Op.SiteMethod,
+			Op.SiteGetter,
 			// With the poll and the next chunk out of line.
 			Op.CountsBelow,
 		],

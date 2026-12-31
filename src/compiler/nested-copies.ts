@@ -43,7 +43,8 @@ export function copyWithin(
 			},
 			revisits,
 		);
-		if (placed.copies.size + placed.constructions.size === 0) break;
+		const { copies, chains, constructions } = placed;
+		if (copies.size + chains.size + constructions.size === 0) break;
 		family = copyFurther(family, unlinked, placed, revisits);
 	}
 	return family;
@@ -79,10 +80,12 @@ function callsWithin(
 	for (let at = 0; at < ir.length; at++) {
 		const code = ir.op[at]!;
 		const guarded = isGuardedCall(code);
-		if (!guarded && code !== Op.Call && !isConstruct(ir, at)) continue;
+		const reads = code === Op.GetNamed;
+		if (!guarded && !reads && code !== Op.Call && !isConstruct(ir, at)) continue;
 		const reached = within.get(ir.position[at]!);
+		if (reached === undefined || (reached.reads === true) !== reads) continue;
 		// A call that can reach several functions stays with the first of them.
-		if (reached === undefined || reached.targets.length !== 1) continue;
+		if (reached.targets.length !== 1 && !reads) continue;
 		if (guarded) {
 			op[at] = code === Op.GuardedCallMethod ? Op.CallMethod : Op.CallValue;
 			a[at] = ir.operands[b[at]!]!;

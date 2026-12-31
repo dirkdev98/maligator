@@ -17,7 +17,7 @@ import type { PackTarget } from "../../src/driver/pack.ts";
 import { compilerAbiAssertions } from "../../src/runtime-pack/compiler-abi.ts";
 
 type Helper = keyof typeof HELPERS;
-const privateHelpers = ["getNamed", "throw"] as const;
+const privateHelpers = ["getFixed", "getNamed", "throw"] as const;
 type PrivateHelper = (typeof privateHelpers)[number];
 export type HelperCounter =
 	| Helper

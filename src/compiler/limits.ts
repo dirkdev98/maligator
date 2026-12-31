@@ -44,13 +44,18 @@ export interface LimitsProfile {
 	/** The same for any other call. */
 	readonly copyPartialOnce: number;
 	/**
-	 * The largest body with calls of its own that a call which a loop repeats gets a copy of, in
-	 * operations that leave code. Those calls cost the same in either place, so it only saves the
-	 * one that it replaces.
+	 * The largest body with calls of its own that any call gets a copy of, in operations that
+	 * leave code. Those calls cost the same in either place, so it only saves the one that it
+	 * replaces.
 	 */
 	readonly calling: number;
-	/** The same for any other call. */
-	readonly callingOnce: number;
+	/**
+	 * The same for a body that can return without those calls, where a loop repeats the call
+	 * of it. It then saves most of what it takes, like one that makes none.
+	 */
+	readonly callingSeldom: number;
+	/** The same for any other call of such a body. */
+	readonly callingSeldomOnce: number;
 	/** The size of an entry for Numbers, in operations of the usual size, per call that asks for it. */
 	readonly entry: number;
 	/** The same for an entry that returns fields, each call of which makes one small object less. */
@@ -89,17 +94,18 @@ export interface Share {
 }
 
 const STANDARD: LimitsProfile = {
-	revisits: { percent: 25, least: 8, looping: 48 },
+	revisits: { percent: 25, least: 8, looping: 64 },
 	late: { percent: 100, least: 48, looping: 256 },
-	growth: { percent: 10, least: 48, looping: 448 },
+	growth: { percent: 10, least: 96, looping: 896 },
 	versions: { percent: 10, least: 48, looping: 224 },
-	copy: 40,
+	copy: 60,
 	copyOnce: 10,
 	copyConverting: 650,
-	copyPartial: 650,
+	copyPartial: 1300,
 	copyPartialOnce: 580,
-	calling: 12,
-	callingOnce: 8,
+	calling: 3,
+	callingSeldom: 32,
+	callingSeldomOnce: 12,
 	entry: 8,
 	record: 64,
 	running: 24,
@@ -116,17 +122,18 @@ export const LIMITS = {
 	apart: { ...STANDARD, placed: 0, repeated: 0, callback: 0, moved: 0 },
 	/** Twice as much of everything, to see what a program would gain before `standard` changes. */
 	wide: {
-		revisits: { percent: 50, least: 16, looping: 96 },
+		revisits: { percent: 50, least: 16, looping: 128 },
 		late: { percent: 200, least: 96, looping: 512 },
-		growth: { percent: 20, least: 96, looping: 896 },
+		growth: { percent: 20, least: 192, looping: 1792 },
 		versions: { percent: 20, least: 96, looping: 448 },
-		copy: 80,
+		copy: 120,
 		copyOnce: 20,
 		copyConverting: 1300,
-		copyPartial: 1300,
+		copyPartial: 2600,
 		copyPartialOnce: 1160,
-		calling: 24,
-		callingOnce: 16,
+		calling: 6,
+		callingSeldom: 64,
+		callingSeldomOnce: 24,
 		entry: 16,
 		record: 128,
 		running: 48,
@@ -153,6 +160,8 @@ export function shareOf(
  * each other have no last one.
  */
 export const CALLING_DEPTH = 1;
+/** The same for the getters that a read runs, whose bodies read others of the object. */
+export const GETTER_DEPTH = 2;
 
 /** Operations, operand occurrences and revisits a family contract may examine. */
 export const CONTRACT_WORK = 32_768;

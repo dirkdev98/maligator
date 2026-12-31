@@ -266,10 +266,10 @@ ${often("turn(+n, 3)")}`;
 		});
 
 		test("shares what a function may spend with taking its records apart", () => {
-			expect(conventions(turning(8, updating("let x = 0", "x")))).toEqual([
+			expect(conventions(turning(10, updating("let x = 0", "x")))).toEqual([
 				"0+1 -> number",
 			]);
-			expect(conventions(turning(8, updating("const p = { x: 0 }", "p.x")))).toEqual([
+			expect(conventions(turning(10, updating("const p = { x: 0 }", "p.x")))).toEqual([
 				expect.stringMatching(/boxed$/),
 			]);
 		});
