@@ -31,6 +31,8 @@ const ENCODINGS: ReadonlyArray<readonly [number, string]> = [
 	[A.cmpW(1, 2), "cmp w1, w2"],
 	[A.cmpWImm(3, 5), "cmp w3, #0x5"],
 	[A.cmnImm(4, 9), "cmn x4, #0x9"],
+	[A.arithmeticExtended("add", 1, 2, 3, true), "add x1, x2, w3, sxtw"],
+	[A.arithmeticExtended("sub", 1, 2, 3, false), "sub x1, x2, w3, uxtw"],
 	[A.asr(5, 6, 48), "asr x5, x6, #48"],
 	[A.lsr(5, 6, 63), "lsr x5, x6, #63"],
 	[A.rbit(5, 6), "rbit x5, x6"],

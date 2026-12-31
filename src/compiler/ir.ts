@@ -339,9 +339,10 @@ export const Op = {
 	 * the element needn't be one of that kind then. One that leaves without its element, or
 	 * that has no `ViewLength` since another one did, only finds one of that kind.
 	 *
-	 * With `STRING_VIEW` for a it is `string.charCodeAt(key)` for a key that is a Number, which
-	 * only a string gets here for, so it gives a Number in every version. Code that guesses reads
-	 * the unit at the base, and goes on with NaN after a key past the end.
+	 * With `STRING_VIEW` for a it is `string.charCodeAt(key)` for a key that is a Number. Code
+	 * that guesses reads the unit at the base, and goes on with NaN after a key past the end.
+	 * Only a string gets here, so it gives a Number in every version, unless the string is of a
+	 * `KeptRead`: without guesses that may give something else, whose own method is called.
 	 */
 	ViewRead: 95,
 	/**

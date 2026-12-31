@@ -43,6 +43,7 @@ import {
 	addUxtw,
 	andImm,
 	andW,
+	arithmeticExtended,
 	andWLowBits,
 	asr,
 	asrvW,
@@ -512,7 +513,7 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	move32(to: General, from: General): void {
-		this.emit(movW(to, from));
+		if (to !== from || !this.isNarrow(to)) this.emit(movW(to, from));
 	}
 
 	move64(to: General, from: General): void {
@@ -829,6 +830,16 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	add64Index(to: General, a: General, b: General): void {
 		this.emit(addUxtw(to, a, b));
+	}
+
+	arithmeticExtended64(
+		op: "add" | "sub",
+		to: General,
+		a: General,
+		b: General,
+		signed: boolean,
+	): void {
+		this.emit(arithmeticExtended(op, to, a, b, signed));
 	}
 
 	takeLowestBit64(index: General, bits: General): void {

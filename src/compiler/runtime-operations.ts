@@ -529,6 +529,13 @@ const OPERATIONS = [
 				0,
 				uses([0, 0, 0]),
 			),
+			{
+				...row(Type.undefined, ALLOCATES, uses(), { exception: "never" }),
+				by: "string",
+				auxiliary: true,
+				when: "only the message of the error needs the names",
+				engine: "native",
+			},
 			...dispatched(Type.undefined, RAISES, uses([0, 0, 0])),
 		],
 	},

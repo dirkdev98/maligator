@@ -64,6 +64,17 @@ test("masked keys share the least that another key can be, not what a mask allow
 	).toEqual([4, "nothing", "key", "key"]);
 });
 
+test("enough reads or stores with keys of their own share the largest that any can have", () => {
+	expect(
+		compares(
+			"sum ^= state[at & 15] ^ state[(at >> 4) & 15] ^ state[8 | (at & 7)] ^ state[at >>> 28];",
+		),
+	).toEqual([15, "nothing", "nothing", "nothing"]);
+	expect(
+		compares("state[0] = sum; state[1] = at; state[2] = sum; state[3] = sum ^ at;"),
+	).toEqual([3, "nothing", "nothing", "nothing"]);
+});
+
 test("an index that only a store needs isn't asked of others, since it may be past the end", () => {
 	expect(compares("state[9] = sum; sum ^= state[2] ^ state[7]; state[3] = sum;")).toEqual(
 		[9, 7, "nothing", "nothing"],

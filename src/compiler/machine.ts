@@ -363,6 +363,14 @@ export interface Machine<Relocation = unknown> {
 	add64Shifted(to: General, a: General, b: General, shift: number): void;
 	/** `a` plus the low 32 bits of `b`, unsigned. Clobbers TAG. */
 	add64Index(to: General, a: General, b: General): void;
+	/** `a` plus or minus the low 32 bits of `b`, with their sign or without. Clobbers TAG. */
+	arithmeticExtended64(
+		op: "add" | "sub",
+		to: General,
+		a: General,
+		b: General,
+		signed: boolean,
+	): void;
 	/**
 	 * `index` = the position of the lowest set bit of `bits`, which isn't zero, and clears that
 	 * bit. `index` isn't `bits`. Clobbers TAG.

@@ -518,6 +518,7 @@ const KEEP_SLOTS = runtime("keepSlots");
 /** Where accesses find every slot vacant, for an object that lacks the layout they look for. */
 const VACANT_OBJECT = "_mal_poc_vacant_object";
 const INSTANCE_OF = runtime("instanceOf");
+const REQUIRE_DESTRUCTURABLE = runtime("requireDestructurable");
 const HAS_PROPERTY = runtime("hasProperty");
 const ENUMERATED_READ = runtime("enumeratedRead");
 const COPY_CONTEXT = runtime("copyContext");
@@ -732,6 +733,17 @@ function int32OperandsInline(
 }
 
 /** What the versions of one body share, since none of it depends on representations. */
+/** A branch that only decides which value a phi gets. */
+interface Choice {
+	readonly phi: number;
+	readonly yes: number;
+	readonly no: number;
+	/** The blocks behind it, which take no code, and the one with the phi. */
+	readonly truthy: number;
+	readonly falsy: number;
+	readonly target: number;
+}
+
 interface Body {
 	readonly numericUse: Uint8Array;
 	/** A comparison emitted as part of the branch that follows it. */
@@ -752,6 +764,8 @@ interface Body {
 	readonly entries: ReadonlyMap<number, number>;
 	/** The strings that only name a cell in the error that assigning it may throw. */
 	readonly cellNames: ReadonlySet<number>;
+	/** The strings that only the error of a destructuring names, which the path to it makes. */
+	readonly messageNames: ReadonlySet<number>;
 	/** By the operation that joins the halves of a rotated value, which leaves those without code. */
 	readonly rotations: ReadonlyMap<number, Rotation>;
 	/** Those halves. */
@@ -897,6 +911,22 @@ function isOnlyText(
 	return true;
 }
 
+/** Whether a string is only in the message of the error that a destructuring may throw. */
+function isOnlyInMessage(
+	ir: FamilyIr,
+	index: number,
+	{ userStart, users }: UseIndex,
+): boolean {
+	const end = userStart[index + 1]!;
+	if (ir.op[index] !== Op.String || userStart[index] === end) return false;
+	for (let use = userStart[index]!; use < end; use++) {
+		const user = users[use]!;
+		if (ir.op[user] !== Op.Runtime || ir.a[user] !== REQUIRE_DESTRUCTURABLE) return false;
+		if (ir.operands[ir.b[user]!] === index) return false;
+	}
+	return true;
+}
+
 /** Whether an operation only reads or moves the record of an iteration, which then needs no object. */
 function stepsIterator(ir: FamilyIr, index: number): boolean {
 	return (
@@ -947,7 +977,7 @@ function stepsBoxed(ir: FamilyIr, index: number): boolean {
 }
 
 function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
-	const { uses } = analysis;
+	const { uses, speculativeTypes: types } = analysis;
 	const { userStart, users } = uses;
 	const alloc = analysis.scratch;
 	const numericUse = alloc.uint8(ir.length);
@@ -958,6 +988,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 	const patterns: Array<number> = [];
 	const steps: Array<number> = [];
 	const cellNames = new Set<number>();
+	const messageNames = new Set<number>();
 	const rotations = new Map<number, Rotation>();
 	const halves = new Set<number>();
 	const markNumeric = (value: number) => {
@@ -967,7 +998,12 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 		const op = ir.op[index]!;
 		const reads = userStart[index + 1]! - userStart[index]!;
 		if (stepsBoxed(ir, index)) steps.push(index);
-		else if (NUMERIC_USER[op] !== 0) forEachValueOperand(ir, index, markNumeric);
+		else if (op === Op.StrictEq || op === Op.StrictNe) {
+			// Next to a value of any kind, a Number is compared as it was kept.
+			const [left, right] = [ir.a[index]!, ir.b[index]!];
+			if (types[right] === Type.number) markNumeric(left);
+			if (types[left] === Type.number) markNumeric(right);
+		} else if (NUMERIC_USER[op] !== 0) forEachValueOperand(ir, index, markNumeric);
 		if (
 			(isComparison(op) ||
 				(op === Op.Runtime &&
@@ -999,6 +1035,10 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 				: RegClass.general;
 		if (isOnlyText(ir, index, uses)) {
 			cellNames.add(index);
+			located[index] = RegClass.none;
+		}
+		if (isOnlyInMessage(ir, index, uses)) {
+			messageNames.add(index);
 			located[index] = RegClass.none;
 		}
 		if (op === Op.Runtime && ir.a[index] === ITERATOR_GENERATOR_CALL) {
@@ -1080,6 +1120,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 		iterators,
 		entries,
 		cellNames,
+		messageNames,
 		rotations,
 		halves,
 		analysis,
@@ -1188,19 +1229,31 @@ function handedOn(
 	{ analysis, rotations, halves }: Body,
 	integers: Uint8Array,
 	hazards: Uint8Array,
+	folds?: ReadonlyMap<number, Fold>,
 ): ReadonlyMap<number, number> {
 	const { ir } = analysis;
-	const { userStart } = analysis.uses;
+	const { userStart, users } = analysis.uses;
 	const handed = new Map<number, number>();
 	for (let block = 0; block < ir.blocks; block++) {
 		let last = -1;
 		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++) {
 			if (isConstant(ir.op[index]!) || halves.has(index)) continue;
+			// A shift that its reader does itself is no code between that and what comes before.
+			if (folds !== undefined && SHIFTS[ir.op[index]!] !== undefined) {
+				const reader = users[userStart[index]!]!;
+				if (folds.get(reader)?.shift === index) {
+					handed.set(index, reader);
+					continue;
+				}
+			}
 			const rotation = rotations.get(index);
+			const fold = folds?.get(index);
 			const operands =
-				rotation === undefined
-					? [ir.a[index], ir.b[index]]
-					: [rotation.high, rotation.low];
+				fold !== undefined
+					? [fold.other, fold.shifted]
+					: rotation !== undefined
+						? [rotation.high, rotation.low]
+						: [ir.a[index], ir.b[index]];
 			if (
 				!onlyComputes(ir, index, integers, hazards) ||
 				(rotation !== undefined &&
@@ -1209,8 +1262,9 @@ function handedOn(
 				last = -1;
 				continue;
 			}
-			// Both halves of a rotation of one value read that.
-			const reads = rotation !== undefined && rotation.high === rotation.low ? 2 : 1;
+			// Both halves of a rotation of one value read that, and so do both sides of a fold.
+			const reads =
+				(rotation ?? fold) !== undefined && operands[0] === operands[1] ? 2 : 1;
 			if (
 				last >= 0 &&
 				operands.includes(last) &&
@@ -1627,7 +1681,12 @@ function planVersions(
 	}
 	const inFrame =
 		mode === "spill-only" || mode === "narrow-spill-only" || mode === "loop-homes";
-	const handed = inFrame ? undefined : handedOn(body, integers, hazards);
+	const shifts = inFrame ? undefined : handedOn(body, integers, hazards);
+	const folds = shifts === undefined ? undefined : foldShifts(ir, body, shifts);
+	const handed =
+		folds === undefined || folds.size === 0
+			? shifts
+			: handedOn(body, integers, hazards, folds);
 	const live = analysis.liveness;
 	const liveInto = (marks: Uint8Array) =>
 		markedLiveIn(ir, live, analysis.blockOf, marks, alloc);
@@ -1691,9 +1750,11 @@ function planVersions(
 		for (const [value, reader] of handoffs) {
 			const home = locations[reader]!;
 			const rotation = body.rotations.get(reader);
-			const other = rotation?.low ?? ir.b[reader]!;
+			// A fold loads what it shifts into T0 first.
+			const other = folds?.get(reader)?.other ?? rotation?.low ?? ir.b[reader]!;
 			const isSame =
 				rotation === undefined &&
+				folds?.has(reader) !== true &&
 				ir.op[reader] === Op.BitOr &&
 				ir.op[other] === Op.Number &&
 				(ir.constants[ir.a[other]!]! | 0) === 0;
@@ -1701,7 +1762,6 @@ function planVersions(
 		}
 	};
 	placeHandoffs(allocation.location);
-	const folds = handed === undefined ? undefined : foldShifts(ir, body, handed);
 	const first: Plan = {
 		guesses: true,
 		types,
@@ -2650,6 +2710,8 @@ function encode<Relocation>(
 	let rotated: Uint8Array | undefined;
 	/** The loops of the current version that only poll at a `NextPoll`, by header. */
 	let counted: Uint8Array | undefined;
+	/** The branches of the current version that only choose between two values. */
+	let choices = new Map<number, Choice>();
 	let deferred: Array<{
 		readonly handler: Label;
 		readonly site: number;
@@ -3465,6 +3527,18 @@ function encode<Relocation>(
 	/** Puts a boxed value in a register that the caller names, such as an argument's. */
 	const readInto = (to: General, value: number, doubleTemp = D3) =>
 		asm.move64(to, readBoxed(value, to, doubleTemp));
+	/** RET = the string at `index`, which its site doesn't have yet. */
+	const internString = (index: number) => {
+		const offset = sites.offsets.get(index)!;
+		if (isShared(shared.string)) {
+			callShared(shared.string, (to) =>
+				asm.constant32(to, (offset - sites.strings.offset) / NAME_SIZE),
+			);
+			return;
+		}
+		stateAddress(ARG2, sites.state.get(index)!);
+		callHelper(HELPERS.string, (to) => siteAddress(to, offset));
+	};
 	const storeArguments = (start: number, count: number) => {
 		for (let entry = 0; entry < count; entry++)
 			asm.storeFrame(readBoxed(ir.operands[start + entry]!, T0), vectorWord(entry));
@@ -3522,6 +3596,7 @@ function encode<Relocation>(
 		start: number,
 		count: number,
 		leaves = false,
+		isStored = false,
 	) => {
 		const { symbol, passes } = nativeCall(code);
 		const pass = (to: General, argument: number) => {
@@ -3535,7 +3610,7 @@ function encode<Relocation>(
 			for (let argument = 1; argument < count; argument++)
 				pass(ARGS[argument + 1]!, argument);
 		} else {
-			storeArguments(start, count);
+			if (!isStored) storeArguments(start, count);
 			firstArg = (to) => asm.constant32(to, code);
 			asm.frameAddress(ARG2, vectorBase);
 			asm.constant32(ARG3, count);
@@ -4128,6 +4203,22 @@ function encode<Relocation>(
 			unlessNegativeZero(T2, [left]);
 			commitGeneral(index, T2);
 			return;
+		}
+		if (op !== Op.Mul) {
+			const isHalf = (value: number) =>
+				current.rep[value] === INT32 && ir.op[value] !== Op.Number;
+			const swaps = op === Op.Add && !isHalf(b) && isHalf(a);
+			const [whole, half] = swaps ? [b, a] : [a, b];
+			if (isHalf(half)) {
+				const left = readWide(whole, T0);
+				const right = readInt(half, T1);
+				const dest = defGeneral(index);
+				const isSigned = current.wrapped[half] !== 1;
+				const name = op === Op.Add ? "add" : "sub";
+				asm.arithmeticExtended64(name, dest, left, right, isSigned);
+				commitGeneral(index, dest);
+				return;
+			}
 		}
 		const left = readWide(a, T0);
 		const literal = numericLiteral(b);
@@ -5108,9 +5199,9 @@ function encode<Relocation>(
 				asm.bind(notNumber);
 				constantResult(op === Op.StrictNe);
 			};
-			const integer = isInt32(a) ? a : isInt32(b) ? b : -1;
-			const other = integer === a ? b : a;
-			if (integer >= 0 && current.rep[other] === BOXED && mayBeInt32(other)) {
+			const isWord = (value: number) =>
+				isInt32(value) || (current.rep[value] === BOXED && mayBeInt32(value));
+			if (isWord(a) && isWord(b)) {
 				const notInt32 = asm.label();
 				finishInt32(a, b, notInt32);
 				asm.bind(done);
@@ -6825,6 +6916,7 @@ function encode<Relocation>(
 	 * that goes on has no jump over them. A loop header has its poll.
 	 */
 	const placeJumps = (region?: Uint8Array): Uint8Array | undefined => {
+		choices = findChoices(region);
 		const loopOf = analysis.loops?.innermost;
 		/** Whether a block is where the one before it leaves a loop or goes when it throws. */
 		const leavesFor = (block: number) => {
@@ -6836,6 +6928,10 @@ function encode<Relocation>(
 						loopOf !== undefined &&
 						loopOf[block] !== loopOf[block - 1];
 		};
+		const chosen = new Set(
+			[...choices.values()].flatMap(({ truthy, falsy }) => [truthy, falsy]),
+		);
+		if (region === undefined) firstChosen = chosen;
 		let placed: Uint8Array | undefined;
 		for (let block = ir.blocks - 1; block > 0; block--) {
 			const jump = ir.blockStart[block]!;
@@ -6847,6 +6943,11 @@ function encode<Relocation>(
 			)
 				continue;
 			const target = ir.a[jump]!;
+			if (chosen.has(block)) {
+				placed ??= scratch.uint8(ir.blocks);
+				placed[block] = 1;
+				continue;
+			}
 			if (
 				currentVersion === first &&
 				(planAt(block) !== first || planAt(target) !== first)
@@ -6865,6 +6966,90 @@ function encode<Relocation>(
 			placed[block] = 1;
 		}
 		return placed;
+	};
+	/**
+	 * The branches on a comparison of int32 values after which both ways only jump to one
+	 * block, and give it values that are the same or in place but for one: `if (a > b) a = b`.
+	 * The comparison then selects that value, which a processor can't mispredict.
+	 */
+	const findChoices = (region?: Uint8Array): Map<number, Choice> => {
+		const found = new Map<number, Choice>();
+		const { predecessorStart } = analysis.predecessors;
+		const onlyJumps = (block: number) =>
+			ir.op[ir.blockStart[block]!] === Op.Jump &&
+			ir.blockStart[block + 1] === ir.blockStart[block]! + 1 &&
+			predecessorStart[block + 1]! - predecessorStart[block]! === 1;
+		const outer = current;
+		for (let block = 0; block < ir.blocks; block++) {
+			if (region !== undefined && region[block] !== 1) continue;
+			const branch = ir.blockStart[block + 1]! - 1;
+			const [test, truthy, falsy] = [ir.a[branch]!, ir.b[branch]!, ir.c[branch]!];
+			if (
+				ir.op[branch] !== Op.Branch ||
+				!onlyJumps(truthy) ||
+				!onlyJumps(falsy) ||
+				body.fused[test] !== 1 ||
+				!isComparison(ir.op[test]!)
+			)
+				continue;
+			const [one, other] = [ir.blockStart[truthy]!, ir.blockStart[falsy]!];
+			const target = ir.a[one]!;
+			const plan = planAt(block);
+			if (
+				target !== ir.a[other] ||
+				loopHeader[target] === 1 ||
+				[truthy, falsy, target].some((to) => planAt(to) !== plan)
+			)
+				continue;
+			current = plan;
+			const phi = chosenBy(one, other, target);
+			if (phi >= 0 && isInt32(ir.a[test]!) && isInt32(ir.b[test]!)) {
+				const place = phi - ir.blockStart[target]!;
+				const [yes, no] = [one, other].map((jump) => ir.operands[ir.b[jump]! + place]!);
+				found.set(branch, { phi, yes: yes!, no: no!, truthy, falsy, target });
+			}
+		}
+		current = outer;
+		return found;
+	};
+	/** The only phi of `target` that gets different values from two jumps, or -1. */
+	const chosenBy = (one: number, other: number, target: number): number => {
+		let chosen = -1;
+		for (let entry = 0; entry < ir.c[one]!; entry++) {
+			const phi = ir.blockStart[target]! + entry;
+			const at = locationOf(phi);
+			if (at === NO_LOCATION) continue;
+			const [left, right] = [one, other].map((jump) => ir.operands[ir.b[jump]! + entry]!);
+			if (left === right && locationOf(left!) === at && !isConstant(ir.op[left!]!)) {
+				if (current.rep[left!] !== current.rep[phi]) return -1;
+				continue;
+			}
+			if (chosen >= 0 || at < 0 || at >= DOUBLE_BASE) return -1;
+			for (const value of [left!, right!]) {
+				const from = locationOf(value);
+				if (
+					isConstant(ir.op[value]!) ||
+					from < 0 ||
+					current.rep[value] !== current.rep[phi]
+				)
+					return -1;
+			}
+			chosen = phi;
+		}
+		return chosen;
+	};
+	const emitChoice = (test: number, { phi, yes, no }: Choice) => {
+		const op = ir.op[test]!;
+		const [a, b] = [ir.a[test]!, ir.b[test]!];
+		const right = int32Right(a, b, op);
+		const isSwapped = right === a && a !== b;
+		const relation = isSwapped ? SWAPPED[RELATIONS[op]!] : RELATIONS[op]!;
+		const left = readInt(isSwapped ? b : a, T0);
+		const immediate = int32Immediate(right, op);
+		const [to, whenTrue, whenFalse] = [phi, yes, no].map(locationOf);
+		if (immediate !== undefined)
+			asm.select64Immediate(to!, relation, 32, left, immediate, whenTrue!, whenFalse!);
+		else asm.select64(to!, relation, 32, left, readInt(right, T1), whenTrue!, whenFalse!);
 	};
 	/** Whether every value that a jump passes is where the block it goes to has it. */
 	const staysPut = (jump: number): boolean => {
@@ -7051,6 +7236,8 @@ function encode<Relocation>(
 	 * version there.
 	 */
 	let firstLabels: Array<number> = [];
+	/** The blocks that the first version has no code for, as it chooses between two values. */
+	let firstChosen: ReadonlySet<number> = new Set();
 	let firstRotated: Uint8Array | undefined;
 	let firstCounted: Uint8Array | undefined;
 	/** Whether `version` never gets to a block, so that it has no code for it. */
@@ -7288,6 +7475,8 @@ function encode<Relocation>(
 	 */
 	const regionOf = (version: Plan): Uint8Array => {
 		const region = scratch.uint8(ir.blocks);
+		const canRejoin = (block: number) =>
+			version.apart![block] === 0 && !firstChosen.has(block);
 		const stack: Array<number> = [];
 		for (const exit of exits) {
 			if (exit.target !== version) continue;
@@ -7298,8 +7487,7 @@ function encode<Relocation>(
 		}
 		while (stack.length > 0) {
 			for (const next of waysFrom(version, stack.pop()!)) {
-				if (region[next] === 1 || version.apart![next] === 0 || isSkipped(version, next))
-					continue;
+				if (region[next] === 1 || canRejoin(next) || isSkipped(version, next)) continue;
 				region[next] = 1;
 				stack.push(next);
 			}
@@ -8894,7 +9082,12 @@ function encode<Relocation>(
 				emitPresentElement(index, view, key, ir.a[index]!);
 			else if (kind === STRING_VIEW)
 				emitCodeUnit(index, view, key, () => {
-					callStringMethod(CHAR_CODE_AT, start, 2);
+					// A field may give something else than the string that the guard found.
+					readInto(ARG2, view);
+					readInto(ARG3, key);
+					callHelper(HELPERS.stringCharCodeAtCall, (to) =>
+						asm.constant64(to, Value.empty),
+					);
 					checkException();
 					resultBoxed(index, RET);
 				});
@@ -9735,7 +9928,9 @@ function encode<Relocation>(
 	 * it was, behind the guard that asked for that kind, it was something else.
 	 */
 	const likelyKind = (index: number): number => {
-		const kind = guessesElements ? likelyView(ir, index) : -1;
+		// What a store finds decides nothing after it, so that one can always count on the place.
+		const kind =
+			guessesElements || ir.op[index] !== Op.GetElement ? likelyView(ir, index) : -1;
 		const loops = analysis.loops?.innermost;
 		if (kind < 0 || loops === undefined) return kind;
 		const { blockOf } = analysis;
@@ -11095,7 +11290,7 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.String: {
-				const offset = sites.offsets.get(index)!;
+				if (body.messageNames.has(index)) return;
 				const key = sites.state.get(index)!;
 				const slow = asm.label();
 				const done = asm.label();
@@ -11111,14 +11306,7 @@ function encode<Relocation>(
 				asm.bind(done);
 				shared.string.sites++;
 				laterAt(slow, () => {
-					if (isShared(shared.string)) {
-						callShared(shared.string, (to) =>
-							asm.constant32(to, (offset - sites.strings.offset) / NAME_SIZE),
-						);
-					} else {
-						stateAddress(ARG2, key);
-						callHelper(HELPERS.string, (to) => siteAddress(to, offset));
-					}
+					internString(index);
 					resultBoxed(index, RET);
 					asm.jump(done);
 				});
@@ -11380,8 +11568,19 @@ function encode<Relocation>(
 					asm.sub64(T1, from, TAG);
 					asm.branch64Immediate("ls", T1, 1, nullish);
 					asm.bind(done);
+					for (const text of ir.operands.subarray(b + 1, b + c))
+						if (body.messageNames.has(text)) shared.string.sites++;
 					laterAt(nullish, () => {
-						callRuntime(index, a, b, c);
+						// A call for one of the names may take the register that has the value.
+						asm.storeFrame(from, vectorWord(0));
+						for (let entry = 1; entry < c; entry++) {
+							const text = ir.operands[b + entry]!;
+							if (body.messageNames.has(text)) {
+								internString(text);
+								asm.storeFrame(RET, vectorWord(entry));
+							} else asm.storeFrame(readBoxed(text, T0), vectorWord(entry));
+						}
+						callRuntime(index, a, b, c, false, true);
 						asm.jump(done);
 					});
 					return;
@@ -13039,11 +13238,23 @@ function encode<Relocation>(
 				if (decided === index) {
 					// Another version of the body may decide it here.
 					decided = -1;
+					const choice = choices.get(index);
+					for (const way of choice === undefined ? [] : [choice.truthy, choice.falsy])
+						later(() => {
+							asm.bind(blockLabels[way]!);
+							emitControl(way, ir.blockStart[way]!);
+						});
 					return;
 				}
 				if (!current.guesses && asksForGuard(ir, a)) {
 					passOn(stillOpen(), block, c);
 					goTo(c);
+					return;
+				}
+				const choice = choices.get(index);
+				if (choice !== undefined) {
+					emitChoice(a, choice);
+					goTo(choice.target);
 					return;
 				}
 				const targets = branchTargets(index);
