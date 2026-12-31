@@ -3142,6 +3142,66 @@ found:
     return MAL_OPERATION_RESULT(mal_object_field_load_shaped(own, slot));
 }
 
+/* As many objects as a site may take for the one that it reads each time. */
+#define MAL_POC_FIXED_OBJECTS 4
+
+/* Whether all that changes a property of `object` tells who watches it. */
+static bool mal_poc_tells_changes(const MalObject *object) {
+    switch (object->header.type) {
+    case MAL_HEAP_FUNCTION_OBJECT:
+    case MAL_HEAP_NATIVE_FUNCTION_OBJECT:
+        return true;
+    case MAL_HEAP_OBJECT:
+        return !object->is_arguments && !mal_object_is_process_environment(object);
+    default:
+        return false;
+    }
+}
+
+static __attribute__((noinline)) void mal_poc_learn_fixed(
+    MalValue object, MalValue value, MalPocSite *site, const void *entry
+) {
+    MalPocSite *row = site + 1;
+    MalValue *fixed = (MalValue *) row->cache;
+    row->own_field++;
+    mal_object_unwatch_own_data(fixed);
+    fixed[0] = 0;
+    if (!mal_value_is_object(object) || !mal_value_is_string(site->key)) return;
+#if MAL_REALMS
+    assert(entry == nullptr);
+#else
+    if (entry != nullptr && (!mal_value_is_function_object(value) ||
+            mal_value_to_function_object(value)->negated_call_entry + (uptr) entry != 0)) return;
+#endif
+    MalObject *own = mal_value_to_object(object);
+    // To watch an object takes its slots away, which other code reads without a test.
+    if (mal_object_kept_slots(own) != 0) return;
+    const MalKey key = {.kind = MAL_KEY_STRING, .value = site->key};
+    for (MalObject *holder = own;; holder = mal_object_prototype(holder)) {
+        if (holder == nullptr || !mal_poc_tells_changes(holder)) return;
+        const MalPropertyLookup found = mal_object_get_own(holder, key);
+        if (!found.present) continue;
+        if ((found.desc.flags & MAL_PROPERTY_ACCESSOR) != 0 || found.desc.value != value) return;
+        if (holder != own) mal_object_watch_prototypes(mal_object_prototype(own), fixed);
+        break;
+    }
+    mal_object_watch_own_data(own, fixed);
+    fixed[1] = value;
+    fixed[0] = object;
+}
+
+MalValue mal_poc_get_fixed(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, const void *entry
+) {
+    if (site[1].own_field >= MAL_POC_FIXED_OBJECTS) return mal_poc_get(vm, object, name, site);
+    MalRootSpan root;
+    mal_gc_root(&root, &object, 1);
+    const MalValue value = mal_poc_get(vm, object, name, site);
+    mal_gc_unroot(&root);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) mal_poc_learn_fixed(object, value, site, entry);
+    return value;
+}
+
 /** Calls the setter that the row has for `object`. The caller has rooted what it passes. */
 static __attribute__((noinline)) bool mal_poc_set_inherited(
     MalVm *vm, MalValue object, const MalInlineCache *cache, MalValue value

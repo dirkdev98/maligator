@@ -1398,6 +1398,13 @@ void mal_poc_set_global(MalVm *vm, const MalPocName *name, MalPocSite *site, Mal
 void mal_poc_set_global_sloppy(MalVm *vm, const MalPocName *name, MalPocSite *site, MalValue value);
 /** `object.name`, through the site's inline cache. */
 MalValue mal_poc_get(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site);
+/**
+ * The same for a read of what most likely is one object, whose site has a row behind it: where
+ * that has its cache, this keeps `object` and what it has for the name, for as long as both hold.
+ * With `entry` it only does so for the function whose code starts there.
+ */
+MalValue mal_poc_get_fixed(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, const void *entry);
 /** `object.name = value` in strict code, through the site's inline cache. */
 void mal_poc_set(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value);
 void mal_poc_set_sloppy(MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value);

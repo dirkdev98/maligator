@@ -12332,7 +12332,44 @@ function encode<Relocation>(
 		}
 	};
 	/** Emits an operation on the properties of an object. */
-	/** With `proofMissed` it is for an object that hasn't the layout that its `Layout` asks for. */
+	/** The callee that code behind a read of a fixed object expects it to give. */
+	const expectedOfFixed = new Map<number, number>();
+	/**
+	 * What the `GetNamed` at `index` gives, from the row at `row` when that has its object. The
+	 * row has none that gives another function than a guard right behind the read expects.
+	 */
+	const emitFixedRead = (block: number, index: number, row: number) => {
+		const object = readReceiver(ir.a[index]!, T1);
+		const miss = asm.label();
+		const done = asm.label();
+		const at = locationOf(index);
+		const free = at >= 0 && at < DOUBLE_BASE && at !== object;
+		const to = free ? at : LOADED;
+		const found = siteRow(row + SITE_CACHE_OFFSET, 8);
+		asm.loadPair64(T0, to, found.row, found.at);
+		asm.branch64("ne", T0, object, miss);
+		resultBoxed(index, to);
+		// With realms the entry of its code doesn't tell a callee.
+		const calls = !realms && calledMembers.has(index);
+		const call = calls ? callBehind(index) : -1;
+		const test = calls && call < 0 ? testBehind(index) : -1;
+		if (call >= 0) {
+			expectedOfFixed.set(index, ir.a[call]!);
+			checkedCall = { call, unchecked: done, remembers: asm.label() };
+		} else if (test >= 0) {
+			expectedOfFixed.set(index, ir.a[test]!);
+			checkedTest = { test, unchecked: done, remembers: asm.label() };
+		} else asm.bind(done);
+		laterAt(miss, () => {
+			emitProperty(block, index, true);
+			asm.jump(done);
+		});
+	};
+
+	/**
+	 * With `proofMissed` it is for an object that hasn't the layout that its `Layout` asks for,
+	 * or for another one than its row for a fixed object has.
+	 */
 	const emitProperty = (
 		block: number,
 		index: number,
@@ -12465,6 +12502,17 @@ function encode<Relocation>(
 						emitProperty(block, index, true);
 						asm.jump(done);
 					});
+					return;
+				}
+				const fixed = op === Op.GetNamed ? sites.fixed.get(index) : undefined;
+				if (
+					fixed !== undefined &&
+					!proofMissed &&
+					!stringReads.has(index) &&
+					!viewReads.has(index)
+				) {
+					shared.named.sites++;
+					emitFixedRead(block, index, fixed);
 					return;
 				}
 				// In the others that column has what a guard found, not a hint.
@@ -12734,7 +12782,15 @@ function encode<Relocation>(
 						asm.bind(fallback);
 					}
 					const firstArg: FirstArgument = (to) => readReceiverInto(to, a);
-					if (isShared(shared.named)) {
+					if (fixed !== undefined && proofMissed) {
+						siteAddress(ARG2, siteOffset);
+						stateAddress(ARG3, stateOffset);
+						const callee = expectedOfFixed.get(index);
+						if (callee === undefined) asm.constant64(ARG4, 0n);
+						else asm.symbolAddress(ARG4, inputs.entry(callee));
+						callHelper(HELPERS.getFixed, firstArg);
+						helperResult();
+					} else if (isShared(shared.named)) {
 						const row = siteOffset / NAME_SIZE;
 						if (row * SITE_SIZE !== stateOffset)
 							throw new Error(`${ir.name}: v${index} has no site at its name's row`);
