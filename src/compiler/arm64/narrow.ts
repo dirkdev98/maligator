@@ -208,6 +208,16 @@ class NarrowArm64Machine extends Arm64Machine {
 		this.#spoil([TAG]);
 	}
 
+	override multiplyAdd64(to: General, a: General, b: General, c: General): void {
+		super.multiplyAdd64(to, a, b, c);
+		this.#spoilBut(to, [TAG]);
+	}
+
+	override boxPointer(to: General, from: General, least: bigint): void {
+		super.boxPointer(to, from, least);
+		this.#spoilBut(to, [TAG]);
+	}
+
 	override add64Index(to: General, a: General, b: General): void {
 		super.add64Index(to, a, b);
 		this.#spoil([TAG]);
@@ -489,6 +499,6 @@ export function narrowArm64(
 		comparesMemory: true,
 		narrowEntries: true,
 		wordRegister: ARGS[0],
-		machine: (far) => new NarrowArm64Machine(far, target.float16),
+		machine: (reach) => new NarrowArm64Machine(reach, target.float16),
 	};
 }

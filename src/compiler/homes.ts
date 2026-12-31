@@ -64,11 +64,15 @@ export function homeFinder(ir: FamilyIr, analysis: FamilyAnalysis) {
 	const reads = new Map<number, number>();
 	// Those blocks, each behind the one above it.
 	const under: Array<number> = [];
-	/** `counts` is false for an access that gains nothing. The answer is -1 when none pays. */
+	/**
+	 * `counts` is false for an access that gains nothing. The answer is -1 when none pays: no
+	 * block has `fewest` accesses for each time that it runs.
+	 */
 	return (
 		accesses: ReadonlyArray<number>,
 		from: number,
 		counts: (access: number) => boolean = () => true,
+		fewest = MIN_ACCESSES,
 	): number => {
 		let top = blockOf[accesses[0]!]!;
 		for (const access of accesses)
@@ -108,7 +112,7 @@ export function homeFinder(ir: FamilyIr, analysis: FamilyAnalysis) {
 		for (const [block, read] of reads) {
 			const own = runs.get(block)!;
 			if (depthOf(block) > least) continue;
-			if (read < MIN_ACCESSES * own || read - own < saved) continue;
+			if (read < fewest * own || read - own < saved) continue;
 			if (read - own === saved && home >= 0 && !dominates(dominators, block, home))
 				continue;
 			home = block;

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { Op, OP_NAMES } from "../../src/compiler/ir.ts";
+import { LIMITS } from "../../src/compiler/limits.ts";
 import type { LimitsName } from "../../src/compiler/limits.ts";
 import { planUse } from "./program.ts";
 
@@ -85,7 +86,11 @@ describe("a small function of the declaration runs in the one that calls it", ()
 	});
 
 	test("where a loop repeats the call, also when it is larger than elsewhere", () => {
-		const helper = "const put = (y) => { x.first = y; x.second = y; x.third = y }";
+		const stores = Array.from(
+			{ length: LIMITS.standard.placed },
+			(_, at) => `x.to${at} = y`,
+		);
+		const helper = `const put = (y) => { ${stores.join("; ")} }`;
 		expect(calls(`function use(x) { ${helper}; put(1); put(2) }`)).toEqual([true, true]);
 		expect(
 			calls(`function use(x) { ${helper}; for (const y of x) put(y); put(1) }`).filter(

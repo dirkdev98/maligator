@@ -437,10 +437,13 @@ check(
 );
 
 check("certified field call", deferredFieldCaller() === 23);
-deferredPricing.quote = function (order) {
-	fieldFallbackEntered++;
-	return typeof order === "object" ? order.net : -1;
-};
+// Out of a list, so that nothing tells which function it is and the call needs the object.
+deferredPricing.quote = [
+	function (order) {
+		fieldFallbackEntered++;
+		return typeof order === "object" ? order.net : -1;
+	},
+].at(0);
 check("field guard fallback", deferredFieldCaller() === 17);
 fieldFallbackEntered = 0;
 if (typeof __mal_fail_next_cell_allocation === "function") {

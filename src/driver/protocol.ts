@@ -1,11 +1,13 @@
 import type { EvalPolicy } from "../build-config-values.ts";
 import type { FamilySummary, ModuleOutline } from "../compiler/analyzed-module.ts";
 import type { TargetOptions } from "../compiler/compile.ts";
+import type { CopyableBody } from "../compiler/copies.ts";
 import type { Diagnostic } from "../compiler/diagnostics.ts";
 import type { FamilyInputs } from "../compiler/facts.ts";
 import type { FrontendSourceStats } from "../compiler/frontend-profile.ts";
 import type { FileGoal } from "../compiler/frontend/module-goal.ts";
 import type { ModuleRole } from "../compiler/graph.ts";
+import { inputText } from "../compiler/input-text.ts";
 import type { LimitsName } from "../compiler/limits.ts";
 import type { ModuleGraphFacts, ModuleLinks } from "../compiler/module-graph.ts";
 import type { NodeSurfacePlatform } from "../compiler/node-host.ts";
@@ -99,8 +101,19 @@ export function familiesOf(
  * coordinator files the output under the one it found itself, only when they are the same.
  */
 export function inputsDigest(inputs: FamilyInputs): string {
-	return sha256(JSON.stringify(inputs));
+	return sha256(
+		inputText(inputs, (body) => {
+			let digest = bodyDigests.get(body.op);
+			if (digest === undefined) {
+				digest = sha256(JSON.stringify({ ...body, inputs: undefined }));
+				bodyDigests.set(body.op, digest);
+			}
+			return digest;
+		}),
+	);
 }
+
+const bodyDigests = new WeakMap<CopyableBody["op"], string>();
 
 /**
  * Compiles a module, in as many requests as it takes to find what the module depends on. The

@@ -103,6 +103,16 @@ type RootLetter = (typeof Root)[keyof typeof Root];
 /** `new` for an instance the value constructs, `()` for what a call of it gives, or a member. */
 export type Step = "new" | "()" | `.${string}`;
 
+/** What a value can be besides an object of the origins that are known of it, as bits. */
+export const Gap = {
+	/** `null`, `undefined` or `false`. */
+	unset: 1,
+	/** Certainly something else that is no object, such as a number. */
+	other: 2,
+	/** Something of which nothing is known. */
+	unknown: 4,
+} as const;
+
 export const EXPORTS: Origin = `${Root.object}exports`;
 
 export function stepOf(origin: Origin, next: Step): Origin {
@@ -333,6 +343,13 @@ export interface CallDefinitions {
 	/** Per cell: where its value comes from, and whether it holds that for certain. */
 	readonly slots: ReadonlyArray<readonly [slot: number, value: Found, exact: boolean]>;
 	readonly members: ReadonlyArray<readonly [object: Origin, name: string, value: Found]>;
+	/**
+	 * The `Gap` of what is stored or returned, by the steps from an object, a function or a slot
+	 * to it. Without steps it is that of the slot itself.
+	 */
+	readonly gaps?: ReadonlyArray<
+		readonly [from: Origin, gap: number, steps: ReadonlyArray<Step>]
+	>;
 	/** Per class: the class it extends. */
 	readonly parents: ReadonlyArray<readonly [family: string, parent: Origin]>;
 	/** Per member name: the instances stored under it. */
@@ -629,6 +646,8 @@ export function describeCalls(
 const Runtime = {
 	assignContext: runtime("assignContext"),
 	classLink: runtime("classLink"),
+	cloneObject: runtime("cloneObject"),
+	literalDefine: runtime("literalDefine"),
 	construct: runtime("construct"),
 	constructIterable: runtime("constructIterable"),
 	constructSpread: runtime("constructSpread"),
@@ -833,6 +852,8 @@ class CallOrigins {
 	readonly #slots: Array<CellStore> = [];
 	readonly #privates: Array<Store & { key: number }> = [];
 	readonly #parents: Array<Store> = [];
+	/** The values that a copy of `object` gets under the names that it may have had. */
+	readonly #overrides: Array<Store & { readonly name: string }> = [];
 	#contextCells: ReadonlyMap<string, ReadonlyArray<CellStore>> | undefined;
 	#privateCells: ReadonlyMap<Origin, ReadonlyArray<Store>> | undefined;
 	#links: ReadonlyMap<Origin, Store> | undefined;
@@ -920,6 +941,14 @@ class CallOrigins {
 		else known.push(entry);
 	}
 
+	#override(body: Body, copy: number, key: number, value: number): void {
+		const { ir } = body;
+		if (ir.op[copy] !== Op.Runtime || ir.a[copy] !== Runtime.cloneObject) return;
+		const name = stringAt(ir, key);
+		const object = ir.operands[ir.b[copy]!]!;
+		if (name !== undefined) this.#overrides.push({ body, object, name, value });
+	}
+
 	#file(body: Body, index: number): void {
 		const { ir } = body;
 		const { operands } = ir;
@@ -979,6 +1008,7 @@ class CallOrigins {
 					case Runtime.defineField: {
 						const name = stringAt(ir, second);
 						if (name !== undefined) this.#store(name, body, first, third);
+						this.#override(body, first, second, third);
 						break;
 					}
 					case Runtime.definePrivate:
@@ -998,6 +1028,18 @@ class CallOrigins {
 						break;
 					case Runtime.classLink:
 						this.#parents.push({ body, object: first, value: third });
+						break;
+					case Runtime.literalDefine:
+						this.#override(body, first, second, third);
+						break;
+					case Runtime.cloneObject:
+						for (let at = 2; at < ir.c[index]!; at += 2)
+							this.#override(
+								body,
+								index,
+								operands[start + at]!,
+								operands[start + at + 1]!,
+							);
 						break;
 				}
 			}
@@ -1590,7 +1632,19 @@ class CallOrigins {
 	 */
 	definitions(requests: ReadonlyArray<CallRequest>): CallDefinitions | undefined {
 		const slots = new Map<number, { value: Found; exact: boolean }>();
+		const gaps = new Map<Origin, Map<number, Set<Step>>>();
+		const addGap = (from: Origin, gap: number, next?: Step) => {
+			if (gap === 0) return;
+			let steps = gaps.get(from);
+			if (steps === undefined) gaps.set(from, (steps = new Map<number, Set<Step>>()));
+			let same = steps.get(gap);
+			if (same === undefined) steps.set(gap, (same = new Set<Step>()));
+			if (next !== undefined) same.add(next);
+		};
 		for (const { body, slot, value, assigned } of this.#slots) {
+			// Another function can read a variable before the first assignment to it.
+			const before = assigned ? Gap.unknown : 0;
+			addGap(`${Root.slot}${slot}`, before | this.#gapOf(body, value));
 			const known = slots.get(slot);
 			slots.set(slot, {
 				value: join(known?.value ?? NONE, this.originOf(body, value)),
@@ -1603,15 +1657,24 @@ class CallOrigins {
 			if (name.includes("\n")) continue;
 			for (const store of stores) {
 				const value = this.originOf(store.body, store.value);
-				if (value.length === 0) continue;
 				const objects = this.originOf(store.body, store.object);
 				if (objects === SEVERAL) continue;
+				const gap = this.#gapOf(store.body, store.value);
 				for (const object of objects) {
+					addGap(object, gap, `.${name}`);
+					if (value.length === 0) continue;
 					const key = stepOf(object, `.${name}`);
 					const known = members.get(key)?.value ?? NONE;
 					members.set(key, { object, name, value: join(known, value) });
 				}
 			}
+		}
+		// A copy keeps the slots of what it is of, so it takes part in what those can hold.
+		for (const { body, object, name, value } of this.#overrides) {
+			const objects = this.originOf(body, object);
+			if (objects === SEVERAL) continue;
+			const gap = isConstant(body.ir.op[value]!) ? this.#gapOf(body, value) : Gap.other;
+			for (const object of objects) addGap(object, gap, `.${name}`);
 		}
 		const parents: Array<readonly [string, Origin]> = [];
 		for (const { body, object, value } of this.#parents) {
@@ -1652,7 +1715,12 @@ class CallOrigins {
 		}
 		const returns = this.bodies.flatMap((body) => {
 			const found = this.#returnedBy(body);
-			return found.length === 0 ? [] : [[body.name, found] as const];
+			if (found.length === 0) return [];
+			let gap = 0;
+			for (let index = 0; index < body.ir.length; index++)
+				if (body.ir.op[index] === Op.Return) gap |= this.#gapOf(body, body.ir.a[index]!);
+			addGap(Root.function + body.name, gap, "()");
+			return [[body.name, found] as const];
 		});
 
 		const literals = new Map<Origin, Array<Found>>();
@@ -1674,11 +1742,17 @@ class CallOrigins {
 		for (const [, value] of returns) reach(value);
 		for (const literal of reached) literals.get(literal)?.forEach(reach);
 
-		const kept = [...members.values()].filter(
-			({ object }) => !object.startsWith(Root.object) || reached.has(rootOf(object)),
+		const isReached = (object: Origin) =>
+			!object.startsWith(Root.object) || reached.has(rootOf(object));
+		const kept = [...members.values()].filter(({ object }) => isReached(object));
+		const keptGaps = [...gaps].flatMap(([from, steps]) =>
+			isReached(from)
+				? [...steps].map(([gap, same]) => [from, gap, [...same]] as const)
+				: [],
 		);
 		return slots.size +
 			kept.length +
+			keptGaps.length +
 			parents.length +
 			instances.length +
 			methods.length +
@@ -1688,11 +1762,59 @@ class CallOrigins {
 			: {
 					slots: [...slots].map(([slot, { value, exact }]) => [slot, value, exact]),
 					members: kept.map(({ object, name, value }) => [object, name, value]),
+					...(keptGaps.length === 0 ? {} : { gaps: keptGaps }),
 					parents,
 					instances,
 					methods,
 					returns,
 				};
+	}
+
+	/** The `Gap` of a value, going by the ways that lead to it in its declaration. */
+	#gapOf(body: Body, value: number, seen = new Map<Body, Set<number>>()): number {
+		let values = seen.get(body);
+		if (values === undefined) seen.set(body, (values = new Set()));
+		if (values.has(value)) return 0;
+		values.add(value);
+		const { ir } = body;
+		let gap = 0;
+		switch (ir.op[value]) {
+			case Op.Null:
+			case Op.Undefined:
+				return Gap.unset;
+			case Op.Boolean:
+				return ir.a[value] === 0 ? Gap.unset : Gap.other;
+			case Op.String:
+				return Gap.other;
+			case Op.Phi: {
+				const { members, unknown } = this.#sourcesOf(body).of(value);
+				if (unknown) gap = Gap.unknown;
+				for (const { site } of members) gap |= this.#gapOf(body, site, seen);
+				return gap;
+			}
+			case Op.CaptureRead: {
+				const stores = this.#captureStores(body, value);
+				for (const store of stores) gap |= this.#gapOf(store.body, store.value, seen);
+				return stores.length === 0 ? Gap.unknown : gap;
+			}
+			case Op.Runtime: {
+				if (ir.a[value] !== Runtime.readContext) break;
+				const [context, slot] = ir.operands.subarray(ir.b[value]);
+				const object = this.#contextIdentity(body, context!);
+				const cell = `${object}@${numberAt(ir, slot!)}`;
+				const stores =
+					object === undefined ? undefined : this.#contextsForProof()?.get(cell);
+				if (stores === undefined) return Gap.unknown;
+				for (const store of stores)
+					gap |=
+						(store.assigned ? Gap.unknown : 0) |
+						this.#gapOf(store.body, store.value, seen);
+				return gap;
+			}
+		}
+		if (((kindsByOperation(ir, value) ?? Type.object) & Type.object) === 0)
+			return Gap.other;
+		return this.originOf(body, value).length === 0 ? Gap.unknown : 0;
 	}
 
 	/** Where what a call of a function gives comes from. */

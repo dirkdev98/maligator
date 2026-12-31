@@ -779,6 +779,19 @@ const OPERATIONS = [
 				when: "the isolate has no such object yet",
 				engine: "native",
 			},
+			{
+				...row(Type.undefined, ALLOCATES | WRITES, uses([M, 0]), { exception: "never" }),
+				by: "keepMoreSlots",
+				when: "a parent left the object in another shape than the last one",
+				engine: "native",
+			},
+			{
+				...row(Type.undefined, READS, uses([R, 0])),
+				by: "learnFields",
+				auxiliary: true,
+				when: "the site doesn't know what the stores after it lead to",
+				engine: "native",
+			},
 		],
 	},
 	/**

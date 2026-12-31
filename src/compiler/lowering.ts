@@ -71,14 +71,10 @@ import {
 	HEAP_OLD,
 	HEAP_REMEMBERED,
 	HEAP_REMEMBERED_RANGE,
-	ISOLATE_MARKING_OFFSET,
-	ISOLATE_PROTOTYPE_ANCESTRY_OFFSET,
-	ISOLATE_PROTOTYPE_EPOCH_OFFSET,
-	PROTOTYPE_ANCESTRY_BITS,
-	PROTOTYPE_ANCESTRY_MEMBERS_OFFSET,
-	PROTOTYPE_ANCESTRY_ROW_SHIFT,
-	PROTOTYPE_ANCESTRY_STAMP_SHIFT,
-	VM_ISOLATE_OFFSET,
+	ANCESTRY_ROWS_BITS,
+	ANCESTRY_ROW_SHIFT,
+	VM_ANCESTRY_HEADS_OFFSET,
+	VM_MARKING_OFFSET,
 	DefinitionField,
 	EXHAUSTED_ARRAY_CURSOR,
 	HEAP_TYPE_OFFSET,
@@ -101,7 +97,7 @@ import {
 	SHAPE_COUNT_OFFSET,
 	SHAPE_PROPERTIES_OFFSET,
 	SHAPE_PROPERTY_SIZE,
-	SHAPE_PROPERTY_SLOT_OFFSET,
+	SHAPE_PROPERTY_PLACE_OFFSET,
 	SHAPE_PROPERTY_ATTRIBUTES_OFFSET,
 	SHAPE_ACCESSOR_BIT,
 	ENUMERATION_MISS_LIMIT,
@@ -117,11 +113,13 @@ import {
 	OBJECT_STORAGE_OFFSET,
 	SEMANTIC_EPOCH_INITIAL,
 	NAME_SIZE,
+	FIELDS_BEHIND_PARENT,
 	LAYOUT_ATTEMPTS,
 	LAYOUT_ATTEMPTS_OFFSET,
 	LAYOUT_START_OFFSET,
 	SITE_CACHE_OFFSET,
 	SITE_CONSTANT_OFFSET,
+	SITE_OWN_FIELD_OFFSET,
 	SITE_OWN_SHAPE_OFFSET,
 	SITE_KEY_OFFSET,
 	SITE_SIZE,
@@ -212,7 +210,7 @@ import { firstStoresOf } from "./first-stores.ts";
 import type { FirstStores } from "./first-stores.ts";
 import { LEAVING, mapFrame } from "./frame-maps.ts";
 import type { FrameCall, FrameStores } from "./frame-maps.ts";
-import { blocksWithoutGuesses } from "./granted-tests.ts";
+import { blocksOfOtherAnswers, blocksWithoutGuesses } from "./granted-tests.ts";
 import { COMMONJS_WRAPPER, ENTRY_LAUNCHER } from "./graph.ts";
 import {
 	isConstant,
@@ -259,6 +257,9 @@ import {
 	SIGNATURE_REGISTERS,
 	Suspension,
 	isAddress,
+	fieldTypes,
+	isKeptLayout,
+	layoutId,
 	keptBy,
 	positionRow,
 	receiverOf,
@@ -270,6 +271,7 @@ import {
 	DATA_VIEW,
 	ViewTest,
 	STRING_VIEW,
+	writesBy,
 } from "./ir.ts";
 import type {
 	ArgumentsObject,
@@ -278,14 +280,15 @@ import type {
 	Signature,
 	UseIndex,
 } from "./ir.ts";
+import type { FieldType } from "./ir.ts";
 import type { KindEntry } from "./kind-entry.ts";
-import { layoutSymbols } from "./layout-symbols.ts";
+import { layoutSymbols, typeSymbols } from "./layout-symbols.ts";
 import { forEachLiveIn, liveAfter, markedLiveIn, RegClass } from "./liveness.ts";
 import type { Liveness } from "./liveness.ts";
 import { loopHomes, REGION_BARRIER } from "./loop-homes.ts";
 import type { LoopHomes } from "./loop-homes.ts";
 import { NO_LOOP_CHECKS, operationsRunOnce, proofOfAccess } from "./loops.ts";
-import { BranchRange, EntryArgument, FIXED_ELEMENTS } from "./machine.ts";
+import { BranchRange, EntryArgument, FIXED_ELEMENTS, Reach } from "./machine.ts";
 import type {
 	Double,
 	DoubleRelation,
@@ -317,14 +320,17 @@ import {
 	definesConstantName,
 	isObjectCopy,
 	isOnInstance,
+	inheritedBy,
 	keepsSlots,
 	layoutSites,
 	lengthRead,
+	keptTextOf,
 	namesKeptBy,
 	NO_SHAPE,
 	slotsOfSeveral,
 	takesText,
 } from "./sites.ts";
+import { leavesKept, placeWithState, usesOfState } from "./state-home.ts";
 import { allowsFirstGeneratorRun } from "./suspend.ts";
 import { fixedSymbolKey, likelySymbolKey } from "./symbol-access.ts";
 import type { MachineFunction, Target } from "./target.ts";
@@ -509,6 +515,8 @@ const FORWARDING_CONSTRUCTIONS: ReadonlyMap<
 	[SUPER_SPREAD, [1, 3]],
 ]);
 const KEEP_SLOTS = runtime("keepSlots");
+/** Where accesses find every slot vacant, for an object that lacks the layout they look for. */
+const VACANT_OBJECT = "_mal_poc_vacant_object";
 const INSTANCE_OF = runtime("instanceOf");
 const REQUIRE_DESTRUCTURABLE = runtime("requireDestructurable");
 const HAS_PROPERTY = runtime("hasProperty");
@@ -648,6 +656,12 @@ interface BranchTargets {
 	readonly falsy: number;
 	/** The label of the block emitted right after the branch, if any. */
 	readonly next: number | undefined;
+}
+
+/** Where a site keeps something: `at` bytes from the register `row`. */
+interface SiteRow {
+	readonly row: number;
+	readonly at: number;
 }
 
 /** An object that a named access opened, while the registers with its parts keep them. */
@@ -824,8 +838,9 @@ function callsMath(ir: FamilyIr, index: number): boolean {
 /**
  * The reads of a method that only calls of it on the same object use, where a string or a
  * `DataView` has it from its prototype and the program can't put another in its place. By
- * their index, the index of that method in `BUILTINS` and the symbol of its code. For such
- * an object the read gives `Value.empty`, which tells the call that it found that method.
+ * their index, the index of that method in `BUILTINS` and the symbol of its code. The read
+ * tells the call that it found that method: it gives a string back itself, which takes no
+ * constant, and `Value.empty` for a `DataView`.
  */
 function knownMethods(ir: FamilyIr, uses: UseIndex) {
 	const { users, userStart } = uses;
@@ -920,6 +935,10 @@ function stepsIterator(ir: FamilyIr, index: number): boolean {
 			(ITERATOR_STEPS.has(ir.a[index]!) || ir.a[index] === ENUMERATED_READ))
 	);
 }
+
+/** Whether an operation is a `Layout` that the caller may have found for the receiver. */
+const isReceived = ({ op, c }: FamilyIr, index: number): boolean =>
+	op[index] === Op.Layout && c[index] === 1;
 
 const NUMERIC_USER = new Uint8Array(LAST_OP + 1);
 NUMERIC_USER.fill(1, Op.Add, Op.StrictNe + 1);
@@ -1044,6 +1063,12 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 					located[half] = RegClass.none;
 				}
 			}
+		}
+		if (op === Op.This) {
+			let use = userStart[index]!;
+			while (use < userStart[index + 1]! && isReceived(ir, users[use]!)) use++;
+			// Only what finds nothing that the caller said reads it, from the frame.
+			if (use === userStart[index + 1]!) located[index] = RegClass.none;
 		}
 		if (op === Op.Destructure) patterns.push(index);
 		if (op === Op.Runtime && PRIVATE_ACCESSES[ir.a[index]!] === 1) {
@@ -1519,6 +1544,8 @@ interface Versions {
 	/** The steps of counters that are an int32 in both, and leave for the version without guesses. */
 	readonly overflows: Uint8Array;
 	readonly live: Liveness;
+	/** The register that has the address of the function's site state, if one does. */
+	readonly stateHome: number | undefined;
 	readonly savedGeneral: ReadonlyArray<number>;
 	readonly savedDouble: ReadonlyArray<number>;
 	readonly regional?: ReadonlyArray<Plan | undefined>;
@@ -1531,11 +1558,12 @@ function planVersions(
 	target: Target,
 	mode: AllocationMode,
 	inMemory: (value: number) => boolean,
+	stateUses: number,
 	optional: OptionalRevisits,
 	alloc: Allocator,
 ): Versions {
 	const count = ir.length;
-	const { registers, wordRegister } = target;
+	const { wordRegister } = target;
 	const { analysis } = body;
 	const types = analysis.speculativeTypes;
 	const kept = analysis.int32(optional);
@@ -1651,10 +1679,9 @@ function planVersions(
 		if (certain !== undefined)
 			markNarrowed(ir, analysis, kept, ranges, certain, marked, alloc);
 	}
-	const shifts =
-		mode === "spill-only" || mode === "narrow-spill-only" || mode === "loop-homes"
-			? undefined
-			: handedOn(body, integers, hazards);
+	const inFrame =
+		mode === "spill-only" || mode === "narrow-spill-only" || mode === "loop-homes";
+	const shifts = inFrame ? undefined : handedOn(body, integers, hazards);
 	const folds = shifts === undefined ? undefined : foldShifts(ir, body, shifts);
 	const handed =
 		folds === undefined || folds.size === 0
@@ -1686,7 +1713,7 @@ function planVersions(
 			before[index + 1] = before[index]! + Number(reservesWord(ir, index));
 	}
 	const crossing = (location: Int16Array) =>
-		volatileAcross(live, location, registers, alloc);
+		volatileAcross(live, location, target.registers, alloc);
 	const classes = registerClasses(body, firstRep, true, alloc);
 	for (const value of handed?.keys() ?? []) {
 		classes[value] = RegClass.none;
@@ -1694,20 +1721,28 @@ function planVersions(
 			shadowClass[value] =
 				doublesRep[value] === DOUBLE ? RegClass.double : RegClass.general;
 	}
-	const allocation = allocate(
-		ir,
+	const placed = placeWithState(
+		(registers) =>
+			allocate(
+				ir,
+				live,
+				classes,
+				calls,
+				registers,
+				{
+					shadowClass,
+					inMemory,
+					mode: mode === "loop-homes" ? "spill-only" : mode,
+					reservedGeneral,
+				},
+				alloc,
+			),
+		target.registers,
 		live,
-		classes,
-		calls,
-		registers,
-		{
-			shadowClass,
-			inMemory,
-			mode: mode === "loop-homes" ? "spill-only" : mode,
-			reservedGeneral,
-		},
-		alloc,
+		inFrame ? 0 : stateUses,
 	);
+	const { allocation } = placed;
+	let { registers, stateHome } = placed;
 	const { T0, T1 } = target.roles;
 	// From the last on, since `x | 0` needs no code when `x` is where its result goes.
 	const handoffs = [...(handed ?? [])].reverse();
@@ -1778,34 +1813,44 @@ function planVersions(
 		(mode === "loop-homes" || allocation.location.includes(IN_SLOT))
 	) {
 		let guessCalls = speculates ? undefined : calls;
-		const homes = loopHomes(analysis, allocation.location, {
-			registers,
-			extra: target.name === "arm64" ? 0xff : 0,
-			mask: (index) =>
-				(body.unguessed?.[analysis.blockOf[index]!] ?? 0) !== 0
-					? REGION_BARRIER
-					: regionalRegisters(
-							body,
-							first,
-							target,
-							index,
-							(guessCalls ??= callClasses(
+		const homesIn = (registers: RegisterFile) =>
+			loopHomes(analysis, allocation.location, {
+				registers,
+				extra: target.name === "arm64" ? 0xff : 0,
+				mask: (index) =>
+					(body.unguessed?.[analysis.blockOf[index]!] ?? 0) !== 0
+						? REGION_BARRIER
+						: regionalRegisters(
 								body,
-								types,
-								integers,
-								true,
-								body.unguessed,
-								alloc,
-							))[index]! as CallClass,
-						) |
-						(wordRegister !== undefined && reservesWord(ir, index)
-							? 1 << wordRegister
-							: 0),
-			fixed: (value) => firstRep[value] === DOUBLE || inMemory(value),
-			handed,
-			hand: placeHandoffs,
-			forced: mode === "loop-homes",
-		});
+								first,
+								target,
+								index,
+								(guessCalls ??= callClasses(
+									body,
+									types,
+									integers,
+									true,
+									body.unguessed,
+									alloc,
+								))[index]! as CallClass,
+							) |
+							(wordRegister !== undefined && reservesWord(ir, index)
+								? 1 << wordRegister
+								: 0),
+				fixed: (value) => firstRep[value] === DOUBLE || inMemory(value),
+				handed,
+				hand: placeHandoffs,
+				forced: mode === "loop-homes",
+			});
+		let homes = homesIn(registers);
+		if (stateHome !== undefined && !leavesKept(registers, homes, allocation)) {
+			const wider = homesIn(target.registers);
+			if ((wider?.gain ?? 0) - (homes?.gain ?? 0) >= stateUses) {
+				homes = wider;
+				registers = target.registers;
+				stateHome = undefined;
+			}
+		}
 		if (homes !== undefined) {
 			regionalSlots = homes.needsSlot;
 			const byHomes = new Map<LoopHomes, Plan>();
@@ -1829,6 +1874,7 @@ function planVersions(
 				if ((homes.saved & (1 << reg)) !== 0) savedGeneral.add(reg);
 		}
 	}
+	if (stateHome !== undefined) savedGeneral.add(stateHome);
 	let generic: Plan | undefined;
 	if (analysis.guessesResults) {
 		const genericTypes = analysis.types;
@@ -1887,6 +1933,7 @@ function planVersions(
 		generic,
 		overflows,
 		live,
+		stateHome,
 		savedGeneral: [...savedGeneral].sort((left, right) => left - right),
 		savedDouble: [...savedDouble].sort((left, right) => left - right),
 		...(regional === undefined ? {} : { regional, regionalSlots }),
@@ -2114,16 +2161,21 @@ export function generate<Relocation>(
 ): MachineFunction<Relocation> {
 	const analysis = FamilyAnalysis.begin(ir, target.name);
 	const plan = planFunction(ir, analysis, inputs, target, options);
-	let machine: MachineFunction<Relocation>;
-	try {
-		machine = encode(ir, analysis, plan, inputs, target, false, options);
-	} catch (error) {
-		if (!(error instanceof BranchRange)) throw error;
-		machine = encode(ir, analysis, plan, inputs, target, true, options);
-	}
+	const encoded = (reach: Reach): MachineFunction<Relocation> => {
+		try {
+			return encode(ir, analysis, plan, inputs, target, reach, options);
+		} catch (error) {
+			if (!(error instanceof BranchRange) || reach === Reach.any) throw error;
+			return encoded(reach === Reach.short ? Reach.usual : Reach.any);
+		}
+	};
+	const machine = encoded(ir.length > LONG_BODY ? Reach.usual : Reach.short);
 	analysis.finish();
 	return machine;
 }
+
+/** Operations from which on the code is rarely short enough for `Reach.short`. */
+const LONG_BODY = 1_500;
 
 interface ExitRequest {
 	readonly target: Plan;
@@ -2182,21 +2234,23 @@ function planFunction(
 	const methodsKnown = knownMethods(ir, analysis.uses);
 	const builtInPlace = (value: number) => argumentsIn.of.get(value)?.built === true;
 	const optional = new OptionalRevisits(inputs.revisits);
+	const runsOnce = ir.kind === "module" || ir.name === COMMONJS_WRAPPER;
+	const once = runsOnce ? operationsRunOnce(analysis, scratch) : undefined;
+	const sites = layoutSites(ir, body.cellNames, once);
+	const stateful = sites.siteCount + sites.keyCount > 0;
 	const versions = planVersions(
 		ir,
 		body,
 		target,
 		options.allocation ?? "linear-scan",
 		builtInPlace,
+		stateful
+			? usesOfState(analysis, sites, [methodsKnown.ofStrings, methodsKnown.ofViews])
+			: 0,
 		optional,
 		scratch,
 	);
 	const { bitGuesses, first, doubles, generic, overflows, live } = versions;
-
-	const runsOnce = ir.kind === "module" || ir.name === COMMONJS_WRAPPER;
-	const once = runsOnce ? operationsRunOnce(analysis, scratch) : undefined;
-	const sites = layoutSites(ir, body.cellNames, once);
-	const stateful = sites.siteCount + sites.keyCount > 0;
 
 	// Frame, from its lowest address up: the stack arguments of compiled calls, the vector of
 	// arguments a call or helper reads from memory, the saved entry registers, two words a
@@ -2210,7 +2264,7 @@ function planFunction(
 	let callsCompiled = false;
 	const regions = new Map<number, number>();
 	let regionBytes = 0;
-	/** Per receiver of a copied constructor: the stores that `emitInstance` does at once. */
+	/** Per operation that an object without fields comes from: the stores done at once. */
 	const instances = new Map<number, FirstStores>();
 	/** The named reads whose value a call calls. */
 	const calledMembers = new Set<number>();
@@ -2246,7 +2300,7 @@ function planFunction(
 				(CONSTRUCTIONS.has(ir.a[index]!) || argumentsIn.calls.has(index))) ||
 			isGuardedCall(op);
 		if (op === Op.Call || dispatched) callsCompiled = true;
-		if (op === Op.Runtime && ir.a[index] === NEW_RECEIVER) {
+		if (op === Op.Runtime) {
 			const stores = firstStoresOf(ir, index, analysis.predecessors.predecessorStart);
 			if (stores !== undefined) instances.set(index, stores);
 		}
@@ -2303,8 +2357,7 @@ function planFunction(
 			regionBytes += ITERATOR_RECORD_WORDS * 8;
 		}
 	}
-	const savedGeneral = versions.savedGeneral;
-	const savedDouble = versions.savedDouble;
+	const { stateHome, savedGeneral, savedDouble } = versions;
 	const saveBytes = (savedGeneral.length + savedDouble.length) * 8;
 	// When callees take no stack arguments, saving the first registers at SP can reserve the frame.
 	const savesAtBase = target.stackArguments === 0;
@@ -2316,7 +2369,14 @@ function planFunction(
 	const receiverSlot = argsSlot + 32;
 	const methodSlot = argsSlot + 40;
 	const stateSlot = argsSlot + 48;
-	const invocationSlot = stateSlot + (stateful ? 8 : 0);
+	const receives = inputs.direct?.receives;
+	/**
+	 * What the caller said of the receiver, or the `Layout` of it found out since: its address when
+	 * it has the layout that this function `receives`, that of a vacant object when it hasn't, and
+	 * something negative while nobody looked.
+	 */
+	const receivedSlot = stateSlot + (stateful && stateHome === undefined ? 8 : 0);
+	const invocationSlot = receivedSlot + (receives === undefined ? 0 : 8);
 	// A resumable family keeps new.target, the callee and the entry state: a
 	// resumption receives its mode, sent value and activation in their registers.
 	const resumable = ir.op[0] === Op.Resuming;
@@ -2436,6 +2496,9 @@ function planFunction(
 		receiverSlot,
 		methodSlot,
 		stateSlot,
+		receives,
+		receivedSlot,
+		stateHome,
 		invocationSlot,
 		resumable,
 		invocation,
@@ -2486,7 +2549,7 @@ function encode<Relocation>(
 	plan: FunctionPlan,
 	inputs: CodegenInputs,
 	target: Target<Relocation>,
-	far: boolean,
+	reach: Reach,
 	options: CodegenOptions,
 ): MachineFunction<Relocation> {
 	const {
@@ -2553,6 +2616,9 @@ function encode<Relocation>(
 		receiverSlot,
 		methodSlot,
 		stateSlot,
+		receives,
+		receivedSlot,
+		stateHome,
 		invocationSlot,
 		resumable,
 		invocation,
@@ -2582,7 +2648,7 @@ function encode<Relocation>(
 		leavePolls,
 	} = plan;
 
-	const asm = target.machine(far);
+	const asm = target.machine(reach);
 	const exceptionExit = asm.label();
 	/** Where the function leaves with an exception that nothing in it answers any more. */
 	const thrown = ir.generator ? asm.label() : exceptionExit;
@@ -2606,6 +2672,10 @@ function encode<Relocation>(
 	 * gave it.
 	 */
 	let checkedCall: { call: number; unchecked: Label; remembers: Label } | undefined;
+	/** The same for the test before a copied body, which the code goes on with. */
+	let checkedTest: { test: number; unchecked: Label; remembers: Label } | undefined;
+	/** Per block: one more than the test for a function that only another one gets past, or 0. */
+	let otherFunctions: Int32Array | undefined;
 	/** The next operation behind which code of another version comes in. */
 	let enteredAfter = Infinity;
 	/** The branch that an operation before it already took. */
@@ -2673,7 +2743,7 @@ function encode<Relocation>(
 	 * see `openObject`. It lasts until some instruction follows that isn't known to keep them.
 	 */
 	let opened: Opened | undefined;
-	/** Where code goes on that has made an instance with its fields: behind the `last` store. */
+	/** Where code goes on that gave an instance its first fields: behind the `last` store. */
 	let instance: { readonly last: number; readonly made: Label } | undefined;
 	/** The same per block that is only entered from a branch right after an access. */
 	const openedIn = new Map<number, Opened>();
@@ -2685,8 +2755,13 @@ function encode<Relocation>(
 	};
 	/** The address of a site or key in the running isolate's state block. */
 	const stateAddress = (to: General, offset: number) => {
+		asm.addOffset64(to, stateBlock(to), offset);
+	};
+	/** The register with the address of the state block, which is `to` if none keeps it. */
+	const stateBlock = (to: General): General => {
+		if (stateHome !== undefined) return stateHome;
 		asm.loadFrame(to, stateSlot);
-		asm.addOffset64(to, to, offset);
+		return to;
 	};
 	/** The row of the last position that a call named, where the search for the next starts. */
 	let shownRow = 0;
@@ -2907,8 +2982,10 @@ function encode<Relocation>(
 		return landing;
 	};
 	const proofs: Array<number> = [];
-	for (let index = 0; index < ir.length; index++)
-		if (ir.op[index] === Op.Layout) proofs.push(index);
+	if (hasFamilyFlag(ir, FamilyFlag.layouts))
+		for (let index = 0; index < ir.length; index++)
+			if (ir.op[index] === Op.Layout && !isKeptLayout(ir.names[ir.b[index]!]!))
+				proofs.push(index);
 	/** Has the accesses by a `Layout` that are still to come go without it. */
 	const endProof = (proof: number) => {
 		const at = current.location[proof]!;
@@ -2930,6 +3007,29 @@ function encode<Relocation>(
 	 * access too: where it fails, code goes to `failed`, and else `cell` has the object.
 	 */
 	let looked: { proof: number; failed: Label; cell: General } | undefined;
+	/** The read whose `Layout` comes next, which it goes to `other` for with what no type covers. */
+	let typedRead: { value: number; other: Label; isObject: boolean } | undefined;
+	/**
+	 * The last read of a slot that is vacant when it is zero: the code from `offset` to `end`
+	 * goes to `vacant` for that, which has the value read by its name and goes on at `offset`.
+	 */
+	let slotRead: { value: number; offset: number; end: number; vacant: Label } | undefined;
+	/**
+	 * Where a test of `value`, which is in `from`, goes to for `miss`. A vacant slot fails it as
+	 * well, so right behind the read of one it is the only test unless it fails.
+	 */
+	const failing = (value: number, from: General, miss: Label): Label => {
+		const read = slotRead;
+		if (read?.value !== value || read.end !== asm.offset || !asm.takeBack(read.offset))
+			return miss;
+		slotRead = undefined;
+		const failed = asm.label();
+		laterAt(failed, () => {
+			asm.branchZero64(from, true, read.vacant);
+			asm.jump(miss);
+		});
+		return failed;
+	};
 	/** What it asks after the call, for the site itself or for code that several share. */
 	const endExit = (taken: TakenExit, isShared = false) => {
 		if (publishesRoots(taken.exit)) unpublishRoots();
@@ -3071,18 +3171,17 @@ function encode<Relocation>(
 		if (shared.named.used)
 			// In: RET the receiver, ARG2 the row of the name and its site.
 			emitSharedCall(shared.named, () => {
-				asm.loadFrame(TAG, stateSlot);
+				const block = stateBlock(TAG);
 				asm.constant32(ARG3, SITE_SIZE);
 				asm.multiply32(ARG3, ARG2, ARG3);
-				asm.add64(ARG3, TAG, ARG3);
+				asm.add64(ARG3, block, ARG3);
 				siteAddress(TAG, 0);
 				asm.add64Shifted(ARG2, TAG, ARG2, Math.log2(NAME_SIZE));
 			});
 		if (shared.element.used)
 			// In: RET the receiver, ARG2 the key, ARG4 where the state of the site is.
 			emitSharedCall(shared.element, () => {
-				asm.loadFrame(ARG3, stateSlot);
-				asm.add64(ARG3, ARG3, ARG4);
+				asm.add64(ARG3, stateBlock(ARG3), ARG4);
 			});
 		if (shared.string.used)
 			// In: RET which of the distinct strings.
@@ -3215,11 +3314,12 @@ function encode<Relocation>(
 		ir.op[value] === Op.CodeUnit ||
 		ir.op[value] === Op.Int32Of;
 	const requireInt32Word = (value: number, from: General, miss: Label) => {
-		if (!alreadyInt32Word(value)) asm.branchClass(from, INT32_CLASS, false, miss);
+		if (!alreadyInt32Word(value))
+			asm.branchClass(from, INT32_CLASS, false, failing(value, from, miss));
 	};
 	const requireString = (value: number, from: General, miss: Label) => {
 		if (boxedKindsHere(value) !== Type.string)
-			asm.branchClass(from, STRING_CLASS, false, miss);
+			asm.branchClass(from, STRING_CLASS, false, failing(value, from, miss));
 	};
 	const requireNumber = (value: number, from: General, miss: Label) => {
 		if (boxedKindsHere(value) !== Type.number) asm.branchUnlessNumber(from, miss);
@@ -3372,6 +3472,14 @@ function encode<Relocation>(
 			asm.unbox(to, from);
 			commitDouble(value, to);
 		} else commitGeneral(value, from);
+	};
+	/** Loads a boxed result, into its own register when it has one. */
+	const loadResult = (value: number, base: General, offset: number) => {
+		const at = locationOf(value);
+		const own = current.rep[value] !== DOUBLE && at >= 0 && at < DOUBLE_BASE;
+		const to = own ? at : LOADED;
+		asm.load64(to, base, offset);
+		resultBoxed(value, to);
 	};
 	const resultDouble = (value: number, from: Double) => {
 		if (locationOf(value) === NO_LOCATION) return;
@@ -4937,6 +5045,15 @@ function encode<Relocation>(
 				finishImmediate("eq", 32, TAG, 0, true);
 				return;
 			}
+			if (checkedTest?.test === index) {
+				const { unchecked, remembers } = checkedTest;
+				checkedTest = undefined;
+				if (targets.truthy !== targets.next) asm.jump(targets.truthy);
+				laterAt(unchecked, () =>
+					checkMethod(b, a, remembers, targets.falsy, targets.truthy),
+				);
+				return;
+			}
 			// A class has no entry for an ordinary call, and with realms no function has one.
 			if (!realms && ir.c[index] !== CalleeTest.constructs) {
 				openCallable(T1, readBoxed(b, T0), targets.falsy);
@@ -5895,6 +6012,17 @@ function encode<Relocation>(
 			else asm.constant64(ENTRY[at]!, Value.undefined);
 		}
 	};
+	/** Tells a function that is entered directly what this one knows of its receiver. */
+	const passReceived = (direct: DirectEntry, receiver = -1) => {
+		if (direct.receives === undefined) return;
+		if (ir.op[receiver] === Op.Layout) readInto(CALLEE, receiver);
+		else if (ir.op[receiver] === Op.This && knowsLayout(direct.receives))
+			asm.loadFrame(CALLEE, receivedSlot);
+		else asm.constant64(CALLEE, -1n);
+	};
+	/** Whether each object with the layout that this function `receives` has this one as well. */
+	const knowsLayout = (layout: string) =>
+		receives === layout || receives?.startsWith(`${layout},`) === true;
 	const directOffset = target.name === "arm64" ? ARM64_DIRECT_ENTRY : X64_DIRECT_ENTRY;
 	const callDirect = (index: number, direct: DirectEntry, taken: TakenExit) =>
 		asm.call(
@@ -6201,6 +6329,33 @@ function encode<Relocation>(
 	};
 
 	/**
+	 * Goes to `checked` when the method that was read is the callee that code expects, and
+	 * otherwise to `miss`. From `remembers` on, the site at ROW keeps that it is.
+	 */
+	const checkMethod = (
+		read: number,
+		expected: number,
+		remembers: Label,
+		miss: Label,
+		checked: Label,
+	) => {
+		asm.zero(ROW);
+		asm.bind(remembers);
+		const callee = readBoxed(read, T1);
+		openCallable(LOADED, callee, miss);
+		asm.load64(T0, LOADED, PLAIN_FUNCTION_ENTRY_OFFSET);
+		asm.symbolAddress(TAG, inputs.entry(expected));
+		asm.branchNegation64(T0, TAG, false, miss);
+		asm.branchZero64(ROW, true, checked);
+		// A row that has it already goes for another shape than this one.
+		asm.load64(TAG, ROW, SITE_CACHE_OFFSET + CACHE_ANSWERED_SHAPE_OFFSET);
+		asm.branchTest32(TAG, 1, true, checked);
+		asm.move64(LOADED, callee);
+		callBody("checkedMethod");
+		asm.jump(checked);
+	};
+
+	/**
 	 * Calls the loaded function directly when its code is the callee's. The property or
 	 * binding read that loaded it already ran, so the comparison also covers a replaced
 	 * method, an override, a getter and a borrowed receiver.
@@ -6246,7 +6401,7 @@ function encode<Relocation>(
 		const passReceiver: FirstArgument = (to) => {
 			if (op === Op.GuardedCallMethod) {
 				// Late receiver boxing must leave all four signature arguments intact.
-				readInto(to, ir.operands[start + 1]!, SLOT_DOUBLE);
+				readInto(to, receiverOf(ir, ir.operands[start + 1]!), SLOT_DOUBLE);
 			} else passUndefined(to);
 		};
 		const miss = asm.label();
@@ -6285,7 +6440,13 @@ function encode<Relocation>(
 			};
 			const ordinary = () => {
 				passDirect(direct, start + prefix, count);
+				const known = op === Op.GuardedCallMethod ? ir.operands[start + 1]! : -1;
+				// Its register can be the one that takes the receiver.
+				const moved = ir.op[known] === Op.Layout && locationOf(known) === RECEIVER;
+				if (moved) asm.move64(T0, RECEIVER);
 				receiver();
+				if (moved) asm.move64(CALLEE, T0);
+				else passReceived(direct, known);
 				callDirect(ir.a[index]!, direct, taken);
 			};
 			if (version === undefined) ordinary();
@@ -6327,23 +6488,9 @@ function encode<Relocation>(
 		}
 		if (separate) asm.bind(returned);
 		if (unchecked !== undefined)
-			laterAt(unchecked, () => {
-				asm.zero(ROW);
-				asm.bind(remembers!);
-				const read = ir.operands[start]!;
-				const callee = readBoxed(read, T1);
-				openCallable(LOADED, callee, miss);
-				asm.load64(T0, LOADED, PLAIN_FUNCTION_ENTRY_OFFSET);
-				asm.symbolAddress(TAG, inputs.entry(ir.a[index]!));
-				asm.branchNegation64(T0, TAG, false, miss);
-				asm.branchZero64(ROW, true, checked);
-				// A row that has it already goes for another shape than this one.
-				asm.load64(TAG, ROW, SITE_CACHE_OFFSET + CACHE_ANSWERED_SHAPE_OFFSET);
-				asm.branchTest32(TAG, 1, true, checked);
-				asm.move64(LOADED, callee);
-				callBody("checkedMethod");
-				asm.jump(checked);
-			});
+			laterAt(unchecked, () =>
+				checkMethod(ir.operands[start]!, ir.a[index]!, remembers!, miss, checked),
+			);
 		if (!certain)
 			laterAt(miss, () => {
 				const passed = signature === undefined && direct === undefined;
@@ -6478,6 +6625,39 @@ function encode<Relocation>(
 		for (let between = index + 1; between < call; between++)
 			if (!isConstant(ir.op[between]!)) return -1;
 		return call;
+	};
+	/**
+	 * The test that ends the block of the method read at `index`, when that comes right behind
+	 * the read and asks whether it gave the function whose body follows, or -1.
+	 */
+	const testBehind = (index: number): number => {
+		const last = ir.blockStart[analysis.blockOf[index]! + 1]! - 1;
+		if (realms || ir.op[last] !== Op.Branch || enteredAfter < last) return -1;
+		const test = ir.a[last]!;
+		if (
+			ir.op[test] !== Op.IsCallee ||
+			ir.b[test] !== index ||
+			ir.c[test] !== CalleeTest.calls ||
+			test < index ||
+			body.fused[test] !== 1
+		)
+			return -1;
+		for (let between = index + 1; between < last; between++)
+			if (between !== test && !isConstant(ir.op[between]!)) return -1;
+		return test;
+	};
+	/** Whether only `test`, and code for another function than it asks for, needs the method. */
+	const onlyOthersRead = (index: number, test: number): boolean => {
+		otherFunctions ??=
+			blocksOfOtherAnswers(ir, analysis, (each) => ir.op[each] === Op.IsCallee) ??
+			new Int32Array(ir.blocks);
+		const { userStart, users } = analysis.uses;
+		for (let use = userStart[index]!; use < userStart[index + 1]!; use++) {
+			const user = users[use]!;
+			if (user !== test && otherFunctions[analysis.blockOf[user]!] !== test + 1)
+				return false;
+		}
+		return true;
 	};
 	/** The `SiteMethod` that a `MethodRead` gives in code that guesses, or the value itself. */
 	const foundMethod = (value: number) =>
@@ -7382,9 +7562,10 @@ function encode<Relocation>(
 		heapLow?: General,
 	) => {
 		if (value === undefined || !alreadyHeap(value)) {
+			const failed = value === undefined ? miss : failing(value, word, miss);
 			if (heapLow === undefined)
-				asm.branch64Constant("lo", word, Value.heapLow, TAG, miss);
-			else asm.branch64("lo", word, heapLow, miss);
+				asm.branch64Constant("lo", word, Value.heapLow, TAG, failed);
+			else asm.branch64("lo", word, heapLow, failed);
 		}
 		asm.payload(cell, word);
 		asm.load8(TAG, cell, HEAP_TYPE_OFFSET);
@@ -7407,7 +7588,8 @@ function encode<Relocation>(
 	};
 	const requireObject = (object: General, miss: Label, value?: number) => {
 		if (value !== undefined && boxedKindsHere(value) === Type.object) return;
-		asm.branch64Constant("lo", object, BigInt(Value.objectClass) << 48n, TAG, miss);
+		const failed = value === undefined ? miss : failing(value, object, miss);
+		asm.branch64Constant("lo", object, BigInt(Value.objectClass) << 48n, TAG, failed);
 	};
 	/** CELL = the object in `object` and T0 its shape word; otherwise branches to `miss`. */
 	const openObject = (object: General, miss: Label, value?: number) => {
@@ -7556,15 +7738,15 @@ function encode<Relocation>(
 		asm.load8(TAG, CELL, TABLE_AS_MADE_OFFSET);
 		asm.branchZero32(TAG, true, miss);
 	};
-	/** Puts in ROW what `offset` into the state block counts from, and returns the rest of it. */
-	const siteBase = (offset: number, last: number) => {
-		if (offset + last <= target.reach.byte) {
-			asm.loadFrame(ROW, stateSlot);
-			return offset;
-		}
-		const displacement = asm.loadDisplacement?.(offset, last) ?? 0;
-		stateAddress(ROW, offset - displacement);
-		return displacement;
+	/**
+	 * Where `offset` into the state block is, up to `last` bytes behind it: `at` bytes from the
+	 * register `row`, which is ROW unless another one keeps the address of the block.
+	 */
+	const siteRow = (offset: number, last: number): SiteRow => {
+		if (offset + last <= target.reach.byte) return { row: stateBlock(ROW), at: offset };
+		const at = asm.loadDisplacement?.(offset, last) ?? 0;
+		stateAddress(ROW, offset - at);
+		return { row: ROW, at };
 	};
 	/**
 	 * Branches to `differ` unless the shape word in T0 says that the object in CELL has the
@@ -7577,7 +7759,7 @@ function encode<Relocation>(
 	 * The half that moves CELL is out of line and ends in `moved` if that returns true.
 	 */
 	const fieldsInCell = (
-		shape: General | { offset: number },
+		shape: General | SiteRow,
 		stores: boolean,
 		miss: number,
 		differ = miss,
@@ -7589,15 +7771,15 @@ function encode<Relocation>(
 		const found = asm.label();
 		if (typeof shape === "number") asm.branch64("ne", T0, shape, unlike);
 		else {
-			asm.branch64At("ne", T0, ROW, shape.offset, WORD, unlike);
-			asm.load32(ROW, ROW, shape.offset + 8);
+			asm.branch64At("ne", T0, shape.row, shape.at, WORD, unlike);
+			asm.load32(ROW, shape.row, shape.at + 8);
 		}
 		if (flags) asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
 		asm.bind(found);
 		laterAt(unlike, () => {
 			if (typeof shape === "number") asm.xor64(TAG, T0, shape);
 			else {
-				asm.loadPair64(LOADED, ROW, ROW, shape.offset);
+				asm.loadPair64(LOADED, ROW, shape.row, shape.at);
 				asm.xor64(TAG, T0, LOADED);
 			}
 			// When only the state differs, that says what else there is to do.
@@ -7617,13 +7799,13 @@ function encode<Relocation>(
 	 * `unlike`. The object has it in its cell, as the shape word says.
 	 */
 	const expectedField = (stateOffset: number, unlike: number) => {
-		const at = siteBase(stateOffset + SITE_OWN_SHAPE_OFFSET, 8);
+		const { row, at } = siteRow(stateOffset + SITE_OWN_SHAPE_OFFSET, 8);
 		if (target.comparesMemory) {
-			asm.branch64At("ne", T0, ROW, at, WORD, unlike);
-			asm.load32(ROW, ROW, at + 8);
+			asm.branch64At("ne", T0, row, at, WORD, unlike);
+			asm.load32(ROW, row, at + 8);
 			return;
 		}
-		asm.loadPair64(LOADED, ROW, ROW, at);
+		asm.loadPair64(LOADED, ROW, row, at);
 		asm.branch64("ne", T0, LOADED, unlike);
 	};
 	/**
@@ -7665,9 +7847,9 @@ function encode<Relocation>(
 		flags: boolean,
 	) => {
 		const offset = stateOffset + SITE_OWN_SHAPE_OFFSET;
-		const at = stateInRow ? offset : siteBase(offset, 8);
-		if (!target.comparesMemory) asm.loadPair64(LOADED, ROW, ROW, at);
-		const shape = target.comparesMemory ? { offset: at } : LOADED;
+		const at = stateInRow ? { row: stateHome ?? ROW, at: offset } : siteRow(offset, 8);
+		if (!target.comparesMemory) asm.loadPair64(LOADED, ROW, at.row, at.at);
+		const shape = target.comparesMemory ? at : LOADED;
 		fieldsInCell(shape, true, miss, differ, moved, flags, differ);
 	};
 	/**
@@ -7716,46 +7898,47 @@ function encode<Relocation>(
 		stateOffset: number,
 		miss: number,
 		cell: General,
-	): number => {
-		const at = siteBase(stateOffset + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
+	): SiteRow => {
+		const { row, at } = siteRow(stateOffset + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
 		const pair = at + CACHE_ANSWERED_SHAPE_OFFSET;
 		asm.load64(TAG, cell, OBJECT_PROTOTYPE_OFFSET);
 		asm.branchUnlessPairAt(
 			form,
 			T0,
 			TAG,
-			ROW,
+			row,
 			pair,
 			OBJECT_OBSERVED_BIT,
 			LOADED,
 			WORD,
 			miss,
 		);
-		return at;
+		return { row, at };
 	};
 	/**
-	 * LOADED = the value that a named read's site keeps for a name on the prototype chain
-	 * of the object that `openObject` opened; otherwise branches to `miss` with what that
-	 * left intact. This is the runtime's hit on a row that a change to the chain clears:
-	 * the shape lacks the name, and an object without a storage record has no properties
-	 * outside its shape that get here. Functions borrow the record of their definition, which
-	 * has none outside it either, and that of a RegExp says so.
+	 * The result of the named read at `index`, when its site keeps the value for a name on the
+	 * prototype chain of the object that `openObject` opened; otherwise branches to `miss` with
+	 * what that left intact. This is the runtime's hit on a row that a change to the chain
+	 * clears: the shape lacks the name, and an object without a storage record has no
+	 * properties outside its shape that get here. Functions borrow the record of their
+	 * definition, which has none outside it either, and that of a RegExp says so.
 	 */
-	const inheritedValue = (
+	const inheritedResult = (
+		index: number,
 		stateOffset: number,
 		miss: number,
 		receiver?: "function" | "regexp",
 		cell: General = CELL,
 	) => {
 		if (receiver === undefined) {
-			const at = rowOfPrototype("negated", stateOffset, miss, cell);
-			asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
+			const { row, at } = rowOfPrototype("negated", stateOffset, miss, cell);
+			loadResult(index, row, at + CACHE_VALUE_OFFSET);
 			return;
 		}
-		const at = siteBase(stateOffset + SITE_CACHE_OFFSET, CACHE_PROTO_OFFSET);
+		const { row, at } = siteRow(stateOffset + SITE_CACHE_OFFSET, CACHE_PROTO_OFFSET);
 		// Both have a storage record.
 		asm.and64Constant(LOADED, T0, ShapeWord.layout);
-		asm.load64(TAG, ROW, at + CACHE_ANSWERED_SHAPE_OFFSET);
+		asm.load64(TAG, row, at + CACHE_ANSWERED_SHAPE_OFFSET);
 		asm.add64(LOADED, LOADED, TAG);
 		asm.branchZero64(LOADED, false, miss);
 		if (receiver === "regexp") {
@@ -7773,36 +7956,37 @@ function encode<Relocation>(
 			asm.load64(TAG, cell, OBJECT_STORAGE_OFFSET);
 			asm.load64(TAG, TAG, STORAGE_PROTOTYPE_OFFSET);
 		}
-		asm.branch64At("ne", TAG, ROW, at + CACHE_PROTO_OFFSET, WORD, miss);
-		asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
+		asm.branch64At("ne", TAG, row, at + CACHE_PROTO_OFFSET, WORD, miss);
+		loadResult(index, row, at + CACHE_VALUE_OFFSET);
 	};
 	/**
 	 * Gives the object that `openObject` opened its next field, as the runtime does for a
 	 * site that adds one: the row says which shape and prototypes that goes for, and the
 	 * runtime clears it when the prototypes change. The object has to be young, so that no
-	 * store into it needs a barrier, and to have room.
+	 * store into it needs a barrier, and to have room. A field with a type has another kind of
+	 * row, which code that all sites share looks at.
 	 */
 	const addField = (value: General, stateOffset: number, miss: number) => {
-		const at = siteBase(stateOffset + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
-		asm.load8(TAG, ROW, at + CACHE_MODE_OFFSET);
+		const { row, at } = siteRow(stateOffset + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
+		asm.load8(TAG, row, at + CACHE_MODE_OFFSET);
 		asm.branch32Immediate("ne", TAG, CACHE_MODE_TRANSITION, miss);
 		asm.and64Constant(LOADED, T0, ShapeWord.state);
-		asm.branch64At("ne", LOADED, ROW, at + CACHE_SHAPE_OFFSET, WORD, miss);
+		asm.branch64At("ne", LOADED, row, at + CACHE_SHAPE_OFFSET, WORD, miss);
 		asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
 		asm.branchTest32(LOADED, HEAP_OLD << (8 * HEAP_MARK_OFFSET), true, miss);
 		const extensible = Math.log2(OBJECT_EXTENSIBLE_FLAG) + 8 * OBJECT_FLAGS_OFFSET;
 		asm.branchBit(LOADED, extensible, false, asm.near(miss));
 		const proven = asm.label();
 		asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
-		asm.branch64At("eq", TAG, ROW, at + CACHE_OBJECT_OFFSET, WORD, proven);
-		asm.branch64At("eq", TAG, ROW, at + CACHE_PROTOTYPES_OFFSET, WORD, proven);
-		asm.branch64At("ne", TAG, ROW, at + CACHE_PROTOTYPES_OFFSET + 8, WORD, miss);
+		asm.branch64At("eq", TAG, row, at + CACHE_OBJECT_OFFSET, WORD, proven);
+		asm.branch64At("eq", TAG, row, at + CACHE_PROTOTYPES_OFFSET, WORD, proven);
+		asm.branch64At("ne", TAG, row, at + CACHE_PROTOTYPES_OFFSET + 8, WORD, miss);
 		asm.bind(proven);
-		// ROW stays what `miss` goes on with.
-		asm.load8(TAG, ROW, at + CACHE_SLOT_OFFSET);
+		// The row stays what `miss` goes on with.
+		asm.load8(TAG, row, at + CACHE_SLOT_OFFSET);
 		asm.load8(WORD, CELL, OBJECT_SLOT_CAPACITY_OFFSET);
 		asm.branch32("hs", TAG, WORD, miss);
-		asm.load64(LOADED, ROW, at + CACHE_CHILD_OFFSET);
+		asm.load64(LOADED, row, at + CACHE_CHILD_OFFSET);
 		asm.add64Shifted(WORD, CELL, TAG, 3);
 		// The field is there before the shape that makes the collector look at it.
 		asm.store64(value, WORD, OBJECT_COMPACT_FIELDS_OFFSET);
@@ -7956,8 +8140,7 @@ function encode<Relocation>(
 
 	/** Leaves for `miss` while the collector marks, when an overwritten reference is its business. */
 	const requireNoMarking = (miss: number) => {
-		asm.load64(TAG, VM, VM_ISOLATE_OFFSET);
-		asm.load8(TAG, TAG, ISOLATE_MARKING_OFFSET);
+		asm.load8(TAG, VM, VM_MARKING_OFFSET);
 		asm.branchZero32(TAG, false, miss);
 	};
 	/**
@@ -8340,12 +8523,13 @@ function encode<Relocation>(
 	const arrayReceiver = (
 		value: number,
 		object: General,
-		miss: number,
+		miss: Label,
 		hasClass = false,
 	) => {
 		if (ir.op[value] !== Op.Array) {
-			if (hasClass) asm.branchOtherClass(ARRAY_CLASS, false, miss);
-			else asm.branchClass(object, ARRAY_CLASS, false, miss);
+			const other = failing(value, object, miss);
+			if (hasClass) asm.branchOtherClass(ARRAY_CLASS, false, other);
+			else asm.branchClass(object, ARRAY_CLASS, false, other);
 		}
 		asm.payload(CELL, object);
 	};
@@ -8428,7 +8612,7 @@ function encode<Relocation>(
 		// The collector looks at an element once the count has it.
 		asm.store32(ROW, CELL, ARRAY_DENSE_COUNT_OFFSET);
 	};
-	/** `value instanceof target`: walks the prototypes when the site knows the constructor. */
+	/** `value instanceof target`: looks among the prototypes when the site knows the constructor. */
 	const emitInstanceOf = (
 		index: number,
 		value: number,
@@ -8444,13 +8628,10 @@ function encode<Relocation>(
 		asm.load64(ROW, T2, SITE_CACHE_OFFSET + CACHE_SHAPE_OFFSET);
 		asm.branchZero64(ROW, true, miss);
 		const left = readBoxed(value, T0);
-		const step = asm.label();
 		const found = targets?.truthy ?? asm.label();
 		const no = targets?.falsy ?? asm.label();
 		requireObject(left, targets === undefined ? asm.near(no) : no, value);
 		asm.payload(CELL, left);
-		asm.load32(T1, T2, SITE_CACHE_OFFSET + CACHE_VALUE_OFFSET);
-		asm.branchZero32(T1, true, step);
 		const prototype = asm.label();
 		const unusual = asm.label();
 		const inline = asm.label();
@@ -8471,41 +8652,22 @@ function encode<Relocation>(
 			asm.load64(CELL, CELL, 0);
 			asm.jump(prototype);
 		});
-		asm.branchZero64(CELL, true, no);
-		// Only a missing bit can settle the answer. A possible member still walks the
-		// suffix, so colliding prototype addresses never produce a positive answer.
-		asm.load64(WORD, VM, VM_ISOLATE_OFFSET);
-		asm.load64(T0, WORD, ISOLATE_PROTOTYPE_ANCESTRY_OFFSET);
-		asm.branchZero64(T0, true, miss);
-		asm.load64(LOADED, WORD, ISOLATE_PROTOTYPE_EPOCH_OFFSET);
-		asm.add64Shifted(WORD, CELL, LOADED, PROTOTYPE_ANCESTRY_STAMP_SHIFT);
-		asm.shiftRight64(TAG, CELL, CELL_UNIT_SHIFT);
-		asm.lowBits32(LOADED, TAG, PROTOTYPE_ANCESTRY_BITS);
-		asm.add64Shifted(LOADED, T0, LOADED, PROTOTYPE_ANCESTRY_ROW_SHIFT);
-		asm.branch64At("ne", WORD, LOADED, 0, TAG, miss);
-		asm.load32(LOADED, LOADED, PROTOTYPE_ANCESTRY_MEMBERS_OFFSET);
-		asm.and32(LOADED, LOADED, T1);
-		asm.branchZero32(LOADED, false, step);
-		asm.storeZero64(T2, SITE_OWN_SHAPE_OFFSET);
-		asm.jump(no);
-		asm.bind(step);
-		// The prototypes of classes keep their storage elsewhere, so that way is inline here.
-		const direct = asm.label();
-		asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
-		asm.lowBits32(TAG, LOADED, 8);
-		asm.branch32Immediate("eq", TAG, heapType.proxy, miss);
-		asm.load64(CELL, CELL, OBJECT_STORAGE_OFFSET);
-		for (const flag of [OBJECT_STORAGE_RECORD, OBJECT_EXTERNAL_STORAGE])
-			asm.branchBit(
-				LOADED,
-				8 * OBJECT_FLAGS_OFFSET + Math.log2(flag),
-				false,
-				asm.near(direct),
-			);
-		asm.load64(CELL, CELL, 0);
-		asm.bind(direct);
-		asm.branch64("eq", CELL, ROW, targets === undefined ? asm.near(found) : found);
-		asm.branchZero64(CELL, false, asm.near(step));
+		// Without a prototype CELL is null, and so is the word of the first row, which has none.
+		const next = asm.label();
+		const row = asm.label();
+		asm.bits64(LOADED, CELL, CELL_UNIT_SHIFT, ANCESTRY_ROWS_BITS);
+		asm.add64Shifted(WORD, VM, LOADED, 3);
+		asm.branch64At("ne", CELL, WORD, VM_ANCESTRY_HEADS_OFFSET, TAG, next);
+		asm.bind(row);
+		asm.load32(T1, T2, SITE_CACHE_OFFSET + CACHE_VALUE_OFFSET);
+		asm.add64Shifted(WORD, VM, LOADED, ANCESTRY_ROW_SHIFT);
+		asm.loadIndexed64(LOADED, WORD, T1, true);
+		asm.branch64("eq", LOADED, ROW, targets === undefined ? asm.near(found) : found);
+		laterAt(next, () => {
+			asm.branch64At("ne", CELL, WORD, VM_ANCESTRY_HEADS_OFFSET + 8, TAG, miss);
+			asm.add32Immediate(LOADED, LOADED, 1);
+			asm.jump(row);
+		});
 		if (targets === undefined) {
 			const answered = asm.label();
 			asm.bind(no);
@@ -8553,26 +8715,26 @@ function encode<Relocation>(
 		miss: number,
 	) => {
 		requireCell(CELL, object, type, miss, value);
-		stateAddress(ROW, state + SITE_CACHE_OFFSET);
-		asm.load8(TAG, ROW, CACHE_MODE_OFFSET);
+		const { row, at } = siteRow(state + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
+		asm.load8(TAG, row, at + CACHE_MODE_OFFSET);
 		asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_VALUE, miss);
-		asm.load8(TAG, ROW, CACHE_RECEIVER_TYPE_OFFSET);
+		asm.load8(TAG, row, at + CACHE_RECEIVER_TYPE_OFFSET);
 		asm.branch32Immediate("ne", TAG, type, miss);
 		// Without a storage record it has no properties beside the shape's.
 		asm.load64(TAG, CELL, OBJECT_SHAPE_OFFSET);
-		asm.branch64At("ne", TAG, ROW, CACHE_SHAPE_OFFSET, WORD, miss);
+		asm.branch64At("ne", TAG, row, at + CACHE_SHAPE_OFFSET, WORD, miss);
 		const watched = asm.label();
 		const compare = asm.label();
-		asm.load8(TAG, ROW, CACHE_POLY_COUNT_OFFSET);
+		asm.load8(TAG, row, at + CACHE_POLY_COUNT_OFFSET);
 		asm.branchZero32(TAG, true, asm.near(watched));
-		asm.load64(TAG, ROW, CACHE_PROTO_OFFSET);
+		asm.load64(TAG, row, at + CACHE_PROTO_OFFSET);
 		asm.jump(compare);
 		asm.bind(watched);
-		checkWatchedMethod(ROW, 0, miss);
-		asm.load64(TAG, ROW, CACHE_OBJECT_OFFSET);
+		checkWatchedMethod(row, at, miss);
+		asm.load64(TAG, row, at + CACHE_OBJECT_OFFSET);
 		asm.bind(compare);
 		asm.branch64At("ne", TAG, CELL, OBJECT_PROTOTYPE_OFFSET, WORD, miss);
-		asm.load64(LOADED, ROW, CACHE_VALUE_OFFSET);
+		asm.load64(LOADED, row, at + CACHE_VALUE_OFFSET);
 	};
 	/**
 	 * LOADED = the method that the Array `value`, which is in `object`, inherits, as its site
@@ -8589,18 +8751,18 @@ function encode<Relocation>(
 		const registered = asm.label();
 		const compare = asm.label();
 		arrayReceiver(value, object, miss);
-		const at = siteBase(state + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
-		asm.load16(TAG, ROW, at + CACHE_POLY_COUNT_OFFSET);
+		const { row, at } = siteRow(state + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
+		asm.load16(TAG, row, at + CACHE_POLY_COUNT_OFFSET);
 		asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_VALUE << 8, registered);
-		checkWatchedMethod(ROW, at, miss);
-		asm.load64(TAG, ROW, at + CACHE_OBJECT_OFFSET);
+		checkWatchedMethod(row, at, miss);
+		asm.load64(TAG, row, at + CACHE_OBJECT_OFFSET);
 		asm.bind(compare);
 		asm.branch64At("ne", TAG, CELL, OBJECT_PROTOTYPE_OFFSET, WORD, miss);
-		asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
+		asm.load64(LOADED, row, at + CACHE_VALUE_OFFSET);
 		laterAt(registered, () => {
-			asm.load8(TAG, ROW, at + CACHE_MODE_OFFSET);
+			asm.load8(TAG, row, at + CACHE_MODE_OFFSET);
 			asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_VALUE, miss);
-			asm.load64(TAG, ROW, at + CACHE_PROTO_OFFSET);
+			asm.load64(TAG, row, at + CACHE_PROTO_OFFSET);
 			asm.jump(compare);
 		});
 	};
@@ -8641,19 +8803,19 @@ function encode<Relocation>(
 	 * has its memory. Runs no code.
 	 */
 	const cachedViewLength = (state: number, miss: number) => {
-		stateAddress(ROW, state + SITE_CACHE_OFFSET);
-		asm.load8(TAG, ROW, CACHE_MODE_OFFSET);
+		const { row, at } = siteRow(state + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
+		asm.load8(TAG, row, at + CACHE_MODE_OFFSET);
 		asm.branch32Immediate("ne", TAG, CACHE_MODE_TYPED_ARRAY_LENGTH, miss);
 		asm.load64(TAG, CELL, OBJECT_SHAPE_OFFSET);
 		asm.and64Constant(TAG, TAG, ShapeWord.address);
-		asm.branch64At("ne", TAG, ROW, CACHE_SHAPE_OFFSET, WORD, miss);
+		asm.branch64At("ne", TAG, row, at + CACHE_SHAPE_OFFSET, WORD, miss);
 		// Properties past the shape's sit in external storage or in the overflow.
 		asm.load16(TAG, CELL, OBJECT_FLAGS_OFFSET);
 		asm.branchTest32(TAG, OBJECT_EXTERNAL_STORAGE, true, miss);
 		asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET + STORAGE_OVERFLOW_OFFSET);
 		asm.branchZero64(TAG, false, miss);
 		asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
-		asm.branch64At("ne", TAG, ROW, CACHE_PROTO_OFFSET, WORD, miss);
+		asm.branch64At("ne", TAG, row, at + CACHE_PROTO_OFFSET, WORD, miss);
 		// A detached buffer makes the length zero, and has no data.
 		asm.load64(ELEMENTS, CELL, TYPED_ARRAY_BUFFER_OFFSET);
 		asm.load64(ELEMENTS, ELEMENTS, ARRAY_BUFFER_DATA_OFFSET);
@@ -8670,12 +8832,12 @@ function encode<Relocation>(
 	) => {
 		requireObject(object, miss, value);
 		asm.payload(CELL, object);
-		stateAddress(ROW, state + SITE_CACHE_OFFSET);
-		asm.load8(TAG, ROW, CACHE_MODE_OFFSET);
+		const { row, at } = siteRow(state + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
+		asm.load8(TAG, row, at + CACHE_MODE_OFFSET);
 		asm.branch32Immediate("ne", TAG, CACHE_MODE_WATCHED_VALUE, miss);
-		asm.branch64At("ne", CELL, ROW, CACHE_OBJECT_OFFSET, WORD, miss);
-		checkWatchedMethod(ROW, 0, miss);
-		asm.load64(LOADED, ROW, CACHE_VALUE_OFFSET);
+		asm.branch64At("ne", CELL, row, at + CACHE_OBJECT_OFFSET, WORD, miss);
+		checkWatchedMethod(row, at, miss);
+		asm.load64(LOADED, row, at + CACHE_VALUE_OFFSET);
 	};
 	const emitMathMethod = (
 		index: number,
@@ -9860,8 +10022,8 @@ function encode<Relocation>(
 			const done = asm.label();
 			const unlike = asm.label();
 			const key = readBoxed(b, T2);
-			const at = siteBase(state + SITE_KEY_OFFSET, 8);
-			asm.branch64At("ne", key, ROW, at, WORD, miss);
+			const { row, at } = siteRow(state + SITE_KEY_OFFSET, 8);
+			asm.branch64At("ne", key, row, at, WORD, miss);
 			openObject(readBoxed(a, T1), miss, a);
 			expectedField(state, unlike);
 			asm.loadIndexed64(LOADED, CELL, ROW, true);
@@ -10161,16 +10323,16 @@ function encode<Relocation>(
 			asm.store64(readBoxed(operands[start + entry]!, T0), CELL, offset + entry * 8);
 	};
 	/** Stores a value per slot into the new object in CELL, where -1 is a name without one yet. */
-	const storeFields = (values: ArrayLike<number>) => {
+	const storeFields = (values: ArrayLike<number>, from = 0) => {
 		const at = (slot: number, temp: General) =>
 			values[slot] === -1 ? TAG : readBoxed(values[slot]!, temp);
 		for (let slot = 0; slot < values.length; slot += 2) {
-			const offset = OBJECT_COMPACT_FIELDS_OFFSET + slot * 8;
+			const offset = OBJECT_COMPACT_FIELDS_OFFSET + (from + slot) * 8;
 			const paired = slot + 1 < values.length;
 			const first = at(slot, T0);
 			const second = paired ? at(slot + 1, T1) : undefined;
 			// Boxing a double writes TAG, so the marker comes after the other value of a pair.
-			if (first === TAG || second === TAG) asm.constant64(TAG, Value.empty);
+			if (first === TAG || second === TAG) asm.zero(TAG);
 			if (second === undefined) asm.store64(first, CELL, offset);
 			else asm.storePair64(first, second, CELL, offset);
 		}
@@ -10178,8 +10340,7 @@ function encode<Relocation>(
 	/** The current operation's value is the object in CELL, whose header WORD goes in last. */
 	const finishCell = (valueClass: number) => {
 		asm.storeRelease64(WORD, CELL, 0);
-		asm.constant64(TAG, BigInt.asUintN(64, BigInt(valueClass) << 48n));
-		asm.add64(RET, CELL, TAG);
+		asm.boxPointer(RET, CELL, BigInt.asUintN(64, BigInt(valueClass) << 48n));
 		resultBoxed(site, RET);
 	};
 	const emitClosure = (index: number, definition: number, captures: number) => {
@@ -10231,7 +10392,7 @@ function encode<Relocation>(
 		const call = () => {
 			for (let slot = 0; slot < values.length; slot++) {
 				const value = values[slot]!;
-				if (value === -1) asm.constant64(T0, Value.empty);
+				if (value === -1) asm.zero(T0);
 				asm.storeFrame(value === -1 ? T0 : readBoxed(value, T0), vectorWord(slot));
 			}
 			stateAddress(ARG2, sites.state.get(index)!);
@@ -10248,6 +10409,11 @@ function encode<Relocation>(
 		}
 		const miss = asm.label();
 		const done = asm.label();
+		if (placed !== undefined) {
+			const layout = ir.kept!.get(ir.a[index]!)!;
+			for (const [entry, { name }] of ir.literals[ir.a[index]!]!.entries())
+				requireType(layout, name, ir.operands[start + entry]!, miss);
+		}
 		// A literal with entries that its shape doesn't hold never gets a header.
 		stateAddress(LOADED, sites.state.get(index)!);
 		const shape = HELD ?? T1;
@@ -10426,7 +10592,7 @@ function encode<Relocation>(
 		asm.load8(TAG, CELL, HEAP_TYPE_OFFSET);
 		asm.branch32Immediate("ne", TAG, heapType.object, done);
 		asm.load8(TAG, CELL, OBJECT_SLOT_CAPACITY_OFFSET);
-		asm.branch32Immediate("lo", TAG, count, done);
+		asm.branch32Immediate("lo", TAG, count, call);
 		storeFields(new Int32Array(count).fill(-1));
 		asm.store64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
 		asm.bind(done);
@@ -10438,6 +10604,103 @@ function encode<Relocation>(
 			if (value === index) resultBoxed(index, RET);
 			asm.jump(done);
 		});
+	};
+	/**
+	 * Lets the object that `super()` returned keep more slots behind those that it has from the
+	 * parent. The state has the shape word that the last one came with and the one that it got.
+	 */
+	const emitMoreKeptSlots = (index: number, value: number, state: number) => {
+		const count = namesKeptBy(ir, index).length;
+		const first = inheritedBy(ir, index);
+		const call = asm.label();
+		const done = asm.label();
+		openObject(readBoxed(value, T1), done, value);
+		stateAddress(ROW, state);
+		asm.loadPair64(TAG, LOADED, ROW, 0);
+		asm.branch64("ne", T0, TAG, call);
+		asm.branchZero64(LOADED, true, done);
+		asm.load64(TAG, CELL, HEAP_TYPE_OFFSET);
+		asm.branchTest32(TAG, HEAP_OLD << (8 * HEAP_MARK_OFFSET), true, call);
+		asm.load8(TAG, CELL, OBJECT_SLOT_CAPACITY_OFFSET);
+		asm.branch32Immediate("lo", TAG, count, call);
+		storeFields(new Int32Array(count - first).fill(-1), first);
+		asm.store64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
+		asm.bind(done);
+		laterAt(call, () => {
+			siteAddress(ARG2, sites.offsets.get(index)!);
+			stateAddress(ARG3, state);
+			callHelper(HELPERS.keepMoreSlots, (to) => readInto(to, value));
+			asm.jump(done);
+		});
+	};
+	/**
+	 * Gives the object that operation `index` has keep slots its first fields along with those,
+	 * and goes on behind the last of the stores. While the sites of these don't know what they
+	 * lead to, the code from here on does all of it one by one.
+	 */
+	const emitFirstFields = (index: number, value: number, stores: FirstStores) => {
+		const { defined, assigned, fields, last } = stores;
+		const kept = keptTextOf(ir, index);
+		const names = namesKeptBy(ir, index);
+		const first = inheritedBy(ir, index);
+		const site = sites.fields.get(index)!;
+		const again = asm.label();
+		const miss = asm.label();
+		const proven = asm.label();
+		const separate = asm.label();
+		const made = asm.label();
+		asm.bind(again);
+		for (const [name, stored] of fields) requireType(kept, name, stored, separate);
+		openObject(readBoxed(value, T1), separate, value);
+		const { row, at } = siteRow(site + SITE_CACHE_OFFSET, CACHE_PROTOTYPES_OFFSET + 8);
+		asm.and64Constant(LOADED, T0, ShapeWord.state);
+		asm.branch64At("ne", LOADED, row, at + CACHE_SHAPE_OFFSET, WORD, miss);
+		// What `addField` asks, of an ordinary object with room for all that it keeps.
+		asm.load8(TAG, CELL, HEAP_MARK_OFFSET);
+		asm.branchTest32(TAG, HEAP_OLD, true, miss);
+		asm.load16(TAG, CELL, OBJECT_FLAGS_OFFSET);
+		asm.branchTest32(TAG, OBJECT_EXTENSIBLE_FLAG, false, miss);
+		if (first === 0) {
+			asm.load8(TAG, CELL, HEAP_TYPE_OFFSET);
+			asm.branch32Immediate("ne", TAG, heapType.object, miss);
+		}
+		asm.load8(TAG, CELL, OBJECT_SLOT_CAPACITY_OFFSET);
+		asm.branch32Immediate("lo", TAG, names.length, miss);
+		asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
+		asm.branch64At("eq", TAG, row, at + CACHE_OBJECT_OFFSET, WORD, proven);
+		asm.branch64At("eq", TAG, row, at + CACHE_PROTOTYPES_OFFSET, WORD, proven);
+		asm.branch64At("ne", TAG, row, at + CACHE_PROTOTYPES_OFFSET + 8, WORD, miss);
+		asm.bind(proven);
+		asm.load64(LOADED, row, at + CACHE_CHILD_OFFSET);
+		storeFields(
+			names.slice(first).map((name) => fields.get(name) ?? -1),
+			first,
+		);
+		// The fields are there before the shape that makes the collector look at them.
+		asm.store64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
+		asm.jump(made);
+		asm.bind(separate);
+		laterAt(miss, () => {
+			stateAddress(ARG2, site);
+			// It counts there how often it was asked.
+			asm.load32(TAG, ARG2, SITE_OWN_FIELD_OFFSET);
+			asm.branch32Immediate("eq", TAG, LAYOUT_ATTEMPTS, separate);
+			stateAddress(ARG3, sites.state.get(index)!);
+			stateAddress(ARG4, sites.state.get(assigned[0] ?? last)!);
+			const behind = first > 0 ? FIELDS_BEHIND_PARENT : 0;
+			asm.constant32(ARG5, defined.length * 2 ** 16 + behind + assigned.length);
+			// Nothing after the operation may need the object from the register that it is in.
+			const at = locationOf(value);
+			callHelper(
+				HELPERS.learnFields,
+				(to) => readInto(to, value),
+				undefined,
+				lostInCalls(target.registers, at) ? KEEP_GENERAL : 0,
+			);
+			asm.branchZero32(RET, false, again);
+			asm.jump(separate);
+		});
+		instance = { last, made };
 	};
 	/**
 	 * Makes the receiver of a copied constructor with the fields that its first stores give it,
@@ -10452,6 +10715,9 @@ function encode<Relocation>(
 		const made = asm.label();
 		const constructor = ir.operands[ir.b[index]!]!;
 		const layout = sites.state.get(index)!;
+		if (keepsSlots(ir, index))
+			for (const [name, value] of fields)
+				requireType(keptTextOf(ir, index), name, value, separate);
 		takeReceiver(constructor, layout, miss);
 		asm.bind(taken);
 		// A value may pass through the register that has the result.
@@ -10499,8 +10765,13 @@ function encode<Relocation>(
 			else asm.constant64(ARG2, 0n);
 			callHelper(HELPERS.newReceiver, (to) => readInto(to, constructor));
 			helperResult();
-			if (count > 0) emitKeptSlots(index, index, layout + LAYOUT_START_OFFSET);
+			if (count > 0 && locationOf(index) !== NO_LOCATION)
+				emitKeptSlots(index, index, layout + LAYOUT_START_OFFSET);
 		};
+		if (locationOf(index) === NO_LOCATION) {
+			call(false);
+			return;
+		}
 		const stores = instances.get(index);
 		if (stores !== undefined) {
 			// Where this version leaves before the last store, a layout with fields is no use.
@@ -10549,8 +10820,7 @@ function encode<Relocation>(
 		asm.branchZero64(LOADED, true, miss);
 		asm.load8(TAG, LOADED, HEAP_TYPE_OFFSET);
 		asm.branch32Immediate("ne", TAG, heapType.function, miss);
-		asm.constant64(TAG, CALLABLE_LOW);
-		asm.add64(LOADED, LOADED, TAG);
+		asm.boxPointer(LOADED, LOADED, CALLABLE_LOW);
 		commitGeneral(index, LOADED);
 		asm.bind(done);
 		laterAt(miss, () => {
@@ -10590,9 +10860,12 @@ function encode<Relocation>(
 			// A default constructor passes on what it got without iterating it.
 			if (code !== SUPER_SPREAD) requireArrayIteration(miss);
 		}
-		asm.loadFrame(COUNT, vectorWord(0));
 		asm.loadFrame(LOADED, vectorWord(targetOperand));
-		callBody("construct");
+		if (targetOperand === 0) callBody("constructOwn");
+		else {
+			asm.loadFrame(COUNT, vectorWord(0));
+			callBody("construct");
+		}
 		asm.branchZero64(T0, true, miss);
 		const taken = beginExit(symbol, { constructs: true, enters: true });
 		asm.loadFrame(CALLEE, vectorWord(0));
@@ -10677,6 +10950,7 @@ function encode<Relocation>(
 				() => {
 					passDirect(direct, start, count);
 					receiver();
+					passReceived(direct);
 					callDirect(targetIndex, direct, taken);
 				},
 				(signature) => {
@@ -10973,7 +11247,7 @@ function encode<Relocation>(
 				const done = asm.label();
 				if (boxedKindsHere(a) !== Type.object) {
 					const other = asm.label();
-					asm.branch64Constant("lo", value, BigInt(Value.objectClass) << 48n, TAG, other);
+					requireObject(value, other, a);
 					laterAt(other, () => {
 						siteAddress(to, sites.noObject);
 						asm.jump(done);
@@ -10985,6 +11259,10 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.Layout: {
+				if (isKeptLayout(ir.names[b]!)) {
+					emitKeptLayout(index);
+					return;
+				}
 				const at = locationOf(index);
 				const to = at >= 0 && at < DOUBLE_BASE ? at : CELL;
 				const failed = asm.label();
@@ -10992,14 +11270,7 @@ function encode<Relocation>(
 				if (ir.op[a] === Op.Cell) object = readBoxed(a, to);
 				else {
 					const value = readBoxed(a, T1);
-					if (boxedKindsHere(a) !== Type.object)
-						asm.branch64Constant(
-							"lo",
-							value,
-							BigInt(Value.objectClass) << 48n,
-							TAG,
-							failed,
-						);
+					requireObject(value, failed, a);
 					asm.payload(to, value);
 				}
 				asm.branchUnlessLayout(object, layoutSymbols(ir.names[ir.b[index]!]!), failed);
@@ -11025,8 +11296,7 @@ function encode<Relocation>(
 				const done = asm.label();
 				const to = defGeneral(index);
 				if (key <= target.reach.word) {
-					asm.loadFrame(T1, stateSlot);
-					asm.load64(to, T1, key);
+					asm.load64(to, stateBlock(T1), key);
 				} else {
 					stateAddress(T1, key);
 					asm.load64(to, T1, 0);
@@ -11096,7 +11366,17 @@ function encode<Relocation>(
 					return;
 				}
 				if (a === KEEP_SLOTS) {
-					emitKeptSlots(index, ir.operands[b]!, sites.state.get(index)!);
+					const object = ir.operands[b]!;
+					const stores = instances.get(index);
+					// Where this version leaves before the last store, there is nowhere to go on.
+					if (
+						stores !== undefined &&
+						emittedBlocks?.[analysis.blockOf[stores.last]!] !== 0
+					)
+						emitFirstFields(index, object, stores);
+					const keepSlots =
+						inheritedBy(ir, index) > 0 ? emitMoreKeptSlots : emitKeptSlots;
+					keepSlots(index, object, sites.state.get(index)!);
 					return;
 				}
 				if (a === NEW_RECEIVER) {
@@ -11152,8 +11432,11 @@ function encode<Relocation>(
 					const generic = reads ? asm.label() : miss;
 					const object = ir.operands[b]!;
 					if (reads) {
-						const at = siteBase(sites.state.get(index)! + SITE_OWN_SHAPE_OFFSET, 4);
-						asm.load32(WORD, ROW, at);
+						const { row, at } = siteRow(
+							sites.state.get(index)! + SITE_OWN_SHAPE_OFFSET,
+							4,
+						);
+						asm.load32(WORD, row, at);
 						asm.branch32Immediate("hs", WORD, ENUMERATION_MISS_LIMIT, generic);
 					}
 					requireCell(CELL, readBoxed(object, T1), heapType.object, miss, object);
@@ -11171,7 +11454,7 @@ function encode<Relocation>(
 					if (reads) {
 						asm.load8(TAG, ROW, SHAPE_PROPERTY_ATTRIBUTES_OFFSET);
 						asm.branchTest32(TAG, 1 << SHAPE_ACCESSOR_BIT, true, miss);
-						asm.load32(ROW, ROW, SHAPE_PROPERTY_SLOT_OFFSET);
+						asm.load32(ROW, ROW, SHAPE_PROPERTY_PLACE_OFFSET);
 						asm.add32Immediate(ROW, ROW, OBJECT_COMPACT_FIELDS_OFFSET / 8);
 						asm.loadIndexed64(LOADED, CELL, ROW, true);
 						asm.branch64Constant("eq", LOADED, Value.lazyArray, TAG, miss);
@@ -11462,7 +11745,8 @@ function encode<Relocation>(
 					const fields = regionBase + regions.get(index)!;
 					const ordinary = asm.label();
 					const done = asm.label();
-					asm.load64(WORD, ROW, siteBase(state, 8));
+					const { row, at } = siteRow(state, 8);
+					asm.load64(WORD, row, at);
 					asm.branchZero64(WORD, false, ordinary);
 					storeArguments(b, c);
 					asm.frameAddress(ARG2, fields);
@@ -11536,8 +11820,12 @@ function encode<Relocation>(
 					(name === "readContext" && c === 3) || (name === "assignContext" && c === 4);
 				const miss = tdz ? asm.label() : -1;
 				const done = asm.label();
-				if (read || tdz) asm.load64(LOADED, T1, offset);
+				if (read && !tdz) {
+					loadResult(index, T1, offset);
+					return;
+				}
 				if (tdz) {
+					asm.load64(LOADED, T1, offset);
 					asm.branch64Constant("eq", LOADED, Value.empty, TAG, miss);
 				}
 				if (write) {
@@ -11618,8 +11906,8 @@ function encode<Relocation>(
 				}
 				const miss = asm.label();
 				const done = asm.label();
-				stateAddress(ROW, state);
-				asm.load64(LOADED, ROW, SITE_CONSTANT_OFFSET);
+				const { row, at } = siteRow(state, SITE_CONSTANT_OFFSET);
+				asm.load64(LOADED, row, at + SITE_CONSTANT_OFFSET);
 				asm.branch64Immediate("eq", LOADED, 0, miss);
 				resultBoxed(index, LOADED);
 				asm.bind(done);
@@ -11655,6 +11943,20 @@ function encode<Relocation>(
 	) => {
 		const siteOffset = sites.offsets.get(named)!;
 		const stateOffset = sites.state.get(named)!;
+		const store = (from: General) => {
+			asm.move64(ARG4, from);
+			siteAddress(ARG2, siteOffset);
+			stateAddress(ARG3, stateOffset);
+			callHelper(strict ? HELPERS.setNamed : HELPERS.setNamedSloppy, (to) =>
+				readReceiverInto(to, a),
+			);
+			checkException();
+		};
+		// Most objects get this field along with the others.
+		if (instance !== undefined) {
+			store(readBoxed(stored, ARG4));
+			return;
+		}
 		const held = stillOpen()?.object === a ? opened : undefined;
 		const leaves: Opened = { object: a, at: -1, used: false };
 		const isCell = ir.op[a] === Op.Cell;
@@ -11741,13 +12043,7 @@ function encode<Relocation>(
 				} else asm.branchZero64(ROW, false, found);
 			}
 			asm.bind(miss);
-			asm.move64(ARG4, value);
-			siteAddress(ARG2, siteOffset);
-			stateAddress(ARG3, stateOffset);
-			callHelper(strict ? HELPERS.setNamed : HELPERS.setNamedSloppy, (to) =>
-				readReceiverInto(to, a),
-			);
-			checkException();
+			store(value);
 			if (leaves.used) reopen(a, done);
 			else asm.jump(done);
 		});
@@ -11774,11 +12070,14 @@ function encode<Relocation>(
 	/** Whether operation `index` goes by `proof`, which comes right before it. */
 	const isAccessBy = (proof: number, index: number): boolean =>
 		ir.a[index] === proof && takesCell(ir, index) && !isUnneeded(index);
-	/** A store to a field of an object with a proven layout. */
-	const emitProvenWrite = (index: number, proof: number, stored: number) => {
-		const { cell, miss, isFirst } = openProven(proof);
+	/** Stores a field `offset` bytes from the address in `cell`, which is what `proof` found. */
+	const emitFieldStore = (
+		stored: number,
+		cell: General,
+		offset: number,
+		proof: number,
+	): Label => {
 		const value = readBoxed(stored, ARG3);
-		const offset = provenField(proof, ir.names[ir.b[index]!]!);
 		const barrier = asm.label();
 		const old = asm.label();
 		const done = asm.label();
@@ -11795,6 +12094,143 @@ function encode<Relocation>(
 			rememberStore(-1, value, stored, proof, barrier, old, done, cell, field, proof);
 			asm.jump(done);
 		});
+		return done;
+	};
+	/**
+	 * Has the address of an object that keeps slots for the names of a layout, or that of a vacant
+	 * one instead of any other value, so that no access asks which it is.
+	 */
+	const emitKeptLayout = (index: number) => {
+		const value = ir.a[index]!;
+		const at = locationOf(index);
+		const to = at >= 0 && at < DOUBLE_BASE ? at : CELL;
+		const symbols = layoutSymbols(ir.names[ir.b[index]!]!);
+		const look = (from: General, isObject: boolean, failed: Label, isTyped = false) => {
+			if (!isObject)
+				asm.branch64Constant(
+					"lo",
+					from,
+					BigInt(Value.objectClass) << 48n,
+					TAG,
+					failing(value, from, failed),
+				);
+			asm.payload(to, from);
+			if (!isTyped) asm.branchUnlessLayout(to, symbols, failed);
+		};
+		const failed = asm.label();
+		const found = asm.label();
+		const done = asm.label();
+		if (ir.c[index] === 1) {
+			const unknown = asm.label();
+			asm.loadFrame(to, receivedSlot);
+			asm.branchNegative64(to, unknown);
+			asm.bind(done);
+			commitGeneral(index, to);
+			laterAt(unknown, () => {
+				asm.loadFrame(T1, thisSlot);
+				look(T1, false, failed);
+				asm.bind(found);
+				asm.storeFrame(to, receivedSlot);
+				asm.jump(done);
+			});
+		} else if (ir.op[value] === Op.Cell) {
+			const cell = readBoxed(value, to);
+			asm.branchUnlessLayout(cell, symbols, failed);
+			asm.move64(to, cell);
+			asm.bind(found);
+			commitGeneral(index, to);
+		} else {
+			const isObject = boxedKindsHere(value) === Type.object;
+			const typed = typedRead?.value === value ? typedRead : undefined;
+			const other = typed?.other;
+			typedRead = undefined;
+			look(
+				readBoxed(value, T1),
+				isObject || typed?.isObject === true,
+				failed,
+				typed !== undefined,
+			);
+			asm.bind(found);
+			commitGeneral(index, to);
+			if (other !== undefined)
+				laterAt(other, () => {
+					look(readBoxed(value, T1), isObject, failed);
+					asm.jump(found);
+				});
+		}
+		laterAt(failed, () => {
+			asm.symbolAddress(to, VACANT_OBJECT);
+			asm.jump(found);
+		});
+	};
+	/**
+	 * The type of field `name`, if the `Layout` right behind the read of it looks for just what
+	 * that promises of the field. Then only a value from elsewhere needs a look.
+	 */
+	const typeBehind = (index: number, name: string): FieldType | undefined => {
+		const proof = index + 1;
+		if (ir.op[proof] !== Op.Layout || ir.c[proof] !== 2 || ir.a[proof] !== index) return;
+		const type = fieldTypes(ir.names[ir.b[ir.a[index]!]!]!).get(name);
+		return type?.id === layoutId(ir.names[ir.b[proof]!]!) && !isUnneeded(proof)
+			? type
+			: undefined;
+	};
+	/**
+	 * Goes to `miss` with a value that the type of field `name` in `layout` leaves out, as
+	 * nothing else looks at what is stored there. Clobbers T1 and TAG.
+	 */
+	const requireType = (layout: string, name: string, stored: number, miss: Label) => {
+		const type = fieldTypes(layout).get(name);
+		if (type === undefined) return;
+		if (
+			current.rep[stored] !== BOXED ||
+			isConstant(ir.op[stored]!) ||
+			(kindsHere(stored) & Type.object) === 0
+		) {
+			if (!type.isOptional) asm.jump(miss);
+			return;
+		}
+		const made = ir.op[stored] === Op.Object ? ir.kept?.get(ir.a[stored]!) : undefined;
+		if (made !== undefined && layoutId(made) === type.id) return;
+		const from = readBoxed(stored, T1);
+		const fine = asm.label();
+		if (boxedKindsHere(stored) !== Type.object) {
+			const other = type.isOptional ? fine : miss;
+			asm.branch64Constant("lo", from, BigInt(Value.objectClass) << 48n, TAG, other);
+		}
+		asm.payload(T1, from);
+		asm.branchUnlessLayout(T1, typeSymbols(type.id), miss);
+		asm.bind(fine);
+	};
+	/** A store to a slot that its object keeps, which has a value when that is plain data. */
+	const emitKeptWrite = (index: number, proof: number, stored: number) => {
+		const layout = ir.names[ir.b[proof]!]!;
+		const name = ir.names[ir.b[index]!]!;
+		if (!writesBy(layout, name)) {
+			emitNamedWrite(index, index, proof, stored, ir.op[index] === Op.SetNamed);
+			return;
+		}
+		const cell = readBoxed(proof, CELL);
+		const offset = provenField(proof, name);
+		const miss = asm.label();
+		requireType(layout, name, stored, miss);
+		asm.load64(WORD, cell, offset);
+		asm.branchZero64(WORD, true, miss);
+		const done = emitFieldStore(stored, cell, offset, proof);
+		laterAt(miss, () => {
+			emitNamedWrite(index, index, proof, stored, ir.op[index] === Op.SetNamed);
+			asm.jump(done);
+		});
+	};
+	/** A store to a field of an object with a proven layout. */
+	const emitProvenWrite = (index: number, proof: number, stored: number) => {
+		if (isKeptLayout(ir.names[ir.b[proof]!]!)) {
+			emitKeptWrite(index, proof, stored);
+			return;
+		}
+		const { cell, miss, isFirst } = openProven(proof);
+		const offset = provenField(proof, ir.names[ir.b[index]!]!);
+		const done = emitFieldStore(stored, cell, offset, proof);
 		laterAt(miss, () => {
 			if (isFirst) endProof(proof);
 			emitNamedWrite(index, index, proof, stored, ir.op[index] === Op.SetNamed);
@@ -11931,7 +12367,8 @@ function encode<Relocation>(
 			case Op.SiteShape: {
 				const from =
 					a === 1 ? SITE_CACHE_OFFSET + CACHE_SHAPE_OFFSET : SITE_OWN_SHAPE_OFFSET;
-				asm.load64(WORD, ROW, siteBase(sites.state.get(index)! + from, 0));
+				const { row, at } = siteRow(sites.state.get(index)! + from, 0);
+				asm.load64(WORD, row, at);
 				if (a !== 1) asm.and64Constant(WORD, WORD, ShapeWord.layout);
 				else {
 					const none = asm.label();
@@ -11948,17 +12385,17 @@ function encode<Relocation>(
 				const known = asm.label();
 				const shape = readBoxed(c, T0);
 				// What a change to the prototypes clears, however many of them the read passed.
-				const at = siteBase(
+				const { row, at } = siteRow(
 					sites.state.get(index)! + SITE_CACHE_OFFSET,
 					CACHE_MODE_OFFSET,
 				);
-				asm.load8(TAG, ROW, at + CACHE_MODE_OFFSET);
+				asm.load8(TAG, row, at + CACHE_MODE_OFFSET);
 				asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_VALUE, none);
-				asm.load8(TAG, ROW, at + CACHE_POLY_COUNT_OFFSET);
+				asm.load8(TAG, row, at + CACHE_POLY_COUNT_OFFSET);
 				asm.branchZero32(TAG, true, none);
 				asm.and64Constant(LOADED, shape, ShapeWord.address);
-				asm.branch64At("ne", LOADED, ROW, at + CACHE_SHAPE_OFFSET, TAG, none);
-				asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
+				asm.branch64At("ne", LOADED, row, at + CACHE_SHAPE_OFFSET, TAG, none);
+				asm.load64(LOADED, row, at + CACHE_VALUE_OFFSET);
 				openCallee(LOADED, a, none);
 				asm.branch32("ne", TAG, T2, none);
 				asm.bind(known);
@@ -11971,7 +12408,8 @@ function encode<Relocation>(
 			}
 			case Op.MethodHome: {
 				const from = SITE_CACHE_OFFSET + CACHE_PROTO_OFFSET;
-				asm.load64(ROW, ROW, siteBase(sites.state.get(a)! + from, 0));
+				const { row, at } = siteRow(sites.state.get(a)! + from, 0);
+				asm.load64(ROW, row, at);
 				commitGeneral(index, ROW);
 				return;
 			}
@@ -11983,8 +12421,8 @@ function encode<Relocation>(
 				const others = SITE_CACHE_OFFSET + CACHE_POLY_COUNT_OFFSET;
 				if (several.has(a)) {
 					const other = asm.label();
-					const at = siteBase(sites.state.get(index)! + SITE_OWN_SHAPE_OFFSET, 8);
-					asm.loadPair64(WORD, LOADED, ROW, at);
+					const { row, at } = siteRow(sites.state.get(index)! + SITE_OWN_SHAPE_OFFSET, 8);
+					asm.loadPair64(WORD, LOADED, row, at);
 					asm.and64Constant(WORD, WORD, ShapeWord.layout);
 					asm.branch64("ne", WORD, shape, other);
 					asm.bind(known);
@@ -12001,13 +12439,13 @@ function encode<Relocation>(
 					});
 					return;
 				}
-				const at = siteBase(sites.state.get(index)!, others);
-				asm.load8(TAG, ROW, at + others);
+				const { row, at } = siteRow(sites.state.get(index)!, others);
+				asm.load8(TAG, row, at + others);
 				// The site that told the shape has the slot for that one.
 				if (ir.a[a] === 0 && sites.state.get(a) === sites.state.get(index))
-					asm.load64(LOADED, ROW, at + SITE_OWN_SHAPE_OFFSET + 8);
+					asm.load64(LOADED, row, at + SITE_OWN_SHAPE_OFFSET + 8);
 				else {
-					asm.loadPair64(WORD, LOADED, ROW, at + SITE_OWN_SHAPE_OFFSET);
+					asm.loadPair64(WORD, LOADED, row, at + SITE_OWN_SHAPE_OFFSET);
 					asm.and64Constant(WORD, WORD, ShapeWord.layout);
 					asm.branch64("ne", WORD, shape, asm.near(none));
 				}
@@ -12162,6 +12600,48 @@ function encode<Relocation>(
 					);
 					return;
 				}
+				if (
+					op === Op.GetNamed &&
+					ir.op[a] === Op.Layout &&
+					!proofMissed &&
+					isKeptLayout(ir.names[ir.b[a]!]!)
+				) {
+					shared.named.sites++;
+					const cell = readBoxed(a, CELL);
+					const vacant = asm.label();
+					const done = asm.label();
+					const at = locationOf(index);
+					// A vacant slot has the receiver asked, whose register the result may take over. That
+					// of `this` is in the frame as well.
+					const receiver = receiverOf(ir, a);
+					const free =
+						at >= 0 &&
+						at < DOUBLE_BASE &&
+						(ir.op[receiver] === Op.This || at !== locationOf(receiver));
+					const to = free ? at : ROW;
+					const type = typeBehind(index, ir.names[b]!);
+					const other = type === undefined ? undefined : asm.label();
+					asm.load64(to, cell, provenField(a, ir.names[b]!));
+					const offset = asm.offset;
+					if (free) asm.bind(done);
+					asm.branchZero64(to, true, vacant);
+					if (free) slotRead = { value: index, offset, end: asm.offset, vacant };
+					resultBoxed(index, to);
+					if (!free) asm.bind(done);
+					laterAt(vacant, () => {
+						emitProperty(block, index, true);
+						if (free && other === undefined) {
+							// The runtime can have put +0 there as a double, whose word is that of a vacant
+							// slot: the test at `done` would send it back here for ever.
+							asm.branchZero64(to, false, done);
+							asm.constant64(to, Value.int32Tag);
+						}
+						asm.jump(other ?? done);
+					});
+					if (other !== undefined)
+						typedRead = { value: index, other, isObject: type?.isOptional === false };
+					return;
+				}
 				if (op === Op.KeptRead && current.guesses) {
 					if (locationOf(index) !== NO_LOCATION)
 						move(
@@ -12206,8 +12686,7 @@ function encode<Relocation>(
 				}
 				const stringMethod = stringReads.has(index);
 				if (stringMethod && boxedKindsHere(receiver) === Type.string) {
-					asm.constant64(LOADED, Value.empty);
-					resultBoxed(index, LOADED);
+					resultBoxed(index, readReceiver(a, T1));
 					return;
 				}
 				const siteOffset = sites.offsets.get(named)!;
@@ -12240,8 +12719,7 @@ function encode<Relocation>(
 					const text = asm.label();
 					asm.branchClass(object, STRING_CLASS, true, text);
 					laterAt(text, () => {
-						asm.constant64(LOADED, Value.empty);
-						resultBoxed(index, LOADED);
+						resultBoxed(index, object);
 						if (!leaves.used) asm.jump(done);
 						else if (receiver !== a) reopen(a, done);
 						else {
@@ -12368,8 +12846,7 @@ function encode<Relocation>(
 					laterAt(other, () => {
 						const own = asm.label();
 						openObject(object, miss, receiver);
-						inheritedValue(stateOffset, own);
-						resultBoxed(index, LOADED);
+						inheritedResult(index, stateOffset, own);
 						asm.jump(done);
 						asm.bind(own);
 						loadOwnField(miss);
@@ -12383,15 +12860,24 @@ function encode<Relocation>(
 					const isPlain = usual === undefined && op === Op.GetNamed;
 					const ownFirst = isPlain && readsOwnMethod(index);
 					// What a layout doesn't have is read out of line, where no call follows.
-					const call = isPlain && !ownFirst && !proofMissed ? callBehind(index) : -1;
+					const merges = isPlain && !ownFirst && !proofMissed;
+					const call = merges ? callBehind(index) : -1;
+					const test = merges && call < 0 ? testBehind(index) : -1;
 					open();
 					if (ownFirst) loadOwnField(miss);
-					else if (call >= 0) {
+					else if (test >= 0) {
+						fused = true;
+						checkedTest = { test, unchecked: done, remembers: asm.label() };
+						const { row, at } = rowOfPrototype("complemented", stateOffset, other, cell);
+						if (exitRoots !== undefined || !onlyOthersRead(index, test)) {
+							loadResult(index, row, at + CACHE_VALUE_OFFSET);
+						}
+					} else if (call >= 0) {
 						fused = true;
 						const remembers = asm.label();
 						checkedCall = { call, unchecked: done, remembers };
 						const callee = ir.callees[ir.a[call]!]!;
-						const at = rowOfPrototype("complemented", stateOffset, other, cell);
+						const { row, at } = rowOfPrototype("complemented", stateOffset, other, cell);
 						// Otherwise nothing asks for the function before the frame of the callee.
 						if (
 							exitRoots !== undefined ||
@@ -12399,15 +12885,20 @@ function encode<Relocation>(
 							calledSignature(ir, call) !== undefined ||
 							callee.direct?.environment !== false
 						) {
-							asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
-							resultBoxed(index, LOADED);
+							loadResult(index, row, at + CACHE_VALUE_OFFSET);
 						}
 					} else {
-						inheritedValue(stateOffset, usual === undefined ? own : other, usual, cell);
-						resultBoxed(index, LOADED);
+						inheritedResult(
+							index,
+							stateOffset,
+							usual === undefined ? own : other,
+							usual,
+							cell,
+						);
 					}
-					if (checkedCall !== undefined) {
-						const { remembers } = checkedCall;
+					const checks = checkedCall ?? checkedTest;
+					if (checks !== undefined) {
+						const { remembers } = checks;
 						// An own function misses the row each time, and one of the prototype once.
 						laterAt(other, () => {
 							loadOwnField(miss, remembers);
@@ -12415,8 +12906,7 @@ function encode<Relocation>(
 						});
 					} else if (usual !== undefined)
 						laterAt(other, () => {
-							inheritedValue(stateOffset, own, undefined, cell);
-							resultBoxed(index, LOADED);
+							inheritedResult(index, stateOffset, own, undefined, cell);
 							asm.jump(done);
 						});
 					laterAt(own, () => {
@@ -12511,8 +13001,7 @@ function encode<Relocation>(
 					asm.add32(LOADED, LOADED, unit);
 					asm.loadIndexed64(LOADED, VM, LOADED);
 					asm.branchZero64(LOADED, true, read);
-					asm.constant64(TAG, Value.heapLow);
-					asm.add64(LOADED, LOADED, TAG);
+					asm.boxPointer(LOADED, LOADED, Value.heapLow);
 				}
 				resultBoxed(index, LOADED);
 				asm.bind(done);
@@ -12948,6 +13437,19 @@ function encode<Relocation>(
 		}
 	};
 
+	/** Whether anything asks for what the caller said of the receiver. */
+	const usesReceived = () => {
+		for (let index = 0; index < ir.length; index++) {
+			if (ir.op[index] === Op.Layout && ir.c[index] === 1) return true;
+			if (ir.op[index] !== Op.GuardedCallMethod) continue;
+			const callee = ir.callees[ir.a[index]!]!;
+			const layout = callee.kind === "symbol" ? callee.direct?.receives : undefined;
+			const receiver = ir.operands[ir.b[index]! + 1]!;
+			if (layout !== undefined && ir.op[receiver] === Op.This && knowsLayout(layout))
+				return true;
+		}
+		return false;
+	};
 	const directParameters = inputs.direct?.parameters ?? 0;
 	const ready = directParameters === 0 ? undefined : asm.label();
 	const incomplete = ready === undefined ? undefined : asm.label();
@@ -12984,11 +13486,13 @@ function encode<Relocation>(
 		frameSize,
 		saveBase === 0 ? savedGeneral : undefined,
 	);
-	if (stateful) {
+	if (stateful && stateHome === undefined) {
 		asm.addressFromVm(T0, inputs.row, DefinitionField.state);
 		asm.storeFrame(T0, stateSlot);
 	}
 	asm.saveRegisters(savedGeneral, saveBase, savedByAllocation);
+	if (stateHome !== undefined)
+		asm.addressFromVm(stateHome, inputs.row, DefinitionField.state);
 	savedDouble.forEach((reg, entry) =>
 		asm.storeFrameDouble(reg, saveBase + (savedGeneral.length + entry) * 8),
 	);
@@ -13015,6 +13519,8 @@ function encode<Relocation>(
 			asm.storeIncomingArgument(EntryArgument.captures, envSlot);
 		if (resumable || ir.op.includes(Op.This))
 			asm.storeIncomingArgument(EntryArgument.receiver, thisSlot);
+		if (receives !== undefined && usesReceived())
+			asm.storeIncomingArgument(EntryArgument.callee, receivedSlot);
 		if (resumable || invocation) {
 			asm.storeIncomingArgument(EntryArgument.second, invocationSlot);
 			asm.storeIncomingArgument(EntryArgument.callee, invocationSlot + 8);

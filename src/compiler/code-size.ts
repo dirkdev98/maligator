@@ -170,6 +170,15 @@ export function integersIn(ir: FamilyIr, index: number): number {
 
 /** The code of a family, as far as its operations tell without solving its types. */
 export function familyBytes(ir: FamilyIr): number {
+	let bytes = knownBytes.get(ir);
+	if (bytes === undefined) knownBytes.set(ir, (bytes = sumOfBytes(ir)));
+	return bytes;
+}
+
+/** Each pass that adds code asks what the ones before it left. */
+const knownBytes = new WeakMap<FamilyIr, number>();
+
+function sumOfBytes(ir: FamilyIr): number {
 	const isNumber = new Uint8Array(ir.length);
 	let bytes = FRAME_BYTES;
 	for (let index = 0; index < ir.length; index++) {
@@ -198,7 +207,7 @@ export interface Growth {
  */
 export function growthLimit(
 	ir: FamilyIr,
-	{ growth }: LimitsProfile,
+	{ growth }: Pick<LimitsProfile, "growth">,
 	loops = hasLoop(ir),
 ): Growth {
 	const minimum = (loops ? growth.looping : growth.least) * MEAN_BYTES;
@@ -209,6 +218,20 @@ export function growthLimit(
 			? minimum
 			: Math.max(minimum, Math.floor((familyBytes(ir) * growth.percent) / 100));
 	return { operations: shareOf(growth, ir.length, loops), bytes };
+}
+
+/** What is left of `growth` for a pass that may take no more than `most`, found as it asks. */
+export function growthWithin(growth: Growth, most: () => Growth): Growth {
+	let found: Growth | undefined;
+	const limit = () => (found ??= most());
+	return {
+		get operations() {
+			return Math.min(growth.operations, limit().operations);
+		},
+		get bytes() {
+			return Math.min(growth.bytes, limit().bytes);
+		},
+	};
 }
 
 /** What is left for a family without a loop once a copied body gave it one. */

@@ -1981,7 +1981,7 @@ static bool mal_builtin_object_assign_same_shape(MalVm *vm, MalValue target_valu
     for (u32 i = 0; i < shape->inline_count; i++) {
         const MalShapeProp *prop = &shape->props[i];
         if (prop->attrs & MAL_PROPERTY_ENUMERABLE)
-            mal_vm_object_store_hit(vm, target, prop->slot,
+            mal_vm_object_store_shape_prop(vm, target, prop,
                 mal_object_field_load_shaped(source, prop->slot));
     }
     return true;

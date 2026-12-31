@@ -156,6 +156,7 @@ static inline void mal_object_set_storage_kind(MalObject *object, MalObjectStora
 
 /** Makes every change of the object report to the protectors of the built-in objects. */
 static inline void mal_object_watch(MalObject *object) {
+    assert(mal_object_shape(object)->tree_root == nullptr || mal_object_shape(object)->tree_root->slot_end == 0);
     object->watched_method_proto = true;
     object->shape_word |= MAL_OBJECT_OBSERVED;
 }
@@ -406,6 +407,32 @@ void mal_object_materialize_borrowed_storage(MalObject *object);
 void mal_object_set_prototype_pointer(MalObject *object, MalObject *prototype);
 void mal_object_set_fields_pointer(MalObject *object, void *fields);
 void mal_object_set_overflow_pointer(MalObject *object, MalTable *overflow);
+/**
+ * Has an object leave its kept slots when the one at hand got a value that the type of its field
+ * leaves out. Compiled code uses what it finds there without a look. So this follows whatever
+ * writes a field of an object, unless `mal_layout_types_slot` tells that it has no type.
+ */
+void mal_object_check_type_slow(MalObject *object, u32 slot, MalValue value);
+
+static inline bool mal_object_has_kept_layout(const MalObject *object) {
+    return (object->shape_word >> MAL_SHAPE_WORD_BITS & MAL_LAYOUT_FIRST_KEPT) != 0;
+}
+
+static inline __attribute__((always_inline)) void mal_object_check_type(
+    MalObject *object, u32 slot, MalValue value
+) {
+    if (__builtin_expect(mal_object_has_kept_layout(object), 0))
+        mal_object_check_type_slow(object, slot, value);
+}
+
+/** The same for all fields at once, when the object has them all and its shape. */
+void mal_object_check_types_slow(MalObject *object);
+
+static inline __attribute__((always_inline)) void mal_object_check_types(MalObject *object) {
+    if (__builtin_expect(mal_object_has_kept_layout(object), 0))
+        mal_object_check_types_slow(object);
+}
+
 /** Store to a field whose slot the caller's shape match already proves in range. */
 static inline void mal_object_field_store_shaped(
     MalObject *object, u32 ordinal, MalValue value
@@ -413,11 +440,12 @@ static inline void mal_object_field_store_shaped(
     MalValue *field = (MalValue *) mal_object_fields_nonempty(object) + ordinal;
     if (!mal_gc_marking_active && !mal_value_is_heap(value)) {
         *field = value;
-        return;
+    } else {
+        if (mal_gc_marking_active) mal_gc_satb_record(*field);
+        *field = value;
+        mal_gc_card(&object->header, value);
     }
-    if (mal_gc_marking_active) mal_gc_satb_record(*field);
-    *field = value;
-    mal_gc_card(&object->header, value);
+    mal_object_check_type(object, ordinal, value);
 }
 
 static inline void mal_object_field_store(MalObject *object, u32 ordinal, MalValue value) {
@@ -486,9 +514,31 @@ static inline MalValue mal_value_from_ordinary_object(MalObject *object) {
     return MAL_VALUE_OBJECT | ((uptr) object & MAKS_PTR);
 }
 
+/**
+ * How many slots at the start of its cell the object keeps for names. For as long as it lives,
+ * whatever anything does to it, each of them has the value of its name, or `MAL_VALUE_VACANT`
+ * when that is no plain data property, or one whose change somebody has to hear of. So compiled
+ * code that once saw the number of such a layout goes on reading and writing them there, and
+ * only asks for the property itself where it finds one vacant.
+ */
+static inline u32 mal_object_kept_slots(const MalObject *object) {
+    const MalShape *shape = mal_object_shape(object);
+    const MalShape *root = shape == nullptr ? nullptr : shape->tree_root;
+    return root == nullptr ? 0 : root->slot_end;
+}
+
+/** Moves the fields of an object with kept slots out of its cell, for good. */
+void mal_object_vacate_slots(MalObject *object);
+
+/** Does so for a change of the object that makes one of its own names special. */
+static inline void mal_object_leave_slots(MalObject *object) {
+    if (__builtin_expect(mal_object_kept_slots(object) != 0, 0)) mal_object_vacate_slots(object);
+}
+
 /** Mark an object as participating in another object's prototype chain. */
 static inline void mal_object_mark_as_prototype(MalObject *object) {
     if (object != nullptr && !object->is_prototype) {
+        mal_object_leave_slots(object);
         object->is_prototype = true;
         object->shape_word |= MAL_OBJECT_OBSERVED;
         mal_heap_cell_needs_finalizer(&object->header);
@@ -550,6 +600,8 @@ bool mal_object_extend_prototype_cache(
 
 /** Clears a VM-owned value when a watched ordinary object changes. */
 void mal_object_watch_own_data(MalObject *object, MalValue *guard);
+/** The same for a prototype and all of its own prototypes. */
+void mal_object_watch_prototypes(MalObject *object, MalValue *guard);
 void mal_object_unwatch_own_data(MalValue *guard);
 
 void mal_object_unregister_prototype_cache(void *cache);
@@ -596,7 +648,7 @@ bool mal_object_try_copy_dictionary_into(MalObject *target, const MalObject *sou
  * them, which have no value until then. One that has no room for them in its cell, or that other
  * code depends on, stays as it is.
  */
-void mal_object_keep_slots(MalHeap *heap, MalObject *object, MalShape *shape);
+void mal_object_keep_slots(MalObject *object, const MalShape *before, MalShape *shape);
 
 /** Allocate an empty object with hidden capacity for later shape transitions. */
 MalObject *mal_object_new_reserved(MalHeap *heap, MalObject *prototype, u8 capacity);

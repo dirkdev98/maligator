@@ -16,7 +16,7 @@ import type { RecordUse } from "./demand.ts";
 import { isConstruct } from "./effects.ts";
 import { passedTo } from "./entries.ts";
 import type { TakenRecord } from "./entries.ts";
-import type { CallTarget, FamilyInputs, ResolvedCall } from "./facts.ts";
+import type { CallTarget, FamilyInputs, ResolvedCall, ResolvedTargets } from "./facts.ts";
 import { isLiteral, ITERATED, literalNames, madeOf } from "./fields.ts";
 import { constantValue, foldBinary, foldUnary, sameValue } from "./folding.ts";
 import type { ConstantValue } from "./folding.ts";
@@ -113,6 +113,8 @@ export interface CopySizes {
 	readonly convertingBytes: number;
 	/** The bytes that one may add when it lacks paths of its function. */
 	readonly partialBytes: { readonly once: number; readonly repeated: number };
+	/** How many operations a body may have that makes calls of its own. */
+	readonly calling: { readonly once: number; readonly repeated: number };
 	/** How many operations a body may have that runs a function which its call makes. */
 	readonly running: number;
 	/** How many operations of the usual size such bodies and those functions may add together. */
@@ -125,6 +127,7 @@ export function copySizes(limits: LimitsProfile): CopySizes {
 		repeated: limits.copy,
 		convertingBytes: limits.copyConverting,
 		partialBytes: { once: limits.copyPartialOnce, repeated: limits.copyPartial },
+		calling: { once: limits.callingOnce, repeated: limits.calling },
 		running: limits.running,
 		runningGrowth: limits.runningGrowth,
 	};
@@ -203,6 +206,10 @@ export interface CopyableBody extends Size {
 	 * such a body: the copy then runs that function without an object for it.
 	 */
 	readonly runs?: ParameterSet;
+	/** It makes calls of its own, which cost it nothing more in a copy than in its function. */
+	readonly calling?: true;
+	/** What its calls reach by the row that each reports, once `inputs` are in place. */
+	readonly within?: ReadonlyArray<readonly [row: number, reached: ResolvedTargets]>;
 	/** Per row: lines after the origin's line, then the 1-based column. */
 	readonly positions: ReadonlyArray<number>;
 	/** Per literal of a body that lacks some paths: its operation here, and in the function. */
@@ -223,7 +230,10 @@ export type BodyInputs = Partial<
 >;
 
 /** The calls of a body that load the same function. */
-interface BodyCalls extends Pick<CallRequest, "callee" | "certain"> {
+interface BodyCalls extends Pick<
+	CallRequest,
+	"callee" | "exact" | "certain" | "constructs" | "varying" | "repeated" | "consumes"
+> {
 	readonly calls: ReadonlyArray<number>;
 }
 
@@ -804,11 +814,27 @@ function asksOf(
 	requests: ReadonlyArray<CallRequest>,
 	sites: CallSites,
 ): ReadonlyArray<BodyCalls> {
-	return requests.flatMap(({ callee, certain }, request): ReadonlyArray<BodyCalls> => {
+	return requests.flatMap((asked, request): ReadonlyArray<BodyCalls> => {
+		const { callee, exact, certain, constructs, varying, repeated, consumes } = asked;
 		const calls = (sites[request] ?? []).filter(
-			(at) => isAsking(ir.op[at]!) && parameterRun(ir, at) === undefined,
+			(at) =>
+				(isAsking(ir.op[at]!) || ir.op[at] === Op.Call || isConstruct(ir, at)) &&
+				parameterRun(ir, at) === undefined,
 		);
-		return calls.length === 0 ? [] : [{ callee, ...(certain ? { certain } : {}), calls }];
+		return calls.length === 0
+			? []
+			: [
+					{
+						callee,
+						...(exact ? { exact } : {}),
+						...(certain ? { certain } : {}),
+						...(constructs ? { constructs } : {}),
+						...(varying === undefined ? {} : { varying }),
+						...(repeated ? { repeated } : {}),
+						...(consumes === undefined ? {} : { consumes }),
+						calls,
+					},
+				];
 	});
 }
 
@@ -856,7 +882,9 @@ function copyableBody(
 	const short =
 		runs === undefined
 			? shortFor(size, leaves !== undefined, isLinked, largest)
-			: undefined;
+			: runs === 0 && size.operations > largest.calling.once
+				? "repeated"
+				: undefined;
 	// What its arguments don't make shorter is of no use to any call.
 	if (runs === undefined && short === undefined && size.decides.length === 0)
 		return undefined;
@@ -873,6 +901,7 @@ function copyableBody(
 			: { leaves: true as const, ...makersOf(paths, leaves) }),
 		...(paths.op.includes(Op.CaptureRead) ? { captures: true as const } : {}),
 		...(runs ? { runs } : {}),
+		...(runs === 0 ? { calling: true as const } : {}),
 		...(members.length === 0 ? {} : { members }),
 		positions: rows.entries.flatMap((row) => [
 			positions.rows[2 * row]!,
@@ -920,13 +949,12 @@ function isAsking(op: number): boolean {
  */
 function runningPaths(
 	ir: FamilyIr,
-	{ running, repeated }: CopySizes,
+	{ calling, running, repeated }: CopySizes,
 	isPassed: boolean,
 ): Offered | undefined {
 	const { params } = ir;
 	if (ir.length > OFFERED_LENGTH || params > OFFERED_PARAMS) return undefined;
 	const runs = parametersRun(ir);
-	if (runs === 0 && !isPassed) return undefined;
 	const isRun = (index: number) => {
 		const op = ir.op[index]!;
 		if (op === Op.Call) {
@@ -935,9 +963,15 @@ function runningPaths(
 		}
 		return isAsking(op) || (op === Op.Runtime && ir.a[index] === CONSTRUCT);
 	};
-	if (bodyRejection(ir, undefined, isRun) !== undefined) return undefined;
+	const isCalling = () => ir.op.subarray(0, ir.length).some((_, at) => isRun(at));
+	if (runs === 0 && !isPassed && !isCalling()) return undefined;
+	const vector = argumentReads(ir);
+	if (vector !== undefined || bodyRejection(ir, vector, isRun) !== undefined)
+		return undefined;
 	const size = sizeOf(ir, headOf(ir), undefined, false);
-	return size.operations > (runs === 0 ? repeated : running)
+	const longest = Math.max(calling.once, calling.repeated);
+	const most = runs !== 0 ? running : isPassed ? Math.max(repeated, longest) : longest;
+	return size.operations > most
 		? undefined
 		: { paths: ir, size, vector: undefined, params, runs };
 }
@@ -1132,11 +1166,23 @@ export function linkedBody(
 		members: undefined,
 		makers: undefined,
 		inputs: placements && { placements },
+		...(body.calling ? { within: reachedWithin(body) } : {}),
 		arguments: vector,
 		...sizeOf(ir, head, vector, true),
 		...encode(ir, head, vector, () => ""),
 		row: Array.from(ir.position),
 	};
+}
+
+/** What the calls of a body reach, by the row that each reports. */
+function reachedWithin({
+	asks = [],
+	inputs,
+	row,
+}: CopyableBody): NonNullable<CopyableBody["within"]> {
+	return (inputs?.targets ?? []).flatMap(({ request, ...reached }) =>
+		asks[request]!.calls.map((call) => [row[call]!, reached] as const),
+	);
 }
 
 /** Has the calls of a body name what they reach, as its own function does. */
@@ -1145,12 +1191,17 @@ export function linkAsks(
 	asks: ReadonlyArray<BodyCalls>,
 	targets: ReadonlyArray<ResolvedCall>,
 ): void {
-	for (const { request, targets: reached, certain = false } of targets) {
+	for (const { request, targets: reached, certain = false, fills } of targets) {
 		const [target] = reached;
-		// A built-in has none, and keeps the call of the function that was read.
-		if (target === undefined) continue;
-		const named = directCallee(target, certain, false);
-		for (const call of asks[request]!.calls) {
+		// A built-in has none, and keeps the call of the function that was read. So does a `new`.
+		if (target === undefined || fills !== undefined) continue;
+		const { exact, calls } = asks[request]!;
+		const named = directCallee(target, certain, certain || exact === true);
+		for (const call of calls) {
+			if (op[call] === Op.Call) {
+				a[call] = entryOf(callees, named);
+				continue;
+			}
 			const start = b[call]!;
 			const passed = operands.slice(start, start + c[call]!);
 			b[call] = operands.length;
@@ -1432,7 +1483,10 @@ export function chooseCopies(
 				}
 				// The call that such a copy may make needs each record as an object, which an entry
 				// does without.
-				if (copy.leaves && (hasRecordEntry(entry) || passesLiteral(ir, at))) {
+				if (
+					(copy.leaves && (hasRecordEntry(entry) || passesLiteral(ir, at))) ||
+					(copy.calling && (hasRecordEntry(entry) || entry?.split))
+				) {
 					report(at, symbol, "no gain");
 					continue;
 				}
@@ -1451,9 +1505,11 @@ export function chooseCopies(
 				const most =
 					copy.runs !== undefined
 						? largest.running
-						: isLong && isRepeated(at)
-							? largest.repeated
-							: largest.once;
+						: copy.calling
+							? largest.calling[isRepeated(at) ? "repeated" : "once"]
+							: isLong && isRepeated(at)
+								? largest.repeated
+								: largest.once;
 				offers.push({ symbol, own, body: copy, given, most });
 			}
 			if (offers.length > 0)
@@ -1472,6 +1528,8 @@ export function chooseCopies(
 	const worth: Array<Worth> = [];
 	/** The calls whose copies run a function of the family. */
 	const runners: Array<Worth> = [];
+	/** The calls whose copies make calls themselves, which get the room that the others leave. */
+	const callers: Array<Worth> = [];
 	const placedOf = (
 		at: number,
 		{ symbol, body, given, most }: Offer,
@@ -1554,7 +1612,8 @@ export function chooseCopies(
 		if (chosen.length === 0) continue;
 		const called = (compared.get(at)?.length ?? chosen.length) - chosen.length;
 		const runs = chosen.some(({ body }) => body.runs !== undefined);
-		(runs ? runners : worth).push({
+		const calls = chosen.some(({ body }) => body.calling);
+		(runs ? runners : calls ? callers : worth).push({
 			growth: sumOf(growth, STEP_GROWTH, called - 1),
 			at,
 			chosen,
@@ -1598,6 +1657,7 @@ export function chooseCopies(
 		return true;
 	};
 	for (const copy of ordered(worth, limit)) place(copy, room);
+	for (const copy of ordered(callers, { ...room })) place(copy, room);
 	const own = largest.runningGrowth;
 	const allowed = { operations: own, bytes: own * MEAN_BYTES };
 	const share = { ...allowed };
@@ -2347,6 +2407,8 @@ export interface CopiedFamily {
 	 * that. Nothing else may need the environment, nor the objects in it.
 	 */
 	readonly readsOwn: boolean;
+	/** What the calls in its last copies reach, by position. */
+	readonly within: ReadonlyMap<number, ResolvedTargets>;
 }
 
 /** The records that go into chosen copies or come out of them, as `takeApart` asks for them. */
@@ -2395,13 +2457,23 @@ export function copyBodies(
 	const outer = new BodyCopier(ir, unlinked, calls, edit, revisits);
 	const copied = outer.run();
 	const copies = copiesWithin(copied, made);
-	if (copies.size === 0)
-		return { ir: copied, positions: outer.positions, readsOwn: outer.readsOwn };
+	if (copies.size === 0) return outer.familyOf(copied);
 	const placed = { ...NO_PLACED_CALLS, copies };
-	const inner = new BodyCopier(copied, copied, placed, undefined, revisits);
-	inner.positions.push(...outer.positions);
-	inner.readsOwn = outer.readsOwn;
-	return { ir: inner.run(), positions: inner.positions, readsOwn: inner.readsOwn };
+	const further = copyFurther(outer.familyOf(copied), copied, placed, revisits);
+	return { ...further, within: new Map([...outer.within, ...further.within]) };
+}
+
+/** Puts bodies in the place of calls that the copies of a family make. */
+export function copyFurther(
+	{ ir, positions, readsOwn }: CopiedFamily,
+	unlinked: FamilyIr,
+	calls: PlacedCalls,
+	revisits: OptionalRevisits,
+): CopiedFamily {
+	const inner = new BodyCopier(ir, unlinked, calls, undefined, revisits);
+	inner.positions.push(...positions);
+	inner.readsOwn = readsOwn;
+	return inner.familyOf(inner.run());
 }
 
 /** The calls in the copies of a family that run a function which it makes and has the body of. */
@@ -2460,7 +2532,9 @@ class BodyCopier {
 	/** The copies that differ in nothing, laid out once. */
 	readonly #bodies = new Map<string, FamilyIr>();
 	#captured: ReadonlyMap<number, ReadonlyMap<string, number | undefined>> | undefined;
+	#read: Uint8Array | undefined;
 	readsOwn = false;
+	readonly within = new Map<number, ResolvedTargets>();
 
 	constructor(
 		ir: FamilyIr,
@@ -2477,6 +2551,11 @@ class BodyCopier {
 		this.#calls = calls;
 		this.#revisits = revisits;
 		this.#fields = edit?.(this.#graph, this.#forward);
+	}
+
+	familyOf(ir: FamilyIr): CopiedFamily {
+		const { positions, readsOwn, within } = this;
+		return { ir, positions, readsOwn, within };
 	}
 
 	run(): FamilyIr {
@@ -2696,6 +2775,9 @@ class BodyCopier {
 				this.#forward.set(value, only.values[at]!);
 			return block;
 		}
+		// A phi that nothing reads would still take a register on every way there.
+		const isRead = this.#isRead(call);
+		if (!isRead) results.shift();
 		const last = this.#writer.newBlock();
 		if (calls !== undefined) {
 			const remaining = graph.blocks[calls]!;
@@ -2703,13 +2785,23 @@ class BodyCopier {
 			returned.push({ block: remaining, values: [missed] });
 		}
 		for (const { block: from, values } of returned)
-			from.push(this.#writer.jump(last, position, values));
+			from.push(this.#writer.jump(last, position, isRead ? values : values.slice(1)));
 		for (const value of results) {
 			const result = this.#writer.operation(Op.Phi, position);
 			this.#forward.set(value, result);
 			graph.blocks[last]!.push(result);
 		}
 		return last;
+	}
+
+	/** Whether the family reads what a call returns. */
+	#isRead(call: number): boolean {
+		if (this.#read === undefined) {
+			const read = (this.#read = new Uint8Array(this.#ir.length));
+			for (let index = 0; index < read.length; index++)
+				forEachValueOperand(this.#ir, index, (value) => (read[value] = 1));
+		}
+		return this.#read[call] === 1;
 	}
 
 	/** Has the receiver that a copied constructor fills in keep the slots that its own does. */
@@ -2866,7 +2958,7 @@ class BodyCopier {
 
 	#placeBody(
 		replaced: ReplacedCall,
-		{ symbol, body: { params, placed = [], positions: rows, runs } }: Copy,
+		{ symbol, body: { params, placed = [], positions: rows, runs, within = [] } }: Copy,
 		callee: FamilyIr,
 		body: Array<number>,
 		leave: () => number,
@@ -2886,6 +2978,7 @@ class BodyCopier {
 				constructs: inner === undefined && constructs,
 			});
 		}
+		for (const [row, reached] of within) this.within.set(reported + row - 1, reached);
 		const base = this.#graph.op.length;
 		const returned = placeBody(this.#graph, callee, body, {
 			receiver,
@@ -3196,10 +3289,20 @@ export function placeBody(
 
 /** Where a table that holds each entry once has an equal one, after adding it if it had none. */
 function entryOf<Entry extends object>(table: Array<Entry>, entry: Entry): number {
-	const text = JSON.stringify(entry);
-	const known = table.findIndex((other) => JSON.stringify(other) === text);
-	return known < 0 ? table.push(entry) - 1 : known;
+	let known = knownEntries.get(table);
+	if (known === undefined) knownEntries.set(table, (known = { read: 0, at: new Map() }));
+	// Others add entries of their own.
+	for (; known.read < table.length; known.read++) {
+		const text = JSON.stringify(table[known.read]);
+		if (!known.at.has(text)) known.at.set(text, known.read);
+	}
+	return known.at.get(JSON.stringify(entry)) ?? table.push(entry) - 1;
 }
+
+const knownEntries = new WeakMap<
+	ReadonlyArray<object>,
+	{ read: number; readonly at: Map<string, number> }
+>();
 
 /**
  * The position table of a family whose copies report `positions`. It keeps the rows that

@@ -14,6 +14,12 @@ export interface DirectEntry {
 	readonly parameters: number;
 	readonly receiver: boolean;
 	readonly environment: boolean;
+	/**
+	 * The kept layout that its receiver most likely has. A caller that knows the object to have it
+	 * passes the address of that in the register of the callee, and otherwise something negative,
+	 * which a function is as well.
+	 */
+	readonly receives?: string;
 }
 
 /** The entry after the checked adapter's initial branches. */

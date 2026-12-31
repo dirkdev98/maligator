@@ -6,4 +6,5 @@ export const HELPER_SYMBOLS: ReadonlySet<string> = new Set([
 	...runtimeHelpers,
 	...BUILTIN_CALLBACK_SYMBOLS.map((callback) => `_${nativeIdentity(callback)}`),
 	"_mal_reflect_apply",
+	"_mal_poc_vacant_object",
 ]);

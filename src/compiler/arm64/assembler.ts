@@ -81,6 +81,30 @@ export function ldp(a: Register, b: Register, base: Register, offset: number): n
 	return (stp(a, b, base, offset) | (1 << 22)) >>> 0;
 }
 
+/** STP x<a>, x<b>, [x<base>], #offset */
+export function stpPost(
+	a: Register,
+	b: Register,
+	base: Register,
+	offset: number,
+): number {
+	return (stp(a, b, base, offset) - (1 << 23)) >>> 0;
+}
+
+/** LDP w<a>, w<b>, [x<base>, #offset] */
+export function ldpW(a: Register, b: Register, base: Register, offset: number): number {
+	if (!(offset % 4 === 0 && offset >= -256 && offset <= 252))
+		fail(`ldp offset ${offset}`);
+	return (
+		(0x29400000 |
+			(((offset / 4) & 0x7f) << 15) |
+			(register(b) << 10) |
+			(register(base) << 5) |
+			register(a)) >>>
+		0
+	);
+}
+
 /** STUR x<t>, [x<n>, #offset] with an unscaled signed 9-bit offset. */
 export function stur(t: Register, n: Register, offset: number): number {
 	if (!(Number.isInteger(offset) && offset >= -256 && offset <= 255))
@@ -188,6 +212,18 @@ export function smull(d: Register, n: Register, m: Register): number {
 /** MUL x<d>, x<n>, x<m> */
 export function mul(d: Register, n: Register, m: Register): number {
 	return (0x9b007c00 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** MADD x<d>, x<n>, x<m>, x<a> */
+export function madd(d: Register, n: Register, m: Register, a: Register): number {
+	return (
+		(0x9b000000 |
+			(register(m) << 16) |
+			(register(a) << 10) |
+			(register(n) << 5) |
+			register(d)) >>>
+		0
+	);
 }
 
 /** CMP x<n>, w<m>, SXTW: equal when x<n> is the sign extension of its low word. */
@@ -443,6 +479,13 @@ export function lsr(d: Register, n: Register, shift: number): number {
 	return (0xd340fc00 | (shift << 16) | (register(n) << 5) | register(d)) >>> 0;
 }
 
+/** UBFX x<d>, x<n>, #from, #count */
+export function ubfx(d: Register, n: Register, from: number, count: number): number {
+	unsigned(from + count - 1, 6, "ubfx bits");
+	const bits = (from << 16) | ((from + count - 1) << 10);
+	return (0xd3400000 | bits | (register(n) << 5) | register(d)) >>> 0;
+}
+
 /** LSL w<d>, w<n>, #shift */
 export function lslW(d: Register, n: Register, shift: number): number {
 	unsigned(shift, 5, "lsl shift");
@@ -516,6 +559,11 @@ export function addLsl(d: Register, n: Register, m: Register, amount: number): n
 /** ADD x<d>, x<n>, w<m>, UXTW. */
 export function addUxtw(d: Register, n: Register, m: Register): number {
 	return (0x8b204000 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** CMP x<n>, x<m>, LSL #amount */
+export function cmpLsl(n: Register, m: Register, amount: number): number {
+	return (cmp(n, m) | (unsigned(amount, 6, "cmp shift") << 10)) >>> 0;
 }
 
 /** ADD or SUB x<d>, x<n>, w<m>, SXTW or UXTW */
@@ -1089,6 +1137,21 @@ export interface Relocation {
 /** `constantWords` for x0, per constant; a family repeats the same few constants. */
 const constantSequences = new Map<bigint, ReadonlyArray<number>>();
 
+function constantSequence(value: bigint): ReadonlyArray<number> {
+	const key = BigInt.asUintN(64, value);
+	let words = constantSequences.get(key);
+	if (words === undefined) {
+		words = constantWords(0, key);
+		constantSequences.set(key, words);
+	}
+	return words;
+}
+
+/** How many instructions `movConstant` takes for `value`. */
+export function constantLength(value: bigint): number {
+	return constantSequence(value).length;
+}
+
 /**
  * The shortest sequence that puts a 64-bit constant in x<d>: MOVZ or MOVN with MOVKs
  * for the remaining halfwords, or an ORR of a bitmask immediate, alone or followed by
@@ -1236,12 +1299,14 @@ export class Assembler {
 	/** How many words fit, apart from the array since every instruction asks. */
 	#capacity = this.#words.length;
 	#size = 0;
-	/** Where the last label is bound, from which on code doesn't know what came before. */
-	#reached = 0;
 	#labels: Array<number> = [];
+	/** Where the last label is bound, from which on code doesn't know what came before. */
+	#bound = 0;
 	// Operation index, target label and displacement width for each local branch.
 	#fixups: Array<number> = [];
 	#relocations: Array<Relocation> = [];
+	/** The first word that nothing outside of the code so far refers to. */
+	#open = 0;
 
 	static #take(): Uint32Array {
 		const words = Assembler.#idle ?? new Uint32Array(1024);
@@ -1250,6 +1315,7 @@ export class Assembler {
 	}
 
 	get offset(): number {
+		this.#open = this.#size;
 		return this.#size * 4;
 	}
 
@@ -1313,7 +1379,7 @@ export class Assembler {
 
 	/** Whether the last instruction wrote x<register> by its lower half, which clears the other. */
 	isNarrow(register: Register): boolean {
-		if (this.#size === this.#reached) return false;
+		if (this.#size === this.#bound) return false;
 		const word = this.#words[this.#size - 1]!;
 		if ((word & 31) !== register) return false;
 		// Loads of a word or less without a sign.
@@ -1332,7 +1398,33 @@ export class Assembler {
 	bind(label: number): void {
 		if (this.#labels[label]! >= 0) fail(`label ${label} bound twice`);
 		this.#labels[label] = this.#size;
-		this.#reached = this.#size;
+		this.#bound = this.#open = this.#size;
+	}
+
+	takeBack(offset: number): boolean {
+		if (this.#bound === this.#size) return false;
+		this.#size = offset / 4;
+		while (this.#fixups.at(-3)! >= this.#size) this.#fixups.length -= 3;
+		return true;
+	}
+
+	/**
+	 * Makes one STP of the store of x<reg> at `offset` from x<base> and the instruction right
+	 * before it, when that stores what is next to it.
+	 */
+	joinStore(reg: Register, base: Register, offset: number): boolean {
+		const last = this.#size - 1;
+		if (last < this.#open) return false;
+		const word = this.#words[last]!;
+		// STR <Xt>, [<Xn|SP>, #imm12 * 8]
+		if (word >>> 22 !== 0x3e4 || ((word >>> 5) & 31) !== base) return false;
+		const before = ((word >>> 10) & 0xfff) * 8;
+		const low = Math.min(before, offset);
+		if (Math.abs(before - offset) !== 8 || low > 63 * 8) return false;
+		const other = word & 31;
+		this.#words[last] =
+			before < offset ? stp(other, reg, base, low) : stp(reg, other, base, low);
+		return true;
 	}
 
 	#branch(word: number, label: number, width: 14 | 19 | 26): void {
@@ -1446,14 +1538,8 @@ export class Assembler {
 
 	/** Materializes a 64-bit constant with MOVZ and the fewest MOVKs. */
 	movConstant(d: Register, value: bigint): void {
-		const key = BigInt.asUintN(64, value);
-		let words = constantSequences.get(key);
-		if (words === undefined) {
-			words = constantWords(0, key);
-			constantSequences.set(key, words);
-		}
 		// Every form in the sequence names its destination in bits 0-4.
-		for (const word of words) this.emit(word | register(d));
+		for (const word of constantSequence(value)) this.emit(word | register(d));
 	}
 
 	/** Materializes an int32 in w<d>, clearing the upper half of x<d>. */

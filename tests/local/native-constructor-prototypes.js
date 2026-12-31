@@ -263,4 +263,79 @@ expectValue(
 	"forwarded target retains its lazy prototype",
 );
 
+// One `new` that many constructors go through, each of them often enough to be known there.
+const construct = (constructor, value) => new constructor(value);
+const often = (constructor) => {
+	let instance;
+	for (let i = 0; i < 100; i++) instance = construct(constructor, i);
+	return instance;
+};
+
+function Replaced(value) {
+	this.value = value;
+}
+often(Replaced);
+const later = { later: true };
+Replaced.prototype = later;
+expectValue(
+	Object.getPrototypeOf(construct(Replaced, 1)),
+	later,
+	"a known constructor gets another prototype",
+);
+Object.defineProperty(Replaced, "prototype", { value: replacement });
+expectValue(
+	Object.getPrototypeOf(construct(Replaced, 1)),
+	replacement,
+	"a known constructor has its prototype redefined",
+);
+let assigned = 0;
+Object.defineProperty(replacement, "value", {
+	set() {
+		assigned++;
+	},
+});
+expectValue(
+	Object.hasOwn(often(Replaced), "value"),
+	false,
+	"a setter comes to the prototype of a known constructor",
+);
+expectValue(assigned, 100, "the setter gets each value");
+
+class Counted {
+	static made = 0;
+	constructor() {
+		this.number = Counted.made++;
+	}
+}
+expectValue(often(Counted).number, 99, "a constructor that changes itself each time");
+
+for (let round = 0; round < 60; round++) {
+	const make = () =>
+		class {
+			constructor(value) {
+				this.sum = value + round;
+			}
+		};
+	const constructor = make();
+	const instance = often(constructor);
+	expectValue(instance.sum, 99 + round, "a class at the address of an earlier one");
+	expectValue(
+		Object.getPrototypeOf(instance),
+		constructor.prototype,
+		"its instances get its own prototype",
+	);
+}
+
+function Growing(count) {
+	for (let i = 0; i < count; i++) this[`field${i}`] = i;
+}
+for (let i = 0; i < 300; i++) {
+	const count = i % 9 === 0 ? 14 : i < 200 ? 1 : 11;
+	expectValue(
+		Object.values(construct(Growing, count)).length,
+		count,
+		"instances that outgrow what their constructor knew",
+	);
+}
+
 console.log("native-constructor-prototypes PASS");

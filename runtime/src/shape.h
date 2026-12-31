@@ -62,6 +62,8 @@ typedef struct MalShapeProp {
     MalValue key;
     u32 slot;
     u8 attrs;
+    /** Whether `mal_layout_types_slot` says so. Compiled code reads it with the attributes. */
+    bool typed;
 } MalShapeProp;
 
 static_assert(sizeof(MalShapeProp) <= 16, "MalShapeProp outgrew 16 bytes (one per shaped property)");
@@ -82,6 +84,15 @@ typedef struct MalShapeProps {
 
 /** How many layouts of a program can have a number, which starts at one. */
 #define MAL_LAYOUT_LIMIT 4096
+
+/**
+ * The number of the first layout whose slots its objects keep for its names. So one bit of a
+ * shape word tells those from all others.
+ */
+#define MAL_LAYOUT_FIRST_KEPT 2048
+
+/** The first character of the key that `mal_shape_reserve` gets after the names. */
+#define MAL_LAYOUT_CLOSED 2
 
 struct MalShape {
     MalHeapHeader header;
@@ -213,6 +224,9 @@ static inline i32 mal_shape_find(
  */
 MalShape *mal_shape_reserve(MalShape *shape, MalKey key);
 
+/** The same shape without a slot more, after which its layout goes on with the types in `key`. */
+MalShape *mal_shape_close(MalShape *shape, MalKey key);
+
 /** Whether the names of `shape` have the slots of their order, one after another. */
 static inline bool mal_shape_is_in_order(const MalShape *shape) {
     return shape->tree_root == nullptr || shape->tree_root->slot_end == 0;
@@ -277,7 +291,10 @@ MalShape *mal_shape_set_integrity(MalShape *shape, bool clear_writable);
 MalShape *mal_shape_lock(MalShape *shape);
 
 /** True for a default data-property attribute set (writable+enumerable+configurable). */
-bool mal_shape_attrs_are_default(u8 attrs);
+static inline bool mal_shape_attrs_are_default(u8 attrs) {
+    return attrs
+        == (u8) (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+}
 
 /**
  * Build (interning) the shape of an object whose `count` string keys are added,

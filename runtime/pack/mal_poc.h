@@ -62,7 +62,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 
 /* The native capture store's fast-path inputs. */
 #define MAL_POC_VM_ISOLATE_OFFSET 16
-#define MAL_POC_ISOLATE_MARKING_OFFSET 60
+#define MAL_POC_VM_MARKING_OFFSET 76
 #define MAL_POC_HEAP_MARK_OFFSET 2
 #define MAL_POC_HEAP_DIRTY_OFFSET 3
 #define MAL_POC_HEAP_OLD 1
@@ -118,6 +118,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * generated header lists. The pack writes them before the isolate runs any code.
  */
 #define MAL_POC_VM_WORDS_OFFSET 80
+#define MAL_POC_VM_ADDRESS_LOW 0xFFFD0000u
 
 /*
  * offsetof(MalVm, semantic_epochs.primordial_bindings): a uint64_t that equals
@@ -125,7 +126,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * `Math` and every builtin it protects, such as `Math.sqrt`, is the realm's own.
  * It never returns to that value once broken.
  */
-#define MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET 76096
+#define MAL_POC_VM_PRIMORDIAL_EPOCH_OFFSET 78152
 #define MAL_POC_SEMANTIC_EPOCH_INITIAL 1
 
 /*
@@ -208,30 +209,31 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_ARRAY_INLINE_ELEMENTS_OFFSET 48
 #define MAL_POC_ARRAY_LEAST_INLINE_CAPACITY 4
 
-#define MAL_POC_VM_CELL_CURSORS_OFFSET 19392
-#define MAL_POC_VM_FRESH_MARK_OFFSET 21380
+#define MAL_POC_VM_CELL_CURSORS_OFFSET 21448
+#define MAL_POC_VM_FRESH_MARK_OFFSET 23436
 #define MAL_POC_CELL_CURSOR_SIZE 24
 #define MAL_POC_CELL_CURSOR_ADDRESS_OFFSET 16
 #define MAL_POC_CELL_UNIT_SHIFT 4
 #define MAL_POC_SMALL_CELL_LIMIT 128
-#define MAL_POC_VM_SHAPE_ROOT_OFFSET 21392
-#define MAL_POC_VM_OBJECT_PROTOTYPE_OFFSET 22120
+#define MAL_POC_VM_SHAPE_ROOT_OFFSET 23448
+#define MAL_POC_VM_OBJECT_PROTOTYPE_OFFSET 24176
 #define MAL_POC_CAPTURE_COUNT_OFFSET 16
 #define MAL_POC_CAPTURE_PARENT_OFFSET 8
 #define MAL_POC_FUNCTION_SIZE 48
 
-#define MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET 22136
-#define MAL_POC_VM_ARRAY_PUSH_OFFSET 22144
-#define MAL_POC_VM_ARRAY_POP_OFFSET 24712
-#define MAL_POC_VM_FUNCTION_CALL_OFFSET 22176
-#define MAL_POC_VM_FUNCTION_APPLY_OFFSET 22184
-#define MAL_POC_VM_DATA_VIEW_PROTOTYPE_OFFSET 23016
-#define MAL_POC_VM_CODE_UNIT_STRINGS_OFFSET 70224
+#define MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET 24192
+#define MAL_POC_VM_ARRAY_PUSH_OFFSET 24200
+#define MAL_POC_VM_ARRAY_POP_OFFSET 26768
+#define MAL_POC_VM_FUNCTION_CALL_OFFSET 24232
+#define MAL_POC_VM_FUNCTION_APPLY_OFFSET 24240
+#define MAL_POC_VM_DATA_VIEW_PROTOTYPE_OFFSET 25072
+#define MAL_POC_VM_CODE_UNIT_STRINGS_OFFSET 72280
 #define MAL_POC_CODE_UNIT_STRINGS 256
-#define MAL_POC_VM_CHAIN_ROWS_OFFSET 464
-#define MAL_POC_VM_PROPERTY_ROWS_OFFSET 456
-#define MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET 76032
-#define MAL_POC_VM_ARRAY_ITERATION_EPOCH_OFFSET 76064
+#define MAL_POC_VM_CHAIN_ROWS_OFFSET 2520
+#define MAL_POC_VM_PROPERTY_ROWS_OFFSET 2512
+#define MAL_POC_VM_CONSTRUCTIONS_OFFSET 78160
+#define MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET 78088
+#define MAL_POC_VM_ARRAY_ITERATION_EPOCH_OFFSET 78120
 #define MAL_POC_OBJECT_PROTOTYPE_OFFSET 16
 #define MAL_POC_ARRAY_LENGTH_OFFSET 32
 #define MAL_POC_ARRAY_CAPACITY_OFFSET 36
@@ -292,12 +294,13 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_LAYOUT_SHAPE_OFFSET 8
 #define MAL_POC_LAYOUT_ATTEMPTS_OFFSET 16
 #define MAL_POC_LAYOUT_ATTEMPTS 32
-/* The rows that an isolate has besides, and where the address of a function begins to tell them apart. */
+#define MAL_POC_FIELDS_BEHIND_PARENT (1 << 15)
+/* The rows that a VM has besides, and where the address of a function begins to tell them apart. */
 #define MAL_POC_CONSTRUCTION_ROWS_BITS 6
 #define MAL_POC_CONSTRUCTION_ADDRESS_SHIFT 5
 #define MAL_POC_LAYOUT_SETTLED_OFFSET 20
-#define MAL_POC_LAYOUT_CONSTRUCTOR_OFFSET 24
-#define MAL_POC_LAYOUT_PROTOTYPE_OFFSET 32
+#define MAL_POC_LAYOUT_CONSTRUCTOR_OFFSET 80
+#define MAL_POC_LAYOUT_PROTOTYPE_OFFSET 88
 #define MAL_POC_LAYOUT_CURSOR_OFFSET 40
 #define MAL_POC_LAYOUT_CELL_SIZE_OFFSET 44
 #define MAL_POC_LAYOUT_PROTOTYPE_SLOT_OFFSET 48
@@ -310,7 +313,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_CACHE_MODE_INHERITED_VALUE 1
 #define MAL_POC_CACHE_MODE_TYPED_ARRAY_LENGTH 10
 #define MAL_POC_CACHE_MODE_WATCHED_VALUE 15
-#define MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET 76048
+#define MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET 78104
 #define MAL_POC_CACHE_MODE_TRANSITION 8
 #define MAL_POC_CACHE_CHILD_OFFSET 16
 #define MAL_POC_CACHE_PROTOTYPES_OFFSET 40
@@ -670,7 +673,7 @@ typedef struct MalPocName {
 typedef struct MalPocSite {
     union {
         uintptr_t own_shape;
-        uint64_t ancestry_misses;
+        uint64_t ancestry_fills;
         uint64_t enumeration_misses;
         /* Dedicated sites use this word to stop projecting after their first miss. */
         uint64_t projection_disabled;
@@ -686,7 +689,7 @@ typedef struct MalPocSite {
 
 /*
  * How the objects of a constructor begin, in one isolate: with the fields of its first stores
- * where a site has those. It has the size of a site and lies among those. From `constructor` on
+ * where a site has those. It has the size of a site and lies among those. From `served` on
  * it is where a site has its cache, so all of that is cleared when anything changes about the
  * prototypes that the object gets.
  */
@@ -698,9 +701,10 @@ typedef struct MalPocLayout {
     uint32_t attempts;
     /* The word of the constructor that says how many fields its objects have room for. */
     uint32_t settled;
-    /* The shape word of the constructor, in which `prototype_slot` has `prototype`. */
-    uint64_t constructor;
-    MalValue prototype;
+    /* The constructor itself while all of this is certain to serve it: cleared as well when it
+     * changes, or how many slots it settled on. Zero or a hole otherwise. */
+    MalValue served;
+    void *prototype_object;
     /* Where the VM has the cells for the object, and what such a cell measures. */
     uint32_t cursor;
     uint32_t cell_size;
@@ -715,8 +719,18 @@ typedef struct MalPocLayout {
     /* The word of the empty shape that the object starts with, when `mal_poc_keep_slots` gives it
      * one. Zero until that did, and again once anything changes about the prototypes. */
     uint64_t start;
-    uint64_t further[2];
+    /* The shape word of the constructor, in which `prototype_slot` has `prototype`. */
+    uint64_t constructor;
+    MalValue prototype;
 } MalPocLayout;
+
+/* A row of `MalVm.constructions`, for the function that is new.target. */
+typedef struct MalPocConstruction {
+    MalPocLayout layout;
+    /* The code of that function, when a `new` of it gives this receiver to it. Null otherwise. */
+    void *code;
+    uint64_t reserved[3];
+} MalPocConstruction;
 
 /*
  * The names that some objects have a slot for from the start, in the order of those slots. The
@@ -1136,6 +1150,10 @@ typedef struct MalPocLaunch {
 /* The source root a link records; the pack's own definition is empty. */
 extern const char mal_poc_source_root[];
 
+/* Where code goes on that looked for an object that keeps certain slots and found another: a
+ * cell whose slots are all vacant, so that each access asks for its property by name. */
+extern const uint64_t mal_poc_vacant_object[];
+
 /*
  * Called once before the VM starts, with no VM to call helpers on. The pack's own
  * definition changes nothing; an application that loads code at run time defines it
@@ -1292,6 +1310,13 @@ MalValue mal_poc_new_receiver(MalVm *vm, MalValue constructor, MalPocLayout *lay
 MalValue mal_poc_keep_slots(
     MalVm *vm, MalValue value, const MalPocPlacement *placement, uint64_t *start);
 /*
+ * The same behind the slots that an object has from the constructor of a parent, for names that
+ * it has none of yet. `known` has the shape word that the last object came with and the one it
+ * got, zero for an object that has to stay as it is.
+ */
+void mal_poc_keep_more_slots(
+    MalVm *vm, MalValue value, const MalPocPlacement *placement, uint64_t *known);
+/*
  * That object with the shape it has once the constructor made its first stores, whose values
  * the caller has to put in its fields before it calls anything. MAL_POC_EMPTY, with nothing
  * done, when `layout` doesn't know the constructor's prototype, or no cell is at hand.
@@ -1305,6 +1330,17 @@ MalValue mal_poc_new_instance(MalVm *vm, MalValue constructor, MalPocLayout *lay
  */
 void mal_poc_learn_instance(
     MalVm *vm, MalValue constructor, MalPocLayout *layout, const MalPocSite *defined,
+    const MalPocSite *assigned, int32_t counts);
+/*
+ * Has `row` remember what the first stores of a constructor make of an object like `value`, which
+ * comes to them through `mal_poc_keep_slots` or, with MAL_POC_FIELDS_BEHIND_PARENT in `counts`,
+ * `mal_poc_keep_more_slots`, either with its state at `start`. The rows of the stores have to say
+ * that each only adds or replaces a field: those of the definitions follow `row`, those of the
+ * assignments start at `assigned`. The high half of `counts` is how many of the former there
+ * are, its low bits how many of the latter. Answers whether the row serves the object.
+ */
+bool mal_poc_learn_fields(
+    MalVm *vm, MalValue value, MalPocSite *row, const uint64_t *start,
     const MalPocSite *assigned, int32_t counts);
 /* Ends a construction that compiled code did with what a class that extends another returned, which is no object: throws. */
 MalValue mal_poc_constructed(MalVm *vm, MalValue value);

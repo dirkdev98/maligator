@@ -90,6 +90,11 @@ typedef u64 MalValue;
 // A reserved data slot whose first read allocates a fresh empty Array.
 #define MAL_VALUE_LAZY_ARRAY (MAL_VALUE_STATIC | 0x0B)
 
+// What a slot holds that an object keeps for a name while it has no plain property of that
+// name. A machine tests for it without a constant. It is also the double +0, which compiled
+// code stores as an integer: one that gets there as a double only takes the longer way.
+#define MAL_VALUE_VACANT 0
+
 #define MAL_VALUE_NAN 0x7FF8000000000000
 #define MAL_VALUE_NEGATIVE_ZERO 0x8000000000000000
 #define MAL_VALUE_POSITIVE_INFINITY 0x7FF0000000000000

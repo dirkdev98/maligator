@@ -3,23 +3,42 @@ import { FOLLOWS, mayKnowMethod, STARTS_BLOCK } from "./cells.ts";
 import { dominates } from "./dominators.ts";
 import { firstBlock, homeFinder } from "./homes.ts";
 import {
+	fieldTypes,
+	freeText,
 	hasLoop,
+	isClosedLayout,
 	isConstant,
+	KEPT,
+	layoutNames,
 	layoutText,
 	Op,
 	PRIVATE_FIELD,
 	takesCell,
 	toGraph,
+	writesBy,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
-import { layoutFinder, mayHaveLayout, THIS } from "./layouts.ts";
-import type { ExpectedLayout } from "./layouts.ts";
-import { Effect, runtimeEffects } from "./runtime-operations.ts";
+import { layoutFinder, mayHaveLayout, THIS, typesExpected } from "./layouts.ts";
+import type { ExpectedLayout, Layout } from "./layouts.ts";
+import { Effect, runtime, runtimeEffects } from "./runtime-operations.ts";
 import { borrowedSites, isOnInstance } from "./sites.ts";
 import { callsCharCodeAt, placeOf } from "./views.ts";
 
+/** The layout that a call passes on what it knows of its receiver for, if it asks for one. */
+function receivedBy({ op, a, callees }: FamilyIr, call: number): string | undefined {
+	if (op[call] !== Op.GuardedCallMethod) return undefined;
+	const callee = callees[a[call]!]!;
+	return callee.kind === "symbol" ? callee.direct?.receives : undefined;
+}
+
 /** The accesses on `this`, whose reads are all of one value, go by this instead of one. */
 const RECEIVER = -1;
+
+const NEW_RECEIVER = runtime("newReceiver");
+
+/** Whether a value is the object of a constructor whose body is here too. */
+const isNew = (ir: FamilyIr, value: number): boolean =>
+	ir.op[value] === Op.Runtime && ir.a[value] === NEW_RECEIVER;
 
 /** Methods that a call most likely does right where it is. */
 const HAS_OWN_CODE: ReadonlySet<string> = new Set(["pop", "push"]);
@@ -108,24 +127,37 @@ const UNSEEN = 0x7fffffff;
  * where one has it, each of its fields is at a place that is known now.
  *
  * It holds until something runs that may change any object, so the accesses between two such
- * points share a proof. A look costs no more than an access saves by it.
+ * points share a proof. A look costs no more than an access saves by it. For slots that the
+ * object keeps it holds for as long as the value lives, and one that came with the call, for
+ * `receives`, is no look at all.
  */
 export function proveLayouts(
 	ir: FamilyIr,
 	expected: ReadonlyArray<ExpectedLayout>,
+	receives?: string,
 ): FamilyIr {
 	// A resumption has none of what the call computed.
 	if (expected.length === 0 || ir.op[0] === Op.Resuming) return ir;
 	// A constructor finds its object before that has the fields, so nothing is expected of it.
 	const isConstructor = !expected.some(({ place }) => place === THIS);
-	// A fast version of a loop waits for what the sites of the loop as it was learn, and an
-	// access by a proof teaches its site nothing.
-	const teaches = new Set(borrowedSites(ir).values());
 	const accesses = new Map<number, Array<number>>();
+	/** Per value, the calls of its methods that ask for its layout. */
+	const calls = new Map<number, Array<number>>();
 	for (let index = 0; index < ir.length; index++) {
-		if (!takesCell(ir, index) || teaches.has(index)) continue;
+		if (receivedBy(ir, index) !== undefined) {
+			const value = ir.operands[ir.b[index]! + 1]!;
+			if (ir.op[value] === Op.This || !mayHaveLayout(ir, value)) continue;
+			const known = calls.get(value);
+			if (known === undefined) calls.set(value, [index]);
+			else known.push(index);
+			if (!accesses.has(value)) accesses.set(value, []);
+			continue;
+		}
+		if (!takesCell(ir, index)) continue;
 		const value = ir.a[index]!;
 		if (isConstructor && isOnInstance(ir, value)) continue;
+		// A store into an object that is new here gives it the field.
+		if (ir.op[index] !== Op.GetNamed && isNew(ir, value)) continue;
 		if (!mayHaveLayout(ir, value)) continue;
 		const key = ir.op[value] === Op.This ? RECEIVER : value;
 		const known = accesses.get(key);
@@ -134,27 +166,83 @@ export function proveLayouts(
 	}
 	const nameOf = (access: number) => ir.names[ir.b[access]!]!;
 	const layoutOf = layoutFinder(expected);
+	const types = typesExpected(expected);
 	/** The accesses that a layout serves, with its names and where each of them is in it. */
+	const knows = (layout: string, asked: string) =>
+		layout === asked || layout.startsWith(`${asked},`);
 	const served = new Map<
 		number,
-		{ names: ReadonlyArray<string>; slots: Map<string, number>; found: Array<number> }
+		{
+			names: ReadonlyArray<string>;
+			slots: Map<string, number>;
+			found: Array<number>;
+			passed: ReadonlyArray<number>;
+		}
 	>();
+	/** The values that have the layout that the type of their field says, by their proofs. */
+	const typed = new Set<number>();
+	/** What the type of the field that a value was read from says. */
+	const typeOf = (key: number): Layout | undefined => {
+		// A `Check` behind the read leaves no place where every way has the value.
+		if (key === RECEIVER || ir.op[key] !== Op.GetNamed || ir.op[key + 1] === Op.Check)
+			return;
+		const from = ir.a[key]!;
+		const holder = served.get(ir.op[from] === Op.This ? RECEIVER : from);
+		if (holder?.found.includes(key) !== true) return;
+		const type = fieldTypes(layoutText(holder.names)).get(nameOf(key));
+		return type === undefined ? undefined : types.get(type.id);
+	};
+	// A fast version of a loop waits for what the sites of the loop as it was learn, and an
+	// access by a proof teaches its site nothing. No site learns a store to a typed field.
+	const teaches = new Set(borrowedSites(ir).values());
 	// One access pays for a look only when that is outside a loop that the access is in.
 	const least = hasLoop(ir) ? 1 : 2;
 	for (const [key, every] of accesses) {
-		if (every.length < least) continue;
+		const isPassed = key === RECEIVER && receives !== undefined;
+		const type = typeOf(key);
+		const stores = every.some((access) => ir.op[access] !== Op.GetNamed);
+		const asking = calls.get(key) ?? [];
+		let fewest =
+			type !== undefined && asking.length > 0
+				? 0
+				: isPassed || type !== undefined || stores
+					? 1
+					: least;
+		if (every.length < fewest) continue;
 		const all = every.filter(
 			(access) => ir.op[access] !== Op.GetNamed || !mayKnowMethod(ir, access),
 		);
-		if (all.length < least) continue;
+		if (all.length < fewest) continue;
 		const names = [...new Set(all.map(nameOf))];
 		const place = key === RECEIVER || isOnInstance(ir, key) ? THIS : placeOf(ir, key);
-		const layout = layoutOf(place, names);
+		const layout = isPassed ? receives.split(",") : (type ?? layoutOf(place, names));
 		if (layout === undefined) continue;
-		const slots = new Map(layout.map((name, slot) => [name, slot]));
+		const slots = new Map(
+			layoutNames(layoutText(layout)).map((name, slot) => [name, slot]),
+		);
 		slots.delete(PRIVATE_FIELD);
-		const found = all.filter((access) => slots.has(nameOf(access)));
-		if (found.length >= least) served.set(key, { names: layout, slots, found });
+		const fields = fieldTypes(layoutText(layout));
+		const found = all.filter(
+			(access) =>
+				slots.has(nameOf(access)) &&
+				(!teaches.has(access) ||
+					(ir.op[access] !== Op.GetNamed && fields.has(nameOf(access)))),
+		);
+		if (stores && !isPassed && type === undefined) {
+			// No site remembers a field with a type, so a store to one always pays for a look.
+			if (
+				!found.some(
+					(access) => ir.op[access] !== Op.GetNamed && fields.has(nameOf(access)),
+				)
+			)
+				fewest = least;
+		}
+		if (found.length < fewest) continue;
+		const text = layoutText(layout);
+		const passed = asking.filter((call) => knows(text, receivedBy(ir, call)!));
+		if (found.length + passed.length === 0) continue;
+		served.set(key, { names: layout, slots, found, passed });
+		if (type !== undefined) typed.add(key);
 	}
 	if (served.size === 0) return ir;
 
@@ -179,10 +267,72 @@ export function proveLayouts(
 		before: number;
 		layout: string;
 		inside: ReadonlyArray<number>;
+		isTyped?: true;
 	}> = [];
-	for (const [key, { names, slots, found: all }] of served) {
+	for (const [key, { names, slots, found: accessed, passed }] of served) {
+		const all =
+			passed.length === 0
+				? accessed
+				: [...accessed, ...passed].sort((left, right) => left - right);
+		if (typed.has(key)) {
+			found.push({
+				key,
+				before: key + 1,
+				layout: layoutText(names),
+				inside: all,
+				isTyped: true,
+			});
+			continue;
+		}
+		if (names[0] === KEPT) {
+			const isPassed = key === RECEIVER && receives !== undefined;
+			const whole = layoutText(names);
+			const isClosed = isClosedLayout(whole);
+			const from = key === RECEIVER ? 0 : firstBlock(ir, analysis, key);
+			let left: ReadonlyArray<number> = all;
+			while (left.length > 0) {
+				// What came with the call costs next to nothing, so that pays from the first access.
+				const home = homeOf(left, from, undefined, isPassed ? 1 : undefined);
+				if (home < 0) break;
+				const inside = left.filter((access) =>
+					dominates(dominators, home, blockOf[access]!),
+				);
+				let last = 0;
+				for (const access of inside)
+					if (takesCell(ir, access)) last = Math.max(last, names.indexOf(nameOf(access)));
+				// All of it when the value can be passed on to where it is asked for, or for what the
+				// types of its fields say. No store goes by less, since those are for it to keep.
+				const isWhole =
+					key === RECEIVER ||
+					inside.some((access) => !takesCell(ir, access)) ||
+					(isClosed &&
+						inside.some((access) => typed.has(access) || ir.op[access] !== Op.GetNamed));
+				const stored = inside.filter(
+					(access) =>
+						takesCell(ir, access) &&
+						ir.op[access] !== Op.GetNamed &&
+						writesBy(whole, nameOf(access)),
+				);
+				const asked = isWhole
+					? names
+					: [
+							...names.slice(0, last + 1),
+							...(stored.length === 0
+								? []
+								: [freeText([...new Set(stored.map(nameOf))].sort())]),
+						];
+				found.push({
+					key,
+					before: placeIn(ir, home, inside, key),
+					layout: layoutText(asked),
+					inside,
+				});
+				left = left.filter((access) => !inside.includes(access));
+			}
+			continue;
+		}
 		const groups = new Map<number, Array<number>>();
-		for (const access of all) {
+		for (const access of accessed) {
 			const since = sinceAt(access);
 			const group = groups.get(since);
 			if (group === undefined) groups.set(since, [access]);
@@ -214,23 +364,29 @@ export function proveLayouts(
 		return ir;
 	}
 	const graph = toGraph(ir);
-	const add = (op: number, a: number, b: number, position: number): number => {
+	const add = (op: number, a: number, b: number, position: number, c = 0): number => {
 		graph.a.push(a);
 		graph.b.push(b);
-		graph.c.push(0);
+		graph.c.push(c);
 		graph.position.push(position);
 		return graph.op.push(op) - 1;
 	};
 	const texts = new Map<string, number>();
 	const changed: Array<number> = [];
 	// The last first, so that what comes before the others stays in its place.
-	found.sort((left, right) => right.before - left.before);
-	for (const { key, before, layout, inside } of found) {
+	// What a read finds is looked at right behind it, so that comes last of those at one place.
+	found.sort(
+		(left, right) =>
+			right.before - left.before ||
+			Number(left.isTyped === true) - Number(right.isTyped === true),
+	);
+	for (const { key, before, layout, inside, isTyped } of found) {
 		let text = texts.get(layout);
 		if (text === undefined) texts.set(layout, (text = graph.names.push(layout) - 1));
 		const position = ir.position[before]!;
 		const value = key === RECEIVER ? add(Op.This, 0, 0, position) : key;
-		const proof = add(Op.Layout, value, text, position);
+		const isPassed = key === RECEIVER && layout === receives;
+		const proof = add(Op.Layout, value, text, position, isTyped ? 2 : Number(isPassed));
 		const block = blockOf[before]!;
 		graph.blocks[block]!.splice(
 			before - ir.blockStart[block]!,
@@ -238,7 +394,8 @@ export function proveLayouts(
 			...(key === RECEIVER ? [value, proof] : [proof]),
 		);
 		for (const access of inside) {
-			graph.a[access] = proof;
+			if (takesCell(ir, access)) graph.a[access] = proof;
+			else graph.operands[ir.b[access]! + 1] = proof;
 			changed.push(access);
 		}
 	}

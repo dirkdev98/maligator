@@ -12,15 +12,22 @@ import {
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { Effect, runtime } from "./runtime-operations.ts";
-import { COPY_NAMES, definesConstantName, isObjectCopy } from "./sites.ts";
+import {
+	COPY_NAMES,
+	definesConstantName,
+	inheritedBy,
+	isObjectCopy,
+	namesKeptBy,
+} from "./sites.ts";
 import { Type } from "./value-types.ts";
 
 const NEW_RECEIVER = runtime("newReceiver");
+const KEEP_SLOTS = runtime("keepSlots");
 
 /** Stores of the longest run that machine code does at once. */
 const MAX_STORES = 16;
 
-/** The stores that give the receiver of a copied constructor its first fields. */
+/** The stores that give the object of a constructor its first fields. */
 export interface FirstStores {
 	/** The definitions of class fields, then the assignments. The sites of each follow one another. */
 	readonly defined: ReadonlyArray<number>;
@@ -30,42 +37,65 @@ export interface FirstStores {
 	readonly last: number;
 }
 
-/** What a store puts under which constant name of `receiver`, or undefined for anything else. */
-function storeInto(ir: FamilyIr, receiver: number, index: number) {
+/** Whether an operation answers or gets an object that has no fields of this constructor yet. */
+const startsObject = (ir: FamilyIr, index: number): boolean =>
+	ir.op[index] === Op.Runtime &&
+	(ir.a[index] === NEW_RECEIVER || ir.a[index] === KEEP_SLOTS);
+
+/** Whether a value is that object. */
+function isObjectOf(ir: FamilyIr, start: number, value: number): boolean {
+	if (ir.a[start] === NEW_RECEIVER) return value === start;
+	const object = ir.operands[ir.b[start]!]!;
+	const from = ir.op[value] === Op.Cell ? ir.a[value]! : value;
+	return from === object || (ir.op[from] === Op.This && ir.op[object] === Op.This);
+}
+
+/**
+ * What a store puts under which constant name of the object from `start`, or undefined for
+ * anything else.
+ */
+function storeInto(ir: FamilyIr, start: number, index: number) {
 	const op = ir.op[index]!;
 	const isDefined = op === Op.Runtime && definesConstantName(ir, index);
 	if (!isDefined && op !== Op.SetNamed && op !== Op.SetNamedSloppy) return undefined;
-	const start = ir.b[index]!;
-	const object = isDefined ? ir.operands[start]! : ir.a[index]!;
-	const value = isDefined ? ir.operands[start + 2]! : ir.c[index]!;
-	if (object !== receiver || value === receiver) return undefined;
-	const name = isDefined ? ir.a[ir.operands[start + 1]!]! : start;
+	const at = ir.b[index]!;
+	const object = isDefined ? ir.operands[at]! : ir.a[index]!;
+	const value = isDefined ? ir.operands[at + 2]! : ir.c[index]!;
+	if (!isObjectOf(ir, start, object) || isObjectOf(ir, start, value)) return undefined;
+	const name = isDefined ? ir.a[ir.operands[at + 1]!]! : at;
 	return { name: ir.names[name]!, value, isDefined };
 }
 
 /**
- * The stores into `receiver` that follow it with nothing but constants between them. Nothing
- * else sees the object until the last of them, and their values were there before it.
+ * The stores into the object from `start` that follow it with nothing but constants between
+ * them. Nothing else sees the object until the last of them, and their values were there before
+ * it. An object that keeps slots gets these only for names of its own constructor.
  */
 export function firstStoresOf(
 	ir: FamilyIr,
-	receiver: number,
+	start: number,
 	predecessorStart: ArrayLike<number>,
 ): FirstStores | undefined {
+	if (!startsObject(ir, start)) return undefined;
 	const defined: Array<number> = [];
 	const assigned: Array<number> = [];
 	const fields = new Map<string, number>();
-	for (let index = receiver + 1; defined.length + assigned.length < MAX_STORES;) {
+	const own =
+		ir.a[start] === KEEP_SLOTS
+			? new Set(namesKeptBy(ir, start).slice(inheritedBy(ir, start)))
+			: undefined;
+	for (let index = start + 1; defined.length + assigned.length < MAX_STORES;) {
 		const op = ir.op[index]!;
-		if (op === Op.Check) {
-			const next = ir.b[index]!;
+		if (op === Op.Check || op === Op.Jump) {
+			const next = op === Op.Check ? ir.b[index]! : ir.a[index]!;
 			if (predecessorStart[next + 1]! - predecessorStart[next]! > 1) break;
 			index = ir.blockStart[next]!;
 			continue;
 		}
 		if (!isConstant(op)) {
-			const store = storeInto(ir, receiver, index);
+			const store = storeInto(ir, start, index);
 			if (store === undefined || (store.isDefined && assigned.length > 0)) break;
+			if (own?.has(store.name) === false) break;
 			(store.isDefined ? defined : assigned).push(index);
 			fields.set(store.name, store.value);
 		}
@@ -76,8 +106,8 @@ export function firstStoresOf(
 }
 
 /**
- * Moves what a copied constructor makes for its fields, such as an array or a string, ahead
- * of the receiver, so that its first stores follow one another. A program can't tell when
+ * Moves what a constructor makes for its fields, such as an array or a string, ahead of where
+ * its object is new, so that its first stores follow one another. A program can't tell when
  * something nobody has seen yet was allocated, not even from a setter. The copy that an
  * object literal starts with takes what the literal goes on with in the same way, as far as
  * that is the same whatever the copy runs.
@@ -94,25 +124,29 @@ export function gatherFirstStores(ir: FamilyIr): FamilyIr {
 	};
 	const moved = new Map<number, ReadonlyArray<number>>();
 	const copies: Array<number> = [];
-	for (let receiver = 0; receiver < ir.length; receiver++) {
-		if (ir.op[receiver] !== Op.Runtime) continue;
-		if (isObjectCopy(ir, receiver) && ir.c[receiver]! > COPY_NAMES) copies.push(receiver);
-		if (ir.a[receiver] !== NEW_RECEIVER) continue;
+	for (let start = 0; start < ir.length; start++) {
+		if (ir.op[start] !== Op.Runtime) continue;
+		if (isObjectCopy(ir, start) && ir.c[start]! > COPY_NAMES) copies.push(start);
+		if (!startsObject(ir, start)) continue;
 		const ahead: Array<number> = [];
 		let gathered = 0;
-		for (let index = receiver + 1; ; index++) {
-			if (storeInto(ir, receiver, index) !== undefined) {
+		for (let index = start + 1; ; index++) {
+			if (storeInto(ir, start, index) !== undefined) {
 				gathered = ahead.length;
 				continue;
 			}
 			if ((effectsOf(ir, index, facts) & ~Effect.collects) !== 0) break;
 			let isFree = true;
-			forEachValueOperand(ir, index, (value) => (isFree &&= value !== receiver));
+			forEachValueOperand(
+				ir,
+				index,
+				(value) => (isFree &&= !isObjectOf(ir, start, value)),
+			);
 			if (!isFree) break;
 			ahead.push(index);
 		}
 		if (ahead.slice(0, gathered).some((index) => !isConstant(ir.op[index]!)))
-			moved.set(receiver, ahead.slice(0, gathered));
+			moved.set(start, ahead.slice(0, gathered));
 	}
 	if (moved.size === 0 && copies.length === 0) return ir;
 	const analysis = FamilyAnalysis.begin(ir, "optimize");

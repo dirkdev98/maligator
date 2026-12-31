@@ -13,6 +13,7 @@ import {
 	nativeIdentity,
 } from "../compiler/builtins.ts";
 import { Op, ResumeMode, Suspension } from "../compiler/ir.ts";
+import { Reach } from "../compiler/machine.ts";
 import type { Machine, MachineCode } from "../compiler/machine.ts";
 import {
 	Effect,
@@ -282,6 +283,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	LITERAL_HEADER_SIZE: "sizeof(MalPocLiteral)",
 	PLACEMENT_HEADER_SIZE: "sizeof(MalPocPlacement)",
 	LAYOUT_START_OFFSET: "offsetof(MalPocLayout, start)",
+	LAYOUT_SERVED_OFFSET: "offsetof(MalPocLayout, served)",
 	COPY_STATE_SIZE: "sizeof(MalPocCopyState)",
 	LITERAL_STATE_SIZE: "sizeof(MalPocLiteralState)",
 	LITERAL_ENTRY_SIZE: "sizeof(MalPocLiteralEntry)",
@@ -293,16 +295,17 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	SHAPE_SLOT_END_OFFSET: "offsetof(MalShape, slot_end)",
 	SHAPE_PROPERTY_PLACE_OFFSET: "offsetof(MalShapeProp, slot)",
 	SHAPE_PROPERTY_ATTRIBUTES_OFFSET: "offsetof(MalShapeProp, attrs)",
-	SHAPE_PROPERTY_SLOT_OFFSET: "offsetof(MalShapeProp, slot)",
+	SHAPE_PROPERTY_TYPED_OFFSET: "offsetof(MalShapeProp, typed)",
 	SHAPE_WRITABLE_BIT: "__builtin_ctz(MAL_PROPERTY_WRITABLE)",
 	SHAPE_ACCESSOR_BIT: "__builtin_ctz(MAL_PROPERTY_ACCESSOR)",
 	SHAPE_SPECIAL_ATTRIBUTES:
 		"MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_INTERNAL_FLAGS | MAL_SHAPE_DEFERRED_DATA",
 	ISOLATE_PROTOTYPE_EPOCH_OFFSET: "offsetof(MalIsolateLocals, prototype_chain_epoch)",
 	ISOLATE_ADDITIONS_OFFSET: "offsetof(MalIsolateLocals, object_set_sites)",
-	ISOLATE_CONSTRUCTIONS_OFFSET: "offsetof(MalIsolateLocals, constructions)",
 	CONSTRUCTION_ROWS_BITS: "MAL_POC_CONSTRUCTION_ROWS_BITS",
 	CONSTRUCTION_ADDRESS_SHIFT: "MAL_POC_CONSTRUCTION_ADDRESS_SHIFT",
+	CONSTRUCTION_ROW_SHIFT: "__builtin_ctz(sizeof(MalPocConstruction))",
+	CONSTRUCTION_CODE_OFFSET: "offsetof(MalPocConstruction, code)",
 	VM_RUNTIME_IMAGE_OFFSET: "offsetof(MalVm, runtime_image)",
 	IMAGE_FUNCTION_COUNT_OFFSET: "offsetof(MalRuntimeImage, function_count)",
 	IMAGE_FUNCTIONS_OFFSET: "offsetof(MalRuntimeImage, functions)",
@@ -321,15 +324,20 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	ADDITION_EPOCH_OFFSET: "offsetof(MalObjectSetSite, epoch)",
 	ADDITION_CHILD_OFFSET: "offsetof(MalObjectSetSite, child_word)",
 	ADDITION_SLOT_OFFSET: "offsetof(MalObjectSetSite, slot)",
-	ISOLATE_PROTOTYPE_ANCESTRY_OFFSET: "offsetof(MalIsolateLocals, prototype_ancestry)",
-	PROTOTYPE_ANCESTRY_BITS: "MAL_PROTOTYPE_ANCESTRY_BITS",
-	PROTOTYPE_ANCESTRY_STAMP_SHIFT: "MAL_PROTOTYPE_ANCESTRY_STAMP_SHIFT",
-	PROTOTYPE_ANCESTRY_ROW_SHIFT: "__builtin_ctz(sizeof(MalPrototypeAncestry))",
-	PROTOTYPE_ANCESTRY_MEMBERS_OFFSET: "offsetof(MalPrototypeAncestry, members)",
+	VM_ANCESTRY_HEADS_OFFSET: "offsetof(MalVm, ancestry_heads)",
+	ANCESTRY_ROWS_BITS: "__builtin_ctz(MAL_ANCESTRY_ROWS)",
+	ANCESTRY_ROW_SHIFT: "__builtin_ctz(MAL_ANCESTRY_DEPTH * sizeof(MalObject *))",
 	CACHE_KEY_OFFSET: "offsetof(MalInlineCache, key)",
 	CACHE_SLOT_OFFSET: "offsetof(MalInlineCache, slot)",
 	CACHE_OTHER_SHAPES_OFFSET: "offsetof(MalInlineCache, poly_shape)",
 	CACHE_OTHER_SLOTS_OFFSET: "offsetof(MalInlineCache, poly_data)",
+	CACHE_MODE_TYPED_TRANSITION: "MAL_IC_MODE_TYPED_TRANSITION",
+	CACHE_TYPE_FIRST_OFFSET:
+		"offsetof(MalInlineCache, poly_data) + MAL_IC_TYPE_START + offsetof(MalIcType, first)",
+	CACHE_TYPE_COUNT_OFFSET:
+		"offsetof(MalInlineCache, poly_data) + MAL_IC_TYPE_START + offsetof(MalIcType, count)",
+	CACHE_TYPE_OPTIONAL_OFFSET:
+		"offsetof(MalInlineCache, poly_data) + MAL_IC_TYPE_START + offsetof(MalIcType, optional)",
 	CACHE_OTHER_SHAPES: "MAL_IC_POLY_EXTRA",
 	CACHE_TABLE_ROW_OFFSET: "offsetof(MalInlineCache, entry)",
 	CACHE_MODE_OWN_TABLE: "MAL_IC_MODE_OWN_TABLE",
@@ -504,7 +512,7 @@ function perPack(
 ): ReadonlyArray<string> {
 	const arm64 = (realms: boolean) =>
 		emit((body) => {
-			const asm = new Arm64Machine(false, false);
+			const asm = new Arm64Machine(Reach.short, false);
 			body(asm, { roles: arm64Roles, float16: true, realms });
 			return arm64Assembly(asm.finish());
 		});
@@ -529,6 +537,7 @@ function perPack(
 /** The bodies whose sites keep no value in the word scratch. */
 const WORD_SCRATCH_BODIES: ReadonlySet<SharedCode> = new Set([
 	"construct",
+	"constructOwn",
 	"newObject",
 	"privateShape",
 	"siteStore",

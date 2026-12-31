@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 180;
+export const PACK_ABI_VERSION = 186;
 export const BUILTIN_RESULT_WORDS = 8;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
@@ -138,8 +138,10 @@ export const HELPERS = {
 	copyContext: "_mal_poc_copy_context",
 	newReceiver: "_mal_poc_new_receiver",
 	keepSlots: "_mal_poc_keep_slots",
+	keepMoreSlots: "_mal_poc_keep_more_slots",
 	newInstance: "_mal_poc_new_instance",
 	learnInstance: "_mal_poc_learn_instance",
+	learnFields: "_mal_poc_learn_fields",
 	construct: "_mal_poc_construct",
 	superConstruct: "_mal_poc_super_construct",
 	constructed: "_mal_poc_constructed",
@@ -171,6 +173,7 @@ export const SHARED_CODE = {
 	checkedMethod: "_mal_poc_shared_checked_method",
 	newObject: "_mal_poc_shared_new_object",
 	construct: "_mal_poc_shared_construct",
+	constructOwn: "_mal_poc_shared_construct_own",
 } as const;
 
 /**
@@ -207,6 +210,7 @@ export const KEPT_HELPERS = [
 	HELPERS.storeField,
 	HELPERS.newInstance,
 	HELPERS.learnInstance,
+	HELPERS.learnFields,
 	HELPERS.setElement,
 	HELPERS.setElementSloppy,
 	HELPERS.binary,
@@ -399,16 +403,20 @@ export const CALLABLE_CLASS = -1;
 /** The least value of that class, which is the last one. */
 export const CALLABLE_LOW = 0xffff_0000_0000_0000n;
 
-/** Capture stores check the isolate's SATB flag and the heap's remembered set. */
 export const VM_ISOLATE_OFFSET = 16;
-export const ISOLATE_MARKING_OFFSET = 60;
+/** Whether a store has to tell the collector what it replaces. */
+export const VM_MARKING_OFFSET = 76;
 export const ISOLATE_PROTOTYPE_EPOCH_OFFSET = 8;
 export const ISOLATE_ADDITIONS_OFFSET = 64;
-/** The isolate's rows of how the objects of a constructor begin, each a `MalPocLayout`. */
-export const ISOLATE_CONSTRUCTIONS_OFFSET = 72;
+/**
+ * The VM's rows of how the objects of a constructor begin, by the address of new.target from
+ * the bit on that tells functions apart. Each is a `MalPocLayout`, then the code of that
+ * function, or zero when it is no constructor that gets its `this` from the caller.
+ */
 export const CONSTRUCTION_ROWS_BITS = 6;
-/** What of a function's address no two functions share. */
 export const CONSTRUCTION_ADDRESS_SHIFT = 5;
+export const CONSTRUCTION_ROW_SHIFT = 7;
+export const CONSTRUCTION_CODE_OFFSET = 96;
 /** The isolate's rows for names that ordinary objects got, by shape, prototype and key. */
 export const ADDITION_ROWS_BITS = 9;
 export const ADDITION_ROW_SIZE = 48;
@@ -420,11 +428,14 @@ export const ADDITION_EPOCH_OFFSET = 24;
 /** The shape word that an object has then, or zero. */
 export const ADDITION_CHILD_OFFSET = 32;
 export const ADDITION_SLOT_OFFSET = 40;
-export const ISOLATE_PROTOTYPE_ANCESTRY_OFFSET = 248;
-export const PROTOTYPE_ANCESTRY_BITS = 10;
-export const PROTOTYPE_ANCESTRY_STAMP_SHIFT = 48;
-export const PROTOTYPE_ANCESTRY_ROW_SHIFT = 4;
-export const PROTOTYPE_ANCESTRY_MEMBERS_OFFSET = 8;
+/**
+ * The VM's rows of prototypes, for `instanceof`. The row of a prototype is that of its hash or
+ * the next one, where the word at this offset is its address. A site has the index of the word
+ * that would be its constructor's prototype in the first row.
+ */
+export const VM_ANCESTRY_HEADS_OFFSET = 208;
+export const ANCESTRY_ROWS_BITS = 8;
+export const ANCESTRY_ROW_SHIFT = 7;
 export const HEAP_MARK_OFFSET = 2;
 export const HEAP_DIRTY_OFFSET = 3;
 export const HEAP_OLD = 1;
@@ -475,6 +486,8 @@ export const VM_ROOT_FRAME_HEAD_OFFSET = 48;
  */
 export const VM_CALL_ENTRIES_OFFSET = 64;
 export const VM_CALL_ENTRY_COUNT_OFFSET = 72;
+/** The low half of the address of every VM, which is the high half of the least object. */
+export const VM_ADDRESS_LOW = 0xfffd_0000;
 /** `offsetof(MalVm, compiled_words)`: where the VM has `VM_WORDS`. */
 export const VM_WORDS_OFFSET = 80;
 
@@ -516,16 +529,17 @@ export const SEMANTIC_EPOCH_INITIAL = 1;
  * until one was asked for.
  */
 export const PlainVm = {
-	primordialEpoch: 76096,
-	watchedMethodsEpoch: 76048,
-	arrayElementsEpoch: 76032,
-	arrayIterationEpoch: 76064,
-	cellCursors: 19392,
-	freshMark: 21380,
-	shapeRoot: 21392,
-	codeUnitStrings: 70224,
-	chainRows: 464,
-	propertyRows: 456,
+	primordialEpoch: 78152,
+	watchedMethodsEpoch: 78104,
+	arrayElementsEpoch: 78088,
+	arrayIterationEpoch: 78120,
+	cellCursors: 21448,
+	freshMark: 23436,
+	shapeRoot: 23448,
+	codeUnitStrings: 72280,
+	chainRows: 2520,
+	propertyRows: 2512,
+	constructions: 78160,
 } as const;
 
 /** Offsets in or to the saved frame of a running coroutine. */
@@ -539,29 +553,29 @@ export const CoroutineFrame = {
 
 /** The same with realms, and where the VM keeps those. */
 export const RealmVm = {
-	primordialEpoch: 73512,
-	watchedMethodsEpoch: 73464,
-	arrayElementsEpoch: 73448,
-	arrayIterationEpoch: 73480,
-	cellCursors: 19376,
-	freshMark: 21364,
-	shapeRoot: 21376,
-	codeUnitStrings: 67640,
-	intrinsics: 22104,
-	currentRealm: 22120,
-	chainRows: 448,
-	propertyRows: 440,
+	primordialEpoch: 75568,
+	watchedMethodsEpoch: 75520,
+	arrayElementsEpoch: 75504,
+	arrayIterationEpoch: 75536,
+	cellCursors: 21432,
+	freshMark: 23420,
+	shapeRoot: 23432,
+	codeUnitStrings: 69696,
+	intrinsics: 24160,
+	currentRealm: 24176,
+	chainRows: 2504,
+	propertyRows: 2496,
 } as const;
 
 /** Intrinsics in the VM of a pack without realms. */
 export const PlainIntrinsic = {
-	objectPrototype: 22120,
-	arrayPrototype: 22136,
-	arrayPush: 22144,
-	arrayPop: 24712,
-	functionCall: 22176,
-	functionApply: 22184,
-	dataViewPrototype: 23016,
+	objectPrototype: 24176,
+	arrayPrototype: 24192,
+	arrayPush: 24200,
+	arrayPop: 26768,
+	functionCall: 24232,
+	functionApply: 24240,
+	dataViewPrototype: 25072,
 } as const;
 export type Intrinsic = keyof typeof PlainIntrinsic;
 
@@ -628,7 +642,7 @@ export const FUNCTION_SETTLED_OFFSET = 28;
 export const FUNCTION_WINDOW_OFFSET = 30;
 export const FUNCTION_ENVIRONMENT_OFFSET = 32;
 /** The `MalFunction` rows of the program, by that index, and what a construction asks of one. */
-export const VM_RUNTIME_IMAGE_OFFSET = 208;
+export const VM_RUNTIME_IMAGE_OFFSET = 2264;
 export const IMAGE_FUNCTION_COUNT_OFFSET = 0;
 export const IMAGE_FUNCTIONS_OFFSET = 8;
 export const DEFINITION_SIZE = 64;
@@ -709,10 +723,11 @@ export const SHAPE_PROPERTIES_OFFSET = 8;
 export const SHAPE_SLOT_END_OFFSET = 5;
 export const SHAPE_BY_SLOT_OFFSET = 56;
 export const SHAPE_PROPERTY_SIZE = 16;
-export const SHAPE_PROPERTY_SLOT_OFFSET = 8;
 export const SHAPE_PROPERTY_PLACE_OFFSET = 8;
 /** The byte of a row whose bit `SHAPE_ACCESSOR_BIT` says that the property has no value. */
 export const SHAPE_PROPERTY_ATTRIBUTES_OFFSET = 12;
+/** Right behind the attributes, and zero unless the field has a type. */
+export const SHAPE_PROPERTY_TYPED_OFFSET = 13;
 export const SHAPE_WRITABLE_BIT = 0;
 export const SHAPE_ACCESSOR_BIT = 3;
 export const ENUMERATION_MISS_LIMIT = 8;
@@ -801,9 +816,15 @@ export const LAYOUT_SHAPE_OFFSET = 8;
 /** How often it was asked to learn, and when it stops. */
 export const LAYOUT_ATTEMPTS_OFFSET = 16;
 export const LAYOUT_ATTEMPTS = 32;
+/** In the counts for `learnFields`: the object has slots from the constructor of a parent. */
+export const FIELDS_BEHIND_PARENT = 1 << 15;
 export const LAYOUT_SETTLED_OFFSET = 20;
-export const LAYOUT_CONSTRUCTOR_OFFSET = 24;
-export const LAYOUT_PROTOTYPE_OFFSET = 32;
+/**
+ * The function that the layout serves as it is, without a look at what follows. The runtime
+ * clears it when that function changes. Behind it is the address of the prototype.
+ */
+export const LAYOUT_SERVED_OFFSET = 24;
+export const LAYOUT_PROTOTYPE_OFFSET = 88;
 export const LAYOUT_CURSOR_OFFSET = 40;
 export const LAYOUT_CELL_SIZE_OFFSET = 44;
 export const LAYOUT_PROTOTYPE_SLOT_OFFSET = 48;
@@ -811,6 +832,7 @@ export const LAYOUT_SPARE_START_OFFSET = 52;
 export const LAYOUT_SPARE_END_OFFSET = 56;
 /** The word of the empty shape that the objects start with, if not the root. */
 export const LAYOUT_START_OFFSET = 72;
+export const LAYOUT_CONSTRUCTOR_OFFSET = 80;
 /**
  * The shape for which the row's value is what an object has for the name, or lacks, as a
  * `RowShape`. The object has the prototype behind it, at `CACHE_PROTO_OFFSET`, and no property
@@ -879,6 +901,11 @@ export const SHAPE_ADDRESS_SHIFT = 6;
  */
 export const CACHE_MODE_TRANSITION = 8;
 export const CACHE_CHILD_OFFSET = 16;
+/** The same for a field that has a type: which layouts its objects have, or if it can have none. */
+export const CACHE_MODE_TYPED_TRANSITION = 30;
+export const CACHE_TYPE_FIRST_OFFSET = 58;
+export const CACHE_TYPE_COUNT_OFFSET = 60;
+export const CACHE_TYPE_OPTIONAL_OFFSET = 62;
 export const CACHE_PROTOTYPES_OFFSET = 40;
 /** `MalArrayObject`'s dense elements, the u32 count of leading dense slots, and flags. */
 export const ARRAY_ELEMENTS_OFFSET = 24;

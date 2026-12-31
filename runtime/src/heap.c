@@ -9,6 +9,7 @@
 #include <pthread.h>
 
 #include "./gc.h"
+#include "./leak_roots.h"
 #include "./gc_process.h"
 #include "./array_buffer_object.h"
 #include "./array_object.h"
@@ -247,24 +248,6 @@ static void *mal_gc_aligned_mmap(usize size, usize align, void **mmap_base_out, 
     *mmap_size_out = total;
     return (void *) aligned;
 }
-
-/*
- * LeakSanitizer does not look inside mappings, so after `process.exit`, which cannot
- * tear the heap down, it would report the buffers that live cells own. A teardown
- * unmaps the chunks first and still finds every buffer that a cell failed to free.
- */
-#if defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define MAL_GC_LEAK_ROOTS 1
-#endif
-#endif
-#ifdef MAL_GC_LEAK_ROOTS
-extern void __lsan_register_root_region(const void *start, size_t size);
-extern void __lsan_unregister_root_region(const void *start, size_t size);
-#else
-#define __lsan_register_root_region(start, size) ((void) 0)
-#define __lsan_unregister_root_region(start, size) ((void) 0)
-#endif
 
 static bool mal_gc_index_chunk(MalHeap *heap, MalGcChunk *chunk) {
     if (heap->chunk_count == heap->chunk_capacity) {

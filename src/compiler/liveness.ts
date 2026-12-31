@@ -1,11 +1,13 @@
 import type { FamilyAnalysis } from "./analysis.ts";
 import {
 	definesValue,
+	FamilyFlag,
 	guardedObject,
-	hasLoop,
 	isAddress,
 	isConstant,
+	isKeptLayout,
 	keptBy,
+	lacksFamilyFlag,
 	Op,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
@@ -42,6 +44,8 @@ export interface Liveness {
 	readonly ranges: Int32Array;
 	/** Per value: how often code reads it, without the reads that guesses save. */
 	readonly weight: Float64Array;
+	/** Per block: what one read in it counts in `weight`, by how deep it is nested. */
+	readonly blockWeight: Int32Array;
 }
 
 /** Whether `value` is live just after `position`, as `ranges` define it. */
@@ -150,15 +154,22 @@ export function liveness(
 	let ranges = alloc.int32(Math.max(16, 2 * count));
 	let used = 0;
 	const addresses = addressesOf(ir, alloc);
-	/** The last operation that needs `value`, which the readers of its addresses do as well. */
-	const lastUser = (value: number, lastUse: number): number => {
-		let last = users[lastUse - 1]!;
+	/** Where `value` is needed last, which the readers of its addresses do as well. */
+	const lastReadOf = (value: number, lastUse: number): number => {
+		let last = 2 * users[lastUse - 1]!;
 		if (addresses === undefined) return last;
 		for (let at = addresses.first[value]!; at >= 0; at = addresses.next[at]!)
 			if (userStart[at] !== userStart[at + 1])
-				last = Math.max(last, users[userStart[at + 1]! - 1]!);
+				last = Math.max(last, readBy(at, users[userStart[at + 1]! - 1]!));
 		return last;
 	};
+	/**
+	 * Where a reader of an address needs the value of that. A read of a kept slot only learns that
+	 * it has to ask by name from what it loaded, so it needs the value behind its own birth.
+	 */
+	const readBy = (address: number, user: number): number =>
+		2 * user +
+		Number(ir.op[address] === Op.Layout && isKeptLayout(ir.names[ir.b[address]!]!));
 	if (blocks === 1) {
 		for (let value = 0; value < count; value++) {
 			rangeIndex[value] = used;
@@ -167,20 +178,21 @@ export function liveness(
 			const first = userStart[value]!;
 			const last = userStart[value + 1]!;
 			if (first === last || !isLive(ir.op[value]!)) continue;
-			end[value] = 2 * lastUser(value, last);
+			end[value] = lastReadOf(value, last);
 			ranges[used++] = 2 * value + 1;
 			ranges[used++] = end[value]!;
 			weight[value] = last - first;
 		}
 		rangeIndex[count] = used;
-		return { end, rangeIndex, ranges, weight };
+		return { end, rangeIndex, ranges, weight, blockWeight: alloc.int32(1).fill(1) };
 	}
 
 	const { blockOf } = analysis;
 	const { predecessorStart, predecessors } = analysis.predecessors;
-	const depth = hasLoop(ir) ? loopDepths(analysis, alloc) : undefined;
+	const blockWeight = loopDepths(analysis, alloc);
 	// One use weighs 4 to the power of how deep its block is nested, up to 6.
-	const blockWeight = depth?.map((loops) => 4 ** Math.min(loops, 6));
+	for (let block = 0; block < blocks; block++)
+		blockWeight[block] = 4 ** Math.min(blockWeight[block]!, 6);
 	// Per block, the value it was last marked for: touched at all, live in, live out.
 	const touchedFor = alloc.int32(blocks).fill(-1);
 	const liveInFor = alloc.int32(blocks).fill(-1);
@@ -192,7 +204,7 @@ export function liveness(
 		rangeIndex[value] = used;
 		// What an operation reads comes before it, so the weight of that is complete.
 		const guarded = guardedObject(ir, value);
-		if (guarded >= 0) weight[guarded]! -= blockWeight?.[blockOf[value]!] ?? 1;
+		if (guarded >= 0) weight[guarded]! -= blockWeight[blockOf[value]!]!;
 		const firstUse = userStart[value]!;
 		const lastUse = userStart[value + 1]!;
 		if (firstUse === lastUse || !isLive(ir.op[value]!)) continue;
@@ -203,12 +215,12 @@ export function liveness(
 			ranges = grown;
 		}
 		// Uses are ordered by site, and the definition dominates every use.
-		const last = lastUser(value, lastUse);
-		if (blockOf[last] === home) {
+		const last = lastReadOf(value, lastUse);
+		if (blockOf[last >>> 1] === home) {
 			ranges[used++] = 2 * value + 1;
-			ranges[used++] = 2 * last;
-			end[value] = 2 * last;
-			weight[value] = (lastUse - firstUse) * (blockWeight?.[home] ?? 1);
+			ranges[used++] = last;
+			end[value] = last;
+			weight[value] = (lastUse - firstUse) * blockWeight[home]!;
 			continue;
 		}
 
@@ -230,13 +242,14 @@ export function liveness(
 			if (use === until) break;
 			const user = users[use]!;
 			const block = blockOf[user]!;
-			if (address === value) total += blockWeight?.[block] ?? 1;
+			if (address === value) total += blockWeight[block]!;
 			if (touchedFor[block] !== value) {
 				touchedFor[block] = value;
 				lastRead[block] = -1;
 				touched[touchedCount++] = block;
 			}
-			if (2 * user > lastRead[block]!) lastRead[block] = 2 * user;
+			const read = address === value ? 2 * user : readBy(address, user);
+			if (read > lastRead[block]!) lastRead[block] = read;
 			if (block === home || liveInFor[block] === value) continue;
 			// Live into `block` and out of every predecessor on the way back to the definition.
 			liveInFor[block] = value;
@@ -279,7 +292,7 @@ export function liveness(
 		end[value] = ranges[used - 1]!;
 	}
 	rangeIndex[count] = used;
-	return { end, rangeIndex, ranges, weight };
+	return { end, rangeIndex, ranges, weight, blockWeight };
 }
 
 /** The addresses that keep a value: the `first` one per value and the `next` one after each. */
@@ -290,7 +303,7 @@ interface Addresses {
 
 /** Nothing for a family without any. */
 function addressesOf(ir: FamilyIr, alloc: Allocator): Addresses | undefined {
-	if (!ir.op.includes(Op.Cell) && !ir.op.includes(Op.Layout)) return undefined;
+	if (lacksFamilyFlag(ir, FamilyFlag.addresses)) return undefined;
 	const first = alloc.int32(ir.length).fill(-1);
 	const next = alloc.int32(ir.length).fill(-1);
 	for (let address = ir.length - 1; address >= 0; address--) {

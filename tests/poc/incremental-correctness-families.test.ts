@@ -600,7 +600,12 @@ export function other(s) { return s + 1 }
 				{
 					change: "the kind of its result",
 					files: { "store.js": store("`at ${i}`", 2) },
-					emitted: ["store.js#<module>/<at>", "use.js#use"],
+					emitted: [
+						"store.js#<module>/<at>",
+						// Nothing reads the field that it gives a fixed place any more.
+						"store.js#<module>/<class Store>",
+						"use.js#use",
+					],
 				},
 				{
 					change: "a second writer of the method",

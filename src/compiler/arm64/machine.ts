@@ -4,6 +4,9 @@ import {
 	OBJECT_LAYOUT_OFFSET,
 	STATIC_CLASS_HIGH,
 	Value,
+	VM_ADDRESS_LOW,
+	VM_WORDS,
+	VM_WORDS_OFFSET,
 } from "../abi.ts";
 import { divisionMagic } from "../division.ts";
 import type {
@@ -23,7 +26,7 @@ import type {
 	Shift,
 	SwappedKind,
 } from "../machine.ts";
-import { requireNot } from "../machine.ts";
+import { Reach, requireNot } from "../machine.ts";
 import {
 	add,
 	and,
@@ -55,6 +58,8 @@ import {
 	cmnImm,
 	cmp,
 	cmpImm,
+	cmpLsl,
+	constantLength,
 	cmpLsr,
 	cmpSp,
 	cmpSxtw,
@@ -100,6 +105,7 @@ import {
 	fsqrt,
 	fsub,
 	ldp,
+	ldpW,
 	ldpPost,
 	ldrPost,
 	ldr,
@@ -117,6 +123,7 @@ import {
 	lslvW,
 	lslW,
 	lsr,
+	ubfx,
 	lsrvW,
 	lsrW,
 	mov,
@@ -125,6 +132,7 @@ import {
 	movW,
 	movz,
 	msub,
+	madd,
 	mul,
 	msubW,
 	mvnW,
@@ -141,6 +149,7 @@ import {
 	SP,
 	stlr,
 	stp,
+	stpPost,
 	stpPre,
 	strPre,
 	str,
@@ -202,6 +211,12 @@ export const roles: Roles = {
 	CYCLE_DOUBLE: 29,
 };
 const { T0, T1, T2, TAG, VM, D0, D1, D3, D4 } = roles;
+/** Where the VM has the constants that take more than one instruction to make. */
+const WORDS: ReadonlyMap<bigint, number> = new Map(
+	VM_WORDS.map((word, index) => [word, VM_WORDS_OFFSET + index * 8] as const).filter(
+		([word]) => constantLength(word) > 1,
+	),
+);
 
 /** Frame addressing out of direct reach; the verifier tracks it as a frame base. */
 const SCRATCH = 17;
@@ -213,6 +228,10 @@ export const DIRECT_OFFSET = 4095 * 8;
 const PROBE_STEP = 4096;
 /** Largest offset that a pair of 8-byte registers encodes. */
 const PAIR_OFFSET = 63 * 8;
+/** What the VM's register is when a compare shifts it by 32 bits. */
+const LEAST_OBJECT = BigInt(VM_ADDRESS_LOW) << 32n;
+/** What it is when an addition shifts it by one more. */
+const LEAST_STRING = BigInt.asUintN(64, LEAST_OBJECT << 1n);
 /** Set in a label from `near`. */
 const NEAR = 2 ** 30;
 
@@ -259,11 +278,14 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	#popFrame = 0;
 	/** Whether conditional branches take the form that reaches any label. */
 	readonly #far: boolean;
+	/** Whether a branch on one bit takes the form that reaches 32 KiB. */
+	readonly #short: boolean;
 	readonly #fjcvtzs: boolean;
 
-	constructor(far: boolean, fjcvtzs: boolean) {
+	constructor(reach: Reach, fjcvtzs: boolean) {
 		super();
-		this.#far = far;
+		this.#far = reach === Reach.any;
+		this.#short = reach === Reach.short;
 		this.#fjcvtzs = fjcvtzs;
 	}
 
@@ -299,12 +321,44 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(imm < 0 ? cmnImm(a, -imm) : cmpImm(a, imm));
 	}
 
+	/** The branch on how `a` compares to zero, when that takes no compare. */
+	#branchOnZero(relation: Relation, a: General, bits: 32 | 64, to: Label): boolean {
+		switch (relation) {
+			case "eq":
+			case "ls":
+			case "ne":
+			case "hi": {
+				if (to < NEAR && this.#far) return false;
+				const zero = relation === "eq" || relation === "ls";
+				if (bits === 32) this.branchZero32(a, zero, to);
+				else this.branchZero64(a, zero, to);
+				return true;
+			}
+			case "lt":
+			case "ge":
+				return this.#branchOnBit(a, bits - 1, relation === "lt", to);
+			default:
+				return false;
+		}
+	}
+
+	/** Branches on one bit when the label is close enough for that. */
+	#branchOnBit(a: General, bit: number, set: boolean, to: Label): boolean {
+		if (to < NEAR && !this.#short) return false;
+		const label = to >= NEAR ? to - NEAR : to;
+		if (set) this.tbnz(a, bit, label);
+		else this.tbz(a, bit, label);
+		return true;
+	}
+
 	branch32Immediate(relation: Relation, a: General, imm: number, to: Label): void {
+		if (imm === 0 && this.#branchOnZero(relation, a, 32, to)) return;
 		this.#compare32Immediate(a, imm);
 		this.#branchOn(CONDITIONS[relation], to);
 	}
 
 	branch64Immediate(relation: Relation, a: General, imm: number, to: Label): void {
+		if (imm === 0 && this.#branchOnZero(relation, a, 64, to)) return;
 		this.#compare64Immediate(a, imm);
 		this.#branchOn(CONDITIONS[relation], to);
 	}
@@ -316,6 +370,11 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		temp: General,
 		to: Label,
 	): void {
+		if (value === LEAST_OBJECT || value === LEAST_STRING) {
+			this.emit(cmpLsl(a, VM, value === LEAST_OBJECT ? 32 : 33));
+			this.#branchOn(CONDITIONS[relation], to);
+			return;
+		}
 		const constant = temp === a ? TAG : temp;
 		this.constant64(constant, value);
 		this.branch64(relation, a, constant, to);
@@ -350,24 +409,24 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		else this.cbnz(a, label);
 	}
 
-	// One test branch would do, but it reaches 32 KiB, and a body it overflows is emitted
-	// twice and takes every branch far.
 	branchNegative32(a: General, to: Label): void {
 		this.branch32Immediate("lt", a, 0, to);
 	}
 
+	branchNegative64(a: General, to: Label): void {
+		this.branch64Immediate("lt", a, 0, to);
+	}
+
 	branchBit(a: General, bit: number, set: boolean, to: Label): void {
-		if (to >= NEAR) {
-			if (set) this.tbnz(a, bit, to - NEAR);
-			else this.tbz(a, bit, to - NEAR);
-			return;
-		}
+		if (this.#branchOnBit(a, bit, set, to)) return;
 		if (bit !== 31) throw new RangeError(`arm64: bit ${bit} to a label that isn't near`);
 		this.emit(cmpWImm(a, 0));
 		this.#branchOn(set ? Cond.MI : Cond.PL, to);
 	}
 
 	branchTest32(a: General, mask: number, any: boolean, to: Label): void {
+		const bit = 31 - Math.clz32(mask);
+		if (mask >>> 0 === (1 << bit) >>> 0 && this.#branchOnBit(a, bit, any, to)) return;
 		this.emit(tstWImm(a, mask));
 		this.#branchOn(any ? Cond.NE : Cond.EQ, to);
 	}
@@ -470,7 +529,9 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	constant64(to: General, value: bigint): void {
-		this.movConstant(to, value);
+		const word = WORDS.get(BigInt.asUintN(64, value));
+		if (word === undefined) this.movConstant(to, value);
+		else this.load64(to, VM, word);
 	}
 
 	moveDouble(to: Double, from: Double): void {
@@ -561,12 +622,17 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		}
 	}
 
+	loadPair32(a: General, b: General, base: General, offset: number): void {
+		this.emit(ldpW(a, b, base, offset));
+	}
+
 	store32(from: General, base: General, offset: number): void {
 		this.emit(isScaled(offset, 4) ? strW(from, base, offset) : sturW(from, base, offset));
 	}
 
 	store64(from: General, base: General, offset: number): void {
-		this.emit(isScaled(offset, 8) ? str(from, base, offset) : stur(from, base, offset));
+		if (!isScaled(offset, 8)) this.emit(stur(from, base, offset));
+		else if (!this.joinStore(from, base, offset)) this.emit(str(from, base, offset));
 	}
 
 	loadDouble(to: Double, base: General, offset: number): void {
@@ -583,6 +649,16 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	storeZeroPair64(base: General, offset: number): void {
 		this.emit(stp(ZR, ZR, base, offset));
+	}
+
+	clearPairs(from: General, end: General): void {
+		const done = this.label();
+		const more = this.label();
+		this.branch64("hs", from, end, this.near(done));
+		this.bind(more);
+		this.emit(stpPost(ZR, ZR, from, 16));
+		this.branch64("lo", from, end, this.near(more));
+		this.bind(done);
 	}
 
 	storeZero64(base: General, offset: number): void {
@@ -667,6 +743,7 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	storeFrame(from: General, offset: number): void {
 		this.onFrameStore?.(offset);
+		if (this.joinStore(from, SP, offset)) return;
 		if (offset <= DIRECT_OFFSET) this.emit(str(from, SP, offset));
 		else this.emit(str(from, this.#farFrame(offset), offset & 0xfff));
 	}
@@ -780,12 +857,20 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(mul(to, a, b));
 	}
 
+	multiplyAdd64(to: General, a: General, b: General, c: General): void {
+		this.emit(madd(to, b, c, a));
+	}
+
 	signExtend64(to: General, from: General): void {
 		this.emit(sxtw(to, from));
 	}
 
 	shiftRight64(to: General, a: General, by: number): void {
 		this.emit(lsr(to, a, by));
+	}
+
+	bits64(to: General, a: General, from: number, count: number): void {
+		this.emit(ubfx(to, a, from, count));
 	}
 
 	and64Immediate(to: General, a: General, mask: number): void {
@@ -1126,6 +1211,12 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(andImm(to, from, Value.payload));
 	}
 
+	boxPointer(to: General, from: General, least: bigint): void {
+		if (least === LEAST_OBJECT) this.emit(addLsl(to, from, VM, 32));
+		else if (least === LEAST_STRING) this.emit(addLsl(to, from, VM, 33));
+		else this.emit(orrImm(to, from, least));
+	}
+
 	boxPointerOrZero(to: General, from: General): void {
 		this.emit(mov(to, from));
 		this.emit(cmpImm(to, 0));
@@ -1134,10 +1225,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	/** `to` = true or false from a condition already in the flags: true is one above false. */
-	#booleanFromFlags(to: General, cond: Condition, temp: General): void {
-		this.emit(cset(temp, cond));
-		this.movConstant(to, Value.false);
-		this.emit(add(to, to, temp));
+	#booleanFromFlags(to: General, cond: Condition): void {
+		this.emit(cset(to, cond));
+		this.emit(orrImm(to, to, Value.false - Value.null));
+		this.emit(movk(to, STATIC_CLASS_HIGH, 3));
 	}
 
 	boolean(
@@ -1146,10 +1237,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		bits: 32 | 64,
 		a: General,
 		b: General,
-		temp: General,
+		_temp: General,
 	): void {
 		this.emit(bits === 32 ? cmpW(a, b) : cmp(a, b));
-		this.#booleanFromFlags(to, CONDITIONS[relation], temp);
+		this.#booleanFromFlags(to, CONDITIONS[relation]);
 	}
 
 	booleanImmediate(
@@ -1158,11 +1249,11 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		bits: 32 | 64,
 		a: General,
 		imm: number,
-		temp: General,
+		_temp: General,
 	): void {
 		if (bits === 32) this.#compare32Immediate(a, imm);
 		else this.#compare64Immediate(a, imm);
-		this.#booleanFromFlags(to, CONDITIONS[relation], temp);
+		this.#booleanFromFlags(to, CONDITIONS[relation]);
 	}
 
 	booleanDouble(
@@ -1170,10 +1261,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		test: DoubleTest,
 		a: Double,
 		b: Double,
-		temp: General,
+		_temp: General,
 	): void {
 		this.emit(fcmp(a, b));
-		this.#booleanFromFlags(to, doubleCondition(test), temp);
+		this.#booleanFromFlags(to, doubleCondition(test));
 	}
 
 	addDouble(to: Double, a: Double, b: Double): void {
@@ -1324,11 +1415,11 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	passArgumentConstant(position: number, value: bigint): void {
-		this.movConstant(position, value);
+		this.constant64(position, value);
 	}
 
 	replaceIncomingArgument(position: number, value: bigint): void {
-		this.movConstant(position, value);
+		this.constant64(position, value);
 	}
 
 	storeIncomingArgument(position: number, offset: number): void {

@@ -1,4 +1,4 @@
-import type { Machine, Roles } from "./machine.ts";
+import type { Machine, Reach, Roles } from "./machine.ts";
 import type { RegisterFile } from "./regalloc.ts";
 
 /** The code of one family, with where its tables are. */
@@ -107,6 +107,6 @@ export interface Target<Relocation = unknown> extends ObjectFormat<
 	readonly float16: boolean;
 	/** The pack holds `SHARED_CODE` for these roles. Without it every site has its own copy. */
 	readonly sharedCode: boolean;
-	/** A machine for one function. `far` makes every branch reach any label. */
-	machine(far: boolean): Machine<Relocation>;
+	/** A machine for one function. */
+	machine(reach: Reach): Machine<Relocation>;
 }

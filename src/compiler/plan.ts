@@ -22,7 +22,13 @@ import type { CallSites, FamilyCalls, ResultFact } from "./calls.ts";
 import { openReceivers } from "./cells.ts";
 import { moduleImageHeader } from "./closed-commonjs-graph.ts";
 import type { PreparedGraph } from "./closed-commonjs-graph.ts";
-import { familyBytes, growthLeft, GUARDED_READ_BYTES } from "./code-size.ts";
+import {
+	familyBytes,
+	growthLeft,
+	growthLimit,
+	growthWithin,
+	GUARDED_READ_BYTES,
+} from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import { readConstantTables } from "./constant-tables.ts";
 import {
@@ -80,6 +86,7 @@ import { asksKind, makeObjectsLate, returnParts } from "./late-objects.ts";
 import { testsLate } from "./late-tests.ts";
 import { makeTextLate } from "./late-text.ts";
 import { proveLayouts } from "./layout-proofs.ts";
+import type { Share } from "./limits.ts";
 import {
 	callNamed,
 	constantNamed,
@@ -89,14 +96,21 @@ import {
 } from "./link-inputs.ts";
 import { versionLoops } from "./loop-versions.ts";
 import { prepareModuleInitialization } from "./module-initialization.ts";
+import { copyWithin } from "./nested-copies.ts";
 import { guessNumbers } from "./number-guesses.ts";
 import { updatesAsSums } from "./numeric-updates.ts";
-import { optimize, simplifyConversions, simplifyJumps } from "./optimize.ts";
+import {
+	hasKnownAnswer,
+	optimize,
+	simplifyConversions,
+	simplifyJumps,
+} from "./optimize.ts";
 import { preparedCommonJS } from "./prepared-commonjs.ts";
 import { prepareTypedViews } from "./prepared-views.ts";
 import { stageTimer } from "./profile.ts";
 import type { StageProfile } from "./profile.ts";
 import { calleesWithin, viewOf } from "./program-index.ts";
+import type { ModuleView } from "./program-index.ts";
 import { separableCalls, takeApart, withTakenRecords } from "./records.ts";
 import type {
 	PlannedRecords,
@@ -185,6 +199,7 @@ interface FamilyPlanSource extends Identity {
 	readonly revisits: number;
 	readonly growth: Growth;
 	readonly largestCopy: CopySizes;
+	readonly versionGrowth: Share;
 	readonly direct: DirectEntry | undefined;
 	readonly requests: FamilyCalls["requests"] | undefined;
 	readonly callbacks: () => Callbacks;
@@ -227,11 +242,20 @@ function planningSource(
 		revisits: module.revisits(name),
 		growth: module.growth(name),
 		largestCopy: module.largestCopy,
-		direct: viewOf(module.outline).families.get(name)?.calls?.direct,
+		versionGrowth: module.versionGrowth,
+		direct: directOf(viewOf(module.outline), name),
 		requests: viewOf(module.outline).families.get(name)?.calls?.requests,
 		callbacks: () => callbackRequests(module.outline, name),
 		growthWithLoop: () => module.growthWithLoop(name),
 	};
+}
+
+function directOf(view: ModuleView, name: string): DirectEntry | undefined {
+	const direct = view.families.get(name)?.calls?.direct;
+	const receives = view.receivedBy(name);
+	return direct === undefined || receives === undefined
+		? direct
+		: { ...direct, receives };
 }
 
 /** Captures the family facts planning uses, with local call contracts checked by the owner. */
@@ -388,8 +412,21 @@ function planPreparedFamily(
 		positions: copied,
 		readsOwn,
 	} = placesCalls
-		? copyBodies(linked, body, placed, records?.edit, revisits)
-		: { ir: edited(linked, records?.edit), positions: [], readsOwn: false };
+		? copyWithin(
+				linked,
+				copyBodies(linked, body, placed, records?.edit, revisits),
+				{
+					isCallback: inputs.numbers !== undefined || entry?.callback === true,
+					largest: source.largestCopy,
+					growth: source.growth,
+				},
+				revisits,
+			)
+		: {
+				ir: edited(linked, records?.edit),
+				positions: [],
+				readsOwn: false,
+			};
 	let ir = linkInputs(called, inputs, revisits, body);
 	// The kinds of its parameters let an entry drop the conversions its body has, and those
 	// of fields that entries return do the same in their caller.
@@ -408,7 +445,8 @@ function planPreparedFamily(
 						(op === Op.ClosureRead || asksKind(ir, index))) ||
 					(readsOwn && op === Op.GetNamed && ir.op[ir.a[index]!] === Op.Object),
 			);
-		ir = shortens || asksOwn ? optimize(ir, { revisits }) : simplifyJumps(ir, revisits);
+		const asksAll = shortens || asksOwn || (placesCalls && hasKnownAnswer(ir));
+		ir = asksAll ? optimize(ir, { revisits }) : simplifyJumps(ir, revisits);
 		lap("optimize");
 	}
 	if (linksConstants) {
@@ -437,8 +475,11 @@ function planPreparedFamily(
 	const suspends = hasFamilyFlag(ir, FamilyFlag.await);
 	const withVersions = (before: FamilyIr, left: Growth): FamilyIr => {
 		if (keepLoops) return before;
-		const guessed = guessNumbers(before, left);
-		const versioned = versionLoops(guessed, left);
+		const room = growthWithin(left, () =>
+			growthLimit(body, { growth: source.versionGrowth }, hasLoop(ir)),
+		);
+		const guessed = guessNumbers(before, room);
+		const versioned = versionLoops(guessed, room);
 		// What a guard found to be a Number is one all through the copy of the loop.
 		return versioned === before ? before : simplifyConversions(versioned, revisits);
 	};
@@ -479,12 +520,14 @@ function planPreparedFamily(
 	const versioned =
 		suspends && hasLoop(ir) ? withVersions(resumable, afterObjects) : resumable;
 	const switched = narrowSwitches(versioned);
+	const direct = entry === undefined && !keepCalls ? source.direct : undefined;
 	const narrowed = keepLoops
 		? switched
 		: openReceivers(
 				proveLayouts(
 					pollCountedLoops(shareBounds(shareViews(switched))),
 					inputs.layouts ?? [],
+					direct?.receives,
 				),
 			);
 	if (narrowed !== ir) lap("suspend");
@@ -516,7 +559,6 @@ function planPreparedFamily(
 		familyBytes(ir) > Math.min(1_536, familyBytes(source.body) * 0.6)
 	)
 		throw new EntryContradiction(symbol, `${ir.name}: the kind entry is too large`);
-	const direct = entry === undefined && !keepCalls ? source.direct : undefined;
 	if (direct !== undefined) checkDirectEntry(ir, direct);
 	return {
 		ir,

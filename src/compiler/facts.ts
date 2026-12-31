@@ -46,6 +46,7 @@ import type { Signature } from "./ir.ts";
 import type { KindEntry } from "./kind-entry.ts";
 import { placementsIn } from "./layouts.ts";
 import type { ExpectedLayout, Placement } from "./layouts.ts";
+import { CALLING_DEPTH } from "./limits.ts";
 import { ignoresNamespaceReceiver, namespaceRequired } from "./module-graph.ts";
 import type { GraphLinks, MemberResolver, SealedGraph } from "./module-graph.ts";
 import {
@@ -1148,7 +1149,7 @@ export interface CallTarget {
 }
 
 /** What the calls of a request reach. */
-interface ResolvedTargets {
+export interface ResolvedTargets {
 	readonly builtin?: number;
 	/**
 	 * Every function that something points at, the most likely one first. A call that code has to
@@ -1279,6 +1280,8 @@ interface Asking {
 	readonly isCallback: boolean;
 	readonly work: ProgramWork | undefined;
 	readonly scope: CallScope;
+	/** How many bodies that make calls the request is in, when it is one of their calls. */
+	readonly depth?: number;
 }
 
 function resolveRequest(
@@ -1375,7 +1378,16 @@ function targetAt(
 	const { resolver, module, requests, keepCalls, work } = asking;
 	const family = resolver.ask(target.module, Question.family, target.family)!;
 	if (family.needsNew) return undefined;
-	const direct = keepCalls ? undefined : family.direct;
+	const receives =
+		family.direct?.receiver === true && !keepCalls
+			? resolver.ask(target.module, Question.receives, target.family)
+			: undefined;
+	const direct = keepCalls
+		? undefined
+		: family.direct && {
+				...family.direct,
+				...(receives === undefined ? {} : { receives }),
+			};
 	const { consumes, kept } = request;
 	// Without a store that says so: methods of a prototype read `this`.
 	const isOwn =
@@ -1429,7 +1441,13 @@ function offeredCopy(
 	const runner = makes.some(([parameter]) => (runs & (1 << parameter)) !== 0);
 	const isShort =
 		terms !== undefined && mayCopy(terms, varying, isCallback || repeated === true);
-	if (!runner && !isShort && request !== RUN) return undefined;
+	if (!runner && !isShort && request !== RUN) {
+		if ((asking.depth ?? 0) >= CALLING_DEPTH) return undefined;
+		const calling = resolver.ask(module, Question.runner, family);
+		return calling?.calling && (calling.short !== "repeated" || isCallback || repeated)
+			? withInputs(asking, calling, module, family, isCallback || repeated)
+			: undefined;
+	}
 	const body = resolver.ask(
 		module,
 		runner || !isShort ? Question.runner : Question.copy,
@@ -1444,6 +1462,8 @@ function withInputs(
 	body: CopyableBody,
 	module: ModuleView,
 	family: string,
+	/** Whether the call that asks for it runs many times, which repeats all of its calls. */
+	isRepeated = false,
 ): CopyableBody | undefined {
 	const { resolver, scope } = asking;
 	const { refs = [], members = [], asks = [] } = body;
@@ -1455,13 +1475,15 @@ function withInputs(
 	if (refs.length === 0 && members.length === 0 && asks.length === 0)
 		return placements === undefined ? body : { ...body, inputs: placed };
 	const { outline } = module;
-	const targets = asks.flatMap(({ callee, certain }, request) => {
-		const from = { ...asking, module, requests: [] };
-		const found = resolveRequest(from, {
-			callee,
-			...(certain ? { certain } : {}),
-			kept: true,
-		});
+	const from = {
+		...asking,
+		module,
+		requests: [],
+		isCallback: isRepeated,
+		depth: (asking.depth ?? 0) + 1,
+	};
+	const targets = asks.flatMap(({ calls: _calls, ...asked }, request) => {
+		const found = resolveRequest(from, body.calling ? asked : { ...asked, kept: true });
 		return found === undefined ? [] : [{ request, ...found }];
 	});
 	const calling = targets.length === 0 ? {} : { targets };

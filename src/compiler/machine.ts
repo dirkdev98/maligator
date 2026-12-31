@@ -165,6 +165,11 @@ export interface Machine<Relocation = unknown> {
 	/** Whether a branch so far goes to the label. */
 	isUsed(label: Label): boolean;
 	bind(label: Label): void;
+	/**
+	 * Takes back a branch that compared a register with zero, which is all the code from `offset`
+	 * on, unless a label is behind it.
+	 */
+	takeBack(offset: number): boolean;
 	/** Says whether a loop runs the code from here on, for a target that places jumps by that. */
 	enterCode?(inLoop: boolean): void;
 	/** Native entry offsets that callers name cannot move when local branches relax. */
@@ -190,6 +195,7 @@ export interface Machine<Relocation = unknown> {
 	/** Whether `b` is the negation of `a`, or isn't. Clobbers `a`. */
 	branchNegation64(a: General, b: General, negation: boolean, to: Label): void;
 	branchNegative32(a: General, to: Label): void;
+	branchNegative64(a: General, to: Label): void;
 	/** The sign bit goes to any label, another one to a `near` label. */
 	branchBit(a: General, bit: number, set: boolean, to: Label): void;
 	/** Whether the low 32 bits of `a` have any bit of `mask`. */
@@ -280,6 +286,8 @@ export interface Machine<Relocation = unknown> {
 	load64(to: General, base: General, offset: number): void;
 	/** Loads `a` from `offset` and `b` from behind it. One of them may be the base. */
 	loadPair64(a: General, b: General, base: General, offset: number): void;
+	/** The unsigned words at `offset` and behind it. `a` isn't `base`. */
+	loadPair32(a: General, b: General, base: General, offset: number): void;
 	store32(from: General, base: General, offset: number): void;
 	store64(from: General, base: General, offset: number): void;
 	loadDouble(to: Double, base: General, offset: number): void;
@@ -287,6 +295,8 @@ export interface Machine<Relocation = unknown> {
 	/** Stores `a` at `offset` and `b` behind it. */
 	storePair64(a: General, b: General, base: General, offset: number): void;
 	storeZero64(base: General, offset: number): void;
+	/** Clears pairs of words from `from` up to `end`, which is where `from` is then. */
+	clearPairs(from: General, end: General): void;
 	/** Clears the words at `offset` and behind it. */
 	storeZeroPair64(base: General, offset: number): void;
 	/** Clobbers TAG. */
@@ -370,10 +380,14 @@ export interface Machine<Relocation = unknown> {
 	leadingZeros32(to: General, from: General): void;
 	/** The low 64 bits of the product. */
 	multiply64(to: General, a: General, b: General): void;
+	/** `a + b * c`. Clobbers TAG. */
+	multiplyAdd64(to: General, a: General, b: General, c: General): void;
 	/** The int32 in the low half of `from`, with its sign in the upper half. */
 	signExtend64(to: General, from: General): void;
 	/** Shifts zeros in. */
 	shiftRight64(to: General, a: General, by: number): void;
+	/** The `count` bits of `a` from bit `from`, below 32 of them. */
+	bits64(to: General, a: General, from: number, count: number): void;
 	/** Applies a sign-extended int32 mask that is an ARM64 logical immediate. */
 	and64Immediate(to: General, a: General, mask: number): void;
 	/** Applies a mask of a run of ones that may go on from the highest bit to the lowest. */
@@ -547,6 +561,8 @@ export interface Machine<Relocation = unknown> {
 	payload(to: General, from: General): void;
 	/** An object of the pointer in `from`, or zero for a null pointer. */
 	boxPointerOrZero(to: General, from: General): void;
+	/** The reference to the cell at `from` in the class that has `least` as its first value. Clobbers TAG. */
+	boxPointer(to: General, from: General, least: bigint): void;
 	// A comparison as a boxed boolean. Clobbers `temp`.
 	boolean(
 		to: General,
@@ -652,10 +668,14 @@ export interface Machine<Relocation = unknown> {
 
 	/**
 	 * The code, whose length suits a table of 32-bit numbers behind it. Throws `BranchRange`
-	 * when a branch doesn't reach and a machine for far branches would.
+	 * when a branch doesn't reach and a machine of a longer `Reach` would.
 	 */
 	finish(): MachineCode<Relocation>;
 }
 
-/** The function has to be emitted again by a machine for far branches. */
+/** The function has to be emitted again by a machine of a longer `Reach`. */
 export class BranchRange extends Error {}
+
+/** How far the branches of a function go. The shorter ones take fewer instructions. */
+export const Reach = { short: 0, usual: 1, any: 2 } as const;
+export type Reach = (typeof Reach)[keyof typeof Reach];

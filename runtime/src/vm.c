@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #if defined(__APPLE__) || defined(__linux__)
 #include <pthread.h>
 #endif
@@ -24,6 +26,7 @@
 #include "generator_object.h"
 #include "heap_string.h"
 #include "intrinsics.h"
+#include "leak_roots.h"
 #include "module_data.h"
 #include "module_loader.h"
 #include "microtask.h"
@@ -645,23 +648,54 @@ static void mal_vm_init_language_state(MalVm *vm, const MalRuntimeImage *program
 	mal_profile_init(vm);
 }
 
-/* The isolate's bytes in front of a VM, which leave it as aligned as any allocation. */
-static usize mal_vm_isolate_bytes(const MalRuntimeImage *program) {
-    const usize alignment = _Alignof(max_align_t);
-    return ((usize) program->isolate_bytes + alignment - 1) / alignment * alignment;
+/* What the mapping of a VM has in front of it: its length and the isolate's bytes. */
+static usize mal_vm_bytes_before(const MalRuntimeImage *program) {
+    const usize page = (usize) sysconf(_SC_PAGESIZE);
+    return (sizeof(usize) + (usize) program->isolate_bytes + page - 1) / page * page;
+}
+
+/* `length` zeroed bytes with byte `before` at MAL_VM_ADDRESS_LOW, or null. */
+static byte *mal_vm_map(usize before, usize length) {
+    byte *bytes = mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (bytes == MAP_FAILED) return nullptr;
+    // One address in each 4 GB will do. Where the system puts a mapping by itself is in the range
+    // that this processor has, and as random as it makes that.
+    for (uptr high = (uptr) bytes >> 32; high > 0 && high < 1 << 16;) {
+        munmap(bytes, length);
+        byte *wanted = (byte *) ((high << 32 | MAL_VM_ADDRESS_LOW) - before);
+        bytes = mmap(wanted, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (bytes == wanted) return bytes;
+        if (bytes == MAP_FAILED) return nullptr;
+#ifdef __APPLE__
+        // It is the first room above `wanted`, past all that a process can't have.
+        const uptr next = (uptr) bytes >> 32;
+        high = next > high ? next : high + 1;
+#else
+        // Mappings start at the top.
+        high--;
+#endif
+    }
+    munmap(bytes, length);
+    return nullptr;
 }
 
 MalVm *mal_vm_allocate(const MalRuntimeImage *program, usize size) {
     // Sizes what the image keeps per isolate.
     if (program->initialize_generated_data != nullptr) program->initialize_generated_data();
-    const usize before = mal_vm_isolate_bytes(program);
+    const usize before = mal_vm_bytes_before(program);
     if (size > SIZE_MAX - before) return nullptr;
-    byte *bytes = calloc(1, before + size);
-    return bytes == nullptr ? nullptr : (MalVm *) (bytes + before);
+    byte *bytes = mal_vm_map(before, before + size);
+    if (bytes == nullptr) return nullptr;
+    *(usize *) bytes = before + size;
+    __lsan_register_root_region(bytes, before + size);
+    return (MalVm *) (bytes + before);
 }
 
 void mal_vm_release(MalVm *vm, const MalRuntimeImage *program) {
-    free((byte *) vm - mal_vm_isolate_bytes(program));
+    byte *bytes = (byte *) vm - mal_vm_bytes_before(program);
+    const usize length = *(usize *) bytes;
+    __lsan_unregister_root_region(bytes, length);
+    munmap(bytes, length);
 }
 
 void mal_vm_init(MalVm *vm, const MalRuntimeImage *program) {
@@ -948,6 +982,7 @@ void mal_vm_free(MalVm *vm) {
         }
         free(vm->inherited_property_stub);
     }
+    mal_vm_release_ancestry(vm);
     free(vm->builtin_missing_rows);
     free(vm->for_in_lists);
     free(vm->value_stack);

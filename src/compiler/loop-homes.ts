@@ -15,6 +15,8 @@ export interface RegionalHomes {
 	readonly blocks: ReadonlyArray<LoopHomes | undefined>;
 	readonly needsSlot: Uint8Array;
 	readonly saved: number;
+	/** How many accesses to the frame they save, in the unit of `Liveness.weight`. */
+	readonly gain: number;
 }
 
 interface Options {
@@ -184,6 +186,7 @@ export function loopHomes(
 	const blocks = new Array<LoopHomes | undefined>(ir.blocks).fill(undefined);
 	const needsSlot = scratch.uint8(ir.length);
 	let saved = 0;
+	let gain = 0;
 	let plans = 0;
 	let attempts = 0;
 
@@ -352,6 +355,7 @@ export function loopHomes(
 					copies += edges[ranges[at + 1]! + 1]! - edges[ranges[at]!]!;
 			}
 			if (savedAccesses <= 8 + Math.max(0, copies) * 1.5) continue;
+			gain += (savedAccesses - copies) * 4 ** (depths[header]! - 1);
 		}
 
 		const cold = new Int16Array(local);
@@ -371,5 +375,5 @@ export function loopHomes(
 		for (const block of group) blocks[block] = homes;
 		plans++;
 	}
-	return plans > 0 ? { blocks, needsSlot, saved } : undefined;
+	return plans > 0 ? { blocks, needsSlot, saved, gain } : undefined;
 }

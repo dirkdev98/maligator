@@ -890,6 +890,12 @@ typedef struct MalDynamicCode {
     void (*release)(struct MalDynamicCode *);
 } MalDynamicCode;
 
+/** Rows of prototypes for `instanceof`. A longer chain has none. */
+#define MAL_ANCESTRY_ROWS 256
+#define MAL_ANCESTRY_DEPTH 16
+#define MAL_CONSTRUCTION_ROWS 64
+#define MAL_CONSTRUCTION_ROW_WORDS 16
+
 typedef struct MalVm {
     // Generated code reaches these on every call and throw check; leading the struct
     // keeps each access within a load's immediate offset.
@@ -931,8 +937,15 @@ typedef struct MalVm {
      */
     const MalCompiledFunction *call_entries;
     i32 function_capacity;
+    /** What the isolate's flag of that name says, for compiled code. */
+    bool gc_marking_active;
     /** Constants that code an embedder compiled reads through the VM. They come with `compiled_state`. */
     u64 compiled_words[16];
+    /**
+     * The address of the prototype that a row of `ancestors` is about, in the row of its hash or
+     * the one after it. A change of the prototype or of one of its own prototypes clears it.
+     */
+    MalValue ancestry_heads[MAL_ANCESTRY_ROWS + 1];
 
     const MalRuntimeImage *runtime_image;
 
@@ -1364,6 +1377,8 @@ typedef struct MalVm {
 
     /** Tail-only semantic versions: do not perturb established hot VM offsets. */
     MalSemanticEpochs semantic_epochs;
+    /** Rows of the pack about the constructors of the program. */
+    u64 constructions[MAL_CONSTRUCTION_ROWS][MAL_CONSTRUCTION_ROW_WORDS];
     /** Recent non-atom property queries. The heap epoch guards weak string identities. */
     struct {
         const struct MalString *string;
@@ -1435,6 +1450,11 @@ typedef struct MalVm {
     const MalNativeReturn *(*native_return)(MalVm *vm, uptr address);
     bool native_boundary_polls;
 #endif
+    /**
+     * A prototype and all of its own prototypes, each at the number of prototypes that it has
+     * itself. So one load tells whether another object is among them.
+     */
+    MalObject *ancestors[MAL_ANCESTRY_ROWS + 1][MAL_ANCESTRY_DEPTH];
 } MalVm;
 
 static inline bool mal_vm_is_dynamic_function(i32 index) {
@@ -1947,6 +1967,13 @@ typedef struct MalCallable {
  * after this contract completes.
  */
 void mal_vm_init(MalVm *vm, const MalRuntimeImage *program);
+
+/**
+ * The low half of the address of every VM, which is the high half of the least object. AArch64
+ * code has the VM in a register, and a compare can shift that by 32 bits. So what tests for an
+ * object there, which nearly every access to a property does, needs no constant.
+ */
+#define MAL_VM_ADDRESS_LOW ((u32) (MAL_VALUE_OBJECT >> 32))
 
 /**
  * `size` zeroed bytes that start with a MalVm for `mal_vm_init`, or null without memory. The

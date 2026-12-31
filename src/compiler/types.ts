@@ -2729,6 +2729,12 @@ export function kindsByOperation(ir: FamilyIr, index: number): number | undefine
 	return readsKinds(ir, index) ? undefined : typeOf(ir, index, NO_TYPES, false);
 }
 
+/** The kinds that a value can have at most, whatever its operation reads. */
+export function kindsAtMost(ir: FamilyIr, index: number): number {
+	const op = ir.op[index]!;
+	return kindsByOperation(ir, index) ?? (isBinary(op) ? binaryKinds(op, ANY, ANY) : ANY);
+}
+
 /**
  * The kinds of the value that an operation other than a phi or `Restore` makes of `types`,
  * which `places` cuts down to those that its operands have at the operation.

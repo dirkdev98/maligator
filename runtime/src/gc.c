@@ -13,6 +13,7 @@
 
 #include "./array_buffer_object.h"
 #include "./array_object.h"
+#include "./layout.h"
 #include "./arguments_object.h"
 #include "./async_context.h"
 #include "./async_function.h"
@@ -736,6 +737,12 @@ static _Thread_local MalGcThreadContext g_gc_thread = {.verify_source = -1};
 #define g_trace_worker (g_gc_thread.trace_worker)
 #define g_gc_verifying (g_gc_thread.verifying)
 #define g_gc_verify_source (g_gc_thread.verify_source)
+
+/* The runtime asks the isolate, and compiled code the VM, which it has in a register. */
+static void mal_gc_set_marking(bool active) {
+    mal_gc_marking_active = active;
+    g_gc_vm->gc_marking_active = active;
+}
 
 /* Every traced edge asks whether its cell is claimed, so the question is settled once per
  * trace: a major tests the color, a minor the generation, and verification, which visits
@@ -1549,7 +1556,7 @@ void mal_gc_init(MalVm *vm) {
         (concurrent_objects == nullptr || strcmp(concurrent_objects, "0") != 0);
     g_gc = g;
     g_gc_vm = vm;
-    mal_gc_marking_active = false;
+    mal_gc_set_marking(false);
     mal_gc_poll = false;
     mal_perf_stats_init();
     g->major_every = 8;
@@ -1663,7 +1670,7 @@ void mal_gc_begin_teardown(MalVm *vm) {
     g->stress_interval = 0;
     g->grey_count = 0;
     g->satb_count = 0;
-    mal_gc_marking_active = false;
+    mal_gc_set_marking(false);
     mal_heap_set_black_alloc(&vm->heap, false);
     mal_gc_poll = false;
     vm->heap.next_gc_at = SIZE_MAX;
@@ -3420,9 +3427,43 @@ static void mal_gc_verify_spare_slots(const MalObject *object) {
     }
 }
 
+/* What compiled code counts on once it saw that an object keeps slots for names: each has
+ * the value of a plain property of that name, which nobody watches, or is vacant. */
+static void mal_gc_verify_kept_slots(const MalObject *object) {
+    const u32 kept = object->storage_kind == MAL_OBJECT_DEFERRED ? 0 : mal_object_kept_slots(object);
+    if (kept == 0) return;
+    const MalShape *shape = mal_object_shape(object);
+    const MalValue *slots = (const MalValue *) ((const u8 *) (object + 1) + sizeof(void *));
+    const bool in_cell = object->storage_kind != MAL_OBJECT_EMBEDDED && mal_object_fields(object) == slots;
+    for (u32 slot = 0; slot < kept; slot++) {
+        const MalShapeProp *prop = mal_shape_prop_in(shape, slot);
+        const bool plain = in_cell && prop != nullptr && mal_shape_attrs_are_default(prop->attrs) &&
+            !mal_object_is_observed(object);
+        if (object->storage_kind != MAL_OBJECT_EMBEDDED && (plain || slots[slot] == MAL_VALUE_VACANT)) continue;
+        fprintf(stderr, "[gc verify] object (storage=%d, layout=%u, observed=%d) holds %llx in kept slot %u of %u, "
+            "%s\n", object->storage_kind, shape->layout, mal_object_is_observed(object),
+            (unsigned long long) slots[slot], slot, kept,
+            prop == nullptr ? "whose name it lacks" : "whose property is not plain or elsewhere");
+        abort();
+    }
+    const MalLayoutType *type = mal_layout_types(shape->tree_root->layout);
+    for (; type != nullptr && type->slot != MAL_LAYOUT_NO_SLOT; type++) {
+        if (mal_layout_admits(type, slots[type->slot])) continue;
+        // One that has its properties in a table by now had the right number before that.
+        const MalShape *held = mal_object_shape(mal_value_to_object(slots[type->slot]));
+        if (held != nullptr && held->tree_root == nullptr) continue;
+        fprintf(stderr, "[gc verify] object (layout=%u) holds %llx in slot %u, which its type leaves out\n",
+            shape->tree_root->layout, (unsigned long long) slots[type->slot], type->slot);
+        abort();
+    }
+}
+
 static void mal_gc_verify_cell(MalHeapHeader *cell) {
     g_gc_verify_source = (i32) cell->type;
-    if (cell->type == MAL_HEAP_OBJECT) mal_gc_verify_spare_slots((const MalObject *) cell);
+    if (cell->type == MAL_HEAP_OBJECT) {
+        mal_gc_verify_spare_slots((const MalObject *) cell);
+        mal_gc_verify_kept_slots((const MalObject *) cell);
+    }
     if (cell->type == MAL_HEAP_ARRAY_OBJECT) mal_gc_verify_pointer_free((MalArrayObject *) cell);
     mal_gc_trace_cell(cell);
     g_gc_verify_source = -1;
@@ -4214,7 +4255,7 @@ static void mal_gc_weak_cleanup(void) {
     u64 start_ns = g_gc->stats_enabled ? mal_monotonic_now_ns() : 0;
     // Collector-owned deletion of dead weak entries must not put those edges back
     // into SATB after the ephemeron fixpoint has completed.
-    mal_gc_marking_active = false;
+    mal_gc_set_marking(false);
 
     MalGcSources *sources = g_gc_sources;
     if (sources != nullptr) {
@@ -4458,11 +4499,11 @@ static usize mal_gc_sweep_deferred(MalVm *vm, usize max_cells) {
     usize cells = vm->heap.deferred_cells;
     usize buffers = mal_heap_backing_store_bytes(&vm->heap);
     bool marking = mal_gc_marking_active;
-    mal_gc_marking_active = false;
+    mal_gc_set_marking(false);
     bool done = mal_heap_sweep_deferred(&vm->heap,
         g_gc->stats_enabled ? mal_gc_finalize_deferred_counted : mal_gc_finalize_cell,
         mal_gc_prefetch_owned, max_cells);
-    mal_gc_marking_active = marking;
+    mal_gc_set_marking(marking);
     if (mal_heap_backing_store_bytes(&vm->heap) < buffers) {
         g_gc->deferred_backing_store_released += buffers - mal_heap_backing_store_bytes(&vm->heap);
     }
@@ -4850,7 +4891,7 @@ static void mal_gc_minor_during_cycle(MalVm *vm) {
     g_gc->cycle_lists = nullptr;
     g_gc->cycle_young = false;
     // The minor's weak pass ends the barrier as a remark would; the cycle still marks.
-    mal_gc_marking_active = true;
+    mal_gc_set_marking(true);
     MalGcMarkLists minor = mal_gc_swap_mark_lists(major);
     free(minor.grey);
     free(minor.weak_sets);
@@ -4895,7 +4936,7 @@ static void mal_gc_cycle_begin(MalVm *vm) {
     // marked now (root-reachable) or preserved by the barrier for the rest of the
     // cycle. Cells born while marking carry the current color, so the major treats
     // them as marked, and the cycle's minors settle them.
-    mal_gc_marking_active = true;
+    mal_gc_set_marking(true);
     mal_heap_set_black_alloc(&vm->heap, false);
     mal_gc_scan_roots(vm);
 
@@ -4962,7 +5003,7 @@ static void mal_gc_cycle_remark(MalVm *vm) {
     // hand off to the sweep. Allocation is black through the sweep so a cell born
     // in a block ahead of the cursor is retained.
     mal_heap_set_black_alloc(&vm->heap, true);
-    mal_gc_marking_active = false;
+    mal_gc_set_marking(false);
     g_gc->satb_count = 0;
     g_gc->satb_drained = 0;
 
@@ -5584,9 +5625,9 @@ void mal_gc_state_free(MalVm *vm) {
     free(g);
     vm->gc = nullptr;
     if (g_gc == g) {
+        mal_gc_set_marking(false);
         g_gc = nullptr;
         g_gc_vm = nullptr;
-        mal_gc_marking_active = false;
         mal_heap_set_black_alloc(&vm->heap, false);
         mal_gc_poll = false;
     }

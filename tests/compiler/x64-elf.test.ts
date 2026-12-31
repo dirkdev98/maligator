@@ -162,7 +162,7 @@ console.log(child.kind, child.measure(), child instanceof Base)
 `,
 	},
 	"a method called on its class's instance": {
-		"main.js": `class Box { measure(by) { return parseInt(this.size * by) } }
+		"main.js": `class Box { measure(by) { try { return parseInt(this.size * by) } catch { return 0 } } }
 const box = new Box()
 box.size = Number(process.argv[2])
 function report(by) { return box.measure(by) }
@@ -600,7 +600,11 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 					instruction?.mnemonic !== (stateRead ? "movsxd" : "lea") ||
 					!instruction.operands[1]?.endsWith("[rip]") ||
 					nextOffset(entry.read, instruction) - 4 !== relocation.offset ||
-					!(relocation.symbol === SITES || addressed.has(relocation.symbol))
+					!(
+						relocation.symbol === SITES ||
+						relocation.symbol === "mal_poc_vacant_object" ||
+						addressed.has(relocation.symbol)
+					)
 				)
 					problems.push(
 						`${entry.family.symbol}: ${JSON.stringify(relocation)} on ${JSON.stringify(instruction)}`,

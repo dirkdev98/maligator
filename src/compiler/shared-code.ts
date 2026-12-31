@@ -25,6 +25,10 @@ import {
 	CACHE_MODE_OWN_ACCESSOR_SLOT,
 	CACHE_MODE_OWN_TABLE,
 	CACHE_MODE_TRANSITION,
+	CACHE_MODE_TYPED_TRANSITION,
+	CACHE_TYPE_COUNT_OFFSET,
+	CACHE_TYPE_FIRST_OFFSET,
+	CACHE_TYPE_OPTIONAL_OFFSET,
 	CACHE_MODE_TYPED_ARRAY_LENGTH,
 	CACHE_MODE_WATCHED_VALUE,
 	CACHE_NO_SLOT,
@@ -49,7 +53,9 @@ import {
 	CHAIN_ROWS_BITS,
 	CHAIN_ROWS_SPREAD,
 	CONSTRUCTION_ADDRESS_SHIFT,
+	CONSTRUCTION_CODE_OFFSET,
 	CONSTRUCTION_ROWS_BITS,
+	CONSTRUCTION_ROW_SHIFT,
 	DEFINITION_CODE_OFFSET,
 	DEFINITION_DERIVED_OFFSET,
 	DEFINITION_HAS_PROTOTYPE_OFFSET,
@@ -69,17 +75,15 @@ import {
 	IMAGE_FUNCTIONS_OFFSET,
 	IMAGE_FUNCTION_COUNT_OFFSET,
 	ISOLATE_ADDITIONS_OFFSET,
-	ISOLATE_CONSTRUCTIONS_OFFSET,
 	ISOLATE_PROTOTYPE_EPOCH_OFFSET,
 	KEY_SIZE,
-	LAYOUT_CELL_SIZE_OFFSET,
 	LAYOUT_CONSTRUCTOR_OFFSET,
 	LAYOUT_CURSOR_OFFSET,
 	LAYOUT_HEADER_OFFSET,
 	LAYOUT_PROTOTYPE_OFFSET,
 	LAYOUT_PROTOTYPE_SLOT_OFFSET,
+	LAYOUT_SERVED_OFFSET,
 	LAYOUT_SETTLED_OFFSET,
-	LAYOUT_SPARE_END_OFFSET,
 	LAYOUT_SPARE_START_OFFSET,
 	NATIVE_DIRECT_ARGUMENTS,
 	NATIVE_DIRECT_OFFSET,
@@ -89,6 +93,7 @@ import {
 	OBJECT_EXTENSIBLE_FLAG,
 	OBJECT_EXTERNAL_STORAGE,
 	OBJECT_FLAGS_OFFSET,
+	OBJECT_LAYOUT_OFFSET,
 	OBJECT_OBSERVED_BIT,
 	OBJECT_PROTOTYPE_OFFSET,
 	OBJECT_RECORDED_BIT,
@@ -108,6 +113,7 @@ import {
 	SEMANTIC_EPOCH_INITIAL,
 	SHAPE_ACCESSOR_BIT,
 	SHAPE_COUNT_OFFSET,
+	SHAPE_PROPERTY_TYPED_OFFSET,
 	SHAPE_BY_SLOT_OFFSET,
 	SHAPE_PROPERTY_ATTRIBUTES_OFFSET,
 	SHAPE_PROPERTY_SIZE,
@@ -119,7 +125,6 @@ import {
 	SITE_CACHE_OFFSET,
 	SITE_OWN_FIELD_OFFSET,
 	SITE_OWN_SHAPE_OFFSET,
-	SITE_SIZE,
 	STORAGE_FIELDS_OFFSET,
 	STORAGE_OVERFLOW_OFFSET,
 	STORAGE_PROTOTYPE_OFFSET,
@@ -735,6 +740,7 @@ export const SHARED_BODIES: Readonly<
 	checkedMethod,
 	newObject,
 	construct,
+	constructOwn,
 };
 
 /**
@@ -762,13 +768,14 @@ function checkedMethod(asm: Machine, target: SharedCodeTarget): void {
  * The fields that the layout begins with are for the caller to fill, before anything can
  * collect. Leaves ROW.
  */
-function newObject(asm: Machine, { roles, realms }: SharedCodeTarget): void {
-	const { CELL, LOADED, RET, ROW, T0, T1, T2, TAG, VM, WORD } = roles;
+function newObject(asm: Machine, target: SharedCodeTarget): void {
+	const { CELL, LOADED, ROW, T0, T1, TAG } = target.roles;
 	const other = asm.label();
 	const miss = asm.near(other);
 	const done = asm.label();
-	const filled = asm.label();
-	const clear = asm.label();
+	const served = asm.label();
+	asm.loadPair64(TAG, T0, ROW, LAYOUT_SERVED_OFFSET);
+	asm.branch64("eq", TAG, LOADED, asm.near(served));
 	asm.payload(CELL, LOADED);
 	// The shape says in which field a function has `prototype`, but not what is there now.
 	asm.load64(T0, CELL, OBJECT_SHAPE_OFFSET);
@@ -781,41 +788,81 @@ function newObject(asm: Machine, { roles, realms }: SharedCodeTarget): void {
 	asm.load32(T1, CELL, FUNCTION_SETTLED_OFFSET);
 	asm.branch32At("ne", T1, ROW, LAYOUT_SETTLED_OFFSET, TAG, miss);
 	asm.payload(T0, T0);
+	asm.bind(served);
+	takeObject(asm, target, miss);
+	asm.jump(asm.near(done));
+	asm.bind(other);
+	asm.zero(CELL);
+	asm.bind(done);
+}
+
+/**
+ * CELL and RET = a new object with the prototype at T0 that begins as the `MalPocLayout` at ROW
+ * says, or nothing happened at `miss`. Clobbers LOADED, WORD, T1, T2 and TAG.
+ */
+function takeObject(
+	asm: Machine,
+	{ roles, realms }: SharedCodeTarget,
+	miss: Label,
+): void {
+	const { CELL, LOADED, RET, ROW, T0, T1, T2, VM, WORD } = roles;
 	const { freshMark } = realms ? RealmVm : PlainVm;
 	asm.addOffset64(WORD, VM, freshMark & ~0xfff);
 	asm.load32(WORD, WORD, freshMark & 0xfff);
 	asm.branchZero32(WORD, true, miss);
-	asm.load32(T1, ROW, LAYOUT_CURSOR_OFFSET);
+	asm.loadPair32(T1, T2, ROW, LAYOUT_CURSOR_OFFSET);
 	asm.add64(T1, VM, T1);
 	asm.load64(LOADED, T1, 0);
 	asm.branchZero64(LOADED, true, miss);
-	asm.takeLowestBit64(T2, LOADED);
+	asm.takeLowestBit64(CELL, LOADED);
 	asm.store64(LOADED, T1, 0);
-	asm.load64(CELL, T1, CELL_CURSOR_ADDRESS_OFFSET);
-	asm.payload(CELL, CELL);
-	asm.load32(T1, ROW, LAYOUT_CELL_SIZE_OFFSET);
-	asm.multiply32(T2, T2, T1);
-	asm.add64(CELL, CELL, T2);
+	asm.load64(T1, T1, CELL_CURSOR_ADDRESS_OFFSET);
+	asm.payload(T1, T1);
+	asm.multiplyAdd64(CELL, T1, CELL, T2);
 	// What the constructor doesn't fill right away must not hold what an earlier cell left.
-	asm.load32(T1, ROW, LAYOUT_SPARE_START_OFFSET);
-	asm.load32(T2, ROW, LAYOUT_SPARE_END_OFFSET);
-	asm.branch32("hs", T1, T2, asm.near(filled));
+	asm.loadPair32(T1, T2, ROW, LAYOUT_SPARE_START_OFFSET);
 	asm.add64(T1, CELL, T1);
 	asm.add64(T2, CELL, T2);
-	asm.bind(clear);
-	asm.storeZeroPair64(T1, 0);
-	asm.add64Immediate(T1, T1, 16);
-	asm.branch64("lo", T1, T2, asm.near(clear));
-	asm.bind(filled);
+	asm.clearPairs(T1, T2);
 	asm.loadPair64(T1, T2, ROW, LAYOUT_HEADER_OFFSET);
 	asm.add64(WORD, WORD, T1);
 	asm.storePair64(T2, T0, CELL, OBJECT_SHAPE_OFFSET);
 	asm.storeRelease64(WORD, CELL, 0);
-	asm.constant64(TAG, BigInt.asUintN(64, BigInt(OBJECT_CLASS) << 48n));
-	asm.add64(RET, CELL, TAG);
-	asm.jump(done);
+	asm.boxPointer(RET, CELL, BigInt.asUintN(64, BigInt(OBJECT_CLASS) << 48n));
+}
+
+/** ROW = the row of `VM.constructions` for the function in LOADED, as a value or an address. */
+function constructionRow(asm: Machine, { roles }: SharedCodeTarget): void {
+	const { LOADED, ROW, VM, WORD } = roles;
+	asm.xorRotated64(WORD, LOADED, LOADED, CONSTRUCTION_ROWS_BITS);
+	asm.bits64(WORD, WORD, CONSTRUCTION_ADDRESS_SHIFT, CONSTRUCTION_ROWS_BITS);
+	asm.addOffset64(ROW, VM, PlainVm.constructions);
+	asm.add64Shifted(ROW, ROW, WORD, CONSTRUCTION_ROW_SHIFT);
+}
+
+/** What `construct` does, for a constructor in LOADED that is new.target as well. */
+function constructOwn(asm: Machine, target: SharedCodeTarget): void {
+	const { ARGS, LOADED, RET, ROW, T0, T1, TAG } = target.roles;
+	const constructor = ARGS[EntryArgument.count];
+	const other = asm.label();
+	const miss = asm.near(other);
+	const done = asm.label();
+	if (!target.realms) {
+		constructionRow(asm, target);
+		asm.loadPair64(TAG, T0, ROW, LAYOUT_SERVED_OFFSET);
+		asm.branch64("ne", TAG, LOADED, miss);
+		asm.load64(T1, ROW, CONSTRUCTION_CODE_OFFSET);
+		asm.branchZero64(T1, true, miss);
+		asm.payload(constructor, LOADED);
+		takeObject(asm, target, miss);
+		asm.move64(ARGS[EntryArgument.receiver], RET);
+		asm.load64(T0, ROW, CONSTRUCTION_CODE_OFFSET);
+		asm.load64(ARGS[EntryArgument.captures], constructor, FUNCTION_ENVIRONMENT_OFFSET);
+		asm.jump(done);
+	}
 	asm.bind(other);
-	asm.zero(CELL);
+	asm.move64(constructor, LOADED);
+	construct(asm, target);
 	asm.bind(done);
 }
 
@@ -827,7 +874,7 @@ function newObject(asm: Machine, { roles, realms }: SharedCodeTarget): void {
  * constructor in COUNT.
  */
 function construct(asm: Machine, target: SharedCodeTarget): void {
-	const { ARGS, CELL, LOADED, RET, ROW, T0, T1, TAG, VM, WORD } = target.roles;
+	const { ARGS, CELL, LOADED, RET, T0, T1, TAG, VM } = target.roles;
 	const constructor = ARGS[EntryArgument.count];
 	const receiver = ARGS[EntryArgument.receiver];
 	const { function: functionType } = target.realms ? RealmHeapType : HeapType;
@@ -860,19 +907,15 @@ function construct(asm: Machine, target: SharedCodeTarget): void {
 	asm.branch32Immediate("ne", TAG, DEFINITION_KIND_NORMAL, miss);
 	asm.branchByteAt(T0, DEFINITION_HAS_PROTOTYPE_OFFSET, false, miss);
 	asm.branchByteAt(T0, DEFINITION_DERIVED_OFFSET, true, asm.near(derived));
-	// The row of `mal_poc_learn_construction`.
-	asm.load64(TAG, VM, VM_ISOLATE_OFFSET);
-	asm.load64(ROW, TAG, ISOLATE_CONSTRUCTIONS_OFFSET);
-	asm.branchZero64(ROW, true, miss);
-	asm.shiftRight64(WORD, CELL, CONSTRUCTION_ADDRESS_SHIFT);
-	asm.xorRotated64(WORD, WORD, WORD, CONSTRUCTION_ROWS_BITS);
-	asm.lowBits32(WORD, WORD, CONSTRUCTION_ROWS_BITS);
-	asm.add64Shifted(WORD, WORD, WORD, 1);
-	asm.add64Shifted(ROW, ROW, WORD, Math.log2(SITE_SIZE / 3));
-	newObject(asm, target);
-	asm.branchZero64(CELL, true, miss);
-	asm.move64(receiver, RET);
-	asm.jump(asm.near(ready));
+	// Only a pack without realms has rows, those of `mal_poc_learn_construction`.
+	if (target.realms) asm.jump(miss);
+	else {
+		constructionRow(asm, target);
+		newObject(asm, target);
+		asm.branchZero64(CELL, true, miss);
+		asm.move64(receiver, RET);
+		asm.jump(asm.near(ready));
+	}
 	asm.bind(derived);
 	asm.constant64(receiver, Value.empty);
 	asm.bind(ready);
@@ -918,11 +961,17 @@ function rememberedSlot(
 	asm.bind(named);
 	asm.load64(TAG, temp, 0);
 	asm.branch64At("ne", TAG, site, cache(CACHE_KEY_OFFSET), SPARE, asm.near(others));
-	asm.load8(TAG, temp, SHAPE_PROPERTY_ATTRIBUTES_OFFSET);
 	if (writable) {
-		asm.branchTest32(TAG, SHAPE_SPECIAL_ATTRIBUTES, true, asm.near(none));
+		// What a field with a type gets is for the runtime to look at.
+		asm.load16(TAG, temp, SHAPE_PROPERTY_ATTRIBUTES_OFFSET);
+		const typed =
+			0xff << (8 * (SHAPE_PROPERTY_TYPED_OFFSET - SHAPE_PROPERTY_ATTRIBUTES_OFFSET));
+		asm.branchTest32(TAG, SHAPE_SPECIAL_ATTRIBUTES | typed, true, asm.near(none));
 		asm.branchBit(TAG, SHAPE_WRITABLE_BIT, false, asm.near(none));
-	} else asm.branchBit(TAG, SHAPE_ACCESSOR_BIT, true, asm.near(none));
+	} else {
+		asm.load8(TAG, temp, SHAPE_PROPERTY_ATTRIBUTES_OFFSET);
+		asm.branchBit(TAG, SHAPE_ACCESSOR_BIT, true, asm.near(none));
+	}
 	asm.bind(found);
 	known();
 	// Behind a slot that is still kept, a row may be of a shape that goes on with this one.
@@ -982,6 +1031,26 @@ function siteSlot(asm: Machine, target: SharedCodeTarget): void {
 	asm.bind(unknown);
 	asm.zero(ROW);
 	asm.bind(done);
+}
+
+/**
+ * Goes to `miss` with an object that the field added by a row of `CACHE_MODE_TYPED_TRANSITION`
+ * leaves out. The row is `offset` bytes from `row`.
+ */
+function objectFits(
+	asm: Machine,
+	value: General,
+	row: General,
+	offset: number,
+	{ scratch, tag }: { scratch: General; tag: General },
+	miss: Label,
+): void {
+	asm.payload(scratch, value);
+	asm.load16(tag, scratch, OBJECT_LAYOUT_OFFSET);
+	asm.load16(scratch, row, offset + CACHE_TYPE_FIRST_OFFSET);
+	asm.sub32(tag, tag, scratch);
+	asm.load16(scratch, row, offset + CACHE_TYPE_COUNT_OFFSET);
+	asm.branch32("hs", tag, scratch, miss);
 }
 
 /**
@@ -1057,7 +1126,10 @@ function siteStore(asm: Machine, target: SharedCodeTarget): void {
 	// What the runtime tests for a site that adds a field, whose row it clears when one of the
 	// prototypes changes. A setter or a table is for the helper that follows.
 	asm.bind(adds);
-	asm.branch32Immediate("ne", TAG, CACHE_MODE_TRANSITION, unknown);
+	const typed = asm.label();
+	const fits = asm.label();
+	asm.branch32Immediate("ne", TAG, CACHE_MODE_TRANSITION, asm.near(typed));
+	asm.bind(fits);
 	asm.branch64At("ne", T0, ROW, cache(CACHE_SHAPE_OFFSET), SPARE, asm.near(others));
 	asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
 	for (const offset of [CACHE_OBJECT_OFFSET, CACHE_PROTOTYPES_OFFSET])
@@ -1096,6 +1168,23 @@ function siteStore(asm: Machine, target: SharedCodeTarget): void {
 		movedFields(asm, target, CELL, unknown);
 		asm.jump(asm.near(done));
 	});
+	asm.jump(unknown);
+
+	asm.bind(typed);
+	asm.branch32Immediate("ne", TAG, CACHE_MODE_TYPED_TRANSITION, unknown);
+	const other = asm.label();
+	asm.branch64Constant(
+		"lo",
+		ARGS[3],
+		BigInt(Value.objectClass) << 48n,
+		TAG,
+		asm.near(other),
+	);
+	objectFits(asm, ARGS[3], ROW, SITE_CACHE_OFFSET, { scratch: WORD, tag: TAG }, unknown);
+	asm.jump(asm.near(fits));
+	asm.bind(other);
+	asm.load8(TAG, ROW, cache(CACHE_TYPE_OPTIONAL_OFFSET));
+	asm.branchZero32(TAG, false, asm.near(fits));
 	asm.bind(missed);
 	asm.zero(ROW);
 	asm.bind(done);

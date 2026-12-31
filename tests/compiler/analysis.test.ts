@@ -36,6 +36,7 @@ import {
 } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { forEachLiveIn, markedLiveIn } from "../../src/compiler/liveness.ts";
+import { Reach } from "../../src/compiler/machine.ts";
 import { optimize } from "../../src/compiler/optimize.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
 import { lowerSuspensions } from "../../src/compiler/suspend.ts";
@@ -374,15 +375,15 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 			],
 		] as const)("from the one plan of %s", (_, source, assumptions) => {
 			const machO = arm64Target.arm64MachO;
-			const attempts: Array<boolean> = [];
+			const attempts: Array<Reach> = [];
 			let alwaysFar = false;
 			const target = vi.spyOn(arm64Target, "arm64MachO").mockImplementation((...args) => {
 				const original = machO(...args);
 				return {
 					...original,
-					machine(far) {
-						attempts.push(far);
-						return original.machine(alwaysFar || far);
+					machine(reach) {
+						attempts.push(reach);
+						return original.machine(alwaysFar ? Reach.any : reach);
 					},
 				};
 			});
@@ -391,7 +392,7 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 				const reports = observed(() => {
 					object = emit(lower(source, true), "f", ARM64);
 				});
-				expect(attempts).toEqual([false, true]);
+				expect(attempts).toEqual([Reach.usual, Reach.any]);
 				const analyses = reports.filter(({ consumer }) => consumer === "arm64");
 				expect(analyses.map(({ ended }) => ended)).toEqual(["finished"]);
 				const { questions } = analyses[0]!;
@@ -402,7 +403,7 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 				attempts.length = 0;
 				alwaysFar = true;
 				expect(emit(lower(source, true), "f", ARM64)).toBe(object);
-				expect(attempts).toEqual([false]);
+				expect(attempts).toEqual([Reach.usual]);
 			} finally {
 				target.mockRestore();
 			}
@@ -443,7 +444,7 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 		expect(emit(module, "g", ARM64)).toBe(alone);
 	});
 
-	test("both decisions about the copies in a module body share its loops", () => {
+	test("both decisions about the copies in a module body share how its blocks follow each other", () => {
 		const source =
 			"const one = (x) => x + 1; let sum = one(globalThis.start); for (let at = 0; at < 9; at++) sum = one(sum); export { sum }";
 		let module!: AnalyzedModule;
@@ -453,10 +454,10 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 		});
 		const readers = reports.filter(
 			({ ir, questions }) =>
-				ir === module.family("<module>") && questions.loops.requests > 0,
+				ir === module.family("<module>") && questions.predecessors.requests > 0,
 		);
 		expect(readers.length).toBeGreaterThan(1);
-		expect(computations(readers, "loops")).toBe(1);
+		expect(computations(readers, "predecessors")).toBeLessThan(2);
 	});
 
 	test("a backend asks again about SSA that a suspension rewrote", () => {

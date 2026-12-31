@@ -36,6 +36,7 @@
 #include "gc.h"
 #include "generator_object.h"
 #include "intrinsics.h"
+#include "layout.h"
 #include "map_object.h"
 #include "promise_object.h"
 #include "primordials.h"
@@ -1750,7 +1751,7 @@ static __attribute__((noinline)) bool mal_vm_object_store_transition_append(
 bool mal_vm_object_try_store_static_remaining(
     MalObject *object, MalValue value, MalInlineCache *ic
 ) {
-    if (ic->mode == MAL_IC_MODE_TRANSITION && mal_object_has_plain_shape(object, ic->shape) &&
+    if (mal_ic_adds_field(ic) && mal_object_has_plain_shape(object, ic->shape) &&
         object->extensible &&
         mal_ic_transition_serves(ic, mal_object_prototype(object))) {
         MalShape *child = (MalShape *) ic->poly_shape[0];
@@ -1758,6 +1759,7 @@ bool mal_vm_object_try_store_static_remaining(
             !mal_heap_mark_is_old(mal_heap_mark_load(&object->header))) {
             ((MalValue *) mal_object_fields_nonempty(object))[ic->slot] = value;
             mal_object_set_shape(object, child);
+            if (ic->mode == MAL_IC_MODE_TYPED_TRANSITION) mal_object_check_type(object, ic->slot, value);
             MAL_PERF_COUNT(ic_store_transition_hits);
             return true;
         }
@@ -4099,79 +4101,82 @@ static bool mal_vm_inherits_default_has_instance(MalVm *vm, MalValue target) {
     return false;
 }
 
-static u32 mal_prototype_ancestry_bit(const MalObject *prototype) {
-    const uptr address = (uptr) prototype >> 4;
-    return UINT32_C(1) << ((address ^ (address >> 7)) & 31);
+/** The prototypes of `object`, or -1 where a Proxy or a long chain leaves the answer to a walk. */
+static i32 mal_vm_ancestry_depth(const MalObject *object) {
+    for (i32 depth = 0; depth < MAL_ANCESTRY_DEPTH; depth++) {
+        if (object->header.type == MAL_HEAP_PROXY_OBJECT) return -1;
+        object = mal_object_prototype(object);
+        if (object == nullptr) return depth;
+    }
+    return -1;
 }
 
-// A site that churns on many heads otherwise pays a runtime fill on every miss.
-#define MAL_PROTOTYPE_ANCESTRY_MISS_LIMIT 16u
+static bool mal_vm_has_ancestry(const MalVm *vm, u32 row) {
+    return vm->ancestry_heads[row] != 0 && vm->ancestry_heads[row] != MAL_VALUE_ARRAY_HOLE;
+}
 
-static u32 mal_vm_note_prototype_ancestry(MalVm *vm, const MalObject *head, u64 *misses) {
-    MalIsolateLocals *isolate = vm->isolate;
-    const u64 epoch = isolate->prototype_chain_epoch;
-    if (epoch == 0) return UINT32_MAX;
-    if (isolate->prototype_ancestry == nullptr) {
-        isolate->prototype_ancestry = calloc(
-            MAL_PROTOTYPE_ANCESTRY_COUNT, sizeof(*isolate->prototype_ancestry));
-        if (isolate->prototype_ancestry == nullptr) return UINT32_MAX;
-    }
-    const u32 index = ((uptr) head >> 4) & (MAL_PROTOTYPE_ANCESTRY_COUNT - 1);
-    MalPrototypeAncestry *row = &isolate->prototype_ancestry[index];
-    const u64 stamp = (uptr) head | (epoch << MAL_PROTOTYPE_ANCESTRY_STAMP_SHIFT);
-    if (row->stamp == stamp) return row->members;
-    if (++*misses >= MAL_PROTOTYPE_ANCESTRY_MISS_LIMIT) return UINT32_MAX;
+// A site that sees new prototypes all the time would only fill rows.
+#define MAL_ANCESTRY_FILLS 128u
 
-    const MalObject *link = head;
-    u32 members = 0;
-    for (u32 hop = 0; hop < MAL_INSTANCEOF_WALK_LIMIT; hop++) {
-        // Only participating links advance the epoch before reparenting or reuse.
-        if (!link->is_prototype || link->header.type == MAL_HEAP_PROXY_OBJECT) break;
-        link = mal_object_prototype(link);
-        if (link == nullptr) {
-            *row = (MalPrototypeAncestry) {.stamp = stamp, .members = members};
-            return members;
-        }
-        members |= mal_prototype_ancestry_bit(link);
-    }
-    // A Proxy or an untracked link makes a negative answer unsound.
-    *row = (MalPrototypeAncestry) {.stamp = stamp, .members = UINT32_MAX};
-    return UINT32_MAX;
+/** The row of a prototype, or -1. */
+static i32 mal_vm_ancestry_row(MalVm *vm, MalObject *head, u64 *fills) {
+    // An object without a prototype looks for null, which the first row has for good.
+    u32 row = ((uptr) head >> 4) % MAL_ANCESTRY_ROWS;
+    if (vm->ancestry_heads[row] == (uptr) head) return (i32) row;
+    if (vm->ancestry_heads[row + 1] == (uptr) head) return (i32) row + 1;
+    const i32 depth = mal_vm_ancestry_depth(head);
+    if (depth < 0 || *fills >= MAL_ANCESTRY_FILLS) return -1;
+    ++*fills;
+
+    if (row == 0 || (mal_vm_has_ancestry(vm, row) && (!mal_vm_has_ancestry(vm, row + 1) || (*fills & 1) != 0))) row++;
+    if (mal_vm_has_ancestry(vm, row)) mal_object_unwatch_own_data(&vm->ancestry_heads[row]);
+    memset(vm->ancestors[row], 0, sizeof(vm->ancestors[row]));
+    i32 at = depth;
+    for (MalObject *link = head; link != nullptr; link = mal_object_prototype(link)) vm->ancestors[row][at--] = link;
+    vm->ancestry_heads[row] = (uptr) head;
+    mal_object_watch_prototypes(head, &vm->ancestry_heads[row]);
+    return (i32) row;
+}
+
+void mal_vm_release_ancestry(MalVm *vm) {
+    for (u32 row = 0; row <= MAL_ANCESTRY_ROWS; row++)
+        if (mal_vm_has_ancestry(vm, row)) mal_object_unwatch_own_data(&vm->ancestry_heads[row]);
 }
 
 bool mal_vm_cached_instanceof_walk(
-    MalVm *vm, MalValue value, MalInlineCache *ic, u64 *misses, MalValue *out
+    MalVm *vm, MalValue value, MalInlineCache *ic, u64 *fills, MalValue *out
 ) {
-    const u32 target_bit = (u32) ic->value;
-    if (target_bit != 0 && mal_value_is_object(value) && !mal_value_is_proxy_object(value)) {
-        const MalObject *head = mal_object_prototype(mal_value_to_object(value));
-        if (head != nullptr && head != ic->prototype) {
-            u32 members = mal_vm_note_prototype_ancestry(vm, head, misses);
-            if (*misses >= MAL_PROTOTYPE_ANCESTRY_MISS_LIMIT) ic->value = 0;
-            if ((members & target_bit) == 0) {
-                *out = MAL_VALUE_FALSE;
-                return true;
-            }
+    if (mal_value_is_object(value) && !mal_value_is_proxy_object(value)) {
+        MalObject *head = mal_object_prototype(mal_value_to_object(value));
+        const i32 row = head == nullptr || head == ic->prototype ? -1 : mal_vm_ancestry_row(vm, head, fills);
+        if (row >= 0) {
+            *out = mal_value_new_boolean(
+                ((MalObject *const *) vm)[(u32) ic->value + (u32) row * MAL_ANCESTRY_DEPTH] == ic->prototype);
+            return true;
         }
     }
     return mal_vm_instanceof_prototype_walk(value, ic->prototype, out);
 }
 
 void mal_vm_record_instance_target(MalVm *vm, MalValue target, MalInlineCache *ic) {
-    MalValue prototype;
+    MalValue value;
     if (!(mal_value_is_function_object(target) || mal_value_is_native_function_object(target)) ||
         !mal_vm_inherits_default_has_instance(vm, target) ||
-        !mal_vm_constructor_prototype_data(vm, mal_value_to_object(target), &prototype) ||
-        !mal_value_is_object(prototype)) return;
+        !mal_vm_constructor_prototype_data(vm, mal_value_to_object(target), &value) ||
+        !mal_value_is_object(value)) return;
+    MalObject *prototype = mal_value_to_object(value);
+    const i32 depth = mal_vm_ancestry_depth(prototype);
+    if (depth < 0) return;
     MalObject *constructor = mal_value_to_object(target);
     MalObject *holder = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
     // The method and the property are both found through the constructor, so a change to it
-    // or to a class it extends clears the row.
-    if (!mal_object_register_prototype_cache(constructor, holder, ic, true)) return;
+    // or to a class it extends clears the row, as one to the prototypes that `depth` counts does.
+    if (!mal_object_register_prototype_cache(constructor, holder, ic, true) ||
+        !mal_object_extend_prototype_cache(prototype, nullptr, ic, true)) return;
     *ic = (MalInlineCache) {
-        .prototype = mal_value_to_object(prototype),
+        .prototype = prototype,
         .key = target,
-        .value = mal_prototype_ancestry_bit(mal_value_to_object(prototype)),
+        .value = offsetof(MalVm, ancestors) / sizeof(MalObject *) + (u32) depth,
         .proto_object = {mal_object_prototype(constructor), holder},
         .slot = MAL_IC_VALUE_SLOT,
         .poly_count = 1,
@@ -4413,7 +4418,7 @@ static void mal_ic_detach_prototype_cache(MalInlineCache *ic) {
 		ic->mode == MAL_IC_MODE_INHERITED_TABLE ||
 		ic->mode == MAL_IC_MODE_INHERITED_GETTER ||
 		ic->mode == MAL_IC_MODE_INHERITED_SETTER ||
-		(ic->mode == MAL_IC_MODE_TRANSITION && ic->obj != nullptr) ||
+		(mal_ic_adds_field(ic) && ic->obj != nullptr) ||
         ic->mode == MAL_IC_MODE_TYPED_ARRAY_LENGTH ||
         ic->mode == MAL_IC_MODE_TYPED_ARRAY_BYTE_LENGTH ||
         ic->mode == MAL_IC_MODE_ARRAY_BUFFER_BYTE_LENGTH ||
@@ -4749,15 +4754,15 @@ static bool mal_ic_extend_transition(MalObject *object, MalInlineCache *ic) {
  * register the row against the complete chain so any structural mutation
  * invalidates this shortcut before it can bypass [[Set]] semantics.
  */
-static bool mal_ic_record_transition(
+bool mal_ic_record_transition(
     MalObject *object, const MalShape *source, MalValue key,
     const MalShape *child, MalInlineCache *ic
 ) {
-    if (ic->mode == MAL_IC_MODE_TRANSITION && ic->shape == source && ic->key == key &&
+    if (mal_ic_adds_field(ic) && ic->shape == source && ic->key == key &&
         ic->poly_shape[0] == child && mal_ic_extend_transition(object, ic)) return true;
     if (mal_object_prototype(object) == nullptr) {
         mal_ic_detach_prototype_cache(ic);
-    } else if (!(ic->mode == MAL_IC_MODE_TRANSITION && ic->poly_count == 0 &&
+    } else if (!(mal_ic_adds_field(ic) && ic->poly_count == 0 &&
                  ic->obj == mal_object_prototype(object)) &&
                !mal_object_register_prototype_cache(
                    object, nullptr, ic, false)) {
@@ -4767,14 +4772,13 @@ static bool mal_ic_record_transition(
     ic->shape = source;
     ic->key = key;
     ic->obj = mal_object_prototype(object);
-    mal_ic_set_child(ic, child);
+    mal_ic_set_transition(ic, child);
     ic->proto_object[1] = ic->obj;
     ic->proto_object[2] = ic->obj;
     ic->poly_data[0] = 0;
     ic->prim_kind = 0;
     ic->poly_count = 0;
     ic->megamorphic = false;
-    ic->mode = MAL_IC_MODE_TRANSITION;
     ic->receiver_type = 0;
     return true;
 }
@@ -6220,7 +6224,8 @@ static void mal_vm_op_store_object_property_ic(
             // Canonical string atoms and shape symbols share the VM/cache lifetime.
             // Accumulate alternate shapes (polymorphic sites) like the load path.
             if (mal_ic_key_is_stable_name(key_value)) {
-                mal_vm_record_own_slot(ic, mal_object_shape(object), key_value, prop->slot);
+                if (!prop->typed)
+                    mal_vm_record_own_slot(ic, mal_object_shape(object), key_value, prop->slot);
                 mal_vm_stub_note_own(vm, mal_object_shape(object), key_value, prop);
             }
             mal_object_note_prototype_mutation(object);
@@ -6406,7 +6411,8 @@ static __attribute__((noinline)) void mal_vm_op_store_property_ic_slow(
             // Adopt a key on its second consecutive stub hit, as computed-key loads do,
             // so a site whose key changes once per phase serves it inline again.
             if (mal_ic_key_is_stable_string(key_value) &&
-                (ic->megamorphic || ic->value == key_value)) {
+                (ic->megamorphic || ic->value == key_value) &&
+                !mal_layout_types_slot(mal_object_shape(receiver), stub->slot)) {
                 mal_vm_record_own_slot(ic, mal_object_shape(receiver), key_value, stub->slot);
             } else if (ic->mode == MAL_IC_MODE_SHAPE) {
                 ic->value = key_value;
@@ -7523,20 +7529,11 @@ MalValue mal_vm_op_copy_data_properties(
     return ok ? mal_value_from_object(copy) : mal_value_new_undefined();
 }
 
-static MalShapeCopyCacheEntry *mal_vm_shape_copy_plan(
-    MalVm *vm, const MalObject *source, MalShape *prefix
+/** Whether the fields of an object of `source_shape` can go behind `prefix` in one go, in `cached` if so. */
+static __attribute__((noinline)) bool mal_vm_plan_shape_copy(
+    MalShapeCopyCacheEntry *cached, MalShape *source_shape, MalShape *prefix
 ) {
-    if (!mal_vm_copy_keys_are_shaped(source)) return nullptr;
-    MalShape *source_shape = mal_object_shape(source);
-    u32 source_count = source_shape->inline_count;
-    if (source_count == 0 || mal_object_fields(source) == nullptr) return nullptr;
-    uptr cache_hash = ((uptr) prefix >> 4) ^ ((uptr) source_shape >> 4);
-    MalShapeCopyCacheEntry *cached =
-        &vm->shape_copy_cache[cache_hash & (MAL_SHAPE_COPY_CACHE_CAPACITY - 1)];
-    if (cached->source_shape == source_shape && cached->append_plan.source == prefix &&
-        cached->append_plan.final != nullptr) {
-        return cached;
-    }
+    const u32 source_count = source_shape->inline_count;
     const u8 default_attrs = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE |
         MAL_PROPERTY_CONFIGURABLE;
     u8 source_slots[MAL_SHAPE_MAX_INLINE_SLOTS];
@@ -7547,7 +7544,7 @@ static MalShapeCopyCacheEntry *mal_vm_shape_copy_plan(
         const MalShapeProp *prop = &source_shape->props[i];
         reusable_shape &= prop->attrs == default_attrs;
         if (!(prop->attrs & MAL_PROPERTY_ENUMERABLE)) continue;
-        if (prop->attrs & MAL_PROPERTY_ACCESSOR) return nullptr;
+        if (prop->attrs & MAL_PROPERTY_ACCESSOR) return false;
         source_slots[count] = (u8) prop->slot;
         identity &= prop->slot == count;
         count++;
@@ -7557,19 +7554,19 @@ static MalShapeCopyCacheEntry *mal_vm_shape_copy_plan(
         // New prefix combinations follow the ordinary object's shape growth bound.
         if (count > MAL_SHAPE_MAX_INLINE_SLOTS - prefix->slot_end ||
             (prefix->inline_count != 0 && prefix->inline_count + count > MAL_SHAPE_ORDINARY_SLOTS))
-            return nullptr;
+            return false;
         result_shape = prefix;
         for (u32 i = 0; i < source_count; ++i) {
             const MalShapeProp *prop = &source_shape->props[i];
             if (!(prop->attrs & MAL_PROPERTY_ENUMERABLE)) continue;
             MalKey key = mal_key_from_value(prop->key);
             if (prefix->inline_count != 0 &&
-                mal_shape_find(prefix, key, MAL_SHAPE_FIND_DEFINE_OWN) >= 0) return nullptr;
+                mal_shape_find(prefix, key, MAL_SHAPE_FIND_DEFINE_OWN) >= 0) return false;
             result_shape = mal_shape_add_property(result_shape, key, default_attrs);
         }
     }
     MalShapeAppendPlan plan;
-    if (!mal_object_append_plan_init(&plan, prefix, result_shape, count)) return nullptr;
+    if (!mal_object_append_plan_init(&plan, prefix, result_shape, count)) return false;
     *cached = (MalShapeCopyCacheEntry) {
         .source_shape = source_shape,
         .append_plan = plan,
@@ -7577,7 +7574,27 @@ static MalShapeCopyCacheEntry *mal_vm_shape_copy_plan(
         .identity_projection = identity,
     };
     memcpy(cached->source_slots, source_slots, count);
-    return cached;
+    return true;
+}
+
+static MalShapeCopyCacheEntry *mal_vm_shape_copy_plan(
+    MalVm *vm, const MalObject *source, MalShape *prefix
+) {
+    if (!mal_vm_copy_keys_are_shaped(source)) return nullptr;
+    MalShape *source_shape = mal_object_shape(source);
+    if (source_shape->inline_count == 0 || mal_object_fields(source) == nullptr) return nullptr;
+    uptr cache_hash = ((uptr) prefix >> 4) ^ ((uptr) source_shape >> 4);
+    MalShapeCopyCacheEntry *cached =
+        &vm->shape_copy_cache[cache_hash & (MAL_SHAPE_COPY_CACHE_CAPACITY - 1)];
+    if (cached->source_shape == source_shape && cached->append_plan.source == prefix)
+        return cached->append_plan.final != nullptr ? cached : nullptr;
+    if (mal_vm_plan_shape_copy(cached, source_shape, prefix)) return cached;
+    // That there is no plan is worth a row as well, but not the one of a plan.
+    if (cached->append_plan.final == nullptr) {
+        cached->source_shape = source_shape;
+        cached->append_plan.source = prefix;
+    }
+    return nullptr;
 }
 
 /** What a new object with a copy of `source` has in its slots, in `projected` unless that is the same. */
@@ -7587,7 +7604,7 @@ static const MalValue *mal_vm_copied_slots(
     const MalShape *final = plan->append_plan.final;
     if (final == plan->source_shape || (plan->identity_projection && mal_shape_is_in_order(final)))
         return mal_object_fields_nonempty(source);
-    for (u32 slot = 0; slot < final->slot_end; slot++) projected[slot] = MAL_VALUE_EMPTY;
+    for (u32 slot = 0; slot < final->slot_end; slot++) projected[slot] = MAL_VALUE_VACANT;
     for (u32 i = 0; i < plan->count; i++)
         projected[final->props[i].slot] = mal_object_field_load(source, plan->source_slots[i]);
     return projected;
@@ -7603,6 +7620,12 @@ static bool mal_vm_try_merge_shaped_data_properties(
         !target->extensible || target->is_arguments || target->watched_method_proto ||
         target->primordial_locked || mal_object_has_public_overflow(target)) return false;
     const MalObject *source_object = mal_value_to_object(source);
+    const MalShape *source_shape = mal_object_shape(source_object);
+    MalShape *root = mal_shape_root(&vm->heap);
+    // What starts as a copy has each name where the original has it, like a clone.
+    if (mal_object_shape(target) == root && source_shape != nullptr && source_shape->tree_root != nullptr &&
+        source_shape->tree_root->slot_end != 0 && target->slot_capacity >= source_shape->slot_end)
+        mal_object_keep_slots(target, root, source_shape->tree_root);
     const MalShapeCopyCacheEntry *plan = mal_vm_shape_copy_plan(vm, source_object, mal_object_shape(target));
     if (plan == nullptr) return false;
     MalValue projected[MAL_SHAPE_MAX_INLINE_SLOTS];
@@ -7652,6 +7675,8 @@ MalValue mal_vm_op_clone_object(MalVm *vm, MalValue source, u8 trailing_capacity
                 mal_vm_throw_allocation_error(vm);
                 return MAL_VALUE_UNDEFINED;
             }
+            // A source that left its slots can have anything in its fields.
+            mal_object_check_types(copy);
             MAL_PERF_COUNT(merge_data_shaped_hits);
             return mal_value_from_object(copy);
         }
