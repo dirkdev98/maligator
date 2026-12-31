@@ -12,7 +12,7 @@ import type {
 	Shift,
 	SwappedKind,
 } from "../../src/compiler/machine.ts";
-import { FIXED_ELEMENTS } from "../../src/compiler/machine.ts";
+import { FIXED_ELEMENTS, Reach } from "../../src/compiler/machine.ts";
 import type { X64Relocation } from "../../src/compiler/x64/assembler.ts";
 import { roles as x64Roles, X64Machine } from "../../src/compiler/x64/machine.ts";
 import { executeProbes, PROBE_VM, registers } from "./machine-contract-harness.ts";
@@ -83,7 +83,7 @@ const X64_ALLOCATED: Target = {
 
 const ARM64: Target = {
 	arch: "arm64",
-	machine: () => new Arm64Machine(false, true),
+	machine: () => new Arm64Machine(Reach.short, true),
 	roles: arm64Roles,
 	left: 7,
 	right: 8,
@@ -96,7 +96,7 @@ const ARM64: Target = {
 /** Without the instruction for ToInt32, which the first ARMv8 processors don't have. */
 const ARM64_BASELINE: Target = {
 	...ARM64,
-	machine: () => new Arm64Machine(false, false),
+	machine: () => new Arm64Machine(Reach.short, false),
 };
 
 function contract(target: Target) {

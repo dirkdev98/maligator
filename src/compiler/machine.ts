@@ -630,10 +630,14 @@ export interface Machine<Relocation = unknown> {
 
 	/**
 	 * The code, whose length suits a table of 32-bit numbers behind it. Throws `BranchRange`
-	 * when a branch doesn't reach and a machine for far branches would.
+	 * when a branch doesn't reach and a machine of a longer `Reach` would.
 	 */
 	finish(): MachineCode<Relocation>;
 }
 
-/** The function has to be emitted again by a machine for far branches. */
+/** The function has to be emitted again by a machine of a longer `Reach`. */
 export class BranchRange extends Error {}
+
+/** How far the branches of a function go. The shorter ones take fewer instructions. */
+export const Reach = { short: 0, usual: 1, any: 2 } as const;
+export type Reach = (typeof Reach)[keyof typeof Reach];

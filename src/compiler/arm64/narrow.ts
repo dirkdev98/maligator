@@ -460,6 +460,6 @@ export function narrowArm64(
 		comparesMemory: true,
 		narrowEntries: true,
 		wordRegister: ARGS[0],
-		machine: (far) => new NarrowArm64Machine(far, target.float16),
+		machine: (reach) => new NarrowArm64Machine(reach, target.float16),
 	};
 }

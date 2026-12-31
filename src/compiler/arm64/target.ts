@@ -142,7 +142,7 @@ function arm64(format: Format, baseline: boolean): Target<Relocation> {
 		float16: !baseline,
 		comparesMemory: false,
 		sharedCode: true,
-		machine: (far) => new Arm64Machine(far, !baseline),
+		machine: (reach) => new Arm64Machine(reach, !baseline),
 	};
 }
 

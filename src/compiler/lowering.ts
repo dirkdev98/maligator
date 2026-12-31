@@ -284,7 +284,7 @@ import type { Liveness } from "./liveness.ts";
 import { loopHomes, REGION_BARRIER } from "./loop-homes.ts";
 import type { LoopHomes } from "./loop-homes.ts";
 import { NO_LOOP_CHECKS, operationsRunOnce, proofOfAccess } from "./loops.ts";
-import { BranchRange, EntryArgument, FIXED_ELEMENTS } from "./machine.ts";
+import { BranchRange, EntryArgument, FIXED_ELEMENTS, Reach } from "./machine.ts";
 import type {
 	Double,
 	DoubleRelation,
@@ -1960,16 +1960,21 @@ export function generate<Relocation>(
 ): MachineFunction<Relocation> {
 	const analysis = FamilyAnalysis.begin(ir, target.name);
 	const plan = planFunction(ir, analysis, inputs, target, options);
-	let machine: MachineFunction<Relocation>;
-	try {
-		machine = encode(ir, analysis, plan, inputs, target, false, options);
-	} catch (error) {
-		if (!(error instanceof BranchRange)) throw error;
-		machine = encode(ir, analysis, plan, inputs, target, true, options);
-	}
+	const encoded = (reach: Reach): MachineFunction<Relocation> => {
+		try {
+			return encode(ir, analysis, plan, inputs, target, reach, options);
+		} catch (error) {
+			if (!(error instanceof BranchRange) || reach === Reach.any) throw error;
+			return encoded(reach === Reach.short ? Reach.usual : Reach.any);
+		}
+	};
+	const machine = encoded(ir.length > LONG_BODY ? Reach.usual : Reach.short);
 	analysis.finish();
 	return machine;
 }
+
+/** Operations from which on the code is rarely short enough for `Reach.short`. */
+const LONG_BODY = 1_500;
 
 interface ExitRequest {
 	readonly target: Plan;
@@ -2330,7 +2335,7 @@ function encode<Relocation>(
 	plan: FunctionPlan,
 	inputs: CodegenInputs,
 	target: Target<Relocation>,
-	far: boolean,
+	reach: Reach,
 	options: CodegenOptions,
 ): MachineFunction<Relocation> {
 	const {
@@ -2426,7 +2431,7 @@ function encode<Relocation>(
 		leavePolls,
 	} = plan;
 
-	const asm = target.machine(far);
+	const asm = target.machine(reach);
 	const exceptionExit = asm.label();
 	/** Where the function leaves with an exception that nothing in it answers any more. */
 	const thrown = ir.generator ? asm.label() : exceptionExit;
