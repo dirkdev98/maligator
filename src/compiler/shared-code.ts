@@ -1,7 +1,17 @@
 import {
+	ADDITION_CHILD_OFFSET,
+	ADDITION_EPOCH_OFFSET,
+	ADDITION_KEY_OFFSET,
+	ADDITION_KEY_SPREAD,
+	ADDITION_PROTOTYPE_OFFSET,
+	ADDITION_ROW_SIZE,
+	ADDITION_ROWS_BITS,
+	ADDITION_SHAPE_OFFSET,
+	ADDITION_SLOT_OFFSET,
 	ARRAY_ELEMENTS_OFFSET,
 	BoundFunction,
 	CACHE_ANSWERED_SHAPE_OFFSET,
+	CACHE_CHILD_OFFSET,
 	CACHE_KEY_OFFSET,
 	CACHE_MISSING_SHAPES_OFFSET,
 	CACHE_MODE_INHERITED_VALUE,
@@ -9,6 +19,7 @@ import {
 	CACHE_MODE_OFFSET,
 	CACHE_MODE_OWN_ACCESSOR_SLOT,
 	CACHE_MODE_OWN_TABLE,
+	CACHE_MODE_TRANSITION,
 	CACHE_MODE_WATCHED_VALUE,
 	CACHE_OBJECT_OFFSET,
 	CACHE_OTHER_SHAPES,
@@ -16,6 +27,7 @@ import {
 	CACHE_OTHER_SLOTS_OFFSET,
 	CACHE_POLY_COUNT_OFFSET,
 	CACHE_PROTO_OFFSET,
+	CACHE_PROTOTYPES_OFFSET,
 	CACHE_SHAPE_OFFSET,
 	CACHE_SIZE,
 	CACHE_SLOT_OFFSET,
@@ -30,8 +42,12 @@ import {
 	FUNCTION_INDEX_OFFSET,
 	FUNCTION_SETTLED_OFFSET,
 	HeapType,
+	HEAP_MARK_OFFSET,
+	HEAP_OLD,
 	HEAP_TYPE_OFFSET,
 	HELPERS,
+	ISOLATE_ADDITIONS_OFFSET,
+	ISOLATE_PROTOTYPE_EPOCH_OFFSET,
 	KEY_SIZE,
 	LAYOUT_CELL_SIZE_OFFSET,
 	LAYOUT_CONSTRUCTOR_OFFSET,
@@ -48,9 +64,12 @@ import {
 	OBJECT_CLASS,
 	OBJECT_SHAPE_OFFSET,
 	OBJECT_COMPACT_FIELDS_OFFSET,
+	OBJECT_EXTENSIBLE_FLAG,
 	OBJECT_EXTERNAL_STORAGE,
 	OBJECT_FLAGS_OFFSET,
+	OBJECT_OBSERVED_BIT,
 	OBJECT_RECORDED_BIT,
+	OBJECT_SLOT_CAPACITY_OFFSET,
 	OBJECT_PROTOTYPE_OFFSET,
 	OBJECT_STORAGE_OFFSET,
 	OBJECT_STORAGE_RECORD,
@@ -92,6 +111,7 @@ import {
 	Value,
 	VM_CALL_ENTRIES_OFFSET,
 	VM_CALL_ENTRY_COUNT_OFFSET,
+	VM_ISOLATE_OFFSET,
 } from "./abi.ts";
 import type { SHARED_CODE } from "./abi.ts";
 import { EntryArgument } from "./machine.ts";
@@ -456,6 +476,7 @@ export const SHARED_BODIES: Readonly<
 	sparseElement,
 	siteSlot,
 	siteValue,
+	siteStore,
 	checkedMethod,
 	newObject,
 };
@@ -613,6 +634,106 @@ function siteSlot(asm: Machine, target: SharedCodeTarget): void {
 		asm.jump(asm.near(done));
 	});
 	asm.bind(unknown);
+	asm.zero(ROW);
+	asm.bind(done);
+}
+
+/**
+ * ROW = the word, counted from the object in CELL, that a named store of the value in the
+ * fourth argument writes, or zero when neither the site at ROW nor the isolate knows. An
+ * object that lacks the field has it with the value then. T0 = the shape word, as it came in
+ * or with that field, and LOADED = the first word of the object. The registers of the first
+ * three arguments keep what they have.
+ */
+function siteStore(asm: Machine, target: SharedCodeTarget): void {
+	const { ARGS, CELL, LOADED, ROW, SPARE, T0, TAG, VM, WORD } = target.roles;
+	const cache = (offset: number) => SITE_CACHE_OFFSET + offset;
+	if (target.leavesReads === true) {
+		asm.zero(ROW);
+		return;
+	}
+	const missed = asm.label();
+	const unknown = asm.near(missed);
+	const adds = asm.label();
+	const others = asm.label();
+	const proven = asm.label();
+	const added = asm.label();
+	const done = asm.label();
+	// `NO_SHAPE` has both.
+	asm.branchBit(T0, OBJECT_OBSERVED_BIT, true, unknown);
+	asm.branchBit(T0, OBJECT_RECORDED_BIT, true, unknown);
+	asm.and64Constant(T0, T0, ShapeWord.address);
+	asm.load8(TAG, ROW, cache(CACHE_MODE_OFFSET));
+	// The mode of a row of own fields is zero.
+	asm.branchZero32(TAG, false, asm.near(adds));
+	const operands = { shape: T0, site: ROW, slot: LOADED, temp: WORD };
+	rememberedSlot(asm, target, operands, true, () => {
+		asm.load64(T0, CELL, OBJECT_SHAPE_OFFSET);
+		asm.add64Immediate(LOADED, LOADED, OBJECT_COMPACT_FIELDS_OFFSET / KEY_SIZE);
+		asm.storePair64(T0, LOADED, ROW, SITE_OWN_SHAPE_OFFSET);
+		asm.move64(ROW, LOADED);
+		asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
+		asm.jump(asm.near(done));
+	});
+
+	asm.bind(others);
+	requireOrdinary(asm, target, unknown);
+	// The hash of `mal_object_set_entry`.
+	asm.load64(LOADED, CELL, OBJECT_PROTOTYPE_OFFSET);
+	asm.load64(WORD, ROW, cache(CACHE_KEY_OFFSET));
+	asm.shiftRight64(WORD, WORD, 3);
+	asm.constant64(TAG, ADDITION_KEY_SPREAD);
+	asm.multiply64(WORD, WORD, TAG);
+	asm.xorRotated64(WORD, WORD, T0, 4);
+	asm.xorRotated64(WORD, WORD, LOADED, 3);
+	asm.xorRotated64(WORD, WORD, WORD, ADDITION_ROWS_BITS);
+	asm.lowBits32(WORD, WORD, ADDITION_ROWS_BITS);
+	asm.add64Shifted(WORD, WORD, WORD, 1);
+	asm.load64(TAG, VM, VM_ISOLATE_OFFSET);
+	asm.load64(TAG, TAG, ISOLATE_ADDITIONS_OFFSET);
+	asm.branchZero64(TAG, true, unknown);
+	asm.add64Shifted(WORD, TAG, WORD, Math.log2(ADDITION_ROW_SIZE / 3));
+	asm.branch64At("ne", T0, WORD, ADDITION_SHAPE_OFFSET, SPARE, unknown);
+	asm.branch64At("ne", LOADED, WORD, ADDITION_PROTOTYPE_OFFSET, SPARE, unknown);
+	asm.load64(LOADED, ROW, cache(CACHE_KEY_OFFSET));
+	asm.branch64At("ne", LOADED, WORD, ADDITION_KEY_OFFSET, SPARE, unknown);
+	asm.load64(LOADED, VM, VM_ISOLATE_OFFSET);
+	asm.load64(LOADED, LOADED, ISOLATE_PROTOTYPE_EPOCH_OFFSET);
+	asm.branchZero64(LOADED, true, unknown);
+	asm.branch64At("ne", LOADED, WORD, ADDITION_EPOCH_OFFSET, SPARE, unknown);
+	asm.load64(T0, WORD, ADDITION_CHILD_OFFSET);
+	asm.branchZero64(T0, true, unknown);
+	asm.load32(ROW, WORD, ADDITION_SLOT_OFFSET);
+	asm.jump(asm.near(added));
+
+	// What the runtime tests for a site that adds a field, whose row it clears when one of the
+	// prototypes changes.
+	asm.bind(adds);
+	asm.branch32Immediate("ne", TAG, CACHE_MODE_TRANSITION, asm.near(others));
+	asm.branch64At("ne", T0, ROW, cache(CACHE_SHAPE_OFFSET), SPARE, asm.near(others));
+	asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
+	for (const offset of [CACHE_OBJECT_OFFSET, CACHE_PROTOTYPES_OFFSET])
+		asm.branch64At("eq", TAG, ROW, cache(offset), SPARE, asm.near(proven));
+	const last = CACHE_PROTOTYPES_OFFSET + KEY_SIZE;
+	asm.branch64At("ne", TAG, ROW, cache(last), SPARE, asm.near(others));
+	asm.bind(proven);
+	asm.load64(T0, ROW, cache(CACHE_CHILD_OFFSET));
+	asm.load8(ROW, ROW, cache(CACHE_SLOT_OFFSET));
+
+	// The object has to be young, so that no store into it needs a barrier, and to have room.
+	asm.bind(added);
+	asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
+	asm.branchTest32(LOADED, HEAP_OLD << (8 * HEAP_MARK_OFFSET), true, unknown);
+	const extensible = Math.log2(OBJECT_EXTENSIBLE_FLAG) + 8 * OBJECT_FLAGS_OFFSET;
+	asm.branchBit(LOADED, extensible, false, unknown);
+	asm.load8(TAG, CELL, OBJECT_SLOT_CAPACITY_OFFSET);
+	asm.branch32("hs", ROW, TAG, unknown);
+	asm.add64Immediate(ROW, ROW, OBJECT_COMPACT_FIELDS_OFFSET / KEY_SIZE);
+	// The field is there before the shape that makes the collector look at it.
+	asm.storeIndexed64(ARGS[3], CELL, ROW, true);
+	asm.store64(T0, CELL, OBJECT_SHAPE_OFFSET);
+	asm.jump(asm.near(done));
+	asm.bind(missed);
 	asm.zero(ROW);
 	asm.bind(done);
 }

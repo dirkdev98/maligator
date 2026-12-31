@@ -1652,12 +1652,12 @@ static bool blocking_work_shutdown_ownership(bool reject_posts) {
 }
 
 int main(void) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    g_cross_thread_host = mal_host_attach(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    g_cross_thread_host = mal_host_attach(vm);
 
     MalScheduler sched;
-    mal_sched_init(&sched, &vm);
+    mal_sched_init(&sched, vm);
 
     if (pipe(g_pipe) == 0) {
         fcntl(g_pipe[0], F_SETFL, O_NONBLOCK);
@@ -1753,8 +1753,9 @@ int main(void) {
         (int) g_byte_written);
     printf("reactortest PASS %d/%d\n", passed, total);
 
-    mal_gc_collect(&vm);
-    mal_host_detach(&vm);
-    mal_vm_free(&vm);
+    mal_gc_collect(vm);
+    mal_host_detach(vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     return passed == total ? 0 : 1;
 }

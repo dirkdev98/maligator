@@ -9,21 +9,22 @@
 extern const MalRuntimeImage mal_runtime_image;
 
 int main(void) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    if (mal_host_attach(&vm) == nullptr) abort();
-    mal_atomics_async_install(&vm, false);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    if (mal_host_attach(vm) == nullptr) abort();
+    mal_atomics_async_install(vm, false);
     const MalHostLaunchContext launch = {.script_path = mal_runtime_image.entry_path};
-    mal_vm_run_host_installs(&vm, &launch);
-    MalCallable *callable = mal_vm_create_callable(&vm, 0);
-    mal_vm_run(&vm, callable);
-    mal_gc_collect(&vm);
-    mal_host_run_event_loop(&vm);
-    int code = vm.completion.kind == MAL_COMPLETION_THROW ? 1 : 0;
+    mal_vm_run_host_installs(vm, &launch);
+    MalCallable *callable = mal_vm_create_callable(vm, 0);
+    mal_vm_run(vm, callable);
+    mal_gc_collect(vm);
+    mal_host_run_event_loop(vm);
+    int code = vm->completion.kind == MAL_COMPLETION_THROW ? 1 : 0;
     mal_vm_free_callable(callable);
-    mal_host_timers_free(&vm);
-    mal_host_detach(&vm);
-    mal_vm_free(&vm);
+    mal_host_timers_free(vm);
+    mal_host_detach(vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     if (mal_gc_process_bytes() != 0) abort();
     return code;
 }

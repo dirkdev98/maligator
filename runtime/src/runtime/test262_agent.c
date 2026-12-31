@@ -287,7 +287,7 @@ static void *test262_agent_main(void *data) {
     sigfillset(&all);
     pthread_sigmask(SIG_BLOCK, &all, nullptr);
 
-    MalVm *vm = calloc(1, sizeof(MalVm));
+    MalVm *vm = mal_vm_allocate(g_test262.image, sizeof *vm);
     bool ready = false;
     if (vm != nullptr) {
         mal_vm_init(vm, g_test262.image);
@@ -336,7 +336,7 @@ static void *test262_agent_main(void *data) {
         }
         mal_test262_detach_host(vm);
         mal_vm_free(vm);
-        free(vm);
+        mal_vm_release(vm, g_test262.image);
     }
     mal_atomics_set_agent(false, nullptr);
     g_self = nullptr;

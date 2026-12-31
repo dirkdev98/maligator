@@ -338,21 +338,22 @@ int main(void) {
     // Every value here is rooted explicitly; stale C locals must not retain cells.
     mal_gc_test_precise_stack_roots = true;
     mal_perf_stats_init();
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    bool passed = string_iteration(&vm, 512, false) && string_iteration(&vm, 2048, false)
-        && string_iteration(&vm, 256, true) && projected_split(&vm, 512, false)
-        && projected_split(&vm, 2048, false) && projected_split(&vm, 256, true)
-        && split_patterns(&vm) && flat_split_without_frontier(&vm, false)
-        && flat_split_without_frontier(&vm, true) && split_scratch_collection(&vm)
-        && cursor_spilled_frontier(&vm)
-        && projected_trim_spans(&vm, false, false, false)
-        && projected_trim_spans(&vm, true, false, false)
-        && projected_trim_spans(&vm, false, true, false)
-        && projected_trim_spans(&vm, true, true, false)
-        && projected_trim_spans(&vm, false, false, true)
-        && projected_trim_spans(&vm, true, false, true);
-    mal_vm_free(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    bool passed = string_iteration(vm, 512, false) && string_iteration(vm, 2048, false)
+        && string_iteration(vm, 256, true) && projected_split(vm, 512, false)
+        && projected_split(vm, 2048, false) && projected_split(vm, 256, true)
+        && split_patterns(vm) && flat_split_without_frontier(vm, false)
+        && flat_split_without_frontier(vm, true) && split_scratch_collection(vm)
+        && cursor_spilled_frontier(vm)
+        && projected_trim_spans(vm, false, false, false)
+        && projected_trim_spans(vm, true, false, false)
+        && projected_trim_spans(vm, false, true, false)
+        && projected_trim_spans(vm, true, true, false)
+        && projected_trim_spans(vm, false, false, true)
+        && projected_trim_spans(vm, true, false, true);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     if (!passed) return 1;
     puts("string-cursor-frontier PASS");
     return 0;

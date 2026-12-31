@@ -64,27 +64,27 @@ static void retain_then_retire_native_owner(MalHeap *heap, MalArrayBufferObject 
 }
 
 static void check_transfers(bool leased) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
     MalValue roots[12];
     for (usize i = 0; i < countof(roots); i++) roots[i] = mal_value_new_undefined();
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
-    MalObject *prototype = mal_value_to_object(vm.intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]);
+    MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]);
 
-    MalArrayBufferObject *source = mal_array_buffer_object_new(&vm.heap, prototype, 16, 128, true, false);
+    MalArrayBufferObject *source = mal_array_buffer_object_new(&vm->heap, prototype, 16, 128, true, false);
     roots[0] = mal_value_from_array_buffer_object(source);
     memset(source->data, 0xA5, source->allocation_capacity);
     source->sensitive = true;
-    retain_then_retire_native_owner(&vm.heap, source, leased);
+    retain_then_retire_native_owner(&vm->heap, source, leased);
     watched_store = source->data;
     mal_array_buffer_object_set_release_observer(observe_release);
-    roots[1] = array(&vm, roots, 1);
+    roots[1] = array(vm, roots, 1);
     MalValue repeated[] = {roots[0], roots[0]};
-    roots[2] = array(&vm, repeated, 2);
-    MalSerializedValue *moved = snapshot(&vm, roots[2], roots[1], nullptr);
+    roots[2] = array(vm, repeated, 2);
+    MalSerializedValue *moved = snapshot(vm, roots[2], roots[1], nullptr);
     CHECK(source->detached && source->data == nullptr && source->allocation_capacity == 0);
-    CHECK(mal_deserialize_take(&vm, moved, nullptr, &roots[3]));
+    CHECK(mal_deserialize_take(vm, moved, nullptr, &roots[3]));
     MalValue first, second;
     CHECK(mal_array_object_dense_get(mal_value_to_array_object(roots[3]), 0, &first));
     CHECK(mal_array_object_dense_get(mal_value_to_array_object(roots[3]), 1, &second));
@@ -93,9 +93,9 @@ static void check_transfers(bool leased) {
     CHECK(received->data == watched_store && received->allocation_capacity == 128);
     CHECK(received->resizable && received->byte_length == 16 && received->max_byte_length == 128);
     CHECK(received->sensitive && (u8) received->data[0] == 0xA5);
-    CHECK(!mal_deserialize_take(&vm, moved, nullptr, &roots[4]));
-    CHECK(vm.completion.kind == MAL_COMPLETION_THROW);
-    vm.completion.kind = MAL_COMPLETION_NORMAL;
+    CHECK(!mal_deserialize_take(vm, moved, nullptr, &roots[4]));
+    CHECK(vm->completion.kind == MAL_COMPLETION_THROW);
+    vm->completion.kind = MAL_COMPLETION_NORMAL;
     mal_serialized_value_release(moved);
     CHECK(watched_releases == 0 && (u8) received->data[0] == 0xA5);
     CHECK(mal_array_buffer_object_resize(received, 32));
@@ -104,15 +104,15 @@ static void check_transfers(bool leased) {
     // Above the inline limit, so the store is a native allocation the moves can share.
     const u32 large_capacity = MAL_ARRAY_BUFFER_INLINE_MAX_BYTES * 2;
     roots[4] = mal_value_from_array_buffer_object(mal_array_buffer_object_new(
-        &vm.heap, prototype, large_capacity, large_capacity, false, false));
+        &vm->heap, prototype, large_capacity, large_capacity, false, false));
     MalArrayBufferObject *large = mal_value_to_array_buffer_object(roots[4]);
-    retain_then_retire_native_owner(&vm.heap, large, leased);
+    retain_then_retire_native_owner(&vm->heap, large, leased);
     roots[5] = mal_value_from_array_buffer_object(mal_array_buffer_object_move_store(
-        &vm.heap, prototype, large, 8, 8, false, false));
+        &vm->heap, prototype, large, 8, 8, false, false));
     byte *physical = mal_value_to_array_buffer_object(roots[5])->data;
-    roots[6] = array(&vm, &roots[5], 1);
-    moved = snapshot(&vm, roots[5], roots[6], nullptr);
-    CHECK(mal_deserialize_take(&vm, moved, nullptr, &roots[7]));
+    roots[6] = array(vm, &roots[5], 1);
+    moved = snapshot(vm, roots[5], roots[6], nullptr);
+    CHECK(mal_deserialize_take(vm, moved, nullptr, &roots[7]));
     MalArrayBufferObject *small = mal_value_to_array_buffer_object(roots[7]);
     CHECK(small->data == physical && small->allocation_capacity == large_capacity);
     CHECK(!small->resizable && small->byte_length == 8 && small->max_byte_length == 8);
@@ -120,44 +120,45 @@ static void check_transfers(bool leased) {
 
     small->immutable = true;
     small->data[0] = 23;
-    MalSerializedValue *reusable = snapshot(&vm, roots[7], mal_value_new_undefined(), nullptr);
-    CHECK(mal_deserialize(&vm, reusable, nullptr, &roots[8]));
-    CHECK(mal_deserialize(&vm, reusable, nullptr, &roots[9]));
+    MalSerializedValue *reusable = snapshot(vm, roots[7], mal_value_new_undefined(), nullptr);
+    CHECK(mal_deserialize(vm, reusable, nullptr, &roots[8]));
+    CHECK(mal_deserialize(vm, reusable, nullptr, &roots[9]));
     MalArrayBufferObject *copy1 = mal_value_to_array_buffer_object(roots[8]);
     MalArrayBufferObject *copy2 = mal_value_to_array_buffer_object(roots[9]);
     CHECK(copy1->data != small->data && copy2->data != copy1->data);
     CHECK(!copy1->immutable && !copy2->immutable && copy1->data[0] == 23 && copy2->data[0] == 23);
-    CHECK(mal_deserialize_take(&vm, reusable, nullptr, &roots[10]));
+    CHECK(mal_deserialize_take(vm, reusable, nullptr, &roots[10]));
     CHECK(!mal_value_to_array_buffer_object(roots[10])->immutable);
     mal_serialized_value_release(reusable);
 
     roots[4] = mal_value_from_array_buffer_object(mal_array_buffer_object_new(
-        &vm.heap, prototype, 16, 64, true, false));
+        &vm->heap, prototype, 16, 64, true, false));
     MalArrayBufferObject *failure_source = mal_value_to_array_buffer_object(roots[4]);
-    retain_then_retire_native_owner(&vm.heap, failure_source, leased);
+    retain_then_retire_native_owner(&vm->heap, failure_source, leased);
     byte *failure_store = failure_source->data;
-    roots[5] = mal_value_from_object(mal_intrinsic_new_object(&vm));
+    roots[5] = mal_value_from_object(mal_intrinsic_new_object(vm));
     const MalSerializeHooks hooks = {.data = &roots[5], .encode = encode_failure_marker, .decode = reject_marker};
-    roots[6] = array(&vm, &roots[4], 1);
-    roots[7] = array(&vm, &roots[4], 2);
-    moved = snapshot(&vm, roots[7], roots[6], &hooks);
-    CHECK(!mal_deserialize_take(&vm, moved, &hooks, &roots[11]));
-    CHECK(vm.completion.kind == MAL_COMPLETION_THROW);
-    vm.completion.kind = MAL_COMPLETION_NORMAL;
+    roots[6] = array(vm, &roots[4], 1);
+    roots[7] = array(vm, &roots[4], 2);
+    moved = snapshot(vm, roots[7], roots[6], &hooks);
+    CHECK(!mal_deserialize_take(vm, moved, &hooks, &roots[11]));
+    CHECK(vm->completion.kind == MAL_COMPLETION_THROW);
+    vm->completion.kind = MAL_COMPLETION_NORMAL;
     CHECK(mal_array_object_dense_get(mal_value_to_array_object(roots[11]), 0, &first));
     CHECK(mal_value_to_array_buffer_object(first)->data == failure_store);
     mal_serialized_value_release(moved);
     CHECK(mal_array_buffer_object_resize(mal_value_to_array_buffer_object(first), 32));
 
     roots[0] = mal_value_from_array_buffer_object(mal_array_buffer_object_new(
-        &vm.heap, prototype, 32, 32, false, false));
-    retain_then_retire_native_owner(&vm.heap, mal_value_to_array_buffer_object(roots[0]), leased);
-    roots[1] = array(&vm, roots, 1);
-    moved = snapshot(&vm, roots[0], roots[1], nullptr);
+        &vm->heap, prototype, 32, 32, false, false));
+    retain_then_retire_native_owner(&vm->heap, mal_value_to_array_buffer_object(roots[0]), leased);
+    roots[1] = array(vm, roots, 1);
+    moved = snapshot(vm, roots[0], roots[1], nullptr);
     mal_serialized_value_release(moved);
 
     mal_gc_unroot(&span);
-    mal_vm_free(&vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     CHECK(watched_releases == 1 && mal_gc_process_bytes() == 0);
     mal_array_buffer_object_set_release_observer(nullptr);
 }

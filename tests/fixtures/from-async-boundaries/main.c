@@ -57,16 +57,17 @@ done:
 }
 
 int main(void) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    MalCallable *entry = mal_vm_create_callable(&vm, 0);
-    mal_vm_run(&vm, entry);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    MalCallable *entry = mal_vm_create_callable(vm, 0);
+    mal_vm_run(vm, entry);
     mal_vm_free_callable(entry);
-    bool ok = vm.completion.kind == MAL_COMPLETION_NORMAL &&
-        boundary(&vm, false, false, 4294967296.0) &&
-        boundary(&vm, true, false, 4294967295.0) &&
-        boundary(&vm, false, true, 9007199254740990.0);
-    mal_vm_free(&vm);
+    bool ok = vm->completion.kind == MAL_COMPLETION_NORMAL &&
+        boundary(vm, false, false, 4294967296.0) &&
+        boundary(vm, true, false, 4294967295.0) &&
+        boundary(vm, false, true, 9007199254740990.0);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     if (!ok) { fputs("fromAsync boundary failure\n", stderr); return 1; }
     puts("from-async-boundaries PASS");
     return 0;

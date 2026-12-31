@@ -17,7 +17,7 @@ import { HELPER_SYMBOLS } from "../runtime-symbols.ts";
 import type { FamilySymbols, MachineFunction } from "../target.ts";
 import { VerificationError } from "../verify-ssa.ts";
 import { rowPointers, verifyArm64Text, verifyDefinitionRow } from "../verify.ts";
-import { isAddImm, isAdrp, isBl, isSubImm32 } from "./assembler.ts";
+import { isAddImm, isAdrp, isBl, isLoadSigned32, isSubImm32 } from "./assembler.ts";
 import type { Relocation } from "./assembler.ts";
 
 const ELF_HELPERS = new Set([...HELPER_SYMBOLS].map(elfSymbol));
@@ -211,16 +211,20 @@ export function verifyArm64ElfObject(
 
 	const relocations = file.relocations(text.index);
 	const byOffset = new Map(relocations.map((entry) => [entry.offset, entry]));
+	/** A direct entry of another family, or where a row says its state is. */
+	const isAddend = ({ type, symbol, addend }: (typeof relocations)[number]) =>
+		type === Arm64RelocationType.branch26
+			? addend === ARM64_DIRECT_ENTRY && !ELF_HELPERS.has(symbol.name)
+			: symbol.name === definition
+				? addend === DefinitionField.state || addend === DefinitionField.cells
+				: addend === DefinitionField.cells && referencedRows.has(symbol.name);
 	for (const entry of relocations) {
 		const { offset, type, symbol } = entry;
 		if (
 			offset % 4 !== 0 ||
 			offset < 0 ||
 			offset >= codeSize ||
-			(entry.addend !== 0 &&
-				(type !== Arm64RelocationType.branch26 ||
-					entry.addend !== ARM64_DIRECT_ENTRY ||
-					ELF_HELPERS.has(symbol.name)))
+			(entry.addend !== 0 && !isAddend(entry))
 		)
 			fail(`invalid code relocation at ${offset}`);
 		const word = data.getUint32(text.offset + offset, true);
@@ -234,7 +238,17 @@ export function verifyArm64ElfObject(
 					fail(`invalid CALL26 at ${offset}`);
 				break;
 			case Arm64RelocationType.page21:
-				checkAddressPair(offset, "page21", isAdrp(word), offset + 4, "pageoff12");
+				checkAddressPair(
+					offset,
+					"page21",
+					isAdrp(word),
+					offset + 4,
+					entry.addend === 0 ? "pageoff12" : "loadoff12",
+				);
+				break;
+			case Arm64RelocationType.loadoff12:
+				if (entry.addend === 0) fail(`load at ${offset} reads no state`);
+				checkAddressPair(offset, "loadoff12", isLoadSigned32(word), offset - 4, "page21");
 				break;
 			case Arm64RelocationType.pageoff12:
 				if (isLayoutSymbol(symbol.name)) {
@@ -249,16 +263,17 @@ export function verifyArm64ElfObject(
 
 		function checkAddressPair(
 			at: number,
-			kind: "page21" | "pageoff12",
+			kind: "page21" | "pageoff12" | "loadoff12",
 			validInstruction: boolean,
 			otherAt: number,
-			other: "page21" | "pageoff12",
+			other: "page21" | "pageoff12" | "loadoff12",
 		): void {
 			const matching = byOffset.get(otherAt);
 			if (
 				!validInstruction ||
 				matching?.type !== Arm64RelocationType[other] ||
-				matching.symbol !== symbol
+				matching.symbol !== symbol ||
+				matching.addend !== entry.addend
 			)
 				fail(`${kind} at ${at} has no matching ${other}`);
 		}

@@ -533,22 +533,23 @@ int main(void) {
         return 1;
     }
 #endif
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    bool passed = hash_algorithms_follow_string_length_and_encoding(&vm)
-        && short_chains_reuse_their_intermediate(&vm)
-        && unit_appends_keep_bounded_height(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    bool passed = hash_algorithms_follow_string_length_and_encoding(vm)
+        && short_chains_reuse_their_intermediate(vm)
+        && unit_appends_keep_bounded_height(vm);
     for (usize construction = 0; construction < 4 && passed; construction++) {
-        passed = traversal_and_balancing(&vm, 257, construction)
-            && traversal_and_balancing(&vm, 1024, construction);
+        passed = traversal_and_balancing(vm, 257, construction)
+            && traversal_and_balancing(vm, 1024, construction);
     }
-    passed = passed && cached_append_hash_and_terminal_weight(&vm)
-        && cached_piece_prepends_keep_hashing_bounded(&vm)
-        && alternating_sides_of_a_large_leaf(&vm)
-        && rope_shape_keys_share_and_survive_collection(&vm, 1024)
-        && full_hash_collisions_preserve_key_identity(&vm)
-        && leaf_cache_survives_materialization_and_collection(&vm);
-    mal_vm_free(&vm);
+    passed = passed && cached_append_hash_and_terminal_weight(vm)
+        && cached_piece_prepends_keep_hashing_bounded(vm)
+        && alternating_sides_of_a_large_leaf(vm)
+        && rope_shape_keys_share_and_survive_collection(vm, 1024)
+        && full_hash_collisions_preserve_key_identity(vm)
+        && leaf_cache_survives_materialization_and_collection(vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     if (!passed) return 1;
     puts("string-rope-followups PASS");
     return 0;

@@ -43,33 +43,34 @@ int main(int argc, char **argv) {
     mal_gc_test_precise_stack_roots = true;
     bool pointer_values = argc == 2 && strcmp(argv[1], "pointer") == 0;
     if (argc != 1 && !pointer_values) return 1;
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    if (mal_gc_worker_limit(&vm) == 0) {
-        mal_vm_free(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    if (mal_gc_worker_limit(vm) == 0) {
+        mal_vm_free(vm);
+        mal_vm_release(vm, &mal_runtime_image);
         puts("gc-snapshot-object SKIP");
         return 0;
     }
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, count_finalized);
     MalKey first = mal_key_from_value(mal_value_from_string(
-        mal_string_new_ascii(&vm.heap, (const byte *) "first", 5)));
+        mal_string_new_ascii(&vm->heap, (const byte *) "first", 5)));
     MalKey second = mal_key_from_value(mal_value_from_string(
-        mal_string_new_ascii(&vm.heap, (const byte *) "second", 6)));
+        mal_string_new_ascii(&vm->heap, (const byte *) "second", 6)));
     MalKey scalar_keys[8];
     MalObject *shared_values[8] = {0};
     for (usize i = 0; i < countof(scalar_keys); ++i) {
         char name[16];
         int length = snprintf(name, sizeof(name), "scalar%zu", i);
         scalar_keys[i] = mal_key_from_value(mal_value_from_string(
-            mal_string_new_ascii(&vm.heap, (const byte *) name, (usize) length)));
-        if (pointer_values) shared_values[i] = mal_object_new(&vm.heap, nullptr);
+            mal_string_new_ascii(&vm->heap, (const byte *) name, (usize) length)));
+        if (pointer_values) shared_values[i] = mal_object_new(&vm->heap, nullptr);
     }
     MalValue roots[40];
     MalObject *owners[40];
     for (usize i = 0; i < countof(roots); ++i) {
-        owners[i] = mal_object_new(&vm.heap, nullptr);
-        MalObject *first_child = mal_object_new(&vm.heap, nullptr);
-        MalObject *second_child = mal_object_new(&vm.heap, nullptr);
+        owners[i] = mal_object_new(&vm->heap, nullptr);
+        MalObject *first_child = mal_object_new(&vm->heap, nullptr);
+        MalObject *second_child = mal_object_new(&vm->heap, nullptr);
         if (i == 0) {
             paused_owner = owners[i];
             overwritten_target = first_child;
@@ -88,17 +89,17 @@ int main(int argc, char **argv) {
     mal_gc_root(&span, roots, (i32) countof(roots));
     // Helpers read only old objects, and the cycle's last minor reclaims young snapshot
     // cells nothing reaches any more: promote the graph first.
-    mal_gc_collect(&vm);
+    mal_gc_collect(vm);
     mal_gc_test_trace_snapshot_hook = pause_owner_trace;
     mal_gc_test_trace_object_hook = pause_owner_trace;
 
-    vm.heap.next_gc_at = 1;
+    vm->heap.next_gc_at = 1;
     mal_gc_poll = true;
-    mal_gc_safepoint(&vm);
+    mal_gc_safepoint(vm);
     if (!mal_gc_marking_active) return 2;
     time_t deadline = time(nullptr) + 30;
     while (!worker_entered && time(nullptr) < deadline) {
-        mal_gc_safepoint(&vm);
+        mal_gc_safepoint(vm);
         pthread_mutex_lock(&gate_mutex);
         if (!worker_entered) {
             struct timespec worker_deadline;
@@ -109,13 +110,13 @@ int main(int argc, char **argv) {
         pthread_mutex_unlock(&gate_mutex);
     }
     if (!worker_entered) return 3;
-    if (mal_heap_mark_is_current(untouched_target->header.mark, vm.heap.mark_color)) return 4;
+    if (mal_heap_mark_is_current(untouched_target->header.mark, vm->heap.mark_color)) return 4;
 
-    MalObject *replacement = mal_object_new(&vm.heap, nullptr);
-    MalObject *new_property = mal_object_new(&vm.heap, nullptr);
-    MalObject *indexed = mal_object_new(&vm.heap, nullptr);
+    MalObject *replacement = mal_object_new(&vm->heap, nullptr);
+    MalObject *new_property = mal_object_new(&vm->heap, nullptr);
+    MalObject *indexed = mal_object_new(&vm->heap, nullptr);
     MalKey third = mal_key_from_value(mal_value_from_string(
-        mal_string_new_ascii(&vm.heap, (const byte *) "third", 5)));
+        mal_string_new_ascii(&vm->heap, (const byte *) "third", 5)));
     if (!mal_object_set(paused_owner, first, mal_value_from_object(replacement)) ||
         !mal_object_set(paused_owner, third, mal_value_from_object(new_property)) ||
         !mal_object_set(paused_owner, mal_key_index(0), mal_value_from_object(indexed))) return 5;
@@ -133,12 +134,12 @@ int main(int argc, char **argv) {
     pthread_mutex_unlock(&gate_mutex);
 
     deadline = time(nullptr) + 30;
-    while (mal_gc_cycle_active(&vm) && time(nullptr) < deadline) {
-        mal_gc_safepoint(&vm);
+    while (mal_gc_cycle_active(vm) && time(nullptr) < deadline) {
+        mal_gc_safepoint(vm);
         sched_yield();
     }
-    if (mal_gc_cycle_active(&vm) || overwritten_finalized != 0 || untouched_finalized != 0) return 6;
-    mal_gc_collect(&vm);
+    if (mal_gc_cycle_active(vm) || overwritten_finalized != 0 || untouched_finalized != 0) return 6;
+    mal_gc_collect(vm);
     MalPropertyLookup kept = mal_object_get_own(paused_owner, second);
     MalPropertyLookup new_first = mal_object_get_own(paused_owner, first);
     MalPropertyLookup new_third = mal_object_get_own(paused_owner, third);
@@ -156,7 +157,8 @@ int main(int argc, char **argv) {
     mal_gc_test_trace_snapshot_hook = nullptr;
     mal_gc_test_trace_object_hook = nullptr;
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, nullptr);
-    mal_vm_free(&vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     puts("gc-snapshot-object PASS");
     return 0;
 }

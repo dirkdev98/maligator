@@ -61,11 +61,11 @@ static void run(MalVm *vm, const char *name) {
 
 int main(void) {
     const char *name = getenv("MAL_OPERATION_CLAIM_CASE");
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    MalCallable *entry = mal_vm_create_callable(&vm, 0);
-    mal_vm_run(&vm, entry);
-    if (vm.completion.kind == MAL_COMPLETION_THROW) return 1;
-    if (name != nullptr) run(&vm, name);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    MalCallable *entry = mal_vm_create_callable(vm, 0);
+    mal_vm_run(vm, entry);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return 1;
+    if (name != nullptr) run(vm, name);
     return 2;
 }

@@ -19,13 +19,13 @@ static void count_finalized(MalHeapHeader *cell) {
 int main(void) {
     // Every value here is rooted explicitly; stale C locals must not retain cells.
     mal_gc_test_precise_stack_roots = true;
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, count_finalized);
     MalArrayObject *arrays[8];
     MalValue roots[8];
     for (usize i = 0; i < countof(arrays); i++) {
-        arrays[i] = mal_array_object_new(&vm.heap, nullptr);
+        arrays[i] = mal_array_object_new(&vm->heap, nullptr);
         roots[i] = mal_value_from_array_object(arrays[i]);
         for (u32 index = 0; index < 4; index++) {
             if (!mal_array_object_fresh_dense_append(
@@ -35,11 +35,11 @@ int main(void) {
     // An array that already holds an object takes another way to its card than one of Numbers.
     for (usize i = 5; i < countof(arrays); i++) {
         if (!mal_array_object_fresh_dense_append(
-            arrays[i], mal_value_from_object(mal_object_new(&vm.heap, nullptr)))) return 1;
+            arrays[i], mal_value_from_object(mal_object_new(&vm->heap, nullptr)))) return 1;
     }
     MalRootSpan span;
     mal_gc_root(&span, roots, (i32) countof(roots));
-    mal_gc_collect(&vm);
+    mal_gc_collect(vm);
     for (usize i = 0; i < countof(arrays); i++) {
         if (!mal_heap_mark_is_old(arrays[i]->object.header.mark)) return 2;
     }
@@ -48,16 +48,16 @@ int main(void) {
     // A minor that traces the array through its card moves its scan frontier to the end,
     // so the next young append records a range starting there.
     if (!mal_array_object_fresh_dense_append(
-        arrays[4], mal_value_from_object(mal_object_new(&vm.heap, nullptr))) ||
+        arrays[4], mal_value_from_object(mal_object_new(&vm->heap, nullptr))) ||
         !mal_array_object_fresh_dense_append(
-        arrays[7], mal_value_from_object(mal_object_new(&vm.heap, nullptr)))) return 2;
-    vm.heap.next_gc_at = 1;
+        arrays[7], mal_value_from_object(mal_object_new(&vm->heap, nullptr)))) return 2;
+    vm->heap.next_gc_at = 1;
     mal_gc_poll = true;
-    mal_gc_safepoint(&vm);
+    mal_gc_safepoint(vm);
     if (arrays[4]->minor_scan_start != arrays[4]->dense_count ||
         arrays[7]->minor_scan_start != arrays[7]->dense_count) return 2;
     for (usize i = 0; i < countof(targets); i++) {
-        targets[i] = mal_object_new(&vm.heap, nullptr);
+        targets[i] = mal_object_new(&vm->heap, nullptr);
     }
 
     mal_array_object_dense_fill(arrays[0], 1, 2, mal_value_from_object(targets[0]));
@@ -96,21 +96,22 @@ int main(void) {
         if (owners[i]->elements[positions[i]] != mal_value_from_object(targets[i])) return 5;
     }
 
-    vm.heap.next_gc_at = 1;
+    vm->heap.next_gc_at = 1;
     mal_gc_poll = true;
-    mal_gc_safepoint(&vm);
+    mal_gc_safepoint(vm);
     for (usize i = 0; i < countof(targets); i++) {
         if (finalized[i] != 0 ||
             owners[i]->elements[positions[i]] != mal_value_from_object(targets[i])) return 6;
     }
 
     mal_gc_unroot(&span);
-    mal_gc_collect(&vm);
+    mal_gc_collect(vm);
     for (usize i = 0; i < countof(targets); i++) {
         if (finalized[i] != 1) return 7;
     }
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, nullptr);
-    mal_vm_free(&vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     puts("gc-dense-card-moves PASS");
     return 0;
 }

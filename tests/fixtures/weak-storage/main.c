@@ -200,15 +200,18 @@ int main(void) {
     // Every value here is rooted explicitly; stale C locals must not retain cells.
     mal_gc_test_precise_stack_roots = true;
     mal_gc_test_worker_limit_hook = no_workers;
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    vm.heap.next_gc_at = SIZE_MAX;
-    if (check_delete_barrier(&vm)) return 1;
-    mal_vm_free(&vm);
-    mal_vm_init(&vm, &mal_runtime_image);
-    vm.heap.next_gc_at = SIZE_MAX;
-    if (check_storage(&vm) || check_collisions(&vm) || check_gc(&vm)) return 1;
-    mal_vm_free(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    vm->heap.next_gc_at = SIZE_MAX;
+    if (check_delete_barrier(vm)) return 1;
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
+    vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    vm->heap.next_gc_at = SIZE_MAX;
+    if (check_storage(vm) || check_collisions(vm) || check_gc(vm)) return 1;
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     mal_gc_test_worker_limit_hook = nullptr;
     puts("weak-storage ABI PASS");
     return 0;

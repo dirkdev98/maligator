@@ -1286,7 +1286,8 @@ class PatchPlan {
 					target >= 0 || relocation.symbol === SITE_SYMBOL
 						? undefined
 						: (this.#image.symbols.get(relocation.symbol)?.address ??
-							decline(`the image lacks ${relocation.symbol}`)),
+								decline(`the image lacks ${relocation.symbol}`)) +
+							(kind === PAGE ? (relocation.addend ?? 0) : 0),
 				symbol: relocation.symbol,
 			});
 		}
@@ -1545,9 +1546,9 @@ class PatchPlan {
 			if (relocation.type === RelocationType.branch26)
 				encoded = a.encodeBl(site, target + (relocation.addend ?? 0));
 			else if (relocation.type === RelocationType.page21 && a.isAdrp(word))
-				encoded = a.encodeAdrp(word, site, target);
-			else if (relocation.type === RelocationType.pageoff12 && a.isAddImm(word))
-				encoded = a.encodeAddLow(word, target);
+				encoded = a.encodeAdrp(word, site, target + (relocation.addend ?? 0));
+			else if (relocation.type === RelocationType.pageoff12 && a.isLowHalf(word))
+				encoded = a.encodeLow(word, target + (relocation.addend ?? 0));
 			else decline(`${symbol} has a relocation a patch cannot apply`);
 			code.writeUInt32LE(
 				encoded ?? decline(`${symbol} cannot reach ${relocation.symbol}`),
@@ -1721,8 +1722,8 @@ function decodeSite(
 	if (site.kind !== PAGE)
 		return a.isBl(word) ? a.blTarget(word, at) - branchEntryOffset(site.kind) : undefined;
 	const add = code.readUInt32LE(site.offset + 4);
-	return a.isAdrp(word) && a.isAddImm(add)
-		? a.addTarget(add, a.adrpTarget(word, at))
+	return a.isAdrp(word) && a.isLowHalf(add)
+		? a.lowTarget(add, a.adrpTarget(word, at))
 		: undefined;
 }
 
@@ -1750,7 +1751,7 @@ function encodeSite(
 		site.offset,
 	);
 	code.writeUInt32LE(
-		a.encodeAddLow(code.readUInt32LE(site.offset + 4), target),
+		a.encodeLow(code.readUInt32LE(site.offset + 4), target),
 		site.offset + 4,
 	);
 }

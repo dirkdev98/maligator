@@ -171,8 +171,8 @@ static void inventory_snapshot(MalVm *vm, const char *phase) {
 }
 
 int main(int argc, char **argv) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
     inventory_sentinel = mal_value_new_undefined();
     MalRootSpan sentinel_root;
     mal_gc_root(&sentinel_root, &inventory_sentinel, 1);
@@ -181,44 +181,47 @@ int main(int argc, char **argv) {
         digits[countof(digits) - 1] = 1;
         for (i32 sign = 1; sign >= -1; sign--) {
             inventory_sentinel = mal_value_from_bigint(mal_bigint_from_digits(
-                &vm.heap, sign < 0 ? -1 : 1, digits, sign == 0 ? 0 : countof(digits)));
-            if (vm.completion.kind == MAL_COMPLETION_THROW) abort();
-            inventory_value(&vm, inventory_sentinel);
+                &vm->heap, sign < 0 ? -1 : 1, digits, sign == 0 ? 0 : countof(digits)));
+            if (vm->completion.kind == MAL_COMPLETION_THROW) abort();
+            inventory_value(vm, inventory_sentinel);
             putchar('\n');
         }
         mal_gc_unroot(&sentinel_root);
-        mal_vm_free(&vm);
+        mal_vm_free(vm);
+        mal_vm_release(vm, &mal_runtime_image);
         return 0;
     }
     if (argc > 1 && strcmp(argv[1], "--check-no-getter") == 0) {
-        inventory_sentinel = mal_value_from_object(mal_object_new(&vm.heap, nullptr));
+        inventory_sentinel = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
         MalValue getter = mal_value_from_object((MalObject *) mal_native_function_object_new(
-            &vm.heap, mal_value_to_object(vm.intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-            mal_intrinsic_ascii(&vm, "forbidden"), inventory_forbidden_accessor));
+            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+            mal_intrinsic_ascii(vm, "forbidden"), inventory_forbidden_accessor));
         MalRootSpan getter_root;
         mal_gc_root(&getter_root, &getter, 1);
         MalPropertyDesc desc = mal_intrinsic_accessor_desc(getter, getter, MAL_PROPERTY_CONFIGURABLE);
-        if (mal_object_define_own(mal_value_to_object(inventory_sentinel), mal_intrinsic_string_key(&vm, "trap"), &desc) != MAL_DEFINE_OWN_APPLIED) abort();
+        if (mal_object_define_own(mal_value_to_object(inventory_sentinel), mal_intrinsic_string_key(vm, "trap"), &desc) != MAL_DEFINE_OWN_APPLIED) abort();
         mal_gc_unroot(&getter_root);
     }
-    inventory_snapshot(&vm, "language-initialized");
-    if (mal_host_attach(&vm) == nullptr) {
+    inventory_snapshot(vm, "language-initialized");
+    if (mal_host_attach(vm) == nullptr) {
         mal_gc_unroot(&sentinel_root);
-        mal_vm_free(&vm);
+        mal_vm_free(vm);
+        mal_vm_release(vm, &mal_runtime_image);
         return 2;
     }
     // The image's install table applies its host personality.
-    mal_atomics_async_install(&vm, false);
+    mal_atomics_async_install(vm, false);
     MalHostLaunchContext launch = {
         .argc = argc,
         .argv = argv,
         .script_path = mal_runtime_image.entry_path,
     };
-    mal_vm_run_host_installs(&vm, &launch);
-    inventory_snapshot(&vm, "host-installed");
-    mal_host_timers_free(&vm);
-    mal_host_detach(&vm);
+    mal_vm_run_host_installs(vm, &launch);
+    inventory_snapshot(vm, "host-installed");
+    mal_host_timers_free(vm);
+    mal_host_detach(vm);
     mal_gc_unroot(&sentinel_root);
-    mal_vm_free(&vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     return 0;
 }

@@ -45,6 +45,7 @@ const MalPocComponent mal_poc_component = {
     .definitions_start = component_rows_start,
     .definitions_end = component_rows_end,
     .function_capacity = MAL_RUNTIME_COMPILER_FUNCTIONS,
+    .state_capacity = MAL_RUNTIME_COMPILER_STATE_BYTES,
 };
 
 /* The rows the component was compiled against, in table order, up to a null. */

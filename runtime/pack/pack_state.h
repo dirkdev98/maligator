@@ -5,9 +5,9 @@
 
 /* What a range of definitions owns in one isolate. */
 typedef struct MalPocDefinitionState {
-    /* Every definition's state block, in one allocation. */
-    byte *blocks;
-    /* The module cells of every definition that has some. */
+    /* What an allocation has of the two below, or null where they are in front of the VM. */
+    byte *allocated;
+    /* The module cells of every definition that has some, before all state blocks. */
     MalValue *cells;
     i32 cell_count;
 } MalPocDefinitionState;
@@ -41,10 +41,7 @@ typedef struct MalPocIsolateState {
     /* What the component's definitions own, once this isolate added it. */
     MalPocDefinitionState component;
 #endif
-    /*
-     * Module cells, addressed through the owner's definition index. Generated code reads
-     * this at MAL_POC_STATE_MODULE_CELLS_OFFSET from `blocks`.
-     */
+    /* Module cells, addressed through the owner's definition index. */
     MalValue **module_cells;
     MalPocDefinitionState own;
     /* What this struct and the arrays it owns allocated. */
@@ -66,6 +63,8 @@ typedef struct MalPocComponent {
     byte *definitions_end;
     /* The functions it was compiled to. The linker leaves out those nothing refers to. */
     i32 function_capacity;
+    /* The bytes that their state blocks and module cells take. */
+    i32 state_capacity;
 } MalPocComponent;
 
 /* Empty unless the link has a component, whose own definition replaces it. */

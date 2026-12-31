@@ -292,15 +292,16 @@ int main(int argc, char **argv) {
     mal_gc_test_worker_limit_hook = no_workers;
     // Every value here is rooted explicitly; stale C locals must not retain cells.
     mal_gc_test_precise_stack_roots = true;
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
     bool satb = argc == 2 && strcmp(argv[1], "satb") == 0;
-    bool ok = satb ? overwritten_key_survives_snapshot(&vm) :
-        flat_representatives_and_old_keys(&vm) && query_graphs_are_not_retained(&vm) &&
-        oversized_owned_queries_are_not_retained(&vm) &&
-        collisions_growth_and_clear(&vm);
-    if (vm.completion.kind != MAL_COMPLETION_NORMAL) ok = false;
-    mal_vm_free(&vm);
+    bool ok = satb ? overwritten_key_survives_snapshot(vm) :
+        flat_representatives_and_old_keys(vm) && query_graphs_are_not_retained(vm) &&
+        oversized_owned_queries_are_not_retained(vm) &&
+        collisions_growth_and_clear(vm);
+    if (vm->completion.kind != MAL_COMPLETION_NORMAL) ok = false;
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     mal_gc_test_worker_limit_hook = nullptr;
     if (ok) puts("map-string-representative PASS");
     return ok ? 0 : 1;

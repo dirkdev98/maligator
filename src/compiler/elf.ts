@@ -61,6 +61,7 @@ export const Arm64RelocationType = {
 	pageoff12: 277,
 	jump26: 282,
 	branch26: 283,
+	loadoff12: 285,
 } as const;
 
 const OBJECT_RELOCATIONS = {

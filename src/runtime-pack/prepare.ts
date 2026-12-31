@@ -1129,6 +1129,7 @@ function prepareRuntimeCompiler(
 		path.join(scratch, "runtime_compiler_component.h"),
 		[
 			`#define MAL_RUNTIME_COMPILER_FUNCTIONS ${component.functions}`,
+			`#define MAL_RUNTIME_COMPILER_STATE_BYTES ${component.stateBytes}`,
 			`#define MAL_RUNTIME_COMPILER_INSTALLERS ${strings(component.installers)}`,
 			"",
 		].join("\n"),

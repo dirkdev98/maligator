@@ -191,29 +191,29 @@ int main(void) {
     mal_gc_test_worker_limit_hook = no_workers;
     // Every value here is rooted explicitly; stale C locals must not retain cells.
     mal_gc_test_precise_stack_roots = true;
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    vm.heap.next_gc_at = (usize) -1;
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    vm->heap.next_gc_at = (usize) -1;
     int filter_result = check_table_filter();
     if (filter_result != 0) return filter_result;
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, count_finalized);
 
-    MalWeakMapObject *map = mal_weak_map_object_new(&vm.heap, nullptr);
+    MalWeakMapObject *map = mal_weak_map_object_new(&vm->heap, nullptr);
     MalValue root = mal_value_from_object(&map->object);
     MalRootSpan span;
     mal_gc_root(&span, &root, 1);
     for (usize i = 0; i < ENTRY_COUNT; ++i) {
-        MalObject *key = mal_object_new(&vm.heap, nullptr);
-        MalObject *value = mal_object_new(&vm.heap, nullptr);
+        MalObject *key = mal_object_new(&vm->heap, nullptr);
+        MalObject *value = mal_object_new(&vm->heap, nullptr);
         track(key);
         track(value);
         mal_weak_map_object_set(map, mal_value_from_object(key), mal_value_from_object(value));
     }
 
-    vm.heap.next_gc_at = 1;
+    vm->heap.next_gc_at = 1;
     mal_gc_poll = true;
-    mal_gc_safepoint(&vm);
-    if (!mal_gc_marking_active || !mal_gc_finish_pending_cycle(&vm)) return 1;
+    mal_gc_safepoint(vm);
+    if (!mal_gc_marking_active || !mal_gc_finish_pending_cycle(vm)) return 1;
     if (mal_weak_map_object_size(map) != 0) return 2;
     usize finalized = 0;
     for (usize i = 0; i < countof(tracked); ++i) {
@@ -225,9 +225,10 @@ int main(void) {
 
     mal_gc_unroot(&span);
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, nullptr);
-    int result = check_sparse_churn(&vm);
+    int result = check_sparse_churn(vm);
     if (result != 0) return result;
-    mal_vm_free(&vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     mal_gc_test_worker_limit_hook = nullptr;
     puts("gc-weak-cleanup PASS");
     return 0;

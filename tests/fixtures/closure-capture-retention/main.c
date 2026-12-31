@@ -110,13 +110,15 @@ int main(void) {
     mal_gc_test_worker_limit_hook = no_workers;
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, count_finalized);
 
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    int result = check_retention(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    int result = check_retention(vm);
     if (result == 0) {
-        mal_vm_free(&vm);
-        mal_vm_init(&vm, &mal_runtime_image);
-        result = check_capture_store_barriers(&vm);
+        mal_vm_free(vm);
+        mal_vm_release(vm, &mal_runtime_image);
+        vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+        mal_vm_init(vm, &mal_runtime_image);
+        result = check_capture_store_barriers(vm);
     }
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, nullptr);
     mal_gc_test_worker_limit_hook = nullptr;
@@ -124,7 +126,8 @@ int main(void) {
         fprintf(stderr, "closure-capture-retention failed at %d\n", result);
         return result;
     }
-    mal_vm_free(&vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     puts("closure-capture-retention PASS");
     return 0;
 }

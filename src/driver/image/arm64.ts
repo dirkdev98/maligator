@@ -52,11 +52,23 @@ export function encodeAdrp(
 	);
 }
 
-export function addTarget(word: number, page: number): number {
-	return page + ((word >>> 10) & 0xfff);
+/** LDRSW x<t>, [x<n>, #imm12 * 4], the other low half. */
+function isLoadSigned32(word: number): boolean {
+	return (word & 0xffc00000) >>> 0 === 0xb9800000;
 }
 
-/** Rewrites the immediate of an ADD to `target`'s offset within its page. */
-export function encodeAddLow(word: number, target: number): number {
-	return ((word & ~(0xfff << 10)) | ((target % PAGE) << 10)) >>> 0;
+/** Whether `word` can complete an ADRP. */
+export function isLowHalf(word: number): boolean {
+	return isAddImm(word) || isLoadSigned32(word);
+}
+
+/** The address that the low half `word` of a pair adds up to from `page`. */
+export function lowTarget(word: number, page: number): number {
+	return page + ((word >>> 10) & 0xfff) * (isLoadSigned32(word) ? 4 : 1);
+}
+
+/** Rewrites the immediate of a low half to `target`'s offset within its page. */
+export function encodeLow(word: number, target: number): number {
+	const low = (target % PAGE) / (isLoadSigned32(word) ? 4 : 1);
+	return ((word & ~(0xfff << 10)) | (low << 10)) >>> 0;
 }

@@ -515,9 +515,9 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.address(to, symbol);
 	}
 
-	loadSymbol32(to: General, symbol: string, offset: number): void {
-		this.symbolAddress(to, symbol);
-		this.load32(to, to, offset);
+	addressFromVm(to: General, symbol: string, offset: number): void {
+		this.loadSigned32At(to, symbol, offset);
+		this.add64(to, VM, to);
 	}
 
 	branchUnlessLayout(

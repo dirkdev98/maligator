@@ -99,18 +99,18 @@ static void worker(void *arg) {
 }
 
 int main(void) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    mal_host_attach(&vm);
-    json_vm = &vm;
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    mal_host_attach(vm);
+    json_vm = vm;
     for (usize i = 0; i < sizeof(held) / sizeof(*held); i++) held[i] = mal_value_new_undefined();
     MalRootSpan roots;
     mal_gc_root(&roots, held, sizeof(held) / sizeof(*held));
     held[0] = mal_value_from_i32(0);
     usize depth = JSON_TEST_DEPTH;
     for (usize i = 0; i < depth; i++) {
-        held[4] = mal_value_from_object(mal_intrinsic_new_object(&vm));
-        mal_intrinsic_define_data(&vm, mal_value_to_object(held[4]), "next", held[0],
+        held[4] = mal_value_from_object(mal_intrinsic_new_object(vm));
+        mal_intrinsic_define_data(vm, mal_value_to_object(held[4]), "next", held[0],
             MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
         held[0] = held[4];
     }
@@ -119,27 +119,28 @@ int main(void) {
     for (usize i = 0; i < depth; i++) memcpy(text + i * 8, "{\"next\":", 8);
     text[depth * 8] = '0';
     memset(text + depth * 8 + 1, '}', depth);
-    held[1] = mal_value_from_string(mal_string_new_ascii(&vm.heap, text, depth * 9 + 1));
+    held[1] = mal_value_from_string(mal_string_new_ascii(&vm->heap, text, depth * 9 + 1));
     memset(text, '[', depth);
     text[depth] = '0';
     memset(text + depth + 1, ']', depth);
-    held[2] = mal_value_from_string(mal_string_new_ascii(&vm.heap, text, depth * 2 + 1));
+    held[2] = mal_value_from_string(mal_string_new_ascii(&vm->heap, text, depth * 2 + 1));
     free(text);
-    held[3] = mal_value_from_string(mal_intrinsic_ascii(&vm, "{\"first\":0,\"later\":1}"));
+    held[3] = mal_value_from_string(mal_intrinsic_ascii(vm, "{\"first\":0,\"later\":1}"));
     held[5] = mal_value_from_native_function_object(mal_native_function_object_new_arity(
-        &vm.heap, mal_value_to_object(vm.intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(&vm, "identity"), 3, identity));
-    held[6] = vm.intrinsics[MAL_INTRINSIC_JSON];
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_intrinsic_ascii(vm, "identity"), 3, identity));
+    held[6] = vm->intrinsics[MAL_INTRINSIC_JSON];
 
     MalScheduler scheduler;
-    mal_sched_init(&scheduler, &vm);
+    mal_sched_init(&scheduler, vm);
     mal_sched_spawn(&scheduler, worker, nullptr);
     mal_sched_run(&scheduler);
     mal_sched_shutdown();
     mal_gc_unroot(&roots);
-    mal_gc_collect(&vm);
-    mal_host_detach(&vm);
-    mal_vm_free(&vm);
+    mal_gc_collect(vm);
+    mal_host_detach(vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     puts(failed == 0 ? "json-fiber PASS" : "json-fiber FAIL");
     return failed != 0;
 }

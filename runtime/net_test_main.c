@@ -79,12 +79,12 @@ static void client_fiber(void *arg) {
 }
 
 int main(void) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    mal_host_attach(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    mal_host_attach(vm);
 
     MalScheduler sched;
-    mal_sched_init(&sched, &vm);
+    mal_sched_init(&sched, vm);
 
     g_listen_fd = mal_net_listen("127.0.0.1", 0, 16);
     bool listen_ok = g_listen_fd >= 0;
@@ -120,8 +120,9 @@ int main(void) {
     printf("nettest: port=%u server_ok=%d client_ok=%d\n", g_port, g_server_ok, g_client_ok);
     printf("nettest PASS %d/%d\n", passed, total);
 
-    mal_gc_collect(&vm);
-    mal_host_detach(&vm);
-    mal_vm_free(&vm);
+    mal_gc_collect(vm);
+    mal_host_detach(vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     return passed == total ? 0 : 1;
 }

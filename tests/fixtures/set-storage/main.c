@@ -353,14 +353,15 @@ static int check_empty_release(MalVm *vm) {
 }
 
 int main(void) {
-    MalVm vm;
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
     // Every value here is rooted explicitly; stale C locals must not retain cells.
     mal_gc_test_precise_stack_roots = true;
-    mal_vm_init(&vm, &mal_runtime_image);
-    vm.heap.next_gc_at = (usize) -1;
-    if (check_storage(&vm) || check_clusters(&vm) || check_tagged_tombstones(&vm) ||
-        check_bytes(&vm) || check_gc(&vm) || check_empty_release(&vm)) return 1;
-    mal_vm_free(&vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    vm->heap.next_gc_at = (usize) -1;
+    if (check_storage(vm) || check_clusters(vm) || check_tagged_tombstones(vm) ||
+        check_bytes(vm) || check_gc(vm) || check_empty_release(vm)) return 1;
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     puts("set-storage ABI PASS");
     return 0;
 }

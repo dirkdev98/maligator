@@ -50,20 +50,21 @@ done:
 }
 
 int main(void) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    MalCallable *entry = mal_vm_create_callable(&vm, 0);
-    mal_vm_run(&vm, entry);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    MalCallable *entry = mal_vm_create_callable(vm, 0);
+    mal_vm_run(vm, entry);
     mal_vm_free_callable(entry);
-    bool ok = vm.completion.kind == MAL_COMPLETION_NORMAL;
+    bool ok = vm->completion.kind == MAL_COMPLETION_NORMAL;
     const f64 i32_values[3] = {2147483647.0, 2147483648.0, 2147483649.0};
     const f64 rounded_values[3] = {9007199254740991.0, 9007199254740992.0, 9007199254740992.0};
     const byte *methods[] = {"map", "filter", "flatMap"};
     for (i32 kind = 0; kind < 3 && ok; kind++) {
-        ok = boundary(&vm, methods[kind], i32_values[0], i32_values) &&
-            boundary(&vm, methods[kind], rounded_values[0], rounded_values);
+        ok = boundary(vm, methods[kind], i32_values[0], i32_values) &&
+            boundary(vm, methods[kind], rounded_values[0], rounded_values);
     }
-    mal_vm_free(&vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     if (!ok) { fputs("iterator callback boundary failure\n", stderr); return 1; }
     puts("iterator-callback-boundaries PASS");
     return 0;

@@ -53,6 +53,7 @@ const RELOCATION_FORMS: Readonly<
 	branch26: { type: RelocationType.branch26, pcRelative: true, length: 2 },
 	page21: { type: RelocationType.page21, pcRelative: true, length: 2 },
 	pageoff12: { type: RelocationType.pageoff12, pcRelative: false, length: 2 },
+	loadoff12: { type: RelocationType.pageoff12, pcRelative: false, length: 2 },
 	// The offset in its page of an absolute symbol below 4096 is its value.
 	value12: { type: RelocationType.pageoff12, pcRelative: false, length: 2 },
 	subtractor32: { type: RelocationType.subtractor, pcRelative: false, length: 2 },
@@ -484,8 +485,12 @@ export function forEachRelocation(
 			)
 				throw new Error("unpaired Mach-O relocation addend");
 			info = view.getUint32(entry + 4, true);
-			if (info >>> 28 !== RelocationType.branch26)
-				throw new Error("Mach-O relocation addend without a branch");
+			if (
+				info >>> 28 !== RelocationType.branch26 &&
+				info >>> 28 !== RelocationType.page21 &&
+				info >>> 28 !== RelocationType.pageoff12
+			)
+				throw new Error("Mach-O relocation addend without an instruction");
 		}
 		const symbol =
 			(info & 0x08000000) !== 0 ? image.symbols[info & 0xffffff]?.name : undefined;

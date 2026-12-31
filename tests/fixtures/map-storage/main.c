@@ -472,12 +472,13 @@ static int check_copy_young_value(MalVm *vm) {
 int main(void) {
     // Every value here is rooted explicitly; stale C locals must not retain cells.
     mal_gc_test_precise_stack_roots = true;
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    vm.heap.next_gc_at = SIZE_MAX;
-    if (check_clear_during_mark(&vm) || check_storage(&vm) || check_transitions(&vm) || check_value_tombstones(&vm) || check_gc(&vm) || check_borrowed_keys(&vm) || check_empty_release(&vm) || check_iterator_pin_lifetime(&vm)) return 1;
-    if (check_copy_young_value(&vm)) return 1;
-    mal_vm_free(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    vm->heap.next_gc_at = SIZE_MAX;
+    if (check_clear_during_mark(vm) || check_storage(vm) || check_transitions(vm) || check_value_tombstones(vm) || check_gc(vm) || check_borrowed_keys(vm) || check_empty_release(vm) || check_iterator_pin_lifetime(vm)) return 1;
+    if (check_copy_young_value(vm)) return 1;
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     puts("map-storage ABI PASS");
     return 0;
 }

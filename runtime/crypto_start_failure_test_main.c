@@ -46,11 +46,11 @@ static i32 crypto_start_slow_derive(
 int main(int argc, char **argv) {
     setvbuf(stdout, nullptr, _IOLBF, 0);
 
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    mal_host_attach(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    mal_host_attach(vm);
 
-    MalHost *host = mal_host(&vm);
+    MalHost *host = mal_host(vm);
     MalArgon2Config config = {
         .worker_count = 1,
         .queue_capacity = 1,
@@ -59,30 +59,32 @@ int main(int argc, char **argv) {
     if (host == nullptr || !mal_argon2_configure(&host->argon2, &config)) {
         printf("FAIL: could not configure the argon2 pool\n");
         printf("RESULT 0/1\n");
-        mal_host_detach(&vm);
-        mal_vm_free(&vm);
+        mal_host_detach(vm);
+        mal_vm_free(vm);
+        mal_vm_release(vm, &mal_runtime_image);
         return 1;
     }
     // Consumed by the fixture's first call, which must reach its callback with
     // "Argon2 worker unavailable" rather than throwing.
     mal_argon2_test_fail_next_pool_start(&host->argon2);
 
-    MalObject *global_this = mal_value_to_object(vm.intrinsics[MAL_INTRINSIC_GLOBAL_THIS]);
-    mal_host_timers_install(&vm, global_this);
-    mal_node_immediates_install(&vm, global_this);
+    MalObject *global_this = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]);
+    mal_host_timers_install(vm, global_this);
+    mal_node_immediates_install(vm, global_this);
 
     MalHostLaunchContext launch = {.argc = argc, .argv = argv};
-    mal_vm_run_host_installs(&vm, &launch);
+    mal_vm_run_host_installs(vm, &launch);
 
-    MalCallable *callable = mal_vm_create_callable(&vm, 0);
-    mal_vm_run(&vm, callable);
-    mal_host_run_event_loop(&vm);
+    MalCallable *callable = mal_vm_create_callable(vm, 0);
+    mal_vm_run(vm, callable);
+    mal_host_run_event_loop(vm);
 
-    int code = vm.completion.kind == MAL_COMPLETION_THROW ? 1 : 0;
+    int code = vm->completion.kind == MAL_COMPLETION_THROW ? 1 : 0;
     mal_vm_free_callable(callable);
-    mal_node_immediates_free(&vm);
-    mal_host_timers_free(&vm);
-    mal_host_detach(&vm);
-    mal_vm_free(&vm);
+    mal_node_immediates_free(vm);
+    mal_host_timers_free(vm);
+    mal_host_detach(vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     return code;
 }

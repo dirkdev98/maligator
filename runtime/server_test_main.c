@@ -45,15 +45,15 @@ static void limits_handler(
 }
 
 int main(void) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    mal_host_attach(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    mal_host_attach(vm);
 
     bool limited = getenv("MAL_HTTP_TEST_LIMITS") != nullptr;
     MalHttpServer *server = limited
         ? mal_http_server_start_stream_handler(
-              &vm, "127.0.0.1", 0, 128, false, limits_handler, nullptr)
-        : mal_http_server_start(&vm, "127.0.0.1", 0);
+              vm, "127.0.0.1", 0, 128, false, limits_handler, nullptr)
+        : mal_http_server_start(vm, "127.0.0.1", 0);
     if (server == nullptr) {
         fprintf(stderr, "listen failed\n");
         return 1;
@@ -73,6 +73,6 @@ int main(void) {
     printf("PORT %u\n", mal_http_server_port(server));
     fflush(stdout);
 
-    mal_host_run_event_loop(&vm); // serves until killed (accept op always pending)
+    mal_host_run_event_loop(vm); // serves until killed (accept op always pending)
     return 0;
 }

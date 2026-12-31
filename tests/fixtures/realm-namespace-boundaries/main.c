@@ -257,49 +257,60 @@ static void run_entry(MalVm *vm) {
 }
 
 int main(void) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    run_entry(&vm);
-    bool ok = vm.completion.kind == MAL_COMPLETION_NORMAL &&
-        check_realms(&vm) && check_clock_realms(&vm) && check_utc_realms(&vm);
-    mal_vm_free(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    run_entry(vm);
+    bool ok = vm->completion.kind == MAL_COMPLETION_NORMAL &&
+        check_realms(vm) && check_clock_realms(vm) && check_utc_realms(vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     if (ok) {
-        mal_vm_init(&vm, &mal_runtime_image);
-        run_entry(&vm);
-        ok = vm.completion.kind == MAL_COMPLETION_NORMAL && check_primitive_realms(&vm);
-        mal_vm_free(&vm);
+        vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+        mal_vm_init(vm, &mal_runtime_image);
+        run_entry(vm);
+        ok = vm->completion.kind == MAL_COMPLETION_NORMAL && check_primitive_realms(vm);
+        mal_vm_free(vm);
+        mal_vm_release(vm, &mal_runtime_image);
     }
     if (ok) {
-        mal_vm_init(&vm, &mal_runtime_image);
-        run_entry(&vm);
-        ok = vm.completion.kind == MAL_COMPLETION_NORMAL && check_parse_realms(&vm);
-        mal_vm_free(&vm);
+        vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+        mal_vm_init(vm, &mal_runtime_image);
+        run_entry(vm);
+        ok = vm->completion.kind == MAL_COMPLETION_NORMAL && check_parse_realms(vm);
+        mal_vm_free(vm);
+        mal_vm_release(vm, &mal_runtime_image);
     }
     for (i32 index = 0; ok && index < 2; index++) {
-        mal_vm_init(&vm, &mal_runtime_image);
-        run_entry(&vm);
-        ok = vm.completion.kind == MAL_COMPLETION_NORMAL && check_number_conversion_realms(
-            &vm, index ? "realmParseInt" : "realmParseFloat",
+        vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+        mal_vm_init(vm, &mal_runtime_image);
+        run_entry(vm);
+        ok = vm->completion.kind == MAL_COMPLETION_NORMAL && check_number_conversion_realms(
+            vm, index ? "realmParseInt" : "realmParseFloat",
             index ? "realmReplaceParseInt" : "realmReplaceParseFloat",
             "realmNumberText",
             index != 0, index ? 42 : 42.5, index ? 67 : 61);
-        mal_vm_free(&vm);
+        mal_vm_free(vm);
+        mal_vm_release(vm, &mal_runtime_image);
     }
     if (ok) {
-        mal_vm_init(&vm, &mal_runtime_image);
-        run_entry(&vm);
-        ok = vm.completion.kind == MAL_COMPLETION_NORMAL && check_number_conversion_realms(
-            &vm, "realmConvertNumber", "realmReplaceConversion", "realmConversionText",
+        vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+        mal_vm_init(vm, &mal_runtime_image);
+        run_entry(vm);
+        ok = vm->completion.kind == MAL_COMPLETION_NORMAL && check_number_conversion_realms(
+            vm, "realmConvertNumber", "realmReplaceConversion", "realmConversionText",
             false, 42.5, 73);
-        mal_vm_free(&vm);
+        mal_vm_free(vm);
+        mal_vm_release(vm, &mal_runtime_image);
     }
     if (ok) {
-        mal_vm_init(&vm, &mal_runtime_image);
-        run_entry(&vm);
-        ok = vm.completion.kind == MAL_COMPLETION_NORMAL && check_number_conversion_realms(
-            &vm, "realmFormatNumber", "realmReplaceString", "realmConversionText",
+        vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+        mal_vm_init(vm, &mal_runtime_image);
+        run_entry(vm);
+        ok = vm->completion.kind == MAL_COMPLETION_NORMAL && check_number_conversion_realms(
+            vm, "realmFormatNumber", "realmReplaceString", "realmConversionText",
             false, 1, 0);
-        mal_vm_free(&vm);
+        mal_vm_free(vm);
+        mal_vm_release(vm, &mal_runtime_image);
     }
     if (!ok) { fputs("realm-namespace-boundaries failure\n", stderr); return 1; }
     puts("realm-namespace-boundaries PASS");

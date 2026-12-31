@@ -70,35 +70,37 @@ static void check_second_realm(MalVm *vm, void *data) {
 #endif
 
 int main(int argc, char **argv) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    if (mal_host_attach(&vm) == nullptr) {
-        mal_vm_free(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    if (mal_host_attach(vm) == nullptr) {
+        mal_vm_free(vm);
+        mal_vm_release(vm, &mal_runtime_image);
         return 4;
     }
     MalHostLaunchContext launch = {.argc = argc, .argv = argv};
     bool reverse = getenv("MAL_NODE_INSTALL_REVERSE") != nullptr;
     MalValue first[countof(companion_slots)];
     MalValue repeated[countof(companion_slots)];
-    install_fragmented(&vm, &launch, reverse);
-    read_companions(&vm, first);
-    install_fragmented(&vm, &launch, !reverse);
-    read_companions(&vm, repeated);
+    install_fragmented(vm, &launch, reverse);
+    read_companions(vm, first);
+    install_fragmented(vm, &launch, !reverse);
+    read_companions(vm, repeated);
     if (!same_companions(first, repeated)) return 2;
 
 #if MAL_REALMS
     CompanionRealmCheck check = {.launch = &launch, .reverse = reverse, .ok = false};
-    read_companions(&vm, check.initial);
-    mal_realm_create(&vm, check_second_realm, &check);
+    read_companions(vm, check.initial);
+    mal_realm_create(vm, check_second_realm, &check);
     if (!check.ok) return 3;
 #endif
 
-    MalCallable *callable = mal_vm_create_callable(&vm, 0);
-    mal_vm_run(&vm, callable);
-    int code = vm.completion.kind == MAL_COMPLETION_THROW ? 1 : 0;
+    MalCallable *callable = mal_vm_create_callable(vm, 0);
+    mal_vm_run(vm, callable);
+    int code = vm->completion.kind == MAL_COMPLETION_THROW ? 1 : 0;
     mal_vm_free_callable(callable);
-    mal_host_timers_free(&vm);
-    mal_host_detach(&vm);
-    mal_vm_free(&vm);
+    mal_host_timers_free(vm);
+    mal_host_detach(vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     return code;
 }

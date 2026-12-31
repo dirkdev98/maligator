@@ -57,8 +57,8 @@ export interface X64ObjectExpectation {
 
 const ELF_HELPERS: ReadonlySet<string> = new Set([...HELPER_SYMBOLS].map(elfSymbol));
 const SITES = elfSymbol(SITE_SYMBOL);
-/** A PC32 whose symbol and addend point to a definition row's function index. */
-const FUNCTION_INDEX_READ = 0xff;
+/** A PC32 whose symbol and addend point to where the family's own row says its state is. */
+const STATE_READ = 0xff;
 
 const ALU_ADD = 0;
 const ALU_SUB = 5;
@@ -875,10 +875,11 @@ function verifyCode(
 				const limit = name === SITES ? (expected.sites ?? 0) : 0;
 				const field = addend + 4;
 				if (
-					field === DefinitionField.function &&
-					(name === expected.definition.symbol || expected.referencedRows?.has(name))
+					name === expected.definition.symbol
+						? field === DefinitionField.state || field === DefinitionField.cells
+						: field === DefinitionField.cells && expected.referencedRows?.has(name)
 				)
-					operation = FUNCTION_INDEX_READ;
+					operation = STATE_READ;
 				else if (field < 0 || field > limit)
 					relocationError = `PC32 at ${offset} points outside ${name}`;
 			} else if (type === RelocationType.abs32) {
@@ -929,9 +930,9 @@ function verifyCode(
 				if (type !== RelocationType.plt32 && type !== 0)
 					linkError = `call at ${at} has no PLT32 relocation`;
 			} else if (decoder.base === RIP) {
-				if (type === FUNCTION_INDEX_READ) {
-					if (decoder.opcode !== Opcode.movLoad || decoder.w || decoder.prefix !== 0)
-						linkError = `RIP-relative operand at ${at} is not a 32-bit function index load`;
+				if (type === STATE_READ) {
+					if (decoder.opcode !== Opcode.movsxd || !decoder.w || decoder.prefix !== 0)
+						linkError = `RIP-relative operand at ${at} is not a signed 32-bit load`;
 				} else if (decoder.opcode !== Opcode.lea || type !== RelocationType.pc32)
 					linkError = `RIP-relative operand at ${at} is not a relocated LEA`;
 			} else if (type !== 0) linkError = `relocation inside a branch at ${at}`;

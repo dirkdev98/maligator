@@ -363,18 +363,21 @@ int main(void) {
     mal_gc_test_worker_limit_hook = no_workers;
     // Every value here is rooted explicitly; stale C locals must not retain cells.
     mal_gc_test_precise_stack_roots = true;
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    vm.heap.next_gc_at = SIZE_MAX;
-    bool ok = check_indices_and_charge(&vm) && check_strings(&vm) && check_hash_filter_collisions(&vm)
-        && check_metadata_and_cursors(&vm) && check_dead_sidecar_ownership(&vm)
-        && check_owner_gc(&vm) && check_reclaimed_member_teardown(&vm);
-    mal_vm_free(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    vm->heap.next_gc_at = SIZE_MAX;
+    bool ok = check_indices_and_charge(vm) && check_strings(vm) && check_hash_filter_collisions(vm)
+        && check_metadata_and_cursors(vm) && check_dead_sidecar_ownership(vm)
+        && check_owner_gc(vm) && check_reclaimed_member_teardown(vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     if (ok) {
-        mal_vm_init(&vm, &mal_runtime_image);
-        vm.heap.next_gc_at = SIZE_MAX;
-        ok = check_snapshot_delete(&vm);
-        mal_vm_free(&vm);
+        vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+        mal_vm_init(vm, &mal_runtime_image);
+        vm->heap.next_gc_at = SIZE_MAX;
+        ok = check_snapshot_delete(vm);
+        mal_vm_free(vm);
+        mal_vm_release(vm, &mal_runtime_image);
     }
     mal_gc_test_worker_limit_hook = nullptr;
     if (ok) puts("property-storage ABI PASS");

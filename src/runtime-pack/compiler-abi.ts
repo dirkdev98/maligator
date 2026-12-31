@@ -286,6 +286,16 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	SHAPE_SPECIAL_ATTRIBUTES:
 		"MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_INTERNAL_FLAGS | MAL_SHAPE_DEFERRED_DATA",
 	ISOLATE_PROTOTYPE_EPOCH_OFFSET: "offsetof(MalIsolateLocals, prototype_chain_epoch)",
+	ISOLATE_ADDITIONS_OFFSET: "offsetof(MalIsolateLocals, object_set_sites)",
+	ADDITION_ROWS_BITS: "__builtin_ctz(MAL_OBJECT_SET_SITES)",
+	ADDITION_ROW_SIZE: "sizeof(MalObjectSetSite)",
+	ADDITION_KEY_SPREAD: "MAL_OBJECT_SET_KEY_SPREAD",
+	ADDITION_SHAPE_OFFSET: "offsetof(MalObjectSetSite, shape)",
+	ADDITION_KEY_OFFSET: "offsetof(MalObjectSetSite, key)",
+	ADDITION_PROTOTYPE_OFFSET: "offsetof(MalObjectSetSite, prototype)",
+	ADDITION_EPOCH_OFFSET: "offsetof(MalObjectSetSite, epoch)",
+	ADDITION_CHILD_OFFSET: "offsetof(MalObjectSetSite, child_word)",
+	ADDITION_SLOT_OFFSET: "offsetof(MalObjectSetSite, slot)",
 	ISOLATE_PROTOTYPE_ANCESTRY_OFFSET: "offsetof(MalIsolateLocals, prototype_ancestry)",
 	PROTOTYPE_ANCESTRY_BITS: "MAL_PROTOTYPE_ANCESTRY_BITS",
 	PROTOTYPE_ANCESTRY_STAMP_SHIFT: "MAL_PROTOTYPE_ANCESTRY_STAMP_SHIFT",
@@ -345,6 +355,8 @@ const HEADER_ONLY: ReadonlySet<string> = new Set([
 	"MAL_POC_FRAMES_SECTION",
 	// Code stores this one and tests for it as a zero word.
 	"MAL_POC_ACTIVE_ARRAY_CURSOR",
+	// The portable executor finds state by function index, generated code through its row.
+	"MAL_POC_VM_COMPILED_STATE_OFFSET",
 	// Attributes, which keep the VM where `Roles.VM` has it.
 	"MAL_POC_COMPILED_CALL",
 	"MAL_POC_COMPILED_VM",
@@ -473,6 +485,13 @@ function perPack(
 	]);
 }
 
+/** The bodies whose sites keep no value in the word scratch. */
+const WORD_SCRATCH_BODIES: ReadonlySet<SharedCode> = new Set([
+	"newObject",
+	"privateShape",
+	"siteStore",
+]);
+
 /**
  * The machine code of `SHARED_CODE`, as rows of `MAL_POC_SHARED_CODE(M)` per kind of pack. A
  * pack that counts what its helpers do, or checks each call of one, leaves every read to them.
@@ -493,8 +512,7 @@ function sharedRows(leavesReads: boolean): ReadonlyArray<string> {
 			.map((name) => {
 				const code = write((asm, target) => {
 					asm.beginShared();
-					// The sites of these are the only ones that keep no value there.
-					asm.reserveWordScratch?.(name === "privateShape" || name === "newObject");
+					asm.reserveWordScratch?.(WORD_SCRATCH_BODIES.has(name));
 					if (name === "dispatch")
 						emitDispatch(asm, target, {
 							enter: () => asm.continueAtRegister(target.roles.T0),

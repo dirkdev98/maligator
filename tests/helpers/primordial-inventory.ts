@@ -136,8 +136,8 @@ export function writePrimordialInventoryDriver(
 	// A profiling product installs `globalThis.mal` from its own start, not from the image.
 	source = substitute(
 		source,
-		/^(?= {4}inventory_snapshot\(&vm, "host-installed"\);$)/m,
-		"#if MAL_PROFILE\n    mal_host_install_maligator(&vm, nullptr, 0, &launch);\n#endif\n",
+		/^(?= {4}inventory_snapshot\(vm, "host-installed"\);$)/m,
+		"#if MAL_PROFILE\n    mal_host_install_maligator(vm, nullptr, 0, &launch);\n#endif\n",
 	);
 	const driver = path.join(outDir, "primordial-inventory.c");
 	writeFileSync(driver, source);

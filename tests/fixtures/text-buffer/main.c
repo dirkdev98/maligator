@@ -319,16 +319,17 @@ static bool finish_bounds_retained_storage_and_tolerates_trim_failure(MalVm *vm)
 int main(void) {
     // Every value here is rooted explicitly; stale C locals must not retain cells.
     mal_gc_test_precise_stack_roots = true;
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    bool passed = compact_output_promotes_and_rolls_back(&vm)
-        && appends_rope_ranges_without_materialization(&vm)
-        && numeric_emission_preserves_spelling_without_heap_temporaries(&vm)
-        && initial_capacity_waits_for_content_encoding(&vm)
-        && finish_transfers_storage_and_survives_collection(&vm)
-        && failures_preserve_owner_and_pressure(&vm)
-        && finish_bounds_retained_storage_and_tolerates_trim_failure(&vm);
-    mal_vm_free(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    bool passed = compact_output_promotes_and_rolls_back(vm)
+        && appends_rope_ranges_without_materialization(vm)
+        && numeric_emission_preserves_spelling_without_heap_temporaries(vm)
+        && initial_capacity_waits_for_content_encoding(vm)
+        && finish_transfers_storage_and_survives_collection(vm)
+        && failures_preserve_owner_and_pressure(vm)
+        && finish_bounds_retained_storage_and_tolerates_trim_failure(vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     if (!passed) return 1;
     puts("text-buffer PASS");
     return 0;

@@ -592,11 +592,12 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 				(candidate) => candidate.type === "R_X86_64_PC32",
 			)) {
 				const instruction = instructionAt(entry.read, relocation.offset);
-				const indexRead =
+				const stateRead =
 					relocation.symbol.endsWith("$def") &&
-					relocation.addend === DefinitionField.function - 4;
+					(relocation.addend === DefinitionField.state - 4 ||
+						relocation.addend === DefinitionField.cells - 4);
 				if (
-					instruction?.mnemonic !== (indexRead ? "mov" : "lea") ||
+					instruction?.mnemonic !== (stateRead ? "movsxd" : "lea") ||
 					!instruction.operands[1]?.endsWith("[rip]") ||
 					nextOffset(entry.read, instruction) - 4 !== relocation.offset ||
 					!(relocation.symbol === SITES || addressed.has(relocation.symbol))
@@ -1035,16 +1036,14 @@ test("the x64 verifier accepts a complete family with frame, symbols and relocat
 	expect(() => verifyX64Object(bytes, expected)).not.toThrow();
 });
 
-test("the function index relocation names a 32-bit read from the definition row", () => {
+test("the state relocation names a signed 32-bit read from the definition row", () => {
 	const fixture = verifierFixture({
-		address: (asm) => asm.loadSymbol32(R11, "definition", DefinitionField.function),
+		address: (asm) => asm.loadSymbolSigned32(R11, "definition", DefinitionField.state),
 	});
 	const { bytes, expected, writeCode, at } = fixture;
 	expect(() => verifyX64Object(bytes, expected)).not.toThrow();
-	writeCode(at.address, 0x4c);
-	expect(() => verifyX64Object(bytes, expected)).toThrow(
-		/not a 32-bit function index load/,
-	);
+	writeCode(at.address, 0x44);
+	expect(() => verifyX64Object(bytes, expected)).toThrow(/not a signed 32-bit load/);
 });
 
 test.each<[string, (fixture: VerifierFixture) => void, string]>([

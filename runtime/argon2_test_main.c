@@ -758,8 +758,8 @@ static bool argon2_backend_matches_the_rfc_vector(void) {
 }
 
 int main(void) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
 
     struct {
         const char *name;
@@ -801,6 +801,7 @@ int main(void) {
     }
     printf("argon2test PASS %d/%d\n", passed, total);
 
-    mal_vm_free(&vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     return passed == total ? 0 : 1;
 }

@@ -259,8 +259,8 @@ export interface Machine<Relocation = unknown> {
 	/** The bits of the nearest single, with a zero upper half. Clobbers D3, which may be `from`. */
 	doubleToSingleBits(to: General, from: Double): void;
 	symbolAddress(to: General, symbol: string): void;
-	/** Reads a word at a fixed offset from a symbol. */
-	loadSymbol32(to: General, symbol: string, offset: number): void;
+	/** `to` = the VM + the signed word at `offset` from a data symbol. */
+	addressFromVm(to: General, symbol: string, offset: number): void;
 	/**
 	 * Branches unless the number in the shape word of the object at address `object` is one of
 	 * the `count` from `number` on. Both are symbols with those values. Clobbers TAG.

@@ -9,13 +9,12 @@
 #include <string.h>
 
 // Runs the host driver's lifecycle on VM storage filled with a nonzero pattern.
-// Drivers keep the VM on the stack, whose prior contents depend on what ran
-// before main, such as the initializers of linked libraries. A field read before
-// initialization then sees a wild pointer or count instead of a lucky zero.
+// `mal_vm_allocate` gives zeros. A field read before initialization then sees a wild
+// pointer or count instead of a lucky zero.
 extern const MalRuntimeImage mal_runtime_image;
 
 int main(int argc, char **argv) {
-    MalVm *vm = malloc(sizeof(MalVm));
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof(MalVm));
     if (vm == nullptr) return 2;
     memset(vm, 0xa5, sizeof(MalVm));
     mal_vm_init(vm, &mal_runtime_image);
@@ -38,6 +37,6 @@ int main(int argc, char **argv) {
     mal_host_timers_free(vm);
     mal_host_detach(vm);
     mal_vm_free(vm);
-    free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     return code;
 }

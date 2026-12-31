@@ -130,11 +130,12 @@ static bool pretty_records_use_cached_layout(MalVm *vm) {
 
 int main(void) {
     mal_perf_stats_init();
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
     bool pretty = getenv("MAL_TEST_JSON_PRETTY") != nullptr;
-    bool passed = pretty ? pretty_records_use_cached_layout(&vm) : retains_prefix_and_allocation(&vm);
-    mal_vm_free(&vm);
+    bool passed = pretty ? pretty_records_use_cached_layout(vm) : retains_prefix_and_allocation(vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     if (!passed) return 1;
     puts(pretty ? "json-pretty-records PASS" : "json-late-fallback PASS");
     return 0;

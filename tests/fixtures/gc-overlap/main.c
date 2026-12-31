@@ -51,10 +51,11 @@ static void release_at_teardown(void) {
 int main(void) {
     // Every value here is rooted explicitly; stale C locals must not retain cells.
     mal_gc_test_precise_stack_roots = true;
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    if (mal_gc_worker_limit(&vm) == 0) {
-        mal_vm_free(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    if (mal_gc_worker_limit(vm) == 0) {
+        mal_vm_free(vm);
+        mal_vm_release(vm, &mal_runtime_image);
         puts("gc-overlap SKIP");
         return 0;
     }
@@ -68,21 +69,21 @@ int main(void) {
     fixture_envs = envs;
     fixture_env_count = countof(envs);
     for (usize i = 0; i < countof(roots); ++i) {
-        envs[i] = mal_env_new(&vm, nullptr, (i32) i, 1);
+        envs[i] = mal_env_new(vm, nullptr, (i32) i, 1);
         roots[i] = mal_value_from_heap(&envs[i]->header);
-        targets[i] = mal_object_new(&vm.heap, nullptr);
+        targets[i] = mal_object_new(&vm->heap, nullptr);
         envs[i]->slots[0] = mal_value_from_object(targets[i]);
     }
     mal_gc_root(&span, roots, (i32) countof(roots));
     // The cycle's last minor reclaims young snapshot cells nothing reaches any more, so
     // promote the graph to observe what the snapshot alone retains.
-    mal_gc_collect(&vm);
+    mal_gc_collect(vm);
 
-    vm.heap.next_gc_at = 1;
+    vm->heap.next_gc_at = 1;
     mal_gc_poll = true;
-    mal_gc_safepoint(&vm);
+    mal_gc_safepoint(vm);
     if (!mal_gc_marking_active) return 1;
-    mal_gc_safepoint(&vm);
+    mal_gc_safepoint(vm);
 
     pthread_mutex_lock(&gate_mutex);
     struct timespec worker_deadline;
@@ -99,9 +100,9 @@ int main(void) {
         if (envs[i] == target_env) old_target = targets[i];
     }
     if (old_target == nullptr) return 5;
-    if (mal_heap_mark_is_current(old_target->header.mark, vm.heap.mark_color)) return 4;
+    if (mal_heap_mark_is_current(old_target->header.mark, vm->heap.mark_color)) return 4;
 
-    MalObject *replacement = mal_object_new(&vm.heap, nullptr);
+    MalObject *replacement = mal_object_new(&vm->heap, nullptr);
     mal_gc_write_barrier(target_env->slots[0]);
     target_env->slots[0] = mal_value_from_object(replacement);
     mal_gc_card(&target_env->header, target_env->slots[0]);
@@ -112,23 +113,23 @@ int main(void) {
     pthread_mutex_unlock(&gate_mutex);
 
     time_t deadline = time(nullptr) + 30;
-    while (mal_gc_cycle_active(&vm) && time(nullptr) < deadline) {
-        mal_gc_safepoint(&vm);
+    while (mal_gc_cycle_active(vm) && time(nullptr) < deadline) {
+        mal_gc_safepoint(vm);
         sched_yield();
     }
-    if (mal_gc_cycle_active(&vm) || old_finalized != 0) return 2;
-    mal_gc_collect(&vm);
+    if (mal_gc_cycle_active(vm) || old_finalized != 0) return 2;
+    mal_gc_collect(vm);
     if (old_finalized != 1 || target_env->slots[0] != mal_value_from_object(replacement)) return 3;
 
     pthread_mutex_lock(&gate_mutex);
     worker_entered = false;
     release_worker = false;
     pthread_mutex_unlock(&gate_mutex);
-    vm.heap.next_gc_at = 1;
+    vm->heap.next_gc_at = 1;
     mal_gc_poll = true;
-    mal_gc_safepoint(&vm);
+    mal_gc_safepoint(vm);
     if (!mal_gc_marking_active) return 7;
-    mal_gc_safepoint(&vm);
+    mal_gc_safepoint(vm);
     pthread_mutex_lock(&gate_mutex);
     timespec_get(&worker_deadline, TIME_UTC);
     worker_deadline.tv_sec += 30;
@@ -143,14 +144,16 @@ int main(void) {
     mal_gc_unroot(&span);
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, nullptr);
     mal_gc_test_before_worker_join_hook = release_at_teardown;
-    mal_vm_free(&vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     mal_gc_test_trace_env_hook = nullptr;
     mal_gc_test_before_worker_join_hook = nullptr;
-    if (!teardown_release_called || mal_gc_marking_active || mal_gc_cycle_active(&vm) || mal_gc_poll) return 9;
-    MalVm next_vm;
-    mal_vm_init(&next_vm, &mal_runtime_image);
-    mal_gc_collect(&next_vm);
-    mal_vm_free(&next_vm);
+    if (!teardown_release_called || mal_gc_marking_active || mal_gc_cycle_active(vm) || mal_gc_poll) return 9;
+    MalVm *next_vm = mal_vm_allocate(&mal_runtime_image, sizeof *next_vm);
+    mal_vm_init(next_vm, &mal_runtime_image);
+    mal_gc_collect(next_vm);
+    mal_vm_free(next_vm);
+    mal_vm_release(next_vm, &mal_runtime_image);
     puts("gc-overlap PASS");
     return 0;
 }

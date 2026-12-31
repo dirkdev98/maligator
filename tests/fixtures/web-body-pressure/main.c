@@ -111,11 +111,12 @@ static bool bodies_charge_and_release(MalVm *vm) {
 int main(void) {
     mal_gc_test_precise_stack_roots = true;
     usize before = mal_gc_process_bytes();
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    mal_host_install_web_fetch(&vm, nullptr, 0, nullptr);
-    bool ok = bodies_charge_and_release(&vm);
-    mal_vm_free(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    mal_host_install_web_fetch(vm, nullptr, 0, nullptr);
+    bool ok = bodies_charge_and_release(vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     if (!ok || mal_gc_process_bytes() != before) return 1;
     puts("web-body-pressure PASS");
     return 0;

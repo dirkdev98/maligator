@@ -133,9 +133,8 @@ static void mal_poc_release_portable(MalDynamicCode *code) {
     }
     free(state->evaluations);
     free(state->module_cells);
-    free(state->own.cells);
+    free(state->own.allocated);
     free(state->function_values);
-    free(state->own.blocks);
     state->release_owner(state->owner);
     free(state);
     free(code->metadata);

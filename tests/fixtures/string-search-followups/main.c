@@ -758,17 +758,18 @@ int main(void) {
         return 1;
     }
 #endif
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    bool passed = numeric_parsers_respect_rope_windows(&vm) && search_matches_reference(&vm) && bounded_windows_match_reference(&vm) && reverse_windows_do_not_scan_prefix(&vm) && trim_windows_preserve_sources(&vm) && substr_windows_keep_relative_count(&vm) && compact_single_unit_search(&vm)
-        && long_prefix_work_is_bounded(&vm)
-        && short_rope_search_work_is_bounded(&vm)
-        && flat_near_matches_bound_search_split_and_replace(&vm)
-        && split_and_replace_keep_sequential_state(&vm)
-        && compact_builtin_outputs_preserve_sources(&vm)
-        && compact_result_boundaries_and_concat_growth(&vm)
-        && replacement_templates_stream_across_leaves(&vm);
-    mal_vm_free(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    bool passed = numeric_parsers_respect_rope_windows(vm) && search_matches_reference(vm) && bounded_windows_match_reference(vm) && reverse_windows_do_not_scan_prefix(vm) && trim_windows_preserve_sources(vm) && substr_windows_keep_relative_count(vm) && compact_single_unit_search(vm)
+        && long_prefix_work_is_bounded(vm)
+        && short_rope_search_work_is_bounded(vm)
+        && flat_near_matches_bound_search_split_and_replace(vm)
+        && split_and_replace_keep_sequential_state(vm)
+        && compact_builtin_outputs_preserve_sources(vm)
+        && compact_result_boundaries_and_concat_growth(vm)
+        && replacement_templates_stream_across_leaves(vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     if (!passed) return 1;
     puts("string-search-followups PASS");
     return 0;

@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 173;
+export const PACK_ABI_VERSION = 174;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
 export const DelegateResult = {
@@ -155,6 +155,7 @@ export const SHARED_CODE = {
 	sparseElement: "_mal_poc_shared_sparse_element",
 	siteSlot: "_mal_poc_shared_site_slot",
 	siteValue: "_mal_poc_shared_site_value",
+	siteStore: "_mal_poc_shared_site_store",
 	checkedMethod: "_mal_poc_shared_checked_method",
 	newObject: "_mal_poc_shared_new_object",
 } as const;
@@ -373,6 +374,18 @@ export const CALLABLE_LOW = 0xffff_0000_0000_0000n;
 export const VM_ISOLATE_OFFSET = 16;
 export const ISOLATE_MARKING_OFFSET = 60;
 export const ISOLATE_PROTOTYPE_EPOCH_OFFSET = 8;
+export const ISOLATE_ADDITIONS_OFFSET = 64;
+/** The isolate's rows for names that ordinary objects got, by shape, prototype and key. */
+export const ADDITION_ROWS_BITS = 9;
+export const ADDITION_ROW_SIZE = 48;
+export const ADDITION_KEY_SPREAD = 0x9e3779b1n;
+export const ADDITION_SHAPE_OFFSET = 0;
+export const ADDITION_KEY_OFFSET = 8;
+export const ADDITION_PROTOTYPE_OFFSET = 16;
+export const ADDITION_EPOCH_OFFSET = 24;
+/** The shape word that an object has then, or zero. */
+export const ADDITION_CHILD_OFFSET = 32;
+export const ADDITION_SLOT_OFFSET = 40;
 export const ISOLATE_PROTOTYPE_ANCESTRY_OFFSET = 240;
 export const PROTOTYPE_ANCESTRY_BITS = 10;
 export const PROTOTYPE_ANCESTRY_STAMP_SHIFT = 48;
@@ -418,20 +431,6 @@ export const VM_STACK_LIMIT_OFFSET = 24;
  */
 export const VM_ENTRY_STACK_LIMIT_OFFSET = 32;
 
-/**
- * `offsetof(MalVm, compiled_state)`: the isolate's array of definition state blocks,
- * indexed by the function index the pack writes into each definition row. A
- * family's block holds its `MalPocSite` rows, then its interned-key words, all zero
- * when the isolate starts. Everything compiled code changes at run time lives
- * there, so isolates that run one image never see each other's atoms and shapes.
- */
-export const VM_COMPILED_STATE_OFFSET = 56;
-/**
- * From those state blocks back to the isolate's array of module cells, indexed like
- * them: a module's bindings that other code can observe, each empty until initialized.
- * The array and the cells stay where they are for as long as the isolate runs.
- */
-export const STATE_MODULE_CELLS_OFFSET = -40;
 export const VM_ROOT_FRAME_HEAD_OFFSET = 48;
 /**
  * `offsetof(MalVm, call_entries)` and `offsetof(MalVm, function_capacity)`: a table of
@@ -887,7 +886,19 @@ export const DEFINITION_HEADER_SIZE = 80;
 export const DEFINITION_ALIGNMENT = 8;
 export const DefinitionField = {
 	length: 8,
+	/**
+	 * In a row that the pack has numbered: how far from the VM the family's state block
+	 * starts, which holds its `MalPocSite` rows and then its interned-key words, all zero
+	 * when the isolate starts. Everything compiled code changes at run time lives there, so
+	 * isolates that run one image never see each other's atoms and shapes.
+	 */
+	state: 8,
 	parameterCount: 12,
+	/**
+	 * In a numbered row of a module body: how far from the VM its cells start, which are the
+	 * bindings that other code can observe, each empty until initialized.
+	 */
+	cells: 12,
 	/** Zero in an object; the pack's function index for the row once it runs. */
 	function: 16,
 	/** The name's length in code units, or `ENTRY_NAME_LENGTH`. */
@@ -1077,7 +1088,7 @@ export const SOURCE_ROOT_SYMBOL = "_mal_poc_source_root";
  * addresses through one local symbol at the section's start. Every object may define
  * the same local name: the linker never resolves it across objects. Nothing writes
  * the section once it is linked; what changes at run time lives in each isolate's
- * state block (see `VM_COMPILED_STATE_OFFSET`).
+ * state block (see `DefinitionField.state`).
  */
 export const SITE_SEGMENT = "__DATA";
 export const SITE_SECTION = "__data";

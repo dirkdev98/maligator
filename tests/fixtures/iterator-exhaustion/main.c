@@ -68,13 +68,14 @@ static int check_cursor(MalVm *vm, MalIteratorKind kind, bool direct) {
 
 int main(void) {
     mal_gc_test_precise_stack_roots = true;
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    vm.heap.next_gc_at = SIZE_MAX;
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    vm->heap.next_gc_at = SIZE_MAX;
     for (int kind = MAL_ITERATOR_MAP_KEYS; kind <= MAL_ITERATOR_SET_ENTRIES; kind++)
         for (int direct = 0; direct < 2; direct++)
-            CHECK(check_cursor(&vm, (MalIteratorKind) kind, direct) == 0);
-    mal_vm_free(&vm);
+            CHECK(check_cursor(vm, (MalIteratorKind) kind, direct) == 0);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     puts("iterator-exhaustion PASS");
     return 0;
 }

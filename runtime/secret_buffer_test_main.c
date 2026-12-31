@@ -233,8 +233,8 @@ static NativeStore native_store(MalVm *vm, bool adopted, u32 length, u32 capacit
 int main(void) {
     // Releases are observed after collections, so stack residue must not root dropped stores.
     mal_gc_test_precise_stack_roots = true;
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
     mal_array_buffer_object_set_release_observer(secret_release_observer);
 
     struct {
@@ -242,26 +242,27 @@ int main(void) {
         bool ok;
     } checks[] = {
         {"detach scrubs a sensitive store before releasing it",
-            secret_detach_scrubs_the_store(&vm)},
+            secret_detach_scrubs_the_store(vm)},
         {"the GC sweep scrubs a sensitive store before releasing it",
-            secret_sweep_scrubs_the_store(&vm)},
+            secret_sweep_scrubs_the_store(vm)},
         {"an ordinary store is released without a scrub",
-            plain_stores_are_not_scrubbed(&vm)},
+            plain_stores_are_not_scrubbed(vm)},
         {"an adopted store keeps the sensitive flag through the handover",
-            adopted_stores_carry_the_flag(&vm)},
+            adopted_stores_carry_the_flag(vm)},
         {"a shrunken resizable store is scrubbed to its full capacity",
-            a_shrunken_store_is_scrubbed_to_its_capacity(&vm)},
+            a_shrunken_store_is_scrubbed_to_its_capacity(vm)},
         {"transfer() carries the sensitive flag onto the moved store",
-            a_transferred_store_stays_sensitive(&vm)},
+            a_transferred_store_stays_sensitive(vm)},
         {"native store ownership survives VM teardown and retires on another thread", false},
     };
     NativeStore stores[] = {
-        native_store(&vm, false, SECRET_LENGTH, SECRET_LENGTH, false),
-        native_store(&vm, true, SECRET_LENGTH, SECRET_LENGTH, false),
-        native_store(&vm, false, 16, SECRET_LENGTH, true),
-        native_store(&vm, false, 0, 0, false),
+        native_store(vm, false, SECRET_LENGTH, SECRET_LENGTH, false),
+        native_store(vm, true, SECRET_LENGTH, SECRET_LENGTH, false),
+        native_store(vm, false, 16, SECRET_LENGTH, true),
+        native_store(vm, false, 0, 0, false),
     };
-    mal_vm_free(&vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     bool native_ok = true;
     for (usize index = 0; index < countof(stores); index++) {
         pthread_t thread;

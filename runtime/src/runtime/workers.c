@@ -3389,7 +3389,7 @@ static void *worker_thread_main(void *arg) {
     thread->reason = REASON_COMPLETED;
     thread->exit_code = 0;
     const MalRuntimeImage *image = thread->entry->image;
-    MalVm *vm = cancelled ? nullptr : calloc(1, sizeof(MalVm));
+    MalVm *vm = cancelled ? nullptr : mal_vm_allocate(image, sizeof *vm);
     g_self_thread = thread;
     if (vm != nullptr) {
         mal_vm_init(vm, image);
@@ -3403,7 +3403,7 @@ static void *worker_thread_main(void *arg) {
         if (thread->node) vm->rejection_error = mal_node_rejection_error;
         if (mal_host_attach(vm) == nullptr) {
             mal_vm_free(vm);
-            free(vm);
+            mal_vm_release(vm, image);
             vm = nullptr;
         }
     }
@@ -3495,7 +3495,7 @@ static void *worker_thread_main(void *arg) {
     mal_host_timers_free(vm);
     mal_host_detach(vm);
     mal_vm_free(vm);
-    free(vm);
+    mal_vm_release(vm, image);
     mal_atomics_set_agent(false, nullptr);
     g_self_thread = nullptr;
     worker_thread_finish(thread);

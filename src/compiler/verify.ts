@@ -20,6 +20,7 @@ import {
 	isAdrp,
 	isBl,
 	isDirectEntryPrelude,
+	isLoadSigned32,
 	isSubImm32,
 	RET,
 } from "./arm64/assembler.ts";
@@ -190,8 +191,14 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 
 	// The matching PAGEOFF12 can appear on either side of its PAGE21 in the relocation
 	// table, so the pairs are checked once it has been read.
-	const pages: Array<{ readonly address: number; readonly symbol: string }> = [];
-	const pageOffsets = new Map<number, string>();
+	const pages: Array<{
+		readonly address: number;
+		readonly symbol: string;
+		readonly addend: number | undefined;
+	}> = [];
+	const pageOffsets = new Map<number, { symbol: string; addend: number | undefined }>();
+	const isRow = (symbol: string) =>
+		symbol === expected.definition || expected.referencedRows?.has(symbol) === true;
 	forEachRelocation(image, text!, view, (address, symbol, info, addend) => {
 		if (address % 4 !== 0 || address < 0 || address >= size)
 			fail(`relocation at ${address} is outside the code`);
@@ -199,42 +206,49 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 		const type = info >>> 28;
 		if (
 			type === RelocationType.branch26 &&
-			(symbol === SITE_SYMBOL ||
-				symbol === MACHO_PATH_SYMBOL ||
-				symbol === expected.definition ||
-				expected.referencedRows?.has(symbol) === true)
+			(symbol === SITE_SYMBOL || symbol === MACHO_PATH_SYMBOL || isRow(symbol))
 		)
 			fail(`branch into data at ${address}`);
-		if (
-			addend !== undefined &&
-			(addend !== ARM64_DIRECT_ENTRY || HELPER_SYMBOLS.has(symbol))
-		)
-			fail(`invalid direct entry relocation at ${address}`);
 		const instruction = word(address);
+		if (
+			type !== RelocationType.branch26 &&
+			addend !== undefined &&
+			!(addend === DefinitionField.state && symbol === expected.definition) &&
+			!(addend === DefinitionField.cells && isRow(symbol))
+		)
+			fail(`relocation at ${address} is not where a row says its state is`);
 		switch (type) {
 			case RelocationType.branch26:
+				if (
+					addend !== undefined &&
+					(addend !== ARM64_DIRECT_ENTRY || HELPER_SYMBOLS.has(symbol))
+				)
+					fail(`invalid direct entry relocation at ${address}`);
 				if (!isBl(instruction) || (info & 0x01000000) === 0)
 					fail(`BRANCH26 at ${address} is not a BL`);
 				break;
 			case RelocationType.page21:
 				if (!isAdrp(instruction)) fail(`PAGE21 at ${address} is not an ADRP`);
-				pages.push({ address, symbol });
+				pages.push({ address, symbol, addend });
 				break;
 			case RelocationType.pageoff12:
 				if (isLayoutSymbol(symbol)) {
 					if (!isSubImm32(instruction)) fail(`PAGEOFF12 at ${address} is not a SUB`);
 					break;
 				}
-				if (!isAddImm(instruction)) fail(`PAGEOFF12 at ${address} is not an ADD`);
-				pageOffsets.set(address, symbol);
+				if (addend === undefined ? !isAddImm(instruction) : !isLoadSigned32(instruction))
+					fail(`PAGEOFF12 at ${address} is neither an ADD nor the load of a state`);
+				pageOffsets.set(address, { symbol, addend });
 				break;
 			default:
 				fail(`relocation type ${type} in code`);
 		}
 	});
-	for (const { address, symbol } of pages)
-		if (pageOffsets.get(address + 4) !== symbol)
+	for (const { address, symbol, addend } of pages) {
+		const low = pageOffsets.get(address + 4);
+		if (low?.symbol !== symbol || low.addend !== addend)
 			fail(`PAGE21 at ${address} has no matching PAGEOFF12`);
+	}
 
 	verifyDefinitionRow(field, data!.size, fail, -DefinitionField.file);
 	// Mach-O lists the relocations of a section from its end.

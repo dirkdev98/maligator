@@ -80,16 +80,16 @@ static bool realm_is_current(const MalVm *vm, const MalRealm *realm) {
 }
 
 int main(void) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
     // The runtime compiler evaluates source only in a VM that ran the image's installs.
     MalHostLaunchContext launch = {.script_path = mal_runtime_image.entry_path};
-    mal_vm_run_host_installs(&vm, &launch);
+    mal_vm_run_host_installs(vm, &launch);
 
-    MalRealm *realm_one = vm.initial_realm;
+    MalRealm *realm_one = vm->initial_realm;
     MalValue global_one = mal_realm_global(realm_one);
     RealmFixture fixture = {.probe = mal_value_new_undefined()};
-    MalRealm *realm_two = mal_realm_create(&vm, install_realm_fixture, &fixture);
+    MalRealm *realm_two = mal_realm_create(vm, install_realm_fixture, &fixture);
     g_realm_two = realm_two;
     MalValue global_two = mal_realm_global(realm_two);
 
@@ -116,43 +116,43 @@ int main(void) {
             realm_one->intrinsics[slot] == realm_two->intrinsics[slot];
     }
 
-    mal_realm_switch(&vm, realm_one);
+    mal_realm_switch(vm, realm_one);
     MalValue symbol_for_one = own_data_property(
-        &vm, realm_one->intrinsics[MAL_INTRINSIC_SYMBOL_CONSTRUCTOR], "for");
-    mal_realm_switch(&vm, realm_two);
+        vm, realm_one->intrinsics[MAL_INTRINSIC_SYMBOL_CONSTRUCTOR], "for");
+    mal_realm_switch(vm, realm_two);
     MalValue symbol_for_two = own_data_property(
-        &vm, realm_two->intrinsics[MAL_INTRINSIC_SYMBOL_CONSTRUCTOR], "for");
-    mal_realm_switch(&vm, realm_one);
+        vm, realm_two->intrinsics[MAL_INTRINSIC_SYMBOL_CONSTRUCTOR], "for");
+    mal_realm_switch(vm, realm_one);
 
-    MalValue registry_key = mal_value_from_string(mal_intrinsic_ascii(&vm, "realm-test-key"));
+    MalValue registry_key = mal_value_from_string(mal_intrinsic_ascii(vm, "realm-test-key"));
     MalRootSpan registry_key_root;
     mal_gc_root(&registry_key_root, &registry_key, 1);
     MalCompletion symbol_one = mal_vm_call_value(
-        &vm, symbol_for_one, mal_value_new_undefined(), &registry_key, 1);
+        vm, symbol_for_one, mal_value_new_undefined(), &registry_key, 1);
     bool symbol_one_ok = symbol_one.kind == MAL_COMPLETION_NORMAL &&
         mal_value_is_symbol(symbol_one.value);
     MalCompletion symbol_two = mal_vm_call_value(
-        &vm, symbol_for_two, mal_value_new_undefined(), &registry_key, 1);
+        vm, symbol_for_two, mal_value_new_undefined(), &registry_key, 1);
     bool registry_shared = symbol_one_ok &&
         symbol_two.kind == MAL_COMPLETION_NORMAL &&
         symbol_two.value == symbol_one.value &&
-        vm.current_realm == realm_one;
+        vm->current_realm == realm_one;
     mal_gc_unroot(&registry_key_root);
 
     MalCompletion probe_call = mal_vm_call_value(
-        &vm, fixture.probe, mal_value_new_undefined(), nullptr, 0);
+        vm, fixture.probe, mal_value_new_undefined(), nullptr, 0);
     bool cross_realm_call = probe_call.kind == MAL_COMPLETION_NORMAL &&
         probe_call.value == mal_value_new_boolean(true) &&
-        vm.current_realm == realm_one;
+        vm->current_realm == realm_one;
 
-    MalCompletion construct = mal_vm_construct_value(&vm, object_ctor_two, nullptr, 0);
+    MalCompletion construct = mal_vm_construct_value(vm, object_ctor_two, nullptr, 0);
     bool cross_realm_construct = construct.kind == MAL_COMPLETION_NORMAL &&
         mal_value_is_object(construct.value) &&
         mal_object_get_prototype(mal_value_to_object(construct.value)) ==
             mal_value_to_object(object_proto_two) &&
-        vm.current_realm == realm_one;
+        vm->current_realm == realm_one;
 
-    bool enough_globals = vm.runtime_image->global_count >= 3;
+    bool enough_globals = vm->runtime_image->global_count >= 3;
     bool globals_isolate = false;
     bool cross_realm_identity = false;
     MalValue shared_object = mal_value_new_undefined();
@@ -163,11 +163,11 @@ int main(void) {
             realm_two->globals[1] == mal_value_from_i32(22);
 
         shared_object = mal_value_from_object(mal_object_new(
-            &vm.heap, mal_value_to_object(object_proto_one)));
+            &vm->heap, mal_value_to_object(object_proto_one)));
         realm_one->globals[2] = shared_object;
-        mal_realm_switch(&vm, realm_two);
+        mal_realm_switch(vm, realm_two);
         realm_two->globals[2] = realm_one->globals[2];
-        mal_realm_switch(&vm, realm_one);
+        mal_realm_switch(vm, realm_one);
         cross_realm_identity = realm_two->globals[2] == shared_object &&
             realm_one->globals[2] == shared_object;
     }
@@ -179,7 +179,7 @@ int main(void) {
     MalRootSpan eval_sources_root;
     mal_gc_root(&eval_sources_root, eval_sources, 6);
     eval_sources[0] = mal_value_from_string(mal_intrinsic_ascii(
-        &vm,
+        vm,
         "globalThis.realmOneOnly = 11;"
         "globalThis.realmTag = 1;"
         "globalThis.evalSequence = 1;"
@@ -188,7 +188,7 @@ int main(void) {
         "globalThis.evalFunction = function () { return [globalThis.realmTag, {}, []]; };"
         "101"));
     eval_sources[1] = mal_value_from_string(mal_intrinsic_ascii(
-        &vm,
+        vm,
         "globalThis.realmTwoOnly = 22;"
         "globalThis.realmTag = 2;"
         "globalThis.evalSequence = 2;"
@@ -200,19 +200,19 @@ int main(void) {
         "};"
         "202"));
     eval_sources[2] = mal_value_from_string(mal_intrinsic_ascii(
-        &vm,
+        vm,
         "globalThis.evalSequence = globalThis.evalSequence * 10 + 3;"
         "globalThis.evalSequence"));
     eval_sources[3] = mal_value_from_string(mal_intrinsic_ascii(
-        &vm,
+        vm,
         "globalThis.evalSequence = globalThis.evalSequence * 10 + 4;"
         "globalThis.evalSequence"));
     eval_sources[4] = mal_value_from_string(mal_intrinsic_ascii(
-        &vm,
+        vm,
         "globalThis.evalHeld = { owner: 1 };"
         "globalThis.evalHeld"));
     eval_sources[5] = mal_value_from_string(mal_intrinsic_ascii(
-        &vm,
+        vm,
         "globalThis.evalHeld = [{ owner: 2 }];"
         "globalThis.evalHeld"));
 
@@ -222,20 +222,20 @@ int main(void) {
         MalRealm *target = i % 2 == 0 ? realm_one : realm_two;
         // Keep stress-at-every-safepoint out of the self-hosted compiler, but
         // collect at both API boundaries where every C-held value is rooted.
-        mal_gc_collect(&vm);
-        vm.gc_native_frames++;
-        eval_results[i] = mal_realm_eval_script(&vm, target, eval_sources[i]);
-        vm.gc_native_frames--;
-        mal_gc_collect(&vm);
-        eval_aliases_restored = eval_aliases_restored && realm_is_current(&vm, realm_one);
+        mal_gc_collect(vm);
+        vm->gc_native_frames++;
+        eval_results[i] = mal_realm_eval_script(vm, target, eval_sources[i]);
+        vm->gc_native_frames--;
+        mal_gc_collect(vm);
+        eval_aliases_restored = eval_aliases_restored && realm_is_current(vm, realm_one);
     }
 
-    MalValue eval_object_one = own_data_property(&vm, global_one, "evalObject");
-    MalValue eval_object_two = own_data_property(&vm, global_two, "evalObject");
-    MalValue eval_array_one = own_data_property(&vm, global_one, "evalArray");
-    MalValue eval_array_two = own_data_property(&vm, global_two, "evalArray");
-    MalValue eval_function_one = own_data_property(&vm, global_one, "evalFunction");
-    MalValue eval_function_two = own_data_property(&vm, global_two, "evalFunction");
+    MalValue eval_object_one = own_data_property(vm, global_one, "evalObject");
+    MalValue eval_object_two = own_data_property(vm, global_two, "evalObject");
+    MalValue eval_array_one = own_data_property(vm, global_one, "evalArray");
+    MalValue eval_array_two = own_data_property(vm, global_two, "evalArray");
+    MalValue eval_function_one = own_data_property(vm, global_one, "evalFunction");
+    MalValue eval_function_two = own_data_property(vm, global_two, "evalFunction");
     MalValue eval_held_one = eval_results[4].value;
     MalValue eval_held_two = eval_results[5].value;
     if (enough_globals) {
@@ -257,15 +257,15 @@ int main(void) {
         eval_results[5].kind == MAL_COMPLETION_NORMAL &&
         mal_value_is_array_object(eval_held_two);
     bool eval_global_isolation =
-        own_data_property(&vm, global_one, "realmOneOnly") == mal_value_from_i32(11) &&
-        !has_own_property(&vm, global_two, "realmOneOnly") &&
-        own_data_property(&vm, global_two, "realmTwoOnly") == mal_value_from_i32(22) &&
-        !has_own_property(&vm, global_one, "realmTwoOnly") &&
-        own_data_property(&vm, global_one, "realmTag") == mal_value_from_i32(1) &&
-        own_data_property(&vm, global_two, "realmTag") == mal_value_from_i32(2);
+        own_data_property(vm, global_one, "realmOneOnly") == mal_value_from_i32(11) &&
+        !has_own_property(vm, global_two, "realmOneOnly") &&
+        own_data_property(vm, global_two, "realmTwoOnly") == mal_value_from_i32(22) &&
+        !has_own_property(vm, global_one, "realmTwoOnly") &&
+        own_data_property(vm, global_one, "realmTag") == mal_value_from_i32(1) &&
+        own_data_property(vm, global_two, "realmTag") == mal_value_from_i32(2);
     bool eval_splices_isolate = eval_aliases_restored &&
-        own_data_property(&vm, global_one, "evalSequence") == mal_value_from_i32(13) &&
-        own_data_property(&vm, global_two, "evalSequence") == mal_value_from_i32(24);
+        own_data_property(vm, global_one, "evalSequence") == mal_value_from_i32(13) &&
+        own_data_property(vm, global_two, "evalSequence") == mal_value_from_i32(24);
     bool eval_objects_use_target_prototypes =
         mal_value_is_object(eval_object_one) &&
         mal_object_get_prototype(mal_value_to_object(eval_object_one)) ==
@@ -295,12 +295,12 @@ int main(void) {
     };
     if (mal_value_is_function_object(eval_function_two)) {
         evaluated_call = mal_vm_call_value(
-            &vm, eval_function_two, mal_value_new_undefined(), nullptr, 0);
+            vm, eval_function_two, mal_value_new_undefined(), nullptr, 0);
     }
     MalValue evaluated_call_value = evaluated_call.value;
     MalRootSpan evaluated_call_root;
     mal_gc_root(&evaluated_call_root, &evaluated_call_value, 1);
-    mal_gc_collect(&vm);
+    mal_gc_collect(vm);
     MalValue evaluated_call_object = mal_value_new_undefined();
     MalValue evaluated_call_array = mal_value_new_undefined();
     bool evaluated_call_is_array = mal_value_is_array_object(evaluated_call_value);
@@ -320,63 +320,63 @@ int main(void) {
         mal_value_is_array_object(evaluated_call_array) &&
         mal_object_get_prototype(mal_value_to_object(evaluated_call_array)) ==
             mal_value_to_object(array_proto_two) &&
-        own_data_property(&vm, global_two, "realmTwoCalls") == mal_value_from_i32(1) &&
-        !has_own_property(&vm, global_one, "realmTwoCalls") &&
-        realm_is_current(&vm, realm_one);
+        own_data_property(vm, global_two, "realmTwoCalls") == mal_value_from_i32(1) &&
+        !has_own_property(vm, global_one, "realmTwoCalls") &&
+        realm_is_current(vm, realm_one);
 
     MalValue dates[2] = {mal_value_new_undefined(), mal_value_new_undefined()};
     MalRootSpan dates_root;
     mal_gc_root(&dates_root, dates, 2);
     MalCompletion date_one = mal_vm_construct_value(
-        &vm, realm_one->intrinsics[MAL_INTRINSIC_DATE_CONSTRUCTOR], nullptr, 0);
+        vm, realm_one->intrinsics[MAL_INTRINSIC_DATE_CONSTRUCTOR], nullptr, 0);
     dates[0] = date_one.value;
     MalCompletion date_two = mal_vm_construct_value(
-        &vm, realm_two->intrinsics[MAL_INTRINSIC_DATE_CONSTRUCTOR], nullptr, 0);
+        vm, realm_two->intrinsics[MAL_INTRINSIC_DATE_CONSTRUCTOR], nullptr, 0);
     dates[1] = date_two.value;
-    MalValue to_string_key = mal_intrinsic_static_string_key(&vm, "toString").value;
+    MalValue to_string_key = mal_intrinsic_static_string_key(vm, "toString").value;
     MalInlineCache date_method_cache = {0};
     MalValue date_method_one = mal_vm_op_load_property_ic(
-        &vm, dates[0], to_string_key, &date_method_cache);
+        vm, dates[0], to_string_key, &date_method_cache);
     MalValue date_method_one_hit = mal_vm_op_load_property_ic(
-        &vm, dates[0], to_string_key, &date_method_cache);
+        vm, dates[0], to_string_key, &date_method_cache);
     MalValue date_method_two = mal_vm_op_load_property_ic(
-        &vm, dates[1], to_string_key, &date_method_cache);
+        vm, dates[1], to_string_key, &date_method_cache);
     bool cross_realm_date_cache = date_one.kind == MAL_COMPLETION_NORMAL &&
         date_two.kind == MAL_COMPLETION_NORMAL && mal_value_is_string(to_string_key) &&
         date_method_cache.mode == MAL_IC_MODE_INHERITED_VALUE &&
         date_method_one == date_method_one_hit && date_method_one != date_method_two &&
         date_method_two == own_data_property(
-            &vm, realm_two->intrinsics[MAL_INTRINSIC_DATE_PROTOTYPE], "toString");
+            vm, realm_two->intrinsics[MAL_INTRINSIC_DATE_PROTOTYPE], "toString");
 
     MalInlineCache primitive_method_cache = {0};
-    mal_realm_switch(&vm, realm_one);
+    mal_realm_switch(vm, realm_one);
     MalValue primitive_method_one = mal_vm_indexed_fast_load(
-        &vm, mal_value_from_i32(1), to_string_key, &primitive_method_cache);
+        vm, mal_value_from_i32(1), to_string_key, &primitive_method_cache);
     MalValue primitive_method_one_hit = mal_vm_indexed_fast_load(
-        &vm, mal_value_from_i32(2), to_string_key, &primitive_method_cache);
-    mal_realm_switch(&vm, realm_two);
+        vm, mal_value_from_i32(2), to_string_key, &primitive_method_cache);
+    mal_realm_switch(vm, realm_two);
     MalValue primitive_method_two = mal_vm_indexed_fast_load(
-        &vm, mal_value_from_i32(3), to_string_key, &primitive_method_cache);
-    mal_realm_switch(&vm, realm_one);
+        vm, mal_value_from_i32(3), to_string_key, &primitive_method_cache);
+    mal_realm_switch(vm, realm_one);
     MalValue primitive_method_one_again = mal_vm_indexed_fast_load(
-        &vm, mal_value_from_i32(4), to_string_key, &primitive_method_cache);
+        vm, mal_value_from_i32(4), to_string_key, &primitive_method_cache);
     bool cross_realm_primitive_cache =
         primitive_method_cache.mode == MAL_IC_MODE_PRIMITIVE_VALUE &&
         primitive_method_one == primitive_method_one_hit &&
         primitive_method_one == primitive_method_one_again &&
         primitive_method_one != primitive_method_two &&
         primitive_method_one == own_data_property(
-            &vm, realm_one->intrinsics[MAL_INTRINSIC_NUMBER_PROTOTYPE], "toString") &&
+            vm, realm_one->intrinsics[MAL_INTRINSIC_NUMBER_PROTOTYPE], "toString") &&
         primitive_method_two == own_data_property(
-            &vm, realm_two->intrinsics[MAL_INTRINSIC_NUMBER_PROTOTYPE], "toString") &&
-        realm_is_current(&vm, realm_one);
+            vm, realm_two->intrinsics[MAL_INTRINSIC_NUMBER_PROTOTYPE], "toString") &&
+        realm_is_current(vm, realm_one);
 
     i32 call_cache_function_index = -1;
-    MalString *call_cache_function_name = mal_intrinsic_ascii(&vm, "realmCallCacheThis");
-    for (i32 i = 0; i < vm.runtime_image->function_count; i++) {
-        i32 name_index = vm.runtime_image->functions[i].name_string_index;
+    MalString *call_cache_function_name = mal_intrinsic_ascii(vm, "realmCallCacheThis");
+    for (i32 i = 0; i < vm->runtime_image->function_count; i++) {
+        i32 name_index = vm->runtime_image->functions[i].name_string_index;
         if (name_index >= 0 &&
-            mal_string_equals(mal_vm_string_constant(&vm, name_index), call_cache_function_name)) {
+            mal_string_equals(mal_vm_string_constant(vm, name_index), call_cache_function_name)) {
             call_cache_function_index = i;
             break;
         }
@@ -391,32 +391,32 @@ int main(void) {
     MalCompletion call_cache_two = {.kind = MAL_COMPLETION_THROW};
     bool call_cache_overflow_realm = false;
     if (call_cache_function_index >= 0 &&
-        vm.runtime_image->functions[call_cache_function_index].compiled != nullptr) {
-        mal_realm_switch(&vm, realm_one);
+        vm->runtime_image->functions[call_cache_function_index].compiled != nullptr) {
+        mal_realm_switch(vm, realm_one);
         call_cache_closures[0] = mal_vm_op_create_function(
-            &vm, call_cache_function_index, nullptr);
-        mal_realm_switch(&vm, realm_two);
+            vm, call_cache_function_index, nullptr);
+        mal_realm_switch(vm, realm_two);
         call_cache_closures[1] = mal_vm_op_create_function(
-            &vm, call_cache_function_index, nullptr);
-        mal_realm_switch(&vm, realm_one);
+            vm, call_cache_function_index, nullptr);
+        mal_realm_switch(vm, realm_one);
         call_cache_one = mal_vm_call_cached(
-            &vm, call_cache_closures[0], mal_value_new_undefined(), nullptr, 0);
+            vm, call_cache_closures[0], mal_value_new_undefined(), nullptr, 0);
         call_cache_two = mal_vm_call_cached(
-            &vm, call_cache_closures[1], mal_value_new_undefined(), nullptr, 0);
-        uptr stack_limit = vm.stack_limit;
-        vm.stack_limit = (uptr) -1;
-        mal_vm_sync_entry_stack_limit(&vm);
+            vm, call_cache_closures[1], mal_value_new_undefined(), nullptr, 0);
+        uptr stack_limit = vm->stack_limit;
+        vm->stack_limit = (uptr) -1;
+        mal_vm_sync_entry_stack_limit(vm);
         MalCompletion call_cache_overflow = mal_vm_call_cached(
-            &vm, call_cache_closures[1], mal_value_new_undefined(), nullptr, 0);
+            vm, call_cache_closures[1], mal_value_new_undefined(), nullptr, 0);
         call_cache_overflow_realm =
             call_cache_overflow.kind == MAL_COMPLETION_THROW &&
             mal_value_is_object(call_cache_overflow.value) &&
             mal_object_get_prototype(mal_value_to_object(call_cache_overflow.value)) ==
                 mal_value_to_object(realm_two->intrinsics[MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE]) &&
-            realm_is_current(&vm, realm_one);
-        vm.stack_limit = stack_limit;
-        mal_vm_sync_entry_stack_limit(&vm);
-        vm.completion = (MalCompletion) {
+            realm_is_current(vm, realm_one);
+        vm->stack_limit = stack_limit;
+        mal_vm_sync_entry_stack_limit(vm);
+        vm->completion = (MalCompletion) {
             .kind = MAL_COMPLETION_NORMAL,
             .value = mal_value_new_undefined(),
         };
@@ -424,7 +424,7 @@ int main(void) {
     bool cross_realm_compiled_call_cache =
         call_cache_one.kind == MAL_COMPLETION_NORMAL && call_cache_one.value == global_one &&
         call_cache_two.kind == MAL_COMPLETION_NORMAL && call_cache_two.value == global_two &&
-        realm_is_current(&vm, realm_one);
+        realm_is_current(vm, realm_one);
 
     struct {
         const char *name;
@@ -479,9 +479,9 @@ int main(void) {
     mal_gc_unroot(&dates_root);
     mal_gc_unroot(&evaluated_call_root);
     mal_gc_unroot(&eval_sources_root);
-    mal_gc_collect(&vm);
-    bool realms_survive_gc = vm.initial_realm == realm_one &&
-        vm.current_realm == realm_one &&
+    mal_gc_collect(vm);
+    bool realms_survive_gc = vm->initial_realm == realm_one &&
+        vm->current_realm == realm_one &&
         mal_realm_global(realm_one) == global_one &&
         mal_realm_global(realm_two) == global_two &&
         realm_one->intrinsics[MAL_INTRINSIC_OBJECT_CONSTRUCTOR] == object_ctor_one &&
@@ -491,8 +491,8 @@ int main(void) {
     bool eval_results_survive_gc = enough_globals &&
         realm_one->globals[1] == eval_held_one &&
         realm_two->globals[1] == eval_held_two &&
-        own_data_property(&vm, global_one, "evalHeld") == eval_held_one &&
-        own_data_property(&vm, global_two, "evalHeld") == eval_held_two &&
+        own_data_property(vm, global_one, "evalHeld") == eval_held_one &&
+        own_data_property(vm, global_two, "evalHeld") == eval_held_two &&
         mal_value_is_object(eval_held_one) &&
         mal_object_get_prototype(mal_value_to_object(eval_held_one)) ==
             mal_value_to_object(object_proto_one) &&
@@ -522,6 +522,7 @@ int main(void) {
     }
     printf("realm PASS %d/%d\n", passed, total);
 
-    mal_vm_free(&vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     return passed == total ? 0 : 1;
 }

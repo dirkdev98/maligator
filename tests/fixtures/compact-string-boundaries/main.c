@@ -229,16 +229,17 @@ static bool string_iteration_reacquires_leaf_storage(MalVm *vm, usize leaves, bo
 }
 
 int main(void) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    mal_headers_install(&vm, mal_value_to_object(vm.intrinsics[MAL_INTRINSIC_GLOBAL_THIS]));
-    bool passed = array_keys_stay_compact(&vm)
-        && path_predicate_stays_compact(&vm)
-        && headers_preserve_sources(&vm)
-        && string_iteration_reacquires_leaf_storage(&vm, 8, false)
-        && string_iteration_reacquires_leaf_storage(&vm, 512, false)
-        && string_iteration_reacquires_leaf_storage(&vm, 512, true);
-    mal_vm_free(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    mal_headers_install(vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]));
+    bool passed = array_keys_stay_compact(vm)
+        && path_predicate_stays_compact(vm)
+        && headers_preserve_sources(vm)
+        && string_iteration_reacquires_leaf_storage(vm, 8, false)
+        && string_iteration_reacquires_leaf_storage(vm, 512, false)
+        && string_iteration_reacquires_leaf_storage(vm, 512, true);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     if (!passed) return 1;
     puts("compact-string-boundaries PASS");
     return 0;

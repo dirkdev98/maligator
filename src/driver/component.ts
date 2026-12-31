@@ -1,6 +1,14 @@
-import { ELF_DEFINITION_SECTION } from "../compiler/abi.ts";
-import { elfSymbol, ElfTables, SectionType } from "../compiler/elf.ts";
+import {
+	DEFINITION_SECTION,
+	DefinitionField,
+	DefinitionFlag,
+	ELF_DEFINITION_SECTION,
+	KEY_SIZE,
+	SITE_SIZE,
+} from "../compiler/abi.ts";
+import { elfSymbol, ElfTables, readElf, SectionType } from "../compiler/elf.ts";
 import { ENTRY_SYMBOL } from "../compiler/graph.ts";
+import { readMachO } from "../compiler/macho.ts";
 import { encodeSegment } from "../store/store.ts";
 
 /**
@@ -22,6 +30,8 @@ const COMPONENT_NAMES: ReadonlyArray<readonly [name: string, own: string]> = [
 export interface ComponentSummary {
 	/** Its definition rows, one for each family. */
 	readonly functions: number;
+	/** The bytes that their state blocks and module cells take in an isolate. */
+	readonly stateBytes: number;
 	/** The runtime installers its code needs, in table order. */
 	readonly installers: ReadonlyArray<string>;
 	/** The layouts that its code looks for, which the program numbers with its own. */
@@ -32,6 +42,29 @@ const MACHO_MAGIC = 0xfeedfacf;
 const LC_SEGMENT_64 = 0x19;
 const LC_SYMTAB = 0x2;
 const SECTION_NAME_LENGTH = 16;
+
+/** The bytes that the row in a family's object asks for in an isolate, as `definitionRow` counts. */
+export function stateBytesOf(object: Uint8Array): number {
+	const view = new DataView(object.buffer, object.byteOffset, object.byteLength);
+	const row =
+		view.getUint32(0, true) === MACHO_MAGIC
+			? readMachO(object).sections.find(({ name }) => name === DEFINITION_SECTION)
+			: readElf(object).sections.find(({ name }) => name === ELF_DEFINITION_SECTION);
+	if (row === undefined) throw new Error("a component's object has no definition row");
+	const field = (offset: number) => view.getInt32(row.offset + offset, true);
+	const flags = field(DefinitionField.flags);
+	// The count is of something else in these.
+	const cells =
+		flags &
+		(DefinitionFlag.moduleGraph | DefinitionFlag.constructor | DefinitionFlag.commonJS)
+			? 0
+			: flags >>> DefinitionFlag.countShift;
+	return (
+		cells * KEY_SIZE +
+		field(DefinitionField.siteCount) * SITE_SIZE +
+		field(DefinitionField.keyCount) * KEY_SIZE
+	);
+}
 
 /** The archive of a component, from the family objects of its modules in link order. */
 export function componentArchive(objects: ReadonlyArray<Uint8Array>): Uint8Array {

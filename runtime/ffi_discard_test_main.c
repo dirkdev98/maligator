@@ -65,15 +65,15 @@ static MalValue reject(MalVm *vm, MalValue self, const MalValue *args, i32 argc,
 }
 
 int main(void) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    MalHost *host = mal_host_attach(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    MalHost *host = mal_host_attach(vm);
     assert(host != nullptr);
     // A failed wake rolls back posting after C finishes; reaping must still reject
     // the promise and clean its result while this VM remains available.
     mal_host_posted_tasks_free(&host->posted_tasks);
     assert(mal_host_posted_tasks_init(&host->posted_tasks, reject_wake, nullptr));
-    mal_ffi_install(&vm, &library, nullptr, 0);
+    mal_ffi_install(vm, &library, nullptr, 0);
     MalValue roots[3] = {mal_ffi_undefined(), mal_ffi_undefined(), mal_ffi_undefined()};
     MalFfiRoots root;
     mal_ffi_root(&root, roots, 3);
@@ -83,30 +83,31 @@ int main(void) {
     assert(value != nullptr);
     recycled_open = fresh_test;
     *value = 7;
-    roots[0] = mal_ffi_new_handle(&vm, &library, &resource_type, value, true, false);
-    assert(!mal_ffi_threw(&vm));
+    roots[0] = mal_ffi_new_handle(vm, &library, &resource_type, value, true, false);
+    assert(!mal_ffi_threw(vm));
     if (fresh_test) {
         MalFfiDiscardedHandle items[2];
         MalFfiDiscards claims[2] = {
             {.items = &items[0], .capacity = 1},
             {.items = &items[1], .capacity = 1},
         };
-        assert(!mal_ffi_discard_claim(&vm, &claims[0], &resource_type, value, true));
+        assert(!mal_ffi_discard_claim(vm, &claims[0], &resource_type, value, true));
         MalFfiSite site = {"recycle", "resource", nullptr};
         void *pointer, *pin;
-        assert(mal_ffi_to_handle(&vm, roots[0], &resource_type, false, &site, &pointer, &pin));
-        assert(mal_ffi_begin_handle_close(&vm, pin, false, &site));
+        assert(mal_ffi_to_handle(vm, roots[0], &resource_type, false, &site, &pointer, &pin));
+        assert(mal_ffi_begin_handle_close(vm, pin, false, &site));
         destroy_resource(value);
         recycled_open = true;
         if (native_fresh_test) {
-            assert(mal_ffi_discards_init(&vm, &claims[1], &items[1], 1));
-            mal_host_detach(&vm);
+            assert(mal_ffi_discards_init(vm, &claims[1], &items[1], 1));
+            mal_host_detach(vm);
             mal_ffi_finish_handle_close(roots[0], true);
             mal_ffi_unpin_handle(pin);
             mal_ffi_unroot(&root);
-            mal_vm_free(&vm);
+            mal_vm_free(vm);
+            mal_vm_release(vm, &mal_runtime_image);
         }
-        MalVm *claim_vm = native_fresh_test ? nullptr : &vm;
+        MalVm *claim_vm = native_fresh_test ? nullptr : vm;
         assert(!mal_ffi_discard_claim(claim_vm, &claims[1], &resource_type, value, false));
         assert(mal_ffi_discard_claim(claim_vm, &claims[1], &resource_type, value, true));
         destroy_resource(value);
@@ -116,9 +117,10 @@ int main(void) {
         if (!native_fresh_test) {
             mal_ffi_finish_handle_close(roots[0], true);
             mal_ffi_unpin_handle(pin);
-            mal_host_detach(&vm);
+            mal_host_detach(vm);
             mal_ffi_unroot(&root);
-            mal_vm_free(&vm);
+            mal_vm_free(vm);
+            mal_vm_release(vm, &mal_runtime_image);
         }
         assert(destroyed == 2 && !recycled_open);
         puts("ffi fresh discard passed");
@@ -127,20 +129,21 @@ int main(void) {
     DiscardCall *call = calloc(1, sizeof(*call));
     assert(call != nullptr);
     call->value = value;
-    assert(mal_ffi_discards_init(&vm, &call->discards, call->items, 1));
-    assert(mal_ffi_async(&vm, call, run, complete, release, roots, 1, nullptr,
+    assert(mal_ffi_discards_init(vm, &call->discards, call->items, 1));
+    assert(mal_ffi_async(vm, call, run, complete, release, roots, 1, nullptr,
         nullptr, 0, &roots[1], false));
-    roots[2] = mal_intrinsic_define_method(&vm,
-        mal_value_to_object(vm.intrinsics[MAL_INTRINSIC_GLOBAL_THIS]),
+    roots[2] = mal_intrinsic_define_method(vm,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]),
         (const byte *)"rejectDelivery", reject);
-    mal_promise_perform_then(&vm, roots[1], mal_ffi_undefined(), roots[2],
+    mal_promise_perform_then(vm, roots[1], mal_ffi_undefined(), roots[2],
         mal_ffi_undefined(), mal_ffi_undefined());
-    mal_host_run_event_loop(&vm);
-    assert(vm.completion.kind != MAL_COMPLETION_THROW);
+    mal_host_run_event_loop(vm);
+    assert(vm->completion.kind != MAL_COMPLETION_THROW);
     assert(rejected && completed && released && destroyed == 0 && *value == 7);
-    mal_host_detach(&vm);
+    mal_host_detach(vm);
     mal_ffi_unroot(&root);
-    mal_vm_free(&vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     assert(destroyed == 1);
     puts("ffi discarded delivery passed");
     return 0;

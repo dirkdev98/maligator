@@ -384,17 +384,18 @@ static bool encoded_storage_trims_to_the_allocator_size_class(MalVm *vm) {
 int main(void) {
     // Every value here is rooted explicitly; stale C locals must not retain cells.
     mal_gc_test_precise_stack_roots = true;
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    bool passed = compact_decode_preserves_code_units_and_failures(&vm)
-        && utf8_blocks_keep_the_first_malformed_sequence(&vm)
-        && utf8_encode_stops_before_partial_scalars(&vm)
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    bool passed = compact_decode_preserves_code_units_and_failures(vm)
+        && utf8_blocks_keep_the_first_malformed_sequence(vm)
+        && utf8_encode_stops_before_partial_scalars(vm)
         && utf8_mixed_ascii_stores_commit_only_complete_scalars()
-        && buffer_accepts_large_decoded_units(&vm)
-        && rejects_unrepresentable_outputs_before_materialization(&vm)
-        && adopted_utf8_storage_matches_output(&vm)
-        && encoded_storage_trims_to_the_allocator_size_class(&vm);
-    mal_vm_free(&vm);
+        && buffer_accepts_large_decoded_units(vm)
+        && rejects_unrepresentable_outputs_before_materialization(vm)
+        && adopted_utf8_storage_matches_output(vm)
+        && encoded_storage_trims_to_the_allocator_size_class(vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     if (!passed) return 1;
     puts("utf8-string-storage PASS");
     return 0;

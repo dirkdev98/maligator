@@ -683,9 +683,9 @@ export class Assembler {
 		this.#ripRelative(FORMS.lea | REX_W, dst, symbol, addend);
 	}
 
-	/** MOV dst, dword ptr [RIP + symbol + addend]. */
-	loadSymbol32(dst: Gpr, symbol: string, addend: number): void {
-		this.#ripRelative(FORMS.movLoad, dst, symbol, addend);
+	/** MOVSXD dst, dword ptr [RIP + symbol + addend]. */
+	loadSymbolSigned32(dst: Gpr, symbol: string, addend: number): void {
+		this.#ripRelative(FORMS.movsxd, dst, symbol, addend);
 	}
 
 	#ripRelative(form: Form, dst: Gpr, symbol: string, addend: number): void {
@@ -1348,6 +1348,7 @@ export const Opcode = {
 	push: 0x50,
 	lea: 0x8d,
 	movStore: 0x89,
+	movsxd: 0x63,
 	movLoad: 0x8b,
 	aluImm8: 0x83,
 	aluImm32: 0x81,

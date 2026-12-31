@@ -25,16 +25,16 @@ int main(void) {
         chain_count = (usize) parsed;
     }
     mal_gc_test_worker_limit_hook = no_workers;
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    vm.heap.next_gc_at = (usize) -1;
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    vm->heap.next_gc_at = (usize) -1;
 
-    MalWeakMapObject *first = mal_weak_map_object_new(&vm.heap, nullptr);
-    MalWeakMapObject *second = mal_weak_map_object_new(&vm.heap, nullptr);
+    MalWeakMapObject *first = mal_weak_map_object_new(&vm->heap, nullptr);
+    MalWeakMapObject *second = mal_weak_map_object_new(&vm->heap, nullptr);
     MalObject **keys = malloc(chain_count * sizeof(MalObject *));
     if (keys == nullptr) abort();
     for (usize i = 0; i < chain_count; ++i) {
-        keys[i] = mal_object_new(&vm.heap, nullptr);
+        keys[i] = mal_object_new(&vm->heap, nullptr);
     }
     for (usize i = chain_count - 1; i > 0; --i) {
         MalWeakMapObject *map = (i - 1) % 2 == 0 ? first : second;
@@ -45,35 +45,35 @@ int main(void) {
     MalObject **fragmented = malloc(FRAGMENTED_COUNT * sizeof(MalObject *));
     if (fragmented == nullptr) abort();
     for (usize i = 0; i < FRAGMENTED_COUNT; ++i) {
-        fragmented[i] = mal_object_new(&vm.heap, nullptr);
-        for (usize j = 0; j < 450; ++j) mal_object_new(&vm.heap, nullptr);
+        fragmented[i] = mal_object_new(&vm->heap, nullptr);
+        for (usize j = 0; j < 450; ++j) mal_object_new(&vm->heap, nullptr);
     }
     for (usize i = FRAGMENTED_COUNT - 1; i > 0; --i) {
         mal_weak_map_object_set(second, mal_value_from_object(fragmented[i - 1]),
             mal_value_from_object(fragmented[i]));
     }
 
-    MalObject *cycle_first = mal_object_new(&vm.heap, nullptr);
-    MalObject *cycle_second = mal_object_new(&vm.heap, nullptr);
+    MalObject *cycle_first = mal_object_new(&vm->heap, nullptr);
+    MalObject *cycle_second = mal_object_new(&vm->heap, nullptr);
     mal_weak_map_object_set(first, mal_value_from_object(cycle_first),
         mal_value_from_object(cycle_second));
     mal_weak_map_object_set(second, mal_value_from_object(cycle_second),
         mal_value_from_object(cycle_first));
 
-    MalObject *sentinel = mal_object_new(&vm.heap, nullptr);
-    MalObject *marker = mal_object_new(&vm.heap, nullptr);
-    MalWeakMapObject *late = mal_weak_map_object_new(&vm.heap, nullptr);
+    MalObject *sentinel = mal_object_new(&vm->heap, nullptr);
+    MalObject *marker = mal_object_new(&vm->heap, nullptr);
+    MalWeakMapObject *late = mal_weak_map_object_new(&vm->heap, nullptr);
     mal_weak_map_object_set(first, mal_value_from_object(sentinel),
         mal_value_from_object(&late->object));
     mal_weak_map_object_set(late, mal_value_from_object(keys[0]),
         mal_value_from_object(marker));
 
-    MalObject *fanout_root = mal_object_new(&vm.heap, nullptr);
-    MalObject *fanout_key = mal_object_new(&vm.heap, nullptr);
-    MalObject *fanout_holder = mal_object_new(&vm.heap, fanout_key);
+    MalObject *fanout_root = mal_object_new(&vm->heap, nullptr);
+    MalObject *fanout_key = mal_object_new(&vm->heap, nullptr);
+    MalObject *fanout_holder = mal_object_new(&vm->heap, fanout_key);
     MalObject *fanout_values[2];
     for (usize i = 0; i < countof(fanout_values); ++i) {
-        fanout_values[i] = mal_object_new(&vm.heap, nullptr);
+        fanout_values[i] = mal_object_new(&vm->heap, nullptr);
     }
     mal_weak_map_object_set(first, mal_value_from_object(fanout_root),
         mal_value_from_object(fanout_holder));
@@ -92,7 +92,7 @@ int main(void) {
     };
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
-    mal_gc_collect(&vm);
+    mal_gc_collect(vm);
 
     MalValue current = roots[2];
     for (usize i = 0; i < chain_count - 1; ++i) {
@@ -120,24 +120,25 @@ int main(void) {
         mal_weak_map_object_get(second, mal_value_from_object(fanout_key)) !=
             mal_value_from_object(fanout_values[1])) return 10;
 
-    MalObject *young = mal_object_new(&vm.heap, nullptr);
+    MalObject *young = mal_object_new(&vm->heap, nullptr);
     mal_weak_map_object_set(late, roots[2], mal_value_from_object(young));
-    vm.heap.next_gc_at = 1;
+    vm->heap.next_gc_at = 1;
     mal_gc_poll = true;
-    mal_gc_safepoint(&vm);
+    mal_gc_safepoint(vm);
     if (mal_weak_map_object_get(late, roots[2]) != mal_value_from_object(young)) return 8;
 
     roots[2] = mal_value_new_undefined();
     roots[3] = mal_value_new_undefined();
     roots[4] = mal_value_new_undefined();
     roots[5] = mal_value_new_undefined();
-    mal_gc_collect(&vm);
+    mal_gc_collect(vm);
     if (mal_weak_map_object_size(first) != 0 || mal_weak_map_object_size(second) != 0) return 9;
 
     free(keys);
     free(fragmented);
     mal_gc_unroot(&span);
-    mal_vm_free(&vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     mal_gc_test_worker_limit_hook = nullptr;
     puts("gc-ephemeron-index PASS");
     return 0;

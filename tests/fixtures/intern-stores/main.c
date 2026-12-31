@@ -302,14 +302,15 @@ static bool check_storage_charge_and_release(MalVm *vm) {
 int main(void) {
     // Every value here is rooted explicitly; stale C locals must not retain cells.
     mal_gc_test_precise_stack_roots = true;
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    vm.heap.next_gc_at = SIZE_MAX;
-    bool ok = check_incremental_growth(&vm) && check_atoms(&vm)
-        && check_registry_and_sources(&vm) && check_static_intrinsic_keys(&vm)
-        && check_storage_charge_and_release(&vm);
-    if (vm.completion.kind != MAL_COMPLETION_NORMAL) ok = false;
-    mal_vm_free(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    vm->heap.next_gc_at = SIZE_MAX;
+    bool ok = check_incremental_growth(vm) && check_atoms(vm)
+        && check_registry_and_sources(vm) && check_static_intrinsic_keys(vm)
+        && check_storage_charge_and_release(vm);
+    if (vm->completion.kind != MAL_COMPLETION_NORMAL) ok = false;
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     if (ok) puts("intern-stores PASS");
     return ok ? 0 : 1;
 }

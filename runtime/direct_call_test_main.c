@@ -13,16 +13,16 @@ static bool result_is_277(MalCompletion completion) {
 }
 
 int main(void) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    MalCallable *entry = mal_vm_create_callable(&vm, 0);
-    mal_vm_run(&vm, entry);
-    if (vm.completion.kind == MAL_COMPLETION_THROW) return 1;
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    MalCallable *entry = mal_vm_create_callable(vm, 0);
+    mal_vm_run(vm, entry);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return 1;
 
     MalValue callee = MAL_VALUE_UNDEFINED;
     MalKey key = mal_key_from_value(mal_value_from_string(
-        mal_intrinsic_ascii(&vm, "directKnownCallTarget")));
-    if (!mal_vm_get_property(&vm, vm.intrinsics[MAL_INTRINSIC_GLOBAL_THIS], key, &callee) ||
+        mal_intrinsic_ascii(vm, "directKnownCallTarget")));
+    if (!mal_vm_get_property(vm, vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS], key, &callee) ||
             !mal_value_is_function_object(callee)) return 2;
     i32 target = mal_function_object_function_index(mal_value_to_function_object(callee));
     // The same function object is reused across calls that may collect. C locals are
@@ -31,13 +31,13 @@ int main(void) {
     mal_gc_root(&callee_root, &callee, 1);
     MalValue args[] = {mal_value_from_i32(1), callee};
     if (!result_is_277(mal_vm_call_direct(
-            &vm, target, callee, mal_value_new_undefined(), args, 2))) {
+            vm, target, callee, mal_value_new_undefined(), args, 2))) {
         return 2;
     }
 
     // A wrong expected index must guard-miss and preserve behavior via call_cached.
     if (!result_is_277(mal_vm_call_direct(
-            &vm, 0, callee, mal_value_new_undefined(), args, 2))) {
+            vm, 0, callee, mal_value_new_undefined(), args, 2))) {
         return 3;
     }
 
@@ -45,15 +45,16 @@ int main(void) {
     // compiled and interpreted definitions, with thisArg removed from its args.
     MalValue call_args[] = {mal_value_new_undefined(), args[0], args[1]};
     if (!result_is_277(mal_vm_call_function_call_direct(
-            &vm, target,
-            vm.intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL], callee,
+            vm, target,
+            vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL], callee,
             call_args, 3))) {
         return 4;
     }
 
     mal_gc_unroot(&callee_root);
-    mal_gc_collect(&vm);
+    mal_gc_collect(vm);
     mal_vm_free_callable(entry);
-    mal_vm_free(&vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     return 0;
 }

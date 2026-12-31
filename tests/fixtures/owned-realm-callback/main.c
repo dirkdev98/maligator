@@ -90,31 +90,33 @@ typedef struct ForeignVm {
 
 static void *foreign_vm_main(void *data) {
     ForeignVm *foreign = data;
-    MalVm vm;
-    bool ok = run_entry(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    bool ok = run_entry(vm);
     MalValue callback = mal_value_new_undefined();
-    if (ok) ok = load(&vm, "ownedSloppy", &callback);
+    if (ok) ok = load(vm, "ownedSloppy", &callback);
     pthread_mutex_lock(&foreign->mutex);
     foreign->ok = ok;
     foreign->callback = callback;
-    foreign->realm = vm.initial_realm;
+    foreign->realm = vm->initial_realm;
     foreign->ready = true;
     pthread_cond_signal(&foreign->condition);
     // Its owning thread keeps the foreign heap stationary until the rejection check ends.
     while (!foreign->release) pthread_cond_wait(&foreign->condition, &foreign->mutex);
     pthread_mutex_unlock(&foreign->mutex);
-    mal_vm_free(&vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     return nullptr;
 }
 
 int main(void) {
-    MalVm vm;
-    bool first = run_entry(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    bool first = run_entry(vm);
     ForeignVm foreign = {.mutex=PTHREAD_MUTEX_INITIALIZER,.condition=PTHREAD_COND_INITIALIZER};
     pthread_t thread;
     pthread_attr_t attributes;
     if (pthread_attr_init(&attributes) != 0) {
-        mal_vm_free(&vm);
+        mal_vm_free(vm);
+        mal_vm_release(vm, &mal_runtime_image);
         return 1;
     }
     // The VM's native-stack reserve consumes macOS's default pthread stack.
@@ -122,19 +124,21 @@ int main(void) {
     if (spawn == 0) spawn = pthread_create(&thread, &attributes, foreign_vm_main, &foreign);
     pthread_attr_destroy(&attributes);
     if (spawn != 0) {
-        mal_vm_free(&vm);
+        mal_vm_free(vm);
+        mal_vm_release(vm, &mal_runtime_image);
         return 1;
     }
     pthread_mutex_lock(&foreign.mutex);
     while (!foreign.ready) pthread_cond_wait(&foreign.condition, &foreign.mutex);
-    bool ok = first && foreign.ok && test_owned_callbacks(&vm, foreign.callback, foreign.realm);
+    bool ok = first && foreign.ok && test_owned_callbacks(vm, foreign.callback, foreign.realm);
     foreign.release = true;
     pthread_cond_signal(&foreign.condition);
     pthread_mutex_unlock(&foreign.mutex);
     pthread_join(thread, nullptr);
     pthread_cond_destroy(&foreign.condition);
     pthread_mutex_destroy(&foreign.mutex);
-    mal_vm_free(&vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     if (!ok) { fputs("owned-realm-callback failure\n", stderr); return 1; }
     puts("owned-realm-callback PASS");
     return 0;

@@ -431,6 +431,8 @@ typedef struct MalRuntimeImage {
     };
 
     i32 global_count;
+    /** What `mal_vm_allocate` leaves in front of a VM for `initialize_isolate`. */
+    u32 isolate_bytes;
 
     /** Source entry retained for Node-compatible process.argv[1]. */
     const char *entry_path;
@@ -1934,6 +1936,15 @@ typedef struct MalCallable {
  * after this contract completes.
  */
 void mal_vm_init(MalVm *vm, const MalRuntimeImage *program);
+
+/**
+ * `size` zeroed bytes that start with a MalVm for `mal_vm_init`, or null without memory. The
+ * image's `isolate_bytes` lie in front of them, so that its code finds what it keeps per
+ * isolate at the same distance from every VM.
+ */
+MalVm *mal_vm_allocate(const MalRuntimeImage *program, usize size);
+/** Frees what `mal_vm_allocate` returned, once `mal_vm_free` is done with it. */
+void mal_vm_release(MalVm *vm, const MalRuntimeImage *program);
 
 /** Register a teardown once per isolate. Teardowns run in reverse registration order. */
 bool mal_vm_register_runtime_cleanup(MalVm *vm, MalRuntimeCleanup cleanup);

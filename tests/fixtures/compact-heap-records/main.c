@@ -188,20 +188,21 @@ static MalValue record_layout(
 }
 
 int main(int argc, char **argv) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
     MalHostLaunchContext launch = {.argc = argc, .argv = argv};
-    mal_vm_run_host_installs(&vm, &launch);
-    if (!numeric_field_stores(&vm) || !growing_preserves_fields(&vm, 0) ||
-        !growing_preserves_fields(&vm, 2) || !growing_preserves_fields(&vm, 3)) {
+    mal_vm_run_host_installs(vm, &launch);
+    if (!numeric_field_stores(vm) || !growing_preserves_fields(vm, 0) ||
+        !growing_preserves_fields(vm, 2) || !growing_preserves_fields(vm, 3)) {
         fputs("field-store or growth contract failed\n", stderr);
-        mal_vm_free(&vm);
+        mal_vm_free(vm);
+        mal_vm_release(vm, &mal_runtime_image);
         return 1;
     }
-    MalObject *global = mal_value_to_object(vm.intrinsics[MAL_INTRINSIC_GLOBAL_THIS]);
+    MalObject *global = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]);
     MalNativeFunctionObject *probe = mal_native_function_object_new(
-        &vm.heap, mal_value_to_object(vm.intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(&vm, "__compact_record_layout"), record_layout);
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
+        mal_intrinsic_ascii(vm, "__compact_record_layout"), record_layout);
     MalPropertyDesc descriptor = {
         .flags = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE,
         .value = mal_value_from_native_function_object(probe),
@@ -209,13 +210,14 @@ int main(int argc, char **argv) {
         .setter = mal_value_new_undefined(),
     };
     mal_object_define_own(
-        global, mal_intrinsic_string_key(&vm, "__compact_record_layout"), &descriptor);
-    MalCallable *entry = mal_vm_create_callable(&vm, 0);
-    mal_vm_run(&vm, entry);
-    int code = vm.completion.kind == MAL_COMPLETION_NORMAL ? 0 : 1;
+        global, mal_intrinsic_string_key(vm, "__compact_record_layout"), &descriptor);
+    MalCallable *entry = mal_vm_create_callable(vm, 0);
+    mal_vm_run(vm, entry);
+    int code = vm->completion.kind == MAL_COMPLETION_NORMAL ? 0 : 1;
     if (code != 0) fputs("compact-heap-records fixture threw\n", stderr);
-    mal_gc_collect(&vm);
+    mal_gc_collect(vm);
     mal_vm_free_callable(entry);
-    mal_vm_free(&vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     return code;
 }

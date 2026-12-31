@@ -360,14 +360,12 @@ export function computeIndex(
 				const add = words[word + 1];
 				if (
 					add === undefined ||
-					!a.isAddImm(add) ||
+					!a.isLowHalf(add) ||
 					((add >>> 5) & 0x1f) !== (instruction & 0x1f) ||
 					(add & 0x1f) !== (instruction & 0x1f)
 				)
-					throw new StaleIndex(
-						`the ADRP at 0x${site.toString(16)} is not completed by an ADD`,
-					);
-				resolved = a.addTarget(add, a.adrpTarget(instruction, site));
+					throw new StaleIndex(`the ADRP at 0x${site.toString(16)} is not completed`);
+				resolved = a.lowTarget(add, a.adrpTarget(instruction, site));
 				siteKind = PAGE;
 			} else {
 				if (sites !== undefined)

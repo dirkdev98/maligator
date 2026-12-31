@@ -176,13 +176,13 @@ static int count_runs(void) {
 }
 
 int main(void) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    mal_host_attach(&vm); // scheduler drives the host reactor (empty here)
-    g_vm = &vm;
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    mal_host_attach(vm); // scheduler drives the host reactor (empty here)
+    g_vm = vm;
 
     MalScheduler sched;
-    mal_sched_init(&sched, &vm);
+    mal_sched_init(&sched, vm);
     sched.default_budget = PREEMPT_BUDGET; /* force frequent preemption */
 
     for (intptr_t i = 0; i < FIBER_COUNT; i++) {
@@ -204,7 +204,7 @@ int main(void) {
         {"fibers interleaved (preemption)", runs > FIBER_COUNT},
         {"all steps executed", total_steps == FIBER_COUNT * ITER_PER_FIBER},
         {"nested exact callbacks remain local to each fiber", g_callback_context_corruptions == 0},
-        {"main fiber restores its empty callback context", vm.exact_script_call == nullptr},
+        {"main fiber restores its empty callback context", vm->exact_script_call == nullptr},
     };
     int total = (int) (sizeof(checks) / sizeof(checks[0]));
     int passed = 0;
@@ -226,9 +226,10 @@ int main(void) {
 
     /* Force a final collection then tear down, so leak/verify tooling sees a clean
      * exit and the collector is exercised with only the main fiber live. */
-    mal_gc_collect(&vm);
-    mal_host_detach(&vm);
-    mal_vm_free(&vm);
+    mal_gc_collect(vm);
+    mal_host_detach(vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
 
     return passed == total ? 0 : 1;
 }

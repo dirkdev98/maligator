@@ -430,21 +430,23 @@ typedef struct MalObjectSetSite {
     MalValue key;
     const MalObject *prototype;
     u64 epoch;
-    /** The shape after an addition; null for an own-slot write. */
-    MalShape *child;
+    /** The word of the shape after an addition; zero for an own-slot write. */
+    uptr child_word;
+    /** Of the property that was written or added. */
     u32 slot;
 } MalObjectSetSite;
 
 #define MAL_OBJECT_SET_SITES 512
+#define MAL_OBJECT_SET_KEY_SPREAD 0x9e3779b1u
 
 /**
- * The prototype counts too: instances of each subclass add the same names to the same
+ * Compiled code computes the same. The prototype counts too: instances of each subclass add the same names to the same
  * empty shape in a base constructor, and must not evict each other's row.
  */
 static inline MalObjectSetSite *mal_object_set_entry(
     MalObjectSetSite *sites, const MalShape *shape, const MalObject *prototype, MalValue key
 ) {
-    uptr hash = ((uptr) shape >> 4) ^ ((uptr) prototype >> 3) ^ ((uptr) key >> 3) * 0x9e3779b1u;
+    uptr hash = ((uptr) shape >> 4) ^ ((uptr) prototype >> 3) ^ ((uptr) key >> 3) * MAL_OBJECT_SET_KEY_SPREAD;
     return &sites[(hash ^ hash >> 9) % MAL_OBJECT_SET_SITES];
 }
 
@@ -458,10 +460,10 @@ static inline MalShape *mal_object_cached_string_add_shape(
     if (sites == nullptr) return nullptr;
     const MalObject *prototype = mal_object_prototype(object);
     const MalObjectSetSite *site = mal_object_set_entry(sites, mal_object_shape(object), prototype, key);
-    if (site->shape != mal_object_shape(object) || site->key != key || site->child == nullptr ||
+    if (site->shape != mal_object_shape(object) || site->key != key || site->child_word == 0 ||
         site->epoch == 0 || site->epoch != isolate->prototype_chain_epoch ||
         site->prototype != prototype) return nullptr;
-    return site->child;
+    return mal_shape_of_word(site->child_word);
 }
 
 /** Append the last field of a proven shape transition, initializing it before publishing the shape. */

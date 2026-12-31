@@ -644,6 +644,25 @@ static void mal_vm_init_language_state(MalVm *vm, const MalRuntimeImage *program
 	mal_profile_init(vm);
 }
 
+/* The isolate's bytes in front of a VM, which leave it as aligned as any allocation. */
+static usize mal_vm_isolate_bytes(const MalRuntimeImage *program) {
+    const usize alignment = _Alignof(max_align_t);
+    return ((usize) program->isolate_bytes + alignment - 1) / alignment * alignment;
+}
+
+MalVm *mal_vm_allocate(const MalRuntimeImage *program, usize size) {
+    // Sizes what the image keeps per isolate.
+    if (program->initialize_generated_data != nullptr) program->initialize_generated_data();
+    const usize before = mal_vm_isolate_bytes(program);
+    if (size > SIZE_MAX - before) return nullptr;
+    byte *bytes = calloc(1, before + size);
+    return bytes == nullptr ? nullptr : (MalVm *) (bytes + before);
+}
+
+void mal_vm_release(MalVm *vm, const MalRuntimeImage *program) {
+    free((byte *) vm - mal_vm_isolate_bytes(program));
+}
+
 void mal_vm_init(MalVm *vm, const MalRuntimeImage *program) {
 	mal_isolate_claim_sole();
 	vm->isolate = &mal_isolate;

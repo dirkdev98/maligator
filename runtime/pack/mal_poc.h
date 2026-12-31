@@ -27,8 +27,8 @@
  * collecting call. Conservative images scan callee-saved registers and native stacks.
  *
  * An application's static data is immutable once linked and shared by every isolate
- * of the process: the pack writes only each definition row's function index, once,
- * before the first isolate starts. Everything that changes at run time, such as
+ * of the process: the pack writes only each definition row's function index and where its
+ * state starts, once, before the first isolate starts. Everything that changes at run time, such as
  * interned names and inline caches, lives in state each isolate owns (see
  * MAL_POC_VM_COMPILED_STATE_OFFSET), since an isolate's heap values and shapes mean
  * nothing to another.
@@ -103,8 +103,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * indexed by the function index the pack wrote into each definition row. A row's
  * block holds its MalPocDefinition `site_count` sites, then `key_count` state words
  * for cached names and literal shapes. All bytes start at zero.
- * The pack fills the array before the isolate runs any code and frees it with the
- * VM, so a function loads its block from the VM it runs on, once per entry.
+ * Generated code finds its own block from the VM by the `state` of its row.
  */
 #define MAL_POC_VM_COMPILED_STATE_OFFSET 56
 /*
@@ -118,8 +117,6 @@ static inline MalValue mal_poc_int32(int32_t value) {
  * generated header lists. The pack writes them before the isolate runs any code.
  */
 #define MAL_POC_VM_WORDS_OFFSET 80
-/* From that array back to the pointer to the isolate's module cells, indexed like it. */
-#define MAL_POC_STATE_MODULE_CELLS_OFFSET (-40)
 
 /*
  * offsetof(MalVm, semantic_epochs.primordial_bindings): a uint64_t that equals
@@ -357,9 +354,20 @@ typedef MAL_POC_COMPILED_CALL MalValue (*MalPocEntry)(
 typedef struct MalPocDefinition {
     /* A MalPocEntry. */
     void *entry;
-    /* The function's `length`. */
-    int32_t length;
-    int32_t parameter_count;
+    union {
+        /* The function's `length`, until the pack has numbered the row. */
+        int32_t length;
+        /*
+         * From then on where the function's state block starts, in bytes from the VM. It
+         * is negative, and the same for every isolate: see `mal_vm_allocate`.
+         */
+        int32_t state;
+    };
+    union {
+        int32_t parameter_count;
+        /* The same for the binding cells of a module body, once the row is numbered. */
+        int32_t cells;
+    };
     /* Zero in the object; the row's function index once the pack has numbered it. */
     int32_t function;
     int32_t name_length;

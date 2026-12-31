@@ -199,15 +199,16 @@ static bool case_storage(MalVm *vm) {
 }
 
 int main(void) {
-    MalVm vm;
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
     mal_gc_test_precise_stack_roots = true;
-    mal_vm_init(&vm, &mal_runtime_image);
-    case_heap = &vm.heap;
+    mal_vm_init(vm, &mal_runtime_image);
+    case_heap = &vm->heap;
     const char *storage = getenv("UNICODE_CASE_STORAGE");
     if (storage != nullptr && strcmp(storage, "1") == 0) {
-        bool passed = case_storage(&vm);
-        mal_gc_collect(&vm);
-        mal_vm_free(&vm);
+        bool passed = case_storage(vm);
+        mal_gc_collect(vm);
+        mal_vm_free(vm);
+        mal_vm_release(vm, &mal_runtime_image);
         if (!passed) return 1;
         puts("unicode-case-storage PASS");
         return 0;
@@ -234,7 +235,8 @@ int main(void) {
     NORMALIZE(u"\u1100\u1161\u11a8", u"\uac01", false, true);
     NORMALIZE(u"\uac01", u"\u1100\u1161\u11a8", false, false);
     NORMALIZE(u"A\0\u212b", u"A\0\u00c5", false, true);
-    mal_vm_free(&vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     puts("unicode-ascii-transforms PASS");
     return 0;
 }

@@ -190,7 +190,7 @@ import {
 	observeLiveAsset,
 	resolveAsset,
 } from "./assets.ts";
-import { componentArchive } from "./component.ts";
+import { componentArchive, stateBytesOf } from "./component.ts";
 import type { ComponentSummary } from "./component.ts";
 import { destinationOf, StaleInput } from "./destination.ts";
 import type { Destination, ProgramOutput } from "./destination.ts";
@@ -674,7 +674,7 @@ interface HeadGraph {
 	readonly index: HeadIndex;
 }
 
-const HEAD_SCHEMA = 37;
+const HEAD_SCHEMA = 38;
 
 /**
  * The graph of a head as a build that discovered it stored it, in a blob named by its
@@ -5762,6 +5762,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			}
 			const summary: ComponentSummary = {
 				functions: objects.length,
+				stateBytes: objects.reduce((bytes, object) => bytes + stateBytesOf(object), 0),
 				installers: this.#installers(this.#installerUses()),
 				layouts: [
 					...new Set([...this.#modules()].flatMap((module) => this.#layouts(module))),

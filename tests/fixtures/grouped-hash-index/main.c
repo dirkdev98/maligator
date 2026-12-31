@@ -189,12 +189,13 @@ static int check_transitions(MalVm *vm) {
 
 int main(void) {
     if (check_masks()) return 1;
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    vm.heap.next_gc_at = SIZE_MAX;
-    if (check_churn(&vm)) return 1;
-    if (check_transitions(&vm)) return 1;
-    mal_vm_free(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    vm->heap.next_gc_at = SIZE_MAX;
+    if (check_churn(vm)) return 1;
+    if (check_transitions(vm)) return 1;
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     puts("grouped-hash-index PASS 3/3");
     return 0;
 }

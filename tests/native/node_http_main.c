@@ -68,28 +68,28 @@ static void check_second_realm(MalVm *vm, void *data) {
 #endif
 
 int main(int argc, char **argv) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
     MalHostLaunchContext launch = {.argc = argc, .argv = argv};
     bool reverse = getenv("MAL_NODE_INSTALL_REVERSE") != nullptr;
     MalValue first[HTTP_IDENTITY_COUNT];
     MalValue repeated[HTTP_IDENTITY_COUNT];
     // The event loop is attached before anything that installs onto it, in either order.
-    if (mal_host_attach(&vm) == nullptr) return 2;
-    install_in_order(&vm, &launch, reverse);
-    read_http(&vm, first);
-    install_in_order(&vm, &launch, !reverse);
-    read_http(&vm, repeated);
+    if (mal_host_attach(vm) == nullptr) return 2;
+    install_in_order(vm, &launch, reverse);
+    read_http(vm, first);
+    install_in_order(vm, &launch, !reverse);
+    read_http(vm, repeated);
     if (!same_http(first, repeated)) return 2;
 
 #if MAL_REALMS
     HttpRealmCheck check = {.launch = &launch, .reverse = reverse, .ok = false};
-    read_http(&vm, check.initial);
-    mal_realm_create(&vm, check_second_realm, &check);
+    read_http(vm, check.initial);
+    mal_realm_create(vm, check_second_realm, &check);
     if (!check.ok) return 3;
 #endif
 
-    MalCallable *callable = mal_vm_create_callable(&vm, 0);
-    mal_vm_run(&vm, callable);
-    return vm.completion.kind == MAL_COMPLETION_THROW ? 1 : 0;
+    MalCallable *callable = mal_vm_create_callable(vm, 0);
+    mal_vm_run(vm, callable);
+    return vm->completion.kind == MAL_COMPLETION_THROW ? 1 : 0;
 }

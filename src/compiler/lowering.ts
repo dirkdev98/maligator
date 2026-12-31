@@ -149,8 +149,6 @@ import {
 	TYPED_ARRAY_LENGTH_OFFSET,
 	TypedArrayKind,
 	Value,
-	STATE_MODULE_CELLS_OFFSET,
-	VM_COMPILED_STATE_OFFSET,
 	VM_ROOT_FRAME_HEAD_OFFSET,
 	RootFrame,
 	VM_COMPLETION_KIND_OFFSET,
@@ -6755,8 +6753,8 @@ function encode<Relocation>(
 	 * Branches to `differ` unless the shape word in T0 says that the object in CELL has the
 	 * `shape`, which may say that it is observed for a load, and moves CELL for an object
 	 * whose fields aren't in it, so that a field is where its index says. A store, for which
-	 * `stores` is set, goes to `miss` when other code depends on the object, and so does an
-	 * access that only the runtime can do. LOADED = the first word of the object when `flags`
+	 * `stores` is set, goes to `observed` when other code depends on the object, and an access
+	 * that only the runtime can do goes to `miss`. LOADED = the first word of the object when `flags`
 	 * asks for that.
 	 *
 	 * The half that moves CELL is out of line and ends in `moved` if that returns true.
@@ -6768,6 +6766,7 @@ function encode<Relocation>(
 		differ = miss,
 		moved = () => false,
 		flags = false,
+		observed = miss,
 	) => {
 		const unlike = asm.label();
 		const found = asm.label();
@@ -6785,11 +6784,11 @@ function encode<Relocation>(
 				asm.xor64(TAG, T0, LOADED);
 			}
 			// When only the state differs, that says what else there is to do.
-			if (!stores || differ !== miss) {
+			if (!stores || differ !== observed) {
 				asm.and64Constant(LOADED, TAG, ShapeWord.layout);
 				asm.branchZero64(LOADED, false, differ);
 			}
-			if (stores) asm.branch64Constant("ne", TAG, OBJECT_RECORDED, LOADED, miss);
+			if (stores) asm.branch64Constant("ne", TAG, OBJECT_RECORDED, LOADED, observed);
 			callBody("movedFields");
 			asm.branchZero64(CELL, true, miss);
 			if (!moved()) asm.jump(found);
@@ -6837,12 +6836,13 @@ function encode<Relocation>(
 	 * objects always do, and `movedFields` knows which of them have fields that only the
 	 * runtime can read. The fields that a closure shares with the others of its definition are
 	 * all read-only, so no store finds one here. The out-of-line half moves CELL so that the
-	 * index holds, and ends in `moved` if that returns true. Another shape goes to `differ`,
-	 * where only ROW has changed.
+	 * index holds, and ends in `moved` if that returns true. Another shape and an object
+	 * that other code depends on go to `differ`, where CELL and T0 are what they were.
 	 */
 	const ownField = (
 		stateOffset: number,
 		miss: number,
+		differ: number,
 		moved: () => boolean,
 		stateInRow: boolean,
 		flags: boolean,
@@ -6851,7 +6851,7 @@ function encode<Relocation>(
 		const at = stateInRow ? offset : siteBase(offset, 8);
 		if (!target.comparesMemory) asm.loadPair64(LOADED, ROW, ROW, at);
 		const shape = target.comparesMemory ? { offset: at } : LOADED;
-		fieldsInCell(shape, true, miss, miss, moved, flags);
+		fieldsInCell(shape, true, miss, differ, moved, flags, differ);
 	};
 	/**
 	 * What the store of `value`, which is in `from`, in a field of `object` owes the collector:
@@ -9078,17 +9078,13 @@ function encode<Relocation>(
 
 	/**
 	 * Points T1 at the cells of a module, or at `cell` when it is out of reach from there.
-	 * They never move, so their address is kept for the next access in the block.
+	 * The address is kept for the next access in the block.
 	 */
 	const moduleCells = (index: number, cell: number) => {
 		const module = ir.a[index]!;
 		if (cellsOf === module) asm.loadFrame(T1, cellsSlot);
 		else {
-			asm.symbolAddress(T0, inputs.calleeRow(module));
-			asm.load32(T0, T0, DefinitionField.function);
-			asm.load64(T1, VM, VM_COMPILED_STATE_OFFSET);
-			asm.load64(T1, T1, STATE_MODULE_CELLS_OFFSET);
-			asm.loadIndexed64(T1, T1, T0);
+			asm.addressFromVm(T1, inputs.calleeRow(module), DefinitionField.cells);
 			if (cellsAgain.has(index)) {
 				asm.storeFrame(T1, cellsSlot);
 				cellsOf = module;
@@ -10374,9 +10370,12 @@ function encode<Relocation>(
 			if (remembers)
 				asm.branchTest32(LOADED, HEAP_OLD << (8 * HEAP_MARK_OFFSET), true, to);
 		};
+		const differ = asm.label();
+		const found = asm.label();
 		ownField(
 			stateOffset,
 			miss,
+			differ,
 			() => {
 				if (!leaves.used) return false;
 				requireNoMarking(barrier);
@@ -10390,6 +10389,7 @@ function encode<Relocation>(
 			stateInRow,
 			remembers,
 		);
+		asm.bind(found);
 		requireNoMarking(barrier);
 		asm.storeIndexed64(value, CELL, ROW, true);
 		whenOld(old);
@@ -10414,7 +10414,15 @@ function encode<Relocation>(
 			if (leaves.used) reopen(a, done);
 			else asm.jump(done);
 		});
-		laterAt(miss, () => {
+		later(() => {
+			if (asm.isUsed(differ)) {
+				asm.bind(differ);
+				asm.move64(ARG3, value);
+				stateAddress(ROW, stateOffset);
+				callBody("siteStore");
+				asm.branchZero64(ROW, false, found);
+			}
+			asm.bind(miss);
 			asm.move64(ARG4, value);
 			siteAddress(ARG2, siteOffset);
 			stateAddress(ARG3, stateOffset);
@@ -11604,9 +11612,7 @@ function encode<Relocation>(
 		saveBase === 0 ? savedGeneral : undefined,
 	);
 	if (stateful) {
-		asm.loadSymbol32(TAG, inputs.row, DefinitionField.function);
-		asm.load64(T0, VM, VM_COMPILED_STATE_OFFSET);
-		asm.loadIndexed64(T0, T0, TAG);
+		asm.addressFromVm(T0, inputs.row, DefinitionField.state);
 		asm.storeFrame(T0, stateSlot);
 	}
 	asm.saveRegisters(savedGeneral, saveBase, savedByAllocation);

@@ -1015,21 +1015,32 @@ export function isAddImm(word: number): boolean {
 	return (word & 0xffc00000) >>> 0 === 0x91000000;
 }
 
+/** LDRSW x<t>, [x<n>, #imm], which can complete an ADRP too. */
+export function isLoadSigned32(word: number): boolean {
+	return (word & 0xffc00000) >>> 0 === 0xb9800000;
+}
+
 /** SUB w<d>, w<n>, #imm or its CMP, without a shift. */
 export function isSubImm32(word: number): boolean {
 	return (word & 0xdfc00000) >>> 0 === 0x51000000;
 }
 
 /**
- * A reference from code or data to a symbol the linker resolves: a BL, an
- * ADRP/ADD pair's page and page offset, a 64-bit pointer, or a value of at most 12 bits that
- * an instruction has as its immediate.
+ * A reference from code or data to a symbol the linker resolves: a BL, the page of an ADRP
+ * and the page offset in the ADD or the load of a word after it, a 64-bit pointer, or a value
+ * of at most 12 bits that an instruction has as its immediate.
  */
 export interface Relocation {
 	/** Byte offset of the instruction or pointer in its section. */
 	readonly offset: number;
 	readonly symbol: string;
-	readonly kind: "branch26" | "page21" | "pageoff12" | "pointer64" | "value12";
+	readonly kind:
+		| "branch26"
+		| "page21"
+		| "pageoff12"
+		| "loadoff12"
+		| "pointer64"
+		| "value12";
 	readonly addend?: number;
 }
 
@@ -1319,6 +1330,14 @@ export class Assembler {
 		this.emit((0x90000000 | register(d)) >>> 0);
 		this.#relocations.push({ offset: this.offset, symbol, kind: "pageoff12" });
 		this.emit(addImm(d, d, 0));
+	}
+
+	/** LDRSW x<d>, [the address `addend` bytes from an external symbol], through ADRP. */
+	loadSigned32At(d: Register, symbol: string, addend: number): void {
+		this.#relocations.push({ offset: this.offset, symbol, kind: "page21", addend });
+		this.emit((0x90000000 | register(d)) >>> 0);
+		this.#relocations.push({ offset: this.offset, symbol, kind: "loadoff12", addend });
+		this.emit((0xb9800000 | (register(d) << 5) | register(d)) >>> 0);
 	}
 
 	/** SUB w<d>, w<n>, #value of a symbol, and CMP for the zero register. */

@@ -73,52 +73,52 @@ static int check_capacity(usize capacity, usize failure_index, bool start_parked
     worker_start_attempts = 0;
     mal_gc_test_worker_limit_hook = worker_limit;
     mal_gc_test_worker_start_failure_hook = failure_index == SIZE_MAX ? nullptr : fail_worker_start;
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    if (mal_gc_worker_limit(&vm) != capacity) return 1;
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    if (mal_gc_worker_limit(vm) != capacity) return 1;
     mal_gc_register_root_source(scan_fixture_roots, nullptr);
     mal_gc_test_trace_env_hook = count_worker_trace;
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, count_finalized);
 
     MalValue roots[GRAPH_WIDTH + 1 + FANOUT_ROOTS];
     for (usize i = 0; i < GRAPH_WIDTH; ++i) {
-        MalEnv *env = mal_env_new(&vm, nullptr, (i32) i, 1);
+        MalEnv *env = mal_env_new(vm, nullptr, (i32) i, 1);
         envs[i] = env;
-        targets[i] = mal_object_new(&vm.heap, nullptr);
+        targets[i] = mal_object_new(&vm->heap, nullptr);
         env->slots[0] = mal_value_from_object(targets[i]);
         roots[i] = mal_value_from_heap(&env->header);
     }
-    MalMapObject *map = mal_map_object_new(&vm.heap, nullptr);
-    map_target = mal_object_new(&vm.heap, nullptr);
+    MalMapObject *map = mal_map_object_new(&vm->heap, nullptr);
+    map_target = mal_object_new(&vm->heap, nullptr);
     mal_map_object_set(map, mal_value_new_undefined(), mal_value_from_object(map_target));
     roots[GRAPH_WIDTH] = mal_value_from_map_object(map);
     MalEnv *fanouts[FANOUT_ROOTS];
     // A single batch can discover more children than the root worklist reserved.
     for (usize root = 0; root < FANOUT_ROOTS; ++root) {
-        fanouts[root] = mal_env_new(&vm, nullptr, 0, FANOUT_WIDTH);
+        fanouts[root] = mal_env_new(vm, nullptr, 0, FANOUT_WIDTH);
         for (usize i = 0; i < FANOUT_WIDTH; ++i) {
-            MalObject *child = mal_object_new(&vm.heap, targets[i % GRAPH_WIDTH]);
+            MalObject *child = mal_object_new(&vm->heap, targets[i % GRAPH_WIDTH]);
             fanouts[root]->slots[i] = mal_value_from_object(child);
         }
         roots[GRAPH_WIDTH + 1 + root] = mal_value_from_heap(&fanouts[root]->header);
     }
     scan_values = roots;
     scan_value_count = (i32) countof(roots);
-    scan_vm = &vm;
+    scan_vm = vm;
 
-    if (start_parked) mal_gc_collect(&vm);
+    if (start_parked) mal_gc_collect(vm);
 
-    vm.heap.next_gc_at = 1;
+    vm->heap.next_gc_at = 1;
     mal_gc_poll = true;
-    mal_gc_safepoint(&vm);
+    mal_gc_safepoint(vm);
     if (!mal_gc_marking_active) return 2;
     time_t deadline = time(nullptr) + 30;
-    while (mal_gc_cycle_active(&vm) && time(nullptr) < deadline) {
-        mal_gc_safepoint(&vm);
+    while (mal_gc_cycle_active(vm) && time(nullptr) < deadline) {
+        mal_gc_safepoint(vm);
         sched_yield();
     }
-    if (mal_gc_cycle_active(&vm)) return 3;
-    if (mal_gc_worker_limit(&vm) != effective_capacity ||
+    if (mal_gc_cycle_active(vm)) return 3;
+    if (mal_gc_worker_limit(vm) != effective_capacity ||
         worker_start_attempts != expected_attempts) return 4;
     if (effective_capacity > 0 &&
         atomic_load_explicit(&worker_env_traces, memory_order_relaxed) == 0) return 5;
@@ -138,7 +138,7 @@ static int check_capacity(usize capacity, usize failure_index, bool start_parked
 
     scan_values = nullptr;
     scan_vm = nullptr;
-    mal_gc_collect(&vm);
+    mal_gc_collect(vm);
     for (usize i = 0; i < countof(targets); ++i) {
         if (finalized[i] != 1) return 8;
         targets[i] = nullptr;
@@ -147,9 +147,10 @@ static int check_capacity(usize capacity, usize failure_index, bool start_parked
     map_target = nullptr;
     if (worker_start_attempts != expected_attempts) return 9;
     finalized[0] = 0;
-    targets[0] = mal_object_new(&vm.heap, nullptr);
+    targets[0] = mal_object_new(&vm->heap, nullptr);
     mal_gc_test_trace_env_hook = nullptr;
-    mal_vm_free(&vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     if (finalized[0] != 1 || atomic_load_explicit(&wrong_finalizer_thread, memory_order_relaxed)) return 10;
     mal_gc_register_finalizer(MAL_HEAP_OBJECT, nullptr);
     mal_gc_test_worker_limit_hook = nullptr;

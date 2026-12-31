@@ -1461,7 +1461,7 @@ static inline __attribute__((always_inline)) bool mal_object_try_cached_set(
     if (site->shape != mal_object_shape(object) || site->key != key.value) {
         return false;
     }
-    if (site->child == nullptr) {
+    if (site->child_word == 0) {
         if (additions_only) return false;
         mal_object_field_store_shaped(object, site->slot, value);
         return true;
@@ -1470,7 +1470,7 @@ static inline __attribute__((always_inline)) bool mal_object_try_cached_set(
         site->epoch != isolate->prototype_chain_epoch) {
         return false;
     }
-    mal_object_append_shaped_field(object, site->child, value);
+    mal_object_append_shaped_field(object, mal_shape_of_word(site->child_word), value);
     return true;
 }
 
@@ -1496,7 +1496,8 @@ static void mal_object_record_add(
         .key = key.value,
         .prototype = prototype,
         .epoch = mal_prototype_chain_epoch,
-        .child = (MalShape *) child,
+        .child_word = mal_shape_word(child),
+        .slot = shape->inline_count,
     };
 }
 

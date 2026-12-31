@@ -918,31 +918,32 @@ static bool dense_joins_write_compact_results(MalVm *vm) {
 int main(void) {
     // Every value here is rooted explicitly; stale C locals must not retain cells.
     mal_gc_test_precise_stack_roots = true;
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    bool passed = physical_encodings_have_equal_content(&vm)
-        && ordinal_order_uses_first_unequal_code_unit(&vm)
-        && inline_capacity_and_eight_unit_cache(&vm)
-        && tiny_cache_collisions_preserve_content(&vm)
-        && numeric_ranges_preserve_storage(&vm)
-        && short_case_mapping_preserves_utf16(&vm)
-        && short_concatenations_preserve_code_units(&vm)
-        && ropes_stream_and_cross_leaf_slices_copy(&vm)
-        && direct_search_accepts_rope_receivers(&vm)
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    bool passed = physical_encodings_have_equal_content(vm)
+        && ordinal_order_uses_first_unequal_code_unit(vm)
+        && inline_capacity_and_eight_unit_cache(vm)
+        && tiny_cache_collisions_preserve_content(vm)
+        && numeric_ranges_preserve_storage(vm)
+        && short_case_mapping_preserves_utf16(vm)
+        && short_concatenations_preserve_code_units(vm)
+        && ropes_stream_and_cross_leaf_slices_copy(vm)
+        && direct_search_accepts_rope_receivers(vm)
         && utf16_search_rejects_byte_aliases()
-        && cached_rope_hashes_preserve_segments_and_slices(&vm)
-        && dependent_offsets_survive_parent_widening(&vm)
-        && deep_segment_stacks_and_retained_slices(&vm)
-        && sliding_slices_release_previous_windows(&vm, 17, false)
-        && sliding_slices_release_previous_windows(&vm, 17, true)
-        && sliding_slices_release_previous_windows(&vm, 4097, false)
-        && sliding_slices_release_previous_windows(&vm, 4097, true)
-        && compact_parse_lookup_build_serialize(&vm)
-        && regexp_subjects_stay_compact(&vm)
-        && latin1_case_and_normalization_stay_compact(&vm)
-        && uri_coding_keeps_compact_storage(&vm)
-        && dense_joins_write_compact_results(&vm);
-    mal_vm_free(&vm);
+        && cached_rope_hashes_preserve_segments_and_slices(vm)
+        && dependent_offsets_survive_parent_widening(vm)
+        && deep_segment_stacks_and_retained_slices(vm)
+        && sliding_slices_release_previous_windows(vm, 17, false)
+        && sliding_slices_release_previous_windows(vm, 17, true)
+        && sliding_slices_release_previous_windows(vm, 4097, false)
+        && sliding_slices_release_previous_windows(vm, 4097, true)
+        && compact_parse_lookup_build_serialize(vm)
+        && regexp_subjects_stay_compact(vm)
+        && latin1_case_and_normalization_stay_compact(vm)
+        && uri_coding_keeps_compact_storage(vm)
+        && dense_joins_write_compact_results(vm);
+    mal_vm_free(vm);
+    mal_vm_release(vm, &mal_runtime_image);
     if (!passed) return 1;
     puts("encoding-aware-strings PASS");
     return 0;

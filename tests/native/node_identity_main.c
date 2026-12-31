@@ -187,53 +187,54 @@ static void install_second_realm(MalVm *vm, void *data) {
 #endif
 
 int main(int argc, char **argv) {
-    MalVm vm;
-    mal_vm_init(&vm, &mal_runtime_image);
-    if (mal_host_attach(&vm) == nullptr) {
-        mal_vm_free(&vm);
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
+    mal_vm_init(vm, &mal_runtime_image);
+    if (mal_host_attach(vm) == nullptr) {
+        mal_vm_free(vm);
+        mal_vm_release(vm, &mal_runtime_image);
         return 10;
     }
     MalHostLaunchContext launch = {.argc = argc, .argv = argv};
     bool reverse = getenv("MAL_NODE_INSTALL_REVERSE") != nullptr;
 
     if (!mal_value_is_undefined(
-            vm.intrinsics[MAL_INTRINSIC_NODE_BUFFER_CONSTRUCTOR])) {
+            vm->intrinsics[MAL_INTRINSIC_NODE_BUFFER_CONSTRUCTOR])) {
         return 2;
     }
     byte *bytes = malloc(4);
     if (bytes == nullptr) return 3;
     memcpy(bytes, "zlib", 4);
-    MalValue owned_buffer = mal_node_buffer_from_owned_bytes(&vm, bytes, 4);
-    if (vm.completion.kind == MAL_COMPLETION_THROW) return 4;
+    MalValue owned_buffer = mal_node_buffer_from_owned_bytes(vm, bytes, 4);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return 4;
     MalRootSpan owned_root;
     mal_gc_root(&owned_root, &owned_buffer, 1);
 
-    MalValue preinstall_constructor = vm.intrinsics[MAL_INTRINSIC_NODE_BUFFER_CONSTRUCTOR];
-    MalValue preinstall_prototype = vm.intrinsics[MAL_INTRINSIC_NODE_BUFFER_PROTOTYPE];
-    if (!buffer_constructor_graph_matches(&vm, preinstall_constructor, preinstall_prototype)
-        || !mal_value_is_undefined(vm.intrinsics[MAL_INTRINSIC_NODE_BUFFER_MODULE])) {
+    MalValue preinstall_constructor = vm->intrinsics[MAL_INTRINSIC_NODE_BUFFER_CONSTRUCTOR];
+    MalValue preinstall_prototype = vm->intrinsics[MAL_INTRINSIC_NODE_BUFFER_PROTOTYPE];
+    if (!buffer_constructor_graph_matches(vm, preinstall_constructor, preinstall_prototype)
+        || !mal_value_is_undefined(vm->intrinsics[MAL_INTRINSIC_NODE_BUFFER_MODULE])) {
         return 5;
     }
 
     byte *unreachable_bytes = malloc(7);
     if (unreachable_bytes == nullptr) return 6;
     memcpy(unreachable_bytes, "collect", 7);
-    (void) mal_node_buffer_from_owned_bytes(&vm, unreachable_bytes, 7);
-    if (vm.completion.kind == MAL_COMPLETION_THROW) return 7;
-    mal_gc_collect(&vm);
+    (void) mal_node_buffer_from_owned_bytes(vm, unreachable_bytes, 7);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return 7;
+    mal_gc_collect(vm);
 
-    install_fragmented(&vm, &launch, reverse);
+    install_fragmented(vm, &launch, reverse);
     MalValue installed_buffer[BUFFER_IDENTITY_COUNT];
     MalValue repeated_buffer[BUFFER_IDENTITY_COUNT];
     read_identities(
-        &vm, buffer_identity_slots, BUFFER_IDENTITY_COUNT, installed_buffer);
-    install_fragmented(&vm, &launch, reverse);
+        vm, buffer_identity_slots, BUFFER_IDENTITY_COUNT, installed_buffer);
+    install_fragmented(vm, &launch, reverse);
     read_identities(
-        &vm, buffer_identity_slots, BUFFER_IDENTITY_COUNT, repeated_buffer);
+        vm, buffer_identity_slots, BUFFER_IDENTITY_COUNT, repeated_buffer);
     if (installed_buffer[0] != preinstall_constructor
         || installed_buffer[1] != preinstall_prototype
         || !identities_equal(installed_buffer, repeated_buffer, BUFFER_IDENTITY_COUNT)
-        || !buffer_graph_matches(&vm, installed_buffer)) {
+        || !buffer_graph_matches(vm, installed_buffer)) {
         return 8;
     }
 
@@ -243,29 +244,30 @@ int main(int argc, char **argv) {
         .ok = false,
     };
     read_identities(
-        &vm, buffer_identity_slots, BUFFER_IDENTITY_COUNT, check.initial_buffer);
+        vm, buffer_identity_slots, BUFFER_IDENTITY_COUNT, check.initial_buffer);
     read_identities(
-        &vm, event_identity_slots, EVENT_IDENTITY_COUNT, check.initial_event);
+        vm, event_identity_slots, EVENT_IDENTITY_COUNT, check.initial_event);
     read_identities(
-        &vm, stream_identity_slots, STREAM_IDENTITY_COUNT, check.initial_stream);
-    mal_realm_create(&vm, install_second_realm, &check);
+        vm, stream_identity_slots, STREAM_IDENTITY_COUNT, check.initial_stream);
+    mal_realm_create(vm, install_second_realm, &check);
     if (!check.ok) return 9;
 #endif
 
     mal_intrinsic_define_data(
-        &vm, mal_value_to_object(vm.intrinsics[MAL_INTRINSIC_GLOBAL_THIS]),
+        vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]),
         "__ownedBuffer", owned_buffer, MAL_PROPERTY_CONFIGURABLE);
     mal_gc_unroot(&owned_root);
 
-    MalCallable *callable = mal_vm_create_callable(&vm, 0);
-    mal_vm_run(&vm, callable);
-    int code = vm.completion.kind == MAL_COMPLETION_THROW ? 1 : 0;
+    MalCallable *callable = mal_vm_create_callable(vm, 0);
+    mal_vm_run(vm, callable);
+    int code = vm->completion.kind == MAL_COMPLETION_THROW ? 1 : 0;
     if (getenv("MAL_GC_AT_EXIT") != nullptr) {
-        mal_gc_collect(&vm);
+        mal_gc_collect(vm);
         mal_vm_free_callable(callable);
-        mal_host_timers_free(&vm);
-        mal_host_detach(&vm);
-        mal_vm_free(&vm);
+        mal_host_timers_free(vm);
+        mal_host_detach(vm);
+        mal_vm_free(vm);
+        mal_vm_release(vm, &mal_runtime_image);
     }
     return code;
 }

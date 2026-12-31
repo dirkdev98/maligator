@@ -401,8 +401,9 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.leaSymbol(to, symbol, 0);
 	}
 
-	loadSymbol32(to: number, symbol: string, offset: number): void {
-		this.#asm.loadSymbol32(to, symbol, offset);
+	addressFromVm(to: number, symbol: string, offset: number): void {
+		this.#asm.loadSymbolSigned32(to, symbol, offset);
+		this.add64(to, to, VM);
 	}
 
 	load8(to: number, base: number, offset: number): void {
