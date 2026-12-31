@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 183;
+export const PACK_ABI_VERSION = 184;
 export const BUILTIN_RESULT_WORDS = 8;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
@@ -420,11 +420,14 @@ export const ADDITION_EPOCH_OFFSET = 24;
 /** The shape word that an object has then, or zero. */
 export const ADDITION_CHILD_OFFSET = 32;
 export const ADDITION_SLOT_OFFSET = 40;
-export const ISOLATE_PROTOTYPE_ANCESTRY_OFFSET = 248;
-export const PROTOTYPE_ANCESTRY_BITS = 10;
-export const PROTOTYPE_ANCESTRY_STAMP_SHIFT = 48;
-export const PROTOTYPE_ANCESTRY_ROW_SHIFT = 4;
-export const PROTOTYPE_ANCESTRY_MEMBERS_OFFSET = 8;
+/**
+ * The VM's rows of prototypes, for `instanceof`. The row of a prototype is that of its hash or
+ * the next one, where the word at this offset is its address. A site has the index of the word
+ * that would be its constructor's prototype in the first row.
+ */
+export const VM_ANCESTRY_HEADS_OFFSET = 208;
+export const ANCESTRY_ROWS_BITS = 8;
+export const ANCESTRY_ROW_SHIFT = 7;
 export const HEAP_MARK_OFFSET = 2;
 export const HEAP_DIRTY_OFFSET = 3;
 export const HEAP_OLD = 1;
@@ -518,16 +521,16 @@ export const SEMANTIC_EPOCH_INITIAL = 1;
  * until one was asked for.
  */
 export const PlainVm = {
-	primordialEpoch: 76096,
-	watchedMethodsEpoch: 76048,
-	arrayElementsEpoch: 76032,
-	arrayIterationEpoch: 76064,
-	cellCursors: 19392,
-	freshMark: 21380,
-	shapeRoot: 21392,
-	codeUnitStrings: 70224,
-	chainRows: 464,
-	propertyRows: 456,
+	primordialEpoch: 78152,
+	watchedMethodsEpoch: 78104,
+	arrayElementsEpoch: 78088,
+	arrayIterationEpoch: 78120,
+	cellCursors: 21448,
+	freshMark: 23436,
+	shapeRoot: 23448,
+	codeUnitStrings: 72280,
+	chainRows: 2520,
+	propertyRows: 2512,
 } as const;
 
 /** Offsets in or to the saved frame of a running coroutine. */
@@ -541,29 +544,29 @@ export const CoroutineFrame = {
 
 /** The same with realms, and where the VM keeps those. */
 export const RealmVm = {
-	primordialEpoch: 73512,
-	watchedMethodsEpoch: 73464,
-	arrayElementsEpoch: 73448,
-	arrayIterationEpoch: 73480,
-	cellCursors: 19376,
-	freshMark: 21364,
-	shapeRoot: 21376,
-	codeUnitStrings: 67640,
-	intrinsics: 22104,
-	currentRealm: 22120,
-	chainRows: 448,
-	propertyRows: 440,
+	primordialEpoch: 75568,
+	watchedMethodsEpoch: 75520,
+	arrayElementsEpoch: 75504,
+	arrayIterationEpoch: 75536,
+	cellCursors: 21432,
+	freshMark: 23420,
+	shapeRoot: 23432,
+	codeUnitStrings: 69696,
+	intrinsics: 24160,
+	currentRealm: 24176,
+	chainRows: 2504,
+	propertyRows: 2496,
 } as const;
 
 /** Intrinsics in the VM of a pack without realms. */
 export const PlainIntrinsic = {
-	objectPrototype: 22120,
-	arrayPrototype: 22136,
-	arrayPush: 22144,
-	arrayPop: 24712,
-	functionCall: 22176,
-	functionApply: 22184,
-	dataViewPrototype: 23016,
+	objectPrototype: 24176,
+	arrayPrototype: 24192,
+	arrayPush: 24200,
+	arrayPop: 26768,
+	functionCall: 24232,
+	functionApply: 24240,
+	dataViewPrototype: 25072,
 } as const;
 export type Intrinsic = keyof typeof PlainIntrinsic;
 
@@ -630,7 +633,7 @@ export const FUNCTION_SETTLED_OFFSET = 28;
 export const FUNCTION_WINDOW_OFFSET = 30;
 export const FUNCTION_ENVIRONMENT_OFFSET = 32;
 /** The `MalFunction` rows of the program, by that index, and what a construction asks of one. */
-export const VM_RUNTIME_IMAGE_OFFSET = 208;
+export const VM_RUNTIME_IMAGE_OFFSET = 2264;
 export const IMAGE_FUNCTION_COUNT_OFFSET = 0;
 export const IMAGE_FUNCTIONS_OFFSET = 8;
 export const DEFINITION_SIZE = 64;

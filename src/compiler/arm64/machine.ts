@@ -116,6 +116,7 @@ import {
 	lslvW,
 	lslW,
 	lsr,
+	ubfx,
 	lsrvW,
 	lsrW,
 	mov,
@@ -786,6 +787,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	shiftRight64(to: General, a: General, by: number): void {
 		this.emit(lsr(to, a, by));
+	}
+
+	bits64(to: General, a: General, from: number, count: number): void {
+		this.emit(ubfx(to, a, from, count));
 	}
 
 	and64Immediate(to: General, a: General, mask: number): void {

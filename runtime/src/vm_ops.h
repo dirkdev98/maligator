@@ -438,10 +438,14 @@ static inline __attribute__((always_inline)) bool mal_vm_try_default_instanceof(
  */
 void mal_vm_record_instance_target(MalVm *vm, MalValue target, struct MalInlineCache *ic);
 
-/** Answers or learns a negative proof after validating the receiver's current first link. */
+/**
+ * Answers for the recorded target, except where a Proxy is involved. `fills` counts the rows of
+ * ancestors that the site had to fill, which compiled code reads by itself.
+ */
 bool mal_vm_cached_instanceof_walk(
-    MalVm *vm, MalValue value, struct MalInlineCache *ic, u64 *misses, MalValue *out
+    MalVm *vm, MalValue value, struct MalInlineCache *ic, u64 *fills, MalValue *out
 );
+void mal_vm_release_ancestry(MalVm *vm);
 
 /** `value instanceof target`, the operator compiled code calls. */
 MalValue mal_vm_instanceof_value(MalVm *vm, MalValue value, MalValue target);

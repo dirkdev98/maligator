@@ -2431,7 +2431,7 @@ static inline __attribute__((always_inline)) MalValue mal_poc_name_key(
 }
 
 /* How often an `instanceof` site records a constructor. */
-#define MAL_POC_INSTANCE_RECORDS 8
+#define MAL_POC_INSTANCE_RECORDS 32
 
 static MalInlineCache *mal_poc_cache(MalPocSite *site) {
     return (MalInlineCache *) site->cache;
@@ -3810,10 +3810,9 @@ MalValue mal_poc_instance_of(MalVm *vm, MalValue value, MalValue target, MalPocS
         site->own_field < MAL_POC_INSTANCE_RECORDS) {
         site->own_field++;
         mal_vm_record_instance_target(vm, target, cache);
-        if (cache->key == target) site->ancestry_misses = 0;
     }
     if (cache->key == target && cache->prototype != nullptr &&
-        mal_vm_cached_instanceof_walk(vm, value, cache, &site->ancestry_misses, &result))
+        mal_vm_cached_instanceof_walk(vm, value, cache, &site->ancestry_fills, &result))
         return MAL_OPERATION_RESULT(result);
     return MAL_OPERATION_RESULT(mal_vm_instanceof_value(vm, value, target));
 }

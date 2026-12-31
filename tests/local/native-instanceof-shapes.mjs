@@ -346,6 +346,58 @@ record("static hasInstance rotating classes", () => {
 });
 record("static hasInstance throwing", () => (-1) instanceof rotated[1]);
 
+// One warm site per class, over objects whose prototypes change after it has answered.
+class Trunk {}
+class Branch extends Trunk {}
+class Twig extends Branch {}
+class Graft extends Trunk {}
+const grown = [new Trunk(), new Branch(), new Twig(), new Graft(), Object.create(null)];
+grown.push(Object.create(new Proxy(new Twig(), {})));
+const kinship = (value) =>
+	[
+		value instanceof Trunk,
+		value instanceof Branch,
+		value instanceof Twig,
+		value instanceof Graft,
+		value instanceof Object,
+	]
+		.map(Number)
+		.join("");
+const kinships = () => [0, 1, 2].map(() => grown.map(kinship).join()).join(" ");
+record("prototypes as declared", kinships);
+Object.setPrototypeOf(Branch.prototype, Graft.prototype);
+record("a prototype with more above it", kinships);
+Object.setPrototypeOf(Branch.prototype, Object.prototype);
+record("a prototype with less above it", kinships);
+Object.setPrototypeOf(Trunk.prototype, null);
+record("a prototype without any above it", kinships);
+Object.setPrototypeOf(grown[3], Twig.prototype);
+record("an instance that moved", kinships);
+Graft.prototype.added = true;
+record("a prototype with a new property", kinships);
+record("more prototypes than a table of them would hold", () => {
+	const values = Array.from({ length: 1500 }, (_, index) =>
+		Object.create(Object.create(index % 3 === 0 ? Twig.prototype : Trunk.prototype)),
+	);
+	const counts = {};
+	for (let round = 0; round < 2; round++)
+		for (const value of values) {
+			const key = kinship(value);
+			counts[key] = (counts[key] ?? 0) + 1;
+		}
+	return JSON.stringify(counts);
+});
+record("prototypes at the addresses of collected ones", () => {
+	const seen = new Set();
+	for (let round = 0; round < 6; round++) {
+		const parent = round % 2 === 0 ? Twig : Graft;
+		for (let index = 0; index < 200; index++)
+			seen.add(`${parent.name}${kinship(new (class extends parent {})())}`);
+		if (globalThis.gc) globalThis.gc();
+	}
+	return [...seen].join();
+});
+
 for (let round = 0; round < 3; round++) {
 	churn();
 	if (globalThis.gc) globalThis.gc();

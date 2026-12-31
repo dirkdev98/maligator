@@ -890,6 +890,10 @@ typedef struct MalDynamicCode {
     void (*release)(struct MalDynamicCode *);
 } MalDynamicCode;
 
+/** Rows of prototypes for `instanceof`. A longer chain has none. */
+#define MAL_ANCESTRY_ROWS 256
+#define MAL_ANCESTRY_DEPTH 16
+
 typedef struct MalVm {
     // Generated code reaches these on every call and throw check; leading the struct
     // keeps each access within a load's immediate offset.
@@ -935,6 +939,11 @@ typedef struct MalVm {
     bool gc_marking_active;
     /** Constants that code an embedder compiled reads through the VM. They come with `compiled_state`. */
     u64 compiled_words[16];
+    /**
+     * The address of the prototype that a row of `ancestors` is about, in the row of its hash or
+     * the one after it. A change of the prototype or of one of its own prototypes clears it.
+     */
+    MalValue ancestry_heads[MAL_ANCESTRY_ROWS + 1];
 
     const MalRuntimeImage *runtime_image;
 
@@ -1437,6 +1446,11 @@ typedef struct MalVm {
     const MalNativeReturn *(*native_return)(MalVm *vm, uptr address);
     bool native_boundary_polls;
 #endif
+    /**
+     * A prototype and all of its own prototypes, each at the number of prototypes that it has
+     * itself. So one load tells whether another object is among them.
+     */
+    MalObject *ancestors[MAL_ANCESTRY_ROWS + 1][MAL_ANCESTRY_DEPTH];
 } MalVm;
 
 static inline bool mal_vm_is_dynamic_function(i32 index) {

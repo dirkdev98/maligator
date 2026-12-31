@@ -982,6 +982,7 @@ void mal_vm_free(MalVm *vm) {
         }
         free(vm->inherited_property_stub);
     }
+    mal_vm_release_ancestry(vm);
     free(vm->builtin_missing_rows);
     free(vm->for_in_lists);
     free(vm->value_stack);

@@ -71,13 +71,9 @@ import {
 	HEAP_OLD,
 	HEAP_REMEMBERED,
 	HEAP_REMEMBERED_RANGE,
-	ISOLATE_PROTOTYPE_ANCESTRY_OFFSET,
-	ISOLATE_PROTOTYPE_EPOCH_OFFSET,
-	PROTOTYPE_ANCESTRY_BITS,
-	PROTOTYPE_ANCESTRY_MEMBERS_OFFSET,
-	PROTOTYPE_ANCESTRY_ROW_SHIFT,
-	PROTOTYPE_ANCESTRY_STAMP_SHIFT,
-	VM_ISOLATE_OFFSET,
+	ANCESTRY_ROWS_BITS,
+	ANCESTRY_ROW_SHIFT,
+	VM_ANCESTRY_HEADS_OFFSET,
 	VM_MARKING_OFFSET,
 	DefinitionField,
 	EXHAUSTED_ARRAY_CURSOR,
@@ -8186,7 +8182,7 @@ function encode<Relocation>(
 		// The collector looks at an element once the count has it.
 		asm.store32(ROW, CELL, ARRAY_DENSE_COUNT_OFFSET);
 	};
-	/** `value instanceof target`: walks the prototypes when the site knows the constructor. */
+	/** `value instanceof target`: looks among the prototypes when the site knows the constructor. */
 	const emitInstanceOf = (
 		index: number,
 		value: number,
@@ -8202,13 +8198,10 @@ function encode<Relocation>(
 		asm.load64(ROW, T2, SITE_CACHE_OFFSET + CACHE_SHAPE_OFFSET);
 		asm.branchZero64(ROW, true, miss);
 		const left = readBoxed(value, T0);
-		const step = asm.label();
 		const found = targets?.truthy ?? asm.label();
 		const no = targets?.falsy ?? asm.label();
 		requireObject(left, targets === undefined ? asm.near(no) : no, value);
 		asm.payload(CELL, left);
-		asm.load32(T1, T2, SITE_CACHE_OFFSET + CACHE_VALUE_OFFSET);
-		asm.branchZero32(T1, true, step);
 		const prototype = asm.label();
 		const unusual = asm.label();
 		const inline = asm.label();
@@ -8229,41 +8222,22 @@ function encode<Relocation>(
 			asm.load64(CELL, CELL, 0);
 			asm.jump(prototype);
 		});
-		asm.branchZero64(CELL, true, no);
-		// Only a missing bit can settle the answer. A possible member still walks the
-		// suffix, so colliding prototype addresses never produce a positive answer.
-		asm.load64(WORD, VM, VM_ISOLATE_OFFSET);
-		asm.load64(T0, WORD, ISOLATE_PROTOTYPE_ANCESTRY_OFFSET);
-		asm.branchZero64(T0, true, miss);
-		asm.load64(LOADED, WORD, ISOLATE_PROTOTYPE_EPOCH_OFFSET);
-		asm.add64Shifted(WORD, CELL, LOADED, PROTOTYPE_ANCESTRY_STAMP_SHIFT);
-		asm.shiftRight64(TAG, CELL, CELL_UNIT_SHIFT);
-		asm.lowBits32(LOADED, TAG, PROTOTYPE_ANCESTRY_BITS);
-		asm.add64Shifted(LOADED, T0, LOADED, PROTOTYPE_ANCESTRY_ROW_SHIFT);
-		asm.branch64At("ne", WORD, LOADED, 0, TAG, miss);
-		asm.load32(LOADED, LOADED, PROTOTYPE_ANCESTRY_MEMBERS_OFFSET);
-		asm.and32(LOADED, LOADED, T1);
-		asm.branchZero32(LOADED, false, step);
-		asm.storeZero64(T2, SITE_OWN_SHAPE_OFFSET);
-		asm.jump(no);
-		asm.bind(step);
-		// The prototypes of classes keep their storage elsewhere, so that way is inline here.
-		const direct = asm.label();
-		asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
-		asm.lowBits32(TAG, LOADED, 8);
-		asm.branch32Immediate("eq", TAG, heapType.proxy, miss);
-		asm.load64(CELL, CELL, OBJECT_STORAGE_OFFSET);
-		for (const flag of [OBJECT_STORAGE_RECORD, OBJECT_EXTERNAL_STORAGE])
-			asm.branchBit(
-				LOADED,
-				8 * OBJECT_FLAGS_OFFSET + Math.log2(flag),
-				false,
-				asm.near(direct),
-			);
-		asm.load64(CELL, CELL, 0);
-		asm.bind(direct);
-		asm.branch64("eq", CELL, ROW, targets === undefined ? asm.near(found) : found);
-		asm.branchZero64(CELL, false, asm.near(step));
+		// Without a prototype CELL is null, and so is the word of the first row, which has none.
+		const next = asm.label();
+		const row = asm.label();
+		asm.bits64(LOADED, CELL, CELL_UNIT_SHIFT, ANCESTRY_ROWS_BITS);
+		asm.add64Shifted(WORD, VM, LOADED, 3);
+		asm.branch64At("ne", CELL, WORD, VM_ANCESTRY_HEADS_OFFSET, TAG, next);
+		asm.bind(row);
+		asm.load32(T1, T2, SITE_CACHE_OFFSET + CACHE_VALUE_OFFSET);
+		asm.add64Shifted(WORD, VM, LOADED, ANCESTRY_ROW_SHIFT);
+		asm.loadIndexed64(LOADED, WORD, T1, true);
+		asm.branch64("eq", LOADED, ROW, targets === undefined ? asm.near(found) : found);
+		laterAt(next, () => {
+			asm.branch64At("ne", CELL, WORD, VM_ANCESTRY_HEADS_OFFSET + 8, TAG, miss);
+			asm.add32Immediate(LOADED, LOADED, 1);
+			asm.jump(row);
+		});
 		if (targets === undefined) {
 			const answered = asm.label();
 			asm.bind(no);

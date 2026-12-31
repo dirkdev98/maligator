@@ -139,12 +139,6 @@ static void mal_object_bump_prototype_chain_epoch(void) {
         } else {
             mal_prototype_chain_epoch++;
         }
-        // The ancestry stamp packs only the low 16 epoch bits next to the address.
-        if ((u16) mal_prototype_chain_epoch == 0) {
-            MalPrototypeAncestry *ancestry = mal_isolate_locals()->prototype_ancestry;
-            if (ancestry != nullptr)
-                memset(ancestry, 0, MAL_PROTOTYPE_ANCESTRY_COUNT * sizeof(*ancestry));
-        }
     }
     MAL_PERF_COUNT(prototype_epoch_invalidations);
 }
@@ -181,6 +175,13 @@ void mal_object_watch_own_data(MalObject *object, MalValue *guard) {
 
 void mal_object_unwatch_own_data(MalValue *guard) {
     mal_object_unregister_prototype_cache(mal_own_data_guard(guard));
+}
+
+void mal_object_watch_prototypes(MalObject *object, MalValue *guard) {
+    for (MalObject *link = object; link != nullptr; link = mal_object_prototype(link)) {
+        mal_object_mark_as_prototype(link);
+        mal_prototype_dependency_link(mal_prototype_dependency_alloc(), link, mal_own_data_guard(guard));
+    }
 }
 
 static void mal_object_invalidate_dependents(MalObject *object) {

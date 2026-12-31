@@ -704,6 +704,11 @@ export class X64Machine implements Machine<X64Relocation> {
 		if (by !== 0) this.#asm.shift("shr", 64, to, by);
 	}
 
+	bits64(to: number, a: number, from: number, count: number): void {
+		this.shiftRight64(to, a, from);
+		this.lowBits32(to, to, count);
+	}
+
 	#commute32(
 		op: Exclude<AluOp, "cmp" | "sub"> | "imul",
 		to: number,

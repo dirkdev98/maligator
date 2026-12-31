@@ -372,6 +372,8 @@ export interface Machine<Relocation = unknown> {
 	signExtend64(to: General, from: General): void;
 	/** Shifts zeros in. */
 	shiftRight64(to: General, a: General, by: number): void;
+	/** The `count` bits of `a` from bit `from`, below 32 of them. */
+	bits64(to: General, a: General, from: number, count: number): void;
 	/** Applies a sign-extended int32 mask that is an ARM64 logical immediate. */
 	and64Immediate(to: General, a: General, mask: number): void;
 	/** Applies a mask of a run of ones that may go on from the highest bit to the lowest. */

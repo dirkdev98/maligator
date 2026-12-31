@@ -600,6 +600,8 @@ bool mal_object_extend_prototype_cache(
 
 /** Clears a VM-owned value when a watched ordinary object changes. */
 void mal_object_watch_own_data(MalObject *object, MalValue *guard);
+/** The same for a prototype and all of its own prototypes. */
+void mal_object_watch_prototypes(MalObject *object, MalValue *guard);
 void mal_object_unwatch_own_data(MalValue *guard);
 
 void mal_object_unregister_prototype_cache(void *cache);

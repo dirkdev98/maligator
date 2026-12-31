@@ -443,6 +443,13 @@ export function lsr(d: Register, n: Register, shift: number): number {
 	return (0xd340fc00 | (shift << 16) | (register(n) << 5) | register(d)) >>> 0;
 }
 
+/** UBFX x<d>, x<n>, #from, #count */
+export function ubfx(d: Register, n: Register, from: number, count: number): number {
+	unsigned(from + count - 1, 6, "ubfx bits");
+	const bits = (from << 16) | ((from + count - 1) << 10);
+	return (0xd3400000 | bits | (register(n) << 5) | register(d)) >>> 0;
+}
+
 /** LSL w<d>, w<n>, #shift */
 export function lslW(d: Register, n: Register, shift: number): number {
 	unsigned(shift, 5, "lsl shift");
