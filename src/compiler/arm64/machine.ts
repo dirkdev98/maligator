@@ -675,6 +675,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	loadFar64(to: General, base: General, offset: number): void {
+		if (offset <= 0x7ff8) {
+			this.emit(ldr(to, base, offset));
+			return;
+		}
 		this.emit(addImmHigh(to, base, offset >>> 12));
 		this.emit(ldr(to, to, offset & 0xfff));
 	}
