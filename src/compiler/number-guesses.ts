@@ -7,10 +7,12 @@ import { MODULE_BODY } from "./graph.ts";
 import {
 	countOf,
 	FamilyFlag,
+	Forwarding,
 	GuessedNumber,
 	hasFamilyFlag,
 	hasLoop,
 	isBinary,
+	isBitwise,
 	isComparison,
 	isConstant,
 	keepsBigInt,
@@ -205,9 +207,21 @@ function chooseElements(analysis: FamilyAnalysis): Array<Site> {
 		for (const value of elements)
 			sites.push({ value, at, entry: -1, block: blockOf[at]! });
 	}
-	return steps >= MIN_ELEMENT_STEPS && bytes <= MAX_BYTES_PER_ELEMENT_STEP * steps
-		? sites
-		: [];
+	if (steps < MIN_ELEMENT_STEPS || bytes > MAX_BYTES_PER_ELEMENT_STEP * steps) return [];
+	// Both versions are there then, so what a word of unknown kind is mixed with asks for it too.
+	for (let at = 0; at < ir.length; at++) {
+		if (!isBitwise(ir.op[at]!)) continue;
+		const operands = [ir.a[at]!, ir.b[at]!];
+		for (const [value, other] of [operands, operands.toReversed()] as const)
+			if (
+				isNumeric(other!) &&
+				!isConstant(ir.op[other!]!) &&
+				!isNumeric(value!) &&
+				(types[value!]! & Type.number) !== 0
+			)
+				sites.push({ value: value!, at, entry: -1, block: blockOf[at]! });
+	}
+	return sites;
 }
 
 /** The `GuessedNumber` that a guess about `value` is for. */
@@ -264,8 +278,9 @@ export function guessNumbers(ir: FamilyIr, growth: Growth): FamilyIr {
 	// Most functions end here, before anything is analyzed.
 	if (!hasSteps && !hasElements) return ir;
 	const analysis = FamilyAnalysis.begin(ir, "optimize");
-	const sites = hasSteps ? chooseSites(analysis, growth) : [];
-	if (hasElements) sites.push(...chooseElements(analysis));
+	const sites = hasElements ? chooseElements(analysis) : [];
+	if (hasSteps || (!looping && sites.length > 0))
+		sites.push(...chooseSites(analysis, growth, sites.length > 0));
 	sites.sort((one, other) => one.at - other.at);
 	if (sites.length === 0) {
 		analysis.handOver();
@@ -304,8 +319,37 @@ export function guessNumbers(ir: FamilyIr, growth: Growth): FamilyIr {
 		}
 	}
 	const guessed = analysis.layOut(graph);
-	analysis.replace(guessed).handOver();
-	return guessed;
+	return withoutKnown(guessed, analysis.replace(guessed));
+}
+
+/**
+ * Leaves out the guesses about what a step makes of Numbers, now that its operands are taken
+ * for them as well.
+ */
+function withoutKnown(ir: FamilyIr, analysis: FamilyAnalysis): FamilyIr {
+	const known: Array<number> = [];
+	for (let index = 0; index < ir.length; index++) {
+		if (ir.op[index] !== Op.GuessNumber) continue;
+		const op = ir.op[ir.a[index]!]!;
+		if (
+			(op === Op.Phi || isBinary(op)) &&
+			analysis.speculativeTypes[ir.a[index]!] === Type.number
+		)
+			known.push(index);
+	}
+	if (known.length === 0) {
+		analysis.handOver();
+		return ir;
+	}
+	const graph = toGraph(ir);
+	const forward = new Forwarding();
+	for (const guess of known) forward.set(guess, ir.a[guess]!);
+	const removed = new Set(known);
+	for (const [block, body] of graph.blocks.entries())
+		graph.blocks[block] = body.filter((index) => !removed.has(index));
+	const result = analysis.layOut(graph, forward.find);
+	analysis.replace(result).handOver();
+	return result;
 }
 
 /** The operation to ask in front of whether `value` is a Number, for its use at `at`. */
@@ -353,8 +397,15 @@ function placeOf(
 	return { block, before };
 }
 
-/** The values to guess about, by the operations that count on them. */
-function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
+/**
+ * The values to guess about, by the operations that count on them. `isTwice` says that all of
+ * a family without loops is emitted again in any case.
+ */
+function chooseSites(
+	analysis: FamilyAnalysis,
+	growth: Growth,
+	isTwice: boolean,
+): Array<Site> {
 	const { ir, blockOf } = analysis;
 	const loops = analysis.loops;
 	/** Whether a value is made where steps get guesses. */
@@ -383,11 +434,13 @@ function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
 		for (let entry = userStart[value]!; entry < userStart[value + 1]!; entry++) {
 			const user = users[entry]!;
 			const op = ir.op[user]!;
-			// A typed array takes a Number that isn't boxed as well.
+			const writes = op === Op.SetElement || op === Op.SetElementSloppy;
+			// A typed array takes a Number that isn't boxed as well, and any array does as a key.
 			const takesNumber =
 				isBinary(op) ||
 				keepsBigInt(ir, user) ||
-				((op === Op.SetElement || op === Op.SetElementSloppy) && ir.c[user] === value);
+				(writes && ir.c[user] === value) ||
+				((writes || op === Op.GetElement) && ir.b[user] === value);
 			if (takesNumber && counts(user)) return true;
 		}
 		for (let entry = takerStart[value]!; entry < takerStart[value + 1]!; entry++)
@@ -438,10 +491,10 @@ function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
 			count(phiValues[entry]!, step, jump, ir.b[jump]! + place);
 		}
 	}
-	if (loops === undefined)
-		return fitsWhole(ir, growth, steps.filter((step) => ir.op[step] !== Op.Phi).length)
-			? sites
-			: [];
+	if (loops === undefined) {
+		const computed = steps.filter((step) => ir.op[step] !== Op.Phi).length;
+		return isTwice || fitsWhole(ir, growth, computed) ? sites : [];
+	}
 	const { innermost, repeats } = loops;
 	// What a wrong guess can have emitted again: the loops that the site is in.
 	const sizes = new Map<number, number>();
