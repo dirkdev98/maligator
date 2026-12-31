@@ -803,8 +803,9 @@ function callsMath(ir: FamilyIr, index: number): boolean {
 /**
  * The reads of a method that only calls of it on the same object use, where a string or a
  * `DataView` has it from its prototype and the program can't put another in its place. By
- * their index, the index of that method in `BUILTINS` and the symbol of its code. For such
- * an object the read gives `Value.empty`, which tells the call that it found that method.
+ * their index, the index of that method in `BUILTINS` and the symbol of its code. The read
+ * tells the call that it found that method: it gives a string back itself, which takes no
+ * constant, and `Value.empty` for a `DataView`.
  */
 function knownMethods(ir: FamilyIr, uses: UseIndex) {
 	const { users, userStart } = uses;
@@ -3223,6 +3224,14 @@ function encode<Relocation>(
 			asm.unbox(to, from);
 			commitDouble(value, to);
 		} else commitGeneral(value, from);
+	};
+	/** Loads a boxed result, into its own register when it has one. */
+	const loadResult = (value: number, base: General, offset: number) => {
+		const at = locationOf(value);
+		const own = current.rep[value] !== DOUBLE && at >= 0 && at < DOUBLE_BASE;
+		const to = own ? at : LOADED;
+		asm.load64(to, base, offset);
+		resultBoxed(value, to);
 	};
 	const resultDouble = (value: number, from: Double) => {
 		if (locationOf(value) === NO_LOCATION) return;
@@ -7478,14 +7487,15 @@ function encode<Relocation>(
 		return at;
 	};
 	/**
-	 * LOADED = the value that a named read's site keeps for a name on the prototype chain
-	 * of the object that `openObject` opened; otherwise branches to `miss` with what that
-	 * left intact. This is the runtime's hit on a row that a change to the chain clears:
-	 * the shape lacks the name, and an object without a storage record has no properties
-	 * outside its shape that get here. Functions borrow the record of their definition, which
-	 * has none outside it either, and that of a RegExp says so.
+	 * The result of the named read at `index`, when its site keeps the value for a name on the
+	 * prototype chain of the object that `openObject` opened; otherwise branches to `miss` with
+	 * what that left intact. This is the runtime's hit on a row that a change to the chain
+	 * clears: the shape lacks the name, and an object without a storage record has no
+	 * properties outside its shape that get here. Functions borrow the record of their
+	 * definition, which has none outside it either, and that of a RegExp says so.
 	 */
-	const inheritedValue = (
+	const inheritedResult = (
+		index: number,
 		stateOffset: number,
 		miss: number,
 		receiver?: "function" | "regexp",
@@ -7493,7 +7503,7 @@ function encode<Relocation>(
 	) => {
 		if (receiver === undefined) {
 			const at = rowOfPrototype("negated", stateOffset, miss, cell);
-			asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
+			loadResult(index, ROW, at + CACHE_VALUE_OFFSET);
 			return;
 		}
 		const at = siteBase(stateOffset + SITE_CACHE_OFFSET, CACHE_PROTO_OFFSET);
@@ -7518,7 +7528,7 @@ function encode<Relocation>(
 			asm.load64(TAG, TAG, STORAGE_PROTOTYPE_OFFSET);
 		}
 		asm.branch64At("ne", TAG, ROW, at + CACHE_PROTO_OFFSET, WORD, miss);
-		asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
+		loadResult(index, ROW, at + CACHE_VALUE_OFFSET);
 	};
 	/**
 	 * Gives the object that `openObject` opened its next field, as the runtime does for a
@@ -11250,8 +11260,12 @@ function encode<Relocation>(
 					(name === "readContext" && c === 3) || (name === "assignContext" && c === 4);
 				const miss = tdz ? asm.label() : -1;
 				const done = asm.label();
-				if (read || tdz) asm.load64(LOADED, T1, offset);
+				if (read && !tdz) {
+					loadResult(index, T1, offset);
+					return;
+				}
 				if (tdz) {
+					asm.load64(LOADED, T1, offset);
 					asm.branch64Constant("eq", LOADED, Value.empty, TAG, miss);
 				}
 				if (write) {
@@ -11893,8 +11907,7 @@ function encode<Relocation>(
 				}
 				const stringMethod = stringReads.has(index);
 				if (stringMethod && boxedKindsHere(receiver) === Type.string) {
-					asm.constant64(LOADED, Value.empty);
-					resultBoxed(index, LOADED);
+					resultBoxed(index, readReceiver(a, T1));
 					return;
 				}
 				const siteOffset = sites.offsets.get(named)!;
@@ -11927,8 +11940,7 @@ function encode<Relocation>(
 					const text = asm.label();
 					asm.branchClass(object, STRING_CLASS, true, text);
 					laterAt(text, () => {
-						asm.constant64(LOADED, Value.empty);
-						resultBoxed(index, LOADED);
+						resultBoxed(index, object);
 						if (!leaves.used) asm.jump(done);
 						else if (receiver !== a) reopen(a, done);
 						else {
@@ -12055,8 +12067,7 @@ function encode<Relocation>(
 					laterAt(other, () => {
 						const own = asm.label();
 						openObject(object, miss, receiver);
-						inheritedValue(stateOffset, own);
-						resultBoxed(index, LOADED);
+						inheritedResult(index, stateOffset, own);
 						asm.jump(done);
 						asm.bind(own);
 						loadOwnField(miss);
@@ -12080,8 +12091,7 @@ function encode<Relocation>(
 						checkedTest = { test, unchecked: done, remembers: asm.label() };
 						const at = rowOfPrototype("complemented", stateOffset, other, cell);
 						if (exitRoots !== undefined || !onlyOthersRead(index, test)) {
-							asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
-							resultBoxed(index, LOADED);
+							loadResult(index, ROW, at + CACHE_VALUE_OFFSET);
 						}
 					} else if (call >= 0) {
 						fused = true;
@@ -12096,12 +12106,16 @@ function encode<Relocation>(
 							calledSignature(ir, call) !== undefined ||
 							callee.direct?.environment !== false
 						) {
-							asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
-							resultBoxed(index, LOADED);
+							loadResult(index, ROW, at + CACHE_VALUE_OFFSET);
 						}
 					} else {
-						inheritedValue(stateOffset, usual === undefined ? own : other, usual, cell);
-						resultBoxed(index, LOADED);
+						inheritedResult(
+							index,
+							stateOffset,
+							usual === undefined ? own : other,
+							usual,
+							cell,
+						);
 					}
 					const checks = checkedCall ?? checkedTest;
 					if (checks !== undefined) {
@@ -12113,8 +12127,7 @@ function encode<Relocation>(
 						});
 					} else if (usual !== undefined)
 						laterAt(other, () => {
-							inheritedValue(stateOffset, own, undefined, cell);
-							resultBoxed(index, LOADED);
+							inheritedResult(index, stateOffset, own, undefined, cell);
 							asm.jump(done);
 						});
 					laterAt(own, () => {
