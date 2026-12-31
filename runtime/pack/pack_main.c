@@ -4092,6 +4092,8 @@ static void mal_poc_record_store(MalValue record, i32 word, MalValue value) {
 
 /* Deferred cursor flags are below the marker for a checked generator. */
 #define MAL_POC_FRAME_GENERATOR (1ULL << 7)
+#define MAL_POC_FRAME_BYTE_ITERATOR (1ULL << 8)
+#define MAL_POC_FRAME_SIGNED_BYTE_ITERATOR (MAL_POC_FRAME_BYTE_ITERATOR | 1ULL)
 
 static_assert(MAL_POC_DEFERRED_ENTRIES < MAL_POC_FRAME_GENERATOR, "iterator flag ranges overlap");
 
@@ -4242,6 +4244,21 @@ static bool mal_poc_acquire_iterator(MalVm *vm, MalValue iterable, MalValue *wor
     words[0] = record.iterator;
     words[1] = record.next_method;
     words[2] = MAL_VALUE_EMPTY;
+    if (in_frame && found && mal_value_is_typed_array_object(iterable)) {
+        MalIteratorObject *iterator = mal_vm_iterator_protocol_cursor(
+            &record, MAL_ITERATOR_CURSOR_TYPED_ARRAY_VALUES);
+        if (iterator != nullptr) {
+            // `next` can have exposed the cursor while it was read. Retain the
+            // original iterator and update its index on every admitted step.
+            const MalTypedArrayObject *view = mal_value_to_typed_array_object(iterator->target);
+            if (view->inline_kind == MAL_TA_INT8) {
+                words[2] = MAL_POC_FRAME_SIGNED_BYTE_ITERATOR;
+            } else if (view->inline_kind == MAL_TA_UINT8 ||
+                       view->inline_kind == MAL_TA_UINT8_CLAMPED) {
+                words[2] = MAL_POC_FRAME_BYTE_ITERATOR;
+            }
+        }
+    }
 #if !MAL_REALMS
     // The frame keeps the captured method, so this check serves every step of its loop.
     if (in_frame && found && !vm->gc_stress_enabled &&
@@ -4563,18 +4580,58 @@ static __attribute__((noinline)) MalValue mal_poc_iterator_step_generator(
 }
 #endif
 
-MalValue mal_poc_iterator_step(MalVm *vm, MalValue record_value) {
-    MalValue flags = mal_poc_record_load(record_value, 2);
+static inline MalValue mal_poc_iterator_step_byte(
+    MalVm *vm, MalValue record_value, bool is_signed
+) {
+    MAL_POC_HELPER_VALUES(vm, iteratorStep, record_value);
+    if (__builtin_expect(vm->gc_stress_enabled, 0)) mal_gc_safepoint(vm);
+    const MalValue *words = (const MalValue *) (uptr) record_value;
+    MalIteratorObject *iterator = mal_value_to_iterator_object(words[0]);
+    MAL_OPERATION_NATIVE_ENTRY(vm, words[1]);
+    if (iterator->done) return MAL_OPERATION_RESULT(MAL_VALUE_EMPTY);
+
+    const MalTypedArrayObject *view = mal_value_to_typed_array_object(iterator->target);
+    // The backing store can move or detach between two steps, even on a fixed view.
+    const byte *data = view->buffer->data;
+    if (data == nullptr) return MAL_VALUE_UNDEFINED;
+    u64 index = iterator->index;
+    if (index >= view->length) {
+        iterator->done = true;
+        return MAL_OPERATION_RESULT(MAL_VALUE_EMPTY);
+    }
+    u8 element = data[view->byte_offset + index];
+    iterator->index = index + 1;
+    return MAL_OPERATION_RESULT(mal_value_from_i32(is_signed ? (i8) element : element));
+}
+
+static __attribute__((noinline)) MalValue mal_poc_iterator_step_framed(
+    MalVm *vm, MalValue record_value, MalValue flags
+) {
 #if !MAL_REALMS
-    // Only the framed acquisition sets this marker.
-    if (__builtin_expect(flags == MAL_POC_FRAME_GENERATOR, 0)) {
+    if (flags == MAL_POC_FRAME_GENERATOR) {
         const MalValue *words = (const MalValue *) (uptr) record_value;
         MalGeneratorObject *generator = (MalGeneratorObject *) mal_value_to_object(words[0]);
         if (generator->activation.state <= MAL_GENERATOR_SUSPENDED_YIELD &&
             !vm->isolate->gc_marking_active && vm->completion.kind != MAL_COMPLETION_THROW)
             return mal_poc_iterator_step_generator(vm, record_value, generator);
+        return mal_poc_iterator_step_general(vm, record_value, flags);
     }
 #endif
+    MalValue value = mal_poc_iterator_step_byte(
+        vm, record_value, flags == MAL_POC_FRAME_SIGNED_BYTE_ITERATOR);
+    return value != MAL_VALUE_UNDEFINED ? value
+                                        : mal_poc_iterator_step_general(vm, record_value, flags);
+}
+
+// Both calls are in tail position, so a step without one of these markers needs no frame here.
+MalValue mal_poc_iterator_step(MalVm *vm, MalValue record_value) {
+    MalValue flags = mal_poc_record_load(record_value, 2);
+    bool framed = (flags & ~1ULL) == MAL_POC_FRAME_BYTE_ITERATOR;
+#if !MAL_REALMS
+    // Only the framed acquisition sets this marker.
+    framed |= flags == MAL_POC_FRAME_GENERATOR;
+#endif
+    if (__builtin_expect(framed, 0)) return mal_poc_iterator_step_framed(vm, record_value, flags);
     return mal_poc_iterator_step_general(vm, record_value, flags);
 }
 
