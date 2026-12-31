@@ -720,7 +720,7 @@ static_assert(sizeof(MalInlineCache) == (sizeof(void *) == 8 ? 72 : 56), "MalInl
 static inline void mal_ic_set_child(MalInlineCache *ic, const MalShape *child) {
     ic->poly_shape[0] = child;
     ic->child_word = mal_shape_word(child);
-    ic->slot = (u8) (child->inline_count - 1);
+    ic->slot = (u8) mal_shape_last_slot(child);
 }
 
 /** Whether a transition row was proven for a receiver with this prototype. */
@@ -1154,8 +1154,8 @@ static inline MalValue mal_vm_object_poly_load(
 static inline __attribute__((always_inline)) bool mal_shape_slot_holds_data_key(
     const MalShape *shape, u32 slot, MalValue key
 ) {
-    return slot < shape->inline_count && shape->props[slot].key == key &&
-        !(shape->props[slot].attrs & MAL_PROPERTY_ACCESSOR);
+    const MalShapeProp *prop = mal_shape_prop_in(shape, slot);
+    return prop != nullptr && prop->key == key && !(prop->attrs & MAL_PROPERTY_ACCESSOR);
 }
 
 // Record loops can meet more shapes than the cache holds while their fields
@@ -2841,15 +2841,15 @@ MalValue mal_vm_op_load_private(MalVm *vm, MalValue object_value, MalValue key_v
 
 /**
  * The shape slot of private element `key` behind its name's 1-based hint, or -1.
- * Shape slots equal property indices, and the hint is validated against the
- * receiver's own shape, so one hint serves every class sharing the field's index.
+ * The hint is validated against the receiver's own shape, so one serves every class
+ * that has the element in the same slot.
  */
 static inline i32 mal_vm_private_hint_slot(const MalObject *object, MalValue key) {
     const MalSymbol *symbol = mal_value_to_symbol(key);
     if (symbol->private_table_resident) return -1;
-    u32 index = symbol->private_entry_hint - 1;
-    const MalShape *shape = mal_object_shape(object);
-    return index < shape->inline_count && shape->props[index].key == key ? (i32) index : -1;
+    const u32 slot = symbol->private_entry_hint - 1;
+    const MalShapeProp *prop = mal_shape_prop_in(mal_object_shape(object), slot);
+    return prop != nullptr && prop->key == key ? (i32) slot : -1;
 }
 
 /**

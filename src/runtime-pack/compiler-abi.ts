@@ -278,6 +278,8 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	NAME_HASH_LONG_PRIME: "MAL_STRING_HASH_LONG_PRIME",
 	NAME_HASH_MIX: "MAL_KEY_HASH_MIX_MULTIPLIER",
 	LITERAL_HEADER_SIZE: "sizeof(MalPocLiteral)",
+	PLACEMENT_HEADER_SIZE: "sizeof(MalPocPlacement)",
+	LAYOUT_START_OFFSET: "offsetof(MalPocLayout, start)",
 	COPY_STATE_SIZE: "sizeof(MalPocCopyState)",
 	LITERAL_STATE_SIZE: "sizeof(MalPocLiteralState)",
 	LITERAL_ENTRY_SIZE: "sizeof(MalPocLiteralEntry)",
@@ -286,6 +288,8 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	KEY_SIZE: "sizeof(MalValue)",
 	OBJECT_LAYOUT_OFFSET:
 		"offsetof(MalObject, shape_word) + MAL_POC_OBJECT_LAYOUT_SHIFT / 8",
+	SHAPE_SLOT_END_OFFSET: "offsetof(MalShape, slot_end)",
+	SHAPE_PROPERTY_PLACE_OFFSET: "offsetof(MalShapeProp, slot)",
 	SHAPE_PROPERTY_ATTRIBUTES_OFFSET: "offsetof(MalShapeProp, attrs)",
 	SHAPE_PROPERTY_SLOT_OFFSET: "offsetof(MalShapeProp, slot)",
 	SHAPE_WRITABLE_BIT: "__builtin_ctz(MAL_PROPERTY_WRITABLE)",

@@ -197,7 +197,7 @@ static void ee_reset_events(MalVm *vm, MalValue receiver) {
     MalObject *object = mal_value_to_object(receiver);
     if (object->header.type == MAL_HEAP_OBJECT && mal_shape_slot_holds_data_key(mal_object_shape(object), 0,
             mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_EVENTS]))
-        && (mal_object_shape(object)->props[0].attrs & MAL_PROPERTY_WRITABLE) && !mal_object_is_observed(object)) {
+        && (mal_shape_prop_in(mal_object_shape(object), 0)->attrs & MAL_PROPERTY_WRITABLE) && !mal_object_is_observed(object)) {
         mal_object_field_store_shaped(object, 0, fresh);
         return;
     }
@@ -257,17 +257,17 @@ static MalObject *ee_events(MalVm *vm, MalValue receiver, bool create) {
 static inline i32 ee_constructed_count_field(MalVm *vm, const MalObject *object) {
     const MalShape *shape = mal_object_shape(object);
     MalValue key = mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_EVENTS_COUNT]);
-    u32 index = 1;
-    if (!mal_shape_slot_holds_data_key(shape, index, key)) {
-        index = (u32) shape->inline_count - 1;
-        if (!mal_shape_slot_holds_data_key(shape, index, key)) {
+    u32 slot = 1;
+    if (!mal_shape_slot_holds_data_key(shape, slot, key)) {
+        slot = (u32) shape->slot_end - 1;
+        if (!mal_shape_slot_holds_data_key(shape, slot, key)) {
             i32 found = mal_shape_find(shape, (MalKey) {.kind = MAL_KEY_STRING, .value = key}, MAL_SHAPE_FIND_GET_OWN);
             if (found < 0 || (shape->props[found].attrs & MAL_PROPERTY_ACCESSOR)) return -1;
-            index = (u32) found;
+            slot = shape->props[found].slot;
         }
     }
-    if (!(shape->props[index].attrs & MAL_PROPERTY_WRITABLE) || mal_object_is_observed(object)) return -1;
-    return (i32) shape->props[index].slot;
+    if (!(mal_shape_prop_in(shape, slot)->attrs & MAL_PROPERTY_WRITABLE) || mal_object_is_observed(object)) return -1;
+    return (i32) slot;
 }
 
 static void ee_set_event_count(MalVm *vm, MalValue receiver, i32 count) {
@@ -330,7 +330,7 @@ static MalValue ee_listener_value(MalObject *events, MalKey event) {
         for (u32 i = 0; i < shape->inline_count; i++) {
             MalValue key = shape->props[i].key;
             if (mal_shape_slot_holds_data_key(shape, i, event.value)) {
-                return mal_object_field_read(events, shape->props[i].slot);
+                return mal_object_field_read(events, i);
             }
             if (key == event.value || (mal_value_is_string(key) && !mal_value_to_string(key)->property_atom)) {
                 exact = false;
@@ -1439,7 +1439,7 @@ static __attribute__((noinline)) MalValue ee_listener_row_fill(
     i32 index = mal_shape_find(shape, event, MAL_SHAPE_FIND_GET_OWN);
     if (index < 0) {
         *row = (EeListenerRow) {.shape = shape, .name = name, .property = EE_LISTENER_ABSENT};
-    } else if (mal_shape_slot_holds_data_key(shape, (u32) index, shape->props[index].key)) {
+    } else if (!(shape->props[index].attrs & MAL_PROPERTY_ACCESSOR)) {
         *row = (EeListenerRow) {.shape = shape, .name = name, .property = index};
     }
     return ee_listener_value(events, event);
@@ -1590,8 +1590,9 @@ static __attribute__((noinline)) MalValue ee_flow_listener_fill(MalVm *vm, MalVa
     MalObject *events = ee_constructed_events(vm, source);
     if (events == nullptr || events->header.type != MAL_HEAP_OBJECT) return MAL_VALUE_EMPTY;
     MalKey key = ee_hot_key(vm, MAL_HOT_KEY_DATA);
+    const MalShapeProp *listed = mal_object_shape(events)->props;
     i32 index = mal_shape_find(mal_object_shape(events), key, MAL_SHAPE_FIND_GET_OWN);
-    if (index < 0 || !mal_shape_slot_holds_data_key(mal_object_shape(events), (u32) index, key.value)) return MAL_VALUE_EMPTY;
+    if (index < 0 || listed[index].key != key.value || (listed[index].attrs & MAL_PROPERTY_ACCESSOR)) return MAL_VALUE_EMPTY;
     MalInlineCache *emit = ee_emit_row(vm->node_emit_loads->sites[ee_emit_set(mal_object_shape(source))], mal_object_shape(source));
     if (emit == nullptr || emit->mode != MAL_IC_MODE_INHERITED_VALUE || emit->poly_count == 0
         || emit->receiver_type != MAL_HEAP_OBJECT || emit->proto_object[0] != mal_object_prototype(source)

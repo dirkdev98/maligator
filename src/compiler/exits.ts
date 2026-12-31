@@ -148,11 +148,13 @@ const OPERATION_NAMES: ReadonlySet<string> = new Set(RUNTIME.map(({ name }) => n
 function requirePath(where: string, operation: number, symbol: string): void {
 	const { name } = RUNTIME[operation]!;
 	const role = HELPERS_BY_SYMBOL.get(symbol);
-	if (role === undefined || !NATIVE_HELPERS[operation]!.has(role))
+	const path = role && NATIVE_HELPERS[operation]!.get(role);
+	if (path === undefined)
 		throw new Error(`${where} calls ${symbol} for ${name}, which has no such path`);
 	if (role === "runtime" && NATIVE_RUNTIME_ENTRIES.get(symbol) !== operation)
 		throw new Error(`${where} calls ${symbol} for ${name}, which has a different entry`);
-	if (role !== name && OPERATION_NAMES.has(role))
+	// One can go through another for a part of what it does, which its row has to say.
+	if (role !== name && OPERATION_NAMES.has(role!) && path.auxiliary !== true)
 		throw new Error(`${where} calls ${symbol} for ${name}, but it performs ${role}`);
 }
 

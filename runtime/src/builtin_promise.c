@@ -150,15 +150,11 @@ bool mal_promise_object_lacks_then(MalVm *vm, MalValue value) {
     MalShape *shape = mal_object_shape(object);
     if (shape == nullptr) return false;
     if (shape->inline_count == 0) return true;
-    if (shape->then_status == MAL_SHAPE_THEN_UNCHECKED) {
-        // The VM-owned atom keeps this proof free of allocation during resolution.
-        MalString *name = vm->hot_intrinsic_keys[MAL_HOT_KEY_THEN];
-        if (name == nullptr) return false;
-        MalKey key = {.kind = MAL_KEY_STRING, .value = mal_value_from_string(name)};
-        i32 index = mal_shape_find(shape, key, MAL_SHAPE_FIND_GET_OWN);
-        shape->then_status = index < 0 ? MAL_SHAPE_THEN_ABSENT : MAL_SHAPE_THEN_PRESENT;
-    }
-    return shape->then_status == MAL_SHAPE_THEN_ABSENT;
+    // The VM-owned atom keeps this proof free of allocation during resolution.
+    MalString *name = vm->hot_intrinsic_keys[MAL_HOT_KEY_THEN];
+    if (name == nullptr) return false;
+    return mal_shape_lacks_then(
+        shape, (MalKey) {.kind = MAL_KEY_STRING, .value = mal_value_from_string(name)});
 }
 
 // --- Resolving functions -----------------------------------------------------

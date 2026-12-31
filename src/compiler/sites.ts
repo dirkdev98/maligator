@@ -9,6 +9,7 @@ import {
 	MAX_SHAPED_FIELDS,
 	NAME_HASH_LENGTH_BITS,
 	NAME_SIZE,
+	PLACEMENT_HEADER_SIZE,
 	OBJECT_COMPACT_FIELDS_OFFSET,
 	OBJECT_PROTOTYPE_OFFSET,
 	OBJECT_SHAPE_OFFSET,
@@ -16,7 +17,14 @@ import {
 	SMALL_CELL_LIMIT,
 } from "./abi.ts";
 import { BUILTINS } from "./builtins.ts";
-import { FieldAccess, FieldsTest, Op, receiverOf, STRING_VIEW } from "./ir.ts";
+import {
+	FieldAccess,
+	FieldsTest,
+	layoutNames,
+	Op,
+	receiverOf,
+	STRING_VIEW,
+} from "./ir.ts";
 import type { FamilyIr, LiteralProperty } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
 import { preparedNameLength } from "./string-name-hash.ts";
@@ -38,6 +46,7 @@ const MAX_ROOM = 8;
 const EMPTY_ROOM = 5;
 const INSTANCE_OF = runtime("instanceOf");
 const NEW_RECEIVER = runtime("newReceiver");
+const KEEP_SLOTS = runtime("keepSlots");
 const SLOPPY_THIS = runtime("sloppyThis");
 /** What gives the code of a constructor the instance that it makes, besides `this`. */
 const INSTANCES: ReadonlySet<number> = new Set([
@@ -103,9 +112,9 @@ export function nameAfterInstance(ir: FamilyIr, call: number): number {
 }
 
 /**
- * How many fields the code of a constructor gives its instances, by names of its own. One
- * that only some of them get counts too, and so does a name that a call gets right after the
- * instance.
+ * How many fields the code of a constructor gives its instances, by names of its own and
+ * those that it keeps slots for. One that only some of them get counts too, and so does a
+ * name that a call gets right after the instance.
  */
 export function namedFieldsOf(ir: FamilyIr): number {
 	const { op, a, b, operands, names } = ir;
@@ -115,6 +124,10 @@ export function namedFieldsOf(ir: FamilyIr): number {
 		if (code === Op.SetNamed || code === Op.SetNamedSloppy) {
 			if (isOnInstance(ir, a[index]!)) fields.add(names[b[index]!]!);
 		} else if (code === Op.Runtime) {
+			// The functions that it calls add some of these, and an object without room for all
+			// of them keeps slots for none.
+			if (keepsSlots(ir, index))
+				for (const name of namesKeptBy(ir, index)) fields.add(name);
 			if (a[index] !== DEFINE_FIELD && a[index] !== DEFINE_PRIVATE) continue;
 			const [object, key] = [operands[b[index]!]!, operands[b[index]! + 1]!];
 			if (!isOnInstance(ir, object)) continue;
@@ -151,11 +164,60 @@ export const COPY_NAMES = 2;
 export function takesText(ir: FamilyIr, user: number, value: number): boolean {
 	const start = ir.b[user]!;
 	if (ir.op[user] === Op.ModuleAssign) return ir.operands[start + 2] !== value;
+	if (keepsSlots(ir, user)) return true;
 	if (!isObjectCopy(ir, user)) return false;
 	for (let at = 0; at < ir.c[user]!; at++)
 		if (ir.operands[start + at] === value && (at < COPY_NAMES || at % 2 !== 0))
 			return false;
 	return true;
+}
+
+/** The name that a read of a field of a result has a site for, or -1. */
+function projectedName(ir: FamilyIr, index: number): number {
+	if (ir.op[index] !== Op.Runtime || ir.a[index] !== RESULT_READ) return -1;
+	const key = ir.operands[ir.b[index]! + 3]!;
+	return ir.op[key] === Op.String ? ir.a[key]! : -1;
+}
+
+/** Whether an operation has the names that a constructor's object keeps slots for. */
+export function keepsSlots(ir: FamilyIr, index: number): boolean {
+	return (
+		ir.op[index] === Op.Runtime &&
+		(ir.a[index] === KEEP_SLOTS || ir.a[index] === NEW_RECEIVER) &&
+		ir.c[index] === 2
+	);
+}
+
+/** The names that a constructor's object keeps slots for, by slot. */
+export function namesKeptBy(ir: FamilyIr, index: number): ReadonlyArray<string> {
+	return layoutNames(ir.names[ir.a[ir.operands[ir.b[index]! + 1]!]!]!);
+}
+
+/** Where the object of a literal has its fields, when that isn't the order of its definitions. */
+export interface PlacedLiteral {
+	/** Per value of the literal. */
+	readonly slots: ReadonlyArray<number>;
+	/** How many slots it keeps for names from the start. */
+	readonly kept: number;
+	/** Those that the literal gives no value, by slot. */
+	readonly absent: ReadonlyMap<number, string>;
+	/** One past the last slot that has a value or that is kept for one. */
+	readonly end: number;
+}
+
+function placedLiteral(ir: FamilyIr, index: number): PlacedLiteral | undefined {
+	const names = ir.op[index] === Op.Object ? ir.kept?.get(ir.a[index]!) : undefined;
+	if (names === undefined) return undefined;
+	const absent = new Map(layoutNames(names).entries());
+	const kept = absent.size;
+	const places = new Map([...absent].map(([slot, name]) => [name, slot]));
+	let end = kept;
+	const slots = ir.literals[ir.a[index]!]!.map(({ name }) => {
+		const slot = places.get(name) ?? end++;
+		absent.delete(slot);
+		return slot;
+	});
+	return { slots, kept, absent, end };
 }
 
 /** What an object literal defines, after the copy that it may start with. */
@@ -200,6 +262,8 @@ export interface SiteLayout {
 	readonly noObject: number;
 	/** The slots that a literal has besides those of its own fields, if any. */
 	readonly rooms: ReadonlyMap<number, number>;
+	/** The literals whose objects keep slots for names. */
+	readonly placed: ReadonlyMap<number, PlacedLiteral>;
 	/** The row and key of the first distinct string. The n-th has the n-th after them. */
 	readonly strings: { readonly offset: number; readonly state: number };
 	/** The `MalPocSite` rows and literal state words of the family's state block. */
@@ -308,71 +372,85 @@ export function layoutSites(
 	const elements: Array<number> = [];
 	const objects: Array<number> = [];
 	const closures: Array<number> = [];
+	const keeping: Array<number> = [];
 	const texts: Array<number> = [];
 	const reads: Array<number> = [];
 	const borrowed = borrowedSites(ir);
-	for (let index = 0; index < ir.length; index++) {
-		const op = ir.op[index]!;
-		const key =
-			op === Op.Runtime && ir.a[index] === RESULT_READ
-				? ir.operands[ir.b[index]! + 3]!
-				: -1;
-		const projectedName = key >= 0 && ir.op[key] === Op.String ? ir.a[key]! : -1;
-		const named =
-			projectedName >= 0 ||
-			op === Op.GetNamed ||
-			op === Op.LengthRead ||
-			op === Op.AccessorRead ||
-			op === Op.SetNamed ||
-			op === Op.SetNamedSloppy ||
-			(asksSite(op) && !borrowed.has(index));
-		if (named || op === Op.Global || op === Op.SetGlobal) {
-			offsets.set(index, size);
-			state.set(index, siteCount * SITE_SIZE);
-			names.push({
-				row: size,
-				name: ir.names[
-					projectedName >= 0 ? projectedName : named ? ir.b[index]! : ir.a[index]!
-				]!,
-			});
-			size += NAME_SIZE;
-			siteCount++;
-		} else if (
-			op === Op.GetElement ||
-			((op === Op.SetElement || op === Op.SetElementSloppy) &&
-				fixedSymbolKey(ir, ir.b[index]!)) ||
-			(op === Op.ViewRead && ir.a[index] !== STRING_VIEW) ||
-			op === Op.UnitElement ||
-			(op === Op.Runtime &&
-				(ir.a[index] === INSTANCE_OF ||
+	const addSite = (index: number, name: number) => {
+		offsets.set(index, size);
+		state.set(index, siteCount * SITE_SIZE);
+		names.push({ row: size, name: ir.names[name]! });
+		size += NAME_SIZE;
+		siteCount++;
+	};
+	for (let index = 0; index < ir.length; index++)
+		switch (ir.op[index]) {
+			case Op.GetNamed:
+			case Op.LengthRead:
+			case Op.AccessorRead:
+			case Op.SetNamed:
+			case Op.SetNamedSloppy:
+				addSite(index, ir.b[index]!);
+				break;
+			case Op.SiteShape:
+			case Op.FieldSlot:
+			case Op.SiteMethod:
+				if (!borrowed.has(index)) addSite(index, ir.b[index]!);
+				break;
+			case Op.Global:
+			case Op.SetGlobal:
+				addSite(index, ir.a[index]!);
+				break;
+			case Op.GetElement:
+			case Op.UnitElement:
+				elements.push(index);
+				break;
+			case Op.SetElement:
+			case Op.SetElementSloppy:
+				if (fixedSymbolKey(ir, ir.b[index]!)) elements.push(index);
+				break;
+			case Op.ViewRead:
+				if (ir.a[index] !== STRING_VIEW) elements.push(index);
+				break;
+			case Op.Runtime:
+				if (keepsSlots(ir, index)) keeping.push(index);
+				if (ir.a[index] === CLONE_OBJECT) objects.push(index);
+				else if (projectedName(ir, index) >= 0) addSite(index, projectedName(ir, index));
+				else if (
+					ir.a[index] === INSTANCE_OF ||
 					ir.a[index] === NEW_RECEIVER ||
 					ir.a[index] === ENUMERATED_READ ||
 					ir.a[index] === RESULT_CALL ||
 					ir.a[index] === RESULT_READ ||
-					ir.a[index] === RESULT_DISCARD)) ||
-			definesConstantName(ir, index)
-		)
-			elements.push(index);
-		else if (op === Op.Object || (op === Op.Runtime && ir.a[index] === CLONE_OBJECT))
-			objects.push(index);
-		else if (op === Op.Closure) {
-			if (once?.[index] !== 1) closures.push(index);
-		} else if (op === Op.String) {
-			if (!cellNames.has(index)) texts.push(index);
+					ir.a[index] === RESULT_DISCARD ||
+					definesConstantName(ir, index)
+				)
+					elements.push(index);
+				break;
+			case Op.Object:
+				objects.push(index);
+				break;
+			case Op.Closure:
+				if (once?.[index] !== 1) closures.push(index);
+				break;
+			case Op.String:
+				if (!cellNames.has(index)) texts.push(index);
+				break;
+			// Compiled code passes the name of an empty cell to the runtime, which caches no key.
+			case Op.ModuleRead:
+			case Op.ModuleAssign:
+				if (cellName(ir, index) >= 0) reads.push(index);
+				break;
+			case Op.MathCall:
+				offsets.set(index, size);
+				state.set(index, siteCount * SITE_SIZE);
+				names.push(
+					{ row: size, name: "Math" },
+					{ row: size + NAME_SIZE, name: BUILTINS[ir.a[index]!]!.name },
+				);
+				size += 2 * NAME_SIZE;
+				siteCount += 2;
 		}
-		// Compiled code passes the name of an empty cell to the runtime, which caches no key.
-		else if (cellName(ir, index) >= 0) reads.push(index);
-		else if (op === Op.MathCall) {
-			offsets.set(index, size);
-			state.set(index, siteCount * SITE_SIZE);
-			names.push(
-				{ row: size, name: "Math" },
-				{ row: size + NAME_SIZE, name: BUILTINS[ir.a[index]!]!.name },
-			);
-			size += 2 * NAME_SIZE;
-			siteCount += 2;
-		}
-	}
 	for (const index of elements) state.set(index, siteCount++ * SITE_SIZE);
 	for (const [index, read] of borrowed) {
 		offsets.set(index, offsets.get(read)!);
@@ -381,6 +459,7 @@ export function layoutSites(
 	const keyBase = siteCount * SITE_SIZE;
 	let keyCount = 0;
 	const literals: Array<{ row: number; index: number }> = [];
+	const placed = new Map<number, PlacedLiteral>();
 	for (const index of objects) {
 		offsets.set(index, size);
 		state.set(index, keyBase + keyCount * KEY_SIZE);
@@ -394,12 +473,33 @@ export function layoutSites(
 				});
 		});
 		size += LITERAL_HEADER_SIZE + literal.length * LITERAL_ENTRY_SIZE;
+		const places = placedLiteral(ir, index);
+		if (places !== undefined) {
+			placed.set(index, places);
+			for (const name of places.absent.values()) {
+				names.push({ row: size, name });
+				size += LITERAL_ENTRY_SIZE;
+			}
+		}
 		const words = isObjectCopy(ir, index) ? COPY_STATE_SIZE : LITERAL_STATE_SIZE;
 		keyCount += words / KEY_SIZE + literal.length;
 	}
 	for (const index of closures) {
 		state.set(index, keyBase + keyCount * KEY_SIZE);
 		keyCount += CLOSURE_STATE_SIZE / KEY_SIZE;
+	}
+	const placements: Array<{ row: number; count: number }> = [];
+	for (const index of keeping) {
+		const kept = namesKeptBy(ir, index);
+		offsets.set(index, size);
+		// A receiver that the code makes itself has it in its `MalPocLayout`.
+		if (ir.a[index] === KEEP_SLOTS) state.set(index, keyBase + keyCount++ * KEY_SIZE);
+		placements.push({ row: size, count: kept.length });
+		size += PLACEMENT_HEADER_SIZE;
+		for (const name of kept) {
+			names.push({ row: size, name });
+			size += NAME_SIZE;
+		}
 	}
 	// One row and key per distinct string: the key caches the interned string, which
 	// every operation producing that text may share.
@@ -438,6 +538,7 @@ export function layoutSites(
 			state,
 			noObject: -1,
 			rooms: NO_ROOMS,
+			placed,
 			strings: firstString,
 			siteCount,
 			keyCount,
@@ -458,7 +559,7 @@ export function layoutSites(
 	const bytes = new Uint8Array(
 		Math.ceil(poolSize / 8) * 8 + (hasCell ? NO_OBJECT_SIZE : 0),
 	);
-	const rooms = objects.length === 0 ? NO_ROOMS : roomsOf(ir);
+	const rooms = objects.length === 0 ? NO_ROOMS : roomsOf(ir, placed);
 	const rows = rowsOf(ir, objects, once);
 	const view = new DataView(bytes.buffer);
 	if (hasCell) view.setBigInt64(noObject + OBJECT_SHAPE_OFFSET, NO_SHAPE, true);
@@ -472,21 +573,27 @@ export function layoutSites(
 		const literal = definitionsOf(ir, index);
 		view.setInt32(row, literal.length, true);
 		view.setInt16(row + 4, rooms.get(index) ?? 0, true);
-		view.setInt16(row + 6, rows.has(index) ? 1 : 0, true);
-		literal.forEach((property, entry) => {
-			view.setInt32(
-				row + LITERAL_HEADER_SIZE + entry * LITERAL_ENTRY_SIZE + NAME_SIZE,
-				LiteralKind[property.kind],
-				true,
-			);
-		});
+		const places = placed.get(index);
+		view.setUint8(row + 6, rows.has(index) ? 1 : 0);
+		view.setUint8(row + 7, places?.kept ?? 0);
+		const setEntry = (entry: number, kind: number, slot: number) => {
+			const at = row + LITERAL_HEADER_SIZE + entry * LITERAL_ENTRY_SIZE + NAME_SIZE;
+			view.setInt32(at, kind, true);
+			view.setInt32(at + 4, slot, true);
+		};
+		for (const [entry, { kind }] of literal.entries())
+			setEntry(entry, LiteralKind[kind], places?.slots[entry] ?? 0);
+		for (const [entry, slot] of [...(places?.absent.keys() ?? [])].entries())
+			setEntry(literal.length + entry, LiteralKind.kept, slot);
 	}
+	for (const { row, count } of placements) view.setInt32(row, count, true);
 	return {
 		bytes,
 		offsets,
 		state,
 		noObject,
 		rooms,
+		placed,
 		strings: firstString,
 		siteCount,
 		keyCount,
@@ -514,7 +621,10 @@ function rowsOf(
  * run adds and a few of the others. One that is full moves its fields into storage of its own
  * for the next, which costs more than ten fields that have a slot.
  */
-function roomsOf(ir: FamilyIr): ReadonlyMap<number, number> {
+function roomsOf(
+	ir: FamilyIr,
+	placed: ReadonlyMap<number, PlacedLiteral>,
+): ReadonlyMap<number, number> {
 	const { op, a, b, operands, names, literals } = ir;
 	const rooms = new Map<number, number>();
 	const added = new Map<number, { always: number; names: Set<string | number> }>();
@@ -554,5 +664,7 @@ function roomsOf(ir: FamilyIr): ReadonlyMap<number, number> {
 		);
 		if (room > (rooms.get(object) ?? 0)) rooms.set(object, room);
 	}
+	for (const [object, { slots, end }] of placed)
+		rooms.set(object, Math.max(rooms.get(object) ?? 0, end - slots.length));
 	return rooms;
 }

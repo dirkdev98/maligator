@@ -324,7 +324,7 @@ static MalObjectStorage *mal_object_externalize(MalObject *object) {
 static void mal_object_reserve_field_storage(MalObject *object, u32 capacity) {
     assert(object->storage_kind == MAL_OBJECT_COMPACT ||
         object->storage_kind == MAL_OBJECT_DEFERRED || mal_object_storage_is_borrowed(object));
-    u32 count = mal_object_shape(object)->inline_count;
+    u32 count = mal_object_shape(object)->slot_end;
     assert(count <= capacity && count <= object->slot_capacity);
     MalObjectFieldStorage *storage = mal_heap_alloc_raw_profiled(
         mal_gc_current_heap(), sizeof(*storage) + sizeof(MalValue) * capacity,
@@ -410,23 +410,22 @@ static u32 mal_object_inline_slot_capacity(MalObject *object) {
 }
 
 void mal_object_append_shaped_field(MalObject *object, MalShape *child, MalValue value) {
-    u32 count = child->inline_count;
-    u32 ordinal = count - 1;
-    assert(ordinal == mal_object_shape(object)->inline_count);
-    mal_object_grow_slots(object, ordinal, count);
-    ((MalValue *) mal_object_fields_nonempty(object))[ordinal] = value;
+    const MalShapeProp *added = &child->props[child->inline_count - 1];
+    assert(child->inline_count == mal_object_shape(object)->inline_count + 1);
+    mal_object_grow_slots(object, mal_object_shape(object)->slot_end, child->slot_end);
+    ((MalValue *) mal_object_fields_nonempty(object))[added->slot] = value;
     mal_object_set_shape(object, child);
-    // The slot was outside the published shape. Only the two new edges can need a barrier.
+    // No value was in the slot. Only the two new edges can need a barrier.
     if (mal_heap_mark_is_old(mal_heap_mark_load(&object->header))) {
         mal_gc_card(&object->header, value);
-        mal_gc_card(&object->header, child->props[ordinal].key);
+        mal_gc_card(&object->header, added->key);
     }
 }
 
 void mal_object_field_initialize(
     MalObject *object, const MalShape *shape, u32 ordinal, MalValue value
 ) {
-    assert(ordinal < shape->inline_count);
+    assert(ordinal < shape->slot_end);
     ((MalValue *) mal_object_fields(object))[ordinal] = value;
     mal_gc_card(&object->header, value);
 }
@@ -574,6 +573,17 @@ bool mal_object_try_copy_dictionary_into(MalObject *target, const MalObject *sou
     return true;
 }
 
+void mal_object_keep_slots(MalHeap *heap, MalObject *object, MalShape *shape) {
+    assert(shape->inline_count == 0);
+    if (object->shape_word != mal_shape_word(mal_shape_root(heap)) ||
+        object->storage_kind != MAL_OBJECT_COMPACT || object->slot_capacity < shape->slot_end) return;
+    // A helper thread may read them.
+    _Atomic(MalValue) *fields = mal_object_fields_nonempty(object);
+    for (u32 slot = 0; slot < shape->slot_end; slot++)
+        atomic_store_explicit(&fields[slot], MAL_VALUE_EMPTY, memory_order_relaxed);
+    mal_object_set_shape(object, shape);
+}
+
 MalObject *mal_object_new_reserved(MalHeap *heap, MalObject *prototype, u8 capacity) {
     if (capacity == 0) return mal_object_new(heap, prototype);
     MalObject *object = mal_heap_alloc(
@@ -602,7 +612,7 @@ MalObject *mal_object_try_new_shaped(
     const MalValue *values, u32 count
 ) {
     assert(count >= 1 && count <= MAL_SHAPE_MAX_INLINE_SLOTS);
-    assert(shape->inline_count == count);
+    assert(shape->slot_end == count);
     MalObject *object = mal_heap_try_alloc(
         heap, sizeof(MalObject) + sizeof(void *) + sizeof(MalValue) * count,
         MAL_HEAP_OBJECT);
@@ -642,7 +652,7 @@ void mal_object_set_shaped_values(
     assert(mal_object_shape(object)->inline_count == 0);
     assert(mal_object_fields(object) == nullptr);
     assert(mal_object_overflow(object) == nullptr);
-    assert(shape->inline_count == count);
+    assert(shape->slot_end == count);
     mal_object_note_prototype_mutation(object);
     if (count == 0) {
         mal_object_set_shape(object, shape);

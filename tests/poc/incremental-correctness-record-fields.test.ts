@@ -174,7 +174,13 @@ console.log(use(7), other(7), given({ start: 1, end: "2", size: 3 }), noise())
 				{
 					change: "a caller whose object lacks a field",
 					files: { "measure.js": measuring("p.size * p.start", "{ start: i }", 2) },
-					emitted: ["measure.js#measure", "measure.js#measure:fields", "measure.js#use"],
+					// The object of `other` has its fields where both agree on.
+					emitted: [
+						"measure.js#measure",
+						"measure.js#measure:fields",
+						"measure.js#other",
+						"measure.js#use",
+					],
 				},
 				{
 					change: "an object that it saves",
@@ -244,6 +250,8 @@ console.log(use(7), other(7), noise())
 						"span.js#span",
 						"span.js#span:numbers",
 						"span.js#use",
+						// Without the entry that gave its fields, the object has them where `shared` does.
+						"span.js#width",
 					],
 				},
 				{

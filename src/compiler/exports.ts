@@ -108,6 +108,8 @@ export const Question = {
 	runs: "u",
 	/** That body. */
 	runner: "w",
+	/** The slots that the objects which it makes keep for names. */
+	placements: "l",
 	/** The calls and classes that decide a family's result next to what it returns itself. */
 	origins: "o",
 	/** The kinds of what a family returns. */

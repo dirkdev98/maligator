@@ -33,13 +33,26 @@ struct MalShapeFindIndex {
     u32 entries[];
 };
 
+/** Attributes that no property has, which tell the edge of a kept name from one that adds it. */
+#define MAL_SHAPE_RESERVED_ATTRS UINT8_MAX
+
+/** The place in `props` of a slot that no property has yet. */
+#define MAL_SHAPE_NO_ROW UINT32_MAX
+
 typedef enum MalShapeTransitionKind {
     MAL_SHAPE_TRANSITION_ADD,
     MAL_SHAPE_TRANSITION_SEAL,
     MAL_SHAPE_TRANSITION_FREEZE,
     MAL_SHAPE_TRANSITION_LOCK,
     MAL_SHAPE_TRANSITION_REMOVE,
+    MAL_SHAPE_TRANSITION_RESERVE,
 } MalShapeTransitionKind;
+
+typedef enum MalShapeThenStatus : u8 {
+    MAL_SHAPE_THEN_UNCHECKED,
+    MAL_SHAPE_THEN_ABSENT,
+    MAL_SHAPE_THEN_PRESENT,
+} MalShapeThenStatus;
 
 /**
  * An interned layout edge: property append, uniform attribute transition, or a
@@ -52,6 +65,11 @@ struct MalShapeTransition {
     MalShapeTransition *next;
     u8 attrs;
     u8 kind;
+    /** Whether the `MalShapeProps` of `child` go when that does. */
+    bool owns_props;
+    /** Whether `Object.keys` made a list for `child` already, so the next one keeps it. */
+    bool keys_listed : 1;
+    MalShapeThenStatus then_status : 2;
 };
 
 // Owning edges keep the shape in their allocation.
@@ -60,11 +78,29 @@ typedef struct MalShapeChild {
     MalShape shape;
 } MalShapeChild;
 
-static MalShapeProps *mal_shape_props_new(u32 capacity) {
-    MalShapeProps *list = malloc(sizeof(*list) + sizeof(*list->rows) * capacity);
+/** How many slots the objects that get their names from `shape` on keep for some. */
+static u32 mal_shape_kept_slots(const MalShape *shape) {
+    return shape->tree_root == nullptr ? 0 : shape->tree_root->slot_end;
+}
+
+/** A list for shapes that go on with `shape`. */
+static MalShapeProps *mal_shape_props_new(const MalShape *shape, u32 capacity) {
+    const u32 kept = mal_shape_kept_slots(shape);
+    const u32 slots = kept == 0 ? 0 : kept + capacity;
+    MalShapeProps *list = malloc(sizeof(*list) + sizeof(*list->rows) * (capacity + slots));
     if (list == nullptr) abort();
     *list = (MalShapeProps) {.capacity = (u16) capacity};
+    for (u32 slot = 0; slot < slots; slot++)
+        list->rows[capacity + slot] = (MalShapeProp) {.key = MAL_VALUE_EMPTY, .slot = MAL_SHAPE_NO_ROW};
     return list;
+}
+
+/** Writes row `index` of the list that `child` begins with. */
+static void mal_shape_set_row(MalShape *child, u32 index, MalShapeProp row) {
+    child->props[index] = row;
+    if (child->by_slot == child->props) return;
+    ((MalShapeProp *) child->by_slot)[row.slot] =
+        (MalShapeProp) {.key = row.key, .slot = index, .attrs = row.attrs};
 }
 
 static MalShapeTransition *mal_shape_new_child(
@@ -75,13 +111,15 @@ static MalShapeTransition *mal_shape_new_child(
     node->shape = (MalShape) {
         .header = {.type = MAL_HEAP_SHAPE, .storage = MAL_HEAP_STORAGE_DYNAMIC},
         .inline_count = (u8) count,
-        .owns_props = owns_props,
+        .slot_end = parent->slot_end,
         .tree_root = parent->tree_root,
         .props = list->rows,
+        .by_slot = mal_shape_kept_slots(parent) == 0 ? list->rows : list->rows + list->capacity,
     };
     node->transition = (MalShapeTransition) {
         .child = &node->shape,
         .next = parent->transitions,
+        .owns_props = owns_props,
     };
     return &node->transition;
 }
@@ -227,7 +265,8 @@ static MalShapeTransitionIndex *mal_shape_transition_index_build(
         mal_shape_transition_index_new(MAL_SHAPE_TRANSITION_INDEX_THRESHOLD * 2);
     for (MalShapeTransition *transition = transitions;
          transition != nullptr; transition = transition->next) {
-        if (transition->kind != MAL_SHAPE_TRANSITION_ADD) continue;
+        if (transition->kind != MAL_SHAPE_TRANSITION_ADD &&
+            transition->kind != MAL_SHAPE_TRANSITION_RESERVE) continue;
         index = mal_shape_transition_index_add(index, transition);
     }
     MAL_PERF_COUNT(shape_transition_index_builds);
@@ -280,8 +319,10 @@ typedef struct MalShapeTree {
 } MalShapeTree;
 
 static void mal_shape_note_retained(const MalShape *shape, MalValue value) {
-    if (shape->tree_root == nullptr) return;
-    MalShapeTree *tree = (MalShapeTree *) shape->tree_root;
+    const MalShape *root = shape->tree_root;
+    if (root == nullptr) return;
+    while (root->append_parent != nullptr) root = root->append_parent;
+    MalShapeTree *tree = (MalShapeTree *) root;
     if (tree->recent_count == tree->recent_capacity) {
         u32 capacity = tree->recent_capacity == 0 ? 256 : tree->recent_capacity * 2;
         MalValue *recent = realloc(tree->recent, capacity * sizeof(MalValue));
@@ -326,7 +367,7 @@ static void mal_shape_free_children(MalShape *shape) {
             MalShape *child = transition->child;
             mal_shape_free_children(child);
             free(child->transition_index);
-            if (child->owns_props) {
+            if (transition->owns_props) {
                 free(mal_shape_props(child)->index);
                 free(mal_shape_props(child));
             }
@@ -515,8 +556,61 @@ MalShape *mal_shape_redefine_property(MalHeap *heap, MalShape *shape, u32 index,
     return next;
 }
 
+/** The slot that a property of this name gets in the objects that have `shape` before that. */
+static u32 mal_shape_slot_for(const MalShape *shape, MalKey key) {
+    if (!mal_shape_is_in_order(shape)) {
+        const MalShape *root = shape->tree_root;
+        for (u32 slot = 0; slot < root->slot_end; slot++)
+            if (mal_key_value_equals(root->props[slot].key, key.value)) return slot;
+    }
+    return shape->slot_end;
+}
+
+MalShape *mal_shape_reserve(MalShape *shape, MalKey key) {
+    const u32 slot = shape->slot_end;
+    if (shape->inline_count != 0 || slot >= MAL_SHAPE_ORDINARY_SLOTS) abort();
+    u32 comparisons = 0;
+    u64 hash;
+    if (shape->transition_index != nullptr &&
+        mal_shape_transition_hash(key, MAL_SHAPE_RESERVED_ATTRS, &hash)) {
+        const MalShapeTransition *known = mal_shape_transition_index_find(
+            shape->transition_index, key, MAL_SHAPE_RESERVED_ATTRS, hash);
+        if (known != nullptr) return known->child;
+    } else {
+        for (const MalShapeTransition *transition = shape->transitions;
+             transition != nullptr; transition = transition->next) {
+            if (transition->kind != MAL_SHAPE_TRANSITION_RESERVE) continue;
+            if (mal_key_value_equals(transition->key, key.value)) return transition->child;
+            comparisons++;
+        }
+    }
+    // The names of an empty shape are in the order of their slots already.
+    MalShapeProps *list = mal_shape_props_new(mal_shape_dictionary_empty(), slot + 1);
+    if (slot > 0) memcpy(list->rows, shape->props, sizeof(MalShapeProp) * slot);
+    list->rows[slot] = (MalShapeProp) {.key = key.value, .slot = slot};
+    list->count = (u16) (slot + 1);
+    MalShapeTransition *transition = mal_shape_new_child(shape, 0, list, true);
+    MalShape *child = transition->child;
+    child->slot_end = (u8) (slot + 1);
+    child->tree_root = child;
+    child->by_slot = child->props;
+    child->append_parent = shape;
+    transition->key = key.value;
+    transition->attrs = MAL_SHAPE_RESERVED_ATTRS;
+    transition->kind = MAL_SHAPE_TRANSITION_RESERVE;
+    mal_shape_publish_fence();
+    shape->transitions = transition;
+    mal_shape_note_retained(shape, key.value);
+    if (shape->transition_index != nullptr) {
+        shape->transition_index =
+            mal_shape_transition_index_add(shape->transition_index, transition);
+    } else if (comparisons + 1 >= MAL_SHAPE_TRANSITION_INDEX_THRESHOLD) {
+        shape->transition_index = mal_shape_transition_index_build(shape->transitions);
+    }
+    return child;
+}
+
 MalShape *mal_shape_add_property(MalShape *shape, MalKey key, u8 attrs) {
-    if (shape->inline_count >= MAL_SHAPE_MAX_INLINE_SLOTS) abort();
     u64 comparisons = 0;
     MalShapeTransition *match = nullptr;
     bool search_list = true;
@@ -558,22 +652,27 @@ MalShape *mal_shape_add_property(MalShape *shape, MalKey key, u8 attrs) {
     }
 
     const u32 count = shape->inline_count;
+    const u32 slot = mal_shape_slot_for(shape, key);
+    if (slot >= MAL_SHAPE_MAX_INLINE_SLOTS) abort();
     MalShapeProps *list = count == 0 ? nullptr : mal_shape_props(shape);
-    // Only the first child of the shape that ends the list goes on with it.
-    const bool shares = list != nullptr && list->count == count && count < list->capacity;
+    // Only the first child of the shape that ends the list goes on with it, and not when it fills
+    // a slot that readers of that shape take for one of its own, see `MalShape.by_slot`.
+    const bool shares = list != nullptr && list->count == count && count < list->capacity && slot >= count;
     if (!shares) {
         const u32 capacity = count + 1 + (count + 1) / 2;
-        list = mal_shape_props_new(
+        list = mal_shape_props_new(shape,
             capacity < MAL_SHAPE_MAX_INLINE_SLOTS ? capacity : MAL_SHAPE_MAX_INLINE_SLOTS);
-        if (count > 0) memcpy(list->rows, shape->props, sizeof(MalShapeProp) * count);
     }
-    list->rows[count] = (MalShapeProp) {.key = key.value, .attrs = attrs, .slot = count};
-    list->count = (u16) (count + 1);
     MalShapeTransition *transition = mal_shape_new_child(shape, (u16) (count + 1), list, !shares);
     MalShape *child = transition->child;
+    if (!shares)
+        for (u32 index = 0; index < count; index++) mal_shape_set_row(child, index, shape->props[index]);
+    mal_shape_set_row(child, count, (MalShapeProp) {.key = key.value, .attrs = attrs, .slot = slot});
+    list->count = (u16) (count + 1);
 
+    if (slot >= child->slot_end) child->slot_end = (u8) (slot + 1);
     child->append_parent = shape;
-    child->layout = mal_layout_after(shape, key, attrs);
+    child->layout = mal_layout_after(child, shape->layout);
     transition->key = key.value;
     transition->attrs = attrs;
     transition->kind = MAL_SHAPE_TRANSITION_ADD;
@@ -617,13 +716,14 @@ static MalShape *mal_shape_transition_all(MalShape *shape, MalShapeTransitionKin
         if (transition->kind == kind) return transition->child;
     }
 
-    MalShapeProps *list = mal_shape_props_new(shape->inline_count);
+    MalShapeProps *list = mal_shape_props_new(shape, shape->inline_count);
     list->count = shape->inline_count;
     MalShapeTransition *transition = mal_shape_new_child(shape, shape->inline_count, list, true);
     MalShape *child = transition->child;
     for (u32 i = 0; i < child->inline_count; i++) {
-        child->props[i] = shape->props[i];
-        child->props[i].attrs = mal_shape_transition_attrs(kind, &shape->props[i]);
+        MalShapeProp row = shape->props[i];
+        row.attrs = mal_shape_transition_attrs(kind, &row);
+        mal_shape_set_row(child, i, row);
     }
 
     transition->kind = kind;
@@ -648,11 +748,32 @@ static void mal_shape_visit_child_keys(MalShape *shape, void (*visit)(MalValue))
     for (MalShapeTransition *transition = shape->transitions;
          transition != nullptr; transition = transition->next) {
         if (transition->kind == MAL_SHAPE_TRANSITION_REMOVE) continue;
-        if (transition->kind == MAL_SHAPE_TRANSITION_ADD) {
+        if (transition->kind == MAL_SHAPE_TRANSITION_ADD || transition->kind == MAL_SHAPE_TRANSITION_RESERVE) {
             visit(transition->key);
         }
         mal_shape_visit_child_keys(transition->child, visit);
     }
+}
+
+/** The edge that made a shape with names, whose own 64 bytes are full. */
+static MalShapeTransition *mal_shape_edge(MalShape *shape) {
+    return &((MalShapeChild *) ((u8 *) shape - offsetof(MalShapeChild, shape)))->transition;
+}
+
+bool mal_shape_lists_keys_again(MalShape *shape) {
+    MalShapeTransition *edge = mal_shape_edge(shape);
+    const bool again = edge->keys_listed;
+    edge->keys_listed = true;
+    return again;
+}
+
+bool mal_shape_lacks_then(MalShape *shape, MalKey then) {
+    MalShapeTransition *edge = mal_shape_edge(shape);
+    if (edge->then_status == MAL_SHAPE_THEN_UNCHECKED) {
+        const i32 index = mal_shape_find(shape, then, MAL_SHAPE_FIND_GET_OWN);
+        edge->then_status = index < 0 ? MAL_SHAPE_THEN_ABSENT : MAL_SHAPE_THEN_PRESENT;
+    }
+    return edge->then_status == MAL_SHAPE_THEN_ABSENT;
 }
 
 void mal_shape_visit_retained(MalHeap *heap, void (*visit)(MalValue)) {

@@ -61,6 +61,7 @@ import type {
 	Signature,
 } from "./ir.ts";
 import { asksKind } from "./late-objects.ts";
+import { keptByInstances, keptByLiterals, movedPlacements } from "./layouts.ts";
 import type { LimitsProfile } from "./limits.ts";
 import { moduleConstantAt } from "./module-data.ts";
 import { optimize } from "./optimize.ts";
@@ -204,6 +205,8 @@ export interface CopyableBody extends Size {
 	readonly runs?: ParameterSet;
 	/** Per row: lines after the origin's line, then the 1-based column. */
 	readonly positions: ReadonlyArray<number>;
+	/** Per literal of a body that lacks some paths: its operation here, and in the function. */
+	readonly makers?: ReadonlyArray<readonly [at: number, original: number]>;
 	/** The rows of other functions of its declaration, whose bodies run in it. */
 	readonly placed?: ReadonlyArray<PlacedRow>;
 	/** Left out when it uses no parameter as a record and returns none. */
@@ -213,7 +216,10 @@ export interface CopyableBody extends Size {
 
 /** What a body needs to know of its own module and those that one imports. */
 export type BodyInputs = Partial<
-	Pick<FamilyInputs, "calls" | "constants" | "moduleReads" | "objects" | "targets">
+	Pick<
+		FamilyInputs,
+		"calls" | "constants" | "moduleReads" | "objects" | "placements" | "targets"
+	>
 >;
 
 /** The calls of a body that load the same function. */
@@ -758,10 +764,17 @@ export function offeredBodies(
 	const copy =
 		typeof offer === "string"
 			? undefined
-			: copyableBody(offer, offer.paths !== ir, positions, symbolOf, largest);
+			: copyableBody(
+					offer,
+					offer.paths === ir ? undefined : ir,
+					positions,
+					symbolOf,
+					largest,
+				);
 	const running =
 		copy === undefined || copy.leaves ? runningPaths(ir, largest, isPassed) : undefined;
-	const runner = running && copyableBody(running, false, positions, symbolOf, largest);
+	const runner =
+		running && copyableBody(running, undefined, positions, symbolOf, largest);
 	const asks = runner === undefined ? [] : asksOf(ir, requests, sites);
 	return {
 		...(copy === undefined ? {} : { copy }),
@@ -769,6 +782,20 @@ export function offeredBodies(
 			? {}
 			: { runner: asks.length === 0 ? runner : { ...runner, asks } }),
 	};
+}
+
+/** Where `paths` has the literals of `ir`, which keep their entries when others go. */
+function makersOf(paths: FamilyIr, ir: FamilyIr): Pick<CopyableBody, "makers"> {
+	const literals = new Map<number, number>();
+	for (let index = 0; index < ir.length; index++)
+		if (ir.op[index] === Op.Object) literals.set(ir.a[index]!, index);
+	const makers: Array<readonly [number, number]> = [];
+	for (let index = 0; index < paths.length; index++) {
+		if (paths.op[index] !== Op.Object) continue;
+		const original = literals.get(paths.a[index]!);
+		if (original !== undefined) makers.push([index, original]);
+	}
+	return makers.length === 0 ? {} : { makers };
 }
 
 /** The calls of a body that find out which function they reach. */
@@ -788,8 +815,8 @@ function asksOf(
 /** The paths that a function offers, or undefined when no call of it can gain by a copy. */
 function copyableBody(
 	{ paths, size, vector, params, runs }: Offered,
-	/** Whether the function has other paths. */
-	leaves: boolean,
+	/** The function, when that has other paths. */
+	leaves: FamilyIr | undefined,
 	positions: PositionTable,
 	symbolOf: (family: string) => string,
 	largest: CopySizes,
@@ -821,13 +848,15 @@ function copyableBody(
 	// is made after all needs the object.
 	const usesRecords =
 		vector === undefined &&
-		!leaves &&
+		leaves === undefined &&
 		(records.returns !== undefined ||
 			records.parameters.some((use) => use !== null && use.names.length > 0));
 	const members = membersOf(paths);
 	const isLinked = members.length === 0 && !paths.op.includes(Op.ConstantRead);
 	const short =
-		runs === undefined ? shortFor(size, leaves, isLinked, largest) : undefined;
+		runs === undefined
+			? shortFor(size, leaves !== undefined, isLinked, largest)
+			: undefined;
 	// What its arguments don't make shorter is of no use to any call.
 	if (runs === undefined && short === undefined && size.decides.length === 0)
 		return undefined;
@@ -839,7 +868,9 @@ function copyableBody(
 		...encode(paths, headOf(paths), vector, symbolOf),
 		row,
 		...(short === undefined ? {} : { short }),
-		...(leaves ? { leaves } : {}),
+		...(leaves === undefined
+			? {}
+			: { leaves: true as const, ...makersOf(paths, leaves) }),
 		...(paths.op.includes(Op.CaptureRead) ? { captures: true as const } : {}),
 		...(runs ? { runs } : {}),
 		...(members.length === 0 ? {} : { members }),
@@ -1092,13 +1123,15 @@ export function linkedBody(
 	if (hasConstantOperation(ir)) ir = optimize(ir);
 	const vector = body.arguments && argumentReads(ir);
 	const head = headOf(ir);
+	const placements = movedPlacements(ir, body.inputs?.placements);
 	return {
 		...body,
 		callees: undefined,
 		refs: undefined,
 		asks: undefined,
 		members: undefined,
-		inputs: undefined,
+		makers: undefined,
+		inputs: placements && { placements },
 		arguments: vector,
 		...sizeOf(ir, head, vector, true),
 		...encode(ir, head, vector, () => ""),
@@ -2148,6 +2181,7 @@ export function readCopyBody(body: CopyableBody): FamilyIr {
 			functionLength: 0,
 			constructible: false,
 			entry: 0,
+			kept: keptByLiterals(body, body.inputs?.placements),
 		},
 		{
 			length: body.op.length,
@@ -2640,7 +2674,10 @@ class BodyCopier {
 			isPlain &&=
 				miss === undefined &&
 				("split" in step ? step.split.partial !== true : callee?.blocks === 1);
-			if (constructs) body.push(receiver);
+			if (constructs) {
+				if ("body" in step) this.#keepSlots(step, replaced, body);
+				body.push(receiver);
+			}
 			if ("split" in step) returned.push(...this.#callSplit(replaced, step, body));
 			else if ("body" in step) {
 				const leave = () => (calls ??= this.#writer.newBlock());
@@ -2673,6 +2710,21 @@ class BodyCopier {
 			graph.blocks[last]!.push(result);
 		}
 		return last;
+	}
+
+	/** Has the receiver that a copied constructor fills in keep the slots that its own does. */
+	#keepSlots(
+		{ body: { inputs } }: Copy,
+		{ receiver, loaded }: ReplacedCall,
+		body: Array<number>,
+	): void {
+		const names = keptByInstances(inputs?.placements);
+		if (names === undefined) return;
+		const { b, c, names: texts, operands } = this.#graph;
+		const text = this.#writer.operation(Op.String, NOWHERE, texts.push(names) - 1);
+		body.push(text);
+		b[receiver] = operands.length;
+		c[receiver] = operands.push(loaded, text) - b[receiver];
 	}
 
 	/** Calls `target` at the end of `body`, where the call is known to reach it. */
@@ -3042,6 +3094,11 @@ export function placeBody(
 	for (const constant of callee.constants) graph.constants.push(constant);
 	for (const name of callee.names) graph.names.push(name);
 	for (const literal of callee.literals) graph.literals.push(literal);
+	if (callee.kept !== undefined) {
+		graph.kept ??= new Map();
+		for (const [literal, names] of callee.kept)
+			graph.kept.set(tables.literals + literal, names);
+	}
 	const { leave } = into;
 	const leaves = (index: number) => leave !== undefined && isReplacedCall(callee, index);
 	const blocks = Array.from({ length: callee.blocks }, (_, block) => {

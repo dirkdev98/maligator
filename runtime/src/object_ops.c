@@ -335,8 +335,10 @@ MalValue *mal_object_private_value_slot(MalObject *object, MalSymbol *symbol) {
     i32 index = mal_shape_find(
         mal_object_shape(object), (MalKey) {.kind = MAL_KEY_SYMBOL, .value = key}, MAL_SHAPE_FIND_GET_OWN);
     if (index >= 0) {
-        mal_symbol_set_private_hint(symbol, mal_shape_word(mal_object_shape(object)), (u32) index + 1);
-        return &((MalValue *) mal_object_fields_nonempty(object))[index];
+        const MalShape *shape = mal_object_shape(object);
+        const u32 slot = shape->props[index].slot;
+        mal_symbol_set_private_hint(symbol, mal_shape_word(shape), slot + 1);
+        return &((MalValue *) mal_object_fields_nonempty(object))[slot];
     }
     return mal_table_private_value_slot(mal_object_overflow(object), symbol);
 }
@@ -371,7 +373,7 @@ bool mal_object_add_private(MalObject *object, MalKey key, MalValue value) {
             child = mal_shape_add_property(mal_object_shape(object), key, (u8) MAL_PROPERTY_WRITABLE);
         }
         mal_object_append_shaped_field(object, child, value);
-        mal_symbol_set_private_hint(mal_value_to_symbol(key.value), mal_shape_word(child), child->inline_count);
+        mal_symbol_set_private_hint(mal_value_to_symbol(key.value), mal_shape_word(child), mal_shape_last_slot(child) + 1);
         return true;
     }
     bool private_only = !mal_object_has_public_overflow(object);
@@ -547,14 +549,14 @@ static bool mal_object_evict_shaped_private(MalObject *object) {
     MalTable *table = mal_object_ensure_overflow(object);
     MalShape *public_shape = shape->tree_root;
     MalValue values[MAL_SHAPE_MAX_INLINE_SLOTS];
-    u32 kept = 0;
+    for (u32 slot = 0; slot < public_shape->slot_end; slot++) values[slot] = MAL_VALUE_EMPTY;
     for (u32 i = 0; i < count; i++) {
         const MalShapeProp *prop = &shape->props[i];
-        MalValue value = mal_object_field_load(object, i);
+        MalValue value = mal_object_field_load(object, prop->slot);
         if (!mal_value_is_symbol(prop->key) || !mal_value_to_symbol(prop->key)->is_private) {
             public_shape = mal_shape_add_property(
                 public_shape, mal_key_from_value(prop->key), prop->attrs);
-            values[kept++] = value;
+            values[mal_shape_last_slot(public_shape)] = value;
             continue;
         }
         MalPropertyDesc desc = mal_object_data_desc(value, (MalPropertyFlags) prop->attrs);
@@ -565,14 +567,16 @@ static bool mal_object_evict_shaped_private(MalObject *object) {
     }
     // Every old slot is overwritten or dropped, so shade each for the snapshot barrier.
     MalValue *fields = mal_object_fields_nonempty(object);
-    for (u32 i = 0; i < count; i++) mal_gc_write_barrier(fields[i]);
+    const u32 kept = public_shape->slot_end;
+    const u32 end = shape->slot_end;
+    for (u32 i = 0; i < end; i++) mal_gc_write_barrier(fields[i]);
     bool concurrent = mal_heap_concurrent_objects_possible();
     MalHeap *heap = concurrent ? mal_gc_current_heap() : nullptr;
     bool layout = concurrent && mal_heap_layout_begin(heap, &object->header);
     for (u32 i = 0; i < kept; i++) fields[i] = values[i];
     // Concurrent helpers may read the dropped tail as spare slots in a later cycle.
     if (concurrent && heap->concurrent_objects) {
-        for (u32 i = kept; i < count; i++) fields[i] = mal_value_new_undefined();
+        for (u32 i = kept; i < end; i++) fields[i] = mal_value_new_undefined();
     }
     mal_object_set_shape(object, public_shape);
     object->overflow_private_only = private_only;
@@ -1245,7 +1249,7 @@ bool mal_object_append_plan_init(
     }
     for (u32 i = source_count; i < final->inline_count; ++i) {
         const MalShapeProp *prop = &final->props[i];
-        if (prop->slot != i || !mal_shape_attrs_are_default(prop->attrs)) {
+        if (!mal_shape_attrs_are_default(prop->attrs)) {
             return false;
         }
         for (u32 prior = 0; prior < i; ++prior) {
@@ -1286,7 +1290,7 @@ bool mal_object_try_append_shaped_values(
         }
     }
     mal_object_note_prototype_mutation(object);
-    mal_object_grow_slots(object, source_count, final_count);
+    mal_object_grow_slots(object, plan->source->slot_end, plan->final->slot_end);
     for (u32 i = 0; i < count; ++i) {
         const MalShapeProp *prop = &plan->final->props[source_count + i];
         mal_object_field_initialize(object, plan->final, prop->slot, values[i]);
@@ -1297,21 +1301,38 @@ bool mal_object_try_append_shaped_values(
     return true;
 }
 
-// Shifts later fields down onto the shape a fresh object with the remaining
-// properties has, so deletion keeps the object shaped and its sites shared.
+/** Moves every field of an object of `shape` to where `next`, which lacks property `index`, has it. */
+static void mal_object_close_gap(MalValue *fields, const MalShape *shape, const MalShape *next, u32 index) {
+    const u32 count = shape->inline_count;
+    if (mal_shape_is_in_order(shape)) {
+        memmove(fields + index, fields + index + 1, sizeof(MalValue) * (count - 1 - index));
+        fields[count - 1] = mal_value_new_undefined();
+        return;
+    }
+    // A slot that is kept for a name has the same field after that. The others follow their order.
+    const u32 kept = shape->tree_root->slot_end;
+    MalValue values[MAL_SHAPE_MAX_INLINE_SLOTS];
+    for (u32 i = 0; i < next->inline_count; i++)
+        values[next->props[i].slot] = fields[shape->props[i < index ? i : i + 1].slot];
+    if (shape->props[index].slot < kept) fields[shape->props[index].slot] = MAL_VALUE_EMPTY;
+    for (u32 slot = kept; slot < shape->slot_end; slot++)
+        fields[slot] = slot < next->slot_end ? values[slot] : mal_value_new_undefined();
+}
+
+// Gives the object the shape that a fresh one with the remaining properties has, so deletion
+// keeps the object shaped and its sites shared.
 static bool mal_object_remove_shaped(MalObject *object, u32 index) {
     MalShape *shape = mal_object_shape(object);
     MalShape *next = mal_shape_remove_property(mal_gc_current_heap(), shape, index);
     if (next == nullptr) return false;
     if (mal_object_storage_is_borrowed(object)) mal_object_materialize_borrowed_storage(object);
-    u32 count = shape->inline_count;
     MalValue *fields = mal_object_fields_nonempty(object);
     // Every moved slot is overwritten, so shade each for the snapshot barrier.
-    for (u32 i = index; i < count; i++) mal_gc_write_barrier(fields[i]);
+    for (u32 slot = mal_shape_is_in_order(shape) ? index : 0; slot < shape->slot_end; slot++)
+        mal_gc_write_barrier(fields[slot]);
     bool layout = mal_heap_concurrent_objects_possible() &&
         mal_heap_layout_begin(mal_gc_current_heap(), &object->header);
-    memmove(fields + index, fields + index + 1, sizeof(MalValue) * (count - 1 - index));
-    fields[count - 1] = mal_value_new_undefined();
+    mal_object_close_gap(fields, shape, next, index);
     // Names in the table stay behind every name that the object gets later.
     mal_object_set_shape(object, next->inline_count == 0 && !mal_object_strings_shaped(object)
         ? mal_shape_dictionary_empty() : next);
@@ -1497,7 +1518,7 @@ static void mal_object_record_add(
         .prototype = prototype,
         .epoch = mal_prototype_chain_epoch,
         .child_word = mal_shape_word(child),
-        .slot = shape->inline_count,
+        .slot = child->props[child->inline_count - 1].slot,
     };
 }
 
@@ -1512,10 +1533,10 @@ void mal_object_set_fields(
         cache->start == start && cache->prototype == prototype &&
         cache->epoch == mal_prototype_chain_epoch) {
         MalShape *final = cache->final;
-        u32 base = start->inline_count;
-        mal_object_grow_slots(object, base, final->inline_count);
+        mal_object_grow_slots(object, start->slot_end, final->slot_end);
         for (u32 index = 0; index < count; index++) {
-            mal_object_field_initialize(object, final, base + index, values[index]);
+            mal_object_field_initialize(
+                object, final, final->props[start->inline_count + index].slot, values[index]);
         }
         mal_object_set_shape(object, final);
         return;

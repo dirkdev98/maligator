@@ -172,6 +172,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_SHAPE_COUNT_OFFSET 4
 #define MAL_POC_SHAPE_LAYOUT_OFFSET 6
 #define MAL_POC_SHAPE_PROPERTIES_OFFSET 8
+#define MAL_POC_SHAPE_BY_SLOT_OFFSET 56
 #define MAL_POC_SHAPE_PROPERTY_SIZE 16
 #define MAL_POC_SHAPE_FOR_IN_KEYS_OFFSET 32
 #define MAL_POC_SYMBOL_FLAGS_OFFSET 4
@@ -707,8 +708,23 @@ typedef struct MalPocLayout {
     uint32_t spare_end;
     uint32_t slots;
     uint32_t size_class;
-    uint32_t reserved[7];
+    /* Aligns the word behind it. */
+    uint32_t reserved;
+    /* The word of the empty shape that the object starts with, when `mal_poc_keep_slots` gives it
+     * one. Zero until that did, and again once anything changes about the prototypes. */
+    uint64_t start;
+    uint64_t further[2];
 } MalPocLayout;
+
+/*
+ * The names that some objects have a slot for from the start, in the order of those slots. The
+ * compiler gives it to code that makes such objects, so that all of them have a name at one place,
+ * whatever the order in which they get their names.
+ */
+typedef struct MalPocPlacement {
+    int32_t count;
+    MalPocName names[];
+} MalPocPlacement;
 
 typedef enum MalPocLiteralKind {
     MAL_POC_LITERAL_DATA,
@@ -716,13 +732,16 @@ typedef enum MalPocLiteralKind {
     MAL_POC_LITERAL_SETTER,
     /* `__proto__: value`, which sets the prototype to an object or null and ignores other values. */
     MAL_POC_LITERAL_PROTOTYPE,
+    /* No definition, but a name that its object keeps a slot for. */
+    MAL_POC_LITERAL_KEPT,
 } MalPocLiteralKind;
 
 typedef struct MalPocLiteralEntry {
     /* Unused for MAL_POC_LITERAL_PROTOTYPE. */
     MalPocName name;
     int32_t kind;
-    int32_t reserved;
+    /* Where its object has the property, for a literal that keeps slots. */
+    int32_t slot;
 } MalPocLiteralEntry;
 
 /*
@@ -736,7 +755,11 @@ typedef struct MalPocLiteral {
     int16_t room;
     /* Whether it makes one object at most, which goes into another right away. Code that adds
      * fields to such a row of a table is rare, and tables are long. */
-    int16_t is_row;
+    uint8_t is_row;
+    /* How many slots its object keeps for names from the start, as with a `MalPocPlacement`. Those
+     * of them that it doesn't define are in the entries after `count`. Without any the fields are
+     * in the order of the definitions. */
+    uint8_t kept;
     MalPocLiteralEntry entries[];
 } MalPocLiteral;
 
@@ -760,13 +783,13 @@ typedef struct MalPocCopyState {
     struct MalShape *shape;
     uint16_t size_class;
     uint16_t cell_size;
-    /* How many fields come from the source, and whether they have the same slots there. */
+    /* How many slots get what a slot of the source has, and whether that is the same slot. */
     uint8_t copied;
     bool is_whole;
     uint8_t capacity;
     uint8_t attempts;
-    /* The slots of those fields in the source, then those of the names in the result. One
-     * with more is made a definition at a time. */
+    /* Those slots of the source, then the slots of the names in the result. One with more is
+     * made a definition at a time. */
     uint8_t slots[80];
     MalValue keys[];
 } MalPocCopyState;
@@ -863,6 +886,7 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_INITIALIZE_CONTEXT,
     MAL_POC_RUNTIME_ASSIGN_CONTEXT,
     MAL_POC_RUNTIME_COPY_CONTEXT,
+    MAL_POC_RUNTIME_KEEP_SLOTS,
     MAL_POC_RUNTIME_NEW_RECEIVER,
     MAL_POC_RUNTIME_BIGINT_LITERAL,
     MAL_POC_RUNTIME_LITERAL_DEFINE,
@@ -1255,6 +1279,13 @@ MalValue mal_poc_new_context(MalVm *vm, MalValue count);
  * Has `layout` remember it, unless that is null.
  */
 MalValue mal_poc_new_receiver(MalVm *vm, MalValue constructor, MalPocLayout *layout);
+/*
+ * Lets an object without properties keep a slot for each name of `placement`, where the caller's
+ * code puts them, and answers the object. `start` remembers the shape word of such an object in
+ * this isolate.
+ */
+MalValue mal_poc_keep_slots(
+    MalVm *vm, MalValue value, const MalPocPlacement *placement, uint64_t *start);
 /*
  * That object with the shape it has once the constructor made its first stores, whose values
  * the caller has to put in its fields before it calls anything. MAL_POC_EMPTY, with nothing

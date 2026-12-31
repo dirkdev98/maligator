@@ -41,7 +41,7 @@ import { decodeConstant } from "./facts.ts";
 import { COMMONJS_WRAPPER } from "./graph.ts";
 import { cellSlot } from "./ir.ts";
 import { solveLayouts } from "./layouts.ts";
-import type { ExpectedLayout } from "./layouts.ts";
+import type { ExpectedLayout, Placement, SolvedLayouts } from "./layouts.ts";
 import { moduleDataKey, moduleDataPrimitive } from "./module-data.ts";
 import type { ProgramWork } from "./program-work.ts";
 import { file } from "./value-flow.ts";
@@ -103,7 +103,7 @@ export class ModuleView {
 	#flow: ModuleFlow | undefined;
 	#changed: ReadonlySet<string> | undefined;
 	#views: ReturnType<typeof solveViews<FamilySummary>> | undefined;
-	#layouts: ReturnType<typeof solveLayouts<FamilySummary>> | undefined;
+	#layouts: SolvedLayouts<FamilySummary> | undefined;
 	#hasLayoutUses: boolean | undefined;
 	#expectedLayouts: WeakMap<FamilySummary, ReadonlyArray<ExpectedLayout>> | undefined;
 
@@ -199,17 +199,9 @@ export class ModuleView {
 			finished.set(family, none);
 			return none;
 		}
-		this.#layouts ??= solveLayouts(this.outline.families, {
-			objectOf: (origins) => this.#resolver.objectOf(this, origins),
-			functionOf: (origins) => this.#functionOf(origins),
-			parentOf: (name) => {
-				const parent = this.stores.parents.get(name);
-				return parent === undefined ? undefined : this.#functionOf([parent]);
-			},
-		});
 		const expected = new Map<string, ExpectedLayout>();
 		for (const each of copied)
-			for (const found of this.#layouts(each)) {
+			for (const found of this.layouts.expected(each)) {
 				// Its own parameters aren't those of the function that copies it.
 				const { place, layout } = found;
 				const known =
@@ -223,6 +215,27 @@ export class ModuleView {
 		const layouts = found.some(({ layout }) => layout !== "") ? found : [];
 		finished.set(family, layouts);
 		return layouts;
+	}
+
+	/** Where the objects that its families make have their fields. */
+	get layouts(): SolvedLayouts<FamilySummary> {
+		return (this.#layouts ??= solveLayouts(this.outline.families, {
+			objectOf: (origins) => this.#resolver.objectOf(this, origins),
+			functionOf: (origins) => this.#functionOf(origins),
+			parentOf: (name) => {
+				const parent = this.stores.parents.get(name);
+				return parent === undefined ? undefined : this.#functionOf([parent]);
+			},
+		}));
+	}
+
+	/** The slots that the objects of a family keep, for the makers that keep any. */
+	placementsOf(name: string): ReadonlyArray<Placement> | undefined {
+		// Most families make no object, and only the first that does solves the module.
+		const described = this.families.get(name)?.calls?.layouts;
+		return described?.literals === undefined && described?.constructs !== true
+			? undefined
+			: this.layouts.placements.get(name);
 	}
 
 	#functionOf(origins: ReadonlyArray<Origin>): string | undefined {
@@ -514,6 +527,7 @@ const ANSWERS = {
 	[Question.runs]: (module: ModuleView, name: string) =>
 		callsOf(module, name)?.runner?.runs ?? 0,
 	[Question.runner]: (module: ModuleView, name: string) => callsOf(module, name)?.runner,
+	[Question.placements]: (module: ModuleView, name: string) => module.placementsOf(name),
 	[Question.origins]: (module: ModuleView, name: string) => {
 		const { kinds, calls, constructs, reads }: FamilyResult =
 			callsOf(module, name)?.result ?? UNKNOWN_RESULT;
@@ -662,6 +676,10 @@ export function changedAnswers(
 		(view) => new Map([...view.changed].map((name) => [name, true])),
 		about(Question.changes),
 	);
+
+	// Any function of the module can change what the objects of another one keep.
+	for (const key of asked.keys())
+		if (key.startsWith(Question.placements)) edited.add(key);
 
 	const starsOf = ({ exports }: ModuleOutline) =>
 		JSON.stringify(exports.filter((entry) => entry.interface.kind === "star"));

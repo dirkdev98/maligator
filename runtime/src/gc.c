@@ -1941,14 +1941,16 @@ static inline __attribute__((always_inline)) void mal_gc_trace_object_common_in(
     assert(object->storage_kind != MAL_OBJECT_DEFERRED || shape == nullptr ||
         (shape->inline_count == 0 && object->slot_capacity == 0));
     // A cell found on the stack may have been abandoned before its constructor ran.
-    u32 count = shape == nullptr ? 0 : shape->inline_count;
-    if (__builtin_expect(ctx->verifying, 0)) {
+    u32 count = shape == nullptr ? 0 : shape->slot_end;
+    if (__builtin_expect(ctx->verifying, 0) && shape != nullptr) {
         const MalValue *fields = object->slot_capacity == 0 ? nullptr : mal_object_fields(object);
-        for (u32 i = 0; i < count; ++i) {
-            mal_gc_mark_value_in(ctx, shape->props[i].key);
+        assert(fields == nullptr || count <= object->slot_capacity);
+        for (u32 i = 0; i < shape->inline_count; ++i) {
+            const MalShapeProp *prop = &shape->props[i];
+            mal_gc_mark_value_in(ctx, prop->key);
             // A reader that takes the field for a value would hand the cell to the program.
-            assert(fields == nullptr || (shape->props[i].attrs & MAL_PROPERTY_ACCESSOR) ||
-                !mal_value_is_heap_type(fields[i], MAL_HEAP_PROPERTY_ACCESSORS));
+            assert(fields == nullptr || (prop->attrs & MAL_PROPERTY_ACCESSOR) ||
+                !mal_value_is_heap_type(fields[prop->slot], MAL_HEAP_PROPERTY_ACCESSORS));
         }
     }
     if (object->storage_kind == MAL_OBJECT_COMPACT) {
@@ -2133,7 +2135,7 @@ MAL_GC_RACY_READER static bool mal_gc_trace_object_racy(MalGcThreadContext *ctx,
     if (mal_gc_test_trace_object_hook != nullptr) mal_gc_test_trace_object_hook(cell);
     if (prototype != nullptr) mal_gc_shade_racy(ctx, mal_value_from_heap(&prototype->header));
     if (shape != nullptr && fields != nullptr) {
-        u32 count = shape->inline_count < field_slots ? shape->inline_count : field_slots;
+        u32 count = shape->slot_end < field_slots ? shape->slot_end : field_slots;
         mal_gc_shade_racy_values(ctx, fields, count);
     }
     if (is_array && pointer_free) {
@@ -3385,11 +3387,11 @@ static void mal_gc_verify_spare_slots(const MalObject *object) {
     if (!g_gc->concurrent_objects || object->slot_capacity == 0 ||
         object->storage_kind == MAL_OBJECT_DEFERRED || mal_object_shape(object) == nullptr) return;
     const MalValue *fields = mal_object_fields(object);
-    for (u32 slot = mal_object_shape(object)->inline_count; slot < object->slot_capacity; ++slot) {
+    for (u32 slot = mal_object_shape(object)->slot_end; slot < object->slot_capacity; ++slot) {
         if (!mal_value_is_heap(fields[slot]) && fields[slot] != MAL_GC_POISON_VALUE) continue;
         fprintf(stderr, "[gc verify] object (storage=%d) holds %llx in slot %u of %u, past its %u "
             "fields\n", object->storage_kind, (unsigned long long) fields[slot], slot,
-            object->slot_capacity, mal_object_shape(object)->inline_count);
+            object->slot_capacity, mal_object_shape(object)->slot_end);
         abort();
     }
 }
@@ -3459,10 +3461,10 @@ static bool mal_gc_snapshot_edge_count(MalHeapHeader *cell, usize *count) {
     if (mal_gc_type_hook_load(g_type_tracers[cell->type]) != nullptr) return false;
     MalObject *object = (MalObject *) cell;
     if (mal_object_shape(object) == nullptr || mal_object_overflow(object) != nullptr ||
-        mal_object_shape(object)->inline_count > MAL_GC_SNAPSHOT_INLINE_LIMIT ||
-        (mal_object_shape(object)->inline_count > 0 && mal_object_fields(object) == nullptr)) return false;
+        mal_object_shape(object)->slot_end > MAL_GC_SNAPSHOT_INLINE_LIMIT ||
+        (mal_object_shape(object)->slot_end > 0 && mal_object_fields(object) == nullptr)) return false;
     usize edges = (mal_object_prototype(object) != nullptr ? 1 : 0)
-        + 2 * (usize) mal_object_shape(object)->inline_count;
+        + (usize) mal_object_shape(object)->inline_count + mal_object_shape(object)->slot_end;
     if (cell->type == MAL_HEAP_ARRAY_OBJECT) {
         MalArrayObject *array = (MalArrayObject *) cell;
         if (array->dense_count > MAL_GC_SNAPSHOT_DENSE_LIMIT ||
@@ -3488,7 +3490,7 @@ static void mal_gc_snapshot_edges(MalGcState *g, MalHeapHeader *cell, usize inde
         mal_gc_snapshot_append_heap_edge(g, shape->props[i].key);
     }
     const MalValue *fields = mal_object_fields(object);
-    for (u32 i = 0; i < shape->inline_count; ++i) {
+    for (u32 i = 0; i < shape->slot_end; ++i) {
         mal_gc_snapshot_append_heap_edge(g, fields[i]);
     }
     if (cell->type == MAL_HEAP_ARRAY_OBJECT && !((MalArrayObject *) cell)->dense_pointer_free) {
@@ -4310,7 +4312,7 @@ static u64 mal_gc_remembered_table_slots(const MalTable *table) {
 
 static u64 mal_gc_remembered_object_slots(const MalObject *object) {
     u64 slots = mal_object_fields(object) == nullptr ? 0
-        : 2 * (u64) mal_object_shape(object)->inline_count;
+        : (u64) mal_object_shape(object)->inline_count + mal_object_shape(object)->slot_end;
     return slots + mal_gc_remembered_table_slots(mal_object_overflow(object));
 }
 

@@ -785,6 +785,11 @@ export interface FamilyHeader {
 	 * reads, by `placeOf`. Only a plan knows them.
 	 */
 	readonly views?: ReadonlyMap<string, number> | undefined;
+	/**
+	 * Per entry of `literals` whose objects keep slots for names from the start: those names, by
+	 * `layoutText`. Without one an object has its fields in the order of the definitions.
+	 */
+	readonly kept?: ReadonlyMap<number, string> | undefined;
 }
 
 export const READ_CONTEXT = runtime("readContext");
@@ -1583,9 +1588,14 @@ export function layoutText(names: ReadonlyArray<string>): string {
 	return names.join(",");
 }
 
+/** The names of a `layoutText`, by slot. */
+export function layoutNames(layout: string): ReadonlyArray<string> {
+	return layout.split(",");
+}
+
 /** Where an object with that layout has field `name`, counted from its first field, or -1. */
 export function slotIn(layout: string, name: string): number {
-	return name === PRIVATE_FIELD ? -1 : layout.split(",").indexOf(name);
+	return name === PRIVATE_FIELD ? -1 : layoutNames(layout).indexOf(name);
 }
 
 /** The value that an access is on: its operand, or what that is the address of. */
@@ -1923,6 +1933,7 @@ export interface Graph extends FamilyHeader {
 	readonly constantRefs: Array<ConstantRef>;
 	readonly names: Array<string>;
 	readonly literals: Array<ReadonlyArray<LiteralProperty>>;
+	kept?: Map<number, string> | undefined;
 	/** Per block: phis first, then the body ending in exactly one terminator. */
 	readonly blocks: Array<Array<number>>;
 	/** Predecessor edges of each block, in the order phi inputs list them. */
@@ -2926,6 +2937,7 @@ class Family implements FamilyIr {
 	declare readonly signature: FamilyIr["signature"];
 	declare readonly contextKinds: FamilyIr["contextKinds"];
 	declare readonly views: FamilyIr["views"];
+	declare readonly kept: FamilyIr["kept"];
 	declare readonly census: FamilyIr["census"];
 	declare readonly length: FamilyIr["length"];
 	declare readonly op: FamilyIr["op"];
@@ -2969,6 +2981,7 @@ class Family implements FamilyIr {
 		this.signature = header.signature;
 		this.contextKinds = header.contextKinds;
 		this.views = header.views;
+		this.kept = header.kept;
 		this.census = facts.census;
 		this.length = body.length;
 		this.op = body.op;
@@ -3090,6 +3103,7 @@ export function toGraph(ir: FamilyIr, rebuilt?: Uint8Array): Graph {
 		signature: ir.signature,
 		contextKinds: ir.contextKinds,
 		views: ir.views,
+		kept: ir.kept === undefined ? undefined : new Map(ir.kept),
 		op: Array.from(ir.op),
 		a: Array.from(ir.a),
 		b: Array.from(ir.b),
@@ -3217,6 +3231,10 @@ export function canonicalBytes(
 			string(property.kind);
 			string(property.name);
 		}
+	}
+	for (const [literal, names] of ir.kept ?? []) {
+		words.push(literal);
+		string(names);
 	}
 	if (ir.contextKinds !== undefined)
 		for (const [site, kinds] of ir.contextKinds) words.push(site, kinds);

@@ -137,6 +137,7 @@ export const HELPERS = {
 	newContext: "_mal_poc_new_context",
 	copyContext: "_mal_poc_copy_context",
 	newReceiver: "_mal_poc_new_receiver",
+	keepSlots: "_mal_poc_keep_slots",
 	newInstance: "_mal_poc_new_instance",
 	learnInstance: "_mal_poc_learn_instance",
 	construct: "_mal_poc_construct",
@@ -689,12 +690,19 @@ export const ShapeWord = {
 	layout: OBJECT_OBSERVED - 1n,
 	unrecorded: OBJECT_RECORDED - 1n,
 } as const;
-/** `MalShape`'s u8 count of properties, and its `MalShapeProp` rows, which begin with the key. */
+/**
+ * `MalShape`'s u8 count of properties and u8 end of its slots, and its `MalShapeProp` rows, which
+ * begin with the key. The rows in the order of the names have the slot of the property behind it,
+ * the rows by slot the place of the property among the others.
+ */
 export const SHAPE_COUNT_OFFSET = 4;
 export const SHAPE_LAYOUT_OFFSET = 6;
 export const SHAPE_PROPERTIES_OFFSET = 8;
+export const SHAPE_SLOT_END_OFFSET = 5;
+export const SHAPE_BY_SLOT_OFFSET = 56;
 export const SHAPE_PROPERTY_SIZE = 16;
 export const SHAPE_PROPERTY_SLOT_OFFSET = 8;
+export const SHAPE_PROPERTY_PLACE_OFFSET = 8;
 /** The byte of a row whose bit `SHAPE_ACCESSOR_BIT` says that the property has no value. */
 export const SHAPE_PROPERTY_ATTRIBUTES_OFFSET = 12;
 export const SHAPE_WRITABLE_BIT = 0;
@@ -793,6 +801,8 @@ export const LAYOUT_CELL_SIZE_OFFSET = 44;
 export const LAYOUT_PROTOTYPE_SLOT_OFFSET = 48;
 export const LAYOUT_SPARE_START_OFFSET = 52;
 export const LAYOUT_SPARE_END_OFFSET = 56;
+/** The word of the empty shape that the objects start with, if not the root. */
+export const LAYOUT_START_OFFSET = 72;
 /**
  * The shape for which the row's value is what an object has for the name, or lacks, as a
  * `RowShape`. The object has the prototype behind it, at `CACHE_PROTO_OFFSET`, and no property
@@ -1167,15 +1177,17 @@ export const NAME_HASH_LONG_SEED = 0x1f29ce484222846n;
 export const NAME_HASH_LONG_BASE = 0x100000001b3n;
 export const NAME_HASH_LONG_PRIME = NAME_HASH_SHORT_MASK - 12n;
 export const NAME_HASH_MIX = 0xa0761d6478bd642fn;
-/** `MalPocLiteral`'s header: the entry count and padding. */
+/** `MalPocLiteral`'s header: the entry count, the room, whether it is a row, the kept slots. */
 export const LITERAL_HEADER_SIZE = 8;
+/** `MalPocPlacement`'s header: the count of the names that follow it. */
+export const PLACEMENT_HEADER_SIZE = 4;
 /** What a `MalPocCopyState` has before its key word per name. */
 export const COPY_STATE_SIZE = 104;
 /** What a `MalPocLiteralState` has before its key word per entry. */
 export const LITERAL_STATE_SIZE = 24;
 /** `MalPocClosureState`: the constant words of every closure that a site makes. */
 export const CLOSURE_STATE_SIZE = 40;
-/** `MalPocLiteralEntry`: a name, then the definition kind and padding. */
+/** `MalPocLiteralEntry`: a name, then the definition kind and the slot. */
 export const LITERAL_ENTRY_SIZE = 16;
 /**
  * `MalPocSite`, one access site's state in an isolate: its own field, the name's interned
@@ -1202,6 +1214,7 @@ export const LiteralKind = {
 	getter: 1,
 	setter: 2,
 	prototype: 3,
+	kept: 4,
 } as const;
 
 /** The symbol of a family's definition row. Family symbols hold two `$`, so this never collides. */

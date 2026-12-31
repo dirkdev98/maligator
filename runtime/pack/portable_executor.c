@@ -1896,6 +1896,10 @@ static __attribute__((noinline)) MalValue execute(
                 result = mal_poc_builtin_result_discard(vm, RUNTIME_OPERAND(0), RUNTIME_OPERAND(1),
                     RUNTIME_OPERAND(2), RUNTIME_OPERAND(3), site_at(state, operation->state));
                 break;
+            case MAL_POC_RUNTIME_KEEP_SLOTS:
+                // Nothing in a portable image relies on where an object has its fields.
+                result = MAL_POC_UNDEFINED;
+                break;
             case MAL_POC_RUNTIME_ITERATOR_DELEGATE:
                 result = mal_poc_iterator_delegate(vm, RUNTIME_OPERAND(0), RUNTIME_OPERAND(1),
                     RUNTIME_OPERAND(2), &elements[operation->output]);

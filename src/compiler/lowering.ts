@@ -119,6 +119,7 @@ import {
 	NAME_SIZE,
 	LAYOUT_ATTEMPTS,
 	LAYOUT_ATTEMPTS_OFFSET,
+	LAYOUT_START_OFFSET,
 	SITE_CACHE_OFFSET,
 	SITE_CONSTANT_OFFSET,
 	SITE_OWN_SHAPE_OFFSET,
@@ -312,8 +313,10 @@ import {
 	definesConstantName,
 	isObjectCopy,
 	isOnInstance,
+	keepsSlots,
 	layoutSites,
 	lengthRead,
+	namesKeptBy,
 	NO_SHAPE,
 	slotsOfSeveral,
 	takesText,
@@ -496,6 +499,7 @@ const FORWARDING_CONSTRUCTIONS: ReadonlyMap<
 	[runtime("superConstructIterable"), [1, 3]],
 	[SUPER_SPREAD, [1, 3]],
 ]);
+const KEEP_SLOTS = runtime("keepSlots");
 const INSTANCE_OF = runtime("instanceOf");
 const HAS_PROPERTY = runtime("hasProperty");
 const ENUMERATED_READ = runtime("enumeratedRead");
@@ -1933,6 +1937,7 @@ function planFunction(
 				vectorBytes,
 				ir.c[index]! * 8,
 				op === Op.Call ? furtherFields(ir, index) * 8 : 0,
+				(sites.placed.get(index)?.end ?? 0) * 8,
 			);
 		else if (op === Op.CallValue) vectorBytes = Math.max(vectorBytes, ir.c[index]! * 8);
 		else if (op === Op.AccessorCall)
@@ -9318,6 +9323,21 @@ function encode<Relocation>(
 		if (entry < count)
 			asm.store64(readBoxed(operands[start + entry]!, T0), CELL, offset + entry * 8);
 	};
+	/** Stores a value per slot into the new object in CELL, where -1 is a name without one yet. */
+	const storeFields = (values: ArrayLike<number>) => {
+		const at = (slot: number, temp: General) =>
+			values[slot] === -1 ? TAG : readBoxed(values[slot]!, temp);
+		for (let slot = 0; slot < values.length; slot += 2) {
+			const offset = OBJECT_COMPACT_FIELDS_OFFSET + slot * 8;
+			const paired = slot + 1 < values.length;
+			const first = at(slot, T0);
+			const second = paired ? at(slot + 1, T1) : undefined;
+			// Boxing a double writes TAG, so the marker comes after the other value of a pair.
+			if (first === TAG || second === TAG) asm.constant64(TAG, Value.empty);
+			if (second === undefined) asm.store64(first, CELL, offset);
+			else asm.storePair64(first, second, CELL, offset);
+		}
+	};
 	/** The current operation's value is the object in CELL, whose header WORD goes in last. */
 	const finishCell = (valueClass: number) => {
 		asm.storeRelease64(WORD, CELL, 0);
@@ -9363,11 +9383,23 @@ function encode<Relocation>(
 		});
 	};
 	const emitObject = (index: number, start: number, count: number) => {
+		const placed = sites.placed.get(index);
+		/** The value of each slot, where -1 is a name without one yet. */
+		let values: ArrayLike<number> = ir.operands.subarray(start, start + count);
+		if (placed !== undefined) {
+			const bySlot = new Int32Array(placed.end).fill(-1);
+			for (const [entry, slot] of placed.slots.entries()) bySlot[slot] = values[entry]!;
+			values = bySlot;
+		}
 		const call = () => {
-			storeArguments(start, count);
+			for (let slot = 0; slot < values.length; slot++) {
+				const value = values[slot]!;
+				if (value === -1) asm.constant64(T0, Value.empty);
+				asm.storeFrame(value === -1 ? T0 : readBoxed(value, T0), vectorWord(slot));
+			}
 			stateAddress(ARG2, sites.state.get(index)!);
 			asm.frameAddress(ARG3, vectorBase);
-			asm.constant32(ARG4, count);
+			asm.constant32(ARG4, values.length);
 			callHelper(HELPERS.object, (to) => siteAddress(to, sites.offsets.get(index)!));
 			helperResult();
 		};
@@ -9393,9 +9425,9 @@ function encode<Relocation>(
 			asm.load64(shape, shape, 0);
 		}
 		asm.storePair64(shape, LOADED, CELL, OBJECT_SHAPE_OFFSET);
-		storeInCell(start, count, OBJECT_COMPACT_FIELDS_OFFSET);
-		if (slots > count) asm.constant64(T0, Value.undefined);
-		for (let slot = count; slot < slots; slot++)
+		storeFields(values);
+		if (slots > values.length) asm.constant64(T0, Value.undefined);
+		for (let slot = values.length; slot < slots; slot++)
 			asm.store64(T0, CELL, OBJECT_COMPACT_FIELDS_OFFSET + slot * 8);
 		finishCell(OBJECT_CLASS);
 		asm.bind(done);
@@ -9540,6 +9572,37 @@ function encode<Relocation>(
 		asm.branchZero64(CELL, true, miss);
 	};
 	/**
+	 * Lets the object of `value` keep the slots that operation `index` names, if it is a new one
+	 * that has room for them. `start` is where the isolate has the shape word that it gets.
+	 */
+	const emitKeptSlots = (index: number, value: number, start: number) => {
+		const count = namesKeptBy(ir, index).length;
+		const call = asm.label();
+		const done = asm.label();
+		openObject(readBoxed(value, T1), done, value);
+		stateAddress(LOADED, start);
+		asm.load64(LOADED, LOADED, 0);
+		asm.branchZero64(LOADED, true, call);
+		if (heapBase !== 0) asm.addOffset64(heapAddress, VM, heapBase);
+		asm.load64(TAG, heapAddress, heapWord(vm.shapeRoot));
+		asm.branch64("ne", T0, TAG, done);
+		asm.load8(TAG, CELL, HEAP_TYPE_OFFSET);
+		asm.branch32Immediate("ne", TAG, heapType.object, done);
+		asm.load8(TAG, CELL, OBJECT_SLOT_CAPACITY_OFFSET);
+		asm.branch32Immediate("lo", TAG, count, done);
+		storeFields(new Int32Array(count).fill(-1));
+		asm.store64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
+		asm.bind(done);
+		laterAt(call, () => {
+			siteAddress(ARG2, sites.offsets.get(index)!);
+			stateAddress(ARG3, start);
+			callHelper(HELPERS.keepSlots, (to) => readInto(to, value));
+			// A receiver that was made just now can be in a register that a call doesn't leave alone.
+			if (value === index) resultBoxed(index, RET);
+			asm.jump(done);
+		});
+	};
+	/**
 	 * Makes the receiver of a copied constructor with the fields that its first stores give it,
 	 * and goes on behind the last of them. While their sites don't know those fields, the code
 	 * from here on makes the receiver and stores them one by one.
@@ -9557,8 +9620,10 @@ function encode<Relocation>(
 		// A value may pass through the register that has the result.
 		resultBoxed(index, RET);
 		// Nothing can collect before all fields are there.
-		for (const [entry, value] of fields.entries())
-			asm.store64(readBoxed(value, T0), CELL, OBJECT_COMPACT_FIELDS_OFFSET + entry * 8);
+		const names = keepsSlots(ir, index) ? namesKeptBy(ir, index) : [];
+		const values = names.map((name) => fields.get(name) ?? -1);
+		for (const [name, value] of fields) if (!names.includes(name)) values.push(value);
+		storeFields(values);
 		asm.jump(made);
 		asm.bind(separate);
 		laterAt(miss, () => {
@@ -9571,6 +9636,11 @@ function encode<Relocation>(
 			stateAddress(ARG2, layout);
 			asm.load32(TAG, ARG2, LAYOUT_ATTEMPTS_OFFSET);
 			asm.branch32Immediate("eq", TAG, LAYOUT_ATTEMPTS, separate);
+			// Before the first receiver has its slots, there is no shape to start from.
+			if (names.length > 0) {
+				asm.load64(TAG, ARG2, LAYOUT_START_OFFSET);
+				asm.branchZero64(TAG, true, separate);
+			}
 			callHelper(HELPERS.newInstance, firstArg, undefined, kept);
 			asm.payload(CELL, RET);
 			asm.branch64Constant("ne", RET, Value.empty, TAG, taken);
@@ -9586,11 +9656,13 @@ function encode<Relocation>(
 	const emitReceiver = (index: number) => {
 		const constructor = ir.operands[ir.b[index]!]!;
 		const layout = sites.state.get(index)!;
+		const count = keepsSlots(ir, index) ? namesKeptBy(ir, index).length : 0;
 		const call = (remembers: boolean) => {
 			if (remembers) stateAddress(ARG2, layout);
 			else asm.constant64(ARG2, 0n);
 			callHelper(HELPERS.newReceiver, (to) => readInto(to, constructor));
 			helperResult();
+			if (count > 0) emitKeptSlots(index, index, layout + LAYOUT_START_OFFSET);
 		};
 		const stores = instances.get(index);
 		if (stores !== undefined) {
@@ -9607,9 +9679,21 @@ function encode<Relocation>(
 		const miss = asm.label();
 		const done = asm.label();
 		takeReceiver(constructor, layout, miss);
+		storeFields(new Int32Array(count).fill(-1));
 		resultBoxed(index, RET);
 		asm.bind(done);
 		laterAt(miss, () => {
+			if (count > 0) {
+				// Only a layout that begins with the slots can go without a look at the room for them.
+				const first = asm.label();
+				stateAddress(ARG2, layout);
+				asm.load64(TAG, ARG2, LAYOUT_START_OFFSET);
+				asm.branchZero64(TAG, true, first);
+				laterAt(first, () => {
+					call(false);
+					asm.jump(done);
+				});
+			}
 			call(true);
 			asm.jump(done);
 		});
@@ -10168,6 +10252,10 @@ function encode<Relocation>(
 					emitCodeUnit(index, ir.operands[b + 1]!, ir.operands[b + 2]!, () =>
 						callRuntime(index, a, b, c),
 					);
+					return;
+				}
+				if (a === KEEP_SLOTS) {
+					emitKeptSlots(index, ir.operands[b]!, sites.state.get(index)!);
 					return;
 				}
 				if (a === NEW_RECEIVER) {

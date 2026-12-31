@@ -11255,7 +11255,7 @@ static MalStreamStateObject *stream_leaf_side(MalValue receiver, MalValue key) {
         slot = 2;
         if (!mal_shape_slot_holds_data_key(mal_object_shape(stream), slot, key)) return nullptr;
     }
-    return stream_state_native(mal_object_field_load_shaped(stream, mal_object_shape(stream)->props[slot].slot));
+    return stream_state_native(mal_object_field_load_shaped(stream, slot));
 }
 
 static bool stream_side_open_leaf(

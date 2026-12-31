@@ -44,7 +44,8 @@ import type { ImportResolver } from "./graph.ts";
 import { BINARY_OPERATORS, numberText, Op, runtimeCell } from "./ir.ts";
 import type { Signature } from "./ir.ts";
 import type { KindEntry } from "./kind-entry.ts";
-import type { ExpectedLayout } from "./layouts.ts";
+import { placementsIn } from "./layouts.ts";
+import type { ExpectedLayout, Placement } from "./layouts.ts";
 import { ignoresNamespaceReceiver, namespaceRequired } from "./module-graph.ts";
 import type { GraphLinks, MemberResolver, SealedGraph } from "./module-graph.ts";
 import {
@@ -1446,7 +1447,13 @@ function withInputs(
 ): CopyableBody | undefined {
 	const { resolver, scope } = asking;
 	const { refs = [], members = [], asks = [] } = body;
-	if (refs.length === 0 && members.length === 0 && asks.length === 0) return body;
+	const placements = placementsIn(
+		body,
+		resolver.ask(module, Question.placements, family),
+	);
+	const placed = placements === undefined ? {} : { placements };
+	if (refs.length === 0 && members.length === 0 && asks.length === 0)
+		return placements === undefined ? body : { ...body, inputs: placed };
 	const { outline } = module;
 	const targets = asks.flatMap(({ callee, certain }, request) => {
 		const from = { ...asking, module, requests: [] };
@@ -1467,7 +1474,7 @@ function withInputs(
 		refs.length === 0 &&
 		members.every(({ name }) => objectNamed(outline, name) === undefined)
 	)
-		return { ...body, inputs: calling };
+		return { ...body, inputs: { ...placed, ...calling } };
 	// Its constants can follow from those of any module.
 	resolver.leaves = true;
 	const { solved } = scope;
@@ -1489,6 +1496,7 @@ function withInputs(
 		...body,
 		inputs: {
 			...calling,
+			...placed,
 			...(calls.length === 0 ? {} : { calls }),
 			...(constants.length === 0 ? {} : { constants }),
 			...(moduleReads === undefined ? {} : { moduleReads }),
@@ -1823,6 +1831,8 @@ export interface FamilyInputs {
 	 * can copy. Left out by a build that solves nothing, which reads as unknown.
 	 */
 	readonly solved?: SolvedInputs;
+	/** The slots that the objects which it makes keep for names. */
+	readonly placements?: ReadonlyArray<Placement>;
 	readonly constants: ReadonlyArray<ConstantInput>;
 	readonly objects?: ReadonlyArray<ObjectInput>;
 	readonly moduleReads?: ReadonlyArray<ModuleReadInput>;
@@ -2043,6 +2053,7 @@ export function familyInputs(
 	const layouts = module.layoutsOf(
 		module.families.get(summary.entry?.family ?? summary.name)!,
 	);
+	const placements = module.placementsOf(summary.entry?.family ?? summary.name);
 	const aliases =
 		summary.name === MODULE_BODY ? (solved?.aliasesOf?.(outline.id) ?? []) : [];
 	const viewCallbacks =
@@ -2075,6 +2086,7 @@ export function familyInputs(
 		...(viewCallbacks === undefined ? {} : { preparedViewCallbacks: viewCallbacks }),
 		...(!initializerCallbackRevisions?.length ? {} : { initializerCallbackRevisions }),
 		...(layouts.length === 0 ? {} : { layouts }),
+		...(placements === undefined ? {} : { placements }),
 		...(summary.importMeta && scope?.importMeta
 			? { importMeta: scope.importMeta(outline) }
 			: {}),

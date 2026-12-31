@@ -1482,14 +1482,12 @@ static MalValue mal_builtin_object_keys(MalVm *vm, MalValue this_value, const Ma
         const MalObject *object = mal_value_to_object(target);
         MalShape *shape = mal_object_shape(object);
         if (shape->inline_count > 0 && !mal_object_has_public_overflow(object)) {
-            // Most shapes are asked once, for which a list to copy from is a waste.
-            if (shape->for_in_keys != nullptr || shape->keys_listed) {
+            if (shape->for_in_keys != nullptr || mal_shape_lists_keys_again(shape)) {
                 const MalArrayObject *keys = mal_vm_shape_key_list(vm, shape);
                 return mal_value_from_array_object(mal_array_object_new_from_values(
                     &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]),
                     keys->elements, keys->length));
             }
-            shape->keys_listed = true;
         }
     }
     return mal_builtin_object_collect(

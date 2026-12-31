@@ -74,6 +74,7 @@ import {
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr, PositionTable, Signature } from "./ir.ts";
+import { keepingInInstances, keepingInLiterals } from "./kept-slots.ts";
 import { makeBirthsLate } from "./late-births.ts";
 import { asksKind, makeObjectsLate, returnParts } from "./late-objects.ts";
 import { makeTextLate } from "./late-text.ts";
@@ -281,6 +282,8 @@ function planPreparedFamily(
 	const { id, role, name, entry } = source;
 	const lap = stageTimer(profile);
 	const symbol = familySymbol(id, role, name);
+	/** The body that its module described, whose operations the inputs name by their place. */
+	const described = source.body;
 	const aliases = identifyBuiltinCalls(
 		source.body,
 		source.sites,
@@ -418,6 +421,7 @@ function planPreparedFamily(
 		lap("optimize");
 	}
 	if (inputs.views !== undefined) ir = expecting(ir, viewsIn(inputs.views, source));
+	ir = keepingInLiterals(ir, described, inputs);
 	const together = ir;
 	if (inputs.preparedViewCallbacks !== undefined)
 		ir = prepareTypedViews(ir, inputs.preparedViewCallbacks);
@@ -482,7 +486,7 @@ function planPreparedFamily(
 				),
 			);
 	if (narrowed !== ir) lap("suspend");
-	ir = narrowed;
+	ir = keepingInInstances(narrowed, inputs);
 	const prepared = preparedCommonJS(
 		ir,
 		symbol,

@@ -1,7 +1,11 @@
 import type { FamilyAnalysis } from "./analysis.ts";
 import { Root, SEVERAL, stepOf } from "./calls.ts";
 import type { Found, Origin } from "./calls.ts";
-import { definedFieldName } from "./fields.ts";
+import type { CopyableBody } from "./copies.ts";
+import type { PrivateEntry } from "./entries.ts";
+import { orderFields } from "./field-order.ts";
+import type { AddedNames, Maker } from "./field-order.ts";
+import { definedFieldName, namesKey } from "./fields.ts";
 import {
 	countOf,
 	FamilyFlag,
@@ -17,18 +21,21 @@ import { FIRST_ARGUMENT, isOnInstance, nameAfterInstance } from "./sites.ts";
 import { placeOf } from "./views.ts";
 
 /**
- * Which fields an object most likely has, and in which order it got them. An ordinary object
- * keeps a field where its place in that order says, so code that expects the order knows the
- * field's offset, and one look at the object tells it for every field of the order.
+ * Where an object most likely has its fields. An ordinary object keeps the first field that it
+ * gets in its first slot, the next one in the second and so on, unless what makes it keeps slots
+ * for names from the start. So code that expects a layout knows the offsets of its fields, and
+ * one look at the object tells it for all of them.
  *
  * A module describes the objects it makes, by the names that a literal or a constructor adds
- * one after another, and the values it reads fields of. Joining the two is a guess, since an
- * object can come from anywhere, get its fields in another way, or lose one: generated code
- * checks each object. The runtime gives the number that this checks to every object that got
- * these fields in this order, whoever made it.
+ * one after another, and the values it reads fields of. Objects of different makers that come to
+ * the same reads get one order of slots, as far as those makers can keep slots for it.
+ *
+ * Joining the two is a guess, since an object can come from anywhere, get its fields in another
+ * way, or lose one: generated code checks each object. The runtime gives the number that this
+ * checks to every object that has these fields in these slots, whoever made it.
  */
 
-/** Names in the order in which an object gets them, all as plain data. */
+/** Names by slot, all of plain data. */
 export type Layout = ReadonlyArray<string>;
 
 type Callees = ReadonlyArray<Origin>;
@@ -47,7 +54,9 @@ export interface LayoutUse {
 
 /** The part of a family. */
 export interface FamilyLayouts {
-	readonly literals?: ReadonlyArray<readonly [literal: Origin, names: Layout]>;
+	readonly literals?: ReadonlyArray<
+		readonly [literal: Origin, names: Layout, at: number]
+	>;
 	/** The names that a literal adds to a copy of another object. */
 	readonly copies?: ReadonlyArray<Layout>;
 	/** What each call of it adds to its `this`. */
@@ -64,6 +73,68 @@ export interface ExpectedLayout {
 	readonly layout: string;
 }
 
+/**
+ * The slots that the objects of one maker keep for names from the start, by `layoutText`. The
+ * maker is the operation of a literal, or `INSTANCE` for what the family constructs.
+ */
+export type Placement = readonly [maker: number, names: string];
+
+/** The maker that is a constructor. */
+export const INSTANCE = -1;
+
+/** Per entry of `literals`: the names that `placements` give the objects of its literal. */
+export function keptByLiterals(
+	{ op, a }: { readonly op: ArrayLike<number>; readonly a: ArrayLike<number> },
+	placements: ReadonlyArray<Placement> | undefined,
+): ReadonlyMap<number, string> | undefined {
+	const kept = new Map<number, string>();
+	for (const [maker, names] of placements ?? [])
+		if (maker !== INSTANCE) {
+			// The names would go to the objects of any other literal without a sign of it.
+			if (op[maker] !== Op.Object) throw new Error(`v${maker} makes no ${names}`);
+			kept.set(a[maker]!, names);
+		}
+	return kept.size === 0 ? undefined : kept;
+}
+
+/** The `placements` of a function in a body of it that can lack some of the paths. */
+export function placementsIn(
+	{ leaves, makers = [] }: Pick<CopyableBody, "leaves" | "makers">,
+	placements: ReadonlyArray<Placement> | undefined,
+): ReadonlyArray<Placement> | undefined {
+	if (leaves !== true || placements === undefined) return placements;
+	const found = placements.flatMap(([maker, names]): ReadonlyArray<Placement> =>
+		maker === INSTANCE
+			? [[maker, names]]
+			: makers.flatMap(([at, original]): ReadonlyArray<Placement> =>
+					original === maker ? [[at, names]] : [],
+				),
+	);
+	return found.length === 0 ? undefined : found;
+}
+
+/** The `placements` of a body in `ir`, which has its operations in other places. */
+export function movedPlacements(
+	{ op, a, length, kept }: FamilyIr,
+	placements: ReadonlyArray<Placement> | undefined,
+): ReadonlyArray<Placement> | undefined {
+	if (placements === undefined) return undefined;
+	const moved = placements.filter(([maker]) => maker === INSTANCE);
+	if (kept !== undefined)
+		for (let index = 0; index < length; index++) {
+			const names = op[index] === Op.Object ? kept.get(a[index]!) : undefined;
+			if (names !== undefined) moved.push([index, names]);
+		}
+	return moved;
+}
+
+/** The names that the objects of a constructor keep slots for. */
+export function keptByInstances(
+	placements: ReadonlyArray<Placement> | undefined,
+): string | undefined {
+	return placements?.find(([maker]) => maker === INSTANCE)?.[1];
+}
+
 export const THIS = "t";
 
 /** Methods that can put any property on the object that they get. */
@@ -76,7 +147,10 @@ const ADDS_ANYTHING: ReadonlySet<string> = new Set([
 /** Methods that take the fields of what they get out of any layout, which has plain data. */
 const LOCKS: ReadonlySet<string> = new Set(["freeze", "seal"]);
 
-/** The entry of `adds` for a call of one of those. */
+/**
+ * The entry of `adds` for a call of one of those. In a literal it stands for what is no plain
+ * data under a name, so that the literal can't choose the slots of the others either.
+ */
 const LOCKED = "\r";
 
 /** The entry of `adds` for what the parent of a class adds. */
@@ -84,9 +158,12 @@ const PARENT = "\n";
 
 /**
  * Comes in the names of an object where their order stops being known. The object has the
- * names after it as well, but no layout does.
+ * names after it as well, but only one that keeps slots for them has them in a known place.
  */
 const LOOSE = "";
+
+/** Comes before the names that not every such object gets, or not as plain data. */
+const MAYBE = "\t";
 
 const Runtime = {
 	cloneObject: runtime("cloneObject"),
@@ -146,7 +223,7 @@ export function mayHaveLayout(ir: FamilyIr, value: number): boolean {
 const UNSEEN = 0;
 const NO_OBJECT = 1;
 const LITERAL = 2;
-const INSTANCE = 3;
+const RECEIVER = 3;
 const SEVERAL_NAMES = 4;
 
 /** Describes one family. `originOf` tells where a value comes from. */
@@ -179,7 +256,7 @@ export function describeLayouts(
 	const addToLiteral = (literal: number, index: number, name: string) => {
 		const names = literals.get(literal)!;
 		const { blockOf } = analysis;
-		if (blockOf[literal] !== blockOf[index]) names.add(LOOSE);
+		if (blockOf[literal] !== blockOf[index]) names.add(MAYBE);
 		addField(names, name);
 	};
 	const stringOf = (value: number) =>
@@ -228,7 +305,7 @@ export function describeLayouts(
 					parts[value] = !mayHaveLayout(ir, value)
 						? NO_OBJECT
 						: isOnInstance(ir, value)
-							? INSTANCE
+							? RECEIVER
 							: ~name;
 				else if (part === SEVERAL_NAMES) uses.get(value)!.add(ir.names[name]!);
 				else if (part === LITERAL) {
@@ -237,7 +314,7 @@ export function describeLayouts(
 					uses.set(value, new Set([ir.names[~part]!, ir.names[name]!]));
 					parts[value] = SEVERAL_NAMES;
 				}
-				if (parts[value] === INSTANCE) ownNames.add(ir.names[name]!);
+				if (parts[value] === RECEIVER) ownNames.add(ir.names[name]!);
 				break;
 			}
 			case Op.Runtime: {
@@ -298,12 +375,13 @@ export function describeLayouts(
 			...(object.length === 0 ? {} : { object }),
 		});
 	}
-	const made: Array<readonly [Origin, Layout]> = [];
+	const made: Array<readonly [Origin, Layout, number]> = [];
 	const copies: Array<Layout> = [];
 	for (const [literal, names] of literals)
 		if (names.size === 0) continue;
 		else if (merged.has(literal)) copies.push([LOOSE, ...names]);
-		else if (op[literal] === Op.Object) made.push([literalOf(literal), [...names]]);
+		else if (op[literal] === Op.Object)
+			made.push([literalOf(literal), [...names], literal]);
 		else copies.push([...names]);
 	const count = made.length + copies.length + adds.length + described.length;
 	if (count === 0 && !constructs) return undefined;
@@ -319,10 +397,12 @@ export function describeLayouts(
 const isAdded = (name: string) =>
 	name === PARENT || name === LOCKED || name.startsWith(PRIVATE_FIELD) || isField(name);
 
-/** What a part of a function put on `this`, in order. */
+/** What a part of a function put on `this`, whatever the way through it. */
 interface Adding {
 	readonly names: ReadonlyArray<Added>;
-	/** Whether each way through it did the same, so that what comes next has a known place. */
+	/** How many of `names` come first, in this order. */
+	readonly ordered: number;
+	/** Whether each way did the same, so that what comes next has a known place. */
 	readonly open: boolean;
 }
 
@@ -386,32 +466,40 @@ function addsOf(
 		}
 		const names = new Set(before?.names);
 		let open = before?.open === true;
+		let ordered = before?.ordered ?? 0;
 		for (let index = blockStart[block]!; index < blockStart[block + 1]!; index++) {
 			let added = addedBy(index);
 			if (added === undefined) continue;
 			if (typeof added === "string" && !isAdded(added)) added = LOOSE;
 			every.push(added);
-			open &&= added !== LOOSE && added !== LOCKED && names.size < MOST_FIELDS;
-			if (open) names.add(added);
+			const isName = added !== LOOSE && added !== LOCKED && names.size < MOST_FIELDS;
+			open &&= isName;
+			if (isName) names.add(added);
+			if (open) ordered = names.size;
 		}
 		if (before === undefined) continue;
 		const isSame = names.size === before.names.length && open === before.open;
-		ends[block] = isSame ? before : { names: [...names], open };
+		ends[block] = isSame ? before : { names: [...names], ordered, open };
 	}
-	const { names } = returns
+	const { names, ordered, open } = returns
 		.flatMap((block) => ends[block] ?? [])
 		.reduce((all, end) => inCommon(all, end));
-	const ordered = new Set(names);
-	const others = new Set(every.filter((added) => !ordered.has(added)));
-	if (others.size === 0) return names;
+	const sure = new Set(names);
+	const others = new Set(every.filter((added) => !sure.has(added)));
+	if (others.size === 0 && open) return names;
 	others.delete(LOOSE);
 	const all = others.delete(LOCKED)
-		? [LOOSE, ...names, ...others]
-		: [...names, LOOSE, ...others];
+		? [MAYBE, ...names, ...others]
+		: [
+				...names.slice(0, ordered),
+				LOOSE,
+				...names.slice(ordered),
+				...(others.size === 0 ? [] : [MAYBE, ...others]),
+			];
 	return all.slice(0, MOST_FIELDS);
 }
 
-const NOTHING: Adding = { names: [], open: true };
+const NOTHING: Adding = { names: [], ordered: 0, open: true };
 
 /** What two ways to one place both did. A call on one of them most likely adds nothing. */
 function inCommon(one: Adding, other: Adding): Adding {
@@ -419,18 +507,23 @@ function inCommon(one: Adding, other: Adding): Adding {
 	const names: Array<Added> = [];
 	let left = 0;
 	let right = 0;
-	while (left < one.names.length || right < other.names.length) {
-		const first = one.names[left];
-		const second = other.names[right];
+	while (left < one.ordered || right < other.ordered) {
+		const first = left < one.ordered ? one.names[left] : undefined;
+		const second = right < other.ordered ? other.names[right] : undefined;
 		if (first !== undefined && second !== undefined && isSame(first, second)) {
 			names.push(first);
 			left++;
 			right++;
 		} else if (typeof first === "object") left++;
 		else if (typeof second === "object") right++;
-		else return { names, open: false };
+		else break;
 	}
-	return { names, open: one.open && other.open };
+	const isWhole = left === one.names.length && right === other.names.length;
+	const ordered = names.length;
+	const rest = other.names.slice(right);
+	for (const name of one.names.slice(left))
+		if (rest.some((also) => isSame(name, also))) names.push(name);
+	return { names, ordered, open: isWhole && one.open && other.open };
 }
 
 function isSame(one: Added, other: Added): boolean {
@@ -455,10 +548,8 @@ function addField(names: Set<string>, name: string): void {
 
 function literalNames(ir: FamilyIr, literal: number): Set<string> {
 	const names = new Set<string>();
-	for (const { kind, name } of ir.literals[ir.a[literal]!]!) {
-		if (kind !== "data") names.add(LOOSE);
-		addField(names, name);
-	}
+	for (const { kind, name } of ir.literals[ir.a[literal]!]!)
+		names.add(kind === "data" && isField(name) && !names.has(name) ? name : LOCKED);
 	return names;
 }
 
@@ -466,6 +557,7 @@ function literalNames(ir: FamilyIr, literal: number): Set<string> {
 interface DescribedFamily {
 	readonly name: string;
 	readonly calls?: { readonly layouts?: FamilyLayouts };
+	readonly entry?: Pick<PrivateEntry, "takes" | "whole">;
 }
 
 /** How the solver follows origins within the module. */
@@ -476,45 +568,84 @@ export interface LayoutScope {
 	readonly parentOf: (family: string) => string | undefined;
 }
 
-/** What a module expects of the values that a family reads fields of. */
+/** What a module tells of the objects in it. */
+export interface SolvedLayouts<Family> {
+	/** What it expects of the values that a family reads fields of. */
+	readonly expected: (family: Family) => ReadonlyArray<ExpectedLayout>;
+	/** Per family, the makers in it that don't have the names in the order that they add them. */
+	readonly placements: ReadonlyMap<string, ReadonlyArray<Placement>>;
+}
+
 export function solveLayouts<Family extends DescribedFamily>(
 	families: ReadonlyArray<Family>,
 	{ objectOf, functionOf, parentOf }: LayoutScope,
-): (family: Family) => ReadonlyArray<ExpectedLayout> {
+): SolvedLayouts<Family> {
 	const byName = new Map(families.map((family) => [family.name, family.calls?.layouts]));
-	const adds = new Map<string, Layout>();
+	const adds = new Map<string, AddedNames>();
 	/** What a call of `name` adds to a new object, with what the functions that it calls do. */
-	const addedBy = (name: string): Layout => {
+	const addedBy = (name: string): AddedNames => {
 		const known = adds.get(name);
 		if (known !== undefined) return known;
 		// One that calls itself adds nothing more by that.
-		adds.set(name, []);
-		const names = new Set<string>();
-		for (const added of byName.get(name)?.adds ?? []) {
-			if (typeof added === "string" && added !== PARENT) {
-				names.add(added);
-				continue;
-			}
-			const called = added === PARENT ? parentOf(name) : functionOf(added);
-			if (called !== undefined) for (const each of addedBy(called)) names.add(each);
-			// What a parent of another module adds comes first.
-			else if (added === PARENT) names.add(LOOSE);
-		}
-		const layout = [...names].slice(0, MOST_FIELDS);
-		adds.set(name, layout);
-		return layout;
+		adds.set(name, NO_NAMES);
+		const added = gather(byName.get(name)?.adds ?? [], (by) => {
+			const called = by === PARENT ? parentOf(name) : functionOf(by);
+			return called === undefined ? undefined : { name: called, added: addedBy(called) };
+		});
+		adds.set(name, added);
+		return added;
 	};
+	/** Per maker, the family that it is in and which `Placement` of that is its. */
+	const makers = new Map<Maker, readonly [family: string, at: number]>();
+	const copies: Array<Layout> = [];
+	const rebuilt = rebuiltObjects(families);
+	for (const [name, described] of byName) {
+		for (const [origin, names, at] of described?.literals ?? []) {
+			const isMovable = !names.includes(LOCKED) && !rebuilt.has(namesKey(names));
+			const added = gather(names, () => undefined);
+			makers.set(
+				{ ...added, origin, constructs: undefined, parent: undefined, isMovable },
+				[name, at],
+			);
+		}
+		copies.push(...(described?.copies ?? []));
+		if (described?.constructs !== true) continue;
+		const added = addedBy(name);
+		if (added.names.length + added.others.length === 0) continue;
+		const inherits = described.adds?.includes(PARENT) === true;
+		makers.set(
+			{
+				...added,
+				origin: stepOf(Root.function + name, "new"),
+				constructs: name,
+				parent: inherits ? parentOf(name) : undefined,
+				isMovable: !inherits,
+			},
+			[name, INSTANCE],
+		);
+	}
+	const reads = [...byName.values()].flatMap((described) =>
+		(described?.uses ?? []).map(({ names, object }) => ({
+			names,
+			origin: object === undefined ? undefined : objectOf(object),
+		})),
+	);
+	const placements = new Map<string, Array<Placement>>();
 	const tree = new LayoutTree();
 	const layouts = new Map<Origin, LayoutNode>();
-	for (const [name, described] of byName) {
-		for (const [literal, names] of described?.literals ?? [])
-			layouts.set(literal, tree.add(names));
-		for (const names of described?.copies ?? []) tree.add(names);
-		if (described?.constructs !== true) continue;
-		const names = addedBy(name);
-		if (names.length > 0)
-			layouts.set(stepOf(Root.function + name, "new"), tree.add(names));
+	for (const [maker, { kept, names }] of orderFields([...makers.keys()], reads)) {
+		const known = new Set(names);
+		const rest = [...maker.names, ...maker.others].filter((name) => !known.has(name));
+		const path = rest.length === 0 ? names : [...names, LOOSE, ...rest];
+		layouts.set(maker.origin, tree.add(path));
+		if (kept.length === 0) continue;
+		const [family, at] = makers.get(maker)!;
+		const placement = [at, layoutText(kept)] as const;
+		const placed = placements.get(family);
+		if (placed === undefined) placements.set(family, [placement]);
+		else placed.push(placement);
 	}
+	for (const names of copies) tree.add(names);
 	/** What each use expects, or the layouts that its names alone can't tell apart. */
 	const known = new Map<LayoutUse, LayoutNode | ReadonlyArray<LayoutNode>>();
 	/** What a family makes most likely copies the values that it reads the same names of. */
@@ -550,7 +681,7 @@ export function solveLayouts<Family extends DescribedFamily>(
 		}
 	}
 	tree.sumNoted();
-	return (family) =>
+	const expected = (family: Family) =>
 		(family.calls?.layouts?.uses ?? []).flatMap((use) => {
 			const { place, names } = use;
 			const found = known.get(use);
@@ -560,6 +691,74 @@ export function solveLayouts<Family extends DescribedFamily>(
 				return layout === undefined ? [] : [{ layout: textOf(layout) }];
 			return [{ place, layout: layout === undefined ? "" : textOf(layout) }];
 		});
+	return { expected, placements };
+}
+
+/**
+ * The names of the objects that go in or out of a private entry as their fields, by `namesKey`.
+ * What needs the object after that makes it again from those names, which gives them the slots
+ * in their own order, so the literal can't have them in another.
+ */
+function rebuiltObjects(families: ReadonlyArray<DescribedFamily>): ReadonlySet<string> {
+	return new Set(
+		families.flatMap(({ entry }) => [
+			...(entry?.whole === undefined ? [] : [namesKey(entry.whole)]),
+			...(entry?.takes ?? []).flatMap(({ names, whole }) =>
+				whole ? [namesKey(names)] : [],
+			),
+		]),
+	);
+}
+
+const NO_NAMES: AddedNames = { names: [], ordered: 0, others: [], by: [] };
+
+/** Joins a list of names with what the functions in it add, by `addedBy`. */
+function gather(
+	added: ReadonlyArray<Added>,
+	addedBy: (
+		by: Callees | typeof PARENT,
+	) => { name: string; added: AddedNames } | undefined,
+): AddedNames {
+	const names = new Set<string>();
+	const others = new Set<string>();
+	const by = new Set<string>();
+	let ordered: number | undefined;
+	let isSure = true;
+	const loosen = () => (ordered ??= names.size);
+	const add = (name: string, to: Set<string>) => {
+		if (names.size + others.size < MOST_FIELDS && !names.has(name)) to.add(name);
+	};
+	for (const each of added) {
+		if (each === LOOSE) loosen();
+		else if (each === MAYBE || each === LOCKED) {
+			loosen();
+			isSure = false;
+		} else if (typeof each === "string" && each !== PARENT)
+			add(each, isSure ? names : others);
+		else {
+			const found = addedBy(each);
+			if (found === undefined) {
+				// What a parent of another module adds comes first.
+				if (each === PARENT) loosen();
+				continue;
+			}
+			by.add(found.name);
+			for (const [at, name] of found.added.names.entries()) {
+				if (at === found.added.ordered) loosen();
+				add(name, isSure ? names : others);
+			}
+			for (const name of found.added.others) add(name, others);
+			if (found.added.others.length > 0) loosen();
+		}
+	}
+	// One that turns out to be there in any case is no longer among the others.
+	for (const name of names) others.delete(name);
+	return {
+		names: [...names],
+		ordered: ordered ?? names.size,
+		others: [...others],
+		by: [...by],
+	};
 }
 
 const isOneOf = (

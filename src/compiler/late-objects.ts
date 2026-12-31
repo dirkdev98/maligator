@@ -822,7 +822,9 @@ class LateObjects {
 			);
 			if (this.#asked.has(web)) values.push(...this.#stateWith(web));
 			records.set(properties, web);
+			const kept = web.isArray ? undefined : graph.kept?.get(ir.a[value]!);
 			this.#makeLiteral(value, properties, values);
+			if (kept !== undefined) graph.kept!.set(graph.a[value]!, kept);
 		}
 	}
 

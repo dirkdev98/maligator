@@ -192,8 +192,8 @@ static inline const MalObjectStorage *mal_object_storage_const(const MalObject *
  * growth still reaches dictionary mode.
  */
 static inline bool mal_object_can_add_shaped_property(const MalObject *object) {
-    u32 count = mal_object_shape(object)->inline_count;
-    return count < MAL_SHAPE_ORDINARY_SLOTS || count < object->slot_capacity;
+    const MalShape *shape = mal_object_shape(object);
+    return shape->inline_count < MAL_SHAPE_ORDINARY_SLOTS || shape->slot_end < object->slot_capacity;
 }
 
 static inline MalObjectStorage *mal_object_storage(MalObject *object) {
@@ -233,7 +233,7 @@ static inline __attribute__((always_inline)) void *mal_object_fields_nonempty(
 static inline __attribute__((always_inline)) void mal_object_field_check(
     const MalObject *object, u32 ordinal
 ) {
-    if (__builtin_expect(ordinal >= mal_object_shape(object)->inline_count, 0)) __builtin_trap();
+    if (__builtin_expect(ordinal >= mal_object_shape(object)->slot_end, 0)) __builtin_trap();
 }
 
 MalValue mal_object_materialize_empty_array(MalObject *object, u32 ordinal);
@@ -466,7 +466,7 @@ static inline MalShape *mal_object_cached_string_add_shape(
     return mal_shape_of_word(site->child_word);
 }
 
-/** Append the last field of a proven shape transition, initializing it before publishing the shape. */
+/** Store the last property of a proven shape transition, before publishing the shape that has it. */
 void mal_object_append_shaped_field(MalObject *object, MalShape *child, MalValue value);
 
 void mal_object_field_initialize(
@@ -512,12 +512,15 @@ static inline __attribute__((always_inline)) void mal_object_copy_initial_fields
     }
 }
 
-/** Initialize a fresh compact cell directly in its final shape with `count` fields. */
+/**
+ * Initialize a fresh compact cell directly in its final shape, whose `count` slots get `values`
+ * one after another.
+ */
 static inline __attribute__((always_inline)) void mal_object_init_shaped_cell(
     MalObject *object, MalObject *prototype, MalShape *shape, const MalValue *values, u32 count
 ) {
     assert(count >= 1 && count <= MAL_SHAPE_MAX_INLINE_SLOTS);
-    assert(shape->inline_count == count);
+    assert(shape->slot_end == count);
     mal_heap_copy_payload(object, &(MalObject) {
         .extensible = true,
         .storage_kind = MAL_OBJECT_COMPACT,
@@ -588,6 +591,13 @@ MalTable *mal_object_try_copy_dictionary(const MalObject *source);
 /** Install an independent dictionary in an empty ordinary object. */
 bool mal_object_try_copy_dictionary_into(MalObject *target, const MalObject *source);
 
+/**
+ * Lets an object without properties get its names in the slots that the empty `shape` keeps for
+ * them, which have no value until then. One that has no room for them in its cell, or that other
+ * code depends on, stays as it is.
+ */
+void mal_object_keep_slots(MalHeap *heap, MalObject *object, MalShape *shape);
+
 /** Allocate an empty object with hidden capacity for later shape transitions. */
 MalObject *mal_object_new_reserved(MalHeap *heap, MalObject *prototype, u8 capacity);
 MalObject *mal_object_try_new_reserved(MalHeap *heap, MalObject *prototype, u8 capacity);
@@ -596,7 +606,7 @@ MalObject *mal_object_try_new_reserved(MalHeap *heap, MalObject *prototype, u8 c
 static inline MalObject *mal_object_new_shaped(MalHeap *heap, MalObject *prototype, MalShape *shape,
                                  const MalValue *values, u32 count) {
     assert(count >= 1 && count <= MAL_SHAPE_MAX_INLINE_SLOTS);
-    assert(shape->inline_count == count);
+    assert(shape->slot_end == count);
     MalObject *object = mal_heap_alloc_uninitialized(
         heap, sizeof(MalObject) + sizeof(void *) + sizeof(MalValue) * count,
         MAL_HEAP_OBJECT);
@@ -612,7 +622,7 @@ MalObject *mal_object_try_new_shaped_reserved(
     MalHeap *heap, MalObject *prototype, MalShape *shape,
     const MalValue *values, u32 count, u8 capacity);
 
-/** Install a known final shape and bulk-copy its values into one exact slot buffer. */
+/** Install a known final shape and copy the values of its slots into one exact buffer. */
 void mal_object_set_shaped_values(
     MalObject *object, MalShape *shape, const MalValue *values, u32 count
 );

@@ -753,12 +753,35 @@ const OPERATIONS = [
 		),
 	},
 	/**
+	 * Lets the object that a constructor fills in keep slots for the names in a `layoutText`,
+	 * if it is a new one that has room for them.
+	 */
+	{
+		name: "keepSlots",
+		operands: exactly(2),
+		paths: [
+			inline(
+				"the object is new or can't keep them",
+				Type.undefined,
+				WRITES,
+				uses([M, 0]),
+			),
+			{
+				...row(Type.undefined, ALLOCATES | WRITES, uses([M, 0]), { exception: "never" }),
+				by: "keepSlots",
+				when: "the isolate has no such object yet",
+				engine: "native",
+			},
+		],
+	},
+	/**
 	 * The object that a constructor fills in, for one that `IsCallee` found to have settled
-	 * its size. An accessor-backed prototype can run code on the fallback.
+	 * its size, and the names that it keeps slots for, if any. An accessor-backed prototype can
+	 * run code on the fallback.
 	 */
 	{
 		name: "newReceiver",
-		operands: exactly(1),
+		operands: optionally(2),
 		paths: [
 			{
 				...row(Type.object, READS, uses([R | K]), { fresh: true }),
@@ -771,6 +794,13 @@ const OPERATIONS = [
 				by: "learnInstance",
 				auxiliary: true,
 				when: "the site has no matching shape",
+				engine: "native",
+			},
+			{
+				...row(Type.undefined, ALLOCATES, uses([0, 0]), { exception: "never" }),
+				by: "keepSlots",
+				auxiliary: true,
+				when: "the isolate has no such object yet",
 				engine: "native",
 			},
 			...acrossEngines(

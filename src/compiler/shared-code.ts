@@ -106,9 +106,11 @@ import {
 	SEMANTIC_EPOCH_INITIAL,
 	SHAPE_ACCESSOR_BIT,
 	SHAPE_COUNT_OFFSET,
-	SHAPE_PROPERTIES_OFFSET,
+	SHAPE_BY_SLOT_OFFSET,
 	SHAPE_PROPERTY_ATTRIBUTES_OFFSET,
 	SHAPE_PROPERTY_SIZE,
+	SHAPE_PROPERTY_PLACE_OFFSET,
+	SHAPE_SLOT_END_OFFSET,
 	SHAPE_SPECIAL_ATTRIBUTES,
 	SHAPE_WRITABLE_BIT,
 	SHARED_CODE,
@@ -485,14 +487,16 @@ function privateShape(
 	asm.load32(WORD, ROW, SYMBOL_FLAGS_OFFSET);
 	asm.shiftRight64(WORD, WORD, SYMBOL_HINT_SHIFT);
 	asm.sub32Immediate(WORD, WORD, 1);
+	asm.load8(TAG, LOADED, SHAPE_SLOT_END_OFFSET);
+	asm.branch32("hs", WORD, TAG, asm.near(done));
+	asm.load64(TAG, LOADED, SHAPE_BY_SLOT_OFFSET);
+	asm.add64Shifted(WORD, TAG, WORD, Math.log2(SHAPE_PROPERTY_SIZE));
+	asm.load64(TAG, WORD, 0);
+	asm.payload(TAG, TAG);
+	asm.branch64("ne", TAG, ROW, asm.near(done));
+	asm.load32(WORD, WORD, SHAPE_PROPERTY_PLACE_OFFSET);
 	asm.load8(TAG, LOADED, SHAPE_COUNT_OFFSET);
 	asm.branch32("hs", WORD, TAG, asm.near(done));
-	asm.move32(TAG, WORD);
-	asm.load64(WORD, LOADED, SHAPE_PROPERTIES_OFFSET);
-	asm.add64Shifted(WORD, WORD, TAG, Math.log2(SHAPE_PROPERTY_SIZE));
-	asm.load64(WORD, WORD, 0);
-	asm.payload(WORD, WORD);
-	asm.branch64("ne", WORD, ROW, asm.near(done));
 	// Shapes live as long as the heap, so the collector need not know of this.
 	asm.and64Constant(LOADED, T0, ShapeWord.layout);
 	asm.store64(LOADED, ROW, SYMBOL_PRIVATE_SHAPE_OFFSET);
@@ -783,13 +787,16 @@ function rememberedSlot(
 	const none = asm.label();
 	const others = asm.label();
 	const found = asm.label();
+	const beyond = asm.label();
+	const named = asm.label();
 	asm.load8(slot, site, cache(CACHE_SLOT_OFFSET));
 	asm.branch64At("eq", shape, site, cache(CACHE_SHAPE_OFFSET), TAG, asm.near(found));
 	// A shape that the site never met may well have the name where the first one has it.
 	asm.load8(TAG, shape, SHAPE_COUNT_OFFSET);
-	asm.branch32("hs", slot, TAG, asm.near(others));
-	asm.load64(temp, shape, SHAPE_PROPERTIES_OFFSET);
+	asm.load64(temp, shape, SHAPE_BY_SLOT_OFFSET);
+	asm.branch32("hs", slot, TAG, asm.near(beyond));
 	asm.add64Shifted(temp, temp, slot, Math.log2(SHAPE_PROPERTY_SIZE));
+	asm.bind(named);
 	asm.load64(TAG, temp, 0);
 	asm.branch64At("ne", TAG, site, cache(CACHE_KEY_OFFSET), SPARE, asm.near(others));
 	asm.load8(TAG, temp, SHAPE_PROPERTY_ATTRIBUTES_OFFSET);
@@ -799,6 +806,13 @@ function rememberedSlot(
 	} else asm.branchBit(TAG, SHAPE_ACCESSOR_BIT, true, asm.near(none));
 	asm.bind(found);
 	known();
+	// Behind a slot that is still kept, a row may be of a shape that goes on with this one.
+	asm.bind(beyond);
+	asm.load8(SPARE, shape, SHAPE_SLOT_END_OFFSET);
+	asm.branch32("hs", slot, SPARE, asm.near(others));
+	asm.add64Shifted(temp, temp, slot, Math.log2(SHAPE_PROPERTY_SIZE));
+	asm.load32(SPARE, temp, SHAPE_PROPERTY_PLACE_OFFSET);
+	asm.branch32("lo", SPARE, TAG, asm.near(named));
 	asm.bind(others);
 	otherShapes(asm, { shape, site, slot, temp: TAG }, asm.near(found), asm.near(none));
 	asm.bind(none);

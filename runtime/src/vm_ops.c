@@ -1068,7 +1068,7 @@ void mal_vm_construct_learn_receiver_slow(
     }
     slack->window--;
     const MalObject *object = mal_value_to_object(result);
-    u32 count = mal_object_shape(object)->inline_count;
+    u32 count = mal_object_shape(object)->slot_end;
     if (count > MAL_CONSTRUCT_SLACK_MAX_SLOTS) {
         if (slack->slots < MAL_CONSTRUCT_SLACK_MAX_SLOTS) slack->slots = MAL_CONSTRUCT_SLACK_MAX_SLOTS;
         return;
@@ -1735,10 +1735,9 @@ bool mal_vm_object_try_store_static_remaining(
         object->extensible &&
         mal_ic_transition_serves(ic, mal_object_prototype(object))) {
         MalShape *child = (MalShape *) ic->poly_shape[0];
-        u32 count = child->inline_count;
-        if (count <= object->slot_capacity &&
+        if (child->slot_end <= object->slot_capacity &&
             !mal_heap_mark_is_old(mal_heap_mark_load(&object->header))) {
-            ((MalValue *) mal_object_fields_nonempty(object))[count - 1] = value;
+            ((MalValue *) mal_object_fields_nonempty(object))[ic->slot] = value;
             mal_object_set_shape(object, child);
             MAL_PERF_COUNT(ic_store_transition_hits);
             return true;
@@ -7524,7 +7523,7 @@ static MalShapeCopyCacheEntry *mal_vm_shape_copy_plan(
     u8 source_slots[MAL_SHAPE_MAX_INLINE_SLOTS];
     u32 count = 0;
     bool identity = true;
-    bool reusable_shape = prefix == mal_shape_root(&vm->heap);
+    bool reusable_shape = prefix == source_shape->tree_root;
     for (u32 i = 0; i < source_count; ++i) {
         const MalShapeProp *prop = &source_shape->props[i];
         reusable_shape &= prop->attrs == default_attrs;
@@ -7537,7 +7536,7 @@ static MalShapeCopyCacheEntry *mal_vm_shape_copy_plan(
     MalShape *result_shape = source_shape;
     if (!reusable_shape) {
         // New prefix combinations follow the ordinary object's shape growth bound.
-        if (count > MAL_SHAPE_MAX_INLINE_SLOTS - prefix->inline_count ||
+        if (count > MAL_SHAPE_MAX_INLINE_SLOTS - prefix->slot_end ||
             (prefix->inline_count != 0 && prefix->inline_count + count > MAL_SHAPE_ORDINARY_SLOTS))
             return nullptr;
         result_shape = prefix;
@@ -7558,8 +7557,21 @@ static MalShapeCopyCacheEntry *mal_vm_shape_copy_plan(
         .count = (u8) count,
         .identity_projection = identity,
     };
-    if (!identity) memcpy(cached->source_slots, source_slots, count);
+    memcpy(cached->source_slots, source_slots, count);
     return cached;
+}
+
+/** What a new object with a copy of `source` has in its slots, in `projected` unless that is the same. */
+static const MalValue *mal_vm_copied_slots(
+    const MalObject *source, const MalShapeCopyCacheEntry *plan, MalValue *projected
+) {
+    const MalShape *final = plan->append_plan.final;
+    if (final == plan->source_shape || (plan->identity_projection && mal_shape_is_in_order(final)))
+        return mal_object_fields_nonempty(source);
+    for (u32 slot = 0; slot < final->slot_end; slot++) projected[slot] = MAL_VALUE_EMPTY;
+    for (u32 i = 0; i < plan->count; i++)
+        projected[final->props[i].slot] = mal_object_field_load(source, plan->source_slots[i]);
+    return projected;
 }
 
 static bool mal_vm_try_merge_shaped_data_properties(
@@ -7604,21 +7616,19 @@ static __attribute__((noinline)) MalValue mal_vm_try_clone_dictionary(
 MalValue mal_vm_op_clone_object(MalVm *vm, MalValue source, u8 trailing_capacity) {
     if (mal_value_is_heap_type(source, MAL_HEAP_OBJECT)) {
         const MalObject *source_object = mal_value_to_object(source);
-        const MalShapeCopyCacheEntry *plan = mal_vm_shape_copy_plan(
-            vm, source_object, mal_shape_root(&vm->heap));
+        MalShape *source_shape = mal_object_shape(source_object);
+        // A copy has each name where the original has it.
+        const MalShapeCopyCacheEntry *plan = source_shape == nullptr || source_shape->tree_root == nullptr
+            ? nullptr : mal_vm_shape_copy_plan(vm, source_object, source_shape->tree_root);
         if (plan != nullptr) {
             MalValue projected[MAL_SHAPE_MAX_INLINE_SLOTS];
-            const MalValue *values = mal_object_fields_nonempty(source_object);
-            if (!plan->identity_projection) {
-                for (u32 i = 0; i < plan->count; ++i)
-                    projected[i] = mal_object_field_load(source_object, plan->source_slots[i]);
-                values = projected;
-            }
-            u32 capacity = plan->count + trailing_capacity;
+            const MalValue *values = mal_vm_copied_slots(source_object, plan, projected);
+            const u32 count = plan->append_plan.final->slot_end;
+            u32 capacity = count + trailing_capacity;
             if (capacity > MAL_SHAPE_MAX_INLINE_SLOTS) capacity = MAL_SHAPE_MAX_INLINE_SLOTS;
             MalObject *copy = mal_object_try_new_shaped_reserved(
                 &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]),
-                plan->append_plan.final, values, plan->count, (u8) capacity);
+                plan->append_plan.final, values, count, (u8) capacity);
             if (copy == nullptr) {
                 mal_vm_throw_allocation_error(vm);
                 return MAL_VALUE_UNDEFINED;
@@ -7881,7 +7891,7 @@ static bool mal_vm_append_private_elements(
     u32 base = source->inline_count;
     // A private-only table could already hold one of the names, so only table-free objects qualify.
     bool shaped = mal_object_overflow(object) == nullptr &&
-        source != mal_shape_dictionary_empty() && base + count <= MAL_SHAPE_MAX_INLINE_SLOTS;
+        source != mal_shape_dictionary_empty() && source->slot_end + count <= MAL_SHAPE_MAX_INLINE_SLOTS;
     usize row = (((uptr) source >> 4) ^ ((uptr) keys[0] >> 4)) % countof(vm->private_append_cache);
     if (shaped && vm->private_append_cache[row].source == source) {
         MalShape *final = vm->private_append_cache[row].final;
@@ -7892,13 +7902,14 @@ static bool mal_vm_append_private_elements(
         }
         // A cached tail can be reached only through duplicate-checked additions from `source`.
         if (exact) {
-            mal_object_grow_slots(object, base, base + count);
+            mal_object_grow_slots(object, source->slot_end, final->slot_end);
             MalValue *fields = mal_object_fields_nonempty(object);
             for (u32 i = 0; i < count; i++) {
                 MalValue value = values == nullptr ? MAL_VALUE_UNDEFINED : values[i];
-                fields[base + i] = value;
+                const u32 slot = final->props[base + i].slot;
+                fields[slot] = value;
                 mal_gc_card(&object->header, value);
-                mal_symbol_set_private_hint(mal_value_to_symbol(keys[i]), mal_shape_word(final), base + i + 1);
+                mal_symbol_set_private_hint(mal_value_to_symbol(keys[i]), mal_shape_word(final), slot + 1);
             }
             mal_object_set_shape(object, final);
             return true;

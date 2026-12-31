@@ -136,6 +136,13 @@ export function linkInputs(
  */
 const linkedBodies = new WeakMap<CopyableBody["op"], Map<string, CopyableBody>>();
 
+/** Whether a body still has to get what it reads of modules, or which functions it calls. */
+function readsModules(copy: CopyableBody | undefined): boolean {
+	return (
+		copy?.inputs !== undefined && (copy.refs ?? copy.members ?? copy.asks) !== undefined
+	);
+}
+
 /**
  * Puts in place what the bodies that a family may copy read of their own modules, so that
  * whoever chooses among them knows how much code each comes down to.
@@ -145,7 +152,7 @@ export function linkCopies(
 ): ReadonlyArray<ResolvedCall> {
 	const link = (target: CallTarget): CallTarget => {
 		const { copy } = target;
-		if (copy?.inputs === undefined) return target;
+		if (copy === undefined || !readsModules(copy)) return target;
 		const linked = linkedBodies.get(copy.op) ?? new Map<string, CopyableBody>();
 		linkedBodies.set(copy.op, linked);
 		const key = JSON.stringify(copy.inputs);
@@ -166,7 +173,7 @@ export function linkCopies(
 		}
 		return { ...target, copy: body };
 	};
-	const isUnlinked = ({ copy }: CallTarget) => copy?.inputs !== undefined;
+	const isUnlinked = ({ copy }: CallTarget) => readsModules(copy);
 	return calls.map((call) => {
 		const { targets, made = [] } = call;
 		if (!targets.some(isUnlinked) && !made.some(([, target]) => isUnlinked(target)))

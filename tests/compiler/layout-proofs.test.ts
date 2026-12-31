@@ -86,9 +86,9 @@ describe("the layout of a value", () => {
 			"x,y",
 		],
 		[
-			"is unknown when objects have its names in another order",
+			"is one for objects that get its names in another order",
 			`export const made = [{ x: 1, y: 2 }, { y: 1, x: 2 }];`,
-			undefined,
+			"x,y",
 		],
 		[
 			"is unknown after a spread",
@@ -128,5 +128,72 @@ describe("the layout of a value", () => {
 				`${parent} class Made extends Parent { constructor() { super(); this.x = 1; this.y = 2 } } export const made = new Made();\n${read(["x", "y"])}`,
 			).proofs,
 		).toEqual([{ layout: "first,x,y", served: ["x", "y"] }]);
+	});
+});
+
+describe("the slots that the object of a literal keeps", () => {
+	const MAKERS = `class Made { constructor(x, y) { this.x = x; this.y = y } }
+export const made = new Made(1, 2);
+export function read(from) { return from.x + from.y }`;
+
+	test.each([
+		["nothing", "x"],
+		["an imported constant", "x + STEP"],
+	])("are those that its function chose, reading %s", (_, value) => {
+		const { ir } = planUse({
+			"main.js": `import { STEP } from "./step.js";
+${MAKERS}
+const reversed = (x, y) => ({ y, x: ${value} });
+export function use(taken) { const own = reversed(taken, taken); taken(own); return own }`,
+			"step.js": "export const STEP = 3;",
+		});
+		const literals = [...ir.op.keys()].filter((index) => ir.op[index] === Op.Object);
+		expect(literals.map((index) => ir.kept?.get(ir.a[index]!))).toEqual(["x"]);
+	});
+
+	test("are those that its function chose, in a body without its slow paths", () => {
+		const { ir } = planUse({
+			"main.js": `${MAKERS}
+const reversed = (list, x, y) => {
+	if (y === null) { const slow = { a: x, b: y }; try { list(slow) } finally { list(x) } return x }
+	list.last = { y, x };
+	return y;
+};
+export function use(taken) { return reversed(taken, taken.x, taken.y) }`,
+		});
+		const literals = [...ir.op.keys()].filter((index) => ir.op[index] === Op.Object);
+		expect(literals.map((index) => ir.kept?.get(ir.a[index]!))).toEqual(["x"]);
+	});
+
+	test("are those that its function chose, when calls of a built-in got a path of their own", () => {
+		const { ir } = planUse({
+			"main.js": `${MAKERS}
+const { isArray } = Array;
+export function use(taken) {
+	if (isArray(taken)) return 0;
+	taken.first = { a: 1 };
+	taken.last = { y: taken.y, x: taken.x };
+}`,
+		});
+		const literals = [...ir.op.keys()].filter((index) => ir.op[index] === Op.Object);
+		expect(literals.map((index) => ir.kept?.get(ir.a[index]!))).toEqual([undefined, "x"]);
+	});
+
+	test("are in its own order when a caller can make the object again from its fields", () => {
+		const { ir } = planUse({
+			"main.js": `${MAKERS}
+export function use(taken) {
+	let x = 0;
+	for (const each of taken) x += each(x) * each(taken);
+	return { y: x, x: taken };
+}
+export function call(taken, log) {
+	const found = use(taken);
+	if (found.y > 3) log(found);
+	return found.x + found.y;
+}`,
+		});
+		const literals = [...ir.op.keys()].filter((index) => ir.op[index] === Op.Object);
+		expect(literals.map((index) => ir.kept?.get(ir.a[index]!))).toEqual([undefined]);
 	});
 });

@@ -9,11 +9,11 @@ static const MalLayoutNode *mal_layout_node(u32 number) {
     return &mal_layouts.nodes[number - 1];
 }
 
-static bool mal_layout_adds(const MalLayoutNode *node, MalKey key, u8 attrs) {
+static bool mal_layout_has(const MalLayoutNode *node, const MalShapeProp *prop) {
     if (node->length == 0)
-        return mal_value_is_symbol(key.value) && mal_symbol_is_private(mal_value_to_symbol(key.value));
-    if (key.kind != MAL_KEY_STRING || !mal_shape_attrs_are_default(attrs)) return false;
-    const MalString *name = mal_value_to_string(key.value);
+        return mal_value_is_symbol(prop->key) && mal_symbol_is_private(mal_value_to_symbol(prop->key));
+    if (!mal_value_is_string(prop->key) || !mal_shape_attrs_are_default(prop->attrs)) return false;
+    const MalString *name = mal_value_to_string(prop->key);
     if (mal_string_length(name) != node->length) return false;
     const u8 *expected = (const u8 *) &mal_layouts + node->name;
     for (u32 index = 0; index < node->length; index++) {
@@ -22,13 +22,19 @@ static bool mal_layout_adds(const MalLayoutNode *node, MalKey key, u8 attrs) {
     return true;
 }
 
-u16 mal_layout_after(const MalShape *shape, MalKey key, u8 attrs) {
-    const u32 number = shape->layout;
+u16 mal_layout_after(const MalShape *shape, u32 number) {
     const MalLayoutNode *known = number == 0 ? nullptr : mal_layout_node(number);
-    // Once a shape has a property that no layout goes on with, it stays with the last one.
-    if ((known == nullptr ? 0 : known->field_count) != shape->inline_count) return (u16) number;
-    const u32 end = known == nullptr ? mal_layouts.count + 1 : known->end;
-    for (u32 next = number + 1; next < end; next = mal_layout_node(next)->end)
-        if (mal_layout_adds(mal_layout_node(next), key, attrs)) return (u16) next;
-    return (u16) number;
+    // A property only goes on with a layout from the slot after those of that.
+    if ((known == nullptr ? 0 : known->field_count) != mal_shape_last_slot(shape)) return (u16) number;
+    // Slots that are kept for names can have been filled before the one at hand.
+    for (;;) {
+        const MalShapeProp *prop = mal_shape_prop_in(shape, known == nullptr ? 0 : known->field_count);
+        if (prop == nullptr) return (u16) number;
+        const u32 end = known == nullptr ? mal_layouts.count + 1 : known->end;
+        u32 next = number + 1;
+        while (next < end && !mal_layout_has(mal_layout_node(next), prop)) next = mal_layout_node(next)->end;
+        if (next >= end) return (u16) number;
+        number = next;
+        known = mal_layout_node(number);
+    }
 }

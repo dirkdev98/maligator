@@ -25,8 +25,8 @@ export interface FirstStores {
 	/** The definitions of class fields, then the assignments. The sites of each follow one another. */
 	readonly defined: ReadonlyArray<number>;
 	readonly assigned: ReadonlyArray<number>;
-	/** The value that each field ends up with, in the order that the object gets them. */
-	readonly fields: ReadonlyArray<number>;
+	/** The value that each field ends up with by its name, in the order that the object gets them. */
+	readonly fields: ReadonlyMap<string, number>;
 	readonly last: number;
 }
 
@@ -72,9 +72,7 @@ export function firstStoresOf(
 		index++;
 	}
 	const last = assigned.at(-1) ?? defined.at(-1);
-	return last === undefined
-		? undefined
-		: { defined, assigned, fields: [...fields.values()], last };
+	return last === undefined ? undefined : { defined, assigned, fields, last };
 }
 
 /**

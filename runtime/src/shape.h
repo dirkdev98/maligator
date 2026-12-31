@@ -34,12 +34,6 @@ typedef struct MalShapeTransition MalShapeTransition;
 typedef struct MalShapeTransitionIndex MalShapeTransitionIndex;
 typedef struct MalShapeFindIndex MalShapeFindIndex;
 
-typedef enum MalShapeThenStatus : u8 {
-    MAL_SHAPE_THEN_UNCHECKED,
-    MAL_SHAPE_THEN_ABSENT,
-    MAL_SHAPE_THEN_PRESENT,
-} MalShapeThenStatus;
-
 /**
  * Immutable proof that one shaped-object layout is the exact default-data
  * extension of another. Plans are built once and then reused by guarded bulk
@@ -75,7 +69,8 @@ static_assert(sizeof(MalShapeProp) <= 16, "MalShapeProp outgrew 16 bytes (one pe
 /**
  * The properties of a shape and of those that each added one to the shape before, which all
  * see as many of them as they have. So an object that gets its names one by one doesn't leave
- * a list and an index behind for each.
+ * a list and an index behind for each. Where slots are kept for names, the same properties
+ * follow behind `capacity` rows in the order of their slots; see `MalShape.by_slot`.
  */
 typedef struct MalShapeProps {
     /** Hashed positions of the keys, built by the first lookup in a wide shape. */
@@ -91,24 +86,34 @@ typedef struct MalShapeProps {
 struct MalShape {
     MalHeapHeader header;
     u8 inline_count;
-    /** Whether `Object.keys` made a list for this shape already, so the next one keeps it. */
-    bool keys_listed : 1;
-    /** Whether the `MalShapeProps` of `props` go when this shape does. */
-    bool owns_props : 1;
-    /** A layout-stable answer about its inline properties only. */
-    MalShapeThenStatus then_status : 2;
+    /** One past the last slot that a property has or that is kept for one; see `mal_shape_reserve`. */
+    u8 slot_end;
     /** The longest of the program's layouts that its properties start with. See `layout.h`. */
     u16 layout;
-    /** The rows of a `MalShapeProps`; null for an empty shape. */
+    /**
+     * The rows of a `MalShapeProps`, in the order in which the object got the names. An empty
+     * shape has those that it keeps slots for here, or null.
+     */
     MalShapeProp *props;
     MalShapeTransitionIndex *transition_index;
     MalShapeTransition *transitions;
     /** The enumerable names in order. JavaScript never gets this array itself, so nothing changes it. */
     struct MalArrayObject *for_in_keys;
-    /** The empty shape this one's transition tree grows from; null for the dictionary sentinel. */
+    /**
+     * The empty shape that adding the names of this one started from, which knows the slots that
+     * are kept for names; null for the dictionary sentinel.
+     */
     MalShape *tree_root;
     /** The exact prefix before an add transition, for removing its last property. */
     MalShape *append_parent;
+    /**
+     * The rows by the slot of their property, where `slot` is the place in `props` instead. A
+     * place past `inline_count` is of a shape that goes on with this one, or of no property yet.
+     * No such shape fills a slot below `inline_count`, so a row there is one of this shape or has
+     * the key `MAL_VALUE_EMPTY`, which no site looks for. These are the rows of `props`
+     * themselves when every property has the slot of its place. Read it by `mal_shape_prop_in`.
+     */
+    const MalShapeProp *by_slot;
 };
 
 static_assert(sizeof(MalShape) <= 64, "MalShape outgrew its 64-byte layout budget");
@@ -201,9 +206,37 @@ static inline i32 mal_shape_find(
 }
 
 /**
+ * The empty shape that keeps one more slot than `shape`, which is empty too, for a property
+ * named `key`, whenever an object gets that. So a compiler can choose where the objects that
+ * start with this shape have a name, while the shape goes on listing the names in the order in
+ * which they came. Interned, like the shapes that add a property.
+ */
+MalShape *mal_shape_reserve(MalShape *shape, MalKey key);
+
+/** Whether the names of `shape` have the slots of their order, one after another. */
+static inline bool mal_shape_is_in_order(const MalShape *shape) {
+    return shape->tree_root == nullptr || shape->tree_root->slot_end == 0;
+}
+
+/** The key and attributes of the property in `slot`, or null when there is none. */
+static inline __attribute__((always_inline)) const MalShapeProp *mal_shape_prop_in(
+    const MalShape *shape, u32 slot
+) {
+    if (slot >= shape->slot_end) return nullptr;
+    const MalShapeProp *row = &shape->by_slot[slot];
+    return row->slot < shape->inline_count ? row : nullptr;
+}
+
+/** The slot of the property that a shape got last. */
+static inline u32 mal_shape_last_slot(const MalShape *shape) {
+    return shape->props[shape->inline_count - 1].slot;
+}
+
+/**
  * The child shape reached by adding a property `key` with `attrs`,
  * interned: repeated additions of the same (key, attrs) from the same parent
- * return the same child. The new property occupies slot `shape->inline_count`.
+ * return the same child. The new property gets the slot that is kept for its name, or the one
+ * at `shape->slot_end`.
  */
 MalShape *mal_shape_add_property(MalShape *shape, MalKey key, u8 attrs);
 
@@ -252,6 +285,15 @@ bool mal_shape_attrs_are_default(u8 attrs);
  * final shape in one step so the literal need not transition property-by-property.
  */
 MalShape *mal_shape_from_string_keys(MalHeap *heap, struct MalString **keys, u32 count);
+
+/**
+ * Notes that `Object.keys` lists the names of `shape`, which has some, and tells whether it did
+ * before: most shapes are asked once, for which a list to copy from is a waste.
+ */
+bool mal_shape_lists_keys_again(MalShape *shape);
+
+/** Whether `shape`, which has names, lacks `then`, the key of that name. Remembers the answer. */
+bool mal_shape_lacks_then(MalShape *shape, MalKey then);
 
 /** Cache a shape's for-in keys, which the transition tree then retains. */
 void mal_shape_retain_for_in_keys(MalShape *shape, struct MalArrayObject *keys);
