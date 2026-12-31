@@ -17,6 +17,7 @@ import {
 	observeCopyKinds,
 	shareVectors,
 } from "./capture-vectors.ts";
+import { initializerCallbacks } from "./closed-commonjs-graph.ts";
 import { growthLeft, growthLimit } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import { readConstantTables } from "./constant-tables.ts";
@@ -879,6 +880,7 @@ function summarize(
 	for (const { name, index, why } of objects.global)
 		uses.useGlobal(name ?? GLOBAL_OBJECT, true, index, why);
 	const { reads, closures, members, globals } = uses;
+	const callbacks = ir.name === COMMONJS_WRAPPER ? initializerCallbacks(ir) : undefined;
 	return {
 		name: ir.name,
 		...(uses.importMeta ? { importMeta: true as const } : {}),
@@ -915,6 +917,7 @@ function summarize(
 					})),
 				}),
 		closures,
+		...(callbacks === undefined ? {} : { initializerCallbacks: callbacks }),
 		globals: [...globals]
 			.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
 			.map(([name, use]) => ({ name, ...use })),

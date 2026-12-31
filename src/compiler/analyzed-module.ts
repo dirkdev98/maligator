@@ -252,6 +252,8 @@ export interface FamilySummary {
 	readonly members?: ReadonlyArray<MemberReads>;
 	/** Closure families this family creates. */
 	readonly closures: ReadonlyArray<string>;
+	/** Local callbacks a module initializer can offer to the ordered evaluator. */
+	readonly initializerCallbacks?: ReadonlyArray<string>;
 	/**
 	 * The free globals its optimized body reads or assigns, by name; `optional` when
 	 * every use is a `typeof` probe. They select the runtime installers a program links.

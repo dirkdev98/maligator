@@ -1,5 +1,7 @@
 import {
 	ATTACHED_GRAPH,
+	ATTACHED_EXPORT_GRAPH,
+	ATTACHED_EXPORT_REGIONS,
 	ATTACHED_VALUE_GRAPH,
 	COPIED_ROW_SIZE,
 	DEFINITION_ALIGNMENT,
@@ -172,6 +174,7 @@ type Identity = Pick<ModuleOutline, "id" | "role">;
 interface FamilyPlanSource extends Identity {
 	readonly name: string;
 	readonly body: FamilyIr;
+	readonly initializerBodies?: ReadonlyArray<readonly [string, FamilyIr]>;
 	readonly sites: CallSites;
 	readonly entry: PrivateEntry | undefined;
 	readonly positions: PositionTable;
@@ -208,6 +211,13 @@ function planningSource(
 		name,
 		entry,
 		body,
+		...(inputs.initializerCallbackRevisions === undefined
+			? {}
+			: {
+					initializerBodies: inputs.initializerCallbackRevisions.map(
+						([name]) => [familySymbol(id, role, name), module.family(name)] as const,
+					),
+				}),
 		sites,
 		positions: module.positions(name),
 		revisits: module.revisits(name),
@@ -480,6 +490,7 @@ function planPreparedFamily(
 		(closure) => familySymbol(id, role, closure),
 		symbolOf,
 		inputs.targets ?? [],
+		source.initializerBodies,
 	);
 	if (prepared !== undefined) ir = prepared.ir;
 	if (ir !== verified) {
@@ -1085,7 +1096,13 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 		const kind = source.moduleImage?.kind;
 		view.setUint32(
 			attachmentAt,
-			kind === "value" ? ATTACHED_VALUE_GRAPH : ATTACHED_GRAPH,
+			kind === "exports"
+				? ATTACHED_EXPORT_GRAPH
+				: kind === "exportRegions"
+					? ATTACHED_EXPORT_REGIONS
+					: kind === "value"
+						? ATTACHED_VALUE_GRAPH
+						: ATTACHED_GRAPH,
 			true,
 		);
 		view.setUint32(attachmentAt + 4, references, true);

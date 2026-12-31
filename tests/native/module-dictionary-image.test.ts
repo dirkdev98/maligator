@@ -302,3 +302,151 @@ console.log(result.observed + result.read());`,
 		rmSync(directory, { recursive: true, force: true });
 	}
 }, 600_000);
+
+it("runs the observer between prepared export regions and preserves the later fallback", () => {
+	const directory = mkdtempSync(join(tmpdir(), "mal-export-regions-"));
+	try {
+		const fixture = join(directory, "main.cjs");
+		const source = `if (process.env.MAL_IMAGE_TEST_CASE === "observed") console.log("observer enabled");
+exports.left = exports.right = exports.firstLeft = exports.firstRight =
+  exports.after = exports.last = exports.afterLeft = exports.afterRight = void 0;
+const initial = require("./peer.cjs");
+Object.defineProperty(exports, "earlier", { enumerable: true, get: () => initial.left });
+const peer = require("./peer-late.cjs");
+Object.defineProperty(exports, "left", { enumerable: true, get: () => peer.left });
+Object.defineProperty(exports, "right", { enumerable: true, get: () => peer.right });
+Object.defineProperty(exports, "firstLeft", { enumerable: true, get: () => peer.left });
+Object.defineProperty(exports, "firstRight", { enumerable: true, get: () => peer.right });
+require("./observe-regions.cjs")(exports);
+Object.defineProperty(exports, "afterLeft", { enumerable: true, get: () => peer.left });
+Object.defineProperty(exports, "afterRight", { enumerable: true, get: () => peer.right });
+Object.defineProperty(exports, "after", { enumerable: true, get: () => peer.left });
+Object.defineProperty(exports, "last", { enumerable: true, get: () => peer.right });`;
+		const dependencies = ["./peer.cjs", "./peer-late.cjs", "./observe-regions.cjs"];
+		const module = analyzeModule("regions.cjs", "dependency", source, {
+			commonJS: dependencies,
+		});
+		const plan = planFamily(module, COMMONJS_WRAPPER, {
+			constants: [],
+			calls: [],
+			requires: dependencies.map((specifier) => ({
+				kind: "commonjs",
+				specifier,
+				symbol: specifier,
+			})),
+		});
+		expect(plan.moduleImage).toMatchObject({ kind: "exportRegions" });
+		expect(plan.moduleImage?.references).toHaveLength(8);
+		writeFileSync(join(directory, "regions.cjs"), source);
+		writeFileSync(
+			join(directory, "observe-regions.cjs"),
+			`module.exports = exports => {
+  console.log("middle", exports.left, exports.right, exports.after);
+  if (process.env.MAL_IMAGE_TEST_CASE === "observed") {
+    Reflect.defineProperty(exports, "last", {value: 9, writable: true, configurable: false});
+  }
+};`,
+		);
+		writeFileSync(
+			join(directory, "peer.cjs"),
+			`exports.left = 13;
+exports.right = 20;`,
+		);
+		writeFileSync(
+			join(directory, "peer-late.cjs"),
+			`exports.left = 13;
+exports.right = 20;`,
+		);
+		writeFileSync(
+			fixture,
+			`let seen;
+module.children = new Proxy(module.children, {
+  set(children, key, child, receiver) {
+    if (seen === undefined && typeof child === "object" && child !== null) seen = child.exports;
+    return Reflect.set(children, key, child, receiver);
+  }
+});
+try {
+  const result = require("./regions.cjs");
+  const peer = require("./peer-late.cjs");
+  console.log(result === seen, Object.keys(result).join(" "), result.earlier, result.left, result.right, result.after, result.last);
+  Object.defineProperty(peer, "right", {get() { return 64; }});
+  console.log(result.right, result.last, Object.getOwnPropertyDescriptor(result, "last").configurable);
+} catch (error) {
+  console.log(error.name, typeof Object.getOwnPropertyDescriptor(seen, "after").get, seen.last);
+}`,
+		);
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "prepared-export-regions",
+			outDir: directory,
+			config: resolveBuildConfig({ engine: { primordials: "locked" } }),
+		});
+		for (const scenario of ["fresh", "observed"]) {
+			const env = { ...STRESS_ENV, MAL_IMAGE_TEST_CASE: scenario };
+			const expected = nodeReferenceOutput([fixture], {
+				env: { ...process.env, ...env },
+			});
+			for (const executable of [pair.compiled, pair.interpreted])
+				expect(runToStdout(executable, { env })).toBe(expected);
+		}
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+}, 600_000);
+
+it("keeps getters live after evaluating an aliased descriptor helper", () => {
+	const directory = mkdtempSync(join(tmpdir(), "mal-prepared-descriptor-helper-"));
+	try {
+		const fixture = join(directory, "main.cjs");
+		const source = `const define = Object.defineProperty;
+let base = 13;
+const getters = { LEFT: () => base + 2, RIGHT: () => base + 10 };
+function attach(target, rows) {
+  for (const name in rows) {
+    define(target, name.toLowerCase(), { get: rows[name], enumerable: true });
+  }
+}
+attach(exports, getters);
+exports.update = function update(value) { base = value; };`;
+		const module = analyzeModule("aliased-fields.cjs", "dependency", source, {
+			commonJS: [],
+		});
+		const summary = module.outline.families.find(({ name }) => name === COMMONJS_WRAPPER);
+		const initializerCallbackRevisions = summary?.initializerCallbacks?.map(
+			(name) =>
+				[
+					name,
+					module.outline.families.find((family) => family.name === name)!.body,
+				] as const,
+		);
+		const plan = planFamily(module, COMMONJS_WRAPPER, {
+			constants: [],
+			calls: [],
+			requires: [],
+			...(initializerCallbackRevisions === undefined
+				? {}
+				: { initializerCallbackRevisions }),
+		});
+		expect(plan.moduleImage).toMatchObject({ kind: "exports" });
+		writeFileSync(join(directory, "aliased-fields.cjs"), source);
+		writeFileSync(
+			fixture,
+			`const values = require("./aliased-fields.cjs");
+console.log(values.left, values.right, Object.keys(values).join(","));
+values.update(30);
+console.log(values.left, values.right);`,
+		);
+		const expected = nodeReferenceOutput([fixture]);
+		const pair = buildBackendPairFromOneProgramImage({
+			fixture,
+			name: "prepared-descriptor-helper",
+			outDir: directory,
+			config: resolveBuildConfig({ engine: { primordials: "locked" } }),
+		});
+		for (const executable of [pair.compiled, pair.interpreted])
+			expect(runToStdout(executable, { env: STRESS_ENV })).toBe(expected);
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+}, 600_000);

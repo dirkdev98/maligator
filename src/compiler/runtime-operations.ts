@@ -1546,6 +1546,15 @@ const OPERATIONS = [
 		operands: exactly(2),
 		paths: direct("tableElement", ANY, LOOKUP, uses([0, COERCED | A])),
 	},
+	{
+		name: "tryInstallModuleData",
+		operands: atLeast(3),
+		paths: dispatched(
+			Type.boolean,
+			RAISES | READS | WRITES,
+			uses([R, R | M, 0], [R | K]),
+		),
+	},
 ] as const satisfies ReadonlyArray<RuntimeOperation>;
 
 export type RuntimeName = (typeof OPERATIONS)[number]["name"];

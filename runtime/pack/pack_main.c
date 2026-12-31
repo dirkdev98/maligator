@@ -556,7 +556,7 @@ const char *mal_poc_worker_aliases(const MalPocDefinition *row) {
 }
 
 static MalValue mal_poc_image_closure(MalVm *vm, const MalModuleDataImage *image, u32 index, MalEnv *captures) {
-    const MalPocImageReference *reference = &((const MalPocImageReference *) image->references)[index];
+    const MalPocImageReference *reference = &((const MalPocImageReference *) image->references)[image->reference_start + index];
     const MalPocDefinition *definition = image->relative_references
         ? (const MalPocDefinition *) ((uptr) reference + (uptr) reference->source)
         : reference->definition;
@@ -576,7 +576,9 @@ static MalModuleDataImage mal_poc_commonjs_image(const MalPocDefinition *row) {
     return (MalModuleDataImage) {
         .bytes = bytes + prefix, .length = length - prefix,
         .references = attachment->refs, .reference_count = attachment->count,
-        .kind = attachment->kind == MAL_POC_ATTACHED_VALUE_GRAPH ? MAL_MODULE_IMAGE_VALUE :
+        .kind = attachment->kind == MAL_POC_ATTACHED_EXPORT_GRAPH ? MAL_MODULE_IMAGE_INITIALIZE_EXPORTS :
+            attachment->kind == MAL_POC_ATTACHED_EXPORT_REGIONS ? MAL_MODULE_IMAGE_EXPORT_REGIONS :
+            attachment->kind == MAL_POC_ATTACHED_VALUE_GRAPH ? MAL_MODULE_IMAGE_VALUE :
             MAL_MODULE_IMAGE_REPLACE_EXPORTS,
 #if defined(__x86_64__) && defined(__ELF__)
         .relative_references = !launched,
@@ -9154,9 +9156,17 @@ static inline __attribute__((always_inline)) MalValue mal_poc_runtime_operation(
         if (mal_value_is_function_object(operands[0])) {
             MalModuleDataImage image = mal_poc_commonjs_image(mal_poc_callee_definition(vm, operands[0]));
             if (image.bytes != nullptr)
-                return mal_module_data_image(vm, &image, operands + 1, (u32) count - 1);
+                return mal_module_data_image(vm, &image, MAL_VALUE_UNDEFINED, operands + 1, (u32) count - 1);
         }
         return mal_module_data_materialize(vm, operands[0], operands + 1, (u32) count - 1);
+    }
+    case MAL_POC_RUNTIME_TRY_INSTALL_MODULE_DATA: {
+        if (count < 3 || !mal_value_is_function_object(operands[0]) || !mal_value_is_int32(operands[2])) abort();
+        MalModuleDataImage image = mal_poc_commonjs_image(mal_poc_callee_definition(vm, operands[0]));
+        MalModuleDataImage selected;
+        if (!mal_module_data_select_exports(&image, mal_value_to_i32(operands[2]), &selected)) abort();
+        return mal_value_new_boolean(mal_module_data_try_exports(
+            vm, &selected, operands[1], operands + 3, (u32) count - 3));
     }
     case MAL_POC_RUNTIME_BYTES_MODULE:
         if (count != 1) abort();

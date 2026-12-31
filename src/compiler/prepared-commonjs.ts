@@ -17,11 +17,12 @@ export function preparedCommonJS(
 	closureSymbol: (name: string) => string,
 	symbolOf: (callee: CalleeRef) => string,
 	targets: ReadonlyArray<ResolvedCall>,
+	callbacks: ReadonlyArray<readonly [string, FamilyIr]> = [],
 ): { readonly ir: FamilyIr; readonly image: PreparedGraph } | undefined {
 	if (ir.name !== COMMONJS_WRAPPER) return undefined;
 	const whole = ir.blocks === 1 ? preparedMaterialization(ir, symbol) : undefined;
 	if (whole !== undefined) return whole;
-	const bodies = new Map<string, FamilyIr | undefined>();
+	const bodies = new Map<string, FamilyIr | undefined>(callbacks);
 	const graph = closedCommonJSGraph(
 		ir,
 		closureSymbol,
@@ -39,7 +40,8 @@ export function preparedCommonJS(
 	return graph === undefined
 		? preparePartialModule(ir, symbol, closureSymbol)
 		: {
-				ir: preparedFallback(ir, symbol, graph.publication),
+				ir:
+					graph.kind === "exports" ? ir : preparedFallback(ir, symbol, graph.publication),
 				image: graph,
 			};
 }

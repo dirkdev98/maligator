@@ -1812,6 +1812,10 @@ export interface FamilyInputs {
 	/** The `TypedArrayKind` its module expects in places it takes elements from, by `placeOf`. */
 	readonly views?: ReadonlyArray<readonly [place: string, kind: number]>;
 	readonly preparedViewCallbacks?: ReadonlyArray<readonly [string, CopyableBody]>;
+	/** The revisions of local bodies the module initializer may execute as part of its graph. */
+	readonly initializerCallbackRevisions?: ReadonlyArray<
+		readonly [name: string, revision: string]
+	>;
 	/** Where the objects that it gets most likely have their fields. */
 	readonly layouts?: ReadonlyArray<ExpectedLayout>;
 	/**
@@ -2046,6 +2050,12 @@ export function familyInputs(
 		summary.globals.some(({ name }) => preparedViewKind(name) >= 0)
 			? preparedViewCallbacks(summary, module)
 			: undefined;
+	const initializerCallbackRevisions = summary.initializerCallbacks?.flatMap((name) => {
+		const callback = module.families.get(name);
+		return callback === undefined || callback.operations > 128
+			? []
+			: [[name, callback.body] as const];
+	});
 	const builtinCalls = calls.flatMap(({ request, builtin, guarded }) =>
 		builtin === undefined ? [] : [[request, builtin, guarded] as const],
 	);
@@ -2063,6 +2073,7 @@ export function familyInputs(
 		...(second?.entry!.iteratorNext ? { iteratorNext: second.symbol } : {}),
 		...(views.length === 0 ? {} : { views }),
 		...(viewCallbacks === undefined ? {} : { preparedViewCallbacks: viewCallbacks }),
+		...(!initializerCallbackRevisions?.length ? {} : { initializerCallbackRevisions }),
 		...(layouts.length === 0 ? {} : { layouts }),
 		...(summary.importMeta && scope?.importMeta
 			? { importMeta: scope.importMeta(outline) }

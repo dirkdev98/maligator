@@ -418,6 +418,8 @@ typedef struct MalPocDefinition {
 
 #define MAL_POC_ATTACHED_GRAPH UINT32_C(0x47)
 #define MAL_POC_ATTACHED_VALUE_GRAPH UINT32_C(0x48)
+#define MAL_POC_ATTACHED_EXPORT_GRAPH UINT32_C(0x49)
+#define MAL_POC_ATTACHED_EXPORT_REGIONS UINT32_C(0x4a)
 typedef union MalPocImageReference {
     const MalPocDefinition *definition;
     int64_t source;
@@ -436,7 +438,9 @@ static_assert(sizeof(MalPocImageReference) == 8 && sizeof(MalPocImageAttachment)
 static inline bool mal_poc_image_reference_bytes(
     const MalPocImageAttachment *attachment, size_t length, size_t *bytes
 ) {
-    if (length <= sizeof(*attachment) || (attachment->kind != MAL_POC_ATTACHED_VALUE_GRAPH &&
+    if (length <= sizeof(*attachment) || (attachment->kind != MAL_POC_ATTACHED_EXPORT_GRAPH &&
+            attachment->kind != MAL_POC_ATTACHED_VALUE_GRAPH &&
+            attachment->kind != MAL_POC_ATTACHED_EXPORT_REGIONS &&
             (attachment->kind != MAL_POC_ATTACHED_GRAPH || attachment->count == 0)) ||
         attachment->count > (length - sizeof(*attachment) - 1) / sizeof(*attachment->refs)) return false;
     *bytes = sizeof(*attachment) + (size_t) attachment->count * sizeof(*attachment->refs);
@@ -969,6 +973,7 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_BUILTIN_RESULT_WHOLE,
     MAL_POC_RUNTIME_BUILTIN_RESULT_DISCARD,
     MAL_POC_RUNTIME_TABLE_ELEMENT,
+    MAL_POC_RUNTIME_TRY_INSTALL_MODULE_DATA,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 

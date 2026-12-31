@@ -5,6 +5,9 @@ import { moduleDictionarySlots } from "./module-dictionary.ts";
 
 const NON_ASCII = /[\u0080-\u{10ffff}]/u;
 const MAX_DEPTH = 32;
+export const MODULE_DATA_ASSIGNMENT = 8;
+export const MODULE_DATA_ACCESSOR = 16;
+export const MODULE_DATA_EXISTING = 32;
 
 function word(value: number): string {
 	let text = "";
@@ -13,6 +16,21 @@ function word(value: number): string {
 		value >>>= 6;
 	}
 	return text + String.fromCharCode(value);
+}
+
+/** Gives separately evaluated module regions one ordered attachment. */
+export function moduleDataRegions(
+	regions: ReadonlyArray<{ data: string; references: ReadonlyArray<string> }>,
+): string {
+	return [
+		"2",
+		word(regions.length),
+		...regions.flatMap(({ data, references }) => [
+			word(data.length),
+			word(references.length),
+			data,
+		]),
+	].join("");
 }
 
 /** Keys in the plan's shape and dictionary rows use the ordinary string path. */
@@ -55,12 +73,21 @@ export class ModuleData {
 		return true;
 	}
 
-	input(index: number): void {
-		this.#body.push("x", word(index));
+	input(index: number, captures = false): void {
+		this.#body.push(captures ? "Q" : "x", word(index));
 	}
 
 	array(count: number): void {
 		this.#body.push("a", word(count));
+	}
+
+	nullPrototype(): void {
+		this.#body.push("N");
+	}
+
+	collection(map: boolean, count: number): void {
+		this.#body.push(map ? "M" : "S");
+		this.array(count);
 	}
 
 	environment(count: number): void {
@@ -75,8 +102,8 @@ export class ModuleData {
 		this.#body.push("h");
 	}
 
-	closure(reference: number): void {
-		this.#body.push("F", word(reference));
+	closure(reference: number, early = false): void {
+		this.#body.push(early ? "G" : "F", word(reference));
 	}
 
 	object(fields: ReadonlyArray<string>, value: (index: number) => boolean): boolean {
@@ -113,6 +140,22 @@ export class ModuleData {
 			}
 		}
 		return true;
+	}
+
+	describedObject(
+		fields: ReadonlyArray<string>,
+		flags: (key: string) => number,
+		value: (index: number) => boolean,
+		guarded: boolean,
+	): boolean {
+		this.#body.push(guarded ? "P" : "D", word(fields.length));
+		for (const [index, field] of fields.entries()) {
+			if (isArrayIndex(field)) this.#body.push(word(1), word(Number(field)));
+			else this.#body.push(word(this.#intern(this.#keys, field) * 2));
+			this.#body.push(word(flags(field)));
+			if (!guarded && !value(index)) return false;
+		}
+		return !guarded || fields.every((_, index) => value(index));
 	}
 
 	save(): number {

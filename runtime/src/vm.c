@@ -815,10 +815,12 @@ MalValue mal_vm_cjs_require_wrapper(MalVm *vm, i32 id, MalValue wrapper, MalValu
             if (exports.present && exports.desc.flags == (MAL_PROPERTY_WRITABLE |
                     MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE)) {
                 prepared = true;
-                args[Exports] = mal_module_data_image(vm, image, nullptr, 0);
+                args[Exports] = mal_module_data_image(vm, image, MAL_VALUE_UNDEFINED, nullptr, 0);
                 if (vm->completion.kind != MAL_COMPLETION_THROW &&
                         !mal_object_set(module, exports_key, args[Exports])) abort();
             }
+        } else if (image->kind == MAL_MODULE_IMAGE_INITIALIZE_EXPORTS) {
+            prepared = mal_module_data_try_exports(vm, image, args[Exports], nullptr, 0);
         }
     }
     if (!prepared) {

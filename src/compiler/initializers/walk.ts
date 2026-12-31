@@ -48,6 +48,11 @@ export function walkInitialization<Value>(
 					next = truthy ? b : c;
 					break;
 				}
+				case Op.Check:
+					// An unresolved operation stops the walk before reaching its exception edge.
+					incoming = [];
+					next = b;
+					break;
 				case Op.Phi:
 					values[index] = incoming[index - start]!;
 					continue;
