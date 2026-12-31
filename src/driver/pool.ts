@@ -571,10 +571,14 @@ export class Scheduler {
 			this.#saveTraces?.get(saved.traceGeneration)?.deref()?.saved(saved);
 	}
 
-	async close(): Promise<void> {
+	/**
+	 * Ends the helpers. With `processEnds`, idle ones stay behind for the exit of the process,
+	 * which takes them at once, where joining one first frees its whole heap piece by piece.
+	 */
+	async close(processEnds = false): Promise<void> {
 		this.#closing = true;
 		this.cancelFamilies();
-		this.#handler?.stopSaving();
+		this.#handler?.close();
 		await Promise.all(
 			this.#helpers.map(
 				(helper) =>
@@ -593,9 +597,14 @@ export class Scheduler {
 			if (trace.marks.records === undefined) trace.markFamilyScheduling();
 			trace.details.workerTotals = this.#helpers.map((helper) => helper.totals);
 		}
-		// Joins every thread, also ones that failed to start or were lost.
+		// Joins every thread that doesn't stay, also ones that failed to start or were lost.
 		await Promise.all([
-			...this.#helpers.map((helper) => helper.thread.terminate()),
+			...this.#helpers.map((helper) => {
+				// Its totals are the last thing a helper sends, so nothing runs there any more.
+				if (!processEnds || helper.totals === undefined) return helper.thread.terminate();
+				helper.thread.leave();
+				return undefined;
+			}),
 			this.#inlineFamilyRun,
 		]);
 	}

@@ -430,6 +430,8 @@ export interface BuildOptions {
 	 * see what a program would gain before the `standard` limits change.
 	 */
 	readonly limits?: LimitsName;
+	/** The process ends after this build, which then doesn't wait for idle helpers to end. */
+	readonly processEnds?: boolean;
 }
 
 /** How the published executable was placed; see `BuildOptions.placement`. */
@@ -1143,8 +1145,8 @@ export class BuildSession {
 		return this.#scheduler?.takeSavedBytes() ?? 0;
 	}
 
-	async close(): Promise<void> {
-		await this.#scheduler?.close();
+	async close(processEnds = false): Promise<void> {
+		await this.#scheduler?.close(processEnds);
 		if (this.#scratch) removeBeforeProcessEnd(this.#scratch);
 	}
 }
@@ -1324,7 +1326,7 @@ export async function build(
 			withdraw(trace, destination);
 			if (ownSession) {
 				if (published) trace.stage("settle", () => active.settle(true));
-				await trace.stageAsync("shutdown", () => active.close());
+				await trace.stageAsync("shutdown", () => active.close(options.processEnds));
 			}
 			if (ownProducers) await assetProducers.close();
 		} finally {

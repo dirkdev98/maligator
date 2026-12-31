@@ -655,8 +655,13 @@ describe("a job for a module that was compiled before", () => {
 	const isStored = (text: string) =>
 		new Store(root).getRecord("bodies", keyOf(text)) !== undefined;
 
-	const blobOf = ({ key }: Compiled) =>
-		new Store(root).getRecord<{ readonly blob: string }>("bodies", key)!.blob;
+	const storedOf = ({ key }: Compiled) =>
+		new Store(root).getByteRecord<object>("bodies", key)!;
+	const storeAs = ({ key }: Compiled, module: ResidentModule) =>
+		new Store(root).putByteRecord("bodies", key, {
+			value: {},
+			bytes: encodeResident(module),
+		});
 
 	/** Compiles `text`, and leaves what is to be stored. */
 	function reply(
@@ -1382,7 +1387,7 @@ export { Tide, seal, open, count };
 				keep: true,
 				store: true,
 			});
-			const bytes = new Store(root).readBlob(blobOf(after))!;
+			const { bytes } = storedOf(after);
 			expect(new TextDecoder().decode(bytes)).not.toContain(long);
 		});
 	});
@@ -1485,7 +1490,7 @@ export { Tide, seal, open, count };
 			const worker = participant();
 			const source = `${LEAVES}total--;`;
 			const old = reply(worker, source, store(source));
-			vi.spyOn(Store.prototype, "putBlob").mockImplementation(() => {
+			vi.spyOn(Store.prototype, "putByteRecord").mockImplementation(() => {
 				throw new Error("no space left");
 			});
 			expect(save(worker)).toEqual([{ bytes: undefined }]);
@@ -1502,12 +1507,14 @@ export { Tide, seal, open, count };
 		/** An edit of `port` on a new worker, once something happened to what is stored. */
 		function afterwards(happens: (file: string) => void): Compiled {
 			const old = compile(participant(), LEAVES, { store: true });
-			const file = new Store(root).blobPath(blobOf(old));
+			const file = path.join(root, "records", "bodies", `${old.key}.json`);
 			happens(file);
 			const edit = compile(participant(), after, { stored: old.key }, old);
 			rmSync(file, { force: true, recursive: true });
 			return edit;
 		}
+		/** Where the bytes of a record start, after its digest and its envelope. */
+		const startOfBytes = (file: Buffer) => file.indexOf("\n", file.indexOf("\n") + 1) + 1;
 		/** Has the stored body of `starboard` add 3 instead of 2, in one word. */
 		function change(file: string): void {
 			const words = (text: string) => {
@@ -1520,8 +1527,9 @@ export { Tide, seal, open, count };
 			};
 			const other = words(LEAVES.replace("+ 2", "+ 3"));
 			const at = words(LEAVES).findIndex((word, index) => word !== other[index]);
-			const bytes = new Uint8Array(readFileSync(file));
-			new Int32Array(bytes.buffer, 0, other.length)[at] = other[at]!;
+			const bytes = readFileSync(file);
+			const start = startOfBytes(bytes);
+			bytes.writeInt32LE(other[at]!, start + at * Int32Array.BYTES_PER_ELEMENT);
 			chmodSync(file, 0o644);
 			writeFileSync(file, bytes);
 		}
@@ -1551,11 +1559,13 @@ export { Tide, seal, open, count };
 		});
 
 		test("takes them as they are if it doesn't check them", () => {
-			vi.spyOn(Store.prototype, "readBlob").mockImplementation(function (
+			vi.spyOn(Store.prototype, "getByteRecord").mockImplementation(function (
 				this: Store,
-				digest,
+				kind,
+				key,
 			) {
-				return readFileSync(this.blobPath(digest));
+				const file = readFileSync(path.join(this.root, "records", kind, `${key}.json`));
+				return { value: { texts: 0 }, bytes: file.subarray(startOfBytes(file)) };
 			});
 			const { work } = afterwards(change);
 			restoreChecks();
@@ -1568,18 +1578,12 @@ export { Tide, seal, open, count };
 		const before = `export function sound(x) {\n\treturn x;\n}\n${call}export function depth(x) {\n\treturn x.valueOf();\n}\n`;
 		const after = before.replace("x.valueOf()", "x.valueOf() + 1");
 		const old = compile(participant(), before, { store: true });
-		const module = decodeResident(
-			new Store(root).readBlob(blobOf(old))!,
-			new NameTable(0),
-		);
+		const module = decodeResident(storedOf(old).bytes, new NameTable(0));
 		const [sound, depth] = module.parsed.functions;
 		const body = sound!.body.slice();
 		body[Header.length]! += call.length;
 		const functions = [{ ...sound!, body }, depth!];
-		const { digest } = new Store(root).putBlob(
-			encodeResident({ ...module, parsed: { ...module.parsed, functions } }),
-		);
-		new Store(root).putRecord("bodies", old.key, { blob: digest });
+		storeAs(old, { ...module, parsed: { ...module.parsed, functions } });
 		const { outline } = compile(participant(), after, { stored: old.key }, old);
 		expect(outline).toEqual(clean(after));
 	});
@@ -1597,8 +1601,7 @@ export function sound(x) {
 		/** An edit that lowers the stored `sound` again, with another operand in its first `op`. */
 		function sounded(op: number, operand: (before: number) => number): Compiled {
 			const old = compile(participant(), before, { store: true });
-			const stored = new Store(root).readBlob(blobOf(old))!;
-			const module = decodeResident(stored, new NameTable(0));
+			const module = decodeResident(storedOf(old).bytes, new NameTable(0));
 			const [sound] = module.parsed.functions;
 			const body = sound!.body.slice();
 			const at = body.findIndex(
@@ -1606,12 +1609,7 @@ export function sound(x) {
 			);
 			body[at] = (operand(body[at]! >> 8) << 8) | op;
 			const functions = [{ ...sound!, body }];
-			const bytes = encodeResident({
-				...module,
-				parsed: { ...module.parsed, functions },
-			});
-			const { digest } = new Store(root).putBlob(bytes);
-			new Store(root).putRecord("bodies", old.key, { blob: digest });
+			storeAs(old, { ...module, parsed: { ...module.parsed, functions } });
 			return compile(participant(), after, { stored: old.key }, old);
 		}
 

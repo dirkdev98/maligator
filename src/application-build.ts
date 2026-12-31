@@ -185,6 +185,7 @@ export async function prepareApplicationBuild(
 			store: command.kind === "dev" ? residentStore(command) : compilerStoreDirectory(),
 			schedule: automaticPolicy(command.jobs),
 			stripped: true,
+			processEnds: command.kind === "build",
 			explainLinking: environment[EXPLAIN_LINKING] === "1",
 			persistence: keepsRecords ? "full" : "off",
 			// Patching reuses records and requires an image without linked C libraries.

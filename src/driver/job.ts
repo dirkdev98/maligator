@@ -69,9 +69,8 @@ type Parked = (AwaitingNames | AwaitingGraph) & {
 	readonly frontend: SourceProfile | undefined;
 };
 
-/** Which blob has a version of a module, by the key of that. */
+/** What the record of a stored version says of it, whose bytes are the version. */
 interface StoredVersion {
-	readonly blob: string;
 	/** How many texts its table has names of. */
 	readonly texts: number;
 }
@@ -677,13 +676,11 @@ export class JobHandler {
 		// The source has everything that the version could give, so nothing that is wrong with it
 		// or keeps it from being read is a reason for the job to fail.
 		try {
-			const stored = this.#store.getRecord<StoredVersion>(STORED_VERSION, storedAs);
-			if (stored === undefined || isCrowded(stored.texts)) return undefined;
-			const bytes = this.#store.readBlob(stored.blob);
-			if (bytes === undefined) return undefined;
-			const module = decodeResident(bytes, new NameTable(0));
+			const stored = this.#store.getByteRecord<StoredVersion>(STORED_VERSION, storedAs);
+			if (stored === undefined || isCrowded(stored.value.texts)) return undefined;
+			const module = decodeResident(stored.bytes, new NameTable(0));
 			if (frontend) frontend.bodies().restoredBodies += module.parsed.functions.length;
-			return { module, isRestored: true, storedAs, texts: stored.texts };
+			return { module, isRestored: true, storedAs, texts: stored.value.texts };
 		} catch {
 			return undefined;
 		}
@@ -705,6 +702,12 @@ export class JobHandler {
 		this.#saving = setImmediate(next);
 	}
 
+	/** Leaves what isn't stored yet, as the build or its session ends. */
+	close(): void {
+		this.stopSaving();
+		this.#store.closeJournal();
+	}
+
 	stopSaving(): void {
 		if (this.#saving === undefined) return;
 		clearImmediate(this.#saving);
@@ -717,11 +720,9 @@ export class JobHandler {
 		if (version === undefined) return undefined;
 		try {
 			const before = this.#store.bytesAdded;
-			const { digest } = this.#store.putBlob(encodeResident(version.module));
-			// The blob comes first, so that nothing names one that isn't there.
-			this.#store.putRecord<StoredVersion>(STORED_VERSION, version.key, {
-				blob: digest,
-				texts: version.texts,
+			this.#store.putByteRecord<StoredVersion>(STORED_VERSION, version.key, {
+				value: { texts: version.texts },
+				bytes: encodeResident(version.module),
 			});
 			return {
 				bytes: this.#store.bytesAdded - before,

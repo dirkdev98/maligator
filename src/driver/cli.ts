@@ -287,6 +287,7 @@ async function main(): Promise<number> {
 		store: values.store ?? compilerStoreDirectory(),
 		schedule,
 		persistence,
+		processEnds: command !== "watch",
 		listFamilies: values.trace !== undefined && !values["trace-brief"],
 		...(values["trace-installers"] ? { explainLinking: true } : {}),
 		...(values["trace-transport"] ? { measureTransport: true } : {}),

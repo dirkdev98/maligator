@@ -65,7 +65,7 @@ interface SiteNameText {
 const siteNameEncoder = new TextEncoder();
 const siteNameTexts = new Map<string, SiteNameText>();
 const HASHABLE_NAME_BYTES = 1 << NAME_HASH_LENGTH_BITS;
-const MAX_SITE_NAME_TEXTS = 1_024;
+const MAX_SITE_NAME_TEXTS = 8_192;
 
 /** Short names repeat across site tables. The offsets still belong to each table. */
 function siteNameText(name: string): SiteNameText {
@@ -316,7 +316,7 @@ export function layoutSites(
 			op === Op.Runtime && ir.a[index] === RESULT_READ
 				? ir.operands[ir.b[index]! + 3]!
 				: -1;
-		const projectedName = ir.op[key] === Op.String ? ir.a[key]! : -1;
+		const projectedName = key >= 0 && ir.op[key] === Op.String ? ir.a[key]! : -1;
 		const named =
 			projectedName >= 0 ||
 			op === Op.GetNamed ||
@@ -443,12 +443,15 @@ export function layoutSites(
 
 	const pool = new Map<string, { at: number; text: SiteNameText }>();
 	let poolSize = size;
-	for (const { name } of names) {
-		if (pool.has(name)) continue;
-		const text = siteNameText(name);
-		pool.set(name, { at: poolSize, text });
-		poolSize += text.bytes.length;
-	}
+	const pooled = names.map(({ name }) => {
+		let entry = pool.get(name);
+		if (entry === undefined) {
+			entry = { at: poolSize, text: siteNameText(name) };
+			pool.set(name, entry);
+			poolSize += entry.text.bytes.length;
+		}
+		return entry;
+	});
 	const noObject = hasCell ? Math.ceil(poolSize / 8) * 8 : -1;
 	const bytes = new Uint8Array(
 		Math.ceil(poolSize / 8) * 8 + (hasCell ? NO_OBJECT_SIZE : 0),
@@ -458,8 +461,8 @@ export function layoutSites(
 	const view = new DataView(bytes.buffer);
 	if (hasCell) view.setBigInt64(noObject + OBJECT_SHAPE_OFFSET, NO_SHAPE, true);
 	for (const { at, text } of pool.values()) bytes.set(text.bytes, at);
-	for (const { row, name } of names) {
-		const { at, text } = pool.get(name)!;
+	for (const [index, { at, text }] of pooled.entries()) {
+		const { row } = names[index]!;
 		view.setInt32(row, at - row, true);
 		view.setInt32(row + 4, text.encodedLength, true);
 	}

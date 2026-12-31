@@ -3058,16 +3058,6 @@ export class Forwarding {
 	};
 }
 
-/**
- * The entries of a column in an array, which can grow. A loop into an array of that length does
- * it some ten times faster than spreading or `Array.from`, which iterate a typed array.
- */
-function listOf(column: Int32Array | Float64Array): Array<number> {
-	const list = new Array<number>(column.length);
-	for (let index = 0; index < list.length; index++) list[index] = column[index]!;
-	return list;
-}
-
 /** A graph holding the operations of a compact family. A rewrite that rebuilds a block
  * can leave its original body out, so only blocks it keeps need their operation lists.
  */
@@ -3082,21 +3072,6 @@ export function toGraph(ir: FamilyIr, rebuilt?: Uint8Array): Graph {
 		for (let entry = 0; entry < body.length; entry++) body[entry] = start + entry;
 		blocks.push(body);
 		edges.push([]);
-	}
-	const { length } = ir;
-	const [op, a, b, c, position] = [
-		new Array<number>(length),
-		new Array<number>(length),
-		new Array<number>(length),
-		new Array<number>(length),
-		new Array<number>(length),
-	];
-	for (let index = 0; index < length; index++) {
-		op[index] = ir.op[index]!;
-		a[index] = ir.a[index]!;
-		b[index] = ir.b[index]!;
-		c[index] = ir.c[index]!;
-		position[index] = ir.position[index]!;
 	}
 	return {
 		name: ir.name,
@@ -3115,13 +3090,13 @@ export function toGraph(ir: FamilyIr, rebuilt?: Uint8Array): Graph {
 		signature: ir.signature,
 		contextKinds: ir.contextKinds,
 		views: ir.views,
-		op,
-		a,
-		b,
-		c,
-		position,
-		operands: listOf(ir.operands),
-		constants: listOf(ir.constants),
+		op: Array.from(ir.op),
+		a: Array.from(ir.a),
+		b: Array.from(ir.b),
+		c: Array.from(ir.c),
+		position: Array.from(ir.position),
+		operands: Array.from(ir.operands),
+		constants: Array.from(ir.constants),
 		callees: ir.callees.slice(),
 		bindings: ir.bindings.slice(),
 		closures: ir.closures.slice(),

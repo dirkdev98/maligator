@@ -135,14 +135,10 @@ function storedVersions({ store }: Program): ReadonlyArray<string> {
 		: [];
 }
 
-/** The directories stay, which a store expects of the ones that it made. */
-function evictBlobs({ store }: Program): void {
-	const blobs = readdirSync(path.join(store, "blobs"), {
-		recursive: true,
-		withFileTypes: true,
-	});
-	for (const entry of blobs)
-		if (entry.isFile()) rmSync(path.join(entry.parentPath, entry.name));
+/** The directory stays, which a store expects of the ones that it made. */
+function evictVersions(program: Program): void {
+	for (const key of storedVersions(program))
+		rmSync(path.join(program.store, "records", "bodies", `${key}.json`));
 }
 
 const LEAVES = 8;
@@ -581,7 +577,7 @@ describe("a restart after a version that was never stored", () => {
 	test("would go on from the older one, if that had the name of the newer one", async () => {
 		const { work } = await builds((program, [older, newer]) => {
 			const store = new Store(program.store);
-			store.putRecord("bodies", newer!, store.getRecord("bodies", older!));
+			store.putByteRecord("bodies", newer!, store.getByteRecord("bodies", older!)!);
 		});
 		expect(work).toMatchObject({ parsed: 2, reused: LEAVES - 1, restored: LEAVES + 1 });
 	});
@@ -679,13 +675,14 @@ describe("with helpers", () => {
 		try {
 			const built = [await build(3)];
 			afterwards(program);
+			const kept = storedVersions(program).length;
 			for (const [index, [first, last]] of [
 				[10, 8],
 				[10, 80],
 				[20, 80],
 			].entries()) {
 				program.save({ "harbour.js": harbour(first, last) });
-				built.push(await build(4 + index));
+				built.push(await build(kept + 1 + index));
 				expect(readFileSync(program.image)).toEqual(await program.cleanImage());
 			}
 			return built.map(({ work }) => work);
@@ -705,7 +702,7 @@ describe("with helpers", () => {
 	});
 
 	test("an edit parses all of them where none has a version and nothing is stored", async () => {
-		const [, first] = await edits({ perturb: 1 }, evictBlobs);
+		const [, first] = await edits({ perturb: 1 }, evictVersions);
 		expect(first).toMatchObject({
 			mode: "built",
 			parsed: LEAVES + 1,

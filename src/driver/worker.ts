@@ -71,7 +71,7 @@ function receive(message: Exclude<HelperInbound, { familyDone: unknown }>): void
 	}
 	if ("close" in message) {
 		// Nobody waits for what isn't stored yet, and the thread must not end in a write.
-		handler?.stopSaving();
+		handler?.close();
 		// Undelivered totals leave the trace without them; the coordinator still joins
 		// this thread.
 		const report: WorkerTotals = { totals: true, threadId, ...totals };

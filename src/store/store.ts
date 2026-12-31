@@ -18,6 +18,7 @@ import {
 	beginCompilerStorePins,
 	endCompilerStorePins,
 	maintainCompilerStoreAfterBuild,
+	openCompilerStorePins,
 	pinCompilerArtifacts,
 } from "../cache-management.ts";
 import { diskFullOr } from "../disk-full.ts";
@@ -208,7 +209,15 @@ export interface RecordEnvelope<T> {
 	readonly value: T;
 }
 
+/** A record that has bytes of its own, which its value describes. */
+export interface ByteRecord<T> {
+	readonly value: T;
+	readonly bytes: Uint8Array;
+}
+
 const RECORD_SCHEMA = 2;
+/** A digest and the end of its line. */
+const RECORD_HEADER = 65;
 const DIGEST = /^[0-9a-f]{64}$/;
 /**
  * How long `putLocal` waits for the file system clock: twice a Linux scheduler tick
@@ -321,6 +330,7 @@ export class Store {
 
 	/** Releases the generation's pins after its last consumer has finished. */
 	releasePins(): void {
+		this.closeJournal();
 		if (this.pins !== undefined) endCompilerStorePins(this.root, this.pins);
 	}
 
@@ -452,10 +462,10 @@ export class Store {
 
 	/**
 	 * Reads a record, or undefined when it is absent or damaged. A record file is the
-	 * SHA-256 of its JSON envelope on the first line, then the envelope; the envelope
-	 * repeats the record's kind and key, so a record copied to another address is
-	 * damage too. A damaged record is removed, so the build that recomputes it writes
-	 * it again.
+	 * SHA-256 of what follows on the first line, its JSON envelope on the second and then
+	 * the bytes of a record that has them. The envelope repeats the record's kind and key,
+	 * so a record copied to another address is damage too. A damaged record is removed, so
+	 * the build that recomputes it writes it again.
 	 */
 	getRecord<T>(kind: string, key: string): T | undefined {
 		return this.#readRecord<T>("records", kind, key)?.value;
@@ -463,6 +473,22 @@ export class Store {
 
 	putRecord<T>(kind: string, key: string, value: T): void {
 		this.#writeRecord("records", kind, key, value);
+	}
+
+	/** Like `getRecord`, for one that `putByteRecord` wrote. */
+	getByteRecord<T>(kind: string, key: string): ByteRecord<T> | undefined {
+		const record = this.#readRecord<T>("records", kind, key);
+		return record?.bytes === undefined
+			? undefined
+			: { value: record.value, bytes: record.bytes };
+	}
+
+	/**
+	 * Writes a record with bytes that only it needs. In a blob, whose name the record would
+	 * keep, they would take a second file, which costs more than writing what most modules have.
+	 */
+	putByteRecord<T>(kind: string, key: string, { value, bytes }: ByteRecord<T>): void {
+		this.#writeRecord("records", kind, key, value, bytes);
 	}
 
 	/**
@@ -538,7 +564,14 @@ export class Store {
 		area: RecordArea,
 		kind: string,
 		key: string,
-	): { value: T; boot: string | undefined; writtenNs: bigint } | undefined {
+	):
+		| {
+				value: T;
+				bytes: Uint8Array | undefined;
+				boot: string | undefined;
+				writtenNs: bigint;
+		  }
+		| undefined {
 		const file = this.#pin(this.#recordPath(area, kind, key));
 		let bytes: Buffer;
 		let identity: FileIdentity;
@@ -553,7 +586,8 @@ export class Store {
 		}
 		this.counters.recordReads++;
 		this.counters.recordBytesRead += bytes.length;
-		const envelope = decodeRecord<T>(bytes);
+		const found = splitRecord<T>(bytes);
+		const envelope = found?.envelope;
 		if (
 			envelope === undefined ||
 			envelope.schema !== RECORD_SCHEMA ||
@@ -566,12 +600,19 @@ export class Store {
 		}
 		return {
 			value: envelope.value,
+			bytes: found!.bytes,
 			boot: envelope.boot,
 			writtenNs: BigInt(identity.mtimeNs),
 		};
 	}
 
-	#writeRecord<T>(area: RecordArea, kind: string, key: string, value: T): bigint {
+	#writeRecord<T>(
+		area: RecordArea,
+		kind: string,
+		key: string,
+		value: T,
+		own?: Uint8Array,
+	): bigint {
 		const session = area === "local" ? bootSession() : undefined;
 		const envelope: RecordEnvelope<T> = {
 			schema: RECORD_SCHEMA,
@@ -580,11 +621,13 @@ export class Store {
 			...(session === undefined ? {} : { boot: session }),
 			value,
 		};
-		const json = RECORD_TEXT.encode(JSON.stringify(envelope));
-		const header = RECORD_TEXT.encode(`${sha256(json)}\n`);
-		const bytes = new Uint8Array(header.length + json.length);
-		bytes.set(header);
-		bytes.set(json, header.length);
+		const json = JSON.stringify(envelope);
+		const text = RECORD_TEXT.encode(own === undefined ? json : `${json}\n`);
+		const bytes = new Uint8Array(RECORD_HEADER + text.length + (own?.length ?? 0));
+		const signed = bytes.subarray(RECORD_HEADER);
+		signed.set(text);
+		if (own !== undefined) signed.set(own, text.length);
+		bytes.set(RECORD_TEXT.encode(`${sha256(signed)}\n`));
 		const fault =
 			area === "local"
 				? this.#takeFault("fail-local-write")
@@ -607,6 +650,21 @@ export class Store {
 	}
 
 	readonly #pinnedFiles = new Set<string>();
+	/** The journal that pins were last written to, open for the ones that follow. */
+	#journal: { readonly pins: string; readonly descriptor: number } | undefined;
+
+	closeJournal(): void {
+		if (this.#journal !== undefined) closeSync(this.#journal.descriptor);
+		this.#journal = undefined;
+	}
+
+	#journalOf(pins: string): number {
+		if (this.#journal?.pins !== pins) {
+			this.closeJournal();
+			this.#journal = { pins, descriptor: openCompilerStorePins(this.root, pins) };
+		}
+		return this.#journal.descriptor;
+	}
 
 	#pin(file: string, pins = this.pins): string {
 		this.#pinAll([file], pins);
@@ -619,7 +677,7 @@ export class Store {
 			pins === this.pins ? files.filter((file) => !this.#pinnedFiles.has(file)) : files;
 		if (unpinned.length === 0) return;
 		try {
-			pinCompilerArtifacts(this.root, unpinned, pins);
+			pinCompilerArtifacts(this.root, unpinned, this.#journalOf(pins));
 		} catch (error) {
 			throw diskFullOr(error, this.root);
 		}
@@ -891,24 +949,36 @@ function padded(length: number): number {
 }
 
 /**
- * The envelope of a record file whose JSON hashes to the digest on its first line,
+ * The envelope of a record file whose contents hash to the digest on its first line,
  * or undefined. Tools that inspect a store read records through it.
  */
-export function decodeRecord<T>(bytes: Uint8Array): RecordEnvelope<T> | undefined {
-	const newline = bytes.indexOf(0x0a);
-	if (newline !== 64) return undefined;
-	const json = bytes.subarray(newline + 1);
-	if (new TextDecoder().decode(bytes.subarray(0, newline)) !== sha256(json))
+export function decodeRecord<T>(file: Uint8Array): RecordEnvelope<T> | undefined {
+	return splitRecord<T>(file)?.envelope;
+}
+
+function splitRecord<T>(
+	file: Uint8Array,
+):
+	| { readonly envelope: RecordEnvelope<T>; readonly bytes: Uint8Array | undefined }
+	| undefined {
+	if (file.indexOf(0x0a) !== RECORD_HEADER - 1) return undefined;
+	const signed = file.subarray(RECORD_HEADER);
+	if (new TextDecoder().decode(file.subarray(0, RECORD_HEADER - 1)) !== sha256(signed))
 		return undefined;
+	// `JSON.stringify` writes a line break in a text as an escape.
+	const end = signed.indexOf(0x0a);
+	const json = end < 0 ? signed : signed.subarray(0, end);
 	let envelope: unknown;
 	try {
 		envelope = JSON.parse(new TextDecoder().decode(json));
 	} catch {
 		return undefined;
 	}
-	return envelope !== null && typeof envelope === "object"
-		? (envelope as RecordEnvelope<T>)
-		: undefined;
+	if (envelope === null || typeof envelope !== "object") return undefined;
+	return {
+		envelope: envelope as RecordEnvelope<T>,
+		bytes: end < 0 ? undefined : signed.subarray(end + 1),
+	};
 }
 
 export function isMissing(error: unknown): boolean {

@@ -733,23 +733,23 @@ export function endCompilerStorePins(store: string, name: string): void {
 	removeBeforeProcessEnd(path.join(store, ARTIFACT_READERS, name));
 }
 
-export function pinCompilerArtifacts(
-	store: string,
-	files: ReadonlyArray<string>,
-	name: string,
-): void {
+/** Opens the journal of a build for one of its participants, which closes it. */
+export function openCompilerStorePins(store: string, name: string): number {
 	if (!COMPILER_PIN_NAME.test(name)) throw new Error("invalid compiler store pin");
-	const keys = files.map((file) => artifactPinKey(store, file));
-	// A failed build can close its journal while a helper is still unwinding.
-	const descriptor = openSync(
+	// Not created: a failed build can remove its journal while a helper is still unwinding.
+	return openSync(
 		path.join(store, ARTIFACT_READERS, name),
 		constants.O_WRONLY | constants.O_APPEND,
 	);
-	try {
-		writeFileSync(descriptor, keys.map((key) => `+${key}\n`).join(""));
-	} finally {
-		closeSync(descriptor);
-	}
+}
+
+export function pinCompilerArtifacts(
+	store: string,
+	files: ReadonlyArray<string>,
+	journal: number,
+): void {
+	const keys = files.map((file) => artifactPinKey(store, file));
+	writeFileSync(journal, keys.map((key) => `+${key}\n`).join(""));
 	waitForArtifactRemoval(store, keys);
 }
 

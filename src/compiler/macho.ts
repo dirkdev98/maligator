@@ -104,15 +104,21 @@ export interface WrittenObject {
 const align = (value: number, to: number) => Math.ceil(value / to) * to;
 const encoder = new TextEncoder();
 
+const encodedVersions = new Map<string, number>();
+
 /** Encodes `major.minor.patch` as the Mach-O `xxxx.yy.zz` nibble form. */
 export function encodeVersion(version: string): number {
+	const known = encodedVersions.get(version);
+	if (known !== undefined) return known;
 	const [major = 0, minor = 0, patch = 0] = version
 		.split(".")
 		.map((part) => Number(part));
 	if (![major, minor, patch].every((part) => Number.isInteger(part) && part >= 0)) {
 		throw new Error(`invalid version ${JSON.stringify(version)}`);
 	}
-	return ((major << 16) | (minor << 8) | patch) >>> 0;
+	const encoded = ((major << 16) | (minor << 8) | patch) >>> 0;
+	encodedVersions.set(version, encoded);
+	return encoded;
 }
 
 export function writeObject(spec: ObjectSpec): WrittenObject {
@@ -294,7 +300,7 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 		locals.length,
 		defined.length - locals.length,
 		defined.length,
-		undefinedNames.length,
+		names.length - defined.length,
 	);
 
 	for (let index = 0; index < names.length; index++) {

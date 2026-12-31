@@ -1371,6 +1371,37 @@ static bool mal_vm_collection_drain_reserve(MalArrayObject *array, usize count) 
     return mal_array_object_dense_reserve(array, start + (u32) count);
 }
 
+static inline __attribute__((always_inline)) void mal_vm_typed_array_read_all(
+    MalValue *out, const byte *data, usize count, MalTypedArrayKind kind
+) {
+    for (usize at = 0; at < count; at++)
+        out[at] = mal_vm_numeric_typed_array_load_at(data, (u32) at, kind, false);
+}
+
+/** Append what a cursor has left of a typed array of Numbers. */
+static bool mal_vm_typed_array_drain(const MalIteratorObject *cursor, MalArrayObject *array) {
+    const MalTypedArrayObject *view = mal_value_to_typed_array_object(cursor->target);
+    MalTypedArraySpan span;
+    if (mal_typed_array_is_bigint(view->kind) ||
+        !mal_typed_array_object_fixed_span(view, &span)) return false;
+    usize count = cursor->index < span.length ? span.length - (usize) cursor->index : 0;
+    if (!mal_vm_collection_drain_reserve(array, count)) return false;
+    if (count == 0) return true;
+    // Numbers are no cells, and no tracer looks at the slots until the array has them.
+    MalValue *out = array->elements + array->length;
+    const byte *data = span.data + (usize) cursor->index * span.element_size;
+    switch (span.kind) {
+        case MAL_TA_UINT8: mal_vm_typed_array_read_all(out, data, count, MAL_TA_UINT8); break;
+        case MAL_TA_INT32: mal_vm_typed_array_read_all(out, data, count, MAL_TA_INT32); break;
+        case MAL_TA_FLOAT64: mal_vm_typed_array_read_all(out, data, count, MAL_TA_FLOAT64); break;
+        default: mal_vm_typed_array_read_all(out, data, count, span.kind); break;
+    }
+    array->dense_count += (u32) count;
+    array->length = array->dense_count;
+    mal_perf_collection_mutation(array);
+    return true;
+}
+
 bool mal_vm_iterator_drain_collection_scalars(
     const MalIteratorRecord *record, MalArrayObject *array
 ) {
@@ -1411,6 +1442,9 @@ bool mal_vm_iterator_drain_collection_scalars(
             mal_array_object_fresh_dense_append_reserved(array, key);
             mal_perf_collection_iteration_step(set);
         }
+    } else if (cursor->kind == MAL_ITERATOR_ARRAY_VALUES &&
+        mal_value_is_typed_array_object(cursor->target)) {
+        if (!mal_vm_typed_array_drain(cursor, array)) return false;
     } else {
         return false;
     }

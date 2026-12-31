@@ -391,7 +391,8 @@ function planPreparedFamily(
 		aliases?.direct === true ||
 		entry?.takes !== undefined ||
 		(ir === called && (calls.size > 0 || returned !== undefined || analyzed !== body));
-	if (ir.constantRefs.length === 0 && (shortens || placesCalls)) {
+	const linksConstants = ir.constantRefs.length > 0;
+	if (!linksConstants && (shortens || placesCalls)) {
 		const asksOwn =
 			placesCalls &&
 			hasFamilyFlag(ir, FamilyFlag.closures) &&
@@ -405,10 +406,8 @@ function planPreparedFamily(
 			ir = optimize(ir, { revisits });
 			lap("optimize");
 		}
-		FamilyAnalysis.verify(ir);
-		lap("verify");
 	}
-	if (ir.constantRefs.length > 0) {
+	if (linksConstants) {
 		const constants: Array<ConstantValue> = ir.constantRefs.map((ref) => {
 			const input = constantNamed(inputs.constants, readName(ref.specifier, ref.name));
 			if (!input) throw new Error(`${id}#${name}: no input for constant ${ref.name}`);
@@ -416,8 +415,6 @@ function planPreparedFamily(
 		});
 		ir = optimize(ir, { constants, revisits });
 		lap("optimize");
-		FamilyAnalysis.verify(ir);
-		lap("verify");
 	}
 	if (inputs.views !== undefined) ir = expecting(ir, viewsIn(inputs.views, source));
 	const together = ir;
@@ -457,11 +454,12 @@ function planPreparedFamily(
 	const afterObjects =
 		ir === beforeObjects ? forObjects : growthLeft(afterCalls, [[together, ir]]);
 	ir = gatherFirstStores(makeBirthsLate(ir, readsOwn || placed.made.size > 0));
-	// What doesn't suspend is only verified after the passes below, which leave most of it alone.
-	const verified = suspends ? ir : together;
 	if (ir !== together) lap("optimize");
-	if (verified !== together) {
+	// One check after the last pass covers all of them. Lowering a suspension needs its own first.
+	let verified = linksConstants || shortens || placesCalls ? undefined : together;
+	if (suspends && ir !== verified) {
 		FamilyAnalysis.verify(ir);
+		verified = ir;
 		lap("verify");
 	}
 	const resumable = lowerSuspensions(

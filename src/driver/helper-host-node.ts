@@ -46,6 +46,7 @@ export const helperHost: HelperHost = {
 			terminate: async () => {
 				await worker.terminate();
 			},
+			leave: () => void worker.unref(),
 		};
 	},
 	memory: (heapLimitMb) => ({

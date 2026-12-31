@@ -63,6 +63,8 @@ export interface HelperThread {
 	post(message: HelperInbound, transfer?: ReadonlyArray<ArrayBuffer>): void;
 	/** Ends the thread and resolves once the host joined it; also after it exited. */
 	terminate(): Promise<void>;
+	/** Lets the process end while the thread still waits for messages. */
+	leave(): void;
 }
 
 /** How helper memory is bounded on a host, recorded in the build trace. */
@@ -141,6 +143,7 @@ export function refusedHelper(error: unknown, events: HelperEvents): HelperThrea
 			throw new Error("the helper thread was never started");
 		},
 		terminate: () => Promise.resolve(),
+		leave() {},
 	};
 }
 

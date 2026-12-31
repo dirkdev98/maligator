@@ -45,7 +45,7 @@ import { leadPastBranches } from "./known-branches.ts";
 import { moduleConstantAt } from "./module-data.ts";
 import type { FoldedRecords } from "./records.ts";
 import { takeFoldedApart, takeLiteralsApart } from "./records.ts";
-import { RUNTIME, runtime } from "./runtime-operations.ts";
+import { runtime } from "./runtime-operations.ts";
 import { suspensionBetween } from "./suspend.ts";
 import { kindsByOperation, kindsIn } from "./types.ts";
 import { ANY, Type, TYPEOF_ANSWERS } from "./value-types.ts";
@@ -65,6 +65,12 @@ export interface OptimizeOptions {
 
 const TO_NUMERIC = runtime("toNumeric");
 const NUMERIC_UPDATE = runtime("numericUpdate");
+const TABLE_ELEMENT = runtime("tableElement");
+const TEMPLATE_PART = runtime("templatePart");
+const TEMPLATE_LENGTH = runtime("templateLength");
+const TEMPLATE_CONCAT = runtime("templateConcat");
+const SLOPPY_THIS = runtime("sloppyThis");
+const REQUIRE_THIS = runtime("requireThis");
 
 /** Per access by a key: the same access by a name. */
 const NAMED_ACCESS: ReadonlyMap<number, number> = new Map([
@@ -242,18 +248,17 @@ export function propagateConstants(
 				return;
 			}
 			case Op.Runtime: {
-				const name = RUNTIME[a]!.name;
 				const first = ir.operands[ir.b[index]!]!;
-				if (name === "toNumeric") {
+				if (a === TO_NUMERIC) {
 					if (state[first] === CONSTANT) lower(index, CONSTANT, Number(value[first]));
 					else if (state[first] === BOTTOM) lower(index, BOTTOM);
-				} else if (name === "numericUpdate") {
+				} else if (a === NUMERIC_UPDATE) {
 					const unit = ir.operands[ir.b[index]! + 1]!;
 					if (state[first] === TOP || state[unit] === TOP) return;
 					if (state[first] === CONSTANT && state[unit] === CONSTANT)
 						lower(index, CONSTANT, Number(value[first]) + Number(value[unit]));
 					else lower(index, BOTTOM);
-				} else if (name === "tableElement") {
+				} else if (a === TABLE_ELEMENT) {
 					const key = ir.operands[ir.b[index]! + 1]!;
 					if (state[first] === TOP || state[key] === TOP) return;
 					const found =
@@ -262,17 +267,17 @@ export function propagateConstants(
 							: undefined;
 					if (found === undefined) lower(index, BOTTOM);
 					else lower(index, CONSTANT, found.value);
-				} else if (name === "templatePart") {
+				} else if (a === TEMPLATE_PART) {
 					if (state[first] === CONSTANT) {
 						const part = value[first];
 						lower(index, CONSTANT, typeof part === "number" ? part : String(part));
 					} else if (state[first] === BOTTOM) lower(index, BOTTOM);
-				} else if (name === "templateLength" || name === "templateConcat") {
+				} else if (a === TEMPLATE_LENGTH || a === TEMPLATE_CONCAT) {
 					const start = ir.b[index]!;
 					const inputs = ir.operands.subarray(start, start + ir.c[index]!);
 					if (inputs.some((input) => state[input] === BOTTOM)) lower(index, BOTTOM);
 					else if (inputs.every((input) => state[input] === CONSTANT)) {
-						if (name === "templateLength") {
+						if (a === TEMPLATE_LENGTH) {
 							const length =
 								Number(value[first]) +
 								String(value[inputs[1]!]).length +
@@ -635,30 +640,30 @@ class Rewriting {
 
 	#simplifyConversion(index: number): void {
 		const { ir, blockOf } = this.#analysis;
-		const { name } = RUNTIME[ir.a[index]!]!;
+		const code = ir.a[index]!;
 		if (
-			name !== "templatePart" &&
-			name !== "toNumeric" &&
-			name !== "numericUpdate" &&
-			name !== "sloppyThis" &&
-			name !== "requireThis"
+			code !== TEMPLATE_PART &&
+			code !== TO_NUMERIC &&
+			code !== NUMERIC_UPDATE &&
+			code !== SLOPPY_THIS &&
+			code !== REQUIRE_THIS
 		)
 			return;
 		const first = ir.b[index]!;
 		const input = ir.operands[first]!;
 		const kinds = this.#analysis.kindsIn(input, blockOf[index]!);
-		if (name === "sloppyThis" || name === "requireThis") {
+		if (code === SLOPPY_THIS || code === REQUIRE_THIS) {
 			// What a `new` or a `super()` made, or an object that a method is called on.
 			if (kinds === Type.object) this.#replace(index, this.#find(input));
 			return;
 		}
-		if (name === "templatePart") {
+		if (code === TEMPLATE_PART) {
 			if ((kinds & ~(Type.number | Type.string)) === 0)
 				this.#replace(index, this.#find(input));
 			return;
 		}
 		if (kinds !== Type.number) return;
-		if (name === "toNumeric") {
+		if (code === TO_NUMERIC) {
 			this.#replace(index, this.#find(input));
 			return;
 		}
