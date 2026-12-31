@@ -656,23 +656,26 @@ static usize mal_vm_bytes_before(const MalRuntimeImage *program) {
 
 /* `length` zeroed bytes with byte `before` at MAL_VM_ADDRESS_LOW, or null. */
 static byte *mal_vm_map(usize before, usize length) {
-    const int access = PROT_READ | PROT_WRITE, kind = MAP_PRIVATE | MAP_ANON;
-    byte *any = mmap(nullptr, length, access, kind, -1, 0);
-    if (any == MAP_FAILED) return nullptr;
-    munmap(any, length);
-    // One address in each 4 GB will do. Those around where the system puts a mapping are in the
-    // range that this processor has, and as random as it makes them.
-    const i64 middle = (i64) ((uptr) any >> 32);
-    for (i64 distance = 0; distance < 1 << 15; distance++) {
-        for (i64 side = -1; side <= 1; side += 2) {
-            const i64 high = middle + side * distance;
-            if (high <= 0) continue;
-            byte *wanted = (byte *) (((uptr) high << 32 | MAL_VM_ADDRESS_LOW) - before);
-            byte *bytes = mmap(wanted, length, access, kind, -1, 0);
-            if (bytes == wanted) return bytes;
-            if (bytes != MAP_FAILED) munmap(bytes, length);
-        }
+    byte *bytes = mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (bytes == MAP_FAILED) return nullptr;
+    // One address in each 4 GB will do. Where the system puts a mapping by itself is in the range
+    // that this processor has, and as random as it makes that.
+    for (uptr high = (uptr) bytes >> 32; high > 0 && high < 1 << 16;) {
+        munmap(bytes, length);
+        byte *wanted = (byte *) ((high << 32 | MAL_VM_ADDRESS_LOW) - before);
+        bytes = mmap(wanted, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (bytes == wanted) return bytes;
+        if (bytes == MAP_FAILED) return nullptr;
+#ifdef __APPLE__
+        // It is the first room above `wanted`, past all that a process can't have.
+        const uptr next = (uptr) bytes >> 32;
+        high = next > high ? next : high + 1;
+#else
+        // Mappings start at the top.
+        high--;
+#endif
     }
+    munmap(bytes, length);
     return nullptr;
 }
 
