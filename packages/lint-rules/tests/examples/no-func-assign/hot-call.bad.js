@@ -1,4 +1,4 @@
-// `vector` is reassigned below, so every call of it stays a call and allocates its result.
+// `vector` is reassigned below, so every call of it checks which function it reaches.
 function vector(x) {
 	return { x, y: 1 };
 }

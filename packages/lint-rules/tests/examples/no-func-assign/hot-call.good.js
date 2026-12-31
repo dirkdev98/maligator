@@ -1,4 +1,4 @@
-// `vector` always is the declared function, so the loop needs neither a call nor an object.
+// `vector` always is the declared function, so the loop needs neither a check nor a call.
 function vector(x) {
 	return { x, y: 1 };
 }

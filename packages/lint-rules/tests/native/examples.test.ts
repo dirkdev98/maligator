@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,6 +19,9 @@ const ROUNDS = 10_000;
 /** How the symbol of an entry that takes Numbers ends, after its escaped colon. */
 const NUMBERS_ENTRY = "_3anumbers";
 
+/** How the symbol of a file's top-level code ends. */
+const MODULE_CODE = "_3cmodule_3e";
+
 interface Run {
 	status: number | null;
 	stdout: string;
@@ -28,14 +32,14 @@ interface Run {
 	shapeMisses: number;
 	/** Shapes created after startup: one per new key path. */
 	shapeCreates: number;
-	/** Objects with named keys allocated on the heap. */
-	objects: number;
 	argumentsObjects: number;
 	/** Functions with an entry for calls that are known to reach them, which takes Numbers. */
 	directEntries: Array<string>;
 	arrays: number;
 	/** Host installers the linked binary defines. */
 	installers: Array<string>;
+	/** Bytes of machine code for the top-level code of the file. */
+	moduleCode: number;
 }
 
 function counter(stderr: string, line: string, name: string): number {
@@ -43,10 +47,30 @@ function counter(stderr: string, line: string, name: string): number {
 	return Number(found.match(new RegExp(`(?:^|\\s)${name}=(\\d+)`))?.[1] ?? 0);
 }
 
-function linkedSymbols(binary: string): Array<string> {
-	return execFileSync("nm", ["-g", "-U", binary], { encoding: "utf8" })
+interface LinkedSymbol {
+	address: number;
+	name: string;
+}
+
+/** The global symbols that the binary defines, by address. */
+function linkedSymbols(binary: string): Array<LinkedSymbol> {
+	return execFileSync("nm", ["-g", "-n", "-U", binary], { encoding: "utf8" })
+		.trimEnd()
 		.split("\n")
-		.map((line) => line.trim().split(/\s+/).at(-1)?.replace(/^_/u, "") ?? "");
+		.map((line) => {
+			const parts = line.trim().split(/\s+/);
+			return {
+				address: Number.parseInt(parts[0]!, 16),
+				name: parts.at(-1)!.replace(/^_/u, ""),
+			};
+		});
+}
+
+/** Mach-O has no symbol sizes, so a function ends where the next symbol starts. */
+function moduleCodeSize(symbols: Array<LinkedSymbol>): number {
+	const index = symbols.findIndex(({ name }) => name.endsWith(MODULE_CODE));
+	assert(index !== -1 && index + 1 < symbols.length, "no top-level code");
+	return symbols[index + 1]!.address - symbols[index]!.address;
 }
 
 function run(file: string, collectSymbols: boolean): Run {
@@ -64,6 +88,7 @@ function run(file: string, collectSymbols: boolean): Run {
 		encoding: "utf8",
 	});
 	const symbols = collectSymbols ? linkedSymbols(built.binaryPath) : [];
+	const names = symbols.map(({ name }) => name);
 	const ic = (name: string) => counter(result.stderr, "[perf-ic-stats]", name);
 	return {
 		status: result.status,
@@ -79,15 +104,15 @@ function run(file: string, collectSymbols: boolean): Run {
 			.map(ic)
 			.reduce((total, count) => total + count, 0),
 		shapeCreates: counter(result.stderr, "[perf-shape-transition-stats]", "creates"),
-		objects: counter(result.stderr, "[perf-allocation-stats]", "shaped_objects"),
 		argumentsObjects: counter(result.stderr, "[perf-arguments-stats]", "objects"),
-		directEntries: symbols.filter((symbol) => symbol.endsWith(NUMBERS_ENTRY)),
+		directEntries: names.filter((name) => name.endsWith(NUMBERS_ENTRY)),
 		arrays: counter(
 			result.stderr,
 			"[perf-collection-profile] kind=array ",
 			"allocations",
 		),
-		installers: symbols.filter((symbol) => symbol.startsWith("mal_host_install_")),
+		installers: names.filter((name) => name.startsWith("mal_host_install_")),
+		moduleCode: collectSymbols ? moduleCodeSize(symbols) : 0,
 	};
 }
 
@@ -112,7 +137,7 @@ function shapeGrowth(bad: Run, good: Run): void {
 }
 
 function perRoundCost(
-	field: "objects" | "argumentsObjects" | "arrays",
+	field: "argumentsObjects" | "arrays",
 ): (bad: Run, good: Run) => void {
 	return (bad, good) => {
 		behavesLikeNode(bad);
@@ -131,6 +156,13 @@ function unknownCallee(method: string): (bad: Run, good: Run) => void {
 		expect(bad.directEntries.filter(isOfMethod)).toEqual([]);
 		expect(good.directEntries.filter(isOfMethod)).not.toEqual([]);
 	};
+}
+
+/** Every call of the bad form needs a check and a second path, next to the same work. */
+function checkedCalls(bad: Run, good: Run): void {
+	behavesLikeNode(bad);
+	expect(bad.nodeStdout).toBe(good.nodeStdout);
+	expect(bad.moduleCode).toBeGreaterThan(good.moduleCode);
 }
 
 /** The bad form links the complete process installer, which neither form needs. */
@@ -160,7 +192,7 @@ const costs: Record<string, (bad: Run, good: Run) => void> = {
 	"no-class-assign": unknownCallee("toKelvin"),
 	"no-delete-property": shapeMisses,
 	"no-dynamic-global-access": extraInstallers,
-	"no-func-assign": perRoundCost("objects"),
+	"no-func-assign": checkedCalls,
 	"no-function-source": differsFromNode,
 	"no-primordial-mutation": rejectedAtRuntime,
 	"no-sparse-arrays": perRoundCost("arrays"),
@@ -168,6 +200,13 @@ const costs: Record<string, (bad: Run, good: Run) => void> = {
 	"prefer-rest-params": perRoundCost("argumentsObjects"),
 	"strict-commonjs": perRoundCost("argumentsObjects"),
 };
+
+/** The rules whose cost shows in the linked binary. */
+const readsSymbols = new Set([
+	"no-class-assign",
+	"no-dynamic-global-access",
+	"no-func-assign",
+]);
 
 const pairs = readdirSync(examples).flatMap((rule) =>
 	readdirSync(path.join(examples, rule)).flatMap((file) => {
@@ -185,8 +224,7 @@ describe("documented examples compiled by Maligator", () => {
 			const cost = costs[rule];
 			expect(cost, `no cost check for ${rule}`).toBeDefined();
 			const directory = path.join(examples, rule);
-			const collectSymbols =
-				rule === "no-class-assign" || rule === "no-dynamic-global-access";
+			const collectSymbols = readsSymbols.has(rule);
 			const good = run(
 				path.join(directory, `${example}.good${extension}`),
 				collectSymbols,

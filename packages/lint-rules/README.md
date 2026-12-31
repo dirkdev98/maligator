@@ -24,10 +24,11 @@ and these Oxlint rules:
 - `import/no-dynamic-require` for `require()` and `import()`. In the default build,
   computed names resolve only to modules linked into the program. With
   `engine.eval: true`, these calls can also load modules from disk.
-- `no-func-assign`. A call of a function that is reassigned somewhere is never inlined,
-  so an object it returns is allocated. Keep the declaration stable and use a separate
-  `let` binding where the function can change. Passing the function on, such as to
-  `map`, costs the same either way.
+- `no-func-assign`. A call of a function that is reassigned somewhere first checks which
+  function it reaches, and has a second path for any other function and any result. In a
+  hot loop that can cost several times the work of a small function. Keep the declaration
+  stable and use a separate `let` binding where the function can change. Passing the
+  function on, such as to `map`, costs the same either way.
 - `no-class-assign`. A call of a static method normally goes straight to the method of the
   declared class, which can be inlined or take its numbers as they are, and `new` can run
   a copy of the constructor in place. Once another class can take its place, each call and
