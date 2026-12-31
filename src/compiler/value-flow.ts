@@ -815,11 +815,11 @@ class FlowReader {
 					use.result === undefined ? 0 : this.#fateOf([use.result], 0, true),
 				);
 			else if (use.kind === "=" && use.name === "exports") {
-				if (use.body === wrapper && ir.op[use.index] === Op.SetNamed) {
+				if (use.body === wrapper && isNamedStore(ir.op[use.index]!)) {
 					const members = this.#ownExports(wrapper, ir.c[use.index]!);
 					if (members !== undefined && !this.#changesExports)
 						for (const [name, value] of members) {
-							const prediction = this.#exportPrediction(ir, value);
+							const prediction = this.#exportPrediction(ir, value - base);
 							if (prediction !== undefined) this.#commonJSExports.set(name, prediction);
 						}
 				}
@@ -849,24 +849,40 @@ class FlowReader {
 		return loads;
 	}
 
+	/**
+	 * A name keeps a prediction when one store alone gives it a value that is known. What
+	 * TypeScript puts first, `exports.a = exports.b = void 0`, only counts for a name that gets
+	 * no other. The stores come here in no particular order.
+	 */
 	#predictExports(wrapper: Body, originals: ReadonlyArray<Value>): void {
+		const { ir } = wrapper;
+		const emptied = new Set<string>();
+		const stored = new Map<string, CommonJSExportPrediction | undefined>();
 		for (const use of this.#follow(originals)) {
 			if (use.kind !== "=") continue;
 			if (use.body !== wrapper) {
 				this.#changesExports = true;
-				break;
+				return;
 			}
-			const { ir } = wrapper;
-			const value = ir.c[use.index]!;
-			const prediction = this.#exportPrediction(ir, value);
-			if (
-				prediction !== undefined &&
-				(ir.op[value] !== Op.Undefined || !this.#commonJSExports.has(use.name))
-			)
-				this.#commonJSExports.set(use.name, prediction);
-			else if (ir.op[value] !== Op.Undefined) this.#commonJSExports.delete(use.name);
+			// `Object.defineProperty(exports, …)` stores as well.
+			const value = isNamedStore(ir.op[use.index]!) ? ir.c[use.index]! : undefined;
+			if (value !== undefined && ir.op[value] === Op.Undefined) emptied.add(use.name);
+			else
+				stored.set(
+					use.name,
+					value === undefined || stored.has(use.name)
+						? undefined
+						: this.#exportPrediction(ir, value),
+				);
 		}
-		if (this.#changesExports) this.#commonJSExports.clear();
+		for (const name of emptied)
+			if (!stored.has(name))
+				this.#commonJSExports.set(name, {
+					kind: "constant",
+					value: encodeConstant(undefined),
+				});
+		for (const [name, prediction] of stored)
+			if (prediction !== undefined) this.#commonJSExports.set(name, prediction);
 	}
 
 	#constant(ir: FamilyIr, value: number) {

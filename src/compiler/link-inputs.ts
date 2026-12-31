@@ -315,12 +315,121 @@ function linkCommonJSReads(
 		else at.push(member);
 	}
 	const uses = new Uint32Array(graph.op.length);
-	for (const block of graph.blocks)
+	const predecessors = new Uint32Array(graph.blocks.length);
+	for (const block of graph.blocks) {
 		for (const index of block)
 			forEachValueOperand(graph, index, (value) => uses[value]!++);
+		const last = block.at(-1)!;
+		const code = graph.op[last]!;
+		if (code === Op.Jump) predecessors[graph.a[last]!]!++;
+		else if (code === Op.Branch || code === Op.Check) {
+			predecessors[graph.b[last]!]!++;
+			predecessors[graph.c[last]!]!++;
+		}
+	}
+	/** The known member that the `reads` operations from `at` on read. */
+	const memberAt = (operations: ReadonlyArray<number>, at: number) => {
+		const index = operations[at]!;
+		if (graph.op[index] !== Op.GetNamed) return undefined;
+		const name = graph.names[graph.b[index]!]!;
+		const nested = operations[at + 1]!;
+		if (
+			uses[index] === 1 &&
+			graph.op[nested] === Op.GetNamed &&
+			graph.a[nested] === index
+		) {
+			const inner = graph.names[graph.b[nested]!]!;
+			const entry = sites
+				.get(graph.position[nested]!)
+				?.find((one) => one.name === inner && one.outer?.name === name);
+			if (entry !== undefined) return { entry, reads: 2 };
+		}
+		const entry = sites
+			.get(graph.position[index]!)
+			?.find((one) => one.name === name && one.outer === undefined);
+		return entry === undefined ? undefined : { entry, reads: 1 };
+	};
+	/** Compares a member as `comparison` does with the value that it reads now, `read`. */
+	const compareMember = (
+		into: Appender,
+		{ entry }: NonNullable<ReturnType<typeof memberAt>>,
+		comparison: number,
+		read: number,
+	): number => {
+		const value = into.constant(predictedValue(entry));
+		const [left, right] = [graph.a[comparison]!, graph.b[comparison]!];
+		return into.add(
+			graph.op[comparison]!,
+			left === read ? value : left,
+			right === read ? value : right,
+		);
+	};
+	const followed = new Set<number>();
+	/** Where the reads of a block start that has `receiver`, or reads the binding of it again. */
+	const readsFrom = (operations: ReadonlyArray<number>, receiver: number): number => {
+		const first = operations[0]!;
+		if (graph.op[first] === Op.GetNamed) return graph.a[first] === receiver ? 0 : -1;
+		const code = graph.op[receiver];
+		return (code === Op.CaptureRead || code === Op.ModuleRead) &&
+			graph.op[first] === code &&
+			graph.a[first] === graph.a[receiver] &&
+			graph.b[first] === graph.b[receiver] &&
+			graph.c[first] === graph.c[receiver] &&
+			uses[first] === 1 &&
+			graph.a[operations[1]!] === first
+			? 1
+			: -1;
+	};
+	/**
+	 * Copies the comparisons that follow the `no` of `branch`, as the next cases of a `switch` do.
+	 * Nothing runs in between, so what the guard holds for `receiver` is so for all of them. The
+	 * copies compare with constants alone, which can become a search. The blocks themselves stay
+	 * behind for when the guard doesn't hold.
+	 */
+	const followCases = (
+		branch: number,
+		receiver: number,
+		body: string,
+		isFresh: boolean,
+	) => {
+		for (;;) {
+			// Any other comparison can run code of the program, which can change a member.
+			const asked = graph.op[graph.a[branch]!];
+			if (asked !== Op.StrictEq && asked !== Op.StrictNe) return;
+			const next = graph.c[branch]!;
+			const operations = graph.blocks[next]!;
+			const start = readsFrom(operations, receiver);
+			if (start < 0 || (start > 0 && !isFresh) || predecessors[next] !== 1) return;
+			const member = memberAt(operations, start);
+			if (member?.entry.body !== body) return;
+			const [read, comparison, exit, ...others] = operations.slice(
+				start + member.reads - 1,
+			) as [number, number, number, ...Array<number>];
+			if (
+				others.length > 0 ||
+				!comparesOnly(graph, uses, read, comparison) ||
+				uses[comparison] !== 1 ||
+				graph.op[exit] !== Op.Branch ||
+				graph.a[exit] !== comparison
+			)
+				return;
+			followed.add(next);
+			const copy: Array<number> = [];
+			graph.c[branch] = graph.blocks.push(copy) - 1;
+			graph.edges.push([]);
+			const into = new Appender(graph, copy, graph.position[comparison]!);
+			branch = into.add(
+				Op.Branch,
+				compareMember(into, member, comparison, read),
+				graph.b[exit],
+				graph.c[exit],
+			);
+		}
+	};
 	const unknown = { isPrimitive: () => false, mayBeString: () => true };
 	const originalBlocks = graph.blocks.length;
 	for (let block = 0; block < originalBlocks; block++) {
+		if (followed.has(block)) continue;
 		const operations = graph.blocks[block]!;
 		if (graph.op[operations.at(-1)!] === Op.Check) continue;
 		// Parameters must stay in the block that receives the incoming arguments.
@@ -340,27 +449,14 @@ function linkCommonJSReads(
 					proof = undefined;
 				continue;
 			}
-			const name = graph.names[graph.b[index]!]!;
-			const nested = operations[at + 1]!;
-			const nestedEntry =
-				uses[index] === 1 && graph.op[nested] === Op.GetNamed && graph.a[nested] === index
-					? sites
-							.get(graph.position[nested]!)
-							?.find(
-								(entry) =>
-									entry.name === graph.names[graph.b[nested]!]! &&
-									entry.outer?.name === name,
-							)
-					: undefined;
-			const entry =
-				nestedEntry ??
-				sites
-					.get(graph.position[index]!)
-					?.find((entry) => entry.name === name && entry.outer === undefined);
-			if (entry === undefined) {
+			const member = memberAt(operations, at);
+			if (member === undefined) {
 				proof = undefined;
 				continue;
 			}
+			const { entry, reads } = member;
+			// Whatever ran since an earlier read of the binding may have changed it.
+			const isFresh = operations[at - 1] === graph.a[index];
 			const head =
 				current === block
 					? operations.slice(start, at)
@@ -394,47 +490,33 @@ function linkCommonJSReads(
 			}
 			before.add(Op.Branch, proof.same, hit, miss);
 			const old = ordinary.add(Op.GetNamed, receiver, graph.b[index], graph.c[index]);
-			let selected: number;
-			let fallback = old;
-			if (entry.outer !== undefined && entry.prediction.kind === "object") {
-				fallback = new Appender(graph, slow, graph.position[nested]!).add(
-					Op.GetNamed,
-					old,
-					graph.b[nested],
-					graph.c[nested],
-				);
-				selected = read.constant(
-					decodeConstant(entry.prediction.fields.find(([key]) => key === entry.name)![1]),
-				);
-				at++;
-			} else if (entry.prediction.kind === "constant") {
-				selected = read.constant(decodeConstant(entry.prediction.value));
-			} else throw new Error("Missing CommonJS field for literal prediction");
+			const nested = operations[at + 1]!;
+			let fallback =
+				reads === 1
+					? old
+					: new Appender(graph, slow, graph.position[nested]!).add(
+							Op.GetNamed,
+							old,
+							graph.b[nested],
+							graph.c[nested],
+						);
+			at += reads - 1;
 
 			// A literal read that feeds an adjacent comparison can give the
 			// comparison its constant on a hit, without a phi hiding it from folding.
 			const readValue = operations[at]!;
 			const comparison = operations[at + 1]!;
-			const compareOp = graph.op[comparison]!;
-			if (
-				uses[readValue] === 1 &&
-				isComparison(compareOp) &&
-				(graph.a[comparison] === readValue || graph.b[comparison] === readValue)
-			) {
-				const left = graph.a[comparison]!;
-				const right = graph.b[comparison]!;
-				selected = read.add(
-					compareOp,
-					left === readValue ? selected : left,
-					right === readValue ? selected : right,
-				);
+			let selected: number;
+			if (comparesOnly(graph, uses, readValue, comparison)) {
+				selected = compareMember(read, member, comparison, readValue);
+				const [left, right] = [graph.a[comparison]!, graph.b[comparison]!];
 				fallback = ordinary.add(
-					compareOp,
+					graph.op[comparison]!,
 					left === readValue ? fallback : left,
 					right === readValue ? fallback : right,
 				);
 				at++;
-			}
+			} else selected = read.constant(predictedValue(entry));
 			const exit = operations[at + 1]!;
 			if (
 				at + 2 === operations.length &&
@@ -444,10 +526,11 @@ function linkCommonJSReads(
 			) {
 				const yes = graph.b[exit]!;
 				const no = graph.c[exit]!;
-				read.add(Op.Branch, selected, yes, no);
+				const branch = read.add(Op.Branch, selected, yes, no);
 				ordinary.add(Op.Branch, fallback, yes, no);
 				graph.blocks.pop();
 				graph.edges.pop();
+				followCases(branch, receiver, entry.body, isFresh);
 				start = operations.length;
 				break;
 			}
@@ -464,6 +547,33 @@ function linkCommonJSReads(
 		}
 		if (current !== block) graph.blocks[current]!.push(...operations.slice(start));
 	}
+}
+
+/** The constant that a CommonJS module most likely left in the member that `entry` is about. */
+function predictedValue({
+	name,
+	outer,
+	prediction,
+}: NonNullable<FamilyInputs["requiredMembers"]>[number]): ConstantValue {
+	if (outer === undefined && prediction.kind === "constant")
+		return decodeConstant(prediction.value);
+	if (outer !== undefined && prediction.kind === "object")
+		return decodeConstant(prediction.fields.find(([key]) => key === name)![1]);
+	throw new Error("Missing CommonJS field for literal prediction");
+}
+
+/** Whether `comparison` compares with `read`, of which there is no other use. */
+function comparesOnly(
+	graph: Graph,
+	uses: Uint32Array,
+	read: number,
+	comparison: number,
+): boolean {
+	return (
+		uses[read] === 1 &&
+		isComparison(graph.op[comparison]!) &&
+		(graph.a[comparison] === read || graph.b[comparison] === read)
+	);
 }
 
 /** Writes operands down and returns where they start. */
