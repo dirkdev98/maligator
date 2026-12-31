@@ -81,6 +81,19 @@ export function registerPool(
 	};
 }
 
+/** `registers` without the general `register`, for something that isn't a value. */
+export function withoutGeneral(registers: RegisterFile, register: number): RegisterFile {
+	const { all, kept } = registers.general;
+	const lost = all.filter((other) => !kept.includes(other) && other !== register);
+	return {
+		...registers,
+		general: registerPool(
+			lost,
+			kept.filter((other) => other !== register),
+		),
+	};
+}
+
 /** Whether a value at `location` is in a register that a call may change. */
 export function lostInCalls(
 	{ general, double }: RegisterFile,

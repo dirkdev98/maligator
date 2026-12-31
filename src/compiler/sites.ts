@@ -412,6 +412,7 @@ export function layoutSites(
 		switch (ir.op[index]) {
 			case Op.GetNamed:
 			case Op.LengthRead:
+			case Op.KeptRead:
 			case Op.AccessorRead:
 			case Op.SetNamed:
 			case Op.SetNamedSloppy:

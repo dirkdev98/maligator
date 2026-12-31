@@ -315,3 +315,54 @@ function onThis() {
 	return sum;
 }
 console.log(onThis.call(plain), onThis.call(new Units(3)), onThis.call(wide));
+
+// The inner loop compares one unit of the outer string with all of a list.
+function countSame(text, list, from, to) {
+	let same = 0;
+	for (let i = from; i < to; i++) {
+		for (let j = 0; j < list.length; j++) {
+			if (text.charCodeAt(i) === list[j]) same++;
+			if (list[j] > text.charCodeAt(i)) same += 0.5;
+		}
+	}
+	return same;
+}
+function countWithin(text, list) {
+	let same = 0;
+	for (let i = 0; i < text.length; i++) {
+		for (let j = 0; j < list.length; j++) {
+			try {
+				if (text.charCodeAt(i) === list[j]) same++;
+				else same += list[j];
+			} catch (error) {
+				same += error.name.length;
+			}
+		}
+	}
+	return same;
+}
+const unitsOf = (text) => Array.from(text, (_, index) => text.charCodeAt(index));
+let asked = 0;
+const asking = {
+	valueOf() {
+		asked++;
+		return 98;
+	},
+};
+for (const text of ["abcabc", "\u0100b\uffff", "", new String("abc")])
+	for (const list of [
+		unitsOf("abcxyz"),
+		[97, "98", 99.5, NaN, undefined, null],
+		[97, asking, 98n, 97],
+		[],
+	]) {
+		console.log(
+			countSame(text, list, 0, text.length),
+			countSame(text, list, 2, 9),
+			asked,
+		);
+		console.log(countSame(text, list, -2, 2));
+	}
+for (const text of ["abcabc", "\u0100b\uffff"])
+	for (const list of [unitsOf("abz"), [1, "2", asking], [Symbol.iterator, 97], [1n]])
+		console.log(countWithin(text, list), asked);

@@ -554,7 +554,8 @@ test.each<readonly [string, body: string, once: ReadonlyArray<boolean>]>([
 		"if (i & 1) sum += held.gain",
 		[false],
 	],
-	["of what it reads there on every turn", "sum += held.inner.gain * i", [true, false]],
+	["of what a field of it keeps once", "sum += held.inner.gain * i", [true, true]],
+	["of what it reads there on every turn", "sum += given[i].gain", [false]],
 ])("a loop over fields tests the shape %s", (_, body, once) => {
 	expect(testedOnce(ofFields(body))).toEqual(once);
 });
@@ -636,14 +637,12 @@ test("the guard asks once about an object, however often the loop reads the vari
 	expect(count(ir, Op.IsView)).toBe(1);
 });
 
-test("the guard finds an integer where a key counts from what the function is given", () => {
+test("a loop asks once ahead of it about each integer that a key counts from", () => {
 	const source = (key: string) => `export function use(a, from, by) {
-	let sum = 0
-	for (let i = from; i < a.length; i++) sum += a[${key}]
-	return sum
+	for (let i = from; i < a.length; i++) a[${key}] = 0
 }`;
 	const integers = (key: string) =>
-		count(planUse({ "main.js": source(key) }).ir, Op.Int32Of);
+		count(planUse({ "main.js": source(key) }).ir, Op.Int32Of, Op.GuessNumber);
 	expect(integers("i")).toBe(1);
 	expect(integers("i + by")).toBe(2);
 });

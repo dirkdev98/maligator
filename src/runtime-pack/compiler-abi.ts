@@ -13,6 +13,7 @@ import {
 	nativeIdentity,
 } from "../compiler/builtins.ts";
 import { Op, ResumeMode, Suspension } from "../compiler/ir.ts";
+import { Reach } from "../compiler/machine.ts";
 import type { Machine, MachineCode } from "../compiler/machine.ts";
 import {
 	Effect,
@@ -509,7 +510,7 @@ function perPack(
 ): ReadonlyArray<string> {
 	const arm64 = (realms: boolean) =>
 		emit((body) => {
-			const asm = new Arm64Machine(false, false);
+			const asm = new Arm64Machine(Reach.short, false);
 			body(asm, { roles: arm64Roles, float16: true, realms });
 			return arm64Assembly(asm.finish());
 		});

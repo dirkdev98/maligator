@@ -162,7 +162,7 @@ console.log(child.kind, child.measure(), child instanceof Base)
 `,
 	},
 	"a method called on its class's instance": {
-		"main.js": `class Box { measure(by) { return parseInt(this.size * by) } }
+		"main.js": `class Box { measure(by) { try { return parseInt(this.size * by) } catch { return 0 } } }
 const box = new Box()
 box.size = Number(process.argv[2])
 function report(by) { return box.measure(by) }

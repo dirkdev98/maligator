@@ -4,6 +4,7 @@ import {
 	isBinary,
 	isComparison,
 	isGuardedCall,
+	keepsBigInt,
 	LAST_OP,
 	mayThrow,
 	Op,
@@ -133,7 +134,7 @@ const OPERATIONS = (() => {
 	effects[Op.ViewRead] = effects[Op.GetElement]!;
 	effects[Op.ViewWrite] = effects[Op.SetElement]!;
 	effects[Op.LengthRead] = effects[Op.AccessorRead] = effects[Op.GetNamed]!;
-	effects[Op.FieldRead] = effects[Op.GetNamed]!;
+	effects[Op.FieldRead] = effects[Op.KeptRead] = effects[Op.GetNamed]!;
 	effects[Op.MethodRead] = effects[Op.GetNamed]!;
 	effects[Op.FieldWrite] = effects[Op.SetNamed]!;
 	// Assigning an uninitialized binding throws a new ReferenceError.
@@ -176,6 +177,7 @@ const OPERATIONS = (() => {
 				Op.Runtime,
 				Op.Neg,
 				Op.BitNot,
+				Op.ToNumber,
 				Op.Add,
 				Op.Sub,
 				Op.Mul,
@@ -206,6 +208,7 @@ const OPERATIONS = (() => {
 				Op.AccessorRead,
 				Op.AccessorCall,
 				Op.FieldRead,
+				Op.KeptRead,
 				Op.MethodRead,
 				Op.GuessNumber,
 			],
@@ -350,7 +353,7 @@ function entersFunction(op: number): boolean {
  * field that a write adds belongs to an object that somebody made.
  */
 function allocatesByData(
-	ir: Pick<FamilyIr, "op" | "a" | "b">,
+	ir: Pick<FamilyIr, "op" | "a" | "b" | "c">,
 	types: ArrayLike<number>,
 	index: number,
 ): boolean {
@@ -362,7 +365,7 @@ function allocatesByData(
 		if (isComparison(op)) return false;
 		const [a, b] = [ir.a[index]!, ir.b[index]!];
 		return (
-			(mayBe(a, Type.bigint) && mayBe(b, Type.bigint)) ||
+			(mayBe(a, Type.bigint) && (mayBe(b, Type.bigint) || keepsBigInt(ir, index))) ||
 			(op === Op.Add && (mayBe(a, Type.string) || mayBe(b, Type.string)))
 		);
 	}
@@ -509,6 +512,7 @@ const BRIEF: ReadonlySet<number> = new Set([
 	Op.AccessorCall,
 	Op.Fields,
 	Op.FieldRead,
+	Op.KeptRead,
 	Op.FieldWrite,
 ]);
 

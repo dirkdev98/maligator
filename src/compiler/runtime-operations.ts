@@ -374,7 +374,7 @@ const UNINITIALIZED: OperationPath = {
 };
 
 /** ToNumeric gives a BigInt only for a BigInt, or for what an object converts to. */
-function numeric(input: number): number {
+export function numeric(input: number): number {
 	return (
 		((input & ~(Type.bigint | Type.symbol)) !== 0 ? Type.number : 0) |
 		((input & (Type.bigint | Type.object)) !== 0 ? Type.bigint : 0)
@@ -382,7 +382,7 @@ function numeric(input: number): number {
 }
 
 /** An update keeps the type of the numeric value it changes. */
-function sameNumeric(input: number): number {
+export function sameNumeric(input: number): number {
 	return input & (Type.number | Type.bigint);
 }
 

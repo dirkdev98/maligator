@@ -10,6 +10,7 @@ import {
 	hasFamilyFlag,
 	hasLiterals,
 	isBinary,
+	keepsBigInt,
 	isComparison,
 	isConstant,
 	isFilledCell,
@@ -172,6 +173,8 @@ const Key = {
 	private: 243,
 	/** a: an object, b: a private name. What the field of that name holds. */
 	field: 244,
+	/** a, b: operands. What `++` or `--` makes of the first. */
+	update: 245,
 } as const;
 
 const LOAD_PRIVATE = runtime("loadPrivate");
@@ -598,8 +601,11 @@ export function reuseAvailableValues(rewriting: Rewriting): ReadonlyArray<number
 		let b = isBinary(op) || op === Op.CodeUnit ? keyOf(graph.b[index]!) : 0;
 		if (op === Op.TypeofIs || op === Op.IsNullish || op === Op.Int32Of)
 			b = graph.b[index]! * 2 + graph.c[index]!;
+		// Each conversion does something else with a BigInt.
+		if (op === Op.ToNumber) b = graph.b[index]!;
 		if (b < a && op >= Op.Eq && op <= Op.StrictNe) [a, b] = [b, a];
-		const key = intern(op, a, b);
+		const isUpdate = op === Op.Add && keepsBigInt(graph, index);
+		const key = intern(isUpdate ? Key.update : op, a, b);
 		valueKey[index] = key;
 		if (
 			isComparison(op) ||

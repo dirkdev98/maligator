@@ -1824,6 +1824,9 @@ static const MalBinaryOp binary_ops[] = {
 static const MalUnaryOp unary_ops[] = {
     [MAL_POC_BIT_NOT] = MAL_UNARY_BIT_NOT,
     [MAL_POC_TYPEOF] = MAL_UNARY_TYPEOF,
+    [MAL_POC_TO_NUMERIC] = MAL_UNARY_TO_NUMERIC,
+    [MAL_POC_INCREMENT] = MAL_UNARY_INCREMENT,
+    [MAL_POC_DECREMENT] = MAL_UNARY_DECREMENT,
 };
 
 /* Pack operation entries are collecting boundaries even when they never call JS. */
@@ -4167,7 +4170,8 @@ MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue r
     MAL_POC_HELPER_VALUES(vm, stringCharCodeAtCall, callee, receiver, argument);
     mal_poc_stress_effect(vm);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
-    bool known = callee == MAL_POC_EMPTY;
+    // Reading a method that a string has from its prototype gives the string itself.
+    bool known = callee == receiver && mal_value_is_string(receiver);
     if (mal_value_is_string(receiver) && mal_ops_is_number(argument) &&
         (known ||
             (mal_value_is_native_function_object(callee) &&

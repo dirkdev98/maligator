@@ -210,7 +210,7 @@ import { firstStoresOf } from "./first-stores.ts";
 import type { FirstStores } from "./first-stores.ts";
 import { LEAVING, mapFrame } from "./frame-maps.ts";
 import type { FrameCall, FrameStores } from "./frame-maps.ts";
-import { blocksWithoutGuesses } from "./granted-tests.ts";
+import { blocksOfOtherAnswers, blocksWithoutGuesses } from "./granted-tests.ts";
 import { COMMONJS_WRAPPER, ENTRY_LAUNCHER } from "./graph.ts";
 import {
 	isConstant,
@@ -238,6 +238,7 @@ import {
 	guardedPrefix,
 	hasFamilyFlag,
 	hasLoop,
+	keepsBigInt,
 	LAST_OP,
 	isBinary,
 	isBitwise,
@@ -287,7 +288,7 @@ import type { Liveness } from "./liveness.ts";
 import { loopHomes, REGION_BARRIER } from "./loop-homes.ts";
 import type { LoopHomes } from "./loop-homes.ts";
 import { NO_LOOP_CHECKS, operationsRunOnce, proofOfAccess } from "./loops.ts";
-import { BranchRange, EntryArgument, FIXED_ELEMENTS } from "./machine.ts";
+import { BranchRange, EntryArgument, FIXED_ELEMENTS, Reach } from "./machine.ts";
 import type {
 	Double,
 	DoubleRelation,
@@ -329,6 +330,7 @@ import {
 	slotsOfSeveral,
 	takesText,
 } from "./sites.ts";
+import { leavesKept, placeWithState, usesOfState } from "./state-home.ts";
 import { allowsFirstGeneratorRun } from "./suspend.ts";
 import { fixedSymbolKey, likelySymbolKey } from "./symbol-access.ts";
 import type { MachineFunction, Target } from "./target.ts";
@@ -337,6 +339,7 @@ import {
 	Hazard,
 	guessUsesBits,
 	Integer,
+	isCounterStep,
 	isInt32Operator,
 	kindsAt,
 	leastCounts,
@@ -471,6 +474,8 @@ const LOAD_PRIVATE = runtime("loadPrivate");
 const REQUIRE_PRIVATE = runtime("requirePrivate");
 const STORE_PRIVATE = runtime("storePrivate");
 const CHAR_CODE_AT = STRING_BUILTINS.get("charCodeAt")!;
+/** Set in the `ViewBase` of a string whose units take two bytes each: no address has it. */
+const WIDE_UNITS_BIT = 63;
 const HAS_OWN_PROPERTY = builtinIndex("Object.prototype.hasOwnProperty")!;
 /** The accesses of a private name that compare the object's shape in line when they get a guard. */
 const PRIVATE_ACCESSES = new Uint8Array(RUNTIME.length);
@@ -652,6 +657,12 @@ interface BranchTargets {
 	readonly next: number | undefined;
 }
 
+/** Where a site keeps something: `at` bytes from the register `row`. */
+interface SiteRow {
+	readonly row: number;
+	readonly at: number;
+}
+
 /** An object that a named access opened, while the registers with its parts keep them. */
 interface Opened {
 	readonly object: number;
@@ -685,6 +696,8 @@ interface Plan {
 	readonly wrapped: Uint8Array;
 	/** When only the low bits of a division are read, the shift of its exact dividend. */
 	readonly quotientShifts?: Uint8Array;
+	/** By a logical operation, the shift that it does as well. */
+	readonly folds?: ReadonlyMap<number, Fold>;
 	readonly loop?: { readonly homes: LoopHomes; readonly cold: Plan };
 	/** `INT32` or `WIDE` for an integer, `DOUBLE` for another unboxed Number, else `BOXED`. */
 	readonly rep: Uint8Array;
@@ -746,15 +759,17 @@ interface Body {
 	readonly analysis: FamilyAnalysis;
 }
 
+/** The lowest 32 bits of the pair of `high` and `low`, which is one value in most, shifted. */
 interface Rotation {
-	readonly value: number;
+	readonly high: number;
+	readonly low: number;
 	/** By how many bits to the right, 1 to 31. */
 	readonly by: number;
 }
 
 /**
- * What `index` rotates when it joins `x << n` and `x >>> 32 - n`, which only it reads. No
- * operation is in between, so `x` is still where the second shift would read it.
+ * What `index` rotates when it joins `x << n` and `y >>> 32 - n`, which only it reads. No
+ * operation is in between, so `x` and `y` are still where those shifts would read them.
  */
 function rotationOf(analysis: FamilyAnalysis, index: number): Rotation | undefined {
 	const { ir } = analysis;
@@ -763,10 +778,9 @@ function rotationOf(analysis: FamilyAnalysis, index: number): Rotation | undefin
 	const right = left === a ? b : a;
 	if (ir.op[left] !== Op.ShiftLeft || ir.op[right] !== Op.ShiftRightUnsigned)
 		return undefined;
-	const value = ir.a[left]!;
+	const [high, low] = [ir.a[left]!, ir.a[right]!];
 	const [up, by] = [ir.b[left]!, ir.b[right]!];
-	if (ir.a[right] !== value || ir.op[up] !== Op.Number || ir.op[by] !== Op.Number)
-		return undefined;
+	if (ir.op[up] !== Op.Number || ir.op[by] !== Op.Number) return undefined;
 	const count = ir.constants[ir.a[by]!]! & 31;
 	if (count === 0 || (((ir.constants[ir.a[up]!]! | 0) + count) & 31) !== 0)
 		return undefined;
@@ -776,7 +790,7 @@ function rotationOf(analysis: FamilyAnalysis, index: number): Rotation | undefin
 	for (let between = index - 1; between > Math.min(left, right); between--)
 		if (between !== left && between !== right && !isConstant(ir.op[between]!))
 			return undefined;
-	return { value, by: count };
+	return { high, low, by: count };
 }
 
 /** Whether an operation is a call of a built-in that a branch can take the answer of. */
@@ -810,8 +824,9 @@ function callsMath(ir: FamilyIr, index: number): boolean {
 /**
  * The reads of a method that only calls of it on the same object use, where a string or a
  * `DataView` has it from its prototype and the program can't put another in its place. By
- * their index, the index of that method in `BUILTINS` and the symbol of its code. For such
- * an object the read gives `Value.empty`, which tells the call that it found that method.
+ * their index, the index of that method in `BUILTINS` and the symbol of its code. The read
+ * tells the call that it found that method: it gives a string back itself, which takes no
+ * constant, and `Value.empty` for a `DataView`.
  */
 function knownMethods(ir: FamilyIr, uses: UseIndex) {
 	const { users, userStart } = uses;
@@ -848,7 +863,11 @@ function knownMethods(ir: FamilyIr, uses: UseIndex) {
 function asksForGuard(ir: FamilyIr, test: number): boolean {
 	const op = ir.op[test];
 	return (
-		op === Op.IsView || op === Op.IsCursor || op === Op.FieldSlot || op === Op.SiteMethod
+		op === Op.IsView ||
+		op === Op.IsCursor ||
+		op === Op.FieldSlot ||
+		op === Op.SiteMethod ||
+		op === Op.Fields
 	);
 }
 
@@ -906,6 +925,27 @@ for (const op of [
 ])
 	NUMERIC_USER[op] = 1;
 
+/** What gives a value as it is kept in an object, a variable or the frame of a caller. */
+const GIVES_BOXED: ReadonlySet<number> = new Set<number>([
+	Op.ToNumber,
+	Op.GetNamed,
+	Op.GetElement,
+	Op.CaptureRead,
+	Op.ClosureRead,
+	Op.ModuleRead,
+	Op.FieldRead,
+	Op.Runtime,
+]);
+
+/**
+ * Whether an operation counts up or down from a value that comes boxed. That is an int32 in
+ * nearly every program, for which the sum takes less code than a double does, unless what
+ * reads the sum wants it as one.
+ */
+function stepsBoxed(ir: FamilyIr, index: number): boolean {
+	return isCounterStep(ir, index) && GIVES_BOXED.has(ir.op[ir.a[index]!]!);
+}
+
 function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 	const { uses } = analysis;
 	const { userStart, users } = uses;
@@ -916,6 +956,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 	const privateAccesses: Array<Array<number>> = [];
 	const iterators = new Set<number>();
 	const patterns: Array<number> = [];
+	const steps: Array<number> = [];
 	const cellNames = new Set<number>();
 	const rotations = new Map<number, Rotation>();
 	const halves = new Set<number>();
@@ -925,7 +966,8 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		const reads = userStart[index + 1]! - userStart[index]!;
-		if (NUMERIC_USER[op] !== 0) forEachValueOperand(ir, index, markNumeric);
+		if (stepsBoxed(ir, index)) steps.push(index);
+		else if (NUMERIC_USER[op] !== 0) forEachValueOperand(ir, index, markNumeric);
 		if (
 			(isComparison(op) ||
 				(op === Op.Runtime &&
@@ -1003,6 +1045,9 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			if (userStart[stored + 1]! - userStart[stored]! === 1) numericUse[stored] = 1;
 		}
 	}
+	// What reads a step comes after it, unless that is a phi, which a jump passes it to.
+	for (const step of steps.reverse())
+		if (numericUse[step] === 1) markNumeric(ir.a[step]!);
 	const entries = new Map<number, number>();
 	for (const pattern of patterns) {
 		const step = iterators.has(pattern) ? ir.operands[ir.b[pattern]!]! : ir.a[pattern]!;
@@ -1151,22 +1196,74 @@ function handedOn(
 		let last = -1;
 		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++) {
 			if (isConstant(ir.op[index]!) || halves.has(index)) continue;
-			if (!onlyComputes(ir, index, integers, hazards)) {
+			const rotation = rotations.get(index);
+			const operands =
+				rotation === undefined
+					? [ir.a[index], ir.b[index]]
+					: [rotation.high, rotation.low];
+			if (
+				!onlyComputes(ir, index, integers, hazards) ||
+				(rotation !== undefined &&
+					operands.some((value) => integers[value!] === Integer.none))
+			) {
 				last = -1;
 				continue;
 			}
-			const rotated = rotations.get(index)?.value;
-			const isRead =
-				rotated === undefined
-					? ir.a[index] === last || ir.b[index] === last
-					: rotated === last;
-			const reads = rotated === undefined ? 1 : 2;
-			if (last >= 0 && isRead && userStart[last + 1]! - userStart[last]! === reads)
+			// Both halves of a rotation of one value read that.
+			const reads = rotation !== undefined && rotation.high === rotation.low ? 2 : 1;
+			if (
+				last >= 0 &&
+				operands.includes(last) &&
+				userStart[last + 1]! - userStart[last]! === reads
+			)
 				handed.set(last, index);
 			last = index;
 		}
 	}
 	return handed;
+}
+
+/** What a logical operation shifts itself on its way to the other operand. */
+interface Fold {
+	readonly shift: number;
+	readonly shifted: number;
+	readonly kind: Shift;
+	/** By 1 to 31. */
+	readonly by: number;
+	readonly other: number;
+	/** How many of the lowest bits it takes, when the other operand is a mask of those. */
+	readonly bits: number | undefined;
+}
+
+/**
+ * The shifts by a constant that are handed on to a logical operation, by that. It reads what
+ * they shift, which nothing in between can change, and leaves them without code.
+ */
+function foldShifts(
+	ir: FamilyIr,
+	{ rotations }: Body,
+	handed: ReadonlyMap<number, number>,
+): ReadonlyMap<number, Fold> {
+	const folds = new Map<number, Fold>();
+	for (const [shift, reader] of handed) {
+		const kind = SHIFTS[ir.op[shift]!];
+		const count = ir.b[shift]!;
+		if (kind === undefined || LOGICAL[ir.op[reader]!] === undefined) continue;
+		if (ir.op[count] !== Op.Number || rotations.has(reader)) continue;
+		const by = ir.constants[ir.a[count]!]! & 31;
+		if (by === 0) continue;
+		const other = ir.a[reader] === shift ? ir.b[reader]! : ir.a[reader]!;
+		let bits: number | undefined;
+		if (isConstant(ir.op[other]!)) {
+			if (ir.op[reader] !== Op.BitAnd || ir.op[other] !== Op.Number) continue;
+			bits = Math.log2(ir.constants[ir.a[other]!]! + 1);
+			// A mask that reaches past what the shift leaves would take copies of the sign.
+			if (!Number.isInteger(bits) || bits < 1 || kind === "left" || by + bits > 32)
+				continue;
+		}
+		folds.set(reader, { shift, shifted: ir.a[shift]!, kind, by, other, bits });
+	}
+	return folds;
 }
 
 /** Whether a call of `push` or `pop` has the one form that needs no call. */
@@ -1264,8 +1361,8 @@ function callClasses(
 	for (; index < ir.length; index++) {
 		if (CALLS_NOTHING[ir.op[index]!] !== 0) continue;
 		if (skipped !== undefined && skipped[blockOf[index]!] !== 0) continue;
-		const rotated = rotations.get(index)?.value;
-		classes[index] = callClassAt(ir, index, kindsOf, int32, guesses, rotated);
+		const rotation = rotations.get(index);
+		classes[index] = callClassAt(ir, index, kindsOf, int32, guesses, rotation);
 	}
 	return classes;
 }
@@ -1393,6 +1490,8 @@ interface Versions {
 	/** The steps of counters that are an int32 in both, and leave for the version without guesses. */
 	readonly overflows: Uint8Array;
 	readonly live: Liveness;
+	/** The register that has the address of the function's site state, if one does. */
+	readonly stateHome: number | undefined;
 	readonly savedGeneral: ReadonlyArray<number>;
 	readonly savedDouble: ReadonlyArray<number>;
 	readonly regional?: ReadonlyArray<Plan | undefined>;
@@ -1405,11 +1504,12 @@ function planVersions(
 	target: Target,
 	mode: AllocationMode,
 	inMemory: (value: number) => boolean,
+	stateUses: number,
 	optional: OptionalRevisits,
 	alloc: Allocator,
 ): Versions {
 	const count = ir.length;
-	const { registers, wordRegister } = target;
+	const { wordRegister } = target;
 	const { analysis } = body;
 	const types = analysis.speculativeTypes;
 	const kept = analysis.int32(optional);
@@ -1525,10 +1625,9 @@ function planVersions(
 		if (certain !== undefined)
 			markNarrowed(ir, analysis, kept, ranges, certain, marked, alloc);
 	}
-	const handed =
-		mode === "spill-only" || mode === "narrow-spill-only" || mode === "loop-homes"
-			? undefined
-			: handedOn(body, integers, hazards);
+	const inFrame =
+		mode === "spill-only" || mode === "narrow-spill-only" || mode === "loop-homes";
+	const handed = inFrame ? undefined : handedOn(body, integers, hazards);
 	const live = analysis.liveness;
 	const liveInto = (marks: Uint8Array) =>
 		markedLiveIn(ir, live, analysis.blockOf, marks, alloc);
@@ -1555,7 +1654,7 @@ function planVersions(
 			before[index + 1] = before[index]! + Number(reservesWord(ir, index));
 	}
 	const crossing = (location: Int16Array) =>
-		volatileAcross(live, location, registers, alloc);
+		volatileAcross(live, location, target.registers, alloc);
 	const classes = registerClasses(body, firstRep, true, alloc);
 	for (const value of handed?.keys() ?? []) {
 		classes[value] = RegClass.none;
@@ -1563,28 +1662,38 @@ function planVersions(
 			shadowClass[value] =
 				doublesRep[value] === DOUBLE ? RegClass.double : RegClass.general;
 	}
-	const allocation = allocate(
-		ir,
+	const placed = placeWithState(
+		(registers) =>
+			allocate(
+				ir,
+				live,
+				classes,
+				calls,
+				registers,
+				{
+					shadowClass,
+					inMemory,
+					mode: mode === "loop-homes" ? "spill-only" : mode,
+					reservedGeneral,
+				},
+				alloc,
+			),
+		target.registers,
 		live,
-		classes,
-		calls,
-		registers,
-		{
-			shadowClass,
-			inMemory,
-			mode: mode === "loop-homes" ? "spill-only" : mode,
-			reservedGeneral,
-		},
-		alloc,
+		inFrame ? 0 : stateUses,
 	);
+	const { allocation } = placed;
+	let { registers, stateHome } = placed;
 	const { T0, T1 } = target.roles;
 	// From the last on, since `x | 0` needs no code when `x` is where its result goes.
 	const handoffs = [...(handed ?? [])].reverse();
 	const placeHandoffs = (locations: Int16Array) => {
 		for (const [value, reader] of handoffs) {
 			const home = locations[reader]!;
-			const other = ir.b[reader]!;
+			const rotation = body.rotations.get(reader);
+			const other = rotation?.low ?? ir.b[reader]!;
 			const isSame =
+				rotation === undefined &&
 				ir.op[reader] === Op.BitOr &&
 				ir.op[other] === Op.Number &&
 				(ir.constants[ir.a[other]!]! | 0) === 0;
@@ -1592,6 +1701,7 @@ function planVersions(
 		}
 	};
 	placeHandoffs(allocation.location);
+	const folds = handed === undefined ? undefined : foldShifts(ir, body, handed);
 	const first: Plan = {
 		guesses: true,
 		types,
@@ -1603,6 +1713,7 @@ function planVersions(
 		rep: firstRep,
 		location: allocation.location,
 		volatileAcross: crossing(allocation.location),
+		...(folds !== undefined && folds.size > 0 ? { folds } : {}),
 	};
 	let doubles: Plan | undefined;
 	if (shadowClass && marked) {
@@ -1642,34 +1753,44 @@ function planVersions(
 		(mode === "loop-homes" || allocation.location.includes(IN_SLOT))
 	) {
 		let guessCalls = speculates ? undefined : calls;
-		const homes = loopHomes(analysis, allocation.location, {
-			registers,
-			extra: target.name === "arm64" ? 0xff : 0,
-			mask: (index) =>
-				(body.unguessed?.[analysis.blockOf[index]!] ?? 0) !== 0
-					? REGION_BARRIER
-					: regionalRegisters(
-							body,
-							first,
-							target,
-							index,
-							(guessCalls ??= callClasses(
+		const homesIn = (registers: RegisterFile) =>
+			loopHomes(analysis, allocation.location, {
+				registers,
+				extra: target.name === "arm64" ? 0xff : 0,
+				mask: (index) =>
+					(body.unguessed?.[analysis.blockOf[index]!] ?? 0) !== 0
+						? REGION_BARRIER
+						: regionalRegisters(
 								body,
-								types,
-								integers,
-								true,
-								body.unguessed,
-								alloc,
-							))[index]! as CallClass,
-						) |
-						(wordRegister !== undefined && reservesWord(ir, index)
-							? 1 << wordRegister
-							: 0),
-			fixed: (value) => firstRep[value] === DOUBLE || inMemory(value),
-			handed,
-			hand: placeHandoffs,
-			forced: mode === "loop-homes",
-		});
+								first,
+								target,
+								index,
+								(guessCalls ??= callClasses(
+									body,
+									types,
+									integers,
+									true,
+									body.unguessed,
+									alloc,
+								))[index]! as CallClass,
+							) |
+							(wordRegister !== undefined && reservesWord(ir, index)
+								? 1 << wordRegister
+								: 0),
+				fixed: (value) => firstRep[value] === DOUBLE || inMemory(value),
+				handed,
+				hand: placeHandoffs,
+				forced: mode === "loop-homes",
+			});
+		let homes = homesIn(registers);
+		if (stateHome !== undefined && !leavesKept(registers, homes, allocation)) {
+			const wider = homesIn(target.registers);
+			if ((wider?.gain ?? 0) - (homes?.gain ?? 0) >= stateUses) {
+				homes = wider;
+				registers = target.registers;
+				stateHome = undefined;
+			}
+		}
 		if (homes !== undefined) {
 			regionalSlots = homes.needsSlot;
 			const byHomes = new Map<LoopHomes, Plan>();
@@ -1693,6 +1814,7 @@ function planVersions(
 				if ((homes.saved & (1 << reg)) !== 0) savedGeneral.add(reg);
 		}
 	}
+	if (stateHome !== undefined) savedGeneral.add(stateHome);
 	let generic: Plan | undefined;
 	if (analysis.guessesResults) {
 		const genericTypes = analysis.types;
@@ -1751,6 +1873,7 @@ function planVersions(
 		generic,
 		overflows,
 		live,
+		stateHome,
 		savedGeneral: [...savedGeneral].sort((left, right) => left - right),
 		savedDouble: [...savedDouble].sort((left, right) => left - right),
 		...(regional === undefined ? {} : { regional, regionalSlots }),
@@ -1787,12 +1910,12 @@ function callClassAt(
 	kindsOf: (value: number) => number,
 	integers: Uint8Array,
 	guesses: boolean,
-	rotated?: number,
+	rotation?: Rotation,
 ): CallClass {
 	const { none, miss, call } = CallClass;
 	const op = ir.op[index]!;
-	const a = rotated ?? ir.a[index]!;
-	const b = op === Op.BitNot ? a : (rotated ?? ir.b[index]!);
+	const a = rotation?.high ?? ir.a[index]!;
+	const b = op === Op.BitNot ? a : (rotation?.low ?? ir.b[index]!);
 	if (isInt32Operator(op)) {
 		if (int32OperandsInline(ir, [a, b], kindsOf, integers)) return none;
 		if (
@@ -1820,6 +1943,7 @@ function callClassAt(
 		case Op.SetElementSloppy:
 			return elementCall(kindsOf(a), kindsOf(b));
 		case Op.FieldRead:
+		case Op.KeptRead:
 		case Op.LengthRead:
 		case Op.AccessorRead:
 			if (guesses) return none;
@@ -1977,16 +2101,21 @@ export function generate<Relocation>(
 ): MachineFunction<Relocation> {
 	const analysis = FamilyAnalysis.begin(ir, target.name);
 	const plan = planFunction(ir, analysis, inputs, target, options);
-	let machine: MachineFunction<Relocation>;
-	try {
-		machine = encode(ir, analysis, plan, inputs, target, false, options);
-	} catch (error) {
-		if (!(error instanceof BranchRange)) throw error;
-		machine = encode(ir, analysis, plan, inputs, target, true, options);
-	}
+	const encoded = (reach: Reach): MachineFunction<Relocation> => {
+		try {
+			return encode(ir, analysis, plan, inputs, target, reach, options);
+		} catch (error) {
+			if (!(error instanceof BranchRange) || reach === Reach.any) throw error;
+			return encoded(reach === Reach.short ? Reach.usual : Reach.any);
+		}
+	};
+	const machine = encoded(ir.length > LONG_BODY ? Reach.usual : Reach.short);
 	analysis.finish();
 	return machine;
 }
+
+/** Operations from which on the code is rarely short enough for `Reach.short`. */
+const LONG_BODY = 1_500;
 
 interface ExitRequest {
 	readonly target: Plan;
@@ -2045,21 +2174,23 @@ function planFunction(
 	const methodsKnown = knownMethods(ir, analysis.uses);
 	const builtInPlace = (value: number) => argumentsIn.of.get(value)?.built === true;
 	const optional = new OptionalRevisits(inputs.revisits);
+	const runsOnce = ir.kind === "module" || ir.name === COMMONJS_WRAPPER;
+	const once = runsOnce ? operationsRunOnce(analysis, scratch) : undefined;
+	const sites = layoutSites(ir, body.cellNames, once);
+	const stateful = sites.siteCount + sites.keyCount > 0;
 	const versions = planVersions(
 		ir,
 		body,
 		target,
 		options.allocation ?? "linear-scan",
 		builtInPlace,
+		stateful
+			? usesOfState(analysis, sites, [methodsKnown.ofStrings, methodsKnown.ofViews])
+			: 0,
 		optional,
 		scratch,
 	);
 	const { bitGuesses, first, doubles, generic, overflows, live } = versions;
-
-	const runsOnce = ir.kind === "module" || ir.name === COMMONJS_WRAPPER;
-	const once = runsOnce ? operationsRunOnce(analysis, scratch) : undefined;
-	const sites = layoutSites(ir, body.cellNames, once);
-	const stateful = sites.siteCount + sites.keyCount > 0;
 
 	// Frame, from its lowest address up: the stack arguments of compiled calls, the vector of
 	// arguments a call or helper reads from memory, the saved entry registers, two words a
@@ -2133,7 +2264,9 @@ function planFunction(
 		// What an object converts to for the first shift, and that object for the second.
 		else if (
 			body.rotations.has(index) &&
-			analysis.types[body.rotations.get(index)!.value] !== Type.number
+			[body.rotations.get(index)!.high, body.rotations.get(index)!.low].some(
+				(value) => analysis.types[value] !== Type.number,
+			)
 		)
 			vectorBytes = Math.max(vectorBytes, 16);
 		// The key, for a `charCodeAt` that the runtime answers.
@@ -2164,8 +2297,7 @@ function planFunction(
 			regionBytes += ITERATOR_RECORD_WORDS * 8;
 		}
 	}
-	const savedGeneral = versions.savedGeneral;
-	const savedDouble = versions.savedDouble;
+	const { stateHome, savedGeneral, savedDouble } = versions;
 	const saveBytes = (savedGeneral.length + savedDouble.length) * 8;
 	// When callees take no stack arguments, saving the first registers at SP can reserve the frame.
 	const savesAtBase = target.stackArguments === 0;
@@ -2183,7 +2315,7 @@ function planFunction(
 	 * it has the layout that this function `receives`, that of a vacant object when it hasn't, and
 	 * something negative while nobody looked.
 	 */
-	const receivedSlot = stateSlot + (stateful ? 8 : 0);
+	const receivedSlot = stateSlot + (stateful && stateHome === undefined ? 8 : 0);
 	const invocationSlot = receivedSlot + (receives === undefined ? 0 : 8);
 	// A resumable family keeps new.target, the callee and the entry state: a
 	// resumption receives its mode, sent value and activation in their registers.
@@ -2306,6 +2438,7 @@ function planFunction(
 		stateSlot,
 		receives,
 		receivedSlot,
+		stateHome,
 		invocationSlot,
 		resumable,
 		invocation,
@@ -2356,7 +2489,7 @@ function encode<Relocation>(
 	plan: FunctionPlan,
 	inputs: CodegenInputs,
 	target: Target<Relocation>,
-	far: boolean,
+	reach: Reach,
 	options: CodegenOptions,
 ): MachineFunction<Relocation> {
 	const {
@@ -2425,6 +2558,7 @@ function encode<Relocation>(
 		stateSlot,
 		receives,
 		receivedSlot,
+		stateHome,
 		invocationSlot,
 		resumable,
 		invocation,
@@ -2454,7 +2588,7 @@ function encode<Relocation>(
 		leavePolls,
 	} = plan;
 
-	const asm = target.machine(far);
+	const asm = target.machine(reach);
 	const exceptionExit = asm.label();
 	/** Where the function leaves with an exception that nothing in it answers any more. */
 	const thrown = ir.generator ? asm.label() : exceptionExit;
@@ -2478,6 +2612,10 @@ function encode<Relocation>(
 	 * gave it.
 	 */
 	let checkedCall: { call: number; unchecked: Label; remembers: Label } | undefined;
+	/** The same for the test before a copied body, which the code goes on with. */
+	let checkedTest: { test: number; unchecked: Label; remembers: Label } | undefined;
+	/** Per block: one more than the test for a function that only another one gets past, or 0. */
+	let otherFunctions: Int32Array | undefined;
 	/** The next operation behind which code of another version comes in. */
 	let enteredAfter = Infinity;
 	/** The branch that an operation before it already took. */
@@ -2555,8 +2693,13 @@ function encode<Relocation>(
 	};
 	/** The address of a site or key in the running isolate's state block. */
 	const stateAddress = (to: General, offset: number) => {
+		asm.addOffset64(to, stateBlock(to), offset);
+	};
+	/** The register with the address of the state block, which is `to` if none keeps it. */
+	const stateBlock = (to: General): General => {
+		if (stateHome !== undefined) return stateHome;
 		asm.loadFrame(to, stateSlot);
-		asm.addOffset64(to, to, offset);
+		return to;
 	};
 	/** The row of the last position that a call named, where the search for the next starts. */
 	let shownRow = 0;
@@ -2966,18 +3109,17 @@ function encode<Relocation>(
 		if (shared.named.used)
 			// In: RET the receiver, ARG2 the row of the name and its site.
 			emitSharedCall(shared.named, () => {
-				asm.loadFrame(TAG, stateSlot);
+				const block = stateBlock(TAG);
 				asm.constant32(ARG3, SITE_SIZE);
 				asm.multiply32(ARG3, ARG2, ARG3);
-				asm.add64(ARG3, TAG, ARG3);
+				asm.add64(ARG3, block, ARG3);
 				siteAddress(TAG, 0);
 				asm.add64Shifted(ARG2, TAG, ARG2, Math.log2(NAME_SIZE));
 			});
 		if (shared.element.used)
 			// In: RET the receiver, ARG2 the key, ARG4 where the state of the site is.
 			emitSharedCall(shared.element, () => {
-				asm.loadFrame(ARG3, stateSlot);
-				asm.add64(ARG3, ARG3, ARG4);
+				asm.add64(ARG3, stateBlock(ARG3), ARG4);
 			});
 		if (shared.string.used)
 			// In: RET which of the distinct strings.
@@ -3269,6 +3411,14 @@ function encode<Relocation>(
 			commitDouble(value, to);
 		} else commitGeneral(value, from);
 	};
+	/** Loads a boxed result, into its own register when it has one. */
+	const loadResult = (value: number, base: General, offset: number) => {
+		const at = locationOf(value);
+		const own = current.rep[value] !== DOUBLE && at >= 0 && at < DOUBLE_BASE;
+		const to = own ? at : LOADED;
+		asm.load64(to, base, offset);
+		resultBoxed(value, to);
+	};
 	const resultDouble = (value: number, from: Double) => {
 		if (locationOf(value) === NO_LOCATION) return;
 		if (isInteger(value)) throw new Error(`${ir.name}: v${value} is an integer`);
@@ -3549,6 +3699,11 @@ function encode<Relocation>(
 
 	/** Branches on ToBoolean of a value, which takes a test per type that it may have. */
 	const truthiness = (value: number, targets: BranchTargets) => {
+		if (ir.op[value] === Op.Fields) {
+			const fields = readBoxed(value, T0);
+			decide(targets, (holds, to) => asm.branchZero64(fields, !holds, to));
+			return;
+		}
 		const { truthy, falsy, next } = targets;
 		const jumpTruthy = () => {
 			if (truthy !== next) asm.jump(truthy);
@@ -3572,18 +3727,18 @@ function encode<Relocation>(
 		}
 		const from = readBoxed(value, T0);
 		/** The types that no test has ruled out yet. */
-		let types = kindsHere(value);
-		if ((types & Type.object) !== 0 && types !== Type.object) {
-			// Objects have the highest words, so one comparison settles what most tests see.
-			types &= ~Type.object;
-			const least = BigInt(Value.objectClass) << 48n;
-			if ((types & ~NULLISH) === 0) {
-				decide(targets, (holds, to) =>
-					asm.branch64Constant(holds ? "hs" : "lo", from, least, TAG, to),
-				);
-				return;
-			}
-			asm.branch64Constant("hs", from, least, TAG, truthy);
+		const types = kindsHere(value);
+		const least = BigInt(Value.objectClass) << 48n;
+		if (
+			types !== Type.object &&
+			(types & Type.object) !== 0 &&
+			(types & ~(Type.object | NULLISH)) === 0
+		) {
+			// Objects have the highest words.
+			decide(targets, (holds, to) =>
+				asm.branch64Constant(holds ? "hs" : "lo", from, least, TAG, to),
+			);
+			return;
 		}
 		let left = types & ~(NULLISH | Type.boolean);
 		if (types === Type.boolean) {
@@ -3591,21 +3746,25 @@ function encode<Relocation>(
 			return;
 		}
 		if (left !== types) {
-			// True needs its own branch when a later test would inspect it as a different type.
+			// Null, undefined and false are next to each other, and most values that a program
+			// asks this about are one of them or true.
 			asm.constant64(TAG, Value.null);
 			asm.sub64(T1, from, TAG);
 			const hasBoolean = (types & Type.boolean) !== 0;
 			const last = Number((hasBoolean ? Value.false : Value.undefined) - Value.null);
-			if ((left & ~Type.symbol) === 0) {
+			if ((left & ~(Type.symbol | Type.object)) === 0) {
 				decide(targets, (holds, to) =>
 					asm.branch64Immediate(holds ? "hi" : "ls", T1, last, to),
 				);
 				return;
 			}
 			asm.branch64Immediate("ls", T1, last, falsy);
+			// True needs its own branch when a later test would inspect it as a different type.
 			if (hasBoolean)
 				asm.branch64Immediate("eq", T1, Number(Value.true - Value.null), truthy);
 		}
+		if ((left & Type.object) !== 0 && left !== Type.object)
+			asm.branch64Constant("hs", from, least, TAG, truthy);
 		left &= ~Type.object;
 		if ((left & Type.number) !== 0) {
 			left &= ~Type.number;
@@ -3651,10 +3810,15 @@ function encode<Relocation>(
 	const binarySlowPath = (index: number, slow: number, done: number) => {
 		laterAt(slow, () => {
 			readInto(ARG2, ir.a[index]!);
-			readInto(ARG3, ir.b[index]!);
-			callHelper(HELPERS.binary, (to) =>
-				asm.constant32(to, BINARY_CODES[ir.op[index]!]!),
-			);
+			if (keepsBigInt(ir, index)) {
+				const code = ir.c[index] === 1 ? UnaryCode.increment : UnaryCode.decrement;
+				callHelper(HELPERS.unary, (to) => asm.constant32(to, code));
+			} else {
+				readInto(ARG3, ir.b[index]!);
+				callHelper(HELPERS.binary, (to) =>
+					asm.constant32(to, BINARY_CODES[ir.op[index]!]!),
+				);
+			}
 			checkException();
 			resultBoxed(index, RET);
 			asm.jump(done);
@@ -4399,20 +4563,12 @@ function encode<Relocation>(
 				if (b === STRING_VIEW) {
 					requireString(a, from, no);
 					asm.payload(CELL, from);
-					const loadFlags = () => {
-						asm.load64(TAG, CELL, STRING_FLAGS_OFFSET);
-						asm.shiftRight64(TAG, TAG, STRING_STORAGE_SHIFT);
-					};
-					loadFlags();
+					asm.load64(TAG, CELL, STRING_FLAGS_OFFSET);
+					asm.shiftRight64(TAG, TAG, STRING_STORAGE_SHIFT);
 					const flat = asm.label();
 					asm.branchTest32(TAG, STRING_INDIRECT_STORAGE, false, asm.near(flat));
 					asm.branchTest32(TAG, STRING_ROPE_STORAGE, true, no);
-					// A slice doesn't know when the string that it is of gets other units.
-					asm.load64(CELL, CELL, STRING_PARENT_OFFSET);
-					loadFlags();
 					asm.bind(flat);
-					const latin1 = 1 << (STRING_LATIN1_BIT - STRING_STORAGE_SHIFT);
-					asm.branchTest32(TAG, latin1, false, no);
 					return;
 				}
 				if (b === ARRAY_VIEW) {
@@ -4798,6 +4954,15 @@ function encode<Relocation>(
 				finishImmediate("eq", 32, TAG, 0, true);
 				return;
 			}
+			if (checkedTest?.test === index) {
+				const { unchecked, remembers } = checkedTest;
+				checkedTest = undefined;
+				if (targets.truthy !== targets.next) asm.jump(targets.truthy);
+				laterAt(unchecked, () =>
+					checkMethod(b, a, remembers, targets.falsy, targets.truthy),
+				);
+				return;
+			}
 			// A class has no entry for an ordinary call, and with realms no function has one.
 			if (!realms && ir.c[index] !== CalleeTest.constructs) {
 				openCallable(T1, readBoxed(b, T0), targets.falsy);
@@ -4935,12 +5100,27 @@ function encode<Relocation>(
 		if (strict && (isNumber(a) || isNumber(b))) {
 			// A Number is strictly equal only to a Number.
 			const notNumber = asm.label();
-			const left = readNumber(a, D0, notNumber, T0);
-			const right = readNumber(b, D1, notNumber, T1);
-			finishDoubles(left, right);
-			if (!targets) asm.jump(done);
-			asm.bind(notNumber);
-			constantResult(op === Op.StrictNe);
+			const doubles = () => {
+				const left = readNumber(a, D0, notNumber, T0);
+				const right = readNumber(b, D1, notNumber, T1);
+				finishDoubles(left, right);
+				if (!targets) asm.jump(done);
+				asm.bind(notNumber);
+				constantResult(op === Op.StrictNe);
+			};
+			const integer = isInt32(a) ? a : isInt32(b) ? b : -1;
+			const other = integer === a ? b : a;
+			if (integer >= 0 && current.rep[other] === BOXED && mayBeInt32(other)) {
+				const notInt32 = asm.label();
+				finishInt32(a, b, notInt32);
+				asm.bind(done);
+				laterAt(notInt32, () => {
+					doubles();
+					if (!targets) asm.jump(done);
+				});
+				return;
+			}
+			doubles();
 			asm.bind(done);
 			return;
 		}
@@ -5219,9 +5399,13 @@ function encode<Relocation>(
 		resultBoxed(index, from);
 		asm.bind(done);
 		laterAt(slow, () => {
-			callHelper(ir.b[index] === 1 ? HELPERS.number : HELPERS.toNumber, (to) =>
-				asm.move64(to, from),
-			);
+			if (keepsBigInt(ir, index)) {
+				asm.move64(ARG2, from);
+				callHelper(HELPERS.unary, (to) => asm.constant32(to, UnaryCode.toNumeric));
+			} else
+				callHelper(ir.b[index] === 1 ? HELPERS.number : HELPERS.toNumber, (to) =>
+					asm.move64(to, from),
+				);
 			checkException();
 			resultBoxed(index, RET);
 			asm.jump(done);
@@ -5298,10 +5482,10 @@ function encode<Relocation>(
 	};
 
 	/**
-	 * The rotation of `value` at `index` by the two shifts and in their order: an object gives
-	 * each a Number of its own, and a BigInt throws in the first.
+	 * The rotation at `index` by the two shifts and in their order: an object gives each a
+	 * Number of its own, and a BigInt throws in the first that has one.
 	 */
-	const rotateSlowly = (index: number, value: number, to: General) => {
+	const rotateSlowly = (index: number, to: General) => {
 		const [object, first] = [vectorWord(0), vectorWord(1)];
 		const early = Math.min(ir.a[index]!, ir.b[index]!);
 		const late = Math.max(ir.a[index]!, ir.b[index]!);
@@ -5310,10 +5494,11 @@ function encode<Relocation>(
 			callHelper(HELPERS.binary, (to) => asm.constant32(to, BINARY_CODES[ir.op[half]!]!));
 			checkException();
 		};
-		readInto(ARG2, value);
 		// The map of a call has the words that were stored for its own operation.
 		site = early;
+		readInto(ARG2, ir.a[late]!);
 		asm.storeFrame(ARG2, object);
+		if (ir.a[early] !== ir.a[late]) readInto(ARG2, ir.a[early]!);
 		shift(early);
 		site = late;
 		asm.storeFrame(RET, first);
@@ -5336,8 +5521,9 @@ function encode<Relocation>(
 	const emitBitwise = (index: number) => {
 		const op = ir.op[index]!;
 		const rotation = body.rotations.get(index);
-		const a = rotation?.value ?? ir.a[index]!;
-		const b = op === Op.BitNot ? a : (rotation?.value ?? ir.b[index]!);
+		const fold = current.folds?.get(index);
+		const a = fold?.other ?? rotation?.high ?? ir.a[index]!;
+		const b = op === Op.BitNot ? a : (fold?.shifted ?? rotation?.low ?? ir.b[index]!);
 		const slow = asm.label();
 		const back = asm.label();
 		const done = asm.label();
@@ -5351,10 +5537,19 @@ function encode<Relocation>(
 			(kindsHere(value) & Type.number) !== 0;
 		// The encoder knows less past a label, so one that nothing jumps to isn't bound.
 		const helps = !int32OperandsInline(ir, [a, b], kindsHere, current.integers);
-		if (inline(a) && inline(b)) {
+		if (fold !== undefined) {
+			const { kind, by, bits } = fold;
+			const from = readInt(b, T0);
+			if (bits !== undefined) asm.extractBits32(dest, from, by, bits);
+			else {
+				const other = readInt(a, from === T0 ? T1 : T0);
+				asm.logicalShifted32(LOGICAL[op]!, dest, other, from, kind, by);
+			}
+		} else if (inline(a) && inline(b)) {
 			const left = toInt32(a, T0, slow);
 			const literal = op === Op.BitNot ? undefined : numericLiteral(b);
-			if (rotation !== undefined) asm.rotateRight32(dest, left, rotation.by);
+			if (rotation !== undefined)
+				asm.rotateRight32(dest, left, a === b ? left : toInt32(b, T1, slow), rotation.by);
 			else if (op === Op.BitNot) asm.not32(dest, left);
 			else if (literal === undefined || !emitBitwiseImmediate(index, dest, left, literal))
 				bitwise(op, dest, left, toInt32(b, T1, slow));
@@ -5387,7 +5582,7 @@ function encode<Relocation>(
 		asm.bind(done);
 		laterAt(slow, () => {
 			if (rotation !== undefined) {
-				rotateSlowly(index, a, dest);
+				rotateSlowly(index, dest);
 				asm.jump(back);
 				return;
 			}
@@ -6043,6 +6238,33 @@ function encode<Relocation>(
 	};
 
 	/**
+	 * Goes to `checked` when the method that was read is the callee that code expects, and
+	 * otherwise to `miss`. From `remembers` on, the site at ROW keeps that it is.
+	 */
+	const checkMethod = (
+		read: number,
+		expected: number,
+		remembers: Label,
+		miss: Label,
+		checked: Label,
+	) => {
+		asm.zero(ROW);
+		asm.bind(remembers);
+		const callee = readBoxed(read, T1);
+		openCallable(LOADED, callee, miss);
+		asm.load64(T0, LOADED, PLAIN_FUNCTION_ENTRY_OFFSET);
+		asm.symbolAddress(TAG, inputs.entry(expected));
+		asm.branchNegation64(T0, TAG, false, miss);
+		asm.branchZero64(ROW, true, checked);
+		// A row that has it already goes for another shape than this one.
+		asm.load64(TAG, ROW, SITE_CACHE_OFFSET + CACHE_ANSWERED_SHAPE_OFFSET);
+		asm.branchTest32(TAG, 1, true, checked);
+		asm.move64(LOADED, callee);
+		callBody("checkedMethod");
+		asm.jump(checked);
+	};
+
+	/**
 	 * Calls the loaded function directly when its code is the callee's. The property or
 	 * binding read that loaded it already ran, so the comparison also covers a replaced
 	 * method, an override, a getter and a borrowed receiver.
@@ -6175,23 +6397,9 @@ function encode<Relocation>(
 		}
 		if (separate) asm.bind(returned);
 		if (unchecked !== undefined)
-			laterAt(unchecked, () => {
-				asm.zero(ROW);
-				asm.bind(remembers!);
-				const read = ir.operands[start]!;
-				const callee = readBoxed(read, T1);
-				openCallable(LOADED, callee, miss);
-				asm.load64(T0, LOADED, PLAIN_FUNCTION_ENTRY_OFFSET);
-				asm.symbolAddress(TAG, inputs.entry(ir.a[index]!));
-				asm.branchNegation64(T0, TAG, false, miss);
-				asm.branchZero64(ROW, true, checked);
-				// A row that has it already goes for another shape than this one.
-				asm.load64(TAG, ROW, SITE_CACHE_OFFSET + CACHE_ANSWERED_SHAPE_OFFSET);
-				asm.branchTest32(TAG, 1, true, checked);
-				asm.move64(LOADED, callee);
-				callBody("checkedMethod");
-				asm.jump(checked);
-			});
+			laterAt(unchecked, () =>
+				checkMethod(ir.operands[start]!, ir.a[index]!, remembers!, miss, checked),
+			);
 		if (!certain)
 			laterAt(miss, () => {
 				const passed = signature === undefined && direct === undefined;
@@ -6326,6 +6534,39 @@ function encode<Relocation>(
 		for (let between = index + 1; between < call; between++)
 			if (!isConstant(ir.op[between]!)) return -1;
 		return call;
+	};
+	/**
+	 * The test that ends the block of the method read at `index`, when that comes right behind
+	 * the read and asks whether it gave the function whose body follows, or -1.
+	 */
+	const testBehind = (index: number): number => {
+		const last = ir.blockStart[analysis.blockOf[index]! + 1]! - 1;
+		if (realms || ir.op[last] !== Op.Branch || enteredAfter < last) return -1;
+		const test = ir.a[last]!;
+		if (
+			ir.op[test] !== Op.IsCallee ||
+			ir.b[test] !== index ||
+			ir.c[test] !== CalleeTest.calls ||
+			test < index ||
+			body.fused[test] !== 1
+		)
+			return -1;
+		for (let between = index + 1; between < last; between++)
+			if (between !== test && !isConstant(ir.op[between]!)) return -1;
+		return test;
+	};
+	/** Whether only `test`, and code for another function than it asks for, needs the method. */
+	const onlyOthersRead = (index: number, test: number): boolean => {
+		otherFunctions ??=
+			blocksOfOtherAnswers(ir, analysis, (each) => ir.op[each] === Op.IsCallee) ??
+			new Int32Array(ir.blocks);
+		const { userStart, users } = analysis.uses;
+		for (let use = userStart[index]!; use < userStart[index + 1]!; use++) {
+			const user = users[use]!;
+			if (user !== test && otherFunctions[analysis.blockOf[user]!] !== test + 1)
+				return false;
+		}
+		return true;
 	};
 	/** The `SiteMethod` that a `MethodRead` gives in code that guesses, or the value itself. */
 	const foundMethod = (value: number) =>
@@ -7309,15 +7550,15 @@ function encode<Relocation>(
 		asm.load8(TAG, CELL, TABLE_AS_MADE_OFFSET);
 		asm.branchZero32(TAG, true, miss);
 	};
-	/** Puts in ROW what `offset` into the state block counts from, and returns the rest of it. */
-	const siteBase = (offset: number, last: number) => {
-		if (offset + last <= target.reach.byte) {
-			asm.loadFrame(ROW, stateSlot);
-			return offset;
-		}
-		const displacement = asm.loadDisplacement?.(offset, last) ?? 0;
-		stateAddress(ROW, offset - displacement);
-		return displacement;
+	/**
+	 * Where `offset` into the state block is, up to `last` bytes behind it: `at` bytes from the
+	 * register `row`, which is ROW unless another one keeps the address of the block.
+	 */
+	const siteRow = (offset: number, last: number): SiteRow => {
+		if (offset + last <= target.reach.byte) return { row: stateBlock(ROW), at: offset };
+		const at = asm.loadDisplacement?.(offset, last) ?? 0;
+		stateAddress(ROW, offset - at);
+		return { row: ROW, at };
 	};
 	/**
 	 * Branches to `differ` unless the shape word in T0 says that the object in CELL has the
@@ -7330,7 +7571,7 @@ function encode<Relocation>(
 	 * The half that moves CELL is out of line and ends in `moved` if that returns true.
 	 */
 	const fieldsInCell = (
-		shape: General | { offset: number },
+		shape: General | SiteRow,
 		stores: boolean,
 		miss: number,
 		differ = miss,
@@ -7342,15 +7583,15 @@ function encode<Relocation>(
 		const found = asm.label();
 		if (typeof shape === "number") asm.branch64("ne", T0, shape, unlike);
 		else {
-			asm.branch64At("ne", T0, ROW, shape.offset, WORD, unlike);
-			asm.load32(ROW, ROW, shape.offset + 8);
+			asm.branch64At("ne", T0, shape.row, shape.at, WORD, unlike);
+			asm.load32(ROW, shape.row, shape.at + 8);
 		}
 		if (flags) asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
 		asm.bind(found);
 		laterAt(unlike, () => {
 			if (typeof shape === "number") asm.xor64(TAG, T0, shape);
 			else {
-				asm.loadPair64(LOADED, ROW, ROW, shape.offset);
+				asm.loadPair64(LOADED, ROW, shape.row, shape.at);
 				asm.xor64(TAG, T0, LOADED);
 			}
 			// When only the state differs, that says what else there is to do.
@@ -7370,13 +7611,13 @@ function encode<Relocation>(
 	 * `unlike`. The object has it in its cell, as the shape word says.
 	 */
 	const expectedField = (stateOffset: number, unlike: number) => {
-		const at = siteBase(stateOffset + SITE_OWN_SHAPE_OFFSET, 8);
+		const { row, at } = siteRow(stateOffset + SITE_OWN_SHAPE_OFFSET, 8);
 		if (target.comparesMemory) {
-			asm.branch64At("ne", T0, ROW, at, WORD, unlike);
-			asm.load32(ROW, ROW, at + 8);
+			asm.branch64At("ne", T0, row, at, WORD, unlike);
+			asm.load32(ROW, row, at + 8);
 			return;
 		}
-		asm.loadPair64(LOADED, ROW, ROW, at);
+		asm.loadPair64(LOADED, ROW, row, at);
 		asm.branch64("ne", T0, LOADED, unlike);
 	};
 	/**
@@ -7418,9 +7659,9 @@ function encode<Relocation>(
 		flags: boolean,
 	) => {
 		const offset = stateOffset + SITE_OWN_SHAPE_OFFSET;
-		const at = stateInRow ? offset : siteBase(offset, 8);
-		if (!target.comparesMemory) asm.loadPair64(LOADED, ROW, ROW, at);
-		const shape = target.comparesMemory ? { offset: at } : LOADED;
+		const at = stateInRow ? { row: stateHome ?? ROW, at: offset } : siteRow(offset, 8);
+		if (!target.comparesMemory) asm.loadPair64(LOADED, ROW, at.row, at.at);
+		const shape = target.comparesMemory ? at : LOADED;
 		fieldsInCell(shape, true, miss, differ, moved, flags, differ);
 	};
 	/**
@@ -7469,46 +7710,47 @@ function encode<Relocation>(
 		stateOffset: number,
 		miss: number,
 		cell: General,
-	): number => {
-		const at = siteBase(stateOffset + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
+	): SiteRow => {
+		const { row, at } = siteRow(stateOffset + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
 		const pair = at + CACHE_ANSWERED_SHAPE_OFFSET;
 		asm.load64(TAG, cell, OBJECT_PROTOTYPE_OFFSET);
 		asm.branchUnlessPairAt(
 			form,
 			T0,
 			TAG,
-			ROW,
+			row,
 			pair,
 			OBJECT_OBSERVED_BIT,
 			LOADED,
 			WORD,
 			miss,
 		);
-		return at;
+		return { row, at };
 	};
 	/**
-	 * LOADED = the value that a named read's site keeps for a name on the prototype chain
-	 * of the object that `openObject` opened; otherwise branches to `miss` with what that
-	 * left intact. This is the runtime's hit on a row that a change to the chain clears:
-	 * the shape lacks the name, and an object without a storage record has no properties
-	 * outside its shape that get here. Functions borrow the record of their definition, which
-	 * has none outside it either, and that of a RegExp says so.
+	 * The result of the named read at `index`, when its site keeps the value for a name on the
+	 * prototype chain of the object that `openObject` opened; otherwise branches to `miss` with
+	 * what that left intact. This is the runtime's hit on a row that a change to the chain
+	 * clears: the shape lacks the name, and an object without a storage record has no
+	 * properties outside its shape that get here. Functions borrow the record of their
+	 * definition, which has none outside it either, and that of a RegExp says so.
 	 */
-	const inheritedValue = (
+	const inheritedResult = (
+		index: number,
 		stateOffset: number,
 		miss: number,
 		receiver?: "function" | "regexp",
 		cell: General = CELL,
 	) => {
 		if (receiver === undefined) {
-			const at = rowOfPrototype("negated", stateOffset, miss, cell);
-			asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
+			const { row, at } = rowOfPrototype("negated", stateOffset, miss, cell);
+			loadResult(index, row, at + CACHE_VALUE_OFFSET);
 			return;
 		}
-		const at = siteBase(stateOffset + SITE_CACHE_OFFSET, CACHE_PROTO_OFFSET);
+		const { row, at } = siteRow(stateOffset + SITE_CACHE_OFFSET, CACHE_PROTO_OFFSET);
 		// Both have a storage record.
 		asm.and64Constant(LOADED, T0, ShapeWord.layout);
-		asm.load64(TAG, ROW, at + CACHE_ANSWERED_SHAPE_OFFSET);
+		asm.load64(TAG, row, at + CACHE_ANSWERED_SHAPE_OFFSET);
 		asm.add64(LOADED, LOADED, TAG);
 		asm.branchZero64(LOADED, false, miss);
 		if (receiver === "regexp") {
@@ -7526,8 +7768,8 @@ function encode<Relocation>(
 			asm.load64(TAG, cell, OBJECT_STORAGE_OFFSET);
 			asm.load64(TAG, TAG, STORAGE_PROTOTYPE_OFFSET);
 		}
-		asm.branch64At("ne", TAG, ROW, at + CACHE_PROTO_OFFSET, WORD, miss);
-		asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
+		asm.branch64At("ne", TAG, row, at + CACHE_PROTO_OFFSET, WORD, miss);
+		loadResult(index, row, at + CACHE_VALUE_OFFSET);
 	};
 	/**
 	 * Gives the object that `openObject` opened its next field, as the runtime does for a
@@ -7537,26 +7779,26 @@ function encode<Relocation>(
 	 * row, which code that all sites share looks at.
 	 */
 	const addField = (value: General, stateOffset: number, miss: number) => {
-		const at = siteBase(stateOffset + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
-		asm.load8(TAG, ROW, at + CACHE_MODE_OFFSET);
+		const { row, at } = siteRow(stateOffset + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
+		asm.load8(TAG, row, at + CACHE_MODE_OFFSET);
 		asm.branch32Immediate("ne", TAG, CACHE_MODE_TRANSITION, miss);
 		asm.and64Constant(LOADED, T0, ShapeWord.state);
-		asm.branch64At("ne", LOADED, ROW, at + CACHE_SHAPE_OFFSET, WORD, miss);
+		asm.branch64At("ne", LOADED, row, at + CACHE_SHAPE_OFFSET, WORD, miss);
 		asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
 		asm.branchTest32(LOADED, HEAP_OLD << (8 * HEAP_MARK_OFFSET), true, miss);
 		const extensible = Math.log2(OBJECT_EXTENSIBLE_FLAG) + 8 * OBJECT_FLAGS_OFFSET;
 		asm.branchBit(LOADED, extensible, false, asm.near(miss));
 		const proven = asm.label();
 		asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
-		asm.branch64At("eq", TAG, ROW, at + CACHE_OBJECT_OFFSET, WORD, proven);
-		asm.branch64At("eq", TAG, ROW, at + CACHE_PROTOTYPES_OFFSET, WORD, proven);
-		asm.branch64At("ne", TAG, ROW, at + CACHE_PROTOTYPES_OFFSET + 8, WORD, miss);
+		asm.branch64At("eq", TAG, row, at + CACHE_OBJECT_OFFSET, WORD, proven);
+		asm.branch64At("eq", TAG, row, at + CACHE_PROTOTYPES_OFFSET, WORD, proven);
+		asm.branch64At("ne", TAG, row, at + CACHE_PROTOTYPES_OFFSET + 8, WORD, miss);
 		asm.bind(proven);
-		// ROW stays what `miss` goes on with.
-		asm.load8(TAG, ROW, at + CACHE_SLOT_OFFSET);
+		// The row stays what `miss` goes on with.
+		asm.load8(TAG, row, at + CACHE_SLOT_OFFSET);
 		asm.load8(WORD, CELL, OBJECT_SLOT_CAPACITY_OFFSET);
 		asm.branch32("hs", TAG, WORD, miss);
-		asm.load64(LOADED, ROW, at + CACHE_CHILD_OFFSET);
+		asm.load64(LOADED, row, at + CACHE_CHILD_OFFSET);
 		asm.add64Shifted(WORD, CELL, TAG, 3);
 		// The field is there before the shape that makes the collector look at it.
 		asm.store64(value, WORD, OBJECT_COMPACT_FIELDS_OFFSET);
@@ -8285,26 +8527,26 @@ function encode<Relocation>(
 		miss: number,
 	) => {
 		requireCell(CELL, object, type, miss, value);
-		stateAddress(ROW, state + SITE_CACHE_OFFSET);
-		asm.load8(TAG, ROW, CACHE_MODE_OFFSET);
+		const { row, at } = siteRow(state + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
+		asm.load8(TAG, row, at + CACHE_MODE_OFFSET);
 		asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_VALUE, miss);
-		asm.load8(TAG, ROW, CACHE_RECEIVER_TYPE_OFFSET);
+		asm.load8(TAG, row, at + CACHE_RECEIVER_TYPE_OFFSET);
 		asm.branch32Immediate("ne", TAG, type, miss);
 		// Without a storage record it has no properties beside the shape's.
 		asm.load64(TAG, CELL, OBJECT_SHAPE_OFFSET);
-		asm.branch64At("ne", TAG, ROW, CACHE_SHAPE_OFFSET, WORD, miss);
+		asm.branch64At("ne", TAG, row, at + CACHE_SHAPE_OFFSET, WORD, miss);
 		const watched = asm.label();
 		const compare = asm.label();
-		asm.load8(TAG, ROW, CACHE_POLY_COUNT_OFFSET);
+		asm.load8(TAG, row, at + CACHE_POLY_COUNT_OFFSET);
 		asm.branchZero32(TAG, true, asm.near(watched));
-		asm.load64(TAG, ROW, CACHE_PROTO_OFFSET);
+		asm.load64(TAG, row, at + CACHE_PROTO_OFFSET);
 		asm.jump(compare);
 		asm.bind(watched);
-		checkWatchedMethod(ROW, 0, miss);
-		asm.load64(TAG, ROW, CACHE_OBJECT_OFFSET);
+		checkWatchedMethod(row, at, miss);
+		asm.load64(TAG, row, at + CACHE_OBJECT_OFFSET);
 		asm.bind(compare);
 		asm.branch64At("ne", TAG, CELL, OBJECT_PROTOTYPE_OFFSET, WORD, miss);
-		asm.load64(LOADED, ROW, CACHE_VALUE_OFFSET);
+		asm.load64(LOADED, row, at + CACHE_VALUE_OFFSET);
 	};
 	/**
 	 * LOADED = the method that the Array `value`, which is in `object`, inherits, as its site
@@ -8321,18 +8563,18 @@ function encode<Relocation>(
 		const registered = asm.label();
 		const compare = asm.label();
 		arrayReceiver(value, object, miss);
-		const at = siteBase(state + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
-		asm.load16(TAG, ROW, at + CACHE_POLY_COUNT_OFFSET);
+		const { row, at } = siteRow(state + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
+		asm.load16(TAG, row, at + CACHE_POLY_COUNT_OFFSET);
 		asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_VALUE << 8, registered);
-		checkWatchedMethod(ROW, at, miss);
-		asm.load64(TAG, ROW, at + CACHE_OBJECT_OFFSET);
+		checkWatchedMethod(row, at, miss);
+		asm.load64(TAG, row, at + CACHE_OBJECT_OFFSET);
 		asm.bind(compare);
 		asm.branch64At("ne", TAG, CELL, OBJECT_PROTOTYPE_OFFSET, WORD, miss);
-		asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
+		asm.load64(LOADED, row, at + CACHE_VALUE_OFFSET);
 		laterAt(registered, () => {
-			asm.load8(TAG, ROW, at + CACHE_MODE_OFFSET);
+			asm.load8(TAG, row, at + CACHE_MODE_OFFSET);
 			asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_VALUE, miss);
-			asm.load64(TAG, ROW, at + CACHE_PROTO_OFFSET);
+			asm.load64(TAG, row, at + CACHE_PROTO_OFFSET);
 			asm.jump(compare);
 		});
 	};
@@ -8373,19 +8615,19 @@ function encode<Relocation>(
 	 * has its memory. Runs no code.
 	 */
 	const cachedViewLength = (state: number, miss: number) => {
-		stateAddress(ROW, state + SITE_CACHE_OFFSET);
-		asm.load8(TAG, ROW, CACHE_MODE_OFFSET);
+		const { row, at } = siteRow(state + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
+		asm.load8(TAG, row, at + CACHE_MODE_OFFSET);
 		asm.branch32Immediate("ne", TAG, CACHE_MODE_TYPED_ARRAY_LENGTH, miss);
 		asm.load64(TAG, CELL, OBJECT_SHAPE_OFFSET);
 		asm.and64Constant(TAG, TAG, ShapeWord.address);
-		asm.branch64At("ne", TAG, ROW, CACHE_SHAPE_OFFSET, WORD, miss);
+		asm.branch64At("ne", TAG, row, at + CACHE_SHAPE_OFFSET, WORD, miss);
 		// Properties past the shape's sit in external storage or in the overflow.
 		asm.load16(TAG, CELL, OBJECT_FLAGS_OFFSET);
 		asm.branchTest32(TAG, OBJECT_EXTERNAL_STORAGE, true, miss);
 		asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET + STORAGE_OVERFLOW_OFFSET);
 		asm.branchZero64(TAG, false, miss);
 		asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
-		asm.branch64At("ne", TAG, ROW, CACHE_PROTO_OFFSET, WORD, miss);
+		asm.branch64At("ne", TAG, row, at + CACHE_PROTO_OFFSET, WORD, miss);
 		// A detached buffer makes the length zero, and has no data.
 		asm.load64(ELEMENTS, CELL, TYPED_ARRAY_BUFFER_OFFSET);
 		asm.load64(ELEMENTS, ELEMENTS, ARRAY_BUFFER_DATA_OFFSET);
@@ -8402,12 +8644,12 @@ function encode<Relocation>(
 	) => {
 		requireObject(object, miss, value);
 		asm.payload(CELL, object);
-		stateAddress(ROW, state + SITE_CACHE_OFFSET);
-		asm.load8(TAG, ROW, CACHE_MODE_OFFSET);
+		const { row, at } = siteRow(state + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
+		asm.load8(TAG, row, at + CACHE_MODE_OFFSET);
 		asm.branch32Immediate("ne", TAG, CACHE_MODE_WATCHED_VALUE, miss);
-		asm.branch64At("ne", CELL, ROW, CACHE_OBJECT_OFFSET, WORD, miss);
-		checkWatchedMethod(ROW, 0, miss);
-		asm.load64(LOADED, ROW, CACHE_VALUE_OFFSET);
+		asm.branch64At("ne", CELL, row, at + CACHE_OBJECT_OFFSET, WORD, miss);
+		checkWatchedMethod(row, at, miss);
+		asm.load64(LOADED, row, at + CACHE_VALUE_OFFSET);
 	};
 	const emitMathMethod = (
 		index: number,
@@ -8600,6 +8842,23 @@ function encode<Relocation>(
 			asm.storeInteger(elementBytes(kind) as 1 | 2 | 4, from, base, at);
 		}
 	};
+	/** Reads a unit at a `ViewBase` of a string, which says itself how wide its units are. */
+	const loadViewedUnit = (index: number, at: ElementIndex, base: General) => {
+		if (locationOf(index) === NO_LOCATION) return;
+		const own = defGeneral(index);
+		const to = own === T0 && current.loop === undefined ? LOADED : own;
+		const narrow = asm.label();
+		const loaded = asm.label();
+		asm.branchBit(base, WIDE_UNITS_BIT, false, asm.near(narrow));
+		const units = current.loop === undefined ? LOADED : T0;
+		asm.and64Constant(units, base, (1n << BigInt(WIDE_UNITS_BIT)) - 1n);
+		asm.loadInteger("u16", to, units, at);
+		asm.jump(asm.near(loaded));
+		asm.bind(narrow);
+		asm.loadInteger("u8", to, base, at);
+		asm.bind(loaded);
+		integerResult(index, TypedArrayKind.uint16, to);
+	};
 	/** The register whose low word holds a `ViewLength`, which is an int32 in any form. */
 	const lengthWord = (length: number, temp: General): General => {
 		if (current.rep[length] === DOUBLE) {
@@ -8754,13 +9013,8 @@ function encode<Relocation>(
 		}
 		const from = readBoxed(base, pooled ? T1 : ELEMENTS);
 		if (writes) storeElementOf(kind, value, at, miss, from);
-		else
-			loadElementOf(
-				guessedRead?.guess ?? index,
-				kind === STRING_VIEW ? TypedArrayKind.uint8 : kind,
-				at,
-				from,
-			);
+		else if (kind === STRING_VIEW) loadViewedUnit(index, at, from);
+		else loadElementOf(guessedRead?.guess ?? index, kind, at, from);
 		asm.bind(done);
 		if (guessedRead !== undefined) guessed = guessedRead;
 	};
@@ -9573,8 +9827,8 @@ function encode<Relocation>(
 			const done = asm.label();
 			const unlike = asm.label();
 			const key = readBoxed(b, T2);
-			const at = siteBase(state + SITE_KEY_OFFSET, 8);
-			asm.branch64At("ne", key, ROW, at, WORD, miss);
+			const { row, at } = siteRow(state + SITE_KEY_OFFSET, 8);
+			asm.branch64At("ne", key, row, at, WORD, miss);
 			openObject(readBoxed(a, T1), miss, a);
 			expectedField(state, unlike);
 			asm.loadIndexed64(LOADED, CELL, ROW, true);
@@ -10204,9 +10458,9 @@ function encode<Relocation>(
 		asm.bind(again);
 		for (const [name, stored] of fields) requireType(kept, name, stored, separate);
 		openObject(readBoxed(value, T1), separate, value);
-		const at = siteBase(site + SITE_CACHE_OFFSET, CACHE_PROTOTYPES_OFFSET + 8);
+		const { row, at } = siteRow(site + SITE_CACHE_OFFSET, CACHE_PROTOTYPES_OFFSET + 8);
 		asm.and64Constant(LOADED, T0, ShapeWord.state);
-		asm.branch64At("ne", LOADED, ROW, at + CACHE_SHAPE_OFFSET, WORD, miss);
+		asm.branch64At("ne", LOADED, row, at + CACHE_SHAPE_OFFSET, WORD, miss);
 		// What `addField` asks, of an ordinary object with room for all that it keeps.
 		asm.load8(TAG, CELL, HEAP_MARK_OFFSET);
 		asm.branchTest32(TAG, HEAP_OLD, true, miss);
@@ -10219,11 +10473,11 @@ function encode<Relocation>(
 		asm.load8(TAG, CELL, OBJECT_SLOT_CAPACITY_OFFSET);
 		asm.branch32Immediate("lo", TAG, names.length, miss);
 		asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
-		asm.branch64At("eq", TAG, ROW, at + CACHE_OBJECT_OFFSET, WORD, proven);
-		asm.branch64At("eq", TAG, ROW, at + CACHE_PROTOTYPES_OFFSET, WORD, proven);
-		asm.branch64At("ne", TAG, ROW, at + CACHE_PROTOTYPES_OFFSET + 8, WORD, miss);
+		asm.branch64At("eq", TAG, row, at + CACHE_OBJECT_OFFSET, WORD, proven);
+		asm.branch64At("eq", TAG, row, at + CACHE_PROTOTYPES_OFFSET, WORD, proven);
+		asm.branch64At("ne", TAG, row, at + CACHE_PROTOTYPES_OFFSET + 8, WORD, miss);
 		asm.bind(proven);
-		asm.load64(LOADED, ROW, at + CACHE_CHILD_OFFSET);
+		asm.load64(LOADED, row, at + CACHE_CHILD_OFFSET);
 		storeFields(
 			names.slice(first).map((name) => fields.get(name) ?? -1),
 			first,
@@ -10547,6 +10801,12 @@ function encode<Relocation>(
 	const isUnneeded = (index: number): boolean =>
 		locationOf(index) === NO_LOCATION &&
 		(effectsOf(ir, index, versionFacts) & OBSERVABLE) === 0;
+	/** Whether the operation that alone reads a shift does that itself. */
+	const isFolded = (index: number): boolean => {
+		if (SHIFTS[ir.op[index]!] === undefined) return false;
+		const { userStart, users } = analysis.uses;
+		return current.folds!.get(users[userStart[index]!]!)?.shift === index;
+	};
 	const emitOperation = (block: number, index: number) => {
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
@@ -10554,6 +10814,7 @@ function encode<Relocation>(
 		const c = ir.c[index]!;
 		site = index;
 		if (body.halves.has(index) || isUnneeded(index)) return;
+		if (current.folds !== undefined && isFolded(index)) return;
 		switch (op) {
 			case Op.Phi:
 			case Op.Number:
@@ -10839,8 +11100,7 @@ function encode<Relocation>(
 				const done = asm.label();
 				const to = defGeneral(index);
 				if (key <= target.reach.word) {
-					asm.loadFrame(T1, stateSlot);
-					asm.load64(to, T1, key);
+					asm.load64(to, stateBlock(T1), key);
 				} else {
 					stateAddress(T1, key);
 					asm.load64(to, T1, 0);
@@ -10983,8 +11243,11 @@ function encode<Relocation>(
 					const generic = reads ? asm.label() : miss;
 					const object = ir.operands[b]!;
 					if (reads) {
-						const at = siteBase(sites.state.get(index)! + SITE_OWN_SHAPE_OFFSET, 4);
-						asm.load32(WORD, ROW, at);
+						const { row, at } = siteRow(
+							sites.state.get(index)! + SITE_OWN_SHAPE_OFFSET,
+							4,
+						);
+						asm.load32(WORD, row, at);
 						asm.branch32Immediate("hs", WORD, ENUMERATION_MISS_LIMIT, generic);
 					}
 					requireCell(CELL, readBoxed(object, T1), heapType.object, miss, object);
@@ -11282,7 +11545,8 @@ function encode<Relocation>(
 					const fields = regionBase + regions.get(index)!;
 					const ordinary = asm.label();
 					const done = asm.label();
-					asm.load64(WORD, ROW, siteBase(state, 8));
+					const { row, at } = siteRow(state, 8);
+					asm.load64(WORD, row, at);
 					asm.branchZero64(WORD, false, ordinary);
 					storeArguments(b, c);
 					asm.frameAddress(ARG2, fields);
@@ -11356,8 +11620,12 @@ function encode<Relocation>(
 					(name === "readContext" && c === 3) || (name === "assignContext" && c === 4);
 				const miss = tdz ? asm.label() : -1;
 				const done = asm.label();
-				if (read || tdz) asm.load64(LOADED, T1, offset);
+				if (read && !tdz) {
+					loadResult(index, T1, offset);
+					return;
+				}
 				if (tdz) {
+					asm.load64(LOADED, T1, offset);
 					asm.branch64Constant("eq", LOADED, Value.empty, TAG, miss);
 				}
 				if (write) {
@@ -11438,8 +11706,8 @@ function encode<Relocation>(
 				}
 				const miss = asm.label();
 				const done = asm.label();
-				stateAddress(ROW, state);
-				asm.load64(LOADED, ROW, SITE_CONSTANT_OFFSET);
+				const { row, at } = siteRow(state, SITE_CONSTANT_OFFSET);
+				asm.load64(LOADED, row, at + SITE_CONSTANT_OFFSET);
 				asm.branch64Immediate("eq", LOADED, 0, miss);
 				resultBoxed(index, LOADED);
 				asm.bind(done);
@@ -11835,7 +12103,13 @@ function encode<Relocation>(
 				}
 				if (b === STRING_VIEW) {
 					const slice = asm.label();
+					const wide = asm.label();
 					const known = asm.label();
+					const latin1 = 1 << (STRING_LATIN1_BIT - STRING_STORAGE_SHIFT);
+					const loadStorage = () => {
+						asm.load64(ROW, CELL, STRING_FLAGS_OFFSET);
+						asm.shiftRight64(ROW, ROW, STRING_STORAGE_SHIFT);
+					};
 					const loadUnits = () => {
 						asm.lowBits32(ROW, ROW, 3);
 						asm.embeddedOrPointer(
@@ -11847,21 +12121,30 @@ function encode<Relocation>(
 							LOADED,
 						);
 					};
-					const loadStorage = () => {
-						asm.load64(ROW, CELL, STRING_FLAGS_OFFSET);
-						asm.shiftRight64(ROW, ROW, STRING_STORAGE_SHIFT);
-					};
 					loadStorage();
 					asm.branchTest32(ROW, STRING_INDIRECT_STORAGE, true, slice);
+					asm.branchTest32(ROW, latin1, false, wide);
 					loadUnits();
 					asm.bind(known);
 					commitGeneral(index, WORD);
+					laterAt(wide, () => {
+						loadUnits();
+						asm.constant64(T1, 1n << BigInt(WIDE_UNITS_BIT));
+						asm.add64(WORD, WORD, T1);
+						asm.jump(known);
+					});
 					laterAt(slice, () => {
+						const both = asm.label();
 						asm.load32(T1, CELL, STRING_SLICE_START_OFFSET);
 						asm.load64(CELL, CELL, STRING_PARENT_OFFSET);
 						loadStorage();
+						asm.branchTest32(ROW, latin1, true, asm.near(both));
+						asm.constant64(T0, 1n << BigInt(WIDE_UNITS_BIT));
+						asm.add64(T0, T0, T1);
+						asm.add64(T1, T1, T0);
+						asm.bind(both);
 						loadUnits();
-						asm.add64Index(WORD, WORD, T1);
+						asm.add64(WORD, WORD, T1);
 						asm.jump(known);
 					});
 					return;
@@ -11884,7 +12167,8 @@ function encode<Relocation>(
 			case Op.SiteShape: {
 				const from =
 					a === 1 ? SITE_CACHE_OFFSET + CACHE_SHAPE_OFFSET : SITE_OWN_SHAPE_OFFSET;
-				asm.load64(WORD, ROW, siteBase(sites.state.get(index)! + from, 0));
+				const { row, at } = siteRow(sites.state.get(index)! + from, 0);
+				asm.load64(WORD, row, at);
 				if (a !== 1) asm.and64Constant(WORD, WORD, ShapeWord.layout);
 				else {
 					const none = asm.label();
@@ -11901,17 +12185,17 @@ function encode<Relocation>(
 				const known = asm.label();
 				const shape = readBoxed(c, T0);
 				// What a change to the prototypes clears, however many of them the read passed.
-				const at = siteBase(
+				const { row, at } = siteRow(
 					sites.state.get(index)! + SITE_CACHE_OFFSET,
 					CACHE_MODE_OFFSET,
 				);
-				asm.load8(TAG, ROW, at + CACHE_MODE_OFFSET);
+				asm.load8(TAG, row, at + CACHE_MODE_OFFSET);
 				asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_VALUE, none);
-				asm.load8(TAG, ROW, at + CACHE_POLY_COUNT_OFFSET);
+				asm.load8(TAG, row, at + CACHE_POLY_COUNT_OFFSET);
 				asm.branchZero32(TAG, true, none);
 				asm.and64Constant(LOADED, shape, ShapeWord.address);
-				asm.branch64At("ne", LOADED, ROW, at + CACHE_SHAPE_OFFSET, TAG, none);
-				asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
+				asm.branch64At("ne", LOADED, row, at + CACHE_SHAPE_OFFSET, TAG, none);
+				asm.load64(LOADED, row, at + CACHE_VALUE_OFFSET);
 				openCallee(LOADED, a, none);
 				asm.branch32("ne", TAG, T2, none);
 				asm.bind(known);
@@ -11924,7 +12208,8 @@ function encode<Relocation>(
 			}
 			case Op.MethodHome: {
 				const from = SITE_CACHE_OFFSET + CACHE_PROTO_OFFSET;
-				asm.load64(ROW, ROW, siteBase(sites.state.get(a)! + from, 0));
+				const { row, at } = siteRow(sites.state.get(a)! + from, 0);
+				asm.load64(ROW, row, at);
 				commitGeneral(index, ROW);
 				return;
 			}
@@ -11936,8 +12221,8 @@ function encode<Relocation>(
 				const others = SITE_CACHE_OFFSET + CACHE_POLY_COUNT_OFFSET;
 				if (several.has(a)) {
 					const other = asm.label();
-					const at = siteBase(sites.state.get(index)! + SITE_OWN_SHAPE_OFFSET, 8);
-					asm.loadPair64(WORD, LOADED, ROW, at);
+					const { row, at } = siteRow(sites.state.get(index)! + SITE_OWN_SHAPE_OFFSET, 8);
+					asm.loadPair64(WORD, LOADED, row, at);
 					asm.and64Constant(WORD, WORD, ShapeWord.layout);
 					asm.branch64("ne", WORD, shape, other);
 					asm.bind(known);
@@ -11954,13 +12239,13 @@ function encode<Relocation>(
 					});
 					return;
 				}
-				const at = siteBase(sites.state.get(index)!, others);
-				asm.load8(TAG, ROW, at + others);
+				const { row, at } = siteRow(sites.state.get(index)!, others);
+				asm.load8(TAG, row, at + others);
 				// The site that told the shape has the slot for that one.
 				if (ir.a[a] === 0 && sites.state.get(a) === sites.state.get(index))
-					asm.load64(LOADED, ROW, at + SITE_OWN_SHAPE_OFFSET + 8);
+					asm.load64(LOADED, row, at + SITE_OWN_SHAPE_OFFSET + 8);
 				else {
-					asm.loadPair64(WORD, LOADED, ROW, at + SITE_OWN_SHAPE_OFFSET);
+					asm.loadPair64(WORD, LOADED, row, at + SITE_OWN_SHAPE_OFFSET);
 					asm.and64Constant(WORD, WORD, ShapeWord.layout);
 					asm.branch64("ne", WORD, shape, asm.near(none));
 				}
@@ -11984,6 +12269,8 @@ function encode<Relocation>(
 				const stores = (c & FieldsTest.stores) !== 0;
 				if ((c & FieldsTest.inCell) === 0) fieldsInCell(shape, stores, miss, other);
 				else asm.branch64("ne", T0, shape, miss);
+				const known = asm.label();
+				if ((c & FieldsTest.asks) !== 0) asm.bind(known);
 				commitGeneral(index, CELL);
 				if (slots !== undefined)
 					laterAt(other, () => {
@@ -12005,7 +12292,8 @@ function encode<Relocation>(
 					// An exit moves the result like any value, so it has to be a word of this code,
 					// though the version without guesses never reads it.
 					asm.zero(CELL);
-					exitTo(generic, index, CELL);
+					if ((c & FieldsTest.asks) !== 0) asm.jump(known);
+					else exitTo(generic, index, CELL);
 				});
 				return;
 			}
@@ -12056,6 +12344,7 @@ function encode<Relocation>(
 		const c = projected ? 0 : ir.c[index]!;
 		switch (op) {
 			case Op.FieldRead:
+			case Op.KeptRead:
 			case Op.LengthRead:
 			case Op.MethodRead:
 			case Op.AccessorRead:
@@ -12153,6 +12442,14 @@ function encode<Relocation>(
 						typedRead = { value: index, other, isObject: type?.isOptional === false };
 					return;
 				}
+				if (op === Op.KeptRead && current.guesses) {
+					if (locationOf(index) !== NO_LOCATION)
+						move(
+							{ value: c, at: locationOf(c), rep: current.rep[c]! },
+							{ value: index, at: locationOf(index), rep: current.rep[index]! },
+						);
+					return;
+				}
 				if (op === Op.GetNamed && ir.op[a] === Op.Layout && !proofMissed) {
 					shared.named.sites++;
 					const { cell, miss, isFirst } = openProven(a);
@@ -12189,8 +12486,7 @@ function encode<Relocation>(
 				}
 				const stringMethod = stringReads.has(index);
 				if (stringMethod && boxedKindsHere(receiver) === Type.string) {
-					asm.constant64(LOADED, Value.empty);
-					resultBoxed(index, LOADED);
+					resultBoxed(index, readReceiver(a, T1));
 					return;
 				}
 				const siteOffset = sites.offsets.get(named)!;
@@ -12223,8 +12519,7 @@ function encode<Relocation>(
 					const text = asm.label();
 					asm.branchClass(object, STRING_CLASS, true, text);
 					laterAt(text, () => {
-						asm.constant64(LOADED, Value.empty);
-						resultBoxed(index, LOADED);
+						resultBoxed(index, object);
 						if (!leaves.used) asm.jump(done);
 						else if (receiver !== a) reopen(a, done);
 						else {
@@ -12351,8 +12646,7 @@ function encode<Relocation>(
 					laterAt(other, () => {
 						const own = asm.label();
 						openObject(object, miss, receiver);
-						inheritedValue(stateOffset, own);
-						resultBoxed(index, LOADED);
+						inheritedResult(index, stateOffset, own);
 						asm.jump(done);
 						asm.bind(own);
 						loadOwnField(miss);
@@ -12366,15 +12660,24 @@ function encode<Relocation>(
 					const isPlain = usual === undefined && op === Op.GetNamed;
 					const ownFirst = isPlain && readsOwnMethod(index);
 					// What a layout doesn't have is read out of line, where no call follows.
-					const call = isPlain && !ownFirst && !proofMissed ? callBehind(index) : -1;
+					const merges = isPlain && !ownFirst && !proofMissed;
+					const call = merges ? callBehind(index) : -1;
+					const test = merges && call < 0 ? testBehind(index) : -1;
 					open();
 					if (ownFirst) loadOwnField(miss);
-					else if (call >= 0) {
+					else if (test >= 0) {
+						fused = true;
+						checkedTest = { test, unchecked: done, remembers: asm.label() };
+						const { row, at } = rowOfPrototype("complemented", stateOffset, other, cell);
+						if (exitRoots !== undefined || !onlyOthersRead(index, test)) {
+							loadResult(index, row, at + CACHE_VALUE_OFFSET);
+						}
+					} else if (call >= 0) {
 						fused = true;
 						const remembers = asm.label();
 						checkedCall = { call, unchecked: done, remembers };
 						const callee = ir.callees[ir.a[call]!]!;
-						const at = rowOfPrototype("complemented", stateOffset, other, cell);
+						const { row, at } = rowOfPrototype("complemented", stateOffset, other, cell);
 						// Otherwise nothing asks for the function before the frame of the callee.
 						if (
 							exitRoots !== undefined ||
@@ -12382,15 +12685,20 @@ function encode<Relocation>(
 							calledSignature(ir, call) !== undefined ||
 							callee.direct?.environment !== false
 						) {
-							asm.load64(LOADED, ROW, at + CACHE_VALUE_OFFSET);
-							resultBoxed(index, LOADED);
+							loadResult(index, row, at + CACHE_VALUE_OFFSET);
 						}
 					} else {
-						inheritedValue(stateOffset, usual === undefined ? own : other, usual, cell);
-						resultBoxed(index, LOADED);
+						inheritedResult(
+							index,
+							stateOffset,
+							usual === undefined ? own : other,
+							usual,
+							cell,
+						);
 					}
-					if (checkedCall !== undefined) {
-						const { remembers } = checkedCall;
+					const checks = checkedCall ?? checkedTest;
+					if (checks !== undefined) {
+						const { remembers } = checks;
 						// An own function misses the row each time, and one of the prototype once.
 						laterAt(other, () => {
 							loadOwnField(miss, remembers);
@@ -12398,8 +12706,7 @@ function encode<Relocation>(
 						});
 					} else if (usual !== undefined)
 						laterAt(other, () => {
-							inheritedValue(stateOffset, own, undefined, cell);
-							resultBoxed(index, LOADED);
+							inheritedResult(index, stateOffset, own, undefined, cell);
 							asm.jump(done);
 						});
 					laterAt(own, () => {
@@ -12968,11 +13275,13 @@ function encode<Relocation>(
 		frameSize,
 		saveBase === 0 ? savedGeneral : undefined,
 	);
-	if (stateful) {
+	if (stateful && stateHome === undefined) {
 		asm.addressFromVm(T0, inputs.row, DefinitionField.state);
 		asm.storeFrame(T0, stateSlot);
 	}
 	asm.saveRegisters(savedGeneral, saveBase, savedByAllocation);
+	if (stateHome !== undefined)
+		asm.addressFromVm(stateHome, inputs.row, DefinitionField.state);
 	savedDouble.forEach((reg, entry) =>
 		asm.storeFrameDouble(reg, saveBase + (savedGeneral.length + entry) * 8),
 	);

@@ -248,6 +248,7 @@ const FORMS = {
 	shift: digitForms(SHIFT, (digit) => intoRm(0xc1, 1, digit)),
 	// A shift by zero writes nothing.
 	shiftCl: digitForms(SHIFT, (digit) => intoRm(0xd3, 0, digit) | KEEPS_UPPER),
+	shrd: intoRm(0x0fac, 1),
 	bt: modrm(0x0fba, 1, 4, 0, true),
 	btr: intoRm(0x0fba, 1, 6, 0, true),
 	imul: intoReg(0x0faf),
@@ -891,6 +892,12 @@ export class Assembler {
 	shift(op: ShiftOp, width: 32 | 64, operand: Gpr, count: number): void {
 		if (!(Number.isInteger(count) && count >= 0 && count < width)) fail(`shift ${count}`);
 		encode(this.#out, wide(FORMS.shift[SHIFT[op]]!, width), 0, operand, count);
+	}
+
+	/** Shifts a 32-bit operand to the right, with the lowest bits of `from` in what comes free. */
+	shrd(operand: Gpr, from: Gpr, count: number): void {
+		if (!(Number.isInteger(count) && count >= 1 && count < 32)) fail(`shift ${count}`);
+		encode(this.#out, FORMS.shrd, from, operand, count);
 	}
 
 	/** Shifts by CL, which the processor takes modulo the operand width. */

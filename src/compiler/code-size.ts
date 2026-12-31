@@ -52,6 +52,7 @@ for (const [bytes, ops] of [
 			Op.LengthRead,
 			Op.AccessorRead,
 			Op.FieldRead,
+			Op.KeptRead,
 			Op.MethodHome,
 		],
 	],
@@ -197,7 +198,7 @@ export interface Growth {
  */
 export function growthLimit(
 	ir: FamilyIr,
-	{ growth }: LimitsProfile,
+	{ growth }: Pick<LimitsProfile, "growth">,
 	loops = hasLoop(ir),
 ): Growth {
 	const minimum = (loops ? growth.looping : growth.least) * MEAN_BYTES;

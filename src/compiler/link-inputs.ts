@@ -169,6 +169,13 @@ export function linkCopies(
 					makeConstant(graph, index, decodeConstant(constant!.value));
 				}
 			});
+			if (body.within !== undefined) {
+				const within = body.within.map(
+					([row, reached]) =>
+						[row, { ...reached, targets: reached.targets.map(link) }] as const,
+				);
+				body = { ...body, within };
+			}
 			linked.set(key, body);
 		}
 		return { ...target, copy: body };

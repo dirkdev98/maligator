@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 184;
+export const PACK_ABI_VERSION = 185;
 export const BUILTIN_RESULT_WORDS = 8;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
@@ -357,6 +357,9 @@ export const BinaryCode = {
 export const UnaryCode = {
 	bitNot: 0,
 	typeOf: 1,
+	toNumeric: 2,
+	increment: 3,
+	decrement: 4,
 } as const;
 
 /** NaN-boxed immediates from `runtime/src/value.h`. */

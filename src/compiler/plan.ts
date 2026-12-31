@@ -22,7 +22,7 @@ import type { CallSites, FamilyCalls, ResultFact } from "./calls.ts";
 import { openReceivers } from "./cells.ts";
 import { moduleImageHeader } from "./closed-commonjs-graph.ts";
 import type { PreparedGraph } from "./closed-commonjs-graph.ts";
-import { familyBytes, growthLeft, GUARDED_READ_BYTES } from "./code-size.ts";
+import { familyBytes, growthLeft, growthLimit, GUARDED_READ_BYTES } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import { readConstantTables } from "./constant-tables.ts";
 import {
@@ -77,8 +77,10 @@ import type { FamilyIr, PositionTable, Signature } from "./ir.ts";
 import { keepingInInstances, keepingInLiterals } from "./kept-slots.ts";
 import { makeBirthsLate } from "./late-births.ts";
 import { asksKind, makeObjectsLate, returnParts } from "./late-objects.ts";
+import { testsLate } from "./late-tests.ts";
 import { makeTextLate } from "./late-text.ts";
 import { proveLayouts } from "./layout-proofs.ts";
+import type { Share } from "./limits.ts";
 import {
 	callNamed,
 	constantNamed,
@@ -88,8 +90,15 @@ import {
 } from "./link-inputs.ts";
 import { versionLoops } from "./loop-versions.ts";
 import { prepareModuleInitialization } from "./module-initialization.ts";
+import { copyWithin } from "./nested-copies.ts";
 import { guessNumbers } from "./number-guesses.ts";
-import { hasKnownAnswer, optimize, simplifyConversions } from "./optimize.ts";
+import { updatesAsSums } from "./numeric-updates.ts";
+import {
+	hasKnownAnswer,
+	optimize,
+	simplifyConversions,
+	simplifyJumps,
+} from "./optimize.ts";
 import { preparedCommonJS } from "./prepared-commonjs.ts";
 import { prepareTypedViews } from "./prepared-views.ts";
 import { stageTimer } from "./profile.ts";
@@ -184,6 +193,7 @@ interface FamilyPlanSource extends Identity {
 	readonly revisits: number;
 	readonly growth: Growth;
 	readonly largestCopy: CopySizes;
+	readonly versionGrowth: Share;
 	readonly direct: DirectEntry | undefined;
 	readonly requests: FamilyCalls["requests"] | undefined;
 	readonly callbacks: () => Callbacks;
@@ -226,6 +236,7 @@ function planningSource(
 		revisits: module.revisits(name),
 		growth: module.growth(name),
 		largestCopy: module.largestCopy,
+		versionGrowth: module.versionGrowth,
 		direct: directOf(viewOf(module.outline), name),
 		requests: viewOf(module.outline).families.get(name)?.calls?.requests,
 		callbacks: () => callbackRequests(module.outline, name),
@@ -395,8 +406,21 @@ function planPreparedFamily(
 		positions: copied,
 		readsOwn,
 	} = placesCalls
-		? copyBodies(linked, body, placed, records?.edit, revisits)
-		: { ir: edited(linked, records?.edit), positions: [], readsOwn: false };
+		? copyWithin(
+				linked,
+				copyBodies(linked, body, placed, records?.edit, revisits),
+				{
+					isCallback: inputs.numbers !== undefined || entry?.callback === true,
+					largest: source.largestCopy,
+					growth: source.growth,
+				},
+				revisits,
+			)
+		: {
+				ir: edited(linked, records?.edit),
+				positions: [],
+				readsOwn: false,
+			};
 	let ir = linkInputs(called, inputs, revisits, body);
 	// The kinds of its parameters let an entry drop the conversions its body has, and those
 	// of fields that entries return do the same in their caller.
@@ -415,10 +439,9 @@ function planPreparedFamily(
 						(op === Op.ClosureRead || asksKind(ir, index))) ||
 					(readsOwn && op === Op.GetNamed && ir.op[ir.a[index]!] === Op.Object),
 			);
-		if (shortens || asksOwn || (placesCalls && hasKnownAnswer(ir))) {
-			ir = optimize(ir, { revisits });
-			lap("optimize");
-		}
+		const asksAll = shortens || asksOwn || (placesCalls && hasKnownAnswer(ir));
+		ir = asksAll ? optimize(ir, { revisits }) : simplifyJumps(ir, revisits);
+		lap("optimize");
 	}
 	if (linksConstants) {
 		const constants: Array<ConstantValue> = ir.constantRefs.map((ref) => {
@@ -437,6 +460,7 @@ function planPreparedFamily(
 	ir = prepareModuleInitialization(prepareFreshEdges(ir));
 	// A function that runs here now may have got the literal or the key from this one.
 	ir = readConstantTables(ir);
+	if (!keepLoops) ir = updatesAsSums(ir);
 	const share = hasLoop(ir) && !hasLoop(body) ? source.growthWithLoop() : source.growth;
 	const growth = {
 		operations: share.operations + placed.running.operations,
@@ -445,10 +469,15 @@ function planPreparedFamily(
 	const suspends = hasFamilyFlag(ir, FamilyFlag.await);
 	const withVersions = (before: FamilyIr, left: Growth): FamilyIr => {
 		if (keepLoops) return before;
-		const guessed = guessNumbers(before, left);
-		const versioned = versionLoops(guessed, left);
+		const most = growthLimit(body, { growth: source.versionGrowth }, hasLoop(ir));
+		const room = {
+			operations: Math.min(left.operations, most.operations),
+			bytes: Math.min(left.bytes, most.bytes),
+		};
+		const guessed = guessNumbers(before, room);
+		const versioned = versionLoops(guessed, room);
 		// What a guard found to be a Number is one all through the copy of the loop.
-		return versioned === guessed ? guessed : simplifyConversions(versioned, revisits);
+		return versioned === before ? before : simplifyConversions(versioned, revisits);
 	};
 	const afterCalls = growthLeft(growth, [[linked, called]]);
 	if (!suspends) ir = withVersions(ir, afterCalls);
@@ -468,6 +497,7 @@ function planPreparedFamily(
 	const afterObjects =
 		ir === beforeObjects ? forObjects : growthLeft(afterCalls, [[together, ir]]);
 	ir = gatherFirstStores(makeBirthsLate(ir, readsOwn || placed.made.size > 0));
+	ir = testsLate(ir);
 	if (ir !== together) lap("optimize");
 	// One check after the last pass covers all of them. Lowering a suspension needs its own first.
 	let verified = linksConstants || shortens || placesCalls ? undefined : together;

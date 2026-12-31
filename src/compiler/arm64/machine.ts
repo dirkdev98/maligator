@@ -24,7 +24,7 @@ import type {
 	Shift,
 	SwappedKind,
 } from "../machine.ts";
-import { requireNot } from "../machine.ts";
+import { Reach, requireNot } from "../machine.ts";
 import {
 	add,
 	and,
@@ -68,6 +68,7 @@ import {
 	eon,
 	eorRotated,
 	eorW,
+	extrW,
 	fabs,
 	fadd,
 	fcmp,
@@ -112,6 +113,7 @@ import {
 	ldrW,
 	ldur,
 	LR,
+	logicalShiftedW,
 	logicalWImm,
 	lslvW,
 	lslW,
@@ -132,7 +134,6 @@ import {
 	orrImm,
 	orrW,
 	RET as RETURN,
-	rorW,
 	scvtfW,
 	scvtfX,
 	sdiv,
@@ -167,6 +168,7 @@ import {
 	tstWImm,
 	ucvtfW,
 	ZR,
+	ubfxW,
 } from "./assembler.ts";
 import type { Condition, Relocation } from "./assembler.ts";
 
@@ -261,11 +263,14 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	#popFrame = 0;
 	/** Whether conditional branches take the form that reaches any label. */
 	readonly #far: boolean;
+	/** Whether a branch on one bit takes the form that reaches 32 KiB. */
+	readonly #short: boolean;
 	readonly #fjcvtzs: boolean;
 
-	constructor(far: boolean, fjcvtzs: boolean) {
+	constructor(reach: Reach, fjcvtzs: boolean) {
 		super();
-		this.#far = far;
+		this.#far = reach === Reach.any;
+		this.#short = reach === Reach.short;
 		this.#fjcvtzs = fjcvtzs;
 	}
 
@@ -301,12 +306,44 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(imm < 0 ? cmnImm(a, -imm) : cmpImm(a, imm));
 	}
 
+	/** The branch on how `a` compares to zero, when that takes no compare. */
+	#branchOnZero(relation: Relation, a: General, bits: 32 | 64, to: Label): boolean {
+		switch (relation) {
+			case "eq":
+			case "ls":
+			case "ne":
+			case "hi": {
+				if (to < NEAR && this.#far) return false;
+				const zero = relation === "eq" || relation === "ls";
+				if (bits === 32) this.branchZero32(a, zero, to);
+				else this.branchZero64(a, zero, to);
+				return true;
+			}
+			case "lt":
+			case "ge":
+				return this.#branchOnBit(a, bits - 1, relation === "lt", to);
+			default:
+				return false;
+		}
+	}
+
+	/** Branches on one bit when the label is close enough for that. */
+	#branchOnBit(a: General, bit: number, set: boolean, to: Label): boolean {
+		if (to < NEAR && !this.#short) return false;
+		const label = to >= NEAR ? to - NEAR : to;
+		if (set) this.tbnz(a, bit, label);
+		else this.tbz(a, bit, label);
+		return true;
+	}
+
 	branch32Immediate(relation: Relation, a: General, imm: number, to: Label): void {
+		if (imm === 0 && this.#branchOnZero(relation, a, 32, to)) return;
 		this.#compare32Immediate(a, imm);
 		this.#branchOn(CONDITIONS[relation], to);
 	}
 
 	branch64Immediate(relation: Relation, a: General, imm: number, to: Label): void {
+		if (imm === 0 && this.#branchOnZero(relation, a, 64, to)) return;
 		this.#compare64Immediate(a, imm);
 		this.#branchOn(CONDITIONS[relation], to);
 	}
@@ -357,8 +394,6 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		else this.cbnz(a, label);
 	}
 
-	// One test branch would do, but it reaches 32 KiB, and a body it overflows is emitted
-	// twice and takes every branch far.
 	branchNegative32(a: General, to: Label): void {
 		this.branch32Immediate("lt", a, 0, to);
 	}
@@ -368,17 +403,15 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	branchBit(a: General, bit: number, set: boolean, to: Label): void {
-		if (to >= NEAR) {
-			if (set) this.tbnz(a, bit, to - NEAR);
-			else this.tbz(a, bit, to - NEAR);
-			return;
-		}
+		if (this.#branchOnBit(a, bit, set, to)) return;
 		if (bit !== 31) throw new RangeError(`arm64: bit ${bit} to a label that isn't near`);
 		this.emit(cmpWImm(a, 0));
 		this.#branchOn(set ? Cond.MI : Cond.PL, to);
 	}
 
 	branchTest32(a: General, mask: number, any: boolean, to: Label): void {
+		const bit = 31 - Math.clz32(mask);
+		if (mask >>> 0 === (1 << bit) >>> 0 && this.#branchOnBit(a, bit, any, to)) return;
 		this.emit(tstWImm(a, mask));
 		this.#branchOn(any ? Cond.NE : Cond.EQ, to);
 	}
@@ -577,7 +610,8 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	}
 
 	store64(from: General, base: General, offset: number): void {
-		this.emit(isScaled(offset, 8) ? str(from, base, offset) : stur(from, base, offset));
+		if (!isScaled(offset, 8)) this.emit(stur(from, base, offset));
+		else if (!this.joinStore(from, base, offset)) this.emit(str(from, base, offset));
 	}
 
 	loadDouble(to: Double, base: General, offset: number): void {
@@ -678,6 +712,7 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	storeFrame(from: General, offset: number): void {
 		this.onFrameStore?.(offset);
+		if (this.joinStore(from, SP, offset)) return;
 		if (offset <= DIRECT_OFFSET) this.emit(str(from, SP, offset));
 		else this.emit(str(from, this.#farFrame(offset), offset & 0xfff));
 	}
@@ -820,6 +855,21 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		return true;
 	}
 
+	logicalShifted32(
+		op: Logical,
+		to: General,
+		a: General,
+		b: General,
+		kind: Shift,
+		by: number,
+	): void {
+		this.emit(logicalShiftedW(op, to, a, b, kind, by));
+	}
+
+	extractBits32(to: General, a: General, from: number, bits: number): void {
+		this.emit(ubfxW(to, a, from, bits));
+	}
+
 	xorRotated64(to: General, a: General, b: General, by: number): void {
 		this.emit(eorRotated(to, a, b, by));
 	}
@@ -848,8 +898,8 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		else this.emit(lsrW(to, a, by));
 	}
 
-	rotateRight32(to: General, a: General, by: number): void {
-		this.emit(rorW(to, a, by));
+	rotateRight32(to: General, high: General, low: General, by: number): void {
+		this.emit(extrW(to, high, low, by));
 	}
 
 	add32(to: General, a: General, b: General, overflow?: Label): void {

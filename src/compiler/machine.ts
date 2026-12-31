@@ -386,6 +386,17 @@ export interface Machine<Relocation = unknown> {
 	 * instruction that holds them.
 	 */
 	logical32Immediate(op: Logical, to: General, a: General, bits: number): boolean;
+	/** `a` and `b` shifted by 1 to 31, by `op`. Clobbers TAG, which is no operand. */
+	logicalShifted32(
+		op: Logical,
+		to: General,
+		a: General,
+		b: General,
+		kind: Shift,
+		by: number,
+	): void;
+	/** The `bits` bits of `a` from bit `from` on, which end at the highest one at most. */
+	extractBits32(to: General, a: General, from: number, bits: number): void;
 	/** `a ^ (b >>> by | b << 64 - by)`. Clobbers TAG, which may be `b`. */
 	xorRotated64(to: General, a: General, b: General, by: number): void;
 	/** `to` is not `b`. */
@@ -402,8 +413,11 @@ export interface Machine<Relocation = unknown> {
 	shift32(kind: Shift, to: General, a: General, by: General): void;
 	/** By 1 to 31. */
 	shift32Immediate(kind: Shift, to: General, a: General, by: number): void;
-	/** By 1 to 31. */
-	rotateRight32(to: General, a: General, by: number): void;
+	/**
+	 * The lowest 32 bits of `high` and `low` side by side, shifted to the right by 1 to 31. That
+	 * rotates one register that is both. May clobber TAG.
+	 */
+	rotateRight32(to: General, high: General, low: General, by: number): void;
 	// The checked forms branch to `overflow` when the int32 result is wrong. A sum or difference
 	// is in `to` then as it wrapped, which may be an operand, but not `b` of a difference.
 	// Otherwise `to` is no operand.
@@ -638,10 +652,14 @@ export interface Machine<Relocation = unknown> {
 
 	/**
 	 * The code, whose length suits a table of 32-bit numbers behind it. Throws `BranchRange`
-	 * when a branch doesn't reach and a machine for far branches would.
+	 * when a branch doesn't reach and a machine of a longer `Reach` would.
 	 */
 	finish(): MachineCode<Relocation>;
 }
 
-/** The function has to be emitted again by a machine for far branches. */
+/** The function has to be emitted again by a machine of a longer `Reach`. */
 export class BranchRange extends Error {}
+
+/** How far the branches of a function go. The shorter ones take fewer instructions. */
+export const Reach = { short: 0, usual: 1, any: 2 } as const;
+export type Reach = (typeof Reach)[keyof typeof Reach];

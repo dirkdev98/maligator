@@ -397,6 +397,7 @@ const TABLE_OF_B = tableColumn([
 		[
 			Op.GetNamed,
 			Op.LengthRead,
+			Op.KeptRead,
 			Op.AccessorRead,
 			Op.SetNamed,
 			Op.SetNamedSloppy,
@@ -605,6 +606,7 @@ function isKnownFunction(
 		case Op.Closure:
 		case Op.FunctionValue:
 		case Op.CaptureRead:
+		case Op.ClosureRead:
 		case Op.ConstantRead:
 		case Op.Restore:
 			return true;
@@ -665,8 +667,9 @@ function isFound(
 	block: number,
 ): boolean {
 	const { op, a, b, c } = ir;
-	const value = b[index]!;
-	if (op[value] === Op.MethodRead) return a[ir.operands[b[value]! + 2]!] === a[index];
+	const read = b[index]!;
+	if (op[read] === Op.MethodRead) return a[ir.operands[b[read]! + 2]!] === a[index];
+	const value = op[read] === Op.KeptRead ? c[read]! : read;
 	return isPast(
 		ir,
 		tree,
@@ -749,7 +752,16 @@ function verifyRule(
 				failure(ir, `v${index}: parameter outside the entry block`);
 			break;
 		case Op.ToNumber:
-			if (b !== 0 && b !== 1) failure(ir, `v${index}: invalid numeric conversion`);
+			if (b !== 0 && b !== 1 && b !== 2)
+				failure(ir, `v${index}: invalid numeric conversion`);
+			break;
+		case Op.Add:
+			if (
+				c < 0 ||
+				c > 2 ||
+				(c !== 0 && ![Number.NaN, c === 1 ? 1 : -1].includes(numberAt(ir, b)))
+			)
+				failure(ir, `v${index}: an update by something else than its unit`);
 			break;
 		case Op.Boolean:
 			if (a !== 0 && a !== 1) failure(ir, `v${index}: boolean ${a}`);
@@ -921,6 +933,7 @@ function verifyRule(
 		case Op.ViewBase:
 		case Op.ViewLength:
 		case Op.LengthRead:
+		case Op.KeptRead:
 		case Op.AccessorRead:
 		case Op.AccessorCall:
 		case Op.FieldSlot:
@@ -965,6 +978,11 @@ function verifyFound(
 	tree: DominatorTree | undefined,
 	block: number,
 ): void {
+	/** The value that the guard looked at, for one that the loop reads again. */
+	const found = (value: number) => (ir.op[value] === Op.KeptRead ? ir.c[value]! : value);
+	const hasFields = (fields: number) =>
+		(ir.c[fields]! & FieldsTest.asks) === 0 ||
+		isPast(ir, tree, block, (test) => test === fields);
 	switch (op) {
 		case Op.IsView:
 			if (
@@ -1016,7 +1034,7 @@ function verifyFound(
 				failure(ir, `v${index}: nothing found that v${a} is of kind ${b}, with ${c}`);
 			break;
 		case Op.LengthRead:
-			if (ir.op[c] !== Op.ViewLength || ir.a[c] !== a || ir.c[c] !== 0)
+			if (ir.op[c] !== Op.ViewLength || ir.a[c] !== found(a) || ir.c[c] !== 0)
 				failure(ir, `v${index}: length of v${a} as v${c} found it`);
 			if (
 				ir.b[c]! > ARRAY_VIEW &&
@@ -1024,7 +1042,7 @@ function verifyFound(
 					ir,
 					tree,
 					block,
-					a,
+					found(a),
 					ir.b[c]!,
 					(asked) => (asked & ViewTest.length) !== 0,
 				)
@@ -1035,13 +1053,13 @@ function verifyFound(
 			if (
 				dataViewMethod(ir.names[b]!) === undefined ||
 				ir.op[c] !== Op.ViewBase ||
-				ir.a[c] !== a ||
+				ir.a[c] !== found(a) ||
 				ir.b[c] !== DATA_VIEW
 			)
 				failure(ir, `v${index}: accessor ${b} of v${a} with v${c}`);
 			break;
 		case Op.AccessorCall: {
-			const view = ir.operands[b];
+			const view = ir.operands[b]!;
 			const [base, length] = ir.operands.subarray(b + c - 2, b + c);
 			if (
 				c < 3 ||
@@ -1049,7 +1067,7 @@ function verifyFound(
 				ir.a[a] !== view ||
 				ir.c[a] !== base ||
 				ir.op[length!] !== Op.ViewLength ||
-				ir.a[length!] !== view ||
+				ir.a[length!] !== found(view) ||
 				ir.b[length!] !== DATA_VIEW
 			)
 				failure(ir, `v${index}: call of v${a} on v${view} with ${c} operands`);
@@ -1060,7 +1078,7 @@ function verifyFound(
 				failure(ir, `v${index}: slot in v${a}, which is no shape of a site, or ${c}`);
 			break;
 		case Op.Fields:
-			if (ir.op[b] !== Op.SiteShape || !inRange(c, 8))
+			if (ir.op[b] !== Op.SiteShape || !inRange(c, 16))
 				failure(ir, `v${index}: fields for v${b}, which is no shape of a site, or ${c}`);
 			if ((c & FieldsTest.several) !== 0) {
 				const isShared = ir.op.some(
@@ -1072,6 +1090,11 @@ function verifyFound(
 				if (isShared || (c & FieldsTest.inCell) !== 0)
 					failure(ir, `v${index}: takes on shapes in v${b}, which others read`);
 			}
+			if (
+				(c & FieldsTest.asks) !== 0 &&
+				(ir.op[index + 1] !== Op.Branch || ir.a[index + 1] !== index)
+			)
+				failure(ir, `v${index}: asks for fields without a branch behind it`);
 			break;
 		case Op.SiteMethod:
 			if (ir.op[c] !== Op.SiteShape)
@@ -1087,7 +1110,7 @@ function verifyFound(
 			if (
 				c !== 3 ||
 				ir.op[fields!] !== Op.Fields ||
-				ir.a[fields!] !== a ||
+				found(ir.a[fields!]!) !== found(a) ||
 				(ir.c[fields!]! & FieldsTest.inCell) === 0 ||
 				ir.op[home!] !== Op.MethodHome ||
 				ir.a[home!] !== method ||
@@ -1100,19 +1123,30 @@ function verifyFound(
 		case Op.FieldRead:
 			if (
 				ir.op[b] !== Op.Fields ||
-				ir.a[b] !== a ||
+				found(ir.a[b]!) !== found(a) ||
 				ir.op[c] !== Op.FieldSlot ||
 				ir.a[c] !== ir.b[b] ||
-				ir.c[c] !== FieldAccess.reads
+				ir.c[c] !== FieldAccess.reads ||
+				!hasFields(b)
 			)
 				failure(ir, `v${index}: field of v${a} at v${c} from v${b}`);
 			break;
+		case Op.KeptRead: {
+			const read = ir.op[c] === Op.ToNumber || ir.op[c] === Op.Int32Of ? ir.a[c]! : c;
+			if (
+				ir.op[read] !== Op.FieldRead ||
+				ir.a[read] !== found(a) ||
+				ir.names[ir.b[ir.c[read]!]!] !== ir.names[b]
+			)
+				failure(ir, `v${index}: field of v${a}, which v${c} is not`);
+			break;
+		}
 		case Op.FieldWrite: {
 			const [fields, slot] = ir.operands.subarray(b, b + 2);
 			if (
 				c !== 3 ||
 				ir.op[fields!] !== Op.Fields ||
-				ir.a[fields!] !== a ||
+				found(ir.a[fields!]!) !== found(a) ||
 				(ir.c[fields!]! & FieldsTest.stores) === 0 ||
 				ir.op[slot!] !== Op.FieldSlot ||
 				ir.a[slot!] !== ir.b[fields!] ||
@@ -1152,13 +1186,13 @@ function verifyFound(
 			const counted = end - at - 1 - (sparse || bounded ? 1 : 0);
 			const counts = (value: number, what: number) =>
 				ir.op[value] === Op.ViewLength &&
-				ir.a[value] === view &&
+				ir.a[value] === found(view) &&
 				ir.b[value] === a &&
 				ir.c[value] === what;
 			if (
 				!(isViewKind(a) || (a === STRING_VIEW && op === Op.ViewRead)) ||
 				ir.op[base] !== Op.ViewBase ||
-				ir.a[base] !== view ||
+				ir.a[base] !== found(view) ||
 				ir.b[base] !== a ||
 				(counted !== 0 && counted !== 1) ||
 				(counted === 1 && !counts(ir.operands[at + 1]!, asks ? ViewTest.asks : 0)) ||
@@ -1176,7 +1210,14 @@ function verifyFound(
 			if (
 				op === Op.ViewWrite &&
 				a === ARRAY_VIEW &&
-				!isViewed(ir, tree, block, view, a, (asked) => (asked & ViewTest.stores) !== 0)
+				!isViewed(
+					ir,
+					tree,
+					block,
+					found(view),
+					a,
+					(asked) => (asked & ViewTest.stores) !== 0,
+				)
 			)
 				failure(ir, `v${index}: nothing found that v${view} can be stored to`);
 			break;

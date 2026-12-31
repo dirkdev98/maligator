@@ -26,7 +26,7 @@ const callsEntry = (plan: FamilyPlan, at: number) =>
 	calledBy(plan, at)?.endsWith("_3afields") === true;
 
 /** Nothing copies a function as long as this, since a copy would do without its objects as well. */
-const works = "seen = seen * 3 + 1; ".repeat(LIMITS.standard.copy / 3);
+const works = "seen = seen * 3 + 1; ".repeat((2 * LIMITS.standard.copyOnce) / 3);
 
 /** What the ways through `use` do, and those through the entry that it calls. */
 function sidesOf(source: string) {
