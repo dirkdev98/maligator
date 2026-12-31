@@ -187,8 +187,29 @@ static inline __attribute__((always_inline)) f64 mal_number_remainder(f64 a, f64
     return fmod(a, b);
 }
 
+/**
+ * Whether `base` to `exponent` is a product of integers that doubles hold exactly. Powers of
+ * ten that scale digits are the common case, and cost a few multiplications instead of libm.
+ */
+static inline bool mal_number_try_integer_power(f64 base, f64 exponent, f64 *out) {
+    if (!(exponent >= 0 && exponent <= 53 && fabs(base) <= 9007199254740992.0)) return false;
+    u32 left = (u32) exponent;
+    if ((f64) left != exponent || (f64) (i64) base != base) return false;
+    f64 power = 1;
+    // Each square is a factor of the result, so none of them rounds when the result doesn't.
+    for (;; base *= base) {
+        if (left & 1) power *= base;
+        left >>= 1;
+        if (left == 0) break;
+    }
+    *out = power;
+    return fabs(power) <= 9007199254740992.0;
+}
+
 /** Number::exponentiate for operands that have already passed ToNumeric. */
 static inline f64 mal_number_exponentiate(f64 base, f64 exponent) {
+    f64 exact;
+    if (mal_number_try_integer_power(base, exponent, &exact)) return exact;
     // Number::exponentiate differs from C pow for these two cases.
     if (isnan(exponent) || (isinf(exponent) && (base == 1.0 || base == -1.0))) {
         return NAN;
