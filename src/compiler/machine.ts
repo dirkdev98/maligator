@@ -286,6 +286,8 @@ export interface Machine<Relocation = unknown> {
 	load64(to: General, base: General, offset: number): void;
 	/** Loads `a` from `offset` and `b` from behind it. One of them may be the base. */
 	loadPair64(a: General, b: General, base: General, offset: number): void;
+	/** The unsigned words at `offset` and behind it. `a` isn't `base`. */
+	loadPair32(a: General, b: General, base: General, offset: number): void;
 	store32(from: General, base: General, offset: number): void;
 	store64(from: General, base: General, offset: number): void;
 	loadDouble(to: Double, base: General, offset: number): void;
@@ -293,6 +295,8 @@ export interface Machine<Relocation = unknown> {
 	/** Stores `a` at `offset` and `b` behind it. */
 	storePair64(a: General, b: General, base: General, offset: number): void;
 	storeZero64(base: General, offset: number): void;
+	/** Clears pairs of words from `from` up to `end`, which is where `from` is then. */
+	clearPairs(from: General, end: General): void;
 	/** Clears the words at `offset` and behind it. */
 	storeZeroPair64(base: General, offset: number): void;
 	/** Clobbers TAG. */
@@ -368,6 +372,8 @@ export interface Machine<Relocation = unknown> {
 	leadingZeros32(to: General, from: General): void;
 	/** The low 64 bits of the product. */
 	multiply64(to: General, a: General, b: General): void;
+	/** `a + b * c`. Clobbers TAG. */
+	multiplyAdd64(to: General, a: General, b: General, c: General): void;
 	/** The int32 in the low half of `from`, with its sign in the upper half. */
 	signExtend64(to: General, from: General): void;
 	/** Shifts zeros in. */
@@ -547,6 +553,8 @@ export interface Machine<Relocation = unknown> {
 	payload(to: General, from: General): void;
 	/** An object of the pointer in `from`, or zero for a null pointer. */
 	boxPointerOrZero(to: General, from: General): void;
+	/** The reference to the cell at `from` in the class that has `least` as its first value. Clobbers TAG. */
+	boxPointer(to: General, from: General, least: bigint): void;
 	// A comparison as a boxed boolean. Clobbers `temp`.
 	boolean(
 		to: General,

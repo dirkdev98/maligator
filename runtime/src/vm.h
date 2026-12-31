@@ -893,6 +893,8 @@ typedef struct MalDynamicCode {
 /** Rows of prototypes for `instanceof`. A longer chain has none. */
 #define MAL_ANCESTRY_ROWS 256
 #define MAL_ANCESTRY_DEPTH 16
+#define MAL_CONSTRUCTION_ROWS 64
+#define MAL_CONSTRUCTION_ROW_WORDS 16
 
 typedef struct MalVm {
     // Generated code reaches these on every call and throw check; leading the struct
@@ -1375,6 +1377,8 @@ typedef struct MalVm {
 
     /** Tail-only semantic versions: do not perturb established hot VM offsets. */
     MalSemanticEpochs semantic_epochs;
+    /** Rows of the pack about the constructors of the program. */
+    u64 constructions[MAL_CONSTRUCTION_ROWS][MAL_CONSTRUCTION_ROW_WORDS];
     /** Recent non-atom property queries. The heap epoch guards weak string identities. */
     struct {
         const struct MalString *string;

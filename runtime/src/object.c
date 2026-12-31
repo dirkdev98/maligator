@@ -44,7 +44,8 @@ static _Thread_local usize g_prototype_dependency_active = 0;
 void mal_vm_property_cache_invalidate(void *cache);
 
 static usize mal_prototype_dependency_hash(const void *pointer) {
-    u64 hash = (u64) (uptr) pointer;
+    // A guard is in the bucket of the row that begins with it.
+    u64 hash = (u64) (uptr) pointer >> 3;
     hash ^= hash >> 30;
     hash *= UINT64_C(0xbf58476d1ce4e5b9);
     hash ^= hash >> 27;
@@ -143,6 +144,7 @@ static void mal_object_bump_prototype_chain_epoch(void) {
     MAL_PERF_COUNT(prototype_epoch_invalidations);
 }
 
+/* A row leaves along with the guard that is its first word, if there is one. */
 void mal_object_unregister_prototype_cache(void *cache) {
     MAL_PERF_COUNT(prototype_dependency_unregister_calls);
     if (g_prototype_cache_dependencies == nullptr) {
@@ -153,7 +155,7 @@ void mal_object_unregister_prototype_cache(void *cache) {
     while (dependency != nullptr) {
         MAL_PERF_COUNT(prototype_dependency_unregister_scan_steps);
         MalPrototypeCacheDependency *next = dependency->cache_next;
-        if (dependency->cache == cache) {
+        if (dependency->cache == cache || (uptr) dependency->cache == ((uptr) cache | 1)) {
             mal_prototype_dependency_unlink(dependency);
         }
         dependency = next;
@@ -776,6 +778,8 @@ static void mal_object_teach_constructor(MalObject *object, u32 count) {
     MalConstructSlack *slack = &constructor->construct_slack;
     // It was made before the constructor learned.
     if (count <= slack->slots) return;
+    // Code that makes such objects without a look at this only does so while nothing outgrows.
+    if (slack->outgrown == 0) mal_object_invalidate_dependents(&constructor->object);
     slack->outgrown += MAL_CONSTRUCT_OUTGROWN_STEP;
     if (slack->outgrown < MAL_CONSTRUCT_OUTGROWN_LIMIT) return;
     slack->outgrown = 0;
@@ -831,8 +835,10 @@ static void mal_object_teach_room(MalObject *object, u8 slots) {
         for (u32 j = 0; j < MAL_LITERAL_FIRST_OBJECTS; j++) as_many += room->needed[j] >= room->needed[i];
         if (2 * as_many > MAL_LITERAL_FIRST_OBJECTS && room->needed[i] > room->slots) room->slots = room->needed[i];
     }
-    if (constructor != nullptr && constructor->construct_slack.slots < room->slots)
+    if (constructor != nullptr && constructor->construct_slack.slots < room->slots) {
         constructor->construct_slack.slots = room->slots;
+        mal_object_invalidate_dependents(&constructor->object);
+    }
 }
 
 static void mal_object_grow_slots_bracketed(MalObject *object, u32 old_count, u32 new_count, bool first);

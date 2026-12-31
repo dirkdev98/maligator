@@ -283,6 +283,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	LITERAL_HEADER_SIZE: "sizeof(MalPocLiteral)",
 	PLACEMENT_HEADER_SIZE: "sizeof(MalPocPlacement)",
 	LAYOUT_START_OFFSET: "offsetof(MalPocLayout, start)",
+	LAYOUT_SERVED_OFFSET: "offsetof(MalPocLayout, served)",
 	COPY_STATE_SIZE: "sizeof(MalPocCopyState)",
 	LITERAL_STATE_SIZE: "sizeof(MalPocLiteralState)",
 	LITERAL_ENTRY_SIZE: "sizeof(MalPocLiteralEntry)",
@@ -301,9 +302,10 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 		"MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_INTERNAL_FLAGS | MAL_SHAPE_DEFERRED_DATA",
 	ISOLATE_PROTOTYPE_EPOCH_OFFSET: "offsetof(MalIsolateLocals, prototype_chain_epoch)",
 	ISOLATE_ADDITIONS_OFFSET: "offsetof(MalIsolateLocals, object_set_sites)",
-	ISOLATE_CONSTRUCTIONS_OFFSET: "offsetof(MalIsolateLocals, constructions)",
 	CONSTRUCTION_ROWS_BITS: "MAL_POC_CONSTRUCTION_ROWS_BITS",
 	CONSTRUCTION_ADDRESS_SHIFT: "MAL_POC_CONSTRUCTION_ADDRESS_SHIFT",
+	CONSTRUCTION_ROW_SHIFT: "__builtin_ctz(sizeof(MalPocConstruction))",
+	CONSTRUCTION_CODE_OFFSET: "offsetof(MalPocConstruction, code)",
 	VM_RUNTIME_IMAGE_OFFSET: "offsetof(MalVm, runtime_image)",
 	IMAGE_FUNCTION_COUNT_OFFSET: "offsetof(MalRuntimeImage, function_count)",
 	IMAGE_FUNCTIONS_OFFSET: "offsetof(MalRuntimeImage, functions)",
@@ -535,6 +537,7 @@ function perPack(
 /** The bodies whose sites keep no value in the word scratch. */
 const WORD_SCRATCH_BODIES: ReadonlySet<SharedCode> = new Set([
 	"construct",
+	"constructOwn",
 	"newObject",
 	"privateShape",
 	"siteStore",

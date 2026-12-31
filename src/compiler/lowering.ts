@@ -10145,8 +10145,7 @@ function encode<Relocation>(
 	/** The current operation's value is the object in CELL, whose header WORD goes in last. */
 	const finishCell = (valueClass: number) => {
 		asm.storeRelease64(WORD, CELL, 0);
-		asm.constant64(TAG, BigInt.asUintN(64, BigInt(valueClass) << 48n));
-		asm.add64(RET, CELL, TAG);
+		asm.boxPointer(RET, CELL, BigInt.asUintN(64, BigInt(valueClass) << 48n));
 		resultBoxed(site, RET);
 	};
 	const emitClosure = (index: number, definition: number, captures: number) => {
@@ -10626,8 +10625,7 @@ function encode<Relocation>(
 		asm.branchZero64(LOADED, true, miss);
 		asm.load8(TAG, LOADED, HEAP_TYPE_OFFSET);
 		asm.branch32Immediate("ne", TAG, heapType.function, miss);
-		asm.constant64(TAG, CALLABLE_LOW);
-		asm.add64(LOADED, LOADED, TAG);
+		asm.boxPointer(LOADED, LOADED, CALLABLE_LOW);
 		commitGeneral(index, LOADED);
 		asm.bind(done);
 		laterAt(miss, () => {
@@ -10667,9 +10665,12 @@ function encode<Relocation>(
 			// A default constructor passes on what it got without iterating it.
 			if (code !== SUPER_SPREAD) requireArrayIteration(miss);
 		}
-		asm.loadFrame(COUNT, vectorWord(0));
 		asm.loadFrame(LOADED, vectorWord(targetOperand));
-		callBody("construct");
+		if (targetOperand === 0) callBody("constructOwn");
+		else {
+			asm.loadFrame(COUNT, vectorWord(0));
+			callBody("construct");
+		}
 		asm.branchZero64(T0, true, miss);
 		const taken = beginExit(symbol, { constructs: true, enters: true });
 		asm.loadFrame(CALLEE, vectorWord(0));
@@ -12801,8 +12802,7 @@ function encode<Relocation>(
 					asm.add32(LOADED, LOADED, unit);
 					asm.loadIndexed64(LOADED, VM, LOADED);
 					asm.branchZero64(LOADED, true, read);
-					asm.constant64(TAG, Value.heapLow);
-					asm.add64(LOADED, LOADED, TAG);
+					asm.boxPointer(LOADED, LOADED, Value.heapLow);
 				}
 				resultBoxed(index, LOADED);
 				asm.bind(done);

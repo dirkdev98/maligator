@@ -101,6 +101,7 @@ import {
 	fsqrt,
 	fsub,
 	ldp,
+	ldpW,
 	ldpPost,
 	ldrPost,
 	ldr,
@@ -127,6 +128,7 @@ import {
 	movW,
 	movz,
 	msub,
+	madd,
 	mul,
 	msubW,
 	mvnW,
@@ -143,6 +145,7 @@ import {
 	SP,
 	stlr,
 	stp,
+	stpPost,
 	stpPre,
 	strPre,
 	str,
@@ -217,6 +220,8 @@ const PROBE_STEP = 4096;
 const PAIR_OFFSET = 63 * 8;
 /** What the VM's register is when a compare shifts it by 32 bits. */
 const LEAST_OBJECT = BigInt(VM_ADDRESS_LOW) << 32n;
+/** What it is when an addition shifts it by one more. */
+const LEAST_STRING = BigInt.asUintN(64, LEAST_OBJECT << 1n);
 /** Set in a label from `near`. */
 const NEAR = 2 ** 30;
 
@@ -355,8 +360,8 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		temp: General,
 		to: Label,
 	): void {
-		if (value === LEAST_OBJECT) {
-			this.emit(cmpLsl(a, VM, 32));
+		if (value === LEAST_OBJECT || value === LEAST_STRING) {
+			this.emit(cmpLsl(a, VM, value === LEAST_OBJECT ? 32 : 33));
 			this.#branchOn(CONDITIONS[relation], to);
 			return;
 		}
@@ -605,6 +610,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		}
 	}
 
+	loadPair32(a: General, b: General, base: General, offset: number): void {
+		this.emit(ldpW(a, b, base, offset));
+	}
+
 	store32(from: General, base: General, offset: number): void {
 		this.emit(isScaled(offset, 4) ? strW(from, base, offset) : sturW(from, base, offset));
 	}
@@ -628,6 +637,16 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	storeZeroPair64(base: General, offset: number): void {
 		this.emit(stp(ZR, ZR, base, offset));
+	}
+
+	clearPairs(from: General, end: General): void {
+		const done = this.label();
+		const more = this.label();
+		this.branch64("hs", from, end, this.near(done));
+		this.bind(more);
+		this.emit(stpPost(ZR, ZR, from, 16));
+		this.branch64("lo", from, end, this.near(more));
+		this.bind(done);
 	}
 
 	storeZero64(base: General, offset: number): void {
@@ -814,6 +833,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	multiply64(to: General, a: General, b: General): void {
 		this.emit(mul(to, a, b));
+	}
+
+	multiplyAdd64(to: General, a: General, b: General, c: General): void {
+		this.emit(madd(to, b, c, a));
 	}
 
 	signExtend64(to: General, from: General): void {
@@ -1164,6 +1187,12 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	payload(to: General, from: General): void {
 		this.emit(andImm(to, from, Value.payload));
+	}
+
+	boxPointer(to: General, from: General, least: bigint): void {
+		if (least === LEAST_OBJECT) this.emit(addLsl(to, from, VM, 32));
+		else if (least === LEAST_STRING) this.emit(addLsl(to, from, VM, 33));
+		else this.emit(orrImm(to, from, least));
 	}
 
 	boxPointerOrZero(to: General, from: General): void {

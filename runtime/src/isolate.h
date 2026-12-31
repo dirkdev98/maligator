@@ -61,8 +61,6 @@ typedef struct MalIsolateLocals {
     bool array_elements_protector;
     /* This thread's mal_object_set site table, bound on first use. */
     struct MalObjectSetSite *object_set_sites;
-    /* This thread's rows of how the objects of a constructor begin, bound on first use. */
-    struct MalPocLayout *constructions;
     /* Object slot storage statistics that every shaped allocation bumps, reported by
      * MAL_GC_STATS. */
     u64 object_slot_coallocations;

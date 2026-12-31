@@ -231,6 +231,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_CODE_UNIT_STRINGS 256
 #define MAL_POC_VM_CHAIN_ROWS_OFFSET 2520
 #define MAL_POC_VM_PROPERTY_ROWS_OFFSET 2512
+#define MAL_POC_VM_CONSTRUCTIONS_OFFSET 78160
 #define MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET 78088
 #define MAL_POC_VM_ARRAY_ITERATION_EPOCH_OFFSET 78120
 #define MAL_POC_OBJECT_PROTOTYPE_OFFSET 16
@@ -294,12 +295,12 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_LAYOUT_ATTEMPTS_OFFSET 16
 #define MAL_POC_LAYOUT_ATTEMPTS 32
 #define MAL_POC_FIELDS_BEHIND_PARENT (1 << 15)
-/* The rows that an isolate has besides, and where the address of a function begins to tell them apart. */
+/* The rows that a VM has besides, and where the address of a function begins to tell them apart. */
 #define MAL_POC_CONSTRUCTION_ROWS_BITS 6
 #define MAL_POC_CONSTRUCTION_ADDRESS_SHIFT 5
 #define MAL_POC_LAYOUT_SETTLED_OFFSET 20
-#define MAL_POC_LAYOUT_CONSTRUCTOR_OFFSET 24
-#define MAL_POC_LAYOUT_PROTOTYPE_OFFSET 32
+#define MAL_POC_LAYOUT_CONSTRUCTOR_OFFSET 80
+#define MAL_POC_LAYOUT_PROTOTYPE_OFFSET 88
 #define MAL_POC_LAYOUT_CURSOR_OFFSET 40
 #define MAL_POC_LAYOUT_CELL_SIZE_OFFSET 44
 #define MAL_POC_LAYOUT_PROTOTYPE_SLOT_OFFSET 48
@@ -688,7 +689,7 @@ typedef struct MalPocSite {
 
 /*
  * How the objects of a constructor begin, in one isolate: with the fields of its first stores
- * where a site has those. It has the size of a site and lies among those. From `constructor` on
+ * where a site has those. It has the size of a site and lies among those. From `served` on
  * it is where a site has its cache, so all of that is cleared when anything changes about the
  * prototypes that the object gets.
  */
@@ -700,9 +701,10 @@ typedef struct MalPocLayout {
     uint32_t attempts;
     /* The word of the constructor that says how many fields its objects have room for. */
     uint32_t settled;
-    /* The shape word of the constructor, in which `prototype_slot` has `prototype`. */
-    uint64_t constructor;
-    MalValue prototype;
+    /* The constructor itself while all of this is certain to serve it: cleared as well when it
+     * changes, or how many slots it settled on. Zero or a hole otherwise. */
+    MalValue served;
+    void *prototype_object;
     /* Where the VM has the cells for the object, and what such a cell measures. */
     uint32_t cursor;
     uint32_t cell_size;
@@ -717,8 +719,18 @@ typedef struct MalPocLayout {
     /* The word of the empty shape that the object starts with, when `mal_poc_keep_slots` gives it
      * one. Zero until that did, and again once anything changes about the prototypes. */
     uint64_t start;
-    uint64_t further[2];
+    /* The shape word of the constructor, in which `prototype_slot` has `prototype`. */
+    uint64_t constructor;
+    MalValue prototype;
 } MalPocLayout;
+
+/* A row of `MalVm.constructions`, for the function that is new.target. */
+typedef struct MalPocConstruction {
+    MalPocLayout layout;
+    /* The code of that function, when a `new` of it gives this receiver to it. Null otherwise. */
+    void *code;
+    uint64_t reserved[3];
+} MalPocConstruction;
 
 /*
  * The names that some objects have a slot for from the start, in the order of those slots. The

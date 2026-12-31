@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 185;
+export const PACK_ABI_VERSION = 186;
 export const BUILTIN_RESULT_WORDS = 8;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
@@ -173,6 +173,7 @@ export const SHARED_CODE = {
 	checkedMethod: "_mal_poc_shared_checked_method",
 	newObject: "_mal_poc_shared_new_object",
 	construct: "_mal_poc_shared_construct",
+	constructOwn: "_mal_poc_shared_construct_own",
 } as const;
 
 /**
@@ -407,11 +408,15 @@ export const VM_ISOLATE_OFFSET = 16;
 export const VM_MARKING_OFFSET = 76;
 export const ISOLATE_PROTOTYPE_EPOCH_OFFSET = 8;
 export const ISOLATE_ADDITIONS_OFFSET = 64;
-/** The isolate's rows of how the objects of a constructor begin, each a `MalPocLayout`. */
-export const ISOLATE_CONSTRUCTIONS_OFFSET = 72;
+/**
+ * The VM's rows of how the objects of a constructor begin, by the address of new.target from
+ * the bit on that tells functions apart. Each is a `MalPocLayout`, then the code of that
+ * function, or zero when it is no constructor that gets its `this` from the caller.
+ */
 export const CONSTRUCTION_ROWS_BITS = 6;
-/** What of a function's address no two functions share. */
 export const CONSTRUCTION_ADDRESS_SHIFT = 5;
+export const CONSTRUCTION_ROW_SHIFT = 7;
+export const CONSTRUCTION_CODE_OFFSET = 96;
 /** The isolate's rows for names that ordinary objects got, by shape, prototype and key. */
 export const ADDITION_ROWS_BITS = 9;
 export const ADDITION_ROW_SIZE = 48;
@@ -534,6 +539,7 @@ export const PlainVm = {
 	codeUnitStrings: 72280,
 	chainRows: 2520,
 	propertyRows: 2512,
+	constructions: 78160,
 } as const;
 
 /** Offsets in or to the saved frame of a running coroutine. */
@@ -813,8 +819,12 @@ export const LAYOUT_ATTEMPTS = 32;
 /** In the counts for `learnFields`: the object has slots from the constructor of a parent. */
 export const FIELDS_BEHIND_PARENT = 1 << 15;
 export const LAYOUT_SETTLED_OFFSET = 20;
-export const LAYOUT_CONSTRUCTOR_OFFSET = 24;
-export const LAYOUT_PROTOTYPE_OFFSET = 32;
+/**
+ * The function that the layout serves as it is, without a look at what follows. The runtime
+ * clears it when that function changes. Behind it is the address of the prototype.
+ */
+export const LAYOUT_SERVED_OFFSET = 24;
+export const LAYOUT_PROTOTYPE_OFFSET = 88;
 export const LAYOUT_CURSOR_OFFSET = 40;
 export const LAYOUT_CELL_SIZE_OFFSET = 44;
 export const LAYOUT_PROTOTYPE_SLOT_OFFSET = 48;
@@ -822,6 +832,7 @@ export const LAYOUT_SPARE_START_OFFSET = 52;
 export const LAYOUT_SPARE_END_OFFSET = 56;
 /** The word of the empty shape that the objects start with, if not the root. */
 export const LAYOUT_START_OFFSET = 72;
+export const LAYOUT_CONSTRUCTOR_OFFSET = 80;
 /**
  * The shape for which the row's value is what an object has for the name, or lacks, as a
  * `RowShape`. The object has the prototype behind it, at `CACHE_PROTO_OFFSET`, and no property

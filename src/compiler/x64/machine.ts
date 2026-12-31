@@ -449,6 +449,11 @@ export class X64Machine implements Machine<X64Relocation> {
 		if (last === b) this.load64(b, base, offset + 8);
 	}
 
+	loadPair32(a: number, b: number, base: number, offset: number): void {
+		this.load32(a, base, offset);
+		this.load32(b, base, offset + 4);
+	}
+
 	store32(from: number, base: number, offset: number): void {
 		this.#asm.storeAt(32, base, offset, from);
 	}
@@ -473,6 +478,17 @@ export class X64Machine implements Machine<X64Relocation> {
 	storeZeroPair64(base: number, offset: number): void {
 		this.storeZero64(base, offset);
 		this.storeZero64(base, offset + 8);
+	}
+
+	clearPairs(from: number, end: number): void {
+		const done = this.label();
+		const more = this.label();
+		this.branch64("hs", from, end, this.near(done));
+		this.bind(more);
+		this.storeZeroPair64(from, 0);
+		this.add64Immediate(from, from, 16);
+		this.branch64("lo", from, end, this.near(more));
+		this.bind(done);
 	}
 
 	storeZero64(base: number, offset: number): void {
@@ -693,6 +709,12 @@ export class X64Machine implements Machine<X64Relocation> {
 		if (to === b) b = a;
 		else this.move64(to, a);
 		this.#asm.imul(64, to, b);
+	}
+
+	multiplyAdd64(to: number, a: number, b: number, c: number): void {
+		this.move64(TAG, b);
+		this.#asm.imul(64, TAG, c);
+		this.add64(to, a, TAG);
 	}
 
 	signExtend64(to: number, from: number): void {
@@ -1194,6 +1216,11 @@ export class X64Machine implements Machine<X64Relocation> {
 		}
 		this.#asm.shift("shl", 64, to, 16);
 		this.#asm.shift("shr", 64, to, 16);
+	}
+
+	boxPointer(to: number, from: number, least: bigint): void {
+		this.constant64(TAG, least);
+		this.add64(to, from, TAG);
 	}
 
 	boxPointerOrZero(to: number, from: number): void {

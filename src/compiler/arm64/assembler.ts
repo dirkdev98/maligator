@@ -81,6 +81,30 @@ export function ldp(a: Register, b: Register, base: Register, offset: number): n
 	return (stp(a, b, base, offset) | (1 << 22)) >>> 0;
 }
 
+/** STP x<a>, x<b>, [x<base>], #offset */
+export function stpPost(
+	a: Register,
+	b: Register,
+	base: Register,
+	offset: number,
+): number {
+	return (stp(a, b, base, offset) - (1 << 23)) >>> 0;
+}
+
+/** LDP w<a>, w<b>, [x<base>, #offset] */
+export function ldpW(a: Register, b: Register, base: Register, offset: number): number {
+	if (!(offset % 4 === 0 && offset >= -256 && offset <= 252))
+		fail(`ldp offset ${offset}`);
+	return (
+		(0x29400000 |
+			(((offset / 4) & 0x7f) << 15) |
+			(register(b) << 10) |
+			(register(base) << 5) |
+			register(a)) >>>
+		0
+	);
+}
+
 /** STUR x<t>, [x<n>, #offset] with an unscaled signed 9-bit offset. */
 export function stur(t: Register, n: Register, offset: number): number {
 	if (!(Number.isInteger(offset) && offset >= -256 && offset <= 255))
@@ -188,6 +212,18 @@ export function smull(d: Register, n: Register, m: Register): number {
 /** MUL x<d>, x<n>, x<m> */
 export function mul(d: Register, n: Register, m: Register): number {
 	return (0x9b007c00 | (register(m) << 16) | (register(n) << 5) | register(d)) >>> 0;
+}
+
+/** MADD x<d>, x<n>, x<m>, x<a> */
+export function madd(d: Register, n: Register, m: Register, a: Register): number {
+	return (
+		(0x9b000000 |
+			(register(m) << 16) |
+			(register(a) << 10) |
+			(register(n) << 5) |
+			register(d)) >>>
+		0
+	);
 }
 
 /** CMP x<n>, w<m>, SXTW: equal when x<n> is the sign extension of its low word. */

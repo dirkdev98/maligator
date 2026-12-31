@@ -239,6 +239,7 @@ static_assert(MAL_POC_VM_CODE_UNIT_STRINGS_OFFSET == offsetof(MalVm, code_unit_s
 static_assert(MAL_POC_CODE_UNIT_STRINGS == sizeof(((MalVm *) nullptr)->code_unit_strings) / sizeof(MalString *), "mal_poc.h code unit strings");
 static_assert(MAL_POC_VM_CHAIN_ROWS_OFFSET == offsetof(MalVm, inherited_property_stub), "mal_poc.h vm_chain_rows_offset");
 static_assert(MAL_POC_VM_PROPERTY_ROWS_OFFSET == offsetof(MalVm, property_stub), "mal_poc.h vm_property_rows_offset");
+static_assert(MAL_POC_VM_CONSTRUCTIONS_OFFSET == offsetof(MalVm, constructions), "mal_poc.h vm_constructions_offset");
 static_assert(MAL_POC_VM_ARRAY_POP_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP]), "mal_poc.h vm_array_pop_offset");
 #endif
 static_assert(MAL_REALMS || MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.array_elements), "mal_poc.h vm_array_elements_epoch_offset");
@@ -257,7 +258,11 @@ static_assert(MAL_POC_CACHE_MODE_INHERITED_VALUE == MAL_IC_MODE_INHERITED_VALUE,
 static_assert(MAL_POC_CACHE_MODE_TRANSITION == MAL_IC_MODE_TRANSITION, "mal_poc.h cache_mode_transition");
 static_assert(MAL_POC_CACHE_PROTOTYPES_OFFSET == offsetof(MalInlineCache, proto_object[1]), "mal_poc.h cache_prototypes_offset");
 static_assert(sizeof(MalPocLayout) == sizeof(MalPocSite), "a layout takes the place of a site");
-static_assert(offsetof(MalPocLayout, constructor) == offsetof(MalPocSite, cache), "a layout has the cache of a site");
+static_assert(offsetof(MalPocLayout, served) == offsetof(MalPocSite, cache) &&
+    sizeof(MalPocLayout) - offsetof(MalPocLayout, served) == sizeof(MalInlineCache), "a layout has the cache of a site");
+static_assert(offsetof(MalPocLayout, prototype_object) == offsetof(MalPocLayout, served) + 8, "compiled code loads both at once");
+static_assert(sizeof(MalPocConstruction) == sizeof(((MalVm *) nullptr)->constructions[0]) &&
+    1 << MAL_POC_CONSTRUCTION_ROWS_BITS == MAL_CONSTRUCTION_ROWS, "a construction has a row of the VM");
 static_assert(MAL_POC_LAYOUT_HEADER_OFFSET == offsetof(MalPocLayout, header) &&
     offsetof(MalPocLayout, header) == offsetof(MalObject, header), "mal_poc.h layout_header_offset");
 static_assert(MAL_POC_LAYOUT_SHAPE_OFFSET == offsetof(MalPocLayout, shape) &&
@@ -1493,6 +1498,8 @@ static void mal_poc_isolate_cleanup(MalVm *vm) {
         MalValue *guard = vm->cjs_registry[index].constant_guard;
         if (guard != nullptr) mal_object_unwatch_own_data(guard);
     }
+    for (u32 row = 0; row < MAL_CONSTRUCTION_ROWS; row++)
+        mal_object_unregister_prototype_cache(&((MalPocConstruction *) vm->constructions)[row].layout.served);
     vm->compiled_state = nullptr;
     free(state->module_cells);
     free(state->function_values);
@@ -8755,16 +8762,24 @@ static inline u32 mal_poc_settled_word(const MalFunctionObject *constructor) {
     return word;
 }
 
+static inline bool mal_poc_layout_serves(const MalFunctionObject *constructor, const MalPocLayout *layout) {
+    return layout->served == mal_value_from_function_object((MalFunctionObject *) constructor) ||
+        (layout->constructor == constructor->object.shape_word && layout->settled == mal_poc_settled_word(constructor));
+}
+
 /*
  * How compiled code sees that `constructor` still has the prototype of the layout. A function
  * never has a record of its own fields in its cell, so its shape word says where they are.
+ * Once nothing is left to learn, the constructor alone tells it until that changes.
  */
 static __attribute__((noinline)) void mal_poc_layout_meets(
-    MalVm *vm, const MalFunctionObject *constructor, MalPocLayout *layout
+    MalVm *vm, MalFunctionObject *constructor, MalPocLayout *layout
 ) {
-    const MalObject *object = &constructor->object;
+    MalObject *object = &constructor->object;
     layout->settled = mal_poc_settled_word(constructor);
     layout->constructor = 0;
+    mal_object_unwatch_own_data(&layout->served);
+    layout->served = 0;
     if (object->storage_kind != MAL_OBJECT_EXTERNAL) return;
     const MalKey key = {
         .kind = MAL_KEY_STRING, .value = mal_value_from_string(vm->hot_intrinsic_keys[MAL_HOT_KEY_PROTOTYPE])};
@@ -8772,7 +8787,12 @@ static __attribute__((noinline)) void mal_poc_layout_meets(
     i32 index = mal_shape_find(shape, key, MAL_SHAPE_FIND_GET_OWN);
     if (index < 0 || (shape->props[index].attrs & (MAL_PROPERTY_ACCESSOR | MAL_SHAPE_DEFERRED_DATA)) != 0) return;
     layout->prototype_slot = shape->props[index].slot;
+    // As the word is without this watch, which ends when a program stores in the constructor.
     layout->constructor = object->shape_word;
+    if (constructor->construct_slack.window != 0 || constructor->construct_slack.outgrown != 0) return;
+    layout->prototype_object = mal_value_to_object(layout->prototype);
+    layout->served = mal_value_from_function_object(constructor);
+    mal_object_watch_own_data(object, &layout->served);
 }
 
 MalValue mal_poc_new_instance(MalVm *vm, MalValue constructor, MalPocLayout *layout) {
@@ -8782,8 +8802,7 @@ MalValue mal_poc_new_instance(MalVm *vm, MalValue constructor, MalPocLayout *lay
     if (!mal_vm_try_constructor_prototype_object(vm, constructor, &prototype) ||
         layout->prototype != mal_value_from_object(prototype) ||
         layout->slots != target->construct_slack.slots || vm->heap.fail_next_cell_allocation) return MAL_VALUE_EMPTY;
-    if (__builtin_expect(layout->constructor != target->object.shape_word ||
-            layout->settled != mal_poc_settled_word(target), 0)) mal_poc_layout_meets(vm, target, layout);
+    if (__builtin_expect(!mal_poc_layout_serves(target, layout), 0)) mal_poc_layout_meets(vm, target, layout);
     MalHeapHeader *cell = mal_heap_cell_take_class(&vm->heap, layout->size_class, MAL_HEAP_OBJECT, false);
     if (__builtin_expect(cell == nullptr, 0)) return MAL_VALUE_EMPTY;
     (void) mal_vm_construct_slots(&target->construct_slack);
@@ -8876,16 +8895,15 @@ static void mal_poc_learn_layout(
     MalVm *vm, MalValue constructor, MalPocLayout *layout, const MalPocSite *defined,
     const MalPocSite *assigned, int32_t counts
 ) {
-    const MalFunctionObject *target = mal_value_to_function_object(constructor);
+    MalFunctionObject *target = mal_value_to_function_object(constructor);
     u8 slots = target->construct_slack.slots;
     MalObject *prototype;
-    MalInlineCache *known = (MalInlineCache *) &layout->constructor;
+    MalInlineCache *known = (MalInlineCache *) &layout->served;
     bool ordinary = mal_vm_try_constructor_prototype_object(vm, constructor, &prototype);
     // It is here for want of a cell.
     if (ordinary && layout->prototype == mal_value_from_object(prototype) && layout->slots == slots) {
         // Or the constructor itself changed, which code asks before the prototype.
-        if (layout->constructor != target->object.shape_word || layout->settled != mal_poc_settled_word(target))
-            mal_poc_layout_meets(vm, target, layout);
+        if (!mal_poc_layout_serves(target, layout)) mal_poc_layout_meets(vm, target, layout);
         return;
     }
     // Prototypes that have a setter, or keep changing, cost more than this saves.
@@ -8971,27 +8989,30 @@ MalValue mal_poc_new_receiver(MalVm *vm, MalValue constructor, MalPocLayout *lay
     return MAL_OPERATION_RESULT(mal_poc_receiver_of(vm, mal_value_to_function_object(constructor)));
 }
 
+/* Learning costs more than a few misses, so two constructors with one row take turns of this many. */
+#define MAL_POC_CONSTRUCTION_MISSES 8
+
 /*
  * How the objects begin that a constructor gets from a `new` or a `super()` without a place of
  * its own for that, by the function that is new.target. Compiled code finds the row as here.
  */
-static MAL_ISOLATE_LOCAL MalPocLayout g_constructions[1 << MAL_POC_CONSTRUCTION_ROWS_BITS];
-/* Learning costs more than a few misses, so two constructors with one row take turns of this many. */
-#define MAL_POC_CONSTRUCTION_MISSES 8
-
 static __attribute__((noinline)) void mal_poc_learn_construction(MalVm *vm, MalFunctionObject *target) {
 #if !MAL_REALMS
-    MalPocLayout *rows = vm->isolate->constructions;
-    if (__builtin_expect(rows == nullptr, 0)) {
-        memset(g_constructions, 0, sizeof(g_constructions));
-        rows = vm->isolate->constructions = g_constructions;
-    }
     uptr hash = (uptr) target >> MAL_POC_CONSTRUCTION_ADDRESS_SHIFT;
-    MalPocLayout *row = &rows[(hash ^ hash >> MAL_POC_CONSTRUCTION_ROWS_BITS) & ((1 << MAL_POC_CONSTRUCTION_ROWS_BITS) - 1)];
-    u32 misses = row->attempts;
-    if (misses % MAL_POC_CONSTRUCTION_MISSES == 0)
-        mal_poc_learn_layout(vm, mal_value_from_function_object(target), row, nullptr, nullptr, 0);
-    row->attempts = misses + 1;
+    MalPocConstruction *rows = (MalPocConstruction *) vm->constructions;
+    MalPocConstruction *row = &rows[(hash ^ hash >> MAL_POC_CONSTRUCTION_ROWS_BITS) % MAL_CONSTRUCTION_ROWS];
+    u32 misses = row->layout.attempts;
+    if (misses % MAL_POC_CONSTRUCTION_MISSES == 0) {
+        const MalValue constructor = mal_value_from_function_object(target);
+        mal_poc_learn_layout(vm, constructor, &row->layout, nullptr, nullptr, 0);
+        const i32 index = mal_function_object_function_index(target);
+        const MalFunction *function = mal_vm_function(vm, index);
+        const bool receives = !mal_vm_is_dynamic_function(index) && function->kind == MAL_FUNCTION_KIND_NORMAL &&
+            function->has_prototype && !function->is_derived_constructor;
+        // Otherwise the row still is the one of another constructor.
+        if (row->layout.served == constructor) row->code = receives ? (void *) function->compiled : nullptr;
+    }
+    row->layout.attempts = misses + 1;
 #else
     (void) vm;
     (void) target;
