@@ -180,7 +180,7 @@ static inline __attribute__((always_inline)) bool mal_node_buffer_try_read(
         default: bits = little ? mal_load_u64_le(field) : mal_load_u64_be(field); break;
     }
     if (kind == MAL_BUFFER_NUMBER_FLOAT) {
-        *out = mal_value_from_f64(width == 4
+        *out = mal_value_from_f64_convert_nan(width == 4
             ? (f64) mal_scalar_f32_from_bits((u32) bits) : mal_scalar_f64_from_bits(bits));
     } else if (kind == MAL_BUFFER_NUMBER_UINT) {
         // Integer fields here are at most four bytes wide.

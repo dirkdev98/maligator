@@ -4231,8 +4231,9 @@ function encode<Relocation>(
 			const swaps = op === Op.Add && !isHalf(b) && isHalf(a);
 			const [whole, half] = swaps ? [b, a] : [a, b];
 			if (isHalf(half)) {
-				const left = readWide(whole, T0);
-				const right = readInt(half, T1);
+				// An operation that handed on an operand left it in the register of its side.
+				const left = readWide(whole, swaps ? T1 : T0);
+				const right = readInt(half, swaps ? T0 : T1);
 				const dest = defGeneral(index);
 				const isSigned = current.wrapped[half] !== 1;
 				const name = op === Op.Add ? "add" : "sub";
