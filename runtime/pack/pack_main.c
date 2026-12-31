@@ -2089,8 +2089,9 @@ static __attribute__((noinline)) MalValue mal_poc_forward(
         }
         if (array->length > countof(items) && !array->dense_maybe_holey &&
             !array->dense_deopted && array->dense_count == array->length &&
-            (u64) array->length + 2 <= (u64) (vm->value_stack_capacity - vm->value_stack_size)) {
-            const MalValue call[] = {target, receiver};
+            (u64) array->length + 3 <= (u64) (vm->value_stack_capacity - vm->value_stack_size)) {
+            // Without a name for the error, as `target` can be called.
+            const MalValue call[3] = {target, receiver, MAL_VALUE_UNDEFINED};
             return mal_poc_invoke_wide_arguments(
                 vm, MAL_POC_RUNTIME_CALL_ITERABLE, call, 0, array->elements, length);
         }
