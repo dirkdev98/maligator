@@ -4530,7 +4530,7 @@ static MalValue mal_poc_delegate_result(
     if (resumed < 0) return MAL_VALUE_UNDEFINED;
     if (resumed == 1) {
         *out = result;
-        return MAL_OPERATION_RESULT(mal_value_from_i32(done ? MAL_POC_DELEGATE_DONE : MAL_POC_DELEGATE_YIELDED));
+        return mal_value_from_i32(done ? MAL_POC_DELEGATE_DONE : MAL_POC_DELEGATE_YIELDED);
     }
 
     MalRootSpan span;
@@ -4540,8 +4540,7 @@ static MalValue mal_poc_delegate_result(
         ok = mal_vm_get_property(vm, result, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_VALUE), out);
     else if (ok) *out = result;
     mal_gc_unroot(&span);
-    return ok ? MAL_OPERATION_RESULT(mal_value_from_i32(done ? MAL_POC_DELEGATE_DONE : MAL_POC_DELEGATE_FORWARDED))
-              : MAL_VALUE_UNDEFINED;
+    return ok ? mal_value_from_i32(done ? MAL_POC_DELEGATE_DONE : MAL_POC_DELEGATE_FORWARDED) : MAL_VALUE_UNDEFINED;
 }
 MalValue mal_poc_iterator_delegate(
     MalVm *vm, MalValue record_value, MalValue mode, MalValue sent, MalValue *out
@@ -4583,7 +4582,7 @@ MalValue mal_poc_iterator_delegate(
             }
         }
     }
-    return mal_poc_delegate_result(vm, result, done, resumed, out);
+    return MAL_OPERATION_RESULT(mal_poc_delegate_result(vm, result, done, resumed, out));
 }
 
 static MalValue mal_poc_delegate_begin(MalVm *vm, MalValue iterable, MalValue *out) {
@@ -5539,12 +5538,11 @@ static MalValue mal_poc_array_from_parts(
         u64 capacity = (u64) before + source->length + after;
         if (!source->dense_maybe_holey && !source->dense_deopted &&
             source->dense_count == source->length && capacity <= MAL_ARRAY_INLINE_CAPACITY_MAX) {
-            return MAL_OPERATION_RESULT(mal_value_from_array_object(mal_array_object_new_joined(
-                &vm->heap, prototype, leading, before, source, source->length, after)));
+            return mal_value_from_array_object(mal_array_object_new_joined(
+                &vm->heap, prototype, leading, before, source, source->length, after));
         }
         if (capacity <= MAL_ARRAY_DENSE_MAX && mal_poc_array_values_copyable(vm, source)) {
-            return MAL_OPERATION_RESULT(mal_poc_array_from_range(
-                &vm->heap, prototype, leading, before, source, after));
+            return mal_poc_array_from_range(&vm->heap, prototype, leading, before, source, after);
         }
     }
     u64 bound = mal_vm_deferred_iterable_values_begin(vm, iterable, &cursor) && (cursor.string || cursor.collection)
@@ -5555,7 +5553,7 @@ static MalValue mal_poc_array_from_parts(
     mal_gc_root(&span, &array, 1);
     mal_poc_array_spread(vm, array, iterable, name);
     mal_gc_unroot(&span);
-    return MAL_OPERATION_RESULT(array);
+    return array;
 }
 
 MalValue mal_poc_array_from(MalVm *vm, i32 function, const MalValue *operands, i32 count) {
