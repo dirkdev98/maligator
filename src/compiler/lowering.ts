@@ -357,8 +357,8 @@ import {
 	expectsByPlace,
 	looksElsewhere,
 	likelyView,
-	callsCharCodeAt,
 	callsForUnit,
+	canLoadCharCodeAt,
 	dataViewMethod,
 	passedTo,
 	readsAccessor,
@@ -3080,7 +3080,14 @@ function encode<Relocation>(
 	};
 	const recordAddress = (to: General, record: number) =>
 		asm.frameAddress(to, recordWord(record, 0));
-	const callRuntime = (index: number, code: number, start: number, count: number) => {
+	/** With `leaves` the result goes to the version that takes any, as the one of a failed guess. */
+	const callRuntime = (
+		index: number,
+		code: number,
+		start: number,
+		count: number,
+		leaves = false,
+	) => {
 		const { symbol, passes } = nativeCall(code);
 		const pass = (to: General, argument: number) => {
 			const value = ir.operands[start + argument]!;
@@ -3103,6 +3110,11 @@ function encode<Relocation>(
 			stateAddress(ARG5, sites.state.get(index)!);
 		}
 		callHelper(symbol, firstArg);
+		if (leaves) {
+			checkException();
+			exitTo(generic, index, RET);
+			return;
+		}
 		// The low word of a boxed int32 is the int32.
 		if (current.rep[index] === INT32) commitGeneral(index, RET);
 		else resultBoxed(index, RET);
@@ -9130,9 +9142,15 @@ function encode<Relocation>(
 
 	/**
 	 * Loads the unit of the string `a` at `b` into `to`, or goes to `miss` when `a` is no
-	 * string or has no unit there. Clobbers the argument registers and RET.
+	 * string, and to `outside` when it has no unit there. Clobbers the argument registers and RET.
 	 */
-	const loadCodeUnit = (a: number, b: number, miss: Label, to: General = RET) => {
+	const loadCodeUnit = (
+		a: number,
+		b: number,
+		miss: Label,
+		to: General,
+		outside = miss,
+	) => {
 		const object = readBoxed(a, T1);
 		const indirect = asm.label();
 		const loaded = asm.label();
@@ -9144,7 +9162,7 @@ function encode<Relocation>(
 		if (!unboxed) requireInt32Word(b, key, miss);
 		asm.payload(ARG3, object);
 		asm.load32(CELL, ARG3, STRING_LENGTH_OFFSET);
-		asm.branch32("hs", key, CELL, miss);
+		asm.branch32("hs", key, CELL, outside);
 		const loadStorage = () => {
 			asm.load64(CELL, ARG3, STRING_FLAGS_OFFSET);
 			asm.shiftRight64(ROW, CELL, STRING_STORAGE_SHIFT);
@@ -9189,19 +9207,41 @@ function encode<Relocation>(
 		});
 	};
 
-	/** The unit of `text` at `key`, where `other` answers for what has none there. */
-	const emitCodeUnit = (index: number, text: number, key: number, other: () => void) => {
+	/**
+	 * The unit of `text` at `key`, where `other` answers for what is no string or no such key.
+	 * With `leaves` that answer and the NaN of a string that ends before `key` go to the version
+	 * that takes any, so that the result is an int32 here.
+	 */
+	const emitCodeUnit = (
+		index: number,
+		text: number,
+		key: number,
+		other: () => void,
+		leaves = false,
+	) => {
 		const slow = asm.label();
+		const outside = asm.label();
 		const done = asm.label();
-		const own = current.rep[index] === BOXED ? defGeneral(index) : T0;
+		const own = current.rep[index] === DOUBLE ? T0 : defGeneral(index);
 		const to = own === T0 ? RET : own;
-		loadCodeUnit(text, key, slow, to);
-		asm.tagInt32(to);
-		resultBoxed(index, to);
+		loadCodeUnit(text, key, slow, to, outside);
+		if (current.rep[index] === INT32) commitGeneral(index, to);
+		else {
+			asm.tagInt32(to);
+			resultBoxed(index, to);
+		}
 		asm.bind(done);
 		laterAt(slow, () => {
 			other();
-			asm.jump(done);
+			if (!leaves) asm.jump(done);
+		});
+		laterAt(outside, () => {
+			asm.constant64(RET, Value.nan);
+			if (leaves) exitTo(generic, index, RET);
+			else {
+				resultBoxed(index, RET);
+				asm.jump(done);
+			}
 		});
 	};
 
@@ -10248,9 +10288,13 @@ function encode<Relocation>(
 			}
 			case Op.Runtime: {
 				const name = RUNTIME[a]!.name;
-				if (callsCharCodeAt(ir, index) && stringReads.has(ir.operands[b]!)) {
-					emitCodeUnit(index, ir.operands[b + 1]!, ir.operands[b + 2]!, () =>
-						callRuntime(index, a, b, c),
+				if (canLoadCharCodeAt(ir, index)) {
+					emitCodeUnit(
+						index,
+						ir.operands[b + 1]!,
+						ir.operands[b + 2]!,
+						() => callRuntime(index, a, b, c, current.guesses),
+						current.guesses,
 					);
 					return;
 				}

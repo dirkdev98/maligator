@@ -41,7 +41,13 @@ import {
 	Type,
 	TYPEOF_ANSWERS,
 } from "./value-types.ts";
-import { expectedRange, expectedStore, mayReadPastEnd, storesBits } from "./views.ts";
+import {
+	canLoadCharCodeAt,
+	expectedRange,
+	expectedStore,
+	mayReadPastEnd,
+	storesBits,
+} from "./views.ts";
 
 const NUMBER = Type.number;
 const ARRAY_LOOP = runtime("arrayLoop");
@@ -735,7 +741,7 @@ function magnitude(
 			return magnitude(ir, kept, a, budget) * magnitude(ir, kept, b, budget);
 	}
 	if (op === Op.GuessNumber) return kept[value] === Integer.wide ? 2 ** 32 : 2 ** 31;
-	const range = isRead(op) ? expectedRange(ir, value) : undefined;
+	const range = isRead(op) || op === Op.Runtime ? expectedRange(ir, value) : undefined;
 	return range === undefined ? 2 ** 31 : Math.max(-range[0], range[1]);
 }
 
@@ -949,7 +955,11 @@ export function inferInt32(
 				int32[index] = Integer.wide;
 				continue;
 			}
-		} else if (isRead(op) || op === Op.ShiftRightUnsigned) {
+		} else if (
+			isRead(op) ||
+			op === Op.ShiftRightUnsigned ||
+			(op === Op.Runtime && canLoadCharCodeAt(ir, index))
+		) {
 			const integer = uint32Of(ir, analysis, index, op);
 			if (integer === Integer.none) continue;
 			int32 ??= alloc.uint8(ir.length);
@@ -1403,7 +1413,7 @@ export function analyzeInt32(
 			}
 			return;
 		}
-		if (isRead(op)) {
+		if (isRead(op) || (op === Op.Runtime && canLoadCharCodeAt(ir, index))) {
 			[exactMin, exactMax] = expectedRange(ir, index)!;
 			// The pass that picks the values only takes such a read when its bits do.
 			if (exactMax > INT32_MAX && int32[index] === Integer.int32) wrap(index);
@@ -2590,6 +2600,7 @@ function resultCertain(ir: FamilyIr, call: number): boolean {
  */
 export function speculatesResult(ir: FamilyIr, index: number): boolean {
 	const op = ir.op[index];
+	if (op === Op.Runtime) return canLoadCharCodeAt(ir, index);
 	// An access that finds no element at its base leaves for the other version, whatever
 	// the element is expected to be.
 	if (
@@ -2709,6 +2720,7 @@ export function typeOf(
 	switch (op) {
 		case Op.Runtime: {
 			if (a === READ_CONTEXT) return contextReadKinds(ir.contextKinds?.get(index) ?? ANY);
+			if (speculate && canLoadCharCodeAt(ir, index)) return NUMBER;
 			const result = runtimeResultRule(a);
 			return typeof result === "number"
 				? result

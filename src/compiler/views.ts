@@ -230,6 +230,17 @@ export function callsForUnit(ir: FamilyIr, use: number, read: number): boolean {
 	);
 }
 
+/** A primitive string receiver is enough to identify this call under locked builtins. */
+export function canLoadCharCodeAt(ir: FamilyIr, index: number): boolean {
+	if (!ir.fixedBuiltins || !callsCharCodeAt(ir, index)) return false;
+	const read = ir.operands[ir.b[index]!]!;
+	return (
+		ir.op[read] === Op.GetNamed &&
+		ir.names[ir.b[read]!] === "charCodeAt" &&
+		callsForUnit(ir, index, read)
+	);
+}
+
 /**
  * Whether `read` gives a method that only calls for a unit of the same value use, where the
  * program can't put another in the place of `charCodeAt`. For a string they need no read.
@@ -359,6 +370,7 @@ export function mayReadPastEnd(ir: FamilyIr, index: number): boolean {
  */
 export function expectedRange(ir: FamilyIr, index: number): Range | undefined {
 	const op = ir.op[index];
+	if (op === Op.Runtime && canLoadCharCodeAt(ir, index)) return [0, 0xffff];
 	if (
 		readsViewLength(ir, index) ||
 		op === Op.ViewLength ||
