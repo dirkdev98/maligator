@@ -247,6 +247,7 @@ import {
 	leavesFields,
 	isModuleBinding,
 	literalCodeUnit,
+	literalLength,
 	mayThrow,
 	Op,
 	outputRegionWords,
@@ -460,6 +461,8 @@ const MAX_FRAME = 4095 * 4096;
 const UNCHECKED_FRAME = 64 * 1024;
 /** The longest array pattern whose elements an Array hands over without a call. */
 const MAX_INLINE_PATTERN = 8;
+/** The longest String literal whose length fits a compare instruction. */
+const MAX_COMPARED_LENGTH = 4095;
 /** From how many sites on a function's code out of line shares a body. */
 const SHARED_SITES = 4;
 /** What a program mostly calls a method on, for those that keep a storage record. */
@@ -4774,6 +4777,11 @@ function encode<Relocation>(
 			laterAt(slow, () => {
 				const firstArg: FirstArgument = (to) => readInto(to, value);
 				if (unit === undefined) {
+					const length = literalLength(ir, literal);
+					if (length !== undefined && length <= MAX_COMPARED_LENGTH) {
+						asm.load32(TAG, T2, STRING_LENGTH_OFFSET);
+						asm.branch32Immediate("ne", TAG, length, no);
+					}
 					readInto(ARG2, literal);
 					callHelper(HELPERS.strictEquals, firstArg);
 					asm.branchByte(RET, true, targets ? afterCall(!unequal) : yes);
@@ -4799,6 +4807,8 @@ function encode<Relocation>(
 			const others = asm.label();
 			const number = asm.label();
 			const slow = asm.label();
+			/** Two strings of which one may be equal to another string without being the same. */
+			const texts = asm.label();
 			const fewer = (kindsHere(a) & ~kindsHere(b)) === 0 ? a : b;
 			const kinds = kindsHere(fewer);
 			const left = readBoxed(fewer, T0);
@@ -4809,13 +4819,20 @@ function encode<Relocation>(
 			const isAtom = (from: General) => {
 				asm.payload(T2, from);
 				asm.load32(TAG, T2, STRING_FLAGS_OFFSET + 4);
-				asm.branchTest32(TAG, 1 << (STRING_ATOM_BIT - 32), false, slow);
+				asm.branchTest32(TAG, 1 << (STRING_ATOM_BIT - 32), false, texts);
 			};
 			const compareStrings = () => {
 				if (kindsHere(otherValue) !== Type.string)
 					asm.branchClass(right, STRING_CLASS, false, no);
 				isAtom(left);
 				isAtom(right);
+				laterAt(texts, () => {
+					asm.payload(T2, left);
+					asm.load32(TAG, T2, STRING_LENGTH_OFFSET);
+					asm.payload(T2, right);
+					asm.branch32At("eq", TAG, T2, STRING_LENGTH_OFFSET, T2, slow);
+					asm.jump(no);
+				});
 			};
 			asm.branch64("eq", left, right, mayShare(Type.number) ? same : yes);
 			let compared: Label | undefined;
