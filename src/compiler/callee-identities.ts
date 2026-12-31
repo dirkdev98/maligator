@@ -203,19 +203,23 @@ function rewrite(
 		writer ??= new GraphWriter(toGraph(ir));
 		const { blocks } = writer.graph;
 		const source = blocks[block]!.splice(first - start);
+		// Parameters stay in the entry block. Those of a constructor follow the initializers of
+		// the fields, which can call.
+		blocks[block]!.push(...source.filter((at) => ir.op[at] === Op.Param));
+		const behind = source.slice(1).filter((at) => ir.op[at] !== Op.Param);
 		const place = (at: number, home: number, builtin: number) =>
 			placeCall(writer!, home, at, builtin, forward, fallbacks);
 		if (protectedCall) {
 			writer.placeProtected(
 				block,
 				first,
-				source.slice(1),
+				behind,
 				() => blocks[place(first, block, identity)]!,
 			);
 			continue;
 		}
 		let last = place(first, block, identity);
-		for (const at of source.slice(1)) {
+		for (const at of behind) {
 			const next = take(at, false);
 			if (next === undefined) blocks[last]!.push(at);
 			else last = place(at, last, next);
