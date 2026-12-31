@@ -19,6 +19,7 @@
 #include "property_iter.h"
 #include "proxy_object.h"
 #include "rooted_collection.h"
+#include "typed_array_object.h"
 #include "value_ops.h"
 #include "value.h"
 #include "vm.h"
@@ -122,11 +123,28 @@ static bool mal_promise_is_canonical_intrinsic(
     return mal_object_prototype(object) == promise_prototype;
 }
 
-bool mal_promise_plain_object_lacks_then(MalVm *vm, const MalObject *object) {
+bool mal_promise_object_lacks_then(MalVm *vm, MalValue value) {
+    const MalObject *object = mal_value_to_object(value);
+    MalIntrinsic prototype_slot;
+    switch (object->header.type) {
+        case MAL_HEAP_OBJECT:
+            prototype_slot = MAL_INTRINSIC_OBJECT_PROTOTYPE;
+            break;
+        case MAL_HEAP_ARRAY_OBJECT:
+            prototype_slot = MAL_INTRINSIC_ARRAY_PROTOTYPE;
+            break;
+        case MAL_HEAP_TYPED_ARRAY_OBJECT:
+            prototype_slot = (MalIntrinsic) (MAL_INTRINSIC_TYPED_ARRAY_KIND_PROTOTYPE_BASE +
+                mal_value_to_typed_array_object(value)->kind);
+            break;
+        default:
+            return false;
+    }
+    // A nonnumeric name uses property storage even on integer-indexed views.
     if (mal_object_has_public_overflow(object)) return false;
     const MalObject *prototype = mal_object_prototype(object);
     if (prototype != nullptr &&
-        (prototype != mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]) ||
+        (prototype != mal_value_to_object(vm->intrinsics[prototype_slot]) ||
          !mal_vm_watched_methods_intact(vm))) return false;
 
     MalShape *shape = mal_object_shape(object);
@@ -181,8 +199,8 @@ static bool mal_promise_settle_internal(
     }
 
     if (!mal_value_is_object(roots[1]) ||
-        (mal_value_is_heap_type(roots[1], MAL_HEAP_OBJECT) &&
-         mal_promise_plain_object_lacks_then(vm, mal_value_to_object(roots[1])))) {
+        (!mal_value_is_promise_object(roots[1]) &&
+         mal_promise_object_lacks_then(vm, roots[1]))) {
         mal_promise_fulfill(vm, promise, roots[1]);
         mal_gc_unroot(&span);
         return false;

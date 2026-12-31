@@ -91,8 +91,8 @@ void mal_promise_note_direct_async_result(void);
  */
 bool mal_promise_resolve_value(MalVm *vm, MalValue value, MalValue *out_promise);
 
-/** Prove that reading `then` on a plain object finds no property or effect. */
-bool mal_promise_plain_object_lacks_then(MalVm *vm, const MalObject *object);
+/** Prove that an object has no observable lookup for then. */
+bool mal_promise_object_lacks_then(MalVm *vm, MalValue value);
 
 /**
  * Register a typed async-function continuation against an intrinsic Promise.
