@@ -1243,7 +1243,10 @@ export class Assembler {
 	}
 
 	#branch(word: number, label: number, width: 14 | 19 | 26): void {
-		this.#fixups.push(this.#size, label, width);
+		const fixups = this.#fixups;
+		fixups.push(this.#size);
+		fixups.push(label);
+		fixups.push(width);
 		if (this.#labels[label]! < 0) this.#labels[label] = USED;
 		this.emit(word);
 	}
