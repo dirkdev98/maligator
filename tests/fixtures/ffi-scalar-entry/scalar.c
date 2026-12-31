@@ -8,8 +8,8 @@ uint8_t scalar_u8(uint8_t value) { calls++; return value; }
 bool scalar_not(bool value) { return !value; }
 double scalar_float(double value) { return value; }
 float scalar_float32(float value) { return value; }
-double scalar_nan(void) {
-    uint64_t bits = UINT64_C(0xfff8123400000042);
+double scalar_from_high(uint32_t high) {
+    uint64_t bits = (uint64_t) high << 32 | 0x42;
     double value;
     memcpy(&value, &bits, sizeof(value));
     return value;
