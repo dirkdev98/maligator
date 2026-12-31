@@ -1864,6 +1864,7 @@ const STANDALONE_HELPERS: Partial<Record<Exclude<HelperRole, "toString">, Operat
 		// collect what the activations of such getters allocate without a call of their
 		// own, which is little: a call makes the getter poll as it returns.
 		getNamed: row(ANY, LOOKUP, uses([EXPOSED | A]), POLLING_LOOKUP),
+		getFixed: row(ANY, LOOKUP, uses([EXPOSED | A]), POLLING_LOOKUP),
 		setNamed: row(Type.undefined, MUTATION, uses([EXPOSED, COERCED]), POLLING_LOOKUP),
 		setNamedSloppy: row(
 			Type.undefined,

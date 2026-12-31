@@ -1801,6 +1801,9 @@ MalValue mal_poc_number(MalVm *vm, MalValue value) {
 MalValue mal_poc_to_number(MalVm *vm, MalValue value) {
     MAL_POC_HELPER_VALUES(vm, toNumber, value);
     if (mal_ops_is_number(value)) return MAL_OPERATION_RESULT(value);
+    i32 small;
+    if (mal_value_is_string(value) && mal_ops_string_try_small_decimal(mal_value_to_string(value), &small))
+        return MAL_OPERATION_RESULT(mal_value_from_i32(small));
     f64 number;
     if (!mal_vm_to_number(vm, value, &number)) return MAL_OPERATION_RESULT(mal_value_new_undefined());
     return MAL_OPERATION_RESULT(mal_ops_number_value(number));
@@ -1871,30 +1874,36 @@ MalValue mal_poc_native(
     return MAL_OPERATION_RESULT(mal_vm_call_known_native(vm, callback, receiver, args, count));
 }
 
-MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
-    MAL_POC_HELPER_VALUES(vm, binary, left, right);
-    if (op == MAL_POC_STRICT_EQ || op == MAL_POC_STRICT_NE) {
+static __attribute__((noinline)) MalValue mal_poc_binary_other(MalVm *vm, int32_t op, MalValue left, MalValue right) {
+    const bool strings = mal_value_is_string(left) && mal_value_is_string(right);
+    if (op == MAL_POC_STRICT_EQ || op == MAL_POC_STRICT_NE || (strings && (op == MAL_POC_EQ || op == MAL_POC_NE))) {
         bool equal = mal_ops_strict_equal_boxed(left, right);
-        return MAL_OPERATION_RESULT(mal_value_new_boolean(equal == (op == MAL_POC_STRICT_EQ)));
-    }
-    if (op == MAL_POC_ADD && mal_value_is_string(left) && mal_value_is_string(right)) {
-        return MAL_OPERATION_RESULT(mal_vm_concat_strings_known(vm, mal_value_to_string(left), mal_value_to_string(right)));
+        return mal_value_new_boolean(equal == (op == MAL_POC_STRICT_EQ || op == MAL_POC_EQ));
     }
     MalValue text;
-    if (op == MAL_POC_ADD && mal_ops_try_add_string_int32(&vm->heap, left, right, &text)) return MAL_OPERATION_RESULT(text);
-    if (op >= MAL_POC_LT && op <= MAL_POC_GE && mal_value_is_string(left) && mal_value_is_string(right)) {
+    if (op == MAL_POC_ADD && mal_ops_try_add_string_int32(&vm->heap, left, right, &text)) return text;
+    if (op >= MAL_POC_LT && op <= MAL_POC_GE && strings) {
         i32 order = mal_string_compare(mal_value_to_string(left), mal_value_to_string(right));
-        return MAL_OPERATION_RESULT(mal_value_new_boolean(op == MAL_POC_LT ? order < 0 : op == MAL_POC_LE ? order <= 0
-            : op == MAL_POC_GT ? order > 0 : order >= 0));
+        return mal_value_new_boolean(op == MAL_POC_LT ? order < 0 : op == MAL_POC_LE ? order <= 0
+            : op == MAL_POC_GT ? order > 0 : order >= 0);
     }
     if (op < 0 || op >= (int32_t) countof(binary_ops)) abort();
     MalBinaryOp binary = binary_ops[op];
     MalValue result;
     if ((binary == MAL_BIN_EQ || binary == MAL_BIN_NEQ) &&
         mal_vm_try_binary_equality_fast(binary, left, right, &result)) {
-        return MAL_OPERATION_RESULT(result);
+        return result;
     }
-    return MAL_OPERATION_RESULT(mal_vm_binary_op(vm, binary, left, right));
+    return mal_vm_binary_op(vm, binary, left, right);
+}
+
+/** The sum of two strings, by far the commonest, keeps no registers for the other operations. */
+MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
+    MAL_POC_HELPER_VALUES(vm, binary, left, right);
+    if (op == MAL_POC_ADD && mal_value_is_string(left) && mal_value_is_string(right)) {
+        return MAL_OPERATION_RESULT(mal_vm_concat_strings_known(vm, mal_value_to_string(left), mal_value_to_string(right)));
+    }
+    return MAL_OPERATION_RESULT(mal_poc_binary_other(vm, op, left, right));
 }
 
 MalValue mal_poc_append_owned_text(MalVm *vm, MalValue left, MalValue right) {
@@ -3141,6 +3150,68 @@ found:
     if (!mal_vm_has_own_slots(object)) MAL_SCOPED_TAIL_RETURN(mal_poc_get_slow(vm, object, name, site));
     mal_poc_note_loaded_field(site, own, slot);
     return MAL_OPERATION_RESULT(mal_object_field_load_shaped(own, slot));
+}
+
+/* As many objects as a site may take for the one that it reads each time. */
+#define MAL_POC_FIXED_OBJECTS 4
+
+/* Whether all that changes a property of `object` tells who watches it. */
+static bool mal_poc_tells_changes(const MalObject *object) {
+    switch (object->header.type) {
+    case MAL_HEAP_FUNCTION_OBJECT:
+    case MAL_HEAP_NATIVE_FUNCTION_OBJECT:
+        return true;
+    case MAL_HEAP_OBJECT:
+        return !object->is_arguments && !mal_object_is_process_environment(object);
+    default:
+        return false;
+    }
+}
+
+static __attribute__((noinline)) void mal_poc_learn_fixed(
+    MalValue object, MalValue value, MalPocSite *site, const void *entry
+) {
+    MalPocSite *row = site + 1;
+    MalValue *fixed = (MalValue *) row->cache;
+    row->own_field++;
+    mal_object_unwatch_own_data(fixed);
+    fixed[0] = 0;
+    if (!mal_value_is_object(object) || !mal_value_is_string(site->key)) return;
+#if MAL_REALMS
+    assert(entry == nullptr);
+#else
+    if (entry != nullptr && (!mal_value_is_function_object(value) ||
+            mal_value_to_function_object(value)->negated_call_entry + (uptr) entry != 0)) return;
+#endif
+    MalObject *own = mal_value_to_object(object);
+    // To watch an object takes its slots away, which other code reads without a test.
+    if (mal_object_kept_slots(own) != 0) return;
+    const MalKey key = {.kind = MAL_KEY_STRING, .value = site->key};
+    MalObject *holder = own;
+    for (; holder != nullptr; holder = mal_object_prototype(holder)) {
+        if (!mal_poc_tells_changes(holder)) return;
+        const MalPropertyLookup found = mal_object_get_own(holder, key);
+        if (!found.present) continue;
+        if ((found.desc.flags & MAL_PROPERTY_ACCESSOR) != 0 || found.desc.value != value) return;
+        break;
+    }
+    if (holder == nullptr && !mal_value_is_undefined(value)) return;
+    if (holder != own) mal_object_watch_prototypes(mal_object_prototype(own), fixed);
+    mal_object_watch_own_data(own, fixed);
+    fixed[1] = value;
+    fixed[0] = object;
+}
+
+MalValue mal_poc_get_fixed(
+    MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, const void *entry
+) {
+    if (site[1].own_field >= MAL_POC_FIXED_OBJECTS) return mal_poc_get(vm, object, name, site);
+    MalRootSpan root;
+    mal_gc_root(&root, &object, 1);
+    const MalValue value = mal_poc_get(vm, object, name, site);
+    mal_gc_unroot(&root);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) mal_poc_learn_fixed(object, value, site, entry);
+    return value;
 }
 
 /** Calls the setter that the row has for `object`. The caller has rooted what it passes. */

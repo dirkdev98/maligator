@@ -5199,7 +5199,10 @@ bool mal_gc_finish_pending_cycle(MalVm *vm) {
     if (g_gc_vm != vm) abort();
     if (vm->gc_native_frames != 0) return false;
     if (g_gc->phase == MAL_GC_PHASE_IDLE) {
-        if (vm->heap.deferred_blocks == nullptr) return false;
+        if (vm->heap.deferred_blocks == nullptr) {
+            mal_heap_return_kept_pages(&vm->heap);
+            return false;
+        }
         // Idle time releases the storage of deferred owners before the mutator blocks.
         mal_gc_deferred_sweep_pause(vm, (usize) -1, &g_gc->deferred_idle_cells);
         return true;

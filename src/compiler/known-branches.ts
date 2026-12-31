@@ -233,16 +233,17 @@ class Path {
 	}
 
 	/** The way to the branch that `follow` found open, if it only asks the last test before `jump`. */
-	end(jump: number, { uses: { userStart } }: FamilyAnalysis): Way | undefined {
+	end(jump: number, analysis: FamilyAnalysis): Way | undefined {
 		if (this.#open === undefined || this.#operations.length > 0) return undefined;
 		const { op, a } = this.#ir;
 		const { branch, blocks } = this.#open;
 		const test = this.standIn(a[branch]!);
-		const isLast =
-			test === jump - 1 &&
-			joinsBranch(op[test]!) &&
-			userStart[test + 1]! - userStart[test]! === 1;
-		return isLast ? this.#wayTo(-1, branch, blocks) : undefined;
+		if (test !== jump - 1 || !joinsBranch(op[test]!)) return undefined;
+		// Asked last, since the first to ask has the uses of the whole body counted.
+		const { userStart } = analysis.uses;
+		return userStart[test + 1]! - userStart[test]! === 1
+			? this.#wayTo(-1, branch, blocks)
+			: undefined;
 	}
 
 	#wayTo(target: number, from: number | undefined, blocks: ReadonlyArray<number>): Way {

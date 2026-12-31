@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 190;
+export const PACK_ABI_VERSION = 191;
 export const BUILTIN_RESULT_WORDS = 8;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
@@ -60,6 +60,7 @@ export const HELPERS = {
 	setGlobal: "_mal_poc_set_global",
 	setGlobalSloppy: "_mal_poc_set_global_sloppy",
 	getNamed: "_mal_poc_get",
+	getFixed: "_mal_poc_get_fixed",
 	setNamed: "_mal_poc_set",
 	storeField: "_mal_poc_store_field",
 	setNamedSloppy: "_mal_poc_set_sloppy",
@@ -201,6 +202,7 @@ export const KEPT_HELPERS = [
 	HELPERS.enter,
 	HELPERS.loopBoundary,
 	HELPERS.getNamed,
+	HELPERS.getFixed,
 	HELPERS.getElement,
 	HELPERS.setFixedSymbol,
 	HELPERS.presentElement,

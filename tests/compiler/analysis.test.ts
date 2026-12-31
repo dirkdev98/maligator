@@ -342,9 +342,9 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 
 	test.each([
 		["arm64", "[x]", ARM64],
-		["arm64", "(x - 0) + 1", ARM64],
+		["arm64", "[x - 0]", ARM64],
 		["x64", "[x]", X64],
-		["x64", "(x - 0) + 1", X64],
+		["x64", "[x - 0]", X64],
 	] as const)(
 		"%s emits %s from the operand uses that the first pass computed",
 		(consumer, result, target) => {
@@ -367,13 +367,12 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 		const FAR = "g.a; ".repeat(12_000);
 
 		test.each([
-			["one version", `export function f(g, c) { if (c) { ${FAR} } return c }`, []],
+			["one version", `export function f(g, c) { if (c) { ${FAR} } return c }`],
 			[
 				"versions for int32 values, doubles and any result",
 				`export function f(g, c, x) { let n = 0; while (g()) { n = n + 1; c = c + Math.sqrt(x) } if (c) { ${FAR} } return n }`,
-				["types", "speculativeTypes"],
 			],
-		] as const)("from the one plan of %s", (_, source, assumptions) => {
+		])("from the one plan of %s", (_, source) => {
 			const machO = arm64Target.arm64MachO;
 			const attempts: Array<Reach> = [];
 			let alwaysFar = false;
@@ -388,21 +387,25 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 				};
 			});
 			try {
-				let object = "";
-				const reports = observed(() => {
-					object = emit(lower(source, true), "f", ARM64);
-				});
+				const encode = () => {
+					let object = "";
+					const reports = observed(() => {
+						object = emit(lower(source, true), "f", ARM64);
+					});
+					const analyses = reports.filter(({ consumer }) => consumer === "arm64");
+					expect(analyses.map(({ ended }) => ended)).toEqual(["finished"]);
+					const { questions } = analyses[0]!;
+					// Encoding looks up blocks and loops, but only a plan asks these.
+					const requests = (
+						["int32", "ranges", "types", "speculativeTypes"] as const
+					).map((question) => questions[question].requests);
+					return { object, requests };
+				};
+				const again = encode();
 				expect(attempts).toEqual([Reach.usual, Reach.any]);
-				const analyses = reports.filter(({ consumer }) => consumer === "arm64");
-				expect(analyses.map(({ ended }) => ended)).toEqual(["finished"]);
-				const { questions } = analyses[0]!;
-				for (const question of ["int32", "ranges"] as const)
-					expect(questions[question].computations, question).toBe(1);
-				for (const question of assumptions)
-					expect(questions[question].requests, question).toBe(1);
 				attempts.length = 0;
 				alwaysFar = true;
-				expect(emit(lower(source, true), "f", ARM64)).toBe(object);
+				expect(again).toEqual(encode());
 				expect(attempts).toEqual([Reach.usual]);
 			} finally {
 				target.mockRestore();

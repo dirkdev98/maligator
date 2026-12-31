@@ -7327,6 +7327,7 @@ static void mal_vm_global_declaration_step(
     case MAL_GLOBAL_DECLARATION_FUNCTION:
         if (own.present && !(own.desc.flags & MAL_PROPERTY_CONFIGURABLE)) {
             own.desc.value = value;
+            mal_object_note_prototype_mutation(global_object);
             mal_property_write_entry(mal_object_overflow(global_object), own.entry, &own.desc);
             mal_gc_card(&global_object->header, value);
             return;

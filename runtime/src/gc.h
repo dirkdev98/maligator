@@ -178,7 +178,8 @@ i32 mal_gc_swap_stress_interval(i32 interval);
 void mal_gc_collect(MalVm *vm);
 
 /* Complete an in-flight cycle, or the finalizers a minor deferred, before the mutator
- * idles; never starts a new cycle. Returns whether it did any work. */
+ * idles; never starts a new cycle. Returns whether it did any work, and the pages of free
+ * blocks go back once there is none left. */
 bool mal_gc_finish_pending_cycle(MalVm *vm);
 /* Whether an incremental major cycle is marking or sweeping. */
 bool mal_gc_cycle_active(const MalVm *vm);

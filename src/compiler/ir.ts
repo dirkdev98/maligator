@@ -3620,6 +3620,13 @@ export function equalityImmediate(op: number, strict: boolean): boolean {
 	return op === Op.Null || op === Op.Undefined || (strict && op === Op.Boolean);
 }
 
+/** How many code units a String literal has, where the encoding of its text keeps them all. */
+export function literalLength(ir: FamilyIr, value: number): number | undefined {
+	if (ir.op[value] !== Op.String) return undefined;
+	const text = ir.names[ir.a[value]!]!;
+	return text.isWellFormed() ? text.length : undefined;
+}
+
 export function literalCodeUnit(ir: FamilyIr, value: number): number | undefined {
 	if (ir.op[value] !== Op.String) return undefined;
 	const text = ir.names[ir.a[value]!]!;

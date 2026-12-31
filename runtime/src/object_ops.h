@@ -167,6 +167,16 @@ bool mal_object_add_cached(MalObject *object, MalKey key, MalValue value);
 void mal_object_note_added_property(const MalObject *object, const MalShape *shape, MalKey key);
 
 /**
+ * Repeat a definition of an own data property with `flags` that `object` hasn't, which
+ * mal_object_note_defined_property has seen on its shape. Asks nothing of the prototypes.
+ */
+bool mal_object_define_cached(MalObject *object, MalKey key, MalValue value, MalPropertyFlags flags);
+
+/** Remember that defining `key` with `flags` on an object of `shape` gave `object` its current one. */
+void mal_object_note_defined_property(
+    const MalObject *object, const MalShape *shape, MalKey key, MalPropertyFlags flags);
+
+/**
  * Deoptimize a dense array to legacy table storage (no-op if already table-mode or
  * not dense). Used by operations that need per-element attributes the dense vector
  * cannot represent (e.g. Object.freeze/seal demoting elements to real table entries).
