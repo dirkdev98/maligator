@@ -1506,7 +1506,10 @@ const OPERATIONS = [
 	{
 		name: "builtinResultCall",
 		operands: exactly(4),
-		paths: [{ ...row(ANY, UNKNOWN, uses([U, U, U, 0])), by: "builtinResultCall" }],
+		paths: [
+			{ ...row(ANY, UNKNOWN, uses([U, U, U, 0])), by: "builtinResultCall" },
+			{ ...row(ANY, UNKNOWN, uses([U, U, U, 0])), by: "callMethod", engine: "native" },
+		],
 	},
 	{
 		name: "builtinResultRead",

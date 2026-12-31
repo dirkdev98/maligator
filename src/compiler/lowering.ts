@@ -1,4 +1,5 @@
 import {
+	BUILTIN_RESULT_WORDS,
 	CACHE_KEY_OFFSET,
 	CACHE_VALUE_OFFSET,
 	CACHE_OBJECT_OFFSET,
@@ -457,11 +458,12 @@ const GET_ITERATOR = runtime("getIterator");
 const ITERATOR_GENERATOR_CALL = runtime("iteratorGeneratorCall");
 /** The runtime operations that call their first operand. */
 const APPLY_LIST = runtime("applyList");
+const BUILTIN_RESULT_CALL = runtime("builtinResultCall");
 const CALLS_FIRST: ReadonlySet<number> = new Set([
 	APPLY_LIST,
 	runtime("callIterable"),
 	runtime("callSpread"),
-	runtime("builtinResultCall"),
+	BUILTIN_RESULT_CALL,
 	runtime("regexpExecCall"),
 	runtime("regexpTestCall"),
 ]);
@@ -1898,6 +1900,7 @@ function planFunction(
 			op === Op.CallValue ||
 			op === Op.CallMethod ||
 			op === Op.AccessorCall ||
+			(op === Op.Runtime && ir.a[index] === BUILTIN_RESULT_CALL) ||
 			(constructs &&
 				op === Op.Runtime &&
 				(CONSTRUCTIONS.has(ir.a[index]!) || argumentsIn.calls.has(index))) ||
@@ -10387,11 +10390,25 @@ function encode<Relocation>(
 					return;
 				}
 				if (name === "builtinResultCall") {
+					const state = sites.state.get(index)!;
+					const fields = regionBase + regions.get(index)!;
+					const ordinary = asm.label();
+					const done = asm.label();
+					asm.load64(WORD, ROW, siteBase(state, 8));
+					asm.branchZero64(WORD, false, ordinary);
 					storeArguments(b, c);
-					asm.frameAddress(ARG2, regionBase + regions.get(index)!);
-					stateAddress(ARG3, sites.state.get(index)!);
+					asm.frameAddress(ARG2, fields);
+					stateAddress(ARG3, state);
 					callHelper(HELPERS.builtinResultCall, (to) => asm.frameAddress(to, vectorBase));
 					helperResult();
+					asm.bind(done);
+					laterAt(ordinary, () => {
+						// A site can be disabled by an earlier invocation with a different frame.
+						for (let word = 0; word < BUILTIN_RESULT_WORDS; word++)
+							asm.storeFrameZero(fields + word * 8);
+						emitDispatchedCall(index, ir.operands[b]!, ir.operands[b + 1], b + 2, 1);
+						asm.jump(done);
+					});
 					return;
 				}
 				if (name === "builtinResultDiscard") {

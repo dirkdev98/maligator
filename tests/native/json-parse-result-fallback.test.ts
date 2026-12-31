@@ -39,9 +39,6 @@ it.each(["compiled", "interpreted"] as const)(
 			});
 			expect(result.status, result.stderr).toBe(0);
 			expect(Number(result.stdout)).toBe(total);
-			return Number(
-				result.stderr.match(/(?:^|\s)parse_shape_memo_hits=([0-9]+)/)?.[1] ?? 0,
-			);
 		};
 		run("hit", 120);
 		run("miss", 120.5);
