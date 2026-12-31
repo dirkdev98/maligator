@@ -69,3 +69,13 @@ observe("read while the function runs", () => {
 	}
 	return callee();
 });
+observe("prototype made read-only", () => {
+	function untouched() {}
+	Object.defineProperty(untouched, "prototype", { writable: false });
+	const { value, writable } = Object.getOwnPropertyDescriptor(untouched, "prototype");
+	return [
+		value.constructor === untouched,
+		new untouched() instanceof untouched,
+		writable,
+	];
+});

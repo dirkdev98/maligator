@@ -518,6 +518,15 @@ MalDefineOwnStatus mal_builtin_object_try_define_parsed(
         mal_vm_function_prototype(vm, mal_value_from_object(target));
         before = mal_object_get_own(target, key);
     }
+    if (!before.present && target->header.type == MAL_HEAP_FUNCTION_OBJECT) {
+        // Script functions make their non-configurable `prototype` on demand, and a descriptor
+        // without a value keeps what it finds.
+        MalPropertyDesc made;
+        if (!mal_vm_get_own_property(vm, mal_value_from_object(target), key, &before.present, &made)) {
+            return MAL_DEFINE_OWN_REJECTED;
+        }
+        if (before.present) before = mal_object_get_own(target, key);
+    }
     before.desc.flags = mal_property_flags_shown(before.desc.flags);
     MalDefineOwnStatus status =
         mal_builtin_object_try_define_parsed_impl(vm, target, key, parsed, before);
@@ -573,10 +582,8 @@ bool mal_builtin_object_define_own_property_parsed(
 
     bool present = false;
     MalPropertyDesc current = {0};
-    // Script functions lazily materialize their non-configurable "prototype"
-    // property. Module namespace properties are synthetic descriptors.
-    if ((mal_value_is_function_object(target) ||
-         mal_value_is_module_namespace_object(target)) &&
+    // Module namespace properties are synthetic descriptors.
+    if (mal_value_is_module_namespace_object(target) &&
         !mal_vm_get_own_property(vm, target, key, &present, &current)) {
         return false;
     }

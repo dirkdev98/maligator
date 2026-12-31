@@ -79,6 +79,11 @@ describe("properties of sloppy functions", () => {
 			["leaves the pair out of for-in", "for-in", []],
 			["gives instances neither property", "instance", []],
 			["never names a caller", "read while the function runs", null],
+			[
+				"keeps a prototype that nothing read when it becomes read-only",
+				"prototype made read-only",
+				[true, true, false],
+			],
 		] as const)("%s", (_rule, name, expected) => {
 			expect(results[product][name]).toEqual([expected]);
 		});
