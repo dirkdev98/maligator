@@ -506,12 +506,13 @@ export function use(x) { return set({ x: 0 }, x).x }`,
 export function use(x) { const p = { x }; return move(p, p) }`,
 		],
 		[
-			"that read a field its prototype may answer",
-			`${width}export function use(a) { return width({ end: a }) }`,
+			"that read a field every object inherits",
+			`function label(p) { return p.toString }
+export function use(a) { return label({ end: a }) }`,
 		],
 		[
-			"that write a field a setter of its prototype may take",
-			`function update(p, enabled, y) { if (enabled) p.x = y }
+			"that write to its prototype",
+			`function update(p, enabled, y) { if (enabled) p.__proto__ = y }
 export function use(enabled, y) { const p = { z: 1 }; update(p, enabled, y); return p.x }`,
 		],
 	])("but by bodies %s", (_, source) => {
@@ -1076,6 +1077,8 @@ export function use(record) { return [${names.join(", ")}] }`),
 						repeated: longest,
 						convertingBytes: Infinity,
 						partialBytes: { once: Infinity, repeated: Infinity },
+						running: 0,
+						runningGrowth: 0,
 					},
 					growth: module.growth("use"),
 				},

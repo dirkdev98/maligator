@@ -94,6 +94,14 @@ describe("a record that never leaves its function is no object", () => {
 			"function f(go) { let p = { n: 0 }; while (go(p.n)) { if (go(1)) continue; p = { n: p.n + 1 } } return p.n }",
 		],
 		[
+			"joined with one that lacks the field",
+			"function f(flag) { const p = flag ? { n: 1 } : { m: 2 }; return p.n }",
+		],
+		[
+			"given another field on some paths",
+			"function f(flag, a) { const p = { n: a }; if (flag) p.m = 1; return p.m }",
+		],
+		[
 			"exchanged with another in a loop",
 			"function f(go) { let a = { n: 0 }, b = { n: 1 }; while (go()) { const t = a; a = b; b = t; a.n++ } return a.n - b.n }",
 		],
@@ -277,18 +285,13 @@ describe("a record that something else may observe stays an object with all its 
 			0,
 		],
 		[
-			"a field that one of the joined records lacks",
-			"function f(flag) { const p = flag ? { n: 1 } : { m: 2 }; return p.n }",
-			0,
-		],
-		[
 			"a field it inherits",
 			"function f(a) { const p = { n: a }; return p.constructor }",
 			0,
 		],
 		[
-			"a write that adds a field",
-			"function f(a) { const p = { n: a }; p.m = 1; return p.n }",
+			"a write to a field it inherits",
+			"function f(a) { const p = { n: a }; p.toString = 1; return p.n }",
 			1,
 		],
 		["a getter", "function f(a) { const p = { get n() { return a() } }; return p.n }", 0],

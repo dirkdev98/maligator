@@ -233,6 +233,7 @@ import {
 	isBitwise,
 	isComparison,
 	isGuardedCall,
+	leavesFields,
 	isModuleBinding,
 	literalCodeUnit,
 	mayThrow,
@@ -1938,7 +1939,11 @@ function planFunction(
 				(ir.c[index]! - (argumentsIn.calls.has(index) ? 0 : 1)) * 8,
 			);
 		else if (isGuardedCall(op))
-			vectorBytes = Math.max(vectorBytes, (ir.c[index]! - guardedPrefix(op)) * 8);
+			vectorBytes = Math.max(
+				vectorBytes,
+				(ir.c[index]! - guardedPrefix(op)) * 8,
+				furtherFields(ir, index) * 8,
+			);
 		else if (op === Op.Suspend && (!writesSnapshot(ir, index) || firstGeneratorRun))
 			vectorBytes = Math.max(vectorBytes, (AwaitWord.operands + ir.c[index]!) * 8);
 		const outputs = outputRegionWords(ir, index);
@@ -5663,10 +5668,11 @@ function encode<Relocation>(
 		const checked = asm.label();
 		if (unchecked !== undefined) asm.bind(checked);
 		const taken = beginExit(HELPERS.callMethod, { constructs, enters: true });
+		const takesFields = furtherFields(ir, index) > 0;
 		// A signature is the callee's own, so a miss passes them the ordinary way first.
 		const counted =
 			signature === undefined && direct === undefined
-				? passOrdinary(start + prefix, count)
+				? passOrdinary(start + prefix, count, !takesFields && passesInRegisters(count))
 				: 0;
 		// The read of a checked callee leaves out what only its captures need.
 		const needsCallee = unchecked === undefined || direct?.environment !== false;
@@ -5743,6 +5749,8 @@ function encode<Relocation>(
 			else {
 				passArguments(signature, start + prefix, count);
 				passReceiver(RECEIVER);
+				if (takesFields || usesVector(signature))
+					asm.frameAddress(ARGS[ENTRY_VECTOR], vectorBase);
 			}
 			asm.call(inputs.callee(ir.a[index]!), returnOf(taken));
 		}
@@ -9921,7 +9929,7 @@ function encode<Relocation>(
 			}
 			case Op.Element: {
 				if (
-					ir.op[a] === Op.Call &&
+					leavesFields(ir.op[a]!) &&
 					calledSignature(ir, a)?.further?.[b - 1] === Type.number
 				) {
 					asm.loadFrameDouble(D0, vectorWord(b - 1));
@@ -9931,7 +9939,9 @@ function encode<Relocation>(
 				const to = defGeneral(index);
 				asm.loadFrame(
 					to,
-					ir.op[a] === Op.Call ? vectorWord(b - 1) : regionBase + regions.get(a)! + b * 8,
+					leavesFields(ir.op[a]!)
+						? vectorWord(b - 1)
+						: regionBase + regions.get(a)! + b * 8,
 				);
 				resultBoxed(index, to);
 				return;

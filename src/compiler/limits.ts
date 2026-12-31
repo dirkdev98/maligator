@@ -6,6 +6,11 @@
 export interface LimitsProfile {
 	/** The looks that a function's optional passes share, by its operations. */
 	readonly revisits: Share;
+	/**
+	 * The looks that the objects which only some paths need get. Few functions have any, and
+	 * each of those stops making one that a loop or a caller may ask for many times.
+	 */
+	readonly late: Share;
 	/** What copies of other functions and guards may add to a function together. */
 	readonly growth: Share;
 	/**
@@ -37,6 +42,17 @@ export interface LimitsProfile {
 	/** The same for an entry that returns fields, each call of which makes one small object less. */
 	readonly record: number;
 	/**
+	 * The largest function that runs in a call which passes it a function of its own to run, in
+	 * operations that leave code. The caller then makes no object for that, nor for what it
+	 * captures when its body runs there as well.
+	 */
+	readonly running: number;
+	/**
+	 * What such functions and those that they run may add to a function together, in operations.
+	 * It is the same for a function of any size: more of them add code without a gain in speed.
+	 */
+	readonly runningGrowth: number;
+	/**
 	 * The largest function of a declaration that runs in the ones that call it, in operations
 	 * of the usual size. A certain call takes few itself, and most calls run too seldom to
 	 * give back what compiling a longer body once more costs.
@@ -60,6 +76,7 @@ interface Share {
 
 const STANDARD: LimitsProfile = {
 	revisits: { percent: 25, least: 8, looping: 48 },
+	late: { percent: 100, least: 48, looping: 256 },
 	growth: { percent: 10, least: 48, looping: 224 },
 	copy: 20,
 	copyOnce: 10,
@@ -68,6 +85,8 @@ const STANDARD: LimitsProfile = {
 	copyPartialOnce: 580,
 	entry: 8,
 	record: 64,
+	running: 24,
+	runningGrowth: 48,
 	placed: 4,
 	repeated: 16,
 	callback: 24,
@@ -81,6 +100,7 @@ export const LIMITS = {
 	/** Twice as much of everything, to see what a program would gain before `standard` changes. */
 	wide: {
 		revisits: { percent: 50, least: 16, looping: 96 },
+		late: { percent: 200, least: 96, looping: 512 },
 		growth: { percent: 20, least: 96, looping: 448 },
 		copy: 40,
 		copyOnce: 20,
@@ -89,6 +109,8 @@ export const LIMITS = {
 		copyPartialOnce: 1160,
 		entry: 16,
 		record: 128,
+		running: 48,
+		runningGrowth: 96,
 		placed: 8,
 		repeated: 32,
 		callback: 48,

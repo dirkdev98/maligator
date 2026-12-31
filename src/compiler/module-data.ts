@@ -151,6 +151,70 @@ export class ModuleData {
 	}
 }
 
+/**
+ * What a plan that is one object or array of constants has under a key of its own. Without
+ * such a key it depends on the prototype, and the answer is undefined.
+ */
+export function moduleConstantAt(
+	data: string,
+	key: unknown,
+): { readonly value: string | number | boolean | null | undefined } | undefined {
+	let at = 1;
+	const word = () => {
+		let value = 0;
+		for (let scale = 1; ; scale *= 64) {
+			const unit = data.charCodeAt(at++);
+			value += (unit & 63) * scale;
+			if (unit < 64) return value;
+		}
+	};
+	const [keys, values, shapes] = [word(), word(), word(), word()];
+	const texts = Array.from({ length: keys + values }, () => {
+		const length = word();
+		return data.slice(at, (at += length));
+	});
+	const names = Array.from({ length: shapes }, () =>
+		Array.from({ length: word() }, () => texts[word()]),
+	);
+	const isObject = data[at++] === "r";
+	const count = word();
+	const wanted = isObject ? names[count]!.indexOf(String(key)) : Number(key);
+	if (
+		isObject
+			? wanted < 0
+			: typeof key !== "number" || !(Number.isInteger(key) && key >= 0 && key < count)
+	)
+		return undefined;
+	for (let index = 0; ; index++) {
+		const kind = data[at++];
+		const value =
+			kind === "s"
+				? texts[keys + word()]
+				: kind === "i"
+					? unfold(word())
+					: kind === "d"
+						? doubleOf(word(), word())
+						: kind === "n"
+							? null
+							: kind === "u"
+								? undefined
+								: kind === "t";
+		if (index === wanted) return { value };
+	}
+}
+
+/** The integer that `primitive` made a word without a sign of. */
+function unfold(word: number): number {
+	return (word >>> 1) ^ -(word & 1);
+}
+
+function doubleOf(low: number, high: number): number {
+	const view = new DataView(new ArrayBuffer(8));
+	view.setUint32(0, high);
+	view.setUint32(4, low);
+	return view.getFloat64(0);
+}
+
 export function writeModuleConstant(
 	data: ModuleData,
 	ir: FamilyIr,

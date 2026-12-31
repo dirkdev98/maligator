@@ -42,6 +42,7 @@ import {
 } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
 import { leadPastBranches } from "./known-branches.ts";
+import { moduleConstantAt } from "./module-data.ts";
 import type { FoldedRecords } from "./records.ts";
 import { takeFoldedApart, takeLiteralsApart } from "./records.ts";
 import { RUNTIME, runtime } from "./runtime-operations.ts";
@@ -252,6 +253,15 @@ export function propagateConstants(
 					if (state[first] === CONSTANT && state[unit] === CONSTANT)
 						lower(index, CONSTANT, Number(value[first]) + Number(value[unit]));
 					else lower(index, BOTTOM);
+				} else if (name === "tableElement") {
+					const key = ir.operands[ir.b[index]! + 1]!;
+					if (state[first] === TOP || state[key] === TOP) return;
+					const found =
+						state[key] === CONSTANT && state[first] === CONSTANT
+							? moduleConstantAt(String(value[first]), value[key])
+							: undefined;
+					if (found === undefined) lower(index, BOTTOM);
+					else lower(index, CONSTANT, found.value);
 				} else if (name === "templatePart") {
 					if (state[first] === CONSTANT) {
 						const part = value[first];

@@ -1435,6 +1435,7 @@ static void mal_poc_mark_isolate_state(MalVm *vm, void *data) {
     MalPocIsolateState *state = mal_poc_state_of(vm);
     mal_gc_mark_values(state->function_values, vm->runtime_image->function_count);
     if (state->bigint_literals != nullptr) mal_gc_mark_values(state->bigint_literals, 2 * MAL_POC_BIGINT_LITERALS);
+    if (state->tables != nullptr) mal_gc_mark_values(state->tables, 2 * (i32) state->table_capacity);
     mal_gc_mark_values(state->own.cells, state->own.cell_count);
 #if MAL_REALMS
     mal_gc_mark_values(state->component.cells, state->component.cell_count);
@@ -1465,6 +1466,7 @@ static void mal_poc_isolate_cleanup(MalVm *vm) {
     free(state->function_values);
     free(state->known_returns);
     free(state->bigint_literals);
+    free(state->tables);
 #if MAL_REALMS
     free(state->evaluations);
 #endif
@@ -3234,6 +3236,118 @@ MalValue mal_poc_get_element(MalVm *vm, MalValue object, MalValue key, MalPocSit
             mal_vm_stub_answer(vm, own, key, row) == MAL_STUB_ABSENT) return MAL_VALUE_UNDEFINED;
     }
     MAL_SCOPED_TAIL_RETURN(mal_poc_get_computed(vm, object, key, site));
+}
+
+enum { MAL_POC_TABLE_LIMIT = 4096 };
+
+/* The text and the literal of `data`, or two empty words where they can go. */
+static MalValue *mal_poc_table_row(MalValue *tables, u32 capacity, MalValue data) {
+    for (u32 at = (u32) ((data * 0x9E3779B97F4A7C15ull) >> 32);; at++) {
+        MalValue *row = &tables[2 * (at & (capacity - 1))];
+        if (row[0] == data || row[0] == 0) return row;
+    }
+}
+
+static bool mal_poc_tables_grow(MalPocIsolateState *state) {
+    u32 capacity = state->table_capacity == 0 ? 16 : 2 * state->table_capacity;
+    MalValue *tables = calloc(2 * (usize) capacity, sizeof *tables);
+    if (tables == nullptr) return false;
+    for (u32 at = 0; at < 2 * state->table_capacity; at += 2) {
+        if (state->tables[at] == 0) continue;
+        MalValue *row = mal_poc_table_row(tables, capacity, state->tables[at]);
+        row[0] = state->tables[at];
+        row[1] = state->tables[at + 1];
+    }
+    free(state->tables);
+    state->tables = tables;
+    state->table_capacity = capacity;
+    return true;
+}
+
+/* The literal of `data` that the isolate keeps from its first use on, or 0 without one. */
+static __attribute__((noinline)) MalValue mal_poc_table_kept(MalVm *vm, MalValue data, MalValue key) {
+    MalPocIsolateState *state = mal_poc_state_of(vm);
+    if (2 * (state->table_count + 1) > state->table_capacity && !mal_poc_tables_grow(state)) return 0;
+    MalValue values[2] = {data, key};
+    MalRootSpan root;
+    mal_gc_root(&root, values, countof(values));
+    MalValue table = 0;
+    const MalString *text = mal_value_to_string(data);
+    MalKey atom = {.kind = MAL_KEY_STRING, .value = data};
+    // Code that was compiled at run time has a text that can go, after which its address could
+    // come to stand for another one. Its atom stays.
+    if (text->property_atom || text->header.storage == MAL_HEAP_STORAGE_IMMORTAL ||
+        (state->table_count < MAL_POC_TABLE_LIMIT && mal_vm_value_to_property_key(vm, data, &atom))) {
+        MalValue *row = mal_poc_table_row(state->tables, state->table_capacity, atom.value);
+        table = row[1];
+        if (table == 0 && state->table_count < MAL_POC_TABLE_LIMIT) {
+            MalValue made = mal_module_data_materialize(vm, atom.value, nullptr, 0);
+            if (vm->completion.kind != MAL_COMPLETION_THROW) {
+                row[0] = atom.value;
+                row[1] = table = made;
+                state->table_count++;
+            }
+        }
+    }
+    mal_gc_unroot(&root);
+    return table;
+}
+
+/*
+ * Code of the program runs when it converts the key, and as a getter that it gave a prototype.
+ * That can see the literal, so it gets a new one.
+ */
+static __attribute__((noinline)) MalValue mal_poc_table_seen(MalVm *vm, MalValue data, MalValue key) {
+    MalValue values[2] = {key, MAL_VALUE_UNDEFINED};
+    MalRootSpan root;
+    mal_gc_root(&root, values, countof(values));
+    values[1] = mal_module_data_materialize(vm, data, nullptr, 0);
+    MalValue value = vm->completion.kind == MAL_COMPLETION_THROW
+        ? MAL_VALUE_UNDEFINED : mal_vm_op_load_property(vm, values[1], values[0]);
+    mal_gc_unroot(&root);
+    return value;
+}
+
+/*
+ * The code that asks is the only one with this literal and does nothing else with it. So one
+ * literal answers every time, as long as no other code gets to see that it is the same one.
+ */
+MalValue mal_poc_table_element(MalVm *vm, MalValue data, MalValue key) {
+    MAL_POC_HELPER_VALUES(vm, tableElement, data, key);
+    const MalPocIsolateState *state = mal_poc_state_of(vm);
+    MalValue table = state->tables == nullptr ? 0 : mal_poc_table_row(state->tables, state->table_capacity, data)[1];
+    if (table == 0) {
+        table = mal_poc_table_kept(vm, data, key);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+        if (table == 0) return MAL_OPERATION_RESULT(mal_poc_table_seen(vm, data, key));
+    }
+    const MalArrayObject *array = mal_vm_as_array(table);
+    if (array != nullptr) {
+        MalValue value;
+        if (mal_vm_array_try_get_value_index(array, key, &value)) return MAL_OPERATION_RESULT(value);
+    } else if (!mal_value_is_object(key)) {
+        const MalObject *own = mal_value_to_object(table);
+        const MalShape *shape = mal_object_shape(own);
+        MalPropertyStubEntry *stub = vm->property_stub;
+        MalPropertyStubEntry *row = stub == nullptr ? nullptr : &stub[mal_stub_hash(shape, key)];
+        if (row != nullptr && row->shape == shape && row->key == key)
+            return MAL_OPERATION_RESULT(mal_object_field_load_shaped(own, row->slot));
+        MalKey name;
+        if (!mal_vm_to_property_query(vm, key, &name)) return MAL_VALUE_UNDEFINED;
+        i32 at = name.kind == MAL_KEY_INDEX ? -1 : mal_shape_find(shape, name, MAL_SHAPE_FIND_GET_OWN);
+        if (at >= 0) {
+            const MalShapeProp *property = &shape->props[at];
+            if (row != nullptr && mal_ic_key_is_stable_string(key))
+                *row = (MalPropertyStubEntry) {
+                    .shape = shape, .key = key, .slot = property->slot, .attrs = property->attrs,
+                };
+            return MAL_OPERATION_RESULT(mal_object_field_load_shaped(own, property->slot));
+        }
+        // Nothing is behind the prototype that every such literal starts out with.
+        const MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
+        if (!mal_object_get_own(prototype, name).present) return MAL_VALUE_UNDEFINED;
+    }
+    return MAL_OPERATION_RESULT(mal_poc_table_seen(vm, data, key));
 }
 
 MalValue mal_poc_present_element(MalVm *vm, MalValue array, MalValue index, int32_t reads) {

@@ -25,8 +25,13 @@ const INITIALIZE_CONTEXT = runtime("initializeContext");
  * it is used. That includes closures that use each other through what they capture, which
  * are left out if nothing else uses them.
  */
-export function makeBirthsLate(ir: FamilyIr): FamilyIr {
-	if (ir.blocks < 2 || !BIRTHS.some((flag) => hasFamilyFlag(ir, flag))) return ir;
+export function makeBirthsLate(
+	ir: FamilyIr,
+	/** Whether something may have been made for nothing, which a family of one block can as well. */
+	mayBeUnused = false,
+): FamilyIr {
+	if ((ir.blocks < 2 && !mayBeUnused) || !BIRTHS.some((flag) => hasFamilyFlag(ir, flag)))
+		return ir;
 	const suspends = hasFamilyFlag(ir, FamilyFlag.await);
 	const births: Array<number> = [];
 	for (let index = 0; index < ir.length; index++)

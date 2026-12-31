@@ -3,6 +3,7 @@ import {
 	forEachValueOperand,
 	isAddress,
 	keptBy,
+	leavesFields,
 	mayThrow,
 	Op,
 	outputRegionWords,
@@ -159,7 +160,7 @@ export function frameInputRoots(
 				case Op.Element:
 					// The field a call left in the argument vector is read before anything
 					// can collect.
-					return ir.op[a] === Op.Call ? [] : [frame.region(a) + 8 * ir.b[index]!];
+					return leavesFields(ir.op[a]!) ? [] : [frame.region(a) + 8 * ir.b[index]!];
 				case Op.Restore:
 					return [
 						frame.copiesSnapshot ? frame.region(a) + 8 * ir.b[index]! : frame.entryState,

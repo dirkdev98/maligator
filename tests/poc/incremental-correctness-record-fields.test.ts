@@ -181,7 +181,13 @@ console.log(use(7), other(7), given({ start: 1, end: "2", size: 3 }), noise())
 					files: {
 						"measure.js": measuring("(last = p).size * p.start", "{ start: i }", 2),
 					},
-					emitted: ["measure.js#measure", "measure.js#noise", "measure.js#other"],
+					// Both callers used the entry that takes fields, which is gone.
+					emitted: [
+						"measure.js#measure",
+						"measure.js#noise",
+						"measure.js#other",
+						"measure.js#use",
+					],
 				},
 				{
 					change: "an object that it writes to",

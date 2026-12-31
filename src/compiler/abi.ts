@@ -107,6 +107,7 @@ export const HELPERS = {
 	getIterator: "_mal_poc_get_iterator",
 	preparedViewSafe: "_mal_poc_prepared_view_safe",
 	preparedViewData: "_mal_poc_prepared_view_data",
+	tableElement: "_mal_poc_table_element",
 	iteratedCall: "_mal_poc_iterated_call",
 	openIterator: "_mal_poc_open_iterator",
 	iteratorStep: "_mal_poc_iterator_step",

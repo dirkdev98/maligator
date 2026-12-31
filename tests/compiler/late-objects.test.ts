@@ -74,6 +74,51 @@ describe("only a path that hands a record to unknown code makes its object, once
 	});
 });
 
+describe("only a path that hands on what a join gives makes the object of its literal", () => {
+	test.each<Case>([
+		[
+			"when each way in makes one",
+			"export function use(flag, x, debug, observe) { const p = flag ? { x, kind: 1 } : { x, kind: 2 }; if (debug) observe(p); return p.x + p.kind }",
+		],
+	])("%s", (_, source) => {
+		const paths = pathsOf(planned(source));
+		expect(new Set(paths.map(({ calls }) => calls > 0))).toEqual(new Set([true, false]));
+		for (const { calls, objects } of paths) expect(objects).toBe(calls > 0 ? 1 : 0);
+	});
+
+	test("when the other way in brings a value that isn't known", () => {
+		const paths = pathsOf(
+			planned(
+				"export function use(given, x, debug, observe) { const p = given ?? { x }; if (debug) observe(p); return p.x }",
+			),
+		);
+		expect(paths.some(({ objects }) => objects > 0)).toBe(true);
+		for (const { calls, objects } of paths) if (calls === 0) expect(objects).toBe(0);
+	});
+});
+
+test("a test of what a join gives needs no object", () => {
+	const paths = pathsOf(
+		planned(
+			"export function use(flag, x, debug, observe) { const p = flag ? { x } : null; if (p === null) return 0; if (debug) observe(p); return p.x }",
+		),
+	);
+	for (const { calls, objects } of paths) expect(objects).toBe(calls);
+});
+
+test("a read of a name that the literal lacks needs no object, and one it inherits does", () => {
+	const made = (name: string) =>
+		new Set(
+			pathsOf(
+				planned(
+					`export function use(x, debug, observe) { const p = { x }; if (debug) return observe(p); return p.${name} }`,
+				),
+			).map(({ objects }) => objects),
+		);
+	expect(made("other")).toEqual(new Set([0, 1]));
+	expect(made("toString")).toEqual(new Set([1]));
+});
+
 test("nothing asks whether the object is there when each way in knows", () => {
 	const { op } = planned(
 		"export function use(a, observe) { const p = { a, b: 1 }; if (observe) observe(p); p.a = 1; p.b = 2; return p.a - p.b }",
@@ -156,6 +201,18 @@ test("a handler asks for the object, since making it may be what failed", () => 
 	verifySsa(ir);
 	expect(objects(ir)).toBe(1);
 	expect([...ir.op].filter((code) => code === Op.IsNullish)).toHaveLength(1);
+});
+
+test("a call still leads to its handler when a test of a record comes before it", () => {
+	const ir = planned(
+		`export function use(flag, other, run) {
+			const value = flag ? { a: 1 } : other;
+			try { return typeof value + run() + value.a } catch { return 0 }
+		}`,
+	);
+	const call = ir.op.indexOf(Op.CallValue);
+	const end = ir.blockStart.findIndex((start) => start > call) - 1;
+	expect(ir.op[ir.blockStart[end + 1]! - 1]).toBe(Op.Check);
 });
 
 test("no path makes more objects, however early the work has to stop", () => {

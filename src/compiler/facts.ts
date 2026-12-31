@@ -9,12 +9,12 @@ import { builtinIdentity } from "./builtins.ts";
 import { joinResults, NOTHING, Root, UNKNOWN_RESULT } from "./calls.ts";
 import type { CallRequest, ConsumedResult, FamilyCalls, ResultFact } from "./calls.ts";
 import { objectNamed, propertyNamed } from "./constant-objects.ts";
-import { mayCopy } from "./copies.ts";
+import { givesNumber, mayCopy } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { formatDiagnostic, NO_SOURCE_OBJECT } from "./diagnostics.ts";
 import type { Diagnostic } from "./diagnostics.ts";
 import type { DirectEntry } from "./direct-entry.ts";
-import { givenBy, satisfies } from "./entries.ts";
+import { gives, givenBy, makesObject, satisfies } from "./entries.ts";
 import type { TakenRecord } from "./entries.ts";
 import {
 	bindingKey,
@@ -1134,6 +1134,10 @@ export interface CallTarget {
 		readonly fields: ReadonlyArray<readonly [name: string, kinds: number]>;
 		/** The names of the object that some path of the caller makes from them, in order. */
 		readonly whole?: ReadonlyArray<string>;
+		/** One more result tells whether it returned the fields, or a value as the first. */
+		readonly partial?: true;
+		/** The call makes the object of the fields, as `SplitCall` in `copies.ts` describes. */
+		readonly split?: true;
 		/** The records that the call passes by their fields. */
 		readonly takes?: ReadonlyArray<TakenRecord>;
 		readonly signature?: Signature;
@@ -1159,6 +1163,8 @@ interface ResolvedTargets {
 	 * the `new` then gives. A stack trace knows a class constructor by itself.
 	 */
 	readonly fills?: "class" | "function";
+	/** The functions of the family that a body in `targets` runs, by the name of each. */
+	readonly made?: ReadonlyArray<readonly [family: string, target: CallTarget]>;
 }
 
 /** A family's request, resolved. The receiver and arguments stay each call's own operands. */
@@ -1204,8 +1210,9 @@ export function resolveCalls(
 }
 
 /** What a product that copies no body does with an answer: it makes one call in place of one. */
-function withoutBodies(found: ResolvedTargets): ResolvedTargets | undefined {
-	if (found.builtin !== undefined) return found;
+function withoutBodies(offered: ResolvedTargets): ResolvedTargets | undefined {
+	if (offered.builtin !== undefined) return offered;
+	const { made: _made, ...found } = offered;
 	const [{ copy: _, direct: _direct, version: _version, ...target }, ...others] =
 		found.targets as [CallTarget];
 	if (others.length > 0 || found.fills !== undefined) return undefined;
@@ -1298,6 +1305,7 @@ function resolveRequest(
 			targets: [target],
 			guarded: exact !== true,
 			...(certain ? { certain } : {}),
+			...madeFor(asking, request, [target]),
 		};
 	}
 	const { scripts, builtin } = resolver.callTargets(module, callee);
@@ -1308,7 +1316,27 @@ function resolveRequest(
 	const found = scripts.length > 0 ? scripts : resolver.methodsOf(module, callee);
 	if (keepCalls && found.length > 1) return undefined;
 	const targets = found.flatMap((each) => targetAt(asking, request, each) ?? []);
-	return targets.length === 0 ? undefined : { targets, guarded: true };
+	return targets.length === 0
+		? undefined
+		: { targets, guarded: true, ...madeFor(asking, request, targets) };
+}
+
+/** What a body that runs a function of the calling family asks of it. */
+const RUN: CallRequest = { callee: [], varying: -1, repeated: true };
+
+function madeFor(
+	asking: Asking,
+	{ makes = [] }: CallRequest,
+	targets: ReadonlyArray<CallTarget>,
+): Pick<ResolvedTargets, "made"> {
+	const runs = targets.reduce((all, { copy }) => all | (copy?.runs ?? 0), 0);
+	const { module } = asking;
+	const made = makes.flatMap(([parameter, family]) => {
+		if ((runs & (1 << parameter)) === 0) return [];
+		const target = targetAt(asking, RUN, { module, family });
+		return target === undefined ? [] : [[family, target] as const];
+	});
+	return made.length === 0 ? {} : { made };
 }
 
 /** The function that a `new` can call with an object that machine code made. */
@@ -1387,28 +1415,49 @@ function symbolOf({ module, family }: Callee): string {
 	return module.families.get(family)!.symbol;
 }
 
-/**
- * Whether the function itself also gives a Number for the arguments of a call that its entry
- * suits. What an entry with the fields of a record gives rests on those fields, and a call
- * that has to pass the object instead can find anything in them.
- */
-function givesNumber(entry: CallTarget["entry"]): boolean {
-	return entry?.signature?.returns === Type.number && entry.takes === undefined;
-}
-
 /** The body a function offers a request, which asks for the body only when it can take it. */
 function offeredCopy(
-	{ resolver, isCallback, scope }: Asking,
-	{ varying = 0, repeated }: CallRequest,
+	asking: Asking,
+	request: CallRequest,
 	{ module, family }: Callee,
 ): CopyableBody | undefined {
+	const { resolver, isCallback } = asking;
+	const { varying = 0, repeated, makes = [] } = request;
 	const terms = resolver.ask(module, Question.terms, family);
-	if (terms === undefined || !mayCopy(terms, varying, isCallback || repeated === true))
-		return undefined;
-	const body = resolver.ask(module, Question.copy, family)!;
-	const { refs = [], members = [] } = body;
-	if (refs.length === 0 && members.length === 0) return body;
+	const runs = makes.length === 0 ? 0 : resolver.ask(module, Question.runs, family);
+	const runner = makes.some(([parameter]) => (runs & (1 << parameter)) !== 0);
+	const isShort =
+		terms !== undefined && mayCopy(terms, varying, isCallback || repeated === true);
+	if (!runner && !isShort && request !== RUN) return undefined;
+	const body = resolver.ask(
+		module,
+		runner || !isShort ? Question.runner : Question.copy,
+		family,
+	);
+	return body && withInputs(asking, body, module, family);
+}
+
+/** A body with what its function gets for the reads and calls in it, unless that isn't known. */
+function withInputs(
+	asking: Asking,
+	body: CopyableBody,
+	module: ModuleView,
+	family: string,
+): CopyableBody | undefined {
+	const { resolver, scope } = asking;
+	const { refs = [], members = [], asks = [] } = body;
+	if (refs.length === 0 && members.length === 0 && asks.length === 0) return body;
 	const { outline } = module;
+	const targets = asks.flatMap(({ callee, certain }, request) => {
+		const from = { ...asking, module, requests: [] };
+		const found = resolveRequest(from, {
+			callee,
+			...(certain ? { certain } : {}),
+			kept: true,
+		});
+		return found === undefined ? [] : [{ request, ...found }];
+	});
+	const calling = targets.length === 0 ? {} : { targets };
 	// Only a caller in the same module is asked again when a constant object appears there.
 	for (const { specifier, name, fields } of members)
 		if (specifier === null)
@@ -1418,27 +1467,28 @@ function offeredCopy(
 		refs.length === 0 &&
 		members.every(({ name }) => objectNamed(outline, name) === undefined)
 	)
-		return { ...body, inputs: {} };
+		return { ...body, inputs: calling };
 	// Its constants can follow from those of any module.
 	resolver.leaves = true;
 	const { solved } = scope;
 	if (solved === undefined) return undefined;
-	const asking = {
+	const reading = {
 		...scope,
 		solved,
 		read: (id: string, key: ReadKey) => scope.read?.(id, key),
 	};
 	// An incremental build can get here before the module reports what it doesn't link.
-	if (!importsResolve(outline, refs, asking)) return undefined;
+	if (!importsResolve(outline, refs, reading)) return undefined;
 	const reader = { name: family, reads: refs, members };
-	const imported = importedInputs(outline, reader, asking);
-	const objects = objectInputs(outline, reader, asking);
+	const imported = importedInputs(outline, reader, reading);
+	const objects = objectInputs(outline, reader, reading);
 	if (imported === undefined || imported.namespaceReads || imported.hostReads)
 		return undefined;
 	const { calls, constants, moduleReads } = imported;
 	return {
 		...body,
 		inputs: {
+			...calling,
 			...(calls.length === 0 ? {} : { calls }),
 			...(constants.length === 0 ? {} : { constants }),
 			...(moduleReads === undefined ? {} : { moduleReads }),
@@ -1486,13 +1536,23 @@ function entryFor(
 		...(signature === undefined ? {} : { signature }),
 		...(takes === undefined ? {} : { takes }),
 	};
-	if (fields.length === 0) return { ...shared, fields: [] };
+	if (fields.length === 0) {
+		const isSplit = takes !== undefined && (found.split || request.exact !== true);
+		return { ...shared, ...(isSplit ? { split: true } : {}), fields: [] };
+	}
+	if (consumes?.demand === undefined) return undefined;
+	const split = found.split === true || makesObject(request);
 	const given = givenBy(found);
-	if (consumes?.demand?.every((name) => given.includes(name)) !== true) return undefined;
-	if (consumes.whole && found.whole === undefined) return undefined;
+	if (!consumes.demand.every((name) => given.includes(name)))
+		if (!split || !gives(found, consumes)) return undefined;
+	const isWhole = split || consumes.whole === true;
+	if (isWhole && found.whole === undefined) return undefined;
+	if (split && consumes.hands !== undefined) return undefined;
 	return {
 		...shared,
-		...(consumes.whole ? { whole: found.whole! } : {}),
+		...(isWhole ? { whole: found.whole! } : {}),
+		...(found.partial ? { partial: true } : {}),
+		...(split ? { split } : {}),
 		fields: fields.map((name, at) => [name, found.kinds![at]!] as const),
 	};
 }

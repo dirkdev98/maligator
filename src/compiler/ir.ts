@@ -1166,7 +1166,7 @@ export function mayThrow(op: number): boolean {
 	return (TRAITS[op]! & Trait.throws) !== 0;
 }
 
-/** How many fields a `Call` receives after the first, in its argument vector. */
+/** How many fields a direct or guarded call receives after the first, in its argument vector. */
 export function furtherFields(ir: FamilyIr, call: number): number {
 	const callee = ir.callees[ir.a[call]!]!;
 	return callee.kind === "symbol" ? Math.max(0, (callee.fields?.length ?? 0) - 1) : 0;
@@ -1408,6 +1408,11 @@ export function runtimeCell(cell: number): number {
 
 export function isGuardedCall(op: number): boolean {
 	return op === Op.GuardedCallValue || op === Op.GuardedCallMethod;
+}
+
+/** Whether an operation names a callee that can leave several results for `Element`. */
+export function leavesFields(op: number): boolean {
+	return op === Op.Call || isGuardedCall(op);
 }
 
 /**

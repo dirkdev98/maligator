@@ -2,7 +2,7 @@ import { FamilyAnalysis } from "./analysis.ts";
 import type { OptionalRevisits } from "./analysis.ts";
 import { directRequires } from "./commonjs-initialization.ts";
 import type { DirectRequires } from "./commonjs-initialization.ts";
-import { linkedBody } from "./copies.ts";
+import { linkAsks, linkedBody } from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { effectsOf } from "./effects.ts";
 import { byName } from "./exports.ts";
@@ -153,6 +153,7 @@ export function linkCopies(
 		if (body === undefined) {
 			const inputs = { calls: [], constants: [], ...copy.inputs };
 			body = linkedBody(copy, (graph) => {
+				linkAsks(graph, copy.asks ?? [], inputs.targets ?? []);
 				new InputReads(graph, inputs, "symbol").resolve();
 				for (const [index, op] of graph.op.entries()) {
 					if (op !== Op.ConstantRead) continue;
@@ -165,11 +166,19 @@ export function linkCopies(
 		}
 		return { ...target, copy: body };
 	};
-	return calls.map((call) =>
-		call.targets.some(({ copy }) => copy?.inputs !== undefined)
-			? { ...call, targets: call.targets.map(link) }
-			: call,
-	);
+	const isUnlinked = ({ copy }: CallTarget) => copy?.inputs !== undefined;
+	return calls.map((call) => {
+		const { targets, made = [] } = call;
+		if (!targets.some(isUnlinked) && !made.some(([, target]) => isUnlinked(target)))
+			return call;
+		return {
+			...call,
+			targets: targets.map(link),
+			...(made.length === 0
+				? {}
+				: { made: made.map(([family, target]) => [family, link(target)] as const) }),
+		};
+	});
 }
 
 /** Adds operations at one position to the end of a block's body. */

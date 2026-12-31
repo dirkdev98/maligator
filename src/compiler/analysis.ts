@@ -1062,6 +1062,14 @@ export class OptionalRevisits {
 		return new OptionalRevisits(shareOf(revisits, ir.length, hasLoop(ir)));
 	}
 
+	/** Those that objects which only some paths need get for themselves. */
+	static forLate(
+		ir: FamilyIr,
+		{ late }: LimitsProfile = LIMITS.standard,
+	): OptionalRevisits {
+		return new OptionalRevisits(shareOf(late, ir.length, hasLoop(ir)));
+	}
+
 	get left(): number {
 		return this.#left;
 	}

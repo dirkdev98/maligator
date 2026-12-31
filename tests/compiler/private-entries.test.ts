@@ -176,7 +176,10 @@ describe("functions that call each other start with every entry", () => {
 			const callees = new Map(own.map(({ name }) => [name, name]));
 			const chosen = privateEntries(
 				watched,
-				({ callee }) => callees.get(callee[0]!.slice(1)),
+				{
+					calleeOf: ({ callee }) => callees.get(callee[0]!.slice(1)),
+					calleesOf: ({ callee }) => [callees.get(callee[0]!.slice(1))!],
+				},
 				LIMITS.standard,
 			);
 			expect(chosen).toHaveLength(last === 0 ? functions : 1);

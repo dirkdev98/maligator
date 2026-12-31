@@ -21,6 +21,8 @@ import {
 	isAddress,
 	keptBy,
 	isTerminator,
+	furtherFields,
+	leavesFields,
 	LAST_OP,
 	mayThrow,
 	Op,
@@ -692,6 +694,31 @@ function isVector(ir: FamilyIr, value: number): boolean {
 	return inRange(value, ir.length) && ir.op[value] === Op.Captures;
 }
 
+/**
+ * What runs between a call and the read of a field that it left, apart from the reads of the
+ * others. A call that a handler surrounds ends its block, and the only way into the next one
+ * goes on with them.
+ */
+function behindCall(
+	ir: FamilyIr,
+	call: number,
+	read: number,
+	block: number,
+): number | undefined {
+	const { op, a, blockStart } = ir;
+	const mayRun = (index: number) =>
+		!isConstant(op[index]!) && !(op[index] === Op.Element && a[index] === call);
+	const first = blockStart[block]!;
+	for (let at = Math.max(call + 1, first); at < read; at++) if (mayRun(at)) return at;
+	if (call >= first) return undefined;
+	const home = blockStart.findLastIndex((start) => start <= call);
+	const end = blockStart[home + 1]! - 1;
+	for (let at = call + 1; at < end; at++) if (mayRun(at)) return at;
+	const ways = waysInto(ir)[block]!;
+	const goesOn = op[end] === Op.Check && ir.b[end] === block;
+	return goesOn && ways.length === 1 && ways[0] === home ? undefined : end;
+}
+
 /** Checks what holds for one kind of operation only. */
 function verifyRule(
 	ir: FamilyIr,
@@ -730,6 +757,9 @@ function verifyRule(
 				(!target.certain || target.constructs || !isVector(ir, ir.operands[b]!))
 			)
 				failure(ir, `v${index}: call without a certain closure environment`);
+			// Another function leaves no fields, only its arguments where they would be.
+			if (furtherFields(ir, index) > 0 && (target.kind !== "symbol" || !target.certain))
+				failure(ir, `v${index}: fields of a callee that isn't certain`);
 			break;
 		}
 		case Op.IsCallee:
@@ -836,15 +866,15 @@ function verifyRule(
 				failure(ir, `v${index}: invalid closure call mode`);
 			break;
 		case Op.Element:
-			if (ir.op[a] === Op.Call) {
+			if (leavesFields(ir.op[a]!)) {
 				const callee = ir.callees[ir.a[a]!];
 				const fields = callee?.kind === "symbol" ? (callee.fields?.length ?? 0) : 0;
 				if (b < 1 || !inRange(b, fields))
 					failure(ir, `v${index}: field ${b} of call v${a}, which returns ${fields}`);
 				// The next operation may reuse the argument vector the field is in.
-				for (let between = a + 1; between < index; between++)
-					if (ir.op[between] !== Op.Element || ir.a[between] !== a)
-						failure(ir, `v${index}: field ${b} read after v${between}`);
+				const between = behindCall(ir, a, index, block);
+				if (between !== undefined)
+					failure(ir, `v${index}: field ${b} read after v${between}`);
 			} else if (!inRange(b, outputRegionWords(ir, a) ?? 0))
 				failure(ir, `v${index}: element ${b} of v${a}`);
 			break;

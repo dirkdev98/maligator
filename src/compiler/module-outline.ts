@@ -20,7 +20,7 @@ import type {
 	OptimizeDeclarationInputs,
 	optimizeDeclaration,
 } from "./lowered-declaration.ts";
-import { calleesWithin, viewOf } from "./program-index.ts";
+import { viewOf } from "./program-index.ts";
 
 export type OptimizedDeclaration = ReturnType<typeof optimizeDeclaration>;
 
@@ -224,7 +224,7 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 	};
 	const added = privateEntries(
 		families,
-		calleesWithin(written),
+		viewOf(written),
 		limits,
 		(entry) => contradicted?.includes(familySymbol(id, role, entryName(entry))) === true,
 	);
@@ -255,6 +255,8 @@ export function finalizeModuleOutline<Unit extends ModuleOutlineUnit>(
 							entry.takes,
 							entry.kinds,
 							entry.whole,
+							entry.partial,
+							entry.split,
 							entry.iterated,
 							entry.kindVersion,
 							entry.iteratorNext,

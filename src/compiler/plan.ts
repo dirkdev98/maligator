@@ -21,12 +21,15 @@ import { moduleImageHeader } from "./closed-commonjs-graph.ts";
 import type { PreparedGraph } from "./closed-commonjs-graph.ts";
 import { familyBytes, growthLeft, GUARDED_READ_BYTES } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
+import { readConstantTables } from "./constant-tables.ts";
 import {
+	canPassEnvironment,
 	chooseCopies,
 	copiedRecords,
 	copyBodies,
 	directCallee,
 	NO_PLACED_CALLS,
+	passesEnvironment,
 	returnedBy,
 	sourcePosition,
 	withCopiedPositions,
@@ -49,7 +52,6 @@ import type { ModuleRole } from "./graph.ts";
 import { prepareFreshEdges } from "./initializers/fresh-edge.ts";
 import {
 	calledSignature,
-	ClosureCall,
 	compact,
 	FamilyFlag,
 	hasFamilyFlag,
@@ -69,7 +71,7 @@ import {
 } from "./ir.ts";
 import type { FamilyIr, PositionTable, Signature } from "./ir.ts";
 import { makeBirthsLate } from "./late-births.ts";
-import { makeObjectsLate } from "./late-objects.ts";
+import { asksKind, makeObjectsLate, returnParts } from "./late-objects.ts";
 import { proveLayouts } from "./layout-proofs.ts";
 import {
 	callNamed,
@@ -325,11 +327,12 @@ function planPreparedFamily(
 				revisits,
 			);
 	const { copies, chains, constructions } = placed;
-	const placesCalls =
-		copies.size + constructions.size > 0 ||
-		[...chains.values()].some(({ steps }) => steps.length > 0);
+	const steps = [...chains.values()].flatMap((chain) => chain.steps);
+	const placesCalls = copies.size + constructions.size + steps.length > 0;
 	const returned =
-		entry !== undefined && entry.fields.length > 0 ? entry.fields : undefined;
+		entry !== undefined && entry.fields.length > 0 && !entry.partial
+			? entry.fields
+			: undefined;
 	const { copied: bodies, passed } = copiedRecords(body, copies);
 	const calls = separateCalls(source.requests, inputs, body, sites, copies, bodies);
 	const taking = takingCalls(body, sites, inputs, copies, calls);
@@ -362,9 +365,13 @@ function planPreparedFamily(
 				if (body.op[index] === Op.Param) changed.push(index);
 		FamilyAnalysis.revise(body, linked, reason, changed);
 	}
-	const { ir: called, positions: copied } = placesCalls
+	const {
+		ir: called,
+		positions: copied,
+		readsOwn,
+	} = placesCalls
 		? copyBodies(linked, body, placed, records?.edit, revisits)
-		: { ir: edited(linked, records?.edit), positions: [] };
+		: { ir: edited(linked, records?.edit), positions: [], readsOwn: false };
 	let ir = linkInputs(called, inputs, revisits, body);
 	// The kinds of its parameters let an entry drop the conversions its body has, and those
 	// of fields that entries return do the same in their caller.
@@ -373,13 +380,16 @@ function planPreparedFamily(
 		entry?.takes !== undefined ||
 		(ir === called && (calls.size > 0 || returned !== undefined || analyzed !== body));
 	if (ir.constantRefs.length === 0 && (shortens || placesCalls)) {
-		const ownsCaptures =
+		const asksOwn =
 			placesCalls &&
 			hasFamilyFlag(ir, FamilyFlag.closures) &&
 			ir.op.some(
-				(op, index) => op === Op.ClosureRead && ir.op[ir.a[index]!] === Op.Closure,
+				(op, index) =>
+					(ir.op[ir.a[index]!] === Op.Closure &&
+						(op === Op.ClosureRead || asksKind(ir, index))) ||
+					(readsOwn && op === Op.GetNamed && ir.op[ir.a[index]!] === Op.Object),
 			);
-		if (shortens || ownsCaptures) {
+		if (shortens || asksOwn) {
 			ir = optimize(ir, { revisits });
 			lap("optimize");
 		}
@@ -402,7 +412,13 @@ function planPreparedFamily(
 	if (inputs.preparedViewCallbacks !== undefined)
 		ir = prepareTypedViews(ir, inputs.preparedViewCallbacks);
 	ir = prepareModuleInitialization(prepareFreshEdges(ir));
-	const growth = hasLoop(ir) && !hasLoop(body) ? source.growthWithLoop() : source.growth;
+	// A function that runs here now may have got the literal or the key from this one.
+	ir = readConstantTables(ir);
+	const share = hasLoop(ir) && !hasLoop(body) ? source.growthWithLoop() : source.growth;
+	const growth = {
+		operations: share.operations + placed.running.operations,
+		bytes: share.bytes + placed.running.bytes,
+	};
 	const suspends = hasFamilyFlag(ir, FamilyFlag.await);
 	const withVersions = (before: FamilyIr, left: Growth): FamilyIr => {
 		if (keepLoops) return before;
@@ -415,10 +431,16 @@ function planPreparedFamily(
 	if (!suspends) ir = withVersions(ir, afterCalls);
 	const beforeObjects = ir;
 	const forObjects = growthLeft(afterCalls, [[together, beforeObjects]]);
-	ir = makeObjectsLate(ir, { revisits, growth: forObjects });
+	const parts = entry?.partial ? entry.fields : undefined;
+	ir = makeObjectsLate(ir, {
+		...(parts === undefined ? {} : { returns: parts }),
+		revisits: OptionalRevisits.forLate(ir),
+		growth: forObjects,
+	});
+	if (parts !== undefined) ir = returnParts(ir, parts.length);
 	const afterObjects =
 		ir === beforeObjects ? forObjects : growthLeft(afterCalls, [[together, ir]]);
-	ir = gatherFirstStores(makeBirthsLate(ir));
+	ir = gatherFirstStores(makeBirthsLate(ir, readsOwn || placed.made.size > 0));
 	// What doesn't suspend is only verified after the passes below, which leave most of it alone.
 	const verified = suspends ? ir : together;
 	if (ir !== together) lap("optimize");
@@ -562,10 +584,13 @@ function resultsOf({ kinds, signature }: PrivateEntry): ReadonlyArray<number> {
  * something else, and nothing in either body shows it.
  */
 function checkTargets(outline: ModuleOutline, { targets = [] }: FamilyInputs): void {
+	const own = familySymbol(outline.id, outline.role, "");
 	for (const { entry } of targets.flatMap((call) => call.targets)) {
 		if (entry === undefined || (entry.fields.length === 0 && entry.takes === undefined))
 			continue;
 		const { symbol, fields, takes } = entry;
+		// What another module declares is only known from these inputs.
+		if (!symbol.startsWith(own)) continue;
 		const declared = viewOf(outline).familyWith(symbol)?.entry;
 		const given = fieldOrder({ fields: fields.map(([name]) => name), takes });
 		if (declared === undefined || fieldOrder(declared) !== given)
@@ -691,7 +716,7 @@ function separateCalls(
 	for (const { request, targets: reached } of targets) {
 		if (reached.length !== 1) continue;
 		const { entry } = reached[0]!;
-		if (entry === undefined || entry.fields.length === 0) continue;
+		if (entry === undefined || entry.fields.length === 0 || entry.split) continue;
 		const { hands, whole } = requests?.[request]?.consumes ?? {};
 		const result = {
 			entry: entry.symbol,
@@ -808,10 +833,7 @@ function linkTargets(
 		CallTarget,
 		{ separated?: number; given?: number; other?: number; environment?: number }
 	>();
-	const canPassEnvironment =
-		!keepCalls &&
-		lacksFamilyFlag(ir, FamilyFlag.await) &&
-		lacksFamilyFlag(ir, FamilyFlag.suspend);
+	const passesEnvironments = !keepCalls && canPassEnvironment(ir);
 	let changedOperands = false;
 	for (const call of inputs.targets) {
 		// An exact call already names its callee. An offer to copy its body changes nothing here.
@@ -833,7 +855,8 @@ function linkTargets(
 			const copy = copies.get(at);
 			if (copy !== undefined && copy.body.leaves !== true) continue;
 			const isOnly = call.targets.length === 1;
-			const target = isOnly ? call.targets[0]! : chains.get(at)?.rest;
+			const chain = chains.get(at);
+			const target = isOnly && chain === undefined ? call.targets[0] : chain?.rest;
 			if (target === undefined) continue;
 			callees ??= ir.callees.slice();
 			if (a === ir.a) a = a.slice();
@@ -869,10 +892,9 @@ function linkTargets(
 			const isMethod = op[at] === Op.CallMethod;
 			const guarded = isGuarded(module, ir, inputs, call, at);
 			const environment =
-				canPassEnvironment &&
+				passesEnvironments &&
 				readsCallee &&
-				ir.op[loaded] === Op.Closure &&
-				ir.c[loaded] === ClosureCall.environment &&
+				passesEnvironment(ir, loaded) &&
 				familySymbol(module.id, module.role, ir.closures[ir.a[loaded]!]!) ===
 					target.symbol;
 			const certain = environment || call.certain === true;

@@ -139,6 +139,18 @@ export class ModuleView {
 		return resolved;
 	}
 
+	/** The functions of this module that a request can reach, as far as names tell. */
+	calleesOf(request: CallRequest): ReadonlyArray<string> {
+		if (request.exact || request.certain) {
+			const callee = this.calleeOf(request);
+			return callee === undefined ? [] : [callee];
+		}
+		const pointedAt = this.#resolver.functionsOf(this, request.callee);
+		return (
+			pointedAt.length > 0 ? pointedAt : this.#resolver.methodsOf(this, request.callee)
+		).map(({ family }) => family);
+	}
+
 	get stores(): ModuleStores {
 		return this.#stores ?? this.#indexStores();
 	}
@@ -499,6 +511,9 @@ const ANSWERS = {
 	[Question.terms]: (module: ModuleView, name: string) =>
 		copyTerms(callsOf(module, name)?.copy),
 	[Question.copy]: (module: ModuleView, name: string) => callsOf(module, name)?.copy,
+	[Question.runs]: (module: ModuleView, name: string) =>
+		callsOf(module, name)?.runner?.runs ?? 0,
+	[Question.runner]: (module: ModuleView, name: string) => callsOf(module, name)?.runner,
 	[Question.origins]: (module: ModuleView, name: string) => {
 		const { kinds, calls, constructs, reads }: FamilyResult =
 			callsOf(module, name)?.result ?? UNKNOWN_RESULT;
@@ -606,8 +621,8 @@ export function changedAnswers(
 	compare(
 		({ families }) => families,
 		(name, had, has) => {
-			const { family, terms, copy, origins, kinds, view } = Question;
-			about(family, terms, copy, origins, kinds, view)(name);
+			const { family, terms, copy, runs, runner, origins, kinds, view } = Question;
+			about(family, terms, copy, runs, runner, origins, kinds, view)(name);
 			const { field, hasField, made, hasMade } = Question;
 			const [before, after] = [had?.calls, has?.calls];
 			aboutFields(field, hasField)(name, before?.result?.fields, after?.result?.fields);
@@ -619,6 +634,7 @@ export function changedAnswers(
 			calls?.place,
 			calls?.direct,
 			calls?.copy,
+			calls?.runner,
 			calls?.result,
 			calls?.instance,
 		],

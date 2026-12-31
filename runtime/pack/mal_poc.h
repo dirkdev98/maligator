@@ -967,6 +967,7 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_BUILTIN_RESULT_READ,
     MAL_POC_RUNTIME_BUILTIN_RESULT_WHOLE,
     MAL_POC_RUNTIME_BUILTIN_RESULT_DISCARD,
+    MAL_POC_RUNTIME_TABLE_ELEMENT,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -1572,6 +1573,8 @@ MalValue mal_poc_for_in_has(MalVm *vm, MalValue source, MalValue keys, MalValue 
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);
 MalValue mal_poc_prepared_view_safe(MalVm *vm);
 MalValue mal_poc_prepared_view_data(MalVm *vm, MalValue kind, MalValue data);
+/* What a new literal with the constants in `data` has at `key`. */
+MalValue mal_poc_table_element(MalVm *vm, MalValue data, MalValue key);
 /** `mal_poc_runtime` for `new callee(...)` and `super(...)`, short for a compiled constructor. */
 MalValue mal_poc_construct(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);
 MalValue mal_poc_super_construct(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);

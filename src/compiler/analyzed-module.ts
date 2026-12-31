@@ -172,6 +172,8 @@ export interface FamilyReconstruction {
 	readonly growth?: Growth | undefined;
 	/** Whether it runs in others alone, so that its own body is gone. */
 	readonly inlined?: true | undefined;
+	/** Whether a call gets it where the declaration makes it. */
+	readonly passed?: true | undefined;
 	/** By function that it makes: what that reads from its vector. */
 	readonly reads?: ReadonlyArray<CapturedReads> | undefined;
 	/** Changed capture reads as triples of operation, final slot and excluded kinds. */

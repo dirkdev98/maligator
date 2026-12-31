@@ -19,9 +19,10 @@ import {
 } from "./capture-vectors.ts";
 import { growthLeft, growthLimit } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
+import { readConstantTables } from "./constant-tables.ts";
 import { checkFamilyContract, deriveFamilyContract } from "./contracts.ts";
 import type { FamilyContract } from "./contracts.ts";
-import { copyableBody, copySizes } from "./copies.ts";
+import { copySizes, offeredBodies } from "./copies.ts";
 import { FamilyUses } from "./family-uses.ts";
 import {
 	COMMONJS_WRAPPER,
@@ -304,6 +305,9 @@ export function optimizeDeclaration(
 					optimized.set(family, withoutBody(optimized.get(family)!));
 				}
 	}
+	// A table is short enough to run in a function that asks for one of its constants.
+	for (const name of reachable)
+		optimized.set(name, readConstantTables(optimized.get(name)!));
 	const beforeVectors = recordsReconstruction ? new Map(optimized) : undefined;
 	const ownerOf = (name: string) => unit.families.get(name)!.owner;
 	for (const name of reachable) layOutVectors(name, optimized);
@@ -387,11 +391,14 @@ export function optimizeDeclaration(
 		lap?.("positions");
 		const calls = described?.get(name);
 		if (calls !== undefined) callSites.set(name, calls.sites);
-		const copy = copyableBody(
+		const bodies = offeredBodies(
 			ir,
 			table,
 			(family) => familySymbol(id, role, family),
 			copySizes(limits),
+			calls?.calls?.requests ?? [],
+			calls?.sites ?? [],
+			described?.passed.has(name) === true,
 		);
 		lap?.("copies");
 		const uses = {
@@ -429,7 +436,9 @@ export function optimizeDeclaration(
 			owner,
 			unit.identity,
 			table,
-			copy === undefined ? calls?.calls : { ...calls?.calls, copy },
+			bodies.copy === undefined && bodies.runner === undefined
+				? calls?.calls
+				: { ...calls?.calls, ...bodies },
 			contract,
 			sites,
 			left,
@@ -448,6 +457,7 @@ export function optimizeDeclaration(
 				sites,
 				placed?.get(name),
 				inlined.has(name),
+				described?.passed.has(name) === true,
 				uses,
 				ownedText.get(name),
 			);
@@ -472,6 +482,7 @@ function reconstructionOf(
 	sites: CallSites,
 	placed: PlacedFamily | undefined,
 	inlined: boolean,
+	passed: boolean,
 	uses: ObjectUses,
 	ownedText: OwnedTextEdits | undefined,
 ): FamilyReconstruction {
@@ -504,6 +515,7 @@ function reconstructionOf(
 		placed: orNone(placed?.calls ?? []),
 		growth: placed?.growth,
 		inlined: inlined || undefined,
+		passed: passed || undefined,
 		reads: orNone(placed?.reads ?? []),
 		captures: orNone(captures),
 		closureCalls: orNone(closureCalls),
@@ -601,14 +613,18 @@ export function reconstructFamily(
 		originOf,
 		reconstruction.inlined ? undefined : body.placed,
 	);
-	const copy = copyableBody(
+	const { copy, runner } = offeredBodies(
 		ir,
 		positions,
 		(family) => familySymbol(inputs.id, inputs.role, family),
 		copySizes(inputs.limits),
+		expected.calls?.requests ?? [],
+		reconstruction.sites ?? [],
+		reconstruction.passed === true,
 	);
 	let calls = expected.calls;
-	if (copy !== undefined || calls?.copy !== undefined) calls = { ...calls, copy };
+	if ((copy ?? runner ?? calls?.copy ?? calls?.runner) !== undefined)
+		calls = { ...calls, copy, runner };
 	const callSites = reconstruction.sites ?? [];
 	const place = (position: number) =>
 		relativePosition(inputs.lineStarts, originOf(name), offsetAt(position, body.placed));

@@ -267,7 +267,9 @@ describe("what is asked of results that meet at phis is found out once", () => {
 
 	test("nothing is followed to a phi once the function's quota is spent", () => {
 		const joins = 60;
-		const source = updated(joins, call, `[${each(2 * joins, () => "at.line,")}]`);
+		// A call that takes the value apart keeps this to the followed fields: the late objects, with a share of their own, stop at one.
+		const source = `function lineOf(at) { return at.line }
+${updated(joins, call, `[${each(2 * joins, () => "at.line,")} lineOf(at)]`)}`;
 		const none = describing(source, 0);
 		const all = describing(source, Infinity);
 		expect(none.asks).toBe(false);

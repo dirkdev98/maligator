@@ -104,6 +104,10 @@ export const Question = {
 	/** Which calls can take a copy of a family's body. */
 	terms: "t",
 	copy: "c",
+	/** The parameters of a family that its body for the calls which make a function runs. */
+	runs: "u",
+	/** That body. */
+	runner: "w",
 	/** The calls and classes that decide a family's result next to what it returns itself. */
 	origins: "o",
 	/** The kinds of what a family returns. */

@@ -33,6 +33,13 @@ typedef struct MalPocIsolateState {
      * keeps could leave its address to another. Null until the first literal.
      */
     MalValue *bigint_literals;
+    /*
+     * The literals that mal_poc_table_element looks in, each behind the text of its constants.
+     * Null until the first one.
+     */
+    MalValue *tables;
+    u32 table_capacity;
+    u32 table_count;
     /* What mal_poc_function_value created, by function index. */
     MalValue *function_values;
     /* What traces found at the addresses that calls return to. Null until the first one. */

@@ -21,6 +21,7 @@ import {
 	isConstant,
 	isGuardedCall,
 	lacksFamilyFlag,
+	leavesFields,
 	Op,
 	READ_CONTEXT,
 	savedOperands,
@@ -2748,7 +2749,7 @@ export function typeOf(
 			return ir.signature?.parameters[ir.a[index]!] ?? ANY;
 		case Op.Element: {
 			const producer = ir.a[index]!;
-			if (ir.op[producer] !== Op.Call) return ANY;
+			if (!leavesFields(ir.op[producer]!)) return ANY;
 			const callee = ir.callees[ir.a[producer]!]!;
 			return (callee.kind === "symbol" && callee.fields?.[ir.b[index]!]) || ANY;
 		}

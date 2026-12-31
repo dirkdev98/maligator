@@ -1,5 +1,6 @@
 import { Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
+import { LOCKED_FUNCTIONS } from "./locked-members.generated.ts";
 
 /**
  * How operations make records and get at their fields. An object literal and an array
@@ -31,6 +32,28 @@ export function isIndex(name: string): boolean {
 	);
 }
 
+/** The names that `Object.prototype` has: those of functions, and one accessor. */
+const INHERITED: ReadonlySet<string> = new Set([
+	...LOCKED_FUNCTIONS.get("Object.prototype")!.split(" "),
+	"__proto__",
+]);
+
+/**
+ * Whether an object literal that defines no property of this name reads as `undefined` there.
+ * Nothing can add one to the prototype of a locked built-in.
+ */
+export function isMissing(
+	{ fixedBuiltins }: Pick<Operations, "fixedBuiltins">,
+	name: string,
+): boolean {
+	return fixedBuiltins === true && !isInherited(name);
+}
+
+/** Whether an object without a property of this name can have it from `Object.prototype`. */
+export function isInherited(name: string): boolean {
+	return INHERITED.has(name) || name === ITERATED;
+}
+
 /**
  * Per operand of a literal: the field that holds it. Undefined for a literal with an accessor
  * or a prototype, whose fields other code can answer for.
@@ -45,6 +68,11 @@ export function literalNames(
 	return properties.every(({ kind }) => kind === "data")
 		? properties.map(({ name }) => name)
 		: undefined;
+}
+
+/** What two lists of names have in common only if they hold the same ones in the same order. */
+export function namesKey(names: Iterable<string>): string {
+	return JSON.stringify([...names]);
 }
 
 /**

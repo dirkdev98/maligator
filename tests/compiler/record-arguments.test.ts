@@ -294,7 +294,6 @@ describe("a call passes the object when the function", () => {
 		["stores it in another object", "function f(p, list) { list[0] = p; return p.x }"],
 		["leaves it to a closure", "function f(p) { kept = () => p; return p.x }"],
 		["writes to it", "function f(p) { p.x = 2; return p.x }"],
-		["returns it", "function f(p) { if (p.x) return p; return 1 }"],
 		["compares it with an object", "function f(p, list) { return p === list ? 1 : p.x }"],
 		["reads its arguments", "function f(p) { return p.x + arguments.length }"],
 		["asks how it was called", "function f(p) { return new.target ? 1 : p.x }"],
@@ -317,7 +316,7 @@ describe("a call passes the object when the function", () => {
 			"passes it to one that stores this argument and reads another",
 			"function g(p, q) { kept = q; return p.x }\nfunction f(p) { return g(p, p) }",
 		],
-		["reads a field that the object lacks", "function f(p) { return p.x + p.other }"],
+		["reads a field that it inherits", "function f(p) { return p.x + p.toString }"],
 		[
 			"passes it to one that puts it in a record of its own",
 			"function g(p, q) { return { x: 1, of: p.x ? p : q } }\nfunction f(p) { return g(p, p).x + p.x }",

@@ -13,6 +13,7 @@ import type { TakenRecord } from "./entries.ts";
 import {
 	isIndex,
 	isLiteral,
+	isMissing,
 	ITERATED,
 	iteratedFields,
 	literalNames,
@@ -1337,8 +1338,10 @@ class RecordFields {
 			this.#entries.set(maker, entries);
 		}
 		const entry = entries.get(name);
-		if (isObject)
-			return entry === undefined ? undefined : ir.operands[ir.b[maker]! + entry]!;
+		if (isObject) {
+			if (entry !== undefined) return ir.operands[ir.b[maker]! + entry]!;
+			return isMissing(ir, name) ? this.#constant(undefined) : undefined;
+		}
 		let elements = this.#elements.get(maker);
 		if (elements === undefined) {
 			elements = Array.from({ length: entries.size - 1 }, (_, at) =>

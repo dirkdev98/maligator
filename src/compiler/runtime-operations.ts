@@ -1538,6 +1538,11 @@ const OPERATIONS = [
 			{ ...row(Type.undefined, UNKNOWN, uses([U, U, U, U])), by: "builtinResultDiscard" },
 		],
 	},
+	{
+		name: "tableElement",
+		operands: exactly(2),
+		paths: direct("tableElement", ANY, LOOKUP, uses([0, COERCED | A])),
+	},
 ] as const satisfies ReadonlyArray<RuntimeOperation>;
 
 export type RuntimeName = (typeof OPERATIONS)[number]["name"];

@@ -19,7 +19,7 @@ import { LIMITS } from "../../src/compiler/limits.ts";
 import { propagateConstants } from "../../src/compiler/optimize.ts";
 import { placeBodies } from "../../src/compiler/placements.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
-import { calleesWithin } from "../../src/compiler/program-index.ts";
+import { viewOf } from "../../src/compiler/program-index.ts";
 import { SOURCE_PATH_LENGTH } from "../../src/compiler/value-answers.ts";
 import { describeFlow } from "../../src/compiler/value-flow.ts";
 import { countPaths } from "./paths.ts";
@@ -983,7 +983,7 @@ test("choosing entries looks once at the functions that return what another one 
 		)!;
 		const written = outline.families.filter(({ entry }) => entry === undefined);
 		const looks = countLooks(() => {
-			const chosen = privateEntries(written, calleesWithin(outline), LIMITS.standard);
+			const chosen = privateEntries(written, viewOf(outline), LIMITS.standard);
 			expect(chosen).toHaveLength(count + 1);
 		});
 		return looks / count;
