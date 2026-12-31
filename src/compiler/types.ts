@@ -1873,7 +1873,7 @@ function mayBeCertain(ir: FamilyIr, index: number): boolean {
 const MAX_COUNTER_STEP = 16;
 
 /** Whether an operation only moves a value by a small constant. */
-function isCounterStep(ir: FamilyIr, index: number): boolean {
+export function isCounterStep(ir: FamilyIr, index: number): boolean {
 	const op = ir.op[index];
 	if (op !== Op.Add && op !== Op.Sub) return false;
 	const step = ir.b[index]!;

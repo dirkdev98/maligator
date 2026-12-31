@@ -333,6 +333,7 @@ import {
 	Hazard,
 	guessUsesBits,
 	Integer,
+	isCounterStep,
 	isInt32Operator,
 	kindsAt,
 	leastCounts,
@@ -896,6 +897,27 @@ for (const op of [
 ])
 	NUMERIC_USER[op] = 1;
 
+/** What gives a value as it is kept in an object, a variable or the frame of a caller. */
+const GIVES_BOXED: ReadonlySet<number> = new Set<number>([
+	Op.ToNumber,
+	Op.GetNamed,
+	Op.GetElement,
+	Op.CaptureRead,
+	Op.ClosureRead,
+	Op.ModuleRead,
+	Op.FieldRead,
+	Op.Runtime,
+]);
+
+/**
+ * Whether an operation counts up or down from a value that comes boxed. That is an int32 in
+ * nearly every program, for which the sum takes less code than a double does, unless what
+ * reads the sum wants it as one.
+ */
+function stepsBoxed(ir: FamilyIr, index: number): boolean {
+	return isCounterStep(ir, index) && GIVES_BOXED.has(ir.op[ir.a[index]!]!);
+}
+
 function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 	const { uses } = analysis;
 	const { userStart, users } = uses;
@@ -906,6 +928,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 	const privateAccesses: Array<Array<number>> = [];
 	const iterators = new Set<number>();
 	const patterns: Array<number> = [];
+	const steps: Array<number> = [];
 	const cellNames = new Set<number>();
 	const rotations = new Map<number, Rotation>();
 	const halves = new Set<number>();
@@ -915,7 +938,8 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		const reads = userStart[index + 1]! - userStart[index]!;
-		if (NUMERIC_USER[op] !== 0) forEachValueOperand(ir, index, markNumeric);
+		if (stepsBoxed(ir, index)) steps.push(index);
+		else if (NUMERIC_USER[op] !== 0) forEachValueOperand(ir, index, markNumeric);
 		if (
 			(isComparison(op) ||
 				(op === Op.Runtime &&
@@ -987,6 +1011,9 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			if (userStart[stored + 1]! - userStart[stored]! === 1) numericUse[stored] = 1;
 		}
 	}
+	// What reads a step comes after it, unless that is a phi, which a jump passes it to.
+	for (const step of steps.reverse())
+		if (numericUse[step] === 1) markNumeric(ir.a[step]!);
 	const entries = new Map<number, number>();
 	for (const pattern of patterns) {
 		const step = iterators.has(pattern) ? ir.operands[ir.b[pattern]!]! : ir.a[pattern]!;
