@@ -31,7 +31,8 @@ const fallbackPrototypes = realmB.eval(`([
 ])`);
 
 function makeNewTarget(prototype) {
-	const target = new realmB.Function();
+	// A bound function has no `prototype` of its own, so it can get an accessor.
+	const target = new realmB.Function().bind();
 	let gets = 0;
 	Object.defineProperty(target, "prototype", {
 		configurable: true,
