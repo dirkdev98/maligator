@@ -92,6 +92,7 @@ const OPERATIONS = (() => {
 		Op.Fields,
 		Op.SiteMethod,
 		Op.MethodHome,
+		Op.Layout,
 	])
 		effects[op] = Effect.reads;
 	for (const [op, role] of [

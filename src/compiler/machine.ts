@@ -217,6 +217,16 @@ export interface Machine<Relocation = unknown> {
 	symbolAddress(to: General, symbol: string): void;
 	/** Reads a word at a fixed offset from a symbol. */
 	loadSymbol32(to: General, symbol: string, offset: number): void;
+	/**
+	 * `to` = `object`, the address of an object, if the number in its shape word is one of the
+	 * `count` from `number` on, and else 0. Both are symbols with those values. Clobbers TAG and
+	 * LOADED.
+	 */
+	addressIfLayout(
+		to: General,
+		object: General,
+		layout: { readonly number: string; readonly count: string },
+	): void;
 
 	// Memory: a base and a signed byte offset, or a base and an index
 	load8(to: General, base: General, offset: number): void;
@@ -309,6 +319,8 @@ export interface Machine<Relocation = unknown> {
 	shiftRight64(to: General, a: General, by: number): void;
 	/** Applies a sign-extended int32 mask that is an ARM64 logical immediate. */
 	and64Immediate(to: General, a: General, mask: number): void;
+	/** Applies a mask of a run of ones that may go on from the highest bit to the lowest. */
+	and64Constant(to: General, a: General, mask: bigint): void;
 	and32(to: General, a: General, b: General): void;
 	or32(to: General, a: General, b: General): void;
 	xor32(to: General, a: General, b: General): void;

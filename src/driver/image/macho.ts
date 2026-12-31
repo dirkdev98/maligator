@@ -1,4 +1,5 @@
 import { readSync } from "node:fs";
+import { isLayoutSymbol } from "../../compiler/layout-symbols.ts";
 
 /**
  * Reads the parts of a linked arm64 Mach-O executable that a patch rewrites or
@@ -21,6 +22,7 @@ const LC_DYLD_EXPORTS_TRIE = 0x80000033;
 const N_STAB = 0xe0;
 const N_TYPE = 0x0e;
 const N_SECT = 0x0e;
+const N_ABS = 0x02;
 const N_EXT = 0x01;
 const N_PEXT = 0x10;
 const S_ATTR_PURE_INSTRUCTIONS = 0x80000000;
@@ -221,7 +223,7 @@ export interface DefinedSymbol {
 }
 
 interface ImageSymbols {
-	/** Defined public and private external symbols by name. */
+	/** Defined public and private external symbols by name, a layout's with its value. */
 	readonly defined: Map<string, DefinedSymbol>;
 	/**
 	 * Sorted, unique start addresses of every symbol defined in a section of code. The
@@ -239,15 +241,16 @@ export function readSymbols(source: Source, metadata: ImageMetadata): ImageSymbo
 	for (let index = 0; index < symtab.count; index++) {
 		const entry = 16 * index;
 		const type = table[entry + 4]!;
-		if ((type & N_STAB) !== 0 || (type & N_TYPE) !== N_SECT) continue;
+		const isAbsolute = (type & N_TYPE) === N_ABS;
+		if ((type & N_STAB) !== 0 || (!isAbsolute && (type & N_TYPE) !== N_SECT)) continue;
 		const address = Number(table.readBigUInt64LE(entry + 8));
-		if (metadata.sections[table[entry + 5]! - 1]?.isCode) starts.push(address);
+		if (!isAbsolute && metadata.sections[table[entry + 5]! - 1]?.isCode)
+			starts.push(address);
 		if ((type & (N_EXT | N_PEXT)) === 0) continue;
-		const name = table.readUInt32LE(entry);
-		defined.set(strings.toString("latin1", name, strings.indexOf(0, name)), {
-			address,
-			index,
-		});
+		const at = table.readUInt32LE(entry);
+		const name = strings.toString("latin1", at, strings.indexOf(0, at));
+		if (isAbsolute && !isLayoutSymbol(name)) continue;
+		defined.set(name, { address, index });
 	}
 	const textStarts = Float64Array.from(starts).sort();
 	let unique = 0;

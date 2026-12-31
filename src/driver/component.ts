@@ -24,6 +24,8 @@ export interface ComponentSummary {
 	readonly functions: number;
 	/** The runtime installers its code needs, in table order. */
 	readonly installers: ReadonlyArray<string>;
+	/** The layouts that its code looks for, which the program numbers with its own. */
+	readonly layouts: ReadonlyArray<string>;
 }
 
 const MACHO_MAGIC = 0xfeedfacf;

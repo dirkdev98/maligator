@@ -39,7 +39,7 @@ export function linuxPackBaseline(target: LinuxPackTarget): {
 	};
 }
 
-export const PACK_MANIFEST_SCHEMA = 5;
+export const PACK_MANIFEST_SCHEMA = 6;
 
 /** Compiled code reads a host import by its number, which a pack's installers fill in. */
 export const PACK_HOST_IMPORT_SLOTS = createHash("sha256")
@@ -123,6 +123,8 @@ export interface RuntimeCompilerComponent {
 	readonly archive: string;
 	readonly compiler: string;
 	readonly installers: ReadonlyArray<string>;
+	/** The layouts that its code looks for, which the program numbers with its own. */
+	readonly layouts: ReadonlyArray<string>;
 	/**
 	 * The source built-ins the archive carries as portable images, by the digest of
 	 * the source each was compiled from and the installers its code selects.
@@ -445,6 +447,7 @@ function isRuntimeCompiler(value: unknown): value is RuntimeCompilerComponent {
 		isPackPath(component.archive) &&
 		typeof component.compiler === "string" &&
 		isStringArray(component.installers) &&
+		isStringArray(component.layouts) &&
 		Array.isArray(component.sourceBuiltins) &&
 		component.sourceBuiltins.every(isPreparedSourceBuiltin)
 	);

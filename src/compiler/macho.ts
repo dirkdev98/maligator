@@ -24,6 +24,7 @@ const PLATFORM_MACOS = 1;
 const S_ATTR_PURE_INSTRUCTIONS = 0x80000000;
 const S_ATTR_SOME_INSTRUCTIONS = 0x00000400;
 const N_EXT = 0x01;
+const N_ABS = 0x02;
 const N_SECT = 0x0e;
 const N_TYPE = 0x0e;
 const N_STAB = 0xe0;
@@ -51,6 +52,8 @@ const RELOCATION_FORMS: Readonly<
 	branch26: { type: RelocationType.branch26, pcRelative: true, length: 2 },
 	page21: { type: RelocationType.page21, pcRelative: true, length: 2 },
 	pageoff12: { type: RelocationType.pageoff12, pcRelative: false, length: 2 },
+	// The offset in its page of an absolute symbol below 4096 is its value.
+	value12: { type: RelocationType.pageoff12, pcRelative: false, length: 2 },
 	subtractor32: { type: RelocationType.subtractor, pcRelative: false, length: 2 },
 	pointer32: { type: RelocationType.unsigned, pcRelative: false, length: 2 },
 	pointer64: { type: RelocationType.unsigned, pcRelative: false, length: 3 },
@@ -75,7 +78,8 @@ export interface ObjectSpec {
 	/** Defined symbols and where they point; external unless `local`. */
 	readonly symbols: ReadonlyArray<{
 		readonly name: string;
-		readonly section: "text" | "data" | "strings" | "sites";
+		/** An absolute one has `offset` for its value, wherever anything ends up. */
+		readonly section: "text" | "data" | "strings" | "sites" | "absolute";
 		readonly offset: number;
 		readonly local?: boolean;
 	}>;
@@ -112,7 +116,7 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 		(role) => spec[role],
 	);
 	const sections = roles.map((role) => spec[role]!);
-	const sectionIndex = (role: ObjectSpec["symbols"][number]["section"]) => {
+	const sectionIndex = (role: (typeof roles)[number]) => {
 		const index = roles.indexOf(role);
 		if (index < 0) throw new Error(`a symbol points into the absent ${role} section`);
 		return index;
@@ -291,7 +295,10 @@ export function writeObject(spec: ObjectSpec): WrittenObject {
 		const entry = symbolOffset + index * 16;
 		view.setUint32(entry, stringIndex[index]!, true);
 		const symbol = index < defined.length ? defined[index]! : undefined;
-		if (symbol) {
+		if (symbol?.section === "absolute") {
+			bytes[entry + 4] = N_ABS | N_EXT;
+			u64(entry + 8, symbol.offset);
+		} else if (symbol) {
 			const section = sectionIndex(symbol.section);
 			bytes[entry + 4] = symbol.local === true ? N_SECT : N_SECT | N_EXT;
 			bytes[entry + 5] = section + 1;

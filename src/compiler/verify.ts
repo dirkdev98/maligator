@@ -18,9 +18,11 @@ import {
 	isAdrp,
 	isBl,
 	isDirectEntryPrelude,
+	isSubImm32,
 	RET,
 } from "./arm64/assembler.ts";
 import { ARM64_DIRECT_ENTRY } from "./direct-entry.ts";
+import { isLayoutSymbol } from "./layout-symbols.ts";
 import {
 	CSTRING_LITERALS,
 	MACHO_PATH_SECTION,
@@ -155,7 +157,8 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 			} else fail(`unexpected defined symbol ${symbol.name}`);
 		} else if (
 			!HELPER_SYMBOLS.has(symbol.name) &&
-			!expected.references.has(symbol.name)
+			!expected.references.has(symbol.name) &&
+			!isLayoutSymbol(symbol.name)
 		) {
 			fail(`unresolvable reference to ${symbol.name}`);
 		}
@@ -216,6 +219,10 @@ export function verifyObject(bytes: Uint8Array, expected: ObjectExpectation): vo
 				pages.push({ address, symbol });
 				break;
 			case RelocationType.pageoff12:
+				if (isLayoutSymbol(symbol)) {
+					if (!isSubImm32(instruction)) fail(`PAGEOFF12 at ${address} is not a SUB`);
+					break;
+				}
 				if (!isAddImm(instruction)) fail(`PAGEOFF12 at ${address} is not an ADD`);
 				pageOffsets.set(address, symbol);
 				break;

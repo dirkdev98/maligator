@@ -532,14 +532,14 @@ function encode(
 }
 
 /**
- * A reference the linker resolves: a call, a RIP-relative address, or a
- * 64-bit absolute or relative address in data.
+ * A reference the linker resolves: a call, a RIP-relative address, the value of a symbol as
+ * an immediate, or a 64-bit absolute or relative address in data.
  */
 export interface X64Relocation {
 	/** Byte offset of the relocated field in its section. */
 	readonly offset: number;
 	readonly symbol: string;
-	readonly kind: "plt32" | "pc32" | "abs64" | "pc64";
+	readonly kind: "plt32" | "pc32" | "abs32" | "abs64" | "pc64";
 	readonly addend: number;
 }
 
@@ -711,6 +711,17 @@ export class Assembler {
 	aluImm(op: AluOp, width: Width, dst: Gpr, imm: number): void {
 		const byteRegs = width === 8 ? ByteRegs.rm : ByteRegs.none;
 		encode(this.#out, aluImmediateForm(op, width, imm), 0, dst, imm, byteRegs);
+	}
+
+	/** `aluImm` with the value of a symbol, in the form with 32 bits for it. */
+	aluSymbol(op: AluOp, dst: Gpr, symbol: string): void {
+		encode(this.#out, aluImmediateForm(op, 32, 0x7fffffff), 0, dst, 0);
+		this.#relocations.push({
+			offset: this.#out.size - 4,
+			symbol,
+			kind: "abs32",
+			addend: 0,
+		});
 	}
 
 	aluImmAt(op: AluOp, width: Width, base: Gpr, disp: number, imm: number): void {

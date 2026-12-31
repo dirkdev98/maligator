@@ -301,6 +301,8 @@ interface NativeFamilyOutput extends EmittedArtifact {
 		readonly helpers: ReadonlyArray<string>;
 	};
 	readonly relocations: number;
+	/** The layouts that its code looks for, whose numbers the link gives it. */
+	readonly layouts?: ReadonlyArray<string>;
 }
 
 interface PortableFamilyOutput extends EmittedArtifact {

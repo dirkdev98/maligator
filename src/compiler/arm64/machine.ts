@@ -1,4 +1,10 @@
-import { doubleBits, INT32_CLASS, STATIC_CLASS_HIGH, Value } from "../abi.ts";
+import {
+	doubleBits,
+	INT32_CLASS,
+	OBJECT_LAYOUT_OFFSET,
+	STATIC_CLASS_HIGH,
+	Value,
+} from "../abi.ts";
 import { divisionMagic } from "../division.ts";
 import type {
 	Double,
@@ -492,6 +498,17 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.load32(to, to, offset);
 	}
 
+	addressIfLayout(
+		to: General,
+		object: General,
+		{ number, count }: { number: string; count: string },
+	): void {
+		this.emit(ldrh(TAG, object, OBJECT_LAYOUT_OFFSET));
+		this.subSymbol(TAG, TAG, number);
+		this.subSymbol(ZR, TAG, count, true);
+		this.emit(csel(to, object, ZR, Cond.LO));
+	}
+
 	load8(to: General, base: General, offset: number): void {
 		this.emit(ldrb(to, base, offset));
 	}
@@ -730,6 +747,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	and64Immediate(to: General, a: General, mask: number): void {
 		this.emit(andImm(to, a, BigInt.asUintN(64, BigInt(mask))));
+	}
+
+	and64Constant(to: General, a: General, mask: bigint): void {
+		this.emit(andImm(to, a, mask));
 	}
 
 	and32(to: General, a: General, b: General): void {

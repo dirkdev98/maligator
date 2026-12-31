@@ -107,6 +107,7 @@ import {
 } from "../compiler/graph.ts";
 import type { DataType, ImportResolver, ModuleRole } from "../compiler/graph.ts";
 import { exportedMembers } from "../compiler/language-members.ts";
+import { numberLayouts } from "../compiler/layout-symbols.ts";
 import type { LimitsName } from "../compiler/limits.ts";
 import { literalLocaleOf } from "../compiler/literal-locales.ts";
 import type { LockedWrite } from "../compiler/locked-write-policy.ts";
@@ -229,6 +230,7 @@ import {
 	assetTableObject,
 	confirmUnchanged,
 	constantObject,
+	layoutObject,
 	linkAndPublish,
 	patchAndPublish,
 	PUBLISH_FAULTS,
@@ -578,6 +580,8 @@ interface HeadModule {
 	/** Its module constants as last solved. */
 	readonly constants: ReadonlyArray<{ readonly name: string } & SolvedConstant>;
 	readonly symbols: ReadonlyArray<string>;
+	/** The layouts that its code looks for, which a link numbers with those of the others. */
+	readonly layouts?: ReadonlyArray<string>;
 	/** Mach-O text plans in symbol order for a fresh process opening the image. */
 	readonly patch?: {
 		readonly text: ReadonlyArray<PublishedText>;
@@ -670,7 +674,7 @@ interface HeadGraph {
 	readonly index: HeadIndex;
 }
 
-const HEAD_SCHEMA = 34;
+const HEAD_SCHEMA = 35;
 
 /**
  * The graph of a head as a build that discovered it stored it, in a blob named by its
@@ -5759,6 +5763,9 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			const summary: ComponentSummary = {
 				functions: objects.length,
 				installers: this.#installers(this.#installerUses()),
+				layouts: [
+					...new Set([...this.#modules()].flatMap((module) => this.#layouts(module))),
+				].sort(),
 			};
 			trace.details.component = summary;
 			return componentArchive(objects);
@@ -5833,6 +5840,11 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		const intl = this.#intlData(intlServices(this.#installers(installerUses)));
 		if (intl !== undefined) inputs.push(this.#intlObject(native.pack, intl));
 		if (native.runtimeCompiler !== undefined) inputs.push(native.runtimeCompiler.archive);
+		const layouts = modules.map((module) => this.#layouts(module));
+		if (native.runtimeCompiler !== undefined)
+			layouts.push(native.runtimeCompiler.layouts);
+		if (layouts.some(({ length }) => length > 0))
+			inputs.push(store.putBlob(layoutObject(native.pack, numberLayouts(layouts))).path);
 		for (const input of [...families, ...inputs, ...native.pack.linkInputs]) {
 			trace.count("linkInputs");
 			trace.count("linkInputBytes", statSync(input).size);
@@ -6160,6 +6172,16 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 		if (module.families)
 			return module.families.map((family) => family.state.output.symbol);
 		return module.prior!.symbols;
+	}
+
+	#layouts(module: Linked): ReadonlyArray<string> {
+		if (!isNode(module)) return module.layouts ?? [];
+		if (module.families === undefined) return module.prior!.layouts ?? [];
+		const layouts = new Set<string>();
+		for (const { state } of module.families)
+			if (state.output.kind === "native")
+				for (const layout of state.output.layouts ?? []) layouts.add(layout);
+		return [...layouts].sort();
 	}
 
 	#installerUse(module: Linked): InstallerUse {
@@ -6893,6 +6915,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 				? startedModules(node.imports!)
 				: (node.prior?.starts ?? []);
 		const { globals, languageMembers } = this.#installerUse(node);
+		const layouts = this.#layouts(node);
 		let patch = this.#restartPatching ? node.prior?.patch : undefined;
 		if (this.#restartPatching && node.families !== undefined) {
 			const text: Array<PublishedText> = [];
@@ -6934,6 +6957,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 			...(objects === undefined ? {} : { objects }),
 			constants,
 			symbols: this.#symbols(node),
+			...(layouts.length === 0 ? {} : { layouts }),
 			...(patch === undefined ? {} : { patch }),
 			bucket: node.bucket!,
 		};

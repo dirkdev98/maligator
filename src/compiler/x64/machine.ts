@@ -1,6 +1,7 @@
 import {
 	doubleBits,
 	INT32_CLASS,
+	OBJECT_LAYOUT_OFFSET,
 	STATIC_CLASS_HIGH,
 	Value,
 	VM_WORDS,
@@ -71,7 +72,7 @@ export const roles: Roles = {
 	CYCLE_DOUBLE: 13,
 };
 
-const { TAG, D3 } = roles;
+const { TAG, D3, LOADED } = roles;
 const SCRATCH = 14;
 const OTHER_SCRATCH = 15;
 const PAGE = 4096;
@@ -394,6 +395,19 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.loadNarrowAt(1, false, to, base, offset);
 	}
 
+	addressIfLayout(
+		to: number,
+		object: number,
+		{ number, count }: { number: string; count: string },
+	): void {
+		this.load16(TAG, object, OBJECT_LAYOUT_OFFSET);
+		this.#asm.aluSymbol("sub", TAG, number);
+		this.zero(LOADED);
+		this.move64(to, object);
+		this.#asm.aluSymbol("cmp", TAG, count);
+		this.#asm.cmov(Cc.ae, 64, to, LOADED);
+	}
+
 	load16(to: number, base: number, offset: number): void {
 		this.#asm.loadNarrowAt(2, false, to, base, offset);
 	}
@@ -678,6 +692,24 @@ export class X64Machine implements Machine<X64Relocation> {
 	and64Immediate(to: number, a: number, mask: number): void {
 		this.move64(to, a);
 		this.#asm.aluImm("and", 64, to, mask);
+	}
+
+	and64Constant(to: number, a: number, mask: bigint): void {
+		const word = this.#wordAt(mask);
+		const lead = Math.clz32(Number(mask >> 32n));
+		if (word !== 0) {
+			this.move64(to, a);
+			this.#asm.aluLoadAt("and", 64, to, RBX, word);
+		} else if (lead === 0) {
+			// One clear bit in the upper half, or as many as leave no shorter way.
+			if (to === a) throw new Error("a mask from the highest bit needs a register");
+			this.#asm.movImm(to, mask);
+			this.#asm.alu("and", 64, to, a);
+		} else {
+			this.move64(to, a);
+			this.#asm.shift("shl", 64, to, lead);
+			this.#asm.shift("shr", 64, to, lead);
+		}
 	}
 
 	and32(to: number, a: number, b: number): void {

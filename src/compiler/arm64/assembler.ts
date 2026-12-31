@@ -1019,15 +1019,21 @@ export function isAddImm(word: number): boolean {
 	return (word & 0xffc00000) >>> 0 === 0x91000000;
 }
 
+/** SUB w<d>, w<n>, #imm or its CMP, without a shift. */
+export function isSubImm32(word: number): boolean {
+	return (word & 0xdfc00000) >>> 0 === 0x51000000;
+}
+
 /**
  * A reference from code or data to a symbol the linker resolves: a BL, an
- * ADRP/ADD pair's page and page offset, or a 64-bit pointer.
+ * ADRP/ADD pair's page and page offset, a 64-bit pointer, or a value of at most 12 bits that
+ * an instruction has as its immediate.
  */
 export interface Relocation {
 	/** Byte offset of the instruction or pointer in its section. */
 	readonly offset: number;
 	readonly symbol: string;
-	readonly kind: "branch26" | "page21" | "pageoff12" | "pointer64";
+	readonly kind: "branch26" | "page21" | "pageoff12" | "pointer64" | "value12";
 	readonly addend?: number;
 }
 
@@ -1311,6 +1317,14 @@ export class Assembler {
 		this.emit((0x90000000 | register(d)) >>> 0);
 		this.#relocations.push({ offset: this.offset, symbol, kind: "pageoff12" });
 		this.emit(addImm(d, d, 0));
+	}
+
+	/** SUB w<d>, w<n>, #value of a symbol, and CMP for the zero register. */
+	subSymbol(d: Register, n: Register, symbol: string, flags = false): void {
+		this.#relocations.push({ offset: this.offset, symbol, kind: "value12" });
+		this.emit(
+			((flags ? 0x71000000 : 0x51000000) | (register(n) << 5) | register(d)) >>> 0,
+		);
 	}
 
 	/** Materializes a 64-bit constant with MOVZ and the fewest MOVKs. */

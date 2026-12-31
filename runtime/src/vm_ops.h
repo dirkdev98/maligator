@@ -631,6 +631,8 @@ typedef struct MalInlineCache {
         // A super data row validates the identity stored in the holder's table.
         u64 table_key_identity;
         u64 weak_symbol_chain_epoch;
+        // MAL_IC_MODE_TRANSITION: the shape word of `poly_shape[0]`, which has `slot`.
+        u64 child_word;
     };
     // For a watched-value entry, the exact watched
     // object the value belongs to. Shape is NOT a unique discriminator — the
@@ -698,6 +700,13 @@ typedef struct MalInlineCache {
 } MalInlineCache;
 
 static_assert(sizeof(MalInlineCache) == (sizeof(void *) == 8 ? 72 : 56), "MalInlineCache must retain its pointer-width-specific layout");
+
+/** Says what the store of a transition row adds to an object of the row's shape. */
+static inline void mal_ic_set_child(MalInlineCache *ic, const MalShape *child) {
+    ic->poly_shape[0] = child;
+    ic->child_word = mal_shape_word(child);
+    ic->slot = (u8) (child->inline_count - 1);
+}
 
 /** Whether a transition row was proven for a receiver with this prototype. */
 static inline __attribute__((always_inline)) bool mal_ic_transition_serves(

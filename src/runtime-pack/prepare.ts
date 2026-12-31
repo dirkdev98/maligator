@@ -1151,6 +1151,7 @@ function prepareRuntimeCompiler(
 		archive,
 		compiler: compilerIdentity(),
 		installers: component.installers,
+		layouts: component.layouts,
 		sourceBuiltins,
 	};
 }

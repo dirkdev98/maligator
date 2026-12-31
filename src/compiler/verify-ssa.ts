@@ -18,6 +18,7 @@ import {
 	GlobalRead,
 	guardedPrefix,
 	hasMethods,
+	isAddress,
 	keptBy,
 	isTerminator,
 	LAST_OP,
@@ -29,6 +30,7 @@ import {
 	POLLED_TURNS,
 	READ_CONTEXT,
 	validContextFacts,
+	slotIn,
 	successors,
 	Suspension,
 	takesCell,
@@ -104,7 +106,7 @@ export function verifySsa(ir: FamilyIr): DominatorTree | undefined {
 	if (census[FamilyFlag.handlers] !== 0) verifyExceptions(ir, phiCount);
 	if (ir.op[0] === Op.Resuming) verifyRestores(ir);
 	if (census[FamilyFlag.loop] !== 0) verifyCounts(ir);
-	if (ir.op.includes(Op.Cell)) verifyCells(ir);
+	if (ir.op.includes(Op.Cell) || ir.op.includes(Op.Layout)) verifyAddresses(ir);
 	verifyCensus(ir, census);
 	return tree;
 }
@@ -175,26 +177,30 @@ function verifyCounts(ir: FamilyIr): void {
 }
 
 /**
- * A `Cell` is no value, so only an access that starts at the shape of its object reads one,
+ * An address is no value, so only an access that starts at the shape of its object reads one,
  * as that object. Where the shape is none that its site knows, the access needs the value
  * itself, which isn't among its operands. Whoever says where values are live keeps the value
- * of a `Cell` for as long as the cell, and finds that by the value, so it has one cell at
- * most. Only `this` is in the frame instead, for as long as a call runs, and a resumption is
- * another call.
+ * of an address for as long as that. Only `this` is in the frame instead, for as long as a
+ * call runs, and a resumption is another call.
+ *
+ * An access of a `Layout` takes the place of its field from there.
  */
-function verifyCells(ir: FamilyIr): void {
-	const { op } = ir;
-	const kept = new Set<number>();
+function verifyAddresses(ir: FamilyIr): void {
+	const { op, a, b, names } = ir;
 	for (let index = 0; index < ir.length; index++) {
-		if (op[index] === Op.Cell) {
+		if (isAddress(op[index]!)) {
 			const value = keptBy(ir, index);
-			if (value < 0 ? op[0] === Op.Resuming : kept.has(value) || isConstant(op[value]!))
-				failure(ir, `v${index}: cell of v${ir.a[index]}, which no access can read again`);
-			kept.add(value);
+			if (value < 0 ? op[0] === Op.Resuming : isConstant(op[value]!))
+				failure(ir, `v${index}: address of v${a[index]}, which no access can read again`);
 		}
 		forEachValueOperand(ir, index, (value, slot) => {
-			if (op[value] === Op.Cell && (slot !== "a" || !takesCell(ir, index)))
-				failure(ir, `v${index}: reads the cell v${value} as a value`);
+			if (!isAddress(op[value]!)) return;
+			if (slot !== "a" || !takesCell(ir, index))
+				failure(ir, `v${index}: reads the address v${value} as a value`);
+			if (op[value] !== Op.Layout) return;
+			const name = names[b[index]!]!;
+			if (op[index] === Op.Layout || slotIn(names[b[value]!]!, name) < 0)
+				failure(ir, `v${index}: ${name} is no field of the layout v${value}`);
 		});
 	}
 }

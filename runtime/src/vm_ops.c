@@ -4729,11 +4729,10 @@ static bool mal_ic_record_transition(
     ic->shape = source;
     ic->key = key;
     ic->obj = mal_object_prototype(object);
-    ic->poly_shape[0] = child;
+    mal_ic_set_child(ic, child);
     ic->proto_object[1] = ic->obj;
     ic->proto_object[2] = ic->obj;
     ic->poly_data[0] = 0;
-    ic->slot = (u8) (child->inline_count - 1);
     ic->prim_kind = 0;
     ic->poly_count = 0;
     ic->megamorphic = false;
@@ -7862,7 +7861,7 @@ static bool mal_vm_append_private_elements(
                 MalValue value = values == nullptr ? MAL_VALUE_UNDEFINED : values[i];
                 fields[base + i] = value;
                 mal_gc_card(&object->header, value);
-                mal_symbol_set_private_hint(mal_value_to_symbol(keys[i]), final, base + i + 1);
+                mal_symbol_set_private_hint(mal_value_to_symbol(keys[i]), mal_shape_word(final), base + i + 1);
             }
             mal_object_set_shape(object, final);
             return true;

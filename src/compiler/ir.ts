@@ -485,6 +485,17 @@ export const Op = {
 	 * the value.
 	 */
 	Cell: 114,
+	/**
+	 * a: a value or its `Cell`, b: the text of a layout in `names`. The address of the object
+	 * where it has that layout and nothing else follows it, and 0 where it doesn't: one test for
+	 * all the accesses that read it, which find their field at a fixed place. They keep their
+	 * name and their site for an object that is another.
+	 *
+	 * An object keeps the fields of a layout where they are until something runs that may
+	 * change any object. Code that calls such a thing gives 0 to what is still to be read, so
+	 * it is no matter for correctness where one is, only for what it saves.
+	 */
+	Layout: 115,
 } as const;
 
 /** The turns of a loop between two polls where a `NextPoll` counts them: some microseconds. */
@@ -610,7 +621,7 @@ export const BINARY_OPERATORS: Readonly<Record<string, OpCode>> = {
 };
 
 /** The highest operation code. */
-export const LAST_OP = Op.Cell;
+export const LAST_OP = Op.Layout;
 
 export const Suspension = {
 	await: 0,
@@ -1067,6 +1078,7 @@ export const TRAITS = (() => {
 		Op.MethodHome,
 		Op.NextPoll,
 		Op.Cell,
+		Op.Layout,
 	])
 		traits[op] = Trait.value;
 	for (const op of [
@@ -1417,7 +1429,8 @@ export const OPERAND_SHAPE = (() => {
 	])
 		shape[op] = A;
 	shape[Op.Closure] = shape[Op.IsCallee] = B;
-	shape[Op.FieldSlot] = shape[Op.MethodHome] = shape[Op.Cell] = A;
+	shape[Op.FieldSlot] = shape[Op.MethodHome] = A;
+	shape[Op.Cell] = shape[Op.Layout] = A;
 	shape[Op.SiteMethod] = C;
 	shape[Op.Fields] = A | B;
 	shape[Op.MethodRead] = shape[Op.FieldWrite] = A | LIST;
@@ -1494,28 +1507,50 @@ export function takesCell(
 	index: number,
 ): boolean {
 	const op = ir.op[index];
-	if (op === Op.SetNamed || op === Op.SetNamedSloppy) return true;
+	if (op === Op.SetNamed || op === Op.SetNamedSloppy || op === Op.Layout) return true;
 	return op === Op.GetNamed && ir.c[index] === 0 && ir.names[ir.b[index]!] !== "length";
 }
 
-/** The value that an access is on: its operand, or what that is the `Cell` of. */
+/** Whether an operation gives the address of an object, of which `receiverOf` is the value. */
+export function isAddress(op: number): boolean {
+	return op === Op.Cell || op === Op.Layout;
+}
+
+/**
+ * Stands for any private name in a layout. What a class adds has its own text for each, which
+ * starts with this as well. A property can have this name too, and isn't found there.
+ */
+export const PRIVATE_FIELD = "#";
+
+/** The text of a layout in the names of a family: no name of a field has a comma. */
+export function layoutText(names: ReadonlyArray<string>): string {
+	return names.join(",");
+}
+
+/** Where an object with that layout has field `name`, counted from its first field, or -1. */
+export function slotIn(layout: string, name: string): number {
+	return name === PRIVATE_FIELD ? -1 : layout.split(",").indexOf(name);
+}
+
+/** The value that an access is on: its operand, or what that is the address of. */
 export function receiverOf(
 	ir: { readonly op: ArrayLike<number>; readonly a: ArrayLike<number> },
 	operand: number,
 ): number {
-	return ir.op[operand] === Op.Cell ? ir.a[operand]! : operand;
+	while (isAddress(ir.op[operand]!)) operand = ir.a[operand]!;
+	return operand;
 }
 
 /**
- * The value that a `Cell` keeps for the accesses that read it, which need it where the shape
- * is none that their site knows: it is live as long as the cell. None, -1, for `this`, which
- * is in the frame as long as the call runs.
+ * The value that a `Cell` or a `Layout` keeps for the accesses that read it, which need it
+ * where the shape is none that their site knows: it is live as long as the address. None, -1,
+ * for `this`, which is in the frame as long as the call runs.
  */
 export function keptBy(
 	ir: { readonly op: ArrayLike<number>; readonly a: ArrayLike<number> },
-	cell: number,
+	address: number,
 ): number {
-	const value = ir.a[cell]!;
+	const value = receiverOf(ir, address);
 	return ir.op[value] === Op.This ? -1 : value;
 }
 

@@ -1,6 +1,7 @@
 import { ITERATOR_RECORD_WORDS } from "./abi.ts";
 import {
 	forEachValueOperand,
+	isAddress,
 	keptBy,
 	mayThrow,
 	Op,
@@ -138,8 +139,8 @@ export function frameInputRoots(
 		reads,
 		(index) => {
 			const a = ir.a[index]!;
-			// An access through the cell of `this` reads that word itself where it misses.
-			if (ir.op[a] === Op.Cell && takesCell(ir, index) && keptBy(ir, a) < 0)
+			// An access through the address of `this` reads that word itself where it misses.
+			if (isAddress(ir.op[a]!) && takesCell(ir, index) && keptBy(ir, a) < 0)
 				return [frame.thisValue];
 			switch (ir.op[index]) {
 				case Op.Param:
@@ -218,8 +219,8 @@ export function exactRootCandidates(
 			const uses: Array<number> = [];
 			forEachValueOperand(ir, index, (value) => {
 				if (located[value]) uses.push(value);
-				// An access needs the value of its cell where its site knows no such shape.
-				const kept = ir.op[value] === Op.Cell ? keptBy(ir, value) : -1;
+				// An access needs the value of its address where its site knows no such shape.
+				const kept = isAddress(ir.op[value]!) ? keptBy(ir, value) : -1;
 				if (kept >= 0 && located[kept]) uses.push(kept);
 			});
 			return uses;

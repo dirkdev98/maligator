@@ -6,6 +6,7 @@ import { arm64Elf, arm64MachO } from "./arm64/target.ts";
 import { CompileError } from "./diagnostics.ts";
 import type { FamilyInputs } from "./facts.ts";
 import { countedCells, familySymbol } from "./graph.ts";
+import { Op } from "./ir.ts";
 import { CodegenLimit, generate } from "./lowering.ts";
 import { calledSymbol, checkEntries, definitionRow, planFamily } from "./plan.ts";
 import type { FamilyPlan } from "./plan.ts";
@@ -71,6 +72,8 @@ export interface EmittedFamily {
 	readonly defines: ReadonlyArray<string>;
 	/** Symbols the object needs besides the pack's helpers, as `neededSymbols` lists them. */
 	readonly references: ReadonlyArray<string>;
+	/** The layouts whose `layoutSymbols` it needs, by their text. */
+	readonly layouts?: ReadonlyArray<string>;
 }
 
 /**
@@ -258,6 +261,9 @@ export function emitNativePlan(
 		lap("object");
 		format.verify(written.bytes, machine, names);
 		lap("verify");
+		const layouts = new Set<string>();
+		for (let index = 0; index < ir.length; index++)
+			if (ir.op[index] === Op.Layout) layouts.add(ir.names[ir.b[index]!]!);
 		return {
 			name,
 			symbol: names.symbol,
@@ -278,6 +284,7 @@ export function emitNativePlan(
 			frameSize: machine.frameSize,
 			defines: [names.symbol, names.definition],
 			references: neededSymbols(names.references),
+			...(layouts.size === 0 ? {} : { layouts: [...layouts].sort() }),
 		};
 	};
 

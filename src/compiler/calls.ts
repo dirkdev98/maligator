@@ -35,6 +35,8 @@ import {
 import type { FamilyIr, Signature } from "./ir.ts";
 import { numberEntry } from "./kind-entry.ts";
 import { lateUse } from "./late-objects.ts";
+import { describeLayouts } from "./layouts.ts";
+import type { FamilyLayouts } from "./layouts.ts";
 import { LOCKED_FUNCTIONS } from "./locked-members.generated.ts";
 import { runtime } from "./runtime-operations.ts";
 import { numberAt } from "./turns.ts";
@@ -315,6 +317,8 @@ export interface FamilyCalls {
 	readonly arguments?: ArgumentUses;
 	/** Where it puts typed arrays and takes them from, in a module that can make one. */
 	readonly views?: FamilyViews;
+	/** The fields of the objects it makes and of those it gets. */
+	readonly layouts?: FamilyLayouts;
 	/** Its body, when a caller can gain by a copy of it. */
 	readonly copy?: CopyableBody;
 	/** In the family that stands for the declaration. */
@@ -500,6 +504,11 @@ export function describeCalls(
 				resultOf(reader, body, analysis, returns, passedOn, numbersIn, revisits));
 		const instance = isClass ? instanceOf(analysis) : undefined;
 		const places = views?.describe(sites);
+		const layouts = describeLayouts(
+			analysis,
+			(value) => reader.originOf(body, value),
+			(literal) => reader.literalOrigin(body, literal),
+		);
 		analysis.handOver();
 		const passed = callbacksOf(reader, body, revisits);
 		const callbacks = passed.map(({ request }) => request);
@@ -523,6 +532,7 @@ export function describeCalls(
 			numeric,
 			arguments: uses,
 			views: places,
+			layouts,
 			copy: undefined,
 			definitions: undefined,
 		};
@@ -937,6 +947,11 @@ class CallOrigins {
 		});
 	}
 
+	/** The origin of an object literal, which names its place in the family. */
+	literalOrigin(body: Body, literal: number): Origin {
+		return `${Root.object}${body.name}@${body.literals.get(literal)!}`;
+	}
+
 	#sourcesOf(body: Body): ValueSources {
 		return (body.sources ??= FamilyAnalysis.answer(body.ir, "calls", "sources"));
 	}
@@ -1210,7 +1225,7 @@ class CallOrigins {
 			case "function":
 				return rooted(Root.function, source.family);
 			case "object":
-				return rooted(Root.object, `${body.name}@${body.literals.get(source.site)!}`);
+				return rooted(Root.object, this.literalOrigin(body, source.site).slice(1));
 			case "import": {
 				const { specifier, name, namespace, dynamic } = source;
 				if (specifier === null || dynamic || isBuiltin(specifier)) return NONE;

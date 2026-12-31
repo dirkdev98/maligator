@@ -36,13 +36,21 @@ export const SectionFlag = {
 } as const;
 export const SymbolBinding = { local: 0, global: 1 } as const;
 export const SymbolType = { none: 0, object: 1, function: 2, section: 3 } as const;
-export const RelocationType = { abs64: 1, pc32: 2, plt32: 4, pc64: 24 } as const;
+export const RelocationType = {
+	abs64: 1,
+	pc32: 2,
+	plt32: 4,
+	abs32: 10,
+	pc64: 24,
+} as const;
 const SHN_UNDEF = 0;
+const SHN_ABS = 0xfff1;
 
 const RELOCATION_TYPES: Readonly<Record<X64Relocation["kind"], number>> = {
 	abs64: RelocationType.abs64,
 	pc32: RelocationType.pc32,
 	plt32: RelocationType.plt32,
+	abs32: RelocationType.abs32,
 	pc64: RelocationType.pc64,
 };
 
@@ -55,7 +63,11 @@ export const Arm64RelocationType = {
 	branch26: 283,
 } as const;
 
-const OBJECT_RELOCATIONS = { ...RELOCATION_TYPES, ...Arm64RelocationType };
+const OBJECT_RELOCATIONS = {
+	...RELOCATION_TYPES,
+	...Arm64RelocationType,
+	value12: Arm64RelocationType.pageoff12,
+};
 
 type Arm64ObjectRelocation = Omit<Arm64Relocation, "kind"> & {
 	readonly kind: Arm64Relocation["kind"] | "prel32";
@@ -86,7 +98,8 @@ export interface ElfObjectSpec<Relocation extends ObjectRelocation = X64Relocati
 	/** Defined symbols; external unless `local`. */
 	readonly symbols: ReadonlyArray<{
 		readonly name: string;
-		readonly section: "text" | "data" | "strings" | "sites";
+		/** An absolute one has `offset` for its value, wherever anything ends up. */
+		readonly section: "text" | "data" | "strings" | "sites" | "absolute";
 		readonly offset: number;
 		readonly size: number;
 		readonly local?: boolean;
@@ -241,11 +254,14 @@ export function writeElfObject(
 	const typeOf = (symbol: ElfObjectSpec["symbols"][number]) =>
 		spec.machine === EM_AARCH64 && symbol.local === true && symbol.name.startsWith("$")
 			? SymbolType.none
-			: symbol.section === "text"
-				? SymbolType.function
-				: SymbolType.object;
+			: symbol.section === "absolute"
+				? SymbolType.none
+				: symbol.section === "text"
+					? SymbolType.function
+					: SymbolType.object;
 	for (const symbol of [...locals, ...globals]) {
-		const section = contentIndex.get(symbol.section);
+		const section =
+			symbol.section === "absolute" ? SHN_ABS : contentIndex.get(symbol.section);
 		if (section === undefined)
 			throw new Error(`a symbol points into the absent ${symbol.section} section`);
 		addSymbol(

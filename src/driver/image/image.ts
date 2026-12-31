@@ -17,6 +17,8 @@ import {
 	SITE_SEGMENT,
 	SITE_SYMBOL,
 } from "../../compiler/abi.ts";
+import { isSubImm32 } from "../../compiler/arm64/assembler.ts";
+import { isLayoutSymbol } from "../../compiler/layout-symbols.ts";
 import {
 	MACHO_PATH_SECTION,
 	readMachO,
@@ -1521,6 +1523,14 @@ class PatchPlan {
 		for (const relocation of next.relocations) {
 			const site = to + relocation.offset;
 			const word = code.readUInt32LE(relocation.offset);
+			if (isLayoutSymbol(relocation.symbol)) {
+				if (relocation.type !== RelocationType.pageoff12 || !isSubImm32(word))
+					decline(`${symbol} has a relocation a patch cannot apply`);
+				// No object of the program has a layout that it was not linked with.
+				const value = this.#image.symbols.get(relocation.symbol)?.address ?? 0;
+				code.writeUInt32LE((word | (value << 10)) >>> 0, relocation.offset);
+				continue;
+			}
 			const targetFamily = this.#index.byName.get(relocation.symbol);
 			const target =
 				relocation.symbol === SITE_SYMBOL

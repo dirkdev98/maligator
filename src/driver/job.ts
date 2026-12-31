@@ -810,6 +810,7 @@ function nativeObject(
 			textSize: family.text.length,
 			...(family.patch === undefined ? {} : { patch: family.patch }),
 			relocations: family.relocations,
+			...(family.layouts === undefined ? {} : { layouts: family.layouts }),
 			defines: family.defines,
 			references: family.references,
 			inputs: digest,

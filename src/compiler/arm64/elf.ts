@@ -12,11 +12,12 @@ import {
 	readElf,
 	writeElfObject,
 } from "../elf.ts";
+import { isLayoutSymbol } from "../layout-symbols.ts";
 import { HELPER_SYMBOLS } from "../runtime-operations.ts";
 import type { FamilySymbols, MachineFunction } from "../target.ts";
 import { VerificationError } from "../verify-ssa.ts";
 import { rowPointers, verifyArm64Text, verifyDefinitionRow } from "../verify.ts";
-import { isAddImm, isAdrp, isBl } from "./assembler.ts";
+import { isAddImm, isAdrp, isBl, isSubImm32 } from "./assembler.ts";
 import type { Relocation } from "./assembler.ts";
 
 const ELF_HELPERS = new Set([...HELPER_SYMBOLS].map(elfSymbol));
@@ -186,7 +187,8 @@ export function verifyArm64ElfObject(
 		if (
 			entry.section === 0 &&
 			!ELF_HELPERS.has(entry.name) &&
-			!references.has(entry.name)
+			!references.has(entry.name) &&
+			!isLayoutSymbol(entry.name)
 		)
 			fail(`unresolvable reference to ${entry.name}`);
 	}
@@ -240,6 +242,10 @@ export function verifyArm64ElfObject(
 				checkAddressPair(offset, "page21", isAdrp(word), offset + 4, "pageoff12");
 				break;
 			case Arm64RelocationType.pageoff12:
+				if (isLayoutSymbol(symbol.name)) {
+					if (!isSubImm32(word)) fail(`ADD_ABS_LO12 at ${offset} is not a SUB`);
+					break;
+				}
 				checkAddressPair(offset, "pageoff12", isAddImm(word), offset - 4, "page21");
 				break;
 			default:
@@ -248,10 +254,10 @@ export function verifyArm64ElfObject(
 
 		function checkAddressPair(
 			at: number,
-			kind: Relocation["kind"],
+			kind: "page21" | "pageoff12",
 			validInstruction: boolean,
 			otherAt: number,
-			other: Relocation["kind"],
+			other: "page21" | "pageoff12",
 		): void {
 			const matching = byOffset.get(otherAt);
 			if (

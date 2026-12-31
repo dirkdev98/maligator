@@ -15,6 +15,7 @@ import { pathToFileURL } from "node:url";
 import { definitionSymbol, SOURCE_ROOT_SYMBOL } from "../compiler/abi.ts";
 import { EM_AARCH64, elfSymbol, writeElfObject } from "../compiler/elf.ts";
 import { ENTRY_SYMBOL } from "../compiler/graph.ts";
+import type { numberLayouts } from "../compiler/layout-symbols.ts";
 import { writeObject } from "../compiler/macho.ts";
 import { HELPER_SYMBOLS } from "../compiler/runtime-operations.ts";
 import { DiskFullError } from "../disk-full.ts";
@@ -623,6 +624,44 @@ export function constantObject(
 		text: { segment: "__TEXT", name: "__text", ...text },
 		data: { segment: "__TEXT", name: "__const", bytes, relocations: [] },
 		symbols: [{ name, section: "data", offset: 0 }],
+		minimumOs: pack.minimumOs,
+		sdk: pack.sdk.version,
+	}).bytes;
+}
+
+/** The layouts of a program for the runtime, and the numbers of each for its code. */
+export function layoutObject(
+	pack: RuntimePack,
+	{ table, values }: ReturnType<typeof numberLayouts>,
+): Uint8Array {
+	const name = "_mal_layouts";
+	const text = { bytes: new Uint8Array(0), relocations: [] };
+	const numbers = values.map(([symbol, value]) => ({
+		name: symbol,
+		section: "absolute" as const,
+		offset: value,
+		size: 0,
+	}));
+	const all = [
+		{ name, section: "data" as const, offset: 0, size: table.length },
+		...numbers,
+	];
+	if (pack.target !== "aarch64-apple-darwin")
+		return writeElfObject({
+			...(pack.target === "aarch64-unknown-linux-gnu" ? { machine: EM_AARCH64 } : {}),
+			text,
+			data: {
+				name: `.rodata.${elfSymbol(name)}`,
+				constant: true,
+				bytes: table,
+				relocations: [],
+			},
+			symbols: all.map((symbol) => ({ ...symbol, name: elfSymbol(symbol.name) })),
+		}).bytes;
+	return writeObject({
+		text: { segment: "__TEXT", name: "__text", ...text },
+		data: { segment: "__TEXT", name: "__const", bytes: table, relocations: [] },
+		symbols: all,
 		minimumOs: pack.minimumOs,
 		sdk: pack.sdk.version,
 	}).bytes;

@@ -41,8 +41,7 @@ import {
 	OBJECT_COMPACT_FIELDS_OFFSET,
 	OBJECT_EXTERNAL_STORAGE,
 	OBJECT_FLAGS_OFFSET,
-	OBJECT_RECORDED,
-	OBJECT_SHAPE_BITS,
+	OBJECT_RECORDED_BIT,
 	OBJECT_PROTOTYPE_OFFSET,
 	OBJECT_SHAPE_OFFSET,
 	OBJECT_STORAGE_OFFSET,
@@ -63,6 +62,7 @@ import {
 	SHAPE_PROPERTY_SIZE,
 	SHAPE_SPECIAL_ATTRIBUTES,
 	SHAPE_WRITABLE_BIT,
+	ShapeWord,
 	SITE_CACHE_OFFSET,
 	SITE_OWN_SHAPE_OFFSET,
 	SITE_KEY_OFFSET,
@@ -318,7 +318,7 @@ function viewElement(
 }
 
 /**
- * LOADED = the shape in the shape word in T0. Makes the private name in ROW remember it when
+ * LOADED = the shape word in T0 without the state of its object. Makes the private name in ROW remember it when
  * its hint, which any instance may have set, is where that shape has it. Leaves CELL alone.
  */
 function privateShape(
@@ -326,11 +326,11 @@ function privateShape(
 	{ roles: { LOADED, ROW, T0, TAG, WORD } }: SharedCodeTarget,
 ): void {
 	const done = asm.label();
-	asm.and64Immediate(LOADED, T0, ~OBJECT_SHAPE_BITS);
+	asm.and64Constant(LOADED, T0, ShapeWord.address);
 	asm.load32(WORD, ROW, SYMBOL_FLAGS_OFFSET);
 	asm.shiftRight64(WORD, WORD, SYMBOL_HINT_SHIFT);
 	asm.sub32Immediate(WORD, WORD, 1);
-	asm.load16(TAG, LOADED, SHAPE_COUNT_OFFSET);
+	asm.load8(TAG, LOADED, SHAPE_COUNT_OFFSET);
 	asm.branch32("hs", WORD, TAG, asm.near(done));
 	asm.move32(TAG, WORD);
 	asm.load64(WORD, LOADED, SHAPE_PROPERTIES_OFFSET);
@@ -339,8 +339,10 @@ function privateShape(
 	asm.payload(WORD, WORD);
 	asm.branch64("ne", WORD, ROW, asm.near(done));
 	// Shapes live as long as the heap, so the collector need not know of this.
+	asm.and64Constant(LOADED, T0, ShapeWord.layout);
 	asm.store64(LOADED, ROW, SYMBOL_PRIVATE_SHAPE_OFFSET);
 	asm.bind(done);
+	asm.and64Constant(LOADED, T0, ShapeWord.layout);
 }
 
 /**
@@ -443,7 +445,7 @@ export const SHARED_BODIES: Readonly<
 		const { CELL, LOADED, T0 } = target.roles;
 		const inCell = asm.label();
 		asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
-		asm.branchBit(T0, Math.log2(OBJECT_RECORDED), false, asm.near(inCell));
+		asm.branchBit(T0, OBJECT_RECORDED_BIT, false, asm.near(inCell));
 		movedFields(asm, target);
 		asm.bind(inCell);
 	},
@@ -452,7 +454,7 @@ export const SHARED_BODIES: Readonly<
 };
 
 /**
- * `slot` = where the shape in `shape` has the name of the site at `site`, which remembers own
+ * `slot` = where the shape at `shape` has the name of the site at `site`, which remembers own
  * fields: a store's as one that it may write. `known` emits what follows then, and the code
  * goes on behind this without an answer. Clobbers `temp` and TAG.
  */
@@ -475,7 +477,7 @@ function rememberedSlot(
 	asm.load8(slot, site, cache(CACHE_SLOT_OFFSET));
 	asm.branch64At("eq", shape, site, cache(CACHE_SHAPE_OFFSET), TAG, asm.near(found));
 	// A shape that the site never met may well have the name where the first one has it.
-	asm.load16(TAG, shape, SHAPE_COUNT_OFFSET);
+	asm.load8(TAG, shape, SHAPE_COUNT_OFFSET);
 	asm.branch32("hs", slot, TAG, asm.near(others));
 	asm.load64(temp, shape, SHAPE_PROPERTIES_OFFSET);
 	asm.add64Shifted(temp, temp, slot, Math.log2(SHAPE_PROPERTY_SIZE));
@@ -506,7 +508,7 @@ function rememberedSlot(
 }
 
 /**
- * ROW = the word, counted from where the fields of an object start, at which the shape in T0
+ * ROW = the word, counted from where the fields of an object start, at which the shape at T0
  * has the name of the site at ROW, or zero when the site doesn't know. The site may be of a
  * store, so it only counts a field that can be written. Leaves CELL and T0 alone.
  */
@@ -551,15 +553,15 @@ function siteField(asm: Machine, target: SharedCodeTarget): void {
 	);
 	asm.payload(CELL, RET);
 	asm.load64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
-	asm.and64Immediate(LOADED, LOADED, ~OBJECT_SHAPE_BITS);
+	asm.and64Constant(LOADED, LOADED, ShapeWord.address);
 	const operands = { shape: LOADED, site, slot: ROW, temp: CELL };
 	rememberedSlot(asm, target, operands, false, () => {
 		asm.payload(CELL, RET);
 		asm.add64Immediate(ROW, ROW, OBJECT_COMPACT_FIELDS_OFFSET / KEY_SIZE);
 		asm.load64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
-		asm.and64Immediate(TAG, LOADED, ~OBJECT_RECORDED);
+		asm.and64Constant(TAG, LOADED, ShapeWord.unrecorded);
 		asm.storePair64(TAG, ROW, site, SITE_OWN_SHAPE_OFFSET);
-		asm.branchBit(LOADED, Math.log2(OBJECT_RECORDED), true, asm.near(elsewhere));
+		asm.branchBit(LOADED, OBJECT_RECORDED_BIT, true, asm.near(elsewhere));
 		asm.bind(open);
 		asm.loadIndexed64(RET, CELL, ROW, true);
 		asm.returnFromShared();
@@ -620,6 +622,7 @@ function siteRow(asm: Machine, target: SharedCodeTarget, miss: Label): void {
 	asm.branch32Immediate("ne", ROW, CACHE_MODE_OWN_ACCESSOR_SLOT, miss);
 	openObject();
 	asm.load64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
+	asm.and64Constant(LOADED, LOADED, ShapeWord.state);
 	asm.branch64At("ne", LOADED, site, cache(CACHE_SHAPE_OFFSET), SPARE, miss);
 	asm.load8(ROW, site, cache(CACHE_SLOT_OFFSET));
 	asm.add64Immediate(ROW, ROW, OBJECT_COMPACT_FIELDS_OFFSET / KEY_SIZE);
@@ -656,12 +659,12 @@ function siteChain(asm: Machine, target: SharedCodeTarget, miss: Label): void {
 	asm.payload(CELL, RET);
 	asm.loadPair64(LOADED, ROW, CELL, 0);
 	asm.add64Immediate(CELL, CELL, OBJECT_STORAGE_OFFSET);
-	asm.branchBit(ROW, Math.log2(OBJECT_RECORDED), true, asm.near(recorded));
+	asm.branchBit(ROW, OBJECT_RECORDED_BIT, true, asm.near(recorded));
 	// Only an ordinary object is compact, and another type may have the name in its own way.
 	asm.branchBit(LOADED, deferred, true, miss);
 	// The prototype is at the start of a record, or in its place.
 	asm.bind(opened);
-	asm.and64Immediate(ROW, ROW, ~OBJECT_SHAPE_BITS);
+	asm.and64Constant(ROW, ROW, ShapeWord.address);
 	asm.load64(LOADED, CELL, STORAGE_PROTOTYPE_OFFSET);
 	asm.branch64At("ne", LOADED, site, cache(CACHE_PROTO_OFFSET), SPARE, asm.near(others));
 	asm.load16(CELL, site, cache(CACHE_POLY_COUNT_OFFSET));
@@ -764,13 +767,13 @@ function siteTable(asm: Machine, target: SharedCodeTarget, miss: Label): void {
 	const site = ARGS[3];
 	const ordinary = asm.label();
 	asm.loadPair64(LOADED, ROW, CELL, 0);
-	asm.and64Immediate(ROW, ROW, ~OBJECT_SHAPE_BITS);
+	asm.and64Constant(ROW, ROW, ShapeWord.address);
 	asm.branchClass(RET, CALLABLE_CLASS, true, asm.near(ordinary));
 	asm.lowBits32(TAG, LOADED, 8);
 	asm.branch32Immediate("ne", TAG, heapType.object, miss);
 	asm.bind(ordinary);
 	// The keys of a table don't repeat those of the shape only while that has none.
-	asm.load16(TAG, ROW, SHAPE_COUNT_OFFSET);
+	asm.load8(TAG, ROW, SHAPE_COUNT_OFFSET);
 	asm.branchZero32(TAG, false, miss);
 	const record = Math.log2(OBJECT_STORAGE_RECORD) + 8 * OBJECT_FLAGS_OFFSET;
 	asm.branchBit(LOADED, record, false, miss);

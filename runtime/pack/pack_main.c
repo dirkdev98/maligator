@@ -102,13 +102,15 @@ static_assert(MAL_POC_OBJECT_BORROWS_OFFSET == offsetof(MalObject, inline_payloa
     MAL_POC_OBJECT_BORROWS == MAL_OBJECT_BORROWED_FUNCTION_STORAGE, "mal_poc.h borrowed storage");
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_ARRAY == MAL_HEAP_ARRAY_OBJECT, "mal_poc.h array heap type");
 static_assert(MAL_POC_OBJECT_SHAPE_OFFSET == offsetof(MalObject, shape_word), "mal_poc.h object shape");
-static_assert(MAL_POC_OBJECT_RECORDED == MAL_OBJECT_RECORDED, "mal_poc.h recorded object");
+static_assert(MAL_POC_OBJECT_RECORDED == MAL_OBJECT_RECORDED && MAL_POC_OBJECT_RECORDED >> MAL_POC_OBJECT_RECORDED_BIT == 1, "mal_poc.h recorded object");
 static_assert(MAL_POC_OBJECT_OBSERVED == MAL_OBJECT_OBSERVED, "mal_poc.h observed object");
+static_assert(MAL_POC_OBJECT_LAYOUT_SHIFT == MAL_SHAPE_WORD_BITS, "mal_poc.h object layout");
 static_assert(MAL_POC_OBJECT_FLAGS_OFFSET == offsetof(MalObject, header) + sizeof(MalHeapHeader), "mal_poc.h object flags");
 static_assert(
     MAL_POC_OBJECT_COMPACT_FIELDS_OFFSET == sizeof(MalObject) + sizeof(void *), "mal_poc.h compact fields");
 static_assert(MAL_POC_SYMBOL_PRIVATE_SHAPE_OFFSET == offsetof(MalSymbol, private_shape), "mal_poc.h private name");
 static_assert(MAL_POC_SHAPE_COUNT_OFFSET == offsetof(MalShape, inline_count), "mal_poc.h shape count");
+static_assert(MAL_POC_SHAPE_LAYOUT_OFFSET == offsetof(MalShape, layout), "mal_poc.h shape layout");
 static_assert(MAL_POC_SHAPE_FOR_IN_KEYS_OFFSET == offsetof(MalShape, for_in_keys), "mal_poc.h shape for-in keys");
 static_assert(MAL_POC_SHAPE_PROPERTIES_OFFSET == offsetof(MalShape, props), "mal_poc.h shape properties");
 static_assert(MAL_POC_SHAPE_PROPERTY_SIZE == sizeof(MalShapeProp) && offsetof(MalShapeProp, key) == 0,
@@ -247,7 +249,7 @@ static_assert(MAL_POC_CACHE_PROTOTYPES_OFFSET == offsetof(MalInlineCache, proto_
 static_assert(sizeof(MalPocLayout) == sizeof(MalPocSite), "a layout takes the place of a site");
 static_assert(offsetof(MalPocLayout, cache) == offsetof(MalPocSite, cache), "a layout has the cache of a site");
 static_assert(MAL_POC_LAYOUT_ATTEMPTS_OFFSET == offsetof(MalPocLayout, attempts), "mal_poc.h layout_attempts_offset");
-static_assert(MAL_POC_CACHE_CHILD_OFFSET == offsetof(MalInlineCache, poly_shape[0]), "mal_poc.h cache_child_offset");
+static_assert(MAL_POC_CACHE_CHILD_OFFSET == offsetof(MalInlineCache, child_word), "mal_poc.h cache_child_offset");
 static_assert(MAL_POC_OBJECT_SLOT_CAPACITY_OFFSET == offsetof(MalObject, slot_capacity), "mal_poc.h object_slot_capacity_offset");
 static_assert(MAL_POC_CACHE_MODE_WATCHED_VALUE == MAL_IC_MODE_WATCHED_VALUE, "mal_poc.h cache_mode_watched_value");
 static_assert(MAL_POC_CACHE_MODE_TYPED_ARRAY_LENGTH == MAL_IC_MODE_TYPED_ARRAY_LENGTH, "mal_poc.h typed array length cache mode");
@@ -2157,11 +2159,11 @@ static MalInlineCache *mal_poc_cache(MalPocSite *site) {
     return (MalInlineCache *) site->cache;
 }
 
-/* Lets compiled code answer the site's next access to an object of `shape`. */
+/* Lets compiled code answer the site's next access to an object with the shape of `word`. */
 static inline __attribute__((always_inline)) void mal_poc_note_own_field(
-    MalPocSite *site, const MalShape *shape, u32 slot
+    MalPocSite *site, uptr word, u32 slot
 ) {
-    site->own_shape = shape;
+    site->own_shape = word;
     site->own_field = MAL_POC_OBJECT_COMPACT_FIELDS_OFFSET / sizeof(MalValue) + slot;
 }
 
@@ -2169,14 +2171,14 @@ static inline __attribute__((always_inline)) void mal_poc_note_own_field(
 static inline __attribute__((always_inline)) void mal_poc_note_loaded_field(
     MalPocSite *site, const MalObject *own, u32 slot
 ) {
-    mal_poc_note_own_field(site, (const MalShape *) (own->shape_word & ~MAL_OBJECT_RECORDED), slot);
+    mal_poc_note_own_field(site, own->shape_word & ~MAL_OBJECT_RECORDED, slot);
 }
 
 /* The same for what the site's cache holds, when that is an own field. */
 static void mal_poc_note_cached_field(MalPocSite *site) {
     const MalInlineCache *cache = mal_poc_cache(site);
     if (cache->mode == MAL_IC_MODE_SHAPE && cache->prim_kind == 0 && cache->shape != nullptr)
-        mal_poc_note_own_field(site, cache->shape, cache->slot);
+        mal_poc_note_own_field(site, mal_shape_word(cache->shape), cache->slot);
 }
 
 static inline __attribute__((always_inline)) MalTableEntry *mal_poc_global_data_row(
@@ -2472,7 +2474,7 @@ static __attribute__((noinline)) MalValue mal_poc_get_slow(
     mal_poc_note_cached_field(site);
     // The cache has the shape alone. Without the other bit the site would take the long way to
     // an object that other code depends on for as long as it exists.
-    if (site->own_shape == (const void *) (loaded & ~MAL_OBJECT_OBSERVED)) site->own_shape = (const void *) loaded;
+    if (site->own_shape == (loaded & ~MAL_OBJECT_OBSERVED)) site->own_shape = loaded;
     return value;
 }
 
@@ -3103,7 +3105,7 @@ static void mal_poc_note_define(
     MalShapeAppendPlan plan;
     if (!mal_object_append_plan_init(&plan, before, after, 1)) return;
     *cache = (MalInlineCache) {.shape = before, .mode = MAL_IC_MODE_TRANSITION};
-    cache->poly_shape[0] = after;
+    mal_ic_set_child(cache, after);
 }
 
 MalValue mal_poc_define(MalVm *vm, MalValue target, MalValue key, MalValue value, MalPocSite *site) {
@@ -3290,6 +3292,11 @@ MalValue mal_poc_property_key(MalVm *vm, MalValue object, MalValue key) {
     return MAL_OPERATION_RESULT(mal_vm_op_to_property_key(vm, object, key));
 }
 
+static inline MalShape *mal_poc_keep_literal_shape(MalPocLiteralState *state, MalShape *shape) {
+    state->shape = mal_shape_word(shape);
+    return shape;
+}
+
 static __attribute__((noinline)) MalShape *mal_poc_resolve_literal_shape(
     MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state
 ) {
@@ -3297,10 +3304,10 @@ static __attribute__((noinline)) MalShape *mal_poc_resolve_literal_shape(
     MalShape *shape = root;
     // The empty shape records that this site needs ordered definitions. Redefinitions use
     // the ordinary descriptor and enumeration paths.
-    if (literal->count > MAL_SHAPE_MAX_INLINE_SLOTS) return state->shape = root;
+    if (literal->count > MAL_SHAPE_MAX_INLINE_SLOTS) return mal_poc_keep_literal_shape(state, root);
     for (i32 index = 0; index < literal->count; index++) {
         const MalPocLiteralEntry *entry = &literal->entries[index];
-        if (entry->kind != MAL_POC_LITERAL_DATA) return state->shape = root;
+        if (entry->kind != MAL_POC_LITERAL_DATA) return mal_poc_keep_literal_shape(state, root);
         MalValue value = mal_poc_name_key(vm, &entry->name, &state->keys[index]);
         if (value == 0) return nullptr;
         MalKey key;
@@ -3308,11 +3315,11 @@ static __attribute__((noinline)) MalShape *mal_poc_resolve_literal_shape(
         // The compiler puts index keys last, and those are never part of a shape.
         if (key.kind != MAL_KEY_STRING) break;
         if (mal_shape_find(shape, key, MAL_SHAPE_FIND_DEFINE_OWN) >= 0)
-            return state->shape = root;
+            return mal_poc_keep_literal_shape(state, root);
         shape = mal_shape_add_property(
             shape, key, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
     }
-    return state->shape = shape;
+    return mal_poc_keep_literal_shape(state, shape);
 }
 
 /** Lets compiled code make the next object itself, which has the slots that the compiler gave it. */
@@ -3330,10 +3337,11 @@ static void mal_poc_publish_literal(const MalPocLiteral *literal, MalPocLiteralS
 static __attribute__((noinline)) MalValue mal_poc_object_new_by_definition(
     MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state, const MalValue *values, i32 count
 ) {
-    const i32 shaped = state->shape->inline_count;
+    MalShape *shape = mal_shape_of_word(state->shape);
+    const i32 shaped = shape->inline_count;
     MalValue object;
     if (shaped != 0) {
-        object = mal_vm_create_object_shaped(vm, state->shape, values, (u32) shaped);
+        object = mal_vm_create_object_shaped(vm, shape, values, (u32) shaped);
         if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     } else {
         MalObject *created = mal_object_try_new_reserved(&vm->heap,
@@ -3385,6 +3393,7 @@ static __attribute__((noinline)) MalValue mal_poc_object_new_with_room(
     MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state, const MalValue *values
 ) {
     MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
+    MalShape *shape = mal_shape_of_word(state->shape);
     MalLiteralRoom *room = (MalLiteralRoom *) &state->room;
     const u32 count = (u32) literal->count;
     u32 slots = count + (u32) literal->room;
@@ -3395,15 +3404,15 @@ static __attribute__((noinline)) MalValue mal_poc_object_new_with_room(
     if (lasting && !literal->is_row && room->made < MAL_LITERAL_FIRST_OBJECTS && slots <= MAL_POC_FIRST_EMPTY_SLOTS) {
         const u32 capacity = count == 0 ? MAL_POC_FIRST_EMPTY_SLOTS : slots + MAL_POC_FIRST_MORE_SLOTS;
         object = mal_object_try_new_first(
-            &vm->heap, prototype, state->shape, values, count, (u8) slots, (u8) capacity, room);
+            &vm->heap, prototype, shape, values, count, (u8) slots, (u8) capacity, room);
     } else {
         if (room->slots > slots) slots = room->slots;
         else mal_poc_publish_literal(literal, state);
-        if (slots == count && count != 0) return mal_vm_create_object_shaped(vm, state->shape, values, count);
+        if (slots == count && count != 0) return mal_vm_create_object_shaped(vm, shape, values, count);
         object = count == 0
             ? mal_object_try_new_reserved(&vm->heap, prototype, (u8) slots)
             : mal_object_try_new_shaped_reserved(
-                &vm->heap, prototype, state->shape, values, count, (u8) slots);
+                &vm->heap, prototype, shape, values, count, (u8) slots);
     }
     if (object == nullptr) {
         mal_vm_throw_allocation_error(vm);
@@ -3418,7 +3427,7 @@ MalValue mal_poc_object_new(
     MAL_POC_HELPER_VECTOR(vm, object, values, count);
     mal_poc_stress_effect(vm);
     if (count != literal->count) abort();
-    MalShape *shape = state->shape;
+    MalShape *shape = mal_shape_of_word(state->shape);
     if (__builtin_expect(shape == nullptr, 0)) {
         shape = mal_poc_resolve_literal_shape(vm, literal, state);
         if (shape == nullptr) return MAL_VALUE_UNDEFINED;
@@ -7648,7 +7657,7 @@ static const MalShape *mal_poc_shape_after(
     const MalInlineCache *cache = (const MalInlineCache *) site->cache;
     if (cache->mode == MAL_IC_MODE_TRANSITION && cache->shape == shape &&
         (prototype == nullptr || mal_ic_transition_serves(cache, prototype))) return cache->poly_shape[0];
-    bool present = site->own_shape == shape || (cache->mode == MAL_IC_MODE_SHAPE && cache->shape == shape);
+    bool present = site->own_shape == mal_shape_word(shape) || (cache->mode == MAL_IC_MODE_SHAPE && cache->shape == shape);
     return present ? shape : nullptr;
 }
 

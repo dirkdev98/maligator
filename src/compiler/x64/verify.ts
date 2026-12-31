@@ -12,6 +12,7 @@ import {
 	SymbolBinding,
 	SymbolType,
 } from "../elf.ts";
+import { isLayoutSymbol } from "../layout-symbols.ts";
 import { verifyPositions } from "../positions.ts";
 import { HELPER_SYMBOLS } from "../runtime-operations.ts";
 import { VerificationError } from "../verify-ssa.ts";
@@ -184,7 +185,11 @@ export function verifyX64Object(bytes: Uint8Array, expected: X64ObjectExpectatio
 		if (index < image.firstGlobal !== local) fail(`symbol ${name} out of order`);
 		if (section === 0) {
 			if (local) fail(`undefined local ${name}`);
-			if (!ELF_HELPERS.has(name) && !expected.references.has(name))
+			if (
+				!ELF_HELPERS.has(name) &&
+				!expected.references.has(name) &&
+				!isLayoutSymbol(name)
+			)
 				fail(`unresolvable reference to ${name}`);
 			continue;
 		}
@@ -876,6 +881,9 @@ function verifyCode(
 					operation = FUNCTION_INDEX_READ;
 				else if (field < 0 || field > limit)
 					relocationError = `PC32 at ${offset} points outside ${name}`;
+			} else if (type === RelocationType.abs32) {
+				if (!isLayoutSymbol(name) || addend !== 0)
+					relocationError = `32 at ${offset} is not the value of a layout`;
 			} else relocationError = `relocation type ${type} in code`;
 			if (relocationError !== undefined) return;
 			if (relocated[offset] === 0) relocationCount++;
@@ -932,7 +940,11 @@ function verifyCode(
 			)
 				branches.push(at, decoder.target);
 			if (type !== 0) linked++;
-		}
+		} else if (
+			decoder.opcode === Opcode.aluImm32 &&
+			relocated[next - 4] === RelocationType.abs32
+		)
+			linked++;
 		// A call without a relocation stays in the function.
 		const local = decoder.opcode === Opcode.call && relocated[field] === 0;
 		frame.check(at, next, decoder, local ? Math.max(0, decoder.target) : -1);

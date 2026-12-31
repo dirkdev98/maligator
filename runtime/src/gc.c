@@ -2081,8 +2081,7 @@ MAL_GC_RACY_READER static bool mal_gc_trace_object_racy(MalGcThreadContext *ctx,
     MalObject prefix;
     u64 prefix_word = *(const volatile u64 *) object;
     memcpy(&prefix, &prefix_word, sizeof(prefix_word));
-    const MalShape *shape = (const MalShape *)
-        (mal_gc_racy_pointer(&object->shape_word) & ~MAL_OBJECT_SHAPE_BITS);
+    const MalShape *shape = mal_shape_of_word(mal_gc_racy_pointer(&object->shape_word));
     uptr word = mal_gc_racy_pointer(object + 1);
     const MalValue *elements = nullptr;
     u32 element_count = 0;

@@ -17,16 +17,19 @@ function cellsOf(ir: FamilyIr) {
 	};
 }
 
-/** The cells of the method `use` of a class whose instances have `x` and `y`. */
+/**
+ * The cells of the method `use` of a class whose instances have `x` and `y`. No code says in
+ * which order they get those, or the accesses would share a proof of that instead.
+ */
 function cellsIn(method: string) {
 	const { ir } = planUse(
 		{
 			"main.js": `class Point {
-					constructor() { this.x = 1; this.y = 2 }
+					constructor(fields) { for (const [name, value] of fields) this[name] = value }
 					noted(value) { return value }
 					${method}
 				}
-				export const point = new Point()`,
+				export const point = new Point([["x", 1], ["y", 2]])`,
 		},
 		{ keepCalls: true },
 	);
@@ -112,15 +115,5 @@ test("a cell is rejected as a value", () => {
 	const result = ir.op.indexOf(Op.Return);
 	expect(() => verifySsa({ ...ir, a: ir.a.with(result, cells[0]!) })).toThrow(
 		"as a value",
-	);
-});
-
-test("a second cell of one value is rejected", () => {
-	const { ir, cells } = cellsIn(
-		"use(from) { const x = from.x + this.x; this.noted(x); return x + from.y + this.y }",
-	);
-	const [first, second] = cells;
-	expect(() => verifySsa({ ...ir, a: ir.a.with(second!, ir.a[first!]!) })).toThrow(
-		"which no access can read again",
 	);
 });

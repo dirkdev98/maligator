@@ -48,11 +48,11 @@ typedef struct MalSymbol {
         MalString *description;
 
         /**
-         * Of a private name: a shape whose property `private_entry_hint - 1` it keys, or null.
+         * Of a private name: the word of a shape whose property `private_entry_hint - 1` it keys, or zero.
          * Whoever sets the hint sets this with it, and machine code goes by the pair. A
          * shape lives as long as its heap.
          */
-        const struct MalShape *private_shape;
+        uptr private_shape;
     };
 } MalSymbol;
 
@@ -74,12 +74,10 @@ MalString *mal_symbol_description(const MalSymbol *symbol);
  */
 MalSymbol *mal_symbol_new_private(MalHeap *heap);
 
-/** Remembers where a private name was found: in `shape`, or in a table without one. */
-static inline void mal_symbol_set_private_hint(
-    MalSymbol *symbol, const struct MalShape *shape, u32 hint
-) {
+/** Remembers where a private name was found: in the shape of `shape_word`, or in a table without one. */
+static inline void mal_symbol_set_private_hint(MalSymbol *symbol, uptr shape_word, u32 hint) {
     symbol->private_entry_hint = hint;
-    symbol->private_shape = shape;
+    symbol->private_shape = shape_word;
 }
 
 /**

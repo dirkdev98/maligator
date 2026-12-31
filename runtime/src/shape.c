@@ -7,6 +7,7 @@
 #include "./heap_string.h"
 #include "./heap_symbol.h"
 #include "./isolate.h"
+#include "./layout.h"
 #include "./value.h"
 #include "./perf_stats.h"
 
@@ -73,7 +74,7 @@ static MalShapeTransition *mal_shape_new_child(
     if (node == nullptr) abort();
     node->shape = (MalShape) {
         .header = {.type = MAL_HEAP_SHAPE, .storage = MAL_HEAP_STORAGE_DYNAMIC},
-        .inline_count = count,
+        .inline_count = (u8) count,
         .owns_props = owns_props,
         .tree_root = parent->tree_root,
         .props = list->rows,
@@ -571,6 +572,7 @@ MalShape *mal_shape_add_property(MalShape *shape, MalKey key, u8 attrs) {
     MalShape *child = transition->child;
 
     child->append_parent = shape;
+    child->layout = mal_layout_after(shape, key, attrs);
     transition->key = key.value;
     transition->attrs = attrs;
     transition->kind = MAL_SHAPE_TRANSITION_ADD;

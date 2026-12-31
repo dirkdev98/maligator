@@ -12,7 +12,7 @@ import type {
 	FamilySummary,
 } from "../../src/compiler/analyzed-module.ts";
 import { emitFamily } from "../../src/compiler/compile.ts";
-import type { TargetOptions } from "../../src/compiler/compile.ts";
+import type { EmittedFamily, TargetOptions } from "../../src/compiler/compile.ts";
 import { CompileError } from "../../src/compiler/diagnostics.ts";
 import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
 import type { CallTarget, FamilyInputs, ProgramFacts } from "../../src/compiler/facts.ts";
@@ -22,6 +22,7 @@ import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import type { ModuleRole } from "../../src/compiler/graph.ts";
 import { familyIr } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
+import { numberLayouts } from "../../src/compiler/layout-symbols.ts";
 import { planFamily } from "../../src/compiler/plan.ts";
 import type { FamilyPlan, PlanOptions } from "../../src/compiler/plan.ts";
 import {
@@ -29,7 +30,7 @@ import {
 	reachedUses,
 	selectInstallers,
 } from "../../src/driver/image/installers.ts";
-import { installerTableObject } from "../../src/driver/link.ts";
+import { installerTableObject, layoutObject } from "../../src/driver/link.ts";
 import { readPack } from "../../src/driver/pack.ts";
 import type { RuntimePack } from "../../src/driver/pack.ts";
 
@@ -142,7 +143,7 @@ export function mapTargets(
 export class ProgramHarness {
 	readonly #pack: RuntimePack;
 	readonly #keyOf: KeyFunction;
-	readonly #objects = new Map<string, Uint8Array>();
+	readonly #emitted = new Map<string, EmittedFamily>();
 	readonly #directory = mkdtempSync(path.join(tmpdir(), "mal-compiler-program-"));
 	#builds = 0;
 
@@ -196,23 +197,26 @@ export class ProgramHarness {
 		if (program.diagnostics.length > 0) throw new CompileError(program.diagnostics);
 		const objects: Array<{ name: string; bytes: Uint8Array }> = [];
 		const emitted: Array<string> = [];
+		const layouts: Array<ReadonlyArray<string>> = [];
 		for (const module of modules.values()) {
 			for (const summary of module.outline.families) {
-				const found = familyInputs(
+				const known = familyInputs(
 					module.outline,
 					summary,
 					false,
 					programScope(program),
 				)!.inputs;
-				const inputs = withoutCopies(found, options.staysCalled ?? (() => false));
+				const inputs = withoutCopies(known, options.staysCalled ?? (() => false));
 				const { id, role } = module.outline;
 				const key = this.#keyOf(id, role, summary, inputs, target);
-				let object = this.#objects.get(key);
-				if (!object) {
-					object = emitFamily(module, summary.name, inputs, target).object;
-					this.#objects.set(key, object);
+				let found = this.#emitted.get(key);
+				if (!found) {
+					found = emitFamily(module, summary.name, inputs, target);
+					this.#emitted.set(key, found);
 					emitted.push(`${id}#${summary.name}`);
 				}
+				const { object } = found;
+				if (found.layouts !== undefined) layouts.push(found.layouts);
 				objects.push({
 					name: `${id}#${summary.name}`,
 					bytes: options.mapFamily?.(object.slice(), summary) ?? object,
@@ -237,6 +241,10 @@ export class ProgramHarness {
 		objects.push({
 			name: "installers",
 			bytes: installerTableObject(this.#pack, installers),
+		});
+		objects.push({
+			name: "layouts",
+			bytes: layoutObject(this.#pack, numberLayouts(layouts)),
 		});
 		const build = path.join(this.#directory, `build-${++this.#builds}`);
 		const inputs = objects.map((object, index) => {

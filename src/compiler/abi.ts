@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 170;
+export const PACK_ABI_VERSION = 171;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
 export const DelegateResult = {
@@ -596,19 +596,35 @@ export const OBJECT_EXTERNAL_STORAGE = 1 << 14;
 /** The byte of an object whose value says that a function borrows its definition's properties. */
 export const OBJECT_BORROWS_OFFSET = 7;
 export const OBJECT_BORROWS = 255;
-/** An object's shape word: its shape, with `OBJECT_SHAPE_BITS` below that. */
+/** An object's shape word: its shape, with the number of its layout and `OBJECT_STATE` above that. */
 export const OBJECT_SHAPE_OFFSET = 8;
 /**
  * Set in the shape word of an object that has a storage record. Without it the prototype and
  * the shape's fields are in the cell, and the object has no other properties but those that
  * its heap type has in its own way.
  */
-export const OBJECT_RECORDED = 1;
+export const OBJECT_RECORDED_BIT = 63;
+export const OBJECT_RECORDED = 1n << BigInt(OBJECT_RECORDED_BIT);
 /** Set in the shape word of an object whose writes other code has to know of. */
-export const OBJECT_OBSERVED = 2;
-export const OBJECT_SHAPE_BITS = OBJECT_RECORDED | OBJECT_OBSERVED;
-/** `MalShape`'s u16 count of properties, and its `MalShapeProp` rows, which begin with the key. */
+export const OBJECT_OBSERVED = 1n << 62n;
+/** Where the shape word has the number of the object's layout, which `MalShape` has as well. */
+export const OBJECT_LAYOUT_SHIFT = 48;
+/** Where the number of the layout and the state bits above it are, as a halfword. */
+export const OBJECT_LAYOUT_OFFSET = OBJECT_SHAPE_OFFSET + OBJECT_LAYOUT_SHIFT / 8;
+/**
+ * The parts of a shape word by what they keep. What a cache has is the address alone, and what
+ * a site has of an own field, or a private name of itself, is a word with the layout.
+ */
+export const ShapeWord = {
+	address: (1n << BigInt(OBJECT_LAYOUT_SHIFT)) - 1n,
+	recorded: (1n << BigInt(OBJECT_LAYOUT_SHIFT)) - 1n + OBJECT_RECORDED,
+	state: (1n << BigInt(OBJECT_LAYOUT_SHIFT)) - 1n + OBJECT_RECORDED + OBJECT_OBSERVED,
+	layout: OBJECT_OBSERVED - 1n,
+	unrecorded: OBJECT_RECORDED - 1n,
+} as const;
+/** `MalShape`'s u8 count of properties, and its `MalShapeProp` rows, which begin with the key. */
 export const SHAPE_COUNT_OFFSET = 4;
+export const SHAPE_LAYOUT_OFFSET = 6;
 export const SHAPE_PROPERTIES_OFFSET = 8;
 export const SHAPE_PROPERTY_SIZE = 16;
 /** The byte of a row whose bit `SHAPE_ACCESSOR_BIT` says that the property has no value. */
@@ -728,12 +744,12 @@ export const CACHE_SIZE = 72;
 export const CHAIN_ROWS_BITS = 12;
 export const CHAIN_ROWS_SPREAD = 0x9e3779b97f4a7c15n;
 /**
- * A store that gives an object of the row's shape its next field, with the shape at
- * `CACHE_CHILD_OFFSET`. It goes for the prototype at `CACHE_OBJECT_OFFSET` and for those at
- * `CACHE_PROTOTYPES_OFFSET`.
+ * A store that gives an object of the row's shape its next field, which has the slot at
+ * `CACHE_SLOT_OFFSET`, and with that the shape word at `CACHE_CHILD_OFFSET`. It goes for the
+ * prototype at `CACHE_OBJECT_OFFSET` and for those at `CACHE_PROTOTYPES_OFFSET`.
  */
 export const CACHE_MODE_TRANSITION = 8;
-export const CACHE_CHILD_OFFSET = 32;
+export const CACHE_CHILD_OFFSET = 16;
 export const CACHE_PROTOTYPES_OFFSET = 40;
 /** `MalArrayObject`'s dense elements, the u32 count of leading dense slots, and flags. */
 export const ARRAY_ELEMENTS_OFFSET = 24;
@@ -1129,4 +1145,7 @@ export const VM_WORDS: ReadonlyArray<bigint> = [
 	BigInt(STATIC_CLASS_HIGH) << 48n,
 	Value.false,
 	CALLABLE_LOW,
+	ShapeWord.address,
+	ShapeWord.recorded,
+	ShapeWord.state,
 ];

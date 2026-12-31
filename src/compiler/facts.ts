@@ -43,6 +43,7 @@ import type { ImportResolver } from "./graph.ts";
 import { BINARY_OPERATORS, numberText, Op, runtimeCell } from "./ir.ts";
 import type { Signature } from "./ir.ts";
 import type { KindEntry } from "./kind-entry.ts";
+import type { ExpectedLayout } from "./layouts.ts";
 import { ignoresNamespaceReceiver, namespaceRequired } from "./module-graph.ts";
 import type { GraphLinks, MemberResolver, SealedGraph } from "./module-graph.ts";
 import {
@@ -1724,6 +1725,8 @@ export interface FamilyInputs {
 	/** The `TypedArrayKind` its module expects in places it takes elements from, by `placeOf`. */
 	readonly views?: ReadonlyArray<readonly [place: string, kind: number]>;
 	readonly preparedViewCallbacks?: ReadonlyArray<readonly [string, CopyableBody]>;
+	/** Where the objects that it gets most likely have their fields. */
+	readonly layouts?: ReadonlyArray<ExpectedLayout>;
 	readonly constants: ReadonlyArray<ConstantInput>;
 	readonly objects?: ReadonlyArray<ObjectInput>;
 	readonly moduleReads?: ReadonlyArray<ModuleReadInput>;
@@ -1941,6 +1944,9 @@ export function familyInputs(
 	const views = module.viewsOf(
 		module.families.get(summary.entry?.family ?? summary.name)!,
 	);
+	const layouts = module.layoutsOf(
+		module.families.get(summary.entry?.family ?? summary.name)!,
+	);
 	const aliases =
 		summary.name === MODULE_BODY ? (solved?.aliasesOf?.(outline.id) ?? []) : [];
 	const viewCallbacks =
@@ -1957,6 +1963,7 @@ export function familyInputs(
 		...(second?.entry!.iteratorNext ? { iteratorNext: second.symbol } : {}),
 		...(views.length === 0 ? {} : { views }),
 		...(viewCallbacks === undefined ? {} : { preparedViewCallbacks: viewCallbacks }),
+		...(layouts.length === 0 ? {} : { layouts }),
 		...(summary.importMeta && scope?.importMeta
 			? { importMeta: scope.importMeta(outline) }
 			: {}),

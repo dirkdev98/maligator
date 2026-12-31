@@ -189,6 +189,39 @@ describe.skipIf(!patchesMachO)("watch patches the previous executable", () => {
 		});
 	});
 
+	test("an edit that adds fields in another order is patched and runs like Node", async () => {
+		const track = (fields: string) => `class Track {
+	constructor(n) { ${fields} }
+}
+export function lengthOf(n) {
+	const track = new Track(n);
+	let sum = 0;
+	for (let turn = 0; turn < 3; turn++) sum += track.end * 10 - track.start + track.gap;
+	return sum;
+}
+`;
+		const target = sourceProject({
+			"main.js": `import { lengthOf } from "./lib.js";
+console.log(lengthOf(Number(process.argv[2])));
+`,
+			"lib.js": track("this.start = n; this.end = 4; this.gap = 1;"),
+		});
+		await withWatch(target, pack, async (watcher) => {
+			const report = await save(
+				watcher,
+				target,
+				"lib.js",
+				track("this.gap = 1; this.end = 4; this.start = n;"),
+			);
+			expect(report.publication.path, report.publication.because).toBe("patch");
+			expect(observations(target.output)).toEqual(nodeObservations(target));
+		});
+		requireBuild("production build", build(target, pack));
+		const clean = cleanCopy(target);
+		requireBuild("clean build", build(clean, pack));
+		expect(executableDigest(target)).toBe(executableDigest(clean));
+	});
+
 	const shortSites = siteModule("temperature: ");
 	const moreSites = siteModule(
 		"temperature: ",

@@ -17,6 +17,7 @@ import { maligatorCacheDirectory } from "../cache-root.ts";
 import { HELPERS, Value } from "../compiler/abi.ts";
 import { ENTRY_SYMBOL } from "../compiler/graph.ts";
 import { Op, OPERAND_SHAPE, OperandColumn } from "../compiler/ir.ts";
+import { numberLayouts } from "../compiler/layout-symbols.ts";
 import { NODE_HOST_MODULES } from "../compiler/node-host.ts";
 import {
 	portableImageHeader,
@@ -32,7 +33,7 @@ import {
 	intlDataTable,
 	resolveIntlData,
 } from "../driver/intl-data.ts";
-import { constantObject } from "../driver/link.ts";
+import { constantObject, layoutObject } from "../driver/link.ts";
 import { intactLinker } from "../driver/linker.ts";
 import { readPack } from "../driver/pack.ts";
 import type { RuntimePack } from "../driver/pack.ts";
@@ -128,6 +129,7 @@ export function prepareRunner(
 	const staging = mkdtempSync(path.join(root, `.${key}.${process.pid}.`));
 	const entry = path.join(staging, "fixture-entry.o");
 	const locales = path.join(staging, "locale-data.o");
+	const layouts = path.join(staging, "layouts.o");
 	function compile(name: string, header: string) {
 		writeFileSync(path.join(staging, "portable_ops.h"), header);
 		const object = path.join(staging, "runner.o");
@@ -189,7 +191,9 @@ export function prepareRunner(
 				...(fixtureEntry === undefined ? [] : [entry]),
 				...(intl === undefined ? [] : [locales]),
 				archive,
-				...(pack.runtimeCompiler === undefined ? [] : [pack.runtimeCompiler.archive]),
+				...(pack.runtimeCompiler === undefined
+					? []
+					: [layouts, pack.runtimeCompiler.archive]),
 				...pack.linkInputs,
 				...pack.linkArgs,
 				...(toolchain.sdk === undefined
@@ -210,10 +214,16 @@ export function prepareRunner(
 				locales,
 				constantObject(pack, INTL_DATA_SYMBOL, intlDataTable(pack.directory, intl)),
 			);
+		if (pack.runtimeCompiler !== undefined)
+			writeFileSync(
+				layouts,
+				layoutObject(pack, numberLayouts([pack.runtimeCompiler.layouts])),
+			);
 		if (fullHeader !== undefined) compile(fullRunnerName, fullHeader);
 		compile("runner", header);
 		if (fixtureEntry !== undefined) rmSync(entry);
 		rmSync(locales, { force: true });
+		rmSync(layouts, { force: true });
 		try {
 			renameSync(staging, directory);
 		} catch (error) {

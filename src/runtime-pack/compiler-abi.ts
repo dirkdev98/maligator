@@ -101,6 +101,13 @@ const coroutineFrame = expressions({
 });
 
 const TABLES: Readonly<Record<string, (member: string) => string | undefined>> = {
+	ShapeWord: expressions({
+		address: "((uptr) 1 << MAL_SHAPE_WORD_BITS) - 1",
+		recorded: "(((uptr) 1 << MAL_SHAPE_WORD_BITS) - 1) | MAL_OBJECT_RECORDED",
+		state: "(((uptr) 1 << MAL_SHAPE_WORD_BITS) - 1) | MAL_OBJECT_STATE_BITS",
+		layout: "~MAL_OBJECT_STATE_BITS",
+		unrecorded: "~MAL_OBJECT_RECORDED",
+	}),
 	ArrayIterationMethod: prefixed("MAL_ARRAY_ITERATION_"),
 	BinaryCode: prefixed("MAL_POC_", {
 		shiftLeft: "SHL",
@@ -271,6 +278,8 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	CLOSURE_STATE_SIZE: "sizeof(MalPocClosureState)",
 	SITE_SIZE: "sizeof(MalPocSite)",
 	KEY_SIZE: "sizeof(MalValue)",
+	OBJECT_LAYOUT_OFFSET:
+		"offsetof(MalObject, shape_word) + MAL_POC_OBJECT_LAYOUT_SHIFT / 8",
 	SHAPE_PROPERTY_ATTRIBUTES_OFFSET: "offsetof(MalShapeProp, attrs)",
 	SHAPE_WRITABLE_BIT: "__builtin_ctz(MAL_PROPERTY_WRITABLE)",
 	SHAPE_ACCESSOR_BIT: "__builtin_ctz(MAL_PROPERTY_ACCESSOR)",

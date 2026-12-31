@@ -164,11 +164,14 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_OBJECT_BORROWS_OFFSET 7
 #define MAL_POC_OBJECT_BORROWS 255
 #define MAL_POC_OBJECT_SHAPE_OFFSET 8
-/* In the shape word: whether the object has a `MalObjectStorage`, and whether other code depends on it. */
-#define MAL_POC_OBJECT_RECORDED 1
-#define MAL_POC_OBJECT_OBSERVED 2
-#define MAL_POC_OBJECT_SHAPE_BITS (MAL_POC_OBJECT_RECORDED | MAL_POC_OBJECT_OBSERVED)
+/* In the shape word: whether the object has a `MalObjectStorage`, whether other code depends on it,
+ * and the number of the layout that its shape starts with. */
+#define MAL_POC_OBJECT_RECORDED_BIT 63
+#define MAL_POC_OBJECT_RECORDED (1ull << 63)
+#define MAL_POC_OBJECT_OBSERVED (1ull << 62)
+#define MAL_POC_OBJECT_LAYOUT_SHIFT 48
 #define MAL_POC_SHAPE_COUNT_OFFSET 4
+#define MAL_POC_SHAPE_LAYOUT_OFFSET 6
 #define MAL_POC_SHAPE_PROPERTIES_OFFSET 8
 #define MAL_POC_SHAPE_PROPERTY_SIZE 16
 #define MAL_POC_SHAPE_FOR_IN_KEYS_OFFSET 32
@@ -290,7 +293,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_CACHE_MODE_WATCHED_VALUE 15
 #define MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET 76048
 #define MAL_POC_CACHE_MODE_TRANSITION 8
-#define MAL_POC_CACHE_CHILD_OFFSET 32
+#define MAL_POC_CACHE_CHILD_OFFSET 16
 #define MAL_POC_CACHE_PROTOTYPES_OFFSET 40
 
 /*
@@ -564,15 +567,15 @@ typedef struct MalPocName {
  * for the access. The string is an atom and the cached shapes are immortal, both for
  * the life of the isolate's VM, so a site needs no root.
  *
- * `own_shape` is a shape that has the name as an own data property, writable when the
- * site stores, and `own_field` where that field is in a compact object, in words from
+ * `own_shape` is the word of a shape that has the name as an own data property, writable when
+ * the site stores, and `own_field` where that field is in a compact object, in words from
  * its start. A site that loads adds MAL_POC_OBJECT_OBSERVED for an object that has it.
  * This holds for as long as the shape exists, whatever happens to the cache, so it is
  * replaced but never cleared.
  */
 typedef struct MalPocSite {
     union {
-        const void *own_shape;
+        uintptr_t own_shape;
         uint64_t ancestry_misses;
     };
     union {
@@ -631,7 +634,8 @@ typedef struct MalPocLiteral {
 
 /* Per-isolate state for a literal. Shapes belong to the same heap. */
 typedef struct MalPocLiteralState {
-    struct MalShape *shape;
+    /* The shape word of its objects. */
+    uintptr_t shape;
     /* The first word of an object of that shape, without its mark. Zero until the shape is
      * known, and for good when the shape does not hold every entry. */
     uint64_t header;

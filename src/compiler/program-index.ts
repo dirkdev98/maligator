@@ -40,11 +40,14 @@ import type { ExportScope, ReadKey } from "./exports.ts";
 import { decodeConstant } from "./facts.ts";
 import { COMMONJS_WRAPPER } from "./graph.ts";
 import { cellSlot } from "./ir.ts";
+import { solveLayouts } from "./layouts.ts";
+import type { ExpectedLayout } from "./layouts.ts";
 import { moduleDataKey, moduleDataPrimitive } from "./module-data.ts";
 import type { ProgramWork } from "./program-work.ts";
 import { file } from "./value-flow.ts";
 import type { Place as FlowPlace, FunctionFlow, Uses, ValueFlow } from "./value-flow.ts";
 import { solveViews } from "./view-places.ts";
+import { isPlaceOfModule } from "./views.ts";
 
 /** What the declarations of a module store, for candidates that generated code checks. */
 export interface ModuleStores {
@@ -79,6 +82,9 @@ export interface ModuleFlow {
 	readonly computesRequires: boolean;
 }
 
+/** Functions whose copies `layoutsOf` looks into. */
+const MOST_COPIED = 16;
+
 /**
  * What follows from one outline, whatever the program holds. All but the names of its
  * families is found by the first question about it, in any order, as each part is a pure
@@ -96,6 +102,7 @@ export class ModuleView {
 	#flow: ModuleFlow | undefined;
 	#changed: ReadonlySet<string> | undefined;
 	#views: ReturnType<typeof solveViews<FamilySummary>> | undefined;
+	#layouts: ReturnType<typeof solveLayouts<FamilySummary>> | undefined;
 
 	constructor(outline: ModuleOutline) {
 		const families = new Map<string, FamilySummary>();
@@ -144,6 +151,48 @@ export class ModuleView {
 			this.calleeOf(request),
 		);
 		return this.#views(family);
+	}
+
+	/**
+	 * The objects that a family most likely gets, with where they have their fields. A copy of
+	 * a function brings the values along that this one reads.
+	 */
+	layoutsOf(family: FamilySummary): ReadonlyArray<ExpectedLayout> {
+		const copied = new Set([family]);
+		for (const { calls } of copied)
+			for (const request of calls?.requests ?? []) {
+				if (request.kept === true || copied.size > MOST_COPIED) continue;
+				const callee = this.families.get(this.calleeOf(request) ?? "");
+				if (callee?.calls?.copy !== undefined) copied.add(callee);
+			}
+		if (![...copied].some(({ calls }) => calls?.layouts?.uses !== undefined)) return [];
+		this.#layouts ??= solveLayouts(this.outline.families, {
+			objectOf: (origins) => this.#resolver.objectOf(this, origins),
+			functionOf: (origins) => this.#functionOf(origins),
+			parentOf: (name) => {
+				const parent = this.stores.parents.get(name);
+				return parent === undefined ? undefined : this.#functionOf([parent]);
+			},
+		});
+		const expected = new Map<string, ExpectedLayout>();
+		for (const each of copied)
+			for (const found of this.#layouts(each)) {
+				// Its own parameters aren't those of the function that copies it.
+				const { place, layout } = found;
+				const known =
+					each === family || place === undefined || isPlaceOfModule(place)
+						? found
+						: { layout };
+				expected.set(`${known.place ?? ""}\n${layout}`, known);
+			}
+		// A place without an order only keeps a layout away from what comes from there.
+		const found = [...expected.values()];
+		return found.some(({ layout }) => layout !== "") ? found : [];
+	}
+
+	#functionOf(origins: ReadonlyArray<Origin>): string | undefined {
+		const found = this.#resolver.functionOf(this, origins);
+		return found?.module === this ? found.family : undefined;
 	}
 
 	#indexStores(): ModuleStores {
@@ -684,8 +733,13 @@ export class Resolver {
 
 	/** The object an origin leads to in its own module, by the shortest path to it. */
 	placeOf(module: ModuleView, origin: Origin): Origin | undefined {
+		return this.objectOf(module, [origin]);
+	}
+
+	/** The one object of its own module that all the origins of a value lead to. */
+	objectOf(module: ModuleView, origins: ReadonlyArray<Origin>): Origin | undefined {
 		this.#steps = 0;
-		const place = onlyPlace(this.#walk(module, [origin]));
+		const place = onlyPlace(this.#walk(module, origins));
 		return place?.module === module ? place.origin : undefined;
 	}
 

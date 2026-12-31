@@ -36,11 +36,12 @@ const SLOPPY_THIS = runtime("sloppyThis");
 /** What gives the code of a constructor the instance that it makes, besides `this`. */
 const INSTANCES: ReadonlySet<number> = new Set([
 	runtime("superConstruct"),
+	runtime("superConstructIterable"),
 	runtime("superConstructSpread"),
 	runtime("requireThis"),
 ]);
 /** Per call: the operand that its first argument is. */
-const FIRST_ARGUMENT: ReadonlyMap<number, number> = new Map([
+export const FIRST_ARGUMENT: ReadonlyMap<number, number> = new Map([
 	[Op.Call, 0],
 	[Op.CallValue, 0],
 	[Op.CallMethod, 1],
@@ -60,16 +61,30 @@ export function isOnInstance(ir: FamilyIr, operand: number): boolean {
 }
 
 /**
+ * The name that a call gets right after the instance, or -1: tools that rewrite class fields
+ * leave `defineProperty(this, "name", value)`.
+ */
+export function nameAfterInstance(ir: FamilyIr, call: number): number {
+	const { op, a, b, c, operands } = ir;
+	const argument = FIRST_ARGUMENT.get(op[call]!);
+	if (argument === undefined) return -1;
+	const end = b[call]! + c[call]!;
+	for (let at = b[call]! + argument + 1; at < end; at++)
+		if (op[operands[at]!] === Op.String && isOnInstance(ir, operands[at - 1]!))
+			return a[operands[at]!]!;
+	return -1;
+}
+
+/**
  * How many fields the code of a constructor gives its instances, by names of its own. One
  * that only some of them get counts too, and so does a name that a call gets right after the
- * instance: tools that rewrite class fields leave `defineProperty(this, "name", value)`.
+ * instance.
  */
 export function namedFieldsOf(ir: FamilyIr): number {
-	const { op, a, b, c, operands, names } = ir;
+	const { op, a, b, operands, names } = ir;
 	const fields = new Set<string | number>();
 	for (let index = 0; index < ir.length; index++) {
 		const code = op[index]!;
-		const argument = FIRST_ARGUMENT.get(code);
 		if (code === Op.SetNamed || code === Op.SetNamedSloppy) {
 			if (isOnInstance(ir, a[index]!)) fields.add(names[b[index]!]!);
 		} else if (code === Op.Runtime) {
@@ -77,13 +92,9 @@ export function namedFieldsOf(ir: FamilyIr): number {
 			const [object, key] = [operands[b[index]!]!, operands[b[index]! + 1]!];
 			if (!isOnInstance(ir, object)) continue;
 			fields.add(op[key] === Op.String ? names[a[key]!]! : index);
-		} else if (argument !== undefined) {
-			const end = b[index]! + c[index]!;
-			for (let at = b[index]! + argument + 1; at < end; at++) {
-				const name = operands[at]!;
-				if (op[name] === Op.String && isOnInstance(ir, operands[at - 1]!))
-					fields.add(names[a[name]!]!);
-			}
+		} else {
+			const name = nameAfterInstance(ir, index);
+			if (name >= 0) fields.add(names[name]!);
 		}
 	}
 	return Math.min(fields.size, MAX_SHAPED_FIELDS);

@@ -101,6 +101,11 @@ export function placeOf(ir: FamilyIr, value: number): string | undefined {
 	}
 }
 
+/** Whether a place is the same one for every function of the module. */
+export function isPlaceOfModule(place: string): boolean {
+	return place.startsWith(ViewPlace.member) || place.startsWith(ViewPlace.cell);
+}
+
 /** The typed array that a method call gives another one of the same kind for, if it is one. */
 export function keepsKind(ir: FamilyIr, call: number): number | undefined {
 	if (ir.op[call] !== Op.CallMethod) return undefined;

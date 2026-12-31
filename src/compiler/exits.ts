@@ -41,6 +41,8 @@ export interface Exit {
 	readonly collects: boolean;
 	/** Code of the program may run during the call and change every object it reaches. */
 	readonly reenters: boolean;
+	/** The call itself may change a binding or a property. */
+	readonly writes: boolean;
 	/**
 	 * The runtime polls for a collection once that code returned to it, or no poll could
 	 * collect then. Otherwise the function that makes the call has to, as it returns.
@@ -73,6 +75,7 @@ function exitFromRow(row: OperationRow): Exit {
 	return {
 		collects,
 		reenters,
+		writes: (row.effects & Effect.writes) !== 0,
 		polls: row.polls,
 		rooted: row.rooted ?? false,
 		traces: row.traces ?? (reenters || row.exception !== "never"),

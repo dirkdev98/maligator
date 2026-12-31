@@ -100,7 +100,7 @@ typedef struct MalObject {
      * or constructor more than its `slot_capacity`.
      */
     u8 inline_payload_eights;
-    /** The shape, with `MAL_OBJECT_SHAPE_BITS` below it. See `mal_object_shape`. */
+    /** The shape, with its layout number and the state of the object above it. See `mal_object_shape`. */
     uptr shape_word;
 } MalObject;
 
@@ -109,32 +109,37 @@ typedef struct MalObject {
  * the shape is in the cell, and the prototype too. No shape with a field is that of a deferred
  * object, which has no room for a new one either.
  */
-#define MAL_OBJECT_RECORDED ((uptr) 1)
+#define MAL_OBJECT_RECORDED ((uptr) 1 << 63)
 /**
  * Set for an object that other code depends on: a prototype, a watched or locked built-in, and
  * one whose own data a guard watches. Only the last has no flag for it, and it loses the bit at
  * its first change, which clears the guard.
  */
-#define MAL_OBJECT_OBSERVED ((uptr) 2)
-/** One comparison of the word with a shape proves to compiled code that none of them is set. */
-#define MAL_OBJECT_SHAPE_BITS (MAL_OBJECT_RECORDED | MAL_OBJECT_OBSERVED)
+#define MAL_OBJECT_OBSERVED ((uptr) 1 << 62)
+/**
+ * Compiled code compares the word with the one of a shape, or the bits above the shape with the
+ * numbers of some layouts. Either proves that none of these is set, as no number comes near them.
+ */
+#define MAL_OBJECT_STATE_BITS (MAL_OBJECT_RECORDED | MAL_OBJECT_OBSERVED)
+
+static_assert(MAL_LAYOUT_LIMIT <= MAL_OBJECT_OBSERVED >> MAL_SHAPE_WORD_BITS, "layout numbers reach the state");
 
 static inline MalShape *mal_object_shape(const MalObject *object) {
-    return (MalShape *) (object->shape_word & ~MAL_OBJECT_SHAPE_BITS);
+    return mal_shape_of_word(object->shape_word);
 }
 
 /** Whether the object has the shape, its fields are in its cell and no other code depends on it. */
 static inline bool mal_object_has_plain_shape(const MalObject *object, const MalShape *shape) {
-    return object->shape_word == (uptr) shape;
+    return mal_shape_word_state(object->shape_word) == (uptr) shape;
 }
 
 /** The word of a new object that nothing depends on yet. */
 static inline uptr mal_object_shape_word(const MalShape *shape, MalObjectStorageKind storage_kind) {
-    return (uptr) shape | (storage_kind < MAL_OBJECT_EMBEDDED ? 0 : MAL_OBJECT_RECORDED);
+    return mal_shape_word(shape) | (storage_kind < MAL_OBJECT_EMBEDDED ? 0 : MAL_OBJECT_RECORDED);
 }
 
 static inline void mal_object_set_shape(MalObject *object, const MalShape *shape) {
-    object->shape_word = (uptr) shape | (object->shape_word & MAL_OBJECT_SHAPE_BITS);
+    object->shape_word = mal_shape_word(shape) | (object->shape_word & MAL_OBJECT_STATE_BITS);
 }
 
 /** Whether a change of the object has more to do than the change. */

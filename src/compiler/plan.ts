@@ -60,6 +60,7 @@ import {
 import type { FamilyIr, PositionTable, Signature } from "./ir.ts";
 import { makeBirthsLate } from "./late-births.ts";
 import { makeObjectsLate } from "./late-objects.ts";
+import { proveLayouts } from "./layout-proofs.ts";
 import {
 	callNamed,
 	constantNamed,
@@ -405,7 +406,12 @@ function planPreparedFamily(
 	const switched = narrowSwitches(versioned);
 	const narrowed = keepLoops
 		? switched
-		: openReceivers(pollCountedLoops(shareBounds(shareViews(switched))));
+		: openReceivers(
+				proveLayouts(
+					pollCountedLoops(shareBounds(shareViews(switched))),
+					inputs.layouts ?? [],
+				),
+			);
 	if (narrowed !== ir) lap("suspend");
 	ir = narrowed;
 	if (ir !== verified) {

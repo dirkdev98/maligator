@@ -174,7 +174,7 @@ console.log(use(7), other(7), given({ start: 1, end: "2", size: 3 }), noise())
 				{
 					change: "a caller whose object lacks a field",
 					files: { "measure.js": measuring("p.size * p.start", "{ start: i }", 2) },
-					emitted: ["measure.js#use"],
+					emitted: ["measure.js#measure", "measure.js#measure:fields", "measure.js#use"],
 				},
 				{
 					change: "an object that it saves",

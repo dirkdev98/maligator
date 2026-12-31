@@ -1,25 +1,27 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import { STRING_BUILTINS } from "./builtins.ts";
-import { dominates, immediateDominators } from "./dominators.ts";
-import { isConstant, mayThrow, Op, takesCell, toGraph } from "./ir.ts";
+import { dominates } from "./dominators.ts";
+import { firstBlock, homeFinder, MIN_ACCESSES } from "./homes.ts";
+import { isConstant, Op, takesCell, toGraph } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { RUNTIME } from "./runtime-operations.ts";
 import { kindsByOperation } from "./types.ts";
 import { Type } from "./value-types.ts";
 import { dataViewMethod } from "./views.ts";
 
-/**
- * The accesses that a `Cell` needs for each time that it runs. It takes as long as the test
- * that it saves one access, so the first pays for it, and it holds a register or a slot for
- * as long as they go on, which the rest has to pay for.
- */
-const MIN_ACCESSES = 1.5;
-
 /** What a block has before anything else. */
-const STARTS_BLOCK: ReadonlySet<number> = new Set([Op.Phi, Op.Exception, Op.Param]);
+export const STARTS_BLOCK: ReadonlySet<number> = new Set([
+	Op.Phi,
+	Op.Exception,
+	Op.Param,
+]);
 
 /** What stays right behind the operation that it reads. */
-const FOLLOWS: ReadonlySet<number> = new Set([Op.GuessNumber, Op.IsEmpty, Op.Element]);
+export const FOLLOWS: ReadonlySet<number> = new Set([
+	Op.GuessNumber,
+	Op.IsEmpty,
+	Op.Element,
+]);
 
 /** The accesses on `this`, whose reads are all of one value, go by this instead of one. */
 const RECEIVER = -1;
@@ -40,7 +42,7 @@ function mayOpen(ir: FamilyIr, value: number): boolean {
 }
 
 /** Whether a read is of a method that its call may know without looking at a shape. */
-function mayKnowMethod(ir: FamilyIr, read: number): boolean {
+export function mayKnowMethod(ir: FamilyIr, read: number): boolean {
 	const name = ir.names[ir.b[read]!]!;
 	return (
 		name === "push" ||
@@ -69,6 +71,8 @@ export function openReceivers(ir: FamilyIr): FamilyIr {
 		if (!takesCell(ir, index)) continue;
 		if (ir.op[index] === Op.GetNamed && mayKnowMethod(ir, index)) continue;
 		const value = ir.a[index]!;
+		// One with a proof needs no look of its own.
+		if (ir.op[value] === Op.Layout) continue;
 		const key = ir.op[value] === Op.This ? RECEIVER : value;
 		const known = served.get(key);
 		if (known === undefined) served.set(key, [index]);
@@ -85,43 +89,7 @@ export function openReceivers(ir: FamilyIr): FamilyIr {
 
 	const analysis = FamilyAnalysis.begin(ir, "optimize");
 	const { blockOf, dominators } = analysis;
-	const forest = analysis.loops;
-	const { predecessorStart } = analysis.predecessors;
-	const parents = immediateDominators(dominators);
-	const depthOf = (block: number) => {
-		let depth = 0;
-		for (let loop = forest?.innermost[block] ?? 0; loop !== 0; depth++)
-			loop = forest!.parent[loop - 1]!;
-		return depth;
-	};
-	const endOf = (block: number) => ir.blockStart[block + 1]! - 1;
-	const returns = (block: number) =>
-		ir.op[endOf(block)] === Op.Return || ir.op[endOf(block)] === Op.Throw;
-	/**
-	 * How often a block runs for each time that the one right above it does: four times for
-	 * what a loop repeats, and next to nothing for a handler. Of the sides of a branch, the one
-	 * that leaves the function or the loop is the rare one, and two that go on are as likely.
-	 */
-	const turnsOf = (block: number) => {
-		const above = parents[block]!;
-		const inner = depthOf(above);
-		const turns = 4 ** (depthOf(block) - inner);
-		if (turns < 1 || predecessorStart[block + 1]! - predecessorStart[block]! !== 1)
-			return turns;
-		const end = endOf(above);
-		if (ir.op[end] === Op.Check) return ir.c[end] === block ? turns / 16 : turns;
-		if (ir.op[end] !== Op.Branch) return turns;
-		const other = ir.b[end] === block ? ir.c[end]! : ir.b[end]!;
-		const leaves = returns(block);
-		if (leaves === (returns(other) || depthOf(other) < inner)) return turns / 2;
-		return leaves ? turns / 4 : turns;
-	};
-	/** The block that a value is first in: not the one of a call that threw. */
-	const firstBlock = (value: number) => {
-		const block = blockOf[value]!;
-		const end = ir.blockStart[block + 1]! - 1;
-		return ir.op[end] === Op.Check && mayThrow(ir.op[value]!) ? ir.b[end]! : block;
-	};
+	const homeOf = homeFinder(ir, analysis);
 	/**
 	 * Whether an access comes right after one to the same value, which leaves the object open
 	 * for it with or without a `Cell`. Each `this` is a value of its own, so none does.
@@ -136,59 +104,10 @@ export function openReceivers(ir: FamilyIr): FamilyIr {
 			ir.a[before] === ir.a[access]
 		);
 	};
-	// Per block under the top one that may have the `Cell` of a value: how often it runs for
-	// each time that one does, and how many accesses run with it.
-	const runs = new Map<number, number>();
-	const reads = new Map<number, number>();
-	// Those blocks, each behind the one above it.
-	const under: Array<number> = [];
 	const found: Array<{ key: number; before: number; inside: Array<number> }> = [];
 	for (const [key, accesses] of served) {
-		let top = blockOf[accesses[0]!]!;
-		for (const access of accesses)
-			while (!dominates(dominators, top, blockOf[access]!)) top = parents[top]!;
-		// Not in what runs again without making the value again: there one `Cell` is for all
-		// turns, and the accesses of all of them pay for it.
-		const from = key === RECEIVER ? 0 : firstBlock(key);
-		const least = depthOf(from);
-		while (top !== from && depthOf(top) > least) top = parents[top]!;
-		runs.clear();
-		reads.clear();
-		runs.set(top, 1);
-		under.length = 0;
-		for (const access of accesses) {
-			if (key !== RECEIVER && follows(access)) continue;
-			const own = blockOf[access]!;
-			const known = under.length;
-			for (let block = own; !runs.has(block); block = parents[block]!) {
-				runs.set(block, 0);
-				under.push(block);
-			}
-			for (let left = known, right = under.length - 1; left < right; left++, right--)
-				[under[left], under[right]] = [under[right]!, under[left]!];
-			for (let at = known; at < under.length; at++) {
-				const block = under[at]!;
-				runs.set(block, runs.get(parents[block]!)! * turnsOf(block));
-			}
-			reads.set(own, (reads.get(own) ?? 0) + runs.get(own)!);
-		}
-		for (let at = under.length - 1; at >= 0; at--) {
-			const above = parents[under[at]!]!;
-			reads.set(above, (reads.get(above) ?? 0) + (reads.get(under[at]!) ?? 0));
-		}
-		// Where it saves most: a block further down leaves out the accesses beside it, and
-		// runs less often for the ones that it has.
-		let home = -1;
-		let saved = 0;
-		for (const [block, read] of reads) {
-			const own = runs.get(block)!;
-			if (depthOf(block) > least) continue;
-			if (read < MIN_ACCESSES * own || read - own < saved) continue;
-			if (read - own === saved && home >= 0 && !dominates(dominators, block, home))
-				continue;
-			home = block;
-			saved = read - own;
-		}
+		const from = key === RECEIVER ? 0 : firstBlock(ir, analysis, key);
+		const home = homeOf(accesses, from, (access) => key === RECEIVER || !follows(access));
 		if (home < 0) continue;
 		// As early as its block has the value, and not where the first access is. Whatever keeps
 		// the `Cell` has the one of an earlier call until then, and for as long as the calls

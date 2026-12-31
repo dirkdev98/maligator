@@ -76,6 +76,7 @@ for (const [bytes, ops] of [
 			Op.MethodRead,
 			Op.NextPoll,
 			Op.Cell,
+			Op.Layout,
 		],
 	],
 	[64, [Op.BuiltinCall, Op.Fields]],

@@ -85,15 +85,20 @@ typedef struct MalShapeProps {
     MalShapeProp rows[];
 } MalShapeProps;
 
+/** How many layouts of a program can have a number, which starts at one. */
+#define MAL_LAYOUT_LIMIT 4096
+
 struct MalShape {
     MalHeapHeader header;
-    u16 inline_count;
+    u8 inline_count;
     /** Whether `Object.keys` made a list for this shape already, so the next one keeps it. */
     bool keys_listed : 1;
     /** Whether the `MalShapeProps` of `props` go when this shape does. */
     bool owns_props : 1;
     /** A layout-stable answer about its inline properties only. */
-    MalShapeThenStatus then_status;
+    MalShapeThenStatus then_status : 2;
+    /** The longest of the program's layouts that its properties start with. See `layout.h`. */
+    u16 layout;
     /** The rows of a `MalShapeProps`; null for an empty shape. */
     MalShapeProp *props;
     MalShapeTransitionIndex *transition_index;
@@ -107,6 +112,23 @@ struct MalShape {
 };
 
 static_assert(sizeof(MalShape) <= 64, "MalShape outgrew its 64-byte layout budget");
+
+/** The bits of an address in a shape word, which has the number of the shape's layout above them. */
+#define MAL_SHAPE_WORD_BITS 48
+
+static inline uptr mal_shape_word(const MalShape *shape) {
+    return (uptr) shape | (uptr) shape->layout << MAL_SHAPE_WORD_BITS;
+}
+
+/** A word without the number of the layout, for a comparison with a shape that may be null. */
+static inline uptr mal_shape_word_state(uptr word) {
+    return word & ~((uptr) (MAL_LAYOUT_LIMIT - 1) << MAL_SHAPE_WORD_BITS);
+}
+
+/** The shape of a word, whatever else that says of an object. */
+static inline MalShape *mal_shape_of_word(uptr word) {
+    return (MalShape *) (word & (((uptr) 1 << MAL_SHAPE_WORD_BITS) - 1));
+}
 
 /** Initialize/free the transition tree owned by `heap`. */
 void mal_shape_heap_init(MalHeap *heap);
