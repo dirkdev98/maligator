@@ -37,17 +37,22 @@ import { callsCharCodeAt, likelyView } from "./views.ts";
 /** The operations of loops, with those around them, that may be emitted again. */
 const MAX_LOOP = 400;
 /** Of a loop, for each of its steps that becomes arithmetic on Numbers. */
-const MAX_PER_STEP = 25;
-/** The least steps for which a function without a loop is emitted again. */
-const MIN_STEPS = 4;
-/** The code of such a function, for each of its steps. */
+const MAX_PER_STEP = 36;
+/**
+ * The steps from which one loop of a function may be emitted again whatever the function has
+ * left to grow, and the operations of that loop. Such a loop does most of the work of its
+ * function, as that of a parser or an encoder does.
+ */
+const MANY_STEPS = 10;
+const MAX_LOOP_OF_MANY = 1000;
+/** The code of a function without a loop that is emitted again, for each of its steps. */
 const MAX_BYTES_PER_STEP = 600;
 /** How often the search for chains goes over the function before it gives up. */
 const MAX_ROUNDS = 8;
 
 /** Whether a function without a loop that has so many steps does little else, and may be emitted again. */
 function fitsWhole(ir: FamilyIr, growth: Growth, steps: number): boolean {
-	if (steps < MIN_STEPS) return false;
+	if (steps === 0) return false;
 	const limit = Math.min(growth.bytes, MAX_BYTES_PER_STEP * steps);
 	let bytes = 0;
 	for (let index = 0; index < ir.length && bytes <= limit; index++)
@@ -247,12 +252,8 @@ function outermost(
  */
 export function guessNumbers(ir: FamilyIr, growth: Growth): FamilyIr {
 	const looping = hasLoop(ir);
-	const minimum = looping ? 1 : MIN_STEPS;
 	let steps = 0;
-	if (
-		countOf(ir, FamilyFlag.conversions) >= minimum &&
-		(looping || ir.name !== MODULE_BODY)
-	)
+	if (countOf(ir, FamilyFlag.conversions) > 0 && (looping || ir.name !== MODULE_BODY))
 		for (let index = 0; index < ir.length; index++) {
 			if (ir.op[index] === Op.Add || computes(ir, index)) steps++;
 			if (looping && steps > 0) break;
@@ -483,8 +484,12 @@ function chooseSites(analysis: FamilyAnalysis, growth: Growth): Array<Site> {
 		}
 	}
 	let left = Math.min(growth.operations, MAX_LOOP);
+	let most = MAX_LOOP_OF_MANY;
 	for (const [header, size] of [...sizes].sort(([one], [other]) => one - other)) {
-		if (size <= Math.min(left, MAX_PER_STEP * gains.get(header)!)) left -= size;
+		const gained = gains.get(header)!;
+		if (size > MAX_PER_STEP * gained) sizes.delete(header);
+		else if (size <= left) left -= size;
+		else if (gained >= MANY_STEPS && size <= most) most = 0;
 		else sizes.delete(header);
 	}
 	return sites.filter(({ block }) => sizes.has(outermost(loops, block)));

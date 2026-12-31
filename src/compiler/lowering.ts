@@ -510,6 +510,7 @@ const FORWARDING_CONSTRUCTIONS: ReadonlyMap<
 ]);
 const KEEP_SLOTS = runtime("keepSlots");
 const INSTANCE_OF = runtime("instanceOf");
+const REQUIRE_DESTRUCTURABLE = runtime("requireDestructurable");
 const HAS_PROPERTY = runtime("hasProperty");
 const ENUMERATED_READ = runtime("enumeratedRead");
 const COPY_CONTEXT = runtime("copyContext");
@@ -738,6 +739,8 @@ interface Body {
 	readonly entries: ReadonlyMap<number, number>;
 	/** The strings that only name a cell in the error that assigning it may throw. */
 	readonly cellNames: ReadonlySet<number>;
+	/** The strings that only the error of a destructuring names, which the path to it makes. */
+	readonly messageNames: ReadonlySet<number>;
 	/** By the operation that joins the halves of a rotated value, which leaves those without code. */
 	readonly rotations: ReadonlyMap<number, Rotation>;
 	/** Those halves. */
@@ -882,6 +885,22 @@ function isOnlyText(
 	return true;
 }
 
+/** Whether a string is only in the message of the error that a destructuring may throw. */
+function isOnlyInMessage(
+	ir: FamilyIr,
+	index: number,
+	{ userStart, users }: UseIndex,
+): boolean {
+	const end = userStart[index + 1]!;
+	if (ir.op[index] !== Op.String || userStart[index] === end) return false;
+	for (let use = userStart[index]!; use < end; use++) {
+		const user = users[use]!;
+		if (ir.op[user] !== Op.Runtime || ir.a[user] !== REQUIRE_DESTRUCTURABLE) return false;
+		if (ir.operands[ir.b[user]!] === index) return false;
+	}
+	return true;
+}
+
 /** Whether an operation only reads or moves the record of an iteration, which then needs no object. */
 function stepsIterator(ir: FamilyIr, index: number): boolean {
 	return (
@@ -928,7 +947,7 @@ function stepsBoxed(ir: FamilyIr, index: number): boolean {
 }
 
 function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
-	const { uses } = analysis;
+	const { uses, speculativeTypes: types } = analysis;
 	const { userStart, users } = uses;
 	const alloc = analysis.scratch;
 	const numericUse = alloc.uint8(ir.length);
@@ -939,6 +958,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 	const patterns: Array<number> = [];
 	const steps: Array<number> = [];
 	const cellNames = new Set<number>();
+	const messageNames = new Set<number>();
 	const rotations = new Map<number, Rotation>();
 	const halves = new Set<number>();
 	const markNumeric = (value: number) => {
@@ -948,7 +968,12 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 		const op = ir.op[index]!;
 		const reads = userStart[index + 1]! - userStart[index]!;
 		if (stepsBoxed(ir, index)) steps.push(index);
-		else if (NUMERIC_USER[op] !== 0) forEachValueOperand(ir, index, markNumeric);
+		else if (op === Op.StrictEq || op === Op.StrictNe) {
+			// Next to a value of any kind, a Number is compared as it was kept.
+			const [left, right] = [ir.a[index]!, ir.b[index]!];
+			if (types[right] === Type.number) markNumeric(left);
+			if (types[left] === Type.number) markNumeric(right);
+		} else if (NUMERIC_USER[op] !== 0) forEachValueOperand(ir, index, markNumeric);
 		if (
 			(isComparison(op) ||
 				(op === Op.Runtime &&
@@ -980,6 +1005,10 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 				: RegClass.general;
 		if (isOnlyText(ir, index, uses)) {
 			cellNames.add(index);
+			located[index] = RegClass.none;
+		}
+		if (isOnlyInMessage(ir, index, uses)) {
+			messageNames.add(index);
 			located[index] = RegClass.none;
 		}
 		if (op === Op.Runtime && ir.a[index] === ITERATOR_GENERATOR_CALL) {
@@ -1055,6 +1084,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 		iterators,
 		entries,
 		cellNames,
+		messageNames,
 		rotations,
 		halves,
 		analysis,
@@ -3376,6 +3406,18 @@ function encode<Relocation>(
 	/** Puts a boxed value in a register that the caller names, such as an argument's. */
 	const readInto = (to: General, value: number, doubleTemp = D3) =>
 		asm.move64(to, readBoxed(value, to, doubleTemp));
+	/** RET = the string at `index`, which its site doesn't have yet. */
+	const internString = (index: number) => {
+		const offset = sites.offsets.get(index)!;
+		if (isShared(shared.string)) {
+			callShared(shared.string, (to) =>
+				asm.constant32(to, (offset - sites.strings.offset) / NAME_SIZE),
+			);
+			return;
+		}
+		stateAddress(ARG2, sites.state.get(index)!);
+		callHelper(HELPERS.string, (to) => siteAddress(to, offset));
+	};
 	const storeArguments = (start: number, count: number) => {
 		for (let entry = 0; entry < count; entry++)
 			asm.storeFrame(readBoxed(ir.operands[start + entry]!, T0), vectorWord(entry));
@@ -3433,6 +3475,7 @@ function encode<Relocation>(
 		start: number,
 		count: number,
 		leaves = false,
+		isStored = false,
 	) => {
 		const { symbol, passes } = nativeCall(code);
 		const pass = (to: General, argument: number) => {
@@ -3446,7 +3489,7 @@ function encode<Relocation>(
 			for (let argument = 1; argument < count; argument++)
 				pass(ARGS[argument + 1]!, argument);
 		} else {
-			storeArguments(start, count);
+			if (!isStored) storeArguments(start, count);
 			firstArg = (to) => asm.constant32(to, code);
 			asm.frameAddress(ARG2, vectorBase);
 			asm.constant32(ARG3, count);
@@ -5026,9 +5069,9 @@ function encode<Relocation>(
 				asm.bind(notNumber);
 				constantResult(op === Op.StrictNe);
 			};
-			const integer = isInt32(a) ? a : isInt32(b) ? b : -1;
-			const other = integer === a ? b : a;
-			if (integer >= 0 && current.rep[other] === BOXED && mayBeInt32(other)) {
+			const isWord = (value: number) =>
+				isInt32(value) || (current.rep[value] === BOXED && mayBeInt32(value));
+			if (isWord(a) && isWord(b)) {
 				const notInt32 = asm.label();
 				finishInt32(a, b, notInt32);
 				asm.bind(done);
@@ -9613,7 +9656,9 @@ function encode<Relocation>(
 	 * it was, behind the guard that asked for that kind, it was something else.
 	 */
 	const likelyKind = (index: number): number => {
-		const kind = guessesElements ? likelyView(ir, index) : -1;
+		// What a store finds decides nothing after it, so that one can always count on the place.
+		const kind =
+			guessesElements || ir.op[index] !== Op.GetElement ? likelyView(ir, index) : -1;
 		const loops = analysis.loops?.innermost;
 		if (kind < 0 || loops === undefined) return kind;
 		const { blockOf } = analysis;
@@ -10864,7 +10909,7 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.String: {
-				const offset = sites.offsets.get(index)!;
+				if (body.messageNames.has(index)) return;
 				const key = sites.state.get(index)!;
 				const slow = asm.label();
 				const done = asm.label();
@@ -10881,14 +10926,7 @@ function encode<Relocation>(
 				asm.bind(done);
 				shared.string.sites++;
 				laterAt(slow, () => {
-					if (isShared(shared.string)) {
-						callShared(shared.string, (to) =>
-							asm.constant32(to, (offset - sites.strings.offset) / NAME_SIZE),
-						);
-					} else {
-						stateAddress(ARG2, key);
-						callHelper(HELPERS.string, (to) => siteAddress(to, offset));
-					}
+					internString(index);
 					resultBoxed(index, RET);
 					asm.jump(done);
 				});
@@ -11137,8 +11175,19 @@ function encode<Relocation>(
 					asm.sub64(T1, from, TAG);
 					asm.branch64Immediate("ls", T1, 1, nullish);
 					asm.bind(done);
+					for (const text of ir.operands.subarray(b + 1, b + c))
+						if (body.messageNames.has(text)) shared.string.sites++;
 					laterAt(nullish, () => {
-						callRuntime(index, a, b, c);
+						// A call for one of the names may take the register that has the value.
+						asm.storeFrame(from, vectorWord(0));
+						for (let entry = 1; entry < c; entry++) {
+							const text = ir.operands[b + entry]!;
+							if (body.messageNames.has(text)) {
+								internString(text);
+								asm.storeFrame(RET, vectorWord(entry));
+							} else asm.storeFrame(readBoxed(text, T0), vectorWord(entry));
+						}
+						callRuntime(index, a, b, c, false, true);
 						asm.jump(done);
 					});
 					return;

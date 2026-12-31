@@ -67,7 +67,7 @@ test.each<readonly [string, source: string]>([
 	["starts over from a string", loop('sum = i & 1 ? sum + rows[i] : "none"')],
 	[
 		"does much else for each sum",
-		loop(`sum += rows[i]; ${"call(rows[i].from, rows[i].to); ".repeat(12)}`),
+		loop(`sum += rows[i]; ${"call(rows[i].from, rows[i].to); ".repeat(20)}`),
 	],
 	[
 		"asked what it computes with",
@@ -90,7 +90,6 @@ test("a function without a loop that mostly computes takes what it is given for 
 });
 
 test.each([
-	["computes little", "export function use(a, b) { return (a - b) * a }"],
 	["does much else", straight("call(a.from, a.to); ".repeat(9))],
 	["builds a string", 'export function use(a, b) { return "" + a + b + a + b + a }'],
 ])("a function without a loop that %s takes nothing for a Number", (_, source) => {
