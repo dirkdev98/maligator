@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { beforeAll, expect } from "vitest";
 import { requireBuild } from "../../bench/poc/scaling/harness.ts";
 import type { TraceDocument } from "../../bench/poc/scaling/harness.ts";
+import { LIMITS } from "../../src/compiler/limits.ts";
 import { buildCleanControl, buildProduct } from "./control-testing.ts";
 import { build, cleanCopy, preparedPack, sourceProject } from "./support.ts";
 import type { Project } from "./support.ts";
@@ -46,8 +47,14 @@ export function rebuild(
 ) {
 	return requireBuild(step, build(project, pack, args));
 }
-/** A call keeps a function from being copied into its callers. */
+/** Declares what `mark` calls. */
 export const kept = "function mark() {}\n";
+/**
+ * Keeps a function that starts with it and computes anything from being copied into its
+ * callers: that is more than one which always makes calls may have. With more of them it can
+ * get too large for an entry that takes Numbers.
+ */
+export const mark = "mark();".repeat(LIMITS.standard.calling);
 
 export function expectPrinted(
 	project: Project,

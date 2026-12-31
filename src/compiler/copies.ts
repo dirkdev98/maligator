@@ -49,6 +49,7 @@ import {
 	PLACED_POSITIONS,
 	positionRow,
 	READ_CONTEXT,
+	successors,
 	toGraph,
 } from "./ir.ts";
 import type {
@@ -114,7 +115,10 @@ export interface CopySizes {
 	/** The bytes that one may add when it lacks paths of its function. */
 	readonly partialBytes: { readonly once: number; readonly repeated: number };
 	/** How many operations a body may have that makes calls of its own. */
-	readonly calling: { readonly once: number; readonly repeated: number };
+	readonly calling: {
+		readonly always: number;
+		readonly seldom: { readonly once: number; readonly repeated: number };
+	};
 	/** How many operations a body may have that runs a function which its call makes. */
 	readonly running: number;
 	/** How many operations of the usual size such bodies and those functions may add together. */
@@ -127,10 +131,22 @@ export function copySizes(limits: LimitsProfile): CopySizes {
 		repeated: limits.copy,
 		convertingBytes: limits.copyConverting,
 		partialBytes: { once: limits.copyPartialOnce, repeated: limits.copyPartial },
-		calling: { once: limits.callingOnce, repeated: limits.calling },
+		calling: {
+			always: limits.calling,
+			seldom: { once: limits.callingSeldomOnce, repeated: limits.callingSeldom },
+		},
 		running: limits.running,
 		runningGrowth: limits.runningGrowth,
 	};
+}
+
+/** How many operations a body may have that makes calls, by whether a loop repeats the call of it. */
+function mostCalling(
+	{ calling: { always, seldom } }: CopySizes,
+	calling: keyof CopySizes["calling"],
+	isRepeated: boolean,
+): number {
+	return calling === "always" ? always : seldom[isRepeated ? "repeated" : "once"];
 }
 
 /** What a body costs where it is copied. */
@@ -206,8 +222,11 @@ export interface CopyableBody extends Size {
 	 * such a body: the copy then runs that function without an object for it.
 	 */
 	readonly runs?: ParameterSet;
-	/** It makes calls of its own, which cost it nothing more in a copy than in its function. */
-	readonly calling?: true;
+	/**
+	 * It makes calls of its own, which cost it nothing more in a copy than in its function:
+	 * always, as far as this knows, or seldom, when it can return without them.
+	 */
+	readonly calling?: keyof CopySizes["calling"];
 	/** What its calls reach by the row that each reports, once `inputs` are in place. */
 	readonly within?: ReadonlyArray<readonly [row: number, reached: ResolvedTargets]>;
 	/** Per row: lines after the origin's line, then the 1-based column. */
@@ -867,7 +886,7 @@ function asksOf(
 
 /** The paths that a function offers, or undefined when no call of it can gain by a copy. */
 function copyableBody(
-	{ paths, size, vector, params, runs }: Offered,
+	{ paths, size, vector, params, runs, calling }: Offered,
 	/** The function, when that has other paths. */
 	leaves: FamilyIr | undefined,
 	positions: PositionTable,
@@ -909,7 +928,7 @@ function copyableBody(
 	const short =
 		runs === undefined
 			? shortFor(size, leaves !== undefined, isLinked, largest)
-			: runs === 0 && size.operations > largest.calling.once
+			: calling !== undefined && size.operations > mostCalling(largest, calling, false)
 				? "repeated"
 				: undefined;
 	// What its arguments don't make shorter is of no use to any call.
@@ -928,7 +947,7 @@ function copyableBody(
 			: { leaves: true as const, ...makersOf(paths, leaves) }),
 		...(paths.op.includes(Op.CaptureRead) ? { captures: true as const } : {}),
 		...(runs ? { runs } : {}),
-		...(runs === 0 ? { calling: true as const } : {}),
+		...(calling === undefined ? {} : { calling }),
 		...(members.length === 0 ? {} : { members }),
 		positions: rows.entries.flatMap((row) => [
 			positions.rows[2 * row]!,
@@ -962,6 +981,7 @@ interface Offered {
 	readonly vector: ArgumentReads | undefined;
 	readonly params: number;
 	readonly runs?: ParameterSet;
+	readonly calling?: keyof CopySizes["calling"];
 }
 
 /** The calls that find out which function they load. */
@@ -976,7 +996,7 @@ function isAsking(op: number): boolean {
  */
 function runningPaths(
 	ir: FamilyIr,
-	{ calling, running, repeated }: CopySizes,
+	sizes: CopySizes,
 	isPassed: boolean,
 ): Offered | undefined {
 	const { params } = ir;
@@ -996,11 +1016,30 @@ function runningPaths(
 	if (vector !== undefined || bodyRejection(ir, vector, isRun) !== undefined)
 		return undefined;
 	const size = sizeOf(ir, headOf(ir), undefined, false);
-	const longest = Math.max(calling.once, calling.repeated);
-	const most = runs !== 0 ? running : isPassed ? Math.max(repeated, longest) : longest;
-	return size.operations > most
-		? undefined
-		: { paths: ir, size, vector: undefined, params, runs };
+	const offered = { paths: ir, size, vector: undefined, params, runs };
+	if (runs !== 0) return size.operations > sizes.running ? undefined : offered;
+	const calling = returnsWithout(ir, isRun) ? "seldom" : "always";
+	const most = Math.max(mostCalling(sizes, calling, true), isPassed ? sizes.repeated : 0);
+	return size.operations > most ? undefined : { ...offered, calling };
+}
+
+/** Whether a function can return without an operation that `isCall` names. */
+function returnsWithout(ir: FamilyIr, isCall: (index: number) => boolean): boolean {
+	const seen = new Uint8Array(ir.blocks);
+	seen[0] = 1;
+	const reached = [0];
+	for (const block of reached) {
+		const last = ir.blockStart[block + 1]! - 1;
+		let index = ir.blockStart[block]!;
+		while (index <= last && !isCall(index)) index++;
+		if (index <= last) continue;
+		if (ir.op[last] === Op.Return) return true;
+		for (const next of successors(ir, block)) {
+			if (seen[next] === 0) reached.push(next);
+			seen[next] = 1;
+		}
+	}
+	return false;
 }
 
 /** The parameters that a function calls, and does nothing else with that needs a function. */
@@ -1541,7 +1580,7 @@ export function chooseCopies(
 					copy.runs !== undefined
 						? largest.running
 						: copy.calling
-							? largest.calling[isRepeated(at) ? "repeated" : "once"]
+							? mostCalling(largest, copy.calling, isRepeated(at))
 							: isLong && isRepeated(at)
 								? largest.repeated
 								: largest.once;

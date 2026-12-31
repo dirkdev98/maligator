@@ -6,10 +6,10 @@ import {
 	scalar_empty,
 	scalar_float,
 	scalar_float32,
+	scalar_from_high,
 	scalar_high,
 	scalar_i32,
 	scalar_last,
-	scalar_nan,
 	scalar_not,
 	scalar_scale,
 	scalar_sum_u8,
@@ -88,22 +88,29 @@ check(
 	"float parameters round through their C width",
 );
 
+// The upper half of a NaN can look like the class of any other value.
 const result = new Float64Array(1);
-result[0] = scalar_nan();
-check(
-	new DataView(result.buffer).getUint32(4, true) === 0x7ff80000,
-	"floating results canonicalize NaN before native storage",
-);
 const input = new Float64Array(1);
-new DataView(input.buffer).setBigUint64(0, 0xfff8123400000042n, true);
-check(
-	scalar_high(input[0]!) === 0x7ff80000,
-	"floating arguments canonicalize NaN before C",
-);
-check(
-	scalar_high(scalar_nan()) === 0x7ff80000,
-	"native floating chains preserve boundary canonicalization",
-);
+for (let top = 0xfff0; top <= 0xffff; top++) {
+	const high = top * 0x10000 + 0x1234;
+	const given = scalar_from_high(high);
+	check(typeof given === "number" && given !== given, "floating results are numbers");
+	result[0] = scalar_from_high(high);
+	check(
+		new DataView(result.buffer).getUint32(4, true) === 0x7ff80000,
+		"floating results canonicalize NaN before native storage",
+	);
+	new DataView(input.buffer).setUint32(4, high, true);
+	check(
+		scalar_high(input[0]!) === 0x7ff80000,
+		"floating arguments canonicalize NaN before C",
+	);
+	check(
+		scalar_high(scalar_from_high(high)) === 0x7ff80000,
+		"native floating chains preserve boundary canonicalization",
+	);
+	check(Number.isNaN(scalar_at(input, 0)), "elements that C reads are numbers");
+}
 scalar_touch(19);
 check(scalar_last() === 19, "void scalar calls preserve C state");
 const first = scalar_u64(9007199254740993n);

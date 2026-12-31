@@ -8,7 +8,7 @@ uint8_t scalar_u8(uint8_t value);
 bool scalar_not(bool value);
 double scalar_float(double value);
 float scalar_float32(float value);
-double scalar_nan(void);
+double scalar_from_high(uint32_t high);
 uint32_t scalar_high(double value);
 uint64_t scalar_u64(uint64_t value);
 uint64_t scalar_calls(void);

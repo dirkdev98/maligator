@@ -1132,6 +1132,15 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.branch32Immediate(is ? "eq" : "ne", TAG, valueClass, to);
 	}
 
+	takeClass(to: number, a: number, valueClass: number, other: number): void {
+		this.branchClass(a, valueClass, false, other);
+		this.payload(to, a);
+	}
+
+	branchMissedClass(_missed: number, valueClass: number, is: boolean, to: number): void {
+		this.branchOtherClass(valueClass, is, to);
+	}
+
 	branchInt32(a: number, is: boolean, to: number): void {
 		this.branchClass(a, INT32_CLASS, is, to);
 	}

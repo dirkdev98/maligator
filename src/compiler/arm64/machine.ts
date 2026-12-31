@@ -52,6 +52,7 @@ import {
 	ccmpEq,
 	ccmpWEq,
 	eorImm,
+	eorLsl,
 	blr,
 	br,
 	cmn,
@@ -1135,6 +1136,21 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 	branchOtherClass(valueClass: number, is: boolean, to: Label): void {
 		this.emit(cmnImm(TAG, -valueClass));
 		this.#branchOn(is ? Cond.EQ : Cond.NE, to);
+	}
+
+	takeClass(to: General, a: General, valueClass: number, other: Label): void {
+		if (to === a) throw new RangeError("arm64: the miss needs the value");
+		const bits = BigInt(valueClass & 0xffff) << 48n;
+		// What has no bits of the class left is the payload.
+		if (bits === LEAST_OBJECT) this.emit(eorLsl(to, a, VM, 32));
+		else if (bits === LEAST_STRING) this.emit(eorLsl(to, a, VM, 33));
+		else this.emit(eorImm(to, a, bits));
+		this.emit(lsr(TAG, to, 48));
+		this.branchZero32(TAG, false, other);
+	}
+
+	branchMissedClass(missed: number, valueClass: number, is: boolean, to: Label): void {
+		this.branch32Immediate(is ? "eq" : "ne", TAG, missed ^ valueClass, to);
 	}
 
 	branchInt32(a: General, is: boolean, to: Label): void {

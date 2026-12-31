@@ -2,6 +2,7 @@ import { afterAll, describe, test } from "vitest";
 import {
 	expectConsumedFamilies,
 	kept,
+	mark,
 	setupIncrementalTests,
 } from "./incremental-testing.ts";
 import type { FamilyProgram } from "./incremental-testing.ts";
@@ -13,34 +14,34 @@ describe.skipIf(!buildsNative)("incremental correctness across CLI restarts", ()
 	setupIncrementalTests();
 
 	const token = (body: string) => `${kept}export const kept = []
-export function token(s) { mark(); ${body} }
+export function token(s) { ${mark} ${body} }
 `;
 	const passingOn = (own: string) => `import { token } from "./token.js"
-${kept}export function pass(s) { mark(); ${own}; return token(s) }
+${kept}export function pass(s) { ${mark} ${own}; return token(s) }
 `;
 	const cyclingPass = `import { token } from "./token.js"
-${kept}export function pass(s) { mark(); return s > 5 ? { start: 0, end: 1 } : token(s + 1) }
+${kept}export function pass(s) { ${mark} return s > 5 ? { start: 0, end: 1 } : token(s + 1) }
 `;
 	const cycling = (own: string, last = "pass(s + 1)") => `import { pass } from "./pass.js"
-${kept}export function token(s) { mark(); ${own}; return ${last} }
+${kept}export function token(s) { ${mark} ${own}; return ${last} }
 `;
 	const endReaders = `import { pass } from "./pass.js"
-export function end(s) { return pass(s).end + 1 }
-export function missing(s) { return pass(s).end === undefined }
+${kept}export function end(s) { ${mark} return pass(s).end + 1 }
+export function missing(s) { ${mark} return pass(s).end === undefined }
 export function other(s) { return s + 1 }
 `;
-	const member = (next: string) => `class Token { end = 1; ${next} }
-export function token() { return new Token() }
+	const member = (next: string) => `${kept}class Token { end = 1; ${next} }
+export function token() { ${mark} return new Token() }
 `;
 	const size = (
 		value: string,
-	) => `${kept}export function size(n) { mark(); return ${value} }
+	) => `${kept}export function size(n) { ${mark} return ${value} }
 `;
 	const observed = (update: string) => `import { size } from "./size.js"
 export function use(n) { const p = { start: 1, end: 0 }; ${update}; return p.end + 1 }
 export function other(n) { return n + 1 }
 `;
-	const place = (line: string, made = "new Place(at)") => `class Place {
+	const place = (line: string, made = "new Place(at)") => `${kept}class Place {
 	line = 0
 	column = 0
 	constructor(at) { this.line = ${line}; this.column = at | 0 }
@@ -49,14 +50,14 @@ class Mark {
 	line = 1
 	column = "none"
 }
-export function place(at) { return ${made} }
+export function place(at) { ${mark} return ${made} }
 `;
 	const placing = (
 		literal: string,
 		read = "place(i).line",
 		noise = 1,
 	) => `${kept}function place(i) {
-	mark()
+	${mark}
 	return ${literal}
 }
 export function use(i) { return ${read} }
@@ -68,7 +69,7 @@ export function noise() { return ${noise} }
 		left = "{ start: i, end: 9, size: 4 }",
 		noise = 1,
 	) => `${kept}let last = { start: 0 }
-function measure(p) { mark(); return ${result} }
+function measure(p) { ${mark} return ${result} }
 export function use(i) { return measure(${left}) + 1 }
 export function other(i) { return measure({ size: i, end: 5, start: 2 }) }
 export function given(p) { return measure(p) }
@@ -78,8 +79,8 @@ export function noise() { return [last.start, ${noise}] }
 		body: string,
 		noise = 1,
 	) => `${kept}const shared = { end: 9, start: "1" }
-function span(i, by) { mark(); ${body} }
-function width(p, by) { mark(); return (p.end - p.start) * by }
+function span(i, by) { ${mark} ${body} }
+function width(p, by) { ${mark} return (p.end - p.start) * by }
 export function use(i) { return width(span(i, 2), 3) + 1 }
 export function other(i) { const p = span(i, 4); return width(p, 5) - p.end }
 export function noise() { return [shared.end, ${noise}] }
@@ -521,8 +522,8 @@ console.log(line(7), column(7), other(7), line(-1), column(-1))
 `,
 				"place.js": place("at | 0"),
 				"readers.js": `import { place } from "./place.js"
-export function line(at) { return place(at).line + 1 }
-export function column(at) { return place(at).column + 1 }
+${kept}export function line(at) { ${mark} return place(at).line + 1 }
+export function column(at) { ${mark} return place(at).column + 1 }
 export function other(at) { return at + 1 }
 `,
 			},

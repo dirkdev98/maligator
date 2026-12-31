@@ -408,7 +408,7 @@ describe("answers that code can do without take what is left of the function's q
 	});
 
 	test("which stops them after the same share of every function", () => {
-		const looks = [100, 200].map((count) => {
+		const looks = [200, 400].map((count) => {
 			const ir = family(`function f(go) { ${passed(count, "'late'")} return v0 }`);
 			const revisits = OptionalRevisits.of(ir);
 			const quota = revisits.left;
@@ -623,11 +623,11 @@ describe("the bounds of int32 values", () => {
 			"so a loop keeps its checks after a record that took it all, with %s",
 			(allocation) => {
 				const [short, shortRecord] = [false, true].map((record) =>
-					compiled(20, record, allocation),
+					compiled(28, record, allocation),
 				);
 				expect(shortRecord).toEqual(short);
 				const [long, longRecord] = [false, true].map((record) =>
-					compiled(24, record, allocation),
+					compiled(32, record, allocation),
 				);
 				expect(longRecord!.operations).toEqual(long!.operations);
 				expect(longRecord!.size).toBeGreaterThan(long!.size);
