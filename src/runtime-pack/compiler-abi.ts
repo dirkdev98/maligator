@@ -2,7 +2,16 @@ import { compilerOperationAssertions } from "../../contracts/runtime/operation-a
 import * as abi from "../compiler/abi.ts";
 import type { Relocation as Arm64Relocation } from "../compiler/arm64/assembler.ts";
 import { Arm64Machine, roles as arm64Roles } from "../compiler/arm64/machine.ts";
-import { BUILTINS, GLOBAL_FUNCTIONS } from "../compiler/builtins.ts";
+import {
+	BUILTIN_CALLBACK_SYMBOLS,
+	BUILTINS,
+	FORWARD_APPLY,
+	FORWARD_CALL,
+	REFLECT_APPLY,
+	builtinHasReceiver,
+	builtinSymbol,
+	nativeIdentity,
+} from "../compiler/builtins.ts";
 import { Op, ResumeMode, Suspension } from "../compiler/ir.ts";
 import type { Machine, MachineCode } from "../compiler/machine.ts";
 import {
@@ -39,13 +48,6 @@ export function runtimeCases(
 	return operations.map(({ name }) => `case ${runtimeEnumerator(name)}:`).join(" ");
 }
 
-/** The native C callbacks in the compiler's builtin index order. */
-export const BUILTIN_CALLBACK_SYMBOLS = BUILTINS.map(({ owner, name }) =>
-	owner === GLOBAL_FUNCTIONS
-		? `mal_builtin_${name.toLowerCase()}_constructor`
-		: `mal_builtin_${builtinSymbol(owner, name)}`,
-);
-
 /** The external entry for a callback defined in a runtime source. */
 export function knownNativeEntry(symbol: string): string {
 	return `mal_known_native_${symbol}`;
@@ -58,11 +60,6 @@ function callbackTable(areCalled: boolean): string {
 			? [`[${index}] = ${knownNativeEntry(symbol)},`]
 			: [],
 	).join(" ");
-}
-
-/** What the runtime calls the built-in function `owner.name` in its symbols. */
-function builtinSymbol(owner: string, name: string): string {
-	return `${owner.toLowerCase().replace(".", "_")}_${upperSnake(name.replace("NaN", "Nan")).toLowerCase()}`;
 }
 
 /** The entry of a built-in function with a fast String leaf. */
@@ -224,10 +221,12 @@ const REALM_TABLES: typeof TABLES = {
 		arrayPush: realmIntrinsic("MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH"),
 		arrayPop: realmIntrinsic("MAL_INTRINSIC_ARRAY_PROTOTYPE_POP"),
 		functionCall: realmIntrinsic("MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL"),
+		functionApply: realmIntrinsic("MAL_INTRINSIC_FUNCTION_PROTOTYPE_APPLY"),
 		dataViewPrototype: realmIntrinsic("MAL_INTRINSIC_DATA_VIEW_PROTOTYPE"),
 	}),
 	RealmFunction: expressions({ realm: "offsetof(MalFunctionObject, realm)" }),
 	RealmNativeFunction: expressions({
+		realm: "offsetof(MalNativeFunctionObject, realm)",
 		direct: "offsetof(MalNativeFunctionObject, trailing)",
 	}),
 };
@@ -680,6 +679,9 @@ export function compilerAbiAssertions(header: string): string {
 			"MAL_STRING_CONCAT_MAX_INPUTS",
 		),
 		assertion("BUILTINS.length", BUILTINS.length, "MAL_POC_BUILTIN_COUNT"),
+		assertion("FORWARD_CALL", FORWARD_CALL, "MAL_POC_FORWARD_CALL"),
+		assertion("FORWARD_APPLY", FORWARD_APPLY, "MAL_POC_FORWARD_APPLY"),
+		assertion("REFLECT_APPLY", REFLECT_APPLY, "MAL_POC_REFLECT_APPLY"),
 		...RUNTIME.map(({ name }, index) =>
 			assertion(`RUNTIME.${name}`, index, runtimeEnumerator(name)),
 		),
@@ -715,6 +717,8 @@ export function compilerAbiAssertions(header: string): string {
 		`#define MAL_POC_VM_WORDS ${abi.VM_WORDS.map((word) => `0x${word.toString(16)}ull`).join(", ")}`,
 		`#define MAL_POC_BUILTINS ${callbackTable(false)}`,
 		`#define MAL_POC_CALLED_BUILTINS ${callbackTable(true)}`,
+		`#define MAL_POC_BUILTIN_IDENTITIES ${BUILTIN_CALLBACK_SYMBOLS.map((symbol) => `&${nativeIdentity(symbol)}`).join(", ")}`,
+		`#define MAL_POC_BUILTIN_RECEIVERS ${BUILTINS.map((_, index) => Number(builtinHasReceiver(index))).join(", ")}`,
 		`#define MAL_POC_BUILTIN_LEAVES ${BUILTINS.map(builtinLeaf).join(" ")}`,
 		`#define MAL_POC_RUNTIME_SKIP_STRESS ${runtimeCases(RUNTIME.filter(dispatcherSkipsStress))}`,
 		`#define MAL_POC_RUNTIME_ELSEWHERE ${runtimeCases(RUNTIME.filter((operation) => dispatcherPath(operation) === undefined))}`,

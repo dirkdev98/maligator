@@ -7,6 +7,7 @@ import type {
 	ImportRecord,
 } from "./analyzed-module.ts";
 import type { PlacedPosition, PlacedPositions, WithBodies } from "./body-writer.ts";
+import { forwardCalls } from "./callee-identities.ts";
 import { describeCalls } from "./calls.ts";
 import type { CallSites, DeclaredFamily, FamilyCalls } from "./calls.ts";
 import {
@@ -16,7 +17,7 @@ import {
 	observeCopyKinds,
 	shareVectors,
 } from "./capture-vectors.ts";
-import { growthLimit } from "./code-size.ts";
+import { growthLeft, growthLimit } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import { checkFamilyContract, deriveFamilyContract } from "./contracts.ts";
 import type { FamilyContract } from "./contracts.ts";
@@ -170,15 +171,20 @@ export function optimizeFamily(
 	const revisits = OptionalRevisits.of(ir, limits);
 	const waits = waitsForOthers(ir);
 	// A body can run in every function that is made with the vector of its own.
-	const result = shareVectors(waits ? ir : optimize(ir, { revisits }));
+	const limit = growthLimit(ir, limits);
+	const locally = waits ? ir : optimize(ir, { revisits });
+	const forwarded = forwardCalls(locally, limit);
+	const result = shareVectors(forwarded);
 	lap?.("optimize");
 	if (result !== ir) {
 		FamilyAnalysis.verify(result);
 		lap?.("verify");
 	}
-	const growth = growthLimit(ir, limits);
+	const growth = growthLeft(limit, [[locally, forwarded]]);
 	const callbackGrowth =
-		ir.closures.length === 0 || hasLoop(ir) ? growth : growthLimit(ir, limits, true);
+		ir.closures.length === 0 || hasLoop(ir)
+			? growth
+			: growthLeft(growthLimit(ir, limits, true), [[locally, forwarded]]);
 	lap?.("optimize");
 	return { ir: result, waits, revisits: revisits.left, growth, callbackGrowth };
 }

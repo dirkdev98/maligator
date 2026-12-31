@@ -15,7 +15,7 @@ import {
 import { isLayoutSymbol } from "../layout-symbols.ts";
 import { verifyPositions } from "../positions.ts";
 import type { ReturnPosition } from "../positions.ts";
-import { HELPER_SYMBOLS } from "../runtime-operations.ts";
+import { HELPER_SYMBOLS } from "../runtime-symbols.ts";
 import { VerificationError } from "../verify-ssa.ts";
 import { rowPointers, verifyDefinitionRow } from "../verify.ts";
 import type { RowTargets } from "../verify.ts";

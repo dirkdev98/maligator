@@ -415,6 +415,9 @@ static const char *prepare_operation(
         return nullptr;
     case MAL_OP_IS_NULLISH:
         return c == 0 || c == 1 ? nullptr : "a test for a missing value or not has another answer";
+    case MAL_OP_IS_BUILTIN:
+        return a >= MAL_POC_REFLECT_APPLY && a < MAL_POC_BUILTIN_COUNT
+            ? nullptr : "a test for an unknown built-in";
     case MAL_OP_TYPEOF_IS:
         return b >= 0 && b < MAL_POC_TYPEOF_ANSWERS && (c == 0 || c == 1) ? nullptr : "a test for no answer of typeof";
     case MAL_OP_NUMBER: {
@@ -552,7 +555,8 @@ static const char *prepare_operation(
         operation->math = new_name(family->arena, math->bytes, math->length);
         return operation->name != nullptr && operation->math != nullptr ? nullptr : "out of memory";
     case MAL_OP_BUILTIN_CALL:
-        return in_range(a, MAL_POC_BUILTIN_COUNT) ? nullptr : "a built-in function is out of range";
+        return in_range(a, MAL_POC_BUILTIN_COUNT) && (!mal_poc_builtin_has_receiver(a) || c > 0)
+            ? nullptr : "a built-in function or receiver is out of range";
     case MAL_OP_CALL_METHOD:
         return c >= 1 ? nullptr : "a method call has no receiver";
     case MAL_OP_MODULE_INITIALIZE:
@@ -1654,6 +1658,9 @@ static __attribute__((noinline)) MalValue execute(
         case MAL_OP_IS_NULLISH:
             values[slot] = boolean((values[a] == MAL_POC_NULL || values[a] == MAL_POC_UNDEFINED) == (c == 0));
             continue;
+        case MAL_OP_IS_BUILTIN:
+            values[slot] = boolean(mal_poc_builtin_identity(vm, a, values[b], values[c]));
+            continue;
         case MAL_OP_TYPEOF_IS:
             values[slot] = boolean(mal_poc_typeof_is(values[a], b) == (c == 0));
             continue;
@@ -1965,10 +1972,12 @@ static __attribute__((noinline)) MalValue execute(
             result = mal_poc_call_method(
                 vm, found[0], list, c, found[1]);
             break;
-        case MAL_OP_BUILTIN_CALL:
+        case MAL_OP_BUILTIN_CALL: {
             gather(list, values, family->operands, b, c);
-            result = mal_poc_any_builtin(vm, a, MAL_POC_UNDEFINED, list, c);
+            const bool receiver = mal_poc_builtin_has_receiver(a);
+            result = mal_poc_any_builtin(vm, a, receiver ? list[0] : MAL_POC_UNDEFINED, list + receiver, c - receiver);
             break;
+        }
         case MAL_OP_RESUMING:
             result = entry_state != nullptr ? MAL_POC_TRUE : MAL_POC_FALSE;
             runtime = false;

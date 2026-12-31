@@ -22,6 +22,8 @@ MalValue mal_builtin_object_keys_known(
     MalVm *vm, const MalValue *args, i32 arg_count
 );
 
+MalValue mal_builtin_object_has_own_property_known(MalVm *vm, MalValue receiver, MalValue key);
+
 /** EnumerableOwnProperties(target, key+value) as an array of [key, value] arrays. */
 MalValue mal_builtin_object_enumerable_entries(MalVm *vm, MalValue target);
 

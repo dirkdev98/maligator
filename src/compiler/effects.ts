@@ -67,6 +67,7 @@ const OPERATIONS = (() => {
 		Op.UnitNe,
 		// The code of a function is no state either.
 		Op.IsCallee,
+		Op.IsBuiltin,
 		Op.Resuming,
 		// The loop moves it on, but that only decides when it polls.
 		Op.NextPoll,
@@ -243,6 +244,7 @@ const OPERATIONS = (() => {
 				Op.UnitEq,
 				Op.UnitNe,
 				Op.IsCallee,
+				Op.IsBuiltin,
 				Op.TypeofIs,
 				Op.IsView,
 				Op.IsCursor,

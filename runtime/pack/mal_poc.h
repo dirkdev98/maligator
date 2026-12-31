@@ -223,6 +223,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_VM_ARRAY_PUSH_OFFSET 22144
 #define MAL_POC_VM_ARRAY_POP_OFFSET 24712
 #define MAL_POC_VM_FUNCTION_CALL_OFFSET 22176
+#define MAL_POC_VM_FUNCTION_APPLY_OFFSET 22184
 #define MAL_POC_VM_DATA_VIEW_PROTOTYPE_OFFSET 23016
 #define MAL_POC_VM_CODE_UNIT_STRINGS_OFFSET 70224
 #define MAL_POC_CODE_UNIT_STRINGS 256
@@ -911,6 +912,7 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_CONSTRUCT_MODULE_COLLECTION,
     MAL_POC_RUNTIME_PREPARED_VIEW_SAFE,
     MAL_POC_RUNTIME_PREPARED_VIEW_DATA,
+    MAL_POC_RUNTIME_APPLY_LIST,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -1100,7 +1102,7 @@ MalValue mal_poc_process_argv(MalVm *vm, int32_t index);
 /** ToNumber, including ToPrimitive on objects. */
 MalValue mal_poc_number(MalVm *vm, MalValue value);
 MalValue mal_poc_to_number(MalVm *vm, MalValue value);
-#define MAL_POC_BUILTIN_COUNT 71
+#define MAL_POC_BUILTIN_COUNT 74
 /** Calls the function that the compiler's `BUILTINS` has at `builtin`, and roots its operands. */
 MalValue mal_poc_builtin(
     MalVm *vm, int32_t builtin, MalValue receiver, const MalValue *args, int32_t count);
@@ -1124,6 +1126,13 @@ bool mal_poc_strict_equals(MalVm *vm, MalValue left, MalValue right);
 MalValue mal_poc_typeof(MalVm *vm, MalValue value);
 /* Whether `typeof value` is the answer with this MalTypeofResult. Compiled code tests it in place. */
 #define MAL_POC_TYPEOF_ANSWERS 8
+enum MalPocForwardingBuiltin {
+    MAL_POC_FORWARD_CALL = -1,
+    MAL_POC_FORWARD_APPLY = -2,
+    MAL_POC_REFLECT_APPLY = -3,
+};
+bool mal_poc_builtin_identity(MalVm *vm, int32_t builtin, MalValue callee, MalValue receiver);
+bool mal_poc_builtin_has_receiver(int32_t builtin);
 bool mal_poc_typeof_is(MalValue value, int32_t answer);
 /**
  * The UTF-16 code unit `object[key]` reads when `object` is a string and `key` an int32
@@ -1312,6 +1321,7 @@ MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue r
  * It returns a count in place of the array `Object.keys` or `Object.values` would make,
  * as a value only mal_poc_get reads, or whatever the call returns.
  */
+MalValue mal_poc_has_own_property(MalVm *vm, MalValue receiver, MalValue key);
 MalValue mal_poc_counted_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 /** A call with one argument whose result the next operation iterates and nothing else sees. */
 MalValue mal_poc_iterated_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);

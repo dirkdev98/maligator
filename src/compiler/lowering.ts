@@ -155,6 +155,7 @@ import {
 	VM_COMPLETION_KIND_OFFSET,
 	VM_ENTRY_STACK_LIMIT_OFFSET,
 	RealmFunction,
+	RealmNativeFunction,
 	PlainIntrinsic,
 	PlainVm,
 	RealmIntrinsic,
@@ -164,7 +165,18 @@ import {
 } from "./abi.ts";
 import type { Intrinsic } from "./abi.ts";
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
-import { BUILTINS, GLOBAL_FUNCTIONS, STRING_BUILTINS } from "./builtins.ts";
+import {
+	BUILTIN_CALLBACK_SYMBOLS,
+	BUILTINS,
+	builtinHasReceiver,
+	builtinIndex,
+	FORWARD_CALL,
+	FORWARD_APPLY,
+	forwardsBuiltin,
+	GLOBAL_FUNCTIONS,
+	nativeIdentity,
+	STRING_BUILTINS,
+} from "./builtins.ts";
 import type { BuiltinName } from "./builtins.ts";
 import { ARM64_DIRECT_ENTRY, X64_DIRECT_ENTRY } from "./direct-entry.ts";
 import type { DirectEntry } from "./direct-entry.ts";
@@ -432,13 +444,16 @@ const LOAD_PRIVATE = runtime("loadPrivate");
 const REQUIRE_PRIVATE = runtime("requirePrivate");
 const STORE_PRIVATE = runtime("storePrivate");
 const CHAR_CODE_AT = STRING_BUILTINS.get("charCodeAt")!;
+const HAS_OWN_PROPERTY = builtinIndex("Object.prototype.hasOwnProperty")!;
 /** The accesses of a private name that compare the object's shape in line when they get a guard. */
 const PRIVATE_ACCESSES = new Uint8Array(RUNTIME.length);
 for (const code of [runtime("hasPrivate"), LOAD_PRIVATE, REQUIRE_PRIVATE, STORE_PRIVATE])
 	PRIVATE_ACCESSES[code] = 1;
 const GET_ITERATOR = runtime("getIterator");
 /** The runtime operations that call their first operand. */
+const APPLY_LIST = runtime("applyList");
 const CALLS_FIRST: ReadonlySet<number> = new Set([
+	APPLY_LIST,
 	runtime("callIterable"),
 	runtime("callSpread"),
 	runtime("regexpExecCall"),
@@ -712,9 +727,9 @@ function rotationOf(analysis: FamilyAnalysis, index: number): Rotation | undefin
 
 /** Whether an operation is a call of a built-in that a branch can take the answer of. */
 function isBuiltinTest(ir: FamilyIr, index: number): boolean {
-	return (
-		ir.op[index] === Op.BuiltinCall && BUILTINS[ir.a[index]!]!.returns === Type.boolean
-	);
+	if (ir.op[index] !== Op.BuiltinCall) return false;
+	const { owner } = BUILTINS[ir.a[index]!]!;
+	return owner === "Array" || owner === "Number";
 }
 
 /** The Number that is exactly 1 / `value`, which a power of 2 has, unless that is subnormal. */
@@ -858,6 +873,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 				op === Op.UnitEq ||
 				op === Op.UnitNe ||
 				op === Op.IsCallee ||
+				op === Op.IsBuiltin ||
 				op === Op.IsEmpty ||
 				op === Op.IsNullish ||
 				op === Op.Resuming ||
@@ -1082,10 +1098,21 @@ function handedOn(
 	return handed;
 }
 
+/** Whether a call of `push` or `pop` has the one form that needs no call. */
+function mutatesArray(ir: FamilyIr, index: number): boolean {
+	const { name, owner } = BUILTINS[ir.a[index]!]!;
+	return owner === "Array.prototype" && ir.c[index] === (name === "push" ? 2 : 1);
+}
+
+/** Whether an operation uses the word role, in every body version and on misses. */
+function reservesWord(ir: FamilyIr, index: number): boolean {
+	const op = ir.op[index]!;
+	return WORD_RESERVED.has(op) || (op === Op.BuiltinCall && mutatesArray(ir, index));
+}
+
 /** Which version has the poll of a loop header where a turn ends, when the header has none. */
 const Rotated = { here: 1, elsewhere: 2 } as const;
 
-/** Operations that keep the word role need it in every body version and on misses. */
 const WORD_RESERVED: ReadonlySet<number> = new Set([
 	Op.Array,
 	Op.Branch,
@@ -1130,6 +1157,7 @@ for (const op of [
 	Op.Int32Of,
 	Op.GuessNumber,
 	Op.IsCallee,
+	Op.IsBuiltin,
 	Op.Not,
 	Op.Branch,
 	Op.Resuming,
@@ -1365,7 +1393,7 @@ function planVersions(
 	if (reservedGeneral !== undefined) {
 		const before = reservedGeneral.before;
 		for (let index = 0; index < count; index++)
-			before[index + 1] = before[index]! + Number(WORD_RESERVED.has(ir.op[index]!));
+			before[index + 1] = before[index]! + Number(reservesWord(ir, index));
 	}
 	const crossing = (location: Int16Array) =>
 		volatileAcross(live, location, registers, alloc);
@@ -1655,6 +1683,7 @@ function callClassAt(
 			return conversionCall(kindsOf(a), Type.number);
 		case Op.BuiltinCall: {
 			const first = ir.operands[b]!;
+			if (builtinHasReceiver(a)) return call;
 			switch (BUILTINS[a]!.owner) {
 				case "Array":
 				case "Object":
@@ -2605,7 +2634,7 @@ function encode<Relocation>(
 				}
 				emitted = true;
 				({ handler, site } = entry);
-				asm.reserveWordScratch?.(WORD_RESERVED.has(ir.op[site]!));
+				asm.reserveWordScratch?.(reservesWord(ir, site));
 				entry.code();
 				requireAnswered();
 			}
@@ -4287,6 +4316,33 @@ function encode<Relocation>(
 			});
 			return;
 		}
+		if (op === Op.IsBuiltin) {
+			finishUnless((miss) => {
+				const callee = readBoxed(b, T1);
+				if (a === FORWARD_CALL || a === FORWARD_APPLY) {
+					loadIntrinsic(TAG, a === FORWARD_CALL ? "functionCall" : "functionApply");
+					asm.branch64("ne", callee, TAG, miss);
+					asm.branchClass(readBoxed(ir.c[index]!, T1), CALLABLE_CLASS, false, miss);
+					return;
+				}
+				requireCell(CELL, callee, heapType.nativeFunction, miss, b);
+				if (realms) {
+					asm.load64(WORD, CELL, RealmNativeFunction.realm);
+					loadVmWord(TAG, RealmVm.currentRealm);
+					asm.branch64("ne", WORD, TAG, miss);
+				}
+				if (forwardsBuiltin(a)) asm.symbolAddress(WORD, "_mal_reflect_apply");
+				else {
+					asm.symbolAddress(WORD, `_${nativeIdentity(BUILTIN_CALLBACK_SYMBOLS[a]!)}`);
+					asm.load64(WORD, WORD, 0);
+				}
+				asm.load64(TAG, CELL, NATIVE_CALLBACK_OFFSET);
+				asm.branch64("ne", TAG, WORD, miss);
+				if (forwardsBuiltin(a))
+					asm.branchClass(readBoxed(ir.c[index]!, T1), CALLABLE_CLASS, false, miss);
+			});
+			return;
+		}
 		if (op === Op.IsCallee) {
 			// The planner puts the branch right behind it, so no caller needs the value.
 			if (targets === undefined)
@@ -5099,7 +5155,26 @@ function encode<Relocation>(
 			if (body.fused[index] === 0) emitComparison(index);
 			return;
 		}
-		if (owner === "Object" || callsMath(ir, index)) {
+		if (mutatesArray(ir, index)) {
+			const miss = asm.label();
+			const done = asm.label();
+			const start = ir.b[index]!;
+			emitArrayMutation(
+				index,
+				ir.operands[start]!,
+				undefined,
+				name === "push" ? ir.operands[start + 1]! : undefined,
+				miss,
+			);
+			asm.bind(done);
+			laterAt(miss, () => {
+				callBuiltin(index);
+				resultBoxed(index, RET);
+				asm.jump(done);
+			});
+			return;
+		}
+		if (owner === "Object" || builtinHasReceiver(ir.a[index]!) || callsMath(ir, index)) {
 			callBuiltin(index);
 			resultBoxed(index, RET);
 			return;
@@ -5132,9 +5207,18 @@ function encode<Relocation>(
 	};
 	/** Has the runtime perform a `BuiltinCall`, whose result is in RET. */
 	const callBuiltin = (index: number) => {
-		const count = ir.c[index]!;
-		storeArguments(ir.b[index]!, count);
-		asm.constant64(ARG2, Value.undefined);
+		const start = ir.b[index]!;
+		const receiver = builtinHasReceiver(ir.a[index]!);
+		const count = ir.c[index]! - Number(receiver);
+		if (ir.a[index] === HAS_OWN_PROPERTY && count > 0) {
+			readInto(ARG2, ir.operands[start + 1]!);
+			callHelper(HELPERS.ownPropertyTest, (to) => readInto(to, ir.operands[start]!));
+			checkException();
+			return;
+		}
+		storeArguments(start + Number(receiver), count);
+		if (receiver) readInto(ARG2, ir.operands[start]!);
+		else asm.constant64(ARG2, Value.undefined);
 		asm.frameAddress(ARG3, vectorBase);
 		asm.constant32(ARG4, count);
 		const { name, called } = BUILTINS[ir.a[index]!]!;
@@ -6202,7 +6286,7 @@ function encode<Relocation>(
 			index < ir.blockStart[header + 1]!;
 			index++
 		) {
-			asm.reserveWordScratch?.(WORD_RESERVED.has(ir.op[index]!));
+			asm.reserveWordScratch?.(reservesWord(ir, index));
 			emitOperation(header, index);
 		}
 	};
@@ -6258,7 +6342,7 @@ function encode<Relocation>(
 					// The version that this comes from may have had no use for an access.
 					cellsOf = -1;
 				}
-				asm.reserveWordScratch?.(WORD_RESERVED.has(ir.op[index]!));
+				asm.reserveWordScratch?.(reservesWord(ir, index));
 				emitOperation(block, index);
 				requireAnswered();
 				if (instance?.last === index) {
@@ -6805,7 +6889,7 @@ function encode<Relocation>(
 		} else asm.branch64("ne", T0, ROW, differ);
 		laterAt(differ, () => {
 			asm.payload(ROW, readBoxed(name, ROW));
-			if (target.wordRegister !== undefined && !WORD_RESERVED.has(ir.op[site]!))
+			if (target.wordRegister !== undefined && !reservesWord(ir, site))
 				throw new Error(`${ir.name}: private shape lookup requires the word scratch`);
 			callBody("privateShape");
 			asm.branch64At("eq", LOADED, ROW, SYMBOL_PRIVATE_SHAPE_OFFSET, WORD, again);
@@ -7652,14 +7736,16 @@ function encode<Relocation>(
 	const emitArrayMutation = (
 		index: number,
 		receiver: number,
-		callee: number,
+		callee: number | undefined,
 		argument: number | undefined,
 		miss: number,
 	) => {
 		const push = argument !== undefined;
-		const method = readBoxed(callee, T1);
-		loadIntrinsic(TAG, push ? "arrayPush" : "arrayPop");
-		asm.branch64("ne", method, TAG, miss);
+		if (callee !== undefined) {
+			const method = readBoxed(callee, T1);
+			loadIntrinsic(TAG, push ? "arrayPush" : "arrayPop");
+			asm.branch64("ne", method, TAG, miss);
+		}
 		arrayReceiver(receiver, readBoxed(receiver, ARG2), miss);
 		if (push) {
 			asm.load64(LOADED, CELL, ARRAY_DENSE_COUNT_OFFSET);
@@ -8367,15 +8453,20 @@ function encode<Relocation>(
 	const emitArgumentsCall = (index: number, value: number) => {
 		const method = ir.a[index]!;
 		const start = ir.b[index]!;
-		const count = ir.c[index]! - 1;
-		const applies = ir.names[ir.b[method]!] === "apply";
+		const known = ir.op[index] === Op.Runtime;
+		const count = known ? 2 : ir.c[index]! - 1;
+		const applies = known || ir.names[ir.b[method]!] === "apply";
 		const { object } = argumentsIn.of.get(value)!;
 		storeArguments(start + 1, count);
 		if (object !== undefined) {
 			argumentsCallee(object, T0);
 			asm.storeFrame(T0, vectorWord(count));
 		}
-		const firstArg: FirstArgument = (to) => readInto(to, method);
+		// For an arguments object or rest array, both apply variants have the same list
+		// semantics. The SSA hit has already checked the originally loaded method.
+		const firstArg: FirstArgument = known
+			? (to) => loadIntrinsic(to, "functionApply")
+			: (to) => readInto(to, method);
 		readInto(ARG2, ir.operands[start]!);
 		asm.frameAddress(ARG3, vectorBase);
 		asm.frameAddress(ARG4, argsSlot);
@@ -9376,6 +9467,7 @@ function encode<Relocation>(
 			case Op.UnitEq:
 			case Op.UnitNe:
 			case Op.IsCallee:
+			case Op.IsBuiltin:
 			case Op.IsEmpty:
 			case Op.IsNullish:
 			case Op.TypeofIs:
@@ -9686,7 +9778,8 @@ function encode<Relocation>(
 				if (stores !== undefined) emitInstance(index, stores);
 				const spread = argumentsIn.calls.get(index);
 				if (spread !== undefined) {
-					emitRestCall(index, spread);
+					if (a === APPLY_LIST) emitArgumentsCall(index, spread);
+					else emitRestCall(index, spread);
 					return;
 				}
 				const vector = argumentsIn.of.get(index);
@@ -10895,20 +10988,6 @@ function encode<Relocation>(
 							callString();
 							asm.jump(called);
 						});
-					} else if (name === "call" && count > 1) {
-						// The original `Function.prototype.call` only passes on what it gets.
-						const other = asm.label();
-						const callee = readBoxed(a, T1);
-						loadIntrinsic(TAG, "functionCall");
-						asm.branch64("ne", callee, TAG, other);
-						asm.branchClass(readBoxed(receiver, T1), CALLABLE_CLASS, false, other);
-						emitDispatchedCall(index, receiver, ir.operands[b + 1], b + 2, count - 2);
-						laterAt(other, () => {
-							emitDispatchedCall(index, a, receiver, b + 1, count - 1);
-							asm.jump(called);
-						});
-						asm.bind(called);
-						return;
 					}
 					const code = viewReads.get(a);
 					if (code !== undefined) {

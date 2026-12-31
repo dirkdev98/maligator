@@ -6,6 +6,16 @@ import { ANY, Type } from "./value-types.ts";
 const STRING_METHODS = "String.prototype";
 export const GLOBAL_FUNCTIONS = "globalThis";
 
+export const FORWARD_CALL = -1;
+export const FORWARD_APPLY = -2;
+export const REFLECT_APPLY = -3;
+
+export function forwardsBuiltin(identity: number): boolean {
+	return (
+		identity === FORWARD_CALL || identity === FORWARD_APPLY || identity === REFLECT_APPLY
+	);
+}
+
 const CONVERTED =
 	Operand.converts | Operand.reads | Operand.changes | Operand.keeps | Operand.calls;
 const RAISES = Effect.throws | Effect.collects;
@@ -26,6 +36,7 @@ export interface Builtin extends OperationRow {
 	readonly returns: number;
 	/** Whether the callback has a fast String leaf in the runtime pack. */
 	readonly leaf?: true;
+	readonly callback?: string;
 	/** Whether compiled code calls it by its symbol, also when every operand is a Number. */
 	readonly called?: true;
 	/** Whether any operand may be converted. */
@@ -245,7 +256,43 @@ export const BUILTINS = [
 			},
 		},
 	),
+	builtin("Object.prototype", "hasOwnProperty", 0, Type.boolean, CONVERTS, {
+		prefix: [CONVERTED, CONVERTED],
+	}),
+	{
+		...builtin("Array.prototype", "push", 0, Type.number, UNKNOWN, {
+			prefix: [ANY_OPERAND],
+			repeat: [ANY_OPERAND],
+		}),
+		callback: "mal_builtin_array_push",
+	},
+	{
+		...builtin("Array.prototype", "pop", 0, ANY, UNKNOWN, { prefix: [ANY_OPERAND] }),
+		callback: "mal_builtin_array_pop",
+	},
 ] as const satisfies ReadonlyArray<Builtin>;
+
+/** The C callback spelling shared by the generated entries and their identity tests. */
+export function builtinSymbol(owner: string, name: string): string {
+	const member = name
+		.replace("NaN", "Nan")
+		.replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+		.replace(/([A-Z])([A-Z][a-z])/g, "$1_$2")
+		.toLowerCase();
+	return `${owner.toLowerCase().replace(".", "_")}_${member}`;
+}
+
+export const BUILTIN_CALLBACK_SYMBOLS = BUILTINS.map(
+	({ owner, name, callback }: Builtin) =>
+		callback ??
+		(owner === GLOBAL_FUNCTIONS
+			? `mal_builtin_${name.toLowerCase()}_constructor`
+			: `mal_builtin_${builtinSymbol(owner, name)}`),
+);
+
+export function nativeIdentity(callback: string): string {
+	return `mal_identity_${callback}`;
+}
 
 export type BuiltinName = (typeof BUILTINS)[number]["name"];
 
@@ -283,6 +330,19 @@ export const STRING_BUILTINS: ReadonlyMap<string, number> = new Map(
 const BUILTIN_INDEX: ReadonlyMap<string, number> = new Map(
 	BUILTINS.map(({ owner, name }, index) => [`${owner}.${name}`, index]),
 );
+
+export function builtinIndex(path: string): number | undefined {
+	return BUILTIN_INDEX.get(path);
+}
+
+export function builtinIdentity(path: string): number | undefined {
+	return path === "Reflect.apply" ? REFLECT_APPLY : builtinIndex(path);
+}
+
+/** Prototype calls carry their explicit receiver before the arguments. */
+export function builtinHasReceiver(index: number): boolean {
+	return BUILTINS[index]!.owner.endsWith(".prototype");
+}
 
 /** The index of `owner.name` in `BUILTINS` when a call with `count` arguments can use it, or -1. */
 export function builtinOf(owner: string, name: string, count: number): number {

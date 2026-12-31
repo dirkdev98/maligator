@@ -75,8 +75,9 @@ export function foldBuiltin(
 		case "defineProperty":
 			return undefined;
 	}
-	if (builtin.owner !== "Math") throw new Error(`cannot fold ${builtin.name}`);
-	return FOLDED_MATH[builtin.name]?.(...values.map((value) => Number(value)));
+	return builtin.owner === "Math"
+		? FOLDED_MATH[builtin.name]?.(...values.map((value) => Number(value)))
+		: undefined;
 }
 
 /** What an operation of one compile-time value gives, with columns `b` and `c` as it has them. */

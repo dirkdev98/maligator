@@ -642,6 +642,7 @@ function flagsOf(
 		case Op.IsNullish:
 		case Op.IsEmpty:
 		case Op.IsCallee:
+		case Op.IsBuiltin:
 		case Op.Int32Of:
 			return Fate.identity;
 		case Op.StrictEq:

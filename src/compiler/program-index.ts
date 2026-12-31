@@ -759,6 +759,23 @@ export class Resolver {
 		return this.#calleesAt(this.#walk(module, origins));
 	}
 
+	/** The identity that the call candidates agree on, checked against the loaded value. */
+	callTargets(
+		module: ModuleView,
+		origins: ReadonlyArray<Origin>,
+	): {
+		readonly scripts: ReadonlyArray<Callee>;
+		readonly builtin?: string;
+	} {
+		this.#steps = 0;
+		const places = this.#walk(module, origins);
+		const path = onlyPlace(places)?.origin;
+		return {
+			scripts: this.#calleesAt(places),
+			...(path?.startsWith(Root.builtin) ? { builtin: path.slice(1) } : {}),
+		};
+	}
+
 	#calleesAt(places: Places): ReadonlyArray<Callee> {
 		if (places === SEVERAL) return [];
 		return places.flatMap((place) => this.#calleeAt(place.module, place.origin) ?? []);

@@ -907,7 +907,7 @@ export function run(mode, n) {
   let gets = 0;
   const record = { get touch() { gets++; return () => 9; } };
   if (mode === "hit") return [probe(n, record, "cedar"), adjust(n, n / 2, record, "cedar"), gets];
-  return [Reflect.apply(probeMix, null, [0.5, record, 0.25, "cedar"]), gets];
+  return [Reflect.apply(probeMix, null, { 0: 0.5, 1: record, 2: 0.25, 3: "cedar", length: 4 }), gets];
 }`,
 		runs: [
 			{
@@ -941,7 +941,7 @@ export function run(mode, n) {
   let gets = 0;
   const record = { get touch() { gets++; return () => 9; } };
   if (mode === "hit") return [probe(n, record, "cedar"), adjust(n, n / 2, record, "cedar"), gets];
-  return [Reflect.apply(probeMix, null, [record, 0.5, "cedar", 0.25]), gets];
+  return [Reflect.apply(probeMix, null, { 0: record, 1: 0.5, 2: "cedar", 3: 0.25, length: 4 }), gets];
 }`,
 		runs: [
 			{

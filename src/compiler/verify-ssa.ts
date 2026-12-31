@@ -1,5 +1,5 @@
 import { TypedArrayKind } from "./abi.ts";
-import { BUILTINS } from "./builtins.ts";
+import { BUILTINS, builtinHasReceiver, forwardsBuiltin } from "./builtins.ts";
 import { dominates, dominatorTree } from "./dominators.ts";
 import type { DominatorTree } from "./dominators.ts";
 import { mayCollect } from "./effects.ts";
@@ -867,8 +867,15 @@ function verifyRule(
 			if (c < 1) failure(ir, `v${index}: method call without a receiver`);
 			break;
 		case Op.MathCall:
+		case Op.IsBuiltin:
+			if (!forwardsBuiltin(a) && !inRange(a, BUILTINS.length))
+				failure(ir, `v${index}: unknown built-in identity ${a}`);
+			break;
 		case Op.BuiltinCall:
-			if (!inRange(a, BUILTINS.length) || c < BUILTINS[a]!.arity)
+			if (
+				!inRange(a, BUILTINS.length) ||
+				c < BUILTINS[a]!.arity + Number(builtinHasReceiver(a))
+			)
 				failure(ir, `v${index}: built-in ${a} with ${c} arguments`);
 			break;
 		case Op.IsView:

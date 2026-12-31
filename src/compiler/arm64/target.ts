@@ -10,7 +10,7 @@ import {
 import { elfSymbol } from "../elf.ts";
 import { MACHO_PATH_SECTION, MACHO_PATH_SYMBOL, writeObject } from "../macho.ts";
 import { registerPool } from "../regalloc.ts";
-import { HELPER_SYMBOLS } from "../runtime-operations.ts";
+import { HELPER_SYMBOLS } from "../runtime-symbols.ts";
 import type { MachineFunction, ObjectFormat, Target } from "../target.ts";
 import { rowPointers, verifyObject } from "../verify.ts";
 import type { Relocation } from "./assembler.ts";

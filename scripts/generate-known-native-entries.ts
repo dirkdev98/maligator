@@ -1,9 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import type { GeneratedFile } from "../contracts/drift.ts";
-import {
-	BUILTIN_CALLBACK_SYMBOLS,
-	knownNativeEntry,
-} from "../src/runtime-pack/compiler-abi.ts";
+import { BUILTIN_CALLBACK_SYMBOLS, nativeIdentity } from "../src/compiler/builtins.ts";
+import { knownNativeEntry } from "../src/runtime-pack/compiler-abi.ts";
 import { emitGeneratedFiles } from "./generate-command.ts";
 import { isMainModule } from "./main-module.ts";
 
@@ -161,6 +159,20 @@ export function knownNativeEntryFiles(): Array<GeneratedFile> {
 									"#endif",
 								]),
 						"}",
+						...(BUILTIN_CALLBACK_SYMBOLS.includes(symbol)
+							? [
+									`const MalNativeFunctionCallback ${nativeIdentity(symbol)} =`,
+									...(entry.guards.length === 0
+										? [`    ${symbol};`]
+										: [
+												`#if ${entry.guards.map((guard) => `(${guard})`).join(" && ")}`,
+												`    ${symbol};`,
+												"#else",
+												"    nullptr;",
+												"#endif",
+											]),
+								]
+							: []),
 					].join("\n"),
 				),
 				"",
@@ -182,7 +194,13 @@ export function knownNativeEntryFiles(): Array<GeneratedFile> {
 	}
 	files.push({
 		path: `${generatedDirectory}/known_native_entries.inc`,
-		contents: `${[...entries.values()].map((entry) => `MalValue ${entry.name}(${parameters});`).join("\n")}\n`,
+		contents: [
+			...[...entries.values()].map((entry) => `MalValue ${entry.name}(${parameters});`),
+			...BUILTIN_CALLBACK_SYMBOLS.map(
+				(symbol) => `extern const MalNativeFunctionCallback ${nativeIdentity(symbol)};`,
+			),
+			"",
+		].join("\n"),
 	});
 	return files;
 }

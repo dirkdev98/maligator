@@ -5,7 +5,8 @@ import type {
 	ModuleConstant,
 	ModuleOutline,
 } from "./analyzed-module.ts";
-import { joinResults, NOTHING, UNKNOWN_RESULT } from "./calls.ts";
+import { builtinIdentity } from "./builtins.ts";
+import { joinResults, NOTHING, Root, UNKNOWN_RESULT } from "./calls.ts";
 import type { CallRequest, ConsumedResult, FamilyCalls, ResultFact } from "./calls.ts";
 import { objectNamed, propertyNamed } from "./constant-objects.ts";
 import { mayCopy } from "./copies.ts";
@@ -1140,6 +1141,7 @@ export interface CallTarget {
 
 /** What the calls of a request reach. */
 interface ResolvedTargets {
+	readonly builtin?: number;
 	/**
 	 * Every function that something points at, the most likely one first. A call that code has to
 	 * guard can also reach another one.
@@ -1200,6 +1202,7 @@ export function resolveCalls(
 
 /** What a product that copies no body does with an answer: it makes one call in place of one. */
 function withoutBodies(found: ResolvedTargets): ResolvedTargets | undefined {
+	if (found.builtin !== undefined) return found;
 	const [{ copy: _, direct: _direct, version: _version, ...target }, ...others] =
 		found.targets as [CallTarget];
 	if (others.length > 0 || found.fills !== undefined) return undefined;
@@ -1274,6 +1277,10 @@ function resolveRequest(
 	const { resolver, module, keepCalls } = asking;
 	const { callee, exact, certain, constructs } = request;
 	if (constructs) return resolveConstruct(asking, request);
+	if (certain && callee[0]?.startsWith(Root.builtin)) {
+		const builtin = builtinIdentity(callee[0].slice(1));
+		return builtin === undefined ? undefined : { targets: [], guarded: false, builtin };
+	}
 	if (exact || certain) {
 		const callable = resolver.exactFunctionOf(module, callee[0]!);
 		const target = callable && targetAt(asking, request, callable);
@@ -1287,8 +1294,12 @@ function resolveRequest(
 			...(certain ? { certain } : {}),
 		};
 	}
-	const pointedAt = resolver.functionsOf(module, callee);
-	const found = pointedAt.length > 0 ? pointedAt : resolver.methodsOf(module, callee);
+	const { scripts, builtin } = resolver.callTargets(module, callee);
+	if (builtin !== undefined) {
+		const index = builtinIdentity(builtin);
+		if (index !== undefined) return { targets: [], guarded: true, builtin: index };
+	}
+	const found = scripts.length > 0 ? scripts : resolver.methodsOf(module, callee);
 	if (keepCalls && found.length > 1) return undefined;
 	const targets = found.flatMap((each) => targetAt(asking, request, each) ?? []);
 	return targets.length === 0 ? undefined : { targets, guarded: true };
@@ -1719,6 +1730,10 @@ export interface FamilyInputs {
 	readonly calls: ReadonlyArray<CallInput>;
 	/** Its calls whose callee or result is known, in the order of its requests. */
 	readonly targets?: ReadonlyArray<ResolvedCall>;
+	/** A builtin candidate by call request, resolved with the same dependencies as script targets. */
+	readonly builtinCalls?: ReadonlyArray<
+		readonly [request: number, builtin: number, guarded: boolean]
+	>;
 	/** The symbol of its entry that a builtin calls with Numbers, which its row names. */
 	readonly numbers?: string;
 	/** The symbol of its entry that an iterator step calls for `done` and `value`, which its row names. */
@@ -1960,11 +1975,19 @@ export function familyInputs(
 		summary.globals.some(({ name }) => preparedViewKind(name) >= 0)
 			? preparedViewCallbacks(summary, module)
 			: undefined;
+	const builtinCalls = calls.flatMap(({ request, builtin, guarded }) =>
+		builtin === undefined ? [] : [[request, builtin, guarded] as const],
+	);
+	const scriptCalls =
+		builtinCalls.length === 0
+			? calls
+			: calls.filter(({ builtin }) => builtin === undefined);
 	const inputs: FamilyInputs = {
 		...imported,
 		...commonJSBindingInputs(outline, summary, solved, scope, read),
 		...(objects.length === 0 ? {} : { objects }),
-		...(calls.length === 0 ? {} : { targets: calls }),
+		...(scriptCalls.length === 0 ? {} : { targets: scriptCalls }),
+		...(builtinCalls.length === 0 ? {} : { builtinCalls }),
 		...(!keepCalls && second?.entry!.callback ? { numbers: second.symbol } : {}),
 		...(second?.entry!.iteratorNext ? { iteratorNext: second.symbol } : {}),
 		...(views.length === 0 ? {} : { views }),

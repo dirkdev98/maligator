@@ -1386,6 +1386,26 @@ const OPERATIONS = [
 		operands: exactly(2),
 		paths: direct("preparedViewData", Type.object, RAISES, uses([0, 0]), { fresh: true }),
 	},
+	/** Calls the target with an array-like list: target, receiver, list, forwarding builtin. */
+	{
+		name: "applyList",
+		operands: exactly(4),
+		paths: [
+			...dispatched(ANY, UNKNOWN, uses([U, U, U, R])),
+			{
+				...row(ANY, UNKNOWN, uses([U, U, U, R])),
+				by: "applyArguments",
+				when: "it forwards the incoming arguments object",
+				engine: "native",
+			},
+			{
+				...row(ANY, UNKNOWN, uses([U, U, U, R])),
+				by: "applyRest",
+				when: "it forwards the incoming rest array",
+				engine: "native",
+			},
+		],
+	},
 ] as const satisfies ReadonlyArray<RuntimeOperation>;
 
 export type RuntimeName = (typeof OPERATIONS)[number]["name"];
@@ -1565,6 +1585,7 @@ const STANDALONE_HELPERS: Partial<Record<Exclude<HelperRole, "toString">, Operat
 	{
 		binary: row(ANY & ~Type.object, LOOKUP, uses([COERCED, COERCED]), POLLING_LOOKUP),
 		strictEquals: row(Type.boolean, 0, uses([0, 0])),
+		ownPropertyTest: row(Type.boolean, LOOKUP, uses([COERCED, COERCED]), POLLING_LOOKUP),
 		typeof: row(Type.string, ALLOCATES, uses([0]), { exception: "never" }),
 		stringEqualsCodeUnit: row(Type.boolean, 0, uses([0, 0])),
 		negate: row(Type.number | Type.bigint, LOOKUP, uses([COERCED]), POLLING_LOOKUP),

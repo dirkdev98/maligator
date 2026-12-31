@@ -1,4 +1,5 @@
 #include "module_data.h"
+#include "builtin_reflect.h"
 #include "builtin_bigint.h"
 #include "mal_poc.h"
 #include "module_graph.h"
@@ -226,6 +227,7 @@ static_assert(MAL_POC_VM_OBJECT_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[M
 static_assert(MAL_POC_VM_ARRAY_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), "mal_poc.h vm_array_prototype_offset");
 static_assert(MAL_POC_VM_ARRAY_PUSH_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_PUSH]), "mal_poc.h vm_array_push_offset");
 static_assert(MAL_POC_VM_FUNCTION_CALL_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL]), "mal_poc.h vm_function_call_offset");
+static_assert(MAL_POC_VM_FUNCTION_APPLY_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_APPLY]), "mal_poc.h vm_function_apply_offset");
 static_assert(MAL_POC_VM_DATA_VIEW_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_DATA_VIEW_PROTOTYPE]), "mal_poc.h vm_data_view_prototype_offset");
 static_assert(MAL_POC_VM_CODE_UNIT_STRINGS_OFFSET == offsetof(MalVm, code_unit_strings), "mal_poc.h vm_code_unit_strings_offset");
 static_assert(MAL_POC_CODE_UNIT_STRINGS == sizeof(((MalVm *) nullptr)->code_unit_strings) / sizeof(MalString *), "mal_poc.h code unit strings");
@@ -1840,6 +1842,27 @@ MalValue mal_poc_unary(MalVm *vm, int32_t op, MalValue value) {
 MalValue mal_poc_typeof(MalVm *vm, MalValue value) {
     MAL_POC_HELPER_VALUES(vm, typeof, value);
     return MAL_OPERATION_RESULT(mal_vm_unary_op(vm, MAL_UNARY_TYPEOF, value));
+}
+
+bool mal_poc_builtin_identity(MalVm *vm, int32_t builtin, MalValue callee, MalValue receiver) {
+    if (builtin == MAL_POC_FORWARD_CALL || builtin == MAL_POC_FORWARD_APPLY) {
+        const MalIntrinsic intrinsic = builtin == MAL_POC_FORWARD_CALL
+            ? MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL : MAL_INTRINSIC_FUNCTION_PROTOTYPE_APPLY;
+        return callee == vm->intrinsics[intrinsic] && mal_value_is_callable(receiver);
+    }
+    static const MalNativeFunctionCallback *const identities[] = {MAL_POC_BUILTIN_IDENTITIES};
+    if (!mal_value_is_native_function_object(callee)) return false;
+#if MAL_REALMS
+    if (mal_vm_callee_realm(vm, callee) != vm->current_realm) return false;
+#endif
+    MalNativeFunctionCallback callback = mal_native_function_object_callback(mal_value_to_native_function_object(callee));
+    if (builtin == MAL_POC_REFLECT_APPLY) return callback == mal_reflect_apply && mal_value_is_callable(receiver);
+    return callback == *identities[builtin];
+}
+
+bool mal_poc_builtin_has_receiver(int32_t builtin) {
+    static const bool receivers[] = {MAL_POC_BUILTIN_RECEIVERS};
+    return receivers[builtin];
 }
 
 bool mal_poc_typeof_is(MalValue value, int32_t answer) {
@@ -3704,6 +3727,11 @@ MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue r
         return MAL_OPERATION_RESULT(mal_vm_call_known_native(
             vm, mal_builtin_string_char_code_at_callback, receiver, &argument, 1));
     return MAL_OPERATION_RESULT(mal_poc_call_single_argument(vm, callee, receiver, argument));
+}
+
+MalValue mal_poc_has_own_property(MalVm *vm, MalValue receiver, MalValue key) {
+    MAL_POC_HELPER_VALUES(vm, ownPropertyTest, receiver, key);
+    return MAL_OPERATION_RESULT(mal_builtin_object_has_own_property_known(vm, receiver, key));
 }
 
 MalValue mal_poc_counted_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument) {
@@ -8007,6 +8035,15 @@ static inline __attribute__((always_inline)) MalValue mal_poc_runtime_operation(
         return mal_poc_module_binding(vm, definition, operands + 1,
             read ? MAL_POC_MODULE_READ : MAL_POC_MODULE_ASSIGN);
     }
+    case MAL_POC_RUNTIME_APPLY_LIST:
+        if (count != 4) abort();
+        // `Reflect.apply` differs only in a list that isn't an object.
+        if (mal_value_is_callable(operands[0]) &&
+            (operands[3] == vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_APPLY] ||
+                mal_value_is_array_object(operands[2])))
+            return mal_poc_forward(vm, vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_APPLY], operands[0],
+                operands + 1, 2);
+        return mal_poc_call_script(vm, operands[3], MAL_VALUE_UNDEFINED, operands, 3);
     case MAL_POC_RUNTIME_CALL_SPREAD:
         if (count != 4) abort();
         return mal_poc_call_list(vm, operands[0], operands[1], operands[2], operands[3]);

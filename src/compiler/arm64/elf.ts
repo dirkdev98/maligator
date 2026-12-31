@@ -13,7 +13,7 @@ import {
 	writeElfObject,
 } from "../elf.ts";
 import { isLayoutSymbol } from "../layout-symbols.ts";
-import { HELPER_SYMBOLS } from "../runtime-operations.ts";
+import { HELPER_SYMBOLS } from "../runtime-symbols.ts";
 import type { FamilySymbols, MachineFunction } from "../target.ts";
 import { VerificationError } from "../verify-ssa.ts";
 import { rowPointers, verifyArm64Text, verifyDefinitionRow } from "../verify.ts";

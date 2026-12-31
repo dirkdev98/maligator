@@ -2356,6 +2356,10 @@ static MalValue mal_builtin_object_has_own_string(MalVm *vm, const MalObject *ob
     return mal_value_new_boolean(mal_table_lookup(overflow, key).present);
 }
 
+static inline bool mal_object_string_ownership_operands(MalValue object, MalValue key) {
+    return mal_value_is_heap_type(object, MAL_HEAP_OBJECT) && mal_value_is_string(key);
+}
+
 static MalValue mal_builtin_object_has_own(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
     (void) new_target;
@@ -2363,7 +2367,7 @@ static MalValue mal_builtin_object_has_own(MalVm *vm, MalValue this_value, const
     // Object.hasOwn(O, P): ToObject(O) before ToPropertyKey(P).
     MalValue target = mal_builtin_object_arg(args, arg_count, 0);
     MalValue name = mal_builtin_object_arg(args, arg_count, 1);
-    if (mal_value_is_heap_type(target, MAL_HEAP_OBJECT) && mal_value_is_string(name))
+    if (mal_object_string_ownership_operands(target, name))
         return mal_builtin_object_has_own_string(vm, mal_value_to_object(target), name);
     if (!mal_value_is_object(target)) {
         if (mal_value_is_nil(target)) {
@@ -2391,7 +2395,7 @@ static MalValue mal_builtin_object_prototype_has_own_property(MalVm *vm, MalValu
     (void) callee;
     // Object.prototype.hasOwnProperty(V): ToPropertyKey(V) before ToObject(this).
     MalValue name = mal_builtin_object_arg(args, arg_count, 0);
-    if (mal_value_is_heap_type(this_value, MAL_HEAP_OBJECT) && mal_value_is_string(name))
+    if (mal_object_string_ownership_operands(this_value, name))
         return mal_builtin_object_has_own_string(vm, mal_value_to_object(this_value), name);
     MalKey key;
     if (!mal_vm_to_property_query(vm, name, &key)) {
@@ -2414,10 +2418,16 @@ static MalValue mal_builtin_object_prototype_has_own_property(MalVm *vm, MalValu
 }
 
 MAL_DEFINE_NATIVE_DIRECT(mal_object_direct_has_own, mal_builtin_object_has_own, 2,
-    mal_value_is_heap_type(first, MAL_HEAP_OBJECT) && mal_value_is_string(second))
+    mal_object_string_ownership_operands(first, second))
 
 MAL_DEFINE_NATIVE_DIRECT(mal_object_direct_has_own_property, mal_builtin_object_prototype_has_own_property, 1,
-    mal_value_is_heap_type(receiver, MAL_HEAP_OBJECT) && mal_value_is_string(first))
+    mal_object_string_ownership_operands(receiver, first))
+
+MalValue mal_builtin_object_has_own_property_known(MalVm *vm, MalValue receiver, MalValue key) {
+    if (mal_object_string_ownership_operands(receiver, key))
+        return mal_builtin_object_has_own_string(vm, mal_value_to_object(receiver), key);
+    return mal_vm_call_known_native(vm, mal_builtin_object_prototype_has_own_property, receiver, &key, 1);
+}
 
 static MalValue mal_builtin_object_prototype_is_prototype_of(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) new_target;

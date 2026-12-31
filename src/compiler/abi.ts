@@ -70,6 +70,7 @@ export const HELPERS = {
 	regexpShared: "_mal_poc_regexp_shared",
 	stringCharCodeAtCall: "_mal_poc_string_char_code_at_call",
 	countedCall: "_mal_poc_counted_call",
+	ownPropertyTest: "_mal_poc_has_own_property",
 	argumentsElement: "_mal_poc_arguments_element",
 	applyArguments: "_mal_poc_apply_arguments",
 	applyRest: "_mal_poc_apply_rest",
@@ -503,6 +504,7 @@ export const PlainIntrinsic = {
 	arrayPush: 22144,
 	arrayPop: 24712,
 	functionCall: 22176,
+	functionApply: 22184,
 	dataViewPrototype: 23016,
 } as const;
 export type Intrinsic = keyof typeof PlainIntrinsic;
@@ -514,6 +516,7 @@ export const RealmIntrinsic = {
 	arrayPush: 32,
 	arrayPop: 2_600,
 	functionCall: 64,
+	functionApply: 72,
 	dataViewPrototype: 904,
 } as const satisfies Record<Intrinsic, number>;
 
@@ -578,7 +581,7 @@ export const NATIVE_CALLBACK_OFFSET = 56;
  */
 export const NATIVE_HAS_DIRECT_OFFSET = 76;
 export const NATIVE_DIRECT_OFFSET = 80;
-export const RealmNativeFunction = { direct: 88 } as const;
+export const RealmNativeFunction = { realm: 80, direct: 88 } as const;
 export const NATIVE_DIRECT_ARGUMENTS = 2;
 /** How many arguments `callDispatched` takes in registers. A longer list comes as a vector. */
 export const DISPATCHED_ARGUMENTS = 3;

@@ -14,6 +14,7 @@ import type { SourceOrigin } from "./abi.ts";
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import type { InPlaceReason } from "./analysis.ts";
 import type { AnalyzedModule, ModuleOutline } from "./analyzed-module.ts";
+import { identifyBuiltinCalls } from "./callee-identities.ts";
 import type { CallSites, FamilyCalls, ResultFact } from "./calls.ts";
 import { openReceivers } from "./cells.ts";
 import { moduleImageHeader } from "./closed-commonjs-graph.ts";
@@ -259,6 +260,27 @@ function planPreparedFamily(
 	const { id, role, name, entry } = source;
 	const lap = stageTimer(profile);
 	const symbol = familySymbol(id, role, name);
+	const aliases = identifyBuiltinCalls(
+		source.body,
+		source.sites,
+		inputs.builtinCalls,
+		inputs.solved,
+		familySymbol(id, role, entry?.family ?? name),
+		source.growth,
+		keepCalls,
+	);
+	if (aliases !== undefined) {
+		const original = source;
+		FamilyAnalysis.verify(aliases.body);
+		source = {
+			...source,
+			body: aliases.body,
+			sites: aliases.sites,
+			growth: growthLeft(source.growth, [[source.body, aliases.body]]),
+			growthWithLoop: () =>
+				growthLeft(original.growthWithLoop(), [[original.body, aliases.body]]),
+		};
+	}
 	const { body, sites } =
 		entry?.takes === undefined
 			? source
@@ -341,6 +363,7 @@ function planPreparedFamily(
 	// The kinds of its parameters let an entry drop the conversions its body has, and those
 	// of fields that entries return do the same in their caller.
 	const shortens =
+		aliases?.direct === true ||
 		entry?.takes !== undefined ||
 		(ir === called && (calls.size > 0 || returned !== undefined || analyzed !== body));
 	if (ir.constantRefs.length === 0 && (shortens || placesCalls)) {

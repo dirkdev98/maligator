@@ -496,6 +496,8 @@ export const Op = {
 	 * it is no matter for correctness where one is, only for what it saves.
 	 */
 	Layout: 115,
+	/** a: builtin identity, b: loaded call target, c: its receiver for a forwarding test. */
+	IsBuiltin: 116,
 } as const;
 
 /** The turns of a loop between two polls where a `NextPoll` counts them: some microseconds. */
@@ -621,7 +623,7 @@ export const BINARY_OPERATORS: Readonly<Record<string, OpCode>> = {
 };
 
 /** The highest operation code. */
-export const LAST_OP = Op.Layout;
+export const LAST_OP = Op.IsBuiltin;
 
 export const Suspension = {
 	await: 0,
@@ -1063,6 +1065,7 @@ export const TRAITS = (() => {
 		Op.Restore,
 		Op.CodeUnit,
 		Op.IsCallee,
+		Op.IsBuiltin,
 		Op.TypeofIs,
 		Op.ModuleInitialize,
 		Op.Int32Of,
@@ -1429,6 +1432,7 @@ export const OPERAND_SHAPE = (() => {
 	])
 		shape[op] = A;
 	shape[Op.Closure] = shape[Op.IsCallee] = B;
+	shape[Op.IsBuiltin] = B | C;
 	shape[Op.FieldSlot] = shape[Op.MethodHome] = A;
 	shape[Op.Cell] = shape[Op.Layout] = A;
 	shape[Op.SiteMethod] = C;
@@ -3367,7 +3371,12 @@ function forwardsArguments(
 ): boolean {
 	const operands = ir.operands.subarray(ir.b[use], ir.b[use]! + ir.c[use]!);
 	if (ir.op[use] === Op.Runtime) {
-		const at = isObject ? -1 : spreadOperand(ir, use);
+		const at =
+			RUNTIME[ir.a[use]!]!.name === "applyList"
+				? 2
+				: isObject
+					? -1
+					: spreadOperand(ir, use);
 		return at > 0 && operands.indexOf(value) === at && operands.lastIndexOf(value) === at;
 	}
 	if (ir.op[use] !== Op.CallMethod) return false;

@@ -1,5 +1,6 @@
 import { FamilyAnalysis } from "./analysis.ts";
 import type { OptionalRevisits } from "./analysis.ts";
+import { BUILTINS, builtinIdentity, GLOBAL_FUNCTIONS } from "./builtins.ts";
 import { familyBytes, FRAME_BYTES, MOVE_BYTES, operationBytes } from "./code-size.ts";
 import type { ContractOrigins, ContractTargets } from "./contracts.ts";
 import { isProtected, refusedCopies, varyingArguments } from "./copies.ts";
@@ -72,6 +73,8 @@ import { expectedView } from "./views.ts";
 export type Origin = string;
 
 export const Root = {
+	/** A candidate builtin by its path from the global object. */
+	builtin: "#",
 	/** A closure over a family of the module, or the family's own function. */
 	function: "f",
 	/** An object literal, by its place among those of its family, or CommonJS `exports`. */
@@ -438,6 +441,7 @@ interface Body {
 	readonly owner: string | null;
 	readonly origins: Map<number, Found>;
 	exactOrigins?: Map<number, Origin | undefined>;
+	builtins?: Map<number, string>;
 	/** A literal's place among those of its family, which edits elsewhere in it leave alone. */
 	readonly literals: Map<number, number>;
 	sources?: ValueSources;
@@ -586,6 +590,8 @@ for (const op of [
 	Op.Call,
 	Op.CallValue,
 	Op.CallMethod,
+	Op.GetNamed,
+	Op.Global,
 	Op.SetNamed,
 	Op.SetNamedSloppy,
 	Op.Object,
@@ -857,6 +863,16 @@ class CallOrigins {
 				body.calls.push(index);
 				this.#fileDefined(body, index);
 				break;
+			case Op.GetNamed:
+			case Op.Global: {
+				const path =
+					op === Op.GetNamed
+						? builtinMemberPath(ir, ir.a[index]!, ir.names[ir.b[index]!]!)
+						: `${GLOBAL_FUNCTIONS}.${ir.names[ir.a[index]!]!}`;
+				if (path !== undefined && builtinIdentity(path) !== undefined)
+					(body.builtins ??= new Map()).set(index, path);
+				break;
+			}
 			case Op.SetNamed:
 			case Op.SetNamedSloppy:
 				this.#store(ir.names[ir.b[index]!]!, body, ir.a[index]!, ir.c[index]!);
@@ -1239,6 +1255,8 @@ class CallOrigins {
 				return this.#storedInContext(body, source.context, source.key);
 			case "member": {
 				if (source.computed) return NONE;
+				const path = body.builtins?.get(source.site);
+				if (path !== undefined) return rooted(Root.builtin, path);
 				return this.#valueOf(body, source.object, (object) =>
 					object.length === 0
 						? this.#memberOfUnknown(source.name)
@@ -1248,6 +1266,8 @@ class CallOrigins {
 			default: {
 				const value = source.site;
 				const b = ir.b[value]!;
+				const path = body.builtins?.get(value);
+				if (path !== undefined) return rooted(Root.builtin, path);
 				if (ir.op[value] === Op.CallValue) {
 					const specifier = ir.c[value] === 1 ? stringAt(ir, ir.operands[b]!) : undefined;
 					if (specifier !== undefined && this.#isRequire(body, ir.a[value]!))
@@ -1355,6 +1375,8 @@ class CallOrigins {
 		const { ir } = body;
 		if (ir.op[value] === Op.Closure || isRunningFunction(ir, value))
 			return this.exactOf(body, value);
+		if (ir.fixedBuiltins && (ir.op[value] === Op.GetNamed || ir.op[value] === Op.Global))
+			return this.exactOf(body, value);
 		if (
 			ir.op[value] !== Op.CaptureRead &&
 			(ir.op[value] !== Op.Runtime || ir.a[value] !== Runtime.readContext)
@@ -1405,6 +1427,14 @@ class CallOrigins {
 
 				let stores: ReadonlyArray<Store> | undefined;
 				switch (op) {
+					case Op.GetNamed:
+					case Op.Global: {
+						if (!ir.fixedBuiltins) return NONE;
+						const path = body.builtins?.get(value);
+						if (path === undefined) return NONE;
+						result = join(result, rooted(Root.builtin, path));
+						break;
+					}
 					case Op.Closure:
 					case Op.FunctionValue:
 					case Op.ModuleRead:
@@ -1785,6 +1815,25 @@ class CallOrigins {
 /** Whether a specifier names a runtime module, which has no compiled family to call. */
 function isBuiltin(specifier: string): boolean {
 	return specifier.startsWith("node:");
+}
+
+const BUILTIN_MEMBER_NAMES = new Set<string>([
+	...BUILTINS.filter(({ owner }) => owner !== GLOBAL_FUNCTIONS).map(({ name }) => name),
+	"apply",
+]);
+
+function builtinMemberPath(
+	ir: FamilyIr,
+	receiver: number,
+	name: string,
+): string | undefined {
+	if (!BUILTIN_MEMBER_NAMES.has(name)) return undefined;
+	const prototype =
+		ir.op[receiver] === Op.GetNamed && ir.names[ir.b[receiver]!] === "prototype";
+	const owner = prototype ? ir.a[receiver]! : receiver;
+	if (ir.op[owner] !== Op.Global) return undefined;
+	const path = `${ir.names[ir.a[owner]!]!}${prototype ? ".prototype" : ""}.${name}`;
+	return builtinIdentity(path) === undefined ? undefined : path;
 }
 
 function stringAt(ir: FamilyIr, value: number): string | undefined {

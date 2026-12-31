@@ -17,7 +17,7 @@ import { EM_AARCH64, elfSymbol, writeElfObject } from "../compiler/elf.ts";
 import { ENTRY_SYMBOL } from "../compiler/graph.ts";
 import type { numberLayouts } from "../compiler/layout-symbols.ts";
 import { writeObject } from "../compiler/macho.ts";
-import { HELPER_SYMBOLS } from "../compiler/runtime-operations.ts";
+import { HELPER_SYMBOLS } from "../compiler/runtime-symbols.ts";
 import { DiskFullError } from "../disk-full.ts";
 import {
 	pendingSignalsHandled,

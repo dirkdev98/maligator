@@ -2756,8 +2756,15 @@ static MalValue regexp_canonical_replace_function(
     MalRootSpan args_span;
     mal_gc_root(&roots_span, roots, countof(roots));
     mal_gc_root(&args_span, call_args, 0);
+    MalPreparedCallback prepared;
+    prepared.arg_count = 0;
+    if (groups <= MAL_PREPARED_ARGUMENTS - 2 && offsets.count > 2 * groups) {
+        mal_vm_prepare_callback(vm, replacer, MAL_VALUE_UNDEFINED, (i32) groups + 2, &prepared);
+        if (prepared.arg_count >= 0) mal_vm_release_callback(&prepared);
+    }
     MalExactScriptCall runtime_callback;
     bool nominated =
+        prepared.arg_count >= 0 &&
         (vm->exact_script_call == nullptr || vm->exact_script_call->callee != replacer) &&
         mal_vm_prepare_builtin_callback(vm, replacer, &runtime_callback);
     if (nominated) {
@@ -2778,10 +2785,17 @@ static MalValue regexp_canonical_replace_function(
         call_args[argc++] = mal_value_from_i32(pairs[0]);
         call_args[argc++] = mal_value_from_string(s);
         args_span.count = argc;
-        MalCompletion completion = mal_vm_call_builtin_callback(
-            vm, replacer, mal_value_new_undefined(), call_args, argc);
-        if (completion.kind == MAL_COMPLETION_THROW) goto done;
-        roots[2] = completion.value;
+        if (prepared.arg_count < 0) {
+            MalValue fourth = argc == 4 ? call_args[3] : MAL_VALUE_UNDEFINED;
+            if (!mal_vm_call_prepared_callback(
+                    vm, &prepared, call_args[0], call_args[1], call_args[2], fourth, &roots[2]))
+                goto done;
+        } else {
+            MalCompletion completion = mal_vm_call_builtin_callback(
+                vm, replacer, mal_value_new_undefined(), call_args, argc);
+            if (completion.kind == MAL_COMPLETION_THROW) goto done;
+            roots[2] = completion.value;
+        }
         MalString *replacement;
         if (!mal_vm_to_string(vm, roots[2], &replacement)) goto done;
         roots[2] = mal_value_from_string(replacement);

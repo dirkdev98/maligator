@@ -14,3 +14,5 @@ typedef struct MalVm MalVm;
 void mal_builtin_reflect_install(MalVm *vm);
 
 bool mal_builtin_reflect_own_keys_matches(MalValue callee);
+
+MalValue mal_reflect_apply(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee);

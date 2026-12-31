@@ -37,7 +37,7 @@ import {
 } from "./macho.ts";
 import type { MachRelocation } from "./macho.ts";
 import { verifyPositions } from "./positions.ts";
-import { HELPER_SYMBOLS } from "./runtime-operations.ts";
+import { HELPER_SYMBOLS } from "./runtime-symbols.ts";
 import type { RowTargets } from "./target.ts";
 import { VerificationError } from "./verify-ssa.ts";
 
