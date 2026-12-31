@@ -67,13 +67,13 @@ function runHarness(
 	layout: "own" | "shared",
 	environment: Readonly<Record<string, string>> = {},
 ) {
-	const result = spawnSync(executable, [layout], {
+	return spawnSync(executable, [layout], {
 		encoding: "utf8",
 		env: { ...process.env, ...environment },
-		timeout: 30_000,
+		// The control may never end: the second collector then walks the heap of the first
+		// isolate, which is gone.
+		timeout: layout === "own" ? 30_000 : 10_000,
 	});
-	if (result.error !== undefined) throw result.error;
-	return result;
 }
 
 describe.skipIf(!buildsNative)("two isolates of one compiled image", () => {
@@ -123,6 +123,7 @@ describe.skipIf(!buildsNative)("two isolates of one compiled image", () => {
 		"keeps each isolate's caches, names and bindings while the other runs, collects and is torn down, with collections at $collections",
 		({ environment }) => {
 			const run = runHarness(executable, "own", environment);
+			expect(run.error).toBeUndefined();
 			expect(run.stderr).toBe("");
 			expect(run.status).toBe(0);
 			for (const { label } of isolates)
