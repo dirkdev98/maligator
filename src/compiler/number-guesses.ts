@@ -23,6 +23,7 @@ import {
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { outermost } from "./loops.ts";
+import { landingBlocks } from "./protected-regions.ts";
 import { kindsIn } from "./types.ts";
 import { Type } from "./value-types.ts";
 import { callsCharCodeAt, likelyView } from "./views.ts";
@@ -100,27 +101,12 @@ function numericChains(
 	for (let index = 0; index < ir.length; index++)
 		if (types[index] === Type.number || (mayBeNumber(index) && isStep(index)))
 			chained[index] = 1;
-	// A handler takes the exception before anything else runs, so the jumps to it can't ask
-	// about what they pass, nor can the ones to a block that joins some of them first. Those
-	// phis are values to guess about where they are used.
-	const catches = new Uint8Array(ir.blocks);
-	for (let found = true; found;) {
-		found = false;
-		for (let block = ir.blocks - 1; block >= 0; block--) {
-			if (catches[block] === 1) continue;
-			const start = ir.blockStart[block]!;
-			let phis = start;
-			while (ir.op[phis] === Op.Phi) phis++;
-			let next = phis;
-			while (isConstant(ir.op[next]!)) next++;
-			const op = ir.op[next];
-			if (op !== Op.Exception && !(op === Op.Jump && catches[ir.a[next]!] === 1))
-				continue;
-			catches[block] = 1;
-			found = true;
-			for (let phi = start; phi < phis; phi++)
-				if (types[phi] !== Type.number) chained[phi] = 0;
-		}
+	// What a handler's phis hold can only be asked where they are used.
+	const lands = landingBlocks(ir);
+	for (let block = 0; block < ir.blocks; block++) {
+		if (lands[block] === 0) continue;
+		for (let phi = ir.blockStart[block]!; ir.op[phi] === Op.Phi; phi++)
+			if (types[phi] !== Type.number) chained[phi] = 0;
 	}
 	/** Whether a step can count on `value`: a link of a chain, or a value to guess about. */
 	const fits = (value: number) =>

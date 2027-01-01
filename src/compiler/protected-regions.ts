@@ -1,4 +1,5 @@
-import { Op, Suspension } from "./ir.ts";
+import { FamilyFlag, hasFamilyFlag, isConstant, Op, Suspension } from "./ir.ts";
+import type { FamilyIr } from "./ir.ts";
 import type { SsaBuilder } from "./ssa.ts";
 
 /** Each finally assigns break and continue targets codes in first-use order, starting at jump. */
@@ -395,4 +396,27 @@ export function emitJump(
 			return;
 		}
 	builder.jump(target.block, position);
+}
+
+/**
+ * Per block: 1 when it takes the exception, or only joins jumps to one that does. A handler
+ * takes the exception before anything else runs, so nothing can be asked about a value in
+ * front of a jump to such a block.
+ */
+export function landingBlocks(ir: FamilyIr): Uint8Array {
+	const lands = new Uint8Array(ir.blocks);
+	if (!hasFamilyFlag(ir, FamilyFlag.handlers)) return lands;
+	for (let found = true; found;) {
+		found = false;
+		for (let block = ir.blocks - 1; block >= 0; block--) {
+			if (lands[block] === 1) continue;
+			let next = ir.blockStart[block]!;
+			while (ir.op[next] === Op.Phi || isConstant(ir.op[next]!)) next++;
+			const op = ir.op[next];
+			if (op !== Op.Exception && !(op === Op.Jump && lands[ir.a[next]!] === 1)) continue;
+			lands[block] = 1;
+			found = true;
+		}
+	}
+	return lands;
 }

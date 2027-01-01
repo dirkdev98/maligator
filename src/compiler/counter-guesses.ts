@@ -2,6 +2,7 @@ import type { FamilyAnalysis } from "./analysis.ts";
 import { FamilyFlag, hasFamilyFlag, isComparison, isConstant, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { outermost } from "./loops.ts";
+import { landingBlocks } from "./protected-regions.ts";
 import { isInt32Operator, kindsIn } from "./types.ts";
 import { Type } from "./value-types.ts";
 import { callsCharCodeAt } from "./views.ts";
@@ -57,12 +58,13 @@ export function chooseCounters(
 	if (counters.size === 0) return [];
 	const found = new Map<number, { readonly sites: Array<Site>; gains: number }>();
 	const seen = new Set<number>();
+	const lands = landingBlocks(ir);
 	for (const counter of counters) {
 		if (seen.has(counter)) continue;
 		// One made from where an earlier loop stopped is no variable of the loop that uses it.
 		const header = outermost(loops, blockOf[counter]!);
 		if (header < 0) continue;
-		const sites = sourcesOf(analysis, counter, seen);
+		const sites = sourcesOf(analysis, lands, counter, seen);
 		if (sites === undefined || sites.length === 0) continue;
 		const known = found.get(header);
 		if (known === undefined) found.set(header, { sites, gains: 0 });
@@ -111,11 +113,13 @@ function placeIn(ir: FamilyIr, index: number): number {
 }
 
 /**
- * The Numbers that decide whether a value is an integer, or undefined where it likely isn't or
- * where it isn't the variable of a loop. `seen` gets the values in between.
+ * The Numbers that decide whether a value is an integer, or undefined where it likely isn't,
+ * where it isn't the variable of a loop or where a handler gets one of them, since nothing can
+ * be asked in front of the jumps to the blocks in `lands`. `seen` gets the values in between.
  */
 function sourcesOf(
 	analysis: FamilyAnalysis,
+	lands: Uint8Array,
 	counter: number,
 	seen: Set<number>,
 ): Array<Site> | undefined {
@@ -151,8 +155,9 @@ function sourcesOf(
 		if (isInt32Operator(op) || callsCharCodeAt(ir, value)) return true;
 		const kinds = kindsIn(analysis, value, types[value]!, blockOf[at]!);
 		const isLength = op === Op.GetNamed && ir.names[ir.b[value]!] === "length";
-		if (kinds === Type.number && !isLength)
-			sites.push({ value, at, entry, block: blockOf[at]! });
+		if (kinds !== Type.number || isLength) return true;
+		if (entry >= 0 && lands[ir.a[at]!] === 1) return false;
+		sites.push({ value, at, entry, block: blockOf[at]! });
 		return true;
 	};
 	while (waiting.length > 0) {

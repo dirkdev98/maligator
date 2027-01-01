@@ -128,9 +128,27 @@ test("a counter of elements that starts at any Number is taken for an integer", 
 	expect(guessed(counting("Number(given)", "call(rows[i])"))).toEqual([Op.ToNumber]);
 });
 
+const trying = (from: string, body: string) => `export function use(rows, given, call) {
+	let at = ${from}
+	while (call(at)) {
+		try { ${body} } catch { call() }
+		call(rows[at])
+	}
+}`;
+
+test("a counter that a handler goes on with is taken for an integer where it starts", () => {
+	expect(guessed(trying("Number(given)", "at++; call(at); at++; call(at)"))).toEqual([
+		Op.ToNumber,
+	]);
+});
+
 test.each<readonly [string, source: string]>([
 	["starts at a fraction", counting("Number(given) / 2", "call(rows[i])")],
 	["is no place of an element", counting("Number(given)", "call(i)")],
+	[
+		"starts over from any Number before a handler goes on with it",
+		trying("0", "at = Number(given) + at; call(at); at = Number(given); call(at)"),
+	],
 	[
 		"another loop only reads from",
 		`export function use(given, rows, call) {
