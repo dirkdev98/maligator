@@ -558,7 +558,7 @@ static u32 mal_shape_slot_for(const MalShape *shape, MalKey key) {
     return shape->slot_end;
 }
 
-static MalShape *mal_shape_reserve_slots(
+static MAL_RARELY_RUN MalShape *mal_shape_reserve_slots(
     MalShape *shape, MalKey key, u32 added, MalLayoutSearch *search
 ) {
     const u32 slot = shape->slot_end;
