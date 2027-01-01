@@ -118,8 +118,14 @@ export function gatherFirstStores(ir: FamilyIr): FamilyIr {
 		lacksFamilyFlag(ir, FamilyFlag.allocations)
 	)
 		return ir;
+	let analysis: FamilyAnalysis | undefined;
+	let block = 0;
 	const facts: EffectFacts = {
-		isPrimitive: (value) => isConstant(ir.op[value]!) || ir.op[value] === Op.String,
+		isPrimitive(value) {
+			if (isConstant(ir.op[value]!) || ir.op[value] === Op.String) return true;
+			analysis ??= FamilyAnalysis.begin(ir, "optimize");
+			return convertsSilently(analysis, value, block);
+		},
 		mayBeString: () => true,
 	};
 	const moved = new Map<number, ReadonlyArray<number>>();
@@ -130,6 +136,7 @@ export function gatherFirstStores(ir: FamilyIr): FamilyIr {
 		if (!startsObject(ir, start)) continue;
 		const ahead: Array<number> = [];
 		let gathered = 0;
+		while (ir.blockStart[block + 1]! <= start) block++;
 		for (let index = start + 1; ; index++) {
 			if (storeInto(ir, start, index) !== undefined) {
 				gathered = ahead.length;
@@ -148,13 +155,16 @@ export function gatherFirstStores(ir: FamilyIr): FamilyIr {
 		if (ahead.slice(0, gathered).some((index) => !isConstant(ir.op[index]!)))
 			moved.set(start, ahead.slice(0, gathered));
 	}
-	if (moved.size === 0 && copies.length === 0) return ir;
-	const analysis = FamilyAnalysis.begin(ir, "optimize");
+	if (moved.size === 0 && copies.length === 0) {
+		analysis?.handOver();
+		return ir;
+	}
+	analysis ??= FamilyAnalysis.begin(ir, "optimize");
 	const leaving = new Set([...moved.values()].flat());
 	const graph = toGraph(ir);
 	const changed = copies.filter((copy) => {
 		const start = graph.operands.length;
-		const operands = takeDefinitions(analysis, copy, moved, leaving);
+		const operands = takeDefinitions(analysis!, copy, moved, leaving);
 		if (operands === undefined) return false;
 		graph.b[copy] = start;
 		graph.operands.push(...operands);

@@ -221,6 +221,31 @@ class Child extends Parent {
 		return [this.parent, this.left, this.right, this.both].join();
 	}
 }
+// Converting a value can run code, before or after a setter of the field ahead of it.
+class Converted {
+	constructor(low, high, unsigned) {
+		this.low = low | 0;
+		this.high = high | 0;
+		this.unsigned = !!unsigned;
+	}
+}
+const converted = (i) => new Converted(i << 1, i << 2, i & 1);
+const spied = (i) =>
+	new Converted(
+		{ valueOf: () => (log.push("low"), i) },
+		{ valueOf: () => (log.push("high"), i) },
+		i,
+	);
+rounds("converted ", converted, show);
+rounds("spied ", spied, show);
+Object.defineProperty(Converted.prototype, "low", {
+	set(value) {
+		log.push("set low " + value + Object.keys(this));
+	},
+	configurable: true,
+});
+rounds("converted with a setter ", converted, show);
+rounds("spied with a setter ", spied, show);
 const kept = {};
 for (const [name, next] of Object.entries({
 	itself: () => undefined,
