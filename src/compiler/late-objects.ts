@@ -24,6 +24,7 @@ import {
 } from "./ir.ts";
 import type { FamilyIr, Graph, LiteralProperty, OperandSlot } from "./ir.ts";
 import { leadPastBranches } from "./known-branches.ts";
+import { isInLoopOf } from "./loops.ts";
 import { propagateConstants } from "./optimize.ts";
 import { makeRecord, takeLiteralsApart } from "./records.ts";
 import { Fate } from "./value-answers.ts";
@@ -468,7 +469,13 @@ function webOf(
 	}
 	if (needing.size === 0 && !mayBeOther && !isReturned) return undefined;
 	if (
-		!literals.some((literal) => isWorthwhile(ir, blockOf[literal]!, needing, pay.asked))
+		!literals.some((literal) => {
+			const home = blockOf[literal]!;
+			return isWorthwhile(ir, home, withLoops(analysis, home, needing), pay.asked, {
+				joined,
+				others: new Set(strangers.map(({ jump }) => blockOf[jump]!)),
+			});
+		})
 	)
 		return undefined;
 	const made = new Map<number, ReadonlyMap<number, number>>();
@@ -630,6 +637,23 @@ const asksValue = (op: number) =>
 	op === Op.StrictEq ||
 	op === Op.StrictNe;
 
+/** What a test of `asksKind` comes to for the object of a literal, or undefined for no such test. */
+function holdsForObject({ op, b, c }: FamilyIr, test: number): boolean | undefined {
+	switch (op[test]) {
+		case Op.Branch:
+		case Op.StrictNe:
+			return true;
+		case Op.Not:
+		case Op.StrictEq:
+			return false;
+		case Op.IsNullish:
+			return c[test] === 1;
+		case Op.TypeofIs:
+			return (TYPEOF_ANSWERS[b[test]!]!.answer === "object") !== (c[test] === 1);
+	}
+	return undefined;
+}
+
 const isPrimitive = (op: number) => isConstant(op) || op === Op.String;
 
 /** What a family does with a record that some paths need the object of. */
@@ -708,25 +732,91 @@ function isChecked(ir: FamilyIr, block: number): boolean {
 	return ir.op[ir.blockStart[block + 1]! - 1] === Op.Check;
 }
 
-/** Whether some path returns, or makes the literal again, without a need for the object. */
+/**
+ * Whether some path returns, or makes the literal again, without a need for the object. A path
+ * that a test of what the value is keeps the literal from doesn't count.
+ */
 function isWorthwhile(
 	ir: FamilyIr,
 	/** The block of the literal. */
 	home: number,
 	needing: LateRecord["needing"],
 	pay: (block: number) => boolean,
+	/** The values that can be the literal, and the blocks that make one of them something else. */
+	{ joined, others }: { joined?: ReadonlySet<number>; others?: ReadonlySet<number> } = {},
 ): boolean {
 	const reached = new Set([home]);
 	for (const block of reached) {
 		if (!pay(block)) return false;
+		if (others?.has(block) === true) return true;
 		if (ir.op[ir.blockStart[block + 1]! - 1] === Op.Return) return true;
-		// A path through a handler has thrown, which costs more than an object.
-		for (const next of successors(ir, block).slice(0, isChecked(ir, block) ? 1 : 2)) {
+		const holds = joined === undefined ? undefined : knownWay(ir, block, joined);
+		for (const [slot, next] of waysOn(ir, block).entries()) {
+			if (holds !== undefined && slot !== (holds ? 0 : 1)) continue;
 			if (next === home) return true;
 			if (!needing.has(next)) reached.add(next);
 		}
 	}
 	return false;
+}
+
+/** Where a block leads to. A way to a handler has thrown, which costs more than an object. */
+function waysOn(ir: FamilyIr, block: number): ReadonlyArray<number> {
+	return successors(ir, block).slice(0, isChecked(ir, block) ? 1 : 2);
+}
+
+/**
+ * `needing` with the header of each loop after the literal that needs the object in every turn.
+ * Such a loop only does without when it has no turns at all, and would ask for the object in
+ * all of them.
+ */
+function withLoops(
+	analysis: FamilyAnalysis,
+	home: number,
+	needing: LateRecord["needing"],
+): LateRecord["needing"] {
+	const { ir, loops } = analysis;
+	if (loops === undefined) return needing;
+	const all = new Set(needing);
+	for (const block of all) {
+		const innermost = loops.innermost[block]!;
+		const header = (innermost === block + 1 ? loops.parent[block]! : innermost) - 1;
+		if (header < 0 || all.has(header) || isInLoopOf(loops, home, header)) continue;
+		const isInside = (next: number) => isInLoopOf(loops, next, header);
+		/** Whether a turn can go on from a block without the object, which ends it or the loop. */
+		const goesWithout = (turn: number) =>
+			turn === header ||
+			ir.op[ir.blockStart[turn + 1]! - 1] === Op.Return ||
+			!waysOn(ir, turn).every(isInside);
+		const reached = new Set(waysOn(ir, header).filter(isInside));
+		let isNeeded = true;
+		for (const turn of reached) {
+			if (all.has(turn)) continue;
+			isNeeded = !goesWithout(turn);
+			if (!isNeeded) break;
+			for (const next of waysOn(ir, turn)) reached.add(next);
+		}
+		if (isNeeded) all.add(header);
+	}
+	return all;
+}
+
+/** Whether the test that ends a block holds when it asks what one of `values` is and that's an object. */
+function knownWay(
+	ir: FamilyIr,
+	block: number,
+	values: ReadonlySet<number>,
+): boolean | undefined {
+	const end = ir.blockStart[block + 1]! - 1;
+	if (ir.op[end] !== Op.Branch) return undefined;
+	const test = ir.a[end]!;
+	if (values.has(test)) return true;
+	const op = ir.op[test]!;
+	if (!asksValue(op) || !asksKind(ir, test)) return undefined;
+	const compares = op === Op.StrictEq || op === Op.StrictNe;
+	return values.has(ir.a[test]!) || (compares && values.has(ir.b[test]!))
+		? holdsForObject(ir, test)
+		: undefined;
 }
 
 /** Whether the object is there at the start of each block, or undefined for too much work. */
@@ -1062,25 +1152,13 @@ class LateObjects {
 
 	/** The answer that a test of a record gives without its object, or undefined for no test. */
 	#answerOf(test: number, position: number): number | undefined {
-		const { op, b, c } = this.#analysis.ir;
-		const truth = (value: boolean) =>
-			this.#operation(Op.Boolean, position, Number(value));
-		switch (op[test]) {
-			case Op.Branch:
-				return truth(true);
-			case Op.IsNullish:
-				return truth(c[test] === 1);
-			case Op.Not:
-			case Op.StrictEq:
-				return truth(false);
-			case Op.StrictNe:
-				return truth(true);
-			case Op.TypeOf:
-				return this.#operation(Op.String, position, this.#nameOf("object"));
-			case Op.TypeofIs:
-				return truth((TYPEOF_ANSWERS[b[test]!]!.answer === "object") !== (c[test] === 1));
-		}
-		return undefined;
+		const { ir } = this.#analysis;
+		if (ir.op[test] === Op.TypeOf)
+			return this.#operation(Op.String, position, this.#nameOf("object"));
+		const holds = holdsForObject(ir, test);
+		return holds === undefined
+			? undefined
+			: this.#operation(Op.Boolean, position, Number(holds));
 	}
 
 	/** Whether an operation gives a value that others read. */

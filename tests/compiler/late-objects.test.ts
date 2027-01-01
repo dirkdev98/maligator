@@ -145,7 +145,7 @@ test("nothing asks whether the object is there when each way in knows", () => {
 
 test("an object gets the values of its literal, whatever its properties are called", () => {
 	const ir = planned(
-		"export function use(object, b, observe) { const p = { object, b }; for (let i = 0; i < b; i++) observe(p); return b }",
+		"export function use(object, b, observe) { const p = { object, b }; for (let i = 0; i < b; i++) if (i > 1) observe(p); return b }",
 	);
 	const made = [...ir.op.keys()].filter((at) => ir.op[at] === Op.Object);
 	expect(made).not.toEqual([]);
@@ -156,6 +156,24 @@ test("an object gets the values of its literal, whatever its properties are call
 			[Op.Param, 1],
 		]);
 	}
+});
+
+test.each<Case>([
+	[
+		"a loop needs it in every turn",
+		"export function use(n, observe) { const p = { n }; for (let i = 0; i < n; i++) observe(p); return n }",
+	],
+	[
+		"only the other value of a join goes without",
+		"export function use(n, observe) { const p = n > 4 ? { n } : null; if (p) observe(p); return n }",
+	],
+])("an object is made with its literal when %s", (_, source) => {
+	const ir = lowered(source);
+	const late = makeObjectsLate(ir, {
+		revisits: new OptionalRevisits(100),
+		growth: AMPLE,
+	});
+	expect(late).toBe(ir);
 });
 
 test("a round of a loop that needs no object makes none for its own literal", () => {
