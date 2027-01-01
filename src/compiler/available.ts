@@ -637,7 +637,10 @@ export function reuseAvailableValues(rewriting: Rewriting): ReadonlyArray<number
 		}
 		if (isImmediateTest(index)) return;
 		const fact = known(key, block, callsHelper(op) ? 0 : memory);
-		if (fact !== 0) rewriting.replace(index, factValue[fact]!);
+		// The text of `typeof` stays where it is needed, often an error path alone: a
+		// comparison with it asks for the kind and leaves the earlier one without a use.
+		const isApart = op === Op.TypeOf && factHome[fact] !== block;
+		if (fact !== 0 && !isApart) rewriting.replace(index, factValue[fact]!);
 		else learn(key, index, homeOf(analysis, index, block));
 	};
 	/**
