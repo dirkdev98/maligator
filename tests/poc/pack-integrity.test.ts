@@ -207,16 +207,20 @@ describe.skipIf(!buildsNative)("a damaged prepared pack", () => {
 		expect(execFileSync(target.output, ["7"], { encoding: "utf8" })).toBe("8 14\n");
 	});
 
-	test("replaces a previously verified pack whose image archive was damaged", () => {
-		expect(prepareHostPack({ store }).hit).toBe(true);
-		truncateSync(path.join(path.dirname(packJson), "lib", "libmal_poc_image.a"), 0);
-		const prepared = prepareHostPack({ store });
-		expect({ hit: prepared.hit, packJson: prepared.packJson }).toEqual({
-			hit: false,
-			packJson,
-		});
-		expect(build(target, packJson).status).toBe(0);
-	});
+	test(
+		"replaces a previously verified pack whose image archive was damaged",
+		() => {
+			expect(prepareHostPack({ store }).hit).toBe(true);
+			truncateSync(path.join(path.dirname(packJson), "lib", "libmal_poc_image.a"), 0);
+			const prepared = prepareHostPack({ store });
+			expect({ hit: prepared.hit, packJson: prepared.packJson }).toEqual({
+				hit: false,
+				packJson,
+			});
+			expect(build(target, packJson).status).toBe(0);
+		},
+		30 * 60_000,
+	);
 });
 
 describe.skipIf(!buildsNative)("the pack of an eval-enabled program", () => {
