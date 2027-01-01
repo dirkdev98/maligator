@@ -165,6 +165,7 @@ import {
 	requireRoom,
 	takeAtom,
 } from "./shared-rows.ts";
+import { emitUnitOfText } from "./shared-text.ts";
 
 export type SharedCode = keyof typeof SHARED_CODE;
 
@@ -274,7 +275,8 @@ export function emitElementRead(
 	// Some bodies need these registers, and the runtime the operands that they may hold.
 	const operands = [object, key, site];
 	const temporaries = ![T0, T1, T2].some((register) => operands.includes(register));
-	asm.takeClass(CELL, object, OBJECT_CLASS, miss);
+	const text = asm.label();
+	asm.takeClass(CELL, object, OBJECT_CLASS, asm.near(text));
 	requireOrdinary(asm, target, miss);
 	asm.branchClass(key, STRING_CLASS, false, asm.near(symbol));
 	const named = asm.label();
@@ -324,6 +326,9 @@ export function emitElementRead(
 			asm.returnFromShared();
 		});
 	} else asm.jump(named);
+
+	asm.bind(text);
+	emitUnitOfText(asm, target, { text: object, key }, miss);
 	asm.bind(other);
 }
 

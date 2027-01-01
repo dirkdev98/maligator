@@ -372,4 +372,29 @@ for (const [array, length] of [
 }
 expectValue(refusedLengths, 3, "lengths that an array refuses");
 
+// The same read finds a position in a text, whichever way the text is stored.
+const long = "0123456789abcdefghijklmnopqrstuvwxyz";
+const texts = [
+	"short",
+	long,
+	long.slice(7, 30),
+	long + digits(40),
+	"caf\u00e9 \u20ac5",
+	("\u20ac" + long).slice(3),
+	new String("boxed"),
+];
+function digits(count) {
+	let text = "";
+	for (let i = 0; i < count; i++) text += i;
+	return text;
+}
+for (let turn = 0; turn < 3; turn++)
+	for (const text of texts) {
+		for (let i = 0; i < text.length; i++)
+			expectValue(readAt(text, i), text.charAt(i), "a position in a text");
+		for (const outside of [-1, text.length, 0.5])
+			expectValue(readAt(text, outside), undefined, "no position in a text");
+		expectValue(readAt(text, "1"), text.charAt(1), "a position as a name");
+	}
+
 console.log("native-computed-stores PASS");
