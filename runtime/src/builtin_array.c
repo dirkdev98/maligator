@@ -4341,6 +4341,14 @@ bool mal_builtin_array_try_discard_splice(
 
     // The species creates a private plain array, and the removed indices can
     // invoke no getters. Keep the same mutation and argument conversion as splice.
+    if (mal_value_is_int32(start_value) && mal_value_is_int32(count_value)) {
+        const i32 from = mal_value_to_i32(start_value);
+        // Lists most often lose what they got last.
+        if (mal_value_to_i32(count_value) > 0 && from >= 0 && (u32) from + 1 == array->length) {
+            mal_array_object_remove_dense_tail(array, (u32) from, array->elements[from]);
+            return true;
+        }
+    }
     MalValue args[] = {start_value, count_value};
     f64 length = (f64) array->length;
     f64 start = mal_builtin_array_clamp_relative_wide(vm, start_value, 0, length);
