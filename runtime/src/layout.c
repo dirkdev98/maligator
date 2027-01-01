@@ -90,7 +90,7 @@ static i32 mal_layout_compare_name(const MalLayoutNode *node, u32 at, MalString 
 }
 
 /* The first from `low` up to `high` that doesn't come before `name`, or that comes behind it. */
-static u32 mal_layout_bound(u32 low, u32 high, u32 at, MalString *name, bool is_behind) {
+static MAL_RARELY_RUN u32 mal_layout_bound(u32 low, u32 high, u32 at, MalString *name, bool is_behind) {
     while (low < high) {
         const u32 middle = (low + high) / 2;
         const i32 order = mal_layout_compare_name(mal_layout_node(middle), at, name);
@@ -100,7 +100,7 @@ static u32 mal_layout_bound(u32 low, u32 high, u32 at, MalString *name, bool is_
     return low;
 }
 
-static void mal_layout_search_name(MalLayoutSearch *search, MalValue key) {
+static MAL_RARELY_RUN void mal_layout_search_name(MalLayoutSearch *search, MalValue key) {
     if (search->first >= search->end) return;
     MalString *name = mal_value_to_string(key);
     const u32 at = search->length + 1;
@@ -131,7 +131,9 @@ static MalLayoutSearch mal_layout_search(const MalShape *shape) {
     return search;
 }
 
-u16 mal_layout_keeping(MalLayoutSearch *search, const MalShape *shape, MalValue key, const MalShape *next) {
+MAL_RARELY_RUN u16 mal_layout_keeping(
+    MalLayoutSearch *search, const MalShape *shape, MalValue key, const MalShape *next
+) {
     if (mal_layouts.kept_count == 0) return 0;
     if (search->shape != shape) *search = mal_layout_search(shape);
     mal_layout_search_name(search, key);
