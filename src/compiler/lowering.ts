@@ -925,21 +925,20 @@ function onlyComparesUnit(
 }
 
 /**
- * Whether the length of a template so far is only checked against the limit. It may leave out
- * the few units of a Number then, since joining the parts counts them all.
+ * Whether the length of a template so far is only checked against the limit, as are those that
+ * count on from it. It may leave out the few units of a Number then, since joining the parts
+ * counts them all.
  */
-function onlyChecksLength(
-	ir: FamilyIr,
-	index: number,
-	{ userStart, users }: UseIndex,
-): boolean {
+function onlyChecksLength(ir: FamilyIr, index: number, uses: UseIndex): boolean {
+	const { userStart, users } = uses;
 	return users
 		.subarray(userStart[index], userStart[index + 1])
 		.every(
 			(use) =>
 				ir.op[use] === Op.Runtime &&
 				ir.a[use] === TEMPLATE_LENGTH &&
-				ir.operands[ir.b[use]!] === index,
+				ir.operands[ir.b[use]!] === index &&
+				onlyChecksLength(ir, use, uses),
 		);
 }
 

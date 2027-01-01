@@ -42,6 +42,11 @@ function framed(a, b) {
 	return `w${+a}${+b}tail`.length;
 }
 
+function besideText(a) {
+	const spelled = String(a);
+	return (a * 2 + " " + spelled + ";").length;
+}
+
 function text(a, b) {
 	return `w${+a}:${+b}tail`;
 }
@@ -61,6 +66,9 @@ for (const value of numbers) {
 	}
 	lines.push(`${label(value)} ${lone(value)}`);
 }
+
+// Called from a callback, the kind of the value is open and its sum is checked part by part.
+lines.push(numbers.map((value) => besideText(value)).join());
 
 function label(value) {
 	return Object.is(value, -0) ? "-0" : String(value);
