@@ -1486,13 +1486,20 @@ function chooseLoops(
 		}
 		const asked = [...numbers].filter((value) => !kept.has(value)).length;
 		if (!fits || accessed === 0 || asked > MAX_NUMBERS) continue;
-		// Only duplicate the enclosing loop when it can keep fields and two typed views.
-		if (
-			nested &&
-			(kept.size === 0 ||
-				[...receivers.values()].filter(({ kind }) => kind >= 0).length < 2)
-		)
-			continue;
+		if (nested) {
+			// Both loops use the bases that the shared guard found. A loop with no
+			// held fields needs more views to repay the second body.
+			const typed = new Set<Receiver>();
+			let outer = false;
+			let inner = false;
+			for (const [index, { receiver }] of accesses) {
+				if (receiver.kind < 0) continue;
+				typed.add(receiver);
+				if (innermost[blockOf[index]!] === header + 1) outer = true;
+				else inner = true;
+			}
+			if (!outer || !inner || typed.size < (kept.size === 0 ? 3 : 2)) continue;
+		}
 		if (unitReads.size > 0 && text) continue;
 		// No value is both a Number and an object, so the guard would never lead to the copy.
 		const isGuessedNumber = (value: number) => numbers.has(value) || taken.has(value);

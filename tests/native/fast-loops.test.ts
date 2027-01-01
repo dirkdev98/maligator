@@ -46,6 +46,7 @@ describe.each(["conservative", "precise"] as const)(
 			["count up to any limit", "loop-count-limits.mjs"],
 			["swap array elements after comparing them", "loop-index-swaps.mjs"],
 			["keep the typed arrays of a probing loop", "loop-table-collisions.mjs"],
+			["count through typed arrays in both loops", "loop-index-counters.mjs"],
 			["read each row as it is on that turn", "loop-array-rows.mjs"],
 			["keep what they use through a collection between turns", "loop-long-counts.mjs"],
 		])("%s", (_, file) => {
