@@ -26,6 +26,7 @@ import {
 	Forwarding,
 	forEachValueOperand,
 	hasFamilyFlag,
+	isConstantPrivateName,
 	lacksFamilyFlag,
 	isTerminator,
 	Op,
@@ -1024,6 +1025,11 @@ class RecordFields {
 				case Op.SetElementSloppy:
 				case Op.GetNamed:
 				case Op.GetElement: {
+					// Only the object itself tells whether it has the private field.
+					if (isConstantPrivateName(field ?? "")) {
+						keep(group, "use", user);
+						break;
+					}
 					const isWrite = (flags & Fate.write) !== 0;
 					if (this.#followsStores && slot === "c") {
 						const holder = ir.a[user]!;

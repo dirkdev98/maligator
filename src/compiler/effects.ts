@@ -7,6 +7,7 @@ import {
 	keepsBigInt,
 	LAST_OP,
 	mayThrow,
+	namesPrivateField,
 	Op,
 	STRING_VIEW,
 	successors,
@@ -449,7 +450,10 @@ export interface EffectFacts {
  * about its code instead, which may take a path that its operands rule out.
  */
 export function effectsOf(
-	ir: Pick<FamilyIr | Graph, "op" | "a" | "b" | "c" | "operands" | "constantRefs">,
+	ir: Pick<
+		FamilyIr | Graph,
+		"op" | "a" | "b" | "c" | "operands" | "constantRefs" | "names"
+	>,
 	index: number,
 	facts: EffectFacts,
 ): number {
@@ -486,11 +490,13 @@ export function effectsOf(
 				return builtin.effects;
 		return builtin.primitive.effects;
 	}
-	// The inline cache of an own data property may still be cold, and filling it allocates.
-	if (op === Op.GetNamed)
-		return facts.isOwnData?.(index) === true ? Effect.reads | Effect.collects : effects;
-	if (op === Op.SetNamed || op === Op.SetNamedSloppy)
-		return facts.isOwnData?.(index) === true ? Effect.writes | Effect.collects : effects;
+	if (op === Op.GetNamed || op === Op.SetNamed || op === Op.SetNamedSloppy) {
+		// The inline cache of an own data property may still be cold, and filling it allocates.
+		const own = (op === Op.GetNamed ? Effect.reads : Effect.writes) | Effect.collects;
+		if (facts.isOwnData?.(index) === true) return own;
+		// Without the field it throws, rather than ask a prototype or a proxy.
+		return namesPrivateField(ir, index) ? own | Effect.throws : effects;
+	}
 	// An empty cell of a `var` reads as undefined.
 	if (op === Op.ModuleRead && ir.c[index]! < 0) return Effect.reads;
 	// A constant of the same module is initialized before any code reads it.

@@ -416,7 +416,7 @@ describe("a revision that reaches the next consumer unchanged keeps its answers"
 			/** Emits a method with more private reads than guards, with `revisits` to choose them. */
 			const guarded = (between: string, revisits: number) => {
 				const module = lower(
-					`export class Box { #p = 1; read(g, c) { if (c) { ${between} } ${"g(this.#p); ".repeat(8)} } }`,
+					`export const make = () => class { #p = 1; read(g, c) { if (c) { ${between} } ${"g(this.#p); ".repeat(8)} } }`,
 				);
 				const summary = module.outline.families.find(({ name }) =>
 					name.includes("read"),

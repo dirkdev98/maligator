@@ -3007,6 +3007,10 @@ static void mal_gc_scan_roots(MalVm *vm) {
     }
     MAL_PERF_ADD(intern_stores[MAL_PERF_INTERN_SYMBOL_REGISTRY].root_scan_slots, vm->symbol_registry.capacity);
     MAL_PERF_ADD(intern_stores[MAL_PERF_INTERN_SYMBOL_REGISTRY].root_values, vm->symbol_registry.size);
+    for (u32 i = 0; i < vm->private_names.capacity; i++) {
+        MalSymbol *name = vm->private_names.entries[i].name;
+        if (name != nullptr) mal_gc_mark_value(mal_value_from_symbol(name));
+    }
     intern_cursor = 0;
     const MalNativeSourceEntry *native_source;
     while ((native_source = mal_native_source_cache_next(&vm->native_source_cache, &intern_cursor)) != nullptr) {
@@ -3437,7 +3441,7 @@ static MAL_RARELY_RUN void mal_gc_verify_kept_slots(const MalObject *object) {
     const bool in_cell = object->storage_kind != MAL_OBJECT_EMBEDDED && mal_object_fields(object) == slots;
     for (u32 slot = 0; slot < kept; slot++) {
         const MalShapeProp *prop = mal_shape_prop_in(shape, slot);
-        const bool plain = in_cell && prop != nullptr && mal_shape_attrs_are_default(prop->attrs) &&
+        const bool plain = in_cell && prop != nullptr && mal_shape_row_is_plain(prop) &&
             !mal_object_is_observed(object);
         if (object->storage_kind != MAL_OBJECT_EMBEDDED && (plain || slots[slot] == MAL_VALUE_VACANT)) continue;
         fprintf(stderr, "[gc verify] object (storage=%d, layout=%u, observed=%d) holds %llx in kept slot %u of %u, "

@@ -13,6 +13,7 @@ import type { Diagnostic } from "../diagnostics.ts";
 import { EMBED_MODULE_PREFIX } from "../embed-requests.ts";
 import { evalImportReader } from "../eval-call-emission.ts";
 import { readsOf } from "../facts.ts";
+import { fingerprint } from "../fingerprint.ts";
 import { runGrammar } from "../frontend-grammar.ts";
 import type { FrontendProfile } from "../frontend-profile.ts";
 import { gettersIn } from "../getter-reads.ts";
@@ -1550,6 +1551,11 @@ export function* lowerModuleSteps(
 					}
 				: undefined,
 			entry: bodyStatements[0]?.start ?? 0,
+			// `require.cache` can have a file of CommonJS run again, and so can a later load or realm.
+			runsOnceAs:
+				script || commonJS !== undefined || options.loaded || options.sourceBuiltin
+					? undefined
+					: fingerprint(new TextEncoder().encode(id)),
 			targets,
 			cells,
 			lexicalVariables,

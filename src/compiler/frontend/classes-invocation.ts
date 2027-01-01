@@ -240,7 +240,7 @@ export class Invocation {
 		if (this.#static !== undefined) {
 			const { binding } = this.#static;
 			if ((flags & BodyFlag.readsReceiver) !== 0)
-				found.receiver = { kind: "value", binding: binding.binding };
+				found.receiver = { kind: "value", binding: binding.binding! };
 			if ((flags & BodyFlag.superProperty) !== 0) found.home = binding;
 			return found;
 		}

@@ -21,6 +21,18 @@ typedef struct MalSymbolRegistry {
     u32 capacity;
 } MalSymbolRegistry;
 
+/** The private name that all code with the same text means, which is unique in the program. */
+typedef struct MalPrivateNameEntry {
+    const MalString *text;
+    MalSymbol *name;
+} MalPrivateNameEntry;
+
+typedef struct MalPrivateNames {
+    MalPrivateNameEntry *entries;
+    u32 size;
+    u32 capacity;
+} MalPrivateNames;
+
 typedef struct MalNativeSourceEntry {
     MalString *name;
     MalString *source;
@@ -40,6 +52,8 @@ MalString *mal_atom_store_intern(MalAtomStore *store, MalString *candidate);
 MalSymbol *mal_symbol_registry_find(const MalSymbolRegistry *store, const MalString *description);
 // The candidate must have an immutable, nonnull description; insertion marks the canonical symbol registered.
 MalSymbol *mal_symbol_registry_insert(MalSymbolRegistry *store, MalSymbol *candidate);
+/** The private name for the atom `text`, made at its first use. It lives as long as the store. */
+MalSymbol *mal_private_names_intern(MalPrivateNames *store, MalHeap *heap, MalString *text);
 MalString *mal_native_source_cache_find(const MalNativeSourceCache *store, const MalString *name);
 // Inserted names and sources become strong VM roots; equal names preserve the first cached source.
 MalString *mal_native_source_cache_insert(MalNativeSourceCache *store, MalString *name, MalString *source);
@@ -66,4 +80,5 @@ usize mal_native_source_cache_allocation_bytes(const MalNativeSourceCache *store
 // Release before the owning heap; no member cells are read during teardown.
 void mal_atom_store_free(MalAtomStore *store);
 void mal_symbol_registry_free(MalSymbolRegistry *store);
+void mal_private_names_free(MalPrivateNames *store);
 void mal_native_source_cache_free(MalNativeSourceCache *store);

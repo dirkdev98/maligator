@@ -741,7 +741,7 @@ export const SHAPE_SPECIAL_ATTRIBUTES = 0xf8;
 export const SHAPE_FOR_IN_KEYS_OFFSET = 32;
 /** `MalSymbol`'s flag word; its high bits are the one-based property hint of a private name. */
 export const SYMBOL_FLAGS_OFFSET = 4;
-export const SYMBOL_HINT_SHIFT = 5;
+export const SYMBOL_HINT_SHIFT = 6;
 /** The shape that the hint of a private name was last found in. */
 export const SYMBOL_PRIVATE_SHAPE_OFFSET = 8;
 /** A compact object's first field, after the object and its prototype word. */
@@ -1228,6 +1228,8 @@ export const SITE_SYMBOL = "_mal_poc_sites";
 /** `MalPocName`: its self-relative text offset and length with an optional atom probe. */
 export const NAME_SIZE = 8;
 export const NAME_HASH_LENGTH_BITS = 6;
+/** In the length of a name: it is that of a private field. */
+export const PRIVATE_NAME_FLAG = 1 << 30;
 export const NAME_HASH_BUCKET_BITS = 18;
 export const NAME_HASH_SHORT_SEED = 0xcbf29ce484222325n;
 export const NAME_HASH_SHORT_BASE = 0x9e3779b185ebca87n;

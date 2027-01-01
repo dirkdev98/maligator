@@ -15,7 +15,9 @@ import {
 	cellSlot,
 	GlobalRead,
 	GlobalWrite,
+	isConstantPrivateName,
 	isFilledCell,
+	namesPrivateField,
 	nameSites,
 	Op,
 	ResumeMode,
@@ -223,7 +225,10 @@ const CLASSES: Partial<Record<RuntimeName, Evaluate>> = {
 		defineProperty(object, key, "get", value, false, true),
 	defineSetter: (object, key, value) =>
 		defineProperty(object, key, "set", value, false, true),
-	defineField: (object, key, value) => defineProperty(object, key, "value", value, true),
+	defineField: (object, key, value) =>
+		typeof key === "string" && isConstantPrivateName(key)
+			? definePrivate(object, key, value)
+			: defineProperty(object, key, "value", value, true),
 	literalDefine: (object, key, value, kind) =>
 		defineProperty(
 			object,
@@ -264,34 +269,49 @@ const CLASSES: Partial<Record<RuntimeName, Evaluate>> = {
 			throw new TypeError("Cannot assign to read only property");
 	}`),
 	privateName: () => new WeakMap<object, unknown>(),
-	definePrivate: (object, name, value) => {
-		const values = name as WeakMap<object, unknown>;
-		if (values.has(object as object))
-			throw new TypeError("Cannot initialize a private member twice");
-		values.set(object as object, value);
-	},
+	definePrivate,
 	hasPrivate: (object, name) => {
 		if (Object(object) !== object) throw new TypeError("Cannot use 'in' operator");
-		return (name as WeakMap<object, unknown>).has(object as object);
+		return privateValues(name).has(object as object);
 	},
 	requirePrivate: privateValue,
 	loadPrivate: privateValue,
-	storePrivate: (object, name, value) => {
-		privateValue(object, name);
-		(name as WeakMap<object, unknown>).set(object as object, value);
-	},
+	storePrivate,
 	refusePrivate: () => {
 		throw new TypeError("A private method or accessor can't be used like this");
 	},
 };
 
+const constantPrivateValues = new Map<string, WeakMap<object, unknown>>();
+
+/** What each object has under a private name, which is a value or a constant. */
+function privateValues(name: unknown): WeakMap<object, unknown> {
+	if (typeof name !== "string") return name as WeakMap<object, unknown>;
+	let values = constantPrivateValues.get(name);
+	if (values === undefined)
+		constantPrivateValues.set(name, (values = new WeakMap<object, unknown>()));
+	return values;
+}
+
+function definePrivate(object: unknown, name: unknown, value: unknown): void {
+	const values = privateValues(name);
+	if (values.has(object as object))
+		throw new TypeError("Cannot initialize a private member twice");
+	values.set(object as object, value);
+}
+
 function privateValue(object: unknown, name: unknown): unknown {
-	const values = name as WeakMap<object, unknown>;
+	const values = privateValues(name);
 	if (!values.has(object as object))
 		throw new TypeError(
 			"Cannot use a private member of an object whose class did not declare it",
 		);
 	return values.get(object as object);
+}
+
+function storePrivate(object: unknown, name: unknown, value: unknown): void {
+	privateValue(object, name);
+	privateValues(name).set(object as object, value);
 }
 
 const makeArguments = {
@@ -1036,6 +1056,11 @@ class Evaluation {
 						return b === 1 ? Number(results[a]) : OPERATORS.get(op)!(results[a]);
 					case Op.GetNamed:
 					case Op.SetNamed:
+						if (namesPrivateField(ir, index))
+							return op === Op.GetNamed
+								? privateValue(results[a], ir.names[b])
+								: storePrivate(results[a], ir.names[b], results[c]);
+						return OPERATORS.get(op)!(results[a], ir.names[b], results[c]);
 					case Op.SetNamedSloppy:
 						return OPERATORS.get(op)!(results[a], ir.names[b], results[c]);
 					case Op.CallValue:

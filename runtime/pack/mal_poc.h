@@ -178,7 +178,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_SHAPE_PROPERTY_SIZE 16
 #define MAL_POC_SHAPE_FOR_IN_KEYS_OFFSET 32
 #define MAL_POC_SYMBOL_FLAGS_OFFSET 4
-#define MAL_POC_SYMBOL_HINT_SHIFT 5
+#define MAL_POC_SYMBOL_HINT_SHIFT 6
 #define MAL_POC_SYMBOL_PRIVATE_SHAPE_OFFSET 8
 #define MAL_POC_OBJECT_COMPACT_FIELDS_OFFSET 24
 #define MAL_POC_OBJECT_STORAGE_OFFSET 16
@@ -647,12 +647,18 @@ typedef struct MalPocFrame {
 
 #define MAL_POC_NAME_HASH_LENGTH_BITS 6
 #define MAL_POC_NAME_HASH_BUCKET_BITS 18
+#define MAL_POC_PRIVATE_NAME_FLAG (1 << 30)
 
 /*
  * A name refers to immutable UTF-8 bytes `offset` bytes away. Short ASCII names can
  * use the high bit of `length` to carry an atom probe. From least to most significant,
  * the other bits then hold length, bucket and tag. The probe never owns an atom;
  * every isolate interns against its own table.
+ *
+ * With MAL_POC_PRIVATE_NAME_FLAG in `length` it is the name of a private field, whose class is
+ * evaluated once. The text is unique to the field, and stands for the same private symbol
+ * everywhere in an isolate. A site with such a name finds own fields only and throws
+ * when there is none.
  */
 typedef struct MalPocName {
     int32_t offset;

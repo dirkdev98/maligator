@@ -561,6 +561,7 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
 
 static void mal_vm_init_language_state(MalVm *vm, const MalRuntimeImage *program) {
     vm->symbol_registry = (MalSymbolRegistry) {0};
+    vm->private_names = (MalPrivateNames) {0};
     vm->atoms = (MalAtomStore) {0};
     vm->native_source_cache = (MalNativeSourceCache) {0};
 	mal_heap_init(&vm->heap, 0);
@@ -1035,6 +1036,7 @@ void mal_vm_free(MalVm *vm) {
 
     // Store RAW buffers must be released while the owning heap is still live.
     mal_symbol_registry_free(&vm->symbol_registry);
+    mal_private_names_free(&vm->private_names);
     mal_atom_store_free(&vm->atoms);
     mal_native_source_cache_free(&vm->native_source_cache);
     // Free every live cell's owned side allocations before releasing the heap,

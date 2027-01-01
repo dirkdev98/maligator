@@ -40,8 +40,11 @@ typedef struct MalSymbol {
      */
     u32 shape_resident : 1;
 
+    /** Set for the private name that a text of the program stands for, see `MalNamedSymbol`. */
+    u32 is_named : 1;
+
     // A truncated 1-based shape slot or table entry index, validated against each receiver.
-    u32 private_entry_hint : 27;
+    u32 private_entry_hint : 26;
 
     union {
         /** Of a symbol that is no private name. */
@@ -58,6 +61,12 @@ typedef struct MalSymbol {
 
 static_assert(sizeof(MalSymbol) <= 16, "MalSymbol outgrew its 16-byte size class");
 
+/** A private name with the atom that the program has for it, which lives as long as the heap. */
+typedef struct MalNamedSymbol {
+    MalSymbol symbol;
+    MalString *text;
+} MalNamedSymbol;
+
 /**
  * Allocate and initialize a new symbol.
  */
@@ -73,6 +82,14 @@ MalString *mal_symbol_description(const MalSymbol *symbol);
  * reflection). Each call yields a distinct identity.
  */
 MalSymbol *mal_symbol_new_private(MalHeap *heap);
+
+/** The same for a private name that `text` stands for, which the layouts of a program go by. */
+MalSymbol *mal_symbol_new_private_named(MalHeap *heap, MalString *text);
+
+/** That text, or null for any other symbol. */
+static inline MalString *mal_symbol_private_text(const MalSymbol *symbol) {
+    return symbol->is_named ? ((const MalNamedSymbol *) symbol)->text : nullptr;
+}
 
 /** Remembers where a private name was found: in the shape of `shape_word`, or in a table without one. */
 static inline void mal_symbol_set_private_hint(MalSymbol *symbol, uptr shape_word, u32 hint) {

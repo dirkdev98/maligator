@@ -1,4 +1,10 @@
-import { COPIED_ROW_SIZE, DefinitionField, doubleBits, LiteralKind } from "./abi.ts";
+import {
+	COPIED_ROW_SIZE,
+	DefinitionField,
+	doubleBits,
+	LiteralKind,
+	PRIVATE_NAME_FLAG,
+} from "./abi.ts";
 import { FamilyAnalysis } from "./analysis.ts";
 import type { AnalyzedModule } from "./analyzed-module.ts";
 import { BUILTINS } from "./builtins.ts";
@@ -6,6 +12,7 @@ import type { FamilyInputs } from "./facts.ts";
 import { countedCells, familySymbol } from "./graph.ts";
 import {
 	definesValue,
+	isConstantPrivateName,
 	mayThrow,
 	Op,
 	outputRegionWords,
@@ -302,7 +309,8 @@ export function emitPortableFamily(
 	for (const value of ir.constants) out.f64(value);
 	for (const callee of called.entries) out.string(callee);
 	for (const closure of created.entries) out.string(closure);
-	for (const text of names.entries) out.string(text);
+	for (const text of names.entries)
+		out.string(text, isConstantPrivateName(text) ? PRIVATE_NAME_FLAG : 0);
 	for (const literal of ir.literals) {
 		out.u32(literal.length);
 		for (const property of literal) {
@@ -497,9 +505,10 @@ class Writer {
 		this.#bytes.set(bytes, this.#length - bytes.length);
 	}
 
-	string(text: string): void {
+	/** `flag` is a bit above any length, which only the names of a family can have. */
+	string(text: string, flag = 0): void {
 		const bytes = encoder.encode(text);
-		this.u32(bytes.length);
+		this.u32(bytes.length + flag);
 		this.bytes(bytes);
 	}
 

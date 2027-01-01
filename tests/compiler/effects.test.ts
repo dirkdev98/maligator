@@ -6,7 +6,7 @@ import { Effect, runtime } from "../../src/compiler/runtime-operations.ts";
 
 function effectsWith(op: number, facts: { primitive: boolean }): number {
 	return effectsOf(
-		{ op: [op], a: [0], b: [0], c: [0], constantRefs: [], operands: [] },
+		{ op: [op], a: [0], b: [0], c: [0], constantRefs: [], names: ["x"], operands: [] },
 		0,
 		{
 			isPrimitive: () => facts.primitive,
@@ -29,6 +29,7 @@ describe("the shared contract of operations", () => {
 			b: [0],
 			c: [2],
 			constantRefs: [],
+			names: [],
 			operands: [10, 11],
 		};
 		expect(
@@ -52,6 +53,7 @@ describe("the shared contract of operations", () => {
 			b: [0],
 			c: [1],
 			constantRefs: [],
+			names: [],
 			operands: [10],
 		};
 		expect(

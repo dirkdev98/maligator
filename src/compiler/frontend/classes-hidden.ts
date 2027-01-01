@@ -14,10 +14,11 @@ import type { NameTable } from "./names.ts";
 export function readHidden(
 	builder: SsaBuilder,
 	captures: CaptureTransport,
-	{ name, binding, place }: HiddenBinding,
+	{ name, binding, place, constant }: HiddenBinding,
 	position: number,
 ): number {
-	const value = captures.read(binding, position);
+	if (constant !== undefined) return emitString(builder, constant, position);
+	const value = captures.read(binding!, position);
 	return place === undefined
 		? value
 		: emitRuntime(builder, "readContext", position, [
@@ -45,7 +46,7 @@ export function initializeHidden(
 	if (own !== undefined) own.source = directSource(value);
 	else
 		emitRuntime(builder, "initializeContext", NO_SOURCE, [
-			captures.read(binding, NO_SOURCE),
+			captures.read(binding!, NO_SOURCE),
 			builder.number(place!, NO_SOURCE),
 			value,
 		]);
@@ -57,6 +58,14 @@ export class ClassNames {
 	classes = 0;
 	readonly initializers: Array<LoweredFamily["initializers"][number]> = [];
 	#declared: Map<string, number> | undefined;
+	/** Where each outermost loop of the function starts and ends. */
+	#loops: ReadonlyArray<readonly [start: number, end: number]> | undefined;
+
+	/** Whether a loop of the function has the operation that its `reader` is at. */
+	isInLoop(reader: BodyReader): boolean {
+		this.#loops ??= outermostLoops(reader);
+		return this.#loops.some(([start, end]) => start < reader.pc && reader.pc < end);
+	}
 
 	/** The key of the next binding called `name`, which has a number from the second one on. */
 	keyOf(name: string): string {
@@ -65,6 +74,38 @@ export class ClassNames {
 		declared.set(name, number);
 		return number === 1 ? name : `${name}#${number}`;
 	}
+}
+
+const LOOP_STARTS = operationSet([
+	HirOp.While,
+	HirOp.Do,
+	HirOp.For,
+	HirOp.ForIn,
+	HirOp.ForOf,
+	HirOp.ForAwaitOf,
+]);
+const LOOP_ENDS = operationSet([
+	HirOp.EndWhile,
+	HirOp.EndDo,
+	HirOp.EndFor,
+	HirOp.EndIteration,
+]);
+const LOOP_ENDPOINTS = LOOP_STARTS.map((isStart, op) => isStart | LOOP_ENDS[op]!);
+
+function outermostLoops({
+	body,
+	table,
+}: BodyReader): ReadonlyArray<readonly [start: number, end: number]> {
+	const reader = new BodyReader(body, table);
+	const loops: Array<readonly [start: number, end: number]> = [];
+	let depth = 0;
+	let start = 0;
+	while (reader.nextOf(LOOP_ENDPOINTS)) {
+		if (LOOP_STARTS[reader.op] === 1) {
+			if (depth++ === 0) start = reader.pc;
+		} else if (--depth === 0) loops.push([start, reader.pc]);
+	}
+	return loops;
 }
 
 /** The private names of a class for the code that is in it. */

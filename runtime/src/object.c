@@ -465,7 +465,7 @@ static u32 mal_object_inline_slot_capacity(MalObject *object) {
 
 /** Keeps what isn't plain data, or has a value that its type leaves out, from a kept slot. */
 static inline void mal_object_leave_slots_before(MalObject *object, const MalShapeProp *added) {
-    if (!mal_shape_attrs_are_default(added->attrs) && added->slot < mal_object_kept_slots(object))
+    if (!mal_shape_row_is_plain(added) && added->slot < mal_object_kept_slots(object))
         mal_object_vacate_slots(object);
 }
 

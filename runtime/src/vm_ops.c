@@ -7971,6 +7971,7 @@ static bool mal_vm_append_private_elements(
                 mal_symbol_set_private_hint(mal_value_to_symbol(keys[i]), mal_shape_word(final), slot + 1);
             }
             mal_object_set_shape(object, final);
+            mal_object_check_types(object);
             return true;
         }
     }
@@ -8035,6 +8036,8 @@ void mal_vm_op_store_private(MalVm *vm, MalValue object_value, MalValue key_valu
         mal_gc_write_barrier(*field);
         *field = value;
         mal_gc_card(&object->header, value);
+        // A slot that the object keeps for the field can have a type.
+        mal_object_check_types(object);
         return;
     }
     MalKey key = {.kind = MAL_KEY_SYMBOL, .value = key_value};

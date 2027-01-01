@@ -9,6 +9,7 @@ import {
 	forEachValueOperand,
 	hasLoop,
 	indexPhis,
+	namesPrivateField,
 	Op,
 	savedOperands,
 	savedValue,
@@ -299,13 +300,14 @@ function useRow(
 	if (op === Op.Throw) return OPAQUE;
 	if (op === Op.Await || op === Op.Suspend || op === Op.Destructure) return OPAQUE;
 	if (isNamed(op) || op === Op.GetElement || writesProperty(op)) {
+		const isOwn = own || namesPrivateField(ir, site);
 		if (slot === "a")
 			return {
 				mask: writesProperty(op) ? Operand.changes : Operand.reads,
-				reach: own ? (writesProperty(op) ? 0 : INSPECTS) : LEAKS | INSPECTS,
+				reach: isOwn ? (writesProperty(op) ? 0 : INSPECTS) : LEAKS | INSPECTS,
 			};
 		if (slot === "b") return { mask: Operand.converts, reach: LEAKS | INSPECTS };
-		return own
+		return isOwn
 			? { mask: 0, holder: ir.a[site]! }
 			: { mask: Operand.keeps, reach: LEAKS | INSPECTS };
 	}

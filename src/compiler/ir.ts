@@ -1094,6 +1094,7 @@ export function nameSites(ir: FamilyIr, index: number): ReadonlyArray<NameSite> 
 		isGuardedCall(op)
 	)
 		return CALL_NAME;
+	if (namesPrivateField(ir, index)) return PRIVATE_NAME;
 	return op === Op.Destructure ? ITERATION_NAME : NO_NAMES;
 }
 
@@ -1627,6 +1628,44 @@ export function isAddress(op: number): boolean {
  * starts with this as well. A property can have this name too, and isn't found there.
  */
 export const PRIVATE_FIELD = "#";
+
+/**
+ * Comes before the name of a private field of a class that is evaluated once, which then is a
+ * constant like the name of any property. What follows is unique in the program, and the runtime
+ * turns it into one private symbol. An access with it only finds own fields, and throws when
+ * there is none.
+ */
+const CONSTANT_PRIVATE = "\u0005#";
+/** What follows. A property whose name only starts like one is no private field. */
+const PRIVATE_NAME_TEXT = /^[^@]+@[\w:]+\.\d+$/u;
+
+/** The constant name of the private field `name`, with its `#`, of the class that `owner` is unique to. */
+export function constantPrivateName(name: string, owner: string): string {
+	return `${CONSTANT_PRIVATE}${name.slice(1)}@${owner}`;
+}
+
+export function isConstantPrivateName(name: string): boolean {
+	return (
+		name.startsWith(CONSTANT_PRIVATE) &&
+		PRIVATE_NAME_TEXT.test(name.slice(CONSTANT_PRIVATE.length))
+	);
+}
+
+/** Whether an access with a name has one of a private field, and so runs no other code. */
+export function namesPrivateField(
+	ir: {
+		readonly op: ArrayLike<number>;
+		readonly b: ArrayLike<number>;
+		readonly names: ReadonlyArray<string>;
+	},
+	index: number,
+): boolean {
+	const op = ir.op[index]!;
+	return (
+		(op === Op.GetNamed || op === Op.SetNamed) &&
+		isConstantPrivateName(ir.names[ir.b[index]!]!)
+	);
+}
 
 /** The text of a layout in the names of a family: no name of a field has a comma. */
 export function layoutText(names: ReadonlyArray<string>): string {

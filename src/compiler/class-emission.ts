@@ -114,11 +114,10 @@ export function emitClassField(
 	isPrivate: boolean,
 	position: number,
 ): void {
-	emitRuntime(builder, isPrivate ? "definePrivate" : "defineField", position, [
-		receiver,
-		key,
-		value,
-	]);
+	// A constant name says by itself that the field is private.
+	const operation =
+		isPrivate && builder.operation(key) !== Op.String ? "definePrivate" : "defineField";
+	emitRuntime(builder, operation, position, [receiver, key, value]);
 }
 
 /** A nested class receives the inferred name while it links, before its static elements run. */
@@ -334,6 +333,8 @@ export interface PrivateReference {
 	readonly object: number;
 	/** The name of a field, or the brand of an object that has the methods. */
 	readonly key: number;
+	/** The constant that the name of a field is. */
+	readonly constant?: string;
 	readonly methods?: PrivateReads;
 	/** The receiver can only be an object with the brand. */
 	readonly branded?: boolean;
@@ -389,7 +390,9 @@ export function readPrivateMember(
 			: emitPrivateRefusal(builder, name, PrivateRefusal.get, position);
 	}
 	rememberName(position, name);
-	return emitPrivateRead(builder, object, key, position);
+	return member.constant === undefined
+		? emitPrivateRead(builder, object, key, position)
+		: builder.emit(Op.GetNamed, position, object, builder.propertyName(member.constant));
 }
 
 export function writePrivateMember(
@@ -413,5 +416,14 @@ export function writePrivateMember(
 		return;
 	}
 	rememberName(position, name);
-	emitPrivateWrite(builder, object, key, value, position);
+	if (member.constant === undefined)
+		emitPrivateWrite(builder, object, key, value, position);
+	else
+		builder.emit(
+			Op.SetNamed,
+			position,
+			object,
+			builder.propertyName(member.constant),
+			value,
+		);
 }

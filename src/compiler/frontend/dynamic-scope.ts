@@ -229,7 +229,8 @@ export class EvalLayout {
 		readonly index: number;
 		readonly slot: number;
 	} {
-		if (place === undefined) throw new Error(`${name} has no cell`);
+		if (place === undefined || binding === undefined)
+			throw new Error(`${name} has no cell`);
 		return this.cell({ context: binding, place });
 	}
 

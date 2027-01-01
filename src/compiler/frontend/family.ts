@@ -66,10 +66,12 @@ export interface OuterLocal {
 export interface HiddenBinding {
 	/** What an error calls it. */
 	readonly name: string;
-	/** Its value, or the context that has it at `place`. */
-	readonly binding: CapturedBinding;
+	/** Its value, or the context that has it at `place`. Left out with `constant`. */
+	readonly binding?: CapturedBinding;
 	/** Set if code can use it before it has a value, which that code then finds out. */
 	readonly place?: number;
+	/** The name of a private field that is the same text for all code: `constantPrivateName`. */
+	readonly constant?: string;
 }
 
 /** What a private name of a class stands for. */
@@ -308,7 +310,13 @@ export function isSameBinding(left: CapturedBinding, right: CapturedBinding): bo
 
 /** Whether both are the same constant. Of those in one context only the place tells them apart. */
 export function isSameHidden(left: HiddenBinding, right: HiddenBinding): boolean {
-	return left.place === right.place && isSameBinding(left.binding, right.binding);
+	return (
+		left.place === right.place &&
+		left.constant === right.constant &&
+		(left.binding === undefined || right.binding === undefined
+			? left.binding === right.binding
+			: isSameBinding(left.binding, right.binding))
+	);
 }
 
 /** How many bindings a look at each other one still is less work for than a map of them. */

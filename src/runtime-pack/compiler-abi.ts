@@ -290,6 +290,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	LITERAL_ENTRY_SIZE: "sizeof(MalPocLiteralEntry)",
 	CLOSURE_STATE_SIZE: "sizeof(MalPocClosureState)",
 	SITE_SIZE: "sizeof(MalPocSite)",
+	PRIVATE_NAME_FLAG: "MAL_POC_PRIVATE_NAME_FLAG",
 	KEY_SIZE: "sizeof(MalValue)",
 	OBJECT_LAYOUT_OFFSET:
 		"offsetof(MalObject, shape_word) + MAL_POC_OBJECT_LAYOUT_SHIFT / 8",

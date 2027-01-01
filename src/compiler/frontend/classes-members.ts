@@ -46,11 +46,19 @@ export class HeldKeys {
 		read: (value: Value) => number,
 		isBranded: boolean,
 		position: number,
+		constant?: string,
 	): number {
 		const value = read(key);
 		// Most private names are those of fields, and code has an access to one nearly everywhere.
 		if (functions === undefined)
-			return this.#hold({ kind: "private", object, key: value, name, position });
+			return this.#hold({
+				kind: "private",
+				object,
+				key: value,
+				name,
+				position,
+				constant,
+			});
 		return this.#hold({
 			kind: "private",
 			object,
