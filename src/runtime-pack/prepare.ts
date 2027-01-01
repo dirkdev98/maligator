@@ -187,7 +187,8 @@ export interface PreparePackOptions {
 	readonly test262?: boolean;
 	readonly environment?: NodeJS.ProcessEnv;
 	readonly onBuildPhase?: NativeBuildContextOptions["onBuildPhase"];
-	readonly onCommand?: NativeBuildContextOptions["onCommand"];
+	/** Called once when no prepared pack fits, before the work that can take minutes. */
+	readonly onPrepare?: () => void;
 }
 
 interface PackTraining {
@@ -598,6 +599,7 @@ function findPack<
 	store: string,
 	plan: (artifacts: NativeArtifacts) => Plan,
 	phase: (name: string) => void,
+	onPrepare: PreparePackOptions["onPrepare"],
 ) {
 	const trust = {
 		store: new Store(path.join(context.cacheDirectory, COMPILER_STORE_DIRECTORY)),
@@ -621,6 +623,7 @@ function findPack<
 		if (hit !== undefined) return { ...result, hit };
 	}
 
+	onPrepare?.();
 	const artifacts = ensureNativeArtifacts(context);
 	phase("runtimeArtifacts");
 	const result = locate(plan(artifacts));
@@ -1349,7 +1352,6 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		},
 		clangProfile: options.clangProfile ?? committedProfile,
 		onBuildPhase: options.onBuildPhase,
-		onCommand: options.onCommand,
 	});
 	const minimumOs = RELEASE_MACOS_VERSION;
 	const compileArguments = [
@@ -1449,6 +1451,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 			return { identity, inputs, engineBitcode: runtime.engineBitcode, runtimeFlags };
 		},
 		phase,
+		options.onPrepare,
 	);
 	const { identity, inputs, engineBitcode, runtimeFlags } = planned;
 	if (hit !== undefined) {
@@ -1729,7 +1732,6 @@ export function prepareLinuxPack(
 		},
 		clangProfile: options.clangProfile ?? committedProfile,
 		onBuildPhase: options.onBuildPhase,
-		onCommand: options.onCommand,
 	});
 	const compileArguments = [
 		"-std=c2x",
@@ -1814,6 +1816,7 @@ export function prepareLinuxPack(
 			return { identity, runtime, inputs, runtimeFlags };
 		},
 		phase,
+		options.onPrepare,
 	);
 	const { identity, runtime, inputs, runtimeFlags } = planned;
 	if (hit !== undefined) {

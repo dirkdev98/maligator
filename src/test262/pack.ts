@@ -27,14 +27,9 @@ export function prepareTest262Product(
 	);
 	if (target === undefined)
 		throw new Error(`No Test262 runtime pack for ${process.platform} ${process.arch}`);
-	let preparing = false;
 	const options = {
 		...TEST262_PACK_OPTIONS,
-		onCommand() {
-			if (preparing) return;
-			preparing = true;
-			onPreparing();
-		},
+		onPrepare: onPreparing,
 	} satisfies PreparePackOptions;
 	const packStarted = performance.now();
 	const prepared =

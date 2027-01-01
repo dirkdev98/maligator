@@ -21,15 +21,10 @@ export function developmentInstallation(moduleDirectory: string): CliInstallatio
 			LICENSE_FILES.map((file) => path.resolve(sourceDirectory, "..", file)),
 		async runtimePack({ target, onPrepare, realms, ...variant }) {
 			const { prepareLinuxPack, preparePack } = await import("./runtime-pack/prepare.ts");
-			let compiling = false;
 			const options = {
 				...variant,
 				realmsEnabled: realms,
-				onCommand() {
-					if (compiling) return;
-					compiling = true;
-					onPrepare();
-				},
+				onPrepare,
 			} satisfies PreparePackOptions;
 			return (
 				target === "aarch64-apple-darwin"

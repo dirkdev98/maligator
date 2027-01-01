@@ -93,13 +93,16 @@ describe.skipIf(!linkable)(`${LINUX_PACK_TARGET} runtime pack`, () => {
 	let scratch: string;
 	let store: string;
 	let pack: PreparedLinuxPack;
-	let compileCommands = 0;
+	let preparations = 0;
+	const onPrepare = () => {
+		preparations++;
+	};
 	let executable: string;
 
 	beforeAll(() => {
 		scratch = mkdtempSync(path.join(os.tmpdir(), "mal-linux-pack-test-"));
 		store = path.join(scratch, "packs");
-		pack = prepareLinuxPack({ store, onCommand: () => compileCommands++ });
+		pack = prepareLinuxPack({ store, onPrepare });
 		executable = path.join(scratch, "two-function");
 		const built = spawnSync(
 			process.execPath,
@@ -161,8 +164,10 @@ describe.skipIf(!linkable)(`${LINUX_PACK_TARGET} runtime pack`, () => {
 		},
 	);
 
-	it("reports the commands that compile a pack", () => {
-		expect(compileCommands).toBeGreaterThan(0);
+	it("announces the preparation of a pack, and nothing when it reuses one", () => {
+		expect(preparations).toBe(1);
+		prepareLinuxPack({ store, onPrepare });
+		expect(preparations).toBe(1);
 	});
 
 	it("reuses the prepared pack for an unchanged runtime", () => {
