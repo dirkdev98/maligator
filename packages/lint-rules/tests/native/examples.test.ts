@@ -52,21 +52,24 @@ interface LinkedSymbol {
 	name: string;
 }
 
-/** The global symbols that the binary defines, by address. */
-function linkedSymbols(binary: string): Array<LinkedSymbol> {
+/**
+ * The global functions that the binary defines, by address. Other symbols would not do as
+ * the end of a function: zeroed thread-local data takes no room in an ELF image, so its
+ * addresses overlap the code after it.
+ */
+function linkedFunctions(binary: string): Array<LinkedSymbol> {
 	return execFileSync("nm", ["-g", "-n", "-U", binary], { encoding: "utf8" })
 		.trimEnd()
 		.split("\n")
-		.map((line) => {
-			const parts = line.trim().split(/\s+/);
-			return {
-				address: Number.parseInt(parts[0]!, 16),
-				name: parts.at(-1)!.replace(/^_/u, ""),
-			};
-		});
+		.map((line) => line.trim().split(/\s+/))
+		.filter(([, kind]) => kind === "T")
+		.map(([address, , name]) => ({
+			address: Number.parseInt(address!, 16),
+			name: name!.replace(/^_/u, ""),
+		}));
 }
 
-/** Mach-O has no symbol sizes, so a function ends where the next symbol starts. */
+/** Mach-O has no symbol sizes, so a function ends where the next one starts. */
 function moduleCodeSize(symbols: Array<LinkedSymbol>): number {
 	const index = symbols.findIndex(({ name }) => name.endsWith(MODULE_CODE));
 	assert(index !== -1 && index + 1 < symbols.length, "no top-level code");
@@ -87,7 +90,7 @@ function run(file: string, collectSymbols: boolean): Run {
 		env: { ...process.env, MAL_PERF_STATS: "1" },
 		encoding: "utf8",
 	});
-	const symbols = collectSymbols ? linkedSymbols(built.binaryPath) : [];
+	const symbols = collectSymbols ? linkedFunctions(built.binaryPath) : [];
 	const names = symbols.map(({ name }) => name);
 	const ic = (name: string) => counter(result.stderr, "[perf-ic-stats]", name);
 	return {
