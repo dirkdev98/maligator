@@ -3415,7 +3415,7 @@ function encode<Relocation>(
 	const isNumber = (value: number) => kindsHere(value) === Type.number;
 	/**
 	 * Whether the value is a Number here but may be something else elsewhere, for which it is
-	 * boxed. Most such Numbers are int32s, and what computes with one keeps it that way.
+	 * boxed.
 	 */
 	const isNumberOnlyHere = (value: number) =>
 		current.types[value] !== Type.number && isNumber(value);
@@ -3767,6 +3767,7 @@ function encode<Relocation>(
 
 	// Both scope contexts and capture vectors have atomic MalEnv slots. The mutator
 	// owns the SATB flag, so no collection can start between this check and the store.
+	// Other threads read a slot only while the collector marks, so the store has nothing to order.
 	const storeCapture = (owner: General, value: General, slot: number, slow: number) => {
 		const store = asm.label();
 		requireNoMarking(slow);
@@ -3779,7 +3780,7 @@ function encode<Relocation>(
 		asm.load8(TAG, TAG, HEAP_MARK_OFFSET);
 		asm.branchTest32(TAG, HEAP_OLD, false, slow);
 		asm.bind(store);
-		asm.storeRelease64(value, owner, captureOffset(slot));
+		asm.store64(value, owner, captureOffset(slot));
 	};
 
 	const slowCaptureStore = (
@@ -4448,10 +4449,11 @@ function encode<Relocation>(
 				resultDouble(index, to);
 			}
 		};
+		// Most Numbers that are boxed are int32s. Doubles would take a count to one and back.
 		const triesInt32 =
 			op !== Op.Div && current.rep[index] === BOXED && mayBeInt32(a) && mayBeInt32(b);
 		const computesInline = isNumber(a) && isNumber(b) && op !== Op.Mod;
-		if (computesInline && !(triesInt32 && (isNumberOnlyHere(a) || isNumberOnlyHere(b)))) {
+		if (computesInline && !triesInt32) {
 			const left = readDouble(a, D0);
 			const right = inverse === undefined ? readDouble(b, D1) : inverseIn(D1);
 			const to = current.rep[index] === DOUBLE ? defDouble(index) : D2;
@@ -5296,8 +5298,7 @@ function encode<Relocation>(
 			return;
 		}
 		if (isNumber(a) && isNumber(b)) {
-			const triesInt32 =
-				mayBeInt32(a) && mayBeInt32(b) && (isNumberOnlyHere(a) || isNumberOnlyHere(b));
+			const triesInt32 = mayBeInt32(a) && mayBeInt32(b);
 			if (!triesInt32) {
 				finishDoubles(readDouble(a, D0), readDouble(b, D1), true);
 				return;
@@ -5598,7 +5599,7 @@ function encode<Relocation>(
 		const slow = asm.label();
 		const done = asm.label();
 		const triesInt32 = current.rep[index] === BOXED && mayBeInt32(a);
-		if (isNumber(a) && !(triesInt32 && isNumberOnlyHere(a))) {
+		if (isNumber(a) && !triesInt32) {
 			const to = current.rep[index] === DOUBLE ? defDouble(index) : D2;
 			asm.negateDouble(to, readDouble(a, D0));
 			resultDouble(index, to);

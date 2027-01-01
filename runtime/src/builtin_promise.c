@@ -736,7 +736,7 @@ void mal_promise_perform_dispose_resources(
 /** SpeciesConstructor(O, %Promise%) for the result capability of then. */
 static MalValue mal_promise_species_constructor(MalVm *vm, MalValue object) {
     MalValue constructor;
-    if (!mal_vm_get_property(vm, object, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_CONSTRUCTOR), &constructor)) {
+    if (!mal_vm_get_static(vm, object, (const byte *) "constructor", &constructor)) {
         return mal_value_new_undefined();
     }
     if (mal_value_is_undefined(constructor)) {
@@ -840,7 +840,7 @@ static MalValue mal_promise_prototype_catch(MalVm *vm, MalValue this_value, cons
     // catch(onRejected) === this.then(undefined, onRejected) through the real
     // (possibly overridden) then, so Get it rather than calling perform_then.
     MalValue then;
-    if (!mal_vm_get_property(vm, this_value, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_THEN), &then)) {
+    if (!mal_vm_get_static(vm, this_value, (const byte *) "then", &then)) {
         return mal_value_new_undefined();
     }
     MalValue then_args[2] = {mal_value_new_undefined(), arg_count >= 1 ? args[0] : mal_value_new_undefined()};
@@ -859,7 +859,7 @@ static MalValue mal_promise_resolve(MalVm *vm, MalValue constructor, MalValue x)
             return x;
         }
         MalValue x_constructor;
-        if (!mal_vm_get_property(vm, x, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_CONSTRUCTOR), &x_constructor)) {
+        if (!mal_vm_get_static(vm, x, (const byte *) "constructor", &x_constructor)) {
             return mal_value_new_undefined();
         }
         if (x_constructor == constructor) {
@@ -941,7 +941,7 @@ bool mal_promise_resolve_value(MalVm *vm, MalValue value, MalValue *out_promise)
     // matching the current spec's single-tick await on a native promise).
     if (mal_value_is_promise_object(value)) {
         MalValue constructor;
-        if (!mal_vm_get_property(vm, value, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_CONSTRUCTOR), &constructor)) {
+        if (!mal_vm_get_static(vm, value, (const byte *) "constructor", &constructor)) {
             mal_gc_unroot(&value_root);
             return false;
         }
@@ -1821,7 +1821,7 @@ static MalValue mal_promise_prototype_finally(MalVm *vm, MalValue this_value, co
     }
 
     MalValue then_fn;
-    if (!mal_vm_get_property(vm, this_value, mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_THEN), &then_fn)) {
+    if (!mal_vm_get_static(vm, this_value, (const byte *) "then", &then_fn)) {
         return mal_value_new_undefined();
     }
     MalValue then_args[2] = {then_finally, catch_finally};

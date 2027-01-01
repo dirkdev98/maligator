@@ -1071,6 +1071,73 @@ if (typeof ShadowRealm === "function") {
 	);
 }
 
+// Results with one layout, some of which have a `then` by the time a promise takes them.
+{
+	const shared = {};
+	const becomes = (answer) => (resolve) => resolve(answer);
+	const results = [];
+	for (let i = 0; i < 12; i++) {
+		const value = Object.create(shared);
+		value.id = i;
+		if (i === 4) shared.then = becomes("inherited");
+		if (i === 6) delete shared.then;
+		if (i === 8) value.then = becomes("own");
+		if (i === 10) {
+			Object.defineProperty(shared, "then", {
+				configurable: true,
+				get() {
+					return this.id === 10 ? becomes("getter") : undefined;
+				},
+			});
+		}
+		const settled =
+			i % 2 === 0 ? new Promise((resolve) => resolve(value)) : (async () => value)();
+		results.push(
+			settled.then((result) => (typeof result === "string" ? result : result.id)),
+		);
+	}
+	fulfilled(
+		"then is read from each result",
+		Promise.all(results),
+		(values) => values.join() === "0,1,2,3,inherited,inherited,6,7,own,9,getter,11",
+	);
+}
+
+// Promises with a constructor of their own between others that inherit it.
+{
+	class Derived extends Promise {}
+	const species = [];
+	for (let i = 0; i < 6; i++) {
+		const promise = Promise.resolve(i);
+		if (i === 3) promise.constructor = { [Symbol.species]: Derived };
+		species.push(promise.then((value) => value) instanceof Derived);
+		ok(
+			"resolve keeps its own promises",
+			(Promise.resolve(promise) === promise) === (i !== 3),
+		);
+	}
+	ok("constructor is read from each promise", species.indexOf(true) === 3);
+	ok("one promise has another species", species.lastIndexOf(true) === 3);
+
+	const receivers = [
+		{ then: () => 1 },
+		{ a: 0, then: () => 2 },
+		{ then: () => 3 },
+		Promise.resolve(),
+	];
+	const answers = receivers.map((receiver) =>
+		Promise.prototype.catch.call(receiver, () => {}),
+	);
+	ok("catch calls the then of its receiver", answers.slice(0, 3).join() === "1,2,3");
+	ok("catch of a promise gives a promise", answers[3] instanceof Promise);
+	for (const receiver of [undefined, null, 5, {}]) {
+		ok(
+			"catch needs a then",
+			caught(() => Promise.prototype.catch.call(receiver)) instanceof TypeError,
+		);
+	}
+}
+
 Promise.all(checks).then(() => {
 	ok("focused checks ran", passed >= 55);
 	// The rejection checkpoint runs before the next immediate.

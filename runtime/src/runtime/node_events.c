@@ -1017,7 +1017,7 @@ static MalValue ee_invoke_once_wrapper(MalVm *vm, const MalValue *args, i32 argc
     mal_gc_root(&root, removal, countof(removal));
     removal[0] = ee_key_value(vm, mal_key_from_value(saved_event));
     MalValue removed;
-    if (mal_vm_get_property(vm, receiver, ee_hot_key(vm, MAL_HOT_KEY_REMOVE_LISTENER), &removal[2])
+    if (mal_vm_get_static(vm, receiver, (const byte *) "removeListener", &removal[2])
         && !mal_node_events_call_listener_method(vm, removal[2], receiver, removal, 2, &removed))
         mal_vm_call_value(vm, removal[2], receiver, removal, 2);
     mal_gc_unroot(&root);

@@ -3561,7 +3561,35 @@ static bool mal_vm_ordinary_get(MalVm *vm, MalObject *start, MalKey key, MalValu
     return true;
 }
 
+/**
+ * What the shared stub says an ordinary object has under a name. The runtime asks the same few
+ * names of the same few layouts: whether a result has a `then`, or an object of options a member
+ * that it mostly lacks.
+ */
+static __attribute__((noinline)) bool mal_vm_known_property(
+    MalVm *vm, const MalObject *object, MalValue key, MalValue *out
+) {
+    if (vm->property_stub == nullptr || mal_object_overflow(object) != nullptr) return false;
+    const MalPropertyStubEntry *row = &vm->property_stub[mal_stub_hash(mal_object_shape(object), key)];
+    switch (mal_vm_stub_answer(vm, object, key, row)) {
+        case MAL_STUB_OWN:
+            *out = mal_object_field_read(object, row->slot);
+            return true;
+        case MAL_STUB_ABSENT:
+            *out = MAL_VALUE_UNDEFINED;
+            return true;
+        case MAL_STUB_INHERITED:
+            return false;
+        case MAL_STUB_UNKNOWN:
+            break;
+    }
+    mal_vm_stub_note(vm, object, key);
+    return false;
+}
+
 bool mal_vm_get_property(MalVm *vm, MalValue object_value, MalKey key, MalValue *out) {
+    if (mal_value_is_heap_type(object_value, MAL_HEAP_OBJECT) && key.kind != MAL_KEY_INDEX &&
+        mal_vm_known_property(vm, mal_value_to_object(object_value), key.value, out)) return true;
     return mal_vm_get_property_with_receiver(vm, object_value, key, object_value, out);
 }
 

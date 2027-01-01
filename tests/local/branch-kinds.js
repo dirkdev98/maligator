@@ -189,6 +189,24 @@ const single = {
 for (const [name, run] of Object.entries(single))
 	console.log(name, values.map((value) => attempt(() => run(value))).join());
 
+// Several closures share the count, so it is kept as any value is, also past an int32.
+function counted(start) {
+	let count = +start;
+	const steps = [
+		() => ++count,
+		() => count--,
+		() => (count = -count),
+		() => (count *= 2),
+		() => count < 2147483647,
+		() => count === -2147483648,
+		() => count - 2147483647,
+		() => (count += 1),
+	];
+	return [...steps, ...steps].map((step) => show(step())).join("");
+}
+for (const value of [...values, 1073741824, -1073741824])
+	console.log(attempt(() => counted(value)));
+
 // A variable that only takes Numbers keeps them unboxed, also those from a boxed parameter.
 function lastNumber(list) {
 	let last = 0.5;
