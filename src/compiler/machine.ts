@@ -219,7 +219,7 @@ export interface Machine<Relocation = unknown> {
 	): void;
 	/**
 	 * Unless the word at `offset` is `a` in this `form`, whether or not `a` has the bit
-	 * `ignored`, and the one behind it is `b`. Clobbers `temp` and `other`.
+	 * `ignored`, and the one behind it is `b`. Clobbers `temp`.
 	 */
 	branchUnlessPairAt(
 		form: RowShape,
@@ -229,7 +229,6 @@ export interface Machine<Relocation = unknown> {
 		offset: number,
 		ignored: number,
 		temp: General,
-		other: General,
 		to: Label,
 	): void;
 	/**

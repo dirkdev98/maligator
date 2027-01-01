@@ -2747,8 +2747,10 @@ function encode<Relocation>(
 	/** Where the returns that poll go while a collection waits. */
 	const leavePoll = leavePolls.size > 0 ? asm.label() : -1;
 	const returnsDouble = ir.signature?.returns === Type.number;
-	const auditRegional =
-		regional !== undefined && process.env.MAL_VERIFY_LOOP_HOMES === "1";
+	const audits =
+		process.env.MAL_VERIFY_LOOP_HOMES === "1" &&
+		asm.generalWritesSince !== undefined &&
+		(regional !== undefined || target.wordRegister !== undefined);
 	let current = first;
 	let currentVersion = first;
 	const planAt = (block: number) =>
@@ -7647,20 +7649,50 @@ function encode<Relocation>(
 		}
 		return true;
 	};
+	/**
+	 * Refuses an operation that writes the word scratch without reserving it, as a value that it
+	 * needs, or that lives on, may be there. One that calls gives up that register anyway, and
+	 * nothing lives on behind a return.
+	 */
+	const requireWordKept = (
+		{ types, integers, guesses }: Plan,
+		index: number,
+		offset: number,
+		results: number,
+	) => {
+		const { wordRegister } = target;
+		const op = ir.op[index]!;
+		if (wordRegister === undefined || op === Op.Return || reservesWord(ir, index)) return;
+		if ((asm.generalWritesSince!(offset) & ~results & (1 << wordRegister)) === 0) return;
+		const kindsOf = (value: number) => kindsAt(analysis, types, value, index);
+		const rotation = body.rotations.get(index);
+		if (
+			CALLS_NOTHING[op] !== 0 ||
+			callClassAt(ir, index, kindsOf, integers, guesses, rotation) !== CallClass.call
+		)
+			throw new Error(
+				`${ir.name}: v${index} ${OP_NAMES[op]} writes the word scratch, where a value may live`,
+			);
+	};
 	/** Checks the inline template against the same register declaration used by the allocator. */
 	const emitInline = (block: number, index: number) => {
 		const version = current;
 		const op = ir.op[index]!;
-		if (version.loop === undefined || op === Op.Jump) {
-			emitOperation(block, index);
-			return;
-		}
 		const offset = asm.offset;
 		emitOperation(block, index);
+		if (op === Op.Jump) return;
 		const destination = (value: number) => {
 			const home = version.location[value]!;
 			return home >= 0 && home < DOUBLE_BASE ? 1 << home : 0;
 		};
+		if (version.loop === undefined) {
+			let results = destination(index) | destination(index + 1);
+			// One load may bring in two parameters.
+			if (op === Op.Param)
+				for (const value of parametersOf(ir)) results |= destination(value);
+			requireWordKept(version, index, offset, results);
+			return;
+		}
 		let declared = regionalRegisters(body, version, target, index, CallClass.none);
 		declared |= destination(index);
 		if (op === Op.ViewBase || guessed?.guess === index + 1)
@@ -7675,7 +7707,7 @@ function encode<Relocation>(
 	/** Emits the test of a loop where a turn of it ends. */
 	const testAgain = (header: number) => {
 		forget();
-		const emit = auditRegional ? emitInline : emitOperation;
+		const emit = audits ? emitInline : emitOperation;
 		for (
 			let index = ir.blockStart[header]!;
 			index < ir.blockStart[header + 1]!;
@@ -7726,7 +7758,7 @@ function encode<Relocation>(
 		 * optimizes a function as a whole, and a JIT throws all of it away when a case turns up
 		 * that it hadn't seen.
 		 */
-		const emit = auditRegional ? emitInline : emitOperation;
+		const emit = audits ? emitInline : emitOperation;
 		const emitOperations = (block: number) => {
 			for (
 				let index = ir.blockStart[block]!;
@@ -8245,17 +8277,7 @@ function encode<Relocation>(
 		const { row, at } = siteRow(stateOffset + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
 		const pair = at + CACHE_ANSWERED_SHAPE_OFFSET;
 		asm.load64(TAG, cell, OBJECT_PROTOTYPE_OFFSET);
-		asm.branchUnlessPairAt(
-			form,
-			T0,
-			TAG,
-			row,
-			pair,
-			OBJECT_OBSERVED_BIT,
-			LOADED,
-			WORD,
-			miss,
-		);
+		asm.branchUnlessPairAt(form, T0, TAG, row, pair, OBJECT_OBSERVED_BIT, LOADED, miss);
 		return { row, at };
 	};
 	/**
@@ -11684,11 +11706,14 @@ function encode<Relocation>(
 				return;
 			}
 			case Op.OwnCaptures:
+				// The captures may go to the register that the receiver comes in, not the other way
+				// around: nothing lives in theirs.
+				if (ownReceiver >= 0) resultBoxed(ownReceiver, RECEIVER);
 				resultBoxed(index, CAPTURES);
 				return;
 			case Op.This: {
 				if (index === ownReceiver) {
-					resultBoxed(index, RECEIVER);
+					if (!ownCaptures) resultBoxed(index, RECEIVER);
 					return;
 				}
 				const to = defGeneral(index);

@@ -1228,7 +1228,7 @@ function contract(target: Target) {
 									: 1n,
 							],
 						],
-						{ registers: [tag, dest, count], operands: [tag] },
+						{ registers: [tag, dest], operands: [tag] },
 						(m) => {
 							const unlike = m.label();
 							const done = m.label();
@@ -1240,7 +1240,6 @@ function contract(target: Target) {
 								offset,
 								62,
 								dest,
-								count,
 								m.near(unlike),
 							);
 							m.jump(done);

@@ -1336,7 +1336,8 @@ export class Assembler {
 				continue;
 			}
 			if ((group & 14) === 8 || (group & 7) === 5) {
-				writes |= destination;
+				// A conditional comparison has flags there.
+				if ((word & 0x1fe00000) !== 0x1a400000) writes |= destination;
 				continue;
 			}
 			switch ((word & 0xfffffc00) >>> 0) {

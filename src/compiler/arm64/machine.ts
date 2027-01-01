@@ -471,15 +471,14 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		offset: number,
 		ignored: number,
 		temp: General,
-		other: General,
 		to: Label,
 	): void {
-		this.loadPair64(temp, other, base, offset);
+		this.loadPair64(temp, SCRATCH, base, offset);
 		this.emit(form === "negated" ? add(temp, a, temp) : eon(temp, a, temp));
 		const test = tstImm(temp, BigInt.asUintN(64, ~(1n << BigInt(ignored))));
 		if (test === undefined) throw new RangeError(`arm64: bit ${ignored}`);
 		this.emit(test);
-		this.emit(ccmpEq(b, other));
+		this.emit(ccmpEq(b, SCRATCH));
 		this.#branchOn(Cond.NE, to);
 	}
 

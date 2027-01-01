@@ -270,7 +270,6 @@ export class X64Machine implements Machine<X64Relocation> {
 		offset: number,
 		ignored: number,
 		temp: number,
-		_other: number,
 		to: number,
 	): void {
 		this.load64(temp, base, offset);
