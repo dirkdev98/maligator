@@ -3248,7 +3248,8 @@ static inline __attribute__((always_inline)) bool mal_poc_store_by_row(
     return false;
 }
 
-static inline void mal_poc_store_named(
+/** Its callers leave compiled code for it, so a copy in each would only take room. */
+static __attribute__((noinline)) void mal_poc_store_named(
     MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value, bool strict
 ) {
     MalInlineCache *cache = mal_poc_cache(site);
@@ -3575,11 +3576,7 @@ MalValue mal_poc_table_element(MalVm *vm, MalValue data, MalValue key) {
         i32 at = name.kind == MAL_KEY_INDEX ? -1 : mal_shape_find(shape, name, MAL_SHAPE_FIND_GET_OWN);
         if (at >= 0) {
             const MalShapeProp *property = &shape->props[at];
-            if (row != nullptr && mal_ic_key_is_stable_string(key))
-                *row = (MalPropertyStubEntry) {
-                    .shape = shape, .key = key, .slot = property->slot, .attrs = property->attrs,
-                    .storable = mal_vm_can_overwrite_data(property->attrs) && !property->typed,
-                };
+            if (row != nullptr && mal_ic_key_is_stable_string(key)) mal_vm_stub_fill_own(row, shape, key, property);
             return MAL_OPERATION_RESULT(mal_object_field_load_shaped(own, property->slot));
         }
         // Nothing is behind the prototype that every such literal starts out with.

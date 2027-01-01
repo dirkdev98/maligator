@@ -255,13 +255,14 @@ export type NamedHelper = Extract<
 /**
  * `object[key]` in RET for an ordinary object that has its fields in its cell, and then it
  * returns: a name that the VM's rows have, also one that the object lacks, or the one symbol
- * that the site at `ARGS[3]` is for. Goes on behind this with the operands where they were
- * when only the runtime can answer.
+ * that the site at `ARGS[3]` is for. With `readsText` also a position of a text. Goes on behind
+ * this with the operands where they were when only the runtime can answer.
  */
 export function emitElementRead(
 	asm: Machine,
 	target: SharedCodeTarget,
 	object: General,
+	readsText: boolean,
 ): void {
 	if (target.leavesReads === true) return;
 	const { roles } = target;
@@ -277,11 +278,8 @@ export function emitElementRead(
 	const operands = [object, key, site];
 	const temporaries = ![T0, T1, T2].some((register) => operands.includes(register));
 	const text = asm.label();
-	asm.takeClass(CELL, object, OBJECT_CLASS, asm.near(text));
+	asm.takeClass(CELL, object, OBJECT_CLASS, readsText ? asm.near(text) : miss);
 	requireOrdinary(asm, target, miss);
-	asm.branchClass(key, STRING_CLASS, false, asm.near(symbol));
-	const named = asm.label();
-	asm.bind(named);
 	asm.load64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
 	asm.branchBit(LOADED, OBJECT_RECORDED_BIT, true, miss);
 	asm.and64Constant(LOADED, LOADED, ShapeWord.address);
@@ -303,8 +301,10 @@ export function emitElementRead(
 	asm.returnFromShared();
 
 	asm.bind(unnamed);
+	// Only strings and symbols have rows, so that the key is one takes no test before this.
+	asm.branchClass(key, STRING_CLASS, false, asm.near(symbol));
+	const inherited = asm.label();
 	if (temporaries) {
-		const inherited = asm.label();
 		takeAtom(asm, target, key, find, asm.near(inherited));
 		asm.bind(inherited);
 		asm.move64(T2, LOADED);
@@ -319,17 +319,19 @@ export function emitElementRead(
 	asm.bind(symbol);
 	asm.branchClass(key, SYMBOL_CLASS, false, miss);
 	if (temporaries) {
-		asm.branch64At("ne", key, site, SITE_KEY_OFFSET, SPARE, asm.near(named));
+		asm.branch64At("ne", key, site, SITE_KEY_OFFSET, SPARE, asm.near(inherited));
 		asm.load64(T0, CELL, OBJECT_SHAPE_OFFSET);
 		asm.move64(ROW, site);
 		siteValue(asm, target, () => {
 			asm.move64(RET, LOADED);
 			asm.returnFromShared();
 		});
-	} else asm.jump(named);
+	} else asm.jump(miss);
 
-	asm.bind(text);
-	emitUnitOfText(asm, target, { text: object, key }, miss);
+	if (readsText) {
+		asm.bind(text);
+		emitUnitOfText(asm, target, { text: object, key }, miss);
+	}
 	asm.bind(other);
 }
 

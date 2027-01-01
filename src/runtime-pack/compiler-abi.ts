@@ -629,7 +629,7 @@ function emitHelper(
 		case "getFixed":
 			return emitFixedHelper(asm, target);
 		case "getElement":
-			emitElementRead(asm, target, first);
+			emitElementRead(asm, target, first, true);
 			break;
 		case "setElement":
 		case "setElementSloppy":
@@ -727,27 +727,23 @@ function keptAssembly(): ReadonlyArray<string> {
 	}
 	const firsts: ReadonlyMap<string, string> = new Map([
 		[abi.HELPERS.getElement, "MAL_POC_KEPT_ELEMENT_READ"],
-		[abi.HELPERS.setElement, "MAL_POC_KEPT_ELEMENT_STORE"],
-		[abi.HELPERS.setElementSloppy, "MAL_POC_KEPT_ELEMENT_STORE"],
 	]);
 	const helpers = abi.KEPT_HELPERS.map(
 		(name) => `M(${name.slice(1)}, ${firsts.get(name) ?? '""'})`,
 	);
-	const first = (name: string, emit: typeof emitElementRead) =>
-		perPack(name, (write) =>
-			write((asm, target) => {
-				asm.beginShared();
-				asm.reserveWordScratch?.(false);
-				emit(asm, target, target.roles.RET);
-			}),
-		);
+	// Anything else goes on to the helper itself, which starts with more of the same.
+	const elementRead = perPack("MAL_POC_KEPT_ELEMENT_READ", (write) =>
+		write((asm, target) => {
+			asm.beginShared();
+			asm.reserveWordScratch?.(false);
+			emitElementRead(asm, target, target.roles.RET, false);
+		}),
+	);
 	result.push(
 		"#if MAL_PERF_STATS || MAL_OPERATION_ASSERTIONS",
 		'#define MAL_POC_KEPT_ELEMENT_READ ""',
-		'#define MAL_POC_KEPT_ELEMENT_STORE ""',
 		"#else",
-		...first("MAL_POC_KEPT_ELEMENT_READ", emitElementRead),
-		...first("MAL_POC_KEPT_ELEMENT_STORE", emitElementStore),
+		...elementRead,
 		"#endif",
 		`#define MAL_POC_KEPT_HELPERS(M) ${helpers.join(" ")}`,
 	);

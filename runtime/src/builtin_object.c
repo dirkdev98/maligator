@@ -2442,7 +2442,7 @@ static MalValue mal_builtin_object_has_own_resolved(MalVm *vm, MalValue object, 
     return mal_value_new_boolean(present);
 }
 
-static MalValue mal_builtin_object_has_own_string(MalVm *vm, const MalObject *object, MalValue name) {
+static __attribute__((noinline)) MalValue mal_builtin_object_has_own_string(MalVm *vm, const MalObject *object, MalValue name) {
     MalKey key = {.kind = MAL_KEY_STRING, .value = name};
     // The stub knows a name by its atom, and an atom can still be an index.
     if (!mal_value_to_string(name)->property_atom && !mal_vm_to_property_query(vm, name, &key))

@@ -138,7 +138,7 @@ export function requireChainOfRow(
 	asm.branch64("ne", TAG, LOADED, unknown);
 }
 
-/** A symbol has rows under itself, and only when the VM keeps it. */
+/** Goes to `unknown` with a key that no row is for. Where the key of a row is asked for, that says it. */
 function requireName(asm: Machine, key: General, unknown: Label): void {
 	const named = asm.label();
 	asm.branchClass(key, STRING_CLASS, true, named);
@@ -183,7 +183,6 @@ export function emitElementStore(
 	const added = asm.label();
 	const plain = asm.label();
 	asm.takeClass(CELL, object, OBJECT_CLASS, miss);
-	requireName(asm, key, miss);
 	openShape(asm, target, true, miss);
 	const find = asm.label();
 	asm.bind(find);
@@ -207,6 +206,7 @@ export function emitElementStore(
 	asm.bind(unlisted);
 	takeAtom(asm, target, key, find, asm.near(added));
 	asm.bind(added);
+	requireName(asm, key, miss);
 	findAddition(asm, target, key, miss);
 	asm.load64(TAG, CELL, HEAP_TYPE_OFFSET);
 	requireRoom(asm, target, { header: TAG, slot: ROW, temp: TAG }, miss);
@@ -293,7 +293,6 @@ export function emitPresence(
 	const unnamed = asm.label();
 	const absent = asm.label();
 	asm.takeClass(CELL, object, OBJECT_CLASS, miss);
-	requireName(asm, key, miss);
 	openShape(asm, target, false, miss);
 	const find = asm.label();
 	asm.bind(find);

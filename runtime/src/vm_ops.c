@@ -1447,14 +1447,20 @@ MalPropertyStubEntry *mal_vm_property_stub_cache(MalVm *vm) {
     return vm->property_stub;
 }
 
+MAL_RARELY_RUN void mal_vm_stub_fill_own(
+    MalPropertyStubEntry *row, const MalShape *shape, MalValue key, const MalShapeProp *prop
+) {
+    *row = (MalPropertyStubEntry) {
+        .shape = shape, .key = key, .slot = prop->slot, .attrs = prop->attrs,
+        .storable = mal_vm_can_overwrite_data(prop->attrs) && !prop->typed,
+    };
+}
+
 /** Tells the shared stub where objects of `shape` hold the stable name `key`. */
 static void mal_vm_stub_note_own(
     MalVm *vm, const MalShape *shape, MalValue key, const MalShapeProp *prop
 ) {
-    mal_vm_property_stub_cache(vm)[mal_stub_hash(shape, key)] = (MalPropertyStubEntry) {
-        .shape = shape, .key = key, .slot = prop->slot, .attrs = prop->attrs,
-        .storable = mal_vm_can_overwrite_data(prop->attrs) && !prop->typed,
-    };
+    mal_vm_stub_fill_own(&mal_vm_property_stub_cache(vm)[mal_stub_hash(shape, key)], shape, key, prop);
 }
 
 MalInlineCache *mal_vm_inherited_property_stub_cache(MalVm *vm) {
@@ -7691,6 +7697,15 @@ static void mal_vm_keep_slots_of(MalVm *vm, MalObject *target, const MalObject *
         mal_object_keep_slots(target, root, shape->tree_root);
 }
 
+/** Writes the fields of `source` whose names `target` has already, each into its own. */
+static __attribute__((noinline)) void mal_vm_replace_copied_fields(
+    MalObject *target, const MalObject *source, const MalShapeCopyCacheEntry *plan
+) {
+    const u8 *slots = plan->source_slots + plan->count;
+    for (u32 i = 0; i < plan->replaced; i++, slots += 2)
+        mal_object_field_store_shaped(target, slots[1], mal_object_field_load(source, slots[0]));
+}
+
 static bool mal_vm_try_merge_shaped_data_properties(
     MalVm *vm, MalValue target_value, MalValue source
 ) {
@@ -7706,9 +7721,7 @@ static bool mal_vm_try_merge_shaped_data_properties(
     if (plan == nullptr) return false;
     if (plan->replaced != 0) {
         if (mal_object_is_observed(target)) return false;
-        const u8 *slots = plan->source_slots + plan->count;
-        for (u32 i = 0; i < plan->replaced; i++, slots += 2)
-            mal_object_field_store_shaped(target, slots[1], mal_object_field_load(source_object, slots[0]));
+        mal_vm_replace_copied_fields(target, source_object, plan);
         if (plan->count == 0) return true;
     }
     MalValue projected[MAL_SHAPE_MAX_INLINE_SLOTS];
