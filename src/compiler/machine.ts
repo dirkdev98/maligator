@@ -175,6 +175,8 @@ export interface Machine<Relocation = unknown> {
 	/** Native entry offsets that callers name cannot move when local branches relax. */
 	keepLastBranchSize?(): void;
 	near(label: Label): Label;
+	/** Whether a conditional branch to a label that isn't `near` takes a jump as well. */
+	readonly isFar?: boolean;
 	jump(label: Label): void;
 	branch32(relation: Relation, a: General, b: General, to: Label): void;
 	branch64(relation: Relation, a: General, b: General, to: Label): void;

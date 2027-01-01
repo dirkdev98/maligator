@@ -345,7 +345,7 @@ export function computeIndex(
 				const entry = resolved - ARM64_DIRECT_ENTRY;
 				if (familyAt.has(entry) && !contains(program.textStarts, resolved)) {
 					const first = (entry - program.start) >>> 2;
-					if (isDirectEntryPrelude(words[first]!, words[first + 1]!, words[first + 2]!)) {
+					if (isDirectEntryPrelude(words[first]!, words[first + 1]!)) {
 						resolved = entry;
 						siteKind = DIRECT_BRANCH;
 					}

@@ -1084,16 +1084,14 @@ export function decodeLocalBranch(word: number, pc: number): number | undefined 
 	return undefined;
 }
 
-/** The checked entry tests argc, jumps to its adapter, and shares the frame at +12. */
-export function isDirectEntryPrelude(
-	compare: number,
-	early: number,
-	slow: number,
-): boolean {
+/**
+ * The checked entry tests how many arguments came, and goes on to the direct one when those
+ * are enough: a branch that is taken costs more, and nearly every call passes enough.
+ */
+export function isDirectEntryPrelude(compare: number, incomplete: number): boolean {
 	return (
 		(compare & 0xffc003ff) >>> 0 === 0x3100003f &&
-		early === 0x5400004d &&
-		slow >>> 26 === 0b000101
+		(incomplete & 0xff00001f) >>> 0 === 0x5400000c
 	);
 }
 

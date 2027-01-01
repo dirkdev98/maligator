@@ -22,8 +22,8 @@ export interface DirectEntry {
 	readonly receives?: string;
 }
 
-/** The entry after the checked adapter's initial branches. */
-export const ARM64_DIRECT_ENTRY = 12;
+/** The entry behind the test of how many arguments came, which ends in a branch to the adapter. */
+export const ARM64_DIRECT_ENTRY = 8;
 export const X64_DIRECT_ENTRY = 9;
 
 /** Facts about incoming bindings must survive linking and copying into this family. */

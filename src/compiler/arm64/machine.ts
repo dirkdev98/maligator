@@ -293,6 +293,10 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.#fjcvtzs = fjcvtzs;
 	}
 
+	get isFar(): boolean {
+		return this.#far;
+	}
+
 	near(label: Label): Label {
 		return label + NEAR;
 	}

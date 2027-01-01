@@ -363,6 +363,8 @@ function frameSave(instruction: number): { size: number; restore: number } | und
 	return undefined;
 }
 
+const isJump = (word: number) => word >>> 26 === 0b000101;
+
 /** Checks the embedded source positions, local branches and frame of a family. */
 export function verifyArm64Text(
 	view: DataView,
@@ -391,21 +393,22 @@ export function verifyArm64Text(
 
 	// Prologue: frame record, code that runs before any frame exists, such as a check
 	// that a large frame fits, then SP lowered in steps of at most 4 KiB, each probed.
-	if (
-		entryAdapter === undefined &&
-		size >= ARM64_DIRECT_ENTRY &&
-		isDirectEntryPrelude(word(0), word(4), word(8))
-	)
-		entryAdapter = decodeLocalBranch(word(8), 8);
-	const prologue = entryAdapter === undefined ? 0 : ARM64_DIRECT_ENTRY;
-	if (entryAdapter !== undefined) {
+	const isChecked = size >= ARM64_DIRECT_ENTRY && isDirectEntryPrelude(word(0), word(4));
+	const prologue = isChecked || entryAdapter !== undefined ? ARM64_DIRECT_ENTRY : 0;
+	/** The jump to an adapter that the branch at the entry can't reach. */
+	let between: number | undefined;
+	if (prologue > 0) {
+		let incomplete = isChecked ? decodeLocalBranch(word(4), 4)! : -1;
+		if (incomplete > prologue && incomplete < size && isJump(word(incomplete))) {
+			between = incomplete;
+			incomplete = decodeLocalBranch(word(between), between)!;
+			if (!isJump(word(between - 4))) fail(`code runs into the jump at ${between}`);
+		}
+		entryAdapter ??= incomplete;
 		if (
-			!isDirectEntryPrelude(word(0), word(4), word(8)) ||
-			entryAdapter % 4 !== 0 ||
+			incomplete !== entryAdapter ||
 			entryAdapter <= prologue + 8 ||
-			entryAdapter >= size ||
-			decodeLocalBranch(word(4), 4) !== prologue ||
-			decodeLocalBranch(word(8), 8) !== entryAdapter
+			entryAdapter >= size
 		)
 			fail("invalid branches to the direct entry or its adapter");
 		verifyArm64Adapter(word, entryAdapter, size, fail);
@@ -442,6 +445,7 @@ export function verifyArm64Text(
 			frameSize,
 			fail,
 			save.restore,
+			between,
 		);
 		return;
 	}
@@ -461,7 +465,17 @@ export function verifyArm64Text(
 		fail(`prologue reserves ${frame} bytes, expected ${frameSize}`);
 	if (frame % 16 !== 0) fail(`frame size ${frame} breaks 16-byte stack alignment`);
 	verifyHandlers(offset);
-	verifyInstructions(view, textOffset, size, offset, size, frame, fail);
+	verifyInstructions(
+		view,
+		textOffset,
+		size,
+		offset,
+		size,
+		frame,
+		fail,
+		MOV_SP_FP,
+		between,
+	);
 }
 
 /** The adapter executes before the callee has saved any registers or opened its frame. */
@@ -601,6 +615,8 @@ function verifyInstructions(
 	frame: number,
 	fail: (message: string) => never,
 	returnRestore = MOV_SP_FP,
+	/** The one jump that leaves for the adapter, before there is a frame. */
+	between = -1,
 ): void {
 	const code = wordsOf(view, textOffset, size);
 	// A body that several places of the function enter by a local call has one return, the
@@ -652,8 +668,8 @@ function verifyInstructions(
 			}
 			case instructionClass.branch: {
 				const target = decodeLocalBranch(instruction, offset);
-				if (target !== undefined) {
-					if (target < 0 || target >= size || target % 4 !== 0)
+				if (target !== undefined && offset !== between) {
+					if (target < 0 || target >= size || target % 4 !== 0 || target === between)
 						fail(`branch at ${offset} leaves the function`);
 					if (
 						returnRestore !== MOV_SP_FP &&

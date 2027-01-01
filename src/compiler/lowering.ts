@@ -14160,15 +14160,13 @@ function encode<Relocation>(
 	const directParameters = inputs.direct?.parameters ?? 0;
 	const ready = directParameters === 0 ? undefined : asm.label();
 	const incomplete = ready === undefined ? undefined : asm.label();
+	/** What a conditional branch at the entry reaches, when the adapter is too far for it. */
+	const between = incomplete !== undefined && asm.isFar ? asm.label() : undefined;
 	if (ready !== undefined) {
 		const minimum = Math.clz32(directParameters) - 33;
-		if (target.name === "arm64") {
-			asm.branch32Immediate("le", COUNT, minimum, asm.near(ready));
-			asm.jump(incomplete!);
-		} else {
-			asm.branch32Immediate("gt", COUNT, minimum, incomplete!);
-			asm.keepLastBranchSize?.();
-		}
+		const short = between === undefined ? incomplete! : asm.near(between);
+		asm.branch32Immediate("gt", COUNT, minimum, short);
+		asm.keepLastBranchSize?.();
 		asm.bind(ready);
 		if (asm.offset !== directOffset) throw new Error(`${ir.name}: direct entry moved`);
 	}
@@ -14253,6 +14251,11 @@ function encode<Relocation>(
 	const entered = asm.label();
 	const enterLimit = asm.label();
 	asm.branchStackBelow(VM_ENTRY_STACK_LIMIT_OFFSET, enterLimit);
+	if (between !== undefined) {
+		asm.jump(entered);
+		asm.bind(between);
+		asm.jump(incomplete!);
+	}
 	asm.bind(entered);
 
 	// The doubles version's own exits target the generic one, so it is emitted first.
