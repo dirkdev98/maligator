@@ -7552,7 +7552,9 @@ static MAL_RARELY_RUN bool mal_vm_plan_shape_copy(
     const u8 default_attrs = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE |
         MAL_PROPERTY_CONFIGURABLE;
     u8 source_slots[MAL_SHAPE_MAX_INLINE_SLOTS];
+    u8 replaced_slots[MAL_SHAPE_MAX_INLINE_SLOTS];
     u32 count = 0;
+    u32 replaced = 0;
     bool identity = true;
     bool reusable_shape = prefix == source_shape->tree_root;
     for (u32 i = 0; i < source_count; ++i) {
@@ -7560,10 +7562,19 @@ static MAL_RARELY_RUN bool mal_vm_plan_shape_copy(
         reusable_shape &= prop->attrs == default_attrs;
         if (!(prop->attrs & MAL_PROPERTY_ENUMERABLE)) continue;
         if (prop->attrs & MAL_PROPERTY_ACCESSOR) return false;
+        const i32 held = prefix->inline_count == 0 ? -1
+            : mal_shape_find(prefix, mal_key_from_value(prop->key), MAL_SHAPE_FIND_DEFINE_OWN);
+        if (held >= 0) {
+            if (prefix->props[held].attrs != default_attrs || replaced == sizeof(replaced_slots) / 2) return false;
+            replaced_slots[2 * replaced] = (u8) prop->slot;
+            replaced_slots[2 * replaced++ + 1] = (u8) prefix->props[held].slot;
+            continue;
+        }
         source_slots[count] = (u8) prop->slot;
         identity &= prop->slot == count;
         count++;
     }
+    if (count + 2 * replaced > MAL_SHAPE_MAX_INLINE_SLOTS) return false;
     MalShape *result_shape = source_shape;
     if (!reusable_shape) {
         // New prefix combinations follow the ordinary object's shape growth bound.
@@ -7575,20 +7586,21 @@ static MAL_RARELY_RUN bool mal_vm_plan_shape_copy(
             const MalShapeProp *prop = &source_shape->props[i];
             if (!(prop->attrs & MAL_PROPERTY_ENUMERABLE)) continue;
             MalKey key = mal_key_from_value(prop->key);
-            if (prefix->inline_count != 0 &&
-                mal_shape_find(prefix, key, MAL_SHAPE_FIND_DEFINE_OWN) >= 0) return false;
+            if (replaced != 0 && mal_shape_find(prefix, key, MAL_SHAPE_FIND_DEFINE_OWN) >= 0) continue;
             result_shape = mal_shape_add_property(result_shape, key, default_attrs);
         }
     }
-    MalShapeAppendPlan plan;
-    if (!mal_object_append_plan_init(&plan, prefix, result_shape, count)) return false;
+    MalShapeAppendPlan plan = {.source = prefix, .final = prefix};
+    if (count != 0 ? !mal_object_append_plan_init(&plan, prefix, result_shape, count) : replaced == 0) return false;
     *cached = (MalShapeCopyCacheEntry) {
         .source_shape = source_shape,
         .append_plan = plan,
         .count = (u8) count,
+        .replaced = (u8) replaced,
         .identity_projection = identity,
     };
     memcpy(cached->source_slots, source_slots, count);
+    memcpy(cached->source_slots + count, replaced_slots, 2 * replaced);
     return true;
 }
 
@@ -7608,11 +7620,9 @@ static MalShapeCopyCacheEntry *mal_vm_shape_copy_plan(
     MalShapeCopyCacheEntry *cached = &vm->shape_copy_cache[home];
     if (cached->append_plan.final != nullptr) vm->shape_copy_cache[home ^ 1] = *cached;
     if (mal_vm_plan_shape_copy(cached, source_shape, prefix)) return cached;
-    // That there is no plan is worth a row as well, but not the one of a plan.
-    if (cached->append_plan.final == nullptr) {
-        cached->source_shape = source_shape;
-        cached->append_plan.source = prefix;
-    }
+    // That there is no plan takes as long to find out.
+    cached->source_shape = source_shape;
+    cached->append_plan = (MalShapeAppendPlan) {.source = prefix};
     return nullptr;
 }
 
@@ -7651,6 +7661,13 @@ static bool mal_vm_try_merge_shaped_data_properties(
     mal_vm_keep_slots_of(vm, target, source_object);
     const MalShapeCopyCacheEntry *plan = mal_vm_shape_copy_plan(vm, source_object, mal_object_shape(target));
     if (plan == nullptr) return false;
+    if (plan->replaced != 0) {
+        if (mal_object_is_observed(target)) return false;
+        const u8 *slots = plan->source_slots + plan->count;
+        for (u32 i = 0; i < plan->replaced; i++, slots += 2)
+            mal_object_field_store_shaped(target, slots[1], mal_object_field_load(source_object, slots[0]));
+        if (plan->count == 0) return true;
+    }
     MalValue projected[MAL_SHAPE_MAX_INLINE_SLOTS];
     const MalValue *values = mal_object_fields_nonempty(source_object);
     if (!plan->identity_projection) {

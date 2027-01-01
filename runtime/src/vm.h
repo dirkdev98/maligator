@@ -863,8 +863,13 @@ typedef struct MalExactScriptCall {
 typedef struct MalShapeCopyCacheEntry {
     MalShape *source_shape;
     MalShapeAppendPlan append_plan;
+    /**
+     * Where the original has each value that gets a new field, and behind those where the
+     * original and the object have each value that replaces one.
+     */
     u8 source_slots[MAL_SHAPE_MAX_INLINE_SLOTS];
     u8 count;
+    u8 replaced;
     bool identity_projection;
 } MalShapeCopyCacheEntry;
 

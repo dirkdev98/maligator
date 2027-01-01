@@ -365,4 +365,78 @@ check(
 			"2,9,later,extra,Symbol(ordered)",
 );
 
+// Names that the object has already keep their place and get the other object's value.
+function withDefaults(options) {
+	return { size: 1, name: "none", list: null, ...options, last: options.size };
+}
+function assigned(target, options) {
+	return Object.assign(target, options);
+}
+const old = { size: 1, name: "old", list: null };
+for (let index = 0; index < 64; index++) {
+	const options = {
+		list: [index],
+		size: index % 3 === 0 ? index + 0.5 : index,
+		added: "a" + index,
+	};
+	const merged = withDefaults(options);
+	check(
+		"names in both objects " + index,
+		Object.keys(merged).join(",") === "size,name,list,added,last" &&
+			merged.size === options.size &&
+			merged.name === "none" &&
+			merged.list[0] === index &&
+			merged.added === "a" + index &&
+			merged.last === options.size,
+	);
+	check(
+		"assigned over the same names " + index,
+		assigned({ name: "x", size: "text" }, { size: index, name: options.list }).name[0] ===
+			index,
+	);
+	if (index % 16 === 0) gc();
+	assigned(old, { list: [index], size: index });
+	if (index % 16 === 1) gc();
+	check(
+		"a young value in an old object " + index,
+		old.list[0] === index && old.size === index,
+	);
+}
+
+const nameSetterCalls = [];
+const guarded = {
+	size: 1,
+	set name(value) {
+		nameSetterCalls.push(value);
+	},
+};
+const fixed = Object.defineProperty({ name: "a" }, "size", {
+	value: 1,
+	writable: false,
+	enumerable: true,
+	configurable: true,
+});
+for (let index = 0; index < 8; index++) {
+	assigned(guarded, { size: index, name: index });
+	check(
+		"a setter runs " + index,
+		guarded.size === index && nameSetterCalls.length === index + 1,
+	);
+	let refused = false;
+	try {
+		assigned(fixed, { name: index, size: 5 });
+	} catch (error) {
+		refused = error instanceof TypeError;
+	}
+	check(
+		"a fixed name refuses " + index,
+		refused && fixed.size === 1 && fixed.name === index,
+	);
+	const spread = { ...fixed, size: index, ...{ name: "b", size: index + 1 } };
+	check(
+		"a copy of a fixed name is free " + index,
+		spread.size === index + 1 && spread.name === "b",
+	);
+}
+
 console.log("object-spread-shaped PASS " + passed + "/" + passed);
