@@ -225,6 +225,8 @@ export interface ExitSite {
 	readonly constructs?: boolean;
 	/** The call goes into a function, not a helper, and all of those leave for a handler. */
 	readonly enters?: boolean;
+	/** What its helper has to keep, as `KEEP_GENERAL` and `KEEP_DOUBLE`, when no operation takes it. */
+	readonly kept?: number;
 }
 
 /** The live references at the exits of a family, for a build with exact roots. */

@@ -3034,12 +3034,7 @@ function encode<Relocation>(
 		if (current.loop !== undefined)
 			throw new Error(`${ir.name}: regional v${site} calls ${symbol} outside a miss`);
 		const exit = exitOf(symbol, { ir, index: site });
-		const kept =
-			from.taker === undefined
-				? needsKept(exit)
-				: typeof from.taker === "object"
-					? KEEP_GENERAL | KEEP_DOUBLE
-					: 0;
+		const kept = from.kept ?? (from.taker === undefined ? needsKept(exit) : 0);
 		const entry = requireEntry(symbol, kept | reused, preserving);
 		const read = exitRead(ir, from.taker ?? site, symbol, exit);
 		if (publishesRoots(exit)) publishRoots(read, from);
@@ -7368,6 +7363,32 @@ function encode<Relocation>(
 	};
 
 	/**
+	 * What a poll at `position` has its helper keep. With any of it the helper puts every
+	 * general register that calls change on the stack, where the collector finds what the last
+	 * call left in the others. That can be all that the last turn of a loop made, so a `boundary`
+	 * clears those.
+	 */
+	const keepOverPoll = (position: number, boundary: boolean): number => {
+		const { general } = target.registers;
+		let live = 0;
+		let kept = 0;
+		for (let value = 0; value < ir.length; value++) {
+			const at = locationOf(value);
+			if (!lostInCalls(target.registers, at) || !atPosition(value, 2 * position))
+				continue;
+			if (at >= DOUBLE_BASE) kept |= KEEP_DOUBLE;
+			else {
+				kept |= KEEP_GENERAL;
+				live |= 1 << at;
+			}
+		}
+		if (boundary && kept !== 0)
+			for (const reg of general.all)
+				if (((general.keptMask | live) & (1 << reg)) === 0) asm.zero(reg);
+		return kept;
+	};
+
+	/**
 	 * Services a safepoint between iterations. A boundary poll can also settle a minor that waited.
 	 * The stack pointer is the one the entry check passed, so the helper cannot throw a stack
 	 * overflow here; what it leaves pending is a termination, which leaves past
@@ -7385,12 +7406,9 @@ function encode<Relocation>(
 			let position = at === undefined ? ir.blockStart[block]! : at;
 			while (ir.op[position] === Op.Phi) position++;
 			withMissHomes(2 * position, 2 * position, (restore) => {
-				const taker = { poll: block };
-				if (boundary)
-					callHelper(HELPERS.loopBoundary, (to) => asm.move64(to, FP), {
-						taker,
-					});
-				else callHelper(HELPERS.enter, undefined, { taker });
+				const from = { taker: { poll: block }, kept: keepOverPoll(position, boundary) };
+				if (boundary) callHelper(HELPERS.loopBoundary, (to) => asm.move64(to, FP), from);
+				else callHelper(HELPERS.enter, undefined, from);
 				leaveUnlessEntered();
 				restore();
 				asm.jump(resume);
