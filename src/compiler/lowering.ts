@@ -7274,6 +7274,11 @@ function encode<Relocation>(
 		let placed: Uint8Array | undefined;
 		for (let block = ir.blocks - 1; block > 0; block--) {
 			const jump = ir.blockStart[block]!;
+			if (chosen.has(block)) {
+				placed ??= scratch.uint8(ir.blocks);
+				placed[block] = 1;
+				continue;
+			}
 			if (
 				ir.op[jump] !== Op.Jump ||
 				ir.blockStart[block + 1] !== jump + 1 ||
@@ -7282,11 +7287,6 @@ function encode<Relocation>(
 			)
 				continue;
 			const target = ir.a[jump]!;
-			if (chosen.has(block)) {
-				placed ??= scratch.uint8(ir.blocks);
-				placed[block] = 1;
-				continue;
-			}
 			if (
 				currentVersion === first &&
 				(planAt(block) !== first || planAt(target) !== first)
@@ -7314,10 +7314,15 @@ function encode<Relocation>(
 	const findChoices = (region?: Uint8Array): Map<number, Choice> => {
 		const found = new Map<number, Choice>();
 		const { predecessorStart } = analysis.predecessors;
-		const onlyJumps = (block: number) =>
-			ir.op[ir.blockStart[block]!] === Op.Jump &&
-			ir.blockStart[block + 1] === ir.blockStart[block]! + 1 &&
-			predecessorStart[block + 1]! - predecessorStart[block]! === 1;
+		// A literal that the jump passes stands in front of it.
+		const onlyJumps = (block: number) => {
+			const jump = ir.blockStart[block + 1]! - 1;
+			return (
+				ir.op[jump] === Op.Jump &&
+				ir.op.subarray(ir.blockStart[block], jump).every((op) => op === Op.Number) &&
+				predecessorStart[block + 1]! - predecessorStart[block]! === 1
+			);
+		};
 		const outer = current;
 		for (let block = 0; block < ir.blocks; block++) {
 			if (region !== undefined && region[block] !== 1) continue;
@@ -7331,7 +7336,10 @@ function encode<Relocation>(
 				!isComparison(ir.op[test]!)
 			)
 				continue;
-			const [one, other] = [ir.blockStart[truthy]!, ir.blockStart[falsy]!];
+			const [one, other] = [
+				ir.blockStart[truthy + 1]! - 1,
+				ir.blockStart[falsy + 1]! - 1,
+			];
 			const target = ir.a[one]!;
 			const plan = planAt(block);
 			if (
@@ -7342,7 +7350,7 @@ function encode<Relocation>(
 				continue;
 			current = plan;
 			const phi = chosenBy(one, other, target);
-			if (phi >= 0 && isInt32(ir.a[test]!) && isInt32(ir.b[test]!)) {
+			if (phi >= 0 && comparesInt32s(test) && !isOfLength(test)) {
 				const place = phi - ir.blockStart[target]!;
 				const [yes, no] = [one, other].map((jump) => ir.operands[ir.b[jump]! + place]!);
 				found.set(branch, { phi, yes: yes!, no: no!, truthy, falsy, target });
@@ -7350,6 +7358,35 @@ function encode<Relocation>(
 		}
 		current = outer;
 		return found;
+	};
+	/**
+	 * Whether a comparison is one of two int32s, or a strict one of an int32 with what likely is
+	 * one, which finds out on the way without running code.
+	 */
+	const comparesInt32s = (test: number): boolean => {
+		const op = ir.op[test]!;
+		const operands = [ir.a[test]!, ir.b[test]!];
+		const others = operands.filter((value) => !isInt32(value));
+		return (
+			others.length === 0 ||
+			(others.length === 1 &&
+				(op === Op.StrictEq || op === Op.StrictNe) &&
+				current.rep[others[0]!] === BOXED &&
+				mayBeInt32(others[0]!))
+		);
+	};
+	/** Whether the read of a length takes the branch on this comparison of it itself. */
+	const isOfLength = (test: number) =>
+		[ir.a[test]!, ir.b[test]!].some(
+			(value) =>
+				(ir.op[value] === Op.LengthRead ||
+					(ir.op[value] === Op.GetNamed && ir.names[ir.b[value]!] === "length")) &&
+				comparisonOfLength(value)?.test === test,
+		);
+	/** Whether one of two values is the literal 1 and the other the literal 0. */
+	const areFlags = (one: number, other: number): boolean => {
+		const literals = [literalInt32(one), literalInt32(other)];
+		return literals.includes(0) && literals.includes(1);
 	};
 	/** The only phi of `target` that gets different values from two jumps, or -1. */
 	const chosenBy = (one: number, other: number, target: number): number => {
@@ -7364,6 +7401,10 @@ function encode<Relocation>(
 				continue;
 			}
 			if (chosen >= 0 || at < 0 || at >= DOUBLE_BASE) return -1;
+			if (isInteger(phi) && areFlags(left!, right!)) {
+				chosen = phi;
+				continue;
+			}
 			for (const value of [left!, right!]) {
 				const from = locationOf(value);
 				if (
@@ -7383,12 +7424,36 @@ function encode<Relocation>(
 		const right = int32Right(a, b, op);
 		const isSwapped = right === a && a !== b;
 		const relation = isSwapped ? SWAPPED[RELATIONS[op]!] : RELATIONS[op]!;
-		const left = readInt(isSwapped ? b : a, T0);
+		const other = isInt32(a) && isInt32(b) ? undefined : asm.label();
+		const left = readInt32Operand(isSwapped ? b : a, T0, other);
 		const immediate = int32Immediate(right, op);
+		const compared = immediate ?? readInt32Operand(right, T1, other);
 		const [to, whenTrue, whenFalse] = [phi, yes, no].map(locationOf);
-		if (immediate !== undefined)
+		const isFlag = areFlags(yes, no);
+		if (isFlag) {
+			const wanted = literalInt32(yes) === 1 ? relation : INVERSE[relation];
+			if (immediate !== undefined) asm.flag32Immediate(to!, wanted, left, immediate);
+			else asm.flag32(to!, wanted, left, compared);
+		} else if (immediate !== undefined)
 			asm.select64Immediate(to!, relation, 32, left, immediate, whenTrue!, whenFalse!);
-		else asm.select64(to!, relation, 32, left, readInt(right, T1), whenTrue!, whenFalse!);
+		else asm.select64(to!, relation, 32, left, compared, whenTrue!, whenFalse!);
+		if (other === undefined) return;
+		const done = asm.label();
+		asm.bind(done);
+		site = test;
+		laterAt(other, () => {
+			const [truthy, falsy] = [asm.label(), asm.label()];
+			emitComparison(test, { truthy, falsy, next: undefined });
+			for (const [way, value] of [
+				[truthy, yes],
+				[falsy, no],
+			] as const) {
+				asm.bind(way);
+				if (isFlag) asm.constant32(to!, literalInt32(value)!);
+				else move(placeIn(current, value), placeIn(current, phi));
+				asm.jump(done);
+			}
+		});
 	};
 	/** Whether every value that a jump passes is where the block it goes to has it. */
 	const staysPut = (jump: number): boolean => {
@@ -14054,12 +14119,6 @@ function encode<Relocation>(
 				if (decided === index) {
 					// Another version of the body may decide it here.
 					decided = -1;
-					const choice = choices.get(index);
-					for (const way of choice === undefined ? [] : [choice.truthy, choice.falsy])
-						later(() => {
-							asm.bind(blockLabels[way]!);
-							emitControl(way, ir.blockStart[way]!);
-						});
 					return;
 				}
 				if (!current.guesses && asksForGuard(ir, a)) {

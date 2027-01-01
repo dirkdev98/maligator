@@ -1099,6 +1099,16 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.emit(csel(to, yes, no, CONDITIONS[relation]));
 	}
 
+	flag32(to: General, relation: Relation, a: General, b: General): void {
+		this.emit(cmpW(a, b));
+		this.emit(cset(to, CONDITIONS[relation]));
+	}
+
+	flag32Immediate(to: General, relation: Relation, a: General, imm: number): void {
+		this.#compare32Immediate(a, imm);
+		this.emit(cset(to, CONDITIONS[relation]));
+	}
+
 	zeroUnless64(to: General, test: General): void {
 		this.emit(cmpImm(test, 0));
 		this.emit(csel(to, to, ZR, Cond.NE));

@@ -48,6 +48,39 @@ const distance = (from, to) => {
 	}
 	return row[to.length];
 };
+const differences = (from, to) => {
+	let [same, other, later] = [0, 0, 0];
+	for (let index = 0; index < from.length; index++) {
+		const value = from[index];
+		const against = to[index] | 0;
+		same += value === against ? 1 : 0;
+		other += against === value ? 0 : 1;
+		later += value !== against ? index : 0;
+	}
+	return [same, other, later];
+};
+const turns = (values) => {
+	let held = 0;
+	const seen = [];
+	for (const value of values) {
+		held = held === value ? 0 : 1;
+		seen.push(held);
+		held = value !== 1 ? 0 : 1;
+		seen.push(held);
+		held = (seen.length | 0) < 7 ? 1 : 0;
+		seen.push(held);
+	}
+	return seen.join("");
+};
+const lengthsOfTwo = (lists) => {
+	let count = 0;
+	let others = 0;
+	for (const list of lists) {
+		count += list.length === 2 ? 1 : 0;
+		others |= 3 > list.length ? 0 : 1;
+	}
+	return [count, others];
+};
 const mostUnsigned = (count) => {
 	let most = 0;
 	for (let index = 0; index < count; index++) {
@@ -80,4 +113,22 @@ for (let round = 0; round < 3; round++) {
 		console.log(bounded(items, 2), bounded(items, 4), bounded(items, 9));
 	console.log(distance("kitten", "sitting"), distance("", "abc"), distance("abc", "abc"));
 	console.log(mostUnsigned(1000));
+	console.log(
+		lengthsOfTwo(["ab", [1, 2], { length: 2 }, { length: "2" }, [], new Uint8Array(2)]),
+	);
+	console.log(
+		lengthsOfTwo([[1, 2, 3], "ab"]),
+		lengthsOfTwo([7]),
+		lengthsOfTwo([{ length: 2.5 }]),
+	);
+	console.log(differences([1, 2, 3, 2147483647, -2147483648], [1, 3, 3, 2147483647, 0]));
+	console.log(
+		differences(values, [0, 0, 4, 0, 0, 7, 0]),
+		differences([NaN, "1", true], [0, 1, 1]),
+	);
+	console.log(
+		turns([0, 1, 1, 2, 0, -1, 1, 1]),
+		turns([-0, 1.5, 1, "1", 1n, NaN, true, null]),
+	);
+	console.log(turns([...values, 1, 0, 1]));
 }

@@ -488,6 +488,10 @@ export interface Machine<Relocation = unknown> {
 		yes: General,
 		no: General,
 	): void;
+	/** `to = relation(a, b) ? 1 : 0` for two int32s. */
+	flag32(to: General, relation: Relation, a: General, b: General): void;
+	/** As `flag32`, with an immediate as `branch32Immediate` takes it. */
+	flag32Immediate(to: General, relation: Relation, a: General, imm: number): void;
 	/** `to = test === 0 ? 0 : to`. */
 	zeroUnless64(to: General, test: General): void;
 	/** `if (to === was) to = by`. Clobbers TAG. */

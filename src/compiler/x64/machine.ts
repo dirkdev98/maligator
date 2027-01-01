@@ -1088,6 +1088,22 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#select(to, CONDITIONS[relation], yes, no);
 	}
 
+	flag32(to: number, relation: Relation, a: number, b: number): void {
+		this.#asm.alu("cmp", 32, a, b);
+		this.#flag(to, CONDITIONS[relation]);
+	}
+
+	flag32Immediate(to: number, relation: Relation, a: number, imm: number): void {
+		this.#compareImmediate(32, a, imm);
+		this.#flag(to, CONDITIONS[relation]);
+	}
+
+	/** `to` may have been compared, so it is only cleared now, by what leaves the flags alone. */
+	#flag(to: number, cond: Condition): void {
+		this.#asm.movImm(to, 0n);
+		this.#asm.setcc(cond, to);
+	}
+
 	zeroUnless64(to: number, test: number): void {
 		if (to === test) return;
 		const done = this.label();

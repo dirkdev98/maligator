@@ -848,6 +848,16 @@ function contract(target: Target) {
 					);
 				}
 				const arms = [left, right, dest, tag];
+				if (size === 32)
+					for (const to of [left, right, dest]) {
+						const output: Values = [[to, taken ? 1n : 0n]];
+						add(`flag32 ${to} ${cx}`, inputs, output, [], (m) =>
+							m.flag32(to, relation, left, right),
+						);
+						add(`flag32Immediate ${to} ${cx}`, inputs, output, [], (m) =>
+							m.flag32Immediate(to, relation, left, Number(y)),
+						);
+					}
 				for (const [yes, no] of [
 					[left, right],
 					[right, left],
