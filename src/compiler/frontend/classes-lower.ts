@@ -13,7 +13,7 @@ import {
 	recordClassInitializer,
 } from "../class-emission.ts";
 import type { SuperArguments as SuperMode } from "../class-emission.ts";
-import { NO_SOURCE, Op } from "../ir.ts";
+import { constantPrivateName, NO_SOURCE, Op } from "../ir.ts";
 import { emitRuntime } from "../ssa.ts";
 import type { SsaBuilder } from "../ssa.ts";
 import { emitString } from "../string-emission.ts";
@@ -56,6 +56,8 @@ export interface ClassCode {
 	readonly parentOrigin: number;
 	readonly invocation: Invocation;
 	readonly names: ClassNames;
+	/** Unique to the function in the program, if it is one that runs once at most. */
+	readonly owner: string | undefined;
 	/**
 	 * Makes a closure of the function of the operation at `pc`, called `name` in a family of that
 	 * `label`.
@@ -137,6 +139,7 @@ export class OpenClass {
 	readonly #code: ClassCode;
 	readonly #start: number;
 	readonly #index: number;
+	readonly #isInLoop: boolean;
 	readonly #inferred: InferredName;
 	/** The local with its name for the code in it. */
 	#local = NONE;
@@ -151,6 +154,7 @@ export class OpenClass {
 		this.start = reader.position;
 		this.#start = origin + reader.position;
 		this.#index = ++code.names.classes;
+		this.#isInLoop = code.owner !== undefined && code.names.isInLoop(reader);
 		this.#inferred = inferred;
 		this.end = reader.pc + reader.operand;
 		this.isInStrict = isInStrict;
@@ -167,12 +171,13 @@ export class OpenClass {
 		const { builder, reader, captures, locals, origin, invocation, names } = code;
 		const index = this.#index;
 		const start = this.#start;
-		const isShared =
-			(reader.operand & (ClassFlag.privateInKey | ClassFlag.containsDirectEval)) !== 0;
+		const hasEval = (reader.operand & ClassFlag.containsDirectEval) !== 0;
+		const isShared = hasEval || (reader.operand & ClassFlag.privateInKey) !== 0;
 		const elements = this.#elements();
 		const { functions, instanceBrand, staticBrand } = this.#declarePrivate(
 			elements,
 			isShared,
+			hasEval,
 		);
 		const definition = beginClass(builder, this.parent, start);
 		let ownConstructor!: Element;
@@ -374,7 +379,7 @@ export class OpenClass {
 	}
 
 	/** Makes the private names, and a brand for each kind of object that has private methods. */
-	#declarePrivate(elements: ReadonlyArray<Element>, isShared: boolean) {
+	#declarePrivate(elements: ReadonlyArray<Element>, isShared: boolean, hasEval: boolean) {
 		const functions: Array<PrivateFunction> = [];
 		const parts = new Map<
 			string,
@@ -383,12 +388,19 @@ export class OpenClass {
 		let instanceBrand: HiddenBinding | undefined;
 		let staticBrand: HiddenBinding | undefined;
 		const index = this.#index;
+		// Each evaluation of a class has private names of its own, and a direct `eval` finds them
+		// where the class has them.
+		const { owner } = this.#code;
+		const isConstant = owner !== undefined && !hasEval && !this.#isInLoop;
 		for (const element of elements) {
 			const { name, kind, isStatic, isPrivate } = element;
 			if (!isPrivate || name === undefined) continue;
 			const label = `<private ${name.slice(1)}>`;
 			if (kind === MemberKind.field) {
-				element.key = this.#declareName(label, element.start);
+				element.key =
+					isConstant && !isStatic
+						? { name: label, constant: constantPrivateName(name, `${owner}.${index}`) }
+						: this.#declareName(label, element.start);
 				this.privates.set(name, { key: element.key });
 				continue;
 			}

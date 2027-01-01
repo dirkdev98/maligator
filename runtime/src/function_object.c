@@ -84,6 +84,7 @@ static inline __attribute__((always_inline)) MalNativeFunctionObject *mal_native
     function->is_async = false;
     function->has_getter_leaf = false;
     function->has_direct = false;
+    function->forwards = false;
     function->slots = nullptr;
     function->slot_count = 0;
     function->slots_inline = false;

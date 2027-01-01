@@ -564,6 +564,13 @@ test("a loop over fields that assumed too much runs as it is", () => {
 	expect(testedOnce(ofFields("if (i & 1) last = i; held.gain = last & 2"))).toEqual([]);
 });
 
+test.each([
+	["from before it", "held.gain = held - i"],
+	["that it reads from another", "const inner = held.inner; inner.gain = inner - i"],
+])("a loop that calculates with an object %s runs as it is", (_, body) => {
+	expect(testedOnce(ofFields(body))).toEqual([]);
+});
+
 /** Per Array that a guard in `use` looks at: whether it may have holes. */
 function takesHoles(
 	source: string,

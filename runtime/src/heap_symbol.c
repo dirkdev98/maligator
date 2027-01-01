@@ -7,6 +7,7 @@ MalSymbol *mal_symbol_new(MalHeap *heap, MalString *description) {
     symbol->is_private = false;
     symbol->private_table_resident = false;
     symbol->well_known = false;
+    symbol->is_named = false;
     symbol->private_entry_hint = 0;
 
     return symbol;
@@ -21,6 +22,13 @@ MalSymbol *mal_symbol_new_private(MalHeap *heap) {
     symbol->is_private = true;
 
     return symbol;
+}
+
+MalSymbol *mal_symbol_new_private_named(MalHeap *heap, MalString *text) {
+    MalNamedSymbol *named = mal_heap_alloc(heap, sizeof(MalNamedSymbol), MAL_HEAP_SYMBOL);
+    named->symbol = (MalSymbol) {.header = named->symbol.header, .is_private = true, .is_named = true};
+    named->text = text;
+    return &named->symbol;
 }
 
 bool mal_symbol_is_private(const MalSymbol *symbol) {

@@ -83,4 +83,30 @@ const valuesProxy = new Proxy(
 );
 ok("values proxy get", knownValues(valuesProxy)[0] === 23 && proxyGets === 1);
 
+// The same question of the same kind of object, which has the name, inherits it or lacks it.
+const parent = { inherited: 1 };
+function ask(object, name) {
+	let answers = "";
+	for (let i = 0; i < 8; i++) answers += object.hasOwnProperty(name) ? "y" : "n";
+	return answers;
+}
+function child() {
+	const object = Object.create(parent);
+	object.own = 1;
+	return object;
+}
+for (let round = 0; round < 2; round++) {
+	ok("own name", ask(child(), "own") === "yyyyyyyy");
+	ok("inherited name", ask(child(), "inherited") === "nnnnnnnn");
+	ok("name that arrives later", ask(child(), "later") === "nnnnnnnn");
+	parent.later = 1;
+	const object = child();
+	object.later = 1;
+	ok("added name", ask(object, "later") === "yyyyyyyy");
+	delete object.own;
+	ok("deleted name", ask(object, "own") === "nnnnnnnn");
+	delete parent.later;
+}
+ok("accessor", ask({ get own() {} }, "own") === "yyyyyyyy");
+
 console.log("object-has-own-known PASS");

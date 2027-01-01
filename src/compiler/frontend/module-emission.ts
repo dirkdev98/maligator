@@ -82,6 +82,8 @@ export function emitGeneratedCall(
 
 export interface ModuleBodyPlacement {
 	readonly entry: number;
+	/** Unique to the module, if an isolate runs its body once at most. */
+	readonly runsOnceAs?: string;
 	/** Slots projected by module scope instead of the function's local storage. */
 	readonly targets: ReadonlyMap<number, ModuleTarget>;
 	readonly cells: ReadonlyMap<number, ModuleCell>;

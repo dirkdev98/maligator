@@ -283,6 +283,43 @@ void mal_symbol_registry_free(MalSymbolRegistry *store) {
     *store = (MalSymbolRegistry) {0};
 }
 
+/* The entry of an atom, or the empty one that it would get. At most half of them are in use. */
+static MalPrivateNameEntry *mal_private_names_slot(const MalPrivateNames *store, const MalString *text) {
+    const u32 mask = store->capacity - 1;
+    u32 slot = (u32) (((uptr) text >> 4) * 0x9e3779b1u) & mask;
+    while (store->entries[slot].text != nullptr && store->entries[slot].text != text) slot = (slot + 1) & mask;
+    return &store->entries[slot];
+}
+
+MalSymbol *mal_private_names_intern(MalPrivateNames *store, MalHeap *heap, MalString *text) {
+    if (store->size != 0) {
+        const MalPrivateNameEntry *known = mal_private_names_slot(store, text);
+        if (known->text == text) return known->name;
+    }
+    if (store->size * 2 >= store->capacity) {
+        MalPrivateNames grown = {.size = store->size, .capacity = store->capacity == 0 ? 32 : store->capacity * 2};
+        const usize bytes = grown.capacity * sizeof(*grown.entries);
+        grown.entries = mal_heap_alloc_raw_profiled(heap, bytes, MAL_PROFILE_ALLOCATION_FAMILY_COLLECTION);
+        memset(grown.entries, 0, bytes);
+        for (u32 i = 0; i < store->capacity; i++)
+            if (store->entries[i].text != nullptr)
+                *mal_private_names_slot(&grown, store->entries[i].text) = store->entries[i];
+        gc_free_raw(heap, store->entries);
+        *store = grown;
+    }
+    MalSymbol *name = mal_symbol_new_private_named(heap, text);
+    // The store keeps it for as long as the heap has shapes, so cache rows may key on it.
+    name->shape_resident = true;
+    *mal_private_names_slot(store, text) = (MalPrivateNameEntry) {.text = text, .name = name};
+    store->size++;
+    return name;
+}
+
+void mal_private_names_free(MalPrivateNames *store) {
+    gc_free_raw(mal_gc_current_heap(), store->entries);
+    *store = (MalPrivateNames) {0};
+}
+
 static u8 *mal_native_source_cache_controls(const MalNativeSourceCache *store) {
     return (u8 *) (store->buckets + store->capacity);
 }

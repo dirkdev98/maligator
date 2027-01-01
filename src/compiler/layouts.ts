@@ -26,6 +26,7 @@ import {
 	layoutText,
 	Op,
 	PRIVATE_FIELD,
+	isConstantPrivateName,
 } from "./ir.ts";
 import type { FamilyIr, FieldType } from "./ir.ts";
 import { Effect, runtime, runtimeEffects } from "./runtime-operations.ts";
@@ -211,13 +212,13 @@ const DIGITS = 0x30;
 /**
  * Whether a property of this name is one that the runtime can look up in a layout. An index
  * has no place in the shape of an object, and `__proto__` can be the prototype. What starts as
- * `PRIVATE_FIELD` does is left out.
+ * `PRIVATE_FIELD` does is left out, but for a private field with a constant name.
  */
 function isField(name: string): boolean {
 	if (name.length === 0 || name.length > 255 || name === "__proto__") return false;
 	const first = name.charCodeAt(0);
 	if (first === HASH || (first >= DIGITS && first < DIGITS + 10)) return false;
-	for (let at = 0; at < name.length; at++) {
+	for (let at = isConstantPrivateName(name) ? 1 : 0; at < name.length; at++) {
 		const code = name.charCodeAt(at);
 		if (code < 0x20 || code > 0x7e || code === COMMA) return false;
 	}
@@ -455,7 +456,9 @@ function addsOf(
 		switch (op[index]) {
 			case Op.SetNamed:
 			case Op.SetNamedSloppy:
-				return isOnInstance(ir, a[index]!) ? ir.names[b[index]!]! : undefined;
+				return isOnInstance(ir, a[index]!) && !isConstantPrivateName(ir.names[b[index]!]!)
+					? ir.names[b[index]!]!
+					: undefined;
 			case Op.CallMethod: {
 				const method = a[index]!;
 				if (op[method] !== Op.GetNamed) return undefined;

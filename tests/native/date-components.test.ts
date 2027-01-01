@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -25,6 +26,7 @@ describe("Date component projection", () => {
 	let mutableCompiledUtc: string;
 	let amsterdam: string;
 	let lockedCompiled: string;
+	let transitions: string;
 
 	beforeAll(() => {
 		const locked = buildBackendPairFromOneProgramImage({
@@ -39,6 +41,12 @@ describe("Date component projection", () => {
 			name: "date-components-mutable",
 			outDir,
 			config: resolveBuildConfig({ engine: { primordials: "mutable" } }),
+		});
+		transitions = buildNativeBinary({
+			fixture: "tests/local/date-zone-transitions.cjs",
+			name: "date-zone-transitions",
+			outDir,
+			config: resolveBuildConfig({ engine: { primordials: "locked" } }),
 		});
 		lockedCompiledUtc = runToStdout(locked.compiled, { env: { TZ: "UTC" } });
 		lockedInterpretedUtc = runToStdout(locked.interpreted, { env: { TZ: "UTC" } });
@@ -83,4 +91,17 @@ describe("Date component projection", () => {
 		assertResultPass(amsterdam);
 		expect(amsterdam).toContain("ZONE -60/-120");
 	});
+
+	// Databases disagree on the time before 1940 of zones that later merged with another.
+	it.each(["Europe/Berlin", "America/New_York", "Australia/Lord_Howe", "UTC"])(
+		"reads and sets local fields as Node does around the changes of %s",
+		(zone) => {
+			const expected = execFileSync(
+				process.execPath,
+				["tests/local/date-zone-transitions.cjs"],
+				{ encoding: "utf8", env: { ...process.env, TZ: zone } },
+			);
+			expect(runToStdout(transitions, { env: { TZ: zone } })).toBe(expected);
+		},
+	);
 });

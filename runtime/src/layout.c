@@ -40,8 +40,18 @@ bool mal_layout_types_slot(const MalShape *shape, u32 slot) {
     return mal_layout_type_of(shape, slot) != nullptr;
 }
 
-static bool mal_layout_names(const MalLayoutNode *node, MalValue key) {
+/*
+ * The name of a key as a layout has it, or null for one that none has. The names of private
+ * fields start with what no string does that a layout has.
+ */
+static MalString *mal_layout_name_of(MalValue key) {
+    if (!mal_value_is_string(key)) return mal_symbol_private_text(mal_value_to_symbol(key));
     MalString *name = mal_value_to_string(key);
+    const bool is_private = mal_string_length(name) != 0 && mal_string_code_unit_at(name, 0) == MAL_LAYOUT_PRIVATE;
+    return is_private ? nullptr : name;
+}
+
+static bool mal_layout_names(const MalLayoutNode *node, MalString *name) {
     if (mal_string_length(name) != node->length) return false;
     const u8 *expected = (const u8 *) &mal_layouts + node->name;
     for (u32 index = 0; index < node->length; index++) {
@@ -53,8 +63,8 @@ static bool mal_layout_names(const MalLayoutNode *node, MalValue key) {
 static bool mal_layout_has(const MalLayoutNode *node, const MalShapeProp *prop) {
     if (node->length == 0)
         return mal_value_is_symbol(prop->key) && mal_symbol_is_private(mal_value_to_symbol(prop->key));
-    if (!mal_value_is_string(prop->key) || !mal_shape_attrs_are_default(prop->attrs)) return false;
-    return mal_layout_names(node, prop->key);
+    MalString *name = mal_shape_row_is_plain(prop) ? mal_layout_name_of(prop->key) : nullptr;
+    return name != nullptr && mal_layout_names(node, name);
 }
 
 u16 mal_layout_after(const MalShape *shape, u32 number) {
@@ -102,7 +112,11 @@ static MAL_RARELY_RUN u32 mal_layout_bound(u32 low, u32 high, u32 at, MalString 
 
 static MAL_RARELY_RUN void mal_layout_search_name(MalLayoutSearch *search, MalValue key) {
     if (search->first >= search->end) return;
-    MalString *name = mal_value_to_string(key);
+    MalString *name = mal_layout_name_of(key);
+    if (name == nullptr) {
+        search->first = search->end;
+        return;
+    }
     const u32 at = search->length + 1;
     search->first = mal_layout_bound(search->first, search->end, at, name, false);
     search->length = at + mal_string_length(name);

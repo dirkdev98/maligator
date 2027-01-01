@@ -216,11 +216,45 @@ for (let round = 0; round < 6; round++) {
 const lists = Array.from({ length: 4 }, () => [1, 2, 3]);
 for (let round = 0; round < 3; round++) {
 	const lengths = [2, 3, 0, 1];
+	const fields = [{ length: 3 }, { length: 3 }];
 	console.log(
 		"length",
+		attempt(() => loops[2](fields, [1, 2])),
 		attempt(() => loops[2](lists, lengths)),
 		attempt(() => loops[2]([lists[0], { length: "x" }], [1, 2])),
 		attempt(() => loops[2]([[1, 2]], [-1])),
+		JSON.stringify(fields),
 		JSON.stringify(lists),
+	);
+}
+
+class Writer {
+	constructor() {
+		this.words = new Uint32Array(4);
+		this.length = 0;
+	}
+}
+
+function write(writer, values) {
+	for (let i = 0; i < values.length; i++) writer.words[writer.length++] = values[i];
+}
+
+if (runs("length increment before element conversion")) {
+	for (let round = 0; round < 3; round++) {
+		const writer = new Writer();
+		write(writer, [1, 2, 3]);
+		console.log(writer.length, ...writer.words);
+	}
+	const writer = new Writer();
+	const rejected = {
+		valueOf() {
+			console.log("length at conversion", writer.length);
+			throw new RangeError();
+		},
+	};
+	console.log(
+		attempt(() => write(writer, [1, rejected, 3])),
+		writer.length,
+		...writer.words,
 	);
 }

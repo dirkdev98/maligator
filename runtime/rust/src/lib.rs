@@ -1119,6 +1119,9 @@ fn system_time_zone() -> &'static native_timezone::TimeZone {
 /// this preserves recurring TZif/POSIX rules outside Jiff's year range.
 const DATE_GREGORIAN_CYCLE_MS: i64 = 146_097 * 86_400_000;
 
+/// The last whole millisecond that Jiff reads, where its maximum has a fraction of a second.
+const DATE_LAST_INSTANT_MS: i64 = jiff_core::Timestamp::MAX.as_second() * 1000;
+
 fn date_offset_timestamp(epoch_ms: i64) -> jiff_core::Timestamp {
     use jiff_core::Timestamp;
 
@@ -1131,7 +1134,7 @@ fn date_offset_timestamp(epoch_ms: i64) -> jiff_core::Timestamp {
     let boundary_ms = if epoch_ms < 0 {
         Timestamp::MIN.as_millisecond() as i128
     } else {
-        Timestamp::MAX.as_millisecond() as i128
+        DATE_LAST_INSTANT_MS as i128
     };
     let distance = (epoch_ms - boundary_ms).abs();
     let cycles = (distance + GREGORIAN_CYCLE_MS - 1) / GREGORIAN_CYCLE_MS;
@@ -1159,6 +1162,49 @@ pub extern "C" fn mal_i18n_local_offset_ms(epoch_ms: i64) -> i64 {
     offset_ms_at(system_time_zone(), epoch_ms)
 }
 
+/// The instants around `epoch_ms`, from the first up to the second, that all have its offset.
+/// Those before `since` are left out.
+fn offset_span_at(tz: &native_timezone::TimeZone, epoch_ms: i64, since: i64) -> (i64, i64) {
+    use jiff_core::Timestamp;
+
+    let instant = match Timestamp::from_millisecond(epoch_ms) {
+        Ok(instant) if epoch_ms < DATE_LAST_INSTANT_MS => instant,
+        // Only this instant has the projection that its offset comes from.
+        _ => return (epoch_ms, epoch_ms.saturating_add(1)),
+    };
+    let mut from = Timestamp::from_millisecond(since).unwrap_or(Timestamp::MIN);
+    loop {
+        match tz.next_transition(from) {
+            Some(next) if next <= instant => from = next,
+            next => {
+                let to = next.map_or(DATE_LAST_INSTANT_MS, |next| next.as_millisecond());
+                return (from.as_millisecond(), to);
+            }
+        }
+    }
+}
+
+/// The offset of `mal_i18n_local_offset_ms`, with the span of instants that share it, from
+/// `from` up to `to`. It doesn't begin before `since`, which should be close to `epoch_ms`.
+///
+/// # Safety
+/// `from` and `to` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn mal_i18n_local_offset_span(
+    epoch_ms: i64,
+    since: i64,
+    from: *mut i64,
+    to: *mut i64,
+) -> i64 {
+    let tz = system_time_zone();
+    let span = offset_span_at(tz, epoch_ms, since);
+    unsafe {
+        *from = span.0;
+        *to = span.1;
+    }
+    offset_ms_at(tz, epoch_ms)
+}
+
 fn utc_from_local_ms_at(tz: &native_timezone::TimeZone, local_ms: i64) -> i64 {
     let local = date_offset_timestamp(local_ms).to_datetime(jiff_core::tz::Offset::UTC);
     let offset_ms = tz.local_offset(local).seconds() as i64 * 1000;
@@ -1184,7 +1230,10 @@ pub unsafe extern "C" fn mal_i18n_local_tz_name(buf: *mut u8, cap: i32) -> i32 {
 
 #[cfg(test)]
 mod date_timezone_tests {
-    use super::{date_offset_timestamp, native_timezone::TimeZone, offset_ms_at, utc_from_local_ms_at};
+    use super::{
+        date_offset_timestamp, native_timezone::TimeZone, offset_ms_at, offset_span_at,
+        utc_from_local_ms_at, DATE_LAST_INSTANT_MS,
+    };
 
     fn bundled(name: &str) -> TimeZone {
         let (name, bytes) = jiff_tzdb::get(name).unwrap();
@@ -1219,6 +1268,41 @@ mod date_timezone_tests {
         let gap = utc_ms(date(2024, 3, 31).at(2, 30, 0, 0));
         let gap_expected = utc_ms(date(2024, 3, 31).at(1, 30, 0, 0));
         assert_eq!(utc_from_local_ms_at(&tz, gap), gap_expected);
+    }
+
+    #[test]
+    fn offset_spans_end_where_the_offset_of_any_bundled_zone_changes() {
+        use jiff::{civil::date, tz, Timestamp};
+
+        const DAY: i64 = 86_400_000;
+        for name in jiff_tzdb::available() {
+            let zone = bundled(name);
+            let (_, bytes) = jiff_tzdb::get(name).unwrap();
+            let oracle = tz::TimeZone::tzif(name, bytes).unwrap();
+            let start = utc_ms(date(1800, 1, 1).at(0, 0, 0, 0));
+            let end = utc_ms(date(2100, 1, 1).at(0, 0, 0, 0));
+            let changes: Vec<i64> = oracle
+                .following(Timestamp::from_millisecond(start).unwrap())
+                .map(|transition| transition.timestamp().as_millisecond())
+                .take_while(|&instant| instant < end)
+                .collect();
+            let mut instants = vec![-8_640_000_000_000_000, start, 0, 8_640_000_000_000_000];
+            instants.extend([DATE_LAST_INSTANT_MS, DATE_LAST_INSTANT_MS + 1]);
+            for &change in &changes {
+                instants.extend([change - 30 * DAY, change - 1, change, change + 1, change + 999]);
+            }
+            let spans = instants.iter().flat_map(|&instant| [(instant, 0), (instant, 400 * DAY)]);
+            for (instant, before) in spans {
+                let (from, to) = offset_span_at(&zone, instant, instant - before);
+                let offset = offset_ms_at(&zone, instant);
+                assert!(from <= instant && instant < to, "{name} at {instant}: {from} to {to}");
+                assert_eq!(offset_ms_at(&zone, from), offset, "{name} at {instant} from {from}");
+                assert_eq!(offset_ms_at(&zone, to - 1), offset, "{name} at {instant} to {to}");
+                for &change in changes.iter().filter(|&&change| from < change && change < to) {
+                    assert_eq!(offset_ms_at(&zone, change), offset, "{name} changes at {change}");
+                }
+            }
+        }
     }
 
     #[test]

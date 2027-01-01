@@ -252,7 +252,10 @@ ${summing("blend(+a, +b)")}`,
 });
 
 describe("a body that reads what its function captured", () => {
-	const box = `class Box { #held = 1; read() { return this.#held } }\n`;
+	/** A private name is captured where the class can be made again. */
+	const made = (name: string, held: number) =>
+		`const ${name} = (() => class { #held = ${held}; read() { return this.#held } })()\n`;
+	const box = made("Box", 1);
 
 	test("is copied behind the test of the function it reads that from", () => {
 		const { ir } = planUse(
@@ -264,8 +267,9 @@ describe("a body that reads what its function captured", () => {
 
 	test("is copied for each of the functions that a method can be", () => {
 		const { ir } = planUse(
-			main(`${box}class Cup { #held = 2; read() { return this.#held } }
-export function use(held) { let sum = 0; for (const each of held) sum += each.read(); return sum }`),
+			main(
+				`${box}${made("Cup", 2)}export function use(held) { let sum = 0; for (const each of held) sum += each.read(); return sum }`,
+			),
 		);
 		guardedMethod(ir, 2);
 	});
@@ -273,7 +277,7 @@ export function use(held) { let sum = 0; for (const each of held) sum += each.re
 	test("reads a private field again after a copy of another function stored it", () => {
 		const { ir } = planUse({
 			"main.js": `import { BASE } from "./base.js"
-export class Box {
+export const make = () => class {
 	#held = 1
 	swapper() {
 		const get = () => this.#held

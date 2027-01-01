@@ -883,6 +883,8 @@ describe("a call that does more than its operation may", () => {
 });
 
 describe("guards in front of a private read", () => {
+	/** Of a class that is made only once, a private field is read like a property. */
+	const CLASS_MADE_AGAIN = "let Box; for (const _ of [0]) Box = class";
 	/** How many guards fit in what a small function may grow, without a loop and with one. */
 	const [fitting, fittingInLoop] = [
 		LIMITS.standard.growth.least,
@@ -897,7 +899,7 @@ describe("guards in front of a private read", () => {
 			"arm64",
 			{
 				"main.js": `const deep = (record) => record.left.right.left.right.left
-class Box {
+${CLASS_MADE_AGAIN} {
 	${names.map((name) => `${name} = [];`).join(" ")}
 	read(g, a, b) { ${body} return [${names.map((name) => `this.${name}`).join(", ")}] }
 }
@@ -950,7 +952,7 @@ console.log(new Box().read(() => {}, deep({ left: { right: { left: { right: {} }
 				.slice(from, to)
 				.map((name) => `this.${name}`)
 				.join(", ");
-		const source = `class Box {
+		const source = `${CLASS_MADE_AGAIN} {
 	${names.map((name) => `${name} = 1;`).join(" ")}
 	read(g) { let i = 0; ${body(values)} }
 }

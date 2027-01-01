@@ -95,6 +95,9 @@ typedef struct MalShapeProps {
 /** The first character of the key that `mal_shape_reserve` gets after the names. */
 #define MAL_LAYOUT_CLOSED 2
 
+/** The first character of the name of a private field in a layout; see `mal_symbol_private_text`. */
+#define MAL_LAYOUT_PRIVATE 5
+
 struct MalShape {
     MalHeapHeader header;
     u8 inline_count;
@@ -296,6 +299,15 @@ MalShape *mal_shape_lock(MalShape *shape);
 static inline bool mal_shape_attrs_are_default(u8 attrs) {
     return attrs
         == (u8) (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+}
+
+/**
+ * Whether a field is data that code may read and write right where it is. A private one always is:
+ * no attribute says anything of it.
+ */
+static inline bool mal_shape_row_is_plain(const MalShapeProp *row) {
+    return mal_shape_attrs_are_default(row->attrs) ||
+        (mal_value_is_symbol(row->key) && row->attrs == MAL_PROPERTY_WRITABLE);
 }
 
 /**

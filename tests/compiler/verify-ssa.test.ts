@@ -122,7 +122,7 @@ test.each<readonly [string, string, (ir: FamilyIr) => FamilyIr, message: string]
 
 test("rejects a read from a function that the test found to be another one", () => {
 	const { ir } = planUse({
-		"main.js": `class Box { #held = 1; get() { return this.#held } }
+		"main.js": `const Box = (() => class { #held = 1; get() { return this.#held } })()
 const box = new Box()
 export function use() { return box.get() }`,
 	});

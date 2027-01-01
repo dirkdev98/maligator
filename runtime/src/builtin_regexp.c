@@ -2280,8 +2280,10 @@ done:
 
 // No user code observes intermediate matches in canonical collection. Keep the
 // subject borrowed across a batch and copy captures straight into their final rows.
+// Returns 0 when the matcher can't tell about the next batch, for the general loop to go on
+// at `start` behind the matches that are in `offsets` by then.
 static int regexp_collect_fast(
-    MalVm *vm, MalRegExpObject *re, MalString *s, RegexpMatchOffsets *offsets
+    MalVm *vm, MalRegExpObject *re, MalString *s, RegexpMatchOffsets *offsets, usize *start
 ) {
     if (!regexp_match_offsets_reserve(offsets, 0)) return -1;
     void *matcher = regexp_matcher(vm, re);
@@ -2297,7 +2299,10 @@ static int regexp_collect_fast(
             subject.length, subject.latin1, position,
             offsets->pairs + offsets->count, offsets->capacity - offsets->count,
             &slots, &next, &attempts);
-        if (groups == 0) return 0;
+        if (groups == 0) {
+            *start = position;
+            return 0;
+        }
         MAL_PERF_ADD(regexp_exec_calls, attempts);
         MAL_PERF_ADD(regexp_fast_exec_calls, attempts);
         if (subject.latin1) MAL_PERF_ADD(regexp_latin1_exec_calls, attempts);
@@ -2373,7 +2378,8 @@ static bool regexp_canonical_collect_global(
             offsets->pairs + offsets->count - 2 * (usize) offsets->groups, offsets->groups);
         return true;
     }
-    int collected = regexp_collect_fast(vm, re, s, offsets);
+    usize position = 0;
+    int collected = regexp_collect_fast(vm, re, s, offsets, &position);
     if (collected != 0) {
         if (cacheable && collected > 0 &&
             offsets->count >= 2 * REGEXP_COLLECTION_MATCHES * (usize) offsets->groups) {
@@ -2387,7 +2393,6 @@ static bool regexp_canonical_collect_global(
     int32_t stack_caps[64];
     int32_t *wide_caps = nullptr;
     bool ok = true;
-    usize position = 0;
     while (position <= length) {
         int32_t ngroups = regexp_matcher_exec(vm, re, s, position, stack_caps, 64);
         if (ngroups <= 0) {

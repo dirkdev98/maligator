@@ -810,50 +810,69 @@ describe("a condition branches on its parts, without a value for the whole", () 
 	});
 });
 
-describe("a private member", () => {
-	/** How many of `operation` are left in a method that takes other objects of its class. */
-	const accesses = (operation: RuntimeName, body: string) => {
-		const ir = optimized(
-			`export class Box { #value = 1; #twice() { return this.#value * 2 }
-	f(box, g) { ${body} } }`,
-			"f",
-		);
-		return runtimeCount(ir, operation);
+describe("a private field", () => {
+	const members = `#value = 1;
+	f(box, g) {`;
+	/** How many reads of the field are left in a method that takes other objects of its class. */
+	const reads = {
+		"of a class that is evaluated once": (body: string) =>
+			count(optimized(`export class Box { ${members} ${body} } }`), "GetNamed"),
+		"of a class that a function makes": (body: string) =>
+			runtimeCount(
+				optimized(`export const make = () => class { ${members} ${body} } }`),
+				"loadPrivate",
+			),
 	};
-	test.each<readonly [string, RuntimeName, string, number]>([
-		["is read once", "loadPrivate", "return this.#value + this.#value", 1],
-		["keeps what was stored", "loadPrivate", "this.#value = g; return this.#value", 0],
-		[
-			"is read again after a store in what may be the same object",
-			"loadPrivate",
-			"const a = this.#value; box.#value = 2; return a + this.#value",
-			2,
-		],
-		[
-			"is read again after a call",
-			"loadPrivate",
-			"const a = this.#value; g(); return a + this.#value",
-			2,
-		],
+
+	describe.each(Object.entries(reads))("%s", (_, left) => {
+		test.each<readonly [string, string, number]>([
+			["is read once", "return this.#value + this.#value", 1],
+			["keeps what was stored", "this.#value = g; return this.#value", 0],
+			[
+				"is read again after a store in what may be the same object",
+				"const a = this.#value; box.#value = 2; return a + this.#value",
+				2,
+			],
+			[
+				"is read again after a call",
+				"const a = this.#value; g(); return a + this.#value",
+				2,
+			],
+		])("%s: %s", (_name, body, expected) => {
+			expect(left(body)).toBe(expected);
+		});
+	});
+
+	test("is read again after a store in another field only when other code ran", () => {
+		const left = (between: string) =>
+			count(
+				optimized(`export class Box { #value = 1; #other = 2;
+	f(box, g) { const a = this.#value; ${between} return a + this.#value } }`),
+				"GetNamed",
+			);
+		expect(left("box.#other = 3;")).toBe(1);
+		expect(left("box.other = 3;")).toBe(2);
+	});
+});
+
+describe("a private method", () => {
+	test.each<readonly [string, string, number]>([
 		[
 			"is looked for once, whatever ran since",
-			"requirePrivate",
 			"const a = this.#twice(); g(); return a + this.#twice()",
 			1,
 		],
-		[
-			"is looked for in each object",
-			"requirePrivate",
-			"return this.#twice() + box.#twice()",
-			2,
-		],
+		["is looked for in each object", "return this.#twice() + box.#twice()", 2],
 		[
 			"is looked for in each of two branches",
-			"requirePrivate",
 			"return g ? this.#twice() : this.#twice() + 1",
 			2,
 		],
-	])("%s: %s in %s", (_, operation, body, left) => {
-		expect(accesses(operation, body)).toBe(left);
+	])("%s in %s", (_, body, left) => {
+		const ir = optimized(
+			`export class Box { #value = 1; #twice() { return this.#value * 2 }
+	f(box, g) { ${body} } }`,
+		);
+		expect(runtimeCount(ir, "requirePrivate")).toBe(left);
 	});
 });

@@ -13,7 +13,11 @@ import { planUse } from "./program.ts";
 
 /** The names of a layout that an object keeps, with `|` behind all that one maker adds. */
 const shown = (layout: string) =>
-	layout.replace(`${KEPT},`, "kept ").replaceAll(`,${CLOSED}`, "|");
+	layout
+		.replace(`${KEPT},`, "kept ")
+		.replaceAll(`,${CLOSED}`, "|")
+		// What makes the name of a private field unique in the program.
+		.replaceAll(/.(#\w+)@[\w:]+\.\d+/gu, "$1");
 
 /** Per proof of `use`: the fields that it asks for, and the ones that are read or stored by it. */
 function proofsOf(source: string) {
@@ -125,9 +129,9 @@ describe("the layout of a value", () => {
 			undefined,
 		],
 		[
-			"has no private fields",
+			"has the private fields of its class",
 			`export class Made { #hidden = 1; constructor() { this.x = 1; this.y = this.#hidden } }`,
-			"kept x,y",
+			"kept #hidden,x,y",
 		],
 	])("%s", (_, source, layout) => {
 		const { proofs } = proofsOf(`${source}\n${read(["x", "y"])}`);

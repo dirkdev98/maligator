@@ -108,6 +108,10 @@ const uses = {
 					configurable: true,
 					writable: true,
 				}),
+			minified: (made, value) =>
+				Object.defineProperty(made, "added", { writable: !1, value, enumerable: !0 }),
+			cut: (made, value) =>
+				Object.defineProperty(made, "was added".slice(4), { value, writable: true }),
 			asked: (made, value, enumerable) =>
 				Object.defineProperty(made, "added", { value, enumerable }),
 			bare: (made) => Object.defineProperty(made, "added", { enumerable: true }),

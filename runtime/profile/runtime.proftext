@@ -164087,7 +164087,7 @@ mal_poc_apply_arguments
 794431
 794431
 
-mal_poc_array_append
+mal_poc_array_append_in_runtime
 # Func Hash:
 184148027870098520
 # Num Counters:
@@ -164932,7 +164932,7 @@ mal_poc_global_typeof
 12400
 0
 
-mal_poc_has_own_property
+mal_poc_has_own_property_in_runtime
 # Func Hash:
 24
 # Num Counters:
@@ -164940,7 +164940,7 @@ mal_poc_has_own_property
 # Counter Values:
 1822500
 
-mal_poc_has_property
+mal_poc_has_property_in_runtime
 # Func Hash:
 720789116448
 # Num Counters:
@@ -165407,7 +165407,7 @@ mal_poc_number
 0
 1821086
 
-mal_poc_object_new
+mal_poc_object_new_in_runtime
 # Func Hash:
 1043800866832036237
 # Num Counters:
@@ -165420,7 +165420,7 @@ mal_poc_object_new
 0
 28495654
 
-mal_poc_object_new
+mal_poc_object_new_in_runtime
 # Func Hash:
 16031780426721046925
 # Num Counters:
@@ -165980,7 +165980,7 @@ mal_poc_runtime_toNumeric
 # Counter Values:
 564
 
-mal_poc_set_element
+mal_poc_set_element_in_runtime
 # Func Hash:
 0
 # Num Counters:
@@ -165988,7 +165988,7 @@ mal_poc_set_element
 # Counter Values:
 94466223
 
-mal_poc_set_element_sloppy
+mal_poc_set_element_sloppy_in_runtime
 # Func Hash:
 0
 # Num Counters:

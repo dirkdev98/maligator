@@ -142,3 +142,88 @@ for (const array of [farExtension, farHole]) {
 	array[farIndex] = 42;
 	console.log(array.length, array[farIndex], 0 in array, Object.keys(array).join(","));
 }
+
+// Each of these is one site that meets arrays and other objects that have a `length`.
+function empty(list) {
+	list.length = 0;
+	return list.length;
+}
+class Stack extends Array {
+	top() {
+		return this[this.length - 1];
+	}
+}
+function outcomes() {
+	const written = [];
+	const proxied = new Proxy([1, 2, 3], {
+		set(target, key, value, receiver) {
+			written.push(String(key), value);
+			return Reflect.set(target, key, value, receiver);
+		},
+	});
+	const accessor = {
+		get length() {
+			return written.length;
+		},
+		set length(value) {
+			written.push("setter", value);
+		},
+	};
+	const shifted = [1, 2, 3, 4, 5, 6];
+	shifted.shift();
+	shifted.shift();
+	const sparseEnd = [1];
+	sparseEnd[5000] = 2;
+	const named = Object.assign([1, 2], { note: "kept" });
+	const receivers = [
+		[{ id: 1 }, { id: 2 }],
+		shifted,
+		Stack.of(1, 2, 3),
+		proxied,
+		accessor,
+		{ length: 4 },
+		Object.create([1, 2, 3]),
+		sparseEnd,
+		named,
+		new Array(40).fill("x"),
+		[1.5, 2.5],
+		[],
+	];
+	const lengths = receivers.map(empty);
+	receivers[0].push({ id: 3 });
+	receivers[1].push(7, 8);
+	receivers[2].push(9);
+	return [
+		lengths.join(" "),
+		written.join(" "),
+		receivers[0][0].id,
+		receivers[1].join("|"),
+		receivers[2].top(),
+		Object.keys(receivers[6]).join("|"),
+		named.note,
+		Object.keys(receivers[9]).length,
+	].join(", ");
+}
+for (let round = 0; round < 3; round++) console.log(outcomes());
+
+// Cut elements stay gone when the array grows again, and the room that they had is used.
+const reused = [];
+for (let round = 0; round < 200; round++) {
+	for (let value = 0; value < round % 23; value++) reused.push({ value });
+	reused.length = round % 7;
+	reused.length += 3;
+	const gaps = reused.length - Object.keys(reused).length;
+	if (round % 40 === 0)
+		console.log(round, reused.length, gaps, reused.at(-1) === undefined);
+}
+console.log(reused.map((entry) => entry.value).join(""));
+
+for (const value of ["2", 2.0, true, null, undefined, NaN, { valueOf: () => 1 }]) {
+	const list = [1, 2, 3];
+	try {
+		list.length = value;
+		console.log(typeof value, list.length, list.join("|"));
+	} catch (error) {
+		console.log(typeof value, error.name, list.length);
+	}
+}

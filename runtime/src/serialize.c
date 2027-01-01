@@ -7,6 +7,7 @@
 #include "array_object.h"
 #include "ascii.h"
 #include "builtin_data_view.h"
+#include "builtin_date.h"
 #include "date_object.h"
 #include "gc.h"
 #include "gc_process.h"
@@ -1368,7 +1369,7 @@ static bool dec_value(SerDecoder *dec, MalValue *out) {
             return false;
         }
         MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_DATE_PROTOTYPE]);
-        *out = mal_value_from_date_object(mal_date_object_new(&vm->heap, prototype, time));
+        *out = mal_value_from_date_object(mal_date_object_new(&vm->heap, prototype, mal_date_time_clip(time)));
         dec_record(dec, *out);
         return true;
     }

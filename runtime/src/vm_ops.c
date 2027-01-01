@@ -304,8 +304,9 @@ bool mal_vm_string_is_canonical_numeric_index(MalVm *vm, MalString *string) {
 }
 
 static inline usize mal_vm_atom_memo_slot(const MalVm *vm, const MalString *string) {
-    uptr address = (uptr) string >> 5;
-    return (address ^ (address >> 5)) % countof(vm->key_atom_cache);
+    uptr address = (uptr) string;
+    address ^= address >> MAL_KEY_ATOM_SHIFT;
+    return (address >> MAL_KEY_ATOM_SHIFT) % countof(vm->key_atom_cache);
 }
 
 static inline MalString *mal_vm_memoized_atom(const MalVm *vm, const MalString *string) {
@@ -1446,13 +1447,20 @@ MalPropertyStubEntry *mal_vm_property_stub_cache(MalVm *vm) {
     return vm->property_stub;
 }
 
+MAL_RARELY_RUN void mal_vm_stub_fill_own(
+    MalPropertyStubEntry *row, const MalShape *shape, MalValue key, const MalShapeProp *prop
+) {
+    *row = (MalPropertyStubEntry) {
+        .shape = shape, .key = key, .slot = prop->slot, .attrs = prop->attrs,
+        .storable = mal_vm_can_overwrite_data(prop->attrs) && !prop->typed,
+    };
+}
+
 /** Tells the shared stub where objects of `shape` hold the stable name `key`. */
 static void mal_vm_stub_note_own(
     MalVm *vm, const MalShape *shape, MalValue key, const MalShapeProp *prop
 ) {
-    mal_vm_property_stub_cache(vm)[mal_stub_hash(shape, key)] = (MalPropertyStubEntry) {
-        .shape = shape, .key = key, .slot = prop->slot, .attrs = prop->attrs,
-    };
+    mal_vm_stub_fill_own(&mal_vm_property_stub_cache(vm)[mal_stub_hash(shape, key)], shape, key, prop);
 }
 
 MalInlineCache *mal_vm_inherited_property_stub_cache(MalVm *vm) {
@@ -1480,7 +1488,9 @@ void mal_vm_builtin_chain_note_missing(MalVm *vm, MalValue receiver, MalValue ke
     } else {
         if (!mal_ic_key_is_stable_string(key)) return;
         query = (MalKey) {.kind = MAL_KEY_STRING, .value = key};
-        if (mal_array_key_is_length(query) ||
+        // A string and an array have a length of their own, whatever their prototypes lack.
+        const bool counted = slot == MAL_INTRINSIC_STRING_PROTOTYPE || slot == MAL_INTRINSIC_ARRAY_PROTOTYPE;
+        if ((counted && mal_array_key_is_length(query)) ||
             mal_vm_string_is_canonical_numeric_index(vm, mal_value_to_string(key))) return;
     }
     // Every object on the chain is watched, so any later change to it, including a
@@ -6349,6 +6359,60 @@ static inline bool mal_ic_can_adopt_slot(MalValue key, const MalShape *shape, u3
     return mal_ic_key_is_stable_string(key) && !mal_layout_types_slot(shape, slot);
 }
 
+bool mal_vm_array_try_store_length(const MalVm *vm, MalValue object_value, MalValue key_value, MalValue value) {
+    if (!mal_value_is_heap_type(object_value, MAL_HEAP_ARRAY_OBJECT) ||
+        !mal_value_is_int32(value) || mal_value_to_i32(value) < 0 ||
+        key_value != mal_value_from_string(mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_LENGTH))) return false;
+    MalArrayObject *array = (MalArrayObject *) mal_value_to_heap(object_value);
+    // Configurable dense elements cannot block a shrink, so the write always succeeds.
+    if (!array->length_writable || array->dense_deopted ||
+        !array->dense_elements_configurable || array->object.is_prototype) return false;
+    mal_array_object_set_length(array, (u32) mal_value_to_i32(value));
+    return true;
+}
+
+/** Whether nothing from `at` up the chain has a property under a number, or answers for one in another way. */
+static bool mal_vm_chain_lacks_numbers(const MalObject *at) {
+    for (; at != nullptr; at = mal_object_prototype(at)) {
+        if (at->header.type != MAL_HEAP_OBJECT) return false;
+        const MalTable *table = mal_object_overflow(at);
+        if (table != nullptr && table->index_keys) return false;
+    }
+    return true;
+}
+
+bool mal_vm_object_try_read_number(const MalObject *object, u32 index, MalValue *out) {
+    const MalTable *table = mal_object_overflow(object);
+    if (table != nullptr && table->index_keys) {
+        const MalPropertyRead read = mal_property_read(table, mal_key_index(index));
+        *out = read.value;
+        if (read.kind == MAL_PROPERTY_READ_DATA) return true;
+        if (read.kind != MAL_PROPERTY_READ_MISSING) return false;
+    }
+    *out = MAL_VALUE_UNDEFINED;
+    return mal_vm_chain_lacks_numbers(mal_object_prototype(object));
+}
+
+bool mal_vm_object_try_store_number(MalObject *object, u32 index, MalValue value) {
+    if (object->primordial_locked || object->watched_method_proto || object->fast_elements_proto ||
+        mal_object_is_observed(object) || mal_object_is_process_environment(object)) return false;
+    const MalKey key = mal_key_index(index);
+    MalTable *table = mal_object_overflow(object);
+    if (table != nullptr && table->index_keys) {
+        const MalTableLookup own = mal_table_lookup(table, key);
+        if (own.present) {
+            if (!mal_vm_can_overwrite_data(mal_table_entry_property_flags(table, own.entry))) return false;
+            mal_table_entry_set_value(table, own.entry, value);
+            mal_gc_card(&object->header, value);
+            return true;
+        }
+    }
+    if (!object->extensible || !mal_vm_chain_lacks_numbers(mal_object_prototype(object))) return false;
+    const MalPropertyDesc desc = mal_intrinsic_data_desc(
+        value, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    return mal_object_define_own(object, key, &desc) == MAL_DEFINE_OWN_APPLIED;
+}
+
 static __attribute__((noinline)) void mal_vm_op_store_property_ic_slow(
     MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict, MalInlineCache *ic
 ) {
@@ -6362,18 +6426,7 @@ static __attribute__((noinline)) void mal_vm_op_store_property_ic_slow(
         if (completion.kind != MAL_COMPLETION_NORMAL) vm->completion = completion;
         return;
     }
-    // Stacks truncate through `array.length = n`, the store arrays receive most often.
-    if (mal_value_is_heap_type(object_value, MAL_HEAP_ARRAY_OBJECT) &&
-        mal_value_is_int32(value) && mal_value_to_i32(value) >= 0 &&
-        key_value == mal_value_from_string(mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_LENGTH))) {
-        MalArrayObject *array = (MalArrayObject *) mal_value_to_heap(object_value);
-        // Configurable dense elements cannot block a shrink, so the write always succeeds.
-        if (array->length_writable && !array->dense_deopted &&
-            array->dense_elements_configurable && !array->object.is_prototype) {
-            mal_array_object_set_length(array, (u32) mal_value_to_i32(value));
-            return;
-        }
-    }
+    if (mal_vm_array_try_store_length(vm, object_value, key_value, value)) return;
     if (mal_vm_dictionary_try_overwrite(vm, object_value, key_value, value, ic)) return;
     MAL_PERF_COUNT(ic_store_fallbacks);
     if (!mal_vm_store_ic_receiver(object_value)) {
@@ -6896,7 +6949,9 @@ static void mal_for_in_remember(MalVm *vm, const MalObject *object, MalArrayObje
         if (vm->for_in_lists == nullptr) return;
     }
     bool held;
-    *mal_for_in_list_of(vm, object, &held) = (MalForInList) {
+    MalForInList *row = mal_for_in_list_of(vm, object, &held);
+    if (!held && row->epoch == epoch) vm->for_in_lists[(usize) (row - vm->for_in_lists) ^ 1] = *row;
+    *row = (MalForInList) {
         .shape = mal_object_shape(object),
         .prototype = mal_object_prototype(object),
         .epoch = epoch,
@@ -7548,7 +7603,9 @@ static MAL_RARELY_RUN bool mal_vm_plan_shape_copy(
     const u8 default_attrs = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE |
         MAL_PROPERTY_CONFIGURABLE;
     u8 source_slots[MAL_SHAPE_MAX_INLINE_SLOTS];
+    u8 replaced_slots[MAL_SHAPE_MAX_INLINE_SLOTS];
     u32 count = 0;
+    u32 replaced = 0;
     bool identity = true;
     bool reusable_shape = prefix == source_shape->tree_root;
     for (u32 i = 0; i < source_count; ++i) {
@@ -7556,10 +7613,19 @@ static MAL_RARELY_RUN bool mal_vm_plan_shape_copy(
         reusable_shape &= prop->attrs == default_attrs;
         if (!(prop->attrs & MAL_PROPERTY_ENUMERABLE)) continue;
         if (prop->attrs & MAL_PROPERTY_ACCESSOR) return false;
+        const i32 held = prefix->inline_count == 0 ? -1
+            : mal_shape_find(prefix, mal_key_from_value(prop->key), MAL_SHAPE_FIND_DEFINE_OWN);
+        if (held >= 0) {
+            if (prefix->props[held].attrs != default_attrs || replaced == sizeof(replaced_slots) / 2) return false;
+            replaced_slots[2 * replaced] = (u8) prop->slot;
+            replaced_slots[2 * replaced++ + 1] = (u8) prefix->props[held].slot;
+            continue;
+        }
         source_slots[count] = (u8) prop->slot;
         identity &= prop->slot == count;
         count++;
     }
+    if (count + 2 * replaced > MAL_SHAPE_MAX_INLINE_SLOTS) return false;
     MalShape *result_shape = source_shape;
     if (!reusable_shape) {
         // New prefix combinations follow the ordinary object's shape growth bound.
@@ -7571,20 +7637,21 @@ static MAL_RARELY_RUN bool mal_vm_plan_shape_copy(
             const MalShapeProp *prop = &source_shape->props[i];
             if (!(prop->attrs & MAL_PROPERTY_ENUMERABLE)) continue;
             MalKey key = mal_key_from_value(prop->key);
-            if (prefix->inline_count != 0 &&
-                mal_shape_find(prefix, key, MAL_SHAPE_FIND_DEFINE_OWN) >= 0) return false;
+            if (replaced != 0 && mal_shape_find(prefix, key, MAL_SHAPE_FIND_DEFINE_OWN) >= 0) continue;
             result_shape = mal_shape_add_property(result_shape, key, default_attrs);
         }
     }
-    MalShapeAppendPlan plan;
-    if (!mal_object_append_plan_init(&plan, prefix, result_shape, count)) return false;
+    MalShapeAppendPlan plan = {.source = prefix, .final = prefix};
+    if (count != 0 ? !mal_object_append_plan_init(&plan, prefix, result_shape, count) : replaced == 0) return false;
     *cached = (MalShapeCopyCacheEntry) {
         .source_shape = source_shape,
         .append_plan = plan,
         .count = (u8) count,
+        .replaced = (u8) replaced,
         .identity_projection = identity,
     };
     memcpy(cached->source_slots, source_slots, count);
+    memcpy(cached->source_slots + count, replaced_slots, 2 * replaced);
     return true;
 }
 
@@ -7594,17 +7661,19 @@ static MalShapeCopyCacheEntry *mal_vm_shape_copy_plan(
     if (!mal_vm_copy_keys_are_shaped(source)) return nullptr;
     MalShape *source_shape = mal_object_shape(source);
     if (source_shape->inline_count == 0 || mal_object_fields(source) == nullptr) return nullptr;
-    uptr cache_hash = ((uptr) prefix >> 4) ^ ((uptr) source_shape >> 4);
-    MalShapeCopyCacheEntry *cached =
-        &vm->shape_copy_cache[cache_hash & (MAL_SHAPE_COPY_CACHE_CAPACITY - 1)];
-    if (cached->source_shape == source_shape && cached->append_plan.source == prefix)
-        return cached->append_plan.final != nullptr ? cached : nullptr;
-    if (mal_vm_plan_shape_copy(cached, source_shape, prefix)) return cached;
-    // That there is no plan is worth a row as well, but not the one of a plan.
-    if (cached->append_plan.final == nullptr) {
-        cached->source_shape = source_shape;
-        cached->append_plan.source = prefix;
+    // Two copies that take turns each keep their plan, which costs far more to make than to find.
+    const uptr home = (((uptr) prefix >> 4) ^ ((uptr) source_shape >> 4)) & (MAL_SHAPE_COPY_CACHE_CAPACITY - 1);
+    for (uptr way = 0; way < 2; way++) {
+        MalShapeCopyCacheEntry *row = &vm->shape_copy_cache[home ^ way];
+        if (row->source_shape == source_shape && row->append_plan.source == prefix)
+            return row->append_plan.final != nullptr ? row : nullptr;
     }
+    MalShapeCopyCacheEntry *cached = &vm->shape_copy_cache[home];
+    if (cached->append_plan.final != nullptr) vm->shape_copy_cache[home ^ 1] = *cached;
+    if (mal_vm_plan_shape_copy(cached, source_shape, prefix)) return cached;
+    // That there is no plan takes as long to find out.
+    cached->source_shape = source_shape;
+    cached->append_plan = (MalShapeAppendPlan) {.source = prefix};
     return nullptr;
 }
 
@@ -7630,6 +7699,15 @@ static void mal_vm_keep_slots_of(MalVm *vm, MalObject *target, const MalObject *
         mal_object_keep_slots(target, root, shape->tree_root);
 }
 
+/** Writes the fields of `source` whose names `target` has already, each into its own. */
+static __attribute__((noinline)) void mal_vm_replace_copied_fields(
+    MalObject *target, const MalObject *source, const MalShapeCopyCacheEntry *plan
+) {
+    const u8 *slots = plan->source_slots + plan->count;
+    for (u32 i = 0; i < plan->replaced; i++, slots += 2)
+        mal_object_field_store_shaped(target, slots[1], mal_object_field_load(source, slots[0]));
+}
+
 static bool mal_vm_try_merge_shaped_data_properties(
     MalVm *vm, MalValue target_value, MalValue source
 ) {
@@ -7643,6 +7721,11 @@ static bool mal_vm_try_merge_shaped_data_properties(
     mal_vm_keep_slots_of(vm, target, source_object);
     const MalShapeCopyCacheEntry *plan = mal_vm_shape_copy_plan(vm, source_object, mal_object_shape(target));
     if (plan == nullptr) return false;
+    if (plan->replaced != 0) {
+        if (mal_object_is_observed(target)) return false;
+        mal_vm_replace_copied_fields(target, source_object, plan);
+        if (plan->count == 0) return true;
+    }
     MalValue projected[MAL_SHAPE_MAX_INLINE_SLOTS];
     const MalValue *values = mal_object_fields_nonempty(source_object);
     if (!plan->identity_projection) {
@@ -7704,8 +7787,24 @@ MalValue mal_vm_op_clone_object(MalVm *vm, MalValue source, u8 trailing_capacity
     return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : target;
 }
 
+/** Like `mal_vm_define_copied_property`, without a descriptor for a name that stays in the fields of its object. */
+static void mal_vm_define_merged_property(MalVm *vm, MalObject *target, MalValue name, MalValue value) {
+    const MalKey key = {.kind = MAL_KEY_STRING, .value = name};
+    if (target->header.type == MAL_HEAP_OBJECT && target->extensible && !mal_object_is_observed(target) &&
+        !mal_object_has_public_overflow(target)) {
+        MalShape *shape = mal_object_shape(target);
+        const u8 attrs = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
+        const i32 index = mal_shape_find(shape, key, MAL_SHAPE_FIND_DEFINE_OWN);
+        if (index >= 0 && shape->props[index].attrs == attrs) {
+            mal_vm_object_store_shape_prop(vm, target, &shape->props[index], value);
+            return;
+        }
+    }
+    mal_vm_define_copied_property(target, key, value);
+}
+
 // Inline string data cannot run code, so shape order needs no observable key snapshot.
-static bool mal_vm_try_merge_plain_data_properties(MalObject *target, MalValue source) {
+static bool mal_vm_try_merge_plain_data_properties(MalVm *vm, MalObject *target, MalValue source) {
     if (!mal_value_is_heap_type(source, MAL_HEAP_OBJECT)) return false;
     const MalObject *source_object = mal_value_to_object(source);
     if (mal_object_has_public_overflow(source_object)) return false;
@@ -7718,15 +7817,14 @@ static bool mal_vm_try_merge_plain_data_properties(MalObject *target, MalValue s
     for (u32 i = 0; i < shape->inline_count; i++) {
         const MalShapeProp *prop = &shape->props[i];
         if (!mal_value_is_string(prop->key) || !(prop->attrs & MAL_PROPERTY_ENUMERABLE)) continue;
-        mal_vm_define_copied_property(target, (MalKey) {.kind = MAL_KEY_STRING, .value = prop->key},
-            mal_object_field_load(source_object, prop->slot));
+        mal_vm_define_merged_property(vm, target, prop->key, mal_object_field_load(source_object, prop->slot));
     }
     return true;
 }
 
 bool mal_vm_try_merge_data_properties(MalVm *vm, MalValue target_value, MalValue source) {
     return mal_vm_try_merge_shaped_data_properties(vm, target_value, source) ||
-        mal_vm_try_merge_plain_data_properties(mal_value_to_object(target_value), source);
+        mal_vm_try_merge_plain_data_properties(vm, mal_value_to_object(target_value), source);
 }
 
 void mal_vm_op_merge_data_properties(MalVm *vm, MalValue target_value, MalValue source) {
@@ -7760,7 +7858,7 @@ void mal_vm_op_merge_data_properties(MalVm *vm, MalValue target_value, MalValue 
     }
 
     if (mal_vm_try_merge_shaped_data_properties(vm, target_value, source) ||
-        mal_vm_try_merge_plain_data_properties(target, source)) {
+        mal_vm_try_merge_plain_data_properties(vm, target, source)) {
         return;
     }
 
@@ -7971,6 +8069,7 @@ static bool mal_vm_append_private_elements(
                 mal_symbol_set_private_hint(mal_value_to_symbol(keys[i]), mal_shape_word(final), slot + 1);
             }
             mal_object_set_shape(object, final);
+            mal_object_check_types(object);
             return true;
         }
     }
@@ -8035,6 +8134,8 @@ void mal_vm_op_store_private(MalVm *vm, MalValue object_value, MalValue key_valu
         mal_gc_write_barrier(*field);
         *field = value;
         mal_gc_card(&object->header, value);
+        // A slot that the object keeps for the field can have a type.
+        mal_object_check_types(object);
         return;
     }
     MalKey key = {.kind = MAL_KEY_SYMBOL, .value = key_value};

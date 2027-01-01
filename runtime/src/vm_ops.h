@@ -939,6 +939,8 @@ typedef struct MalPropertyStubEntry {
     u8 attrs;
     /** An ordinary object's chain proof cannot rule out lazy function properties. */
     bool function_chain;
+    /** A store into the field of an object that nobody observes has nothing else to look at. */
+    bool storable;
 } MalPropertyStubEntry;
 
 /** What a stub row says of its name. A heap reference leaves the low bits of a key free. */
@@ -3290,6 +3292,7 @@ static inline MalStubAnswer mal_vm_stub_find(const MalVm *vm, MalValue object_va
 
 /** A data hit or proven absence on a plain object that keeps its properties in a table. */
 bool mal_vm_dictionary_try_read(MalValue object_value, MalValue key_value, MalValue *out);
+
 /**
  * Overwrite an existing plain writable data property of a dictionary receiver. A caller
  * without a row passes null.
@@ -3298,6 +3301,21 @@ bool mal_vm_dictionary_try_read(MalValue object_value, MalValue key_value, MalVa
  */
 bool mal_vm_dictionary_try_overwrite(
     MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, MalInlineCache *ic
+);
+
+/** `array.length = n`, which takes elements off a stack, where nothing about the array is special. */
+bool mal_vm_array_try_store_length(const MalVm *vm, MalValue object_value, MalValue key_value, MalValue value);
+
+/**
+ * A read and an assignment under a number on a plain object, such as one from positions to
+ * what is there. False with nothing done when more than its table and plain prototypes count.
+ */
+bool mal_vm_object_try_read_number(const MalObject *object, u32 index, MalValue *out);
+bool mal_vm_object_try_store_number(MalObject *object, u32 index, MalValue value);
+
+/** Makes `row` say where objects of `shape` have the field of `prop`, under the stable name `key`. */
+void mal_vm_stub_fill_own(
+    MalPropertyStubEntry *row, const MalShape *shape, MalValue key, const MalShapeProp *prop
 );
 
 /** Lets the shared stub answer for a name of `object` from now on, if a row can say it. */
@@ -3325,13 +3343,20 @@ typedef struct MalForInList {
 #define MAL_FOR_IN_LIST_BITS 9
 #define MAL_FOR_IN_LIST_COUNT (1u << MAL_FOR_IN_LIST_BITS)
 
-/** Where the keys of `object` would be, and whether they are there. */
+/**
+ * Where the keys of `object` would be, and whether they are there. Each has two places, as
+ * two objects in one loop that share their only one would collect their keys on every turn.
+ */
 static inline MalForInList *mal_for_in_list_of(const MalVm *vm, const MalObject *object, bool *held) {
     const MalObject *prototype = mal_object_prototype(object);
     const u64 hash = ((u64) (uptr) mal_object_shape(object) * 31 + (uptr) prototype) * 0x9E3779B97F4A7C15ull;
     MalForInList *row = &vm->for_in_lists[hash >> (64 - MAL_FOR_IN_LIST_BITS)];
-    *held = row->shape == mal_object_shape(object) && row->prototype == prototype &&
-        row->epoch == vm->isolate->prototype_chain_epoch;
+    for (u32 way = 0; way < 2; way++) {
+        MalForInList *at = &vm->for_in_lists[(usize) (row - vm->for_in_lists) ^ way];
+        *held = at->shape == mal_object_shape(object) && at->prototype == prototype &&
+            at->epoch == vm->isolate->prototype_chain_epoch;
+        if (*held) return at;
+    }
     return row;
 }
 

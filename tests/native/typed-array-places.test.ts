@@ -32,6 +32,7 @@ describe.each([
 		["finds the length of whatever comes to a place", "lengths-by-place"],
 		["takes fields out of whatever comes", "destructured-receivers"],
 		["adds and removes the last element of whatever comes", "array-ends"],
+		["takes whatever comes for the tables of loops in loops", "nested-table-loops"],
 	])("%s", (_behaviour, name) => {
 		const fixture = `tests/local/${name}.mjs`;
 		const binary = buildNativeBinary({

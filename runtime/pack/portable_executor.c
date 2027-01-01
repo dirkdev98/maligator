@@ -300,13 +300,13 @@ static MalValue box_number(double value) {
  * allocation, `offset` bytes from the name row, as the pack requires.
  */
 static void place_name(MalPocName *row, const uint8_t *bytes, uint32_t length, uint8_t *at) {
-    memcpy(at, bytes, length);
+    memcpy(at, bytes, length & ~MAL_POC_PRIVATE_NAME_FLAG);
     row->offset = (int32_t) (at - (uint8_t *) row);
     row->length = (int32_t) length;
 }
 
 static MalPocName *new_name(Allocation **arena, const uint8_t *bytes, uint32_t length) {
-    MalPocName *name = allocate(arena, 1, sizeof(MalPocName) + length);
+    MalPocName *name = allocate(arena, 1, sizeof(MalPocName) + (length & ~MAL_POC_PRIVATE_NAME_FLAG));
     if (name != nullptr) place_name(name, bytes, length, (uint8_t *) (name + 1));
     return name;
 }
@@ -883,8 +883,10 @@ static const char *read_family(
         callees[index].bytes = read_string(&reader, &callees[index].length);
     for (uint32_t index = 0; index < closure_count; index++)
         closures[index].bytes = read_string(&reader, &closures[index].length);
-    for (uint32_t index = 0; index < name_count; index++)
-        names[index].bytes = read_string(&reader, &names[index].length);
+    for (uint32_t index = 0; index < name_count; index++) {
+        names[index].length = read_u32(&reader);
+        names[index].bytes = read_bytes(&reader, names[index].length & ~MAL_POC_PRIVATE_NAME_FLAG);
+    }
     for (uint32_t index = 0; index < literal_count && reader.error == nullptr; index++) {
         uint32_t count = read_u32(&reader);
         const uint8_t *entries = reader.at;
@@ -1825,7 +1827,7 @@ static __attribute__((noinline)) MalValue execute(
             break;
         case MAL_OP_OBJECT:
             gather(list, values, family->operands, b, c);
-            result = mal_poc_object_new(vm, operation->literal, (MalPocLiteralState *) (state + operation->state), list, c);
+            result = mal_poc_object_new_in_runtime(vm, operation->literal, (MalPocLiteralState *) (state + operation->state), list, c);
             break;
         case MAL_OP_DESTRUCTURE:
             mal_poc_destructure_skipping(vm, values[a], &elements[operation->element], c, b);
@@ -1998,10 +2000,10 @@ static __attribute__((noinline)) MalValue execute(
             break;
         }
         case MAL_OP_SET_ELEMENT:
-            mal_poc_set_element(vm, values[a], values[b], values[c]);
+            mal_poc_set_element_in_runtime(vm, values[a], values[b], values[c]);
             break;
         case MAL_OP_SET_ELEMENT_SLOPPY:
-            mal_poc_set_element_sloppy(vm, values[a], values[b], values[c]);
+            mal_poc_set_element_sloppy_in_runtime(vm, values[a], values[b], values[c]);
             break;
         case MAL_OP_PROPERTY_KEY:
             result = mal_poc_property_key(vm, values[a], values[b]);

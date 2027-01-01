@@ -9,7 +9,7 @@
  * layouts that go on with it have the numbers right after its own. So one comparison of a
  * range with the number of an object tells whether that has the fields of a layout, each as
  * plain data and where the layout has it, whatever other fields the object has. A private name
- * only takes its place, since no code reads one by a layout.
+ * that has no text only takes its place, since no code reads one by a layout.
  */
 typedef struct MalLayoutNode {
     /**
@@ -17,7 +17,7 @@ typedef struct MalLayoutNode {
      * names there, each behind a comma, since only what objects are made with has a number then.
      */
     u32 name;
-    /** Zero stands for any private name, and `MAL_LAYOUT_KEPT` for no name. */
+    /** Zero stands for any private name without a text, and `MAL_LAYOUT_KEPT` for no name. */
     u16 length;
     /** The number after those of the layouts that go on with this one. */
     u16 end;

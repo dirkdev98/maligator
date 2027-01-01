@@ -21,14 +21,17 @@ import {
 	RUNTIME,
 	runtimeEntrySymbol,
 } from "../compiler/runtime-operations.ts";
+import { emitArrayAppend } from "../compiler/shared-arrays.ts";
 import {
 	emitDispatch,
 	emitElementRead,
 	emitFixedHelper,
+	emitObjectHelper,
 	emitNamedHelper,
 	SHARED_BODIES,
 } from "../compiler/shared-code.ts";
 import type { SharedCode, SharedCodeTarget } from "../compiler/shared-code.ts";
+import { emitElementStore, emitPresence } from "../compiler/shared-rows.ts";
 import { TYPEOF_ANSWERS } from "../compiler/value-types.ts";
 import type { X64Relocation } from "../compiler/x64/assembler.ts";
 import { roles as x64Roles, X64Machine } from "../compiler/x64/machine.ts";
@@ -223,6 +226,8 @@ const REALM_TABLES: typeof TABLES = {
 		codeUnitStrings: "offsetof(MalVm, code_unit_strings)",
 		chainRows: "offsetof(MalVm, inherited_property_stub)",
 		propertyRows: "offsetof(MalVm, property_stub)",
+		atomRows: "offsetof(MalVm, key_atom_cache)",
+		heapEpoch: "offsetof(MalVm, heap.epoch)",
 		currentRealm: "offsetof(MalVm, current_realm)",
 		intrinsics: "offsetof(MalVm, intrinsics)",
 	}),
@@ -260,6 +265,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	VM_ROOT_FRAME_HEAD_OFFSET: "offsetof(MalVm, root_frame_head)",
 	NATIVE_DIRECT_ARGUMENTS: "MAL_NATIVE_DIRECT_ARGUMENTS",
 	NATIVE_HAS_DIRECT_OFFSET: "offsetof(MalNativeFunctionObject, has_direct)",
+	NATIVE_FORWARDS_OFFSET: "offsetof(MalNativeFunctionObject, forwards)",
 	// Only a pack with realms has one of those before it, which `RealmNativeFunction` counts.
 	NATIVE_DIRECT_OFFSET:
 		"offsetof(MalNativeFunctionObject, trailing) - (MAL_REALMS ? sizeof(void *) : 0)",
@@ -287,9 +293,15 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	LAYOUT_SERVED_OFFSET: "offsetof(MalPocLayout, served)",
 	COPY_STATE_SIZE: "sizeof(MalPocCopyState)",
 	LITERAL_STATE_SIZE: "sizeof(MalPocLiteralState)",
+	LITERAL_ROOM_SLOTS_OFFSET:
+		"offsetof(MalPocLiteralState, room) + offsetof(MalLiteralRoom, slots)",
+	LITERAL_ROOMY_HEADER_OFFSET: "offsetof(MalPocLiteralState, roomy_header)",
+	LITERAL_ROOMY_CURSOR_OFFSET: "offsetof(MalPocLiteralState, roomy_cursor)",
+	LITERAL_ROOMY_SIZE_OFFSET: "offsetof(MalPocLiteralState, roomy_size)",
 	LITERAL_ENTRY_SIZE: "sizeof(MalPocLiteralEntry)",
 	CLOSURE_STATE_SIZE: "sizeof(MalPocClosureState)",
 	SITE_SIZE: "sizeof(MalPocSite)",
+	PRIVATE_NAME_FLAG: "MAL_POC_PRIVATE_NAME_FLAG",
 	KEY_SIZE: "sizeof(MalValue)",
 	OBJECT_LAYOUT_OFFSET:
 		"offsetof(MalObject, shape_word) + MAL_POC_OBJECT_LAYOUT_SHIFT / 8",
@@ -316,6 +328,13 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	DEFINITION_KIND_NORMAL: "MAL_FUNCTION_KIND_NORMAL",
 	DEFINITION_DERIVED_OFFSET: "offsetof(MalFunction, is_derived_constructor)",
 	DEFINITION_HAS_PROTOTYPE_OFFSET: "offsetof(MalFunction, has_prototype)",
+	ATOM_ROWS_BITS: "__builtin_ctz(MAL_KEY_ATOM_ROWS)",
+	ATOM_ROWS_SHIFT: "MAL_KEY_ATOM_SHIFT",
+	ATOM_ROW_SIZE: "sizeof(((MalVm *) 0)->key_atom_cache[0])",
+	ATOM_ROW_ATOM_OFFSET:
+		"offsetof(MalVm, key_atom_cache[0].atom) - offsetof(MalVm, key_atom_cache)",
+	ATOM_ROW_EPOCH_OFFSET:
+		"offsetof(MalVm, key_atom_cache[0].heap_epoch) - offsetof(MalVm, key_atom_cache)",
 	ADDITION_ROWS_BITS: "__builtin_ctz(MAL_OBJECT_SET_SITES)",
 	ADDITION_ROW_SIZE: "sizeof(MalObjectSetSite)",
 	ADDITION_KEY_SPREAD: "MAL_OBJECT_SET_KEY_SPREAD",
@@ -361,7 +380,9 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	PROPERTY_ROW_KEY_OFFSET: "offsetof(MalPropertyStubEntry, key)",
 	PROPERTY_ROW_PROTOTYPE_OFFSET: "offsetof(MalPropertyStubEntry, prototype)",
 	PROPERTY_ROW_SLOT_OFFSET: "offsetof(MalPropertyStubEntry, slot)",
+	PROPERTY_ROW_STORABLE_OFFSET: "offsetof(MalPropertyStubEntry, storable)",
 	PROPERTY_ROW_ABSENT: "MAL_STUB_ABSENT",
+	PROPERTY_ROW_INHERITED: "MAL_STUB_INHERITED",
 	SHAPE_ADDRESS_SHIFT: "MAL_SHAPE_SIZE_BITS",
 	TABLE_COUNT_OFFSET: "offsetof(MalTable, entry_count)",
 	TABLE_ROWS_OFFSET: "offsetof(MalTable, entries)",
@@ -582,6 +603,10 @@ function sharedRows(leavesReads: boolean): ReadonlyArray<string> {
 							emitDispatch(asm, target, {
 								enter: () => asm.continueAtRegister(target.roles.T0),
 								bound: true,
+								callback:
+									target.realms || leavesReads
+										? undefined
+										: "_mal_vm_call_native_declined",
 								runtime: (symbol) => asm.continueAt(symbol),
 							});
 						else {
@@ -595,18 +620,47 @@ function sharedRows(leavesReads: boolean): ReadonlyArray<string> {
 			),
 			...(Object.keys(abi.RUNTIME_HALVES) as Array<keyof typeof abi.RUNTIME_HALVES>).map(
 				(name) =>
-					row(abi.HELPERS[name], (asm, target) => {
-						if (name === "getElement") {
-							const object = target.roles.ARGS[1];
-							emitElementRead(asm, { ...target, leavesReads }, object);
-							asm.continueAt(abi.RUNTIME_HALVES[name]);
-						} else if (name === "getFixed")
-							emitFixedHelper(asm, { ...target, leavesReads });
-						else emitNamedHelper(asm, { ...target, leavesReads }, name);
-					}),
+					row(abi.HELPERS[name], (asm, target) =>
+						emitHelper(asm, { ...target, leavesReads }, name),
+					),
 			),
 		].join(" ");
 	});
+}
+
+function emitHelper(
+	asm: Machine,
+	target: SharedCodeTarget,
+	name: keyof typeof abi.RUNTIME_HALVES,
+): void {
+	const [, first, second] = target.roles.ARGS;
+	switch (name) {
+		case "getNamed":
+		case "setNamed":
+		case "setNamedSloppy":
+			return emitNamedHelper(asm, target, name);
+		case "getFixed":
+			return emitFixedHelper(asm, target);
+		case "object":
+			return emitObjectHelper(asm, target);
+		case "arrayAppend":
+			emitArrayAppend(asm, target, { array: first, value: second });
+			break;
+		case "getElement":
+			emitElementRead(asm, target, first, true);
+			break;
+		case "setElement":
+		case "setElementSloppy":
+			emitElementStore(asm, target, first);
+			break;
+		case "hasProperty":
+			emitPresence(asm, target, { object: second, key: first }, true);
+			break;
+		case "ownPropertyTest":
+			emitPresence(asm, target, { object: first, key: second }, false);
+			break;
+	}
+	asm.continueAt(abi.RUNTIME_HALVES[name]);
 }
 
 function keptAssembly(): ReadonlyArray<string> {
@@ -689,21 +743,25 @@ function keptAssembly(): ReadonlyArray<string> {
 			]),
 		);
 	}
-	const helpers = abi.KEPT_HELPERS.map((name) => {
-		const first = name === abi.HELPERS.getElement ? "MAL_POC_KEPT_ELEMENT_READ" : '""';
-		return `M(${name.slice(1)}, ${first})`;
-	});
+	const firsts: ReadonlyMap<string, string> = new Map([
+		[abi.HELPERS.getElement, "MAL_POC_KEPT_ELEMENT_READ"],
+	]);
+	const helpers = abi.KEPT_HELPERS.map(
+		(name) => `M(${name.slice(1)}, ${firsts.get(name) ?? '""'})`,
+	);
+	// Anything else goes on to the helper itself, which starts with more of the same.
+	const elementRead = perPack("MAL_POC_KEPT_ELEMENT_READ", (write) =>
+		write((asm, target) => {
+			asm.beginShared();
+			asm.reserveWordScratch?.(false);
+			emitElementRead(asm, target, target.roles.RET, false);
+		}),
+	);
 	result.push(
 		"#if MAL_PERF_STATS || MAL_OPERATION_ASSERTIONS",
 		'#define MAL_POC_KEPT_ELEMENT_READ ""',
 		"#else",
-		...perPack("MAL_POC_KEPT_ELEMENT_READ", (write) =>
-			write((asm, target) => {
-				asm.beginShared();
-				asm.reserveWordScratch?.(false);
-				emitElementRead(asm, target, target.roles.RET);
-			}),
-		),
+		...elementRead,
 		"#endif",
 		`#define MAL_POC_KEPT_HELPERS(M) ${helpers.join(" ")}`,
 	);

@@ -561,6 +561,7 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
 
 static void mal_vm_init_language_state(MalVm *vm, const MalRuntimeImage *program) {
     vm->symbol_registry = (MalSymbolRegistry) {0};
+    vm->private_names = (MalPrivateNames) {0};
     vm->atoms = (MalAtomStore) {0};
     vm->native_source_cache = (MalNativeSourceCache) {0};
 	mal_heap_init(&vm->heap, 0);
@@ -600,6 +601,8 @@ static void mal_vm_init_language_state(MalVm *vm, const MalRuntimeImage *program
         vm->ascii_atom_cache[i] = (MalAsciiAtomCacheEntry) {0};
     }
     memset(vm->string_case_cache, 0, sizeof(vm->string_case_cache));
+    memset(vm->zone_spans, 0, sizeof(vm->zone_spans));
+    vm->recent_day.day = 0;
     for (u32 i = 0; i < MAL_STATIC_SLOT_CACHE_CAPACITY; i++) {
         vm->static_slot_cache[i] = (MalStaticSlotCacheEntry) {0};
     }
@@ -1035,6 +1038,7 @@ void mal_vm_free(MalVm *vm) {
 
     // Store RAW buffers must be released while the owning heap is still live.
     mal_symbol_registry_free(&vm->symbol_registry);
+    mal_private_names_free(&vm->private_names);
     mal_atom_store_free(&vm->atoms);
     mal_native_source_cache_free(&vm->native_source_cache);
     // Free every live cell's owned side allocations before releasing the heap,
@@ -2569,6 +2573,15 @@ __attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_vm_call_native_declined
     MAL_COMPILED_RETURN(vm, mal_vm_call_native_value(vm, callee, receiver, args, count < 0 ? ~count : count));
 }
 
+__attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_vm_call_native_leaf(MAL_NATIVE_DIRECT_PARAMETERS) {
+    (void) env;
+    (void) entry_state;
+    const struct { MalValue slots[MAL_NATIVE_DIRECT_ARGUMENTS]; } args = {{first, second}};
+    MalNativeFunctionCallback callback =
+        mal_native_function_object_callback(mal_value_to_native_function_object(callee));
+    MAL_COMPILED_RETURN(vm, callback(vm, receiver, args.slots, ~count, MAL_VALUE_UNDEFINED, callee));
+}
+
 __attribute__((noinline)) MalCompletion mal_vm_call_value(
     MalVm *vm,
     MalValue callee,
@@ -3490,30 +3503,36 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
 
 // `new C(...)` with C itself as new.target, such as every regex literal: no proxy trap,
 // bound target, or prototype from another new.target applies.
-static __attribute__((noinline)) MalCompletion mal_vm_construct_native_self(
+__attribute__((noinline)) MalValue mal_vm_construct_native_self(
     MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count
 ) {
-    MalValue new_target = callee;
     MalNativeFunctionObject *native_function = mal_value_to_native_function_object(callee);
-    if (!mal_native_function_object_is_constructor(native_function)) {
-        mal_error_throw_not_constructor(vm, callee);
-        return vm->completion;
-    }
 #if MAL_REALMS
     MalRealm *saved_realm = vm->current_realm;
     mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
 #endif
     MalNativeFunctionCallback callback = mal_native_function_object_callback(native_function);
     MalCalleeRoots ncr;
-    mal_gc_callee_roots_begin(vm, &ncr, mal_value_new_undefined(), new_target, callee, args, arg_count);
+    mal_gc_callee_roots_begin(vm, &ncr, mal_value_new_undefined(), callee, callee, args, arg_count);
     vm->gc_native_frames++;
     MalValue value = MAL_OPERATION_NATIVE_CALL(vm, callee,
-        callback(vm, mal_value_new_undefined(), args, arg_count, new_target, callee));
+        callback(vm, mal_value_new_undefined(), args, arg_count, callee, callee));
     vm->gc_native_frames--;
     mal_gc_callee_roots_end(vm, &ncr);
 #if MAL_REALMS
     mal_vm_realm_switch_to(vm, saved_realm);
 #endif
+    return value;
+}
+
+static __attribute__((noinline)) MalCompletion mal_vm_construct_native_completion(
+    MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count
+) {
+    if (!mal_native_function_object_is_constructor(mal_value_to_native_function_object(callee))) {
+        mal_error_throw_not_constructor(vm, callee);
+        return vm->completion;
+    }
+    MalValue value = mal_vm_construct_native_self(vm, callee, args, arg_count);
     return vm->completion.kind == MAL_COMPLETION_THROW
         ? vm->completion
         : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
@@ -3526,7 +3545,7 @@ MalCompletion mal_vm_construct_value_with_target(
         return vm->completion;
     }
     if (new_target == callee && mal_value_is_native_function_object(callee)) {
-        return mal_vm_construct_native_self(vm, callee, args, arg_count);
+        return mal_vm_construct_native_completion(vm, callee, args, arg_count);
     }
     // A script function has no construct trap or bound target to resolve, so it takes
     // the direct path with its own index; that path sends a non-constructor back to

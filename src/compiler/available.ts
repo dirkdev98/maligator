@@ -16,6 +16,7 @@ import {
 	isFilledCell,
 	isSettledCell,
 	mayThrow,
+	namesPrivateField,
 	Op,
 	receiverOf,
 	toGraph,
@@ -175,6 +176,8 @@ const Key = {
 	field: 244,
 	/** a, b: operands. What `++` or `--` makes of the first. */
 	update: 245,
+	/** a: a name. The private name that is a constant. */
+	privateName: 246,
 } as const;
 
 const LOAD_PRIVATE = runtime("loadPrivate");
@@ -522,24 +525,32 @@ export function reuseAvailableValues(rewriting: Rewriting): ReadonlyArray<number
 	let stored: Map<number, number> | undefined;
 	/**
 	 * When it last stored any private field, and one whose name can be the same as that of
-	 * another key. Only two captured bindings of the family itself have different names: a
-	 * copied body brings along what its own function captured.
+	 * another key. Two constant names are different, and of the others only two captured bindings
+	 * of the family itself: a copied body brings along what its own function captured.
 	 */
 	let storedLast = 0;
 	let storedUnclear = 0;
 	/** Whether operation `index` on a private name does nothing that isn't known already. */
 	const accessPrivate = (index: number, block: number): boolean => {
+		const op = graph.op[index]!;
+		const isConstant = op !== Op.Runtime;
 		const start = graph.b[index]!;
-		const object = keyOf(graph.operands[start]!);
-		const name = keyOf(graph.operands[start + 1]!);
-		const isOwn = keyKind[name] === Op.CaptureRead;
+		const object = keyOf(isConstant ? graph.a[index]! : graph.operands[start]!);
+		const name = isConstant
+			? intern(
+					Key.privateName,
+					(nameKeys ??= collectNames()).get(graph.names[start]!)!,
+					0,
+				)
+			: keyOf(graph.operands[start + 1]!);
+		const isOwn = isConstant || keyKind[name] === Op.CaptureRead;
 		const home = homeOf(analysis, index, block);
 		const has = intern(Key.private, object, name);
 		const had = known(has, block, 0) !== 0;
 		if (!had) learn(has, index, home);
-		if (graph.a[index] === REQUIRE_PRIVATE) return had;
+		if (!isConstant && graph.a[index] === REQUIRE_PRIVATE) return had;
 		const field = intern(Key.field, object, name);
-		if (graph.a[index] === LOAD_PRIVATE) {
+		if (isConstant ? op === Op.GetNamed : graph.a[index] === LOAD_PRIVATE) {
 			const changed = isOwn
 				? Math.max(storedUnclear, stored?.get(name) ?? 0)
 				: storedLast;
@@ -554,7 +565,7 @@ export function reuseAvailableValues(rewriting: Rewriting): ReadonlyArray<number
 		storedLast = ++tick;
 		if (isOwn) (stored ??= new Map()).set(name, tick);
 		else storedUnclear = tick;
-		learn(field, find(graph.operands[start + 2]!), home);
+		learn(field, find(isConstant ? graph.c[index]! : graph.operands[start + 2]!), home);
 		return false;
 	};
 
@@ -719,16 +730,18 @@ export function reuseAvailableValues(rewriting: Rewriting): ReadonlyArray<number
 				if (readCell(index, block)) continue;
 			} else if (op === Op.ModuleInitialize || op === Op.ModuleAssign)
 				writeCell(index, block);
-			else if (accessesName(op)) {
+			else if (
+				op === Op.Runtime
+					? GIVES_PRIVATE[graph.a[index]!] === 1
+					: namesPrivateField(graph, index)
+			) {
+				if (accessPrivate(index, block)) {
+					effects[index] = 0;
+					continue;
+				}
+			} else if (accessesName(op)) {
 				own = access(index, block);
 				if (own) ownData.push(index);
-			} else if (
-				op === Op.Runtime &&
-				GIVES_PRIVATE[graph.a[index]!] === 1 &&
-				accessPrivate(index, block)
-			) {
-				effects[index] = 0;
-				continue;
 			}
 			const found = effectsAt(index, own);
 			effects[index] = found;

@@ -2449,6 +2449,7 @@ class FunctionLowering {
 			(hidden) => readHidden(builder, captures, hidden, position),
 			brand !== undefined && isSameHidden(brand, found.key),
 			position,
+			found.key.constant,
 		);
 	}
 
@@ -2474,6 +2475,7 @@ class FunctionLowering {
 			parentOrigin: input.origin,
 			invocation: this.#invocation,
 			names: classNames,
+			owner: this.#moduleBody?.runsOnceAs,
 			member: (pc, label, name, member, ownClass) => {
 				const isMethod = member.constructorKind === undefined;
 				return this.#makeFunction(pc, { label, name, isMethod, member, ownClass });

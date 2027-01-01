@@ -8,6 +8,7 @@ import {
 	LiteralKind,
 	MAX_SHAPED_FIELDS,
 	NAME_HASH_LENGTH_BITS,
+	PRIVATE_NAME_FLAG,
 	NAME_SIZE,
 	PLACEMENT_HEADER_SIZE,
 	OBJECT_COMPACT_FIELDS_OFFSET,
@@ -27,6 +28,7 @@ import {
 	Op,
 	receiverOf,
 	STRING_VIEW,
+	isConstantPrivateName,
 } from "./ir.ts";
 import type { FamilyIr, LiteralProperty } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
@@ -84,8 +86,14 @@ const MAX_SITE_NAME_TEXTS = 8_192;
 function siteNameText(name: string): SiteNameText {
 	const known = name.length < HASHABLE_NAME_BYTES ? siteNameTexts.get(name) : undefined;
 	if (known !== undefined) return known;
+	const isPrivate = isConstantPrivateName(name);
 	const bytes = siteNameEncoder.encode(name);
-	const text = { bytes, encodedLength: preparedNameLength(bytes, name.length) };
+	const text = {
+		bytes,
+		encodedLength: isPrivate
+			? bytes.length | PRIVATE_NAME_FLAG
+			: preparedNameLength(bytes, name.length),
+	};
 	if (bytes.length < HASHABLE_NAME_BYTES && siteNameTexts.size < MAX_SITE_NAME_TEXTS)
 		siteNameTexts.set(name, text);
 	return text;

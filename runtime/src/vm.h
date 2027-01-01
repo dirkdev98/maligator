@@ -863,8 +863,13 @@ typedef struct MalExactScriptCall {
 typedef struct MalShapeCopyCacheEntry {
     MalShape *source_shape;
     MalShapeAppendPlan append_plan;
+    /**
+     * Where the original has each value that gets a new field, and behind those where the
+     * original and the object have each value that replaces one.
+     */
     u8 source_slots[MAL_SHAPE_MAX_INLINE_SLOTS];
     u8 count;
+    u8 replaced;
     bool identity_projection;
 } MalShapeCopyCacheEntry;
 
@@ -894,7 +899,18 @@ typedef struct MalDynamicCode {
 #define MAL_ANCESTRY_ROWS 256
 #define MAL_ANCESTRY_DEPTH 16
 #define MAL_CONSTRUCTION_ROWS 64
+/** `shared-rows.ts` finds the rows of `key_atom_cache` by these too. */
+#define MAL_KEY_ATOM_ROWS 256
+#define MAL_KEY_ATOM_SHIFT 5
 #define MAL_CONSTRUCTION_ROW_WORDS 16
+
+#define MAL_ZONE_SPANS 32
+/** Instants in milliseconds, from the first up to the second, that have one offset of local time. */
+typedef struct MalZoneSpan {
+    i64 from;
+    i64 to;
+    i64 offset;
+} MalZoneSpan;
 
 typedef struct MalVm {
     // Generated code reaches these on every call and throw check; leading the struct
@@ -1379,13 +1395,16 @@ typedef struct MalVm {
     MalSemanticEpochs semantic_epochs;
     /** Rows of the pack about the constructors of the program. */
     u64 constructions[MAL_CONSTRUCTION_ROWS][MAL_CONSTRUCTION_ROW_WORDS];
-    /** Recent non-atom property queries. The heap epoch guards weak string identities. */
+    /**
+     * Recent non-atom property queries. The heap epoch guards weak string identities. Compiled
+     * code finds the atom of a name that the program just made here as well.
+     */
     struct {
         const struct MalString *string;
         struct MalString *atom;
         u32 heap_epoch;
         u32 atom_count;
-    } key_atom_cache[32];
+    } key_atom_cache[MAL_KEY_ATOM_ROWS];
     /**
      * Shapes reached by installing a run of private elements, keyed by the source
      * shape and first name. Shapes are immortal and their transitions immutable, so
@@ -1437,6 +1456,7 @@ typedef struct MalVm {
 
     /** The keys of `for..in` over objects whose prototypes add some; see MalForInList. */
     struct MalForInList *for_in_lists;
+    MalPrivateNames private_names;
     /** Doesn't return: a program that checks its own link stops where it uses what that left out. */
     void (*stop_at_left_out)(MalVm *vm, const char *name);
     /** Set by node:crypto: a key's bytes, which its properties leave out, for deep equality. */
@@ -1455,6 +1475,13 @@ typedef struct MalVm {
      * itself. So one load tells whether another object is among them.
      */
     MalObject *ancestors[MAL_ANCESTRY_ROWS + 1][MAL_ANCESTRY_DEPTH];
+    /** Offsets of the time zone, which a process never changes; see `date_zone_span`. */
+    MalZoneSpan zone_spans[MAL_ZONE_SPANS];
+    /** The day that a Date was last asked for a field of; see `date_get_day_field`. */
+    struct {
+        u32 day;
+        i32 fields[4];
+    } recent_day;
 } MalVm;
 
 static inline bool mal_vm_is_dynamic_function(i32 index) {
@@ -2311,6 +2338,12 @@ MalCompletion mal_vm_call_function_call_direct(
     const MalValue *args,
     i32 arg_count
 );
+
+/**
+ * What a built-in constructor returns with itself as new.target, which is the object unless an
+ * exception is pending.
+ */
+MalValue mal_vm_construct_native_self(MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count);
 
 /**
  * Construct a value with callee as new.target. Return the constructed object or
