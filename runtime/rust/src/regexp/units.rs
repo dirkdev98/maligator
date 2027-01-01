@@ -2750,12 +2750,14 @@ impl Program {
         let past = self.past();
         let search = self.in_text::<u8>(&[], &past);
         let bits = search.bits(search.word(place::START));
-        self.anchored.then(|| {
-            core::array::from_fn(|part| {
-                let has = |&bit: &usize| search.is(bits, 64 * part + bit);
-                (0..64).filter(has).fold(0, |set, bit| set | 1 << bit)
-            })
-        })
+        if !self.anchored {
+            return None;
+        }
+        let mut set = [0; 4];
+        for byte in 0..256 {
+            set[byte / 64] |= u64::from(search.is(bits, byte)) << (byte % 64);
+        }
+        Some(set)
     }
 
     /// Whether a match can start at `at`, as far as its first two units tell.

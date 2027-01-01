@@ -233,6 +233,8 @@ impl CompiledPattern {
 
     /// Only once a byte text needed the matcher, and the pattern may have got it from another
     /// handle before.
+    #[cold]
+    #[inline(never)]
     fn tell_first_bytes(&mut self) {
         if let Some(Some(Bytes::Units(program))) = self.built.bytes.get() {
             if let Some(set) = program.first_bytes() {
@@ -687,13 +689,27 @@ pub unsafe extern "C" fn mal_regexp_exec_fast_latin1(
     let subj = unsafe { nullable_slice(subject, subject_len) };
     let slots = unsafe { &mut *caps_out.cast::<[i32; FAST_CAPTURE_SLOTS]>() };
     cp.last_groups = 0;
-    // The usual case without the call in between.
-    if let Some(Some(Bytes::Units(program))) = cp.built.bytes.get() {
-        return program
+    match cp.built.bytes.get() {
+        // The usual case without the call in between.
+        Some(Some(Bytes::Units(program))) => program
             .search(subj, start, cp.sticky, slots)
-            .unwrap_or(EXEC_NO_FAST_PLAN);
+            .unwrap_or(EXEC_NO_FAST_PLAN),
+        Some(_) => exec_bytes(&cp.built, cp.sticky, subj, start, slots),
+        None => exec_first_bytes(cp, subj, start, slots),
     }
-    let groups = exec_bytes(&cp.built, cp.sticky, subj, start, slots);
+}
+
+/// The first search of a byte text, which makes the matcher for those. Apart, so that the
+/// searches after it need no frame for this.
+#[cold]
+#[inline(never)]
+fn exec_first_bytes(
+    cp: &mut CompiledPattern,
+    subject: &[u8],
+    start: usize,
+    slots: &mut [i32; FAST_CAPTURE_SLOTS],
+) -> i32 {
+    let groups = exec_bytes(&cp.built, cp.sticky, subject, start, slots);
     cp.tell_first_bytes();
     groups
 }
