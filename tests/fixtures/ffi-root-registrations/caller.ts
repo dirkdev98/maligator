@@ -21,6 +21,22 @@ function rejects(action: () => unknown): boolean {
 		return error instanceof TypeError;
 	}
 }
+/**
+ * Gives every collection a task of its own. The runtime's frames are scanned conservatively
+ * and the dead stack is cleared between tasks only, so a collection can leave words behind
+ * that keep a cell alive through each next one in the same task.
+ */
+export async function collectUntil(
+	collect: () => void,
+	done: () => boolean,
+): Promise<void> {
+	for (let index = 0; index < 8 && !done(); index++) {
+		await new Promise<void>((resolve) => {
+			setTimeout(resolve, 0);
+		});
+		collect();
+	}
+}
 function cycle(): void {
 	const root = c.CallerRoot();
 	c.caller_init_void(root, 449);
@@ -183,10 +199,7 @@ export async function checkCallerInitialization(collect: () => void): Promise<vo
 	{
 		const before = c.life_destroyed();
 		Reflect.apply(cycle, undefined, []);
-		await new Promise<void>((resolve) => {
-			setTimeout(resolve, 0);
-		});
-		for (let index = 0; index < 8 && c.life_destroyed() === before; index++) collect();
+		await collectUntil(collect, () => c.life_destroyed() !== before);
 		check(
 			c.life_destroyed() === before + 1,
 			"collection releases a caller-storage callback cycle",
@@ -198,11 +211,7 @@ export async function checkCallerInitialization(collect: () => void): Promise<vo
 			Reflect.apply(lastUse, undefined, []) === "plain",
 			"direct initialization keeps its last-used input alive through result allocation",
 		);
-		await new Promise<void>((resolve) => {
-			setTimeout(resolve, 0);
-		});
-		for (let index = 0; index < 8 && plain.plain_destroyed() === before; index++)
-			collect();
+		await collectUntil(collect, () => plain.plain_destroyed() !== before);
 		check(
 			plain.plain_destroyed() === before + 1,
 			"direct initializer cleanup responsibility survives collection",

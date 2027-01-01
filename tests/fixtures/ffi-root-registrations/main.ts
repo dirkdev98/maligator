@@ -1,7 +1,7 @@
 /* oxlint-disable no-console -- Reports observable registration ownership. */
 import * as c from "maligator:ffi/lifetime";
 import { createWorkerUrl, Worker } from "maligator:workers";
-import { checkCallerInitialization } from "./caller.ts";
+import { checkCallerInitialization, collectUntil } from "./caller.ts";
 import { checkCopied } from "./copied.ts";
 function check(value: boolean, message: string): asserts value {
 	if (!value) throw new Error(message);
@@ -137,10 +137,7 @@ function cycle(): void {
 	const destroyed = c.life_destroyed();
 	// A dispatched frame must unwind before conservative collection can release its locals.
 	Reflect.apply(cycle, undefined, []);
-	await new Promise<void>((resolve) => {
-		setTimeout(resolve, 0);
-	});
-	for (let index = 0; index < 8 && c.life_destroyed() === destroyed; index++) collect();
+	await collectUntil(collect, () => c.life_destroyed() !== destroyed);
 	check(
 		c.life_destroyed() === destroyed + 1,
 		"collection reclaims a registration closure that captures its root",

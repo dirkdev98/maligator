@@ -1,5 +1,6 @@
 import * as c from "maligator:ffi/lifetime";
 import { createWorkerUrl, Worker } from "maligator:workers";
+import { collectUntil } from "./caller.ts";
 function check(value: boolean, message: string): asserts value {
 	if (!value) throw new Error(message);
 }
@@ -91,10 +92,7 @@ export async function checkCopied(collect: () => void): Promise<void> {
 	{
 		const before = c.life_destroyed();
 		Reflect.apply(cycle, undefined, []);
-		await new Promise<void>((resolve) => {
-			setTimeout(resolve, 0);
-		});
-		for (let index = 0; index < 8 && c.life_destroyed() === before; index++) collect();
+		await collectUntil(collect, () => c.life_destroyed() !== before);
 		check(
 			c.life_destroyed() === before + 1 && c.copied_live_value() === -1,
 			"collection releases a copied storage registration cycle",
