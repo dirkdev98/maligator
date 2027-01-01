@@ -223,11 +223,11 @@ function isLengthRead(ir: FamilyIr, index: number): boolean {
 
 /**
  * Whether an operation reads a property that an object may have as a field of its own.
- * Arrays, typed arrays and strings have no such `length`, and a read with a hint is of
- * what a call or a literal just made, which is no object that a loop goes over.
+ * A read with a hint is of what a call or a literal just made, which is no object that
+ * a loop goes over.
  */
 function isFieldRead(ir: FamilyIr, index: number): boolean {
-	return ir.op[index] === Op.GetNamed && ir.c[index] === 0 && !isLengthRead(ir, index);
+	return ir.op[index] === Op.GetNamed && ir.c[index] === 0;
 }
 
 /**
@@ -300,7 +300,6 @@ function fieldAccess(ir: FamilyIr, index: number): number {
 	if (isFieldRead(ir, index)) return FieldAccess.reads;
 	const op = ir.op[index];
 	if (op !== Op.SetNamed && op !== Op.SetNamedSloppy) return -1;
-	if (ir.names[ir.b[index]!] === "length") return -1;
 	return op === Op.SetNamed ? FieldAccess.stores : FieldAccess.storesSloppily;
 }
 
@@ -620,7 +619,7 @@ function possibleLoops(
 					isElementRead(ir.op[index]) ||
 					ir.op[index] === Op.SetElement ||
 					namedAccess(ir, index) !== undefined ||
-					fieldAccess(ir, index) >= 0 ||
+					(fieldAccess(ir, index) >= 0 && !isLengthRead(ir, index)) ||
 					isStep(ir, index)
 				)
 					accessed++;
@@ -933,6 +932,7 @@ function chooseLoops(
 		const isOnEveryTurn = (block: number) =>
 			returning.every((from) => dominates(dominators, block, from));
 		const storedNames = new Set<string>();
+		let lengthStores: Array<number> | undefined;
 		/** The objects with an access to a field on every turn. */
 		const opens = new Set<number>();
 		/** Those taken for a `DataView`, whose `byteLength` is no field. */
@@ -952,8 +952,13 @@ function chooseLoops(
 				index++
 			) {
 				const access = fieldAccess(ir, index);
-				if (access > FieldAccess.reads) storedNames.add(ir.names[ir.b[index]!]!);
-				if (access >= 0 && isOnEveryTurn(block)) opens.add(ir.a[index]!);
+				if (access > FieldAccess.reads) {
+					const name = ir.names[ir.b[index]!]!;
+					storedNames.add(name);
+					if (name === "length") (lengthStores ??= []).push(ir.a[index]!);
+				}
+				if (access >= 0 && !isLengthRead(ir, index) && isOnEveryTurn(block))
+					opens.add(ir.a[index]!);
 				if (readsAccessor(ir, analysis.uses, index)) dataViews.add(ir.a[index]!);
 				if (!isConstantRead(ir, index)) continue;
 				const same = [...cells.values()].find(
@@ -966,6 +971,13 @@ function chooseLoops(
 				cells.set(index, same ?? index);
 			}
 		}
+		// Array length has no shape slot. A loop that writes length can take it for an
+		// ordinary field only where the guard finds the read and write sites' slots.
+		const writesLength =
+			lengthStores === undefined ? undefined : new Set(lengthStores.map(firstOf));
+		const readsField = (index: number) =>
+			isFieldRead(ir, index) &&
+			(!isLengthRead(ir, index) || writesLength?.has(firstOf(ir.a[index]!)) === true);
 		for (const block of blocks) {
 			if (isOther(block)) continue;
 			for (
@@ -973,7 +985,7 @@ function chooseLoops(
 				index < ir.blockStart[block + 1]!;
 				index++
 			) {
-				if (!isFieldRead(ir, index) || !isFromBefore(ir.a[index]!)) continue;
+				if (!readsField(index) || !isFromBefore(ir.a[index]!)) continue;
 				const [object, name] = [ir.a[index]!, ir.names[ir.b[index]!]!];
 				if (
 					![...opens].some((opened) => firstOf(opened) === firstOf(object)) ||
@@ -1025,7 +1037,7 @@ function chooseLoops(
 				}
 				if (isForNumbers(ir, index))
 					forEachValueOperand(ir, index, (value) => {
-						if (isFieldRead(ir, value)) numeric.add(ir.b[value]!);
+						if (readsField(value)) numeric.add(ir.b[value]!);
 					});
 			}
 		}
@@ -1098,7 +1110,7 @@ function chooseLoops(
 			isInside(value) &&
 			!isNumber(value) &&
 			(value === cursor?.step ||
-				isFieldRead(ir, value) ||
+				readsField(value) ||
 				readsVariable(ir, value) ||
 				(isElementRead(ir.op[value]) && viewOf(ir.a[value]!) < 0));
 		/**
@@ -1283,7 +1295,10 @@ function chooseLoops(
 						asNumber(ir.operands[b + 1]!, true) &&
 						(!access.writes || asNumber(ir.operands[b + 2]!, true));
 					accessed++;
-				} else if (isLengthRead(ir, index) || readsByteLength(index)) {
+				} else if (
+					(isLengthRead(ir, index) && !readsField(index)) ||
+					readsByteLength(index)
+				) {
 					const receiver = receiverOf(a);
 					fits =
 						receiver !== undefined &&
@@ -1291,6 +1306,13 @@ function chooseLoops(
 					receiver?.lengths.push(index);
 				} else if (fieldAccess(ir, index) >= 0) {
 					fits = (types[a]! & Type.object) !== 0 && fields.size < MAX_FIELDS;
+					if (op !== Op.GetNamed && ir.names[b] === "length")
+						fits &&= [...fields.keys()].some(
+							(read) =>
+								isLengthRead(ir, read) &&
+								firstOf(ir.a[read]!) === firstOf(a) &&
+								dominates(dominators, blockOf[read]!, block),
+						);
 					for (const read of fields.keys())
 						if (
 							op === Op.GetNamed &&
@@ -1340,7 +1362,7 @@ function chooseLoops(
 					// Two unknown values that are added or compared are as likely strings.
 					const isNumeric = (value: number) =>
 						isNumber(value) ||
-						(isFieldRead(ir, value) && numeric.has(ir.b[value]!)) ||
+						(readsField(value) && numeric.has(ir.b[value]!)) ||
 						(readsVariable(ir, value) && holdsNumbers(value));
 					const saysSo =
 						isForNumbers(ir, index) ||
