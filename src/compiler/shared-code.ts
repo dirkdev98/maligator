@@ -1234,6 +1234,7 @@ function siteValue(asm: Machine, target: SharedCodeTarget, leave?: () => void): 
 	const cache = (offset: number) => SITE_CACHE_OFFSET + offset;
 	if (readsAll) {
 		const own = asm.label();
+		const other = asm.label();
 		const others = asm.label();
 		const shared = asm.label();
 		const missing = asm.label();
@@ -1241,7 +1242,10 @@ function siteValue(asm: Machine, target: SharedCodeTarget, leave?: () => void): 
 		const exotic = asm.label();
 		asm.and64Constant(T2, T0, ShapeWord.address);
 		asm.branchBit(T0, OBJECT_RECORDED_BIT, true, asm.near(recorded));
-		branchUnlessAnswers(asm, target, ROW, cache(0), asm.near(own));
+		asm.load8(TAG, ROW, cache(CACHE_MODE_OFFSET));
+		// The mode of a row of own fields is zero.
+		asm.branchZero32(TAG, true, asm.near(own));
+		branchUnlessAnswers(asm, target, ROW, cache(0), asm.near(other));
 		asm.branch64At("ne", T2, ROW, cache(CACHE_SHAPE_OFFSET), T1, asm.near(others));
 		requireOrdinary(asm, target, asm.near(exotic));
 		asm.load64(LOADED, CELL, OBJECT_PROTOTYPE_OFFSET);
@@ -1252,11 +1256,14 @@ function siteValue(asm: Machine, target: SharedCodeTarget, leave?: () => void): 
 
 		asm.bind(own);
 		const inherits = asm.label();
-		siteOwn(asm, target, asm.near(inherits), answer, unknown, () => {
+		siteSlots(asm, target, asm.near(inherits), () => {
 			asm.storePair64(T0, T2, ROW, SITE_OWN_SHAPE_OFFSET);
 			asm.loadIndexed64(LOADED, CELL, T2, true);
 			answer();
 		});
+		asm.bind(other);
+		asm.load8(TAG, ROW, cache(CACHE_MODE_OFFSET));
+		siteRow(asm, target, asm.near(inherits), answer, unknown);
 		asm.bind(inherits);
 		requireOrdinary(asm, target, asm.near(exotic));
 		asm.load64(LOADED, CELL, OBJECT_PROTOTYPE_OFFSET);
@@ -1338,19 +1345,29 @@ function siteOwn(
 	unknown: Label,
 	found: () => void,
 ): void {
-	const { LOADED, ROW, T1, T2, TAG } = target.roles;
+	const { ROW, TAG } = target.roles;
 	const other = asm.label();
 	asm.load8(TAG, ROW, SITE_CACHE_OFFSET + CACHE_MODE_OFFSET);
-	// The mode of a row of own fields is zero.
 	asm.branchZero32(TAG, false, asm.near(other));
+	siteSlots(asm, target, chain, found);
+	asm.bind(other);
+	siteRow(asm, target, chain, answer, unknown);
+}
+
+/** `siteOwn` for a site with a row of own fields. */
+function siteSlots(
+	asm: Machine,
+	target: SharedCodeTarget,
+	chain: Label,
+	found: () => void,
+): void {
+	const { LOADED, ROW, T1, T2 } = target.roles;
 	const operands = { shape: T2, site: ROW, slot: LOADED, temp: T1 };
 	rememberedSlot(asm, target, operands, false, () => {
 		asm.add64Immediate(T2, LOADED, OBJECT_COMPACT_FIELDS_OFFSET / KEY_SIZE);
 		found();
 	});
 	asm.jump(chain);
-	asm.bind(other);
-	siteRow(asm, target, chain, answer, unknown);
 }
 
 /**
