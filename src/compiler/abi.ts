@@ -182,9 +182,14 @@ export const SHARED_CODE = {
  * that what only the runtime can do.
  */
 export const RUNTIME_HALVES = {
+	arrayAppend: "_mal_poc_array_append_in_runtime",
 	getElement: "_mal_poc_get_element_in_runtime",
 	getFixed: "_mal_poc_get_fixed_in_runtime",
 	getNamed: "_mal_poc_get_in_runtime",
+	hasProperty: "_mal_poc_has_property_in_runtime",
+	ownPropertyTest: "_mal_poc_has_own_property_in_runtime",
+	setElement: "_mal_poc_set_element_in_runtime",
+	setElementSloppy: "_mal_poc_set_element_sloppy_in_runtime",
 	setNamed: "_mal_poc_set_in_runtime",
 	setNamedSloppy: "_mal_poc_set_sloppy_in_runtime",
 	object: "_mal_poc_object_new_in_runtime",
@@ -545,6 +550,8 @@ export const PlainVm = {
 	chainRows: 2520,
 	propertyRows: 2512,
 	constructions: 78160,
+	atomRows: 86352,
+	heapEpoch: 24032,
 } as const;
 
 /** Offsets in or to the saved frame of a running coroutine. */
@@ -570,6 +577,8 @@ export const RealmVm = {
 	currentRealm: 24176,
 	chainRows: 2504,
 	propertyRows: 2496,
+	atomRows: 83768,
+	heapEpoch: 24016,
 } as const;
 
 /** Intrinsics in the VM of a pack without realms. */
@@ -892,10 +901,19 @@ export const CACHE_SIZE = 72;
 export const CHAIN_ROWS_BITS = 12;
 export const CHAIN_ROWS_SPREAD = 0x9e3779b97f4a7c15n;
 /**
+ * The VM's rows for strings that were asked for as names, at `atomRows`, by their address. One
+ * has the atom of its string, or null, while its epoch is the heap's.
+ */
+export const ATOM_ROWS_BITS = 8;
+export const ATOM_ROWS_SHIFT = 5;
+export const ATOM_ROW_SIZE = 24;
+export const ATOM_ROW_ATOM_OFFSET = 8;
+export const ATOM_ROW_EPOCH_OFFSET = 16;
+/**
  * The VM's rows for the properties of ordinary objects, at `propertyRows`, by shape and name. A
- * row with the name has the slot of the field. With `PROPERTY_ROW_ABSENT` added to that, it says
- * that nothing on the prototype chain has the name, while the epoch in place of the slot is the
- * isolate's.
+ * row with the name has the slot of the field, and whether a store only has to write that. With
+ * `PROPERTY_ROW_ABSENT` or `PROPERTY_ROW_INHERITED` added to the name, the shape lacks it, and
+ * the row says what the prototype chain has while the epoch in place of the slot is the isolate's.
  */
 export const PROPERTY_ROWS_BITS = 14;
 export const PROPERTY_ROWS_SPREAD = 0x9e3779b1n;
@@ -903,7 +921,9 @@ export const PROPERTY_ROW_SIZE = 32;
 export const PROPERTY_ROW_KEY_OFFSET = 8;
 export const PROPERTY_ROW_PROTOTYPE_OFFSET = 16;
 export const PROPERTY_ROW_SLOT_OFFSET = 24;
+export const PROPERTY_ROW_STORABLE_OFFSET = 30;
 export const PROPERTY_ROW_ABSENT = 1;
+export const PROPERTY_ROW_INHERITED = 2;
 /** Shapes are cells of one size, so these bits of their addresses are the same. */
 export const SHAPE_ADDRESS_SHIFT = 6;
 /**
@@ -949,6 +969,8 @@ export const CAPTURE_PARENT_OFFSET = 8;
 export const FUNCTION_SIZE = 48;
 
 export const CODE_UNIT_STRINGS = 256;
+/** The upper half of what stands for an array of which only the length is read, which is the lower half. */
+export const COUNT_HIGH = 0xfff90001;
 export const OBJECT_PROTOTYPE_OFFSET = 16;
 export const ARRAY_LENGTH_OFFSET = 32;
 export const ARRAY_CAPACITY_OFFSET = 36;

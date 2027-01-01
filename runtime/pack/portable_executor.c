@@ -2000,10 +2000,10 @@ static __attribute__((noinline)) MalValue execute(
             break;
         }
         case MAL_OP_SET_ELEMENT:
-            mal_poc_set_element(vm, values[a], values[b], values[c]);
+            mal_poc_set_element_in_runtime(vm, values[a], values[b], values[c]);
             break;
         case MAL_OP_SET_ELEMENT_SLOPPY:
-            mal_poc_set_element_sloppy(vm, values[a], values[b], values[c]);
+            mal_poc_set_element_sloppy_in_runtime(vm, values[a], values[b], values[c]);
             break;
         case MAL_OP_PROPERTY_KEY:
             result = mal_poc_property_key(vm, values[a], values[b]);

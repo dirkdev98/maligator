@@ -229,9 +229,12 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_VM_DATA_VIEW_PROTOTYPE_OFFSET 25072
 #define MAL_POC_VM_CODE_UNIT_STRINGS_OFFSET 72280
 #define MAL_POC_CODE_UNIT_STRINGS 256
+#define MAL_POC_COUNT_HIGH 0xfff90001
 #define MAL_POC_VM_CHAIN_ROWS_OFFSET 2520
 #define MAL_POC_VM_PROPERTY_ROWS_OFFSET 2512
 #define MAL_POC_VM_CONSTRUCTIONS_OFFSET 78160
+#define MAL_POC_VM_ATOM_ROWS_OFFSET 86352
+#define MAL_POC_VM_HEAP_EPOCH_OFFSET 24032
 #define MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET 78088
 #define MAL_POC_VM_ARRAY_ITERATION_EPOCH_OFFSET 78120
 #define MAL_POC_OBJECT_PROTOTYPE_OFFSET 16
@@ -1381,6 +1384,7 @@ const MalPocDefinition *mal_poc_callee_definition(MalVm *vm, MalValue callee);
 MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count);
 MalValue mal_poc_array_reserve(MalVm *vm, MalValue count);
 MalValue mal_poc_array_append(MalVm *vm, MalValue array, MalValue value);
+MalValue mal_poc_array_append_in_runtime(MalVm *vm, MalValue array, MalValue value);
 MalValue mal_poc_array_from(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);
 /**
  * Array destructuring `[out[0], ..., out[count - 1]] = iterable` through the
@@ -1451,6 +1455,7 @@ MalValue mal_poc_array_loop(MalVm *vm, MalValue method, MalValue receiver, MalVa
 MalValue mal_poc_get_registered_element(MalVm *vm, MalValue object, MalValue key, MalPocSite *site);
 /** `object[key] = value` in strict code. */
 void mal_poc_set_element(MalVm *vm, MalValue object, MalValue key, MalValue value);
+void mal_poc_set_element_in_runtime(MalVm *vm, MalValue object, MalValue key, MalValue value);
 /*
  * A copy of `source` with `literal`'s definitions applied in order, entry i to values[i].
  * Running the getters of the source can leave an exception pending.
@@ -1465,6 +1470,7 @@ MalValue mal_poc_define(MalVm *vm, MalValue object, MalValue key, MalValue value
  */
 MalValue mal_poc_instance_of(MalVm *vm, MalValue value, MalValue target, MalPocSite *site);
 void mal_poc_set_element_sloppy(MalVm *vm, MalValue object, MalValue key, MalValue value);
+void mal_poc_set_element_sloppy_in_runtime(MalVm *vm, MalValue object, MalValue key, MalValue value);
 /**
  * Throws for a null or undefined object, then returns ToPropertyKey(key), so a
  * read-modify-write of `object[key]` converts the key once.
@@ -1522,6 +1528,7 @@ MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue r
  * as a value only mal_poc_get reads, or whatever the call returns.
  */
 MalValue mal_poc_has_own_property(MalVm *vm, MalValue receiver, MalValue key);
+MalValue mal_poc_has_own_property_in_runtime(MalVm *vm, MalValue receiver, MalValue key);
 #define MAL_POC_BUILTIN_RESULT_WORDS 8
 MalValue mal_poc_builtin_result_call(MalVm *vm, const MalValue *args, MalValue *fields, MalPocSite *site);
 MalValue mal_poc_builtin_result_read(MalVm *vm, MalValue result, MalValue field,
@@ -1706,6 +1713,7 @@ MalValue mal_poc_has_private(MalVm *vm, MalValue object, MalValue key);
 /* Throws unless `object` has the private name `key`. `write` words the error. */
 MalValue mal_poc_require_private(MalVm *vm, MalValue object, MalValue key, MalValue write);
 MalValue mal_poc_has_property(MalVm *vm, MalValue key, MalValue object);
+MalValue mal_poc_has_property_in_runtime(MalVm *vm, MalValue key, MalValue object);
 MalValue mal_poc_for_in_has(MalVm *vm, MalValue source, MalValue keys, MalValue key);
 MalValue mal_poc_runtime(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);
 MalValue mal_poc_prepared_view_safe(MalVm *vm);

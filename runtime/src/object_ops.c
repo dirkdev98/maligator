@@ -1448,6 +1448,10 @@ bool mal_object_delete_own(MalObject *object, MalKey key) {
  */
 static MAL_ISOLATE_LOCAL MalObjectSetSite g_object_set_sites[MAL_OBJECT_SET_SITES];
 
+/**
+ * Where a row for `key` goes. What is there moves to the place next to it, so that two
+ * additions that take turns don't each have to prove theirs again.
+ */
 static MalObjectSetSite *mal_object_set_site(
     const MalShape *shape, const MalObject *prototype, MalValue key
 ) {
@@ -1457,7 +1461,10 @@ static MalObjectSetSite *mal_object_set_site(
         memset(g_object_set_sites, 0, sizeof(g_object_set_sites));
         sites = isolate->object_set_sites = g_object_set_sites;
     }
-    return mal_object_set_entry(sites, shape, prototype, key);
+    const u32 home = mal_object_set_entry(shape, prototype, key);
+    if (sites[home].shape != nullptr && (sites[home].shape != shape || sites[home].key != key))
+        sites[home ^ 1] = sites[home];
+    return &sites[home];
 }
 
 // Prototype mutations bump the epoch, and so does freeing a prototype before its
@@ -1486,7 +1493,7 @@ static inline __attribute__((always_inline)) bool mal_object_try_cached_set(
     MalObjectSetSite *sites = isolate->object_set_sites;
     if (sites == nullptr || isolate->prototype_chain_epoch == 0) return false;
     const MalObject *prototype = mal_object_prototype(object);
-    const MalObjectSetSite *site = mal_object_set_entry(sites, mal_object_shape(object), prototype, key.value);
+    const MalObjectSetSite *site = mal_object_find_set_site(sites, mal_object_shape(object), prototype, key.value);
     if (site->shape != mal_object_shape(object) || site->key != key.value) {
         return false;
     }
@@ -1597,7 +1604,7 @@ bool mal_object_define_cached(MalObject *object, MalKey key, MalValue value, Mal
     MalObjectSetSite *sites = mal_isolate_locals()->object_set_sites;
     if (sites == nullptr) return false;
     const MalObject *mark = mal_object_definition_mark(flags);
-    const MalObjectSetSite *site = mal_object_set_entry(sites, mal_object_shape(object), mark, key.value);
+    const MalObjectSetSite *site = mal_object_find_set_site(sites, mal_object_shape(object), mark, key.value);
     if (site->shape != mal_object_shape(object) || site->key != key.value || site->prototype != mark) return false;
     mal_object_append_shaped_field(object, mal_shape_of_word(site->child_word), value);
     return true;

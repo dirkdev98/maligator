@@ -14,7 +14,7 @@ import { pinnedLinker } from "#driver/linker";
 import { macosSdk, sdkLinkArguments } from "../apple-sdk.ts";
 import { touchCacheEntry } from "../cache-management.ts";
 import { maligatorCacheDirectory } from "../cache-root.ts";
-import { HELPERS, Value } from "../compiler/abi.ts";
+import { HELPERS, RUNTIME_HALVES, Value } from "../compiler/abi.ts";
 import { ENTRY_SYMBOL } from "../compiler/graph.ts";
 import { Op, OPERAND_SHAPE, OperandColumn } from "../compiler/ir.ts";
 import { numberLayouts } from "../compiler/layout-symbols.ts";
@@ -293,6 +293,19 @@ function runnerToolchain(pack: RuntimePack): {
 }
 
 /**
+ * The function of the pack that C may call for a helper. One that starts as machine code
+ * expects what the register convention of compiled code holds, such as the VM's own register.
+ */
+function helperFunction(name: keyof typeof HELPERS): string {
+	const startsAsMachineCode = Object.hasOwn(RUNTIME_HALVES, name);
+	return (
+		startsAsMachineCode
+			? RUNTIME_HALVES[name as keyof typeof RUNTIME_HALVES]
+			: HELPERS[name]
+	).slice(1);
+}
+
+/**
  * What the executor needs of the runtime operations: how many operands each takes, a case
  * for each helper that takes them as they are, and the labels of what goes to the pack's
  * dispatcher. It has cases of its own for the others.
@@ -305,7 +318,7 @@ function runtimeOperations(): Array<string> {
 		if (path === undefined || others.length > 0) continue;
 		if (path.by === "runtime") dispatched.push(operation);
 		else if (path.passes === "arguments") {
-			const helper = HELPERS[path.by as keyof typeof HELPERS].slice(1);
+			const helper = helperFunction(path.by as keyof typeof HELPERS);
 			const operands = Array.from(
 				{ length: operation.operands.least },
 				(_, at) => `, operand(${at})`,

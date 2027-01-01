@@ -173,4 +173,228 @@ for (let round = 0; round < 3; round++) {
 	expectValue(Object.keys(linked).length, 0, "without adding a field");
 }
 
+// The same additions over and over, until something on the prototype chain minds one of them.
+function fill(object) {
+	for (let i = 0; i < 4; i++) object[keys[i]] = i;
+	return object;
+}
+const origin = {};
+const middle = Object.create(origin);
+for (let i = 0; i < 6; i++)
+	expectValue(entriesOf(fill(Object.create(middle))), entriesOf(fill({})), "additions");
+const taken = [];
+Object.defineProperty(origin, "beta", {
+	configurable: true,
+	set: (value) => taken.push(value),
+});
+expectValue(
+	Object.keys(fill(Object.create(middle))).join(),
+	"alpha,gamma,delta",
+	"a setter that arrives later",
+);
+expectValue(taken.join(), "1", "gets the value");
+Object.defineProperty(origin, "beta", { configurable: true, value: 0, writable: false });
+let refused = false;
+try {
+	fill(Object.create(middle));
+} catch (error) {
+	refused = error instanceof TypeError;
+}
+expectValue(refused, true, "a read-only field that arrives later refuses its name");
+delete origin.beta;
+Object.setPrototypeOf(middle, { set gamma(value) {} });
+expectValue(
+	Object.keys(fill(Object.create(middle))).join(),
+	"alpha,beta,delta",
+	"another prototype behind the first",
+);
+
+// An object that several collections left alone keeps what it gets later.
+const settled = { alpha: null };
+const garbage = [];
+for (let i = 0; i < 20_000; i++) {
+	garbage[i & 1023] = { i };
+	if (i % 1000 === 0) store(settled, keys[(i / 1000) & 3], { i });
+}
+expectValue(
+	keys.map((key) => settled[key].i).join(),
+	"16000,17000,18000,19000",
+	"young values in an old object",
+);
+
+// Symbols name fields as well, also the ones that only a prototype refuses.
+const marks = [Symbol("first"), Symbol("second")];
+const guarded = Object.defineProperty({}, marks[1], { value: 0, configurable: true });
+for (let i = 0; i < 12; i++) {
+	const marked = i < 8 ? {} : Object.create(guarded);
+	store(marked, marks[0], i);
+	store(marked, marks[0], i + 1);
+	expectValue(marked[marks[0]], i + 1, "a symbol's field");
+	expectValue(marks[0] in marked && !(marks[1] in {}), true, "and its presence");
+	let refusal = false;
+	try {
+		store(marked, marks[1], i);
+	} catch (error) {
+		refusal = error instanceof TypeError;
+	}
+	expectValue(refusal, i >= 8, "a read-only symbol of the prototype");
+}
+
+// Names that the program makes, of what an object has, inherits and lacks.
+function readWords(object) {
+	return "alpha beta gamma 7 none"
+		.split(" ")
+		.map((word) => String(object[word]))
+		.join();
+}
+const source = { beta: "inherited", 7: "index" };
+const reader = Object.create(source);
+reader.alpha = "own";
+for (let i = 0; i < 4; i++)
+	expectValue(readWords(reader), "own,inherited,undefined,index,undefined", "words read");
+source.gamma = "late";
+source.beta = "changed";
+expectValue(readWords(reader), "own,changed,late,index,undefined", "after a change");
+Object.defineProperty(source, "beta", {
+	get() {
+		return this.alpha;
+	},
+});
+expectValue(
+	readWords(reader),
+	"own,own,late,index,undefined",
+	"after it became a getter",
+);
+Object.setPrototypeOf(reader, { none: "another" });
+expectValue(
+	readWords(reader),
+	"own,undefined,undefined,undefined,another",
+	"another prototype",
+);
+
+// Numbers name properties of plain objects as well, which live in a table.
+function readAt(object, index) {
+	return object[index];
+}
+const numbered = { base: "kept" };
+const base = { shared: 1 };
+const heir = Object.create(base);
+for (let i = 0; i < 40; i++) {
+	expectValue(readAt(numbered, i), undefined, "a number that isn't there");
+	store(numbered, i, { i });
+	store(numbered, i, { i: i + 1 });
+	expectValue(readAt(numbered, i).i, i + 1, "a number's value");
+	store(heir, i, i);
+	expectValue(readAt(heir, i), i, "a number on an heir");
+}
+expectValue(Object.keys(numbered).slice(-2).join(), "39,base", "numbers come first");
+base[100] = "inherited";
+expectValue(readAt(heir, 100), "inherited", "a number of the prototype");
+expectValue(readAt(heir, 101), undefined, "and one that it lacks");
+const numbersSet = [];
+Object.defineProperty(base, 50, {
+	get: () => "got",
+	set: (value) => numbersSet.push(value),
+});
+Object.defineProperty(base, 51, { value: "fixed" });
+function refuses(object, index) {
+	try {
+		store(object, index, "new");
+	} catch (error) {
+		return error instanceof TypeError;
+	}
+	return false;
+}
+store(heir, 50, "set");
+expectValue(numbersSet.join(), "set", "a setter under a number");
+expectValue(readAt(heir, 50), "got", "a getter under a number");
+expectValue(refuses(heir, 51), true, "a fixed number of the prototype");
+expectValue(Object.hasOwn(heir, 50) || Object.hasOwn(heir, 51), false, "and no own one");
+const closedNumbers = Object.preventExtensions({ 1: "one" });
+store(closedNumbers, 1, "changed");
+expectValue(closedNumbers[1], "changed", "a number in a closed object");
+expectValue(refuses(closedNumbers, 2), true, "no new number in a closed object");
+expectValue(refuses(Object.freeze({ 1: 1 }), 1), true, "no change of a frozen one");
+const trapped = [];
+const watched = Object.create(
+	new Proxy(
+		{},
+		{
+			get: (_, name) => "trap " + name,
+			set(_, name, value) {
+				trapped.push(name, value);
+				return true;
+			},
+		},
+	),
+);
+store(watched, 3, "seen");
+expectValue(trapped.join(), "3,seen", "a trap in the prototype sees a number");
+expectValue(readAt(watched, 4), "trap 4", "and answers for one");
+const settledNumbers = { 0: null };
+for (let i = 0; i < 20000; i++) {
+	garbage[i & 1023] = { i };
+	if (i % 1000 === 0) store(settledNumbers, (i / 1000) & 3, { i });
+}
+expectValue(
+	Object.values(settledNumbers)
+		.map((value) => value.i)
+		.join(),
+	"16000,17000,18000,19000",
+	"young values under numbers in an old object",
+);
+
+// The length of an array takes elements off it, unless one refuses.
+function cut(array, length) {
+	array.length = length;
+	return array;
+}
+for (let i = 0; i < 8; i++) {
+	expectValue(
+		cut([1, 2, 3], i % 4).join(),
+		[1, 2, 3].slice(0, i % 4).join(),
+		"a cut array",
+	);
+	expectValue(cut([1], 3).length, 3, "a longer array");
+	expectValue(cut({ length: 9 }, i).length, i, "a length of an object");
+}
+let refusedLengths = 0;
+for (const [array, length] of [
+	[Object.freeze([1, 2]), 0],
+	[Object.defineProperty([1, 2], 1, { configurable: false }), 0],
+	[[1], -1],
+]) {
+	try {
+		cut(array, length);
+	} catch {
+		refusedLengths++;
+	}
+}
+expectValue(refusedLengths, 3, "lengths that an array refuses");
+
+// The same read finds a position in a text, whichever way the text is stored.
+const long = "0123456789abcdefghijklmnopqrstuvwxyz";
+const texts = [
+	"short",
+	long,
+	long.slice(7, 30),
+	long + digits(40),
+	"caf\u00e9 \u20ac5",
+	("\u20ac" + long).slice(3),
+	new String("boxed"),
+];
+function digits(count) {
+	let text = "";
+	for (let i = 0; i < count; i++) text += i;
+	return text;
+}
+for (let turn = 0; turn < 3; turn++)
+	for (const text of texts) {
+		for (let i = 0; i < text.length; i++)
+			expectValue(readAt(text, i), text.charAt(i), "a position in a text");
+		for (const outside of [-1, text.length, 0.5])
+			expectValue(readAt(text, outside), undefined, "no position in a text");
+		expectValue(readAt(text, "1"), text.charAt(1), "a position as a name");
+	}
+
 console.log("native-computed-stores PASS");

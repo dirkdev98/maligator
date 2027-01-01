@@ -882,7 +882,35 @@ bool mal_builtin_object_define_property_matches(MalVm *vm, MalValue callee) {
 #endif
 }
 
+/**
+ * Defines the data property of a literal with plain booleans, when the isolate saw an object of
+ * this layout get it under this name. False when that takes more, and then nothing happened.
+ */
+static bool mal_builtin_object_try_define_seen(MalVm *vm, const MalValue *args, i32 count, u32 recipe) {
+    if (!mal_value_is_object(args[0]) || !mal_value_is_string(args[1]) || !mal_vm_watched_objects_intact(vm)) return false;
+    const MalString *name = mal_value_to_string(args[1]);
+    if (!name->property_atom || !name->array_index_impossible) return false;
+    MalPropertyFlags flags = MAL_PROPERTY_NONE;
+    MalValue value = MAL_VALUE_UNDEFINED;
+    for (i32 i = count - 1; i >= 3; i--, recipe >>= 3) {
+        const MalValue given = args[i];
+        MalPropertyFlags flag;
+        switch ((recipe & 7) - 1) {
+            case DESCRIPTOR_VALUE: value = given; continue;
+            case DESCRIPTOR_ENUMERABLE: flag = MAL_PROPERTY_ENUMERABLE; break;
+            case DESCRIPTOR_CONFIGURABLE: flag = MAL_PROPERTY_CONFIGURABLE; break;
+            case DESCRIPTOR_WRITABLE: flag = MAL_PROPERTY_WRITABLE; break;
+            default: return false;
+        }
+        if (given == MAL_VALUE_TRUE) flags |= flag;
+        else if (given != MAL_VALUE_FALSE) return false;
+    }
+    const MalKey key = {.kind = MAL_KEY_STRING, .value = args[1]};
+    return mal_object_define_cached(mal_value_to_object(args[0]), key, value, flags);
+}
+
 MalValue mal_builtin_object_define_property_fields(MalVm *vm, const MalValue *args, i32 count, u32 recipe) {
+    if (mal_builtin_object_try_define_seen(vm, args, count, recipe)) return args[0];
     const u32 order = recipe;
     MalValue target = args[0];
     if (!mal_value_is_object(target)) {
@@ -2454,18 +2482,22 @@ static MalValue mal_builtin_object_has_own_resolved(MalVm *vm, MalValue object, 
     return mal_value_new_boolean(present);
 }
 
-static MalValue mal_builtin_object_has_own_string(MalVm *vm, const MalObject *object, MalValue name) {
-    MalStubAnswer known = mal_vm_stub_find(vm, mal_value_from_object((MalObject *) object), name);
-    if (known != MAL_STUB_UNKNOWN) return mal_value_new_boolean(known == MAL_STUB_OWN);
-    mal_vm_stub_note(vm, object, name);
+static __attribute__((noinline)) MalValue mal_builtin_object_has_own_string(MalVm *vm, const MalObject *object, MalValue name) {
     MalKey key = {.kind = MAL_KEY_STRING, .value = name};
-    // Shapes compare names by content and never store array indices. Only an
-    // overflow lookup can need the indexed representation of a string key.
-    if (mal_shape_find(mal_object_shape(object), key, MAL_SHAPE_FIND_GET_OWN) >= 0) return MAL_VALUE_TRUE;
+    // The stub knows a name by its atom, and an atom can still be an index.
+    if (!mal_value_to_string(name)->property_atom && !mal_vm_to_property_query(vm, name, &key))
+        return MAL_VALUE_UNDEFINED;
+    if (key.kind == MAL_KEY_STRING) {
+        MalStubAnswer known = mal_vm_stub_find(vm, mal_value_from_object((MalObject *) object), key.value);
+        if (known != MAL_STUB_UNKNOWN) return mal_value_new_boolean(known == MAL_STUB_OWN);
+        mal_vm_stub_note(vm, object, key.value);
+        // Shapes never store array indices.
+        if (mal_shape_find(mal_object_shape(object), key, MAL_SHAPE_FIND_GET_OWN) >= 0) return MAL_VALUE_TRUE;
+    }
     const MalTable *overflow = mal_object_overflow(object);
     if (overflow == nullptr || (!overflow->string_keys && !overflow->index_keys)) return MAL_VALUE_FALSE;
-    if (!mal_value_to_string(name)->array_index_impossible && !mal_vm_to_property_query(vm, name, &key))
-        return MAL_VALUE_UNDEFINED;
+    if (key.kind == MAL_KEY_STRING && !mal_value_to_string(key.value)->array_index_impossible &&
+        !mal_vm_to_property_query(vm, key.value, &key)) return MAL_VALUE_UNDEFINED;
     return mal_value_new_boolean(mal_table_lookup(overflow, key).present);
 }
 
