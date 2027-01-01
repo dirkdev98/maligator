@@ -1750,13 +1750,13 @@ static inline bool mal_gc_claim(MalGcThreadContext *ctx, MalHeapHeader *cell) {
 }
 
 /* Whether a claimed Array has nothing left to trace: a prototype that is marked already, no
- * fields, and a few elements without a cell among them. Programs that keep positions or pairs
- * have mostly these, and reading the elements here costs less than queueing the Array. A helper
- * beside the running program can't read them like this. */
+ * fields, and at most the four elements of a range or a position, without a cell among them.
+ * Programs that keep these have mostly them, and reading the elements here costs less than
+ * queueing the Array. A helper beside the running program can't read them like this. */
 static inline bool mal_gc_array_is_leaf(const MalGcThreadContext *ctx, const MalHeapHeader *cell) {
     const MalArrayObject *array = (const MalArrayObject *) cell;
     const u32 count = array->elements == nullptr ? 0 : array->dense_count;
-    if (count > 8 || array->object.storage_kind != MAL_OBJECT_DEFERRED ||
+    if (count > 4 || array->object.storage_kind != MAL_OBJECT_DEFERRED ||
         (ctx->trace_worker != nullptr && ctx->gc->worker_batch_concurrent) ||
         mal_gc_type_hook_load(g_type_tracers[MAL_HEAP_ARRAY_OBJECT]) != nullptr) return false;
     for (u32 i = 0; i < count; i++) {
