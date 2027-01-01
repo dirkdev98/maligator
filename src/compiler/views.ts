@@ -1,5 +1,6 @@
 import { DATA_VIEW_CALLBACKS, TypedArrayKind } from "./abi.ts";
 import {
+	ARRAY_VIEW,
 	callsMethod,
 	cellSlot,
 	cellView,
@@ -350,6 +351,14 @@ export function looksElsewhere(ir: FamilyIr, index: number): boolean {
 		ir.b[index]! + ir.c[index]! === hints + 2 &&
 		expectsByPlace(ir, accessedObject(ir, index))
 	);
+}
+
+/** The earlier read that supplies this Array element while the loop guard holds, or -1. */
+export function keptElement(ir: FamilyIr, index: number): number {
+	if (ir.op[index] !== Op.ViewRead || ir.a[index] !== ARRAY_VIEW || ir.c[index] !== 3)
+		return -1;
+	const base = ir.operands[ir.b[index]! + 2]!;
+	return ir.op[base] === Op.ViewRead ? base : -1;
 }
 
 /** The `TypedArrayKind` of the element that an operation is expected to read, or -1. */

@@ -45,7 +45,7 @@ import { Scratch } from "./scratch.ts";
 import { numberAt, turnOf, waysInto } from "./turns.ts";
 import { leastAndMost } from "./types.ts";
 import { ANY, TYPEOF_ANSWERS } from "./value-types.ts";
-import { dataViewMethod } from "./views.ts";
+import { dataViewMethod, keptElement } from "./views.ts";
 
 /**
  * Structural checks between compiler stages. A violation is a compiler defect, not a
@@ -980,7 +980,11 @@ function verifyFound(
 	block: number,
 ): void {
 	/** The value that the guard looked at, for one that the loop reads again. */
-	const found = (value: number) => (ir.op[value] === Op.KeptRead ? ir.c[value]! : value);
+	const found = (value: number) => {
+		if (ir.op[value] === Op.KeptRead) return ir.c[value]!;
+		const kept = keptElement(ir, value);
+		return kept >= 0 ? kept : value;
+	};
 	const hasFields = (fields: number) =>
 		(ir.c[fields]! & FieldsTest.asks) === 0 ||
 		isPast(ir, tree, block, (test) => test === fields);
@@ -1174,6 +1178,46 @@ function verifyFound(
 			const view = ir.operands[b]!;
 			const at = b + (op === Op.ViewRead ? 2 : 3);
 			const base = ir.operands[at]!;
+			const kept = keptElement(ir, index);
+			if (kept >= 0) {
+				const [array, key, sourceBase] = ir.operands.subarray(
+					ir.b[kept],
+					ir.b[kept]! + 3,
+				);
+				const nonnegative = isPast(
+					ir,
+					tree,
+					block,
+					(test) =>
+						ir.op[test] === Op.Ge &&
+						ir.a[test] === key &&
+						ir.op[ir.b[test]!] === Op.Number &&
+						ir.constants[ir.a[ir.b[test]!]!] === 0,
+				);
+				const belowLength = isPast(ir, tree, block, (test) => {
+					const length = ir.b[test]!;
+					return (
+						ir.op[test] === Op.Lt &&
+						ir.a[test] === key &&
+						ir.op[length] === Op.ViewLength &&
+						ir.a[length] === array &&
+						ir.c[length] === 0
+					);
+				});
+				if (
+					ir.a[kept] !== ARRAY_VIEW ||
+					ir.op[sourceBase!] !== Op.ViewBase ||
+					ir.c[sourceBase!] !== 0 ||
+					!nonnegative ||
+					!belowLength ||
+					array !== found(view) ||
+					ir.op[key!] !== Op.Int32Of ||
+					ir.a[key!] !== ir.operands[b + 1] ||
+					ir.b[key!] !== 1
+				)
+					failure(ir, `v${index}: element of v${view}, which v${kept} did not find`);
+				break;
+			}
 			const end = b + c;
 			// After the base: the length if the key is compared with it, then for a base
 			// that allows for holes how many elements are known to be present.

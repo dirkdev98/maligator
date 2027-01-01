@@ -48,6 +48,7 @@ describe.each(["conservative", "precise"] as const)(
 			["keep the typed arrays of a probing loop", "loop-table-collisions.mjs"],
 			["count through typed arrays in both loops", "loop-index-counters.mjs"],
 			["read each row as it is on that turn", "loop-array-rows.mjs"],
+			["keep rows from an unchanged source array", "loop-kept-rows.mjs"],
 			["keep what they use through a collection between turns", "loop-long-counts.mjs"],
 		])("%s", (_, file) => {
 			const fixture = `tests/local/${file}`;

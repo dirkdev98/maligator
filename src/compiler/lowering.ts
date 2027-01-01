@@ -379,6 +379,7 @@ import {
 	dataViewMethod,
 	passedTo,
 	readsAccessor,
+	keptElement,
 	readsViewLength,
 	returnedView,
 } from "./views.ts";
@@ -2050,7 +2051,9 @@ function callClassAt(
 		case Op.PresentRead:
 			if (!guesses && op === Op.ViewRead && a === STRING_VIEW) return call;
 			return guesses
-				? miss
+				? keptElement(ir, index) >= 0
+					? none
+					: miss
 				: elementCall(kindsOf(ir.operands[b]!), kindsOf(ir.operands[b + 1]!));
 		case Op.GetElement:
 		case Op.SetElement:
@@ -9374,6 +9377,14 @@ function encode<Relocation>(
 					resultBoxed(index, RET);
 				});
 			else emitElementRead(index, view, key);
+			return;
+		}
+		if (keptElement(ir, index) >= 0) {
+			if (locationOf(index) !== NO_LOCATION)
+				move(
+					{ value: base, at: locationOf(base), rep: current.rep[base]! },
+					{ value: index, at: locationOf(index), rep: current.rep[index]! },
+				);
 			return;
 		}
 		const asks = ir.c[base] === ViewTest.asks;

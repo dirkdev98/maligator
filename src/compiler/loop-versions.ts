@@ -45,6 +45,7 @@ import {
 	dataViewAccess,
 	joinedView,
 	expectsByPlace,
+	keptElement,
 	mayReadPastEnd,
 	namedAccess,
 	readsAccessor,
@@ -110,7 +111,10 @@ const INITIALIZE_CONTEXT = runtime("initializeContext");
 const ASSIGN_CONTEXT = runtime("assignContext");
 const TYPEOF_NUMBER = TYPEOF_ANSWERS.findIndex(({ answer }) => answer === "number");
 const TYPEOF_UNDEFINED = TYPEOF_ANSWERS.findIndex(({ answer }) => answer === "undefined");
+const NO_LIMIT = -1;
 const CHECKED_ACCESS = -2;
+// Encode an inclusive bound v below the access sentinels as INCLUSIVE_LIMIT - v.
+const INCLUSIVE_LIMIT = -3;
 
 interface Receiver {
 	readonly value: number;
@@ -143,8 +147,9 @@ interface Access {
 	/**
 	 * The value that a branch on the way found the key below, when the key is an index: a
 	 * read of a receiver's length in the loop, or a Number from outside it. The guard
-	 * finds it at most the length of this receiver. `CHECKED_ACCESS` means an earlier
-	 * read checked the same key. With -1, this access compares.
+	 * compares it with this receiver's length. An inclusive limit must be below the
+	 * length. `CHECKED_ACCESS` uses the check of an earlier read of the same key.
+	 * An access with no limit compares at the use.
 	 */
 	readonly limit: number;
 	/**
@@ -179,6 +184,7 @@ interface Version {
 	/** The one block outside the loop that jumps to its header. */
 	readonly entering: number;
 	readonly receivers: ReadonlyArray<Receiver>;
+	readonly rows: ReadonlyMap<number, number>;
 	readonly accesses: ReadonlyMap<number, Access>;
 	/** Values from before the loop that the guard finds to be Numbers, which the copy counts on. */
 	readonly numbers: ReadonlyArray<number>;
@@ -512,16 +518,24 @@ function takesText(ir: FamilyIr, index: number, facts: EffectFacts): boolean {
  * as it is now. A copy that was made on the assumption that some values come out as Numbers is
  * only kept if they did.
  */
-function staysQuiet(analysis: FamilyAnalysis): boolean {
+function staysQuiet(analysis: FamilyAnalysis, hasKeptRows: boolean): boolean {
 	const { ir } = analysis;
 	const loops = analysis.loops;
 	if (loops === undefined) return false;
 	const { innermost } = loops;
 	const fast = new Set<number>();
 	const readsUnits = new Set<number>();
+	const rowReads = hasKeptRows ? new Set<number>() : undefined;
+	if (rowReads !== undefined)
+		for (let index = 0; index < ir.length; index++) {
+			const kept = keptElement(ir, index);
+			if (kept >= 0) rowReads.add(kept);
+		}
+
 	for (let block = 0; block < ir.blocks; block++)
 		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++) {
 			const op = ir.op[index];
+			if (rowReads?.has(index)) continue;
 			if (
 				op !== Op.ViewRead &&
 				op !== Op.ViewWrite &&
@@ -770,13 +784,14 @@ function chooseLoops(
 		isGuessed: (value: number) => boolean,
 	): number => {
 		const counter = ir.op[key] === Op.PropertyKey ? ir.b[key]! : key;
-		if (!countsUp(counter)) return -1;
+		if (!countsUp(counter)) return NO_LIMIT;
 		const { factStart, factBlocks, factRelations, factOthers } = analysis.proofs;
-		let found = -1;
+		let found = NO_LIMIT;
 		for (let fact = factStart[counter]!; fact < factStart[counter + 1]!; fact++) {
 			const limit = factOthers[fact]!;
+			const inclusive = factRelations[fact] === Relation.lessEqual;
 			if (
-				factRelations[fact] !== Relation.less ||
+				(!inclusive && factRelations[fact] !== Relation.less) ||
 				!dominates(dominators, factBlocks[fact]!, block)
 			)
 				continue;
@@ -784,9 +799,12 @@ function chooseLoops(
 				if (!isLengthRead(ir, limit)) continue;
 				const of = firstOf(ir.a[limit]!);
 				if (!isReceiver(of)) continue;
-				if (of === receiver) return limit;
+				if (of === receiver) {
+					if (!inclusive) return limit;
+					continue;
+				}
 			} else if (!isNumber(limit) && !isGuessed(firstOf(limit))) continue;
-			if (found < 0) found = limit;
+			if (found === NO_LIMIT) found = inclusive ? INCLUSIVE_LIMIT - limit : limit;
 		}
 		return found;
 	};
@@ -959,13 +977,14 @@ function chooseLoops(
 		const receivers = new Map<number, Receiver>();
 		const accesses = new Map<number, Access>();
 		const cells = new Map<number, number>();
-		const firstOf = (value: number) => cells.get(value) ?? value;
+		const rows = new Map<number, number>();
+		const firstOf = (value: number) => cells.get(value) ?? rows.get(value) ?? value;
 		const kept = new Set<number>();
 		const whole = new Set<number>();
 		const accessors = new Set<number>();
 		const unitReads = new Set<number>();
 		const isFromBefore = (value: number) =>
-			!contains(header, blockOf[value]!) || cells.has(value);
+			!contains(header, blockOf[value]!) || cells.has(value) || rows.has(value);
 		const isOnEveryTurn = (block: number) =>
 			returning.every((from) => dominates(dominators, block, from));
 		const storedNames = new Set<string>();
@@ -1054,6 +1073,32 @@ function chooseLoops(
 			const receiver = firstOf(ir.a[left]!);
 			return receiver === firstOf(ir.a[right]!) ? receiver : -1;
 		};
+		// Copy only numeric index arithmetic. Everything that can run JS stays at its use.
+		const keyFromBefore = (key: number) =>
+			isFromBefore(key) ||
+			((ir.op[key] === Op.Add || ir.op[key] === Op.Sub) &&
+				isFromBefore(ir.a[key]!) &&
+				analysis.types[ir.a[key]!] === Type.number &&
+				integerOf(ir.b[key]!) !== undefined);
+		const keptRows: Array<number> = [];
+		const canKeepRow = (read: number): boolean => {
+			const { userStart, users } = analysis.uses;
+			const { takerStart } = analysis.takers;
+			return (
+				isFromBefore(ir.a[read]!) &&
+				keyFromBefore(ir.b[read]!) &&
+				takerStart[read] === takerStart[read + 1] &&
+				userStart[read] !== userStart[read + 1] &&
+				users
+					.subarray(userStart[read], userStart[read + 1])
+					.every(
+						(user) =>
+							(ir.op[user] === Op.GetElement || ir.op[user] === Op.SetElement) &&
+							ir.a[user] === read &&
+							innermost[blockOf[user]!] === header + 1,
+					)
+			);
+		};
 		/** The objects without an expected kind, which a loop that packs takes for bytes. */
 		const bytes = new Set<number>();
 		let packs = false;
@@ -1088,6 +1133,7 @@ function chooseLoops(
 						}
 					}
 				}
+				if (!nested && op === Op.GetElement && canKeepRow(index)) keptRows.push(index);
 				if (!strangers && (op === Op.GetElement || op === Op.SetElement)) {
 					const expected = joinedView(ir, analysis.phis, ir.a[index]!);
 					if (expected < 0) bytes.add(firstOf(ir.a[index]!));
@@ -1111,6 +1157,24 @@ function chooseLoops(
 			}
 		}
 		if (!packs || [...bytes].some((value) => ir.op[value] === Op.Array)) bytes.clear();
+		// Several row reads can share the source guard and repay the preheader work.
+		if (
+			keptRows.length >= 2 &&
+			keptRows.every((row) => ir.a[row] === ir.a[keptRows[0]!]!)
+		) {
+			const sameKey = (left: number, right: number) =>
+				left === right ||
+				(!isFromBefore(left) &&
+					!isFromBefore(right) &&
+					ir.op[left] === ir.op[right] &&
+					firstOf(ir.a[left]!) === firstOf(ir.a[right]!) &&
+					integerOf(ir.b[left]!) === integerOf(ir.b[right]!));
+			for (const row of keptRows) {
+				const key = ir.b[row]!;
+				const same = [...rows.values()].find((read) => sameKey(ir.b[read]!, key));
+				rows.set(row, same ?? row);
+			}
+		}
 		const isInside = (value: number) => !isFromBefore(value);
 		const viewOf = (value: number) => {
 			if (strangers && expectsByPlace(ir, value)) return ARRAY_VIEW;
@@ -1279,6 +1343,12 @@ function chooseLoops(
 				const op = ir.op[index]!;
 				const [a, b, c] = [ir.a[index]!, ir.b[index]!, ir.c[index]!];
 				if (index === cursor?.step || unitReads.has(index)) continue;
+				if (rows.has(index)) {
+					fits = receiverOf(ir.a[index]!)?.kind === ARRAY_VIEW;
+					if (!fits) break;
+					continue;
+				}
+
 				if (cells.has(index)) {
 					if (cells.get(index) !== index || !kept.has(index)) continue;
 					fields.set(index, testedFor(index, block));
@@ -1302,7 +1372,7 @@ function chooseLoops(
 					else if (!asNumber(number, true)) fits = false;
 					else {
 						let limit = receiver.dynamic
-							? -1
+							? NO_LIMIT
 							: limitOf(
 									b,
 									block,
@@ -1332,7 +1402,7 @@ function chooseLoops(
 							// A dense read of the same key either found a slot or left the copy.
 							// A store that grows the array leaves the copy as well.
 							if (
-								limit < 0 &&
+								limit === NO_LIMIT &&
 								receiver.kind === ARRAY_VIEW &&
 								((swaps?.has(receiver.value) && compared?.has(receiver.value)) ||
 									!climbs(number, isInside))
@@ -1353,7 +1423,7 @@ function chooseLoops(
 							fits =
 								!receiver.dynamic &&
 								(receiver.kind === ARRAY_VIEW
-									? limit !== -1 || !climbs(number, isInside)
+									? limit !== NO_LIMIT || !climbs(number, isInside)
 									: asNumber(c, true));
 						}
 						accesses.set(index, { receiver, key, limit });
@@ -1386,7 +1456,7 @@ function chooseLoops(
 					accesses.set(index, {
 						receiver: receiver!,
 						key: key!,
-						limit: still ? -1 : limit,
+						limit: still ? NO_LIMIT : limit,
 						still,
 					});
 					accessed++;
@@ -1500,6 +1570,15 @@ function chooseLoops(
 			}
 			if (!outer || !inner || typed.size < (kept.size === 0 ? 3 : 2)) continue;
 		}
+		if (
+			rows.size > 0 &&
+			([...rows.keys()].some((row) => {
+				const source = receivers.get(firstOf(ir.a[row]!))!;
+				return source.stores || source.asked;
+			}) ||
+				[...fields.keys()].some((field) => fieldAccess(ir, field) > FieldAccess.reads))
+		)
+			continue;
 		if (unitReads.size > 0 && text) continue;
 		// No value is both a Number and an object, so the guard would never lead to the copy.
 		const isGuessedNumber = (value: number) => numbers.has(value) || taken.has(value);
@@ -1530,6 +1609,7 @@ function chooseLoops(
 		// field what its site remembers, a test of that, and at most a test of the shape.
 		const guards =
 			4 * receivers.size +
+			6 * new Set(rows.values()).size +
 			3 * numbers.size +
 			2 * accesses.size +
 			4 * fields.size +
@@ -1564,6 +1644,7 @@ function chooseLoops(
 			blocks,
 			entering,
 			receivers: [...receivers.values()],
+			rows,
 			accesses,
 			numbers: [...numbers],
 			assumes,
@@ -1621,7 +1702,13 @@ export function versionLoops(ir: FamilyIr, growth: Growth): FamilyIr {
 		});
 		const versioned = analysis.layOut(graph, find);
 		const next = analysis.replace(versioned);
-		if (chosen.every(({ assumes }) => !assumes) || staysQuiet(next)) {
+		if (
+			chosen.every(({ assumes }) => !assumes) ||
+			staysQuiet(
+				next,
+				chosen.some(({ rows }) => rows.size > 0),
+			)
+		) {
 			next.handOver();
 			return versioned;
 		}
@@ -1706,7 +1793,7 @@ class Copies {
 	}
 
 	#copy(number: number, version: Version) {
-		const { header, blocks, receivers, accesses, numbers, cursor } = version;
+		const { header, blocks, receivers, rows, accesses, numbers, cursor } = version;
 		const { taken, fields, methods, callees, cells, kept, whole } = version;
 		const { accessors, unitReads, lasting } = version;
 		const ir = this.#ir;
@@ -1724,8 +1811,14 @@ class Copies {
 		const cellReads = new Map<number, number>();
 		// What it reads of the fields that keep their value.
 		const keptReads = new Map<number, number>();
+		const keptRows = new Map<number, number>();
+		const rowKeys = new Map<number, number>();
+		const newKeys = new Set<number>();
 		const early = (value: number) =>
-			cellReads.get(value) ?? keptReads.get(cells.get(value) ?? value) ?? value;
+			cellReads.get(value) ??
+			keptReads.get(cells.get(value) ?? value) ??
+			keptRows.get(rows.get(value) ?? value) ??
+			value;
 		for (const [cell, first] of cells) {
 			if (kept.has(cell)) {
 				// Its fields and slot are found below.
@@ -1752,6 +1845,25 @@ class Copies {
 			);
 		}
 
+		for (const row of new Set(rows.values())) {
+			const key = ir.b[row]!;
+			if (
+				blocks.some(
+					(block) => ir.blockStart[block]! <= key && key < ir.blockStart[block + 1]!,
+				) &&
+				!cells.has(key)
+			) {
+				const position = ir.position[key]!;
+				const constant = ir.b[key]!;
+				const by = this.#add(Op.Number, ir.a[constant]!, 0, 0, position);
+				const index = this.#add(ir.op[key]!, early(ir.a[key]!), by, 0, position);
+				newKeys.add(by);
+				newKeys.add(index);
+				rowKeys.set(row, index);
+			} else rowKeys.set(row, early(key));
+			keptRows.set(row, this.#add(Op.ViewRead, ARRAY_VIEW, 0, 0, ir.position[row]!));
+		}
+
 		// The units of strings that are the same in every turn.
 		const stillReads = new Map<number, number>();
 		// What the guard finds of each receiver, in the block after its test.
@@ -1761,7 +1873,8 @@ class Copies {
 		const presents = new Map<Receiver, number>();
 		const found = new Map<Receiver, Array<number>>();
 		const byValue = new Map<number, Receiver>();
-		const receiverOf = (read: number) => byValue.get(cells.get(read) ?? read);
+		const receiverOf = (read: number) =>
+			byValue.get(cells.get(read) ?? rows.get(read) ?? read);
 		for (const receiver of receivers) {
 			const { value, kind } = receiver;
 			byValue.set(value, receiver);
@@ -1807,15 +1920,22 @@ class Copies {
 		// Per receiver and limit that isn't its own length: the limit as the guard reads it.
 		const limits = new Map<Receiver, Set<number>>();
 		for (const { receiver, limit } of accesses.values()) {
-			if (limit < 0) continue;
+			if (limit === NO_LIMIT || limit === CHECKED_ACCESS) continue;
+			const inclusive = limit <= INCLUSIVE_LIMIT;
+			const bound = inclusive ? INCLUSIVE_LIMIT - limit : limit;
 			// A length that the loop reads is what the guard found for its receiver.
-			const read = isLengthRead(ir, limit) ? receiverOf(ir.a[limit]!) : undefined;
-			const inLoop = read?.lengths.includes(limit) === true;
+			const read = isLengthRead(ir, bound) ? receiverOf(ir.a[bound]!) : undefined;
+			const inLoop = read?.lengths.includes(bound) === true;
 			if (inLoop && read === receiver) continue;
-			const value = inLoop ? lengths.get(read)! : fromBefore(limit);
+			const value = inLoop ? lengths.get(read)! : fromBefore(bound);
+			const strict = INCLUSIVE_LIMIT - value;
 			const known = limits.get(receiver);
-			if (known === undefined) limits.set(receiver, new Set([value]));
-			else known.add(value);
+			if (known === undefined)
+				limits.set(receiver, new Set([inclusive ? strict : value]));
+			else if (inclusive) {
+				known.delete(value);
+				known.add(strict);
+			} else if (!known.has(strict)) known.add(value);
 		}
 
 		for (const [index, { receiver, key, still }] of accesses) {
@@ -2009,6 +2129,18 @@ class Copies {
 					graph.c[copy] = fromBefore(index);
 					continue;
 				}
+				if (rows.has(index)) {
+					const first = rows.get(index)!;
+					graph.op[copy] = Op.ViewRead;
+					graph.a[copy] = ARRAY_VIEW;
+					graph.b[copy] = this.#list([
+						inCopy(ir.a[index]!),
+						rowKeys.get(first)!,
+						keptRows.get(first)!,
+					]);
+					graph.c[copy] = 3;
+					continue;
+				}
 				const access = accesses.get(index);
 				if (access !== undefined) {
 					const { receiver, key, limit } = access;
@@ -2018,7 +2150,7 @@ class Copies {
 					const operands = [inCopy(object), inCopy(key)];
 					if (op === Op.SetElement) operands.push(inCopy(ir.c[index]!));
 					operands.push(bases.get(receiver)!);
-					if (limit === -1) operands.push(lengths.get(receiver)!);
+					if (limit === NO_LIMIT) operands.push(lengths.get(receiver)!);
 					const present = presents.get(receiver);
 					if (present !== undefined) operands.push(present);
 					graph.op[copy] =
@@ -2181,12 +2313,37 @@ class Copies {
 				),
 			);
 		if (cursor !== undefined) test(this.#add(Op.IsCursor, cursor.record, 0, 0, position));
-		for (const receiver of receivers) {
-			if (receiver.dynamic) continue;
+		const seenViews = new Set<Receiver>();
+		const askView = (receiver: Receiver) => {
+			if (receiver.dynamic || seenViews.has(receiver)) return;
+			seenViews.add(receiver);
 			const { value, kind } = receiver;
 			test(this.#add(Op.IsView, early(value), kind, this.#asks(receiver), position));
 			body.push(...found.get(receiver)!);
+		};
+		if (keptRows.size > 0) {
+			body.push(...newKeys);
+			const zero = this.#add(Op.Number, graph.constants.push(0) - 1, 0, 0, position);
+			body.push(zero);
+			const source = receiverOf(ir.a[keptRows.keys().next().value!]!)!;
+			askView(source);
+			for (const [row, read] of keptRows) {
+				const key = rowKeys.get(row)!;
+				const integer = this.#add(Op.Int32Of, key, 1, 0, position);
+				body.push(integer);
+				test(this.#add(Op.Ge, integer, zero, 0, position));
+				test(this.#add(Op.Lt, integer, lengths.get(source)!, 0, position));
+				graph.b[read] = this.#list([early(source.value), integer, bases.get(source)!]);
+				graph.c[read] = 3;
+				body.push(read);
+			}
+			for (const store of receivers)
+				if (store.stores && store.kind === ARRAY_VIEW)
+					test(
+						this.#add(Op.StrictNe, early(source.value), early(store.value), 0, position),
+					);
 		}
+		for (const receiver of receivers) askView(receiver);
 		for (const [value, number] of converted)
 			if (integers.has(value) || whole.has(value)) {
 				const none = this.#add(
@@ -2205,12 +2362,22 @@ class Copies {
 		// Only a Number compares without running code, whatever version this is.
 		const tested = new Set<number>([...lengths.values(), ...converted.values()]);
 		for (const [receiver, values] of limits)
-			for (const limit of values) {
+			for (const bound of values) {
+				const inclusive = bound <= INCLUSIVE_LIMIT;
+				const limit = inclusive ? INCLUSIVE_LIMIT - bound : bound;
 				if (!tested.has(limit) && this.#types[limit] !== Type.number) {
 					test(this.#add(Op.TypeofIs, limit, TYPEOF_NUMBER, 0, position));
 					tested.add(limit);
 				}
-				test(this.#add(Op.Le, limit, lengths.get(receiver)!, 0, position));
+				test(
+					this.#add(
+						inclusive ? Op.Lt : Op.Le,
+						limit,
+						lengths.get(receiver)!,
+						0,
+						position,
+					),
+				);
 			}
 		for (const [index, read] of stillReads) {
 			const { receiver, key } = accesses.get(index)!;

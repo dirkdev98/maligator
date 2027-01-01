@@ -339,6 +339,9 @@ export const Op = {
 	 * the element needn't be one of that kind then. One that leaves without its element, or
 	 * that has no `ViewLength` since another one did, only finds one of that kind.
 	 *
+	 * For a row that was read before the loop, the earlier `ViewRead` takes the place of
+	 * the base and length. The other version reads the array and key at each access.
+	 *
 	 * With `STRING_VIEW` for a it is `string.charCodeAt(key)` for a key that is a Number. Code
 	 * that guesses reads the unit at the base, and goes on with NaN after a key past the end.
 	 * Only a string gets here, so it gives a Number in every version, unless the string is of a
