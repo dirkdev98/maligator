@@ -1003,6 +1003,8 @@ MalValue mal_vm_op_load_property_ic(MalVm *vm, MalValue object_value, MalValue k
  * Returns false with a pending throw.
  */
 bool mal_vm_get_static(MalVm *vm, MalValue receiver, const byte *name, MalValue *out);
+/** The same for an interned name or a well-known symbol. */
+bool mal_vm_get_cached(MalVm *vm, MalValue receiver, MalKey key, MalValue *out);
 
 void mal_vm_op_store_property_ic(MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict, MalInlineCache *ic);
 

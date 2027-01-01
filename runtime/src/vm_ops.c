@@ -6029,10 +6029,10 @@ MalValue mal_vm_load_registered_string_property(
     return result;
 }
 
-#define MAL_STATIC_LOAD_SET_COUNT 64
+#define MAL_STATIC_LOAD_SET_COUNT 256
 
 typedef struct MalStaticLoadSite {
-    const byte *name;
+    MalValue key;
     MalInlineCache ic;
 } MalStaticLoadSite;
 
@@ -6054,7 +6054,10 @@ static void mal_vm_static_load_sites_free(MalVm *vm) {
 }
 
 bool mal_vm_get_static(MalVm *vm, MalValue receiver, const byte *name, MalValue *out) {
-    MalKey key = mal_intrinsic_static_string_key(vm, name);
+    return mal_vm_get_cached(vm, receiver, mal_intrinsic_static_string_key(vm, name), out);
+}
+
+__attribute__((noinline)) bool mal_vm_get_cached(MalVm *vm, MalValue receiver, MalKey key, MalValue *out) {
     struct MalStaticLoadSites *table = vm->static_load_sites;
     if (table == nullptr) {
         table = calloc(1, sizeof(*table));
@@ -6065,19 +6068,24 @@ bool mal_vm_get_static(MalVm *vm, MalValue receiver, const byte *name, MalValue 
         vm->static_load_sites = table;
     }
     // A name that several kinds of object are asked for, such as `destroyed`, has a row for each.
-    const uptr shape = mal_value_is_object(receiver) ? (uptr) mal_object_shape(mal_value_to_object(receiver)) : 0;
-    u32 index = (u32) ((((uptr) name ^ shape) * 0x9E3779B97F4A7C15ull) >> 32) & (MAL_STATIC_LOAD_SET_COUNT - 1);
+    // Built-ins without a property of their own, such as promises and responses, share a shape.
+    uptr kind = 0;
+    if (mal_value_is_object(receiver)) {
+        const MalObject *object = mal_value_to_object(receiver);
+        kind = (uptr) mal_object_shape(object) ^ (uptr) mal_object_prototype(object);
+    }
+    u32 index = (u32) (((key.value ^ kind) * 0x9E3779B97F4A7C15ull) >> 32) & (MAL_STATIC_LOAD_SET_COUNT - 1);
     MalStaticLoadSite *set = table->sets[index];
     MalStaticLoadSite *site = &set[0];
-    if (site->name != name) {
+    if (site->key != key.value) {
         site = &set[1];
-        if (site->name != name) {
+        if (site->key != key.value) {
             // Alternating victims lets colliding option names keep their chain dependencies.
             // Registered rows must stay at the same address until eviction.
             site = &set[table->next[index]];
             table->next[index] ^= 1;
             mal_object_unregister_prototype_cache(&site->ic);
-            *site = (MalStaticLoadSite) {.name = name};
+            *site = (MalStaticLoadSite) {.key = key.value};
         }
     }
     if (mal_vm_property_try_load_static(vm, receiver, &site->ic, out)) return true;

@@ -64,6 +64,39 @@ check(
 	new URLSearchParams(brandedParams).toString() === "custom=params",
 );
 
+// The same initializers again and again, while one of them or its class gets an iterator.
+class TaggedHeaders extends Headers {}
+const initializers = [
+	{ "x-from": "record" },
+	new Headers({ "x-from": "headers" }),
+	new TaggedHeaders({ "x-from": "tagged" }),
+	[["x-from", "array"]],
+	new Map([["x-from", "map"]]),
+];
+const fromInitializers = () =>
+	initializers.map((init) => new Headers(init).get("x-from")).join();
+const iterates = (from) => () => [["x-from", from]][Symbol.iterator]();
+const initializerStates = [fromInitializers(), fromInitializers()];
+initializers[0][Symbol.iterator] = iterates("own");
+TaggedHeaders.prototype[Symbol.iterator] = iterates("class");
+initializerStates.push(fromInitializers());
+delete initializers[0][Symbol.iterator];
+delete TaggedHeaders.prototype[Symbol.iterator];
+initializerStates.push(fromInitializers());
+initializers[1][Symbol.iterator] = iterates("late");
+initializerStates.push(fromInitializers());
+check(
+	"Headers reads the iterator that its initializer has by then",
+	initializerStates.join(" ") ===
+		[
+			"record,headers,tagged,array,map",
+			"record,headers,tagged,array,map",
+			"own,headers,class,array,map",
+			"record,headers,tagged,array,map",
+			"record,late,tagged,array,map",
+		].join(" "),
+);
+
 let conversionOrder = "";
 const stagedHeaders = [
 	[

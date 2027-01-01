@@ -174704,7 +174704,7 @@ mal_vm_get_prototype_from_constructor
 0
 11677399
 
-mal_vm_get_static
+mal_vm_get_cached
 # Func Hash:
 855692252381645671
 # Num Counters:
@@ -174719,7 +174719,7 @@ mal_vm_get_static
 744762
 10070334
 
-mal_vm_get_static
+mal_vm_get_cached
 # Func Hash:
 12384907298450115431
 # Num Counters:

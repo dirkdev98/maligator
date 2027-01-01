@@ -433,7 +433,7 @@ static bool mal_headers_convert_inner_sequence(
     }
 
     MalValue method;
-    if (!mal_vm_get_property(vm, input,
+    if (!mal_vm_get_cached(vm, input,
             mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR), &method)) {
         return false;
     }
@@ -677,7 +677,7 @@ bool mal_headers_init_convert(MalVm *vm, MalValue input, MalHeadersInit *init) {
     }
 
     MalValue method;
-    if (!mal_vm_get_property(vm, input,
+    if (!mal_vm_get_cached(vm, input,
             mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_ITERATOR), &method)) {
         return false;
     }
