@@ -12,9 +12,12 @@ use core::mem::MaybeUninit;
 use core::ops::Range;
 use regress::ir::{AnchorType, Node, Quantifier};
 
-use super::{Kinds, Set, Unit, Window, EDGE, FAST_CAPTURE_SLOTS, PLACES, SHORT_RUN, SPARSE};
+use super::{
+    classes, partition, Kinds, Set, Unit, Window, EDGE, FAST_CAPTURE_SLOTS, PLACES, SHORT_RUN,
+    SPARSE,
+};
 
-const MAX_PARTS: usize = 1024;
+const MAX_PARTS: usize = 4096;
 const MAX_CLASSES: usize = 64;
 const MAX_DEPTH: usize = 64;
 /// The places that one move looks at. Nested repetitions can reach the same one in many ways.
@@ -203,10 +206,18 @@ impl Builder<'_> {
         match node {
             Node::Goal => Some(then),
             Node::Cat(nodes) => self.sequence(nodes, then),
-            Node::Alt(left, right) => {
-                let left = self.node(left, then)?;
-                let right = self.node(right, then)?;
-                self.add(Part::Either(left, right))
+            Node::Alt(..) => {
+                // A list of alternatives nests to the right, as deep as it is long.
+                let mut ways = Vec::new();
+                let mut rest = node;
+                while let Node::Alt(left, right) = rest {
+                    ways.push(self.node(left, then)?);
+                    rest = right;
+                }
+                let last = self.node(rest, then)?;
+                ways.into_iter()
+                    .rev()
+                    .try_fold(last, |rest, way| self.add(Part::Either(way, rest)))
             }
             Node::CaptureGroup { id, contents, .. } => {
                 let slot = 2 * (*id as u8 + 1);
@@ -229,7 +240,8 @@ impl Builder<'_> {
                 contents,
                 start_group,
                 end_group,
-            } if start_group == end_group => {
+                // What it captures is gone once it has failed.
+            } if *negate || start_group == end_group => {
                 let body = self.node(contents, ACCEPT)?;
                 self.add(Part::Look {
                     negate: *negate,
@@ -386,6 +398,42 @@ impl Spot {
     }
 }
 
+/// The spots that a walk has been at, each with the loops that started there.
+struct Seen {
+    /// A bit for each part that was reached with nothing else to tell.
+    plain: [u64; MAX_PARTS / 64],
+    others: Vec<(Spot, u32)>,
+    count: usize,
+}
+
+impl Seen {
+    fn new() -> Self {
+        Self {
+            plain: [0; MAX_PARTS / 64],
+            others: Vec::new(),
+            count: 0,
+        }
+    }
+
+    /// Whether the walk hasn't been there.
+    fn add(&mut self, spot: Spot, fresh: u32) -> bool {
+        let label = usize::from(spot.label);
+        let is_new = if spot == Spot::at(spot.label) && fresh == 0 {
+            let word = &mut self.plain[label / 64];
+            let was = *word;
+            *word |= 1 << (label % 64);
+            *word != was
+        } else if self.others.contains(&(spot, fresh)) {
+            false
+        } else {
+            self.others.push((spot, fresh));
+            true
+        };
+        self.count += usize::from(is_new);
+        is_new
+    }
+}
+
 /// A lookahead that started before the position and goes on from `spots`.
 #[derive(Clone, PartialEq)]
 struct Look {
@@ -482,44 +530,47 @@ impl Automaton {
             loops: 0,
             depth: 0,
         };
+        let unicode = kinds.unicode;
         let entry = if anchored {
             made.from_start(node, ACCEPT)?
         } else {
             made.node(node, ACCEPT)?
         };
         // The end of the text has a class of its own, the first.
-        let mut classes = [1; PLACES];
-        classes[EDGE] = 0;
-        let mut count = 2;
-        for set in &made.sets {
-            split(&mut classes, &mut count, set);
-            if count > MAX_CLASSES {
-                return None;
-            }
+        let mut parts = vec![Set::ONLY_EDGE, Set::UNITS];
+        partition(&mut parts, &made.sets);
+        if parts.len() > MAX_CLASSES {
+            return None;
         }
+        let (classes, _) = classes(&parts)?;
+        let mut kinds = vec![Set::ALL];
+        let before = made
+            .windows
+            .iter()
+            .map(|window| &made.sets[usize::from(window[0])]);
+        partition(&mut kinds, before);
+        let classes_in = |set: Set| {
+            let inside = parts
+                .iter()
+                .enumerate()
+                .filter(|(_, part)| !part.and(set).is_empty());
+            inside.fold(0, |all, (class, _)| all | 1u64 << class)
+        };
+        let sets = made.sets.iter().map(|&set| classes_in(set)).collect();
         let mut before = [0; MAX_CLASSES];
-        let mut kinds_before = [0; PLACES];
-        let mut starts = 1;
-        for window in &made.windows {
-            split(
-                &mut kinds_before,
-                &mut starts,
-                &made.sets[usize::from(window[0])],
-            );
-        }
-        let mut sets = vec![0; made.sets.len()];
-        for place in 0..PLACES {
-            before[usize::from(classes[place])] = kinds_before[place];
-            for (classes_of, set) in sets.iter_mut().zip(&made.sets) {
-                *classes_of |= u64::from(set.has(place)) << classes[place];
+        for (kind, set) in kinds.iter().enumerate() {
+            for (class, part) in parts.iter().enumerate() {
+                if !part.and(*set).is_empty() {
+                    before[class] = kind as u8;
+                }
             }
         }
         Some(Self {
             cells: Vec::new(),
             classes,
-            starts: vec![NO_START; starts],
+            starts: vec![NO_START; kinds.len()],
             before,
-            looks_back: starts > 1 || kinds.unicode && !made.windows.is_empty(),
+            looks_back: kinds.len() > 1 || unicode && !made.windows.is_empty(),
             acts: Vec::new(),
             moves: Vec::new(),
             ends: Vec::new(),
@@ -527,10 +578,10 @@ impl Automaton {
             looks: RefCell::new(vec![Vec::new()]),
             walks: Shared::new(0),
             slots: 2 * (groups + 1),
-            count,
+            count: parts.len(),
             entry,
             parts: made.parts.into(),
-            sets: sets.into(),
+            sets,
             windows: made.windows.into(),
             states: Vec::new(),
         })
@@ -544,7 +595,7 @@ impl Automaton {
         way: &Way,
         class: usize,
         before: u8,
-        seen: &mut Vec<(Spot, u32)>,
+        seen: &mut Seen,
         ways: &mut Vec<Way>,
     ) -> Result<Option<[u8; FAST_CAPTURE_SLOTS]>, TooMany> {
         if !has(way.spot.next, class) {
@@ -569,15 +620,13 @@ impl Automaton {
         let mut stack = vec![Walk { way, fresh: 0 }];
         while let Some(mut walk) = stack.pop() {
             loop {
-                let key = (walk.way.spot, walk.fresh);
-                if seen.contains(&key) {
+                if !seen.add(walk.way.spot, walk.fresh) {
                     break;
                 }
                 self.walks.set(self.walks.get() + 1);
-                if seen.len() == MAX_WALKS || self.walks.get() > MAX_ALL_WALKS {
+                if seen.count > MAX_WALKS || self.walks.get() > MAX_ALL_WALKS {
                     return Err(TooMany);
                 }
-                seen.push(key);
                 let Way { spot, slots } = &mut walk.way;
                 let next = match self.parts[usize::from(spot.label)] {
                     Part::Fail => break,
@@ -702,7 +751,7 @@ impl Automaton {
         class: usize,
         before: u8,
     ) -> Result<bool, TooMany> {
-        let (mut seen, mut ways) = (Vec::new(), Vec::new());
+        let (mut seen, mut ways) = (Seen::new(), Vec::new());
         for &spot in &look.spots {
             let way = Way {
                 spot,
@@ -874,7 +923,7 @@ impl Automaton {
             return Ok(known);
         }
         let state = &self.states[place as usize / self.count];
-        let (mut seen, mut ways, mut end) = (Vec::new(), Vec::new(), None);
+        let (mut seen, mut ways, mut end) = (Seen::new(), Vec::new(), None);
         for way in &state.ways {
             end = self.walk(way, class, state.before, &mut seen, &mut ways)?;
             if end.is_some() {
@@ -930,10 +979,16 @@ impl Automaton {
     #[inline(never)]
     fn go_on(&mut self, place: u32, class: usize) -> Result<(), TooMany> {
         let cell = self.make(place, class)?;
-        let members = (0..EDGE)
-            .filter(|&at| usize::from(self.classes[at]) == class)
-            .count();
-        if cell != place || members < 64 {
+        // A pattern that names many letters has a class for each, so that a run that takes all
+        // of them shows in a few.
+        let cells = &self.cells[place as usize..][..self.count];
+        let staying = |class: usize| cells[class] == place;
+        let bytes = self.classes[..EDGE]
+            .iter()
+            .filter(|&&class| staying(class.into()));
+        if cell != place
+            || bytes.count() < 32 && (0..self.count).filter(|&class| staying(class)).count() < 4
+        {
             return Ok(());
         }
         let mut stops = [0u8; 32];
@@ -966,24 +1021,6 @@ impl Automaton {
 
 fn has(classes: u64, class: usize) -> bool {
     classes >> class & 1 != 0
-}
-
-/// Gives the places in `set` classes of their own.
-fn split(classes: &mut [u8; PLACES], count: &mut usize, set: &Set) {
-    let mut made: [Option<u8>; 2 * PLACES] = [None; 2 * PLACES];
-    let mut next = 0;
-    // The class of the end of the text stays the first.
-    for place in core::iter::once(EDGE).chain(0..PLACES) {
-        if place == EDGE && next != 0 {
-            continue;
-        }
-        let key = 2 * usize::from(classes[place]) + usize::from(set.has(place));
-        classes[place] = *made[key].get_or_insert_with(|| {
-            next += 1;
-            next - 1
-        });
-    }
-    *count = next.into();
 }
 
 /// Adds a way unless one before it does the same.

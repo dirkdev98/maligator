@@ -39,11 +39,19 @@ const SHORT_RUN: usize = 16;
 const SPARSE: u32 = 64;
 
 /// Places of units, and `EDGE`.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub(super) struct Set([u64; 5]);
+
+impl PartialEq for Set {
+    /// The units that patterns tell apart most are in the second word.
+    fn eq(&self, other: &Self) -> bool {
+        [1, 0, 2, 3, 4].iter().all(|&at| self.0[at] == other.0[at])
+    }
+}
 
 impl Set {
     const NONE: Self = Self([0; 5]);
+    const BYTES: Self = Self([u64::MAX, u64::MAX, u64::MAX, u64::MAX, 0]);
     const UNITS: Self = Self([u64::MAX, u64::MAX, u64::MAX, u64::MAX, 0xfe]);
     const ALL: Self = Self([u64::MAX, u64::MAX, u64::MAX, u64::MAX, 0xff]);
     const ONLY_EDGE: Self = Self([0, 0, 0, 0, 1]);
@@ -73,6 +81,23 @@ impl Set {
 
     fn is_empty(&self) -> bool {
         *self == Self::NONE
+    }
+
+    fn hash(&self) -> usize {
+        let mix = |hash: u64, &word: &u64| (hash ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        (self.0.iter().fold(0, mix) >> 32) as usize
+    }
+
+    /// Its places, in order.
+    fn places(self) -> impl Iterator<Item = usize> {
+        (0..).zip(self.0).flat_map(|(index, mut word)| {
+            core::iter::from_fn(move || {
+                let at = word.trailing_zeros() as usize;
+                let some = word != 0;
+                word &= word.wrapping_sub(1);
+                some.then_some(64 * index + at)
+            })
+        })
     }
 
     fn count(&self) -> u32 {
@@ -841,8 +866,9 @@ pub(super) struct Program {
     automaton: RefCell<Option<Box<Automaton>>>,
 }
 
-/// An automaton and the parts of it that a pattern uses take as long to make as this many tries.
-const MANY_TRIES: u32 = if cfg!(test) { 20 } else { 256 };
+/// What an automaton saves over this many tries is about what it takes to make the parts of it
+/// that a pattern uses.
+const MANY_TRIES: u32 = if cfg!(test) { 20 } else { 1024 };
 
 /// Adds a list whose items have no padding, and gives its place.
 fn append<T: Copy>(code: &mut Vec<u64>, list: &[T]) -> usize {
@@ -970,15 +996,6 @@ impl Builder {
 
     fn is_wide(&self) -> bool {
         !self.kinds.starts.is_empty()
-    }
-
-    /// The places that a text can have.
-    fn places(&self) -> usize {
-        if self.is_wide() {
-            PLACES
-        } else {
-            WIDE
-        }
     }
 
     /// The members of `set` for a search in blocks. That takes a unit past a byte for the last
@@ -1514,16 +1531,25 @@ impl Builder {
 
     /// Replaces what takes nothing by steps, from `entry` on.
     fn steps(&mut self, entry: u16) -> Option<([u8; PLACES], Vec<Move>, Vec<Choice>)> {
-        let mut sets = Vec::new();
+        // Many operations have the same sets ahead, and a set that has split the places once has
+        // nothing left to split.
+        let mut parts = vec![if self.is_wide() {
+            Set::ALL
+        } else {
+            Set::BYTES.or(Set::ONLY_EDGE)
+        }];
+        let mut recent = [Set::NONE; 64];
         for known in &self.known {
             let ways = known.ahead.0.iter().flat_map(|way| [way.0, way.1]);
             for set in core::iter::once(known.set).chain(ways) {
-                if !set.is_empty() && set != Set::ALL && !sets.contains(&set) {
-                    sets.push(set);
+                let slot = &mut recent[set.hash() % 64];
+                if *slot != set {
+                    *slot = set;
+                    partition(&mut parts, [&set]);
                 }
             }
         }
-        let (classes, places) = classes(&sets, self.places())?;
+        let (classes, places) = classes(&parts)?;
         let mut steps = Vec::new();
         let mut choices: Vec<Choice> = Vec::new();
         let last = self.ops.len() as u16 - 1;
@@ -1613,34 +1639,28 @@ impl Builder {
     }
 }
 
-/// Numbers what the sets tell apart. Gives the class of each place, and a place of each class.
-fn classes(sets: &[Set], all: usize) -> Option<([u8; PLACES], Vec<usize>)> {
-    let mut classes = [0u8; PLACES];
-    let mut count = vec![all];
+/// Splits the parts until each of the sets has all of a part or nothing of it.
+fn partition<'a>(parts: &mut Vec<Set>, sets: impl IntoIterator<Item = &'a Set>) {
     for set in sets {
-        let members = || (0..all).filter(|&place| set.has(place));
-        let mut inside = vec![0; count.len()];
-        for place in members() {
-            inside[usize::from(classes[place])] += 1;
-        }
-        let mut split = vec![0u8; count.len()];
-        for class in 0..inside.len() {
-            if inside[class] != 0 && inside[class] != count[class] {
-                split[class] = u8::try_from(count.len()).ok()?;
-                count[class] -= inside[class];
-                count.push(inside[class]);
-            }
-        }
-        for place in members() {
-            let class = usize::from(classes[place]);
-            if split[class] != 0 {
-                classes[place] = split[class];
+        for at in 0..parts.len() {
+            let inside = parts[at].and(*set);
+            if !inside.is_empty() && inside != parts[at] {
+                parts[at] = parts[at].without(*set);
+                parts.push(inside);
             }
         }
     }
-    let mut places = vec![0; count.len()];
-    for (place, &class) in classes[..all].iter().enumerate() {
-        places[usize::from(class)] = place;
+}
+
+/// The class of each place, and a place of each class.
+fn classes(parts: &[Set]) -> Option<([u8; PLACES], Vec<usize>)> {
+    let mut classes = [0; PLACES];
+    let mut places = vec![0; parts.len()];
+    for (class, part) in parts.iter().enumerate() {
+        for place in part.places() {
+            classes[place] = u8::try_from(class).ok()?;
+            places[class] = place;
+        }
     }
     Some((classes, places))
 }
