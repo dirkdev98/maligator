@@ -27,6 +27,77 @@ for (const [name, values] of Object.entries(inputs))
 		console.log(name, value, Object.is(result, -0) ? "-0" : String(result));
 	}
 
+/*
+ * Powers of integers. Up to 2 ** 53 every result is exact; past that these are still the
+ * nearest double or far from the middle of two.
+ */
+const powers = [
+	...[
+		[10, 0],
+		[10, 1],
+		[10, 7],
+		[10, 15],
+		[10, 16],
+		[10, 22],
+	],
+	...[
+		[-10, 3],
+		[-10, 4],
+		[-3, 33],
+		[3, 33],
+		[3, 34],
+		[7, 18],
+		[7, 19],
+	],
+	...[
+		[208063, 3],
+		[208064, 3],
+		[94906265, 2],
+		[94906267, 2],
+	],
+	...[
+		[2, 52],
+		[2, 53],
+		[-2, 53],
+		[2, 54],
+		[2, 1023],
+		[2, 1024],
+	],
+	...[
+		[2 ** 53, 1],
+		[-(2 ** 53), 1],
+		[2 ** 60, 1],
+		[2 ** 60, 0],
+	],
+	...[
+		[0, 0],
+		[-0, 0],
+		[0, 3],
+		[-0, 3],
+		[-0, 4],
+		[-0, 1],
+	],
+	...[
+		[1, 53],
+		[-1, 53],
+		[-1, 52],
+		[1, Infinity],
+		[-1, NaN],
+		[NaN, 0],
+		[Infinity, 3],
+	],
+	...[
+		[1.5, 3],
+		[4, 0.5],
+		[2, -3],
+		[-8, 3.5],
+		[-0, -3],
+	],
+];
+for (const [base, exponent] of powers)
+	for (const result of [Math.pow(base, exponent), base ** exponent])
+		console.log("pow", base, exponent, Object.is(result, -0) ? "-0" : String(result));
+
 const inexactPowers = [];
 for (let exponent = -1074; exponent < 1024; exponent++)
 	if (Math.log2(2 ** exponent) !== exponent) inexactPowers.push(exponent);

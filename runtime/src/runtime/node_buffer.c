@@ -222,6 +222,7 @@ static void mal_buffer_write_units(const MalStringSegment *segment, usize count,
     }
     const c16 *units = segment->utf16_units;
     if (!whole) for (usize i = 0; i < count; i++) output[i] = (byte) units[i];
+    else if (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) memcpy(output, units, count * sizeof(*units));
     else for (usize i = 0; i < count; i++) {
         output[2 * i] = (byte) units[i];
         output[2 * i + 1] = (byte) (units[i] >> 8);

@@ -128,4 +128,35 @@ for (let turn = 0; turn < 3000; turn++) {
 }
 ok("fresh receivers", sum === 4556280);
 
+function advance(state, make) {
+	const before = state.at + state.step;
+	const made = make(state);
+	state.at = before;
+	const text = state.text;
+	state.last = made;
+	return [state.at, state.step, text, state.last === made].join();
+}
+
+const churn = () => Array.from({ length: 20 }, (_, at) => ({ at })).length;
+const scanner = { at: 1, step: 2, text: "scan" };
+ok("a parameter", advance(scanner, churn) === "3,2,scan,true");
+ok("a parameter again", advance(scanner, churn) === "5,2,scan,true");
+ok("a parameter without the fields", advance({}, churn) === "NaN,,,true");
+for (const value of [undefined, null, 5, "text", Object.freeze({ at: 1, step: 1 })])
+	ok(`a parameter that is ${value}`, thrown(() => advance(value, churn)) === "TypeError");
+ok(
+	"a parameter whose fields change between two reads",
+	advance({ at: 1, step: 1, text: "old" }, (state) => {
+		delete state.text;
+		Object.defineProperty(state, "step", { get: () => 9 });
+	}) === "2,9,,true",
+);
+for (let turn = 0; turn < 2000; turn++) {
+	const text = `turn ${turn}`;
+	ok(
+		"fresh parameters",
+		advance({ at: turn, step: 1, text }, churn) === `${turn + 1},1,${text},true`,
+	);
+}
+
 console.log("receiver-cells PASS");
