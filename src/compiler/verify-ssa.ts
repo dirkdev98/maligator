@@ -1004,8 +1004,7 @@ function verifyFound(
 		case Op.ViewBase:
 		case Op.ViewLength:
 			if (c === ViewTest.asks) {
-				if (!isViewKind(b) || b === ARRAY_VIEW)
-					failure(ir, `v${index}: leaves for a view of kind ${b}`);
+				if (!isViewKind(b)) failure(ir, `v${index}: leaves for a view of kind ${b}`);
 				if (
 					op === Op.ViewLength &&
 					(ir.op[index - 1] !== Op.ViewBase ||
@@ -1204,8 +1203,8 @@ function verifyFound(
 							(ir.op[last] !== Op.Number ||
 								least < 0 ||
 								most > ir.constants[ir.a[last]!]!)))) ||
-				// A store where an element may be missing asks the prototypes.
-				(op === Op.ViewWrite && sparse)
+				// A store needs both a writable view and a slot that was found.
+				(op === Op.ViewWrite && (sparse || (asks && a === ARRAY_VIEW)))
 			)
 				failure(ir, `v${index}: access to v${view} of kind ${a} with ${c} operands`);
 			if (
