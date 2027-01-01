@@ -482,6 +482,7 @@ static void regexp_initialize_state(
     re->matcher = matcher;
     re->matcher_borrowed = borrowed;
     re->source = pattern;
+    re->source_plain = false;
     re->flags = flags_str;
     re->flag_bits = bits;
     // lastIndex is a { writable, !enumerable, !configurable } own data property,
@@ -1793,6 +1794,7 @@ static MalValue regexp_proto_compile(MalVm *vm, MalValue this_value, const MalVa
     re->matcher = binding.matcher;
     re->matcher_borrowed = binding.borrowed;
     re->source = p_str;
+    re->source_plain = false;
     re->flags = f_str;
     re->flag_bits = binding.bits;
     mal_gc_card(&re->object.header, mal_value_from_string(p_str));
@@ -1941,7 +1943,11 @@ static MalValue regexp_proto_get_source(MalVm *vm, MalValue this_value, const Ma
     if (is_prototype) {
         return mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "(?:)"));
     }
-    return regexp_escape_pattern(vm, re->source, (re->flag_bits & MAL_REGEXP_JS_UNICODE_SETS) != 0);
+    if (re->source_plain) return mal_value_from_string(re->source);
+    MalValue source = regexp_escape_pattern(
+        vm, re->source, (re->flag_bits & MAL_REGEXP_JS_UNICODE_SETS) != 0);
+    re->source_plain = source == mal_value_from_string(re->source);
+    return source;
 }
 
 // The generic `get flags` per spec: read the eight boolean flag getters off
@@ -3807,9 +3813,21 @@ bool mal_regexp_try_exact_string_dispatch(
     return true;
 }
 
+// The number of a capture that is no more than digits and fits an int32, or -1.
+static inline i32 regexp_captured_digits(const u8 *units, usize length) {
+    if (length - 1 >= 9) return -1;
+    i32 number = 0;
+    for (usize i = 0; i < length; i++) {
+        u32 digit = (u32) units[i] - '0';
+        if (digit > 9) return -1;
+        number = number * 10 + (i32) digit;
+    }
+    return number;
+}
+
 bool mal_regexp_try_project_string_match(
     MalVm *vm, MalValue callee, MalValue subject, MalValue regexp,
-    const u8 *selected, usize count, MalValue *fields, MalValue *out
+    const u8 *recipe, usize count, MalValue *fields, MalValue *out
 ) {
     if (!mal_value_is_native_function_object(callee) ||
         mal_native_function_object_callback(mal_value_to_native_function_object(callee)) !=
@@ -3822,42 +3840,50 @@ bool mal_regexp_try_project_string_match(
     if (!regexp_canonical_instance(vm, regexp, &canonical) ||
         (canonical->flag_bits & MAL_REGEXP_JS_GLOBAL) != 0 ||
         !regexp_last_index_is_plain(canonical)) return false;
-    bool truth_only = count == 1 && selected[0] == '-';
-    i32 last_capture = -1;
-    for (usize i = 0; !truth_only && i < count; i++) {
-        u8 field = selected[i];
-        if (field == '!' || field == '?' || field == '.') continue;
-        i32 capture = field - 'A';
-        if ((u32) capture >= 32) return false;
-        if (capture > last_capture) last_capture = capture;
-    }
 
     MalString *string = mal_value_to_string(subject);
     const i32 *caps;
     i32 groups = regexp_plain_run(vm, canonical, string, &caps, regexp_moves_last_index(canonical));
+    bool truth_only = recipe[0] == '-';
     if (groups <= 0) {
         *out = groups < 0 ? MAL_VALUE_UNDEFINED : MAL_VALUE_NULL;
-    } else if (groups > MAL_REGEXP_FAST_CAPTURE_SLOTS / 2) {
+        return true;
+    }
+    if (groups > MAL_REGEXP_FAST_CAPTURE_SLOTS / 2) {
         *out = regexp_builtin_exec_result(vm, canonical, string,
             truth_only ? REGEXP_BUILTIN_EXEC_MATCH_ONLY : REGEXP_BUILTIN_EXEC_RESULT, caps, groups, nullptr);
-    } else if (truth_only) {
+        return true;
+    }
+    if (truth_only) {
         *out = MAL_VALUE_TRUE;
-    } else if (last_capture >= groups) {
+        return true;
+    }
+    if (recipe[0] - '@' > groups) {
         // The match already settled lastIndex and the legacy statics. An inherited
         // indexed read must see the ordinary result, built from these same pairs.
         *out = regexp_new_result(vm, canonical, string, caps, groups);
-    } else {
-        for (usize i = 0; i < count; i++) {
-            u8 field = selected[i];
-            i32 start = field < 'A' ? 0 : caps[2 * (field - 'A')];
-            fields[i] = field == '!' ? mal_value_from_i32(caps[0])
-                : field == '?' ? mal_value_from_i32(groups)
-                : field == '.' ? subject
-                : start < 0 ? MAL_VALUE_UNDEFINED
-                : regexp_substring(vm, string, start, caps[2 * (field - 'A') + 1]);
-        }
-        *out = MAL_VALUE_EMPTY;
+        return true;
     }
+    MalStringSegment text = mal_string_flat_segment(string);
+    for (usize i = 1; i < count; i++) {
+        u8 field = recipe[i];
+        if (field < 'A') {
+            fields[i - 1] = field == '!' ? mal_value_from_i32(caps[0])
+                : field == '?' ? mal_value_from_i32(groups) : subject;
+            continue;
+        }
+        const i32 *pair = caps + 2 * ((field - 'A') & 31);
+        if (pair[0] < 0) {
+            fields[i - 1] = MAL_VALUE_UNDEFINED;
+            continue;
+        }
+        // Only the number of these counts, and any other text converts to it later.
+        i32 number = field >= 'A' + 32 && text.latin1
+            ? regexp_captured_digits(text.latin1_units + pair[0], (usize) (pair[1] - pair[0])) : -1;
+        fields[i - 1] = number >= 0 ? mal_value_from_i32(number)
+            : regexp_substring(vm, string, pair[0], pair[1]);
+    }
+    *out = MAL_VALUE_EMPTY;
     return true;
 }
 

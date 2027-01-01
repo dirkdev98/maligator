@@ -102,4 +102,71 @@ output.custom = projected(custom, "ignored");
 output.order = calls;
 output.protoName = protoName(new RegExp("(?<tag>a)|(?<__proto__>b)", "u"), "b");
 output.chain = namedChain(new RegExp("(?<tag> +abc +)", "u"), "Σ abc ");
+function version(pattern, subject) {
+	const match = subject.match(pattern);
+	if (!match) return null;
+	const major = +match[1];
+	const minor = match[2] * 1;
+	return [
+		String(major),
+		Object.is(minor, -0) ? "-0" : String(minor),
+		String(-match[3]),
+		match[4] ? match[4].split(".") : typeof match[4],
+		match[5] === undefined,
+	];
+}
+function joined(pattern, subject) {
+	const match = subject.match(pattern);
+	return [match[1] + 1, match[1] - 1, match[2] ? "set" : "empty", +match[2]];
+}
+const versions = {
+	strict: new RegExp("^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:-([a-z\\d.]+))?(\\+x)?$"),
+	loose: new RegExp("(.*?)\\.(.*?)\\.(.*?)(?:-(.*))?(?:!(.*))?$", "s"),
+	sticky: new RegExp("(\\d+)\\.(\\d+)\\.(\\d+)()()", "y"),
+	global: new RegExp("\\d+", "g"),
+	few: new RegExp("(\\d+)\\.(\\d+)"),
+	text: "(\\d+).(\\d+).(\\d+)(-)?(x)?",
+	custom: {
+		[Symbol.match]: (subject) => [subject, "7", { valueOf: () => 8 }, true, "a.b"],
+	},
+};
+const subjects = [
+	"1.2.3",
+	"v10.020.300-beta.2+x",
+	"999999999.1000000000.2147483648",
+	"1e3.0x1f. 7 -",
+	"..",
+	"-0.-0.+5!",
+	"Σ1.2.3",
+	"１.2.3",
+	"4.5.6 7.8.9",
+	"none",
+];
+output.versions = Object.entries(versions).map(([name, pattern]) => [
+	name,
+	subjects.map((subject) => caught(() => version(pattern, subject))),
+]);
+versions.sticky.lastIndex = 6;
+output.stickyVersion = [
+	version(versions.sticky, "4.5.6 7.8.9"),
+	versions.sticky.lastIndex,
+];
+output.joined = [
+	joined(/(\d)(\d)/, "10"),
+	joined(/(\d)(\d?)/, "1"),
+	joined(versions.few, "12.0"),
+];
+function negativeZero(subject) {
+	const match = subject.match(/(\d)/);
+	return Object.is(-match[1], -0);
+}
+function lastGroup(pattern, subject) {
+	const match = subject.match(pattern);
+	return [match[31] - 1, match[30] * 2, match.index, match.length];
+}
+output.negativeZero = [negativeZero("0"), negativeZero("1")];
+output.lastGroup = lastGroup(new RegExp("(\\d)".repeat(31)), `x${"12345".repeat(7)}`);
+const overridden = new RegExp("(\\d+)\\.(\\d+)");
+overridden[Symbol.match] = () => ["", "5", "6"];
+output.overridden = joined(overridden, "1.2");
 console.log(JSON.stringify(output));

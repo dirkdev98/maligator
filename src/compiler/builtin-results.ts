@@ -1,3 +1,4 @@
+import { BUILTIN_RESULT_WORDS } from "./abi.ts";
 import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { Demands } from "./demand.ts";
 import { accessedField, isIndex } from "./fields.ts";
@@ -23,6 +24,8 @@ const projections = [
 
 interface Field {
 	readonly mode: "n" | "l";
+	/** Every read only asks for the number, which a captured text needs no string for. */
+	numeric: boolean;
 	readonly reads: Map<number, boolean>;
 }
 
@@ -85,7 +88,7 @@ export function projectBuiltinResults(
 		const match = contract.recipe === "m";
 		if (
 			match &&
-			(!isNonGlobalLiteral(ir, ir.operands[start + 1]!) ||
+			(!mayMatchOnce(analysis, ir.operands[start + 1]!, analysis.blockOf[call]!) ||
 				(analysis.kindsIn(receiver, analysis.blockOf[call]!) & Type.string) === 0)
 		)
 			continue;
@@ -102,9 +105,7 @@ export function projectBuiltinResults(
 			(site) => terminalReturn(site) || truth(site),
 		);
 		if (demand === undefined || (!match && demand.length === 0)) continue;
-		// In the profiled non-global match path, the cost of projecting most capture
-		// strings already approaches the cost of building the dense result.
-		if (match && demand.length > 2) continue;
+		if (match && demand.length > BUILTIN_RESULT_WORDS) continue;
 		const truthOnly = match && demand.length === 0;
 		const fields = new Map<string, Field>();
 		let closed = true;
@@ -149,12 +150,18 @@ export function projectBuiltinResults(
 				break;
 			}
 			const mode = lengthOnly ? "l" : "n";
+			const numeric =
+				match &&
+				isIndex(key) &&
+				nested.length > 0 &&
+				nested.every((user) => ir.op[user] !== Op.Add && numericUse(ir, user));
 			const old = fields.get(key);
 			if (old !== undefined && old.mode !== mode) {
 				closed = false;
 				break;
 			}
-			const field = old ?? { mode, reads: new Map<number, boolean>() };
+			const field = old ?? { mode, numeric, reads: new Map<number, boolean>() };
+			field.numeric &&= numeric;
 			fields.set(key, field);
 			field.reads.set(read, !lengthOnly);
 			if (lengthOnly) for (const user of nested) field.reads.set(user, true);
@@ -162,6 +169,9 @@ export function projectBuiltinResults(
 		if (
 			!closed ||
 			fields.size !== demand.length ||
+			// The cost of projecting most capture strings already approaches the cost of
+			// building the dense result.
+			(match && [...fields.values()].filter(({ numeric }) => !numeric).length > 2) ||
 			// A count alone rarely pays for scanning the remaining record.
 			(!match &&
 				(fields.size < 2 || ![...fields.values()].some(({ mode }) => mode === "l"))) ||
@@ -170,7 +180,7 @@ export function projectBuiltinResults(
 			continue;
 		graph ??= toGraph(ir);
 		const recipe = match
-			? `m${truthOnly ? "-" : [...fields.keys()].map(matchField).join("")}`
+			? matchRecipe(fields)
 			: `j${fields.size}${[...fields]
 					.map(([key, { mode }]) => mode + String.fromCharCode(key.length) + key)
 					.join("")}`;
@@ -227,12 +237,14 @@ export function projectBuiltinResults(
 		: analysis.replace(analysis.layOut(graph, undefined, changed));
 }
 
-function isNonGlobalLiteral(ir: FamilyIr, pattern: number): boolean {
+/** Whether the pattern can be a RegExp without `g`, which the runtime checks. */
+function mayMatchOnce(analysis: FamilyAnalysis, pattern: number, block: number): boolean {
+	const { ir } = analysis;
 	if (
 		ir.op[pattern] !== Op.Runtime ||
 		(ir.a[pattern] !== REGEXP_LITERAL && ir.a[pattern] !== REGEXP_SHARED)
 	)
-		return false;
+		return (analysis.kindsIn(pattern, block) & Type.object) !== 0;
 	const flags = ir.operands[ir.b[pattern]! + 1]!;
 	return ir.op[flags] === Op.String && !ir.names[ir.a[flags]!]!.includes("g");
 }
@@ -254,12 +266,21 @@ function numericUse(ir: FamilyIr, user: number): boolean {
 	}
 }
 
-function matchField(name: string): string | undefined {
+/** The fields of a match behind the number of groups they need, or a dash for its truth only. */
+function matchRecipe(fields: ReadonlyMap<string, Field>): string {
+	if (fields.size === 0) return "m-";
+	const groups = [...fields.keys()].filter(isIndex).map((key) => Number(key) + 1);
+	const letters = [...fields].map(([key, { numeric }]) => matchField(key, numeric));
+	return `m${String.fromCharCode(64 + Math.max(0, ...groups))}${letters.join("")}`;
+}
+
+/** The letter of a field in the recipe, where a capture that is read as a number has another. */
+function matchField(name: string, numeric = false): string | undefined {
 	if (name === "index") return "!";
 	if (name === "length") return "?";
 	if (name === "input") return ".";
 	return isIndex(name) && Number(name) < 32
-		? String.fromCharCode(65 + Number(name))
+		? String.fromCharCode((numeric ? 97 : 65) + Number(name))
 		: undefined;
 }
 

@@ -43,6 +43,7 @@ void mal_regexp_object_init(MalHeap *heap, MalRegExpObject *regexp, MalObject *p
     regexp->flag_bits = 0;
     regexp->legacy_features = true;
     regexp->matcher_borrowed = false;
+    regexp->source_plain = false;
     regexp->last_index_field = mal_value_new_undefined();
     regexp->group_layout = nullptr;
 #if MAL_REALMS

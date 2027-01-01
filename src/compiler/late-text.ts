@@ -219,6 +219,18 @@ class LateText {
 			[...sums].map((site) => ({ site, materialize, sums })),
 		);
 		order.sort((left, right) => left.site - right.site);
+		// A text that is made at its root has its length checked there. A sum before that needs
+		// one when something else reads it, or when it is part of a sum that does.
+		const measured = new Set<number>();
+		for (const { site, materialize, sums } of order.toReversed()) {
+			if (site === materialize) continue;
+			const isRead = (use: number) => !sums.has(use) || measured.has(use);
+			if (
+				materialize === undefined ||
+				users.subarray(userStart[site], userStart[site + 1]).some(isRead)
+			)
+				measured.add(site);
+		}
 		for (const { site, materialize, sums } of order) {
 			const block = blockOf[site]!;
 			const operand = (value: number, left: boolean) =>
@@ -227,6 +239,11 @@ class LateText {
 			const left = operand(ir.a[site]!, true);
 			const right = operand(ir.b[site]!, false);
 			const parts = [...left.parts, ...right.parts];
+			if (site !== materialize && !measured.has(site)) {
+				this.#late.set(site, { parts });
+				this.#removed.set(site, parts[0]!);
+				continue;
+			}
 			this.#changed.add(site);
 			if (site === materialize) {
 				this.#setRuntime(site, "templateConcat", parts);

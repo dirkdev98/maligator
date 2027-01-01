@@ -59,6 +59,8 @@ typedef struct MalRegExpObject {
     bool legacy_features;
     // One of the VM's templates owns the matcher, so the finalizer leaves it alone.
     bool matcher_borrowed;
+    // `source` has nothing to escape, as far as an earlier look at all of it tells.
+    bool source_plain;
     // The lastIndex slot's storage until another property grows the fields.
     MalValue last_index_field;
     MalRegExpGroupLayout *group_layout;

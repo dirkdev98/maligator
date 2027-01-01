@@ -34,3 +34,22 @@ try {
 } catch (error) {
 	console.log(error.name);
 }
+
+// The text is wanted on the failing path alone, and in both of these at once.
+function requireText(value) {
+	if (typeof value !== "string")
+		throw new TypeError(`Expected text, got ${typeof value}`);
+	return value.length;
+}
+function describe(value) {
+	const kind = typeof value;
+	return kind === "string" ? `${kind}:${value.length}` : `${typeof value}/${kind}`;
+}
+for (const value of [1.5, "text", undefined, null, true, 10n, Symbol("s"), [], read]) {
+	console.log(describe(value));
+	try {
+		console.log(requireText(value));
+	} catch (error) {
+		console.log(error.message);
+	}
+}
