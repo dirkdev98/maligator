@@ -717,7 +717,7 @@ export function run(mode, n) {
 			{ mode: "change", calls: { codeUnit: untilFlat } },
 			{
 				mode: "outside",
-				calls: { getElement: everyTime, stringEqualsCodeUnit: everyTime },
+				calls: { getElement: everyTime, stringEqualsCodeUnit: noSlowPath },
 			},
 		],
 	})),
@@ -1982,7 +1982,8 @@ ${asking(
 			{ mode: "other", calls: { stringEqualsCodeUnit: [0, 0] } },
 			{
 				mode: "single",
-				calls: { stringEqualsCodeUnit: [iterations, 4 * iterations] },
+				// A unit in the string's own cell is compared without a call.
+				calls: { stringEqualsCodeUnit: [1, iterations] },
 			},
 		],
 	},
