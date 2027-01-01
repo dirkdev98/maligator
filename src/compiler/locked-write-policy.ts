@@ -209,10 +209,10 @@ function hasOriginal(name: string, member: string): boolean {
 	return LOCKED_MEMBERS.get(name)!.split(" ").includes(member);
 }
 
-/** The `typeof` of what a path leads to, for an object or function that comes with the runtime. */
+/** The `typeof` of what a path leads to, for a value that comes with the runtime. */
 export function lockedPathKind(
 	path: string | undefined,
-): "function" | "object" | undefined {
+): "function" | "object" | "symbol" | undefined {
 	if (path === undefined) return undefined;
 	const end = path.lastIndexOf(".");
 	const owner = end < 0 ? "globalThis" : path.slice(0, end);
@@ -222,7 +222,16 @@ export function lockedPathKind(
 			.includes(path.slice(end + 1))
 	)
 		return "function";
-	return LOCKED_PROTOTYPES.has(path) ? "object" : undefined;
+	if (LOCKED_PROTOTYPES.has(path))
+		return path === "Function.prototype" ? "function" : "object";
+	// What is left on `Symbol` next to its length and name are the well-known symbols.
+	const member = path.slice(end + 1);
+	return owner === "Symbol" &&
+		member !== "length" &&
+		member !== "name" &&
+		hasOriginal(owner, member)
+		? "symbol"
+		: undefined;
 }
 
 export function lockedMemberPath(

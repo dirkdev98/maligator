@@ -109,6 +109,87 @@ describe("a CommonJS export with one source is called directly", () => {
 	])("not with %s", staysDynamic);
 });
 
+describe("a function that puts another in its place needs no check where that is copied", () => {
+	const isCertain = (source: string) =>
+		!planUseOf({ "main.cjs": source }).ir.op.some(
+			(op) => op === Op.IsCallee || op === Op.CallValue || isGuardedCall(op),
+		);
+	const use = "exports.use = function use(v) { return kindOf(v) };";
+
+	test("but not if code gives its name to another one", () => {
+		expect(
+			isCertain(
+				"exports.use = function use(v) { return target(v) }; exports.set = (f) => { target = f }; function target(v) { return [v] }",
+			),
+		).toBe(false);
+	});
+
+	/** `kindOf` puts `replacement` in its place on the first call, and then does `last`. */
+	const replaced = (replacement: string, last = "kindOf(v)", rest = "") =>
+		isCertain(
+			`${use} function kindOf(v) { return kindOf = ${replacement}, ${last} } ${rest}`,
+		);
+	const target = "function target(v) { return typeof v }";
+
+	test.each([
+		["one function", target],
+		[
+			"the one of two that suits the built-ins",
+			`typeof Symbol == "function" && typeof Symbol.iterator == "symbol" ? ${target} : function (v) { return v && v.constructor === Symbol ? "symbol" : typeof v }`,
+		],
+	])("when its first call puts %s in its place", (_, replacement) => {
+		expect(replaced(replacement)).toBe(true);
+	});
+
+	test.each([
+		["something else has it as a value", target, "kindOf(v)", "exports.kindOf = kindOf;"],
+		[
+			"something constructs it",
+			target,
+			"kindOf(v)",
+			"exports.make = () => new kindOf(1);",
+		],
+		[
+			"other code gives it a value too",
+			target,
+			"kindOf(v)",
+			"exports.reset = () => { kindOf = String };",
+		],
+		["the first call does more", target, "exports.count++, kindOf(v)", ""],
+		["the first call passes on something else", target, "kindOf(v + 1)", ""],
+		["the first call gives another answer", target, "1", ""],
+		["the new one has effects", "function target(v) { return v.kind }", "kindOf(v)", ""],
+		[
+			"the new one tells how it is called",
+			"function target(v) { return this }",
+			"kindOf(v)",
+			"",
+		],
+		[
+			"the new one has a variable of the first call",
+			"function target() { return typeof v }",
+			"kindOf(v)",
+			"",
+		],
+		[
+			"the new one takes more arguments",
+			"function target(v, w) { return typeof w }",
+			"kindOf(v)",
+			"",
+		],
+	])("but not if %s", (_, replacement, last, rest) => {
+		expect(replaced(replacement, last, rest)).toBe(false);
+	});
+
+	test("but not if the first call has effects and the new one takes nothing", () => {
+		expect(
+			isCertain(
+				`${use} function kindOf() { exports.count++; return kindOf = function target() { return 1 }, kindOf() }`,
+			),
+		).toBe(false);
+	});
+});
+
 describe("a guard expects a method where the program stores it", () => {
 	/** Per method that `use` compares one with: whether the receiver itself has it. */
 	const places = (source: string) => {

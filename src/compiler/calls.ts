@@ -31,6 +31,7 @@ import {
 	cellSlot,
 	FamilyFlag,
 	fillsReceiver,
+	forEachValueOperand,
 	hasFamilyFlag,
 	isConstant,
 	hasLoop,
@@ -48,6 +49,7 @@ import { describeLayouts } from "./layouts.ts";
 import type { FamilyLayouts } from "./layouts.ts";
 import { LOCKED_FUNCTIONS } from "./locked-members.generated.ts";
 import { PASSED_NAMES, passedLiteral } from "./passed-literals.ts";
+import { standsIn } from "./replaced-functions.ts";
 import { runtime } from "./runtime-operations.ts";
 import { numberAt } from "./turns.ts";
 import { kindsByOperation } from "./types.ts";
@@ -888,6 +890,7 @@ class CallOrigins {
 	#methodStores: Map<Body, Array<Store>> | undefined;
 	#prototypes: Set<Origin> | undefined;
 	#exactContexts: ReadonlyMap<string, ReadonlyArray<CellStore>> | null | undefined;
+	#calledCells: ReadonlySet<string> | undefined;
 	#instances: ReadonlyMap<string, ReadonlyArray<Store>> | undefined;
 
 	constructor(declaration: Declaration) {
@@ -1679,9 +1682,11 @@ class CallOrigins {
 						)
 							return NONE;
 						const slot = numberAt(ir, ir.operands[start + 1]!);
-						const cells = this.#contextsForProof()?.get(`${object}@${slot}`);
-						if (cells?.length !== 1 || cells[0]!.assigned) return NONE;
-						stores = cells;
+						const cell = `${object}@${slot}`;
+						const cells = this.#contextsForProof()?.get(cell);
+						const only = cells && this.#onlyStore(cell, cells);
+						if (only === undefined) return NONE;
+						stores = [only];
 						break;
 					}
 					default:
@@ -2055,6 +2060,52 @@ class CallOrigins {
 			else known.push(store);
 		}
 		return (this.#exactContexts = contexts);
+	}
+
+	/** The store of the one value that code can find in a cell, as far as it can tell. */
+	#onlyStore(cell: string, stores: ReadonlyArray<CellStore>): CellStore | undefined {
+		if (stores.length > 2) return undefined;
+		const first = stores.find(({ assigned }) => !assigned);
+		if (first === undefined || stores.length === 1) return first;
+		// What the first call of a function puts in its place can stand for it from the start.
+		const second = stores.find((store) => store !== first)!;
+		const { body, value } = second;
+		if (functionStored(first) !== body.name) return undefined;
+		const name = functionStored(second);
+		const replacement = name === undefined ? undefined : this.#byName.get(name);
+		return replacement !== undefined &&
+			standsIn(body.ir, value, replacement.ir) &&
+			this.#cellsOnlyCalled().has(cell)
+			? second
+			: undefined;
+	}
+
+	/** The cells of contexts that are read, and only for the function that a call calls. */
+	#cellsOnlyCalled(): ReadonlySet<string> {
+		if (this.#calledCells !== undefined) return this.#calledCells;
+		const called = new Set<string>();
+		const others = new Set<string>();
+		this.#calledCells = called;
+		for (const body of this.bodies) {
+			const { ir } = body;
+			if (lacksFamilyFlag(ir, FamilyFlag.contextReads)) continue;
+			const cells = new Map<number, string>();
+			for (const [slot, site] of this.#sourcesOf(body).contextReads) {
+				const object = this.#contextIdentity(body, ir.operands[ir.b[site]!]!);
+				// It can be a read of any cell.
+				if (object === undefined) return (this.#calledCells = new Set());
+				cells.set(site, `${object}@${slot}`);
+				(ir.a[site] === Runtime.readContext ? called : others).add(`${object}@${slot}`);
+			}
+			for (let index = 0; index < ir.length; index++)
+				forEachValueOperand(ir, index, (value, slot) => {
+					const cell = cells.get(value);
+					if (cell !== undefined && !(ir.op[index] === Op.CallValue && slot === "a"))
+						others.add(cell);
+				});
+		}
+		for (const cell of others) called.delete(cell);
+		return called;
 	}
 
 	#storedInContext(body: Body, context: number, slot: number): Found | Wait {
