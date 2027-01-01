@@ -1128,7 +1128,7 @@ static inline __attribute__((always_inline)) MalDefineOwnStatus mal_object_defin
                     if (mal_object_storage_is_borrowed(object)) {
                         mal_object_materialize_borrowed_storage(object);
                     }
-                    if (next != mal_object_shape(object)) mal_object_leave_slots(object);
+                    mal_object_leave_slots_for(object, next);
                     MalValue field = mal_object_descriptor_field(desc);
                     bool layout = next != mal_object_shape(object) && mal_heap_concurrent_objects_possible() &&
                         mal_heap_layout_begin(mal_gc_current_heap(), &object->header);
@@ -1223,7 +1223,7 @@ MalDefineOwnStatus mal_object_define_own_script(
     return mal_object_define_descriptor(object, key, desc, true);
 }
 
-bool mal_object_append_plan_init(
+MAL_RARELY_RUN bool mal_object_append_plan_init(
     MalShapeAppendPlan *plan, MalShape *source, MalShape *final, u32 count
 ) {
     if (plan == nullptr) return false;

@@ -168,6 +168,16 @@ static bool growing_preserves_fields(MalVm *vm, u32 mode) {
     return ok;
 }
 
+/** Whether the object keeps slots for names in its cell and none of them has a value. */
+static bool kept_slots_are_vacant(MalObject *object) {
+    const u32 kept = mal_object_kept_slots(object);
+    const MalValue *slots = (const MalValue *) ((const u8 *) (object + 1) + sizeof(void *));
+    for (u32 slot = 0; slot < kept; slot++) {
+        if (slots[slot] != MAL_VALUE_VACANT) return false;
+    }
+    return kept != 0;
+}
+
 static MalValue record_layout(
     MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count,
     MalValue new_target, MalValue callee
@@ -184,6 +194,7 @@ static MalValue record_layout(
     if (object->storage_kind == MAL_OBJECT_COMPACT) flags |= 2;
     if (object->storage_kind == MAL_OBJECT_EXTERNAL) flags |= 64;
     if (mal_object_shape(object) == mal_shape_dictionary_empty()) flags |= 128;
+    if (kept_slots_are_vacant(object)) flags |= 256;
     return mal_value_from_i32(flags);
 }
 

@@ -869,6 +869,7 @@ void mal_heap_init(MalHeap *heap, usize capacity) {
     memset(heap->cell_avail, 0, sizeof(heap->cell_avail));
     memset(heap->raw_partial, 0, sizeof(heap->raw_partial));
     heap->free_blocks = nullptr;
+    heap->keeps_free_pages = false;
     heap->young_blocks = nullptr;
     heap->deferred_blocks = nullptr;
     heap->deferred_cells = 0;

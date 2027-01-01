@@ -185,19 +185,26 @@ check(
 	reparented.inherited === 111 && readTotal(reparented) === 44.5,
 );
 
+// Compiled code uses the slots that an object keeps for names without a look at their
+// attributes. So an object with such slots moves its fields out of its cell and empties them.
+function keepsFieldsInShape(record) {
+	const layout = inspect(record);
+	return layout === 3 || layout === (1 | 64 | 256);
+}
+
 const sealed = retained[12];
 Object.seal(sealed);
 updateRecord(sealed, 1);
 gc();
 check(
-	"sealed layout retains packed fields",
-	inspect(sealed) === 3 && Object.isSealed(sealed) && sealed.note.retained === 23,
+	"sealed object keeps its fields in a shape",
+	keepsFieldsInShape(sealed) && Object.isSealed(sealed) && sealed.note.retained === 23,
 );
 const frozen = retained[13];
 Object.freeze(frozen);
 check(
-	"frozen layout retains packed fields",
-	inspect(frozen) === 3 && Object.isFrozen(frozen),
+	"frozen object keeps its fields in a shape",
+	keepsFieldsInShape(frozen) && Object.isFrozen(frozen),
 );
 check(
 	"frozen representation-changing write rejected",
