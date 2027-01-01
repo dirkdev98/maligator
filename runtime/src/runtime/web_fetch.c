@@ -949,23 +949,8 @@ static void mal_response_trace(MalHeapHeader *cell) {
     mal_gc_mark_value(response->url);
 }
 
-/* Get(dict, name) for a dictionary member name that %Object.prototype% does not define.
- * A plain dictionary object inheriting straight from an unmodified %Object.prototype%
- * answers from its own shaped slots; a getter and anything else takes the full [[Get]]. */
 static bool mal_fetch_dictionary_member(
     MalVm *vm, MalValue dict, const char *name, MalValue *out) {
-    if (mal_value_is_heap_type(dict, MAL_HEAP_OBJECT) && mal_vm_watched_objects_intact(vm)) {
-        const MalObject *object = mal_value_to_object(dict);
-        if (!object->is_arguments && mal_object_overflow(object) == nullptr &&
-            mal_object_prototype(object) ==
-                mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE])) {
-            MalPropertyLookup own = mal_object_get_own_static(vm, object, (const byte *) name);
-            if (!own.present || !(own.desc.flags & MAL_PROPERTY_ACCESSOR)) {
-                *out = own.present ? own.desc.value : mal_value_new_undefined();
-                return true;
-            }
-        }
-    }
     return mal_vm_get_property(
         vm, dict, mal_intrinsic_static_string_key(vm, (const byte *) name), out);
 }
