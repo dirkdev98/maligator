@@ -407,6 +407,14 @@ function executableDigest(file: string, cacheDirectory: string): string {
 	return digest;
 }
 
+/**
+ * Tools that leave no trace in what a toolchain builds. rustup only selects `cargo` and
+ * `rustc`, which count by their own contents, and a converted Clang profile is keyed by
+ * its contents. Counting these would rebuild the runtime for each new release of them,
+ * and keep hosts that differ only in them from sharing runtime packs.
+ */
+const UNFINGERPRINTED_TOOLS = new Set(["rustup", "profdata"]);
+
 function fingerprintFor(
 	tools: ToolchainTools,
 	target: string,
@@ -422,7 +430,10 @@ function fingerprintFor(
 	};
 	const identities = Object.fromEntries(
 		Object.entries(tools)
-			.filter((entry): entry is [string, ToolExecutable] => entry[1] !== undefined)
+			.filter(
+				(entry): entry is [string, ToolExecutable] =>
+					entry[1] !== undefined && !UNFINGERPRINTED_TOOLS.has(entry[0]),
+			)
 			.map(([name, tool]) => [name, executableIdentity(tool, cacheDirectory)]),
 	);
 	return hash(

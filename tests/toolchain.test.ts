@@ -883,6 +883,25 @@ exit 9
 		expect(probeCount(fake.logPath)).toBe(afterFirst);
 	});
 
+	it("keeps the fingerprint when only rustup is updated", () => {
+		const fake = createFakeToolchain();
+		const options = {
+			rootDir: fake.root,
+			rustDir: fake.rustDir,
+			env: fake.env,
+			platform: "linux" as const,
+			arch: "x64",
+		};
+		const first = inspectToolchain(options);
+		const rustup = path.join(fake.bin, "rustup");
+		const updated = readFileSync(rustup, "utf-8").replace("rustup 1.28", "rustup 1.29");
+		rmSync(rustup);
+		writeExecutableFixture(rustup, updated);
+		const second = inspectToolchain(options);
+		expect(second.tools.rustup?.version).toBe("rustup 1.29");
+		expect(second.fingerprint).toBe(first.fingerprint);
+	});
+
 	it("selects the matching LLVM archiver for Clang on Linux", () => {
 		const fake = createFakeToolchain();
 		executable(
