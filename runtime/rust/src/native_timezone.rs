@@ -55,22 +55,14 @@ impl TimeZone {
         }
     }
 
-    /// The last transition at or before `instant` and the first one after it, where `after` is
-    /// the next instant. Between the two the offset stays as it is.
-    pub(crate) fn transitions_around(
-        &self,
-        instant: Timestamp,
-        after: Timestamp,
-    ) -> (Option<Timestamp>, Option<Timestamp>) {
-        let (previous, next) = match &self.rules {
-            Rules::Utc => return (None, None),
-            Rules::Tzif(zone) => (zone.previous_transition(after), zone.next_transition(instant)),
-            Rules::Posix(zone) => (zone.previous_transition(after), zone.next_transition(instant)),
+    /// The first transition after `instant`. Up to that the offset stays as it is.
+    pub(crate) fn next_transition(&self, instant: Timestamp) -> Option<Timestamp> {
+        let next = match &self.rules {
+            Rules::Utc => return None,
+            Rules::Tzif(zone) => zone.next_transition(instant),
+            Rules::Posix(zone) => zone.next_transition(instant),
         };
-        (
-            previous.map(|transition| transition.timestamp()),
-            next.map(|transition| transition.timestamp()),
-        )
+        next.map(|transition| transition.timestamp())
     }
 
     pub(crate) fn local_offset(&self, local_time: DateTime) -> Offset {

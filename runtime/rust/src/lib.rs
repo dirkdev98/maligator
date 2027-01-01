@@ -1163,35 +1163,41 @@ pub extern "C" fn mal_i18n_local_offset_ms(epoch_ms: i64) -> i64 {
 }
 
 /// The instants around `epoch_ms`, from the first up to the second, that all have its offset.
-fn offset_span_at(tz: &native_timezone::TimeZone, epoch_ms: i64) -> (i64, i64) {
+/// Those before `since` are left out.
+fn offset_span_at(tz: &native_timezone::TimeZone, epoch_ms: i64, since: i64) -> (i64, i64) {
     use jiff_core::Timestamp;
 
-    let (Ok(instant), Ok(after)) =
-        (Timestamp::from_millisecond(epoch_ms), Timestamp::from_millisecond(epoch_ms.saturating_add(1)))
-    else {
+    let instant = match Timestamp::from_millisecond(epoch_ms) {
+        Ok(instant) if epoch_ms < DATE_LAST_INSTANT_MS => instant,
         // Only this instant has the projection that its offset comes from.
-        return (epoch_ms, epoch_ms.saturating_add(1));
+        _ => return (epoch_ms, epoch_ms.saturating_add(1)),
     };
-    let (previous, next) = tz.transitions_around(instant, after);
-    (
-        previous.unwrap_or(Timestamp::MIN).as_millisecond(),
-        next.map_or(DATE_LAST_INSTANT_MS, |next| next.as_millisecond()),
-    )
+    let mut from = Timestamp::from_millisecond(since).unwrap_or(Timestamp::MIN);
+    loop {
+        match tz.next_transition(from) {
+            Some(next) if next <= instant => from = next,
+            next => {
+                let to = next.map_or(DATE_LAST_INSTANT_MS, |next| next.as_millisecond());
+                return (from.as_millisecond(), to);
+            }
+        }
+    }
 }
 
 /// The offset of `mal_i18n_local_offset_ms`, with the span of instants that share it, from
-/// `from` up to `to`.
+/// `from` up to `to`. It doesn't begin before `since`, which should be close to `epoch_ms`.
 ///
 /// # Safety
 /// `from` and `to` must be writable.
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_local_offset_span(
     epoch_ms: i64,
+    since: i64,
     from: *mut i64,
     to: *mut i64,
 ) -> i64 {
     let tz = system_time_zone();
-    let span = offset_span_at(tz, epoch_ms);
+    let span = offset_span_at(tz, epoch_ms, since);
     unsafe {
         *from = span.0;
         *to = span.1;
@@ -1285,8 +1291,9 @@ mod date_timezone_tests {
             for &change in &changes {
                 instants.extend([change - 30 * DAY, change - 1, change, change + 1, change + 999]);
             }
-            for instant in instants {
-                let (from, to) = offset_span_at(&zone, instant);
+            let spans = instants.iter().flat_map(|&instant| [(instant, 0), (instant, 400 * DAY)]);
+            for (instant, before) in spans {
+                let (from, to) = offset_span_at(&zone, instant, instant - before);
                 let offset = offset_ms_at(&zone, instant);
                 assert!(from <= instant && instant < to, "{name} at {instant}: {from} to {to}");
                 assert_eq!(offset_ms_at(&zone, from), offset, "{name} at {instant} from {from}");

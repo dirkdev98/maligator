@@ -236,15 +236,24 @@ static f64 date_make_full_year(f64 year) {
 // Local time zone (LocalTZA), resolved via the bundled tzdb (mal_i18n).
 // ---------------------------------------------------------------------------
 
-/** Fills in the span that `epoch_ms` is in. */
+/** Each place in `zone_spans` is for 2 to this power milliseconds, some 100 days. */
+#define DATE_ZONE_SPAN_BITS 33
+/**
+ * An offset is less than 26 hours. So at two days from both ends of a span, all instants that
+ * could have this local time are in it, and there is only one.
+ */
+#define DATE_ZONE_SPAN_MARGIN (2 * (i64) 86400000)
+
+/** Fills in the span that `epoch_ms` is in, which begins no earlier than its place and the margin ask. */
 static MAL_RARELY_RUN const MalZoneSpan *date_find_zone_span(MalZoneSpan *span, i64 epoch_ms) {
-    span->offset = mal_i18n_local_offset_span(epoch_ms, &span->from, &span->to);
+    const i64 since = (epoch_ms & -((i64) 1 << DATE_ZONE_SPAN_BITS)) - DATE_ZONE_SPAN_MARGIN;
+    span->offset = mal_i18n_local_offset_span(epoch_ms, since, &span->from, &span->to);
     return span;
 }
 
-/** The span that `epoch_ms` is in. Each place is for some 100 days, so half a year fills two. */
+/** The span that `epoch_ms` is in. */
 static inline const MalZoneSpan *date_zone_span(MalVm *vm, i64 epoch_ms) {
-    MalZoneSpan *span = &vm->zone_spans[(u64) epoch_ms >> 33 & (MAL_ZONE_SPANS - 1)];
+    MalZoneSpan *span = &vm->zone_spans[(u64) epoch_ms >> DATE_ZONE_SPAN_BITS & (MAL_ZONE_SPANS - 1)];
     return span->from <= epoch_ms && epoch_ms < span->to ? span : date_find_zone_span(span, epoch_ms);
 }
 
@@ -260,12 +269,9 @@ static f64 date_utc_from_local(MalVm *vm, f64 local) {
     if (!isfinite(local) || fabs(local) > MAX_TIME + MS_PER_DAY) {
         return local;
     }
-    // An offset is less than 26 hours. So at two days from both ends of a span, all instants
-    // that could have this local time are in it, and there is only one.
-    static constexpr i64 margin = 2 * 86400000;
     i64 milliseconds = (i64) local;
     const MalZoneSpan *span = date_zone_span(vm, milliseconds);
-    if (span->from + margin <= milliseconds && milliseconds < span->to - margin)
+    if (span->from + DATE_ZONE_SPAN_MARGIN <= milliseconds && milliseconds < span->to - DATE_ZONE_SPAN_MARGIN)
         return (f64) (milliseconds - span->offset);
     return (f64) mal_i18n_utc_from_local_ms(milliseconds);
 }
