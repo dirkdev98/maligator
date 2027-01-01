@@ -453,6 +453,8 @@ struct State {
     /// The kind of the unit before the position.
     before: u8,
     ways: Vec<Way>,
+    /// The bytes that leave the state, if its cells say `STAYS`.
+    stops: [u8; 32],
 }
 
 /// More than what fits in a cell.
@@ -469,19 +471,28 @@ struct Act {
 const NO_END: u32 = u32::MAX;
 const GOES_ON: u16 = 0;
 const STOPS: u16 = 1;
-/// The state stays the same for most units, so that a search in blocks pays. `from` is the place
-/// of the bytes where it stops in `Automaton::stops`.
-const STAYS: u16 = 2;
 
-/// What the matcher does at a unit: the place of the cells of the next state in the lowest 16
-/// bits, and above them a register to set to the position, or an `Act` from `FIRST_ACT`. Matches
-/// without captures that end with the last way have a value of their own.
+/// What the matcher does at a unit: the place of the cells of the next state in the lowest 15
+/// bits. The highest bit tells that there is more to do, which the 16 bits between them name:
+/// a register to set to the position, one of the values below, or an `Act` from `FIRST_ACT`.
 type Cell = u32;
+const PLACE: u32 = MAX_CELLS as u32 - 1;
 const DEAD: u32 = 59;
+/// The match ends here or after the unit, without captures and with the last way.
 const ENDS_AT: u32 = 60;
 const ENDS_AFTER: u32 = 61;
+/// The state stays the same for most units, so that a search in blocks pays.
+const STAYS: u32 = 62;
 const FIRST_ACT: u32 = 64;
-const UNMADE: Cell = u32::MAX;
+const UNMADE: u32 = 0xffff;
+
+fn cell_with(act: u32, next: u32) -> Cell {
+    1 << 31 | act << 15 | next
+}
+
+fn act_of(cell: Cell) -> u32 {
+    cell >> 15 & 0xffff
+}
 const NO_START: u16 = u16::MAX;
 
 pub(super) struct Automaton {
@@ -497,7 +508,6 @@ pub(super) struct Automaton {
     acts: Vec<Act>,
     moves: Vec<[u8; 2]>,
     ends: Vec<u8>,
-    stops: Vec<[u8; 32]>,
     /// The sets of lookaheads that ways have. The first has none.
     looks: RefCell<Vec<Vec<Look>>>,
     walks: Shared<usize>,
@@ -574,7 +584,6 @@ impl Automaton {
             acts: Vec::new(),
             moves: Vec::new(),
             ends: Vec::new(),
-            stops: Vec::new(),
             looks: RefCell::new(vec![Vec::new()]),
             walks: Shared::new(0),
             slots: 2 * (groups + 1),
@@ -910,16 +919,21 @@ impl Automaton {
                 }
             }
         }
-        self.states.push(State { before, ways });
+        self.states.push(State {
+            before,
+            ways,
+            stops: [0; 32],
+        });
         let place = self.cells.len();
-        self.cells.resize(place + self.count, UNMADE);
+        let unmade = cell_with(UNMADE, place as u32);
+        self.cells.resize(place + self.count, unmade);
         Ok((place as u16, moves))
     }
 
     /// Makes the cell for a unit of `class` in the state at `place`.
     fn make(&mut self, place: u32, class: usize) -> Result<Cell, TooMany> {
         let known = self.cells[place as usize + class];
-        if known != UNMADE {
+        if known != cell_with(UNMADE, place) {
             return Ok(known);
         }
         let state = &self.states[place as usize / self.count];
@@ -942,12 +956,15 @@ impl Automaton {
         } else {
             self.state(self.before[class], ways)?
         };
+        let next = u32::from(next);
         let act = match (&end, stops, moves.as_slice()) {
-            (None, true, _) => DEAD,
-            (Some(registers), true, _) if self.slots == 2 && registers[1] == AT => ENDS_AT,
-            (Some(registers), true, _) if self.slots == 2 && registers[1] == AFTER => ENDS_AFTER,
-            (None, false, []) => 0,
-            (None, false, [[to, AT]]) => u32::from(*to),
+            (None, true, _) => Some(DEAD),
+            (Some(registers), true, _) if self.slots == 2 && registers[1] == AT => Some(ENDS_AT),
+            (Some(registers), true, _) if self.slots == 2 && registers[1] == AFTER => {
+                Some(ENDS_AFTER)
+            }
+            (None, false, []) => None,
+            (None, false, [[to, AT]]) => Some(u32::from(*to)),
             _ => {
                 let from = self.moves.len() as u32;
                 self.moves.extend(&moves);
@@ -955,23 +972,19 @@ impl Automaton {
                     self.ends.extend_from_slice(&registers[1..self.slots]);
                     (self.ends.len() + 1 - self.slots) as u32
                 });
-                self.act(Act {
+                // Each cell has an act at most, so that their number fits.
+                self.acts.push(Act {
                     end,
                     from,
                     count: moves.len() as u16,
                     kind: if stops { STOPS } else { GOES_ON },
-                })
+                });
+                Some(FIRST_ACT + self.acts.len() as u32 - 1)
             }
         };
-        // Each cell has an act at most, and there are fewer cells than that.
-        let cell = u32::from(next) | act << 16;
+        let cell = act.map_or(next, |act| cell_with(act, next));
         self.cells[place as usize + class] = cell;
         Ok(cell)
-    }
-
-    fn act(&mut self, act: Act) -> u32 {
-        self.acts.push(act);
-        FIRST_ACT + self.acts.len() as u32 - 1
     }
 
     /// Makes the cell where a search left off, and the others of a state that few bytes leave.
@@ -1002,17 +1015,10 @@ impl Automaton {
         }
         // A unit past a byte counts as the last byte and is looked at by itself.
         stops[31] |= 0x80;
-        let from = self.stops.len() as u32;
-        self.stops.push(stops);
-        let act = self.act(Act {
-            end: NO_END,
-            from,
-            count: 0,
-            kind: STAYS,
-        });
+        self.states[place as usize / self.count].stops = stops;
         for cell in &mut self.cells[place as usize..][..self.count] {
             if *cell == place {
-                *cell |= act << 16;
+                *cell = cell_with(STAYS, place);
             }
         }
         Ok(())
@@ -1136,11 +1142,7 @@ impl Automaton {
             match why {
                 UNSTARTED => state = self.make_start(state as u8)?.into(),
                 STAYED => {
-                    let class = self.classes[text[at].place(wide)];
-                    let cell = self.cells[state as usize + usize::from(class)];
-                    let stops = &self.stops
-                        [self.acts[(cell >> 16) as usize - FIRST_ACT as usize].from as usize];
-                    at += 1;
+                    let stops = &self.states[state as usize / self.count].stops;
                     at += U::find(stops, &text[at..]).unwrap_or(text.len() - at);
                 }
                 _ => {
@@ -1162,74 +1164,78 @@ impl Automaton {
         &self,
         text: &[U],
         wide: U::Wide<'_>,
-        mut at: usize,
+        at: usize,
         mut state: u32,
         mut end: i32,
         registers: &mut Registers,
         slots: &mut [i32; FAST_CAPTURE_SLOTS],
     ) -> i32 {
+        debug_assert!(at <= text.len());
         let cells = self.cells.as_ptr();
-        // SAFETY: a place is below `PLACES`, a state has a cell for each class, a cell holds the
-        // place of a state, and what an act names is there.
-        let class_at = |at: usize| unsafe {
-            *self
-                .classes
-                .get_unchecked(text.get_unchecked(at).place(wide))
-        };
+        let tail = text.as_ptr_range().end;
+        // Counted up to zero, which takes an instruction less for each unit.
+        let mut left = at as isize - text.len() as isize;
+        // SAFETY: `left` is below zero and not further from the end than the start is, a place is
+        // below `PLACES`, a state has a cell for each class, a cell holds the place of a state,
+        // and what an act names is there.
+        let class_at =
+            |left: isize| unsafe { *self.classes.get_unchecked((*tail.offset(left)).place(wide)) };
         let cell_of =
             |state: u32, class: u8| unsafe { *cells.add(state as usize + usize::from(class)) };
         loop {
-            let mut cell;
-            loop {
-                if at >= text.len() {
+            let cell = loop {
+                if left == 0 {
                     // The first class is that of the end, which no way takes.
-                    cell = cell_of(state, 0);
-                    break;
+                    break cell_of(state, 0);
                 }
-                cell = cell_of(state, class_at(at));
-                if cell >= 1 << 16 {
-                    break;
+                state = cell_of(state, class_at(left));
+                if (state as i32) < 0 {
+                    break state;
                 }
-                state = cell;
-                at += 1;
-            }
-            let act = cell >> 16;
+                left += 1;
+            };
+            let at = text.len() as i32 + left as i32;
+            let act = act_of(cell);
+            state = cell & PLACE;
             if act < DEAD {
-                registers[act as usize].write(at as i32);
-                state = cell & 0xffff;
-                at += 1;
+                registers[act as usize].write(at);
+                left += 1;
                 continue;
             }
             if act < FIRST_ACT {
+                if act == STAYS {
+                    let few = (left + SHORT_RUN as isize).min(0);
+                    let mut more = left - few;
+                    loop {
+                        more += 1;
+                        if more >= 0 || cell_of(state, class_at(few + more)) != cell {
+                            break;
+                        }
+                    }
+                    left = few + more;
+                    if more < 0 || few == 0 {
+                        continue;
+                    }
+                    slots[1] = end;
+                    registers[usize::from(LEFT_AT)].write(text.len() as i32 + left as i32);
+                    registers[usize::from(LEFT_STATE)].write(state as i32);
+                    return STAYED;
+                }
                 if act == DEAD {
                     return end;
                 }
-                return at as i32 + i32::from(act == ENDS_AFTER);
+                return at + i32::from(act == ENDS_AFTER);
             }
-            if cell == UNMADE {
+            if act == UNMADE {
                 slots[1] = end;
-                registers[usize::from(LEFT_AT)].write(at as i32);
+                registers[usize::from(LEFT_AT)].write(at);
                 registers[usize::from(LEFT_STATE)].write(state as i32);
                 return LEFT;
             }
             // SAFETY: as above.
             let act = unsafe { self.acts.get_unchecked((act - FIRST_ACT) as usize) };
-            if act.kind == STAYS {
-                let few = text.len().min(at + SHORT_RUN);
-                at += 1;
-                while at < few && cell_of(state, class_at(at)) == cell {
-                    at += 1;
-                }
-                if at == few && at < text.len() && cell_of(state, class_at(at)) == cell {
-                    slots[1] = end;
-                    registers[usize::from(LEFT_AT)].write(at as i32);
-                    registers[usize::from(LEFT_STATE)].write(state as i32);
-                    return STAYED;
-                }
-                continue;
-            }
-            registers[usize::from(AT)].write(at as i32);
-            registers[usize::from(AFTER)].write(at as i32 + 1);
+            registers[usize::from(AT)].write(at);
+            registers[usize::from(AFTER)].write(at + 1);
             registers[usize::from(UNSET)].write(NONE);
             if act.end != NO_END {
                 // SAFETY: as above, and a state only names registers that a move has set.
@@ -1254,8 +1260,7 @@ impl Automaton {
                     *registers.get_unchecked_mut(usize::from(to)) = value;
                 }
             }
-            state = cell & 0xffff;
-            at += 1;
+            left += 1;
         }
     }
 }
