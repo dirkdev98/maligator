@@ -1977,14 +1977,6 @@ typedef struct MalCallable {
     i32 function_index;
 } MalCallable;
 
-#if !MAL_REALMS
-/**
- * What compiled code enters for a function that only the runtime can call, such as a class. A
- * program that has such code sets it before its first VM, and it stays null otherwise.
- */
-extern MalCompiledFunction mal_unresolved_call;
-#endif
-
 /**
  * Initialize one isolate through ordered engine, program-adoption, execution,
  * and language-state phases. Host attachment and host installs happen only

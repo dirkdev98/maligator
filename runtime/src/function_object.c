@@ -2,6 +2,7 @@
 
 #include <assert.h>
 
+#include "bound_function_object.h"
 #include "gc.h"
 #include "heap_string.h"
 #include "profile.h"
@@ -16,8 +17,16 @@ static_assert(offsetof(MalFunctionObject, property_storage) == sizeof(MalObject)
               "external storage must follow the object prefix");
 static_assert(offsetof(MalNativeFunctionObject, metadata) == sizeof(MalObject) + sizeof(void *),
               "native function fields must follow the prototype word");
+#if !MAL_REALMS
+static_assert(offsetof(MalNativeFunctionObject, negated_call_entry) == offsetof(MalFunctionObject, negated_call_entry),
+              "compiled code enters every callable by the same offset");
+static_assert(offsetof(MalBoundFunctionObject, negated_call_entry) == offsetof(MalFunctionObject, negated_call_entry),
+              "compiled code enters every callable by the same offset");
+#endif
 static_assert(offsetof(MalNativeFunctionObject, trailing) % alignof(MalValue) == 0,
               "native function inline closure slots are misaligned");
+
+MalSharedCallEntries mal_shared_call_entries;
 
 static MalShape *mal_function_metadata_shape(
     MalHeap *heap, const MalShape *base, MalKey length_key, MalKey name_key, bool named
@@ -77,6 +86,7 @@ static inline __attribute__((always_inline)) MalNativeFunctionObject *mal_native
         fields[1] = mal_value_from_string(name);
         mal_gc_card(&function->object.header, fields[1]);
     }
+    function->negated_call_entry = mal_shared_call_entries.native;
     function->name = name;
     function->callback = callback;
     function->is_constructor = false;
@@ -245,6 +255,7 @@ MalNativeFunctionObject *mal_native_function_object_new_direct(
         mal_native_function_alloc(heap, prototype, name, length, callback, shape, 2, 1);
     memcpy(function->trailing, &direct, sizeof direct);
     function->has_direct = true;
+    function->negated_call_entry = mal_shared_call_entries.native_direct;
     return function;
 }
 
@@ -272,6 +283,11 @@ MalString *mal_native_function_object_name(const MalNativeFunctionObject *functi
 
 bool mal_native_function_object_is_constructor(const MalNativeFunctionObject *function) {
     return function->is_constructor;
+}
+
+void mal_native_function_object_set_forwards(MalNativeFunctionObject *function, uptr negated_entry) {
+    function->forwards = true;
+    function->negated_call_entry = negated_entry;
 }
 
 void mal_native_function_object_set_constructor(MalNativeFunctionObject *function) {

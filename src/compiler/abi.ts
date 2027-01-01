@@ -165,6 +165,10 @@ export const HELPERS = {
 export const SHARED_CODE = {
 	dispatch: "_mal_poc_shared_dispatch",
 	unresolvedCall: "_mal_poc_shared_unresolved_call",
+	nativeDirectCall: "_mal_poc_shared_native_direct_call",
+	nativeCall: "_mal_poc_shared_native_call",
+	forwardedCall: "_mal_poc_shared_forwarded_call",
+	boundCall: "_mal_poc_shared_bound_call",
 	viewElement: "_mal_poc_shared_view_element",
 	privateShape: "_mal_poc_shared_private_shape",
 	movedFields: "_mal_poc_shared_moved_fields",
@@ -657,12 +661,12 @@ export const DEFINITION_KIND_OFFSET = 28;
 export const DEFINITION_KIND_NORMAL = 0;
 export const DEFINITION_DERIVED_OFFSET = 51;
 export const DEFINITION_HAS_PROTOTYPE_OFFSET = 54;
-/** The negated address of its entry, or of `unresolvedCall`; see `negated_call_entry`. */
+/** What to enter for a callable that is no Proxy; see `negated_call_entry`. */
 export const PLAIN_FUNCTION_ENTRY_OFFSET = 40;
 /** The realm a function was created in, which only a pack with realms records. */
 export const RealmFunction = { realm: 40 } as const;
 /** The immutable state read by a bound function's ordinary-call dispatch. */
-export const BoundFunction = { target: 40, receiver: 48, count: 56, args: 64 } as const;
+export const BoundFunction = { target: 48, receiver: 56, count: 64, args: 72 } as const;
 export const NATIVE_CALLBACK_OFFSET = 56;
 /**
  * Whether the runtime entry of a built-in function that answers without a safepoint is at
@@ -670,8 +674,6 @@ export const NATIVE_CALLBACK_OFFSET = 56;
  * `NATIVE_DIRECT_ARGUMENTS` arguments in them.
  */
 export const NATIVE_HAS_DIRECT_OFFSET = 76;
-/** `call` and `apply`, for which the runtime runs what they call. */
-export const NATIVE_FORWARDS_OFFSET = 78;
 export const NATIVE_DIRECT_OFFSET = 80;
 export const RealmNativeFunction = { realm: 80, direct: 88 } as const;
 export const NATIVE_DIRECT_ARGUMENTS = 2;

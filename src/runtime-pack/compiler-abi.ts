@@ -23,13 +23,12 @@ import {
 	runtimeEntrySymbol,
 } from "../compiler/runtime-operations.ts";
 import {
-	emitDispatch,
 	emitElementRead,
 	emitFixedHelper,
 	emitObjectHelper,
 	emitNamedHelper,
-	emitUnresolvedCall,
 	SHARED_BODIES,
+	SHARED_ENTRIES,
 } from "../compiler/shared-code.ts";
 import type { SharedCode, SharedCodeTarget } from "../compiler/shared-code.ts";
 import { TYPEOF_ANSWERS } from "../compiler/value-types.ts";
@@ -262,7 +261,6 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	VM_ROOT_FRAME_HEAD_OFFSET: "offsetof(MalVm, root_frame_head)",
 	NATIVE_DIRECT_ARGUMENTS: "MAL_NATIVE_DIRECT_ARGUMENTS",
 	NATIVE_HAS_DIRECT_OFFSET: "offsetof(MalNativeFunctionObject, has_direct)",
-	NATIVE_FORWARDS_OFFSET: "offsetof(MalNativeFunctionObject, forwards)",
 	// Only a pack with realms has one of those before it, which `RealmNativeFunction` counts.
 	NATIVE_DIRECT_OFFSET:
 		"offsetof(MalNativeFunctionObject, trailing) - (MAL_REALMS ? sizeof(void *) : 0)",
@@ -557,6 +555,9 @@ const WORD_SCRATCH_BODIES: ReadonlySet<SharedCode> = new Set([
  * `MAL_POC_SHARED_CODE(M)` per kind of pack. A pack that counts what its helpers do, or checks
  * each call of one, leaves every access to C.
  */
+const isSharedEntry = (name: SharedCode): name is keyof typeof SHARED_ENTRIES =>
+	name in SHARED_ENTRIES;
+
 function sharedAssembly(): ReadonlyArray<string> {
 	return [
 		"#if MAL_PERF_STATS || MAL_OPERATION_ASSERTIONS",
@@ -586,23 +587,14 @@ function sharedRows(leavesReads: boolean): ReadonlyArray<string> {
 				row(
 					abi.SHARED_CODE[name],
 					(asm, target) => {
-						if (name === "dispatch")
-							emitDispatch(asm, target, {
-								enter: () => asm.continueAtRegister(target.roles.T0),
-								bound: true,
-								callback:
-									target.realms || leavesReads
-										? undefined
-										: "_mal_vm_call_native_declined",
-								runtime: (symbol) => asm.continueAt(symbol),
-							});
-						else if (name === "unresolvedCall")
-							emitUnresolvedCall(asm, target, (symbol) => asm.continueAt(symbol));
-						else {
-							const leave = () => asm.returnFromShared();
-							SHARED_BODIES[name](asm, { ...target, leavesReads }, leave);
-							leave();
+						const reads = { ...target, leavesReads };
+						if (isSharedEntry(name)) {
+							SHARED_ENTRIES[name](asm, reads);
+							return;
 						}
+						const leave = () => asm.returnFromShared();
+						SHARED_BODIES[name](asm, reads, leave);
+						leave();
 					},
 					WORD_SCRATCH_BODIES.has(name),
 				),

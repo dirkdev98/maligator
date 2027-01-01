@@ -12,6 +12,7 @@ import {
 	ARRAY_BUFFER_DATA_OFFSET,
 	ARRAY_ELEMENTS_OFFSET,
 	BoundFunction,
+	CALLABLE_CLASS,
 	CACHE_ACCESSOR_ROWS,
 	CACHE_ANSWERED_SHAPE_OFFSET,
 	CACHE_CHILD_OFFSET,
@@ -91,7 +92,6 @@ import {
 	LITERAL_ROOM_SLOTS_OFFSET,
 	NATIVE_DIRECT_ARGUMENTS,
 	NATIVE_DIRECT_OFFSET,
-	NATIVE_FORWARDS_OFFSET,
 	NATIVE_HAS_DIRECT_OFFSET,
 	OBJECT_CLASS,
 	OBJECT_COMPACT_FIELDS_OFFSET,
@@ -190,8 +190,6 @@ export interface Dispatch {
 	readonly enter: () => void;
 	/** Whether it enters bound functions too, which changes the arguments and the callee. */
 	readonly bound?: boolean;
-	/** What calls the callback of a built-in function without an entry of its own, else `runtime`. */
-	readonly callback?: string;
 	/** At a helper. */
 	readonly runtime: (symbol: string) => void;
 }
@@ -204,7 +202,7 @@ export interface Dispatch {
 export function emitDispatch(
 	asm: Machine,
 	{ roles, realms }: SharedCodeTarget,
-	{ enter, runtime, bound, callback }: Dispatch,
+	{ enter, runtime, bound }: Dispatch,
 ): void {
 	const { ARGS, CALLEE, ENTRY, T0, TAG, VM } = roles;
 	const heapType = realms ? RealmHeapType : HeapType;
@@ -213,7 +211,6 @@ export function emitDispatch(
 	const builtin = asm.label();
 	const other = asm.label();
 	const exotic = bound ? asm.label() : other;
-	const withoutEntry = callback === undefined ? other : asm.label();
 	const miss = asm.near(other);
 	asm.branch64Constant("lo", CALLEE, Value.heapLow, TAG, miss);
 	asm.payload(cell, CALLEE);
@@ -239,24 +236,17 @@ export function emitDispatch(
 	asm.branch32Immediate("ne", TAG, heapType.nativeFunction, asm.near(exotic));
 	// Its caller counts on a poll per call, and only code of the program has its own.
 	asm.branchStackBelow(VM_ENTRY_STACK_LIMIT_OFFSET, miss);
-	asm.branchByteAt(cell, NATIVE_HAS_DIRECT_OFFSET, false, asm.near(withoutEntry));
+	asm.branchByteAt(cell, NATIVE_HAS_DIRECT_OFFSET, false, miss);
 	asm.branch32Immediate("lt", count, ~NATIVE_DIRECT_ARGUMENTS, miss);
 	asm.load64(T0, cell, realms ? RealmNativeFunction.direct : NATIVE_DIRECT_OFFSET);
 	enter();
-	const passLast = () => passLastArgument(asm, ENTRY);
-	if (callback !== undefined) {
-		asm.bind(withoutEntry);
-		asm.branchByteAt(cell, NATIVE_FORWARDS_OFFSET, true, asm.near(other));
-		passLast();
-		runtime(callback);
-	}
 	if (bound) {
 		asm.bind(exotic);
 		asm.branch32Immediate("ne", TAG, heapType.boundFunction, miss);
 		boundDispatch(asm, { roles, realms }, enter);
 	}
 	asm.bind(other);
-	passLast();
+	passLastArgument(asm, ENTRY);
 	runtime(HELPERS.callDispatched);
 }
 
@@ -265,18 +255,102 @@ function passLastArgument(asm: Machine, entry: Roles["ENTRY"]): void {
 	asm.passArgument(EntryArgument.third, entry[DISPATCHED_ARGUMENTS - 1]!);
 }
 
-/**
- * What a function has for its entry when only the runtime can call it, such as a class. So
- * `emitDispatch` enters every function without a look, and this gets what an entry gets.
- */
-export function emitUnresolvedCall(
-	asm: Machine,
-	{ roles }: SharedCodeTarget,
-	runtime: Dispatch["runtime"],
-): void {
+function callInRuntime(asm: Machine, { roles }: SharedCodeTarget): void {
 	passLastArgument(asm, roles.ENTRY);
-	runtime(HELPERS.callDispatched);
+	asm.continueAt(HELPERS.callDispatched);
 }
+
+/**
+ * Shared code that doesn't return to the site, as it goes on in what the site calls. Without
+ * realms every callable but a Proxy has a word with what to enter for it, so `dispatch` takes
+ * no look at what it calls. The others are in the words of callables without code of their
+ * own, get what an entry of the program gets, and keep the rest as `emitDispatch` does.
+ */
+export const SHARED_ENTRIES = {
+	dispatch: (asm, target) => {
+		const { roles, realms } = target;
+		const { ARGS, CALLEE, T0 } = roles;
+		const enter = () => asm.continueAtRegister(T0);
+		if (realms) {
+			const runtime = (symbol: string) => asm.continueAt(symbol);
+			emitDispatch(asm, target, { enter, runtime, bound: true });
+			return;
+		}
+		const cell = ARGS[EntryArgument.captures];
+		const other = asm.label();
+		asm.takeClass(cell, CALLEE, CALLABLE_CLASS, asm.near(other));
+		asm.loadPair64(cell, T0, cell, FUNCTION_ENVIRONMENT_OFFSET);
+		asm.negate64(T0, T0);
+		enter();
+		asm.bind(other);
+		callInRuntime(asm, target);
+	},
+	unresolvedCall: callInRuntime,
+	nativeDirectCall: (asm, target) => {
+		const { ARGS, CALLEE, T0 } = target.roles;
+		const cell = ARGS[EntryArgument.captures];
+		const other = asm.label();
+		const miss = asm.near(other);
+		asm.branchStackBelow(VM_ENTRY_STACK_LIMIT_OFFSET, miss);
+		asm.branch32Immediate(
+			"lt",
+			ARGS[EntryArgument.count],
+			~NATIVE_DIRECT_ARGUMENTS,
+			miss,
+		);
+		asm.payload(cell, CALLEE);
+		asm.load64(
+			T0,
+			cell,
+			target.realms ? RealmNativeFunction.direct : NATIVE_DIRECT_OFFSET,
+		);
+		asm.continueAtRegister(T0);
+		asm.bind(other);
+		callInRuntime(asm, target);
+	},
+	nativeCall: (asm, target) => {
+		// The counts of a pack that has them are made where the runtime dispatches.
+		if (target.leavesReads !== true) {
+			const other = asm.label();
+			asm.branchStackBelow(VM_ENTRY_STACK_LIMIT_OFFSET, asm.near(other));
+			passLastArgument(asm, target.roles.ENTRY);
+			asm.continueAt("_mal_vm_call_native_declined");
+			asm.bind(other);
+		}
+		callInRuntime(asm, target);
+	},
+	// Enters what `Function.prototype.call` is called on, as neither shows in a stack trace.
+	forwardedCall: (asm, target) => {
+		if (!target.realms && target.leavesReads !== true) {
+			const { ARGS, CALLEE, ENTRY, T0 } = target.roles;
+			const cell = ARGS[EntryArgument.captures];
+			const count = ARGS[EntryArgument.count];
+			const receiver = ARGS[EntryArgument.receiver];
+			const [first, second, third] = ENTRY;
+			const other = asm.label();
+			const miss = asm.near(other);
+			// A complemented count of at least one, which vectors have not.
+			asm.branch32Immediate("gt", count, ~1, miss);
+			asm.takeClass(cell, receiver, CALLABLE_CLASS, miss);
+			asm.loadPair64(cell, T0, cell, FUNCTION_ENVIRONMENT_OFFSET);
+			asm.negate64(T0, T0);
+			asm.move64(CALLEE, receiver);
+			asm.move64(receiver, first);
+			asm.move64(first, second);
+			asm.move64(second, third);
+			asm.add32Immediate(count, count, 1);
+			asm.continueAtRegister(T0);
+			asm.bind(other);
+		}
+		callInRuntime(asm, target);
+	},
+	boundCall: (asm, target) => {
+		const { ARGS, CALLEE, T0 } = target.roles;
+		asm.payload(ARGS[EntryArgument.captures], CALLEE);
+		boundDispatch(asm, target, () => asm.continueAtRegister(T0));
+		callInRuntime(asm, target);
+	},
+} satisfies Partial<Record<SharedCode, (asm: Machine, target: SharedCodeTarget) => void>>;
 
 export type NamedHelper = Exclude<
 	keyof typeof RUNTIME_HALVES,
@@ -602,10 +676,7 @@ function boundDispatch(
 	const three = asm.label();
 
 	// IsCallable was required by bind, so the target has a heap cell.
-	asm.load64(TAG, bound, BoundFunction.target);
-	asm.payload(TAG, TAG);
-	asm.load8(T0, TAG, HEAP_TYPE_OFFSET);
-	asm.branch32Immediate("ne", T0, (realms ? RealmHeapType : HeapType).function, miss);
+	asm.load64(T0, bound, BoundFunction.target);
 	if (realms) {
 		// Every other register has an argument, and the bound function is in CALLEE as well.
 		asm.load64(bound, TAG, RealmFunction.realm);
@@ -618,6 +689,9 @@ function boundDispatch(
 		asm.payload(bound, CALLEE);
 		asm.branchZero64(T0, true, miss);
 	} else {
+		asm.payload(TAG, T0);
+		asm.load8(T0, TAG, HEAP_TYPE_OFFSET);
+		asm.branch32Immediate("ne", T0, RealmHeapType.function, miss);
 		asm.load64(T0, TAG, PLAIN_FUNCTION_ENTRY_OFFSET);
 		asm.negate64(T0, T0);
 	}
@@ -629,6 +703,8 @@ function boundDispatch(
 	asm.branch32Immediate("eq", TAG, 3, asm.near(three));
 	asm.jump(missed);
 	asm.bind(one);
+		asm.branchClass(T0, CALLABLE_CLASS, false, miss);
+		asm.payload(TAG, T0);
 	// A count stored in registers is complemented. An unsigned test also
 	// excludes vector counts, which are nonnegative.
 	asm.branch32Immediate("lo", count, ~2, miss);
@@ -840,7 +916,7 @@ function sparseElement(
  */
 export const SHARED_BODIES: Readonly<
 	Record<
-		Exclude<SharedCode, "dispatch" | "unresolvedCall">,
+		Exclude<SharedCode, keyof typeof SHARED_ENTRIES>,
 		(asm: Machine, target: SharedCodeTarget, leave?: () => void) => void
 	>
 > = {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "./defaults.h"
+#include "function_object.h"
 #include "object.h"
 
 /**
@@ -12,12 +13,14 @@ typedef struct MalBoundFunctionObject {
     MalObject object;
     MalObject *prototype;
     MalValue metadata[2];
+    /** At the same offset as that of a `MalFunctionObject`. */
+    uptr negated_call_entry;
     MalValue target;
     MalValue bound_this;
     i32 bound_count;
 } MalBoundFunctionObject;
 
-static_assert(sizeof(MalBoundFunctionObject) <= 64,
+static_assert(sizeof(MalBoundFunctionObject) <= 72,
               "bound function outgrew its packed layout");
 
 /** [[BoundArguments]], coallocated after the cell. */
@@ -74,6 +77,7 @@ static inline __attribute__((always_inline)) MalBoundFunctionObject *mal_bound_f
     // Concurrent helpers may read spare slots, which must not hold stale heap bytes.
     bound->metadata[0] = MAL_VALUE_UNDEFINED;
     bound->metadata[1] = MAL_VALUE_UNDEFINED;
+    bound->negated_call_entry = mal_shared_call_entries.bound;
     bound->target = target;
     bound->bound_this = bound_this;
     bound->bound_count = bound_count;

@@ -386,8 +386,12 @@ void mal_builtin_function_install(MalVm *vm) {
     vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_APPLY] =
         mal_intrinsic_define_method_n(vm, prototype, "apply", 2,
             mal_builtin_function_prototype_apply);
-    mal_value_to_native_function_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL])->forwards = true;
-    mal_value_to_native_function_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_APPLY])->forwards = true;
+    mal_native_function_object_set_forwards(
+        mal_value_to_native_function_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL]),
+        mal_shared_call_entries.forwarded);
+    mal_native_function_object_set_forwards(
+        mal_value_to_native_function_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_APPLY]),
+        mal_shared_call_entries.unresolved);
     mal_intrinsic_define_method_n(vm, prototype, "bind", 1,
             mal_builtin_function_prototype_bind);
     mal_intrinsic_define_method_n(vm, prototype, "toString", 0, mal_builtin_function_prototype_to_string);

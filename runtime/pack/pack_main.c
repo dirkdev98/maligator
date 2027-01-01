@@ -1179,7 +1179,13 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
     mal_runtime_image.functions = functions;
     mal_runtime_image.call_entries = call_entries;
 #if !MAL_REALMS && (defined(__aarch64__) || (defined(__x86_64__) && !defined(__APPLE__)))
-    mal_unresolved_call = mal_poc_shared_unresolved_call;
+    mal_shared_call_entries = (MalSharedCallEntries) {
+        .unresolved = -(uptr) mal_poc_shared_unresolved_call,
+        .native_direct = -(uptr) mal_poc_shared_native_direct_call,
+        .native = -(uptr) mal_poc_shared_native_call,
+        .forwarded = -(uptr) mal_poc_shared_forwarded_call,
+        .bound = -(uptr) mal_poc_shared_bound_call,
+    };
 #endif
     mal_runtime_image.function_count = count + 1;
     mal_runtime_image.function_capacity = capacity + 1;
