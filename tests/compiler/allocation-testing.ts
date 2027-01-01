@@ -20,8 +20,10 @@ import { repositoryRoot } from "./program.ts";
  */
 
 const INPUTS = [["7"], ["0"], ["-3"], ["2.5"], ["2147483647"], ["abc"], []];
-// The programs finish in milliseconds; a miscompiled loop fails instead of hanging.
-export const RUN_TIMEOUT_MS = 10_000;
+// Only a program that hangs, such as one with a miscompiled loop, should reach this. Under
+// collector stress a correct one takes seconds of processor time, and on a shared CI
+// machine several times that on the clock.
+export const RUN_TIMEOUT_MS = 60_000;
 
 const scratch: Array<string> = [];
 export let pack = "";
