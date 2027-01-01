@@ -1381,8 +1381,13 @@ function chooseLoops(
 		const asked = [...numbers].filter((value) => !kept.has(value)).length;
 		if (!fits || accessed === 0 || asked > MAX_NUMBERS) continue;
 		if (unitReads.size > 0 && text) continue;
-		// No value is both, so the guard would never lead to the copy.
-		if ([...numbers].some((value) => receivers.has(value))) continue;
+		// No value is both a Number and an object, so the guard would never lead to the copy.
+		const isGuessedNumber = (value: number) => numbers.has(value) || taken.has(value);
+		if (
+			[...receivers.keys()].some(isGuessedNumber) ||
+			[...fields.keys()].some((access) => isGuessedNumber(firstOf(ir.a[access]!)))
+		)
+			continue;
 		if (accessed === unitReads.size && size > OPERATIONS_PER_UNIT * accessed) continue;
 		// A program that asks what a value is expects something else as well.
 		if ([...taken].some((value) => askedAbout.has(value))) continue;
