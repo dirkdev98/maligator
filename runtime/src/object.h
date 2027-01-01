@@ -437,15 +437,16 @@ static inline __attribute__((always_inline)) void mal_object_check_types(MalObje
 static inline void mal_object_field_store_shaped(
     MalObject *object, u32 ordinal, MalValue value
 ) {
+    // Before the fields are looked up, since it can move them.
+    mal_object_check_type(object, ordinal, value);
     MalValue *field = (MalValue *) mal_object_fields_nonempty(object) + ordinal;
     if (!mal_gc_marking_active && !mal_value_is_heap(value)) {
         *field = value;
-    } else {
-        if (mal_gc_marking_active) mal_gc_satb_record(*field);
-        *field = value;
-        mal_gc_card(&object->header, value);
+        return;
     }
-    mal_object_check_type(object, ordinal, value);
+    if (mal_gc_marking_active) mal_gc_satb_record(*field);
+    *field = value;
+    mal_gc_card(&object->header, value);
 }
 
 static inline void mal_object_field_store(MalObject *object, u32 ordinal, MalValue value) {
@@ -533,6 +534,11 @@ void mal_object_vacate_slots(MalObject *object);
 /** Does so for a change of the object that makes one of its own names special. */
 static inline void mal_object_leave_slots(MalObject *object) {
     if (__builtin_expect(mal_object_kept_slots(object) != 0, 0)) mal_object_vacate_slots(object);
+}
+
+/** Does so where `next`, the shape that the object is about to get, differs from its own in that. */
+static inline void mal_object_leave_slots_for(MalObject *object, const MalShape *next) {
+    if (next != mal_object_shape(object)) mal_object_leave_slots(object);
 }
 
 /** Mark an object as participating in another object's prototype chain. */

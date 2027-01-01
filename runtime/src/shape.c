@@ -613,6 +613,17 @@ MalShape *mal_shape_close(MalShape *shape, MalKey key, MalLayoutSearch *search) 
     return mal_shape_reserve_slots(shape, key, 0, search);
 }
 
+/**
+ * The layout of `child`, which is `shape` with a property in `slot`. Objects with kept slots have
+ * their number from birth, except where one holds an accessor or such. Nothing gives one to an
+ * object that was made without it.
+ */
+static inline u16 mal_shape_layout_with(const MalShape *child, const MalShape *shape, u32 slot, u8 attrs) {
+    const u32 kept = mal_shape_kept_slots(shape);
+    if (kept == 0) return mal_layout_after(child, shape->layout);
+    return slot >= kept || mal_shape_attrs_are_default(attrs) ? shape->layout : 0;
+}
+
 MalShape *mal_shape_add_property(MalShape *shape, MalKey key, u8 attrs) {
     u64 comparisons = 0;
     MalShapeTransition *match = nullptr;
@@ -676,11 +687,7 @@ MalShape *mal_shape_add_property(MalShape *shape, MalKey key, u8 attrs) {
 
     if (slot >= child->slot_end) child->slot_end = (u8) (slot + 1);
     child->append_parent = shape;
-    // Objects with kept slots have their number from birth, except where one holds an accessor or
-    // such. Nothing gives one to an object that was made without it.
-    const u32 kept = mal_shape_kept_slots(shape);
-    if (kept == 0) child->layout = mal_layout_after(child, shape->layout);
-    else child->layout = slot >= kept || mal_shape_attrs_are_default(attrs) ? shape->layout : 0;
+    child->layout = mal_shape_layout_with(child, shape, slot, attrs);
     transition->key = key.value;
     transition->attrs = attrs;
     transition->kind = MAL_SHAPE_TRANSITION_ADD;

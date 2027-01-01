@@ -664,7 +664,7 @@ static MalValue mal_intrinsic_cjs_require_callback(MalVm *vm, MalValue this_valu
     return exports;
 }
 
-void mal_intrinsics_init(MalVm *vm) {
+MAL_RARELY_RUN void mal_intrinsics_init(MalVm *vm) {
     // The prototypes are created upfront, so the builtin install passes can
     // reference them in any order.
     MalObject *object_prototype = mal_object_new(&vm->heap, nullptr);
