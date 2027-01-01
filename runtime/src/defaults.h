@@ -50,6 +50,10 @@ typedef size_t usize;
 #define MAL_REALMS 1
 #endif
 
+// For what runs once per program, site, layout or constructor, or only to check or report
+// something. Every program has this code, so it's compiled for size and stays out of its callers.
+#define MAL_RARELY_RUN __attribute__((cold, noinline, minsize))
+
 // Returns through a tail call that needs no frame, where the compiler may otherwise keep
 // one. Apple's Clang before 21 can't compile a forced one in code with a profile.
 #if defined(__clang__) && __has_attribute(musttail) && \

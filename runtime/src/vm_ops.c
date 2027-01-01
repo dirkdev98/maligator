@@ -4102,7 +4102,7 @@ static bool mal_vm_inherits_default_has_instance(MalVm *vm, MalValue target) {
 }
 
 /** The prototypes of `object`, or -1 where a Proxy or a long chain leaves the answer to a walk. */
-static i32 mal_vm_ancestry_depth(const MalObject *object) {
+static MAL_RARELY_RUN i32 mal_vm_ancestry_depth(const MalObject *object) {
     for (i32 depth = 0; depth < MAL_ANCESTRY_DEPTH; depth++) {
         if (object->header.type == MAL_HEAP_PROXY_OBJECT) return -1;
         object = mal_object_prototype(object);
@@ -4158,7 +4158,7 @@ bool mal_vm_cached_instanceof_walk(
     return mal_vm_instanceof_prototype_walk(value, ic->prototype, out);
 }
 
-void mal_vm_record_instance_target(MalVm *vm, MalValue target, MalInlineCache *ic) {
+MAL_RARELY_RUN void mal_vm_record_instance_target(MalVm *vm, MalValue target, MalInlineCache *ic) {
     MalValue value;
     if (!(mal_value_is_function_object(target) || mal_value_is_native_function_object(target)) ||
         !mal_vm_inherits_default_has_instance(vm, target) ||
@@ -4754,7 +4754,7 @@ static bool mal_ic_extend_transition(MalObject *object, MalInlineCache *ic) {
  * register the row against the complete chain so any structural mutation
  * invalidates this shortcut before it can bypass [[Set]] semantics.
  */
-bool mal_ic_record_transition(
+MAL_RARELY_RUN bool mal_ic_record_transition(
     MalObject *object, const MalShape *source, MalValue key,
     const MalShape *child, MalInlineCache *ic
 ) {
@@ -6146,6 +6146,13 @@ static bool mal_vm_store_accessor_slot(
     return true;
 }
 
+/** Has a store find the field here the next time, unless the field has a type that a store has to look at. */
+static inline void mal_vm_record_own_field(
+    MalInlineCache *ic, const MalShape *shape, MalValue key, const MalShapeProp *prop
+) {
+    if (!prop->typed) mal_vm_record_own_slot(ic, shape, key, prop->slot);
+}
+
 static void mal_vm_op_store_object_property_ic(
     MalVm *vm, MalValue object_value, MalValue key_value, const MalKey *converted_key,
     MalValue value, bool strict, MalInlineCache *ic
@@ -6224,8 +6231,7 @@ static void mal_vm_op_store_object_property_ic(
             // Canonical string atoms and shape symbols share the VM/cache lifetime.
             // Accumulate alternate shapes (polymorphic sites) like the load path.
             if (mal_ic_key_is_stable_name(key_value)) {
-                if (!prop->typed)
-                    mal_vm_record_own_slot(ic, mal_object_shape(object), key_value, prop->slot);
+                mal_vm_record_own_field(ic, mal_object_shape(object), key_value, prop);
                 mal_vm_stub_note_own(vm, mal_object_shape(object), key_value, prop);
             }
             mal_object_note_prototype_mutation(object);
@@ -6338,6 +6344,11 @@ static bool mal_vm_callable_try_store_own_slot(
     return true;
 }
 
+/** Whether a store at a site can go to this slot by itself: the key stays what it is and the field has no type. */
+static inline bool mal_ic_can_adopt_slot(MalValue key, const MalShape *shape, u32 slot) {
+    return mal_ic_key_is_stable_string(key) && !mal_layout_types_slot(shape, slot);
+}
+
 static __attribute__((noinline)) void mal_vm_op_store_property_ic_slow(
     MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict, MalInlineCache *ic
 ) {
@@ -6410,9 +6421,8 @@ static __attribute__((noinline)) void mal_vm_op_store_property_ic_slow(
             MAL_PERF_COUNT(ic_store_mega_hits);
             // Adopt a key on its second consecutive stub hit, as computed-key loads do,
             // so a site whose key changes once per phase serves it inline again.
-            if (mal_ic_key_is_stable_string(key_value) &&
-                (ic->megamorphic || ic->value == key_value) &&
-                !mal_layout_types_slot(mal_object_shape(receiver), stub->slot)) {
+            if (mal_ic_can_adopt_slot(key_value, mal_object_shape(receiver), stub->slot) &&
+                (ic->megamorphic || ic->value == key_value)) {
                 mal_vm_record_own_slot(ic, mal_object_shape(receiver), key_value, stub->slot);
             } else if (ic->mode == MAL_IC_MODE_SHAPE) {
                 ic->value = key_value;
@@ -7531,7 +7541,7 @@ MalValue mal_vm_op_copy_data_properties(
 }
 
 /** Whether the fields of an object of `source_shape` can go behind `prefix` in one go, in `cached` if so. */
-static __attribute__((noinline)) bool mal_vm_plan_shape_copy(
+static MAL_RARELY_RUN bool mal_vm_plan_shape_copy(
     MalShapeCopyCacheEntry *cached, MalShape *source_shape, MalShape *prefix
 ) {
     const u32 source_count = source_shape->inline_count;
@@ -7611,6 +7621,15 @@ static const MalValue *mal_vm_copied_slots(
     return projected;
 }
 
+/** What starts as a copy has each name where the original has it, like a clone. */
+static void mal_vm_keep_slots_of(MalVm *vm, MalObject *target, const MalObject *source) {
+    const MalShape *shape = mal_object_shape(source);
+    MalShape *root = mal_shape_root(&vm->heap);
+    if (mal_object_shape(target) == root && shape != nullptr && shape->tree_root != nullptr &&
+        shape->tree_root->slot_end != 0 && target->slot_capacity >= shape->slot_end)
+        mal_object_keep_slots(target, root, shape->tree_root);
+}
+
 static bool mal_vm_try_merge_shaped_data_properties(
     MalVm *vm, MalValue target_value, MalValue source
 ) {
@@ -7621,12 +7640,7 @@ static bool mal_vm_try_merge_shaped_data_properties(
         !target->extensible || target->is_arguments || target->watched_method_proto ||
         target->primordial_locked || mal_object_has_public_overflow(target)) return false;
     const MalObject *source_object = mal_value_to_object(source);
-    const MalShape *source_shape = mal_object_shape(source_object);
-    MalShape *root = mal_shape_root(&vm->heap);
-    // What starts as a copy has each name where the original has it, like a clone.
-    if (mal_object_shape(target) == root && source_shape != nullptr && source_shape->tree_root != nullptr &&
-        source_shape->tree_root->slot_end != 0 && target->slot_capacity >= source_shape->slot_end)
-        mal_object_keep_slots(target, root, source_shape->tree_root);
+    mal_vm_keep_slots_of(vm, target, source_object);
     const MalShapeCopyCacheEntry *plan = mal_vm_shape_copy_plan(vm, source_object, mal_object_shape(target));
     if (plan == nullptr) return false;
     MalValue projected[MAL_SHAPE_MAX_INLINE_SLOTS];

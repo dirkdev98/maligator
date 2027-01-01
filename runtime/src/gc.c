@@ -926,7 +926,7 @@ static void mal_gc_print_latency(const char *name, const MalGcLatency *latency) 
  * counters; the samples, less the clock's own cost, scale to a per-type estimate. */
 #define MAL_GC_DEFERRED_SAMPLE_EVERY 16u
 
-static void mal_gc_deferred_stats_start(MalGcState *g) {
+static MAL_RARELY_RUN void mal_gc_deferred_stats_start(MalGcState *g) {
     g->deferred_sample_countdown = MAL_GC_DEFERRED_SAMPLE_EVERY;
     enum { reads = 64 };
     u64 first = mal_monotonic_now_ns();
@@ -938,7 +938,7 @@ static void mal_gc_deferred_stats_start(MalGcState *g) {
 static void mal_gc_print_deferred_types(const MalGcState *g);
 static void mal_gc_print_minor_phases(const MalGcState *g);
 
-static void mal_gc_print_stats_now(void) {
+static MAL_RARELY_RUN void mal_gc_print_stats_now(void) {
     MalGcState *g = g_gc_stats_state;
     if (g == nullptr) {
         return;
@@ -1349,7 +1349,7 @@ static const char *const mal_gc_census_type_names[MAL_HEAP_TYPE_COUNT] = {
 
 /* Minor pause phases, remembered owners by kind, and the young survivors the drain
  * traced, by heap type. */
-static void mal_gc_print_minor_phases(const MalGcState *g) {
+static MAL_RARELY_RUN void mal_gc_print_minor_phases(const MalGcState *g) {
     fprintf(stderr,
         " minor_root_ms=%.3f minor_root_stack_ms=%.3f minor_root_shape_ms=%.3f "
         "minor_remembered_ms=%.3f minor_drain_ms=%.3f minor_weak_ms=%.3f "
@@ -1460,7 +1460,7 @@ static void mal_gc_census_print_classes(
 /* One line per heap type with its cells by size class (`cell_size:count`), then RAW
  * buffers, each class's blocks and free cells, and totals. Every line of one census
  * shares its sample number. */
-static void mal_gc_print_census(MalVm *vm, const char *moment) {
+static MAL_RARELY_RUN void mal_gc_print_census(MalVm *vm, const char *moment) {
     MalHeapCensus *census = malloc(sizeof(*census));
     if (census == nullptr) return;
     mal_heap_census(&vm->heap, census);
@@ -3400,7 +3400,7 @@ static void mal_gc_prefetch_owned(const MalHeapHeader *cell) {
  * a reclaimed target). */
 /* The collector skips a pointer-free vector, so a heap value in one means an element
  * store skipped mal_array_object_card and mal_array_object_note_element. */
-static void mal_gc_verify_pointer_free(const MalArrayObject *array) {
+static MAL_RARELY_RUN void mal_gc_verify_pointer_free(const MalArrayObject *array) {
     if (!array->dense_pointer_free || array->elements == nullptr) return;
     for (u32 i = 0; i < array->dense_count; ++i) {
         if (!mal_value_is_heap(array->elements[i])) continue;
@@ -3414,7 +3414,7 @@ static void mal_gc_verify_pointer_free(const MalArrayObject *array) {
 /* A helper can see the shape of a store that adds a field before the field's value, so a
  * slot past the fields has to hold a value that asks for no marking. What an earlier cell
  * left there would be poison here. */
-static void mal_gc_verify_spare_slots(const MalObject *object) {
+static MAL_RARELY_RUN void mal_gc_verify_spare_slots(const MalObject *object) {
     if (!g_gc->concurrent_objects || object->slot_capacity == 0 ||
         object->storage_kind == MAL_OBJECT_DEFERRED || mal_object_shape(object) == nullptr) return;
     const MalValue *fields = mal_object_fields(object);
@@ -3429,7 +3429,7 @@ static void mal_gc_verify_spare_slots(const MalObject *object) {
 
 /* What compiled code counts on once it saw that an object keeps slots for names: each has
  * the value of a plain property of that name, which nobody watches, or is vacant. */
-static void mal_gc_verify_kept_slots(const MalObject *object) {
+static MAL_RARELY_RUN void mal_gc_verify_kept_slots(const MalObject *object) {
     const u32 kept = object->storage_kind == MAL_OBJECT_DEFERRED ? 0 : mal_object_kept_slots(object);
     if (kept == 0) return;
     const MalShape *shape = mal_object_shape(object);
@@ -3458,7 +3458,7 @@ static void mal_gc_verify_kept_slots(const MalObject *object) {
     }
 }
 
-static void mal_gc_verify_cell(MalHeapHeader *cell) {
+static MAL_RARELY_RUN void mal_gc_verify_cell(MalHeapHeader *cell) {
     g_gc_verify_source = (i32) cell->type;
     if (cell->type == MAL_HEAP_OBJECT) {
         mal_gc_verify_spare_slots((const MalObject *) cell);

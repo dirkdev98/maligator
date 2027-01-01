@@ -3165,7 +3165,7 @@ static bool mal_poc_tells_changes(const MalObject *object) {
     }
 }
 
-static __attribute__((noinline)) void mal_poc_learn_fixed(
+static MAL_RARELY_RUN void mal_poc_learn_fixed(
     MalValue object, MalValue value, MalPocSite *site, const void *entry
 ) {
     MalPocSite *row = site + 1;
@@ -3682,6 +3682,12 @@ static inline bool mal_poc_defines_in_shape(const MalObject *object) {
         !mal_object_has_public_overflow(object);
 }
 
+/** A field with a type stays out of the row, since its stores have to look at that. */
+static inline void mal_poc_note_plain_field(MalInlineCache *cache, const MalShape *shape, const MalShapeProp *property) {
+    if (!property->typed)
+        *cache = (MalInlineCache) {.shape = shape, .slot = property->slot, .mode = MAL_IC_MODE_SHAPE};
+}
+
 /** Remembers what defining `key` did to an object that had the shape `before`. */
 static void mal_poc_note_define(
     MalVm *vm, MalObject *object, MalShape *before, MalValue key_value, MalInlineCache *cache
@@ -3696,8 +3702,7 @@ static void mal_poc_note_define(
     if (property->attrs !=
         (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE)) return;
     if (after == before) {
-        if (!property->typed)
-            *cache = (MalInlineCache) {.shape = before, .slot = property->slot, .mode = MAL_IC_MODE_SHAPE};
+        mal_poc_note_plain_field(cache, before, property);
         return;
     }
     MalShapeAppendPlan plan;
@@ -3924,7 +3929,7 @@ static MalShape *mal_poc_shape_with_slot(MalVm *vm, MalShape *shape, const MalPo
 }
 
 /* The empty shape that keeps a slot for each of `count` names in order, or null for a throw. */
-static MalShape *mal_poc_shape_keeping(MalVm *vm, const MalPocName *const *names, u32 count) {
+static MAL_RARELY_RUN MalShape *mal_poc_shape_keeping(MalVm *vm, const MalPocName *const *names, u32 count) {
     MalShape *shape = mal_shape_root(&vm->heap);
     for (u32 slot = 0; slot < count && shape != nullptr; slot++)
         shape = mal_poc_shape_with_slot(vm, shape, names[slot]);
@@ -3933,7 +3938,7 @@ static MalShape *mal_poc_shape_keeping(MalVm *vm, const MalPocName *const *names
 
 /* The same for a literal whose object has its fields where the compiler wants them. All its
  * entries are data under different names, none of which is an array index. */
-static MalShape *mal_poc_resolve_kept_literal(
+static MAL_RARELY_RUN MalShape *mal_poc_resolve_kept_literal(
     MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state
 ) {
     const MalPocName *names[UINT8_MAX + 1];
@@ -3966,7 +3971,7 @@ static MalShape *mal_poc_resolve_kept_literal(
     return mal_poc_keep_literal_shape(state, shape);
 }
 
-static __attribute__((noinline)) MalShape *mal_poc_resolve_literal_shape(
+static MAL_RARELY_RUN MalShape *mal_poc_resolve_literal_shape(
     MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state
 ) {
     MalShape *root = mal_shape_root(&vm->heap);
@@ -4055,6 +4060,12 @@ static __attribute__((noinline)) MalValue mal_poc_object_new_by_definition(
     return object;
 }
 
+static MalValue mal_poc_object_new_shaped(MalVm *vm, MalShape *shape, const MalValue *values, u32 count) {
+    const MalValue made = mal_vm_create_object_shaped(vm, shape, values, count);
+    if (mal_value_is_object(made)) mal_object_check_types(mal_value_to_object(made));
+    return made;
+}
+
 /** The slots of the first objects of an empty literal, and what those of another have besides. */
 #define MAL_POC_FIRST_EMPTY_SLOTS 40
 #define MAL_POC_FIRST_MORE_SLOTS 8
@@ -4079,11 +4090,7 @@ static __attribute__((noinline)) MalValue mal_poc_object_new_with_room(
     } else {
         if (room->slots > slots) slots = room->slots;
         else mal_poc_publish_literal(literal, state);
-        if (slots == count && count != 0) {
-            const MalValue made = mal_vm_create_object_shaped(vm, shape, values, count);
-            if (mal_value_is_object(made)) mal_object_check_types(mal_value_to_object(made));
-            return made;
-        }
+        if (slots == count && count != 0) return mal_poc_object_new_shaped(vm, shape, values, count);
         object = count == 0
             ? mal_object_try_new_reserved(&vm->heap, prototype, (u8) slots)
             : mal_object_try_new_shaped_reserved(
@@ -8844,7 +8851,7 @@ static inline bool mal_poc_layout_serves(const MalFunctionObject *constructor, c
  * never has a record of its own fields in its cell, so its shape word says where they are.
  * Once nothing is left to learn, the constructor alone tells it until that changes.
  */
-static __attribute__((noinline)) void mal_poc_layout_meets(
+static MAL_RARELY_RUN void mal_poc_layout_meets(
     MalVm *vm, MalFunctionObject *constructor, MalPocLayout *layout
 ) {
     MalObject *object = &constructor->object;
@@ -8922,7 +8929,7 @@ MalValue mal_poc_keep_slots(MalVm *vm, MalValue value, const MalPocPlacement *pl
  * for one that isn't what the compiler expects of the parent: none of its code looks for the
  * layout of that.
  */
-static MalShape *mal_poc_shape_keeping_more(MalVm *vm, const MalShape *shape, const MalPocPlacement *placement) {
+static MAL_RARELY_RUN MalShape *mal_poc_shape_keeping_more(MalVm *vm, const MalShape *shape, const MalPocPlacement *placement) {
     MalShape *next = shape->tree_root;
     if (next == nullptr || shape->slot_end != next->slot_end ||
         next->slot_end + (u32) placement->count - 1 > MAL_SHAPE_ORDINARY_SLOTS) return nullptr;
@@ -8963,7 +8970,7 @@ static const MalShape *mal_poc_shape_after(
     return present ? shape : nullptr;
 }
 
-static void mal_poc_learn_layout(
+static MAL_RARELY_RUN void mal_poc_learn_layout(
     MalVm *vm, MalValue constructor, MalPocLayout *layout, const MalPocSite *defined,
     const MalPocSite *assigned, int32_t counts
 ) {
@@ -9027,7 +9034,7 @@ void mal_poc_learn_instance(
     mal_poc_learn_layout(vm, constructor, layout, defined, assigned, counts);
 }
 
-bool mal_poc_learn_fields(
+MAL_RARELY_RUN bool mal_poc_learn_fields(
     MalVm *vm, MalValue value, MalPocSite *row, const uint64_t *start,
     const MalPocSite *assigned, int32_t counts
 ) {
