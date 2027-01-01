@@ -81,6 +81,7 @@ for (const [bytes, ops] of [
 			Op.Layout,
 			Op.MethodHeld,
 			Op.HeldMethod,
+			Op.ProvenRead,
 		],
 	],
 	[64, [Op.BuiltinCall, Op.Fields]],

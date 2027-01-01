@@ -1018,6 +1018,7 @@ const GIVES_BOXED: ReadonlySet<number> = new Set<number>([
 	Op.ClosureRead,
 	Op.ModuleRead,
 	Op.FieldRead,
+	Op.ProvenRead,
 	Op.Runtime,
 ]);
 
@@ -1464,6 +1465,7 @@ for (const op of [
 	Op.NextPoll,
 	Op.Cell,
 	Op.Layout,
+	Op.ProvenRead,
 ])
 	CALLS_NOTHING[op] = 1;
 
@@ -12920,6 +12922,30 @@ function encode<Relocation>(
 				});
 				return;
 			}
+			case Op.ProvenRead: {
+				const at = locationOf(index);
+				const to = at >= 0 && at < DOUBLE_BASE ? at : ROW;
+				if (ir.op[a] !== Op.Layout) {
+					asm.constant64(to, Value.empty);
+					resultBoxed(index, to);
+					return;
+				}
+				const isKept = isKeptLayout(ir.names[ir.b[a]!]!);
+				const { cell, miss, isFirst } = isKept
+					? { cell: readBoxed(a, CELL), miss: asm.label(), isFirst: false }
+					: openProven(a);
+				const done = asm.label();
+				asm.load64(to, cell, provenField(a, ir.names[b]!));
+				if (isKept) asm.branchZero64(to, true, miss);
+				asm.bind(done);
+				resultBoxed(index, to);
+				laterAt(miss, () => {
+					if (isFirst) endProof(a);
+					asm.constant64(to, Value.empty);
+					asm.jump(done);
+				});
+				return;
+			}
 			case Op.SiteTurn: {
 				const other = asm.label();
 				const known = asm.label();
@@ -13752,6 +13778,7 @@ function encode<Relocation>(
 			case Op.SiteKept:
 			case Op.MethodHeld:
 			case Op.HeldMethod:
+			case Op.ProvenRead:
 			case Op.MethodHome:
 			case Op.FieldSlot:
 			case Op.Fields:

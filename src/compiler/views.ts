@@ -103,7 +103,8 @@ export function placeOf(ir: FamilyIr, value: number): string | undefined {
 			return ir.callees[a]!.kind === "local"
 				? `${ViewPlace.cell}${cellSlot(ir.c[value]!)}`
 				: undefined;
-		case Op.GetNamed: {
+		case Op.GetNamed:
+		case Op.ProvenRead: {
 			const name = ir.names[ir.b[value]!]!;
 			return name === "length" ? undefined : ViewPlace.member + name;
 		}

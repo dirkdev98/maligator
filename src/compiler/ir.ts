@@ -554,6 +554,13 @@ export const Op = {
 	 * `CaptureRead` then reads it, which isn't among its operands.
 	 */
 	OwnCaptures: 123,
+	/**
+	 * a: an object, which a `Layout` can take the place of, b: an index into `names`. What
+	 * `object.name` is while that `Layout` finds the object to have the name as a field of plain
+	 * data that can be written, and the empty marker when it doesn't or when there is none. Runs
+	 * no code, so a guard before a loop can ask for what the loop reads.
+	 */
+	ProvenRead: 124,
 } as const;
 
 /** The turns of a loop between two polls where a `NextPoll` counts them: some microseconds. */
@@ -697,7 +704,7 @@ export const Receiver = {
 } as const;
 
 /** The highest operation code. */
-export const LAST_OP = Op.OwnCaptures;
+export const LAST_OP = Op.ProvenRead;
 
 export const Suspension = {
 	await: 0,
@@ -1209,6 +1216,7 @@ export const TRAITS = (() => {
 		Op.SiteKept,
 		Op.MethodHeld,
 		Op.HeldMethod,
+		Op.ProvenRead,
 		Op.MethodHome,
 		Op.NextPoll,
 		Op.Cell,
@@ -1602,6 +1610,7 @@ export const OPERAND_SHAPE = (() => {
 		Op.SiteTurn,
 		Op.MethodHeld,
 		Op.HeldMethod,
+		Op.ProvenRead,
 	])
 		shape[op] = A;
 	shape[Op.Closure] = shape[Op.IsCallee] = B;
@@ -1676,6 +1685,11 @@ export function guardedObject(ir: FamilyIr, index: number): number {
 	return ir.operands[ir.b[index]!]!;
 }
 
+/** Whether an operation is an assignment to a property by its name. */
+export function isStore(op: number): boolean {
+	return op === Op.SetNamed || op === Op.SetNamedSloppy;
+}
+
 /**
  * Whether an operation is a named access that starts at the shape of its object, so that it
  * can have a `Cell` for that. The length is that of a string or an Array first, and a read
@@ -1686,7 +1700,7 @@ export function takesCell(
 	index: number,
 ): boolean {
 	const op = ir.op[index];
-	if (op === Op.SetNamed || op === Op.SetNamedSloppy || op === Op.Layout) return true;
+	if (isStore(op!) || op === Op.Layout || op === Op.ProvenRead) return true;
 	return op === Op.GetNamed && ir.c[index] === 0 && ir.names[ir.b[index]!] !== "length";
 }
 
@@ -2672,6 +2686,7 @@ export const CENSUS_CLASSES = (() => {
 				Op.KeptRead,
 				Op.MethodRead,
 				Op.AccessorRead,
+				Op.ProvenRead,
 			],
 		],
 		[FamilyFlag.namedWrites, [Op.SetNamed, Op.SetNamedSloppy, Op.FieldWrite]],

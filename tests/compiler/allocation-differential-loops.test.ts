@@ -1082,6 +1082,157 @@ return [search([1, 2, 3], 2), search(["1", 2, 3], 2), search([5], 2), search([0.
 	},
 );
 
+/** A scanner whose loop runs code of the program for a `!`, and for whatever `like` asks. */
+const SCANNER = `
+const words = "ab cd\\nef! gh ".repeat(n + 1)
+let each = () => {}
+class Scanner {
+  constructor(text, pos = 0) { this.text = text; this.pos = pos; this.lines = 0; this.state = { pos, last: 0 } }
+  isBlank(unit) { return unit === 32 }
+  words() {
+    const start = this.pos
+    while (this.pos < this.text.length) {
+      const unit = this.text.charCodeAt(this.pos)
+      if (unit === 10) this.lines++
+      else if (unit === 33) each(this)
+      else if (this.isBlank(unit) && this.lines > n) break
+      this.pos++
+    }
+    return [start, text(this.pos), this.lines]
+  }
+  nested() {
+    while (this.state.pos < this.text.length) {
+      const unit = this.text.charCodeAt(this.state.pos)
+      if (unit === 33) break
+      this.state.last = unit
+      ++this.state.pos
+    }
+    return [text(this.state.pos), this.state.last]
+  }
+}
+const show = (scanner) => [scanner.words(), scanner.words(), scanner.nested(), scanner.nested(), Object.keys(scanner).join()]
+const plain = show(new Scanner(words))
+`;
+
+describe.skipIf(!buildsNative)("a loop that scans with the fields of an object", () => {
+	const scans = (cases: Readonly<Record<string, string>>) =>
+		agrees(
+			Object.fromEntries(
+				Object.entries(cases).map(([name, source]) => [name, SCANNER + source]),
+			),
+		);
+
+	test(
+		"code that a turn runs finds the fields and changes them",
+		scans({
+			"it reads and moves on": `
+each = (scanner) => { seen.push(scanner.pos, scanner.lines); scanner.pos += 2; scanner.lines = 0 }
+return [plain, show(new Scanner(words))]`,
+			"it throws": `
+const scanner = new Scanner(words)
+each = () => { throw new Error("at " + scanner.pos) }
+try { scanner.words() } catch (error) { seen.push(error.message) }
+return [scanner.pos, scanner.lines]`,
+			"it gives the scanner another text, state and method": `
+const scanner = new Scanner(words)
+each = (it) => {
+  it.text = it.text.slice(3); it.state = { pos: 1, last: it.pos }
+  it.isBlank = (unit) => (seen.push(unit), unit === 97)
+}
+return [show(scanner), show(scanner)]`,
+			"it puts another method on the prototype": `
+const { isBlank } = Scanner.prototype
+each = () => { Scanner.prototype.isBlank = (unit) => (seen.push(unit), unit === 97) }
+const found = show(new Scanner(words))
+Scanner.prototype.isBlank = isBlank
+return [found, show(new Scanner(words))]`,
+			"it puts an accessor in the place of the position": `
+each = (it) => {
+  let pos = it.pos
+  Object.defineProperty(it, "pos", { get: () => pos, set: (next) => { seen.push(next); pos = next + 1 } })
+}
+return show(new Scanner(words))`,
+		}),
+		360_000,
+	);
+
+	test(
+		"an object that is not like the others is read and stored as it says",
+		scans({
+			"it is frozen": `
+const scanner = Object.freeze(new Scanner(words, 1))
+return show(scanner)`,
+			"its position can't be written": `
+const scanner = new Scanner(words)
+Object.defineProperty(scanner, "pos", { writable: false })
+return show(scanner)`,
+			"it is a Proxy": `
+const log = (name) => (...rest) => { seen.push(name + " " + String(rest[1])); return Reflect[name](...rest) }
+return Scanner.prototype.words.call(new Proxy(new Scanner("a b\\n!c", 1), { get: log("get"), set: log("set") }))`,
+			"it has its fields in another order, or lacks one": `
+const other = Object.setPrototypeOf({ lines: 1, pos: 2, text: words, state: { last: 1, pos: 3 } }, Scanner.prototype)
+const without = new Scanner(words)
+delete without.lines
+const inherits = Object.create(new Scanner(words, 1))
+return [show(other), show(without), show(inherits), show(Object.getPrototypeOf(inherits))]`,
+			"its text is no string": `
+const like = { length: 9, at: 0, charCodeAt(at) { seen.push(at); return at === 4 ? 10 : 33 } }
+return [show(new Scanner(like)), show(new Scanner(Object(words)))]`,
+		}),
+		360_000,
+	);
+
+	test(
+		"a position is what it was, whatever its kind",
+		scans({
+			"it has a fraction, is -0 or is no Number": `
+return [0.5, -0, -1.5, NaN, "1", "x", null, undefined, true, 1n, words.length, Infinity, { valueOf: () => 1 }]
+  .map((pos) => { try { return String(show(new Scanner(words, pos))) } catch (error) { return error.name } })`,
+			"it outgrows an int32": `
+class Counter {
+  constructor(place, end, text) { this.place = place; this.end = end; this.turns = 0; this.text = text }
+  run() { while (this.place < this.end) { this.turns += this.text.charCodeAt(this.place & 1); this.place++ } return [this.place, this.turns] }
+}
+const top = 2 ** 31
+return [[top - 3, top + n], [-3, n], [2 ** 53 - 2, 2 ** 53], [0.5, n], [-0, n]].map(([at, end]) => new Counter(at, end, words).run())`,
+		}),
+		360_000,
+	);
+
+	test(
+		"two names of one object give one field",
+		scans({
+			"an object that has itself in a field": `
+class Pair {
+  constructor(text) { this.text = text; this.place = 0; this.other = this }
+  skip() {
+    let sum = 0
+    while (this.place < this.text.length) {
+      sum += this.text.charCodeAt(this.place)
+      this.place++
+      if (this.other.place < this.other.text.length) this.other.place += 2
+      sum += this.place
+    }
+    return [sum, this.place, this.other.place]
+  }
+}
+const apart = new Pair(words)
+apart.other = new Pair(words)
+return [new Pair(words).skip(), apart.skip()]`,
+			"a field that gets another object": `
+class List {
+  constructor(count) { this.node = undefined; this.left = count; this.sum = 0; for (let i = 0; i < count; i++) this.node = { next: this.node, value: i } }
+  run() {
+    while (this.node !== undefined) { this.sum += this.node.value | 0; this.node = this.node.next; this.left-- }
+    return [this.sum, this.left]
+  }
+}
+return [new List(n).run(), new List(3).run()]`,
+		}),
+		360_000,
+	);
+});
+
 describe.skipIf(!buildsNative)("regional register homes", () => {
 	test("keeps live state through nested exits, misses and generator resumption", () => {
 		const loops = Object.fromEntries(

@@ -8,6 +8,7 @@ import {
 	hasLoop,
 	isClosedLayout,
 	isConstant,
+	isStore,
 	KEPT,
 	layoutNames,
 	layoutText,
@@ -157,7 +158,7 @@ export function proveLayouts(
 		const value = ir.a[index]!;
 		if (isConstructor && isOnInstance(ir, value)) continue;
 		// A store into an object that is new here gives it the field.
-		if (ir.op[index] !== Op.GetNamed && isNew(ir, value)) continue;
+		if (isStore(ir.op[index]!) && isNew(ir, value)) continue;
 		if (!mayHaveLayout(ir, value)) continue;
 		const key = ir.op[value] === Op.This ? RECEIVER : value;
 		const known = accesses.get(key);
@@ -200,7 +201,7 @@ export function proveLayouts(
 	for (const [key, every] of accesses) {
 		const isPassed = key === RECEIVER && receives !== undefined;
 		const type = typeOf(key);
-		const stores = every.some((access) => ir.op[access] !== Op.GetNamed);
+		const stores = every.some((access) => isStore(ir.op[access]!));
 		const asking = calls.get(key) ?? [];
 		let fewest =
 			type !== undefined && asking.length > 0
@@ -225,16 +226,11 @@ export function proveLayouts(
 		const found = all.filter(
 			(access) =>
 				slots.has(nameOf(access)) &&
-				(!teaches.has(access) ||
-					(ir.op[access] !== Op.GetNamed && fields.has(nameOf(access)))),
+				(!teaches.has(access) || (isStore(ir.op[access]!) && fields.has(nameOf(access)))),
 		);
 		if (stores && !isPassed && type === undefined) {
 			// No site remembers a field with a type, so a store to one always pays for a look.
-			if (
-				!found.some(
-					(access) => ir.op[access] !== Op.GetNamed && fields.has(nameOf(access)),
-				)
-			)
+			if (!found.some((access) => isStore(ir.op[access]!) && fields.has(nameOf(access))))
 				fewest = least;
 		}
 		if (found.length < fewest) continue;
@@ -306,11 +302,11 @@ export function proveLayouts(
 					key === RECEIVER ||
 					inside.some((access) => !takesCell(ir, access)) ||
 					(isClosed &&
-						inside.some((access) => typed.has(access) || ir.op[access] !== Op.GetNamed));
+						inside.some((access) => typed.has(access) || isStore(ir.op[access]!)));
 				const stored = inside.filter(
 					(access) =>
 						takesCell(ir, access) &&
-						ir.op[access] !== Op.GetNamed &&
+						isStore(ir.op[access]!) &&
 						writesBy(whole, nameOf(access)),
 				);
 				const asked = isWhole

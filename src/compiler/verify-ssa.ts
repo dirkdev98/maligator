@@ -431,6 +431,7 @@ const TABLE_OF_B = tableColumn([
 			Op.SiteGetter,
 			Op.SiteTurn,
 			Op.SiteKept,
+			Op.ProvenRead,
 		],
 	],
 ]);

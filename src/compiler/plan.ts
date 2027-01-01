@@ -60,6 +60,7 @@ import type { ConstantValue } from "./folding.ts";
 import { prepareGeneratorConsumers } from "./generator-consumers.ts";
 import { COMMONJS_WRAPPER, familySymbol, MODULE_BODY } from "./graph.ts";
 import type { ModuleRole } from "./graph.ts";
+import { holdFieldsInLoops } from "./held-fields.ts";
 import { prepareFreshEdges } from "./initializers/fresh-edge.ts";
 import { keepFieldsInLoops } from "./instance-loops.ts";
 import {
@@ -489,6 +490,8 @@ function planPreparedFamily(
 	if (!keepLoops) {
 		const copied = keepFieldsInLoops(ir);
 		if (copied !== ir) ir = optimize(copied, { revisits });
+		const held = holdFieldsInLoops(ir, inputs.layouts ?? []);
+		if (held !== ir) ir = optimize(held, { revisits });
 	}
 	if (!suspends) ir = withVersions(ir, afterCalls);
 	const beforeObjects = ir;

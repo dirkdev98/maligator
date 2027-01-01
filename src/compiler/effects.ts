@@ -103,6 +103,7 @@ const OPERATIONS = (() => {
 		Op.HeldMethod,
 		Op.MethodHome,
 		Op.Layout,
+		Op.ProvenRead,
 	])
 		effects[op] = Effect.reads;
 	// It counts, so each goes with the access behind it.
@@ -221,6 +222,7 @@ const OPERATIONS = (() => {
 				Op.KeptRead,
 				Op.MethodRead,
 				Op.GuessNumber,
+				Op.ProvenRead,
 			],
 		],
 		[Type.object | Type.undefined, [Op.SiteMethod, Op.SiteGetter]],
