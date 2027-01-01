@@ -130,10 +130,9 @@ typedef struct MalPerfStats {
 
     u64 regexp_exec_calls;
     u64 regexp_fast_exec_calls;
-    u64 regexp_ascii_exec_calls;
-    u64 regexp_ascii_cache_hits;
-    u64 regexp_ascii_cache_fills;
-    u64 regexp_utf16_exec_calls;
+    u64 regexp_subject_cache_hits;
+    u64 regexp_subject_cache_fills;
+    u64 regexp_general_exec_calls;
     u64 regexp_latin1_exec_calls;
 
     u64 intrinsic_ascii_calls;

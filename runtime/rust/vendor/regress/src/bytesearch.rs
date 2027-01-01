@@ -220,6 +220,25 @@ pub fn find_byte(bits: &[u8; 32], member: bool, bytes: &[u8]) -> Option<usize> {
     rest.iter().position(|&b| found(b)).map(|at| at + 1)
 }
 
+/// The index of the first of `units` whose bit in `bits` is set, where a unit past a byte
+/// has the bit of 255.
+#[inline(always)]
+pub fn find_unit(bits: &[u8; 32], units: &[u16]) -> Option<usize> {
+    let found = |unit: u16| {
+        let byte = unit.min(255);
+        bits[usize::from(byte >> 3)] >> (byte & 7) & 1 != 0
+    };
+    let (&first, rest) = units.split_first()?;
+    if found(first) {
+        return Some(0);
+    }
+    #[cfg(all(target_arch = "aarch64", not(feature = "prohibit-unsafe")))]
+    if units.len() >= 8 {
+        return neon::find_unit(bits, units);
+    }
+    rest.iter().position(|&unit| found(unit)).map(|at| at + 1)
+}
+
 #[cfg(all(target_arch = "aarch64", not(feature = "prohibit-unsafe")))]
 mod neon {
     use core::arch::aarch64::*;
@@ -266,6 +285,34 @@ mod neon {
                 }
                 at = from + 16;
                 if at == bytes.len() {
+                    return None;
+                }
+            }
+        }
+    }
+
+    /// `find_unit` for at least eight units, which narrow to one vector of bytes.
+    #[inline(always)]
+    pub(super) fn find_unit(bits: &[u8; 32], units: &[u16]) -> Option<usize> {
+        const BIT: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+        assert!(units.len() >= 8);
+        // SAFETY: every load reads within `bits`, `BIT` or `units`, and the target always
+        // has these instructions.
+        unsafe {
+            let rows = vld1q_u8_x2(bits.as_ptr());
+            let bit = vld1q_u8(BIT.as_ptr());
+            let mut at = 0;
+            loop {
+                let from = at.min(units.len() - 8);
+                let text = vqmovn_u16(vld1q_u16(units.as_ptr().add(from)));
+                let row = vqtbl2_u8(rows, vshr_n_u8::<3>(text));
+                let own = vqtbl1_u8(bit, vand_u8(text, vdup_n_u8(7)));
+                let found = vget_lane_u64::<0>(vreinterpret_u64_u8(vtst_u8(row, own)));
+                if found != 0 {
+                    return Some(from + found.trailing_zeros() as usize / 8);
+                }
+                at = from + 8;
+                if at == units.len() {
                     return None;
                 }
             }

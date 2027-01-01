@@ -1,15 +1,13 @@
 use crate::classicalbacktrack;
-pub use crate::classicalbacktrack::AsciiScratch;
 #[cfg(feature = "utf16")]
 pub use crate::classicalbacktrack::WideScratch;
 use crate::emit;
 use crate::exec;
 use crate::indexing;
-use crate::insn::{CompiledRegex, StartPredicate};
+use crate::insn::CompiledRegex;
 use crate::ir;
 use crate::optimizer;
 use crate::parse;
-use crate::quickcheck::NO_QUICK_CHECK;
 use crate::types::{GroupNames, MAX_CAPTURE_GROUPS};
 
 #[cfg(feature = "utf16")]
@@ -542,43 +540,7 @@ impl Regex {
         self.cr.groups as usize
     }
 
-    /// Search ASCII `text` from `start`, attempting only that position with
-    /// `at_start_only`. A match writes its range and each group's into `slots` as
-    /// pairs of offsets, -1 for a group that did not participate. `scratch` keeps at
-    /// most `maximum` bytes of capacity for the next search.
-    pub fn search_ascii(
-        &self,
-        text: &str,
-        start: usize,
-        at_start_only: bool,
-        scratch: &mut AsciiScratch,
-        maximum: usize,
-        slots: &mut [i32],
-    ) -> bool {
-        use crate::indexing::InputIndexer;
-        if self.rejects_terminal_latin1(text.as_bytes()) {
-            return false;
-        }
-        let input = indexing::AsciiInput::new(text, self.cr.flags.unicode);
-        let matcher = MatchAttempter::with_scratch(
-            &self.cr,
-            input.left_end(),
-            core::mem::take(scratch).bind(),
-        );
-        let mut executor =
-            classicalbacktrack::BacktrackExecutor::new(input, matcher, at_start_only);
-        let found = executor.search_into(start, slots);
-        *scratch = AsciiScratch::from_bound(executor.into_scratch(), maximum);
-        found
-    }
-
     /// Whether a required literal at absolute end of input rules out this match.
-    #[inline]
-    pub fn rejects_terminal_latin1(&self, text: &[u8]) -> bool {
-        !text.ends_with(&self.cr.end_literal)
-    }
-
-    /// `rejects_terminal_latin1` for UTF-16 code units.
     #[cfg(feature = "utf16")]
     #[inline]
     pub fn rejects_terminal_utf16(&self, text: &[u16]) -> bool {
@@ -590,7 +552,10 @@ impl Regex {
                 .all(|(&unit, &byte)| unit == u16::from(byte))
     }
 
-    /// `search_ascii` for UTF-16 code units, read as code points in Unicode mode.
+    /// Searches `text`, read as code points in Unicode mode, from `start`, attempting only
+    /// that position with `at_start_only`. A match writes its range and each group's into
+    /// `slots` as pairs of offsets, -1 for a group that did not participate. `scratch` keeps
+    /// at most `maximum` bytes of capacity for the next search.
     #[cfg(feature = "utf16")]
     pub fn search_utf16(
         &self,
@@ -637,70 +602,6 @@ impl Regex {
         let found = executor.search_into(start, slots);
         *scratch = WideScratch::from_bound(executor.into_scratch(), maximum);
         found
-    }
-
-    /// Whether a search of Latin-1 code units from `start` certainly finds no
-    /// match. A false answer means the search must run.
-    ///
-    /// Only a search that tries a single position can be ruled out: one with
-    /// `at_start_only`, or one for a pattern whose every match starts at the
-    /// start of the subject. Such a search fails past the start of an anchored
-    /// pattern, and wherever the first characters rule out the whole program,
-    /// without building a matcher.
-    pub fn rejects_search_latin1(&self, text: &[u8], start: usize, at_start_only: bool) -> bool {
-        self.rejects_single_start(start, at_start_only, || {
-            (
-                text.get(start).map(|&b| u32::from(b)),
-                text.get(start + 1).map(|&b| u32::from(b)),
-            )
-        })
-    }
-
-    /// `rejects_search_latin1` for UTF-16 code units, read as code points in
-    /// Unicode mode.
-    #[cfg(feature = "utf16")]
-    pub fn rejects_search_utf16(&self, text: &[u16], start: usize, at_start_only: bool) -> bool {
-        let unicode = self.cr.flags.unicode;
-        self.rejects_single_start(start, at_start_only, || {
-            // A code point and the offset after it.
-            let next = |at: usize| -> Option<(u32, usize)> {
-                let unit = u32::from(*text.get(at)?);
-                if unicode && (0xD800..=0xDBFF).contains(&unit) {
-                    if let Some(&low) = text.get(at + 1) {
-                        if (0xDC00..=0xDFFF).contains(&low) {
-                            let cp = 0x10000 + ((unit - 0xD800) << 10) + (u32::from(low) - 0xDC00);
-                            return Some((cp, at + 2));
-                        }
-                    }
-                }
-                Some((unit, at + 1))
-            };
-            match next(start) {
-                Some((first, after)) => (Some(first), next(after).map(|(second, _)| second)),
-                None => (None, None),
-            }
-        })
-    }
-
-    fn rejects_single_start(
-        &self,
-        start: usize,
-        at_start_only: bool,
-        chars: impl FnOnce() -> (Option<u32>, Option<u32>),
-    ) -> bool {
-        let anchored = matches!(self.cr.start_pred, StartPredicate::StartAnchored);
-        if !anchored && !at_start_only {
-            return false;
-        }
-        // A non-multiline `^` begins every match, which only position 0 satisfies.
-        if anchored && start != 0 {
-            return true;
-        }
-        if self.cr.start_check == NO_QUICK_CHECK {
-            return false;
-        }
-        let (first, second) = chars();
-        !self.cr.quick_checks[self.cr.start_check as usize].admits_chars(first, || second)
     }
 
     /// Returns an iterator for matches found in 'text' starting at index `start`.

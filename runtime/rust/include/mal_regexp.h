@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 /* Bump with regexp.rs when the ownership or execution contract changes. */
-#define MAL_REGEXP_ABI_VERSION 18u
+#define MAL_REGEXP_ABI_VERSION 20u
 
 /* Returns the ABI version compiled into the linked archive. */
 uint32_t mal_regexp_abi_version(void);
@@ -40,13 +40,12 @@ uint32_t mal_regexp_abi_version(void);
 #define MAL_REGEXP_FLAG_UNICODE_SETS (1u << 4) /* v */
 #define MAL_REGEXP_FLAG_STICKY       (1u << 5) /* y */
 
-/* Execution-path flags written by mal_regexp_exec. */
-#define MAL_REGEXP_EXEC_ASCII       (1u << 0)
-#define MAL_REGEXP_EXEC_CACHE_HIT   (1u << 1)
-#define MAL_REGEXP_EXEC_CACHE_FILL  (1u << 2)
-#define MAL_REGEXP_EXEC_NON_ASCII   (1u << 3)
-#define MAL_REGEXP_EXEC_FAST        (1u << 4)
-#define MAL_REGEXP_EXEC_LATIN1      (1u << 5)
+/* How mal_regexp_exec ran: without the general program, on Latin-1 units, and with the
+ * UTF-16 form of such a subject kept from an earlier search or made by this one. */
+#define MAL_REGEXP_EXEC_FAST        (1u << 0)
+#define MAL_REGEXP_EXEC_LATIN1      (1u << 1)
+#define MAL_REGEXP_EXEC_CACHE_HIT   (1u << 2)
+#define MAL_REGEXP_EXEC_CACHE_FILL  (1u << 3)
 
 /* Compile `pattern` (UTF-16) with `flags`. Returns an opaque handle the caller
  * owns one reference to, or NULL when the pattern is invalid: the C side throws a
@@ -74,58 +73,51 @@ size_t mal_regexp_release(void *handle);
 int64_t mal_regexp_scratch_delta(void *handle);
 
 /* Execute `handle` against `subject` (UTF-16) starting at code-unit index
- * `start`. `subject_identity` is the owning immutable MalString cell; the heap
- * identity/epoch pair prevents stale cache hits after an address is reclaimed.
- * Returns the capture-group count (>= 1, including group 0) on a match,
+ * `start`. Returns the capture-group count (>= 1, including group 0) on a match,
  * 0 on no match, -1 on error. On a match, writes (start,end) code-unit index
  * pairs for groups 0..N into caps_out (2 int32 per group; -1,-1 for a group that
  * did not participate), up to caps_cap slots. If the return exceeds caps_cap/2
  * the buffer was too small: grow it and call mal_regexp_copy_captures without
  * re-matching. */
 int32_t mal_regexp_exec(void *handle, const uint16_t *subject, size_t subject_len,
-                        size_t start, const void *subject_identity,
-                        uint64_t heap_identity, uint32_t heap_epoch,
-                        int32_t *caps_out, int32_t caps_cap,
+                        size_t start, int32_t *caps_out, int32_t caps_cap,
                         uint32_t *execution_flags_out);
 
 /* mal_regexp_exec over compact Latin-1 bytes, one byte per UTF-16 code unit.
- * The subject string itself is never widened: ASCII text is matched in place
- * and other subjects through a widened copy cached for the same identity.
- * backing_identity identifies the immutable backing cell, and backing_offset
- * is the subject's first code unit within that cell. A flat subject uses its
- * own identity and offset zero. The two identities share the heap epoch. */
+ * Only the general program matches a widened copy, which is kept for the next search.
+ * `subject_identity` is the owning immutable MalString cell; the heap identity and
+ * epoch prevent a stale hit after an address is reclaimed. */
 int32_t mal_regexp_exec_latin1(void *handle, const uint8_t *subject, size_t subject_len,
                                size_t start, const void *subject_identity,
-                               const void *backing_identity, size_t backing_offset,
                                uint64_t heap_identity, uint32_t heap_epoch,
                                int32_t *caps_out, int32_t caps_cap,
                                uint32_t *execution_flags_out);
 
 /* The caller must run the general entry on this subject and start position. */
 #define MAL_REGEXP_EXEC_NO_FAST_PLAN (-2)
-/* Capture slots a fast entry may write: every allocation-free plan's groups fit. */
+/* Capture slots a fast entry may write. */
 #define MAL_REGEXP_FAST_CAPTURE_SLOTS 64
 
-/* mal_regexp_exec for a pattern's allocation-free plan only, from a `start` no
- * greater than subject_len, into MAL_REGEXP_FAST_CAPTURE_SLOTS slots. Returns the
- * group count, 0 on no match, or MAL_REGEXP_EXEC_NO_FAST_PLAN; the plan retains no
- * scratch and needs no subject identity. A trial whose greedy path fails may
- * decline even if the same pattern handled an earlier subject. A pattern without
- * a plan returns 0 when the engine rules out the only position its search tries. */
+/* mal_regexp_exec without the general program, from a `start` no greater than
+ * subject_len, into MAL_REGEXP_FAST_CAPTURE_SLOTS slots. Returns the group count, 0 on
+ * no match, or MAL_REGEXP_EXEC_NO_FAST_PLAN, and keeps no scratch. Nearly every pattern
+ * has such a matcher. In u or v mode it declines a subject once it meets a surrogate,
+ * also when the same pattern handled an earlier subject. */
 int32_t mal_regexp_exec_fast(void *handle, const uint16_t *subject, size_t subject_len,
                              size_t start, int32_t *caps_out);
 int32_t mal_regexp_exec_fast_latin1(void *handle, const uint8_t *subject,
                                     size_t subject_len, size_t start, int32_t *caps_out);
 
-/* True when a mandatory first byte is absent from the Latin-1 subject. */
+/* True when no byte of the Latin-1 subject can start a match, and false when that
+ * takes a search to find out. */
 bool mal_regexp_lacks_prefix_byte(const void *handle, const uint8_t *subject, size_t len);
 
-/* Collect nonoverlapping matches of an allocation-free, code-unit plan. Returns
- * its group count, or 0 without changing matcher state when no such plan exists.
+/* Collect nonoverlapping matches as the fast entries find them. Returns the group
+ * count, or 0 without changing matcher state when they decline the subject.
  * Writes complete capture rows into caps_out, reporting their slot count and
  * the number of matcher attempts. next_start resumes after the last row, or is
- * subject_len + 1 when exhausted. Empty matches advance one code unit; these
- * plans exclude Unicode mode. A buffer smaller than one row reports no progress.
+ * subject_len + 1 when exhausted. Empty matches advance as AdvanceStringIndex
+ * does. A buffer smaller than one row reports no progress.
  * No subject pointer or output storage is retained. */
 int32_t mal_regexp_collect_fast(void *handle, const void *subject, size_t subject_len,
                                 uint32_t latin1, size_t start,

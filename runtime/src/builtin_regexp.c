@@ -109,6 +109,8 @@ enum {
     REGEXP_COLLECTION_PATTERN = 128,
     REGEXP_COLLECTION_SUBJECT = 64,
     REGEXP_COLLECTION_SLOTS = 256,
+    // Matches from which a copy costs less than finding them again.
+    REGEXP_COLLECTION_MATCHES = 4,
 };
 
 // A formatter matches one pattern against the same format string in every call, and the
@@ -1189,8 +1191,8 @@ static void regexp_match_offsets_dispose(RegexpMatchOffsets *offsets) {
     if (offsets->pairs != offsets->inline_pairs) free(offsets->pairs);
 }
 
-// The backtracking engine, with its subject caches and retained scratch, for a
-// pattern without an allocation-free plan.
+// The backtracking engine, with its widened subject and retained scratch, for what the fast
+// entries decline.
 static __attribute__((noinline)) int32_t regexp_matcher_exec_general(
     MalVm *vm, MalRegExpObject *re, MalString *s, usize start, int32_t *caps, int32_t caps_cap
 ) {
@@ -1201,15 +1203,13 @@ static __attribute__((noinline)) int32_t regexp_matcher_exec_general(
     const MalRegExpEngine *engine = mal_regexp_require_engine();
     int32_t ngroups;
     if (subject.latin1) {
-        bool dependent = s->storage == MAL_STRING_STORAGE_DEPENDENT;
         ngroups = engine->exec_latin1(
             matcher, subject.latin1_units, length, start, s,
-            dependent ? s->parent : s, dependent ? s->slice_offset : 0,
             vm->heap.identity, vm->heap.epoch, caps, caps_cap, &execution_flags);
     } else {
         ngroups = engine->exec_utf16(
-            matcher, (const uint16_t *) subject.utf16_units, length, start, s,
-            vm->heap.identity, vm->heap.epoch, caps, caps_cap, &execution_flags);
+            matcher, (const uint16_t *) subject.utf16_units, length, start, caps, caps_cap,
+            &execution_flags);
     }
     if ((execution_flags & MAL_REGEXP_EXEC_FAST) == 0) {
         i64 scratch_delta = engine->scratch_delta(matcher);
@@ -1218,18 +1218,10 @@ static __attribute__((noinline)) int32_t regexp_matcher_exec_general(
     }
     MAL_PERF_COUNT(regexp_exec_calls);
     if ((execution_flags & MAL_REGEXP_EXEC_LATIN1) != 0) MAL_PERF_COUNT(regexp_latin1_exec_calls);
-    if ((execution_flags & MAL_REGEXP_EXEC_FAST) != 0) {
-        MAL_PERF_COUNT(regexp_fast_exec_calls);
-    } else if ((execution_flags & MAL_REGEXP_EXEC_ASCII) != 0) {
-        MAL_PERF_COUNT(regexp_ascii_exec_calls);
-        if ((execution_flags & MAL_REGEXP_EXEC_CACHE_HIT) != 0) {
-            MAL_PERF_COUNT(regexp_ascii_cache_hits);
-        } else if ((execution_flags & MAL_REGEXP_EXEC_CACHE_FILL) != 0) {
-            MAL_PERF_COUNT(regexp_ascii_cache_fills);
-        }
-    } else {
-        MAL_PERF_COUNT(regexp_utf16_exec_calls);
-    }
+    if ((execution_flags & MAL_REGEXP_EXEC_FAST) != 0) MAL_PERF_COUNT(regexp_fast_exec_calls);
+    else MAL_PERF_COUNT(regexp_general_exec_calls);
+    if ((execution_flags & MAL_REGEXP_EXEC_CACHE_HIT) != 0) MAL_PERF_COUNT(regexp_subject_cache_hits);
+    if ((execution_flags & MAL_REGEXP_EXEC_CACHE_FILL) != 0) MAL_PERF_COUNT(regexp_subject_cache_fills);
     if (ngroups < 0) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "regular expression execution failed");
     }
@@ -1262,9 +1254,8 @@ static __attribute__((noinline)) int32_t regexp_matcher_exec_other(
 
 // Runs the object's matcher from `start`, at most the subject's length: the group count with
 // the captures in `caps`, 0 without a match, or -1 with a pending throw. Inlined
-// because a fast plan's whole match can cost less than another call frame. A fast
-// plan takes neither the subject's identity nor scratch accounting, so its entry
-// gets only the units and its hit enters the plan walk with one call.
+// because a whole match can cost less than another call frame. The fast entry takes
+// neither the subject's identity nor scratch accounting.
 static inline __attribute__((always_inline)) int32_t regexp_matcher_exec(
     MalVm *vm, MalRegExpObject *re, MalString *s, usize start, int32_t *caps, int32_t caps_cap
 ) {
@@ -2371,8 +2362,6 @@ static bool regexp_canonical_collect_global(
     MalVm *vm, MalRegExpObject *re, MalValue rx, MalString *s, RegexpMatchOffsets *offsets
 ) {
     if (!regexp_set_last_index(vm, rx, 0)) return false;
-    int collected = regexp_collect_fast(vm, re, s, offsets);
-    if (collected != 0) return collected > 0;
     MalStringSegment pattern, subject;
     bool cacheable = re->source->length <= REGEXP_COLLECTION_PATTERN &&
         s->length <= REGEXP_COLLECTION_SUBJECT &&
@@ -2380,11 +2369,17 @@ static bool regexp_canonical_collect_global(
         mal_string_try_get_segment(s, 0, s->length, &subject) && subject.latin1;
     RegexpLegacyState *state = regexp_legacy_state(vm);
     if (cacheable && regexp_collection_cached(state, re->flag_bits, pattern, subject, offsets)) {
-        if (offsets->count > 0) {
-            regexp_legacy_update(vm, s,
-                offsets->pairs + offsets->count - 2 * (usize) offsets->groups, offsets->groups);
-        }
+        regexp_legacy_update(vm, s,
+            offsets->pairs + offsets->count - 2 * (usize) offsets->groups, offsets->groups);
         return true;
+    }
+    int collected = regexp_collect_fast(vm, re, s, offsets);
+    if (collected != 0) {
+        if (cacheable && collected > 0 &&
+            offsets->count >= 2 * REGEXP_COLLECTION_MATCHES * (usize) offsets->groups) {
+            regexp_remember_collection(state, re->flag_bits, pattern, subject, offsets);
+        }
+        return collected > 0;
     }
     bool sticky = (re->flag_bits & MAL_REGEXP_JS_STICKY) != 0;
     bool full_unicode = (re->flag_bits & (MAL_REGEXP_JS_UNICODE | MAL_REGEXP_JS_UNICODE_SETS)) != 0;
@@ -2424,7 +2419,6 @@ static bool regexp_canonical_collect_global(
         regexp_legacy_update(
             vm, s, offsets->pairs + offsets->count - 2 * (usize) offsets->groups, offsets->groups);
     }
-    if (ok && cacheable) regexp_remember_collection(state, re->flag_bits, pattern, subject, offsets);
     free(wide_caps);
     return ok;
 }
@@ -3317,10 +3311,9 @@ static MalValue regexp_proto_split(MalVm *vm, MalValue this_value, const MalValu
     }
     MalValue limit_value = arg_count >= 2 ? args[1] : mal_value_new_undefined();
 
-    // A limit that is not already a Number could run user code mid-algorithm. Unicode
-    // patterns take no code-unit fast plan, so their forward search steps over whole
-    // surrogate pairs from a code point boundary, as the sticky splitter's
-    // AdvanceStringIndex does.
+    // A limit that is not already a Number could run user code mid-algorithm. The forward
+    // search of a Unicode pattern steps over whole surrogate pairs from a code point
+    // boundary, as the sticky splitter's AdvanceStringIndex does.
     MalRegExpObject *canonical;
     if (regexp_canonical_instance(vm, this_value, &canonical) &&
         (mal_value_is_undefined(limit_value) || mal_ops_is_number(limit_value))) {

@@ -511,7 +511,6 @@ pub fn emit(n: &ir::Regex) -> CompiledRegex {
             start_run: None,
             quick_checks: Vec::new(),
             switches: Vec::new(),
-            start_check: NO_QUICK_CHECK,
         },
     };
     emitter.emit_node(&n.node);
