@@ -298,6 +298,22 @@ function variableOf(ir: FamilyIr, index: number): string | undefined {
 	return inContext ? `v${ir.operands[b]!} ${at}` : `${a} ${cellSlot(at)}`;
 }
 
+/**
+ * A move inside one array, as used by a swap. The original property key is kept where
+ * conversion could have run code, but a copy takes it for a Number.
+ */
+function movedElement(ir: FamilyIr, store: number): number {
+	if (ir.op[store] !== Op.SetElement) return -1;
+	const value = ir.c[store]!;
+	const read = ir.op[value] === Op.GuessNumber ? ir.a[value]! : value;
+	return ir.op[read] === Op.GetElement ? read : -1;
+}
+
+function numericKey(ir: FamilyIr, access: number): number {
+	const key = ir.b[access]!;
+	return ir.op[key] === Op.PropertyKey ? ir.b[key]! : key;
+}
+
 /** What an operation does with a property that an object may have as a field, or -1. */
 function fieldAccess(ir: FamilyIr, index: number): number {
 	if (isFieldRead(ir, index)) return FieldAccess.reads;
@@ -1029,7 +1045,15 @@ function chooseLoops(
 		const views = new Map<number, number>();
 		/** The fields, by name, that some operation in the loop takes for a Number. */
 		const numeric = new Set<number>();
-		let elementWrites: Set<number> | undefined;
+		let swaps: Set<number> | undefined;
+		let compared: Set<number> | undefined;
+		const ordersElementsOf = (index: number): number => {
+			if (!isRelational(ir.op[index]!)) return -1;
+			const [left, right] = [ir.a[index]!, ir.b[index]!];
+			if (ir.op[left] !== Op.GetElement || ir.op[right] !== Op.GetElement) return -1;
+			const receiver = firstOf(ir.a[left]!);
+			return receiver === firstOf(ir.a[right]!) ? receiver : -1;
+		};
 		/** The objects without an expected kind, which a loop that packs takes for bytes. */
 		const bytes = new Set<number>();
 		let packs = false;
@@ -1041,8 +1065,29 @@ function chooseLoops(
 				index++
 			) {
 				const op = ir.op[index]!;
-				if (op === Op.SetElement)
-					(elementWrites ??= new Set()).add(firstOf(ir.a[index]!));
+				const comparedWith = ordersElementsOf(index);
+				if (comparedWith >= 0) (compared ??= new Set()).add(comparedWith);
+				const moved = movedElement(ir, index);
+				if (moved >= 0) {
+					const receiver = firstOf(ir.a[index]!);
+					if (firstOf(ir.a[moved]!) === receiver && swaps?.has(receiver) !== true) {
+						const from = numericKey(ir, moved);
+						const to = numericKey(ir, index);
+						for (let other = index - 1; other >= ir.blockStart[block]!; other--) {
+							const read = movedElement(ir, other);
+							if (
+								read >= 0 &&
+								firstOf(ir.a[other]!) === receiver &&
+								firstOf(ir.a[read]!) === receiver &&
+								numericKey(ir, other) === from &&
+								numericKey(ir, read) === to
+							) {
+								(swaps ??= new Set()).add(receiver);
+								break;
+							}
+						}
+					}
+				}
 				if (!strangers && (op === Op.GetElement || op === Op.SetElement)) {
 					const expected = joinedView(ir, analysis.phis, ir.a[index]!);
 					if (expected < 0) bytes.add(firstOf(ir.a[index]!));
@@ -1286,7 +1331,12 @@ function chooseLoops(
 						if (op === Op.SetElement) {
 							// A dense read of the same key either found a slot or left the copy.
 							// A store that grows the array leaves the copy as well.
-							if (limit < 0 && receiver.kind === ARRAY_VIEW)
+							if (
+								limit < 0 &&
+								receiver.kind === ARRAY_VIEW &&
+								((swaps?.has(receiver.value) && compared?.has(receiver.value)) ||
+									!climbs(number, isInside))
+							)
 								for (const [read, earlier] of accesses)
 									if (
 										ir.op[read] === Op.GetElement &&
@@ -1418,12 +1468,7 @@ function chooseLoops(
 						isNumber(value) ||
 						(readsField(value) && numeric.has(ir.b[value]!)) ||
 						(readsVariable(ir, value) && holdsNumbers(value));
-					const ordersElements =
-						isRelational(op) &&
-						ir.op[a] === Op.GetElement &&
-						ir.op[b] === Op.GetElement &&
-						firstOf(ir.a[a]!) === firstOf(ir.a[b]!) &&
-						elementWrites?.has(firstOf(ir.a[a]!)) === true;
+					const ordersElements = swaps?.has(ordersElementsOf(index)) === true;
 					const saysSo =
 						ordersElements ||
 						isForNumbers(ir, index) ||
