@@ -6351,6 +6351,60 @@ static inline bool mal_ic_can_adopt_slot(MalValue key, const MalShape *shape, u3
     return mal_ic_key_is_stable_string(key) && !mal_layout_types_slot(shape, slot);
 }
 
+bool mal_vm_array_try_store_length(const MalVm *vm, MalValue object_value, MalValue key_value, MalValue value) {
+    if (!mal_value_is_heap_type(object_value, MAL_HEAP_ARRAY_OBJECT) ||
+        !mal_value_is_int32(value) || mal_value_to_i32(value) < 0 ||
+        key_value != mal_value_from_string(mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_LENGTH))) return false;
+    MalArrayObject *array = (MalArrayObject *) mal_value_to_heap(object_value);
+    // Configurable dense elements cannot block a shrink, so the write always succeeds.
+    if (!array->length_writable || array->dense_deopted ||
+        !array->dense_elements_configurable || array->object.is_prototype) return false;
+    mal_array_object_set_length(array, (u32) mal_value_to_i32(value));
+    return true;
+}
+
+/** Whether nothing from `at` up the chain has a property under a number, or answers for one in another way. */
+static bool mal_vm_chain_lacks_numbers(const MalObject *at) {
+    for (; at != nullptr; at = mal_object_prototype(at)) {
+        if (at->header.type != MAL_HEAP_OBJECT) return false;
+        const MalTable *table = mal_object_overflow(at);
+        if (table != nullptr && table->index_keys) return false;
+    }
+    return true;
+}
+
+bool mal_vm_object_try_read_number(const MalObject *object, u32 index, MalValue *out) {
+    const MalTable *table = mal_object_overflow(object);
+    if (table != nullptr && table->index_keys) {
+        const MalPropertyRead read = mal_property_read(table, mal_key_index(index));
+        *out = read.value;
+        if (read.kind == MAL_PROPERTY_READ_DATA) return true;
+        if (read.kind != MAL_PROPERTY_READ_MISSING) return false;
+    }
+    *out = MAL_VALUE_UNDEFINED;
+    return mal_vm_chain_lacks_numbers(mal_object_prototype(object));
+}
+
+bool mal_vm_object_try_store_number(MalObject *object, u32 index, MalValue value) {
+    if (object->primordial_locked || object->watched_method_proto || object->fast_elements_proto ||
+        mal_object_is_observed(object) || mal_object_is_process_environment(object)) return false;
+    const MalKey key = mal_key_index(index);
+    MalTable *table = mal_object_overflow(object);
+    if (table != nullptr && table->index_keys) {
+        const MalTableLookup own = mal_table_lookup(table, key);
+        if (own.present) {
+            if (!mal_vm_can_overwrite_data(mal_table_entry_property_flags(table, own.entry))) return false;
+            mal_table_entry_set_value(table, own.entry, value);
+            mal_gc_card(&object->header, value);
+            return true;
+        }
+    }
+    if (!object->extensible || !mal_vm_chain_lacks_numbers(mal_object_prototype(object))) return false;
+    const MalPropertyDesc desc = mal_intrinsic_data_desc(
+        value, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+    return mal_object_define_own(object, key, &desc) == MAL_DEFINE_OWN_APPLIED;
+}
+
 static __attribute__((noinline)) void mal_vm_op_store_property_ic_slow(
     MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict, MalInlineCache *ic
 ) {
@@ -6364,18 +6418,7 @@ static __attribute__((noinline)) void mal_vm_op_store_property_ic_slow(
         if (completion.kind != MAL_COMPLETION_NORMAL) vm->completion = completion;
         return;
     }
-    // Stacks truncate through `array.length = n`, the store arrays receive most often.
-    if (mal_value_is_heap_type(object_value, MAL_HEAP_ARRAY_OBJECT) &&
-        mal_value_is_int32(value) && mal_value_to_i32(value) >= 0 &&
-        key_value == mal_value_from_string(mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_LENGTH))) {
-        MalArrayObject *array = (MalArrayObject *) mal_value_to_heap(object_value);
-        // Configurable dense elements cannot block a shrink, so the write always succeeds.
-        if (array->length_writable && !array->dense_deopted &&
-            array->dense_elements_configurable && !array->object.is_prototype) {
-            mal_array_object_set_length(array, (u32) mal_value_to_i32(value));
-            return;
-        }
-    }
+    if (mal_vm_array_try_store_length(vm, object_value, key_value, value)) return;
     if (mal_vm_dictionary_try_overwrite(vm, object_value, key_value, value, ic)) return;
     MAL_PERF_COUNT(ic_store_fallbacks);
     if (!mal_vm_store_ic_receiver(object_value)) {

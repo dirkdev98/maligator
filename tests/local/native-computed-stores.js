@@ -272,4 +272,104 @@ expectValue(
 	"another prototype",
 );
 
+// Numbers name properties of plain objects as well, which live in a table.
+function readAt(object, index) {
+	return object[index];
+}
+const numbered = { base: "kept" };
+const base = { shared: 1 };
+const heir = Object.create(base);
+for (let i = 0; i < 40; i++) {
+	expectValue(readAt(numbered, i), undefined, "a number that isn't there");
+	store(numbered, i, { i });
+	store(numbered, i, { i: i + 1 });
+	expectValue(readAt(numbered, i).i, i + 1, "a number's value");
+	store(heir, i, i);
+	expectValue(readAt(heir, i), i, "a number on an heir");
+}
+expectValue(Object.keys(numbered).slice(-2).join(), "39,base", "numbers come first");
+base[100] = "inherited";
+expectValue(readAt(heir, 100), "inherited", "a number of the prototype");
+expectValue(readAt(heir, 101), undefined, "and one that it lacks");
+const numbersSet = [];
+Object.defineProperty(base, 50, {
+	get: () => "got",
+	set: (value) => numbersSet.push(value),
+});
+Object.defineProperty(base, 51, { value: "fixed" });
+function refuses(object, index) {
+	try {
+		store(object, index, "new");
+	} catch (error) {
+		return error instanceof TypeError;
+	}
+	return false;
+}
+store(heir, 50, "set");
+expectValue(numbersSet.join(), "set", "a setter under a number");
+expectValue(readAt(heir, 50), "got", "a getter under a number");
+expectValue(refuses(heir, 51), true, "a fixed number of the prototype");
+expectValue(Object.hasOwn(heir, 50) || Object.hasOwn(heir, 51), false, "and no own one");
+const closedNumbers = Object.preventExtensions({ 1: "one" });
+store(closedNumbers, 1, "changed");
+expectValue(closedNumbers[1], "changed", "a number in a closed object");
+expectValue(refuses(closedNumbers, 2), true, "no new number in a closed object");
+expectValue(refuses(Object.freeze({ 1: 1 }), 1), true, "no change of a frozen one");
+const trapped = [];
+const watched = Object.create(
+	new Proxy(
+		{},
+		{
+			get: (_, name) => "trap " + name,
+			set(_, name, value) {
+				trapped.push(name, value);
+				return true;
+			},
+		},
+	),
+);
+store(watched, 3, "seen");
+expectValue(trapped.join(), "3,seen", "a trap in the prototype sees a number");
+expectValue(readAt(watched, 4), "trap 4", "and answers for one");
+const settledNumbers = { 0: null };
+for (let i = 0; i < 20000; i++) {
+	garbage[i & 1023] = { i };
+	if (i % 1000 === 0) store(settledNumbers, (i / 1000) & 3, { i });
+}
+expectValue(
+	Object.values(settledNumbers)
+		.map((value) => value.i)
+		.join(),
+	"16000,17000,18000,19000",
+	"young values under numbers in an old object",
+);
+
+// The length of an array takes elements off it, unless one refuses.
+function cut(array, length) {
+	array.length = length;
+	return array;
+}
+for (let i = 0; i < 8; i++) {
+	expectValue(
+		cut([1, 2, 3], i % 4).join(),
+		[1, 2, 3].slice(0, i % 4).join(),
+		"a cut array",
+	);
+	expectValue(cut([1], 3).length, 3, "a longer array");
+	expectValue(cut({ length: 9 }, i).length, i, "a length of an object");
+}
+let refusedLengths = 0;
+for (const [array, length] of [
+	[Object.freeze([1, 2]), 0],
+	[Object.defineProperty([1, 2], 1, { configurable: false }), 0],
+	[[1], -1],
+]) {
+	try {
+		cut(array, length);
+	} catch {
+		refusedLengths++;
+	}
+}
+expectValue(refusedLengths, 3, "lengths that an array refuses");
+
 console.log("native-computed-stores PASS");

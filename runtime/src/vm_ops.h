@@ -3302,6 +3302,16 @@ bool mal_vm_dictionary_try_overwrite(
     MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, MalInlineCache *ic
 );
 
+/** `array.length = n`, which takes elements off a stack, where nothing about the array is special. */
+bool mal_vm_array_try_store_length(const MalVm *vm, MalValue object_value, MalValue key_value, MalValue value);
+
+/**
+ * A read and an assignment under a number on a plain object, such as one from positions to
+ * what is there. False with nothing done when more than its table and plain prototypes count.
+ */
+bool mal_vm_object_try_read_number(const MalObject *object, u32 index, MalValue *out);
+bool mal_vm_object_try_store_number(MalObject *object, u32 index, MalValue value);
+
 /** Lets the shared stub answer for a name of `object` from now on, if a row can say it. */
 void mal_vm_stub_note(MalVm *vm, const MalObject *object, MalValue key);
 

@@ -3256,8 +3256,10 @@ static inline void mal_poc_store_named(
     MalValue key = mal_poc_name_key(vm, name, &site->key);
     if (key == 0) return;
     // Overwriting a name of a dictionary leaves the row empty, so every one of them comes here.
-    if (!filled && mal_value_is_heap_type(object, MAL_HEAP_OBJECT) &&
-        mal_vm_dictionary_try_overwrite(vm, object, key, value, cache)) return;
+    // So does the length of an array.
+    if (!filled && (mal_value_is_heap_type(object, MAL_HEAP_OBJECT)
+            ? mal_vm_dictionary_try_overwrite(vm, object, key, value, cache)
+            : mal_vm_array_try_store_length(vm, object, key, value))) return;
     MalTableEntry *row = mal_poc_note_global_data(vm, object, mal_key_from_value(key), cache, true);
     if (row != nullptr) {
         mal_vm_object_store_data_hit(vm, mal_value_to_object(object), &row->payload.value, value);
@@ -3378,13 +3380,7 @@ static __attribute__((noinline)) MalValue mal_poc_get_other_element(
         i32 index = mal_value_to_i32(key);
         if (array != nullptr && index < 0) return mal_poc_get_array_negative(vm, object, key);
         const MalObject *own = index >= 0 ? mal_vm_as_object(object) : nullptr;
-        if (own != nullptr && mal_object_shape(own)->inline_count == 0 && mal_object_prototype(own) == nullptr) {
-            const MalTable *table = mal_object_overflow(own);
-            if (table == nullptr || !table->index_keys) return MAL_VALUE_UNDEFINED;
-            MalPropertyRead read = mal_property_read(table, mal_key_index((u32) index));
-            if (read.kind == MAL_PROPERTY_READ_DATA) return read.value;
-            if (read.kind == MAL_PROPERTY_READ_MISSING) return MAL_VALUE_UNDEFINED;
-        }
+        if (own != nullptr && mal_vm_object_try_read_number(own, (u32) index, &out)) return out;
     }
     if (mal_value_is_string(object) && mal_value_is_int32(key)) {
         MalString *string = mal_value_to_string(object);
@@ -3625,6 +3621,8 @@ static inline void mal_poc_store_element(
         mal_vm_op_store_property_named(vm, object, key, value, strict);
         return;
     }
+    if (mal_value_is_int32(key) && mal_value_to_i32(key) >= 0 && mal_value_is_heap_type(object, MAL_HEAP_OBJECT) &&
+        mal_vm_object_try_store_number(mal_value_to_object(object), (u32) mal_value_to_i32(key), value)) return;
     mal_vm_op_store_property(vm, object, key, value, strict);
 }
 
