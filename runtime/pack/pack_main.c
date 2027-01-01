@@ -334,6 +334,10 @@ static_assert(MAL_POC_EMPTY == MAL_VALUE_EMPTY, "mal_poc.h empty encoding");
 static_assert(MAL_POC_CONSTRUCTOR_FRAME == MAL_NATIVE_CONSTRUCTOR_FRAME, "constructor frame tag");
 #include "compiler_abi.h"
 #include "pack_kept.h"
+#if defined(__aarch64__) || (defined(__x86_64__) && !defined(__APPLE__))
+extern __typeof__(*(MalCompiledFunction) nullptr) mal_poc_shared_unresolved_call, mal_poc_shared_native_direct_call,
+    mal_poc_shared_native_call, mal_poc_shared_forwarded_call, mal_poc_shared_bound_call;
+#endif
 
 #define MAL_RUNTIME_DECLARE_ENTRY(symbol, operation) typeof(mal_poc_runtime) symbol;
 MAL_POC_RUNTIME_ENTRIES(MAL_RUNTIME_DECLARE_ENTRY)
@@ -1681,12 +1685,6 @@ static MalValue mal_poc_test262_start(
 }
 #endif
 
-MalPocIsolate *mal_poc_isolate_new(int argc, char **argv) {
-    mal_standard_streams_protect();
-    mal_poc_prepare_image();
-    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof(MalPocIsolate));
-    if (vm == nullptr) abort();
-    MalPocIsolate *isolate = (MalPocIsolate *) vm;
 /* `enter` is the callback's leaf for strings, or else what calls any callback. */
 typedef struct MalPocKnownBuiltin {
     MalNativeFunctionCallback callback;
@@ -1699,14 +1697,20 @@ static void mal_poc_leave_out_leaves(void) {
     for (usize index = 0; index < countof(known_builtins); index++) known_builtins[index].enter = mal_vm_call_known_native;
 }
 
+MalPocIsolate *mal_poc_isolate_new(int argc, char **argv) {
+    mal_standard_streams_protect();
+    mal_poc_prepare_image();
+    MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof(MalPocIsolate));
+    if (vm == nullptr) abort();
+    MalPocIsolate *isolate = (MalPocIsolate *) vm;
     mal_vm_init(vm, &mal_runtime_image);
+    if (vm->gc_stress_enabled) mal_poc_leave_out_leaves();
     isolate->host = (MalHostLaunchContext) {
         .argc = argc,
         .argv = argv,
         .script_path = vm->runtime_image->entry_path,
     };
     mal_vm_run_host_installs(vm, &isolate->host);
-    if (vm->gc_stress_enabled) mal_poc_leave_out_leaves();
 #if MAL_PROFILE
     mal_host_install_maligator(vm, nullptr, 0, &isolate->host);
 #endif
@@ -4725,12 +4729,12 @@ MalValue mal_poc_first_generator_yield(
     const MalPocDefinition *definition) {
     const MalValue *operands = words + MAL_POC_AWAIT_OPERANDS;
     i32 references = (i32) (words[MAL_POC_AWAIT_POSITION] >> 32);
+    if (references < 0 || references > count - 2 || count - 2 > capacity) abort();
     MAL_POC_HELPER_VECTOR(vm, firstGeneratorYield, operands, references + 2);
     MalPocFirstGenerator *start = (MalPocFirstGenerator *) (uptr) words[MAL_POC_AWAIT_CALLEE];
     i32 point = suspension >> MAL_POC_SUSPENSION_KIND_BITS;
     i32 kind = suspension & ((1 << MAL_POC_SUSPENSION_KIND_BITS) - 1);
     MalEnv *env = (MalEnv *) (uptr) words[MAL_POC_AWAIT_CAPTURES];
-    if (references < 0 || references > count - 2 || count - 2 > capacity) abort();
     i32 position = (i32) words[MAL_POC_AWAIT_POSITION];
     MalValue receiver = (definition->flags & MAL_POC_DEFINITION_RELEASES_RECEIVER)
         ? MAL_VALUE_UNDEFINED : words[MAL_POC_AWAIT_THIS];

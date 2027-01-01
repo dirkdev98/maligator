@@ -678,6 +678,9 @@ function boundDispatch(
 	// IsCallable was required by bind, so the target has a heap cell.
 	asm.load64(T0, bound, BoundFunction.target);
 	if (realms) {
+		asm.payload(TAG, T0);
+		asm.load8(T0, TAG, HEAP_TYPE_OFFSET);
+		asm.branch32Immediate("ne", T0, RealmHeapType.function, miss);
 		// Every other register has an argument, and the bound function is in CALLEE as well.
 		asm.load64(bound, TAG, RealmFunction.realm);
 		asm.loadFar64(T0, VM, RealmVm.currentRealm);
@@ -689,9 +692,8 @@ function boundDispatch(
 		asm.payload(bound, CALLEE);
 		asm.branchZero64(T0, true, miss);
 	} else {
+		asm.branchClass(T0, CALLABLE_CLASS, false, miss);
 		asm.payload(TAG, T0);
-		asm.load8(T0, TAG, HEAP_TYPE_OFFSET);
-		asm.branch32Immediate("ne", T0, RealmHeapType.function, miss);
 		asm.load64(T0, TAG, PLAIN_FUNCTION_ENTRY_OFFSET);
 		asm.negate64(T0, T0);
 	}
@@ -703,8 +705,6 @@ function boundDispatch(
 	asm.branch32Immediate("eq", TAG, 3, asm.near(three));
 	asm.jump(missed);
 	asm.bind(one);
-		asm.branchClass(T0, CALLABLE_CLASS, false, miss);
-		asm.payload(TAG, T0);
 	// A count stored in registers is complemented. An unsigned test also
 	// excludes vector counts, which are nonnegative.
 	asm.branch32Immediate("lo", count, ~2, miss);
