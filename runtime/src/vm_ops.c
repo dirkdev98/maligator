@@ -3583,7 +3583,8 @@ static __attribute__((noinline)) bool mal_vm_known_property(
     return false;
 }
 
-bool mal_vm_get_property(MalVm *vm, MalValue object_value, MalKey key, MalValue *out) {
+// One copy: C reads properties all over, and each place would get the test for a plain object.
+__attribute__((noinline)) bool mal_vm_get_property(MalVm *vm, MalValue object_value, MalKey key, MalValue *out) {
     if (mal_value_is_heap_type(object_value, MAL_HEAP_OBJECT) && key.kind != MAL_KEY_INDEX &&
         mal_vm_known_property(vm, mal_value_to_object(object_value), key.value, out)) return true;
     return mal_vm_get_property_with_receiver(vm, object_value, key, object_value, out);
