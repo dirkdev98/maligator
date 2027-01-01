@@ -1335,6 +1335,10 @@ static __attribute__((noinline)) MalClosureMetadata *mal_vm_init_closure_metadat
     return row;
 }
 
+#if !MAL_REALMS
+MalCompiledFunction mal_unresolved_call;
+#endif
+
 MalValue mal_vm_op_create_function(MalVm *vm, i32 function_index, MalEnv *creation_env) {
     MalClosureMetadata *metadata = mal_vm_closure_metadata_row(vm, function_index);
     MalFunctionObject *function;
@@ -1353,9 +1357,9 @@ MalValue mal_vm_op_create_function(MalVm *vm, i32 function_index, MalEnv *creati
     function->construct_slack.slots = mal_vm_function(vm, function_index)->constructor_slot_reserve;
     function->creation_env = creation_env;
 #if !MAL_REALMS
-    function->negated_call_entry = (u32) function_index < (u32) vm->function_capacity
-        ? -(uptr) vm->call_entries[function_index]
-        : 0;
+    MalCompiledFunction entry = (u32) function_index < (u32) vm->function_capacity
+        ? vm->call_entries[function_index] : nullptr;
+    function->negated_call_entry = -(uptr) (entry != nullptr ? entry : mal_unresolved_call);
 #endif
     return mal_value_from_function_object(function);
 }

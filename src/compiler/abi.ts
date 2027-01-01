@@ -164,6 +164,7 @@ export const HELPERS = {
  */
 export const SHARED_CODE = {
 	dispatch: "_mal_poc_shared_dispatch",
+	unresolvedCall: "_mal_poc_shared_unresolved_call",
 	viewElement: "_mal_poc_shared_view_element",
 	privateShape: "_mal_poc_shared_private_shape",
 	movedFields: "_mal_poc_shared_moved_fields",
@@ -665,7 +666,7 @@ export const DEFINITION_KIND_OFFSET = 28;
 export const DEFINITION_KIND_NORMAL = 0;
 export const DEFINITION_DERIVED_OFFSET = 51;
 export const DEFINITION_HAS_PROTOTYPE_OFFSET = 54;
-/** The negated address of its entry, or 0; see `negated_call_entry`. */
+/** The negated address of its entry, or of `unresolvedCall`; see `negated_call_entry`. */
 export const PLAIN_FUNCTION_ENTRY_OFFSET = 40;
 /** The realm a function was created in, which only a pack with realms records. */
 export const RealmFunction = { realm: 40 } as const;
