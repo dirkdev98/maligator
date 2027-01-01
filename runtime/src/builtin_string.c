@@ -884,6 +884,54 @@ static __attribute__((noinline)) i64 mal_builtin_string_find_leaves(
     return result;
 }
 
+/* The places among 16 where `first` stands with `last` at `distance` behind it, one bit each. */
+#if defined(__ARM_NEON)
+#define MAL_STRING_PLACE_BITS 4
+static inline u64 mal_builtin_string_pair_places(const u8 *units, usize distance, u8 first, u8 last) {
+    uint8x16_t places = vandq_u8(vceqq_u8(vld1q_u8(units), vdupq_n_u8(first)),
+        vceqq_u8(vld1q_u8(units + distance), vdupq_n_u8(last)));
+    return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(places), 4)), 0) &
+        UINT64_C(0x1111111111111111);
+}
+#elif defined(__SSE2__)
+#define MAL_STRING_PLACE_BITS 1
+static inline u64 mal_builtin_string_pair_places(const u8 *units, usize distance, u8 first, u8 last) {
+    __m128i heads = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *) units), _mm_set1_epi8((char) first));
+    __m128i tails = _mm_cmpeq_epi8(
+        _mm_loadu_si128((const __m128i *) (units + distance)), _mm_set1_epi8((char) last));
+    return (u64) _mm_movemask_epi8(_mm_and_si128(heads, tails));
+}
+#endif
+
+/* The first of the places from `from` up to `places` where the units of `needle` stand, or -1. */
+static i64 mal_builtin_string_find_near(
+    const u8 *units, usize from, usize places, const u8 *needle, usize needle_length
+) {
+    usize distance = needle_length - 1, place = from;
+    u8 first = needle[0], last = needle[distance];
+#if defined(MAL_STRING_PLACE_BITS)
+    while (places >= 16 && place < places) {
+        // The last window reaches back over places that the search is past.
+        usize window = places - place < 16 ? places - 16 : place;
+        u64 found = mal_builtin_string_pair_places(units + window, distance, first, last) &
+            ~UINT64_C(0) << (place - window) * MAL_STRING_PLACE_BITS;
+        for (; found != 0; found &= found - 1) {
+            usize at = window + (usize) __builtin_ctzll(found) / MAL_STRING_PLACE_BITS, same = 1;
+            while (same < distance && units[at + same] == needle[same]) same++;
+            if (same >= distance) return (i64) at;
+        }
+        place = window + 16;
+    }
+#endif
+    for (; place < places; place++) {
+        if (units[place] != first || units[place + distance] != last) continue;
+        usize same = 1;
+        while (same < distance && units[place + same] == needle[same]) same++;
+        if (same >= distance) return (i64) place;
+    }
+    return -1;
+}
+
 static i64 mal_builtin_string_find(const MalString *string, const MalString *search, usize from, usize length) {
     usize search_length = mal_string_length(search);
     if (search_length > length || from > length - search_length) return -1;
@@ -893,6 +941,10 @@ static i64 mal_builtin_string_find(const MalString *string, const MalString *sea
         const u8 *units = mal_string_contiguous_latin1(string);
         const u8 *needle_units = mal_string_contiguous_latin1(search);
         if (units != nullptr && needle_units != nullptr) {
+            usize places = length - search_length + 1;
+            // Past this many, scanning in larger blocks makes up for its setup.
+            if (places - from <= 64)
+                return mal_builtin_string_find_near(units, from, places, needle_units, search_length);
             MalStringSegment haystack = {.latin1 = true, .length = length, .latin1_units = units};
             MalStringSegment needle = {.latin1 = true, .length = search_length, .latin1_units = needle_units};
             usize match = mal_builtin_string_segment_find(&haystack, from, &needle).offset;
