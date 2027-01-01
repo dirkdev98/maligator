@@ -2689,46 +2689,28 @@ static MalValue mal_builtin_array_concat(MalVm *vm, MalValue this_value, const M
     return mal_builtin_array_concat_generic(vm, this_value, args, arg_count);
 }
 
-static bool mal_builtin_array_join_remaining_primitives(
-    MalArrayObject *array, u32 start, bool strings
-) {
-    for (u32 index = start; index < array->length; index++) {
-        MalValue value;
-        bool present = mal_array_object_dense_get(array, index, &value);
-        if (strings && (!present || mal_value_is_nil(value))) continue;
-        if (!present || !(strings ? mal_value_is_string(value) : mal_value_is_int32(value))) return false;
-    }
-    return true;
-}
-
-static usize mal_builtin_array_join_i32_digits(i32 value, u8 digits[11], usize *start) {
-    usize cursor = 11;
-    bool negative = value < 0;
-    u32 magnitude = negative ? (u32) -(i64) value : (u32) value;
-    do {
-        digits[--cursor] = (u8) ('0' + magnitude % 10);
-        magnitude /= 10;
-    } while (magnitude != 0);
-    if (negative) digits[--cursor] = '-';
-    *start = cursor;
-    return 11 - cursor;
-}
-
 /** Write a validated dense join into one exact allocation. Primitive text and
  * holes or nullish elements (empty) were sized by the caller; `latin1` holds
  * when the separator and every string part have compact content. Returns null
- * with a pending allocation error. Writing allocates nothing until the result
- * string itself, so element storage stays stable throughout. */
+ * with a pending allocation error. Nothing is allocated between the first and the last
+ * element, so element storage stays stable throughout. */
 static MalString *mal_builtin_array_join_write(
     MalVm *vm, MalArrayObject *array, MalString *separator, usize result_length, bool latin1
 ) {
     usize separator_length = mal_string_length(separator);
-    void *units = mal_heap_try_alloc_raw_profiled(
-        &vm->heap, result_length * (latin1 ? sizeof(u8) : sizeof(c16)),
-        MAL_PROFILE_ALLOCATION_FAMILY_STRING);
-    if (units == nullptr) {
-        mal_vm_throw_allocation_error(vm);
-        return nullptr;
+    MalString *cell = nullptr;
+    void *units;
+    if (latin1 && result_length <= MAL_STRING_CELL_LATIN1_CODE_UNITS) {
+        cell = mal_string_new_latin1_cell(&vm->heap, result_length);
+        units = mal_string_inline_latin1(cell);
+    } else {
+        units = mal_heap_try_alloc_raw_profiled(
+            &vm->heap, result_length * (latin1 ? sizeof(u8) : sizeof(c16)),
+            MAL_PROFILE_ALLOCATION_FAMILY_STRING);
+        if (units == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            return nullptr;
+        }
     }
     u8 *bytes = units;
     c16 *wide = units;
@@ -2746,9 +2728,14 @@ static MalString *mal_builtin_array_join_write(
         if (!mal_array_object_dense_get(array, index, &element) || mal_value_is_nil(element)) continue;
         if (mal_value_is_string(element)) {
             MalString *part = mal_value_to_string(element);
-            if (latin1) mal_string_copy_latin1_to(part, bytes + position);
-            else mal_string_copy_range_to(part, 0, mal_string_length(part), wide + position);
-            position += mal_string_length(part);
+            usize count = mal_string_length(part);
+            if (latin1 && part->storage == MAL_STRING_STORAGE_INLINE &&
+                count <= MAL_STRING_INLINE_LATIN1_CODE_UNITS)
+                mal_string_copy_inline_latin1(
+                    bytes + position, mal_string_inline_latin1(part), count);
+            else if (latin1) mal_string_copy_latin1_to(part, bytes + position);
+            else mal_string_copy_range_to(part, 0, count, wide + position);
+            position += count;
         } else {
             u8 digits[11];
             const u8 *text;
@@ -2757,9 +2744,8 @@ static MalString *mal_builtin_array_join_write(
                 text = (const u8 *) (element == MAL_VALUE_TRUE ? "true" : "false");
                 count = element == MAL_VALUE_TRUE ? 4 : 5;
             } else {
-                usize start;
-                count = mal_builtin_array_join_i32_digits(mal_value_to_i32(element), digits, &start);
-                text = digits + start;
+                text = mal_number_write_int32_digits(mal_value_to_i32(element), digits + sizeof digits);
+                count = (usize) (digits + sizeof digits - text);
             }
             if (latin1) memcpy(bytes + position, text, count);
             else for (usize i = 0; i < count; i++) wide[position + i] = text[i];
@@ -2767,121 +2753,15 @@ static MalString *mal_builtin_array_join_write(
         }
     }
     if (position != result_length) abort();
+    if (cell != nullptr) return cell;
     return latin1
         ? mal_string_new_latin1_owned(&vm->heap, bytes, result_length)
         : mal_string_new_owned(&vm->heap, wide, result_length);
 }
 
-/** Join an exact clean dense Array when every present non-nullish element is
- * already a string primitive. Returns 1 with *out set, 0 for the observable
- * generic fallback, and -1 with a pending length/allocation throw. */
-static i32 mal_builtin_array_join_dense_strings(
-    MalVm *vm,
-    MalArrayObject *array,
-    MalString *separator,
-    MalValue *out
-) {
-    usize length = array->length;
-    usize separator_length = mal_string_length(separator);
-    usize result_length;
-    if (!mal_checked_size_multiply(
-            separator_length, length == 0 ? 0 : length - 1,
-            MAL_STRING_MAX_CODE_UNITS, &result_length)) {
-        if (!mal_builtin_array_join_remaining_primitives(array, 0, true)) return 0;
-        mal_builtin_array_throw_string_length(vm);
-        return -1;
-    }
-    MalString *sole_part = nullptr;
-    usize nonempty_parts = 0;
-    bool latin1 = separator->latin1;
-    for (u32 index = 0; index < array->length; index++) {
-        MalValue element;
-        if (!mal_array_object_dense_get(array, index, &element) ||
-            mal_value_is_nil(element)) {
-            continue;
-        }
-        if (!mal_value_is_string(element)) return 0;
-        MalString *part = mal_value_to_string(element);
-        usize part_length = mal_string_length(part);
-        latin1 &= part->latin1;
-        if (!mal_checked_size_add(
-                result_length, part_length, MAL_STRING_MAX_CODE_UNITS,
-                &result_length)) {
-            if (!mal_builtin_array_join_remaining_primitives(array, index + 1, true)) return 0;
-            mal_builtin_array_throw_string_length(vm);
-            return -1;
-        }
-        if (part_length != 0) {
-            sole_part = part;
-            nonempty_parts++;
-        }
-    }
-    if (result_length == 0) {
-        *out = mal_value_from_string(mal_intrinsic_ascii(vm, ""));
-        return 1;
-    }
-    if (separator_length == 0 && nonempty_parts == 1 &&
-        mal_string_length(sole_part) == result_length) {
-        *out = mal_value_from_string(sole_part);
-        return 1;
-    }
-
-    MalValue roots[] = {mal_value_from_array_object(array), mal_value_from_string(separator)};
-    MalRootSpan span;
-    mal_gc_root(&span, roots, 2);
-    MalString *result = mal_builtin_array_join_write(vm, array, separator, result_length, latin1);
-    if (result != nullptr) *out = mal_value_from_string(result);
-    mal_gc_unroot(&span);
-    return result != nullptr ? 1 : -1;
-}
-
-static i32 mal_builtin_array_join_dense_int32s(
-    MalVm *vm,
-    MalArrayObject *array,
-    MalString *separator,
-    MalValue *out
-) {
-    u32 length = array->length;
-    usize separator_length = mal_string_length(separator);
-    usize result_length;
-    if (!mal_checked_size_multiply(
-            separator_length, length - 1,
-            MAL_STRING_MAX_CODE_UNITS, &result_length)) {
-        if (!mal_builtin_array_join_remaining_primitives(array, 0, false)) return 0;
-        mal_builtin_array_throw_string_length(vm);
-        return -1;
-    }
-    for (u32 index = 0; index < length; index++) {
-        MalValue element;
-        if (!mal_array_object_dense_get(array, index, &element) ||
-            !mal_value_is_int32(element)) {
-            return 0;
-        }
-        if (!mal_checked_size_add(
-                result_length,
-                mal_number_int32_decimal_length(mal_value_to_i32(element)),
-                MAL_STRING_MAX_CODE_UNITS, &result_length)) {
-            if (!mal_builtin_array_join_remaining_primitives(array, index + 1, false)) return 0;
-            mal_builtin_array_throw_string_length(vm);
-            return -1;
-        }
-    }
-
-    MalValue roots[2] = {
-        mal_value_from_array_object(array),
-        mal_value_from_string(separator),
-    };
-    MalRootSpan roots_span;
-    mal_gc_root(&roots_span, roots, 2);
-    mal_gc_native_rooted_begin(vm);
-    MalString *result = mal_builtin_array_join_write(
-        vm, array, separator, result_length, separator->latin1);
-    if (result != nullptr) *out = mal_value_from_string(result);
-    mal_gc_native_rooted_end(vm);
-    mal_gc_unroot(&roots_span);
-    return result != nullptr ? 1 : -1;
-}
-
+/** Join an exact clean dense Array of string, int32, boolean and nullish elements. Returns
+ * 1 with *out set, 0 for the observable generic fallback, and -1 with a pending
+ * length/allocation throw. */
 static i32 mal_builtin_array_join_dense_primitives(
     MalVm *vm,
     MalArrayObject *array,
@@ -2927,10 +2807,10 @@ static i32 mal_builtin_array_join_dense_primitives(
         return -1;
     }
     if (result_length == 0) {
-        *out = mal_value_from_string(mal_intrinsic_ascii(vm, ""));
+        *out = mal_value_from_string(mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_EMPTY));
         return 1;
     }
-    if (separator_length == 0 && nonempty_parts == 1 && sole_part != nullptr &&
+    if (nonempty_parts == 1 && sole_part != nullptr &&
         mal_string_length(sole_part) == result_length) {
         *out = mal_value_from_string(sole_part);
         return 1;
@@ -2952,21 +2832,7 @@ static MalValue mal_builtin_array_join_active(
     MalArrayObject *dense = mal_builtin_array_clean_dense(vm, this_value);
     if (dense != nullptr && dense->length == length) {
         MalValue dense_result;
-        i32 dense_status = mal_builtin_array_join_dense_strings(
-            vm, dense, separator, &dense_result);
-        if (dense_status != 0) {
-            return dense_status > 0
-                ? dense_result
-                : mal_value_new_undefined();
-        }
-        dense_status = mal_builtin_array_join_dense_int32s(
-            vm, dense, separator, &dense_result);
-        if (dense_status != 0) {
-            return dense_status > 0
-                ? dense_result
-                : mal_value_new_undefined();
-        }
-        dense_status = mal_builtin_array_join_dense_primitives(vm, dense, separator, &dense_result);
+        i32 dense_status = mal_builtin_array_join_dense_primitives(vm, dense, separator, &dense_result);
         if (dense_status != 0) return dense_status > 0 ? dense_result : mal_value_new_undefined();
     }
 
