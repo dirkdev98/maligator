@@ -21,6 +21,15 @@ for (const source of [many, `Σ;${many};😀`, "", "without numbers", "0;1;22;33
 }
 replace("aa😀a\ud800a", /a{0}/g, "|");
 replace("aa😀a\ud800a", /a{0}/gu, "|");
+// A surrogate that a matcher of units can't judge comes behind many matches.
+const late = `${"ab".repeat(50)}😀ab\ud800ab`;
+for (const pattern of [/a/gu, /(a)(b)/gu, /(?:)/gu, /a/gv, /[^b]/gu, /ab/guy]) {
+	observations.push(
+		late.match(pattern),
+		late.replace(pattern, (match, ...rest) => `<${match}${rest.at(-2)}>`),
+	);
+	replace(late, pattern, "[$&]");
+}
 replace("aaa;aa", /a+/gy, "#");
 replace("aaa;aa", /a+/y, "#");
 replace("aaa;aa", /a+/g, "#");
