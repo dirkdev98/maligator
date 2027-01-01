@@ -24,6 +24,20 @@ describe.skipIf(!buildsNative)("exits of compiled code", () => {
 			await agreeWithNodeInBothRootModes(files, [["7"], ["abc"]], [["7"]], stress);
 		};
 
+		test("a generator that destructures nothing throws the error for it", async () => {
+			await everywhere(`
+const n = +process.argv[2]
+function* read(given, rounds) {
+  for (let i = 0; i < rounds; i++) yield i
+  const { x: first, y: second } = given ? {} : null
+  return [first, second, other(given)]
+}
+const other = (given) => given
+for (const given of [n, 0])
+  for (const rounds of [0, 2])
+    try { console.log([...read(given, rounds)]) } catch (error) { console.log(error.name) }`);
+		});
+
 		test("an empty binding throws inside and outside a handler, with every live value kept", async () => {
 			await everywhere(`
 const n = +process.argv[2]

@@ -11919,14 +11919,15 @@ function encode<Relocation>(
 					for (const text of ir.operands.subarray(b + 1, b + c))
 						if (body.messageNames.has(text)) shared.string.sites++;
 					laterAt(nullish, () => {
-						// A call for one of the names may take the register that has the value.
-						asm.storeFrame(readBoxed(value, T0), vectorWord(0));
-						for (let entry = 1; entry < c; entry++) {
-							const text = ir.operands[b + entry]!;
-							if (body.messageNames.has(text)) {
-								internString(text);
-								asm.storeFrame(RET, vectorWord(entry));
-							} else asm.storeFrame(readBoxed(text, T0), vectorWord(entry));
+						// A call for one of the names may take the registers that have the others.
+						const operands = ir.operands.subarray(b, b + c);
+						for (const [entry, operand] of operands.entries())
+							if (!body.messageNames.has(operand))
+								asm.storeFrame(readBoxed(operand, T0), vectorWord(entry));
+						for (const [entry, operand] of operands.entries()) {
+							if (!body.messageNames.has(operand)) continue;
+							internString(operand);
+							asm.storeFrame(RET, vectorWord(entry));
 						}
 						callRuntime(index, a, b, c, false, true);
 						asm.jump(done);
