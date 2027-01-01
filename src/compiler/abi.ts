@@ -35,6 +35,8 @@ export const GeneratorSpread = {
 export const HELPERS = {
 	binary: "_mal_poc_binary",
 	appendOwnedText: "_mal_poc_append_owned_text",
+	frameTextAppend: "_mal_poc_frame_text_append",
+	frameTextFinish: "_mal_poc_frame_text_finish",
 	strictEquals: "_mal_poc_strict_equals",
 	typeof: "_mal_poc_typeof",
 	stringEqualsCodeUnit: "_mal_poc_string_equals_code_unit",
@@ -467,6 +469,7 @@ export const CAPTURE_SLOTS_OFFSET = 24;
  * `ENTRY_CURSOR + ENTRY_PARTS` the iterator is one of an Array that does not exist.
  */
 export const ITERATOR_RECORD_WORDS = 3;
+export const FRAME_TEXT_WORDS = 9;
 export const EXHAUSTED_ARRAY_CURSOR = 1;
 /** Plus how many the reader took of the parts of an entry, which are the first two words. */
 export const ENTRY_CURSOR = 2;

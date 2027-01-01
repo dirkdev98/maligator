@@ -334,6 +334,38 @@ for (const value of [-0, 12, Math.PI, NaN, Infinity, -Infinity, 1e-7, Number.MIN
 	record("numeric tail", gatherWithNumericTail(236, value));
 }
 
+function appendParts(count, partAt) {
+	let value = "";
+	for (let index = 0; index < count; index++) value += partAt(index);
+	return value;
+}
+
+function appendPartsIndirectly(parts) {
+	return Reflect.apply(appendParts, undefined, [parts.length, (index) => parts[index]]);
+}
+
+const reenteringPart = {
+	[Symbol.toPrimitive](hint) {
+		record("frame append hint", hint);
+		return appendPartsIndirectly(["n", "é"]);
+	},
+};
+record("reentered frame", appendPartsIndirectly(["a", "b", reenteringPart, "文"]));
+
+try {
+	appendPartsIndirectly([
+		"a",
+		"b",
+		{
+			valueOf() {
+				throw new RangeError("part");
+			},
+		},
+	]);
+} catch (error) {
+	record("failed part", error.name);
+}
+
 function consumeText(consume) {
 	let value = "";
 	consume(function append(part) {

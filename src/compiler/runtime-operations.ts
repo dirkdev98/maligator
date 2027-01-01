@@ -1655,6 +1655,32 @@ const OPERATIONS = [
 			uses([R, R | M, 0], [R | K]),
 		),
 	},
+	{
+		name: "frameTextAppend",
+		operands: exactly(3),
+		paths: [
+			{
+				...helper(
+					"frameTextAppend",
+					row(Type.string | Type.undefined, UNKNOWN, uses([U, U, 0])),
+				),
+				engine: "native",
+			},
+		],
+	},
+	{
+		name: "frameTextFinish",
+		operands: exactly(2),
+		paths: [
+			{
+				...helper(
+					"frameTextFinish",
+					row(Type.string, READS | WRITES | ALLOCATES, uses([A | M, 0])),
+				),
+				engine: "native",
+			},
+		],
+	},
 ] as const satisfies ReadonlyArray<RuntimeOperation>;
 
 export type RuntimeName = (typeof OPERATIONS)[number]["name"];

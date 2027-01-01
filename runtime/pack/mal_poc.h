@@ -72,6 +72,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 /* Where a capture vector's first slot lives: offsetof(MalEnv, slots). */
 #define MAL_POC_CAPTURE_SLOTS_OFFSET 24
 #define MAL_POC_ITERATOR_RECORD_WORDS 3
+#define MAL_POC_FRAME_TEXT_WORDS 9
 /* The last word of such a record. An entry cursor counts the parts that its reader took. */
 #define MAL_POC_ACTIVE_ARRAY_CURSOR 0
 #define MAL_POC_EXHAUSTED_ARRAY_CURSOR 1
@@ -1056,6 +1057,8 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_ENUMERATED_TEST,
     MAL_POC_RUNTIME_ENUMERATED_WRITE,
     MAL_POC_RUNTIME_TRY_INSTALL_MODULE_DATA,
+    MAL_POC_RUNTIME_FRAME_TEXT_APPEND,
+    MAL_POC_RUNTIME_FRAME_TEXT_FINISH,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -1266,6 +1269,8 @@ MalValue mal_poc_native(
 /** A binary operator (MalPocBinaryOp) with the complete language semantics. */
 MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right);
 MalValue mal_poc_append_owned_text(MalVm *vm, MalValue left, MalValue right);
+MalValue mal_poc_frame_text_append(MalVm *vm, MalValue left, MalValue right, void *frame);
+MalValue mal_poc_frame_text_finish(MalVm *vm, MalValue value, const void *frame);
 /** `value === s` for a one-unit string `s`. Never runs JavaScript, allocates or throws. */
 MalValue mal_poc_string_equals_code_unit(MalVm *vm, MalValue value, uint32_t unit);
 /* Strict equality. It neither throws nor collects, unlike the other operators of `mal_poc_binary`. */

@@ -135,6 +135,7 @@ import {
 	ENTRY_APART,
 	ENTRY_CURSOR,
 	ENTRY_PARTS,
+	FRAME_TEXT_WORDS,
 	CALLABLE_CLASS,
 	CALLABLE_LOW,
 	BIGINT_CLASS,
@@ -441,6 +442,7 @@ interface CodegenInputs {
 	readonly guards: () => number;
 	/** How many `OptionalRevisits` the plan of the family left. */
 	readonly revisits: number;
+	readonly frameTextCount?: number;
 }
 
 export interface CodegenOptions {
@@ -2317,8 +2319,8 @@ function planFunction(
 	);
 	const { bitGuesses, first, doubles, generic, overflows, live } = versions;
 
-	// Frame, from its lowest address up: the stack arguments of compiled calls, the vector of
-	// arguments a call or helper reads from memory, the saved entry registers, two words a
+	// Frame, from its lowest address up: the stack arguments of compiled calls, local text buffers,
+	// the vector of arguments a call or helper reads from memory, the saved entry registers, two words a
 	// `MathCall` fallback keeps its receiver and method in, the isolate's state block
 	// of the family when it has one, destructuring outputs and iterator records, the address of
 	// a module's cells between two accesses, the callee-saved registers, a word per loop
@@ -2426,7 +2428,13 @@ function planFunction(
 	const saveBytes = (savedGeneral.length + savedDouble.length) * 8;
 	// When callees take no stack arguments, saving the first registers at SP can reserve the frame.
 	const savesAtBase = target.stackArguments === 0;
-	const vectorBase = savesAtBase ? saveBytes : callsCompiled ? target.stackArguments : 0;
+	const frameTextBase = savesAtBase
+		? saveBytes
+		: callsCompiled
+			? target.stackArguments
+			: 0;
+	// Frame verification may overwrite any dead mapped word. Text is below the mapped slots.
+	const vectorBase = frameTextBase + (inputs.frameTextCount ?? 0) * FRAME_TEXT_WORDS * 8;
 	const argsSlot = vectorBase + vectorBytes;
 	const argcSlot = argsSlot + 8;
 	const envSlot = argsSlot + 16;
@@ -2554,6 +2562,7 @@ function planFunction(
 		calledMembers,
 		callsCompiled,
 		vectorBase,
+		frameTextBase,
 		argsSlot,
 		argcSlot,
 		envSlot,
@@ -2674,6 +2683,7 @@ function encode<Relocation>(
 		calledMembers,
 		callsCompiled,
 		vectorBase,
+		frameTextBase,
 		argsSlot,
 		argcSlot,
 		envSlot,
@@ -11874,6 +11884,20 @@ function encode<Relocation>(
 						callRuntime(index, a, b, c);
 						asm.jump(done);
 					});
+					return;
+				}
+				if (name === "frameTextAppend" || name === "frameTextFinish") {
+					const append = name === "frameTextAppend";
+					const slot = ir.operands[b + c - 1]!;
+					const buffer = ir.constants[ir.a[slot]!]!;
+					if (append) readInto(ARG2, ir.operands[b + 1]!);
+					asm.frameAddress(
+						append ? ARG3 : ARG2,
+						frameTextBase + buffer * FRAME_TEXT_WORDS * 8,
+					);
+					callHelper(HELPERS[name], (to) => readInto(to, ir.operands[b]!));
+					resultBoxed(index, RET);
+					if (unanswered !== undefined) checkException();
 					return;
 				}
 				if (name === "templatePart") {

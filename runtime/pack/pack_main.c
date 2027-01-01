@@ -1948,6 +1948,58 @@ MalValue mal_poc_append_owned_text(MalVm *vm, MalValue left, MalValue right) {
     MAL_SCOPED_TAIL_RETURN(mal_vm_append_owned_text(vm, left, right));
 }
 
+typedef struct MalPocFrameText {
+    u32 length;
+    u8 units[64];
+} MalPocFrameText;
+
+static_assert(sizeof(MalPocFrameText) <= MAL_POC_FRAME_TEXT_WORDS * sizeof(u64));
+
+// In a proven string chain, the undefined marker names the bytes in this activation.
+static MalValue mal_poc_materialize_frame_text(MalVm *vm, const MalPocFrameText *text) {
+    MalString *string = mal_string_new_latin1_cell(&vm->heap, text->length);
+    memcpy(mal_string_inline_latin1(string), text->units, text->length);
+    return mal_value_from_string(string);
+}
+
+MalValue mal_poc_frame_text_finish(MalVm *vm, MalValue value, const void *frame) {
+    MAL_POC_HELPER_VALUES(vm, frameTextFinish, value, mal_value_from_i32(0));
+    return MAL_OPERATION_RESULT(mal_value_is_undefined(value)
+        ? mal_poc_materialize_frame_text(vm, frame) : mal_vm_seal_owned_text(value));
+}
+
+MalValue mal_poc_frame_text_append(MalVm *vm, MalValue left, MalValue right, void *frame) {
+    MAL_POC_HELPER_VALUES(vm, frameTextAppend, left, right, mal_value_from_i32(0));
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_OPERATION_RESULT(MAL_VALUE_UNDEFINED);
+    MalPocFrameText *text = frame;
+    const bool deferred = mal_value_is_undefined(left);
+    if (mal_value_is_string(right)) {
+        MalString *piece = mal_value_to_string(right);
+        const usize part_length = piece->length;
+        if (part_length == 0) return MAL_OPERATION_RESULT(left);
+        MalString *prefix = deferred ? nullptr : mal_value_to_string(left);
+        const usize length = deferred ? text->length : prefix->length;
+        if (length == 0) return MAL_OPERATION_RESULT(right);
+        if (length + part_length <= sizeof(text->units)) {
+            const u8 *tail = mal_string_contiguous_latin1(piece);
+            if (tail != nullptr) {
+                if (!deferred) {
+                    const u8 *head = mal_string_contiguous_latin1(prefix);
+                    if (head == nullptr) goto spill;
+                    memcpy(text->units, head, length);
+                }
+                if (part_length == 1) text->units[length] = tail[0];
+                else memcpy(text->units + length, tail, part_length);
+                text->length = (u32) (length + part_length);
+                return MAL_OPERATION_RESULT(MAL_VALUE_UNDEFINED);
+            }
+        }
+    }
+spill:
+    if (deferred) left = mal_poc_materialize_frame_text(vm, text);
+    return MAL_OPERATION_RESULT(mal_vm_append_owned_text(vm, left, right));
+}
+
 bool mal_poc_strict_equals(MalVm *vm, MalValue left, MalValue right) {
     MAL_POC_HELPER_VALUES(vm, strictEquals, left, right);
     (void) vm;
