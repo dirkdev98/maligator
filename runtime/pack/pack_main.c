@@ -736,12 +736,13 @@ static MalNativeReturn mal_poc_read_return(const MalPocDefinition *row, uptr add
  * What traces found before, by address, since a program that throws a lot captures the same
  * calls over and over and a table has to be read from its start.
  */
-#define MAL_POC_KNOWN_RETURNS 256
+#define MAL_POC_KNOWN_RETURNS 128
 struct MalPocKnownReturns {
+    /* Two each, so that a clash between two calls of one loop doesn't read a table every turn. */
     struct {
         uptr address;
         MalNativeReturn found;
-    } rows[MAL_POC_KNOWN_RETURNS];
+    } rows[MAL_POC_KNOWN_RETURNS][2];
 };
 
 static MalPocIsolateState *mal_poc_state_of(MalVm *vm);
@@ -763,14 +764,15 @@ static const MalNativeReturn *mal_poc_native_return(MalVm *vm, uptr address) {
         state->known_returns = calloc(1, sizeof *state->known_returns);
         if (state->known_returns == nullptr) abort();
     }
-    const usize slot = address / MAL_POC_CODE_UNIT % MAL_POC_KNOWN_RETURNS;
-    if (state->known_returns->rows[slot].address != address) {
-        const MalPocDefinition *row = mal_poc_code_before(code, address);
-        if (row == nullptr) return nullptr;
-        state->known_returns->rows[slot].address = address;
-        state->known_returns->rows[slot].found = mal_poc_read_return(row, address);
-    }
-    return &state->known_returns->rows[slot].found;
+    auto known = state->known_returns->rows[address / MAL_POC_CODE_UNIT % MAL_POC_KNOWN_RETURNS];
+    if (known[0].address == address) return &known[0].found;
+    if (known[1].address == address) return &known[1].found;
+    const MalPocDefinition *row = mal_poc_code_before(code, address);
+    if (row == nullptr) return nullptr;
+    known[1] = known[0];
+    known[0].address = address;
+    known[0].found = mal_poc_read_return(row, address);
+    return &known[0].found;
 }
 #endif
 
