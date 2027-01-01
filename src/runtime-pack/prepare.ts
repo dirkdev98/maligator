@@ -187,6 +187,7 @@ export interface PreparePackOptions {
 	readonly test262?: boolean;
 	readonly environment?: NodeJS.ProcessEnv;
 	readonly onBuildPhase?: NativeBuildContextOptions["onBuildPhase"];
+	readonly onCommand?: NativeBuildContextOptions["onCommand"];
 }
 
 interface PackTraining {
@@ -1348,6 +1349,7 @@ export function preparePack(options: PreparePackOptions = {}): PreparedPack {
 		},
 		clangProfile: options.clangProfile ?? committedProfile,
 		onBuildPhase: options.onBuildPhase,
+		onCommand: options.onCommand,
 	});
 	const minimumOs = RELEASE_MACOS_VERSION;
 	const compileArguments = [
@@ -1727,6 +1729,7 @@ export function prepareLinuxPack(
 		},
 		clangProfile: options.clangProfile ?? committedProfile,
 		onBuildPhase: options.onBuildPhase,
+		onCommand: options.onCommand,
 	});
 	const compileArguments = [
 		"-std=c2x",

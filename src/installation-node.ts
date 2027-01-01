@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import { LICENSE_FILES } from "./build-artifact.ts";
 import type { CliInstallation } from "./cli-commands.ts";
+import type { PreparePackOptions } from "./runtime-pack/prepare.ts";
 
 /** The CLI on Node runs from its checkout. */
 export function cliInstallation(): CliInstallation {
@@ -29,7 +30,7 @@ export function developmentInstallation(moduleDirectory: string): CliInstallatio
 					compiling = true;
 					onPrepare();
 				},
-			};
+			} satisfies PreparePackOptions;
 			return (
 				target === "aarch64-apple-darwin"
 					? preparePack(options)

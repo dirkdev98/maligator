@@ -1,5 +1,6 @@
 import { PACK_TARGETS } from "../driver/pack.ts";
 import { prepareLinuxPack, preparePack } from "../runtime-pack/prepare.ts";
+import type { PreparePackOptions } from "../runtime-pack/prepare.ts";
 import { prepareRunner } from "../runtime-pack/runner.ts";
 import type { PreparedRunner } from "../runtime-pack/runner.ts";
 import { nativeRustTarget } from "../toolchain.ts";
@@ -34,7 +35,7 @@ export function prepareTest262Product(
 			preparing = true;
 			onPreparing();
 		},
-	};
+	} satisfies PreparePackOptions;
 	const packStarted = performance.now();
 	const prepared =
 		target === "aarch64-apple-darwin"
