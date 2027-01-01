@@ -3456,7 +3456,10 @@ static __attribute__((noinline)) MalValue mal_poc_get_computed(
     // string constant.
     MalKey name;
     if (!mal_value_to_string(key)->property_atom && mal_vm_to_property_query(vm, key, &name) &&
-        name.kind == MAL_KEY_STRING && name.value != key) {
+        name.kind == MAL_KEY_STRING) {
+        // A word without an atom, such as the path of a request, mostly names nothing.
+        if (name.value == key && mal_vm_plain_objects_lack(mal_value_to_object(object), name))
+            return MAL_VALUE_UNDEFINED;
         key = name.value;
         if (vm->property_stub != nullptr) {
             const MalObject *own = mal_value_to_object(object);

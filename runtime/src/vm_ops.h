@@ -3321,6 +3321,9 @@ void mal_vm_stub_fill_own(
 /** Lets the shared stub answer for a name of `object` from now on, if a row can say it. */
 void mal_vm_stub_note(MalVm *vm, const MalObject *object, MalValue key);
 
+/** Whether neither `object` nor what it inherits from has `key`, where all of them are plain objects. */
+bool mal_vm_plain_objects_lack(const MalObject *object, MalKey key);
+
 /**
  * The `in` operator: a TypeError for a non-object right operand, else HasProperty. Its
  * callers ask the shared stub first, to which this adds the answer.

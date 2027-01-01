@@ -2772,6 +2772,13 @@ static MalStubAnswer mal_vm_plain_chain_answer(
     return answer;
 }
 
+bool mal_vm_plain_objects_lack(const MalObject *object, MalKey key) {
+    for (; object != nullptr; object = mal_object_prototype(object))
+        if (object->header.type != MAL_HEAP_OBJECT || object->is_arguments ||
+            mal_object_get_own(object, key).present) return false;
+    return true;
+}
+
 __attribute__((noinline)) void mal_vm_stub_note(MalVm *vm, const MalObject *object, MalValue key_value) {
     const bool ordinary = object->header.type == MAL_HEAP_OBJECT;
     const bool function = !ordinary && mal_stub_function_type(object->header.type);

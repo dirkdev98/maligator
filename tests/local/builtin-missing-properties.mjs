@@ -122,4 +122,53 @@ for (const name of [...numericNames, ...plainNames])
 log.push(readAll());
 for (const name of [...numericNames, ...plainNames]) delete Uint8Array.prototype[name];
 log.push(readAll());
+
+// Words that the program puts together while it runs, which mostly name nothing. A proxy
+// further up still hears of each one, and a word that becomes a name is found from then on.
+const word = (index) => ["word", index * 7].join("-");
+let asked = 0;
+const wordHolders = [
+	{ plain: 1 },
+	Object.assign(Object.create(null), { plain: 1 }),
+	Object.create({ plain: 1 }),
+	Object.create(
+		new Proxy(
+			{},
+			{
+				get(target, name, receiver) {
+					asked++;
+					return Reflect.get(target, name, receiver);
+				},
+			},
+		),
+	),
+	Object.create(["element"]),
+	Object.create(new Map()),
+	(function () {
+		return arguments;
+	})(1),
+];
+function readWords(from) {
+	const found = wordHolders.map((holder) =>
+		[0, 1, 2, 3].map((step) => holder[word(from + step)] ?? "-").join(""),
+	);
+	log.push(`${found.join(" ")} asked ${asked}`);
+}
+readWords(0);
+wordHolders.forEach((holder, at) => {
+	holder[word(10 + (at % 4))] = at;
+});
+readWords(10);
+Object.prototype[word(21)] = "everywhere";
+readWords(20);
+delete Object.prototype[word(21)];
+Object.getPrototypeOf(wordHolders[2])[word(32)] = "inherited";
+readWords(20);
+readWords(30);
+Object.defineProperty(wordHolders[0], word(43), {
+	get() {
+		return `plain ${this.plain}`;
+	},
+});
+readWords(40);
 console.log(log.join("\n"));
