@@ -145,4 +145,9 @@ for (const part of parts) {
 	observations.push(numberFromCapture(`x|${part}|y`));
 	observations.push(numberFromCapture(`Σ|${part}|😀`));
 }
+const recompiled = new RegExp("plain");
+for (const source of ["plain", "a/b", "[/]", "line\n", "plain"]) {
+	recompiled.compile(source);
+	observations.push([recompiled.source, recompiled.source, String(recompiled)]);
+}
 console.log(JSON.stringify(observations));

@@ -482,6 +482,7 @@ static void regexp_initialize_state(
     re->matcher = matcher;
     re->matcher_borrowed = borrowed;
     re->source = pattern;
+    re->source_plain = false;
     re->flags = flags_str;
     re->flag_bits = bits;
     // lastIndex is a { writable, !enumerable, !configurable } own data property,
@@ -1793,6 +1794,7 @@ static MalValue regexp_proto_compile(MalVm *vm, MalValue this_value, const MalVa
     re->matcher = binding.matcher;
     re->matcher_borrowed = binding.borrowed;
     re->source = p_str;
+    re->source_plain = false;
     re->flags = f_str;
     re->flag_bits = binding.bits;
     mal_gc_card(&re->object.header, mal_value_from_string(p_str));
@@ -1941,7 +1943,11 @@ static MalValue regexp_proto_get_source(MalVm *vm, MalValue this_value, const Ma
     if (is_prototype) {
         return mal_value_from_string(mal_intrinsic_ascii(vm, (const byte *) "(?:)"));
     }
-    return regexp_escape_pattern(vm, re->source, (re->flag_bits & MAL_REGEXP_JS_UNICODE_SETS) != 0);
+    if (re->source_plain) return mal_value_from_string(re->source);
+    MalValue source = regexp_escape_pattern(
+        vm, re->source, (re->flag_bits & MAL_REGEXP_JS_UNICODE_SETS) != 0);
+    re->source_plain = source == mal_value_from_string(re->source);
+    return source;
 }
 
 // The generic `get flags` per spec: read the eight boolean flag getters off
