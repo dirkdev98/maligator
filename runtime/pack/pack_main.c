@@ -4730,6 +4730,7 @@ MalValue mal_poc_first_generator_yield(
     i32 point = suspension >> MAL_POC_SUSPENSION_KIND_BITS;
     i32 kind = suspension & ((1 << MAL_POC_SUSPENSION_KIND_BITS) - 1);
     MalEnv *env = (MalEnv *) (uptr) words[MAL_POC_AWAIT_CAPTURES];
+    if (references < 0 || references > count - 2 || count - 2 > capacity) abort();
     i32 position = (i32) words[MAL_POC_AWAIT_POSITION];
     MalValue receiver = (definition->flags & MAL_POC_DEFINITION_RELEASES_RECEIVER)
         ? MAL_VALUE_UNDEFINED : words[MAL_POC_AWAIT_THIS];
@@ -4759,7 +4760,7 @@ MalValue mal_poc_first_generator_yield(
             vm, generator, operands[0], kind == MAL_POC_SUSPENSION_DELEGATE, point, position);
     }
     // The mutator publishes the owner after every live slot has an initialized value.
-    mal_poc_save_snapshot(&generator->activation.frame, operands + 2, count - 2, references);
+    mal_poc_save_snapshot(&generator->activation.frame, operands + 2, references, count - 2);
     start->roots[MAL_FIRST_GENERATOR_OBJECT] = mal_value_from_object(&generator->object);
     return MAL_OPERATION_RESULT(MAL_VALUE_EMPTY);
 }
