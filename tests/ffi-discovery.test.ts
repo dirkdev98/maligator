@@ -236,6 +236,30 @@ test("each library links in the form that is there", () => {
 	);
 });
 
+test("frameworks of a package are linked however it spells them, weak only if all do", () => {
+	const shared = installLibrary("libgauge.dylib");
+	describePackage(
+		"late",
+		"gauge",
+		[
+			"Version: 1.2",
+			"Libs: -lgauge -framework Anchor -Wl,-framework,Buoy -Wl,-weak_framework,Chart,-framework,Dock",
+			"Libs.private: -weak_framework Ebb -Wl,-weak_framework,Anchor -Wl,-dead_strip",
+			"",
+		].join("\n"),
+	);
+	const { linkInputs } = resolve([{ pkgConfig: "gauge" }], { platform: "darwin" });
+	expect(linkInputs).toEqual([
+		{ kind: "shared", name: "gauge", path: shared },
+		{ kind: "framework", name: "Anchor" },
+		{ kind: "framework", name: "Buoy" },
+		{ kind: "framework", name: "Chart", weak: true },
+		{ kind: "framework", name: "Dock" },
+		{ kind: "framework", name: "Ebb", weak: true },
+		{ kind: "flag", value: "-Wl,-dead_strip" },
+	]);
+});
+
 test("a linker script stands for the libraries it names", () => {
 	installLibrary(
 		"libgauge.so",

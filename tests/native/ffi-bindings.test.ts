@@ -3,6 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { writeExecutableFixture } from "../helpers/executable-fixture.ts";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const cliEntry = path.join(repositoryRoot, "src/index.ts");
@@ -293,6 +294,72 @@ describe("C library bindings", () => {
 		const executed = cli(project, ["run", "--config", "shared.build.ts"]);
 		expect(bindingResults(outputLines(executed.stdout))).toEqual(EXPECTED_RESULTS);
 	}, 600_000);
+
+	it.runIf(process.platform === "darwin")(
+		"links the frameworks that pkg-config passes to the linker, weak ones as weak",
+		() => {
+			writeFileSync(
+				path.join(project, "include/clock.h"),
+				"double clock_epoch(void);\nint clock_types_known(void);\n",
+			);
+			writeFileSync(
+				path.join(project, "src/clock.c"),
+				`#include "clock.h"
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreServices/CoreServices.h>
+double clock_epoch(void) { return kCFAbsoluteTimeIntervalSince1970; }
+int clock_types_known(void) { return &kUTTypeImage != NULL; }
+`,
+			);
+			const pkgConfig = path.join(project, "pkg-config");
+			writeExecutableFixture(
+				pkgConfig,
+				`#!/bin/sh
+case "$1" in
+--modversion) echo 1.0;;
+--cflags) echo;;
+*) echo '-Wl,-framework,CoreFoundation -Wl,-weak_framework,CoreServices';;
+esac
+`,
+			);
+			writeFileSync(
+				path.join(project, "clock.ts"),
+				'import { clock_epoch, clock_types_known } from "maligator:ffi/clock";\nconsole.log(clock_epoch(), clock_types_known());\n',
+			);
+			writeFileSync(
+				path.join(project, "clock.build.ts"),
+				`export default ${JSON.stringify({
+					entry: "clock.ts",
+					ffi: {
+						clock: {
+							contract: "clock.ffi.ts",
+							find: {
+								pkgConfig: "clock",
+								includeDirs: ["include"],
+								sources: ["src/clock.c"],
+							},
+							link: "static",
+						},
+					},
+				})};\n`,
+			);
+			writeFileSync(
+				path.join(project, "clock.ffi.ts"),
+				`export default ${JSON.stringify({ headers: ["clock.h"], find: [] })};\n`,
+			);
+			const built = cli(project, ["build", "--config", "clock.build.ts"], {
+				...process.env,
+				PKG_CONFIG: pkgConfig,
+			});
+			const program = outputLines(built.stdout).at(-1)!;
+			const executed = spawnSync(program, [], { encoding: "utf-8" });
+			expect(outputLines(executed.stdout), executed.stderr).toEqual(["978307200 1"]);
+			const libraries = spawnSync("otool", ["-L", program], { encoding: "utf-8" }).stdout;
+			expect(libraries).toMatch(/\/CoreFoundation \((?!.*\bweak\b)/);
+			expect(libraries).toMatch(/\/CoreServices \(.*\bweak\b/);
+		},
+		300_000,
+	);
 
 	it("honors kept callbacks reached through another C library", () => {
 		writeFileSync(

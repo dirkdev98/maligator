@@ -7,6 +7,12 @@ import { FfiError } from "./ffi-error.ts";
 import type { FfiInputs } from "./inputs.ts";
 import { recordedAnswer } from "./recorded.ts";
 
+interface Framework {
+	readonly name: string;
+	/** The program starts without it, and then finds its names missing. */
+	readonly weak?: boolean;
+}
+
 /** One linker input of a resolved library, kept structured for cache identity. */
 export type LinkInput =
 	| { readonly kind: "archive"; readonly path: string }
@@ -22,7 +28,7 @@ export type LinkInput =
 	  }
 	/** A library of the target's SDK, or on Linux one of glibc, which every program links. */
 	| { readonly kind: "system"; readonly name: string }
-	| { readonly kind: "framework"; readonly name: string }
+	| ({ readonly kind: "framework" } & Framework)
 	/** A pkg-config linker flag passed through, such as `-pthread`. */
 	| { readonly kind: "flag"; readonly value: string };
 
@@ -241,12 +247,18 @@ function packageFiles(
 interface LinkFlags {
 	readonly libraryDirs: Array<string>;
 	readonly libraries: Array<string>;
-	readonly frameworks: Array<string>;
+	readonly frameworks: Array<Framework>;
 	readonly flags: Array<string>;
 	readonly files: Array<string>;
 }
 
-function parseLinkFlags(tokens: ReadonlyArray<string>): LinkFlags {
+/** Packages also hand frameworks straight to the linker, which needs the SDK's stubs for them. */
+const LINKER_FRAMEWORKS = /^-Wl(?:,-(?:weak_)?framework,[^,]+)+$/;
+
+function parseLinkFlags(flags: ReadonlyArray<string>): LinkFlags {
+	const tokens = flags.flatMap((flag) =>
+		LINKER_FRAMEWORKS.test(flag) ? flag.split(",").slice(1) : [flag],
+	);
 	const parsed: LinkFlags = {
 		libraryDirs: [],
 		libraries: [],
@@ -256,12 +268,13 @@ function parseLinkFlags(tokens: ReadonlyArray<string>): LinkFlags {
 	};
 	for (let index = 0; index < tokens.length; index++) {
 		const token = tokens[index]!;
-		if (token === "-L" || token === "-l" || token === "-framework") {
+		if (/^-(?:L|l|(?:weak_)?framework)$/.test(token)) {
 			const value = tokens[++index];
 			if (value === undefined) throw new Unresolved(`'${token}' without a value`);
 			if (token === "-L") parsed.libraryDirs.push(value);
 			else if (token === "-l") parsed.libraries.push(value);
-			else parsed.frameworks.push(value);
+			else if (token === "-framework") parsed.frameworks.push({ name: value });
+			else parsed.frameworks.push({ name: value, weak: true });
 		} else if (token.startsWith("-L")) parsed.libraryDirs.push(token.slice(2));
 		else if (token.startsWith("-l")) parsed.libraries.push(token.slice(2));
 		else if (token.startsWith("-")) parsed.flags.push(token);
@@ -348,10 +361,22 @@ interface LinkRequest {
 	/** What their archives need, which their shared libraries name themselves. */
 	readonly dependencies?: ReadonlyArray<string>;
 	readonly libraryDirs: ReadonlyArray<string>;
-	readonly frameworks: ReadonlyArray<string>;
+	readonly frameworks: ReadonlyArray<Framework>;
 	readonly flags?: ReadonlyArray<string>;
 	readonly files?: ReadonlyArray<string>;
 	readonly link: "static" | "shared" | undefined;
+}
+
+/** One input per framework, weak only when nothing asks for it without that. */
+function frameworkInputs(frameworks: ReadonlyArray<Framework>): Array<LinkInput> {
+	const needed = new Set(
+		frameworks.flatMap(({ name, weak }) => (weak === true ? [] : [name])),
+	);
+	return [...new Set(frameworks.map(({ name }) => name))].map((name) => ({
+		kind: "framework",
+		name,
+		...(needed.has(name) ? {} : { weak: true }),
+	}));
 }
 
 function linkInputs(
@@ -456,7 +481,7 @@ function linkInputs(
 	for (const name of primary) add(name, link === "static");
 	if (linksArchives) for (const name of dependencies) add(name, link === "static");
 	for (const file of files) addFile(file);
-	for (const name of frameworks) inputs.push({ kind: "framework", name });
+	inputs.push(...frameworkInputs(frameworks));
 	for (const value of flags) inputs.push({ kind: "flag", value });
 	return { link, inputs };
 }
@@ -499,7 +524,7 @@ function resolveAlternative(
 			value === "" ? `-D${name}` : `-D${name}=${value}`,
 		),
 	];
-	const frameworks = [...find.frameworks];
+	const frameworks = find.frameworks.map((name) => ({ name }));
 	if (frameworks.length > 0 && options.platform !== "darwin") {
 		throw new Unresolved("frameworks are only available on macOS");
 	}
@@ -527,9 +552,7 @@ function resolveAlternative(
 					(entry) => !primary.includes(entry),
 				),
 				libraryDirs,
-				frameworks: [
-					...new Set([...frameworks, ...libs.frameworks, ...staticLibs.frameworks]),
-				],
+				frameworks: [...frameworks, ...libs.frameworks, ...staticLibs.frameworks],
 				flags: [...new Set([...libs.flags, ...staticLibs.flags])],
 				files: libs.files,
 				link: library.link,
@@ -584,7 +607,7 @@ function resolveAlternative(
 		method: "sources",
 		compileArguments: compileArguments(explicitCompile, options.system, false),
 		link: "static",
-		linkInputs: frameworks.map((framework) => ({ kind: "framework", name: framework })),
+		linkInputs: frameworkInputs(frameworks),
 		sources: find.sources,
 	};
 }

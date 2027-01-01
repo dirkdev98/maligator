@@ -240,7 +240,7 @@ function directLinkArgs(input: LinkInput): Array<string> {
 		case "system":
 			return [`-l${input.name}`];
 		case "framework":
-			return ["-framework", input.name];
+			return [input.weak === true ? "-weak_framework" : "-framework", input.name];
 		case "flag":
 			if (input.value === "-pthread") return [];
 			return input.value.startsWith("-Wl,")
