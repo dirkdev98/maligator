@@ -4,7 +4,7 @@ import { FamilyFlag, hasLoop, lacksFamilyFlag, Op } from "./ir.ts";
 import { fresh } from "./scratch.ts";
 import type { Allocator } from "./scratch.ts";
 import { Relation } from "./types.ts";
-import { readsViewLength } from "./views.ts";
+import { expectedView, readsViewLength } from "./views.ts";
 
 /**
  * The checks of element accesses that one guard before a loop answers for all its
@@ -83,27 +83,6 @@ function isElementAccess(op: number): boolean {
 
 function isUpperBound(relation: number): boolean {
 	return relation === Relation.less || relation === Relation.lessEqual;
-}
-
-/** Whether an operation's value is never a typed array. */
-function isNoView(op: number): boolean {
-	switch (op) {
-		case Op.Array:
-		case Op.Object:
-		case Op.Rest:
-		case Op.Closure:
-		case Op.FunctionValue:
-		case Op.String:
-		case Op.ToString:
-		case Op.TypeOf:
-		case Op.Number:
-		case Op.Boolean:
-		case Op.Undefined:
-		case Op.Null:
-			return true;
-		default:
-			return false;
-	}
 }
 
 /** Per operation of code that runs once: 1 unless the operation is in a loop. */
@@ -303,6 +282,10 @@ function numberLoops({ innermost, parent, start, end }: Loops): void {
  * loop relieves of checks. One pass over the accesses; an access takes the outermost loop
  * its receiver and limit come from outside of, and shares the proof of an earlier access
  * with the same facts.
+ *
+ * Only an object that is likely a typed array gets a guard. Most loops over elements take few
+ * turns, so a guard that finds an Array costs more than it could save for the rare caller
+ * that passes a typed array.
  */
 export function analyzeLoopChecks(
 	analysis: FamilyAnalysis,
@@ -468,7 +451,7 @@ export function analyzeLoopChecks(
 		const block = blockOf[index]!;
 		const object = a[index]!;
 		const loop = innermost[block]! - 1;
-		if (loop < 0 || isNoView(op[object]!)) continue;
+		if (loop < 0 || expectedView(ir, object) < 0) continue;
 		const outer = outermost(object, loop, -1);
 		if (outer < 0) continue;
 		if (op[index] === Op.GetNamed) {

@@ -777,13 +777,15 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 	])("a loop over a typed array checks %s", (_, rest, checks) => {
 		const files = {
 			// The call keeps the loop from getting a version for an Array, whose code
-			// without guesses reads an element as any other. Nothing is known of what a list holds.
+			// without guesses reads an element as any other. Nothing is known of what a list
+			// holds, so the typed array of the other caller is only likely.
 			"main.js": `export function sum(view, other, n, seen) {
   let total = 0
   for (let i = 0; ${rest}) { total += view[i]; seen(i) }
   return total
 }
-for (const view of [new Float64Array(8)]) console.log(sum(view, view, 8, () => {}))
+for (const list of [[1]]) console.log(sum(list, list, 1, () => {}))
+console.log(sum(new Float64Array(8), new Float64Array(8), 8, () => {}))
 `,
 		};
 		for (const allocation of ALLOCATIONS) {

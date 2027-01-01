@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { TypedArrayKind } from "../../src/compiler/abi.ts";
 import { FamilyAnalysis } from "../../src/compiler/analysis.ts";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import { familyIr, Op } from "../../src/compiler/ir.ts";
@@ -21,11 +22,16 @@ const ACCESSES: ReadonlySet<number> = new Set([
 	Op.SetElementSloppy,
 ]);
 
-function family(source: string): FamilyIr {
+/** The places that other functions put typed arrays in: `v`, `w` and any `data`. */
+const VIEWS = new Map(
+	["p0", "p1", ".data"].map((place) => [place, TypedArrayKind.uint8]),
+);
+
+function family(source: string, views = VIEWS): FamilyIr {
 	const module = analyzeModule("main.js", "dependency", source, { digest: sha256 });
 	const ir = lowerSuspensions(module.family("f"));
 	verifySsa(ir);
-	return ir;
+	return familyIr({ ...ir, views }, ir, ir);
 }
 
 interface Access {
@@ -216,11 +222,17 @@ describe("the guard runs before the outermost loop that leaves its facts alone",
 	test.each([
 		["both facts from outside", "n", "v", "outer"],
 		["a limit of the outer loop", "p", "v", "inner"],
-		["a receiver of the outer loop", "n", "v[p]", "inner"],
+		["a receiver of the outer loop", "n", "v.data", "inner"],
 	])("%s", (_, limit, view, loop) => {
 		const source = `export function f(v, n) { let s = 0; for (let p = 0; p < 9; p++) { const w = ${view}; for (let i = 0; i < ${limit}; i++) s += w[i] } return s }`;
 		expect(headerOf(source)).toBe(loop);
 	});
+});
+
+test("an object that nothing says is a typed array gets no guard", () => {
+	const source =
+		"export function f(v, n) { let s = 0; for (let i = 0; i < n; i++) s += v[i]; return s }";
+	expect(accesses(family(source, new Map()))).toMatchObject([{ covers: "checked" }]);
 });
 
 test("a loop that a branch enters has no block for a guard", () => {
@@ -254,7 +266,7 @@ describe("a loop that a resumption can enter past its header has no proof", () =
 
 	test("a loop without one inside a loop that waits keeps its own", () => {
 		const source =
-			"export async function f(v, n, g) { let s = 0; for (;;) { for (let i = 0; i < n; i++) s += v[i]; await g(s) } }";
+			"export async function f(o, n, g) { let s = 0; for (;;) { const v = o.data; for (let i = 0; i < n; i++) s += v[i]; await g(s) } }";
 		expect(covers(source)).toEqual(["bounds"]);
 	});
 });
