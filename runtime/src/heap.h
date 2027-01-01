@@ -879,7 +879,8 @@ void *mal_heap_try_realloc_raw_profiled(
     MalHeap *heap, void *ptr, usize new_size, u8 profile_family);
 
 /** Finalizer applied to a dead cell during the sweep (frees owned buffers). */
-typedef void (*MalHeapFinalizeFn)(MalHeapHeader *cell);
+typedef void (*MalHeapFinalizeFn)(MalHeap *heap, MalHeapHeader *cell);
+typedef void (*MalHeapVisitFn)(MalHeapHeader *cell);
 
 /** Prefetches the storage a dead owner's finalizer releases first. It may read the
  * owner's own cell, never anything it points to, and writes nothing. */
@@ -933,7 +934,7 @@ bool mal_heap_sweep_step(MalHeap *heap, MalHeapFinalizeFn finalize, usize max_bl
 
 /** Call `visit` on every allocated managed cell. Used by the heap verifier to
  * re-examine each cell's edges after marking. */
-void mal_heap_walk_cells(MalHeap *heap, MalHeapFinalizeFn visit);
+void mal_heap_walk_cells(MalHeap *heap, MalHeapVisitFn visit);
 
 /** Finalize every allocated managed cell regardless of reachability and reclaim it,
  * so a second call is a no-op. Teardown only. */

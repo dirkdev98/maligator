@@ -43,7 +43,8 @@ static void mark_live(TestCell *cell) {
     mal_heap_note_minor_survivor(&cell->header, mark);
 }
 
-static void finalize_cell(MalHeapHeader *header) {
+static void finalize_cell(MalHeap *heap, MalHeapHeader *header) {
+    (void) heap;
     TestCell *cell = (TestCell *) header;
     if (cell->id >= countof(g_finalized) || cell->signature != signature(cell->id)) {
         g_invalid_finalizer = true;

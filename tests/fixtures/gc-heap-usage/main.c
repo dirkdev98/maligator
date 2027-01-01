@@ -12,7 +12,8 @@ typedef struct TestCell {
     u64 value;
 } TestCell;
 
-static void finalize_cell(MalHeapHeader *cell) {
+static void finalize_cell(MalHeap *heap, MalHeapHeader *cell) {
+    (void) heap;
     (void) cell;
 }
 

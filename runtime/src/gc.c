@@ -3044,7 +3044,17 @@ static void mal_gc_scan_roots(MalVm *vm) {
 
 // --- Finalization ----------------------------------------------------------
 
-static __attribute__((noinline)) void mal_gc_finalize_cell_owned(MalHeapHeader *cell) {
+static inline void mal_gc_release_array_elements(MalHeap *heap, MalArrayObject *array) {
+    if (array->elements == nullptr || mal_array_object_elements_inline(array)) return;
+    MalValue *base = mal_array_object_elements_base(array);
+    array->elements = nullptr;
+    array->capacity = 0;
+    array->dense_count = 0;
+    array->dense_has_head = false;
+    gc_free_raw(heap, base);
+}
+
+static __attribute__((noinline)) void mal_gc_finalize_cell_owned(MalHeap *heap, MalHeapHeader *cell) {
     switch (cell->type) {
         case MAL_HEAP_DYNAMIC_STACK:
             mal_vm_free_stack_trace(((MalDynamicStack *) cell)->trace);
@@ -3055,13 +3065,13 @@ static __attribute__((noinline)) void mal_gc_finalize_cell_owned(MalHeapHeader *
         case MAL_HEAP_STRING: {
             MalString *string = (MalString *) cell;
             if (string->storage == MAL_STRING_STORAGE_PREPARED_UTF8) {
-                gc_free_raw(&g_gc_vm->heap, mal_string_ffi_utf8_cache(string));
+                gc_free_raw(heap, mal_string_ffi_utf8_cache(string));
                 string->ffi_utf8_state = 0;
             }
             if (string->storage == MAL_STRING_STORAGE_OWNED ||
                     string->storage == MAL_STRING_STORAGE_PREPARED_UTF8 ||
                     string->storage == MAL_STRING_STORAGE_BUILDER) {
-                gc_free_raw(&g_gc_vm->heap, (void *) string->code_units);
+                gc_free_raw(heap, (void *) string->code_units);
                 string->code_units = nullptr;
             }
             // External, dependent, and cons strings do not own code-unit buffers.
@@ -3107,13 +3117,7 @@ static __attribute__((noinline)) void mal_gc_finalize_cell_owned(MalHeapHeader *
         case MAL_HEAP_ARRAY_OBJECT: {
             MalArrayObject *array = (MalArrayObject *) cell;
             mal_perf_collection_finalize(array, MAL_PERF_COLLECTION_ARRAY, 0);
-            if (array->elements != nullptr && !mal_array_object_elements_inline(array)) {
-                gc_free_raw(&g_gc_vm->heap, mal_array_object_elements_base(array));
-                array->elements = nullptr;
-                array->capacity = 0;
-                array->dense_count = 0;
-                array->dense_has_head = false;
-            }
+            mal_gc_release_array_elements(heap, array);
             break;
         }
         case MAL_HEAP_MAP_OBJECT:
@@ -3165,7 +3169,7 @@ static __attribute__((noinline)) void mal_gc_finalize_cell_owned(MalHeapHeader *
                 // Shared with detach so a sensitive store is scrubbed on the
                 // sweep too — the path most secret-bearing buffers actually take,
                 // since nothing detaches a digest state or a derived tag.
-                mal_array_buffer_object_release_store(&g_gc_vm->heap, buffer);
+                mal_array_buffer_object_release_store(heap, buffer);
                 buffer->detached = true;
             }
             break;
@@ -3173,7 +3177,7 @@ static __attribute__((noinline)) void mal_gc_finalize_cell_owned(MalHeapHeader *
         case MAL_HEAP_NATIVE_FUNCTION_OBJECT: {
             MalNativeFunctionObject *fn = (MalNativeFunctionObject *) cell;
             if (fn->slots != nullptr && !fn->slots_inline) {
-                gc_free_raw(&g_gc_vm->heap, fn->slots);
+                gc_free_raw(heap, fn->slots);
             }
             fn->slots = nullptr;
             break;
@@ -3283,7 +3287,7 @@ static __attribute__((noinline)) void mal_gc_finalize_cell_owned(MalHeapHeader *
     if (object->storage_kind == MAL_OBJECT_EXTERNAL && !mal_object_storage_is_borrowed(object) &&
         (object->header.type != MAL_HEAP_ARRAY_OBJECT ||
          !mal_array_object_storage_inline((MalArrayObject *) object))) {
-        gc_free_raw(mal_gc_current_heap(), mal_object_storage(object));
+        gc_free_raw(heap, mal_object_storage(object));
     }
 }
 
@@ -3295,7 +3299,7 @@ static inline bool mal_gc_object_owns_nothing(const MalObject *object) {
 /* Most dead cells own nothing outside their own allocation; settling that before the
  * full finalizer keeps them off its frame. Sweeps reach it only for cells whose
  * finalizable bit is set, and for large cells by `mal_heap_type_finalizes_at_birth`. */
-static void mal_gc_finalize_cell(MalHeapHeader *cell) {
+static void mal_gc_finalize_cell(MalHeap *heap, MalHeapHeader *cell) {
     switch (cell->type) {
         case MAL_HEAP_SYMBOL:
         case MAL_HEAP_PROPERTY_ACCESSORS:
@@ -3330,18 +3334,17 @@ static void mal_gc_finalize_cell(MalHeapHeader *cell) {
         }
 #if !MAL_PERF_STATS
         case MAL_HEAP_ARRAY_OBJECT: {
-            const MalArrayObject *array = (const MalArrayObject *) cell;
-            if ((array->elements == nullptr || mal_array_object_elements_inline(array)) &&
-                mal_gc_object_owns_nothing(&array->object)) {
-                return;
-            }
-            break;
+            // Most of these outgrew their cell and own only the elements.
+            MalArrayObject *array = (MalArrayObject *) cell;
+            if (!mal_gc_object_owns_nothing(&array->object)) break;
+            mal_gc_release_array_elements(heap, array);
+            return;
         }
 #endif
         default:
             break;
     }
-    mal_gc_finalize_cell_owned(cell);
+    mal_gc_finalize_cell_owned(heap, cell);
 }
 
 static inline void mal_gc_prefetch_raw(const void *buffer) {
@@ -4469,8 +4472,7 @@ static void mal_gc_rebase_backing_store_trigger(MalVm *vm) {
     vm->heap.next_backing_store_gc_at = headroom > SIZE_MAX - buffers ? SIZE_MAX : buffers + headroom;
 }
 
-static void mal_gc_finalize_deferred_counted(MalHeapHeader *cell) {
-    MalHeap *heap = &g_gc_vm->heap;
+static void mal_gc_finalize_deferred_counted(MalHeap *heap, MalHeapHeader *cell) {
     usize raw_before = heap->current_usage.raw_owned_bytes;
     bool sample = --g_gc->deferred_sample_countdown == 0;
     u64 start_ns = 0;
@@ -4479,7 +4481,7 @@ static void mal_gc_finalize_deferred_counted(MalHeapHeader *cell) {
         start_ns = mal_monotonic_now_ns();
     }
     // The clock starts before the finalizer reads the cell, so a sample includes any miss.
-    mal_gc_finalize_cell(cell);
+    mal_gc_finalize_cell(heap, cell);
     MalGcDeferredTypeStats *stats = &g_gc->deferred_types[cell->type];
     if (sample) {
         stats->sampled_ns += mal_monotonic_now_ns() - start_ns;
