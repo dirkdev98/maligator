@@ -2961,6 +2961,17 @@ static __attribute__((noinline)) MalValue mal_poc_get_array_method(
     return mal_poc_get_lacking(vm, object, name, site);
 }
 
+/** A native getter that the site's row still holds for, such as `headers` of a request. */
+static __attribute__((noinline)) MalValue mal_poc_get_native(MalVm *vm, MalValue object, MalPocSite *site) {
+    const MalInlineCache *cache = mal_poc_cache(site);
+    MalValue value = MAL_VALUE_UNDEFINED;
+    MalRootSpan span;
+    mal_gc_root(&span, &object, 1);
+    (void) mal_vm_getter_row_try_load(vm, object, cache->key, cache, &value);
+    mal_gc_unroot(&span);
+    return value;
+}
+
 static __attribute__((noinline)) MalValue mal_poc_get_inherited_other(
     MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
 ) {
@@ -2975,10 +2986,10 @@ static __attribute__((noinline)) MalValue mal_poc_get_inherited_other(
         getter = cache->value;
         held = true;
     }
-    // Any other native getter has a row that answers sooner than a call.
     if (held && (view || mal_value_is_function_object(getter)))
         return mal_poc_call_script(vm, getter, object, nullptr, 0);
-    if (!held && !view && mal_value_is_object(object))
+    if (held) return mal_poc_get_native(vm, object, site);
+    if (!view && mal_value_is_object(object))
         return mal_poc_get_shared(vm, object, name, site);
     return mal_poc_get_slow(vm, object, name, site);
 }

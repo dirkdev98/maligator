@@ -143,6 +143,43 @@ for (const [name, change] of chainChanges) {
 	lines.push(`${name} ${rounds}`);
 }
 
+// One site reads a getter of a built-in class from its instances, while an instance, a class
+// between them or the chain itself changes what the name means.
+class Link extends URL {}
+const links = [
+	new URL("http://one.test/"),
+	new URL("http://two.test/"),
+	new Link("http://three.test/"),
+];
+const readHref = (value) => {
+	try {
+		return value.href;
+	} catch (error) {
+		return error.name;
+	}
+};
+const linkChanges = [
+	() => {},
+	() => links.push(Object.create(URL.prototype)),
+	() => Object.defineProperty(links[1], "href", { value: "own", configurable: true }),
+	() => delete links[1].href,
+	() => {
+		Object.defineProperty(Link.prototype, "href", {
+			get() {
+				return `link ${this.host}`;
+			},
+			configurable: true,
+		});
+	},
+	() => delete Link.prototype.href,
+	() => Object.setPrototypeOf(links[0], null),
+	() => Object.setPrototypeOf(links[0], URL.prototype),
+];
+for (const change of linkChanges) {
+	change();
+	for (let round = 0; round < 3; round++) lines.push(links.map(readHref).join(" "));
+}
+
 // One site reads an own field from most records and an inherited getter from one record
 // whose field was deleted and whose prototype was replaced. Every read still calls the
 // current getter once with that record as the receiver, also after its chain changes.
