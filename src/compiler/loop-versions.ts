@@ -1743,7 +1743,9 @@ class Copies {
 			const end = ir.blockStart[block + 1]! - 1;
 			const body =
 				graph.blocks[value === cursor?.step ? counted!.reads : copied.get(block)!]!;
-			if (value !== cursor?.step && ir.op[end] === Op.Check)
+			// The check behind a read is about that read. Another value in such a block is an
+			// operand of what may throw there.
+			if (value !== cursor?.step && value === end - 1 && ir.op[end] === Op.Check)
 				graph.blocks[copied.get(ir.b[end]!)!]!.unshift(guess);
 			else {
 				const isJoin = ir.op[value] === Op.Phi;
