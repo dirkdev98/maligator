@@ -174,6 +174,47 @@ for (let i = 0; i < 9; i++) {
 }
 assert(thrashSetterTotal === 8, "same-chain refill setter must run");
 
+// `Reflect.set` repeats additions of its own. A setter that gives the receiver the name
+// leaves it looking as an addition would.
+let lazySetterCalls = 0;
+const lazyPrototype = {
+	set lazy(value) {
+		lazySetterCalls++;
+		Object.defineProperty(this, "lazy", {
+			value: value * 2,
+			writable: true,
+			enumerable: true,
+			configurable: true,
+		});
+	},
+};
+for (let i = 0; i < 4; i++) {
+	const object = Object.create(lazyPrototype);
+	assert(Reflect.set(object, "lazy", i), "lazy setter accepts");
+	assert(object.lazy === i * 2, "lazy setter decides the value");
+}
+assert(lazySetterCalls === 4, "lazy setter must run every time");
+
+const reflectPrototype = {};
+for (let i = 0; i < 6; i++) {
+	if (i === 4) {
+		Object.defineProperty(reflectPrototype, "reflected", {
+			value: -1,
+			writable: false,
+			configurable: true,
+		});
+	}
+	const object = Object.create(reflectPrototype);
+	assert(Reflect.set(object, "before", i), "reflected addition");
+	assert(Reflect.set(object, "reflected", i) === i < 4, "reflected addition or refusal");
+	assert(object.reflected === (i < 4 ? i : -1), "reflected value");
+	assert(Reflect.set(object, "before", -i), "reflected overwrite");
+	Object.freeze(object);
+	assert(!Reflect.set(object, "before", 1), "frozen field refuses");
+	assert(!Reflect.set(object, "after", 1), "frozen object refuses");
+	assert(object.before === -i && !("after" in object), "frozen object keeps its fields");
+}
+
 if (typeof globalThis.__mal_reset_perf_stats === "function") {
 	globalThis.__mal_reset_perf_stats();
 }

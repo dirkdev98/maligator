@@ -1067,10 +1067,10 @@ void mal_node_events_init(MalVm *vm, MalValue receiver, MalValue options) {
     MalRootSpan root;
     mal_gc_root(&root, roots, countof(roots));
     MalKey events = ee_hot_key(vm, MAL_HOT_KEY_EVENTS);
-    if (!mal_vm_get_property(vm, receiver, events, &roots[2])) goto done;
+    if (!mal_vm_get_static(vm, receiver, (const byte *) "_events", &roots[2])) goto done;
     bool shaped = !mal_value_is_undefined(roots[2]);
     if (shaped) {
-        if (!mal_vm_get_property(vm, receiver, events, &roots[2])) goto done;
+        if (!mal_vm_get_static(vm, receiver, (const byte *) "_events", &roots[2])) goto done;
         MalObject *prototype = mal_object_get_prototype(mal_value_to_object(receiver));
         if (prototype != nullptr) {
             if (!mal_vm_get_property(vm, mal_value_from_object(prototype), events, &roots[3])) goto done;
@@ -1086,7 +1086,7 @@ void mal_node_events_init(MalVm *vm, MalValue receiver, MalValue options) {
     if (!mal_vm_set_property(vm, receiver, ee_shape_mode_key(vm), mal_value_new_boolean(shaped), receiver)) goto done;
     mal_value_to_object(receiver)->node_event_fields = true;
     MalKey maximum = ee_name_key(vm, "_maxListeners");
-    if (!mal_vm_get_property(vm, receiver, maximum, &roots[3])) goto done;
+    if (!mal_vm_get_static(vm, receiver, (const byte *) "_maxListeners", &roots[3])) goto done;
     if (!mal_value_is_truthy(roots[3]) &&
         !mal_vm_set_property(vm, receiver, maximum, MAL_VALUE_UNDEFINED, receiver)) goto done;
     ee_init_capture(vm, receiver, options);
