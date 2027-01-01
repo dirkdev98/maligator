@@ -903,8 +903,11 @@ static inline u64 mal_builtin_string_pair_places(const u8 *units, usize distance
 }
 #endif
 
-/* The first of the places from `from` up to `places` where the units of `needle` stand, or -1. */
-static i64 mal_builtin_string_find_near(
+/*
+ * The first of the places from `from` up to `places` where the units of `needle` stand, or -1.
+ * Out of line, as each built-in that searches would get a copy.
+ */
+static __attribute__((noinline)) i64 mal_builtin_string_find_near(
     const u8 *units, usize from, usize places, const u8 *needle, usize needle_length
 ) {
     usize distance = needle_length - 1, place = from;
