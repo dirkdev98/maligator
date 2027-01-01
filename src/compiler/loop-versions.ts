@@ -114,6 +114,7 @@ const CHECKED_ACCESS = -2;
 
 interface Receiver {
 	readonly value: number;
+	readonly dynamic: boolean;
 	/**
 	 * The expected `TypedArrayKind`, `DATA_VIEW` for a receiver whose accessors the loop
 	 * calls, `STRING_VIEW` for one whose `charCodeAt` it calls, or `ARRAY_VIEW` when the loop
@@ -295,6 +296,22 @@ function variableOf(ir: FamilyIr, index: number): string | undefined {
 	if (ir.op[slot] !== Op.Number) return undefined;
 	const at = ir.constants[ir.a[slot]!]!;
 	return inContext ? `v${ir.operands[b]!} ${at}` : `${a} ${cellSlot(at)}`;
+}
+
+/**
+ * A move inside one array, as used by a swap. The original property key is kept where
+ * conversion could have run code, but a copy takes it for a Number.
+ */
+function movedElement(ir: FamilyIr, store: number): number {
+	if (ir.op[store] !== Op.SetElement) return -1;
+	const value = ir.c[store]!;
+	const read = ir.op[value] === Op.GuessNumber ? ir.a[value]! : value;
+	return ir.op[read] === Op.GetElement ? read : -1;
+}
+
+function numericKey(ir: FamilyIr, access: number): number {
+	const key = ir.b[access]!;
+	return ir.op[key] === Op.PropertyKey ? ir.b[key]! : key;
 }
 
 /** What an operation does with a property that an object may have as a field, or -1. */
@@ -572,6 +589,8 @@ export function mayEndGuard(
 		case Op.FieldRead:
 		case Op.KeptRead:
 		case Op.FieldWrite:
+		case Op.ViewBase:
+		case Op.ViewLength:
 			return false;
 		// One past the end of a string goes on, after converting its key.
 		case Op.ViewRead:
@@ -1026,7 +1045,15 @@ function chooseLoops(
 		const views = new Map<number, number>();
 		/** The fields, by name, that some operation in the loop takes for a Number. */
 		const numeric = new Set<number>();
-		let elementWrites: Set<number> | undefined;
+		let swaps: Set<number> | undefined;
+		let compared: Set<number> | undefined;
+		const ordersElementsOf = (index: number): number => {
+			if (!isRelational(ir.op[index]!)) return -1;
+			const [left, right] = [ir.a[index]!, ir.b[index]!];
+			if (ir.op[left] !== Op.GetElement || ir.op[right] !== Op.GetElement) return -1;
+			const receiver = firstOf(ir.a[left]!);
+			return receiver === firstOf(ir.a[right]!) ? receiver : -1;
+		};
 		/** The objects without an expected kind, which a loop that packs takes for bytes. */
 		const bytes = new Set<number>();
 		let packs = false;
@@ -1038,8 +1065,29 @@ function chooseLoops(
 				index++
 			) {
 				const op = ir.op[index]!;
-				if (op === Op.SetElement)
-					(elementWrites ??= new Set()).add(firstOf(ir.a[index]!));
+				const comparedWith = ordersElementsOf(index);
+				if (comparedWith >= 0) (compared ??= new Set()).add(comparedWith);
+				const moved = movedElement(ir, index);
+				if (moved >= 0) {
+					const receiver = firstOf(ir.a[index]!);
+					if (firstOf(ir.a[moved]!) === receiver && swaps?.has(receiver) !== true) {
+						const from = numericKey(ir, moved);
+						const to = numericKey(ir, index);
+						for (let other = index - 1; other >= ir.blockStart[block]!; other--) {
+							const read = movedElement(ir, other);
+							if (
+								read >= 0 &&
+								firstOf(ir.a[other]!) === receiver &&
+								firstOf(ir.a[read]!) === receiver &&
+								numericKey(ir, other) === from &&
+								numericKey(ir, read) === to
+							) {
+								(swaps ??= new Set()).add(receiver);
+								break;
+							}
+						}
+					}
+				}
 				if (!strangers && (op === Op.GetElement || op === Op.SetElement)) {
 					const expected = joinedView(ir, analysis.phis, ir.a[index]!);
 					if (expected < 0) bytes.add(firstOf(ir.a[index]!));
@@ -1078,14 +1126,26 @@ function chooseLoops(
 			const value = firstOf(read);
 			const known = receivers.get(value);
 			if (known !== undefined) return known;
-			if (isInside(value) || readFromFrame.has(value)) return undefined;
+			const dynamic = isInside(value);
 			const expected = views.get(value) ?? viewOf(value);
+			// A row can come from an element read on this turn. Its base and length
+			// have to follow that read, which cannot be split from an exception check.
+			if (
+				readFromFrame.has(value) ||
+				(dynamic &&
+					(nested ||
+						expected !== ARRAY_VIEW ||
+						ir.op[value] !== Op.GetElement ||
+						ir.op[ir.blockStart[blockOf[value]! + 1]! - 1] === Op.Check))
+			)
+				return undefined;
 			const asked = expected === STRING_VIEW ? Type.string : Type.object;
 			if (expected < 0 && (types[value]! & asked) === 0) return undefined;
 			const kind = expected === -1 ? ARRAY_VIEW : expected;
 			const receiver: Receiver = {
 				value,
 				kind,
+				dynamic,
 				lengths: [],
 				stores: false,
 				guessed: false,
@@ -1241,18 +1301,20 @@ function chooseLoops(
 					if (receiver === undefined || hasMethods(receiver.kind)) fits = false;
 					else if (!asNumber(number, true)) fits = false;
 					else {
-						let limit = limitOf(
-							b,
-							block,
-							firstOf(a),
-							isInside,
-							firstOf,
-							(value) => receivers.has(value),
-							(value) => numbers.has(value),
-						);
+						let limit = receiver.dynamic
+							? -1
+							: limitOf(
+									b,
+									block,
+									firstOf(a),
+									isInside,
+									firstOf,
+									(value) => receivers.get(value)?.dynamic === false,
+									(value) => numbers.has(value),
+								);
 						if (op === Op.PresentElement) {
 							// The loop is of a method that an Array inherits, which its receiver was.
-							fits = receiver.kind === ARRAY_VIEW;
+							fits = receiver.kind === ARRAY_VIEW && !receiver.dynamic;
 							receiver.skips = true;
 						}
 						if (isElementRead(op))
@@ -1269,7 +1331,12 @@ function chooseLoops(
 						if (op === Op.SetElement) {
 							// A dense read of the same key either found a slot or left the copy.
 							// A store that grows the array leaves the copy as well.
-							if (limit < 0 && receiver.kind === ARRAY_VIEW)
+							if (
+								limit < 0 &&
+								receiver.kind === ARRAY_VIEW &&
+								((swaps?.has(receiver.value) && compared?.has(receiver.value)) ||
+									!climbs(number, isInside))
+							)
 								for (const [read, earlier] of accesses)
 									if (
 										ir.op[read] === Op.GetElement &&
@@ -1284,9 +1351,10 @@ function chooseLoops(
 							receiver.stores = true;
 							// A typed array converts what it stores, which runs no code for a Number.
 							fits =
-								receiver.kind === ARRAY_VIEW
+								!receiver.dynamic &&
+								(receiver.kind === ARRAY_VIEW
 									? limit !== -1 || !climbs(number, isInside)
-									: asNumber(c, true);
+									: asNumber(c, true));
 						}
 						accesses.set(index, { receiver, key, limit });
 						accessed++;
@@ -1337,6 +1405,7 @@ function chooseLoops(
 					const receiver = receiverOf(a);
 					fits =
 						receiver !== undefined &&
+						!receiver.dynamic &&
 						(receiver.kind === DATA_VIEW) === readsByteLength(index);
 					receiver?.lengths.push(index);
 				} else if (fieldAccess(ir, index) >= 0) {
@@ -1399,12 +1468,7 @@ function chooseLoops(
 						isNumber(value) ||
 						(readsField(value) && numeric.has(ir.b[value]!)) ||
 						(readsVariable(ir, value) && holdsNumbers(value));
-					const ordersElements =
-						isRelational(op) &&
-						ir.op[a] === Op.GetElement &&
-						ir.op[b] === Op.GetElement &&
-						firstOf(ir.a[a]!) === firstOf(ir.a[b]!) &&
-						elementWrites?.has(firstOf(ir.a[a]!)) === true;
+					const ordersElements = swaps?.has(ordersElementsOf(index)) === true;
 					const saysSo =
 						ordersElements ||
 						isForNumbers(ir, index) ||
@@ -1440,6 +1504,19 @@ function chooseLoops(
 		if (accessed === unitReads.size && size > OPERATIONS_PER_UNIT * accessed) continue;
 		// A program that asks what a value is expects something else as well.
 		if ([...taken].some((value) => askedAbout.has(value))) continue;
+		if ([...receivers.values()].some(({ dynamic }) => dynamic)) {
+			// A class test on each row pays off when the same turn can keep several
+			// elements unboxed. A row is itself required to be an object.
+			const values = [...accesses].filter(
+				([index, { receiver }]) => receiver.kind === ARRAY_VIEW && gaveNumber(index),
+			);
+			if (
+				values.length < 2 ||
+				!values.some(([, { receiver }]) => receiver.dynamic) ||
+				values.some(([index]) => receivers.get(index)?.dynamic === true)
+			)
+				continue;
+		}
 		// What an Array or a typed array has under a name is hardly ever a field of its shape.
 		if ([...fields.keys()].some((read) => receivers.has(firstOf(ir.a[read]!)))) continue;
 		// A test and what it found per receiver and Number, a comparison per limit, and per
@@ -1608,9 +1685,10 @@ class Copies {
 	 * guess that an element is a Number fails for the `undefined` that a hole reads as, and
 	 * the loop as it was gets over that sooner. A callback isn't called for a missing one.
 	 */
-	#asks({ kind, lengths, stores, guessed, asked, skips }: Receiver): number {
+	#asks({ kind, lengths, stores, guessed, asked, skips, dynamic }: Receiver): number {
 		if (hasMethods(kind)) return 0;
 		if (kind !== ARRAY_VIEW) return lengths.length > 0 ? ViewTest.length : 0;
+		if (dynamic) return 0;
 		if (stores) return ViewTest.stores;
 		return this.#ir.fixedBuiltins && asked && !guessed && !skips ? ViewTest.holes : 0;
 	}
@@ -1681,8 +1759,9 @@ class Copies {
 			const { value, kind } = receiver;
 			byValue.set(value, receiver);
 			const holes = this.#asks(receiver) & ViewTest.holes;
-			const base = this.#add(Op.ViewBase, early(value), kind, holes, position);
-			const length = this.#add(Op.ViewLength, early(value), kind, 0, position);
+			const asks = receiver.dynamic ? ViewTest.asks : 0;
+			const base = this.#add(Op.ViewBase, early(value), kind, asks | holes, position);
+			const length = this.#add(Op.ViewLength, early(value), kind, asks, position);
 			bases.set(receiver, base);
 			lengths.set(receiver, length);
 			found.set(receiver, [base, length]);
@@ -1784,10 +1863,19 @@ class Copies {
 			for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++)
 				if (ir.op[index] === Op.GuessNumber && readsNumber(ir.a[index]!))
 					guesses.set(index, copyOf[ir.a[index]!]!);
+		const readsRows = receivers.some(({ dynamic }) => dynamic);
+		const guessesRowNumber = (read: number) =>
+			readsRows && accesses.get(read)?.receiver.kind === ARRAY_VIEW;
 		for (const value of taken) {
 			if (readsNumber(value)) continue;
 			const read = value === cursor?.step ? counted!.each : copyOf[value]!;
-			const guess = this.#add(Op.GuessNumber, read, 0, 0, ir.position[value]!);
+			const guess = this.#add(
+				Op.GuessNumber,
+				read,
+				guessesRowNumber(value) ? GuessedNumber.double : GuessedNumber.int32,
+				0,
+				ir.position[value]!,
+			);
 			guesses.set(value, guess);
 			const block = blocks.find((block) => value < ir.blockStart[block + 1]!)!;
 			const end = ir.blockStart[block + 1]! - 1;
@@ -1812,6 +1900,15 @@ class Copies {
 				: owner[value] === number && !cellReads.has(value)
 					? copyOf[value]!
 					: fromBefore(value));
+		for (const receiver of receivers) {
+			if (!receiver.dynamic) continue;
+			const value = receiver.value;
+			const block = blocks.find((block) => value < ir.blockStart[block + 1]!)!;
+			const body = graph.blocks[copied.get(block)!]!;
+			const definitions = found.get(receiver)!;
+			for (const definition of definitions) graph.a[definition] = inCopy(value);
+			body.splice(body.indexOf(inCopy(value)) + 1, 0, ...definitions);
+		}
 		// What the guard reads from the site of each access to a field: its slot, in the shape
 		// that the access which tests for it found at its own site.
 		const shapes = new Map<number, number>();
@@ -1987,6 +2084,9 @@ class Copies {
 					if (!integers.has(read) && !whole.has(read))
 						graph.b[copy] = GuessedNumber.double;
 				}
+				if (op === Op.GuessNumber && guessesRowNumber(ir.a[index]!))
+					graph.b[copy] = GuessedNumber.double;
+
 				const shape = OPERAND_SHAPE[op]!;
 				if ((shape & OperandColumn.a) !== 0) graph.a[copy] = inCopy(ir.a[index]!);
 				if ((shape & OperandColumn.b) !== 0) graph.b[copy] = inCopy(ir.b[index]!);
@@ -2075,6 +2175,7 @@ class Copies {
 			);
 		if (cursor !== undefined) test(this.#add(Op.IsCursor, cursor.record, 0, 0, position));
 		for (const receiver of receivers) {
+			if (receiver.dynamic) continue;
 			const { value, kind } = receiver;
 			test(this.#add(Op.IsView, early(value), kind, this.#asks(receiver), position));
 			body.push(...found.get(receiver)!);

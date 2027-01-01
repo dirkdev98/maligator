@@ -219,6 +219,7 @@ import {
 	CalleeTest,
 	FieldAccess,
 	FieldsTest,
+	GuessedNumber,
 	IN_REGISTERS,
 	parametersLead,
 	parametersOf,
@@ -5505,7 +5506,10 @@ function encode<Relocation>(
 					to,
 					from,
 					boxedKindsHere(a) === Type.number ? undefined : other,
-					read === Op.ViewRead || read === Op.PresentRead || read === Op.FieldRead
+					(read === Op.ViewRead &&
+						(ir.a[a] !== ARRAY_VIEW || ir.b[index] !== GuessedNumber.double)) ||
+						read === Op.PresentRead ||
+						read === Op.FieldRead
 						? later
 						: undefined,
 				);
@@ -12558,9 +12562,18 @@ function encode<Relocation>(
 					if (!current.guesses) return;
 					const other = asm.label();
 					const known = asm.label();
-					requireView(readBoxed(a, T0), a, b, other, cell, size);
-					asm.load32(word, cell, TYPED_ARRAY_BYTE_OFFSET);
-					asm.add64Index(word, TAG, word);
+					if (b === ARRAY_VIEW) {
+						asm.takeClass(cell, readBoxed(a, T0), ARRAY_CLASS, other);
+						asm.load32(size, cell, ARRAY_DENSE_COUNT_OFFSET);
+						asm.load32(TAG, cell, ARRAY_FLAGS_OFFSET);
+						asm.branchTest32(TAG, ARRAY_HOLEY_FLAG, true, other);
+						asm.branchBit(size, 31, true, other);
+						asm.load64(word, cell, ARRAY_ELEMENTS_OFFSET);
+					} else {
+						requireView(readBoxed(a, T0), a, b, other, cell, size);
+						asm.load32(word, cell, TYPED_ARRAY_BYTE_OFFSET);
+						asm.add64Index(word, TAG, word);
+					}
 					asm.bind(known);
 					// Before the length, whose own place can be WORD.
 					commitGeneral(index, word);

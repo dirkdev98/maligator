@@ -309,9 +309,9 @@ export const Op = {
 	 * which replaces its units.
 	 *
 	 * With `ViewTest.asks` for c no `IsView` came before: code that guesses asks here, and
-	 * another object has no element there, as its `ViewLength` says. The other version asks
-	 * nothing. For what it found to last, every access of the family to an element of an
-	 * `expectedView` leaves where the runtime makes it.
+	 * another object has no element there, as its `ViewLength` says. For an Array it finds a
+	 * dense prefix without holes. The other version asks nothing. An access leaves for that
+	 * version when the runtime may end the base.
 	 */
 	ViewBase: 93,
 	/**
