@@ -62,6 +62,9 @@ static bool mal_array_object_layout_begin(MalArrayObject *array) {
  * mutator publishes the element it stores there, so such slots hold no stale bytes. */
 static void mal_array_object_clear_spare(MalValue *elements, u32 from, u32 to) {
     if (!mal_heap_concurrent_objects_possible() || !mal_gc_current_heap()->concurrent_objects) return;
+    // The C compiler calls the library for a loop of plain stores, which costs more than a few of them.
+    for (; from < to && to - from <= 16; from++)
+        __atomic_store_n(&elements[from], mal_value_new_array_hole(), __ATOMIC_RELAXED);
     for (u32 i = from; i < to; i++) elements[i] = mal_value_new_array_hole();
 }
 
@@ -1062,7 +1065,7 @@ void mal_array_object_set_length(MalArrayObject *array, u32 length) {
             // SATB: shrinking dense_count drops elements [length, dense_count) from
             // the traced region (trace walks only [0, dense_count)); shade each
             // dropped reference. Folds out off-cycle.
-            for (u32 i = length; i < array->dense_count; i++) {
+            for (u32 i = length; mal_gc_marking_active && i < array->dense_count; i++) {
                 mal_gc_write_barrier(array->elements[i]);
             }
             u32 dropped_end = array->dense_count;

@@ -6349,6 +6349,17 @@ static inline bool mal_ic_can_adopt_slot(MalValue key, const MalShape *shape, u3
     return mal_ic_key_is_stable_string(key) && !mal_layout_types_slot(shape, slot);
 }
 
+bool mal_vm_array_try_set_length(MalVm *vm, MalValue object, MalValue key, MalValue value) {
+    if (!mal_value_is_int32(value) || mal_value_to_i32(value) < 0 ||
+        key != mal_value_from_string(mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_LENGTH))) return false;
+    MalArrayObject *array = (MalArrayObject *) mal_value_to_heap(object);
+    // Configurable dense elements cannot block a shrink, so the write always succeeds.
+    if (!array->length_writable || array->dense_deopted || !array->dense_elements_configurable ||
+        array->object.is_prototype) return false;
+    mal_array_object_set_length(array, (u32) mal_value_to_i32(value));
+    return true;
+}
+
 static __attribute__((noinline)) void mal_vm_op_store_property_ic_slow(
     MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict, MalInlineCache *ic
 ) {
@@ -6362,18 +6373,8 @@ static __attribute__((noinline)) void mal_vm_op_store_property_ic_slow(
         if (completion.kind != MAL_COMPLETION_NORMAL) vm->completion = completion;
         return;
     }
-    // Stacks truncate through `array.length = n`, the store arrays receive most often.
     if (mal_value_is_heap_type(object_value, MAL_HEAP_ARRAY_OBJECT) &&
-        mal_value_is_int32(value) && mal_value_to_i32(value) >= 0 &&
-        key_value == mal_value_from_string(mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_LENGTH))) {
-        MalArrayObject *array = (MalArrayObject *) mal_value_to_heap(object_value);
-        // Configurable dense elements cannot block a shrink, so the write always succeeds.
-        if (array->length_writable && !array->dense_deopted &&
-            array->dense_elements_configurable && !array->object.is_prototype) {
-            mal_array_object_set_length(array, (u32) mal_value_to_i32(value));
-            return;
-        }
-    }
+        mal_vm_array_try_set_length(vm, object_value, key_value, value)) return;
     if (mal_vm_dictionary_try_overwrite(vm, object_value, key_value, value, ic)) return;
     MAL_PERF_COUNT(ic_store_fallbacks);
     if (!mal_vm_store_ic_receiver(object_value)) {

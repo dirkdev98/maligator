@@ -3290,6 +3290,9 @@ static inline MalStubAnswer mal_vm_stub_find(const MalVm *vm, MalValue object_va
 
 /** A data hit or proven absence on a plain object that keeps its properties in a table. */
 bool mal_vm_dictionary_try_read(MalValue object_value, MalValue key_value, MalValue *out);
+/** `array.length = value` for an Array, where nothing can refuse or observe it and `key` is that name. */
+bool mal_vm_array_try_set_length(MalVm *vm, MalValue array, MalValue key, MalValue value);
+
 /**
  * Overwrite an existing plain writable data property of a dictionary receiver. A caller
  * without a row passes null.
