@@ -1749,6 +1749,24 @@ static inline bool mal_gc_claim(MalGcThreadContext *ctx, MalHeapHeader *cell) {
     return true;
 }
 
+/* Whether a claimed Array has nothing left to trace: a prototype that is marked already, no
+ * fields, and a few elements without a cell among them. Programs that keep positions or pairs
+ * have mostly these, and reading the elements here costs less than queueing the Array. A helper
+ * beside the running program can't read them like this. */
+static inline bool mal_gc_array_is_leaf(const MalGcThreadContext *ctx, const MalHeapHeader *cell) {
+    const MalArrayObject *array = (const MalArrayObject *) cell;
+    const u32 count = array->elements == nullptr ? 0 : array->dense_count;
+    if (count > 8 || array->object.storage_kind != MAL_OBJECT_DEFERRED ||
+        (ctx->trace_worker != nullptr && ctx->gc->worker_batch_concurrent) ||
+        mal_gc_type_hook_load(g_type_tracers[MAL_HEAP_ARRAY_OBJECT]) != nullptr) return false;
+    for (u32 i = 0; i < count; i++) {
+        if (mal_value_is_heap(array->elements[i])) return false;
+    }
+    const MalObject *prototype = mal_object_prototype(&array->object);
+    return prototype == nullptr || prototype->header.storage == MAL_HEAP_STORAGE_IMMORTAL ||
+        mal_gc_mark_is_claimed(ctx, atomic_load_explicit(&prototype->header.mark, memory_order_relaxed));
+}
+
 /** Shade a cell grey: a managed, non-immortal cell reached for the first time.
  * In verify mode it instead asserts the cell is already marked — a reachable but
  * unmarked cell means a trace edge was missed. */
@@ -1764,7 +1782,9 @@ static __attribute__((noinline)) void mal_gc_shade_slow(
         }
         return;
     }
-    if (mal_gc_claim(ctx, cell) && !mal_gc_cell_is_leaf(cell)) mal_gc_grey_push_in(ctx, cell);
+    if (!mal_gc_claim(ctx, cell) || mal_gc_cell_is_leaf(cell) ||
+        (cell->type == MAL_HEAP_ARRAY_OBJECT && mal_gc_array_is_leaf(ctx, cell))) return;
+    mal_gc_grey_push_in(ctx, cell);
 }
 
 /* Most traced edges reach cells this collection already marked; they return without
