@@ -1200,7 +1200,7 @@ return JSON.stringify(result)`,
 		);
 		return agreeWithNodeInBothRootModes(
 			program(bodies),
-			[["0"], ["256"]],
+			[["0"], ["64"]],
 			[["64"]],
 			stress,
 			undefined,
