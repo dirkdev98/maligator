@@ -1806,8 +1806,15 @@ static void mal_gc_mark_values_in(MalGcThreadContext *ctx, const MalValue *value
     if (values == nullptr) {
         return;
     }
-    for (i32 i = 0; i < count; ++i) {
-        mal_gc_mark_value_in(ctx, values[i]);
+    // No claim changes these two, which the compiler can't tell.
+    const u8 mask = ctx->claimed_mask;
+    const u8 claimed = ctx->claimed_mark;
+    for (const MalValue *end = values + (count < 0 ? 0 : count); values != end; values++) {
+        if (!mal_value_is_heap(*values)) continue;
+        MalHeapHeader *cell = mal_value_to_heap(*values);
+        if ((atomic_load_explicit(&cell->mark, memory_order_relaxed) & mask) == claimed ||
+            cell->storage == MAL_HEAP_STORAGE_IMMORTAL) continue;
+        mal_gc_shade_slow(ctx, cell);
     }
 }
 
@@ -2586,8 +2593,31 @@ static void mal_gc_trace_cell_in(MalGcThreadContext *ctx, MalHeapHeader *cell) {
     }
 }
 
+/* Traces an ordinary object with its fields in its cell, as most of what survives is, without
+ * the frame and the switches of the other kinds. False for anything that needs those. */
+static __attribute__((noinline)) bool mal_gc_trace_plain_object_in(
+    MalGcThreadContext *ctx, MalHeapHeader *cell
+) {
+    const MalObject *object = (const MalObject *) cell;
+    if (object->storage_kind != MAL_OBJECT_COMPACT) return false;
+    const MalShape *shape = mal_object_shape(object);
+    if (shape == nullptr || ctx->verifying ||
+        (ctx->trace_worker != nullptr && ctx->gc->worker_batch_concurrent) ||
+        mal_gc_type_hook_load(g_type_tracers[MAL_HEAP_OBJECT]) != nullptr) return false;
+    mal_gc_mark_object_in(ctx, mal_object_prototype(object));
+    if (object->slot_capacity != 0) {
+        mal_gc_mark_values_in(ctx, mal_object_fields_nonempty(object), shape->slot_end);
+    }
+    return true;
+}
+
+static inline void mal_gc_trace_any_cell_in(MalGcThreadContext *ctx, MalHeapHeader *cell) {
+    if (cell->type == MAL_HEAP_OBJECT && mal_gc_trace_plain_object_in(ctx, cell)) return;
+    mal_gc_trace_cell_in(ctx, cell);
+}
+
 static void mal_gc_trace_cell(MalHeapHeader *cell) {
-    mal_gc_trace_cell_in(&g_gc_thread, cell);
+    mal_gc_trace_any_cell_in(&g_gc_thread, cell);
 }
 
 // --- Roots -----------------------------------------------------------------
@@ -3964,7 +3994,7 @@ static void mal_gc_trace_parked_batch(usize count, bool drain) {
     if (g_gc->worker_limit > 0 && safe_count >= MAL_GC_PARALLEL_BATCH_MIN) {
         if (mal_gc_workers_trace_batch(g_gc, safe_count, drain)) return;
     }
-    for (usize i = 0; i < safe_count; ++i) mal_gc_trace_cell_in(ctx, g_gc->batch[i]);
+    for (usize i = 0; i < safe_count; ++i) mal_gc_trace_any_cell_in(ctx, g_gc->batch[i]);
 }
 
 static bool mal_gc_trace_concurrent_batch(usize limit, usize *worked) {
@@ -4711,7 +4741,7 @@ static void mal_gc_collect_sync(MalVm *vm, bool major, bool at_boundary) {
                 MalHeapHeader *owner = g_gc->remembered[i];
                 if (marked_owners_only &&
                         !mal_heap_mark_is_current(mal_heap_mark_load(owner), color)) continue;
-                mal_gc_trace_cell_in(ctx, owner);
+                mal_gc_trace_any_cell_in(ctx, owner);
             }
         } else {
             u64 lap_ns = mal_monotonic_now_ns();
