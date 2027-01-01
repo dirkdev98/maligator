@@ -142,31 +142,6 @@ static void mal_proxy_dispatch_leave(MalVm *vm) {
     vm->proxy_dispatch_depth--;
 }
 
-/**
- * What the shared stub says that an ordinary handler has for a trap. A program asks the same few
- * handlers all the time, and most of them lack most traps.
- */
-static bool mal_proxy_known_trap(MalVm *vm, MalValue handler, MalValue key, MalValue *trap) {
-    if (!mal_value_is_heap_type(handler, MAL_HEAP_OBJECT)) return false;
-    const MalObject *object = (const MalObject *) mal_value_to_heap(handler);
-    if (vm->property_stub != nullptr) {
-        const MalPropertyStubEntry *row = &vm->property_stub[mal_stub_hash(mal_object_shape(object), key)];
-        switch (mal_vm_stub_answer(vm, object, key, row)) {
-            case MAL_STUB_OWN:
-                *trap = mal_object_field_read(object, row->slot);
-                return true;
-            case MAL_STUB_ABSENT:
-                return true;
-            case MAL_STUB_INHERITED:
-                return false;
-            case MAL_STUB_UNKNOWN:
-                break;
-        }
-    }
-    mal_vm_stub_note(vm, object, key);
-    return false;
-}
-
 // GetMethod(handler, trap): reads handler[trap]; undefined/null → trap absent
 // (out stays undefined). A non-callable, non-nullish trap is a TypeError.
 // Returns false on a throw (pending completion set).
@@ -175,7 +150,7 @@ static bool mal_proxy_get_trap_from_handler(
     *out = mal_value_new_undefined();
     MalKey key = mal_intrinsic_hot_string_key(vm, trap_key);
     MalValue trap = MAL_VALUE_UNDEFINED;
-    if (!mal_proxy_known_trap(vm, handler, key.value, &trap) && !mal_vm_get_property(vm, handler, key, &trap)) {
+    if (!mal_vm_get_property(vm, handler, key, &trap)) {
         return false;
     }
     if (mal_value_is_nil(trap)) {

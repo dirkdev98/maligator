@@ -41,6 +41,36 @@ check(emitter.setMaxListeners(Infinity).getMaxListeners() === Infinity, "max lis
 const visible = Object.keys(Events.prototype);
 check(visible.includes("on") && visible.includes("emit"), "enumerable methods");
 
+const removals = [];
+class Following extends Events {
+	removeListener(name, listener) {
+		removals.push(`class ${name}`);
+		return super.removeListener(name, listener);
+	}
+}
+const single = new Events();
+single.removeListener = function (name, listener) {
+	removals.push(`own ${name}`);
+	return Events.prototype.removeListener.call(this, name, listener);
+};
+let onceCalls = 0;
+for (const target of [
+	new Events(),
+	new Following(),
+	single,
+	new Events(),
+	new Following(),
+]) {
+	target.once("tick", () => onceCalls++);
+	target.emit("tick");
+	target.emit("tick");
+}
+check(onceCalls === 5, "once listeners run once on every kind of emitter");
+check(
+	removals.join() === "class tick,own tick,class tick",
+	"once removes through the emitter's own removeListener",
+);
+
 let handled = false;
 emitter.once("error", () => {
 	handled = true;
