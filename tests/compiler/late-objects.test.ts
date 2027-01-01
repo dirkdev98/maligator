@@ -67,6 +67,10 @@ describe("only a path that hands a record to unknown code makes its object, once
 			"of an array that nothing else reads",
 			"export function use(x, debug, observe) { const p = [x, 1]; if (debug) observe(p); return x }",
 		],
+		[
+			"of an array whose length the others read",
+			"export function use(x, debug, observe) { const p = [x]; if (debug) observe(p); return p.length }",
+		],
 	])("%s", (_, source) => {
 		const paths = pathsOf(planned(source));
 		expect(new Set(paths.map(({ calls }) => calls > 0))).toEqual(new Set([true, false]));
@@ -86,12 +90,25 @@ describe("only a path that hands on what a join gives makes the object of its li
 		for (const { calls, objects } of paths) expect(objects).toBe(calls > 0 ? 1 : 0);
 	});
 
-	test("when the other way in brings a value that isn't known", () => {
-		const paths = pathsOf(
-			planned(
-				"export function use(given, x, debug, observe) { const p = given ?? { x }; if (debug) observe(p); return p.x }",
-			),
-		);
+	test.each<Case>([
+		[
+			"a literal with the field",
+			"export function use(given, x, debug, observe) { const p = given ?? { x }; if (debug) observe(p); return p.x }",
+		],
+		[
+			"a literal without any",
+			"export function use(options, debug, observe) { const p = options || {}; if (debug) observe(p); return p.x }",
+		],
+		[
+			"a literal with another field",
+			"export function use(options, x, debug, observe) { const p = options ?? { x }; if (debug) observe(p); return p.other }",
+		],
+		[
+			"an empty array that is asked for its length",
+			"export function use(given, debug, observe) { const p = given || []; if (debug) observe(p); return p.length }",
+		],
+	])("when the other way in brings an unknown value instead of %s", (_, source) => {
+		const paths = pathsOf(planned(source));
 		expect(paths.some(({ objects }) => objects > 0)).toBe(true);
 		for (const { calls, objects } of paths) if (calls === 0) expect(objects).toBe(0);
 	});
@@ -281,8 +298,8 @@ describe("a record stays the one object that its literal makes", () => {
 			`export function use(n, at, observe) { const p = { sum: 0 }; for (let i = 0; i < n; i++) { ${"p.sum += i; ".repeat(8)} if (i === at) observe(p) } return p.sum }`,
 		],
 		[
-			"when the length of an array decides the other path",
-			"export function use(a, flag, observe) { const p = [a, 1]; if (flag) observe(p); return p.length }",
+			"when the other path changes the length of an array",
+			"export function use(a, flag, observe) { const p = [a, 1]; if (flag) observe(p); p.length = 1; return a }",
 		],
 		[
 			"when a read past the end of an array asks its prototype",

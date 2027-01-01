@@ -283,12 +283,13 @@ function findLateRecords(
 		const isReturned =
 			returns !== undefined &&
 			ir.op[literal] === Op.Object &&
+			names.length > 0 &&
 			names.length === returns.length &&
 			returns.every((name, at) => name === names[at]);
 		/** The phis that would give one of the records a second name. */
 		const aliases = new Set<number>();
 		let web: Web | undefined;
-		if (names.length > 0 && fates.takers(literal).length > 0)
+		if (fates.takers(literal).length > 0)
 			for (let tries = 0; tries < MAX_TRIES && web === undefined; tries++) {
 				const joined = joinedWith(analysis, literal, names, joins, isReturned, aliases);
 				if (joined === undefined || joined.some((member) => taken.has(member))) break;
@@ -320,7 +321,8 @@ function joinedWith(
 	others: ReadonlySet<number>,
 ): ReadonlyArray<number> | undefined {
 	const { ir, fates } = analysis;
-	const known = new Set(names);
+	const isArray = ir.op[literal] === Op.Array;
+	const isField = fieldTest(ir, names, isArray);
 	const members = new Set([literal]);
 	const isAlike = (other: number) => {
 		if (ir.op[other] !== ir.op[literal]) return false;
@@ -334,7 +336,7 @@ function joinedWith(
 			if (
 				!members.has(phi) &&
 				!others.has(phi) &&
-				joins.leadsToAccess(phi, known, isReturned)
+				joins.leadsToAccess(phi, isField, isReturned)
 			)
 				members.add(phi);
 		if (ir.op[member] !== Op.Phi) continue;
@@ -378,14 +380,18 @@ class Joins {
 	}
 
 	/**
-	 * Whether something accesses one of these fields of a phi, or of one that it reaches. With
-	 * `isReturned`, a return does.
+	 * Whether something accesses a field of a phi, or of one that it reaches. With `isReturned`,
+	 * a return does.
 	 */
-	leadsToAccess(phi: number, names: ReadonlySet<string>, isReturned: boolean): boolean {
+	leadsToAccess(
+		phi: number,
+		isField: (name: string) => boolean,
+		isReturned: boolean,
+	): boolean {
 		const { ir, fates } = this.#analysis;
 		const reached = new Set([phi]);
 		for (const value of reached) {
-			for (const name of this.#accessedOf(value)) if (names.has(name)) return true;
+			for (const name of this.#accessedOf(value)) if (isField(name)) return true;
 			if (isReturned)
 				for (const { site } of fates.of(value))
 					if (ir.op[site] === Op.Return) return true;
@@ -405,6 +411,23 @@ class Joins {
 		return names;
 	}
 }
+
+/**
+ * Whether a record answers for a name as its object would. A record of an array has a field
+ * for the length, which no write can reach. One of an object also knows what it lacks, which
+ * is all that the literal in `options || {}` is for, but can't take a write of that.
+ */
+function fieldTest(
+	ir: FamilyIr,
+	names: ReadonlyArray<string>,
+	isArray: boolean,
+): (name: string, isWritten?: boolean) => boolean {
+	const known = new Set(names);
+	return (name, isWritten = false) =>
+		known.has(name) || (!isWritten && (isArray ? name === LENGTH : isMissing(ir, name)));
+}
+
+const LENGTH = "length";
 
 /** The records that `values` are together, or undefined when they can't be. */
 function webOf(
@@ -431,14 +454,14 @@ function webOf(
 			return true;
 		});
 	}
-	const known = new Set(names);
 	const literals = values.filter((value) => isLiteral(ir.op[value]!));
 	const isArray = ir.op[literals[0]!] === Op.Array;
+	const isField = fieldTest(ir, names, isArray);
 	const mayBeOther = strangers.length > 0;
 	const members: Array<Omit<LateRecord, "made" | "web">> = [];
 	const needing = new Set<number>();
 	for (const value of values) {
-		const uses = usesOf(analysis, value, known, joined, mayBeOther, isReturned, isArray);
+		const uses = usesOf(analysis, value, isField, joined, mayBeOther, isReturned);
 		if (uses === undefined) return undefined;
 		members.push({ value, ...uses });
 		for (const block of uses.needing) needing.add(block);
@@ -533,11 +556,10 @@ function findSecondName(
 function usesOf(
 	analysis: FamilyAnalysis,
 	value: number,
-	names: ReadonlySet<string>,
+	isField: ReturnType<typeof fieldTest>,
 	joined: ReadonlySet<number>,
 	mayBeOther: boolean,
 	isReturned: boolean,
-	isArray: boolean,
 ): Pick<LateRecord, "accesses" | "needs" | "needing"> | undefined {
 	const { ir, fates, blockOf } = analysis;
 	const accesses = new Set<number>();
@@ -556,8 +578,7 @@ function usesOf(
 		use.onlyFields &&=
 			(name !== undefined &&
 				(flags & Fate.helper) === 0 &&
-				(names.has(name) ||
-					(!isArray && (flags & Fate.write) === 0 && isMissing(ir, name)))) ||
+				isField(name, (flags & Fate.write) !== 0)) ||
 			(isReturned && ir.op[site] === Op.Return && ir.c[site] === 0) ||
 			(mayBeOther && asksKind(ir, site, flags));
 	}
@@ -816,6 +837,7 @@ class LateObjects {
 			if (ir.op[value] === Op.Phi) continue;
 			const first = ir.b[value]!;
 			const values = [...ir.operands.subarray(first, first + ir.c[value]!)];
+			if (web.isArray) values.push(this.#lengthOf(web));
 			const properties = this.#propertiesOf(
 				web,
 				web.isArray ? undefined : ir.literals[ir.a[value]!]!,
@@ -889,9 +911,17 @@ class LateObjects {
 		const { names } = this.#graph;
 		const { object, there } = this.#state;
 		const properties = [...own];
+		if (web.isArray) properties.push({ kind: "data", name: LENGTH });
 		if (this.#asked.has(web)) properties.push({ kind: "data", name: names[object]! });
 		if (web.strangers.length > 0) properties.push({ kind: "data", name: names[there]! });
 		return properties;
+	}
+
+	#lengthOf({ names }: Web): number {
+		const { blocks, constants } = this.#graph;
+		const length = this.#operation(Op.Number, 0, constants.push(names.length) - 1);
+		blocks[0]!.unshift(length);
+		return length;
 	}
 
 	/** The values that go with the last of `#propertiesOf`, for a record with or without an object. */
@@ -920,10 +950,10 @@ class LateObjects {
 		const { ir, blockOf } = this.#analysis;
 		const place = slot - ir.b[jump]!;
 		const passed = [...this.#passedBy(jump)];
-		const { names } = web;
+		const fields = web.isArray ? [...web.names, LENGTH] : web.names;
 		const record = this.#operation(Op.Object, ir.position[jump]!);
 		this.#makeLiteral(record, this.#propertiesOf(web), [
-			...names.map(() => this.#none),
+			...fields.map(() => this.#none),
 			...this.#stateWith(web, passed[place]),
 		]);
 		passed[place] = record;

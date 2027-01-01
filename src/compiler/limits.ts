@@ -95,7 +95,7 @@ export interface Share {
 
 const STANDARD: LimitsProfile = {
 	revisits: { percent: 25, least: 8, looping: 64 },
-	late: { percent: 100, least: 48, looping: 256 },
+	late: { percent: 400, least: 192, looping: 1024 },
 	growth: { percent: 10, least: 96, looping: 896 },
 	versions: { percent: 10, least: 48, looping: 224 },
 	copy: 60,
@@ -123,7 +123,7 @@ export const LIMITS = {
 	/** Twice as much of everything, to see what a program would gain before `standard` changes. */
 	wide: {
 		revisits: { percent: 50, least: 16, looping: 128 },
-		late: { percent: 200, least: 96, looping: 512 },
+		late: { percent: 800, least: 384, looping: 2048 },
 		growth: { percent: 20, least: 192, looping: 1792 },
 		versions: { percent: 20, least: 96, looping: 448 },
 		copy: 120,
