@@ -75,41 +75,68 @@ u16 mal_layout_after(const MalShape *shape, u32 number) {
 }
 
 /*
- * Where the names from slot `from` on, and `closing` behind them, come relative to a layout of
- * kept slots, from byte `at` of its text on. A comma is before anything that a name has.
+ * Where `name` comes relative to what a layout of kept slots has from byte `at` of its text on:
+ * zero when that is this name, whatever follows. A comma is before anything that a name has.
  */
-static i32 mal_layout_compare(
-    const MalLayoutNode *node, u32 at, const MalShapeProp *kept, u32 from, u32 count, MalValue closing
-) {
+static i32 mal_layout_compare_name(const MalLayoutNode *node, u32 at, MalString *name) {
     const u8 *text = (const u8 *) &mal_layouts + node->name;
-    for (u32 slot = from; slot <= count; slot++) {
-        const MalValue key = slot < count ? kept[slot].key : closing;
-        if (key == 0) break;
-        if (at == node->length) return 1;
-        if (text[at++] != ',') return -1;
-        MalString *name = mal_value_to_string(key);
-        const u32 length = mal_string_length(name);
-        for (u32 index = 0; index < length; index++, at++) {
-            if (at == node->length || text[at] == ',') return 1;
-            const u32 unit = mal_string_code_unit_at(name, index);
-            if (unit != text[at]) return unit < text[at] ? -1 : 1;
-        }
+    const u32 length = mal_string_length(name);
+    for (u32 index = 0; index < length; index++, at++) {
+        if (at >= node->length || text[at] == ',') return 1;
+        const u32 unit = mal_string_code_unit_at(name, index);
+        if (unit != text[at]) return unit < text[at] ? -1 : 1;
     }
-    return at == node->length ? 0 : -1;
+    return at == node->length || text[at] == ',' ? 0 : -1;
 }
 
-u16 mal_layout_keeping(u32 number, const MalShapeProp *kept, u32 count, MalValue closing) {
-    if (mal_layouts.kept_count == 0) return 0;
-    const u32 before = number == 0 ? MAL_LAYOUT_FIRST_KEPT : number;
-    const MalLayoutNode *known = mal_layout_node(before);
-    const u32 at = number == 0 ? 0 : known->length;
-    u32 low = before + 1;
-    for (u32 high = known->end; low < high;) {
+/* The first from `low` up to `high` that doesn't come before `name`, or that comes behind it. */
+static u32 mal_layout_bound(u32 low, u32 high, u32 at, MalString *name, bool is_behind) {
+    while (low < high) {
         const u32 middle = (low + high) / 2;
-        const i32 order = mal_layout_compare(mal_layout_node(middle), at, kept, known->field_count, count, closing);
-        if (order == 0) return (u16) middle;
-        if (order > 0) low = middle + 1;
+        const i32 order = mal_layout_compare_name(mal_layout_node(middle), at, name);
+        if (order > 0 || (order == 0 && is_behind)) low = middle + 1;
         else high = middle;
     }
-    return (u16) number;
+    return low;
+}
+
+static void mal_layout_search_name(MalLayoutSearch *search, MalValue key) {
+    if (search->first >= search->end) return;
+    MalString *name = mal_value_to_string(key);
+    const u32 at = search->length + 1;
+    search->first = mal_layout_bound(search->first, search->end, at, name, false);
+    search->length = at + mal_string_length(name);
+    if (search->first == search->end) return;
+    const MalLayoutNode *node = mal_layout_node(search->first);
+    if (mal_layout_compare_name(node, at, name) != 0) {
+        search->end = search->first;
+    } else if (node->length == search->length) {
+        search->number = search->first++;
+        search->end = node->end;
+    } else {
+        search->end = mal_layout_bound(search->first + 1, search->end, at, name, true);
+    }
+}
+
+/* The search with the names that the empty `shape` keeps slots for. */
+static MalLayoutSearch mal_layout_search(const MalShape *shape) {
+    const u32 number = shape->layout == 0 ? MAL_LAYOUT_FIRST_KEPT : shape->layout;
+    const MalLayoutNode *node = mal_layout_node(number);
+    MalLayoutSearch search = {
+        .number = shape->layout, .first = number + 1, .end = node->end,
+        .length = shape->layout == 0 ? 0 : node->length,
+    };
+    for (u32 slot = node->field_count; slot < shape->slot_end; slot++)
+        mal_layout_search_name(&search, shape->props[slot].key);
+    return search;
+}
+
+u16 mal_layout_keeping(MalLayoutSearch *search, const MalShape *shape, MalValue key, const MalShape *next) {
+    if (mal_layouts.kept_count == 0) return 0;
+    if (search->shape != shape) *search = mal_layout_search(shape);
+    mal_layout_search_name(search, key);
+    // Behind types that no layout has, the names alone can still lead to one.
+    const bool is_closed_for_nothing = next->slot_end == shape->slot_end && search->number == shape->layout;
+    search->shape = is_closed_for_nothing ? nullptr : next;
+    return (u16) search->number;
 }

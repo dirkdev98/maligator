@@ -63,11 +63,27 @@ extern __attribute__((visibility("hidden"))) const MalLayouts mal_layouts;
 u16 mal_layout_after(const MalShape *shape, u32 number);
 
 /**
- * The number of an object that keeps the first `count` slots for the names in `kept`, with
- * `closing` behind them unless that is zero. Without one it is `number`, which the object has
- * for the first of those slots.
+ * The layouts of kept slots that start with the names of an empty shape, while it gets one
+ * after another. Each name only narrows them down, however many came before it. Zeroed, it
+ * stands for no shape yet.
  */
-u16 mal_layout_keeping(u32 number, const MalShapeProp *kept, u32 count, MalValue closing);
+typedef struct MalLayoutSearch {
+    const MalShape *shape;
+    /** The longest layout that has nothing but the names so far, or zero. */
+    u32 number;
+    /** The range of numbers of those that go on. */
+    u32 first;
+    u32 end;
+    /** How much of the text of a layout the names so far are. */
+    u32 length;
+} MalLayoutSearch;
+
+/**
+ * The number of `next`, which is the empty `shape` with a slot for the name `key`, or with the
+ * types in it that close a layout. The search goes on from there, and starts over when it
+ * stands for another shape than `shape`.
+ */
+u16 mal_layout_keeping(MalLayoutSearch *search, const MalShape *shape, MalValue key, const MalShape *next);
 
 /** The types of the slots that an object with this number keeps, or null. */
 const MalLayoutType *mal_layout_types(u32 number);

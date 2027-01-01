@@ -656,8 +656,16 @@ static usize mal_vm_bytes_before(const MalRuntimeImage *program) {
 
 /* `length` zeroed bytes with byte `before` at MAL_VM_ADDRESS_LOW, or null. */
 static byte *mal_vm_map(usize before, usize length) {
-    byte *bytes = mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+#ifdef __APPLE__
+    // The addresses before 0x70 << 32 are the program's, the shared libraries' and the GPU's, so
+    // this is the first of these places, and free unless there is a VM already.
+    byte *likely = (byte *) (((uptr) 0x70 << 32 | MAL_VM_ADDRESS_LOW) - before);
+#else
+    byte *likely = nullptr;
+#endif
+    byte *bytes = mmap(likely, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (bytes == MAP_FAILED) return nullptr;
+    if (bytes == likely) return bytes;
     // One address in each 4 GB will do. Where the system puts a mapping by itself is in the range
     // that this processor has, and as random as it makes that.
     for (uptr high = (uptr) bytes >> 32; high > 0 && high < 1 << 16;) {

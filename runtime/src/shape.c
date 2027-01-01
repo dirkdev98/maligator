@@ -558,7 +558,9 @@ static u32 mal_shape_slot_for(const MalShape *shape, MalKey key) {
     return shape->slot_end;
 }
 
-static MalShape *mal_shape_reserve_slots(MalShape *shape, MalKey key, u32 added) {
+static MalShape *mal_shape_reserve_slots(
+    MalShape *shape, MalKey key, u32 added, MalLayoutSearch *search
+) {
     const u32 slot = shape->slot_end;
     if (shape->inline_count != 0 || slot + added > MAL_SHAPE_ORDINARY_SLOTS) abort();
     u32 comparisons = 0;
@@ -587,7 +589,7 @@ static MalShape *mal_shape_reserve_slots(MalShape *shape, MalKey key, u32 added)
     child->tree_root = child;
     child->by_slot = child->props;
     child->append_parent = shape;
-    child->layout = mal_layout_keeping(shape->layout, list->rows, slot + added, added > 0 ? 0 : key.value);
+    child->layout = mal_layout_keeping(search, shape, key.value, child);
     transition->key = key.value;
     transition->attrs = MAL_SHAPE_RESERVED_ATTRS;
     transition->kind = MAL_SHAPE_TRANSITION_RESERVE;
@@ -603,12 +605,12 @@ static MalShape *mal_shape_reserve_slots(MalShape *shape, MalKey key, u32 added)
     return child;
 }
 
-MalShape *mal_shape_reserve(MalShape *shape, MalKey key) {
-    return mal_shape_reserve_slots(shape, key, 1);
+MalShape *mal_shape_reserve(MalShape *shape, MalKey key, MalLayoutSearch *search) {
+    return mal_shape_reserve_slots(shape, key, 1, search);
 }
 
-MalShape *mal_shape_close(MalShape *shape, MalKey key) {
-    return mal_shape_reserve_slots(shape, key, 0);
+MalShape *mal_shape_close(MalShape *shape, MalKey key, MalLayoutSearch *search) {
+    return mal_shape_reserve_slots(shape, key, 0, search);
 }
 
 /**
