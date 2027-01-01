@@ -7704,8 +7704,24 @@ MalValue mal_vm_op_clone_object(MalVm *vm, MalValue source, u8 trailing_capacity
     return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : target;
 }
 
+/** Like `mal_vm_define_copied_property`, without a descriptor for a name that stays in the fields of its object. */
+static void mal_vm_define_merged_property(MalVm *vm, MalObject *target, MalValue name, MalValue value) {
+    const MalKey key = {.kind = MAL_KEY_STRING, .value = name};
+    if (target->header.type == MAL_HEAP_OBJECT && target->extensible && !mal_object_is_observed(target) &&
+        !mal_object_has_public_overflow(target)) {
+        MalShape *shape = mal_object_shape(target);
+        const u8 attrs = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
+        const i32 index = mal_shape_find(shape, key, MAL_SHAPE_FIND_DEFINE_OWN);
+        if (index >= 0 && shape->props[index].attrs == attrs) {
+            mal_vm_object_store_shape_prop(vm, target, &shape->props[index], value);
+            return;
+        }
+    }
+    mal_vm_define_copied_property(target, key, value);
+}
+
 // Inline string data cannot run code, so shape order needs no observable key snapshot.
-static bool mal_vm_try_merge_plain_data_properties(MalObject *target, MalValue source) {
+static bool mal_vm_try_merge_plain_data_properties(MalVm *vm, MalObject *target, MalValue source) {
     if (!mal_value_is_heap_type(source, MAL_HEAP_OBJECT)) return false;
     const MalObject *source_object = mal_value_to_object(source);
     if (mal_object_has_public_overflow(source_object)) return false;
@@ -7718,15 +7734,14 @@ static bool mal_vm_try_merge_plain_data_properties(MalObject *target, MalValue s
     for (u32 i = 0; i < shape->inline_count; i++) {
         const MalShapeProp *prop = &shape->props[i];
         if (!mal_value_is_string(prop->key) || !(prop->attrs & MAL_PROPERTY_ENUMERABLE)) continue;
-        mal_vm_define_copied_property(target, (MalKey) {.kind = MAL_KEY_STRING, .value = prop->key},
-            mal_object_field_load(source_object, prop->slot));
+        mal_vm_define_merged_property(vm, target, prop->key, mal_object_field_load(source_object, prop->slot));
     }
     return true;
 }
 
 bool mal_vm_try_merge_data_properties(MalVm *vm, MalValue target_value, MalValue source) {
     return mal_vm_try_merge_shaped_data_properties(vm, target_value, source) ||
-        mal_vm_try_merge_plain_data_properties(mal_value_to_object(target_value), source);
+        mal_vm_try_merge_plain_data_properties(vm, mal_value_to_object(target_value), source);
 }
 
 void mal_vm_op_merge_data_properties(MalVm *vm, MalValue target_value, MalValue source) {
@@ -7760,7 +7775,7 @@ void mal_vm_op_merge_data_properties(MalVm *vm, MalValue target_value, MalValue 
     }
 
     if (mal_vm_try_merge_shaped_data_properties(vm, target_value, source) ||
-        mal_vm_try_merge_plain_data_properties(target, source)) {
+        mal_vm_try_merge_plain_data_properties(vm, target, source)) {
         return;
     }
 
