@@ -12,6 +12,7 @@ import {
 	builtinSymbol,
 	nativeIdentity,
 } from "../compiler/builtins.ts";
+import type { Builtin } from "../compiler/builtins.ts";
 import { Op, ResumeMode, Suspension } from "../compiler/ir.ts";
 import { Reach } from "../compiler/machine.ts";
 import type { Machine, MachineCode } from "../compiler/machine.ts";
@@ -63,22 +64,21 @@ export function knownNativeEntry(symbol: string): string {
 }
 
 /** The entries by index of the built-in functions that compiled code calls by their symbol, or of the others. */
-function callbackTable(areCalled: boolean): string {
+function callbackTable(areCalled: boolean, member = ""): string {
 	return BUILTIN_CALLBACK_SYMBOLS.flatMap((symbol, index) =>
 		(BUILTINS[index]!.called ?? false) === areCalled
-			? [`[${index}] = ${knownNativeEntry(symbol)},`]
+			? [`[${index}]${member} = ${knownNativeEntry(symbol)},`]
 			: [],
 	).join(" ");
 }
 
-/** The entry of a built-in function with a fast String leaf. */
-function builtinLeaf(
-	{ owner, name, leaf }: (typeof BUILTINS)[number],
-	index: number,
-): string {
-	return leaf === true
-		? `[${index}] = mal_builtin_${builtinSymbol(owner, name)}_leaf,`
-		: "";
+/** What enters a built-in function that compiled code calls by its index. */
+function builtinEntry({ owner, name, leaf, called }: Builtin, index: number): string {
+	if (called) return "";
+	const entry = leaf
+		? `mal_builtin_${builtinSymbol(owner, name)}_leaf`
+		: "mal_vm_call_known_native";
+	return `[${index}].enter = ${entry},`;
 }
 
 /** Members the header names with `prefix`, spelled its own way where `spellings` says so. */
@@ -840,11 +840,11 @@ export function compilerAbiAssertions(header: string): string {
 		...compilerOperationAssertions(),
 		"#endif",
 		`#define MAL_POC_VM_WORDS ${abi.VM_WORDS.map((word) => `0x${word.toString(16)}ull`).join(", ")}`,
-		`#define MAL_POC_BUILTINS ${callbackTable(false)}`,
+		`#define MAL_POC_BUILTINS ${callbackTable(false, ".callback")}`,
 		`#define MAL_POC_CALLED_BUILTINS ${callbackTable(true)}`,
 		`#define MAL_POC_BUILTIN_IDENTITIES ${BUILTIN_CALLBACK_SYMBOLS.map((symbol) => `&${nativeIdentity(symbol)}`).join(", ")}`,
 		`#define MAL_POC_BUILTIN_RECEIVERS ${BUILTINS.map((_, index) => Number(builtinHasReceiver(index))).join(", ")}`,
-		`#define MAL_POC_BUILTIN_LEAVES ${BUILTINS.map(builtinLeaf).join(" ")}`,
+		`#define MAL_POC_BUILTIN_ENTRIES ${BUILTINS.map(builtinEntry).join(" ")}`,
 		`#define MAL_POC_RUNTIME_SKIP_STRESS ${runtimeCases(RUNTIME.filter(dispatcherSkipsStress))}`,
 		`#define MAL_POC_RUNTIME_ELSEWHERE ${runtimeCases(RUNTIME.filter((operation) => dispatcherPath(operation) === undefined))}`,
 		`#define MAL_POC_RUNTIME_ENTRIES(M) ${RUNTIME.filter(dispatcherPath)

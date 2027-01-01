@@ -947,6 +947,8 @@ typedef struct MalVm {
     i32 function_capacity;
     /** What the isolate's flag of that name says, for compiled code. */
     bool gc_marking_active;
+    /** Here since most helpers check it, and a distant field takes one more instruction. */
+    bool gc_stress_enabled;
     /** Constants that code an embedder compiled reads through the VM. They come with `compiled_state`. */
     u64 compiled_words[16];
     /**
@@ -1415,7 +1417,6 @@ typedef struct MalVm {
     MalValue async_resource_key;
     MalValue event_resist_stop_key;
     void (*async_hook_emit)(MalVm *, MalAsyncHookEvent, MalValue *, i32);
-    bool gc_stress_enabled;
     // The outermost async body running after a suspension, which its driver keeps alive.
     MalHeapHeader *resumed_async;
 

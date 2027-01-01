@@ -1681,6 +1681,18 @@ MalPocIsolate *mal_poc_isolate_new(int argc, char **argv) {
     MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof(MalPocIsolate));
     if (vm == nullptr) abort();
     MalPocIsolate *isolate = (MalPocIsolate *) vm;
+/* `enter` is the callback's leaf for strings, or else what calls any callback. */
+typedef struct MalPocKnownBuiltin {
+    MalNativeFunctionCallback callback;
+    MalStringLeaf enter;
+} MalPocKnownBuiltin;
+
+static MalPocKnownBuiltin known_builtins[MAL_POC_BUILTIN_COUNT] = {MAL_POC_BUILTINS MAL_POC_BUILTIN_ENTRIES};
+/* A leaf reaches no safepoint, so a program whose collector is under stress goes without them. */
+static void mal_poc_leave_out_leaves(void) {
+    for (usize index = 0; index < countof(known_builtins); index++) known_builtins[index].enter = mal_vm_call_known_native;
+}
+
     mal_vm_init(vm, &mal_runtime_image);
     isolate->host = (MalHostLaunchContext) {
         .argc = argc,
@@ -1688,6 +1700,7 @@ MalPocIsolate *mal_poc_isolate_new(int argc, char **argv) {
         .script_path = vm->runtime_image->entry_path,
     };
     mal_vm_run_host_installs(vm, &isolate->host);
+    if (vm->gc_stress_enabled) mal_poc_leave_out_leaves();
 #if MAL_PROFILE
     mal_host_install_maligator(vm, nullptr, 0, &isolate->host);
 #endif
@@ -1862,19 +1875,14 @@ static inline void mal_poc_stress_effect(MalVm *vm) {
     if (vm->gc_stress_enabled) mal_gc_safepoint(vm);
 }
 
-static const MalNativeFunctionCallback known_builtins[MAL_POC_BUILTIN_COUNT] = {MAL_POC_BUILTINS};
 /* Those that compiled code calls by their symbol. A program that calls one doesn't get the others. */
 static const MalNativeFunctionCallback called_builtins[MAL_POC_BUILTIN_COUNT] = {MAL_POC_CALLED_BUILTINS};
-static const MalStringLeaf known_leaves[MAL_POC_BUILTIN_COUNT] = {MAL_POC_BUILTIN_LEAVES};
 
 MalValue mal_poc_builtin(
     MalVm *vm, int32_t builtin, MalValue receiver, const MalValue *args, int32_t count) {
     MAL_POC_BUILTIN_SCOPE(vm, builtin, receiver, args, count);
-    MalNativeFunctionCallback callback = known_builtins[builtin];
-    MalStringLeaf leaf = known_leaves[builtin];
-    // A leaf reaches no safepoint, so a stressed collector takes the other way.
-    if (leaf != nullptr && !vm->gc_stress_enabled) return MAL_OPERATION_RESULT(leaf(vm, callback, receiver, args, count));
-    return MAL_OPERATION_RESULT(mal_vm_call_known_native(vm, callback, receiver, args, count));
+    const MalPocKnownBuiltin *known = &known_builtins[builtin];
+    return MAL_OPERATION_RESULT(known->enter(vm, known->callback, receiver, args, count));
 }
 
 MalValue mal_poc_any_builtin(
