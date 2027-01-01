@@ -3767,6 +3767,7 @@ function encode<Relocation>(
 
 	// Both scope contexts and capture vectors have atomic MalEnv slots. The mutator
 	// owns the SATB flag, so no collection can start between this check and the store.
+	// Other threads read a slot only while the collector marks, so the store has nothing to order.
 	const storeCapture = (owner: General, value: General, slot: number, slow: number) => {
 		const store = asm.label();
 		requireNoMarking(slow);
@@ -3779,7 +3780,7 @@ function encode<Relocation>(
 		asm.load8(TAG, TAG, HEAP_MARK_OFFSET);
 		asm.branchTest32(TAG, HEAP_OLD, false, slow);
 		asm.bind(store);
-		asm.storeRelease64(value, owner, captureOffset(slot));
+		asm.store64(value, owner, captureOffset(slot));
 	};
 
 	const slowCaptureStore = (
