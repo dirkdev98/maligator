@@ -53,7 +53,7 @@ import {
 } from "./views.ts";
 
 /**
- * A fast version of small inner loops over arrays and objects. One guard before the loop asks
+ * A fast version of small loops over arrays and objects. One guard before the loop asks
  * what every access in it would ask again: whether each receiver is a typed array of the
  * expected kind, with memory, or else an Array that keeps every element in its dense
  * store. Where it holds, the loop runs as a copy whose accesses read and write at an
@@ -110,6 +110,7 @@ const INITIALIZE_CONTEXT = runtime("initializeContext");
 const ASSIGN_CONTEXT = runtime("assignContext");
 const TYPEOF_NUMBER = TYPEOF_ANSWERS.findIndex(({ answer }) => answer === "number");
 const TYPEOF_UNDEFINED = TYPEOF_ANSWERS.findIndex(({ answer }) => answer === "undefined");
+const CHECKED_ACCESS = -2;
 
 interface Receiver {
 	readonly value: number;
@@ -141,7 +142,8 @@ interface Access {
 	/**
 	 * The value that a branch on the way found the key below, when the key is an index: a
 	 * read of a receiver's length in the loop, or a Number from outside it. The guard
-	 * finds it at most the length of this receiver. Or -1, and the access compares.
+	 * finds it at most the length of this receiver. `CHECKED_ACCESS` means an earlier
+	 * read checked the same key. With -1, this access compares.
 	 */
 	readonly limit: number;
 	/**
@@ -593,16 +595,25 @@ export function mayEndGuard(
  */
 function possibleLoops(
 	ir: FamilyIr,
-	{ innermost, start, end }: NonNullable<FamilyAnalysis["loops"]>,
+	{ innermost, parent, start, end }: NonNullable<FamilyAnalysis["loops"]>,
 	isOther: (block: number) => boolean,
 ): Map<number, Array<number>> {
 	const members = new Map<number, Array<number>>();
-	for (let block = 0; block < ir.blocks; block++) {
-		const header = innermost[block]! - 1;
-		if (header < 0 || end[header]! - start[header]! !== 1) continue;
+	// A second view makes it worth sharing the guards of a loop and its one inner loop.
+	const triesOuter = (ir.views?.size ?? 0) >= 2;
+	const add = (header: number, block: number) => {
 		const blocks = members.get(header);
 		if (blocks === undefined) members.set(header, [block]);
 		else blocks.push(block);
+	};
+	for (let block = 0; block < ir.blocks; block++) {
+		const header = innermost[block]! - 1;
+		if (header < 0) continue;
+		const size = end[header]! - start[header]!;
+		if (size === 1 || (triesOuter && size === 2)) add(header, block);
+		if (!triesOuter) continue;
+		const outer = parent[header]! - 1;
+		if (outer >= 0 && end[outer]! - start[outer]! === 2) add(outer, block);
 	}
 	for (const [header, blocks] of members) {
 		let accessed = 0;
@@ -631,7 +642,7 @@ function possibleLoops(
 }
 
 /**
- * The inner loops that get a version, in the order of their headers. A loop qualifies
+ * The loops that get a version, in the order of their headers. A loop qualifies
  * when one block enters it, nothing in it can run other code, and every access to an
  * element in it is to an object from outside the loop. A store to an Array past its end
  * gives it another store, so each has to be at an index that is known to be below the
@@ -645,7 +656,7 @@ function chooseLoops(
 	const { ir, blockOf, dominators } = analysis;
 	const loops = analysis.loops;
 	if (loops === undefined) return [];
-	const { innermost } = loops;
+	const { innermost, parent, start, end } = loops;
 	const { predecessorStart, predecessors } = analysis.predecessors;
 	// The call for another function runs only without guesses, if the copy takes the test. So
 	// does what the loop does for a missing element.
@@ -904,6 +915,13 @@ function chooseLoops(
 	}));
 	for (const { header, blocks, strangers } of candidates) {
 		if (chosen.length === MAX_VERSIONS) break;
+		const nested = end[header]! - start[header]! > 1;
+		const contains = (loop: number, block: number) => {
+			const inner = innermost[block]!;
+			return inner === loop + 1 || (inner > 0 && parent[inner - 1] === loop + 1);
+		};
+		if (chosen.some((other) => other.header !== header && contains(other.header, header)))
+			continue;
 		let size = 0;
 		for (const block of blocks) size += ir.blockStart[block + 1]! - ir.blockStart[block]!;
 		if (size > Math.max(left, packed)) continue;
@@ -912,7 +930,7 @@ function chooseLoops(
 		const returning: Array<number> = [];
 		for (let at = predecessorStart[header]!; at < predecessorStart[header + 1]!; at++) {
 			const from = predecessors[at]!;
-			if (innermost[from] === header + 1) returning.push(from);
+			if (contains(header, from)) returning.push(from);
 			else {
 				entering = from;
 				entries++;
@@ -928,7 +946,7 @@ function chooseLoops(
 		const accessors = new Set<number>();
 		const unitReads = new Set<number>();
 		const isFromBefore = (value: number) =>
-			innermost[blockOf[value]!] !== header + 1 || cells.has(value);
+			!contains(header, blockOf[value]!) || cells.has(value);
 		const isOnEveryTurn = (block: number) =>
 			returning.every((from) => dominates(dominators, block, from));
 		const storedNames = new Set<string>();
@@ -1008,6 +1026,7 @@ function chooseLoops(
 		const views = new Map<number, number>();
 		/** The fields, by name, that some operation in the loop takes for a Number. */
 		const numeric = new Set<number>();
+		let elementWrites: Set<number> | undefined;
 		/** The objects without an expected kind, which a loop that packs takes for bytes. */
 		const bytes = new Set<number>();
 		let packs = false;
@@ -1019,6 +1038,8 @@ function chooseLoops(
 				index++
 			) {
 				const op = ir.op[index]!;
+				if (op === Op.SetElement)
+					(elementWrites ??= new Set()).add(firstOf(ir.a[index]!));
 				if (!strangers && (op === Op.GetElement || op === Op.SetElement)) {
 					const expected = joinedView(ir, analysis.phis, ir.a[index]!);
 					if (expected < 0) bytes.add(firstOf(ir.a[index]!));
@@ -1076,7 +1097,8 @@ function chooseLoops(
 		};
 		let first = ir.blockStart[header]!;
 		while (ir.op[first] === Op.Phi) first++;
-		const cursor = isStep(ir, first) ? cursorAt(first, entering, receiverOf) : undefined;
+		const cursor =
+			!nested && isStep(ir, first) ? cursorAt(first, entering, receiverOf) : undefined;
 		// A step that the copy can't take runs code.
 		if (isStep(ir, first) && cursor === undefined) continue;
 		const numbers = new Set<number>();
@@ -1219,7 +1241,7 @@ function chooseLoops(
 					if (receiver === undefined || hasMethods(receiver.kind)) fits = false;
 					else if (!asNumber(number, true)) fits = false;
 					else {
-						const limit = limitOf(
+						let limit = limitOf(
 							b,
 							block,
 							firstOf(a),
@@ -1245,12 +1267,25 @@ function chooseLoops(
 								)
 									repeated.add(index);
 						if (op === Op.SetElement) {
+							// A dense read of the same key either found a slot or left the copy.
+							// A store that grows the array leaves the copy as well.
+							if (limit < 0 && receiver.kind === ARRAY_VIEW)
+								for (const [read, earlier] of accesses)
+									if (
+										ir.op[read] === Op.GetElement &&
+										earlier.receiver === receiver &&
+										earlier.key === key &&
+										dominates(dominators, blockOf[read]!, block)
+									) {
+										limit = CHECKED_ACCESS;
+										break;
+									}
 							stored = index;
 							receiver.stores = true;
 							// A typed array converts what it stores, which runs no code for a Number.
 							fits =
 								receiver.kind === ARRAY_VIEW
-									? limit >= 0 || !climbs(number, isInside)
+									? limit !== -1 || !climbs(number, isInside)
 									: asNumber(c, true);
 						}
 						accesses.set(index, { receiver, key, limit });
@@ -1353,7 +1388,7 @@ function chooseLoops(
 				} else if (isQuiet(ir, index, facts)) text ||= takesText(ir, index, facts);
 				else if (storesVariable(ir, index)) continue;
 				else if (appendsToResult(ir, index))
-					fits = isUnseen(ir.operands[b]!, entering, header);
+					fits = !nested && isUnseen(ir.operands[b]!, entering, header);
 				else if (isQuiet(ir, index, factsInCopy)) {
 					assumes = true;
 					text ||= takesText(ir, index, factsInCopy);
@@ -1364,7 +1399,14 @@ function chooseLoops(
 						isNumber(value) ||
 						(readsField(value) && numeric.has(ir.b[value]!)) ||
 						(readsVariable(ir, value) && holdsNumbers(value));
+					const ordersElements =
+						isRelational(op) &&
+						ir.op[a] === Op.GetElement &&
+						ir.op[b] === Op.GetElement &&
+						firstOf(ir.a[a]!) === firstOf(ir.a[b]!) &&
+						elementWrites?.has(firstOf(ir.a[a]!)) === true;
 					const saysSo =
+						ordersElements ||
 						isForNumbers(ir, index) ||
 						(op === Op.Add && (isNumeric(a) || isNumeric(b))) ||
 						(isRelational(op) &&
@@ -1380,6 +1422,13 @@ function chooseLoops(
 		}
 		const asked = [...numbers].filter((value) => !kept.has(value)).length;
 		if (!fits || accessed === 0 || asked > MAX_NUMBERS) continue;
+		// Only duplicate the enclosing loop when it can keep fields and two typed views.
+		if (
+			nested &&
+			(kept.size === 0 ||
+				[...receivers.values()].filter(({ kind }) => kind >= 0).length < 2)
+		)
+			continue;
 		if (unitReads.size > 0 && text) continue;
 		// No value is both a Number and an object, so the guard would never lead to the copy.
 		const isGuessedNumber = (value: number) => numbers.has(value) || taken.has(value);
@@ -1418,6 +1467,7 @@ function chooseLoops(
 		// The guard finds any other object in such a place, so the loop has to be as fast for the
 		// Array that it is then most likely as without the first copy.
 		if (
+			!nested &&
 			!strangers &&
 			[...receivers.values()].some(
 				({ value, kind }) => kind >= 0 && (expectsByPlace(ir, value) || bytes.has(value)),
@@ -1862,7 +1912,7 @@ class Copies {
 					const operands = [inCopy(object), inCopy(key)];
 					if (op === Op.SetElement) operands.push(inCopy(ir.c[index]!));
 					operands.push(bases.get(receiver)!);
-					if (limit < 0) operands.push(lengths.get(receiver)!);
+					if (limit === -1) operands.push(lengths.get(receiver)!);
 					const present = presents.get(receiver);
 					if (present !== undefined) operands.push(present);
 					graph.op[copy] =
