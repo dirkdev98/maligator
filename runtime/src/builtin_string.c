@@ -4879,8 +4879,12 @@ static inline __attribute__((always_inline)) MalValue mal_string_leaf_character(
 static MalValue mal_string_leaf_slice(MalVm *vm, MalString *string, usize offset, usize length) {
     if (length > 1 && length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS && length != string->length) {
         const u8 *units = mal_string_contiguous_latin1(string);
-        if (units != nullptr)
-            return mal_value_from_string(mal_string_new_inline_latin1(&vm->heap, units + offset, length));
+        if (units != nullptr) {
+            MalString *copy = length <= MAL_STRING_INLINE_CODE_UNITS
+                ? mal_string_new_latin1_copy(&vm->heap, units + offset, length)
+                : mal_string_new_inline_latin1(&vm->heap, units + offset, length);
+            return mal_value_from_string(copy);
+        }
     }
     return mal_builtin_string_slice(vm, string, offset, length);
 }
