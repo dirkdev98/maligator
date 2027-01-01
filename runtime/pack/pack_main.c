@@ -3578,6 +3578,7 @@ MalValue mal_poc_table_element(MalVm *vm, MalValue data, MalValue key) {
             if (row != nullptr && mal_ic_key_is_stable_string(key))
                 *row = (MalPropertyStubEntry) {
                     .shape = shape, .key = key, .slot = property->slot, .attrs = property->attrs,
+                    .storable = mal_vm_can_overwrite_data(property->attrs) && !property->typed,
                 };
             return MAL_OPERATION_RESULT(mal_object_field_load_shaped(own, property->slot));
         }
@@ -3646,7 +3647,7 @@ void mal_poc_set_fixed_symbol(
     mal_poc_store_named(vm, object, nullptr, site, value, strict != 0);
 }
 
-void mal_poc_set_element(MalVm *vm, MalValue object, MalValue key, MalValue value) {
+void mal_poc_set_element_in_runtime(MalVm *vm, MalValue object, MalValue key, MalValue value) {
     MAL_POC_HELPER_VALUES(vm, setElement, object, key, value);
     mal_poc_store_element(vm, object, key, value, true);
 }
@@ -3667,7 +3668,7 @@ MalValue mal_poc_set_enumerated_element(MalVm *vm, MalValue receiver, MalValue k
     return MAL_OPERATION_RESULT(MAL_VALUE_UNDEFINED);
 }
 
-void mal_poc_set_element_sloppy(MalVm *vm, MalValue object, MalValue key, MalValue value) {
+void mal_poc_set_element_sloppy_in_runtime(MalVm *vm, MalValue object, MalValue key, MalValue value) {
     MAL_POC_HELPER_VALUES(vm, setElementSloppy, object, key, value);
     mal_poc_store_element(vm, object, key, value, false);
 }
@@ -4279,7 +4280,7 @@ MalValue mal_poc_string_char_code_at_call(MalVm *vm, MalValue callee, MalValue r
     return MAL_OPERATION_RESULT(mal_poc_call_single_argument(vm, callee, receiver, argument));
 }
 
-MalValue mal_poc_has_own_property(MalVm *vm, MalValue receiver, MalValue key) {
+MalValue mal_poc_has_own_property_in_runtime(MalVm *vm, MalValue receiver, MalValue key) {
     MAL_POC_HELPER_VALUES(vm, ownPropertyTest, receiver, key);
     return MAL_OPERATION_RESULT(mal_builtin_object_has_own_property_known(vm, receiver, key));
 }
@@ -8782,7 +8783,7 @@ MalValue mal_poc_define_private(MalVm *vm, MalValue object, MalValue key, MalVal
     return MAL_VALUE_UNDEFINED;
 }
 
-MalValue mal_poc_has_property(MalVm *vm, MalValue key, MalValue object) {
+MalValue mal_poc_has_property_in_runtime(MalVm *vm, MalValue key, MalValue object) {
     MAL_POC_HELPER_VALUES(vm, hasProperty, key, object);
     mal_poc_stress_effect(vm);
     const MalStubAnswer answer = mal_vm_stub_find(vm, object, key);
@@ -8800,8 +8801,8 @@ MalValue mal_poc_test_enumerated_element(MalVm *vm, MalValue receiver, MalValue 
         mal_poc_enumerated_data(mal_value_to_object(receiver), key, (u32) mal_value_to_i32(index),
             &ignored)) return MAL_OPERATION_RESULT(MAL_VALUE_TRUE);
     return MAL_OPERATION_RESULT(own == MAL_VALUE_TRUE
-        ? mal_poc_has_own_property(vm, receiver, key)
-        : mal_poc_has_property(vm, key, receiver));
+        ? mal_poc_has_own_property_in_runtime(vm, receiver, key)
+        : mal_poc_has_property_in_runtime(vm, key, receiver));
 }
 
 MalValue mal_poc_for_in_has(MalVm *vm, MalValue source, MalValue keys, MalValue key) {

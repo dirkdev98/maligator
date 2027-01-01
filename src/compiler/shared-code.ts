@@ -67,8 +67,6 @@ import {
 	FUNCTION_INDEX_OFFSET,
 	FUNCTION_SETTLED_OFFSET,
 	FUNCTION_WINDOW_OFFSET,
-	HEAP_MARK_OFFSET,
-	HEAP_OLD,
 	HEAP_TYPE_OFFSET,
 	HELPERS,
 	HeapType,
@@ -90,7 +88,6 @@ import {
 	NATIVE_HAS_DIRECT_OFFSET,
 	OBJECT_CLASS,
 	OBJECT_COMPACT_FIELDS_OFFSET,
-	OBJECT_EXTENSIBLE_FLAG,
 	OBJECT_EXTERNAL_STORAGE,
 	OBJECT_FLAGS_OFFSET,
 	OBJECT_LAYOUT_OFFSET,
@@ -98,7 +95,6 @@ import {
 	OBJECT_PROTOTYPE_OFFSET,
 	OBJECT_RECORDED_BIT,
 	OBJECT_SHAPE_OFFSET,
-	OBJECT_SLOT_CAPACITY_OFFSET,
 	OBJECT_STORAGE_OFFSET,
 	OBJECT_STORAGE_RECORD,
 	PLAIN_FUNCTION_ENTRY_OFFSET,
@@ -153,20 +149,21 @@ import {
 	VM_ISOLATE_OFFSET,
 	VM_RUNTIME_IMAGE_OFFSET,
 	Value,
-	PROPERTY_ROWS_BITS,
-	PROPERTY_ROWS_SPREAD,
 	PROPERTY_ROW_ABSENT,
 	PROPERTY_ROW_KEY_OFFSET,
-	PROPERTY_ROW_PROTOTYPE_OFFSET,
-	PROPERTY_ROW_SIZE,
 	PROPERTY_ROW_SLOT_OFFSET,
-	SHAPE_ADDRESS_SHIFT,
 	SITE_KEY_OFFSET,
 	STRING_CLASS,
 	SYMBOL_CLASS,
 } from "./abi.ts";
 import { EntryArgument } from "./machine.ts";
 import type { General, Label, Machine, Roles } from "./machine.ts";
+import {
+	findPropertyRow,
+	requireChainOfRow,
+	requireOrdinary,
+	requireRoom,
+} from "./shared-rows.ts";
 
 export type SharedCode = keyof typeof SHARED_CODE;
 
@@ -247,7 +244,10 @@ export function emitDispatch(
 	runtime(HELPERS.callDispatched);
 }
 
-export type NamedHelper = Exclude<keyof typeof RUNTIME_HALVES, "getElement" | "getFixed">;
+export type NamedHelper = Extract<
+	keyof typeof RUNTIME_HALVES,
+	"getNamed" | "setNamed" | "setNamedSloppy"
+>;
 
 /**
  * `object[key]` in RET for an ordinary object that has its fields in its cell, and then it
@@ -261,8 +261,8 @@ export function emitElementRead(
 	object: General,
 ): void {
 	if (target.leavesReads === true) return;
-	const { roles, realms } = target;
-	const { ARGS, CELL, LOADED, RET, ROW, SPARE, T0, T1, T2, TAG, VM } = roles;
+	const { roles } = target;
+	const { ARGS, CELL, LOADED, RET, ROW, SPARE, T0, T1, T2, TAG } = roles;
 	const [, , key, site] = ARGS;
 	const other = asm.label();
 	const miss = asm.near(other);
@@ -274,16 +274,7 @@ export function emitElementRead(
 	asm.load64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
 	asm.branchBit(LOADED, OBJECT_RECORDED_BIT, true, miss);
 	asm.and64Constant(LOADED, LOADED, ShapeWord.address);
-	// The hash of `mal_stub_hash`.
-	asm.constant64(TAG, PROPERTY_ROWS_SPREAD);
-	asm.multiply32(ROW, key, TAG);
-	asm.shiftRight64(ROW, ROW, 32 - PROPERTY_ROWS_BITS);
-	asm.shiftRight64(TAG, LOADED, SHAPE_ADDRESS_SHIFT);
-	asm.xor32(ROW, ROW, TAG);
-	asm.lowBits32(ROW, ROW, PROPERTY_ROWS_BITS);
-	asm.load64(TAG, VM, (realms ? RealmVm : PlainVm).propertyRows);
-	asm.branchZero64(TAG, true, miss);
-	asm.add64Shifted(ROW, TAG, ROW, Math.log2(PROPERTY_ROW_SIZE));
+	findPropertyRow(asm, target, key, miss);
 	asm.branch64At("ne", LOADED, ROW, 0, SPARE, miss);
 	asm.load64(TAG, ROW, PROPERTY_ROW_KEY_OFFSET);
 	asm.branch64("ne", TAG, key, asm.near(absent));
@@ -295,12 +286,7 @@ export function emitElementRead(
 	asm.bind(absent);
 	asm.sub64(TAG, TAG, key);
 	asm.branch64Immediate("ne", TAG, PROPERTY_ROW_ABSENT, miss);
-	asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
-	asm.branch64At("ne", TAG, ROW, PROPERTY_ROW_PROTOTYPE_OFFSET, SPARE, miss);
-	asm.load32(LOADED, ROW, PROPERTY_ROW_SLOT_OFFSET);
-	asm.load64(TAG, VM, VM_ISOLATE_OFFSET);
-	asm.load64(TAG, TAG, ISOLATE_PROTOTYPE_EPOCH_OFFSET);
-	asm.branch64("ne", TAG, LOADED, miss);
+	requireChainOfRow(asm, target, miss);
 	asm.constant64(RET, Value.undefined);
 	asm.returnFromShared();
 
@@ -1162,11 +1148,7 @@ function siteStore(asm: Machine, target: SharedCodeTarget): void {
 	// The object has to be young, so that no store into it needs a barrier, and to have room.
 	asm.bind(added);
 	asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
-	asm.branchTest32(LOADED, HEAP_OLD << (8 * HEAP_MARK_OFFSET), true, unknown);
-	const extensible = Math.log2(OBJECT_EXTENSIBLE_FLAG) + 8 * OBJECT_FLAGS_OFFSET;
-	asm.branchBit(LOADED, extensible, false, unknown);
-	asm.load8(TAG, CELL, OBJECT_SLOT_CAPACITY_OFFSET);
-	asm.branch32("hs", ROW, TAG, unknown);
+	requireRoom(asm, target, { header: LOADED, slot: ROW, temp: TAG }, unknown);
 	asm.add64Immediate(ROW, ROW, OBJECT_COMPACT_FIELDS_OFFSET / KEY_SIZE);
 	// The field is there before the shape that makes the collector look at it.
 	asm.storeIndexed64(ARGS[3], CELL, ROW, true);
@@ -1538,17 +1520,6 @@ function requireShape(
 	unknown: Label,
 ): void {
 	asm.branchBit(T0, 1, true, unknown);
-}
-
-/** Another type may have the name in its own way, also when its fields are in its cell. */
-function requireOrdinary(
-	asm: Machine,
-	{ roles: { CELL, TAG }, realms }: SharedCodeTarget,
-	unknown: Label,
-): void {
-	asm.load8(TAG, CELL, HEAP_TYPE_OFFSET);
-	const { object } = realms ? RealmHeapType : HeapType;
-	asm.branch32Immediate("ne", TAG, object, unknown);
 }
 
 /** T1 = the storage record of the object in CELL, which has one. LOADED = its first word. */

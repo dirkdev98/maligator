@@ -939,6 +939,8 @@ typedef struct MalPropertyStubEntry {
     u8 attrs;
     /** An ordinary object's chain proof cannot rule out lazy function properties. */
     bool function_chain;
+    /** A store into the field of an object that nobody observes has nothing else to look at. */
+    bool storable;
 } MalPropertyStubEntry;
 
 /** What a stub row says of its name. A heap reference leaves the low bits of a key free. */

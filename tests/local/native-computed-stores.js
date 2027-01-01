@@ -173,4 +173,53 @@ for (let round = 0; round < 3; round++) {
 	expectValue(Object.keys(linked).length, 0, "without adding a field");
 }
 
+// The same additions over and over, until something on the prototype chain minds one of them.
+function fill(object) {
+	for (let i = 0; i < 4; i++) object[keys[i]] = i;
+	return object;
+}
+const origin = {};
+const middle = Object.create(origin);
+for (let i = 0; i < 6; i++)
+	expectValue(entriesOf(fill(Object.create(middle))), entriesOf(fill({})), "additions");
+const taken = [];
+Object.defineProperty(origin, "beta", {
+	configurable: true,
+	set: (value) => taken.push(value),
+});
+expectValue(
+	Object.keys(fill(Object.create(middle))).join(),
+	"alpha,gamma,delta",
+	"a setter that arrives later",
+);
+expectValue(taken.join(), "1", "gets the value");
+Object.defineProperty(origin, "beta", { configurable: true, value: 0, writable: false });
+let refused = false;
+try {
+	fill(Object.create(middle));
+} catch (error) {
+	refused = error instanceof TypeError;
+}
+expectValue(refused, true, "a read-only field that arrives later refuses its name");
+delete origin.beta;
+Object.setPrototypeOf(middle, { set gamma(value) {} });
+expectValue(
+	Object.keys(fill(Object.create(middle))).join(),
+	"alpha,beta,delta",
+	"another prototype behind the first",
+);
+
+// An object that several collections left alone keeps what it gets later.
+const settled = { alpha: null };
+const garbage = [];
+for (let i = 0; i < 20_000; i++) {
+	garbage[i & 1023] = { i };
+	if (i % 1000 === 0) store(settled, keys[(i / 1000) & 3], { i });
+}
+expectValue(
+	keys.map((key) => settled[key].i).join(),
+	"16000,17000,18000,19000",
+	"young values in an old object",
+);
+
 console.log("native-computed-stores PASS");

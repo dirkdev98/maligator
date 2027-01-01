@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	buildBackendPairFromOneProgramImage,
+	buildNativeBinary,
 	resolveHarnessExecutionInvocation,
 	runToStdout,
 	STRESS_ENV,
@@ -17,10 +18,19 @@ afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
 describe("cached in-operator answers", () => {
 	let compiled: string;
+	let counting: string;
 	let interpreted: string;
 	let expected: string;
 	beforeAll(() => {
-		({ compiled, interpreted } = buildBackendPairFromOneProgramImage({
+		// A runtime that counts answers every question in C, which leaves the code that answers
+		// without it to the plain build.
+		compiled = buildNativeBinary({
+			fixture,
+			name: "in-operator-cache-plain",
+			compiled: true,
+			outDir,
+		});
+		({ compiled: counting, interpreted } = buildBackendPairFromOneProgramImage({
 			fixture,
 			name: "in-operator-cache",
 			outDir,
@@ -29,16 +39,16 @@ describe("cached in-operator answers", () => {
 		expected = nodeReferenceOutput([fixture]);
 	});
 
-	for (const mode of ["compiled", "interpreted"] as const) {
+	for (const mode of ["compiled", "counting", "interpreted"] as const) {
 		it(`follows prototype, shape, proxy, and key changes in ${mode} mode`, () => {
-			const binary = mode === "compiled" ? compiled : interpreted;
+			const binary = { compiled, counting, interpreted }[mode];
 			expect(runToStdout(binary)).toBe(expected);
 			expect(runToStdout(binary, { env: STRESS_ENV })).toBe(expected);
 		});
 	}
 
 	it("answers repeated misses on a plain object from the cache", () => {
-		for (const binary of [compiled, interpreted]) {
+		for (const binary of [counting, interpreted]) {
 			const invocation = resolveHarnessExecutionInvocation(binary);
 			// A row is picked by the addresses of the shape and the key, which differ per run. Two
 			// keys of the loop that share a row keep replacing each other for that whole run.

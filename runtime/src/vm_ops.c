@@ -1452,6 +1452,7 @@ static void mal_vm_stub_note_own(
 ) {
     mal_vm_property_stub_cache(vm)[mal_stub_hash(shape, key)] = (MalPropertyStubEntry) {
         .shape = shape, .key = key, .slot = prop->slot, .attrs = prop->attrs,
+        .storable = mal_vm_can_overwrite_data(prop->attrs) && !prop->typed,
     };
 }
 

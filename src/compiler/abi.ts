@@ -185,6 +185,10 @@ export const RUNTIME_HALVES = {
 	getElement: "_mal_poc_get_element_in_runtime",
 	getFixed: "_mal_poc_get_fixed_in_runtime",
 	getNamed: "_mal_poc_get_in_runtime",
+	hasProperty: "_mal_poc_has_property_in_runtime",
+	ownPropertyTest: "_mal_poc_has_own_property_in_runtime",
+	setElement: "_mal_poc_set_element_in_runtime",
+	setElementSloppy: "_mal_poc_set_element_sloppy_in_runtime",
 	setNamed: "_mal_poc_set_in_runtime",
 	setNamedSloppy: "_mal_poc_set_sloppy_in_runtime",
 } as const;
@@ -890,9 +894,9 @@ export const CHAIN_ROWS_BITS = 12;
 export const CHAIN_ROWS_SPREAD = 0x9e3779b97f4a7c15n;
 /**
  * The VM's rows for the properties of ordinary objects, at `propertyRows`, by shape and name. A
- * row with the name has the slot of the field. With `PROPERTY_ROW_ABSENT` added to that, it says
- * that nothing on the prototype chain has the name, while the epoch in place of the slot is the
- * isolate's.
+ * row with the name has the slot of the field, and whether a store only has to write that. With
+ * `PROPERTY_ROW_ABSENT` or `PROPERTY_ROW_INHERITED` added to the name, the shape lacks it, and
+ * the row says what the prototype chain has while the epoch in place of the slot is the isolate's.
  */
 export const PROPERTY_ROWS_BITS = 14;
 export const PROPERTY_ROWS_SPREAD = 0x9e3779b1n;
@@ -900,7 +904,9 @@ export const PROPERTY_ROW_SIZE = 32;
 export const PROPERTY_ROW_KEY_OFFSET = 8;
 export const PROPERTY_ROW_PROTOTYPE_OFFSET = 16;
 export const PROPERTY_ROW_SLOT_OFFSET = 24;
+export const PROPERTY_ROW_STORABLE_OFFSET = 30;
 export const PROPERTY_ROW_ABSENT = 1;
+export const PROPERTY_ROW_INHERITED = 2;
 /** Shapes are cells of one size, so these bits of their addresses are the same. */
 export const SHAPE_ADDRESS_SHIFT = 6;
 /**

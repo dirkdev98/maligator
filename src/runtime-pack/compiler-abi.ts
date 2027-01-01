@@ -29,6 +29,7 @@ import {
 	SHARED_BODIES,
 } from "../compiler/shared-code.ts";
 import type { SharedCode, SharedCodeTarget } from "../compiler/shared-code.ts";
+import { emitElementStore, emitPresence } from "../compiler/shared-rows.ts";
 import { TYPEOF_ANSWERS } from "../compiler/value-types.ts";
 import type { X64Relocation } from "../compiler/x64/assembler.ts";
 import { roles as x64Roles, X64Machine } from "../compiler/x64/machine.ts";
@@ -361,7 +362,9 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	PROPERTY_ROW_KEY_OFFSET: "offsetof(MalPropertyStubEntry, key)",
 	PROPERTY_ROW_PROTOTYPE_OFFSET: "offsetof(MalPropertyStubEntry, prototype)",
 	PROPERTY_ROW_SLOT_OFFSET: "offsetof(MalPropertyStubEntry, slot)",
+	PROPERTY_ROW_STORABLE_OFFSET: "offsetof(MalPropertyStubEntry, storable)",
 	PROPERTY_ROW_ABSENT: "MAL_STUB_ABSENT",
+	PROPERTY_ROW_INHERITED: "MAL_STUB_INHERITED",
 	SHAPE_ADDRESS_SHIFT: "MAL_SHAPE_SIZE_BITS",
 	TABLE_COUNT_OFFSET: "offsetof(MalTable, entry_count)",
 	TABLE_ROWS_OFFSET: "offsetof(MalTable, entries)",
@@ -595,18 +598,42 @@ function sharedRows(leavesReads: boolean): ReadonlyArray<string> {
 			),
 			...(Object.keys(abi.RUNTIME_HALVES) as Array<keyof typeof abi.RUNTIME_HALVES>).map(
 				(name) =>
-					row(abi.HELPERS[name], (asm, target) => {
-						if (name === "getElement") {
-							const object = target.roles.ARGS[1];
-							emitElementRead(asm, { ...target, leavesReads }, object);
-							asm.continueAt(abi.RUNTIME_HALVES[name]);
-						} else if (name === "getFixed")
-							emitFixedHelper(asm, { ...target, leavesReads });
-						else emitNamedHelper(asm, { ...target, leavesReads }, name);
-					}),
+					row(abi.HELPERS[name], (asm, target) =>
+						emitHelper(asm, { ...target, leavesReads }, name),
+					),
 			),
 		].join(" ");
 	});
+}
+
+function emitHelper(
+	asm: Machine,
+	target: SharedCodeTarget,
+	name: keyof typeof abi.RUNTIME_HALVES,
+): void {
+	const [, first, second] = target.roles.ARGS;
+	switch (name) {
+		case "getNamed":
+		case "setNamed":
+		case "setNamedSloppy":
+			return emitNamedHelper(asm, target, name);
+		case "getFixed":
+			return emitFixedHelper(asm, target);
+		case "getElement":
+			emitElementRead(asm, target, first);
+			break;
+		case "setElement":
+		case "setElementSloppy":
+			emitElementStore(asm, target, first);
+			break;
+		case "hasProperty":
+			emitPresence(asm, target, { object: second, key: first }, true);
+			break;
+		case "ownPropertyTest":
+			emitPresence(asm, target, { object: first, key: second }, false);
+			break;
+	}
+	asm.continueAt(abi.RUNTIME_HALVES[name]);
 }
 
 function keptAssembly(): ReadonlyArray<string> {
@@ -689,21 +716,29 @@ function keptAssembly(): ReadonlyArray<string> {
 			]),
 		);
 	}
-	const helpers = abi.KEPT_HELPERS.map((name) => {
-		const first = name === abi.HELPERS.getElement ? "MAL_POC_KEPT_ELEMENT_READ" : '""';
-		return `M(${name.slice(1)}, ${first})`;
-	});
-	result.push(
-		"#if MAL_PERF_STATS || MAL_OPERATION_ASSERTIONS",
-		'#define MAL_POC_KEPT_ELEMENT_READ ""',
-		"#else",
-		...perPack("MAL_POC_KEPT_ELEMENT_READ", (write) =>
+	const firsts: ReadonlyMap<string, string> = new Map([
+		[abi.HELPERS.getElement, "MAL_POC_KEPT_ELEMENT_READ"],
+		[abi.HELPERS.setElement, "MAL_POC_KEPT_ELEMENT_STORE"],
+		[abi.HELPERS.setElementSloppy, "MAL_POC_KEPT_ELEMENT_STORE"],
+	]);
+	const helpers = abi.KEPT_HELPERS.map(
+		(name) => `M(${name.slice(1)}, ${firsts.get(name) ?? '""'})`,
+	);
+	const first = (name: string, emit: typeof emitElementRead) =>
+		perPack(name, (write) =>
 			write((asm, target) => {
 				asm.beginShared();
 				asm.reserveWordScratch?.(false);
-				emitElementRead(asm, target, target.roles.RET);
+				emit(asm, target, target.roles.RET);
 			}),
-		),
+		);
+	result.push(
+		"#if MAL_PERF_STATS || MAL_OPERATION_ASSERTIONS",
+		'#define MAL_POC_KEPT_ELEMENT_READ ""',
+		'#define MAL_POC_KEPT_ELEMENT_STORE ""',
+		"#else",
+		...first("MAL_POC_KEPT_ELEMENT_READ", emitElementRead),
+		...first("MAL_POC_KEPT_ELEMENT_STORE", emitElementStore),
 		"#endif",
 		`#define MAL_POC_KEPT_HELPERS(M) ${helpers.join(" ")}`,
 	);
