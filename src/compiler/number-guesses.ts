@@ -2,6 +2,8 @@ import { TypedArrayKind } from "./abi.ts";
 import { FamilyAnalysis } from "./analysis.ts";
 import { operationBytes } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
+import { chooseCounters } from "./counter-guesses.ts";
+import type { Site } from "./counter-guesses.ts";
 import { dominates } from "./dominators.ts";
 import { MODULE_BODY } from "./graph.ts";
 import {
@@ -20,6 +22,7 @@ import {
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
+import { outermost } from "./loops.ts";
 import { kindsIn } from "./types.ts";
 import { Type } from "./value-types.ts";
 import { callsCharCodeAt, likelyView } from "./views.ts";
@@ -238,27 +241,6 @@ function guessedNumber(ir: FamilyIr, value: number): number {
 	}
 }
 
-/** Where a value is taken for a Number: an operand of an operation, or what a jump passes on. */
-interface Site {
-	readonly value: number;
-	/** The operation that reads it. */
-	readonly at: number;
-	/** The entry in `operands` for a jump, or -1. */
-	readonly entry: number;
-	/** The block of the step that counts on it. */
-	readonly block: number;
-}
-
-/** The header of the outermost loop around a block. */
-function outermost(
-	{ innermost, parent }: NonNullable<FamilyAnalysis["loops"]>,
-	block: number,
-): number {
-	let header = innermost[block]! - 1;
-	while (parent[header]! !== 0) header = parent[header]! - 1;
-	return header;
-}
-
 /**
  * Takes values from elsewhere for Numbers where the loops of a family compute with them, or
  * all of one without loops, with an `Op.GuessNumber` for each. What gets one may be emitted
@@ -281,6 +263,13 @@ export function guessNumbers(ir: FamilyIr, growth: Growth): FamilyIr {
 	const sites = hasElements ? chooseElements(analysis) : [];
 	if (hasSteps || (!looping && sites.length > 0))
 		sites.push(...chooseSites(analysis, growth, sites.length > 0));
+	sites.push(
+		...chooseCounters(analysis, {
+			operations: Math.min(growth.operations, MAX_LOOP),
+			largest: MAX_LOOP_OF_MANY,
+			gaining: MANY_STEPS,
+		}),
+	);
 	sites.sort((one, other) => one.at - other.at);
 	if (sites.length === 0) {
 		analysis.handOver();

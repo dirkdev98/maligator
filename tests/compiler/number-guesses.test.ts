@@ -118,3 +118,28 @@ test.each([
 ])("a function that %s takes no elements for Numbers", (_, source) => {
 	expect(guessed(source)).toEqual([]);
 });
+
+const counting = (from: string, body: string) =>
+	`export function use(rows, given, call) {
+	for (let i = ${from}; i < rows.length; i++) ${body}
+}`;
+
+test("a counter of elements that starts at any Number is taken for an integer", () => {
+	expect(guessed(counting("Number(given)", "call(rows[i])"))).toEqual([Op.ToNumber]);
+});
+
+test.each<readonly [string, source: string]>([
+	["starts at a fraction", counting("Number(given) / 2", "call(rows[i])")],
+	["is no place of an element", counting("Number(given)", "call(i)")],
+	[
+		"another loop only reads from",
+		`export function use(given, rows, call) {
+	let i = Number(given)
+	while (call(i)) i++
+	const next = i + 1
+	while (call(rows[next]));
+}`,
+	],
+])("a counter that %s stays any Number", (_, source) => {
+	expect(guessed(source)).toEqual([]);
+});

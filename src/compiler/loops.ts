@@ -267,6 +267,16 @@ export function isInLoopOf(
 	);
 }
 
+/** The header of the outermost loop around a block, or -1 for a block in none. */
+export function outermost(
+	{ innermost, parent }: Pick<Loops, "innermost" | "parent">,
+	block: number,
+): number {
+	let header = innermost[block]! - 1;
+	while (header >= 0 && parent[header]! !== 0) header = parent[header]! - 1;
+	return header;
+}
+
 /** Fills `start` and `end`. An outer loop's header comes before those of its inner loops. */
 function numberLoops({ innermost, parent, start, end }: Loops): void {
 	const isHeader = (block: number) => innermost[block] === block + 1;
