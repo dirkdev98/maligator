@@ -44,6 +44,7 @@ describe.each(["conservative", "precise"] as const)(
 			],
 			["see what changed while their function was suspended", "loops-in-coroutines.mjs"],
 			["count up to any limit", "loop-count-limits.mjs"],
+			["swap array elements after comparing them", "loop-index-swaps.mjs"],
 			["keep what they use through a collection between turns", "loop-long-counts.mjs"],
 		])("%s", (_, file) => {
 			const fixture = `tests/local/${file}`;

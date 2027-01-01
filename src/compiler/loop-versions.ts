@@ -110,6 +110,7 @@ const INITIALIZE_CONTEXT = runtime("initializeContext");
 const ASSIGN_CONTEXT = runtime("assignContext");
 const TYPEOF_NUMBER = TYPEOF_ANSWERS.findIndex(({ answer }) => answer === "number");
 const TYPEOF_UNDEFINED = TYPEOF_ANSWERS.findIndex(({ answer }) => answer === "undefined");
+const CHECKED_ACCESS = -2;
 
 interface Receiver {
 	readonly value: number;
@@ -141,7 +142,8 @@ interface Access {
 	/**
 	 * The value that a branch on the way found the key below, when the key is an index: a
 	 * read of a receiver's length in the loop, or a Number from outside it. The guard
-	 * finds it at most the length of this receiver. Or -1, and the access compares.
+	 * finds it at most the length of this receiver. `CHECKED_ACCESS` means an earlier
+	 * read checked the same key. With -1, this access compares.
 	 */
 	readonly limit: number;
 	/**
@@ -1008,6 +1010,7 @@ function chooseLoops(
 		const views = new Map<number, number>();
 		/** The fields, by name, that some operation in the loop takes for a Number. */
 		const numeric = new Set<number>();
+		let elementWrites: Set<number> | undefined;
 		/** The objects without an expected kind, which a loop that packs takes for bytes. */
 		const bytes = new Set<number>();
 		let packs = false;
@@ -1019,6 +1022,8 @@ function chooseLoops(
 				index++
 			) {
 				const op = ir.op[index]!;
+				if (op === Op.SetElement)
+					(elementWrites ??= new Set()).add(firstOf(ir.a[index]!));
 				if (!strangers && (op === Op.GetElement || op === Op.SetElement)) {
 					const expected = joinedView(ir, analysis.phis, ir.a[index]!);
 					if (expected < 0) bytes.add(firstOf(ir.a[index]!));
@@ -1219,7 +1224,7 @@ function chooseLoops(
 					if (receiver === undefined || hasMethods(receiver.kind)) fits = false;
 					else if (!asNumber(number, true)) fits = false;
 					else {
-						const limit = limitOf(
+						let limit = limitOf(
 							b,
 							block,
 							firstOf(a),
@@ -1245,12 +1250,25 @@ function chooseLoops(
 								)
 									repeated.add(index);
 						if (op === Op.SetElement) {
+							// A dense read of the same key either found a slot or left the copy.
+							// A store that grows the array leaves the copy as well.
+							if (limit < 0 && receiver.kind === ARRAY_VIEW)
+								for (const [read, earlier] of accesses)
+									if (
+										ir.op[read] === Op.GetElement &&
+										earlier.receiver === receiver &&
+										earlier.key === key &&
+										dominates(dominators, blockOf[read]!, block)
+									) {
+										limit = CHECKED_ACCESS;
+										break;
+									}
 							stored = index;
 							receiver.stores = true;
 							// A typed array converts what it stores, which runs no code for a Number.
 							fits =
 								receiver.kind === ARRAY_VIEW
-									? limit >= 0 || !climbs(number, isInside)
+									? limit !== -1 || !climbs(number, isInside)
 									: asNumber(c, true);
 						}
 						accesses.set(index, { receiver, key, limit });
@@ -1364,7 +1382,14 @@ function chooseLoops(
 						isNumber(value) ||
 						(readsField(value) && numeric.has(ir.b[value]!)) ||
 						(readsVariable(ir, value) && holdsNumbers(value));
+					const ordersElements =
+						isRelational(op) &&
+						ir.op[a] === Op.GetElement &&
+						ir.op[b] === Op.GetElement &&
+						firstOf(ir.a[a]!) === firstOf(ir.a[b]!) &&
+						elementWrites?.has(firstOf(ir.a[a]!)) === true;
 					const saysSo =
+						ordersElements ||
 						isForNumbers(ir, index) ||
 						(op === Op.Add && (isNumeric(a) || isNumeric(b))) ||
 						(isRelational(op) &&
@@ -1857,7 +1882,7 @@ class Copies {
 					const operands = [inCopy(object), inCopy(key)];
 					if (op === Op.SetElement) operands.push(inCopy(ir.c[index]!));
 					operands.push(bases.get(receiver)!);
-					if (limit < 0) operands.push(lengths.get(receiver)!);
+					if (limit === -1) operands.push(lengths.get(receiver)!);
 					const present = presents.get(receiver);
 					if (present !== undefined) operands.push(present);
 					graph.op[copy] =
