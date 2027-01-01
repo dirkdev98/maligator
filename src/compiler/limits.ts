@@ -50,6 +50,16 @@ export interface LimitsProfile {
 	 */
 	readonly calling: number;
 	/**
+	 * The same for a constructor whose object a loop works on. The fields of the object can only
+	 * be values in the loop when it is made in the function that has the loop.
+	 */
+	readonly filling: number;
+	/**
+	 * The longest copy of such a loop that has the fields as values, in operations. Each access
+	 * in it costs next to nothing, but the loop as it was stays for what needs the object.
+	 */
+	readonly keepingFields: number;
+	/**
 	 * The same for a body that can return without those calls, where a loop repeats the call
 	 * of it. It then saves most of what it takes, like one that makes none.
 	 */
@@ -104,6 +114,8 @@ const STANDARD: LimitsProfile = {
 	copyPartial: 1300,
 	copyPartialOnce: 580,
 	calling: 3,
+	filling: 12,
+	keepingFields: 640,
 	callingSeldom: 32,
 	callingSeldomOnce: 12,
 	entry: 8,
@@ -132,6 +144,8 @@ export const LIMITS = {
 		copyPartial: 2600,
 		copyPartialOnce: 1160,
 		calling: 6,
+		filling: 24,
+		keepingFields: 1280,
 		callingSeldom: 64,
 		callingSeldomOnce: 24,
 		entry: 16,

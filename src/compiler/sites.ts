@@ -300,6 +300,8 @@ export interface SiteLayout {
 	readonly rooms: ReadonlyMap<number, number>;
 	/** The literals whose objects keep slots for names. */
 	readonly placed: ReadonlyMap<number, PlacedLiteral>;
+	/** Per `SiteTurn`: the word that counts how often the function came there. */
+	readonly turns: ReadonlyMap<number, number>;
 	/** The row and key of the first distinct string. The n-th has the n-th after them. */
 	readonly strings: { readonly offset: number; readonly state: number };
 	/** The `MalPocSite` rows and literal state words of the family's state block. */
@@ -322,7 +324,9 @@ function asksSite(op: number): boolean {
 		op === Op.SiteShape ||
 		op === Op.FieldSlot ||
 		op === Op.SiteMethod ||
-		op === Op.SiteGetter
+		op === Op.SiteGetter ||
+		op === Op.SiteTurn ||
+		op === Op.SiteKept
 	);
 }
 
@@ -355,7 +359,12 @@ export function slotsOfSeveral(ir: FamilyIr): ReadonlyMap<number, ReadonlyArray<
  * an access has a site of its own, which nothing teaches.
  */
 export function borrowedSites(ir: FamilyIr): ReadonlyMap<number, number> {
-	if (!ir.op.includes(Op.SiteShape) && !ir.op.includes(Op.SiteGetter)) return NO_BORROWED;
+	if (
+		!ir.op.includes(Op.SiteShape) &&
+		!ir.op.includes(Op.SiteGetter) &&
+		!ir.op.includes(Op.SiteTurn)
+	)
+		return NO_BORROWED;
 	const reads = new Map<number, number>();
 	const stores = new Map<number, number>();
 	const key = (index: number) => ir.position[index]! * ir.names.length + ir.b[index]!;
@@ -365,12 +374,18 @@ export function borrowedSites(ir: FamilyIr): ReadonlyMap<number, number> {
 		else if (op === Op.SetNamed || op === Op.SetNamedSloppy)
 			stores.set(key(index), index);
 	}
+	// The access that a copy teaches its own site with stands for the one that it was copied from.
+	for (let index = 0; index < ir.length; index++)
+		if (ir.op[index] === Op.SiteTurn)
+			(ir.c[index] === FieldAccess.reads ? reads : stores).set(key(index), index + 1);
 	const borrowed = new Map<number, number>();
 	for (let index = 0; index < ir.length; index++) {
 		const op = ir.op[index]!;
 		if (!asksSite(op)) continue;
 		const isRead =
-			op === Op.SiteMethod || op === Op.SiteGetter || ir.c[index] === FieldAccess.reads;
+			op === Op.SiteMethod ||
+			op === Op.SiteGetter ||
+			ir.c[op === Op.SiteKept ? ir.c[index]! : index] === FieldAccess.reads;
 		const access = (isRead ? reads : stores).get(key(index));
 		if (access !== undefined) borrowed.set(index, access);
 	}
@@ -450,6 +465,8 @@ export function layoutSites(
 			case Op.FieldSlot:
 			case Op.SiteMethod:
 			case Op.SiteGetter:
+			case Op.SiteTurn:
+			case Op.SiteKept:
 				if (!borrowed.has(index)) addSite(index, ir.b[index]!);
 				break;
 			case Op.Global:
@@ -548,6 +565,10 @@ export function layoutSites(
 		state.set(index, keyBase + keyCount * KEY_SIZE);
 		keyCount += CLOSURE_STATE_SIZE / KEY_SIZE;
 	}
+	const turns = new Map<number, number>();
+	if (borrowed !== NO_BORROWED)
+		for (let index = 0; index < ir.length; index++)
+			if (ir.op[index] === Op.SiteTurn) turns.set(index, keyBase + keyCount++ * KEY_SIZE);
 	const placements: Array<{ row: number; count: number }> = [];
 	for (const index of keeping) {
 		const closing = closingOf(keptTextOf(ir, index));
@@ -605,6 +626,7 @@ export function layoutSites(
 			offsets,
 			state,
 			fields,
+			turns,
 			fixed,
 			noObject: -1,
 			rooms: NO_ROOMS,
@@ -664,6 +686,7 @@ export function layoutSites(
 		offsets,
 		state,
 		fields,
+		turns,
 		fixed,
 		noObject,
 		rooms,

@@ -1,5 +1,5 @@
-import { isConstant, mayThrow, Op } from "./ir.ts";
-import type { Graph } from "./ir.ts";
+import { isConstant, mayThrow, Op, OPERAND_SHAPE, OperandColumn } from "./ir.ts";
+import type { FamilyIr, Graph } from "./ir.ts";
 
 /** Adds blocks and operations to the graph of a function that gets the bodies of others. */
 export class GraphWriter {
@@ -165,6 +165,25 @@ export class GraphWriter {
 		graph.c.push(c);
 		graph.position.push(position);
 		return graph.op.push(op) - 1;
+	}
+
+	/** Adds operation `index` of `ir` with what `valueOf` has for each of the values that it reads. */
+	copy(ir: FamilyIr, index: number, valueOf: (value: number) => number): number {
+		const [op, a, b, c] = [ir.op[index]!, ir.a[index]!, ir.b[index]!, ir.c[index]!];
+		const shape = OPERAND_SHAPE[op]!;
+		let first = b;
+		if ((shape & OperandColumn.list) !== 0) {
+			first = this.graph.operands.length;
+			for (let entry = b; entry < b + c; entry++)
+				this.graph.operands.push(valueOf(ir.operands[entry]!));
+		} else if ((shape & OperandColumn.b) !== 0) first = valueOf(b);
+		return this.operation(
+			op,
+			ir.position[index]!,
+			(shape & OperandColumn.a) !== 0 ? valueOf(a) : a,
+			first,
+			(shape & OperandColumn.c) !== 0 ? valueOf(c) : c,
+		);
 	}
 
 	jump(target: number, position: number, values: ReadonlyArray<number>): number {

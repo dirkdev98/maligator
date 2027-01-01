@@ -39,6 +39,7 @@ tests/compiler/inline-paths.test.ts
 tests/compiler/allocation-differential.test.ts
 tests/compiler/allocation-differential-facts.test.ts
 tests/compiler/allocation-differential-host.test.ts
+tests/compiler/allocation-differential-instances.test.ts
 tests/compiler/allocation-differential-loops.test.ts
 tests/compiler/allocation-differential-modules.test.ts
 tests/compiler/allocation-differential-native-paths.test.ts

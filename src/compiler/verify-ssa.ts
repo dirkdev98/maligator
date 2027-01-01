@@ -10,6 +10,7 @@ import {
 	ClosureCall,
 	FieldAccess,
 	FieldsTest,
+	heldMethods,
 	CENSUS_CLASSES,
 	isConstant,
 	definesValue,
@@ -109,6 +110,7 @@ export function verifySsa(ir: FamilyIr): DominatorTree | undefined {
 	if (ir.op[0] === Op.Resuming) verifyRestores(ir);
 	if (census[FamilyFlag.loop] !== 0) verifyCounts(ir);
 	if (census[FamilyFlag.addresses] !== 0) verifyAddresses(ir);
+	verifyHeld(ir);
 	verifyCensus(ir, census);
 	return tree;
 }
@@ -215,6 +217,25 @@ function verifyAddresses(ir: FamilyIr): void {
 	}
 }
 
+/** What a `MethodHeld` is can change at any call, which only a phi of it or a look at it allows for. */
+function verifyHeld(ir: FamilyIr): void {
+	const held = heldMethods(ir);
+	if (held === undefined) return;
+	const { op, a, b, blockStart } = ir;
+	for (let index = 0; index < ir.length; index++)
+		forEachValueOperand(ir, index, (value, slot) => {
+			const isRead =
+				op[index] === Op.Jump && typeof slot === "object"
+					? held[blockStart[a[index]!]! + slot.list - b[index]!] === 1
+					: op[index] === Op.HeldMethod;
+			if (isRead !== (held[value] === 1))
+				failure(
+					ir,
+					`v${index}: ${isRead ? "no method is" : "reads a method"} held by v${value}`,
+				);
+		});
+}
+
 /** What is wrong with the loop of a `CountsBelow`, if anything. */
 function brokenCount(
 	ir: FamilyIr,
@@ -267,6 +288,7 @@ function brokenCount(
 	return undefined;
 }
 
+const CALLEE_TESTS = Object.keys(CalleeTest).length;
 const FAMILY_FLAGS = Object.entries(FamilyFlag);
 
 /** Comes last, so that a broken operation is reported as what it is and not as a wrong count. */
@@ -405,6 +427,8 @@ const TABLE_OF_B = tableColumn([
 			Op.FieldSlot,
 			Op.SiteMethod,
 			Op.SiteGetter,
+			Op.SiteTurn,
+			Op.SiteKept,
 		],
 	],
 ]);
@@ -784,7 +808,9 @@ function verifyRule(
 			break;
 		}
 		case Op.IsCallee:
-			if (!inRange(c, 4)) failure(ir, `v${index}: callee test ${c}`);
+			if (!inRange(c, CALLEE_TESTS)) failure(ir, `v${index}: callee test ${c}`);
+			if ((c === CalleeTest.held) !== (ir.op[b] === Op.HeldMethod))
+				failure(ir, `v${index}: callee test ${c} of v${b}`);
 			if (c === CalleeTest.found && !isFound(ir, tree, index, block))
 				failure(ir, `v${index}: nothing found that v${b} is callee ${a}`);
 			break;
@@ -940,6 +966,7 @@ function verifyRule(
 		case Op.FieldSlot:
 		case Op.Fields:
 		case Op.SiteMethod:
+		case Op.SiteKept:
 		case Op.MethodHome:
 		case Op.MethodRead:
 		case Op.FieldRead:
@@ -1104,6 +1131,23 @@ function verifyFound(
 			if (ir.op[c] !== Op.SiteShape)
 				failure(ir, `v${index}: method for v${c}, which is no shape of a site`);
 			break;
+		case Op.SiteKept: {
+			const access = index - 1;
+			const op = ir.op[access];
+			const isAbout = (other: number) =>
+				keptBy(ir, ir.a[other]!) === keptBy(ir, a) && ir.b[other] === b;
+			if (
+				c !== index - 2 ||
+				ir.op[c] !== Op.SiteTurn ||
+				!isAbout(c) ||
+				!isAbout(access) ||
+				(ir.c[c] === FieldAccess.reads
+					? op !== Op.GetNamed
+					: op !== Op.SetNamed && op !== Op.SetNamedSloppy)
+			)
+				failure(ir, `v${index}: asks about v${access}, which v${c} isn't about`);
+			break;
+		}
 		case Op.MethodHome:
 			if (ir.op[a] !== Op.SiteMethod)
 				failure(ir, `v${index}: prototype for v${a}, which is no method of a site`);

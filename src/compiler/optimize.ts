@@ -1157,7 +1157,8 @@ function countEnumerations(
 /**
  * Whether the answer of a test is known, or that of a branch on some way there. Function bodies
  * that were copied into a family leave these: what the call passes settles a test of its
- * callee, and a constant that the callee returns settles one of its caller.
+ * callee, and a constant that the callee returns settles one of its caller. So does what a
+ * callee makes of its `this`, which is the same where that is an object.
  */
 export function hasKnownAnswer(ir: FamilyIr): boolean {
 	const kindsHere = (value: number) => kindsAtMost(ir, value);
@@ -1173,6 +1174,12 @@ export function hasKnownAnswer(ir: FamilyIr): boolean {
 			for (let at = 0; at < ir.c[index]!; at++)
 				if (isConstant(ir.op[ir.operands[start + at]!]!)) mayBeConstant[phis + at] = 1;
 		} else if (op === Op.Branch && mayBeConstant[ir.a[index]!] === 1) return true;
+		else if (
+			op === Op.Runtime &&
+			ir.a[index] === SLOPPY_THIS &&
+			kindsHere(ir.operands[ir.b[index]!]!) === Type.object
+		)
+			return true;
 	}
 	return false;
 }

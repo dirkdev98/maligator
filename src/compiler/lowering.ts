@@ -37,6 +37,7 @@ import {
 	FUNCTION_ENVIRONMENT_OFFSET,
 	FUNCTION_INDEX_OFFSET,
 	PLAIN_FUNCTION_ENTRY_OFFSET,
+	FUNCTION_SETTLED_OFFSET,
 	FUNCTION_WINDOW_OFFSET,
 	NATIVE_CALLBACK_OFFSET,
 	ARRAY_LENGTH_WRITABLE_FLAG,
@@ -60,6 +61,7 @@ import {
 	boxNumber,
 	CACHE_MODE_OFFSET,
 	CACHE_MODE_TRANSITION,
+	CACHE_MODE_TYPED_TRANSITION,
 	CACHE_CHILD_OFFSET,
 	CACHE_PROTOTYPES_OFFSET,
 	OBJECT_SLOT_CAPACITY_OFFSET,
@@ -239,6 +241,7 @@ import {
 	GlobalWrite,
 	guardedPrefix,
 	hasFamilyFlag,
+	heldMethods,
 	hasLoop,
 	keepsBigInt,
 	LAST_OP,
@@ -513,6 +516,9 @@ const CALLS_FIRST: ReadonlySet<number> = new Set([
 const ITERATOR_STEP = runtime("iteratorStep");
 const NEW_CONTEXT = runtime("newContext");
 const NEW_RECEIVER = runtime("newReceiver");
+
+/** What one construction takes off the word at `FUNCTION_SETTLED_OFFSET` until the function settled. */
+const SETTLING_STEP = 2 ** (8 * (FUNCTION_WINDOW_OFFSET - FUNCTION_SETTLED_OFFSET));
 const SUPER_SPREAD = runtime("superConstructSpread");
 const GET_PROTOTYPE = runtime("getPrototype");
 /** Per operation that constructs: the operand that is new.target, and how many come before the arguments. */
@@ -1447,6 +1453,10 @@ for (const op of [
 	Op.Fields,
 	Op.SiteMethod,
 	Op.SiteGetter,
+	Op.SiteTurn,
+	Op.SiteKept,
+	Op.MethodHeld,
+	Op.HeldMethod,
 	Op.MethodHome,
 	Op.ModuleInitialize,
 	Op.NextPoll,
@@ -3051,7 +3061,11 @@ function encode<Relocation>(
 		for (let index = 0; index < ir.length; index++)
 			if (ir.op[index] === Op.Layout && !isKeptLayout(ir.names[ir.b[index]!]!))
 				proofs.push(index);
-	/** Has the accesses by a `Layout` that are still to come go without it. */
+	const isHeld = heldMethods(ir);
+	const held = Array.from(isHeld ?? [], (is, value) => (is === 1 ? value : -1)).filter(
+		(value) => value >= 0,
+	);
+	/** Has what still reads a `Layout` or a `MethodHeld` go without it. */
 	const endProof = (proof: number) => {
 		const at = current.location[proof]!;
 		if (at === NO_LOCATION || !liveAfter(live, proof, 2 * site)) return;
@@ -3063,8 +3077,10 @@ function encode<Relocation>(
 	 * object other fields or put them elsewhere.
 	 */
 	const endProofs = ({ symbol, exit }: TakenExit) => {
-		if (proofs.length === 0 || exit.answer === "leave") return;
-		if ((!exit.reenters && !exit.writes) || symbol === HELPERS.storeField) return;
+		if (exit.answer === "leave" || (!exit.reenters && !exit.writes)) return;
+		// A store that leaves an object its layout can still change what others inherit.
+		for (const value of held) endProof(value);
+		if (symbol === HELPERS.storeField) return;
 		for (const proof of proofs) endProof(proof);
 	};
 	/**
@@ -5244,6 +5260,10 @@ function encode<Relocation>(
 				if (targets.truthy !== targets.next) asm.jump(targets.truthy);
 				return;
 			}
+			if (ir.c[index] === CalleeTest.held) {
+				finishImmediate("ne", 64, readBoxed(b, T0), 0, true);
+				return;
+			}
 			if (ir.c[index] === CalleeTest.settled) {
 				asm.payload(T1, readBoxed(b, T1));
 				asm.load8(TAG, T1, FUNCTION_WINDOW_OFFSET);
@@ -5262,7 +5282,9 @@ function encode<Relocation>(
 			// A class has no entry for an ordinary call, and with realms no function has one.
 			const asksSite = ir.op[b] === Op.SiteGetter && body.fused[b] === 1;
 			if (asksSite) loadGetter(b, targets.falsy);
-			if (!realms && ir.c[index] !== CalleeTest.constructs) {
+			const settling = ir.c[index] === CalleeTest.settling;
+			const constructs = settling || ir.c[index] === CalleeTest.constructs;
+			if (!realms && !constructs) {
 				if (asksSite) asm.payload(T1, LOADED);
 				else openCallable(T1, readBoxed(b, T0), targets.falsy);
 				asm.load64(TAG, T1, PLAIN_FUNCTION_ENTRY_OFFSET);
@@ -5271,7 +5293,6 @@ function encode<Relocation>(
 				return;
 			}
 			openCallee(asksSite ? LOADED : readBoxed(b, T0), a, targets.falsy, b);
-			const constructs = ir.c[index] === CalleeTest.constructs;
 			if (constructs || realms) asm.branch32("ne", TAG, T2, targets.falsy);
 			if (realms) {
 				// Entering a function of another realm switches realms, which the runtime does.
@@ -5284,6 +5305,19 @@ function encode<Relocation>(
 				asm.branch64("ne", TAG, T2, targets.falsy);
 			}
 			asm.load8(TAG, T1, FUNCTION_WINDOW_OFFSET);
+			if (settling) {
+				const learns = asm.label();
+				asm.branchZero32(TAG, false, learns);
+				if (targets.truthy !== targets.next) asm.jump(targets.truthy);
+				laterAt(learns, () => {
+					asm.load32(TAG, T1, FUNCTION_SETTLED_OFFSET);
+					asm.constant32(T2, SETTLING_STEP);
+					asm.sub32(TAG, TAG, T2);
+					asm.store32(TAG, T1, FUNCTION_SETTLED_OFFSET);
+					asm.jump(targets.truthy);
+				});
+				return;
+			}
 			finishImmediate("eq", 32, TAG, 0, true);
 			return;
 		}
@@ -7822,7 +7856,7 @@ function encode<Relocation>(
 		asm.load32(T2, T2, DefinitionField.function);
 		asm.load32(TAG, T1, FUNCTION_INDEX_OFFSET);
 	};
-	/** LOADED = the getter that a `SiteGetter` gives; branches to `none` where it gives undefined. */
+	/** LOADED = what a `SiteGetter` gives; branches to `none` where it gives undefined. */
 	const loadGetter = (index: number, none: Label) => {
 		const value = ir.a[index]!;
 		requireCell(CELL, readBoxed(value, T1), heapType.object, none, value);
@@ -7832,7 +7866,13 @@ function encode<Relocation>(
 			CACHE_MODE_OFFSET,
 		);
 		asm.load8(TAG, row, at + CACHE_MODE_OFFSET);
-		asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_GETTER, none);
+		const isMethod = ir.c[index] === 1;
+		const mode = isMethod ? CACHE_MODE_INHERITED_VALUE : CACHE_MODE_INHERITED_GETTER;
+		asm.branch32Immediate("ne", TAG, mode, none);
+		if (isMethod) {
+			asm.load8(TAG, row, at + CACHE_POLY_COUNT_OFFSET);
+			asm.branchZero32(TAG, true, none);
+		}
 		asm.load64(T0, CELL, OBJECT_SHAPE_OFFSET);
 		// A site has no such bit, so an object with a record differs from every one.
 		asm.and64Constant(T0, T0, ShapeWord.address | OBJECT_RECORDED);
@@ -7840,6 +7880,7 @@ function encode<Relocation>(
 		asm.load64(T0, CELL, OBJECT_PROTOTYPE_OFFSET);
 		asm.branch64At("ne", T0, row, at + CACHE_PROTO_OFFSET, TAG, none);
 		asm.load64(LOADED, row, at + CACHE_VALUE_OFFSET);
+		if (isMethod) requireObject(LOADED, none);
 	};
 	const requireObject = (object: General, miss: Label, value?: number) => {
 		if (value !== undefined && boxedKindsHere(value) === Type.object) return;
@@ -12782,6 +12823,109 @@ function encode<Relocation>(
 				});
 				return;
 			}
+			case Op.SiteTurn: {
+				const other = asm.label();
+				const known = asm.label();
+				requireCell(CELL, readBoxed(a, T1), heapType.object, other, a);
+				const { row, at } = siteRow(
+					sites.state.get(index)! + SITE_CACHE_OFFSET,
+					CACHE_MODE_OFFSET,
+				);
+				asm.load8(TAG, row, at + CACHE_MODE_OFFSET);
+				asm.load64(T0, row, at + CACHE_SHAPE_OFFSET);
+				if (c === FieldAccess.stores) {
+					const adds = asm.label();
+					const learns = asm.label();
+					asm.branch32Immediate("eq", TAG, CACHE_MODE_TRANSITION, asm.near(adds));
+					asm.branch32Immediate("ne", TAG, CACHE_MODE_TYPED_TRANSITION, asm.near(learns));
+					asm.bind(adds);
+					asm.load64(T1, CELL, OBJECT_SHAPE_OFFSET);
+					asm.and64Constant(T1, T1, ShapeWord.state);
+					asm.branch64("ne", T0, T1, other);
+					asm.load64(T1, CELL, HEAP_TYPE_OFFSET);
+					const extensible = Math.log2(OBJECT_EXTENSIBLE_FLAG) + 8 * OBJECT_FLAGS_OFFSET;
+					asm.branchBit(T1, extensible, false, other);
+					asm.constant64(LOADED, Value.true);
+					asm.load64(T1, CELL, OBJECT_PROTOTYPE_OFFSET);
+					for (const offset of [
+						CACHE_OBJECT_OFFSET,
+						CACHE_PROTOTYPES_OFFSET,
+						CACHE_PROTOTYPES_OFFSET + KEY_SIZE,
+					])
+						asm.branch64At("eq", T1, row, at + offset, TAG, asm.near(known));
+					asm.jump(other);
+					asm.bind(learns);
+				}
+				asm.branchZero64(T0, false, other);
+				asm.branchZero32(TAG, false, other);
+				stateAddress(ROW, sites.turns.get(index)!);
+				asm.load64(LOADED, ROW, 0);
+				asm.add32Immediate(LOADED, LOADED, 1);
+				asm.store64(LOADED, ROW, 0);
+				asm.boxInt32(LOADED, LOADED);
+				asm.bind(known);
+				resultBoxed(index, LOADED);
+				laterAt(other, () => {
+					asm.constant64(LOADED, Value.undefined);
+					asm.jump(known);
+				});
+				return;
+			}
+			case Op.SiteKept: {
+				const no = asm.label();
+				const yes = asm.label();
+				const known = asm.label();
+				const turn = readBoxed(c, T1);
+				asm.branch64Constant("eq", turn, Value.true, TAG, asm.near(yes));
+				stateAddress(ROW, sites.turns.get(c)!);
+				asm.load64(LOADED, ROW, 0);
+				asm.boxInt32(LOADED, LOADED);
+				asm.branch64("ne", LOADED, turn, no);
+				requireCell(CELL, readBoxed(a, T1), heapType.object, no, a);
+				const { row, at } = siteRow(
+					sites.state.get(index)! + SITE_CACHE_OFFSET,
+					CACHE_MODE_OFFSET,
+				);
+				asm.load8(TAG, row, at + CACHE_MODE_OFFSET);
+				asm.load64(T0, CELL, OBJECT_SHAPE_OFFSET);
+				if (ir.c[c] === FieldAccess.stores) {
+					const adds = asm.label();
+					asm.branch32Immediate("eq", TAG, CACHE_MODE_TRANSITION, asm.near(adds));
+					asm.branch32Immediate("ne", TAG, CACHE_MODE_TYPED_TRANSITION, no);
+					asm.bind(adds);
+					asm.load64(T1, row, at + CACHE_CHILD_OFFSET);
+					asm.and64Constant(T1, T1, ShapeWord.address);
+				} else {
+					asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_VALUE, no);
+					asm.load8(TAG, row, at + CACHE_POLY_COUNT_OFFSET);
+					asm.branchZero32(TAG, true, no);
+					asm.load64(T1, row, at + CACHE_SHAPE_OFFSET);
+				}
+				asm.and64Constant(T0, T0, ShapeWord.address);
+				asm.branch64("ne", T0, T1, no);
+				asm.bind(yes);
+				asm.constant64(LOADED, Value.true);
+				asm.bind(known);
+				resultBoxed(index, LOADED);
+				laterAt(no, () => {
+					asm.constant64(LOADED, Value.false);
+					asm.jump(known);
+				});
+				return;
+			}
+			case Op.MethodHeld: {
+				const to = defGeneral(index);
+				if (ir.op[a] === Op.Undefined) asm.zero(to);
+				else readInto(to, a);
+				commitGeneral(index, to);
+				return;
+			}
+			case Op.HeldMethod: {
+				const to = defGeneral(index);
+				readInto(to, a);
+				commitGeneral(index, to);
+				return;
+			}
 			case Op.MethodHome: {
 				const from = SITE_CACHE_OFFSET + CACHE_PROTO_OFFSET;
 				const { row, at } = siteRow(sites.state.get(a)! + from, 0);
@@ -13507,6 +13651,10 @@ function encode<Relocation>(
 			case Op.SiteShape:
 			case Op.SiteMethod:
 			case Op.SiteGetter:
+			case Op.SiteTurn:
+			case Op.SiteKept:
+			case Op.MethodHeld:
+			case Op.HeldMethod:
 			case Op.MethodHome:
 			case Op.FieldSlot:
 			case Op.Fields:

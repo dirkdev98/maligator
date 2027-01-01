@@ -2,7 +2,13 @@ import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { BUILTINS, builtinIdentity, GLOBAL_FUNCTIONS } from "./builtins.ts";
 import { familyBytes, FRAME_BYTES, MOVE_BYTES, operationBytes } from "./code-size.ts";
 import type { ContractOrigins, ContractTargets } from "./contracts.ts";
-import { firstArgument, isProtected, refusedCopies, varyingArguments } from "./copies.ts";
+import {
+	feedsLoop,
+	firstArgument,
+	isProtected,
+	refusedCopies,
+	varyingArguments,
+} from "./copies.ts";
 import type { CopyableBody } from "./copies.ts";
 import { argumentUse, definedNames, Demands, MAX_FIELDS } from "./demand.ts";
 import type { ArgumentUse, CarriedDemand, Demand, Hand } from "./demand.ts";
@@ -249,7 +255,7 @@ export interface CallRequest {
 	readonly kept?: true;
 	/** The parameters that get a constant from none of the calls that can. */
 	readonly varying?: ParameterSet;
-	/** A loop of the family repeats one of the calls that can. */
+	/** A loop of the family repeats one of the calls that can, or works on what a `new` makes. */
 	readonly repeated?: true;
 }
 
@@ -2305,7 +2311,10 @@ function requestsOf(
 		const varying = taking.reduce((all, call) => all & varyingArguments(ir, call), -1);
 		const repeated =
 			hasLoop(ir) &&
-			taking.some((call) => analysis.repeats[analysis.blockOf[call]!] === 1);
+			taking.some(
+				(call) =>
+					analysis.repeats[analysis.blockOf[call]!] === 1 || feedsLoop(analysis, call),
+			);
 		if (taking.length === 0) requests[index] = { ...requests[index]!, kept: true };
 		else if (varying !== 0 || repeated)
 			requests[index] = {

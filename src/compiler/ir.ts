@@ -519,11 +519,36 @@ export const Op = {
 	 */
 	KeptRead: 117,
 	/**
-	 * a: a value, b: an index into `names`. The getter that the value inherits by the name, as
-	 * the site of the `GetNamed` at the same position remembers it, or undefined when that site
-	 * remembers something else. Runs no code.
+	 * a: a value, b: an index into `names`, c: 1 for a method in place of a getter. The getter or
+	 * the object that the value inherits by the name, as the site of the `GetNamed` at the same
+	 * position remembers it, or undefined when that site remembers something else. Runs no code.
 	 */
 	SiteGetter: 118,
+	/**
+	 * a: an object, b: an index into `names`, c: a `FieldAccess`. What the site of the access
+	 * right behind it knows before that: that a store only adds a field to the object, nothing
+	 * yet, or something else. Runs no code. Its value is for a `SiteKept` alone.
+	 */
+	SiteTurn: 119,
+	/**
+	 * a: the object and b: the name of a `SiteTurn`, c: that one. Whether the access between the
+	 * two ran no code of the program: a store that only added a field, or a read of what the
+	 * object inherits. The site says so afterwards when it knew nothing before and no other run
+	 * of the function came to the same place in between.
+	 */
+	SiteKept: 120,
+	/**
+	 * a: a function that an object inherits, or `Undefined` for none so far. That function until
+	 * something runs that may change what an object inherits: code that calls such a thing gives
+	 * 0 to this and to each phi of it that is still to be read, which is no function. So it can
+	 * go around a loop in place of a question to a site. Only phis and `HeldMethod` read it.
+	 */
+	MethodHeld: 121,
+	/**
+	 * a: a `MethodHeld` or a phi of them. What that has here, for an `IsCallee` with
+	 * `CalleeTest.held`, and a function for what runs where that holds.
+	 */
+	HeldMethod: 122,
 } as const;
 
 /** The turns of a loop between two polls where a `NextPoll` counts them: some microseconds. */
@@ -567,6 +592,14 @@ export const CalleeTest = {
 	constructs: 1,
 	/** As `constructs`, of a value that can hold no other function than the callee. */
 	settled: 3,
+	/**
+	 * As `constructs`, of a function that can still be settling that size, for a place that runs
+	 * too seldom to wait until it has. What it constructs here counts as one of those that the
+	 * function learns from, without what code other than the constructor itself adds to it.
+	 */
+	settling: 4,
+	/** As `calls`, of a `HeldMethod`, which is the callee if it is a function. */
+	held: 5,
 	/**
 	 * As `calls`, where a guard before the loop found that it does or a `MethodRead` gave the
 	 * function. Code that guesses goes on without a test, so what only the other way leads to
@@ -651,7 +684,7 @@ export const BINARY_OPERATORS: Readonly<Record<string, OpCode>> = {
 };
 
 /** The highest operation code. */
-export const LAST_OP = Op.SiteGetter;
+export const LAST_OP = Op.HeldMethod;
 
 export const Suspension = {
 	await: 0,
@@ -1159,6 +1192,10 @@ export const TRAITS = (() => {
 		Op.Fields,
 		Op.SiteMethod,
 		Op.SiteGetter,
+		Op.SiteTurn,
+		Op.SiteKept,
+		Op.MethodHeld,
+		Op.HeldMethod,
 		Op.MethodHome,
 		Op.NextPoll,
 		Op.Cell,
@@ -1534,6 +1571,9 @@ export const OPERAND_SHAPE = (() => {
 		Op.GuessNumber,
 		Op.ClosureRead,
 		Op.SiteGetter,
+		Op.SiteTurn,
+		Op.MethodHeld,
+		Op.HeldMethod,
 	])
 		shape[op] = A;
 	shape[Op.Closure] = shape[Op.IsCallee] = B;
@@ -1544,6 +1584,7 @@ export const OPERAND_SHAPE = (() => {
 	shape[Op.Fields] = A | B;
 	shape[Op.MethodRead] = shape[Op.FieldWrite] = A | LIST;
 	shape[Op.FieldRead] = A | B | C;
+	shape[Op.SiteKept] = A | C;
 	shape[Op.CaptureStore] = B | C;
 	shape[Op.SetGlobal] = C;
 	shape[Op.SetNamed] = shape[Op.SetNamedSloppy] = A | C;
@@ -1814,6 +1855,28 @@ export function receiverOf(
 ): number {
 	while (isAddress(ir.op[operand]!)) operand = ir.a[operand]!;
 	return operand;
+}
+
+/** Per value: 1 for a `MethodHeld` and the phis that one gets to. Undefined without any. */
+export function heldMethods(ir: FamilyIr): Uint8Array | undefined {
+	if (!ir.op.includes(Op.MethodHeld)) return undefined;
+	const held = new Uint8Array(ir.length);
+	for (let index = 0; index < ir.length; index++)
+		if (ir.op[index] === Op.MethodHeld) held[index] = 1;
+	for (let changed = true; changed;) {
+		changed = false;
+		for (let block = 0; block < ir.blocks; block++) {
+			const last = ir.blockStart[block + 1]! - 1;
+			if (ir.op[last] !== Op.Jump) continue;
+			for (let at = 0; at < ir.c[last]!; at++) {
+				const phi = ir.blockStart[ir.a[last]!]! + at;
+				if (held[ir.operands[ir.b[last]! + at]!] === 0 || held[phi] === 1) continue;
+				held[phi] = 1;
+				changed = true;
+			}
+		}
+	}
+	return held;
 }
 
 /**

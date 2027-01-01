@@ -117,6 +117,8 @@ export interface CopySizes {
 	/** How many operations a body may have that makes calls of its own. */
 	readonly calling: {
 		readonly always: number;
+		/** The same for a constructor whose object a loop works on. */
+		readonly filling: number;
 		readonly seldom: { readonly once: number; readonly repeated: number };
 	};
 	/** How many operations a body may have that runs a function which its call makes. */
@@ -133,6 +135,7 @@ export function copySizes(limits: LimitsProfile): CopySizes {
 		partialBytes: { once: limits.copyPartialOnce, repeated: limits.copyPartial },
 		calling: {
 			always: limits.calling,
+			filling: limits.filling,
 			seldom: { once: limits.callingSeldomOnce, repeated: limits.callingSeldom },
 		},
 		running: limits.running,
@@ -143,7 +146,7 @@ export function copySizes(limits: LimitsProfile): CopySizes {
 /** How many operations a body may have that makes calls, by whether a loop repeats the call of it. */
 function mostCalling(
 	{ calling: { always, seldom } }: CopySizes,
-	calling: keyof CopySizes["calling"],
+	calling: "always" | "seldom",
 	isRepeated: boolean,
 ): number {
 	return calling === "always" ? always : seldom[isRepeated ? "repeated" : "once"];
@@ -226,7 +229,7 @@ export interface CopyableBody extends Size {
 	 * It makes calls of its own, which cost it nothing more in a copy than in its function:
 	 * always, as far as this knows, or seldom, when it can return without them.
 	 */
-	readonly calling?: keyof CopySizes["calling"];
+	readonly calling?: "always" | "seldom";
 	/** What its calls reach by the row that each reports, once `inputs` are in place. */
 	readonly within?: ReadonlyArray<readonly [row: number, reached: ResolvedTargets]>;
 	/** Per row: lines after the origin's line, then the 1-based column. */
@@ -981,7 +984,7 @@ interface Offered {
 	readonly vector: ArgumentReads | undefined;
 	readonly params: number;
 	readonly runs?: ParameterSet;
-	readonly calling?: keyof CopySizes["calling"];
+	readonly calling?: "always" | "seldom";
 }
 
 /** The calls that find out which function they load. */
@@ -1019,8 +1022,42 @@ function runningPaths(
 	const offered = { paths: ir, size, vector: undefined, params, runs };
 	if (runs !== 0) return size.operations > sizes.running ? undefined : offered;
 	const calling = returnsWithout(ir, isRun) ? "seldom" : "always";
-	const most = Math.max(mostCalling(sizes, calling, true), isPassed ? sizes.repeated : 0);
+	const most = Math.max(
+		mostCalling(sizes, calling, true),
+		isPassed ? sizes.repeated : 0,
+		givesFields(ir) ? sizes.calling.filling : 0,
+	);
 	return size.operations > most ? undefined : { ...offered, calling };
+}
+
+/** Whether a function is a constructor that stores to the object it gets. */
+function givesFields(ir: FamilyIr): boolean {
+	return (
+		fillsReceiver(ir) &&
+		ir.op.some(
+			(op, index) =>
+				(op === Op.SetNamed || op === Op.SetNamedSloppy) &&
+				ir.op[ir.a[index]!] === Op.This,
+		)
+	);
+}
+
+/**
+ * Whether a loop works on the object that a `new` outside of it makes, which the fields of that
+ * object can then be values for.
+ */
+export function feedsLoop(
+	{ ir, loops, uses, blockOf }: FamilyAnalysis,
+	call: number,
+): boolean {
+	if (loops === undefined || !isConstruct(ir, call)) return false;
+	const around = loops.innermost[blockOf[call]!]!;
+	for (let at = uses.userStart[call]!; at < uses.userStart[call + 1]!; at++) {
+		const user = uses.users[at]!;
+		const inner = loops.innermost[blockOf[user]!]!;
+		if (ir.op[user] === Op.GetNamed && inner !== 0 && inner !== around) return true;
+	}
+	return false;
 }
 
 /** Whether a function can return without an operation that `isCall` names. */
@@ -1318,6 +1355,8 @@ export interface Copy {
 	readonly guarded: boolean;
 	/** For a guarded `new`: the call can load no other function, so only its size is asked. */
 	readonly certain?: true;
+	/** Whether the test also lets a constructor through that is settling the size of its objects. */
+	readonly settling?: true;
 	/** The arguments that decide its branches. */
 	readonly constants: Given["constants"];
 	/** The parameters that are Numbers for certain, of those that it tests for one. */
@@ -1502,6 +1541,8 @@ export function chooseCopies(
 		readonly at: number;
 		readonly guarded: boolean;
 		readonly certain: true | undefined;
+		/** Whether a loop works on what the call makes. */
+		readonly feeds: boolean;
 		readonly offers: ReadonlyArray<Offer>;
 	}> = [];
 	/** The functions that each call which can reach several of them is compared with. */
@@ -1542,6 +1583,10 @@ export function chooseCopies(
 				if (found.length > 0) splits.set(at, found);
 			}
 			const offers: Array<Offer> = [];
+			const feeds =
+				fills !== undefined &&
+				reached.some(({ copy }) => copy !== undefined) &&
+				feedsLoop(asked(), at);
 			for (const { symbol, own, copy, entry } of reached) {
 				const refused =
 					copy?.captures && ir.op[at] === Op.Call ? ("captures" as const) : refusal;
@@ -1580,14 +1625,22 @@ export function chooseCopies(
 					copy.runs !== undefined
 						? largest.running
 						: copy.calling
-							? mostCalling(largest, copy.calling, isRepeated(at))
+							? feeds
+								? largest.calling.filling
+								: mostCalling(largest, copy.calling, isRepeated(at))
 							: isLong && isRepeated(at)
 								? largest.repeated
 								: largest.once;
 				offers.push({ symbol, own, body: copy, given, most });
 			}
 			if (offers.length > 0)
-				candidates.push({ at, guarded: isGuarded(target, at), certain, offers });
+				candidates.push({
+					at,
+					guarded: isGuarded(target, at),
+					certain,
+					feeds,
+					offers,
+				});
 		}
 	}
 	if (candidates.length + entered.size + compared.size + splits.size === 0) {
@@ -1643,7 +1696,7 @@ export function chooseCopies(
 		),
 	);
 	const { once, repeated: oncePerRound } = largest.partialBytes;
-	for (const { at, offers, guarded, certain } of candidates) {
+	for (const { at, offers, guarded, certain, feeds } of candidates) {
 		const chosen: Array<Copy> = [];
 		let growth = NO_GROWTH;
 		for (const offer of offers) {
@@ -1661,6 +1714,7 @@ export function chooseCopies(
 				body,
 				guarded,
 				...(certain ? { certain } : {}),
+				...(feeds ? { settling: true as const } : {}),
 				constants,
 				numbers: numbers === 0 ? 0 : numbers & testedParameters(body),
 				passed,
@@ -2726,7 +2780,13 @@ class BodyCopier {
 			this.#writer.newBlock(),
 			this.#writer.newBlock(),
 		];
-		this.#guard(replaced, { symbol }, certain, blocks[block]!, hit, miss);
+		this.#guard(
+			replaced,
+			{ symbol, ...(certain ? { certain: true as const } : {}) },
+			blocks[block]!,
+			hit,
+			miss,
+		);
 		const callee =
 			callees.push({
 				kind: "symbol",
@@ -2846,8 +2906,7 @@ class BodyCopier {
 					at === steps.length - 1
 						? (calls ??= this.#writer.newBlock())
 						: this.#writer.newBlock();
-				const certain = "body" in step && step.certain === true;
-				this.#guard(replaced, step, certain, body, hit, miss);
+				this.#guard(replaced, step, body, hit, miss);
 				body = graph.blocks[hit]!;
 			}
 			isPlain &&=
@@ -3034,8 +3093,12 @@ class BodyCopier {
 	/** Ends `body` with the test whether the call reaches the function of `symbol`. */
 	#guard(
 		{ position, loaded, constructs }: ReplacedCall,
-		{ symbol, own }: Pick<CallTarget, "symbol" | "own">,
-		certain: boolean,
+		{
+			symbol,
+			own,
+			certain,
+			settling,
+		}: Pick<Copy, "symbol" | "own" | "certain" | "settling">,
 		body: Array<number>,
 		hit: number,
 		miss: number,
@@ -3049,9 +3112,11 @@ class BodyCopier {
 			loaded,
 			!constructs
 				? CalleeTest.calls
-				: certain
-					? CalleeTest.settled
-					: CalleeTest.constructs,
+				: settling
+					? CalleeTest.settling
+					: certain
+						? CalleeTest.settled
+						: CalleeTest.constructs,
 		);
 		body.push(test, this.#writer.operation(Op.Branch, position, test, hit, miss));
 	}

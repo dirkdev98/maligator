@@ -96,10 +96,16 @@ const OPERATIONS = (() => {
 		Op.Fields,
 		Op.SiteMethod,
 		Op.SiteGetter,
+		Op.SiteKept,
+		// What may change the method that an object inherits takes it from these.
+		Op.MethodHeld,
+		Op.HeldMethod,
 		Op.MethodHome,
 		Op.Layout,
 	])
 		effects[op] = Effect.reads;
+	// It counts, so each goes with the access behind it.
+	effects[Op.SiteTurn] = Effect.reads | Effect.writes;
 	for (const [op, role] of [
 		[Op.String, "string"],
 		[Op.TypeOf, "typeof"],
@@ -255,6 +261,7 @@ const OPERATIONS = (() => {
 				Op.IsView,
 				Op.IsCursor,
 				Op.CountsBelow,
+				Op.SiteKept,
 			],
 		],
 		[Type.undefined, [Op.Undefined, Op.ModuleInitialize, Op.ModuleAssign]],

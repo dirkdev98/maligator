@@ -60,6 +60,7 @@ import { prepareGeneratorConsumers } from "./generator-consumers.ts";
 import { COMMONJS_WRAPPER, familySymbol, MODULE_BODY } from "./graph.ts";
 import type { ModuleRole } from "./graph.ts";
 import { prepareFreshEdges } from "./initializers/fresh-edge.ts";
+import { keepFieldsInLoops } from "./instance-loops.ts";
 import {
 	calledSignature,
 	compact,
@@ -484,6 +485,10 @@ function planPreparedFamily(
 		return versioned === before ? before : simplifyConversions(versioned, revisits);
 	};
 	const afterCalls = growthLeft(growth, [[linked, called]]);
+	if (!keepLoops) {
+		const copied = keepFieldsInLoops(ir);
+		if (copied !== ir) ir = optimize(copied, { revisits });
+	}
 	if (!suspends) ir = withVersions(ir, afterCalls);
 	const beforeObjects = ir;
 	const forObjects = growthLeft(afterCalls, [[together, beforeObjects]]);

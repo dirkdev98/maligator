@@ -78,6 +78,8 @@ for (const [bytes, ops] of [
 			Op.NextPoll,
 			Op.Cell,
 			Op.Layout,
+			Op.MethodHeld,
+			Op.HeldMethod,
 		],
 	],
 	[64, [Op.BuiltinCall, Op.Fields]],
@@ -96,6 +98,8 @@ for (const [bytes, ops] of [
 			Op.FieldWrite,
 			Op.SiteMethod,
 			Op.SiteGetter,
+			Op.SiteTurn,
+			Op.SiteKept,
 			// With the poll and the next chunk out of line.
 			Op.CountsBelow,
 		],
