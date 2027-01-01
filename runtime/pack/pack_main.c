@@ -943,13 +943,19 @@ void mal_poc_read_positions(const MalPocDefinition *row, bool launched, i32 firs
     }
 }
 
+#define MAL_POC_RECENT_POSITIONS 64
+
 /* The positions of each function that a trace has shown, by its index. Isolates share them. */
 static _Atomic(MalSourcePos *) *read_positions;
 
-static void mal_poc_read_source_position(const MalRuntimeImage *image, i32 id, MalSourcePos *out) {
-    (void) image;
-    // A function without positions starts where the next one does, so the last that starts at
-    // `id` or before it has it.
+/* A function without positions starts where the next one does, so the last that starts at
+ * `id` or before it has it. */
+static i32 mal_poc_function_at_position(i32 id) {
+    // The stacks of a program's errors have most of their frames in common.
+    static _Atomic(u64) recent[MAL_POC_RECENT_POSITIONS];
+    _Atomic(u64) *row = &recent[(u32) id % MAL_POC_RECENT_POSITIONS];
+    const u64 known = atomic_load_explicit(row, memory_order_relaxed);
+    if (known >> 32 == (u32) id && (u32) known != 0) return (i32) (u32) known;
     const MalFunction *functions = mal_runtime_image.functions;
     i32 low = 1;
     i32 high = mal_runtime_image.function_count - 1;
@@ -958,6 +964,14 @@ static void mal_poc_read_source_position(const MalRuntimeImage *image, i32 id, M
         if (functions[middle].first_position <= id) low = middle;
         else high = middle - 1;
     }
+    atomic_store_explicit(row, (u64) (u32) id << 32 | (u32) low, memory_order_relaxed);
+    return low;
+}
+
+static void mal_poc_read_source_position(const MalRuntimeImage *image, i32 id, MalSourcePos *out) {
+    (void) image;
+    const MalFunction *functions = mal_runtime_image.functions;
+    const i32 low = mal_poc_function_at_position(id);
     MalSourcePos *positions = atomic_load_explicit(&read_positions[low], memory_order_acquire);
     if (positions == nullptr) {
         MalSourcePos *read = malloc((usize) functions[low].position_count * sizeof *read);
