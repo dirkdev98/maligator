@@ -1179,12 +1179,18 @@ console.log(returned(from + 1), thrown(from + 2), left(from + 3));
 				return live();
 			}
 			const search = () => searched(() => [new ArrayBuffer(8 << 20), null]);
+			const searches = [];
+			for (let turn = 0; turn < 3; turn++) {
+				// The frame of a search has a word that only some of its calls write.
+				overwrite(8);
+				searches.push(search());
+			}
 			function pattern() {
 				const [{ byteLength }] = buffers();
 				overwrite(8);
 				return live();
 			}
-			console.log([finished(), left(), compared(live), Math.min(search(), search(), search()), pattern()].map((count) => count < 3).join());
+			console.log([finished(), left(), compared(live), Math.min(...searches), pattern()].map((count) => count < 3).join());
 		`);
 		const native = path.join(space.root, "app");
 		await buildNative(space, native);
