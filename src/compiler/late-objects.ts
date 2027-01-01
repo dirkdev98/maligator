@@ -27,7 +27,7 @@ import { leadPastBranches } from "./known-branches.ts";
 import { isInLoopOf } from "./loops.ts";
 import { propagateConstants } from "./optimize.ts";
 import { makeRecord, takeLiteralsApart } from "./records.ts";
-import { Fate } from "./value-answers.ts";
+import { Fate, onlyRefusesNullish } from "./value-answers.ts";
 import { TYPEOF_ANSWERS } from "./value-types.ts";
 
 /**
@@ -99,7 +99,7 @@ function mayComeLate(ir: FamilyIr): boolean {
 			const op = ir.op[index]!;
 			if (here.size + past.size > 0) {
 				const field = accessedField(ir, index);
-				const asks = op === Op.Runtime || asksKind(ir, index);
+				const asks = onlyRefusesNullish(ir, index) || asksKind(ir, index);
 				let joins = false;
 				forEachValueOperand(ir, index, (value, slot) => {
 					if (asks || (field !== undefined && slot === "a")) return;

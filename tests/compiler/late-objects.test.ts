@@ -5,6 +5,7 @@ import { isLiteral } from "../../src/compiler/fields.ts";
 import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { makeObjectsLate } from "../../src/compiler/late-objects.ts";
+import { runtime } from "../../src/compiler/runtime-operations.ts";
 import { verifySsa } from "../../src/compiler/verify-ssa.ts";
 import { countPaths } from "./paths.ts";
 import { planUse, sha256 } from "./program.ts";
@@ -112,6 +113,18 @@ describe("only a path that hands on what a join gives makes the object of its li
 		expect(paths.some(({ objects }) => objects > 0)).toBe(true);
 		for (const { calls, objects } of paths) if (calls === 0) expect(objects).toBe(0);
 	});
+});
+
+test("only a path that keeps the object in a captured variable makes it", () => {
+	const ir = planned(
+		"export function use(x, keep) { let kept; const read = () => kept; const p = { x }; if (keep) { kept = p; return read } return p.x }",
+	);
+	const paths = countPaths(ir, {
+		stores: (at) => ir.op[at] === Op.Runtime && ir.a[at] === runtime("assignContext"),
+		objects: (at) => isLiteral(ir.op[at]!),
+	});
+	expect(new Set(paths.map(({ stores }) => stores))).toEqual(new Set([0, 1]));
+	for (const { stores, objects } of paths) expect(objects).toBe(stores);
 });
 
 test("a test of what a join gives needs no object", () => {
