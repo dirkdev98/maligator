@@ -9426,14 +9426,16 @@ function encode<Relocation>(
 		miss: number,
 		base = WORD,
 	) => {
+		// A loop with homes of its own may have a value in LOADED.
+		const word = current.loop === undefined ? LOADED : T0;
 		if (kind === TypedArrayKind.float32 || kind === TypedArrayKind.float64) {
-			const from = readNumber(value, D3, miss, LOADED);
+			const from = readNumber(value, D3, miss, word);
 			asm.storeFloat(kind === TypedArrayKind.float64 ? 8 : 4, from, base, at);
 		} else if (kind === TypedArrayKind.clamped) {
-			asm.clampToUint8(LOADED, readNumber(value, D3, miss, LOADED));
-			asm.storeInteger(1, LOADED, base, at);
+			asm.clampToUint8(word, readNumber(value, D3, miss, word));
+			asm.storeInteger(1, word, base, at);
 		} else {
-			const from = toInt32(value, current.loop === undefined ? LOADED : T0, miss);
+			const from = toInt32(value, word, miss);
 			asm.storeInteger(elementBytes(kind) as 1 | 2 | 4, from, base, at);
 		}
 	};
