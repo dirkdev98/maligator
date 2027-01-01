@@ -1003,6 +1003,8 @@ MalValue mal_vm_op_load_property_ic(MalVm *vm, MalValue object_value, MalValue k
  * Returns false with a pending throw.
  */
 bool mal_vm_get_static(MalVm *vm, MalValue receiver, const byte *name, MalValue *out);
+/** The same for an interned name or a well-known symbol. */
+bool mal_vm_get_cached(MalVm *vm, MalValue receiver, MalKey key, MalValue *out);
 
 void mal_vm_op_store_property_ic(MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict, MalInlineCache *ic);
 
@@ -1114,10 +1116,7 @@ static inline MalObject *mal_vm_as_object(MalValue v) {
 #define MAL_VM_OWN_SLOT_TYPES \
     (UINT64_C(1) << MAL_HEAP_OBJECT | UINT64_C(1) << MAL_HEAP_ARGUMENTS_OBJECT | \
      UINT64_C(1) << MAL_HEAP_ARRAY_OBJECT | UINT64_C(1) << MAL_HEAP_TYPED_ARRAY_OBJECT | \
-     UINT64_C(1) << MAL_HEAP_MAP_OBJECT | UINT64_C(1) << MAL_HEAP_SET_OBJECT | \
-     UINT64_C(1) << MAL_HEAP_DATE_OBJECT | UINT64_C(1) << MAL_HEAP_REGEXP_OBJECT | \
-     UINT64_C(1) << MAL_HEAP_PROMISE_OBJECT | UINT64_C(1) << MAL_HEAP_ARRAY_BUFFER_OBJECT | \
-     UINT64_C(1) << MAL_HEAP_DATA_VIEW_OBJECT)
+     MAL_OBJECT_BUILTIN_STORAGE_TYPES)
 
 /** Whether an object's named own slots are in its MalObject storage. Every callable's are. */
 static inline __attribute__((always_inline)) bool mal_vm_has_own_slots(MalValue object) {
@@ -2990,63 +2989,13 @@ static inline bool mal_vm_private_try_store(
     return true;
 }
 
-/*
- * Builtin receivers with no exotic string-named own properties: their named properties
- * live in MalObject storage, so the receiver's shape proves which names it owns.
- */
-static inline bool mal_ic_builtin_storage_receiver(MalHeapType type) {
-    switch (type) {
-        case MAL_HEAP_MAP_OBJECT:
-        case MAL_HEAP_SET_OBJECT:
-        case MAL_HEAP_WEAK_MAP_OBJECT:
-        case MAL_HEAP_WEAK_SET_OBJECT:
-        case MAL_HEAP_WEAK_REF_OBJECT:
-        case MAL_HEAP_FINALIZATION_REGISTRY_OBJECT:
-        case MAL_HEAP_DATE_OBJECT:
-        case MAL_HEAP_REGEXP_OBJECT:
-        case MAL_HEAP_REGEXP_STRING_ITERATOR_OBJECT:
-        case MAL_HEAP_PROMISE_OBJECT:
-        case MAL_HEAP_ARRAY_BUFFER_OBJECT:
-        case MAL_HEAP_DATA_VIEW_OBJECT:
-        case MAL_HEAP_ITERATOR_OBJECT:
-        case MAL_HEAP_ITERATOR_HELPER_OBJECT:
-        case MAL_HEAP_DISPOSABLE_STACK_OBJECT:
-        case MAL_HEAP_TEMPORAL_OBJECT:
-        case MAL_HEAP_INTL_OBJECT:
-        case MAL_HEAP_RESPONSE_OBJECT:
-        case MAL_HEAP_REQUEST_OBJECT:
-        case MAL_HEAP_HEADERS_OBJECT:
-        case MAL_HEAP_HEADERS_ITERATOR_OBJECT:
-        case MAL_HEAP_BLOB_OBJECT:
-        case MAL_HEAP_FORM_DATA_OBJECT:
-        case MAL_HEAP_FORM_DATA_ITERATOR_OBJECT:
-        case MAL_HEAP_URL_PATTERN_OBJECT:
-        case MAL_HEAP_URL_OBJECT:
-        case MAL_HEAP_URL_SEARCH_PARAMS_OBJECT:
-        case MAL_HEAP_URL_SEARCH_PARAMS_ITERATOR_OBJECT:
-        case MAL_HEAP_EVENT_TARGET_OBJECT:
-        case MAL_HEAP_READABLE_STREAM_OBJECT:
-        case MAL_HEAP_NODE_ZLIB_OBJECT:
-        case MAL_HEAP_NODE_STREAM_STATE_OBJECT:
-        case MAL_HEAP_NODE_SQLITE_DATABASE_OBJECT:
-        case MAL_HEAP_NODE_SQLITE_STATEMENT_OBJECT:
-        case MAL_HEAP_NODE_SQLITE_ITERATOR_OBJECT:
-        case MAL_HEAP_NODE_SQLITE_SESSION_OBJECT:
-        case MAL_HEAP_NODE_SQLITE_TAG_STORE_OBJECT:
-        case MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT:
-            return true;
-        default:
-            return false;
-    }
-}
-
 /**
  * Generators, C library handles and builtin-storage receivers keep their state in
  * internal fields, so their own properties resolve like an ordinary object's.
  */
 static inline bool mal_ic_internal_state_receiver(MalHeapType type) {
     return type == MAL_HEAP_GENERATOR_OBJECT || type == MAL_HEAP_FFI_HANDLE_OBJECT ||
-        mal_ic_builtin_storage_receiver(type);
+        mal_object_is_builtin_storage(type);
 }
 
 /** Receivers whose own properties and prototype follow ordinary object semantics. */
@@ -3320,6 +3269,9 @@ void mal_vm_stub_fill_own(
 
 /** Lets the shared stub answer for a name of `object` from now on, if a row can say it. */
 void mal_vm_stub_note(MalVm *vm, const MalObject *object, MalValue key);
+
+/** Whether neither `object` nor what it inherits from has `key`, where all of them are plain objects. */
+bool mal_vm_plain_objects_lack(const MalObject *object, MalKey key);
 
 /**
  * The `in` operator: a TypeError for a non-object right operand, else HasProperty. Its

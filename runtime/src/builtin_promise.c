@@ -159,6 +159,14 @@ bool mal_promise_object_lacks_then(MalVm *vm, MalValue value) {
 
 // --- Resolving functions -----------------------------------------------------
 
+/** The `then` of a resolution. The shared rows answer for plain objects, and a row per layout for the others. */
+static bool mal_promise_get_then(MalVm *vm, MalValue resolution, MalValue *out) {
+    const MalKey then = mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_THEN);
+    return mal_value_is_heap_type(resolution, MAL_HEAP_OBJECT)
+        ? mal_vm_get_property(vm, resolution, then, out)
+        : mal_vm_get_cached(vm, resolution, then, out);
+}
+
 /**
  * The settlement half of CreateResolvingFunctions, after its shared
  * [[AlreadyResolved]] guard has won. Direct intrinsic paths call this without
@@ -203,9 +211,7 @@ static bool mal_promise_settle_internal(
     }
 
     // then = Get(resolution, "then"); a throwing getter rejects the promise.
-    if (!mal_vm_get_property(
-            vm, roots[1], mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_THEN),
-            &roots[2])) {
+    if (!mal_promise_get_then(vm, roots[1], &roots[2])) {
         MalValue error = vm->completion.value;
         vm->completion = mal_promise_normal();
         mal_promise_reject(vm, promise, error);

@@ -2772,6 +2772,13 @@ static MalStubAnswer mal_vm_plain_chain_answer(
     return answer;
 }
 
+bool mal_vm_plain_objects_lack(const MalObject *object, MalKey key) {
+    for (; object != nullptr; object = mal_object_prototype(object))
+        if (object->header.type != MAL_HEAP_OBJECT || object->is_arguments ||
+            mal_object_get_own(object, key).present) return false;
+    return true;
+}
+
 __attribute__((noinline)) void mal_vm_stub_note(MalVm *vm, const MalObject *object, MalValue key_value) {
     const bool ordinary = object->header.type == MAL_HEAP_OBJECT;
     const bool function = !ordinary && mal_stub_function_type(object->header.type);
@@ -3583,7 +3590,8 @@ static __attribute__((noinline)) bool mal_vm_known_property(
     return false;
 }
 
-bool mal_vm_get_property(MalVm *vm, MalValue object_value, MalKey key, MalValue *out) {
+// One copy: C reads properties all over, and each place would get the test for a plain object.
+__attribute__((noinline)) bool mal_vm_get_property(MalVm *vm, MalValue object_value, MalKey key, MalValue *out) {
     if (mal_value_is_heap_type(object_value, MAL_HEAP_OBJECT) && key.kind != MAL_KEY_INDEX &&
         mal_vm_known_property(vm, mal_value_to_object(object_value), key.value, out)) return true;
     return mal_vm_get_property_with_receiver(vm, object_value, key, object_value, out);
@@ -6021,10 +6029,10 @@ MalValue mal_vm_load_registered_string_property(
     return result;
 }
 
-#define MAL_STATIC_LOAD_SET_COUNT 64
+#define MAL_STATIC_LOAD_SET_COUNT 256
 
 typedef struct MalStaticLoadSite {
-    const byte *name;
+    MalValue key;
     MalInlineCache ic;
 } MalStaticLoadSite;
 
@@ -6046,7 +6054,10 @@ static void mal_vm_static_load_sites_free(MalVm *vm) {
 }
 
 bool mal_vm_get_static(MalVm *vm, MalValue receiver, const byte *name, MalValue *out) {
-    MalKey key = mal_intrinsic_static_string_key(vm, name);
+    return mal_vm_get_cached(vm, receiver, mal_intrinsic_static_string_key(vm, name), out);
+}
+
+__attribute__((noinline)) bool mal_vm_get_cached(MalVm *vm, MalValue receiver, MalKey key, MalValue *out) {
     struct MalStaticLoadSites *table = vm->static_load_sites;
     if (table == nullptr) {
         table = calloc(1, sizeof(*table));
@@ -6057,19 +6068,24 @@ bool mal_vm_get_static(MalVm *vm, MalValue receiver, const byte *name, MalValue 
         vm->static_load_sites = table;
     }
     // A name that several kinds of object are asked for, such as `destroyed`, has a row for each.
-    const uptr shape = mal_value_is_object(receiver) ? (uptr) mal_object_shape(mal_value_to_object(receiver)) : 0;
-    u32 index = (u32) ((((uptr) name ^ shape) * 0x9E3779B97F4A7C15ull) >> 32) & (MAL_STATIC_LOAD_SET_COUNT - 1);
+    // Built-ins without a property of their own, such as promises and responses, share a shape.
+    uptr kind = 0;
+    if (mal_value_is_object(receiver)) {
+        const MalObject *object = mal_value_to_object(receiver);
+        kind = (uptr) mal_object_shape(object) ^ (uptr) mal_object_prototype(object);
+    }
+    u32 index = (u32) (((key.value ^ kind) * 0x9E3779B97F4A7C15ull) >> 32) & (MAL_STATIC_LOAD_SET_COUNT - 1);
     MalStaticLoadSite *set = table->sets[index];
     MalStaticLoadSite *site = &set[0];
-    if (site->name != name) {
+    if (site->key != key.value) {
         site = &set[1];
-        if (site->name != name) {
+        if (site->key != key.value) {
             // Alternating victims lets colliding option names keep their chain dependencies.
             // Registered rows must stay at the same address until eviction.
             site = &set[table->next[index]];
             table->next[index] ^= 1;
             mal_object_unregister_prototype_cache(&site->ic);
-            *site = (MalStaticLoadSite) {.name = name};
+            *site = (MalStaticLoadSite) {.key = key.value};
         }
     }
     if (mal_vm_property_try_load_static(vm, receiver, &site->ic, out)) return true;
@@ -6127,19 +6143,8 @@ bool mal_vm_dictionary_try_overwrite(
  */
 static inline bool mal_vm_store_ic_receiver(MalValue value) {
     if (!mal_value_is_object(value)) return false;
-    switch (mal_value_heap_type(value)) {
-        case MAL_HEAP_OBJECT:
-        case MAL_HEAP_MAP_OBJECT:
-        case MAL_HEAP_SET_OBJECT:
-        case MAL_HEAP_DATE_OBJECT:
-        case MAL_HEAP_REGEXP_OBJECT:
-        case MAL_HEAP_PROMISE_OBJECT:
-        case MAL_HEAP_ARRAY_BUFFER_OBJECT:
-        case MAL_HEAP_DATA_VIEW_OBJECT:
-            return true;
-        default:
-            return false;
-    }
+    const MalHeapType type = mal_value_heap_type(value);
+    return type == MAL_HEAP_OBJECT || mal_object_is_builtin_storage(type);
 }
 
 /**

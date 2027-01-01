@@ -1072,12 +1072,18 @@ if (typeof ShadowRealm === "function") {
 }
 
 // Results with one layout, some of which have a `then` by the time a promise takes them.
-{
-	const shared = {};
+class Entries extends Map {}
+class Bytes extends Uint8Array {}
+const ordinary = {};
+for (const [shared, create] of [
+	[ordinary, () => Object.create(ordinary)],
+	[Entries.prototype, () => new Entries()],
+	[Bytes.prototype, () => new Bytes(1)],
+]) {
 	const becomes = (answer) => (resolve) => resolve(answer);
 	const results = [];
 	for (let i = 0; i < 12; i++) {
-		const value = Object.create(shared);
+		const value = create();
 		value.id = i;
 		if (i === 4) shared.then = becomes("inherited");
 		if (i === 6) delete shared.then;
