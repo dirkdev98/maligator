@@ -1063,33 +1063,44 @@ static u32 mal_array_object_shrink(MalArrayObject *array, u32 new_length) {
     return achieved;
 }
 
-void mal_array_object_set_length(MalArrayObject *array, u32 length) {
-    u32 previous_length = array->length;
-    if (length < array->length) {
-        // Non-configurable elements may block the shrink; otherwise truncate the
-        // dense region to the achieved length.
-        length = mal_array_object_shrink(array, length);
-        if (array->elements != nullptr && array->dense_count > length) {
-            // SATB: shrinking dense_count drops elements [length, dense_count) from
-            // the traced region (trace walks only [0, dense_count)); shade each
-            // dropped reference. Folds out off-cycle.
-            for (u32 i = length; mal_gc_marking_active && i < array->dense_count; i++) {
-                mal_gc_write_barrier(array->elements[i]);
-            }
-            u32 dropped_end = array->dense_count;
-            array->dense_count = length;
-            mal_array_object_clear_spare(array->elements, length, dropped_end);
-            if (length == 0 && array->dense_has_head) {
-                mal_array_object_dense_compact(array, mal_array_object_dense_head(array));
-                array->minor_scan_start = 0;
-            }
-        }
+/** The rest of cutting the dense elements where a collection may see them, a lot of them go or the Array moved up. */
+static __attribute__((noinline)) void mal_array_object_drop_dense(MalArrayObject *array, u32 length) {
+    // SATB: shrinking dense_count drops elements [length, dense_count) from
+    // the traced region (trace walks only [0, dense_count)); shade each
+    // dropped reference. Folds out off-cycle.
+    for (u32 i = length; mal_gc_marking_active && i < array->dense_count; i++) {
+        mal_gc_write_barrier(array->elements[i]);
     }
+    u32 dropped_end = array->dense_count;
+    array->dense_count = length;
+    mal_array_object_clear_spare(array->elements, length, dropped_end);
+    if (length == 0 && array->dense_has_head) {
+        mal_array_object_dense_compact(array, mal_array_object_dense_head(array));
+        array->minor_scan_start = 0;
+    }
+}
 
+void mal_array_object_set_dense_length(MalHeap *heap, MalArrayObject *array, u32 length) {
+    if (length != array->length) mal_perf_collection_mutation(array);
     array->length = length;
-    if (length != previous_length) {
-        mal_perf_collection_mutation(array);
+    const u32 end = array->dense_count;
+    if (array->elements == nullptr || end <= length) return;
+    if (end - length > 16 || mal_gc_marking_active || (length == 0 && array->dense_has_head)) {
+        mal_array_object_drop_dense(array, length);
+        return;
     }
+    array->dense_count = length;
+    if (!mal_heap_concurrent_objects_possible() || !heap->concurrent_objects) return;
+    for (u32 i = length; i < end; i++)
+        __atomic_store_n(&array->elements[i], mal_value_new_array_hole(), __ATOMIC_RELAXED);
+}
+
+void mal_array_object_set_length(MalArrayObject *array, u32 length) {
+    // Non-configurable elements may block the shrink.
+    if (length < array->length) length = mal_array_object_shrink(array, length);
+    if (length != array->length) mal_perf_collection_mutation(array);
+    array->length = length;
+    if (array->elements != nullptr && array->dense_count > length) mal_array_object_drop_dense(array, length);
 }
 
 bool mal_array_key_is_length(MalKey key) {

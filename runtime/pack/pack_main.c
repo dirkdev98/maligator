@@ -3295,9 +3295,6 @@ static __attribute__((noinline)) void mal_poc_store_named(
     if (filled && mal_poc_store_by_row(vm, object, site, value)) return;
     MalValue key = mal_poc_name_key(vm, name, &site->key);
     if (key == 0) return;
-    // No row answers for the length of an Array, which is how a program empties or cuts one.
-    if (!filled && mal_value_is_heap_type(object, MAL_HEAP_ARRAY_OBJECT) &&
-        mal_vm_array_try_set_length(vm, object, key, value)) return;
     // Overwriting a name of a dictionary leaves the row empty, so every one of them comes here.
     if (!filled && mal_value_is_heap_type(object, MAL_HEAP_OBJECT) &&
         mal_vm_dictionary_try_overwrite(vm, object, key, value, cache)) return;
@@ -3315,10 +3312,17 @@ void mal_poc_store_field(MalVm *vm, MalValue object, MalValue *field, MalValue v
     mal_vm_object_store_data_hit(vm, mal_value_to_object(object), field, value);
 }
 
+/** No row answers for the length of an Array, which is how a program empties or cuts one. */
+static inline bool mal_poc_store_length(MalVm *vm, MalValue object, const MalPocSite *site, MalValue value) {
+    return mal_value_is_heap_type(object, MAL_HEAP_ARRAY_OBJECT) &&
+        mal_vm_array_try_set_length(vm, object, site->key, value);
+}
+
 void mal_poc_set_in_runtime(
     MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value
 ) {
     MAL_POC_HELPER_VALUES(vm, setNamed, object, value);
+    if (mal_poc_store_length(vm, object, site, value)) return;
     mal_poc_store_named(vm, object, name, site, value, true);
 }
 
@@ -3326,6 +3330,7 @@ void mal_poc_set_sloppy_in_runtime(
     MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value
 ) {
     MAL_POC_HELPER_VALUES(vm, setNamedSloppy, object, value);
+    if (mal_poc_store_length(vm, object, site, value)) return;
     mal_poc_store_named(vm, object, name, site, value, false);
 }
 

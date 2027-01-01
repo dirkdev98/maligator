@@ -6356,7 +6356,7 @@ bool mal_vm_array_try_set_length(MalVm *vm, MalValue object, MalValue key, MalVa
     // Configurable dense elements cannot block a shrink, so the write always succeeds.
     if (!array->length_writable || array->dense_deopted || !array->dense_elements_configurable ||
         array->object.is_prototype) return false;
-    mal_array_object_set_length(array, (u32) mal_value_to_i32(value));
+    mal_array_object_set_dense_length(&vm->heap, array, (u32) mal_value_to_i32(value));
     return true;
 }
 
