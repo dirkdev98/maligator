@@ -206,6 +206,56 @@ observe("a setter that replaces the prototype runs once", () => {
 	for (let i = 0; i < 3; i++) object.x = i;
 	return Reflect.ownKeys(object);
 });
+observe("a handler gains, changes and loses a trap between two reads", () => {
+	const handler = {};
+	const proxy = new Proxy({ kept: "target" }, handler);
+	const read = () => proxy.kept;
+	const answers = [read(), read()];
+	handler.get = () => "own";
+	answers.push(read(), read());
+	handler.get = () => "changed";
+	answers.push(read());
+	delete handler.get;
+	answers.push(read());
+	const shared = {};
+	Object.setPrototypeOf(handler, shared);
+	answers.push(read(), read());
+	shared.get = () => "inherited";
+	answers.push(read(), read());
+	Object.defineProperty(shared, "get", { get: () => note("asked", () => "computed") });
+	answers.push(read(), read());
+	return answers;
+});
+observe("a proxy over an array reads its positions as text", () => {
+	const list = ["a", , "c"];
+	const proxy = new Proxy(list, { get: (target, key) => [typeof key, target[key]] });
+	return [0, 1, 2, 3, "length"].map((key) => proxy[key]);
+});
+observe("only the printed form of a position names an element", () => {
+	const read = (list, key) => list[key];
+	const keys = [
+		"0",
+		"1",
+		"2",
+		"10",
+		"00",
+		"01",
+		"+1",
+		" 1",
+		"1.0",
+		"1e0",
+		"-0",
+		"",
+		"4294967295",
+	];
+	const plain = ["a", "b"];
+	plain["01"] = "name";
+	plain[4294967295] = "past the last";
+	const parent = Object.setPrototypeOf({ 1: "inherited", 2: "also" }, Array.prototype);
+	const child = Object.setPrototypeOf(["a", , "c"], parent);
+	const getter = Object.defineProperty(["a"], "0", { get: () => note("getter", "got") });
+	return [plain, child, getter].map((list) => keys.map((key) => read(list, key) ?? null));
+});
 observe("a proxy prototype sees the first receiver", () => {
 	const prototype = new Proxy(
 		{},

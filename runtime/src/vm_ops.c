@@ -3821,6 +3821,8 @@ static void mal_vm_update_mapped_parameter(MalArgumentsObject *arguments, MalKey
     }
 }
 
+static bool mal_vm_set_plain(MalVm *vm, MalObject *object, MalKey key, MalValue value);
+
 /**
  * Spec [[Set]] returning the boolean success (never throwing on a plain
  * rejection) used by Reflect.set: an accessor invokes its setter with the
@@ -3860,6 +3862,8 @@ bool mal_vm_set_property(MalVm *vm, MalValue target, MalKey key, MalValue value,
         }
         if (mal_object_is_process_environment(object))
             return mal_vm_set_process_env(vm, target, key, value);
+        if (object->header.type == MAL_HEAP_OBJECT && key.kind != MAL_KEY_INDEX &&
+            mal_vm_set_plain(vm, object, key, value)) return true;
     }
 
     // IntegerIndexedElementSet coerces the value before checking index validity.
@@ -5989,7 +5993,7 @@ MalValue mal_vm_load_registered_string_property(
     return result;
 }
 
-#define MAL_STATIC_LOAD_SET_COUNT 32
+#define MAL_STATIC_LOAD_SET_COUNT 64
 
 typedef struct MalStaticLoadSite {
     const byte *name;
@@ -6024,7 +6028,9 @@ bool mal_vm_get_static(MalVm *vm, MalValue receiver, const byte *name, MalValue 
         }
         vm->static_load_sites = table;
     }
-    u32 index = (u32) (((uptr) name * 0x9E3779B97F4A7C15ull) >> 32) & (MAL_STATIC_LOAD_SET_COUNT - 1);
+    // A name that several kinds of object are asked for, such as `destroyed`, has a row for each.
+    const uptr shape = mal_value_is_object(receiver) ? (uptr) mal_object_shape(mal_value_to_object(receiver)) : 0;
+    u32 index = (u32) ((((uptr) name ^ shape) * 0x9E3779B97F4A7C15ull) >> 32) & (MAL_STATIC_LOAD_SET_COUNT - 1);
     MalStaticLoadSite *set = table->sets[index];
     MalStaticLoadSite *site = &set[0];
     if (site->name != name) {
@@ -6136,6 +6142,29 @@ static MalShape *mal_vm_try_add_shaped(MalObject *object, MalKey key, MalValue v
     mal_object_note_prototype_mutation(object);
     mal_object_append_shaped_field(object, child, value);
     return child;
+}
+
+/**
+ * A named store on a plain object where no code runs: over a writable field, or a new field that
+ * no prototype has a say in. Whoever builds its objects through [[Set]] repeats the same ones.
+ */
+static __attribute__((noinline)) bool mal_vm_set_plain(
+    MalVm *vm, MalObject *object, MalKey key, MalValue value
+) {
+    if (!mal_ic_key_is_stable_name(key.value) || object->primordial_locked || object->watched_method_proto ||
+        mal_value_from_object(object) == vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]) return false;
+    if (mal_object_add_cached(object, key, value)) return true;
+    MalShape *shape = mal_object_shape(object);
+    const i32 field = mal_shape_find(shape, key, MAL_SHAPE_FIND_SET_OWN);
+    if (field >= 0) {
+        if (!mal_vm_can_overwrite_data(shape->props[field].attrs)) return false;
+        mal_object_note_prototype_mutation(object);
+        mal_object_field_store(object, shape->props[field].slot, value);
+        return true;
+    }
+    if (mal_vm_try_add_shaped(object, key, value) == nullptr) return false;
+    mal_object_note_added_property(object, shape, key);
+    return true;
 }
 
 static bool mal_vm_store_accessor_slot(

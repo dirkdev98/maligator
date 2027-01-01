@@ -3443,6 +3443,26 @@ static __attribute__((noinline)) MalValue mal_poc_get_array_negative(
     return value;
 }
 
+/**
+ * The number that a short text spells the way that it is printed. The handler of a proxy gets
+ * every index as text, and reads the element of its array by that.
+ */
+static inline bool mal_poc_spelled_index(MalValue key, u32 *index) {
+    if (!mal_value_is_string(key)) return false;
+    const MalString *text = mal_value_to_string(key);
+    if (text->storage != MAL_STRING_STORAGE_INLINE || !text->latin1 || text->length - 1 > 7) return false;
+    const u8 *units = mal_string_inline_latin1(text);
+    if (units[0] == '0' && text->length > 1) return false;
+    u32 value = 0;
+    for (u32 at = 0; at < text->length; at++) {
+        const u32 digit = (u32) units[at] - '0';
+        if (digit > 9) return false;
+        value = value * 10 + digit;
+    }
+    *index = value;
+    return true;
+}
+
 static __attribute__((noinline)) MalValue mal_poc_get_other_element(
     MalVm *vm, MalValue object, MalValue key, MalPocSite *site
 ) {
@@ -3450,7 +3470,9 @@ static __attribute__((noinline)) MalValue mal_poc_get_other_element(
         return mal_poc_get_symbol_element(vm, object, key, site);
     MalArrayObject *array = mal_vm_as_array(object);
     MalValue out;
-    if (array != nullptr && mal_vm_array_try_get_value_index(array, key, &out)) return out;
+    u32 spelled;
+    if (array != nullptr && (mal_vm_array_try_get_value_index(array, key, &out) ||
+        (mal_poc_spelled_index(key, &spelled) && mal_vm_array_try_get_proven_index(array, spelled, &out)))) return out;
     if (mal_value_is_int32(key)) {
         i32 index = mal_value_to_i32(key);
         if (array != nullptr && index < 0) return mal_poc_get_array_negative(vm, object, key);
