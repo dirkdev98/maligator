@@ -260,6 +260,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	VM_ROOT_FRAME_HEAD_OFFSET: "offsetof(MalVm, root_frame_head)",
 	NATIVE_DIRECT_ARGUMENTS: "MAL_NATIVE_DIRECT_ARGUMENTS",
 	NATIVE_HAS_DIRECT_OFFSET: "offsetof(MalNativeFunctionObject, has_direct)",
+	NATIVE_FORWARDS_OFFSET: "offsetof(MalNativeFunctionObject, forwards)",
 	// Only a pack with realms has one of those before it, which `RealmNativeFunction` counts.
 	NATIVE_DIRECT_OFFSET:
 		"offsetof(MalNativeFunctionObject, trailing) - (MAL_REALMS ? sizeof(void *) : 0)",
@@ -582,6 +583,10 @@ function sharedRows(leavesReads: boolean): ReadonlyArray<string> {
 							emitDispatch(asm, target, {
 								enter: () => asm.continueAtRegister(target.roles.T0),
 								bound: true,
+								callback:
+									target.realms || leavesReads
+										? undefined
+										: "_mal_vm_call_native_declined",
 								runtime: (symbol) => asm.continueAt(symbol),
 							});
 						else {

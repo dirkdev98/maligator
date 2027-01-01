@@ -5355,13 +5355,24 @@ bool mal_builtin_array_default_species(MalVm *vm, MalValue receiver) {
 }
 
 // What compiled code enters, which only answers for an Array whose elements are all it has to read.
-static MAL_COMPILED_CALL MalValue mal_builtin_array_push_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
-    MalArrayObject *array = mal_builtin_array_clean_dense(vm, receiver);
-    if (array == nullptr) MAL_NATIVE_DECLINE();
+static __attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_builtin_array_push_many_direct_entry(
+    MAL_NATIVE_DIRECT_PARAMETERS
+) {
+    MalArrayObject *array = mal_value_to_array_object(receiver);
     MalValue values[2] = {first, second};
     if (!mal_array_object_dense_append_many(
             array, count < 0 ? values : (const MalValue *) (uptr) first, (u32) (count < 0 ? ~count : count)))
         MAL_NATIVE_DECLINE();
+    return mal_value_from_u32(array->length);
+}
+
+static MAL_COMPILED_CALL MalValue mal_builtin_array_push_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    MalArrayObject *array = mal_builtin_array_clean_dense(vm, receiver);
+    if (array == nullptr) MAL_NATIVE_DECLINE();
+    if (count != ~1)
+        MAL_COMPILED_TAIL_RETURN(vm, mal_builtin_array_push_many_direct_entry(
+            receiver, count, first, second, env, callee, entry_state, vm));
+    if (!mal_array_object_dense_push(&vm->heap, array, first)) MAL_NATIVE_DECLINE();
     return mal_value_from_u32(array->length);
 }
 
@@ -5401,6 +5412,18 @@ static MAL_COMPILED_CALL MalValue mal_builtin_array_includes_direct_entry(MAL_NA
         : mal_builtin_array_dense_find_other(array, first, 0) != UINT32_MAX);
 }
 
+/** Whether `value` is an Array that takes and gives up elements without any of its own rules. */
+static bool mal_builtin_array_moves_freely(MalVm *vm, MalValue value) {
+    const MalArrayObject *array = mal_builtin_array_clean_dense(vm, value);
+    return array != nullptr && array->object.extensible && array->length_writable &&
+        array->dense_elements_writable && array->dense_elements_configurable;
+}
+
+MAL_DEFINE_NATIVE_LEAF(mal_builtin_array_shift_direct_entry, 0, mal_builtin_array_moves_freely(vm, receiver))
+MAL_DEFINE_NATIVE_LEAF(mal_builtin_array_unshift_direct_entry, 0, mal_builtin_array_moves_freely(vm, receiver))
+MAL_DEFINE_NATIVE_LEAF(mal_builtin_array_constructor_direct_entry, 0,
+    count != ~1 || !mal_ops_is_number(first) || (mal_value_is_int32(first) && mal_value_to_i32(first) >= 0))
+
 #define MAL_ARRAY_CONSTRUCTOR_MEMBERS(X) \
     X(array_constructor_isArray, "isArray", 1, mal_builtin_array_is_array, \
         mal_array_direct_is_array) \
@@ -5428,8 +5451,8 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(array_iteration, MAL_ARRAY_ITERATION_MEMBERS)
 
 #define MAL_ARRAY_METHODS_MEMBERS(X) \
     X(array_methods_pop, "pop", 0, mal_builtin_array_pop) \
-    X(array_methods_shift, "shift", 0, mal_builtin_array_shift) \
-    X(array_methods_unshift, "unshift", 1, mal_builtin_array_unshift) \
+    X(array_methods_shift, "shift", 0, mal_builtin_array_shift, mal_builtin_array_shift_direct_entry) \
+    X(array_methods_unshift, "unshift", 1, mal_builtin_array_unshift, mal_builtin_array_unshift_direct_entry) \
     X(array_methods_slice, "slice", 2, mal_builtin_array_slice, mal_builtin_array_slice_direct_entry) \
     X(array_methods_concat, "concat", 1, mal_builtin_array_concat) \
     X(array_methods_join, "join", 1, mal_builtin_array_join) \
@@ -5452,13 +5475,9 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(array_methods, MAL_ARRAY_METHODS_MEMBERS)
 
 void mal_builtin_array_install(MalVm *vm) {
     MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]);
-    MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
-        &vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, "Array"),
-        1,
-        mal_builtin_array_constructor
-    );
+    MalNativeFunctionObject *constructor = mal_intrinsic_direct_function(
+        vm, mal_intrinsic_ascii(vm, "Array"), 1,
+        mal_builtin_array_constructor, mal_builtin_array_constructor_direct_entry);
     mal_native_function_object_set_handles_new_target_prototype(constructor);
     MalObject *constructor_object = (MalObject *) constructor;
     vm->intrinsics[MAL_INTRINSIC_ARRAY_CONSTRUCTOR] = mal_value_from_native_function_object(constructor);

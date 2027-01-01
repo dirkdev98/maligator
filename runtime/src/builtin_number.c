@@ -849,6 +849,8 @@ static MalValue mal_builtin_number_prototype_value_of(MalVm *vm, MalValue this_v
     return primitive;
 }
 
+MAL_DEFINE_NATIVE_LEAF(mal_number_direct_to_string, 0, mal_ops_is_number(receiver) &&
+    (count == ~0 || (mal_value_is_int32(first) && mal_value_to_i32(first) >= 2 && mal_value_to_i32(first) <= 36)))
 MAL_DEFINE_NATIVE_DIRECT(mal_number_direct_is_nan, mal_builtin_global_is_nan, 1, mal_ops_is_number(first))
 MAL_DEFINE_NATIVE_DIRECT(mal_number_direct_is_finite, mal_builtin_global_is_finite, 1, mal_ops_is_number(first))
 
@@ -861,7 +863,7 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(number_members_1, MAL_NUMBER_MEMBERS_1)
 #undef MAL_NUMBER_MEMBERS_1
 
 #define MAL_NUMBER_MEMBERS_2(X) \
-    X(number_members_2_toString, "toString", 1, mal_builtin_number_prototype_to_string) \
+    X(number_members_2_toString, "toString", 1, mal_builtin_number_prototype_to_string, mal_number_direct_to_string) \
     X(number_members_2_toLocaleString, "toLocaleString", 0, mal_builtin_number_prototype_to_locale_string) \
     X(number_members_2_toFixed, "toFixed", 1, mal_builtin_number_prototype_to_fixed) \
     X(number_members_2_toExponential, "toExponential", 1, mal_builtin_number_prototype_to_exponential) \

@@ -668,6 +668,8 @@ export const NATIVE_CALLBACK_OFFSET = 56;
  * `NATIVE_DIRECT_ARGUMENTS` arguments in them.
  */
 export const NATIVE_HAS_DIRECT_OFFSET = 76;
+/** `call` and `apply`, for which the runtime runs what they call. */
+export const NATIVE_FORWARDS_OFFSET = 78;
 export const NATIVE_DIRECT_OFFSET = 80;
 export const RealmNativeFunction = { realm: 80, direct: 88 } as const;
 export const NATIVE_DIRECT_ARGUMENTS = 2;

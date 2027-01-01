@@ -264,6 +264,8 @@ bool mal_array_object_fresh_dense_append(MalArrayObject *array, MalValue value);
 bool mal_array_object_dense_append_many(
     MalArrayObject *array, const MalValue *values, u32 count
 );
+/** The same for one value, in an Array of `heap`. */
+bool mal_array_object_dense_push(MalHeap *heap, MalArrayObject *array, MalValue value);
 
 /**
  * Dense operations for an Array whose whole lifetime is compiler-contained.

@@ -3393,13 +3393,37 @@ static MalValue mal_builtin_object_prototype_lookup_setter(MalVm *vm, MalValue t
     return mal_builtin_object_prototype_lookup_accessor(vm, this_value, args, arg_count, true);
 }
 
+// An ordinary object and an Array have integrity that is read and set in place.
+static bool mal_object_integrity_in_place(MalValue value) {
+    return mal_value_is_heap_type(value, MAL_HEAP_OBJECT) || mal_value_is_array_object(value);
+}
+
+MAL_DEFINE_NATIVE_LEAF(mal_object_direct_freeze, 1, mal_object_integrity_in_place(first))
+MAL_DEFINE_NATIVE_LEAF(mal_object_direct_is_frozen, 1,
+    !mal_value_is_object(first) || mal_object_integrity_in_place(first))
+
+// The names that a layout has listed before, without a name that only the object has.
+static bool mal_object_keys_listed(MalValue value) {
+    if (!mal_value_is_heap_type(value, MAL_HEAP_OBJECT)) return false;
+    const MalObject *object = mal_value_to_object(value);
+    const MalShape *shape = mal_object_shape(object);
+    return shape->inline_count > 0 && shape->for_in_keys != nullptr && !mal_object_has_public_overflow(object);
+}
+
+MAL_DEFINE_NATIVE_LEAF(mal_object_direct_keys, 1, mal_object_keys_listed(first))
+
+static MAL_COMPILED_CALL MalValue mal_object_direct_constructor(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count > ~1 || !mal_value_is_object(first)) MAL_NATIVE_DECLINE();
+    return first;
+}
+
 #define MAL_OBJECT_MEMBERS_1(X) \
     X(object_members_1_defineProperties, "defineProperties", 2, mal_builtin_object_define_properties) \
     X(object_members_1_getOwnPropertyDescriptor, "getOwnPropertyDescriptor", 2, mal_builtin_object_get_own_property_descriptor) \
     X(object_members_1_getOwnPropertyDescriptors, "getOwnPropertyDescriptors", 1, mal_builtin_object_get_own_property_descriptors) \
     X(object_members_1_getOwnPropertyNames, "getOwnPropertyNames", 1, mal_builtin_object_get_own_property_names) \
     X(object_members_1_getOwnPropertySymbols, "getOwnPropertySymbols", 1, mal_builtin_object_get_own_property_symbols) \
-    X(object_members_1_keys, "keys", 1, mal_builtin_object_keys) \
+    X(object_members_1_keys, "keys", 1, mal_builtin_object_keys, mal_object_direct_keys) \
     X(object_members_1_values, "values", 1, mal_builtin_object_values) \
     X(object_members_1_entries, "entries", 1, mal_builtin_object_entries) \
     X(object_members_1_assign, "assign", 2, mal_builtin_object_assign) \
@@ -3409,8 +3433,8 @@ static MalValue mal_builtin_object_prototype_lookup_setter(MalVm *vm, MalValue t
     X(object_members_1_setPrototypeOf, "setPrototypeOf", 2, mal_builtin_object_set_prototype_of) \
     X(object_members_1_preventExtensions, "preventExtensions", 1, mal_builtin_object_prevent_extensions) \
     X(object_members_1_isExtensible, "isExtensible", 1, mal_builtin_object_is_extensible) \
-    X(object_members_1_freeze, "freeze", 1, mal_builtin_object_freeze) \
-    X(object_members_1_isFrozen, "isFrozen", 1, mal_builtin_object_is_frozen) \
+    X(object_members_1_freeze, "freeze", 1, mal_builtin_object_freeze, mal_object_direct_freeze) \
+    X(object_members_1_isFrozen, "isFrozen", 1, mal_builtin_object_is_frozen, mal_object_direct_is_frozen) \
     X(object_members_1_seal, "seal", 1, mal_builtin_object_seal) \
     X(object_members_1_isSealed, "isSealed", 1, mal_builtin_object_is_sealed) \
     X(object_members_1_is, "is", 2, mal_builtin_object_is) \
@@ -3441,13 +3465,9 @@ void mal_builtin_object_install(MalVm *vm) {
     // %Object.prototype% is an immutable-prototype exotic object: its [[Prototype]]
     // (null) can never be reassigned.
     prototype->immutable_prototype = true;
-    MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
-        &vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, "Object"),
-        1,
-        mal_builtin_object_constructor
-    );
+    MalNativeFunctionObject *constructor = mal_intrinsic_direct_function(
+        vm, mal_intrinsic_ascii(vm, "Object"), 1,
+        mal_builtin_object_constructor, mal_object_direct_constructor);
     MalObject *constructor_object = (MalObject *) constructor;
     vm->intrinsics[MAL_INTRINSIC_OBJECT_CONSTRUCTOR] = mal_value_from_native_function_object(constructor);
 

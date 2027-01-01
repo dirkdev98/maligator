@@ -470,6 +470,21 @@ static MalValue mal_builtin_array_iterator_next(MalVm *vm, MalValue this_value, 
     return mal_builtin_iterator_next(vm, this_value, MAL_ITERATOR_ARRAY_KEYS, MAL_ITERATOR_ARRAY_ENTRIES, "Receiver is not an Array iterator");
 }
 
+// The steps that read no element from a prototype and run no getter.
+static MAL_COMPILED_CALL MalValue mal_array_iterator_next_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (!mal_value_is_iterator_object(receiver)) MAL_NATIVE_DECLINE();
+    MalIteratorObject *iterator = mal_value_to_iterator_object(receiver);
+    if (iterator->kind != MAL_ITERATOR_ARRAY_VALUES || iterator->done ||
+        !mal_value_is_array_object(iterator->target)) MAL_NATIVE_DECLINE();
+    const MalArrayObject *array = mal_value_to_array_object(iterator->target);
+    MalValue element = MAL_VALUE_UNDEFINED;
+    bool done = iterator->index >= array->length;
+    if (!done && !mal_array_object_dense_get(array, (u32) iterator->index, &element)) MAL_NATIVE_DECLINE();
+    iterator->done = done;
+    iterator->index += !done;
+    return mal_vm_create_iter_result(vm, element, done);
+}
+
 static MalValue mal_builtin_string_iterator_next(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) args;
     (void) arg_count;
@@ -1753,7 +1768,8 @@ void mal_builtin_iterator_install(MalVm *vm) {
 
     MalObject *array_iterator = mal_builtin_iterator_prototype_new(vm, MAL_INTRINSIC_ARRAY_ITERATOR_PROTOTYPE, iterator_prototype, "Array Iterator");
     vm->intrinsics[MAL_INTRINSIC_ARRAY_ITERATOR_PROTOTYPE_NEXT] =
-        mal_intrinsic_define_method_n(vm, array_iterator, "next", 0, mal_builtin_array_iterator_next);
+        mal_intrinsic_define_direct_method(vm, array_iterator, "next", 0,
+            mal_builtin_array_iterator_next, mal_array_iterator_next_direct_entry);
     // Cache the array-iterator next for the inline iterator-step fast path's
     // protocol-intact check (mal_vm_iterator_step_fast).
     mal_array_iterator_next_callback = mal_builtin_array_iterator_next;

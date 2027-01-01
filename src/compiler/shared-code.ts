@@ -87,6 +87,7 @@ import {
 	LAYOUT_SPARE_START_OFFSET,
 	NATIVE_DIRECT_ARGUMENTS,
 	NATIVE_DIRECT_OFFSET,
+	NATIVE_FORWARDS_OFFSET,
 	NATIVE_HAS_DIRECT_OFFSET,
 	OBJECT_CLASS,
 	OBJECT_COMPACT_FIELDS_OFFSET,
@@ -185,6 +186,8 @@ export interface Dispatch {
 	readonly enter: () => void;
 	/** Whether it enters bound functions too, which changes the arguments and the callee. */
 	readonly bound?: boolean;
+	/** What calls the callback of a built-in function without an entry of its own, else `runtime`. */
+	readonly callback?: string;
 	/** At a helper. */
 	readonly runtime: (symbol: string) => void;
 }
@@ -197,7 +200,7 @@ export interface Dispatch {
 export function emitDispatch(
 	asm: Machine,
 	{ roles, realms }: SharedCodeTarget,
-	{ enter, runtime, bound }: Dispatch,
+	{ enter, runtime, bound, callback }: Dispatch,
 ): void {
 	const { ARGS, CALLEE, ENTRY, T0, TAG, VM } = roles;
 	const heapType = realms ? RealmHeapType : HeapType;
@@ -206,6 +209,7 @@ export function emitDispatch(
 	const builtin = asm.label();
 	const other = asm.label();
 	const exotic = bound ? asm.label() : other;
+	const withoutEntry = callback === undefined ? other : asm.label();
 	const miss = asm.near(other);
 	asm.branch64Constant("lo", CALLEE, Value.heapLow, TAG, miss);
 	asm.payload(cell, CALLEE);
@@ -232,18 +236,26 @@ export function emitDispatch(
 	asm.branch32Immediate("ne", TAG, heapType.nativeFunction, asm.near(exotic));
 	// Its caller counts on a poll per call, and only code of the program has its own.
 	asm.branchStackBelow(VM_ENTRY_STACK_LIMIT_OFFSET, miss);
+	asm.branchByteAt(cell, NATIVE_HAS_DIRECT_OFFSET, false, asm.near(withoutEntry));
 	asm.branch32Immediate("lt", count, ~NATIVE_DIRECT_ARGUMENTS, miss);
-	asm.branchByteAt(cell, NATIVE_HAS_DIRECT_OFFSET, false, miss);
 	asm.load64(T0, cell, realms ? RealmNativeFunction.direct : NATIVE_DIRECT_OFFSET);
 	enter();
+	// The register of the last argument need not be one that C passes anything in.
+	const passLast = () =>
+		asm.passArgument(EntryArgument.third, ENTRY[DISPATCHED_ARGUMENTS - 1]!);
+	if (callback !== undefined) {
+		asm.bind(withoutEntry);
+		asm.branchByteAt(cell, NATIVE_FORWARDS_OFFSET, true, asm.near(other));
+		passLast();
+		runtime(callback);
+	}
 	if (bound) {
 		asm.bind(exotic);
 		asm.branch32Immediate("ne", TAG, heapType.boundFunction, miss);
 		boundDispatch(asm, { roles, realms }, enter);
 	}
 	asm.bind(other);
-	// The register of the last argument need not be one that C passes anything in.
-	asm.passArgument(EntryArgument.third, ENTRY[DISPATCHED_ARGUMENTS - 1]!);
+	passLast();
 	runtime(HELPERS.callDispatched);
 }
 

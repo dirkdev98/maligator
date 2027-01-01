@@ -2571,6 +2571,15 @@ __attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_vm_call_native_declined
     MAL_COMPILED_RETURN(vm, mal_vm_call_native_value(vm, callee, receiver, args, count < 0 ? ~count : count));
 }
 
+__attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_vm_call_native_leaf(MAL_NATIVE_DIRECT_PARAMETERS) {
+    (void) env;
+    (void) entry_state;
+    const struct { MalValue slots[MAL_NATIVE_DIRECT_ARGUMENTS]; } args = {{first, second}};
+    MalNativeFunctionCallback callback =
+        mal_native_function_object_callback(mal_value_to_native_function_object(callee));
+    MAL_COMPILED_RETURN(vm, callback(vm, receiver, args.slots, ~count, MAL_VALUE_UNDEFINED, callee));
+}
+
 __attribute__((noinline)) MalCompletion mal_vm_call_value(
     MalVm *vm,
     MalValue callee,
