@@ -8349,7 +8349,7 @@ function encode<Relocation>(
 	 * collector knows of the array. This is `mal_array_object_card`: an array without
 	 * references says so, and an old one that gets a younger value has to be remembered,
 	 * whole or from the element on that its scan starts at. `word` has the count of the
-	 * elements with the flags, if it is at hand.
+	 * elements with the flags, which the caller stores: it stops saying so there.
 	 */
 	const requireCarded = (value: General, at: General, miss: number, word?: General) => {
 		const carded = asm.label();
@@ -8358,7 +8358,12 @@ function encode<Relocation>(
 		if (word === undefined) {
 			asm.load32(TAG, CELL, ARRAY_FLAGS_OFFSET);
 			asm.branchBit(TAG, ARRAY_POINTER_FREE_BIT, true, miss);
-		} else asm.branchBit(word, ARRAY_FLAGS_SHIFT + ARRAY_POINTER_FREE_BIT, true, miss);
+		} else
+			asm.and64Constant(
+				word,
+				word,
+				(1n << BigInt(ARRAY_FLAGS_SHIFT + ARRAY_POINTER_FREE_BIT)) - 1n,
+			);
 		asm.load8(TAG, CELL, HEAP_MARK_OFFSET);
 		asm.branchTest32(TAG, HEAP_OLD, true, old);
 		asm.bind(carded);
@@ -9109,11 +9114,12 @@ function encode<Relocation>(
 			if (mayBeHeap(argument)) requireCarded(value, T2, miss, LOADED);
 			asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
 			asm.storeIndexed64(value, WORD, T2);
-			asm.add32Immediate(ROW, T2, 1);
+			// The count is the lower half, and below the capacity.
+			asm.add64Immediate(LOADED, LOADED, 1);
 			// The collector looks at an element once the count has it.
-			asm.store32(ROW, CELL, ARRAY_DENSE_COUNT_OFFSET);
-			asm.store32(ROW, CELL, ARRAY_LENGTH_OFFSET);
-			if (locationOf(index) !== NO_LOCATION) asm.boxInt32(LOADED, ROW);
+			asm.store64(LOADED, CELL, ARRAY_DENSE_COUNT_OFFSET);
+			asm.store32(LOADED, CELL, ARRAY_LENGTH_OFFSET);
+			if (locationOf(index) !== NO_LOCATION) asm.boxInt32(LOADED, LOADED);
 		} else {
 			asm.load16(ROW, CELL, OBJECT_FLAGS_OFFSET);
 			asm.branchTest32(ROW, OBJECT_PROTOTYPE_FLAG, true, miss);
