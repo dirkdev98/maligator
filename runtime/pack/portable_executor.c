@@ -1825,7 +1825,7 @@ static __attribute__((noinline)) MalValue execute(
             break;
         case MAL_OP_OBJECT:
             gather(list, values, family->operands, b, c);
-            result = mal_poc_object_new(vm, operation->literal, (MalPocLiteralState *) (state + operation->state), list, c);
+            result = mal_poc_object_new_in_runtime(vm, operation->literal, (MalPocLiteralState *) (state + operation->state), list, c);
             break;
         case MAL_OP_DESTRUCTURE:
             mal_poc_destructure_skipping(vm, values[a], &elements[operation->element], c, b);

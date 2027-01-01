@@ -327,7 +327,7 @@ static_assert(sizeof(((MalPocSite *) nullptr)->cache) == sizeof(MalInlineCache),
 static_assert(_Alignof(MalInlineCache) <= _Alignof(uint64_t), "mal_poc.h site cache alignment");
 static_assert(MAL_POC_SITE_CONSTANT_OFFSET == offsetof(MalPocSite, constant), "mal_poc.h site constant");
 static_assert(MAL_POC_SITE_KEY_OFFSET == offsetof(MalPocSite, key), "mal_poc.h site key");
-static_assert(sizeof(MalPocLiteralState) == 3 * sizeof(MalValue), "mal_poc.h literal state size");
+static_assert(sizeof(MalPocLiteralState) == 5 * sizeof(MalValue), "mal_poc.h literal state size");
 static_assert(sizeof(MalLiteralRoom) <= sizeof(((MalPocLiteralState *) nullptr)->room), "mal_poc.h literal room");
 static_assert(MAL_POC_EMPTY == MAL_VALUE_EMPTY, "mal_poc.h empty encoding");
 
@@ -4012,16 +4012,28 @@ static MAL_RARELY_RUN MalShape *mal_poc_resolve_literal_shape(
     return mal_poc_keep_literal_shape(state, shape);
 }
 
-/** Lets compiled code make the next object itself, which has the slots that the compiler gave it. */
-static void mal_poc_publish_literal(const MalPocLiteral *literal, MalPocLiteralState *state) {
+/** The first word of an object with `slots` in its cell, without its mark. */
+static u64 mal_poc_literal_header(u32 slots) {
     const MalObject object = {
         .header = {.type = MAL_HEAP_OBJECT, .storage = MAL_HEAP_STORAGE_DYNAMIC},
         .extensible = true,
         .storage_kind = MAL_OBJECT_COMPACT,
-        .slot_capacity = (u8) (literal->count + literal->room),
+        .slot_capacity = (u8) slots,
     };
-    static_assert(offsetof(MalObject, shape_word) == sizeof(state->header));
-    memcpy(&state->header, &object, sizeof(state->header));
+    u64 header;
+    static_assert(offsetof(MalObject, shape_word) == sizeof header);
+    memcpy(&header, &object, sizeof header);
+    return header;
+}
+
+/** Lets compiled code make the next object itself, which has more slots than the compiler gave it. */
+static MAL_RARELY_RUN void mal_poc_publish_roomy_literal(MalPocLiteralState *state, u32 slots) {
+    const usize bytes = sizeof(MalObject) + sizeof(void *) + sizeof(MalValue) * slots;
+    if (bytes > MAL_GC_LARGE_THRESHOLD) return;
+    const u32 size_class = mal_heap_size_class(bytes);
+    state->roomy_cursor = (u32) (offsetof(MalVm, heap.cell_cursors) + size_class * sizeof(MalHeapCellCursor));
+    state->roomy_size = mal_heap_class_cell_size(size_class);
+    state->roomy_header = mal_poc_literal_header(slots);
 }
 
 static __attribute__((noinline)) MalValue mal_poc_object_new_by_definition(
@@ -4103,8 +4115,11 @@ static __attribute__((noinline)) MalValue mal_poc_object_new_with_room(
         object = mal_object_try_new_first(
             &vm->heap, prototype, shape, values, count, (u8) slots, (u8) capacity, room);
     } else {
-        if (room->slots > slots) slots = room->slots;
-        else mal_poc_publish_literal(literal, state);
+        // Compiled code makes the next one itself.
+        if (room->slots > slots) {
+            slots = room->slots;
+            mal_poc_publish_roomy_literal(state, slots);
+        } else state->header = mal_poc_literal_header(slots);
         if (slots == count && count != 0) return mal_poc_object_new_shaped(vm, shape, values, count);
         object = count == 0
             ? mal_object_try_new_reserved(&vm->heap, prototype, (u8) slots)
@@ -4119,7 +4134,7 @@ static __attribute__((noinline)) MalValue mal_poc_object_new_with_room(
     return mal_value_from_ordinary_object(object);
 }
 
-MalValue mal_poc_object_new(
+MalValue mal_poc_object_new_in_runtime(
     MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state, const MalValue *values, i32 count
 ) {
     MAL_POC_HELPER_VECTOR(vm, object, values, count);

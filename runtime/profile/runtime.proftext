@@ -165407,7 +165407,7 @@ mal_poc_number
 0
 1821086
 
-mal_poc_object_new
+mal_poc_object_new_in_runtime
 # Func Hash:
 1043800866832036237
 # Num Counters:
@@ -165420,7 +165420,7 @@ mal_poc_object_new
 0
 28495654
 
-mal_poc_object_new
+mal_poc_object_new_in_runtime
 # Func Hash:
 16031780426721046925
 # Num Counters:

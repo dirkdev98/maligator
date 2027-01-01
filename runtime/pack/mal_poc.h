@@ -789,6 +789,12 @@ typedef struct MalPocLiteralState {
     uint64_t header;
     /* `MalLiteralRoom`. */
     uint64_t room;
+    /* For a literal whose first objects needed more slots than it has: the first word of an
+     * object with as many, and where the isolate has free cells for it and their size. Zero
+     * until that is known. */
+    uint64_t roomy_header;
+    uint32_t roomy_cursor;
+    uint32_t roomy_size;
     MalValue keys[];
 } MalPocLiteralState;
 
@@ -1462,6 +1468,9 @@ MalValue mal_poc_property_key(MalVm *vm, MalValue object, MalValue key);
  * A new object with `literal`'s definitions applied in order, entry i to values[i].
  */
 MalValue mal_poc_object_new(
+    MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state, const MalValue *values, int32_t count);
+/** What that leaves to C. */
+MalValue mal_poc_object_new_in_runtime(
     MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state, const MalValue *values, int32_t count);
 /** How many arguments `mal_poc_call_dispatched` takes in registers. */
 #define MAL_POC_DISPATCHED_ARGUMENTS 3

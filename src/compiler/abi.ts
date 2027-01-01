@@ -187,6 +187,7 @@ export const RUNTIME_HALVES = {
 	getNamed: "_mal_poc_get_in_runtime",
 	setNamed: "_mal_poc_set_in_runtime",
 	setNamedSloppy: "_mal_poc_set_sloppy_in_runtime",
+	object: "_mal_poc_object_new_in_runtime",
 } as const;
 
 /** The scalar caller-saved value registers. Pack shims save exactly these homes. */
@@ -1245,7 +1246,13 @@ export const PLACEMENT_HEADER_SIZE = 4;
 /** What a `MalPocCopyState` has before its key word per name. */
 export const COPY_STATE_SIZE = 104;
 /** What a `MalPocLiteralState` has before its key word per entry. */
-export const LITERAL_STATE_SIZE = 24;
+export const LITERAL_STATE_SIZE = 40;
+/** How many slots the first objects of a literal turned out to need, if more than it has. */
+export const LITERAL_ROOM_SLOTS_OFFSET = 17;
+/** The first word of an object with that many, then its cell cursor in the VM and its size. */
+export const LITERAL_ROOMY_HEADER_OFFSET = 24;
+export const LITERAL_ROOMY_CURSOR_OFFSET = 32;
+export const LITERAL_ROOMY_SIZE_OFFSET = 36;
 /** `MalPocClosureState`: the constant words of every closure that a site makes. */
 export const CLOSURE_STATE_SIZE = 40;
 /** `MalPocLiteralEntry`: a name, then the definition kind and the slot. */
