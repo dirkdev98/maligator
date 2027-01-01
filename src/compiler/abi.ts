@@ -182,6 +182,7 @@ export const SHARED_CODE = {
  * that what only the runtime can do.
  */
 export const RUNTIME_HALVES = {
+	arrayAppend: "_mal_poc_array_append_in_runtime",
 	getElement: "_mal_poc_get_element_in_runtime",
 	getFixed: "_mal_poc_get_fixed_in_runtime",
 	getNamed: "_mal_poc_get_in_runtime",

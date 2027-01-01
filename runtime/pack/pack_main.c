@@ -4794,7 +4794,7 @@ static void mal_poc_append(MalVm *vm, MalValue array, MalValue value) {
     mal_vm_define_default_data_property(vm, array, mal_ops_number_value((f64) length), value);
 }
 
-MalValue mal_poc_array_append(MalVm *vm, MalValue array, MalValue value) {
+MalValue mal_poc_array_append_in_runtime(MalVm *vm, MalValue array, MalValue value) {
     MAL_POC_HELPER_VALUES(vm, arrayAppend, array, value);
     // Only the code that fills the array has it, so nothing froze it or fixed its length.
     MalArrayObject *filled = mal_value_to_array_object(array);

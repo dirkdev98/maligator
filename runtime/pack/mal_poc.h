@@ -1372,6 +1372,7 @@ const MalPocDefinition *mal_poc_callee_definition(MalVm *vm, MalValue callee);
 MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count);
 MalValue mal_poc_array_reserve(MalVm *vm, MalValue count);
 MalValue mal_poc_array_append(MalVm *vm, MalValue array, MalValue value);
+MalValue mal_poc_array_append_in_runtime(MalVm *vm, MalValue array, MalValue value);
 MalValue mal_poc_array_from(MalVm *vm, int32_t function, const MalValue *operands, int32_t count);
 /**
  * Array destructuring `[out[0], ..., out[count - 1]] = iterable` through the

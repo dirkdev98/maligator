@@ -21,6 +21,7 @@ import {
 	RUNTIME,
 	runtimeEntrySymbol,
 } from "../compiler/runtime-operations.ts";
+import { emitArrayAppend } from "../compiler/shared-arrays.ts";
 import {
 	emitDispatch,
 	emitElementRead,
@@ -628,6 +629,9 @@ function emitHelper(
 			return emitNamedHelper(asm, target, name);
 		case "getFixed":
 			return emitFixedHelper(asm, target);
+		case "arrayAppend":
+			emitArrayAppend(asm, target, { array: first, value: second });
+			break;
 		case "getElement":
 			emitElementRead(asm, target, first, true);
 			break;
