@@ -1320,7 +1320,7 @@ function chooseLoops(
 				)
 					tested = other;
 			if (!isInside(ir.a[access]!) && (kept.has(access) || isOnEveryTurn(block)))
-				opened.add(access);
+				opened.add(tested);
 			return tested;
 		};
 		const methods = new Map<number, number>();

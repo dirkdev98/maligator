@@ -157,6 +157,18 @@ export function use(a, rule) {
 }`,
 	],
 	[
+		"calls a method on some turns of an object that it reads a field of on each",
+		`class Rule { price(by) { return this.net * by } }
+export function use(a, rule) {
+	let sum = 0
+	for (let i = 0; i < a.length; i++) {
+		if (a[i] > 1) sum += rule.price(a[i])
+		sum += rule.base
+	}
+	return sum
+}`,
+	],
+	[
 		"calls a function from before it that is copied into it",
 		`export const rule = { price: (value) => value * 2 }
 export function use(a) {
