@@ -521,7 +521,9 @@ static __attribute__((noinline)) MalString *mal_ops_try_copy_int32_parts(
     return built ? result : nullptr;
 }
 
-MalString *mal_ops_try_concat_int32_parts(MalHeap *heap, const MalValue *parts, i32 count, bool template) {
+static __attribute__((noinline)) MalString *mal_ops_try_measure_int32_parts(
+    MalHeap *heap, const MalValue *parts, i32 count, bool template
+) {
     usize length = 0;
     MalString *longest = nullptr;
     for (i32 i = 0; i < count; i++) {
@@ -554,6 +556,45 @@ MalString *mal_ops_try_concat_int32_parts(MalHeap *heap, const MalValue *parts, 
             else memcpy(cursor, units, string->length);
         }
     }
+    return result;
+}
+
+/*
+ * Most results are short, and writing one from its end on the stack looks at each part once.
+ * One that turns out longer than the stack's text is measured before it gets its cell.
+ */
+MalString *mal_ops_try_concat_int32_parts(MalHeap *heap, const MalValue *parts, i32 count, bool template) {
+    u8 text[64];
+    u8 *const end = text + sizeof(text), *cursor = end;
+    MalString *last = nullptr;
+    for (i32 i = count; i-- > 0;) {
+        MalValue part = parts[i];
+        usize room = (usize) (cursor - text);
+        if (mal_value_is_int32(part)) {
+            if (room < sizeof("-2147483648") - 1) return mal_ops_try_measure_int32_parts(heap, parts, count, template);
+            cursor = mal_number_write_int32_digits(mal_value_to_i32(part), cursor);
+            continue;
+        }
+        if (!mal_value_is_string(part)) return nullptr;
+        MalString *string = mal_value_to_string(part);
+        usize length = string->length;
+        if (!string->latin1 || string->storage >= MAL_STRING_STORAGE_DEPENDENT)
+            return mal_ops_try_copy_int32_parts(heap, parts, count, template);
+        if (length > room) return mal_ops_try_measure_int32_parts(heap, parts, count, template);
+        if (cursor == end) last = string;
+        const u8 *units = string->storage == MAL_STRING_STORAGE_INLINE
+            ? mal_string_inline_latin1(string) : string->latin1_units;
+        cursor -= length;
+        if (length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS) mal_string_copy_inline_latin1(cursor, units, length);
+        else memcpy(cursor, units, length);
+    }
+    usize length = (usize) (end - cursor);
+    // The other parts are empty.
+    if (last != nullptr && last->length == length) return last;
+    MalString *result = mal_string_new_latin1_cell(heap, length);
+    u8 *units = mal_string_inline_latin1(result);
+    if (length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS) mal_string_copy_inline_latin1(units, cursor, length);
+    else memcpy(units, cursor, length);
     return result;
 }
 

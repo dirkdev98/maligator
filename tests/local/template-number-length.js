@@ -66,5 +66,20 @@ function label(value) {
 	return Object.is(value, -0) ? "-0" : String(value);
 }
 
+// Parts that are copied in words, by `memcpy`, and into a cell of their own.
+for (const length of [0, 1, 2, 3, 5, 9, 16, 17, 31, 52, 53, 64, 65, 120, 240, 241, 400]) {
+	const part = "abcdefghijklmnop".repeat(25).slice(0, length);
+	const all = [
+		`${part}${-2147483648}`,
+		`${length}.${part}`,
+		`${part}.${length}.${part}`,
+		`${part}${""}`,
+		`${""}${part}${""}`,
+		`é${part}${length}ÿ`,
+		`漢${part}${length}`,
+	];
+	lines.push(`${length} ${all.map((text) => text.length)} ${all.join("|")}`);
+}
+
 console.log(lines.join("\n"));
 console.log("template-number-length PASS");
