@@ -63,6 +63,14 @@ describe("a closure gets a vector of its own", () => {
 	});
 });
 
+test.each(["16 * 1024", "-1", "1 << 4 | ~2"])(
+	"a closure repeats a number that is written as %s",
+	(number) => {
+		const body = `const size = ${number}; return () => size`;
+		expect(vectorsOf(`export function make() { ${body} }`).flat()).toEqual([]);
+	},
+);
+
 test("a copied call uses its captured record without making either object", () => {
 	const { ir } = planUse({
 		"main.js": `export function use(value) {

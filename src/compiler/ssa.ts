@@ -1,9 +1,12 @@
+import { foldBinary, foldUnary } from "./folding.ts";
 import {
 	BlockRow,
 	constantRefKind,
 	Draft,
 	EdgeRow,
 	grown,
+	isBinary,
+	isComparison,
 	isTerminator,
 	layOut,
 	NONE,
@@ -284,15 +287,30 @@ export class SsaBuilder {
 
 	/** The literal that `value` is for certain, or undefined. */
 	literalOf(value: number): CapturedLiteral | undefined {
-		const { op: codes, a: first, constants } = this.#draft;
 		const index = this.resolve(value);
-		const op = codes[index]!;
-		const a = first[index]!;
-		if (op === Op.Number) return { op, number: constants[a]! };
+		const op = this.#draft.op[index]!;
+		const a = this.#draft.a[index]!;
+		const number = this.#numberOf(index);
+		if (number !== undefined) return { op: Op.Number, number };
 		if (op === Op.String) return { op, text: this.#tables.names[a]! };
 		if (op === Op.Boolean || op === Op.Undefined || op === Op.Null)
 			return { op, immediate: a };
 		return undefined;
+	}
+
+	/** The number that literals give together, as in `64 * 1024`. */
+	#numberOf(value: number): number | undefined {
+		const index = this.resolve(value);
+		const { op: codes, a, b, constants } = this.#draft;
+		const op = codes[index]!;
+		if (op === Op.Number) return constants[a[index]!]!;
+		const isUnary = op === Op.Neg || op === Op.BitNot;
+		if (!isUnary && (!isBinary(op) || isComparison(op))) return undefined;
+		const left = this.#numberOf(a[index]!);
+		if (left === undefined || isUnary)
+			return left === undefined ? undefined : Number(foldUnary(op, left));
+		const right = this.#numberOf(b[index]!);
+		return right === undefined ? undefined : Number(foldBinary(op, left, right));
 	}
 
 	/** Emits a literal that another family's lowering found. */
