@@ -51,6 +51,7 @@ import type { DirectEntry } from "./direct-entry.ts";
 import { isConstruct } from "./effects.ts";
 import { EntryContradiction, fieldOrder, passedTo } from "./entries.ts";
 import type { PrivateEntry, TakenRecord } from "./entries.ts";
+import { takeEntryValues } from "./entry-values.ts";
 import { keepEnumerationPositions } from "./enum-positions.ts";
 import { decodeConstant } from "./facts.ts";
 import type { CallTarget, FamilyInputs, ResolvedCall } from "./facts.ts";
@@ -546,6 +547,7 @@ function planPreparedFamily(
 		source.initializerBodies,
 	);
 	if (prepared !== undefined) ir = prepared.ir;
+	if (!keepLoops) ir = takeEntryValues(ir);
 	if (ir !== verified) {
 		FamilyAnalysis.verify(ir);
 		lap("verify");

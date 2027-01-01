@@ -394,4 +394,17 @@ record("published", published);
 appendLater("after");
 record("snapshot", published);
 
+function speller(marks) {
+	return {
+		marks,
+		spell(count) {
+			let text = "";
+			for (let index = 0; index < count; index++)
+				text += this.marks[index % marks.length];
+			return text;
+		},
+	};
+}
+record("receiver and captures", speller(["a", "é", "bc"]).spell(40));
+
 console.log(results.join("\n"));

@@ -267,12 +267,15 @@ import {
 	fieldTypes,
 	isKeptLayout,
 	layoutId,
+	isReceivedLayout,
 	keptBy,
 	positionRow,
 	receiverOf,
 	slotIn,
 	successors,
+	takesCaptures,
 	takesCell,
+	takesReceiver,
 	ARRAY_VIEW,
 	callsMethod,
 	DATA_VIEW,
@@ -991,10 +994,6 @@ function stepsIterator(ir: FamilyIr, index: number): boolean {
 	);
 }
 
-/** Whether an operation is a `Layout` that the caller may have found for the receiver. */
-const isReceived = ({ op, c }: FamilyIr, index: number): boolean =>
-	op[index] === Op.Layout && c[index] === 1;
-
 const NUMERIC_USER = new Uint8Array(LAST_OP + 1);
 NUMERIC_USER.fill(1, Op.Add, Op.StrictNe + 1);
 for (const op of [
@@ -1126,9 +1125,9 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 				}
 			}
 		}
-		if (op === Op.This) {
+		if (op === Op.This && !takesReceiver(ir, index)) {
 			let use = userStart[index]!;
-			while (use < userStart[index + 1]! && isReceived(ir, users[use]!)) use++;
+			while (use < userStart[index + 1]! && isReceivedLayout(ir, users[use]!)) use++;
 			// Only what finds nothing that the caller said reads it, from the frame.
 			if (use === userStart[index + 1]!) located[index] = RegClass.none;
 		}
@@ -1430,6 +1429,7 @@ for (const op of [
 	Op.Param,
 	Op.Element,
 	Op.This,
+	Op.OwnCaptures,
 	Op.Invocation,
 	Op.CaptureRead,
 	Op.ClosureRead,
@@ -2481,7 +2481,14 @@ function planFunction(
 	const proofBase = cellsEnd + (savesAtBase ? 0 : saveBytes);
 	const loopChecks = looping ? analysis.loopChecks : NO_LOOP_CHECKS;
 	const slotBase = proofBase + loopChecks.count * 8;
-	// A parameter that comes in a register is put in its slot at the entry.
+	const ownCaptures = takesCaptures(ir);
+	/** What comes in a register and is put in its slot where the entry needs the register. */
+	const ownReceiver = takesReceiver(ir, Number(ownCaptures)) ? Number(ownCaptures) : -1;
+	const incoming = [
+		...(ownCaptures ? [0] : []),
+		...(ownReceiver >= 0 ? [ownReceiver] : []),
+		...(takes === undefined ? [] : parametersOf(ir)),
+	];
 	const slots = assignSlots(
 		live,
 		(value) =>
@@ -2489,7 +2496,7 @@ function planFunction(
 			doubles?.location[value] === IN_SLOT ||
 			generic?.location[value] === IN_SLOT ||
 			versions.regionalSlots?.[value] === 1,
-		takes === undefined ? [] : parametersOf(ir),
+		incoming,
 		scratch,
 	);
 	const slot = (value: number) => {
@@ -2598,6 +2605,9 @@ function planFunction(
 		exitRoots,
 		rootCapacity,
 		valueRegions,
+		ownCaptures,
+		ownReceiver,
+		incoming,
 		frameSize,
 		leavePolls: pollingReturns(ir, (generic ?? first).types),
 	};
@@ -2719,6 +2729,9 @@ function encode<Relocation>(
 		rootCapacity,
 		regional,
 		valueRegions,
+		ownCaptures,
+		ownReceiver,
+		incoming,
 		frameSize,
 		leavePolls,
 	} = plan;
@@ -3391,6 +3404,7 @@ function encode<Relocation>(
 			case Op.CaptureRead:
 			case Op.ClosureRead:
 			case Op.Captures:
+			case Op.OwnCaptures:
 			case Op.Invocation:
 			case Op.FieldSlot:
 			case Op.Fields:
@@ -11559,8 +11573,10 @@ function encode<Relocation>(
 			}
 			case Op.CaptureRead: {
 				const to = defGeneral(index);
-				asm.loadFrame(T1, envSlot);
-				asm.load64(to, T1, captureOffset(b));
+				let vector: General = T1;
+				if (ownCaptures) vector = readBoxed(0, T1);
+				else asm.loadFrame(T1, envSlot);
+				asm.load64(to, vector, captureOffset(b));
 				resultBoxed(index, to);
 				return;
 			}
@@ -11662,7 +11678,14 @@ function encode<Relocation>(
 				commitGeneral(index, to);
 				return;
 			}
+			case Op.OwnCaptures:
+				resultBoxed(index, CAPTURES);
+				return;
 			case Op.This: {
+				if (index === ownReceiver) {
+					resultBoxed(index, RECEIVER);
+					return;
+				}
 				const to = defGeneral(index);
 				asm.loadFrame(to, thisSlot);
 				commitGeneral(index, to);
@@ -12539,7 +12562,10 @@ function encode<Relocation>(
 	const emitKeptLayout = (index: number) => {
 		const value = ir.a[index]!;
 		const at = locationOf(index);
-		const to = at >= 0 && at < DOUBLE_BASE ? at : CELL;
+		const isReceived = isReceivedLayout(ir, index);
+		const isOwn =
+			at >= 0 && at < DOUBLE_BASE && !(isReceived && at === locationOf(value));
+		const to = isOwn ? at : CELL;
 		const symbols = layoutSymbols(ir.names[ir.b[index]!]!);
 		const look = (from: General, isObject: boolean, failed: Label, isTyped = false) => {
 			if (!isObject)
@@ -12556,15 +12582,14 @@ function encode<Relocation>(
 		const failed = asm.label();
 		const found = asm.label();
 		const done = asm.label();
-		if (ir.c[index] === 1) {
+		if (isReceived) {
 			const unknown = asm.label();
 			asm.loadFrame(to, receivedSlot);
 			asm.branchNegative64(to, unknown);
 			asm.bind(done);
 			commitGeneral(index, to);
 			laterAt(unknown, () => {
-				asm.loadFrame(T1, thisSlot);
-				look(T1, false, failed);
+				look(readReceiver(index, T1), false, failed);
 				asm.bind(found);
 				asm.storeFrame(to, receivedSlot);
 				asm.jump(done);
@@ -14188,13 +14213,17 @@ function encode<Relocation>(
 			if (!inRegisters) spillParameters();
 		}
 		if (
-			inputs.direct?.environment ??
-			(options.preciseRoots ||
-				hasFamilyFlag(ir, FamilyFlag.captureReads) ||
-				hasFamilyFlag(ir, FamilyFlag.suspend))
+			(!ownCaptures || options.preciseRoots) &&
+			(inputs.direct?.environment ??
+				(options.preciseRoots ||
+					hasFamilyFlag(ir, FamilyFlag.captureReads) ||
+					hasFamilyFlag(ir, FamilyFlag.suspend)))
 		)
 			asm.storeIncomingArgument(EntryArgument.captures, envSlot);
-		if (resumable || ir.op.includes(Op.This))
+		if (
+			resumable ||
+			((ownReceiver < 0 || options.preciseRoots) && ir.op.includes(Op.This))
+		)
 			asm.storeIncomingArgument(EntryArgument.receiver, thisSlot);
 		if (receives !== undefined && usesReceived())
 			asm.storeIncomingArgument(EntryArgument.callee, receivedSlot);
@@ -14230,6 +14259,8 @@ function encode<Relocation>(
 			emitVersion(version, regionOf(version));
 
 	asm.bind(enterLimit);
+	if (ownCaptures) asm.storeFrame(CAPTURES, slot(0));
+	if (ownReceiver >= 0) asm.storeFrame(RECEIVER, slot(ownReceiver));
 	if (inRegisters) spillParameters();
 	// The caller of a private entry keeps what it passes alive; the runtime does not.
 	callHelper(HELPERS.enter, undefined, {
@@ -14237,6 +14268,8 @@ function encode<Relocation>(
 		...(ir.signature === undefined && { words: parameters.map(slot) }),
 	});
 	leaveUnlessEntered();
+	if (ownCaptures) asm.loadFrame(CAPTURES, slot(0));
+	if (ownReceiver >= 0) asm.loadFrame(RECEIVER, slot(ownReceiver));
 	if (inRegisters)
 		for (const index of parameters) {
 			const at = ir.a[index]!;
@@ -14336,7 +14369,7 @@ function encode<Relocation>(
 							Math.max(saveBase, vectorBase),
 							saveBase + (savedGeneral.length + savedDouble.length) * 8,
 						],
-						entered: takes === undefined ? [] : parametersOf(ir),
+						entered: incoming,
 						returnsDouble,
 					},
 					live,

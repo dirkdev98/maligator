@@ -39,6 +39,8 @@ import {
 	takesCell,
 	ViewTest,
 	STRING_VIEW,
+	takesCaptures,
+	takesReceiver,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { RUNTIME, takesOperands } from "./runtime-operations.ts";
@@ -184,8 +186,8 @@ function verifyCounts(ir: FamilyIr): void {
  * An address is no value, so only an access that starts at the shape of its object reads one,
  * as that object. Where the shape is none that its site knows, the access needs the value
  * itself, which isn't among its operands. Whoever says where values are live keeps the value
- * of an address for as long as that. Only `this` is in the frame instead, for as long as a
- * call runs, and a resumption is another call.
+ * of an address for as long as that. Only a receiver that the entry didn't take is in the frame
+ * instead, for as long as a call runs, and a resumption is another call.
  *
  * An access of a `Layout` takes the place of its field from there.
  */
@@ -931,6 +933,12 @@ function verifyRule(
 			break;
 		case Op.This:
 			if (ir.kind === "module") failure(ir, `v${index}: \`this\` in a module body`);
+			if (takesReceiver(ir, index) && index !== Number(takesCaptures(ir)))
+				failure(ir, `v${index}: the receiver is not taken at the entry`);
+			break;
+		case Op.OwnCaptures:
+			if (ir.kind !== "closure" || index !== 0)
+				failure(ir, `v${index}: the vector of a closure is not taken at its entry`);
 			break;
 		case Op.Global:
 			if (b !== GlobalRead.strict && b !== GlobalRead.typeof)

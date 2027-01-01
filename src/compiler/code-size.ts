@@ -43,6 +43,7 @@ for (const [bytes, ops] of [
 		[
 			Op.Param,
 			Op.This,
+			Op.OwnCaptures,
 			Op.Jump,
 			Op.CaptureRead,
 			Op.ClosureRead,

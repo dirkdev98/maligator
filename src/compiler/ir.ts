@@ -94,7 +94,7 @@ export const Op = {
 	 * right before it, but for others of its elements, b: a field after the first.
 	 */
 	Element: 41,
-	/** The receiver of a method, getter or setter. */
+	/** The receiver of a method, getter or setter. a: a `Receiver`. */
 	This: 42,
 	/**
 	 * a: index into `names`, b: `GlobalRead` mode. A free identifier, read from the
@@ -549,6 +549,11 @@ export const Op = {
 	 * `CalleeTest.held`, and a function for what runs where that holds.
 	 */
 	HeldMethod: 122,
+	/**
+	 * The vector of this closure, as a raw pointer. Only ever the first operation. Each
+	 * `CaptureRead` then reads it, which isn't among its operands.
+	 */
+	OwnCaptures: 123,
 } as const;
 
 /** The turns of a loop between two polls where a `NextPoll` counts them: some microseconds. */
@@ -683,8 +688,16 @@ export const BINARY_OPERATORS: Readonly<Record<string, OpCode>> = {
 	"!==": Op.StrictNe,
 };
 
+/** Where a `This` has the receiver from. */
+export const Receiver = {
+	/** The frame, which has it for as long as the call runs. */
+	inFrame: 0,
+	/** Its register, at the entry. From there on it is a value like any other. */
+	taken: 1,
+} as const;
+
 /** The highest operation code. */
-export const LAST_OP = Op.HeldMethod;
+export const LAST_OP = Op.OwnCaptures;
 
 export const Suspension = {
 	await: 0,
@@ -1200,6 +1213,7 @@ export const TRAITS = (() => {
 		Op.NextPoll,
 		Op.Cell,
 		Op.Layout,
+		Op.OwnCaptures,
 	])
 		traits[op] = Trait.value;
 	for (const op of [
@@ -1306,9 +1320,23 @@ export function parametersOf({ op }: FamilyIr): Array<number> {
 	return found;
 }
 
+/** Whether what a closure captured is the value of its first operation, for every read. */
+export function takesCaptures({ op }: Pick<FamilyIr, "op">): boolean {
+	return op[0] === Op.OwnCaptures;
+}
+
+/** Whether an operation takes the receiver from the register that it comes in. */
+export function takesReceiver(
+	{ op, a }: { readonly op: ArrayLike<number>; readonly a: ArrayLike<number> },
+	index: number,
+): boolean {
+	return op[index] === Op.This && a[index] === Receiver.taken;
+}
+
 /** Whether a body reads every parameter before it does anything else. */
 export function parametersLead(ir: FamilyIr): boolean {
-	let lead = 0;
+	let lead = Number(takesCaptures(ir));
+	if (takesReceiver(ir, lead)) lead++;
 	while (ir.op[lead] === Op.Param || isConstant(ir.op[lead]!)) lead++;
 	return !ir.op.includes(Op.Param, lead);
 }
@@ -1882,14 +1910,19 @@ export function heldMethods(ir: FamilyIr): Uint8Array | undefined {
 /**
  * The value that a `Cell` or a `Layout` keeps for the accesses that read it, which need it
  * where the shape is none that their site knows: it is live as long as the address. None, -1,
- * for `this`, which is in the frame as long as the call runs.
+ * for a receiver in the frame.
  */
 export function keptBy(
 	ir: { readonly op: ArrayLike<number>; readonly a: ArrayLike<number> },
 	address: number,
 ): number {
 	const value = receiverOf(ir, address);
-	return ir.op[value] === Op.This ? -1 : value;
+	return ir.op[value] === Op.This && !takesReceiver(ir, value) ? -1 : value;
+}
+
+/** Whether an operation is a `Layout` that the caller may have found for the receiver. */
+export function isReceivedLayout({ op, c }: FamilyIr, index: number): boolean {
+	return op[index] === Op.Layout && c[index] === 1;
 }
 
 /** Calls `visit` with every value operand of operation `index`, and its slot for rewriting. */
@@ -2019,6 +2052,8 @@ export function indexUses(ir: FamilyIr, alloc: Allocator = fresh): UseIndex {
 			for (let entry = b[index]!, end = entry + c[index]!; entry < end; entry++)
 				userStart[operands[entry]! + 2]!++;
 	}
+	const ofCaptures = takesCaptures(ir) ? countOf(ir, FamilyFlag.captureReads) : 0;
+	userStart[2]! += ofCaptures;
 	for (let value = 2; value <= count + 1; value++)
 		userStart[value] = userStart[value]! + userStart[value - 1]!;
 	const users = alloc.int32(userStart[count + 1]!);
@@ -2030,6 +2065,11 @@ export function indexUses(ir: FamilyIr, alloc: Allocator = fresh): UseIndex {
 		if ((shape & LIST) !== 0)
 			for (let entry = b[index]!, end = entry + c[index]!; entry < end; entry++)
 				users[userStart[operands[entry]! + 1]!++] = index;
+	}
+	for (let index = 0, left = ofCaptures; left > 0; index++) {
+		if (op[index] !== Op.CaptureRead) continue;
+		users[userStart[1]!++] = index;
+		left--;
 	}
 	return { userStart, users };
 }

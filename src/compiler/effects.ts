@@ -55,6 +55,7 @@ const OPERATIONS = (() => {
 		Op.Null,
 		Op.This,
 		Op.Invocation,
+		Op.OwnCaptures,
 		// Strict equality, `!` and the tests below convert nothing.
 		Op.StrictEq,
 		Op.StrictNe,

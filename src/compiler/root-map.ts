@@ -9,6 +9,7 @@ import {
 	outputRegionWords,
 	successors,
 	Suspension,
+	takesCaptures,
 	takesCell,
 } from "./ir.ts";
 import type { ArgumentVectors, FamilyIr, PhiIndex } from "./ir.ts";
@@ -53,6 +54,7 @@ export function captureVectors(
 		if (ir.op[value] === Op.CaptureStore) pending.push(ir.c[value]!);
 		if (ir.op[value] === Op.Closure) pending.push(ir.b[value]!);
 	}
+	if (takesCaptures(ir)) pending.push(0);
 	while (pending.length > 0) {
 		const value = pending.pop()!;
 		if (vectors[value]) continue;
