@@ -269,10 +269,13 @@ import {
 	layoutId,
 	isReceivedLayout,
 	keptBy,
+	knowsLayout,
 	positionRow,
+	receivedBy,
 	receiverOf,
 	slotIn,
 	successors,
+	takenLayout,
 	takesCaptures,
 	takesCell,
 	takesReceiver,
@@ -2490,9 +2493,11 @@ function planFunction(
 	const ownCaptures = takesCaptures(ir);
 	/** What comes in a register and is put in its slot where the entry needs the register. */
 	const ownReceiver = takesReceiver(ir, Number(ownCaptures)) ? Number(ownCaptures) : -1;
+	const ownLayout = takenLayout(ir);
 	const incoming = [
 		...(ownCaptures ? [0] : []),
 		...(ownReceiver >= 0 ? [ownReceiver] : []),
+		...(ownLayout >= 0 ? [ownLayout] : []),
 		...(takes === undefined ? [] : parametersOf(ir)),
 	];
 	const slots = assignSlots(
@@ -2613,6 +2618,7 @@ function planFunction(
 		valueRegions,
 		ownCaptures,
 		ownReceiver,
+		ownLayout,
 		incoming,
 		frameSize,
 		leavePolls: pollingReturns(ir, (generic ?? first).types),
@@ -2737,6 +2743,7 @@ function encode<Relocation>(
 		valueRegions,
 		ownCaptures,
 		ownReceiver,
+		ownLayout,
 		incoming,
 		frameSize,
 		leavePolls,
@@ -6291,13 +6298,14 @@ function encode<Relocation>(
 	const passReceived = (direct: DirectEntry, receiver = -1) => {
 		if (direct.receives === undefined) return;
 		if (ir.op[receiver] === Op.Layout) readInto(CALLEE, receiver);
-		else if (ir.op[receiver] === Op.This && knowsLayout(direct.receives))
+		else if (
+			receives !== undefined &&
+			ir.op[receiver] === Op.This &&
+			knowsLayout(receives, direct.receives)
+		)
 			asm.loadFrame(CALLEE, receivedSlot);
 		else asm.constant64(CALLEE, -1n);
 	};
-	/** Whether each object with the layout that this function `receives` has this one as well. */
-	const knowsLayout = (layout: string) =>
-		receives === layout || receives?.startsWith(`${layout},`) === true;
 	const directOffset = target.name === "arm64" ? ARM64_DIRECT_ENTRY : X64_DIRECT_ENTRY;
 	const callDirect = (index: number, direct: DirectEntry, taken: TakenExit) =>
 		asm.call(
@@ -12594,10 +12602,12 @@ function encode<Relocation>(
 	const emitKeptLayout = (index: number) => {
 		const value = ir.a[index]!;
 		const at = locationOf(index);
-		const isReceived = isReceivedLayout(ir, index);
+		const isTaken = index === ownLayout;
+		const isReceived = !isTaken && isReceivedLayout(ir, index);
 		const isOwn =
 			at >= 0 && at < DOUBLE_BASE && !(isReceived && at === locationOf(value));
-		const to = isOwn ? at : CELL;
+		// Nothing but what comes in registers is in one at the entry, and this one is free then.
+		const to = isTaken ? CALLEE : isOwn ? at : CELL;
 		const symbols = layoutSymbols(ir.names[ir.b[index]!]!);
 		const look = (from: General, isObject: boolean, failed: Label, isTyped = false) => {
 			if (!isObject)
@@ -12614,7 +12624,18 @@ function encode<Relocation>(
 		const failed = asm.label();
 		const found = asm.label();
 		const done = asm.label();
-		if (isReceived) {
+		if (isTaken) {
+			const unknown = asm.label();
+			asm.branchNegative64(to, unknown);
+			asm.bind(done);
+			if (isOwn) asm.move64(at, to);
+			else commitGeneral(index, to);
+			laterAt(unknown, () => {
+				look(readReceiver(index, to), false, failed);
+				asm.bind(found);
+				asm.jump(done);
+			});
+		} else if (isReceived) {
 			const unknown = asm.label();
 			asm.loadFrame(to, receivedSlot);
 			asm.branchNegative64(to, unknown);
@@ -14199,12 +14220,13 @@ function encode<Relocation>(
 	/** Whether anything asks for what the caller said of the receiver. */
 	const usesReceived = () => {
 		for (let index = 0; index < ir.length; index++) {
-			if (ir.op[index] === Op.Layout && ir.c[index] === 1) return true;
-			if (ir.op[index] !== Op.GuardedCallMethod) continue;
-			const callee = ir.callees[ir.a[index]!]!;
-			const layout = callee.kind === "symbol" ? callee.direct?.receives : undefined;
-			const receiver = ir.operands[ir.b[index]! + 1]!;
-			if (layout !== undefined && ir.op[receiver] === Op.This && knowsLayout(layout))
+			if (index !== ownLayout && isReceivedLayout(ir, index)) return true;
+			const asked = receivedBy(ir, index);
+			if (
+				asked !== undefined &&
+				ir.op[ir.operands[ir.b[index]! + 1]!] === Op.This &&
+				knowsLayout(receives!, asked)
+			)
 				return true;
 		}
 		return false;
@@ -14321,6 +14343,7 @@ function encode<Relocation>(
 	asm.bind(enterLimit);
 	if (ownCaptures) asm.storeFrame(CAPTURES, slot(0));
 	if (ownReceiver >= 0) asm.storeFrame(RECEIVER, slot(ownReceiver));
+	if (ownLayout >= 0) asm.storeFrame(CALLEE, slot(ownLayout));
 	if (inRegisters) spillParameters();
 	// The caller of a private entry keeps what it passes alive; the runtime does not.
 	callHelper(HELPERS.enter, undefined, {
@@ -14330,6 +14353,7 @@ function encode<Relocation>(
 	leaveUnlessEntered();
 	if (ownCaptures) asm.loadFrame(CAPTURES, slot(0));
 	if (ownReceiver >= 0) asm.loadFrame(RECEIVER, slot(ownReceiver));
+	if (ownLayout >= 0) asm.loadFrame(CALLEE, slot(ownLayout));
 	if (inRegisters)
 		for (const index of parameters) {
 			const at = ir.a[index]!;

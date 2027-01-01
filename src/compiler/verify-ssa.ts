@@ -937,6 +937,10 @@ function verifyRule(
 			if (takesReceiver(ir, index) && index !== Number(takesCaptures(ir)))
 				failure(ir, `v${index}: the receiver is not taken at the entry`);
 			break;
+		case Op.Layout:
+			if (c === 3 && (index !== Number(takesCaptures(ir)) + 1 || a !== index - 1))
+				failure(ir, `v${index}: the layout from the caller is not taken at the entry`);
+			break;
 		case Op.OwnCaptures:
 			if (ir.kind !== "closure" || index !== 0)
 				failure(ir, `v${index}: the vector of a closure is not taken at its entry`);

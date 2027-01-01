@@ -255,6 +255,38 @@ console.log(both(n), handled(n), handled(Symbol()), handled(2n))
 awaited(n).then((seen) => console.log(seen))`,
 		],
 		[
+			"methods go by the layout of a receiver that has it, lacks it or gets it on the way",
+			`class Reader {
+	constructor(text) { this.text = text; this.at = 0; this.seen = [] }
+	peek() { return this.text[this.at] }
+	note(from) { this.seen.push(from); if (this.seen.length > 3) this.seen = [this.seen.length] }
+	step(by) { const from = this.at; this.at += by; this.note(from); return this.at - from }
+	run(limit) {
+		let sum = 0
+		for (let i = 0; i < limit; i++) { sum += this.step(i); if (this.peek() === "c") sum += 100 }
+		return [sum, this.at, this.seen, this.text]
+	}
+	deep(left) { return left === 0 ? this.at : this.deep(left - 1) + this.step(1) * left + this.at }
+	fill(text) { const before = this.at; this.text = text; this.at = 1; this.seen = []; return [before, this.peek(), this.step(1), this.at] }
+	endless(depth) { this.at = depth; return this.endless(depth + 1) + this.at }
+}
+class Longer extends Reader {
+	constructor(text) { super(text); this.extra = n }
+	note(from) { if (from > 2) delete this.text; super.note(from); this.extra = [from] }
+}
+const methods = Reader.prototype
+const other = { seen: [], at: 5, extra: 1, note(from) { this.at = [this.at, from] } }
+const guarded = (run) => { try { return run() } catch (error) { return error.constructor.name } }
+for (const reader of [new Reader("abcabc"), new Longer("abcabc"), new Reader([n, "c", "c"])])
+	console.log(reader.run(4), reader.deep(6), reader.peek === methods.peek)
+console.log(guarded(() => new Longer("abcabc").run(9)), methods.step.call(other, 2), other.at)
+console.log(methods.fill.call({ note() {} }, "xyz"), guarded(() => methods.fill.call(Object.freeze({}), "xyz")))
+for (const value of [undefined, null, 7, "text", Symbol.iterator, [], () => {}])
+	console.log(guarded(() => methods.peek.call(value)), guarded(() => methods.step.call(value, 1)))
+const last = new Reader("end")
+console.log(guarded(() => last.endless(0)), last.at > 100, last.text, last.seen, last.run(3))`,
+		],
+		[
 			"an object holds two others under one name",
 			`const held = (x) => {
 	const first = { at: x }, second = { at: x + 1 }

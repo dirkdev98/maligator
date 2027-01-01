@@ -10,10 +10,12 @@ import {
 	isConstant,
 	isStore,
 	KEPT,
+	knowsLayout,
 	layoutNames,
 	layoutText,
 	Op,
 	PRIVATE_FIELD,
+	receivedBy,
 	takesCell,
 	toGraph,
 	writesBy,
@@ -24,13 +26,6 @@ import type { ExpectedLayout, Layout } from "./layouts.ts";
 import { Effect, runtime, runtimeEffects } from "./runtime-operations.ts";
 import { borrowedSites, isOnInstance } from "./sites.ts";
 import { callsCharCodeAt, placeOf } from "./views.ts";
-
-/** The layout that a call passes on what it knows of its receiver for, if it asks for one. */
-function receivedBy({ op, a, callees }: FamilyIr, call: number): string | undefined {
-	if (op[call] !== Op.GuardedCallMethod) return undefined;
-	const callee = callees[a[call]!]!;
-	return callee.kind === "symbol" ? callee.direct?.receives : undefined;
-}
 
 /** The accesses on `this`, whose reads are all of one value, go by this instead of one. */
 const RECEIVER = -1;
@@ -169,8 +164,6 @@ export function proveLayouts(
 	const layoutOf = layoutFinder(expected);
 	const types = typesExpected(expected);
 	/** The accesses that a layout serves, with its names and where each of them is in it. */
-	const knows = (layout: string, asked: string) =>
-		layout === asked || layout.startsWith(`${asked},`);
 	const served = new Map<
 		number,
 		{
@@ -235,7 +228,7 @@ export function proveLayouts(
 		}
 		if (found.length < fewest) continue;
 		const text = layoutText(layout);
-		const passed = asking.filter((call) => knows(text, receivedBy(ir, call)!));
+		const passed = asking.filter((call) => knowsLayout(text, receivedBy(ir, call)!));
 		if (found.length + passed.length === 0) continue;
 		served.set(key, { names: layout, slots, found, passed });
 		if (type !== undefined) typed.add(key);

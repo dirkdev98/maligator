@@ -8,7 +8,7 @@ import {
 	hasLoop,
 	isConstant,
 	Op,
-	takesReceiver,
+	takenAtEntry,
 	toGraph,
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
@@ -194,13 +194,8 @@ export function keepFrameText(ir: FamilyIr): { ir: FamilyIr; count: number } | u
 	const before = new Map<number, Array<number>>();
 	const changed = new Set<number>();
 	const entry = graph.blocks[0]!;
-	// What the entry takes from registers comes before anything that could use one of those.
-	const entryAt = entry.findIndex(
-		(site) =>
-			ir.op[site] !== Op.Param &&
-			ir.op[site] !== Op.OwnCaptures &&
-			!takesReceiver(ir, site),
-	);
+	const taken = takenAtEntry(ir);
+	const entryAt = entry.findIndex((site, at) => at >= taken && ir.op[site] !== Op.Param);
 	const slots: Array<number> = [];
 	for (const [slot, plan] of plans.entries()) {
 		const constant = graph.constants.push(slot) - 1;

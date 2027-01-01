@@ -505,7 +505,8 @@ export const Op = {
 	 * instead of 0. An access asks for its property by name where it finds the slot vacant. With 1
 	 * as c, for `this`, it is what the function `receives` by its `DirectEntry`: the caller may
 	 * have said so. With 2 it follows the read of a field that only holds such objects, and what
-	 * isn't an object, so a value that came out of the slot isn't looked up.
+	 * isn't an object, so a value that came out of the slot isn't looked up. With 3 it is what
+	 * the function receives as well, taken at the entry from the register that it comes in.
 	 */
 	Layout: 115,
 	/** a: builtin identity, b: loaded call target, c: its receiver for a forwarding test. */
@@ -1341,10 +1342,18 @@ export function takesReceiver(
 	return op[index] === Op.This && a[index] === Receiver.taken;
 }
 
+/**
+ * How many operations at the start take something from a register that only holds it there.
+ * Nothing may come before them.
+ */
+export function takenAtEntry(ir: FamilyIr): number {
+	const lead = Number(takesCaptures(ir));
+	return Math.max(lead + Number(takesReceiver(ir, lead)), takenLayout(ir) + 1);
+}
+
 /** Whether a body reads every parameter before it does anything else. */
 export function parametersLead(ir: FamilyIr): boolean {
-	let lead = Number(takesCaptures(ir));
-	if (takesReceiver(ir, lead)) lead++;
+	let lead = takenAtEntry(ir);
 	while (ir.op[lead] === Op.Param || isConstant(ir.op[lead]!)) lead++;
 	return !ir.op.includes(Op.Param, lead);
 }
@@ -1936,7 +1945,30 @@ export function keptBy(
 
 /** Whether an operation is a `Layout` that the caller may have found for the receiver. */
 export function isReceivedLayout({ op, c }: FamilyIr, index: number): boolean {
-	return op[index] === Op.Layout && c[index] === 1;
+	return op[index] === Op.Layout && (c[index] === 1 || c[index] === 3);
+}
+
+/** The `Layout` that is taken from its register at the entry, or -1. */
+export function takenLayout({ op, c }: Pick<FamilyIr, "op" | "c">): number {
+	// Only the captures and the receiver come first.
+	for (let index = 0; index < 3; index++)
+		if (op[index] === Op.Layout && c[index] === 3) return index;
+	return -1;
+}
+
+/** The layout that a call passes on what it knows of its receiver for, if it asks for one. */
+export function receivedBy(
+	{ op, a, callees }: FamilyIr,
+	call: number,
+): string | undefined {
+	if (op[call] !== Op.GuardedCallMethod) return undefined;
+	const callee = callees[a[call]!]!;
+	return callee.kind === "symbol" ? callee.direct?.receives : undefined;
+}
+
+/** Whether each object with the kept layout `layout` has `asked` as well. */
+export function knowsLayout(layout: string, asked: string): boolean {
+	return layout === asked || layout.startsWith(`${asked},`);
 }
 
 /** Calls `visit` with every value operand of operation `index`, and its slot for rewriting. */
