@@ -9626,10 +9626,14 @@ function encode<Relocation>(
 		}
 	};
 
-	/** The guess right after the read at `index` when nothing else needs what that read. */
+	/**
+	 * The guess right after the read at `index` when nothing else needs what that read. What a
+	 * built-in's result lacks is read after the code of that guess, so it can't come in there.
+	 */
 	const guessOf = (index: number): number | undefined => {
 		const { userStart } = body.analysis.uses;
-		return ir.op[index + 1] === Op.GuessNumber &&
+		return ir.op[index] !== Op.Runtime &&
+			ir.op[index + 1] === Op.GuessNumber &&
 			ir.a[index + 1] === index &&
 			userStart[index + 1]! - userStart[index]! === 1 &&
 			locationOf(index + 1) !== NO_LOCATION

@@ -166,6 +166,24 @@ function lastGroup(pattern, subject) {
 }
 output.negativeZero = [negativeZero("0"), negativeZero("1")];
 output.lastGroup = lastGroup(new RegExp("(\\d)".repeat(31)), `x${"12345".repeat(7)}`);
+function scaled(pattern, subject) {
+	const match = subject.match(pattern);
+	let total = 0;
+	for (let round = 0; round < 3; round++) total += match[1] * round - match.index * round;
+	return total;
+}
+function minutes(subject) {
+	const match = subject.match(/(\d+):(\d+)/);
+	return match ? match[1] * 60 + match[1] + match[2] : 0;
+}
+output.numbersAgain = [
+	scaled(new RegExp("(\\d+):(\\d+)"), "at 5:6"),
+	scaled(new RegExp("(x)?:(\\d+)"), ":6"),
+	scaled(new RegExp("\\d+", "g"), "12 34 56"),
+	caught(() => scaled(new RegExp("x"), "5:6")),
+	minutes("at 5:6"),
+	minutes("noon"),
+];
 const overridden = new RegExp("(\\d+)\\.(\\d+)");
 overridden[Symbol.match] = () => ["", "5", "6"];
 output.overridden = joined(overridden, "1.2");
