@@ -163,6 +163,7 @@ import {
 	requireChainOfRow,
 	requireOrdinary,
 	requireRoom,
+	takeAtom,
 } from "./shared-rows.ts";
 
 export type SharedCode = keyof typeof SHARED_CODE;
@@ -266,43 +267,63 @@ export function emitElementRead(
 	const [, , key, site] = ARGS;
 	const other = asm.label();
 	const miss = asm.near(other);
-	const absent = asm.label();
+	const find = asm.label();
+	const unlisted = asm.label();
+	const unnamed = asm.label();
 	const symbol = asm.label();
+	// Some bodies need these registers, and the runtime the operands that they may hold.
+	const operands = [object, key, site];
+	const temporaries = ![T0, T1, T2].some((register) => operands.includes(register));
 	asm.takeClass(CELL, object, OBJECT_CLASS, miss);
 	requireOrdinary(asm, target, miss);
 	asm.branchClass(key, STRING_CLASS, false, asm.near(symbol));
+	const named = asm.label();
+	asm.bind(named);
 	asm.load64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
 	asm.branchBit(LOADED, OBJECT_RECORDED_BIT, true, miss);
 	asm.and64Constant(LOADED, LOADED, ShapeWord.address);
+	asm.bind(find);
 	findPropertyRow(asm, target, key, miss);
-	asm.branch64At("ne", LOADED, ROW, 0, SPARE, miss);
+	asm.branch64At("ne", LOADED, ROW, 0, SPARE, asm.near(unnamed));
 	asm.load64(TAG, ROW, PROPERTY_ROW_KEY_OFFSET);
-	asm.branch64("ne", TAG, key, asm.near(absent));
+	asm.branch64("ne", TAG, key, asm.near(unlisted));
 	asm.load32(TAG, ROW, PROPERTY_ROW_SLOT_OFFSET);
 	asm.add64Immediate(TAG, TAG, OBJECT_COMPACT_FIELDS_OFFSET / KEY_SIZE);
 	asm.loadIndexed64(RET, CELL, TAG, true);
 	asm.returnFromShared();
 
-	asm.bind(absent);
+	asm.bind(unlisted);
 	asm.sub64(TAG, TAG, key);
-	asm.branch64Immediate("ne", TAG, PROPERTY_ROW_ABSENT, miss);
+	asm.branch64Immediate("ne", TAG, PROPERTY_ROW_ABSENT, asm.near(unnamed));
 	requireChainOfRow(asm, target, miss);
 	asm.constant64(RET, Value.undefined);
 	asm.returnFromShared();
 
+	asm.bind(unnamed);
+	if (temporaries) {
+		const inherited = asm.label();
+		takeAtom(asm, target, key, find, asm.near(inherited));
+		asm.bind(inherited);
+		asm.move64(T2, LOADED);
+		asm.load64(LOADED, CELL, OBJECT_PROTOTYPE_OFFSET);
+		const answer = () => {
+			asm.move64(RET, LOADED);
+			asm.returnFromShared();
+		};
+		sharedChain(asm, target, (to) => asm.move64(to, key), answer, miss);
+	} else takeAtom(asm, target, key, find, miss);
+
 	asm.bind(symbol);
-	// `siteValue` needs these registers, and the runtime the operands that they may hold.
-	const operands = [object, key, site];
-	if (![T0, T1, T2].some((register) => operands.includes(register))) {
-		asm.branchClass(key, SYMBOL_CLASS, false, miss);
-		asm.branch64At("ne", key, site, SITE_KEY_OFFSET, SPARE, miss);
+	asm.branchClass(key, SYMBOL_CLASS, false, miss);
+	if (temporaries) {
+		asm.branch64At("ne", key, site, SITE_KEY_OFFSET, SPARE, asm.near(named));
 		asm.load64(T0, CELL, OBJECT_SHAPE_OFFSET);
 		asm.move64(ROW, site);
 		siteValue(asm, target, () => {
 			asm.move64(RET, LOADED);
 			asm.returnFromShared();
 		});
-	}
+	} else asm.jump(named);
 	asm.bind(other);
 }
 
@@ -1248,7 +1269,8 @@ function siteValue(asm: Machine, target: SharedCodeTarget, leave?: () => void): 
 		asm.bind(missing);
 		siteMissing(asm, target, asm.near(known));
 		asm.bind(shared);
-		sharedChain(asm, target, answer, unknown);
+		const key = SITE_CACHE_OFFSET + CACHE_KEY_OFFSET;
+		sharedChain(asm, target, (to) => asm.load64(to, ROW, key), answer, unknown);
 
 		asm.bind(recorded);
 		requireShape(asm, target, unknown);
@@ -1463,14 +1485,14 @@ function siteMissing(
 function sharedChain(
 	asm: Machine,
 	target: SharedCodeTarget,
+	loadKey: (to: General) => void,
 	answer: () => void,
 	unknown: Label,
 ): void {
-	const { LOADED, ROW, SPARE, T1, T2, TAG, VM } = target.roles;
-	const key = SITE_CACHE_OFFSET + CACHE_KEY_OFFSET;
+	const { LOADED, SPARE, T1, T2, TAG, VM } = target.roles;
 	// The hash of `mal_inherited_stub_hash`.
 	asm.xorRotated64(T1, T2, LOADED, 32);
-	asm.load64(TAG, ROW, key);
+	loadKey(TAG);
 	asm.xorRotated64(T1, T1, TAG, 48);
 	asm.constant64(TAG, CHAIN_ROWS_SPREAD);
 	asm.multiply64(T1, T1, TAG);
@@ -1484,7 +1506,7 @@ function sharedChain(
 		const next = last ? unknown : asm.near(other);
 		asm.branch64At("ne", T2, T1, CACHE_SHAPE_OFFSET, SPARE, next);
 		asm.branch64At("ne", LOADED, T1, CACHE_PROTO_OFFSET, SPARE, next);
-		asm.load64(TAG, ROW, key);
+		loadKey(TAG);
 		asm.branch64At("ne", TAG, T1, CACHE_KEY_OFFSET, SPARE, next);
 		branchUnlessAnswers(asm, target, T1, 0, unknown);
 		asm.load64(LOADED, T1, CACHE_VALUE_OFFSET);

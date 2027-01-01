@@ -548,6 +548,8 @@ export const PlainVm = {
 	chainRows: 2520,
 	propertyRows: 2512,
 	constructions: 78160,
+	atomRows: 86352,
+	heapEpoch: 24032,
 } as const;
 
 /** Offsets in or to the saved frame of a running coroutine. */
@@ -573,6 +575,8 @@ export const RealmVm = {
 	currentRealm: 24176,
 	chainRows: 2504,
 	propertyRows: 2496,
+	atomRows: 83768,
+	heapEpoch: 24016,
 } as const;
 
 /** Intrinsics in the VM of a pack without realms. */
@@ -892,6 +896,15 @@ export const CACHE_SIZE = 72;
  */
 export const CHAIN_ROWS_BITS = 12;
 export const CHAIN_ROWS_SPREAD = 0x9e3779b97f4a7c15n;
+/**
+ * The VM's rows for strings that were asked for as names, at `atomRows`, by their address. One
+ * has the atom of its string, or null, while its epoch is the heap's.
+ */
+export const ATOM_ROWS_BITS = 8;
+export const ATOM_ROWS_SHIFT = 5;
+export const ATOM_ROW_SIZE = 24;
+export const ATOM_ROW_ATOM_OFFSET = 8;
+export const ATOM_ROW_EPOCH_OFFSET = 16;
 /**
  * The VM's rows for the properties of ordinary objects, at `propertyRows`, by shape and name. A
  * row with the name has the slot of the field, and whether a store only has to write that. With

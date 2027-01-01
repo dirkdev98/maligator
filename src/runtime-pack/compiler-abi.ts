@@ -224,6 +224,8 @@ const REALM_TABLES: typeof TABLES = {
 		codeUnitStrings: "offsetof(MalVm, code_unit_strings)",
 		chainRows: "offsetof(MalVm, inherited_property_stub)",
 		propertyRows: "offsetof(MalVm, property_stub)",
+		atomRows: "offsetof(MalVm, key_atom_cache)",
+		heapEpoch: "offsetof(MalVm, heap.epoch)",
 		currentRealm: "offsetof(MalVm, current_realm)",
 		intrinsics: "offsetof(MalVm, intrinsics)",
 	}),
@@ -317,6 +319,13 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	DEFINITION_KIND_NORMAL: "MAL_FUNCTION_KIND_NORMAL",
 	DEFINITION_DERIVED_OFFSET: "offsetof(MalFunction, is_derived_constructor)",
 	DEFINITION_HAS_PROTOTYPE_OFFSET: "offsetof(MalFunction, has_prototype)",
+	ATOM_ROWS_BITS: "__builtin_ctz(MAL_KEY_ATOM_ROWS)",
+	ATOM_ROWS_SHIFT: "MAL_KEY_ATOM_SHIFT",
+	ATOM_ROW_SIZE: "sizeof(((MalVm *) 0)->key_atom_cache[0])",
+	ATOM_ROW_ATOM_OFFSET:
+		"offsetof(MalVm, key_atom_cache[0].atom) - offsetof(MalVm, key_atom_cache)",
+	ATOM_ROW_EPOCH_OFFSET:
+		"offsetof(MalVm, key_atom_cache[0].heap_epoch) - offsetof(MalVm, key_atom_cache)",
 	ADDITION_ROWS_BITS: "__builtin_ctz(MAL_OBJECT_SET_SITES)",
 	ADDITION_ROW_SIZE: "sizeof(MalObjectSetSite)",
 	ADDITION_KEY_SPREAD: "MAL_OBJECT_SET_KEY_SPREAD",

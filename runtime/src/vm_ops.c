@@ -304,8 +304,9 @@ bool mal_vm_string_is_canonical_numeric_index(MalVm *vm, MalString *string) {
 }
 
 static inline usize mal_vm_atom_memo_slot(const MalVm *vm, const MalString *string) {
-    uptr address = (uptr) string >> 5;
-    return (address ^ (address >> 5)) % countof(vm->key_atom_cache);
+    uptr address = (uptr) string;
+    address ^= address >> MAL_KEY_ATOM_SHIFT;
+    return (address >> MAL_KEY_ATOM_SHIFT) % countof(vm->key_atom_cache);
 }
 
 static inline MalString *mal_vm_memoized_atom(const MalVm *vm, const MalString *string) {

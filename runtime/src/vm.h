@@ -894,6 +894,9 @@ typedef struct MalDynamicCode {
 #define MAL_ANCESTRY_ROWS 256
 #define MAL_ANCESTRY_DEPTH 16
 #define MAL_CONSTRUCTION_ROWS 64
+/** `shared-rows.ts` finds the rows of `key_atom_cache` by these too. */
+#define MAL_KEY_ATOM_ROWS 256
+#define MAL_KEY_ATOM_SHIFT 5
 #define MAL_CONSTRUCTION_ROW_WORDS 16
 
 typedef struct MalVm {
@@ -1379,13 +1382,16 @@ typedef struct MalVm {
     MalSemanticEpochs semantic_epochs;
     /** Rows of the pack about the constructors of the program. */
     u64 constructions[MAL_CONSTRUCTION_ROWS][MAL_CONSTRUCTION_ROW_WORDS];
-    /** Recent non-atom property queries. The heap epoch guards weak string identities. */
+    /**
+     * Recent non-atom property queries. The heap epoch guards weak string identities. Compiled
+     * code finds the atom of a name that the program just made here as well.
+     */
     struct {
         const struct MalString *string;
         struct MalString *atom;
         u32 heap_epoch;
         u32 atom_count;
-    } key_atom_cache[32];
+    } key_atom_cache[MAL_KEY_ATOM_ROWS];
     /**
      * Shapes reached by installing a run of private elements, keyed by the source
      * shape and first name. Shapes are immortal and their transitions immutable, so

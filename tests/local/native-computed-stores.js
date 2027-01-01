@@ -222,4 +222,54 @@ expectValue(
 	"young values in an old object",
 );
 
+// Symbols name fields as well, also the ones that only a prototype refuses.
+const marks = [Symbol("first"), Symbol("second")];
+const guarded = Object.defineProperty({}, marks[1], { value: 0, configurable: true });
+for (let i = 0; i < 12; i++) {
+	const marked = i < 8 ? {} : Object.create(guarded);
+	store(marked, marks[0], i);
+	store(marked, marks[0], i + 1);
+	expectValue(marked[marks[0]], i + 1, "a symbol's field");
+	expectValue(marks[0] in marked && !(marks[1] in {}), true, "and its presence");
+	let refusal = false;
+	try {
+		store(marked, marks[1], i);
+	} catch (error) {
+		refusal = error instanceof TypeError;
+	}
+	expectValue(refusal, i >= 8, "a read-only symbol of the prototype");
+}
+
+// Names that the program makes, of what an object has, inherits and lacks.
+function readWords(object) {
+	return "alpha beta gamma 7 none"
+		.split(" ")
+		.map((word) => String(object[word]))
+		.join();
+}
+const source = { beta: "inherited", 7: "index" };
+const reader = Object.create(source);
+reader.alpha = "own";
+for (let i = 0; i < 4; i++)
+	expectValue(readWords(reader), "own,inherited,undefined,index,undefined", "words read");
+source.gamma = "late";
+source.beta = "changed";
+expectValue(readWords(reader), "own,changed,late,index,undefined", "after a change");
+Object.defineProperty(source, "beta", {
+	get() {
+		return this.alpha;
+	},
+});
+expectValue(
+	readWords(reader),
+	"own,own,late,index,undefined",
+	"after it became a getter",
+);
+Object.setPrototypeOf(reader, { none: "another" });
+expectValue(
+	readWords(reader),
+	"own,undefined,undefined,undefined,another",
+	"another prototype",
+);
+
 console.log("native-computed-stores PASS");

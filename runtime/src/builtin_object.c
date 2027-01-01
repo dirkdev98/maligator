@@ -2443,17 +2443,21 @@ static MalValue mal_builtin_object_has_own_resolved(MalVm *vm, MalValue object, 
 }
 
 static MalValue mal_builtin_object_has_own_string(MalVm *vm, const MalObject *object, MalValue name) {
-    MalStubAnswer known = mal_vm_stub_find(vm, mal_value_from_object((MalObject *) object), name);
-    if (known != MAL_STUB_UNKNOWN) return mal_value_new_boolean(known == MAL_STUB_OWN);
-    mal_vm_stub_note(vm, object, name);
     MalKey key = {.kind = MAL_KEY_STRING, .value = name};
-    // Shapes compare names by content and never store array indices. Only an
-    // overflow lookup can need the indexed representation of a string key.
-    if (mal_shape_find(mal_object_shape(object), key, MAL_SHAPE_FIND_GET_OWN) >= 0) return MAL_VALUE_TRUE;
+    // The stub knows a name by its atom, and an atom can still be an index.
+    if (!mal_value_to_string(name)->property_atom && !mal_vm_to_property_query(vm, name, &key))
+        return MAL_VALUE_UNDEFINED;
+    if (key.kind == MAL_KEY_STRING) {
+        MalStubAnswer known = mal_vm_stub_find(vm, mal_value_from_object((MalObject *) object), key.value);
+        if (known != MAL_STUB_UNKNOWN) return mal_value_new_boolean(known == MAL_STUB_OWN);
+        mal_vm_stub_note(vm, object, key.value);
+        // Shapes never store array indices.
+        if (mal_shape_find(mal_object_shape(object), key, MAL_SHAPE_FIND_GET_OWN) >= 0) return MAL_VALUE_TRUE;
+    }
     const MalTable *overflow = mal_object_overflow(object);
     if (overflow == nullptr || (!overflow->string_keys && !overflow->index_keys)) return MAL_VALUE_FALSE;
-    if (!mal_value_to_string(name)->array_index_impossible && !mal_vm_to_property_query(vm, name, &key))
-        return MAL_VALUE_UNDEFINED;
+    if (key.kind == MAL_KEY_STRING && !mal_value_to_string(key.value)->array_index_impossible &&
+        !mal_vm_to_property_query(vm, key.value, &key)) return MAL_VALUE_UNDEFINED;
     return mal_value_new_boolean(mal_table_lookup(overflow, key).present);
 }
 

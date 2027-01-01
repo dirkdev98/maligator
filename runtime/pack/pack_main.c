@@ -240,6 +240,8 @@ static_assert(MAL_POC_CODE_UNIT_STRINGS == sizeof(((MalVm *) nullptr)->code_unit
 static_assert(MAL_POC_VM_CHAIN_ROWS_OFFSET == offsetof(MalVm, inherited_property_stub), "mal_poc.h vm_chain_rows_offset");
 static_assert(MAL_POC_VM_PROPERTY_ROWS_OFFSET == offsetof(MalVm, property_stub), "mal_poc.h vm_property_rows_offset");
 static_assert(MAL_POC_VM_CONSTRUCTIONS_OFFSET == offsetof(MalVm, constructions), "mal_poc.h vm_constructions_offset");
+static_assert(MAL_POC_VM_ATOM_ROWS_OFFSET == offsetof(MalVm, key_atom_cache), "mal_poc.h vm_atom_rows_offset");
+static_assert(MAL_POC_VM_HEAP_EPOCH_OFFSET == offsetof(MalVm, heap.epoch), "mal_poc.h vm_heap_epoch_offset");
 static_assert(MAL_POC_VM_ARRAY_POP_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE_POP]), "mal_poc.h vm_array_pop_offset");
 #endif
 static_assert(MAL_REALMS || MAL_POC_VM_ARRAY_ELEMENTS_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.array_elements), "mal_poc.h vm_array_elements_epoch_offset");
@@ -3334,9 +3336,10 @@ static __attribute__((noinline)) MalValue mal_poc_get_computed(
 ) {
     MalValue value;
     if (mal_vm_dictionary_try_read(object, key, &value)) return value;
-    // A name that the program just made, such as a word of its input, finds the rows by its atom.
+    // The rows have each name by its atom, which neither a word of the program's input is nor a
+    // string constant.
     MalKey name;
-    if (!mal_ic_key_is_stable_string(key) && mal_vm_to_property_query(vm, key, &name) &&
+    if (!mal_value_to_string(key)->property_atom && mal_vm_to_property_query(vm, key, &name) &&
         name.kind == MAL_KEY_STRING && name.value != key) {
         key = name.value;
         if (vm->property_stub != nullptr) {

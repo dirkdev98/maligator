@@ -8,6 +8,11 @@ import {
 	ADDITION_ROW_SIZE,
 	ADDITION_SHAPE_OFFSET,
 	ADDITION_SLOT_OFFSET,
+	ATOM_ROWS_BITS,
+	ATOM_ROWS_SHIFT,
+	ATOM_ROW_ATOM_OFFSET,
+	ATOM_ROW_EPOCH_OFFSET,
+	ATOM_ROW_SIZE,
 	HEAP_MARK_OFFSET,
 	HEAP_OLD,
 	HEAP_TYPE_OFFSET,
@@ -37,7 +42,10 @@ import {
 	RealmHeapType,
 	RealmVm,
 	SHAPE_ADDRESS_SHIFT,
+	STRING_ATOM_BIT,
 	STRING_CLASS,
+	STRING_FLAGS_OFFSET,
+	SYMBOL_CLASS,
 	ShapeWord,
 	VM_ISOLATE_OFFSET,
 	VM_MARKING_OFFSET,
@@ -80,6 +88,40 @@ export function findPropertyRow(
 }
 
 /**
+ * Puts the atom of the string in `key` in its place and goes to `again`, when the VM has it for
+ * that string. The rows are under atoms, where a program may have cut its names from a text.
+ * Goes to `unknown` with a symbol or an atom, and with any string that the VM doesn't have. Clobbers ROW.
+ */
+export function takeAtom(
+	asm: Machine,
+	{ roles: { ROW, SPARE, TAG, VM }, realms }: SharedCodeTarget,
+	key: General,
+	again: Label,
+	unknown: Label,
+): void {
+	const words = realms ? RealmVm : PlainVm;
+	asm.branchClass(key, STRING_CLASS, false, unknown);
+	asm.and64Constant(ROW, key, ShapeWord.address);
+	asm.load64(TAG, ROW, STRING_FLAGS_OFFSET);
+	asm.branchBit(TAG, STRING_ATOM_BIT, true, unknown);
+	// The hash of `mal_vm_atom_memo_slot`.
+	asm.shiftRight64(TAG, ROW, ATOM_ROWS_SHIFT);
+	asm.xor64(TAG, TAG, ROW);
+	asm.bits64(TAG, TAG, ATOM_ROWS_SHIFT, ATOM_ROWS_BITS);
+	asm.add64Shifted(TAG, TAG, TAG, 1);
+	asm.add64Shifted(TAG, VM, TAG, Math.log2(ATOM_ROW_SIZE / 3));
+	asm.addOffset64(TAG, TAG, words.atomRows);
+	asm.branch64At("ne", ROW, TAG, 0, SPARE, unknown);
+	asm.addOffset64(ROW, VM, words.heapEpoch);
+	asm.load32(ROW, ROW, 0);
+	asm.branch32At("ne", ROW, TAG, ATOM_ROW_EPOCH_OFFSET, SPARE, unknown);
+	asm.load64(ROW, TAG, ATOM_ROW_ATOM_OFFSET);
+	asm.branchZero64(ROW, true, unknown);
+	asm.boxPointer(key, ROW, Value.heapLow);
+	asm.jump(again);
+}
+
+/**
  * Goes to `unknown` unless what the row at ROW says of the prototype chain of the object in
  * CELL still holds. Clobbers LOADED and TAG.
  */
@@ -94,6 +136,14 @@ export function requireChainOfRow(
 	asm.load64(TAG, VM, VM_ISOLATE_OFFSET);
 	asm.load64(TAG, TAG, ISOLATE_PROTOTYPE_EPOCH_OFFSET);
 	asm.branch64("ne", TAG, LOADED, unknown);
+}
+
+/** A symbol has rows under itself, and only when the VM keeps it. */
+function requireName(asm: Machine, key: General, unknown: Label): void {
+	const named = asm.label();
+	asm.branchClass(key, STRING_CLASS, true, named);
+	asm.branchClass(key, SYMBOL_CLASS, false, unknown);
+	asm.bind(named);
 }
 
 /**
@@ -130,10 +180,13 @@ export function emitElementStore(
 	const other = asm.label();
 	const miss = asm.near(other);
 	const unlisted = asm.label();
+	const added = asm.label();
 	const plain = asm.label();
 	asm.takeClass(CELL, object, OBJECT_CLASS, miss);
-	asm.branchClass(key, STRING_CLASS, false, miss);
+	requireName(asm, key, miss);
 	openShape(asm, target, true, miss);
+	const find = asm.label();
+	asm.bind(find);
 	findPropertyRow(asm, target, key, miss);
 	asm.branch64At("ne", LOADED, ROW, 0, SPARE, asm.near(unlisted));
 	asm.branch64At("ne", key, ROW, PROPERTY_ROW_KEY_OFFSET, SPARE, asm.near(unlisted));
@@ -152,6 +205,8 @@ export function emitElementStore(
 	asm.returnFromShared();
 
 	asm.bind(unlisted);
+	takeAtom(asm, target, key, find, asm.near(added));
+	asm.bind(added);
 	findAddition(asm, target, key, miss);
 	asm.load64(TAG, CELL, HEAP_TYPE_OFFSET);
 	requireRoom(asm, target, { header: TAG, slot: ROW, temp: TAG }, miss);
@@ -235,12 +290,15 @@ export function emitPresence(
 	const other = asm.label();
 	const miss = asm.near(other);
 	const unlisted = asm.label();
+	const unnamed = asm.label();
 	const absent = asm.label();
 	asm.takeClass(CELL, object, OBJECT_CLASS, miss);
-	asm.branchClass(key, STRING_CLASS, false, miss);
+	requireName(asm, key, miss);
 	openShape(asm, target, false, miss);
+	const find = asm.label();
+	asm.bind(find);
 	findPropertyRow(asm, target, key, miss);
-	asm.branch64At("ne", LOADED, ROW, 0, SPARE, miss);
+	asm.branch64At("ne", LOADED, ROW, 0, SPARE, asm.near(unnamed));
 	asm.load64(TAG, ROW, PROPERTY_ROW_KEY_OFFSET);
 	asm.branch64("ne", TAG, key, asm.near(unlisted));
 	asm.constant64(RET, Value.true);
@@ -248,7 +306,7 @@ export function emitPresence(
 	asm.bind(unlisted);
 	asm.sub64(TAG, TAG, key);
 	asm.branch64Immediate("eq", TAG, PROPERTY_ROW_ABSENT, asm.near(absent));
-	asm.branch64Immediate("ne", TAG, PROPERTY_ROW_INHERITED, miss);
+	asm.branch64Immediate("ne", TAG, PROPERTY_ROW_INHERITED, asm.near(unnamed));
 	if (chain) {
 		requireChainOfRow(asm, target, miss);
 		asm.constant64(RET, Value.true);
@@ -259,5 +317,7 @@ export function emitPresence(
 	if (chain) requireChainOfRow(asm, target, miss);
 	asm.constant64(RET, Value.false);
 	asm.returnFromShared();
+	asm.bind(unnamed);
+	takeAtom(asm, target, key, find, miss);
 	asm.bind(other);
 }
