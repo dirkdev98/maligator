@@ -2760,6 +2760,62 @@ static MalString *mal_builtin_array_join_write(
         : mal_string_new_owned(&vm->heap, wide, result_length);
 }
 
+/*
+ * The text of a dense Array with parts that are short enough to gather on the stack before they
+ * get a cell, which looks at each of them once. Null when the text is long or empty, or when a
+ * part is neither compact text nor an int32: nothing has seen the attempt then.
+ */
+static MalString *mal_builtin_array_try_join_short(
+    MalVm *vm, const MalArrayObject *array, const MalString *separator
+) {
+    const usize limit = MAL_STRING_CELL_LATIN1_CODE_UNITS;
+    const u8 *between = mal_string_contiguous_latin1(separator);
+    usize separator_length = separator->length;
+    u32 count = array->length;
+    if (count > limit || separator_length > MAL_STRING_INLINE_LATIN1_CODE_UNITS ||
+        (between == nullptr && separator_length != 0))
+        return nullptr;
+    // A separator may end this far past the limit before the part after it is checked.
+    u8 text[MAL_STRING_CELL_LATIN1_CODE_UNITS + MAL_STRING_INLINE_LATIN1_CODE_UNITS];
+    usize length = 0;
+    MalString *sole_part = nullptr;
+    const MalValue *elements = array->elements;
+    u32 dense_count = elements == nullptr ? 0 : array->dense_count;
+    for (u32 index = 0; index < count; index++) {
+        if (separator_length != 0 && index != 0) {
+            mal_string_copy_inline_latin1(text + length, between, separator_length);
+            length += separator_length;
+        }
+        MalValue element = index < dense_count ? elements[index] : MAL_VALUE_UNDEFINED;
+        if (mal_value_is_string(element)) {
+            MalString *part = mal_value_to_string(element);
+            usize part_length = part->length;
+            if (length + part_length > limit) return nullptr;
+            if (part_length == 0) continue;
+            const u8 *units = mal_string_contiguous_latin1(part);
+            if (units == nullptr) return nullptr;
+            if (length == 0) sole_part = part;
+            if (part_length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS)
+                mal_string_copy_inline_latin1(text + length, units, part_length);
+            else memcpy(text + length, units, part_length);
+            length += part_length;
+        } else if (mal_value_is_int32(element)) {
+            i32 integer = mal_value_to_i32(element);
+            usize end = length + mal_number_int32_decimal_length(integer);
+            if (end > limit) return nullptr;
+            mal_number_write_int32_digits(integer, text + end);
+            length = end;
+        } else if (!(mal_value_is_nil(element) || mal_value_is_array_hole(element)) || length > limit) {
+            return nullptr;
+        }
+    }
+    if (length == 0) return nullptr;
+    if (sole_part != nullptr && sole_part->length == length) return sole_part;
+    MalString *result = mal_string_new_latin1_cell(&vm->heap, length);
+    memcpy(mal_string_inline_latin1(result), text, length);
+    return result;
+}
+
 /** Join an exact clean dense Array of string, int32, boolean and nullish elements. Returns
  * 1 with *out set, 0 for the observable generic fallback, and -1 with a pending
  * length/allocation throw. */
@@ -2769,6 +2825,11 @@ static i32 mal_builtin_array_join_dense_primitives(
     MalString *separator,
     MalValue *out
 ) {
+    MalString *gathered = mal_builtin_array_try_join_short(vm, array, separator);
+    if (gathered != nullptr) {
+        *out = mal_value_from_string(gathered);
+        return 1;
+    }
     usize length = array->length;
     usize separator_length = mal_string_length(separator);
     usize result_length;
