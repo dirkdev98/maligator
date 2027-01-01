@@ -526,7 +526,6 @@ export function emitObjectHelper(
 		asm.takeLowestBit64(cell, LOADED);
 		asm.store64(LOADED, ROW, 0);
 		asm.load64(ROW, ROW, CELL_CURSOR_ADDRESS_OFFSET);
-		asm.payload(ROW, ROW);
 		asm.load32(LOADED, state, LITERAL_ROOMY_SIZE_OFFSET);
 		asm.multiplyAdd64(cell, ROW, cell, LOADED);
 		asm.add64(LOADED, cell, LOADED);
@@ -928,7 +927,6 @@ function takeObject(
 	asm.takeLowestBit64(CELL, LOADED);
 	asm.store64(LOADED, T1, 0);
 	asm.load64(T1, T1, CELL_CURSOR_ADDRESS_OFFSET);
-	asm.payload(T1, T1);
 	asm.multiplyAdd64(CELL, T1, CELL, T2);
 	// What the constructor doesn't fill right away must not hold what an earlier cell left.
 	asm.loadPair32(T1, T2, ROW, LAYOUT_SPARE_START_OFFSET);

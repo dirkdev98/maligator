@@ -97,14 +97,11 @@ struct MalGcBlock {
 #define MAL_GC_CELL_DATA_OFFSET \
     ((sizeof(MalGcBlock) + MAL_GC_CELL_ALIGN - 1) & ~(usize) (MAL_GC_CELL_ALIGN - 1))
 
-/* The VM can live on a conservatively scanned stack. Keep the cell address outside
- * both the raw pointer and boxed-reference ranges until the allocator has picked a cell. */
-#define MAL_GC_CURSOR_ADDRESS_TAG (UINT64_C(1) << 63)
-
 typedef struct MalHeapCellCursor {
     u64 bits;
     MalGcBlock *block;
-    u64 tagged_word_address;
+    /** Of the cell that the lowest bit stands for. */
+    uptr word_address;
 } MalHeapCellCursor;
 
 typedef struct MalShape MalShape;
@@ -1003,14 +1000,14 @@ static inline __attribute__((always_inline)) MalHeapHeader *mal_heap_block_cell(
     return mal_heap_block_cell_at(block, MAL_GC_CELL_DATA_OFFSET + index * block->cell_size);
 }
 
-/* The offset is folded into the tagged address before decoding so no intermediate
- * pointer to another cell can spill onto the conservative stack. */
+/* The compiler gets no pointer to the first cell of the word, which would keep that one
+ * alive from a stack that is scanned conservatively. */
 static inline __attribute__((always_inline)) MalHeapHeader *mal_heap_cursor_cell(
     const MalHeapCellCursor *cursor, usize offset
 ) {
-    u64 address = cursor->tagged_word_address + offset;
+    uptr address = cursor->word_address + offset;
     __asm__("" : "+r"(address));
-    return (MalHeapHeader *) (uptr) (address & ~MAL_GC_CURSOR_ADDRESS_TAG);
+    return (MalHeapHeader *) address;
 }
 
 #if MAL_OPERATION_ASSERTIONS

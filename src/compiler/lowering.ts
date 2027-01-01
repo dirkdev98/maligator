@@ -10485,8 +10485,6 @@ function encode<Relocation>(
 		asm.takeLowestBit64(T1, LOADED);
 		asm.store64(LOADED, heapAddress, heapWord(cursor));
 		asm.load64(CELL, heapAddress, heapWord(cursor + CELL_CURSOR_ADDRESS_OFFSET));
-		// Decoding can overlap the index calculation. CELL stays in a register here.
-		asm.payload(CELL, CELL);
 		if (target.name === "x64") {
 			asm.multiply32Immediate(T1, T1, cellSize);
 			asm.add64(CELL, CELL, T1);
