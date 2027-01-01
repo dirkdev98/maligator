@@ -3523,6 +3523,19 @@ __attribute__((noinline)) MalValue mal_vm_construct_native_self(
     return value;
 }
 
+static __attribute__((noinline)) MalCompletion mal_vm_construct_native_completion(
+    MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count
+) {
+    if (!mal_native_function_object_is_constructor(mal_value_to_native_function_object(callee))) {
+        mal_error_throw_not_constructor(vm, callee);
+        return vm->completion;
+    }
+    MalValue value = mal_vm_construct_native_self(vm, callee, args, arg_count);
+    return vm->completion.kind == MAL_COMPLETION_THROW
+        ? vm->completion
+        : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
+}
+
 MalCompletion mal_vm_construct_value_with_target(
     MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count, MalValue new_target
 ) {
@@ -3530,14 +3543,7 @@ MalCompletion mal_vm_construct_value_with_target(
         return vm->completion;
     }
     if (new_target == callee && mal_value_is_native_function_object(callee)) {
-        if (!mal_native_function_object_is_constructor(mal_value_to_native_function_object(callee))) {
-            mal_error_throw_not_constructor(vm, callee);
-            return vm->completion;
-        }
-        MalValue value = mal_vm_construct_native_self(vm, callee, args, arg_count);
-        return vm->completion.kind == MAL_COMPLETION_THROW
-            ? vm->completion
-            : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
+        return mal_vm_construct_native_completion(vm, callee, args, arg_count);
     }
     // A script function has no construct trap or bound target to resolve, so it takes
     // the direct path with its own index; that path sends a non-constructor back to
