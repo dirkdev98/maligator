@@ -1481,6 +1481,8 @@ typedef struct MalVm {
         u64 chain_epoch;
         u32 heap_epoch;
     } iterated_class;
+    /** The shape of what `Proxy.revocable` returns as `revoke`, once there was one. */
+    struct MalShape *proxy_revoke_shape;
 } MalVm;
 
 static inline bool mal_vm_is_dynamic_function(i32 index) {

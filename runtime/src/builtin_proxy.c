@@ -66,15 +66,17 @@ static MalValue mal_builtin_proxy_revocable(MalVm *vm, MalValue this_value, cons
         return mal_value_new_undefined();
     }
 
-    MalValue revoke_slots[1] = {proxy_value};
-    MalNativeFunctionObject *revoke = mal_native_function_object_new_with_slots(
-        &vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_EMPTY),
-        mal_builtin_proxy_revoke,
-        revoke_slots,
-        1
-    );
+    MalObject *function_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
+    MalString *name = mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_EMPTY);
+    MalNativeFunctionObject *revoke;
+    if (vm->proxy_revoke_shape != nullptr) {
+        revoke = mal_native_function_object_new_shaped(&vm->heap, function_prototype, name, 0,
+            mal_builtin_proxy_revoke, &proxy_value, 1, vm->proxy_revoke_shape, nullptr);
+    } else {
+        revoke = mal_native_function_object_new_with_slots(
+            &vm->heap, function_prototype, name, mal_builtin_proxy_revoke, &proxy_value, 1);
+        vm->proxy_revoke_shape = mal_object_shape(&revoke->object);
+    }
 
     if (vm->proxy_revocable_result_shape == nullptr) {
         MalString *keys[2] = {
@@ -96,6 +98,9 @@ static MalValue mal_builtin_proxy_revocable(MalVm *vm, MalValue this_value, cons
         2));
 }
 
+MAL_DEFINE_NATIVE_LEAF(mal_builtin_proxy_revocable_direct_entry, 2,
+    mal_value_is_object(first) && mal_value_is_object(second))
+
 void mal_builtin_proxy_install(MalVm *vm) {
     MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
         &vm->heap,
@@ -108,5 +113,6 @@ void mal_builtin_proxy_install(MalVm *vm) {
     vm->intrinsics[MAL_INTRINSIC_PROXY_CONSTRUCTOR] = mal_value_from_native_function_object(constructor);
 
     // Proxy.revocable(target, handler).
-    mal_intrinsic_define_method_n(vm, (MalObject *) constructor, "revocable", 2, mal_builtin_proxy_revocable);
+    mal_intrinsic_define_direct_method(vm, (MalObject *) constructor, "revocable", 2, mal_builtin_proxy_revocable,
+        mal_builtin_proxy_revocable_direct_entry);
 }

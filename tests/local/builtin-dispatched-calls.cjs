@@ -156,6 +156,29 @@ for (const base of [10, 1.5, -10, 2, 0, "10"])
 show("power of one", () => one(Math.pow, 10));
 show("power of three", () => three(Math.pow, 10, 3, 4));
 
+for (let round = 0; round < 3; round++)
+	show("revocable", () => {
+		const { proxy, revoke } = two(Proxy.revocable, { kept: round }, {});
+		const names = Object.getOwnPropertyNames(revoke);
+		const named = [revoke.name, revoke.length, Object.hasOwn(revoke, "extra")];
+		revoke.extra = round;
+		const before = proxy.kept;
+		revoke();
+		revoke();
+		return [names, named, before, typeof proxy];
+	});
+for (const [target, handler] of [
+	[1, {}],
+	[{}, null],
+	[{}, undefined],
+	[() => 7, { apply: () => 8 }],
+])
+	show(`revocable of ${typeof target} ${typeof handler}`, () =>
+		two(Proxy.revocable, target, handler).proxy(),
+	);
+show("revocable of one", () => one(Proxy.revocable, {}));
+show("revocable of three", () => three(Proxy.revocable, [5], {}, 1).proxy[0]);
+
 const numberText = Number.prototype.toString;
 for (const radix of [undefined, 10, 2, 16, 36, 1, 37, 0, 2.9, "8", NaN, null]) {
 	show(`255 in ${String(radix)}`, () => call(numberText, 255, radix));
