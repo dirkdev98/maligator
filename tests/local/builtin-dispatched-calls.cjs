@@ -147,6 +147,15 @@ show("fromCodePoint three", () => three(String.fromCodePoint, 71, 72, 73));
 show("fromCharCode none", () => none(String.fromCharCode));
 show("fromCodePoint symbol", () => one(String.fromCodePoint, Symbol("s")));
 
+for (const base of [10, 1.5, -10, 2, 0, "10"])
+	show(`powers of ${typeof base} ${base}`, () =>
+		[-1, 0, 1, 9, 10, 15, 16, 22, 0.5, -0, "3", NaN, converted(2)].map((digits) =>
+			two(Math.pow, base, digits),
+		),
+	);
+show("power of one", () => one(Math.pow, 10));
+show("power of three", () => three(Math.pow, 10, 3, 4));
+
 const numberText = Number.prototype.toString;
 for (const radix of [undefined, 10, 2, 16, 36, 1, 37, 0, 2.9, "8", NaN, null]) {
 	show(`255 in ${String(radix)}`, () => call(numberText, 255, radix));
