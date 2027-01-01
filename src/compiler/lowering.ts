@@ -4881,6 +4881,22 @@ function encode<Relocation>(
 			}
 		};
 		/**
+		 * Compares the only unit of the string at T2, unless that is not in its own cell as
+		 * the characters of a text mostly are. Then it goes on, with T2 as it was.
+		 */
+		const branchOnOwnUnit = (unit: number, equal: Label, unequal: Label) => {
+			if (unit > 0xff) return;
+			const elsewhere = asm.label();
+			asm.load64(TAG, T2, STRING_FLAGS_OFFSET);
+			asm.branchBit(TAG, STRING_LATIN1_BIT, false, elsewhere);
+			asm.bits64(T1, TAG, STRING_STORAGE_SHIFT, 3);
+			asm.branch32Immediate("ne", T1, STRING_INLINE_STORAGE, elsewhere);
+			asm.load8(TAG, T2, STRING_UNITS_OFFSET);
+			asm.branch32Immediate("eq", TAG, unit, equal);
+			asm.jump(unequal);
+			asm.bind(elsewhere);
+		};
+		/**
 		 * Equality with a literal. That is an atom, which no other atom is equal to and, when
 		 * strict, no other kind of value either, so only a string that isn't one has to be
 		 * compared.
@@ -4930,6 +4946,7 @@ function encode<Relocation>(
 					callHelper(HELPERS.strictEquals, firstArg);
 					asm.branchByte(RET, true, targets ? afterCall(!unequal) : yes);
 				} else {
+					branchOnOwnUnit(unit, yes, no);
 					asm.constant32(ARG2, unit);
 					callHelper(HELPERS.stringEqualsCodeUnit, firstArg);
 					const equal = targets ? afterCall(!unequal) : yes;
@@ -5280,6 +5297,16 @@ function encode<Relocation>(
 			}
 			asm.bind(done);
 			laterAt(element, () => {
+				if (targets) {
+					const [equal, unequal] =
+						op === Op.UnitEq
+							? [targets.truthy, targets.falsy]
+							: [targets.falsy, targets.truthy];
+					asm.takeClass(T2, readBoxed(b, T0), STRING_CLASS, unequal);
+					asm.load32(TAG, T2, STRING_LENGTH_OFFSET);
+					asm.branch32Immediate("ne", TAG, 1, unequal);
+					branchOnOwnUnit(unit, equal, unequal);
+				}
 				asm.constant32(ARG2, unit);
 				callHelper(HELPERS.stringEqualsCodeUnit, (to) => readInto(to, b));
 				asm.constant64(TAG, Value.true);
