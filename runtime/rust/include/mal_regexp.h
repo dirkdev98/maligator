@@ -93,6 +93,14 @@ int32_t mal_regexp_exec_latin1(void *handle, const uint8_t *subject, size_t subj
                                int32_t *caps_out, int32_t caps_cap,
                                uint32_t *execution_flags_out);
 
+/* What a handle points at. When it `tells`, every match starts where the text does, and no
+ * Latin-1 text that begins with a byte outside the set has one. A handle learns this when it
+ * first sees such a text. */
+typedef struct MalRegExpFirstBytes {
+    bool tells;
+    uint64_t set[4];
+} MalRegExpFirstBytes;
+
 /* The caller must run the general entry on this subject and start position. */
 #define MAL_REGEXP_EXEC_NO_FAST_PLAN (-2)
 /* Capture slots a fast entry may write. */

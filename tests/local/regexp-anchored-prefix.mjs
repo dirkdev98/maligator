@@ -152,6 +152,30 @@ const results = {
 		"/cookie".match(/^\/users\/(\d)/),
 		"a,b".split(/^a/),
 	],
+	sameObjectOnManyTexts: (() => {
+		const re = /^[a-f]+x|^\d/;
+		const joined = ["z".repeat(40), "a".repeat(40)];
+		const texts = [
+			"abx",
+			"xab",
+			"9",
+			"",
+			"\u00e9x",
+			wide("abx"),
+			wide("zbx"),
+			"zzabx".slice(2),
+			"z".repeat(30).slice(3),
+			joined[0] + joined[1],
+			`${joined[1] + joined[0]}x`,
+		];
+		const answers = () =>
+			texts.map((text) => [re.test(text), describe(re.exec(text)), re.lastIndex]);
+		const first = answers();
+		const again = answers();
+		re.compile("^z");
+		const empty = [/^/, /^$/, /^(?:)/, /^(?!q)/, /^a?/, /^a*?$/];
+		return [first, again, answers(), empty.map((re) => [re.test("q"), re.test("q")])];
+	})(),
 	staticsAfterMisses: (() => {
 		/^\/users\/(\d+)/.exec("/users/5");
 		const after = [];

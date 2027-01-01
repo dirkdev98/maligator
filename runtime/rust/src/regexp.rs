@@ -187,7 +187,9 @@ crate::thread_local! {
 /// copied without re-running the matcher. They are offsets and do not borrow the
 /// subject, so they are safe to retain past the exec call. That same discipline lets RegExp
 /// objects of one source and flags share a handle.
+#[repr(C)]
 struct CompiledPattern {
+    first_bytes: FirstBytes,
     /// Owners on the handle's single mutator thread; the last release frees it.
     refs: u32,
     built: Rc<BuiltPattern>,
@@ -202,10 +204,20 @@ struct CompiledPattern {
 }
 
 const SCRATCH_LIMIT: usize = 32 * 1024;
+/// What a handle starts with, as `MalRegExpFirstBytes` in `mal_regexp.h`: callers look at it to
+/// do without the call when a text surely has no match.
+#[repr(C)]
+#[derive(Default)]
+struct FirstBytes {
+    tells: bool,
+    set: [u64; 4],
+}
+
 impl CompiledPattern {
     fn fresh(built: Rc<BuiltPattern>, sticky: bool) -> Self {
         let slots = (2 * (built.groups + 1)).max(FAST_CAPTURE_SLOTS);
-        Self {
+        let mut pattern = Self {
+            first_bytes: FirstBytes::default(),
             refs: 1,
             built,
             sticky,
@@ -214,6 +226,18 @@ impl CompiledPattern {
             widened: None,
             last_groups: 0,
             last_captures: vec![-1; slots].into(),
+        };
+        pattern.tell_first_bytes();
+        pattern
+    }
+
+    /// Only once a byte text needed the matcher, and the pattern may have got it from another
+    /// handle before.
+    fn tell_first_bytes(&mut self) {
+        if let Some(Some(Bytes::Units(program))) = self.built.bytes.get() {
+            if let Some(set) = program.first_bytes() {
+                self.first_bytes = FirstBytes { tells: true, set };
+            }
         }
     }
 }
@@ -669,7 +693,9 @@ pub unsafe extern "C" fn mal_regexp_exec_fast_latin1(
             .search(subj, start, cp.sticky, slots)
             .unwrap_or(EXEC_NO_FAST_PLAN);
     }
-    exec_bytes(&cp.built, cp.sticky, subj, start, slots)
+    let groups = exec_bytes(&cp.built, cp.sticky, subj, start, slots);
+    cp.tell_first_bytes();
+    groups
 }
 
 /// Execute against `subject` (UTF-16) starting at code-unit index `start`.

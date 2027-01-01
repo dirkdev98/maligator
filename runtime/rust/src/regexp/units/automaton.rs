@@ -27,6 +27,8 @@ const MAX_ALL_WALKS: usize = 1 << 18;
 /// Few enough in a test that some of its patterns need more.
 const MAX_STATES: usize = if cfg!(test) { 48 } else { 1024 };
 const MAX_WAYS: usize = 64;
+/// Those of all states together, which take most of the room of a large automaton.
+const MAX_ALL_WAYS: usize = 1 << 14;
 const MAX_LOOKS: usize = 1024;
 /// The cells of all states, of 4 bytes each.
 const MAX_CELLS: usize = 1 << 15;
@@ -520,6 +522,8 @@ pub(super) struct Automaton {
     sets: Box<[u64]>,
     windows: Box<[[u16; 3]]>,
     states: Vec<State>,
+    /// The ways of all states together.
+    ways: usize,
 }
 
 /// The pattern has to do without an automaton.
@@ -593,6 +597,7 @@ impl Automaton {
             sets,
             windows: made.windows.into(),
             states: Vec::new(),
+            ways: 0,
         })
     }
 
@@ -907,7 +912,11 @@ impl Automaton {
             moves.retain(|[to, from]| to != from);
             return Ok(((index * self.count) as u16, in_order(moves)));
         }
-        if self.states.len() == MAX_STATES || self.cells.len() + self.count > MAX_CELLS {
+        self.ways += ways.len();
+        if self.states.len() == MAX_STATES
+            || self.cells.len() + self.count > MAX_CELLS
+            || self.ways > MAX_ALL_WAYS
+        {
             return Err(TooMany);
         }
         if own.contains(&AT) {
@@ -919,6 +928,7 @@ impl Automaton {
                 }
             }
         }
+        ways.shrink_to_fit();
         self.states.push(State {
             before,
             ways,

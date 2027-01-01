@@ -2744,6 +2744,20 @@ impl Program {
         }
     }
 
+    /// The bytes that text with a match begins with, as a set of bits, for a pattern that only
+    /// matches from the start of the text.
+    pub(super) fn first_bytes(&self) -> Option<[u64; 4]> {
+        let past = self.past();
+        let search = self.in_text::<u8>(&[], &past);
+        let bits = search.bits(search.word(place::START));
+        self.anchored.then(|| {
+            core::array::from_fn(|part| {
+                let has = |&bit: &usize| search.is(bits, 64 * part + bit);
+                (0..64).filter(has).fold(0, |set, bit| set | 1 << bit)
+            })
+        })
+    }
+
     /// Whether a match can start at `at`, as far as its first two units tell.
     #[inline(always)]
     fn can_start<U: Unit>(&self, search: Search<'_, U>, at: usize) -> bool {
@@ -3179,6 +3193,18 @@ mod tests {
         }
     }
 
+    /// A text whose first byte the pattern says it can't start with has no match.
+    fn first_bytes_agree(source: &str, program: &Program, text: &[u8]) {
+        let (Some(set), Some(&first)) = (program.first_bytes(), text.first()) else {
+            return;
+        };
+        if set[usize::from(first) / 64] >> (first % 64) & 1 == 0 {
+            let mut slots = [0; FAST_CAPTURE_SLOTS];
+            let groups = program.search(text, 0, false, &mut slots);
+            assert_eq!(groups, Some(0), "/{source}/ {text:?}");
+        }
+    }
+
     /// Whether the pattern has a program for each kind of text, after every search of every
     /// subject gave what the general engine finds.
     fn agrees(source: &str, flags: &str, subjects: &[Vec<u16>]) -> bool {
@@ -3193,6 +3219,7 @@ mod tests {
             let narrow = text.iter().map(|&unit| u8::try_from(unit).ok());
             if let (Some(program), Some(narrow)) = (&bytes, narrow.collect::<Option<Vec<_>>>()) {
                 collection_agrees(source, program, &narrow);
+                first_bytes_agree(source, program, &narrow);
                 searches_agree(source, program, &re, &narrow, text);
             }
             if let Some(program) = &wide {

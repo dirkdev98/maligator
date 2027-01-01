@@ -1530,6 +1530,19 @@ static inline __attribute__((always_inline)) i32 regexp_plain_run(
     return ngroups;
 }
 
+// Whether the first unit settles that there is no match. Patterns that only match at the start
+// are often asked about text that begins otherwise, and then no frame or call is needed.
+static inline bool regexp_start_rejects(const MalRegExpObject *re, const MalString *s) {
+    const MalRegExpFirstBytes *first = re->matcher;
+    if (first == nullptr || !first->tells) return false;
+    const u8 *units = mal_string_contiguous_latin1(s);
+    if (units == nullptr || (first->set[units[0] >> 6] >> (units[0] & 63) & 1) != 0) return false;
+    MAL_PERF_COUNT(regexp_exec_calls);
+    MAL_PERF_COUNT(regexp_latin1_exec_calls);
+    MAL_PERF_COUNT(regexp_fast_exec_calls);
+    return true;
+}
+
 // Compiled code can enter each of these for a call of its own. A match that leaves `lastIndex`
 // alone keeps less over the search.
 static inline __attribute__((always_inline)) MalValue regexp_plain_exec_as(
@@ -1553,7 +1566,8 @@ static __attribute__((noinline)) MalValue regexp_plain_exec_from_start(MalVm *vm
 }
 
 static inline MalValue regexp_plain_exec(MalVm *vm, MalRegExpObject *re, MalString *s) {
-    return regexp_moves_last_index(re) ? regexp_plain_exec_moving(vm, re, s) : regexp_plain_exec_from_start(vm, re, s);
+    if (regexp_moves_last_index(re)) return regexp_plain_exec_moving(vm, re, s);
+    return regexp_start_rejects(re, s) ? mal_value_new_null() : regexp_plain_exec_from_start(vm, re, s);
 }
 
 static inline __attribute__((always_inline)) MalValue regexp_plain_test_as(
@@ -1575,7 +1589,8 @@ static __attribute__((noinline)) MalValue regexp_plain_test_from_start(MalVm *vm
 }
 
 static inline MalValue regexp_plain_test(MalVm *vm, MalRegExpObject *re, MalString *s) {
-    return regexp_moves_last_index(re) ? regexp_plain_test_moving(vm, re, s) : regexp_plain_test_from_start(vm, re, s);
+    if (regexp_moves_last_index(re)) return regexp_plain_test_moving(vm, re, s);
+    return regexp_start_rejects(re, s) ? MAL_VALUE_FALSE : regexp_plain_test_from_start(vm, re, s);
 }
 
 // RegExpExec(R, S): use a user-defined `exec` if callable; else RegExpBuiltinExec.
