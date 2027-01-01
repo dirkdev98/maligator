@@ -6274,9 +6274,17 @@ function encode<Relocation>(
 			});
 			return;
 		}
-		if (owner === "Object" || builtinHasReceiver(ir.a[index]!) || callsMath(ir, index)) {
+		const call = () => {
 			callBuiltin(index);
 			resultBoxed(index, RET);
+		};
+		if (name === "charCodeAt" && ir.c[index] === 2) {
+			const [text, key] = ir.operands.subarray(ir.b[index]);
+			emitCodeUnit(index, text!, key!, call);
+			return;
+		}
+		if (owner === "Object" || builtinHasReceiver(ir.a[index]!) || callsMath(ir, index)) {
+			call();
 			return;
 		}
 		const slow = asm.label();

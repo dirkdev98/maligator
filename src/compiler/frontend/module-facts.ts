@@ -2,6 +2,7 @@ import type { ImportRecord } from "../analyzed-module.ts";
 import { encodeConstant } from "../facts.ts";
 import type { ConstantExpression } from "../facts.ts";
 import { BINARY_OPERATORS } from "../ir.ts";
+import { lockedMemberPath, lockedPathKind } from "../locked-write-policy.ts";
 import type { ModuleReach, ReachUse } from "../module-graph.ts";
 import { IMMUTABLE_GLOBALS, isImmutableGlobal } from "../module-names.ts";
 import type { ModuleBinding } from "../module-names.ts";
@@ -477,6 +478,27 @@ export function initialView(
 	if (callee !== HirOp.ReadBinding && callee !== HirOp.CalleeBinding) return -1;
 	const name = reader.bindingName(reader.operand);
 	return isGlobal(name) ? viewNamed(name) : -1;
+}
+
+/**
+ * Whether an initializer is just the path of a built-in function that the program can't
+ * replace, from a global that `isBuiltin` finds.
+ */
+export function isLockedInitializer(
+	reader: BodyReader,
+	from: number,
+	to: number,
+	isBuiltin: (name: string) => boolean,
+): boolean {
+	if (from >= to || moduleOpAt(reader, from) !== HirOp.ReadBinding) return false;
+	const global = reader.bindingName(reader.operand);
+	if (!isBuiltin(global)) return false;
+	let path = lockedMemberPath("globalThis", global);
+	for (let pc = from + 1; pc < to; pc++) {
+		if (moduleOpAt(reader, pc) !== HirOp.GetNamed) return false;
+		path = lockedMemberPath(path, reader.name(reader.operand));
+	}
+	return lockedPathKind(path) === "function";
 }
 
 const MAKE_OBJECTS = new Set(["assign", "create", "entries", "fromEntries", "keys"]);

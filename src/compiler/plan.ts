@@ -97,6 +97,7 @@ import {
 	linkInputs,
 	readName,
 } from "./link-inputs.ts";
+import { isLockedFunction } from "./locked-paths.ts";
 import { versionLoops } from "./loop-versions.ts";
 import { prepareModuleInitialization } from "./module-initialization.ts";
 import { copyWithin } from "./nested-copies.ts";
@@ -436,6 +437,10 @@ function planPreparedFamily(
 	const shortens =
 		aliases?.direct === true ||
 		entry?.takes !== undefined ||
+		// What a variable of another function holds wasn't known before.
+		ir.op.some(
+			(op, index) => op === Op.IsBuiltin && isLockedFunction(ir, ir.b[index]!),
+		) ||
 		(ir === called && (calls.size > 0 || returned !== undefined || analyzed !== body));
 	const linksConstants = ir.constantRefs.length > 0;
 	if (!linksConstants && (shortens || placesCalls)) {

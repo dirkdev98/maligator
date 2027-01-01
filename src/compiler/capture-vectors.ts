@@ -21,6 +21,7 @@ import {
 } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { CONTEXT_KIND_WORK } from "./limits.ts";
+import { isLockedFunction } from "./locked-paths.ts";
 import { isInLoopOf } from "./loops.ts";
 import { assignOwnedText } from "./owned-context-text.ts";
 import type { OwnedTextEdits } from "./owned-context-text.ts";
@@ -288,7 +289,8 @@ export function layOutVectors(owner: string, families: Map<string, FamilyIr>): v
 				if (b === closure.b) b = b.slice();
 				b[index] = slot;
 			}
-			const excluded = captureKindMask(kinds[vector]?.get(binding) ?? 0);
+			const stored = kinds[vector]?.get(binding) ?? 0;
+			const excluded = captureKindMask(stored & ANY, (stored & UNLOCKED) === 0);
 			if (excluded !== c[index]) {
 				if (c === closure.c) c = c.slice();
 				c[index] = excluded;
@@ -304,6 +306,9 @@ export function layOutVectors(owner: string, families: Map<string, FamilyIr>): v
 			);
 	}
 }
+
+/** Next to the kinds of a variable: something else than a locked built-in function. */
+const UNLOCKED = ANY + 1;
 
 function storedKinds(
 	ir: FamilyIr,
@@ -321,14 +326,14 @@ function storedKinds(
 			if (!read[vector]!.has(binding)) continue;
 			const row = (kinds[vector] ??= new Map<string, number>());
 			const before = row.get(binding) ?? 0;
-			if (before === ANY) continue;
+			if (before === (ANY | UNLOCKED)) continue;
 			const value = ir.b[site]!;
 			let stored = kindsByOperation(ir, value);
 			if (stored === undefined || (branches && (stored & (stored - 1)) !== 0)) {
 				analysis ??= FamilyAnalysis.begin(ir, "calls");
 				stored = storeKindsAt(analysis, site, value, stored);
 			}
-			row.set(binding, before | stored);
+			row.set(binding, before | stored | (isLockedFunction(ir, value) ? 0 : UNLOCKED));
 		}
 	} finally {
 		analysis?.handOver();

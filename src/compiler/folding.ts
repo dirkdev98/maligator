@@ -2,7 +2,7 @@ import { BUILTINS } from "./builtins.ts";
 import { isLiteral } from "./fields.ts";
 import { isComparison, Op } from "./ir.ts";
 import type { FamilyIr, Graph } from "./ir.ts";
-import { lockedMemberPath, lockedPathKind } from "./locked-write-policy.ts";
+import { isLockedFunction, lockedKind } from "./locked-paths.ts";
 import { NULLISH, Type, TYPEOF_ANSWERS } from "./value-types.ts";
 
 /** A compile-time JavaScript value: a primitive that is no symbol or BigInt. */
@@ -238,22 +238,6 @@ function answerOf(
 	return ir.c[index] === 1 ? negated(settled) : settled;
 }
 
-/** The `typeof` of a read that always gives the same built-in, which has no effect either. */
-export function lockedKind(
-	ir: FamilyIr,
-	value: number,
-): ReturnType<typeof lockedPathKind> {
-	return ir.fixedBuiltins ? lockedPathKind(lockedPath(ir, value)) : undefined;
-}
-
-function lockedPath(ir: FamilyIr, value: number): string | undefined {
-	const op = ir.op[value];
-	if (op === Op.Global) return lockedMemberPath("globalThis", ir.names[ir.a[value]!]);
-	return op === Op.GetNamed && ir.op[ir.a[value]!] === Op.Global
-		? lockedMemberPath(lockedPath(ir, ir.a[value]!), ir.names[ir.b[value]!])
-		: undefined;
-}
-
 /** Whether `typeof` of a value gives `answer`, when the kinds of the value settle that. */
 function answersTypeof(
 	ir: FamilyIr,
@@ -293,6 +277,9 @@ export function settledByKinds(
 			);
 			return answerOf(ir, index, settled);
 		}
+		case Op.IsBuiltin:
+			// What the test is for came from the path of the callee.
+			return isLockedFunction(ir, ir.b[index]!) ? true : undefined;
 		case Op.BuiltinCall: {
 			const { name, owner } = BUILTINS[a]!;
 			const value = ir.operands[ir.b[index]!]!;

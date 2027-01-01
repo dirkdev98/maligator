@@ -319,6 +319,9 @@ export function propagateConstants(
 				}
 				return;
 			}
+			case Op.IsBuiltin:
+				lowerByKinds(index);
+				return;
 			case Op.Jump: {
 				const first = ir.b[index]!;
 				for (let entry = 0; entry < ir.c[index]!; entry++)
@@ -1192,6 +1195,7 @@ const TESTS: ReadonlySet<number> = new Set([
 	Op.IsNullish,
 	Op.TypeofIs,
 	Op.Not,
+	Op.IsBuiltin,
 ]);
 
 /**

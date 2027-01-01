@@ -30,7 +30,7 @@ import {
 	MODULE_INSTANTIATE,
 } from "../graph.ts";
 import type { ExportInterface, ModuleRole } from "../graph.ts";
-import { GlobalRead, moduleCell, NO_SOURCE, Op } from "../ir.ts";
+import { GlobalRead, LOCKED_FUNCTION, moduleCell, NO_SOURCE, Op } from "../ir.ts";
 import { jsonErrorOffset } from "../json-diagnostics.ts";
 import { LIMITS } from "../limits.ts";
 import { mayWriteLocked } from "../locked-write-policy.ts";
@@ -131,6 +131,7 @@ import {
 	moduleMentions,
 	moduleReach,
 	initialView,
+	isLockedInitializer,
 	valueKinds,
 } from "./module-facts.ts";
 import type { FirstReadsItem, InertReads, Mentions } from "./module-facts.ts";
@@ -1082,11 +1083,17 @@ export function* lowerModuleSteps(
 	const targets = new Map<number, ModuleTarget>();
 	const kinds = new Map<string, number>();
 	const views = new Map<string, number>();
+	const locked = new Set<string>();
 	for (const item of declarations) {
 		if (!item.initialized || item.pattern !== undefined || !single.has(item.name))
 			continue;
 		if (item.enum !== undefined) {
 			kinds.set(item.name, Type.object);
+			continue;
+		}
+		const isBuiltin = (name: string) => !options.mutablePrimordials && !scope.has(name);
+		if (isLockedInitializer(reader, item.from, item.to, isBuiltin)) {
+			locked.add(item.name);
 			continue;
 		}
 		kinds.set(
@@ -1096,7 +1103,7 @@ export function* lowerModuleSteps(
 				item.from,
 				item.to,
 				kinds,
-				(name) => !options.mutablePrimordials && !scope.has(name),
+				isBuiltin,
 				(name) => scope.has(name),
 				input,
 			),
@@ -1141,7 +1148,7 @@ export function* lowerModuleSteps(
 			)
 		)
 			continue;
-		const known = kinds.get(name) ?? ANY;
+		const known = locked.has(name) ? LOCKED_FUNCTION : (kinds.get(name) ?? ANY);
 		const cell: Omit<ModuleCell, "slot"> = {
 			kind: "state",
 			hoisted: kind === LocalKind.variable,
@@ -2268,7 +2275,7 @@ export function* lowerModuleSteps(
 			if (tracksFamilies)
 				optimizationKeys.set(name, optimizationKey(options.digest, inputs, summary));
 			identity = digest(() => [
-				"module-unit-v5",
+				"module-unit-v6",
 				id,
 				role,
 				kind,

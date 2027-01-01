@@ -87,4 +87,44 @@ function* codes(text) {
 	for (let at = 0; at <= text.length; at++) yield text.charCodeAt(at) - 1;
 }
 seen.push([...codes("gén")]);
+// The method by itself, called on a receiver that can be anything.
+const codeAt = String.prototype.charCodeAt;
+const reader = () => {
+	const codeAt = String.prototype.charCodeAt;
+	return (text, at) => codeAt.call(text, at);
+};
+const receivers = [
+	"text",
+	new String("wrapped"),
+	1234,
+	["list", "of"],
+	{ toString: () => "own text" },
+	null,
+	undefined,
+	Symbol("none"),
+];
+for (const receiver of receivers)
+	for (const at of [
+		0,
+		3,
+		40,
+		-1,
+		1.5,
+		"2",
+		undefined,
+		{ valueOf: () => (asked++, 1) },
+		2n,
+	])
+		for (const read of [
+			(text, at) => String.prototype.charCodeAt.call(text, at),
+			(text, at) => codeAt.call(text, at),
+			reader(),
+			(text, at) => codeAt.apply(text, [at]),
+			(text) => codeAt.call(text),
+		])
+			try {
+				seen.push(`${read(receiver, at)} ${asked}`);
+			} catch (error) {
+				seen.push(error.constructor.name);
+			}
 console.log(seen.map(String).join("\n"));

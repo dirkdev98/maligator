@@ -5,6 +5,7 @@ import type { DominatorTree } from "./dominators.ts";
 import { mayCollect } from "./effects.ts";
 import {
 	ARRAY_VIEW,
+	CAPTURE_MASKS,
 	DATA_VIEW,
 	CalleeTest,
 	ClosureCall,
@@ -47,7 +48,7 @@ import { RUNTIME, takesOperands } from "./runtime-operations.ts";
 import { Scratch } from "./scratch.ts";
 import { numberAt, turnOf, waysInto } from "./turns.ts";
 import { leastAndMost } from "./types.ts";
-import { ANY, TYPEOF_ANSWERS } from "./value-types.ts";
+import { TYPEOF_ANSWERS } from "./value-types.ts";
 import { dataViewMethod, keptElement } from "./views.ts";
 
 /**
@@ -898,12 +899,14 @@ function verifyRule(
 		}
 		case Op.CaptureRead:
 			if (b < 0) failure(ir, `v${index}: capture read of slot ${b}`);
-			if (!inRange(c, ANY)) failure(ir, `v${index}: invalid capture kind mask ${c}`);
+			if (!inRange(c, CAPTURE_MASKS))
+				failure(ir, `v${index}: invalid capture kind mask ${c}`);
 			if (ir.kind !== "closure") failure(ir, `v${index}: capture read outside a closure`);
 			break;
 		case Op.ClosureRead:
 			if (b < 0) failure(ir, `v${index}: read of slot ${b} of closure v${a}`);
-			if (!inRange(c, ANY)) failure(ir, `v${index}: invalid capture kind mask ${c}`);
+			if (!inRange(c, CAPTURE_MASKS))
+				failure(ir, `v${index}: invalid capture kind mask ${c}`);
 			if (!isKnownFunction(ir, a, block))
 				failure(ir, `v${index}: nothing found what function v${a} is`);
 			break;

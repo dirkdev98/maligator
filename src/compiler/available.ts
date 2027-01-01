@@ -22,6 +22,7 @@ import {
 	toGraph,
 } from "./ir.ts";
 import type { Graph } from "./ir.ts";
+import { lockedKind } from "./locked-paths.ts";
 import { Effect, RUNTIME, runtime } from "./runtime-operations.ts";
 import { kindsByOperation, kindsIn } from "./types.ts";
 import { onlyRefusesNullish } from "./value-answers.ts";
@@ -153,9 +154,13 @@ function effectsWhere(
 	const refusesNothing = (index: number) =>
 		onlyRefusesNullish(ir, index) &&
 		(analysis.kindsIn(ir.operands[ir.b[index]!]!, block) & NULLISH) === 0;
+	// Reading one doesn't depend on what ran before it either.
+	const readsLocked = (index: number) =>
+		(graph.op[index] === Op.GetNamed || graph.op[index] === Op.Global) &&
+		lockedKind(graph, index) !== undefined;
 	return (index, isOwnData) => {
 		block = blockOf[index]!;
-		if (bounded.has(index) || refusesNothing(index)) return 0;
+		if (bounded.has(index) || refusesNothing(index) || readsLocked(index)) return 0;
 		return effectsOf(graph, index, isOwnData ? ownDataFacts : facts);
 	};
 }

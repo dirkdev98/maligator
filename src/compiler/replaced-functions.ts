@@ -1,7 +1,7 @@
 import { effectsOf, OBSERVABLE } from "./effects.ts";
-import { lockedKind } from "./folding.ts";
 import { isConstant, isTerminator, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
+import { lockedKind } from "./locked-paths.ts";
 import { runtime } from "./runtime-operations.ts";
 
 const ASSIGN_CONTEXT = runtime("assignContext");

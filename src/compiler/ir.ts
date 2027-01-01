@@ -1413,6 +1413,9 @@ const CELL_KINDS_SHIFT = 20;
 const CELL_VIEW_LOW_BITS = CELL_KINDS_SHIFT - CELL_SLOT_BITS;
 const CELL_VIEW_HIGH = 1 << 28;
 
+/** In the place of the kinds of a cell: all it gets is one built-in function, of locked ones. */
+export const LOCKED_FUNCTION = 0;
+
 /** What is known of a module cell besides its slot. */
 export interface CellFacts {
 	/** Whether it reads as `undefined` while it is empty, like a `var` does. */
@@ -1426,7 +1429,7 @@ export interface CellFacts {
 	readonly settled?: boolean | undefined;
 	/** Whether no code can read it before its only declaration gave it a value. */
 	readonly filled?: boolean | undefined;
-	/** The `Type` bits of what it gets, without the `undefined` of an empty one. */
+	/** The `Type` bits of what it gets, without the `undefined` of an empty one, or `LOCKED_FUNCTION`. */
 	readonly kinds?: number | undefined;
 	/** The `TypedArrayKind` of the array that its declaration most likely gives it. */
 	readonly view?: number | undefined;
@@ -1466,7 +1469,16 @@ export function isFilledCell(cell: number): boolean {
 /** The `Type` bits of what a read of the cell gives. */
 export function cellKinds(cell: number): number {
 	const kinds = ANY & ~(cellBits(cell) >> CELL_KINDS_SHIFT);
-	return cell < 0 && !isFilledCell(cell) ? kinds | Type.undefined : kinds;
+	const held = kinds === LOCKED_FUNCTION ? Type.object : kinds;
+	return cell < 0 && !isFilledCell(cell) ? held | Type.undefined : held;
+}
+
+/** Whether a read of the cell that doesn't throw always gives the same locked built-in function. */
+export function isLockedCell(cell: number): boolean {
+	return (
+		(ANY & ~(cellBits(cell) >> CELL_KINDS_SHIFT)) === LOCKED_FUNCTION &&
+		(cell >= 0 || isFilledCell(cell))
+	);
 }
 
 /** The `TypedArrayKind` of the array that the cell most likely holds, or -1. */
@@ -1476,13 +1488,23 @@ export function cellView(cell: number): number {
 	return (low | ((bits & CELL_VIEW_HIGH) === 0 ? 0 : 1 << CELL_VIEW_LOW_BITS)) - 1;
 }
 
+/** The flag of a captured variable that only ever holds one built-in function, of locked ones. */
+const CAPTURED_LOCKED_FUNCTION = ANY + 1;
+/** One more than any mask that `captureKindMask` makes. */
+export const CAPTURE_MASKS = 2 * CAPTURED_LOCKED_FUNCTION;
+
 /** Encodes the kinds the maker can store, with zero reserved for an unrestricted read. */
-export function captureKindMask(kinds: number): number {
-	return kinds === 0 ? 0 : ANY & ~kinds;
+export function captureKindMask(kinds: number, isLocked = false): number {
+	if (kinds === 0) return 0;
+	return (ANY & ~kinds) | (isLocked ? CAPTURED_LOCKED_FUNCTION : 0);
 }
 
 export function captureKinds(excluded: number): number {
 	return ANY & ~excluded;
+}
+
+export function capturesLockedFunction(excluded: number): boolean {
+	return (excluded & CAPTURED_LOCKED_FUNCTION) !== 0;
 }
 
 /** A settled cell whose value, where a read gives one, is that of its declaration. */
