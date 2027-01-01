@@ -637,11 +637,22 @@ export function reuseAvailableValues(rewriting: Rewriting): ReadonlyArray<number
 		}
 		if (isImmediateTest(index)) return;
 		const fact = known(key, block, callsHelper(op) ? 0 : memory);
-		// The text of `typeof` stays where it is needed, often an error path alone: a
-		// comparison with it asks for the kind and leaves the earlier one without a use.
-		const isApart = op === Op.TypeOf && factHome[fact] !== block;
+		// An error path that repeats the `typeof` of a check makes its own text, as the
+		// check asks for the kind alone.
+		const isApart =
+			fact !== 0 &&
+			op === Op.TypeOf &&
+			factHome[fact] !== block &&
+			!isTextRead(factValue[fact]!);
 		if (fact !== 0 && !isApart) rewriting.replace(index, factValue[fact]!);
 		else learn(key, index, homeOf(analysis, index, block));
+	};
+	/** Whether something still reads the text of a `typeof` once its comparisons ask for a kind. */
+	const isTextRead = (value: number): boolean => {
+		const { userStart, users } = analysis.uses;
+		for (let at = userStart[value]!; at < userStart[value + 1]!; at++)
+			if (graph.op[users[at]!] === ir.op[users[at]!]) return true;
+		return false;
 	};
 	/**
 	 * A comparison with null, undefined or a boolean is one compare that its branch
