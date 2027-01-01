@@ -1,4 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -22,7 +29,10 @@ function harness(mode: string) {
 	return {
 		driver,
 		edit() {
-			writeFileSync(revision, "export const localRevision = 1;\n");
+			// A request that is still being answered would read the file empty halfway a write.
+			const edited = `${revision}.edited`;
+			writeFileSync(edited, "export const localRevision = 1;\n");
+			renameSync(edited, revision);
 		},
 		async close() {
 			try {
