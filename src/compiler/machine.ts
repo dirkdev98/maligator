@@ -411,6 +411,8 @@ export interface Machine<Relocation = unknown> {
 	): void;
 	/** The `bits` bits of `a` from bit `from` on, which end at the highest one at most. */
 	extractBits32(to: General, a: General, from: number, bits: number): void;
+	/** As `extractBits32`, with the bits of `above` too, which are all above the field. Clobbers TAG. */
+	placeBits32(to: General, a: General, from: number, bits: number, above: number): void;
 	/** `a ^ (b >>> by | b << 64 - by)`. Clobbers TAG, which may be `b`. */
 	xorRotated64(to: General, a: General, b: General, by: number): void;
 	/** `to` is not `b`. */

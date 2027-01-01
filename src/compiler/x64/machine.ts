@@ -816,6 +816,11 @@ export class X64Machine implements Machine<X64Relocation> {
 		if (from + bits < 32) this.#asm.aluImm("and", 32, to, (2 ** bits - 1) | 0);
 	}
 
+	placeBits32(to: number, a: number, from: number, bits: number, above: number): void {
+		this.extractBits32(to, a, from, bits);
+		this.logical32Immediate("or", to, to, above);
+	}
+
 	xorRotated64(to: number, a: number, b: number, by: number): void {
 		this.move64(TAG, b);
 		this.#asm.shift("ror", 64, TAG, by);

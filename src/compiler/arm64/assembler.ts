@@ -527,6 +527,13 @@ export function ubfxW(d: Register, n: Register, lsb: number, width: number): num
 	return (0x53000000 | field | (register(n) << 5) | register(d)) >>> 0;
 }
 
+/** BFXIL w<d>, w<n>, #lsb, #width, which keeps the bits of w<d> above the field. */
+export function bfxilW(d: Register, n: Register, lsb: number, width: number): number {
+	if (!(lsb >= 0 && width >= 1 && lsb + width <= 32)) fail(`bfxil ${lsb} ${width}`);
+	const field = (lsb << 16) | ((lsb + width - 1) << 10);
+	return (0x33000000 | field | (register(n) << 5) | register(d)) >>> 0;
+}
+
 /** EXTR w<d>, w<n>, w<m>, #shift, which is a ROR where both sources are one register. */
 export function extrW(d: Register, n: Register, m: Register, shift: number): number {
 	unsigned(shift, 5, "extr shift");

@@ -1350,11 +1350,13 @@ interface Fold {
 	readonly shift: number;
 	readonly shifted: number;
 	readonly kind: Shift;
-	/** By 1 to 31. */
+	/** By 1 to 31, or 0 when it only takes `bits`. */
 	readonly by: number;
 	readonly other: number;
 	/** How many of the lowest bits it takes, when the other operand is a mask of those. */
 	readonly bits: number | undefined;
+	/** The bits that it puts above those. */
+	readonly above?: number;
 }
 
 /**
@@ -1386,6 +1388,38 @@ function foldShifts(
 		folds.set(reader, { shift, shifted: ir.a[shift]!, kind, by, other, bits });
 	}
 	return folds;
+}
+
+/**
+ * Adds to `folds` each `|` of a literal and a field of an integer that is handed on to it, as in
+ * the index `256 | (x >> 8 & 255)` of one of several tables in a row. It takes the field itself.
+ */
+function foldFields(
+	ir: FamilyIr,
+	folds: ReadonlyMap<number, Fold>,
+	handed: ReadonlyMap<number, number>,
+): ReadonlyMap<number, Fold> {
+	const all = new Map(folds);
+	const literal = (value: number) =>
+		ir.op[value] === Op.Number ? ir.constants[ir.a[value]!]! : undefined;
+	for (const [field, reader] of handed) {
+		if (ir.op[field] !== Op.BitAnd || ir.op[reader] !== Op.BitOr) continue;
+		const other = ir.a[reader] === field ? ir.b[reader]! : ir.a[reader]!;
+		const above = literal(other);
+		const fold = folds.get(field);
+		const [a, b] = [ir.a[field]!, ir.b[field]!];
+		const shifted = fold?.shifted ?? (literal(b) === undefined ? b : a);
+		const bits =
+			fold === undefined ? Math.log2((literal(b) ?? literal(a) ?? 0) + 1) : fold.bits;
+		if (above === undefined || bits === undefined || literal(shifted) !== undefined)
+			continue;
+		if (!Number.isInteger(bits) || bits < 1 || bits > 15) continue;
+		if (!Number.isInteger(above) || above % 2 ** bits !== 0) continue;
+		if (above <= 0 || above > 0xffff) continue;
+		const { kind, by } = fold ?? { kind: "right", by: 0 };
+		all.set(reader, { shift: field, shifted, kind, by, other, bits, above });
+	}
+	return all;
 }
 
 /** Whether a call of `push` or `pop` has the one form that needs no call. */
@@ -1761,11 +1795,15 @@ function planVersions(
 	const inFrame =
 		mode === "spill-only" || mode === "narrow-spill-only" || mode === "loop-homes";
 	const shifts = inFrame ? undefined : handedOn(body, integers, hazards);
-	const folds = shifts === undefined ? undefined : foldShifts(ir, body, shifts);
+	const shiftFolds = shifts === undefined ? undefined : foldShifts(ir, body, shifts);
 	const handed =
-		folds === undefined || folds.size === 0
+		shiftFolds === undefined || shiftFolds.size === 0
 			? shifts
-			: handedOn(body, integers, hazards, folds);
+			: handedOn(body, integers, hazards, shiftFolds);
+	const folds =
+		shiftFolds === undefined || handed === undefined
+			? shiftFolds
+			: foldFields(ir, shiftFolds, handed);
 	const chains =
 		handed === undefined || handed.size === 0
 			? undefined
@@ -5945,9 +5983,10 @@ function encode<Relocation>(
 		// The encoder knows less past a label, so one that nothing jumps to isn't bound.
 		const helps = !int32OperandsInline(ir, [a, b], kindsHere, current.integers);
 		if (fold !== undefined) {
-			const { kind, by, bits } = fold;
+			const { kind, by, bits, above } = fold;
 			const from = readInt(b, T0);
-			if (bits !== undefined) asm.extractBits32(dest, from, by, bits);
+			if (above !== undefined) asm.placeBits32(dest, from, by, bits!, above);
+			else if (bits !== undefined) asm.extractBits32(dest, from, by, bits);
 			else {
 				const other = readInt(a, from === T0 ? T1 : T0);
 				asm.logicalShifted32(LOGICAL[op]!, dest, other, from, kind, by);
@@ -11614,7 +11653,7 @@ function encode<Relocation>(
 		(effectsOf(ir, index, versionFacts) & OBSERVABLE) === 0;
 	/** Whether the operation that alone reads a shift does that itself. */
 	const isFolded = (index: number): boolean => {
-		if (SHIFTS[ir.op[index]!] === undefined) return false;
+		if (SHIFTS[ir.op[index]!] === undefined && ir.op[index] !== Op.BitAnd) return false;
 		const { userStart, users } = analysis.uses;
 		return current.folds!.get(users[userStart[index]!]!)?.shift === index;
 	};

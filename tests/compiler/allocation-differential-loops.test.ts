@@ -1313,6 +1313,49 @@ return output`,
 		);
 	}, 360_000);
 
+	test("a field of an integer goes below the bits of a literal, and joins those that it meets", () => {
+		const fields = [
+			"x & 255",
+			"(x >> 8) & 255",
+			"(x >>> 24) & 127",
+			"255 & x",
+			"x & 0",
+			"(x ^ y) & 15",
+			"x & y & 255",
+			"(y & x & 1023) & 127",
+		];
+		const literals = [256, 768, 16, 15, 1, 4096 + 7, 65280, 65536, -256, 0, -1, 2.5];
+		const all = fields.flatMap((field) => [
+			...literals.map((literal) => `${literal} | (${field})`),
+			`(${field}) | 512`,
+			`256 | (${field}) | y`,
+			`y | (x | (1024 | (${field})))`,
+		]);
+		return agreeWithNodeInBothRootModes(
+			`
+const n = +process.argv[2]
+function fill(out, words) {
+  let sum = 0
+  for (let i = 0; i < words.length; i++) {
+    let x = words[i]
+    const y = words[i ^ 1]
+    ${all.map((each, index) => `out[${index}] = ${each}; sum = (sum + out[${index}]) | 0`).join("\n    ")}
+    x = 256 | (x & 255); sum = (sum ^ x) | 0
+    x = (x >> 4) & 15; x = 32 | (x & 7); sum = (sum + x) | 0
+    words[i] = sum
+  }
+}
+const out = new Int32Array(${all.length}), words = new Int32Array(8)
+words.set([3, -7, 0x12345678, -1, 2 ** 31 - 1, -(2 ** 31), 255, 65535])
+for (let k = 0; k < n; k++) { fill(out, words); console.log(out.join(), words.join()) }`,
+			[["5"]],
+			[["5"]],
+			stress,
+			undefined,
+			true,
+		);
+	}, 360_000);
+
 	test.each(["^", "|", "&"])(
 		"a run of %s has all its operands, whichever is read first",
 		(operator) => {

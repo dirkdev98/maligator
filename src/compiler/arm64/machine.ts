@@ -66,6 +66,7 @@ import {
 	cmpW,
 	cmpWImm,
 	Cond,
+	bfxilW,
 	csel,
 	cset,
 	csnegW,
@@ -924,6 +925,14 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 
 	extractBits32(to: General, a: General, from: number, bits: number): void {
 		this.emit(ubfxW(to, a, from, bits));
+	}
+
+	placeBits32(to: General, a: General, from: number, bits: number, above: number): void {
+		// The bits above it don't wait for `a`, so the result is there one step after that.
+		const at = to === a ? TAG : to;
+		this.constant32(at, above);
+		this.emit(bfxilW(at, a, from, bits));
+		if (at !== to) this.move32(to, at);
 	}
 
 	xorRotated64(to: General, a: General, b: General, by: number): void {

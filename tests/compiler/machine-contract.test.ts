@@ -663,6 +663,18 @@ function contract(target: Target) {
 					(u32(x) >> BigInt(at)) & ((1n << BigInt(bits)) - 1n),
 					(m) => m.extractBits32(to, from, at, bits),
 				);
+			for (const [at, bits, above] of [
+				[0, 8, 0x300],
+				[8, 8, 0xff00],
+				[31, 1, 2],
+				[17, 15, 0x8000],
+			] as const)
+				unary(
+					`placeBits32 ${at} ${bits} ${above}`,
+					((u32(x) >> BigInt(at)) & ((1n << BigInt(bits)) - 1n)) | BigInt(above),
+					(m) => m.placeBits32(to, from, at, bits, above),
+					[tag],
+				);
 			for (const mask of [1, 0xff, 0xff00, ~7, 0xf0f0f0f0, 0x8000_0001, 0x1234_5678]) {
 				const by = BigInt(mask);
 				for (const [op, value] of [
