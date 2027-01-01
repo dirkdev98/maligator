@@ -356,7 +356,11 @@ static inline bool mal_object_overflow_may_hold(const MalObject *object, MalValu
         mal_object_public_overflow_may_hold(object, key);
 }
 
-/** Builtins with internal state that answer for no name of their own outside their MalObject storage. */
+/**
+ * Builtins with internal state that answer for no name of their own outside their MalObject
+ * storage. The state of a Node stream isn't one: its fields can hold placeholders, which only
+ * the general lookup resolves.
+ */
 #define MAL_OBJECT_BUILTIN_STORAGE_TYPES \
     (UINT64_C(1) << MAL_HEAP_MAP_OBJECT | UINT64_C(1) << MAL_HEAP_SET_OBJECT | \
      UINT64_C(1) << MAL_HEAP_WEAK_MAP_OBJECT | UINT64_C(1) << MAL_HEAP_WEAK_SET_OBJECT | \
@@ -373,7 +377,7 @@ static inline bool mal_object_overflow_may_hold(const MalObject *object, MalValu
      UINT64_C(1) << MAL_HEAP_URL_PATTERN_OBJECT | UINT64_C(1) << MAL_HEAP_URL_OBJECT | \
      UINT64_C(1) << MAL_HEAP_URL_SEARCH_PARAMS_OBJECT | UINT64_C(1) << MAL_HEAP_URL_SEARCH_PARAMS_ITERATOR_OBJECT | \
      UINT64_C(1) << MAL_HEAP_EVENT_TARGET_OBJECT | UINT64_C(1) << MAL_HEAP_READABLE_STREAM_OBJECT | \
-     UINT64_C(1) << MAL_HEAP_NODE_ZLIB_OBJECT | UINT64_C(1) << MAL_HEAP_NODE_STREAM_STATE_OBJECT | \
+     UINT64_C(1) << MAL_HEAP_NODE_ZLIB_OBJECT | \
      UINT64_C(1) << MAL_HEAP_NODE_SQLITE_DATABASE_OBJECT | UINT64_C(1) << MAL_HEAP_NODE_SQLITE_STATEMENT_OBJECT | \
      UINT64_C(1) << MAL_HEAP_NODE_SQLITE_ITERATOR_OBJECT | UINT64_C(1) << MAL_HEAP_NODE_SQLITE_SESSION_OBJECT | \
      UINT64_C(1) << MAL_HEAP_NODE_SQLITE_TAG_STORE_OBJECT | UINT64_C(1) << MAL_HEAP_NODE_FS_FILE_HANDLE_OBJECT)

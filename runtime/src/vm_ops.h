@@ -2995,7 +2995,7 @@ static inline bool mal_vm_private_try_store(
  */
 static inline bool mal_ic_internal_state_receiver(MalHeapType type) {
     return type == MAL_HEAP_GENERATOR_OBJECT || type == MAL_HEAP_FFI_HANDLE_OBJECT ||
-        mal_object_is_builtin_storage(type);
+        type == MAL_HEAP_NODE_STREAM_STATE_OBJECT || mal_object_is_builtin_storage(type);
 }
 
 /** Receivers whose own properties and prototype follow ordinary object semantics. */

@@ -1476,6 +1476,7 @@ static bool mal_object_set_receiver_cacheable(const MalObject *object, MalKey ke
     return (key.kind == MAL_KEY_STRING ||
             (key.kind == MAL_KEY_SYMBOL && mal_value_to_symbol(key.value)->shape_resident)) &&
         (object->header.type == MAL_HEAP_OBJECT ||
+         object->header.type == MAL_HEAP_NODE_STREAM_STATE_OBJECT ||
          mal_object_is_builtin_storage(object->header.type)) &&
         !mal_object_is_observed(object) && object->extensible &&
         !mal_object_has_public_overflow(object);
