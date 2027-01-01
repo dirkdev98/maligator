@@ -533,6 +533,7 @@ const KEEP_SLOTS = runtime("keepSlots");
 const VACANT_OBJECT = "_mal_poc_vacant_object";
 const INSTANCE_OF = runtime("instanceOf");
 const REQUIRE_DESTRUCTURABLE = runtime("requireDestructurable");
+const TEMPLATE_LENGTH = runtime("templateLength");
 const HAS_PROPERTY = runtime("hasProperty");
 const ENUMERATED_READ = runtime("enumeratedRead");
 const COPY_CONTEXT = runtime("copyContext");
@@ -920,6 +921,25 @@ function onlyComparesUnit(
 	return users
 		.subarray(userStart[index], userStart[index + 1])
 		.every((use) => ir.op[use] === Op.UnitEq || ir.op[use] === Op.UnitNe);
+}
+
+/**
+ * Whether the length of a template so far is only checked against the limit. It may leave out
+ * the few units of a Number then, since joining the parts counts them all.
+ */
+function onlyChecksLength(
+	ir: FamilyIr,
+	index: number,
+	{ userStart, users }: UseIndex,
+): boolean {
+	return users
+		.subarray(userStart[index], userStart[index + 1])
+		.every(
+			(use) =>
+				ir.op[use] === Op.Runtime &&
+				ir.a[use] === TEMPLATE_LENGTH &&
+				ir.operands[ir.b[use]!] === index,
+		);
 }
 
 /** Whether a string only names something, such as the module cells that get assigned. */
@@ -11775,7 +11795,8 @@ function encode<Relocation>(
 				}
 				if (
 					name === "templateLength" &&
-					boxedKindsHere(ir.operands[b + 1]!) === Type.string
+					(boxedKindsHere(ir.operands[b + 1]!) === Type.string ||
+						onlyChecksLength(ir, index, analysis.uses))
 				) {
 					const slow = asm.label();
 					const done = asm.label();
@@ -11783,8 +11804,15 @@ function encode<Relocation>(
 					if (ir.op[part] === Op.String) {
 						asm.constant32(T0, ir.names[ir.a[part]!]!.length);
 					} else {
-						asm.payload(T0, readBoxed(part, T1));
+						const from = readBoxed(part, T1);
+						const counted = asm.label();
+						if (boxedKindsHere(part) !== Type.string) {
+							asm.constant32(T0, 0);
+							asm.branchClass(from, STRING_CLASS, false, counted);
+						}
+						asm.payload(T0, from);
 						asm.load32(T0, T0, STRING_LENGTH_OFFSET);
+						asm.bind(counted);
 					}
 					// All lengths are nonnegative. Signed overflow picks up the
 					// original RangeError before any following substitution runs.
