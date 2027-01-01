@@ -571,6 +571,17 @@ test.each([
 	expect(testedOnce(ofFields(body))).toEqual([]);
 });
 
+test.each([
+	["an element or something else", "sum ^= given[row] ?? 1"],
+	["a field or nothing", "sum ^= given?.size"],
+])("a loop takes what is %s for a Number before it calculates", (_, body) => {
+	const { ir } = planUse({ "main.js": overRows(body) });
+	const guessed = Array.from(ir.op.keys()).filter(
+		(index) => ir.op[index] === Op.GuessNumber && ir.op[ir.a[index]!] === Op.Phi,
+	);
+	expect(guessed).toHaveLength(1);
+});
+
 /** Per Array that a guard in `use` looks at: whether it may have holes. */
 function takesHoles(
 	source: string,
