@@ -240,16 +240,8 @@ instruction, so a branch ends its alternation, iteration or match in one step.
 
 `find_byte` looks for the first byte in or outside a class. On AArch64 it tests sixteen
 bytes at a time with a table lookup, and elsewhere one by one. The runtime uses it for the
-patterns it matches without the backtracker as well.
-
-# Single-position searches
-
-`Regex::rejects_search_latin1` and `rejects_search_utf16` tell the runtime that a
-sticky search, or a search of a pattern anchored with `^` outside multiline mode,
-cannot match without running the matcher. Such a search tries only one position:
-the anchored pattern fails outright past the start, and otherwise the pattern's
-entry check decides on the first two characters. The UTF-16 form reads surrogate
-pairs as one character in Unicode mode, as the matcher does.
+patterns it matches without the backtracker as well, and `find_unit` does the same for
+UTF-16 units, where one bit stands for every unit past a byte.
 
 # Loop state undo entries
 

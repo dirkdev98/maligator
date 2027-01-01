@@ -1,4 +1,4 @@
-use super::units::unit_of;
+use super::units::Kinds;
 use alloc::{boxed::Box, vec::Vec};
 use regress::ir::{AnchorType, Node, Quantifier};
 
@@ -48,7 +48,7 @@ impl Part {
 }
 
 fn letter(node: &Node) -> Option<Letter> {
-    let set = unit_of(node)?;
+    let set = Kinds::NONE.unit_of(node)?;
     let first = set.bytes().next()?;
     let last = set.bytes().last()?;
     match set.bytes().count() {

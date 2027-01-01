@@ -1,4 +1,4 @@
-//! A backtracking matcher for text whose code units are single bytes.
+//! A backtracking matcher over the code units of a text, single bytes or UTF-16.
 //!
 //! The program is made from the validated syntax and knows for each place in it which two units
 //! can come next. So an alternative that can't match is never tried, a repetition stops only
@@ -7,16 +7,23 @@
 //! in a table. Most patterns run from their start to their end without going back at all.
 
 use alloc::{boxed::Box, vec, vec::Vec};
+use core::cell::Cell;
 use core::mem::MaybeUninit;
-use regress::find_byte;
 use regress::ir::{walk, AnchorType, Node, Quantifier};
+use regress::{find_byte, find_unit};
 
 use super::FAST_CAPTURE_SLOTS;
 
 /// The place of the end of the text in a set, and that of the start where a set tells what
 /// comes before a position.
 const EDGE: usize = 256;
-const PLACES: usize = EDGE + 1;
+/// The places of units past a byte. A pattern tells few kinds of those apart.
+const WIDE: usize = EDGE + 1;
+const KINDS: usize = 7;
+const PLACES: usize = WIDE + KINDS;
+/// The place of a surrogate in a pattern about code points, which stands for everything past
+/// the units. A set has it when it may have any of that.
+const SURROGATE: usize = PLACES - 1;
 const MAX_OPS: usize = 2048;
 const MAX_DEPTH: usize = 64;
 /// The prefixes that one place in the program tells apart.
@@ -28,14 +35,14 @@ const SHORT_RUN: usize = 16;
 /// The most bytes that stop a repetition for which that search pays.
 const SPARSE: u32 = 64;
 
-/// Bytes, with `EDGE` as one more member.
+/// Places of units, and `EDGE`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Set([u64; 5]);
 
 impl Set {
     const NONE: Self = Self([0; 5]);
-    const BYTES: Self = Self([u64::MAX, u64::MAX, u64::MAX, u64::MAX, 0]);
-    const ALL: Self = Self([u64::MAX, u64::MAX, u64::MAX, u64::MAX, 1]);
+    const UNITS: Self = Self([u64::MAX, u64::MAX, u64::MAX, u64::MAX, 0xfe]);
+    const ALL: Self = Self([u64::MAX, u64::MAX, u64::MAX, u64::MAX, 0xff]);
     const ONLY_EDGE: Self = Self([0, 0, 0, 0, 1]);
 
     fn range(mut self, first: u32, last: u32) -> Self {
@@ -73,249 +80,391 @@ impl Set {
         (0..=255u8).filter(move |&byte| self.has(byte.into()))
     }
 
+    /// The bytes for `find_byte`.
     fn bits(&self) -> [u8; 32] {
         core::array::from_fn(|at| (self.0[at / 8] >> (at % 8 * 8)) as u8)
     }
 }
 
-/// The bytes of a part that is a single unit and nothing else.
-pub(super) fn unit_of(node: &Node) -> Option<Set> {
-    Some(match node {
-        Node::Char { c } => Set::NONE.range(*c, *c),
-        Node::CharSet(points) => points
-            .iter()
-            .fold(Set::NONE, |set, &point| set.range(point, point)),
-        Node::MatchAny => Set::BYTES,
-        Node::MatchAnyExceptLineTerminator => {
-            Set::BYTES.without(Set::NONE.range(10, 10).range(13, 13))
-        }
-        Node::Bracket(bracket) => {
-            let set = bracket
-                .ranges()
-                .take_while(|&(first, _)| first <= 255)
-                .fold(Set::NONE, |set, (first, last)| set.range(first, last));
-            if bracket.invert {
-                Set::BYTES.without(set)
-            } else {
-                set
-            }
-        }
-        Node::Alt(left, right) => unit_of(left)?.or(unit_of(right)?),
-        _ => return None,
-    })
+/// The places of the units past a byte.
+pub(super) struct Kinds {
+    /// The first unit of each stretch of one kind, with its place. Empty for byte text.
+    starts: Vec<(u16, u16)>,
+    /// A unit of each kind. Those that the pattern has no use for are like the first.
+    samples: [u32; KINDS],
+    /// The pattern is about code points, and `SURROGATE` takes the last place.
+    unicode: bool,
 }
 
-/// The bytes of a part that always takes exactly one unit, with what it asserts about it.
-fn set_of(node: &Node) -> Option<Set> {
-    Some(match node {
-        Node::Alt(left, right) => set_of(left)?.or(set_of(right)?),
-        Node::Cat(nodes) => {
-            let (atom, tests) = nodes.split_last()?;
-            let mut set = set_of(atom)?;
-            for test in tests {
-                let Node::LookaroundAssertion {
-                    backwards: false, ..
-                } = test
-                else {
-                    return None;
-                };
-                set = set.and(edge_test(test)?);
-            }
-            set
-        }
-        _ => unit_of(node)?,
-    })
-}
-
-/// What has to come next for a part that takes nothing and looks one unit ahead at most.
-fn next_test(node: &Node) -> Option<Set> {
-    Some(match node {
-        Node::Empty => Set::ALL,
-        Node::Anchor {
-            anchor_type: AnchorType::EndOfLine,
-            multiline,
-        } => line_edge(*multiline),
-        Node::Alt(left, right) => next_test(left)?.or(next_test(right)?),
-        Node::Cat(nodes) => nodes
-            .iter()
-            .try_fold(Set::ALL, |set, node| Some(set.and(next_test(node)?)))?,
-        Node::LookaroundAssertion {
-            backwards: false, ..
-        } => edge_test(node)?,
-        _ => return None,
-    })
-}
-
-fn line_edge(multiline: bool) -> Set {
-    if multiline {
-        Set::ONLY_EDGE.range(10, 10).range(13, 13)
-    } else {
-        Set::ONLY_EDGE
-    }
-}
-
-/// An assertion that one unit next to the position decides.
-fn edge_test(node: &Node) -> Option<Set> {
-    let Node::LookaroundAssertion {
-        negate,
-        backwards,
-        contents,
-        start_group,
-        end_group,
-    } = node
-    else {
-        return None;
+impl Kinds {
+    /// The last code point is only in sets that leave out a few units.
+    pub(super) const NONE: Self = Self {
+        starts: Vec::new(),
+        samples: [0x10_ffff; KINDS],
+        unicode: false,
     };
-    if start_group != end_group {
-        return None;
-    }
-    fn side(node: &Node, backwards: bool) -> Option<Set> {
-        // The syntax holds the body of a lookbehind back to front.
-        let unit = if backwards {
-            unit_of(node)
-        } else {
-            set_of(node)
-        };
-        if unit.is_some() {
-            return unit;
+
+    /// None for a pattern that tells too many kinds apart.
+    pub(super) fn of(node: &Node, unicode: bool) -> Option<Self> {
+        let mut starts = vec![(256u16, 0u16)];
+        let mut count = 1;
+        walk(false, false, node, &mut |node, _| match node {
+            Node::Char { c } => cut(&mut starts, &mut count, &[(*c, *c)]),
+            Node::CharSet(points) => {
+                for &point in points {
+                    cut(&mut starts, &mut count, &[(point, point)]);
+                }
+            }
+            Node::Bracket(bracket) => {
+                let wide = bracket.ranges().filter(|&(_, last)| last > 255);
+                cut(&mut starts, &mut count, &wide.collect::<Vec<_>>());
+            }
+            Node::MatchAnyExceptLineTerminator
+            | Node::Anchor {
+                multiline: true, ..
+            } => cut(&mut starts, &mut count, &LINE_ENDS[2..]),
+            Node::WordBoundary {
+                unicode_icase: true,
+                ..
+            } => cut(&mut starts, &mut count, &FOLDED_LETTERS),
+            _ => {}
+        });
+        if count > MAX_CUTS {
+            return None;
         }
-        match node {
-            Node::Alt(left, right) => Some(side(left, backwards)?.or(side(right, backwards)?)),
-            Node::Cat(nodes) if nodes.len() == 1 => side(&nodes[0], backwards),
-            Node::Anchor {
-                anchor_type: AnchorType::StartOfLine,
-                multiline,
-            } if backwards => Some(line_edge(*multiline)),
-            _ if backwards => None,
-            _ => next_test(node),
+        let mut samples = Vec::new();
+        let mut places = vec![None; count];
+        for (first, kind) in &mut starts {
+            let place = *places[usize::from(*kind)].get_or_insert_with(|| {
+                samples.push(u32::from(*first));
+                WIDE + samples.len() - 1
+            });
+            *kind = place as u16;
+        }
+        starts.dedup_by_key(|start| start.1);
+        (samples.len() <= KINDS - usize::from(unicode)).then(|| Self {
+            starts,
+            unicode,
+            samples: core::array::from_fn(|at| *samples.get(at).unwrap_or(&samples[0])),
+        })
+    }
+
+    fn set(&self, ranges: impl IntoIterator<Item = (u32, u32)>) -> Set {
+        let mut set = Set::NONE;
+        let mut add = |place: usize, is: bool| set.0[4] |= u64::from(is) << (place % 64);
+        let mut low = Set::NONE;
+        for (first, last) in ranges {
+            if first <= 255 {
+                low = low.range(first, last);
+            }
+            if last > 255 {
+                for (at, sample) in self.samples.iter().enumerate() {
+                    if !self.unicode || WIDE + at != SURROGATE {
+                        add(WIDE + at, (first..=last).contains(sample));
+                    }
+                }
+                if self.unicode {
+                    add(
+                        SURROGATE,
+                        last > 0xffff || first <= 0xdfff && last >= 0xd800,
+                    );
+                }
+            }
+        }
+        set.or(low)
+    }
+
+    /// Everything in `all` but `set`. That may still have a code point past the units.
+    fn except(&self, all: Set, set: Set) -> Set {
+        let mut left = all.without(set);
+        left.0[4] |= u64::from(self.unicode) << (SURROGATE % 64);
+        left
+    }
+}
+
+const LINE_ENDS: [(u32, u32); 3] = [(10, 10), (13, 13), (0x2028, 0x2029)];
+/// What folds to a letter that `\w` has.
+const FOLDED_LETTERS: [(u32, u32); 2] = [(0x17f, 0x17f), (0x212a, 0x212a)];
+/// The kinds to keep apart before those that came to nothing are dropped.
+const MAX_CUTS: usize = 64;
+
+/// Gives the units in `ranges`, which are in order, kinds of their own.
+fn cut(starts: &mut Vec<(u16, u16)>, count: &mut usize, ranges: &[(u32, u32)]) {
+    if *count > MAX_CUTS || ranges.iter().all(|&(_, last)| last <= 255) {
+        return;
+    }
+    let mut renamed = vec![None; *count];
+    let mut made = Vec::with_capacity(starts.len() + 2 * ranges.len());
+    let mut ranges = ranges.iter().copied().peekable();
+    for (index, &(first, kind)) in starts.iter().enumerate() {
+        let end = starts
+            .get(index + 1)
+            .map_or(0x1_0000, |next| u32::from(next.0));
+        let mut at = u32::from(first);
+        while at < end {
+            while ranges.next_if(|&(_, last)| last < at).is_some() {}
+            let (to, kind) = match ranges.peek() {
+                Some(&(first, last)) if first <= at => {
+                    let own = *renamed[usize::from(kind)].get_or_insert_with(|| {
+                        *count += 1;
+                        *count as u16 - 1
+                    });
+                    (last + 1, own)
+                }
+                Some(&(first, _)) => (first, kind),
+                None => (end, kind),
+            };
+            made.push((at as u16, kind));
+            at = to.min(end);
         }
     }
-    let set = side(contents, *backwards)?;
-    Some(if *negate { Set::ALL.without(set) } else { set })
+    *starts = made;
 }
 
 /// What a position sees: the unit before it, the next one and the one after that.
 type Window = [Set; 3];
 
-/// Goes on from windows of which that many units are taken, where `node` looks at nothing else.
-fn see(node: &Node, from: Vec<(Window, usize)>) -> Option<Vec<(Window, usize)>> {
-    let narrow = |mut from: Vec<(Window, usize)>, side: usize, set: Set, taken: usize| {
-        for (window, at) in &mut from {
-            let seen = window.get_mut(*at + side)?;
-            *seen = seen.and(set);
-            *at += taken;
-        }
-        Some(from)
-    };
-    let mut made = if let Some(set) = set_of(node) {
-        narrow(from, 1, set, 1)?
-    } else if let Some(set) = next_test(node) {
-        narrow(from, 1, set, 0)?
-    } else {
-        match node {
-            Node::Cat(nodes) => nodes.iter().try_fold(from, |from, node| see(node, from))?,
-            Node::Alt(left, right) => {
-                let mut made = see(left, from.clone())?;
-                made.extend(see(right, from)?);
-                made
-            }
-            Node::Anchor {
-                anchor_type: AnchorType::StartOfLine,
-                multiline,
-            } => narrow(from, 0, line_edge(*multiline), 0)?,
-            Node::WordBoundary { invert, .. } => {
-                let word = Set::NONE
-                    .range(48, 57)
-                    .range(65, 90)
-                    .range(95, 95)
-                    .range(97, 122);
-                let other = Set::ALL.without(word);
-                let (one, two) = if *invert {
-                    (word, other)
+impl Kinds {
+    /// The units of a part that is a single one and nothing else.
+    pub(super) fn unit_of(&self, node: &Node) -> Option<Set> {
+        Some(match node {
+            Node::Char { c } => self.set([(*c, *c)]),
+            Node::CharSet(points) => self.set(points.iter().map(|&point| (point, point))),
+            Node::MatchAny => Set::UNITS,
+            Node::MatchAnyExceptLineTerminator => self.except(Set::UNITS, self.set(LINE_ENDS)),
+            Node::Bracket(bracket) => {
+                let set = self.set(bracket.ranges());
+                if bracket.invert {
+                    self.except(Set::UNITS, set)
                 } else {
-                    (other, word)
-                };
-                let mut made = narrow(narrow(from.clone(), 0, word, 0)?, 1, one, 0)?;
-                made.extend(narrow(narrow(from, 0, other, 0)?, 1, two, 0)?);
-                made
+                    set
+                }
             }
-            Node::LookaroundAssertion {
-                backwards: true, ..
-            } => narrow(from, 0, edge_test(node)?, 0)?,
+            Node::Alt(left, right) => self.unit_of(left)?.or(self.unit_of(right)?),
             _ => return None,
-        }
-    };
-    made.retain(|(window, _)| window.iter().all(|set| !set.is_empty()));
-    (made.len() <= MAX_PREFIXES).then_some(made)
-}
+        })
+    }
 
-/// The windows in which a part that takes nothing holds, or doesn't hold for `true`.
-fn window_test(node: &Node) -> Option<(Vec<Window>, bool)> {
-    let everywhere = vec![([Set::ALL; 3], 0)];
-    let (made, negate) = match node {
-        Node::LookaroundAssertion {
+    /// The units of a part that always takes exactly one, with what it asserts about it.
+    fn set_of(&self, node: &Node) -> Option<Set> {
+        Some(match node {
+            Node::Alt(left, right) => self.set_of(left)?.or(self.set_of(right)?),
+            Node::Cat(nodes) => {
+                let (atom, tests) = nodes.split_last()?;
+                let mut set = self.set_of(atom)?;
+                for test in tests {
+                    let Node::LookaroundAssertion {
+                        backwards: false, ..
+                    } = test
+                    else {
+                        return None;
+                    };
+                    set = set.and(self.edge_test(test)?);
+                }
+                set
+            }
+            _ => self.unit_of(node)?,
+        })
+    }
+
+    /// What has to come next for a part that takes nothing and looks one unit ahead at most.
+    fn next_test(&self, node: &Node) -> Option<Set> {
+        Some(match node {
+            Node::Empty => Set::ALL,
+            Node::Anchor {
+                anchor_type: AnchorType::EndOfLine,
+                multiline,
+            } => self.line_edge(*multiline),
+            Node::Alt(left, right) => self.next_test(left)?.or(self.next_test(right)?),
+            Node::Cat(nodes) => nodes
+                .iter()
+                .try_fold(Set::ALL, |set, node| Some(set.and(self.next_test(node)?)))?,
+            Node::LookaroundAssertion {
+                backwards: false, ..
+            } => self.edge_test(node)?,
+            _ => return None,
+        })
+    }
+
+    fn line_edge(&self, multiline: bool) -> Set {
+        if multiline {
+            Set::ONLY_EDGE.or(self.set(LINE_ENDS))
+        } else {
+            Set::ONLY_EDGE
+        }
+    }
+
+    /// An assertion that one unit next to the position decides.
+    fn edge_test(&self, node: &Node) -> Option<Set> {
+        let Node::LookaroundAssertion {
             negate,
-            backwards: false,
+            backwards,
             contents,
             start_group,
             end_group,
-        } if start_group == end_group => (see(contents, everywhere)?, *negate),
-        _ => {
-            let made = see(node, everywhere)?;
-            if made.iter().any(|&(_, taken)| taken != 0) {
-                return None;
-            }
-            (made, false)
+        } = node
+        else {
+            return None;
+        };
+        if start_group != end_group {
+            return None;
         }
-    };
-    Some((made.into_iter().map(|(window, _)| window).collect(), negate))
-}
+        let set = self.side(contents, *backwards)?;
+        Some(if *negate {
+            self.except(Set::ALL, set)
+        } else {
+            set
+        })
+    }
 
-/// A part that is a single unit, unless the position sees one of the windows.
-fn guarded_unit(node: &Node) -> Option<(Set, Vec<Window>)> {
-    if let Some(set) = set_of(node) {
-        return Some((set, Vec::new()));
+    fn side(&self, node: &Node, backwards: bool) -> Option<Set> {
+        // The syntax holds the body of a lookbehind back to front.
+        let unit = if backwards {
+            self.unit_of(node)
+        } else {
+            self.set_of(node)
+        };
+        if unit.is_some() {
+            return unit;
+        }
+        match node {
+            Node::Alt(left, right) => {
+                Some(self.side(left, backwards)?.or(self.side(right, backwards)?))
+            }
+            Node::Cat(nodes) if nodes.len() == 1 => self.side(&nodes[0], backwards),
+            Node::Anchor {
+                anchor_type: AnchorType::StartOfLine,
+                multiline,
+            } if backwards => Some(self.line_edge(*multiline)),
+            _ if backwards => None,
+            _ => self.next_test(node),
+        }
     }
-    let Node::Cat(nodes) = node else {
-        return None;
-    };
-    let [test, unit] = nodes.as_slice() else {
-        return None;
-    };
-    match window_test(test)? {
-        (windows, true) => Some((set_of(unit)?, windows)),
-        _ => None,
-    }
-}
 
-/// The units that `node` can start with, and whether it can take none at all.
-fn heads(node: &Node) -> (Set, bool) {
-    if let Some(set) = set_of(node) {
-        return (set, false);
-    }
-    match node {
-        Node::Cat(nodes) => {
-            let mut all = Set::NONE;
-            for node in nodes {
-                let (set, empty) = heads(node);
-                all = all.or(set);
-                if !empty {
-                    return (all, false);
+    /// Goes on from windows of which that many units are taken, where `node` looks at nothing else.
+    fn see(&self, node: &Node, from: Vec<(Window, usize)>) -> Option<Vec<(Window, usize)>> {
+        let narrow = |mut from: Vec<(Window, usize)>, side: usize, set: Set, taken: usize| {
+            for (window, at) in &mut from {
+                let seen = window.get_mut(*at + side)?;
+                *seen = seen.and(set);
+                *at += taken;
+            }
+            Some(from)
+        };
+        let mut made = if let Some(set) = self.set_of(node) {
+            narrow(from, 1, set, 1)?
+        } else if let Some(set) = self.next_test(node) {
+            narrow(from, 1, set, 0)?
+        } else {
+            match node {
+                Node::Cat(nodes) => nodes
+                    .iter()
+                    .try_fold(from, |from, node| self.see(node, from))?,
+                Node::Alt(left, right) => {
+                    let mut made = self.see(left, from.clone())?;
+                    made.extend(self.see(right, from)?);
+                    made
                 }
+                Node::Anchor {
+                    anchor_type: AnchorType::StartOfLine,
+                    multiline,
+                } => narrow(from, 0, self.line_edge(*multiline), 0)?,
+                Node::WordBoundary {
+                    invert,
+                    unicode_icase,
+                } => {
+                    let mut word = self.set([(48, 57), (65, 90), (95, 95), (97, 122)]);
+                    if *unicode_icase {
+                        word = word.or(self.set(FOLDED_LETTERS));
+                    }
+                    let other = Set::ALL.without(word);
+                    let (one, two) = if *invert {
+                        (word, other)
+                    } else {
+                        (other, word)
+                    };
+                    let mut made = narrow(narrow(from.clone(), 0, word, 0)?, 1, one, 0)?;
+                    made.extend(narrow(narrow(from, 0, other, 0)?, 1, two, 0)?);
+                    made
+                }
+                Node::LookaroundAssertion {
+                    backwards: true, ..
+                } => narrow(from, 0, self.edge_test(node)?, 0)?,
+                _ => return None,
             }
-            (all, true)
+        };
+        made.retain(|(window, _)| window.iter().all(|set| !set.is_empty()));
+        (made.len() <= MAX_PREFIXES).then_some(made)
+    }
+
+    /// The windows in which a part that takes nothing holds, or doesn't hold for `true`.
+    fn window_test(&self, node: &Node) -> Option<(Vec<Window>, bool)> {
+        let everywhere = vec![([Set::ALL; 3], 0)];
+        let (made, negate) = match node {
+            Node::LookaroundAssertion {
+                negate,
+                backwards: false,
+                contents,
+                start_group,
+                end_group,
+            } if start_group == end_group => (self.see(contents, everywhere)?, *negate),
+            _ => {
+                let made = self.see(node, everywhere)?;
+                if made.iter().any(|&(_, taken)| taken != 0) {
+                    return None;
+                }
+                (made, false)
+            }
+        };
+        Some((made.into_iter().map(|(window, _)| window).collect(), negate))
+    }
+
+    /// A part that is a single unit, unless the position sees one of the windows.
+    fn guarded_unit(&self, node: &Node) -> Option<(Set, Vec<Window>)> {
+        if let Some(set) = self.set_of(node) {
+            return Some((set, Vec::new()));
         }
-        Node::Alt(left, right) => {
-            let (left, right) = (heads(left), heads(right));
-            (left.0.or(right.0), left.1 || right.1)
+        let Node::Cat(nodes) = node else {
+            return None;
+        };
+        let [test, unit] = nodes.as_slice() else {
+            return None;
+        };
+        match self.window_test(test)? {
+            (windows, true) => Some((self.set_of(unit)?, windows)),
+            _ => None,
         }
-        Node::CaptureGroup { contents, .. } => heads(contents),
-        Node::Loop { loopee, quant, .. } => {
-            let (set, empty) = heads(loopee);
-            (set, empty || quant.min == 0)
+    }
+
+    /// The units that `node` can start with, and whether it can take none at all.
+    fn heads(&self, node: &Node) -> (Set, bool) {
+        if let Some(set) = self.set_of(node) {
+            return (set, false);
         }
-        Node::BackRef { .. } => (Set::BYTES, true),
-        _ => (Set::NONE, true),
+        match node {
+            Node::Cat(nodes) => {
+                let mut all = Set::NONE;
+                for node in nodes {
+                    let (set, empty) = self.heads(node);
+                    all = all.or(set);
+                    if !empty {
+                        return (all, false);
+                    }
+                }
+                (all, true)
+            }
+            Node::Alt(left, right) => {
+                let (left, right) = (self.heads(left), self.heads(right));
+                (left.0.or(right.0), left.1 || right.1)
+            }
+            Node::CaptureGroup { contents, .. } => self.heads(contents),
+            Node::Loop { loopee, quant, .. } => {
+                let (set, empty) = self.heads(loopee);
+                (set, empty || quant.min == 0)
+            }
+            Node::BackRef { .. } => (Set::UNITS, true),
+            _ => (Set::NONE, true),
+        }
     }
 }
 
@@ -672,6 +821,10 @@ impl Places {
 /// Everything that a search reads is in one block, so that it only has to load where that is.
 pub(super) struct Program {
     code: Box<[u64]>,
+    /// Those of UTF-16 text, and none in a program for byte text.
+    kinds: Box<[(u16, u16)]>,
+    /// The pattern is about code points, and a surrogate is for the general engine.
+    unicode: bool,
     /// The first operation.
     entry: usize,
     behind: Box<[Box<[Bits]>]>,
@@ -708,6 +861,7 @@ fn mask(at: usize, count: usize) -> u16 {
 }
 
 struct Builder {
+    kinds: Kinds,
     ops: Vec<Op>,
     known: Vec<Known>,
     /// From the start of the block, so that a place in it is one in the program.
@@ -789,8 +943,8 @@ impl Builder {
         for (index, set) in sets.iter().enumerate() {
             let from = table + index * PLACES;
             for (index, &word) in set.0.iter().enumerate() {
-                let cells =
-                    &mut self.tables[from + 64 * index..][..if index == 4 { 1 } else { 64 }];
+                let cells = &mut self.tables[from + 64 * index..]
+                    [..if index == 4 { 1 + KINDS } else { 64 }];
                 if word == u64::MAX {
                     cells.iter_mut().for_each(|cell| *cell |= 1 << bit);
                 } else {
@@ -802,6 +956,29 @@ impl Builder {
                 }
             }
         }
+    }
+
+    fn is_wide(&self) -> bool {
+        !self.kinds.starts.is_empty()
+    }
+
+    /// The places that a text can have.
+    fn places(&self) -> usize {
+        if self.is_wide() {
+            PLACES
+        } else {
+            WIDE
+        }
+    }
+
+    /// The members of `set` for a search in blocks. That takes a unit past a byte for the last
+    /// byte and stops at it in any case, as the kind of it may matter.
+    fn blocks(&self, set: Set) -> [u8; 32] {
+        let mut bits = set.bits();
+        if self.is_wide() {
+            bits[31] |= 0x80;
+        }
+        bits
     }
 
     fn windows(&mut self, windows: &[Window]) -> Option<Bits> {
@@ -831,10 +1008,10 @@ impl Builder {
 
     fn unit(&mut self, set: Set, then: Then) -> Option<Then> {
         let ahead = then.ahead.after(set);
-        let op = if set.count() == 1 {
-            Op::Byte((0..=255u8).find(|&byte| set.has(usize::from(byte)))?)
-        } else {
-            Op::Unit(self.set_bits(set)?)
+        let only = set.bytes().next().filter(|_| set.count() == 1);
+        let op = match only {
+            Some(byte) => Op::Byte(byte),
+            None => Op::Unit(self.set_bits(set)?),
         };
         self.before(op, set, &then, ahead)
     }
@@ -889,17 +1066,17 @@ impl Builder {
     }
 
     fn part(&mut self, node: &Node, then: Then) -> Option<Then> {
-        if let Some(set) = set_of(node) {
+        if let Some(set) = self.kinds.set_of(node) {
             return self.unit(set, then);
         }
-        if let Some(set) = next_test(node) {
+        if let Some(set) = self.kinds.next_test(node) {
             if set == Set::ALL {
                 return Some(then);
             }
             let ahead = then.ahead.clone().narrow(set);
             return self.before(Op::Next, set, &then, ahead);
         }
-        if let Some((windows, negate)) = window_test(node) {
+        if let Some((windows, negate)) = self.kinds.window_test(node) {
             return if windows.is_empty() {
                 if negate {
                     Some(then)
@@ -1015,15 +1192,16 @@ impl Builder {
         }
         let nodes = match node {
             Node::Cat(nodes) => nodes.as_slice(),
+            Node::Empty => &[],
             _ => core::slice::from_ref(node),
         };
-        if nodes.is_empty() || nodes.len() > MAX_BEHIND {
+        if nodes.len() > MAX_BEHIND {
             return None;
         }
         let units = nodes
             .iter()
             .rev()
-            .map(|node| self.set_bits(unit_of(node)?))
+            .map(|node| self.set_bits(self.kinds.unit_of(node)?))
             .collect::<Option<Box<[Bits]>>>()?;
         self.behind.push(units);
         Some(())
@@ -1103,7 +1281,7 @@ impl Builder {
         if quant.max == Some(0) {
             return Some(then);
         }
-        if let Some((set, refused)) = guarded_unit(body) {
+        if let Some((set, refused)) = self.kinds.guarded_unit(body) {
             return self.run(set, &refused, quant, then);
         }
         let clear = (!groups.is_empty()).then(|| Op::Clear {
@@ -1113,7 +1291,7 @@ impl Builder {
         if quant.min > 8 || quant.max.is_some_and(|max| max - quant.min > 8) {
             return None;
         }
-        let (starts, empty) = heads(body);
+        let (starts, empty) = self.kinds.heads(body);
         let mark = if empty { Some(self.slot()?) } else { None };
         let pass = |this: &mut Self, then: Then, first: bool, optional: bool| {
             let mark = mark.filter(|_| optional);
@@ -1190,7 +1368,7 @@ impl Builder {
         } else {
             Ahead(vec![(set, set)])
         };
-        let outside = Set::BYTES.without(set);
+        let outside = Set::UNITS.without(set);
         let op = if keeps && min == 0 && max == 1 && refused.is_empty() {
             Op::Maybe
         } else if keeps
@@ -1233,7 +1411,7 @@ impl Builder {
                 unit: 1 << unit,
                 refused: mask(unit + 1, refused.len()),
                 next: mask(from, ways),
-                stops: stops.bits(),
+                stops: self.blocks(stops),
                 sparse: (stops.count() <= SPARSE && refused.is_empty()).into(),
                 min,
                 max,
@@ -1335,7 +1513,7 @@ impl Builder {
                 }
             }
         }
-        let (classes, places) = classes(&sets)?;
+        let (classes, places) = classes(&sets, self.places())?;
         let mut steps = Vec::new();
         let mut choices: Vec<Choice> = Vec::new();
         let last = self.ops.len() as u16 - 1;
@@ -1426,11 +1604,11 @@ impl Builder {
 }
 
 /// Numbers what the sets tell apart. Gives the class of each place, and a place of each class.
-fn classes(sets: &[Set]) -> Option<([u8; PLACES], Vec<usize>)> {
+fn classes(sets: &[Set], all: usize) -> Option<([u8; PLACES], Vec<usize>)> {
     let mut classes = [0u8; PLACES];
-    let mut count = vec![PLACES];
+    let mut count = vec![all];
     for set in sets {
-        let members = || (0..PLACES).filter(|&place| set.has(place));
+        let members = || (0..all).filter(|&place| set.has(place));
         let mut inside = vec![0; count.len()];
         for place in members() {
             inside[usize::from(classes[place])] += 1;
@@ -1451,7 +1629,7 @@ fn classes(sets: &[Set]) -> Option<([u8; PLACES], Vec<usize>)> {
         }
     }
     let mut places = vec![0; count.len()];
-    for (place, &class) in classes.iter().enumerate() {
+    for (place, &class) in classes[..all].iter().enumerate() {
         places[usize::from(class)] = place;
     }
     Some((classes, places))
@@ -1470,17 +1648,19 @@ fn is_anchored(node: &Node) -> bool {
     }
 }
 
-/// The repetition without an end that every match opens with.
-fn leading_set(node: &Node) -> Option<Set> {
-    match node {
-        Node::Cat(nodes) => leading_set(nodes.first()?),
-        Node::CaptureGroup { contents, .. } => leading_set(contents),
-        Node::Loop {
-            loopee,
-            quant: Quantifier { max: None, .. },
-            ..
-        } => set_of(loopee),
-        _ => None,
+impl Kinds {
+    /// The repetition without an end that every match opens with.
+    fn leading_set(&self, node: &Node) -> Option<Set> {
+        match node {
+            Node::Cat(nodes) => self.leading_set(nodes.first()?),
+            Node::CaptureGroup { contents, .. } => self.leading_set(contents),
+            Node::Loop {
+                loopee,
+                quant: Quantifier { max: None, .. },
+                ..
+            } => self.set_of(loopee),
+            _ => None,
+        }
     }
 }
 
@@ -1508,7 +1688,7 @@ fn ending(node: &Node) -> Vec<u8> {
 
 impl Program {
     /// None for a pattern with a part that only the general engine knows.
-    pub(super) fn compile(node: &Node) -> Option<Self> {
+    pub(super) fn compile(node: &Node, kinds: Kinds, unicode: bool) -> Option<Self> {
         let mut groups = 0;
         walk(false, false, node, &mut |node, _| {
             groups += usize::from(matches!(node, Node::CaptureGroup { .. }));
@@ -1517,6 +1697,7 @@ impl Program {
             return None;
         }
         let mut made = Builder {
+            kinds,
             ops: Vec::new(),
             known: Vec::new(),
             tables: vec![0; 4 * place::TABLES],
@@ -1559,7 +1740,7 @@ impl Program {
             mask: mask(at, entry.ahead.0.len()),
         };
         let first = entry.ahead.first();
-        let leading = match leading_set(node) {
+        let leading = match made.kinds.leading_set(node) {
             Some(set) if !made.refers => made.set_bits(set)?,
             _ => Bits::default(),
         };
@@ -1569,7 +1750,7 @@ impl Program {
         code.push(tag::FAIL.into());
         code.push(place::of_bits(start) | place::of_bits(leading) << 32);
         code.push((!first.has(EDGE) && first.count() <= 128).into());
-        append(&mut code, &first.bits());
+        append(&mut code, &made.blocks(first));
         append(&mut code, &made.tables[4 * place::TABLES..]);
         let ops = code.len();
         code.resize(ops + made.ops.len(), 0);
@@ -1599,6 +1780,8 @@ impl Program {
         }
         Some(Self {
             code: code.into(),
+            kinds: made.kinds.starts.into(),
+            unicode,
             entry: ops,
             behind: made.behind.into(),
             groups,
@@ -1716,9 +1899,86 @@ impl Points {
     }
 }
 
-#[inline(never)]
-fn find(stops: &[u8; 32], text: &[u8]) -> Option<usize> {
-    find_byte(stops, true, text)
+/// A code unit of a text.
+pub(super) trait Unit: Copy + PartialEq + From<u8> {
+    /// What a search needs to place a unit past a byte.
+    type Wide<'a>: Copy;
+
+    /// A search in blocks finds only units that it looks for.
+    const EXACT: bool;
+
+    fn wide<'a>(past: &'a Past<'a>) -> Self::Wide<'a>;
+
+    fn place(self, wide: Self::Wide<'_>) -> usize;
+
+    /// The first unit that is in `stops`, which `Builder::blocks` made.
+    fn find(stops: &[u8; 32], text: &[Self]) -> Option<usize>;
+}
+
+impl Unit for u8 {
+    type Wide<'a> = ();
+
+    const EXACT: bool = true;
+
+    #[inline(always)]
+    fn wide<'a>(_: &'a Past<'a>) {}
+
+    #[inline(always)]
+    fn place(self, (): ()) -> usize {
+        self.into()
+    }
+
+    /// Out of line, as its loop over blocks takes more registers than a search has left.
+    #[inline(never)]
+    fn find(stops: &[u8; 32], text: &[Self]) -> Option<usize> {
+        find_byte(stops, true, text)
+    }
+}
+
+impl Unit for u16 {
+    type Wide<'a> = &'a Past<'a>;
+
+    const EXACT: bool = false;
+
+    #[inline(always)]
+    fn wide<'a>(past: &'a Past<'a>) -> &'a Past<'a> {
+        past
+    }
+
+    #[inline(always)]
+    fn place(self, past: &Past<'_>) -> usize {
+        if self < 256 {
+            self.into()
+        } else {
+            past.place(self)
+        }
+    }
+
+    #[inline(never)]
+    fn find(stops: &[u8; 32], text: &[Self]) -> Option<usize> {
+        find_unit(stops, text)
+    }
+}
+
+/// The units past a byte, as a program tells them apart.
+pub(super) struct Past<'a> {
+    kinds: &'a [(u16, u16)],
+    /// The program is about code points, for which a surrogate isn't a character.
+    unicode: bool,
+    /// The search met a surrogate there, so what it found means nothing.
+    strange: Cell<bool>,
+}
+
+impl Past<'_> {
+    #[inline(never)]
+    fn place(&self, unit: u16) -> usize {
+        if self.unicode && matches!(unit, 0xd800..=0xdfff) {
+            self.strange.set(true);
+            return SURROGATE;
+        }
+        let after = self.kinds.partition_point(|&(first, _)| first <= unit);
+        self.kinds[after - 1].1.into()
+    }
 }
 
 /// An entry of a table of the program that the builder has filled.
@@ -1733,15 +1993,16 @@ unsafe fn made<T: Copy>(list: &[T], at: usize) -> T {
 }
 
 #[derive(Clone, Copy)]
-struct Search<'a> {
+struct Search<'a, U: Unit> {
     code: &'a [u64],
-    text: &'a [u8],
+    text: &'a [U],
+    wide: U::Wide<'a>,
 }
 
-impl<'a> Search<'a> {
+impl<'a, U: Unit> Search<'a, U> {
     #[inline(always)]
     fn next(self, at: usize) -> usize {
-        self.text.get(at).map_or(EDGE, |&byte| usize::from(byte))
+        self.text.get(at).map_or(EDGE, |unit| unit.place(self.wide))
     }
 
     #[inline(always)]
@@ -1842,23 +2103,32 @@ impl<'a> Search<'a> {
     fn run_end(self, repeat: &Repeat, mut at: usize, limit: usize) -> usize {
         let table = usize::from(repeat.table);
         let care = repeat.unit | repeat.refused;
-        let blocks = if repeat.sparse != 0 {
+        let mut blocks = if repeat.sparse != 0 {
             limit.min(at + SHORT_RUN)
         } else {
             limit
         };
-        while at < blocks {
-            // SAFETY: the limit is at most the length of the text.
-            let cell = self.entry(table, usize::from(unsafe { made(self.text, at) }));
-            if cell & care != repeat.unit && !self.takes(repeat, cell, at) {
+        loop {
+            while at < blocks {
+                // SAFETY: the limit is at most the length of the text.
+                let cell = self.entry(table, unsafe { made(self.text, at) }.place(self.wide));
+                if cell & care != repeat.unit && !self.takes(repeat, cell, at) {
+                    return at;
+                }
+                at += 1;
+            }
+            if at == limit {
                 return at;
             }
-            at += 1;
+            match U::find(&repeat.stops, &self.text[at..limit]) {
+                Some(length) => at += length,
+                None => return limit,
+            }
+            if U::EXACT {
+                return at;
+            }
+            blocks = at + 1;
         }
-        if at == limit {
-            return at;
-        }
-        find(&repeat.stops, &self.text[at..limit]).map_or(limit, |length| at + length)
     }
 
     /// The first place from `at` where a lazy repetition can stop.
@@ -1874,7 +2144,7 @@ impl<'a> Search<'a> {
         loop {
             while at < blocks {
                 // SAFETY: the limit is at most the length of the text.
-                let cell = self.entry(table, usize::from(unsafe { made(self.text, at) }));
+                let cell = self.entry(table, unsafe { made(self.text, at) }.place(self.wide));
                 if cell & care != repeat.unit {
                     if self.leaves(repeat, cell, at) {
                         return Some(at);
@@ -1889,7 +2159,7 @@ impl<'a> Search<'a> {
                 let cell = self.entry(table, self.next(at));
                 return self.leaves(repeat, cell, at).then_some(at);
             }
-            at += find(&repeat.stops, &self.text[at..limit]).unwrap_or(limit - at);
+            at += U::find(&repeat.stops, &self.text[at..limit]).unwrap_or(limit - at);
             blocks = limit.min(at + 2);
         }
     }
@@ -1927,7 +2197,7 @@ impl<'a> Search<'a> {
                 units
                     .iter()
                     .zip(text)
-                    .all(|(bits, &byte)| self.is(*bits, byte.into()))
+                    .all(|(bits, unit)| self.is(*bits, unit.place(self.wide)))
             })
         })
     }
@@ -1942,7 +2212,7 @@ impl<'a> Search<'a> {
             }
             if self.word(place::HAS_STARTS) != 0 {
                 // SAFETY: the bits of the first units are there.
-                at += find(unsafe { self.item(place::STARTS, 0) }, &self.text[at..])?;
+                at += U::find(unsafe { self.item(place::STARTS, 0) }, &self.text[at..])?;
             }
         }
         Some(at)
@@ -2012,7 +2282,7 @@ impl<'a> Search<'a> {
                 } else {
                     match op as u8 {
                         tag::BYTE => {
-                            let is = self.text.get(at) == Some(&((op >> 8) as u8));
+                            let is = self.text.get(at) == Some(&U::from((op >> 8) as u8));
                             at += 1;
                             is
                         }
@@ -2024,7 +2294,10 @@ impl<'a> Search<'a> {
                             };
                             let is = self.text.get(at..).is_some_and(|text| {
                                 text.len() >= word.len()
-                                    && word.iter().zip(text).all(|(a, b)| a == b)
+                                    && word
+                                        .iter()
+                                        .zip(text)
+                                        .all(|(&byte, &unit)| U::from(byte) == unit)
                             });
                             at += word.len();
                             is
@@ -2072,8 +2345,8 @@ impl<'a> Search<'a> {
                         tag::TAKE => {
                             let least = at + usize::from(small!());
                             let (table, unit) = (usize::from(middle!()), large!() as u16);
-                            while let Some(&byte) = self.text.get(at) {
-                                if self.entry(table, byte.into()) & unit == 0 {
+                            while let Some(next) = self.text.get(at) {
+                                if self.entry(table, next.place(self.wide)) & unit == 0 {
                                     break;
                                 }
                                 at += 1;
@@ -2086,7 +2359,8 @@ impl<'a> Search<'a> {
                             let (table, unit) = (usize::from(middle!()), large!() as u16);
                             // SAFETY: the limit is at most the length of the text.
                             while at < limit
-                                && self.entry(table, usize::from(unsafe { made(self.text, at) }))
+                                && self
+                                    .entry(table, unsafe { made(self.text, at) }.place(self.wide))
                                     & unit
                                     != 0
                             {
@@ -2310,52 +2584,72 @@ impl Rows<'_> {
 
 impl Program {
     /// The number of groups of the first match from `start`, with their places in `slots`, or 0.
-    /// `slots` past them hold nothing a caller may read.
+    /// `slots` past them hold nothing a caller may read. None when it takes the general engine.
     #[inline]
-    pub(super) fn search(
+    pub(super) fn search<U: Unit>(
         &self,
-        text: &[u8],
+        text: &[U],
         start: usize,
         only_start: bool,
         slots: &mut [i32; FAST_CAPTURE_SLOTS],
-    ) -> i32 {
+    ) -> Option<i32> {
+        let past = self.past();
+        let search = self.in_text(text, &past);
         // Most searches of one place end at its first two units, which takes no frame.
-        if (self.anchored || only_start) && !self.can_start(text, start) {
-            return 0;
-        }
-        self.find(text, start, only_start, slots, None)
+        let groups = if (self.anchored || only_start) && !self.can_start(search, start) {
+            0
+        } else {
+            self.find(search, start, only_start, slots, None)
+        };
+        (!past.strange.get()).then_some(groups)
     }
 
     #[inline(always)]
-    fn in_text<'a>(&'a self, text: &'a [u8]) -> Search<'a> {
+    fn past(&self) -> Past<'_> {
+        Past {
+            kinds: &self.kinds,
+            unicode: self.unicode,
+            strange: Cell::new(false),
+        }
+    }
+
+    #[inline(always)]
+    fn in_text<'a, U: Unit>(&'a self, text: &'a [U], past: &'a Past<'a>) -> Search<'a, U> {
         Search {
             code: &self.code,
             text,
+            wide: U::wide(past),
         }
     }
 
     /// Whether a match can start at `at`, as far as its first two units tell.
     #[inline(always)]
-    fn can_start(&self, text: &[u8], at: usize) -> bool {
-        let search = self.in_text(text);
+    fn can_start<U: Unit>(&self, search: Search<'_, U>, at: usize) -> bool {
         (at == 0 || !self.anchored) && search.open(search.bits(search.word(place::START)), at) != 0
     }
 
     /// The first match from `at`, which the caller has looked at when it is the only place. With
     /// `rows` all matches, as long as there is room, and then the result means nothing.
     #[inline(never)]
-    fn find(
+    fn find<U: Unit>(
         &self,
-        text: &[u8],
+        search: Search<'_, U>,
         mut at: usize,
         only_start: bool,
         slots: &mut [i32; FAST_CAPTURE_SLOTS],
         mut rows: Option<&mut Rows>,
     ) -> i32 {
-        let search = self.in_text(text);
+        let text = search.text;
         let single = self.anchored || only_start;
         let groups = self.groups;
-        if self.tail.is_empty() || text.ends_with(&self.tail) {
+        let ends = || {
+            let (text, tail) = (text.iter().rev(), self.tail.iter().rev());
+            tail.clone()
+                .zip(text)
+                .filter(|&(&byte, &unit)| U::from(byte) == unit)
+                .count()
+        };
+        if self.tail.is_empty() || ends() == self.tail.len() {
             let mut inline = [const { MaybeUninit::<Point>::uninit() }; INLINE_POINTS];
             let mut spilled = Vec::new();
             let base: *mut Point = inline.as_mut_ptr().cast();
@@ -2388,13 +2682,19 @@ impl Program {
                     let Some(rows) = rows.as_deref_mut() else {
                         return groups as i32 + 1;
                     };
-                    at = end + usize::from(end == at);
+                    if end == at {
+                        // A step past one half of a pair.
+                        search.next(at);
+                        at += 1;
+                    } else {
+                        at = end;
+                    }
                     let room = rows.add(&slots[..2 * (groups + 1)]);
                     if !room || at > text.len() {
                         rows.next = at;
                         return 0;
                     }
-                    if single && !self.can_start(text, at) {
+                    if single && !self.can_start(search, at) {
                         break;
                     }
                     continue;
@@ -2424,10 +2724,11 @@ impl Program {
 
     /// Whether no part of `text` can start a match.
     pub(super) fn lacks_start(&self, text: &[u8]) -> bool {
-        let search = self.in_text(text);
+        let past = self.past();
+        let search = self.in_text(text, &past);
         // SAFETY: the bits of the first units are there.
         search.word(place::HAS_STARTS) != 0
-            && find(unsafe { search.item(place::STARTS, 0) }, text).is_none()
+            && u8::find(unsafe { search.item(place::STARTS, 0) }, text).is_none()
     }
 
     pub(super) fn groups(&self) -> i32 {
@@ -2436,14 +2737,16 @@ impl Program {
 
     /// Fills `rows` with the places of one match after the other. Returns how many slots it
     /// filled, where the next search starts, which is past the text when there is none, and how
-    /// often it searched.
-    pub(super) fn collect(
+    /// often it searched. None when it takes the general engine.
+    pub(super) fn collect<U: Unit>(
         &self,
-        text: &[u8],
+        text: &[U],
         start: usize,
         only_start: bool,
         rows: &mut [i32],
-    ) -> (usize, usize, usize) {
+    ) -> Option<(usize, usize, usize)> {
+        let past = self.past();
+        let search = self.in_text(text, &past);
         let mut slots = [0; FAST_CAPTURE_SLOTS];
         let mut rows = Rows {
             rows,
@@ -2452,14 +2755,14 @@ impl Program {
             searches: 0,
         };
         if rows.rows.len() >= 2 * (self.groups + 1) && start <= text.len() {
-            if (self.anchored || only_start) && !self.can_start(text, start) {
+            if (self.anchored || only_start) && !self.can_start(search, start) {
                 rows.next = text.len() + 1;
                 rows.searches = 1;
             } else {
-                self.find(text, start, only_start, &mut slots, Some(&mut rows));
+                self.find(search, start, only_start, &mut slots, Some(&mut rows));
             }
         }
-        (rows.filled, rows.next, rows.searches)
+        (!past.strange.get()).then_some((rows.filled, rows.next, rows.searches))
     }
 }
 
@@ -2515,6 +2818,15 @@ mod tests {
             r"\xb5",
             "[^k]",
             r"[\u0170-\u0180]",
+            r"[\u2000-\uffff]",
+            r"[^\u0100\u2028]",
+            r"\W",
+            r"\S",
+            r"\ud83d",
+            "\u{1f600}",
+            "[\u{1f600}a]",
+            "[^\u{1f600}]",
+            "[\u{1f601}b]",
         ])
     }
 
@@ -2578,77 +2890,112 @@ mod tests {
         made
     }
 
-    fn subject(random: &mut Random, long: bool) -> Vec<u8> {
+    fn subject(random: &mut Random, long: bool) -> Vec<u16> {
         let length = random.below(if long { 70 } else { 7 });
-        let letters: &[u8] = match random.below(3) {
-            _ if long => b"aaaaaaab-\n",
-            0 => b"aAbk\xc9\xe9\xb5\xffsS",
-            _ => b"abcab-x \n\xe9",
+        let letters = match random.below(5) {
+            0 if long => "aaaaaaa\u{100}-\n",
+            1..=4 if long => "aaaaaaab-\n",
+            0 => "aAbk\u{c9}\u{e9}\u{b5}\u{ff}sS",
+            1 => "ab \u{100}\u{178}\u{17f}\u{212a}\u{2028}\u{39c}\u{feff}\n",
+            2 => "ab-\u{1f600}\u{100}",
+            _ => "abcab-x \n\u{e9}",
         };
+        let letters: Vec<u16> = letters.encode_utf16().collect();
         (0..length)
             .map(|_| letters[random.below(letters.len())])
             .collect()
     }
 
     /// Collection, in batches that end with and without spare room, finds what searches find.
-    fn collection_agrees(source: &str, program: &Program, text: &[u8]) {
+    fn collection_agrees<U: Unit>(source: &str, program: &Program, text: &[U]) {
         let stride = 2 * program.groups() as usize;
         for sticky in [false, true] {
             let (mut expected, mut start) = (Vec::new(), 0);
             while start <= text.len() {
                 let mut slots = [77; FAST_CAPTURE_SLOTS];
-                if program.search(text, start, sticky, &mut slots) == 0 {
-                    break;
+                match program.search(text, start, sticky, &mut slots) {
+                    None => return,
+                    Some(0) => break,
+                    Some(_) => expected.extend_from_slice(&slots[..stride]),
                 }
-                expected.extend_from_slice(&slots[..stride]);
                 start = slots[1] as usize + usize::from(slots[0] == slots[1]);
             }
             for capacity in [stride, 3 * stride + 1, 200] {
                 let (mut found, mut start) = (Vec::new(), 0);
                 while start <= text.len() {
                     let mut rows = vec![77; capacity];
-                    let (filled, next, _) = program.collect(text, start, sticky, &mut rows);
+                    let Some((filled, next, _)) = program.collect(text, start, sticky, &mut rows)
+                    else {
+                        return;
+                    };
                     found.extend_from_slice(&rows[..filled]);
                     start = next;
                 }
-                assert_eq!(found, expected, "/{source}/ {text:?} {sticky} {capacity}");
+                assert_eq!(found, expected, "/{source}/ {sticky} {capacity}");
             }
         }
     }
 
-    /// Whether the program exists, after every search of every subject gave what the general
-    /// engine finds.
-    fn agrees(source: &str, flags: &str, subjects: &[Vec<u8>]) -> bool {
+    /// Every search of the text gives what the general engine finds in its UTF-16 form.
+    fn searches_agree<U: Unit>(
+        source: &str,
+        program: &Program,
+        re: &Regex,
+        text: &[U],
+        wide: &[u16],
+    ) {
+        let mut scratch = WideScratch::default();
+        let is = |at: usize, kind: u16| wide.get(at).is_some_and(|unit| unit & 0xfc00 == kind);
+        for start in 0..=text.len() {
+            if program.unicode && start > 0 && is(start - 1, 0xd800) && is(start, 0xdc00) {
+                continue;
+            }
+            for sticky in [false, true] {
+                let mut slots = [77; FAST_CAPTURE_SLOTS];
+                let Some(count) = program.search(text, start, sticky, &mut slots) else {
+                    assert!(
+                        program.unicode
+                            && (0..wide.len()).any(|at| is(at, 0xd800) || is(at, 0xdc00))
+                    );
+                    continue;
+                };
+                let mut expected = [-1; FAST_CAPTURE_SLOTS];
+                let found =
+                    re.search_utf16(wide, start, sticky, &mut scratch, 32768, &mut expected);
+                let groups = if found { re.group_count() + 1 } else { 0 };
+                let text = String::from_utf16_lossy(wide);
+                assert_eq!(count, groups as i32, "/{source}/ {text:?} {start} {sticky}");
+                assert_eq!(
+                    slots[..2 * groups],
+                    expected[..2 * groups],
+                    "/{source}/ {text:?} {start} {sticky}"
+                );
+            }
+        }
+    }
+
+    /// Whether the pattern has a program for each kind of text, after every search of every
+    /// subject gave what the general engine finds.
+    fn agrees(source: &str, flags: &str, subjects: &[Vec<u16>]) -> bool {
         let flags = Flags::from(flags);
         let parsed = Regex::parse(source.chars().map(u32::from), flags);
         let syntax = parsed.unwrap_or_else(|error| panic!("{source}: {error}"));
         let re = Regex::with_flags(source, flags).unwrap();
-        let Some(program) = Program::compile(&syntax.node) else {
-            return false;
-        };
-        let mut scratch = WideScratch::default();
+        let program = |kinds| Program::compile(&syntax.node, kinds, flags.unicode);
+        let bytes = program(Kinds::NONE);
+        let wide = Kinds::of(&syntax.node, flags.unicode).and_then(program);
         for text in subjects {
-            let wide: Vec<u16> = text.iter().copied().map(u16::from).collect();
-            collection_agrees(source, &program, text);
-            for start in 0..=text.len() {
-                for sticky in [false, true] {
-                    let mut slots = [77; FAST_CAPTURE_SLOTS];
-                    let count = program.search(text, start, sticky, &mut slots);
-                    let mut expected = [-1; FAST_CAPTURE_SLOTS];
-                    let found =
-                        re.search_utf16(&wide, start, sticky, &mut scratch, 32768, &mut expected);
-                    let groups = if found { re.group_count() + 1 } else { 0 };
-                    let text = text.escape_ascii().to_string();
-                    assert_eq!(count, groups as i32, "/{source}/ {text:?} {start} {sticky}");
-                    assert_eq!(
-                        slots[..2 * groups],
-                        expected[..2 * groups],
-                        "/{source}/ {text:?} {start} {sticky}"
-                    );
-                }
+            let narrow = text.iter().map(|&unit| u8::try_from(unit).ok());
+            if let (Some(program), Some(narrow)) = (&bytes, narrow.collect::<Option<Vec<_>>>()) {
+                collection_agrees(source, program, &narrow);
+                searches_agree(source, program, &re, &narrow, text);
+            }
+            if let Some(program) = &wide {
+                collection_agrees(source, program, text);
+                searches_agree(source, program, &re, text, text);
             }
         }
-        true
+        bytes.is_some() && wide.is_some()
     }
 
     #[test]
@@ -2661,7 +3008,7 @@ mod tests {
             (r"(?:x|.?^b.)cc", "", "bbabcc"),
         ] {
             assert!(
-                agrees(source, flags, &[text.as_bytes().to_vec()]),
+                agrees(source, flags, &[text.encode_utf16().collect()]),
                 "{source}"
             );
         }
@@ -2671,8 +3018,11 @@ mod tests {
     #[test]
     fn long_texts_agree_with_the_general_engine() {
         let mut random = Random(0x2545_f491_4f6c_dd1d);
-        let subjects =
-            [60, 110].map(|length| (0..length).map(|_| b"aaab-"[random.below(5)]).collect());
+        let subjects = [60, 110].map(|length| {
+            (0..length)
+                .map(|_| u16::from(b"aaab-"[random.below(5)]))
+                .collect()
+        });
         for source in [
             "(a|b)*",
             "(a|b)*-$",

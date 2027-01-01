@@ -335,7 +335,4 @@ pub struct CompiledRegex {
 
     // The switches, indexed by the instructions that carry them.
     pub switches: Vec<Switch>,
-
-    // The quick check of the program entry, for searches that try one position.
-    pub start_check: QuickCheckId,
 }

@@ -1191,8 +1191,8 @@ static void regexp_match_offsets_dispose(RegexpMatchOffsets *offsets) {
     if (offsets->pairs != offsets->inline_pairs) free(offsets->pairs);
 }
 
-// The backtracking engine, with its subject caches and retained scratch, for a
-// pattern without an allocation-free plan.
+// The backtracking engine, with its widened subject and retained scratch, for what the fast
+// entries decline.
 static __attribute__((noinline)) int32_t regexp_matcher_exec_general(
     MalVm *vm, MalRegExpObject *re, MalString *s, usize start, int32_t *caps, int32_t caps_cap
 ) {
@@ -1208,8 +1208,8 @@ static __attribute__((noinline)) int32_t regexp_matcher_exec_general(
             vm->heap.identity, vm->heap.epoch, caps, caps_cap, &execution_flags);
     } else {
         ngroups = engine->exec_utf16(
-            matcher, (const uint16_t *) subject.utf16_units, length, start, s,
-            vm->heap.identity, vm->heap.epoch, caps, caps_cap, &execution_flags);
+            matcher, (const uint16_t *) subject.utf16_units, length, start, caps, caps_cap,
+            &execution_flags);
     }
     if ((execution_flags & MAL_REGEXP_EXEC_FAST) == 0) {
         i64 scratch_delta = engine->scratch_delta(matcher);
@@ -1254,9 +1254,8 @@ static __attribute__((noinline)) int32_t regexp_matcher_exec_other(
 
 // Runs the object's matcher from `start`, at most the subject's length: the group count with
 // the captures in `caps`, 0 without a match, or -1 with a pending throw. Inlined
-// because a fast plan's whole match can cost less than another call frame. A fast
-// plan takes neither the subject's identity nor scratch accounting, so its entry
-// gets only the units and its hit enters the plan walk with one call.
+// because a whole match can cost less than another call frame. The fast entry takes
+// neither the subject's identity nor scratch accounting.
 static inline __attribute__((always_inline)) int32_t regexp_matcher_exec(
     MalVm *vm, MalRegExpObject *re, MalString *s, usize start, int32_t *caps, int32_t caps_cap
 ) {
@@ -3312,10 +3311,9 @@ static MalValue regexp_proto_split(MalVm *vm, MalValue this_value, const MalValu
     }
     MalValue limit_value = arg_count >= 2 ? args[1] : mal_value_new_undefined();
 
-    // A limit that is not already a Number could run user code mid-algorithm. Unicode
-    // patterns take no code-unit fast plan, so their forward search steps over whole
-    // surrogate pairs from a code point boundary, as the sticky splitter's
-    // AdvanceStringIndex does.
+    // A limit that is not already a Number could run user code mid-algorithm. The forward
+    // search of a Unicode pattern steps over whole surrogate pairs from a code point
+    // boundary, as the sticky splitter's AdvanceStringIndex does.
     MalRegExpObject *canonical;
     if (regexp_canonical_instance(vm, this_value, &canonical) &&
         (mal_value_is_undefined(limit_value) || mal_ops_is_number(limit_value))) {

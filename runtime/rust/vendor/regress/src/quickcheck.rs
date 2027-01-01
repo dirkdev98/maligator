@@ -195,32 +195,6 @@ impl QuickCheck {
         let mut rest = rest.iter();
         viable != 0 && self.admits_run(viable, || rest.next().map(|&c| u32::from(c)))
     }
-
-    /// Whether a match may start with the characters `first` and `second()`, where
-    /// None is the end of the subject. `second` is read only when needed, and runs
-    /// after them are not.
-    #[inline(always)]
-    pub(crate) fn admits_chars(
-        &self,
-        first: Option<u32>,
-        second: impl FnOnce() -> Option<u32>,
-    ) -> bool {
-        let first = match first {
-            Some(c) => self.first.of(c),
-            None => return self.first.end != 0,
-        };
-        if first & self.second_any != 0 {
-            return true;
-        }
-        if first == 0 {
-            return false;
-        }
-        let second = match second() {
-            Some(c) => self.second.of(c),
-            None => self.second.end,
-        };
-        first & second != 0
-    }
 }
 
 /// The branches a switch may choose between. A longer chain continues in the switch
@@ -1146,7 +1120,6 @@ pub(crate) fn annotate(re: &mut CompiledRegex) {
         (checks.len() - 1) as QuickCheckId
     };
 
-    re.start_check = add_check(Analyzer::new(re).prefixes(0, &mut Vec::new()));
     let mut switches = Vec::new();
     // The `Alt`s that an earlier one's switch has taken over and nothing else enters.
     let mut chained = vec![false; re.insns.len()];

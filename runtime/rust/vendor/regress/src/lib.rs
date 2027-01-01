@@ -163,7 +163,7 @@ compile_error!(
 extern crate alloc;
 
 pub use crate::api::*;
-pub use crate::bytesearch::find_byte;
+pub use crate::bytesearch::{find_byte, find_unit};
 
 #[macro_use]
 mod util;
