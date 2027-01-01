@@ -5701,7 +5701,7 @@
 0
 0
 
-09afffaad6fb.i:mal_array_object_new_with_length
+mal_array_object_new_with_length
 # Func Hash:
 378361066854827465
 # Num Counters:
@@ -5711,7 +5711,7 @@
 18503016
 356194
 
-09afffaad6fb.i:mal_array_object_new_with_length
+mal_array_object_new_with_length
 # Func Hash:
 9601733103709603273
 # Num Counters:
@@ -150188,7 +150188,7 @@ mal_array_object_new_shaped_from_values
 0
 0
 
-mal_array_object_new_with_length_slow
+31d747d17a2c.i:mal_array_object_new_with_length_slow
 # Func Hash:
 55128
 # Num Counters:

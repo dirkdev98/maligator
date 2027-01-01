@@ -831,7 +831,7 @@ MalArrayObject *mal_array_object_new_from_values_slow(
     return array;
 }
 
-MalArrayObject *mal_array_object_new_reserved(
+__attribute__((noinline)) MalArrayObject *mal_array_object_new_reserved(
     MalHeap *heap, MalObject *prototype, u32 capacity
 ) {
     const u32 inline_capacity = mal_array_object_inline_capacity_for(capacity);
@@ -950,7 +950,7 @@ MalArrayObject *mal_array_object_new_shaped_from_values(
 /** 512 KiB of elements: what a sparse `new Array(n)` may hold before its first store. */
 #define MAL_ARRAY_CREATE_RESERVE_MAX 65536u
 
-MalArrayObject *mal_array_object_new_with_length_slow(
+static MalArrayObject *mal_array_object_new_with_length_slow(
     MalHeap *heap, MalObject *prototype, u32 length
 ) {
     // Longer arrays are often sparse and grow on demand.
@@ -959,6 +959,16 @@ MalArrayObject *mal_array_object_new_with_length_slow(
         : mal_array_object_new(heap, prototype);
     mal_array_object_set_length(array, length);
     return array;
+}
+
+MalArrayObject *mal_array_object_new_with_length(MalHeap *heap, MalObject *prototype, u32 length) {
+#if !MAL_PERF_STATS
+    if (length <= 4) return mal_array_object_new_inline_values(heap, prototype, length, 4, nullptr);
+    if (length <= MAL_ARRAY_INLINE_CAPACITY_MAX) {
+        return mal_array_object_new_inline_values(heap, prototype, length, (length + 1) & ~1u, nullptr);
+    }
+#endif
+    return mal_array_object_new_with_length_slow(heap, prototype, length);
 }
 
 MalArrayObject *mal_array_object_try_new(MalHeap *heap, MalObject *prototype) {

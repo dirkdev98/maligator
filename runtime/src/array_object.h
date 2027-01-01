@@ -570,26 +570,11 @@ MalArrayObject *mal_array_object_new_shaped_from_values(
     u32 named_count, const MalValue *elements, u32 count
 );
 MalArrayObject *mal_array_object_try_new(MalHeap *heap, MalObject *prototype);
-MalArrayObject *mal_array_object_new_with_length_slow(
-    MalHeap *heap, MalObject *prototype, u32 length
-);
-
 /**
  * ArrayCreate(length) before any element exists. A bounded length is nearly always
- * filled next, so its elements are reserved at birth; a length that fits the cell
- * takes them there without a call, as an array literal does.
+ * filled next, so its elements are reserved at birth, in the cell when they fit it.
  */
-static inline __attribute__((always_inline)) MalArrayObject *mal_array_object_new_with_length(
-    MalHeap *heap, MalObject *prototype, u32 length
-) {
-#if !MAL_PERF_STATS
-    if (length <= 4) return mal_array_object_new_inline_values(heap, prototype, length, 4, nullptr);
-    if (length <= MAL_ARRAY_INLINE_CAPACITY_MAX) {
-        return mal_array_object_new_inline_values(heap, prototype, length, (length + 1) & ~1u, nullptr);
-    }
-#endif
-    return mal_array_object_new_with_length_slow(heap, prototype, length);
-}
+MalArrayObject *mal_array_object_new_with_length(MalHeap *heap, MalObject *prototype, u32 length);
 
 static inline u32 mal_array_object_length(const MalArrayObject *array) {
     return array->length;
