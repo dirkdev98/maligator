@@ -38,6 +38,9 @@ uint32_t mal_i18n_spike_roundtrip(uint32_t x);
 /* Offset east-of-UTC (ms) of the system zone at UTC instant epoch_ms. */
 int64_t mal_i18n_local_offset_ms(int64_t epoch_ms);
 
+/* The same offset, with the instants that share it: from *from up to *to. */
+int64_t mal_i18n_local_offset_span(int64_t epoch_ms, int64_t *from, int64_t *to);
+
 /* Map a local wall-clock (ms-since-epoch as if UTC) back to the UTC instant. */
 int64_t mal_i18n_utc_from_local_ms(int64_t local_ms);
 

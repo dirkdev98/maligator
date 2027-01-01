@@ -600,6 +600,8 @@ static void mal_vm_init_language_state(MalVm *vm, const MalRuntimeImage *program
         vm->ascii_atom_cache[i] = (MalAsciiAtomCacheEntry) {0};
     }
     memset(vm->string_case_cache, 0, sizeof(vm->string_case_cache));
+    memset(vm->zone_spans, 0, sizeof(vm->zone_spans));
+    vm->recent_day.day = 0;
     for (u32 i = 0; i < MAL_STATIC_SLOT_CACHE_CAPACITY; i++) {
         vm->static_slot_cache[i] = (MalStaticSlotCacheEntry) {0};
     }
@@ -3490,33 +3492,26 @@ static __attribute__((noinline)) MalCompletion mal_vm_construct_general(
 
 // `new C(...)` with C itself as new.target, such as every regex literal: no proxy trap,
 // bound target, or prototype from another new.target applies.
-static __attribute__((noinline)) MalCompletion mal_vm_construct_native_self(
+__attribute__((noinline)) MalValue mal_vm_construct_native_self(
     MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count
 ) {
-    MalValue new_target = callee;
     MalNativeFunctionObject *native_function = mal_value_to_native_function_object(callee);
-    if (!mal_native_function_object_is_constructor(native_function)) {
-        mal_error_throw_not_constructor(vm, callee);
-        return vm->completion;
-    }
 #if MAL_REALMS
     MalRealm *saved_realm = vm->current_realm;
     mal_vm_realm_switch_to(vm, mal_vm_callee_realm(vm, callee));
 #endif
     MalNativeFunctionCallback callback = mal_native_function_object_callback(native_function);
     MalCalleeRoots ncr;
-    mal_gc_callee_roots_begin(vm, &ncr, mal_value_new_undefined(), new_target, callee, args, arg_count);
+    mal_gc_callee_roots_begin(vm, &ncr, mal_value_new_undefined(), callee, callee, args, arg_count);
     vm->gc_native_frames++;
     MalValue value = MAL_OPERATION_NATIVE_CALL(vm, callee,
-        callback(vm, mal_value_new_undefined(), args, arg_count, new_target, callee));
+        callback(vm, mal_value_new_undefined(), args, arg_count, callee, callee));
     vm->gc_native_frames--;
     mal_gc_callee_roots_end(vm, &ncr);
 #if MAL_REALMS
     mal_vm_realm_switch_to(vm, saved_realm);
 #endif
-    return vm->completion.kind == MAL_COMPLETION_THROW
-        ? vm->completion
-        : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
+    return value;
 }
 
 MalCompletion mal_vm_construct_value_with_target(
@@ -3526,7 +3521,14 @@ MalCompletion mal_vm_construct_value_with_target(
         return vm->completion;
     }
     if (new_target == callee && mal_value_is_native_function_object(callee)) {
-        return mal_vm_construct_native_self(vm, callee, args, arg_count);
+        if (!mal_native_function_object_is_constructor(mal_value_to_native_function_object(callee))) {
+            mal_error_throw_not_constructor(vm, callee);
+            return vm->completion;
+        }
+        MalValue value = mal_vm_construct_native_self(vm, callee, args, arg_count);
+        return vm->completion.kind == MAL_COMPLETION_THROW
+            ? vm->completion
+            : (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = value};
     }
     // A script function has no construct trap or bound target to resolve, so it takes
     // the direct path with its own index; that path sends a non-constructor back to

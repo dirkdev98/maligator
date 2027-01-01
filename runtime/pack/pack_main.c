@@ -9165,8 +9165,13 @@ MAL_CONSTRUCT_TEXT MalValue mal_poc_construct(
 ) {
     MAL_POC_HELPER_VECTOR(vm, construct, operands, count);
     mal_poc_stress_effect(vm);
+    // What the shared entry leaves to this is mostly a built-in constructor.
+    if (mal_value_is_native_function_object(operands[0]) &&
+        mal_native_function_object_is_constructor(mal_value_to_native_function_object(operands[0])))
+        return MAL_OPERATION_RESULT(mal_vm_construct_native_self(vm, operands[0], operands + 2, count - 2));
     MalValue result;
-    if (mal_poc_construct_compiled(vm, operands[0], operands + 2, count - 2, operands[0], &result)) return MAL_OPERATION_RESULT(result);
+    if (mal_poc_construct_compiled_out_of_line(vm, operands[0], operands + 2, count - 2, operands[0], &result))
+        return MAL_OPERATION_RESULT(result);
     MAL_SCOPED_TAIL_RETURN(mal_poc_runtime_construct(vm, function, operands, count));
 }
 

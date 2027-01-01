@@ -896,6 +896,14 @@ typedef struct MalDynamicCode {
 #define MAL_CONSTRUCTION_ROWS 64
 #define MAL_CONSTRUCTION_ROW_WORDS 16
 
+#define MAL_ZONE_SPANS 32
+/** Instants in milliseconds, from the first up to the second, that have one offset of local time. */
+typedef struct MalZoneSpan {
+    i64 from;
+    i64 to;
+    i64 offset;
+} MalZoneSpan;
+
 typedef struct MalVm {
     // Generated code reaches these on every call and throw check; leading the struct
     // keeps each access within a load's immediate offset.
@@ -1455,6 +1463,13 @@ typedef struct MalVm {
      * itself. So one load tells whether another object is among them.
      */
     MalObject *ancestors[MAL_ANCESTRY_ROWS + 1][MAL_ANCESTRY_DEPTH];
+    /** Offsets of the time zone, which a process never changes; see `date_zone_span`. */
+    MalZoneSpan zone_spans[MAL_ZONE_SPANS];
+    /** The day that a Date was last asked for a field of; see `date_get_day_field`. */
+    struct {
+        u32 day;
+        i32 fields[4];
+    } recent_day;
 } MalVm;
 
 static inline bool mal_vm_is_dynamic_function(i32 index) {
@@ -2311,6 +2326,12 @@ MalCompletion mal_vm_call_function_call_direct(
     const MalValue *args,
     i32 arg_count
 );
+
+/**
+ * What a built-in constructor returns with itself as new.target, which is the object unless an
+ * exception is pending.
+ */
+MalValue mal_vm_construct_native_self(MalVm *vm, MalValue callee, const MalValue *args, i32 arg_count);
 
 /**
  * Construct a value with callee as new.target. Return the constructed object or
