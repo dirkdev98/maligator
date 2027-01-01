@@ -576,7 +576,11 @@ export function describeCalls(
 		const passedOn = isClass ? NO_CALLS : callsPassedOn(analysis, returns);
 		const numbersIn = new NumberNeeds(analysis, body.name, uses, revisits);
 		const numeric = numericUseOf(body, analysis, numbersIn);
-		const views = new ViewReader(ir, () => analysis.sources);
+		const views = new ViewReader(
+			ir,
+			() => analysis.sources,
+			(value) => reader.contextIdentity(body, value),
+		);
 		const { requests, sites } = requestsOf(
 			reader,
 			body,
@@ -1673,7 +1677,7 @@ class CallOrigins {
 						if (values.has(value)) return NONE;
 						values.add(value);
 						const start = ir.b[value]!;
-						const object = this.#contextIdentity(body, ir.operands[start]!);
+						const object = this.contextIdentity(body, ir.operands[start]!);
 						if (object === undefined) return NONE;
 						if (
 							revisits !== undefined &&
@@ -1886,7 +1890,7 @@ class CallOrigins {
 			case Op.Runtime: {
 				if (ir.a[value] !== Runtime.readContext) break;
 				const [context, slot] = ir.operands.subarray(ir.b[value]);
-				const object = this.#contextIdentity(body, context!);
+				const object = this.contextIdentity(body, context!);
 				const cell = `${object}@${numberAt(ir, slot!)}`;
 				const stores =
 					object === undefined ? undefined : this.#contextsForProof()?.get(cell);
@@ -2031,7 +2035,7 @@ class CallOrigins {
 	}
 
 	/** The defining site of a binding context across immutable capture vectors. */
-	#contextIdentity(body: Body, value: number): Origin | undefined {
+	contextIdentity(body: Body, value: number): Origin | undefined {
 		const roots = this.#captures.contexts(body, value);
 		if (roots?.length !== 1) return undefined;
 		const [root] = roots;
@@ -2051,7 +2055,7 @@ class CallOrigins {
 				return undefined;
 		const contexts = new Map<string, Array<CellStore>>();
 		for (const store of this.#contextWrites()) {
-			const root = this.#contextIdentity(store.body, store.object);
+			const root = this.contextIdentity(store.body, store.object);
 			if (root === undefined) return undefined;
 			const key = `${root}@${store.slot}`;
 			const known = contexts.get(key);
@@ -2090,7 +2094,7 @@ class CallOrigins {
 			if (lacksFamilyFlag(ir, FamilyFlag.contextReads)) continue;
 			const cells = new Map<number, string>();
 			for (const [slot, site] of this.#sourcesOf(body).contextReads) {
-				const object = this.#contextIdentity(body, ir.operands[ir.b[site]!]!);
+				const object = this.contextIdentity(body, ir.operands[ir.b[site]!]!);
 				// It can be a read of any cell.
 				if (object === undefined) return (this.#calledCells = new Set());
 				cells.set(site, `${object}@${slot}`);

@@ -61,6 +61,30 @@ test.each([
 		export function read(index) { return from[index] }`,
 	],
 	[
+		"a variable that the functions of a closure share",
+		`export function run(size) {
+			let from = new Uint8Array(size)
+			return [
+				function grow() { from = new Uint8Array(from.length * 2) },
+				function read(index) { return from[index] },
+			]
+		}`,
+	],
+	[
+		"a `new` of a function that returns one",
+		`function read(from, index) { return from[index] }
+		function Bytes(size) { return new Uint8Array(size) }
+		export function run(index) { return read(new Bytes(4), index) }`,
+	],
+	[
+		"either of two functions",
+		`function read(from, index) { return from[index] }
+		const make = { short: (size) => new Uint8Array(size), long: (size) => new Uint8Array(size * 2) }
+		export function run(index, long) {
+			return read((long ? make.long : make.short)(4), index)
+		}`,
+	],
+	[
 		"a field",
 		`export class Reader {
 			constructor(size) { this.from = new Uint8Array(size) }
@@ -84,6 +108,18 @@ test.each([
 		expected(`
 			function read(from, index) { return from[index] }
 			export function run(index) { return read(new Uint8Array(4), index) + read(${other}, index) }
+		`),
+	).toEqual([]);
+});
+
+test("functions that return different kinds of typed array leave their call without one", () => {
+	expect(
+		expected(`
+			function read(from, index) { return from[index] }
+			const make = { bytes: (size) => new Uint8Array(size), words: (size) => new Uint16Array(size) }
+			export function run(index, wide) {
+				return read((wide ? make.words : make.bytes)(4), index)
+			}
 		`),
 	).toEqual([]);
 });

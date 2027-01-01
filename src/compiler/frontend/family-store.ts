@@ -767,7 +767,7 @@ export function optimizationKey(
 	const { limits, runtimeSource, contracts, mutablePrimordials, id, role } = inputs;
 	const { getters } = inputs;
 	return familyKey(digest, [
-		"declaration-optimization-v4",
+		"declaration-optimization-v5",
 		limits,
 		runtimeSource,
 		contracts,

@@ -3,6 +3,7 @@ import { isConstruct } from "./effects.ts";
 import { cellSlot, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
+import { numberAt } from "./turns.ts";
 import type { ValueSources } from "./value-answers.ts";
 import { expectedView, keepsKind, placeOf, ViewPlace, viewNamed } from "./views.ts";
 
@@ -39,6 +40,8 @@ export interface FamilyViews {
 	readonly gives?: ReadonlyArray<ViewOrigin>;
 	/** The places it takes elements from. */
 	readonly takes?: ReadonlyArray<string>;
+	/** Pairs of the place of a variable among `takes`, and what the whole module calls that. */
+	readonly variables?: ReadonlyArray<string>;
 }
 
 /** Places that only `gives` has: those of a function that is still to be found, or of itself. */
@@ -68,20 +71,31 @@ export function constructorOf(place: string): string | undefined {
 const MOST_ARGUMENTS = 16;
 const MOST_STEPS = 4;
 
+const ASSIGN_CONTEXT = runtime("assignContext");
 const DEFINE_FIELD = runtime("defineField");
+const INITIALIZE_CONTEXT = runtime("initializeContext");
+const READ_CONTEXT = runtime("readContext");
 const CONSTRUCT = runtime("construct");
 
 /** Reads what one family does with typed arrays, or with what may be one. */
 export class ViewReader {
 	readonly #ir: FamilyIr;
 	readonly #sources: () => ValueSources;
+	readonly #contextOf: (value: number) => string | undefined;
+	readonly #variables = new Map<string, string>();
 	#gives: Array<ViewOrigin> = [];
 	#requestOf: Map<number, number> | undefined;
 	#sites: CallSites = [];
 
-	constructor(ir: FamilyIr, sources: () => ValueSources) {
+	/** `contextOf` names the context that a value is, if it can be just one. */
+	constructor(
+		ir: FamilyIr,
+		sources: () => ValueSources,
+		contextOf: (value: number) => string | undefined,
+	) {
 		this.#ir = ir;
 		this.#sources = sources;
+		this.#contextOf = contextOf;
 	}
 
 	/**
@@ -138,8 +152,12 @@ export class ViewReader {
 					this.#trace(first, Local.returned);
 					break;
 				case Op.Runtime: {
-					if (first !== DEFINE_FIELD) break;
 					const key = operands[second + 1]!;
+					if (first === ASSIGN_CONTEXT || first === INITIALIZE_CONTEXT) {
+						const place = this.#variableOf(operands[second]!, key);
+						if (place !== undefined) this.#trace(operands[second + 2]!, place);
+					}
+					if (first !== DEFINE_FIELD) break;
 					if (op[key] === Op.String)
 						this.#trace(operands[second + 2]!, ViewPlace.member + ir.names[a[key]!]!);
 				}
@@ -148,12 +166,32 @@ export class ViewReader {
 		const takes = new Set<string>();
 		for (const from of taken)
 			if (typeof from === "string" && from !== "") takes.add(from);
+		const variables = [...this.#variables].flat();
 		const gives = this.#gives;
 		if (gives.length + takes.size === 0) return undefined;
 		return {
 			...(gives.length === 0 ? {} : { gives }),
 			...(takes.size === 0 ? {} : { takes: [...takes] }),
+			...(variables.length === 0 ? {} : { variables }),
 		};
+	}
+
+	/** The place of a variable that is read, which the family has its own name for to take from. */
+	#readAt(site: number, takes: boolean): string | undefined {
+		const [context, slot] = this.#ir.operands.subarray(this.#ir.b[site]);
+		const variable = this.#variableOf(context!, slot!);
+		if (!takes || variable === undefined) return variable;
+		const own = placeOf(this.#ir, site);
+		if (own !== undefined) this.#variables.set(own, variable);
+		return own;
+	}
+
+	/** The place of a variable in a context, for the whole module. */
+	#variableOf(context: number, slot: number): string | undefined {
+		const found = this.#contextOf(context);
+		return found === undefined
+			? undefined
+			: `${ViewPlace.context}${numberAt(this.#ir, slot)}\n${found}`;
 	}
 
 	#giveArguments(call: number, request: number): void {
@@ -221,7 +259,9 @@ export class ViewReader {
 					if (steps > 0) this.#trace(kept, to, into, steps - 1);
 					return;
 				}
-				from = placeOf(ir, site) ?? this.#madeBy(site) ?? this.#resultOf(site);
+				from = isRuntime(ir, site, READ_CONTEXT)
+					? this.#readAt(site, into !== this.#gives)
+					: (placeOf(ir, site) ?? this.#madeBy(site) ?? this.#resultOf(site));
 				break;
 			}
 		}
@@ -236,9 +276,12 @@ export class ViewReader {
 
 	/** The place of an array that a constructor from some place makes. */
 	#madeBy(site: number): string | undefined {
-		const { op, a, b, operands } = this.#ir;
-		if (op[site] !== Op.Runtime || a[site] !== CONSTRUCT) return undefined;
-		const place = placeOf(this.#ir, operands[b[site]!]!);
+		const ir = this.#ir;
+		if (!isRuntime(ir, site, CONSTRUCT)) return undefined;
+		const constructor = ir.operands[ir.b[site]!]!;
+		const place = isRuntime(ir, constructor, READ_CONTEXT)
+			? this.#readAt(constructor, false)
+			: placeOf(ir, constructor);
 		return place === undefined ? undefined : MADE + place;
 	}
 
@@ -256,11 +299,12 @@ export class ViewReader {
 				for (const site of calls) this.#requestOf.set(site, request);
 		}
 		const request = this.#requestOf.get(call);
-		return request === undefined || isConstruct(this.#ir, call)
-			? undefined
-			: `${Local.result}${request}`;
+		return request === undefined ? undefined : `${Local.result}${request}`;
 	}
 }
+
+const isRuntime = (ir: FamilyIr, value: number, operation: number): boolean =>
+	ir.op[value] === Op.Runtime && ir.a[value] === operation;
 
 /** What the solver reads of a family. */
 interface PlacedFamily {
@@ -272,37 +316,45 @@ interface PlacedFamily {
 	};
 }
 
-/** The name in the whole module of a place that a family names, if it can be found. */
-function placeIn(
-	{ name, owner, calls }: PlacedFamily,
+type CalleesOf = (request: CallRequest) => ReadonlyArray<string>;
+
+/**
+ * The names in the whole module of a place that a family names: more than one for a call that
+ * can reach several functions, and none when no function of the module is known for it.
+ */
+function placesIn(
+	family: PlacedFamily,
 	place: string,
-	calleeOf: (request: CallRequest) => string | undefined,
-): string | undefined {
+	calleesOf: CalleesOf,
+): ReadonlyArray<string> {
 	const rest = place.slice(1);
 	switch (place[0]) {
 		case ViewPlace.parameter:
-			return `${place}\n${name}`;
+			return [`${place}\n${family.name}`];
 		case ViewPlace.capture:
-			return `${place}\n${owner}`;
+			return [`${place}\n${family.owner}`];
+		case ViewPlace.context: {
+			if (place.includes("\n")) return [place];
+			const variables = family.calls!.views!.variables!;
+			return [variables[variables.indexOf(place) + 1]!];
+		}
 		case Local.published:
-			return `${ViewPlace.capture}${rest}\n${name}`;
+			return [`${ViewPlace.capture}${rest}\n${family.name}`];
 		case Local.returned:
-			return `${place}${name}`;
+			return [`${place}${family.name}`];
 		case Local.argument:
 		case Local.result: {
 			const [request, argument] = rest.split(",");
-			const callee = calleeOf(calls!.requests![Number(request)]!);
-			if (callee === undefined) return undefined;
-			return argument === undefined
-				? `${Local.returned}${callee}`
-				: `${ViewPlace.parameter}${argument}\n${callee}`;
+			return calleesOf(family.calls!.requests![Number(request)]!).map((callee) =>
+				argument === undefined
+					? `${Local.returned}${callee}`
+					: `${ViewPlace.parameter}${argument}\n${callee}`,
+			);
 		}
-		case MADE: {
-			const made = placeIn({ name, owner, ...(calls && { calls }) }, rest, calleeOf);
-			return made === undefined ? undefined : MADE + made;
-		}
+		case MADE:
+			return placesIn(family, rest, calleesOf).map((made) => MADE + made);
 		default:
-			return place;
+			return [place];
 	}
 }
 
@@ -346,10 +398,10 @@ const MOST_PLACES = 64;
 
 const NOTHING_HELD: HeldViews = {};
 
-/** `calleeOf` names the function of the module that a request reaches. */
+/** `calleesOf` names the functions of the module that a request can reach. */
 export function solveViews<Family extends PlacedFamily>(
 	families: ReadonlyArray<Family>,
-	calleeOf: (request: CallRequest) => string | undefined,
+	calleesOf: CalleesOf,
 ): SolvedViews<Family> {
 	const known = new Map<string, number>();
 	/** By place, those that get what it has. */
@@ -358,28 +410,31 @@ export function solveViews<Family extends PlacedFamily>(
 	const sources = new Map<string, Array<string | ForeignCall>>();
 	const pending: Array<readonly [place: string, kind: number]> = [];
 	const isMember = (place: string) => place.startsWith(ViewPlace.member);
-	/** The name of a place that a family takes something from. */
+	const pass = (from: string, to: string) => {
+		add(readers, from, to);
+		add(sources, to, from);
+	};
+	/**
+	 * The name of a place that a family takes something from. A call that reaches one function of
+	 * the module goes by what that returns, and any other one has a place of its own.
+	 */
 	const sourceIn = (family: Family, place: string): string => {
-		const named = placeIn(family, place, calleeOf);
-		if (named !== undefined) return named;
+		const named = placesIn(family, place, calleesOf);
+		if (named.length === 1) return named[0]!;
 		const call = `${place}\n${family.name}`;
-		if (!sources.has(call))
+		if (sources.has(call)) return call;
+		if (named.length === 0)
 			sources.set(call, [family.calls!.requests![Number(place.slice(1))]!]);
+		for (const each of named) pass(each, call);
 		return call;
 	};
 	for (const family of families) {
 		const gives = family.calls?.views?.gives ?? [];
 		for (let entry = 0; entry < gives.length; entry += 2) {
-			const place = placeIn(family, gives[entry] as string, calleeOf);
-			if (place === undefined) continue;
 			const from = gives[entry + 1]!;
-			if (typeof from === "number") {
-				pending.push([place, from]);
-				continue;
-			}
-			const source = sourceIn(family, from);
-			add(readers, source, place);
-			add(sources, place, source);
+			for (const place of placesIn(family, gives[entry] as string, calleesOf))
+				if (typeof from === "number") pending.push([place, from]);
+				else pass(sourceIn(family, from), place);
 		}
 	}
 	// A place gets a kind and then none at most, so this ends after two rounds for each.

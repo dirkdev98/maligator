@@ -11,6 +11,7 @@ import {
 } from "./ir.ts";
 import type { FamilyIr, PhiIndex, UseIndex } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
+import { numberAt } from "./turns.ts";
 import { Type } from "./value-types.ts";
 
 /**
@@ -21,6 +22,7 @@ import { Type } from "./value-types.ts";
 
 const CONSTRUCT = runtime("construct");
 const CHAR_CODE_AT = runtime("stringCharCodeAtCall");
+const READ_CONTEXT = runtime("readContext");
 
 const KINDS: Readonly<Record<string, number>> = {
 	Int8Array: TypedArrayKind.int8,
@@ -80,6 +82,8 @@ export const ViewPlace = {
 	member: ".",
 	/** A binding of the module, by its cell. */
 	cell: "s",
+	/** A variable of a context that the family captures: the binding of that, and its slot. */
+	context: "v",
 } as const;
 
 /**
@@ -101,6 +105,13 @@ export function placeOf(ir: FamilyIr, value: number): string | undefined {
 		case Op.ProvenRead: {
 			const name = ir.names[ir.b[value]!]!;
 			return name === "length" ? undefined : ViewPlace.member + name;
+		}
+		case Op.Runtime: {
+			if (a !== READ_CONTEXT) return undefined;
+			const [context, slot] = ir.operands.subarray(ir.b[value]);
+			return ir.op[context!] === Op.CaptureRead
+				? `${ViewPlace.context}${numberAt(ir, slot!)}@${ir.bindings[ir.a[context!]!]!}`
+				: undefined;
 		}
 		default:
 			return undefined;

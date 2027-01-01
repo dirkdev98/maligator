@@ -180,7 +180,7 @@ export class ModuleView {
 	/** What the module tells of the typed arrays in the places of its functions. */
 	get views(): SolvedViews<FamilySummary> {
 		return (this.#views ??= solveViews(this.outline.families, (request) =>
-			this.calleeOf(request),
+			this.calleesOf(request),
 		));
 	}
 
