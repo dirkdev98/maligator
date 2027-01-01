@@ -88,7 +88,12 @@ export function projectBuiltinResults(
 		const match = contract.recipe === "m";
 		if (
 			match &&
-			(!mayMatchOnce(analysis, ir.operands[start + 1]!, analysis.blockOf[call]!) ||
+			(!mayMatchOnce(
+				analysis,
+				receiver,
+				ir.operands[start + 1]!,
+				analysis.blockOf[call]!,
+			) ||
 				(analysis.kindsIn(receiver, analysis.blockOf[call]!) & Type.string) === 0)
 		)
 			continue;
@@ -237,14 +242,26 @@ export function projectBuiltinResults(
 		: analysis.replace(analysis.layOut(graph, undefined, changed));
 }
 
-/** Whether the pattern can be a RegExp without `g`, which the runtime checks. */
-function mayMatchOnce(analysis: FamilyAnalysis, pattern: number, block: number): boolean {
+/**
+ * Whether this can be a text that is matched with a RegExp without `g`, which the runtime
+ * checks. An object that calls `this.match(type)` has a method of its own, as parsers do, and
+ * its compiled calls are much cheaper than that check.
+ */
+function mayMatchOnce(
+	analysis: FamilyAnalysis,
+	receiver: number,
+	pattern: number,
+	block: number,
+): boolean {
 	const { ir } = analysis;
 	if (
 		ir.op[pattern] !== Op.Runtime ||
 		(ir.a[pattern] !== REGEXP_LITERAL && ir.a[pattern] !== REGEXP_SHARED)
 	)
-		return (analysis.kindsIn(pattern, block) & Type.object) !== 0;
+		return (
+			ir.op[receiver] !== Op.This &&
+			(analysis.kindsIn(pattern, block) & Type.object) !== 0
+		);
 	const flags = ir.operands[ir.b[pattern]! + 1]!;
 	return ir.op[flags] === Op.String && !ir.names[ir.a[flags]!]!.includes("g");
 }
