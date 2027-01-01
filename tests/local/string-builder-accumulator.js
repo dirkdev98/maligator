@@ -318,4 +318,32 @@ function garbage(rounds) {
 }
 record("garbage", garbage(400));
 
+function consumeText(consume) {
+	let value = "";
+	consume(function append(part) {
+		value += part;
+	});
+	return value;
+}
+
+let appendLater;
+const published = consumeText((append) => {
+	appendLater = append;
+	for (let i = 0; i < 50; i++) append("chunk");
+	try {
+		append({
+			[Symbol.toPrimitive]() {
+				append("reentered");
+				throw new RangeError("interrupted");
+			},
+		});
+	} catch (error) {
+		record("coercion", error.name);
+	}
+	append("界");
+});
+record("published", published);
+appendLater("after");
+record("snapshot", published);
+
 console.log(results.join("\n"));

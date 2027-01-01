@@ -414,9 +414,7 @@ export function layOutContextKinds(
 		return false;
 	}
 	const { reads } = input;
-	const complete = solveCells(reads, quota);
-	if (observeKinds !== undefined) observeCells(bodies, complete ? input : "quota");
-	if (!complete) return false;
+	// Ownership uses the complete access set and needs no facts about the values it stores.
 	if (ownedText !== undefined && input.ownershipClosed) {
 		const edits = assignOwnedText(reads);
 		const copyContext = runtime("copyContext");
@@ -429,6 +427,9 @@ export function layOutContextKinds(
 			for (const [family, edit] of edits) ownedText.set(family, edit);
 		}
 	}
+	const complete = solveCells(reads, quota);
+	if (observeKinds !== undefined) observeCells(bodies, complete ? input : "quota");
+	if (!complete) return false;
 	let published = false;
 	for (const [body, sites] of reads) {
 		const contextKinds = readCellKinds(sites, false);
@@ -451,7 +452,8 @@ function contextCells(
 		({ ir }) => countOf(ir, FamilyFlag.contextAccesses) !== 0,
 	);
 	let scan = 0;
-	for (const { ir } of accesses) scan += ir.length + ir.operands.length;
+	// The binding index scans one operation at a time and reads its context operands directly.
+	for (const { ir } of accesses) scan += ir.length;
 	if (quota?.spend(scan) === false) return "quota";
 	// The frontend only hands contexts to its binding operations, direct eval and mapped
 	// arguments. A write with an unknown root could reach any of the declaration's contexts.
