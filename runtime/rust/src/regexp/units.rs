@@ -6,13 +6,16 @@
 //! Everything between two units, such as captures and the choice of an alternative, is one look
 //! in a table. Most patterns run from their start to their end without going back at all.
 
-use alloc::{boxed::Box, vec, vec::Vec};
-use core::cell::Cell;
+use alloc::{boxed::Box, rc::Rc, vec, vec::Vec};
+use core::cell::{Cell, RefCell};
 use core::mem::MaybeUninit;
 use regress::ir::{walk, AnchorType, Node, Quantifier};
 use regress::{find_byte, find_unit};
 
 use super::FAST_CAPTURE_SLOTS;
+
+mod automaton;
+use automaton::{Automaton, TooMany};
 
 /// The place of the end of the text in a set, and that of the start where a set tells what
 /// comes before a position.
@@ -782,8 +785,10 @@ mod place {
     /// failed match fails from every start inside it.
     pub(super) const START: usize = FAIL + 1;
     /// The first units of `START` for a search in blocks, when a match can't start at the end and
-    /// the first unit rules out enough. Before it whether there are any.
+    /// the first unit rules out enough. Before it whether there are any, or `ONE` for a pattern
+    /// that matches one of them and nothing else.
     pub(super) const HAS_STARTS: usize = START + 1;
+    pub(super) const ONE: u64 = 2;
     pub(super) const STARTS: usize = HAS_STARTS + 1;
     pub(super) const TABLES: usize = STARTS + 4;
 
@@ -821,10 +826,7 @@ impl Places {
 /// Everything that a search reads is in one block, so that it only has to load where that is.
 pub(super) struct Program {
     code: Box<[u64]>,
-    /// Those of UTF-16 text, and none in a program for byte text.
-    kinds: Box<[(u16, u16)]>,
-    /// The pattern is about code points, and a surrogate is for the general engine.
-    unicode: bool,
+    kinds: Kinds,
     /// The first operation.
     entry: usize,
     behind: Box<[Box<[Bits]>]>,
@@ -832,7 +834,15 @@ pub(super) struct Program {
     anchored: bool,
     /// Every match ends with this at the end of the text.
     tail: Box<[u8]>,
+    /// The places tried since the last look at whether the pattern should have an automaton.
+    tries: Cell<u32>,
+    /// What the automaton is made from, until then.
+    syntax: RefCell<Option<Rc<regress::ir::Regex>>>,
+    automaton: RefCell<Option<Box<Automaton>>>,
 }
+
+/// An automaton and the parts of it that a pattern uses take as long to make as this many tries.
+const MANY_TRIES: u32 = if cfg!(test) { 20 } else { 256 };
 
 /// Adds a list whose items have no padding, and gives its place.
 fn append<T: Copy>(code: &mut Vec<u64>, list: &[T]) -> usize {
@@ -1688,7 +1698,8 @@ fn ending(node: &Node) -> Vec<u8> {
 
 impl Program {
     /// None for a pattern with a part that only the general engine knows.
-    pub(super) fn compile(node: &Node, kinds: Kinds, unicode: bool) -> Option<Self> {
+    pub(super) fn compile(syntax: &Rc<regress::ir::Regex>, kinds: Kinds) -> Option<Self> {
+        let node = &syntax.node;
         let mut groups = 0;
         walk(false, false, node, &mut |node, _| {
             groups += usize::from(matches!(node, Node::CaptureGroup { .. }));
@@ -1749,7 +1760,18 @@ impl Program {
         append(&mut code, &classes);
         code.push(tag::FAIL.into());
         code.push(place::of_bits(start) | place::of_bits(leading) << 32);
-        code.push((!first.has(EDGE) && first.count() <= 128).into());
+        let whole = match node {
+            Node::Cat(nodes) => match &nodes[..] {
+                [whole, Node::Goal] => whole,
+                _ => node,
+            },
+            _ => node,
+        };
+        code.push(if made.kinds.set_of(whole).is_some() {
+            place::ONE
+        } else {
+            (!first.has(EDGE) && first.count() <= 128).into()
+        });
         append(&mut code, &made.blocks(first));
         append(&mut code, &made.tables[4 * place::TABLES..]);
         let ops = code.len();
@@ -1780,13 +1802,15 @@ impl Program {
         }
         Some(Self {
             code: code.into(),
-            kinds: made.kinds.starts.into(),
-            unicode,
+            kinds: made.kinds,
             entry: ops,
             behind: made.behind.into(),
             groups,
             anchored,
             tail: ending(node).into(),
+            tries: Cell::new(0),
+            syntax: RefCell::new(Some(syntax.clone())),
+            automaton: RefCell::new(None),
         })
     }
 }
@@ -2218,6 +2242,19 @@ impl<'a, U: Unit> Search<'a, U> {
         Some(at)
     }
 
+    /// The first unit from `at` that a pattern of one unit matches.
+    #[inline(never)]
+    fn one(self, mut at: usize) -> Option<usize> {
+        loop {
+            // SAFETY: the bits of the first units are there.
+            at += U::find(unsafe { self.item(place::STARTS, 0) }, self.text.get(at..)?)?;
+            if U::EXACT || self.open(self.bits(self.word(place::START)), at) != 0 {
+                return Some(at);
+            }
+            at += 1;
+        }
+    }
+
     /// The end of the match that starts at `at`.
     #[inline(always)]
     fn run(
@@ -2596,19 +2633,84 @@ impl Program {
         let past = self.past();
         let search = self.in_text(text, &past);
         // Most searches of one place end at its first two units, which takes no frame.
-        let groups = if (self.anchored || only_start) && !self.can_start(search, start) {
-            0
+        let groups = if self.anchored || only_start {
+            if self.can_start(search, start) {
+                self.find_at(search, start, slots)
+            } else {
+                0
+            }
+        } else if search.word(place::HAS_STARTS) == place::ONE {
+            match search.one(start) {
+                Some(at) => {
+                    (slots[0], slots[1]) = (at as i32, at as i32 + 1);
+                    1
+                }
+                None => 0,
+            }
         } else {
-            self.find(search, start, only_start, slots, None)
+            let at = if self.tail.is_empty() && self.can_start(search, start) {
+                Some(start)
+            } else {
+                self.first(search, start)
+            };
+            at.map_or(0, |at| self.find(search, at, false, slots, None))
         };
         (!past.strange.get()).then_some(groups)
+    }
+
+    /// The first place from `at` where a match can start, as far as its first two units and the
+    /// end of the text tell. Most texts have none, and then this is all that a search takes.
+    #[inline(never)]
+    fn first<U: Unit>(&self, search: Search<'_, U>, at: usize) -> Option<usize> {
+        if !self.can_end(search.text) {
+            return None;
+        }
+        search.start(at)
+    }
+
+    #[inline(always)]
+    fn can_end<U: Unit>(&self, text: &[U]) -> bool {
+        text.len() >= self.tail.len()
+            && self
+                .tail
+                .iter()
+                .rev()
+                .zip(text.iter().rev())
+                .all(|(&byte, &unit)| U::from(byte) == unit)
+    }
+
+    /// The match that starts at `at`, which the caller has looked at.
+    #[inline(never)]
+    fn find_at<U: Unit>(
+        &self,
+        search: Search<'_, U>,
+        at: usize,
+        slots: &mut [i32; FAST_CAPTURE_SLOTS],
+    ) -> i32 {
+        let mut automaton = self.automaton.borrow_mut();
+        if let Some(made) = &mut *automaton {
+            let mut registers = automaton::NO_REGISTERS;
+            match made.run(search.text, search.wide, at, &mut registers, slots) {
+                Ok(None) => return 0,
+                Ok(Some(end)) => {
+                    (slots[0], slots[1]) = (at as i32, end as i32);
+                    return self.groups();
+                }
+                Err(TooMany) => *automaton = None,
+            }
+        }
+        drop(automaton);
+        if !self.can_end(search.text) {
+            return 0;
+        }
+        self.find_back(search, at, true, slots, None)
     }
 
     #[inline(always)]
     fn past(&self) -> Past<'_> {
         Past {
-            kinds: &self.kinds,
-            unicode: self.unicode,
+            kinds: &self.kinds.starts,
+            unicode: self.kinds.unicode,
             strange: Cell::new(false),
         }
     }
@@ -2628,80 +2730,136 @@ impl Program {
         (at == 0 || !self.anchored) && search.open(search.bits(search.word(place::START)), at) != 0
     }
 
-    /// The first match from `at`, which the caller has looked at when it is the only place. With
+    /// The first match from `at`, which can start one, in a text that can end one. With
     /// `rows` all matches, as long as there is room, and then the result means nothing.
     #[inline(never)]
     fn find<U: Unit>(
+        &self,
+        search: Search<'_, U>,
+        at: usize,
+        only_start: bool,
+        slots: &mut [i32; FAST_CAPTURE_SLOTS],
+        mut rows: Option<&mut Rows>,
+    ) -> i32 {
+        let mut automaton = self.automaton.borrow_mut();
+        if let Some(made) = &mut *automaton {
+            match self.find_once(made, search, at, only_start, slots, rows.as_deref_mut()) {
+                Ok(groups) => return groups,
+                Err(TooMany) => *automaton = None,
+            }
+        }
+        drop(automaton);
+        self.find_back(search, at, only_start, slots, rows)
+    }
+
+    /// With the automaton, which passes each unit once.
+    #[inline(always)]
+    fn find_once<U: Unit>(
+        &self,
+        automaton: &mut Automaton,
+        search: Search<'_, U>,
+        at: usize,
+        only_start: bool,
+        slots: &mut [i32; FAST_CAPTURE_SLOTS],
+        rows: Option<&mut Rows>,
+    ) -> Result<i32, TooMany> {
+        let mut registers = automaton::NO_REGISTERS;
+        self.scan(search, at, only_start, slots, rows, |at, slots| {
+            automaton.run(search.text, search.wide, at, &mut registers, slots)
+        })
+    }
+
+    /// With the program, which goes back to try another way.
+    #[inline(never)]
+    fn find_back<U: Unit>(
+        &self,
+        search: Search<'_, U>,
+        at: usize,
+        only_start: bool,
+        slots: &mut [i32; FAST_CAPTURE_SLOTS],
+        mut rows: Option<&mut Rows>,
+    ) -> i32 {
+        if let Some(rows) = rows.as_deref_mut() {
+            // The automaton may have given up after some of them.
+            (rows.filled, rows.searches) = (0, 0);
+        }
+        let groups = self.groups;
+        let mut inline = [const { MaybeUninit::<Point>::uninit() }; INLINE_POINTS];
+        let mut spilled = Vec::new();
+        let base: *mut Point = inline.as_mut_ptr().cast();
+        let mut points = Points {
+            base,
+            top: base,
+            // SAFETY: the end of the array.
+            end: unsafe { base.add(INLINE_POINTS) },
+        };
+        let mut tries = self.tries.get();
+        let found = self.scan(search, at, only_start, slots, rows, |at, slots| {
+            tries += 1;
+            if groups != 0 {
+                // A count that the compiler knows needs no call.
+                *slots[2..]
+                    .first_chunk_mut::<16>()
+                    .expect("room for eight groups") = [-1; 16];
+                if groups > 8 {
+                    slots[18..2 * (groups + 1)].fill(-1);
+                }
+            }
+            points.clear();
+            Ok(search.run(self, at, slots, &mut points, &mut spilled))
+        });
+        self.tries.set(tries);
+        if tries > MANY_TRIES {
+            self.make_automaton();
+        }
+        found.unwrap_or(0)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn make_automaton(&self) {
+        self.tries.set(0);
+        // Without the syntax it has had its chance.
+        *self.automaton.borrow_mut() = self.syntax.take().and_then(|syntax| {
+            let made = Automaton::compile(&syntax.node, &self.kinds, self.groups, self.anchored)?;
+            Some(Box::new(made))
+        });
+    }
+
+    /// Tries `at` and the places after it where a match can start. `run` gives the end of a match
+    /// from a place.
+    #[inline(always)]
+    fn scan<U: Unit>(
         &self,
         search: Search<'_, U>,
         mut at: usize,
         only_start: bool,
         slots: &mut [i32; FAST_CAPTURE_SLOTS],
         mut rows: Option<&mut Rows>,
-    ) -> i32 {
-        let text = search.text;
+        mut run: impl FnMut(usize, &mut [i32; FAST_CAPTURE_SLOTS]) -> Result<Option<usize>, TooMany>,
+    ) -> Result<i32, TooMany> {
+        let length = search.text.len();
         let single = self.anchored || only_start;
         let groups = self.groups;
-        let ends = || {
-            let (text, tail) = (text.iter().rev(), self.tail.iter().rev());
-            tail.clone()
-                .zip(text)
-                .filter(|&(&byte, &unit)| U::from(byte) == unit)
-                .count()
-        };
-        if self.tail.is_empty() || ends() == self.tail.len() {
-            let mut inline = [const { MaybeUninit::<Point>::uninit() }; INLINE_POINTS];
-            let mut spilled = Vec::new();
-            let base: *mut Point = inline.as_mut_ptr().cast();
-            let mut points = Points {
-                base,
-                top: base,
-                // SAFETY: the end of the array.
-                end: unsafe { base.add(INLINE_POINTS) },
-            };
-            loop {
-                if !single {
-                    match search.start(at) {
-                        Some(start) => at = start,
-                        None => break,
-                    }
+        loop {
+            if let Some(end) = run(at, slots)? {
+                slots[0] = at as i32;
+                slots[1] = end as i32;
+                let Some(rows) = rows.as_deref_mut() else {
+                    return Ok(groups as i32 + 1);
+                };
+                // A step past one half of a pair looks at that half.
+                search.next(at);
+                at = end.max(at + 1);
+                let room = rows.add(&slots[..2 * (groups + 1)]);
+                // An empty match leaves the next search where it is.
+                if !room || at > length {
+                    rows.next = at;
+                    return Ok(0);
                 }
-                if groups != 0 {
-                    // A count that the compiler knows needs no call.
-                    *slots[2..]
-                        .first_chunk_mut::<16>()
-                        .expect("room for eight groups") = [-1; 16];
-                    if groups > 8 {
-                        slots[18..2 * (groups + 1)].fill(-1);
-                    }
-                }
-                points.clear();
-                if let Some(end) = search.run(self, at, slots, &mut points, &mut spilled) {
-                    slots[0] = at as i32;
-                    slots[1] = end as i32;
-                    let Some(rows) = rows.as_deref_mut() else {
-                        return groups as i32 + 1;
-                    };
-                    if end == at {
-                        // A step past one half of a pair.
-                        search.next(at);
-                        at += 1;
-                    } else {
-                        at = end;
-                    }
-                    let room = rows.add(&slots[..2 * (groups + 1)]);
-                    if !room || at > text.len() {
-                        rows.next = at;
-                        return 0;
-                    }
-                    if single && !self.can_start(search, at) {
-                        break;
-                    }
-                    continue;
-                }
-                if single {
-                    break;
-                }
+            } else if single {
+                break;
+            } else {
                 let tried = at;
                 let leading = search.bits(search.word(place::START) >> 32);
                 if leading.mask != 0 {
@@ -2710,16 +2868,26 @@ impl Program {
                     }
                 }
                 at += usize::from(at == tried);
-                if at > text.len() {
+                if at > length {
                     break;
+                }
+            }
+            if single {
+                if !self.can_start(search, at) {
+                    break;
+                }
+            } else {
+                match search.start(at) {
+                    Some(start) => at = start,
+                    None => break,
                 }
             }
         }
         if let Some(rows) = rows {
             rows.searches += 1;
-            rows.next = text.len() + 1;
+            rows.next = length + 1;
         }
-        0
+        Ok(0)
     }
 
     /// Whether no part of `text` can start a match.
@@ -2755,11 +2923,28 @@ impl Program {
             searches: 0,
         };
         if rows.rows.len() >= 2 * (self.groups + 1) && start <= text.len() {
-            if (self.anchored || only_start) && !self.can_start(search, start) {
-                rows.next = text.len() + 1;
-                rows.searches = 1;
+            let first = if self.anchored || only_start {
+                (self.can_end(text) && self.can_start(search, start)).then_some(start)
             } else {
-                self.find(search, start, only_start, &mut slots, Some(&mut rows));
+                self.first(search, start)
+            };
+            let Some(mut at) = first else {
+                return (!past.strange.get()).then_some((0, text.len() + 1, 1));
+            };
+            if !only_start && search.word(place::HAS_STARTS) == place::ONE {
+                while rows.add(&[at as i32, at as i32 + 1]) {
+                    match search.one(at + 1) {
+                        Some(next) => at = next,
+                        None => {
+                            rows.searches += 1;
+                            at = text.len();
+                            break;
+                        }
+                    }
+                }
+                rows.next = at + 1;
+            } else {
+                self.find(search, at, only_start, &mut slots, Some(&mut rows));
             }
         }
         (!past.strange.get()).then_some((rows.filled, rows.next, rows.searches))
@@ -2947,14 +3132,14 @@ mod tests {
         let mut scratch = WideScratch::default();
         let is = |at: usize, kind: u16| wide.get(at).is_some_and(|unit| unit & 0xfc00 == kind);
         for start in 0..=text.len() {
-            if program.unicode && start > 0 && is(start - 1, 0xd800) && is(start, 0xdc00) {
+            if program.kinds.unicode && start > 0 && is(start - 1, 0xd800) && is(start, 0xdc00) {
                 continue;
             }
             for sticky in [false, true] {
                 let mut slots = [77; FAST_CAPTURE_SLOTS];
                 let Some(count) = program.search(text, start, sticky, &mut slots) else {
                     assert!(
-                        program.unicode
+                        program.kinds.unicode
                             && (0..wide.len()).any(|at| is(at, 0xd800) || is(at, 0xdc00))
                     );
                     continue;
@@ -2979,9 +3164,9 @@ mod tests {
     fn agrees(source: &str, flags: &str, subjects: &[Vec<u16>]) -> bool {
         let flags = Flags::from(flags);
         let parsed = Regex::parse(source.chars().map(u32::from), flags);
-        let syntax = parsed.unwrap_or_else(|error| panic!("{source}: {error}"));
+        let syntax = Rc::new(parsed.unwrap_or_else(|error| panic!("{source}: {error}")));
         let re = Regex::with_flags(source, flags).unwrap();
-        let program = |kinds| Program::compile(&syntax.node, kinds, flags.unicode);
+        let program = |kinds| Program::compile(&syntax, kinds);
         let bytes = program(Kinds::NONE);
         let wide = Kinds::of(&syntax.node, flags.unicode).and_then(program);
         for text in subjects {
@@ -3034,6 +3219,7 @@ mod tests {
             r"(?:(a)|(b)|(-)\3?)*b$",
             "((a|b)+?)*?-a",
             "(?:(?!(a|b)*aa-)(a|b|-))*",
+            "[ab-]*(a)[ab-]{9}b",
         ] {
             assert!(agrees(source, "", &subjects), "{source}");
         }

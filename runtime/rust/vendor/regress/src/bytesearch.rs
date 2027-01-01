@@ -214,7 +214,7 @@ pub fn find_byte(bits: &[u8; 32], member: bool, bytes: &[u8]) -> Option<usize> {
         return Some(0);
     }
     #[cfg(all(target_arch = "aarch64", not(feature = "prohibit-unsafe")))]
-    if bytes.len() >= 8 {
+    if bytes.len() >= 4 {
         return neon::find_byte(bits, member, bytes);
     }
     rest.iter().position(|&b| found(b)).map(|at| at + 1)
@@ -233,7 +233,7 @@ pub fn find_unit(bits: &[u8; 32], units: &[u16]) -> Option<usize> {
         return Some(0);
     }
     #[cfg(all(target_arch = "aarch64", not(feature = "prohibit-unsafe")))]
-    if units.len() >= 8 {
+    if units.len() >= 4 {
         return neon::find_unit(bits, units);
     }
     rest.iter().position(|&unit| found(unit)).map(|at| at + 1)
@@ -243,12 +243,24 @@ pub fn find_unit(bits: &[u8; 32], units: &[u16]) -> Option<usize> {
 mod neon {
     use core::arch::aarch64::*;
 
-    /// `find_byte` for at least eight bytes. A table lookup tests a whole vector of
+    /// The index in a text of `length` of the first of its first and last four whose place in
+    /// `found`, in bytes, isn't zero.
+    #[inline(always)]
+    fn of_halves(found: u64, length: usize) -> Option<usize> {
+        let at = found.trailing_zeros() as usize / 8;
+        match at {
+            0..4 => Some(at),
+            4..8 => Some(at + length - 8),
+            _ => None,
+        }
+    }
+
+    /// `find_byte` for at least four bytes. A table lookup tests a whole vector of
     /// them. The last vector overlaps the one before it, whose bytes are known by then.
     #[inline(always)]
     pub(super) fn find_byte(bits: &[u8; 32], member: bool, bytes: &[u8]) -> Option<usize> {
         const BIT: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
-        assert!(bytes.len() >= 8);
+        assert!(bytes.len() >= 4);
         // SAFETY: every load reads within `bits`, `BIT` or `bytes`, and the target
         // always has these instructions.
         unsafe {
@@ -257,12 +269,19 @@ mod neon {
             let flip = if member { 0 } else { !0u64 };
             let mut at = 0;
             if bytes.len() < 16 {
-                loop {
-                    let from = at.min(bytes.len() - 8);
-                    let text = vld1_u8(bytes.as_ptr().add(from));
+                let found_in = |text| {
                     let row = vqtbl2_u8(rows, vshr_n_u8::<3>(text));
                     let own = vqtbl1_u8(bit, vand_u8(text, vdup_n_u8(7)));
-                    let found = vget_lane_u64::<0>(vreinterpret_u64_u8(vtst_u8(row, own))) ^ flip;
+                    vget_lane_u64::<0>(vreinterpret_u64_u8(vtst_u8(row, own))) ^ flip
+                };
+                if bytes.len() < 8 {
+                    let half = |from| bytes.as_ptr().add(from).cast::<u32>().read_unaligned();
+                    let text = u64::from(half(0)) | u64::from(half(bytes.len() - 4)) << 32;
+                    return of_halves(found_in(vcreate_u8(text)), bytes.len());
+                }
+                loop {
+                    let from = at.min(bytes.len() - 8);
+                    let found = found_in(vld1_u8(bytes.as_ptr().add(from)));
                     if found != 0 {
                         return Some(from + found.trailing_zeros() as usize / 8);
                     }
@@ -291,23 +310,31 @@ mod neon {
         }
     }
 
-    /// `find_unit` for at least eight units, which narrow to one vector of bytes.
+    /// `find_unit` for at least four units, of which eight narrow to one vector of bytes.
     #[inline(always)]
     pub(super) fn find_unit(bits: &[u8; 32], units: &[u16]) -> Option<usize> {
         const BIT: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
-        assert!(units.len() >= 8);
+        assert!(units.len() >= 4);
         // SAFETY: every load reads within `bits`, `BIT` or `units`, and the target always
         // has these instructions.
         unsafe {
             let rows = vld1q_u8_x2(bits.as_ptr());
             let bit = vld1q_u8(BIT.as_ptr());
+            let found_in = |units| {
+                let text = vqmovn_u16(units);
+                let row = vqtbl2_u8(rows, vshr_n_u8::<3>(text));
+                let own = vqtbl1_u8(bit, vand_u8(text, vdup_n_u8(7)));
+                vget_lane_u64::<0>(vreinterpret_u64_u8(vtst_u8(row, own)))
+            };
+            if units.len() < 8 {
+                let half = |from| vld1_u16(units.as_ptr().add(from));
+                let text = vcombine_u16(half(0), half(units.len() - 4));
+                return of_halves(found_in(text), units.len());
+            }
             let mut at = 0;
             loop {
                 let from = at.min(units.len() - 8);
-                let text = vqmovn_u16(vld1q_u16(units.as_ptr().add(from)));
-                let row = vqtbl2_u8(rows, vshr_n_u8::<3>(text));
-                let own = vqtbl1_u8(bit, vand_u8(text, vdup_n_u8(7)));
-                let found = vget_lane_u64::<0>(vreinterpret_u64_u8(vtst_u8(row, own)));
+                let found = found_in(vld1q_u16(units.as_ptr().add(from)));
                 if found != 0 {
                     return Some(from + found.trailing_zeros() as usize / 8);
                 }

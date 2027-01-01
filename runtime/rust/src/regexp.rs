@@ -70,7 +70,7 @@ struct BuiltPattern {
     pattern: Box<[u16]>,
     compile_flags: u32,
     /// The parsed pattern, until the general program takes it.
-    syntax: RefCell<Option<regress::ir::Regex>>,
+    syntax: RefCell<Option<Rc<regress::ir::Regex>>>,
     groups: usize,
     /// The index and name of each named group, in the order of the pattern.
     names: Box<[(usize, Box<str>)]>,
@@ -98,7 +98,7 @@ impl BuiltPattern {
         Self {
             pattern: pattern.into(),
             compile_flags,
-            syntax: RefCell::new(Some(syntax)),
+            syntax: RefCell::new(Some(Rc::new(syntax))),
             groups,
             names: names.into(),
             bytes: OnceCell::new(),
@@ -120,8 +120,9 @@ impl BuiltPattern {
         parse_pattern(&self.pattern, self.compile_flags).expect("the pattern parsed before")
     }
 
-    fn with_syntax<T>(&self, read: impl FnOnce(&regress::ir::Regex) -> T) -> T {
-        read(self.syntax.borrow_mut().get_or_insert_with(|| self.parse()))
+    fn syntax(&self) -> Rc<regress::ir::Regex> {
+        let mut kept = self.syntax.borrow_mut();
+        kept.get_or_insert_with(|| Rc::new(self.parse())).clone()
     }
 
     #[inline(always)]
@@ -132,15 +133,10 @@ impl BuiltPattern {
     #[cold]
     #[inline(never)]
     fn build_bytes(&self) -> Option<Bytes> {
-        self.with_syntax(|syntax| {
-            Words::compile(&syntax.node)
-                .map(Bytes::Words)
-                .or_else(|| self.program(syntax, units::Kinds::NONE).map(Bytes::Units))
-        })
-    }
-
-    fn program(&self, syntax: &regress::ir::Regex, kinds: units::Kinds) -> Option<units::Program> {
-        units::Program::compile(&syntax.node, kinds, self.is_unicode())
+        let syntax = self.syntax();
+        Words::compile(&syntax.node)
+            .map(Bytes::Words)
+            .or_else(|| units::Program::compile(&syntax, units::Kinds::NONE).map(Bytes::Units))
     }
 
     #[inline(always)]
@@ -151,9 +147,9 @@ impl BuiltPattern {
     #[cold]
     #[inline(never)]
     fn build_wide(&self) -> Option<units::Program> {
-        self.with_syntax(|syntax| {
-            self.program(syntax, units::Kinds::of(&syntax.node, self.is_unicode())?)
-        })
+        let syntax = self.syntax();
+        let kinds = units::Kinds::of(&syntax.node, self.is_unicode())?;
+        units::Program::compile(&syntax, kinds)
     }
 
     #[inline(always)]
@@ -164,8 +160,9 @@ impl BuiltPattern {
     #[cold]
     #[inline(never)]
     fn build_general(&self) -> Regex {
-        let syntax = self.syntax.take().unwrap_or_else(|| self.parse());
-        Regex::from_syntax(syntax)
+        // A program for units may still need it for itself.
+        let kept = self.syntax.take().and_then(Rc::into_inner);
+        Regex::from_syntax(kept.unwrap_or_else(|| self.parse()))
     }
 }
 
