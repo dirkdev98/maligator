@@ -1613,6 +1613,8 @@ interface Versions {
 	readonly live: Liveness;
 	/** The register that has the address of the function's site state, if one does. */
 	readonly stateHome: number | undefined;
+	/** Whether only code that misses asks for that address, which then finds it itself. */
+	readonly findsState: boolean;
 	readonly savedGeneral: ReadonlyArray<number>;
 	readonly savedDouble: ReadonlyArray<number>;
 	readonly regional?: ReadonlyArray<Plan | undefined>;
@@ -2001,6 +2003,7 @@ function planVersions(
 		overflows,
 		live,
 		stateHome,
+		findsState: stateHome === undefined && stateUses === 0,
 		savedGeneral: [...savedGeneral].sort((left, right) => left - right),
 		savedDouble: [...savedDouble].sort((left, right) => left - right),
 		...(regional === undefined ? {} : { regional, regionalSlots }),
@@ -2424,7 +2427,8 @@ function planFunction(
 			regionBytes += ITERATOR_RECORD_WORDS * 8;
 		}
 	}
-	const { stateHome, savedGeneral, savedDouble } = versions;
+	const { stateHome, findsState, savedGeneral, savedDouble } = versions;
+	const keepsState = stateful && stateHome === undefined && !findsState;
 	const saveBytes = (savedGeneral.length + savedDouble.length) * 8;
 	// When callees take no stack arguments, saving the first registers at SP can reserve the frame.
 	const savesAtBase = target.stackArguments === 0;
@@ -2448,7 +2452,7 @@ function planFunction(
 	 * it has the layout that this function `receives`, that of a vacant object when it hasn't, and
 	 * something negative while nobody looked.
 	 */
-	const receivedSlot = stateSlot + (stateful && stateHome === undefined ? 8 : 0);
+	const receivedSlot = stateSlot + (keepsState ? 8 : 0);
 	const invocationSlot = receivedSlot + (receives === undefined ? 0 : 8);
 	// A resumable family keeps new.target, the callee and the entry state: a
 	// resumption receives its mode, sent value and activation in their registers.
@@ -2562,7 +2566,6 @@ function planFunction(
 		live,
 		sites,
 		once,
-		stateful,
 		firstGeneratorRun,
 		regions,
 		instances,
@@ -2577,6 +2580,7 @@ function planFunction(
 		receiverSlot,
 		methodSlot,
 		stateSlot,
+		keepsState,
 		receives,
 		receivedSlot,
 		stateHome,
@@ -2686,7 +2690,6 @@ function encode<Relocation>(
 		live,
 		sites,
 		once,
-		stateful,
 		firstGeneratorRun,
 		regions,
 		instances,
@@ -2701,6 +2704,7 @@ function encode<Relocation>(
 		receiverSlot,
 		methodSlot,
 		stateSlot,
+		keepsState,
 		receives,
 		receivedSlot,
 		stateHome,
@@ -2858,7 +2862,8 @@ function encode<Relocation>(
 	/** The register with the address of the state block, which is `to` if none keeps it. */
 	const stateBlock = (to: General): General => {
 		if (stateHome !== undefined) return stateHome;
-		asm.loadFrame(to, stateSlot);
+		if (keepsState) asm.loadFrame(to, stateSlot);
+		else asm.addressFromVm(to, inputs.row, DefinitionField.state);
 		return to;
 	};
 	/** The row of the last position that a call named, where the search for the next starts. */
@@ -14188,7 +14193,7 @@ function encode<Relocation>(
 		frameSize,
 		saveBase === 0 ? savedGeneral : undefined,
 	);
-	if (stateful && stateHome === undefined) {
+	if (keepsState) {
 		asm.addressFromVm(T0, inputs.row, DefinitionField.state);
 		asm.storeFrame(T0, stateSlot);
 	}
