@@ -336,6 +336,9 @@ static_assert(MAL_POC_EMPTY == MAL_VALUE_EMPTY, "mal_poc.h empty encoding");
 static_assert(MAL_POC_CONSTRUCTOR_FRAME == MAL_NATIVE_CONSTRUCTOR_FRAME, "constructor frame tag");
 #include "compiler_abi.h"
 #include "pack_kept.h"
+#if defined(__aarch64__) || (defined(__x86_64__) && !defined(__APPLE__))
+extern __typeof__(*(MalCompiledFunction) nullptr) mal_poc_shared_unresolved_call;
+#endif
 
 #define MAL_RUNTIME_DECLARE_ENTRY(symbol, operation) typeof(mal_poc_runtime) symbol;
 MAL_POC_RUNTIME_ENTRIES(MAL_RUNTIME_DECLARE_ENTRY)
