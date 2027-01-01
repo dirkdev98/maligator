@@ -1,6 +1,6 @@
 import type { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { Taken } from "./available.ts";
-import { builtinOf, BUILTINS } from "./builtins.ts";
+import { builtinOf, BUILTINS, plainDescriptor } from "./builtins.ts";
 import type { CallSites } from "./calls.ts";
 import { MOVE_BYTES, operationBytes } from "./code-size.ts";
 import { definedNames } from "./demand.ts";
@@ -100,6 +100,18 @@ export function separableCalls(
 	return calls;
 }
 
+/** The boolean that an operation always gives, which a minified text writes as `!0` or `!1`. */
+function constantFlag(
+	{ op, a, constants }: FamilyIr,
+	value: number,
+): boolean | undefined {
+	if (op[value] === Op.Boolean) return a[value] === 1;
+	const inverted = a[value]!;
+	return op[value] === Op.Not && op[inverted] === Op.Number
+		? !constants[a[inverted]!]
+		: undefined;
+}
+
 /** Passes the fields of a private record to a builtin whose contract can take them. */
 function takeBuiltinRecords(analysis: FamilyAnalysis): FamilyIr {
 	const { ir } = analysis;
@@ -142,11 +154,12 @@ function takeBuiltinRecords(analysis: FamilyAnalysis): FamilyIr {
 			recipe = (recipe << 3) | field;
 		}
 		if (present === 0 && names.length !== 0) continue;
+		const fieldStart = ir.b[maker]!;
+		const values = ir.operands.subarray(fieldStart, fieldStart + names.length);
+		recipe |= plainDescriptor(names, (field) => constantFlag(ir, values[field]!));
 		graph ??= toGraph(ir);
 		// The runtime can need the original insertion order if inherited getters see the literal.
 		makeConstant(graph, maker, guarded ? ~recipe : recipe);
-		const fieldStart = ir.b[maker]!;
-		const values = ir.operands.subarray(fieldStart, fieldStart + names.length);
 		graph.op[call] = Op.Runtime;
 		graph.a[call] = runtime(contract.operation);
 		graph.b[call] = graph.operands.length;
