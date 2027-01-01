@@ -62,6 +62,21 @@ test("a written stub describes the same libraries for arm64 alone", () => {
 	expect(written).not.toMatch(/x86_64|arm64e/);
 });
 
+test("a list as long as a large framework's is read in seconds", () => {
+	const names = Array.from({ length: 100_000 }, (_, index) => `_harbor_berth_${index}`);
+	const text = `--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-macos ]
+install-name: '/usr/lib/libharbor.dylib'
+exports:
+  - targets: [ arm64-macos ]
+    symbols: [ ${names.join(",\n               ")} ]
+...
+`;
+	const [library] = readStub(text, "libharbor.tbd");
+	expect(library!.exports.symbols.size).toBe(names.length);
+}, 5_000);
+
 test("rejects a file in another version of the format", () => {
 	expect(() => readStub("--- !tapi-tbd-v3\narchs: [ arm64 ]\n...\n", "old.tbd")).toThrow(
 		/(?=.*old\.tbd)(?=.*\bstub\b)/i,

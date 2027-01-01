@@ -51,13 +51,17 @@ function readBlocks(text: string, file: string): Block {
 	let items: Array<Block> | undefined;
 	const lines = text.split(/\r?\n/);
 	for (let at = 0; at < lines.length; at++) {
-		let line = lines[at]!;
-		if (line.trim() === "" || line === "...") continue;
-		while (line.split("[").length > line.split("]").length) {
+		const first = lines[at]!;
+		if (first.trim() === "" || first === "...") continue;
+		const parts = [first];
+		// Counted per line: a framework's list runs over thousands of them.
+		for (let open = openBrackets(first); open > 0;) {
 			const next = lines[++at];
 			if (next === undefined) throw new Error(`${file}: unterminated list`);
-			line += ` ${next.trim()}`;
+			parts.push(next.trim());
+			open += openBrackets(next);
 		}
+		const line = parts.join(" ");
 		const match = /^( *)(- )?([\w-]+): *(.*)$/.exec(line);
 		if (match === null) throw new Error(`${file}: unexpected line: ${line}`);
 		const [, indent, item, key, value] = match;
@@ -75,6 +79,10 @@ function readBlocks(text: string, file: string): Block {
 		} else target.set(key!, value!);
 	}
 	return document;
+}
+
+function openBrackets(line: string): number {
+	return line.split("[").length - line.split("]").length;
 }
 
 function listOf(block: Block, key: string): Array<string> {
