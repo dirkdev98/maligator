@@ -1313,6 +1313,58 @@ return output`,
 		);
 	}, 360_000);
 
+	test.each(["^", "|", "&"])(
+		"a run of %s has all its operands, whichever is read first",
+		(operator) => {
+			const words = Array.from({ length: 14 }, (_, index) => `w${index}`);
+			const mixed = (word: string) =>
+				`((table[${word} >>> 28] + table[16 | ((${word} >> 8) & 15)]) ^ table[32 | (${word} & 15)])`;
+			return agreeWithNodeInBothRootModes(
+				`
+const n = +process.argv[2]
+function straight(table, keys, state) {
+  let left = state[0], right = state[1]
+  ${[1, 2, 3]
+		.map(
+			(key) => `right ${operator}= ${mixed("left")} ${operator} keys[${key}]
+  left ${operator}= (${mixed("right")} ${operator} keys[${key + 1}]) ${operator} keys[${key + 2}]
+  state[${key}] = left; state[${key + 3}] = right; left += ${key}`,
+		)
+		.join("\n  ")}
+}
+function rounds(table, keys, state) {
+  let left = state[0], right = state[1]
+  let ${words.map((word, index) => `${word} = keys[${index % 8}]`).join(", ")}
+  for (let i = 0; i < 8; i++) {
+    const next = right ${operator} (${mixed("left")} ${operator} keys[i]) ${operator} w3
+    ${words.map((word, index) => `${word} = ${words[index + 1] ?? "next"}`).join("; ")}
+    right = left ^ i
+    left = (next + w5) | 0
+  }
+  state[0] = left; state[1] = right; state[7] = ${words.join(" ^ ")}
+}
+const table = new Int32Array(64), keys = new Int32Array(8), state = new Int32Array(8)
+for (let k = 0; k < table.length; k++) table[k] = Math.imul(k + 5, 0x9e3779b1) ^ (k << 20)
+for (const values of [[3, -7, 1 << 30, -1, 12345, 99, 8, 0], [2 ** 31 - 1, -(2 ** 31), 5.5, NaN, -0, 2 ** 32 + 9, -2, -3]]) {
+  keys.set(values)
+  state.set(values, 0)
+  for (let k = 0; k < n; k++) {
+    straight(table, keys, state)
+    console.log(state.join())
+    rounds(table, keys, state)
+    console.log(state.join())
+  }
+}`,
+				[["1"], ["9"]],
+				[["9"]],
+				stress,
+				undefined,
+				true,
+			);
+		},
+		360_000,
+	);
+
 	test("preserves quotient bits and whole Numbers at integer range boundaries", () => {
 		const bodies = Object.fromEntries(
 			[3, 10, 19, 32, 53].map((shift) => [

@@ -188,6 +188,7 @@ import {
 	STRING_BUILTINS,
 } from "./builtins.ts";
 import type { BuiltinName } from "./builtins.ts";
+import { orderChains } from "./chain-order.ts";
 import { ARM64_DIRECT_ENTRY, X64_DIRECT_ENTRY } from "./direct-entry.ts";
 import type { DirectEntry } from "./direct-entry.ts";
 import { dominates } from "./dominators.ts";
@@ -730,6 +731,8 @@ interface Plan {
 	readonly quotientShifts?: Uint8Array;
 	/** By a logical operation, the shift that it does as well. */
 	readonly folds?: ReadonlyMap<number, Fold>;
+	/** What `orderChains` gives. */
+	readonly chains?: ReadonlyMap<number, ReadonlyArray<number>>;
 	readonly loop?: { readonly homes: LoopHomes; readonly cold: Plan };
 	/** `INT32` or `WIDE` for an integer, `DOUBLE` for another unboxed Number, else `BOXED`. */
 	readonly rep: Uint8Array;
@@ -1763,6 +1766,14 @@ function planVersions(
 		folds === undefined || folds.size === 0
 			? shifts
 			: handedOn(body, integers, hazards, folds);
+	const chains =
+		handed === undefined || handed.size === 0
+			? undefined
+			: orderChains(
+					analysis,
+					handed,
+					(index) => folds?.has(index) === true || body.rotations.has(index),
+				);
 	const live = analysis.liveness;
 	const liveInto = (marks: Uint8Array) =>
 		markedLiveIn(ir, live, analysis.blockOf, marks, alloc);
@@ -1850,6 +1861,7 @@ function planVersions(
 		location: allocation.location,
 		volatileAcross: crossing(allocation.location),
 		...(folds !== undefined && folds.size > 0 ? { folds } : {}),
+		...(chains !== undefined ? { chains } : {}),
 	};
 	let doubles: Plan | undefined;
 	if (shadowClass && marked) {
@@ -5887,6 +5899,21 @@ function encode<Relocation>(
 		asm.or32(to, T0, T2);
 	};
 
+	/** Applies the operator of `index`, the last of its run, to all `operands` of that. */
+	const emitChain = (index: number, operands: ReadonlyArray<number>) => {
+		if (operands.length === 0) return;
+		const op = ir.op[index]!;
+		const to = defGeneral(index);
+		let left = readInt(operands[0]!, T0);
+		for (let at = 1; at < operands.length; at++) {
+			const result = at === operands.length - 1 ? to : T0;
+			const right = readInt(operands[at]!, T1);
+			bitwise(op, result, left, right);
+			left = result;
+		}
+		commitGeneral(index, to);
+	};
+
 	/**
 	 * `&`, `|`, `^`, the shifts and `~`. Number operands convert inline and the result
 	 * is an int32, or for `>>>` a uint32; any other operand takes the helper, whose
@@ -5895,6 +5922,11 @@ function encode<Relocation>(
 	 */
 	const emitBitwise = (index: number) => {
 		const op = ir.op[index]!;
+		const chain = current.chains?.get(index);
+		if (chain !== undefined) {
+			emitChain(index, chain);
+			return;
+		}
 		const rotation = body.rotations.get(index);
 		const fold = current.folds?.get(index);
 		const a = fold?.other ?? rotation?.high ?? ir.a[index]!;
