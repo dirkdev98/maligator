@@ -1754,10 +1754,10 @@ static inline bool mal_gc_claim(MalGcThreadContext *ctx, MalHeapHeader *cell) {
  * Programs that keep these have mostly them, and reading the elements here costs less than
  * queueing the Array. A helper beside the running program can't read them like this. */
 static inline bool mal_gc_array_is_leaf(const MalGcThreadContext *ctx, const MalHeapHeader *cell) {
+    if (ctx->trace_worker != nullptr && ctx->gc->worker_batch_concurrent) return false;
     const MalArrayObject *array = (const MalArrayObject *) cell;
     const u32 count = array->elements == nullptr ? 0 : array->dense_count;
     if (count > 4 || array->object.storage_kind != MAL_OBJECT_DEFERRED ||
-        (ctx->trace_worker != nullptr && ctx->gc->worker_batch_concurrent) ||
         mal_gc_type_hook_load(g_type_tracers[MAL_HEAP_ARRAY_OBJECT]) != nullptr) return false;
     for (u32 i = 0; i < count; i++) {
         if (mal_value_is_heap(array->elements[i])) return false;
@@ -1830,8 +1830,9 @@ static void mal_gc_mark_values_in(MalGcThreadContext *ctx, const MalValue *value
     const u8 mask = ctx->claimed_mask;
     const u8 claimed = ctx->claimed_mark;
     for (const MalValue *end = values + (count < 0 ? 0 : count); values != end; values++) {
-        if (!mal_value_is_heap(*values)) continue;
-        MalHeapHeader *cell = mal_value_to_heap(*values);
+        const MalValue value = *values;
+        if (!mal_value_is_heap(value)) continue;
+        MalHeapHeader *cell = mal_value_to_heap(value);
         if ((atomic_load_explicit(&cell->mark, memory_order_relaxed) & mask) == claimed ||
             cell->storage == MAL_HEAP_STORAGE_IMMORTAL) continue;
         mal_gc_shade_slow(ctx, cell);
@@ -2618,11 +2619,12 @@ static void mal_gc_trace_cell_in(MalGcThreadContext *ctx, MalHeapHeader *cell) {
 static __attribute__((noinline)) bool mal_gc_trace_plain_object_in(
     MalGcThreadContext *ctx, MalHeapHeader *cell
 ) {
+    // The running program may be changing the object that a concurrent helper looks at.
+    if (ctx->trace_worker != nullptr && ctx->gc->worker_batch_concurrent) return false;
     const MalObject *object = (const MalObject *) cell;
     if (object->storage_kind != MAL_OBJECT_COMPACT) return false;
     const MalShape *shape = mal_object_shape(object);
     if (shape == nullptr || ctx->verifying ||
-        (ctx->trace_worker != nullptr && ctx->gc->worker_batch_concurrent) ||
         mal_gc_type_hook_load(g_type_tracers[MAL_HEAP_OBJECT]) != nullptr) return false;
     mal_gc_mark_object_in(ctx, mal_object_prototype(object));
     if (object->slot_capacity != 0) {
