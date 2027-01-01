@@ -1374,11 +1374,13 @@ void mal_map_object_compact(MalMapObject *map) {
 
 void mal_map_storage_release_owner(MalMapStorage *storage) {
     if (storage == nullptr) return;
-    gc_free_raw(mal_gc_current_heap(), storage->payload);
-    gc_free_raw(mal_gc_current_heap(), storage->slots);
+    MalHeap *heap = mal_gc_current_heap();
+    // A small Map that an iterator has pinned only has the pins.
+    if (storage->payload != nullptr) gc_free_raw(heap, storage->payload);
+    if (storage->slots != nullptr) gc_free_raw(heap, storage->slots);
     if (!storage->in_cell || storage->shares_pins) {
         MalMapPins *pins = mal_map_pins(storage);
-        if (pins->count == 0) gc_free_raw(mal_gc_current_heap(), pins);
+        if (pins->count == 0) gc_free_raw(heap, pins);
         else pins->owner_released = true;
     }
 }

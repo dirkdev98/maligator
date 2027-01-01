@@ -1335,10 +1335,6 @@ static __attribute__((noinline)) MalClosureMetadata *mal_vm_init_closure_metadat
     return row;
 }
 
-#if !MAL_REALMS
-MalCompiledFunction mal_unresolved_call;
-#endif
-
 MalValue mal_vm_op_create_function(MalVm *vm, i32 function_index, MalEnv *creation_env) {
     MalClosureMetadata *metadata = mal_vm_closure_metadata_row(vm, function_index);
     MalFunctionObject *function;
@@ -1359,7 +1355,7 @@ MalValue mal_vm_op_create_function(MalVm *vm, i32 function_index, MalEnv *creati
 #if !MAL_REALMS
     MalCompiledFunction entry = (u32) function_index < (u32) vm->function_capacity
         ? vm->call_entries[function_index] : nullptr;
-    function->negated_call_entry = -(uptr) (entry != nullptr ? entry : mal_unresolved_call);
+    function->negated_call_entry = entry != nullptr ? -(uptr) entry : mal_shared_call_entries.unresolved;
 #endif
     return mal_value_from_function_object(function);
 }
@@ -6426,9 +6422,9 @@ bool mal_vm_array_try_store_length(const MalVm *vm, MalValue object_value, MalVa
         key_value != mal_value_from_string(mal_intrinsic_hot_ascii(vm, MAL_HOT_KEY_LENGTH))) return false;
     MalArrayObject *array = (MalArrayObject *) mal_value_to_heap(object_value);
     // Configurable dense elements cannot block a shrink, so the write always succeeds.
-    if (!array->length_writable || array->dense_deopted ||
-        !array->dense_elements_configurable || array->object.is_prototype) return false;
-    mal_array_object_set_length(array, (u32) mal_value_to_i32(value));
+    if (!array->length_writable || array->dense_deopted || !array->dense_elements_configurable ||
+        array->object.is_prototype) return false;
+    mal_array_object_set_dense_length(&vm->heap, array, (u32) mal_value_to_i32(value));
     return true;
 }
 

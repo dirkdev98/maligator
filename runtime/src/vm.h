@@ -955,6 +955,8 @@ typedef struct MalVm {
     i32 function_capacity;
     /** What the isolate's flag of that name says, for compiled code. */
     bool gc_marking_active;
+    /** Here since most helpers check it, and a distant field takes one more instruction. */
+    bool gc_stress_enabled;
     /** Constants that code an embedder compiled reads through the VM. They come with `compiled_state`. */
     u64 compiled_words[16];
     /**
@@ -1426,7 +1428,6 @@ typedef struct MalVm {
     MalValue async_resource_key;
     MalValue event_resist_stop_key;
     void (*async_hook_emit)(MalVm *, MalAsyncHookEvent, MalValue *, i32);
-    bool gc_stress_enabled;
     // The outermost async body running after a suspension, which its driver keeps alive.
     MalHeapHeader *resumed_async;
 
@@ -1482,6 +1483,18 @@ typedef struct MalVm {
         u32 day;
         i32 fields[4];
     } recent_day;
+    /**
+     * The prototype of the class that was last seen to leave iteration to Map or Set. Any change
+     * to a prototype advances the first epoch, and an address is free again after the second.
+     */
+    struct {
+        const MalObject *prototype;
+        const MalObject *intrinsic;
+        u64 chain_epoch;
+        u32 heap_epoch;
+    } iterated_class;
+    /** The shape of what `Proxy.revocable` returns as `revoke`, once there was one. */
+    struct MalShape *proxy_revoke_shape;
 } MalVm;
 
 static inline bool mal_vm_is_dynamic_function(i32 index) {
@@ -1987,14 +2000,6 @@ typedef struct MalVmFrame {
 typedef struct MalCallable {
     i32 function_index;
 } MalCallable;
-
-#if !MAL_REALMS
-/**
- * What compiled code enters for a function that only the runtime can call, such as a class. A
- * program that has such code sets it before its first VM, and it stays null otherwise.
- */
-extern MalCompiledFunction mal_unresolved_call;
-#endif
 
 /**
  * Initialize one isolate through ordered engine, program-adoption, execution,

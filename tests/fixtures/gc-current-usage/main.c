@@ -42,7 +42,8 @@ static bool matches_walk(MalHeap *heap) {
     return false;
 }
 
-static void finalize_cell(MalHeapHeader *header) {
+static void finalize_cell(MalHeap *heap, MalHeapHeader *header) {
+    (void) heap;
     if (header->type == MAL_HEAP_ARRAY_BUFFER_OBJECT) {
         mal_array_buffer_object_release_store(owner, (MalArrayBufferObject *) header);
     }

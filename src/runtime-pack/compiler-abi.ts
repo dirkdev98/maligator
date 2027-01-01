@@ -12,6 +12,7 @@ import {
 	builtinSymbol,
 	nativeIdentity,
 } from "../compiler/builtins.ts";
+import type { Builtin } from "../compiler/builtins.ts";
 import { Op, ResumeMode, Suspension } from "../compiler/ir.ts";
 import { Reach } from "../compiler/machine.ts";
 import type { Machine, MachineCode } from "../compiler/machine.ts";
@@ -23,13 +24,12 @@ import {
 } from "../compiler/runtime-operations.ts";
 import { emitArrayAppend } from "../compiler/shared-arrays.ts";
 import {
-	emitDispatch,
 	emitElementRead,
 	emitFixedHelper,
 	emitObjectHelper,
 	emitNamedHelper,
-	emitUnresolvedCall,
 	SHARED_BODIES,
+	SHARED_ENTRIES,
 } from "../compiler/shared-code.ts";
 import type { SharedCode, SharedCodeTarget } from "../compiler/shared-code.ts";
 import { emitElementStore, emitPresence } from "../compiler/shared-rows.ts";
@@ -65,22 +65,21 @@ export function knownNativeEntry(symbol: string): string {
 }
 
 /** The entries by index of the built-in functions that compiled code calls by their symbol, or of the others. */
-function callbackTable(areCalled: boolean): string {
+function callbackTable(areCalled: boolean, member = ""): string {
 	return BUILTIN_CALLBACK_SYMBOLS.flatMap((symbol, index) =>
 		(BUILTINS[index]!.called ?? false) === areCalled
-			? [`[${index}] = ${knownNativeEntry(symbol)},`]
+			? [`[${index}]${member} = ${knownNativeEntry(symbol)},`]
 			: [],
 	).join(" ");
 }
 
-/** The entry of a built-in function with a fast String leaf. */
-function builtinLeaf(
-	{ owner, name, leaf }: (typeof BUILTINS)[number],
-	index: number,
-): string {
-	return leaf === true
-		? `[${index}] = mal_builtin_${builtinSymbol(owner, name)}_leaf,`
-		: "";
+/** What enters a built-in function that compiled code calls by its index. */
+function builtinEntry({ owner, name, leaf, called }: Builtin, index: number): string {
+	if (called) return "";
+	const entry = leaf
+		? `mal_builtin_${builtinSymbol(owner, name)}_leaf`
+		: "mal_vm_call_known_native";
+	return `[${index}].enter = ${entry},`;
 }
 
 /** Members the header names with `prefix`, spelled its own way where `spellings` says so. */
@@ -266,7 +265,6 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	VM_ROOT_FRAME_HEAD_OFFSET: "offsetof(MalVm, root_frame_head)",
 	NATIVE_DIRECT_ARGUMENTS: "MAL_NATIVE_DIRECT_ARGUMENTS",
 	NATIVE_HAS_DIRECT_OFFSET: "offsetof(MalNativeFunctionObject, has_direct)",
-	NATIVE_FORWARDS_OFFSET: "offsetof(MalNativeFunctionObject, forwards)",
 	// Only a pack with realms has one of those before it, which `RealmNativeFunction` counts.
 	NATIVE_DIRECT_OFFSET:
 		"offsetof(MalNativeFunctionObject, trailing) - (MAL_REALMS ? sizeof(void *) : 0)",
@@ -571,6 +569,9 @@ const WORD_SCRATCH_BODIES: ReadonlySet<SharedCode> = new Set([
  * `MAL_POC_SHARED_CODE(M)` per kind of pack. A pack that counts what its helpers do, or checks
  * each call of one, leaves every access to C.
  */
+const isSharedEntry = (name: SharedCode): name is keyof typeof SHARED_ENTRIES =>
+	name in SHARED_ENTRIES;
+
 function sharedAssembly(): ReadonlyArray<string> {
 	return [
 		"#if MAL_PERF_STATS || MAL_OPERATION_ASSERTIONS",
@@ -600,23 +601,14 @@ function sharedRows(leavesReads: boolean): ReadonlyArray<string> {
 				row(
 					abi.SHARED_CODE[name],
 					(asm, target) => {
-						if (name === "dispatch")
-							emitDispatch(asm, target, {
-								enter: () => asm.continueAtRegister(target.roles.T0),
-								bound: true,
-								callback:
-									target.realms || leavesReads
-										? undefined
-										: "_mal_vm_call_native_declined",
-								runtime: (symbol) => asm.continueAt(symbol),
-							});
-						else if (name === "unresolvedCall")
-							emitUnresolvedCall(asm, target, (symbol) => asm.continueAt(symbol));
-						else {
-							const leave = () => asm.returnFromShared();
-							SHARED_BODIES[name](asm, { ...target, leavesReads }, leave);
-							leave();
+						const reads = { ...target, leavesReads };
+						if (isSharedEntry(name)) {
+							SHARED_ENTRIES[name](asm, reads);
+							return;
 						}
+						const leave = () => asm.returnFromShared();
+						SHARED_BODIES[name](asm, reads, leave);
+						leave();
 					},
 					WORD_SCRATCH_BODIES.has(name),
 				),
@@ -886,11 +878,11 @@ export function compilerAbiAssertions(header: string): string {
 		...compilerOperationAssertions(),
 		"#endif",
 		`#define MAL_POC_VM_WORDS ${abi.VM_WORDS.map((word) => `0x${word.toString(16)}ull`).join(", ")}`,
-		`#define MAL_POC_BUILTINS ${callbackTable(false)}`,
+		`#define MAL_POC_BUILTINS ${callbackTable(false, ".callback")}`,
 		`#define MAL_POC_CALLED_BUILTINS ${callbackTable(true)}`,
 		`#define MAL_POC_BUILTIN_IDENTITIES ${BUILTIN_CALLBACK_SYMBOLS.map((symbol) => `&${nativeIdentity(symbol)}`).join(", ")}`,
 		`#define MAL_POC_BUILTIN_RECEIVERS ${BUILTINS.map((_, index) => Number(builtinHasReceiver(index))).join(", ")}`,
-		`#define MAL_POC_BUILTIN_LEAVES ${BUILTINS.map(builtinLeaf).join(" ")}`,
+		`#define MAL_POC_BUILTIN_ENTRIES ${BUILTINS.map(builtinEntry).join(" ")}`,
 		`#define MAL_POC_RUNTIME_SKIP_STRESS ${runtimeCases(RUNTIME.filter(dispatcherSkipsStress))}`,
 		`#define MAL_POC_RUNTIME_ELSEWHERE ${runtimeCases(RUNTIME.filter((operation) => dispatcherPath(operation) === undefined))}`,
 		`#define MAL_POC_RUNTIME_ENTRIES(M) ${RUNTIME.filter(dispatcherPath)

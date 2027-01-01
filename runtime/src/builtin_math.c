@@ -125,6 +125,20 @@ MAL_BUILTIN_MATH_BINARY(atan2, atan2(left, right))
 #undef MAL_BUILTIN_MATH_UNARY
 #undef MAL_BUILTIN_MATH_BINARY
 
+/** Most powers in programs scale by a number of digits, so the ones of ten are kept. */
+static MAL_COMPILED_CALL MalValue mal_builtin_math_direct_power(MAL_NATIVE_DIRECT_PARAMETERS) {
+    static const i32 integers[] = {
+        1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000,
+    };
+    static const f64 doubles[] = {1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+    const u64 digits = second - mal_value_from_i32(0);
+    if (count <= ~2 && first == mal_value_from_i32(10) && digits < 16) {
+        return digits < 10 ? mal_value_from_i32(integers[digits]) : mal_value_from_f64(doubles[digits - 10]);
+    }
+    MAL_COMPILED_TAIL_RETURN(vm, mal_builtin_math_direct_pow(
+        receiver, count, first, second, env, callee, entry_state, vm));
+}
+
 typedef struct {
     bool any_infinity;
     bool any_nan;
@@ -703,7 +717,7 @@ f64 mal_builtin_math_random_number(void) {
     MAL_MATH_FIXED_NUMERIC_MEMBER(X, clz32, 1) \
     MAL_MATH_FIXED_NUMERIC_MEMBER(X, imul, 2) \
     MAL_MATH_FIXED_NUMERIC_MEMBER(X, atan2, 2) \
-    MAL_MATH_FIXED_NUMERIC_MEMBER(X, pow, 2) \
+    X(math_methods_pow, "pow", 2, mal_builtin_math_pow, mal_builtin_math_direct_power) \
     X(math_methods_hypot, "hypot", 2, mal_builtin_math_hypot) \
     X(math_methods_min, "min", 2, mal_builtin_math_min) \
     X(math_methods_max, "max", 2, mal_builtin_math_max) \

@@ -337,7 +337,8 @@ static_assert(MAL_POC_CONSTRUCTOR_FRAME == MAL_NATIVE_CONSTRUCTOR_FRAME, "constr
 #include "compiler_abi.h"
 #include "pack_kept.h"
 #if defined(__aarch64__) || (defined(__x86_64__) && !defined(__APPLE__))
-extern __typeof__(*(MalCompiledFunction) nullptr) mal_poc_shared_unresolved_call;
+extern __typeof__(*(MalCompiledFunction) nullptr) mal_poc_shared_unresolved_call, mal_poc_shared_native_direct_call,
+    mal_poc_shared_native_call, mal_poc_shared_forwarded_call, mal_poc_shared_bound_call;
 #endif
 
 #define MAL_RUNTIME_DECLARE_ENTRY(symbol, operation) typeof(mal_poc_runtime) symbol;
@@ -1184,7 +1185,13 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
     mal_runtime_image.functions = functions;
     mal_runtime_image.call_entries = call_entries;
 #if !MAL_REALMS && (defined(__aarch64__) || (defined(__x86_64__) && !defined(__APPLE__)))
-    mal_unresolved_call = mal_poc_shared_unresolved_call;
+    mal_shared_call_entries = (MalSharedCallEntries) {
+        .unresolved = -(uptr) mal_poc_shared_unresolved_call,
+        .native_direct = -(uptr) mal_poc_shared_native_direct_call,
+        .native = -(uptr) mal_poc_shared_native_call,
+        .forwarded = -(uptr) mal_poc_shared_forwarded_call,
+        .bound = -(uptr) mal_poc_shared_bound_call,
+    };
 #endif
     mal_runtime_image.function_count = count + 1;
     mal_runtime_image.function_capacity = capacity + 1;
@@ -1680,6 +1687,18 @@ static MalValue mal_poc_test262_start(
 }
 #endif
 
+/* `enter` is the callback's leaf for strings, or else what calls any callback. */
+typedef struct MalPocKnownBuiltin {
+    MalNativeFunctionCallback callback;
+    MalStringLeaf enter;
+} MalPocKnownBuiltin;
+
+static MalPocKnownBuiltin known_builtins[MAL_POC_BUILTIN_COUNT] = {MAL_POC_BUILTINS MAL_POC_BUILTIN_ENTRIES};
+/* A leaf reaches no safepoint, so a program whose collector is under stress goes without them. */
+static void mal_poc_leave_out_leaves(void) {
+    for (usize index = 0; index < countof(known_builtins); index++) known_builtins[index].enter = mal_vm_call_known_native;
+}
+
 MalPocIsolate *mal_poc_isolate_new(int argc, char **argv) {
     mal_standard_streams_protect();
     mal_poc_prepare_image();
@@ -1687,6 +1706,7 @@ MalPocIsolate *mal_poc_isolate_new(int argc, char **argv) {
     if (vm == nullptr) abort();
     MalPocIsolate *isolate = (MalPocIsolate *) vm;
     mal_vm_init(vm, &mal_runtime_image);
+    if (vm->gc_stress_enabled) mal_poc_leave_out_leaves();
     isolate->host = (MalHostLaunchContext) {
         .argc = argc,
         .argv = argv,
@@ -1867,19 +1887,14 @@ static inline void mal_poc_stress_effect(MalVm *vm) {
     if (vm->gc_stress_enabled) mal_gc_safepoint(vm);
 }
 
-static const MalNativeFunctionCallback known_builtins[MAL_POC_BUILTIN_COUNT] = {MAL_POC_BUILTINS};
 /* Those that compiled code calls by their symbol. A program that calls one doesn't get the others. */
 static const MalNativeFunctionCallback called_builtins[MAL_POC_BUILTIN_COUNT] = {MAL_POC_CALLED_BUILTINS};
-static const MalStringLeaf known_leaves[MAL_POC_BUILTIN_COUNT] = {MAL_POC_BUILTIN_LEAVES};
 
 MalValue mal_poc_builtin(
     MalVm *vm, int32_t builtin, MalValue receiver, const MalValue *args, int32_t count) {
     MAL_POC_BUILTIN_SCOPE(vm, builtin, receiver, args, count);
-    MalNativeFunctionCallback callback = known_builtins[builtin];
-    MalStringLeaf leaf = known_leaves[builtin];
-    // A leaf reaches no safepoint, so a stressed collector takes the other way.
-    if (leaf != nullptr && !vm->gc_stress_enabled) return MAL_OPERATION_RESULT(leaf(vm, callback, receiver, args, count));
-    return MAL_OPERATION_RESULT(mal_vm_call_known_native(vm, callback, receiver, args, count));
+    const MalPocKnownBuiltin *known = &known_builtins[builtin];
+    return MAL_OPERATION_RESULT(known->enter(vm, known->callback, receiver, args, count));
 }
 
 MalValue mal_poc_any_builtin(
@@ -3366,10 +3381,16 @@ void mal_poc_store_field(MalVm *vm, MalValue object, MalValue *field, MalValue v
     mal_vm_object_store_data_hit(vm, mal_value_to_object(object), field, value);
 }
 
+/** No row answers for the length of an Array, which is how a program empties or cuts one. */
+static inline bool mal_poc_store_length(MalVm *vm, MalValue object, const MalPocSite *site, MalValue value) {
+    return mal_vm_array_try_store_length(vm, object, site->key, value);
+}
+
 void mal_poc_set_in_runtime(
     MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value
 ) {
     MAL_POC_HELPER_VALUES(vm, setNamed, object, value);
+    if (mal_poc_store_length(vm, object, site, value)) return;
     mal_poc_store_named(vm, object, name, site, value, true);
 }
 
@@ -3377,6 +3398,7 @@ void mal_poc_set_sloppy_in_runtime(
     MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value
 ) {
     MAL_POC_HELPER_VALUES(vm, setNamedSloppy, object, value);
+    if (mal_poc_store_length(vm, object, site, value)) return;
     mal_poc_store_named(vm, object, name, site, value, false);
 }
 
@@ -4817,6 +4839,7 @@ MalValue mal_poc_first_generator_yield(
     const MalPocDefinition *definition) {
     const MalValue *operands = words + MAL_POC_AWAIT_OPERANDS;
     i32 references = (i32) (words[MAL_POC_AWAIT_POSITION] >> 32);
+    if (references < 0 || references > count - 2 || count - 2 > capacity) abort();
     MAL_POC_HELPER_VECTOR(vm, firstGeneratorYield, operands, references + 2);
     MalPocFirstGenerator *start = (MalPocFirstGenerator *) (uptr) words[MAL_POC_AWAIT_CALLEE];
     i32 point = suspension >> MAL_POC_SUSPENSION_KIND_BITS;
@@ -4851,7 +4874,7 @@ MalValue mal_poc_first_generator_yield(
             vm, generator, operands[0], kind == MAL_POC_SUSPENSION_DELEGATE, point, position);
     }
     // The mutator publishes the owner after every live slot has an initialized value.
-    mal_poc_save_snapshot(&generator->activation.frame, operands + 2, count - 2, references);
+    mal_poc_save_snapshot(&generator->activation.frame, operands + 2, references, count - 2);
     start->roots[MAL_FIRST_GENERATOR_OBJECT] = mal_value_from_object(&generator->object);
     return MAL_OPERATION_RESULT(MAL_VALUE_EMPTY);
 }

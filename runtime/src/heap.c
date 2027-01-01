@@ -580,7 +580,7 @@ static bool mal_gc_sweep_large(MalHeap *heap, MalGcLarge *rec, MalHeapFinalizeFn
     }
     mal_gc_untrack_young_large(heap, rec);
     mal_gc_unlink_large(&heap->large, rec);
-    if (mal_heap_dead_cell_finalizes(heap, header)) finalize(header);
+    if (mal_heap_dead_cell_finalizes(heap, header)) finalize(heap, header);
     if (heap->current_usage.managed_owned_bytes < rec->size ||
         heap->current_usage.managed_large_bytes < rec->size) abort();
     heap->current_usage.managed_owned_bytes -= rec->size;
@@ -1508,7 +1508,7 @@ static void mal_heap_settle_dead(
         }
     }
     for (; owners != 0; owners &= owners - 1) {
-        finalize(mal_heap_block_cell(block, word * 64 + (usize) __builtin_ctzll(owners)));
+        finalize(heap, mal_heap_block_cell(block, word * 64 + (usize) __builtin_ctzll(owners)));
     }
     mal_heap_settle_finalized(heap, block, word, dead);
 }
@@ -1615,7 +1615,7 @@ static usize mal_gc_sweep_deferred_block(
         if (owners == 0) continue;
         for (u64 rest = owners; rest != 0; rest &= rest - 1) {
             mal_heap_owner_prefetch_advance(ahead);
-            finalize(mal_heap_block_cell(block, word * 64 + (usize) __builtin_ctzll(rest)));
+            finalize(heap, mal_heap_block_cell(block, word * 64 + (usize) __builtin_ctzll(rest)));
         }
         block->young_cells[word] = 0;
         mal_heap_settle_finalized(heap, block, word, owners);
@@ -1900,7 +1900,7 @@ bool mal_heap_sweep_step(MalHeap *heap, MalHeapFinalizeFn finalize, usize max_bl
     return true;
 }
 
-void mal_heap_walk_cells(MalHeap *heap, MalHeapFinalizeFn visit) {
+void mal_heap_walk_cells(MalHeap *heap, MalHeapVisitFn visit) {
     mal_heap_retire_cursors(heap);
     for (MalGcChunk *chunk = heap->chunks; chunk != nullptr; chunk = chunk->next) {
         for (usize block_index = 0; block_index < chunk->next_block; ++block_index) {
@@ -1935,7 +1935,7 @@ void mal_heap_finalize_all(MalHeap *heap, MalHeapFinalizeFn finalize) {
             for (usize word = 0; word < block->word_count; word++) {
                 u64 allocated = mal_gc_valid_cells(block, word) & ~block->free_cells[word];
                             for (u64 rest = allocated; rest != 0; rest &= rest - 1) {
-                    finalize(mal_heap_block_cell(block, word * 64 + (usize) __builtin_ctzll(rest)));
+                    finalize(heap, mal_heap_block_cell(block, word * 64 + (usize) __builtin_ctzll(rest)));
                 }
                 block->free_cells[word] |= allocated;
                 block->finalizable[word] = 0;
@@ -1951,7 +1951,7 @@ void mal_heap_finalize_all(MalHeap *heap, MalHeapFinalizeFn finalize) {
     for (MalGcLarge *large = heap->large; large != nullptr; large = large->next) {
         if (large->finalized) continue;
         large->finalized = 1;
-        finalize((MalHeapHeader *) ((u8 *) large + mal_gc_large_data_offset()));
+        finalize(heap, (MalHeapHeader *) ((u8 *) large + mal_gc_large_data_offset()));
     }
 }
 

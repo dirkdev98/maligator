@@ -600,6 +600,9 @@ static inline u32 mal_array_object_length(const MalArrayObject *array) {
  */
 void mal_array_object_set_length(MalArrayObject *array, u32 length);
 
+/** The same for an Array that has all of its elements in dense storage and can lose each of them. */
+void mal_array_object_set_dense_length(const MalHeap *heap, MalArrayObject *array, u32 length);
+
 /**
  * Check if the key is the "length" string key.
  */

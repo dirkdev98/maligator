@@ -108,16 +108,27 @@ typedef struct MalFunctionObject {
      */
     MalRealm *realm;
 #else
-    // The negated address of the permanent image's ordinary call entry, or of
-    // `mal_unresolved_call` when the VM must resolve the call. A callable that has the bits of
-    // an entry here is the function of that entry, although another kind of callable can have
-    // any value of the program here: the value with these bits would be a function cell at 2^48
-    // minus the entry. That is no user address on x64 and macOS. Linux on ARM64 loads the image
-    // at two thirds of the 48 bits, so there it is an address that mappings, which grow down
-    // from the top, reach after 100 TB.
+    // The negated address of the permanent image's ordinary call entry, or one of
+    // `mal_shared_call_entries`. Every callable but a Proxy has one at this offset, so compiled
+    // code enters it without a look at what kind it is, and knows the function of an entry by it.
     uptr negated_call_entry;
 #endif
 } MalFunctionObject;
+
+/**
+ * The negated addresses of what compiled code enters for a callable without code of its own:
+ * one that only the runtime can call, such as a class, a built-in function with a direct entry
+ * and one without, `Function.prototype.call`, and a bound function. A program that has such code sets them before its
+ * first VM, and they stay zero otherwise.
+ */
+typedef struct MalSharedCallEntries {
+    uptr unresolved;
+    uptr native_direct;
+    uptr native;
+    uptr forwarded;
+    uptr bound;
+} MalSharedCallEntries;
+extern MalSharedCallEntries mal_shared_call_entries;
 
 /**
  * Native callback ABI used by runtime-provided callable objects.
@@ -195,7 +206,9 @@ typedef bool (*MalNativeGetterLeaf)(const MalNativeFunctionObject *getter, MalVa
 typedef struct MalNativeFunctionObject {
     MalObject object;
     MalObject *property_storage;
-    MalValue metadata[3];
+    MalValue metadata[2];
+    /** At the same offset as that of a `MalFunctionObject`. */
+    uptr negated_call_entry;
 
     MalString *name;
     MalNativeFunctionCallback callback;
@@ -446,6 +459,12 @@ bool mal_native_function_object_is_constructor(const MalNativeFunctionObject *fu
  * Flag the native function as a constructor (implements [[Construct]]).
  */
 void mal_native_function_object_set_constructor(MalNativeFunctionObject *function);
+
+/**
+ * The runtime runs what the function calls, as `call` and `apply` do, instead of its callback.
+ * `negated_entry` is the one of `mal_shared_call_entries` that does so.
+ */
+void mal_native_function_object_set_forwards(MalNativeFunctionObject *function, uptr negated_entry);
 
 bool mal_native_function_object_is_async(const MalNativeFunctionObject *function);
 // JS-compatible async callbacks must return a Promise for every completion.

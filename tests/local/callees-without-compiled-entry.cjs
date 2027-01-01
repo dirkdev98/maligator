@@ -29,11 +29,26 @@ const functions = {
 	compiled: function (a, b, c, d) {
 		return [this, a, b, c, d, arguments.length];
 	},
+	proxied: new Proxy(function (a, b) {
+		return [this, a, b, arguments.length];
+	}, {}),
+	max: Math.max,
+	concat: String.prototype.concat,
 };
 for (const name of Object.keys(functions)) {
 	functions[`bound ${name}`] = functions[name].bind("receiver");
 	functions[`bound ${name} with values`] = functions[name].bind("receiver", "x", "y");
+	functions[`twice bound ${name}`] = functions[name]
+		.bind("receiver", "x")
+		.bind(null, "y");
+	functions[`call of ${name}`] = Function.prototype.call.bind(functions[name]);
+	functions[`call of ${name} on a value`] = Function.prototype.call.bind(
+		functions[name],
+		"value",
+	);
 }
+functions["call of nothing"] = Function.prototype.call;
+functions["call of a value"] = Function.prototype.call.bind("value");
 
 function shown(call) {
 	try {
