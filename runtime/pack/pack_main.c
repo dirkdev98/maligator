@@ -2710,7 +2710,8 @@ void mal_poc_set_global_sloppy(MalVm *vm, const MalPocName *name, MalPocSite *si
 }
 
 // Stands for an array of which only the length is read. The collector skips static values.
-#define MAL_POC_COUNT (MAL_VALUE_STATIC | ((u64) 1 << 32))
+#define MAL_POC_COUNT ((u64) MAL_POC_COUNT_HIGH << 32)
+static_assert((MAL_POC_COUNT & MAL_VALUE_CLASS_MASK) == MAL_VALUE_STATIC, "mal_poc.h count");
 
 static bool mal_poc_is_count(MalValue value) {
     return (value & ~(MalValue) UINT32_MAX) == MAL_POC_COUNT;

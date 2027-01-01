@@ -965,6 +965,8 @@ export const CAPTURE_PARENT_OFFSET = 8;
 export const FUNCTION_SIZE = 48;
 
 export const CODE_UNIT_STRINGS = 256;
+/** The upper half of what stands for an array of which only the length is read, which is the lower half. */
+export const COUNT_HIGH = 0xfff90001;
 export const OBJECT_PROTOTYPE_OFFSET = 16;
 export const ARRAY_LENGTH_OFFSET = 32;
 export const ARRAY_CAPACITY_OFFSET = 36;

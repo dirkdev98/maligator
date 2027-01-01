@@ -52,6 +52,7 @@ import {
 	CELL_CURSOR_ADDRESS_OFFSET,
 	CHAIN_ROWS_BITS,
 	CHAIN_ROWS_SPREAD,
+	COUNT_HIGH,
 	CONSTRUCTION_ADDRESS_SHIFT,
 	CONSTRUCTION_CODE_OFFSET,
 	CONSTRUCTION_ROWS_BITS,
@@ -433,7 +434,8 @@ export function emitNamedHelper(
 		if (reads) {
 			// The length of a typed array whose prototype chain has the row's intrinsic getter.
 			asm.bind(view);
-			asm.branch32Immediate("ne", TAG, CACHE_MODE_TYPED_ARRAY_LENGTH, miss);
+			const count = asm.label();
+			asm.branch32Immediate("ne", TAG, CACHE_MODE_TYPED_ARRAY_LENGTH, asm.near(count));
 			asm.takeClass(cell, object, OBJECT_CLASS, miss);
 			asm.load8(TAG, cell, HEAP_TYPE_OFFSET);
 			asm.branch32Immediate("ne", TAG, heapType.typedArray, miss);
@@ -456,6 +458,14 @@ export function emitNamedHelper(
 			asm.load32(LOADED, cell, TYPED_ARRAY_LENGTH_OFFSET);
 			asm.branchBit(LOADED, 31, true, miss);
 			asm.boxInt32(roles.RET, LOADED);
+			asm.returnFromShared();
+
+			// A name that is read from a count is its length, and no site keeps anything for one.
+			asm.bind(count);
+			asm.shiftRight64(TAG, object, 32);
+			asm.constant32(LOADED, COUNT_HIGH | 0);
+			asm.branch32("ne", TAG, LOADED, miss);
+			asm.boxInt32(roles.RET, object);
 			asm.returnFromShared();
 		}
 	}
