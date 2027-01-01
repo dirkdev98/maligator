@@ -10681,10 +10681,10 @@ function encode<Relocation>(
 		asm.load64(T0, heapAddress, heapWord(vm.shapeRoot));
 		loadPrototype(LOADED, "arrayPrototype");
 		asm.storePair64(T0, LOADED, CELL, OBJECT_SHAPE_OFFSET);
-		if (count === 0) asm.zero(T0);
-		else asm.add64Immediate(T0, CELL, ARRAY_INLINE_ELEMENTS_OFFSET);
+		// An empty one has its room as well, which is what the first `push` looks for.
+		asm.add64Immediate(T0, CELL, ARRAY_INLINE_ELEMENTS_OFFSET);
 		// The length, then the capacity.
-		asm.constant64(T1, BigInt(count) | (BigInt(count === 0 ? 0 : room) << 32n));
+		asm.constant64(T1, BigInt(count) | (BigInt(room) << 32n));
 		asm.storePair64(T0, T1, CELL, ARRAY_ELEMENTS_OFFSET);
 		const flags =
 			ARRAY_LENGTH_WRITABLE_FLAG |

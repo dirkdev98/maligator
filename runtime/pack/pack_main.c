@@ -2371,9 +2371,16 @@ MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count) {
 MalValue mal_poc_array_reserve(MalVm *vm, MalValue count) {
     MAL_POC_HELPER_VALUES(vm, arrayReserve, count);
     mal_poc_stress_effect(vm);
-    MalArrayObject *array = mal_intrinsic_new_array(vm, 0);
-    // Without the memory it grows as it fills, which reports what fails.
-    mal_array_object_try_fresh_dense_reserve_exact(array, (u32) mal_value_to_i32(count));
+    u32 room = (u32) mal_value_to_i32(count);
+    MalArrayObject *array;
+    if (room <= MAL_ARRAY_INLINE_CAPACITY_MAX) {
+        array = mal_array_object_new_reserved(
+            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), room);
+    } else {
+        array = mal_intrinsic_new_array(vm, 0);
+        // Without the memory it grows as it fills, which reports what fails.
+        mal_array_object_try_fresh_dense_reserve_exact(array, room);
+    }
     return MAL_OPERATION_RESULT(mal_value_from_array_object(array));
 }
 
