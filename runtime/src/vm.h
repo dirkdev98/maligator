@@ -1471,6 +1471,16 @@ typedef struct MalVm {
         u32 day;
         i32 fields[4];
     } recent_day;
+    /**
+     * The prototype of the class that was last seen to leave iteration to Map or Set. Any change
+     * to a prototype advances the first epoch, and an address is free again after the second.
+     */
+    struct {
+        const MalObject *prototype;
+        const MalObject *intrinsic;
+        u64 chain_epoch;
+        u32 heap_epoch;
+    } iterated_class;
 } MalVm;
 
 static inline bool mal_vm_is_dynamic_function(i32 index) {

@@ -602,6 +602,7 @@ static void mal_vm_init_language_state(MalVm *vm, const MalRuntimeImage *program
     memset(vm->string_case_cache, 0, sizeof(vm->string_case_cache));
     memset(vm->zone_spans, 0, sizeof(vm->zone_spans));
     vm->recent_day.day = 0;
+    vm->iterated_class.prototype = nullptr;
     for (u32 i = 0; i < MAL_STATIC_SLOT_CACHE_CAPACITY; i++) {
         vm->static_slot_cache[i] = (MalStaticSlotCacheEntry) {0};
     }
