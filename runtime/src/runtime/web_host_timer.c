@@ -1069,7 +1069,7 @@ static MalValue mal_host_clear_timeout_native(
     return mal_value_new_undefined();
 }
 
-void mal_host_timers_install(MalVm *vm, MalObject *global_this) {
+MAL_RARELY_RUN void mal_host_timers_install(MalVm *vm, MalObject *global_this) {
     if (timeout_state.vm == vm) return;
     if (!mal_vm_register_runtime_cleanup(vm, timeout_runtime_cleanup)) {
         mal_vm_throw_allocation_error(vm);

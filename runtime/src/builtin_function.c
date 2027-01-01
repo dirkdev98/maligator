@@ -366,7 +366,7 @@ static MalValue mal_builtin_function_prototype_to_string(MalVm *vm, MalValue thi
     return mal_value_from_string(result);
 }
 
-void mal_builtin_function_install(MalVm *vm) {
+MAL_RARELY_RUN void mal_builtin_function_install(MalVm *vm) {
     MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
     MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
         &vm->heap,

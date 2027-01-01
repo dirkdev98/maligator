@@ -5101,7 +5101,7 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(string_members_3, MAL_STRING_MEMBERS_3)
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(string_members_4, MAL_STRING_MEMBERS_4)
 #undef MAL_STRING_MEMBERS_4
 
-void mal_builtin_string_install(MalVm *vm) {
+MAL_RARELY_RUN void mal_builtin_string_install(MalVm *vm) {
     // %String.prototype% is itself a String object with [[StringData]] = "", so
     // String.prototype.valueOf()/toString() work on the prototype and its
     // exotic `length` own property reads as 0.

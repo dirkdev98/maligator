@@ -635,7 +635,7 @@ static void mal_dv_define_getter(MalVm *vm, MalObject *object, const byte *name,
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(data_view_methods, MAL_DATA_VIEW_METHODS)
 #undef MAL_DATA_VIEW_METHODS
 
-void mal_builtin_data_view_install(MalVm *vm) {
+MAL_RARELY_RUN void mal_builtin_data_view_install(MalVm *vm) {
     MalObject *object_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
     MalObject *function_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
 

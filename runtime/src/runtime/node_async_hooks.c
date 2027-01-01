@@ -960,7 +960,7 @@ static MalValue async_local_storage_snapshot(
         vm, "bound", 1, async_snapshot_call, &context, 1));
 }
 
-static void async_install_resource_class(MalVm *vm, MalObject *cache) {
+static MAL_RARELY_RUN void async_install_resource_class(MalVm *vm, MalObject *cache) {
     enum { RESOURCE_BRAND, RESOURCE_PROTO, RESOURCE_CTOR, TEMP, ROOT_COUNT };
     MalValue roots[ROOT_COUNT] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan root;

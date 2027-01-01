@@ -1441,7 +1441,7 @@ static MalValue abort_controller_abort(
 
 /* Create a constructor + prototype, wire prototype/constructor + globalThis, and
  * store both in intrinsic slots. `proto_parent` is the prototype's [[Prototype]]. */
-static MalObject *ev_install_class(MalVm *vm, MalObject *global_this, const byte *name, i32 length,
+static MAL_RARELY_RUN MalObject *ev_install_class(MalVm *vm, MalObject *global_this, const byte *name, i32 length,
     MalNativeFunctionCallback ctor_fn, MalObject *proto_parent, MalIntrinsic ctor_slot,
     MalIntrinsic proto_slot) {
     MalObject *fn_proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
@@ -1493,7 +1493,7 @@ static const MalDomExceptionConstant dom_exception_constants[] = {
     {(const byte *) "DATA_CLONE_ERR", 25},
 };
 
-void mal_events_install(MalVm *vm, MalObject *global_this) {
+MAL_RARELY_RUN void mal_events_install(MalVm *vm, MalObject *global_this) {
     MalObject *obj_proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
 
     // DOMException uses ordinary objects; private symbols provide reflection-hidden

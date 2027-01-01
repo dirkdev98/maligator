@@ -711,7 +711,7 @@ void mal_vm_release(MalVm *vm, const MalRuntimeImage *program) {
     munmap(bytes, length);
 }
 
-void mal_vm_init(MalVm *vm, const MalRuntimeImage *program) {
+MAL_RARELY_RUN void mal_vm_init(MalVm *vm, const MalRuntimeImage *program) {
 	mal_isolate_claim_sole();
 	vm->isolate = &mal_isolate;
 	mal_vm_init_engine_state(vm);
@@ -1485,7 +1485,7 @@ void mal_vm_queue_late_handled(MalVm *vm, MalPromiseObject *promise) {
     mal_rejection_enqueue(&vm->late_handled_rejections, mal_value_from_promise_object(promise));
 }
 
-void mal_vm_report_unhandled_rejections(MalVm *vm) {
+MAL_RARELY_RUN void mal_vm_report_unhandled_rejections(MalVm *vm) {
     if (vm->completion.kind == MAL_COMPLETION_THROW) return;
     // Node drains already-reported rejections that gained a handler before new rejections.
     for (i32 i = 0; i < vm->late_handled_rejections.count; i++) {

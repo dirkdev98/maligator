@@ -1545,7 +1545,7 @@ MAL_DEFINE_CUSTOM_MEMBER_GROUP(url_accessors_1, MAL_URL_ACCESSORS_1)
 MAL_DEFINE_CUSTOM_MEMBER_GROUP(url_accessors_2, MAL_URL_ACCESSORS_2)
 #undef MAL_URL_ACCESSORS_2
 
-void mal_url_install(MalVm *vm, MalObject *global_this) {
+MAL_RARELY_RUN void mal_url_install(MalVm *vm, MalObject *global_this) {
     vm->url_search_params_copy = usp_copy_to_array;
     mal_node_inspect_register_web_objects();
     MalObject *fn_proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);

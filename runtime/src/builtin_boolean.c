@@ -77,7 +77,7 @@ static MalValue mal_builtin_boolean_prototype_value_of(MalVm *vm, MalValue this_
     return primitive;
 }
 
-void mal_builtin_boolean_install(MalVm *vm) {
+MAL_RARELY_RUN void mal_builtin_boolean_install(MalVm *vm) {
     // %Boolean.prototype% is itself a Boolean object with [[BooleanData]] =
     // false, so Boolean.prototype.valueOf()/toString() work on the prototype.
     MalObject *prototype = (MalObject *) mal_primitive_wrapper_object_new(

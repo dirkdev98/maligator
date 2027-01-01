@@ -4719,7 +4719,7 @@ static MalValue worker_construct_entry(MalVm *vm, const MalValue *args, i32 argc
     return result;
 }
 
-static MalValue worker_construct(MalVm *vm, const MalValue *args, i32 argc, MalValue new_target, bool node) {
+static MAL_RARELY_RUN MalValue worker_construct(MalVm *vm, const MalValue *args, i32 argc, MalValue new_target, bool node) {
     if (mal_value_is_undefined(new_target)) {
         throw_type(vm, "Class constructor Worker cannot be invoked without 'new'");
         return mal_value_new_undefined();
@@ -4914,7 +4914,7 @@ static void define_port_methods(MalVm *vm, MalObject *prototype, PostingPolicy p
         MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
 }
 
-bool mal_workers_install(MalVm *vm) {
+MAL_RARELY_RUN bool mal_workers_install(MalVm *vm) {
     if (g_isolate != nullptr) return g_isolate->vm == vm;
     MalHost *host = mal_host(vm);
     if (host == nullptr) return false;

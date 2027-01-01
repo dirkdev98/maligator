@@ -1419,7 +1419,7 @@ static void ts_define_getter(MalVm *vm, MalObject *prototype, const char *name, 
 }
 
 // Every constructor carries the TransformStreamDefaultController prototype in slot 0.
-static MalObject *ts_install_class(MalVm *vm, MalObject *global_this, const char *name, i32 length,
+static MAL_RARELY_RUN MalObject *ts_install_class(MalVm *vm, MalObject *global_this, const char *name, i32 length,
     MalNativeFunctionCallback callback, MalValue *roots, MalValue controller_prototype) {
     MalObject *prototype = mal_object_new(&vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]));
     roots[0] = mal_value_from_object(prototype);
@@ -1476,7 +1476,7 @@ MAL_DEFINE_CUSTOM_MEMBER_GROUP(transform_stream_3, MAL_TRANSFORM_STREAM_3)
 MAL_DEFINE_CUSTOM_MEMBER_GROUP(transform_stream_4, MAL_TRANSFORM_STREAM_4)
 #undef MAL_TRANSFORM_STREAM_4
 
-void mal_transform_stream_install(MalVm *vm, MalObject *global_this) {
+MAL_RARELY_RUN void mal_transform_stream_install(MalVm *vm, MalObject *global_this) {
     MalValue roots[3] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
     mal_gc_root(&root, roots, 3);

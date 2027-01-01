@@ -3057,7 +3057,7 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(typed_array_members_4, MAL_TYPED_ARRAY_MEMBERS_4
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(typed_array_members_5, MAL_TYPED_ARRAY_MEMBERS_5)
 #undef MAL_TYPED_ARRAY_MEMBERS_5
 
-void mal_builtin_typed_array_install(MalVm *vm) {
+MAL_RARELY_RUN void mal_builtin_typed_array_install(MalVm *vm) {
     MalObject *object_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
     MalObject *function_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
 

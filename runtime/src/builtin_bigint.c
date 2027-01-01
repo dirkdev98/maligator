@@ -200,7 +200,7 @@ static MalValue mal_builtin_bigint_as_int_n(MalVm *vm, MalValue this_value, cons
     return mal_builtin_bigint_width(vm, args, arg_count, true);
 }
 
-void mal_builtin_bigint_install(MalVm *vm) {
+MAL_RARELY_RUN void mal_builtin_bigint_install(MalVm *vm) {
     MalObject *prototype = mal_object_new(&vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]));
     MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
         &vm->heap,

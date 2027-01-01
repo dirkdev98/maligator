@@ -5417,7 +5417,7 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(array_iteration, MAL_ARRAY_ITERATION_MEMBERS)
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(array_methods, MAL_ARRAY_METHODS_MEMBERS)
 #undef MAL_ARRAY_METHODS_MEMBERS
 
-void mal_builtin_array_install(MalVm *vm) {
+MAL_RARELY_RUN void mal_builtin_array_install(MalVm *vm) {
     MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]);
     MalNativeFunctionObject *constructor = mal_intrinsic_direct_function(
         vm, mal_intrinsic_ascii(vm, "Array"), 1,

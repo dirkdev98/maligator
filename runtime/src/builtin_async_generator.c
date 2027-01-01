@@ -598,7 +598,7 @@ static void mal_agen_define_tag(MalVm *vm, MalObject *object, const byte *tag) {
     mal_object_define_own(object, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG), &desc);
 }
 
-void mal_builtin_async_generator_install(MalVm *vm) {
+MAL_RARELY_RUN void mal_builtin_async_generator_install(MalVm *vm) {
     // %AsyncIteratorPrototype%: [Symbol.asyncIterator]() { return this }.
     MalObject *async_iterator_prototype = mal_object_new(&vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]));
     vm->intrinsics[MAL_INTRINSIC_ASYNC_ITERATOR_PROTOTYPE] = mal_value_from_object(async_iterator_prototype);

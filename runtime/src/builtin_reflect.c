@@ -376,7 +376,7 @@ static MalValue mal_reflect_prevent_extensions(MalVm *vm, MalValue this_value, c
     return mal_value_new_boolean(success);
 }
 
-void mal_builtin_reflect_install(MalVm *vm) {
+MAL_RARELY_RUN void mal_builtin_reflect_install(MalVm *vm) {
     MalObject *reflect = mal_intrinsic_new_object(vm);
     vm->intrinsics[MAL_INTRINSIC_REFLECT] = mal_value_from_object(reflect);
 

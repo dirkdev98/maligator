@@ -529,7 +529,7 @@ static void console_format_time(char *text, usize capacity, f64 ms) {
     }
 }
 
-static MalValue console_time_report(
+static MAL_RARELY_RUN MalValue console_time_report(
     MalVm *vm, const MalValue *args, i32 argc, bool end) {
     MalValue label;
     if (!console_label(vm, args, argc, &label)) return mal_value_new_undefined();
@@ -709,7 +709,7 @@ static void console_row(MalTextBuffer *out, const MalValue *cells, const usize *
 }
 
 // Node's console.table: an index column, one column per property, and a Values column for primitives.
-MalValue mal_console_node_table(MalVm *vm, MalValue data, MalValue properties) {
+MAL_RARELY_RUN MalValue mal_console_node_table(MalVm *vm, MalValue data, MalValue properties) {
     ConsoleList head = {0}, grid = {0}, rows = {0}, scratch = {0};
     bool map = mal_value_is_map_object(data), set = mal_value_is_set_object(data);
     usize row_count = 0;

@@ -5888,7 +5888,7 @@ MAL_DEFINE_CUSTOM_MEMBER_GROUP(fetch_form_data, MAL_FETCH_FORM_DATA)
 MAL_DEFINE_CUSTOM_MEMBER_GROUP(fetch_request_constructor, MAL_FETCH_REQUEST_CONSTRUCTOR)
 #undef MAL_FETCH_REQUEST_CONSTRUCTOR
 
-void mal_fetch_types_install(MalVm *vm, MalObject *global_this) {
+MAL_RARELY_RUN void mal_fetch_types_install(MalVm *vm, MalObject *global_this) {
     MalObject *function_prototype =
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
     MalObject *object_prototype =

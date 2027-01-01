@@ -1228,7 +1228,7 @@ static MalValue mal_headers_method_get_set_cookie(
 MAL_DEFINE_CUSTOM_MEMBER_GROUP(headers, MAL_HEADERS)
 #undef MAL_HEADERS
 
-void mal_headers_install(MalVm *vm, MalObject *global_this) {
+MAL_RARELY_RUN void mal_headers_install(MalVm *vm, MalObject *global_this) {
     mal_node_inspect_register_web_objects();
     MalObject *fn_proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
     MalObject *obj_proto = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);

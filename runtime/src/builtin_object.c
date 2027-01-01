@@ -3529,7 +3529,7 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(object_members_1, MAL_OBJECT_MEMBERS_1)
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(object_members_2, MAL_OBJECT_MEMBERS_2)
 #undef MAL_OBJECT_MEMBERS_2
 
-void mal_builtin_object_install(MalVm *vm) {
+MAL_RARELY_RUN void mal_builtin_object_install(MalVm *vm) {
     MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
     // %Object.prototype% is an immutable-prototype exotic object: its [[Prototype]]
     // (null) can never be reassigned.

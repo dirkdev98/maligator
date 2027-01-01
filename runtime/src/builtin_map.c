@@ -816,7 +816,7 @@ static MAL_COMPILED_CALL MalValue mal_builtin_weak_map_delete_direct_entry(MAL_N
     return mal_value_new_boolean(mal_weak_map_object_delete(mal_value_to_weak_map_object(receiver), first));
 }
 
-void mal_builtin_map_install(MalVm *vm) {
+MAL_RARELY_RUN void mal_builtin_map_install(MalVm *vm) {
     MalObject *prototype = mal_builtin_map_scaffold(
         vm,
         "Map",

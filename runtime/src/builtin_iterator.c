@@ -1768,7 +1768,7 @@ static MalObject *mal_builtin_iterator_prototype_new(MalVm *vm, MalIntrinsic slo
     return prototype;
 }
 
-void mal_builtin_iterator_install(MalVm *vm) {
+MAL_RARELY_RUN void mal_builtin_iterator_install(MalVm *vm) {
     MalObject *iterator_prototype = mal_object_new(&vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]));
     vm->intrinsics[MAL_INTRINSIC_ITERATOR_PROTOTYPE] = mal_value_from_object(iterator_prototype);
     mal_intrinsic_define_symbol_method(vm, iterator_prototype, MAL_INTRINSIC_SYMBOL_ITERATOR, "[Symbol.iterator]", mal_builtin_iterator_prototype_iterator);

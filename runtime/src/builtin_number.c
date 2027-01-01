@@ -872,7 +872,7 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(number_members_1, MAL_NUMBER_MEMBERS_1)
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(number_members_2, MAL_NUMBER_MEMBERS_2)
 #undef MAL_NUMBER_MEMBERS_2
 
-void mal_builtin_number_install(MalVm *vm) {
+MAL_RARELY_RUN void mal_builtin_number_install(MalVm *vm) {
     // %Number.prototype% is itself a Number object with [[NumberData]] = +0, so
     // Number.prototype.valueOf()/toString() and friends work on the prototype.
     MalObject *prototype = (MalObject *) mal_primitive_wrapper_object_new(

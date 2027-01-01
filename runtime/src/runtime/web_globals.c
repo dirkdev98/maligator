@@ -1085,7 +1085,7 @@ void mal_structured_clone_global_install(MalVm *vm, MalObject *global_this) {
         mal_web_structured_clone);
 }
 
-void mal_text_encoding_globals_install(MalVm *vm, MalObject *global_this) {
+MAL_RARELY_RUN void mal_text_encoding_globals_install(MalVm *vm, MalObject *global_this) {
     MalObject *enc_proto =
         mal_web_install_class(vm, global_this, (const byte *) "TextEncoder", 0,
             mal_web_text_encoder_ctor, "utf-8");

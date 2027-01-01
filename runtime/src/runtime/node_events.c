@@ -2756,7 +2756,7 @@ static void ee_publish_defaults(MalVm *vm, const MalHostInstallSlot *slots, i32 
     }
 }
 
-void mal_host_install_node_events(
+MAL_RARELY_RUN void mal_host_install_node_events(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count,
     const MalHostLaunchContext *launch) {
     (void) launch;

@@ -5321,7 +5321,7 @@ static void rs_define_getter(MalVm *vm, MalObject *prototype, const byte *name,
     mal_object_define_own(prototype, mal_intrinsic_string_key(vm, name), &desc);
 }
 
-static MalObject *rs_install_class(MalVm *vm, MalObject *global_this,
+static MAL_RARELY_RUN MalObject *rs_install_class(MalVm *vm, MalObject *global_this,
     const byte *name, i32 length, MalNativeFunctionCallback callback,
     MalIntrinsic constructor_slot, MalIntrinsic prototype_slot) {
     MalObject *prototype = mal_object_new(
@@ -5408,7 +5408,7 @@ MAL_DEFINE_CUSTOM_MEMBER_GROUP(readable_stream_7, MAL_READABLE_STREAM_7)
 MAL_DEFINE_CUSTOM_MEMBER_GROUP(readable_stream_8, MAL_READABLE_STREAM_8)
 #undef MAL_READABLE_STREAM_8
 
-void mal_readable_stream_install(MalVm *vm, MalObject *global_this) {
+MAL_RARELY_RUN void mal_readable_stream_install(MalVm *vm, MalObject *global_this) {
     MalObject *stream_proto = rs_install_class(vm, global_this,
         (const byte *) "ReadableStream", 0, rs_constructor,
         MAL_INTRINSIC_READABLE_STREAM_CONSTRUCTOR,

@@ -274,7 +274,7 @@ static void atomics_async_free(MalVm *vm) {
     g_owner = nullptr;
 }
 
-bool mal_atomics_async_install(MalVm *vm, bool deadlines_keep_alive) {
+MAL_RARELY_RUN bool mal_atomics_async_install(MalVm *vm, bool deadlines_keep_alive) {
     if (g_owner != nullptr) {
         g_owner->deadlines_keep_alive |= deadlines_keep_alive;
         return true;

@@ -821,7 +821,7 @@ static MalValue mal_process_get_report(
     return result;
 }
 
-static MalValue mal_process_emit_warning(
+static MAL_RARELY_RUN MalValue mal_process_emit_warning(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self; (void) nt; (void) callee;
     enum { WARNING, TYPE, CODE, CTOR, DETAIL, OPTIONS, NAME, FLAG, ROOT_COUNT };
@@ -1131,7 +1131,7 @@ static MalValue mal_process_thread_cpu_usage(
     return mal_process_cpu_result(vm, argc > 0 ? args[0] : mal_value_new_undefined(), user, system);
 }
 
-static MalValue mal_process_resource_usage(
+static MAL_RARELY_RUN MalValue mal_process_resource_usage(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee) {
     (void) self, (void) args, (void) argc, (void) nt, (void) callee;
     struct rusage usage;
@@ -1806,7 +1806,7 @@ static MalValue mal_process_load_env_file(
     return mal_value_new_undefined();
 }
 
-void mal_host_install_process(
+MAL_RARELY_RUN void mal_host_install_process(
     MalVm *vm, const MalHostInstallSlot *slots, i32 count, const MalHostLaunchContext *launch) {
     if (mal_node_module_install_cached(vm, "node:process", slots, count)) {
         mal_process_bind_stdin(vm, slots, count);

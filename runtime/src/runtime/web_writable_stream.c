@@ -1459,7 +1459,7 @@ static void ws_define_getter(MalVm *vm, MalObject *prototype, const byte *name,
     mal_object_define_own(prototype, mal_intrinsic_string_key(vm, name), &desc);
 }
 
-static MalObject *ws_install_class(MalVm *vm, MalObject *global_this,
+static MAL_RARELY_RUN MalObject *ws_install_class(MalVm *vm, MalObject *global_this,
     const byte *name, i32 length, MalNativeFunctionCallback callback,
     MalIntrinsic constructor_slot, MalIntrinsic prototype_slot) {
     MalObject *prototype = mal_object_new(

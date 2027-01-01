@@ -1992,7 +1992,7 @@ MAL_DEFINE_CUSTOM_MEMBER_GROUP(iterator_helper_protocol, MAL_ITERATOR_HELPER_PRO
     X(iterator_wrapper_protocol_return, "return", 0, mal_ih_wrapper_return)
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(iterator_wrapper_protocol, MAL_ITERATOR_WRAPPER_PROTOCOL)
 
-void mal_builtin_iterator_helpers_install(MalVm *vm) {
+MAL_RARELY_RUN void mal_builtin_iterator_helpers_install(MalVm *vm) {
     MalObject *iterator_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ITERATOR_PROTOTYPE]);
 
     mal_builtin_members_define(vm, iterator_prototype, MAL_BUILTIN_MEMBER_iterator_methods);

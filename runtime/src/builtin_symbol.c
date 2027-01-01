@@ -166,7 +166,7 @@ static void mal_builtin_symbol_well_known(
     mal_intrinsic_define_data(vm, constructor, property_name, vm->intrinsics[slot], MAL_PROPERTY_NONE);
 }
 
-void mal_builtin_symbol_install(MalVm *vm) {
+MAL_RARELY_RUN void mal_builtin_symbol_install(MalVm *vm) {
     MalObject *prototype = mal_object_new(&vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]));
     MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
         &vm->heap,

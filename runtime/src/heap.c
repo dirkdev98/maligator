@@ -844,7 +844,7 @@ static inline __attribute__((always_inline)) void *mal_gc_alloc_raw(MalHeap *hea
     return mal_gc_alloc_raw_slow(heap, size);
 }
 
-void mal_heap_init(MalHeap *heap, usize capacity) {
+MAL_RARELY_RUN void mal_heap_init(MalHeap *heap, usize capacity) {
     (void) capacity; // the block allocator sizes itself; capacity is now advisory
     mal_gc_ensure_tables();
     heap->chunks = nullptr;
@@ -996,7 +996,7 @@ void mal_heap_free(MalHeap *heap) {
     heap->deferred_blocks_swept = 0;
 }
 
-MalHeapUsage mal_heap_usage(const MalHeap *heap) {
+MAL_RARELY_RUN MalHeapUsage mal_heap_usage(const MalHeap *heap) {
     MalHeapUsage usage = {0};
     for (const MalGcChunk *chunk = heap->chunks; chunk != nullptr; chunk = chunk->next) {
         usage.chunk_mapped_bytes += chunk->mmap_size;

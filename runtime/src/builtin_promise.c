@@ -2191,7 +2191,7 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(promise_members_1, MAL_PROMISE_MEMBERS_1)
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(promise_members_2, MAL_PROMISE_MEMBERS_2)
 #undef MAL_PROMISE_MEMBERS_2
 
-void mal_builtin_promise_install(MalVm *vm) {
+MAL_RARELY_RUN void mal_builtin_promise_install(MalVm *vm) {
     MalObject *prototype = mal_object_new(&vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]));
     MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
         &vm->heap,

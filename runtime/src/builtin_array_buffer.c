@@ -771,7 +771,7 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(array_buffer_members_1, MAL_ARRAY_BUFFER_MEMBERS
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(array_buffer_members_2, MAL_ARRAY_BUFFER_MEMBERS_2)
 #undef MAL_ARRAY_BUFFER_MEMBERS_2
 
-void mal_builtin_array_buffer_install(MalVm *vm) {
+MAL_RARELY_RUN void mal_builtin_array_buffer_install(MalVm *vm) {
     MalObject *object_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
     MalObject *function_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
 

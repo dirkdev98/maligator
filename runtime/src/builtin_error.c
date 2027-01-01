@@ -1409,7 +1409,7 @@ static bool mal_builtin_error_define_node_hooks(MalVm *vm, MalObject *error_cons
 #endif
 }
 
-void mal_builtin_error_install(MalVm *vm) {
+MAL_RARELY_RUN void mal_builtin_error_install(MalVm *vm) {
     if (mal_value_is_undefined(vm->error_stack_marker)) {
         vm->error_stack_marker = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
     }

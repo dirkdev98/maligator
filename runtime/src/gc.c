@@ -1533,7 +1533,7 @@ static void mal_gc_census_claim_exit(void) {
     if (atexit(mal_gc_print_census_at_exit) != 0) abort();
 }
 
-void mal_gc_init(MalVm *vm) {
+MAL_RARELY_RUN void mal_gc_init(MalVm *vm) {
     if (getenv("MAL_GC_GENERATIONAL") != nullptr ||
         getenv("MAL_GC_CONCURRENT") != nullptr ||
         getenv("MAL_GC_MODE") != nullptr ||

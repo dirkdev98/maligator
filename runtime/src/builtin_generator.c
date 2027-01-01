@@ -236,7 +236,7 @@ static void mal_generator_define_string_tag(MalVm *vm, MalObject *object, const 
     mal_object_define_own(object, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG), &desc);
 }
 
-void mal_builtin_generator_install(MalVm *vm) {
+MAL_RARELY_RUN void mal_builtin_generator_install(MalVm *vm) {
     // %GeneratorPrototype%: the instance prototype, inheriting %IteratorPrototype%.
     MalObject *prototype = mal_object_new(
         &vm->heap,
