@@ -63,4 +63,5 @@ MAL_POC_KEPT_HELPERS(MAL_KEPT)
         MAL_KEPT_PREFIX #name ":\n.cfi_startproc\n" code ".cfi_endproc\n" MAL_KEPT_SIZE(MAL_KEPT_PREFIX #name));
 #if defined(__aarch64__) || (defined(__x86_64__) && !defined(__APPLE__))
 MAL_POC_SHARED_CODE(MAL_SHARED)
+extern __typeof__(*(MalCompiledFunction) nullptr) mal_poc_shared_unresolved_call;
 #endif

@@ -27,6 +27,7 @@ import {
 	emitFixedHelper,
 	emitObjectHelper,
 	emitNamedHelper,
+	emitUnresolvedCall,
 	SHARED_BODIES,
 } from "../compiler/shared-code.ts";
 import type { SharedCode, SharedCodeTarget } from "../compiler/shared-code.ts";
@@ -595,6 +596,8 @@ function sharedRows(leavesReads: boolean): ReadonlyArray<string> {
 										: "_mal_vm_call_native_declined",
 								runtime: (symbol) => asm.continueAt(symbol),
 							});
+						else if (name === "unresolvedCall")
+							emitUnresolvedCall(asm, target, (symbol) => asm.continueAt(symbol));
 						else {
 							const leave = () => asm.returnFromShared();
 							SHARED_BODIES[name](asm, { ...target, leavesReads }, leave);

@@ -1178,6 +1178,9 @@ static void mal_poc_extend_image(const MalPocLaunch *launch) {
     mal_runtime_image.compiled_entry_polls = true;
     mal_runtime_image.functions = functions;
     mal_runtime_image.call_entries = call_entries;
+#if !MAL_REALMS && (defined(__aarch64__) || (defined(__x86_64__) && !defined(__APPLE__)))
+    mal_unresolved_call = mal_poc_shared_unresolved_call;
+#endif
     mal_runtime_image.function_count = count + 1;
     mal_runtime_image.function_capacity = capacity + 1;
     mal_poc_place_state(definition_rows, 1, count + 1, &program_layout, 0);

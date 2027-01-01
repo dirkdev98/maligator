@@ -233,7 +233,6 @@ export function emitDispatch(
 	} else {
 		asm.loadPair64(cell, T0, cell, FUNCTION_ENVIRONMENT_OFFSET);
 		asm.negate64(T0, T0);
-		asm.branchZero64(T0, true, miss);
 	}
 	enter();
 	asm.bind(builtin);
@@ -244,9 +243,7 @@ export function emitDispatch(
 	asm.branch32Immediate("lt", count, ~NATIVE_DIRECT_ARGUMENTS, miss);
 	asm.load64(T0, cell, realms ? RealmNativeFunction.direct : NATIVE_DIRECT_OFFSET);
 	enter();
-	// The register of the last argument need not be one that C passes anything in.
-	const passLast = () =>
-		asm.passArgument(EntryArgument.third, ENTRY[DISPATCHED_ARGUMENTS - 1]!);
+	const passLast = () => passLastArgument(asm, ENTRY);
 	if (callback !== undefined) {
 		asm.bind(withoutEntry);
 		asm.branchByteAt(cell, NATIVE_FORWARDS_OFFSET, true, asm.near(other));
@@ -260,6 +257,24 @@ export function emitDispatch(
 	}
 	asm.bind(other);
 	passLast();
+	runtime(HELPERS.callDispatched);
+}
+
+/** The register of the last argument need not be one that C passes anything in. */
+function passLastArgument(asm: Machine, entry: Roles["ENTRY"]): void {
+	asm.passArgument(EntryArgument.third, entry[DISPATCHED_ARGUMENTS - 1]!);
+}
+
+/**
+ * What a function has for its entry when only the runtime can call it, such as a class. So
+ * `emitDispatch` enters every function without a look, and this gets what an entry gets.
+ */
+export function emitUnresolvedCall(
+	asm: Machine,
+	{ roles }: SharedCodeTarget,
+	runtime: Dispatch["runtime"],
+): void {
+	passLastArgument(asm, roles.ENTRY);
 	runtime(HELPERS.callDispatched);
 }
 
@@ -601,11 +616,11 @@ function boundDispatch(
 		asm.load64(T0, VM, VM_CALL_ENTRIES_OFFSET);
 		asm.loadIndexed64(T0, T0, bound, true);
 		asm.payload(bound, CALLEE);
+		asm.branchZero64(T0, true, miss);
 	} else {
 		asm.load64(T0, TAG, PLAIN_FUNCTION_ENTRY_OFFSET);
 		asm.negate64(T0, T0);
 	}
-	asm.branchZero64(T0, true, miss);
 
 	asm.load32(TAG, bound, BoundFunction.count);
 	asm.branchZero32(TAG, true, asm.near(ready));
@@ -825,7 +840,7 @@ function sparseElement(
  */
 export const SHARED_BODIES: Readonly<
 	Record<
-		Exclude<SharedCode, "dispatch">,
+		Exclude<SharedCode, "dispatch" | "unresolvedCall">,
 		(asm: Machine, target: SharedCodeTarget, leave?: () => void) => void
 	>
 > = {
