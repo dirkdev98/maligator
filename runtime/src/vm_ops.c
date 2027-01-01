@@ -6135,19 +6135,8 @@ bool mal_vm_dictionary_try_overwrite(
  */
 static inline bool mal_vm_store_ic_receiver(MalValue value) {
     if (!mal_value_is_object(value)) return false;
-    switch (mal_value_heap_type(value)) {
-        case MAL_HEAP_OBJECT:
-        case MAL_HEAP_MAP_OBJECT:
-        case MAL_HEAP_SET_OBJECT:
-        case MAL_HEAP_DATE_OBJECT:
-        case MAL_HEAP_REGEXP_OBJECT:
-        case MAL_HEAP_PROMISE_OBJECT:
-        case MAL_HEAP_ARRAY_BUFFER_OBJECT:
-        case MAL_HEAP_DATA_VIEW_OBJECT:
-            return true;
-        default:
-            return false;
-    }
+    const MalHeapType type = mal_value_heap_type(value);
+    return type == MAL_HEAP_OBJECT || mal_object_is_builtin_storage(type);
 }
 
 /**

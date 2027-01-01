@@ -171,4 +171,81 @@ Object.defineProperty(wordHolders[0], word(43), {
 	},
 });
 readWords(40);
+
+// Objects with internal state take a name of the program from one site, whatever an
+// instance or a class between it and the built-in did with that name before.
+class Job extends Request {
+	set context(value) {
+		this.heard = value;
+	}
+}
+const stateful = [
+	new Request("http://one.test/"),
+	new Response("text"),
+	new Headers(),
+	new URL("http://two.test/"),
+	new URLSearchParams("a=1"),
+	new FormData(),
+	new Blob([]),
+	new EventTarget(),
+	new AbortController().signal,
+	new ReadableStream(),
+	new Map(),
+	new WeakMap(),
+	new WeakSet(),
+	new WeakRef(plain),
+	new Date(0),
+	[1].values(),
+	new Map().entries(),
+	new Intl.NumberFormat("en"),
+	new Job("http://three.test/"),
+	{},
+];
+function mark(value, context) {
+	value.context = context;
+}
+function readContext(value) {
+	return value.context;
+}
+function markAll(round) {
+	const seen = stateful.map((value) => {
+		let outcome = "";
+		try {
+			mark(value, round);
+		} catch (error) {
+			outcome = error.name;
+		}
+		const own = ["context", "heard", "stored"].filter((name) =>
+			Object.hasOwn(value, name),
+		);
+		return `${outcome}${readContext(value)}:${own}`;
+	});
+	log.push(seen.join(" "));
+}
+markAll(1);
+markAll(2);
+for (const value of stateful) delete value.context;
+Object.freeze(stateful[0]);
+Object.preventExtensions(stateful[3]);
+Object.defineProperty(stateful[1], "context", { value: "fixed", configurable: true });
+Object.defineProperty(stateful[2], "context", {
+	get() {
+		return `read ${this.stored}`;
+	},
+	set(value) {
+		this.stored = value;
+	},
+	configurable: true,
+});
+markAll(3);
+markAll(4);
+stateful[0] = new Request("http://four.test/");
+Object.setPrototypeOf(stateful[0], Job.prototype);
+Object.setPrototypeOf(stateful[18], Request.prototype);
+Request.prototype.context = "inherited";
+for (const value of stateful) Reflect.deleteProperty(value, "context");
+log.push(stateful.map(readContext).join(" "));
+markAll(5);
+delete Request.prototype.context;
+markAll(6);
 console.log(log.join("\n"));

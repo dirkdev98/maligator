@@ -1469,14 +1469,14 @@ static MalObjectSetSite *mal_object_set_site(
 
 // Prototype mutations bump the epoch, and so does freeing a prototype before its
 // address can return; the receiver's own keys are exactly its shape's. A symbol key
-// must be one the shape tree retains, so no later symbol reuses its address. A Node
-// stream state keeps its native fields outside MalObject storage, so its own keys are
-// its shape's as well, and every stream construction repeats the same additions.
+// must be one the shape tree retains, so no later symbol reuses its address. The own
+// keys of a builtin with internal state, such as the state of a stream or an abort
+// signal, are its shape's as well, and each construction repeats the same additions.
 static bool mal_object_set_receiver_cacheable(const MalObject *object, MalKey key) {
     return (key.kind == MAL_KEY_STRING ||
             (key.kind == MAL_KEY_SYMBOL && mal_value_to_symbol(key.value)->shape_resident)) &&
         (object->header.type == MAL_HEAP_OBJECT ||
-         object->header.type == MAL_HEAP_NODE_STREAM_STATE_OBJECT) &&
+         mal_object_is_builtin_storage(object->header.type)) &&
         !mal_object_is_observed(object) && object->extensible &&
         !mal_object_has_public_overflow(object);
 }
