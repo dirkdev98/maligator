@@ -130,6 +130,31 @@ MalGeneratorObject *mal_generator_object_new(MalHeap *heap, MalObject *prototype
 MalGeneratorObject *mal_generator_object_new_async(
     MalHeap *heap, MalObject *prototype, i32 register_count);
 
+/** How many snapshot slots fit in the largest cell of a synchronous generator. */
+#define MAL_GENERATOR_INLINE_SLOTS ((i32) ((256 - sizeof(MalGeneratorObject)) / sizeof(MalValue)))
+
+/**
+ * A synchronous generator whose first run has reached a yield, so its cell gets every field once.
+ * `frame` tells what it keeps besides its `slots` snapshot slots, which have to lie in its cell.
+ * The caller stores those before anything allocates, and remembers the generator if it is old.
+ */
+static inline __attribute__((always_inline)) MalGeneratorObject *mal_generator_object_new_suspended(
+    MalHeap *heap, MalObject *prototype, i32 slots, MalVmFrame frame, MalValue yielded, bool delegated
+) {
+    MalGeneratorObject *generator = mal_heap_alloc_uninitialized(
+        heap, sizeof(MalGeneratorObject) + (usize) slots * sizeof(MalValue), MAL_HEAP_GENERATOR_OBJECT);
+    mal_object_init_deferred(heap, &generator->object, prototype);
+    frame.registers = (MalValue *) (generator + 1);
+    frame.generator = generator;
+    generator->activation = (MalCoroutineActivation) {
+        .frame = frame,
+        .yielded_value = yielded,
+        .state = MAL_GENERATOR_SUSPENDED_YIELD,
+        .yielded_result = delegated,
+    };
+    return generator;
+}
+
 static inline const MalValue *mal_generator_inline_registers(const MalGeneratorObject *generator) {
     return generator->activation.is_async_generator
         ? (const MalValue *) (generator->activation.async_data + 1)

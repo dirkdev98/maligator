@@ -4757,8 +4757,9 @@ static inline MalPocFirstGenerator mal_poc_first_generator(
 MalValue mal_poc_generator_first_run(MalVm *vm, MalPocFirstGenerator *start) {
     MAL_POC_HELPER_SCOPE(vm, generatorFirstRun);
     MalValue prototype_value;
-    if (!mal_vm_constructor_prototype_data(
-            vm, mal_value_to_object(start->roots[MAL_FIRST_GENERATOR_CALLEE]), &prototype_value)) return MAL_VALUE_FALSE;
+    const MalObject *callee = mal_value_to_object(start->roots[MAL_FIRST_GENERATOR_CALLEE]);
+    if (!mal_vm_try_constructor_prototype_shape(vm, callee, &prototype_value) &&
+        !mal_vm_constructor_prototype_data(vm, callee, &prototype_value)) return MAL_VALUE_FALSE;
     if (!mal_value_is_object(prototype_value)) prototype_value = vm->intrinsics[MAL_INTRINSIC_GENERATOR_PROTOTYPE];
     if (!mal_vm_generator_prototype_iterates_itself(vm, mal_value_to_object(prototype_value)))
         return MAL_VALUE_FALSE;
@@ -4780,13 +4781,33 @@ MalValue mal_poc_first_generator_yield(
     i32 position = (i32) words[MAL_POC_AWAIT_POSITION];
     MalValue receiver = (definition->flags & MAL_POC_DEFINITION_RELEASES_RECEIVER)
         ? MAL_VALUE_UNDEFINED : words[MAL_POC_AWAIT_THIS];
-    MalGeneratorObject *generator = mal_vm_op_generator_start_with_prototype(
-        vm, start->roots[MAL_FIRST_GENERATOR_CALLEE], definition->function, receiver, env, capacity, nullptr, nullptr, 0,
-        point, false, mal_value_to_object(start->roots[MAL_FIRST_GENERATOR_PROTOTYPE]));
+    MalValue callee = start->roots[MAL_FIRST_GENERATOR_CALLEE];
+    MalObject *prototype = mal_value_to_object(start->roots[MAL_FIRST_GENERATOR_PROTOTYPE]);
+    MalGeneratorObject *generator;
+    if (__builtin_expect(capacity <= MAL_GENERATOR_INLINE_SLOTS, 1)) {
+        generator = mal_generator_object_new_suspended(&vm->heap, prototype, capacity, (MalVmFrame) {
+            .function = mal_vm_function(vm, definition->function),
+            .this_value = receiver,
+            .callee = callee,
+            .env = env,
+            .function_index = definition->function,
+            .instruction_pointer = point,
+            .compiled_suspend_position_entry = position,
+#if MAL_REALMS
+            .realm = vm->current_realm,
+#endif
+        }, operands[0], kind == MAL_POC_SUSPENSION_DELEGATE);
+        for (i32 slot = capacity; slot > count - 2;) generator->activation.frame.registers[--slot] = MAL_VALUE_UNDEFINED;
+        mal_gc_remember_if_old(&generator->object.header);
+        vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
+    } else {
+        generator = mal_vm_op_generator_start_with_prototype(vm, callee, definition->function, receiver, env,
+            capacity, nullptr, nullptr, 0, point, false, prototype);
+        mal_vm_generator_suspend_compiled(
+            vm, generator, operands[0], kind == MAL_POC_SUSPENSION_DELEGATE, point, position);
+    }
     // The mutator publishes the owner after every live slot has an initialized value.
     mal_poc_save_snapshot(&generator->activation.frame, operands + 2, count - 2, references);
-    mal_vm_generator_suspend_compiled(
-        vm, generator, operands[0], kind == MAL_POC_SUSPENSION_DELEGATE, point, position);
     start->roots[MAL_FIRST_GENERATOR_OBJECT] = mal_value_from_object(&generator->object);
     return MAL_OPERATION_RESULT(MAL_VALUE_EMPTY);
 }

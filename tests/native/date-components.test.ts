@@ -92,7 +92,8 @@ describe("Date component projection", () => {
 		expect(amsterdam).toContain("ZONE -60/-120");
 	});
 
-	it.each(["Europe/Amsterdam", "America/New_York", "Australia/Lord_Howe", "UTC"])(
+	// Databases disagree on the time before 1940 of zones that later merged with another.
+	it.each(["Europe/Berlin", "America/New_York", "Australia/Lord_Howe", "UTC"])(
 		"reads and sets local fields as Node does around the changes of %s",
 		(zone) => {
 			const expected = execFileSync(
