@@ -239,6 +239,12 @@ export function emitDispatch(
 	asm.branchStackBelow(VM_ENTRY_STACK_LIMIT_OFFSET, miss);
 	asm.branchByteAt(cell, NATIVE_HAS_DIRECT_OFFSET, false, miss);
 	asm.branch32Immediate("lt", count, ~NATIVE_DIRECT_ARGUMENTS, miss);
+	if (realms) {
+		// What it makes gets the prototypes of the current realm.
+		asm.load64(T0, cell, RealmNativeFunction.realm);
+		asm.loadFar64(TAG, VM, RealmVm.currentRealm);
+		asm.branch64("ne", TAG, T0, miss);
+	}
 	asm.load64(T0, cell, realms ? RealmNativeFunction.direct : NATIVE_DIRECT_OFFSET);
 	enter();
 	if (bound) {

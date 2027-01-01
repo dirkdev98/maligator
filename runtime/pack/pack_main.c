@@ -4305,11 +4305,22 @@ MalValue mal_poc_call_method(
     return MAL_OPERATION_RESULT(mal_poc_call_script(vm, callee, receiver, args, count));
 }
 
-static bool mal_poc_direct_entry(MalValue callee, MalNativeDirect *direct) {
+/** Whether `native` has a direct entry to take, which doesn't switch to the realm of its function. */
+static inline bool mal_poc_enters_directly(
+    [[maybe_unused]] const MalVm *vm, const MalNativeFunctionObject *native
+) {
+#if MAL_REALMS
+    if (native->realm != nullptr && native->realm != vm->current_realm) return false;
+#endif
+    return native->has_direct;
+}
+
+static bool mal_poc_direct_entry(const MalVm *vm, MalValue callee, MalNativeDirect *direct) {
     if (!mal_value_is_native_function_object(callee)) return false;
     const MalNativeFunctionObject *native = mal_value_to_native_function_object(callee);
-    if (native->has_direct) memcpy(direct, native->trailing, sizeof(*direct));
-    return native->has_direct;
+    if (!mal_poc_enters_directly(vm, native)) return false;
+    memcpy(direct, native->trailing, sizeof(*direct));
+    return true;
 }
 
 /*
@@ -4338,7 +4349,7 @@ static __attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_poc_call_with_ve
     const MalValue *args = count < 0 ? values : (const MalValue *) (uptr) first;
     if (count < 0) count = ~count;
     MalNativeDirect direct;
-    if (mal_poc_direct_entry(callee, &direct))
+    if (mal_poc_direct_entry(vm, callee, &direct))
         MAL_COMPILED_RETURN(vm, MAL_OPERATION_NATIVE_CALL(vm, callee,
             direct(receiver, count, (MalValue) (uptr) args, MAL_VALUE_UNDEFINED, env, callee, nullptr, vm)));
     MAL_COMPILED_RETURN(vm, mal_poc_call_resolved(vm, receiver, args, count, callee));
@@ -4351,7 +4362,7 @@ static __attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_poc_call_with_ve
 static __attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_poc_call_polled(MAL_NATIVE_DIRECT_PARAMETERS) {
     mal_gc_safepoint(vm);
     MalNativeDirect direct;
-    if (count >= ~MAL_NATIVE_DIRECT_ARGUMENTS && mal_poc_direct_entry(callee, &direct))
+    if (count >= ~MAL_NATIVE_DIRECT_ARGUMENTS && mal_poc_direct_entry(vm, callee, &direct))
         MAL_COMPILED_RETURN(vm, MAL_OPERATION_NATIVE_CALL(vm, callee,
             direct(receiver, count, first, second, env, callee, entry_state, vm)));
     MAL_COMPILED_RETURN(vm, mal_poc_call_with_vector(receiver, count, first, second, env, callee, entry_state, vm));
@@ -4365,7 +4376,7 @@ __attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_poc_call_dispatched(MAL
     if (mal_value_is_native_function_object(callee)) {
         const MalNativeFunctionObject *native = mal_value_to_native_function_object(callee);
         MalNativeDirect direct;
-        if (!native->has_direct) {
+        if (!mal_poc_enters_directly(vm, native)) {
             if (mal_poc_calls_callback(vm, callee))
                 MAL_SCOPED_COMPILED_RETURN(vm, mal_vm_call_native_declined(
                     receiver, count, first, second, env, callee, entry_state, vm));

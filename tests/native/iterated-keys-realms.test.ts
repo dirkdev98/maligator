@@ -14,7 +14,7 @@ const fixture = "tests/local/iterated-keys-realms.mjs";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-iterated-keys-realms-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-describe("names of objects that two realms share", () => {
+describe("what two realms share", () => {
 	let expected: string;
 	let binaries: ReturnType<typeof buildBackendPairFromOneProgramImage>;
 	beforeAll(() => {
@@ -30,7 +30,7 @@ describe("names of objects that two realms share", () => {
 	});
 
 	it.each(["compiled", "interpreted"] as const)(
-		"follows the realm of `Object.keys` and of the prototype in %s mode",
+		"follows the realm of each built-in and prototype in %s mode",
 		(mode) => {
 			expect(runToStdout(binaries[mode])).toBe(expected);
 			expect(runToStdout(binaries[mode], { env: STRESS_ENV })).toBe(expected);

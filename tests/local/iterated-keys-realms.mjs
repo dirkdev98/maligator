@@ -59,3 +59,17 @@ show("deleted again");
 Object.setPrototypeOf(record, foreign.prototype);
 foreign.prototype.added = "both";
 show("a shared prototype");
+delete foreign.prototype.added;
+
+const { Array: ForeignArray, prototype } = foreign;
+const iterator = iterate.call([1]);
+const made = {
+	keys: () => foreign.Object.keys(record),
+	object: () => foreign.Object(),
+	sized: () => ForeignArray(3),
+	listed: () => ForeignArray(1, 2),
+	sliced: () => ForeignArray.prototype.slice.call([1, 2], 1),
+	stepped: () => iterator.next(),
+};
+for (const [name, make] of own.entries(made))
+	console.log(name, prototype.isPrototypeOf(make()), own.prototype.isPrototypeOf(make()));
