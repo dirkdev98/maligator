@@ -1067,8 +1067,7 @@ function evaluateRuntime(
 			typeof second !== "string" ||
 			typeof recipe !== "number" ||
 			!Number.isInteger(recipe) ||
-			recipe < 0 ||
-			recipe >= 1 << (3 * DESCRIPTOR.fields.length)
+			recipe < 0
 		)
 			return UNRESOLVED;
 		const fields = recordFields(DESCRIPTOR, recipe);

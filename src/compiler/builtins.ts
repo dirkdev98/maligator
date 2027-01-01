@@ -322,10 +322,43 @@ export function builtinMayThrow(index: number): boolean {
 	return BUILTINS[index]?.exception !== "never";
 }
 
+/** Above the digits of its fields a recipe says what a descriptor of constant flags defines. */
+const RECIPE_FIELDS = (1 << 18) - 1;
+const PLAIN_DATA = 1 << 18;
+const PLAIN_FLAGS_SHIFT = 19;
+const PLAIN_VALUE_SHIFT = 22;
+/** The bits of `MalPropertyFlags`. */
+const PLAIN_FLAGS: ReadonlyMap<string, number> = new Map([
+	["writable", 1],
+	["enumerable", 2],
+	["configurable", 4],
+]);
+
+/**
+ * What a recipe has besides the fields in `names` when they describe data whose flags are all
+ * constants, so that the runtime needs no look at them: the flags, and where the value is.
+ * `flag` gives the constant that a field has, or undefined.
+ */
+export function plainDescriptor(
+	names: ReadonlyArray<string>,
+	flag: (field: number) => boolean | undefined,
+): number {
+	let flags = 0;
+	let value = 0;
+	for (const [field, name] of names.entries()) {
+		const bit = PLAIN_FLAGS.get(name);
+		const set = bit === undefined ? undefined : flag(field);
+		if (name === "value") value = field + 1;
+		else if (bit === undefined || set === undefined) return 0;
+		else if (set) flags |= bit;
+	}
+	return PLAIN_DATA | (flags << PLAIN_FLAGS_SHIFT) | (value << PLAIN_VALUE_SHIFT);
+}
+
 /** The names that the recipe of a record spells, in the order of the values it goes with. */
 export function recordFields(use: BuiltinRecordUse, recipe: number): Array<string> {
 	const names: Array<string> = [];
-	for (let left = recipe; left !== 0; left >>>= 3)
+	for (let left = recipe & RECIPE_FIELDS; left !== 0; left >>>= 3)
 		names.unshift(use.fields[(left & 7) - 1]!);
 	return names;
 }
