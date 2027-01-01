@@ -43,7 +43,7 @@ import { kindsIn, Relation } from "./types.ts";
 import { NO_INT32, PRIMITIVE, Type, TYPEOF_ANSWERS } from "./value-types.ts";
 import {
 	dataViewAccess,
-	expectedView,
+	joinedView,
 	expectsByPlace,
 	mayReadPastEnd,
 	namedAccess,
@@ -1008,7 +1008,7 @@ function chooseLoops(
 			) {
 				const op = ir.op[index]!;
 				if (!strangers && (op === Op.GetElement || op === Op.SetElement)) {
-					const expected = expectedView(ir, ir.a[index]!);
+					const expected = joinedView(ir, analysis.phis, ir.a[index]!);
 					if (expected < 0) bytes.add(firstOf(ir.a[index]!));
 					packs ||=
 						op === Op.SetElement &&
@@ -1033,7 +1033,9 @@ function chooseLoops(
 		const isInside = (value: number) => !isFromBefore(value);
 		const viewOf = (value: number) => {
 			if (strangers && expectsByPlace(ir, value)) return ARRAY_VIEW;
-			return bytes.has(value) ? TypedArrayKind.uint8 : expectedView(ir, value);
+			return bytes.has(value)
+				? TypedArrayKind.uint8
+				: joinedView(ir, analysis.phis, value);
 		};
 		const readsByteLength = (index: number) =>
 			ir.op[index] === Op.GetNamed &&
@@ -1113,6 +1115,10 @@ function chooseLoops(
 			else if (ir.op[value] === Op.Phi && blockOf[value] === header) {
 				const jump = ir.blockStart[entering + 1]! - 1;
 				return asNumber(ir.operands[ir.b[jump]! + value - ir.blockStart[header]!]!);
+			} else if (ir.op[value] === Op.Phi && mayBeRead(value)) {
+				// As in `sizes[kind] ?? 0`, where the element itself may be missing.
+				if (saysSo) taken.add(value);
+				return taken.has(value);
 			} else if (isUnknownRead(value)) {
 				if (repeated.has(value)) return true;
 				if (!saysSo || !canGuess(value)) return taken.has(value);
@@ -1712,7 +1718,13 @@ class Copies {
 				graph.blocks[value === cursor?.step ? counted!.reads : copied.get(block)!]!;
 			if (value !== cursor?.step && ir.op[end] === Op.Check)
 				graph.blocks[copied.get(ir.b[end]!)!]!.unshift(guess);
-			else body.splice(body.indexOf(read) + 1, 0, guess);
+			else {
+				const isJoin = ir.op[value] === Op.Phi;
+				const after = isJoin
+					? body.findLastIndex((at) => graph.op[at] === Op.Phi)
+					: body.indexOf(read);
+				body.splice(after + 1, 0, guess);
+			}
 		}
 		const inCopy = (value: number) =>
 			guesses.get(value) ??

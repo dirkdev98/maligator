@@ -10124,6 +10124,47 @@ function encode<Relocation>(
 			asm.jump(boxed);
 		});
 	};
+	/** `emitLikelyRead` for a value that nothing takes for a Number. */
+	const emitLikelyBoxed = (
+		index: number,
+		a: number,
+		object: General,
+		key: ReturnType<typeof elementIndex>,
+		kind: number,
+		miss: number,
+	) => {
+		const array = asm.label();
+		const other = asm.label();
+		const done = asm.label();
+		asm.branchClass(object, ARRAY_CLASS, true, array);
+		typedElement(index, object, key.reg, miss);
+		asm.branch32Immediate("ne", ROW, kind, other);
+		loadElementOf(index, kind, key.reg, ELEMENTS);
+		asm.bind(done);
+		laterAt(array, () => {
+			asm.payload(CELL, object);
+			const to = defGeneral(index);
+			readElement(key.reg, miss, to);
+			commitGeneral(index, to);
+			asm.jump(done);
+		});
+		laterAt(other, () => {
+			asm.move32(LOADED, key.reg);
+			callBody("viewElement");
+			asm.branch64Constant("eq", LOADED, Value.empty, TAG, miss);
+			commitGeneral(index, LOADED);
+			asm.jump(done);
+		});
+		laterAt(miss, () => {
+			getElement(index, a, key);
+			if (leavesAfter(a)) {
+				exitTo(generic, index, RET);
+				return;
+			}
+			resultBoxed(index, RET);
+			asm.jump(done);
+		});
+	};
 	/** Whether a family counts on elements of what its places tell to be typed arrays. */
 	let guessesElements = false;
 	/** The tests of the guards before its fast loops. */
@@ -10291,6 +10332,13 @@ function encode<Relocation>(
 		if (guess !== undefined && likely >= 0 && takesElement(guess, likely)) {
 			emitLikelyRead(index, a, object, key, likely, guess, miss, found);
 			return;
+		}
+		if (guess === undefined && found === undefined && typed !== miss && current.guesses) {
+			const kind = likelyView(ir, index);
+			if (kind >= 0) {
+				emitLikelyBoxed(index, a, object, key, kind, miss);
+				return;
+			}
 		}
 		if (found !== undefined) readInto(T1, a);
 		arrayReceiver(a, object, typed);

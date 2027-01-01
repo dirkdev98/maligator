@@ -8,7 +8,7 @@ import {
 	STRING_VIEW,
 	ViewTest,
 } from "./ir.ts";
-import type { FamilyIr, UseIndex } from "./ir.ts";
+import type { FamilyIr, PhiIndex, UseIndex } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
 import { Type } from "./value-types.ts";
 
@@ -131,6 +131,22 @@ export function expectedView(ir: FamilyIr, value: number): number {
 	if (kind >= 0 || ir.views === undefined) return kind;
 	const place = placeOf(ir, value);
 	return place === undefined ? -1 : (ir.views.get(place) ?? -1);
+}
+
+/**
+ * `expectedView` for a value that may join others, such as what a copied function made and
+ * the result of the call for any other one. An input that nothing is known of says nothing.
+ */
+export function joinedView(ir: FamilyIr, phis: PhiIndex, value: number): number {
+	if (ir.op[value] !== Op.Phi) return expectedView(ir, value);
+	let joined = -1;
+	for (let entry = phis.phiStart[value]!; entry < phis.phiStart[value + 1]!; entry++) {
+		const kind = expectedView(ir, phis.phiValues[entry]!);
+		if (kind < 0 || kind === joined) continue;
+		if (joined >= 0) return -1;
+		joined = kind;
+	}
+	return joined;
 }
 
 /**

@@ -86,7 +86,7 @@ export interface ModuleFlow {
 	readonly computesRequires: boolean;
 }
 
-/** Functions whose copies `layoutsOf` looks into. */
+/** Functions whose copies a family is expected to have. */
 const MOST_COPIED = 16;
 
 /**
@@ -107,6 +107,7 @@ export class ModuleView {
 	#flow: ModuleFlow | undefined;
 	#changed: ReadonlySet<string> | undefined;
 	#views: ReturnType<typeof solveViews<FamilySummary>> | undefined;
+	#hasViews: boolean | undefined;
 	#layouts: SolvedLayouts<FamilySummary> | undefined;
 	#hasLayoutUses: boolean | undefined;
 	#expectedLayouts: WeakMap<FamilySummary, ReadonlyArray<ExpectedLayout>> | undefined;
@@ -170,11 +171,32 @@ export class ModuleView {
 
 	/** The kinds of typed arrays that a family can expect to take elements from, by place. */
 	viewsOf(family: FamilySummary): ReadonlyArray<readonly [place: string, kind: number]> {
-		if (family.calls?.views?.takes === undefined) return [];
+		this.#hasViews ??= this.outline.families.some(
+			({ calls }) => calls?.views?.takes !== undefined,
+		);
+		if (!this.#hasViews) return [];
 		this.#views ??= solveViews(this.outline.families, (request) =>
 			this.calleeOf(request),
 		);
-		return this.#views(family);
+		const expected = new Map(this.#views(family));
+		for (const copied of this.#copiedInto(family))
+			if (copied !== family)
+				for (const [place, kind] of this.#views(copied))
+					if (isPlaceOfModule(place)) expected.set(place, kind);
+		return [...expected];
+	}
+
+	/** A family with the functions of the module whose bodies its calls may take a copy of. */
+	#copiedInto(family: FamilySummary): ReadonlySet<FamilySummary> {
+		const copied = new Set([family]);
+		for (const { calls } of copied)
+			for (const request of calls?.requests ?? []) {
+				if (request.kept === true || copied.size > MOST_COPIED) continue;
+				const callee = this.families.get(this.calleeOf(request) ?? "");
+				if ((callee?.calls?.copy ?? callee?.calls?.runner) !== undefined)
+					copied.add(callee!);
+			}
+		return copied;
 	}
 
 	/**
@@ -191,13 +213,7 @@ export class ModuleView {
 		const finished = (this.#expectedLayouts ??= new WeakMap());
 		const known = finished.get(family);
 		if (known !== undefined) return known;
-		const copied = new Set([family]);
-		for (const { calls } of copied)
-			for (const request of calls?.requests ?? []) {
-				if (request.kept === true || copied.size > MOST_COPIED) continue;
-				const callee = this.families.get(this.calleeOf(request) ?? "");
-				if (callee?.calls?.copy !== undefined) copied.add(callee);
-			}
+		const copied = this.#copiedInto(family);
 		if (![...copied].some(({ calls }) => calls?.layouts?.uses !== undefined)) {
 			const none: ReadonlyArray<ExpectedLayout> = [];
 			finished.set(family, none);
