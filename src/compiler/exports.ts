@@ -95,7 +95,7 @@ export const Question = {
 	method: "d",
 	/** Where what a call of a function gives comes from. */
 	returned: "r",
-	/** Which modules store any under a member name. It is asked of the `memberId`. */
+	/** Which modules store any under a member name, or arrays. It is asked of the `memberId`. */
 	storing: "a",
 	/** Asked by a module that does, of the same id. No answer depends on it. */
 	stores: "b",
@@ -120,6 +120,8 @@ export const Question = {
 	kinds: "k",
 	/** The kind of the typed array a family most likely returns. */
 	view: "v",
+	/** What it says of the typed arrays in a place, by the name of that. */
+	arrays: "A",
 	/** The kinds of a field of what a family returns. */
 	field: ".",
 	/** Whether what a family returns has a field, whatever that holds. */
@@ -137,6 +139,11 @@ export function asksExport(key: ReadKey): boolean {
 /** What questions about a member name of all objects of the program have for a module id. */
 export function memberId(name: string): string {
 	return `*${name}`;
+}
+
+/** The name for `memberId` that stands for typed arrays in a property, by the place of it. */
+export function arraysName(place: string): string {
+	return `\t${place}`;
 }
 
 /** The member name that `id` stands for, unless it is that of a module. */

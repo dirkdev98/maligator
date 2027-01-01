@@ -552,12 +552,11 @@ interface Description {
 }
 
 /**
- * Describes the calls of one declaration, by family. `makesViews` says whether its module names
- * a constructor of typed arrays, and `getters` has the names that it gives a getter.
+ * Describes the calls of one declaration, by family. `getters` has the names that its
+ * module gives a getter.
  */
 export function describeCalls(
 	declaration: Declaration,
-	makesViews = false,
 	getters: ReadonlyArray<string> = [],
 ): Map<string, { readonly calls: FamilyCalls; readonly sites: CallSites }> & {
 	readonly contractOrigins: ContractOrigins;
@@ -577,7 +576,7 @@ export function describeCalls(
 		const passedOn = isClass ? NO_CALLS : callsPassedOn(analysis, returns);
 		const numbersIn = new NumberNeeds(analysis, body.name, uses, revisits);
 		const numeric = numericUseOf(body, analysis, numbersIn);
-		const views = makesViews ? new ViewReader(ir, () => analysis.sources) : undefined;
+		const views = new ViewReader(ir, () => analysis.sources);
 		const { requests, sites } = requestsOf(
 			reader,
 			body,
@@ -598,7 +597,7 @@ export function describeCalls(
 			isClass || result?.record?.alike ? undefined : partialRecord(body, analysis);
 		const instance = isClass ? instanceOf(analysis) : undefined;
 		const received = receivedRecords(body, analysis, uses);
-		const places = views?.describe(sites);
+		const places = views.describe(sites);
 		const layouts = describeLayouts(
 			analysis,
 			(value) => reader.originOf(body, value),
@@ -2244,7 +2243,7 @@ function requestsOf(
 	specializes: boolean,
 	passedOn: ReadonlySet<number>,
 	revisits: OptionalRevisits,
-	views: ViewReader | undefined,
+	views: ViewReader,
 	getters: ReadonlyArray<string>,
 ): { requests: Array<CallRequest>; sites: Array<Array<number>> } {
 	const { ir } = body;
@@ -2387,7 +2386,7 @@ function requestsOf(
 				numbers === undefined &&
 				records === undefined
 			) ||
-				views?.passesAny(sites, index) === true),
+				views.passesAny(sites, index)),
 	);
 	const asking = sites.filter((_, index) => asks[index]);
 	return {

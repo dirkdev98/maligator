@@ -676,7 +676,7 @@ interface HeadGraph {
 	readonly index: HeadIndex;
 }
 
-const HEAD_SCHEMA = 43;
+const HEAD_SCHEMA = 44;
 
 /**
  * The graph of a head as a build that discovered it stored it, in a blob named by its
@@ -2692,7 +2692,7 @@ class BuildRun {
 		return answers;
 	}
 
-	/** The modules that store a function under a member name, in a build on the head's graph. */
+	/** The modules that have a name among their `storedNames`, in a build on the head's graph. */
 	#storing(name: string): ReadonlyArray<string> {
 		const { modules, index } = this.#base!;
 		const storing = (own(index.readers, memberId(name)) ?? []).flatMap(
@@ -2707,11 +2707,11 @@ class BuildRun {
 		].sort();
 	}
 
-	/** The member names that a module no longer stores a function under, or didn't before. */
+	/** The names that a module no longer has among its `storedNames`, or didn't before. */
 	#restored(previous: ProductHead, edited: ReadonlyArray<Node>): Set<string> {
 		const { added = [], removed = [] } = this.#regraphed ?? {};
 		const namesOf = (outline: ModuleOutline) =>
-			viewOf(outline, this.#c.trace.programWork).stores.methods;
+			viewOf(outline, this.#c.trace.programWork).storedNames;
 		const changed = new Set<string>();
 		for (const { id, outline } of added) {
 			const names = namesOf(outline!);
@@ -4608,7 +4608,7 @@ export default watched(${handle}, ${JSON.stringify(proxy)});`,
 						: changesImported({ ...scope, read }, node.outline);
 				for (const [id, names] of changes)
 					for (const name of names) ask(id, changedByKey(name), LINKS);
-				for (const name of viewOf(node.outline, trace.programWork).stores.methods.keys())
+				for (const name of viewOf(node.outline, trace.programWork).storedNames)
 					ask(memberId(name), Question.stores, LINKS);
 			}
 		}
@@ -8358,7 +8358,7 @@ class ChangedAnswers {
 		return this.#readersOf(id, changesKey(name));
 	}
 
-	/** Takes in that other modules store a function under a member name than before. */
+	/** Takes in that other modules have a name among their `storedNames` than before. */
 	stored(name: string): Array<string> {
 		return this.#readersOf(memberId(name), Question.storing);
 	}

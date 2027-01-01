@@ -34,12 +34,6 @@ const KINDS: Readonly<Record<string, number>> = {
 	Float64Array: TypedArrayKind.float64,
 };
 
-/**
- * The names by which a module tells that it handles typed arrays. `Buffer` is most often no
- * global but the export of a package, so only what its methods are called says what they make.
- */
-export const VIEW_NAMES: ReadonlyArray<string> = [...Object.keys(KINDS), "Buffer"];
-
 /** Methods whose name alone says that they make bytes. */
 const MAKE_BYTES: ReadonlySet<string> = new Set([
 	"alloc",

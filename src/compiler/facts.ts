@@ -2055,6 +2055,8 @@ export function familyInputs(
 	const module = viewOf(outline, work);
 	const second = module.entries.get(summary.name);
 	const isCallback = (summary.entry ?? second?.entry)?.callback === true;
+	// An entry has the body of its function, which describes it for both.
+	const described = module.families.get(summary.entry?.family ?? summary.name)!;
 	if (
 		solved === undefined &&
 		// Whether an initializer has code, and the names a thread starts a module by.
@@ -2066,7 +2068,8 @@ export function familyInputs(
 			// It starts whatever the program loads, which is just the entry without imports.
 			summary.initializesImports ||
 			(isLauncher && (outline.computedImports || outline.imports.length > 0)) ||
-			leavesModule(outline, summary.calls, isCallback, work))
+			leavesModule(outline, summary.calls, isCallback, work) ||
+			module.asksViews(described))
 	)
 		return undefined;
 	if (summary.importMeta && scope === undefined) return undefined;
@@ -2076,25 +2079,19 @@ export function familyInputs(
 	const objects = objectInputs(outline, summary, scope && { ...scope, read });
 	if (objects === undefined) return undefined;
 
-	const calls = resolveCalls(
+	const callScope =
 		scope === undefined || solved === undefined
 			? work === undefined
 				? LOCAL_SCOPE
 				: { ...LOCAL_SCOPE, work }
-			: { ...scope, outlineOf: solved.outlineOf, storing: solved.storing, read },
-		outline,
-		summary.calls,
-		keepCalls,
-		isCallback,
-	);
-	// An entry has the body of its function, which describes it for both.
+			: { ...scope, outlineOf: solved.outlineOf, storing: solved.storing, read };
+	const calls = resolveCalls(callScope, outline, summary.calls, keepCalls, isCallback);
 	const views = module.viewsOf(
-		module.families.get(summary.entry?.family ?? summary.name)!,
+		described,
+		solved === undefined ? undefined : new Resolver(callScope),
 	);
-	const layouts = module.layoutsOf(
-		module.families.get(summary.entry?.family ?? summary.name)!,
-	);
-	const placements = module.placementsOf(summary.entry?.family ?? summary.name);
+	const layouts = module.layoutsOf(described);
+	const placements = module.placementsOf(described.name);
 	const aliases =
 		summary.name === MODULE_BODY ? (solved?.aliasesOf?.(outline.id) ?? []) : [];
 	const viewCallbacks =

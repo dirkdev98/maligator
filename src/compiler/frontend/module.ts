@@ -83,7 +83,6 @@ import { lineStarts, spelledIn } from "../source-locations.ts";
 import { SsaBuilder } from "../ssa.ts";
 import { ANY, Type } from "../value-types.ts";
 import { VerificationError } from "../verify-ssa.ts";
-import { VIEW_NAMES } from "../views.ts";
 import { rejectDynamicCode } from "./dynamic-code-audit.ts";
 import { callerAnswer, lexicalConflicts } from "./eval-context.ts";
 import { familyKey } from "./family-identity.ts";
@@ -1511,7 +1510,6 @@ export function* lowerModuleSteps(
 		loaded: options.loaded === true,
 		commonJS: commonJS !== undefined,
 		mutablePrimordials: options.mutablePrimordials === true,
-		makesViews: makesViews(),
 		getters: runtimeSource ? [] : gettersIn(input),
 		digest: options.digest,
 		hostInitializers,
@@ -2210,20 +2208,6 @@ export function* lowerModuleSteps(
 		);
 	}
 
-	/** The table keeps names of earlier versions of the module, so what it has can be too much. */
-	function makesViews(): boolean {
-		const constructors = new Set(
-			VIEW_NAMES.filter((name) => names.has(name)).map((name) => names.intern(name)),
-		);
-		if (constructors.size === 0) return false;
-		const isMade = (mentioned: ReadonlyArray<number>) =>
-			mentioned.some((name) => constructors.has(name));
-		return (
-			facts.some(({ mentions }) => isMade(mentions.names)) ||
-			isMade(moduleMentions(program, names, program.statements).names)
-		);
-	}
-
 	function orderedEvalScope(): ReadonlyMap<string, ModuleBinding> {
 		const positions = new Map<string, number>();
 		for (const link of program.links)
@@ -2284,7 +2268,7 @@ export function* lowerModuleSteps(
 			if (tracksFamilies)
 				optimizationKeys.set(name, optimizationKey(options.digest, inputs, summary));
 			identity = digest(() => [
-				"module-unit-v4",
+				"module-unit-v5",
 				id,
 				role,
 				kind,
@@ -2293,7 +2277,6 @@ export function* lowerModuleSteps(
 				strict,
 				options.limits ?? "standard",
 				inputs.mutablePrimordials,
-				inputs.makesViews,
 				inputs.getters,
 				runtimeSource,
 				inputs.contracts,

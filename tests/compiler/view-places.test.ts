@@ -1,13 +1,22 @@
 import { expect, test } from "vitest";
 import { TypedArrayKind } from "../../src/compiler/abi.ts";
 import { familyInputs, programScope, solveProgram } from "../../src/compiler/facts.ts";
+import { resolveSpecifier } from "../../src/compiler/graph.ts";
 import { analyzeProgram } from "./program.ts";
 
-/** The kinds of typed array that the module of `source` expects in the places `read` uses. */
-function expected(source: string): Array<number> {
+/**
+ * The kinds of typed array that the module of `source` expects in the places `read` uses, in
+ * a program with the modules of `others`.
+ */
+function expected(
+	source: string,
+	others: Readonly<Record<string, string>> = {},
+): Array<number> {
 	const id = "main.js";
-	const { outline } = analyzeProgram(new Map([[id, source]]), id).get(id)!;
-	const program = solveProgram(id, new Map([[id, outline]]), () => undefined);
+	const modules = analyzeProgram(new Map([[id, source], ...Object.entries(others)]), id);
+	const outlines = new Map([...modules].map(([name, { outline }]) => [name, outline]));
+	const outline = outlines.get(id)!;
+	const program = solveProgram(id, outlines, resolveSpecifier);
 	const reader = outline.families.find(
 		({ name, entry }) => entry === undefined && /\bread>?$/.test(name),
 	)!;
@@ -88,4 +97,66 @@ test("a value that nothing is known of leaves the expected kind of a parameter",
 			}
 		`),
 	).toEqual([TypedArrayKind.uint8]);
+});
+
+/** A module that reads the elements of a field, next to one that fills it. */
+const reader = (setup: string) => `import "./other.js"
+	${setup}
+	export function read(holder, index) { return holder.from[index] }`;
+
+test.each<[string, string, string]>([
+	[
+		"a property that another module puts it in",
+		reader(""),
+		"export function fill(holder) { holder.from = new Uint8Array(4) }",
+	],
+	[
+		"a function of another module",
+		`import { make } from "./other.js"
+		export function read(size, index) { const from = make(size); return from[index] }`,
+		"export function make(size) { return new Uint8Array(size) }",
+	],
+	[
+		"an argument that a function of another module made",
+		`import { make } from "./other.js"
+		function read(from, index) { return from[index] }
+		export function run(index) { return read(make(4), index) }`,
+		"export function make(size) { return new Uint8Array(size) }",
+	],
+	[
+		"a constructor that another module has in a property",
+		reader(`import { kinds } from "./other.js"
+			export function run(holder) { holder.from = new kinds.Bytes(4) }`),
+		"export const kinds = {}; kinds.Bytes = Uint8Array",
+	],
+	[
+		"a constructor that another module chooses",
+		reader(`import { kinds } from "./other.js"
+			export function run(holder) { holder.from = new kinds.Bytes(4) }`),
+		`export const kinds = {}
+		kinds.Bytes = typeof Uint8Array === "undefined" ? Array : Uint8Array`,
+	],
+])(
+	"a function expects the typed array that comes through %s",
+	(_place, source, other) => {
+		expect(expected(source, { "other.js": other })).toEqual([TypedArrayKind.uint8]);
+	},
+);
+
+test("a property that two modules put different kinds in is expected to hold neither", () => {
+	expect(
+		expected(reader(`import "./second.js"`), {
+			"other.js": "export function fill(holder) { holder.from = new Uint8Array(4) }",
+			"second.js": "export function fill(holder) { holder.from = new Uint16Array(4) }",
+		}),
+	).toEqual([]);
+});
+
+test("what its own module puts in a property counts over what another one does", () => {
+	expect(
+		expected(
+			reader("export function fill(holder) { holder.from = new Uint16Array(4) }"),
+			{ "other.js": "export function fill(holder) { holder.from = new Uint8Array(4) }" },
+		),
+	).toEqual([TypedArrayKind.uint16]);
 });

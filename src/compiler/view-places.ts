@@ -4,23 +4,34 @@ import { cellSlot, Op } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
 import type { ValueSources } from "./value-answers.ts";
-import { expectedView, keepsKind, placeOf, ViewPlace } from "./views.ts";
+import { expectedView, keepsKind, placeOf, ViewPlace, viewNamed } from "./views.ts";
 
 /**
- * Which typed array a module most likely has in each place that its functions share: a
+ * Which typed array a program most likely has in each place that its functions share: a
  * parameter, a captured variable, a cell or the property of an object. The code that takes
- * elements from it is mostly in another function than the constructor that made it.
+ * elements from it is mostly in another function than the constructor that made it, and often
+ * in another module.
  *
  * A declaration describes what it puts where, and the module joins that. A value that
  * nothing is known of adds nothing, since what a place holds stays a guess: every access
  * checks it. Two kinds in one place leave it without a guess, and so does an Array.
+ *
+ * What the module itself knows of a place counts first. For one that it knows nothing of, it
+ * says which properties and functions of other modules the value can come from, and those
+ * modules answer in turn: a property by its name, whatever object has it.
  */
 
-/** A `TypedArrayKind`, `NO_VIEW`, or the place that a value was taken from. */
+/**
+ * A `TypedArrayKind`, `NO_VIEW`, the constructor of a kind from `CONSTRUCTOR` on, or the place
+ * that a value was taken from.
+ */
 type ViewOrigin = number | string;
 
 /** What is known to be something else than a typed array of one kind. */
-const NO_VIEW = -1;
+export const NO_VIEW = -1;
+
+/** Added to the kind of the arrays that a constructor makes. */
+export const CONSTRUCTOR = 64;
 
 /** The part of a family, whose places are its own until `solveViews` names them for all. */
 export interface FamilyViews {
@@ -42,11 +53,23 @@ const Local = {
 	published: "o",
 } as const;
 
+/** Comes before the place of a constructor in that of an array which it makes. */
+const MADE = "n";
+
+/** The place of what a function of a module returns. */
+export const returnedBy = (family: string): string => Local.returned + family;
+
+/** The constructor that an array from a place is made by, as the place of that. */
+export function constructorOf(place: string): string | undefined {
+	return place.startsWith(MADE) ? place.slice(MADE.length) : undefined;
+}
+
 /** The arguments of a call that are told to its function. */
 const MOST_ARGUMENTS = 16;
 const MOST_STEPS = 4;
 
 const DEFINE_FIELD = runtime("defineField");
+const CONSTRUCT = runtime("construct");
 
 /** Reads what one family does with typed arrays, or with what may be one. */
 export class ViewReader {
@@ -173,6 +196,11 @@ export class ViewReader {
 			case Op.Rest:
 				from = NO_VIEW;
 				break;
+			case Op.Global: {
+				const kind = viewNamed(ir.names[ir.a[site]!]!);
+				if (kind >= 0) from = CONSTRUCTOR + kind;
+				break;
+			}
 			case Op.Param:
 			case Op.CaptureRead:
 			case Op.GetNamed:
@@ -193,7 +221,7 @@ export class ViewReader {
 					if (steps > 0) this.#trace(kept, to, into, steps - 1);
 					return;
 				}
-				from = placeOf(ir, site) ?? this.#resultOf(site);
+				from = placeOf(ir, site) ?? this.#madeBy(site) ?? this.#resultOf(site);
 				break;
 			}
 		}
@@ -204,6 +232,14 @@ export class ViewReader {
 				: `${Local.argument}${Math.floor(to / MOST_ARGUMENTS)},${to % MOST_ARGUMENTS}`,
 			from,
 		);
+	}
+
+	/** The place of an array that a constructor from some place makes. */
+	#madeBy(site: number): string | undefined {
+		const { op, a, b, operands } = this.#ir;
+		if (op[site] !== Op.Runtime || a[site] !== CONSTRUCT) return undefined;
+		const place = placeOf(this.#ir, operands[b[site]!]!);
+		return place === undefined ? undefined : MADE + place;
 	}
 
 	/** Requests can still be left out between the two questions, which gives others a number. */
@@ -261,22 +297,76 @@ function placeIn(
 				? `${Local.returned}${callee}`
 				: `${ViewPlace.parameter}${argument}\n${callee}`;
 		}
+		case MADE: {
+			const made = placeIn({ name, owner, ...(calls && { calls }) }, rest, calleeOf);
+			return made === undefined ? undefined : MADE + made;
+		}
 		default:
 			return place;
 	}
 }
 
-/**
- * What a module expects of the places that a family takes elements from, by `placeOf`.
- * `calleeOf` names the function of the module that a request reaches.
- */
+/** The function of another module that a request can reach, for whoever can look there. */
+export type ForeignCall = Pick<CallRequest, "callee" | "exact" | "certain">;
+
+/** What one module says of the values in a place. */
+export interface HeldViews {
+	/** What they are as far as the module itself tells. Undefined when it knows of none. */
+	readonly kind?: number;
+	/**
+	 * Where they can come from otherwise: properties, or arrays made by what those hold, and
+	 * functions of other modules that return them.
+	 */
+	readonly from?: ReadonlyArray<string | ForeignCall>;
+}
+
+/** What a module tells of the typed arrays in the places of its functions. */
+export interface SolvedViews<Family> {
+	/**
+	 * What it expects of the places that a family takes elements from, by `placeOf`. Of a place
+	 * that the module knows nothing of, `elsewhere` tells what the program does.
+	 */
+	readonly expected: (
+		family: Family,
+		elsewhere?: (place: string) => number,
+	) => ReadonlyArray<readonly [place: string, kind: number]>;
+	/** Whether the program can know more of a place that a family takes elements from. */
+	readonly asks: (family: Family) => boolean;
+	readonly heldAt: (place: string) => HeldViews;
+	/**
+	 * The properties that the module puts typed arrays or their constructors in, by place. One
+	 * that holds an Array isn't among them: most names of a program do, and a guess that this
+	 * would have prevented costs less than to list them all.
+	 */
+	readonly members: ReadonlyArray<string>;
+}
+
+/** More places than these on the way to where a value comes from say nothing of it. */
+const MOST_PLACES = 64;
+
+const NOTHING_HELD: HeldViews = {};
+
+/** `calleeOf` names the function of the module that a request reaches. */
 export function solveViews<Family extends PlacedFamily>(
 	families: ReadonlyArray<Family>,
 	calleeOf: (request: CallRequest) => string | undefined,
-): (family: Family) => ReadonlyArray<readonly [place: string, kind: number]> {
+): SolvedViews<Family> {
 	const known = new Map<string, number>();
+	/** By place, those that get what it has. */
 	const readers = new Map<string, Array<string>>();
+	/** By place, where the values in it come from. */
+	const sources = new Map<string, Array<string | ForeignCall>>();
 	const pending: Array<readonly [place: string, kind: number]> = [];
+	const isMember = (place: string) => place.startsWith(ViewPlace.member);
+	/** The name of a place that a family takes something from. */
+	const sourceIn = (family: Family, place: string): string => {
+		const named = placeIn(family, place, calleeOf);
+		if (named !== undefined) return named;
+		const call = `${place}\n${family.name}`;
+		if (!sources.has(call))
+			sources.set(call, [family.calls!.requests![Number(place.slice(1))]!]);
+		return call;
+	};
 	for (const family of families) {
 		const gives = family.calls?.views?.gives ?? [];
 		for (let entry = 0; entry < gives.length; entry += 2) {
@@ -287,11 +377,9 @@ export function solveViews<Family extends PlacedFamily>(
 				pending.push([place, from]);
 				continue;
 			}
-			const source = placeIn(family, from, calleeOf);
-			if (source === undefined) continue;
-			const reading = readers.get(source);
-			if (reading === undefined) readers.set(source, [place]);
-			else reading.push(place);
+			const source = sourceIn(family, from);
+			add(readers, source, place);
+			add(sources, place, source);
 		}
 	}
 	// A place gets a kind and then none at most, so this ends after two rounds for each.
@@ -301,10 +389,66 @@ export function solveViews<Family extends PlacedFamily>(
 		const joined = before === undefined ? kind : NO_VIEW;
 		known.set(place, joined);
 		for (const reader of readers.get(place) ?? []) pending.push([reader, joined]);
+		if (joined >= CONSTRUCTOR)
+			for (const reader of readers.get(MADE + place) ?? [])
+				pending.push([reader, joined - CONSTRUCTOR]);
 	}
-	return (family) =>
-		(family.calls?.views?.takes ?? []).flatMap((place) => {
-			const kind = known.get(placeIn(family, place, calleeOf)!) ?? NO_VIEW;
-			return kind === NO_VIEW ? [] : [[place, kind] as const];
-		});
+	const held = new Map<string, HeldViews>();
+	const heldAt = (place: string): HeldViews => {
+		const kind = known.get(place);
+		if (kind !== undefined) return { kind };
+		let found = held.get(place);
+		if (found === undefined) held.set(place, (found = follow(place)));
+		return found;
+	};
+	const follow = (place: string): HeldViews => {
+		const from = new Set<string | ForeignCall>();
+		const places = new Set([place]);
+		for (const at of places) {
+			if (places.size > MOST_PLACES) return NOTHING_HELD;
+			if (isMember(constructorOf(at) ?? at)) from.add(at);
+			for (const source of sources.get(at) ?? [])
+				if (typeof source === "string") places.add(source);
+				else from.add(source);
+		}
+		return from.size === 0 ? NOTHING_HELD : { from: [...from] };
+	};
+	const takenBy = (family: Family) =>
+		(family.calls?.views?.takes ?? []).map(
+			(place) => [place, sourceIn(family, place)] as const,
+		);
+	return {
+		expected: (family, elsewhere) =>
+			takenBy(family).flatMap(([place, named]) => {
+				let kind = known.get(named);
+				if (kind === undefined && heldAt(named).from !== undefined)
+					kind = elsewhere?.(named);
+				return kind === undefined || kind === NO_VIEW || kind >= CONSTRUCTOR
+					? []
+					: [[place, kind] as const];
+			}),
+		asks: (family) =>
+			takenBy(family).some(([, named]) => heldAt(named).from !== undefined),
+		heldAt,
+		members: [
+			...new Set([
+				...[...known].flatMap(([place, kind]) =>
+					isMember(place) && kind !== NO_VIEW ? [place] : [],
+				),
+				...[...sources].flatMap(([place, from]) =>
+					isMember(place) &&
+					!known.has(place) &&
+					from.some((source) => typeof source === "string" && constructorOf(source))
+						? [place]
+						: [],
+				),
+			]),
+		],
+	};
+}
+
+function add<Value>(lists: Map<string, Array<Value>>, key: string, value: Value): void {
+	const list = lists.get(key);
+	if (list === undefined) lists.set(key, [value]);
+	else list.push(value);
 }

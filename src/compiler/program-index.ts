@@ -29,6 +29,7 @@ import {
 import type { ConstantObject, ImportedChanges } from "./constant-objects.ts";
 import { copyTerms } from "./copies.ts";
 import {
+	arraysName,
 	asksExport,
 	explicitExport,
 	ExportMemo,
@@ -48,7 +49,14 @@ import { moduleDataKey, moduleDataPrimitive } from "./module-data.ts";
 import type { ProgramWork } from "./program-work.ts";
 import { file } from "./value-flow.ts";
 import type { Place as FlowPlace, FunctionFlow, Uses, ValueFlow } from "./value-flow.ts";
-import { solveViews } from "./view-places.ts";
+import {
+	CONSTRUCTOR,
+	constructorOf,
+	NO_VIEW,
+	returnedBy,
+	solveViews,
+} from "./view-places.ts";
+import type { SolvedViews } from "./view-places.ts";
 import { isPlaceOfModule } from "./views.ts";
 
 /** What the declarations of a module store, for candidates that generated code checks. */
@@ -106,8 +114,8 @@ export class ModuleView {
 	#stores: ModuleStores | undefined;
 	#flow: ModuleFlow | undefined;
 	#changed: ReadonlySet<string> | undefined;
-	#views: ReturnType<typeof solveViews<FamilySummary>> | undefined;
-	#hasViews: boolean | undefined;
+	#views: SolvedViews<FamilySummary> | undefined;
+	#storedNames: ReadonlySet<string> | undefined;
 	#layouts: SolvedLayouts<FamilySummary> | undefined;
 	#hasLayoutUses: boolean | undefined;
 	#expectedLayouts: WeakMap<FamilySummary, ReadonlyArray<ExpectedLayout>> | undefined;
@@ -169,21 +177,46 @@ export class ModuleView {
 		return (this.#changed ??= changesOwn(this.outline));
 	}
 
-	/** The kinds of typed arrays that a family can expect to take elements from, by place. */
-	viewsOf(family: FamilySummary): ReadonlyArray<readonly [place: string, kind: number]> {
-		this.#hasViews ??= this.outline.families.some(
-			({ calls }) => calls?.views?.takes !== undefined,
-		);
-		if (!this.#hasViews) return [];
-		this.#views ??= solveViews(this.outline.families, (request) =>
+	/** What the module tells of the typed arrays in the places of its functions. */
+	get views(): SolvedViews<FamilySummary> {
+		return (this.#views ??= solveViews(this.outline.families, (request) =>
 			this.calleeOf(request),
-		);
-		const expected = new Map(this.#views(family));
-		for (const copied of this.#copiedInto(family))
-			if (copied !== family)
-				for (const [place, kind] of this.#views(copied))
-					if (isPlaceOfModule(place)) expected.set(place, kind);
+		));
+	}
+
+	/**
+	 * The kinds of typed arrays that a family can expect to take elements from, by place.
+	 * Without a `resolver` for the program it says nothing of what other modules make.
+	 */
+	viewsOf(
+		family: FamilySummary,
+		resolver?: Resolver,
+	): ReadonlyArray<readonly [place: string, kind: number]> {
+		const expected = new Map<string, number>();
+		const elsewhere =
+			resolver === undefined
+				? undefined
+				: (place: string) => resolver.viewAt(this, place);
+		for (const each of this.#copiedInto(family))
+			if (each.calls?.views?.takes !== undefined)
+				for (const [place, kind] of this.views.expected(each, elsewhere))
+					if (each === family || isPlaceOfModule(place)) expected.set(place, kind);
 		return [...expected];
+	}
+
+	/** Whether another module may tell what a family takes elements from. */
+	asksViews(family: FamilySummary): boolean {
+		return [...this.#copiedInto(family)].some(
+			(each) => each.calls?.views?.takes !== undefined && this.views.asks(each),
+		);
+	}
+
+	/** The names that the modules of a program are found by, for whoever looks for what has one. */
+	get storedNames(): ReadonlySet<string> {
+		return (this.#storedNames ??= new Set([
+			...this.stores.methods.keys(),
+			...this.views.members.map(arraysName),
+		]));
 	}
 
 	/** A family with the functions of the module whose bodies its calls may take a copy of. */
@@ -437,7 +470,7 @@ export class ProgramIndex {
 		return namesObject(this.#changed, id, name);
 	}
 
-	/** The modules that store a function under a member name. */
+	/** The modules that have a name among their `storedNames`. */
 	storing(name: string): ReadonlyArray<string> {
 		this.#storing ??= this.#indexMembers();
 		return this.#storing.get(name) ?? [];
@@ -446,7 +479,7 @@ export class ProgramIndex {
 	#indexMembers(): ReadonlyMap<string, ReadonlyArray<string>> {
 		const storing = new Map<string, Array<string>>();
 		for (const id of [...this.scope.evaluation.keys()].sort())
-			for (const name of this.view(id)?.stores.methods.keys() ?? []) {
+			for (const name of this.view(id)?.storedNames ?? []) {
 				const known = storing.get(name);
 				if (known === undefined) storing.set(name, [id]);
 				else known.push(id);
@@ -590,6 +623,7 @@ const ANSWERS = {
 		(callsOf(module, name)?.result ?? UNKNOWN_RESULT).kinds,
 	[Question.view]: (module: ModuleView, name: string) =>
 		callsOf(module, name)?.result?.view,
+	[Question.arrays]: (module: ModuleView, place: string) => module.views.heldAt(place),
 	[Question.field]: (module: ModuleView, subject: string) =>
 		ofField(subject, (name) => callsOf(module, name)?.result?.fields),
 	[Question.hasField]: (module: ModuleView, subject: string) =>
@@ -731,9 +765,13 @@ export function changedAnswers(
 	);
 
 	// Any function of the module can change what the objects of another one keep, and with it
-	// what a third one knows of its receiver.
+	// what a third one knows of its receiver. The same goes for the arrays in a place.
 	for (const key of asked.keys())
-		if (key.startsWith(Question.placements) || key.startsWith(Question.receives))
+		if (
+			key.startsWith(Question.placements) ||
+			key.startsWith(Question.receives) ||
+			key.startsWith(Question.arrays)
+		)
 			edited.add(key);
 
 	const starsOf = ({ exports }: ModuleOutline) =>
@@ -781,6 +819,9 @@ export const MOST_TARGETS = 4;
 
 /** In how many modules a method is looked up by its name. They can pass on one function. */
 const MODULES_WITH_METHOD = 8;
+
+/** In how many places of a program something looks for what made a typed array. */
+const MOST_VIEW_PLACES = 64;
 
 /** The different places that `follow` finds from each of `starts`. */
 function gather<Start>(
@@ -958,6 +999,50 @@ export class Resolver {
 		});
 		const only = onlyPlace(found);
 		return only === undefined ? [] : this.#calleesAt([only]);
+	}
+
+	/**
+	 * The `TypedArrayKind` of what a place of a module most likely holds, or `NO_VIEW`, by what
+	 * all modules put in the places that its values can come from.
+	 */
+	viewAt(module: ModuleView, place: string): number {
+		let known: number | undefined;
+		const seen = new Set<string>();
+		const places = [{ module, place }];
+		const ofMember = (member: string): ReadonlyArray<ModuleView> => {
+			const name = arraysName(member);
+			this.#scope.read?.(memberId(name), Question.storing);
+			return (this.#scope.storing?.(name) ?? []).flatMap((id) => this.#module(id) ?? []);
+		};
+		for (const { module: at, place } of places) {
+			if (places.length > MOST_VIEW_PLACES) return NO_VIEW;
+			const maker = constructorOf(place);
+			const { kind, from = [] } = this.ask(at, Question.arrays, maker ?? place);
+			const given = maker === undefined || kind === undefined ? kind : kind - CONSTRUCTOR;
+			if (given !== undefined && given >= 0 && given < CONSTRUCTOR) {
+				if (known !== undefined && known !== given) return NO_VIEW;
+				known = given;
+			} else if (given === NO_VIEW) return NO_VIEW;
+			if (maker !== undefined) continue;
+			for (const source of from) {
+				if (typeof source !== "string") {
+					const callee =
+						source.exact || source.certain
+							? this.exactFunctionOf(at, source.callee[0]!)
+							: this.functionOf(at, source.callee);
+					if (callee === undefined) continue;
+					const place = returnedBy(callee.family);
+					const id = `${callee.module.outline.id}\n${place}`;
+					if (!seen.has(id)) places.push({ module: callee.module, place });
+					seen.add(id);
+				} else if (!seen.has(source)) {
+					seen.add(source);
+					for (const other of ofMember(constructorOf(source) ?? source))
+						if (other !== at) places.push({ module: other, place: source });
+				}
+			}
+		}
+		return known ?? NO_VIEW;
 	}
 
 	/** The function an exact origin holds, which every store on the way has to guarantee. */

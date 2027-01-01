@@ -493,6 +493,32 @@ export function other(a) { return a + last.v }
 		reopens("other.js", importing, "");
 	});
 
+	test("code that reads an element follows what the program puts in the property with the array", () => {
+		const target = sourceProject({
+			"kinds.js": "export const kinds = {}\nkinds.Bytes = Uint8Array\n",
+			"fill.js":
+				'import { kinds } from "./kinds.js"\nexport function fill(holder, size) {\n\tholder.from = new kinds.Bytes(size).fill(size * 50)\n\treturn holder\n}\n',
+			"other.js":
+				"export function keep(holder) {\n\tholder.rest = new Uint32Array(4)\n\treturn holder\n}\n",
+			"read.js":
+				"export function read(holder, index) {\n\treturn holder.from?.[index] ?? index\n}\nexport function apart(x) {\n\treturn x + 1\n}\n",
+			"main.js":
+				'import { fill } from "./fill.js"\nimport { keep } from "./other.js"\nimport { read, apart } from "./read.js"\nconsole.log(read(fill({}, 7), apart(1)), read(keep({}), apart(2)))\n',
+		});
+		traced(target, pack);
+		const readers = (file: string, before: string, after: string) => {
+			rewrite(target, file, before, after);
+			const { emitted, rediscoverBecause } = work(traced(target, pack));
+			expect(rediscoverBecause).toBe(null);
+			expectCleanHead(target, pack, expectCorrect(target, pack));
+			return emitted.filter((id) => id.startsWith("read.js"));
+		};
+		expect(readers("kinds.js", "Uint8Array", "Uint16Array")).toEqual(["read.js#read"]);
+		expect(readers("other.js", "rest", "from")).toEqual(["read.js#read"]);
+		expect(readers("other.js", "4", "5")).toEqual([]);
+		readers("other.js", "from", "rest");
+	});
+
 	/** Another program of a project, which shares its store. */
 	function from(target: Project, entry: string): Project {
 		return {
