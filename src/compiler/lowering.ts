@@ -10746,28 +10746,55 @@ function encode<Relocation>(
 		}
 		const miss = asm.label();
 		const done = asm.label();
-		takeCell(bytes, miss);
-		asm.storeZero64(CELL, CAPTURE_PARENT_OFFSET);
-		// No function owns the vector.
-		asm.constant64(T0, (BigInt(slots) << 32n) | 0xffff_ffffn);
-		asm.store64(T0, CELL, CAPTURE_COUNT_OFFSET);
-		if (values === undefined) {
-			asm.constant64(T0, Value.undefined);
-			for (let entry = 0; entry < slots; entry += 2) {
-				const offset = CAPTURE_SLOTS_OFFSET + entry * 8;
-				if (entry + 1 < slots) asm.storePair64(T0, T0, CELL, offset);
-				else asm.store64(T0, CELL, offset);
-			}
-		} else {
+		takeEnvironment(slots, miss);
+		if (values === undefined) fillEnvironment(slots, Value.undefined);
+		else {
 			storeInCell(0, slots, CAPTURE_SLOTS_OFFSET, values);
 			initializedCapturesEnd = index + slots;
 		}
-		asm.add64Immediate(WORD, WORD, heapType.env);
 		asm.storeRelease64(WORD, CELL, 0);
 		resultBoxed(index, CELL);
 		asm.bind(done);
 		laterAt(miss, () => {
 			call();
+			asm.jump(done);
+		});
+	};
+	/** CELL = a cell for `slots` values that no function owns, WORD = the header that goes in last. */
+	const takeEnvironment = (slots: number, miss: Label) => {
+		takeCell(CAPTURE_SLOTS_OFFSET + slots * 8, miss);
+		asm.storeZero64(CELL, CAPTURE_PARENT_OFFSET);
+		asm.constant64(T0, (BigInt(slots) << 32n) | 0xffff_ffffn);
+		asm.store64(T0, CELL, CAPTURE_COUNT_OFFSET);
+		asm.add64Immediate(WORD, WORD, heapType.env);
+	};
+	const fillEnvironment = (slots: number, value: bigint) => {
+		asm.constant64(T0, value);
+		for (let entry = 0; entry < slots; entry += 2) {
+			const offset = CAPTURE_SLOTS_OFFSET + entry * 8;
+			if (entry + 1 < slots) asm.storePair64(T0, T0, CELL, offset);
+			else asm.store64(T0, CELL, offset);
+		}
+	};
+	/** The context of the variables that a turn of a loop or a class has for itself. */
+	const emitContext = (index: number, a: number, b: number, c: number) => {
+		const slots = literalInt32(ir.operands[b]!) ?? 0;
+		const inline =
+			slots > 0 &&
+			CAPTURE_SLOTS_OFFSET + slots * 8 <= SMALL_CELL_LIMIT &&
+			once?.[index] !== 1;
+		if (!inline) {
+			callRuntime(index, a, b, c);
+			return;
+		}
+		const miss = asm.label();
+		const done = asm.label();
+		takeEnvironment(slots, miss);
+		fillEnvironment(slots, Value.empty);
+		finishCell(OBJECT_CLASS);
+		asm.bind(done);
+		laterAt(miss, () => {
+			callRuntime(index, a, b, c);
 			asm.jump(done);
 		});
 	};
@@ -11992,6 +12019,10 @@ function encode<Relocation>(
 					if (inFrame && name === "iteratorClose") emitIteratorClose(index, a, b, c);
 					else callRuntime(index, a, b, c);
 					if (inFrame) forgetIterable(leftBehind(record, index));
+					return;
+				}
+				if (name === "newContext") {
+					emitContext(index, a, b, c);
 					return;
 				}
 				const read = name === "rawContext" || name === "readContext";
