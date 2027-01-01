@@ -38,9 +38,17 @@ bool mal_regexp_try_exact_string_dispatch(
     const MalValue *extra, i32 extra_count, MalValue *out
 );
 
+/**
+ * Match a string once and give only the fields that the caller reads, without the result
+ * array. `recipe` starts with '-' when it only asks whether there is a match, or else with
+ * '@' plus the number of groups it needs. Each field after that is '!' for the index, '?' for
+ * the length, '.' for the input, 'A' plus a group, or 32 more for a group that is only read
+ * as a number. Returns false, with nothing run, for any other receiver or pattern. `out` is
+ * empty when `fields` are set, and otherwise what the call returns.
+ */
 bool mal_regexp_try_project_string_match(
     MalVm *vm, MalValue callee, MalValue subject, MalValue regexp,
-    const u8 *selected, usize count, MalValue *fields, MalValue *out);
+    const u8 *recipe, usize count, MalValue *fields, MalValue *out);
 
 /**
  * Handle String.prototype.matchAll's validation and exact dispatch for a
