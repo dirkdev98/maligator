@@ -829,13 +829,7 @@ class FunctionLowering {
 			)
 				continue;
 			if (cells[0]?.slot === slot && !locals.hasCell(slot)) locals.enter(cells);
-			// The plan makes a function ahead of all that can use it, which is then all there is.
-			if (
-				reader.localKind(slot) === LocalKind.function &&
-				locals.isSingle(slot) &&
-				!locals.hasCell(slot)
-			)
-				continue;
+			if (locals.awaitFunction(slot)) continue;
 			// A function in a block that is called `arguments` leaves that the object until it runs.
 			const parameter =
 				bodyScope === 0 ||

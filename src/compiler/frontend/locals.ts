@@ -84,6 +84,8 @@ export class Locals {
 	#unset: Uint8Array | undefined;
 	/** By slot: 1 for a cell that has a value wherever code from here on uses it. */
 	#filled: Uint8Array | undefined;
+	/** The cells that have no value until they get the function of their declaration. */
+	#awaiting: Set<number> | undefined;
 	/** The cells of names that a `switch` declares, which are never in `#filled`. */
 	#ofClauses: Set<number> | undefined;
 	/** By slot: one more than the slot that stands for the context of its cell, or 0. */
@@ -276,13 +278,28 @@ export class Locals {
 			...this.#cellOf(slot, NO_SOURCE),
 			value,
 		]);
-		if (!this.#ofClauses?.has(slot))
-			(this.#filled ??= new Uint8Array(this.#reader.header(Header.locals)))[slot] = 1;
+		if (!this.#ofClauses?.has(slot)) this.#fill(slot);
+	}
+
+	/**
+	 * Leaves a local without a value until `declareFunction`, as the plan makes the function of
+	 * a declaration ahead of all that can use it. Returns whether the local can do that.
+	 */
+	awaitFunction(slot: number): boolean {
+		if (this.#reader.localKind(slot) !== LocalKind.function) return false;
+		if (!this.hasCell(slot)) return this.isSingle(slot);
+		(this.#awaiting ??= new Set()).add(slot);
+		this.#fill(slot);
+		return true;
 	}
 
 	/** Gives the function of a declaration to its local, which may have had a value already. */
 	declareFunction(slot: number, value: number, strict: boolean): void {
-		if (this.#unset?.[slot] === 1 || (!this.hasCell(slot) && this.isSingle(slot)))
+		if (
+			this.#unset?.[slot] === 1 ||
+			this.#awaiting?.has(slot) ||
+			(!this.hasCell(slot) && this.isSingle(slot))
+		)
 			this.initialize(slot, value);
 		else this.assign(slot, value, NO_SOURCE, strict);
 	}
@@ -481,6 +498,10 @@ export class Locals {
 	/** Whether the function has given the local a value. */
 	isSet(slot: number): boolean {
 		return this.#unset?.[slot] !== 1;
+	}
+
+	#fill(slot: number): void {
+		(this.#filled ??= new Uint8Array(this.#reader.header(Header.locals)))[slot] = 1;
 	}
 
 	#isFilled(slot: number): boolean {
