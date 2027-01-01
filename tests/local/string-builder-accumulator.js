@@ -318,6 +318,22 @@ function garbage(rounds) {
 }
 record("garbage", garbage(400));
 
+function gatherParts(length, integer) {
+	const piece = "é".repeat(length);
+	return `[${piece}:${integer}:${piece}]`;
+}
+for (const length of [0, 1, 7, 8, 9, 15, 16, 17, 24, 25, 26, 27, 119, 120]) {
+	record("gather", gatherParts(length, -2147483648));
+}
+
+function gatherWithNumericTail(length, number) {
+	return `[${"é".repeat(length)}:${number}]`;
+}
+
+for (const value of [-0, 12, Math.PI, NaN, Infinity, -Infinity, 1e-7, Number.MIN_VALUE]) {
+	record("numeric tail", gatherWithNumericTail(236, value));
+}
+
 function consumeText(consume) {
 	let value = "";
 	consume(function append(part) {

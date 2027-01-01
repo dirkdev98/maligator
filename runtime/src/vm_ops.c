@@ -156,7 +156,7 @@ static MalString *mal_vm_concat_mixed_parts(MalVm *vm, MalValue *parts, i32 coun
             return nullptr;
     }
     if (integers && converted) {
-        MalString *flat = mal_ops_try_concat_int32_parts(&vm->heap, parts, count, true);
+        MalString *flat = mal_ops_try_concat_text_parts(&vm->heap, parts, count, true);
         if (flat != nullptr) return flat;
     }
     // A rope keeps real heap strings as children, including its integer leaves.
@@ -186,9 +186,6 @@ static __attribute__((noinline)) MalValue mal_vm_concat_strings_rooted(
             strings[i] = mal_value_to_string(parts[i]);
             continue;
         }
-        if (mal_ops_is_number(parts[i]))
-            result = mal_ops_try_concat_number_parts(&vm->heap, parts, count);
-        if (result != nullptr) break;
         result = mal_vm_concat_mixed_parts(vm, parts, count);
         if (result == nullptr) goto overflow;
         break;
@@ -209,7 +206,7 @@ MalValue mal_vm_concat_strings(MalVm *vm, const MalValue *operands, i32 count) {
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     if (count < 2 || count > MAL_STRING_CONCAT_MAX_INPUTS || operands == nullptr) abort();
     // Allocation runs no collection, so a result that takes one copy needs no roots.
-    MalString *flat = mal_ops_try_concat_int32_parts(&vm->heap, operands, count, true);
+    MalString *flat = mal_ops_try_concat_text_parts(&vm->heap, operands, count, true);
     if (flat != nullptr) return mal_value_from_string(flat);
     return mal_vm_concat_strings_rooted(vm, operands, count);
 }

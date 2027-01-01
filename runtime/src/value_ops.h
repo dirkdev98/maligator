@@ -19,14 +19,11 @@ usize mal_ops_number_to_ascii(MalValue value, byte out[MAL_NUMBER_ASCII_CAPACITY
 /** Length of Number::toString(value) for a Number `value`, without allocating it. */
 usize mal_ops_number_string_length(MalValue value);
 
-// Rooted string and int32 parts can write a flat result directly. A null result leaves larger ropes or other primitives to the caller.
-MalString *mal_ops_try_concat_int32_parts(MalHeap *heap, const MalValue *parts, i32 count, bool template);
 /**
- * Flat Latin-1 string and Number parts whose result fits one string cell, written with
- * each Number's spelling and no intermediate strings. A null result leaves the parts
- * to the general concatenation.
+ * Gathers converted String and Number parts without allocating their spellings.
+ * A null result leaves wide, long or other parts to the caller's general path.
  */
-MalString *mal_ops_try_concat_number_parts(MalHeap *heap, const MalValue *parts, i32 count);
+MalString *mal_ops_try_concat_text_parts(MalHeap *heap, const MalValue *parts, i32 count, bool template);
 
 f64 mal_ops_to_number(MalValue value);
 // Converts nonthrowing primitives without collection or user code; false leaves coercion to the caller.
