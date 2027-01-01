@@ -417,6 +417,12 @@ for (const method of ["map", "filter", "flatMap"]) {
 report("flatMap one level", () =>
 	[1, 2].flatMap(pass((value) => [value, [value, [value]]])),
 );
+report("map holes that the program reads", () => {
+	const mapped = [1, , 3, , 5].map(pass(String));
+	const read = [];
+	for (let at = 0; at < mapped.length; at++) read.push(mapped[at] ?? "missing");
+	return read.join();
+});
 report("flatMap holes in results", () =>
 	[1, 2].flatMap(pass((value) => [value, , value])),
 );

@@ -1363,8 +1363,9 @@ static MalValue mal_builtin_array_map(MalVm *vm, MalValue this_value, const MalV
             }
 
             MalValue mapped = mal_value_new_array_hole();
-            if (present &&
-                !mal_builtin_array_invoke(vm, &callback, element, mal_value_from_u32(index), this_value, &mapped)) {
+            if (!present) {
+                result_array->dense_maybe_holey = true;
+            } else if (!mal_builtin_array_invoke(vm, &callback, element, mal_value_from_u32(index), this_value, &mapped)) {
                 goto done;
             }
             roots[1] = mapped;
