@@ -174,6 +174,20 @@ MAL_COMPILED_CALL MalValue mal_vm_call_native_declined(MAL_NATIVE_DIRECT_PARAMET
             vm, receiver, args.slots, ~count, MAL_VALUE_UNDEFINED, callee); \
     }
 
+/** Calls the callback of a built-in function that reaches no safepoint with what it is given. */
+MAL_COMPILED_CALL MalValue mal_vm_call_native_leaf(MAL_NATIVE_DIRECT_PARAMETERS);
+
+/**
+ * The same as `MAL_DEFINE_NATIVE_DIRECT` with a call of the function's callback, for the many
+ * that are worth a shorter way in but no copy of their own.
+ */
+#define MAL_DEFINE_NATIVE_LEAF(name, least, applies) \
+    static MAL_COMPILED_CALL MalValue name(MAL_NATIVE_DIRECT_PARAMETERS) { \
+        if (count > ~(least) || !(applies)) MAL_NATIVE_DECLINE(); \
+        MAL_COMPILED_TAIL_RETURN(vm, mal_vm_call_native_leaf( \
+            receiver, count, first, second, env, callee, entry_state, vm)); \
+    }
+
 /** A getter's result when it can be read without calling JavaScript or collecting. */
 typedef bool (*MalNativeGetterLeaf)(const MalNativeFunctionObject *getter, MalValue receiver, MalValue *out);
 
@@ -203,17 +217,21 @@ typedef struct MalNativeFunctionObject {
     bool is_constructor;
 
     /**
+     * `call` or `apply`, which compiled code leaves to the runtime, since that runs what they
+     * call without a frame for them. Generated code reads it.
+     */
+    bool forwards;
+
+    /**
      * Whether the constructor callback itself performed
      * OrdinaryCreateFromConstructor using new.target. Such callbacks must not
      * have the generic native-construct seam repeat the observable prototype
      * lookup after they return.
      */
-    bool handles_new_target_prototype;
-
+    bool handles_new_target_prototype : 1;
     bool is_async : 1;
     bool has_getter_leaf : 1;
     bool slots_inline : 1;
-
 
 #if MAL_REALMS
     /**

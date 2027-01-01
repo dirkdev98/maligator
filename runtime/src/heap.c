@@ -642,9 +642,6 @@ static void *mal_gc_alloc_large(MalHeap *heap, usize size, u8 kind) {
     return (u8 *) rec + offset;
 }
 
-static_assert(MAL_GC_CURSOR_ADDRESS_TAG > MAKS_PTR &&
-    (MAL_GC_CURSOR_ADDRESS_TAG | MAKS_PTR) < MAL_VALUE_STRING, "conservative cursor address tag");
-
 /* Charge and enroll one word of free cells, then hand them to the class cursor.
  * Accounting that depends on the collector's state is settled here and undone for
  * unused cells by mal_heap_retire_cursors, which runs before that state changes. */
@@ -670,15 +667,15 @@ static void mal_gc_claim_word(MalHeap *heap, MalGcBlock *block, usize word, u64 
     }
     heap->bytes_allocated += bytes;
     heap->current_usage.managed_owned_bytes += bytes;
-    u64 address = (uptr) block + MAL_GC_CELL_DATA_OFFSET + word * 64 * cell_size;
     heap->cell_cursors[block->size_class] = (MalHeapCellCursor) {
-        .bits = bits, .block = block, .tagged_word_address = address | MAL_GC_CURSOR_ADDRESS_TAG,
+        .bits = bits, .block = block,
+        .word_address = (uptr) block + MAL_GC_CELL_DATA_OFFSET + word * 64 * cell_size,
     };
     mal_heap_maybe_trigger_gc(heap);
 }
 
 static inline usize mal_gc_cursor_word(const MalHeapCellCursor *cursor) {
-    usize offset = cursor->tagged_word_address & (MAL_GC_BLOCK_SIZE - 1);
+    usize offset = cursor->word_address & (MAL_GC_BLOCK_SIZE - 1);
     return mal_heap_block_cell_index(cursor->block, offset) / 64;
 }
 

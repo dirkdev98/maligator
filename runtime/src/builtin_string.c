@@ -4974,9 +4974,16 @@ MAL_STRING_LEAVES(MAL_STRING_LEAF)
 #undef MAL_STRING_LEAF
 #undef MAL_STRING_LEAVES
 
+MAL_DEFINE_NATIVE_LEAF(mal_string_direct_from_char_code, 1, count == ~1 && mal_value_is_int32(first))
+MAL_DEFINE_NATIVE_LEAF(mal_string_direct_from_code_point, 1,
+    count == ~1 && mal_value_is_int32(first) && (u32) mal_value_to_i32(first) <= 0x10FFFF)
+
+MAL_DEFINE_NATIVE_LEAF(mal_string_direct_substr, 1, mal_value_is_string(receiver) &&
+    mal_value_is_int32(first) && (count == ~1 || mal_value_is_int32(second)))
+
 #define MAL_STRING_MEMBERS_1(X) \
-    X(string_members_1_fromCharCode, "fromCharCode", 1, mal_builtin_string_from_char_code) \
-    X(string_members_1_fromCodePoint, "fromCodePoint", 1, mal_builtin_string_from_code_point) \
+    X(string_members_1_fromCharCode, "fromCharCode", 1, mal_builtin_string_from_char_code, mal_string_direct_from_char_code) \
+    X(string_members_1_fromCodePoint, "fromCodePoint", 1, mal_builtin_string_from_code_point, mal_string_direct_from_code_point) \
     X(string_members_1_raw, "raw", 1, mal_builtin_string_raw)
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(string_members_1, MAL_STRING_MEMBERS_1)
 #undef MAL_STRING_MEMBERS_1
@@ -4993,7 +5000,7 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(string_members_1, MAL_STRING_MEMBERS_1)
     X(string_members_2_endsWith, "endsWith", 1, mal_builtin_string_prototype_ends_with, mal_string_direct_ends_with) \
     X(string_members_2_slice, "slice", 2, mal_builtin_string_prototype_slice, mal_string_direct_slice) \
     X(string_members_2_substring, "substring", 2, mal_builtin_string_prototype_substring, mal_string_direct_substring) \
-    X(string_members_2_substr, "substr", 2, mal_builtin_string_prototype_substr) \
+    X(string_members_2_substr, "substr", 2, mal_builtin_string_prototype_substr, mal_string_direct_substr) \
     X(string_members_2_anchor, "anchor", 1, mal_builtin_string_prototype_anchor) \
     X(string_members_2_big, "big", 0, mal_builtin_string_prototype_big) \
     X(string_members_2_blink, "blink", 0, mal_builtin_string_prototype_blink) \

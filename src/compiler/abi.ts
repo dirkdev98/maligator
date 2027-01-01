@@ -187,6 +187,7 @@ export const RUNTIME_HALVES = {
 	getNamed: "_mal_poc_get_in_runtime",
 	setNamed: "_mal_poc_set_in_runtime",
 	setNamedSloppy: "_mal_poc_set_sloppy_in_runtime",
+	object: "_mal_poc_object_new_in_runtime",
 } as const;
 
 /** The scalar caller-saved value registers. Pack shims save exactly these homes. */
@@ -524,9 +525,9 @@ export const SEMANTIC_EPOCH_INITIAL = 1;
  * array iteration, opening an iterator finds what the language defines.
  *
  * The heap has a `MalHeapCellCursor` per size class at `cellCursors`: a word with a bit for
- * each free cell, then the block and an offset in it. The bit's position times the class's
- * cell size is added to the offset. The word at `freshMark` is what a new cell's header has besides
- * its type. It is zero while only the runtime may take a cell.
+ * each free cell, then the block and the address of the cell of the lowest bit. The bit's
+ * position times the class's cell size is added to that. The word at `freshMark` is what a new
+ * cell's header has besides its type. It is zero while only the runtime may take a cell.
  *
  * `shapeRoot` is the shape without properties, which an Array begins with, and
  * `codeUnitStrings` has the strings of one unit below `CODE_UNIT_STRINGS`, by that unit: null
@@ -668,6 +669,8 @@ export const NATIVE_CALLBACK_OFFSET = 56;
  * `NATIVE_DIRECT_ARGUMENTS` arguments in them.
  */
 export const NATIVE_HAS_DIRECT_OFFSET = 76;
+/** `call` and `apply`, for which the runtime runs what they call. */
+export const NATIVE_FORWARDS_OFFSET = 78;
 export const NATIVE_DIRECT_OFFSET = 80;
 export const RealmNativeFunction = { realm: 80, direct: 88 } as const;
 export const NATIVE_DIRECT_ARGUMENTS = 2;
@@ -1245,7 +1248,13 @@ export const PLACEMENT_HEADER_SIZE = 4;
 /** What a `MalPocCopyState` has before its key word per name. */
 export const COPY_STATE_SIZE = 104;
 /** What a `MalPocLiteralState` has before its key word per entry. */
-export const LITERAL_STATE_SIZE = 24;
+export const LITERAL_STATE_SIZE = 40;
+/** How many slots the first objects of a literal turned out to need, if more than it has. */
+export const LITERAL_ROOM_SLOTS_OFFSET = 17;
+/** The first word of an object with that many, then its cell cursor in the VM and its size. */
+export const LITERAL_ROOMY_HEADER_OFFSET = 24;
+export const LITERAL_ROOMY_CURSOR_OFFSET = 32;
+export const LITERAL_ROOMY_SIZE_OFFSET = 36;
 /** `MalPocClosureState`: the constant words of every closure that a site makes. */
 export const CLOSURE_STATE_SIZE = 40;
 /** `MalPocLiteralEntry`: a name, then the definition kind and the slot. */

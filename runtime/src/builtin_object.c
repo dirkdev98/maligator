@@ -1916,55 +1916,63 @@ static bool mal_builtin_object_assign_from(MalVm *vm, MalValue target, MalValue 
 }
 
 /**
- * Whether [[Set]] of data properties on `target` defines them exactly as object spread
- * does: an extensible ordinary target whose prototype is %Object.prototype%, whose own
- * properties are all default-attribute data properties. A write then either replaces
- * such a value or creates a property, unless %Object.prototype% holds the key as an
- * accessor or a nonwritable value, which the caller excludes per source.
+ * Whether the own properties of `target` let [[Set]] of a data property define it exactly
+ * as object spread does: an extensible ordinary object with nothing but default-attribute
+ * data properties. A write then either replaces such a value or creates a property, unless
+ * a prototype intercepts the key, which the caller excludes per source.
  */
-static bool mal_builtin_object_assign_plain_target(MalVm *vm, MalValue target_value) {
+static bool mal_builtin_object_assign_plain_target(MalValue target_value) {
     if (!mal_value_is_heap_type(target_value, MAL_HEAP_OBJECT)) return false;
     const MalObject *target = mal_value_to_object(target_value);
     if (!target->extensible || mal_object_is_observed(target) || mal_object_has_public_overflow(target) ||
-        mal_object_prototype(target) !=
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE])) {
+        target->is_arguments || mal_object_is_process_environment(target)) {
         return false;
     }
     const u8 default_attrs =
         MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE;
-    for (u32 i = 0; i < mal_object_shape(target)->inline_count; i++) {
-        if (mal_object_shape(target)->props[i].attrs != default_attrs) return false;
+    const MalShape *shape = mal_object_shape(target);
+    for (u32 i = 0; i < shape->inline_count; i++) {
+        // No source has a private name to write.
+        if (shape->props[i].attrs != default_attrs && !(mal_value_is_symbol(shape->props[i].key) &&
+                mal_symbol_is_private(mal_value_to_symbol(shape->props[i].key)))) return false;
     }
     return true;
 }
 
-/**
- * Whether no own key of `source` reaches an intercepting property of %Object.prototype%
- * when stored on a plain target. Its `__proto__` setter is the only one in an unchanged
- * realm, which the watched-objects protector proves; once any watched object has
- * changed, each key's own property there is checked instead.
- */
-static bool mal_builtin_object_assign_source_defines(MalVm *vm, const MalObject *source) {
-    const MalObject *object_prototype =
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
-    const bool object_prototype_intact = mal_vm_watched_objects_intact(vm);
-    if (!object_prototype_intact && mal_object_prototype(object_prototype) != nullptr) {
-        return false;
+/** Whether a prototype of a plain target has `key` as an accessor or as a value that is not writable. */
+static bool mal_builtin_object_assign_intercepts(const MalObject *prototype, const MalObject *end, MalKey key) {
+    for (; prototype != end && prototype != nullptr; prototype = mal_object_prototype(prototype)) {
+        if (prototype->header.type != MAL_HEAP_OBJECT || prototype->is_arguments ||
+            mal_object_is_process_environment(prototype)) return true;
+        MalPropertyLookup inherited = mal_object_get_own(prototype, key);
+        if (!inherited.present) continue;
+        MalPropertyFlags shown = mal_property_flags_shown(inherited.desc.flags);
+        return (shown & MAL_PROPERTY_ACCESSOR) || !(shown & MAL_PROPERTY_WRITABLE);
     }
+    return false;
+}
+
+/**
+ * Whether no own key of `source` reaches an intercepting property when stored on a plain
+ * target with this prototype. The `__proto__` setter of %Object.prototype% is the only one
+ * there in an unchanged realm, which the watched-objects protector proves, so no key is
+ * looked up in it until a watched object has changed.
+ */
+static bool mal_builtin_object_assign_source_defines(
+    MalVm *vm, const MalObject *prototype, const MalObject *source
+) {
+    const MalObject *end = mal_vm_watched_objects_intact(vm)
+        ? mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]) : nullptr;
     MalValue proto = 0;
-    for (u32 i = 0; i < mal_object_shape(source)->inline_count; i++) {
-        MalValue key = mal_object_shape(source)->props[i].key;
+    const MalShape *shape = mal_object_shape(source);
+    for (u32 i = 0; i < shape->inline_count; i++) {
+        MalValue key = shape->props[i].key;
         if (mal_value_is_string(key) && mal_string_length(mal_value_to_string(key)) == 9) {
             if (proto == 0) proto = mal_intrinsic_string_key(vm, (const byte *) "__proto__").value;
             if (mal_string_equals(mal_value_to_string(key), mal_value_to_string(proto))) return false;
         }
-        if (object_prototype_intact) continue;
-        MalPropertyLookup inherited = mal_object_get_own(object_prototype, mal_key_from_value(key));
-        MalPropertyFlags shown = mal_property_flags_shown(inherited.desc.flags);
-        if (inherited.present && ((shown & MAL_PROPERTY_ACCESSOR) ||
-                                  !(shown & MAL_PROPERTY_WRITABLE))) {
-            return false;
-        }
+        if (prototype != end &&
+            mal_builtin_object_assign_intercepts(prototype, end, mal_key_from_value(key))) return false;
     }
     return true;
 }
@@ -2015,14 +2023,16 @@ static MalValue mal_builtin_object_assign(MalVm *vm, MalValue this_value, const 
         return target_value;
 
     // A plain data copy cannot reenter or collect; rooting is needed only after it declines.
-    if (arg_count == 2 && mal_builtin_object_assign_plain_target(vm, target_value) &&
-        mal_value_is_heap_type(args[1], MAL_HEAP_OBJECT)) {
+    if (arg_count == 2 && mal_value_is_heap_type(args[1], MAL_HEAP_OBJECT) &&
+        mal_builtin_object_assign_plain_target(target_value)) {
         const MalObject *source = mal_value_to_object(args[1]);
         MalObject *target = mal_value_to_object(target_value);
         if (!mal_object_has_public_overflow(source)) {
-            if (mal_builtin_object_assign_source_defines(vm, source) &&
+            if (mal_builtin_object_assign_source_defines(vm, mal_object_prototype(target), source) &&
                 mal_vm_try_merge_data_properties(vm, target_value, args[1])) return target_value;
-        } else if (mal_object_shape(target) == mal_shape_root(&vm->heap) && mal_vm_watched_objects_intact(vm)) {
+        } else if (mal_object_shape(target) == mal_shape_root(&vm->heap) && mal_vm_watched_objects_intact(vm) &&
+                   mal_object_prototype(target) ==
+                       mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE])) {
             // In an intact realm, only __proto__ can intercept these writes.
             MalKey prototype_key = mal_intrinsic_string_key(vm, "__proto__");
             if (!mal_object_get_own(source, prototype_key).present &&
@@ -2051,9 +2061,10 @@ static MalValue mal_builtin_object_assign(MalVm *vm, MalValue this_value, const 
         }
         roots[1] = source_value;
         if (arg_count > 2 && mal_builtin_object_assign_same_shape(vm, target_value, source_value)) continue;
-        if (mal_builtin_object_assign_plain_target(vm, target_value) &&
-            mal_value_is_heap_type(source_value, MAL_HEAP_OBJECT) &&
-            mal_builtin_object_assign_source_defines(vm, mal_value_to_object(source_value)) &&
+        if (mal_value_is_heap_type(source_value, MAL_HEAP_OBJECT) &&
+            mal_builtin_object_assign_plain_target(target_value) &&
+            mal_builtin_object_assign_source_defines(vm,
+                mal_object_prototype(mal_value_to_object(target_value)), mal_value_to_object(source_value)) &&
             mal_vm_try_merge_data_properties(vm, target_value, source_value)) {
             continue;
         }
@@ -2074,7 +2085,8 @@ static MalValue mal_builtin_object_assign(MalVm *vm, MalValue this_value, const 
 MalValue mal_builtin_object_assign_fresh(MalVm *vm, MalValue source) {
     if (mal_value_is_heap_type(source, MAL_HEAP_OBJECT) &&
         !mal_object_has_public_overflow(mal_value_to_object(source)) &&
-        mal_builtin_object_assign_source_defines(vm, mal_value_to_object(source)))
+        mal_builtin_object_assign_source_defines(vm,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]), mal_value_to_object(source)))
         return mal_vm_op_clone_object(vm, source, 0);
     MalValue roots[] = {mal_vm_op_create_object(vm), source};
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
@@ -3393,13 +3405,37 @@ static MalValue mal_builtin_object_prototype_lookup_setter(MalVm *vm, MalValue t
     return mal_builtin_object_prototype_lookup_accessor(vm, this_value, args, arg_count, true);
 }
 
+// An ordinary object and an Array have integrity that is read and set in place.
+static bool mal_object_integrity_in_place(MalValue value) {
+    return mal_value_is_heap_type(value, MAL_HEAP_OBJECT) || mal_value_is_array_object(value);
+}
+
+MAL_DEFINE_NATIVE_LEAF(mal_object_direct_freeze, 1, mal_object_integrity_in_place(first))
+MAL_DEFINE_NATIVE_LEAF(mal_object_direct_is_frozen, 1,
+    !mal_value_is_object(first) || mal_object_integrity_in_place(first))
+
+// The names that a layout has listed before, without a name that only the object has.
+static bool mal_object_keys_listed(MalValue value) {
+    if (!mal_value_is_heap_type(value, MAL_HEAP_OBJECT)) return false;
+    const MalObject *object = mal_value_to_object(value);
+    const MalShape *shape = mal_object_shape(object);
+    return shape->inline_count > 0 && shape->for_in_keys != nullptr && !mal_object_has_public_overflow(object);
+}
+
+MAL_DEFINE_NATIVE_LEAF(mal_object_direct_keys, 1, mal_object_keys_listed(first))
+
+static MAL_COMPILED_CALL MalValue mal_object_direct_constructor(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count > ~1 || !mal_value_is_object(first)) MAL_NATIVE_DECLINE();
+    return first;
+}
+
 #define MAL_OBJECT_MEMBERS_1(X) \
     X(object_members_1_defineProperties, "defineProperties", 2, mal_builtin_object_define_properties) \
     X(object_members_1_getOwnPropertyDescriptor, "getOwnPropertyDescriptor", 2, mal_builtin_object_get_own_property_descriptor) \
     X(object_members_1_getOwnPropertyDescriptors, "getOwnPropertyDescriptors", 1, mal_builtin_object_get_own_property_descriptors) \
     X(object_members_1_getOwnPropertyNames, "getOwnPropertyNames", 1, mal_builtin_object_get_own_property_names) \
     X(object_members_1_getOwnPropertySymbols, "getOwnPropertySymbols", 1, mal_builtin_object_get_own_property_symbols) \
-    X(object_members_1_keys, "keys", 1, mal_builtin_object_keys) \
+    X(object_members_1_keys, "keys", 1, mal_builtin_object_keys, mal_object_direct_keys) \
     X(object_members_1_values, "values", 1, mal_builtin_object_values) \
     X(object_members_1_entries, "entries", 1, mal_builtin_object_entries) \
     X(object_members_1_assign, "assign", 2, mal_builtin_object_assign) \
@@ -3409,8 +3445,8 @@ static MalValue mal_builtin_object_prototype_lookup_setter(MalVm *vm, MalValue t
     X(object_members_1_setPrototypeOf, "setPrototypeOf", 2, mal_builtin_object_set_prototype_of) \
     X(object_members_1_preventExtensions, "preventExtensions", 1, mal_builtin_object_prevent_extensions) \
     X(object_members_1_isExtensible, "isExtensible", 1, mal_builtin_object_is_extensible) \
-    X(object_members_1_freeze, "freeze", 1, mal_builtin_object_freeze) \
-    X(object_members_1_isFrozen, "isFrozen", 1, mal_builtin_object_is_frozen) \
+    X(object_members_1_freeze, "freeze", 1, mal_builtin_object_freeze, mal_object_direct_freeze) \
+    X(object_members_1_isFrozen, "isFrozen", 1, mal_builtin_object_is_frozen, mal_object_direct_is_frozen) \
     X(object_members_1_seal, "seal", 1, mal_builtin_object_seal) \
     X(object_members_1_isSealed, "isSealed", 1, mal_builtin_object_is_sealed) \
     X(object_members_1_is, "is", 2, mal_builtin_object_is) \
@@ -3441,13 +3477,9 @@ void mal_builtin_object_install(MalVm *vm) {
     // %Object.prototype% is an immutable-prototype exotic object: its [[Prototype]]
     // (null) can never be reassigned.
     prototype->immutable_prototype = true;
-    MalNativeFunctionObject *constructor = mal_native_function_object_new_arity(
-        &vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]),
-        mal_intrinsic_ascii(vm, "Object"),
-        1,
-        mal_builtin_object_constructor
-    );
+    MalNativeFunctionObject *constructor = mal_intrinsic_direct_function(
+        vm, mal_intrinsic_ascii(vm, "Object"), 1,
+        mal_builtin_object_constructor, mal_object_direct_constructor);
     MalObject *constructor_object = (MalObject *) constructor;
     vm->intrinsics[MAL_INTRINSIC_OBJECT_CONSTRUCTOR] = mal_value_from_native_function_object(constructor);
 

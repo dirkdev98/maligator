@@ -55,6 +55,16 @@ impl TimeZone {
         }
     }
 
+    /// The first transition after `instant`. Up to that the offset stays as it is.
+    pub(crate) fn next_transition(&self, instant: Timestamp) -> Option<Timestamp> {
+        let next = match &self.rules {
+            Rules::Utc => return None,
+            Rules::Tzif(zone) => zone.next_transition(instant),
+            Rules::Posix(zone) => zone.next_transition(instant),
+        };
+        next.map(|transition| transition.timestamp())
+    }
+
     pub(crate) fn local_offset(&self, local_time: DateTime) -> Offset {
         let offset = match &self.rules {
             Rules::Utc => return Offset::UTC,

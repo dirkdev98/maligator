@@ -217,7 +217,7 @@ static_assert(MAL_POC_CAPTURE_PARENT_OFFSET == offsetof(MalEnv, parent), "mal_po
 static_assert(MAL_POC_CAPTURE_COUNT_OFFSET == offsetof(MalEnv, function_index) &&
     MAL_POC_CAPTURE_COUNT_OFFSET + 4 == offsetof(MalEnv, slot_count), "mal_poc.h capture count");
 static_assert(MAL_POC_CELL_CURSOR_SIZE == sizeof(MalHeapCellCursor) && offsetof(MalHeapCellCursor, bits) == 0 &&
-    MAL_POC_CELL_CURSOR_ADDRESS_OFFSET == offsetof(MalHeapCellCursor, tagged_word_address),
+    MAL_POC_CELL_CURSOR_ADDRESS_OFFSET == offsetof(MalHeapCellCursor, word_address),
     "mal_poc.h cell cursor");
 static_assert(1 << MAL_POC_CELL_UNIT_SHIFT == MAL_GC_CELL_ALIGN, "mal_poc.h cell unit");
 static_assert(sizeof(((MalHeap *) nullptr)->fresh_mark) == 4, "mal_poc.h fresh mark size");
@@ -327,7 +327,7 @@ static_assert(sizeof(((MalPocSite *) nullptr)->cache) == sizeof(MalInlineCache),
 static_assert(_Alignof(MalInlineCache) <= _Alignof(uint64_t), "mal_poc.h site cache alignment");
 static_assert(MAL_POC_SITE_CONSTANT_OFFSET == offsetof(MalPocSite, constant), "mal_poc.h site constant");
 static_assert(MAL_POC_SITE_KEY_OFFSET == offsetof(MalPocSite, key), "mal_poc.h site key");
-static_assert(sizeof(MalPocLiteralState) == 3 * sizeof(MalValue), "mal_poc.h literal state size");
+static_assert(sizeof(MalPocLiteralState) == 5 * sizeof(MalValue), "mal_poc.h literal state size");
 static_assert(sizeof(MalLiteralRoom) <= sizeof(((MalPocLiteralState *) nullptr)->room), "mal_poc.h literal room");
 static_assert(MAL_POC_EMPTY == MAL_VALUE_EMPTY, "mal_poc.h empty encoding");
 
@@ -943,13 +943,19 @@ void mal_poc_read_positions(const MalPocDefinition *row, bool launched, i32 firs
     }
 }
 
+#define MAL_POC_RECENT_POSITIONS 64
+
 /* The positions of each function that a trace has shown, by its index. Isolates share them. */
 static _Atomic(MalSourcePos *) *read_positions;
 
-static void mal_poc_read_source_position(const MalRuntimeImage *image, i32 id, MalSourcePos *out) {
-    (void) image;
-    // A function without positions starts where the next one does, so the last that starts at
-    // `id` or before it has it.
+/* A function without positions starts where the next one does, so the last that starts at
+ * `id` or before it has it. */
+static i32 mal_poc_function_at_position(i32 id) {
+    // The stacks of a program's errors have most of their frames in common.
+    static _Atomic(u64) recent[MAL_POC_RECENT_POSITIONS];
+    _Atomic(u64) *row = &recent[(u32) id % MAL_POC_RECENT_POSITIONS];
+    const u64 known = atomic_load_explicit(row, memory_order_relaxed);
+    if (known >> 32 == (u32) id && (u32) known != 0) return (i32) (u32) known;
     const MalFunction *functions = mal_runtime_image.functions;
     i32 low = 1;
     i32 high = mal_runtime_image.function_count - 1;
@@ -958,6 +964,14 @@ static void mal_poc_read_source_position(const MalRuntimeImage *image, i32 id, M
         if (functions[middle].first_position <= id) low = middle;
         else high = middle - 1;
     }
+    atomic_store_explicit(row, (u64) (u32) id << 32 | (u32) low, memory_order_relaxed);
+    return low;
+}
+
+static void mal_poc_read_source_position(const MalRuntimeImage *image, i32 id, MalSourcePos *out) {
+    (void) image;
+    const MalFunction *functions = mal_runtime_image.functions;
+    const i32 low = mal_poc_function_at_position(id);
     MalSourcePos *positions = atomic_load_explicit(&read_positions[low], memory_order_acquire);
     if (positions == nullptr) {
         MalSourcePos *read = malloc((usize) functions[low].position_count * sizeof *read);
@@ -2371,9 +2385,16 @@ MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count) {
 MalValue mal_poc_array_reserve(MalVm *vm, MalValue count) {
     MAL_POC_HELPER_VALUES(vm, arrayReserve, count);
     mal_poc_stress_effect(vm);
-    MalArrayObject *array = mal_intrinsic_new_array(vm, 0);
-    // Without the memory it grows as it fills, which reports what fails.
-    mal_array_object_try_fresh_dense_reserve_exact(array, (u32) mal_value_to_i32(count));
+    u32 room = (u32) mal_value_to_i32(count);
+    MalArrayObject *array;
+    if (room <= MAL_ARRAY_INLINE_CAPACITY_MAX) {
+        array = mal_array_object_new_reserved(
+            &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), room);
+    } else {
+        array = mal_intrinsic_new_array(vm, 0);
+        // Without the memory it grows as it fills, which reports what fails.
+        mal_array_object_try_fresh_dense_reserve_exact(array, room);
+    }
     return MAL_OPERATION_RESULT(mal_value_from_array_object(array));
 }
 
@@ -3286,7 +3307,7 @@ static inline __attribute__((always_inline)) bool mal_poc_store_by_row(
     return false;
 }
 
-static inline void mal_poc_store_named(
+static __attribute__((noinline)) void mal_poc_store_named(
     MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site, MalValue value, bool strict
 ) {
     MalInlineCache *cache = mal_poc_cache(site);
@@ -3305,6 +3326,9 @@ static inline void mal_poc_store_named(
         mal_poc_note_cached_field(site);
         return;
     }
+    // No row answers for the length of an Array, which is how a program empties or cuts one.
+    if (!filled && mal_value_is_heap_type(object, MAL_HEAP_ARRAY_OBJECT) &&
+        mal_vm_array_try_set_length(vm, object, key, value)) return;
     // Overwriting a name of a dictionary leaves the row empty, so every one of them comes here.
     if (!filled && mal_value_is_heap_type(object, MAL_HEAP_OBJECT) &&
         mal_vm_dictionary_try_overwrite(vm, object, key, value, cache)) return;
@@ -3651,8 +3675,9 @@ MalValue mal_poc_present_element(MalVm *vm, MalValue array, MalValue index, int3
 /* The loop counts with int32 values, so a longer array takes the call. */
 MalValue mal_poc_array_loop(MalVm *vm, MalValue method, MalValue receiver, MalValue id) {
     MAL_POC_HELPER_VALUES(vm, arrayLoop, method, receiver, id);
-    // The compiler only asks for a callback it knows to be a function.
-    if (!mal_builtin_array_iteration_eligible_known(vm, method, receiver, id, method))
+    // The compiler only asks for a callback that it knows to be a function.
+    if (!mal_value_is_int32(id) ||
+        !mal_builtin_array_iteration_eligible(vm, method, receiver, (u32) mal_value_to_i32(id)))
         return MAL_OPERATION_RESULT(mal_value_from_i32(-1));
     u32 length = mal_array_object_length(mal_value_to_array_object(receiver));
     return MAL_OPERATION_RESULT(mal_value_from_i32(length > INT32_MAX ? -1 : (i32) length));
@@ -4073,16 +4098,28 @@ static MAL_RARELY_RUN MalShape *mal_poc_resolve_literal_shape(
     return mal_poc_keep_literal_shape(state, shape);
 }
 
-/** Lets compiled code make the next object itself, which has the slots that the compiler gave it. */
-static void mal_poc_publish_literal(const MalPocLiteral *literal, MalPocLiteralState *state) {
+/** The first word of an object with `slots` in its cell, without its mark. */
+static u64 mal_poc_literal_header(u32 slots) {
     const MalObject object = {
         .header = {.type = MAL_HEAP_OBJECT, .storage = MAL_HEAP_STORAGE_DYNAMIC},
         .extensible = true,
         .storage_kind = MAL_OBJECT_COMPACT,
-        .slot_capacity = (u8) (literal->count + literal->room),
+        .slot_capacity = (u8) slots,
     };
-    static_assert(offsetof(MalObject, shape_word) == sizeof(state->header));
-    memcpy(&state->header, &object, sizeof(state->header));
+    u64 header;
+    static_assert(offsetof(MalObject, shape_word) == sizeof header);
+    memcpy(&header, &object, sizeof header);
+    return header;
+}
+
+/** Lets compiled code make the next object itself, which has more slots than the compiler gave it. */
+static MAL_RARELY_RUN void mal_poc_publish_roomy_literal(MalPocLiteralState *state, u32 slots) {
+    const usize bytes = sizeof(MalObject) + sizeof(void *) + sizeof(MalValue) * slots;
+    if (bytes > MAL_GC_LARGE_THRESHOLD) return;
+    const u32 size_class = mal_heap_size_class(bytes);
+    state->roomy_cursor = (u32) (offsetof(MalVm, heap.cell_cursors) + size_class * sizeof(MalHeapCellCursor));
+    state->roomy_size = mal_heap_class_cell_size(size_class);
+    state->roomy_header = mal_poc_literal_header(slots);
 }
 
 static __attribute__((noinline)) MalValue mal_poc_object_new_by_definition(
@@ -4164,8 +4201,11 @@ static __attribute__((noinline)) MalValue mal_poc_object_new_with_room(
         object = mal_object_try_new_first(
             &vm->heap, prototype, shape, values, count, (u8) slots, (u8) capacity, room);
     } else {
-        if (room->slots > slots) slots = room->slots;
-        else mal_poc_publish_literal(literal, state);
+        // Compiled code makes the next one itself.
+        if (room->slots > slots) {
+            slots = room->slots;
+            mal_poc_publish_roomy_literal(state, slots);
+        } else state->header = mal_poc_literal_header(slots);
         if (slots == count && count != 0) return mal_poc_object_new_shaped(vm, shape, values, count);
         object = count == 0
             ? mal_object_try_new_reserved(&vm->heap, prototype, (u8) slots)
@@ -4180,7 +4220,7 @@ static __attribute__((noinline)) MalValue mal_poc_object_new_with_room(
     return mal_value_from_ordinary_object(object);
 }
 
-MalValue mal_poc_object_new(
+MalValue mal_poc_object_new_in_runtime(
     MalVm *vm, const MalPocLiteral *literal, MalPocLiteralState *state, const MalValue *values, i32 count
 ) {
     MAL_POC_HELPER_VECTOR(vm, object, values, count);
@@ -9233,8 +9273,13 @@ MAL_CONSTRUCT_TEXT MalValue mal_poc_construct(
 ) {
     MAL_POC_HELPER_VECTOR(vm, construct, operands, count);
     mal_poc_stress_effect(vm);
+    // What the shared entry leaves to this is mostly a built-in constructor.
+    if (mal_value_is_native_function_object(operands[0]) &&
+        mal_native_function_object_is_constructor(mal_value_to_native_function_object(operands[0])))
+        return MAL_OPERATION_RESULT(mal_vm_construct_native_self(vm, operands[0], operands + 2, count - 2));
     MalValue result;
-    if (mal_poc_construct_compiled(vm, operands[0], operands + 2, count - 2, operands[0], &result)) return MAL_OPERATION_RESULT(result);
+    if (mal_poc_construct_compiled_out_of_line(vm, operands[0], operands + 2, count - 2, operands[0], &result))
+        return MAL_OPERATION_RESULT(result);
     MAL_SCOPED_TAIL_RETURN(mal_poc_runtime_construct(vm, function, operands, count));
 }
 

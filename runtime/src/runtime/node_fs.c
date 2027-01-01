@@ -310,7 +310,7 @@ static MalValue node_fs_date_getter(MalVm *vm, MalValue self, const char *name) 
         : NAN;
     MalValue date = mal_value_from_date_object(mal_date_object_new(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_DATE_PROTOTYPE]),
-        round(value)));
+        mal_date_time_clip(round(value))));
     MalRootSpan root;
     mal_gc_root(&root, &date, 1);
     mal_intrinsic_define_data(vm, mal_value_to_object(self),

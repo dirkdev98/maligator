@@ -62,6 +62,9 @@ static bool mal_array_object_layout_begin(MalArrayObject *array) {
  * mutator publishes the element it stores there, so such slots hold no stale bytes. */
 static void mal_array_object_clear_spare(MalValue *elements, u32 from, u32 to) {
     if (!mal_heap_concurrent_objects_possible() || !mal_gc_current_heap()->concurrent_objects) return;
+    // The C compiler calls the library for a loop of plain stores, which costs more than a few of them.
+    for (; from < to && to - from <= 16; from++)
+        __atomic_store_n(&elements[from], mal_value_new_array_hole(), __ATOMIC_RELAXED);
     for (u32 i = from; i < to; i++) elements[i] = mal_value_new_array_hole();
 }
 
@@ -264,6 +267,50 @@ bool mal_array_object_dense_append_many(
     }
     array->dense_count = end;
     array->length = end;
+    mal_perf_collection_mutation(array);
+    return true;
+}
+
+/*
+ * The first vector of an Array that fills the slots in its cell. Most Arrays that grow do so
+ * once, and then there is no old vector to read, to free or to keep for a collection.
+ */
+static inline __attribute__((always_inline)) bool mal_array_object_first_vector(
+    MalHeap *heap, MalArrayObject *array
+) {
+    static_assert(MAL_ARRAY_FIRST_RAW_CAPACITY > MAL_ARRAY_INLINE_CAPACITY_MAX);
+    MalValue *grown = mal_heap_try_alloc_raw_profiled(
+        heap, sizeof(MalValue) * MAL_ARRAY_FIRST_RAW_CAPACITY, MAL_PROFILE_ALLOCATION_FAMILY_ARRAY);
+    if (grown == nullptr) return false;
+    // Helpers that trace arrays concurrently may read past the elements.
+    memset(grown, 0, sizeof(MalValue) * MAL_ARRAY_FIRST_RAW_CAPACITY);
+    for (u32 index = 0; index < array->dense_count; index++) grown[index] = array->elements[index];
+    bool layout = mal_heap_layout_begin(heap, &array->object.header);
+    array->elements = grown;
+    array->capacity = MAL_ARRAY_FIRST_RAW_CAPACITY;
+    mal_heap_cell_needs_finalizer(&array->object.header);
+    MAL_PERF_COUNT(array_dense_raw_growths);
+    mal_heap_layout_end(&array->object.header, layout);
+    return true;
+}
+
+bool mal_array_object_dense_push(MalHeap *heap, MalArrayObject *array, MalValue value) {
+    u32 length = array->length;
+    if (array->dense_deopted || !array->object.extensible || !array->length_writable ||
+        array->dense_count != length || length == UINT32_MAX) return false;
+    if (length >= array->capacity) {
+        bool in_cell = array->capacity == array->inline_capacity && !array->dense_has_head &&
+            (array->elements == nullptr || array->elements == mal_array_object_inline_elements(array));
+        // A larger cell doubles to more than the first vector has.
+        if (!(in_cell && array->capacity <= MAL_ARRAY_FIRST_RAW_CAPACITY / 2
+                ? mal_array_object_first_vector(heap, array)
+                : mal_array_object_dense_reserve(array, length + 1))) return false;
+    }
+    array->elements[length] = value;
+    mal_array_object_perf_observe_value(array, value);
+    mal_array_object_card(array, length, value);
+    array->dense_count = length + 1;
+    array->length = length + 1;
     mal_perf_collection_mutation(array);
     return true;
 }
@@ -1018,7 +1065,7 @@ void mal_array_object_set_length(MalArrayObject *array, u32 length) {
             // SATB: shrinking dense_count drops elements [length, dense_count) from
             // the traced region (trace walks only [0, dense_count)); shade each
             // dropped reference. Folds out off-cycle.
-            for (u32 i = length; i < array->dense_count; i++) {
+            for (u32 i = length; mal_gc_marking_active && i < array->dense_count; i++) {
                 mal_gc_write_barrier(array->elements[i]);
             }
             u32 dropped_end = array->dense_count;

@@ -85,8 +85,13 @@ import {
 	LAYOUT_SERVED_OFFSET,
 	LAYOUT_SETTLED_OFFSET,
 	LAYOUT_SPARE_START_OFFSET,
+	LITERAL_ROOMY_CURSOR_OFFSET,
+	LITERAL_ROOMY_HEADER_OFFSET,
+	LITERAL_ROOMY_SIZE_OFFSET,
+	LITERAL_ROOM_SLOTS_OFFSET,
 	NATIVE_DIRECT_ARGUMENTS,
 	NATIVE_DIRECT_OFFSET,
+	NATIVE_FORWARDS_OFFSET,
 	NATIVE_HAS_DIRECT_OFFSET,
 	OBJECT_CLASS,
 	OBJECT_COMPACT_FIELDS_OFFSET,
@@ -185,6 +190,8 @@ export interface Dispatch {
 	readonly enter: () => void;
 	/** Whether it enters bound functions too, which changes the arguments and the callee. */
 	readonly bound?: boolean;
+	/** What calls the callback of a built-in function without an entry of its own, else `runtime`. */
+	readonly callback?: string;
 	/** At a helper. */
 	readonly runtime: (symbol: string) => void;
 }
@@ -197,7 +204,7 @@ export interface Dispatch {
 export function emitDispatch(
 	asm: Machine,
 	{ roles, realms }: SharedCodeTarget,
-	{ enter, runtime, bound }: Dispatch,
+	{ enter, runtime, bound, callback }: Dispatch,
 ): void {
 	const { ARGS, CALLEE, ENTRY, T0, TAG, VM } = roles;
 	const heapType = realms ? RealmHeapType : HeapType;
@@ -206,6 +213,7 @@ export function emitDispatch(
 	const builtin = asm.label();
 	const other = asm.label();
 	const exotic = bound ? asm.label() : other;
+	const withoutEntry = callback === undefined ? other : asm.label();
 	const miss = asm.near(other);
 	asm.branch64Constant("lo", CALLEE, Value.heapLow, TAG, miss);
 	asm.payload(cell, CALLEE);
@@ -232,22 +240,33 @@ export function emitDispatch(
 	asm.branch32Immediate("ne", TAG, heapType.nativeFunction, asm.near(exotic));
 	// Its caller counts on a poll per call, and only code of the program has its own.
 	asm.branchStackBelow(VM_ENTRY_STACK_LIMIT_OFFSET, miss);
+	asm.branchByteAt(cell, NATIVE_HAS_DIRECT_OFFSET, false, asm.near(withoutEntry));
 	asm.branch32Immediate("lt", count, ~NATIVE_DIRECT_ARGUMENTS, miss);
-	asm.branchByteAt(cell, NATIVE_HAS_DIRECT_OFFSET, false, miss);
 	asm.load64(T0, cell, realms ? RealmNativeFunction.direct : NATIVE_DIRECT_OFFSET);
 	enter();
+	// The register of the last argument need not be one that C passes anything in.
+	const passLast = () =>
+		asm.passArgument(EntryArgument.third, ENTRY[DISPATCHED_ARGUMENTS - 1]!);
+	if (callback !== undefined) {
+		asm.bind(withoutEntry);
+		asm.branchByteAt(cell, NATIVE_FORWARDS_OFFSET, true, asm.near(other));
+		passLast();
+		runtime(callback);
+	}
 	if (bound) {
 		asm.bind(exotic);
 		asm.branch32Immediate("ne", TAG, heapType.boundFunction, miss);
 		boundDispatch(asm, { roles, realms }, enter);
 	}
 	asm.bind(other);
-	// The register of the last argument need not be one that C passes anything in.
-	asm.passArgument(EntryArgument.third, ENTRY[DISPATCHED_ARGUMENTS - 1]!);
+	passLast();
 	runtime(HELPERS.callDispatched);
 }
 
-export type NamedHelper = Exclude<keyof typeof RUNTIME_HALVES, "getElement" | "getFixed">;
+export type NamedHelper = Exclude<
+	keyof typeof RUNTIME_HALVES,
+	"getElement" | "getFixed" | "object"
+>;
 
 /**
  * `object[key]` in RET for an ordinary object that has its fields in its cell, and then it
@@ -469,6 +488,78 @@ export function emitFixedHelper(
 	}
 	asm.bind(keeps);
 	asm.continueAt(RUNTIME_HALVES.getFixed);
+}
+
+/**
+ * The helper that makes the object of a literal when its site can't. Once the first objects
+ * needed more slots than the compiler gave them, the others begin with as many here. Until
+ * then, and without a free cell, it is for the C function with the same arguments.
+ */
+export function emitObjectHelper(
+	asm: Machine,
+	{ roles, realms, leavesReads }: SharedCodeTarget,
+): void {
+	const { ARGS, LOADED, RET, ROW, T0, TAG } = roles;
+	const [vm, literal, state, values, count] = ARGS;
+	const { freshMark } = realms ? RealmVm : PlainVm;
+	const other = asm.label();
+	const miss = asm.near(other);
+	const loadFromVm = (load: "load32" | "load64", offset: number) => {
+		asm.addOffset64(LOADED, vm, offset & ~0xfff);
+		asm[load](LOADED, LOADED, offset & 0xfff);
+	};
+	if (leavesReads !== true) {
+		asm.load64(T0, state, LITERAL_ROOMY_HEADER_OFFSET);
+		asm.branchZero64(T0, true, miss);
+		// One of the first objects can still ask for more.
+		asm.load8(TAG, state, LITERAL_ROOM_SLOTS_OFFSET);
+		asm.load8(LOADED, state, LITERAL_ROOMY_HEADER_OFFSET + OBJECT_SLOT_CAPACITY_OFFSET);
+		asm.branch32("ne", TAG, LOADED, miss);
+		loadFromVm("load32", freshMark);
+		asm.branchZero32(LOADED, true, miss);
+		asm.load32(ROW, state, LITERAL_ROOMY_CURSOR_OFFSET);
+		asm.add64(ROW, vm, ROW);
+		asm.load64(LOADED, ROW, 0);
+		asm.branchZero64(LOADED, true, miss);
+
+		const cell = literal;
+		asm.takeLowestBit64(cell, LOADED);
+		asm.store64(LOADED, ROW, 0);
+		asm.load64(ROW, ROW, CELL_CURSOR_ADDRESS_OFFSET);
+		asm.load32(LOADED, state, LITERAL_ROOMY_SIZE_OFFSET);
+		asm.multiplyAdd64(cell, ROW, cell, LOADED);
+		asm.add64(LOADED, cell, LOADED);
+		asm.add64Immediate(ROW, cell, OBJECT_PROTOTYPE_OFFSET);
+		asm.clearPairs(ROW, LOADED);
+		loadFromVm("load32", freshMark);
+		asm.add64(T0, T0, LOADED);
+		if (realms) {
+			loadFromVm("load64", RealmVm.intrinsics);
+			asm.load64(LOADED, LOADED, RealmIntrinsic.objectPrototype);
+		} else loadFromVm("load64", PlainIntrinsic.objectPrototype);
+		asm.payload(LOADED, LOADED);
+		asm.load64(ROW, state, 0);
+		asm.storePair64(ROW, LOADED, cell, OBJECT_SHAPE_OFFSET);
+
+		const filled = asm.label();
+		const more = asm.label();
+		const end = state;
+		asm.add64Immediate(ROW, cell, OBJECT_COMPACT_FIELDS_OFFSET);
+		asm.add64Shifted(end, values, count, 3);
+		asm.branch64("hs", values, end, asm.near(filled));
+		asm.bind(more);
+		asm.load64(LOADED, values, 0);
+		asm.store64(LOADED, ROW, 0);
+		asm.add64Immediate(values, values, KEY_SIZE);
+		asm.add64Immediate(ROW, ROW, KEY_SIZE);
+		asm.branch64("lo", values, end, asm.near(more));
+		asm.bind(filled);
+		asm.storeRelease64(T0, cell, 0);
+		asm.boxPointer(RET, cell, BigInt.asUintN(64, BigInt(OBJECT_CLASS) << 48n));
+		asm.returnFromShared();
+	}
+	asm.bind(other);
+	asm.continueAt(RUNTIME_HALVES.object);
 }
 
 /**
@@ -836,7 +927,6 @@ function takeObject(
 	asm.takeLowestBit64(CELL, LOADED);
 	asm.store64(LOADED, T1, 0);
 	asm.load64(T1, T1, CELL_CURSOR_ADDRESS_OFFSET);
-	asm.payload(T1, T1);
 	asm.multiplyAdd64(CELL, T1, CELL, T2);
 	// What the constructor doesn't fill right away must not hold what an earlier cell left.
 	asm.loadPair32(T1, T2, ROW, LAYOUT_SPARE_START_OFFSET);

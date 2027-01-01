@@ -44,24 +44,11 @@ static const char *const MONTH_NAMES[12] = {
 #define MAL_DATE_RENDER_BUF 256
 
 // ---------------------------------------------------------------------------
-// Numeric helpers
+// Calendar conversions
 // ---------------------------------------------------------------------------
 
-/** Positive (Euclidean) modulo for f64; matches the spec's modulo on time fields. */
-static f64 date_pmod(f64 a, f64 n) {
-    f64 r = fmod(a, n);
-    if (r < 0.0) {
-        r += n;
-    }
-    return r;
-}
-
-// ---------------------------------------------------------------------------
-// Calendar conversions (Howard Hinnant's civil<->days algorithms, in f64 so the
-// whole valid Date range stays exact — |days| <= 1e8, products well under 2^53).
-// ---------------------------------------------------------------------------
-
-/** Days since 1970-01-01 for the given proleptic-Gregorian date (m in 1..12). */
+/** Days since 1970-01-01 for the given proleptic-Gregorian date (m in 1..12), by Howard
+ * Hinnant's algorithm in f64, which stays exact for the whole valid range. */
 static f64 date_days_from_civil(f64 y, i32 m, f64 d) {
     y -= (m <= 2) ? 1.0 : 0.0;
     // Floor-division of y by 400. (Hinnant's reference uses (y<0?y-399:y)/400 to
@@ -86,193 +73,78 @@ static i64 date_days_from_integral_civil(i64 year, i32 month, i32 date) {
     return era * 146097 + day_of_era - 719468;
 }
 
-/** Decompose a day number (days since the epoch, finite) into year, 0-based month, and day. */
-static void date_civil_from_days(f64 z, f64 *year_out, f64 *month_out, f64 *day_out) {
-    z += 719468.0;
-    // Floor-division of z by 146097 (see date_days_from_civil for why floor()
-    // directly, without the truncating-division -146096 adjustment).
-    f64 era = floor(z / 146097.0);
-    f64 doe = z - era * 146097.0;                                                    // [0, 146096]
-    f64 yoe = floor((doe - floor(doe / 1460.0) + floor(doe / 36524.0) - floor(doe / 146096.0)) / 365.0); // [0, 399]
-    f64 y = yoe + era * 400.0;
-    f64 doy = doe - (365.0 * yoe + floor(yoe / 4.0) - floor(yoe / 100.0));            // [0, 365]
-    f64 mp = floor((5.0 * doy + 2.0) / 153.0);                                       // [0, 11]
-    f64 d = doy - floor((153.0 * mp + 2.0) / 5.0) + 1.0;                             // [1, 31]
-    f64 m = mp < 10.0 ? mp + 3.0 : mp - 9.0;                                         // [1, 12]
-    *year_out = y + ((m <= 2.0) ? 1.0 : 0.0);
-    *month_out = m - 1.0;
-    *day_out = d;
-}
-
 // ---------------------------------------------------------------------------
 // Spec time abstract operations (§21.4.1)
 // ---------------------------------------------------------------------------
 
-static f64 date_day(f64 t) {
-    return floor(t / MS_PER_DAY);
-}
+/** The fields of a date in the order that `Date.UTC` has them, and the day of the week. */
+typedef enum {
+    DATE_YEAR,
+    DATE_MONTH, // from 0
+    DATE_DATE,
+    DATE_HOURS,
+    DATE_MINUTES,
+    DATE_SECONDS,
+    DATE_MILLISECONDS,
+    DATE_WEEK_DAY,
+} DateField;
 
-static f64 date_time_within_day(f64 t) {
-    return date_pmod(t, MS_PER_DAY);
-}
-
-static f64 date_hour_from_time(f64 t) {
-    return date_pmod(floor(t / MS_PER_HOUR), 24.0);
-}
-
-static f64 date_min_from_time(f64 t) {
-    return date_pmod(floor(t / MS_PER_MINUTE), 60.0);
-}
-
-static f64 date_sec_from_time(f64 t) {
-    return date_pmod(floor(t / MS_PER_SECOND), 60.0);
-}
-
-static f64 date_ms_from_time(f64 t) {
-    return date_pmod(t, MS_PER_SECOND);
-}
+static constexpr i32 DATE_GIVEN_FIELDS = DATE_MILLISECONDS + 1;
 
 typedef struct {
-    f64 day_number;
-    f64 time_within_day;
-    f64 year;
-    f64 month;
-    f64 date;
-    f64 week_day;
-    f64 hour;
-    f64 minute;
-    f64 second;
-    f64 millisecond;
+    i32 at[DATE_WEEK_DAY + 1];
 } DateComponents;
 
-typedef enum {
-    DATE_COMPONENT_CIVIL = 1 << 0,
-    DATE_COMPONENT_WEEK_DAY = 1 << 1,
-    DATE_COMPONENT_HOUR = 1 << 2,
-    DATE_COMPONENT_MINUTE = 1 << 3,
-    DATE_COMPONENT_SECOND = 1 << 4,
-    DATE_COMPONENT_MILLISECOND = 1 << 5,
-    DATE_COMPONENT_DAY_NUMBER = 1 << 6,
-    DATE_COMPONENT_TIME_WITHIN_DAY = 1 << 7,
-    DATE_COMPONENT_CLOCK = DATE_COMPONENT_HOUR | DATE_COMPONENT_MINUTE |
-        DATE_COMPONENT_SECOND | DATE_COMPONENT_MILLISECOND,
-} DateComponentMask;
+/**
+ * The days that a date in the native range is moved by to count from a positive number, which
+ * is a whole number of Gregorian cycles, and so of weeks.
+ */
+static constexpr i64 DATE_SHIFTED_CYCLES = 1000;
+static constexpr i64 DATE_SHIFTED_DAYS = DATE_SHIFTED_CYCLES * 146097;
 
-/** A clipped [[DateValue]] or its local-time projection as exact milliseconds. */
-static bool date_integral_milliseconds(f64 t, i64 *out) {
-    if (!isfinite(t) || fabs(t) > MAX_TIME + MS_PER_DAY) {
-        return false;
-    }
-    i64 milliseconds = (i64) t;
-    if ((f64) milliseconds != t) {
-        return false;
-    }
-    *out = milliseconds;
-    return true;
-}
+typedef struct {
+    u32 day; // counted from `-DATE_SHIFTED_DAYS`
+    u32 milliseconds;
+} DateSplit;
 
-/** Mathematical floor(ms / MS_PER_DAY), not C's truncation toward zero. */
-static i64 date_integral_day(i64 milliseconds) {
-    static const i64 milliseconds_per_day = 86400000;
-    i64 day = milliseconds / milliseconds_per_day;
-    if (milliseconds < 0 && milliseconds % milliseconds_per_day != 0) {
-        day--;
-    }
-    return day;
-}
-
-/** Positive millisecond offset inside a day for a signed epoch value. */
-static i64 date_integral_time_within_day(i64 milliseconds) {
-    static const i64 milliseconds_per_day = 86400000;
-    i64 result = milliseconds % milliseconds_per_day;
-    return result < 0 ? result + milliseconds_per_day : result;
-}
-
-/** Integral Hinnant civil-from-days projection for the native Date range. */
-static void date_civil_from_integral_days(
-    i64 day, f64 *year_out, f64 *month_out, f64 *day_out
-) {
-    i64 z = day + 719468;
-    i64 era = (z >= 0 ? z : z - 146096) / 146097;
-    i64 doe = z - era * 146097;
-    i64 yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    i64 year = yoe + era * 400;
-    i64 doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    i64 mp = (5 * doy + 2) / 153;
-    i64 date = doy - (153 * mp + 2) / 5 + 1;
-    i64 month = mp < 10 ? mp + 3 : mp - 9;
-    *year_out = (f64) (year + (month <= 2));
-    *month_out = (f64) (month - 1);
-    *day_out = (f64) date;
+/** Splits a time value or its local time into a day and the time within that. */
+static inline DateSplit date_split(i64 time) {
+    u64 shifted = (u64) (time + DATE_SHIFTED_DAYS * 86400000);
+    u32 day = (u32) (shifted / 86400000);
+    return (DateSplit) {.day = day, .milliseconds = (u32) (shifted - (u64) day * 86400000)};
 }
 
 /**
- * Project a finite time value into the requested calendar/time components.
- * Native Date slots and LocalTime projections are exact, bounded milliseconds;
- * project those with integer div/mod so getters avoid libm fmod/floor calls.
- * Combined consumers share both the civil conversion and one positive
- * time-within-day remainder. Fractional or unbounded Intl inputs retain the
- * f64 spec helpers.
+ * Fills in the date of a day of `DateSplit`. Years start in March here, so that a leap day comes
+ * last, and a linear function gives the month (Neri and Schneider, "Euclidean affine functions
+ * and their application to calendar algorithms").
  */
-static void date_project_components(f64 t, u32 mask, DateComponents *out) {
-    i64 integral_milliseconds;
-    bool integral = date_integral_milliseconds(t, &integral_milliseconds);
-    i64 integral_day = 0;
-    if (mask & (DATE_COMPONENT_CIVIL | DATE_COMPONENT_WEEK_DAY | DATE_COMPONENT_DAY_NUMBER)) {
-        f64 day;
-        if (integral) {
-            integral_day = date_integral_day(integral_milliseconds);
-            day = (f64) integral_day;
-        } else {
-            day = date_day(t);
-        }
-        if (mask & DATE_COMPONENT_DAY_NUMBER) {
-            out->day_number = day;
-        }
-        if (mask & DATE_COMPONENT_CIVIL) {
-            if (integral) {
-                date_civil_from_integral_days(
-                    integral_day, &out->year, &out->month, &out->date);
-            } else {
-                date_civil_from_days(day, &out->year, &out->month, &out->date);
-            }
-        }
-        if (mask & DATE_COMPONENT_WEEK_DAY) {
-            if (integral) {
-                i64 week_day = (integral_day + 4) % 7;
-                out->week_day = (f64) (week_day < 0 ? week_day + 7 : week_day);
-            } else {
-                out->week_day = date_pmod(day + 4.0, 7.0);
-            }
-        }
-    }
-    u32 clock_mask = mask & DATE_COMPONENT_CLOCK;
-    if (integral && (clock_mask != 0 || (mask & DATE_COMPONENT_TIME_WITHIN_DAY))) {
-        i64 time_within_day = date_integral_time_within_day(integral_milliseconds);
-        if (mask & DATE_COMPONENT_HOUR) {
-            out->hour = (f64) (time_within_day / 3600000);
-        }
-        if (mask & DATE_COMPONENT_MINUTE) {
-            out->minute = (f64) ((time_within_day / 60000) % 60);
-        }
-        if (mask & DATE_COMPONENT_SECOND) {
-            out->second = (f64) ((time_within_day / 1000) % 60);
-        }
-        if (mask & DATE_COMPONENT_MILLISECOND) {
-            out->millisecond = (f64) (time_within_day % 1000);
-        }
-        if (mask & DATE_COMPONENT_TIME_WITHIN_DAY) {
-            out->time_within_day = (f64) time_within_day;
-        }
-    } else {
-        if (mask & DATE_COMPONENT_HOUR) out->hour = date_hour_from_time(t);
-        if (mask & DATE_COMPONENT_MINUTE) out->minute = date_min_from_time(t);
-        if (mask & DATE_COMPONENT_SECOND) out->second = date_sec_from_time(t);
-        if (mask & DATE_COMPONENT_MILLISECOND) out->millisecond = date_ms_from_time(t);
-        if (mask & DATE_COMPONENT_TIME_WITHIN_DAY) {
-            out->time_within_day = date_time_within_day(t);
-        }
-    }
+static void date_read_day(u32 day, i32 *year_out, i32 *month_out, i32 *date_out, i32 *week_day_out) {
+    u32 quarters = 4 * (day + 719468) + 3;
+    u32 century = quarters / 146097;
+    u64 scaled = (u64) 2939745 * (quarters % 146097 | 3);
+    u32 year = 100 * century + (u32) (scaled >> 32);
+    u32 day_of_year = (u32) scaled / 2939745 / 4;
+    u32 month_and_date = 2141 * day_of_year + 197913;
+    u32 month = month_and_date >> 16;
+    bool next_year = day_of_year >= 306;
+    *year_out = (i32) (year + next_year) - (i32) DATE_SHIFTED_CYCLES * 400;
+    *month_out = (i32) (next_year ? month - 13 : month - 1);
+    *date_out = (i32) ((month_and_date & 0xffff) / 2141 + 1);
+    *week_day_out = (i32) ((day + 4) % 7);
+}
+
+/** The fields of a time value or its local time. */
+static __attribute__((noinline)) DateComponents date_components(i64 time) {
+    DateSplit split = date_split(time);
+    DateComponents out;
+    date_read_day(split.day, &out.at[DATE_YEAR], &out.at[DATE_MONTH], &out.at[DATE_DATE], &out.at[DATE_WEEK_DAY]);
+    u32 seconds = split.milliseconds / 1000;
+    out.at[DATE_MILLISECONDS] = (i32) (split.milliseconds - seconds * 1000);
+    out.at[DATE_HOURS] = (i32) (seconds / 3600);
+    out.at[DATE_MINUTES] = (i32) (seconds / 60 % 60);
+    out.at[DATE_SECONDS] = (i32) (seconds % 60);
+    return out;
 }
 
 /** MakeTime(§21.4.1.11). */
@@ -314,6 +186,28 @@ static f64 date_make_date(f64 day, f64 time) {
     return date + time;
 }
 
+/**
+ * MakeDate of the MakeDay and MakeTime of `fields`, of which one that is out of its range
+ * carries over into the next.
+ */
+static __attribute__((noinline)) f64 date_compose(const f64 fields[DATE_GIVEN_FIELDS]) {
+    // With numbers up to this everything is exact in an i64.
+    static constexpr i64 most = 1 << 24;
+    i64 whole[DATE_GIVEN_FIELDS];
+    for (i32 i = 0; i < DATE_GIVEN_FIELDS; i++) {
+        if (!(fabs(fields[i]) <= (f64) most))
+            return date_make_date(date_make_day(fields[DATE_YEAR], fields[DATE_MONTH], fields[DATE_DATE]),
+                date_make_time(fields[DATE_HOURS], fields[DATE_MINUTES], fields[DATE_SECONDS],
+                    fields[DATE_MILLISECONDS]));
+        whole[i] = (i64) fields[i];
+    }
+    u32 months = (u32) (whole[DATE_MONTH] + 12 * most);
+    i64 year = whole[DATE_YEAR] + months / 12 - most;
+    i64 day = date_days_from_integral_civil(year, (i32) (months % 12) + 1, 1) + whole[DATE_DATE] - 1;
+    return (f64) (day * 86400000 + whole[DATE_HOURS] * 3600000 + whole[DATE_MINUTES] * 60000 +
+        whole[DATE_SECONDS] * 1000 + whole[DATE_MILLISECONDS]);
+}
+
 /** TimeClip(§21.4.1.14). */
 f64 mal_date_time_clip(f64 t) {
     if (!isfinite(t)) {
@@ -342,32 +236,44 @@ static f64 date_make_full_year(f64 year) {
 // Local time zone (LocalTZA), resolved via the bundled tzdb (mal_i18n).
 // ---------------------------------------------------------------------------
 
-/** LocalTime(t): UTC -> local, via the system zone's offset (bundled tzdb). */
-static f64 date_local_time(f64 t) {
-    if (!isfinite(t) || fabs(t) > MAX_TIME) {
-        return t;
-    }
-    // The selected zone is process-immutable. Exact instants keep repeated
-    // getters out of the timezone provider without broadening across DST.
-    static MAL_ISOLATE_LOCAL struct {
-        i64 epoch_ms;
-        i64 offset_ms;
-    } cache = {.epoch_ms = INT64_MIN};
-    i64 epoch_ms = (i64) t;
-    if (cache.epoch_ms != epoch_ms) {
-        cache.offset_ms = mal_i18n_local_offset_ms(epoch_ms);
-        cache.epoch_ms = epoch_ms;
-    }
-    return t + (f64) cache.offset_ms;
+/** Each place in `zone_spans` is for 2 to this power milliseconds, some 100 days. */
+#define DATE_ZONE_SPAN_BITS 33
+/**
+ * An offset is less than 26 hours. So at two days from both ends of a span, all instants that
+ * could have this local time are in it, and there is only one.
+ */
+#define DATE_ZONE_SPAN_MARGIN (2 * (i64) 86400000)
+
+/** Fills in the span that `epoch_ms` is in, which begins no earlier than its place and the margin ask. */
+static MAL_RARELY_RUN const MalZoneSpan *date_find_zone_span(MalZoneSpan *span, i64 epoch_ms) {
+    const i64 since = (epoch_ms & -((i64) 1 << DATE_ZONE_SPAN_BITS)) - DATE_ZONE_SPAN_MARGIN;
+    span->offset = mal_i18n_local_offset_span(epoch_ms, since, &span->from, &span->to);
+    return span;
+}
+
+/** The span that `epoch_ms` is in. */
+static inline const MalZoneSpan *date_zone_span(MalVm *vm, i64 epoch_ms) {
+    MalZoneSpan *span = &vm->zone_spans[(u64) epoch_ms >> DATE_ZONE_SPAN_BITS & (MAL_ZONE_SPANS - 1)];
+    return span->from <= epoch_ms && epoch_ms < span->to ? span : date_find_zone_span(span, epoch_ms);
+}
+
+/** LocalTime(t) of a time value other than NaN: UTC -> local, via the system zone's offset. */
+static i64 date_local_time(MalVm *vm, f64 time) {
+    i64 milliseconds = (i64) time;
+    return milliseconds + date_zone_span(vm, milliseconds)->offset;
 }
 
 /** UTC(t): local -> UTC. The shim resolves DST gap/overlap disambiguation. */
-static f64 date_utc_from_local(f64 local) {
+static f64 date_utc_from_local(MalVm *vm, f64 local) {
     // A local wall time just outside the TimeClip range can map back into it.
     if (!isfinite(local) || fabs(local) > MAX_TIME + MS_PER_DAY) {
         return local;
     }
-    return (f64) mal_i18n_utc_from_local_ms((i64) local);
+    i64 milliseconds = (i64) local;
+    const MalZoneSpan *span = date_zone_span(vm, milliseconds);
+    if (span->from + DATE_ZONE_SPAN_MARGIN <= milliseconds && milliseconds < span->to - DATE_ZONE_SPAN_MARGIN)
+        return (f64) (milliseconds - span->offset);
+    return (f64) mal_i18n_utc_from_local_ms(milliseconds);
 }
 
 /** Current time in integral milliseconds since the epoch. */
@@ -436,7 +342,7 @@ static bool date_read_fraction(DateCursor *c, i32 *ms) {
  * colon. PostgreSQL's output, with a space for the `T` and offsets of whole hours, is
  * legacy as well, but common enough to read here, where it takes half the time.
  */
-static bool date_parse_iso(const c16 *u, usize len, f64 *out) {
+static bool date_parse_iso(MalVm *vm, const c16 *u, usize len, f64 *out) {
     DateCursor c = {u, len, 0};
 
     i32 year;
@@ -532,7 +438,7 @@ static bool date_parse_iso(const c16 *u, usize len, f64 *out) {
     }
 
     i64 time = day_ms + (i64) hour * 3600000 + (i64) minute * 60000 + (i64) second * 1000 + ms;
-    *out = has_offset ? (f64) (time - offset_ms) : date_utc_from_local((f64) time);
+    *out = has_offset ? (f64) (time - offset_ms) : date_utc_from_local(vm, (f64) time);
     return true;
 }
 
@@ -865,7 +771,7 @@ static bool date_in_range(i32 value, i32 low, i32 high) {
 }
 
 /** The time value of what was read, or NaN when it isn't a date. */
-static f64 date_parts_time_value(DateParts *parts) {
+static f64 date_parts_time_value(MalVm *vm, DateParts *parts) {
     if (parts->day_count == 0) return NAN;
     // What wasn't read is 1, the year too: V8 puts "Mar 5" in 2001.
     while (parts->day_count < 3) parts->day[parts->day_count++] = 1;
@@ -911,7 +817,7 @@ static f64 date_parts_time_value(DateParts *parts) {
 
     i64 time = date_days_from_integral_civil(year, month, day) * 86400000
         + (i64) hour * 3600000 + (i64) minute * 60000 + (i64) second * 1000 + millisecond;
-    if (parts->offset_sign == 0) return date_utc_from_local((f64) time);
+    if (parts->offset_sign == 0) return date_utc_from_local(vm, (f64) time);
     i64 offset_minutes = (parts->offset_hour < 0 ? 0 : (i64) parts->offset_hour * 60)
         + (parts->offset_minute < 0 ? 0 : parts->offset_minute);
     // V8 counts an offset in seconds, in an i32.
@@ -919,17 +825,17 @@ static f64 date_parts_time_value(DateParts *parts) {
     return (f64) (time - parts->offset_sign * offset_minutes * 60000);
 }
 
-static f64 date_parse_legacy(const c16 *units, usize length) {
+static f64 date_parse_legacy(MalVm *vm, const c16 *units, usize length) {
     DateScanner scanner = {.units = units, .length = length};
     scanner.token = date_scan(&scanner);
     DateParts parts = {.meridiem_hours = -1, .offset_hour = -1, .offset_minute = -1};
-    return date_parse_legacy_parts(&scanner, &parts) ? date_parts_time_value(&parts) : NAN;
+    return date_parse_legacy_parts(&scanner, &parts) ? date_parts_time_value(vm, &parts) : NAN;
 }
 
 /** Parse a date string. Parsing neither runs JavaScript nor collects, so flat UTF-16 text can be
  * read in place. Latin-1 text is widened on the stack, which parses faster than
  * reading it through an encoding-dispatching accessor. */
-static f64 date_parse_string_value(MalString *string) {
+static f64 date_parse_string_value(MalVm *vm, MalString *string) {
     usize length = mal_string_length(string);
     c16 stack_units[64];
     c16 *units = stack_units;
@@ -951,7 +857,7 @@ static f64 date_parse_string_value(MalString *string) {
         source = units;
     }
     f64 parsed;
-    if (!date_parse_iso(source, length, &parsed)) parsed = date_parse_legacy(source, length);
+    if (!date_parse_iso(vm, source, length, &parsed)) parsed = date_parse_legacy(vm, source, length);
     if (units != stack_units) free(units);
     return mal_date_time_clip(parsed);
 }
@@ -1005,19 +911,18 @@ static byte *date_write_unsigned(byte *buf, u64 value, usize min_digits) {
 }
 
 /** Write a signed Date year with at least four magnitude digits. */
-static byte *date_write_year(byte *buf, f64 year) {
-    i64 value = (i64) year;
-    if (value < 0) {
+static byte *date_write_year(byte *buf, i32 year) {
+    if (year < 0) {
         *buf++ = '-';
-        value = -value;
+        year = -year;
     }
-    return date_write_unsigned(buf, (u64) value, 4);
+    return date_write_unsigned(buf, (u64) year, 4);
 }
 
 /** "Www Mmm DD YYYY" from projected finite components. Returns bytes written. */
 static usize date_render_date_string(byte *buf, const DateComponents *components) {
-    i32 wd = (i32) components->week_day;
-    i32 mo = (i32) components->month;
+    i32 wd = components->at[DATE_WEEK_DAY];
+    i32 mo = components->at[DATE_MONTH];
     byte *cursor = buf;
     memcpy(cursor, WEEKDAY_NAMES[wd], 3);
     cursor += 3;
@@ -1025,26 +930,26 @@ static usize date_render_date_string(byte *buf, const DateComponents *components
     memcpy(cursor, MONTH_NAMES[mo], 3);
     cursor += 3;
     *cursor++ = ' ';
-    cursor = date_write_two_digits(cursor, (i32) components->date);
+    cursor = date_write_two_digits(cursor, components->at[DATE_DATE]);
     *cursor++ = ' ';
-    cursor = date_write_year(cursor, components->year);
+    cursor = date_write_year(cursor, components->at[DATE_YEAR]);
     return (usize) (cursor - buf);
 }
 
 /** "HH:mm:ss GMT" from projected finite components. */
 static usize date_render_time_string(byte *buf, const DateComponents *components) {
-    byte *cursor = date_write_two_digits(buf, (i32) components->hour);
+    byte *cursor = date_write_two_digits(buf, components->at[DATE_HOURS]);
     *cursor++ = ':';
-    cursor = date_write_two_digits(cursor, (i32) components->minute);
+    cursor = date_write_two_digits(cursor, components->at[DATE_MINUTES]);
     *cursor++ = ':';
-    cursor = date_write_two_digits(cursor, (i32) components->second);
+    cursor = date_write_two_digits(cursor, components->at[DATE_SECONDS]);
     memcpy(cursor, " GMT", 4);
     return (usize) (cursor + 4 - buf);
 }
 
 /** "+HHMM (Time Zone Name)" for a derived local offset, in at most `cap` bytes. */
-static usize date_render_tz_string(byte *buf, usize cap, f64 offset) {
-    i64 abs_offset = (i64) fabs(offset);
+static usize date_render_tz_string(byte *buf, usize cap, i64 offset) {
+    i64 abs_offset = offset < 0 ? -offset : offset;
     i32 oh = (i32) (abs_offset / 3600000);
     i32 om = (i32) ((abs_offset / 60000) % 60);
     u8 name[64];
@@ -1065,7 +970,7 @@ static usize date_render_tz_string(byte *buf, usize cap, f64 offset) {
         return 0;
     }
     byte *cursor = buf;
-    *cursor++ = offset < 0.0 ? '-' : '+';
+    *cursor++ = offset < 0 ? '-' : '+';
     cursor = date_write_two_digits(cursor, oh);
     cursor = date_write_two_digits(cursor, om);
     memcpy(cursor, " (", 2);
@@ -1077,33 +982,27 @@ static usize date_render_tz_string(byte *buf, usize cap, f64 offset) {
 }
 
 /** ToDateString(tv): the full Date.prototype.toString form. */
-static usize date_render_full(byte *buf, f64 tv) {
+static usize date_render_full(MalVm *vm, byte *buf, f64 tv) {
     if (isnan(tv)) {
         memcpy(buf, "Invalid Date", 12);
         return 12;
     }
-    f64 t = date_local_time(tv);
-    DateComponents components;
-    date_project_components(
-        t,
-        DATE_COMPONENT_CIVIL | DATE_COMPONENT_WEEK_DAY |
-            DATE_COMPONENT_HOUR | DATE_COMPONENT_MINUTE | DATE_COMPONENT_SECOND,
-        &components
-    );
+    i64 local = date_local_time(vm, tv);
+    DateComponents components = date_components(local);
     usize n = date_render_date_string(buf, &components);
     buf[n++] = ' ';
     n += date_render_time_string(buf + n, &components);
-    n += date_render_tz_string(buf + n, MAL_DATE_RENDER_BUF - n, t - tv);
+    n += date_render_tz_string(buf + n, MAL_DATE_RENDER_BUF - n, local - (i64) tv);
     return n;
 }
 
 /** Year field for toISOString: 4 digits in [0,9999] else a signed 6-digit form. */
-static usize date_render_iso_year(byte *buf, f64 year) {
-    if (year >= 0.0 && year <= 9999.0) {
+static usize date_render_iso_year(byte *buf, i32 year) {
+    if (year >= 0 && year <= 9999) {
         return (usize) (date_write_unsigned(buf, (u64) year, 4) - buf);
     }
     byte *cursor = buf;
-    if (year < 0.0) {
+    if (year < 0) {
         *cursor++ = '-';
         year = -year;
     } else {
@@ -1146,6 +1045,17 @@ static bool date_to_number(MalVm *vm, MalValue value, f64 *out) {
 // Constructor
 // ---------------------------------------------------------------------------
 
+/** The time of `new Date(year, month, ...)` and `Date.UTC`, before TimeClip: false after a throw. */
+static bool date_compose_arguments(MalVm *vm, const MalValue *args, i32 arg_count, f64 *out) {
+    f64 fields[DATE_GIVEN_FIELDS] = {NAN, 0, 1, 0, 0, 0, 0};
+    for (i32 i = 0; i < arg_count && i < DATE_GIVEN_FIELDS; i++) {
+        if (!date_to_number(vm, args[i], &fields[i])) return false;
+    }
+    fields[DATE_YEAR] = date_make_full_year(fields[DATE_YEAR]);
+    *out = date_compose(fields);
+    return true;
+}
+
 static MalValue date_constructor(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
     (void) callee;
@@ -1153,7 +1063,7 @@ static MalValue date_constructor(MalVm *vm, MalValue this_value, const MalValue 
     // Called as a plain function: return ToString(now), ignoring any arguments.
     if (mal_value_is_undefined(new_target)) {
         byte buf[160];
-        usize n = date_render_full(buf, date_now_ms());
+        usize n = date_render_full(vm, buf, date_now_ms());
         return date_string_value(vm, buf, n);
     }
 
@@ -1174,7 +1084,7 @@ static MalValue date_constructor(MalVm *vm, MalValue this_value, const MalValue 
                 return mal_value_new_undefined();
             }
             if (mal_value_is_string(primitive)) {
-                date_value = date_parse_string_value(mal_value_to_string(primitive));
+                date_value = date_parse_string_value(vm, mal_value_to_string(primitive));
             } else {
                 f64 number;
                 if (!date_to_number(vm, primitive, &number)) {
@@ -1185,35 +1095,19 @@ static MalValue date_constructor(MalVm *vm, MalValue this_value, const MalValue 
         }
     } else {
         // year, month, [date=1], [hours=0], [minutes=0], [seconds=0], [ms=0] in local time.
-        f64 comps[7] = {0, 0, 1, 0, 0, 0, 0};
-        i32 need = arg_count < 7 ? arg_count : 7;
-        for (i32 i = 0; i < need; i++) {
-            if (!date_to_number(vm, args[i], &comps[i])) {
-                return mal_value_new_undefined();
-            }
-        }
-        f64 year = date_make_full_year(comps[0]);
-        f64 final_date = date_make_date(
-            date_make_day(year, comps[1], comps[2]),
-            date_make_time(comps[3], comps[4], comps[5], comps[6])
-        );
-        date_value = mal_date_time_clip(date_utc_from_local(final_date));
+        if (!date_compose_arguments(vm, args, arg_count, &date_value)) return mal_value_new_undefined();
+        date_value = mal_date_time_clip(date_utc_from_local(vm, date_value));
     }
 
-    MalValue prototype_root = mal_value_new_undefined();
-    MalRootSpan root_span;
-    mal_gc_root(&root_span, &prototype_root, 1);
     MalObject *prototype;
-    if (!mal_vm_get_prototype_from_constructor(
-            vm, new_target, MAL_INTRINSIC_DATE_PROTOTYPE, &prototype)) {
-        mal_gc_unroot(&root_span);
+    // An intrinsic constructor's own `prototype` is non-writable and non-configurable.
+    if (new_target == vm->intrinsics[MAL_INTRINSIC_DATE_CONSTRUCTOR]) {
+        prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_DATE_PROTOTYPE]);
+    } else if (!mal_vm_get_prototype_from_constructor(
+                   vm, new_target, MAL_INTRINSIC_DATE_PROTOTYPE, &prototype)) {
         return mal_value_new_undefined();
     }
-    prototype_root = mal_value_from_object(prototype);
-    MalValue result = mal_value_from_date_object(mal_date_object_new(
-        &vm->heap, mal_value_to_object(prototype_root), date_value));
-    mal_gc_unroot(&root_span);
-    return result;
+    return mal_value_from_date_object(mal_date_object_new(&vm->heap, prototype, date_value));
 }
 
 // ---------------------------------------------------------------------------
@@ -1229,26 +1123,12 @@ MalValue mal_builtin_date_parse_known(MalVm *vm, const MalValue *args, i32 arg_c
     if (!mal_vm_to_string(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined(), &string)) {
         return mal_value_new_undefined();
     }
-    return mal_ops_number_value(date_parse_string_value(string));
+    return mal_ops_number_value(date_parse_string_value(vm, string));
 }
 
 MalValue mal_builtin_date_utc_known(MalVm *vm, const MalValue *args, i32 arg_count) {
-    f64 comps[7] = {0, 0, 1, 0, 0, 0, 0};
-    f64 year;
-    if (!date_to_number(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined(), &year)) {
-        return mal_value_new_undefined();
-    }
-    i32 need = arg_count < 7 ? arg_count : 7;
-    for (i32 i = 1; i < need; i++) {
-        if (!date_to_number(vm, args[i], &comps[i])) {
-            return mal_value_new_undefined();
-        }
-    }
-    f64 full_year = date_make_full_year(year);
-    f64 t = date_make_date(
-        date_make_day(full_year, comps[1], comps[2]),
-        date_make_time(comps[3], comps[4], comps[5], comps[6])
-    );
+    f64 t;
+    if (!date_compose_arguments(vm, args, arg_count, &t)) return mal_value_new_undefined();
     return mal_ops_number_value(mal_date_time_clip(t));
 }
 
@@ -1280,116 +1160,68 @@ static MalValue date_utc(MalVm *vm, MalValue this_value, const MalValue *args, i
 // Prototype getters
 // ---------------------------------------------------------------------------
 
-typedef enum {
-    DATE_FIELD_FULL_YEAR,
-    DATE_FIELD_MONTH,
-    DATE_FIELD_DATE,
-    DATE_FIELD_DAY,
-    DATE_FIELD_HOURS,
-    DATE_FIELD_MINUTES,
-    DATE_FIELD_SECONDS,
-    DATE_FIELD_MS,
-} DateField;
-
-/**
- * The components of the time value `tv`, in local time or UTC. They stay valid until the
- * next call. Code that reads one field of a date usually reads its others next, often
- * alternating between two dates it compares. The process never changes its time zone.
- */
-static const DateComponents *date_recent_components(f64 tv, bool utc, u32 mask) {
-    typedef struct {
-        f64 time;
-        u32 known;
-        bool utc;
-        DateComponents components;
-    } RecentDate;
-    static MAL_ISOLATE_LOCAL struct {
-        RecentDate dates[2];
-        u32 newest;
-    } recent = {.dates = {{.time = NAN}, {.time = NAN}}};
-    RecentDate *entry = &recent.dates[recent.newest];
-    if (entry->time != tv || entry->utc != utc) {
-        recent.newest ^= 1;
-        entry = &recent.dates[recent.newest];
-        if (entry->time != tv || entry->utc != utc) {
-            entry->time = tv;
-            entry->utc = utc;
-            entry->known = 0;
-        }
+/** A getter of a field of the day, with one copy for all of them and their direct entries. */
+static __attribute__((noinline)) MalValue date_get_day_field(MalVm *vm, f64 time, bool utc, DateField field) {
+    if (isnan(time)) return mal_value_new_nan();
+    DateSplit split = date_split(utc ? (i64) time : date_local_time(vm, time));
+    // Code that reads one field of a day usually reads the others next. No day is 0.
+    if (vm->recent_day.day != split.day) {
+        vm->recent_day.day = split.day;
+        i32 *fields = vm->recent_day.fields;
+        date_read_day(split.day, &fields[DATE_YEAR], &fields[DATE_MONTH], &fields[DATE_DATE],
+            &fields[DATE_WEEK_DAY & 3]);
     }
-    if ((entry->known & mask) != mask) {
-        date_project_components(utc ? tv : date_local_time(tv), mask, &entry->components);
-        entry->known |= mask;
-    }
-    return &entry->components;
+    return mal_value_from_i32(vm->recent_day.fields[field & 3]);
 }
 
-// One copy for all getters and their direct entries.
-static __attribute__((noinline)) MalValue date_get_field(MalVm *vm, MalValue this_value, bool utc, DateField field) {
-    MalDateObject *date;
-    if (!date_this(vm, this_value, &date)) {
-        return mal_value_new_undefined();
-    }
-    f64 tv = date->date_value;
-    if (isnan(tv)) {
-        return mal_value_new_nan();
-    }
-    u32 mask;
+/** The same for a field of the time of day. */
+static __attribute__((noinline)) MalValue date_get_clock_field(MalVm *vm, f64 time, bool utc, DateField field) {
+    if (isnan(time)) return mal_value_new_nan();
+    u32 milliseconds = date_split(utc ? (i64) time : date_local_time(vm, time)).milliseconds;
     switch (field) {
-        case DATE_FIELD_FULL_YEAR:
-        case DATE_FIELD_MONTH:
-        case DATE_FIELD_DATE: mask = DATE_COMPONENT_CIVIL; break;
-        case DATE_FIELD_DAY: mask = DATE_COMPONENT_WEEK_DAY; break;
-        case DATE_FIELD_HOURS: mask = DATE_COMPONENT_HOUR; break;
-        case DATE_FIELD_MINUTES: mask = DATE_COMPONENT_MINUTE; break;
-        case DATE_FIELD_SECONDS: mask = DATE_COMPONENT_SECOND; break;
-        default: mask = DATE_COMPONENT_MILLISECOND; break;
+        case DATE_HOURS: return mal_value_from_i32((i32) (milliseconds / 3600000));
+        case DATE_MINUTES: return mal_value_from_i32((i32) (milliseconds / 60000 % 60));
+        case DATE_SECONDS: return mal_value_from_i32((i32) (milliseconds / 1000 % 60));
+        default: return mal_value_from_i32((i32) (milliseconds % 1000));
     }
-    DateComponents clock;
-    const DateComponents *components = &clock;
-    // The day of the week and the clock of a UTC time cost less to work out than to look up.
-    if (utc && mask != DATE_COMPONENT_CIVIL) date_project_components(tv, mask, &clock);
-    else components = date_recent_components(tv, utc, mask);
-    f64 value;
-    switch (field) {
-        case DATE_FIELD_FULL_YEAR: value = components->year; break;
-        case DATE_FIELD_MONTH: value = components->month; break;
-        case DATE_FIELD_DATE: value = components->date; break;
-        case DATE_FIELD_DAY: value = components->week_day; break;
-        case DATE_FIELD_HOURS: value = components->hour; break;
-        case DATE_FIELD_MINUTES: value = components->minute; break;
-        case DATE_FIELD_SECONDS: value = components->second; break;
-        default: value = components->millisecond; break;
-    }
-    return mal_ops_number_value(value);
 }
 
-#define DATE_GETTER(fn_name, utc_flag, field_id) \
+/** A direct entry that only reads the time value, as `read` of `time`. */
+#define DATE_READER_DIRECT(name, read) \
+    static MAL_COMPILED_CALL MalValue name(MAL_NATIVE_DIRECT_PARAMETERS) { \
+        if (!mal_value_is_date_object(receiver)) MAL_NATIVE_DECLINE(); \
+        f64 time = mal_value_to_date_object(receiver)->date_value; \
+        return read; \
+    }
+
+#define DATE_GETTER(fn_name, part, utc_flag, field_id) \
     static MalValue fn_name(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) { \
         (void) args; \
         (void) arg_count; \
         (void) nt; \
         (void) cl; \
-        return date_get_field(vm, this_value, utc_flag, field_id); \
+        MalDateObject *date; \
+        if (!date_this(vm, this_value, &date)) return mal_value_new_undefined(); \
+        return date_get_##part##_field(vm, date->date_value, utc_flag, field_id); \
     } \
-    MAL_DEFINE_NATIVE_DIRECT(fn_name##_direct, fn_name, 0, mal_value_is_date_object(receiver))
+    DATE_READER_DIRECT(fn_name##_direct, date_get_##part##_field(vm, time, utc_flag, field_id))
 
-DATE_GETTER(date_proto_get_full_year, false, DATE_FIELD_FULL_YEAR)
-DATE_GETTER(date_proto_get_utc_full_year, true, DATE_FIELD_FULL_YEAR)
-DATE_GETTER(date_proto_get_month, false, DATE_FIELD_MONTH)
-DATE_GETTER(date_proto_get_utc_month, true, DATE_FIELD_MONTH)
-DATE_GETTER(date_proto_get_date, false, DATE_FIELD_DATE)
-DATE_GETTER(date_proto_get_utc_date, true, DATE_FIELD_DATE)
-DATE_GETTER(date_proto_get_day, false, DATE_FIELD_DAY)
-DATE_GETTER(date_proto_get_utc_day, true, DATE_FIELD_DAY)
-DATE_GETTER(date_proto_get_hours, false, DATE_FIELD_HOURS)
-DATE_GETTER(date_proto_get_utc_hours, true, DATE_FIELD_HOURS)
-DATE_GETTER(date_proto_get_minutes, false, DATE_FIELD_MINUTES)
-DATE_GETTER(date_proto_get_utc_minutes, true, DATE_FIELD_MINUTES)
-DATE_GETTER(date_proto_get_seconds, false, DATE_FIELD_SECONDS)
-DATE_GETTER(date_proto_get_utc_seconds, true, DATE_FIELD_SECONDS)
-DATE_GETTER(date_proto_get_milliseconds, false, DATE_FIELD_MS)
-DATE_GETTER(date_proto_get_utc_milliseconds, true, DATE_FIELD_MS)
+DATE_GETTER(date_proto_get_full_year, day, false, DATE_YEAR)
+DATE_GETTER(date_proto_get_utc_full_year, day, true, DATE_YEAR)
+DATE_GETTER(date_proto_get_month, day, false, DATE_MONTH)
+DATE_GETTER(date_proto_get_utc_month, day, true, DATE_MONTH)
+DATE_GETTER(date_proto_get_date, day, false, DATE_DATE)
+DATE_GETTER(date_proto_get_utc_date, day, true, DATE_DATE)
+DATE_GETTER(date_proto_get_day, day, false, DATE_WEEK_DAY)
+DATE_GETTER(date_proto_get_utc_day, day, true, DATE_WEEK_DAY)
+DATE_GETTER(date_proto_get_hours, clock, false, DATE_HOURS)
+DATE_GETTER(date_proto_get_utc_hours, clock, true, DATE_HOURS)
+DATE_GETTER(date_proto_get_minutes, clock, false, DATE_MINUTES)
+DATE_GETTER(date_proto_get_utc_minutes, clock, true, DATE_MINUTES)
+DATE_GETTER(date_proto_get_seconds, clock, false, DATE_SECONDS)
+DATE_GETTER(date_proto_get_utc_seconds, clock, true, DATE_SECONDS)
+DATE_GETTER(date_proto_get_milliseconds, clock, false, DATE_MILLISECONDS)
+DATE_GETTER(date_proto_get_utc_milliseconds, clock, true, DATE_MILLISECONDS)
 
 static MalValue date_proto_get_year(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
     (void) args;
@@ -1403,10 +1235,8 @@ static MalValue date_proto_get_year(MalVm *vm, MalValue this_value, const MalVal
     if (isnan(date->date_value)) {
         return mal_value_new_nan();
     }
-    DateComponents components;
-    date_project_components(
-        date_local_time(date->date_value), DATE_COMPONENT_CIVIL, &components);
-    return mal_ops_number_value(components.year - 1900.0);
+    DateComponents components = date_components(date_local_time(vm, date->date_value));
+    return mal_value_from_i32(components.at[DATE_YEAR] - 1900);
 }
 
 static MalValue date_proto_get_time(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
@@ -1421,7 +1251,7 @@ static MalValue date_proto_get_time(MalVm *vm, MalValue this_value, const MalVal
     return mal_ops_number_value(date->date_value);
 }
 
-MAL_DEFINE_NATIVE_DIRECT(date_proto_get_time_direct, date_proto_get_time, 0, mal_value_is_date_object(receiver))
+DATE_READER_DIRECT(date_proto_get_time_direct, mal_ops_number_value(time))
 
 static MalValue date_proto_get_timezone_offset(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
     (void) args;
@@ -1436,7 +1266,7 @@ static MalValue date_proto_get_timezone_offset(MalVm *vm, MalValue this_value, c
     if (isnan(tv)) {
         return mal_value_new_nan();
     }
-    return mal_ops_number_value((tv - date_local_time(tv)) / MS_PER_MINUTE);
+    return mal_ops_number_value((tv - (f64) date_local_time(vm, tv)) / MS_PER_MINUTE);
 }
 
 // ---------------------------------------------------------------------------
@@ -1463,12 +1293,14 @@ static MalValue date_proto_set_time(MalVm *vm, MalValue this_value, const MalVal
 }
 
 /**
- * Shared body for the time-field setters. `first` is the index of the required
- * field (0=hours, 1=minutes, 2=seconds, 3=milliseconds); the required field is
- * always converted (undefined -> NaN), trailing optional fields default from the
- * current time when absent.
+ * Shared body of the setters that give the fields from `first` up, of the day or of the time.
+ * The first is always converted (undefined -> NaN), and one that isn't given keeps its value.
+ * `years_of_1900` is for `setYear`.
  */
-static MalValue date_set_time_fields(MalVm *vm, MalValue this_value, bool utc, const MalValue *args, i32 arg_count, i32 first) {
+static __attribute__((noinline)) MalValue date_set_fields(
+    MalVm *vm, MalValue this_value, bool utc, const MalValue *args, i32 arg_count, DateField first,
+    bool years_of_1900
+) {
     MalDateObject *date;
     if (!date_this(vm, this_value, &date)) {
         return mal_value_new_undefined();
@@ -1477,133 +1309,60 @@ static MalValue date_set_time_fields(MalVm *vm, MalValue this_value, bool utc, c
     // mutating this Date during ToNumber does not change the value the result is
     // computed from (Date.prototype.setHours et al., steps "Let t be ...").
     f64 tv = date->date_value;
-    f64 vals[4] = {0, 0, 0, 0};
-    bool present[4] = {false, false, false, false};
-
-    if (!date_to_number(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined(), &vals[first])) {
-        return mal_value_new_undefined();
-    }
-    present[first] = true;
-    i32 fields = 4 - first;
-    for (i32 i = 1; i < fields; i++) {
-        if (i < arg_count) {
-            if (!date_to_number(vm, args[i], &vals[first + i])) {
-                return mal_value_new_undefined();
-            }
-            present[first + i] = true;
+    f64 fields[DATE_GIVEN_FIELDS];
+    i32 from = (i32) first;
+    i32 end = first < DATE_HOURS ? DATE_HOURS : DATE_GIVEN_FIELDS;
+    if (end - from > arg_count) end = from + (arg_count < 1 ? 1 : arg_count);
+    for (i32 i = from; i < end; i++) {
+        if (!date_to_number(vm, arg_count < 1 ? mal_value_new_undefined() : args[i - from], &fields[i])) {
+            return mal_value_new_undefined();
         }
     }
+    if (years_of_1900) fields[DATE_YEAR] = date_make_full_year(fields[DATE_YEAR]);
 
-    // "If t is NaN, return NaN." - return without writing [[DateValue]] (which a
-    // valueOf hook may already have changed).
-    if (isnan(tv)) {
-        return mal_ops_number_value(NAN);
+    i64 local = 0;
+    if (!isnan(tv)) {
+        local = utc ? (i64) tv : date_local_time(vm, tv);
+    } else if (first != DATE_YEAR) {
+        // "If t is NaN, return NaN." - return without writing [[DateValue]] (which a
+        // valueOf hook may already have changed). A new year starts from +0 instead.
+        return mal_value_new_nan();
     }
-    f64 t = utc ? tv : date_local_time(tv);
-    u32 mask = DATE_COMPONENT_DAY_NUMBER;
-    if (!present[0]) mask |= DATE_COMPONENT_HOUR;
-    if (!present[1]) mask |= DATE_COMPONENT_MINUTE;
-    if (!present[2]) mask |= DATE_COMPONENT_SECOND;
-    if (!present[3]) mask |= DATE_COMPONENT_MILLISECOND;
-    DateComponents components;
-    date_project_components(t, mask, &components);
-    f64 h = present[0] ? vals[0] : components.hour;
-    f64 m = present[1] ? vals[1] : components.minute;
-    f64 s = present[2] ? vals[2] : components.second;
-    f64 milli = present[3] ? vals[3] : components.millisecond;
-    f64 new_date = date_make_date(
-        components.day_number, date_make_time(h, m, s, milli));
-    return date_set_result(date, mal_date_time_clip(utc ? new_date : date_utc_from_local(new_date)));
+    DateComponents components = date_components(local);
+    for (i32 i = 0; i < DATE_GIVEN_FIELDS; i++) {
+        if (i < from || i >= end) fields[i] = components.at[i];
+    }
+    f64 new_date = date_compose(fields);
+    return date_set_result(date, mal_date_time_clip(utc ? new_date : date_utc_from_local(vm, new_date)));
 }
 
-/**
- * Shared body for the date-field setters. `first` is the index of the required
- * field (0=year, 1=month, 2=date). `reset_nan` resets an invalid receiver to t=+0
- * (only setFullYear/setUTCFullYear do).
- */
-static MalValue date_set_date_fields(MalVm *vm, MalValue this_value, bool utc, const MalValue *args, i32 arg_count, i32 first, bool reset_nan, bool make_full_year) {
-    MalDateObject *date;
-    if (!date_this(vm, this_value, &date)) {
-        return mal_value_new_undefined();
-    }
-    // Read [[DateValue]] before coercing arguments (see date_set_time_fields).
-    f64 tv = date->date_value;
-    f64 vals[3] = {0, 0, 0};
-    bool present[3] = {false, false, false};
-
-    if (!date_to_number(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined(), &vals[first])) {
-        return mal_value_new_undefined();
-    }
-    present[first] = true;
-    i32 fields = 3 - first;
-    for (i32 i = 1; i < fields; i++) {
-        if (i < arg_count) {
-            if (!date_to_number(vm, args[i], &vals[first + i])) {
-                return mal_value_new_undefined();
-            }
-            present[first + i] = true;
-        }
-    }
-    if (make_full_year) {
-        vals[first] = date_make_full_year(vals[first]);
+#define DATE_SETTER(fn_name, utc_flag, first_field) \
+    static MalValue fn_name(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) { \
+        (void) nt; \
+        (void) cl; \
+        return date_set_fields(vm, this_value, utc_flag, args, arg_count, first_field, false); \
     }
 
-    f64 t;
-    if (reset_nan) {
-        // setFullYear/setUTCFullYear: an invalid receiver resets t to +0 instead
-        // of returning NaN, so they always produce a valid date.
-        t = isnan(tv) ? 0.0 : (utc ? tv : date_local_time(tv));
-    } else {
-        // "If t is NaN, return NaN." - without writing [[DateValue]].
-        if (isnan(tv)) {
-            return mal_ops_number_value(NAN);
-        }
-        t = utc ? tv : date_local_time(tv);
-    }
-    u32 mask = DATE_COMPONENT_TIME_WITHIN_DAY;
-    if (!present[0] || !present[1] || !present[2]) {
-        mask |= DATE_COMPONENT_CIVIL;
-    }
-    DateComponents components;
-    date_project_components(t, mask, &components);
-    f64 year = present[0] ? vals[0] : components.year;
-    f64 month = present[1] ? vals[1] : components.month;
-    f64 day = present[2] ? vals[2] : components.date;
-    f64 new_date = date_make_date(
-        date_make_day(year, month, day), components.time_within_day);
-    return date_set_result(date, mal_date_time_clip(utc ? new_date : date_utc_from_local(new_date)));
+DATE_SETTER(date_proto_set_milliseconds, false, DATE_MILLISECONDS)
+DATE_SETTER(date_proto_set_utc_milliseconds, true, DATE_MILLISECONDS)
+DATE_SETTER(date_proto_set_seconds, false, DATE_SECONDS)
+DATE_SETTER(date_proto_set_utc_seconds, true, DATE_SECONDS)
+DATE_SETTER(date_proto_set_minutes, false, DATE_MINUTES)
+DATE_SETTER(date_proto_set_utc_minutes, true, DATE_MINUTES)
+DATE_SETTER(date_proto_set_hours, false, DATE_HOURS)
+DATE_SETTER(date_proto_set_utc_hours, true, DATE_HOURS)
+DATE_SETTER(date_proto_set_date, false, DATE_DATE)
+DATE_SETTER(date_proto_set_utc_date, true, DATE_DATE)
+DATE_SETTER(date_proto_set_month, false, DATE_MONTH)
+DATE_SETTER(date_proto_set_utc_month, true, DATE_MONTH)
+DATE_SETTER(date_proto_set_full_year, false, DATE_YEAR)
+DATE_SETTER(date_proto_set_utc_full_year, true, DATE_YEAR)
+
+static MalValue date_proto_set_year(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
+    (void) nt;
+    (void) cl;
+    return date_set_fields(vm, this_value, false, args, arg_count < 1 ? 0 : 1, DATE_YEAR, true);
 }
-
-#define DATE_TIME_SETTER(fn_name, utc_flag, first_field)                                                          \
-    static MalValue fn_name(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) { \
-        (void) nt;                                                                                                \
-        (void) cl;                                                                                                \
-        return date_set_time_fields(vm, this_value, utc_flag, args, arg_count, first_field);                      \
-    }
-
-#define DATE_DATE_SETTER(fn_name, utc_flag, first_field, reset, make_full)                                        \
-    static MalValue fn_name(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) { \
-        (void) nt;                                                                                                \
-        (void) cl;                                                                                                \
-        return date_set_date_fields(vm, this_value, utc_flag, args, arg_count, first_field, reset, make_full);    \
-    }
-
-DATE_TIME_SETTER(date_proto_set_milliseconds, false, 3)
-DATE_TIME_SETTER(date_proto_set_utc_milliseconds, true, 3)
-DATE_TIME_SETTER(date_proto_set_seconds, false, 2)
-DATE_TIME_SETTER(date_proto_set_utc_seconds, true, 2)
-DATE_TIME_SETTER(date_proto_set_minutes, false, 1)
-DATE_TIME_SETTER(date_proto_set_utc_minutes, true, 1)
-DATE_TIME_SETTER(date_proto_set_hours, false, 0)
-DATE_TIME_SETTER(date_proto_set_utc_hours, true, 0)
-
-DATE_DATE_SETTER(date_proto_set_date, false, 2, false, false)
-DATE_DATE_SETTER(date_proto_set_utc_date, true, 2, false, false)
-DATE_DATE_SETTER(date_proto_set_month, false, 1, false, false)
-DATE_DATE_SETTER(date_proto_set_utc_month, true, 1, false, false)
-DATE_DATE_SETTER(date_proto_set_full_year, false, 0, true, false)
-DATE_DATE_SETTER(date_proto_set_utc_full_year, true, 0, true, false)
-DATE_DATE_SETTER(date_proto_set_year, false, 0, true, true)
 
 // ---------------------------------------------------------------------------
 // Prototype string conversions
@@ -1622,7 +1381,7 @@ static MalValue date_proto_to_string(MalVm *vm, MalValue this_value, const MalVa
         return mal_value_from_string(mal_intrinsic_ascii(vm, "Invalid Date"));
     }
     byte buf[MAL_DATE_RENDER_BUF];
-    usize n = date_render_full(buf, date->date_value);
+    usize n = date_render_full(vm, buf, date->date_value);
     return date_string_value(vm, buf, n);
 }
 
@@ -1638,12 +1397,7 @@ static MalValue date_proto_to_date_string(MalVm *vm, MalValue this_value, const 
     if (isnan(date->date_value)) {
         return mal_value_from_string(mal_intrinsic_ascii(vm, "Invalid Date"));
     }
-    DateComponents components;
-    date_project_components(
-        date_local_time(date->date_value),
-        DATE_COMPONENT_CIVIL | DATE_COMPONENT_WEEK_DAY,
-        &components
-    );
+    DateComponents components = date_components(date_local_time(vm, date->date_value));
     byte buf[64];
     usize n = date_render_date_string(buf, &components);
     return date_string_value(vm, buf, n);
@@ -1662,16 +1416,11 @@ static MalValue date_proto_to_time_string(MalVm *vm, MalValue this_value, const 
     if (isnan(tv)) {
         return mal_value_from_string(mal_intrinsic_ascii(vm, "Invalid Date"));
     }
-    f64 local = date_local_time(tv);
-    DateComponents components;
-    date_project_components(
-        local,
-        DATE_COMPONENT_HOUR | DATE_COMPONENT_MINUTE | DATE_COMPONENT_SECOND,
-        &components
-    );
+    i64 local = date_local_time(vm, tv);
+    DateComponents components = date_components(local);
     byte buf[MAL_DATE_RENDER_BUF];
     usize n = date_render_time_string(buf, &components);
-    n += date_render_tz_string(buf + n, MAL_DATE_RENDER_BUF - n, local - tv);
+    n += date_render_tz_string(buf + n, MAL_DATE_RENDER_BUF - n, local - (i64) tv);
     return date_string_value(vm, buf, n);
 }
 
@@ -1688,27 +1437,21 @@ static MalValue date_proto_to_utc_string(MalVm *vm, MalValue this_value, const M
     if (isnan(t)) {
         return mal_value_from_string(mal_intrinsic_ascii(vm, "Invalid Date"));
     }
-    DateComponents components;
-    date_project_components(
-        t,
-        DATE_COMPONENT_CIVIL | DATE_COMPONENT_WEEK_DAY |
-            DATE_COMPONENT_HOUR | DATE_COMPONENT_MINUTE | DATE_COMPONENT_SECOND,
-        &components
-    );
-    i32 wd = (i32) components.week_day;
-    i32 mo = (i32) components.month;
+    DateComponents components = date_components((i64) t);
+    i32 wd = components.at[DATE_WEEK_DAY];
+    i32 mo = components.at[DATE_MONTH];
     byte buf[64];
     byte *cursor = buf;
     memcpy(cursor, WEEKDAY_NAMES[wd], 3);
     cursor += 3;
     memcpy(cursor, ", ", 2);
     cursor += 2;
-    cursor = date_write_two_digits(cursor, (i32) components.date);
+    cursor = date_write_two_digits(cursor, components.at[DATE_DATE]);
     *cursor++ = ' ';
     memcpy(cursor, MONTH_NAMES[mo], 3);
     cursor += 3;
     *cursor++ = ' ';
-    cursor = date_write_year(cursor, components.year);
+    cursor = date_write_year(cursor, components.at[DATE_YEAR]);
     *cursor++ = ' ';
     cursor += date_render_time_string(cursor, &components);
     return date_string_value(vm, buf, (usize) (cursor - buf));
@@ -1728,22 +1471,21 @@ static MalValue date_proto_to_iso_string(MalVm *vm, MalValue this_value, const M
         mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid time value");
         return mal_value_new_undefined();
     }
-    DateComponents components;
-    date_project_components(t, DATE_COMPONENT_CIVIL | DATE_COMPONENT_CLOCK, &components);
+    DateComponents components = date_components((i64) t);
     byte buf[48];
-    byte *cursor = buf + date_render_iso_year(buf, components.year);
+    byte *cursor = buf + date_render_iso_year(buf, components.at[DATE_YEAR]);
     *cursor++ = '-';
-    cursor = date_write_two_digits(cursor, (i32) components.month + 1);
+    cursor = date_write_two_digits(cursor, components.at[DATE_MONTH] + 1);
     *cursor++ = '-';
-    cursor = date_write_two_digits(cursor, (i32) components.date);
+    cursor = date_write_two_digits(cursor, components.at[DATE_DATE]);
     *cursor++ = 'T';
-    cursor = date_write_two_digits(cursor, (i32) components.hour);
+    cursor = date_write_two_digits(cursor, components.at[DATE_HOURS]);
     *cursor++ = ':';
-    cursor = date_write_two_digits(cursor, (i32) components.minute);
+    cursor = date_write_two_digits(cursor, components.at[DATE_MINUTES]);
     *cursor++ = ':';
-    cursor = date_write_two_digits(cursor, (i32) components.second);
+    cursor = date_write_two_digits(cursor, components.at[DATE_SECONDS]);
     *cursor++ = '.';
-    cursor = date_write_three_digits(cursor, (i32) components.millisecond);
+    cursor = date_write_three_digits(cursor, components.at[DATE_MILLISECONDS]);
     *cursor++ = 'Z';
     return date_string_value(vm, buf, (usize) (cursor - buf));
 }
@@ -1866,19 +1608,12 @@ MalValue mal_date_fallback_locale_string(MalVm *vm, f64 time_value, i32 which) {
     if (!isfinite(time_value)) {
         return mal_value_from_string(mal_intrinsic_ascii(vm, "Invalid Date"));
     }
-    u32 mask = which == 1
-        ? DATE_COMPONENT_CIVIL
-        : which == 2
-            ? DATE_COMPONENT_HOUR | DATE_COMPONENT_MINUTE | DATE_COMPONENT_SECOND
-            : DATE_COMPONENT_CIVIL | DATE_COMPONENT_HOUR |
-                DATE_COMPONENT_MINUTE | DATE_COMPONENT_SECOND;
-    DateComponents components;
-    date_project_components(date_local_time(time_value), mask, &components);
+    DateComponents components = date_components(date_local_time(vm, time_value));
 
     byte buf[40];
     byte *cursor = buf;
     if (which != 2) {
-        i64 year = (i64) components.year;
+        i32 year = components.at[DATE_YEAR];
         if (year < 0) {
             *cursor++ = '-';
             cursor = date_write_unsigned(cursor, (u64) -year, 3);
@@ -1886,19 +1621,19 @@ MalValue mal_date_fallback_locale_string(MalVm *vm, f64 time_value, i32 which) {
             cursor = date_write_unsigned(cursor, (u64) year, 4);
         }
         *cursor++ = '-';
-        cursor = date_write_two_digits(cursor, (i32) components.month + 1);
+        cursor = date_write_two_digits(cursor, components.at[DATE_MONTH] + 1);
         *cursor++ = '-';
-        cursor = date_write_two_digits(cursor, (i32) components.date);
+        cursor = date_write_two_digits(cursor, components.at[DATE_DATE]);
     }
     if (which == 0) {
         *cursor++ = ' ';
     }
     if (which != 1) {
-        cursor = date_write_two_digits(cursor, (i32) components.hour);
+        cursor = date_write_two_digits(cursor, components.at[DATE_HOURS]);
         *cursor++ = ':';
-        cursor = date_write_two_digits(cursor, (i32) components.minute);
+        cursor = date_write_two_digits(cursor, components.at[DATE_MINUTES]);
         *cursor++ = ':';
-        cursor = date_write_two_digits(cursor, (i32) components.second);
+        cursor = date_write_two_digits(cursor, components.at[DATE_SECONDS]);
     }
     return date_string_value(vm, buf, (usize) (cursor - buf));
 }

@@ -8349,7 +8349,7 @@ function encode<Relocation>(
 	 * collector knows of the array. This is `mal_array_object_card`: an array without
 	 * references says so, and an old one that gets a younger value has to be remembered,
 	 * whole or from the element on that its scan starts at. `word` has the count of the
-	 * elements with the flags, if it is at hand.
+	 * elements with the flags, which the caller stores: it stops saying so there.
 	 */
 	const requireCarded = (value: General, at: General, miss: number, word?: General) => {
 		const carded = asm.label();
@@ -8358,7 +8358,12 @@ function encode<Relocation>(
 		if (word === undefined) {
 			asm.load32(TAG, CELL, ARRAY_FLAGS_OFFSET);
 			asm.branchBit(TAG, ARRAY_POINTER_FREE_BIT, true, miss);
-		} else asm.branchBit(word, ARRAY_FLAGS_SHIFT + ARRAY_POINTER_FREE_BIT, true, miss);
+		} else
+			asm.and64Constant(
+				word,
+				word,
+				(1n << BigInt(ARRAY_FLAGS_SHIFT + ARRAY_POINTER_FREE_BIT)) - 1n,
+			);
 		asm.load8(TAG, CELL, HEAP_MARK_OFFSET);
 		asm.branchTest32(TAG, HEAP_OLD, true, old);
 		asm.bind(carded);
@@ -9109,11 +9114,12 @@ function encode<Relocation>(
 			if (mayBeHeap(argument)) requireCarded(value, T2, miss, LOADED);
 			asm.load64(WORD, CELL, ARRAY_ELEMENTS_OFFSET);
 			asm.storeIndexed64(value, WORD, T2);
-			asm.add32Immediate(ROW, T2, 1);
+			// The count is the lower half, and below the capacity.
+			asm.add64Immediate(LOADED, LOADED, 1);
 			// The collector looks at an element once the count has it.
-			asm.store32(ROW, CELL, ARRAY_DENSE_COUNT_OFFSET);
-			asm.store32(ROW, CELL, ARRAY_LENGTH_OFFSET);
-			if (locationOf(index) !== NO_LOCATION) asm.boxInt32(LOADED, ROW);
+			asm.store64(LOADED, CELL, ARRAY_DENSE_COUNT_OFFSET);
+			asm.store32(LOADED, CELL, ARRAY_LENGTH_OFFSET);
+			if (locationOf(index) !== NO_LOCATION) asm.boxInt32(LOADED, LOADED);
 		} else {
 			asm.load16(ROW, CELL, OBJECT_FLAGS_OFFSET);
 			asm.branchTest32(ROW, OBJECT_PROTOTYPE_FLAG, true, miss);
@@ -10533,8 +10539,6 @@ function encode<Relocation>(
 		asm.takeLowestBit64(T1, LOADED);
 		asm.store64(LOADED, heapAddress, heapWord(cursor));
 		asm.load64(CELL, heapAddress, heapWord(cursor + CELL_CURSOR_ADDRESS_OFFSET));
-		// Decoding can overlap the index calculation. CELL stays in a register here.
-		asm.payload(CELL, CELL);
 		if (target.name === "x64") {
 			asm.multiply32Immediate(T1, T1, cellSize);
 			asm.add64(CELL, CELL, T1);
@@ -10729,10 +10733,10 @@ function encode<Relocation>(
 		asm.load64(T0, heapAddress, heapWord(vm.shapeRoot));
 		loadPrototype(LOADED, "arrayPrototype");
 		asm.storePair64(T0, LOADED, CELL, OBJECT_SHAPE_OFFSET);
-		if (count === 0) asm.zero(T0);
-		else asm.add64Immediate(T0, CELL, ARRAY_INLINE_ELEMENTS_OFFSET);
+		// An empty one has its room as well, which is what the first `push` looks for.
+		asm.add64Immediate(T0, CELL, ARRAY_INLINE_ELEMENTS_OFFSET);
 		// The length, then the capacity.
-		asm.constant64(T1, BigInt(count) | (BigInt(count === 0 ? 0 : room) << 32n));
+		asm.constant64(T1, BigInt(count) | (BigInt(room) << 32n));
 		asm.storePair64(T0, T1, CELL, ARRAY_ELEMENTS_OFFSET);
 		const flags =
 			ARRAY_LENGTH_WRITABLE_FLAG |
@@ -10796,28 +10800,55 @@ function encode<Relocation>(
 		}
 		const miss = asm.label();
 		const done = asm.label();
-		takeCell(bytes, miss);
-		asm.storeZero64(CELL, CAPTURE_PARENT_OFFSET);
-		// No function owns the vector.
-		asm.constant64(T0, (BigInt(slots) << 32n) | 0xffff_ffffn);
-		asm.store64(T0, CELL, CAPTURE_COUNT_OFFSET);
-		if (values === undefined) {
-			asm.constant64(T0, Value.undefined);
-			for (let entry = 0; entry < slots; entry += 2) {
-				const offset = CAPTURE_SLOTS_OFFSET + entry * 8;
-				if (entry + 1 < slots) asm.storePair64(T0, T0, CELL, offset);
-				else asm.store64(T0, CELL, offset);
-			}
-		} else {
+		takeEnvironment(slots, miss);
+		if (values === undefined) fillEnvironment(slots, Value.undefined);
+		else {
 			storeInCell(0, slots, CAPTURE_SLOTS_OFFSET, values);
 			initializedCapturesEnd = index + slots;
 		}
-		asm.add64Immediate(WORD, WORD, heapType.env);
 		asm.storeRelease64(WORD, CELL, 0);
 		resultBoxed(index, CELL);
 		asm.bind(done);
 		laterAt(miss, () => {
 			call();
+			asm.jump(done);
+		});
+	};
+	/** CELL = a cell for `slots` values that no function owns, WORD = the header that goes in last. */
+	const takeEnvironment = (slots: number, miss: Label) => {
+		takeCell(CAPTURE_SLOTS_OFFSET + slots * 8, miss);
+		asm.storeZero64(CELL, CAPTURE_PARENT_OFFSET);
+		asm.constant64(T0, (BigInt(slots) << 32n) | 0xffff_ffffn);
+		asm.store64(T0, CELL, CAPTURE_COUNT_OFFSET);
+		asm.add64Immediate(WORD, WORD, heapType.env);
+	};
+	const fillEnvironment = (slots: number, value: bigint) => {
+		asm.constant64(T0, value);
+		for (let entry = 0; entry < slots; entry += 2) {
+			const offset = CAPTURE_SLOTS_OFFSET + entry * 8;
+			if (entry + 1 < slots) asm.storePair64(T0, T0, CELL, offset);
+			else asm.store64(T0, CELL, offset);
+		}
+	};
+	/** The context of the variables that a turn of a loop or a class has for itself. */
+	const emitContext = (index: number, a: number, b: number, c: number) => {
+		const slots = literalInt32(ir.operands[b]!) ?? 0;
+		const inline =
+			slots > 0 &&
+			CAPTURE_SLOTS_OFFSET + slots * 8 <= SMALL_CELL_LIMIT &&
+			once?.[index] !== 1;
+		if (!inline) {
+			callRuntime(index, a, b, c);
+			return;
+		}
+		const miss = asm.label();
+		const done = asm.label();
+		takeEnvironment(slots, miss);
+		fillEnvironment(slots, Value.empty);
+		finishCell(OBJECT_CLASS);
+		asm.bind(done);
+		laterAt(miss, () => {
+			callRuntime(index, a, b, c);
 			asm.jump(done);
 		});
 	};
@@ -12042,6 +12073,10 @@ function encode<Relocation>(
 					if (inFrame && name === "iteratorClose") emitIteratorClose(index, a, b, c);
 					else callRuntime(index, a, b, c);
 					if (inFrame) forgetIterable(leftBehind(record, index));
+					return;
+				}
+				if (name === "newContext") {
+					emitContext(index, a, b, c);
 					return;
 				}
 				const read = name === "rawContext" || name === "readContext";

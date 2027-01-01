@@ -25,6 +25,7 @@ import {
 	emitDispatch,
 	emitElementRead,
 	emitFixedHelper,
+	emitObjectHelper,
 	emitNamedHelper,
 	SHARED_BODIES,
 } from "../compiler/shared-code.ts";
@@ -260,6 +261,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	VM_ROOT_FRAME_HEAD_OFFSET: "offsetof(MalVm, root_frame_head)",
 	NATIVE_DIRECT_ARGUMENTS: "MAL_NATIVE_DIRECT_ARGUMENTS",
 	NATIVE_HAS_DIRECT_OFFSET: "offsetof(MalNativeFunctionObject, has_direct)",
+	NATIVE_FORWARDS_OFFSET: "offsetof(MalNativeFunctionObject, forwards)",
 	// Only a pack with realms has one of those before it, which `RealmNativeFunction` counts.
 	NATIVE_DIRECT_OFFSET:
 		"offsetof(MalNativeFunctionObject, trailing) - (MAL_REALMS ? sizeof(void *) : 0)",
@@ -287,6 +289,11 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	LAYOUT_SERVED_OFFSET: "offsetof(MalPocLayout, served)",
 	COPY_STATE_SIZE: "sizeof(MalPocCopyState)",
 	LITERAL_STATE_SIZE: "sizeof(MalPocLiteralState)",
+	LITERAL_ROOM_SLOTS_OFFSET:
+		"offsetof(MalPocLiteralState, room) + offsetof(MalLiteralRoom, slots)",
+	LITERAL_ROOMY_HEADER_OFFSET: "offsetof(MalPocLiteralState, roomy_header)",
+	LITERAL_ROOMY_CURSOR_OFFSET: "offsetof(MalPocLiteralState, roomy_cursor)",
+	LITERAL_ROOMY_SIZE_OFFSET: "offsetof(MalPocLiteralState, roomy_size)",
 	LITERAL_ENTRY_SIZE: "sizeof(MalPocLiteralEntry)",
 	CLOSURE_STATE_SIZE: "sizeof(MalPocClosureState)",
 	SITE_SIZE: "sizeof(MalPocSite)",
@@ -583,6 +590,10 @@ function sharedRows(leavesReads: boolean): ReadonlyArray<string> {
 							emitDispatch(asm, target, {
 								enter: () => asm.continueAtRegister(target.roles.T0),
 								bound: true,
+								callback:
+									target.realms || leavesReads
+										? undefined
+										: "_mal_vm_call_native_declined",
 								runtime: (symbol) => asm.continueAt(symbol),
 							});
 						else {
@@ -603,6 +614,7 @@ function sharedRows(leavesReads: boolean): ReadonlyArray<string> {
 							asm.continueAt(abi.RUNTIME_HALVES[name]);
 						} else if (name === "getFixed")
 							emitFixedHelper(asm, { ...target, leavesReads });
+						else if (name === "object") emitObjectHelper(asm, { ...target, leavesReads });
 						else emitNamedHelper(asm, { ...target, leavesReads }, name);
 					}),
 			),

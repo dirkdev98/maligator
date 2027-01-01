@@ -214,9 +214,9 @@ export function run(mode, n) {
 }));
 
 const privateHits = {
-	loadPrivate: noSlowPath,
+	getNamed: noSlowPath,
 	requirePrivate: noSlowPath,
-	storePrivate: noSlowPath,
+	setNamed: noSlowPath,
 	storeField: noSlowPath,
 };
 const privateMembers: PathRow = {
@@ -246,7 +246,7 @@ export function run(mode, n) {
 		...["hit", "subclass", "wide"].map((mode) => ({ mode, calls: privateHits })),
 		{
 			mode: "foreign",
-			calls: { loadPrivate: afterChange, requirePrivate: afterChange },
+			calls: { getNamed: afterChange, requirePrivate: afterChange },
 		},
 	],
 };
@@ -389,10 +389,19 @@ export function run(mode, n) {
 			{ mode: "miss", calls: { global: everyTime } },
 		],
 	},
-	{
-		name: "private reads, missing brands and proxies",
+	...(
+		[
+			["a class that is made once", "class Box {", "getNamed"],
+			[
+				"a class that can be made again",
+				"let Box; for (const _ of [0]) Box = class {",
+				"loadPrivate",
+			],
+		] as const
+	).map(([of, start, helper]) => ({
+		name: `private reads of ${of}, missing brands and proxies`,
 		source: `
-class Box {
+${start}
   #value = 11;
   probeRead(receiver, n, cut, miss) {
     let total = 0;
@@ -408,8 +417,8 @@ export function run(mode, n) {
   const miss = new Proxy(box, {});
   return box.probeRead(box, n, mode === "miss" ? 0 : mode === "change" ? n / 2 : n, miss);
 }`,
-		runs: guarded("loadPrivate"),
-	},
+		runs: guarded(helper),
+	})),
 	{
 		name: "private methods, missing brands and proxies",
 		source: `
