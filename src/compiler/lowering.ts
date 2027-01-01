@@ -3269,6 +3269,18 @@ function encode<Relocation>(
 	const laterAt = (label: Label, code: () => void) => {
 		deferred.push({ handler, site, label, code, plan: current });
 	};
+	/**
+	 * Emits the operation at `index` as part of another one. What a call saves and shows
+	 * follows from the operation, and the method of a call is only live until that call.
+	 */
+	const emitAt = (index: number, emit: (index: number) => void) => {
+		const own = site;
+		site = index;
+		asm.reserveWordScratch?.(reservesWord(ir, site));
+		emit(index);
+		site = own;
+		asm.reserveWordScratch?.(reservesWord(ir, site));
+	};
 	const emitDeferred = () => {
 		for (let emitted = true; emitted;) {
 			emitted = false;
@@ -13432,7 +13444,7 @@ function encode<Relocation>(
 					});
 					if (checked !== undefined)
 						laterAt(checked.unchecked, () => {
-							checked.texts.forEach(emitText);
+							for (const text of checked.texts) emitAt(text, emitText);
 							asm.jump(loaded);
 						});
 				} else emitCall();

@@ -169,6 +169,21 @@ for (const [name, change] of Object.entries(changes))
 			show(() => addWhile([1, 2], change)),
 		);
 
+// A literal whose first use is with something else than a plain Array is made right between
+// the method that the read found and the call.
+const firstTexts = {
+	loud: (list) => [list.push("to loud"), list],
+	object: (list) => [list.push("to an object"), list],
+	stack: (list) => [list.push("to a stack").length, list],
+	ownMethods: (list) => [list.push("to its own method"), list],
+	bytes: (list) => [list.push("to bytes"), list],
+};
+for (const [name, use] of Object.entries(firstTexts))
+	console.log(
+		name,
+		show(() => use(kinds[name]())),
+	);
+
 const grown = [];
 for (let i = 0; i < 5000; i++) grown.push(i % 3 === 0 ? { i } : i);
 let objects = 0;
