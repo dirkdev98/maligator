@@ -618,7 +618,11 @@ export function emitObjectHelper(
 		asm.load32(LOADED, state, LITERAL_ROOMY_SIZE_OFFSET);
 		asm.multiplyAdd64(cell, ROW, cell, LOADED);
 		asm.add64(LOADED, cell, LOADED);
-		asm.add64Immediate(ROW, cell, OBJECT_PROTOTYPE_OFFSET);
+		// The prototype and the fields fill what comes before these pairs.
+		asm.add64Immediate(ROW, count, 1);
+		asm.shiftRight64(ROW, ROW, 1);
+		asm.add64Shifted(ROW, cell, ROW, 4);
+		asm.add64Immediate(ROW, ROW, OBJECT_PROTOTYPE_OFFSET);
 		asm.clearPairs(ROW, LOADED);
 		loadFromVm("load32", freshMark);
 		asm.add64(T0, T0, LOADED);
@@ -630,17 +634,24 @@ export function emitObjectHelper(
 		asm.load64(ROW, state, 0);
 		asm.storePair64(ROW, LOADED, cell, OBJECT_SHAPE_OFFSET);
 
+		const even = asm.label();
 		const filled = asm.label();
 		const more = asm.label();
 		const end = state;
 		asm.add64Immediate(ROW, cell, OBJECT_COMPACT_FIELDS_OFFSET);
 		asm.add64Shifted(end, values, count, 3);
-		asm.branch64("hs", values, end, asm.near(filled));
-		asm.bind(more);
+		asm.branchBit(count, 0, false, asm.near(even));
 		asm.load64(LOADED, values, 0);
 		asm.store64(LOADED, ROW, 0);
 		asm.add64Immediate(values, values, KEY_SIZE);
 		asm.add64Immediate(ROW, ROW, KEY_SIZE);
+		asm.bind(even);
+		asm.branch64("hs", values, end, asm.near(filled));
+		asm.bind(more);
+		asm.loadPair64(LOADED, TAG, values, 0);
+		asm.storePair64(LOADED, TAG, ROW, 0);
+		asm.add64Immediate(values, values, 2 * KEY_SIZE);
+		asm.add64Immediate(ROW, ROW, 2 * KEY_SIZE);
 		asm.branch64("lo", values, end, asm.near(more));
 		asm.bind(filled);
 		asm.storeRelease64(T0, cell, 0);
