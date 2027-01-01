@@ -5421,8 +5421,16 @@ static bool mal_builtin_array_moves_freely(MalVm *vm, MalValue value) {
 
 MAL_DEFINE_NATIVE_LEAF(mal_builtin_array_shift_direct_entry, 0, mal_builtin_array_moves_freely(vm, receiver))
 MAL_DEFINE_NATIVE_LEAF(mal_builtin_array_unshift_direct_entry, 0, mal_builtin_array_moves_freely(vm, receiver))
-MAL_DEFINE_NATIVE_LEAF(mal_builtin_array_constructor_direct_entry, 0,
-    count != ~1 || !mal_ops_is_number(first) || (mal_value_is_int32(first) && mal_value_to_i32(first) >= 0))
+static MAL_COMPILED_CALL MalValue mal_builtin_array_constructor_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count > ~0) MAL_NATIVE_DECLINE();
+    if (count == ~1 && mal_ops_is_number(first)) {
+        if (!mal_value_is_int32(first) || mal_value_to_i32(first) < 0) MAL_NATIVE_DECLINE();
+        return mal_value_from_array_object(mal_array_object_new_with_length(&vm->heap,
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), (u32) mal_value_to_i32(first)));
+    }
+    MAL_COMPILED_TAIL_RETURN(vm, mal_vm_call_native_leaf(
+        receiver, count, first, second, env, callee, entry_state, vm));
+}
 
 #define MAL_ARRAY_CONSTRUCTOR_MEMBERS(X) \
     X(array_constructor_isArray, "isArray", 1, mal_builtin_array_is_array, \

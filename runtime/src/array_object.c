@@ -834,8 +834,16 @@ MalArrayObject *mal_array_object_new_from_values_slow(
 MalArrayObject *mal_array_object_new_reserved(
     MalHeap *heap, MalObject *prototype, u32 capacity
 ) {
-    MalArrayObject *array = mal_array_object_new_inline(
-        heap, prototype, mal_array_object_inline_capacity_for(capacity));
+    const u32 inline_capacity = mal_array_object_inline_capacity_for(capacity);
+#if !MAL_PERF_STATS
+    if (capacity != 0 && inline_capacity != 0) {
+        MalArrayObject *held = mal_array_object_new_inline_values(heap, prototype, 0, inline_capacity, nullptr);
+        held->elements = mal_array_object_inline_elements(held);
+        held->capacity = inline_capacity;
+        return held;
+    }
+#endif
+    MalArrayObject *array = mal_array_object_new_inline(heap, prototype, inline_capacity);
     if (capacity > 0 && !mal_array_object_fresh_dense_reserve_exact(array, capacity)) abort();
     return array;
 }

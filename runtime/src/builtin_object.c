@@ -2142,9 +2142,29 @@ static MalValue mal_builtin_object_create(MalVm *vm, MalValue this_value, const 
     return result;
 }
 
-MAL_DEFINE_NATIVE_DIRECT(mal_object_direct_create, mal_builtin_object_create, 1,
-    (mal_value_is_object(first) || mal_value_is_null(first)) &&
-    (count == ~1 || mal_value_is_undefined(second)))
+static MAL_COMPILED_CALL MalValue mal_object_direct_create(MAL_NATIVE_DIRECT_PARAMETERS) {
+    const bool inherits = mal_value_is_object(first);
+    if (count > ~1 || !(inherits || mal_value_is_null(first)) ||
+        (count != ~1 && !mal_value_is_undefined(second))) MAL_NATIVE_DECLINE();
+    MalObject *prototype = inherits ? mal_value_to_object(first) : nullptr;
+    MalObject *object = vm->heap.fail_next_cell_allocation ? nullptr : (MalObject *) mal_heap_cell_take(
+        &vm->heap, sizeof(MalObject) + sizeof(void *) + sizeof(MalValue) * MAL_OBJECT_FIRST_GROWTH_SLOTS,
+        MAL_HEAP_OBJECT);
+    if (__builtin_expect(object == nullptr, 0)) {
+        return mal_value_from_ordinary_object(
+            mal_object_new_reserved(&vm->heap, prototype, MAL_OBJECT_FIRST_GROWTH_SLOTS));
+    }
+    mal_heap_copy_payload(object, &(MalObject) {
+        .extensible = true,
+        .storage_kind = MAL_OBJECT_COMPACT,
+        .slot_capacity = MAL_OBJECT_FIRST_GROWTH_SLOTS,
+        .shape_word = mal_object_shape_word(mal_shape_root(&vm->heap), MAL_OBJECT_COMPACT),
+    }, sizeof(MalObject));
+    memcpy(object + 1, &prototype, sizeof(prototype));
+    if (inherits && __builtin_expect(!prototype->is_prototype, 0)) mal_object_mark_as_prototype(prototype);
+    vm->isolate->object_slot_coallocations++;
+    return mal_value_from_ordinary_object(object);
+}
 
 static MalValue mal_builtin_object_get_prototype_of(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
@@ -3410,9 +3430,22 @@ static bool mal_object_integrity_in_place(MalValue value) {
     return mal_value_is_heap_type(value, MAL_HEAP_OBJECT) || mal_value_is_array_object(value);
 }
 
-MAL_DEFINE_NATIVE_LEAF(mal_object_direct_freeze, 1, mal_object_integrity_in_place(first))
-MAL_DEFINE_NATIVE_LEAF(mal_object_direct_is_frozen, 1,
-    !mal_value_is_object(first) || mal_object_integrity_in_place(first))
+static MAL_COMPILED_CALL MalValue mal_object_direct_freeze(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count > ~1) MAL_NATIVE_DECLINE();
+    if (mal_value_is_object(first)) {
+        if (!mal_object_integrity_in_place(first)) MAL_NATIVE_DECLINE();
+        mal_object_set_integrity_level(mal_value_to_object(first), true);
+    }
+    return first;
+}
+
+static MAL_COMPILED_CALL MalValue mal_object_direct_is_frozen(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count > ~1) MAL_NATIVE_DECLINE();
+    if (!mal_value_is_object(first)) return MAL_VALUE_TRUE;
+    if (!mal_object_integrity_in_place(first)) MAL_NATIVE_DECLINE();
+    const MalObject *object = mal_value_to_object(first);
+    return mal_value_new_boolean(!object->extensible && mal_builtin_object_storage_has_integrity(object, true));
+}
 
 // The names that a layout has listed before, without a name that only the object has.
 static bool mal_object_keys_listed(MalValue value) {
