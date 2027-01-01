@@ -244,7 +244,7 @@ function planLoop(
 				const test = users[at]!;
 				if (ir.op[test] !== Op.IsCallee) continue;
 				if (first < 0) methods.set(read, (first = test));
-				if (ir.a[test] === ir.a[first]) known.add(test);
+				if (ir.a[test] === ir.a[first] && ir.c[test] === ir.c[first]) known.add(test);
 			}
 		}
 
@@ -654,6 +654,7 @@ class HeldLoop extends GraphWriter {
 				ir.op[object] === Op.This ? THIS : holder === undefined ? object : `f${holder}`,
 				ir.b[read],
 				ir.a[test],
+				ir.c[test],
 			].join();
 			let method = asked.get(key);
 			if (method === undefined) {
