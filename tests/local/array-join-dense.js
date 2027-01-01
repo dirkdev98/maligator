@@ -17,6 +17,7 @@ const lists = {
 	sole: ["sole"],
 	soleAmongEmpty: ["", null, "sole", undefined],
 	strings: ["a", "seventeen units!!", "", "sixteen units 16"],
+	compact: Array.from({ length: 15 }, (_, index) => (index % 2 ? "é" : "a").repeat(16)),
 	numbers: [0, -1, 2147483647, -2147483648, 10, 100],
 	mixed: ["beta", 2, true, false, null, undefined, "x"],
 	doubles: [1.5, -0, NaN, 1e21],

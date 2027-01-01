@@ -2775,7 +2775,8 @@ static MalString *mal_builtin_array_try_join_short(
     if (count > limit || separator_length > MAL_STRING_INLINE_LATIN1_CODE_UNITS ||
         (between == nullptr && separator_length != 0))
         return nullptr;
-    // A separator may end this far past the limit before the part after it is checked.
+    // A separator is checked with its next part. The same padding lets an inline
+    // part copy its full payload without writing past the gather.
     u8 text[MAL_STRING_CELL_LATIN1_CODE_UNITS + MAL_STRING_INLINE_LATIN1_CODE_UNITS];
     usize length = 0;
     MalString *sole_part = nullptr;
@@ -2792,12 +2793,17 @@ static MalString *mal_builtin_array_try_join_short(
             usize part_length = part->length;
             if (length + part_length > limit) return nullptr;
             if (part_length == 0) continue;
-            const u8 *units = mal_string_contiguous_latin1(part);
-            if (units == nullptr) return nullptr;
             if (length == 0) sole_part = part;
-            if (part_length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS)
-                mal_string_copy_inline_latin1(text + length, units, part_length);
-            else memcpy(text + length, units, part_length);
+            if (part->storage == MAL_STRING_STORAGE_INLINE && part->latin1 &&
+                    part_length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS) {
+                memcpy(text + length, mal_string_inline_latin1(part), MAL_STRING_INLINE_LATIN1_CODE_UNITS);
+            } else {
+                const u8 *units = mal_string_contiguous_latin1(part);
+                if (units == nullptr) return nullptr;
+                if (part_length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS)
+                    mal_string_copy_inline_latin1(text + length, units, part_length);
+                else memcpy(text + length, units, part_length);
+            }
             length += part_length;
         } else if (mal_value_is_int32(element)) {
             i32 integer = mal_value_to_i32(element);
