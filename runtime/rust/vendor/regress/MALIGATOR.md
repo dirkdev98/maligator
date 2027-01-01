@@ -71,8 +71,7 @@ intervals before inversion so a plan can build its own character tests.
 A search borrows empty stack, loop and capture-state capacity from a caller-owned
 scratch object and returns it when it ends. Rebinding clears every initialized
 subject position before changing its lifetime. The runtime bounds retained
-capacity separately for byte and UTF-16 execution and accounts it to the owning
-VM. A search writes the offsets of its match and groups into slots the caller owns,
+capacity and accounts it to the owning VM. A search writes the offsets of its match and groups into slots the caller owns,
 so it allocates nothing for a result. The iterators in `api.rs` still return owned
 matches.
 
@@ -104,9 +103,7 @@ A pattern such as `([^/]*?)\.js$` fails on most inputs only after it tried every
 When every match has to end with the same ASCII characters at the end of the input, the
 compiled pattern keeps them, and an input that ends differently is refused before the
 search. An optional part, an alternative or a set of characters ends that suffix, and `$`
-under the `m` flag gives none. `Regex::rejects_terminal_latin1` and
-`Regex::rejects_terminal_utf16` implement that check for the engine's ASCII and
-wide searches.
+under the `m` flag gives none. `Regex::rejects_terminal_utf16` implements that check.
 
 # Duplicate named groups
 

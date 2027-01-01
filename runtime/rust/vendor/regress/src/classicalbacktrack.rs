@@ -116,32 +116,6 @@ impl<Position: PositionType> Scratch<Position> {
     }
 }
 
-/// Empty allocation capacity that can be rebound to an independent byte subject.
-#[derive(Debug, Default)]
-pub struct AsciiScratch(Scratch<crate::position::DefPosition<'static>>);
-impl AsciiScratch {
-    pub fn retained_bytes(&self) -> usize {
-        self.0.retained_bytes()
-    }
-    pub(crate) fn bind<'t>(self) -> Scratch<crate::position::DefPosition<'t>> {
-        self.0
-    }
-    pub(crate) fn from_bound<'t>(
-        mut state: Scratch<crate::position::DefPosition<'t>>,
-        maximum: usize,
-    ) -> Self {
-        state.clear_and_limit(maximum);
-        debug_assert!(state.bts.is_empty() && state.loops.is_empty() && state.groups.is_empty());
-        // All initialized positions are gone; only allocation capacity crosses this lifetime boundary.
-        Self(unsafe {
-            core::mem::transmute::<
-                Scratch<crate::position::DefPosition<'t>>,
-                Scratch<crate::position::DefPosition<'static>>,
-            >(state)
-        })
-    }
-}
-
 /// Empty allocation capacity shared by code-unit and Unicode UTF-16 execution.
 #[cfg(feature = "utf16")]
 #[derive(Debug, Default)]

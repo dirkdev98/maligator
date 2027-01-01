@@ -1,6 +1,4 @@
-use super::{
-    code_point_complement, code_point_intersection, code_point_ranges, FastClass, SubjectUnit,
-};
+use super::{code_point_complement, code_point_intersection, code_point_ranges, FastClass};
 use alloc::{boxed::Box, vec, vec::Vec};
 use regress::ir::{AnchorType, Node, Quantifier};
 
@@ -86,39 +84,32 @@ impl ScalarRun {
         ))
     }
 
-    pub(super) fn find<U: SubjectUnit>(
+    pub(super) fn find(
         &self,
-        subject: &[U],
+        subject: &[u16],
         start: usize,
         single: bool,
     ) -> Option<(usize, usize)> {
         let mut position = start;
         loop {
-            let (end, count) = if U::LATIN1 {
-                let span = &subject[position..subject.len().min(position.saturating_add(self.max))];
-                let count = U::run_length(&self.units, span);
-                (position + count, count)
-            } else {
-                let mut end = position;
-                let mut count = 0;
-                while end < subject.len() && count < self.max {
-                    let (point, width) = scalar_at(subject, end);
-                    let member = if let Ok(unit) = u16::try_from(point) {
-                        self.units.contains(unit)
-                    } else {
-                        let range = self.astral.partition_point(|&(_, last)| last < point);
-                        self.astral
-                            .get(range)
-                            .is_some_and(|&(first, _)| first <= point)
-                    };
-                    if !member {
-                        break;
-                    }
-                    end += width;
-                    count += 1;
+            let mut end = position;
+            let mut count = 0;
+            while end < subject.len() && count < self.max {
+                let (point, width) = scalar_at(subject, end);
+                let member = if let Ok(unit) = u16::try_from(point) {
+                    self.units.contains(unit)
+                } else {
+                    let range = self.astral.partition_point(|&(_, last)| last < point);
+                    self.astral
+                        .get(range)
+                        .is_some_and(|&(first, _)| first <= point)
+                };
+                if !member {
+                    break;
                 }
-                (end, count)
-            };
+                end += width;
+                count += 1;
+            }
             if count >= self.min && (!self.anchored_end || end == subject.len()) {
                 return Some((position, end));
             }
@@ -128,18 +119,13 @@ impl ScalarRun {
             // A failed run stopped before its minimum. No later start inside the
             // same run can have more members, so skip the entire run and its stopper.
             position = end + scalar_at(subject, end).1;
-            if U::LATIN1 {
-                position += U::find_member(&self.units, &subject[position..])?;
-            }
         }
     }
 }
 
-pub(super) fn scalar_at<U: SubjectUnit>(subject: &[U], at: usize) -> (u32, usize) {
-    let lead = subject[at].code_unit();
-    if let (0xd800..=0xdbff, Some(trail @ 0xdc00..=0xdfff)) =
-        (lead, subject.get(at + 1).map(|unit| unit.code_unit()))
-    {
+pub(super) fn scalar_at(subject: &[u16], at: usize) -> (u32, usize) {
+    let lead = subject[at];
+    if let (0xd800..=0xdbff, Some(trail @ 0xdc00..=0xdfff)) = (lead, subject.get(at + 1).copied()) {
         (
             0x10000 + ((u32::from(lead) - 0xd800) << 10) + (u32::from(trail) - 0xdc00),
             2,

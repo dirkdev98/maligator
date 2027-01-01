@@ -147,9 +147,10 @@ if (
 ) {
 	throw new Error("broken string case conversion");
 }
-const regexpProbe = /\bstats/;
+// Only the general engine folds the case of a back-reference, and it reads UTF-16.
+const regexpProbe = /(t)a\1/i;
 if (!regexpProbe.test(consProbe) || !regexpProbe.test(consProbe)) {
-	throw new Error("broken regexp ASCII execution cache");
+	throw new Error("broken regexp subject cache");
 }
 const fastRegexpMatch = /value=([0-9]+)/.exec("prefix value=42 suffix");
 if (fastRegexpMatch[0] !== "value=42" || fastRegexpMatch[1] !== "42") {

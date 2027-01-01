@@ -124,11 +124,10 @@ describe("opt-in performance statistics", () => {
 		const regexp = reportLine(result.stderr, "[perf-regexp-stats]");
 		expect(field(regexp, "exec_calls")).toBeGreaterThan(0);
 		expect(field(regexp, "fast_exec_calls")).toBeGreaterThan(0);
-		expect(field(regexp, "ascii_exec_calls")).toBeGreaterThan(0);
-		expect(field(regexp, "ascii_cache_fills")).toBeGreaterThan(0);
-		expect(field(regexp, "ascii_cache_hits")).toBeGreaterThan(0);
+		expect(field(regexp, "general_exec_calls")).toBeGreaterThan(0);
+		expect(field(regexp, "subject_cache_fills")).toBeGreaterThan(0);
+		expect(field(regexp, "subject_cache_hits")).toBeGreaterThan(0);
 		expect(field(regexp, "latin1_exec_calls")).toBe(field(regexp, "exec_calls"));
-		expect(field(regexp, "utf16_exec_calls")).toBe(0);
 
 		const stringAllocations = reportLine(result.stderr, "[perf-string-allocation-stats]");
 		expect(

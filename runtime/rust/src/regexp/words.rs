@@ -1,154 +1,193 @@
-use super::{FastBytePrefix, FastNode, FastPrefixUnit, SubjectUnit, FAST_PREFIX_LIMIT};
+use super::units::unit_of;
 use alloc::{boxed::Box, vec::Vec};
+use regress::ir::{AnchorType, Node, Quantifier};
 
-const MAX_UNITS: usize = 2 * FAST_PREFIX_LIMIT;
+const PART: usize = 8;
+const MAX_LENGTH: usize = 2 * PART;
 const MAX_WORDS: usize = 64;
 
+/// The words that a pattern such as `^(?:get|post)$` lists. Every one of them ends at the same
+/// place and sets no captures, so choosing by length and one byte can't change the match.
 #[derive(Debug)]
-pub(super) struct FastWords {
+pub(super) struct Words {
     lengths: Box<[WordLength]>,
-    words: Box<[[FastBytePrefix; 2]]>,
+    words: Box<[[Part; 2]]>,
 }
 
-/// The selected unit's low nibble indexes a range of packed comparisons. A case
-/// fold always changes bit 5, so both forms of a word take the same branch.
+/// The low nibble of one byte gives a range of words to compare with.
 #[derive(Debug)]
 struct WordLength {
-    unit: u8,
+    at: u8,
     ends: [u8; 17],
 }
 
-fn nibble(word: &[FastPrefixUnit], unit: usize) -> usize {
-    word.get(unit).map_or(0, |item| (item.unit & 15) as usize)
+/// A byte `b` is the letter when `b | fold == byte`. The fold is 0, or 0x20 for a letter in both
+/// cases, so a letter has one low nibble.
+#[derive(Clone, Copy, Default)]
+struct Letter {
+    byte: u8,
+    fold: u8,
 }
 
-impl FastWords {
-    pub(super) fn compile(nodes: &[FastNode]) -> Option<Self> {
-        let (alternatives, empty) = match nodes {
-            [FastNode::Alternation { alternatives }, FastNode::End] => (alternatives, false),
-            [FastNode::Group {
-                body,
-                optional: true,
-                ..
-            }, FastNode::End] => match body.as_ref() {
-                [FastNode::Alternation { alternatives }] => (alternatives, true),
-                _ => return None,
-            },
-            _ => return None,
+/// Up to eight bytes to compare at once. The mask leaves out the folds.
+#[derive(Debug, Clone, Copy, Default)]
+struct Part {
+    mask: u64,
+    expected: u64,
+}
+
+impl Part {
+    fn new(letters: &[Letter]) -> Self {
+        let mut part = Self::default();
+        for (at, letter) in letters.iter().enumerate() {
+            part.mask |= u64::from(!letter.fold) << (8 * at);
+            part.expected |= u64::from(letter.byte & !letter.fold) << (8 * at);
+        }
+        part
+    }
+}
+
+fn letter(node: &Node) -> Option<Letter> {
+    let set = unit_of(node)?;
+    let first = set.bytes().next()?;
+    let last = set.bytes().last()?;
+    match set.bytes().count() {
+        1 => Some(Letter {
+            byte: first,
+            fold: 0,
+        }),
+        2 if first | 0x20 == last => Some(Letter {
+            byte: last,
+            fold: 0x20,
+        }),
+        _ => None,
+    }
+}
+
+fn word(node: &Node) -> Option<Vec<Letter>> {
+    match node {
+        Node::Empty => Some(Vec::new()),
+        Node::Cat(nodes) if nodes.len() <= MAX_LENGTH => nodes.iter().map(letter).collect(),
+        Node::Cat(_) => None,
+        _ => letter(node).map(|letter| [letter].into()),
+    }
+}
+
+impl Words {
+    pub(super) fn compile(syntax: &Node) -> Option<Self> {
+        let Node::Cat(root) = syntax else { return None };
+        let [Node::Cat(nodes), Node::Goal] = root.as_slice() else {
+            return None;
         };
-        if alternatives.len() + usize::from(empty) > MAX_WORDS {
+        let [Node::Anchor {
+            anchor_type: AnchorType::StartOfLine,
+            multiline: false,
+        }, body, Node::Anchor {
+            anchor_type: AnchorType::EndOfLine,
+            multiline: false,
+        }] = nodes.as_slice()
+        else {
+            return None;
+        };
+        let mut words = Vec::new();
+        let mut rest = match body {
+            Node::Loop {
+                loopee,
+                quant:
+                    Quantifier {
+                        min: 0,
+                        max: Some(1),
+                        ..
+                    },
+                enclosed_groups,
+            } if enclosed_groups.is_empty() => {
+                words.push(Vec::new());
+                loopee.as_ref()
+            }
+            _ => body,
+        };
+        if !matches!(rest, Node::Alt(..)) {
             return None;
         }
-        let mut words = Vec::with_capacity(alternatives.len() + usize::from(empty));
-        let blank = FastPrefixUnit { unit: 0, fold: 0 };
-        if empty {
-            words.push((0, [blank; MAX_UNITS]));
+        while let Node::Alt(first, others) = rest {
+            words.push(word(first)?);
+            rest = others;
         }
-        let mut longest = 0;
-        for alternative in alternatives.iter() {
-            let mut word = [blank; MAX_UNITS];
-            let mut len = 0;
-            for node in alternative.body.iter() {
-                match node {
-                    FastNode::Literal(units) => {
-                        let end = len + units.len();
-                        for (out, &unit) in word.get_mut(len..end)?.iter_mut().zip(units.iter()) {
-                            u8::try_from(unit).ok()?;
-                            *out = FastPrefixUnit { unit, fold: 0 };
-                        }
-                        len = end;
-                    }
-                    FastNode::Repeat {
-                        class,
-                        min: 1,
-                        max: 1,
-                        ..
-                    } => {
-                        *word.get_mut(len)? = FastPrefixUnit::of_class(class)?;
-                        len += 1;
-                    }
-                    _ => return None,
-                }
-            }
-            words.push((len, word));
-            longest = longest.max(len);
-        }
+        words.push(word(rest)?);
+        (words.len() <= MAX_WORDS).then(|| Self::new(&words))
+    }
+
+    fn new(words: &[Vec<Letter>]) -> Self {
+        let longest = words.iter().map(Vec::len).max().unwrap_or(0);
+        let nibble = |word: &[Letter], at: usize| {
+            word.get(at)
+                .map_or(0, |letter| usize::from(letter.byte & 15))
+        };
         let mut lengths = Vec::with_capacity(longest + 1);
-        let mut packed = Vec::with_capacity(words.len());
-        for len in 0..=longest {
-            let mut used = [0u16; MAX_UNITS];
-            for (_, word) in words.iter().filter(|(width, _)| *width == len) {
-                for (unit, mask) in used[..len].iter_mut().enumerate() {
-                    *mask |= 1 << nibble(word, unit);
-                }
-            }
-            let unit = used[..len]
+        let mut parts = Vec::with_capacity(words.len());
+        for length in 0..=longest {
+            let mut these: Vec<&[Letter]> = words
                 .iter()
-                .enumerate()
-                .max_by_key(|(_, mask)| mask.count_ones())
-                .map_or(0, |(unit, _)| unit);
-            let same_width = || words.iter().filter(|(width, _)| *width == len);
-            let mut ends = [0; 17];
-            ends[0] = packed.len() as u8;
-            for (_, word) in same_width() {
-                ends[nibble(word, unit) + 1] += 1;
-            }
-            for index in 1..ends.len() {
-                ends[index] += ends[index - 1];
-            }
-            let mut next = ends;
-            packed.resize(
-                usize::from(next[16]),
-                [FastBytePrefix::default(), FastBytePrefix::default()],
-            );
-            for (_, word) in same_width() {
-                let slot = &mut next[nibble(word, unit)];
-                let (head, tail) = word[..len].split_at(len.min(FAST_PREFIX_LIMIT));
-                packed[usize::from(*slot)] = [FastBytePrefix::new(head), FastBytePrefix::new(tail)];
-                *slot += 1;
-            }
-            lengths.push(WordLength {
-                unit: unit as u8,
-                ends,
+                .map(Vec::as_slice)
+                .filter(|word| word.len() == length)
+                .collect();
+            let spread = |&at: &usize| {
+                let used = these
+                    .iter()
+                    .fold(0u16, |used, word| used | 1 << nibble(word, at));
+                used.count_ones()
+            };
+            let at = (0..length).max_by_key(spread).unwrap_or(0);
+            these.sort_by_key(|word| nibble(word, at));
+            let ends = core::array::from_fn(|end| {
+                let before = these.iter().filter(|word| nibble(word, at) < end).count();
+                (parts.len() + before) as u8
             });
+            parts.extend(these.iter().map(|word| {
+                let (head, tail) = word.split_at(length.min(PART));
+                [Part::new(head), Part::new(tail)]
+            }));
+            lengths.push(WordLength { at: at as u8, ends });
         }
-        Some(Self {
+        Self {
             lengths: lengths.into(),
-            words: packed.into(),
-        })
+            words: parts.into(),
+        }
     }
 
     #[inline]
-    pub(super) fn matches<U: SubjectUnit>(&self, subject: &[U]) -> bool {
-        let Some(length) = self.lengths.get(subject.len()) else {
+    pub(super) fn lists(&self, text: &[u8]) -> bool {
+        let Some(length) = self.lengths.get(text.len()) else {
             return false;
         };
-        let nibble = subject
-            .get(usize::from(length.unit))
-            .map_or(0, |unit| (unit.code_unit() & 15) as usize);
-        let candidates =
-            &self.words[usize::from(length.ends[nibble])..usize::from(length.ends[nibble + 1])];
-        if candidates.is_empty() {
+        let nibble = text
+            .get(usize::from(length.at))
+            .map_or(0, |byte| usize::from(byte & 15));
+        let (from, to) = (length.ends[nibble].into(), length.ends[nibble + 1].into());
+        if from == to {
             return false;
         }
-        let (head, tail) = subject.split_at(subject.len().min(FAST_PREFIX_LIMIT));
-        let (Some(head), Some(tail)) = (pack(head), pack(tail)) else {
-            return false;
-        };
-        candidates.iter().any(|[first, last]| {
+        let (head, tail) = text.split_at(text.len().min(PART));
+        let (head, tail) = (pack(head), pack(tail));
+        self.words[from..to].iter().any(|[first, last]| {
             head & first.mask == first.expected && tail & last.mask == last.expected
         })
     }
 }
 
+/// At most eight bytes as a number.
 #[inline(always)]
-fn pack<U: SubjectUnit>(units: &[U]) -> Option<u64> {
-    if let Some(word) = U::prefix_word(units) {
-        return Some(word);
+fn pack(bytes: &[u8]) -> u64 {
+    if let Some(all) = bytes.first_chunk::<8>() {
+        return u64::from_le_bytes(*all);
     }
-    let mut bytes = [0; FAST_PREFIX_LIMIT];
-    for (byte, unit) in bytes.iter_mut().zip(units) {
-        *byte = u8::try_from(unit.code_unit()).ok()?;
+    // Four to seven bytes are two reads that overlap.
+    if let (Some(head), Some(tail)) = (bytes.first_chunk::<4>(), bytes.last_chunk::<4>()) {
+        let tail = u64::from(u32::from_le_bytes(*tail)) << (8 * (bytes.len() - 4));
+        return u64::from(u32::from_le_bytes(*head)) | tail;
     }
-    Some(u64::from_le_bytes(bytes))
+    bytes
+        .iter()
+        .rev()
+        .fold(0, |word, &byte| word << 8 | u64::from(byte))
 }

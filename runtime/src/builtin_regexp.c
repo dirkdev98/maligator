@@ -109,6 +109,8 @@ enum {
     REGEXP_COLLECTION_PATTERN = 128,
     REGEXP_COLLECTION_SUBJECT = 64,
     REGEXP_COLLECTION_SLOTS = 256,
+    // Matches from which a copy costs less than finding them again.
+    REGEXP_COLLECTION_MATCHES = 4,
 };
 
 // A formatter matches one pattern against the same format string in every call, and the
@@ -1201,10 +1203,8 @@ static __attribute__((noinline)) int32_t regexp_matcher_exec_general(
     const MalRegExpEngine *engine = mal_regexp_require_engine();
     int32_t ngroups;
     if (subject.latin1) {
-        bool dependent = s->storage == MAL_STRING_STORAGE_DEPENDENT;
         ngroups = engine->exec_latin1(
             matcher, subject.latin1_units, length, start, s,
-            dependent ? s->parent : s, dependent ? s->slice_offset : 0,
             vm->heap.identity, vm->heap.epoch, caps, caps_cap, &execution_flags);
     } else {
         ngroups = engine->exec_utf16(
@@ -1218,18 +1218,10 @@ static __attribute__((noinline)) int32_t regexp_matcher_exec_general(
     }
     MAL_PERF_COUNT(regexp_exec_calls);
     if ((execution_flags & MAL_REGEXP_EXEC_LATIN1) != 0) MAL_PERF_COUNT(regexp_latin1_exec_calls);
-    if ((execution_flags & MAL_REGEXP_EXEC_FAST) != 0) {
-        MAL_PERF_COUNT(regexp_fast_exec_calls);
-    } else if ((execution_flags & MAL_REGEXP_EXEC_ASCII) != 0) {
-        MAL_PERF_COUNT(regexp_ascii_exec_calls);
-        if ((execution_flags & MAL_REGEXP_EXEC_CACHE_HIT) != 0) {
-            MAL_PERF_COUNT(regexp_ascii_cache_hits);
-        } else if ((execution_flags & MAL_REGEXP_EXEC_CACHE_FILL) != 0) {
-            MAL_PERF_COUNT(regexp_ascii_cache_fills);
-        }
-    } else {
-        MAL_PERF_COUNT(regexp_utf16_exec_calls);
-    }
+    if ((execution_flags & MAL_REGEXP_EXEC_FAST) != 0) MAL_PERF_COUNT(regexp_fast_exec_calls);
+    else MAL_PERF_COUNT(regexp_general_exec_calls);
+    if ((execution_flags & MAL_REGEXP_EXEC_CACHE_HIT) != 0) MAL_PERF_COUNT(regexp_subject_cache_hits);
+    if ((execution_flags & MAL_REGEXP_EXEC_CACHE_FILL) != 0) MAL_PERF_COUNT(regexp_subject_cache_fills);
     if (ngroups < 0) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "regular expression execution failed");
     }
@@ -2371,8 +2363,6 @@ static bool regexp_canonical_collect_global(
     MalVm *vm, MalRegExpObject *re, MalValue rx, MalString *s, RegexpMatchOffsets *offsets
 ) {
     if (!regexp_set_last_index(vm, rx, 0)) return false;
-    int collected = regexp_collect_fast(vm, re, s, offsets);
-    if (collected != 0) return collected > 0;
     MalStringSegment pattern, subject;
     bool cacheable = re->source->length <= REGEXP_COLLECTION_PATTERN &&
         s->length <= REGEXP_COLLECTION_SUBJECT &&
@@ -2380,11 +2370,17 @@ static bool regexp_canonical_collect_global(
         mal_string_try_get_segment(s, 0, s->length, &subject) && subject.latin1;
     RegexpLegacyState *state = regexp_legacy_state(vm);
     if (cacheable && regexp_collection_cached(state, re->flag_bits, pattern, subject, offsets)) {
-        if (offsets->count > 0) {
-            regexp_legacy_update(vm, s,
-                offsets->pairs + offsets->count - 2 * (usize) offsets->groups, offsets->groups);
-        }
+        regexp_legacy_update(vm, s,
+            offsets->pairs + offsets->count - 2 * (usize) offsets->groups, offsets->groups);
         return true;
+    }
+    int collected = regexp_collect_fast(vm, re, s, offsets);
+    if (collected != 0) {
+        if (cacheable && collected > 0 &&
+            offsets->count >= 2 * REGEXP_COLLECTION_MATCHES * (usize) offsets->groups) {
+            regexp_remember_collection(state, re->flag_bits, pattern, subject, offsets);
+        }
+        return collected > 0;
     }
     bool sticky = (re->flag_bits & MAL_REGEXP_JS_STICKY) != 0;
     bool full_unicode = (re->flag_bits & (MAL_REGEXP_JS_UNICODE | MAL_REGEXP_JS_UNICODE_SETS)) != 0;
@@ -2424,7 +2420,6 @@ static bool regexp_canonical_collect_global(
         regexp_legacy_update(
             vm, s, offsets->pairs + offsets->count - 2 * (usize) offsets->groups, offsets->groups);
     }
-    if (ok && cacheable) regexp_remember_collection(state, re->flag_bits, pattern, subject, offsets);
     free(wide_caps);
     return ok;
 }

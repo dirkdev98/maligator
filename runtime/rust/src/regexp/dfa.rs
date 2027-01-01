@@ -1,5 +1,4 @@
 use super::scalar::{scalar_at, scalar_set};
-use super::SubjectUnit;
 use alloc::{boxed::Box, vec, vec::Vec};
 use regress::ir::{AnchorType, Node};
 
@@ -31,8 +30,6 @@ struct Builder {
     instructions: Vec<Nfa>,
     classes: Vec<Ranges>,
     assertions: usize,
-    latin1_filter: bool,
-    relaxed: bool,
 }
 
 impl Builder {
@@ -45,13 +42,7 @@ impl Builder {
         Some(at as u8)
     }
 
-    fn class(&mut self, mut ranges: Ranges) -> Option<u8> {
-        if self.latin1_filter {
-            ranges.retain(|&(first, _)| first <= 255);
-            for (_, last) in &mut ranges {
-                *last = (*last).min(255);
-            }
-        }
+    fn class(&mut self, ranges: Ranges) -> Option<u8> {
         if ranges.len() >= MAX_SYMBOLS {
             return None;
         }
@@ -78,21 +69,11 @@ impl Builder {
                 let right = self.lower(right, next, depth + 1)?;
                 self.add(Nfa::Fork(left, right))
             }
-            Node::CaptureGroup { contents, .. } if self.latin1_filter => {
-                self.relaxed = true;
-                self.lower(contents, next, depth + 1)
-            }
-            Node::LookaroundAssertion { .. } | Node::Anchor { .. } | Node::WordBoundary { .. }
-                if self.latin1_filter =>
-            {
-                self.relaxed = true;
-                Some(next)
-            }
             Node::Loop {
                 loopee,
                 quant,
                 enclosed_groups,
-            } if (enclosed_groups.is_empty() || self.latin1_filter) && quant.min <= 4 => {
+            } if enclosed_groups.is_empty() && quant.min <= 4 => {
                 let mut next = next;
                 if let Some(max) = quant.max {
                     if max > 4 {
@@ -191,16 +172,6 @@ impl Builder {
 
 impl WholeInputDfa {
     pub(super) fn compile(syntax: &Node) -> Option<Self> {
-        Self::build(syntax, false)
-    }
-
-    /// The absolute endpoints still hold when captures and internal assertions
-    /// are erased. A rejected projection therefore cannot conceal an engine hit.
-    pub(super) fn compile_latin1_filter(syntax: &Node) -> Option<Self> {
-        Self::build(syntax, true)
-    }
-
-    fn build(syntax: &Node, latin1_filter: bool) -> Option<Self> {
         let Node::Cat(root) = syntax else { return None };
         let [Node::Cat(nodes), Node::Goal] = root.as_slice() else {
             return None;
@@ -219,18 +190,12 @@ impl WholeInputDfa {
             instructions: vec![Nfa::Accept],
             classes: Vec::new(),
             assertions: 0,
-            latin1_filter,
-            relaxed: false,
         };
         let entry = body
             .iter()
             .rev()
             .try_fold(0, |next, node| builder.lower(node, next, 0))?;
-        if if latin1_filter {
-            !builder.relaxed
-        } else {
-            builder.assertions == 0
-        } {
+        if builder.assertions == 0 {
             return None;
         }
         let edges = builder.edges()?;
@@ -286,7 +251,7 @@ impl WholeInputDfa {
         })
     }
 
-    pub(super) fn matches<U: SubjectUnit>(&self, subject: &[U]) -> bool {
+    pub(super) fn matches(&self, subject: &[u16]) -> bool {
         let mut state = 0;
         let mut at = 0;
         while at < subject.len() {
