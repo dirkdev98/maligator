@@ -7493,6 +7493,43 @@ function encode<Relocation>(
 	};
 
 	/**
+	 * Per allocation the values in registers that calls change, and for each the last position
+	 * that it or one before it lives to. Most live so shortly that the search for those at a
+	 * position ends at once, which matters as a large function has a poll per loop.
+	 */
+	const lostInCallsOf = new Map<
+		Int16Array,
+		{ values: Array<number>; reach: Array<number> }
+	>();
+	const lostInCallsAt = (position: number): Array<number> => {
+		const { location } = current;
+		let known = lostInCallsOf.get(location);
+		if (known === undefined) {
+			known = { values: [], reach: [] };
+			let furthest = -1;
+			for (let value = 0; value < location.length; value++) {
+				if (!lostInCalls(target.registers, location[value]!)) continue;
+				furthest = Math.max(furthest, live.end[value]!);
+				known.values.push(value);
+				known.reach.push(furthest);
+			}
+			lostInCallsOf.set(location, known);
+		}
+		const { values, reach } = known;
+		let low = 0;
+		let high = values.length;
+		while (low < high) {
+			const middle = (low + high) >>> 1;
+			if (2 * values[middle]! < position) low = middle + 1;
+			else high = middle;
+		}
+		const found: Array<number> = [];
+		for (let at = low - 1; at >= 0 && reach[at]! >= position; at--)
+			if (atPosition(values[at]!, position)) found.push(values[at]!);
+		return found;
+	};
+
+	/**
 	 * What a poll at `position` has its helper keep. With any of it the helper puts every
 	 * general register that calls change on the stack, where the collector finds what the last
 	 * call left in the others. That can be all that the last turn of a loop made, so a `boundary`
@@ -7502,10 +7539,8 @@ function encode<Relocation>(
 		const { general } = target.registers;
 		let live = 0;
 		let kept = 0;
-		for (let value = 0; value < ir.length; value++) {
+		for (const value of lostInCallsAt(2 * position)) {
 			const at = locationOf(value);
-			if (!lostInCalls(target.registers, at) || !atPosition(value, 2 * position))
-				continue;
 			if (at >= DOUBLE_BASE) kept |= KEEP_DOUBLE;
 			else {
 				kept |= KEEP_GENERAL;
