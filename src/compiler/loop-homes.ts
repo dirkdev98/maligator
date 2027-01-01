@@ -34,6 +34,13 @@ interface Interval {
 	readonly ranges: ReadonlyArray<number>;
 }
 
+interface Candidate extends Interval {
+	/** How often the loop needs it, for the time that it is live there. */
+	readonly density: number;
+	readonly isMetadata: boolean;
+	readonly isCarried: boolean;
+}
+
 const MIN_SPILLED_READS = 3;
 const MAX_REGIONS = 4;
 const MAX_OPERATIONS = 16_384;
@@ -82,6 +89,63 @@ class Occupied {
 	}
 }
 
+/** What goes around the loop comes first, and then what is needed most for its length. */
+function byPriority(candidates: ReadonlyArray<Candidate>): ReadonlyArray<Candidate> {
+	const order = new Array<Array<Candidate> | undefined>(2 * PRIORITIES);
+	for (const candidate of candidates) {
+		const { density, isMetadata, isCarried } = candidate;
+		if (density === 0) continue;
+		const rank =
+			Math.floor(4 * Math.log2(density)) + PRIORITIES / 2 + (isMetadata ? 12 : 0);
+		const priority =
+			Math.max(0, Math.min(PRIORITIES - 1, rank)) + (isCarried ? PRIORITIES : 0);
+		(order[priority] ??= []).push(candidate);
+	}
+	return order.reverse().flatMap((some) => some ?? []);
+}
+
+/**
+ * Where more is live at once than there are registers, what is needed least for its length
+ * goes without one. The others then come in the order in which they begin, so that each
+ * finds a register, and what is left of those goes to the ones without.
+ */
+function byPressure(
+	candidates: ReadonlyArray<Candidate>,
+	taken: ReadonlyArray<Interval>,
+	available: number,
+): ReadonlyArray<Candidate> {
+	let registers = 0;
+	for (let left = available; left !== 0; left &= left - 1) registers++;
+	const pieces: Array<{ from: number; to: number; of: Candidate | undefined }> = [];
+	const split = (ranges: ReadonlyArray<number>, of: Candidate | undefined) => {
+		for (let at = 0; at < ranges.length; at += 2)
+			pieces.push({ from: ranges[at]!, to: ranges[at + 1]!, of });
+	};
+	for (const { ranges } of taken) split(ranges, undefined);
+	for (const candidate of candidates)
+		if (candidate.density > 0) split(candidate.ranges, candidate);
+	pieces.sort((left, right) => left.from - right.from);
+	const without = new Set<Candidate>();
+	let active: typeof pieces = [];
+	for (const piece of pieces) {
+		if (piece.of !== undefined && without.has(piece.of)) continue;
+		active = active.filter(
+			({ to, of }) => to >= piece.from && (of === undefined || !without.has(of)),
+		);
+		active.push(piece);
+		if (active.length <= registers) continue;
+		let least: Candidate | undefined;
+		for (const { of } of active)
+			if (of !== undefined && (least === undefined || of.density < least.density))
+				least = of;
+		if (least !== undefined) without.add(least);
+	}
+	return [
+		...candidates.filter((each) => each.density > 0 && !without.has(each)),
+		...[...without].sort((left, right) => right.density - left.density),
+	];
+}
+
 function throughMemory(from: number, to: number): number {
 	if (from === IN_SLOT) return to === IN_SLOT ? 2 : 1;
 	return from < 0 || from !== to ? 1 : 0;
@@ -92,7 +156,8 @@ function expectedTurns({ ir, phis }: FamilyAnalysis, header: number): number {
 	const branch = ir.blockStart[header + 1]! - 1;
 	const compare = ir.a[branch]!;
 	const op = ir.op[compare];
-	if (ir.op[branch] !== Op.Branch || (op !== Op.Lt && op !== Op.Le)) return 4;
+	const counts = op === Op.Lt || op === Op.Le || op === Op.CountsBelow;
+	if (ir.op[branch] !== Op.Branch || !counts) return 4;
 	const counter = ir.a[compare]!;
 	const limit = ir.b[compare]!;
 	if (ir.op[counter] !== Op.Phi || ir.op[limit] !== Op.Number) return 4;
@@ -237,9 +302,8 @@ export function loopHomes(
 		for (let block = group.at(-1)! - 1; block >= 0; block--)
 			if (nextWindow[block] === -1) nextWindow[block] = nextWindow[block + 1]!;
 
-		const local = new Int16Array(ordinary);
-		const occupied = new Occupied(limit - base + 1);
-		const order = new Array<Array<Interval> | undefined>(2 * PRIORITIES);
+		const candidates: Array<Candidate> = [];
+		const taken: Array<Interval> = [];
 		// Intersecting a live range with disjoint windows can produce more pieces than
 		// the input contains. Bound that optional work independently of the size limit.
 		let intersections = 4 * ir.length + ranges.length;
@@ -267,36 +331,41 @@ export function loopHomes(
 			}
 			if (span === 0) continue;
 			if (fixed(value)) {
-				if (home >= 0)
-					for (let at = 0; at < interval.length; at += 2)
-						occupied.add(interval[at]!, interval[at + 1]!, home);
+				if (home >= 0) taken.push({ value, ranges: interval });
 				continue;
 			}
-			local[value] = IN_SLOT;
 			const uses = weight[value]!;
-			if (uses === 0) continue;
-			if (home === IN_SLOT) spilled++;
-			const metadata =
-				value < start && (ir.op[value] === Op.ViewBase || ir.op[value] === Op.ViewLength);
-			const density =
-				Math.floor(4 * Math.log2(uses / span)) + PRIORITIES / 2 + (metadata ? 12 : 0);
-			// A slot for a header phi pays for the back edge as well as its ordinary uses.
-			const carried = blockOf[value] === header && ir.op[value] === Op.Phi;
-			const priority =
-				Math.max(0, Math.min(PRIORITIES - 1, density)) + (carried ? PRIORITIES : 0);
-			(order[priority] ??= []).push({ value, ranges: interval });
+			if (uses > 0 && home === IN_SLOT) spilled++;
+			candidates.push({
+				value,
+				ranges: interval,
+				density: uses / span,
+				isMetadata:
+					value < start &&
+					(ir.op[value] === Op.ViewBase || ir.op[value] === Op.ViewLength),
+				// A slot for a header phi pays for the back edge as well as its ordinary uses.
+				isCarried: blockOf[value] === header && ir.op[value] === Op.Phi,
+			});
 		}
 		if (intersections < 0 || (!forced && spilled < MIN_SPILLED_READS)) continue;
 
-		for (let priority = order.length - 1; priority >= 0; priority--) {
-			for (const { value, ranges: spans } of order[priority] ?? []) {
+		const available = (allMask | extraMask) & ~unavailable;
+		/** Gives every candidate a register that is free for as long as it lives, in this order. */
+		const assign = (ordered: ReadonlyArray<Candidate>): Int16Array => {
+			const local = new Int16Array(ordinary);
+			const occupied = new Occupied(limit - base + 1);
+			for (const { value, ranges: spans } of taken)
+				for (let at = 0; at < spans.length; at += 2)
+					occupied.add(spans[at]!, spans[at + 1]!, ordinary[value]!);
+			for (const { value } of candidates) local[value] = IN_SLOT;
+			for (const { value, ranges: spans } of ordered) {
 				let busy = 0;
 				for (let at = 0; at < spans.length; at += 2)
 					busy |= occupied.at(spans[at]!, spans[at + 1]!);
-				const available = (allMask | extraMask) & ~unavailable & ~busy;
-				if (available === 0) continue;
+				const open = available & ~busy;
+				if (open === 0) continue;
 				const usable = (reg: number) =>
-					reg >= 0 && reg < DOUBLE_BASE && (available & (1 << reg)) !== 0;
+					reg >= 0 && reg < DOUBLE_BASE && (open & (1 << reg)) !== 0;
 				let chosen = -1;
 				for (const partner of affinity.get(value) ?? [])
 					if (usable(local[partner]!)) {
@@ -305,18 +374,19 @@ export function loopHomes(
 					}
 				if (chosen < 0 && usable(ordinary[value]!)) chosen = ordinary[value]!;
 				if (chosen < 0) {
-					const free = available & ~extraMask || available;
+					const free = open & ~extraMask || open;
 					chosen = 31 - Math.clz32(free & -free);
 				}
 				local[value] = chosen;
 				for (let at = 0; at < spans.length; at += 2)
 					occupied.add(spans[at]!, spans[at + 1]!, chosen);
 			}
-		}
-		hand(local);
-
-		if (!forced) {
-			const turns = expectedTurns(analysis, header);
+			hand(local);
+			return local;
+		};
+		const turns = expectedTurns(analysis, header);
+		/** How many accesses to the frame homes save in all turns, and what moving to them costs. */
+		const profitOf = (local: Int16Array) => {
 			const edges = scratch.int32(2 * ir.length + 2);
 			let copies = 0;
 			for (let block = 0; block < ir.blocks; block++) {
@@ -345,17 +415,27 @@ export function loopHomes(
 				}
 			}
 			for (let at = 1; at < edges.length; at++) edges[at]! += edges[at - 1]!;
-			let savedAccesses = 0;
+			let accesses = 0;
 			for (let value = 0; value < local.length; value++) {
 				if (local[value] === ordinary[value]) continue;
 				const uses = weight[value]! / 4 ** (depths[header]! - 1);
-				if (ordinary[value] === IN_SLOT) savedAccesses += turns * uses;
-				else if (local[value] === IN_SLOT) savedAccesses -= turns * uses;
+				if (ordinary[value] === IN_SLOT) accesses += turns * uses;
+				else if (local[value] === IN_SLOT) accesses -= turns * uses;
 				for (let at = rangeIndex[value]!; at < rangeIndex[value + 1]!; at += 2)
 					copies += edges[ranges[at + 1]! + 1]! - edges[ranges[at]!]!;
 			}
-			if (savedAccesses <= 8 + Math.max(0, copies) * 1.5) continue;
-			gain += (savedAccesses - copies) * 4 ** (depths[header]! - 1);
+			return { accesses, copies };
+		};
+		let local = assign(byPriority(candidates));
+		if (!forced) {
+			let profit = profitOf(local);
+			const other = assign(byPressure(candidates, taken, available));
+			const otherProfit = profitOf(other);
+			if (otherProfit.accesses - otherProfit.copies > profit.accesses - profit.copies)
+				[local, profit] = [other, otherProfit];
+			const { accesses, copies } = profit;
+			if (accesses <= 8 + Math.max(0, copies) * 1.5) continue;
+			gain += (accesses - copies) * 4 ** (depths[header]! - 1);
 		}
 
 		const cold = new Int16Array(local);

@@ -1522,10 +1522,12 @@ function regionalRegisters(
 		case Op.Ne:
 		case Op.StrictEq:
 		case Op.StrictNe:
+		case Op.CountsBelow:
 			return call === CallClass.none ? 1 << RET : REGION_BARRIER;
 		case Op.Branch: {
 			const test = ir.a[index]!;
-			if (body.fused[test] === 1 && isComparison(ir.op[test]!)) return 0;
+			const compares = isComparison(ir.op[test]!) || ir.op[test] === Op.CountsBelow;
+			if (body.fused[test] === 1 && compares) return 0;
 			return plan.integers[test] !== Integer.none ? 1 << RET : REGION_BARRIER;
 		}
 		case Op.Jump: {
