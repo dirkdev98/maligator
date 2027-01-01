@@ -3894,17 +3894,26 @@ function encode<Relocation>(
 	// Both scope contexts and capture vectors have atomic MalEnv slots. The mutator
 	// owns the SATB flag, so no collection can start between this check and the store.
 	// Other threads read a slot only while the collector marks, so the store has nothing to order.
-	const storeCapture = (owner: General, value: General, slot: number, slow: number) => {
+	// `remembers` says whether the value may be a reference, which an old owner has to tell of.
+	const storeCapture = (
+		owner: General,
+		value: General,
+		slot: number,
+		slow: number,
+		remembers: boolean,
+	) => {
 		const store = asm.label();
 		requireNoMarking(slow);
-		asm.load8(TAG, owner, HEAP_MARK_OFFSET);
-		asm.branchTest32(TAG, HEAP_OLD, false, store);
-		asm.load8(TAG, owner, HEAP_DIRTY_OFFSET);
-		asm.branch32Immediate("eq", TAG, HEAP_REMEMBERED, store);
-		asm.branch64Constant("lo", value, Value.heapLow, TAG, store);
-		asm.payload(TAG, value);
-		asm.load8(TAG, TAG, HEAP_MARK_OFFSET);
-		asm.branchTest32(TAG, HEAP_OLD, false, slow);
+		if (remembers) {
+			asm.load8(TAG, owner, HEAP_MARK_OFFSET);
+			asm.branchTest32(TAG, HEAP_OLD, false, store);
+			asm.load8(TAG, owner, HEAP_DIRTY_OFFSET);
+			asm.branch32Immediate("eq", TAG, HEAP_REMEMBERED, store);
+			asm.branch64Constant("lo", value, Value.heapLow, TAG, store);
+			asm.payload(TAG, value);
+			asm.load8(TAG, TAG, HEAP_MARK_OFFSET);
+			asm.branchTest32(TAG, HEAP_OLD, false, slow);
+		}
 		asm.bind(store);
 		asm.store64(value, owner, captureOffset(slot));
 	};
@@ -3939,7 +3948,7 @@ function encode<Relocation>(
 		}
 		const slow = asm.label();
 		const done = asm.label();
-		storeCapture(owner, item, slot, slow);
+		storeCapture(owner, item, slot, slow, mayBeHeap(value));
 		asm.bind(done);
 		laterAt(slow, () => {
 			slowCaptureStore(env, value, slot, boxed);
