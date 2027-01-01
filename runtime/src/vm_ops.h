@@ -3327,13 +3327,20 @@ typedef struct MalForInList {
 #define MAL_FOR_IN_LIST_BITS 9
 #define MAL_FOR_IN_LIST_COUNT (1u << MAL_FOR_IN_LIST_BITS)
 
-/** Where the keys of `object` would be, and whether they are there. */
+/**
+ * Where the keys of `object` would be, and whether they are there. Each has two places, as
+ * two objects in one loop that share their only one would collect their keys on every turn.
+ */
 static inline MalForInList *mal_for_in_list_of(const MalVm *vm, const MalObject *object, bool *held) {
     const MalObject *prototype = mal_object_prototype(object);
     const u64 hash = ((u64) (uptr) mal_object_shape(object) * 31 + (uptr) prototype) * 0x9E3779B97F4A7C15ull;
     MalForInList *row = &vm->for_in_lists[hash >> (64 - MAL_FOR_IN_LIST_BITS)];
-    *held = row->shape == mal_object_shape(object) && row->prototype == prototype &&
-        row->epoch == vm->isolate->prototype_chain_epoch;
+    for (u32 way = 0; way < 2; way++) {
+        MalForInList *at = &vm->for_in_lists[(usize) (row - vm->for_in_lists) ^ way];
+        *held = at->shape == mal_object_shape(object) && at->prototype == prototype &&
+            at->epoch == vm->isolate->prototype_chain_epoch;
+        if (*held) return at;
+    }
     return row;
 }
 

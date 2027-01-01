@@ -472,11 +472,18 @@ typedef struct MalObjectSetSite {
  * Compiled code computes the same. The prototype counts too: instances of each subclass add the same names to the same
  * empty shape in a base constructor, and must not evict each other's row.
  */
-static inline MalObjectSetSite *mal_object_set_entry(
-    MalObjectSetSite *sites, const MalShape *shape, const MalObject *prototype, MalValue key
-) {
+static inline u32 mal_object_set_entry(const MalShape *shape, const MalObject *prototype, MalValue key) {
     uptr hash = ((uptr) shape >> 4) ^ ((uptr) prototype >> 3) ^ ((uptr) key >> 3) * MAL_OBJECT_SET_KEY_SPREAD;
-    return &sites[(hash ^ hash >> 9) % MAL_OBJECT_SET_SITES];
+    return (u32) ((hash ^ hash >> 9) % MAL_OBJECT_SET_SITES);
+}
+
+/** The row for `key` on objects with `shape`, or one for something else when there is none. */
+static inline const MalObjectSetSite *mal_object_find_set_site(
+    const MalObjectSetSite *sites, const MalShape *shape, const MalObject *prototype, MalValue key
+) {
+    const u32 home = mal_object_set_entry(shape, prototype, key);
+    const MalObjectSetSite *site = &sites[home];
+    return site->shape == shape && site->key == key ? site : &sites[home ^ 1];
 }
 
 /** Find a proven ordinary string-key addition without allocating or running user code. */
@@ -488,7 +495,7 @@ static inline MalShape *mal_object_cached_string_add_shape(
     MalObjectSetSite *sites = isolate->object_set_sites;
     if (sites == nullptr) return nullptr;
     const MalObject *prototype = mal_object_prototype(object);
-    const MalObjectSetSite *site = mal_object_set_entry(sites, mal_object_shape(object), prototype, key);
+    const MalObjectSetSite *site = mal_object_find_set_site(sites, mal_object_shape(object), prototype, key);
     if (site->shape != mal_object_shape(object) || site->key != key || site->child_word == 0 ||
         site->epoch == 0 || site->epoch != isolate->prototype_chain_epoch ||
         site->prototype != prototype) return nullptr;

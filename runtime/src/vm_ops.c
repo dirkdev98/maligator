@@ -6898,7 +6898,9 @@ static void mal_for_in_remember(MalVm *vm, const MalObject *object, MalArrayObje
         if (vm->for_in_lists == nullptr) return;
     }
     bool held;
-    *mal_for_in_list_of(vm, object, &held) = (MalForInList) {
+    MalForInList *row = mal_for_in_list_of(vm, object, &held);
+    if (!held && row->epoch == epoch) vm->for_in_lists[(usize) (row - vm->for_in_lists) ^ 1] = *row;
+    *row = (MalForInList) {
         .shape = mal_object_shape(object),
         .prototype = mal_object_prototype(object),
         .epoch = epoch,
@@ -7596,11 +7598,15 @@ static MalShapeCopyCacheEntry *mal_vm_shape_copy_plan(
     if (!mal_vm_copy_keys_are_shaped(source)) return nullptr;
     MalShape *source_shape = mal_object_shape(source);
     if (source_shape->inline_count == 0 || mal_object_fields(source) == nullptr) return nullptr;
-    uptr cache_hash = ((uptr) prefix >> 4) ^ ((uptr) source_shape >> 4);
-    MalShapeCopyCacheEntry *cached =
-        &vm->shape_copy_cache[cache_hash & (MAL_SHAPE_COPY_CACHE_CAPACITY - 1)];
-    if (cached->source_shape == source_shape && cached->append_plan.source == prefix)
-        return cached->append_plan.final != nullptr ? cached : nullptr;
+    // Two copies that take turns each keep their plan, which costs far more to make than to find.
+    const uptr home = (((uptr) prefix >> 4) ^ ((uptr) source_shape >> 4)) & (MAL_SHAPE_COPY_CACHE_CAPACITY - 1);
+    for (uptr way = 0; way < 2; way++) {
+        MalShapeCopyCacheEntry *row = &vm->shape_copy_cache[home ^ way];
+        if (row->source_shape == source_shape && row->append_plan.source == prefix)
+            return row->append_plan.final != nullptr ? row : nullptr;
+    }
+    MalShapeCopyCacheEntry *cached = &vm->shape_copy_cache[home];
+    if (cached->append_plan.final != nullptr) vm->shape_copy_cache[home ^ 1] = *cached;
     if (mal_vm_plan_shape_copy(cached, source_shape, prefix)) return cached;
     // That there is no plan is worth a row as well, but not the one of a plan.
     if (cached->append_plan.final == nullptr) {
