@@ -37,6 +37,13 @@ export type AllocationMode =
 const OFTEN = 4;
 
 /**
+ * How often per operation that it runs a function has to go to its frame for a second
+ * allocation, which takes the compiler as long as the first. Most functions with a value in the
+ * frame run far more code than that.
+ */
+const OFTEN_IN_FRAME = 0.15;
+
+/**
  * How much of the cost of the first allocation the second one may have to be taken. The costs
  * come from how deep loops are nested, which says little about two allocations close together.
  */
@@ -169,7 +176,7 @@ export function allocate(
 ): Allocation {
 	const first = scan(ir, live, regClass, calls, registers, options, undefined, alloc);
 	if (options.mode === "spill-only" || !first.location.includes(IN_SLOT)) return first;
-	const costs = frameCosts(ir, live, alloc);
+	const { costs, operations } = frameCosts(ir, live, alloc);
 	const costOf = ({ location, savedGeneral, savedDouble }: Allocation) => {
 		// The entry saves each of these and every way out restores it.
 		let cost = 2 * (savedGeneral.length + savedDouble.length);
@@ -178,21 +185,31 @@ export function allocate(
 				cost += costs[value]!;
 		return cost;
 	};
+	const cost = costOf(first);
+	if (cost < OFTEN_IN_FRAME * operations) return first;
 	const second = scan(ir, live, regClass, calls, registers, options, costs, alloc);
-	return costOf(second) < CLEARLY_CHEAPER * costOf(first) ? second : first;
+	return costOf(second) < CLEARLY_CHEAPER * cost ? second : first;
 }
 
-/** Per value, what its slot costs in the unit of `Liveness.weight`: each read and the write. */
+/**
+ * Per value, what its slot costs in the unit of `Liveness.weight`: each read and the write. And
+ * how many operations the function runs, in the same unit.
+ */
 function frameCosts(
 	ir: FamilyIr,
 	{ weight, blockWeight }: Liveness,
 	alloc: Allocator,
-): Float64Array {
+): { readonly costs: Float64Array; readonly operations: number } {
 	const costs = alloc.float64(ir.length);
-	for (let block = 0; block < ir.blocks; block++)
-		for (let value = ir.blockStart[block]!; value < ir.blockStart[block + 1]!; value++)
+	let operations = 0;
+	for (let block = 0; block < ir.blocks; block++) {
+		const start = ir.blockStart[block]!;
+		const end = ir.blockStart[block + 1]!;
+		operations += (end - start) * blockWeight[block]!;
+		for (let value = start; value < end; value++)
 			costs[value] = weight[value]! + blockWeight[block]!;
-	return costs;
+	}
+	return { costs, operations };
 }
 
 /** One pass of `allocate`. With `costs`, pressure decides which values go without a register. */
