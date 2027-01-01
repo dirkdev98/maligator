@@ -48,6 +48,18 @@ log.push(readReturn([].values()), readForeignReturn());
 const indexed = "abc";
 log.push(indexed.length, indexed[1], [1, 2].length);
 
+// Strings and arrays have a length of their own; other primitives ask their prototypes.
+const lengths = (values) => values.map((value) => value.length).join(",");
+const primitives = [7, 1.5, true, 3n, Symbol("s"), "text", [1, 2, 3]];
+log.push(lengths(primitives), lengths(primitives));
+Number.prototype.length = "number-proto";
+log.push(lengths(primitives));
+Object.prototype.length = "object-proto";
+delete Number.prototype.length;
+log.push(lengths(primitives));
+delete Object.prototype.length;
+log.push(lengths(primitives));
+
 const ancestor = Object.create(Object.create(Object.create({})));
 const records = [{ a: 1 }, { b: 2 }, { c: 3 }, { d: 4 }];
 for (const record of records) Object.setPrototypeOf(record, ancestor);

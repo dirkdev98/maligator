@@ -1488,7 +1488,9 @@ void mal_vm_builtin_chain_note_missing(MalVm *vm, MalValue receiver, MalValue ke
     } else {
         if (!mal_ic_key_is_stable_string(key)) return;
         query = (MalKey) {.kind = MAL_KEY_STRING, .value = key};
-        if (mal_array_key_is_length(query) ||
+        // A string and an array have a length of their own, whatever their prototypes lack.
+        const bool counted = slot == MAL_INTRINSIC_STRING_PROTOTYPE || slot == MAL_INTRINSIC_ARRAY_PROTOTYPE;
+        if ((counted && mal_array_key_is_length(query)) ||
             mal_vm_string_is_canonical_numeric_index(vm, mal_value_to_string(key))) return;
     }
     // Every object on the chain is watched, so any later change to it, including a
