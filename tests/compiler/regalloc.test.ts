@@ -55,6 +55,7 @@ function randomFunction(seed: number) {
 		}
 		blockStart.push(start);
 	}
+	blockStart.push(VALUES);
 	const end = new Int32Array(VALUES).fill(-1);
 	const rangeIndex = new Int32Array(VALUES + 1);
 	const ranges: Array<number> = [];
@@ -73,7 +74,7 @@ function randomFunction(seed: number) {
 		rangeIndex,
 		ranges: Int32Array.from(ranges),
 		weight: Float64Array.from({ length: VALUES }, () => 1 + next(100)),
-		blockWeight: Int32Array.of(1),
+		blockWeight: new Int32Array(blockStart.length - 1).fill(1),
 	};
 	const ir = {
 		length: VALUES,
@@ -81,7 +82,7 @@ function randomFunction(seed: number) {
 		a,
 		b,
 		c,
-		blocks: blockStart.length,
+		blocks: blockStart.length - 1,
 		blockStart: Int32Array.from(blockStart),
 		operands: Int32Array.from(operands),
 	} as Partial<FamilyIr> as FamilyIr;
@@ -164,7 +165,12 @@ describe.each([
 
 	test("uses a volatile double across a miss and for an operand that dies at an ordinary call", () => {
 		const length = 5;
-		const ir = { length, op: new Uint8Array(length).fill(Op.Add) } as FamilyIr;
+		const ir = {
+			length,
+			op: new Uint8Array(length).fill(Op.Add),
+			blocks: 1,
+			blockStart: Int32Array.of(0, length),
+		} as Partial<FamilyIr> as FamilyIr;
 		const live: Liveness = {
 			end: Int32Array.of(4, -1, 8, -1, -1),
 			rangeIndex: Int32Array.of(0, 2, 2, 4, 4, 4),
@@ -219,7 +225,12 @@ test("a frame has a slot per value live at once, and a result never takes its op
 
 test("a reserved scratch bars a dying operand and a newly defined value even with a placement hint", () => {
 	const length = 6;
-	const ir = { length, op: new Uint8Array(length).fill(Op.Add) } as FamilyIr;
+	const ir = {
+		length,
+		op: new Uint8Array(length).fill(Op.Add),
+		blocks: 1,
+		blockStart: Int32Array.of(0, length),
+	} as Partial<FamilyIr> as FamilyIr;
 	const live: Liveness = {
 		end: Int32Array.of(4, -1, 6, 8, -1, -1),
 		rangeIndex: Int32Array.of(0, 2, 2, 4, 6, 6, 6),
@@ -275,7 +286,12 @@ function placeInOne(values: ReadonlyArray<{ end: number; weight: number } | unde
 		blockWeight: Int32Array.of(1),
 	};
 	const { location } = allocate(
-		{ length, op: new Uint8Array(length).fill(Op.Add) } as FamilyIr,
+		{
+			length,
+			op: new Uint8Array(length).fill(Op.Add),
+			blocks: 1,
+			blockStart: Int32Array.of(0, length),
+		} as Partial<FamilyIr> as FamilyIr,
 		live,
 		Uint8Array.from(values, (value) =>
 			value === undefined ? RegClass.none : RegClass.general,
@@ -286,20 +302,15 @@ function placeInOne(values: ReadonlyArray<{ end: number; weight: number } | unde
 	return [...location].filter((_, value) => isUsed(value));
 }
 
-test("a value gives up its register once what it kept out was used more", () => {
+test("a value that is read little for its length leaves the register to short ones", () => {
 	// The first is read five times at the end, and each of the others twice right away.
 	const short = Array.from({ length: 5 }, (_, at) => [
 		{ end: 2 * at + 2, weight: 2 },
 		undefined,
 	]).flat();
-	expect(placeInOne([{ end: 11, weight: 5 }, ...short, undefined])).toEqual([
-		IN_SLOT,
-		IN_SLOT,
-		IN_SLOT,
-		7,
-		7,
-		7,
-	]);
+	const [long, ...others] = placeInOne([{ end: 11, weight: 5 }, ...short, undefined]);
+	expect(long).toBe(IN_SLOT);
+	expect(others).toEqual(others.map(() => 7));
 });
 
 test("values that are used as often as each other don't take turns to evict each other", () => {

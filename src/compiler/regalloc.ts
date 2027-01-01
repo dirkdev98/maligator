@@ -36,6 +36,15 @@ export type AllocationMode =
 /** How many times more uses for its length a value needs to evict one with a longer life. */
 const OFTEN = 4;
 
+/**
+ * How much of the cost of the first allocation the second one may have to be taken. The costs
+ * come from how deep loops are nested, which says little about two allocations close together.
+ */
+const CLEARLY_CHEAPER = 0.9;
+
+/** What a value takes away that is live in no crowded place: less than any other. */
+const LEAST_RELIEF = 1e-9;
+
 /** `location` of a value that lives in its frame slot. */
 export const IN_SLOT = -1;
 /** `location` of a value that needs none: no uses, or rematerialized at each use. */
@@ -143,6 +152,11 @@ export interface AllocateOptions {
 /**
  * Assigns registers in order of first live position. A shadow is allocated like a
  * value of its own with the value's ranges, right after the value itself.
+ *
+ * Where not every value gets one, a second allocation decides by pressure which of them goes
+ * without. That makes room for many short values in place of one that is live across them, but
+ * gives up long ones that are read on every path of a loop with many branches, so the cheaper
+ * of both is taken.
  */
 export function allocate(
 	ir: FamilyIr,
@@ -152,6 +166,45 @@ export function allocate(
 	registers: RegisterFile,
 	options: AllocateOptions = {},
 	alloc: Allocator = fresh,
+): Allocation {
+	const first = scan(ir, live, regClass, calls, registers, options, undefined, alloc);
+	if (options.mode === "spill-only" || !first.location.includes(IN_SLOT)) return first;
+	const costs = frameCosts(ir, live, alloc);
+	const costOf = ({ location, savedGeneral, savedDouble }: Allocation) => {
+		// The entry saves each of these and every way out restores it.
+		let cost = 2 * (savedGeneral.length + savedDouble.length);
+		for (let value = 0; value < location.length; value++)
+			if (location[value] === IN_SLOT && options.inMemory?.(value) !== true)
+				cost += costs[value]!;
+		return cost;
+	};
+	const second = scan(ir, live, regClass, calls, registers, options, costs, alloc);
+	return costOf(second) < CLEARLY_CHEAPER * costOf(first) ? second : first;
+}
+
+/** Per value, what its slot costs in the unit of `Liveness.weight`: each read and the write. */
+function frameCosts(
+	ir: FamilyIr,
+	{ weight, blockWeight }: Liveness,
+	alloc: Allocator,
+): Float64Array {
+	const costs = alloc.float64(ir.length);
+	for (let block = 0; block < ir.blocks; block++)
+		for (let value = ir.blockStart[block]!; value < ir.blockStart[block + 1]!; value++)
+			costs[value] = weight[value]! + blockWeight[block]!;
+	return costs;
+}
+
+/** One pass of `allocate`. With `costs`, pressure decides which values go without a register. */
+function scan(
+	ir: FamilyIr,
+	live: Liveness,
+	regClass: Uint8Array,
+	calls: Uint8Array,
+	registers: RegisterFile,
+	options: AllocateOptions,
+	costs: Float64Array | undefined,
+	alloc: Allocator,
 ): Allocation {
 	const count = ir.length;
 	const { end, rangeIndex, ranges, weight } = live;
@@ -340,6 +393,59 @@ export function allocate(
 			return uses;
 		return uses - unmet * Math.min(1, left / passed);
 	};
+	const crowds: Array<Float64Array | undefined> = [];
+	/**
+	 * Prefix sums over the operations of a class of how often code runs one where more values
+	 * are live than have a register. With `crossing`, also where more of those that cross calls
+	 * are live than there are registers that calls keep.
+	 */
+	const crowdOf = (kind: number, crossing: boolean): Float64Array => {
+		const key = 2 * kind + Number(crossing);
+		const known = crowds[key];
+		if (known !== undefined) return known;
+		const pool = kind === RegClass.double ? registers.double : registers.general;
+		const more = alloc.int32(count + 2);
+		const moreCrossing = alloc.int32(count + 2);
+		for (const classes of [regClass, shadowClass]) {
+			if (classes === undefined) continue;
+			for (let value = 0; value < count; value++) {
+				if (classes[value] !== kind || options.inMemory?.(value) === true) continue;
+				for (let range = rangeIndex[value]!; range < rangeIndex[value + 1]!; range += 2) {
+					const from = (ranges[range]! + 1) >>> 1;
+					const to = (ranges[range + 1]! + 2) >>> 1;
+					more[from]!++;
+					more[to]!--;
+					if (crosses[value] !== CallClass.call) continue;
+					moreCrossing[from]!++;
+					moreCrossing[to]!--;
+				}
+			}
+		}
+		const sums = alloc.float64(count + 1);
+		let held = 0;
+		let heldCrossing = 0;
+		for (let block = 0; block < ir.blocks; block++) {
+			const often = live.blockWeight[block]!;
+			for (let site = ir.blockStart[block]!; site < ir.blockStart[block + 1]!; site++) {
+				held += more[site]!;
+				heldCrossing += moreCrossing[site]!;
+				const isCrowded =
+					held > pool.all.length || (crossing && heldCrossing > pool.kept.length);
+				sums[site + 1] = sums[site]! + (isCrowded ? often : 0);
+			}
+		}
+		crowds[key] = sums;
+		return sums;
+	};
+	/** How much pressure it takes away to put a value in its slot. */
+	const reliefOf = (value: number, kind: number): number => {
+		const sums = crowdOf(kind, crosses[value] === CallClass.call);
+		let relief = 0;
+		for (let range = rangeIndex[value]!; range < rangeIndex[value + 1]!; range += 2)
+			relief += sums[(ranges[range + 1]! + 2) >>> 1]! - sums[(ranges[range]! + 1) >>> 1]!;
+		// Registers can run out where no more values are live than there are.
+		return Math.max(relief, LEAST_RELIEF);
+	};
 	const registerOf = (at: number) => (at >= DOUBLE_BASE ? at - DOUBLE_BASE : at);
 	const isFree = (held: Array<Holders | undefined>, register: number, value: number) => {
 		const heap = held[register];
@@ -407,27 +513,35 @@ export function allocate(
 		}
 		if (chosen < 0) {
 			// Every allowed register is taken: evict the items in the way of the cheapest one if
-			// together they cost less than this one weighs.
+			// together they cost less than this one weighs, or for the pressure they take away.
 			let best = -1;
-			let bestWeight = Infinity;
+			let bestWeight =
+				costs === undefined ? weight[value]! : costs[value]! / reliefOf(value, kind);
 			let bestUses = 0;
 			for (const register of candidates) {
 				if (((allowed >>> register) & 1) === 0) continue;
 				let total = 0;
 				let uses = 0;
+				let relief = 0;
 				const heap = held[register];
 				const overlapping = heap === undefined ? 0 : conflicts(heap, value, true, false);
 				for (let entry = 0; entry < overlapping; entry++) {
-					uses += weight[valueOf(found[entry]!)]!;
-					total += costOf(found[entry]!, kind, value);
+					const other = valueOf(found[entry]!);
+					uses += weight[other]!;
+					if (costs === undefined) total += costOf(found[entry]!, kind, value);
+					else {
+						total += costs[other]!;
+						relief += reliefOf(other, kind);
+					}
 				}
+				if (costs !== undefined) total /= relief;
 				if (total < bestWeight) {
 					best = register;
 					bestWeight = total;
 					bestUses = uses;
 				}
 			}
-			if (best >= 0 && bestWeight < weight[value]!) {
+			if (best >= 0) {
 				chosen = best;
 				const evicted = conflicts(held[best]!, value, true, true);
 				for (let entry = 0; entry < evicted; entry++) setPlace(found[entry]!, IN_SLOT);
