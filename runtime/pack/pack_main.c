@@ -3623,8 +3623,9 @@ MalValue mal_poc_present_element(MalVm *vm, MalValue array, MalValue index, int3
 /* The loop counts with int32 values, so a longer array takes the call. */
 MalValue mal_poc_array_loop(MalVm *vm, MalValue method, MalValue receiver, MalValue id) {
     MAL_POC_HELPER_VALUES(vm, arrayLoop, method, receiver, id);
-    // The compiler only asks for a callback it knows to be a function.
-    if (!mal_builtin_array_iteration_eligible_known(vm, method, receiver, id, method))
+    // The compiler only asks for a callback that it knows to be a function.
+    if (!mal_value_is_int32(id) ||
+        !mal_builtin_array_iteration_eligible(vm, method, receiver, (u32) mal_value_to_i32(id)))
         return MAL_OPERATION_RESULT(mal_value_from_i32(-1));
     u32 length = mal_array_object_length(mal_value_to_array_object(receiver));
     return MAL_OPERATION_RESULT(mal_value_from_i32(length > INT32_MAX ? -1 : (i32) length));

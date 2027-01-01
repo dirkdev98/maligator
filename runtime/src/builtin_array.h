@@ -124,19 +124,16 @@ extern MalNativeFunctionCallback const
 bool mal_builtin_array_default_species(MalVm *vm, MalValue receiver);
 
 /**
- * Guard the already-read method against the receiver's realm and species before
- * inlining iteration. A constant method id folds to one callback comparison.
+ * Whether the already-read `method` is the intrinsic one that `index` names, for a receiver
+ * that it goes over as an exact Array of this realm with the default species.
  */
-static inline __attribute__((always_inline)) bool mal_builtin_array_iteration_eligible_known(
-    MalVm *vm, MalValue method, MalValue receiver, MalValue method_id, MalValue callback
+static inline __attribute__((always_inline)) bool mal_builtin_array_iteration_eligible(
+    MalVm *vm, MalValue method, MalValue receiver, u32 index
 ) {
-    f64 id = mal_ops_number_as_f64(method_id);
     if (!mal_value_is_array_object(receiver) || !mal_value_is_native_function_object(method) ||
-        !mal_value_is_callable(callback) ||
-        !(id >= 0 && id < MAL_BUILTIN_ARRAY_ITERATION_METHOD_COUNT)) {
+        index >= MAL_BUILTIN_ARRAY_ITERATION_METHOD_COUNT) {
         return false;
     }
-    u32 index = (u32) id;
     MalValue prototype = vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE];
     const MalObject *array = &mal_value_to_array_object(receiver)->object;
     if (!mal_value_is_object(prototype) || mal_object_prototype(array) != mal_value_to_object(prototype) ||
@@ -151,8 +148,9 @@ static inline __attribute__((always_inline)) bool mal_builtin_array_iteration_el
     if (!mal_array_iteration_uses_species(index)) return true;
 #if MAL_PRIMORDIALS_LOCKED
     // The locked graph keeps %Array.prototype%.constructor; only an own one could redirect.
-    if (mal_object_shape(array) != nullptr && mal_object_shape(array)->inline_count == 0 &&
-        !mal_object_has_public_overflow(array)) {
+    const MalShape *shape = mal_object_shape(array);
+    if (__builtin_expect(shape != nullptr && shape->inline_count == 0 &&
+            !mal_object_has_public_overflow(array), 1)) {
         return true;
     }
 #endif
