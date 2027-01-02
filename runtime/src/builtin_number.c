@@ -89,7 +89,18 @@ static f64 mal_builtin_parse_decimal_units(MalBuiltinNumberInput *units, usize s
     return value;
 }
 
-static f64 mal_builtin_parse_int_units(MalBuiltinNumberInput *units, f64 raw_radix) {
+// Up to here, another digit in any radix still fits a u64.
+#define MAL_PARSE_INT_EXACT_LIMIT ((UINT64_MAX - 35) / 36)
+
+/** The value of a digit in radix 36, or a greater number for every other unit. */
+static inline u32 mal_builtin_digit(c16 unit) {
+    u32 digit = (u32) unit - '0';
+    if (digit <= 9) return digit;
+    u32 letter = ((u32) unit | 0x20) - 'a';
+    return letter < 26 ? letter + 10 : UINT32_MAX;
+}
+
+static f64 mal_builtin_parse_int_units(MalBuiltinNumberInput *units, i32 radix) {
     usize length = units->length;
     usize i = 0;
     while (i < length && mal_ecma_is_string_whitespace(mal_builtin_number_input_at(units, i))) {
@@ -105,7 +116,6 @@ static f64 mal_builtin_parse_int_units(MalBuiltinNumberInput *units, f64 raw_rad
         }
     }
 
-    i32 radix = mal_ops_number_to_i32(raw_radix);
     bool strip_prefix = true;
     if (radix != 0) {
         if (radix < 2 || radix > 36) {
@@ -127,7 +137,6 @@ static f64 mal_builtin_parse_int_units(MalBuiltinNumberInput *units, f64 raw_rad
     // A sum that fits rounds once on conversion. What follows it in a radix that is a power
     // of two only moves the point and can break a tie, a decimal text goes to the decimal
     // parser, and the specification lets the other radixes approximate.
-    const u64 exact_limit = (UINT64_MAX - 35) / 36;
     const usize digits = i;
     bool binary = (radix & (radix - 1)) == 0;
     u64 exact = 0;
@@ -135,24 +144,10 @@ static f64 mal_builtin_parse_int_units(MalBuiltinNumberInput *units, f64 raw_rad
     u64 skipped = 0;
     bool remainder = false;
     for (; i < length; i++) {
-        c16 code_unit = mal_builtin_number_input_at(units, i);
-        i32 digit;
-        if (code_unit >= '0' && code_unit <= '9') {
-            digit = code_unit - '0';
-        } else if (code_unit >= 'a' && code_unit <= 'z') {
-            digit = code_unit - 'a' + 10;
-        } else if (code_unit >= 'A' && code_unit <= 'Z') {
-            digit = code_unit - 'A' + 10;
-        } else {
-            break;
-        }
-
-        if (digit >= radix) {
-            break;
-        }
-
-        if (skipped == 0 && exact <= exact_limit) {
-            exact = exact * (u64) radix + (u64) digit;
+        u32 digit = mal_builtin_digit(mal_builtin_number_input_at(units, i));
+        if (digit >= (u32) radix) break;
+        if (skipped == 0 && exact <= MAL_PARSE_INT_EXACT_LIMIT) {
+            exact = exact * (u32) radix + digit;
             continue;
         }
         if (skipped++ == 0) value = (f64) exact;
@@ -333,12 +328,15 @@ static MalValue mal_builtin_number_is_safe_integer(MalVm *vm, MalValue this_valu
     return mal_builtin_number_is_safe_integer_known(args, arg_count);
 }
 
+/*
+ * `parseInt` of text that lies in one piece. A sum that stays below the limit rounds once on
+ * conversion; past it, how the digits round depends on the radix and the other parser decides.
+ */
 static bool mal_builtin_parse_short_int(
-    const MalString *source, usize offset, usize length, f64 radix, f64 *out
+    const MalString *source, usize offset, usize length, i32 radix, f64 *out
 ) {
     MalStringSegment segment;
-    if (length > 32 || (radix != 0 && radix != 10) ||
-        !mal_string_try_get_segment(source, offset, length, &segment)) return false;
+    if (!mal_string_try_get_segment(source, offset, length, &segment)) return false;
 
     usize start = 0;
     while (start < length && mal_ecma_is_string_whitespace(mal_string_segment_code_unit_at(&segment, start))) {
@@ -350,29 +348,32 @@ static bool mal_builtin_parse_short_int(
         negative = sign == '-';
         start += negative || sign == '+';
     }
-    if (radix == 0 && length - start >= 2 &&
-        mal_string_segment_code_unit_at(&segment, start) == '0') {
-        c16 marker = mal_string_segment_code_unit_at(&segment, start + 1);
-        if (marker == 'x' || marker == 'X') return false;
+    if ((radix == 0 || radix == 16) && length - start >= 2 &&
+        mal_string_segment_code_unit_at(&segment, start) == '0' &&
+        (mal_string_segment_code_unit_at(&segment, start + 1) | 0x20) == 'x') {
+        start += 2;
+        radix = 16;
+    }
+    if (radix == 0) radix = 10;
+    if (radix < 2 || radix > 36) {
+        *out = NAN;
+        return true;
     }
 
-    // Sixteen decimal digits fit the integer accumulator and round once to Number.
-    usize stop = length - start > 16 ? start + 16 : length;
     usize cursor = start;
     u64 value = 0;
-    for (; cursor < stop; cursor++) {
-        u32 digit = (u32) mal_string_segment_code_unit_at(&segment, cursor) - '0';
-        if (digit > 9) break;
-        value = value * 10 + digit;
+    for (; cursor < length; cursor++) {
+        u32 digit = mal_builtin_digit(mal_string_segment_code_unit_at(&segment, cursor));
+        if (digit >= (u32) radix) break;
+        if (value > MAL_PARSE_INT_EXACT_LIMIT) return false;
+        value = value * (u32) radix + digit;
     }
-    if (cursor == stop && cursor < length &&
-        (u32) mal_string_segment_code_unit_at(&segment, cursor) - '0' <= 9) return false;
     *out = cursor == start ? NAN : negative ? -(f64) value : (f64) value;
     return true;
 }
 
 static __attribute__((noinline)) f64 mal_builtin_parse_int_general(
-    MalValue source, usize offset, usize length, f64 radix
+    MalValue source, usize offset, usize length, i32 radix
 ) {
     MalRootSpan root;
     mal_gc_root(&root, &source, 1);
@@ -384,7 +385,8 @@ static __attribute__((noinline)) f64 mal_builtin_parse_int_general(
     return result;
 }
 
-f64 mal_builtin_parse_int_range(MalValue source, usize offset, usize length, f64 radix) {
+f64 mal_builtin_parse_int_range(MalValue source, usize offset, usize length, f64 raw_radix) {
+    i32 radix = mal_ops_number_to_i32(raw_radix);
     f64 result;
     if (mal_builtin_parse_short_int(mal_value_to_string(source), offset, length, radix, &result)) return result;
     return mal_builtin_parse_int_general(source, offset, length, radix);
@@ -448,11 +450,11 @@ static MAL_COMPILED_CALL MalValue mal_number_direct_parse_int(MAL_NATIVE_DIRECT_
     if (count != ~1 && !mal_value_is_undefined(second)) {
         if (!mal_value_is_int32(second)) MAL_NATIVE_DECLINE();
         radix = mal_value_to_i32(second);
-        if (radix != 0 && radix != 10) MAL_NATIVE_DECLINE();
     }
     const MalString *string = mal_value_to_string(first);
     i32 small;
-    if (mal_ops_string_try_small_decimal(string, &small)) return mal_value_from_i32(small);
+    if ((radix == 0 || radix == 10) && mal_ops_string_try_small_decimal(string, &small))
+        return mal_value_from_i32(small);
     f64 result;
     if (!mal_builtin_parse_short_int(string, 0, string->length, radix, &result)) MAL_NATIVE_DECLINE();
     return mal_ops_number_value(result);

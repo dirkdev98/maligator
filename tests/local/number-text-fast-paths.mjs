@@ -69,6 +69,53 @@ for (const [digits, radix] of longDigits) {
 	lines.push(`${parseInt(digits, radix)} ${parseInt(wide, radix)}`);
 }
 
+// Digits that fit in 64 bits take a shorter path, which every radix leaves at another length.
+// Past 53 bits the specification only asks these radixes for the nearest number.
+const roundedRadixes = new Set([2, 4, 8, 10, 16, 32]);
+for (let radix = 2; radix <= 36; radix++) {
+	const last = (radix - 1).toString(radix);
+	const texts = [];
+	for (const length of [1, 9, 10, 11, 12, 13, 16, 17, 32, 52, 53, 54, 63, 64, 65]) {
+		if (!roundedRadixes.has(radix) && radix ** length > Number.MAX_SAFE_INTEGER) continue;
+		const digits = last.repeat(length);
+		const sliced = `<${digits}>`.slice(1, -1);
+		texts.push(parseInt(digits, radix), parseInt(`-${sliced}~`, radix));
+	}
+	for (const text of [
+		"0x1f",
+		"-0X1F",
+		"0x",
+		"0xg",
+		"-0",
+		"+z",
+		"Z9",
+		"",
+		"-",
+		"\u00a0 11",
+		"1\u0131",
+	])
+		texts.push(show(parseInt(text, radix)));
+	lines.push(`${radix}: ${texts.join(" ")}`);
+}
+lines.push(
+	[
+		undefined,
+		0,
+		1,
+		-1,
+		37,
+		2 ** 32,
+		2 ** 32 + 16,
+		-(2 ** 32) + 8,
+		16.9,
+		NaN,
+		"0x10",
+		null,
+	]
+		.map((radix) => show(parseInt("0x17", radix)))
+		.join(" "),
+);
+
 // A million fraction zeros take back all but the exponent's last digit.
 const cancelledExponent = `0.${"0".repeat(999_999)}1e10000000`;
 lines.push(
