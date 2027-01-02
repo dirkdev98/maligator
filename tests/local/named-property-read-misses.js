@@ -674,4 +674,41 @@ results["a receiver may change its layout inside the getter that fills the site"
 	rounds(readMoving, movers),
 ];
 
+// More fields than an object has room for in itself.
+const manyFields = Object.fromEntries(
+	Array.from({ length: 20 }, (_, at) => [`field${at}`, at]),
+);
+const readKey = (receiver, key) => `${receiver[key]}`;
+const inherits = {};
+results[
+	"a computed read of an object with many fields finds a name that it lacked before"
+] = Array.from({ length: 4 }, (_, round) => {
+	const receiver = Object.assign(Object.create(inherits), manyFields);
+	const seen = [readKey(receiver, "sought"), readKey(receiver, "field19")];
+	receiver.sought = round;
+	seen.push(readKey(receiver, "sought"));
+	delete receiver.sought;
+	seen.push(readKey(receiver, "sought"));
+	Object.defineProperty(receiver, "sought", { get: () => "getter" });
+	seen.push(readKey(receiver, "sought"));
+	const other = Object.assign(Object.create(inherits), manyFields);
+	seen.push(readKey(other, "sought"));
+	inherits.sought = "inherited";
+	seen.push(readKey(other, "sought"));
+	delete inherits.sought;
+	seen.push(readKey(other, "sought"));
+	Object.setPrototypeOf(other, { sought: "another prototype" });
+	seen.push(readKey(other, "sought"));
+	other[round] = "index";
+	return [...seen, readKey(other, `${round}`), readKey(other, `${round + 1}`)].join();
+});
+results["a computed read finds an environment variable that was missing before"] =
+	Array.from({ length: 3 }, (_, round) => {
+		const seen = [readKey(process.env, "MAL_SOUGHT")];
+		process.env.MAL_SOUGHT = round;
+		seen.push(readKey(process.env, "MAL_SOUGHT"));
+		delete process.env.MAL_SOUGHT;
+		return [...seen, readKey(process.env, "MAL_SOUGHT")].join();
+	});
+
 console.log(JSON.stringify(results));

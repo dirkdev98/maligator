@@ -3648,9 +3648,7 @@ MalValue mal_poc_get_element_in_runtime(MalVm *vm, MalValue object, MalValue key
             MAL_PERF_COUNT(ic_load_mega_hits);
             return MAL_OPERATION_RESULT(mal_object_field_load_shaped(own, row->slot));
         }
-        // Any other property is outside the shape, where only a compact object has none.
-        if (own->storage_kind == MAL_OBJECT_COMPACT &&
-            mal_vm_stub_answer(vm, own, key, row) == MAL_STUB_ABSENT) return MAL_VALUE_UNDEFINED;
+        if (mal_vm_stub_answer(vm, own, key, row) == MAL_STUB_ABSENT) return MAL_VALUE_UNDEFINED;
     }
     MAL_SCOPED_TAIL_RETURN(mal_poc_get_computed(vm, object, key, site));
 }
