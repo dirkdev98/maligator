@@ -247,10 +247,14 @@ static void mal_table_fill_slots(MalTable *table, i32 *slots, u32 capacity) {
     }
     table->deleted_slots = 0;
     if (capacity == 0) return;
+    const bool was_slotless = table->slot_capacity == 0;
     mal_hash_index_reset(slots, capacity);
     for (u32 e = 0; e < table->entry_count; e++) {
-        if (!mal_table_row_live(&table->entries[e])) continue;
-        u64 hash = mal_table_key_hash(table->entries[e].key);
+        MalTableEntry *entry = &table->entries[e];
+        if (!mal_table_row_live(entry)) continue;
+        u64 hash = mal_table_key_hash(entry->key);
+        // A slotless append can publish just the key and its property flags.
+        if (was_slotless) entry->key = (entry->key & ~MAL_TABLE_HASH_MASK) | mal_table_hash_fingerprint(hash);
         u32 slot = mal_hash_index_empty_slot(slots, capacity, hash);
         mal_hash_index_insert(slots, capacity, slot, e, hash);
     }

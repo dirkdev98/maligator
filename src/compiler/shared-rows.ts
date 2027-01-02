@@ -75,7 +75,9 @@ import {
 	SYMBOL_CLASS,
 	ShapeWord,
 	TABLE_COUNT_OFFSET,
+	TABLE_ENTRY_CAPACITY_OFFSET,
 	TABLE_FLAGS_OFFSET,
+	TABLE_INDEX_ORDER_OFFSET,
 	TABLE_KEYS_OFFSET,
 	TABLE_KIND_SHIFT,
 	TABLE_NAMES,
@@ -84,6 +86,7 @@ import {
 	TABLE_ROW_SIZE,
 	TABLE_ROW_STATE_BITS,
 	TABLE_ROW_VALUE_OFFSET,
+	TABLE_SIZE_OFFSET,
 	TABLE_SLOT_CAPACITY_OFFSET,
 	TABLE_SMALL_MIN_CAPACITY,
 	TABLE_STORE_FLAGS,
@@ -266,19 +269,12 @@ export function requireNumberedRow(
 	asm.branch32Immediate("ne", TAG, TABLE_PLAIN_NUMBER, unknown);
 }
 
-/** Returns undefined for a number outside a consecutive table when no prototype can supply it. */
-export function emitNumberedAbsence(
+/** Goes to `unknown` when the record in ROW can inherit an indexed property. */
+function requireUnindexedPrototype(
 	asm: Machine,
-	target: SharedCodeTarget,
+	{ realms, roles: { LOADED, ROW, TAG, VM } }: SharedCodeTarget,
 	unknown: Label,
 ): void {
-	const { realms, roles } = target;
-	const { LOADED, RET, ROW, TAG, VM } = roles;
-	asm.branch32Immediate("ls", TAG, TABLE_SMALL_MIN_CAPACITY, unknown);
-	openNumberedRecord(asm, target);
-	asm.load64(LOADED, ROW, STORAGE_OVERFLOW_OFFSET);
-	asm.load32(TAG, LOADED, TABLE_SLOT_CAPACITY_OFFSET);
-	asm.branchZero32(TAG, false, unknown);
 	const absent = asm.label();
 	asm.load64(LOADED, ROW, STORAGE_PROTOTYPE_OFFSET);
 	asm.branchZero64(LOADED, true, asm.near(absent));
@@ -291,7 +287,71 @@ export function emitNumberedAbsence(
 	asm.payload(TAG, TAG);
 	asm.branch64("ne", TAG, LOADED, unknown);
 	asm.bind(absent);
+}
+
+/** Returns undefined for a number outside a consecutive table when no prototype can supply it. */
+export function emitNumberedAbsence(
+	asm: Machine,
+	target: SharedCodeTarget,
+	unknown: Label,
+): void {
+	const { LOADED, RET, ROW, TAG } = target.roles;
+	asm.branch32Immediate("ls", TAG, TABLE_SMALL_MIN_CAPACITY, unknown);
+	openNumberedRecord(asm, target);
+	asm.load64(LOADED, ROW, STORAGE_OVERFLOW_OFFSET);
+	asm.load32(TAG, LOADED, TABLE_SLOT_CAPACITY_OFFSET);
+	asm.branchZero32(TAG, false, unknown);
+	requireUnindexedPrototype(asm, target, unknown);
 	asm.constant64(RET, Value.undefined);
+	asm.returnFromShared();
+}
+
+/** Extends the consecutive range in ROW only when the table can keep its current storage. */
+function emitNumberedAppend(
+	asm: Machine,
+	target: SharedCodeTarget,
+	key: General,
+	value: General,
+	unknown: Label,
+): void {
+	const { CELL, LOADED, ROW, T0, TAG, VM } = target.roles;
+	const descending = asm.label();
+	const next = asm.label();
+	asm.branch32Immediate("ls", TAG, TABLE_SMALL_MIN_CAPACITY, unknown);
+	asm.load32(LOADED, ROW, 0);
+	asm.load32(T0, ROW, TABLE_ROW_SIZE);
+	asm.branch32("lo", T0, LOADED, asm.near(descending));
+	asm.add32(TAG, LOADED, TAG);
+	asm.jump(asm.near(next));
+	asm.bind(descending);
+	asm.sub32(TAG, LOADED, TAG);
+	asm.bind(next);
+	asm.branch32("ne", TAG, key, unknown);
+	asm.load64(TAG, CELL, HEAP_TYPE_OFFSET);
+	const extensible = Math.log2(OBJECT_EXTENSIBLE_FLAG) + 8 * OBJECT_FLAGS_OFFSET;
+	asm.branchBit(TAG, extensible, false, unknown);
+	asm.branchTest32(TAG, HEAP_OLD << (8 * HEAP_MARK_OFFSET), true, unknown);
+	asm.load8(TAG, VM, VM_MARKING_OFFSET);
+	asm.branchZero32(TAG, false, unknown);
+	openNumberedRecord(asm, target);
+	requireUnindexedPrototype(asm, target, unknown);
+	asm.load64(ROW, ROW, STORAGE_OVERFLOW_OFFSET);
+	asm.load32(TAG, ROW, TABLE_SLOT_CAPACITY_OFFSET);
+	asm.branchZero32(TAG, false, unknown);
+	asm.load64(TAG, ROW, TABLE_INDEX_ORDER_OFFSET);
+	asm.branchZero64(TAG, false, unknown);
+	asm.load32(LOADED, ROW, TABLE_COUNT_OFFSET);
+	asm.branch32At("ne", LOADED, ROW, TABLE_SIZE_OFFSET, TAG, unknown);
+	asm.branch32At("hs", LOADED, ROW, TABLE_ENTRY_CAPACITY_OFFSET, TAG, unknown);
+	asm.load64(T0, ROW, TABLE_ROWS_OFFSET);
+	asm.add64Shifted(T0, T0, LOADED, Math.log2(TABLE_ROW_SIZE));
+	asm.constant64(CELL, BigInt(TABLE_PLAIN_NUMBER) << BigInt(TABLE_KIND_SHIFT));
+	asm.add64Index(TAG, CELL, key);
+	// The slotless table needs no hash fingerprint until it grows an index.
+	asm.storePair64(TAG, value, T0, 0);
+	asm.add32Immediate(LOADED, LOADED, 1);
+	asm.store32(LOADED, ROW, TABLE_COUNT_OFFSET);
+	asm.store32(LOADED, ROW, TABLE_SIZE_OFFSET);
 	asm.returnFromShared();
 }
 
@@ -355,11 +415,14 @@ export function emitElementStore(
 	asm.returnFromShared();
 
 	asm.bind(recorded);
+	const outside = asm.label();
 	asm.branchBit(LOADED, OBJECT_OBSERVED_BIT, true, miss);
-	requireNumberedRow(asm, target, key, true, miss);
+	requireNumberedRow(asm, target, key, true, miss, asm.near(outside));
 	requireNoBarrier();
 	asm.store64(value, ROW, TABLE_ROW_VALUE_OFFSET);
 	asm.returnFromShared();
+	asm.bind(outside);
+	emitNumberedAppend(asm, target, key, value, miss);
 	asm.bind(other);
 }
 

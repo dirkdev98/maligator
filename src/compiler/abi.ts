@@ -849,9 +849,12 @@ export const TABLE_STORE_FLAGS = 0xff0000ff;
 export const TABLE_KEYS_OFFSET = 37;
 export const TABLE_NAMES = 1;
 export const TABLE_SYMBOLS = 4;
-/** `MalTable`'s u32 count of rows, and where those are. */
+/** The live count, row count and capacity, and storage of `MalTable`. */
+export const TABLE_SIZE_OFFSET = 8;
 export const TABLE_COUNT_OFFSET = 24;
+export const TABLE_ENTRY_CAPACITY_OFFSET = 28;
 export const TABLE_ROWS_OFFSET = 48;
+export const TABLE_INDEX_ORDER_OFFSET = 56;
 /** Without a hash index, a table above the small limit has consecutive numeric rows. */
 export const TABLE_SLOT_CAPACITY_OFFSET = 16;
 export const TABLE_SMALL_MIN_CAPACITY = 4;
