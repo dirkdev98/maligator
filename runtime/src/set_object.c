@@ -430,7 +430,8 @@ static __attribute__((noinline)) bool mal_set_storage_has_string(
 ) {
     return mal_value_is_string(key) &&
         mal_set_probe_in(
-            storage, MAL_SET_KEYS_STRING, key, 0, mal_key_hash_value(key), false) != UINT32_MAX;
+            storage, MAL_SET_KEYS_STRING, key, 0,
+            mal_key_hash_mix(mal_string_hash(mal_value_to_string(key))), false) != UINT32_MAX;
 }
 
 // Hashed int32 and identity members compare by their bits and strings by their cached hash,
@@ -616,7 +617,7 @@ static __attribute__((noinline)) void mal_set_object_insert_probed(
 static __attribute__((noinline)) void mal_set_object_add_string(
     MalSetObject *set, MalSetStorage *storage, MalValue key
 ) {
-    u64 hash = mal_key_hash_value(key);
+    u64 hash = mal_key_hash_mix(mal_string_hash(mal_value_to_string(key)));
     u32 slot = mal_set_probe_in(storage, MAL_SET_KEYS_STRING, key, 0, hash, true);
     if (mal_hash_slot_live(storage->slots, storage->slot_capacity, slot)) return;
     mal_set_object_insert_probed(set, storage, key, slot, hash);
