@@ -3746,7 +3746,26 @@ static __attribute__((noinline)) MalValue mal_poc_get_computed(
                 return mal_poc_get_shaped_accessor(vm, object, key, site);
         }
     }
-    value = mal_vm_indexed_fast_load(vm, object, key, mal_poc_keyed_cache(site));
+    MalInlineCache *cache = mal_poc_keyed_cache(site);
+    const MalString *atom = mal_value_to_string(key);
+    if (cache->key != key && atom->property_atom && atom->array_index_impossible) {
+        const MalShape *shape = mal_object_shape(own);
+        const MalKey query = {.kind = MAL_KEY_STRING, .value = key};
+        const i32 slot = mal_shape_find(shape, query, MAL_SHAPE_FIND_LOAD_IC);
+        if (slot >= 0) {
+            const MalShapeProp *prop = &shape->props[slot];
+            // Varying names can use the live shape without replacing the site's single-key row.
+            if (!(prop->attrs & MAL_PROPERTY_ACCESSOR)) {
+                value = mal_object_field_load_shaped(own, prop->slot);
+                if (value != MAL_VALUE_LAZY_ARRAY) {
+                    MalPropertyStubEntry *rows = mal_vm_property_stub_cache(vm);
+                    mal_vm_stub_fill_own(&rows[mal_stub_hash(shape, key)], shape, key, prop);
+                    return value;
+                }
+            }
+        }
+    }
+    value = mal_vm_indexed_fast_load(vm, object, key, cache);
     if (mal_value_is_undefined(value) && vm->completion.kind != MAL_COMPLETION_THROW)
         mal_vm_stub_note(vm, own, key);
     return value;
