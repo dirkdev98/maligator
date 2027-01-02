@@ -179,6 +179,18 @@ fn zoneinfo(name: &str) -> Option<TimeZone> {
         .map(PathBuf::from)
         .into_iter()
         .chain(ZONEINFO_DIRECTORIES.map(PathBuf::from));
+    // The link of `/etc/localtime` gives a name as the files have it, which takes no search
+    // through the directories. A database that has the file is the one that the search settles on.
+    if jiff_tzdb::get(name).is_some_and(|(known, _)| known == name) {
+        let zone = dirs
+            .clone()
+            .next()
+            .and_then(|dir| std::fs::read(dir.join(name)).ok())
+            .and_then(|bytes| TimeZone::from_tzif(Some(name), &bytes));
+        if zone.is_some() {
+            return zone;
+        }
+    }
     let Some(mut dir) = dirs.into_iter().find(|dir| has_entries(dir, true)) else {
         let (name, bytes) = jiff_tzdb::get(name)?;
         return TimeZone::from_tzif(Some(name), bytes);
