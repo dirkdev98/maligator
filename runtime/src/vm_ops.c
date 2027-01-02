@@ -5539,8 +5539,9 @@ static void mal_ic_try_record_inherited(
 
     // Compiled code answers a row that its prototypes clear without a call.
     if (mal_ic_try_record_inherited_slot(receiver, key_value, resolution, ic, true)) {
-        // Shared rows are probed for ordinary receivers only.
-        if (!fill_shared || object->header.type != MAL_HEAP_OBJECT) return;
+        // Like ordinary objects, internal-state receivers can share the guarded data row.
+        if (!fill_shared || (object->header.type != MAL_HEAP_OBJECT &&
+            !mal_ic_internal_state_receiver(object->header.type))) return;
         MalInlineCache *stub = mal_vm_inherited_stub_for_fill(vm, object, key_value, ic);
         if (stub != nullptr && stub != ic) {
             (void) mal_ic_try_record_inherited_slot(
@@ -5672,17 +5673,10 @@ static MalValue mal_vm_op_load_property_ic_keyed(
         mal_vm_inherited_stub_site(ic);
     if (!inherited_stub_already_probed &&
         vm->inherited_property_stub != nullptr &&
-        mal_value_is_heap_type(object_value, MAL_HEAP_OBJECT) &&
+        mal_vm_accessor_row_receiver(object_value) &&
         mal_ic_key_is_stable(key_value)) {
         const MalObject *object = mal_value_to_object(object_value);
-        const MalInlineCache *stub =
-            &vm->inherited_property_stub[mal_inherited_stub_hash(
-                mal_object_shape(object), mal_object_prototype(object), key_value)];
-        if (mal_vm_inherited_try_load(
-                vm, object_value, key_value, stub, &inherited_value) ||
-            mal_vm_inherited_try_load(
-                vm, object_value, key_value, stub + MAL_INHERITED_STUB_CACHE_SET_COUNT,
-                &inherited_value)) {
+        if (mal_vm_inherited_stub_try_load_key(vm, object_value, object, key_value, &inherited_value)) {
             // An empty site would otherwise reach this shared row through the slow path forever.
             if (ic->mode == MAL_IC_MODE_SHAPE && ic->shape == nullptr) {
                 // The shared hit already occupies a way; copying it again could evict its peer.

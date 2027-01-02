@@ -515,6 +515,39 @@ delete named.elsewhere;
 appearing.push(rounds(readElsewhere, [[2], named, [3]], 3));
 results["a name that a built-in chain lacks is found where it appears"] = appearing;
 
+const mapChoice = { selection: "map" };
+const setChoice = { selection: "set" };
+const dateChoice = { selection: "date" };
+const mapReceiver = Object.setPrototypeOf(new Map(), mapChoice);
+const setReceiver = Object.setPrototypeOf(new Set(), setChoice);
+const dateReceiver = Object.setPrototypeOf(new Date(0), dateChoice);
+const readSelection = (receiver) => receiver.selection;
+const selections = [mapReceiver, setReceiver, dateReceiver];
+const readSelections = () => rounds(readSelection, selections);
+const inheritedSelections = [readSelections()];
+mapChoice.selection = "replacement";
+inheritedSelections.push(readSelections());
+Object.defineProperty(setReceiver, "selection", { value: "own shadow" });
+inheritedSelections.push(readSelections());
+inheritedSelections.push(
+	redefined(
+		dateChoice,
+		"selection",
+		{
+			get() {
+				collect();
+				return this === dateReceiver ? "inherited getter" : "incorrect receiver";
+			},
+		},
+		readSelections,
+	),
+);
+delete mapChoice.selection;
+inheritedSelections.push(readSelections());
+results[
+	"inherited data on internal-state receivers follows shadowing and prototype changes"
+] = inheritedSelections;
+
 const lengthOf = (receiver) => receiver.length;
 results["an array has its length whatever its prototype lacks"] = [new Map(), 1, /a/].map(
 	(receiver) => {

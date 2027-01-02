@@ -1,7 +1,9 @@
 #include <stdio.h>
 
+#include "date_object.h"
 #include "gc.h"
 #include "intrinsics.h"
+#include "map_object.h"
 #include "object.h"
 #include "object_ops.h"
 #include "vm.h"
@@ -43,7 +45,7 @@ static bool shared_value(
         actual == mal_value_from_i32(expected);
 }
 
-static bool check_collisions(MalVm *vm) {
+static bool check_collisions(MalVm *vm, bool internal_state) {
     MalValue roots[ROOT_COUNT];
     for (usize i = 0; i < ROOT_COUNT; i++) roots[i] = MAL_VALUE_UNDEFINED;
     MalRootSpan span;
@@ -66,8 +68,16 @@ static bool check_collisions(MalVm *vm) {
         MalObject *prototype = mal_object_new(&vm->heap, nullptr);
         roots[1 + 2 * i] = mal_value_from_object(prototype);
         CHECK(set_value(prototype, key, i + 10));
-        MalObject *receiver = mal_object_new(&vm->heap, prototype);
-        roots[2 + 2 * i] = mal_value_from_object(receiver);
+        MalValue receiver_value;
+        if (internal_state) {
+            receiver_value = (i & 1) != 0
+                ? mal_value_from_date_object(mal_date_object_new(&vm->heap, prototype, 0))
+                : mal_value_from_map_object(mal_map_object_new(&vm->heap, prototype));
+        } else {
+            receiver_value = mal_value_from_object(mal_object_new(&vm->heap, prototype));
+        }
+        roots[2 + 2 * i] = receiver_value;
+        MalObject *receiver = mal_value_to_object(receiver_value);
         u32 index = mal_inherited_stub_hash(mal_object_shape(receiver), prototype, key.value);
         if (first[index] < 0) {
             first[index] = i;
@@ -100,8 +110,10 @@ static bool check_collisions(MalVm *vm) {
     CHECK(shared_value(vm, a, &primary, av));
     CHECK(shared_value(vm, b, &primary, bv));
     MalValue actual = MAL_VALUE_UNDEFINED;
-    CHECK(mal_vm_property_try_load_static(vm, b, &primary, &actual));
-    CHECK(actual == mal_value_from_i32(bv));
+    if (!internal_state) {
+        CHECK(mal_vm_property_try_load_static(vm, b, &primary, &actual));
+        CHECK(actual == mal_value_from_i32(bv));
+    }
     CHECK(load_fresh(vm, b, key.value, bv));
     CHECK(shared_value(vm, a, &primary, av));
     CHECK(shared_value(vm, b, &primary, bv));
@@ -137,7 +149,7 @@ int main(void) {
     for (i32 run = 0; run < 2; run++) {
         MalVm *vm = mal_vm_allocate(&mal_runtime_image, sizeof *vm);
         mal_vm_init(vm, &mal_runtime_image);
-        bool ok = check_collisions(vm);
+        bool ok = check_collisions(vm, false) && check_collisions(vm, true);
         mal_vm_free(vm);
         mal_vm_release(vm, &mal_runtime_image);
         if (!ok) return 1;
