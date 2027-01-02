@@ -38,6 +38,7 @@ import {
 	NODE_HOST_NAMESPACE,
 } from "../node-host.ts";
 import { emitThrow } from "../protected-regions.ts";
+import { copyRestArguments } from "../rest-loops.ts";
 import { singleArgumentMethodCall } from "../runtime-operations.ts";
 import type { RuntimeName } from "../runtime-operations.ts";
 import { emitImportMeta } from "../site-emission.ts";
@@ -292,7 +293,12 @@ export function lowerFamily(
 	const builder = new SsaBuilder(headerOf(input, context, reader, formals));
 	const family = new FamilyState(input, context, names, builder);
 	const code = { written, reader, formals, origin, surroundings };
-	return family.finish(new FunctionLowering(family, code).lower());
+	const ir = new FunctionLowering(family, code).lower();
+	const flags = reader.header(Header.flags);
+	const hasOwnArguments = (flags & BodyFlag.arguments) !== 0;
+	const hasDynamicScope =
+		(flags & (BodyFlag.containsDirectEval | BodyFlag.containsWith)) !== 0;
+	return family.finish(hasOwnArguments && !hasDynamicScope ? copyRestArguments(ir) : ir);
 }
 
 /**
