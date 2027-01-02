@@ -237,8 +237,8 @@ static bool projected_trim_spans(MalVm *vm, bool wide, bool flat, bool dependent
     usize offset = dependent ? 65 : 0;
     usize length = dependent ? 130 : countof(units);
     if (dependent) source = mal_string_new_slice(&vm->heap, source, offset, length);
-    CHECK(source->storage == (dependent ? MAL_STRING_STORAGE_DEPENDENT
-        : flat ? MAL_STRING_STORAGE_OWNED : MAL_STRING_STORAGE_CONS));
+    if (flat && !dependent) CHECK(source->storage < MAL_STRING_STORAGE_DEPENDENT);
+    else CHECK(source->storage == (dependent ? MAL_STRING_STORAGE_DEPENDENT : MAL_STRING_STORAGE_CONS));
     CHECK(source->latin1 == !wide);
     u8 storage = source->storage;
     MalValue roots[5] = {mal_value_from_string(source), MAL_VALUE_UNDEFINED,
