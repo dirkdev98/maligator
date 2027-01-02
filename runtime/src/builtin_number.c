@@ -92,12 +92,19 @@ static f64 mal_builtin_parse_decimal_units(MalBuiltinNumberInput *units, usize s
 // Up to here, another digit in any radix still fits a u64.
 #define MAL_PARSE_INT_EXACT_LIMIT ((UINT64_MAX - 35) / 36)
 
-/** The value of a digit in radix 36, or a greater number for every other unit. */
+/** The value of each Latin-1 unit as a digit in radix 36, or a greater number. */
+static const u8 mal_builtin_digits[256] = {
+    [0 ... '0' - 1] = UINT8_MAX,
+    ['0'] = 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+    ['9' + 1 ... 'A' - 1] = UINT8_MAX,
+    ['A'] = 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
+    ['Z' + 1 ... 'a' - 1] = UINT8_MAX,
+    ['a'] = 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
+    ['z' + 1 ... UINT8_MAX] = UINT8_MAX,
+};
+
 static inline u32 mal_builtin_digit(c16 unit) {
-    u32 digit = (u32) unit - '0';
-    if (digit <= 9) return digit;
-    u32 letter = ((u32) unit | 0x20) - 'a';
-    return letter < 26 ? letter + 10 : UINT32_MAX;
+    return unit <= UINT8_MAX ? mal_builtin_digits[unit] : UINT8_MAX;
 }
 
 static f64 mal_builtin_parse_int_units(MalBuiltinNumberInput *units, i32 radix) {
@@ -444,20 +451,41 @@ done:
     return result;
 }
 
-static MAL_COMPILED_CALL MalValue mal_number_direct_parse_int(MAL_NATIVE_DIRECT_PARAMETERS) {
-    if (count > ~1 || !mal_value_is_string(first)) MAL_NATIVE_DECLINE();
-    i32 radix = 0;
-    if (count != ~1 && !mal_value_is_undefined(second)) {
-        if (!mal_value_is_int32(second)) MAL_NATIVE_DECLINE();
-        radix = mal_value_to_i32(second);
-    }
+/** Apart, since what reads any text takes a stack frame. */
+static MAL_COMPILED_CALL __attribute__((noinline)) MalValue mal_number_direct_parse_int_text(
+    MAL_NATIVE_DIRECT_PARAMETERS
+) {
     const MalString *string = mal_value_to_string(first);
-    i32 small;
-    if ((radix == 0 || radix == 10) && mal_ops_string_try_small_decimal(string, &small))
-        return mal_value_from_i32(small);
+    i32 radix = count == ~1 || mal_value_is_undefined(second) ? 0 : mal_value_to_i32(second);
     f64 result;
     if (!mal_builtin_parse_short_int(string, 0, string->length, radix, &result)) MAL_NATIVE_DECLINE();
     return mal_ops_number_value(result);
+}
+
+static MAL_COMPILED_CALL MalValue mal_number_direct_parse_int(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count > ~1 || !mal_value_is_string(first)) MAL_NATIVE_DECLINE();
+    u32 radix = 0;
+    if (count != ~1 && !mal_value_is_undefined(second)) {
+        if (!mal_value_is_int32(second)) MAL_NATIVE_DECLINE();
+        radix = (u32) mal_value_to_i32(second);
+    }
+    if (radix == 0) radix = 10;
+    const MalString *string = mal_value_to_string(first);
+    const u8 *units = mal_string_contiguous_latin1(string);
+    usize length = string->length, cursor = 0;
+    // Ten digits are exact in a double in every radix.
+    if (units != nullptr && length != 0 && length <= 10 && radix >= 2 && radix <= 36) {
+        u64 value = 0;
+        for (; cursor < length; cursor++) {
+            u32 digit = mal_builtin_digits[units[cursor]];
+            if (digit >= radix) break;
+            value = value * radix + digit;
+        }
+        if (cursor == length)
+            return value <= INT32_MAX ? mal_value_from_i32((i32) value) : mal_value_from_f64((f64) value);
+    }
+    MAL_COMPILED_TAIL_RETURN(vm, mal_number_direct_parse_int_text(
+        receiver, count, first, second, env, callee, entry_state, vm));
 }
 
 static MalValue mal_builtin_parse_float(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
