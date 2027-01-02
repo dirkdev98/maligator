@@ -337,6 +337,7 @@ import type { AllocationMode, RegisterFile } from "./regalloc.ts";
 import { RUNTIME, runtime } from "./runtime-operations.ts";
 import type { Allocator } from "./scratch.ts";
 import { emitDispatch, SHARED_BODIES } from "./shared-code.ts";
+import { takePrototype } from "./shared-rows.ts";
 import {
 	assignPrefix,
 	COPY_NAMES,
@@ -6508,6 +6509,10 @@ function encode<Relocation>(
 		});
 	};
 
+	/** CELL = the prototype of the object there, or null. Goes to `proxy` for a Proxy. */
+	const stepToPrototype = (proxy: number) =>
+		takePrototype(asm, { roles: target.roles, realms }, proxy, laterAt);
+
 	/** A call of a built-in function that nothing can replace. */
 	const emitBuiltinCall = (index: number) => {
 		const { name, owner } = BUILTINS[ir.a[index]!]!;
@@ -9563,26 +9568,8 @@ function encode<Relocation>(
 		const no = targets?.falsy ?? asm.label();
 		requireObject(left, targets === undefined ? asm.near(no) : no, value);
 		asm.payload(CELL, left);
-		const prototype = asm.label();
-		const unusual = asm.label();
-		const inline = asm.label();
-		asm.load16(TAG, CELL, OBJECT_FLAGS_OFFSET);
-		// Compact and embedded objects keep the ordinary prototype in the cell.
-		// Proxies are deferred, so checking their tag belongs with external storage.
-		asm.branchBit(TAG, Math.log2(OBJECT_EXTERNAL_STORAGE), false, asm.near(inline));
-		asm.jump(unusual);
-		asm.bind(inline);
-		asm.load64(CELL, CELL, OBJECT_STORAGE_OFFSET);
-		asm.bind(prototype);
+		stepToPrototype(miss);
 		asm.branch64("eq", CELL, ROW, targets === undefined ? asm.near(found) : found);
-		laterAt(unusual, () => {
-			asm.load8(LOADED, CELL, HEAP_TYPE_OFFSET);
-			asm.branch32Immediate("eq", LOADED, heapType.proxy, miss);
-			asm.load64(CELL, CELL, OBJECT_STORAGE_OFFSET);
-			asm.branchTest32(TAG, OBJECT_STORAGE_RECORD, false, prototype);
-			asm.load64(CELL, CELL, 0);
-			asm.jump(prototype);
-		});
 		// Without a prototype CELL is null, and so is the word of the first row, which has none.
 		const next = asm.label();
 		const row = asm.label();

@@ -296,6 +296,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_SITE_OWN_SHAPE_OFFSET 0
 #define MAL_POC_SITE_OWN_FIELD_OFFSET 8
 #define MAL_POC_SITE_FIXED_OBJECTS 4
+#define MAL_POC_INSTANCE_RECORDS 32
 #define MAL_POC_SITE_CONSTANT_OFFSET 8
 #define MAL_POC_SITE_KEY_OFFSET 16
 #define MAL_POC_SITE_CACHE_OFFSET 24
@@ -1497,6 +1498,7 @@ MalValue mal_poc_define(MalVm *vm, MalValue object, MalValue key, MalValue value
  * identity and its ordinary prototype before consulting the receiver's current chain.
  */
 MalValue mal_poc_instance_of(MalVm *vm, MalValue value, MalValue target, MalPocSite *site);
+MalValue mal_poc_instance_of_in_runtime(MalVm *vm, MalValue value, MalValue target, MalPocSite *site);
 void mal_poc_set_element_sloppy(MalVm *vm, MalValue object, MalValue key, MalValue value);
 void mal_poc_set_element_sloppy_in_runtime(MalVm *vm, MalValue object, MalValue key, MalValue value);
 /**

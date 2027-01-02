@@ -31,7 +31,11 @@ import {
 	SHARED_ENTRIES,
 } from "../compiler/shared-code.ts";
 import type { SharedCode, SharedCodeTarget } from "../compiler/shared-code.ts";
-import { emitElementStore, emitPresence } from "../compiler/shared-rows.ts";
+import {
+	emitElementStore,
+	emitInstanceTest,
+	emitPresence,
+} from "../compiler/shared-rows.ts";
 import { TYPEOF_ANSWERS } from "../compiler/value-types.ts";
 import type { X64Relocation } from "../compiler/x64/assembler.ts";
 import { roles as x64Roles, X64Machine } from "../compiler/x64/machine.ts";
@@ -658,7 +662,7 @@ function emitHelper(
 	target: SharedCodeTarget,
 	name: keyof typeof abi.RUNTIME_HALVES,
 ): void {
-	const [, first, second] = target.roles.ARGS;
+	const [, first, second, third] = target.roles.ARGS;
 	switch (name) {
 		case "getNamed":
 		case "setNamed":
@@ -683,6 +687,9 @@ function emitHelper(
 			break;
 		case "ownPropertyTest":
 			emitPresence(asm, target, { object: first, key: second }, false);
+			break;
+		case "instanceOf":
+			emitInstanceTest(asm, target, { value: first, constructor: second, site: third });
 			break;
 	}
 	asm.continueAt(abi.RUNTIME_HALVES[name]);

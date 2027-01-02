@@ -4218,7 +4218,7 @@ void mal_vm_release_ancestry(MalVm *vm) {
 }
 
 bool mal_vm_cached_instanceof_walk(
-    MalVm *vm, MalValue value, MalInlineCache *ic, u64 *fills, MalValue *out
+    MalVm *vm, MalValue value, const MalInlineCache *ic, u64 *fills, MalValue *out
 ) {
     if (mal_value_is_object(value) && !mal_value_is_proxy_object(value)) {
         MalObject *head = mal_object_prototype(mal_value_to_object(value));
@@ -4257,6 +4257,24 @@ MAL_RARELY_RUN void mal_vm_record_instance_target(MalVm *vm, MalValue target, Ma
         .mode = MAL_IC_MODE_INHERITED_VALUE,
         .receiver_type = MAL_IC_RECEIVER_DICTIONARY,
     };
+}
+
+// A site that sees new constructors all the time would only fill rows.
+#define MAL_INSTANCE_TARGET_FILLS 256u
+
+const MalInlineCache *mal_vm_shared_instance_target(MalVm *vm, MalValue target, u64 *fills) {
+    // Names that are inherited have these rows too. Their keys are strings and symbols.
+    MalInlineCache *rows = mal_vm_inherited_property_stub_cache(vm);
+    if (rows == nullptr) return nullptr;
+    MalInlineCache *first = &rows[(u32) (target >> 4) % MAL_INHERITED_STUB_CACHE_SET_COUNT];
+    MalInlineCache *second = first + MAL_INHERITED_STUB_CACHE_SET_COUNT;
+    if (first->key == target) return first;
+    if (second->key == target) return second;
+    if (*fills >= MAL_INSTANCE_TARGET_FILLS) return nullptr;
+    ++*fills;
+    MalInlineCache *row = first->key == 0 ? first : second;
+    mal_vm_record_instance_target(vm, target, row);
+    return row->key == target ? row : nullptr;
 }
 
 bool mal_vm_instanceof(MalVm *vm, MalValue value, MalValue target) {

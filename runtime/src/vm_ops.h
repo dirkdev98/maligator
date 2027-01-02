@@ -441,11 +441,17 @@ static inline __attribute__((always_inline)) bool mal_vm_try_default_instanceof(
 void mal_vm_record_instance_target(MalVm *vm, MalValue target, struct MalInlineCache *ic);
 
 /**
+ * The row that the VM keeps for the constructor `target`, for sites that see more of them than
+ * their own row can follow, or null. `fills` counts the rows that the site had to fill.
+ */
+const struct MalInlineCache *mal_vm_shared_instance_target(MalVm *vm, MalValue target, u64 *fills);
+
+/**
  * Answers for the recorded target, except where a Proxy is involved. `fills` counts the rows of
  * ancestors that the site had to fill, which compiled code reads by itself.
  */
 bool mal_vm_cached_instanceof_walk(
-    MalVm *vm, MalValue value, struct MalInlineCache *ic, u64 *fills, MalValue *out
+    MalVm *vm, MalValue value, const struct MalInlineCache *ic, u64 *fills, MalValue *out
 );
 void mal_vm_release_ancestry(MalVm *vm);
 

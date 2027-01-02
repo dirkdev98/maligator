@@ -8,18 +8,27 @@ import {
 	ADDITION_ROW_SIZE,
 	ADDITION_SHAPE_OFFSET,
 	ADDITION_SLOT_OFFSET,
+	ANCESTRY_ROWS_BITS,
+	ANCESTRY_ROW_SHIFT,
 	ATOM_ROWS_BITS,
 	ATOM_ROWS_SHIFT,
 	ATOM_ROW_ATOM_OFFSET,
 	ATOM_ROW_EPOCH_OFFSET,
 	ATOM_ROW_SIZE,
+	CACHE_KEY_OFFSET,
+	CACHE_SHAPE_OFFSET,
+	CACHE_SIZE,
+	CACHE_VALUE_OFFSET,
 	CALLABLE_CLASS,
+	CELL_UNIT_SHIFT,
+	CHAIN_ROWS_BITS,
 	HEAP_DIRTY_OFFSET,
 	HEAP_MARK_OFFSET,
 	HEAP_OLD,
 	HEAP_REMEMBERED,
 	HEAP_TYPE_OFFSET,
 	HeapType,
+	INSTANCE_RECORDS,
 	ISOLATE_ADDITIONS_OFFSET,
 	ISOLATE_PROTOTYPE_EPOCH_OFFSET,
 	KEY_SIZE,
@@ -39,6 +48,7 @@ import {
 	OBJECT_SHAPE_OFFSET,
 	OBJECT_SLOT_CAPACITY_OFFSET,
 	OBJECT_STORAGE_OFFSET,
+	OBJECT_STORAGE_RECORD,
 	PROPERTY_ROWS_BITS,
 	PROPERTY_ROWS_SPREAD,
 	PROPERTY_ROW_ABSENT,
@@ -53,6 +63,7 @@ import {
 	RealmHeapType,
 	RealmVm,
 	SHAPE_ADDRESS_SHIFT,
+	SITE_OWN_FIELD_OFFSET,
 	STORAGE_OVERFLOW_OFFSET,
 	STORAGE_PROTOTYPE_OFFSET,
 	STRING_ATOM_BIT,
@@ -72,6 +83,7 @@ import {
 	TABLE_ROW_VALUE_OFFSET,
 	TABLE_STORE_FLAGS,
 	TABLE_SYMBOLS,
+	VM_ANCESTRY_HEADS_OFFSET,
 	VM_ISOLATE_OFFSET,
 	VM_MARKING_OFFSET,
 	Value,
@@ -507,4 +519,101 @@ export function emitPresence(
 	}
 	answer(Value.false);
 	asm.bind(other);
+}
+
+/**
+ * CELL = the prototype of the object there, or null. Goes to `proxy` for a Proxy. `later` puts
+ * what follows a label out of the way. Clobbers LOADED and TAG.
+ */
+export function takePrototype(
+	asm: Machine,
+	{ roles: { CELL, LOADED, TAG }, realms }: Pick<SharedCodeTarget, "roles" | "realms">,
+	proxy: Label,
+	later: (at: Label, emit: () => void) => void,
+): void {
+	const taken = asm.label();
+	const unusual = asm.label();
+	const inline = asm.label();
+	asm.load16(TAG, CELL, OBJECT_FLAGS_OFFSET);
+	// Compact and embedded objects keep the ordinary prototype in the cell.
+	// Proxies are deferred, so checking their tag belongs with external storage.
+	asm.branchBit(TAG, Math.log2(OBJECT_EXTERNAL_STORAGE), false, asm.near(inline));
+	asm.jump(unusual);
+	asm.bind(inline);
+	asm.load64(CELL, CELL, OBJECT_STORAGE_OFFSET);
+	asm.bind(taken);
+	later(unusual, () => {
+		asm.load8(LOADED, CELL, HEAP_TYPE_OFFSET);
+		asm.branch32Immediate("eq", LOADED, (realms ? RealmHeapType : HeapType).proxy, proxy);
+		asm.load64(CELL, CELL, OBJECT_STORAGE_OFFSET);
+		asm.branchTest32(TAG, OBJECT_STORAGE_RECORD, false, taken);
+		asm.load64(CELL, CELL, 0);
+		asm.jump(taken);
+	});
+}
+
+/**
+ * RET = whether the prototype of the constructor in `constructor` is among those of the value in
+ * `value`, and then it returns. That is for a site that no longer records constructors of its
+ * own, where the VM has a row for this one. Goes on behind this with the operands where they were
+ * when only the runtime can tell.
+ */
+export function emitInstanceTest(
+	asm: Machine,
+	target: SharedCodeTarget,
+	{
+		value,
+		constructor,
+		site,
+	}: Readonly<Record<"value" | "constructor" | "site", General>>,
+): void {
+	if (target.leavesReads === true) return;
+	const { CELL, LOADED, RET, ROW, SPARE, T0, TAG, VM } = target.roles;
+	const miss = asm.label();
+	const known = asm.label();
+	const found = asm.label();
+	const no = asm.label();
+	const deferred: Array<() => void> = [];
+	asm.load64(TAG, site, SITE_OWN_FIELD_OFFSET);
+	asm.branch64Immediate("lo", TAG, INSTANCE_RECORDS, miss);
+	// The same rows are under names, which aren't callable.
+	asm.branchClass(constructor, CALLABLE_CLASS, false, miss);
+	asm.load64(TAG, VM, (target.realms ? RealmVm : PlainVm).chainRows);
+	asm.branchZero64(TAG, true, miss);
+	asm.bits64(ROW, constructor, CELL_UNIT_SHIFT, CHAIN_ROWS_BITS);
+	asm.add64Shifted(ROW, ROW, ROW, Math.log2(CACHE_SIZE / KEY_SIZE - 1));
+	asm.add64Shifted(ROW, TAG, ROW, Math.log2(KEY_SIZE));
+	asm.branch64At("eq", constructor, ROW, CACHE_KEY_OFFSET, SPARE, asm.near(known));
+	asm.addOffset64(ROW, ROW, CACHE_SIZE << CHAIN_ROWS_BITS);
+	asm.branch64At("ne", constructor, ROW, CACHE_KEY_OFFSET, SPARE, miss);
+	asm.bind(known);
+	asm.branch64Constant("lo", value, BigInt(Value.objectClass) << 48n, TAG, asm.near(no));
+	asm.payload(CELL, value);
+	takePrototype(asm, target, miss, (at, emit) =>
+		deferred.push(() => {
+			asm.bind(at);
+			emit();
+		}),
+	);
+	asm.branch64At("eq", CELL, ROW, CACHE_SHAPE_OFFSET, SPARE, asm.near(found));
+	// Without a prototype CELL is null, and so is the word of the first row, which has none.
+	const listed = asm.label();
+	asm.bits64(LOADED, CELL, CELL_UNIT_SHIFT, ANCESTRY_ROWS_BITS);
+	asm.add64Shifted(T0, VM, LOADED, Math.log2(KEY_SIZE));
+	asm.branch64At("eq", CELL, T0, VM_ANCESTRY_HEADS_OFFSET, SPARE, asm.near(listed));
+	asm.branch64At("ne", CELL, T0, VM_ANCESTRY_HEADS_OFFSET + KEY_SIZE, SPARE, miss);
+	asm.add32Immediate(LOADED, LOADED, 1);
+	asm.bind(listed);
+	asm.add64Shifted(T0, VM, LOADED, ANCESTRY_ROW_SHIFT);
+	asm.load32(LOADED, ROW, CACHE_VALUE_OFFSET);
+	asm.loadIndexed64(LOADED, T0, LOADED, true);
+	asm.branch64At("eq", LOADED, ROW, CACHE_SHAPE_OFFSET, SPARE, asm.near(found));
+	asm.bind(no);
+	asm.constant64(RET, Value.false);
+	asm.returnFromShared();
+	asm.bind(found);
+	asm.constant64(RET, Value.true);
+	asm.returnFromShared();
+	for (const emit of deferred) emit();
+	asm.bind(miss);
 }

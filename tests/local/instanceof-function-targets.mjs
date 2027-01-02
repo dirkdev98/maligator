@@ -241,3 +241,45 @@ attempt("other realm", () => {
 		count(pair, foreign.Foreign),
 	];
 });
+
+// One site that sees more constructors than it can remember itself.
+attempt("many targets at one site", () => {
+	const classes = Array.from({ length: 60 }, (_, index) => {
+		class Base {}
+		return index % 2 === 0 ? Base : class extends Base {};
+	});
+	const values = classes.map((each) => new each());
+	const ask = (value, target) => value instanceof target;
+	const round = () =>
+		classes
+			.map((target, index) =>
+				[values[index], values[(index + 1) % 60], null, 1]
+					.map((value) => (ask(value, target) ? "y" : "n"))
+					.join(""),
+			)
+			.join(" ");
+	const rounds = () =>
+		Array.from({ length: 8 }, round).filter(
+			(each, index, all) => each !== all[index - 1],
+		);
+	const before = rounds();
+	Object.setPrototypeOf(values[5], values[6]);
+	Object.setPrototypeOf(classes[9].prototype, classes[10].prototype);
+	Object.defineProperty(classes[12], Symbol.hasInstance, {
+		value: (value) => value === 1,
+	});
+	Object.defineProperty(Object.getPrototypeOf(classes[13]), Symbol.hasInstance, {
+		value: (value) => value === null,
+	});
+	const after = rounds();
+	const parents = classes.map((each) => ask(values[9], each)).indexOf(true);
+	const plain = Array.from({ length: 60 }, () => function () {});
+	const made = plain.map((each) => new each());
+	// Nothing else has these values while the function gets its prototype.
+	const lazy = Array.from({ length: 40 }, () => ask({ made: [1] }, function () {}));
+	const all = () =>
+		plain.map((each, index) => ask(made[index], each)).filter(Boolean).length;
+	const counts = [all(), all(), all()];
+	for (const each of plain) each.prototype = {};
+	return [before, after, parents, counts, all(), lazy.includes(true)];
+});

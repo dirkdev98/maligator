@@ -2614,9 +2614,6 @@ static inline __attribute__((always_inline)) MalValue mal_poc_name_key(
     return __builtin_expect(*key != 0, 1) ? *key : mal_poc_intern_name(vm, name, key);
 }
 
-/* How often an `instanceof` site records a constructor. */
-#define MAL_POC_INSTANCE_RECORDS 32
-
 static MalInlineCache *mal_poc_cache(MalPocSite *site) {
     return (MalInlineCache *) site->cache;
 }
@@ -4216,18 +4213,20 @@ static MalValue mal_poc_clone_and_define(MalVm *vm, const MalValue *operands, i3
     return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : result;
 }
 
-MalValue mal_poc_instance_of(MalVm *vm, MalValue value, MalValue target, MalPocSite *site) {
+MalValue mal_poc_instance_of_in_runtime(MalVm *vm, MalValue value, MalValue target, MalPocSite *site) {
     MAL_POC_HELPER_VALUES(vm, instanceOf, value, target);
     mal_poc_stress_effect(vm);
-    MalInlineCache *cache = mal_poc_cache(site);
+    MalInlineCache *own = mal_poc_cache(site);
+    const MalInlineCache *cache = own;
     MalValue result;
     // A site with many constructors or changing dependencies has a limited fill budget.
-    if (cache->key != target && (target & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE &&
-        site->own_field < MAL_POC_INSTANCE_RECORDS) {
-        site->own_field++;
-        mal_vm_record_instance_target(vm, target, cache);
+    if (own->key != target && (target & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE) {
+        if (site->own_field < MAL_POC_INSTANCE_RECORDS) {
+            site->own_field++;
+            mal_vm_record_instance_target(vm, target, own);
+        } else cache = mal_vm_shared_instance_target(vm, target, &site->own_field);
     }
-    if (cache->key == target && cache->prototype != nullptr &&
+    if (cache != nullptr && cache->key == target && cache->prototype != nullptr &&
         mal_vm_cached_instanceof_walk(vm, value, cache, &site->ancestry_fills, &result))
         return MAL_OPERATION_RESULT(result);
     return MAL_OPERATION_RESULT(mal_vm_instanceof_value(vm, value, target));

@@ -24,6 +24,7 @@ describe("instanceof against function targets", () => {
 			name: "instanceof-function-targets",
 			evalEnabled: true,
 			outDir,
+			nativeStackRoots: "precise",
 		});
 		binaries = { compiled, interpreted };
 	}, 1_200_000);

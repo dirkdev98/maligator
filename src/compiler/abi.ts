@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 196;
+export const PACK_ABI_VERSION = 197;
 export const BUILTIN_RESULT_WORDS = 8;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
@@ -216,6 +216,7 @@ export const RUNTIME_HALVES = {
 	getFixed: "_mal_poc_get_fixed_in_runtime",
 	getNamed: "_mal_poc_get_in_runtime",
 	hasProperty: "_mal_poc_has_property_in_runtime",
+	instanceOf: "_mal_poc_instance_of_in_runtime",
 	ownPropertyTest: "_mal_poc_has_own_property_in_runtime",
 	setElement: "_mal_poc_set_element_in_runtime",
 	setElementSloppy: "_mal_poc_set_element_sloppy_in_runtime",
@@ -906,6 +907,11 @@ export const SITE_OWN_FIELD_OFFSET = 8;
  * site counts them where another one has `SITE_OWN_FIELD_OFFSET`.
  */
 export const SITE_FIXED_OBJECTS = 4;
+/**
+ * How often an `instanceof` site records a constructor of its own, before it leaves the ones
+ * that it sees to the rows that all sites share. It counts them at `SITE_OWN_FIELD_OFFSET`.
+ */
+export const INSTANCE_RECORDS = 32;
 export const SITE_KEY_OFFSET = 16;
 /** The `MalInlineCache` inside a `MalPocSite`, and its fields. */
 export const SITE_CACHE_OFFSET = 24;
@@ -981,7 +987,8 @@ export const CACHE_MISSING_SHAPES_OFFSET = 40;
 export const CACHE_SIZE = 72;
 /**
  * The VM's rows for names that ordinary objects inherit or lack, at `chainRows`: two for each
- * hash of a shape, a prototype and a name, the second so many rows behind the first.
+ * hash of a shape, a prototype and a name, the second so many rows behind the first. Those at
+ * the address of a constructor can have that as their key, for `instanceof`.
  */
 export const CHAIN_ROWS_BITS = 12;
 
