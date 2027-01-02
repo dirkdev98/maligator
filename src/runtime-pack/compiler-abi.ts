@@ -9,7 +9,6 @@ import {
 	FORWARD_CALL,
 	REFLECT_APPLY,
 	builtinHasReceiver,
-	builtinSymbol,
 	nativeIdentity,
 } from "../compiler/builtins.ts";
 import type { Builtin } from "../compiler/builtins.ts";
@@ -74,10 +73,10 @@ function callbackTable(areCalled: boolean, member = ""): string {
 }
 
 /** What enters a built-in function that compiled code calls by its index. */
-function builtinEntry({ owner, name, leaf, called }: Builtin, index: number): string {
+function builtinEntry({ leaf, called }: Builtin, index: number): string {
 	if (called) return "";
 	const entry = leaf
-		? `mal_builtin_${builtinSymbol(owner, name)}_leaf`
+		? `${BUILTIN_CALLBACK_SYMBOLS[index]}_leaf`
 		: "mal_vm_call_known_native";
 	return `[${index}].enter = ${entry},`;
 }

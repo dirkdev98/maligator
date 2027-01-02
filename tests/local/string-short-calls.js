@@ -62,6 +62,7 @@ for (const length of [1, 7, 8, 9, 15, 16, 17, 31, 40]) {
 					value.includes(needle, from),
 					value.startsWith(needle, from),
 					value.endsWith(needle, from),
+					value.lastIndexOf(needle, from),
 				);
 			show(`positions ${length} ${shape} ${needle}`, found);
 		}
@@ -96,6 +97,84 @@ for (const call of [
 	() => "a".repeat(-1),
 	() => "ab".startsWith(/a/),
 	() => "a".at(Symbol()),
+]) {
+	try {
+		show("no error", call());
+	} catch (error) {
+		show("error", error.name);
+	}
+}
+
+// The same text as a name that the program spells and as one that it makes.
+for (const name of ["Content-Type", "content-type", "ÀÉ-straße", "ΑΣ", "ǅ", "\0@[`{"]) {
+	for (const [shape, value] of [["name", name], ...shapes(name)])
+		for (const turn of [1, 2])
+			show(`case ${units(name)} ${shape} ${turn}`, [
+				value.toLowerCase(),
+				value.toUpperCase(),
+			]);
+}
+
+for (const [index, input] of [...searchSubjects, "", "x", "é", "abcabcab"].entries()) {
+	for (const [shape, value] of shapes(input)) {
+		for (const start of positions)
+			show(`last ${index} ${shape} ${start}`, [
+				value.lastIndexOf("", start),
+				value.lastIndexOf("abc", start),
+				value.lastIndexOf("é", start),
+				value.lastIndexOf("Σ", start),
+				value.lastIndexOf(value, start),
+			]);
+		for (const [other, text] of shapes("tail"))
+			show(`concat ${index} ${shape} ${other}`, [
+				value.concat(text),
+				value.concat("", text),
+				value.concat(text, "Σ", value),
+				value.concat(1.5, -0, null, true),
+				value.concat("a", "b", "c", "d", "e"),
+				value.concat(),
+			]);
+	}
+}
+
+const asked = [];
+const asks = (name, text) => ({ toString: () => (asked.push(name), text) });
+for (const [name, value] of Object.entries({
+	text: "text",
+	small: 7,
+	large: 2 ** 40,
+	negative: -12,
+	zero: -0,
+	fraction: 0.1,
+	nan: NaN,
+	infinite: -Infinity,
+	yes: true,
+	no: false,
+	nil: null,
+	nothing: undefined,
+	big: 12345678901234567890n,
+	symbol: Symbol("s"),
+	list: [1, [2, 3]],
+	object: asks("object", "own"),
+}))
+	show(`String of ${name}`, String(opaque(value)));
+show("String of none", String());
+show("conversions", [
+	"a".concat(asks("first", "b"), asks("second", "c")),
+	"abc".lastIndexOf(asks("needle", "b"), {
+		valueOf: () => (asked.push("position"), 2),
+	}),
+	asked,
+]);
+let huge = "ab";
+while (huge.length < 2 ** 28) huge = huge.concat(huge);
+for (const call of [
+	() => huge.concat(huge, huge, huge, huge, huge, huge, huge),
+	() => String(Object.create(null)),
+	() => "a".concat("b", Symbol("s")),
+	() => "a".lastIndexOf(Symbol("s")),
+	() => String.prototype.toLowerCase.call(opaque(null)),
+	() => String.prototype.concat.call(opaque(undefined), "a"),
 ]) {
 	try {
 		show("no error", call());

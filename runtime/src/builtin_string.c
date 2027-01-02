@@ -2980,26 +2980,33 @@ static __attribute__((noinline)) MalValue mal_builtin_string_case_range_general(
     return result;
 }
 
+// A short ASCII range in the root locale, which allocates at most its result, or `MAL_VALUE_EMPTY`.
+static __attribute__((noinline)) MalValue mal_builtin_string_case_short(
+    MalVm *vm, MalString *string, usize start, usize length, bool to_upper
+) {
+    MalStringSegment segment;
+    if (length > MAL_STRING_INLINE_LATIN1_CODE_UNITS ||
+        !mal_string_try_get_segment(string, start, length, &segment) || !segment.latin1) return MAL_VALUE_EMPTY;
+    u64 words[2] = {0, 0};
+    mal_string_copy_inline_latin1((u8 *) words, segment.latin1_units, length);
+    bool changed = false;
+    if (!mal_builtin_string_ascii_case_word(&words[0], to_upper, &changed) ||
+        !mal_builtin_string_ascii_case_word(&words[1], to_upper, &changed)) return MAL_VALUE_EMPTY;
+    if (!changed) {
+        MAL_PERF_COUNT(string_case_reuses);
+        return mal_builtin_string_slice(vm, string, start, length);
+    }
+    MAL_PERF_COUNT(string_case_changed_allocations);
+    MAL_PERF_ADD(string_case_changed_code_units, length);
+    return mal_value_from_string(mal_string_new_latin1_copy(&vm->heap, (const u8 *) words, length));
+}
+
 static MalValue mal_builtin_string_case_range_impl(MalVm *vm, MalString *string, usize start, usize length, bool to_upper, MalUnicodeLocale locale) {
     MAL_PERF_COUNT(string_case_calls);
     MAL_PERF_ADD(string_case_input_code_units, length);
-    MalStringSegment segment;
-    if (locale == MAL_UNICODE_LOCALE_ROOT && length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS &&
-        mal_string_try_get_segment(string, start, length, &segment) && segment.latin1) {
-        u64 words[2] = {0, 0};
-        mal_string_copy_inline_latin1((u8 *) words, segment.latin1_units, length);
-        bool changed = false;
-        if (mal_builtin_string_ascii_case_word(&words[0], to_upper, &changed) &&
-            mal_builtin_string_ascii_case_word(&words[1], to_upper, &changed)) {
-            if (!changed) {
-                MAL_PERF_COUNT(string_case_reuses);
-                return mal_builtin_string_slice(vm, string, start, length);
-            }
-            MAL_PERF_COUNT(string_case_changed_allocations);
-            MAL_PERF_ADD(string_case_changed_code_units, length);
-            return mal_value_from_string(
-                mal_string_new_latin1_copy(&vm->heap, (const u8 *) words, length));
-        }
+    if (locale == MAL_UNICODE_LOCALE_ROOT) {
+        MalValue result = mal_builtin_string_case_short(vm, string, start, length, to_upper);
+        if (result != MAL_VALUE_EMPTY) return result;
     }
     return mal_builtin_string_case_range_general(vm, string, start, length, to_upper, locale);
 }
@@ -4995,6 +5002,60 @@ static MalValue mal_string_leaf_pad(
         : mal_string_leaf_fill(vm, string, (usize) target, (u8) unit, pad_start);
 }
 
+/** An atom that the cache lacks goes to the method, which remembers its conversion. */
+static MalValue mal_string_leaf_case(MalVm *vm, MalValue receiver, bool upper) {
+    if (!mal_value_is_string(receiver)) return MAL_VALUE_EMPTY;
+    MalString *string = mal_value_to_string(receiver);
+    if (!string->property_atom) return mal_builtin_string_case_short(vm, string, 0, string->length, upper);
+    const typeof(vm->string_case_cache[0]) *entry =
+        &vm->string_case_cache[mal_builtin_string_case_slot(vm, string, upper)];
+    return entry->input == string && entry->upper == upper
+        ? mal_value_from_string(entry->result) : MAL_VALUE_EMPTY;
+}
+
+/** A needle as short as most are, since each start that matches its first unit compares all of it. */
+static MalValue mal_string_leaf_last_index_of(MalValue receiver, const MalValue *args, i32 count) {
+    if (count < 1 || !mal_value_is_string(receiver) || !mal_value_is_string(args[0])) return MAL_VALUE_EMPTY;
+    MalString *string = mal_value_to_string(receiver), *search = mal_value_to_string(args[0]);
+    usize search_length = search->length, start;
+    if (search_length == 0 || search_length >= MAL_STRING_SEARCH_INLINE_UNITS) return MAL_VALUE_EMPTY;
+    if (search_length > string->length) return mal_value_from_i32(-1);
+    usize last = string->length - search_length;
+    if (!mal_string_leaf_index(args, count, 1, last, last, &start)) return MAL_VALUE_EMPTY;
+    const u8 *units = mal_string_contiguous_latin1(string), *needle = mal_string_contiguous_latin1(search);
+    if (units == nullptr || needle == nullptr) return MAL_VALUE_EMPTY;
+    for (usize at = start + 1; at-- > 0;)
+        if (units[at] == needle[0] && (search_length == 1 || memcmp(units + at, needle, search_length) == 0))
+            return mal_value_from_i32((i32) at);
+    return mal_value_from_i32(-1);
+}
+
+/** A result that is too long goes to the method, which raises the error. */
+static MalValue mal_string_leaf_concat(MalVm *vm, MalValue receiver, const MalValue *args, i32 count) {
+    if (count < 1 || !mal_value_is_string(receiver)) return MAL_VALUE_EMPTY;
+    usize length = mal_value_to_string(receiver)->length;
+    for (i32 i = 0; i < count; i++) {
+        if (!mal_value_is_string(args[i])) return MAL_VALUE_EMPTY;
+        length += mal_value_to_string(args[i])->length;
+    }
+    if (length > MAL_STRING_MAX_CODE_UNITS) return MAL_VALUE_EMPTY;
+    for (i32 i = 0; i < count; i++)
+        receiver = mal_vm_concat_strings_known(vm, mal_value_to_string(receiver), mal_value_to_string(args[i]));
+    return receiver;
+}
+
+/** `String(value)` of a primitive whose spelling needs no error. */
+MalValue mal_builtin_string_constructor_leaf(
+    MalVm *vm, MalNativeFunctionCallback constructor, MalValue receiver, const MalValue *args, i32 count
+) {
+    if (count > 0) {
+        if (mal_value_is_string(args[0])) return args[0];
+        if (mal_ops_is_number(args[0]) || mal_value_is_boolean(args[0]))
+            return mal_value_from_string(mal_ops_to_string(&vm->heap, args[0]));
+    }
+    return mal_vm_call_known_native(vm, constructor, receiver, args, count);
+}
+
 /** The methods that take a RegExp, with the second argument as the replacement or the limit. */
 static MalValue mal_string_leaf_pattern(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalRegExpStringMethod method
@@ -5014,9 +5075,11 @@ static MalValue mal_string_leaf_pattern(
     X(char_code_at, MAL_STRING_CHARACTER_CHAR_CODE_AT) \
     X(code_point_at, MAL_STRING_CHARACTER_CODE_POINT_AT)
 #define MAL_STRING_LEAVES(X) \
+    X(concat, mal_string_leaf_concat(vm, receiver, args, count)) \
     X(ends_with, mal_string_leaf_search(receiver, args, count, MAL_STRING_SEARCH_ENDS_WITH)) \
     X(includes, mal_string_leaf_search(receiver, args, count, MAL_STRING_SEARCH_INCLUDES)) \
     X(index_of, mal_string_leaf_search(receiver, args, count, MAL_STRING_SEARCH_INDEX_OF)) \
+    X(last_index_of, mal_string_leaf_last_index_of(receiver, args, count)) \
     X(match, mal_string_leaf_pattern(vm, receiver, args, count, MAL_REGEXP_STRING_MATCH)) \
     X(pad_end, mal_string_leaf_pad(vm, receiver, args, count, false)) \
     X(pad_start, mal_string_leaf_pad(vm, receiver, args, count, true)) \
@@ -5028,6 +5091,8 @@ static MalValue mal_string_leaf_pattern(
     X(split, mal_string_leaf_pattern(vm, receiver, args, count, MAL_REGEXP_STRING_SPLIT)) \
     X(starts_with, mal_string_leaf_search(receiver, args, count, MAL_STRING_SEARCH_STARTS_WITH)) \
     X(substring, mal_string_leaf_range(vm, receiver, args, count, MAL_STRING_RANGE_SUBSTRING)) \
+    X(to_lower_case, mal_string_leaf_case(vm, receiver, false)) \
+    X(to_upper_case, mal_string_leaf_case(vm, receiver, true)) \
     X(trim, mal_string_leaf_trim(vm, receiver, true, true)) \
     X(trim_end, mal_string_leaf_trim(vm, receiver, false, true)) \
     X(trim_start, mal_string_leaf_trim(vm, receiver, true, false))

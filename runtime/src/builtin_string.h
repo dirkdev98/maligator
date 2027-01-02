@@ -199,13 +199,16 @@ MalValue mal_builtin_string_html_known(MalVm *vm, MalString *string, MalValue at
  */
 typedef MalValue (*MalStringLeaf)(
     MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_constructor_leaf(MalVm *vm, MalNativeFunctionCallback constructor, MalValue receiver, const MalValue *args, i32 count);
 MalValue mal_builtin_string_prototype_at_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
 MalValue mal_builtin_string_prototype_char_at_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
 MalValue mal_builtin_string_prototype_char_code_at_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
 MalValue mal_builtin_string_prototype_code_point_at_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_prototype_concat_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
 MalValue mal_builtin_string_prototype_ends_with_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
 MalValue mal_builtin_string_prototype_includes_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
 MalValue mal_builtin_string_prototype_index_of_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_prototype_last_index_of_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
 MalValue mal_builtin_string_prototype_match_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
 MalValue mal_builtin_string_prototype_pad_end_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
 MalValue mal_builtin_string_prototype_pad_start_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
@@ -217,6 +220,8 @@ MalValue mal_builtin_string_prototype_slice_leaf(MalVm *vm, MalNativeFunctionCal
 MalValue mal_builtin_string_prototype_split_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
 MalValue mal_builtin_string_prototype_starts_with_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
 MalValue mal_builtin_string_prototype_substring_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_prototype_to_lower_case_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
+MalValue mal_builtin_string_prototype_to_upper_case_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
 MalValue mal_builtin_string_prototype_trim_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
 MalValue mal_builtin_string_prototype_trim_end_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);
 MalValue mal_builtin_string_prototype_trim_start_leaf(MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count);

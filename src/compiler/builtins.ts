@@ -34,7 +34,7 @@ export interface Builtin extends OperationRow {
 	/** The minimum arity accepted by the direct builtin lowering. */
 	readonly arity: number;
 	readonly returns: number;
-	/** Whether the callback has a fast String leaf in the runtime pack. */
+	/** Whether the runtime pack has a leaf for it, the callback's symbol with `_leaf` after it. */
 	readonly leaf?: true;
 	readonly callback?: string;
 	/** Whether compiled code calls it by its symbol, also when every operand is a Number. */
@@ -181,6 +181,7 @@ export const BUILTINS = [
 		CONVERTS,
 		{ prefix: [CONVERTED] },
 		{
+			leaf: true,
 			primitive: {
 				effects: Effect.collects,
 				exception: "possible",
@@ -192,14 +193,19 @@ export const BUILTINS = [
 	method("charAt", Type.string, 1, true),
 	method("charCodeAt", Type.number, 1, true),
 	method("codePointAt", Type.number | Type.undefined, 1, true),
-	builtin(STRING_METHODS, "concat", 0, Type.string, CONVERTS, {
-		prefix: [CONVERTED],
-		repeat: [CONVERTED],
-	}),
+	builtin(
+		STRING_METHODS,
+		"concat",
+		0,
+		Type.string,
+		CONVERTS,
+		{ prefix: [CONVERTED], repeat: [CONVERTED] },
+		{ leaf: true },
+	),
 	method("endsWith", Type.boolean, 2, true),
 	method("includes", Type.boolean, 2, true),
 	method("indexOf", Type.number, 2, true),
-	method("lastIndexOf", Type.number, 2),
+	method("lastIndexOf", Type.number, 2, true),
 	method("localeCompare", Type.number, 3),
 	symbolMethod("match", [ANY_OPERAND], true),
 	symbolMethod("matchAll", [ANY_OPERAND]),
@@ -214,12 +220,12 @@ export const BUILTINS = [
 	symbolMethod("split", [ANY_OPERAND, ANY_OPERAND], true),
 	method("startsWith", Type.boolean, 2, true),
 	method("substring", Type.string, 2, true),
-	method("toLowerCase", Type.string, 0),
+	method("toLowerCase", Type.string, 0, true),
 	// thisStringValue unwraps a String object directly and rejects other objects.
 	builtin(STRING_METHODS, "toString", 0, Type.string, RAISES | Effect.reads, {
 		prefix: [Operand.reads],
 	}),
-	method("toUpperCase", Type.string, 0),
+	method("toUpperCase", Type.string, 0, true),
 	method("trim", Type.string, 0, true),
 	method("trimEnd", Type.string, 0, true),
 	method("trimStart", Type.string, 0, true),
@@ -283,7 +289,7 @@ export const BUILTINS = [
 ] as const satisfies ReadonlyArray<Builtin>;
 
 /** The C callback spelling shared by the generated entries and their identity tests. */
-export function builtinSymbol(owner: string, name: string): string {
+function builtinSymbol(owner: string, name: string): string {
 	const member = name
 		.replace("NaN", "Nan")
 		.replace(/([a-z0-9])([A-Z])/g, "$1_$2")

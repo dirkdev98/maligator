@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { resolveBuildConfig } from "../../src/build-config.ts";
 import type { BackendPairResult } from "../../src/test-harness.ts";
 import {
 	buildBackendPairFromOneProgramImage,
@@ -39,15 +40,20 @@ describe("String case mapping, replacement, splitting, trimming and search", () 
 });
 
 describe("Methods, comparisons and concatenations of short strings", () => {
-	it("match Node at every position, for both kinds of argument", () => {
-		const shortCalls = "tests/local/string-short-calls.js";
-		const pair = buildBackendPairFromOneProgramImage({
-			fixture: shortCalls,
-			name: "string-short-calls",
-			outDir,
-		});
-		const expected = nodeReferenceOutput([shortCalls]);
-		expect(runToStdout(pair.compiled)).toBe(expected);
-		expect(runToStdout(pair.interpreted)).toBe(expected);
-	});
+	// Only when a program can't replace the methods does a call know which one it enters.
+	it.each(["locked", "mutable"] as const)(
+		"match Node with %s built-ins",
+		(primordials) => {
+			const shortCalls = "tests/local/string-short-calls.js";
+			const pair = buildBackendPairFromOneProgramImage({
+				fixture: shortCalls,
+				name: `string-short-calls-${primordials}`,
+				outDir,
+				config: resolveBuildConfig({ engine: { primordials } }),
+			});
+			const expected = nodeReferenceOutput([shortCalls]);
+			expect(runToStdout(pair.compiled)).toBe(expected);
+			expect(runToStdout(pair.interpreted)).toBe(expected);
+		},
+	);
 });
