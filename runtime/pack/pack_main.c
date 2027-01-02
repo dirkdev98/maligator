@@ -3204,7 +3204,7 @@ static __attribute__((noinline)) MalValue mal_poc_get_own_getter(
             MAL_TAIL_RETURN mal_poc_get_slow(vm, object, name, site);
         getter = mal_object_shaped_accessors(own, slot).getter;
         if (mal_value_is_undefined(getter)) return MAL_VALUE_UNDEFINED;
-    } else if (mal_object_shape(own)->inline_count != 0 || mal_object_overflow(own) == nullptr ||
+    } else if (!mal_ic_table_row_admits(own, cache) || mal_object_overflow(own) == nullptr ||
                !mal_property_read_getter_hint(mal_object_overflow(own), cache->entry, cache->key, &getter)) {
         MAL_TAIL_RETURN mal_poc_get_slow(vm, object, name, site);
     }

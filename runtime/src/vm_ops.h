@@ -1174,11 +1174,20 @@ static inline bool mal_ic_own_accessor_slot(
     return false;
 }
 
+/**
+ * Whether no field of the object has the name of a row for an entry of its table, as the table can
+ * only repeat the name of a field. The shape in the row had none by that name.
+ */
+static inline bool mal_ic_table_row_admits(const MalObject *object, const MalInlineCache *ic) {
+    const MalShape *shape = mal_object_shape(object);
+    return shape->inline_count == 0 || shape == ic->shape;
+}
+
 /** `static_name` sites only name strings, so their rows skip the key-kind dispatch. */
 static inline bool mal_vm_own_table_row_try_load(
     const MalObject *object, const MalInlineCache *ic, bool static_name, MalValue *out
 ) {
-    if (mal_object_shape(object)->inline_count != 0) return false;
+    if (!mal_ic_table_row_admits(object, ic)) return false;
     const MalTable *table = mal_object_overflow(object);
     if (table == nullptr) return false;
     MalValue value;

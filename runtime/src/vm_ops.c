@@ -4529,17 +4529,17 @@ bool mal_vm_own_table_try_load(
     return mal_vm_own_table_row_try_load(object, ic, false, out);
 }
 
-static void mal_ic_record_own_entry(MalInlineCache *ic, u8 mode, MalValue key, void *entry) {
+/** Records what the table of an object has under a name that none of its fields has. */
+static void mal_ic_record_own_entry(
+    MalInlineCache *ic, const MalShape *shape, MalValue key, const MalPropertyLookup *own
+) {
     mal_ic_detach_prototype_cache(ic);
     *ic = (MalInlineCache) {
+        .shape = shape,
         .key = key,
-        .entry = entry,
-        .mode = mode,
+        .entry = own->entry,
+        .mode = (own->desc.flags & MAL_PROPERTY_ACCESSOR) ? MAL_IC_MODE_OWN_GETTER : MAL_IC_MODE_OWN_TABLE,
     };
-}
-
-static u8 mal_ic_own_entry_mode(MalPropertyFlags flags) {
-    return (flags & MAL_PROPERTY_ACCESSOR) ? MAL_IC_MODE_OWN_GETTER : MAL_IC_MODE_OWN_TABLE;
 }
 
 static void mal_ic_record_special(
@@ -5520,10 +5520,9 @@ __attribute__((noinline)) bool mal_vm_getter_row_try_load(
     } else if (ic->mode == MAL_IC_MODE_INHERITED_GETTER &&
         mal_vm_inherited_accessor_row_holds(object_value, key_value, ic, &getter)) {
     } else {
-        // Own table keys never repeat a shaped key only while the shape is empty.
         const MalObject *object = ic->mode == MAL_IC_MODE_OWN_GETTER && key_value == ic->key
             ? mal_vm_as_own_slot_object(object_value) : nullptr;
-        if (object == nullptr || mal_object_shape(object)->inline_count != 0 ||
+        if (object == nullptr || !mal_ic_table_row_admits(object, ic) ||
             mal_object_overflow(object) == nullptr ||
             !mal_property_read_getter_hint(mal_object_overflow(object), ic->entry, key_value, &getter)) {
             return false;
@@ -5771,16 +5770,14 @@ static MalValue mal_vm_op_load_property_ic_keyed(
                 }
             }
         }
-        if (object->header.type == MAL_HEAP_OBJECT &&
-            mal_object_shape(object)->inline_count == 0 && mal_object_overflow(object) != nullptr &&
+        // No field has the name, and the rest of what the object has is in its table.
+        if (object->header.type == MAL_HEAP_OBJECT && mal_object_overflow(object) != nullptr &&
             (key.kind == MAL_KEY_STRING || mal_ic_key_is_stable(key_value))) {
             MalValue result = mal_value_new_undefined();
             MalPropertyLookup own = mal_property_lookup(mal_object_overflow(object), key);
             if (own.present) {
-                if (mal_ic_key_is_stable(key_value)) {
-                    mal_ic_record_own_entry(
-                        ic, mal_ic_own_entry_mode(own.desc.flags), key_value, own.entry);
-                }
+                if (mal_ic_key_is_stable(key_value))
+                    mal_ic_record_own_entry(ic, mal_object_shape(object), key_value, &own);
                 if (!(own.desc.flags & MAL_PROPERTY_ACCESSOR)) return own.desc.value;
                 mal_vm_desc_read(vm, own.desc, object_value, &result);
             } else if (mal_object_prototype(object) != nullptr) {
@@ -5794,16 +5791,14 @@ static MalValue mal_vm_op_load_property_ic_keyed(
             return result;
         }
         // Indexed and internal fields never occupy these named data rows.
-        if (object->header.type != MAL_HEAP_OBJECT && mal_object_shape(object)->inline_count == 0 &&
-            mal_object_overflow(object) != nullptr && key.kind == MAL_KEY_STRING &&
+        if (object->header.type != MAL_HEAP_OBJECT && mal_object_overflow(object) != nullptr && key.kind == MAL_KEY_STRING &&
             mal_ic_key_is_stable_string(key_value)) {
             MalPropertyLookup own = mal_property_lookup(mal_object_overflow(object), key);
             if (own.present) {
                 if (mal_native_function_lazy_prototype(object, own.desc)) {
                     return mal_vm_function_prototype(vm, object_value);
                 }
-                mal_ic_record_own_entry(
-                    ic, mal_ic_own_entry_mode(own.desc.flags), key_value, own.entry);
+                mal_ic_record_own_entry(ic, mal_object_shape(object), key_value, &own);
                 MalValue result = MAL_VALUE_UNDEFINED;
                 (void) mal_vm_desc_read(vm, own.desc, object_value, &result);
                 return result;

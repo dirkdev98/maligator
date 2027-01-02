@@ -132,4 +132,48 @@ for (let round = 0; round < 3; round++)
 		lines.push(`threw ${error.name}: ${error.message}`);
 	}
 lines.push(`calls ${calls}`);
+// A module that exports more names than its fields hold, which leaves the rest in a table.
+function moduleOf(count, first) {
+	const module = {};
+	const names = Array.from({ length: count }, (_, index) => `name${index}`);
+	if (first) names.unshift("late");
+	else names.push("late");
+	for (const name of names)
+		Object.defineProperty(module, name, {
+			get() {
+				calls++;
+				return `${name} of ${count}`;
+			},
+			enumerable: true,
+			configurable: true,
+		});
+	return module;
+}
+function readLate(target) {
+	return target.late;
+}
+const exported = [88, 100, 120].map((count) => moduleOf(count, false));
+const before = calls;
+for (const module of exported) for (let round = 0; round < 100; round++) readLate(module);
+lines.push(`exported ${calls - before} ${exported.map(readLate).join(", ")}`);
+for (let round = 0; round < 4; round++) {
+	const earlier = moduleOf(100, true);
+	lines.push(`field ${readLate(earlier)}, entry ${readLate(exported[1])}`);
+	Object.defineProperty(exported[1], "late", {
+		get: () => `getter ${round}`,
+		configurable: true,
+	});
+	lines.push(`redefined ${readLate(exported[1])}`);
+}
+Object.defineProperty(exported[1], "late", { value: "value", configurable: true });
+lines.push(`value ${readLate(exported[1])} ${readLate(exported[1])}`);
+Object.defineProperty(exported[1], "late", { value: "other", configurable: true });
+lines.push(`other ${readLate(exported[1])}`);
+delete exported[1].late;
+lines.push(`gone ${readLate(exported[1])} ${readLate(exported[2])}`);
+Object.setPrototypeOf(exported[1], { late: "inherited" });
+lines.push(`inherited ${readLate(exported[1])} ${readLate(exported[1])}`);
+exported[1].late = "assigned";
+lines.push(`assigned ${readLate(exported[1])}`);
+
 console.log(lines.join("\n"));

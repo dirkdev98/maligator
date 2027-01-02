@@ -50,7 +50,10 @@ describe("own getter cache rows", () => {
 			.split("\n")
 			.find((candidate) => candidate.startsWith("[perf-ic-stats]"));
 		expect(line).toBeDefined();
-		// The steady loop alone reads three function instances' getters 150 times at one site.
-		expect(field(line ?? "", "load_own_getter_hits")).toBeGreaterThanOrEqual(150);
+		// One loop reads the getters of three functions 150 times at one site. Another reads those of
+		// three modules with more names than fields 100 times each, of which the first fills the row.
+		expect(field(line ?? "", "load_own_getter_hits")).toBeGreaterThanOrEqual(
+			150 + 3 * 99,
+		);
 	});
 });
