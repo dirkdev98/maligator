@@ -843,9 +843,8 @@ typedef struct MalPocArrayState {
     const void *lessons[4];
 } MalPocArrayState;
 
-/* The same for a literal that starts with a spread: what it made of the last source that it
- * learned from. */
-typedef struct MalPocCopyState {
+/* What a literal that starts with a spread makes of a source of one shape. */
+typedef struct MalPocCopyPlan {
     /* The shapes of the source and of the result, which has the names as well. */
     const struct MalShape *source;
     struct MalShape *shape;
@@ -855,10 +854,16 @@ typedef struct MalPocCopyState {
     uint8_t copied;
     bool is_whole;
     uint8_t capacity;
+    /* How often the literal learned. Only the plan at the site itself counts. */
     uint8_t attempts;
     /* Those slots of the source, then the slots of the names in the result. One with more is
      * made a definition at a time. */
     uint8_t slots[80];
+} MalPocCopyPlan;
+
+/* The same for such a literal: what it made of the last source that it learned from. */
+typedef struct MalPocCopyState {
+    MalPocCopyPlan plan;
     MalValue keys[];
 } MalPocCopyState;
 

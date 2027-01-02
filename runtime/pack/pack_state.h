@@ -44,6 +44,8 @@ typedef struct MalPocIsolateState {
     MalValue *function_values;
     /* What traces found at the addresses that calls return to. Null until the first one. */
     struct MalPocKnownReturns *known_returns;
+    /* The plans of literals that copy sources of many shapes. Null until the first one. */
+    struct MalPocCopyRow *copy_rows;
 #if MAL_REALMS
     /* What the component's definitions own, once this isolate added it. */
     MalPocDefinitionState component;

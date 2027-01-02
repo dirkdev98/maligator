@@ -235,6 +235,22 @@ for (const o of [...shapes, ...shapes]) {
 }
 console.log(sum);
 
+// Two literals that meet the same shapes in turn each have names of their own.
+const alternating = [
+	(o, i) => ({ ...o, a: i, left: [i] }),
+	(o, i) => ({ ...o, right: [i], b: i, a: -i }),
+];
+const met = new Set();
+for (let turn = 0; turn < 4; turn++)
+	for (const source of sources)
+		for (const make of alternating) {
+			const copy = make(source, turn);
+			met.add(describe(copy));
+			if (copy.left?.[0] === turn || copy.right?.[0] === turn) continue;
+			console.log("lost", turn);
+		}
+console.log([...met].join("\n"));
+
 let last;
 for (let i = 0; i < 600; i++)
 	last = { ...shared, value: i, next: i + 1, previous: [last?.value] };
