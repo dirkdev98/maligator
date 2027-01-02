@@ -6930,11 +6930,25 @@ function encode<Relocation>(
 	};
 	/** Calls the value in CALLEE, whatever it is, with everything passed but its captures. */
 	const callDispatched = (taken: TakenExit, dropsException = false) => {
+		const entered = asm.label();
 		if (target.sharedCode) {
-			asm.call(SHARED_CODE.dispatch, returnOf(taken, dropsException));
+			if (realms || once?.[site] === 1) {
+				asm.call(SHARED_CODE.dispatch, returnOf(taken, dropsException));
+				return;
+			}
+			// Each call has its own jump: a processor is bad at predicting one that they all share.
+			const other = asm.label();
+			asm.takeClass(CAPTURES, CALLEE, CALLABLE_CLASS, other);
+			asm.loadPair64(CAPTURES, T0, CAPTURES, FUNCTION_ENVIRONMENT_OFFSET);
+			asm.negate64(T0, T0);
+			asm.bind(entered);
+			asm.callRegister(T0, returnOf(taken, dropsException));
+			laterAt(other, () => {
+				asm.symbolAddress(T0, SHARED_CODE.dispatch);
+				asm.jump(entered);
+			});
 			return;
 		}
-		const entered = asm.label();
 		emitDispatch(
 			asm,
 			{ ...target, realms },

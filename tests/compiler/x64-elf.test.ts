@@ -579,7 +579,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 			...familySymbols("a method called on its class's instance"),
 		].filter((symbol) => symbol.includes("measure"));
 		const found = references("a method called on its class's instance", "report");
-		const dispatched = ["R_X86_64_PLT32", elfName(SHARED_CODE.dispatch)];
+		const dispatched = ["R_X86_64_PC32", elfName(SHARED_CODE.dispatch)];
 		// The call comes first, for a site that remembers the outcome of the comparison.
 		const [first, ...others] = found.filter(([, symbol]) => symbol === measure);
 		expect(first).toEqual(["R_X86_64_PLT32", measure]);
@@ -616,6 +616,7 @@ describe.skipIf(!objdump)("x86-64 ELF objects", () => {
 					!(
 						relocation.symbol === SITES ||
 						relocation.symbol === "mal_poc_vacant_object" ||
+						relocation.symbol === elfName(SHARED_CODE.dispatch) ||
 						addressed.has(relocation.symbol)
 					)
 				)
