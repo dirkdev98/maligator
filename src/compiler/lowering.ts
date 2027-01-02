@@ -30,6 +30,8 @@ import {
 	OBJECT_BORROWS,
 	OBJECT_BORROWS_OFFSET,
 	OBJECT_EXTERNAL_STORAGE,
+	TABLE_KEYS_OFFSET,
+	TABLE_NAMES,
 	STORAGE_OVERFLOW_OFFSET,
 	TABLE_AS_MADE_OFFSET,
 	MATH_CALLBACKS,
@@ -97,6 +99,7 @@ import {
 	OBJECT_FLAGS_OFFSET,
 	OBJECT_LAYOUT_SHIFT,
 	OBJECT_RECORDED,
+	OBJECT_RECORDED_BIT,
 	OBJECT_PROTOTYPE_FLAG,
 	OBJECT_SHAPE_OFFSET,
 	SHAPE_LAYOUT_OFFSET,
@@ -223,6 +226,7 @@ import { blocksOfOtherAnswers, blocksWithoutGuesses } from "./granted-tests.ts";
 import { COMMONJS_WRAPPER, ENTRY_LAUNCHER } from "./graph.ts";
 import { clearHalves } from "./int-halves.ts";
 import {
+	isArrayIndex,
 	isConstant,
 	argumentVectors,
 	CalleeTest,
@@ -445,6 +449,7 @@ import type { BufferIntegerRead, DataViewAccess } from "./views.ts";
 
 interface CodegenInputs {
 	readonly inheritedReads?: ReadonlyArray<string> | undefined;
+	readonly receiverMethods?: ReadonlyArray<string> | undefined;
 	readonly direct?: DirectEntry;
 	/** The family's own definition row, whose function index finds its state. */
 	readonly row: string;
@@ -7404,8 +7409,8 @@ function encode<Relocation>(
 			? call
 			: -1;
 	};
-	/** Whether the method that a guard expects of the read at `index` is of the object itself. */
-	const readsOwnMethod = (index: number): boolean => {
+	/** The script method for which a call checks this read's result. */
+	const expectedMethod = (index: number) => {
 		const { userStart, users } = analysis.uses;
 		for (let use = userStart[index]!; use < userStart[index + 1]!; use++) {
 			const user = users[use]!;
@@ -7414,9 +7419,9 @@ function encode<Relocation>(
 				(ir.op[user] === Op.GuardedCallMethod && ir.operands[ir.b[user]!] === index);
 			if (!isGuard) continue;
 			const callee = ir.callees[ir.a[user]!]!;
-			return callee.kind === "symbol" && callee.own === true;
+			if (callee.kind === "symbol") return callee;
 		}
-		return false;
+		return undefined;
 	};
 	/**
 	 * The guarded call that comes right behind the method read at `index`, if that alone reads
@@ -8970,11 +8975,49 @@ function encode<Relocation>(
 		stateOffset: number,
 		miss: number,
 		cell: General,
+		records = false,
 	): SiteRow => {
 		const { row, at } = siteRow(stateOffset + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
 		const pair = at + CACHE_ANSWERED_SHAPE_OFFSET;
+		const recorded = records ? asm.label() : undefined;
+		if (recorded !== undefined) asm.branchBit(T0, OBJECT_RECORDED_BIT, true, recorded);
 		asm.load64(TAG, cell, OBJECT_PROTOTYPE_OFFSET);
 		asm.branchUnlessPairAt(form, T0, TAG, row, pair, OBJECT_OBSERVED_BIT, LOADED, miss);
+		if (recorded !== undefined) {
+			const seen = asm.label();
+			asm.bind(seen);
+			laterAt(recorded, () => {
+				asm.load64(LOADED, cell, HEAP_TYPE_OFFSET);
+				asm.lowBits32(TAG, LOADED, 8);
+				asm.branch32Immediate("ne", TAG, heapType.object, miss);
+				const embedded = asm.label();
+				const external = Math.log2(OBJECT_EXTERNAL_STORAGE) + 8 * OBJECT_FLAGS_OFFSET;
+				asm.add64Immediate(T1, cell, OBJECT_STORAGE_OFFSET);
+				asm.branchBit(LOADED, external, false, embedded);
+				asm.load64(T1, T1, 0);
+				asm.bind(embedded);
+				// This key is a name, so a table of indices cannot shadow the prototype row.
+				const nameless = asm.label();
+				asm.load64(TAG, T1, STORAGE_OVERFLOW_OFFSET);
+				asm.branchZero64(TAG, true, nameless);
+				asm.load8(TAG, TAG, TABLE_KEYS_OFFSET);
+				asm.branchTest32(TAG, TABLE_NAMES, true, miss);
+				asm.bind(nameless);
+				asm.load64(TAG, T1, STORAGE_PROTOTYPE_OFFSET);
+				asm.and64Constant(T2, T0, ShapeWord.layout);
+				asm.branchUnlessPairAt(
+					form,
+					T2,
+					TAG,
+					row,
+					pair,
+					OBJECT_OBSERVED_BIT,
+					LOADED,
+					miss,
+				);
+				asm.jump(seen);
+			});
+		}
 		return { row, at };
 	};
 	/**
@@ -14411,21 +14454,26 @@ function encode<Relocation>(
 				const leaves: Opened = { object: a, at: -1, used: false };
 				const name = ir.names[projected?.name ?? ir.b[named]!]!;
 				const isKnown = findsKnownMethod(index);
-				const methodOf = isKnown
-					? -1
-					: ARRAY_MUTATORS.has(name)
-						? heapType.array
-						: dataViewMethod(name) !== undefined
-							? heapType.dataView
-							: current.guesses &&
-								  calledMembers.has(index) &&
-								  (name === "toString" || bufferIntegerRead(name) !== undefined) &&
-								  expectedView(ir, receiver) === TypedArrayKind.uint8
-								? heapType.typedArray
-								: -1;
+				const scriptMethod =
+					(name === "length" || ARRAY_MUTATORS.has(name)) &&
+					expectedMethod(index) !== undefined;
+				const measuresLength = name === "length" && !scriptMethod;
+				const methodOf =
+					isKnown || scriptMethod
+						? -1
+						: ARRAY_MUTATORS.has(name)
+							? heapType.array
+							: dataViewMethod(name) !== undefined
+								? heapType.dataView
+								: current.guesses &&
+									  calledMembers.has(index) &&
+									  (name === "toString" || bufferIntegerRead(name) !== undefined) &&
+									  expectedView(ir, receiver) === TypedArrayKind.uint8
+									? heapType.typedArray
+									: -1;
 				const builtinMember = ir.op[receiver] === Op.Global;
 				const specialized =
-					given >= 0 && (methodOf >= 0 || builtinMember || name === "length");
+					given >= 0 && (methodOf >= 0 || builtinMember || measuresLength);
 				// Whether the read starts at the shape of what its `Cell` found, without the value.
 				const fromCell =
 					ir.op[a] === Op.Cell &&
@@ -14512,7 +14560,7 @@ function encode<Relocation>(
 				} else if (builtinMember) {
 					emitCachedBuiltinMember(receiver, object, stateOffset, miss);
 					resultBoxed(index, LOADED);
-				} else if (name === "length") {
+				} else if (measuresLength) {
 					// A string's length is its own property, which no prototype can shadow.
 					const string = boxedKindsHere(receiver) === Type.string;
 					const viewFirst = !string && likelyView(ir, index) >= 0;
@@ -14616,23 +14664,40 @@ function encode<Relocation>(
 					callBody(collectionReads.get(index)!.read);
 					asm.branchZero64(ROW, true, miss);
 					resultBoxed(index, LOADED);
-				} else if (calledMembers.has(index)) {
+				} else if (calledMembers.has(index) || scriptMethod) {
 					// Most methods are on the prototype.
 					const other = asm.label();
 					const own = asm.label();
 					const usual = USUAL_RECEIVERS.get(name);
 					const isPlain = usual === undefined && op === Op.GetNamed;
-					const ownFirst = isPlain && readsOwnMethod(index);
+					const method = isPlain ? expectedMethod(index) : undefined;
+					const ownFirst = method?.own === true;
+					const records =
+						!fromCell &&
+						method !== undefined &&
+						!isArrayIndex(name) &&
+						(name === "length" ||
+							inputs.receiverMethods?.includes(method.symbol) === true);
 					// What a layout doesn't have is read out of line, where no call follows.
 					const merges = isPlain && !ownFirst && !proofMissed;
 					const call = merges ? callBehind(index) : -1;
 					const test = merges && call < 0 ? testBehind(index) : -1;
 					open();
+					if (name === "length" && scriptMethod) {
+						asm.load8(TAG, cell, HEAP_TYPE_OFFSET);
+						asm.branch32Immediate("ne", TAG, heapType.object, miss);
+					}
 					if (ownFirst) loadOwnField(miss);
 					else if (test >= 0) {
 						fused = true;
 						checkedTest = { test, unchecked: done, remembers: asm.label() };
-						const { row, at } = rowOfPrototype("complemented", stateOffset, other, cell);
+						const { row, at } = rowOfPrototype(
+							"complemented",
+							stateOffset,
+							other,
+							cell,
+							records,
+						);
 						if (exitRoots !== undefined || !onlyOthersRead(index, test)) {
 							loadResult(index, row, at + CACHE_VALUE_OFFSET);
 						}
@@ -14641,7 +14706,13 @@ function encode<Relocation>(
 						const remembers = asm.label();
 						checkedCall = { call, unchecked: done, remembers };
 						const callee = ir.callees[ir.a[call]!]!;
-						const { row, at } = rowOfPrototype("complemented", stateOffset, other, cell);
+						const { row, at } = rowOfPrototype(
+							"complemented",
+							stateOffset,
+							other,
+							cell,
+							records,
+						);
 						// Otherwise nothing asks for the function before the frame of the callee.
 						if (
 							exitRoots !== undefined ||

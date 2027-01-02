@@ -244,6 +244,8 @@ export interface CallRequest {
 	readonly constructs?: true;
 	/** They are reads of a property that may run a getter, which can only take a copy of its body. */
 	readonly reads?: true;
+	/** The named method follows the arguments received at known local calls. */
+	readonly receiverGuess?: true;
 	readonly consumes?: ConsumedResult;
 	/**
 	 * Per argument: the parameters of the calling family that have to be Numbers for it to
@@ -528,6 +530,7 @@ interface Body {
 	readonly owner: string | null;
 	readonly origins: Map<number, Found>;
 	exactOrigins?: Map<number, Origin | undefined>;
+	parameterOrigins?: Map<number, Found>;
 	builtins?: Map<number, string>;
 	/** A literal's place among those of its family, which edits elsewhere in it leave alone. */
 	readonly literals: Map<number, number>;
@@ -535,6 +538,11 @@ interface Body {
 	/** Its call operations. */
 	readonly calls: Array<number>;
 	evaluates: boolean;
+}
+
+interface LocalCall {
+	readonly body: Body;
+	readonly site: number;
 }
 
 interface Store {
@@ -920,6 +928,7 @@ class CallOrigins {
 	#prototypes: Set<Origin> | undefined;
 	#exactContexts: ReadonlyMap<string, ReadonlyArray<CellStore>> | null | undefined;
 	#calledCells: ReadonlySet<string> | undefined;
+	#callers: ReadonlyMap<string, ReadonlyArray<LocalCall>> | undefined;
 	#instances: ReadonlyMap<string, ReadonlyArray<Store>> | undefined;
 
 	constructor(declaration: Declaration) {
@@ -1225,6 +1234,73 @@ class CallOrigins {
 				for (const name of fields) names.delete(name);
 		}
 		return names;
+	}
+
+	/** A guarded method can use the arguments at known local calls of its enclosing family. */
+	methodOnParameter(body: Body, call: number): Found {
+		const { ir } = body;
+		if (ir.op[call] !== Op.CallMethod) return NONE;
+		const read = ir.a[call]!;
+		const receiver = ir.a[read]!;
+		if (ir.op[read] !== Op.GetNamed || ir.op[receiver] !== Op.Param) return NONE;
+		const name = ir.names[ir.b[read]!]!;
+		if (name !== "length" && !BUILTIN_METHODS.has(name)) return NONE;
+		const parameter = ir.a[receiver]!;
+		const expected = (body.parameterOrigins ??= new Map<number, Found>());
+		let from = expected.get(parameter);
+		if (from === undefined) {
+			from = this.#argumentOrigins(body, receiver);
+			expected.set(parameter, from);
+		}
+		return step(from, `.${name}`);
+	}
+
+	#argumentOrigins(body: Body, receiver: number): Found {
+		const callers = (this.#callers ??= this.#localCallers());
+		const pending = [{ body, value: receiver }];
+		let from: Found = NONE;
+		for (let index = 0; index < pending.length; index++) {
+			const { body, value } = pending[index]!;
+			if (body.ir.op[value] !== Op.Param) {
+				from = join(from, this.originOf(body, value));
+				if (from === SEVERAL) return NONE;
+				continue;
+			}
+			const parameter = body.ir.a[value]!;
+			for (const { body: caller, site } of callers.get(body.name) ?? []) {
+				const ir = caller.ir;
+				if (parameter >= ir.c[site]!) continue;
+				const input = ir.operands[ir.b[site]! + parameter]!;
+				if (pending.some(({ body, value }) => body === caller && value === input))
+					continue;
+				if (pending.length >= SOURCE_ALTERNATIVES) return NONE;
+				pending.push({ body: caller, value: input });
+			}
+		}
+		return from;
+	}
+
+	#localCallers(): ReadonlyMap<string, ReadonlyArray<LocalCall>> {
+		const callers = new Map<string, Array<LocalCall>>();
+		for (const body of this.bodies) {
+			const { ir } = body;
+			for (const site of body.calls) {
+				const op = ir.op[site]!;
+				const target =
+					op === Op.Call
+						? calledFamily(ir, site)
+						: op === Op.CallValue
+							? this.certainCallee(body, ir.a[site]!)
+							: undefined;
+				if (target?.startsWith(Root.function) !== true) continue;
+				const name = target.slice(1);
+				if (!this.#byName.has(name)) continue;
+				const known = callers.get(name);
+				if (known === undefined) callers.set(name, [{ body, site }]);
+				else known.push({ body, site });
+			}
+		}
+		return callers;
 	}
 
 	/** The origin of an object literal, which names its place in the family. */
@@ -2353,9 +2429,14 @@ function requestsOf(
 		const proven = exact ? undefined : reader.certainCallee(body, value);
 		const named = exact ? calledFamily(ir, index) : proven;
 		let callee: Found = NONE;
+		let receiverGuess = false;
 		if (named !== undefined) callee = [named];
 		else if (!exact) {
 			callee = reader.originOf(body, value);
+			if (callee.length === 0) {
+				callee = reader.methodOnParameter(body, index);
+				receiverGuess = callee.length > 0;
+			}
 			if (callee !== SEVERAL) callee = [...callee, ...methodOfUnknown(ir, index)];
 		}
 		const certain = proven === undefined ? undefined : true;
@@ -2414,18 +2495,20 @@ function requestsOf(
 						makes,
 						...(consumes?.hands === undefined && !consumes?.whole ? [] : [index]),
 					]);
-		const same = known.get(key);
+		const identity = receiverGuess ? `~${key}` : key;
+		const same = known.get(identity);
 		if (same !== undefined) {
 			same.push(index);
 			continue;
 		}
 		const at = [index];
-		known.set(key, at);
+		known.set(identity, at);
 		sites.push(at);
 		requests.push({
 			callee,
 			...(exact ? { exact } : {}),
 			...(certain ? { certain } : {}),
+			...(receiverGuess ? { receiverGuess: true } : {}),
 			...(consumes === undefined ? {} : { consumes }),
 			...(numbers === undefined ? {} : { numbers }),
 			...(records === undefined ? {} : { records }),

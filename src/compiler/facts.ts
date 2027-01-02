@@ -1118,6 +1118,9 @@ const localAnswers = new WeakMap<ModuleView, Map<CallRequest, LocalAnswer>>();
 /** How many functions that pass on each other's results one request follows. */
 const RESULT_STEPS = 16;
 
+/** A receiver guess can justify a small inline read without duplicating method bodies. */
+const MAX_RECEIVER_COPY = 8;
+
 /** A function that a call can reach, and what the family gets when it does. */
 export interface CallTarget {
 	/** The callee's symbol. */
@@ -1456,6 +1459,7 @@ function offeredCopy(
 	const { resolver, isCallback } = asking;
 	const { varying = 0, repeated, makes = [] } = request;
 	const terms = resolver.ask(module, Question.terms, family);
+	if (request.receiverGuess && terms !== "always") return undefined;
 	const runs = makes.length === 0 ? 0 : resolver.ask(module, Question.runs, family);
 	const runner = makes.some(([parameter]) => (runs & (1 << parameter)) !== 0);
 	const isShort =
@@ -1472,7 +1476,9 @@ function offeredCopy(
 		runner || !isShort ? Question.runner : Question.copy,
 		family,
 	);
-	return body && withInputs(asking, body, module, family);
+	if (body === undefined || (request.receiverGuess && body.op.length > MAX_RECEIVER_COPY))
+		return undefined;
+	return withInputs(asking, body, module, family);
 }
 
 /** A body with what its function gets for the reads and calls in it, unless that isn't known. */
@@ -1868,6 +1874,8 @@ export interface FamilyInputs {
 	/** Where the objects that it gets most likely have their fields. */
 	readonly layouts?: ReadonlyArray<ExpectedLayout>;
 	readonly inheritedReads?: ReadonlyArray<string>;
+	/** Script targets reached by guessing the receiver from its callers. */
+	readonly receiverMethods?: ReadonlyArray<string>;
 	/**
 	 * What the solver of the whole program says about its operations and those of the bodies it
 	 * can copy. Left out by a build that solves nothing, which reads as unknown.
@@ -2087,6 +2095,11 @@ export function familyInputs(
 				: { ...LOCAL_SCOPE, work }
 			: { ...scope, outlineOf: solved.outlineOf, storing: solved.storing, read };
 	const calls = resolveCalls(callScope, outline, summary.calls, keepCalls, isCallback);
+	const receiverMethods = calls.flatMap(({ request, targets }) =>
+		summary.calls?.requests?.[request]?.receiverGuess
+			? targets.map(({ symbol }) => symbol)
+			: [],
+	);
 	const views = module.viewsOf(
 		described,
 		solved === undefined ? undefined : new Resolver(callScope),
@@ -2127,6 +2140,7 @@ export function familyInputs(
 		...(!initializerCallbackRevisions?.length ? {} : { initializerCallbackRevisions }),
 		...(layouts.length === 0 ? {} : { layouts }),
 		...(inheritedReads === undefined ? {} : { inheritedReads }),
+		...(receiverMethods.length === 0 ? {} : { receiverMethods }),
 		...(placements === undefined ? {} : { placements }),
 		...(summary.importMeta && scope?.importMeta
 			? { importMeta: scope.importMeta(outline) }

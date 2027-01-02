@@ -59,3 +59,15 @@ it("validates inherited reads across prototype mutations and realms", () => {
 	});
 	expect(runToStdout(binary, { env: STRESS_ENV })).toBe(nodeReferenceOutput([fixture]));
 });
+
+it("uses the current collection method after a receiver guess", () => {
+	const fixture = "tests/local/receiver-method-calls.mjs";
+	const binary = buildNativeBinary({
+		fixture,
+		name: "receiver-method-calls",
+		outDir,
+		nativeStackRoots: "precise",
+		config: resolveBuildConfig({ engine: { primordials: "locked" } }),
+	});
+	expect(runToStdout(binary, { env: STRESS_ENV })).toBe(nodeReferenceOutput([fixture]));
+});

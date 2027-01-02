@@ -161,6 +161,7 @@ export interface NativeFamilySource {
 	readonly moduleRecords?: number;
 	readonly workerAliases: FamilyInputs["workerAliases"];
 	readonly inheritedReads?: ReadonlyArray<string>;
+	readonly receiverMethods?: ReadonlyArray<string>;
 }
 
 export function nativeFamilySource(
@@ -177,6 +178,9 @@ export function nativeFamilySource(
 		moduleCells: countedCells(name, module.outline.moduleCells),
 		...(inputs.moduleGraph ? { moduleRecords: inputs.moduleGraph.length } : {}),
 		workerAliases: inputs.workerAliases,
+		...(inputs.receiverMethods === undefined
+			? {}
+			: { receiverMethods: inputs.receiverMethods }),
 		...(inputs.inheritedReads === undefined
 			? {}
 			: { inheritedReads: inputs.inheritedReads }),
@@ -237,6 +241,7 @@ export function emitNativePlan(
 				revisits: plan.revisits,
 				frameTextCount: text?.count ?? 0,
 				inheritedReads: source.inheritedReads,
+				receiverMethods: source.receiverMethods,
 			},
 			format,
 			target,

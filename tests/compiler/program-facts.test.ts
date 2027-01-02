@@ -102,6 +102,35 @@ describe("program facts", () => {
 		},
 	);
 
+	test("links guarded methods using the class passed to a local parameter", () => {
+		const program = solve({
+			"main.js": `import { Ring } from "./ring.js";
+				export function use(value) {
+					function* read(receiver) {
+						yield receiver.length();
+						yield receiver.shift();
+					}
+					return [read, read(new Ring(value))];
+				}`,
+			"ring.js": `export class Ring {
+				constructor(value) { this.item = value; }
+				length() { return this.item === undefined ? 0 : 1; }
+				shift() { const former = this.item; this.item = undefined; return former; }
+			}`,
+		});
+		const methods = program.outlines
+			.get("ring.js")!
+			.families.filter(
+				({ name }) => name.endsWith("/<length>") || name.endsWith("/<shift>"),
+			)
+			.map(({ symbol }) => symbol);
+		const inputs = inputsOf(program, "main.js", "use/read");
+		expect(inputs.receiverMethods).toEqual(methods);
+		expect(inputs.targets?.map(({ guarded }) => guarded)).toEqual(
+			methods.map(() => true),
+		);
+	});
+
 	test("a constant reaches its reader as a value folded across modules, with the binding it came from", () => {
 		const program = solve({
 			"main.js": `import { scale } from "./mid.js"\nconsole.log(scale)\n`,
