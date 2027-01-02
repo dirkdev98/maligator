@@ -1808,7 +1808,7 @@ static inline bool mal_vm_object_try_store(MalObject *object, MalValue key, MalV
         mal_perf_ic_store_mono_hit();
         // Noting the mutation can clear the row, here and below.
         u8 slot = ic->slot;
-        mal_object_note_prototype_mutation(object);
+        mal_object_note_prototype_overwrite(object, key);
         mal_object_field_store_shaped(object, slot, value);
         return true;
     }
@@ -1816,7 +1816,7 @@ static inline bool mal_vm_object_try_store(MalObject *object, MalValue key, MalV
         for (u8 i = 0; i < ic->poly_count; i++) {
             if (mal_object_shape(object) == ic->poly_shape[i]) {
                 u8 slot = mal_ic_poly_slot(ic, i);
-                mal_object_note_prototype_mutation(object);
+                mal_object_note_prototype_overwrite(object, key);
                 mal_object_field_store_shaped(object, slot, value);
                 return true;
             }

@@ -4707,6 +4707,32 @@ void mal_vm_property_cache_invalidate(void *cache) {
 }
 
 /**
+ * Whether a registered row only says what a name other than `key` has on a chain of prototypes. Other
+ * kinds of rows have no name as their key, or aren't of a kind below.
+ */
+bool mal_vm_property_cache_names_other(const void *cache, MalValue key) {
+    const MalInlineCache *ic = (const MalInlineCache *) cache;
+    switch (ic->mode) {
+        case MAL_IC_MODE_INHERITED_VALUE:
+        case MAL_IC_MODE_INHERITED_SLOT:
+        case MAL_IC_MODE_INHERITED_TABLE:
+        case MAL_IC_MODE_INHERITED_GETTER:
+        case MAL_IC_MODE_INHERITED_SETTER:
+        case MAL_IC_MODE_MISSING:
+        case MAL_IC_MODE_TRANSITION:
+        case MAL_IC_MODE_TYPED_TRANSITION:
+            break;
+        default:
+            return false;
+    }
+    if (mal_value_is_symbol(ic->key)) return ic->key != key;
+    // A literal of the program and the atom of its text can be two strings.
+    return mal_value_is_string(ic->key) &&
+        (!mal_value_is_string(key) ||
+         !mal_string_equals(mal_value_to_string(ic->key), mal_value_to_string(key)));
+}
+
+/**
  * Attach this stable VM-owned site to every object whose mutation can invalidate
  * the resolved chain. Hits then need only the receiver's exact first-prototype
  * identity; mutations eagerly clear the dependent row.
@@ -6234,7 +6260,7 @@ static __attribute__((noinline)) bool mal_vm_set_plain(
     const i32 field = mal_shape_find(shape, key, MAL_SHAPE_FIND_SET_OWN);
     if (field >= 0) {
         if (!mal_vm_can_overwrite_data(shape->props[field].attrs)) return false;
-        mal_object_note_prototype_mutation(object);
+        mal_object_note_prototype_overwrite(object, key.value);
         mal_object_field_store(object, shape->props[field].slot, value);
         return true;
     }
@@ -6285,7 +6311,7 @@ static void mal_vm_op_store_object_property_ic(
     if (ic->mode == MAL_IC_MODE_SHAPE && mal_object_shape(object) == ic->shape &&
         key_value == ic->key) {
         MAL_PERF_COUNT(ic_store_slow_mono_hits);
-        mal_object_note_prototype_mutation(object);
+        mal_object_note_prototype_overwrite(object, key_value);
         mal_object_field_store(object, ic->slot, value);
         return;
     }
@@ -6295,7 +6321,7 @@ static void mal_vm_op_store_object_property_ic(
         for (u8 i = 0; i < ic->poly_count; i++) {
             if (mal_object_shape(object) == ic->poly_shape[i]) {
                 u8 slot = mal_ic_poly_slot(ic, i);
-                mal_object_note_prototype_mutation(object);
+                mal_object_note_prototype_overwrite(object, key_value);
                 mal_object_field_store(object, slot, value);
                 return;
             }
@@ -6312,7 +6338,7 @@ static void mal_vm_op_store_object_property_ic(
         if (stub->shape == mal_object_shape(object) && stub->key == key_value &&
             mal_vm_can_overwrite_data(stub->attrs)) {
             MAL_PERF_COUNT(ic_store_mega_hits);
-            mal_object_note_prototype_mutation(object);
+            mal_object_note_prototype_overwrite(object, key_value);
             mal_object_field_store(object, stub->slot, value);
             return;
         }
@@ -6349,7 +6375,7 @@ static void mal_vm_op_store_object_property_ic(
                 mal_vm_record_own_field(ic, mal_object_shape(object), key_value, prop);
                 mal_vm_stub_note_own(vm, mal_object_shape(object), key_value, prop);
             }
-            mal_object_note_prototype_mutation(object);
+            mal_object_note_prototype_overwrite(object, key.value);
             mal_object_field_store(object, prop->slot, value);
             return;
         }
@@ -6410,8 +6436,8 @@ static bool mal_vm_callable_store_row_slot(
     return false;
 }
 
-static void mal_vm_callable_store_slot(MalObject *object, u32 slot, MalValue value) {
-    mal_object_note_prototype_mutation(object);
+static void mal_vm_callable_store_slot(MalObject *object, MalValue key, u32 slot, MalValue value) {
+    mal_object_note_prototype_overwrite(object, key);
     mal_object_field_store_shaped(object, slot, value);
 }
 
@@ -6433,7 +6459,7 @@ static bool mal_vm_callable_try_store_own_slot(
     u32 slot;
     if (key_value == ic->key && mal_vm_callable_store_row_slot(object, ic, &slot)) {
         MAL_PERF_COUNT(ic_store_slow_mono_hits);
-        mal_vm_callable_store_slot(object, slot, value);
+        mal_vm_callable_store_slot(object, key_value, slot, value);
         return true;
     }
     if (object->primordial_locked || object->watched_method_proto ||
@@ -6455,7 +6481,7 @@ static bool mal_vm_callable_try_store_own_slot(
     if (!mal_vm_can_overwrite_data(prop->attrs)) return false;
     slot = prop->slot;
     mal_vm_record_own_slot(ic, mal_object_shape(object), key_value, slot);
-    mal_vm_callable_store_slot(object, slot, value);
+    mal_vm_callable_store_slot(object, key_value, slot, value);
     return true;
 }
 
@@ -6652,7 +6678,7 @@ static __attribute__((noinline)) void mal_vm_op_store_property_named_slow(
         if (index >= 0 && mal_vm_can_overwrite_data(shape->props[index].attrs)) {
             const MalShapeProp *prop = &shape->props[index];
             if (mal_ic_key_is_stable_name(key.value)) mal_vm_stub_note_own(vm, shape, key.value, prop);
-            mal_object_note_prototype_mutation(object);
+            mal_object_note_prototype_overwrite(object, key.value);
             mal_object_field_store(object, prop->slot, value);
             return;
         }

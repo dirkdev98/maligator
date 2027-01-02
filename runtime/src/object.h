@@ -661,6 +661,12 @@ void mal_object_unwatch_own_data(MalValue *guard);
 void mal_object_unregister_prototype_cache(void *cache);
 /** Tells everything that depends on an observed object that it changes, or is gone. */
 void mal_object_note_observed_mutation(MalObject *object);
+/**
+ * As `mal_object_note_observed_mutation`, for a data property `key` that gets another value and keeps
+ * all else. The rows of other names stay, so that code which swaps a method of a prototype for the
+ * time of a call, or counts on one, doesn't empty every site that reads through that prototype.
+ */
+void mal_object_note_observed_overwrite(MalObject *object, MalValue key);
 /** Release pooled dependency storage when the current thread has no live rows. */
 void mal_object_release_idle_prototype_dependencies(void);
 
@@ -675,6 +681,10 @@ static inline bool mal_object_note_prototype_mutation(MalObject *object) {
     }
     mal_object_note_observed_mutation(object);
     return true;
+}
+
+static inline void mal_object_note_prototype_overwrite(MalObject *object, MalValue key) {
+    if (mal_object_is_observed(object)) mal_object_note_observed_overwrite(object, key);
 }
 
 /**

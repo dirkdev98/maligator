@@ -42,6 +42,7 @@ static _Thread_local MalPrototypeCacheDependencyBlock *g_prototype_dependency_bl
 static _Thread_local usize g_prototype_dependency_active = 0;
 
 void mal_vm_property_cache_invalidate(void *cache);
+bool mal_vm_property_cache_names_other(const void *cache, MalValue key);
 
 static usize mal_prototype_dependency_hash(const void *pointer) {
     // A guard is in the bucket of the row that begins with it.
@@ -186,22 +187,25 @@ MAL_RARELY_RUN void mal_object_watch_prototypes(MalObject *object, MalValue *gua
     }
 }
 
-static void mal_object_invalidate_dependents(MalObject *object) {
+/**
+ * Clears what depends on the object. With `overwritten`, the name of a data property that only gets
+ * another value, the rows of other names stay.
+ */
+static void mal_object_invalidate_dependents(MalObject *object, MalValue overwritten) {
     if (g_prototype_object_dependencies == nullptr) {
         return;
     }
-    usize bucket = mal_prototype_dependency_hash(object);
-    for (;;) {
-        MalPrototypeCacheDependency *dependency =
-            g_prototype_object_dependencies[bucket];
-        while (dependency != nullptr && dependency->object != object) {
-            dependency = dependency->object_next;
-        }
-        if (dependency == nullptr) {
-            break;
-        }
+    MalPrototypeCacheDependency *next = g_prototype_object_dependencies[mal_prototype_dependency_hash(object)];
+    while (next != nullptr) {
+        MalPrototypeCacheDependency *dependency = next;
         void *cache = dependency->cache;
-        if ((uptr) cache & 1) {
+        next = dependency->object_next;
+        if (dependency->object != object) continue;
+        const bool guards = (uptr) cache & 1;
+        if (!guards && overwritten != 0 && mal_vm_property_cache_names_other(cache, overwritten)) continue;
+        // All nodes of this registration go below.
+        while (next != nullptr && ((uptr) next->cache | 1) == ((uptr) cache | 1)) next = next->object_next;
+        if (guards) {
             MalValue *guard = (MalValue *) ((uptr) cache & ~(uptr) 1);
             mal_gc_write_barrier(*guard);
             *guard = MAL_VALUE_ARRAY_HOLE;
@@ -213,9 +217,18 @@ static void mal_object_invalidate_dependents(MalObject *object) {
 }
 
 void mal_object_note_observed_mutation(MalObject *object) {
-    mal_object_invalidate_dependents(object);
+    mal_object_invalidate_dependents(object, 0);
     if (object->is_prototype) mal_object_bump_prototype_chain_epoch();
     else if (!object->watched_method_proto && !object->primordial_locked) object->shape_word &= ~MAL_OBJECT_OBSERVED;
+}
+
+void mal_object_note_observed_overwrite(MalObject *object, MalValue key) {
+    if (!object->is_prototype) {
+        mal_object_note_observed_mutation(object);
+        return;
+    }
+    mal_object_invalidate_dependents(object, key);
+    mal_object_bump_prototype_chain_epoch();
 }
 
 // Links every object from `first` through `holder`, or the whole chain without a holder.
@@ -796,7 +809,7 @@ static MAL_RARELY_RUN void mal_object_teach_constructor(MalObject *object, u32 c
     // It was made before the constructor learned.
     if (count <= slack->slots) return;
     // Code that makes such objects without a look at this only does so while nothing outgrows.
-    if (slack->outgrown == 0) mal_object_invalidate_dependents(&constructor->object);
+    if (slack->outgrown == 0) mal_object_invalidate_dependents(&constructor->object, 0);
     slack->outgrown += MAL_CONSTRUCT_OUTGROWN_STEP;
     if (slack->outgrown < MAL_CONSTRUCT_OUTGROWN_LIMIT) return;
     slack->outgrown = 0;
@@ -854,7 +867,7 @@ static MAL_RARELY_RUN void mal_object_teach_room(MalObject *object, u8 slots) {
     }
     if (constructor != nullptr && constructor->construct_slack.slots < room->slots) {
         constructor->construct_slack.slots = room->slots;
-        mal_object_invalidate_dependents(&constructor->object);
+        mal_object_invalidate_dependents(&constructor->object, 0);
     }
 }
 

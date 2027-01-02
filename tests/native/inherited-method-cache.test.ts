@@ -26,6 +26,8 @@ describe("inherited built-in method and native call caches", () => {
 	let slotInterpreted: string;
 	let localValidityCompiled: string;
 	let localValidityInterpreted: string;
+	let overwriteCompiled: string;
+	let overwriteInterpreted: string;
 	let userlandCompiled: string;
 	let userlandInterpreted: string;
 	let polymorphicCompiled: string;
@@ -114,6 +116,20 @@ describe("inherited built-in method and native call caches", () => {
 		localValidityInterpreted = buildNativeBinary({
 			fixture: "tests/local/inherited-chain-local-validity.js",
 			name: "inherited-chain-local-validity-ni",
+			compiled: false,
+			outDir,
+			environment: { ...process.env, MAL_PERF_STATS: "1" },
+		});
+		overwriteCompiled = buildNativeBinary({
+			fixture: "tests/local/inherited-overwrite-validity.js",
+			name: "inherited-overwrite-validity",
+			compiled: true,
+			outDir,
+			environment: { ...process.env, MAL_PERF_STATS: "1" },
+		});
+		overwriteInterpreted = buildNativeBinary({
+			fixture: "tests/local/inherited-overwrite-validity.js",
+			name: "inherited-overwrite-validity-ni",
 			compiled: false,
 			outDir,
 			environment: { ...process.env, MAL_PERF_STATS: "1" },
@@ -248,6 +264,35 @@ describe("inherited built-in method and native call caches", () => {
 		expect(mutation.invalidations).toBeGreaterThan(control.invalidations);
 		expect(mutation.fills).toBe(control.fills);
 		expect(mutation.hits).toBe(control.hits);
+	});
+
+	it.each([
+		["compiled", () => overwriteCompiled],
+		["interpreted", () => overwriteInterpreted],
+	])(
+		"keeps what is known of other names when a prototype's value is replaced in %s mode",
+		(_name, binary) => {
+			const fills = (stores: string): number => {
+				const result = spawnSync(binary(), [stores], {
+					env: { ...process.env, MAL_PERF_STATS: "1" },
+					encoding: "utf-8",
+				});
+				expect(result.status, result.stderr || result.stdout).toBe(0);
+				assertExactLines(result.stdout, ["inherited-overwrite-validity PASS"]);
+				return Number(result.stderr.match(/\sinherited_fills=([0-9]+)/)?.[1]);
+			};
+			const control = fills("control");
+			expect(control).toBeGreaterThan(0);
+			// Fifty stores to the prototype may cost each of the four sites that read through it a row.
+			expect(fills("prototype") - control).toBeLessThanOrEqual(4);
+		},
+	);
+
+	it("keeps rows across replaced values sound under GC stress", () => {
+		assertExactLines(
+			runToStdout(overwriteCompiled, { env: STRESS_ENV, timeoutMs: 60_000 }),
+			["inherited-overwrite-validity PASS"],
+		);
 	});
 
 	it.each([
