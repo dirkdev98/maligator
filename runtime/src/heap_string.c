@@ -278,7 +278,8 @@ static MalTinyStringCacheResult mal_string_tiny_cache_get_or_create(
 }
 
 void mal_string_tiny_cache_promote(MalHeap *heap, const MalString *entry, MalString *atom) {
-    if (atom == nullptr || atom->length > MAL_STRING_INLINE_CODE_UNITS
+    // A cached width is part of what a lookup finds, so an atom only replaces an entry of its own.
+    if (atom == nullptr || atom->latin1 != entry->latin1 || atom->length > MAL_STRING_INLINE_CODE_UNITS
         || (atom->storage != MAL_STRING_STORAGE_INLINE
             && atom->storage != MAL_STRING_STORAGE_OWNED
             && atom->storage != MAL_STRING_STORAGE_PREPARED_UTF8
@@ -289,15 +290,10 @@ void mal_string_tiny_cache_promote(MalHeap *heap, const MalString *entry, MalStr
     if (cache == nullptr) return;
     MalStringSegment segment;
     if (!mal_string_try_get_segment(atom, 0, atom->length, &segment)) return;
-    u8 narrow[MAL_STRING_INLINE_CODE_UNITS];
-    const u8 *units = segment.latin1 ? segment.latin1_units
-        : mal_string_tiny_narrow(segment.utf16_units, narrow, segment.length) ? narrow : nullptr;
-    usize index;
-    if (units != nullptr) {
-        index = mal_tiny_string_index(mal_tiny_string_pack(units, segment.length), segment.length);
-    } else {
-        index = (usize) mal_string_hash(atom) & (MAL_TINY_STRING_CACHE_CAPACITY - 1);
-    }
+    usize index = segment.latin1
+        ? mal_tiny_string_index(
+            mal_tiny_string_pack(segment.latin1_units, segment.length), segment.length)
+        : (usize) mal_string_hash(atom) & (MAL_TINY_STRING_CACHE_CAPACITY - 1);
     if (cache->strings[index] != entry) return;
     mal_string_tiny_cache_store(cache, index, atom);
 }
