@@ -354,8 +354,10 @@ static inline __attribute__((always_inline)) bool regexp_canonical_instance(
     MalVm *vm, MalValue value, MalRegExpObject **out
 ) {
     if (!mal_value_is_regexp_object(value)) return false;
-    *out = mal_value_to_regexp_object(value);
-    return regexp_is_canonical(vm, *out);
+    MalRegExpObject *re = mal_value_to_regexp_object(value);
+    if (!regexp_is_canonical(vm, re)) return false;
+    *out = re;
+    return true;
 }
 
 /* The slot of `lastIndex` in a RegExp with the instance shape, of which it is the only property. */

@@ -4772,10 +4772,10 @@ static __attribute__((noinline)) MalValue mal_poc_builtin_result_other(
         if (table.latin1_units[0] == 'j' &&
             mal_builtin_json_project(vm, callee, argument, table.latin1_units + 1,
                 table.length - 1, fields, MAL_POC_BUILTIN_RESULT_WORDS))
-            return MAL_OPERATION_RESULT(MAL_VALUE_EMPTY);
+            return MAL_VALUE_EMPTY;
     }
     site->projection_disabled = 1;
-    return MAL_OPERATION_RESULT(mal_poc_call_single_argument(vm, callee, receiver, argument));
+    return mal_poc_call_single_argument(vm, callee, receiver, argument);
 }
 
 MalValue mal_poc_builtin_result_call(MalVm *vm, const MalValue *args,
