@@ -573,6 +573,8 @@ export const Op = {
 	 * guesses when it isn't one. That version has the operand as it is.
 	 */
 	GuessString: 126,
+	/** a: byte count. b, c: base, length and index of the source and of the target. */
+	TryCopyBytes: 127,
 } as const;
 
 /** The turns of a loop between two polls where a `NextPoll` counts them: some microseconds. */
@@ -724,7 +726,7 @@ export const Receiver = {
 } as const;
 
 /** The highest operation code. */
-export const LAST_OP = Op.GuessString;
+export const LAST_OP = Op.TryCopyBytes;
 
 export const Suspension = {
 	await: 0,
@@ -1240,6 +1242,7 @@ export const TRAITS = (() => {
 		Op.MethodHeld,
 		Op.HeldMethod,
 		Op.ProvenRead,
+		Op.TryCopyBytes,
 		Op.MethodHome,
 		Op.NextPoll,
 		Op.Cell,
@@ -1706,6 +1709,7 @@ export const OPERAND_SHAPE = (() => {
 		Op.ViewRead,
 		Op.ViewWrite,
 		Op.PresentRead,
+		Op.TryCopyBytes,
 	])
 		shape[op] = LIST;
 	return shape;

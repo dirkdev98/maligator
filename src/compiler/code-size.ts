@@ -107,7 +107,16 @@ for (const [bytes, ops] of [
 			Op.CountsBelow,
 		],
 	],
-	[144, [Op.GetNamed, Op.GuardedCallValue, Op.GuardedCallMethod, Op.CodeUnit]],
+	[
+		144,
+		[
+			Op.GetNamed,
+			Op.GuardedCallValue,
+			Op.GuardedCallMethod,
+			Op.CodeUnit,
+			Op.TryCopyBytes,
+		],
+	],
 	[176, [Op.SetNamed, Op.SetNamedSloppy, Op.Not, Op.PresentElement]],
 	[560, [Op.GetElement, Op.SetElement, Op.SetElementSloppy, Op.UnitElement]],
 ] as const)

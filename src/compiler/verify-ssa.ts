@@ -996,6 +996,29 @@ function verifyRule(
 		case Op.ViewWrite:
 			verifyFound(ir, index, op, a, b, c, tree, block);
 			break;
+		case Op.TryCopyBytes: {
+			const isByteLook = (at: number) => {
+				const base = ir.operands[at]!;
+				const length = ir.operands[at + 1]!;
+				return (
+					ir.op[base] === Op.ViewBase &&
+					ir.b[base] === TypedArrayKind.uint8 &&
+					endsItself(ir, base) &&
+					ir.op[length] === Op.ViewLength &&
+					length === base + 1
+				);
+			};
+			if (
+				(a !== 2 && a !== 4 && a !== 8 && a !== 16) ||
+				c !== 6 ||
+				!isByteLook(b) ||
+				!isByteLook(b + 3) ||
+				ir.op[index + 1] !== Op.Branch ||
+				ir.a[index + 1] !== index
+			)
+				failure(ir, `v${index}: invalid byte copy and branch`);
+			break;
+		}
 		case Op.IsEmpty:
 			// Code that guesses has no value for it, only a way to go on.
 			if (

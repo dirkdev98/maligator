@@ -17,6 +17,7 @@ import type { SourceOrigin } from "./abi.ts";
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import type { InPlaceReason } from "./analysis.ts";
 import type { AnalyzedModule, ModuleOutline } from "./analyzed-module.ts";
+import { combineByteRuns } from "./byte-runs.ts";
 import { identifyBuiltinCalls } from "./callee-identities.ts";
 import type { CallSites, FamilyCalls, ResultFact } from "./calls.ts";
 import { openReceivers } from "./cells.ts";
@@ -556,7 +557,7 @@ function planPreparedFamily(
 		source.initializerBodies,
 	);
 	if (prepared !== undefined) ir = prepared.ir;
-	if (!keepLoops) ir = guessRepeatedAsks(takeEntryValues(ir));
+	if (!keepLoops) ir = combineByteRuns(guessRepeatedAsks(takeEntryValues(ir)));
 	if (ir !== verified) {
 		FamilyAnalysis.verify(ir);
 		lap("verify");

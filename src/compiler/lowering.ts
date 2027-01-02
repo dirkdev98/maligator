@@ -1165,6 +1165,7 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 				op === Op.IsNullish ||
 				op === Op.Resuming ||
 				op === Op.TypeofIs ||
+				op === Op.TryCopyBytes ||
 				op === Op.IsView ||
 				op === Op.IsCursor ||
 				op === Op.CountsBelow) &&
@@ -2286,6 +2287,8 @@ function callClassAt(
 					? none
 					: miss
 				: elementCall(kindsOf(ir.operands[b]!), kindsOf(ir.operands[b + 1]!));
+		case Op.TryCopyBytes:
+			return none;
 		case Op.GetElement:
 		case Op.SetElement:
 		case Op.SetElementSloppy:
@@ -5004,6 +5007,10 @@ function encode<Relocation>(
 		const op = ir.op[index]!;
 		const a = ir.a[index]!;
 		const b = ir.b[index]!;
+		if (op === Op.TryCopyBytes) {
+			emitByteCopy(a, b, targets!);
+			return;
+		}
 		const done = asm.label();
 		/** Where code goes that made a call before it knew the answer. */
 		const afterCall = (holds: boolean): Label => {
@@ -9428,6 +9435,49 @@ function encode<Relocation>(
 		asm.branch32Immediate("ne", TAG, heapType.typedArray, miss);
 		elementBase(index, miss);
 		asm.load8(ROW, CELL, TYPED_ARRAY_INLINE_KIND_OFFSET);
+	};
+
+	const emitByteCopy = (
+		size: number,
+		start: number,
+		{ truthy, falsy: miss, next }: BranchTargets,
+	) => {
+		const address = (to: General, at: number) => {
+			const base = ir.operands[at]!;
+			const length = ir.operands[at + 1]!;
+			const index = ir.operands[at + 2]!;
+			const fixed = fixedElement(index);
+			if (fixed >= 0) {
+				asm.branch32Immediate("ls", lengthWord(length, LOADED), fixed + size - 1, miss);
+				asm.add64Immediate(to, readBoxed(base, to), fixed);
+				return;
+			}
+			const { reg } = elementIndex(index, miss, true, T2);
+			asm.add32Immediate(ROW, reg, size - 1);
+			asm.branch32("hs", ROW, lengthWord(length, LOADED), miss);
+			asm.add64Index(to, readBoxed(base, to), reg);
+		};
+		address(CELL, start);
+		address(ELEMENTS, start + 3);
+		// If a write overlaps a subsequent read, the original code can read that write.
+		asm.sub64(LOADED, CELL, ELEMENTS);
+		asm.add64Immediate(LOADED, LOADED, size - 1);
+		asm.branch64Immediate("lo", LOADED, 2 * size - 1, miss);
+		if (size === 16 || size === 8) {
+			asm.load64(LOADED, CELL, 0);
+			asm.store64(LOADED, ELEMENTS, 0);
+			if (size === 16) {
+				asm.load64(LOADED, CELL, 8);
+				asm.store64(LOADED, ELEMENTS, 8);
+			}
+		} else if (size === 4) {
+			asm.load32(LOADED, CELL, 0);
+			asm.store32(LOADED, ELEMENTS, 0);
+		} else {
+			asm.loadInteger("u16", LOADED, CELL, { fixed: 0 });
+			asm.storeInteger(2, LOADED, ELEMENTS, { fixed: 0 });
+		}
+		if (truthy !== next) asm.jump(truthy);
 	};
 
 	/**
@@ -14746,6 +14796,8 @@ function encode<Relocation>(
 			case Op.SetElement:
 			case Op.SetElementSloppy:
 				emitElementWrite(index, op === Op.SetElement, a, b, c);
+				return;
+			case Op.TryCopyBytes:
 				return;
 			case Op.ViewRead:
 			case Op.ViewWrite:
