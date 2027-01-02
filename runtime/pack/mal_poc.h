@@ -536,6 +536,23 @@ typedef enum MalPocDefinitionFlag {
     MAL_POC_DEFINITION_COUNT_SHIFT = 15,
 } MalPocDefinitionFlag;
 
+#define MAL_POC_ATTACHED_GETTER_RECIPE 0x51
+
+typedef enum MalPocGetterKind {
+    MAL_POC_GETTER_CAPTURE = 1,
+    MAL_POC_GETTER_ELEMENT,
+} MalPocGetterKind;
+
+typedef struct MalPocGetterRecipe {
+    uint8_t tag;
+    uint8_t kind;
+    uint16_t capture;
+    uint16_t operand;
+    uint16_t reserved;
+} MalPocGetterRecipe;
+
+static_assert(sizeof(MalPocGetterRecipe) == 8);
+
 /* The caller checks that the attachment fits in the row before inspecting its bytes. */
 static inline bool mal_poc_definition_attachment_valid(
     const MalPocDefinition *row, const uint8_t *bytes, bool *has_graph
@@ -544,6 +561,13 @@ static inline bool mal_poc_definition_attachment_valid(
     if (row->attachment_bytes == 0) return true;
     if (row->flags & MAL_POC_DEFINITION_WORKER_ENTRY) return bytes[row->attachment_bytes - 1] == '\0';
     const bool commonjs = (row->flags & MAL_POC_DEFINITION_COMMONJS) != 0;
+    if (bytes[0] == MAL_POC_ATTACHED_GETTER_RECIPE) {
+        if (row->attachment_bytes != (int32_t) sizeof(MalPocGetterRecipe) ||
+            row->flags & (MAL_POC_DEFINITION_ASYNC | MAL_POC_DEFINITION_GENERATOR |
+                MAL_POC_DEFINITION_CLASS | MAL_POC_DEFINITION_COMMONJS)) return false;
+        const MalPocGetterRecipe *getter = (const MalPocGetterRecipe *) bytes;
+        return getter->kind == MAL_POC_GETTER_CAPTURE || getter->kind == MAL_POC_GETTER_ELEMENT;
+    }
     if (commonjs && bytes[0] == '2') return true;
     const MalPocImageAttachment *image = (const MalPocImageAttachment *) bytes;
     size_t prefix;

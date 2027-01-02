@@ -88,6 +88,55 @@ async function main() {
 			log(cycle.observed, cycle.late, (0, cycle.finish)());
 			break;
 		}
+		case "getter-cycle": {
+			const reader = require("./getter-reader.cjs");
+			log(reader.call(4), reader.rate());
+			break;
+		}
+		case "getter-redefine": {
+			const kit = require("./getter-bridge.cjs");
+			const { call } = require("./getter-reader.cjs");
+			let reads = 0;
+			log(call(4));
+			Object.defineProperty(kit, "invoke", {
+				get: () => {
+					const read = ++reads;
+					return (step) => step + read;
+				},
+			});
+			log(call(4), call(4), reads);
+			break;
+		}
+		case "getter-readonly": {
+			const kit = require("./getter-bridge.cjs");
+			const { call } = require("./getter-reader.cjs");
+			log(call(4), call(4));
+			try {
+				kit.invoke = 0;
+			} catch (error) {
+				log(error.name);
+			}
+			const descriptor = Object.getOwnPropertyDescriptor(kit, "invoke");
+			log(descriptor.get() === kit.invoke, descriptor.set, descriptor.configurable);
+			break;
+		}
+		case "getter-live": {
+			const kit = require("./getter-bridge.cjs");
+			const { rate } = require("./getter-reader.cjs");
+			const { snapshot } = require("./getter-snapshot.mjs");
+			log(rate(), snapshot());
+			kit.advance();
+			log(rate(), snapshot());
+			break;
+		}
+		case "getter-replace": {
+			const { call } = require("./getter-reader.cjs");
+			const kit = require("./getter-bridge.cjs");
+			log(call(4));
+			kit.replace();
+			log(call(4), (0, kit.invoke)(4));
+			break;
+		}
 		case "snapshot": {
 			const { snapshot } = await import("./snapshot.mjs");
 			table.value = 11;

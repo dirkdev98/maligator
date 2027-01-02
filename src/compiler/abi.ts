@@ -10,7 +10,13 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 199;
+export const PACK_ABI_VERSION = 200;
+
+export const GetterRecipe = {
+	capture: 1,
+	element: 2,
+} as const;
+export const ATTACHED_GETTER_RECIPE = 0x51;
 export const BUILTIN_RESULT_WORDS = 8;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
@@ -981,6 +987,7 @@ export const CACHE_MODE_INHERITED_SETTER = 14;
  * is the next word. Without one the field has the getter itself.
  */
 export const ACCESSORS_GETTER_OFFSET = 8;
+export const ACCESSORS_CERTIFIED_OFFSET = 4;
 /** What `CACHE_SLOT_OFFSET` has in a row that says no slot. */
 export const CACHE_NO_SLOT = 0xff;
 /**

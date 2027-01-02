@@ -265,6 +265,7 @@ export function emitNativePlan(
 			role,
 			workerAliases: source.workerAliases,
 			moduleImage: plan.moduleImage,
+			getterRecipe: plan.getterRecipe,
 			...(target.preciseRoots ? { preciseRoots: true } : {}),
 			siteCount: machine.siteCount,
 			keyCount: machine.keyCount,

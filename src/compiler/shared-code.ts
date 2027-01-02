@@ -1,4 +1,5 @@
 import {
+	ACCESSORS_CERTIFIED_OFFSET,
 	ACCESSORS_GETTER_OFFSET,
 	ADDITION_CHILD_OFFSET,
 	ADDITION_EPOCH_OFFSET,
@@ -767,7 +768,7 @@ export function emitElementRead(
  */
 function requireAccessorCallee(
 	asm: Machine,
-	{ roles: { CALLEE, TAG }, realms }: SharedCodeTarget,
+	{ roles: { CALLEE, RET, TAG }, realms }: SharedCodeTarget,
 	cell: General,
 	reads: boolean,
 	known: Label,
@@ -783,6 +784,14 @@ function requireAccessorCallee(
 		(realms ? RealmHeapType : HeapType).accessors,
 		unknown,
 	);
+	asm.load8(TAG, cell, ACCESSORS_CERTIFIED_OFFSET);
+	if (reads) {
+		const ordinary = asm.label();
+		asm.branchZero32(TAG, true, asm.near(ordinary));
+		asm.load64(RET, cell, ACCESSORS_GETTER_OFFSET + KEY_SIZE);
+		asm.returnFromShared();
+		asm.bind(ordinary);
+	} else asm.branchZero32(TAG, false, unknown);
 	asm.load64(CALLEE, cell, ACCESSORS_GETTER_OFFSET + (reads ? 0 : KEY_SIZE));
 	asm.branch64Constant("lo", CALLEE, CALLABLE_LOW, TAG, unknown);
 }

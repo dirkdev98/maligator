@@ -589,6 +589,7 @@ static MalModuleDataImage mal_poc_prepared_data_image(const MalPocDefinition *ro
     const u8 *bytes = (const u8 *) mal_poc_row_attachment(row, launched);
     usize length = (usize) row->attachment_bytes;
     if (bytes[0] == '2') return (MalModuleDataImage) {.bytes = bytes, .length = length};
+    if (bytes[0] == MAL_POC_ATTACHED_GETTER_RECIPE) return (MalModuleDataImage) {0};
     const MalPocImageAttachment *attachment = (const MalPocImageAttachment *) bytes;
     size_t prefix;
     if (!mal_poc_image_reference_bytes(attachment, length, &prefix)) return (MalModuleDataImage) {0};
@@ -3325,6 +3326,17 @@ static __attribute__((noinline)) MalValue mal_poc_get_own_table(
     return mal_poc_get_lacking(vm, object, name, site);
 }
 
+static __attribute__((noinline)) const MalPocGetterRecipe *mal_poc_getter_recipe(const MalFunctionObject *getter) {
+    i32 index = mal_function_object_function_index(getter);
+    if (index <= 0 || index > program_row_count) return nullptr;
+    const MalPocDefinition *row = definition_rows[index];
+    if (row->attachment_bytes < (i32) sizeof(MalPocGetterRecipe) ||
+        (row->flags & MAL_POC_DEFINITION_WORKER_ENTRY)) return nullptr;
+    const char *attachment = mal_poc_row_attachment(row, mal_poc_launched_row(index));
+    return *attachment == MAL_POC_ATTACHED_GETTER_RECIPE
+        ? (const MalPocGetterRecipe *) attachment : nullptr;
+}
+
 /** An accessor of the object itself, such as `enabled` of a logger function. */
 static __attribute__((noinline)) MalValue mal_poc_get_own_getter(
     MalVm *vm, MalValue object, const MalPocName *name, MalPocSite *site
@@ -3337,6 +3349,8 @@ static __attribute__((noinline)) MalValue mal_poc_get_own_getter(
         u32 slot;
         if (!mal_ic_own_accessor_slot(own, cache, cache->key, &slot))
             MAL_TAIL_RETURN mal_poc_get_slow(vm, object, name, site);
+        MalValue value;
+        if (mal_object_accessor_value(mal_object_field_load_shaped(own, slot), &value)) return value;
         getter = mal_object_shaped_accessors(own, slot).getter;
         if (mal_value_is_undefined(getter)) return MAL_VALUE_UNDEFINED;
     } else if (!mal_ic_table_row_admits(own, cache) || mal_object_overflow(own) == nullptr ||
@@ -3698,6 +3712,8 @@ static __attribute__((noinline)) MalValue mal_poc_get_shaped_accessor(
     (void) site;
     const MalObject *own = mal_value_to_object(object);
     const u32 slot = vm->property_stub[mal_stub_hash(mal_object_shape(own), key)].slot;
+    MalValue value;
+    if (mal_object_accessor_value(mal_object_field_load_shaped(own, slot), &value)) return value;
     const MalValue getter = mal_object_shaped_accessors(own, slot).getter;
     return mal_value_is_callable(getter)
         ? mal_poc_call_script(vm, getter, object, nullptr, 0) : mal_vm_op_load_property(vm, object, key);
@@ -7626,6 +7642,62 @@ static bool mal_poc_commonjs_replaced(MalVm *vm, i32 function, MalValue parent, 
 }
 #endif
 
+static bool mal_poc_cjs_descriptor_value(MalValue bridge, MalValue name, MalValue *out) {
+    if (!mal_value_is_function_object(bridge) || !mal_value_is_string(name)) return false;
+    const MalFunctionObject *outer = mal_value_to_function_object(bridge);
+    const MalPocGetterRecipe *forward = mal_poc_getter_recipe(outer);
+    const MalEnv *env = outer->creation_env;
+    if (forward == nullptr || forward->kind != MAL_POC_GETTER_ELEMENT || env == nullptr ||
+        forward->capture >= env->slot_count || forward->operand >= env->slot_count) return false;
+    MalValue source = mal_env_slot_load(env, forward->capture);
+    MalValue key = mal_env_slot_load(env, forward->operand);
+    if (!mal_value_is_heap_type(source, MAL_HEAP_OBJECT) ||
+        (key != name && (!mal_value_is_string(key) ||
+            !mal_string_equals(mal_value_to_string(name), mal_value_to_string(key))))) return false;
+    const MalObject *holder = mal_value_to_object(source);
+    if (holder->is_arguments || mal_object_is_process_environment(holder)) return false;
+    const MalShape *shape = mal_object_shape(holder);
+    i32 found = mal_shape_find(shape, mal_key_from_value(name), MAL_SHAPE_FIND_GET_OWN);
+    if (found < 0) return false;
+    const MalShapeProp *prop = &shape->props[found];
+    if ((prop->attrs & (MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_CONFIGURABLE | MAL_SHAPE_DEFERRED_DATA)) !=
+        MAL_PROPERTY_ACCESSOR) return false;
+    MalValue getter = mal_object_shaped_accessors(holder, prop->slot).getter;
+    if (!mal_value_is_function_object(getter)) return false;
+    const MalFunctionObject *leaf = mal_value_to_function_object(getter);
+    const MalPocGetterRecipe *capture = mal_poc_getter_recipe(leaf);
+    env = leaf->creation_env;
+    if (capture == nullptr || capture->kind != MAL_POC_GETTER_CAPTURE ||
+        env == nullptr || capture->capture >= env->slot_count) return false;
+    *out = mal_env_slot_load(env, capture->capture);
+    return *out != 0 && *out != MAL_VALUE_EMPTY;
+}
+
+/* Once the module returns, its non-configurable forwarding getters can retain
+ * a captured value beside the original getter. Reflection still sees the same
+ * descriptor, and a cycle that reads before publication runs the getter. */
+static MAL_RARELY_RUN void mal_poc_certify_cjs_getters(MalVm *vm, MalValue result) {
+    if (!mal_value_is_heap_type(result, MAL_HEAP_OBJECT) || vm->completion.kind == MAL_COMPLETION_THROW) return;
+    MalObject *object = mal_value_to_object(result);
+    if (object->is_arguments || mal_object_is_process_environment(object)) return;
+    const MalShape *shape = mal_object_shape(object);
+    for (u32 index = 0; index < shape->inline_count; index++) {
+        const MalShapeProp *prop = &shape->props[index];
+        if ((prop->attrs & (MAL_PROPERTY_ACCESSOR | MAL_PROPERTY_CONFIGURABLE | MAL_SHAPE_DEFERRED_DATA)) !=
+            MAL_PROPERTY_ACCESSOR) continue;
+        MalValue getter = mal_object_field_load_shaped(object, prop->slot);
+        MalValue value;
+        // The raw slot must be a getter without a setter.
+        if (!mal_poc_cjs_descriptor_value(getter, prop->key, &value)) continue;
+        MalValue roots[] = {result, getter, value};
+        MalRootSpan root;
+        mal_gc_root(&root, roots, countof(roots));
+        MalValue certified = mal_object_new_certified_accessor(&vm->heap, getter, value);
+        mal_object_field_store(object, prop->slot, certified);
+        mal_gc_unroot(&root);
+    }
+}
+
 static MalValue mal_poc_require_commonjs(MalVm *vm, MalValue wrapper, MalValue parent) {
     i32 function = mal_value_is_function_object(wrapper)
         ? mal_function_object_function_index(mal_value_to_function_object(wrapper)) : -1;
@@ -7665,6 +7737,7 @@ static MalValue mal_poc_require_commonjs(MalVm *vm, MalValue wrapper, MalValue p
     MalValue result = mal_vm_cjs_require_wrapper(vm, id, wrapper, paths[0], paths[1], parent, main,
         image.bytes == nullptr ? nullptr : &image);
     mal_poc_finish_cjs_constants(vm, &vm->cjs_registry[id], result);
+    mal_poc_certify_cjs_getters(vm, result);
     mal_gc_unroot(&root);
     return result;
 }

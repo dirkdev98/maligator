@@ -543,9 +543,17 @@ void mal_object_field_initialize(
 
 MalValue mal_object_new_accessor_pair(MalHeap *heap, MalValue getter, MalValue setter) {
     MalShapedAccessors *pair = mal_heap_alloc(heap, sizeof(*pair), MAL_HEAP_PROPERTY_ACCESSORS);
+    pair->certified = false;
     pair->accessors = (MalPropertyAccessors) {.getter = getter, .setter = setter};
     mal_gc_remember_if_old(&pair->header);
     return mal_value_from_heap(&pair->header);
+}
+
+/* The immutable result occupies the word that a getter without a setter leaves free. */
+MalValue mal_object_new_certified_accessor(MalHeap *heap, MalValue getter, MalValue value) {
+    MalValue field = mal_object_new_accessor_pair(heap, getter, value);
+    ((MalShapedAccessors *) mal_value_to_heap(field))->certified = true;
+    return field;
 }
 
 MalValue mal_object_materialize_empty_array(MalObject *object, u32 ordinal) {

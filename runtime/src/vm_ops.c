@@ -5602,6 +5602,7 @@ __attribute__((noinline)) bool mal_vm_getter_row_try_load(
         const MalObject *object = mal_vm_as_own_slot_object(object_value);
         u32 slot;
         if (object == nullptr || !mal_ic_own_accessor_slot(object, ic, key_value, &slot)) return false;
+        if (mal_object_accessor_value(mal_object_field_load_shaped(object, slot), out)) return true;
         getter = mal_object_shaped_accessors(object, slot).getter;
         if (mal_value_is_empty(getter)) return false;
         MAL_PERF_COUNT(ic_load_own_getter_hits);

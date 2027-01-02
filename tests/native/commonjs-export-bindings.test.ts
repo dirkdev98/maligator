@@ -20,6 +20,7 @@ beforeAll(() => {
 		fixture,
 		outDir,
 		name: "commonjs-export-bindings",
+		nativeStackRoots: "precise",
 		config: resolveBuildConfig({
 			engine: { eval: false, realms: false, primordials: "locked" },
 		}),
@@ -40,6 +41,17 @@ describe.each(["compiled", "interpreted"] as const)(
 			["enumerates the public descriptors in insertion order", "reflection"],
 			["reads partial exports during a circular require", "cycle"],
 			["keeps the ES import snapshot after later CommonJS writes", "snapshot"],
+			["reads a lexical export again after the cycle has completed", "getter-cycle"],
+			["calls a redefined forwarding getter on each read", "getter-redefine"],
+			["uses the replacement proxy only for subsequent requires", "getter-replace"],
+			[
+				"preserves the descriptor and rejects assignment to a getter without a setter",
+				"getter-readonly",
+			],
+			[
+				"sees live changes through require and the prior snapshot through import",
+				"getter-live",
+			],
 		] as const)("%s", (_behavior, scenario) => {
 			const env = { ...STRESS_ENV, BINDING_CASE: scenario };
 			expect(runToStdout(pair[backend], { env })).toBe(

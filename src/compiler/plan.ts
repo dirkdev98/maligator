@@ -31,6 +31,7 @@ import {
 	GUARDED_READ_BYTES,
 } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
+import { commonJSGetterRecipe } from "./commonjs-getters.ts";
 import { readConstantTables } from "./constant-tables.ts";
 import {
 	canPassEnvironment,
@@ -146,6 +147,7 @@ import { ViewPlace } from "./views.ts";
 export interface FamilyPlan {
 	readonly directEntry?: DirectEntry;
 	readonly moduleImage?: PreparedGraph | undefined;
+	readonly getterRecipe?: Uint8Array | undefined;
 	readonly ir: FamilyIr;
 	readonly symbol: string;
 	/**
@@ -583,6 +585,7 @@ function planPreparedFamily(
 		ir,
 		symbol,
 		moduleImage: prepared?.image,
+		getterRecipe: entry === undefined ? commonJSGetterRecipe(described) : undefined,
 		...(direct === undefined ? {} : { directEntry: direct }),
 		reported: familySymbol(id, role, entry?.family ?? name),
 		callees: ir.callees.map(symbolOf),
@@ -1068,6 +1071,7 @@ export interface RowSource {
 	readonly role?: ModuleRole;
 	readonly workerAliases?: ReadonlyArray<string> | undefined;
 	readonly moduleImage?: PreparedGraph | undefined;
+	readonly getterRecipe?: Uint8Array | undefined;
 	readonly imageReferences?: ReadonlyArray<number> | undefined;
 	readonly preciseRoots?: true;
 	readonly siteCount: number;
@@ -1091,11 +1095,14 @@ export function definitionRow(ir: FamilyIr, source: RowSource): Uint8Array {
 	const nameBytes = name.length * (wide ? 2 : 1);
 	const encoder = new TextEncoder();
 	const file = source.file === undefined ? undefined : encoder.encode(source.file);
-	const attachment = encoder.encode(
-		worker
-			? (source.workerAliases?.map((alias) => `${alias}\0`).join("") ?? "")
-			: (source.moduleImage?.data ?? ""),
-	);
+	const attachment =
+		!worker && source.moduleImage === undefined
+			? (source.getterRecipe ?? new Uint8Array())
+			: encoder.encode(
+					worker
+						? (source.workerAliases?.map((alias) => `${alias}\0`).join("") ?? "")
+						: source.moduleImage!.data,
+				);
 	const references = source.moduleImage?.references.length ?? 0;
 	const imageHeader = moduleImageHeader(source.moduleImage);
 	const attachmentBytes = attachment.length + imageHeader;

@@ -1,7 +1,10 @@
+import { readFileSync } from "node:fs";
 import { runInThisContext } from "node:vm";
 import { expect, test } from "vitest";
+import { GetterRecipe } from "../../src/compiler/abi.ts";
 import { analyzeModule } from "../../src/compiler/analyzed-module.ts";
 import { decodeConstant } from "../../src/compiler/facts.ts";
+import { planFamily } from "../../src/compiler/plan.ts";
 import { sha256 } from "./program.ts";
 
 /**
@@ -75,4 +78,23 @@ test.each([
 	["is computed", "exports.mass = globalThis.mass;"],
 ])("leaves out an export that %s", (_name, source) => {
 	expect(predicted(source)).toEqual({});
+});
+
+test("describes CommonJS getters that forward a property to a copied binding", () => {
+	const source = readFileSync(
+		new URL("../local/commonjs-export-bindings/getter-bridge.cjs", import.meta.url),
+		"utf8",
+	);
+	const module = analyzeModule("kit.cjs", "dependency", source, {
+		digest: sha256,
+		commonJS: ["invoke", "rate", "replace"],
+	});
+	const recipes = module.outline.families.flatMap(({ name, kind }) => {
+		if (kind !== "closure") return [];
+		const { getterRecipe } = planFamily(module, name, { calls: [], constants: [] });
+		return getterRecipe === undefined ? [] : [getterRecipe[1]];
+	});
+	expect(recipes).toEqual(
+		expect.arrayContaining([GetterRecipe.element, GetterRecipe.capture]),
+	);
 });

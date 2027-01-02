@@ -291,16 +291,30 @@ static inline __attribute__((always_inline)) MalValue mal_object_field_load(
 
 typedef struct MalShapedAccessors {
     MalHeapHeader header;
+    // A verified immutable getter has no setter and keeps its result in that word.
+    bool certified;
     MalPropertyAccessors accessors;
 } MalShapedAccessors;
 
 MalValue mal_object_new_accessor_pair(MalHeap *heap, MalValue getter, MalValue setter);
+MalValue mal_object_new_certified_accessor(MalHeap *heap, MalValue getter, MalValue value);
+
+static inline bool mal_object_accessor_value(MalValue field, MalValue *value) {
+    if (!mal_value_is_heap_type(field, MAL_HEAP_PROPERTY_ACCESSORS)) return false;
+    const MalShapedAccessors *pair = (const MalShapedAccessors *) mal_value_to_heap(field);
+    if (!pair->certified) return false;
+    *value = pair->accessors.setter;
+    return true;
+}
 
 static inline MalPropertyAccessors mal_object_shaped_accessors(const MalObject *object, u32 slot) {
     MalValue field = mal_object_field_load_shaped(object, slot);
-    if ((field & MAL_VALUE_CLASS_MASK) == MAL_VALUE_OBJECT &&
-        mal_value_heap_type(field) == MAL_HEAP_PROPERTY_ACCESSORS) {
-        return ((const MalShapedAccessors *) mal_value_to_heap(field))->accessors;
+    if (mal_value_is_heap_type(field, MAL_HEAP_PROPERTY_ACCESSORS)) {
+        const MalShapedAccessors *pair = (const MalShapedAccessors *) mal_value_to_heap(field);
+        return (MalPropertyAccessors) {
+            .getter = pair->accessors.getter,
+            .setter = pair->certified ? MAL_VALUE_UNDEFINED : pair->accessors.setter,
+        };
     }
     // EMPTY is the native constructor placeholder, whose descriptor tells
     // function reflection to materialize it.
