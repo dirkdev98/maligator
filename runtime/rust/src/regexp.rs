@@ -605,6 +605,9 @@ pub unsafe extern "C" fn mal_regexp_collect_fast(
         unsafe { core::slice::from_raw_parts_mut(caps_out, caps_cap) }
     };
     let (groups, made) = if latin1 != 0 {
+        if cp.first_bytes.place == 0 && cp.built.bytes().is_some() {
+            cp.tell_first_bytes();
+        }
         let Some(Bytes::Units(program)) = cp.built.bytes() else {
             return 0;
         };

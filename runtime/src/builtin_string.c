@@ -5086,10 +5086,8 @@ MalValue mal_builtin_string_constructor_leaf(
 static MalValue mal_string_leaf_pattern(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalRegExpStringMethod method
 ) {
-    if (count < 1 || !mal_value_is_string(receiver)) return MAL_VALUE_EMPTY;
-    if (!mal_value_is_regexp_object(args[0])) return MAL_VALUE_EMPTY;
-    return mal_regexp_require_engine()->string_method(
-        vm, method, receiver, args[0], count > 1 ? args[1] : MAL_VALUE_UNDEFINED);
+    return count >= 1 && mal_value_is_string(receiver) && mal_value_is_regexp_object(args[0])
+        ? mal_regexp_require_engine()->string_leaves[method](vm, nullptr, receiver, args, count) : MAL_VALUE_EMPTY;
 }
 
 // Each method's leaf, and what a call of an unknown function enters for it.
@@ -5104,15 +5102,10 @@ static MalValue mal_string_leaf_pattern(
     X(includes, mal_string_leaf_search(receiver, args, count, MAL_STRING_SEARCH_INCLUDES)) \
     X(index_of, mal_string_leaf_search(receiver, args, count, MAL_STRING_SEARCH_INDEX_OF)) \
     X(last_index_of, mal_string_leaf_last_index_of(receiver, args, count)) \
-    X(match, mal_string_leaf_pattern(vm, receiver, args, count, MAL_REGEXP_STRING_MATCH)) \
     X(pad_end, mal_string_leaf_pad(vm, receiver, args, count, false)) \
     X(pad_start, mal_string_leaf_pad(vm, receiver, args, count, true)) \
     X(repeat, mal_string_leaf_repeat(vm, receiver, args, count)) \
-    X(replace, mal_string_leaf_pattern(vm, receiver, args, count, MAL_REGEXP_STRING_REPLACE)) \
-    X(replace_all, mal_string_leaf_pattern(vm, receiver, args, count, MAL_REGEXP_STRING_REPLACE_ALL)) \
-    X(search, mal_string_leaf_pattern(vm, receiver, args, count, MAL_REGEXP_STRING_SEARCH)) \
     X(slice, mal_string_leaf_range(vm, receiver, args, count, MAL_STRING_RANGE_SLICE)) \
-    X(split, mal_string_leaf_pattern(vm, receiver, args, count, MAL_REGEXP_STRING_SPLIT)) \
     X(starts_with, mal_string_leaf_search(receiver, args, count, MAL_STRING_SEARCH_STARTS_WITH)) \
     X(substring, mal_string_leaf_range(vm, receiver, args, count, MAL_STRING_RANGE_SUBSTRING)) \
     X(to_lower_case, mal_string_leaf_case(vm, receiver, false)) \
@@ -5120,17 +5113,25 @@ static MalValue mal_string_leaf_pattern(
     X(trim, mal_string_leaf_trim(vm, receiver, true, true)) \
     X(trim_end, mal_string_leaf_trim(vm, receiver, false, true)) \
     X(trim_start, mal_string_leaf_trim(vm, receiver, true, false))
+#define MAL_STRING_PATTERN_LEAVES(X) \
+    X(match, MAL_REGEXP_STRING_MATCH) \
+    X(replace, MAL_REGEXP_STRING_REPLACE) \
+    X(replace_all, MAL_REGEXP_STRING_REPLACE_ALL) \
+    X(search, MAL_REGEXP_STRING_SEARCH) \
+    X(split, MAL_REGEXP_STRING_SPLIT)
 #define MAL_STRING_LEAF_OR(name, answer, declined) \
-    static inline MalValue mal_string_answer_##name( \
-        MalVm *vm, MalValue receiver, const MalValue *args, i32 count) { \
-        (void) vm; \
-        return answer; \
-    } \
+    MAL_STRING_DIRECT_LEAF(name, answer) \
     MalValue mal_builtin_string_prototype_##name##_leaf( \
         MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count) { \
         MalValue result = mal_string_answer_##name(vm, receiver, args, count); \
         if (result != MAL_VALUE_EMPTY) return result; \
         return declined; \
+    }
+#define MAL_STRING_DIRECT_LEAF(name, answer) \
+    static inline MalValue mal_string_answer_##name( \
+        MalVm *vm, MalValue receiver, const MalValue *args, i32 count) { \
+        (void) vm; \
+        return answer; \
     } \
     [[maybe_unused]] static MAL_COMPILED_CALL MalValue mal_string_direct_##name(MAL_NATIVE_DIRECT_PARAMETERS) { \
         if (count < 0) { \
@@ -5145,12 +5146,27 @@ static MalValue mal_string_leaf_pattern(
 #define MAL_STRING_CHARACTER_LEAF(name, operation) \
     MAL_STRING_LEAF_OR(name, mal_string_leaf_character(vm, receiver, args, count, operation), \
         mal_string_leaf_character_declined(vm, method, receiver, args, count, operation))
+// A RegExp comes from the engine, so that is there. Its leaf takes over the whole call, which
+// leaves this one without a frame.
+#define MAL_STRING_PATTERN_LEAF(name, kind) \
+    MAL_STRING_DIRECT_LEAF(name, mal_string_leaf_pattern(vm, receiver, args, count, kind)) \
+    MalValue mal_builtin_string_prototype_##name##_leaf( \
+        MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count) { \
+        if (count >= 1 && mal_value_is_string(receiver) && mal_value_is_regexp_object(args[0])) \
+            MAL_TAIL_RETURN atomic_load_explicit(&mal_regexp_engine, memory_order_relaxed)->string_leaves[kind]( \
+                vm, method, receiver, args, count); \
+        MAL_TAIL_RETURN mal_vm_call_known_native(vm, method, receiver, args, count); \
+    }
 MAL_STRING_CHARACTER_LEAVES(MAL_STRING_CHARACTER_LEAF)
 MAL_STRING_LEAVES(MAL_STRING_LEAF)
+MAL_STRING_PATTERN_LEAVES(MAL_STRING_PATTERN_LEAF)
 #undef MAL_STRING_CHARACTER_LEAF
 #undef MAL_STRING_LEAF
+#undef MAL_STRING_PATTERN_LEAF
 #undef MAL_STRING_LEAF_OR
+#undef MAL_STRING_DIRECT_LEAF
 #undef MAL_STRING_LEAVES
+#undef MAL_STRING_PATTERN_LEAVES
 #undef MAL_STRING_CHARACTER_LEAVES
 
 static MAL_COMPILED_CALL MalValue mal_string_direct_from_char_code(MAL_NATIVE_DIRECT_PARAMETERS) {

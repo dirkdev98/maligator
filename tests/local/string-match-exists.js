@@ -2,6 +2,11 @@ function matched(value) {
 	return value.match(/a(b)/) !== null;
 }
 
+function parsed(text) {
+	const result = JSON.parse(text);
+	return `${result.index} ${result.input} ${result.length}`;
+}
+
 switch (process.env.MAL_TEST_MATCH_EXISTS) {
 	case "result":
 		console.log(matched("zab"), matched("zbc"));
@@ -21,6 +26,15 @@ switch (process.env.MAL_TEST_MATCH_EXISTS) {
 		String.prototype.match = () => ({});
 		console.log(matched("no"));
 		String.prototype.match = original;
+		break;
+	}
+	case "json-parse": {
+		const original = JSON;
+		String.prototype.parse = String.prototype.match;
+		JSON = "zabq";
+		const result = parsed(/a(b)/);
+		JSON = original;
+		console.log(result);
 		break;
 	}
 	case "symbol-match": {

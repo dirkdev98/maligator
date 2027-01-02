@@ -340,20 +340,22 @@ static inline bool regexp_methods_intact(const MalVm *vm) {
 // Every RegExp starts with the instance shape, so the VM holds it whenever a receiver
 // can; reading the field keeps the check free of calls and frames. The storage is part of
 // the cell from the start and stays the object's own.
+static inline __attribute__((always_inline)) bool regexp_is_canonical(
+    const MalVm *vm, const MalRegExpObject *re
+) {
+    assert(re->object.storage_kind == MAL_OBJECT_EMBEDDED);
+    return regexp_methods_intact(vm) && mal_object_shape(&re->object) == vm->regexp_instance_shape &&
+        re->object_storage.overflow == nullptr &&
+        re->object_storage.prototype ==
+            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_REGEXP_PROTOTYPE]);
+}
+
 static inline __attribute__((always_inline)) bool regexp_canonical_instance(
     MalVm *vm, MalValue value, MalRegExpObject **out
 ) {
-    if (!mal_value_is_regexp_object(value) || !regexp_methods_intact(vm)) return false;
-    MalRegExpObject *re = mal_value_to_regexp_object(value);
-    assert(re->object.storage_kind == MAL_OBJECT_EMBEDDED);
-    if (mal_object_shape(&re->object) != vm->regexp_instance_shape ||
-        re->object_storage.overflow != nullptr ||
-        re->object_storage.prototype !=
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_REGEXP_PROTOTYPE])) {
-        return false;
-    }
-    *out = re;
-    return true;
+    if (!mal_value_is_regexp_object(value)) return false;
+    *out = mal_value_to_regexp_object(value);
+    return regexp_is_canonical(vm, *out);
 }
 
 /* The slot of `lastIndex` in a RegExp with the instance shape, of which it is the only property. */
@@ -2989,16 +2991,9 @@ static inline MalValue regexp_replace_collected(
     return ret;
 }
 
-// For a RegExp that isn't global, of which `lastIndex` is plain.
-static __attribute__((noinline)) MalValue regexp_plain_replace(
-    MalVm *vm, MalRegExpObject *re, MalString *s, MalString *replacement
+static __attribute__((noinline)) MalValue regexp_plain_replace_from(
+    MalVm *vm, MalRegExpObject *re, MalString *s, MalString *replacement, const u8 *units, usize start
 ) {
-    const u8 *units = mal_string_contiguous_latin1(s);
-    usize start = regexp_plain_start(re);
-    if (regexp_lacks_start(re, s, units, &start)) {
-        regexp_plain_miss(re);
-        return mal_value_from_string(s);
-    }
     const i32 *caps;
     i32 groups = regexp_plain_run(vm, re, s, units, start, &caps, regexp_moves_last_index(re));
     if (groups <= 0) return groups < 0 ? mal_value_new_undefined() : mal_value_from_string(s);
@@ -3012,6 +3007,19 @@ static __attribute__((noinline)) MalValue regexp_plain_replace(
     regexp_match_offsets_init(&offsets);
     regexp_builtin_exec_result(vm, re, s, REGEXP_BUILTIN_EXEC_OFFSETS, caps, groups, &offsets);
     return regexp_replace_collected(vm, re, s, replacement, &offsets);
+}
+
+// For a RegExp that isn't global, of which `lastIndex` is plain.
+static inline MalValue regexp_plain_replace(
+    MalVm *vm, MalRegExpObject *re, MalString *s, MalString *replacement
+) {
+    const u8 *units = mal_string_contiguous_latin1(s);
+    usize start = regexp_plain_start(re);
+    if (regexp_lacks_start(re, s, units, &start)) {
+        regexp_plain_miss(re);
+        return mal_value_from_string(s);
+    }
+    return regexp_plain_replace_from(vm, re, s, replacement, units, start);
 }
 
 static __attribute__((noinline)) MalValue regexp_canonical_replace(
@@ -3905,6 +3913,13 @@ static const MalNativeFunctionCallback regexp_exact_string_protocol_callbacks[] 
     regexp_proto_split,
 };
 
+// What a leaf that can't answer returns. Without a method there is somebody else who asks it.
+static __attribute__((noinline)) MalValue regexp_leaf_declined(
+    MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count
+) {
+    return method == nullptr ? MAL_VALUE_EMPTY : mal_vm_call_known_native(vm, method, receiver, args, count);
+}
+
 #if !MAL_REALMS
 static __attribute__((noinline)) MalValue regexp_string_split(
     MalVm *vm, MalRegExpObject *re, MalString *s, MalValue limit
@@ -3914,73 +3929,145 @@ static __attribute__((noinline)) MalValue regexp_string_split(
         : mal_ops_number_to_uint32(mal_ops_number_as_f64(limit)), &pieces) ? pieces : MAL_VALUE_EMPTY;
 }
 
+/** The most units of which a loop here tells sooner than a call that a global search finds nothing. */
+enum { REGEXP_NEAR_UNITS = 8 };
+
+// Whether a short text of a global search has none of the units that a match can begin with.
+static inline __attribute__((always_inline)) bool regexp_global_misses_near(MalRegExpObject *re, MalString *s) {
+    usize start = 0;
+    if (mal_string_length(s) > REGEXP_NEAR_UNITS ||
+        !regexp_lacks_start(re, s, mal_string_contiguous_latin1(s), &start)) return false;
+    regexp_reset_last_index(re);
+    return true;
+}
+
+// The same for a longer one. The limit bounds the extra scan on a hit, and a miss then needs no
+// room for matches.
+static inline bool regexp_global_misses(MalRegExpObject *re, MalString *s) {
+    const u8 *units = mal_string_contiguous_latin1(s);
+    if (re->matcher == nullptr || units == nullptr || s->length <= REGEXP_NEAR_UNITS || s->length > 64 ||
+        !mal_regexp_require_engine()->lacks_prefix_byte(re->matcher, units, s->length)) return false;
+    MAL_PERF_COUNT(regexp_exec_calls);
+    MAL_PERF_COUNT(regexp_fast_exec_calls);
+    MAL_PERF_COUNT(regexp_latin1_exec_calls);
+    regexp_reset_last_index(re);
+    return true;
+}
+
 // `match`, or `replace` and `replaceAll` with an operand. The search of a global RegExp starts
 // by setting its lastIndex, whatever that holds.
 static __attribute__((noinline)) MalValue regexp_string_global(
     MalVm *vm, MalRegExpObject *re, MalString *s, MalValue operand, bool replaces
 ) {
-    // Short flat Latin-1 subjects bound the extra scan on a hit, and a miss then
-    // needs no room for matches.
-    if (re->matcher != nullptr && s->storage < MAL_STRING_STORAGE_DEPENDENT && s->latin1 && s->length <= 64 &&
-        mal_regexp_require_engine()->lacks_prefix_byte(
-            re->matcher, mal_string_flat_segment(s).latin1_units, s->length)) {
-        MAL_PERF_COUNT(regexp_exec_calls);
-        MAL_PERF_COUNT(regexp_fast_exec_calls);
-        MAL_PERF_COUNT(regexp_latin1_exec_calls);
-        regexp_reset_last_index(re);
-        return replaces ? mal_value_from_string(s) : mal_value_new_null();
-    }
+    if (regexp_global_misses(re, s)) return replaces ? mal_value_from_string(s) : mal_value_new_null();
     if (!replaces) return regexp_canonical_match_global(vm, re, s);
     return mal_value_is_string(operand) ? regexp_canonical_replace(vm, re, s, mal_value_to_string(operand))
         : regexp_string_replace_function(vm, re, s, operand);
 }
+
+static MalValue regexp_leaf_match(
+    MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count
+) {
+    MalRegExpObject *re = mal_value_to_regexp_object(args[0]);
+    MalString *s = mal_value_to_string(receiver);
+    if (regexp_is_canonical(vm, re)) {
+        if ((re->flag_bits & MAL_REGEXP_JS_GLOBAL) != 0)
+            return regexp_global_misses_near(re, s) ? mal_value_new_null()
+                : regexp_string_global(vm, re, s, mal_value_new_undefined(), false);
+        if (regexp_last_index_is_plain(re)) return regexp_plain_exec(vm, re, s);
+    }
+    MAL_TAIL_RETURN regexp_leaf_declined(vm, method, receiver, args, count);
+}
+
+// Keeping what the leaf got over a search takes a frame, which this does for the function that
+// finds out after one that it can't answer.
+static __attribute__((noinline)) MalValue regexp_leaf_replace_function(
+    MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count
+) {
+    MalRegExpObject *re = mal_value_to_regexp_object(args[0]);
+    MalString *s = mal_value_to_string(receiver);
+    if ((re->flag_bits & MAL_REGEXP_JS_GLOBAL) != 0 && regexp_global_misses(re, s)) return receiver;
+    MalValue result = regexp_string_replace_function(vm, re, s, args[1]);
+    return result != MAL_VALUE_EMPTY ? result : regexp_leaf_declined(vm, method, receiver, args, count);
+}
+
+static inline __attribute__((always_inline)) MalValue regexp_leaf_replacing(
+    MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count, bool all
+) {
+    MalRegExpObject *re = mal_value_to_regexp_object(args[0]);
+    MalString *s = mal_value_to_string(receiver);
+    if (count < 2 || !regexp_is_canonical(vm, re)) goto whole;
+    bool text = mal_value_is_string(args[1]);
+    if (!text && !mal_value_is_callable(args[1])) goto whole;
+    if ((re->flag_bits & MAL_REGEXP_JS_GLOBAL) != 0) {
+        if (regexp_global_misses_near(re, s)) return receiver;
+        if (text) return regexp_string_global(vm, re, s, args[1], true);
+    } else {
+        if (all || !regexp_last_index_is_plain(re)) goto whole;
+        const u8 *units = mal_string_contiguous_latin1(s);
+        usize start = regexp_plain_start(re);
+        if (regexp_lacks_start(re, s, units, &start)) {
+            regexp_plain_miss(re);
+            return receiver;
+        }
+        if (text) return regexp_plain_replace_from(vm, re, s, mal_value_to_string(args[1]), units, start);
+    }
+    return regexp_leaf_replace_function(vm, method, receiver, args, count);
+whole:
+    return regexp_leaf_declined(vm, method, receiver, args, count);
+}
+
+static MalValue regexp_leaf_replace(
+    MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count
+) {
+    return regexp_leaf_replacing(vm, method, receiver, args, count, false);
+}
+
+static MalValue regexp_leaf_replace_all(
+    MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count
+) {
+    return regexp_leaf_replacing(vm, method, receiver, args, count, true);
+}
+
+static MalValue regexp_leaf_search(
+    MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count
+) {
+    MalRegExpObject *re = mal_value_to_regexp_object(args[0]);
+    MalString *s = mal_value_to_string(receiver);
+    if (!regexp_is_canonical(vm, re) || !mal_ops_is_number(*regexp_last_index_slot(re)))
+        MAL_TAIL_RETURN regexp_leaf_declined(vm, method, receiver, args, count);
+    usize start = 0;
+    return regexp_lacks_start(re, s, mal_string_contiguous_latin1(s), &start) ? mal_value_from_i32(-1)
+        : regexp_canonical_search(vm, re, s);
+}
+
+static MalValue regexp_leaf_split(
+    MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count
+) {
+    MalRegExpObject *re = mal_value_to_regexp_object(args[0]);
+    MalValue limit = count > 1 ? args[1] : mal_value_new_undefined();
+    if (regexp_is_canonical(vm, re) && (mal_value_is_undefined(limit) || mal_ops_is_number(limit))) {
+        MalValue result = regexp_string_split(vm, re, mal_value_to_string(receiver), limit);
+        if (result != MAL_VALUE_EMPTY) return result;
+    }
+    return regexp_leaf_declined(vm, method, receiver, args, count);
+}
+#else
+// The method's function can be of another realm than the current one.
+#define regexp_leaf_match regexp_leaf_declined
+#define regexp_leaf_replace regexp_leaf_declined
+#define regexp_leaf_replace_all regexp_leaf_declined
+#define regexp_leaf_search regexp_leaf_declined
+#define regexp_leaf_split regexp_leaf_declined
 #endif
 
-MalValue mal_regexp_string_method(
-    MalVm *vm, MalRegExpStringMethod method, MalValue subject, MalValue regexp, MalValue operand
-) {
-#if MAL_REALMS
-    // The method's function can be of another realm than the current one.
-    (void) vm;
-    (void) method;
-    (void) subject;
-    (void) regexp;
-    (void) operand;
-    return MAL_VALUE_EMPTY;
-#else
-    MalRegExpObject *re;
-    if (!mal_value_is_string(subject) || !regexp_canonical_instance(vm, regexp, &re)) return MAL_VALUE_EMPTY;
-    MalString *s = mal_value_to_string(subject);
-    bool global = (re->flag_bits & MAL_REGEXP_JS_GLOBAL) != 0;
-    switch (method) {
-    case MAL_REGEXP_STRING_MATCH:
-        if (global) return regexp_string_global(vm, re, s, operand, false);
-        return regexp_last_index_is_plain(re) ? regexp_plain_exec(vm, re, s) : MAL_VALUE_EMPTY;
-    case MAL_REGEXP_STRING_REPLACE_ALL:
-        if (!global) return MAL_VALUE_EMPTY;
-        [[fallthrough]];
-    case MAL_REGEXP_STRING_REPLACE: {
-        bool text = mal_value_is_string(operand);
-        if (!text && !mal_value_is_callable(operand)) return MAL_VALUE_EMPTY;
-        if (global) return regexp_string_global(vm, re, s, operand, true);
-        if (!regexp_last_index_is_plain(re)) return MAL_VALUE_EMPTY;
-        if (text) return regexp_plain_replace(vm, re, s, mal_value_to_string(operand));
-        usize start = regexp_plain_start(re);
-        if (!regexp_lacks_start(re, s, mal_string_contiguous_latin1(s), &start))
-            return regexp_string_replace_function(vm, re, s, operand);
-        regexp_plain_miss(re);
-        return subject;
-    }
-    case MAL_REGEXP_STRING_SEARCH:
-        return mal_ops_is_number(*regexp_last_index_slot(re)) ? regexp_canonical_search(vm, re, s)
-            : MAL_VALUE_EMPTY;
-    case MAL_REGEXP_STRING_SPLIT:
-        return mal_value_is_undefined(operand) || mal_ops_is_number(operand)
-            ? regexp_string_split(vm, re, s, operand) : MAL_VALUE_EMPTY;
-    }
-    return MAL_VALUE_EMPTY;
-#endif
-}
+const MalRegExpStringLeaf mal_regexp_string_leaves[MAL_REGEXP_STRING_METHODS] = {
+    [MAL_REGEXP_STRING_MATCH] = regexp_leaf_match,
+    [MAL_REGEXP_STRING_REPLACE] = regexp_leaf_replace,
+    [MAL_REGEXP_STRING_REPLACE_ALL] = regexp_leaf_replace_all,
+    [MAL_REGEXP_STRING_SEARCH] = regexp_leaf_search,
+    [MAL_REGEXP_STRING_SPLIT] = regexp_leaf_split,
+};
 
 bool mal_regexp_try_exact_string_dispatch(
     MalVm *vm, MalValue regexp, i32 symbol_slot, MalValue string,
@@ -4006,14 +4093,14 @@ bool mal_regexp_try_exact_string_dispatch(
     MalRegExpObject *canonical;
     bool cached = vm->regexp_protocol_methods[protocol].prototype == prototype &&
         regexp_canonical_instance(vm, regexp, &canonical);
-    if (cached && symbol_slot != MAL_INTRINSIC_SYMBOL_MATCH_ALL &&
+    if (cached && mal_value_is_string(string) && symbol_slot != MAL_INTRINSIC_SYMBOL_MATCH_ALL &&
         (symbol_slot != MAL_INTRINSIC_SYMBOL_REPLACE ||
             (extra_count != 0 && (mal_value_is_string(extra[0]) || mal_value_is_callable(extra[0]))))) {
         MalRegExpStringMethod answered = symbol_slot == MAL_INTRINSIC_SYMBOL_MATCH ? MAL_REGEXP_STRING_MATCH
             : symbol_slot == MAL_INTRINSIC_SYMBOL_SEARCH ? MAL_REGEXP_STRING_SEARCH
             : symbol_slot == MAL_INTRINSIC_SYMBOL_REPLACE ? MAL_REGEXP_STRING_REPLACE : MAL_REGEXP_STRING_SPLIT;
-        MalValue answer = mal_regexp_string_method(
-            vm, answered, string, regexp, extra_count > 0 ? extra[0] : mal_value_new_undefined());
+        const MalValue given[] = {regexp, extra_count > 0 ? extra[0] : mal_value_new_undefined()};
+        MalValue answer = mal_regexp_string_leaves[answered](vm, nullptr, string, given, 1 + (extra_count > 0));
         if (answer != MAL_VALUE_EMPTY) {
             *out = answer;
             return true;
@@ -4080,74 +4167,68 @@ static inline i32 regexp_captured_digits(const u8 *units, usize length) {
     return number;
 }
 
-bool mal_regexp_try_project_string_match(
-    MalVm *vm, MalValue callee, MalValue subject, MalValue regexp,
-    const u8 *recipe, usize count, MalValue *fields, MalValue *out
+static __attribute__((noinline)) MalValue regexp_project_from(
+    MalVm *vm, MalRegExpObject *re, MalString *string, const u8 *units, usize start,
+    const MalString *table, MalValue *fields, u64 *gives_array
 ) {
-    if (!mal_value_is_native_function_object(callee) ||
-        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) !=
-            mal_builtin_string_match_callback || !mal_value_is_string(subject)) return false;
-#if MAL_REALMS
-    if (mal_vm_callee_realm(vm, callee) != vm->current_realm) return false;
-#endif
-
-    MalRegExpObject *canonical;
-    if (!regexp_canonical_instance(vm, regexp, &canonical) ||
-        (canonical->flag_bits & MAL_REGEXP_JS_GLOBAL) != 0 ||
-        !regexp_last_index_is_plain(canonical)) return false;
-
-    MalString *string = mal_value_to_string(subject);
-    const u8 *units = mal_string_contiguous_latin1(string);
-    usize start = regexp_plain_start(canonical);
-    if (regexp_lacks_start(canonical, string, units, &start)) {
-        regexp_plain_miss(canonical);
-        *out = MAL_VALUE_NULL;
-        return true;
-    }
     const i32 *caps;
-    i32 groups = regexp_plain_run(
-        vm, canonical, string, units, start, &caps, regexp_moves_last_index(canonical));
-    bool truth_only = recipe[0] == '-';
-    if (groups <= 0) {
-        *out = groups < 0 ? MAL_VALUE_UNDEFINED : MAL_VALUE_NULL;
-        return true;
-    }
+    i32 groups = regexp_plain_run(vm, re, string, units, start, &caps, regexp_moves_last_index(re));
+    if (groups <= 0) return groups < 0 ? MAL_VALUE_UNDEFINED : MAL_VALUE_NULL;
+    const u8 *recipe = mal_string_flat_segment(table).latin1_units;
+    usize count = mal_string_length(table);
+    bool truth_only = recipe[1] == '-';
     if (groups > MAL_REGEXP_FAST_CAPTURE_SLOTS / 2) {
-        *out = regexp_builtin_exec_result(vm, canonical, string,
+        MalValue result = regexp_builtin_exec_result(vm, re, string,
             truth_only ? REGEXP_BUILTIN_EXEC_MATCH_ONLY : REGEXP_BUILTIN_EXEC_RESULT, caps, groups, nullptr);
-        return true;
+        if (mal_value_is_array_object(result)) *gives_array = 1;
+        return result;
     }
-    if (truth_only) {
-        *out = MAL_VALUE_TRUE;
-        return true;
-    }
-    if (recipe[0] - '@' > groups) {
+    if (truth_only) return MAL_VALUE_TRUE;
+    if (recipe[0] != 'm' || recipe[1] - '@' > groups) {
         // The match already settled lastIndex and the legacy statics. An inherited
-        // indexed read must see the ordinary result, built from these same pairs.
-        *out = regexp_new_result(vm, canonical, string, caps, groups);
-        return true;
+        // indexed read must see the ordinary result, built from these same pairs, and so do
+        // the reads of a call that only turned out to be one of `match`.
+        *gives_array = 1;
+        return regexp_new_result(vm, re, string, caps, groups);
     }
     MalStringSegment text = mal_string_flat_segment(string);
-    for (usize i = 1; i < count; i++) {
+    for (usize i = 2; i < count; i++) {
         u8 field = recipe[i];
         if (field < 'A') {
-            fields[i - 1] = field == '!' ? mal_value_from_i32(caps[0])
-                : field == '?' ? mal_value_from_i32(groups) : subject;
+            fields[i - 2] = field == '!' ? mal_value_from_i32(caps[0])
+                : field == '?' ? mal_value_from_i32(groups) : mal_value_from_string(string);
             continue;
         }
         const i32 *pair = caps + 2 * ((field - 'A') & 31);
         if (pair[0] < 0) {
-            fields[i - 1] = MAL_VALUE_UNDEFINED;
+            fields[i - 2] = MAL_VALUE_UNDEFINED;
             continue;
         }
         // Only the number of these counts, and any other text converts to it later.
         i32 number = field >= 'A' + 32 && text.latin1
             ? regexp_captured_digits(text.latin1_units + pair[0], (usize) (pair[1] - pair[0])) : -1;
-        fields[i - 1] = number >= 0 ? mal_value_from_i32(number)
+        fields[i - 2] = number >= 0 ? mal_value_from_i32(number)
             : regexp_substring(vm, string, pair[0], pair[1]);
     }
-    *out = MAL_VALUE_EMPTY;
-    return true;
+    return MAL_VALUE_EMPTY;
+}
+
+__attribute__((always_inline)) MalValue mal_regexp_project_string_match(
+    MalVm *vm, const MalValue *args, MalValue *fields, void *site, u64 *gives_array, MalRegExpProjectedCall other
+) {
+    MalRegExpObject *re;
+    if (!mal_value_is_string(args[1]) || !regexp_canonical_instance(vm, args[2], &re) ||
+        (re->flag_bits & MAL_REGEXP_JS_GLOBAL) != 0 || !regexp_last_index_is_plain(re) ||
+        !regexp_is_own_builtin(vm, args[0], mal_builtin_string_match_callback))
+        return other(vm, args, fields, site);
+    MalString *string = mal_value_to_string(args[1]);
+    const u8 *units = mal_string_contiguous_latin1(string);
+    usize start = regexp_plain_start(re);
+    if (regexp_lacks_start(re, string, units, &start)) {
+        regexp_plain_miss(re);
+        return MAL_VALUE_NULL;
+    }
+    return regexp_project_from(vm, re, string, units, start, mal_value_to_string(args[3]), fields, gives_array);
 }
 
 bool mal_regexp_try_canonical_match_all(

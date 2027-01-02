@@ -11,9 +11,9 @@ function run(re, subject, lastIndex = 0) {
 
 /** Repeats the call, since the second one takes the methods the first one found. */
 function lastIndexAfterMiss(re, method, ...args) {
-	return Array.from({ length: 3 }, () => {
+	return ["abcd", "abcd", "abcd", "abcd".repeat(4)].map((subject) => {
 		re.lastIndex = 2;
-		return ["abcd"[method](re, ...args), re.lastIndex];
+		return [subject[method](re, ...args), re.lastIndex];
 	});
 }
 
@@ -420,6 +420,8 @@ const results = {
 	"global search without a match resets lastIndex": [/q/g, /[qz]+y/g].map((re) => [
 		lastIndexAfterMiss(re, "match"),
 		lastIndexAfterMiss(re, "replace", "-"),
+		lastIndexAfterMiss(re, "replace", () => "-"),
+		lastIndexAfterMiss(re, "replaceAll", "-"),
 	]),
 	"pattern that is one repeated class": [
 		run(/\d+/, "ab 1234 5"),

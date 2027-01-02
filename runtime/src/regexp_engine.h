@@ -26,7 +26,7 @@ typedef struct MalRegExpEngine {
     const MalBuiltinMemberList *(*member_list)(MalBuiltinMemberGroup group);
     typeof(&mal_regexp_create) create;
     typeof(&mal_regexp_shared) shared;
-    typeof(&mal_regexp_string_method) string_method;
+    const MalRegExpStringLeaf *string_leaves;
     typeof(&mal_regexp_try_exact_string_dispatch) exact_string_dispatch;
     typeof(&mal_regexp_try_canonical_match_all) canonical_match_all;
     typeof(&mal_regexp_try_exact_iterator_step) exact_iterator_step;

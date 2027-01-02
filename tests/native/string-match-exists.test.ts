@@ -19,6 +19,7 @@ describe("null-tested literal match", () => {
 		["reports whether the literal matched", "result"],
 		["preserves legacy captures and contexts on success and failure", "legacy"],
 		["calls an overridden String match method", "string-match"],
+		["reads the result of a match that JSON.parse turned into", "json-parse"],
 		["calls an overridden Symbol.match method", "symbol-match"],
 		["calls an overridden exec and converts its lastIndex", "exec"],
 	])("%s", (_description, scenario) => {

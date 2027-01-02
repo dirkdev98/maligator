@@ -4760,38 +4760,40 @@ MalValue mal_poc_has_own_property_in_runtime(MalVm *vm, MalValue receiver, MalVa
     return MAL_OPERATION_RESULT(mal_builtin_object_has_own_property_known(vm, receiver, key));
 }
 
+static __attribute__((noinline)) MalValue mal_poc_builtin_result_other(
+    MalVm *vm, const MalValue *args, MalValue *fields, void *at
+) {
+    MalPocSite *site = at;
+    MalValue callee = args[0], receiver = args[1], argument = args[2], recipe = args[3];
+    mal_poc_stress_effect(vm);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    if (!site->projection_disabled) {
+        MalStringSegment table = mal_string_flat_segment(mal_value_to_string(recipe));
+        if (table.latin1_units[0] == 'j' &&
+            mal_builtin_json_project(vm, callee, argument, table.latin1_units + 1,
+                table.length - 1, fields, MAL_POC_BUILTIN_RESULT_WORDS))
+            return MAL_OPERATION_RESULT(MAL_VALUE_EMPTY);
+    }
+    site->projection_disabled = 1;
+    return MAL_OPERATION_RESULT(mal_poc_call_single_argument(vm, callee, receiver, argument));
+}
+
 MalValue mal_poc_builtin_result_call(MalVm *vm, const MalValue *args,
     MalValue *fields, MalPocSite *site) {
-    MalValue callee = args[0], receiver = args[1], argument = args[2], recipe = args[3];
-    MAL_POC_HELPER_VALUES(vm, builtinResultCall, callee, receiver, argument, recipe);
+    MAL_POC_HELPER_VALUES(vm, builtinResultCall, args[0], args[1], args[2], args[3]);
 #pragma clang loop unroll(full)
     for (usize i = 0; i < MAL_POC_BUILTIN_RESULT_WORDS; i++) {
         fields[i] = MAL_VALUE_UNDEFINED;
         // Without this the loop becomes a library call.
         __asm__ volatile("");
     }
-    mal_poc_stress_effect(vm);
-    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
-
-    MalStringSegment table;
-    if (!site->projection_disabled && mal_value_is_string(recipe) &&
-        mal_string_try_get_segment(mal_value_to_string(recipe), 0,
-            mal_string_length(mal_value_to_string(recipe)), &table) &&
-        table.latin1 && table.length > 1) {
-        if (table.latin1_units[0] == 'j' &&
-            mal_builtin_json_project(vm, callee, argument, table.latin1_units + 1,
-                table.length - 1, fields, MAL_POC_BUILTIN_RESULT_WORDS))
-            return MAL_OPERATION_RESULT(MAL_VALUE_EMPTY);
-        MalValue result;
-        if (table.latin1_units[0] == 'm' && table.length - 2 <= MAL_POC_BUILTIN_RESULT_WORDS &&
-            mal_regexp_try_project_string_match(vm, callee, receiver, argument,
-                table.latin1_units + 1, table.length - 1, fields, &result)) {
-            if (mal_value_is_array_object(result)) site->projection_disabled = 1;
-            return MAL_OPERATION_RESULT(result);
-        }
+    if (site->projection_disabled) return MAL_OPERATION_RESULT(mal_poc_builtin_result_other(vm, args, fields, site));
+    if (__builtin_expect(vm->gc_stress_enabled, 0)) {
+        mal_gc_safepoint(vm);
+        if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     }
-    site->projection_disabled = 1;
-    return MAL_OPERATION_RESULT(mal_poc_call_single_argument(vm, callee, receiver, argument));
+    return MAL_OPERATION_RESULT(mal_regexp_project_string_match(
+        vm, args, fields, site, &site->projection_disabled, mal_poc_builtin_result_other));
 }
 
 MalValue mal_poc_builtin_result_read(MalVm *vm, MalValue result, MalValue field,
