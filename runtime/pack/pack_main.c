@@ -3537,6 +3537,14 @@ static __attribute__((noinline)) MalValue mal_poc_get_computed(
             if (answer == MAL_STUB_ABSENT) return MAL_VALUE_UNDEFINED;
         }
     }
+    if (vm->property_stub != nullptr) {
+        const MalShape *shape = mal_object_shape(own);
+        const MalPropertyStubEntry *row = &vm->property_stub[mal_stub_hash(shape, key)];
+        if (row->shape == shape && row->key == key + MAL_STUB_ACCESSOR) {
+            const MalValue getter = mal_object_shaped_accessors(own, row->slot).getter;
+            if (mal_value_is_callable(getter)) return mal_poc_call_script(vm, getter, object, nullptr, 0);
+        }
+    }
     value = mal_vm_indexed_fast_load(vm, object, key, mal_poc_keyed_cache(site));
     if (mal_value_is_undefined(value) && vm->completion.kind != MAL_COMPLETION_THROW)
         mal_vm_stub_note(vm, own, key);

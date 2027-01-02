@@ -931,7 +931,7 @@ typedef struct MalPropertyStubEntry {
     /** What a receiver without the name inherits from, as the answer holds for no other. */
     const struct MalObject *prototype;
     union {
-        /** The field of an own property. */
+        /** The field of an own property, or the first one of an accessor. */
         u32 slot;
         /** The prototype-chain epoch the other answers were proven under. */
         u32 epoch;
@@ -949,6 +949,8 @@ typedef enum MalStubAnswer : i32 {
     MAL_STUB_OWN,
     MAL_STUB_ABSENT,
     MAL_STUB_INHERITED,
+    /** The slot is that of an own accessor, for a computed read to call its getter. */
+    MAL_STUB_ACCESSOR,
 } MalStubAnswer;
 
 static_assert(sizeof(MalPropertyStubEntry) == 32,

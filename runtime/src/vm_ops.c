@@ -5683,6 +5683,13 @@ static MalValue mal_vm_op_load_property_ic_keyed(
                         return mal_vm_op_load_property_keyed(vm, object_value, key);
                     }
                     if (mal_ic_key_is_stable_name(key_value)) {
+                        // One site that reads the getters of a whole module has room for a single one.
+                        if (!static_probe_missed && ic->key != 0 && ic->key != key_value) {
+                            const MalShape *shape = mal_object_shape(object);
+                            mal_vm_property_stub_cache(vm)[mal_stub_hash(shape, key_value)] =
+                                (MalPropertyStubEntry) {
+                                    .shape = shape, .key = key_value + MAL_STUB_ACCESSOR, .slot = prop->slot};
+                        }
                         mal_ic_record_own_slot(ic, mal_object_shape(object), key_value, prop->slot,
                             MAL_IC_MODE_OWN_ACCESSOR_SLOT);
                     }

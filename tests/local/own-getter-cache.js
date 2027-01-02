@@ -82,5 +82,54 @@ try {
 const array = [1, 2, 3];
 Object.defineProperty(array, "enabled", { get: () => array.length });
 lines.push(`array ${readEnabled(array)} ${readEnabled({ enabled: "plain" })}`);
+// One site reads every getter of an object under a name that differs each time, as
+// reading a whole module does.
+const names = ["alpha", "beta", "gamma", "delta"];
+function createModule(tag) {
+	const module = { tag };
+	for (const name of names)
+		Object.defineProperty(module, name, {
+			get() {
+				calls++;
+				return `${this.tag}.${name}`;
+			},
+			enumerable: true,
+			configurable: true,
+		});
+	return module;
+}
+function readNamed(target, name) {
+	return target[name];
+}
+function readAll(target) {
+	return names.map((name) => String(readNamed(target, name))).join(" ");
+}
+const modules = ["one", "two"].map(createModule);
+for (let round = 0; round < 20; round++) modules.forEach(readAll);
+lines.push(`modules ${modules.map(readAll).join(" ")}`);
+Object.defineProperty(modules[0], "alpha", { get: () => "replaced" });
+Object.defineProperty(modules[0], "beta", { value: "plain" });
+Object.defineProperty(modules[0], "gamma", { get: undefined, set() {} });
+delete modules[0].delta;
+lines.push(`changed ${modules.map(readAll).join(" ")}`);
+Object.defineProperty(modules[1], "alpha", {
+	get() {
+		delete this.beta;
+		this.tag = "moved";
+		return "moves";
+	},
+});
+lines.push(`during ${readAll(modules[1])}`);
+Object.defineProperty(modules[1], "gamma", {
+	get() {
+		throw new RangeError(`no ${this.tag}`);
+	},
+});
+for (let round = 0; round < 3; round++)
+	try {
+		readAll(modules[1]);
+	} catch (error) {
+		lines.push(`threw ${error.name}: ${error.message}`);
+	}
 lines.push(`calls ${calls}`);
 console.log(lines.join("\n"));
