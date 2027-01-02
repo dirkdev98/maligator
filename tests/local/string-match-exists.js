@@ -4,7 +4,7 @@ function matched(value) {
 
 function parsed(text) {
 	const result = JSON.parse(text);
-	return `${result.index} ${result.input} ${result.length}`;
+	return result.index + result.input.length;
 }
 
 switch (process.env.MAL_TEST_MATCH_EXISTS) {

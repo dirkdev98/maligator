@@ -141,6 +141,18 @@ const receivers = {
 			exec: readsOf(answer, "exec"),
 			test: readsOf(answer, "test"),
 		}),
+	"getters that make the methods": () => {
+		const making = (name) => ({
+			get() {
+				const made = [name];
+				return (subject) => [...made, typeof subject];
+			},
+		});
+		return Object.defineProperties(/(a)b/, {
+			exec: making("exec"),
+			test: making("test"),
+		});
+	},
 	"a property beside the methods": () => Object.assign(/(a)b/, { own: 1 }),
 	"a subclass": () => new (class extends RegExp {})("(a)b"),
 	"a subclass with its own exec": () => new CustomRegExp("accept"),
