@@ -124,7 +124,7 @@ import type {
 	SplitResults,
 } from "./records.ts";
 import { guessRepeatedAsks } from "./repeated-asks.ts";
-import { shareViews } from "./shared-views.ts";
+import { lookOnce, shareViews } from "./shared-views.ts";
 import { namedFieldsOf } from "./sites.ts";
 import {
 	allowsFirstGeneratorRun,
@@ -540,7 +540,7 @@ function planPreparedFamily(
 		? switched
 		: openReceivers(
 				proveLayouts(
-					pollCountedLoops(shareBounds(shareViews(switched))),
+					pollCountedLoops(shareBounds(lookOnce(shareViews(switched)))),
 					inputs.layouts ?? [],
 					direct?.receives,
 				),

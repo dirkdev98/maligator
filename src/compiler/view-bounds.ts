@@ -14,7 +14,7 @@ import {
 import type { FamilyIr } from "./ir.ts";
 import { FIXED_ELEMENTS } from "./machine.ts";
 import { leastAndMost } from "./types.ts";
-import { looksElsewhere } from "./views.ts";
+import { endsItself, looksElsewhere } from "./views.ts";
 
 /** The accesses of a block whose own keys the array may lack from which on it likely has all. */
 const MIN_UNCERTAIN = 4;
@@ -159,6 +159,8 @@ function boundedAccesses(ir: FamilyIr): ReadonlyMap<number, ReadonlyArray<Access
 		const hints = first + (op === Op.ViewRead ? 2 : 3);
 		const base = ir.operands[hints]!;
 		if (ir.c[index] !== hints + 2 - first || ir.c[base] === ViewTest.holes) continue;
+		// The accesses between them may end the look, so each of these asks for itself.
+		if (endsItself(ir, base)) continue;
 		const [least, most] = leastAndMost(ir, ir.operands[first + 1]!);
 		if (least < 0 || most >= FIXED_ELEMENTS) continue;
 		const length = ir.operands[hints + 1]!;

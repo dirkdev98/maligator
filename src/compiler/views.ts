@@ -409,12 +409,26 @@ export function accessedObject(ir: FamilyIr, index: number): number {
 		: ir.a[index]!;
 }
 
+/** Whether a `ViewBase` or `ViewLength` is one that ends by itself. */
+export function endsItself(ir: Pick<FamilyIr, "c">, look: number): boolean {
+	return ir.c[look] === (ViewTest.asks | ViewTest.ends);
+}
+
+/** Whether an operation is an access at a `ViewBase` that ends by itself. */
+export function outlivesLook(ir: FamilyIr, index: number): boolean {
+	const op = ir.op[index];
+	if (op !== Op.ViewRead && op !== Op.ViewWrite) return false;
+	const base = ir.operands[ir.b[index]! + (op === Op.ViewWrite ? 3 : 2)]!;
+	return ir.op[base] === Op.ViewBase && endsItself(ir, base);
+}
+
 /**
  * Whether a `ViewRead` or `ViewWrite` only counts on the place of its array for the kind, and
  * looks for the element itself where the `ViewBase` found something else. One that shares its
  * comparison with others leaves the code that guesses instead.
  */
 export function looksElsewhere(ir: FamilyIr, index: number): boolean {
+	if (outlivesLook(ir, index)) return true;
 	const hints = ir.b[index]! + (ir.op[index] === Op.ViewWrite ? 3 : 2);
 	return (
 		ir.c[ir.operands[hints]!] === ViewTest.asks &&

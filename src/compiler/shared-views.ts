@@ -1,9 +1,20 @@
+import { TypedArrayKind } from "./abi.ts";
 import { FamilyAnalysis } from "./analysis.ts";
 import { dominates } from "./dominators.ts";
 import { effectsOf } from "./effects.ts";
 import { blocksWithoutGuesses } from "./granted-tests.ts";
 import { MODULE_BODY } from "./graph.ts";
-import { FamilyFlag, lacksFamilyFlag, Op, toGraph, ViewTest } from "./ir.ts";
+import {
+	FamilyFlag,
+	hasFamilyFlag,
+	isBinary,
+	isBitwise,
+	isStore,
+	lacksFamilyFlag,
+	Op,
+	toGraph,
+	ViewTest,
+} from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
 import { factsOf, mayEndGuard } from "./loop-versions.ts";
 import { Effect } from "./runtime-operations.ts";
@@ -25,11 +36,16 @@ import { expectedView, expectsByPlace, likelyView } from "./views.ts";
 /** Accesses for each look, where one in a loop counts for four of what is around it. */
 const MIN_ACCESSES = 3;
 
+/** The same for a look that ends by itself, which with one access costs as much as without it. */
+const MIN_OUTLIVING = 2;
+
 interface Look {
 	/** The operation that it comes before, in `block`. */
 	readonly before: number;
 	readonly block: number;
 	readonly receiver: number;
+	/** The `TypedArrayKind` that it looks for. */
+	readonly kind: number;
 	readonly accesses: Array<number>;
 	weight: number;
 }
@@ -72,16 +88,34 @@ export function shareViews(ir: FamilyIr): FamilyIr {
 		analysis.handOver();
 		return ir;
 	}
+	const shared = place(analysis, looks, ViewTest.asks);
+	const next = analysis.replace(shared);
+	const count = (marks: Uint8Array) => marks.reduce((sum, mark) => sum + mark, 0);
+	// The kinds that made an operation quiet have to hold in the new family as well.
+	if (count(endsOf(next)) > count(ends)) {
+		next.finish();
+		return ir;
+	}
+	next.handOver();
+	return shared;
+}
+
+/** The family with these looks, and their accesses at what they find. */
+function place(
+	analysis: FamilyAnalysis,
+	looks: ReadonlyArray<Look>,
+	asks: number,
+): FamilyIr {
+	const { ir } = analysis;
 	const graph = toGraph(ir);
 	const add = (op: number, receiver: number, kind: number, position: number): number => {
 		graph.a.push(receiver);
 		graph.b.push(kind);
-		graph.c.push(ViewTest.asks);
+		graph.c.push(asks);
 		graph.position.push(position);
 		return graph.op.push(op) - 1;
 	};
-	for (const { before, block, receiver, accesses } of looks) {
-		const kind = expectedView(ir, receiver);
+	for (const { before, block, receiver, kind, accesses } of looks) {
 		const position = ir.position[before]!;
 		const base = add(Op.ViewBase, receiver, kind, position);
 		const length = add(Op.ViewLength, receiver, kind, position);
@@ -98,16 +132,83 @@ export function shareViews(ir: FamilyIr): FamilyIr {
 			graph.operands.push(...operands);
 		}
 	}
-	const shared = analysis.layOut(graph);
-	const next = analysis.replace(shared);
-	const count = (marks: Uint8Array) => marks.reduce((sum, mark) => sum + mark, 0);
-	// The kinds that made an operation quiet have to hold in the new family as well.
-	if (count(endsOf(next)) > count(ends)) {
-		next.finish();
+	return analysis.layOut(graph);
+}
+
+/**
+ * One look for accesses that follow one another where only the place tells what the array is,
+ * and nothing what its elements are. Each of them may run code, as `bytes[at] & 127` does for
+ * an element that is an object, but only on the way out of line that takes one. So a look
+ * that such a way ends by itself needs no version without guesses. It stays within code that
+ * runs once: what a loop does with its elements is for the versions of that.
+ */
+export function lookOnce(ir: FamilyIr): FamilyIr {
+	if (
+		ir.views === undefined ||
+		ir.name === MODULE_BODY ||
+		hasFamilyFlag(ir, FamilyFlag.suspend) ||
+		(lacksFamilyFlag(ir, FamilyFlag.elementReads) &&
+			lacksFamilyFlag(ir, FamilyFlag.elementWrites))
+	)
+		return ir;
+	/** By receiver: how many accesses there are. */
+	const accesses = new Map<number, number>();
+	for (let index = 0; index < ir.length; index++)
+		if (ir.op[index] === Op.GetElement || ir.op[index] === Op.SetElement)
+			accesses.set(ir.a[index]!, (accesses.get(ir.a[index]!) ?? 0) + 1);
+	if (!accesses.values().some((count) => count >= MIN_OUTLIVING)) return ir;
+	const analysis = FamilyAnalysis.begin(ir, "optimize");
+	const kindOf = (index: number): number => {
+		if (ir.op[index] !== Op.GetElement && ir.op[index] !== Op.SetElement) return -1;
+		const receiver = ir.a[index]!;
+		if (accesses.get(receiver)! < MIN_OUTLIVING) return -1;
+		if (expectedView(ir, receiver) >= 0) return likelyView(ir, index);
+		return isOfBytes(analysis, index) ? TypedArrayKind.uint8 : -1;
+	};
+	const { dominators, repeats } = analysis;
+	const { predecessorStart, predecessors } = analysis.predecessors;
+	const ends = endsOf(analysis, true);
+	/** As in `findLooks`. */
+	const stretchAfter = new Int32Array(ir.blocks);
+	const looks = new Map<string, Array<Look>>();
+	for (let block = 0; block < ir.blocks; block++) {
+		const fresh = ir.length + block;
+		let stretch = -1;
+		for (let way = predecessorStart[block]!; way < predecessorStart[block + 1]!; way++) {
+			const from = predecessors[way]!;
+			const before = from < block && repeats[from] === 0 ? stretchAfter[from]! : fresh;
+			stretch = stretch < 0 || stretch === before ? before : fresh;
+		}
+		if (stretch < 0) stretch = fresh;
+		for (let index = ir.blockStart[block]!; index < ir.blockStart[block + 1]!; index++) {
+			if (ends[index] === 1) stretch = index;
+			if (repeats[block] === 1) continue;
+			const kind = kindOf(index);
+			if (kind < 0) continue;
+			const receiver = ir.a[index]!;
+			const name = `${stretch} ${receiver}`;
+			const known = looks.get(name) ?? [];
+			looks.set(name, known);
+			let look = known.find((earlier) => dominates(dominators, earlier.block, block));
+			if (look === undefined) {
+				look = { before: index, block, receiver, kind, accesses: [], weight: 0 };
+				known.push(look);
+			}
+			look.accesses.push(index);
+			look.weight++;
+		}
+		stretchAfter[block] = stretch;
+	}
+	const shared = [...looks.values()]
+		.flat()
+		.filter(({ weight }) => weight >= MIN_OUTLIVING);
+	if (shared.length === 0) {
+		analysis.handOver();
 		return ir;
 	}
-	next.handOver();
-	return shared;
+	const next = place(analysis, shared, ViewTest.asks | ViewTest.ends);
+	analysis.replace(next).handOver();
+	return next;
 }
 
 /** The looks that enough accesses can share. */
@@ -217,7 +318,8 @@ function findLooks(analysis: FamilyAnalysis, ends: Uint8Array): Array<Look> {
 			let look = known.find((earlier) => dominates(dominators, earlier.block, asking));
 			if (look === undefined) {
 				const before = asking === block ? index : ir.blockStart[asking + 1]! - 1;
-				look = { before, block: asking, receiver, accesses: [], weight: 0 };
+				const kind = expectedView(ir, receiver);
+				look = { before, block: asking, receiver, kind, accesses: [], weight: 0 };
 				known.push(look);
 			}
 			look.accesses.push(index);
@@ -230,8 +332,53 @@ function findLooks(analysis: FamilyAnalysis, ends: Uint8Array): Array<Look> {
 		.filter(({ block, weight }) => weight >= MIN_ACCESSES * weightOf(block));
 }
 
-/** Per operation: 1 if what a look found of a typed array may not hold after it. */
-function endsOf(analysis: FamilyAnalysis): Uint8Array {
+/**
+ * Whether what an access reads or stores tells that the array has bytes, where nothing tells
+ * what it is: a part of an integer, or what goes from or to another array of bytes.
+ */
+function isOfBytes(
+	{ ir, uses: { userStart, users } }: FamilyAnalysis,
+	access: number,
+): boolean {
+	const isByteArray = (array: number) => expectedView(ir, array) === TypedArrayKind.uint8;
+	if (ir.op[access] === Op.SetElement) {
+		const value = ir.c[access]!;
+		const isPart = isBitwise(ir.op[value]!);
+		return isPart || (ir.op[value] === Op.GetElement && isByteArray(ir.a[value]!));
+	}
+	for (let use = userStart[access]!; use < userStart[access + 1]!; use++) {
+		const user = users[use]!;
+		if (isBitwise(ir.op[user]!)) return true;
+		if (
+			ir.op[user] === Op.SetElement &&
+			ir.c[user] === access &&
+			isByteArray(ir.a[user]!)
+		)
+			return true;
+	}
+	return false;
+}
+
+/** Operations that only run code of the program for an object with a method or accessor for it. */
+function rarelyRunsCode(op: number): boolean {
+	return (
+		isBinary(op) ||
+		isStore(op) ||
+		op === Op.Neg ||
+		op === Op.BitNot ||
+		op === Op.ToNumber ||
+		op === Op.GetNamed ||
+		op === Op.GetElement ||
+		op === Op.SetElement ||
+		op === Op.SetElementSloppy
+	);
+}
+
+/**
+ * Per operation: 1 if what a look found of a typed array may not hold after it, or with
+ * `rarely` if it most likely doesn't.
+ */
+function endsOf(analysis: FamilyAnalysis, rarely = false): Uint8Array {
 	const { ir } = analysis;
 	const types = analysis.speculativeTypes;
 	const facts = factsOf((value) => types[value]!);
@@ -244,6 +391,7 @@ function endsOf(analysis: FamilyAnalysis): Uint8Array {
 			continue;
 		}
 		if (!mayEndGuard(ir, index, types, facts)) continue;
+		if (rarely && rarelyRunsCode(op!)) continue;
 		switch (op) {
 			case Op.ViewBase:
 			case Op.ViewLength:

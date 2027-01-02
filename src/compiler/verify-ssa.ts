@@ -49,7 +49,7 @@ import { Scratch } from "./scratch.ts";
 import { numberAt, turnOf, waysInto } from "./turns.ts";
 import { leastAndMost } from "./types.ts";
 import { TYPEOF_ANSWERS } from "./value-types.ts";
-import { dataViewMethod, keptElement } from "./views.ts";
+import { dataViewMethod, endsItself, keptElement, outlivesLook } from "./views.ts";
 
 /**
  * Structural checks between compiler stages. A violation is a compiler defect, not a
@@ -1054,8 +1054,9 @@ function verifyFound(
 		// What a guard found answers only for the array it looked at.
 		case Op.ViewBase:
 		case Op.ViewLength:
-			if (c === ViewTest.asks) {
-				if (!isViewKind(b)) failure(ir, `v${index}: leaves for a view of kind ${b}`);
+			if (c === ViewTest.asks || endsItself(ir, index)) {
+				if (!isViewKind(b) || (b === ARRAY_VIEW && c !== ViewTest.asks))
+					failure(ir, `v${index}: leaves for a view of kind ${b}`);
 				if (
 					op === Op.ViewLength &&
 					(ir.op[index - 1] !== Op.ViewBase ||
@@ -1286,7 +1287,9 @@ function verifyFound(
 			// After the base: the length if the key is compared with it, then for a base
 			// that allows for holes how many elements are known to be present.
 			const sparse = ir.op[base] === Op.ViewBase && ir.c[base] === ViewTest.holes;
-			const asks = ir.op[base] === Op.ViewBase && ir.c[base] === ViewTest.asks;
+			const asks =
+				ir.op[base] === Op.ViewBase &&
+				(ir.c[base] === ViewTest.asks || endsItself(ir, base));
 			const last = ir.operands[end - 1]!;
 			const key = ir.operands[b + 1]!;
 			const bounded = !sparse && end - at === 3;
@@ -1303,7 +1306,8 @@ function verifyFound(
 				ir.a[base] !== found(view) ||
 				ir.b[base] !== a ||
 				(counted !== 0 && counted !== 1) ||
-				(counted === 1 && !counts(ir.operands[at + 1]!, asks ? ViewTest.asks : 0)) ||
+				(counted === 1 && !counts(ir.operands[at + 1]!, asks ? ir.c[base]! : 0)) ||
+				(counted !== 1 && outlivesLook(ir, index)) ||
 				(sparse && !counts(last, ViewTest.holes)) ||
 				(bounded &&
 					(a === STRING_VIEW ||

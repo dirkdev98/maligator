@@ -53,6 +53,7 @@ import {
 	expectedStore,
 	givesUnit,
 	mayReadPastEnd,
+	outlivesLook,
 	readsKeptString,
 	storesBits,
 } from "./views.ts";
@@ -2669,7 +2670,7 @@ export function speculatesResult(ir: FamilyIr, index: number): boolean {
 		op === Op.GuessNumber ||
 		op === Op.GuessString
 	)
-		return !mayReadPastEnd(ir, index);
+		return !mayReadPastEnd(ir, index) && !outlivesLook(ir, index);
 	// The length of what an `IsView` held for is a Number in every version, and so is the
 	// slot that a site remembers.
 	if (op === Op.ViewLength || op === Op.FieldSlot) return false;

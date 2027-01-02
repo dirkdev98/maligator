@@ -311,7 +311,7 @@ export const Op = {
 	 * With `ViewTest.asks` for c no `IsView` came before: code that guesses asks here, and
 	 * another object has no element there, as its `ViewLength` says. For an Array it finds a
 	 * dense prefix without holes. The other version asks nothing. An access leaves for that
-	 * version when the runtime may end the base.
+	 * version when the runtime may end the base. With `ViewTest.ends` as well it ends by itself.
 	 */
 	ViewBase: 93,
 	/**
@@ -669,6 +669,12 @@ export const ViewTest = {
 	holes: 4,
 	/** Of a typed array, asked by its `ViewBase` itself. */
 	asks: 8,
+	/**
+	 * With `asks`, in every version: after whatever may have run code there are no elements at
+	 * the base any more, as its `ViewLength` says from then on. An access that finds none there
+	 * looks for itself and goes on, whatever the element turns out to be.
+	 */
+	ends: 16,
 } as const;
 
 /** How a `Global` treats a name the global object lacks. */

@@ -1749,6 +1749,82 @@ console.log(read(other)(1.5), read(Number)(1.5));
 	});
 
 	describe("integer-indexed views", () => {
+		test("accesses that follow each other agree when one between them takes the bytes away", async () => {
+			await agreeWithNode(`
+class Reader {
+	constructor(bytes, at) { this.bytes = bytes; this.at = at }
+	clear() { this.bytes = new Uint8Array(4) }
+	integer(mask, last) {
+		const { bytes, at } = this
+		const low = bytes[at] & mask
+		const high = (bytes[at + 1] & 255) << 8 | bytes[at + 2] << 16
+		this.at = at + 4
+		return [low, high, bytes[last] & 255, bytes[at]]
+	}
+}
+const write = ({ bytes: out }, at, value, last) => {
+	out[at] = value >>> 24
+	out[at + 1] = value >>> 16 & last
+	out[at + 2] = value
+	out[at + 3] = value & 255
+}
+const guarded = ({ bytes }, at, mask) => {
+	let seen = bytes[at] & 255
+	try {
+		seen += bytes[at + 1] & mask
+	} catch {
+		seen += 1000 * (bytes[at + 1] & 255) + (bytes[at] & 255)
+	}
+	return seen + (bytes[at] & 255)
+}
+const shown = (value) => Array.isArray(value) ? value.map(shown).join("/") : typeof value + " " + String(value)
+const run = (...steps) => {
+	const shows = []
+	for (const step of steps) try { shows.push(shown(step())) } catch (error) { shows.push(error.constructor.name) }
+	console.log(shows.join(" | "))
+}
+const n = process.argv.length
+const filled = (size = 6) => Uint8Array.from({ length: size }, (_, at) => 200 + at + n)
+/** A Number that takes the memory of \`bytes\` when something asks for it. */
+const taking = (bytes, kept, value = 255, throws = false) => ({
+	valueOf() {
+		if (bytes.buffer.detached === false) kept.push(bytes.buffer.transfer())
+		if (throws) throw new RangeError("taken")
+		return value
+	}
+})
+const others = [
+	() => new Uint8ClampedArray(filled()), () => Int16Array.from(filled()), () => Float64Array.of(1.5, 2.5, -3.5, 4),
+	() => Array.from(filled()), () => [1, , { valueOf: () => 77 }, "9"], () => Object.freeze([1, 2, 3, 4]),
+	() => new Uint8Array(new ArrayBuffer(6, { maxByteLength: 8 })), () => filled().subarray(2, 4), () => new Uint8Array(0),
+	() => ({ 0: 5, 1: 6, get 2() { return 7 }, set 3(value) { this[1] = value } }), () => "text", () => null, () => undefined,
+	() => new Proxy([9, 8, 7, 6], { get: (target, key) => typeof key === "string" ? Number(target[key]) + 1 : target[key] }),
+]
+for (const make of [filled, ...others]) {
+	const [bytes, out] = [make(), make()]
+	run(
+		() => new Reader(bytes, 0).integer(255, 3), () => new Reader(bytes, 1).integer(15, -1), () => new Reader(bytes, 0.5).integer(15, "1"),
+		() => write({ bytes: out }, 0, 0x81828384 + n, 255), () => write({ bytes: out }, n, 2 ** 40 + 0.5, 7), () => out && Array.from(out),
+		() => guarded({ bytes }, 0, 255), () => guarded({ bytes }, 1, 1n), () => guarded({ bytes }, 0, { valueOf() { throw new TypeError() } }),
+	)
+}
+for (const throws of [false, true]) {
+	const bytes = Array.from({ length: 7 }, () => filled())
+	const kept = []
+	const moved = () => kept.splice(0).map((buffer) => Array.from(new Uint8Array(buffer)))
+	run(
+		() => new Reader(bytes[0], 0).integer(taking(bytes[0], kept, 15, throws), 3), moved,
+		() => new Reader(bytes[1], { valueOf: () => taking(bytes[1], kept, 1, throws).valueOf() }).integer(255, 3), moved,
+		() => write({ bytes: bytes[2] }, 0, taking(bytes[2], kept, 0x11223344, throws), 255), moved,
+		() => write({ bytes: bytes[3] }, 0, 0x11223344, taking(bytes[3], kept, 255, throws)), moved,
+		() => write({ bytes: bytes[4] }, 0, 0x11223344, { [Symbol.toPrimitive]: () => taking(bytes[4], kept, 255, throws).valueOf() }), moved,
+		() => guarded({ bytes: bytes[5] }, 0, taking(bytes[5], kept, 255, throws)), moved,
+		() => new Reader(bytes[6], 0).integer(255, { toString: () => String(taking(bytes[6], kept, 2, throws).valueOf()) }), moved,
+	)
+}
+`);
+		});
+
 		const indexed = `
 function read(view, key) { return view[key] }
 function write(view, key, value) { view[key] = value }

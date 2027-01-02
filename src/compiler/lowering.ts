@@ -393,7 +393,9 @@ import {
 	expectedStore,
 	expectedView,
 	expectsByPlace,
+	endsItself,
 	looksElsewhere,
+	outlivesLook,
 	likelyView,
 	callsForUnit,
 	callsUnitBuiltin,
@@ -1869,7 +1871,7 @@ function planVersions(
 		const double =
 			usesBits ||
 			op === Op.NextPoll ||
-			(op === Op.ViewLength && ir.c[value] === ViewTest.asks)
+			(op === Op.ViewLength && (ir.c[value]! & ViewTest.asks) !== 0)
 				? INT32
 				: unboxedRep(ir, body, types, value);
 		doublesRep[value] = double;
@@ -2147,14 +2149,19 @@ function planVersions(
 		const rep = alloc.uint8(count);
 		const guessed = alloc.uint8(count);
 		for (let value = 0; value < count; value++) {
+			const isLook =
+				(ir.op[value] === Op.ViewBase || ir.op[value] === Op.ViewLength) &&
+				endsItself(ir, value);
 			rep[value] =
-				ir.op[value] === Op.NextPoll ? INT32 : unboxedRep(ir, body, genericTypes, value);
+				ir.op[value] === Op.NextPoll || (isLook && ir.op[value] === Op.ViewLength)
+					? INT32
+					: unboxedRep(ir, body, genericTypes, value);
 			// What a guard found of an array may have ended by what ran without guesses.
 			if (
 				integers[value] !== Integer.none ||
 				types[value] !== genericTypes[value] ||
-				ir.op[value] === Op.ViewBase ||
-				ir.op[value] === Op.ViewLength ||
+				(ir.op[value] === Op.ViewBase && !isLook) ||
+				(ir.op[value] === Op.ViewLength && !isLook) ||
 				ir.op[value] === Op.MethodHome ||
 				// It may have read another function than the guard found.
 				ir.op[value] === Op.MethodRead ||
@@ -3308,11 +3315,15 @@ function encode<Relocation>(
 		for (let index = 0; index < ir.length; index++)
 			if (ir.op[index] === Op.Layout && !isKeptLayout(ir.names[ir.b[index]!]!))
 				proofs.push(index);
+	const looks: Array<number> = [];
+	if (ir.views !== undefined)
+		for (let index = 0; index < ir.length; index++)
+			if (ir.op[index] === Op.ViewLength && endsItself(ir, index)) looks.push(index);
 	const isHeld = heldMethods(ir);
 	const held = Array.from(isHeld ?? [], (is, value) => (is === 1 ? value : -1)).filter(
 		(value) => value >= 0,
 	);
-	/** Has what still reads a `Layout` or a `MethodHeld` go without it. */
+	/** Has what still reads a `Layout`, a `MethodHeld` or a `ViewLength` go without it. */
 	const endProof = (proof: number) => {
 		const at = current.location[proof]!;
 		if (at === NO_LOCATION || !liveAfter(live, proof, 2 * site)) return;
@@ -3321,12 +3332,14 @@ function encode<Relocation>(
 	};
 	/**
 	 * Takes away each `Layout` that is still to be read after a call that may have given an
-	 * object other fields or put them elsewhere.
+	 * object other fields or put them elsewhere, and each look at a typed array, which that
+	 * call may have taken the memory of.
 	 */
 	const endProofs = ({ symbol, exit }: TakenExit) => {
 		if (exit.answer === "leave" || (!exit.reenters && !exit.writes)) return;
 		// A store that leaves an object its layout can still change what others inherit.
 		for (const value of held) endProof(value);
+		for (const length of looks) endProof(length);
 		if (symbol === HELPERS.storeField) return;
 		for (const proof of proofs) endProof(proof);
 	};
@@ -10083,6 +10096,12 @@ function encode<Relocation>(
 		// What comes behind the length: the key again, or an index that stands in for it.
 		const bounded = present < 0 && last > hints + 1;
 		const standIn = bounded && ir.operands[last] !== key ? ir.operands[last]! : -1;
+		if (outlivesLook(ir, index)) {
+			const found = { kind, base, length };
+			if (writes) emitElementWrite(index, true, view, key, value, found);
+			else emitElementRead(index, view, key, found);
+			return;
+		}
 		if (!current.guesses) {
 			if (writes) emitElementWrite(index, true, view, key, value);
 			else if (ir.op[index] === Op.PresentRead)
@@ -10957,7 +10976,7 @@ function encode<Relocation>(
 			asm.jump(boxed);
 		});
 	};
-	/** `emitLikelyRead` for a value that nothing takes for a Number. */
+	/** `emitLikelyRead` for a value that nothing takes for a Number, also without guesses. */
 	const emitLikelyBoxed = (
 		index: number,
 		a: number,
@@ -10965,27 +10984,44 @@ function encode<Relocation>(
 		key: ReturnType<typeof elementIndex>,
 		kind: number,
 		miss: number,
+		found?: FoundView,
 	) => {
 		const array = asm.label();
 		const other = asm.label();
 		const done = asm.label();
-		asm.branchClass(object, ARRAY_CLASS, true, array);
-		typedElement(index, object, key.reg, miss);
-		asm.branch32Immediate("ne", ROW, kind, other);
-		loadElementOf(index, kind, key.reg, ELEMENTS);
+		const unknown = asm.label();
+		const look = (from: General) => {
+			asm.branchClass(from, ARRAY_CLASS, true, array);
+			typedElement(index, from, key.reg, miss);
+		};
+		let from = object;
+		if (found === undefined) {
+			look(object);
+			asm.branch32Immediate("ne", ROW, kind, other);
+			loadElementOf(index, kind, key.reg, ELEMENTS);
+		} else {
+			asm.branch32("hs", key.reg, lengthWord(found.length, LOADED), unknown);
+			loadElementOf(index, kind, key.reg, readBoxed(found.base, ELEMENTS));
+		}
 		asm.bind(done);
-		laterAt(array, () => {
-			asm.payload(CELL, object);
-			const to = defGeneral(index);
-			readElement(key.reg, miss, to);
-			commitGeneral(index, to);
-			asm.jump(done);
-		});
-		laterAt(other, () => {
+		later(() => {
+			if (found !== undefined) {
+				asm.bind(unknown);
+				from = readBoxed(a, T1);
+				look(from);
+			}
+			asm.bind(other);
 			asm.move32(LOADED, key.reg);
 			callBody("viewElement");
 			asm.branch64Constant("eq", LOADED, Value.empty, TAG, miss);
 			commitGeneral(index, LOADED);
+			asm.jump(done);
+		});
+		laterAt(array, () => {
+			asm.payload(CELL, from);
+			const to = defGeneral(index);
+			readElement(key.reg, miss, to);
+			commitGeneral(index, to);
 			asm.jump(done);
 		});
 		laterAt(miss, () => {
@@ -11151,7 +11187,10 @@ function encode<Relocation>(
 		const object = found === undefined ? readBoxed(a, T1) : T1;
 		const miss = asm.label();
 		const done = asm.label();
-		const expected = current.guesses ? expectedElement(ir, index) : returnedView(ir, a);
+		const guessedKind = current.guesses
+			? expectedElement(ir, index)
+			: returnedView(ir, a);
+		const expected = found === undefined ? guessedKind : -1;
 		shared.element.sites++;
 		if (expected >= 0) {
 			const fixed = fixedElement(b);
@@ -11183,12 +11222,21 @@ function encode<Relocation>(
 		const key = elementIndex(b, miss, inBounds(index));
 		const typed = mayBeTypedArray(a, b) ? asm.label() : miss;
 		const guess = current.guesses && typed !== miss ? guessOf(index) : undefined;
-		const likely = guess === undefined ? -1 : likelyKind(index);
+		const likely =
+			guess === undefined
+				? -1
+				: outlivesLook(ir, index)
+					? found!.kind
+					: likelyKind(index);
 		if (guess !== undefined && likely >= 0 && takesElement(guess, likely)) {
 			emitLikelyRead(index, a, object, key, likely, guess, miss, found);
 			return;
 		}
-		if (guess === undefined && found === undefined && typed !== miss && current.guesses) {
+		if (guess === undefined && found !== undefined) {
+			emitLikelyBoxed(index, a, object, key, found.kind, miss, found);
+			return;
+		}
+		if (guess === undefined && typed !== miss && current.guesses) {
 			const kind = likelyView(ir, index);
 			if (kind >= 0) {
 				emitLikelyBoxed(index, a, object, key, kind, miss);
@@ -13515,9 +13563,9 @@ function encode<Relocation>(
 				const cell = current.loop === undefined ? CELL : T0;
 				const word = current.loop === undefined ? WORD : T1;
 				const size = current.loop === undefined ? LOADED : T2;
-				if (c === ViewTest.asks) {
+				if ((c & ViewTest.asks) !== 0) {
 					// The version without guesses looks at the array for each access.
-					if (!current.guesses) return;
+					if (!current.guesses && !endsItself(ir, index)) return;
 					const other = asm.label();
 					const known = asm.label();
 					if (b === ARRAY_VIEW) {
@@ -13888,8 +13936,8 @@ function encode<Relocation>(
 			case Op.ViewLength: {
 				const cell = current.loop === undefined ? CELL : T0;
 				const size = current.loop === undefined ? LOADED : T2;
-				if (c === ViewTest.asks) {
-					if (current.guesses) return;
+				if ((c & ViewTest.asks) !== 0) {
+					if (current.guesses || endsItself(ir, index)) return;
 					asm.zero(size);
 					integerResult(index, TypedArrayKind.int32, size);
 					return;
