@@ -810,17 +810,9 @@ const OPERATIONS = [
 				engine: "native",
 			},
 			{
-				...row(Type.undefined, READS, uses([R | K])),
-				by: "learnInstance",
-				auxiliary: true,
-				when: "the site has no matching shape",
-				engine: "native",
-			},
-			{
-				...row(Type.undefined, ALLOCATES, uses([0, 0]), { exception: "never" }),
-				by: "keepSlots",
-				auxiliary: true,
-				when: "the isolate has no such object yet",
+				...row(Type.object, LOOKUP, uses([EXPOSED, 0]), { fresh: true }),
+				by: "newKeptReceiver",
+				when: "the object keeps slots and the site doesn't know its layout",
 				engine: "native",
 			},
 			...acrossEngines(

@@ -116,9 +116,8 @@ import {
 	SEMANTIC_EPOCH_INITIAL,
 	NAME_SIZE,
 	FIELDS_BEHIND_PARENT,
+	INSTANCE_KEEPS_SLOTS,
 	LAYOUT_ATTEMPTS,
-	LAYOUT_ATTEMPTS_OFFSET,
-	LAYOUT_START_OFFSET,
 	SITE_CACHE_OFFSET,
 	SITE_CONSTANT_OFFSET,
 	SITE_OWN_FIELD_OFFSET,
@@ -1169,6 +1168,14 @@ function analyzeBody(ir: FamilyIr, analysis: FamilyAnalysis): Body {
 			ir.b[index + 1] === index
 		)
 			fused[index] = 1;
+		if (
+			op === Op.Not &&
+			reads === 1 &&
+			ir.op[index + 1] === Op.Not &&
+			ir.a[index + 1] === index &&
+			fused[ir.a[index]!] === 0
+		)
+			fused[index] = 1;
 		located[index] =
 			!definesValue(op) ||
 			reads === 0 ||
@@ -1512,6 +1519,18 @@ function reservesWord(ir: FamilyIr, index: number): boolean {
 
 /** Which version has the poll of a loop header where a turn ends, when the header has none. */
 const Rotated = { here: 1, elsewhere: 2 } as const;
+
+/** The operations that take the object of a property first, or find the cell of it. */
+const PROPERTY_ACCESSES: ReadonlySet<number> = new Set<number>([
+	Op.Cell,
+	Op.GetElement,
+	Op.GetNamed,
+	Op.Layout,
+	Op.SetElement,
+	Op.SetElementSloppy,
+	Op.SetNamed,
+	Op.SetNamedSloppy,
+]);
 
 const WORD_RESERVED: ReadonlySet<number> = new Set([
 	Op.Array,
@@ -4128,6 +4147,15 @@ function encode<Relocation>(
 		decided = test + 1;
 	};
 
+	/** Whether the program reads or writes a property of `value`, so that it expects an object. */
+	const isUsedAsObject = (value: number) => {
+		const { userStart, users } = analysis.uses;
+		for (let use = userStart[value]!; use < userStart[value + 1]!; use++) {
+			const user = users[use]!;
+			if (PROPERTY_ACCESSES.has(ir.op[user]!) && ir.a[user] === value) return true;
+		}
+		return false;
+	};
 	/** Branches on ToBoolean of a value, which takes a test per type that it may have. */
 	const truthiness = (value: number, targets: BranchTargets) => {
 		if (ir.op[value] === Op.Fields) {
@@ -4158,7 +4186,7 @@ function encode<Relocation>(
 		}
 		const from = readBoxed(value, T0);
 		/** The types that no test has ruled out yet. */
-		const types = kindsHere(value);
+		let types = kindsHere(value);
 		const least = BigInt(Value.objectClass) << 48n;
 		if (
 			types !== Type.object &&
@@ -4175,6 +4203,15 @@ function encode<Relocation>(
 		if (types === Type.boolean) {
 			decide(targets, (holds, to) => asm.branchTest32(from, 1, holds, to));
 			return;
+		}
+		if (
+			(types & Type.object) !== 0 &&
+			(left & ~(Type.symbol | Type.object)) !== 0 &&
+			isUsedAsObject(value)
+		) {
+			asm.branch64Constant("hs", from, least, TAG, truthy);
+			types &= ~Type.object;
+			left &= ~Type.object;
 		}
 		if (left !== types) {
 			// Null, undefined and false are next to each other, and most values that a program
@@ -5299,6 +5336,13 @@ function encode<Relocation>(
 		if (op === Op.TypeofIs) {
 			const { answer } = TYPEOF_ANSWERS[b]!;
 			const other = ir.c[index] === 1;
+			if (current.rep[a] !== BOXED) {
+				const holds = (answer === "number") !== other;
+				if (targets === undefined) constantResult(holds);
+				else if ((holds ? targets.truthy : targets.falsy) !== targets.next)
+					asm.jump(holds ? targets.truthy : targets.falsy);
+				return;
+			}
 			const from = readBoxed(a, T0);
 			if (answer === "undefined") {
 				asm.constant64(T1, Value.undefined);
@@ -11515,8 +11559,6 @@ function encode<Relocation>(
 			siteAddress(ARG2, sites.offsets.get(index)!);
 			stateAddress(ARG3, start);
 			callHelper(HELPERS.keepSlots, (to) => readInto(to, value));
-			// A receiver that was made just now can be in a register that a call doesn't leave alone.
-			if (value === index) resultBoxed(index, RET);
 			asm.jump(done);
 		});
 	};
@@ -11645,28 +11687,20 @@ function encode<Relocation>(
 		asm.jump(made);
 		asm.bind(separate);
 		laterAt(miss, () => {
-			// If neither helper produces a receiver, the ordinary allocation still reads the
+			// If the helper doesn't produce a receiver, the ordinary allocation still reads the
 			// constructor, even when it has no other use in the IR.
 			const kept = lostInCalls(target.registers, current.location[constructor]!)
 				? KEEP_GENERAL
 				: 0;
 			const firstArg: FirstArgument = (to) => readInto(to, constructor);
 			stateAddress(ARG2, layout);
-			asm.load32(TAG, ARG2, LAYOUT_ATTEMPTS_OFFSET);
-			asm.branch32Immediate("eq", TAG, LAYOUT_ATTEMPTS, separate);
-			// Before the first receiver has its slots, there is no shape to start from.
-			if (names.length > 0) {
-				asm.load64(TAG, ARG2, LAYOUT_START_OFFSET);
-				asm.branchZero64(TAG, true, separate);
-			}
+			stateAddress(ARG3, sites.state.get(defined[0] ?? last)!);
+			stateAddress(ARG4, sites.state.get(assigned[0] ?? last)!);
+			const keeps = names.length > 0 ? INSTANCE_KEEPS_SLOTS : 0;
+			asm.constant32(ARG5, defined.length * 2 ** 16 + keeps + assigned.length);
 			callHelper(HELPERS.newInstance, firstArg, undefined, kept);
 			asm.payload(CELL, RET);
 			asm.branch64Constant("ne", RET, Value.empty, TAG, taken);
-			stateAddress(ARG2, layout);
-			stateAddress(ARG3, sites.state.get(defined[0] ?? last)!);
-			stateAddress(ARG4, sites.state.get(assigned[0] ?? last)!);
-			asm.constant32(ARG5, defined.length * 2 ** 16 + assigned.length);
-			callHelper(HELPERS.learnInstance, firstArg, undefined, kept);
 			asm.jump(separate);
 		});
 		instance = { last, made };
@@ -11676,12 +11710,18 @@ function encode<Relocation>(
 		const layout = sites.state.get(index)!;
 		const count = keepsSlots(ir, index) ? namesKeptBy(ir, index).length : 0;
 		const call = (remembers: boolean) => {
-			if (remembers) stateAddress(ARG2, layout);
-			else asm.constant64(ARG2, 0n);
-			callHelper(HELPERS.newReceiver, (to) => readInto(to, constructor));
+			const firstArg: FirstArgument = (to) => readInto(to, constructor);
+			if (count > 0 && locationOf(index) !== NO_LOCATION) {
+				stateAddress(ARG2, layout);
+				siteAddress(ARG3, sites.offsets.get(index)!);
+				asm.constant32(ARG4, Number(remembers));
+				callHelper(HELPERS.newKeptReceiver, firstArg);
+			} else {
+				if (remembers) stateAddress(ARG2, layout);
+				else asm.constant64(ARG2, 0n);
+				callHelper(HELPERS.newReceiver, firstArg);
+			}
 			helperResult();
-			if (count > 0 && locationOf(index) !== NO_LOCATION)
-				emitKeptSlots(index, index, layout + LAYOUT_START_OFFSET);
 		};
 		if (locationOf(index) === NO_LOCATION) {
 			call(false);
@@ -11706,17 +11746,6 @@ function encode<Relocation>(
 		resultBoxed(index, RET);
 		asm.bind(done);
 		laterAt(miss, () => {
-			if (count > 0) {
-				// Only a layout that begins with the slots can go without a look at the room for them.
-				const first = asm.label();
-				stateAddress(ARG2, layout);
-				asm.load64(TAG, ARG2, LAYOUT_START_OFFSET);
-				asm.branchZero64(TAG, true, first);
-				laterAt(first, () => {
-					call(false);
-					asm.jump(done);
-				});
-			}
 			call(true);
 			asm.jump(done);
 		});
@@ -12002,16 +12031,19 @@ function encode<Relocation>(
 				emitNegate(index);
 				return;
 			case Op.Not: {
+				// The one behind it, which makes a boolean of any value, asks for the value itself.
+				if (body.fused[index] === 1) return;
+				const twice = ir.op[a] === Op.Not && body.fused[a] === 1;
 				const truthy = asm.label();
 				const falsy = asm.label();
 				const done = asm.label();
 				const to = defGeneral(index);
-				truthiness(a, { truthy, falsy, next: truthy });
+				truthiness(twice ? ir.a[a]! : a, { truthy, falsy, next: truthy });
 				asm.bind(truthy);
-				asm.constant64(to, Value.false);
+				asm.constant64(to, twice ? Value.true : Value.false);
 				asm.jump(done);
 				asm.bind(falsy);
-				asm.constant64(to, Value.true);
+				asm.constant64(to, twice ? Value.false : Value.true);
 				asm.bind(done);
 				commitGeneral(index, to);
 				return;

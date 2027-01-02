@@ -23,7 +23,9 @@ import { ANY, PRIMITIVE, Type, TYPEOF_ANSWERS } from "./value-types.ts";
 /** The symbol of the call that a copy of a body replaces, for the body to make after all. */
 export const REPLACED_CALL = "";
 
-const TYPEOF_NUMBER = TYPEOF_ANSWERS.findIndex(({ answer }) => answer === "number");
+export const TYPEOF_NUMBER = TYPEOF_ANSWERS.findIndex(
+	({ answer }) => answer === "number",
+);
 const RARE = new Set(
 	["symbol", "bigint"].map((type) =>
 		TYPEOF_ANSWERS.findIndex(({ answer }) => answer === type),

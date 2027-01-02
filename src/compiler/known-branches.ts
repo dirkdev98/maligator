@@ -74,14 +74,20 @@ export function leadPastBranches(analysis: FamilyAnalysis): FamilyIr {
 		if (op[jump] !== Op.Jump) continue;
 		const first = blockStart[a[jump]!]!;
 		if (op[first] !== Op.Phi) continue;
-		const last = blockStart[a[jump]! + 1]! - 1;
-		if (op[last] === Op.Branch ? a[last]! < first : op[last] !== Op.Jump) continue;
 		const found = truthOnEntry(analysis, block);
 		if (!passesKnown(ir, jump, found)) continue;
-		headers ??= loopHeaders(ir);
+		const last = blockStart[a[jump]! + 1]! - 1;
+		const mayPass = op[last] === Op.Branch ? a[last]! >= first : op[last] === Op.Jump;
 		const path = new Path(ir, found);
-		const way = path.follow(jump, headers) ?? path.end(jump, analysis);
-		if (way === undefined) continue;
+		const way = mayPass
+			? (path.follow(jump, (headers ??= loopHeaders(ir))) ?? path.end(jump, analysis))
+			: undefined;
+		if (way === undefined) {
+			if (!path.givesAnswer(jump)) continue;
+			graph ??= toGraph(ir);
+			path.giveAnswer(jump, block, graph);
+			continue;
+		}
 		graph ??= toGraph(ir);
 		path.take(way, block, jump, graph);
 		for (const passed of way.blocks)
@@ -248,6 +254,35 @@ class Path {
 
 	#wayTo(target: number, from: number | undefined, blocks: ReadonlyArray<number>): Way {
 		return { target, from, blocks: blocks.slice(), operations: this.#operations.length };
+	}
+
+	/** Whether `jump` gives a phi the test that the branch before it asked. */
+	givesAnswer(jump: number): boolean {
+		const { b, c, operands } = this.#ir;
+		const found = this.#found;
+		return (
+			found !== undefined &&
+			this.#answers.has(found.value) &&
+			operands.subarray(b[jump], b[jump]! + c[jump]!).includes(found.value)
+		);
+	}
+
+	/**
+	 * Gives the phis the answer of that test instead of the test. It is then only there for
+	 * its branch, which needs no boolean of it.
+	 */
+	giveAnswer(jump: number, block: number, graph: Graph): void {
+		const { value, holds } = this.#found!;
+		const answer = graph.op.push(Op.Boolean) - 1;
+		graph.a.push(Number(holds));
+		graph.b.push(0);
+		graph.c.push(0);
+		graph.position.push(this.#ir.position[jump]!);
+		graph.blocks[block]!.splice(-1, 0, answer);
+		const { b, c, operands } = this.#ir;
+		const inputs = Array.from(operands.subarray(b[jump], b[jump]! + c[jump]!));
+		graph.b[jump] = graph.operands.length;
+		graph.operands.push(...inputs.map((input) => (input === value ? answer : input)));
 	}
 
 	/** Makes `jump`, which ends `block`, go `way`. */

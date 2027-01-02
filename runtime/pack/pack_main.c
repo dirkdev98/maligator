@@ -276,7 +276,6 @@ static_assert(MAL_POC_LAYOUT_HEADER_OFFSET == offsetof(MalPocLayout, header) &&
 static_assert(MAL_POC_LAYOUT_SHAPE_OFFSET == offsetof(MalPocLayout, shape) &&
     offsetof(MalPocLayout, shape) == offsetof(MalObject, shape_word) &&
     sizeof(((MalPocLayout *) nullptr)->shape) == sizeof(MalObject) - offsetof(MalObject, shape_word), "mal_poc.h layout_shape_offset");
-static_assert(MAL_POC_LAYOUT_ATTEMPTS_OFFSET == offsetof(MalPocLayout, attempts), "mal_poc.h layout_attempts_offset");
 static_assert(MAL_POC_LAYOUT_SETTLED_OFFSET == offsetof(MalPocLayout, settled), "mal_poc.h layout_settled_offset");
 static_assert(MAL_POC_LAYOUT_CONSTRUCTOR_OFFSET == offsetof(MalPocLayout, constructor), "mal_poc.h layout_constructor_offset");
 static_assert(MAL_POC_LAYOUT_PROTOTYPE_OFFSET == offsetof(MalPocLayout, prototype), "mal_poc.h layout_prototype_offset");
@@ -9339,8 +9338,8 @@ static MAL_RARELY_RUN void mal_poc_layout_meets(
     mal_object_watch_own_data(object, &layout->served);
 }
 
-MalValue mal_poc_new_instance(MalVm *vm, MalValue constructor, MalPocLayout *layout) {
-    MAL_POC_HELPER_VALUES(vm, newInstance, constructor);
+/** The object that `layout` has for `constructor`, or empty with nothing done. */
+static inline MalValue mal_poc_take_instance(MalVm *vm, MalValue constructor, MalPocLayout *layout) {
     MalFunctionObject *target = mal_value_to_function_object(constructor);
     MalObject *prototype;
     if (!mal_vm_try_constructor_prototype_object(vm, constructor, &prototype) ||
@@ -9360,16 +9359,15 @@ MalValue mal_poc_new_instance(MalVm *vm, MalValue constructor, MalPocLayout *lay
     for (u32 at = layout->spare_start; at < layout->spare_end; at += sizeof(u64))
         *(volatile u64 *) ((u8 *) object + at) = 0;
     vm->isolate->object_slot_coallocations++;
-    return MAL_OPERATION_RESULT(mal_value_from_ordinary_object(object));
+    return mal_value_from_ordinary_object(object);
 }
 
 /**
  * Lets an object that has no properties yet keep a slot for each name of `placement`. `start`
  * remembers the word of the empty shape that such objects have in this isolate. What has no room
  * for them, or isn't an ordinary object that has its fields in its own cell, stays as it is.
- * Answers `value`.
  */
-MalValue mal_poc_keep_slots(MalVm *vm, MalValue value, const MalPocPlacement *placement, uint64_t *start) {
+void mal_poc_keep_slots(MalVm *vm, MalValue value, const MalPocPlacement *placement, uint64_t *start) {
     MAL_POC_HELPER_VALUES(vm, keepSlots, value);
     MalShape *shape = mal_shape_of_word((uptr) *start);
     if (shape == nullptr) {
@@ -9381,13 +9379,12 @@ MalValue mal_poc_keep_slots(MalVm *vm, MalValue value, const MalPocPlacement *pl
         if (shape == nullptr) {
             // The object is as good without them.
             vm->completion = (MalCompletion) {.kind = MAL_COMPLETION_NORMAL, .value = MAL_VALUE_UNDEFINED};
-            return value;
+            return;
         }
         *start = mal_shape_word(shape);
     }
     if (mal_value_is_heap_type(value, MAL_HEAP_OBJECT))
         mal_object_keep_slots(mal_value_to_object(value), mal_shape_root(&vm->heap), shape);
-    return value;
 }
 
 /*
@@ -9494,12 +9491,17 @@ static MAL_RARELY_RUN void mal_poc_learn_layout(
     mal_poc_layout_meets(vm, target, layout);
 }
 
-void mal_poc_learn_instance(
+MalValue mal_poc_new_instance(
     MalVm *vm, MalValue constructor, MalPocLayout *layout, const MalPocSite *defined,
     const MalPocSite *assigned, int32_t counts
 ) {
-    MAL_POC_HELPER_VALUES(vm, learnInstance, constructor);
-    mal_poc_learn_layout(vm, constructor, layout, defined, assigned, counts);
+    MAL_POC_HELPER_VALUES(vm, newInstance, constructor);
+    const bool keeps = (counts & MAL_POC_INSTANCE_KEEPS_SLOTS) != 0;
+    if (layout->attempts == MAL_POC_LAYOUT_ATTEMPTS || (keeps && layout->start == 0)) return MAL_VALUE_EMPTY;
+    const MalValue made = mal_poc_take_instance(vm, constructor, layout);
+    if (!mal_value_is_empty(made)) return MAL_OPERATION_RESULT(made);
+    mal_poc_learn_layout(vm, constructor, layout, defined, assigned, counts & ~MAL_POC_INSTANCE_KEEPS_SLOTS);
+    return MAL_VALUE_EMPTY;
 }
 
 MAL_RARELY_RUN bool mal_poc_learn_fields(
@@ -9534,6 +9536,17 @@ MalValue mal_poc_new_receiver(MalVm *vm, MalValue constructor, MalPocLayout *lay
     if (layout != nullptr && layout->attempts < MAL_POC_LAYOUT_ATTEMPTS)
         mal_poc_learn_layout(vm, constructor, layout, nullptr, nullptr, 0);
     return MAL_OPERATION_RESULT(mal_poc_receiver_of(vm, mal_value_to_function_object(constructor)));
+}
+
+MalValue mal_poc_new_kept_receiver(
+    MalVm *vm, MalValue constructor, MalPocLayout *layout, const MalPocPlacement *placement,
+    bool remembers
+) {
+    MAL_POC_HELPER_VALUES(vm, newKeptReceiver, constructor);
+    // A layout that doesn't begin with the slots would give receivers without them.
+    const MalValue receiver = mal_poc_new_receiver(vm, constructor, remembers && layout->start != 0 ? layout : nullptr);
+    if (vm->completion.kind != MAL_COMPLETION_THROW) mal_poc_keep_slots(vm, receiver, placement, &layout->start);
+    return MAL_OPERATION_RESULT(receiver);
 }
 
 /* Learning costs more than a few misses, so two constructors with one row take turns of this many. */

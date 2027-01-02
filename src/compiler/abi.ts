@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 194;
+export const PACK_ABI_VERSION = 195;
 export const BUILTIN_RESULT_WORDS = 8;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
@@ -145,10 +145,10 @@ export const HELPERS = {
 	newContext: "_mal_poc_new_context",
 	copyContext: "_mal_poc_copy_context",
 	newReceiver: "_mal_poc_new_receiver",
+	newKeptReceiver: "_mal_poc_new_kept_receiver",
 	keepSlots: "_mal_poc_keep_slots",
 	keepMoreSlots: "_mal_poc_keep_more_slots",
 	newInstance: "_mal_poc_new_instance",
-	learnInstance: "_mal_poc_learn_instance",
 	learnFields: "_mal_poc_learn_fields",
 	construct: "_mal_poc_construct",
 	superConstruct: "_mal_poc_super_construct",
@@ -244,7 +244,6 @@ export const KEPT_HELPERS = [
 	HELPERS.setNamedSloppy,
 	HELPERS.storeField,
 	HELPERS.newInstance,
-	HELPERS.learnInstance,
 	HELPERS.learnFields,
 	HELPERS.setElement,
 	HELPERS.setElementSloppy,
@@ -901,11 +900,12 @@ export const CACHE_TABLE_ROW_OFFSET = 24;
 /** The words of a `MalPocLayout`, which takes the place of a site. */
 export const LAYOUT_HEADER_OFFSET = 0;
 export const LAYOUT_SHAPE_OFFSET = 8;
-/** How often it was asked to learn, and when it stops. */
-export const LAYOUT_ATTEMPTS_OFFSET = 16;
+/** How often it is asked to learn before code stops asking. */
 export const LAYOUT_ATTEMPTS = 32;
 /** In the counts for `learnFields`: the object has slots from the constructor of a parent. */
 export const FIELDS_BEHIND_PARENT = 1 << 15;
+/** In the counts for `newInstance`: the object keeps slots, so its layout starts with those. */
+export const INSTANCE_KEEPS_SLOTS = 1 << 15;
 export const LAYOUT_SETTLED_OFFSET = 20;
 /**
  * The function that the layout serves as it is, without a look at what follows. The runtime
@@ -918,8 +918,6 @@ export const LAYOUT_CELL_SIZE_OFFSET = 44;
 export const LAYOUT_PROTOTYPE_SLOT_OFFSET = 48;
 export const LAYOUT_SPARE_START_OFFSET = 52;
 export const LAYOUT_SPARE_END_OFFSET = 56;
-/** The word of the empty shape that the objects start with, if not the root. */
-export const LAYOUT_START_OFFSET = 72;
 export const LAYOUT_CONSTRUCTOR_OFFSET = 80;
 /**
  * The shape for which the row's value is what an object has for the name, or lacks, as a

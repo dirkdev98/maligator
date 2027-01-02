@@ -87,3 +87,18 @@ test("a comparison from before a loop isn't asked on each turn", () => {
 }`);
 	expect(asked).toContain(false);
 });
+
+test("a jump passes the answer of the test that led to it instead of the test", () => {
+	const { ir } = planUse({
+		"main.js": `export function use(value) { return value === undefined || value.kind }`,
+	});
+	const test = ir.op.indexOf(Op.StrictEq);
+	const passed = [...ir.op.keys()]
+		.filter((index) => ir.op[index] === Op.Jump)
+		.flatMap((index) => [
+			...ir.operands.subarray(ir.b[index], ir.b[index]! + ir.c[index]!),
+		]);
+	expect(test).toBeGreaterThanOrEqual(0);
+	expect(passed).not.toContain(test);
+	expect(passed.map((value) => ir.op[value])).toContain(Op.Boolean);
+});

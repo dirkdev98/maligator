@@ -69,11 +69,12 @@ import { optimize } from "./optimize.ts";
 import { passesLiterals } from "./passed-literals.ts";
 import {
 	blocksThatThrow,
-	REPLACED_CALL,
-	testedNumbers,
 	isReplacedCall,
 	quickPaths,
+	REPLACED_CALL,
 	testedNumber,
+	testedNumbers,
+	TYPEOF_NUMBER,
 } from "./quick-paths.ts";
 import { makeRecord, readOf } from "./records.ts";
 import type { CopiedFields, RecordEdit } from "./records.ts";
@@ -1361,6 +1362,11 @@ export interface Copy {
 	readonly constants: Given["constants"];
 	/** The parameters that are Numbers for certain, of those that it tests for one. */
 	readonly numbers: ParameterSet;
+	/**
+	 * The parameters that are a Number or a BigInt and that the body converts. The copy is for
+	 * Numbers, and a call that passes a BigInt is made.
+	 */
+	readonly expected: ParameterSet;
 	/** How many arguments the call passes. */
 	readonly passed: number;
 }
@@ -1609,7 +1615,11 @@ export function chooseCopies(
 					report(at, symbol, "no gain");
 					continue;
 				}
-				const given = argumentsOf(ir, at, copy, isNumber);
+				const passed = argumentsOf(ir, at, copy, isNumber);
+				// Where the call is made for any other function, it is made for a BigInt as well.
+				const given = isGuarded(target, at)
+					? { ...passed, numbers: passed.numbers | passed.expected }
+					: { ...passed, expected: 0 };
 				const isLong = operationsWith(copy, given.numbers) > largest.once;
 				// A call that needs no guard costs little next to its closure, so without a loop
 				// around it a long copy is mostly code.
@@ -1707,7 +1717,7 @@ export function chooseCopies(
 				continue;
 			}
 			const added = growthOf(ir, at, body, placed, guarded);
-			const { constants, numbers, passed } = given;
+			const { constants, numbers, expected, passed } = given;
 			const copy: Copy = {
 				symbol,
 				...(own ? { own } : {}),
@@ -1717,6 +1727,7 @@ export function chooseCopies(
 				...(feeds ? { settling: true as const } : {}),
 				constants,
 				numbers: numbers === 0 ? 0 : numbers & testedParameters(body),
+				expected,
 				passed,
 			};
 			if (
@@ -1945,6 +1956,8 @@ function passesLiteral(ir: FamilyIr, call: number): boolean {
 /** What a call passes that its callee's body can be measured with. */
 interface Given {
 	readonly numbers: ParameterSet;
+	/** What is a Number unless it is a BigInt, of what a conversion reads. */
+	readonly expected: ParameterSet;
 	/** What `operationBytes` takes for integers. */
 	readonly integers: ParameterSet;
 	/** How many arguments it passes. */
@@ -1987,6 +2000,7 @@ function argumentsOf(
 	);
 	const constants = new Map<number, readonly [number, number | string]>();
 	let numbers = 0;
+	let expected = 0;
 	let integers = 0;
 	for (let at = 0; at < params; at++) {
 		const value = start + at < end ? ir.operands[start + at]! : undefined;
@@ -2002,8 +2016,9 @@ function argumentsOf(
 		}
 		if (value !== undefined && op !== Op.Number && (converted & (1 << at)) !== 0)
 			if (isNumber(value)) numbers |= 1 << at;
+			else if (givesInteger(op)) expected |= 1 << at;
 	}
-	return { numbers, integers, constants, passed: end - start };
+	return { numbers, expected, integers, constants, passed: end - start };
 }
 
 /**
@@ -2638,6 +2653,7 @@ function copiesWithin(
 			guarded: false,
 			constants: new Map(),
 			numbers: 0,
+			expected: 0,
 			passed: ir.c[call]!,
 		});
 	}
@@ -2908,6 +2924,7 @@ class BodyCopier {
 						: this.#writer.newBlock();
 				this.#guard(replaced, step, body, hit, miss);
 				body = graph.blocks[hit]!;
+				if ("body" in step) body = this.#requireNumbers(replaced, step, body, miss);
 			}
 			isPlain &&=
 				miss === undefined &&
@@ -3119,6 +3136,23 @@ class BodyCopier {
 						: CalleeTest.constructs,
 		);
 		body.push(test, this.#writer.operation(Op.Branch, position, test, hit, miss));
+	}
+
+	/** Goes to `miss` from `body` when a parameter that the copy takes for a Number is none. */
+	#requireNumbers(
+		{ position, passed }: ReplacedCall,
+		{ expected }: Copy,
+		body: Array<number>,
+		miss: number,
+	): Array<number> {
+		for (const [at, value] of passed.entries()) {
+			if ((expected & (1 << at)) === 0) continue;
+			const test = this.#writer.operation(Op.TypeofIs, position, value, TYPEOF_NUMBER);
+			const next = this.#writer.newBlock();
+			body.push(test, this.#writer.operation(Op.Branch, position, test, next, miss));
+			body = this.#graph.blocks[next]!;
+		}
+		return body;
 	}
 
 	#placeBody(

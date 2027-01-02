@@ -306,9 +306,9 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_CACHE_ANSWERED_SHAPE_OFFSET 24
 #define MAL_POC_LAYOUT_HEADER_OFFSET 0
 #define MAL_POC_LAYOUT_SHAPE_OFFSET 8
-#define MAL_POC_LAYOUT_ATTEMPTS_OFFSET 16
 #define MAL_POC_LAYOUT_ATTEMPTS 32
 #define MAL_POC_FIELDS_BEHIND_PARENT (1 << 15)
+#define MAL_POC_INSTANCE_KEEPS_SLOTS (1 << 15)
 /* The rows that a VM has besides, and where the address of a function begins to tell them apart. */
 #define MAL_POC_CONSTRUCTION_ROWS_BITS 6
 #define MAL_POC_CONSTRUCTION_ADDRESS_SHIFT 5
@@ -1337,11 +1337,17 @@ MalValue mal_poc_new_context(MalVm *vm, MalValue count);
 MalValue mal_poc_new_receiver(MalVm *vm, MalValue constructor, MalPocLayout *layout);
 /*
  * Lets an object without properties keep a slot for each name of `placement`, where the caller's
- * code puts them, and answers the object. `start` remembers the shape word of such an object in
- * this isolate.
+ * code puts them. `start` remembers the shape word of such an object in this isolate.
  */
-MalValue mal_poc_keep_slots(
+void mal_poc_keep_slots(
     MalVm *vm, MalValue value, const MalPocPlacement *placement, uint64_t *start);
+/*
+ * That receiver with those slots, whose shape word `layout` has. With `remembers`, `layout` also
+ * remembers the receiver, once it has that word.
+ */
+MalValue mal_poc_new_kept_receiver(
+    MalVm *vm, MalValue constructor, MalPocLayout *layout, const MalPocPlacement *placement,
+    bool remembers);
 /*
  * The same behind the slots that an object has from the constructor of a parent, for names that
  * it has none of yet. `known` has the shape word that the last object came with and the one it
@@ -1351,17 +1357,15 @@ void mal_poc_keep_more_slots(
     MalVm *vm, MalValue value, const MalPocPlacement *placement, uint64_t *known);
 /*
  * That object with the shape it has once the constructor made its first stores, whose values
- * the caller has to put in its fields before it calls anything. MAL_POC_EMPTY, with nothing
- * done, when `layout` doesn't know the constructor's prototype, or no cell is at hand.
+ * the caller has to put in its fields before it calls anything. MAL_POC_EMPTY when `layout`
+ * doesn't know the constructor's prototype, or no cell is at hand. `layout` then remembers what
+ * the first stores lead to, once their sites say that each of them only adds or replaces a
+ * field. The sites of the definitions start at `defined` and those of the assignments after
+ * them at `assigned`. The high half of `counts` is how many of the former there are, its low
+ * bits how many of the latter. MAL_POC_INSTANCE_KEEPS_SLOTS in it says that the object keeps
+ * slots, so that there is no shape to start from before a receiver has them.
  */
-MalValue mal_poc_new_instance(MalVm *vm, MalValue constructor, MalPocLayout *layout);
-/*
- * After such a miss: has `layout` remember what the first stores lead to, once their sites say
- * that each of them only adds or replaces a field. The sites of the definitions start at
- * `defined` and those of the assignments after them at `assigned`. The high half of `counts`
- * is how many of the former there are, the low half of the latter.
- */
-void mal_poc_learn_instance(
+MalValue mal_poc_new_instance(
     MalVm *vm, MalValue constructor, MalPocLayout *layout, const MalPocSite *defined,
     const MalPocSite *assigned, int32_t counts);
 /*

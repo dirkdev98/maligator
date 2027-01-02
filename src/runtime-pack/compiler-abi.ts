@@ -294,7 +294,6 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	NAME_HASH_MIX: "MAL_KEY_HASH_MIX_MULTIPLIER",
 	LITERAL_HEADER_SIZE: "sizeof(MalPocLiteral)",
 	PLACEMENT_HEADER_SIZE: "sizeof(MalPocPlacement)",
-	LAYOUT_START_OFFSET: "offsetof(MalPocLayout, start)",
 	LAYOUT_SERVED_OFFSET: "offsetof(MalPocLayout, served)",
 	COPY_STATE_SIZE: "sizeof(MalPocCopyState)",
 	LITERAL_STATE_SIZE: "sizeof(MalPocLiteralState)",

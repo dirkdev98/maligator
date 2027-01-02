@@ -251,6 +251,21 @@ ${summing("blend(+a, +b)")}`,
 	});
 });
 
+describe("a constructor that converts what it gets is copied for Numbers", () => {
+	const pair = `class Pair { constructor(low, high, flag) { this.low = low | 0; this.high = high | 0; this.flag = !!flag } }
+export function use(a, b) { return `;
+
+	test("where a bitwise operator makes the values", () => {
+		const source = `${pair}new Pair(a.low ^ b.low, a.high ^ b.high, a.flag) }`;
+		expect(outcomes(source)).toEqual(["copied"]);
+	});
+
+	test("but not where nothing says what they are", () => {
+		const source = `${pair}new Pair(a.low, b.high, a.flag) }`;
+		expect(outcomes(source)).not.toContain("copied");
+	});
+});
+
 describe("a body that reads what its function captured", () => {
 	/** A private name is captured where the class can be made again. */
 	const made = (name: string, held: number) =>

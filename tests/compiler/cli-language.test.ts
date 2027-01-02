@@ -536,6 +536,48 @@ console.log(total, text - n, boxed * n, -text, +boxed, true + n, false * text, t
 		);
 	});
 
+	test("a constructor converts the results of bitwise operators on BigInts and Numbers as Node does", () => {
+		buildMatchingNode(
+			program(`class Pair {
+	constructor(low, high) { this.low = ~low; this.high = high << high }
+}
+class Halves {
+	constructor(low, high) { this.low = low | 0; this.high = high | 0 }
+}
+const pair = (a, b) => new Pair(a.low & b.low, a.high ^ b.high)
+const halves = (a, b) => new Halves(a.low & b.low, a.high ^ b.high)
+const n = Number(process.argv[2]) | 0
+const parts = [{ low: n, high: 3 }, { low: 2 ** 31, high: n + 0.5 }, { low: 5n, high: BigInt(n) }, { low: 1, high: 1n }]
+for (const make of [pair, halves])
+	for (const a of parts)
+		for (const b of parts) {
+			try {
+				const { low, high } = make(a, b)
+				console.log(typeof low, String(low), typeof high, String(high))
+			} catch (error) { console.log(error.constructor.name) }
+		}
+`),
+			pack,
+		);
+	});
+
+	test("a value of any kind chooses the way that it does in Node, also where its properties are read", () => {
+		buildMatchingNode(
+			program(`const text = process.argv[2]
+const n = Number(text)
+const values = [undefined, null, false, true, 0, -0, NaN, n, n / 3, "", text, 0n, 7n, Symbol.iterator, {}, [], () => 0, Object(false)]
+const lengthOf = (value) => value && value.length
+function nameOf(value) {
+	if (value) return value.constructor.name
+	return "none"
+}
+for (const value of values)
+	console.log(typeof lengthOf(value), nameOf(value), !value, !!value, Boolean(value), value ? 1 : 2)
+`),
+			pack,
+		);
+	});
+
 	test("a conversion whose result nothing reads still calls valueOf and throws what it throws", () => {
 		buildMatchingNode(
 			program(`const n = Number(process.argv[2]);
