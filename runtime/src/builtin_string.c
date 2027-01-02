@@ -4857,12 +4857,14 @@ static inline __attribute__((always_inline)) MalValue mal_string_leaf_search(
     return operation == MAL_STRING_SEARCH_INCLUDES ? mal_value_new_boolean(found >= 0) : mal_value_from_i32((i32) found);
 }
 
-static inline __attribute__((always_inline)) MalValue mal_string_leaf_character(
-    MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalStringCharacterOp operation
+static inline MalValue mal_string_leaf_unit(MalVm *vm, c16 unit) {
+    MalString *cached = mal_vm_cached_code_unit(vm, unit);
+    return mal_value_from_string(cached != nullptr ? cached : mal_intrinsic_code_unit(vm, unit));
+}
+
+static inline __attribute__((always_inline)) MalValue mal_string_leaf_character_at(
+    MalVm *vm, const MalString *string, i64 index, MalStringCharacterOp operation
 ) {
-    if (count < 1 || !mal_builtin_string_is_flat_value(receiver) || !mal_value_is_int32(args[0])) return MAL_VALUE_EMPTY;
-    MalString *string = mal_value_to_string(receiver);
-    i64 index = mal_value_to_i32(args[0]);
     if (operation == MAL_STRING_CHARACTER_AT && index < 0) index += string->length;
     if (index < 0 || index >= string->length) {
         return operation == MAL_STRING_CHARACTER_CHAR_AT ? mal_builtin_string_empty(vm)
@@ -4871,8 +4873,27 @@ static inline __attribute__((always_inline)) MalValue mal_string_leaf_character(
     if (operation == MAL_STRING_CHARACTER_CODE_POINT_AT)
         return mal_value_from_i32((i32) mal_builtin_string_code_point_in_range(string, (usize) index, string->length));
     c16 unit = mal_string_code_unit_at(string, (usize) index);
-    return operation == MAL_STRING_CHARACTER_CHAR_CODE_AT ? mal_value_from_i32(unit)
-        : mal_value_from_string(mal_intrinsic_code_unit(vm, unit));
+    return operation == MAL_STRING_CHARACTER_CHAR_CODE_AT ? mal_value_from_i32(unit) : mal_string_leaf_unit(vm, unit);
+}
+
+static inline __attribute__((always_inline)) MalValue mal_string_leaf_character(
+    MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalStringCharacterOp operation
+) {
+    if (count < 1 || !mal_builtin_string_is_flat_value(receiver) || !mal_value_is_int32(args[0])) return MAL_VALUE_EMPTY;
+    return mal_string_leaf_character_at(
+        vm, mal_value_to_string(receiver), mal_value_to_i32(args[0]), operation);
+}
+
+/** What `mal_string_leaf_character` declined. Apart, since the call for a rope takes a frame. */
+static __attribute__((noinline)) MalValue mal_string_leaf_character_declined(
+    MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count,
+    MalStringCharacterOp operation
+) {
+    if (count < 1 || !mal_value_is_string(receiver) || !mal_value_is_int32(args[0]))
+        return mal_vm_call_known_native(vm, method, receiver, args, count);
+    MalString *string = mal_value_to_string(receiver);
+    mal_string_note_read(string);
+    return mal_string_leaf_character_at(vm, string, mal_value_to_i32(args[0]), operation);
 }
 
 /** `offset` to `offset + length` of `string`, without a second look at a short flat range. */
@@ -4987,11 +5008,12 @@ static MalValue mal_string_leaf_pattern(
 }
 
 // Each method's leaf, and what a call of an unknown function enters for it.
+#define MAL_STRING_CHARACTER_LEAVES(X) \
+    X(at, MAL_STRING_CHARACTER_AT) \
+    X(char_at, MAL_STRING_CHARACTER_CHAR_AT) \
+    X(char_code_at, MAL_STRING_CHARACTER_CHAR_CODE_AT) \
+    X(code_point_at, MAL_STRING_CHARACTER_CODE_POINT_AT)
 #define MAL_STRING_LEAVES(X) \
-    X(at, mal_string_leaf_character(vm, receiver, args, count, MAL_STRING_CHARACTER_AT)) \
-    X(char_at, mal_string_leaf_character(vm, receiver, args, count, MAL_STRING_CHARACTER_CHAR_AT)) \
-    X(char_code_at, mal_string_leaf_character(vm, receiver, args, count, MAL_STRING_CHARACTER_CHAR_CODE_AT)) \
-    X(code_point_at, mal_string_leaf_character(vm, receiver, args, count, MAL_STRING_CHARACTER_CODE_POINT_AT)) \
     X(ends_with, mal_string_leaf_search(receiver, args, count, MAL_STRING_SEARCH_ENDS_WITH)) \
     X(includes, mal_string_leaf_search(receiver, args, count, MAL_STRING_SEARCH_INCLUDES)) \
     X(index_of, mal_string_leaf_search(receiver, args, count, MAL_STRING_SEARCH_INDEX_OF)) \
@@ -5009,7 +5031,7 @@ static MalValue mal_string_leaf_pattern(
     X(trim, mal_string_leaf_trim(vm, receiver, true, true)) \
     X(trim_end, mal_string_leaf_trim(vm, receiver, false, true)) \
     X(trim_start, mal_string_leaf_trim(vm, receiver, true, false))
-#define MAL_STRING_LEAF(name, answer) \
+#define MAL_STRING_LEAF_OR(name, answer, declined) \
     static inline MalValue mal_string_answer_##name( \
         MalVm *vm, MalValue receiver, const MalValue *args, i32 count) { \
         (void) vm; \
@@ -5019,7 +5041,7 @@ static MalValue mal_string_leaf_pattern(
         MalVm *vm, MalNativeFunctionCallback method, MalValue receiver, const MalValue *args, i32 count) { \
         MalValue result = mal_string_answer_##name(vm, receiver, args, count); \
         if (result != MAL_VALUE_EMPTY) return result; \
-        return mal_vm_call_known_native(vm, method, receiver, args, count); \
+        return declined; \
     } \
     [[maybe_unused]] static MAL_COMPILED_CALL MalValue mal_string_direct_##name(MAL_NATIVE_DIRECT_PARAMETERS) { \
         if (count < 0) { \
@@ -5029,13 +5051,29 @@ static MalValue mal_string_leaf_pattern(
         } \
         MAL_NATIVE_DECLINE(); \
     }
+#define MAL_STRING_LEAF(name, answer) \
+    MAL_STRING_LEAF_OR(name, answer, mal_vm_call_known_native(vm, method, receiver, args, count))
+#define MAL_STRING_CHARACTER_LEAF(name, operation) \
+    MAL_STRING_LEAF_OR(name, mal_string_leaf_character(vm, receiver, args, count, operation), \
+        mal_string_leaf_character_declined(vm, method, receiver, args, count, operation))
+MAL_STRING_CHARACTER_LEAVES(MAL_STRING_CHARACTER_LEAF)
 MAL_STRING_LEAVES(MAL_STRING_LEAF)
+#undef MAL_STRING_CHARACTER_LEAF
 #undef MAL_STRING_LEAF
+#undef MAL_STRING_LEAF_OR
 #undef MAL_STRING_LEAVES
+#undef MAL_STRING_CHARACTER_LEAVES
 
-MAL_DEFINE_NATIVE_LEAF(mal_string_direct_from_char_code, 1, count == ~1 && mal_value_is_int32(first))
-MAL_DEFINE_NATIVE_LEAF(mal_string_direct_from_code_point, 1,
-    count == ~1 && mal_value_is_int32(first) && (u32) mal_value_to_i32(first) <= 0x10FFFF)
+static MAL_COMPILED_CALL MalValue mal_string_direct_from_char_code(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count != ~1 || !mal_value_is_int32(first)) MAL_NATIVE_DECLINE();
+    MAL_COMPILED_RETURN(vm, mal_string_leaf_unit(vm, (c16) mal_value_to_i32(first)));
+}
+
+static MAL_COMPILED_CALL MalValue mal_string_direct_from_code_point(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count != ~1 || !mal_value_is_int32(first) || (u32) mal_value_to_i32(first) > 0xFFFF)
+        MAL_NATIVE_DECLINE();
+    MAL_COMPILED_RETURN(vm, mal_string_leaf_unit(vm, (c16) mal_value_to_i32(first)));
+}
 
 MAL_DEFINE_NATIVE_LEAF(mal_string_direct_substr, 1, mal_value_is_string(receiver) &&
     mal_value_is_int32(first) && (count == ~1 || mal_value_is_int32(second)))

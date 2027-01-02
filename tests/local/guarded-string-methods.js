@@ -19,6 +19,11 @@ const codeUnit = (value, position) => String.prototype.charCodeAt.call(value, po
 const firstCodePoint = (value) => value.codePointAt();
 const character = (value, position) => value.charAt(position);
 const firstCharacter = (value) => value.charAt();
+const relative = (value, position) => value.at(position);
+const fromUnit = (...units) => String.fromCharCode(units[0]);
+const fromUnits = (first, second) => String.fromCharCode(first, second);
+const fromPoint = (...points) => String.fromCodePoint(points[0]);
+const fromPoints = (first, second) => String.fromCodePoint(first, second);
 const padStart = (value, length, filler) => value.padStart(length, filler);
 const padEnd = (value, length, filler) => value.padEnd(length, filler);
 const padSpaces = (value, length) => value.padEnd(length);
@@ -186,8 +191,29 @@ for (let round = 0; round < 3; round++) {
 	show("charAt object position", () => character("abc", position));
 	show("charAt absent", () => firstCharacter("xyz"));
 	show("charAt rope", () => character(rope, 80));
+	const longRope = `${round}${"ab".repeat(200)}\u20AC`;
+	show("characters of a long rope", () => [
+		character(longRope, 0),
+		character(longRope, 401),
+		character(longRope, 402),
+		relative(longRope, -1),
+		relative(longRope, -403),
+		codePoint(longRope, 401),
+		codePoint(longRope, -1),
+	]);
 	show("charAt lookalike", () => character(lookalike, 1));
 	show("charAt undefined receiver", () => character(undefined, 0));
+	show("fromCharCode one unit", () =>
+		[65, 233, 0x20ac, 65536 + 65, -1, 65.9, NaN, "66", undefined].map(fromUnit),
+	);
+	show("fromCharCode two units", () => fromUnits(0xd83d, 0xde00));
+	show("fromCharCode symbol", () => fromUnit(Symbol("unit")));
+	show("fromCodePoint one point", () =>
+		[65, 233, 0x20ac, 0xd83d, 0xffff, 0x10000, 0x1f600, 0x10ffff, "66"].map(fromPoint),
+	);
+	show("fromCodePoint two points", () => fromPoints(0x1f600, 65));
+	for (const point of [-1, 0x110000, 1.5, NaN, undefined])
+		show(`fromCodePoint ${point}`, () => fromPoint(point));
 	show("padEnd already wide", () => padEnd("aba", 3, "ab"));
 	show("padEnd lone surrogate already wide", () => padEnd("a\uD800a", 3, "ab"));
 	show("padStart digits", () => padStart(String(round + 7), 4, "0"));
