@@ -118,10 +118,28 @@ static MalShapeTransition *mal_shape_new_child(
     };
     node->transition = (MalShapeTransition) {
         .child = &node->shape,
-        .next = parent->transitions,
         .owns_props = owns_props,
     };
     return &node->transition;
+}
+
+static bool mal_shape_transition_is_uniform(MalShapeTransitionKind kind) {
+    return kind == MAL_SHAPE_TRANSITION_SEAL || kind == MAL_SHAPE_TRANSITION_FREEZE ||
+        kind == MAL_SHAPE_TRANSITION_LOCK;
+}
+
+/**
+ * Adds an edge of `shape`, which other threads may be reading. The few that change every attribute
+ * stay in front, so that a freeze finds its own at once however many names follow the shape.
+ */
+static void mal_shape_link(MalShape *shape, MalShapeTransition *transition) {
+    MalShapeTransition **link = &shape->transitions;
+    if (!mal_shape_transition_is_uniform(transition->kind)) {
+        while (*link != nullptr && mal_shape_transition_is_uniform((*link)->kind)) link = &(*link)->next;
+    }
+    transition->next = *link;
+    mal_shape_publish_fence();
+    *link = transition;
 }
 
 typedef struct MalShapeTransitionIndexSlot {
@@ -511,11 +529,9 @@ MalShape *mal_shape_remove_property(MalHeap *heap, MalShape *shape, u32 index) {
     *transition = (MalShapeTransition) {
         .key = removed,
         .child = next,
-        .next = shape->transitions,
         .kind = MAL_SHAPE_TRANSITION_REMOVE,
     };
-    mal_shape_publish_fence();
-    shape->transitions = transition;
+    mal_shape_link(shape, transition);
     return next;
 }
 
@@ -593,8 +609,7 @@ static MAL_RARELY_RUN MalShape *mal_shape_reserve_slots(
     transition->key = key.value;
     transition->attrs = MAL_SHAPE_RESERVED_ATTRS;
     transition->kind = MAL_SHAPE_TRANSITION_RESERVE;
-    mal_shape_publish_fence();
-    shape->transitions = transition;
+    mal_shape_link(shape, transition);
     mal_shape_note_retained(shape, key.value);
     if (shape->transition_index != nullptr) {
         shape->transition_index =
@@ -691,8 +706,7 @@ MalShape *mal_shape_add_property(MalShape *shape, MalKey key, u8 attrs) {
     transition->key = key.value;
     transition->attrs = attrs;
     transition->kind = MAL_SHAPE_TRANSITION_ADD;
-    mal_shape_publish_fence();
-    shape->transitions = transition;
+    mal_shape_link(shape, transition);
     mal_shape_note_retained(shape, key.value);
     if (shape->transition_index != nullptr) {
         shape->transition_index =
@@ -720,16 +734,16 @@ static u8 mal_shape_transition_attrs(MalShapeTransitionKind kind, const MalShape
 
 /** The interned variant of `shape` that gives every property the attributes of `kind`. */
 static MalShape *mal_shape_transition_all(MalShape *shape, MalShapeTransitionKind kind) {
+    for (const MalShapeTransition *transition = shape->transitions;
+         transition != nullptr && mal_shape_transition_is_uniform(transition->kind); transition = transition->next) {
+        if (transition->kind == kind) return transition->child;
+    }
+
     bool changed = false;
     for (u32 i = 0; i < shape->inline_count && !changed; i++) {
         changed = mal_shape_transition_attrs(kind, &shape->props[i]) != shape->props[i].attrs;
     }
     if (!changed) return shape;
-
-    for (MalShapeTransition *transition = shape->transitions;
-         transition != nullptr; transition = transition->next) {
-        if (transition->kind == kind) return transition->child;
-    }
 
     MalShapeProps *list = mal_shape_props_new(shape, shape->inline_count);
     list->count = shape->inline_count;
@@ -742,8 +756,7 @@ static MalShape *mal_shape_transition_all(MalShape *shape, MalShapeTransitionKin
     }
 
     transition->kind = kind;
-    mal_shape_publish_fence();
-    shape->transitions = transition;
+    mal_shape_link(shape, transition);
     return child;
 }
 

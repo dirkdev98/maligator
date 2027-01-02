@@ -623,8 +623,7 @@ void mal_object_set_extensible(MalObject *object, bool extensible) {
     object->extensible = extensible;
 }
 
-void mal_object_set_integrity_level(MalObject *object, bool clear_writable) {
-    object->extensible = false;
+static MAL_RARELY_RUN void mal_object_set_general_integrity_level(MalObject *object, bool clear_writable) {
     bool changed_dense_elements = false;
     if (object->header.type == MAL_HEAP_ARRAY_OBJECT) {
         MalArrayObject *array = (MalArrayObject *) object;
@@ -680,6 +679,20 @@ void mal_object_set_integrity_level(MalObject *object, bool clear_writable) {
         desc.flags = mal_property_flags_restrict(desc.flags, clear_writable);
         mal_property_write_entry(mal_object_overflow(object), entry, &desc);
     }
+}
+
+void mal_object_set_integrity_level(MalObject *object, bool clear_writable) {
+    object->extensible = false;
+    // Programs freeze the records that they make, which have all there is to change in their shape.
+    if (object->header.type != MAL_HEAP_OBJECT || mal_object_is_observed(object) ||
+        mal_object_has_public_overflow(object)) {
+        mal_object_set_general_integrity_level(object, clear_writable);
+        return;
+    }
+    MalShape *shape = mal_object_shape(object);
+    if (shape->inline_count == 0) return;
+    mal_object_leave_slots(object);
+    mal_object_set_shape(object, mal_shape_set_integrity(shape, clear_writable));
 }
 
 void mal_object_lock_originals(MalObject *object) {

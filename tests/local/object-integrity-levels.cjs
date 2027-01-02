@@ -119,3 +119,70 @@ for (let at = 0; at < 200; at++) {
 	});
 }
 console.log(frozen(element), frozen(element.props), frozen(element.props.children));
+
+// One layout that gets more names, and integrity levels in between, in every order.
+const grown = (names, level) => {
+	const value = { first: 1, second: 2 };
+	for (const name of names) value[name] = name;
+	return level(value);
+};
+const steps = [
+	() => grown(["x"], Object.freeze),
+	() => grown([], Object.seal),
+	() => grown(["y"], Object.seal),
+	() => grown([], Object.freeze),
+	...Array.from(
+		{ length: 12 },
+		(_, at) => () => grown([`z${at}`], Object.preventExtensions),
+	),
+	() => grown(["x", "y"], (value) => Object.freeze(Object.seal(value))),
+	() => grown([], (value) => value),
+	() => {
+		const value = grown(["x"], (kept) => kept);
+		delete value.first;
+		return Object.freeze(value);
+	},
+];
+const flagsOf = (value) =>
+	Object.entries(Object.getOwnPropertyDescriptors(value)).map(
+		([name, { writable, enumerable, configurable }]) =>
+			`${name}${[writable, enumerable, configurable].map(Number).join("")}`,
+	);
+for (let round = 0; round < 3; round++) {
+	for (const step of round === 1 ? steps.toReversed() : steps) {
+		const value = step();
+		const outcomes = [
+			() => (value.first = 9),
+			() => (value.added = 9),
+			() => delete value.second,
+		].map((change) => {
+			try {
+				change();
+				return 1;
+			} catch {
+				return 0;
+			}
+		});
+		if (round > 0) console.log(flagsOf(value).join(" "), outcomes.join(""), value.first);
+	}
+}
+
+// Objects that others inherit from, where a store through them has worked before.
+for (const level of [Object.seal, Object.freeze]) {
+	const parent = { shared: 1, other: 2 };
+	const store = (child) => {
+		try {
+			child.shared = 2;
+			child.other = 3;
+		} catch (error) {
+			return error.constructor.name;
+		}
+		return Object.keys(child).join();
+	};
+	const before = [1, 2, 3].map(() => store(Object.create(parent)));
+	level(parent);
+	console.log(
+		before.join(" "),
+		[1, 2, 3].map(() => store(Object.create(parent))).join(" "),
+	);
+}
