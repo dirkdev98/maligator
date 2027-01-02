@@ -820,6 +820,13 @@ typedef struct MalPocLiteralState {
     MalValue keys[];
 } MalPocLiteralState;
 
+/* Per-isolate state of an `Object.assign` whose last source is a literal that nobody else sees. */
+typedef struct MalPocAssignState {
+    /* The runtime's `MalAssignedNames`. */
+    uint64_t learned[5];
+    MalValue keys[];
+} MalPocAssignState;
+
 /* Per-isolate state for an array literal without elements. */
 typedef struct MalPocArrayState {
     /* The first word of an array with the least room, without its mark. Zero until the first
@@ -1507,11 +1514,10 @@ MalValue mal_poc_clone_object(
     MalVm *vm, MalValue source, const MalPocLiteral *literal, MalPocCopyState *state, const MalValue *values);
 /**
  * `Object.assign` of `prefix` values, the target first, and then of a literal whose fields nobody
- * else sees: `names` in the order of its keys, with a value after the others for each. `keys`
- * caches them.
+ * else sees: `names` in the order of its keys, with a value after the others for each.
  */
 MalValue mal_poc_assign_literal(
-    MalVm *vm, const MalPocPlacement *names, MalValue *keys, const MalValue *values, int32_t prefix);
+    MalVm *vm, const MalPocPlacement *names, MalPocAssignState *state, const MalValue *values, int32_t prefix);
 /** Defines plain data under a key that is the same string each time `site` is used. */
 MalValue mal_poc_define(MalVm *vm, MalValue object, MalValue key, MalValue value, MalPocSite *site);
 /*

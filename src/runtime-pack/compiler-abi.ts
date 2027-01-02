@@ -311,6 +311,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	LAYOUT_SERVED_OFFSET: "offsetof(MalPocLayout, served)",
 	COPY_STATE_SIZE: "sizeof(MalPocCopyState)",
 	LITERAL_STATE_SIZE: "sizeof(MalPocLiteralState)",
+	ASSIGN_STATE_SIZE: "sizeof(MalPocAssignState)",
 	LITERAL_ROOM_SLOTS_OFFSET:
 		"offsetof(MalPocLiteralState, room) + offsetof(MalLiteralRoom, slots)",
 	LITERAL_ROOMY_HEADER_OFFSET: "offsetof(MalPocLiteralState, roomy_header)",

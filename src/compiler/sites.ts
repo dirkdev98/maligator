@@ -1,5 +1,6 @@
 import {
 	ARRAY_STATE_SIZE,
+	ASSIGN_STATE_SIZE,
 	CLOSURE_STATE_SIZE,
 	COPY_STATE_SIZE,
 	KEY_SIZE,
@@ -665,7 +666,7 @@ export function layoutSites(
 			);
 		}
 		state.set(index, keyBase + keyCount * KEY_SIZE);
-		keyCount += keys.length;
+		keyCount += ASSIGN_STATE_SIZE / KEY_SIZE + keys.length;
 		placeNames(index, keys);
 	}
 	for (const index of keeping) {

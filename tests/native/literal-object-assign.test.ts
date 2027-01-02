@@ -40,6 +40,7 @@ describe.each([fixture, commonjsFixture])("literal Object.assign in %s", (fixtur
 			config: resolveBuildConfig({
 				engine: { primordials: "mutable", eval: false, realms: false },
 			}),
+			nativeStackRoots: "precise",
 		});
 	});
 	const scenarios = [
@@ -65,6 +66,17 @@ describe.each([fixture, commonjsFixture])("literal Object.assign in %s", (fixtur
 		["plainSources", "copies plain data sources in order without aliasing them"],
 		["hiddenTarget", "keeps a nonenumerable target field nonenumerable"],
 		["sharedPrototype", "reaches objects that inherit from the target"],
+		["repeatedNames", "gives each of many targets its own values in order"],
+		[
+			"repeatedOtherTargets",
+			"treats an unusual target by its own rules after many plain ones",
+		],
+		[
+			"repeatedChangedPrototype",
+			"observes a prototype that changes after many targets inherited from it",
+		],
+		["repeatedDefiningSetter", "invokes a setter that defines its own name every time"],
+		["repeatedFunctionNames", "keeps the rules for the names functions have themselves"],
 	] as const;
 	it.each(scenarios)("%s: %s", (scenario) => {
 		const oracle = expected(scenario);
@@ -96,6 +108,10 @@ describe.each([fixture, commonjsFixture])("literal Object.assign in %s", (fixtur
 		[
 			"objectPrototypeSetterAfterWarmup",
 			"invokes an Object.prototype setter added after the same shapes merged",
+		],
+		[
+			"repeatedFunctionSetter",
+			"invokes a Function.prototype setter added after many functions got the name",
 		],
 		["objectPrototypeReadonly", "throws for a key Object.prototype made nonwritable"],
 		["objectPrototypeField", "shadows a writable field added to Object.prototype"],

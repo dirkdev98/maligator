@@ -14,10 +14,25 @@ bool mal_builtin_object_create_matches(MalVm *vm, MalValue callee);
 
 /** Object.assign with an unobservable fresh ordinary target and one source. */
 MalValue mal_builtin_object_assign_fresh(MalVm *vm, MalValue source);
-/** Assigns normal sources before the final source's pre-evaluated keys and values. */
+/**
+ * How the names of a literal got onto a target that had none of them. While no prototype changes, they
+ * do the same to the next target of this kind, shape and prototype. Zero before the first time.
+ */
+typedef struct MalAssignedNames {
+    const MalShape *before;
+    MalShape *after;
+    const MalObject *prototype;
+    u64 epoch;
+    MalHeapType target_type;
+    u8 attempts;
+} MalAssignedNames;
+/**
+ * Assigns normal sources before the final source's pre-evaluated keys and values, each `stride` apart. With
+ * `learned`, the keys are the same every time and next to each other, and so are the values.
+ */
 MalValue mal_builtin_object_assign_literal(
     MalVm *vm, const MalValue *args, i32 prefix,
-    const MalValue *keys, const MalValue *values, i32 count, i32 stride);
+    const MalValue *keys, const MalValue *values, i32 count, i32 stride, MalAssignedNames *learned);
 
 /** Pure SameValue comparison after the locked Object.is property seam. */
 

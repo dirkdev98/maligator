@@ -2112,14 +2112,89 @@ static MalValue mal_builtin_object_assign(MalVm *vm, MalValue this_value, const 
     return mal_builtin_object_assign_prefix(vm, args, arg_count, true);
 }
 
+/** Gives `target` all names at once if `learned` knows what that does to it, and nothing otherwise. */
+static inline bool mal_builtin_object_assign_names_again(
+    const MalVm *vm, MalObject *target, const MalAssignedNames *learned, const MalValue *values, i32 count
+) {
+    const MalShape *before = learned->before;
+    if (before == nullptr || mal_object_shape(target) != before || target->header.type != learned->target_type ||
+        learned->epoch != vm->isolate->prototype_chain_epoch ||
+        mal_object_prototype(target) != learned->prototype || !target->extensible || target->is_arguments ||
+        mal_object_is_observed(target) || mal_object_has_public_overflow(target) ||
+        mal_object_is_process_environment(target) ||
+        mal_value_from_object(target) == vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]) return false;
+    MalShape *after = learned->after;
+    mal_object_grow_slots(target, before->slot_end, after->slot_end);
+    MalValue *fields = (MalValue *) mal_object_fields_nonempty(target);
+    const MalShapeProp *added = &after->props[before->inline_count];
+    for (i32 i = 0; i < count; i++) fields[added[i].slot] = values[i];
+    mal_object_set_shape(target, after);
+    if (mal_heap_mark_is_old(mal_heap_mark_load(&target->header))) {
+        for (i32 i = 0; i < count; i++) {
+            mal_gc_card(&target->header, values[i]);
+            mal_gc_card(&target->header, added[i].key);
+        }
+    }
+    mal_object_check_types(target);
+    return true;
+}
+
+/** A function gets these when something first asks for them, which its shape doesn't show. */
+static bool mal_builtin_object_is_late_function_name(MalValue name) {
+    const MalString *text = mal_value_to_string(name);
+    return mal_string_equals_ascii(text, "prototype") || mal_string_equals_ascii(text, "caller") ||
+        mal_string_equals_ascii(text, "arguments");
+}
+
+/** Remembers what the names did to `target`, which had the shape `before`, if they were only added to it. */
+static MAL_RARELY_RUN void mal_builtin_object_learn_names(
+    const MalVm *vm, const MalObject *target, MalShape *before, const MalValue *keys, i32 count,
+    MalAssignedNames *learned
+) {
+    const u64 epoch = vm->isolate->prototype_chain_epoch;
+    MalShapeAppendPlan plan;
+    if (epoch == 0 || before->tree_root == nullptr ||
+        (target->header.type != MAL_HEAP_OBJECT && target->header.type != MAL_HEAP_FUNCTION_OBJECT) ||
+        !mal_object_append_plan_init(&plan, before, mal_object_shape(target), (u32) count)) return;
+    for (i32 i = 0; i < count; i++) {
+        if (plan.final->props[before->inline_count + i].key != keys[i] ||
+            mal_builtin_object_is_late_function_name(keys[i])) return;
+    }
+    // A setter can have defined the name itself, and has to run the next time as well.
+    for (const MalObject *link = mal_object_prototype(target); link != nullptr; link = mal_object_prototype(link)) {
+        if ((link->header.type != MAL_HEAP_OBJECT && mal_tag_for_heap_type(link->header.type) != MAL_VALUE_CALLABLE) ||
+            link->is_arguments || mal_object_is_process_environment(link)) return;
+        for (i32 i = 0; i < count; i++) {
+            const MalPropertyLookup inherited = mal_object_get_own(link, mal_key_from_value(keys[i]));
+            if (!inherited.present) continue;
+            const MalPropertyFlags shown = mal_property_flags_shown(inherited.desc.flags);
+            if ((shown & MAL_PROPERTY_ACCESSOR) || !(shown & MAL_PROPERTY_WRITABLE)) return;
+        }
+    }
+    *learned = (MalAssignedNames) {
+        .before = before,
+        .after = plan.final,
+        .prototype = mal_object_prototype(target),
+        .epoch = epoch,
+        .target_type = target->header.type,
+        .attempts = learned->attempts,
+    };
+}
+
+/* How often a literal is learned from, after which targets that differ get one name after another. */
+#define MAL_ASSIGNED_NAMES_ATTEMPTS 32
+
 MalValue mal_builtin_object_assign_literal(
     MalVm *vm, const MalValue *args, i32 prefix,
-    const MalValue *keys, const MalValue *values, i32 count, i32 stride
+    const MalValue *keys, const MalValue *values, i32 count, i32 stride, MalAssignedNames *learned
 ) {
     MalValue target = prefix == 1
         ? mal_builtin_object_assign_target(vm, args[0])
         : mal_builtin_object_assign_prefix(vm, args, prefix, false);
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    if (learned != nullptr &&
+        mal_builtin_object_assign_names_again(vm, mal_value_to_object(target), learned, values, count)) return target;
+    MalShape *before = mal_object_shape(mal_value_to_object(target));
 
     MalValue roots[] = {target, MAL_VALUE_UNDEFINED};
     MalRootSpan root;
@@ -2135,7 +2210,11 @@ MalValue mal_builtin_object_assign_literal(
         if (!mal_builtin_object_assign_set(vm, roots[0], key, roots[1])) break;
     }
     mal_gc_unroot(&root);
-    return vm->completion.kind == MAL_COMPLETION_THROW ? MAL_VALUE_UNDEFINED : target;
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    // Most of them run once, so the first time only counts.
+    if (learned != nullptr && learned->attempts < MAL_ASSIGNED_NAMES_ATTEMPTS && learned->attempts++ != 0)
+        mal_builtin_object_learn_names(vm, mal_value_to_object(target), before, keys, count, learned);
+    return target;
 }
 
 MalValue mal_builtin_object_assign_fresh(MalVm *vm, MalValue source) {

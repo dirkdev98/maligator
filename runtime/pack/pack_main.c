@@ -338,6 +338,7 @@ static_assert(_Alignof(MalInlineCache) <= _Alignof(uint64_t), "mal_poc.h site ca
 static_assert(MAL_POC_SITE_CONSTANT_OFFSET == offsetof(MalPocSite, constant), "mal_poc.h site constant");
 static_assert(MAL_POC_SITE_KEY_OFFSET == offsetof(MalPocSite, key), "mal_poc.h site key");
 static_assert(sizeof(MalPocLiteralState) == 5 * sizeof(MalValue), "mal_poc.h literal state size");
+static_assert(sizeof(MalPocAssignState) == sizeof(MalAssignedNames), "mal_poc.h assign state size");
 static_assert(sizeof(MalPocArrayState) == 6 * sizeof(MalValue), "mal_poc.h array state size");
 static_assert(sizeof(MalLiteralRoom) <= sizeof(((MalPocLiteralState *) nullptr)->room), "mal_poc.h literal room");
 static_assert(MAL_POC_EMPTY == MAL_VALUE_EMPTY, "mal_poc.h empty encoding");
@@ -4318,14 +4319,14 @@ static MAL_RARELY_RUN bool mal_poc_resolve_assign_keys(
 }
 
 MalValue mal_poc_assign_literal(
-    MalVm *vm, const MalPocPlacement *names, MalValue *keys, const MalValue *values, i32 prefix
+    MalVm *vm, const MalPocPlacement *names, MalPocAssignState *state, const MalValue *values, i32 prefix
 ) {
     MAL_POC_HELPER_VECTOR(vm, assignLiteral, values, prefix + names->count);
     mal_poc_stress_effect(vm);
-    if (keys[names->count - 1] == 0 && !mal_poc_resolve_assign_keys(vm, names, keys))
+    if (state->keys[names->count - 1] == 0 && !mal_poc_resolve_assign_keys(vm, names, state->keys))
         return MAL_OPERATION_RESULT(MAL_VALUE_UNDEFINED);
     return MAL_OPERATION_RESULT(mal_builtin_object_assign_literal(vm, values, prefix,
-        keys, values + prefix, names->count, 1));
+        state->keys, values + prefix, names->count, 1, (MalAssignedNames *) state->learned));
 }
 
 /* The same without a state. `operands` are the source, the room, then each name and its value. */
@@ -9916,7 +9917,7 @@ static inline __attribute__((always_inline)) MalValue mal_poc_runtime_operation(
         if (prefix < 1 || prefix > count - 3 || ((count - prefix - 1) & 1)) abort();
         const MalValue *keys = operands + prefix + 1;
         return mal_builtin_object_assign_literal(vm, operands + 1, prefix,
-            keys, keys + 1, (count - prefix - 1) / 2, 2);
+            keys, keys + 1, (count - prefix - 1) / 2, 2, nullptr);
     }
     case MAL_POC_RUNTIME_DEFINE_PROPERTY_FIELDS: {
         if (count < 3 || count > 11 || !mal_value_is_int32(operands[2])) abort();

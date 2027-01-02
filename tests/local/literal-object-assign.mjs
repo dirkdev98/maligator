@@ -535,5 +535,206 @@ const scenarios = {
 		const target = Object.assign({ id: 1 }, { polyfilled: 2, label: "row" });
 		return [Object.keys(target), target.polyfilled, Object.prototype.polyfilled];
 	},
+	repeatedNames() {
+		const extend = (target, index) =>
+			Object.assign(target, {
+				alpha: index,
+				bravo: [index],
+				charlie: { index },
+				delta: `row ${index}`,
+				echo: index / 2,
+				foxtrot: null,
+				golf: undefined,
+				hotel: index % 2 === 0,
+				india: () => index,
+				juliet: BigInt(index),
+				kilo: -index,
+			});
+		const kept = [];
+		for (let index = 0; index < 40; index++) {
+			kept.push(extend({ id: index }, index));
+			kept.push(extend((first, second) => first + second + index, index));
+			kept.push(
+				extend(function named() {
+					return index;
+				}, index),
+			);
+		}
+		return kept.map((target) => [
+			Reflect.ownKeys(target).filter((key) => key !== "arguments" && key !== "caller"),
+			target.alpha,
+			target.bravo,
+			target.charlie,
+			target.delta,
+			target.echo,
+			target.foxtrot,
+			target.golf === undefined,
+			target.hotel,
+			target.india(),
+			String(target.juliet),
+			target.kilo,
+		]);
+	},
+	repeatedOtherTargets() {
+		const extend = (target, index) => {
+			try {
+				return Object.assign(target, { first: index, second: [index] }) === target;
+			} catch (error) {
+				return error.name;
+			}
+		};
+		const marker = Symbol("marker");
+		const events = [];
+		const inherits = {
+			set second(value) {
+				events.push(value);
+			},
+		};
+		class Stamp {
+			constructor(target) {
+				return target;
+			}
+		}
+		class Secret extends Stamp {
+			#value = 7;
+			static read(target) {
+				return target.#value;
+			}
+		}
+		const parent = { id: 3 };
+		const child = Object.create(parent);
+		const targets = {
+			frozen: () => Object.freeze({ id: 1 }),
+			sealed: () => Object.seal({ id: 1 }),
+			closed: () => Object.preventExtensions({ id: 1 }),
+			inherits: () => Object.setPrototypeOf({ id: 1 }, inherits),
+			bare: () => Object.setPrototypeOf({ id: 1 }, null),
+			symbol: () => ({ id: 1, [marker]: 2 }),
+			numbered: () => ({ id: 1, 4: "four", 2: "two" }),
+			present: () => ({ id: 1, second: 2 }),
+			array: () => ["zero"],
+			date: () => new Date(0),
+			secret: () => new Secret({ id: 1 }),
+			proxy: () => new Proxy({ id: 1 }, {}),
+			parent: () => parent,
+		};
+		const before = [child.first, child.second];
+		const results = [];
+		for (const [name, make] of Object.entries(targets)) {
+			for (let index = 0; index < 4; index++) extend({ id: index }, index);
+			for (let index = 0; index < 3; index++) {
+				const target = make();
+				const outcome = extend(target, index);
+				results.push([
+					name,
+					outcome,
+					Reflect.ownKeys(target).map(String),
+					target.first,
+					target.second,
+					name === "secret" && Secret.read(target),
+				]);
+			}
+		}
+		return [results, events, before, child.first, child.second];
+	},
+	repeatedChangedPrototype() {
+		const events = [];
+		const extend = (target, index) => {
+			try {
+				Object.assign(target, { first: index, second: index + 1, third: index + 2 });
+			} catch (error) {
+				events.push(error.name);
+			}
+			return Object.entries(target);
+		};
+		const changes = [
+			(base) =>
+				Object.defineProperty(base, "second", {
+					set(value) {
+						events.push(["setter", value]);
+					},
+				}),
+			(base) => Object.defineProperty(base, "second", { value: 0 }),
+			(base) =>
+				Object.setPrototypeOf(base, {
+					set third(value) {
+						events.push(["far", value]);
+					},
+				}),
+			(base) => Object.defineProperty(base, "second", { value: 0, writable: true }),
+		];
+		return [
+			changes.map((change) => {
+				const base = { kept: 1 };
+				const rows = [];
+				for (let index = 0; index < 4; index++)
+					rows.push(extend(Object.create(base), index));
+				change(base);
+				for (let index = 0; index < 3; index++)
+					rows.push(extend(Object.create(base), index));
+				return rows;
+			}),
+			events,
+		];
+	},
+	repeatedDefiningSetter() {
+		const events = [];
+		const base = {
+			set first(value) {
+				events.push(value);
+				Object.defineProperty(this, "first", {
+					value: value * 2,
+					writable: true,
+					enumerable: true,
+					configurable: true,
+				});
+			},
+		};
+		const rows = [];
+		for (let index = 0; index < 6; index++)
+			rows.push(
+				Object.entries(
+					Object.assign(Object.create(base), { first: index, second: index }),
+				),
+			);
+		return [rows, events];
+	},
+	repeatedFunctionNames() {
+		const rows = [];
+		const shared = { shared: true };
+		for (let index = 0; index < 4; index++) {
+			const classic = Object.assign(function () {}, { prototype: shared, extra: index });
+			rows.push([new classic().shared, Object.keys(classic), classic.extra]);
+			const arrow = Object.assign(() => {}, { prototype: shared, extra: index });
+			rows.push([arrow.prototype === shared, Object.keys(arrow), arrow.extra]);
+			const named = () => {};
+			try {
+				Object.assign(named, { extra: index, name: "renamed", after: index });
+			} catch (error) {
+				rows.push([error.name]);
+			}
+			rows.push([named.name, Object.keys(named)]);
+		}
+		return rows;
+	},
+	repeatedFunctionSetter() {
+		const events = [];
+		const extend = (index) => Object.assign(() => index, { first: index, second: index });
+		const rows = [];
+		for (let index = 0; index < 4; index++) rows.push(Object.keys(extend(index)));
+		Object.defineProperty(Function.prototype, "second", {
+			configurable: true,
+			set(value) {
+				events.push(value);
+			},
+		});
+		try {
+			for (let index = 0; index < 3; index++) rows.push(Object.keys(extend(index)));
+		} finally {
+			delete Function.prototype.second;
+		}
+		rows.push(Object.keys(extend(9)));
+		return [rows, events];
+	},
 };
 console.log(JSON.stringify(scenarios[process.env.LITERAL_ASSIGN_CASE || "ordinary"]()));

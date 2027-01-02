@@ -1384,6 +1384,8 @@ export const PLACEMENT_HEADER_SIZE = 4;
 export const COPY_STATE_SIZE = 104;
 /** What a `MalPocLiteralState` has before its key word per entry. */
 export const LITERAL_STATE_SIZE = 40;
+/** What a `MalPocAssignState` has before its key word per name. */
+export const ASSIGN_STATE_SIZE = 40;
 /** How many slots the first objects of a literal turned out to need, if more than it has. */
 export const LITERAL_ROOM_SLOTS_OFFSET = 17;
 /** The first word of an object with that many, then its cell cursor in the VM and its size. */
