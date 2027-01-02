@@ -494,6 +494,10 @@ const LOAD_PRIVATE = runtime("loadPrivate");
 const REQUIRE_PRIVATE = runtime("requirePrivate");
 const STORE_PRIVATE = runtime("storePrivate");
 const CHAR_CODE_AT = STRING_BUILTINS.get("charCodeAt")!;
+const CHAR_AT = STRING_BUILTINS.get("charAt")!;
+const CODE_POINT_AT = STRING_BUILTINS.get("codePointAt")!;
+/** The first of the 1024 code units that start a surrogate pair. */
+const HIGH_SURROGATE = 0xd800;
 /** Set in the `ViewBase` of a string whose units take two bytes each: no address has it. */
 const WIDE_UNITS_BIT = 63;
 /** Where the flags of an Array are in the word that starts with its count of elements. */
@@ -10834,6 +10838,40 @@ function encode<Relocation>(
 		});
 	};
 
+	/** LOADED = the string of one code unit, or goes to `miss` where none is held for it. */
+	const loadUnitString = (unit: General, miss: Label) => {
+		// Past them is a unit of -1 too, as an unsigned word.
+		asm.branch32Immediate("hs", unit, CODE_UNIT_STRINGS, miss);
+		asm.constant32(LOADED, vm.codeUnitStrings / 8);
+		asm.add32(LOADED, LOADED, unit);
+		asm.loadIndexed64(LOADED, VM, LOADED);
+		asm.branchZero64(LOADED, true, miss);
+		asm.boxPointer(LOADED, LOADED, Value.heapLow);
+	};
+
+	/**
+	 * What `charAt` or `codePointAt`, as `builtin` tells, gives for one unit of a string, or goes
+	 * to `miss`: also for no such unit, and for one that can start a pair.
+	 */
+	const emitUnitMethod = (
+		index: number,
+		builtin: number,
+		text: number,
+		key: number,
+		miss: Label,
+	) => {
+		loadCodeUnit(text, key, miss, RET);
+		if (builtin === CHAR_AT) {
+			loadUnitString(RET, miss);
+			resultBoxed(index, LOADED);
+			return;
+		}
+		asm.extractBits32(TAG, RET, 10, 6);
+		asm.branch32Immediate("eq", TAG, HIGH_SURROGATE >> 10, miss);
+		asm.tagInt32(RET);
+		resultBoxed(index, RET);
+	};
+
 	/**
 	 * The unit of `text` at `key`, where `other` answers for what is no string or no such key.
 	 * With `leaves` that answer and the NaN of a string that ends before `key` go to the version
@@ -13957,13 +13995,7 @@ function encode<Relocation>(
 					asm.branchNegative32(unit, read);
 					asm.constant64(LOADED, Value.undefined);
 				} else {
-					// Past them is -1 too, as an unsigned word.
-					asm.branch32Immediate("hs", unit, CODE_UNIT_STRINGS, read);
-					asm.constant32(LOADED, vm.codeUnitStrings / 8);
-					asm.add32(LOADED, LOADED, unit);
-					asm.loadIndexed64(LOADED, VM, LOADED);
-					asm.branchZero64(LOADED, true, read);
-					asm.boxPointer(LOADED, LOADED, Value.heapLow);
+					loadUnitString(unit, read);
 				}
 				resultBoxed(index, LOADED);
 				asm.bind(done);
@@ -14131,6 +14163,19 @@ function encode<Relocation>(
 							for (const text of checked.texts) emitAt(text, emitText);
 							asm.jump(loaded);
 						});
+				} else if (
+					count === 2 &&
+					mayBeString(receiver) &&
+					(stringReads.get(a) === CHAR_AT || stringReads.get(a) === CODE_POINT_AT)
+				) {
+					const miss = asm.label();
+					const done = asm.label();
+					emitUnitMethod(index, stringReads.get(a)!, receiver, ir.operands[b + 1]!, miss);
+					asm.bind(done);
+					laterAt(miss, () => {
+						emitCall();
+						asm.jump(done);
+					});
 				} else emitCall();
 				return;
 			}
