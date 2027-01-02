@@ -1485,9 +1485,11 @@ void mal_vm_builtin_chain_note_missing(MalVm *vm, MalValue receiver, MalValue ke
     } else {
         if (!mal_ic_key_is_stable_string(key)) return;
         query = (MalKey) {.kind = MAL_KEY_STRING, .value = key};
-        // A string and an array have a length of their own, whatever their prototypes lack.
+        // What a receiver has of its own, whatever its prototypes lack.
         const bool counted = slot == MAL_INTRINSIC_STRING_PROTOTYPE || slot == MAL_INTRINSIC_ARRAY_PROTOTYPE;
         if ((counted && mal_array_key_is_length(query)) ||
+            (slot == MAL_INTRINSIC_REGEXP_PROTOTYPE &&
+                mal_string_equals_ascii(mal_value_to_string(key), "lastIndex")) ||
             mal_vm_string_is_canonical_numeric_index(vm, mal_value_to_string(key))) return;
     }
     // Every object on the chain is watched, so any later change to it, including a
@@ -8042,7 +8044,7 @@ static void mal_vm_define_property_key(MalVm *vm, MalValue object_value, MalKey 
     }
 
     MalPropertyDesc desc = mal_intrinsic_data_desc(value, flags);
-    if (mal_object_define_own(mal_value_to_object(object_value), key, &desc) != MAL_DEFINE_OWN_APPLIED) {
+    if (mal_object_define_own_script(mal_value_to_object(object_value), key, &desc) != MAL_DEFINE_OWN_APPLIED) {
         // CreateDataPropertyOrThrow: a rejected define (e.g. a public class field
         // on a receiver a prior initializer froze) surfaces a TypeError. The op's
         // other callers target fresh extensible objects, which never reject.

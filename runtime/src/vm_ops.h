@@ -1042,8 +1042,8 @@ static inline __attribute__((always_inline)) bool mal_vm_is_intrinsic(
 /**
  * The intrinsic prototype a receiver's lookup starts at, when everything above its
  * own properties is a builtin chain and it has no own property the key could name.
- * Strings own only `length` and indices, and typed arrays only their elements, which
- * a recorded key never names: it is never a canonical numeric index string.
+ * Strings own only `length` and indices, typed arrays only their elements and regular
+ * expressions only `lastIndex`, which a recorded key never names.
  */
 static inline __attribute__((always_inline)) i32 mal_vm_builtin_chain_slot(
     const MalVm *vm, MalValue receiver
@@ -1053,23 +1053,37 @@ static inline __attribute__((always_inline)) i32 mal_vm_builtin_chain_slot(
     if (mal_value_is_boolean(receiver)) return MAL_INTRINSIC_BOOLEAN_PROTOTYPE;
     if (mal_value_is_symbol(receiver)) return MAL_INTRINSIC_SYMBOL_PROTOTYPE;
     if (mal_value_is_bigint(receiver)) return MAL_INTRINSIC_BIGINT_PROTOTYPE;
+    if (!mal_value_is_object(receiver)) return -1;
     MalIntrinsic slot;
+    u32 names = 0;
     bool typed_array = false;
-    if (mal_value_is_heap_type(receiver, MAL_HEAP_ARRAY_OBJECT)) {
-        slot = MAL_INTRINSIC_ARRAY_PROTOTYPE;
-    } else if (mal_value_is_heap_type(receiver, MAL_HEAP_ITERATOR_OBJECT)) {
-        const MalIteratorObject *iterator = (const MalIteratorObject *) mal_value_to_heap(receiver);
-        slot = mal_vm_iterator_prototype_slot(iterator->kind);
-    } else if (mal_value_is_typed_array_object(receiver)) {
-        const MalTypedArrayObject *array = mal_value_to_typed_array_object(receiver);
-        slot = (MalIntrinsic) (MAL_INTRINSIC_TYPED_ARRAY_KIND_PROTOTYPE_BASE + array->kind);
-        typed_array = true;
-    } else {
-        return -1;
+    switch (mal_value_heap_type(receiver)) {
+        case MAL_HEAP_ARRAY_OBJECT: slot = MAL_INTRINSIC_ARRAY_PROTOTYPE; break;
+        case MAL_HEAP_MAP_OBJECT: slot = MAL_INTRINSIC_MAP_PROTOTYPE; break;
+        case MAL_HEAP_SET_OBJECT: slot = MAL_INTRINSIC_SET_PROTOTYPE; break;
+        case MAL_HEAP_DATE_OBJECT: slot = MAL_INTRINSIC_DATE_PROTOTYPE; break;
+        case MAL_HEAP_REGEXP_OBJECT:
+            // Every regular expression has `lastIndex` for good, before anything else.
+            slot = MAL_INTRINSIC_REGEXP_PROTOTYPE;
+            names = 1;
+            break;
+        case MAL_HEAP_PROMISE_OBJECT: slot = MAL_INTRINSIC_PROMISE_PROTOTYPE; break;
+        case MAL_HEAP_ITERATOR_OBJECT: {
+            const MalIteratorObject *iterator = (const MalIteratorObject *) mal_value_to_heap(receiver);
+            slot = mal_vm_iterator_prototype_slot(iterator->kind);
+            break;
+        }
+        case MAL_HEAP_TYPED_ARRAY_OBJECT: {
+            const MalTypedArrayObject *array = mal_value_to_typed_array_object(receiver);
+            slot = (MalIntrinsic) (MAL_INTRINSIC_TYPED_ARRAY_KIND_PROTOTYPE_BASE + array->kind);
+            typed_array = true;
+            break;
+        }
+        default: return -1;
     }
     const MalObject *object = (const MalObject *) mal_value_to_heap(receiver);
     MalObject *prototype = mal_object_prototype(object);
-    if (mal_object_shape(object)->inline_count != 0 || mal_object_overflow(object) != nullptr ||
+    if (mal_object_shape(object)->inline_count != names || mal_object_overflow(object) != nullptr ||
         prototype == nullptr) {
         return -1;
     }

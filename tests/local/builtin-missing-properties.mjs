@@ -123,6 +123,42 @@ log.push(readAll());
 for (const name of [...numericNames, ...plainNames]) delete Uint8Array.prototype[name];
 log.push(readAll());
 
+// A collection, a date and a promise own no name by themselves, and a regular expression
+// only the one that programs set.
+const readHint = (value) => value.hint;
+const readLast = (value) => String(value.lastIndex);
+const unset = /b/g;
+unset.lastIndex = undefined;
+const keepers = [new Map(), new Set(), new Date(0), /a/g, Promise.resolve(1), unset];
+const hints = () => keepers.map((value) => String(readHint(value))).join(",");
+log.push(hints(), hints());
+log.push(keepers.map(readLast).join(","), keepers.map(readLast).join(","));
+log.push([/c/g, new Map(), /d/y].map(readLast).join(","));
+Map.prototype.hint = "map";
+RegExp.prototype.hint = "regexp";
+log.push(hints());
+keepers[3].hint = "own";
+keepers[2].hint = "own";
+delete Map.prototype.hint;
+log.push(hints());
+delete RegExp.prototype.hint;
+log.push(hints());
+class Hinted extends Date {
+	get hint() {
+		return "subclass";
+	}
+}
+keepers.push(
+	new Hinted(0),
+	new Date(1),
+	Object.setPrototypeOf(new Set(), { hint: "other" }),
+);
+log.push(hints(), hints());
+Object.prototype.hint = "everywhere";
+log.push(hints());
+delete Object.prototype.hint;
+log.push(hints());
+
 // Words that the program puts together while it runs, which mostly name nothing. A proxy
 // further up still hears of each one, and a word that becomes a name is found from then on.
 const word = (index) => ["word", index * 7].join("-");

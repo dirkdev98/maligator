@@ -249,6 +249,62 @@ check(
 		same(Object.getOwnPropertySymbols(registered), [Symbol.for("shape.registered")]),
 );
 
+// A class that says what it is under a symbol that its module reads from another one.
+const keys = { kind: Symbol.for("shape.kind") };
+class Figure {
+	static [keys.kind] = "figure";
+	static label = "a figure";
+	static [s2]() {
+		return `method of ${this.label}`;
+	}
+}
+class Circle extends Figure {
+	static [keys.kind] = "circle";
+}
+class Square extends Figure {}
+class Fixed {
+	static [keys.kind] = "fixed";
+	static {
+		Object.defineProperty(this, keys.kind, { writable: false });
+	}
+}
+class Computed {
+	static label = "computed";
+	static get [keys.kind]() {
+		return `read ${this.label}`;
+	}
+}
+const kindOf = (target) => target[keys.kind];
+const figures = [Figure, Circle, Square, Fixed, Computed, class {}];
+const kindsOf = () => figures.map(kindOf).join();
+const firstKinds = [kindsOf(), kindsOf(), kindsOf()];
+Figure[keys.kind] = "changed";
+let fixedThrew = false;
+try {
+	Fixed[keys.kind] = "changed";
+} catch (error) {
+	fixedThrew = error instanceof TypeError;
+}
+const changedKinds = kindsOf();
+delete Circle[keys.kind];
+Square[keys.kind] = "square";
+check(
+	"static symbol fields answer for the class that has them",
+	same(firstKinds, Array(3).fill("figure,circle,figure,fixed,read computed,")) &&
+		changedKinds === "changed,circle,changed,fixed,read computed," &&
+		fixedThrew &&
+		kindsOf() === "changed,changed,square,fixed,read computed," &&
+		Circle[s2]() === "method of a figure",
+);
+check(
+	"static symbols come after the names of a class and keep their attributes",
+	same(Reflect.ownKeys(Figure).slice(-3), ["label", s2, keys.kind]) &&
+		same(Object.keys(Figure), ["label"]) &&
+		Object.getOwnPropertyDescriptor(Figure, keys.kind).enumerable &&
+		!Object.getOwnPropertyDescriptor(Figure, s2).enumerable &&
+		same(Object.getOwnPropertySymbols(Circle), []),
+);
+
 class Holder {
 	#hidden = 1;
 	constructor() {
