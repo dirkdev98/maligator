@@ -168,6 +168,24 @@ static bool growing_preserves_fields(MalVm *vm, u32 mode) {
     return ok;
 }
 
+/** Such as a property descriptor, which most programs drop right away. */
+static bool runtime_objects_keep_a_few_fields_in_their_cell(MalVm *vm) {
+    MalObject *object = mal_intrinsic_new_object(vm);
+    MalValue live = mal_value_from_object(object);
+    MalRootSpan root;
+    mal_gc_root(&root, &live, 1);
+    const char *names[] = {"value", "writable", "enumerable", "configurable"};
+    for (i32 index = 0; index < 4; index++)
+        mal_object_set(object, mal_intrinsic_string_key(vm, names[index]), mal_value_from_i32(index));
+    mal_gc_collect(vm);
+    bool ok = !fields_moved_out_of_cell(object);
+    for (i32 index = 0; ok && index < 4; index++)
+        ok = mal_object_get_own(object, mal_intrinsic_string_key(vm, names[index])).desc.value ==
+            mal_value_from_i32(index);
+    mal_gc_unroot(&root);
+    return ok;
+}
+
 /** Whether the object keeps slots for names in its cell and none of them has a value. */
 static bool kept_slots_are_vacant(MalObject *object) {
     const u32 kept = mal_object_kept_slots(object);
@@ -204,7 +222,8 @@ int main(int argc, char **argv) {
     MalHostLaunchContext launch = {.argc = argc, .argv = argv};
     mal_vm_run_host_installs(vm, &launch);
     if (!numeric_field_stores(vm) || !growing_preserves_fields(vm, 0) ||
-        !growing_preserves_fields(vm, 2) || !growing_preserves_fields(vm, 3)) {
+        !growing_preserves_fields(vm, 2) || !growing_preserves_fields(vm, 3) ||
+        !runtime_objects_keep_a_few_fields_in_their_cell(vm)) {
         fputs("field-store or growth contract failed\n", stderr);
         mal_vm_free(vm);
         mal_vm_release(vm, &mal_runtime_image);

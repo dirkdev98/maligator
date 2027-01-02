@@ -1108,6 +1108,13 @@ MalValue mal_vm_create_first_construct_receiver(MalVm *vm, MalValue new_target, 
                 .closure = constructor, .function_index = constructor->function_index, .closures = closures};
     }
     MalLiteralRoom *room = &place->room;
+    if (place->closure == constructor) {
+        place->prototype = prototype;
+        if (room->slots > slots) {
+            slots = room->slots;
+            constructor->construct_slack.slots = slots;
+        }
+    }
     const u32 capacity = slots + MAL_CONSTRUCT_FIRST_MORE_SLOTS;
     MalObject *object = place->closure == constructor && room->made < MAL_LITERAL_FIRST_OBJECTS &&
             capacity <= MAL_SHAPE_ORDINARY_SLOTS

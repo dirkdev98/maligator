@@ -879,9 +879,13 @@ static MAL_RARELY_RUN void mal_object_teach_room(MalObject *object, u8 slots) {
     MalVm *vm = mal_vm_from_heap(mal_gc_current_heap());
     MalFunctionObject *constructor = nullptr;
     if (address - (uptr) vm->construct_rooms < sizeof vm->construct_rooms) {
-        constructor = mal_object_constructor(vm, object);
+        const MalConstructRoom *place = (const MalConstructRoom *) address;
         // Another constructor has the place by now.
-        if (constructor == nullptr || constructor != ((const MalConstructRoom *) address)->closure) return;
+        if (place->prototype != mal_object_prototype(object)) return;
+        // A prototype that a program made itself often doesn't name its constructor, which
+        // then learns from the room when it makes its next instance.
+        constructor = mal_object_constructor(vm, object);
+        if (constructor != place->closure) constructor = nullptr;
     }
     room->needed[ordinal] = slots;
     for (u32 i = 0; i < MAL_LITERAL_FIRST_OBJECTS; i++) {

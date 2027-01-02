@@ -87,6 +87,11 @@ describe("the instances of a class after the first", () => {
 	it.each([
 		["one of the first needed far more", "one of them large", "alike"],
 		["Reflect.construct names a derived class", "of a derived class", "of the class"],
+		[
+			"the prototype doesn't name the constructor",
+			"of a constructor that its prototype doesn't name",
+			"of a constructor",
+		],
 	] as const)("take no more memory when %s", (_, scenario, usual) => {
 		for (const mode of ["compiled", "interpreted"] as const)
 			expect(allocated(mode, scenario), mode).toBeLessThan(1.1 * allocated(mode, usual));

@@ -775,8 +775,9 @@ typedef struct MalLiteralRoom {
  */
 typedef struct MalConstructRoom {
     MalLiteralRoom room;
-    /** Only to compare with, as it may be gone. */
+    /** Only to compare with, as they may be gone. */
     const struct MalFunctionObject *closure;
+    const MalObject *prototype;
     i32 function_index;
     i32 closures;
 } MalConstructRoom;

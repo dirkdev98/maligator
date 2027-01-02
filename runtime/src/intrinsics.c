@@ -620,7 +620,9 @@ void mal_intrinsic_define_species(MalVm *vm, MalObject *constructor) {
 }
 
 MalObject *mal_intrinsic_new_object(MalVm *vm) {
-    return mal_object_new(&vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]));
+    // Its maker adds properties next, and the first one would take this room outside the cell.
+    return mal_object_new_reserved(&vm->heap,
+        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]), MAL_OBJECT_FIRST_GROWTH_SLOTS);
 }
 
 MalArrayObject *mal_intrinsic_new_array(MalVm *vm, u32 length) {
