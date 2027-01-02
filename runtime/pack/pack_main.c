@@ -338,6 +338,7 @@ static_assert(_Alignof(MalInlineCache) <= _Alignof(uint64_t), "mal_poc.h site ca
 static_assert(MAL_POC_SITE_CONSTANT_OFFSET == offsetof(MalPocSite, constant), "mal_poc.h site constant");
 static_assert(MAL_POC_SITE_KEY_OFFSET == offsetof(MalPocSite, key), "mal_poc.h site key");
 static_assert(sizeof(MalPocLiteralState) == 5 * sizeof(MalValue), "mal_poc.h literal state size");
+static_assert(sizeof(MalPocArrayState) == 6 * sizeof(MalValue), "mal_poc.h array state size");
 static_assert(sizeof(MalLiteralRoom) <= sizeof(((MalPocLiteralState *) nullptr)->room), "mal_poc.h literal room");
 static_assert(MAL_POC_EMPTY == MAL_VALUE_EMPTY, "mal_poc.h empty encoding");
 
@@ -2514,6 +2515,77 @@ MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count) {
     MalArrayObject *array = mal_array_object_new_from_values(
         &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]), values,
         (u32) count);
+    return MAL_OPERATION_RESULT(mal_value_from_array_object(array));
+}
+
+/**
+ * Each of the lessons is the last of so many arrays, so that a few unusual ones don't decide.
+ * Odd, as programs often take turns by two or four.
+ */
+#define MAL_POC_ARRAYS_PER_LESSON 5
+#define MAL_POC_ARRAY_TRIES 4
+/** What mal_array_object_new gives an array. */
+#define MAL_POC_ARRAY_LEAST_ROOM 4
+
+static u64 mal_poc_array_header(void) {
+    const MalObject object = {
+        .header = {.type = MAL_HEAP_ARRAY_OBJECT, .storage = MAL_HEAP_STORAGE_DYNAMIC},
+        .extensible = true,
+        .storage_kind = MAL_OBJECT_DEFERRED,
+    };
+    u64 header;
+    static_assert(offsetof(MalObject, shape_word) == sizeof header);
+    memcpy(&header, &object, sizeof header);
+    return header;
+}
+
+/**
+ * Gives the next arrays of a site a cell for as many elements as the longest of its lessons
+ * has, when half of those outgrew theirs and would have fitted in a larger one.
+ */
+static MAL_RARELY_RUN void mal_poc_learn_array_room(MalPocArrayState *state) {
+    u32 longer = 0, room = 0;
+    for (u32 index = 0; index < countof(state->lessons); index++) {
+        const MalArrayObject *array = state->lessons[index];
+        if (array->capacity <= array->inline_capacity || array->capacity > MAL_ARRAY_FIRST_RAW_CAPACITY ||
+            array->dense_count > MAL_ARRAY_INLINE_CAPACITY_MAX) continue;
+        longer++;
+        if (array->dense_count > room) room = array->dense_count;
+    }
+    // An outgrown array this short has lost elements since, such as a stack.
+    room = room <= MAL_POC_ARRAY_LEAST_ROOM ? MAL_ARRAY_INLINE_CAPACITY_MAX : (room + 1) & ~1u;
+    // The room that every array gets may not take more than the vectors that it saves.
+    const u32 saved = longer * MAL_ARRAY_FIRST_RAW_CAPACITY;
+    const u32 added = countof(state->lessons) * (room - MAL_POC_ARRAY_LEAST_ROOM);
+    if (2 * longer >= countof(state->lessons) && saved >= added) state->room = (u8) room;
+    else state->header = mal_poc_array_header();
+}
+
+static void mal_poc_teach_array_room(MalVm *vm, MalPocArrayState *state, const MalArrayObject *array) {
+    if (state->epoch != vm->heap.epoch) {
+        state->epoch = vm->heap.epoch;
+        // A site that makes few arrays between collections doesn't gain from knowing more.
+        if (state->made != 0 && ++state->tries == MAL_POC_ARRAY_TRIES) {
+            state->header = mal_poc_array_header();
+            return;
+        }
+        state->made = 0;
+    }
+    const u32 made = ++state->made, lesson = made / MAL_POC_ARRAYS_PER_LESSON;
+    if (made % MAL_POC_ARRAYS_PER_LESSON != 0) return;
+    if (lesson <= countof(state->lessons)) state->lessons[lesson - 1] = array;
+    else mal_poc_learn_array_room(state);
+}
+
+MalValue mal_poc_empty_array(MalVm *vm, MalPocArrayState *state) {
+    MAL_POC_HELPER_SCOPE(vm, emptyArray);
+    mal_poc_stress_effect(vm);
+    MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]);
+    if (state->room != 0)
+        return MAL_OPERATION_RESULT(mal_value_from_array_object(
+            mal_array_object_new_reserved(&vm->heap, prototype, state->room)));
+    MalArrayObject *array = mal_array_object_new(&vm->heap, prototype);
+    if (state->header == 0) mal_poc_teach_array_room(vm, state, array);
     return MAL_OPERATION_RESULT(mal_value_from_array_object(array));
 }
 

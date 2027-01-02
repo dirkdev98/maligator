@@ -55,6 +55,7 @@ export const HELPERS = {
 	captures: "_mal_poc_captures_new",
 	captureStore: "_mal_poc_captures_store",
 	array: "_mal_poc_array_new",
+	emptyArray: "_mal_poc_empty_array",
 	arrayAppend: "_mal_poc_array_append",
 	arrayReserve: "_mal_poc_array_reserve",
 	arrayFrom: "_mal_poc_array_from",
@@ -1385,6 +1386,8 @@ export const LITERAL_ROOM_SLOTS_OFFSET = 17;
 export const LITERAL_ROOMY_HEADER_OFFSET = 24;
 export const LITERAL_ROOMY_CURSOR_OFFSET = 32;
 export const LITERAL_ROOMY_SIZE_OFFSET = 36;
+/** `MalPocArrayState`: the first word of an array that its site makes, then what it learned. */
+export const ARRAY_STATE_SIZE = 48;
 /** `MalPocClosureState`: the constant words of every closure that a site makes. */
 export const CLOSURE_STATE_SIZE = 40;
 /** `MalPocLiteralEntry`: a name, then the definition kind and the slot. */

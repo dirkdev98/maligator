@@ -820,6 +820,22 @@ typedef struct MalPocLiteralState {
     MalValue keys[];
 } MalPocLiteralState;
 
+/* Per-isolate state for an array literal without elements. */
+typedef struct MalPocArrayState {
+    /* The first word of an array with the least room, without its mark. Zero until the first
+     * arrays got no longer than that, and for good when they did. */
+    uint64_t header;
+    /* How many arrays the site has made while it learns, and how often it started over. */
+    uint8_t made;
+    uint8_t tries;
+    /* The room that its first arrays turned out to need, if more than the least. */
+    uint8_t room;
+    /* Of the heap, when it made the lessons. Later their cells may hold something else. */
+    uint32_t epoch;
+    /* Arrays whose lengths tell what the next ones need. */
+    const void *lessons[4];
+} MalPocArrayState;
+
 /* The same for a literal that starts with a spread: what it made of the last source that it
  * learned from. */
 typedef struct MalPocCopyState {
@@ -1404,6 +1420,8 @@ MalValue mal_poc_closure_new(
 const MalPocDefinition *mal_poc_callee_definition(MalVm *vm, MalValue callee);
 /** An array literal of `count` values. */
 MalValue mal_poc_array_new(MalVm *vm, const MalValue *values, int32_t count);
+/* One without elements, at a site that learns how much room its arrays need. */
+MalValue mal_poc_empty_array(MalVm *vm, MalPocArrayState *state);
 MalValue mal_poc_array_reserve(MalVm *vm, MalValue count);
 MalValue mal_poc_array_append(MalVm *vm, MalValue array, MalValue value);
 MalValue mal_poc_array_append_in_runtime(MalVm *vm, MalValue array, MalValue value);

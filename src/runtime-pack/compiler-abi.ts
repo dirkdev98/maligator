@@ -317,6 +317,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	LITERAL_ROOMY_CURSOR_OFFSET: "offsetof(MalPocLiteralState, roomy_cursor)",
 	LITERAL_ROOMY_SIZE_OFFSET: "offsetof(MalPocLiteralState, roomy_size)",
 	LITERAL_ENTRY_SIZE: "sizeof(MalPocLiteralEntry)",
+	ARRAY_STATE_SIZE: "sizeof(MalPocArrayState)",
 	CLOSURE_STATE_SIZE: "sizeof(MalPocClosureState)",
 	SITE_SIZE: "sizeof(MalPocSite)",
 	PRIVATE_NAME_FLAG: "MAL_POC_PRIVATE_NAME_FLAG",

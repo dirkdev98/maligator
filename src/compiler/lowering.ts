@@ -11676,7 +11676,13 @@ function encode<Relocation>(
 		});
 	};
 	const emitArray = (index: number, start: number, count: number) => {
+		const state = sites.state.get(index);
 		const call = () => {
+			if (state !== undefined) {
+				callHelper(HELPERS.emptyArray, (to) => stateAddress(to, state));
+				helperResult();
+				return;
+			}
 			storeArguments(start, count);
 			asm.constant32(ARG2, count);
 			callHelper(HELPERS.array, (to) => asm.frameAddress(to, vectorBase));
@@ -11693,12 +11699,18 @@ function encode<Relocation>(
 			references ||= mayBeHeap(ir.operands[start + entry]!);
 		const miss = asm.label();
 		const done = asm.label();
+		// Until the site knows that its arrays need no more room.
+		if (state !== undefined) {
+			stateAddress(LOADED, state);
+			asm.load64(T0, LOADED, 0);
+			asm.branchZero64(T0, true, miss);
+		}
 		// An old Array with a young element has to be remembered.
 		takeCell(bytes, miss, references);
 		const header =
 			(BigInt(OBJECT_EXTENSIBLE_FLAG | OBJECT_EXTERNAL_STORAGE) << 32n) |
 			BigInt(heapType.array);
-		asm.constant64(T0, header);
+		if (state === undefined) asm.constant64(T0, header);
 		asm.add64(WORD, WORD, T0);
 		asm.load64(T0, heapAddress, heapWord(vm.shapeRoot));
 		loadPrototype(LOADED, "arrayPrototype");

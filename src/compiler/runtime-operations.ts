@@ -1902,6 +1902,7 @@ const STANDALONE_HELPERS: Partial<Record<Exclude<HelperRole, "toString">, Operat
 		closure: row(Type.object, ALLOCATES, uses([K]), { fresh: true }),
 		captures: row(Type.object, ALLOCATES, uses(), { fresh: true }),
 		array: row(Type.object, ALLOCATES, uses([], [K]), { fresh: true }),
+		emptyArray: row(Type.object, ALLOCATES, uses(), { fresh: true }),
 		destructure: row(Type.undefined, LOOKUP, uses([COERCED]), POLLING_LOOKUP),
 		destructureSkipping: row(Type.undefined, LOOKUP, uses([COERCED]), POLLING_LOOKUP),
 		global: row(ANY, LOOKUP, uses(), POLLING_LOOKUP),

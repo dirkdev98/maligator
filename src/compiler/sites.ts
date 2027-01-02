@@ -1,4 +1,5 @@
 import {
+	ARRAY_STATE_SIZE,
 	CLOSURE_STATE_SIZE,
 	COPY_STATE_SIZE,
 	KEY_SIZE,
@@ -486,6 +487,7 @@ export function layoutSites(
 	const objects: Array<number> = [];
 	const assigns: Array<number> = [];
 	const closures: Array<number> = [];
+	const emptyArrays: Array<number> = [];
 	const creates: Array<number> = [];
 	const keeping: Array<number> = [];
 	const texts: Array<number> = [];
@@ -571,6 +573,9 @@ export function layoutSites(
 			case Op.Closure:
 				if (once?.[index] !== 1) closures.push(index);
 				break;
+			case Op.Array:
+				if (ir.c[index] === 0 && once?.[index] !== 1) emptyArrays.push(index);
+				break;
 			case Op.String:
 				if (!cellNames.has(index)) texts.push(index);
 				break;
@@ -629,6 +634,10 @@ export function layoutSites(
 	for (const index of closures) {
 		state.set(index, keyBase + keyCount * KEY_SIZE);
 		keyCount += CLOSURE_STATE_SIZE / KEY_SIZE;
+	}
+	for (const index of emptyArrays) {
+		state.set(index, keyBase + keyCount * KEY_SIZE);
+		keyCount += ARRAY_STATE_SIZE / KEY_SIZE;
 	}
 	for (const index of creates) state.set(index, keyBase + keyCount++ * KEY_SIZE);
 	const turns = new Map<number, number>();
