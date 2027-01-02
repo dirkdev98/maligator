@@ -75,6 +75,21 @@ for (let round = 1; round < 40; round++) {
 	same("static", Derived.names, "base");
 }
 
+// A site that turns to the name of a value that was replaced before.
+const readStatic = (constructor, name) => constructor[name];
+for (let round = 0; round < 10; round++) {
+	for (const name of ["names", "count"]) {
+		for (const value of [round, -1]) {
+			Base.count = value;
+			same(
+				"static by name",
+				readStatic(Derived, name),
+				name === "count" ? value : "base",
+			);
+		}
+	}
+}
+
 function Plain() {}
 Object.setPrototypeOf(class extends Plain {}, Plain);
 const first = Plain.prototype;

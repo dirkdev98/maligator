@@ -4735,6 +4735,11 @@ bool mal_vm_property_cache_names_other(const void *cache, MalValue key) {
          !mal_string_equals(mal_value_to_string(ic->key), mal_value_to_string(key)));
 }
 
+/** Whether the address of `key` is that of its name for as long as the VM lives. */
+bool mal_vm_property_cache_keeps_name(MalValue key) {
+    return mal_ic_key_is_stable(key);
+}
+
 /**
  * Attach this stable VM-owned site to every object whose mutation can invalidate
  * the resolved chain. Hits then need only the receiver's exact first-prototype
@@ -4770,9 +4775,9 @@ static bool mal_ic_record_local_prototype_chain(
         ic->proto_object[0] == mal_object_prototype(receiver) &&
         holder == nullptr;
     mal_ic_close_answer(ic);
-    if (!same_positive_chain && !same_missing_chain &&
-        !mal_object_register_prototype_cache(
-            receiver, holder, ic, include_receiver)) {
+    if (same_positive_chain || same_missing_chain) {
+        mal_object_note_prototype_cache_renamed();
+    } else if (!mal_object_register_prototype_cache(receiver, holder, ic, include_receiver)) {
         return false;
     }
     ic->proto_object[0] = mal_object_prototype(receiver);
@@ -4880,10 +4885,9 @@ MAL_RARELY_RUN bool mal_ic_record_transition(
         ic->poly_shape[0] == child && mal_ic_extend_transition(object, ic)) return true;
     if (mal_object_prototype(object) == nullptr) {
         mal_ic_detach_prototype_cache(ic);
-    } else if (!(mal_ic_adds_field(ic) && ic->poly_count == 0 &&
-                 ic->obj == mal_object_prototype(object)) &&
-               !mal_object_register_prototype_cache(
-                   object, nullptr, ic, false)) {
+    } else if (mal_ic_adds_field(ic) && ic->poly_count == 0 && ic->obj == mal_object_prototype(object)) {
+        mal_object_note_prototype_cache_renamed();
+    } else if (!mal_object_register_prototype_cache(object, nullptr, ic, false)) {
         mal_vm_property_cache_invalidate(ic);
         return false;
     }

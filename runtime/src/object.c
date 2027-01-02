@@ -40,9 +40,12 @@ static _Thread_local MalPrototypeCacheDependency **g_prototype_cache_dependencie
 static _Thread_local MalPrototypeCacheDependency *g_prototype_dependency_free = nullptr;
 static _Thread_local MalPrototypeCacheDependencyBlock *g_prototype_dependency_blocks = nullptr;
 static _Thread_local usize g_prototype_dependency_active = 0;
+/** Counts what can give an object a dependent for a name that it had none for. */
+static _Thread_local u64 g_prototype_dependency_names = 0;
 
 void mal_vm_property_cache_invalidate(void *cache);
 bool mal_vm_property_cache_names_other(const void *cache, MalValue key);
+bool mal_vm_property_cache_keeps_name(MalValue key);
 
 static usize mal_prototype_dependency_hash(const void *pointer) {
     // A guard is in the bucket of the row that begins with it.
@@ -118,6 +121,7 @@ static void mal_prototype_dependency_link(
 ) {
     usize object_bucket = mal_prototype_dependency_hash(object);
     usize cache_bucket = mal_prototype_dependency_hash(cache);
+    g_prototype_dependency_names++;
     dependency->object = object;
     dependency->cache = cache;
     dependency->object_next = g_prototype_object_dependencies[object_bucket];
@@ -229,8 +233,26 @@ void mal_object_note_observed_overwrite(MalObject *object, MalValue key) {
         mal_object_note_observed_mutation(object);
         return;
     }
-    mal_object_invalidate_dependents(object, key);
+    // A counter on a prototype changes over and over while hundreds of sites can depend on that
+    // object, none of them for this name. An address proves a name only if nothing else can get it.
+    static _Thread_local struct {
+        const MalObject *object;
+        MalValue key;
+        u64 names;
+    } settled[8];
+    const usize row = (((uptr) object ^ (uptr) key) >> 4) % countof(settled);
+    if (settled[row].object != object || settled[row].key != key ||
+        settled[row].names != g_prototype_dependency_names) {
+        mal_object_invalidate_dependents(object, key);
+        settled[row].object = mal_vm_property_cache_keeps_name(key) ? object : nullptr;
+        settled[row].key = key;
+        settled[row].names = g_prototype_dependency_names;
+    }
     mal_object_bump_prototype_chain_epoch();
+}
+
+void mal_object_note_prototype_cache_renamed(void) {
+    g_prototype_dependency_names++;
 }
 
 // Links every object from `first` through `holder`, or the whole chain without a holder.

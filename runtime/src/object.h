@@ -659,6 +659,8 @@ void mal_object_watch_prototypes(MalObject *object, MalValue *guard);
 void mal_object_unwatch_own_data(MalValue *guard);
 
 void mal_object_unregister_prototype_cache(void *cache);
+/** A registered cache can speak for another name from now on. */
+void mal_object_note_prototype_cache_renamed(void);
 /** Tells everything that depends on an observed object that it changes, or is gone. */
 void mal_object_note_observed_mutation(MalObject *object);
 /**
