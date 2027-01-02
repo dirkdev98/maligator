@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { resolveBuildConfig } from "../../src/build-config.ts";
 import {
 	buildBackendPairFromOneProgramImage,
+	buildNativeBinary,
 	runToStdout,
 	STRESS_ENV,
 } from "../../src/test-harness.ts";
@@ -43,4 +44,18 @@ beforeAll(() => {
 it.each(Object.entries(expected))("%s", (behavior, result) => {
 	for (const { name, results } of outputs)
 		expect(results[behavior], name).toEqual(result);
+});
+
+it("validates inherited reads across prototype mutations and realms", () => {
+	const fixture = "tests/local/inherited-data-receivers.mjs";
+	const binary = buildNativeBinary({
+		fixture,
+		name: "inherited-data-receivers",
+		outDir,
+		nativeStackRoots: "precise",
+		config: resolveBuildConfig({
+			engine: { primordials: "locked", realms: true, eval: true },
+		}),
+	});
+	expect(runToStdout(binary, { env: STRESS_ENV })).toBe(nodeReferenceOutput([fixture]));
 });

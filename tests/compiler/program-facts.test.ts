@@ -75,6 +75,28 @@ describe("program facts", () => {
 		expect(familiesNeedingFacts).toBeGreaterThan(0);
 	});
 
+	test.each([false, true])(
+		"passes prototype data hints to emission with mutable primordials %s",
+		(mutablePrimordials) => {
+			const { outline } = analyzeModule(
+				"reader.js",
+				"entry",
+				`export function make() {
+					class Meter { constructor() { this.shared = 3; } }
+					Object.defineProperty(Meter.prototype, "marker", { value: 1 });
+					Object.defineProperty(Meter.prototype, "live", { get() { return 2; } });
+					Object.defineProperty(Meter.prototype, "shared", { value: 4, writable: true });
+					return function read(input) { return [input.marker, input.live, input.shared]; };
+				}`,
+				{ mutablePrimordials },
+			);
+			const reader = outline.families.find(({ name }) => name === "make/read")!;
+			expect(familyInputs(outline, reader, true)?.inputs.inheritedReads).toEqual([
+				"marker",
+			]);
+		},
+	);
+
 	test("a constant reaches its reader as a value folded across modules, with the binding it came from", () => {
 		const program = solve({
 			"main.js": `import { scale } from "./mid.js"\nconsole.log(scale)\n`,

@@ -1,5 +1,5 @@
 import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
-import { BUILTINS, builtinIdentity, GLOBAL_FUNCTIONS } from "./builtins.ts";
+import { BUILTINS, builtinIdentity, GLOBAL_FUNCTIONS, recordFields } from "./builtins.ts";
 import { familyBytes, FRAME_BYTES, MOVE_BYTES, operationBytes } from "./code-size.ts";
 import type { ContractOrigins, ContractTargets } from "./contracts.ts";
 import {
@@ -404,6 +404,8 @@ export interface FamilyCalls {
 	readonly views?: FamilyViews;
 	/** The fields of the objects it makes and of those it gets. */
 	readonly layouts?: FamilyLayouts;
+	/** Named reads that most likely find their data on an ordinary prototype. */
+	readonly inheritedReads?: ReadonlyArray<string>;
 	/** Its body, when a caller can gain by a copy of it. */
 	readonly copy?: CopyableBody;
 	/** The same for a caller that makes a function which the body calls, as `runs` has it. */
@@ -644,6 +646,13 @@ export function describeCalls(
 		for (const request of requests) requested.push(request);
 		for (const request of callbacks) requested.push(request);
 	}
+	const inherited = reader.inheritedData(described.values());
+	if (inherited.size > 0) {
+		for (const body of reader.bodies) {
+			const names = [...inherited].filter((name) => body.ir.names.includes(name));
+			if (names.length > 0) described.get(body.name)!.calls.inheritedReads = names;
+		}
+	}
 	const definitions = reader.definitions(requested);
 	const [first] = described.values();
 	if (definitions !== undefined && first !== undefined)
@@ -669,6 +678,7 @@ const Runtime = {
 	constructSpread: runtime("constructSpread"),
 	copyContext: runtime("copyContext"),
 	defineField: runtime("defineField"),
+	definePropertyFields: runtime("definePropertyFields"),
 	defineMethod: runtime("defineMethod"),
 	defineGetter: runtime("defineGetter"),
 	defineSetter: runtime("defineSetter"),
@@ -687,6 +697,10 @@ const Runtime = {
 	superConstructSpread: runtime("superConstructSpread"),
 	superGet: runtime("superGet"),
 } as const;
+
+const DESCRIPTOR = BUILTINS.find(
+	({ record }) => record?.operation === "definePropertyFields",
+)!.record!;
 
 /** The operations `#file` handles. The scan over all others stays small, so V8 compiles it once. */
 const FILED = new Uint8Array(LAST_OP + 1);
@@ -875,6 +889,8 @@ class CallOrigins {
 	/** Those of classes. */
 	readonly #classGetters: Array<Store & { readonly name: string }> = [];
 	readonly #classMethods: Array<Store> = [];
+	readonly #prototypeData = new Set<string>();
+	readonly #ownDescriptorData = new Set<string>();
 	/** The names that a class has a setter for. */
 	readonly #setters = new Set<string>();
 	/** Per function that a class has as a method or an accessor: the object it is stored on. */
@@ -1028,10 +1044,11 @@ class CallOrigins {
 				break;
 			case Op.GetNamed:
 			case Op.Global: {
+				const name = ir.names[op === Op.GetNamed ? ir.b[index]! : ir.a[index]!]!;
 				const path =
 					op === Op.GetNamed
-						? builtinMemberPath(ir, ir.a[index]!, ir.names[ir.b[index]!]!)
-						: `${GLOBAL_FUNCTIONS}.${ir.names[ir.a[index]!]!}`;
+						? builtinMemberPath(ir, ir.a[index]!, name)
+						: `${GLOBAL_FUNCTIONS}.${name}`;
 				if (path !== undefined && builtinIdentity(path) !== undefined)
 					(body.builtins ??= new Map()).set(index, path);
 				break;
@@ -1077,6 +1094,14 @@ class CallOrigins {
 						this.#override(body, first, second, third);
 						if (ir.a[index] === Runtime.defineMethod)
 							this.#classMethods.push({ body, object: first, value: third });
+						break;
+					}
+					case Runtime.definePropertyFields: {
+						const name = stringAt(ir, second);
+						if (name === undefined) break;
+						const recipe = numberAt(ir, third);
+						if (recordFields(DESCRIPTOR, recipe < 0 ? ~recipe : recipe).includes("value"))
+							this.#fileDescriptorData(ir, first, name);
 						break;
 					}
 					case Runtime.defineGetter: {
@@ -1126,7 +1151,10 @@ class CallOrigins {
 		}
 	}
 
-	/** Transpilers pass on the export of another module by a getter on their own `exports`. */
+	/**
+	 * Transpilers pass on the export of another module by a getter on their own `exports`.
+	 * An explicit data descriptor also tells which guard a read should try first.
+	 */
 	#fileDefined(body: Body, call: number): void {
 		const { ir } = body;
 		const method = ir.a[call]!;
@@ -1142,7 +1170,10 @@ class CallOrigins {
 		const name = stringAt(ir, key!);
 		if (name === undefined || ir.op[descriptor!] !== Op.Object) return;
 		const first = ir.b[descriptor!]!;
-		ir.literals[ir.a[descriptor!]!]!.forEach(({ kind, name: part }, entry) => {
+		const fields = ir.literals[ir.a[descriptor!]!]!;
+		if (fields.some(({ kind, name }) => kind === "data" && name === "value"))
+			this.#fileDescriptorData(ir, object!, name);
+		fields.forEach(({ kind, name: part }, entry) => {
 			if (kind === "data" && part === "get")
 				this.#getters.push({
 					body,
@@ -1151,6 +1182,39 @@ class CallOrigins {
 					value: ir.operands[first + entry]!,
 				});
 		});
+	}
+
+	#fileDescriptorData(ir: FamilyIr, object: number, name: string): void {
+		(isPrototypeRead(ir, object) ? this.#prototypeData : this.#ownDescriptorData).add(
+			name,
+		);
+	}
+
+	/** Prefer inherited reads only when the declaration shows no own field with the same name. */
+	inheritedData(described: Iterable<Description>): ReadonlySet<string> {
+		const names = this.#prototypeData;
+		if (names.size === 0) return names;
+		for (const name of names) {
+			if (
+				this.#ownDescriptorData.has(name) ||
+				this.#stores
+					.get(name)
+					?.some(({ body, object }) => !isPrototypeRead(body.ir, object))
+			)
+				names.delete(name);
+		}
+		for (const {
+			calls: { layouts },
+		} of described) {
+			if (names.size === 0) break;
+			for (const added of layouts?.adds ?? [])
+				if (typeof added === "string") names.delete(added);
+			for (const [, fields] of layouts?.literals ?? [])
+				for (const name of fields) names.delete(name);
+			for (const fields of layouts?.copies ?? [])
+				for (const name of fields) names.delete(name);
+		}
+		return names;
 	}
 
 	/** The origin of an object literal, which names its place in the family. */
@@ -2190,6 +2254,10 @@ function builtinMemberPath(
 	if (ir.op[owner] !== Op.Global) return undefined;
 	const path = `${ir.names[ir.a[owner]!]!}${prototype ? ".prototype" : ""}.${name}`;
 	return builtinIdentity(path) === undefined ? undefined : path;
+}
+
+function isPrototypeRead(ir: FamilyIr, value: number): boolean {
+	return ir.op[value] === Op.GetNamed && ir.names[ir.b[value]!] === "prototype";
 }
 
 function stringAt(ir: FamilyIr, value: number): string | undefined {

@@ -444,6 +444,7 @@ import type { BufferIntegerRead, DataViewAccess } from "./views.ts";
  */
 
 interface CodegenInputs {
+	readonly inheritedReads?: ReadonlyArray<string> | undefined;
 	readonly direct?: DirectEntry;
 	/** The family's own definition row, whose function index finds its state. */
 	readonly row: string;
@@ -14678,7 +14679,14 @@ function encode<Relocation>(
 					});
 				} else {
 					open();
-					loadOwnField(miss);
+					if (op === Op.GetNamed && inputs.inheritedReads?.includes(name)) {
+						const own = asm.label();
+						inheritedResult(index, stateOffset, own, undefined, cell);
+						laterAt(own, () => {
+							loadOwnField(miss);
+							asm.jump(done);
+						});
+					} else loadOwnField(miss);
 					leavesOpen = !argumentsIn.of.has(receiver);
 				}
 				if (!fused) asm.bind(done);

@@ -1867,6 +1867,7 @@ export interface FamilyInputs {
 	>;
 	/** Where the objects that it gets most likely have their fields. */
 	readonly layouts?: ReadonlyArray<ExpectedLayout>;
+	readonly inheritedReads?: ReadonlyArray<string>;
 	/**
 	 * What the solver of the whole program says about its operations and those of the bodies it
 	 * can copy. Left out by a build that solves nothing, which reads as unknown.
@@ -2091,6 +2092,7 @@ export function familyInputs(
 		solved === undefined ? undefined : new Resolver(callScope),
 	);
 	const layouts = module.layoutsOf(described);
+	const inheritedReads = described.calls?.inheritedReads;
 	const placements = module.placementsOf(described.name);
 	const aliases =
 		summary.name === MODULE_BODY ? (solved?.aliasesOf?.(outline.id) ?? []) : [];
@@ -2124,6 +2126,7 @@ export function familyInputs(
 		...(viewCallbacks === undefined ? {} : { preparedViewCallbacks: viewCallbacks }),
 		...(!initializerCallbackRevisions?.length ? {} : { initializerCallbackRevisions }),
 		...(layouts.length === 0 ? {} : { layouts }),
+		...(inheritedReads === undefined ? {} : { inheritedReads }),
 		...(placements === undefined ? {} : { placements }),
 		...(summary.importMeta && scope?.importMeta
 			? { importMeta: scope.importMeta(outline) }
