@@ -9,6 +9,7 @@ const GET_ITERATOR = runtime("getIterator");
 const ENTRIES_ITERATOR = runtime("entriesIterator");
 const ITERATOR_STEP = runtime("iteratorStep");
 const ITERATED_CALL = runtime("iteratedCall");
+const FOR_IN_KEYS = runtime("forInKeys");
 const HAS_PROPERTY = runtime("hasProperty");
 const HAS_OWN_PROPERTY = builtinIndex("Object.prototype.hasOwnProperty");
 const ENUMERATED_TEST = runtime("enumeratedTest");
@@ -48,6 +49,15 @@ function directlyEnumerated(ir: FamilyIr, key: number): number | undefined {
 	return undefined;
 }
 
+/** The ordinal of a name read from the compiler's internal for-in snapshot. */
+function forInOrdinal(ir: FamilyIr, key: number): number | undefined {
+	const { a, b, op } = ir;
+	if (op[key] === Op.PropertyKey) key = b[key]!;
+	if (op[key] !== Op.GetElement) return undefined;
+	const snapshot = a[key]!;
+	return op[snapshot] === Op.Runtime && a[snapshot] === FOR_IN_KEYS ? b[key] : undefined;
+}
+
 /** An ordinary enumeration iterator already holds an index into its private snapshot. */
 function enumerationCursor(ir: FamilyIr, key: number): number | undefined {
 	const { a, b, constants, op, operands } = ir;
@@ -66,10 +76,12 @@ function enumerationCursor(ir: FamilyIr, key: number): number | undefined {
 }
 
 /** Pairs the name with an ordinal after body placement, so copied parameters are ordinary SSA uses. */
-export function keepEnumerationPositions(ir: FamilyIr): FamilyIr {
+export function keepEnumerationPositions(ir: FamilyIr, fromForIn = false): FamilyIr {
 	if (lacksFamilyFlag(ir, FamilyFlag.elementReads)) return ir;
 	const { a, b, c, op, names, operands } = ir;
-	if (
+	if (fromForIn) {
+		if (lacksFamilyFlag(ir, FamilyFlag.runtime) || !a.includes(FOR_IN_KEYS)) return ir;
+	} else if (
 		!names.includes("keys") &&
 		!names.includes("entries") &&
 		!names.includes("ownKeys") &&
@@ -130,9 +142,24 @@ export function keepEnumerationPositions(ir: FamilyIr): FamilyIr {
 				? operands[start + 1]!
 				: a[index]!;
 		const key = own ? operands[start + 1]! : inherited ? operands[start]! : b[index]!;
-		const position = positionOf(key, 8);
+		let forIn =
+			fromForIn && (code === Op.GetElement || inherited)
+				? forInOrdinal(ir, key)
+				: undefined;
+		if (forIn !== undefined && inherited) {
+			// A separate lookup table used only for membership has its own key order.
+			const { userStart, users } = analyze().uses;
+			const reads = users.subarray(userStart[key], userStart[key + 1]);
+			if (
+				!reads.some(
+					(read) => op[read] === Op.GetElement && a[read] === receiver && b[read] === key,
+				)
+			)
+				forIn = undefined;
+		}
+		const position = fromForIn ? forIn : positionOf(key, 8);
 		const cursor =
-			position === undefined && code === Op.GetElement
+			!fromForIn && position === undefined && code === Op.GetElement
 				? enumerationCursor(ir, key)
 				: undefined;
 		if (position === undefined && cursor === undefined) continue;
@@ -150,8 +177,12 @@ export function keepEnumerationPositions(ir: FamilyIr): FamilyIr {
 			if (store) passed.push(c[index]!);
 			passed.push(flag);
 			operation = store ? ENUMERATED_WRITE : ENUMERATED_TEST;
-		} else if (cursor !== undefined) {
-			const cursorMode = writer!.operation(Op.Boolean, ir.position[index]!, 1);
+		} else if (cursor !== undefined || forIn !== undefined) {
+			const cursorMode = writer!.operation(
+				Op.Boolean,
+				ir.position[index]!,
+				Number(cursor !== undefined),
+			);
 			const body = graph.blocks[analyze().blockOf[index]!]!;
 			body.splice(body.indexOf(index), 0, cursorMode);
 			passed.push(cursorMode);

@@ -12787,15 +12787,19 @@ function encode<Relocation>(
 				}
 				if (name === "enumeratedRead" || name === "enumeratedTest") {
 					const reads = name === "enumeratedRead";
-					if (reads && c === 4 && ir.op[ir.operands[b + 3]!] === Op.Boolean) {
+					const mode = reads && c === 4 ? ir.operands[b + 3]! : -1;
+					const fixedMode = ir.op[mode] === Op.Boolean;
+					if (fixedMode && ir.a[mode] === 1) {
 						callRuntime(index, a, b, c);
 						return;
 					}
-					const miss = asm.label();
+					// A for-in snapshot already supplies its ordinal, so a failed shape hint can use the keyed read.
+					const ordinalOnly = fixedMode && ir.a[mode] === 0;
 					const done = asm.label();
-					const generic = reads ? asm.label() : miss;
+					const generic = asm.label();
+					const miss = reads && !ordinalOnly ? asm.label() : generic;
 					const object = ir.operands[b]!;
-					if (reads) {
+					if (reads && !ordinalOnly) {
 						const { row, at } = siteRow(
 							sites.state.get(index)! + SITE_OWN_SHAPE_OFFSET,
 							4,
@@ -12825,10 +12829,12 @@ function encode<Relocation>(
 					} else asm.constant64(LOADED, Value.true);
 					resultBoxed(index, LOADED);
 					asm.bind(done);
-					laterAt(miss, () => {
-						callRuntime(index, a, b, c);
-						asm.jump(done);
-					});
+					if (!ordinalOnly) {
+						laterAt(miss, () => {
+							callRuntime(index, a, b, c);
+							asm.jump(done);
+						});
+					}
 					if (reads)
 						laterAt(generic, () => {
 							readInto(ARG2, ir.operands[b + 1]!);

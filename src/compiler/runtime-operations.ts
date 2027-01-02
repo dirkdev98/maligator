@@ -1626,7 +1626,7 @@ const OPERATIONS = [
 					"getElement",
 					row(ANY, LOOKUP, uses([EXPOSED | A, COERCED | A]), { polls: true }),
 				),
-				when: "the site has exhausted its ordinal misses",
+				when: "the for-in shape hint misses or the site has exhausted its ordinal misses",
 				engine: "native",
 			},
 		],

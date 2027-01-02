@@ -557,6 +557,8 @@ function planPreparedFamily(
 		source.initializerBodies,
 	);
 	if (prepared !== undefined) ir = prepared.ir;
+	else if (ir.name !== COMMONJS_WRAPPER && ir.name !== MODULE_BODY)
+		ir = keepEnumerationPositions(ir, true);
 	if (!keepLoops) ir = combineByteRuns(guessRepeatedAsks(takeEntryValues(ir)));
 	if (ir !== verified) {
 		FamilyAnalysis.verify(ir);

@@ -7188,13 +7188,25 @@ MalValue mal_for_in_keys(MalVm *vm, MalValue source) {
         mal_object_overflow(mal_value_to_object(source)) == nullptr;
     if (shaped) {
         MalObject *object = mal_value_to_object(source);
+        MalShape *shape = mal_object_shape(object);
+        MalArrayObject *own = shape->for_in_keys;
+        if (own != nullptr) {
+            const MalObject *prototype = mal_object_prototype(object);
+            // Null and the locked intrinsic Object prototype contribute no enumerable names.
+            if (prototype == nullptr
+#if MAL_PRIMORDIALS_LOCKED
+                || (mal_vm_is_intrinsic(vm, prototype, MAL_INTRINSIC_OBJECT_PROTOTYPE) &&
+                    mal_object_is_locked_primordial(prototype))
+#endif
+            ) return mal_value_from_array_object(own);
+        }
         if (vm->for_in_lists != nullptr) {
             bool held;
             const MalForInList *row = mal_for_in_list_of(vm, object, &held);
             if (held) return mal_value_from_array_object(row->keys);
         }
         if (mal_for_in_own_keys_suffice(&vm->heap, object)) {
-            MalArrayObject *keys = mal_vm_shape_key_list(vm, mal_object_shape(object));
+            MalArrayObject *keys = mal_vm_shape_key_list(vm, shape);
             mal_for_in_remember(vm, object, keys);
             return mal_value_from_array_object(keys);
         }
