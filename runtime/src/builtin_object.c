@@ -1557,7 +1557,8 @@ static MalValue mal_builtin_object_keys(MalVm *vm, MalValue this_value, const Ma
     if (mal_value_is_heap_type(target, MAL_HEAP_OBJECT)) {
         const MalObject *object = mal_value_to_object(target);
         MalShape *shape = mal_object_shape(object);
-        if (shape->inline_count > 0 && !mal_object_has_public_overflow(object)) {
+        if (!mal_object_has_public_overflow(object)) {
+            if (shape->inline_count == 0) return mal_value_from_array_object(mal_intrinsic_new_array(vm, 0));
             if (shape->for_in_keys != nullptr || mal_shape_lists_keys_again(shape)) {
                 const MalArrayObject *keys = mal_vm_shape_key_list(vm, shape);
                 return mal_value_from_array_object(mal_array_object_new_from_values(
@@ -2478,6 +2479,8 @@ static MalValue mal_builtin_object_is(MalVm *vm, MalValue this_value, const MalV
     MalValue right = mal_builtin_object_arg(args, arg_count, 1);
     return mal_value_new_boolean(mal_ops_same_value(left, right));
 }
+
+MAL_DEFINE_NATIVE_DIRECT(mal_object_direct_is, mal_builtin_object_is, 2, true)
 
 const MalNativeFunctionCallback mal_builtin_object_is_callback = mal_builtin_object_is;
 
@@ -3471,12 +3474,12 @@ static MAL_COMPILED_CALL MalValue mal_object_direct_is_frozen(MAL_NATIVE_DIRECT_
     return mal_value_new_boolean(!object->extensible && mal_builtin_object_storage_has_integrity(object, true));
 }
 
-// The names that a layout has listed before, without a name that only the object has.
+// No names at all, or those that a layout has listed before, without one that only the object has.
 static bool mal_object_keys_listed(MalValue value) {
     if (!mal_value_is_heap_type(value, MAL_HEAP_OBJECT)) return false;
     const MalObject *object = mal_value_to_object(value);
     const MalShape *shape = mal_object_shape(object);
-    return shape->inline_count > 0 && shape->for_in_keys != nullptr && !mal_object_has_public_overflow(object);
+    return (shape->inline_count == 0 || shape->for_in_keys != nullptr) && !mal_object_has_public_overflow(object);
 }
 
 MAL_DEFINE_NATIVE_LEAF(mal_object_direct_keys, 1, mal_object_keys_listed(first))
@@ -3506,7 +3509,7 @@ static MAL_COMPILED_CALL MalValue mal_object_direct_constructor(MAL_NATIVE_DIREC
     X(object_members_1_isFrozen, "isFrozen", 1, mal_builtin_object_is_frozen, mal_object_direct_is_frozen) \
     X(object_members_1_seal, "seal", 1, mal_builtin_object_seal) \
     X(object_members_1_isSealed, "isSealed", 1, mal_builtin_object_is_sealed) \
-    X(object_members_1_is, "is", 2, mal_builtin_object_is) \
+    X(object_members_1_is, "is", 2, mal_builtin_object_is, mal_object_direct_is) \
     X(object_members_1_hasOwn, "hasOwn", 2, mal_builtin_object_has_own, mal_object_direct_has_own) \
     X(object_members_1_fromEntries, "fromEntries", 1, mal_builtin_object_from_entries) \
     X(object_members_1_groupBy, "groupBy", 2, mal_builtin_object_group_by)

@@ -1500,6 +1500,7 @@ static MalValue mal_buffer_is_buffer(
     return mal_value_new_boolean(mal_value_is_typed_array_object(value) &&
                                  mal_value_to_typed_array_object(value)->is_buffer);
 }
+MAL_DEFINE_NATIVE_DIRECT(mal_buffer_direct_is_buffer, mal_buffer_is_buffer, 1, true)
 
 static MalValue mal_buffer_byte_length(
     MalVm *vm, MalValue self, const MalValue *args, i32 argc, MalValue nt, MalValue callee
@@ -2928,8 +2929,10 @@ void mal_node_buffer_ensure(MalVm *vm) {
     mal_buffer_define_method(vm, (MalObject *) constructor, "alloc", 1, mal_buffer_alloc, roots[0]);
     mal_buffer_define_method(vm, (MalObject *) constructor, "allocUnsafe", 1,
                              mal_buffer_alloc_unsafe, roots[0]);
-    mal_buffer_define_method(vm, (MalObject *) constructor, "isBuffer", 1,
-                             mal_buffer_is_buffer, roots[0]);
+    mal_intrinsic_define_data(vm, (MalObject *) constructor, "isBuffer",
+        mal_value_from_native_function_object(mal_intrinsic_direct_function(
+            vm, mal_intrinsic_ascii(vm, "isBuffer"), 1, mal_buffer_is_buffer, mal_buffer_direct_is_buffer)),
+        MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
     mal_buffer_define_regular_method(vm, (MalObject *) constructor, "isEncoding", 1,
                                     mal_buffer_is_encoding, roots[0]);
     mal_buffer_define_regular_method(vm, (MalObject *) constructor, "copyBytesFrom", 3,

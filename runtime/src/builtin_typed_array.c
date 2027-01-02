@@ -726,6 +726,7 @@ static MalValue mal_ta_get_to_string_tag(MalVm *vm, MalValue this_value, const M
     }
     return mal_value_from_string(mal_intrinsic_ascii(vm, mal_typed_array_name(mal_value_to_typed_array_object(this_value)->kind)));
 }
+MAL_DEFINE_NATIVE_DIRECT(mal_ta_direct_to_string_tag, mal_ta_get_to_string_tag, 0, true)
 
 // ---- prototype methods ---------------------------------------------------
 
@@ -3077,7 +3078,11 @@ MAL_RARELY_RUN void mal_builtin_typed_array_install(MalVm *vm) {
     mal_ta_define_getter(vm, ta_prototype, mal_intrinsic_string_key(vm, "byteLength"), "get byteLength", mal_ta_get_byte_length);
     mal_ta_define_getter(vm, ta_prototype, mal_intrinsic_string_key(vm, "byteOffset"), "get byteOffset", mal_ta_get_byte_offset);
     mal_ta_define_getter(vm, ta_prototype, mal_intrinsic_string_key(vm, "buffer"), "get buffer", mal_ta_get_buffer);
-    mal_ta_define_getter(vm, ta_prototype, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG), "get [Symbol.toStringTag]", mal_ta_get_to_string_tag);
+    MalPropertyDesc tag = mal_intrinsic_accessor_desc(
+        mal_value_from_native_function_object(mal_intrinsic_direct_function(
+            vm, mal_intrinsic_ascii(vm, "get [Symbol.toStringTag]"), 0, mal_ta_get_to_string_tag, mal_ta_direct_to_string_tag)),
+        MAL_VALUE_UNDEFINED, MAL_PROPERTY_CONFIGURABLE);
+    mal_object_define_own(ta_prototype, mal_intrinsic_symbol_key(vm, MAL_INTRINSIC_SYMBOL_TO_STRING_TAG), &tag);
 
     mal_builtin_members_define(vm, ta_prototype, MAL_BUILTIN_MEMBER_typed_array_members_1);
     MalPropertyLookup array_to_string = mal_object_get_own(

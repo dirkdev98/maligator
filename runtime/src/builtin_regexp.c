@@ -1878,6 +1878,13 @@ MalValue mal_regexp_test_call(
     return regexp_plain_test(vm, canonical, mal_value_to_string(argument));
 }
 
+static MAL_COMPILED_CALL MalValue regexp_direct_test(MAL_NATIVE_DIRECT_PARAMETERS) {
+    MalRegExpObject *canonical;
+    if (count > ~1 || !mal_value_is_string(first) ||
+        !regexp_canonical_instance(vm, receiver, &canonical) || !regexp_last_index_is_plain(canonical)) MAL_NATIVE_DECLINE();
+    MAL_COMPILED_RETURN(vm, regexp_plain_test(vm, canonical, mal_value_to_string(first)));
+}
+
 // ---------------------------------------------------------------------------
 // Prototype: flag accessors + source + flags + toString
 // ---------------------------------------------------------------------------
@@ -4109,7 +4116,7 @@ MAL_DEFINE_BUILTIN_MEMBER_GROUP(regexp_members_1, MAL_REGEXP_MEMBERS_1)
 #define MAL_REGEXP_MEMBERS_2(X) \
     X(regexp_members_2_compile, "compile", 2, regexp_proto_compile) \
     X(regexp_members_2_exec, "exec", 1, regexp_proto_exec) \
-    X(regexp_members_2_test, "test", 1, regexp_proto_test) \
+    X(regexp_members_2_test, "test", 1, regexp_proto_test, regexp_direct_test) \
     X(regexp_members_2_toString, "toString", 0, regexp_proto_to_string)
 MAL_DEFINE_BUILTIN_MEMBER_GROUP(regexp_members_2, MAL_REGEXP_MEMBERS_2)
 #undef MAL_REGEXP_MEMBERS_2

@@ -154,6 +154,7 @@ static MalValue mal_builtin_array_buffer_is_view(MalVm *vm, MalValue this_value,
     MalValue arg = arg_count >= 1 ? args[0] : mal_value_new_undefined();
     return mal_value_new_boolean(mal_value_is_typed_array_object(arg) || mal_value_is_data_view_object(arg));
 }
+MAL_DEFINE_NATIVE_DIRECT(mal_array_buffer_direct_is_view, mal_builtin_array_buffer_is_view, 1, true)
 
 static MalValue mal_builtin_array_buffer_byte_length_getter(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) args;
@@ -785,8 +786,8 @@ MAL_RARELY_RUN void mal_builtin_array_buffer_install(MalVm *vm) {
 
     mal_intrinsic_define_data(vm, (MalObject *) constructor, "prototype", vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_PROTOTYPE], MAL_PROPERTY_NONE);
     mal_intrinsic_define_data(vm, prototype, "constructor", vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_CONSTRUCTOR], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-    vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_IS_VIEW] = mal_intrinsic_define_method_n(
-        vm, (MalObject *) constructor, "isView", 1, mal_builtin_array_buffer_is_view);
+    vm->intrinsics[MAL_INTRINSIC_ARRAY_BUFFER_IS_VIEW] = mal_intrinsic_define_direct_method(
+        vm, (MalObject *) constructor, "isView", 1, mal_builtin_array_buffer_is_view, mal_array_buffer_direct_is_view);
     mal_intrinsic_define_species(vm, (MalObject *) constructor);
 
     mal_builtin_array_buffer_define_getter(vm, prototype, "byteLength", mal_builtin_array_buffer_byte_length_getter);

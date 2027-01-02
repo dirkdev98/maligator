@@ -12,6 +12,9 @@ const show = (name, run) => {
 };
 // Each function is called through a parameter, so the call site doesn't know it.
 const call = (method, receiver, ...args) => method.call(receiver, ...args);
+// Without a list to spread, so that the arguments are in registers.
+const on = (method, receiver) => method.call(receiver);
+const onOne = (method, receiver, a) => method.call(receiver, a);
 const none = (method) => method();
 const one = (method, a) => method(a);
 const two = (method, a, b) => method(a, b);
@@ -87,6 +90,97 @@ show("proxy isFrozen", () => one(Object.isFrozen, proxied));
 show("proxy freeze", () => one(Object.freeze, proxied) === proxied);
 show("proxy isFrozen after", () => one(Object.isFrozen, proxied));
 show("traps", () => traps);
+
+const named = { z: 1 };
+delete named.z;
+const dictionary = Object.create(null);
+show("keys of emptied", () => one(Object.keys, named));
+show("keys of a dictionary", () => {
+	const before = one(Object.keys, dictionary);
+	dictionary.added = 1;
+	dictionary[2] = 2;
+	return [before, one(Object.keys, dictionary)];
+});
+show("keys of an empty list are its own", () => {
+	const keys = one(Object.keys, {});
+	keys.push("own");
+	return [keys, one(Object.keys, {})];
+});
+show("keys of a symbol only", () => one(Object.keys, { [Symbol("s")]: 1 }));
+show("keys of hidden only", () =>
+	one(Object.keys, Object.defineProperty({}, "hidden", { value: 1 })),
+);
+
+const tagOf = Object.getOwnPropertyDescriptor(
+	Object.getPrototypeOf(Uint8Array.prototype),
+	Symbol.toStringTag,
+).get;
+for (const [name, value] of Object.entries({
+	bytes: new Uint8Array(2),
+	floats: new Float64Array(1),
+	view: new DataView(new ArrayBuffer(1)),
+	buffer: Buffer.from("a"),
+	memory: new ArrayBuffer(1),
+	proxy: new Proxy(new Uint8Array(1), {}),
+	object: {},
+	text: "a",
+	nothing: undefined,
+})) {
+	show(`isView ${name}`, () => one(ArrayBuffer.isView, value));
+	show(`isBuffer ${name}`, () => one(Buffer.isBuffer, value));
+	show(`tag ${name}`, () => String(on(tagOf, value)));
+}
+show("isView of nothing", () => [none(ArrayBuffer.isView), none(Buffer.isBuffer)]);
+show("isBuffer itself", () => Object.getOwnPropertyDescriptor(Buffer, "isBuffer"));
+show("tag itself", () => [tagOf.name, tagOf.length, typeof tagOf.prototype]);
+
+const same = [
+	NaN,
+	0,
+	-0,
+	1,
+	1.5,
+	"ab",
+	["a", "b"].join(""),
+	null,
+	undefined,
+	true,
+	plain,
+];
+show("is", () => same.map((a) => same.map((b) => Number(two(Object.is, a, b))).join("")));
+show("is of fewer", () => [
+	none(Object.is),
+	one(Object.is, 1),
+	one(Object.is, undefined),
+]);
+
+const test = RegExp.prototype.test;
+const patterns = {
+	plain: /b+/,
+	global: /b/g,
+	sticky: /b/y,
+	wide: /\u{1f600}/u,
+	empty: /(?:)/,
+};
+for (const [name, pattern] of Object.entries(patterns))
+	for (const text of ["abb", "b", "", "\u{1f600}", "é", 12, null])
+		show(`test ${name} ${text}`, () => [onOne(test, pattern, text), pattern.lastIndex]);
+show("test of nothing", () => on(test, /undefined/));
+show("test of an object", () =>
+	onOne(test, /own/, { toString: () => (traps.push("text"), "own") }),
+);
+show("test with an index to convert", () => {
+	const pattern = /b/g;
+	pattern.lastIndex = { valueOf: () => (traps.push("lastIndex"), 2) };
+	return [onOne(test, pattern, "bab"), pattern.lastIndex, onOne(test, pattern, "bab")];
+});
+show("test on a frozen pattern", () => onOne(test, Object.freeze(/b/g), "b"));
+show("test with another exec", () =>
+	onOne(test, Object.assign(/a/, { exec: () => (traps.push("exec"), {}) }), "b"),
+);
+show("test on an object", () => onOne(test, { exec: () => null }, "b"));
+show("test on text", () => onOne(test, "b", "b"));
+show("traps of tests", () => traps);
 
 const keyed = { one: 1 };
 show("keys twice", () => [one(Object.keys, keyed), one(Object.keys, keyed)]);
