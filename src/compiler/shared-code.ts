@@ -167,6 +167,7 @@ import {
 	VM_RUNTIME_IMAGE_OFFSET,
 	Value,
 	PROPERTY_ROW_ABSENT,
+	PROPERTY_ROW_ACCESSOR,
 	PROPERTY_ROW_KEY_OFFSET,
 	PROPERTY_ROW_SLOT_OFFSET,
 	SITE_KEY_OFFSET,
@@ -648,32 +649,35 @@ export type NamedHelper = Extract<
 /**
  * `object[key]` in RET for an ordinary object that has its fields in its cell, and then it
  * returns: a name that the VM's rows have, also one that the object lacks, or the one symbol
- * that the site at `ARGS[3]` is for. Also a number of an object that got its numbers in order,
- * and with `readsText` a position of a text. Goes on behind this with the operands where they
- * were when only the runtime can answer.
+ * that the site at `ARGS[3]` is for. Also a number of an object that got its numbers in order.
+ * The helper entry can also read a text position or dispatch an own getter. The kept entry
+ * has to save its caller's registers before it can call a getter. Leaves the operands in place
+ * on a miss.
  */
 export function emitElementRead(
 	asm: Machine,
 	target: SharedCodeTarget,
 	object: General,
-	readsText: boolean,
+	atHelperEntry: boolean,
 ): void {
 	if (target.leavesReads === true) return;
 	const { roles } = target;
-	const { ARGS, CELL, LOADED, RET, ROW, SPARE, T0, T1, T2, TAG } = roles;
+	const { ARGS, CALLEE, CELL, LOADED, RET, ROW, SPARE, T0, T1, T2, TAG } = roles;
 	const [, , key, site] = ARGS;
 	const other = asm.label();
 	const miss = asm.near(other);
 	const find = asm.label();
 	const unlisted = asm.label();
 	const unnamed = asm.label();
+	const differs = atHelperEntry ? asm.label() : unnamed;
+	const accessor = asm.label();
 	const symbol = asm.label();
 	// Some bodies need these registers, and the runtime the operands that they may hold.
 	const operands = [object, key, site];
 	const temporaries = ![T0, T1, T2].some((register) => operands.includes(register));
 	const text = asm.label();
 	const recorded = asm.label();
-	asm.takeClass(CELL, object, OBJECT_CLASS, readsText ? asm.near(text) : miss);
+	asm.takeClass(CELL, object, OBJECT_CLASS, atHelperEntry ? asm.near(text) : miss);
 	requireOrdinary(asm, target, miss);
 	asm.load64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
 	asm.branchBit(LOADED, OBJECT_RECORDED_BIT, true, asm.near(recorded));
@@ -690,11 +694,15 @@ export function emitElementRead(
 
 	asm.bind(unlisted);
 	asm.sub64(TAG, TAG, key);
-	asm.branch64Immediate("ne", TAG, PROPERTY_ROW_ABSENT, asm.near(unnamed));
+	asm.branch64Immediate("ne", TAG, PROPERTY_ROW_ABSENT, asm.near(differs));
 	requireChainOfRow(asm, target, miss);
 	asm.constant64(RET, Value.undefined);
 	asm.returnFromShared();
 
+	if (atHelperEntry) {
+		asm.bind(differs);
+		asm.branch64Immediate("eq", TAG, PROPERTY_ROW_ACCESSOR, asm.near(accessor));
+	}
 	asm.bind(unnamed);
 	// Only strings and symbols have rows, so that the key is one takes no test before this.
 	asm.branchClass(key, STRING_CLASS, false, asm.near(symbol));
@@ -731,11 +739,57 @@ export function emitElementRead(
 	asm.bind(outside);
 	emitNumberedAbsence(asm, target, miss);
 
-	if (readsText) {
+	if (atHelperEntry) {
+		asm.bind(accessor);
+		const callable = asm.label();
+		asm.load32(TAG, ROW, PROPERTY_ROW_SLOT_OFFSET);
+		asm.add64Immediate(TAG, TAG, OBJECT_COMPACT_FIELDS_OFFSET / KEY_SIZE);
+		asm.loadIndexed64(CALLEE, CELL, TAG, true);
+		requireAccessorCallee(asm, target, CELL, true, asm.near(callable), miss);
+		asm.bind(callable);
+		dispatchAccessor(asm, target, object);
 		asm.bind(text);
 		emitUnitOfText(asm, target, { text: object, key }, miss);
 	}
 	asm.bind(other);
+}
+
+/**
+ * CALLEE holds the accessor's field. A getter can occupy the field directly;
+ * a pair stores the getter and setter separately.
+ */
+function requireAccessorCallee(
+	asm: Machine,
+	{ roles: { CALLEE, TAG }, realms }: SharedCodeTarget,
+	cell: General,
+	reads: boolean,
+	known: Label,
+	unknown: Label,
+): void {
+	if (reads) asm.branch64Constant("hs", CALLEE, CALLABLE_LOW, TAG, known);
+	asm.branchClass(CALLEE, OBJECT_CLASS, false, unknown);
+	asm.payload(cell, CALLEE);
+	asm.load8(TAG, cell, HEAP_TYPE_OFFSET);
+	asm.branch32Immediate(
+		"ne",
+		TAG,
+		(realms ? RealmHeapType : HeapType).accessors,
+		unknown,
+	);
+	asm.load64(CALLEE, cell, ACCESSORS_GETTER_OFFSET + (reads ? 0 : KEY_SIZE));
+	asm.branch64Constant("lo", CALLEE, CALLABLE_LOW, TAG, unknown);
+}
+
+function dispatchAccessor(
+	asm: Machine,
+	{ roles: { ARGS } }: SharedCodeTarget,
+	receiver: General,
+	value?: General,
+): void {
+	if (value !== undefined) asm.move64(ARGS[EntryArgument.first], value);
+	asm.move64(ARGS[EntryArgument.receiver], receiver);
+	asm.constant32(ARGS[EntryArgument.count], value === undefined ? ~0 : ~1);
+	asm.continueAtLikeSite(SHARED_CODE.dispatch);
 }
 
 /**
@@ -745,9 +799,10 @@ export function emitElementRead(
  */
 export function emitNamedHelper(
 	asm: Machine,
-	{ roles, realms, leavesReads }: SharedCodeTarget,
+	target: SharedCodeTarget,
 	name: NamedHelper,
 ): void {
+	const { roles, realms, leavesReads } = target;
 	const { ARGS, CALLEE, LOADED, ROW: cell, SPARE, T0, TAG } = roles;
 	const [, object, , site, value] = ARGS;
 	const cache = (offset: number) => SITE_CACHE_OFFSET + offset;
@@ -823,18 +878,9 @@ export function emitNamedHelper(
 		asm.bind(field);
 		asm.add64Immediate(TAG, LOADED, OBJECT_COMPACT_FIELDS_OFFSET / KEY_SIZE);
 		asm.loadIndexed64(CALLEE, cell, TAG, true);
-		if (reads) asm.branch64Constant("hs", CALLEE, CALLABLE_LOW, TAG, asm.near(known));
-		asm.branchClass(CALLEE, OBJECT_CLASS, false, miss);
-		asm.payload(cell, CALLEE);
-		asm.load8(TAG, cell, HEAP_TYPE_OFFSET);
-		asm.branch32Immediate("ne", TAG, heapType.accessors, miss);
-		asm.load64(CALLEE, cell, ACCESSORS_GETTER_OFFSET + (reads ? 0 : KEY_SIZE));
-		asm.branch64Constant("lo", CALLEE, CALLABLE_LOW, TAG, miss);
+		requireAccessorCallee(asm, target, cell, reads, asm.near(known), miss);
 		asm.bind(known);
-		if (!reads) asm.move64(ARGS[EntryArgument.first], value);
-		asm.move64(ARGS[EntryArgument.receiver], object);
-		asm.constant32(ARGS[EntryArgument.count], reads ? ~0 : ~1);
-		asm.continueAtLikeSite(SHARED_CODE.dispatch);
+		dispatchAccessor(asm, target, object, reads ? undefined : value);
 
 		if (reads) {
 			// The length of a typed array whose prototype chain has the row's intrinsic getter.

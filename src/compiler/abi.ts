@@ -1028,6 +1028,7 @@ export const PROPERTY_ROW_FUNCTION_CHAIN_OFFSET = 29;
 export const PROPERTY_ROW_STORABLE_OFFSET = 30;
 export const PROPERTY_ROW_ABSENT = 1;
 export const PROPERTY_ROW_INHERITED = 2;
+export const PROPERTY_ROW_ACCESSOR = 3;
 /** Shapes are cells of one size, so these bits of their addresses are the same. */
 export const SHAPE_ADDRESS_SHIFT = 6;
 /**
