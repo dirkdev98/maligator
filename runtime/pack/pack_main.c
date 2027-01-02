@@ -3528,55 +3528,6 @@ static MalValue mal_poc_get_symbol_element(
     return mal_poc_get_in_runtime(vm, object, nullptr, site);
 }
 
-/* A name on a plain object that the shared stub has no answer for. */
-static __attribute__((noinline)) MalValue mal_poc_get_computed(
-    MalVm *vm, MalValue object, MalValue key, MalPocSite *site
-) {
-    MalValue value;
-    if (mal_vm_dictionary_try_read(object, key, &value)) return value;
-    const MalObject *own = mal_value_to_object(object);
-    MalKey name;
-    if (!mal_value_to_string(key)->property_atom && mal_vm_to_property_query(vm, key, &name)) {
-        if (name.kind == MAL_KEY_INDEX) {
-            if (mal_vm_object_try_read_number(own, mal_key_index_value(name), &value)) return value;
-            return mal_vm_op_load_property(vm, object, name.value);
-        }
-        // A word without an atom, such as the path of a request, mostly names nothing.
-        if (name.value == key && mal_vm_plain_objects_lack(own, name))
-            return MAL_VALUE_UNDEFINED;
-        // The shared stub uses the canonical atom's identity across receivers.
-        key = name.value;
-        if (vm->property_stub != nullptr) {
-            const MalPropertyStubEntry *row = &vm->property_stub[mal_stub_hash(mal_object_shape(own), key)];
-            const MalStubAnswer answer = mal_vm_stub_answer(vm, own, key, row);
-            if (answer == MAL_STUB_OWN) return mal_object_field_load_shaped(own, row->slot);
-            if (answer == MAL_STUB_ABSENT) return MAL_VALUE_UNDEFINED;
-        }
-    }
-    if (vm->property_stub != nullptr) {
-        const MalShape *shape = mal_object_shape(own);
-        const MalPropertyStubEntry *row = &vm->property_stub[mal_stub_hash(shape, key)];
-        if (row->shape == shape && row->key == key + MAL_STUB_ACCESSOR) {
-            const MalValue getter = mal_object_shaped_accessors(own, row->slot).getter;
-            if (mal_value_is_callable(getter)) return mal_poc_call_script(vm, getter, object, nullptr, 0);
-        }
-    }
-    value = mal_vm_indexed_fast_load(vm, object, key, mal_poc_keyed_cache(site));
-    if (mal_value_is_undefined(value) && vm->completion.kind != MAL_COMPLETION_THROW)
-        mal_vm_stub_note(vm, own, key);
-    return value;
-}
-
-static __attribute__((noinline)) MalValue mal_poc_get_array_negative(
-    MalVm *vm, MalValue object, MalValue key
-) {
-    if (mal_vm_builtin_chain_missing(vm, object, key)) return MAL_VALUE_UNDEFINED;
-    MalValue value = mal_vm_op_load_property(vm, object, key);
-    if (mal_value_is_undefined(value) && vm->completion.kind != MAL_COMPLETION_THROW)
-        mal_vm_builtin_chain_note_missing(vm, object, key);
-    return value;
-}
-
 /**
  * The number that a short text spells the way that it is printed. The handler of a proxy gets
  * every index as text, and reads the element of its array by that.
@@ -3595,6 +3546,68 @@ static inline bool mal_poc_spelled_index(MalValue key, u32 *index) {
     }
     *index = value;
     return true;
+}
+
+/* Calls the getter that the shared stub names. It finds the row again, since a tail call
+ * needs the parameters of its caller. */
+static __attribute__((noinline)) MalValue mal_poc_get_shaped_accessor(
+    MalVm *vm, MalValue object, MalValue key, MalPocSite *site
+) {
+    (void) site;
+    const MalObject *own = mal_value_to_object(object);
+    const u32 slot = vm->property_stub[mal_stub_hash(mal_object_shape(own), key)].slot;
+    const MalValue getter = mal_object_shaped_accessors(own, slot).getter;
+    return mal_value_is_callable(getter)
+        ? mal_poc_call_script(vm, getter, object, nullptr, 0) : mal_vm_op_load_property(vm, object, key);
+}
+
+/* A name on a plain object that the shared stub has no answer for. */
+static __attribute__((noinline)) MalValue mal_poc_get_computed(
+    MalVm *vm, MalValue object, MalValue key, MalPocSite *site
+) {
+    MalValue value;
+    if (mal_vm_dictionary_try_read(object, key, &value)) return value;
+    const MalObject *own = mal_value_to_object(object);
+    // Also for an atom, which the text of a single digit is.
+    u32 index;
+    if (mal_poc_spelled_index(key, &index)) {
+        if (mal_vm_object_try_read_number(own, index, &value)) return value;
+        return mal_vm_op_load_property(vm, object, mal_key_index(index).value);
+    }
+    MalKey name;
+    if (!mal_value_to_string(key)->property_atom && mal_vm_to_property_query(vm, key, &name)) {
+        if (name.kind == MAL_KEY_INDEX) {
+            if (mal_vm_object_try_read_number(own, mal_key_index_value(name), &value)) return value;
+            return mal_vm_op_load_property(vm, object, name.value);
+        }
+        // A word without an atom, such as the path of a request, mostly names nothing.
+        if (name.value == key && mal_vm_plain_objects_lack(own, name))
+            return MAL_VALUE_UNDEFINED;
+        // The shared stub uses the canonical atom's identity across receivers.
+        key = name.value;
+        if (vm->property_stub != nullptr) {
+            const MalPropertyStubEntry *row = &vm->property_stub[mal_stub_hash(mal_object_shape(own), key)];
+            const MalStubAnswer answer = mal_vm_stub_answer(vm, own, key, row);
+            if (answer == MAL_STUB_OWN) return mal_object_field_load_shaped(own, row->slot);
+            if (answer == MAL_STUB_ABSENT) return MAL_VALUE_UNDEFINED;
+            if (row->shape == mal_object_shape(own) && row->key == key + MAL_STUB_ACCESSOR)
+                return mal_poc_get_shaped_accessor(vm, object, key, site);
+        }
+    }
+    value = mal_vm_indexed_fast_load(vm, object, key, mal_poc_keyed_cache(site));
+    if (mal_value_is_undefined(value) && vm->completion.kind != MAL_COMPLETION_THROW)
+        mal_vm_stub_note(vm, own, key);
+    return value;
+}
+
+static __attribute__((noinline)) MalValue mal_poc_get_array_negative(
+    MalVm *vm, MalValue object, MalValue key
+) {
+    if (mal_vm_builtin_chain_missing(vm, object, key)) return MAL_VALUE_UNDEFINED;
+    MalValue value = mal_vm_op_load_property(vm, object, key);
+    if (mal_value_is_undefined(value) && vm->completion.kind != MAL_COMPLETION_THROW)
+        mal_vm_builtin_chain_note_missing(vm, object, key);
+    return value;
 }
 
 static __attribute__((noinline)) MalValue mal_poc_get_other_element(
@@ -3649,6 +3662,8 @@ MalValue mal_poc_get_element_in_runtime(MalVm *vm, MalValue object, MalValue key
             return MAL_OPERATION_RESULT(mal_object_field_load_shaped(own, row->slot));
         }
         if (mal_vm_stub_answer(vm, own, key, row) == MAL_STUB_ABSENT) return MAL_VALUE_UNDEFINED;
+        if (row->shape == mal_object_shape(own) && row->key == key + MAL_STUB_ACCESSOR)
+            MAL_SCOPED_TAIL_RETURN(mal_poc_get_shaped_accessor(vm, object, key, site));
     }
     MAL_SCOPED_TAIL_RETURN(mal_poc_get_computed(vm, object, key, site));
 }

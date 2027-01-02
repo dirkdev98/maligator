@@ -702,6 +702,20 @@ results[
 	other[round] = "index";
 	return [...seen, readKey(other, `${round}`), readKey(other, `${round + 1}`)].join();
 });
+const digits = [..."0159", "00", "-0", "1.5", "42", "4294967295"];
+const numbered = [
+	() => ({}),
+	() => ({ 5: "five", 9: undefined, "00": "text" }),
+	() => Object.assign({ 5: "five" }, manyFields),
+	() => Object.create({ 5: "inherited" }),
+	() => Object.create(["element"]),
+	() => Object.defineProperty({}, "5", { get: () => "getter" }),
+	() => Object.create(new Proxy({}, { get: (_, key) => `trap ${String(key)}` })),
+];
+results["the text of a number reads what an object has under the number"] = numbered.map(
+	(make) =>
+		rounds((receiver) => digits.map((key) => readKey(receiver, key)).join(), [make()], 3),
+);
 results["a computed read finds an environment variable that was missing before"] =
 	Array.from({ length: 3 }, (_, round) => {
 		const seen = [readKey(process.env, "MAL_SOUGHT")];
