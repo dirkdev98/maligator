@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "array_buffer_object.h"
+#include "ascii.h"
 #include "base64.h"
 #include "error_text.h"
 #include "mal_simdutf.h"
@@ -2450,7 +2451,7 @@ static bool mal_b64_get_options(MalVm *vm, MalValue value, MalValue *out) {
 /** Read the "alphabet" option: "base64" (default) or "base64url". */
 static bool mal_b64_read_alphabet(MalVm *vm, MalValue options, bool *url) {
     MalValue value;
-    if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, "alphabet"), &value)) {
+    if (!mal_vm_get_property(vm, options, mal_intrinsic_static_string_key(vm, "alphabet"), &value)) {
         return false;
     }
     if (mal_value_is_undefined(value)) {
@@ -2459,11 +2460,11 @@ static bool mal_b64_read_alphabet(MalVm *vm, MalValue options, bool *url) {
     }
     if (mal_value_is_string(value)) {
         MalString *string = mal_value_to_string(value);
-        if (mal_string_equals(string, mal_intrinsic_ascii(vm, "base64"))) {
+        if (mal_string_equals_ascii(string, "base64")) {
             *url = false;
             return true;
         }
-        if (mal_string_equals(string, mal_intrinsic_ascii(vm, "base64url"))) {
+        if (mal_string_equals_ascii(string, "base64url")) {
             *url = true;
             return true;
         }
@@ -2475,7 +2476,7 @@ static bool mal_b64_read_alphabet(MalVm *vm, MalValue options, bool *url) {
 /** Read the "lastChunkHandling" option: loose (default) / strict / stop-before-partial. */
 static bool mal_b64_read_last_chunk(MalVm *vm, MalValue options, MalB64LastChunk *mode) {
     MalValue value;
-    if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, "lastChunkHandling"), &value)) {
+    if (!mal_vm_get_property(vm, options, mal_intrinsic_static_string_key(vm, "lastChunkHandling"), &value)) {
         return false;
     }
     if (mal_value_is_undefined(value)) {
@@ -2484,15 +2485,15 @@ static bool mal_b64_read_last_chunk(MalVm *vm, MalValue options, MalB64LastChunk
     }
     if (mal_value_is_string(value)) {
         MalString *string = mal_value_to_string(value);
-        if (mal_string_equals(string, mal_intrinsic_ascii(vm, "loose"))) {
+        if (mal_string_equals_ascii(string, "loose")) {
             *mode = MAL_B64_LOOSE;
             return true;
         }
-        if (mal_string_equals(string, mal_intrinsic_ascii(vm, "strict"))) {
+        if (mal_string_equals_ascii(string, "strict")) {
             *mode = MAL_B64_STRICT;
             return true;
         }
-        if (mal_string_equals(string, mal_intrinsic_ascii(vm, "stop-before-partial"))) {
+        if (mal_string_equals_ascii(string, "stop-before-partial")) {
             *mode = MAL_B64_STOP;
             return true;
         }
@@ -2837,7 +2838,7 @@ static MalValue mal_ta_to_base64(MalVm *vm, MalValue this_value, const MalValue 
         return mal_value_new_undefined();
     }
     MalValue omit_value;
-    if (!mal_vm_get_property(vm, options, mal_intrinsic_string_key(vm, "omitPadding"), &omit_value)) {
+    if (!mal_vm_get_property(vm, options, mal_intrinsic_static_string_key(vm, "omitPadding"), &omit_value)) {
         return mal_value_new_undefined();
     }
     bool omit_padding = mal_value_is_truthy(omit_value);
