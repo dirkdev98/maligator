@@ -66,7 +66,7 @@ describe("Map get-to-set entry reuse", () => {
 	});
 });
 
-it("reads the current value of repeated mixed keys after overwrites and deletes", () => {
+it("reads current entries after overwrites and deletes", () => {
 	const fixture = "tests/local/map-hinted-reads.js";
 	const binary = buildNativeBinary({
 		fixture,
@@ -74,12 +74,14 @@ it("reads the current value of repeated mixed keys after overwrites and deletes"
 		outDir,
 		mainFile: HOST_MAIN,
 		production: true,
-		config: resolveBuildConfig({}),
+		nativeStackRoots: "precise",
+		config: resolveBuildConfig({ engine: { primordials: "locked" } }),
 	});
 	const args = ["64"];
 	const expected = nodeReferenceOutput([fixture, ...args]);
 	const result = spawnSync(binary, args, {
 		encoding: "utf8",
+		env: { ...process.env, ...STRESS_ENV },
 	});
 	expect(result.status, result.stderr).toBe(0);
 	expect(result.stdout).toBe(expected);

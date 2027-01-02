@@ -22,3 +22,22 @@ for (const key of [-0, ...keys]) {
 	console.log(lookup(key), map.delete(key), lookup(key));
 	map.set(key, old);
 }
+
+const strings = Array.from({ length: 64 }, (_, index) => "spilled-string-key:" + index);
+const stringMap = new Map(strings.map((key, index) => [key, index]));
+for (let index = 0; index < strings.length; index += 2) {
+	const stored = strings[index];
+	const equivalent = ("<" + stored + ">").slice(1, -1);
+	const absent = stored + "?";
+	console.log(
+		stringMap.has(stored),
+		stringMap.get(stored),
+		stringMap.has(equivalent),
+		stringMap.get(equivalent),
+		stringMap.has(absent),
+		stringMap.get(absent),
+	);
+	stringMap.delete(equivalent);
+	console.log(stringMap.has(stored), stringMap.get(stored));
+	stringMap.set(stored, index);
+}

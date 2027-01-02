@@ -586,11 +586,34 @@ static inline bool mal_map_storage_finds_string(const MalMapStorage *storage, Ma
         storage->domain == MAL_MAP_KEYS_STRING && mal_value_is_string(key);
 }
 
+// A first-group identity hit needs no content comparison. An empty control
+// proves absence only if there are no keys with the same fingerprint in the group.
+static inline __attribute__((always_inline)) u32 mal_map_probe_cached_string(
+    MalMapStorage *storage, MalValue key
+) {
+    const MalString *string = mal_value_to_string(key);
+    if (!string->hash_valid) return UINT32_MAX;
+    u64 hash = mal_key_hash_mix(string->hash);
+    u32 capacity = storage->slot_capacity;
+    const i32 *slots = storage->slots;
+    u32 group = mal_hash_probe(hash, capacity).group;
+    const u8 *controls = mal_hash_controls(slots, capacity) + group;
+    MAL_PERF_COUNT(hash_index_groups);
+    MalHashMask matches = mal_hash_group_match(controls, mal_hash_tag(hash));
+    if (matches == 0) {
+        return mal_hash_group_match(controls, MAL_HASH_EMPTY) != 0 ? 0 : UINT32_MAX;
+    }
+    u32 index = (u32) slots[group + mal_hash_mask_first(matches)];
+    if (((const MalMapPair *) storage->payload)[index].key != key) return UINT32_MAX;
+    storage->hint_key = key;
+    storage->entry_hint = index + 1;
+    return index + 1;
+}
+
 // Keep the content probe shared across get and has. Both callers have checked the hint.
 static __attribute__((noinline)) u32 mal_map_probe_string(
     MalMapStorage *storage, MalValue key
 ) {
-    MAL_PERF_COUNT(map_get_set_cache_misses);
     u32 slot = mal_map_probe_in(
         storage, MAL_MAP_KEYS_STRING, key, 0,
         mal_key_hash_mix(mal_string_hash(mal_value_to_string(key))), false);
@@ -671,7 +694,9 @@ __attribute__((noinline)) u32 mal_map_object_find_hinted(MalMapObject *map, MalV
             MAL_PERF_COUNT(map_get_set_cache_hits);
             return storage->entry_hint;
         }
-        return mal_map_probe_string(storage, key);
+        MAL_PERF_COUNT(map_get_set_cache_misses);
+        u32 entry = mal_map_probe_cached_string(storage, key);
+        return entry == UINT32_MAX ? mal_map_probe_string(storage, key) : entry;
     }
     if (key == MAL_VALUE_NEGATIVE_ZERO) key = mal_value_from_f64(0.0);
     if (!mal_map_storage_finds_bits(storage)) return mal_map_object_find_hinted_general(map, key);
@@ -689,7 +714,6 @@ static __attribute__((noinline)) MalValue mal_map_object_get_hinted_general(
 static __attribute__((noinline)) MalValue mal_map_read_string(
     MalMapStorage *storage, MalValue key
 ) {
-    MAL_PERF_COUNT(map_get_set_cache_checks);
     u32 entry = mal_map_probe_string(storage, key);
     return entry == 0 ? MAL_VALUE_UNDEFINED : ((const MalMapPair *) storage->payload)[entry - 1].value;
 }
@@ -697,7 +721,6 @@ static __attribute__((noinline)) MalValue mal_map_read_string(
 // Carry the canonical key through the fallback after the entry hint misses.
 static __attribute__((noinline)) MalValue mal_map_object_get_probed(MalMapObject *map, MalValue key) {
     MalMapStorage *storage = map->entries;
-    if (mal_map_storage_finds_string(storage, key)) return mal_map_read_string(storage, key);
     if (!mal_map_storage_finds_bits(storage)) return mal_map_object_get_hinted_general(map, key);
     u32 entry = mal_map_storage_find_bits(storage, key);
     return entry == 0 ? MAL_VALUE_UNDEFINED : mal_map_value_at(storage, entry - 1);
@@ -721,6 +744,13 @@ MalValue mal_map_object_get_hinted(MalMapObject *map, MalValue key) {
         MAL_PERF_COUNT(map_get_set_cache_misses);
         u32 entry = mal_map_storage_probe_int32(storage, mal_value_to_i32(key), canonical);
         return entry == 0 ? MAL_VALUE_UNDEFINED : mal_map_value_at(storage, entry - 1);
+    }
+    if (mal_map_storage_finds_string(storage, key)) {
+        MAL_PERF_COUNT(map_get_set_cache_checks);
+        MAL_PERF_COUNT(map_get_set_cache_misses);
+        u32 entry = mal_map_probe_cached_string(storage, key);
+        if (entry == UINT32_MAX) return mal_map_read_string(storage, key);
+        return entry == 0 ? MAL_VALUE_UNDEFINED : ((const MalMapPair *) storage->payload)[entry - 1].value;
     }
     return mal_map_object_get_probed(map, canonical);
 }
