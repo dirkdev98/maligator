@@ -6478,6 +6478,14 @@ bool mal_vm_object_try_store_number(MalObject *object, u32 index, MalValue value
         }
     }
     if (!object->extensible || !mal_vm_chain_lacks_numbers(mal_object_prototype(object))) return false;
+    if (table != nullptr && table->index_keys) {
+        object->overflow_private_only = false;
+        table->as_made = false;
+        mal_table_append_new_data(table, key, value,
+            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
+        mal_gc_card(&object->header, value);
+        return true;
+    }
     const MalPropertyDesc desc = mal_intrinsic_data_desc(
         value, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE);
     return mal_object_define_own(object, key, &desc) == MAL_DEFINE_OWN_APPLIED;

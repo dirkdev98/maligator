@@ -813,6 +813,12 @@ export const STORAGE_OVERFLOW_OFFSET = 16;
 /** `MalTable`'s byte that says that its values are still those of an object literal. */
 export const TABLE_AS_MADE_OFFSET = 39;
 /**
+ * `MalTable`'s word of flags, and the bytes in it without which a store into a row has to do no
+ * more than write the value: that of `process.env`, and the one at `TABLE_AS_MADE_OFFSET`.
+ */
+export const TABLE_FLAGS_OFFSET = 36;
+export const TABLE_STORE_FLAGS = 0xff0000ff;
+/**
  * `MalTable`'s byte with a flag for each kind of key that it ever had a row for, and the one
  * for strings, without which all names of its object are in the shape.
  */
@@ -833,6 +839,12 @@ export const TABLE_STRING_KIND = 2;
 export const TABLE_ACCESSOR_BIT = 53;
 /** Set when a private element owns what its row points at. */
 export const TABLE_OWNS_DATA_BIT = 57;
+/**
+ * What a row under a number has in the `TABLE_ROW_STATE_BITS` from `TABLE_KIND_SHIFT` on, when it
+ * has a value that a program may change, list and remove.
+ */
+export const TABLE_ROW_STATE_BITS = 10;
+export const TABLE_PLAIN_NUMBER = 1 | (7 << 2);
 /** `MalString`'s u32 length in UTF-16 code units, where a `MalBigInt` has its sign. */
 export const STRING_LENGTH_OFFSET = 4;
 /**

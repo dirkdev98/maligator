@@ -13,8 +13,10 @@ import {
 	ATOM_ROW_ATOM_OFFSET,
 	ATOM_ROW_EPOCH_OFFSET,
 	ATOM_ROW_SIZE,
+	HEAP_DIRTY_OFFSET,
 	HEAP_MARK_OFFSET,
 	HEAP_OLD,
+	HEAP_REMEMBERED,
 	HEAP_TYPE_OFFSET,
 	HeapType,
 	ISOLATE_ADDITIONS_OFFSET,
@@ -23,12 +25,14 @@ import {
 	OBJECT_CLASS,
 	OBJECT_COMPACT_FIELDS_OFFSET,
 	OBJECT_EXTENSIBLE_FLAG,
+	OBJECT_EXTERNAL_STORAGE,
 	OBJECT_FLAGS_OFFSET,
 	OBJECT_OBSERVED_BIT,
 	OBJECT_PROTOTYPE_OFFSET,
 	OBJECT_RECORDED_BIT,
 	OBJECT_SHAPE_OFFSET,
 	OBJECT_SLOT_CAPACITY_OFFSET,
+	OBJECT_STORAGE_OFFSET,
 	PROPERTY_ROWS_BITS,
 	PROPERTY_ROWS_SPREAD,
 	PROPERTY_ROW_ABSENT,
@@ -42,11 +46,21 @@ import {
 	RealmHeapType,
 	RealmVm,
 	SHAPE_ADDRESS_SHIFT,
+	STORAGE_OVERFLOW_OFFSET,
 	STRING_ATOM_BIT,
 	STRING_CLASS,
 	STRING_FLAGS_OFFSET,
 	SYMBOL_CLASS,
 	ShapeWord,
+	TABLE_COUNT_OFFSET,
+	TABLE_FLAGS_OFFSET,
+	TABLE_KIND_SHIFT,
+	TABLE_PLAIN_NUMBER,
+	TABLE_ROWS_OFFSET,
+	TABLE_ROW_SIZE,
+	TABLE_ROW_STATE_BITS,
+	TABLE_ROW_VALUE_OFFSET,
+	TABLE_STORE_FLAGS,
 	VM_ISOLATE_OFFSET,
 	VM_MARKING_OFFSET,
 	Value,
@@ -147,27 +161,72 @@ function requireName(asm: Machine, key: General, unknown: Label): void {
 }
 
 /**
- * LOADED = the shape of the object in CELL, whose fields are all in its cell. Goes to `unknown`
- * with any other object, and with `stores` also where other code has to know of a store.
+ * LOADED = the shape of the object in CELL, whose fields are all in its cell. Goes to `recorded`
+ * with the shape word of an ordinary object that has a record, and to `unknown` with any other
+ * object, and with `stores` also where other code has to know of a store.
  */
 function openShape(
 	asm: Machine,
 	target: SharedCodeTarget,
 	stores: boolean,
 	unknown: Label,
+	recorded = unknown,
 ): void {
 	const { CELL, LOADED } = target.roles;
 	requireOrdinary(asm, target, unknown);
 	asm.load64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
-	asm.branchBit(LOADED, OBJECT_RECORDED_BIT, true, unknown);
+	asm.branchBit(LOADED, OBJECT_RECORDED_BIT, true, recorded);
 	if (stores) asm.branchBit(LOADED, OBJECT_OBSERVED_BIT, true, unknown);
 	asm.and64Constant(LOADED, LOADED, ShapeWord.address);
 }
 
 /**
- * `object[key] = value` for an ordinary object that has its fields in its cell, and then it
- * returns: a field that the VM's rows have, or one that the isolate saw such objects get. Goes
- * on behind this with the operands where they were when only the runtime can do it.
+ * ROW = the row under the number `key` in the table of the object in CELL, which has a record.
+ * An object that got its numbers in order has each as far from the first row as it counts from
+ * that one's. Goes to `unknown` for a row anywhere else or with more than a plain value, and
+ * with `stores` also when the table has to know of a store.
+ */
+export function requireNumberedRow(
+	asm: Machine,
+	{ roles: { CELL, LOADED, ROW, TAG } }: SharedCodeTarget,
+	key: General,
+	stores: boolean,
+	unknown: Label,
+): void {
+	const embedded = asm.label();
+	const external = Math.log2(OBJECT_EXTERNAL_STORAGE) + 8 * OBJECT_FLAGS_OFFSET;
+	asm.branchInt32(key, false, unknown);
+	asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
+	asm.add64Immediate(ROW, CELL, OBJECT_STORAGE_OFFSET);
+	asm.branchBit(LOADED, external, false, asm.near(embedded));
+	asm.load64(ROW, ROW, 0);
+	asm.bind(embedded);
+	asm.load64(ROW, ROW, STORAGE_OVERFLOW_OFFSET);
+	asm.branchZero64(ROW, true, unknown);
+	if (stores) {
+		asm.load32(TAG, ROW, TABLE_FLAGS_OFFSET);
+		asm.branchTest32(TAG, TABLE_STORE_FLAGS, true, unknown);
+	}
+	asm.load32(TAG, ROW, TABLE_COUNT_OFFSET);
+	asm.branchZero32(TAG, true, unknown);
+	asm.load64(ROW, ROW, TABLE_ROWS_OFFSET);
+	asm.load32(LOADED, ROW, 0);
+	asm.sub32(LOADED, key, LOADED);
+	// Unsigned, a number below the first one is past every count.
+	asm.branch32("hs", LOADED, TAG, unknown);
+	asm.add64Shifted(ROW, ROW, LOADED, Math.log2(TABLE_ROW_SIZE));
+	asm.load64(TAG, ROW, 0);
+	asm.branch32("ne", TAG, key, unknown);
+	asm.shiftRight64(TAG, TAG, TABLE_KIND_SHIFT);
+	asm.lowBits32(TAG, TAG, TABLE_ROW_STATE_BITS);
+	asm.branch32Immediate("ne", TAG, TABLE_PLAIN_NUMBER, unknown);
+}
+
+/**
+ * `object[key] = value` for an ordinary object, and then it returns: a field in its cell that
+ * the VM's rows have, one that the isolate saw such objects get, or a number that the object
+ * has already. Goes on behind this with the operands where they were when only the runtime can
+ * do it.
  */
 export function emitElementStore(
 	asm: Machine,
@@ -181,23 +240,29 @@ export function emitElementStore(
 	const miss = asm.near(other);
 	const unlisted = asm.label();
 	const added = asm.label();
-	const plain = asm.label();
+	const recorded = asm.label();
+	// The collector has to hear of what a store removes while it marks, and of the first
+	// reference since it last looked that an object gets which it took for old.
+	const requireNoBarrier = () => {
+		const plain = asm.label();
+		asm.load8(TAG, VM, VM_MARKING_OFFSET);
+		asm.branchZero32(TAG, false, miss);
+		asm.branch64Constant("lo", value, Value.heapLow, TAG, asm.near(plain));
+		asm.load8(TAG, CELL, HEAP_MARK_OFFSET);
+		asm.branchTest32(TAG, HEAP_OLD, false, asm.near(plain));
+		asm.load8(TAG, CELL, HEAP_DIRTY_OFFSET);
+		asm.branch32Immediate("ne", TAG, HEAP_REMEMBERED, miss);
+		asm.bind(plain);
+	};
 	asm.takeClass(CELL, object, OBJECT_CLASS, miss);
-	openShape(asm, target, true, miss);
+	openShape(asm, target, true, miss, asm.near(recorded));
 	const find = asm.label();
 	asm.bind(find);
 	findPropertyRow(asm, target, key, miss);
 	asm.branch64At("ne", LOADED, ROW, 0, SPARE, asm.near(unlisted));
 	asm.branch64At("ne", key, ROW, PROPERTY_ROW_KEY_OFFSET, SPARE, asm.near(unlisted));
 	asm.branchByteAt(ROW, PROPERTY_ROW_STORABLE_OFFSET, false, miss);
-	// The collector has to hear of what a store removes while it marks, and of a reference in
-	// an object that it took for old.
-	asm.load8(TAG, VM, VM_MARKING_OFFSET);
-	asm.branchZero32(TAG, false, miss);
-	asm.branch64Constant("lo", value, Value.heapLow, TAG, asm.near(plain));
-	asm.load8(TAG, CELL, HEAP_MARK_OFFSET);
-	asm.branchTest32(TAG, HEAP_OLD, true, miss);
-	asm.bind(plain);
+	requireNoBarrier();
 	asm.load32(ROW, ROW, PROPERTY_ROW_SLOT_OFFSET);
 	asm.add64Immediate(ROW, ROW, OBJECT_COMPACT_FIELDS_OFFSET / KEY_SIZE);
 	asm.storeIndexed64(value, CELL, ROW, true);
@@ -214,6 +279,13 @@ export function emitElementStore(
 	// The field is there before the shape that makes the collector look at it.
 	asm.storeIndexed64(value, CELL, ROW, true);
 	asm.store64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
+	asm.returnFromShared();
+
+	asm.bind(recorded);
+	asm.branchBit(LOADED, OBJECT_OBSERVED_BIT, true, miss);
+	requireNumberedRow(asm, target, key, true, miss);
+	requireNoBarrier();
+	asm.store64(value, ROW, TABLE_ROW_VALUE_OFFSET);
 	asm.returnFromShared();
 	asm.bind(other);
 }

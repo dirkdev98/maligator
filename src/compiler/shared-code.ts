@@ -175,6 +175,7 @@ import type { General, Label, Machine, Roles } from "./machine.ts";
 import {
 	findPropertyRow,
 	requireChainOfRow,
+	requireNumberedRow,
 	requireOrdinary,
 	requireRoom,
 	takeAtom,
@@ -641,8 +642,9 @@ export type NamedHelper = Extract<
 /**
  * `object[key]` in RET for an ordinary object that has its fields in its cell, and then it
  * returns: a name that the VM's rows have, also one that the object lacks, or the one symbol
- * that the site at `ARGS[3]` is for. With `readsText` also a position of a text. Goes on behind
- * this with the operands where they were when only the runtime can answer.
+ * that the site at `ARGS[3]` is for. Also a number of an object that got its numbers in order,
+ * and with `readsText` a position of a text. Goes on behind this with the operands where they
+ * were when only the runtime can answer.
  */
 export function emitElementRead(
 	asm: Machine,
@@ -664,10 +666,11 @@ export function emitElementRead(
 	const operands = [object, key, site];
 	const temporaries = ![T0, T1, T2].some((register) => operands.includes(register));
 	const text = asm.label();
+	const recorded = asm.label();
 	asm.takeClass(CELL, object, OBJECT_CLASS, readsText ? asm.near(text) : miss);
 	requireOrdinary(asm, target, miss);
 	asm.load64(LOADED, CELL, OBJECT_SHAPE_OFFSET);
-	asm.branchBit(LOADED, OBJECT_RECORDED_BIT, true, miss);
+	asm.branchBit(LOADED, OBJECT_RECORDED_BIT, true, asm.near(recorded));
 	asm.and64Constant(LOADED, LOADED, ShapeWord.address);
 	asm.bind(find);
 	findPropertyRow(asm, target, key, miss);
@@ -713,6 +716,11 @@ export function emitElementRead(
 			asm.returnFromShared();
 		});
 	} else asm.jump(miss);
+
+	asm.bind(recorded);
+	requireNumberedRow(asm, target, key, false, miss);
+	asm.load64(RET, ROW, TABLE_ROW_VALUE_OFFSET);
+	asm.returnFromShared();
 
 	if (readsText) {
 		asm.bind(text);

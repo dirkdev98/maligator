@@ -3620,6 +3620,17 @@ static __attribute__((noinline)) MalValue mal_poc_get_array_negative(
     return value;
 }
 
+/* A number of a plain object that isn't where such objects have them most, or that it lacks. */
+static __attribute__((noinline)) MalValue mal_poc_get_numbered(
+    MalVm *vm, MalValue object, MalValue key, MalPocSite *site
+) {
+    (void) site;
+    MalValue value;
+    const i32 index = mal_value_to_i32(key);
+    if (index >= 0 && mal_vm_object_try_read_number(mal_value_to_object(object), (u32) index, &value)) return value;
+    return mal_vm_op_load_property(vm, object, key);
+}
+
 static __attribute__((noinline)) MalValue mal_poc_get_other_element(
     MalVm *vm, MalValue object, MalValue key, MalPocSite *site
 ) {
@@ -3633,8 +3644,6 @@ static __attribute__((noinline)) MalValue mal_poc_get_other_element(
     if (mal_value_is_int32(key)) {
         i32 index = mal_value_to_i32(key);
         if (array != nullptr && index < 0) return mal_poc_get_array_negative(vm, object, key);
-        const MalObject *own = index >= 0 ? mal_vm_as_object(object) : nullptr;
-        if (own != nullptr && mal_vm_object_try_read_number(own, (u32) index, &out)) return out;
     }
     if (mal_value_is_string(object) && mal_value_is_int32(key)) {
         MalString *string = mal_value_to_string(object);
@@ -3661,8 +3670,12 @@ static __attribute__((noinline)) MalValue mal_poc_get_other_element(
 // leaves through a tail call, which spares a hit the frame.
 MalValue mal_poc_get_element_in_runtime(MalVm *vm, MalValue object, MalValue key, MalPocSite *site) {
     MAL_POC_HELPER_VALUES(vm, getElement, object, key);
-    if (!mal_value_is_string(key) || !mal_value_is_heap_type(object, MAL_HEAP_OBJECT))
+    if (!mal_value_is_heap_type(object, MAL_HEAP_OBJECT))
         MAL_SCOPED_TAIL_RETURN(mal_poc_get_other_element(vm, object, key, site));
+    if (!mal_value_is_string(key)) {
+        if (mal_value_is_int32(key)) MAL_SCOPED_TAIL_RETURN(mal_poc_get_numbered(vm, object, key, site));
+        MAL_SCOPED_TAIL_RETURN(mal_poc_get_other_element(vm, object, key, site));
+    }
     const MalPropertyStubEntry *stub = vm->property_stub;
     if (__builtin_expect(stub != nullptr, 1)) {
         const MalObject *own = (const MalObject *) mal_value_to_heap(object);

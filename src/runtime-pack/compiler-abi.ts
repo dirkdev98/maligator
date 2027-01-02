@@ -396,6 +396,12 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	TABLE_STRING_KIND: "MAL_TABLE_STRING >> MAL_TABLE_KIND_SHIFT",
 	TABLE_ACCESSOR_BIT: "__builtin_ctz(MAL_PROPERTY_ACCESSOR) + MAL_TABLE_FLAGS_SHIFT",
 	TABLE_OWNS_DATA_BIT: "__builtin_ctzll(MAL_TABLE_OWNS_DATA)",
+	TABLE_FLAGS_OFFSET: "offsetof(MalTable, process_environment)",
+	TABLE_STORE_FLAGS:
+		"UINT32_C(0xff) << 8 * (offsetof(MalTable, as_made) - offsetof(MalTable, process_environment)) | UINT32_C(0xff)",
+	TABLE_ROW_STATE_BITS: "__builtin_ctzll(MAL_TABLE_OWNS_DATA) + 1 - MAL_TABLE_KIND_SHIFT",
+	TABLE_PLAIN_NUMBER:
+		"MAL_TABLE_INDEX >> MAL_TABLE_KIND_SHIFT | (MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE | MAL_PROPERTY_CONFIGURABLE) << (MAL_TABLE_FLAGS_SHIFT - MAL_TABLE_KIND_SHIFT)",
 };
 
 /** What `abi.ts` exports that no C constant states. */
