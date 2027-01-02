@@ -1230,11 +1230,11 @@ function rememberedSlot(
 	known();
 	// Behind a slot that is still kept, a row may be of a shape that goes on with this one.
 	asm.bind(beyond);
-	asm.load8(SPARE, shape, SHAPE_SLOT_END_OFFSET);
-	asm.branch32("hs", slot, SPARE, asm.near(others));
+	asm.load8(TAG, shape, SHAPE_SLOT_END_OFFSET);
+	asm.branch32("hs", slot, TAG, asm.near(others));
 	asm.add64Shifted(temp, temp, slot, Math.log2(SHAPE_PROPERTY_SIZE));
-	asm.load32(SPARE, temp, SHAPE_PROPERTY_PLACE_OFFSET);
-	asm.branch32("lo", SPARE, TAG, asm.near(named));
+	asm.load8(TAG, shape, SHAPE_COUNT_OFFSET);
+	asm.branch32At("hi", TAG, temp, SHAPE_PROPERTY_PLACE_OFFSET, SPARE, asm.near(named));
 	asm.bind(others);
 	otherShapes(asm, { shape, site, slot, temp: TAG }, asm.near(found), asm.near(none));
 	asm.bind(none);

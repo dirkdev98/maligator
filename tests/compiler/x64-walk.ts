@@ -239,19 +239,7 @@ const sharedWrites = (
 	return { written, calls };
 };
 
-const bodies = new Map(
-	(Object.keys(SHARED_BODIES) as Array<keyof typeof SHARED_BODIES>).map((name) => [
-		elfSymbol(SHARED_CODE[name]),
-		SHARED_BODIES[name],
-	]),
-);
-const packWrites = new Map<string, ReadonlySet<string>>();
-/** The registers that the pack's body behind `symbol` writes, if it is one. */
-const writesOfPack = (symbol: string | undefined) => {
-	const emit = symbol === undefined ? undefined : bodies.get(symbol);
-	if (emit === undefined) return undefined;
-	const known = packWrites.get(symbol!);
-	if (known !== undefined) return known;
+const instructionsOf = (emit: (typeof SHARED_BODIES)[keyof typeof SHARED_BODIES]) => {
 	const asm = new X64Machine();
 	asm.beginShared();
 	emit(asm, { roles, float16: false, realms: true });
@@ -261,7 +249,32 @@ const writesOfPack = (symbol: string | undefined) => {
 		text: { bytes: code, relocations },
 		symbols: [{ name: "body", section: "text", offset: 0, size: code.length }],
 	});
-	const { written } = sharedWrites(disassemble(bytes).instructions, 0, new Map())!;
+	return disassemble(bytes).instructions;
+};
+
+const bodies = new Map(
+	(Object.keys(SHARED_BODIES) as Array<keyof typeof SHARED_BODIES>).map((name) => [
+		elfSymbol(SHARED_CODE[name]),
+		SHARED_BODIES[name],
+	]),
+);
+
+/** The comparisons in the pack's bodies that decide nothing, as two roles are one register here. */
+export const emptyComparisons = () =>
+	[...bodies].flatMap(([symbol, emit]) =>
+		instructionsOf(emit)
+			.filter(({ mnemonic, operands: [a, b] }) => mnemonic === "cmp" && a === b)
+			.map(({ offset }) => `${symbol} at ${offset.toString(16)}`),
+	);
+
+const packWrites = new Map<string, ReadonlySet<string>>();
+/** The registers that the pack's body behind `symbol` writes, if it is one. */
+const writesOfPack = (symbol: string | undefined) => {
+	const emit = symbol === undefined ? undefined : bodies.get(symbol);
+	if (emit === undefined) return undefined;
+	const known = packWrites.get(symbol!);
+	if (known !== undefined) return known;
+	const { written } = sharedWrites(instructionsOf(emit), 0, new Map())!;
 	packWrites.set(symbol!, written);
 	return written;
 };

@@ -50,7 +50,7 @@ import { positionsOf } from "./exit-walk.ts";
 import { analyzeProgram, repositoryRoot } from "./program.ts";
 import { disassemble, objdump } from "./x64-disassembler.ts";
 import type { Disassembly, Instruction } from "./x64-disassembler.ts";
-import { CALLEE_SAVED, walkPaths } from "./x64-walk.ts";
+import { CALLEE_SAVED, emptyComparisons, walkPaths } from "./x64-walk.ts";
 
 /** ELF names C symbols without Mach-O's leading underscore. */
 const elfName = (machO: string) => machO.replace(/^_/, "");
@@ -799,6 +799,10 @@ console.log(sum(new Float64Array(8), new Float64Array(8), 8, () => {}))
 			expect(read.instructions.some(loadsDouble), allocation).toBe(true);
 			expect(repeatedViewChecks(read), allocation).toEqual(checks);
 		}
+	});
+
+	test("the pack's bodies keep apart what they compare", () => {
+		expect(emptyComparisons()).toEqual([]);
 	});
 
 	test("the position table starts at a multiple of eight bytes after trap padding", () => {
