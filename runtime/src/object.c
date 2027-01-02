@@ -303,6 +303,18 @@ static void mal_object_clear_spare_slots(MalValue *slots, u32 from, u32 to) {
     for (u32 i = from; i < to; i++) slots[i] = MAL_VALUE_UNDEFINED;
 }
 
+static MalValue *mal_object_cell_slots(MalObject *object) {
+    return (MalValue *) ((u8 *) (object + 1) + sizeof(void *));
+}
+
+/** Points the record of the object at its fields, and has its word say whether they are in the cell. */
+static void mal_object_record_fields(MalObject *object, void *fields) {
+    mal_object_storage(object)->fields = fields;
+    if (fields == mal_object_cell_slots(object) && object->storage_kind == MAL_OBJECT_EXTERNAL)
+        object->shape_word |= MAL_OBJECT_HOLDS_FIELDS;
+    else object->shape_word &= ~MAL_OBJECT_HOLDS_FIELDS;
+}
+
 static MalObjectStorage *mal_object_externalize(MalObject *object) {
     if (object->storage_kind == MAL_OBJECT_EMBEDDED ||
         object->storage_kind == MAL_OBJECT_EXTERNAL) {
@@ -313,14 +325,13 @@ static MalObjectStorage *mal_object_externalize(MalObject *object) {
     }
     MalObjectStorage *storage = mal_heap_alloc_raw_profiled(
         mal_gc_current_heap(), sizeof(*storage), MAL_PROFILE_ALLOCATION_FAMILY_OBJECT);
-    *storage = (MalObjectStorage) {
-        .prototype = mal_object_prototype(object),
-        .fields = mal_object_fields(object),
-    };
+    void *fields = mal_object_fields(object);
+    *storage = (MalObjectStorage) {.prototype = mal_object_prototype(object)};
     // The prototype word becomes the sidecar pointer.
     bool layout = mal_object_layout_begin(object);
     memcpy(object + 1, &storage, sizeof(storage));
     mal_object_set_storage_kind(object, MAL_OBJECT_EXTERNAL);
+    mal_object_record_fields(object, fields);
     mal_heap_layout_end(&object->header, layout);
     mal_heap_cell_needs_finalizer(&object->header);
     return storage;
@@ -352,10 +363,6 @@ static void mal_object_reserve_field_storage(MalObject *object, u32 capacity) {
     object->slots_owned = false;
     mal_heap_layout_end(&object->header, layout);
     mal_heap_cell_needs_finalizer(&object->header);
-}
-
-static MalValue *mal_object_cell_slots(MalObject *object) {
-    return (MalValue *) ((u8 *) (object + 1) + sizeof(void *));
 }
 
 /** Empties the kept slots of an object whose fields are elsewhere by now. */
@@ -424,7 +431,8 @@ void mal_object_set_fields_pointer(MalObject *object, void *fields) {
         return;
     }
     bool layout = mal_object_layout_begin(object);
-    mal_object_externalize(object)->fields = fields;
+    (void) mal_object_externalize(object);
+    mal_object_record_fields(object, fields);
     mal_heap_layout_end(&object->header, layout);
 }
 
@@ -933,6 +941,7 @@ static void mal_object_grow_slots_bracketed(MalObject *object, u32 old_count, u3
         MalObject *prototype = mal_object_prototype(object);
         mal_object_set_storage_kind(object, MAL_OBJECT_EMBEDDED);
         *mal_object_storage(object) = (MalObjectStorage) {.prototype = prototype, .fields = slots};
+        object->shape_word |= MAL_OBJECT_FIELDS_BESIDE;
     } else {
         mal_object_set_fields_pointer(object, slots);
         mal_object_clear_kept_slots(object, kept);
@@ -965,7 +974,7 @@ void mal_object_release_slots(MalObject *object) {
     }
     if (object->storage_kind == MAL_OBJECT_EMBEDDED ||
         object->storage_kind == MAL_OBJECT_EXTERNAL) {
-        mal_object_storage(object)->fields = nullptr;
+        mal_object_record_fields(object, nullptr);
     }
     object->slots_owned = false;
     object->slot_capacity = 0;

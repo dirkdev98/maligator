@@ -1377,8 +1377,14 @@ static void mal_poc_check_bitfields(void) {
     string.storage = (MalStringStorage) 7;
     string.latin1 = 1;
     string.property_atom = 1;
+    string.array_index_impossible = 1;
     uint64_t string_flags;
     memcpy(&string_flags, (const byte *) &string + MAL_POC_STRING_FLAGS_OFFSET, sizeof string_flags);
+    MalTable table;
+    memset(&table, 0, sizeof table);
+    table.string_keys = true;
+    uint8_t table_keys;
+    memcpy(&table_keys, (const byte *) &table + MAL_POC_TABLE_KEYS_OFFSET, sizeof table_keys);
     MalSymbol symbol;
     memset(&symbol, 0, sizeof symbol);
     symbol.private_entry_hint = 5;
@@ -1389,7 +1395,7 @@ static void mal_poc_check_bitfields(void) {
     }
     uint32_t symbol_flags;
     memcpy(&symbol_flags, (const byte *) &symbol + MAL_POC_SYMBOL_FLAGS_OFFSET, sizeof symbol_flags);
-    if (symbol_flags != 5u << MAL_POC_SYMBOL_HINT_SHIFT ||
+    if (symbol_flags != 5u << MAL_POC_SYMBOL_HINT_SHIFT || table_keys != MAL_POC_TABLE_NAMES ||
         object_flags != (MAL_POC_OBJECT_PROTOTYPE_FLAG | MAL_POC_OBJECT_BUILTIN_FLAGS | MAL_POC_OBJECT_STORAGE_MASK |
             MAL_POC_OBJECT_EXTENSIBLE_FLAG) ||
         array_flags != (MAL_POC_ARRAY_WRITABLE_FLAG | MAL_POC_ARRAY_LENGTH_WRITABLE_FLAG |
@@ -1397,8 +1403,8 @@ static void mal_poc_check_bitfields(void) {
             5u << MAL_POC_ARRAY_INLINE_CAPACITY_SHIFT |
             5u << MAL_POC_ARRAY_SCAN_START_SHIFT | 1u << MAL_POC_ARRAY_POINTER_FREE_BIT) ||
         string_flags != ((UINT64_C(7) << MAL_POC_STRING_STORAGE_SHIFT) | (UINT64_C(1) << MAL_POC_STRING_LATIN1_BIT) |
-            (UINT64_C(1) << MAL_POC_STRING_ATOM_BIT))) {
-        fputs("mal_poc.h: object, array, string or symbol bits moved; rebuild the pack against them\n", stderr);
+            (UINT64_C(1) << MAL_POC_STRING_ATOM_BIT) | (UINT64_C(1) << MAL_POC_STRING_NO_INDEX_BIT))) {
+        fputs("mal_poc.h: object, array, table, string or symbol bits moved; rebuild the pack against them\n", stderr);
         abort();
     }
 }
@@ -2571,11 +2577,17 @@ static inline __attribute__((always_inline)) void mal_poc_note_own_field(
     site->own_field = MAL_POC_OBJECT_COMPACT_FIELDS_OFFSET / sizeof(MalValue) + slot;
 }
 
+/* What a site keeps of the word of an object, which says by itself that the fields are in the cell. */
+static inline __attribute__((always_inline)) uptr mal_poc_site_word(const MalObject *object) {
+    const uptr word = object->shape_word;
+    return (word & MAL_OBJECT_HOLDS_FIELDS) != 0 ? word : word & ~(MAL_OBJECT_RECORDED | MAL_OBJECT_FIELDS_BESIDE);
+}
+
 /* The same after a load from `own`, so that its next access matches also when other code depends on it. */
 static inline __attribute__((always_inline)) void mal_poc_note_loaded_field(
     MalPocSite *site, const MalObject *own, u32 slot
 ) {
-    mal_poc_note_own_field(site, own->shape_word & ~MAL_OBJECT_RECORDED, slot);
+    mal_poc_note_own_field(site, mal_poc_site_word(own), slot);
 }
 
 /* The same for what the site's cache holds, when that is an own field. */
@@ -2873,9 +2885,9 @@ static bool mal_poc_keeps_private_field(const MalObject *object, MalValue key, b
 /* The loaded field of `own` as the site's row, once its cache has that. */
 static void mal_poc_note_loaded_cache(MalPocSite *site, uptr loaded) {
     mal_poc_note_cached_field(site);
-    // The cache has the shape alone. Without the other bit the site would take the long way to
-    // an object that other code depends on for as long as it exists.
-    if (site->own_shape == (loaded & ~MAL_OBJECT_OBSERVED)) site->own_shape = loaded;
+    // The cache has the shape alone. Without the other bits the site would take the long way to
+    // an object that other code depends on, or that has a record, for as long as it exists.
+    if (site->own_shape == (loaded & ~MAL_OBJECT_STATE_BITS)) site->own_shape = loaded;
 }
 
 static __attribute__((noinline)) MalValue mal_poc_get_private(
@@ -2886,7 +2898,7 @@ static __attribute__((noinline)) MalValue mal_poc_get_private(
     if (!mal_value_is_object(object) ||
         !mal_poc_keeps_private_field(mal_value_to_object(object), key, false))
         return mal_poc_private_member(vm, object, key, false);
-    const uptr loaded = mal_value_to_object(object)->shape_word & ~MAL_OBJECT_RECORDED;
+    const uptr loaded = mal_poc_site_word(mal_value_to_object(object));
     const MalValue value = mal_vm_op_load_property_ic(vm, object, key, mal_poc_cache(site));
     mal_poc_note_loaded_cache(site, loaded);
     return value;
@@ -2917,7 +2929,7 @@ static __attribute__((noinline)) MalValue mal_poc_get_slow(
             mal_vm_export_row_try_load(vm, object, cache, &value)) return value;
         return mal_poc_get_from_builtin(vm, object, key, cache);
     }
-    uptr loaded = own->shape_word & ~MAL_OBJECT_RECORDED;
+    uptr loaded = mal_poc_site_word(own);
     value = mal_vm_op_load_property_ic(vm, object, key, cache);
     mal_poc_note_loaded_cache(site, loaded);
     return value;
@@ -9274,7 +9286,7 @@ static const MalShape *mal_poc_shape_after(
     const MalInlineCache *cache = (const MalInlineCache *) site->cache;
     if (mal_ic_adds_field(cache) && cache->shape == shape &&
         (prototype == nullptr || mal_ic_transition_serves(cache, prototype))) return cache->poly_shape[0];
-    bool present = site->own_shape == mal_shape_word(shape) || (cache->mode == MAL_IC_MODE_SHAPE && cache->shape == shape);
+    bool present = (site->own_shape & ~MAL_OBJECT_STATE_BITS) == mal_shape_word(shape) || (cache->mode == MAL_IC_MODE_SHAPE && cache->shape == shape);
     return present ? shape : nullptr;
 }
 

@@ -112,7 +112,6 @@ const TABLES: Readonly<Record<string, (member: string) => string | undefined>> =
 		recorded: "(((uptr) 1 << MAL_SHAPE_WORD_BITS) - 1) | MAL_OBJECT_RECORDED",
 		state: "(((uptr) 1 << MAL_SHAPE_WORD_BITS) - 1) | MAL_OBJECT_STATE_BITS",
 		layout: "~MAL_OBJECT_STATE_BITS",
-		unrecorded: "~MAL_OBJECT_RECORDED",
 	}),
 	ArrayIterationMethod: prefixed("MAL_ARRAY_ITERATION_"),
 	BinaryCode: prefixed("MAL_POC_", {
@@ -382,6 +381,8 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	PROPERTY_ROW_ABSENT: "MAL_STUB_ABSENT",
 	PROPERTY_ROW_INHERITED: "MAL_STUB_INHERITED",
 	SHAPE_ADDRESS_SHIFT: "MAL_SHAPE_SIZE_BITS",
+	OBJECT_HOLDS_FIELDS_BIT: "__builtin_ctzll(MAL_OBJECT_HOLDS_FIELDS)",
+	OBJECT_FIELDS_BESIDE_BIT: "__builtin_ctzll(MAL_OBJECT_FIELDS_BESIDE)",
 	TABLE_COUNT_OFFSET: "offsetof(MalTable, entry_count)",
 	TABLE_ROWS_OFFSET: "offsetof(MalTable, entries)",
 	TABLE_ROW_SIZE: "sizeof(MalTableEntry)",

@@ -117,12 +117,23 @@ typedef struct MalObject {
  */
 #define MAL_OBJECT_OBSERVED ((uptr) 1 << 62)
 /**
+ * Set for an object with a record that still has its fields in its cell, where code for
+ * objects without one finds them as well. An object that outgrows the cell loses it.
+ */
+#define MAL_OBJECT_HOLDS_FIELDS ((uptr) 1 << 61)
+/**
+ * Set for an ordinary object or a callable with its record in its cell, which then says where
+ * the fields are, all of which compiled code can read. It keeps that for as long as it lives.
+ */
+#define MAL_OBJECT_FIELDS_BESIDE ((uptr) 1 << 60)
+/**
  * Compiled code compares the word with the one of a shape, or the bits above the shape with the
  * numbers of some layouts. Either proves that none of these is set, as no number comes near them.
  */
-#define MAL_OBJECT_STATE_BITS (MAL_OBJECT_RECORDED | MAL_OBJECT_OBSERVED)
+#define MAL_OBJECT_STATE_BITS \
+    (MAL_OBJECT_RECORDED | MAL_OBJECT_OBSERVED | MAL_OBJECT_HOLDS_FIELDS | MAL_OBJECT_FIELDS_BESIDE)
 
-static_assert(MAL_LAYOUT_LIMIT <= MAL_OBJECT_OBSERVED >> MAL_SHAPE_WORD_BITS, "layout numbers reach the state");
+static_assert(MAL_LAYOUT_LIMIT <= MAL_OBJECT_FIELDS_BESIDE >> MAL_SHAPE_WORD_BITS, "layout numbers reach the state");
 
 static inline MalShape *mal_object_shape(const MalObject *object) {
     return mal_shape_of_word(object->shape_word);

@@ -1995,6 +1995,9 @@ static inline __attribute__((always_inline)) void mal_gc_trace_object_common_in(
     const MalShape *shape = mal_object_shape(object);
     assert(object->shape_word == 0 || (object->shape_word & MAL_OBJECT_RECORDED) ==
         (object->storage_kind >= MAL_OBJECT_EMBEDDED ? MAL_OBJECT_RECORDED : 0));
+    assert((object->shape_word & MAL_OBJECT_HOLDS_FIELDS) == 0 || (object->storage_kind == MAL_OBJECT_EXTERNAL &&
+        mal_object_fields(object) == (const u8 *) (object + 1) + sizeof(void *)));
+    assert((object->shape_word & MAL_OBJECT_FIELDS_BESIDE) == 0 || object->storage_kind == MAL_OBJECT_EMBEDDED);
     assert(object->shape_word == 0 || mal_object_is_observed(object) ||
         !(object->is_prototype || object->watched_method_proto || object->primordial_locked));
     assert(object->storage_kind != MAL_OBJECT_DEFERRED || shape == nullptr ||

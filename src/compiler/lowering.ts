@@ -8361,12 +8361,9 @@ function encode<Relocation>(
 				asm.loadPair64(LOADED, ROW, shape.row, shape.at);
 				asm.xor64(TAG, T0, LOADED);
 			}
-			// When only the state differs, that says what else there is to do.
-			if (!stores || differ !== observed) {
-				asm.and64Constant(LOADED, TAG, ShapeWord.layout);
-				asm.branchZero64(LOADED, false, differ);
-			}
-			if (stores) asm.branch64Constant("ne", TAG, OBJECT_RECORDED, LOADED, observed);
+			asm.and64Constant(LOADED, TAG, ShapeWord.layout);
+			asm.branchZero64(LOADED, false, differ);
+			if (stores) asm.branchBit(TAG, OBJECT_OBSERVED_BIT, true, observed);
 			callBody("movedFields");
 			asm.branchZero64(CELL, true, miss);
 			if (!moved()) asm.jump(found);

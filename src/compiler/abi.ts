@@ -720,6 +720,15 @@ export const OBJECT_RECORDED = 1n << BigInt(OBJECT_RECORDED_BIT);
 /** Set in the shape word of an object whose writes other code has to know of. */
 export const OBJECT_OBSERVED_BIT = 62;
 export const OBJECT_OBSERVED = 1n << BigInt(OBJECT_OBSERVED_BIT);
+/** Set in the shape word of an object that has a storage record but its fields in the cell. */
+export const OBJECT_HOLDS_FIELDS_BIT = 61;
+/**
+ * Set in the shape word of an object whose storage record is in the cell and says where its
+ * fields are, when compiled code can read those without a look at the type.
+ */
+export const OBJECT_FIELDS_BESIDE_BIT = 60;
+/** All bits of a shape word that say something about the object and not about its shape. */
+const OBJECT_STATE = 0xfn << BigInt(OBJECT_FIELDS_BESIDE_BIT);
 /** Where the shape word has the number of the object's layout, which `MalShape` has as well. */
 export const OBJECT_LAYOUT_SHIFT = 48;
 /** Where the number of the layout and the state bits above it are, as a halfword. */
@@ -731,9 +740,8 @@ export const OBJECT_LAYOUT_OFFSET = OBJECT_SHAPE_OFFSET + OBJECT_LAYOUT_SHIFT / 
 export const ShapeWord = {
 	address: (1n << BigInt(OBJECT_LAYOUT_SHIFT)) - 1n,
 	recorded: (1n << BigInt(OBJECT_LAYOUT_SHIFT)) - 1n + OBJECT_RECORDED,
-	state: (1n << BigInt(OBJECT_LAYOUT_SHIFT)) - 1n + OBJECT_RECORDED + OBJECT_OBSERVED,
-	layout: OBJECT_OBSERVED - 1n,
-	unrecorded: OBJECT_RECORDED - 1n,
+	state: (1n << BigInt(OBJECT_LAYOUT_SHIFT)) - 1n + OBJECT_STATE,
+	layout: (1n << BigInt(OBJECT_FIELDS_BESIDE_BIT)) - 1n,
 } as const;
 /**
  * `MalShape`'s u8 count of properties and u8 end of its slots, and its `MalShapeProp` rows, which
@@ -781,6 +789,12 @@ export const STORAGE_FIELDS_OFFSET = 8;
 export const STORAGE_OVERFLOW_OFFSET = 16;
 /** `MalTable`'s byte that says that its values are still those of an object literal. */
 export const TABLE_AS_MADE_OFFSET = 39;
+/**
+ * `MalTable`'s byte with a flag for each kind of key that it ever had a row for, and the one
+ * for strings, without which all names of its object are in the shape.
+ */
+export const TABLE_KEYS_OFFSET = 37;
+export const TABLE_NAMES = 1;
 /** `MalTable`'s u32 count of rows, and where those are. */
 export const TABLE_COUNT_OFFSET = 24;
 export const TABLE_ROWS_OFFSET = 48;
@@ -816,6 +830,8 @@ export const STRING_INLINE_STORAGE = 1;
 export const STRING_LATIN1_BIT = 63;
 /** Set in an atom, the one string of its content that literals and property keys share. */
 export const STRING_ATOM_BIT = 62;
+/** Set in a string that is known not to be the text of an index. */
+export const STRING_NO_INDEX_BIT = 61;
 export const STRING_UNITS_OFFSET = 16;
 /**
  * The first two words of a `MalPocSite`: a shape that has the site's name as an own data

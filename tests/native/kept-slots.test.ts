@@ -12,6 +12,10 @@ it.each([
 	["a field of one maker's objects can get any other value", "typed-slots"],
 	["a store finds the fields of an object that outgrew its cell", "grown-slots"],
 	[
+		"an object's own names come before those it inherits, wherever it has them",
+		"numbered-slots",
+	],
+	[
 		"a constructor gives an object its first fields one by one, as far as anybody can tell",
 		"first-fields",
 	],
