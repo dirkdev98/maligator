@@ -55,4 +55,6 @@ checked += 1;
 
 for (const line of lines) console.log(line);
 console.log(`expected fast=${fast} checked=${checked}`);
-console.log(`expected rooted reads=${Object.keys(checkedViews).length}`);
+console.log(
+	`expected profiled reads=${Object.keys(fastViews).length + Object.keys(checkedViews).length}`,
+);

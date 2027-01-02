@@ -2931,7 +2931,7 @@ static void mal_buffer_define_slot_method_direct(
     MalValue slots[] = {prototype, mal_value_from_i32(descriptor)};
     MalObject *function_prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE]);
     MalString *function_name = mal_intrinsic_ascii(vm, name);
-    MalNativeFunctionObject *function = direct != nullptr
+    MalNativeFunctionObject *function = direct != nullptr && mal_intrinsic_direct_entries_enabled(vm)
         ? mal_native_function_object_new_direct_with_slots(
             &vm->heap, function_prototype, function_name, length, callback, direct, slots, countof(slots))
         : mal_native_function_object_new_with_slots_arity(

@@ -13,11 +13,11 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-buffer-number-access-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-it("uses a rooted numeric Buffer read only when the backing requires it", () => {
+it("counts fixed and checked numeric Buffer accesses in the profiling runtime", () => {
 	const fixture = "tests/local/node-buffer-number-access.mjs";
 	const expected = nodeReferenceOutput([fixture]);
 	const [, fast, checked] = expected.match(/^expected fast=(\d+) checked=(\d+)$/m) ?? [];
-	const [, rootedReads] = expected.match(/^expected rooted reads=(\d+)$/m) ?? [];
+	const [, profiledReads] = expected.match(/^expected profiled reads=(\d+)$/m) ?? [];
 	const pair = buildBackendPairFromOneProgramImage({
 		fixture,
 		name: "node-buffer-number-access",
@@ -44,6 +44,6 @@ it("uses a rooted numeric Buffer read only when the backing requires it", () => 
 		const rooted = run.stderr.match(
 			/^\[perf-native-call\] name=readUInt16BE calls=(\d+)$/m,
 		);
-		expect(rooted?.[1], backend).toBe(rootedReads);
+		expect(rooted?.[1], backend).toBe(profiledReads);
 	}
 });
