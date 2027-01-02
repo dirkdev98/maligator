@@ -90,4 +90,24 @@ if (scenario === "stringify") {
 	console.log(
 		JSON.stringify({ skipped: undefined, fn() {}, symbol: Symbol("s"), kept: "ok" }),
 	);
+	// Every stop at every place of texts around the sizes that are copied at once.
+	for (const filler of ["a", "\u00e9", "\u0434"]) {
+		for (const before of ["", "\u0434"]) {
+			for (const stop of ['"', "\\", "\u001f", "\ud800", "\ud83d\ude00"]) {
+				const texts = [before];
+				for (const length of [7, 8, 15, 16, 33]) {
+					for (let at = 0; at <= length; at++) {
+						texts.push(filler.repeat(at) + stop + filler.repeat(length - at));
+					}
+				}
+				const text = JSON.stringify(texts);
+				let sum = text.length;
+				for (let i = 0; i < text.length; i++) sum = (sum * 31 + text.charCodeAt(i)) | 0;
+				console.log(JSON.stringify([filler, before, stop]), text.length, sum);
+			}
+		}
+	}
+	console.log(
+		JSON.stringify("\u0434 plain Latin-1 in a slice of two-byte text".slice(2)),
+	);
 }

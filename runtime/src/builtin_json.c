@@ -89,6 +89,23 @@ static bool mal_json_builder_push_unicode_escape(
     return mal_json_builder_push_ascii(builder, escaped);
 }
 
+static __attribute__((noinline)) bool mal_json_builder_push_escape(MalJsonBuilder *builder, c16 code_unit) {
+    u8 escaped[2] = {'\\', 0};
+    switch (code_unit) {
+        case '"':
+        case '\\': escaped[1] = (u8) code_unit; break;
+        case '\b': escaped[1] = 'b'; break;
+        case '\f': escaped[1] = 'f'; break;
+        case '\n': escaped[1] = 'n'; break;
+        case '\r': escaped[1] = 'r'; break;
+        case '\t': escaped[1] = 't'; break;
+        default: return mal_json_builder_push_unicode_escape(builder, code_unit);
+    }
+    return mal_text_buffer_append_latin1(
+        &builder->buffer, escaped, sizeof(escaped)) == MAL_TEXT_BUFFER_OK ||
+        mal_json_throw_string_length(builder->vm);
+}
+
 static bool mal_json_word_has_zero(u64 word) {
     return ((word - UINT64_C(0x0101010101010101)) & ~word &
         UINT64_C(0x8080808080808080)) != 0;
@@ -116,6 +133,47 @@ static usize mal_json_latin1_safe_run(const u8 *units, usize length) {
         position++;
     }
     return position;
+}
+
+typedef u8 MalJsonBlock __attribute__((vector_size(16)));
+
+/**
+ * Copies units up to the first that needs an escape and gives how many those are. It may
+ * write more, so `to` has room for all `length` of them.
+ */
+static usize mal_json_copy_plain_latin1(u8 *to, const u8 *units, usize length) {
+    if (length < sizeof(MalJsonBlock)) {
+        if (length >= sizeof(u64)) {
+            u64 first, last;
+            memcpy(&first, units, sizeof(first));
+            memcpy(&last, units + length - sizeof(last), sizeof(last));
+            memcpy(to, &first, sizeof(first));
+            memcpy(to + length - sizeof(last), &last, sizeof(last));
+            if (mal_json_latin1_word_is_plain(first) && mal_json_latin1_word_is_plain(last)) return length;
+        }
+        usize position = 0;
+        while (position < length && units[position] >= 0x20 &&
+            units[position] != '"' && units[position] != '\\') {
+            to[position] = units[position];
+            position++;
+        }
+        return position;
+    }
+    usize last = length - sizeof(MalJsonBlock);
+    for (usize i = 0;; i += sizeof(MalJsonBlock)) {
+        // The last block overlaps the one before it, in which nothing needs an escape.
+        usize at = i < last ? i : last;
+        MalJsonBlock block;
+        memcpy(&block, units + at, sizeof(block));
+        memcpy(to + at, &block, sizeof(block));
+        MalJsonBlock escaped = (MalJsonBlock) ((block < 0x20) | (block == '"') | (block == '\\'));
+        u64 words[2];
+        memcpy(words, &escaped, sizeof(words));
+        if ((words[0] | words[1]) != 0) {
+            return at + (usize) (words[0] != 0 ? __builtin_ctzll(words[0]) : 64 + __builtin_ctzll(words[1])) / 8;
+        }
+        if (at == last) return length;
+    }
 }
 
 static bool mal_json_halfword_has_zero(u64 word) {
@@ -156,30 +214,39 @@ static inline bool mal_json_utf16_word_is_plain(u64 word) {
             (word & UINT64_C(0xf800f800f800f800)) ^ UINT64_C(0xd800d800d800d800));
 }
 
-static usize mal_json_utf16_safe_run(const c16 *units, usize length) {
-    usize position = 0;
-    // Short and escape-heavy runs stay scalar. Long ordinary runs inspect four
-    // code units at once, stopping before any surrogate needs pair handling.
-    while (position < length && position < 4) {
-        c16 unit = units[position];
-        if (unit < 0x20 || unit == '"' || unit == '\\' ||
-            mal_utf16_is_surrogate(unit)) return position;
-        position++;
+/**
+ * Copies units into a two-byte buffer up to the first that needs an escape or surrogate
+ * pairing and gives how many those are. It may write more, so `to` has room for all.
+ */
+static usize mal_json_copy_plain_to_utf16(c16 *to, const MalStringSegment *segment, usize offset, usize length) {
+    typedef u8 Narrow __attribute__((vector_size(8)));
+    typedef u16 Block __attribute__((vector_size(16)));
+    usize step = length < 8 ? 1 : 8;
+    usize last = length - step;
+    for (usize i = 0;; i += step) {
+        usize at = i < last ? i : last;
+        Block block = {' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '};
+        if (step == 1) {
+            block[0] = mal_string_segment_code_unit_at(segment, offset + at);
+            to[at] = block[0];
+        } else {
+            if (segment->latin1) {
+                Narrow narrow;
+                memcpy(&narrow, segment->latin1_units + offset + at, sizeof(narrow));
+                block = __builtin_convertvector(narrow, Block);
+            } else {
+                memcpy(&block, segment->utf16_units + offset + at, sizeof(block));
+            }
+            memcpy(to + at, &block, sizeof(block));
+        }
+        Block escaped = (Block) ((block < 0x20) | (block == '"') | (block == '\\') | ((block & 0xf800) == 0xd800));
+        u64 words[2];
+        memcpy(words, &escaped, sizeof(words));
+        if ((words[0] | words[1]) != 0) {
+            return at + (usize) (words[0] != 0 ? __builtin_ctzll(words[0]) : 64 + __builtin_ctzll(words[1])) / 16;
+        }
+        if (at == last) return length;
     }
-    while (length - position >= sizeof(u64) / sizeof(c16)) {
-        u64 word;
-        memcpy(&word, units + position, sizeof(word));
-        MAL_PERF_COUNT(string_unit_scan_word_blocks);
-        if (!mal_json_utf16_word_is_plain(word)) break;
-        position += sizeof(u64) / sizeof(c16);
-    }
-    while (position < length) {
-        c16 unit = units[position];
-        if (unit < 0x20 || unit == '"' || unit == '\\' ||
-            mal_utf16_is_surrogate(unit)) break;
-        position++;
-    }
-    return position;
 }
 
 // A high surrogate ending one leaf pairs with a low surrogate starting the next.
@@ -202,48 +269,43 @@ static bool mal_json_builder_push_quoted_segment(
         if (!ok) return false;
     }
     while (position < segment->length) {
-        usize run = position;
-        if (segment->latin1) {
-            position += mal_json_latin1_safe_run(
-                segment->latin1_units + position, segment->length - position);
-        } else {
-            position += mal_json_utf16_safe_run(
-                segment->utf16_units + position, segment->length - position);
-        }
-        if (position > run && !mal_json_builder_push_segment(
-                builder, segment, run, position - run)) {
-            return false;
-        }
+        MalTextBuffer *buffer = &builder->buffer;
+        usize rest = segment->length - position;
+        bool utf16 = buffer->utf16 || !segment->latin1;
+        // Escapes only add units, so text that has no room without them fails either way.
+        if ((!mal_text_buffer_fits(buffer, rest) || utf16 != buffer->utf16) &&
+            (utf16 ? mal_text_buffer_reserve_utf16(buffer, rest)
+                : mal_text_buffer_reserve(buffer, rest)) != MAL_TEXT_BUFFER_OK)
+            return mal_json_throw_string_length(builder->vm);
+        usize copied = utf16
+            ? mal_json_copy_plain_to_utf16((c16 *) buffer->data + buffer->length, segment, position, rest)
+            : mal_json_copy_plain_latin1(
+                (u8 *) buffer->data + buffer->length, segment->latin1_units + position, rest);
+        buffer->length += copied;
+        position += copied;
         if (position == segment->length) break;
         c16 unit = mal_string_segment_code_unit_at(segment, position++);
-        bool ok;
-        switch (unit) {
-            case '"': ok = mal_json_builder_push_ascii(builder, "\\\""); break;
-            case '\\': ok = mal_json_builder_push_ascii(builder, "\\\\"); break;
-            case '\b': ok = mal_json_builder_push_ascii(builder, "\\b"); break;
-            case '\f': ok = mal_json_builder_push_ascii(builder, "\\f"); break;
-            case '\n': ok = mal_json_builder_push_ascii(builder, "\\n"); break;
-            case '\r': ok = mal_json_builder_push_ascii(builder, "\\r"); break;
-            case '\t': ok = mal_json_builder_push_ascii(builder, "\\t"); break;
-            default:
-                if (unit >= 0xd800 && unit <= 0xdbff) {
-                    if (position == segment->length) {
-                        *pending_high = unit;
-                        ok = true;
-                        break;
-                    }
-                    c16 next = mal_string_segment_code_unit_at(segment, position);
-                    if (next >= 0xdc00 && next <= 0xdfff) {
-                        c16 pair[2] = {unit, next};
-                        ok = mal_json_builder_push_units(builder, pair, 2);
-                        position++;
-                        break;
-                    }
-                }
-                ok = mal_json_builder_push_unicode_escape(builder, unit);
+        if (unit >= 0xd800 && unit <= 0xdbff) {
+            if (position == segment->length) {
+                *pending_high = unit;
                 break;
+            }
+            c16 next = mal_string_segment_code_unit_at(segment, position);
+            if (next >= 0xdc00 && next <= 0xdfff) {
+                c16 pair[2] = {unit, next};
+                if (!mal_json_builder_push_units(builder, pair, 2)) return false;
+                position++;
+                continue;
+            }
         }
-        if (!ok) return false;
+        // Escapes often come together, where looking for a plain run after each would dominate.
+        while (true) {
+            if (!mal_json_builder_push_escape(builder, unit)) return false;
+            if (position == segment->length) return true;
+            unit = mal_string_segment_code_unit_at(segment, position);
+            if (unit >= 0x20 && unit != '"' && unit != '\\') break;
+            position++;
+        }
     }
     return true;
 }
@@ -257,9 +319,11 @@ static bool mal_json_builder_push_quoted(MalJsonBuilder *builder, const MalStrin
     if (!mal_json_builder_push(builder, '"')) return false;
     c16 pending_high = 0;
     bool ok = true;
-    // Most values are one leaf and short enough that iterator setup would dominate.
-    MalStringSegment whole;
-    if (mal_string_try_get_segment(string, 0, mal_string_length(string), &whole)) {
+    MalStringSegment whole = {
+        .latin1 = true, .length = mal_string_length(string), .latin1_units = mal_string_contiguous_latin1(string),
+    };
+    if (whole.latin1_units != nullptr ||
+        mal_string_try_get_segment(string, 0, mal_string_length(string), &whole)) {
         ok = mal_json_builder_push_quoted_segment(builder, &whole, &pending_high);
     } else {
         MalStringIterator iterator;
