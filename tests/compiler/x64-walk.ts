@@ -220,6 +220,11 @@ const sharedWrites = (
 			RETURNED.forEach((reg) => written.add(reg));
 			continue;
 		}
+		const continued = mnemonic === "jmp" ? writesOfPack(symbols.get(offset)) : undefined;
+		if (continued !== undefined) {
+			continued.forEach((reg) => written.add(reg));
+			continue;
+		}
 		if (target !== undefined && !isWithin(target)) {
 			// A shared miss can discard its return address and leave the function.
 			// Other edges out may reach code we have not visited.
@@ -239,18 +244,24 @@ const sharedWrites = (
 	return { written, calls };
 };
 
-const instructionsOf = (emit: (typeof SHARED_BODIES)[keyof typeof SHARED_BODIES]) => {
+const disassemblyOf = (emit: (typeof SHARED_BODIES)[keyof typeof SHARED_BODIES]) => {
 	const asm = new X64Machine();
 	asm.beginShared();
-	emit(asm, { roles, float16: false, realms: true });
+	const end = asm.label();
+	emit(asm, { roles, float16: false, realms: true }, () => asm.jump(end));
+	asm.bind(end);
 	asm.returnFromShared();
 	const { code, relocations } = asm.finish();
 	const { bytes } = writeElfObject({
 		text: { bytes: code, relocations },
 		symbols: [{ name: "body", section: "text", offset: 0, size: code.length }],
 	});
-	return disassemble(bytes).instructions;
+	return disassemble(bytes);
 };
+
+/** The symbols that the calls and jumps of code go to, by where those start. */
+const symbolTargets = ({ relocations }: Disassembly): ReadonlyMap<number, string> =>
+	new Map(relocations.get(".text")?.map(({ offset, symbol }) => [offset - 1, symbol]));
 
 const bodies = new Map(
 	(Object.keys(SHARED_BODIES) as Array<keyof typeof SHARED_BODIES>).map((name) => [
@@ -262,8 +273,10 @@ const bodies = new Map(
 /** The comparisons in the pack's bodies that decide nothing, as two roles are one register here. */
 export const emptyComparisons = () =>
 	[...bodies].flatMap(([symbol, emit]) =>
-		instructionsOf(emit)
-			.filter(({ mnemonic, operands: [a, b] }) => mnemonic === "cmp" && a === b)
+		disassemblyOf(emit)
+			.instructions.filter(
+				({ mnemonic, operands: [a, b] }) => mnemonic === "cmp" && a === b,
+			)
 			.map(({ offset }) => `${symbol} at ${offset.toString(16)}`),
 	);
 
@@ -274,7 +287,8 @@ const writesOfPack = (symbol: string | undefined) => {
 	if (emit === undefined) return undefined;
 	const known = packWrites.get(symbol!);
 	if (known !== undefined) return known;
-	const { written } = sharedWrites(instructionsOf(emit), 0, new Map())!;
+	const read = disassemblyOf(emit);
+	const { written } = sharedWrites(read.instructions, 0, symbolTargets(read))!;
 	packWrites.set(symbol!, written);
 	return written;
 };
@@ -292,9 +306,7 @@ const wordOf = (offset: number) => offset - (((offset % 8) + 8) % 8);
  */
 export function walkPaths(read: Disassembly, handlers: ReadonlyMap<number, number>) {
 	const instructions = read.instructions;
-	const symbolCalls = new Map(
-		read.relocations.get(".text")?.map(({ offset, symbol }) => [offset - 1, symbol]),
-	);
+	const symbolCalls = symbolTargets(read);
 	const indexOf = new Map(
 		instructions.map((instruction, index) => [instruction.offset, index]),
 	);

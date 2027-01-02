@@ -1274,7 +1274,41 @@ export function run(mode, n) {
 	};
 }
 
+/** The pack finds and calls them, also on an object with methods of its own. */
+const collectionMethods: ReadonlyArray<PathRow> = [
+	["at once", "key"],
+	["after another read", "step.key"],
+].map(([when, key]) => ({
+	name: `methods of a Map and a Set that are called ${when}`,
+	source: `
+function probeMap(on, key, step) {
+  on.set(${key}, 1);
+  return (on.has(${key}) ? 1 : 0) + on.get(${key}) + (on.delete(${key}) ? 1 : 0);
+}
+function probeSet(on, key, step) {
+  on.add(${key});
+  return (on.has(${key}) ? 1 : 0) + (on.delete(${key}) ? 1 : 0);
+}
+export function run(mode, n) {
+  const map = new Map(), set = new Set();
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    if (mode === "change" && i === n / 2)
+      for (const one of [map, set])
+        for (const name of ["get", "has", "set", "add", "delete"]) one[name] = () => 3;
+    const step = { key: i };
+    total += probeMap(map, i, step) + probeSet(set, i, step);
+  }
+  return [total, map.size, set.size];
+}`,
+	runs: ["hit", "change"].map((mode) => ({
+		mode,
+		calls: { callDispatched: noSlowPath, getNamed: [0, 2 * warmup] },
+	})),
+}));
+
 const builtinMethods: ReadonlyArray<PathRow> = [
+	...collectionMethods,
 	inheritedMethod("a Map", "(at) => new Map([[at, 1]])", "has", "i & 3"),
 	inheritedMethod("a Set", "(at) => new Set([at])", "delete", "i & 3"),
 	inheritedMethod("an Array", "(at) => [at, 2]", "indexOf", "i & 3"),

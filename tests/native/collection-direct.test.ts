@@ -82,3 +82,44 @@ it("dispatches the intrinsic returned by a collection method getter", () => {
 	expect(result.status, result.stderr).toBe(0);
 	expect(result.stdout).toBe(expected);
 }, 600_000);
+
+/** Every kind of receiver, where no program can replace the methods of a built-in prototype. */
+describe("methods with the name of a collection's and locked built-ins", () => {
+	const fixture = "tests/local/collection-call-receivers.mjs";
+	const run = (binary: string, args: Array<string>, env: NodeJS.ProcessEnv) => {
+		const result = spawnSync(binary, args, {
+			encoding: "utf8",
+			env: { ...process.env, ...env },
+			timeout: 60_000,
+		});
+		expect(result.status, result.stderr).toBe(0);
+		return result.stdout;
+	};
+
+	it("are the receiver's own", () => {
+		const binary = buildNativeBinary({
+			fixture,
+			name: "collection-call-receivers",
+			outDir,
+			mainFile: HOST_MAIN,
+			production: true,
+			config: resolveBuildConfig({ engine: { primordials: "locked" } }),
+		});
+		expect(run(binary, [], {})).toBe(nodeReferenceOutput([fixture]));
+		const shallow = nodeReferenceOutput([fixture, "shallow"]);
+		expect(run(binary, ["shallow"], STRESS_ENV)).toBe(shallow);
+	}, 600_000);
+
+	it("are those of the realm that the receiver is from", () => {
+		const binary = buildNativeBinary({
+			fixture,
+			name: "collection-call-receivers-realms",
+			outDir,
+			mainFile: "runtime/test262_main.c",
+			config: resolveBuildConfig({
+				engine: { primordials: "locked", eval: false, realms: true },
+			}),
+		});
+		expect(run(binary, [], { MAL_TEST262: "1" })).toBe(nodeReferenceOutput([fixture]));
+	}, 600_000);
+});

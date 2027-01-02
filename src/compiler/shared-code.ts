@@ -50,6 +50,7 @@ import {
 	CACHE_VALUE_OFFSET,
 	CACHE_WATCHED_EPOCH_OFFSET,
 	CALLABLE_LOW,
+	CalledName,
 	CELL_CURSOR_ADDRESS_OFFSET,
 	CHAIN_ROWS_BITS,
 	CHAIN_ROWS_SPREAD,
@@ -268,6 +269,236 @@ function passLastArgument(asm: Machine, entry: Roles["ENTRY"]): void {
 	asm.passArgument(EntryArgument.third, entry[DISPATCHED_ARGUMENTS - 1]!);
 }
 
+/** Enters the callable in CALLEE, where no pack has realms, and goes to `other` for anything else. */
+function enterCallable(asm: Machine, { roles }: SharedCodeTarget, other: Label): void {
+	const { ARGS, CALLEE, T0 } = roles;
+	const cell = ARGS[EntryArgument.captures];
+	asm.takeClass(cell, CALLEE, CALLABLE_CLASS, other);
+	asm.loadPair64(cell, T0, cell, FUNCTION_ENVIRONMENT_OFFSET);
+	asm.negate64(T0, T0);
+	asm.continueAtRegister(T0);
+}
+
+/** CELL = the object that the call is on; goes to `other` for a receiver that isn't one. */
+function openReceiver(asm: Machine, { roles }: SharedCodeTarget, other: Label): void {
+	const { ARGS, CELL, TAG } = roles;
+	const receiver = ARGS[EntryArgument.receiver];
+	asm.branch64Constant("lo", receiver, BigInt(Value.objectClass) << 48n, TAG, other);
+	asm.payload(CELL, receiver);
+}
+
+/** A built-in collection with a method, and what the pack runs for that. */
+interface Collection {
+	readonly type: "map" | "set";
+	/** Gets what the site passed, and the collection in place of the captures. */
+	readonly symbol: string;
+}
+
+const MAP_GET = { type: "map", symbol: "_mal_builtin_map_get_known" } as const;
+const MAP_HAS = { type: "map", symbol: "_mal_builtin_map_has_known" } as const;
+const MAP_SET = { type: "map", symbol: "_mal_builtin_map_set_known" } as const;
+const MAP_DELETE = { type: "map", symbol: "_mal_builtin_map_delete_known" } as const;
+const SET_HAS = { type: "set", symbol: "_mal_builtin_set_has_known" } as const;
+const SET_ADD = { type: "set", symbol: "_mal_builtin_set_add_known" } as const;
+const SET_DELETE = { type: "set", symbol: "_mal_builtin_set_delete_known" } as const;
+
+/** Goes to `other` unless the collection in CELL has the prototype of its `type` in this realm. */
+function requireCollectionPrototype(
+	asm: Machine,
+	{ roles: { CELL, LOADED, T1, VM }, realms }: SharedCodeTarget,
+	type: Collection["type"],
+	other: Label,
+	temp = T1,
+): void {
+	if (realms) {
+		asm.loadFar64(temp, VM, RealmVm.intrinsics);
+		asm.load64(temp, temp, RealmIntrinsic[`${type}Prototype`]);
+	} else asm.loadFar64(temp, VM, PlainIntrinsic[`${type}Prototype`]);
+	asm.payload(temp, temp);
+	asm.load64(LOADED, CELL, OBJECT_PROTOTYPE_OFFSET);
+	asm.branch64("ne", temp, LOADED, other);
+}
+
+/**
+ * LOADED = the value in the row of the site at ROW when that is for the name on the prototype
+ * chain of the object in CELL, and otherwise goes to `other`. T0 = the shape word of the object.
+ */
+function inheritedValue(
+	asm: Machine,
+	{ roles: { CELL, LOADED, ROW, T0, TAG } }: SharedCodeTarget,
+	to: General,
+	other: Label,
+): void {
+	const row = SITE_CACHE_OFFSET + CACHE_ANSWERED_SHAPE_OFFSET;
+	asm.load64(T0, CELL, OBJECT_SHAPE_OFFSET);
+	asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
+	asm.branchUnlessPairAt(
+		"negated",
+		T0,
+		TAG,
+		ROW,
+		row,
+		OBJECT_OBSERVED_BIT,
+		LOADED,
+		other,
+	);
+	asm.load64(to, ROW, SITE_CACHE_OFFSET + CACHE_VALUE_OFFSET);
+}
+
+/**
+ * Calls the method `name` of the receiver with `passed` arguments, for a site that leaves the
+ * read of it to this code, as nothing can run between the two. The site has passed them and the
+ * receiver, and CALLEE is its row.
+ *
+ * Programs that reach this can't change a built-in prototype, and an object that has its
+ * prototype in its cell has no property by a name of its own, nor can a subclass or another
+ * realm have that one. So a `Collection` with the realm's prototype has the built-in method,
+ * which answers without a safepoint and never throws. Any other receiver has the method read
+ * the usual way, for which the row of a name on the prototype chain is the most likely.
+ */
+function callMethod(
+	name: keyof typeof CalledName,
+	passed: number,
+	collections: ReadonlyArray<Collection>,
+): (asm: Machine, target: SharedCodeTarget) => void {
+	return (asm, target) => {
+		const { ARGS, CALLEE, CELL, ROW, T0, TAG } = target.roles;
+		const count = ARGS[EntryArgument.count];
+		const heapType = target.realms ? RealmHeapType : HeapType;
+		const unread = asm.label();
+		if (target.leavesReads !== true) {
+			const inherits = asm.label();
+			openReceiver(asm, target, asm.near(unread));
+			asm.load8(TAG, CELL, HEAP_TYPE_OFFSET);
+			for (const [at, { type, symbol }] of collections.entries()) {
+				const next = at === collections.length - 1 ? inherits : asm.label();
+				asm.branch32Immediate("ne", TAG, heapType[type], asm.near(next));
+				requireCollectionPrototype(asm, target, type, asm.near(inherits), T0);
+				// Its caller counts on a poll per call, and only code of the program has its own.
+				asm.branchStackBelow(VM_ENTRY_STACK_LIMIT_OFFSET, asm.near(inherits));
+				asm.continueAt(symbol);
+				if (next !== inherits) asm.bind(next);
+			}
+			asm.bind(inherits);
+			const own = asm.label();
+			const read = asm.label();
+			inheritedValue(asm, target, CALLEE, asm.near(own));
+			asm.bind(read);
+			asm.constant32(count, ~passed);
+			if (target.realms) asm.continueAt(SHARED_CODE.dispatch);
+			else {
+				const other = asm.label();
+				enterCallable(asm, target, asm.near(other));
+				asm.bind(other);
+				callInRuntime(asm, target);
+			}
+			asm.bind(own);
+			// No row has the shape word of an object with a record, whose fields may be elsewhere.
+			asm.branch64At("ne", T0, ROW, SITE_OWN_SHAPE_OFFSET, TAG, asm.near(unread));
+			asm.load32(T0, ROW, SITE_OWN_FIELD_OFFSET);
+			asm.loadIndexed64(CALLEE, CELL, T0, true);
+			asm.jump(asm.near(read));
+		}
+		asm.bind(unread);
+		asm.constant64(count, (BigInt(CalledName[name]) << 32n) | BigInt(~passed >>> 0));
+		asm.continueAt(SHARED_CODE.callNamed);
+	};
+}
+
+/**
+ * Calls the method `name` that the site has read from the receiver, with `passed` arguments.
+ * CALLEE is the method, or `Value.empty` when `readMethod` found one of the `collections` with
+ * the built-in one. A receiver stays what it is, whatever the program did to it since then.
+ */
+function callFound(
+	name: keyof typeof CalledName,
+	passed: number,
+	collections: ReadonlyArray<Collection>,
+): (asm: Machine, target: SharedCodeTarget) => void {
+	return (asm, target) => {
+		const { ARGS, CALLEE, CELL, TAG } = target.roles;
+		const count = ARGS[EntryArgument.count];
+		const heapType = target.realms ? RealmHeapType : HeapType;
+		const other = asm.label();
+		const waits = asm.label();
+		asm.branch64Constant("ne", CALLEE, Value.empty, TAG, asm.near(other));
+		asm.branchStackBelow(VM_ENTRY_STACK_LIMIT_OFFSET, asm.near(waits));
+		asm.payload(CELL, ARGS[EntryArgument.receiver]);
+		const [{ type, symbol }, second] = collections as [
+			Collection,
+			Collection | undefined,
+		];
+		if (second !== undefined) {
+			const first = asm.label();
+			asm.load8(TAG, CELL, HEAP_TYPE_OFFSET);
+			asm.branch32Immediate("eq", TAG, heapType[type], asm.near(first));
+			asm.continueAt(second.symbol);
+			asm.bind(first);
+		}
+		asm.continueAt(symbol);
+
+		asm.bind(other);
+		asm.constant32(count, ~passed);
+		if (target.realms) asm.continueAt(SHARED_CODE.dispatch);
+		else {
+			const miss = asm.label();
+			enterCallable(asm, target, asm.near(miss));
+			asm.bind(miss);
+			callInRuntime(asm, target);
+		}
+		asm.bind(waits);
+		asm.constant32(count, ~passed);
+		asm.constant32(ARGS[EntryArgument.captures], CalledName[name]);
+		asm.continueAt("_mal_poc_call_found");
+	};
+}
+
+/**
+ * LOADED = the method that the site at ROW reads from the value in CELL, which `callFound` is
+ * to call: `Value.empty` for one of the `types` with the realm's prototype, and for another
+ * object what `siteValue` gives, if anything.
+ */
+function readMethod(types: ReadonlyArray<Collection["type"]>) {
+	return (
+		asm: Machine,
+		target: SharedCodeTarget,
+		leave = () => asm.returnFromShared(),
+	) => {
+		const { CELL, LOADED, ROW, T0, TAG } = target.roles;
+		const heapType = target.realms ? RealmHeapType : HeapType;
+		const unknown = asm.label();
+		const inherits = asm.label();
+		const other = asm.label();
+		asm.branch64Constant(
+			"lo",
+			CELL,
+			BigInt(Value.objectClass) << 48n,
+			TAG,
+			asm.near(unknown),
+		);
+		asm.payload(CELL, CELL);
+		if (target.leavesReads !== true) {
+			asm.load8(TAG, CELL, HEAP_TYPE_OFFSET);
+			for (const [at, type] of types.entries()) {
+				const next = at === types.length - 1 ? inherits : asm.label();
+				asm.branch32Immediate("ne", TAG, heapType[type], asm.near(next));
+				requireCollectionPrototype(asm, target, type, asm.near(inherits));
+				asm.constant64(LOADED, Value.empty);
+				leave();
+				if (next !== inherits) asm.bind(next);
+			}
+			asm.bind(inherits);
+			inheritedValue(asm, target, LOADED, asm.near(other));
+			leave();
+		}
+		asm.bind(other);
+		asm.load64(T0, CELL, OBJECT_SHAPE_OFFSET);
+		asm.continueAt(SHARED_CODE.siteValue);
+		asm.bind(unknown);
+		asm.zero(ROW);
+	};
+}
+
 function callInRuntime(asm: Machine, { roles }: SharedCodeTarget): void {
 	passLastArgument(asm, roles.ENTRY);
 	asm.continueAt(HELPERS.callDispatched);
@@ -281,22 +512,59 @@ function callInRuntime(asm: Machine, { roles }: SharedCodeTarget): void {
  */
 export const SHARED_ENTRIES = {
 	dispatch: (asm, target) => {
-		const { roles, realms } = target;
-		const { ARGS, CALLEE, T0 } = roles;
-		const enter = () => asm.continueAtRegister(T0);
-		if (realms) {
+		if (target.realms) {
+			const enter = () => asm.continueAtRegister(target.roles.T0);
 			const runtime = (symbol: string) => asm.continueAt(symbol);
 			emitDispatch(asm, target, { enter, runtime, bound: true });
 			return;
 		}
-		const cell = ARGS[EntryArgument.captures];
 		const other = asm.label();
-		asm.takeClass(cell, CALLEE, CALLABLE_CLASS, asm.near(other));
-		asm.loadPair64(cell, T0, cell, FUNCTION_ENVIRONMENT_OFFSET);
-		asm.negate64(T0, T0);
-		enter();
+		enterCallable(asm, target, asm.near(other));
 		asm.bind(other);
 		callInRuntime(asm, target);
+	},
+	callGet: callMethod("get", 1, [MAP_GET]),
+	callHas: callMethod("has", 1, [SET_HAS, MAP_HAS]),
+	callSet: callMethod("set", 2, [MAP_SET]),
+	callAdd: callMethod("add", 1, [SET_ADD]),
+	callDelete: callMethod("delete", 1, [MAP_DELETE, SET_DELETE]),
+	callFoundGet: callFound("get", 1, [MAP_GET]),
+	callFoundHas: callFound("has", 1, [SET_HAS, MAP_HAS]),
+	callFoundSet: callFound("set", 2, [MAP_SET]),
+	callFoundAdd: callFound("add", 1, [SET_ADD]),
+	callFoundDelete: callFound("delete", 1, [MAP_DELETE, SET_DELETE]),
+	// Where the row of the prototype chain has no answer. COUNT has the `CalledName` above it.
+	callNamed: (asm, target) => {
+		const { ARGS, CALLEE, CELL, D0, D1, D2, D3, LOADED, ROW, T0, T1, T2, TAG } =
+			target.roles;
+		const [, count, first, second] = ARGS;
+		const taken: ReadonlyArray<General> = [CELL, LOADED, ROW, T0, T1, T2, TAG];
+		const other = asm.label();
+		if (target.leavesReads !== true) {
+			// What looks at the row needs more registers than the arguments leave, and calls nothing.
+			const kept = (
+				[
+					[first, D1],
+					[second, D2],
+				] as const
+			).filter(([argument]) => taken.includes(argument));
+			const unknown = asm.label();
+			openReceiver(asm, target, asm.near(other));
+			asm.load64(T0, CELL, OBJECT_SHAPE_OFFSET);
+			asm.bitsToDouble(D0, ROW);
+			for (const [argument, home] of kept) asm.bitsToDouble(home, argument);
+			asm.callFromEntry(SHARED_CODE.siteValue, D3);
+			for (const [argument, home] of kept) asm.doubleToBits(argument, home);
+			asm.branchZero64(ROW, true, asm.near(unknown));
+			asm.move64(CALLEE, LOADED);
+			asm.move32(count, count);
+			asm.continueAt(SHARED_CODE.dispatch);
+			asm.bind(unknown);
+			asm.doubleToBits(ROW, D0);
+		}
+		asm.bind(other);
+		asm.shiftRight64(ARGS[EntryArgument.captures], count, 32);
+		asm.continueAt("_mal_poc_call_named");
 	},
 	unresolvedCall: callInRuntime,
 	nativeDirectCall: (asm, target) => {
@@ -992,6 +1260,9 @@ export const SHARED_BODIES: Readonly<
 	siteSlot,
 	siteValue,
 	siteStore,
+	mapMethod: readMethod(["map"]),
+	setMethod: readMethod(["set"]),
+	collectionMethod: readMethod(["set", "map"]),
 	checkedMethod,
 	newObject,
 	construct,

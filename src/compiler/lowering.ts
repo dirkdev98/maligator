@@ -288,6 +288,7 @@ import {
 	writesBy,
 } from "./ir.ts";
 import type {
+	ArgumentVectors,
 	ArgumentsObject,
 	FamilyIr,
 	PositionTable,
@@ -860,6 +861,42 @@ function exactInverse(value = 0): number | undefined {
 		: undefined;
 }
 
+/** What the pack has for a method of the built-in collections. */
+interface CollectionMethod {
+	/** How many arguments the method takes. */
+	readonly passed: number;
+	/** Calls the method of a receiver from which nothing has read it yet. */
+	readonly call: "callGet" | "callHas" | "callSet" | "callAdd" | "callDelete";
+	/** Reads it, where other code comes before the call. */
+	readonly read: "mapMethod" | "setMethod" | "collectionMethod";
+	/** Calls what that found. */
+	readonly callFound:
+		| "callFoundGet"
+		| "callFoundHas"
+		| "callFoundSet"
+		| "callFoundAdd"
+		| "callFoundDelete";
+}
+
+const COLLECTION_METHODS: ReadonlyMap<string, CollectionMethod> = new Map([
+	["get", { passed: 1, call: "callGet", read: "mapMethod", callFound: "callFoundGet" }],
+	[
+		"has",
+		{ passed: 1, call: "callHas", read: "collectionMethod", callFound: "callFoundHas" },
+	],
+	["set", { passed: 2, call: "callSet", read: "mapMethod", callFound: "callFoundSet" }],
+	["add", { passed: 1, call: "callAdd", read: "setMethod", callFound: "callFoundAdd" }],
+	[
+		"delete",
+		{
+			passed: 1,
+			call: "callDelete",
+			read: "collectionMethod",
+			callFound: "callFoundDelete",
+		},
+	],
+]);
+
 /** Whether an operation gives a power of 2, which for a Number is that times itself. */
 function isSquare(ir: FamilyIr, index: number): boolean {
 	const exponent =
@@ -879,19 +916,29 @@ function callsMath(ir: FamilyIr, index: number): boolean {
  * place. By their index, the method: where `BUILTINS` or the realm has it, or its symbol.
  * The read tells the call that it found that method: it gives a string back itself, which
  * takes no constant, and `Value.empty` for the others.
+ *
+ * The methods of collections are in the pack, and so is the code that finds and calls them. That
+ * code also reads and calls the method of any other receiver, so the site needs none for those.
  */
-function knownMethods(ir: FamilyIr, uses: UseIndex) {
+function knownMethods(
+	ir: FamilyIr,
+	uses: UseIndex,
+	{ of: vectors }: ArgumentVectors,
+	{ sharedCode }: Target,
+) {
 	const { users, userStart } = uses;
 	const ofStrings = new Map<number, number>();
 	const ofArrays = new Map<number, Intrinsic>();
 	const ofViews = new Map<number, string>();
-	const methods = { ofStrings, ofArrays, ofViews };
+	const ofCollections = new Map<number, CollectionMethod>();
+	const methods = { ofStrings, ofArrays, ofViews, ofCollections };
 	if (
 		!ir.fixedBuiltins ||
 		!ir.names.some(
 			(name) =>
 				STRING_BUILTINS.has(name) ||
 				ARRAY_MUTATORS.has(name) ||
+				COLLECTION_METHODS.has(name) ||
 				dataViewMethod(name) !== undefined,
 		)
 	)
@@ -909,6 +956,23 @@ function knownMethods(ir: FamilyIr, uses: UseIndex) {
 			used.every((use) => callsMethod(ir, use, read))
 		)
 			ofArrays.set(read, ofArray);
+		const ofCollection = COLLECTION_METHODS.get(name);
+		const receiver = receiverOf(ir, ir.a[read]!);
+		if (
+			ofCollection !== undefined &&
+			sharedCode &&
+			used.length > 0 &&
+			used.every(
+				(use) =>
+					callsMethod(ir, use, read) && passedTo(ir, use) === ofCollection.passed + 1,
+			) &&
+			// These have reads of their own.
+			ir.c[read]! >= 0 &&
+			ir.op[ir.a[read]!] !== Op.Layout &&
+			ir.op[receiver] !== Op.Global &&
+			!vectors.has(receiver)
+		)
+			ofCollections.set(read, ofCollection);
 		const builtin = STRING_BUILTINS.get(name);
 		if (builtin === undefined) continue;
 		if (
@@ -2364,7 +2428,7 @@ function planFunction(
 			);
 		}),
 	);
-	const methodsKnown = knownMethods(ir, analysis.uses);
+	const methodsKnown = knownMethods(ir, analysis.uses, argumentsIn, target);
 	const builtInPlace = (value: number) => argumentsIn.of.get(value)?.built === true;
 	const optional = new OptionalRevisits(inputs.revisits);
 	const runsOnce = ir.kind === "module" || ir.name === COMMONJS_WRAPPER;
@@ -2377,7 +2441,13 @@ function planFunction(
 		target,
 		options.allocation ?? "linear-scan",
 		builtInPlace,
-		stateful ? usesOfState(analysis, sites, Object.values(methodsKnown)) : 0,
+		stateful
+			? usesOfState(analysis, sites, [
+					methodsKnown.ofStrings,
+					methodsKnown.ofArrays,
+					methodsKnown.ofViews,
+				])
+			: 0,
 		optional,
 		scratch,
 	);
@@ -2745,7 +2815,12 @@ function encode<Relocation>(
 	const {
 		body,
 		argumentsIn,
-		methodsKnown: { ofStrings: stringReads, ofArrays: arrayReads, ofViews: viewReads },
+		methodsKnown: {
+			ofStrings: stringReads,
+			ofArrays: arrayReads,
+			ofViews: viewReads,
+			ofCollections: collectionReads,
+		},
 		bitGuesses,
 		first,
 		doubles,
@@ -2840,6 +2915,8 @@ function encode<Relocation>(
 	let checkedMutation:
 		| { end: number; unchecked: Label; texts: ReadonlyArray<number> }
 		| undefined;
+	/** The read of a method that is left to the call of it: see `readsInCall`. */
+	let readByCall = -1;
 	/** The same for the test before a copied body, which the code goes on with. */
 	let checkedTest: { test: number; unchecked: Label; remembers: Label } | undefined;
 	/** Per block: one more than the test for a function that only another one gets past, or 0. */
@@ -3466,7 +3543,10 @@ function encode<Relocation>(
 	const kindsHere = (value: number) => kindsAt(analysis, current.types, value, site);
 	/** Whether a read tells the calls that they have a method that nothing can replace. */
 	const findsKnownMethod = (read: number): boolean =>
-		stringReads.has(read) || arrayReads.has(read) || viewReads.has(read);
+		stringReads.has(read) ||
+		arrayReads.has(read) ||
+		viewReads.has(read) ||
+		collectionReads.has(read);
 	/** Kinds can describe JavaScript results even when a template carries an internal word. */
 	const boxedKindsHere = (value: number): number => {
 		if (current.rep[value] !== BOXED) return 0;
@@ -7024,6 +7104,34 @@ function encode<Relocation>(
 			else if (!isConstant(ir.op[between]!)) return;
 		}
 		return texts;
+	};
+	/**
+	 * Whether the call of the collection method read at `index` can do that read as well, as
+	 * nothing between the two does anything that the read might see.
+	 */
+	const readsInCall = (index: number): boolean => {
+		const { userStart, users } = analysis.uses;
+		if (!collectionReads.has(index) || userStart[index + 1]! - userStart[index]! !== 1)
+			return false;
+		const call = users[userStart[index]!]!;
+		if (analysis.blockOf[call] !== analysis.blockOf[index] || enteredAfter < call)
+			return false;
+		for (let between = index + 1; between < call; between++)
+			if (ir.op[between] !== Op.String && !isConstant(ir.op[between]!)) return false;
+		return true;
+	};
+	/** Calls the collection method that `read` found, or leaves to find it. */
+	const emitCollectionCall = (index: number, read: number, reads: boolean) => {
+		const { passed, call, callFound } = collectionReads.get(read)!;
+		const start = ir.b[index]!;
+		const taken = beginExit(HELPERS.callMethod, { enters: true });
+		passOrdinary(start + 1, passed);
+		if (reads) stateAddress(ROW, sites.state.get(read)!);
+		else readInto(CALLEE, read);
+		readInto(RECEIVER, ir.operands[start]!);
+		asm.call(SHARED_CODE[reads ? call : callFound], returnOf(taken));
+		endExit(taken);
+		guessedResult(index);
 	};
 	/**
 	 * The test that ends the block of the method read at `index`, when that comes right behind
@@ -13623,6 +13731,14 @@ function encode<Relocation>(
 					});
 					return;
 				}
+				if (op === Op.GetNamed && !projected && readsInCall(index)) {
+					readByCall = index;
+					if (exitRoots !== undefined) {
+						asm.constant64(LOADED, Value.empty);
+						resultBoxed(index, LOADED);
+					}
+					return;
+				}
 				const fixed = op === Op.GetNamed ? sites.fixed.get(index) : undefined;
 				if (fixed !== undefined && !proofMissed && !findsKnownMethod(index)) {
 					shared.named.sites++;
@@ -13840,6 +13956,13 @@ function encode<Relocation>(
 						loadOwnField(miss);
 						asm.jump(done);
 					});
+				} else if (collectionReads.has(index) && current.loop === undefined) {
+					// A loop keeps the code below, which goes straight to the shapes that it met.
+					asm.move64(CELL, object);
+					stateAddress(ROW, stateOffset);
+					callBody(collectionReads.get(index)!.read);
+					asm.branchZero64(ROW, true, miss);
+					resultBoxed(index, LOADED);
 				} else if (calledMembers.has(index)) {
 					// Most methods are on the prototype.
 					const other = asm.label();
@@ -14057,6 +14180,11 @@ function encode<Relocation>(
 			case Op.CallMethod: {
 				if (op === Op.AccessorCall && current.guesses) {
 					emitAccessorCall(index);
+					return;
+				}
+				if (collectionReads.has(a)) {
+					emitCollectionCall(index, a, readByCall === a);
+					readByCall = -1;
 					return;
 				}
 				const count = passedTo(ir, index);

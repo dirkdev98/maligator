@@ -794,6 +794,24 @@ static MAL_COMPILED_CALL MalValue mal_builtin_map_delete_direct_entry(MAL_NATIVE
     return mal_value_new_boolean(mal_map_object_delete(mal_value_to_map_object(receiver), first));
 }
 
+// What compiled code enters once it knows that `env` is a Map with the method from its prototype.
+MAL_COMPILED_CALL MalValue mal_builtin_map_get_known(MAL_NATIVE_DIRECT_PARAMETERS) {
+    [[clang::always_inline]] return mal_map_object_get_hinted((MalMapObject *) env, first);
+}
+
+MAL_COMPILED_CALL MalValue mal_builtin_map_set_known(MAL_NATIVE_DIRECT_PARAMETERS) {
+    [[clang::always_inline]] mal_map_object_set_hinted((MalMapObject *) env, first, second);
+    return receiver;
+}
+
+MAL_COMPILED_CALL MalValue mal_builtin_map_has_known(MAL_NATIVE_DIRECT_PARAMETERS) {
+    return mal_value_new_boolean(mal_map_object_find_hinted((MalMapObject *) env, first) != 0);
+}
+
+MAL_COMPILED_CALL MalValue mal_builtin_map_delete_known(MAL_NATIVE_DIRECT_PARAMETERS) {
+    return mal_value_new_boolean(mal_map_object_delete((MalMapObject *) env, first));
+}
+
 static MAL_COMPILED_CALL MalValue mal_builtin_weak_map_get_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     if (count != ~1 || !mal_value_is_weak_map_object(receiver)) MAL_NATIVE_DECLINE();
     return mal_weak_map_object_get(mal_value_to_weak_map_object(receiver), first);

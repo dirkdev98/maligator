@@ -1441,6 +1441,12 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		if (returnsTo !== undefined) this.bind(returnsTo);
 	}
 
+	callFromEntry(symbol: string, home: Double): void {
+		this.bitsToDouble(home, LR);
+		this.call(symbol);
+		this.doubleToBits(LR, home);
+	}
+
 	callRegister(to: General, returnsTo?: Label): void {
 		this.emit(blr(to));
 		if (returnsTo !== undefined) this.bind(returnsTo);

@@ -632,6 +632,11 @@ export interface Machine<Relocation = unknown> {
 	 * `entryOffset` is that of an entry behind the start of the function.
 	 */
 	call(symbol: string, returnsTo?: Label, entryOffset?: number): void;
+	/**
+	 * Calls code of the pack that calls nothing itself, from an entry that has no frame. `home`
+	 * keeps the address that the entry returns to, where the machine has that in a register.
+	 */
+	callFromEntry(symbol: string, home: Double): void;
 	/** Calls the code at the address in `to`. */
 	callRegister(to: General, returnsTo?: Label): void;
 	/** The byte offset of a bound label, which is only known once the code is finished. */

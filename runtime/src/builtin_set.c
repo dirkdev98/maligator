@@ -1318,6 +1318,22 @@ static MAL_COMPILED_CALL MalValue mal_builtin_set_delete_direct_entry(MAL_NATIVE
     return mal_value_new_boolean(mal_set_object_delete(mal_value_to_set_object(receiver), first));
 }
 
+// What compiled code enters once it knows that `env` is a Set with the method from its prototype.
+MAL_COMPILED_CALL MalValue mal_builtin_set_add_known(MAL_NATIVE_DIRECT_PARAMETERS) {
+    mal_set_object_add((MalSetObject *) env, first);
+    return receiver;
+}
+
+MAL_COMPILED_CALL MalValue mal_builtin_set_has_known(MAL_NATIVE_DIRECT_PARAMETERS) {
+    bool has;
+    [[clang::always_inline]] has = mal_set_object_has((MalSetObject *) env, first);
+    return mal_value_new_boolean(has);
+}
+
+MAL_COMPILED_CALL MalValue mal_builtin_set_delete_known(MAL_NATIVE_DIRECT_PARAMETERS) {
+    return mal_value_new_boolean(mal_set_object_delete((MalSetObject *) env, first));
+}
+
 static MAL_COMPILED_CALL MalValue mal_builtin_weak_set_add_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     if (count != ~1 || !mal_value_is_weak_set_object(receiver)) MAL_NATIVE_DECLINE();
     if (!mal_weak_key_can_be_held(first)) MAL_NATIVE_DECLINE();

@@ -162,6 +162,7 @@ const TABLES: Readonly<Record<string, (member: string) => string | undefined>> =
 	}),
 	PrivateRefusal: prefixed("MAL_POC_REFUSAL_"),
 	NameEscape: prefixed("MAL_POC_NAME_ESCAPE_"),
+	CalledName: prefixed("MAL_POC_CALLED_NAME_"),
 	ReturnKind: prefixed("MAL_POC_RETURN_"),
 	PositionInitializer: expressions({
 		instance: "MAL_STACK_INITIALIZER_INSTANCE << MAL_POC_POSITION_INITIALIZER_SHIFT",
@@ -202,6 +203,7 @@ const REALM_TABLES: typeof TABLES = {
 		nativeFunction: "MAL_HEAP_NATIVE_FUNCTION_OBJECT",
 		boundFunction: "MAL_HEAP_BOUND_FUNCTION_OBJECT",
 		array: "MAL_HEAP_ARRAY_OBJECT",
+		map: "MAL_HEAP_MAP_OBJECT",
 		set: "MAL_HEAP_SET_OBJECT",
 		arrayBuffer: "MAL_HEAP_ARRAY_BUFFER_OBJECT",
 		typedArray: "MAL_HEAP_TYPED_ARRAY_OBJECT",
@@ -237,6 +239,8 @@ const REALM_TABLES: typeof TABLES = {
 		functionCall: realmIntrinsic("MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL"),
 		functionApply: realmIntrinsic("MAL_INTRINSIC_FUNCTION_PROTOTYPE_APPLY"),
 		dataViewPrototype: realmIntrinsic("MAL_INTRINSIC_DATA_VIEW_PROTOTYPE"),
+		mapPrototype: realmIntrinsic("MAL_INTRINSIC_MAP_PROTOTYPE"),
+		setPrototype: realmIntrinsic("MAL_INTRINSIC_SET_PROTOTYPE"),
 	}),
 	RealmFunction: expressions({ realm: "offsetof(MalFunctionObject, realm)" }),
 	RealmNativeFunction: expressions({
@@ -500,9 +504,9 @@ function arm64Assembly({ code, relocations }: MachineCode<Arm64Relocation>): str
 	const symbols = new Map(relocations.map(({ offset, symbol }) => [offset, symbol]));
 	return Array.from({ length: code.length / 4 }, (_, index) => {
 		const symbol = symbols.get(index * 4);
-		return symbol === undefined
-			? assembly([`.inst ${words.getUint32(index * 4, true)}`])
-			: `"\\tb " ${packSymbol(symbol)} "\\n"`;
+		const word = words.getUint32(index * 4, true);
+		if (symbol === undefined) return assembly([`.inst ${word}`]);
+		return `"\\t${word >>> 31 === 1 ? "bl" : "b"} " ${packSymbol(symbol)} "\\n"`;
 	}).join(" ");
 }
 

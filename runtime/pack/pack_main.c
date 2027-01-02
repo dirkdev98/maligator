@@ -160,6 +160,7 @@ static_assert(
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_TYPED_ARRAY == MAL_HEAP_TYPED_ARRAY_OBJECT, "mal_poc.h heap_type_typed_array");
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_DATA_VIEW == MAL_HEAP_DATA_VIEW_OBJECT, "mal_poc.h data view heap type");
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_PROXY == MAL_HEAP_PROXY_OBJECT, "mal_poc.h proxy heap type");
+static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_MAP == MAL_HEAP_MAP_OBJECT, "mal_poc.h map heap type");
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_SET == MAL_HEAP_SET_OBJECT, "mal_poc.h set heap type");
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_ARRAY_BUFFER == MAL_HEAP_ARRAY_BUFFER_OBJECT, "mal_poc.h buffer heap type");
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_PROMISE == MAL_HEAP_PROMISE_OBJECT, "mal_poc.h promise heap type");
@@ -235,6 +236,8 @@ static_assert(MAL_POC_VM_ARRAY_PUSH_OFFSET == offsetof(MalVm, intrinsics[MAL_INT
 static_assert(MAL_POC_VM_FUNCTION_CALL_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_CALL]), "mal_poc.h vm_function_call_offset");
 static_assert(MAL_POC_VM_FUNCTION_APPLY_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_FUNCTION_PROTOTYPE_APPLY]), "mal_poc.h vm_function_apply_offset");
 static_assert(MAL_POC_VM_DATA_VIEW_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_DATA_VIEW_PROTOTYPE]), "mal_poc.h vm_data_view_prototype_offset");
+static_assert(MAL_POC_VM_MAP_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_MAP_PROTOTYPE]), "mal_poc.h vm_map_prototype_offset");
+static_assert(MAL_POC_VM_SET_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_SET_PROTOTYPE]), "mal_poc.h vm_set_prototype_offset");
 static_assert(MAL_POC_VM_CODE_UNIT_STRINGS_OFFSET == offsetof(MalVm, code_unit_strings), "mal_poc.h vm_code_unit_strings_offset");
 static_assert(MAL_POC_CODE_UNIT_STRINGS == sizeof(((MalVm *) nullptr)->code_unit_strings) / sizeof(MalString *), "mal_poc.h code unit strings");
 static_assert(MAL_POC_VM_CHAIN_ROWS_OFFSET == offsetof(MalVm, inherited_property_stub), "mal_poc.h vm_chain_rows_offset");
@@ -4513,6 +4516,39 @@ __attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_poc_call_dispatched(MAL
         }
     }
     MAL_SCOPED_COMPILED_RETURN(vm, mal_poc_call_with_vector(receiver, count, first, second, env, callee, entry_state, vm));
+}
+
+typedef struct MalPocCalledName {
+    MalPocName name;
+    byte text[8];
+} MalPocCalledName;
+
+#define MAL_POC_CALLED_NAME(units) {{offsetof(MalPocCalledName, text), sizeof(units) - 1}, units}
+static const MalPocCalledName mal_poc_called_names[] = {
+    [MAL_POC_CALLED_NAME_GET] = MAL_POC_CALLED_NAME("get"),
+    [MAL_POC_CALLED_NAME_HAS] = MAL_POC_CALLED_NAME("has"),
+    [MAL_POC_CALLED_NAME_SET] = MAL_POC_CALLED_NAME("set"),
+    [MAL_POC_CALLED_NAME_ADD] = MAL_POC_CALLED_NAME("add"),
+    [MAL_POC_CALLED_NAME_DELETE] = MAL_POC_CALLED_NAME("delete"),
+};
+#undef MAL_POC_CALLED_NAME
+
+__attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_poc_call_named(MAL_NATIVE_DIRECT_PARAMETERS) {
+    callee = mal_poc_get_in_runtime(
+        vm, receiver, &mal_poc_called_names[(uptr) env].name, (MalPocSite *) (uptr) callee);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) MAL_COMPILED_RETURN(vm, MAL_VALUE_UNDEFINED);
+    MAL_COMPILED_TAIL_RETURN(vm, mal_poc_call_dispatched(
+        receiver, count, first, second, nullptr, callee, entry_state, vm));
+}
+
+__attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_poc_call_found(MAL_NATIVE_DIRECT_PARAMETERS) {
+    const MalIntrinsic prototype = mal_value_is_map_object(receiver)
+        ? MAL_INTRINSIC_MAP_PROTOTYPE : MAL_INTRINSIC_SET_PROTOTYPE;
+    const MalKey key = mal_intrinsic_static_string_key(vm, mal_poc_called_names[(uptr) env].text);
+    if (!mal_vm_get_property(vm, vm->intrinsics[prototype], key, &callee))
+        MAL_COMPILED_RETURN(vm, MAL_VALUE_UNDEFINED);
+    MAL_COMPILED_TAIL_RETURN(vm, mal_poc_call_dispatched(
+        receiver, count, first, second, nullptr, callee, entry_state, vm));
 }
 
 // Keep the ordinary call's argument vector out of the guarded entries' frames.

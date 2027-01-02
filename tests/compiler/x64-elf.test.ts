@@ -93,6 +93,20 @@ class Point { constructor(x, y) { this.x = x; this.y = y; this.sum = this.x + th
 const points = [new Point(1, 2), new Point("a", "b"), { y: 1, x: 2, stop: 1 }]
 console.log(find(points), cut("ab"), cut([3]), count(points, (o) => o), points[0].x)`,
 	},
+	"methods of collections, called at once and after other code": {
+		"main.js": `let between = (value) => value
+function ask(on, key, other) {
+  if (!on.has(key)) on.set(key, on.size)
+  const found = on.get(between(other))
+  on.set(between(key), other)
+  return [found, on.get(key), on.has(between(other)), on.delete(key), on.delete(between(other))]
+}
+function* gather(on, key) { on.add(key); on.add(between(key)); return on.has(yield on) }
+const set = new Set()
+const gathering = gather(set, 1)
+gathering.next()
+console.log(ask(new Map(), "a", "b"), gathering.next(1).value, set.size)`,
+	},
 	"a unit of either of two strings": {
 		"main.js": `const unitsOfEither = (first, second) => {
   let units = ""

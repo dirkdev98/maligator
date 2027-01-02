@@ -231,6 +231,8 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_VM_FUNCTION_CALL_OFFSET 24232
 #define MAL_POC_VM_FUNCTION_APPLY_OFFSET 24240
 #define MAL_POC_VM_DATA_VIEW_PROTOTYPE_OFFSET 25072
+#define MAL_POC_VM_MAP_PROTOTYPE_OFFSET 24640
+#define MAL_POC_VM_SET_PROTOTYPE_OFFSET 24664
 #define MAL_POC_VM_CODE_UNIT_STRINGS_OFFSET 72280
 #define MAL_POC_CODE_UNIT_STRINGS 256
 #define MAL_POC_COUNT_HIGH 0xfff90001
@@ -251,6 +253,7 @@ static inline MalValue mal_poc_int32(int32_t value) {
 #define MAL_POC_ARRAY_SHIFTED_FLAG (1u << 10)
 
 /* Fixed typed-array view and backing fields used by native integer-indexed access. */
+#define MAL_POC_HEAP_TYPE_MAP 10
 #define MAL_POC_HEAP_TYPE_SET 11
 #define MAL_POC_HEAP_TYPE_ARRAY_BUFFER 15
 #define MAL_POC_HEAP_TYPE_TYPED_ARRAY 16
@@ -1507,6 +1510,40 @@ MAL_POC_COMPILED_CALL MalValue mal_poc_call_dispatched(
     MalValue second,
     MalEnv *environment,
     MalValue callee,
+    void *third,
+    MAL_POC_COMPILED_VM MalVm *vm
+);
+/** The methods that `mal_poc_call_named` has the name of. */
+#define MAL_POC_CALLED_NAME_GET 0
+#define MAL_POC_CALLED_NAME_HAS 1
+#define MAL_POC_CALLED_NAME_SET 2
+#define MAL_POC_CALLED_NAME_ADD 3
+#define MAL_POC_CALLED_NAME_DELETE 4
+/**
+ * `mal_poc_call_dispatched` of the method that it first reads from `receiver`, since nothing can
+ * run between the two: the one of the name that `name` counts, for the `MalPocSite` in `site`.
+ */
+MAL_POC_COMPILED_CALL MalValue mal_poc_call_named(
+    MalValue receiver,
+    int32_t count,
+    MalValue first,
+    MalValue second,
+    MalEnv *name,
+    MalValue site,
+    void *third,
+    MAL_POC_COMPILED_VM MalVm *vm
+);
+/**
+ * `mal_poc_call_dispatched` of the built-in method with that name, for a Map or Set that had it
+ * from the realm's prototype when the program read it.
+ */
+MAL_POC_COMPILED_CALL MalValue mal_poc_call_found(
+    MalValue receiver,
+    int32_t count,
+    MalValue first,
+    MalValue second,
+    MalEnv *name,
+    MalValue unused,
     void *third,
     MAL_POC_COMPILED_VM MalVm *vm
 );

@@ -1559,6 +1559,10 @@ export class X64Machine implements Machine<X64Relocation> {
 		if (returnsTo !== undefined) this.bind(returnsTo);
 	}
 
+	callFromEntry(symbol: string): void {
+		this.call(symbol);
+	}
+
 	callRegister(to: number, returnsTo?: number): void {
 		this.#asm.callRegister(to);
 		if (returnsTo !== undefined) this.bind(returnsTo);

@@ -31,6 +31,9 @@ export const GeneratorSpread = {
 	bits: 3,
 } as const;
 
+/** The methods that `callNamed` reads by itself, by their place in the pack's table of names. */
+export const CalledName = { get: 0, has: 1, set: 2, add: 3, delete: 4 } as const;
+
 /** Every helper a family may call, by role. */
 export const HELPERS = {
 	binary: "_mal_poc_binary",
@@ -167,6 +170,20 @@ export const HELPERS = {
  */
 export const SHARED_CODE = {
 	dispatch: "_mal_poc_shared_dispatch",
+	callGet: "_mal_poc_shared_call_get",
+	callHas: "_mal_poc_shared_call_has",
+	callSet: "_mal_poc_shared_call_set",
+	callAdd: "_mal_poc_shared_call_add",
+	callDelete: "_mal_poc_shared_call_delete",
+	callNamed: "_mal_poc_shared_call_named",
+	callFoundGet: "_mal_poc_shared_call_found_get",
+	callFoundHas: "_mal_poc_shared_call_found_has",
+	callFoundSet: "_mal_poc_shared_call_found_set",
+	callFoundAdd: "_mal_poc_shared_call_found_add",
+	callFoundDelete: "_mal_poc_shared_call_found_delete",
+	mapMethod: "_mal_poc_shared_map_method",
+	setMethod: "_mal_poc_shared_set_method",
+	collectionMethod: "_mal_poc_shared_collection_method",
 	unresolvedCall: "_mal_poc_shared_unresolved_call",
 	nativeDirectCall: "_mal_poc_shared_native_direct_call",
 	nativeCall: "_mal_poc_shared_native_call",
@@ -599,6 +616,8 @@ export const PlainIntrinsic = {
 	functionCall: 24232,
 	functionApply: 24240,
 	dataViewPrototype: 25072,
+	mapPrototype: 24640,
+	setPrototype: 24664,
 } as const;
 export type Intrinsic = keyof typeof PlainIntrinsic;
 
@@ -611,6 +630,8 @@ export const RealmIntrinsic = {
 	functionCall: 64,
 	functionApply: 72,
 	dataViewPrototype: 904,
+	mapPrototype: 472,
+	setPrototype: 496,
 } as const satisfies Record<Intrinsic, number>;
 
 /**
@@ -627,6 +648,7 @@ export const HeapType = {
 	nativeFunction: 7,
 	boundFunction: 8,
 	array: 9,
+	map: 10,
 	set: 11,
 	arrayBuffer: 15,
 	typedArray: 16,
@@ -644,6 +666,7 @@ export const RealmHeapType = {
 	nativeFunction: 8,
 	boundFunction: 9,
 	array: 10,
+	map: 11,
 	set: 12,
 	arrayBuffer: 16,
 	typedArray: 17,

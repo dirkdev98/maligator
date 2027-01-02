@@ -63,14 +63,21 @@ interface Code {
 	readonly conditionByte: (at: number) => number;
 }
 
+/** The code of the pack that calls a method, which may do all that the runtime's may. */
+const SHARED_CALLS: ReadonlySet<string> = new Set(
+	Object.entries(SHARED_CODE)
+		.filter(([name]) => name === "dispatch" || name.startsWith("call"))
+		.map(([, symbol]) => symbol),
+);
+
 /**
  * The helper whose exit a call of `symbol` takes, if it takes one. A call that preserves
- * registers takes the exit of its helper, and the dispatch of a call may do all that the
- * runtime's may. Other code that the pack shares between functions leaves nothing behind.
+ * registers takes the exit of its helper. Code that the pack shares between functions and
+ * that calls no method leaves nothing behind.
  */
 export function helperOf(symbol: string | undefined): string | undefined {
 	if (symbol === undefined) return undefined;
-	if (symbol === SHARED_CODE.dispatch) return HELPERS.callMethod;
+	if (SHARED_CALLS.has(symbol)) return HELPERS.callMethod;
 	if (Object.values<string>(SHARED_CODE).includes(symbol)) return undefined;
 	const plain = symbol.replace(/_kept(_general)?$/, "");
 	return HELPER_SYMBOLS.has(plain) ? plain : symbol;
@@ -81,7 +88,7 @@ function called(symbol: string): Step {
 	if (calls === undefined) return {};
 	return {
 		calls,
-		entersFunction: symbol === SHARED_CODE.dispatch || !HELPER_SYMBOLS.has(calls),
+		entersFunction: SHARED_CALLS.has(symbol) || !HELPER_SYMBOLS.has(calls),
 	};
 }
 
