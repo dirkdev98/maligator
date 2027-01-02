@@ -2255,40 +2255,30 @@ done:
     return ret;
 }
 
-static MalValue mal_builtin_array_shift(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
-    (void) args;
-    (void) arg_count;
-    (void) new_target;
-    (void) callee;
-    // Intentionally generic (ArrayShift): O = ToObject(this), len =
-    // LengthOfArrayLike(O), shift elements down by one via Has/Get/Set/Delete.
+static bool mal_builtin_array_shift_dense(MalArrayObject *array, MalValue *out) {
+    if (!array->length_writable) return false;
+    *out = MAL_VALUE_UNDEFINED;
+    if (array->length == 0) return true;
+    if (!array->dense_elements_writable || !array->dense_elements_configurable ||
+        !mal_builtin_array_dense_shift_compatible(array)) return false;
+    mal_array_object_dense_get(array, 0, out);
+    mal_array_object_dense_shift(array);
+    return true;
+}
+
+static __attribute__((noinline)) MalValue mal_builtin_array_shift_generic(MalVm *vm, MalValue this_value) {
     if (!mal_builtin_array_to_object(vm, &this_value)) {
-        return mal_value_new_undefined();
+        return MAL_VALUE_UNDEFINED;
     }
     MalRootSpan this_span;
     mal_gc_root(&this_span, &this_value, 1);
-    MalValue ret = mal_value_new_undefined();
+    MalValue ret = MAL_VALUE_UNDEFINED;
     u32 length;
     if (!mal_builtin_array_this_length(vm, this_value, &length)) {
         goto done;
     }
     if (length == 0) {
-        if (!mal_builtin_array_set_or_throw(vm, this_value, mal_intrinsic_string_key(vm, "length"), mal_value_from_i32(0))) {
-            goto done;
-        }
-        goto done;
-    }
-
-    MalArrayObject *dense = mal_builtin_array_clean_dense(vm, this_value);
-    if (dense != nullptr && dense->length_writable &&
-        dense->dense_elements_writable &&
-        dense->dense_elements_configurable &&
-        length == dense->length &&
-        mal_builtin_array_dense_shift_compatible(dense)) {
-        MalValue first = mal_value_new_undefined();
-        mal_array_object_dense_get(dense, 0, &first);
-        mal_array_object_dense_shift(dense);
-        ret = first;
+        mal_builtin_array_set_or_throw(vm, this_value, mal_intrinsic_string_key(vm, "length"), mal_value_from_i32(0));
         goto done;
     }
 
@@ -2325,11 +2315,25 @@ done:
     return ret;
 }
 
-static MalValue mal_builtin_array_unshift(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
-    (void) new_target;
-    (void) callee;
-    // Intentionally generic (ArrayUnshift): O = ToObject(this), len =
-    // LengthOfArrayLike(O), shift elements up by argCount then prepend the args.
+static MalValue mal_builtin_array_shift(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
+    MalArrayObject *array = mal_builtin_array_clean_dense(vm, this_value);
+    MalValue result;
+    if (array != nullptr && mal_builtin_array_shift_dense(array, &result)) return result;
+    return mal_builtin_array_shift_generic(vm, this_value);
+}
+
+static bool mal_builtin_array_unshift_dense(
+    MalArrayObject *array, const MalValue *args, u32 count, MalValue *out
+) {
+    if (!array->length_writable || (count != 0 && !array->object.extensible) ||
+        !mal_array_object_dense_unshift_many(array, args, count)) return false;
+    *out = mal_value_from_u32(array->length);
+    return true;
+}
+
+static __attribute__((noinline)) MalValue mal_builtin_array_unshift_generic(
+    MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count
+) {
     if (!mal_builtin_array_to_object(vm, &this_value)) {
         return mal_value_new_undefined();
     }
@@ -2343,15 +2347,6 @@ static MalValue mal_builtin_array_unshift(MalVm *vm, MalValue this_value, const 
     f64 new_length = length + (f64) arg_count;
     if (new_length > MAL_NUMBER_MAX_SAFE_INTEGER) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Invalid array length");
-        goto done;
-    }
-
-    MalArrayObject *dense = mal_builtin_array_clean_dense(vm, this_value);
-    if (dense != nullptr && dense->length_writable &&
-        new_length <= (f64) UINT32_MAX &&
-        (arg_count == 0 || dense->object.extensible) &&
-        mal_array_object_dense_unshift_many(dense, args, (u32) arg_count)) {
-        ret = mal_ops_number_value(new_length);
         goto done;
     }
 
@@ -2390,6 +2385,13 @@ static MalValue mal_builtin_array_unshift(MalVm *vm, MalValue this_value, const 
 done:
     mal_gc_unroot(&this_span);
     return ret;
+}
+
+static MalValue mal_builtin_array_unshift(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
+    MalArrayObject *array = mal_builtin_array_clean_dense(vm, this_value);
+    MalValue result;
+    if (array != nullptr && mal_builtin_array_unshift_dense(array, args, (u32) arg_count, &result)) return result;
+    return mal_builtin_array_unshift_generic(vm, this_value, args, arg_count);
 }
 
 static i64 mal_builtin_array_slice_bound(i32 relative, i64 length) {
@@ -5354,15 +5356,22 @@ static MAL_COMPILED_CALL MalValue mal_builtin_array_includes_direct_entry(MAL_NA
         : mal_builtin_array_dense_find_other(array, first, 0) != UINT32_MAX);
 }
 
-/** Whether `value` is an Array that takes and gives up elements without any of its own rules. */
-static bool mal_builtin_array_moves_freely(MalVm *vm, MalValue value) {
-    const MalArrayObject *array = mal_builtin_array_clean_dense(vm, value);
-    return array != nullptr && array->object.extensible && array->length_writable &&
-        array->dense_elements_writable && array->dense_elements_configurable;
+static MAL_COMPILED_CALL MalValue mal_builtin_array_shift_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    MalArrayObject *array = mal_builtin_array_clean_dense(vm, receiver);
+    MalValue result;
+    if (array == nullptr || !mal_builtin_array_shift_dense(array, &result)) MAL_NATIVE_DECLINE();
+    return result;
 }
 
-MAL_DEFINE_NATIVE_LEAF(mal_builtin_array_shift_direct_entry, 0, mal_builtin_array_moves_freely(vm, receiver))
-MAL_DEFINE_NATIVE_LEAF(mal_builtin_array_unshift_direct_entry, 0, mal_builtin_array_moves_freely(vm, receiver))
+static MAL_COMPILED_CALL MalValue mal_builtin_array_unshift_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
+    if (count > ~0) MAL_NATIVE_DECLINE();
+    MalArrayObject *array = mal_builtin_array_clean_dense(vm, receiver);
+    MalValue args[] = {first, second};
+    MalValue result;
+    if (array == nullptr ||
+        !mal_builtin_array_unshift_dense(array, args, (u32) ~count, &result)) MAL_NATIVE_DECLINE();
+    return result;
+}
 static MAL_COMPILED_CALL MalValue mal_builtin_array_constructor_direct_entry(MAL_NATIVE_DIRECT_PARAMETERS) {
     if (count > ~0) MAL_NATIVE_DECLINE();
     if (count == ~1 && mal_ops_is_number(first)) {
