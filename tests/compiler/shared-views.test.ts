@@ -137,6 +137,14 @@ test.each([
 	expect(outliving(body)).toEqual({ looks: 0, accesses: 0 });
 });
 
+test("a field that a symbol names isn't an element, whatever it holds", () => {
+	const { ir } = looks(
+		"given[state] = turns & 1; given[flags] = turns >>> 8; return from[0]",
+		"const state = Symbol(); const flags = Symbol();",
+	);
+	expect(ir.op).not.toContain(Op.ViewWrite);
+});
+
 test("a length has to be of what the look right before it found", () => {
 	const { ir } = looks(`return ${MIXED}`);
 	const length = ir.op.indexOf(Op.ViewLength);

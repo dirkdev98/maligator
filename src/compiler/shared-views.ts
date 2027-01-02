@@ -17,6 +17,7 @@ import {
 import type { FamilyIr } from "./ir.ts";
 import { factsOf, mayEndGuard } from "./loop-versions.ts";
 import { Effect } from "./runtime-operations.ts";
+import { likelySymbolKey } from "./symbol-access.ts";
 import { numberAt } from "./turns.ts";
 import { guessesResults } from "./types.ts";
 import { Type } from "./value-types.ts";
@@ -151,15 +152,19 @@ export function lookOnce(ir: FamilyIr): FamilyIr {
 			lacksFamilyFlag(ir, FamilyFlag.elementWrites))
 	)
 		return ir;
+	/** A symbol as the key makes it a field, which keeps what it found at a site of its own. */
+	const isAccess = (index: number): boolean =>
+		(ir.op[index] === Op.GetElement || ir.op[index] === Op.SetElement) &&
+		!likelySymbolKey(ir, ir.a[index]!, ir.b[index]!);
 	/** By receiver: how many accesses there are. */
 	const accesses = new Map<number, number>();
 	for (let index = 0; index < ir.length; index++)
-		if (ir.op[index] === Op.GetElement || ir.op[index] === Op.SetElement)
+		if (isAccess(index))
 			accesses.set(ir.a[index]!, (accesses.get(ir.a[index]!) ?? 0) + 1);
 	if (!accesses.values().some((count) => count >= MIN_OUTLIVING)) return ir;
 	const analysis = FamilyAnalysis.begin(ir, "optimize");
 	const kindOf = (index: number): number => {
-		if (ir.op[index] !== Op.GetElement && ir.op[index] !== Op.SetElement) return -1;
+		if (!isAccess(index)) return -1;
 		const receiver = ir.a[index]!;
 		if (accesses.get(receiver)! < MIN_OUTLIVING) return -1;
 		if (expectedView(ir, receiver) >= 0) return likelyView(ir, index);
