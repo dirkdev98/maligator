@@ -102,13 +102,28 @@ test.each([
 	["one on a branch shares", "const first = bytes[at]; if (at) bytes[0] = first", 1, 2],
 	["what goes to bytes has", "bytes[0] = given[at]; bytes[1] = given[at + 1]", 2, 4],
 	["what comes from bytes has", "given[at] = bytes[0]; given[at + 1] = bytes[1]", 2, 4],
-	["parts of an integer share", "given[at] = at >>> 8; given[1] = at & bytes[at]", 1, 2],
+	[
+		"bytes of an integer share",
+		"given[at] = at >>> 8; given[1] = at & 127 | 128; return bytes[0]",
+		1,
+		2,
+	],
+	[
+		"an integer of bytes shares",
+		"return [bytes[0], given[0] | given[1] << 8 | given[2] << 16]",
+		1,
+		3,
+	],
 ])("%s a look that whatever runs code ends", (_what, body, looks, accesses) => {
 	expect(outliving(body)).toEqual({ looks, accesses });
 });
 
 test.each([
-	["nothing tells of bytes", "return [bytes, given[at], given[at + 1]]"],
+	["nothing tells of bytes", "return [bytes[0], given[at], given[at + 1]]"],
+	[
+		"the elements are whole integers",
+		"given[at] = at ^ other; given[1] = given[2] | 0; return bytes[0]",
+	],
 	[
 		"a call comes between them",
 		"const first = bytes[at]; given(); return first ^ bytes[at]",

@@ -8,7 +8,6 @@ import {
 	FamilyFlag,
 	hasFamilyFlag,
 	isBinary,
-	isBitwise,
 	isStore,
 	lacksFamilyFlag,
 	Op,
@@ -18,6 +17,7 @@ import {
 import type { FamilyIr } from "./ir.ts";
 import { factsOf, mayEndGuard } from "./loop-versions.ts";
 import { Effect } from "./runtime-operations.ts";
+import { numberAt } from "./turns.ts";
 import { guessesResults } from "./types.ts";
 import { Type } from "./value-types.ts";
 import { expectedView, expectsByPlace, likelyView } from "./views.ts";
@@ -332,9 +332,41 @@ function findLooks(analysis: FamilyAnalysis, ends: Uint8Array): Array<Look> {
 		.filter(({ block, weight }) => weight >= MIN_ACCESSES * weightOf(block));
 }
 
+/** Whether an operand is a constant that takes a byte, or whole bytes if it says how far to shift. */
+function isOfByte(ir: FamilyIr, value: number, shift = false): boolean {
+	const number = numberAt(ir, value);
+	return shift ? number > 0 && number % 8 === 0 : number > 0 && number <= 0xff;
+}
+
+/** Whether a value is most likely a byte of an integer, as `value >>> 8` and `value & 127` are. */
+function isByteOfInteger(ir: FamilyIr, value: number): boolean {
+	const op = ir.op[value];
+	const right = ir.b[value]!;
+	if (op === Op.ShiftRight || op === Op.ShiftRightUnsigned)
+		return isOfByte(ir, right, true);
+	return (
+		(op === Op.BitAnd || op === Op.BitOr) &&
+		(isOfByte(ir, right) || isOfByte(ir, ir.a[value]!))
+	);
+}
+
+/** Whether `user` takes `value` for a byte: a part of it, or a part of the integer it is in. */
+function takesByte(ir: FamilyIr, user: number, value: number): boolean {
+	const op = ir.op[user];
+	if (op === Op.ShiftLeft) return ir.a[user] === value && isOfByte(ir, ir.b[user]!, true);
+	const other = ir.a[user] === value ? ir.b[user]! : ir.a[user]!;
+	if (op === Op.BitAnd) return isOfByte(ir, other);
+	const isPart = (part: number): boolean =>
+		ir.op[part] === Op.BitOr
+			? isPart(ir.a[part]!) || isPart(ir.b[part]!)
+			: ir.op[part] === Op.ShiftLeft && isOfByte(ir, ir.b[part]!, true);
+	return op === Op.BitOr && isPart(other);
+}
+
 /**
  * Whether what an access reads or stores tells that the array has bytes, where nothing tells
- * what it is: a part of an integer, or what goes from or to another array of bytes.
+ * what it is: a byte of an integer, or what goes from or to another array of bytes. Ordinary
+ * arrays hold whole integers, as those of hash functions do, and a look for bytes costs them.
  */
 function isOfBytes(
 	{ ir, uses: { userStart, users } }: FamilyAnalysis,
@@ -343,12 +375,14 @@ function isOfBytes(
 	const isByteArray = (array: number) => expectedView(ir, array) === TypedArrayKind.uint8;
 	if (ir.op[access] === Op.SetElement) {
 		const value = ir.c[access]!;
-		const isPart = isBitwise(ir.op[value]!);
-		return isPart || (ir.op[value] === Op.GetElement && isByteArray(ir.a[value]!));
+		return (
+			isByteOfInteger(ir, value) ||
+			(ir.op[value] === Op.GetElement && isByteArray(ir.a[value]!))
+		);
 	}
 	for (let use = userStart[access]!; use < userStart[access + 1]!; use++) {
 		const user = users[use]!;
-		if (isBitwise(ir.op[user]!)) return true;
+		if (takesByte(ir, user, access)) return true;
 		if (
 			ir.op[user] === Op.SetElement &&
 			ir.c[user] === access &&
