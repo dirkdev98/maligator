@@ -14,7 +14,7 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 const fixture = "tests/local/intl-datetime.js";
 const referenceOutput = cacheNodeReference((scenario: string) =>
 	nodeReferenceOutput(["--expose-gc", fixture], {
-		env: { ...process.env, DATETIME_SCENARIO: scenario, MAL_HOST_GC: "1" },
+		env: { ...process.env, DATETIME_SCENARIO: scenario, TZ: "UTC", MAL_HOST_GC: "1" },
 		maxBuffer: 8 * 1024 * 1024,
 	}),
 );
