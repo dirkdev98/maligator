@@ -749,7 +749,7 @@ static MalNativeReturn mal_poc_read_return(const MalPocDefinition *row, uptr add
  * What traces found before, by address, since a program that throws a lot captures the same
  * calls over and over and a table has to be read from its start.
  */
-#define MAL_POC_KNOWN_RETURNS 128
+#define MAL_POC_KNOWN_RETURNS 1024
 struct MalPocKnownReturns {
     /* Two each, so that a clash between two calls of one loop doesn't read a table every turn. */
     struct {
