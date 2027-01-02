@@ -103,6 +103,7 @@ describe("methods with the name of a collection's and locked built-ins", () => {
 			outDir,
 			mainFile: HOST_MAIN,
 			production: true,
+			nativeStackRoots: "precise",
 			config: resolveBuildConfig({ engine: { primordials: "locked" } }),
 		});
 		expect(run(binary, [], {})).toBe(nodeReferenceOutput([fixture]));

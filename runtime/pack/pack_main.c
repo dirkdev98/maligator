@@ -4619,8 +4619,13 @@ __attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_poc_call_named(MAL_NATI
     callee = mal_poc_get_in_runtime(
         vm, receiver, &mal_poc_called_names[(uptr) env].name, (MalPocSite *) (uptr) callee);
     if (vm->completion.kind == MAL_COMPLETION_THROW) MAL_COMPILED_RETURN(vm, MAL_VALUE_UNDEFINED);
-    MAL_COMPILED_TAIL_RETURN(vm, mal_poc_call_dispatched(
-        receiver, count, first, second, nullptr, callee, entry_state, vm));
+    // A getter may have made the method, which nothing else has then. The site has the rest.
+    MalRootSpan span;
+    mal_gc_root(&span, &callee, 1);
+    const MalValue result =
+        mal_poc_call_dispatched(receiver, count, first, second, nullptr, callee, entry_state, vm);
+    mal_gc_unroot(&span);
+    MAL_COMPILED_RETURN(vm, result);
 }
 
 __attribute__((noinline)) MAL_COMPILED_CALL MalValue mal_poc_call_found(MAL_NATIVE_DIRECT_PARAMETERS) {
