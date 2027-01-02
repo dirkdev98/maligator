@@ -100,6 +100,7 @@ describe.each(["arm64/machine.ts", "x64/machine.ts"])("%s", (machine) => {
 		expect(names).not.toEqual([]);
 		expect([
 			"INT32_CLASS",
+			"OBJECT_LAYOUT_BITS",
 			"OBJECT_LAYOUT_OFFSET",
 			"STATIC_CLASS_HIGH",
 			"STRING_CLASS",
