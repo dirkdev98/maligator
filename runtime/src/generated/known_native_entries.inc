@@ -72,6 +72,7 @@ MalValue mal_known_native_mal_builtin_object_define_property(MalVm *vm, MalValue
 MalValue mal_known_native_mal_builtin_object_prototype_has_own_property(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee);
 MalValue mal_known_native_mal_builtin_array_push(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee);
 MalValue mal_known_native_mal_builtin_array_pop(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee);
+MalValue mal_known_native_mal_builtin_object_get_prototype_of(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee);
 MalValue mal_known_native_mal_builtin_array_includes(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee);
 MalValue mal_known_native_mal_builtin_array_index_of(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee);
 MalValue mal_known_native_mal_builtin_array_splice(MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalValue target, MalValue callee);
@@ -149,3 +150,4 @@ extern const MalNativeFunctionCallback mal_identity_mal_builtin_object_define_pr
 extern const MalNativeFunctionCallback mal_identity_mal_builtin_object_prototype_has_own_property;
 extern const MalNativeFunctionCallback mal_identity_mal_builtin_array_push;
 extern const MalNativeFunctionCallback mal_identity_mal_builtin_array_pop;
+extern const MalNativeFunctionCallback mal_identity_mal_builtin_object_get_prototype_of;

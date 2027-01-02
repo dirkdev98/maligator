@@ -286,6 +286,10 @@ export const BUILTINS = [
 		...builtin("Array.prototype", "pop", 0, ANY, UNKNOWN, { prefix: [ANY_OPERAND] }),
 		callback: "mal_builtin_array_pop",
 	},
+	// A Proxy has a trap for it.
+	builtin("Object", "getPrototypeOf", 1, Type.object | Type.null, UNKNOWN, {
+		prefix: [ANY_OPERAND],
+	}),
 ] as const satisfies ReadonlyArray<Builtin>;
 
 /** The C callback spelling shared by the generated entries and their identity tests. */

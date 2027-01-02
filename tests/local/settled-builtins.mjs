@@ -429,3 +429,51 @@ show("fresh values", () => {
 		rest(1),
 	);
 });
+
+// The prototype of every kind of object, by its identity.
+class Parent {}
+class Child extends Parent {
+	field = 1;
+}
+const grown = Object.assign(
+	Object.create(Child.prototype),
+	...Array.from({ length: 40 }, (_, at) => ({ [`g${at}`]: at })),
+);
+const passed = new Proxy({}, { getPrototypeOf: () => Child.prototype });
+const prototypes = {
+	literal: [{ a: 1 }, Object.prototype],
+	bare: [Object.create(null), null],
+	root: [Object.prototype, null],
+	instance: [new Child(), Child.prototype],
+	grown: [grown, Child.prototype],
+	parent: [Child.prototype, Parent.prototype],
+	class: [Child, Parent],
+	baseClass: [Parent, Function.prototype],
+	bound: [Child.bind(null), Parent],
+	native: [Map, Function.prototype],
+	generator: [function* () {}, Object.getPrototypeOf(function* () {})],
+	array: [[1], Array.prototype],
+	belowArray: [Object.create(operands.array), operands.array],
+	derivedArray: [operands.derived, operands.derived.constructor.prototype],
+	date: [new Date(0), Date.prototype],
+	typed: [new Uint8Array(1), Uint8Array.prototype],
+	proxied: [new Proxy([], {}), Array.prototype],
+	trapped: [passed, Child.prototype],
+	belowProxy: [Object.create(passed), passed],
+	text: ["text", String.prototype],
+	number: [1, Number.prototype],
+	revoked: [revoked.proxy, null],
+	undefined: [undefined, null],
+};
+for (const [kind, [value, expected]] of Object.entries(prototypes))
+	show(`prototype ${kind}`, () => {
+		const found = Object.getPrototypeOf(value);
+		return [found === expected, typeof found, Array.isArray(found)];
+	});
+show("a prototype that changes", () => {
+	const moving = { own: 1 };
+	return [Child.prototype, Child, null, [], passed].map((next) => {
+		Object.setPrototypeOf(moving, next);
+		return Object.getPrototypeOf(moving) === next;
+	});
+});

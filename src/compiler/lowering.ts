@@ -6513,6 +6513,48 @@ function encode<Relocation>(
 	const stepToPrototype = (proxy: number) =>
 		takePrototype(asm, { roles: target.roles, realms }, proxy, laterAt);
 
+	/** `Object.getPrototypeOf(...)`, where `call` has the runtime answer for a Proxy or a primitive. */
+	const emitPrototypeOf = (index: number, call: () => void) => {
+		const value = ir.operands[ir.b[index]!]!;
+		const slow = asm.label();
+		const none = asm.label();
+		const special = asm.label();
+		const array = asm.label();
+		const boxed = asm.label();
+		const done = asm.label();
+		const box = (valueClass: number) =>
+			asm.boxPointer(LOADED, CELL, BigInt.asUintN(64, BigInt(valueClass) << 48n));
+		const object = readBoxed(value, T0);
+		requireObject(object, slow, value);
+		asm.payload(CELL, object);
+		stepToPrototype(slow);
+		asm.branchZero64(CELL, true, none);
+		asm.load8(TAG, CELL, HEAP_TYPE_OFFSET);
+		// The types of functions and then that of an Array lie next to each other.
+		asm.sub32Immediate(TAG, TAG, heapType.function);
+		asm.branch32Immediate("ls", TAG, heapType.array - heapType.function, special);
+		box(OBJECT_CLASS);
+		asm.bind(boxed);
+		resultBoxed(index, LOADED);
+		asm.bind(done);
+		laterAt(special, () => {
+			asm.branch32Immediate("eq", TAG, heapType.array - heapType.function, array);
+			box(CALLABLE_CLASS);
+			asm.jump(boxed);
+			asm.bind(array);
+			box(ARRAY_CLASS);
+			asm.jump(boxed);
+		});
+		laterAt(none, () => {
+			asm.constant64(LOADED, Value.null);
+			asm.jump(boxed);
+		});
+		laterAt(slow, () => {
+			call();
+			asm.jump(done);
+		});
+	};
+
 	/** A call of a built-in function that nothing can replace. */
 	const emitBuiltinCall = (index: number) => {
 		const { name, owner } = BUILTINS[ir.a[index]!]!;
@@ -6551,6 +6593,10 @@ function encode<Relocation>(
 				else resultBoxed(index, RET);
 			};
 			emitCodeUnit(index, text!, key!, other, current.guesses);
+			return;
+		}
+		if (name === "getPrototypeOf") {
+			emitPrototypeOf(index, call);
 			return;
 		}
 		if (owner === "Object" || builtinHasReceiver(ir.a[index]!) || callsMath(ir, index)) {
