@@ -3269,10 +3269,13 @@ function encode<Relocation>(
 	/** What a trace shows of this function that is taken during the call of an exit. */
 	const shownDuring = (
 		{ traces }: Exit,
-		{ taker, constructs }: ExitSite,
+		{ taker, constructs, position }: ExitSite,
 	): TakenExit["shown"] => {
 		if (!traces || launcher || taker === "end") return undefined;
-		return shownAt(taker === "entry" ? ir.entry : ir.position[site]!, constructs);
+		return shownAt(
+			position ?? (taker === "entry" ? ir.entry : ir.position[site]!),
+			constructs,
+		);
 	};
 	/** What an exit asks before the call of `symbol`. */
 	const beginExit = (
@@ -12776,6 +12779,22 @@ function encode<Relocation>(
 					callHelper(HELPERS[name], (to) => readInto(to, ir.operands[b]!));
 					resultBoxed(index, RET);
 					if (unanswered !== undefined) checkException();
+					return;
+				}
+				if (name === "joinAroundNumber") {
+					const position = constantNumber(ir.operands[b + 4]!);
+					readInto(ARG2, ir.operands[b + 1]!);
+					readInto(ARG3, ir.operands[b + 2]!);
+					asm.constant32(ARG4, constantNumber(ir.operands[b + 3]!));
+					callHelper(HELPERS[name], (to) => readInto(to, ir.operands[b]!), { position });
+					checkException();
+					const overflow = asm.label();
+					asm.branch64Constant("eq", RET, Value.empty, TAG, overflow);
+					resultBoxed(index, RET);
+					laterAt(overflow, () => {
+						callHelper(HELPERS.stringLengthError);
+						leaveWithException(handler);
+					});
 					return;
 				}
 				if (name === "templatePart") {

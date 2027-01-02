@@ -16,6 +16,7 @@ import {
 	MADE,
 	Op,
 } from "./ir.ts";
+import { joinTextNative } from "./late-text.ts";
 import { keepFrameText } from "./local-text.ts";
 import { CodegenLimit, generate } from "./lowering.ts";
 import { calledSymbol, checkEntries, definitionRow, planFamily } from "./plan.ts";
@@ -186,7 +187,7 @@ export function emitNativePlan(
 ): EmittedFamily {
 	const { symbol, callees, positions } = plan;
 	const text = keepFrameText(plan.ir);
-	const ir = text?.ir ?? plan.ir;
+	const ir = joinTextNative(text?.ir ?? plan.ir);
 	const { id, role, name } = source;
 
 	const emit = <Relocation>(format: Target<Relocation>): EmittedFamily => {

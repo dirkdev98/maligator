@@ -1088,6 +1088,7 @@ typedef enum MalPocRuntimeFunction {
     MAL_POC_RUNTIME_FRAME_TEXT_APPEND,
     MAL_POC_RUNTIME_FRAME_TEXT_FINISH,
     MAL_POC_RUNTIME_ASSIGN_LITERAL,
+    MAL_POC_RUNTIME_JOIN_AROUND_NUMBER,
     MAL_POC_RUNTIME_FUNCTION_COUNT,
 } MalPocRuntimeFunction;
 
@@ -1300,6 +1301,8 @@ MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right);
 MalValue mal_poc_append_owned_text(MalVm *vm, MalValue left, MalValue right);
 MalValue mal_poc_frame_text_append(MalVm *vm, MalValue left, MalValue right, void *frame);
 MalValue mal_poc_frame_text_finish(MalVm *vm, MalValue value, const void *frame);
+MalValue mal_poc_join_around_number(MalVm *vm, MalValue first, MalValue number, MalValue last, bool number_first);
+void mal_poc_string_length_error(MalVm *vm);
 /** `value === s` for a one-unit string `s`. Never runs JavaScript, allocates or throws. */
 MalValue mal_poc_string_equals_code_unit(MalVm *vm, MalValue value, uint32_t unit);
 /* Strict equality. It neither throws nor collects, unlike the other operators of `mal_poc_binary`. */

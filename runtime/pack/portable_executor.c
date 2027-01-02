@@ -575,7 +575,8 @@ static const char *prepare_operation(
             a == MAL_POC_RUNTIME_SPREAD_GENERATOR_CALL || a == MAL_POC_RUNTIME_ITERATOR_GENERATOR_CALL ||
             a == MAL_POC_RUNTIME_DESTRUCTURE_GENERATOR_CALL || a == MAL_POC_RUNTIME_ARRAY_FROM_GENERATOR_CALL)
             return "a native-only generator operation";
-        if (a == MAL_POC_RUNTIME_FRAME_TEXT_APPEND || a == MAL_POC_RUNTIME_FRAME_TEXT_FINISH)
+        if (a == MAL_POC_RUNTIME_FRAME_TEXT_APPEND || a == MAL_POC_RUNTIME_FRAME_TEXT_FINISH ||
+            a == MAL_POC_RUNTIME_JOIN_AROUND_NUMBER)
             return "a native-only text operation";
         if (a == MAL_POC_RUNTIME_ITERATOR_DELEGATE || a == MAL_POC_RUNTIME_DELEGATE_START ||
             a == MAL_POC_RUNTIME_BUILTIN_RESULT_CALL) {
@@ -1884,6 +1885,7 @@ static __attribute__((noinline)) MalValue execute(
             case MAL_POC_RUNTIME_GENERATOR_FIRST_RUN:
             case MAL_POC_RUNTIME_FRAME_TEXT_APPEND:
             case MAL_POC_RUNTIME_FRAME_TEXT_FINISH:
+            case MAL_POC_RUNTIME_JOIN_AROUND_NUMBER:
                 abort();
             case MAL_POC_RUNTIME_DELEGATE_START:
                 result = mal_poc_delegate_start(vm, RUNTIME_OPERAND(0), &elements[operation->output]);

@@ -392,6 +392,8 @@ const DECLARATION = 3;
 
 const STRING_CONVERSION = row(Type.string, LOOKUP, uses([COERCED]), { polls: true });
 
+const STRING_LENGTH_ERROR = row(0, RAISES, uses(), { exception: "always" });
+
 const OPERATIONS = [
 	/** `new callee(...arguments)`: callee, source spelling, then the arguments. */
 	{
@@ -1700,6 +1702,22 @@ const OPERATIONS = [
 				engine: "native",
 			},
 			{ ...dispatch(row(Type.object, UNKNOWN, uses([0], [U]))), engine: "portable" },
+		],
+	},
+	{
+		name: "joinAroundNumber",
+		operands: exactly(5),
+		paths: [
+			{
+				...helper("joinAroundNumber", row(Type.string, RAISES, uses([0, 0, 0, 0, 0]))),
+				engine: "native",
+			},
+			{
+				...STRING_LENGTH_ERROR,
+				by: "stringLengthError",
+				engine: "native",
+				auxiliary: true,
+			},
 		],
 	},
 ] as const satisfies ReadonlyArray<RuntimeOperation>;

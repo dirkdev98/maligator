@@ -2061,6 +2061,71 @@ spill:
     return MAL_OPERATION_RESULT(mal_vm_append_owned_text(vm, left, right));
 }
 
+static __attribute__((noinline)) MalValue mal_poc_join_around_number_slow(
+    MalVm *vm, MalValue first, MalValue number, MalValue last, bool number_first
+) {
+    MalValue pair = number_first ? mal_vm_concat_primitive_strings(vm, number, last)
+        : mal_vm_concat_primitive_strings(vm, first, number);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
+    MalString *left = mal_value_to_string(number_first ? first : pair);
+    MalString *right = mal_value_to_string(number_first ? pair : last);
+    // The helper call names the inner join. Only the caller names the outer join.
+    if ((usize) left->length + right->length > MAL_STRING_MAX_CODE_UNITS) return MAL_VALUE_EMPTY;
+    return mal_vm_concat_strings_known(vm, left, right);
+}
+
+// A medium result stays flat for its reader without giving the digits or the prefix their own cell.
+static __attribute__((noinline)) MalString *mal_poc_join_around_int32_contiguous(
+    MalHeap *heap, MalString *left, i32 number, MalString *right
+) {
+    usize left_length = left->length, right_length = right->length;
+    if (left_length + right_length >= MAL_STRING_CELL_LATIN1_CODE_UNITS) return nullptr;
+    const u8 *head = mal_string_contiguous_latin1(left);
+    const u8 *tail = mal_string_contiguous_latin1(right);
+    if (head == nullptr || tail == nullptr) return nullptr;
+    usize prefix = left_length + mal_number_int32_decimal_length(number);
+    usize length = prefix + right_length;
+    if (length > MAL_STRING_CELL_LATIN1_CODE_UNITS) return nullptr;
+    // Allocation does not collect, so both borrowed ranges remain valid.
+    MalString *result = mal_string_new_latin1_cell(heap, length);
+    u8 *out = mal_string_inline_latin1(result);
+    mal_string_copy_latin1_units(out, head, left_length);
+    mal_number_write_int32_digits(number, out + prefix);
+    mal_string_copy_latin1_units(out + prefix, tail, right_length);
+    return result;
+}
+
+MalValue mal_poc_join_around_number(
+    MalVm *vm, MalValue first, MalValue number, MalValue last, bool number_first
+) {
+    MAL_POC_HELPER_VALUES(vm, joinAroundNumber, first, number, last, mal_value_new_boolean(number_first));
+    if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_OPERATION_RESULT(MAL_VALUE_UNDEFINED);
+    MalString *left = mal_value_to_string(first);
+    MalString *right = mal_value_to_string(last);
+    if (mal_value_is_int32(number) && mal_string_is_short_cell(left) && mal_string_is_short_cell(right)) {
+        usize digit_count;
+        MalStringShortUnits digits = mal_string_short_int32_units(mal_value_to_i32(number), &digit_count);
+        const usize prefix = left->length + digit_count;
+        const usize length = prefix + right->length;
+        if (length <= MAL_STRING_SHORT_TEXT_MAX) {
+            MalStringShortText text = {.low = mal_string_short_units(left)};
+            text = mal_string_short_text_append(text, digits, left->length);
+            text = mal_string_short_text_append(text, mal_string_short_units(right), prefix);
+            return MAL_OPERATION_RESULT(mal_value_from_string(mal_string_new_short_text(&vm->heap, text, length)));
+        }
+    }
+    if (mal_value_is_int32(number)) {
+        MalString *flat = mal_poc_join_around_int32_contiguous(&vm->heap, left, mal_value_to_i32(number), right);
+        if (flat != nullptr) return MAL_OPERATION_RESULT(mal_value_from_string(flat));
+    }
+    MAL_SCOPED_TAIL_RETURN(mal_poc_join_around_number_slow(vm, first, number, last, number_first));
+}
+
+void mal_poc_string_length_error(MalVm *vm) {
+    MAL_POC_HELPER_SCOPE(vm, stringLengthError);
+    mal_vm_throw_error(vm, MAL_INTRINSIC_RANGE_ERROR_PROTOTYPE, "Invalid string length");
+}
+
 bool mal_poc_strict_equals(MalVm *vm, MalValue left, MalValue right) {
     MAL_POC_HELPER_VALUES(vm, strictEquals, left, right);
     (void) vm;

@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 198;
+export const PACK_ABI_VERSION = 199;
 export const BUILTIN_RESULT_WORDS = 8;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
@@ -40,6 +40,8 @@ export const HELPERS = {
 	appendOwnedText: "_mal_poc_append_owned_text",
 	frameTextAppend: "_mal_poc_frame_text_append",
 	frameTextFinish: "_mal_poc_frame_text_finish",
+	joinAroundNumber: "_mal_poc_join_around_number",
+	stringLengthError: "_mal_poc_string_length_error",
 	strictEquals: "_mal_poc_strict_equals",
 	typeof: "_mal_poc_typeof",
 	stringEqualsCodeUnit: "_mal_poc_string_equals_code_unit",

@@ -29,6 +29,18 @@ console.log(
 for (const value of [-2147483648, 7654321, -999, 12]) {
 	console.log("é" + value, value + "abcdefghijklmnoéq");
 }
+function between(head, number, tail) {
+	if (typeof head !== "string" || typeof number !== "number" || typeof tail !== "string")
+		throw new TypeError("expected a number between strings");
+	return head + (number + tail);
+}
+
+for (const n of [-2147483648, -0, 42, 1e21, Infinity, NaN]) {
+	console.log(between("id:", n, "/"));
+	console.log(between("id:", n, "/".repeat(60)));
+	console.log(between("é", n, "界\ud800"));
+}
+
 console.log(flags("b=", [0, 2, 1, 3]));
 console.log(nullish("v=", [0, 2]));
 console.log(numberSuffix("", 3).length);

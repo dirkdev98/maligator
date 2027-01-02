@@ -2,10 +2,12 @@ import { FamilyAnalysis, OptionalRevisits } from "./analysis.ts";
 import { familyBytes } from "./code-size.ts";
 import type { Growth } from "./code-size.ts";
 import { foldUnary } from "./folding.ts";
+import { GraphWriter } from "./graph-writer.ts";
 import {
 	FamilyFlag,
 	forEachValueOperand,
 	hasFamilyFlag,
+	isConstant,
 	Op,
 	successors,
 	toGraph,
@@ -61,6 +63,73 @@ export function makeTextLate(
 	}
 	analysis.replace(result).handOver();
 	return result;
+}
+
+const AROUND_NUMBER = runtime("joinAroundNumber");
+
+/** Joins two strings around a proven Number without building either intermediate pair. */
+export function joinTextNative(ir: FamilyIr): FamilyIr {
+	if (hasFamilyFlag(ir, FamilyFlag.handlers)) return ir;
+	const { op, a, b } = ir;
+	let analysis: FamilyAnalysis | undefined;
+	let writer: GraphWriter | undefined;
+	const removed = new Set<number>();
+	const edited = new Map<number, Array<number>>();
+	for (let block = 0; block < ir.blocks; block++) {
+		const first = ir.blockStart[block]!;
+		for (let outer = ir.blockStart[block + 1]! - 1; outer > first; outer--) {
+			if (op[outer] !== Op.Add || removed.has(outer)) continue;
+			let inner = outer - 1;
+			while (inner > first && (isConstant(op[inner]!) || op[inner] === Op.String))
+				inner--;
+			if (op[inner] !== Op.Add) continue;
+			const numberFirst = b[outer] === inner;
+			if (!numberFirst && a[outer] !== inner) continue;
+			const left = a[numberFirst ? outer : inner]!;
+			const number = numberFirst ? a[inner]! : b[inner]!;
+			const right = b[numberFirst ? inner : outer]!;
+			if (
+				(op[left] === Op.String && ir.names[a[left]!] === "") ||
+				(op[right] === Op.String && ir.names[a[right]!] === "")
+			)
+				continue;
+			const facts = (analysis ??= FamilyAnalysis.begin(ir, "optimize"));
+			const { userStart } = facts.uses;
+			if (userStart[inner + 1]! - userStart[inner]! !== 1) continue;
+			if (
+				facts.kindsIn(left, block) !== Type.string ||
+				facts.kindsIn(number, block) !== Type.number ||
+				facts.kindsIn(right, block) !== Type.string
+			)
+				continue;
+			const edit = (writer ??= new GraphWriter(toGraph(ir)));
+			const { graph } = edit;
+			const position = ir.position[inner]!;
+			const metadata = [Number(numberFirst), position].map((value) =>
+				edit.operation(Op.Number, position, graph.constants.push(value) - 1),
+			);
+			graph.op[outer] = Op.Runtime;
+			graph.a[outer] = AROUND_NUMBER;
+			graph.b[outer] = graph.operands.length;
+			graph.c[outer] = 5;
+			graph.operands.push(left, number, right, ...metadata);
+			removed.add(inner);
+			edited.set(outer, metadata);
+		}
+	}
+	if (writer === undefined || analysis === undefined) {
+		analysis?.handOver();
+		return ir;
+	}
+	const { graph } = writer;
+	const { blockOf } = analysis;
+	for (const block of new Set([...removed].map((site) => blockOf[site]!)))
+		graph.blocks[block] = graph.blocks[block]!.flatMap((site) =>
+			removed.has(site) ? [] : [...(edited.get(site) ?? []), site],
+		);
+	const next = analysis.layOut(graph, undefined, edited.keys());
+	analysis.replace(next).handOver();
+	return next;
 }
 
 function containsThreeAdds({ op, a, b }: FamilyIr, root: number): boolean {

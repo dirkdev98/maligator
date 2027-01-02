@@ -223,6 +223,8 @@ export interface ExitSite {
 	readonly usedOperands?: boolean;
 	/** The callee constructs, which a stack trace can't tell from the function itself. */
 	readonly constructs?: boolean;
+	/** The original source offset when one operation performs several checked steps. */
+	readonly position?: number;
 	/** The call goes into a function, not a helper, and all of those leave for a handler. */
 	readonly enters?: boolean;
 	/** What its helper has to keep, as `KEEP_GENERAL` and `KEEP_DOUBLE`, when no operation takes it. */
