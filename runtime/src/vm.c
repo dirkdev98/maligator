@@ -1894,7 +1894,11 @@ static usize g_compiled_frame_count;
 static uptr g_construct_text_start;
 static uptr g_construct_text_end;
 
-#if !defined(__APPLE__)
+#if defined(__APPLE__)
+// The header of the image that this code is in, from the linker. `dladdr` finds it as well, but
+// also looks through all symbols for the nearest one.
+extern const struct mach_header_64 __dso_handle;
+#else
 extern const char __start_mal_construct_text[] __attribute__((weak));
 extern const char __stop_mal_construct_text[] __attribute__((weak));
 extern MalCompiledFrameDesc __start_mal_js_frames[] __attribute__((weak));
@@ -1904,9 +1908,7 @@ extern MalCompiledFrameDesc __stop_mal_js_frames[] __attribute__((weak));
 /* Without the sections a walk finds no compiled frames. */
 static void mal_compiled_frames_load(void) {
 #if defined(__APPLE__)
-    Dl_info info;
-    if (dladdr((const void *) mal_compiled_frames_load, &info) == 0 || info.dli_fbase == nullptr) return;
-    const struct mach_header_64 *header = (const struct mach_header_64 *) info.dli_fbase;
+    const struct mach_header_64 *header = &__dso_handle;
     unsigned long size = 0;
     const u8 *text = getsectiondata(header, "__TEXT", "__mal_construct", &size);
     if (text != nullptr) {
