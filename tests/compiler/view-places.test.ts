@@ -100,12 +100,15 @@ test.each([
 	expect(expected(source)).toEqual([TypedArrayKind.uint8]);
 });
 
-test("a Buffer numeric reader takes its byte view from a field", () => {
+test.each([
+	["a numeric reader", "this.from.readUInt32BE(offset)"],
+	["a text reader", 'this.from.toString("utf8", 0, offset)'],
+])("%s takes a Buffer byte view from a field", (_reader, expression) => {
 	expect(
 		expected(`
 			export class Reader {
 				constructor(size) { this.from = Buffer.alloc(size) }
-				read(offset) { return this.from.readUInt32BE(offset) }
+				read(offset) { return ${expression} }
 			}
 		`),
 	).toEqual([TypedArrayKind.uint8]);

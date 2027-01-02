@@ -9519,6 +9519,35 @@ function encode<Relocation>(
 		asm.load32(LOADED, cache, at + CACHE_WATCHED_EPOCH_OFFSET);
 		asm.branch64("ne", TAG, LOADED, miss);
 	};
+	/** A view's matching shape answers for named properties when there is no other storage. */
+	const embeddedViewShape = (row: General, at: number, miss: number) => {
+		asm.load64(TAG, CELL, OBJECT_SHAPE_OFFSET);
+		asm.and64Constant(TAG, TAG, ShapeWord.address);
+		asm.branch64At("ne", TAG, row, at + CACHE_SHAPE_OFFSET, WORD, miss);
+		asm.load16(TAG, CELL, OBJECT_FLAGS_OFFSET);
+		asm.branchTest32(TAG, OBJECT_EXTERNAL_STORAGE, true, miss);
+		asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET + STORAGE_OVERFLOW_OFFSET);
+		asm.branchZero64(TAG, false, miss);
+	};
+	/** A watched prototype row answers for the view only until a watched prototype mutates. */
+	const emitCachedViewMethod = (
+		value: number,
+		object: General,
+		state: number,
+		miss: number,
+	) => {
+		requireCell(CELL, object, heapType.typedArray, miss, value);
+		const { row, at } = siteRow(state + SITE_CACHE_OFFSET, CACHE_RECEIVER_TYPE_OFFSET);
+		asm.load16(TAG, row, at + CACHE_POLY_COUNT_OFFSET);
+		asm.branch32Immediate("ne", TAG, CACHE_MODE_INHERITED_VALUE << 8, miss);
+		asm.load8(TAG, row, at + CACHE_RECEIVER_TYPE_OFFSET);
+		asm.branch32Immediate("ne", TAG, heapType.typedArray, miss);
+		embeddedViewShape(row, at, miss);
+		checkWatchedMethod(row, at, miss);
+		asm.load64(TAG, row, at + CACHE_OBJECT_OFFSET);
+		asm.branch64At("ne", TAG, CELL, OBJECT_PROTOTYPE_OFFSET, WORD, miss);
+		asm.load64(LOADED, row, at + CACHE_VALUE_OFFSET);
+	};
 	/** LOADED = the method that a receiver of heap type `type` inherits, as its site remembers it. */
 	const emitCachedMethod = (
 		value: number,
@@ -9619,14 +9648,7 @@ function encode<Relocation>(
 		const { row, at } = siteRow(state + SITE_CACHE_OFFSET, CACHE_MODE_OFFSET);
 		asm.load8(TAG, row, at + CACHE_MODE_OFFSET);
 		asm.branch32Immediate("ne", TAG, CACHE_MODE_TYPED_ARRAY_LENGTH, miss);
-		asm.load64(TAG, CELL, OBJECT_SHAPE_OFFSET);
-		asm.and64Constant(TAG, TAG, ShapeWord.address);
-		asm.branch64At("ne", TAG, row, at + CACHE_SHAPE_OFFSET, WORD, miss);
-		// Properties past the shape's sit in external storage or in the overflow.
-		asm.load16(TAG, CELL, OBJECT_FLAGS_OFFSET);
-		asm.branchTest32(TAG, OBJECT_EXTERNAL_STORAGE, true, miss);
-		asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET + STORAGE_OVERFLOW_OFFSET);
-		asm.branchZero64(TAG, false, miss);
+		embeddedViewShape(row, at, miss);
 		asm.load64(TAG, CELL, OBJECT_PROTOTYPE_OFFSET);
 		asm.branch64At("ne", TAG, row, at + CACHE_PROTO_OFFSET, WORD, miss);
 		// A detached buffer makes the length zero, and has no data.
@@ -13952,7 +13974,12 @@ function encode<Relocation>(
 						? heapType.array
 						: dataViewMethod(name) !== undefined
 							? heapType.dataView
-							: -1;
+							: current.guesses &&
+								  calledMembers.has(index) &&
+								  (name === "toString" || bufferIntegerRead(name) !== undefined) &&
+								  expectedView(ir, receiver) === TypedArrayKind.uint8
+								? heapType.typedArray
+								: -1;
 				const builtinMember = ir.op[receiver] === Op.Global;
 				const specialized =
 					given >= 0 && (methodOf >= 0 || builtinMember || name === "length");
@@ -14035,6 +14062,8 @@ function encode<Relocation>(
 				} else if (methodOf >= 0) {
 					if (methodOf === heapType.array)
 						emitCachedArrayMethod(receiver, object, stateOffset, miss);
+					else if (methodOf === heapType.typedArray)
+						emitCachedViewMethod(receiver, object, stateOffset, miss);
 					else emitCachedMethod(receiver, object, methodOf, stateOffset, miss);
 					resultBoxed(index, LOADED);
 				} else if (builtinMember) {

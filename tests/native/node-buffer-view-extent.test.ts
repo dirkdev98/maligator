@@ -29,7 +29,7 @@ it("matches Node's Buffer operations as a fixed view shrinks, regrows and detach
 	}
 });
 
-it("keeps the numeric reader resolved before evaluating its offset", () => {
+it("keeps a Buffer method resolved while its arguments are evaluated", () => {
 	const fixture = "tests/local/node-buffer-numeric-method.mjs";
 	const expected = nodeReferenceOutput([fixture]);
 	const outDir = mkdtempSync(join(tmpdir(), "mal-buffer-numeric-method-"));
@@ -39,6 +39,7 @@ it("keeps the numeric reader resolved before evaluating its offset", () => {
 			name: "node-buffer-numeric-method",
 			outDir,
 			mainFile: HOST_MAIN,
+			nativeStackRoots: "precise",
 		});
 		expect(runToStdout(pair.compiled)).toBe(expected);
 		expect(runToStdout(pair.compiled, { env: STRESS_ENV })).toBe(expected);

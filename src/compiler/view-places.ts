@@ -135,14 +135,16 @@ export class ViewReader {
 				case Op.SetElementSloppy:
 					this.#trace(first, "", taken);
 					break;
-				case Op.CallMethod:
+				case Op.CallMethod: {
+					if (op[first] !== Op.GetNamed) break;
+					const name = ir.names[b[first]!];
 					if (
-						c[index] === 2 &&
-						op[first] === Op.GetNamed &&
-						bufferIntegerRead(ir.names[b[first]!]) !== undefined
+						(c[index] === 2 && bufferIntegerRead(name) !== undefined) ||
+						(c[index] === 4 && name === "toString")
 					)
 						this.#trace(operands[second]!, "", taken);
 					break;
+				}
 				case Op.SetNamed:
 				case Op.SetNamedSloppy:
 					this.#trace(c[index]!, ViewPlace.member + ir.names[second]!);
