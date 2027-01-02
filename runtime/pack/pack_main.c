@@ -1949,7 +1949,7 @@ static __attribute__((noinline)) MalValue mal_poc_order_strings(int32_t op, MalS
     return mal_poc_ordered(op, mal_string_compare(left, right), 0);
 }
 
-/** The sum and the order of two strings, by far the commonest, keep no registers for the other operations. */
+/** The sums and the order of text, by far the commonest, keep no registers for the other operations. */
 MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
     MAL_POC_HELPER_VALUES(vm, binary, left, right);
     if (op == MAL_POC_ADD && mal_value_is_string(left) && mal_value_is_string(right)) {
@@ -1963,6 +1963,16 @@ MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
         if (a_units[0] != b_units[0]) return MAL_OPERATION_RESULT(mal_poc_ordered(op, a_units[0], b_units[0]));
         if (a->length == 1 || b->length == 1) return MAL_OPERATION_RESULT(mal_poc_ordered(op, a->length, b->length));
         return MAL_OPERATION_RESULT(mal_poc_order_strings(op, a, b));
+    }
+    if (op == MAL_POC_ADD && mal_value_is_string(left) && mal_value_is_int32(right)) {
+        MalString *string = mal_value_to_string(left);
+        if (string->length != 0 && mal_string_is_short_cell(string))
+            return MAL_OPERATION_RESULT(mal_vm_concat_short_int32(vm, string, mal_value_to_i32(right), false));
+    }
+    if (op == MAL_POC_ADD && mal_value_is_int32(left) && mal_value_is_string(right)) {
+        MalString *string = mal_value_to_string(right);
+        if (string->length != 0 && mal_string_is_short_cell(string))
+            return MAL_OPERATION_RESULT(mal_vm_concat_short_int32(vm, string, mal_value_to_i32(left), true));
     }
     return MAL_OPERATION_RESULT(mal_poc_binary_other(vm, op, left, right));
 }

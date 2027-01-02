@@ -10,6 +10,7 @@
 
 #include "./defaults.h"
 #include "heap.h"
+#include "number_text.h"
 #include "perf_stats.h"
 #include "value.h"
 
@@ -318,6 +319,31 @@ static inline __attribute__((always_inline)) MalStringShortText mal_string_short
     memcpy(&text, units, sizeof(text));
 #endif
     return text;
+}
+
+/** The decimal digits of an int32, with their count in `length`. */
+static inline __attribute__((always_inline)) MalStringShortUnits mal_string_short_int32_units(
+    i32 integer, usize *length
+) {
+    MalStringShortUnits units = {0};
+    if (integer >= 0 && integer < 10000) {
+        const u32 number = (u32) integer;
+        const char *pairs = mal_number_digit_pairs();
+        u16 high, low;
+        memcpy(&high, pairs + number / 100 * 2, sizeof(high));
+        memcpy(&low, pairs + number % 100 * 2, sizeof(low));
+        *length = number >= 1000 ? 4 : number >= 100 ? 3 : number >= 10 ? 2 : 1;
+        // The digits in the order of memory, without the zeros in front.
+        const u64 digits = (high | (u64) low << 16) >> 8 * (4 - *length);
+        memcpy(&units, &digits, sizeof(digits));
+        return units;
+    }
+    u8 digits[11 + sizeof(units)];
+    u8 *end = digits + 11;
+    const u8 *start = mal_number_write_int32_digits(integer, end);
+    *length = (usize) (end - start);
+    memcpy(&units, start, sizeof(units));
+    return units;
 }
 
 /** A fresh string of the first `length` units, 1 to `MAL_STRING_SHORT_TEXT_MAX`, in its own cell. */

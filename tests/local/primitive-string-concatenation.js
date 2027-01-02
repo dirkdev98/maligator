@@ -83,6 +83,16 @@ for (let left = 0; left <= 17; left++) {
 	}
 }
 
+// Every count of digits, next to a text whose cell they share or outgrow.
+for (const integer of [
+	0, 7, 10, 99, 100, 508, 1000, 9090, 9999, 10000, 2147483647, -1, -10000, -2147483648,
+]) {
+	for (const length of [1, 6, 12, 15, 16]) {
+		const text = distinctText.slice(3, 3 + length);
+		console.log(text + integer, integer + text);
+	}
+}
+
 function normalize(text) {
 	const trimmed = text.trim();
 	return trimmed + ":" + Math.abs(trimmed.length);

@@ -1477,6 +1477,19 @@ static __attribute__((noinline)) MalValue mal_vm_concat_short_cells(MalVm *vm, M
     return mal_value_from_string(string);
 }
 
+MalValue mal_vm_concat_short_int32(MalVm *vm, MalString *string, i32 integer, bool number_first) {
+    usize digit_count;
+    const MalStringShortUnits digits = mal_string_short_int32_units(integer, &digit_count);
+    const MalStringShortUnits units = mal_string_short_units(string);
+    const usize length = string->length + digit_count;
+    const MalStringShortText text = number_first
+        ? mal_string_short_text_append((MalStringShortText) {.low = digits}, units, digit_count)
+        : mal_string_short_text_append((MalStringShortText) {.low = units}, digits, string->length);
+    MalString *result = mal_string_take_short_text(&vm->heap, text, length);
+    if (result == nullptr) result = mal_string_new_short_text_slow(&vm->heap, text, length);
+    return mal_value_from_string(result);
+}
+
 MalValue mal_vm_concat_strings_known(MalVm *vm, MalString *left, MalString *right) {
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     if (left->length == 0) return mal_value_from_string(right);

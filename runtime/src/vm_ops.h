@@ -294,6 +294,8 @@ MalValue mal_vm_add(MalVm *vm, MalValue left, MalValue right);
 
 // Inputs are rooted primitive strings; pending throws and length-limit errors are preserved.
 MalValue mal_vm_concat_strings_known(MalVm *vm, MalString *left, MalString *right);
+/** A nonempty `mal_string_is_short_cell` with an int32 in front of it or behind it. */
+MalValue mal_vm_concat_short_int32(MalVm *vm, MalString *string, i32 integer, bool number_first);
 /* Only code whose slot keeps an unobserved builder may return it from append. */
 MalValue mal_vm_append_owned_text(MalVm *vm, MalValue left, MalValue right);
 MalValue mal_vm_seal_owned_text(MalValue value);
