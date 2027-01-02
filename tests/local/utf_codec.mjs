@@ -66,6 +66,30 @@ for (const length of [1, 15, 16, 17, 18, 32, 33, 34, 49, 65])
 	}
 check("Latin-1 text around whole blocks, with and without room", latin1Matches);
 
+const strictDecoder = new TextDecoder("utf-8", { fatal: true });
+let malformedByteFound = true;
+for (const length of [1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 24, 31, 33, 63, 64, 65]) {
+	const input = new Uint8Array(length).fill(97);
+	const buffer = Buffer.from(input.buffer);
+	malformedByteFound &&=
+		decoder.decode(input) === "a".repeat(length) &&
+		strictDecoder.decode(input) === "a".repeat(length);
+	for (let at = 0; at < length; at++) {
+		input[at] = 0xff;
+		const expected = "a".repeat(at) + "\ufffd" + "a".repeat(length - at - 1);
+		let rejected = false;
+		try {
+			strictDecoder.decode(input);
+		} catch {
+			rejected = true;
+		}
+		malformedByteFound &&=
+			rejected && decoder.decode(input) === expected && buffer.toString() === expected;
+		input[at] = 97;
+	}
+}
+check("a malformed byte counts at every position of short text", malformedByteFound);
+
 function concatBytes(parts) {
 	const output = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
 	let offset = 0;
