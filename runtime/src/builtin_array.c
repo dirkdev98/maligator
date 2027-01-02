@@ -2417,20 +2417,27 @@ static bool mal_builtin_array_slice_dense(
     i64 length = source->length;
     i64 start = 0;
     i64 end = length;
+    bool drops_end = false;
     if (arg_count >= 1 && !mal_value_is_undefined(args[0])) {
         if (!mal_value_is_int32(args[0])) return false;
         start = mal_builtin_array_slice_bound(mal_value_to_i32(args[0]), length);
     }
     if (arg_count >= 2 && !mal_value_is_undefined(args[1])) {
         if (!mal_value_is_int32(args[1])) return false;
+        drops_end = mal_value_to_i32(args[1]) < 0;
         end = mal_builtin_array_slice_bound(mal_value_to_i32(args[1]), length);
     }
     i64 count = end > start ? end - start : 0;
     MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]);
     if (count <= MAL_ARRAY_INLINE_CAPACITY_MAX && start + count <= source->dense_count &&
         !source->dense_maybe_holey) {
-        *out = mal_value_from_array_object(mal_array_object_new_from_values(
-            &vm->heap, prototype, count == 0 ? nullptr : source->elements + start, (u32) count));
+        // A stack that drops its end in a copy grows again, often to what it was.
+        *out = mal_value_from_array_object(
+            drops_end && start == 0 && count != 0 && length <= MAL_ARRAY_INLINE_CAPACITY_MAX
+                ? mal_array_object_new_joined(
+                    &vm->heap, prototype, nullptr, 0, source, (u32) count, (u32) (length - count))
+                : mal_array_object_new_from_values(
+                    &vm->heap, prototype, count == 0 ? nullptr : source->elements + start, (u32) count));
         return true;
     }
     if (count > MAL_ARRAY_DENSE_MAX) return false;

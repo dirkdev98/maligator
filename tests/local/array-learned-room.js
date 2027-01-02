@@ -12,8 +12,17 @@ function count(length) {
 	for (let at = 0; at < length; at++) found.push(at);
 	return found;
 }
+const ten = count(10);
+/** A stack that loses its last elements in a copy and grows to its old length again. */
+function dropAndGrow() {
+	const shorter = ten.slice(0, -3);
+	while (shorter.length < ten.length) shorter.push(0);
+	return shorter;
+}
 const scenarios = {
 	"with ten elements": () => count(10),
+	"that lose their end in a copy and grow again": dropAndGrow,
+	"that are whole copies": () => ten.slice(),
 	"with ten elements at once": (at) => [at, at, at, at, at, at, at, at, at, at],
 	"with two elements": () => count(2),
 	"with two elements after a dozen of fourteen": (at) => count(at < 12 ? 14 : 2),
@@ -28,6 +37,7 @@ if (scenario !== undefined) {
 		for (let at = 0; at < length; at++) made.push(at * 1.5);
 		return made;
 	};
+	const withoutEnd = (length) => numbers(length + 2).slice(0, -2);
 	const list = (array) => JSON.stringify(array) + array.length;
 	const changes = {
 		"grows past its room": (array) => {
@@ -79,7 +89,12 @@ if (scenario !== undefined) {
 		for (const length of [0, 4, 5, 9, 14, 15, 16, 17, 33]) {
 			// The place has learned by now, whatever it made for the line before.
 			for (let at = 0; at < 30; at++) numbers(9);
-			console.log(name, length, list(change(numbers(length))));
+			console.log(
+				name,
+				length,
+				list(change(numbers(length))),
+				list(change(withoutEnd(length))),
+			);
 		}
 	const kept = [];
 	for (let at = 0; at < 3000; at++) {

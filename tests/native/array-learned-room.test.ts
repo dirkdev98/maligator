@@ -53,6 +53,7 @@ describe("the arrays that a place makes after its first ones", () => {
 
 	it.each([
 		["with ten elements", "with ten elements at once"],
+		["that lose their end in a copy and grow again", "that are whole copies"],
 		["with two elements after a dozen of fourteen", "with two elements"],
 	])("take as much memory %s as %s", (scenario, usual) => {
 		expect(allocated(scenario)).toBeLessThan(1.1 * allocated(usual));
