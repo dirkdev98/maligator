@@ -2741,6 +2741,16 @@ static bool mal_b64_require_string(MalVm *vm, MalValue value, MalString **out) {
     return true;
 }
 
+// How many bytes a decoder makes is only known once it is done, so they start out on the
+// stack when they are few.
+#define MAL_TA_DECODE_STACK_BYTES 1024
+
+static MalValue mal_ta_new_from_bytes(MalVm *vm, const byte *bytes, usize length) {
+    MalValue result = mal_ta_create_uninitialized(vm, MAL_TA_UINT8, (u32) length);
+    if (length > 0) memcpy(mal_value_to_typed_array_object(result)->buffer->data, bytes, length);
+    return result;
+}
+
 static MalValue mal_ta_from_base64(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
     (void) this_value;
     (void) new_target;
@@ -2762,11 +2772,13 @@ static MalValue mal_ta_from_base64(MalVm *vm, MalValue this_value, const MalValu
     usize len = mal_string_length(string);
     MalStringSegment units = mal_string_flat_segment(string);
     usize cap = len / 4 * 3 + 3;
-    byte *bytes = malloc(cap);
-    if (bytes == nullptr) {
+    byte few[MAL_TA_DECODE_STACK_BYTES];
+    byte *many = nullptr;
+    if (cap > sizeof(few) && (many = malloc(cap)) == nullptr) {
         mal_vm_throw_allocation_error(vm);
         return mal_value_new_undefined();
     }
+    byte *bytes = many != nullptr ? many : few;
     usize written;
     bool decoded = false;
     if (len >= MAL_SIMDUTF_MIN_LENGTH) {
@@ -2775,14 +2787,10 @@ static MalValue mal_ta_from_base64(MalVm *vm, MalValue this_value, const MalValu
     }
     // The scalar decoder supplies the JS error for a malformed final chunk.
     usize read;
-    if (!decoded && !mal_b64_decode(vm, &units, len, url, last_chunk, bytes, cap, &read, &written)) {
-        free(bytes);
-        return mal_value_new_undefined();
-    }
-    MalValue result = mal_ta_create(vm, MAL_TA_UINT8, (u32) written);
-    MalTypedArrayObject *array = mal_value_to_typed_array_object(result);
-    if (written > 0) memcpy(array->buffer->data, bytes, written);
-    free(bytes);
+    MalValue result = MAL_VALUE_UNDEFINED;
+    if (decoded || mal_b64_decode(vm, &units, len, url, last_chunk, bytes, cap, &read, &written))
+        result = mal_ta_new_from_bytes(vm, bytes, written);
+    free(many);
     return result;
 }
 
@@ -2796,17 +2804,20 @@ static MalValue mal_ta_from_hex(MalVm *vm, MalValue this_value, const MalValue *
     }
     usize len = mal_string_length(string);
     MalStringSegment units = mal_string_flat_segment(string);
-    byte *bytes = malloc(len / 2 + 1);
-    usize read;
-    usize written;
-    if (!mal_hex_decode(vm, &units, len, bytes, len / 2 + 1, &read, &written)) {
-        free(bytes);
+    usize cap = len / 2 + 1;
+    byte few[MAL_TA_DECODE_STACK_BYTES];
+    byte *many = nullptr;
+    if (cap > sizeof(few) && (many = malloc(cap)) == nullptr) {
+        mal_vm_throw_allocation_error(vm);
         return mal_value_new_undefined();
     }
-    MalValue result = mal_ta_create(vm, MAL_TA_UINT8, (u32) written);
-    MalTypedArrayObject *array = mal_value_to_typed_array_object(result);
-    if (written > 0) memcpy(array->buffer->data, bytes, written);
-    free(bytes);
+    byte *bytes = many != nullptr ? many : few;
+    usize read;
+    usize written;
+    MalValue result = MAL_VALUE_UNDEFINED;
+    if (mal_hex_decode(vm, &units, len, bytes, cap, &read, &written))
+        result = mal_ta_new_from_bytes(vm, bytes, written);
+    free(many);
     return result;
 }
 
