@@ -2148,10 +2148,7 @@ static MalValue mal_builtin_object_create(MalVm *vm, MalValue this_value, const 
         properties = mal_builtin_object_box_primitive(vm, properties);
     }
 
-    // The compiler sizes literals and constructor receivers, but not the fields a
-    // caller adds to this object, such as an Object.assign onto it. Growth from an
-    // empty cell would move them to an external buffer of this size, where every
-    // read takes the non-compact path, so the cell holds them inline instead.
+    // Small records fit in their cells even when this call has no allocation site.
     MalValue result = mal_value_from_object(
         mal_object_new_reserved(&vm->heap, prototype, MAL_OBJECT_FIRST_GROWTH_SLOTS));
     if (!mal_value_is_undefined(properties)) {
@@ -2161,6 +2158,18 @@ static MalValue mal_builtin_object_create(MalVm *vm, MalValue this_value, const 
     }
 
     return result;
+}
+
+bool mal_builtin_object_create_matches(MalVm *vm, MalValue callee) {
+    if (!mal_value_is_native_function_object(callee) ||
+        mal_native_function_object_callback(mal_value_to_native_function_object(callee)) != mal_builtin_object_create)
+        return false;
+#if MAL_REALMS
+    return mal_vm_callee_realm(vm, callee) == vm->current_realm;
+#else
+    (void) vm;
+    return true;
+#endif
 }
 
 static MAL_COMPILED_CALL MalValue mal_object_direct_create(MAL_NATIVE_DIRECT_PARAMETERS) {

@@ -2365,7 +2365,7 @@ function planFunction(
 	const optional = new OptionalRevisits(inputs.revisits);
 	const runsOnce = ir.kind === "module" || ir.name === COMMONJS_WRAPPER;
 	const once = runsOnce ? operationsRunOnce(analysis, scratch) : undefined;
-	const sites = layoutSites(ir, body.cellNames, once);
+	const sites = layoutSites(analysis, body.cellNames, once);
 	const stateful = sites.siteCount + sites.keyCount > 0;
 	const versions = planVersions(
 		ir,
@@ -14012,6 +14012,15 @@ function encode<Relocation>(
 				const forwarded = argumentsIn.calls.get(index);
 				if (forwarded !== undefined) {
 					emitArgumentsCall(index, forwarded);
+					return;
+				}
+				const room = sites.state.get(index);
+				if (op === Op.CallMethod && room !== undefined) {
+					readInto(ARG2, receiver);
+					readInto(ARG3, ir.operands[b + 1]!);
+					stateAddress(ARG4, room);
+					callHelper(HELPERS.objectCreate, (to) => readInto(to, a));
+					guessedResult(index);
 					return;
 				}
 				const name = ir.op[a] === Op.GetNamed ? ir.names[ir.b[a]!] : undefined;

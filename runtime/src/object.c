@@ -796,10 +796,10 @@ static MAL_RARELY_RUN void mal_object_teach_constructor(MalObject *object, u32 c
 }
 
 /*
- * The first objects of a literal or a constructor have one slot behind their capacity, which
- * holds the address of the `MalLiteralRoom` with the object's number in the low bits. Such an
- * object says how much its cell holds from the start and shows less than that, which no other
- * object with only a cell does.
+ * The first objects at a site have an extra slot for the address of the `MalLiteralRoom`,
+ * with the object's number in the low bits. Their inline payload capacity includes this slot,
+ * while their exposed slot capacity starts smaller and grows as each object needs more.
+ * Other compact objects have no gap between those capacities.
  */
 MalObject *mal_object_try_new_first(
     MalHeap *heap, MalObject *prototype, MalShape *shape, const MalValue *values, u32 count,

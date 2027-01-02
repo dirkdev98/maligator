@@ -1,4 +1,4 @@
-// Objects of literals that other code gives more fields. Every line must match Node.
+// Objects that other code gives more fields. Every line must match Node.
 
 const count = 2000;
 const selected = process.env.LITERAL_ROOM_CASE;
@@ -28,6 +28,18 @@ if (selected === undefined || selected === "records")
 		"records",
 		made((id) => complete({}, 20, id)),
 	);
+if (selected === undefined || selected === "created") {
+	const parent = { inherited: "parent" };
+	const records = made((id) => {
+		const object = Object.create(parent);
+		return complete(object, id % 2 === 0 ? 14 : 16, id);
+	});
+	console.log(
+		"prototypes",
+		records.every((record) => Object.getPrototypeOf(record) === parent),
+	);
+	report("created", records);
+}
 // Of these only one in forty gets more fields, none of the first ones.
 if (selected === undefined || selected === "rare")
 	report(

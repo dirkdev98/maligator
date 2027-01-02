@@ -17,6 +17,7 @@ import {
 	SITE_SIZE,
 	SMALL_CELL_LIMIT,
 } from "./abi.ts";
+import type { FamilyAnalysis } from "./analysis.ts";
 import { BUILTINS } from "./builtins.ts";
 import { readsFixedObject } from "./fixed-reads.ts";
 import {
@@ -24,6 +25,7 @@ import {
 	FieldsTest,
 	inheritedPart,
 	isClosedLayout,
+	isAddress,
 	layoutNames,
 	Op,
 	receiverOf,
@@ -34,6 +36,8 @@ import type { FamilyIr, LiteralProperty } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
 import { preparedNameLength } from "./string-name-hash.ts";
 import { fixedSymbolKey } from "./symbol-access.ts";
+import { Fate } from "./value-answers.ts";
+import type { ValueFates } from "./value-answers.ts";
 
 const DEFINE_FIELD = runtime("defineField");
 const LITERAL_DEFINE = runtime("literalDefine");
@@ -281,7 +285,7 @@ export interface SiteLayout {
 	/**
 	 * The state block offset of each such operation's first site or key: the sites of
 	 * named accesses, whose n-th belongs to the section's n-th row, the other sites, then
-	 * the literal state, the closures' state and interned string keys.
+	 * allocation state, closure state and interned string keys.
 	 */
 	readonly state: ReadonlyMap<number, number>;
 	/**
@@ -307,6 +311,39 @@ export interface SiteLayout {
 	/** The `MalPocSite` rows and literal state words of the family's state block. */
 	readonly siteCount: number;
 	readonly keyCount: number;
+}
+
+/** Which calls can carry allocation state after the runtime checks the callee. */
+function objectCreateSite(ir: FamilyIr, index: number): boolean {
+	const { op, a, b, c, names, operands } = ir;
+	if (c[index] !== 2 || op[operands[b[index]! + 1]!] === Op.Null) return false;
+	const method = a[index]!;
+	const receiver = operands[b[index]!]!;
+	return (
+		op[method] === Op.GetNamed &&
+		a[method] === receiver &&
+		names[b[method]!] === "create" &&
+		op[receiver] === Op.Global &&
+		names[a[receiver]!] === "Object"
+	);
+}
+
+/** Sites learn when code could fill more than the default small cell holds. */
+function mayFillCreatedObject(ir: FamilyIr, fates: ValueFates, index: number): boolean {
+	const names = new Set<string>();
+	const values = new Set([index]);
+	for (const value of values) {
+		for (const { flags, name, site } of fates.of(value)) {
+			if ((flags & Fate.handoff) !== 0) return true;
+			if ((flags & Fate.write) !== 0) {
+				if (name === undefined) return true;
+				names.add(name);
+			}
+			if (isAddress(ir.op[site]!)) values.add(site);
+		}
+		for (const taker of fates.takers(value)) values.add(taker);
+	}
+	return names.size > EMPTY_ROOM;
 }
 
 /** The name that an operation on a module cell gives when that is empty, or -1. */
@@ -417,10 +454,11 @@ export function lengthRead(ir: FamilyIr, view: number): number {
  * most, whose closures need no state.
  */
 export function layoutSites(
-	ir: FamilyIr,
+	analysis: FamilyAnalysis,
 	cellNames: ReadonlySet<number>,
 	once: Uint8Array | undefined,
 ): SiteLayout {
+	const { ir } = analysis;
 	const offsets = new Map<number, number>();
 	const state = new Map<number, number>();
 	const names: Array<{ row: number; name: string }> = [];
@@ -430,6 +468,7 @@ export function layoutSites(
 	const elements: Array<number> = [];
 	const objects: Array<number> = [];
 	const closures: Array<number> = [];
+	const creates: Array<number> = [];
 	const keeping: Array<number> = [];
 	const texts: Array<number> = [];
 	const reads: Array<number> = [];
@@ -472,6 +511,13 @@ export function layoutSites(
 			case Op.Global:
 			case Op.SetGlobal:
 				addSite(index, ir.a[index]!);
+				break;
+			case Op.CallMethod:
+				if (
+					objectCreateSite(ir, index) &&
+					mayFillCreatedObject(ir, analysis.fates, index)
+				)
+					creates.push(index);
 				break;
 			case Op.GetElement:
 			case Op.UnitElement:
@@ -565,6 +611,7 @@ export function layoutSites(
 		state.set(index, keyBase + keyCount * KEY_SIZE);
 		keyCount += CLOSURE_STATE_SIZE / KEY_SIZE;
 	}
+	for (const index of creates) state.set(index, keyBase + keyCount++ * KEY_SIZE);
 	const turns = new Map<number, number>();
 	if (borrowed !== NO_BORROWED)
 		for (let index = 0; index < ir.length; index++)

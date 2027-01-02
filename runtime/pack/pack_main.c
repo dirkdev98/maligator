@@ -4294,7 +4294,7 @@ static MalValue mal_poc_object_new_shaped(MalVm *vm, MalShape *shape, const MalV
     return made;
 }
 
-/** The slots of the first objects of an empty literal, and what those of another have besides. */
+/** Initial training capacity for empty objects and extra slots for literals with fields. */
 #define MAL_POC_FIRST_EMPTY_SLOTS 40
 #define MAL_POC_FIRST_MORE_SLOTS 8
 
@@ -4360,6 +4360,40 @@ MalValue mal_poc_call_method(
 ) {
     MAL_POC_HELPER_SCOPE(vm, callMethod);
     return MAL_OPERATION_RESULT(mal_poc_call_script(vm, callee, receiver, args, count));
+}
+
+MalValue mal_poc_object_create(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue prototype, uint64_t *state
+) {
+    MAL_POC_HELPER_VALUES(vm, objectCreate, callee, receiver, prototype);
+    MalValue roots[] = {callee, receiver, prototype};
+    MalRootSpan span;
+    mal_gc_root(&span, roots, countof(roots));
+    MalValue result = MAL_VALUE_UNDEFINED;
+    if (!mal_value_is_object(prototype) || !mal_builtin_object_create_matches(vm, callee)) {
+        result = mal_poc_call_script(vm, callee, receiver, &roots[2], 1);
+    } else {
+        if (vm->gc_stress_enabled) mal_gc_safepoint(vm);
+        else mal_poc_poll_call(vm);
+        if (vm->completion.kind != MAL_COMPLETION_THROW) {
+            static_assert(sizeof(MalLiteralRoom) == sizeof(*state), "Object.create site state");
+            MalLiteralRoom *room = (MalLiteralRoom *) state;
+            MalObject *parent = mal_value_to_object(prototype);
+            MalObject *object = nullptr;
+            u8 slots = MAL_OBJECT_FIRST_GROWTH_SLOTS;
+            // A learned object's pointer to the site must outlive the object, including after eval.
+            if ((uptr) vm - (uptr) state - 1 < program_layout.block_bytes) {
+                if (room->made < MAL_LITERAL_FIRST_OBJECTS)
+                    object = mal_object_try_new_first(&vm->heap, parent, mal_shape_root(&vm->heap),
+                        nullptr, 0, slots, MAL_POC_FIRST_EMPTY_SLOTS, room);
+                if (room->slots > slots) slots = room->slots;
+            }
+            if (object == nullptr) object = mal_object_new_reserved(&vm->heap, parent, slots);
+            result = mal_value_from_ordinary_object(object);
+        }
+    }
+    mal_gc_unroot(&span);
+    return MAL_OPERATION_RESULT(result);
 }
 
 /** Whether `native` has a direct entry to take, which doesn't switch to the realm of its function. */

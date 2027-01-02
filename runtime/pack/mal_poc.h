@@ -1515,6 +1515,8 @@ MalValue mal_poc_call_method(
     int32_t count,
     MalValue callee
 );
+MalValue mal_poc_object_create(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue prototype, uint64_t *state);
 MalValue mal_poc_regexp_exec_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 MalValue mal_poc_regexp_test_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 /**

@@ -10,6 +10,8 @@
  */
 void mal_builtin_object_install(MalVm *vm);
 
+bool mal_builtin_object_create_matches(MalVm *vm, MalValue callee);
+
 /** Object.assign with an unobservable fresh ordinary target and one source. */
 MalValue mal_builtin_object_assign_fresh(MalVm *vm, MalValue source);
 

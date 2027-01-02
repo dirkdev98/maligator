@@ -96,8 +96,8 @@ typedef struct MalObject {
     u8 slot_capacity;
     /**
      * Original cell size class capacity beyond the prototype word, in eight-byte units. An
-     * ordinary object that only has its cell has zero here, and one of the first of its literal
-     * or constructor more than its `slot_capacity`.
+     * compact object usually has zero here. An object teaching its allocation site has more
+     * than its `slot_capacity` to leave space for the lesson.
      */
     u8 inline_payload_eights;
     /** The shape, with its layout number and the state of the object above it. See `mal_object_shape`. */
@@ -729,13 +729,13 @@ __attribute__((noinline)) void mal_object_grow_slots_slow(
 #define MAL_LITERAL_FIRST_OBJECTS 6
 
 /**
- * What the first objects of a literal tell about how many fields other code adds to it. Those
- * get ample room: of an options object there is one, and all of the program reads it.
+ * The room that the first objects of a site need. Those objects start with spare slots so
+ * even an object made once and read throughout the program can stay in its cell.
  */
 typedef struct MalLiteralRoom {
     /** How many of the first objects were made. */
     alignas(u64) u8 made;
-    /** As many slots as most of the first objects needed, or zero while the literal has enough. */
+    /** As many slots as most first objects needed, or zero until they ask for more. */
     u8 slots;
     /** The slots that each of them needed, or zero while those of the literal do. */
     u8 needed[MAL_LITERAL_FIRST_OBJECTS];
@@ -759,7 +759,7 @@ typedef struct MalConstructRoom {
 } MalConstructRoom;
 
 /**
- * One of the first objects of a literal or a constructor. Its cell has `capacity` slots, of
+ * An object that can teach its allocation site. Its cell has `capacity` slots, of
  * which it shows `slots` for a start, and it tells `room` when it needs more. `room` has to
  * live as long as the isolate.
  */

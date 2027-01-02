@@ -10,7 +10,7 @@
  * ABI version is rejected before anything links.
  */
 
-export const PACK_ABI_VERSION = 191;
+export const PACK_ABI_VERSION = 192;
 export const BUILTIN_RESULT_WORDS = 8;
 
 /** A synchronous delegation's status. Its separate slot holds the value or result. */
@@ -77,6 +77,7 @@ export const HELPERS = {
 	setElementSloppy: "_mal_poc_set_element_sloppy",
 	propertyKey: "_mal_poc_property_key",
 	object: "_mal_poc_object_new",
+	objectCreate: "_mal_poc_object_create",
 	cloneObject: "_mal_poc_clone_object",
 	define: "_mal_poc_define",
 	instanceOf: "_mal_poc_instance_of",

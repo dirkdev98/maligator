@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import { TypedArrayKind } from "../../src/compiler/abi.ts";
+import { FamilyAnalysis } from "../../src/compiler/analysis.ts";
 import { ARRAY_VIEW, CalleeTest, Op, ViewTest } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { layoutSites, lengthRead } from "../../src/compiler/sites.ts";
@@ -506,7 +507,9 @@ test("a class that has the name of a typed array says nothing about elements", (
 
 test("a read of a field in a fast version asks the site of the read it copies", () => {
 	const { ir } = planUse({ "main.js": overRows("sum += row.left + row.right") });
-	const { state } = layoutSites(ir, new Set(), undefined);
+	const analysis = FamilyAnalysis.begin(ir, "arm64");
+	const { state } = layoutSites(analysis, new Set(), undefined);
+	analysis.finish();
 	const sitesOf = (op: number) =>
 		Array.from(ir.op.keys())
 			.filter((index) => ir.op[index] === op)

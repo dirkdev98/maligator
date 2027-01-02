@@ -15,7 +15,7 @@ const fixture = "tests/local/literal-room.js";
 const outDir = mkdtempSync(path.join(os.tmpdir(), "mal-literal-room-"));
 afterAll(() => rmSync(outDir, { recursive: true, force: true }));
 
-describe("objects of a literal that other code gives more fields", () => {
+describe("objects that other code gives more fields", () => {
 	let binaries: Record<"compiled" | "interpreted", string>;
 
 	beforeAll(() => {
@@ -42,6 +42,7 @@ describe("objects of a literal that other code gives more fields", () => {
 		["options", "interpreted"],
 		["records", "compiled"],
 		["records", "interpreted"],
+		["created", "compiled"],
 	] as const)(
 		"stay in their cells once the first ones needed room (%s, %s mode)",
 		(part, mode) => {
