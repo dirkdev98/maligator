@@ -1,10 +1,11 @@
+import { HELPERS } from "./abi.ts";
 import { FamilyAnalysis } from "./analysis.ts";
 import { STRING_BUILTINS } from "./builtins.ts";
 import { dominates } from "./dominators.ts";
 import { firstBlock, homeFinder, MIN_ACCESSES } from "./homes.ts";
 import { isConstant, Op, takesCell, toGraph } from "./ir.ts";
 import type { FamilyIr } from "./ir.ts";
-import { RUNTIME } from "./runtime-operations.ts";
+import { RUNTIME, runtime } from "./runtime-operations.ts";
 import { kindsByOperation } from "./types.ts";
 import { Type } from "./value-types.ts";
 import { dataViewMethod } from "./views.ts";
@@ -14,6 +15,15 @@ export const STARTS_BLOCK: ReadonlySet<number> = new Set([
 	Op.Phi,
 	Op.Exception,
 	Op.Param,
+]);
+
+/**
+ * The operations that call a method of a RegExp, by the helper that reads the method as well.
+ * It asks whether the receiver is a plain RegExp, which also tells what that read would find.
+ */
+export const REGEXP_CALLS: ReadonlyMap<number, string> = new Map([
+	[runtime("regexpExecCall"), HELPERS.regexpExec],
+	[runtime("regexpTestCall"), HELPERS.regexpTest],
 ]);
 
 /** What stays right behind the operation that it reads. */
@@ -51,8 +61,30 @@ export function mayKnowMethod(ir: FamilyIr, read: number): boolean {
 		name === "push" ||
 		name === "pop" ||
 		dataViewMethod(name) !== undefined ||
-		STRING_BUILTINS.has(name)
+		STRING_BUILTINS.has(name) ||
+		regexpCallBehind(ir, read) >= 0
 	);
+}
+
+/**
+ * The operation that calls the method of a RegExp that `read` gets, or -1 where something
+ * between the two could tell whether the call does that read as well. A RegExp is rarely its
+ * own `this`, but other classes have methods by these names.
+ */
+export function regexpCallBehind(ir: FamilyIr, read: number): number {
+	const receiver = ir.a[read]!;
+	const name = ir.names[ir.b[read]!]!;
+	if ((name !== "exec" && name !== "test") || ir.op[receiver] === Op.This) return -1;
+	let call = read + 1;
+	while (call < ir.length && (ir.op[call] === Op.String || isConstant(ir.op[call]!)))
+		call++;
+	const start = ir.b[call]!;
+	return ir.op[call] === Op.Runtime &&
+		REGEXP_CALLS.has(ir.a[call]!) &&
+		ir.operands[start] === read &&
+		ir.operands[start + 1] === receiver
+		? call
+		: -1;
 }
 
 /**

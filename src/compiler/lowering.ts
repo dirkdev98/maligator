@@ -191,6 +191,7 @@ import {
 	STRING_BUILTINS,
 } from "./builtins.ts";
 import type { BuiltinName } from "./builtins.ts";
+import { REGEXP_CALLS, regexpCallBehind } from "./cells.ts";
 import { orderChains } from "./chain-order.ts";
 import { ARM64_DIRECT_ENTRY, X64_DIRECT_ENTRY } from "./direct-entry.ts";
 import type { DirectEntry } from "./direct-entry.ts";
@@ -2940,6 +2941,8 @@ function encode<Relocation>(
 	 * gave it.
 	 */
 	let checkedCall: { call: number; unchecked: Label; remembers: Label } | undefined;
+	/** The read of a RegExp's method that is left to the call of it: see `readsInRegExpCall`. */
+	let readByRegExpCall = -1;
 	/**
 	 * The call that adds or removes the last element of the Array that the read before it found
 	 * to have the realm's prototype. The read goes to `unchecked` with any other object, before
@@ -7260,6 +7263,29 @@ function encode<Relocation>(
 		asm.call(SHARED_CODE[reads ? call : callFound], returnOf(taken));
 		endExit(taken);
 		guessedResult(index);
+	};
+	/**
+	 * Whether the call of the RegExp method read at `index` can do that read as well, as
+	 * nothing between the two does anything that the read might see.
+	 */
+	const readsInRegExpCall = (index: number): boolean => {
+		const { userStart } = analysis.uses;
+		const call = regexpCallBehind(ir, index);
+		return (
+			call >= 0 && userStart[index + 1]! - userStart[index]! === 1 && enteredAfter >= call
+		);
+	};
+	/** Calls the method `read` of a RegExp, which nothing has read yet. */
+	const emitRegExpCall = (index: number, read: number) => {
+		const start = ir.b[index]!;
+		readInto(ARG2, ir.operands[start + 2]!);
+		siteAddress(ARG3, sites.offsets.get(read)!);
+		stateAddress(ARG4, sites.state.get(read)!);
+		callHelper(REGEXP_CALLS.get(ir.a[index]!)!, (to) =>
+			readInto(to, ir.operands[start + 1]!),
+		);
+		resultBoxed(index, RET);
+		if (unanswered !== undefined) checkException();
 	};
 	/**
 	 * The test that ends the block of the method read at `index`, when that comes right behind
@@ -12373,6 +12399,11 @@ function encode<Relocation>(
 					);
 					return;
 				}
+				if (readByRegExpCall >= 0 && readByRegExpCall === ir.operands[b]) {
+					emitRegExpCall(index, readByRegExpCall);
+					readByRegExpCall = -1;
+					return;
+				}
 				if (a === KEEP_SLOTS) {
 					const object = ir.operands[b]!;
 					const stores = instances.get(index);
@@ -13899,6 +13930,14 @@ function encode<Relocation>(
 					});
 					if (other !== undefined)
 						typedRead = { value: index, other, isObject: type?.isOptional === false };
+					return;
+				}
+				if (op === Op.GetNamed && !projected && readsInRegExpCall(index)) {
+					readByRegExpCall = index;
+					if (exitRoots !== undefined) {
+						asm.constant64(LOADED, Value.empty);
+						resultBoxed(index, LOADED);
+					}
 					return;
 				}
 				if (op === Op.KeptRead && current.guesses) {

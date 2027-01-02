@@ -1576,6 +1576,11 @@ MalValue mal_poc_object_create(
     MalVm *vm, MalValue callee, MalValue receiver, MalValue prototype, uint64_t *state);
 MalValue mal_poc_regexp_exec_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
 MalValue mal_poc_regexp_test_call(MalVm *vm, MalValue callee, MalValue receiver, MalValue argument);
+/** `receiver.exec(argument)` and `receiver.test(argument)` at once, with the site of the read. */
+MalValue mal_poc_regexp_exec(
+    MalVm *vm, MalValue receiver, MalValue argument, const MalPocName *name, MalPocSite *site);
+MalValue mal_poc_regexp_test(
+    MalVm *vm, MalValue receiver, MalValue argument, const MalPocName *name, MalPocSite *site);
 /**
  * A RegExp literal whose object only built-in methods see when `receiver` is a string. It
  * is then the same object at every evaluation of the pattern and flags, else a new one.

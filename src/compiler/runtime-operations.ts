@@ -1231,12 +1231,28 @@ const OPERATIONS = [
 	{
 		name: "regexpExecCall",
 		operands: exactly(3),
-		paths: direct("regexpExecCall", ANY, UNKNOWN, uses([U, U, U])),
+		paths: [
+			...direct("regexpExecCall", ANY, UNKNOWN, uses([U, U, U])),
+			{
+				...row(ANY, UNKNOWN, uses([0, U, U])),
+				by: "regexpExec",
+				when: "nothing read the method before the call",
+				engine: "native",
+			},
+		],
 	},
 	{
 		name: "regexpTestCall",
 		operands: exactly(3),
-		paths: direct("regexpTestCall", ANY, UNKNOWN, uses([U, U, U])),
+		paths: [
+			...direct("regexpTestCall", ANY, UNKNOWN, uses([U, U, U])),
+			{
+				...row(ANY, UNKNOWN, uses([0, U, U])),
+				by: "regexpTest",
+				when: "nothing read the method before the call",
+				engine: "native",
+			},
+		],
 	},
 	{
 		name: "stringCharCodeAtCall",

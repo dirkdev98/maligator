@@ -323,6 +323,17 @@ static inline MalShape *regexp_instance_shape(MalVm *vm) {
     return shape != nullptr ? shape : regexp_instance_shape_create(vm);
 }
 
+// Whether the built-in prototypes still have the methods that they were made with.
+static inline bool regexp_methods_intact(const MalVm *vm) {
+#if MAL_PRIMORDIALS_LOCKED
+    // The locked primordial graph can neither replace one nor take another before it.
+    (void) vm;
+    return true;
+#else
+    return mal_vm_watched_methods_intact(vm);
+#endif
+}
+
 // Exact type + layout reject subclasses, proxies, own overrides, descriptor
 // changes, and deleted/re-added symbol/index properties. The monotonic protector
 // proves the current realm's RegExp prototype and constructor are still built-ins.
@@ -332,7 +343,7 @@ static inline MalShape *regexp_instance_shape(MalVm *vm) {
 static inline __attribute__((always_inline)) bool regexp_canonical_instance(
     MalVm *vm, MalValue value, MalRegExpObject **out
 ) {
-    if (!mal_value_is_regexp_object(value) || !mal_vm_watched_methods_intact(vm)) return false;
+    if (!mal_value_is_regexp_object(value) || !regexp_methods_intact(vm)) return false;
     MalRegExpObject *re = mal_value_to_regexp_object(value);
     assert(re->object.storage_kind == MAL_OBJECT_EMBEDDED);
     if (mal_object_shape(&re->object) != vm->regexp_instance_shape ||
@@ -1633,7 +1644,7 @@ static __attribute__((noinline)) MalValue regexp_plain_exec_from(
         : regexp_builtin_exec_result(vm, re, s, REGEXP_BUILTIN_EXEC_RESULT, caps, ngroups, nullptr));
 }
 
-static inline MalValue regexp_plain_exec(MalVm *vm, MalRegExpObject *re, MalString *s) {
+static inline __attribute__((always_inline)) MalValue regexp_plain_exec(MalVm *vm, MalRegExpObject *re, MalString *s) {
     const u8 *units = mal_string_contiguous_latin1(s);
     usize start = regexp_plain_start(re);
     if (regexp_lacks_start(re, s, units, &start)) {
@@ -1667,7 +1678,7 @@ static __attribute__((noinline)) MalValue regexp_plain_test_staying(
     return regexp_plain_test_as(vm, re, s, units, start, false);
 }
 
-static inline MalValue regexp_plain_test(MalVm *vm, MalRegExpObject *re, MalString *s) {
+static inline __attribute__((always_inline)) MalValue regexp_plain_test(MalVm *vm, MalRegExpObject *re, MalString *s) {
     const u8 *units = mal_string_contiguous_latin1(s);
     usize start = regexp_plain_start(re);
     if (regexp_lacks_start(re, s, units, &start)) {
@@ -1936,14 +1947,14 @@ static inline bool regexp_is_own_builtin(
 // The exec and test that compiled code calls are kept, which settles the next call of the same
 // one. Nothing else keeps them alive, but while the watched methods are intact the prototype does.
 static inline bool regexp_is_known_method(MalVm *vm, MalValue callee, MalValue known) {
-    return __builtin_expect(callee == known && mal_vm_watched_methods_intact(vm), 1);
+    return __builtin_expect(callee == known && regexp_methods_intact(vm), 1);
 }
 
 static inline bool regexp_know_method(
     MalVm *vm, MalValue callee, MalNativeFunctionCallback callback, MalValue *known
 ) {
     if (!regexp_is_own_builtin(vm, callee, callback)) return false;
-    if (!MAL_REALMS && mal_vm_watched_methods_intact(vm)) *known = callee;
+    if (!MAL_REALMS && regexp_methods_intact(vm)) *known = callee;
     return true;
 }
 
@@ -2022,6 +2033,24 @@ MalValue mal_regexp_test_call(
     return regexp_is_known_method(vm, callee, vm->regexp_test_method)
         ? regexp_known_test_call(vm, callee, receiver, argument, other)
         : regexp_first_test_call(vm, callee, receiver, argument, other);
+}
+
+__attribute__((always_inline)) MalValue mal_regexp_exec_named(
+    MalVm *vm, MalValue receiver, MalValue argument, const void *name, void *site, MalRegExpNamedCall other
+) {
+    MalRegExpObject *re;
+    if (!mal_value_is_string(argument) || !regexp_canonical_instance(vm, receiver, &re) ||
+        !regexp_last_index_is_plain(re)) return other(vm, receiver, argument, name, site);
+    return regexp_plain_exec(vm, re, mal_value_to_string(argument));
+}
+
+__attribute__((always_inline)) MalValue mal_regexp_test_named(
+    MalVm *vm, MalValue receiver, MalValue argument, const void *name, void *site, MalRegExpNamedCall other
+) {
+    MalRegExpObject *re;
+    if (!mal_value_is_string(argument) || !regexp_canonical_instance(vm, receiver, &re) ||
+        !regexp_last_index_is_plain(re)) return other(vm, receiver, argument, name, site);
+    return regexp_plain_test(vm, re, mal_value_to_string(argument));
 }
 
 static MAL_COMPILED_CALL MalValue regexp_direct_test(MAL_NATIVE_DIRECT_PARAMETERS) {

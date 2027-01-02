@@ -112,6 +112,74 @@ results["uses the callee read before evaluating the argument"] = [
 	savedTest.test("a"),
 ];
 
+const reads = [];
+const readsOf = (method, name) => ({
+	get() {
+		reads.push(name);
+		collect();
+		return method;
+	},
+});
+function answer(subject) {
+	return [typeof this, typeof subject, arguments.length];
+}
+class Matcher {
+	static exec = answer;
+	static test = answer;
+	exec(subject) {
+		return ["instance", subject];
+	}
+	test(subject) {
+		return ["instance", subject];
+	}
+}
+const receivers = {
+	"a RegExp": () => /(a)b/,
+	"methods of its own": () => Object.assign(/(a)b/, { exec: answer, test: answer }),
+	"getters of its own": () =>
+		Object.defineProperties(/(a)b/, {
+			exec: readsOf(answer, "exec"),
+			test: readsOf(answer, "test"),
+		}),
+	"a property beside the methods": () => Object.assign(/(a)b/, { own: 1 }),
+	"a subclass": () => new (class extends RegExp {})("(a)b"),
+	"a subclass with its own exec": () => new CustomRegExp("accept"),
+	"another prototype": () => Object.setPrototypeOf(/(a)b/, Matcher.prototype),
+	"no prototype": () => Object.setPrototypeOf(/(a)b/, null),
+	"a proxy": () =>
+		new Proxy(/(a)b/, {
+			get(target, key) {
+				reads.push(key);
+				return answer;
+			},
+		}),
+	"an instance": () => new Matcher(),
+	"a class": () => Matcher,
+	"a method that is none": () => ({ exec: 1, test: null }),
+	"a string": () => "ab",
+	null: () => null,
+	undefined: () => undefined,
+};
+const callsByName = {
+	exec: (receiver, subject) => receiver.exec(subject),
+	test: (receiver, subject) => receiver.test(subject),
+};
+for (const [name, call] of Object.entries(callsByName)) {
+	results[`${name} asks each receiver of one call for its method`] = Object.entries(
+		receivers,
+	).map(([kind, make]) => [
+		kind,
+		...["cab", "accept", 5, undefined, { toString: () => "ab" }].map((subject) => {
+			const receiver = make();
+			try {
+				return [call(receiver, subject), reads.splice(0)];
+			} catch (error) {
+				return [error.constructor.name, error.message, reads.splice(0)];
+			}
+		}),
+	]);
+}
+
 function traces(rx, action) {
 	const result = action(rx);
 	return [

@@ -89,6 +89,8 @@ export const HELPERS = {
 	callMethod: "_mal_poc_call_method",
 	regexpExecCall: "_mal_poc_regexp_exec_call",
 	regexpTestCall: "_mal_poc_regexp_test_call",
+	regexpExec: "_mal_poc_regexp_exec",
+	regexpTest: "_mal_poc_regexp_test",
 	regexpShared: "_mal_poc_regexp_shared",
 	stringCharCodeAtCall: "_mal_poc_string_char_code_at_call",
 	builtinResultCall: "_mal_poc_builtin_result_call",

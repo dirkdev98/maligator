@@ -72,6 +72,19 @@ MalValue mal_regexp_exec_call(
 MalValue mal_regexp_test_call(
     MalVm *vm, MalValue callee, MalValue receiver, MalValue argument, MalRegExpOtherCall other);
 
+/** Reads the method by the name and site that the call got, and calls that. */
+typedef MalValue (*MalRegExpNamedCall)(
+    MalVm *vm, MalValue receiver, MalValue argument, const void *name, void *site);
+
+/**
+ * The same calls before anything read the method. What makes a receiver a plain RegExp also
+ * says which method it has, so only another receiver has it read.
+ */
+MalValue mal_regexp_exec_named(
+    MalVm *vm, MalValue receiver, MalValue argument, const void *name, void *site, MalRegExpNamedCall other);
+MalValue mal_regexp_test_named(
+    MalVm *vm, MalValue receiver, MalValue argument, const void *name, void *site, MalRegExpNamedCall other);
+
 typedef enum MalRegExpStringMethod {
     MAL_REGEXP_STRING_MATCH,
     MAL_REGEXP_STRING_REPLACE,

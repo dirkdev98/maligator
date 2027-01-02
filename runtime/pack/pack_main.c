@@ -4677,6 +4677,52 @@ MalValue mal_poc_regexp_test_call(MalVm *vm, MalValue callee, MalValue receiver,
     return MAL_OPERATION_RESULT(mal_regexp_test_call(vm, callee, receiver, argument, mal_poc_regexp_other_call));
 }
 
+/* Reads the method of a receiver that is no plain RegExp, and calls that. */
+static inline __attribute__((always_inline)) MalValue mal_poc_regexp_read_call(
+    MalVm *vm, MalValue receiver, MalValue argument, const void *name, void *site,
+    typeof(&mal_regexp_exec_call) call
+) {
+    MalValue operands[] = {receiver, argument};
+    MalRootSpan span;
+    mal_gc_root(&span, operands, countof(operands));
+    if (__builtin_expect(vm->gc_stress_enabled, 0)) mal_gc_safepoint(vm);
+    MalValue callee = mal_poc_get_in_runtime(vm, receiver, name, site);
+    mal_gc_unroot(&span);
+    if (vm->completion.kind == MAL_COMPLETION_THROW) MAL_COMPILED_RETURN(vm, MAL_VALUE_UNDEFINED);
+    MAL_COMPILED_RETURN(vm, call(vm, callee, receiver, argument, mal_poc_regexp_other_call));
+}
+
+static __attribute__((noinline)) MalValue mal_poc_regexp_other_exec(
+    MalVm *vm, MalValue receiver, MalValue argument, const void *name, void *site
+) {
+    return mal_poc_regexp_read_call(vm, receiver, argument, name, site, mal_regexp_exec_call);
+}
+
+static __attribute__((noinline)) MalValue mal_poc_regexp_other_test(
+    MalVm *vm, MalValue receiver, MalValue argument, const void *name, void *site
+) {
+    return mal_poc_regexp_read_call(vm, receiver, argument, name, site, mal_regexp_test_call);
+}
+
+MalValue mal_poc_regexp_exec(
+    MalVm *vm, MalValue receiver, MalValue argument, const MalPocName *name, MalPocSite *site
+) {
+    MAL_POC_HELPER_VALUES(vm, regexpExec, receiver, argument);
+    // The way around collects at the first safepoint, before the method is there to keep.
+    if (__builtin_expect(vm->gc_stress_enabled, 0))
+        return MAL_OPERATION_RESULT(mal_poc_regexp_other_exec(vm, receiver, argument, name, site));
+    return MAL_OPERATION_RESULT(mal_regexp_exec_named(vm, receiver, argument, name, site, mal_poc_regexp_other_exec));
+}
+
+MalValue mal_poc_regexp_test(
+    MalVm *vm, MalValue receiver, MalValue argument, const MalPocName *name, MalPocSite *site
+) {
+    MAL_POC_HELPER_VALUES(vm, regexpTest, receiver, argument);
+    if (__builtin_expect(vm->gc_stress_enabled, 0))
+        return MAL_OPERATION_RESULT(mal_poc_regexp_other_test(vm, receiver, argument, name, site));
+    return MAL_OPERATION_RESULT(mal_regexp_test_named(vm, receiver, argument, name, site, mal_poc_regexp_other_test));
+}
+
 MalValue mal_poc_regexp_shared(MalVm *vm, MalValue pattern, MalValue flags, MalValue receiver) {
     MAL_POC_HELPER_VALUES(vm, regexpShared, pattern, flags, receiver);
     mal_poc_stress_effect(vm);

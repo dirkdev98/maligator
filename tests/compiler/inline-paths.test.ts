@@ -1312,8 +1312,44 @@ const builtinMethods: ReadonlyArray<PathRow> = [
 	inheritedMethod("a Map", "(at) => new Map([[at, 1]])", "has", "i & 3"),
 	inheritedMethod("a Set", "(at) => new Set([at])", "delete", "i & 3"),
 	inheritedMethod("an Array", "(at) => [at, 2]", "indexOf", "i & 3"),
-	inheritedMethod("a RegExp", "(at) => (at === 0 ? /a/ : /b/)", "test", '"a"'),
+	inheritedMethod("a RegExp", "(at) => (at === 0 ? /a/ : /b/)", "test", '"ab"[i & 1]'),
 	inheritedMethod("a function", "(at) => () => at", "call", "undefined"),
+	{
+		name: "methods of a RegExp that the calls of them read",
+		source: `
+function probe(pattern, text) {
+  return (pattern.test(text) ? 1 : 0) + (pattern.exec(text) === null ? 0 : 1);
+}
+export function run(mode, n) {
+  const pattern = /b+/;
+  let gets = 0;
+  const changes = {
+    hit() {},
+    own() { pattern.test = pattern.exec = () => 1; },
+    getter() {
+      for (const name of ["test", "exec"])
+        Object.defineProperty(pattern, name, { get() { gets++; return () => 1; } });
+    },
+    prototype() { Object.setPrototypeOf(pattern, { test: () => 1, exec: () => null }); },
+  };
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    if (i === n / 2) changes[mode]();
+    total += probe(pattern, i & 1 ? "abc" : "acc");
+  }
+  return [total, gets];
+}`,
+		runs: ["hit", "own", "getter", "prototype"].map((mode) => ({
+			mode,
+			calls: {
+				getNamed: noSlowPath,
+				regexpExec: everyTime,
+				regexpExecCall: noSlowPath,
+				regexpTest: everyTime,
+				regexpTestCall: noSlowPath,
+			},
+		})),
+	},
 	{
 		name: "method names that built-in objects can have as their own",
 		source: `
