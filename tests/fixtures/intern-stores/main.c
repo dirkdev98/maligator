@@ -262,8 +262,9 @@ static bool check_storage_charge_and_release(MalVm *vm) {
     CHECK(mal_native_source_cache_allocation_bytes(&sources) == 0);
     MalHeapUsage before = mal_heap_usage(&vm->heap);
     MalTable *properties = mal_table_new();
+    // Gaps between the keys, since a table of consecutive ones has no hash index to compare with.
     for (u32 index = 0; index < 64; index++) {
-        mal_table_upsert_entry(properties, mal_key_index(index), nullptr);
+        mal_table_upsert_entry(properties, mal_key_index(index * 2), nullptr);
     }
     usize property_bytes = mal_heap_usage(&vm->heap).raw_owned_bytes - before.raw_owned_bytes;
     for (u32 index = 0; index < 64; index++) {

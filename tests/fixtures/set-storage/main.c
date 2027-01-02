@@ -307,8 +307,9 @@ static int check_bytes(MalVm *vm) {
     usize set_bytes = mal_set_storage_allocation_bytes(set->entries);
     MalHeapUsage before = mal_heap_usage(&vm->heap);
     MalTable *table = mal_table_new();
+    // Gaps between the keys, since a table of consecutive ones has no hash index to compare with.
     for (i32 i = 0; i < 64; i++) {
-        mal_table_upsert_entry(table, mal_key_index(i), nullptr);
+        mal_table_upsert_entry(table, mal_key_index(i * 2), nullptr);
     }
     usize table_bytes = mal_heap_usage(&vm->heap).raw_owned_bytes - before.raw_owned_bytes;
     mal_table_free(table);
