@@ -95,6 +95,7 @@ export function guessRepeatedAsks(ir: FamilyIr): FamilyIr {
 		for (const user of users.subarray(userStart[value], userStart[value + 1])) {
 			const block = blockOf[user]!;
 			if (!blocks.has(block) || (block === home && user < before)) continue;
+			if (comparesUnit(ir, user)) continue;
 			forEachValueOperand(ir, user, (operand, slot) => {
 				if (operand !== value) return;
 				if (typeof slot === "string") graph[slot][user] = guess;
@@ -105,6 +106,16 @@ export function guessRepeatedAsks(ir: FamilyIr): FamilyIr {
 	const guessed = analysis.layOut(graph);
 	analysis.replace(guessed).handOver();
 	return guessed;
+}
+
+/** Whether an operation takes the unit that an element was read with, and so that read itself. */
+function comparesUnit(ir: FamilyIr, user: number): boolean {
+	const op = ir.op[user];
+	return (
+		op === Op.UnitEq ||
+		op === Op.UnitNe ||
+		(op === Op.OnlyUnit && ir.a[user] !== ir.b[user])
+	);
 }
 
 /**
@@ -264,34 +275,50 @@ function affordable(
 	const apart = markedLiveIn(ir, analysis.liveness, blockOf, marked);
 	for (let value = 0; value < ir.length; value++)
 		if (marked[value] === 1) apart[blockOf[value]!] = 1;
-	const bytesOf = (block: number) => {
-		let bytes = 0;
+	const bytes = Int32Array.from({ length: ir.blocks }, (_, block) => {
+		let sum = 0;
 		if (apart[block] === 0)
 			for (let at = ir.blockStart[block]!; at < ir.blockStart[block + 1]!; at++)
-				bytes += operationBytes(ir.op[at]!, false);
-		return bytes;
-	};
-	const takers = new Int32Array(ir.blocks);
-	let cost = 0;
-	for (const { asks, needs } of guesses) {
-		cost -= timesOf(asks) * ASK_BYTES;
-		for (const block of needs) if (takers[block]!++ === 0) cost += bytesOf(block);
-	}
-	const left = new Set(guesses);
+				sum += operationBytes(ir.op[at]!, false);
+		return sum;
+	});
 	// They share their blocks, so what one costs is only what no other needs.
-	while (cost > 0) {
-		let most = -Infinity;
-		let dearest: Guess | undefined;
-		for (const guess of left) {
-			let own = -timesOf(guess.asks) * ASK_BYTES;
-			for (const block of guess.needs) if (takers[block] === 1) own += bytesOf(block);
-			if (own <= most) continue;
-			most = own;
-			dearest = guess;
+	const takers = new Int32Array(ir.blocks);
+	// All that need a block, combined with xor: which one it is once there is one left.
+	const taker = new Int32Array(ir.blocks);
+	const own = guesses.map(({ asks }) => -timesOf(asks) * ASK_BYTES);
+	let cost = own.reduce((sum, one) => sum + one, 0);
+	for (const [index, { needs }] of guesses.entries())
+		for (const block of needs) {
+			if (takers[block]!++ === 0) cost += bytes[block]!;
+			taker[block]! ^= index;
 		}
-		left.delete(dearest!);
-		for (const block of dearest!.needs) takers[block]!--;
-		cost -= most;
+	for (let block = 0; block < ir.blocks; block++)
+		if (takers[block] === 1) own[taker[block]!]! += bytes[block]!;
+
+	// A long function has thousands of guesses, so the dearest comes from a tree that has the
+	// dearer of every two.
+	const count = guesses.length;
+	const dearest = new Int32Array(count * 2);
+	const settle = (node: number) => {
+		const [one, other] = [dearest[node * 2]!, dearest[node * 2 + 1]!];
+		dearest[node] = own[other]! > own[one]! ? other : one;
+	};
+	for (let index = 0; index < count; index++) dearest[count + index] = index;
+	for (let node = count - 1; node > 0; node--) settle(node);
+	const priced = (index: number, price: number) => {
+		own[index] = price;
+		for (let node = (count + index) >> 1; node > 0; node >>= 1) settle(node);
+	};
+	while (cost > 0) {
+		const index = dearest[1]!;
+		cost -= own[index]!;
+		priced(index, -Infinity);
+		for (const block of guesses[index]!.needs) {
+			taker[block]! ^= index;
+			if (--takers[block]! === 1)
+				priced(taker[block]!, own[taker[block]!]! + bytes[block]!);
+		}
 	}
-	return [...left];
+	return guesses.filter((_, index) => own[index] !== -Infinity);
 }

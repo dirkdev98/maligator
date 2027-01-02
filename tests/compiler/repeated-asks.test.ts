@@ -37,6 +37,24 @@ test("a function that cuts a text several times asks once whether it has a strin
 	).toEqual(["text is a string"]);
 });
 
+test.each([
+	["one comparison", 'part === ","', Op.UnitEq],
+	["several", 'part === "," || part === ";" || part === ":"', Op.OnlyUnit],
+])("a character that %s tests by its unit can be guessed a string", (_, test, op) => {
+	const { ir } = planUse({
+		"main.js": `export function use(parts) {
+			let sum = 0
+			for (let i = 0; i < parts.length; i++) {
+				const part = parts[i]
+				if (part.length === 0 || ${test}) continue
+				sum += part.charCodeAt(0) + part.charCodeAt(1)
+			}
+			return sum
+		}`,
+	});
+	expect([...ir.op]).toEqual(expect.arrayContaining([Op.GuessString, op]));
+});
+
 test.each<readonly [string, body: string]>([
 	["asks no more than twice", "return at < text.length ? at + 1 : 0"],
 	[
