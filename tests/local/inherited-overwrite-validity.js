@@ -86,6 +86,19 @@ for (let round = 0; round < 20; round++) {
 	same("older instance", isPlain(Object.create(first)), round % 2 === 1);
 }
 
+// A constructor that its own instances inherit from.
+function Inherited() {
+	this.place = 1;
+}
+Inherited.prototype = Object.create(Inherited);
+for (let round = 0; round < 50; round++) new Inherited();
+let placed = 0;
+Object.defineProperty(Inherited, "place", { set: (value) => (placed += value) });
+for (let round = 1; round < 3; round++) {
+	same("field that got a setter", Object.hasOwn(new Inherited(), "place"), false);
+	same("setter", placed, round);
+}
+
 // What changes more than the value reaches every name.
 prototype.probe = 4;
 same("value", readProbe(receiver), 4);

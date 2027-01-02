@@ -203,8 +203,10 @@ static void mal_object_invalidate_dependents(MalObject *object, MalValue overwri
         if (dependency->object != object) continue;
         const bool guards = (uptr) cache & 1;
         if (!guards && overwritten != 0 && mal_vm_property_cache_names_other(cache, overwritten)) continue;
-        // All nodes of this registration go below.
-        while (next != nullptr && ((uptr) next->cache | 1) == ((uptr) cache | 1)) next = next->object_next;
+        // All nodes of this registration go below. That of a row takes the guard at its address along,
+        // but that of a guard leaves the row.
+        while (next != nullptr && (next->cache == cache || (!guards && (uptr) next->cache == ((uptr) cache | 1))))
+            next = next->object_next;
         if (guards) {
             MalValue *guard = (MalValue *) ((uptr) cache & ~(uptr) 1);
             mal_gc_write_barrier(*guard);
