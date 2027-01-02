@@ -2747,12 +2747,12 @@ impl Program {
     /// The bytes that text with a match begins with, as a set of bits, for a pattern that only
     /// matches from the start of the text.
     pub(super) fn first_bytes(&self) -> Option<[u64; 4]> {
-        let past = self.past();
-        let search = self.in_text::<u8>(&[], &past);
-        let bits = search.bits(search.word(place::START));
         if !self.anchored {
             return None;
         }
+        let past = self.past();
+        let search = self.in_text::<u8>(&[], &past);
+        let bits = search.bits(search.word(place::START));
         let mut set = [0; 4];
         for byte in 0..256 {
             set[byte / 64] |= u64::from(search.is(bits, byte)) << (byte % 64);

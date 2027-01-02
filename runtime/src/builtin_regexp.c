@@ -499,8 +499,7 @@ static void regexp_initialize_state(
 enum {
     REGEXP_COMPUTED_TEMPLATE_LIMIT = 32,
     REGEXP_COMPUTED_TEMPLATE_MISS_INDEX_BITS = 6,
-    REGEXP_COMPUTED_TEMPLATE_MAX_PATTERN = 256,
-    REGEXP_COMPUTED_TEMPLATE_MAX_FLAGS = 7,
+    REGEXP_COMPUTED_TEMPLATE_MAX_PATTERN = 4096,
 };
 
 typedef struct RegexpTemplate {
@@ -514,11 +513,10 @@ typedef struct RegexpTemplate {
 } RegexpTemplate;
 
 typedef struct RegexpComputedTemplate {
-    c16 *units;
+    // Borrows `units`, which the entry owns; null marks a free entry.
+    MalString pattern;
+    void *units;
     void *matcher;
-    u64 hash;
-    u32 pattern_length;
-    u32 flags_length;
     u32 bits;
 } RegexpComputedTemplate;
 
@@ -620,26 +618,16 @@ static RegexpTemplate *regexp_template_slot(
     return templates->count < REGEXP_TEMPLATE_LIMIT ? &templates->entries[index] : nullptr;
 }
 
-static u64 regexp_computed_template_hash(const MalString *pattern, const MalString *flags) {
-    return (mal_string_hash(pattern) ^ (mal_string_hash(flags) << 1)) * UINT64_C(0x9e3779b97f4a7c15);
-}
-
-static bool regexp_computed_template_units_equal(MalString *string, const c16 *units) {
-    for (usize i = 0; i < mal_string_length(string); i++) {
-        if (mal_string_code_unit_at(string, i) != units[i]) return false;
-    }
-    return true;
+static u64 regexp_computed_template_hash(const MalString *pattern, u32 bits) {
+    return (mal_string_hash(pattern) ^ bits) * UINT64_C(0x9e3779b97f4a7c15);
 }
 
 // The pair's entry, or with `reserves` a free one once the pair comes back soon enough. A
 // first match must not count as coming back.
 static RegexpComputedTemplate *regexp_computed_template_slot(
-    MalVm *vm, MalString *pattern, MalString *flags, bool reserves
+    MalVm *vm, const MalString *pattern, u32 bits, bool reserves
 ) {
-    usize pattern_length = mal_string_length(pattern);
-    usize flags_length = mal_string_length(flags);
-    if (pattern_length > REGEXP_COMPUTED_TEMPLATE_MAX_PATTERN ||
-        flags_length > REGEXP_COMPUTED_TEMPLATE_MAX_FLAGS) return nullptr;
+    if (mal_string_length(pattern) > REGEXP_COMPUTED_TEMPLATE_MAX_PATTERN) return nullptr;
     struct MalRegExpTemplates *templates = regexp_templates_get(vm);
     if (templates == nullptr) return nullptr;
     if (templates->computed == nullptr) {
@@ -647,7 +635,7 @@ static RegexpComputedTemplate *regexp_computed_template_slot(
         if (templates->computed == nullptr) return nullptr;
     }
     RegexpComputedTemplates *computed = templates->computed;
-    u64 hash = regexp_computed_template_hash(pattern, flags);
+    u64 hash = regexp_computed_template_hash(pattern, bits);
     usize mask = countof(computed->entries) - 1;
     usize index = (hash >> 32) & mask;
     for (;;) {
@@ -663,36 +651,30 @@ static RegexpComputedTemplate *regexp_computed_template_slot(
             computed->recent_miss_bits |= miss_bit;
             return nullptr;
         }
-        if (entry->hash == hash &&
-            entry->pattern_length == pattern_length && entry->flags_length == flags_length &&
-            regexp_computed_template_units_equal(pattern, entry->units) &&
-            regexp_computed_template_units_equal(flags, entry->units + pattern_length)) {
-            return entry;
-        }
+        if (entry->bits == bits && mal_string_equals(pattern, &entry->pattern)) return entry;
         index = (index + 1) & mask;
     }
 }
 
 static bool regexp_computed_template_fill(
-    MalVm *vm, RegexpComputedTemplate *entry, MalString *pattern, MalString *flags,
-    void *matcher, u32 bits
+    MalVm *vm, RegexpComputedTemplate *entry, MalString *pattern, void *matcher, u32 bits
 ) {
-    usize pattern_length = mal_string_length(pattern);
-    usize flags_length = mal_string_length(flags);
-    // Own only the key units. The original strings may be collected while other
+    // Own only the key units. The original string may be collected while other
     // RegExps still borrow the matcher, so entries stay until VM teardown.
-    c16 *units = malloc(sizeof(*units) * (pattern_length + flags_length + 1));
+    usize length = mal_string_length(pattern);
+    void *units = malloc((length + 1) * (pattern->latin1 ? sizeof(u8) : sizeof(c16)));
     if (units == nullptr) return false;
-    mal_string_copy_range_to(pattern, 0, pattern_length, units);
-    mal_string_copy_range_to(flags, 0, flags_length, units + pattern_length);
-    *entry = (RegexpComputedTemplate) {
-        .units = units,
-        .matcher = matcher,
-        .hash = regexp_computed_template_hash(pattern, flags),
-        .pattern_length = (u32) pattern_length,
-        .flags_length = (u32) flags_length,
-        .bits = bits,
-    };
+    if (pattern->latin1) {
+        mal_string_copy_latin1_to(pattern, units);
+        mal_string_init_external_latin1(&entry->pattern, units, length);
+    } else {
+        mal_string_copy_range_to(pattern, 0, length, units);
+        mal_string_init_external(&entry->pattern, units, length);
+    }
+    mal_string_hash(&entry->pattern);
+    entry->units = units;
+    entry->matcher = matcher;
+    entry->bits = bits;
     vm->regexp_templates->computed->count++;
     return true;
 }
@@ -772,18 +754,23 @@ static bool regexp_bind_matcher(
     RegexpComputedTemplate *computed = nullptr;
     void **kept = nullptr;
     u32 bits;
-    if (regexp_template_has_identity(pattern, flags_str)) {
+    bool identity = regexp_template_has_identity(pattern, flags_str);
+    if (identity) {
         template = regexp_template_slot(vm, pattern, flags_str);
         if (template != nullptr && template->pattern != nullptr) {
             kept = &template->matcher;
             bits = template->bits;
         }
-    } else {
-        computed = regexp_computed_template_slot(vm, pattern, flags_str, !matching);
-        if (computed != nullptr && computed->units != nullptr) {
-            kept = &computed->matcher;
-            bits = computed->bits;
-        }
+    }
+    if (kept == nullptr && !regexp_parse_flags(flags_str, &bits)) {
+        MalValue flags = mal_value_from_string(flags_str);
+        mal_error_throw_words(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE,
+            "Invalid flags supplied to RegExp constructor '%1'", flags, flags);
+        return false;
+    }
+    if (!identity) {
+        computed = regexp_computed_template_slot(vm, pattern, bits, !matching);
+        if (computed != nullptr && computed->units != nullptr) kept = &computed->matcher;
     }
     if (kept != nullptr) {
         if (matching && *kept == nullptr &&
@@ -791,19 +778,13 @@ static bool regexp_bind_matcher(
         *out = (RegexpMatcherBinding) { *kept, bits, true };
         return true;
     }
-    if (!regexp_parse_flags(flags_str, &bits)) {
-        MalValue flags = mal_value_from_string(flags_str);
-        mal_error_throw_words(vm, MAL_INTRINSIC_SYNTAX_ERROR_PROTOTYPE,
-            "Invalid flags supplied to RegExp constructor '%1'", flags, flags);
-        return false;
-    }
     void *matcher;
     if (!regexp_compile_pattern(vm, pattern, flags_str, bits, matching, &matcher)) return false;
     if (template != nullptr) {
         regexp_template_fill(vm, template, pattern, flags_str, matcher, bits);
     }
     bool borrowed = template != nullptr || (computed != nullptr &&
-        regexp_computed_template_fill(vm, computed, pattern, flags_str, matcher, bits));
+        regexp_computed_template_fill(vm, computed, pattern, matcher, bits));
     *out = (RegexpMatcherBinding) { matcher, bits, borrowed };
     return true;
 }

@@ -79,6 +79,8 @@ struct BuiltPattern {
     /// The same for UTF-16 text.
     wide: OnceCell<Option<units::Program>>,
     general: OnceCell<Regex>,
+    /// The bytes that text with a match begins with, once `bytes` can tell.
+    first_bytes: OnceCell<Option<[u64; 4]>>,
 }
 
 impl BuiltPattern {
@@ -104,6 +106,7 @@ impl BuiltPattern {
             bytes: OnceCell::new(),
             wide: OnceCell::new(),
             general: OnceCell::new(),
+            first_bytes: OnceCell::new(),
         }
     }
 
@@ -137,6 +140,15 @@ impl BuiltPattern {
         Words::compile(&syntax.node)
             .map(Bytes::Words)
             .or_else(|| units::Program::compile(&syntax, units::Kinds::NONE).map(Bytes::Units))
+    }
+
+    /// None while nothing has needed the matcher for byte text. Every RegExp made from the same
+    /// text asks again.
+    fn first_bytes(&self) -> Option<[u64; 4]> {
+        let Some(Some(Bytes::Units(program))) = self.bytes.get() else {
+            return None;
+        };
+        *self.first_bytes.get_or_init(|| program.first_bytes())
     }
 
     #[inline(always)]
@@ -231,15 +243,9 @@ impl CompiledPattern {
         pattern
     }
 
-    /// Only once a byte text needed the matcher, and the pattern may have got it from another
-    /// handle before.
-    #[cold]
-    #[inline(never)]
     fn tell_first_bytes(&mut self) {
-        if let Some(Some(Bytes::Units(program))) = self.built.bytes.get() {
-            if let Some(set) = program.first_bytes() {
-                self.first_bytes = FirstBytes { tells: true, set };
-            }
+        if let Some(set) = self.built.first_bytes() {
+            self.first_bytes = FirstBytes { tells: true, set };
         }
     }
 }

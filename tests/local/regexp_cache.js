@@ -602,6 +602,53 @@ check(
 		new RegExp(["keep", "(\\d)"].join("-"), "g").test("keep-8"),
 );
 
+const builtPattern = (...parts) => parts.join("");
+const longAlternatives = Array.from({ length: 200 }, (_, index) => `word${index}`);
+check(
+	"a long computed pattern matches the same at every construction",
+	[0, 1, 2, 3].every((round) => {
+		const pattern = new RegExp(builtPattern("^(?:", longAlternatives.join("|"), ")$"));
+		return pattern.test(`word${round}`) && !pattern.test(`word${round}x`);
+	}),
+);
+check(
+	"computed patterns with the same text keep the flags of each construction",
+	[0, 1, 2].every(() => {
+		const orders = ["gi", "ig", "g", "i", "", "giy"].map(
+			(flags) => new RegExp(builtPattern("fla", "gged"), builtPattern(flags, "")),
+		);
+		return (
+			orders.map((pattern) => pattern.flags).join() === "gi,gi,g,i,,giy" &&
+			orders.map((pattern) => pattern.test("FLAGGED")).join() ===
+				"true,true,false,true,false,true" &&
+			orders.map((pattern) => pattern.lastIndex).join() === "7,7,0,0,0,7"
+		);
+	}),
+);
+check(
+	"computed patterns that differ in one code unit stay apart",
+	[0, 1, 2].every(() =>
+		["\u00e9", "\u01e9", "e"].every((unit, index, units) =>
+			units.every(
+				(other) =>
+					new RegExp(builtPattern("caf", unit)).test(`caf${other}`) === (other === unit),
+			),
+		),
+	),
+);
+check(
+	"invalid flags are reported before an invalid computed pattern",
+	[0, 1, 2].every(
+		() =>
+			caught(
+				() => new RegExp(builtPattern("bad", "["), builtPattern("g", "g")),
+			) instanceof SyntaxError &&
+			caught(
+				() => new RegExp(builtPattern("bad", "["), builtPattern("g", "g")),
+			).message.includes("flags"),
+	),
+);
+
 const recompiled = /old/;
 recompiled.compile("new(\\d)", "g");
 check(
