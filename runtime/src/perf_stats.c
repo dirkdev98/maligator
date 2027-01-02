@@ -530,13 +530,12 @@ static void mal_perf_stats_print(void) {
         (unsigned long long) mal_perf_stats.map_storage_int32_lookups);
     fprintf(
         stderr,
-        "[perf-set-storage] descriptors=%llu promotions=%llu small_inserts=%llu "
+        "[perf-set-storage] promotions=%llu small_inserts=%llu "
         "hashed_inserts=%llu payload_bytes=%llu index_bytes=%llu select_int32=%llu "
         "select_number=%llu select_string=%llu select_identity=%llu "
         "select_generic=%llu widen_number=%llu widen_generic=%llu query_int32=%llu "
         "query_number=%llu query_string=%llu query_symbol=%llu query_object=%llu "
         "query_bigint=%llu query_static=%llu int32_lookups=%llu\n",
-        (unsigned long long) mal_perf_stats.set_storage_descriptors,
         (unsigned long long) mal_perf_stats.set_storage_promotions,
         (unsigned long long) mal_perf_stats.set_storage_small_inserts,
         (unsigned long long) mal_perf_stats.set_storage_hashed_inserts,

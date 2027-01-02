@@ -11,10 +11,10 @@ static bool mal_iterator_kind_uses_collection(MalIteratorKind kind) {
         || kind == MAL_ITERATOR_SET_ENTRIES;
 }
 
-static bool mal_iterator_collection_has_storage(const MalIteratorObject *iterator) {
+static bool mal_iterator_collection_is_empty(const MalIteratorObject *iterator) {
     return iterator->kind == MAL_ITERATOR_SET_VALUES || iterator->kind == MAL_ITERATOR_SET_ENTRIES
-        ? mal_value_to_set_object(iterator->target)->entries != nullptr
-        : mal_value_to_map_object(iterator->target)->entries != nullptr;
+        ? mal_set_object_size(mal_value_to_set_object(iterator->target)) == 0
+        : mal_map_object_size(mal_value_to_map_object(iterator->target)) == 0;
 }
 
 void mal_iterator_object_init(
@@ -31,15 +31,14 @@ void mal_iterator_object_init(
     iterator->done = false;
     iterator->collection_pinned = false;
     iterator->pinned_map = nullptr;
-    if (mal_iterator_kind_uses_collection(kind) && mal_iterator_collection_has_storage(iterator)) {
+    if (mal_iterator_kind_uses_collection(kind) && !mal_iterator_collection_is_empty(iterator)) {
         mal_iterator_object_pin_collection_slow(iterator);
     }
 }
 
 void mal_iterator_object_pin_collection_slow(MalIteratorObject *iterator) {
     if (iterator->kind == MAL_ITERATOR_SET_VALUES || iterator->kind == MAL_ITERATOR_SET_ENTRIES) {
-        iterator->pinned_set = mal_value_to_set_object(iterator->target)->entries;
-        mal_set_storage_pin(iterator->pinned_set);
+        iterator->pinned_set = mal_set_object_pin_iterator(mal_value_to_set_object(iterator->target));
     } else {
         iterator->pinned_map = mal_map_object_pin_iterator(mal_value_to_map_object(iterator->target));
     }
@@ -62,7 +61,7 @@ MalIteratorObject *mal_iterator_object_new(
 void mal_iterator_object_finalize_collection_pin(MalIteratorObject *iterator) {
     if (iterator == nullptr || !iterator->collection_pinned) return;
     if (iterator->kind == MAL_ITERATOR_SET_VALUES || iterator->kind == MAL_ITERATOR_SET_ENTRIES) {
-        mal_set_storage_unpin(iterator->pinned_set);
+        mal_set_iterator_unpin(iterator->pinned_set);
     } else {
         mal_map_iterator_unpin(iterator->pinned_map);
     }

@@ -907,7 +907,7 @@ static __attribute__((noinline)) MalArrayObject *mal_builtin_array_copy_set_memb
     if (count > MAL_ARRAY_DENSE_MAX) return nullptr;
 
     MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ARRAY_PROTOTYPE]);
-    MalSetIter members = {.storage = set->entries};
+    MalSetIter members = {.storage = mal_set_storage(set)};
     if (count == 0) return mal_array_object_new_with_length(&vm->heap, prototype, 0);
     if (count <= 4) {
         MalValue values[4];

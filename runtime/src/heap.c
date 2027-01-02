@@ -517,7 +517,7 @@ static bool mal_heap_dead_cell_finalizes(const MalHeap *heap, const MalHeapHeade
         }
         case MAL_HEAP_SET_OBJECT: {
             const MalSetObject *set = (const MalSetObject *) cell;
-            return set->entries != nullptr || mal_object_finalizes(&set->object);
+            return mal_set_object_owns_storage(set) || mal_object_finalizes(&set->object);
         }
         case MAL_HEAP_STRING: {
             MalStringStorage storage = ((const MalString *) cell)->storage;

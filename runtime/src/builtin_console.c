@@ -731,7 +731,7 @@ MAL_RARELY_RUN MalValue mal_console_node_table(MalVm *vm, MalValue data, MalValu
             }
         } else {
             MalSetIter iter;
-            mal_set_iter_init(&iter, mal_value_to_set_object(data)->entries);
+            mal_set_iter_init(&iter, mal_set_storage(mal_value_to_set_object(data)));
             while (mal_set_iter_next(&iter, &pair[0])) console_list_push(&scratch, pair[0]);
         }
         mal_gc_unroot(&pair_root);

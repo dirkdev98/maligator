@@ -72,7 +72,6 @@ describe("collection performance statistics", () => {
 		}
 		const setStorage = reportLine(result.stderr, "[perf-set-storage]");
 		for (const fieldName of [
-			"descriptors",
 			"promotions",
 			"small_inserts",
 			"hashed_inserts",

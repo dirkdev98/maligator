@@ -13,41 +13,39 @@ extern const MalRuntimeImage mal_runtime_image;
 
 static int check_storage(MalVm *vm) {
     MalSetObject *set = mal_set_object_new(&vm->heap, nullptr);
-    CHECK(set->entries == nullptr);
     CHECK(!mal_set_object_has(set, MAL_VALUE_UNDEFINED));
     CHECK(!mal_set_object_delete(set, MAL_VALUE_TRUE));
-    CHECK(set->entries == nullptr);
     CHECK(mal_set_object_reserve(set, 64));
-    CHECK(mal_set_storage_key_domain(set->entries) == MAL_SET_KEYS_EMPTY);
-    usize small_bytes = mal_set_storage_allocation_bytes(set->entries);
-    CHECK(small_bytes <= 128);
+    CHECK(mal_set_storage_key_domain(mal_set_storage(set)) == MAL_SET_KEYS_EMPTY);
+    usize small_bytes = mal_set_storage_allocation_bytes(mal_set_storage(set));
+    CHECK(small_bytes == 0);
     for (i32 i = 0; i < 4; i++) mal_set_object_add(set, mal_value_from_i32(i));
-    CHECK(mal_set_storage_allocation_bytes(set->entries) == small_bytes);
+    CHECK(mal_set_storage_allocation_bytes(mal_set_storage(set)) == small_bytes);
     for (i32 i = 4; i < 64; i++) mal_set_object_add(set, mal_value_from_i32(i));
-    CHECK(mal_set_storage_key_domain(set->entries) == MAL_SET_KEYS_INT32);
-    CHECK(mal_set_storage_traced_slots(set->entries) == 0);
-    usize int_bytes = mal_set_storage_allocation_bytes(set->entries);
+    CHECK(mal_set_storage_key_domain(mal_set_storage(set)) == MAL_SET_KEYS_INT32);
+    CHECK(mal_set_storage_traced_slots(mal_set_storage(set)) == 0);
+    usize int_bytes = mal_set_storage_allocation_bytes(mal_set_storage(set));
     CHECK(!mal_set_object_has(set, MAL_VALUE_TRUE));
     CHECK(!mal_set_object_delete(set, MAL_VALUE_NULL));
     CHECK(mal_set_object_has(set, mal_value_from_f64(17.0)));
     mal_set_object_add(set, mal_value_from_f64(17.0));
-    CHECK(mal_set_storage_key_domain(set->entries) == MAL_SET_KEYS_INT32);
+    CHECK(mal_set_storage_key_domain(mal_set_storage(set)) == MAL_SET_KEYS_INT32);
     CHECK(mal_set_object_size(set) == 64);
-    CHECK(mal_set_storage_allocation_bytes(set->entries) == int_bytes);
+    CHECK(mal_set_storage_allocation_bytes(mal_set_storage(set)) == int_bytes);
 
     MalSetIter cursor;
-    mal_set_iter_init(&cursor, set->entries);
-    mal_set_storage_pin(set->entries);
+    mal_set_iter_init(&cursor, mal_set_storage(set));
+    mal_set_storage_pin(mal_set_storage(set));
     MalValue key;
     CHECK(mal_set_iter_next(&cursor, &key) && mal_value_to_f64(key) == 0.0);
     CHECK(mal_set_object_delete(set, mal_value_from_i32(1)));
     mal_set_object_add(set, mal_value_from_f64(0.5));
-    CHECK(mal_set_storage_key_domain(set->entries) == MAL_SET_KEYS_NUMBER);
-    CHECK(mal_set_storage_traced_slots(set->entries) == 0);
+    CHECK(mal_set_storage_key_domain(mal_set_storage(set)) == MAL_SET_KEYS_NUMBER);
+    CHECK(mal_set_storage_traced_slots(mal_set_storage(set)) == 0);
     CHECK(mal_set_iter_next(&cursor, &key) && mal_value_to_f64(key) == 2.0);
     MalValue object = mal_value_from_object(mal_object_new(&vm->heap, nullptr));
     mal_set_object_add(set, object);
-    CHECK(mal_set_storage_key_domain(set->entries) == MAL_SET_KEYS_GENERIC);
+    CHECK(mal_set_storage_key_domain(mal_set_storage(set)) == MAL_SET_KEYS_GENERIC);
     CHECK(mal_set_object_has(set, mal_value_from_i32(17)));
     CHECK(mal_set_object_has(set, object));
     for (i32 i = 3; i < 64; i++) {
@@ -56,16 +54,16 @@ static int check_storage(MalVm *vm) {
     CHECK(mal_set_iter_next(&cursor, &key) && mal_value_to_f64(key) == 0.5);
     CHECK(mal_set_iter_next(&cursor, &key) && key == object);
     mal_set_object_clear(set);
-    CHECK(mal_set_storage_order_length(set->entries) == 66);
+    CHECK(mal_set_storage_order_length(mal_set_storage(set)) == 66);
     mal_set_object_add(set, MAL_VALUE_TRUE);
     CHECK(mal_set_iter_next(&cursor, &key) && key == MAL_VALUE_TRUE);
     CHECK(!mal_set_iter_next(&cursor, &key));
-    mal_set_storage_unpin(set->entries);
+    mal_set_storage_unpin(mal_set_storage(set));
     mal_set_object_compact(set);
-    CHECK(mal_set_storage_order_length(set->entries) == 1);
-    CHECK(mal_set_storage_allocation_bytes(set->entries) == small_bytes);
+    CHECK(mal_set_storage_order_length(mal_set_storage(set)) == 1);
+    CHECK(mal_set_storage_allocation_bytes(mal_set_storage(set)) == small_bytes);
     mal_set_object_clear(set);
-    CHECK(mal_set_storage_key_domain(set->entries) == MAL_SET_KEYS_EMPTY);
+    CHECK(mal_set_storage_key_domain(mal_set_storage(set)) == MAL_SET_KEYS_EMPTY);
     CHECK(!mal_set_object_reserve(set, SIZE_MAX));
     return 0;
 }
@@ -82,9 +80,9 @@ static int check_clusters(MalVm *vm) {
             values[count++] = i;
             mal_set_object_add(set, mal_value_from_i32(i));
         }
-        mal_set_storage_pin(set->entries);
+        mal_set_storage_pin(mal_set_storage(set));
         MalSetIter cursor;
-        mal_set_iter_init(&cursor, set->entries);
+        mal_set_iter_init(&cursor, mal_set_storage(set));
         for (i32 i = 0; i < remove; i++) CHECK(mal_set_object_delete(set, mal_value_from_i32(values[i])));
         for (i32 i = 0; i < 48; i++) {
             CHECK(mal_set_object_has(set, mal_value_from_i32(values[i])) == (i >= remove));
@@ -93,9 +91,9 @@ static int check_clusters(MalVm *vm) {
             MalValue key;
             CHECK(mal_set_iter_next(&cursor, &key) && mal_value_to_f64(key) == values[i]);
         }
-        mal_set_storage_unpin(set->entries);
+        mal_set_storage_unpin(mal_set_storage(set));
         mal_set_object_compact(set);
-        mal_set_iter_init(&cursor, set->entries);
+        mal_set_iter_init(&cursor, mal_set_storage(set));
         for (i32 i = remove; i < 48; i++) {
             MalValue key;
             CHECK(mal_set_iter_next(&cursor, &key) && mal_value_to_f64(key) == values[i]);
@@ -107,7 +105,7 @@ static int check_clusters(MalVm *vm) {
 static int check_members(MalSetObject *set, const MalValue *expected, usize expected_count) {
     CHECK(mal_set_object_size(set) == expected_count);
     MalSetIter cursor;
-    mal_set_iter_init(&cursor, set->entries);
+    mal_set_iter_init(&cursor, mal_set_storage(set));
     MalValue key;
     for (usize i = 0; i < expected_count; i++) {
         CHECK(mal_set_object_has(set, expected[i]));
@@ -120,41 +118,41 @@ static int check_members(MalSetObject *set, const MalValue *expected, usize expe
 static int check_tagged_tombstones(MalVm *vm) {
     MalSetObject *set = mal_set_object_new(&vm->heap, nullptr);
     for (i32 i = 0; i < 4; i++) mal_set_object_add(set, mal_value_from_i32(i));
-    usize inline_bytes = mal_set_storage_allocation_bytes(set->entries);
+    usize inline_bytes = mal_set_storage_allocation_bytes(mal_set_storage(set));
     MalSetIter cursor;
     MalValue key;
-    mal_set_iter_init(&cursor, set->entries);
-    mal_set_storage_pin(set->entries);
+    mal_set_iter_init(&cursor, mal_set_storage(set));
+    mal_set_storage_pin(mal_set_storage(set));
     CHECK(mal_set_iter_next(&cursor, &key) && key == mal_value_from_f64(0.0));
     CHECK(mal_set_object_delete(set, mal_value_from_i32(1)));
     CHECK(!mal_set_object_has(set, mal_value_from_i32(1)));
-    CHECK(mal_set_storage_order_length(set->entries) == 4);
+    CHECK(mal_set_storage_order_length(mal_set_storage(set)) == 4);
     mal_set_object_add(set, mal_value_from_i32(4));
-    CHECK(mal_set_storage_key_domain(set->entries) == MAL_SET_KEYS_INT32);
-    CHECK(mal_set_storage_allocation_bytes(set->entries) > inline_bytes);
+    CHECK(mal_set_storage_key_domain(mal_set_storage(set)) == MAL_SET_KEYS_INT32);
+    CHECK(mal_set_storage_allocation_bytes(mal_set_storage(set)) > inline_bytes);
     CHECK(mal_set_object_reserve(set, 32));
     for (i32 i = 5; i < 16; i++) mal_set_object_add(set, mal_value_from_i32(i));
     mal_set_object_add(set, mal_value_from_i32(INT32_MIN));
     mal_set_object_add(set, mal_value_from_i32(INT32_MAX));
     mal_set_object_add(set, mal_value_from_i32(INT32_MIN));
     mal_set_object_add(set, mal_value_from_i32(INT32_MAX));
-    CHECK(mal_set_object_size(set) == 17 && mal_set_storage_order_length(set->entries) == 18);
+    CHECK(mal_set_object_size(set) == 17 && mal_set_storage_order_length(mal_set_storage(set)) == 18);
     CHECK(mal_set_object_has(set, mal_value_from_i32(INT32_MIN)));
     CHECK(mal_set_object_has(set, mal_value_from_i32(INT32_MAX)));
     CHECK(mal_set_iter_next(&cursor, &key) && key == mal_value_from_f64(2.0));
 
     mal_set_object_add(set, mal_value_from_f64(0.5));
     mal_set_object_add(set, MAL_VALUE_NAN);
-    CHECK(mal_set_storage_key_domain(set->entries) == MAL_SET_KEYS_NUMBER);
-    CHECK(mal_set_storage_traced_slots(set->entries) == 0);
+    CHECK(mal_set_storage_key_domain(mal_set_storage(set)) == MAL_SET_KEYS_NUMBER);
+    CHECK(mal_set_storage_traced_slots(mal_set_storage(set)) == 0);
     mal_set_object_add(set, MAL_VALUE_UNDEFINED);
     mal_set_object_add(set, MAL_VALUE_NULL);
-    CHECK(mal_set_storage_key_domain(set->entries) == MAL_SET_KEYS_GENERIC);
+    CHECK(mal_set_storage_key_domain(mal_set_storage(set)) == MAL_SET_KEYS_GENERIC);
     mal_set_object_add(set, MAL_VALUE_NAN);
     mal_set_object_add(set, MAL_VALUE_UNDEFINED);
-    usize tagged_bytes = mal_set_storage_allocation_bytes(set->entries);
+    usize tagged_bytes = mal_set_storage_allocation_bytes(mal_set_storage(set));
     CHECK(mal_set_object_reserve(set, 64));
-    CHECK(mal_set_storage_allocation_bytes(set->entries) > tagged_bytes);
+    CHECK(mal_set_storage_allocation_bytes(mal_set_storage(set)) > tagged_bytes);
     MalValue expected[22];
     usize expected_count = 0;
     for (i32 i = 0; i < 16; i++) {
@@ -166,8 +164,8 @@ static int check_tagged_tombstones(MalVm *vm) {
     expected[expected_count++] = MAL_VALUE_NAN;
     expected[expected_count++] = MAL_VALUE_UNDEFINED;
     expected[expected_count++] = MAL_VALUE_NULL;
-    CHECK(mal_set_storage_order_length(set->entries) == expected_count + 1);
-    CHECK(mal_set_storage_traced_slots(set->entries) == expected_count);
+    CHECK(mal_set_storage_order_length(mal_set_storage(set)) == expected_count + 1);
+    CHECK(mal_set_storage_traced_slots(mal_set_storage(set)) == expected_count);
     CHECK(!mal_set_object_has(set, mal_value_from_i32(1)));
     if (check_members(set, expected, expected_count)) return 1;
     for (usize i = 2; i < expected_count; i++) {
@@ -175,8 +173,8 @@ static int check_tagged_tombstones(MalVm *vm) {
     }
 
     mal_set_object_clear(set);
-    CHECK(mal_set_storage_order_length(set->entries) == expected_count + 1);
-    CHECK(mal_set_storage_key_domain(set->entries) == MAL_SET_KEYS_GENERIC);
+    CHECK(mal_set_storage_order_length(mal_set_storage(set)) == expected_count + 1);
+    CHECK(mal_set_storage_key_domain(mal_set_storage(set)) == MAL_SET_KEYS_GENERIC);
     if (check_members(set, nullptr, 0)) return 1;
     const MalValue survivors[] = {
         MAL_VALUE_UNDEFINED, MAL_VALUE_NULL, MAL_VALUE_NAN,
@@ -188,11 +186,11 @@ static int check_tagged_tombstones(MalVm *vm) {
     }
     CHECK(!mal_set_iter_next(&cursor, &key));
     if (check_members(set, survivors, countof(survivors))) return 1;
-    mal_set_storage_unpin(set->entries);
+    mal_set_storage_unpin(mal_set_storage(set));
     mal_set_object_compact(set);
-    CHECK(mal_set_storage_order_length(set->entries) == countof(survivors));
-    CHECK(mal_set_storage_allocation_bytes(set->entries) == inline_bytes);
-    CHECK(mal_set_storage_key_domain(set->entries) == MAL_SET_KEYS_GENERIC);
+    CHECK(mal_set_storage_order_length(mal_set_storage(set)) == countof(survivors));
+    CHECK(mal_set_storage_allocation_bytes(mal_set_storage(set)) == inline_bytes);
+    CHECK(mal_set_storage_key_domain(mal_set_storage(set)) == MAL_SET_KEYS_GENERIC);
     if (check_members(set, survivors, countof(survivors))) return 1;
 
     expected_count = 0;
@@ -201,32 +199,32 @@ static int check_tagged_tombstones(MalVm *vm) {
         mal_set_object_add(set, mal_value_from_i32(i));
         expected[expected_count++] = mal_value_from_f64((f64) i);
     }
-    CHECK(mal_set_storage_allocation_bytes(set->entries) > inline_bytes);
-    CHECK(mal_set_storage_order_length(set->entries) == expected_count);
+    CHECK(mal_set_storage_allocation_bytes(mal_set_storage(set)) > inline_bytes);
+    CHECK(mal_set_storage_order_length(mal_set_storage(set)) == expected_count);
     if (check_members(set, expected, expected_count)) return 1;
 
     mal_set_object_clear(set);
-    CHECK(mal_set_storage_key_domain(set->entries) == MAL_SET_KEYS_EMPTY);
+    CHECK(mal_set_storage_key_domain(mal_set_storage(set)) == MAL_SET_KEYS_EMPTY);
     for (i32 i = 0; i < 32; i++) mal_set_object_add(set, mal_value_from_i32(i));
-    CHECK(mal_set_storage_key_domain(set->entries) == MAL_SET_KEYS_INT32);
-    mal_set_iter_init(&cursor, set->entries);
-    mal_set_storage_pin(set->entries);
+    CHECK(mal_set_storage_key_domain(mal_set_storage(set)) == MAL_SET_KEYS_INT32);
+    mal_set_iter_init(&cursor, mal_set_storage(set));
+    mal_set_storage_pin(mal_set_storage(set));
     CHECK(mal_set_iter_next(&cursor, &key) && key == mal_value_from_f64(0.0));
     mal_set_object_clear(set);
-    CHECK(mal_set_storage_order_length(set->entries) == 32);
-    CHECK(mal_set_storage_key_domain(set->entries) == MAL_SET_KEYS_INT32);
+    CHECK(mal_set_storage_order_length(mal_set_storage(set)) == 32);
+    CHECK(mal_set_storage_key_domain(mal_set_storage(set)) == MAL_SET_KEYS_INT32);
     mal_set_object_add(set, mal_value_from_i32(INT32_MAX));
     mal_set_object_add(set, MAL_VALUE_NAN);
     expected[0] = mal_value_from_f64((f64) INT32_MAX);
     expected[1] = MAL_VALUE_NAN;
-    CHECK(mal_set_storage_key_domain(set->entries) == MAL_SET_KEYS_NUMBER);
-    CHECK(mal_set_storage_order_length(set->entries) == 34);
+    CHECK(mal_set_storage_key_domain(mal_set_storage(set)) == MAL_SET_KEYS_NUMBER);
+    CHECK(mal_set_storage_order_length(mal_set_storage(set)) == 34);
     if (check_members(set, expected, 2)) return 1;
     for (usize i = 0; i < 2; i++) CHECK(mal_set_iter_next(&cursor, &key) && key == expected[i]);
     CHECK(!mal_set_iter_next(&cursor, &key));
-    mal_set_storage_unpin(set->entries);
+    mal_set_storage_unpin(mal_set_storage(set));
     mal_set_object_compact(set);
-    CHECK(mal_set_storage_allocation_bytes(set->entries) == inline_bytes);
+    CHECK(mal_set_storage_allocation_bytes(mal_set_storage(set)) == inline_bytes);
     if (check_members(set, expected, 2)) return 1;
     return 0;
 }
@@ -304,7 +302,7 @@ static int check_gc(MalVm *vm) {
 static int check_bytes(MalVm *vm) {
     MalSetObject *set = mal_set_object_new(&vm->heap, nullptr);
     for (i32 i = 0; i < 64; i++) mal_set_object_add(set, mal_value_from_i32(i));
-    usize set_bytes = mal_set_storage_allocation_bytes(set->entries);
+    usize set_bytes = mal_set_storage_allocation_bytes(mal_set_storage(set));
     MalHeapUsage before = mal_heap_usage(&vm->heap);
     MalTable *table = mal_table_new();
     // Gaps between the keys, since a table of consecutive ones has no hash index to compare with.
@@ -317,39 +315,45 @@ static int check_bytes(MalVm *vm) {
     MalSetObject *generic = mal_set_object_new(&vm->heap, nullptr);
     for (i32 i = 0; i < 63; i++) mal_set_object_add(generic, mal_value_from_i32(i));
     mal_set_object_add(generic, MAL_VALUE_TRUE);
-    usize generic_bytes = mal_set_storage_allocation_bytes(generic->entries);
+    usize generic_bytes = mal_set_storage_allocation_bytes(mal_set_storage(generic));
     CHECK(set_bytes < generic_bytes && generic_bytes < table_bytes);
     printf("set-storage bytes int32=%zu generic=%zu property-table=%zu\n", set_bytes, generic_bytes, table_bytes);
     return 0;
 }
 
-static int check_empty_release(MalVm *vm) {
+static int check_small_set_owns_nothing(MalVm *vm) {
+    usize owned = mal_heap_usage(&vm->heap).raw_owned_bytes;
     MalSetObject *set = mal_set_object_new(&vm->heap, nullptr);
-    mal_set_object_add(set, MAL_VALUE_TRUE);
-    CHECK(set->entries != nullptr);
-    CHECK(mal_set_object_delete(set, MAL_VALUE_TRUE));
-    CHECK(set->entries == nullptr);
-    mal_set_object_add(set, MAL_VALUE_TRUE);
-    MalSetStorage *pinned = set->entries;
-    mal_set_storage_pin(pinned);
-    CHECK(mal_set_object_delete(set, MAL_VALUE_TRUE));
+    for (i32 i = 0; i < 4; i++) mal_set_object_add(set, mal_value_from_i32(i));
+    CHECK(mal_heap_usage(&vm->heap).raw_owned_bytes == owned && !mal_set_object_owns_storage(set));
+    mal_set_object_add(set, mal_value_from_i32(4));
+    CHECK(mal_heap_usage(&vm->heap).raw_owned_bytes > owned && mal_set_object_owns_storage(set));
     mal_set_object_clear(set);
-    CHECK(set->entries == pinned && mal_set_object_size(set) == 0);
-    mal_set_storage_unpin(pinned);
-    mal_set_object_compact(set);
-    CHECK(set->entries == nullptr);
-    mal_set_object_add(set, MAL_VALUE_FALSE);
-    mal_set_object_clear(set);
-    CHECK(set->entries == nullptr);
+    CHECK(mal_heap_usage(&vm->heap).raw_owned_bytes == owned && !mal_set_object_owns_storage(set));
+    mal_set_object_add(set, MAL_VALUE_TRUE);
+    return check_members(set, &(MalValue) {MAL_VALUE_TRUE}, 1);
+}
 
-    MalValue root = mal_value_from_set_object(set);
-    MalRootSpan span;
-    mal_gc_root(&span, &root, 1);
-    mal_gc_collect(vm);
-    mal_set_object_add(set, MAL_VALUE_TRUE);
-    CHECK(mal_set_object_delete(set, MAL_VALUE_TRUE));
-    CHECK(set->entries != nullptr && mal_set_object_size(set) == 0);
-    mal_gc_unroot(&span);
+static int check_iterator_pin_lifetime(MalVm *vm) {
+    for (i32 members = 1; members <= 8; members += 7) {
+        mal_gc_collect(vm);
+        usize owned = mal_heap_usage(&vm->heap).raw_owned_bytes;
+        MalSetObject *set = mal_set_object_new(&vm->heap, nullptr);
+        for (i32 i = 0; i < members; i++) mal_set_object_add(set, mal_value_from_i32(i));
+        mal_set_storage_pin(mal_set_storage(set));
+        MalSetPins *first = mal_set_object_pin_iterator(set);
+        MalSetPins *second = mal_set_object_pin_iterator(set);
+        mal_set_storage_unpin(mal_set_storage(set));
+        CHECK(mal_set_object_delete(set, mal_value_from_i32(0)));
+        mal_set_object_compact(set);
+        CHECK(mal_set_storage_order_length(mal_set_storage(set)) == (usize) members);
+        mal_set_iterator_unpin(first);
+        // The Set dies before the last iterator gives its pin back.
+        mal_gc_collect(vm);
+        CHECK(mal_heap_usage(&vm->heap).raw_owned_bytes > owned);
+        mal_set_iterator_unpin(second);
+        CHECK(mal_heap_usage(&vm->heap).raw_owned_bytes == owned);
+    }
     return 0;
 }
 
@@ -360,7 +364,7 @@ int main(void) {
     mal_vm_init(vm, &mal_runtime_image);
     vm->heap.next_gc_at = (usize) -1;
     if (check_storage(vm) || check_clusters(vm) || check_tagged_tombstones(vm) ||
-        check_bytes(vm) || check_gc(vm) || check_empty_release(vm)) return 1;
+        check_bytes(vm) || check_gc(vm) || check_small_set_owns_nothing(vm) || check_iterator_pin_lifetime(vm)) return 1;
     mal_vm_free(vm);
     mal_vm_release(vm, &mal_runtime_image);
     puts("set-storage ABI PASS");

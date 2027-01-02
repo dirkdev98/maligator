@@ -260,7 +260,7 @@ static i32 deep_consume_entry(DeepCtx *ctx, DeepPending *pending, MalValue key, 
 static i32 deep_small_partial_set(DeepCtx *ctx, MalSetObject *actual, MalSetObject *expected,
     MalSetIter *remaining, MalValue wanted) {
     MalSetIter iter;
-    mal_set_iter_init(&iter, actual->entries);
+    mal_set_iter_init(&iter, mal_set_storage(actual));
     mal_set_storage_pin(iter.storage);
     mal_set_storage_pin(remaining->storage);
     MalValue values[3] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED};
@@ -294,7 +294,7 @@ static i32 deep_partial_set(DeepCtx *ctx, MalSetObject *actual, MalSetObject *ex
     mal_gc_root(&root, &item, 1);
     i32 result = DEEP_TRUE;
     MalSetIter iter;
-    mal_set_iter_init(&iter, expected->entries);
+    mal_set_iter_init(&iter, mal_set_storage(expected));
     while (mal_set_iter_next(&iter, &item)) {
         if (mal_set_object_has(actual, item)) continue;
         if (!deep_is_object(item)) {
@@ -307,7 +307,7 @@ static i32 deep_partial_set(DeepCtx *ctx, MalSetObject *actual, MalSetObject *ex
         }
         if (!deep_keys_push(ctx, &pending.keys, item)) { result = DEEP_THROW; break; }
     }
-    mal_set_iter_init(&iter, actual->entries);
+    mal_set_iter_init(&iter, mal_set_storage(actual));
     mal_set_storage_pin(iter.storage);
     while (result == DEEP_TRUE && pending.start < pending.keys.count && mal_set_iter_next(&iter, &item)) {
         if (!mal_set_object_has(expected, item)) {
@@ -331,7 +331,7 @@ static i32 deep_set_equiv(DeepCtx *ctx, MalValue a, MalValue b) {
     mal_gc_root(&root, &item, 1);
     i32 result = DEEP_TRUE;
     MalSetIter iter;
-    mal_set_iter_init(&iter, set_a->entries);
+    mal_set_iter_init(&iter, mal_set_storage(set_a));
     while (mal_set_iter_next(&iter, &item)) {
         if (deep_is_object(item)) {
             if (!mal_set_object_has(set_b, item) && !deep_keys_push(ctx, &pending, item)) { result = DEEP_THROW; goto done; }
@@ -343,7 +343,7 @@ static i32 deep_set_equiv(DeepCtx *ctx, MalValue a, MalValue b) {
             if (!deep_keys_push(ctx, &pending, item)) { result = DEEP_THROW; goto done; }
         }
     }
-    mal_set_iter_init(&iter, set_b->entries);
+    mal_set_iter_init(&iter, mal_set_storage(set_b));
     while (mal_set_iter_next(&iter, &item)) {
         if (mal_set_object_has(set_a, item)) continue;
         if (!deep_is_object(item) && ctx->mode != MAL_NODE_DEEP_EQUAL_LOOSE) continue;

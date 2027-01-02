@@ -11,23 +11,40 @@
 #define MAL_SET_SMALL_CAPACITY 4
 #define MAL_SET_LIVE UINT8_C(1)
 
+struct MalSetPins {
+    u32 count;
+    bool owner_released;
+};
+
+// It lives in the Set's cell, so a Set that stays small owns nothing that a collection
+// has to free.
 struct MalSetStorage {
     void *payload;
     i32 *slots;
+    // Heap iterators can outlive the Set during sweep, so the first one moves the pins out
+    // of the cell.
+    union {
+        MalSetPins local_pins;
+        MalSetPins *shared_pins;
+    };
     u32 size;
     u32 count;
     u32 capacity;
     u32 slot_capacity;
     u32 deleted_slots;
-    u32 pins;
     u32 reserve_size;
     MalSetKeyDomain domain;
-    bool owner_released;
+    bool shares_pins;
     MalValue small[MAL_SET_SMALL_CAPACITY];
 };
 
-static_assert(sizeof(MalSetStorage) <= 80, "Set descriptor outgrew its small allocation");
-static_assert(sizeof(MalSetObject) <= 32, "Set object outgrew its allocation class");
+typedef struct MalSetCell {
+    MalSetObject set;
+    MalSetStorage storage;
+} MalSetCell;
+
+static_assert(offsetof(MalSetCell, storage) == sizeof(MalSetObject), "Set storage must follow its object");
+static_assert(sizeof(MalSetCell) <= 112, "Set cell outgrew its allocation class");
 
 static MalSetKeyDomain mal_set_key_domain(MalValue key) {
     if (mal_value_is_f64(key)) {
@@ -282,14 +299,12 @@ static void mal_set_rehash(MalSetStorage *storage, u32 capacity) {
     gc_free_raw(mal_gc_current_heap(), old_slots);
 }
 
-static void mal_set_free(MalSetStorage *storage) {
-    gc_free_raw(mal_gc_current_heap(), storage->payload);
-    gc_free_raw(mal_gc_current_heap(), storage->slots);
-    gc_free_raw(mal_gc_current_heap(), storage);
+static MalSetPins *mal_set_pins(const MalSetStorage *storage) {
+    return storage->shares_pins ? storage->shared_pins : (MalSetPins *) &storage->local_pins;
 }
 
 static void mal_set_compact(MalSetStorage *storage) {
-    if (storage->pins != 0) return;
+    if (mal_set_pins(storage)->count != 0) return;
     u32 count = 0;
     if (storage->payload != nullptr && storage->domain == MAL_SET_KEYS_INT32) {
         i32 *keys = storage->payload;
@@ -341,52 +356,18 @@ static void mal_set_compact(MalSetStorage *storage) {
 
 static bool mal_set_should_compact(const MalSetStorage *storage) {
     u32 dead = storage->count - storage->size;
-    return storage->pins == 0 && dead != 0 &&
+    return dead != 0 && mal_set_pins(storage)->count == 0 &&
         (storage->size == 0 || storage->payload == nullptr ||
          (dead >= 16 && (dead >= storage->size ||
                         (storage->count == storage->capacity && dead >= storage->size / 4))));
 }
 
-/*
- * A young empty Set that no cursor pins owns no storage: the first insertion allocates
- * the descriptor and the deletion or clear that empties it frees it, so the many Sets
- * that die empty skip the finalizer. An old Set keeps its emptied descriptor, since a
- * long-lived Set that cycles through empty, such as a worklist, would otherwise free
- * and allocate one per cycle.
- */
-static MalSetStorage *mal_set_object_storage(MalSetObject *set) {
-    if (set->entries == nullptr) {
-        MAL_PERF_COUNT(set_storage_descriptors);
-        MalSetStorage *storage = mal_heap_alloc_raw_profiled(
-            mal_gc_current_heap(), sizeof(MalSetStorage), MAL_PROFILE_ALLOCATION_FAMILY_COLLECTION);
-        *storage = (MalSetStorage) {.capacity = MAL_SET_SMALL_CAPACITY};
-        set->entries = storage;
-        mal_heap_cell_needs_finalizer(&set->object.header);
-    }
-    return set->entries;
-}
-
-// Pinned storage stays, since a cursor's position indexes it.
-static bool mal_set_object_release_empty(MalSetObject *set) {
-    MalSetStorage *storage = set->entries;
-    if (storage == nullptr || storage->size != 0 || storage->pins != 0 ||
-        mal_heap_mark_is_old(mal_heap_mark_load(&set->object.header))) {
-        return false;
-    }
-    mal_set_free(storage);
-    set->entries = nullptr;
-    if (!mal_heap_type_finalizes_at_birth(MAL_HEAP_SET_OBJECT) && !mal_object_finalizes(&set->object)) {
-        mal_heap_cell_owns_nothing(&set->object.header);
-    }
-    return true;
-}
-
 MalSetObject *mal_set_object_new(MalHeap *heap, MalObject *prototype) {
-    MalSetObject *set = mal_heap_alloc(heap, sizeof(MalSetObject), MAL_HEAP_SET_OBJECT);
-    mal_object_init_deferred(heap, &set->object, prototype);
-    set->entries = nullptr;
-    mal_perf_collection_new(set, MAL_PERF_COLLECTION_SET);
-    return set;
+    MalSetCell *cell = mal_heap_alloc(heap, sizeof(MalSetCell), MAL_HEAP_SET_OBJECT);
+    mal_object_init_deferred(heap, &cell->set.object, prototype);
+    cell->storage.capacity = MAL_SET_SMALL_CAPACITY;
+    mal_perf_collection_new(&cell->set, MAL_PERF_COLLECTION_SET);
+    return &cell->set;
 }
 
 static bool mal_set_small_has(const MalSetStorage *storage, MalValue key) {
@@ -440,7 +421,6 @@ static inline __attribute__((always_inline)) bool mal_set_storage_has_canonical(
     const MalSetStorage *storage, MalValue key
 ) {
     mal_set_perf_query(key);
-    if (storage == nullptr) return false;
     if (storage->payload == nullptr) return mal_set_small_has(storage, key);
     u32 slot;
     if (storage->domain == MAL_SET_KEYS_INT32) {
@@ -459,7 +439,7 @@ static inline __attribute__((always_inline)) bool mal_set_storage_has_canonical(
 }
 
 bool mal_set_object_has_canonical(const MalSetObject *set, MalValue key) {
-    return mal_set_storage_has_canonical(set->entries, key);
+    return mal_set_storage_has_canonical(mal_set_storage(set), key);
 }
 
 /*
@@ -471,19 +451,19 @@ bool mal_set_object_has_canonical(const MalSetObject *set, MalValue key) {
  * packed column compares the int32, and the hash is the canonical Number's, as at insertion.
  */
 __attribute__((noinline)) bool mal_set_object_has(const MalSetObject *set, MalValue value) {
-    const MalSetStorage *storage = set->entries;
+    const MalSetStorage *storage = mal_set_storage(set);
     if (!mal_value_is_int32(value)) {
         return mal_set_storage_has_canonical(storage, mal_collection_canonical_value(value));
     }
     i32 key = mal_value_to_i32(value);
     MalValue canonical = mal_value_from_f64((f64) key);
-    if (storage != nullptr && storage->payload == nullptr) {
+    if (storage->payload == nullptr) {
         mal_set_perf_query(canonical);
         MAL_PERF_ADD(set_storage_int32_lookups, storage->domain == MAL_SET_KEYS_INT32);
         return mal_collection_small_find_bits(storage->small, storage->count, canonical) != storage->count;
     }
-    if (storage == nullptr || storage->domain != MAL_SET_KEYS_INT32) {
-        return mal_set_object_has_canonical(set, canonical);
+    if (storage->domain != MAL_SET_KEYS_INT32) {
+        return mal_set_storage_has_canonical(storage, canonical);
     }
     mal_set_perf_query(canonical);
     MAL_PERF_COUNT(set_storage_int32_lookups);
@@ -517,7 +497,10 @@ static void mal_set_insert_absent(
         storage->count++;
     } else {
         MAL_PERF_COUNT(set_storage_hashed_inserts);
-        if (storage->payload == nullptr) MAL_PERF_COUNT(set_storage_promotions);
+        if (storage->payload == nullptr) {
+            MAL_PERF_COUNT(set_storage_promotions);
+            mal_heap_cell_needs_finalizer(&set->object.header);
+        }
         usize desired = storage->count + 1;
         if (storage->reserve_size > storage->size) desired += storage->reserve_size - storage->size - 1;
         u32 capacity;
@@ -557,7 +540,7 @@ static void mal_set_insert_absent(
 }
 
 static __attribute__((noinline)) void mal_set_object_add_general(MalSetObject *set, MalValue key) {
-    MalSetStorage *storage = mal_set_object_storage(set);
+    MalSetStorage *storage = mal_set_storage(set);
     if (mal_set_should_compact(storage)) mal_set_compact(storage);
     MalSetKeyDomain key_domain = storage->domain == MAL_SET_KEYS_GENERIC
         ? MAL_SET_KEYS_GENERIC : mal_set_key_domain(key);
@@ -628,8 +611,8 @@ static __attribute__((noinline)) void mal_set_object_add_string(
 static inline __attribute__((always_inline)) void mal_set_storage_add_canonical(
     MalSetObject *set, MalValue key
 ) {
-    MalSetStorage *storage = set->entries;
-    if (storage == nullptr || storage->payload == nullptr) {
+    MalSetStorage *storage = mal_set_storage(set);
+    if (storage->payload == nullptr) {
         mal_set_object_add_general(set, key);
         return;
     }
@@ -665,10 +648,10 @@ __attribute__((noinline)) void mal_set_object_add(MalSetObject *set, MalValue va
         mal_set_storage_add_canonical(set, value);
         return;
     }
-    MalSetStorage *storage = set->entries;
+    MalSetStorage *storage = mal_set_storage(set);
     i32 key = mal_value_to_i32(value);
     MalValue canonical = mal_value_from_f64((f64) key);
-    if (storage == nullptr || storage->domain != MAL_SET_KEYS_INT32) {
+    if (storage->domain != MAL_SET_KEYS_INT32) {
         mal_set_object_add_canonical(set, canonical);
         return;
     }
@@ -695,8 +678,8 @@ __attribute__((noinline)) void mal_set_object_add(MalSetObject *set, MalValue va
 
 bool mal_set_object_delete_canonical(MalSetObject *set, MalValue key) {
     mal_set_perf_query(key);
-    MalSetStorage *storage = set->entries;
-    if (storage == nullptr || storage->size == 0) return false;
+    MalSetStorage *storage = mal_set_storage(set);
+    if (storage->size == 0) return false;
     u32 index;
     if (storage->payload == nullptr) {
         index = mal_collection_small_find(storage->small, storage->count, key);
@@ -711,7 +694,7 @@ bool mal_set_object_delete_canonical(MalSetObject *set, MalValue key) {
     mal_set_mark_deleted(storage, index);
     storage->size--;
     mal_perf_collection_mutation(set);
-    if (!mal_set_object_release_empty(set) && mal_set_should_compact(storage)) mal_set_compact(storage);
+    if (mal_set_should_compact(storage)) mal_set_compact(storage);
     return true;
 }
 
@@ -720,12 +703,11 @@ bool mal_set_object_delete(MalSetObject *set, MalValue value) {
 }
 
 usize mal_set_object_size(const MalSetObject *set) {
-    return set->entries == nullptr ? 0 : set->entries->size;
+    return mal_set_storage(set)->size;
 }
 
 void mal_set_object_clear(MalSetObject *set) {
-    MalSetStorage *storage = set->entries;
-    if (storage == nullptr) return;
+    MalSetStorage *storage = mal_set_storage(set);
     bool mutated = storage->size != 0;
     if (storage->payload != nullptr && storage->domain == MAL_SET_KEYS_INT32) {
         // Packed Int32 keys carry no collector edges to shade.
@@ -742,7 +724,7 @@ void mal_set_object_clear(MalSetObject *set) {
     storage->size = 0;
     if (storage->slot_capacity != 0) mal_hash_index_reset(storage->slots, storage->slot_capacity);
     storage->deleted_slots = 0;
-    if (!mal_set_object_release_empty(set) && mal_set_should_compact(storage)) mal_set_compact(storage);
+    if (mal_set_should_compact(storage)) mal_set_compact(storage);
     if (mutated) mal_perf_collection_mutation(set);
 }
 
@@ -751,7 +733,7 @@ bool mal_set_object_reserve(MalSetObject *set, usize desired_size) {
     u32 slots;
     if (!mal_set_capacity(desired_size, 8, &capacity) || !mal_set_slot_capacity(desired_size, &slots)) return false;
     if (desired_size <= mal_set_object_size(set)) return true;
-    MalSetStorage *storage = mal_set_object_storage(set);
+    MalSetStorage *storage = mal_set_storage(set);
     if ((usize) capacity > SIZE_MAX / mal_set_row_width(storage->domain)) return false;
     if (storage->payload == nullptr) {
         if (desired_size > storage->reserve_size) storage->reserve_size = (u32) desired_size;
@@ -773,7 +755,6 @@ static inline __attribute__((always_inline)) bool mal_set_iter_next_projected(
     MalSetIter *iter, MalValue *key, bool member
 ) {
     MalSetStorage *storage = iter->storage;
-    if (storage == nullptr) return false;
     if (storage->payload != nullptr && storage->domain == MAL_SET_KEYS_INT32) {
         const i32 *keys = storage->payload;
         const u8 *controls = mal_set_int32_controls(storage);
@@ -803,47 +784,78 @@ bool mal_set_iter_next_member(MalSetIter *iter, MalValue *key) {
     return mal_set_iter_next_projected(iter, key, true);
 }
 
+static void mal_set_pin(MalSetPins *pins) {
+    if (pins->count == UINT32_MAX) abort();
+    pins->count++;
+}
+
 void mal_set_storage_pin(MalSetStorage *storage) {
-    if (storage != nullptr) {
-        if (storage->pins == UINT32_MAX) abort();
-        storage->pins++;
+    mal_set_pin(mal_set_pins(storage));
+}
+
+MalSetPins *mal_set_object_pin_iterator(MalSetObject *set) {
+    MalSetStorage *storage = mal_set_storage(set);
+    if (!storage->shares_pins) {
+        MalSetPins *pins = mal_heap_alloc_raw_profiled(
+            mal_gc_current_heap(), sizeof(MalSetPins), MAL_PROFILE_ALLOCATION_FAMILY_COLLECTION);
+        *pins = storage->local_pins;
+        storage->shared_pins = pins;
+        storage->shares_pins = true;
+        mal_heap_cell_needs_finalizer(&set->object.header);
     }
+    mal_set_pin(storage->shared_pins);
+    return storage->shared_pins;
+}
+
+void mal_set_iterator_unpin(MalSetPins *pins) {
+    if (pins == nullptr || pins->count == 0) return;
+    if (--pins->count == 0 && pins->owner_released) gc_free_raw(mal_gc_current_heap(), pins);
 }
 
 void mal_set_storage_unpin(MalSetStorage *storage) {
-    if (storage == nullptr || storage->pins == 0) return;
-    storage->pins--;
-    if (storage->pins == 0 && storage->owner_released) mal_set_free(storage);
+    mal_set_iterator_unpin(mal_set_pins(storage));
 }
 
 void mal_set_object_compact(MalSetObject *set) {
-    if (mal_set_object_release_empty(set)) return;
-    if (set->entries != nullptr && mal_set_should_compact(set->entries)) mal_set_compact(set->entries);
+    MalSetStorage *storage = mal_set_storage(set);
+    if (mal_set_should_compact(storage)) mal_set_compact(storage);
+}
+
+bool mal_set_object_owns_storage(const MalSetObject *set) {
+    const MalSetStorage *storage = mal_set_storage(set);
+    return storage->payload != nullptr || storage->shares_pins;
 }
 
 void mal_set_storage_release_owner(MalSetStorage *storage) {
-    if (storage == nullptr) return;
-    if (storage->pins == 0) mal_set_free(storage);
-    else storage->owner_released = true;
+    MalHeap *heap = mal_gc_current_heap();
+    if (storage->payload != nullptr) {
+        gc_free_raw(heap, storage->payload);
+        gc_free_raw(heap, storage->slots);
+        storage->payload = nullptr;
+        storage->slots = nullptr;
+    }
+    if (storage->shares_pins) {
+        if (storage->shared_pins->count == 0) gc_free_raw(heap, storage->shared_pins);
+        else storage->shared_pins->owner_released = true;
+        storage->shares_pins = false;
+    }
 }
 
 usize mal_set_storage_traced_slots(const MalSetStorage *storage) {
-    if (storage == nullptr || storage->domain == MAL_SET_KEYS_INT32 ||
-        storage->domain == MAL_SET_KEYS_NUMBER) return 0;
-    return storage->size;
+    return storage->domain == MAL_SET_KEYS_INT32 || storage->domain == MAL_SET_KEYS_NUMBER
+        ? 0 : storage->size;
 }
 
 MalSetKeyDomain mal_set_storage_key_domain(const MalSetStorage *storage) {
-    return storage == nullptr ? MAL_SET_KEYS_EMPTY : storage->domain;
+    return storage->domain;
 }
 
 usize mal_set_storage_order_length(const MalSetStorage *storage) {
-    return storage == nullptr ? 0 : storage->count;
+    return storage->count;
 }
 
 usize mal_set_storage_allocation_bytes(const MalSetStorage *storage) {
-    if (storage == nullptr) return 0;
-    return mal_heap_allocation_charge(sizeof(MalSetStorage)) +
+    return (storage->shares_pins ? mal_heap_allocation_charge(sizeof(MalSetPins)) : 0) +
         (storage->payload == nullptr ? 0 : mal_heap_raw_capacity(mal_gc_current_heap(), storage->payload)) +
         (storage->slots == nullptr ? 0 : mal_heap_raw_capacity(mal_gc_current_heap(), storage->slots));
 }
@@ -853,7 +865,7 @@ usize mal_set_storage_allocation_bytes(const MalSetStorage *storage) {
 u8 mal_set_object_perf_key_mask(const MalSetObject *set) {
     u8 mask = 0;
     MalSetIter iter;
-    mal_set_iter_init(&iter, set->entries);
+    mal_set_iter_init(&iter, mal_set_storage(set));
     MalValue key;
     while (mal_set_iter_next(&iter, &key)) {
         MalValue value = mal_set_key_domain(key) == MAL_SET_KEYS_INT32

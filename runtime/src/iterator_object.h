@@ -41,7 +41,7 @@ typedef struct MalIteratorObject {
     union {
         /** The pin survives either finalization order when the iterator and target die together. */
         MalMapPins *pinned_map;
-        MalSetStorage *pinned_set;
+        MalSetPins *pinned_set;
         /** Traced frontier allocated lazily for rope traversal. */
         MalStringCursor *string_cursor;
     };
@@ -54,7 +54,7 @@ typedef struct MalIteratorObject {
     bool done;
     /**
      * Holds a pin on the Map/Set storage, which cannot be renumbered meanwhile. A cursor
-     * created over a collection without storage pins at its first yield: compaction keeps
+     * created over an empty collection pins at its first yield: compaction keeps
      * live entries in order, so it cannot move one past a cursor still at the start.
      */
     bool collection_pinned;

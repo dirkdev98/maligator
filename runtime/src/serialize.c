@@ -528,7 +528,7 @@ static bool enc_collection(SerEncoder *enc, MalValue value, bool is_set) {
     if (is_set) {
         MalValue key;
         MalSetIter iter;
-        mal_set_iter_init(&iter, mal_value_to_set_object(value)->entries);
+        mal_set_iter_init(&iter, mal_set_storage(mal_value_to_set_object(value)));
         while (mal_set_iter_next(&iter, &key)) {
             mal_rooted_value_list_append(&entries, key);
         }

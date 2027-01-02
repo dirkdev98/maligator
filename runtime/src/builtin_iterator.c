@@ -112,7 +112,7 @@ static void mal_builtin_iterator_set_take_entry(
 ) {
     MalSetObject *set = mal_value_to_set_object(iterator->target);
     MalSetIter iter;
-    mal_set_iter_init(&iter, set->entries);
+    mal_set_iter_init(&iter, mal_set_storage(set));
     iter.index = (usize) iterator->index;
     if (!mal_set_iter_next_member(&iter, key_out)) {
         iterator->done = true;
@@ -679,7 +679,7 @@ static void mal_vm_deferred_collection_release(
     cursor->pinned = false;
     if (mal_value_is_set_object(source)) {
         MalSetObject *set = mal_value_to_set_object(source);
-        mal_set_storage_unpin(set->entries);
+        mal_set_storage_unpin(mal_set_storage(set));
         mal_set_object_compact(set);
     } else {
         MalMapObject *map = mal_value_to_map_object(source);
@@ -1464,10 +1464,10 @@ bool mal_vm_iterator_drain_collection_scalars(
     } else if (cursor->kind == MAL_ITERATOR_SET_VALUES && mal_value_is_set_object(cursor->target)) {
         MalSetObject *set = mal_value_to_set_object(cursor->target);
         usize size = mal_set_object_size(set);
-        usize length = mal_set_storage_order_length(set->entries);
+        usize length = mal_set_storage_order_length(mal_set_storage(set));
         usize remaining = index < length ? length - index : 0;
         if (!mal_vm_collection_drain_reserve(array, size < remaining ? size : remaining)) return false;
-        MalSetIter iter = {.storage = set->entries, .index = index};
+        MalSetIter iter = {.storage = mal_set_storage(set), .index = index};
         MalValue key;
         while (mal_set_iter_next_member(&iter, &key)) {
             mal_array_object_fresh_dense_append_reserved(array, key);

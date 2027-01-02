@@ -2452,10 +2452,10 @@ static void mal_gc_trace_cell_in(MalGcThreadContext *ctx, MalHeapHeader *cell) {
             mal_gc_trace_map_in(ctx, ((MalMapObject *) cell)->entries);
             break;
         case MAL_HEAP_SET_OBJECT: {
-            MalSetObject *set = (MalSetObject *) cell;
-            if (mal_set_storage_traced_slots(set->entries) != 0) {
+            MalSetStorage *storage = mal_set_storage((MalSetObject *) cell);
+            if (mal_set_storage_traced_slots(storage) != 0) {
                 MalSetIter iter;
-                mal_set_iter_init(&iter, set->entries);
+                mal_set_iter_init(&iter, storage);
                 MalValue key;
                 while (mal_set_iter_next(&iter, &key)) mal_gc_mark_value_in(ctx, key);
             }
@@ -3199,8 +3199,7 @@ static __attribute__((noinline)) void mal_gc_finalize_cell_owned(MalHeap *heap, 
             mal_perf_collection_finalize(set, MAL_PERF_COLLECTION_SET,
                 mal_set_object_perf_key_mask(set));
 #endif
-            mal_set_storage_release_owner(set->entries);
-            set->entries = nullptr;
+            mal_set_storage_release_owner(mal_set_storage(set));
             break;
         }
         case MAL_HEAP_WEAK_MAP_OBJECT: {
@@ -3448,9 +3447,6 @@ static void mal_gc_prefetch_owned(const MalHeapHeader *cell) {
         }
         case MAL_HEAP_MAP_OBJECT:
             __builtin_prefetch(((const MalMapObject *) cell)->entries, 1, 3);
-            return;
-        case MAL_HEAP_SET_OBJECT:
-            __builtin_prefetch(((const MalSetObject *) cell)->entries, 1, 3);
             return;
         default:
             return;
@@ -4680,7 +4676,7 @@ static u64 mal_gc_trace_remembered_counted(MalHeapHeader *owner, u64 start_ns) {
             MalSetObject *set = (MalSetObject *) owner;
             kind = MAL_GC_REMEMBERED_COLLECTION;
             slots = mal_gc_remembered_object_slots(&set->object) +
-                mal_set_storage_traced_slots(set->entries);
+                mal_set_storage_traced_slots(mal_set_storage(set));
             break;
         }
         case MAL_HEAP_WEAK_MAP_OBJECT:

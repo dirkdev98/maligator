@@ -327,7 +327,6 @@ typedef struct MalPerfStats {
     u64 map_storage_index_bytes;
     u64 map_storage_compactions;
     u64 map_storage_int32_lookups;
-    u64 set_storage_descriptors;
     u64 set_storage_promotions;
     u64 set_storage_small_inserts;
     u64 set_storage_hashed_inserts;

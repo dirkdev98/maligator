@@ -2489,7 +2489,7 @@ static inline bool mal_vm_iterator_try_step_in_place(
         case MAL_ITERATOR_SET_VALUES: {
             MalSetObject *set = mal_value_to_set_object(iterator->target);
             MalSetIter iter;
-            mal_set_iter_init(&iter, set->entries);
+            mal_set_iter_init(&iter, mal_set_storage(set));
             iter.index = (usize) iterator->index;
             if (!mal_set_iter_next_member(&iter, value_out)) return false;
             iterator->index = (u64) iter.index;
@@ -2598,13 +2598,13 @@ static inline __attribute__((noinline)) bool mal_vm_deferred_non_array_values_tr
         if (cursor->done || !mal_value_is_set_object(source)) return false;
         MalSetObject *set = mal_value_to_set_object(source);
         MalSetIter iter;
-        mal_set_iter_init(&iter, set->entries);
+        mal_set_iter_init(&iter, mal_set_storage(set));
         iter.index = (usize) index;
         if (!mal_set_iter_next_member(&iter, value_out)) return false;
         cursor->index = (u64) iter.index;
         // The body may delete members or clear the Set; renumbering must wait for done.
         if (!cursor->pinned) {
-            mal_set_storage_pin(set->entries);
+            mal_set_storage_pin(mal_set_storage(set));
             cursor->pinned = true;
         }
         mal_perf_collection_iteration_step(set);

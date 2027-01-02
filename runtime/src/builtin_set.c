@@ -167,7 +167,7 @@ static MalValue mal_builtin_set_construct(
             (void) mal_set_object_reserve(set, size);
             // The intrinsic adder cannot run script or change the source during the copy.
             MalSetIter members;
-            mal_set_iter_init(&members, source->entries);
+            mal_set_iter_init(&members, mal_set_storage(source));
             while (mal_set_iter_next(&members, &roots[2])) {
                 mal_perf_collection_iteration_step(source);
                 mal_set_object_add_canonical(set, roots[2]);
@@ -333,9 +333,9 @@ MalValue mal_builtin_set_prototype_for_each(MalVm *vm, MalValue this_value, cons
 
     MalValue this_arg = arg_count >= 2 ? args[1] : mal_value_new_undefined();
 
-    mal_set_storage_pin(set->entries);
+    mal_set_storage_pin(mal_set_storage(set));
     MalSetIter iter;
-    mal_set_iter_init(&iter, set->entries);
+    mal_set_iter_init(&iter, mal_set_storage(set));
 
     // A Proxy apply getter can remove the current member before publishing arguments.
     MalValue callback_args[3] = {MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED, this_value};
@@ -353,7 +353,7 @@ MalValue mal_builtin_set_prototype_for_each(MalVm *vm, MalValue this_value, cons
     }
     mal_gc_native_rooted_end(vm);
     mal_gc_unroot(&span);
-    mal_set_storage_unpin(set->entries);
+    mal_set_storage_unpin(mal_set_storage(set));
     mal_set_object_compact(set);
 
     return mal_value_new_undefined();
@@ -601,7 +601,7 @@ static MalSetObject *mal_builtin_set_new_result(
 
     if (seed != nullptr) {
         MalSetIter iter;
-        mal_set_iter_init(&iter, seed->entries);
+        mal_set_iter_init(&iter, mal_set_storage(seed));
         MalValue key;
         while (mal_set_iter_next(&iter, &key)) {
             mal_set_object_add_canonical(result, key);
@@ -647,7 +647,7 @@ static MalValue mal_builtin_set_prototype_union(MalVm *vm, MalValue this_value, 
     if (record.native_set != nullptr) {
         MalSetObject *result = mal_builtin_set_new_result(vm, set, reserve_size);
         MalSetIter iter;
-        mal_set_iter_init(&iter, record.native_set->entries);
+        mal_set_iter_init(&iter, mal_set_storage(record.native_set));
         MalValue key;
         while (mal_set_iter_next(&iter, &key)) {
             mal_set_object_add_canonical(result, key);
@@ -728,7 +728,7 @@ static MalValue mal_builtin_set_prototype_intersection(MalVm *vm, MalValue this_
     if ((f64) set_size <= record.size) {
         if (record.native_set != nullptr) {
             MalSetIter iter;
-            mal_set_iter_init(&iter, set->entries);
+            mal_set_iter_init(&iter, mal_set_storage(set));
             MalValue key;
             while (mal_set_iter_next(&iter, &key)) {
                 if (mal_set_object_has_canonical(record.native_set, key)) {
@@ -741,13 +741,13 @@ static MalValue mal_builtin_set_prototype_intersection(MalVm *vm, MalValue this_
         // other.has() may mutate the receiver. A pinned storage walk naturally
         // follows the spec's dynamically refreshed SetData length, including a
         // delete-then-reinsert appended entry; the result table deduplicates it.
-        mal_set_storage_pin(set->entries);
+        mal_set_storage_pin(mal_set_storage(set));
         MalSetExecution execution;
         mal_builtin_set_execution_begin(
             vm, &record, mal_value_from_set_object(result), &execution, true);
         MalValue ret = mal_value_new_undefined();
         MalSetIter iter;
-        mal_set_iter_init(&iter, set->entries);
+        mal_set_iter_init(&iter, mal_set_storage(set));
         MalValue key;
         while (mal_set_iter_next(&iter, &key)) {
             execution.values[1] = key;
@@ -765,13 +765,13 @@ static MalValue mal_builtin_set_prototype_intersection(MalVm *vm, MalValue this_
 
 receiver_done:
         mal_builtin_set_execution_end(vm, &execution);
-        mal_set_storage_unpin(set->entries);
+        mal_set_storage_unpin(mal_set_storage(set));
         mal_set_object_compact(set);
         return ret;
     } else {
         if (record.native_set != nullptr) {
             MalSetIter iter;
-            mal_set_iter_init(&iter, record.native_set->entries);
+            mal_set_iter_init(&iter, mal_set_storage(record.native_set));
             MalValue key;
             while (mal_set_iter_next(&iter, &key)) {
                 if (mal_set_object_has_canonical(set, key)) {
@@ -845,17 +845,17 @@ static MalValue mal_builtin_set_prototype_difference(MalVm *vm, MalValue this_va
         // The spec walks the private result-data copy, not the receiver: a
         // user-defined has() can mutate the receiver but cannot add callbacks or
         // entries to this fixed worklist.
-        mal_set_storage_pin(result->entries);
+        mal_set_storage_pin(mal_set_storage(result));
         if (record.native_set != nullptr) {
             MalSetIter iter;
-            mal_set_iter_init(&iter, result->entries);
+            mal_set_iter_init(&iter, mal_set_storage(result));
             MalValue key;
             while (mal_set_iter_next(&iter, &key)) {
                 if (mal_set_object_has_canonical(record.native_set, key)) {
                     mal_set_object_delete_canonical(result, key);
                 }
             }
-            mal_set_storage_unpin(result->entries);
+            mal_set_storage_unpin(mal_set_storage(result));
             mal_set_object_compact(result);
             return mal_value_from_set_object(result);
         }
@@ -865,7 +865,7 @@ static MalValue mal_builtin_set_prototype_difference(MalVm *vm, MalValue this_va
             vm, &record, mal_value_from_set_object(result), &execution, true);
         MalValue ret = mal_value_new_undefined();
         MalSetIter iter;
-        mal_set_iter_init(&iter, result->entries);
+        mal_set_iter_init(&iter, mal_set_storage(result));
         MalValue key;
         while (mal_set_iter_next(&iter, &key)) {
             execution.values[1] = key;
@@ -883,13 +883,13 @@ static MalValue mal_builtin_set_prototype_difference(MalVm *vm, MalValue this_va
 
 result_done:
         mal_builtin_set_execution_end(vm, &execution);
-        mal_set_storage_unpin(result->entries);
+        mal_set_storage_unpin(mal_set_storage(result));
         mal_set_object_compact(result);
         return ret;
     } else {
         if (record.native_set != nullptr) {
             MalSetIter iter;
-            mal_set_iter_init(&iter, record.native_set->entries);
+            mal_set_iter_init(&iter, mal_set_storage(record.native_set));
             MalValue key;
             while (mal_set_iter_next(&iter, &key)) {
                 mal_set_object_delete_canonical(result, key);
@@ -962,7 +962,7 @@ static MalValue mal_builtin_set_prototype_symmetric_difference(MalVm *vm, MalVal
     if (record.native_set != nullptr) {
         MalSetObject *result = mal_builtin_set_new_result(vm, set, reserve_size);
         MalSetIter iter;
-        mal_set_iter_init(&iter, record.native_set->entries);
+        mal_set_iter_init(&iter, mal_set_storage(record.native_set));
         MalValue key;
         while (mal_set_iter_next(&iter, &key)) {
             if (mal_set_object_has_canonical(set, key)) {
@@ -1038,7 +1038,7 @@ static MalValue mal_builtin_set_prototype_is_subset_of(MalVm *vm, MalValue this_
 
     if (record.native_set != nullptr) {
         MalSetIter iter;
-        mal_set_iter_init(&iter, set->entries);
+        mal_set_iter_init(&iter, mal_set_storage(set));
         MalValue key;
         while (mal_set_iter_next(&iter, &key)) {
             if (!mal_set_object_has_canonical(record.native_set, key)) {
@@ -1048,13 +1048,13 @@ static MalValue mal_builtin_set_prototype_is_subset_of(MalVm *vm, MalValue this_
         return mal_value_new_boolean(true);
     }
 
-    mal_set_storage_pin(set->entries);
+    mal_set_storage_pin(mal_set_storage(set));
     MalSetExecution execution;
     mal_builtin_set_execution_begin(
         vm, &record, mal_value_new_undefined(), &execution, true);
     MalValue ret = mal_value_new_undefined();
     MalSetIter iter;
-    mal_set_iter_init(&iter, set->entries);
+    mal_set_iter_init(&iter, mal_set_storage(set));
     MalValue key;
     while (mal_set_iter_next(&iter, &key)) {
         execution.values[1] = key;
@@ -1072,7 +1072,7 @@ static MalValue mal_builtin_set_prototype_is_subset_of(MalVm *vm, MalValue this_
 
 done:
     mal_builtin_set_execution_end(vm, &execution);
-    mal_set_storage_unpin(set->entries);
+    mal_set_storage_unpin(mal_set_storage(set));
     mal_set_object_compact(set);
     return ret;
 }
@@ -1103,7 +1103,7 @@ static MalValue mal_builtin_set_prototype_is_superset_of(MalVm *vm, MalValue thi
 
     if (record.native_set != nullptr) {
         MalSetIter iter;
-        mal_set_iter_init(&iter, record.native_set->entries);
+        mal_set_iter_init(&iter, mal_set_storage(record.native_set));
         MalValue key;
         while (mal_set_iter_next(&iter, &key)) {
             if (!mal_set_object_has_canonical(set, key)) {
@@ -1167,7 +1167,7 @@ static MalValue mal_builtin_set_prototype_is_disjoint_from(MalVm *vm, MalValue t
     if ((f64) mal_set_object_size(set) <= record.size) {
         if (record.native_set != nullptr) {
             MalSetIter iter;
-            mal_set_iter_init(&iter, set->entries);
+            mal_set_iter_init(&iter, mal_set_storage(set));
             MalValue key;
             while (mal_set_iter_next(&iter, &key)) {
                 if (mal_set_object_has_canonical(record.native_set, key)) {
@@ -1177,13 +1177,13 @@ static MalValue mal_builtin_set_prototype_is_disjoint_from(MalVm *vm, MalValue t
             return mal_value_new_boolean(true);
         }
 
-        mal_set_storage_pin(set->entries);
+        mal_set_storage_pin(mal_set_storage(set));
         MalSetExecution execution;
         mal_builtin_set_execution_begin(
             vm, &record, mal_value_new_undefined(), &execution, true);
         MalValue ret = mal_value_new_undefined();
         MalSetIter iter;
-        mal_set_iter_init(&iter, set->entries);
+        mal_set_iter_init(&iter, mal_set_storage(set));
         MalValue key;
         while (mal_set_iter_next(&iter, &key)) {
             execution.values[1] = key;
@@ -1201,13 +1201,13 @@ static MalValue mal_builtin_set_prototype_is_disjoint_from(MalVm *vm, MalValue t
 
 receiver_done:
         mal_builtin_set_execution_end(vm, &execution);
-        mal_set_storage_unpin(set->entries);
+        mal_set_storage_unpin(mal_set_storage(set));
         mal_set_object_compact(set);
         return ret;
     } else {
         if (record.native_set != nullptr) {
             MalSetIter iter;
-            mal_set_iter_init(&iter, record.native_set->entries);
+            mal_set_iter_init(&iter, mal_set_storage(record.native_set));
             MalValue key;
             while (mal_set_iter_next(&iter, &key)) {
                 if (mal_set_object_has_canonical(set, key)) {

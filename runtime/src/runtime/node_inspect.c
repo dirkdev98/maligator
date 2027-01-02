@@ -1412,7 +1412,7 @@ static bool util_fmt_collection_entries(
         }
         mal_map_storage_unpin(storage);
     } else {
-        MalSetStorage *storage = mal_value_to_set_object(value)->entries;
+        MalSetStorage *storage = mal_set_storage(mal_value_to_set_object(value));
         mal_set_storage_pin(storage);
         MalSetIter iter;
         mal_set_iter_init(&iter, storage);
@@ -1453,7 +1453,7 @@ static UtilCollectionCursor util_collection_cursor(const MalIteratorObject *iter
         mal_map_iter_init(&cursor.map_iter, mal_value_to_map_object(iterator->target)->entries);
         cursor.map_iter.index = (usize) iterator->index;
     } else {
-        mal_set_iter_init(&cursor.set_iter, mal_value_to_set_object(iterator->target)->entries);
+        mal_set_iter_init(&cursor.set_iter, mal_set_storage(mal_value_to_set_object(iterator->target)));
         cursor.set_iter.index = (usize) iterator->index;
     }
     return cursor;

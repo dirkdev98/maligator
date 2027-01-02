@@ -61,7 +61,7 @@ static int check_churn(MalVm *vm) {
     mal_table_entry_set_value(table, anchor, MAL_VALUE_TRUE);
     mal_set_object_add(set, set_index_key(set_keys[0]));
     mal_table_pin(table);
-    mal_set_storage_pin(set->entries);
+    mal_set_storage_pin(mal_set_storage(set));
     u64 epoch = mal_table_handle_epoch(table);
     bool live[128] = {true};
     u32 random = 42;
@@ -108,7 +108,7 @@ static int check_churn(MalVm *vm) {
     CHECK(mal_table_iter_next(&cursor, &key, &entry) && key.value == anchor_key.value);
     CHECK(!mal_table_iter_next(&cursor, &key, &entry));
     mal_table_unpin(table);
-    mal_set_storage_unpin(set->entries);
+    mal_set_storage_unpin(mal_set_storage(set));
     mal_table_compact(table);
     CHECK(!mal_table_entry_matches(table, anchor, epoch, anchor_key));
     CHECK(mal_table_lookup(table, anchor_key).present);
@@ -152,7 +152,7 @@ static int check_transitions(MalVm *vm) {
         }
     }
     mal_table_pin(table);
-    mal_set_storage_pin(set->entries);
+    mal_set_storage_pin(mal_set_storage(set));
     void *anchor = mal_table_lookup(table, mal_key_from_value(keys[1])).entry;
     u64 epoch = mal_table_handle_epoch(table);
     CHECK(mal_table_delete(table, mal_key_from_value(keys[0])) && mal_set_object_delete(set, set_keys[0]));
@@ -182,7 +182,7 @@ static int check_transitions(MalVm *vm) {
         CHECK(mal_table_lookup(table, mal_key_from_value(key)).present && mal_set_object_has(set, key));
     }
     mal_table_unpin(table);
-    mal_set_storage_unpin(set->entries);
+    mal_set_storage_unpin(mal_set_storage(set));
     mal_table_free(table);
     return 0;
 }
