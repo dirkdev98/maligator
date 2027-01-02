@@ -355,6 +355,8 @@ static void mal_vm_init_engine_state(MalVm *vm) {
     memset(&vm->error_shapes, 0, sizeof vm->error_shapes);
     vm->error_callsite_marker = mal_value_new_undefined();
     vm->blob_url_store = mal_value_new_undefined();
+    vm->node_cwd = mal_value_new_undefined();
+    vm->node_cwd_epoch = 0;
     vm->node_http_headers_marker = mal_value_new_undefined();
     vm->node_net_timeout_marker = mal_value_new_undefined();
     vm->node_body_chunk_converter = nullptr;

@@ -1551,6 +1551,8 @@ typedef struct MalVm {
     MalValue regexp_test_method;
     /** The shapes of what tells about a segment of text, without and with `isWordLike`. */
     struct MalShape *segment_data_shapes[2];
+    MalValue node_cwd;
+    u64 node_cwd_epoch;
 } MalVm;
 
 static inline bool mal_vm_is_dynamic_function(i32 index) {

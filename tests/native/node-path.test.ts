@@ -65,3 +65,29 @@ describe("node:path/posix", () => {
 		}
 	});
 });
+
+describe("working directory shared by process and path", () => {
+	const fixture = "tests/local/node-path-cwd.mjs";
+	let binary: string;
+
+	beforeAll(() => {
+		binary = buildNativeBinary({
+			fixture,
+			name: "node-path-cwd",
+			outDir,
+			mainFile: HOST_MAIN,
+			nativeStackRoots: "precise",
+		});
+	});
+
+	it.each([
+		["keeps the directory until a successful chdir", "rename"],
+		["refreshes the directory in a running worker after chdir", "worker"],
+	])("%s", (_description, scenario) => {
+		const env = { ...STRESS_ENV, NODE_PATH_CWD_CASE: scenario };
+		const expected = nodeReferenceOutput([fixture], {
+			env: { ...process.env, NODE_PATH_CWD_CASE: scenario },
+		});
+		expect(runToStdout(binary, { env })).toBe(expected);
+	});
+});

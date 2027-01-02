@@ -12,6 +12,7 @@
 #include "checked_size.h"
 #include "heap_string.h"
 #include "intrinsics.h"
+#include "node_cwd.h"
 #include "node_module.h"
 #include "object.h"
 #include "property_store.h"
@@ -31,7 +32,7 @@
  * The path separator is always '/' and the only "root" is a leading '/'. String
  * arguments are validated like Node (a non-string throws TypeError; there is no
  * ToString coercion). `resolve` (and `relative`, which resolves both operands)
- * fills in the current directory from getcwd(3) when no absolute segment is seen.
+ * fills in the process working directory when no absolute segment is seen.
  */
 
 #define PATH_SEP ((c16) '/')
@@ -253,33 +254,7 @@ static MalValue posix_normalize_units(MalVm *vm, const c16 *path, i64 len) {
     return result;
 }
 
-/* Current working directory as freshly-malloc'd UTF-16 units (caller frees).
- * Returns nullptr / *out_len 0 if getcwd fails, which resolve treats as an empty
- * segment (best-effort, matching the "might happen when process.cwd() fails"
- * comment in Node's resolve). */
-static c16 *path_get_cwd(usize *out_len) {
-    usize cap = 256;
-    char *buf = malloc(cap);
-    while (getcwd(buf, cap) == nullptr) {
-        if (errno != ERANGE) {
-            free(buf);
-            *out_len = 0;
-            return nullptr;
-        }
-        cap *= 2;
-        buf = realloc(buf, cap);
-    }
-    usize count;
-    c16 *units = mal_utf8_decode((const byte *) buf, strlen(buf), &count);
-    free(buf);
-    *out_len = count;
-    return units;
-}
-
-/* posix.resolve core: resolve args[0..argc) right-to-left into `out` (assumed
- * empty on entry), filling from getcwd when nothing absolute was seen. Returns
- * false with a pending throw if an argument that had to be visited is not a
- * string. */
+// The rightmost absolute segment stops resolution before earlier inputs are read.
 static bool posix_resolve_core(MalVm *vm, const MalValue *args, i32 argc, MalPathBuf *out) {
     MalPathBuf resolved;
     path_buf_init(&resolved);
@@ -287,8 +262,6 @@ static bool posix_resolve_core(MalVm *vm, const MalValue *args, i32 argc, MalPat
 
     for (i32 i = argc - 1; i >= -1 && !resolved_absolute; --i) {
         MalString *segment;
-        MalString cwd;
-        c16 *cwd_units = nullptr;
         if (i >= 0) {
             if (!mal_value_is_string(args[i])) {
                 char msg[96];
@@ -300,23 +273,20 @@ static bool posix_resolve_core(MalVm *vm, const MalValue *args, i32 argc, MalPat
             }
             segment = mal_value_to_string(args[i]);
         } else {
-            usize length;
-            cwd_units = path_get_cwd(&length);
-            mal_string_init_external(&cwd, cwd_units, length);
-            segment = &cwd;
+            MalValue cwd = mal_node_current_directory(vm);
+            if (!mal_value_is_string(cwd)) {
+                path_buf_free(&resolved);
+                return false;
+            }
+            segment = mal_value_to_string(cwd);
         }
-        if (mal_string_length(segment) == 0) {
-            free(cwd_units);
-            continue;
-        }
+        if (mal_string_length(segment) == 0) continue;
         path_buf_prepend_seg(&resolved, segment);
         if (!path_buf_check(vm, &resolved)) {
-            free(cwd_units);
             path_buf_free(&resolved);
             return false;
         }
         resolved_absolute = mal_string_code_unit_at(segment, 0) == PATH_SEP;
-        free(cwd_units);
     }
 
     MalPathBuf norm;
@@ -1710,10 +1680,11 @@ static bool win_resolve_core(MalVm *vm, const MalValue *args, i32 argc, MalPathB
             len = (i64) mal_string_length(s);
             if (len == 0) continue;
         } else if (device.length == 0) {
-            usize cwd_len = 0;
-            owned = path_get_cwd(&cwd_len);
-            path = owned;
-            len = (i64) cwd_len;
+            MalValue cwd = mal_node_current_directory(vm);
+            if (!mal_value_is_string(cwd)) { ok = false; break; }
+            MalString *directory = mal_value_to_string(cwd);
+            path = mal_string_code_units(directory);
+            len = (i64) mal_string_length(directory);
             bool current = argc == 0 || (argc == 1 && mal_value_is_string(args[0])
                 && (mal_string_length(mal_value_to_string(args[0])) == 0
                     || (mal_string_length(mal_value_to_string(args[0])) == 1
@@ -1722,26 +1693,33 @@ static bool win_resolve_core(MalVm *vm, const MalValue *args, i32 argc, MalPathB
                 // Node's fast path on POSIX hosts: process.cwd() with '/' turned into '\\'.
                 out->length = 0;
                 for (i64 k = 0; k < len; k++) path_buf_push_char(out, path[k] == '/' ? WIN_SEP : path[k]);
-                free(owned);
                 path_buf_free(&device);
                 path_buf_free(&tail);
                 return path_buf_check(vm, out);
             }
-            if (owned == nullptr) len = 0;
         } else {
             char variable[16];
             snprintf(variable, sizeof(variable), "=%c%c", (char) ((const c16 *) device.data)[0],
                 (char) ((const c16 *) device.data)[1]);
             const char *env = getenv(variable);
-            usize cwd_len = 0;
-            owned = env != nullptr && env[0] != '\0' ? win_units_from_utf8(env, &cwd_len) : path_get_cwd(&cwd_len);
-            path = owned;
-            len = (i64) cwd_len;
+            if (env != nullptr && env[0] != '\0') {
+                usize cwd_len = 0;
+                owned = win_units_from_utf8(env, &cwd_len);
+                if (owned == nullptr) { ok = false; break; }
+                path = owned;
+                len = (i64) cwd_len;
+            } else {
+                MalValue cwd = mal_node_current_directory(vm);
+                if (!mal_value_is_string(cwd)) { ok = false; break; }
+                MalString *directory = mal_value_to_string(cwd);
+                path = mal_string_code_units(directory);
+                len = (i64) mal_string_length(directory);
+            }
             const c16 *d = (const c16 *) device.data;
-            bool mismatch = owned == nullptr
-                || (len >= 3 && !(win_lower(path[0]) == win_lower(d[0]) && win_lower(path[1]) == win_lower(d[1]))
-                    && path[2] == '\\');
-            if (owned == nullptr || mismatch) {
+            bool mismatch = len >= 3
+                && !(win_lower(path[0]) == win_lower(d[0]) && win_lower(path[1]) == win_lower(d[1]))
+                && path[2] == '\\';
+            if (mismatch) {
                 free(owned);
                 owned = malloc(3 * sizeof(c16));
                 if (owned == nullptr) { ok = false; break; }

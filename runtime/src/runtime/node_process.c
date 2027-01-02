@@ -1,4 +1,5 @@
 #include "node_process.h"
+#include "node_cwd.h"
 #include "node_async_hooks.h"
 #include "node_warning.h"
 #include "node_rejection.h"
@@ -148,34 +149,7 @@ static MalValue mal_process_cwd(
     (void) nt;
     (void) callee;
 
-    char stack_buf[PATH_MAX];
-    char *cwd = getcwd(stack_buf, sizeof stack_buf);
-    if (cwd != nullptr) {
-        return mal_process_utf8_string(vm, cwd);
-    }
-
-    char *heap_buf = nullptr;
-    usize cap = sizeof stack_buf;
-    while (cwd == nullptr && errno == ERANGE && cap < (1u << 20)) {
-        cap *= 2;
-        char *grown = realloc(heap_buf, cap);
-        if (grown == nullptr) {
-            free(heap_buf);
-            mal_vm_throw_allocation_error(vm);
-            return mal_value_new_undefined();
-        }
-        heap_buf = grown;
-        cwd = getcwd(heap_buf, cap);
-    }
-    if (cwd == nullptr) {
-        int err = errno;
-        free(heap_buf);
-        mal_node_throw_errno(vm, err, "uv_cwd", nullptr, nullptr);
-        return mal_value_new_undefined();
-    }
-    MalValue result = mal_process_utf8_string(vm, cwd);
-    free(heap_buf);
-    return result;
+    return mal_node_current_directory(vm);
 }
 
 static MalValue mal_process_chdir(
@@ -202,6 +176,8 @@ static MalValue mal_process_chdir(
         char cwd[PATH_MAX];
         mal_node_throw_errno(vm, err, "chdir",
             getcwd(cwd, sizeof cwd) != nullptr ? cwd : "", directory);
+    } else {
+        mal_node_invalidate_cwd();
     }
     free(directory);
     return mal_value_new_undefined();
