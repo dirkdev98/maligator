@@ -2726,20 +2726,6 @@ static bool regexp_template_has_dollar(MalString *replacement) {
     return false;
 }
 
-// Over-approximates named groups from the source; escaped or class-contained
-// `(?<name` text only costs the generic path.
-static bool regexp_source_may_name_groups(const MalString *source) {
-    usize length = mal_string_length(source);
-    for (usize i = 0; i + 3 < length; i++) {
-        if (mal_string_code_unit_at(source, i) != '(' ||
-            mal_string_code_unit_at(source, i + 1) != '?' ||
-            mal_string_code_unit_at(source, i + 2) != '<') continue;
-        c16 next = mal_string_code_unit_at(source, i + 3);
-        if (next != '=' && next != '!') return true;
-    }
-    return false;
-}
-
 // With a string template, a canonical instance observes only lastIndex and the
 // legacy statics, so the collected matches stay offset pairs instead of the
 // result Arrays the generic algorithm materializes and reads back.
@@ -2974,11 +2960,14 @@ static MalValue regexp_proto_replace(MalVm *vm, MalValue this_value, const MalVa
 
     MalRegExpObject *canonical;
     if (regexp_canonical_instance(vm, this_value, &canonical)) {
-        if (functional && !regexp_source_may_name_groups(canonical->source)) {
-            return regexp_canonical_replace_function(vm, canonical, this_value, s, replace_value);
-        }
         if (!functional) {
             return regexp_canonical_replace(vm, canonical, this_value, s, replace_string);
+        }
+        const MalRegExpGroupLayout *layout =
+            regexp_matcher(vm, canonical) == nullptr ? nullptr : regexp_group_layout(vm, canonical);
+        if (layout == nullptr) return mal_value_new_undefined();
+        if (layout->count == 0) {
+            return regexp_canonical_replace_function(vm, canonical, this_value, s, replace_value);
         }
     }
 

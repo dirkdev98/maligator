@@ -178,6 +178,21 @@ function runRegExp() {
 		false,
 	);
 	check(calls === 3 && pattern.lastIndex === 0, "global match collection");
+	const groupsPassed = [
+		/(?<n>b)/g,
+		/(?:x)|(?<n>b)/,
+		/[(?<n>]|(b)/g,
+		/\(?<n>|(b)/g,
+		/(?<=a)(b)/g,
+	].map((search) => {
+		let last;
+		"ab(<n>".replace(search, (...values) => {
+			last = values.at(-1);
+			return "";
+		});
+		return typeof last === "object" ? last.n : typeof last;
+	});
+	log.push(groupsPassed);
 	const empty = globalThis.forwardReplace(
 		"😀x",
 		/(?:)/gu,
