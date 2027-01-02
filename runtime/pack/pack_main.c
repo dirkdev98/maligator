@@ -53,6 +53,7 @@
 #endif
 #include "runtime/node_module.h"
 #include "runtime/node_module_api.h"
+#include "runtime/node_buffer.h"
 #include "host/standard_stream.h"
 #include "builtin_data_view.h"
 #include "typed_array_object.h"

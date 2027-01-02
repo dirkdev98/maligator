@@ -100,6 +100,17 @@ test.each([
 	expect(expected(source)).toEqual([TypedArrayKind.uint8]);
 });
 
+test("a Buffer numeric reader takes its byte view from a field", () => {
+	expect(
+		expected(`
+			export class Reader {
+				constructor(size) { this.from = Buffer.alloc(size) }
+				read(offset) { return this.from.readUInt32BE(offset) }
+			}
+		`),
+	).toEqual([TypedArrayKind.uint8]);
+});
+
 test.each([
 	["another kind of typed array", "new Uint16Array(4)"],
 	["an Array", "[1, 2]"],

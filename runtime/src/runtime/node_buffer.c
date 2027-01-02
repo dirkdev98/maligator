@@ -2093,7 +2093,7 @@ static bool mal_buffer_access_byte_length(MalVm *vm, MalValue value, u32 *out) {
 static inline i32 mal_buffer_access_descriptor(MalValue callee) {
     const MalNativeFunctionObject *function = mal_value_to_native_function_object(callee);
     assert(function->slot_count == 2);
-    return mal_value_to_i32(function->slots[1]);
+    return mal_value_to_i32(function->slots[MAL_BUFFER_ACCESS_SLOT]);
 }
 
 static u64 mal_buffer_read_bits(const u8 *at, u32 width, bool little) {

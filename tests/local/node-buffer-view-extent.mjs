@@ -20,7 +20,7 @@ for (const state of ["attached", "shrunken", "regrown", "detached"]) {
 	if (state === "regrown") backing.resize(8);
 	if (state === "detached") backing.transfer();
 	observe("write", () => bytes.writeUInt32BE(0x61626364));
-	observe("read", () => bytes.readUInt32BE());
+	observe("read", () => bytes.readUInt32BE(0));
 	observe("variable read", () => bytes.readIntLE(0, 3));
 	observe("float write", () => bytes.writeFloatBE(1.5));
 	observe("string write", () => bytes.write("abc"));

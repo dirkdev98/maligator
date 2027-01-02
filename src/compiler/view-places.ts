@@ -5,7 +5,14 @@ import type { FamilyIr } from "./ir.ts";
 import { runtime } from "./runtime-operations.ts";
 import { numberAt } from "./turns.ts";
 import type { ValueSources } from "./value-answers.ts";
-import { expectedView, keepsKind, placeOf, ViewPlace, viewNamed } from "./views.ts";
+import {
+	bufferIntegerRead,
+	expectedView,
+	keepsKind,
+	placeOf,
+	ViewPlace,
+	viewNamed,
+} from "./views.ts";
 
 /**
  * Which typed array a program most likely has in each place that its functions share: a
@@ -127,6 +134,14 @@ export class ViewReader {
 				case Op.SetElement:
 				case Op.SetElementSloppy:
 					this.#trace(first, "", taken);
+					break;
+				case Op.CallMethod:
+					if (
+						c[index] === 2 &&
+						op[first] === Op.GetNamed &&
+						bufferIntegerRead(ir.names[b[first]!]) !== undefined
+					)
+						this.#trace(operands[second]!, "", taken);
 					break;
 				case Op.SetNamed:
 				case Op.SetNamedSloppy:

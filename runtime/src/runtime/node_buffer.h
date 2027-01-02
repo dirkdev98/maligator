@@ -117,6 +117,7 @@ typedef enum MalBufferNumberKind {
 } MalBufferNumberKind;
 
 /* A numeric accessor's slot-1 descriptor; width 0 takes the byteLength argument. */
+#define MAL_BUFFER_ACCESS_SLOT 1
 #define MAL_BUFFER_ACCESS(kind, width, little) \
     ((i32) ((kind) | ((width) << 4) | ((little) ? 0x100 : 0)))
 #define MAL_BUFFER_ACCESS_KIND(access) ((MalBufferNumberKind) ((access) & 0xf))

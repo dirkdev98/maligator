@@ -364,6 +364,17 @@ export const DATA_VIEW_CALLBACKS = {
 	setFloat64: "_mal_dv_set_float64",
 } as const;
 
+/** The native callback that owns a Buffer numeric reader's access descriptor. */
+export const BUFFER_READ_CALLBACK = "_mal_node_buffer_read_number";
+/** The immutable descriptor carried by native Buffer accessors. */
+export const BufferNumberAccess = {
+	slot: 1,
+	unsigned: 0,
+	signed: 1,
+	widthShift: 4,
+	littleEndian: 0x100,
+} as const;
+
 /** `MalPocBinaryOp`: the operator `mal_poc_binary` applies. */
 export const BinaryCode = {
 	add: 0,
@@ -712,6 +723,7 @@ export const RealmFunction = { realm: 40 } as const;
 /** The immutable state read by a bound function's ordinary-call dispatch. */
 export const BoundFunction = { target: 48, receiver: 56, count: 64, args: 72 } as const;
 export const NATIVE_CALLBACK_OFFSET = 56;
+export const NATIVE_SLOTS_OFFSET = 64;
 /**
  * Whether the runtime entry of a built-in function that answers without a safepoint is at
  * `NATIVE_DIRECT_OFFSET`. It takes a compiled function's registers, with at most

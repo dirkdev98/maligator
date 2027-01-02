@@ -1,4 +1,4 @@
-import { DATA_VIEW_CALLBACKS, TypedArrayKind } from "./abi.ts";
+import { BufferNumberAccess, DATA_VIEW_CALLBACKS, TypedArrayKind } from "./abi.ts";
 import { STRING_BUILTINS } from "./builtins.ts";
 import {
 	ARRAY_VIEW,
@@ -247,6 +247,47 @@ export function namedAccess(ir: FamilyIr, call: number) {
 	return ir.op[method] === Op.GetNamed || ir.op[method] === Op.AccessorRead
 		? ACCESSES.get(ir.names[ir.b[method]!]!)
 		: undefined;
+}
+
+export interface BufferIntegerRead {
+	readonly kind: number;
+	readonly order: "big" | "little";
+	readonly descriptor: number;
+}
+
+const bufferIntegerReads = new Map<string, BufferIntegerRead>();
+for (const [width, signed, unsigned] of [
+	[1, TypedArrayKind.int8, TypedArrayKind.uint8],
+	[2, TypedArrayKind.int16, TypedArrayKind.uint16],
+	[4, TypedArrayKind.int32, TypedArrayKind.uint32],
+] as const) {
+	for (const [name, kind, signedFlag] of [
+		["Int", signed, BufferNumberAccess.signed],
+		["UInt", unsigned, BufferNumberAccess.unsigned],
+	] as const) {
+		for (const order of width === 1
+			? (["little"] as const)
+			: (["big", "little"] as const)) {
+			const little = order === "little";
+			const suffix = width === 1 ? "" : little ? "LE" : "BE";
+			const entry = {
+				kind,
+				order,
+				descriptor:
+					(width << BufferNumberAccess.widthShift) |
+					signedFlag |
+					(little ? BufferNumberAccess.littleEndian : 0),
+			};
+			bufferIntegerReads.set(`read${name}${width * 8}${suffix}`, entry);
+			if (signedFlag === BufferNumberAccess.unsigned)
+				bufferIntegerReads.set(`readUint${width * 8}${suffix}`, entry);
+		}
+	}
+}
+
+/** Fixed-width Buffer reads whose resolved native callback and descriptor can be checked. */
+export function bufferIntegerRead(name: string | undefined) {
+	return name === undefined ? undefined : bufferIntegerReads.get(name);
 }
 
 /** How many operands a call of a method has, with its receiver. */

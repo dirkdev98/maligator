@@ -39,6 +39,10 @@ import {
 	PLAIN_FUNCTION_ENTRY_OFFSET,
 	FUNCTION_SETTLED_OFFSET,
 	FUNCTION_WINDOW_OFFSET,
+	BufferNumberAccess,
+	BUFFER_READ_CALLBACK,
+	NATIVE_HAS_DIRECT_OFFSET,
+	NATIVE_SLOTS_OFFSET,
 	NATIVE_CALLBACK_OFFSET,
 	ARRAY_LENGTH_WRITABLE_FLAG,
 	ARRAY_DEOPTED_FLAG,
@@ -376,6 +380,7 @@ import {
 	UNTRACED,
 } from "./value-types.ts";
 import {
+	bufferIntegerRead,
 	dataViewAccess,
 	elementBytes,
 	accessedObject,
@@ -397,7 +402,7 @@ import {
 	readsViewLength,
 	returnedView,
 } from "./views.ts";
-import type { DataViewAccess } from "./views.ts";
+import type { BufferIntegerRead, DataViewAccess } from "./views.ts";
 
 /**
  * Lowers one family to the code of any machine, for the runtime's `MalCompiledFunction`
@@ -10065,6 +10070,37 @@ function encode<Relocation>(
 		asm.constant32(ARG4, count - 1);
 		callHelper(HELPERS.builtin, (to) => asm.constant32(to, builtin));
 	};
+	/** A fixed-width Buffer read may use the bytes of a private unsigned-byte view. */
+	const emitBufferIntegerRead = (
+		index: number,
+		callee: number,
+		start: number,
+		{ kind, order, descriptor }: BufferIntegerRead,
+		miss: number,
+	) => {
+		// Argument evaluation can replace the method. Check the function the read captured.
+		requireCell(CELL, readBoxed(callee, T1), heapType.nativeFunction, miss, callee);
+		asm.load8(TAG, CELL, NATIVE_HAS_DIRECT_OFFSET);
+		asm.branch32Immediate("eq", TAG, 0, miss);
+		asm.symbolAddress(WORD, BUFFER_READ_CALLBACK);
+		asm.branch64At("ne", WORD, CELL, NATIVE_CALLBACK_OFFSET, TAG, miss);
+		asm.load64(WORD, CELL, NATIVE_SLOTS_OFFSET);
+		asm.load32(TAG, WORD, BufferNumberAccess.slot * 8);
+		asm.branch32Immediate("ne", TAG, descriptor, miss);
+		const receiver = ir.operands[start]!;
+		requireCell(CELL, readBoxed(receiver, T1), heapType.typedArray, miss, receiver);
+		asm.load8(TAG, CELL, TYPED_ARRAY_INLINE_KIND_OFFSET);
+		asm.branch32Immediate("ne", TAG, TypedArrayKind.uint8, miss);
+		const { reg } = elementIndex(ir.operands[start + 1]!, miss, true);
+		asm.add32Immediate(TAG, reg, elementBytes(kind));
+		asm.load32(LOADED, CELL, TYPED_ARRAY_LENGTH_OFFSET);
+		asm.branch32("hi", TAG, LOADED, miss);
+		viewBase(miss);
+		asm.add64Index(WORD, ELEMENTS, reg);
+		const at = { fixed: 0 };
+		if (order === "big") loadBigEndianInteger(index, kind, at);
+		else loadElementOf(index, kind, at);
+	};
 	/**
 	 * A `DataView` accessor on an attached, writable buffer of one size that no other thread
 	 * sees. The offset and the value are Numbers already, so nothing runs between the
@@ -10137,6 +10173,16 @@ function encode<Relocation>(
 		asm.constant32(ARG4, count - 1);
 		callHelper(HELPERS.native, (to) => asm.symbolAddress(to, code));
 	};
+	const loadBigEndianInteger = (index: number, kind: number, at: ElementIndex) => {
+		const integerKind = INTEGER_KINDS[kind]!;
+		asm.loadInteger(integerKind, LOADED, WORD, at);
+		asm.swapBytes(
+			integerKind === "i16" || integerKind === "u16" ? integerKind : "i32",
+			LOADED,
+			LOADED,
+		);
+		integerResult(index, kind);
+	};
 	/** Reads or writes the bytes at WORD as the accessor that a call at `start` names does. */
 	const accessBytes = (
 		index: number,
@@ -10171,9 +10217,7 @@ function encode<Relocation>(
 				return;
 			}
 			if (!float) {
-				asm.loadInteger(INTEGER_KINDS[kind]!, LOADED, WORD, first);
-				asm.swapBytes(swapped, LOADED, LOADED);
-				integerResult(index, kind);
+				loadBigEndianInteger(index, kind, first);
 				return;
 			}
 			const to = defDouble(index);
@@ -14383,6 +14427,27 @@ function encode<Relocation>(
 					ir.names[ir.a[receiver]!] === "Math" &&
 					((name === "trunc" && count === 2) ||
 						((name === "max" || name === "min") && count === 3));
+				const bufferRead =
+					current.guesses &&
+					count === 2 &&
+					current.rep[index] === BOXED &&
+					(current.types[index]! & Type.number) !== 0
+						? bufferIntegerRead(name)
+						: undefined;
+				if (
+					bufferRead !== undefined &&
+					expectedView(ir, receiver) === TypedArrayKind.uint8
+				) {
+					const miss = asm.label();
+					const done = asm.label();
+					emitBufferIntegerRead(index, a, b, bufferRead, miss);
+					asm.bind(done);
+					laterAt(miss, () => {
+						emitCall();
+						asm.jump(done);
+					});
+					return;
+				}
 				const access = dataViewAccess(ir, index, current.types);
 				if (array || math || access !== undefined) {
 					const miss = asm.label();

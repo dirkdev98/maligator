@@ -1,4 +1,5 @@
 import {
+	BUFFER_READ_CALLBACK,
 	DATA_VIEW_CALLBACKS,
 	HELPERS,
 	KEEP_DOUBLE,
@@ -1767,6 +1768,7 @@ export const HELPER_SYMBOLS: ReadonlySet<string> = new Set([
 	...Object.values(MATH_CALLBACKS),
 	...MATH_ENTRIES.values(),
 	...Object.values(DATA_VIEW_CALLBACKS),
+	BUFFER_READ_CALLBACK,
 ]);
 
 const joinedEffects = Uint8Array.from(RUNTIME, ({ paths }) =>

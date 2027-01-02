@@ -107,6 +107,13 @@ const coroutineFrame = expressions({
 });
 
 const TABLES: Readonly<Record<string, (member: string) => string | undefined>> = {
+	BufferNumberAccess: expressions({
+		slot: "MAL_BUFFER_ACCESS_SLOT",
+		unsigned: "MAL_BUFFER_NUMBER_UINT",
+		signed: "MAL_BUFFER_NUMBER_INT",
+		widthShift: "__builtin_ctz(MAL_BUFFER_ACCESS(MAL_BUFFER_NUMBER_UINT, 1, false))",
+		littleEndian: "MAL_BUFFER_ACCESS(MAL_BUFFER_NUMBER_UINT, 0, true)",
+	}),
 	ShapeWord: expressions({
 		address: "((uptr) 1 << MAL_SHAPE_WORD_BITS) - 1",
 		recorded: "(((uptr) 1 << MAL_SHAPE_WORD_BITS) - 1) | MAL_OBJECT_RECORDED",
@@ -271,6 +278,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	VM_ROOT_FRAME_HEAD_OFFSET: "offsetof(MalVm, root_frame_head)",
 	NATIVE_DIRECT_ARGUMENTS: "MAL_NATIVE_DIRECT_ARGUMENTS",
 	NATIVE_HAS_DIRECT_OFFSET: "offsetof(MalNativeFunctionObject, has_direct)",
+	NATIVE_SLOTS_OFFSET: "offsetof(MalNativeFunctionObject, slots)",
 	// Only a pack with realms has one of those before it, which `RealmNativeFunction` counts.
 	NATIVE_DIRECT_OFFSET:
 		"offsetof(MalNativeFunctionObject, trailing) - (MAL_REALMS ? sizeof(void *) : 0)",
@@ -420,6 +428,7 @@ const COMPILER_ONLY: ReadonlySet<string> = new Set([
 	"MATH_CALLBACKS",
 	"MATH_ENTRIES",
 	"DATA_VIEW_CALLBACKS",
+	"BUFFER_READ_CALLBACK",
 	"KEPT_HELPERS",
 	"SHARED_CODE",
 	"RUNTIME_HALVES",
