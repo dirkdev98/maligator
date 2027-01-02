@@ -2222,6 +2222,15 @@ function comparesWords(left: number, right: number): boolean {
 	return (left & right & (Type.number | Type.string | Type.bigint)) === 0;
 }
 
+/** The operand of `<`, `<=`, `>` or `>=` that is a literal of one character, which a byte has. */
+function orderedUnit(ir: FamilyIr, index: number): number | undefined {
+	const op = ir.op[index];
+	if (op !== Op.Lt && op !== Op.Le && op !== Op.Gt && op !== Op.Ge) return undefined;
+	return [ir.b[index]!, ir.a[index]!].find(
+		(value) => (literalCodeUnit(ir, value) ?? 0x100) <= 0xff,
+	);
+}
+
 function elementCall(object: number, key: number): CallClass {
 	return (object & Type.object) !== 0 && (key & Type.number) !== 0
 		? CallClass.miss
@@ -2348,6 +2357,7 @@ function callClassAt(
 			const left = kindsOf(a);
 			const right = kindsOf(b);
 			if (left === Type.number && right === Type.number) return none;
+			if (orderedUnit(ir, index) !== undefined) return miss;
 			if (
 				(op === Op.Eq || op === Op.Ne) &&
 				(equalityImmediate(ir.op[a]!, false) || equalityImmediate(ir.op[b]!, false))
@@ -5796,6 +5806,29 @@ function encode<Relocation>(
 			return;
 		}
 		const slow = asm.label();
+		const unitAt = orderedUnit(ir, index);
+		if (unitAt !== undefined) {
+			// Most texts that code compares with a character are one themselves.
+			const value = unitAt === a ? b : a;
+			openString(T2, value, readBoxed(value, T0), slow);
+			asm.load32(TAG, T2, STRING_LENGTH_OFFSET);
+			asm.branch32Immediate("ne", TAG, 1, slow);
+			asm.load32(TAG, T2, STRING_FLAGS_OFFSET);
+			asm.lowBits32(T1, TAG, STRING_KIND_BITS);
+			asm.branch32Immediate("ne", T1, STRING_INLINE_LATIN1, slow);
+			asm.load8(TAG, T2, STRING_UNITS_OFFSET);
+			const relation = RELATIONS[op]!;
+			finishImmediate(
+				unitAt === a ? SWAPPED[relation] : relation,
+				32,
+				TAG,
+				literalCodeUnit(ir, unitAt)!,
+				true,
+			);
+			asm.bind(done);
+			laterAt(slow, compareInRuntime);
+			return;
+		}
 		const notInt32 = asm.label();
 		const numbers =
 			(kindsHere(a) & Type.number) !== 0 && (kindsHere(b) & Type.number) !== 0;

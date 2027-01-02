@@ -398,6 +398,44 @@ results["a character is told apart again after its function was suspended"] = [
 	[...tokensAcrossYields(["a", "ab", "b"])],
 ];
 
+const nextToCharacters = (value) =>
+	[
+		value < "m",
+		value <= "m",
+		value > "m",
+		value >= "m",
+		"m" < value,
+		"m" <= value,
+		"m" > value,
+		"m" >= value,
+		value < "\u00ff",
+		value < "\u0101",
+		value > "\0",
+	].map(Number);
+results["a text orders next to a character by its first unit and then by length"] = [
+	...["", "l", "m", "n", "M", "\0", "\u00e9", "\u00ff", "\u0100", "\ud83d"],
+	...["ma", "lz", "mm", "abmc".slice(2, 3), rope.slice(3, 4), rope],
+].map(nextToCharacters);
+results["another value next to a character converts first"] = [
+	...[5, NaN, null, undefined, true, 3n, ["m"], ["n", "o"], new String("m")],
+	...[{ toString: () => "l" }, { valueOf: () => 109 }, { valueOf: () => "n" }],
+].map(nextToCharacters);
+results["a value that can't convert throws next to a character"] = [
+	Symbol("m"),
+	Object.create(null),
+	{
+		valueOf() {
+			throw new RangeError("no value");
+		},
+	},
+].map((value) => {
+	try {
+		return value < "m";
+	} catch (error) {
+		return error.constructor.name;
+	}
+});
+
 console.log(
 	JSON.stringify(results, (_key, value) => (value === undefined ? "undefined" : value)),
 );
