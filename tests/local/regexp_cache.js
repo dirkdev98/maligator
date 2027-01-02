@@ -636,6 +636,19 @@ check(
 		),
 	),
 );
+const longText = Array.from({ length: 90 }, (_, index) => index.toString(36)).join("");
+check(
+	"long computed patterns that differ in one code unit stay apart",
+	[0, 1, 2].every(() =>
+		[3, 30, 110, 140].every((at) => {
+			const text = longText.slice(0, at) + "Z" + longText.slice(at + 1);
+			return [builtPattern("^", text, "$"), "^" + text + "$"].every((source) => {
+				const pattern = new RegExp(source);
+				return pattern.test(text) && !pattern.test(longText) && pattern.source === source;
+			});
+		}),
+	),
+);
 check(
 	"invalid flags are reported before an invalid computed pattern",
 	[0, 1, 2].every(

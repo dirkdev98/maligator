@@ -618,14 +618,28 @@ static RegexpTemplate *regexp_template_slot(
     return templates->count < REGEXP_TEMPLATE_LIMIT ? &templates->entries[index] : nullptr;
 }
 
-static u64 regexp_computed_template_hash(const MalString *pattern, u32 bits) {
-    return (mal_string_hash(pattern) ^ bits) * UINT64_C(0x9e3779b97f4a7c15);
+// A pattern built at run time is a new string every time, so no hash of it is cached yet. An
+// entry is compared in full, so a sample is enough to tell long patterns apart.
+static u64 regexp_computed_template_hash(MalString *pattern, u32 bits) {
+    enum { SAMPLE = 16 };
+    usize length = mal_string_length(pattern);
+    u64 hash;
+    if (length <= 4 * SAMPLE) {
+        hash = mal_string_hash(pattern);
+    } else {
+        c16 units[3 * SAMPLE];
+        mal_string_copy_range_to(pattern, 0, SAMPLE, units);
+        mal_string_copy_range_to(pattern, length / 2, SAMPLE, units + SAMPLE);
+        mal_string_copy_range_to(pattern, length - SAMPLE, SAMPLE, units + 2 * SAMPLE);
+        hash = mal_string_hash_code_units(units, countof(units)) + length;
+    }
+    return (hash ^ bits) * UINT64_C(0x9e3779b97f4a7c15);
 }
 
 // The pair's entry, or with `reserves` a free one once the pair comes back soon enough. A
 // first match must not count as coming back.
 static RegexpComputedTemplate *regexp_computed_template_slot(
-    MalVm *vm, const MalString *pattern, u32 bits, bool reserves
+    MalVm *vm, MalString *pattern, u32 bits, bool reserves
 ) {
     if (mal_string_length(pattern) > REGEXP_COMPUTED_TEMPLATE_MAX_PATTERN) return nullptr;
     struct MalRegExpTemplates *templates = regexp_templates_get(vm);
