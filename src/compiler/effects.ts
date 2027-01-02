@@ -67,6 +67,7 @@ const OPERATIONS = (() => {
 		Op.GuessNumber,
 		// Strings are immutable, so a unit is no state.
 		Op.CodeUnit,
+		Op.OnlyUnit,
 		Op.UnitEq,
 		Op.UnitNe,
 		// The code of a function is no state either.
@@ -177,6 +178,7 @@ const OPERATIONS = (() => {
 		Op.TypeofIs,
 		// Strings are immutable, so a unit stays valid for its object and key.
 		Op.CodeUnit,
+		Op.OnlyUnit,
 	])
 		effects[op] = effects[op]! | PURE;
 
@@ -233,6 +235,7 @@ const OPERATIONS = (() => {
 				Op.Resume,
 				Op.ResumeMode,
 				Op.CodeUnit,
+				Op.OnlyUnit,
 				Op.Int32Of,
 				Op.ShiftRightUnsigned,
 				Op.ViewLength,

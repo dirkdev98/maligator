@@ -1010,7 +1010,12 @@ function onlyComparesUnit(
 ): boolean {
 	return users
 		.subarray(userStart[index], userStart[index + 1])
-		.every((use) => ir.op[use] === Op.UnitEq || ir.op[use] === Op.UnitNe);
+		.every(
+			(use) =>
+				ir.op[use] === Op.UnitEq ||
+				ir.op[use] === Op.UnitNe ||
+				ir.op[use] === Op.OnlyUnit,
+		);
 }
 
 /**
@@ -2226,7 +2231,8 @@ function callClassAt(
 		case Op.Runtime:
 			return call;
 	}
-	if (integers[index] !== Integer.none && op !== Op.BuiltinCall) return none;
+	if (integers[index] !== Integer.none && op !== Op.BuiltinCall && op !== Op.OnlyUnit)
+		return none;
 	switch (op) {
 		// An empty cell throws. Only a handler still needs a value after that call.
 		case Op.ModuleAssign:
@@ -2238,6 +2244,7 @@ function callClassAt(
 		case Op.String:
 		case Op.UnitEq:
 		case Op.UnitNe:
+		case Op.OnlyUnit:
 			return miss;
 		case Op.CodeUnit:
 			return (kindsOf(a) & Type.string) !== 0 && (kindsOf(b) & Type.number) !== 0
@@ -3603,6 +3610,7 @@ function encode<Relocation>(
 		literalInt32(value) !== undefined ||
 		isResumeCode(ir, value) ||
 		ir.op[value] === Op.CodeUnit ||
+		ir.op[value] === Op.OnlyUnit ||
 		ir.op[value] === Op.Int32Of;
 	const requireInt32Word = (value: number, from: General, miss: Label) => {
 		if (!alreadyInt32Word(value))
@@ -5819,6 +5827,53 @@ function encode<Relocation>(
 			exitTo(doubles, index, RET);
 			asm.bind(noNumber);
 			exitTo(generic, index, RET);
+		});
+	};
+
+	const emitOnlyUnit = (index: number) => {
+		const a = ir.a[index]!;
+		const b = ir.b[index]!;
+		const isInt = current.rep[index] === INT32;
+		const to = isInt ? defGeneral(index) : T2;
+		const none = asm.label();
+		const done = asm.label();
+		const ask = () => {
+			const elsewhere = asm.label();
+			openString(T2, a, readBoxed(a, T0), none);
+			asm.load32(TAG, T2, STRING_LENGTH_OFFSET);
+			asm.branch32Immediate("ne", TAG, 1, none);
+			asm.load64(TAG, T2, STRING_FLAGS_OFFSET);
+			asm.branchBit(TAG, STRING_LATIN1_BIT, false, elsewhere);
+			asm.bits64(T1, TAG, STRING_STORAGE_SHIFT, 3);
+			asm.branch32Immediate("ne", T1, STRING_INLINE_STORAGE, elsewhere);
+			asm.load8(to, T2, STRING_UNITS_OFFSET);
+			laterAt(elsewhere, () => {
+				asm.constant64(ARG2, boxNumber(0));
+				callHelper(HELPERS.codeUnit, (first) => readInto(first, a));
+				asm.move32(to, RET);
+				asm.jump(done);
+			});
+		};
+		if (a === b) ask();
+		else {
+			const element = asm.label();
+			const unit = readUnit(b, T1);
+			asm.branchNegative32(unit, element);
+			asm.move32(to, unit);
+			laterAt(element, () => {
+				ask();
+				asm.jump(done);
+			});
+		}
+		asm.bind(done);
+		if (isInt) commitGeneral(index, to);
+		else {
+			asm.int32ToDouble(D0, to);
+			resultDouble(index, D0);
+		}
+		laterAt(none, () => {
+			asm.constant32(to, -1);
+			asm.jump(done);
 		});
 	};
 
@@ -11917,6 +11972,9 @@ function encode<Relocation>(
 				return;
 			case Op.Int32Of:
 				emitInt32Of(index);
+				return;
+			case Op.OnlyUnit:
+				emitOnlyUnit(index);
 				return;
 			case Op.NextPoll:
 				emitNextPoll(index);

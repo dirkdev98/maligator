@@ -410,6 +410,7 @@ static const char *prepare_operation(
     case MAL_OP_TO_STRING:
     case MAL_OP_IS_EMPTY:
     case MAL_OP_INT32OF:
+    case MAL_OP_ONLY_UNIT:
         return nullptr;
     case MAL_OP_IS_NULLISH:
         return c == 0 || c == 1 ? nullptr : "a test for a missing value or not has another answer";
@@ -1989,6 +1990,11 @@ static __attribute__((noinline)) MalValue execute(
             break;
         case MAL_OP_CODE_UNIT:
             result = mal_poc_int32(mal_poc_code_unit(vm, values[a], values[b]));
+            runtime = false;
+            break;
+        case MAL_OP_ONLY_UNIT:
+            result = mal_poc_int32(mal_poc_code_unit(vm, values[a], mal_poc_int32(1)) < 0
+                ? mal_poc_code_unit(vm, values[a], mal_poc_int32(0)) : -1);
             runtime = false;
             break;
         case MAL_OP_UNIT_ELEMENT:

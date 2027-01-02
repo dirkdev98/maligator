@@ -991,6 +991,7 @@ export function inferInt32(
 		} else if (
 			!isInt32Operator(op) &&
 			op !== Op.Int32Of &&
+			op !== Op.OnlyUnit &&
 			op !== Op.NextPoll &&
 			!isBitwiseCall(ir, index) &&
 			!(op === Op.Runtime && ir.a[index] === ARRAY_LOOP)
@@ -1468,6 +1469,11 @@ export function analyzeInt32(
 			exactMax = INT32_MAX;
 			return;
 		}
+		if (op === Op.OnlyUnit) {
+			exactMin = -1;
+			exactMax = 0xffff;
+			return;
+		}
 		if (op === Op.Runtime) {
 			exactMin = -1;
 			exactMax = INT32_MAX;
@@ -1874,6 +1880,7 @@ function mayBeCertain(ir: FamilyIr, index: number): boolean {
 		isInt32Operator(op) ||
 		isBitwiseCall(ir, index) ||
 		op === Op.Int32Of ||
+		op === Op.OnlyUnit ||
 		op === Op.NextPoll
 	);
 }
@@ -2401,6 +2408,7 @@ function isAsked(op: number): boolean {
 		case Op.UnitEq:
 		case Op.UnitNe:
 		case Op.Int32Of:
+		case Op.OnlyUnit:
 		case Op.BuiltinCall:
 		case Op.Await:
 			return true;
@@ -2508,6 +2516,12 @@ function equalityTest(
 		ir.constants[ir.a[literal]!] !== NO_INT32
 	)
 		return { value: ir.a[value]!, holds: NUMBER, fails: ANY };
+	if (
+		ir.op[value] === Op.OnlyUnit &&
+		ir.op[literal] === Op.Number &&
+		ir.constants[ir.a[literal]!]! >= 0
+	)
+		return { value: ir.a[value]!, holds: Type.string, fails: ANY };
 	// Only the literals that are all there is of their kind leave out that kind.
 	return { value, holds: kinds, fails: isNullish ? ANY & ~kinds : ANY };
 }

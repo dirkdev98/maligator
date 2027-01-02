@@ -407,6 +407,7 @@ function isQuietOperation(op: number): boolean {
 		case Op.IsNullish:
 		case Op.TypeofIs:
 		case Op.Int32Of:
+		case Op.OnlyUnit:
 		case Op.GuessNumber:
 		case Op.CaptureRead:
 		case Op.ClosureRead:

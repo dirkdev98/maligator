@@ -650,6 +650,7 @@ function flagsOf(
 		case Op.IsCallee:
 		case Op.IsBuiltin:
 		case Op.Int32Of:
+		case Op.OnlyUnit:
 			return Fate.identity;
 		case Op.StrictEq:
 		case Op.StrictNe: {

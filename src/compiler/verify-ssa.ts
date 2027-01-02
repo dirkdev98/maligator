@@ -872,6 +872,10 @@ function verifyRule(
 			)
 				failure(ir, `v${index}: comparison of v${b} with unit v${a} against ${c}`);
 			break;
+		case Op.OnlyUnit:
+			if (a !== b && (ir.op[a] !== Op.UnitElement || ir.c[a] !== b))
+				failure(ir, `v${index}: unit of v${a} with that of v${b}`);
+			break;
 		case Op.IsNullish:
 			if (b !== 0 || !inRange(c, 2))
 				failure(ir, `v${index}: test for a missing value with ${b} and ${c}`);

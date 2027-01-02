@@ -262,6 +262,142 @@ results["a unit compares the same after its function was suspended"] = [
 	drain(unitsAcrossYields("")),
 ];
 
+function token(value) {
+	switch (value) {
+		case "\0":
+			return "nul";
+		case "a":
+		case "b":
+			return "letter";
+		case "\u00e9":
+			return "accent";
+		case "ab":
+			return "pair";
+		case "\u2019":
+			return "quote";
+		case "\ud83d":
+			return "high";
+		case "\uffff":
+			return "last";
+		case "":
+			return "empty";
+		case "{":
+			return "{";
+		case "}":
+			return "}";
+		case "0":
+			return "zero";
+		case 0:
+			return "number";
+		case undefined:
+			return "nothing";
+		default:
+			return "other";
+	}
+}
+
+function tokensOf(subject, length = subject.length) {
+	const seen = [];
+	for (let index = 0; index < length; index++) seen.push(token(subject[index]));
+	return seen;
+}
+
+// The same search inlined, on the element itself.
+function braces(subject, length = subject.length) {
+	let depth = 0;
+	let others = 0;
+	for (let index = 0; index < length; index++) {
+		switch (subject[index]) {
+			case "{":
+			case "[":
+			case "(":
+			case "\u201c":
+				depth++;
+				break;
+			case "}":
+			case "]":
+			case ")":
+			case "\u201d":
+				depth--;
+				break;
+			case "\\":
+				index++;
+				break;
+			case "\n":
+				return [depth, others, index];
+			default:
+				others++;
+		}
+	}
+	return [depth, others];
+}
+
+const characters = [
+	"\0",
+	"a",
+	"b",
+	"\u00e9",
+	"ab",
+	"\u2019",
+	"\ud83d",
+	"\ud83d\ude00",
+	"\uffff",
+	"",
+	"{",
+	"}",
+	"0",
+	"c",
+	"\u0161",
+];
+results["a switch over characters takes the case of each string"] = [
+	characters.map(token),
+	// A slice of one unit of a long string, flat and joined.
+	characters.map((unit) => token((unit + "-".repeat(40)).slice(0, unit.length))),
+	characters.map((unit) => token(("-".repeat(40) + unit).slice(40))),
+];
+results["a switch over characters takes no case of another value"] = [
+	0,
+	-0,
+	97,
+	-1,
+	NaN,
+	null,
+	undefined,
+	true,
+	new String("a"),
+	["a"],
+	{ toString: () => "a" },
+	Symbol("a"),
+	97n,
+].map(token);
+results["a switch over elements takes the case of each element"] = [
+	tokensOf("\0ab\u00e9{}0c"),
+	tokensOf("\u2019a\ud83d\ude00\uffff", 7),
+	tokensOf(rope),
+	tokensOf(["a", "ab", "", "{", 0, null, ["a"], "\u2019"], 9),
+	tokensOf(new String("ab{"), 4),
+	tokensOf(7, 2),
+];
+results["a search over elements finds each character"] = [
+	braces("{[(a)]\\}} b"),
+	braces("\u201c{\u201d\u2019\n}"),
+	braces("{" + rope + "(" + rope.slice(3, 20), 60),
+	braces(["{", "{{", "[", 0, undefined, "\u201d", "\\", "}", "\n", "}"]),
+];
+
+function* tokensAcrossYields(subject) {
+	for (let index = 0; index < subject.length; index++) {
+		const unit = subject[index];
+		if (unit === "a") yield 1;
+		if (unit === "b") yield 2;
+		if (unit === "\u2019" || unit === "a") yield unit;
+	}
+}
+results["a character is told apart again after its function was suspended"] = [
+	[...tokensAcrossYields("ab\u2019c")],
+	[...tokensAcrossYields(["a", "ab", "b"])],
+];
+
 console.log(
 	JSON.stringify(results, (_key, value) => (value === undefined ? "undefined" : value)),
 );

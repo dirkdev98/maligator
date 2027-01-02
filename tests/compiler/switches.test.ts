@@ -3,13 +3,13 @@ import { Op } from "../../src/compiler/ir.ts";
 import type { FamilyIr } from "../../src/compiler/ir.ts";
 import { planUse } from "./program.ts";
 
-/** Comparisons of one value with several integers ask once what kind of value it is. */
+/** Comparisons of one value with several literals ask once what kind of value it is. */
 
 const count = ({ op }: FamilyIr, code: number) => op.filter((one) => one === code).length;
 const planned = (source: string) => planUse({ "main.js": source }).ir;
-const switchOf = (cases: ReadonlyArray<number>, on = "x") =>
+const switchOf = (cases: ReadonlyArray<number | string>, on = "x") =>
 	planned(
-		`export function use(x) { switch (${on}) { ${cases.map((one) => `case ${one}: return "${one}!";`).join(" ")} } }`,
+		`export function use(x) { switch (${on}) { ${cases.map((one, at) => `case ${JSON.stringify(one)}: return "${at}!";`).join(" ")} } }`,
 	);
 const upTo = (length: number) => Array.from({ length }, (_, at) => at);
 
@@ -78,5 +78,42 @@ describe("a value compared with several integers", () => {
 		expect(count(ir, Op.CallValue)).toBe(1);
 		expect(count(ir, Op.Lt)).toBe(0);
 		expect(count(ir, Op.StrictEq)).toBe(12);
+	});
+});
+
+describe("a value compared with several characters", () => {
+	const units = (length: number) =>
+		upTo(length).map((at) => String.fromCharCode(0x60 + at));
+
+	test.each([
+		["a value", switchOf(units(4))],
+		["an element", switchOf(units(4), "x[0]")],
+		[
+			"a chain of comparisons",
+			planned('export const use = (x) => x === "a" || x === "\\u2019" || x !== "c";'),
+		],
+		["strings of other lengths next to them", switchOf(["a", "bc", "", "d"])],
+	])("is read once for %s", (_, ir) => {
+		expect(count(ir, Op.OnlyUnit)).toBe(1);
+		expect(count(ir, Op.UnitEq)).toBe(0);
+	});
+
+	test.each([
+		["compared once", 'export const use = (x) => x === "a";'],
+		[
+			"compared on ways that exclude each other",
+			'export const use = (x, y) => (y ? x === "a" : x === "b");',
+		],
+		[
+			"compared with strings of other lengths",
+			'export const use = (x) => x === "" || x === "ab" || x === "abc";',
+		],
+	])("isn't read when it is %s", (_, source) => {
+		expect(count(planned(source), Op.OnlyUnit)).toBe(0);
+	});
+
+	test("is searched for among many", () => {
+		expect(mostComparisons(switchOf(units(64)))).toBeLessThan(12);
+		expect(mostComparisons(switchOf(units(64), "x[0]"))).toBeLessThan(12);
 	});
 });

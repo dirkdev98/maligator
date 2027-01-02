@@ -614,7 +614,10 @@ export function reuseAvailableValues(rewriting: Rewriting): ReadonlyArray<number
 	const compute = (index: number, block: number) => {
 		const op = graph.op[index]!;
 		let a = keyOf(graph.a[index]!);
-		let b = isBinary(op) || op === Op.CodeUnit ? keyOf(graph.b[index]!) : 0;
+		let b =
+			isBinary(op) || op === Op.CodeUnit || op === Op.OnlyUnit
+				? keyOf(graph.b[index]!)
+				: 0;
 		if (op === Op.TypeofIs || op === Op.IsNullish || op === Op.Int32Of)
 			b = graph.b[index]! * 2 + graph.c[index]!;
 		// Each conversion does something else with a BigInt.

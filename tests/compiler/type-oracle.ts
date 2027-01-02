@@ -73,9 +73,15 @@ function outcomes(
 					? [literalOf(operand === a ? b : a), NO_INT32]
 					: [NO_INT32],
 			);
+		// A string is any one unit or none, and other values are none.
+		if (op === Op.OnlyUnit)
+			return given(ir.a[operand]!).flatMap((of) =>
+				typeof of === "string" ? [literalOf(operand === a ? b : a), -1] : [-1],
+			);
 		// Which literal of its kind it is only counts beside these two.
 		if (op === Op.String && asksTypeof) return [ir.names[ir.a[operand]!]];
-		if (op === Op.Number && asks(Op.Int32Of)) return [literalOf(operand)];
+		if (op === Op.Number && (asks(Op.Int32Of) || asks(Op.OnlyUnit)))
+			return [literalOf(operand)];
 		const kind = LITERALS.get(op);
 		return SAMPLES.filter(([other]) => kind === undefined || other === kind).map(
 			([, operand]) => operand,
@@ -142,7 +148,8 @@ export function kindsByPlace(
 		const tested = new Set([test]);
 		forEachValueOperand(ir, test, (value) => {
 			tested.add(value);
-			if (ir.op[value] === Op.TypeOf || ir.op[value] === Op.Int32Of)
+			const op = ir.op[value];
+			if (op === Op.TypeOf || op === Op.Int32Of || op === Op.OnlyUnit)
 				tested.add(ir.a[value]!);
 		});
 		for (const [block, isTruthy] of [

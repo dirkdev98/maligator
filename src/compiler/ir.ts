@@ -562,6 +562,12 @@ export const Op = {
 	 * no code, so a guard before a loop can ask for what the loop reads.
 	 */
 	ProvenRead: 124,
+	/**
+	 * a: a value, b: the `CodeUnit` of `a` when that is a `UnitElement`, and otherwise `a` again.
+	 * The code unit of a string that has just one, and -1 for any other value. Comparing it is
+	 * comparing the value with a string of one unit.
+	 */
+	OnlyUnit: 125,
 } as const;
 
 /** The turns of a loop between two polls where a `NextPoll` counts them: some microseconds. */
@@ -705,7 +711,7 @@ export const Receiver = {
 } as const;
 
 /** The highest operation code. */
-export const LAST_OP = Op.ProvenRead;
+export const LAST_OP = Op.OnlyUnit;
 
 export const Suspension = {
 	await: 0,
@@ -1204,6 +1210,7 @@ export const TRAITS = (() => {
 		Op.TypeofIs,
 		Op.ModuleInitialize,
 		Op.Int32Of,
+		Op.OnlyUnit,
 		Op.IsView,
 		Op.IsCursor,
 		Op.ViewBase,
@@ -1658,7 +1665,7 @@ export const OPERAND_SHAPE = (() => {
 	shape[Op.SetGlobal] = C;
 	shape[Op.SetNamed] = shape[Op.SetNamedSloppy] = A | C;
 	shape[Op.GetElement] = shape[Op.PresentElement] = shape[Op.CodeUnit] = A | B;
-	shape[Op.UnitEq] = shape[Op.UnitNe] = A | B;
+	shape[Op.UnitEq] = shape[Op.UnitNe] = shape[Op.OnlyUnit] = A | B;
 	shape[Op.UnitElement] = A | B | C;
 	shape[Op.LengthRead] = shape[Op.AccessorRead] = shape[Op.KeptRead] = A | C;
 	shape[Op.PropertyKey] = A | B;
