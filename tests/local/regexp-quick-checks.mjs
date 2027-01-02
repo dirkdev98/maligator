@@ -68,6 +68,53 @@ const quoted = [
 	'"caf\u00e9 \\\u00e9"',
 ];
 
+// Calls that can settle on the units where a match could begin, each on a RegExp that has
+// seen text before.
+const startCalls = {
+	exec: (re, subject) => re.exec(subject),
+	test: (re, subject) => re.test(subject),
+	match: (re, subject) => subject.match(re),
+	capture: (re, subject) => {
+		const match = subject.match(re);
+		return match ? match[1] : "none";
+	},
+	replace: (re, subject) => subject.replace(re, "<$&>"),
+	"replace by a function": (re, subject) =>
+		subject.replace(re, (text, ...rest) => `<${text}|${rest.length}>`),
+	search: (re, subject) => subject.search(re),
+	split: (re, subject) => subject.split(re),
+};
+const gap = "-".repeat(20);
+const startSubjects = [
+	"",
+	"q",
+	"-",
+	"-q",
+	"q-q",
+	"--Q-q1",
+	`${gap}q1`,
+	`${gap}-`,
+	`${gap.slice(5)}q`,
+	`-${gap}q1`.slice(1),
+	`${gap}q`.concat(`1${gap}q`),
+	`${gap}\u0101q1`,
+	"\u00e9q",
+];
+const startsOf = (source, flags) => {
+	const re = new RegExp(source, flags);
+	re.test("seen");
+	return Object.entries(startCalls).flatMap(([name, call]) =>
+		startSubjects.flatMap((subject) =>
+			[0, 1, 20, 90].map((lastIndex) => {
+				/(s)een/.exec("seen");
+				re.lastIndex = lastIndex;
+				const result = call(re, subject);
+				return [name, result, result?.index, re.lastIndex, RegExp.lastMatch, RegExp.$1];
+			}),
+		),
+	);
+};
+
 const letters = "abcdefghijklmnopqrst";
 // More alternatives than one dispatch table holds; the last two share their first letter.
 const manyAlternatives = [...letters.slice(0, 18)].map((c) => `${c}(${c})1`);
@@ -385,6 +432,25 @@ const results = {
 		run(/\d*/g, "ab12", 2),
 		run(/[^]{3}/, "ab"),
 	],
+
+	...Object.fromEntries(
+		[
+			["q(\\d?)", "a unit"],
+			["(?<name>q)\\d", "a named group"],
+			["(q|\\x2d)$", "units that both start one"],
+			["(?<=\\x2d)(q)", "a unit behind another"],
+			["\\b(q)", "a word"],
+			["(q)?$", "a unit or the end"],
+			["(^q|1)", "the start or a unit"],
+			["^(q|Q1)$", "one of two words"],
+			["(Q|k)", "a letter in either case", "i"],
+			["^(q|se)$", "a whole word in either case", "i"],
+			["([^\\x2d])", "all units but one"],
+		].map(([source, name, more = ""]) => [
+			`${name} tells where a match begins`,
+			["", "g", "y", "gy"].map((flags) => startsOf(source, flags + more)),
+		]),
+	),
 
 	"named groups in a lookbehind": run(
 		/(?<=(?<first>\w)(?<second>\w))-(?<third>\w)/g,

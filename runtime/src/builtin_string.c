@@ -5087,11 +5087,9 @@ static MalValue mal_string_leaf_pattern(
     MalVm *vm, MalValue receiver, const MalValue *args, i32 count, MalRegExpStringMethod method
 ) {
     if (count < 1 || !mal_value_is_string(receiver)) return MAL_VALUE_EMPTY;
-    MalValue operand = count > 1 ? args[1] : MAL_VALUE_UNDEFINED;
-    if ((method == MAL_REGEXP_STRING_REPLACE || method == MAL_REGEXP_STRING_REPLACE_ALL) &&
-        !mal_value_is_string(operand)) return MAL_VALUE_EMPTY;
     if (!mal_value_is_regexp_object(args[0])) return MAL_VALUE_EMPTY;
-    return mal_regexp_require_engine()->string_method(vm, method, receiver, args[0], operand);
+    return mal_regexp_require_engine()->string_method(
+        vm, method, receiver, args[0], count > 1 ? args[1] : MAL_VALUE_UNDEFINED);
 }
 
 // Each method's leaf, and what a call of an unknown function enters for it.

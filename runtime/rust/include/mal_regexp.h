@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 /* Bump with regexp.rs when the ownership or execution contract changes. */
-#define MAL_REGEXP_ABI_VERSION 20u
+#define MAL_REGEXP_ABI_VERSION 21u
 
 /* Returns the ABI version compiled into the linked archive. */
 uint32_t mal_regexp_abi_version(void);
@@ -93,13 +93,17 @@ int32_t mal_regexp_exec_latin1(void *handle, const uint8_t *subject, size_t subj
                                int32_t *caps_out, int32_t caps_cap,
                                uint32_t *execution_flags_out);
 
-/* What a handle points at. When it `tells`, every match starts where the text does, and no
- * Latin-1 text that begins with a byte outside the set has one. A handle learns this when it
- * first sees such a text. */
+/* What a handle points at: the bytes that a match in Latin-1 text can begin with, and where a
+ * search has to look for one. A handle learns this when it first sees such a text. */
 typedef struct MalRegExpFirstBytes {
-    bool tells;
+    uint8_t place;
     uint64_t set[4];
 } MalRegExpFirstBytes;
+
+/* Only where the search starts, where a match can be at the end of the text as well. */
+#define MAL_REGEXP_STARTS_FIRST 1u
+/* From there on, but not at the end of the text. */
+#define MAL_REGEXP_STARTS_ANYWHERE 2u
 
 /* The caller must run the general entry on this subject and start position. */
 #define MAL_REGEXP_EXEC_NO_FAST_PLAN (-2)

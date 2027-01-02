@@ -334,9 +334,8 @@ static inline __attribute__((always_inline)) bool regexp_canonical_instance(
 ) {
     if (!mal_value_is_regexp_object(value) || !mal_vm_watched_methods_intact(vm)) return false;
     MalRegExpObject *re = mal_value_to_regexp_object(value);
-    const MalObject *object = &re->object;
-    if (object->storage_kind != MAL_OBJECT_EMBEDDED || !object->extensible ||
-        mal_object_shape(object) != vm->regexp_instance_shape ||
+    assert(re->object.storage_kind == MAL_OBJECT_EMBEDDED);
+    if (mal_object_shape(&re->object) != vm->regexp_instance_shape ||
         re->object_storage.overflow != nullptr ||
         re->object_storage.prototype !=
             mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_REGEXP_PROTOTYPE])) {
@@ -1249,15 +1248,15 @@ static __attribute__((noinline)) int32_t regexp_matcher_exec_other(
 }
 
 // Runs the object's matcher from `start`, at most the subject's length: the group count with
-// the captures in `caps`, 0 without a match, or -1 with a pending throw. Inlined
+// the captures in `caps`, 0 without a match, or -1 with a pending throw. `units` are those of
+// `mal_string_contiguous_latin1`. Inlined
 // because a whole match can cost less than another call frame. The fast entry takes
 // neither the subject's identity nor scratch accounting.
-static inline __attribute__((always_inline)) int32_t regexp_matcher_exec(
-    MalVm *vm, MalRegExpObject *re, MalString *s, usize start, int32_t *caps, int32_t caps_cap
+static inline __attribute__((always_inline)) int32_t regexp_matcher_exec_in(
+    MalVm *vm, MalRegExpObject *re, MalString *s, const u8 *units, usize start, int32_t *caps, int32_t caps_cap
 ) {
     assert(caps_cap >= MAL_REGEXP_FAST_CAPTURE_SLOTS && start <= mal_string_length(s));
     void *matcher = re->matcher;
-    const u8 *units = mal_string_contiguous_latin1(s);
     if (__builtin_expect(matcher == nullptr || units == nullptr, 0)) {
         return regexp_matcher_exec_other(vm, re, s, start, caps, caps_cap);
     }
@@ -1269,6 +1268,12 @@ static inline __attribute__((always_inline)) int32_t regexp_matcher_exec(
     MAL_PERF_COUNT(regexp_latin1_exec_calls);
     MAL_PERF_COUNT(regexp_fast_exec_calls);
     return ngroups;
+}
+
+static inline __attribute__((always_inline)) int32_t regexp_matcher_exec(
+    MalVm *vm, MalRegExpObject *re, MalString *s, usize start, int32_t *caps, int32_t caps_cap
+) {
+    return regexp_matcher_exec_in(vm, re, s, mal_string_contiguous_latin1(s), start, caps, caps_cap);
 }
 
 static inline void regexp_capture_values(
@@ -1503,48 +1508,71 @@ static inline bool regexp_moves_last_index(const MalRegExpObject *re) {
 // with a pending throw. The legacy statics of a match with more groups than `*captures` holds
 // are left to regexp_builtin_exec_result, which reads the others.
 static inline __attribute__((always_inline)) i32 regexp_plain_run(
-    MalVm *vm, MalRegExpObject *re, MalString *s, const i32 **captures, bool moves
+    MalVm *vm, MalRegExpObject *re, MalString *s, const u8 *units, usize start, const i32 **captures, bool moves
 ) {
     RegexpLegacyState *state = regexp_legacy_state(vm);
     i32 *caps = regexp_match_scratch(state);
     *captures = caps;
-    usize start = 0;
-    // One index takes the place of another in the slot, which is nothing to the collector.
-    if (moves) {
-        start = (usize) mal_value_to_i32(*regexp_last_index_slot(re));
-        if (start > mal_string_length(s)) {
-            *regexp_last_index_slot(re) = mal_value_from_i32(0);
-            return 0;
-        }
-    }
-    i32 ngroups = regexp_matcher_exec(vm, re, s, start, caps, MAL_REGEXP_FAST_CAPTURE_SLOTS);
+    i32 ngroups = regexp_matcher_exec_in(vm, re, s, units, start, caps, MAL_REGEXP_FAST_CAPTURE_SLOTS);
     if (ngroups < 0) return ngroups;
-    // The engine anchors a sticky search itself.
+    // The engine anchors a sticky search itself. One index takes the place of another in the
+    // slot, which is nothing to the collector.
     if (moves) *regexp_last_index_slot(re) = mal_value_from_i32(ngroups == 0 ? 0 : caps[1]);
     if (ngroups != 0 && ngroups <= MAL_REGEXP_FAST_CAPTURE_SLOTS / 2) regexp_legacy_publish(state, s, ngroups);
     return ngroups;
 }
 
-// Whether the first unit settles that there is no match. Patterns that only match at the start
-// are often asked about text that begins otherwise, and then no frame or call is needed.
-static inline bool regexp_start_rejects(const MalRegExpObject *re, const MalString *s) {
+// The matcher looks at more units at once than a loop here does, but has to be called.
+enum { REGEXP_LEADING_UNITS = 16 };
+
+// Whether the units from `*start` on settle that there is no match, as they do for most texts
+// that a program only asks about, without a frame or a call. Otherwise `*start` moves to the
+// first place where one can begin, as far as this looked, for the search to go on from.
+static inline __attribute__((always_inline)) bool regexp_lacks_start(
+    const MalRegExpObject *re, const MalString *s, const u8 *units, usize *start
+) {
+    usize at = *start, length = mal_string_length(s);
+    if (at > length) return true;
     const MalRegExpFirstBytes *first = re->matcher;
-    if (first == nullptr || !first->tells) return false;
-    const u8 *units = mal_string_contiguous_latin1(s);
-    if (units == nullptr || (first->set[units[0] >> 6] >> (units[0] & 63) & 1) != 0) return false;
+    // An empty text has no units, and only the end to start at.
+    if (first == nullptr || (units == nullptr && length != 0) || first->place == 0) return false;
+    if (first->place == MAL_REGEXP_STARTS_FIRST) {
+        if (at == length || (first->set[units[at] >> 6] >> (units[at] & 63) & 1) != 0) return false;
+    } else {
+        usize end = length - at > REGEXP_LEADING_UNITS ? at + REGEXP_LEADING_UNITS : length;
+        for (; at < end; at++) {
+            if ((first->set[units[at] >> 6] >> (units[at] & 63) & 1) == 0) continue;
+            *start = at;
+            return false;
+        }
+        if (at < length) {
+            *start = at;
+            return false;
+        }
+    }
     MAL_PERF_COUNT(regexp_exec_calls);
     MAL_PERF_COUNT(regexp_latin1_exec_calls);
     MAL_PERF_COUNT(regexp_fast_exec_calls);
     return true;
 }
 
+// Where a search with a plain `lastIndex` starts, which can be past the text.
+static inline usize regexp_plain_start(const MalRegExpObject *re) {
+    return regexp_moves_last_index(re) ? (usize) mal_value_to_i32(*regexp_last_index_slot(re)) : 0;
+}
+
+// What such a search leaves when it finds nothing.
+static inline void regexp_plain_miss(const MalRegExpObject *re) {
+    if (regexp_moves_last_index(re)) *regexp_last_index_slot(re) = mal_value_from_i32(0);
+}
+
 // Compiled code can enter each of these for a call of its own. A match that leaves `lastIndex`
 // alone keeps less over the search.
 static inline __attribute__((always_inline)) MalValue regexp_plain_exec_as(
-    MalVm *vm, MalRegExpObject *re, MalString *s, bool moves
+    MalVm *vm, MalRegExpObject *re, MalString *s, const u8 *units, usize start, bool moves
 ) {
     const i32 *caps;
-    i32 ngroups = regexp_plain_run(vm, re, s, &caps, moves);
+    i32 ngroups = regexp_plain_run(vm, re, s, units, start, &caps, moves);
     if (ngroups == 0) return mal_value_new_null();
     if (ngroups < 0) MAL_COMPILED_RETURN(vm, mal_value_new_undefined());
     MAL_COMPILED_RETURN(vm, ngroups <= MAL_REGEXP_FAST_CAPTURE_SLOTS / 2
@@ -1552,40 +1580,60 @@ static inline __attribute__((always_inline)) MalValue regexp_plain_exec_as(
         : regexp_builtin_exec_result(vm, re, s, REGEXP_BUILTIN_EXEC_RESULT, caps, ngroups, nullptr));
 }
 
-static __attribute__((noinline)) MalValue regexp_plain_exec_moving(MalVm *vm, MalRegExpObject *re, MalString *s) {
-    return regexp_plain_exec_as(vm, re, s, true);
+static __attribute__((noinline)) MalValue regexp_plain_exec_moving(
+    MalVm *vm, MalRegExpObject *re, MalString *s, const u8 *units, usize start
+) {
+    return regexp_plain_exec_as(vm, re, s, units, start, true);
 }
 
-static __attribute__((noinline)) MalValue regexp_plain_exec_from_start(MalVm *vm, MalRegExpObject *re, MalString *s) {
-    return regexp_plain_exec_as(vm, re, s, false);
+static __attribute__((noinline)) MalValue regexp_plain_exec_staying(
+    MalVm *vm, MalRegExpObject *re, MalString *s, const u8 *units, usize start
+) {
+    return regexp_plain_exec_as(vm, re, s, units, start, false);
 }
 
 static inline MalValue regexp_plain_exec(MalVm *vm, MalRegExpObject *re, MalString *s) {
-    if (regexp_moves_last_index(re)) return regexp_plain_exec_moving(vm, re, s);
-    return regexp_start_rejects(re, s) ? mal_value_new_null() : regexp_plain_exec_from_start(vm, re, s);
+    const u8 *units = mal_string_contiguous_latin1(s);
+    usize start = regexp_plain_start(re);
+    if (regexp_lacks_start(re, s, units, &start)) {
+        regexp_plain_miss(re);
+        return mal_value_new_null();
+    }
+    return regexp_moves_last_index(re) ? regexp_plain_exec_moving(vm, re, s, units, start)
+        : regexp_plain_exec_staying(vm, re, s, units, start);
 }
 
 static inline __attribute__((always_inline)) MalValue regexp_plain_test_as(
-    MalVm *vm, MalRegExpObject *re, MalString *s, bool moves
+    MalVm *vm, MalRegExpObject *re, MalString *s, const u8 *units, usize start, bool moves
 ) {
     const i32 *caps;
-    i32 ngroups = regexp_plain_run(vm, re, s, &caps, moves);
+    i32 ngroups = regexp_plain_run(vm, re, s, units, start, &caps, moves);
     if (ngroups >= 0 && ngroups <= MAL_REGEXP_FAST_CAPTURE_SLOTS / 2) return mal_value_new_boolean(ngroups != 0);
     MAL_COMPILED_RETURN(vm, ngroups < 0 ? mal_value_new_undefined()
         : regexp_builtin_exec_result(vm, re, s, REGEXP_BUILTIN_EXEC_MATCH_ONLY, caps, ngroups, nullptr));
 }
 
-static __attribute__((noinline)) MalValue regexp_plain_test_moving(MalVm *vm, MalRegExpObject *re, MalString *s) {
-    return regexp_plain_test_as(vm, re, s, true);
+static __attribute__((noinline)) MalValue regexp_plain_test_moving(
+    MalVm *vm, MalRegExpObject *re, MalString *s, const u8 *units, usize start
+) {
+    return regexp_plain_test_as(vm, re, s, units, start, true);
 }
 
-static __attribute__((noinline)) MalValue regexp_plain_test_from_start(MalVm *vm, MalRegExpObject *re, MalString *s) {
-    return regexp_plain_test_as(vm, re, s, false);
+static __attribute__((noinline)) MalValue regexp_plain_test_staying(
+    MalVm *vm, MalRegExpObject *re, MalString *s, const u8 *units, usize start
+) {
+    return regexp_plain_test_as(vm, re, s, units, start, false);
 }
 
 static inline MalValue regexp_plain_test(MalVm *vm, MalRegExpObject *re, MalString *s) {
-    if (regexp_moves_last_index(re)) return regexp_plain_test_moving(vm, re, s);
-    return regexp_start_rejects(re, s) ? MAL_VALUE_FALSE : regexp_plain_test_from_start(vm, re, s);
+    const u8 *units = mal_string_contiguous_latin1(s);
+    usize start = regexp_plain_start(re);
+    if (regexp_lacks_start(re, s, units, &start)) {
+        regexp_plain_miss(re);
+        return MAL_VALUE_FALSE;
+    }
+    return regexp_moves_last_index(re) ? regexp_plain_test_moving(vm, re, s, units, start)
+        : regexp_plain_test_staying(vm, re, s, units, start);
 }
 
 // RegExpExec(R, S): use a user-defined `exec` if callable; else RegExpBuiltinExec.
@@ -1843,19 +1891,46 @@ static inline bool regexp_is_own_builtin(
         ;
 }
 
-MalValue mal_regexp_exec_call(
+// The exec and test that compiled code calls are kept, which settles the next call of the same
+// one. Nothing else keeps them alive, but while the watched methods are intact the prototype does.
+static inline bool regexp_is_known_method(MalVm *vm, MalValue callee, MalValue known) {
+    return __builtin_expect(callee == known && mal_vm_watched_methods_intact(vm), 1);
+}
+
+static inline bool regexp_know_method(
+    MalVm *vm, MalValue callee, MalNativeFunctionCallback callback, MalValue *known
+) {
+    if (!regexp_is_own_builtin(vm, callee, callback)) return false;
+    if (!MAL_REALMS && mal_vm_watched_methods_intact(vm)) *known = callee;
+    return true;
+}
+
+static inline __attribute__((always_inline)) MalValue regexp_known_exec_call(
     MalVm *vm, MalValue callee, MalValue receiver, MalValue argument, MalRegExpOtherCall other
 ) {
-    i64 last_index;
-    if (!regexp_is_own_builtin(vm, callee, regexp_proto_exec) || !mal_value_is_string(argument) ||
-        !regexp_plain_last_index(vm, receiver, &last_index) ||
-        mal_value_to_regexp_object(receiver)->object.storage_kind != MAL_OBJECT_EMBEDDED ||
-        mal_object_prototype(&mal_value_to_regexp_object(receiver)->object) !=
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_REGEXP_PROTOTYPE])) {
+    // The object's own `lastIndex` is all that the built-in asks for, whatever it inherits.
+    if (!mal_value_is_string(argument) || !mal_value_is_regexp_object(receiver) ||
+        mal_object_shape(&mal_value_to_regexp_object(receiver)->object) != vm->regexp_instance_shape ||
+        !regexp_last_index_is_plain(mal_value_to_regexp_object(receiver))) {
         return other(vm, callee, receiver, argument);
     }
     // Neither the conversions nor the match can then run JavaScript or reach a safepoint.
     return regexp_plain_exec(vm, mal_value_to_regexp_object(receiver), mal_value_to_string(argument));
+}
+
+static __attribute__((noinline)) MalValue regexp_first_exec_call(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue argument, MalRegExpOtherCall other
+) {
+    return regexp_know_method(vm, callee, regexp_proto_exec, &vm->regexp_exec_method)
+        ? regexp_known_exec_call(vm, callee, receiver, argument, other) : other(vm, callee, receiver, argument);
+}
+
+MalValue mal_regexp_exec_call(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue argument, MalRegExpOtherCall other
+) {
+    return regexp_is_known_method(vm, callee, vm->regexp_exec_method)
+        ? regexp_known_exec_call(vm, callee, receiver, argument, other)
+        : regexp_first_exec_call(vm, callee, receiver, argument, other);
 }
 
 static MalValue regexp_proto_test(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -1881,15 +1956,30 @@ static MalValue regexp_proto_test(MalVm *vm, MalValue this_value, const MalValue
     return mal_value_new_boolean(!mal_value_is_null(match));
 }
 
-MalValue mal_regexp_test_call(
+static inline __attribute__((always_inline)) MalValue regexp_known_test_call(
     MalVm *vm, MalValue callee, MalValue receiver, MalValue argument, MalRegExpOtherCall other
 ) {
     MalRegExpObject *canonical;
-    if (!regexp_is_own_builtin(vm, callee, regexp_proto_test) || !mal_value_is_string(argument) ||
-        !regexp_canonical_instance(vm, receiver, &canonical) || !regexp_last_index_is_plain(canonical)) {
+    if (!mal_value_is_string(argument) || !regexp_canonical_instance(vm, receiver, &canonical) ||
+        !regexp_last_index_is_plain(canonical)) {
         return other(vm, callee, receiver, argument);
     }
     return regexp_plain_test(vm, canonical, mal_value_to_string(argument));
+}
+
+static __attribute__((noinline)) MalValue regexp_first_test_call(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue argument, MalRegExpOtherCall other
+) {
+    return regexp_know_method(vm, callee, regexp_proto_test, &vm->regexp_test_method)
+        ? regexp_known_test_call(vm, callee, receiver, argument, other) : other(vm, callee, receiver, argument);
+}
+
+MalValue mal_regexp_test_call(
+    MalVm *vm, MalValue callee, MalValue receiver, MalValue argument, MalRegExpOtherCall other
+) {
+    return regexp_is_known_method(vm, callee, vm->regexp_test_method)
+        ? regexp_known_test_call(vm, callee, receiver, argument, other)
+        : regexp_first_test_call(vm, callee, receiver, argument, other);
 }
 
 static MAL_COMPILED_CALL MalValue regexp_direct_test(MAL_NATIVE_DIRECT_PARAMETERS) {
@@ -2202,12 +2292,15 @@ static bool regexp_get_length_prop(MalVm *vm, MalValue obj, const byte *name, i6
 
 // @@search of a canonical instance, whose `lastIndex` holds a Number: that is set to zero for
 // the search and back after it without property operations, unless the search throws.
-static MalValue regexp_canonical_search(MalVm *vm, MalRegExpObject *re, MalString *s) {
+static __attribute__((noinline)) MalValue regexp_canonical_search(MalVm *vm, MalRegExpObject *re, MalString *s) {
+    const u8 *units = mal_string_contiguous_latin1(s);
+    usize start = 0;
+    if (regexp_lacks_start(re, s, units, &start)) return mal_value_from_i32(-1);
     // A Number takes the place of another one, which is nothing to the collector.
     MalValue previous = *regexp_last_index_slot(re);
     *regexp_last_index_slot(re) = mal_value_from_i32(0);
     const i32 *caps;
-    i32 groups = regexp_plain_run(vm, re, s, &caps, regexp_moves_last_index(re));
+    i32 groups = regexp_plain_run(vm, re, s, units, start, &caps, regexp_moves_last_index(re));
     if (groups > MAL_REGEXP_FAST_CAPTURE_SLOTS / 2) {
         regexp_builtin_exec_result(vm, re, s, REGEXP_BUILTIN_EXEC_MATCH_ONLY, caps, groups, nullptr);
     }
@@ -2301,6 +2394,12 @@ done:
 // RegExp.prototype[@@match]
 // ---------------------------------------------------------------------------
 
+// Of a canonical instance. Only an object in the slot is of interest to the collector.
+static inline void regexp_reset_last_index(MalRegExpObject *re) {
+    if (mal_value_is_int32(*regexp_last_index_slot(re))) *regexp_last_index_slot(re) = mal_value_from_i32(0);
+    else mal_object_field_store_shaped(&re->object, 0, mal_value_from_i32(0));
+}
+
 // No user code observes intermediate matches in canonical collection. Keep the
 // subject borrowed across a batch and copy captures straight into their final rows.
 // Returns 0 when the matcher can't tell about the next batch, for the general loop to go on
@@ -2387,9 +2486,9 @@ static void regexp_remember_collection(
 // The canonical loop never returns to JavaScript, so only its final state is
 // observable: lastIndex is zero and the legacy statics describe the last match.
 static bool regexp_canonical_collect_global(
-    MalVm *vm, MalRegExpObject *re, MalValue rx, MalString *s, RegexpMatchOffsets *offsets
+    MalVm *vm, MalRegExpObject *re, MalString *s, RegexpMatchOffsets *offsets
 ) {
-    if (!regexp_set_last_index(vm, rx, 0)) return false;
+    regexp_reset_last_index(re);
     MalStringSegment pattern, subject;
     bool cacheable = re->source->length <= REGEXP_COLLECTION_PATTERN &&
         s->length <= REGEXP_COLLECTION_SUBJECT &&
@@ -2453,24 +2552,23 @@ static bool regexp_canonical_collect_global(
 
 // The matches @@replace substitutes: every match of a global instance, else at most one.
 static bool regexp_canonical_collect(
-    MalVm *vm, MalRegExpObject *re, MalValue rx, MalString *s, RegexpMatchOffsets *offsets
+    MalVm *vm, MalRegExpObject *re, MalString *s, RegexpMatchOffsets *offsets
 ) {
     if ((re->flag_bits & MAL_REGEXP_JS_GLOBAL) != 0) {
-        return regexp_canonical_collect_global(vm, re, rx, s, offsets);
+        return regexp_canonical_collect_global(vm, re, s, offsets);
     }
-    regexp_builtin_exec(vm, re, rx, s, REGEXP_BUILTIN_EXEC_OFFSETS, false, offsets);
+    regexp_builtin_exec(
+        vm, re, mal_value_from_regexp_object(re), s, REGEXP_BUILTIN_EXEC_OFFSETS, false, offsets);
     return !regexp_threw(vm);
 }
 
 // The global loop of @@match for a canonical instance: its flags getter and exec are
 // the built-ins, so match ranges replace the result arrays the loop would only index.
-static MalValue regexp_canonical_match_global(
-    MalVm *vm, MalRegExpObject *re, MalValue rx, MalString *s
-) {
+static MalValue regexp_canonical_match_global(MalVm *vm, MalRegExpObject *re, MalString *s) {
     RegexpMatchOffsets offsets;
     regexp_match_offsets_init(&offsets);
     MalValue ret = mal_value_new_undefined();
-    if (!regexp_canonical_collect_global(vm, re, rx, s, &offsets)) goto done;
+    if (!regexp_canonical_collect_global(vm, re, s, &offsets)) goto done;
     if (offsets.count == 0) {
         ret = mal_value_new_null();
         goto done;
@@ -2564,7 +2662,7 @@ static MalValue regexp_proto_match(MalVm *vm, MalValue this_value, const MalValu
     MalRegExpObject *canonical;
     if (regexp_canonical_instance(vm, this_value, &canonical)) {
         if ((canonical->flag_bits & MAL_REGEXP_JS_GLOBAL) != 0) {
-            return regexp_canonical_match_global(vm, canonical, this_value, s);
+            return regexp_canonical_match_global(vm, canonical, s);
         }
         return regexp_builtin_exec(
             vm, canonical, this_value, s, REGEXP_BUILTIN_EXEC_RESULT, false, nullptr);
@@ -2807,44 +2905,66 @@ done:
     return ret;
 }
 
-static MalValue regexp_canonical_replace(
-    MalVm *vm, MalRegExpObject *re, MalValue rx, MalString *s, MalString *replacement
+// The result of no matches would hold exactly the subject's code units.
+static inline MalValue regexp_replace_collected(
+    MalVm *vm, MalRegExpObject *re, MalString *s, MalString *replacement, RegexpMatchOffsets *offsets
 ) {
+    MalValue ret = regexp_threw(vm) ? mal_value_new_undefined()
+        : offsets->count == 0 ? mal_value_from_string(s)
+        : regexp_replace_matches(vm, re, s, replacement,
+            &(RegexpMatches) {.pairs = offsets->pairs, .count = offsets->count, .groups = offsets->groups});
+    regexp_match_offsets_dispose(offsets);
+    return ret;
+}
+
+// For a RegExp that isn't global, of which `lastIndex` is plain.
+static __attribute__((noinline)) MalValue regexp_plain_replace(
+    MalVm *vm, MalRegExpObject *re, MalString *s, MalString *replacement
+) {
+    const u8 *units = mal_string_contiguous_latin1(s);
+    usize start = regexp_plain_start(re);
+    if (regexp_lacks_start(re, s, units, &start)) {
+        regexp_plain_miss(re);
+        return mal_value_from_string(s);
+    }
+    const i32 *caps;
+    i32 groups = regexp_plain_run(vm, re, s, units, start, &caps, regexp_moves_last_index(re));
+    if (groups <= 0) return groups < 0 ? mal_value_new_undefined() : mal_value_from_string(s);
+    if (groups <= MAL_REGEXP_FAST_CAPTURE_SLOTS / 2) {
+        // No other match can run before these pairs have been used.
+        return regexp_replace_matches(vm, re, s, replacement,
+            &(RegexpMatches) {.pairs = caps, .count = 2 * (usize) groups, .groups = groups});
+    }
+    // The match already advanced lastIndex. Take the remaining captures from the engine.
     RegexpMatchOffsets offsets;
     regexp_match_offsets_init(&offsets);
-    if ((re->flag_bits & MAL_REGEXP_JS_GLOBAL) == 0 && regexp_last_index_is_plain(re)) {
-        const i32 *caps;
-        i32 groups = regexp_plain_run(vm, re, s, &caps, regexp_moves_last_index(re));
-        if (groups <= 0) return groups < 0 ? mal_value_new_undefined() : mal_value_from_string(s);
-        if (groups <= MAL_REGEXP_FAST_CAPTURE_SLOTS / 2) {
-            // No other match can run before these pairs have been used.
-            return regexp_replace_matches(vm, re, s, replacement,
-                &(RegexpMatches) {.pairs = caps, .count = 2 * (usize) groups, .groups = groups});
-        }
-        // The match already advanced lastIndex. Take the remaining captures from the engine.
-        regexp_builtin_exec_result(vm, re, s, REGEXP_BUILTIN_EXEC_OFFSETS, caps, groups, &offsets);
-    } else if (!regexp_canonical_collect(vm, re, rx, s, &offsets)) {
+    regexp_builtin_exec_result(vm, re, s, REGEXP_BUILTIN_EXEC_OFFSETS, caps, groups, &offsets);
+    return regexp_replace_collected(vm, re, s, replacement, &offsets);
+}
+
+static __attribute__((noinline)) MalValue regexp_canonical_replace(
+    MalVm *vm, MalRegExpObject *re, MalString *s, MalString *replacement
+) {
+    if ((re->flag_bits & MAL_REGEXP_JS_GLOBAL) == 0 && regexp_last_index_is_plain(re))
+        return regexp_plain_replace(vm, re, s, replacement);
+    RegexpMatchOffsets offsets;
+    regexp_match_offsets_init(&offsets);
+    if (!regexp_canonical_collect(vm, re, s, &offsets)) {
         regexp_match_offsets_dispose(&offsets);
         return mal_value_new_undefined();
     }
-    // The result of no matches would hold exactly the subject's code units.
-    MalValue ret = regexp_threw(vm) ? mal_value_new_undefined()
-        : offsets.count == 0 ? mal_value_from_string(s)
-        : regexp_replace_matches(vm, re, s, replacement,
-            &(RegexpMatches) {.pairs = offsets.pairs, .count = offsets.count, .groups = offsets.groups});
-    regexp_match_offsets_dispose(&offsets);
-    return ret;
+    return regexp_replace_collected(vm, re, s, replacement, &offsets);
 }
 
 // A canonical instance's result arrays are never observable, so the replacer receives
 // substrings of the collected ranges. Every match is still collected before the first
 // call, as the specification orders it. Named groups stay on the general path.
 static MalValue regexp_canonical_replace_function(
-    MalVm *vm, MalRegExpObject *re, MalValue rx, MalString *s, MalValue replacer
+    MalVm *vm, MalRegExpObject *re, MalString *s, MalValue replacer
 ) {
     RegexpMatchOffsets offsets;
     regexp_match_offsets_init(&offsets);
-    if (!regexp_canonical_collect(vm, re, rx, s, &offsets)) {
+    if (!regexp_canonical_collect(vm, re, s, &offsets)) {
         regexp_match_offsets_dispose(&offsets);
         return mal_value_new_undefined();
     }
@@ -2963,13 +3083,13 @@ static MalValue regexp_proto_replace(MalVm *vm, MalValue this_value, const MalVa
     MalRegExpObject *canonical;
     if (regexp_canonical_instance(vm, this_value, &canonical)) {
         if (!functional) {
-            return regexp_canonical_replace(vm, canonical, this_value, s, replace_string);
+            return regexp_canonical_replace(vm, canonical, s, replace_string);
         }
         const MalRegExpGroupLayout *layout =
             regexp_matcher(vm, canonical) == nullptr ? nullptr : regexp_group_layout(vm, canonical);
         if (layout == nullptr) return mal_value_new_undefined();
         if (layout->count == 0) {
-            return regexp_canonical_replace_function(vm, canonical, this_value, s, replace_value);
+            return regexp_canonical_replace_function(vm, canonical, s, replace_value);
         }
     }
 
@@ -3289,6 +3409,9 @@ static bool regexp_canonical_split(
     RegexpLegacyState *state = regexp_legacy_state(vm);
     usize p = 0;
     usize q = 0;
+    // A sticky matcher only tells about one place at a time.
+    if (size > 0 && (re->flag_bits & MAL_REGEXP_JS_STICKY) == 0 &&
+        regexp_lacks_start(re, s, mal_string_contiguous_latin1(s), &q)) goto rest;
     do {
         i32 *caps = regexp_match_scratch(state);
         int32_t ngroups = regexp_matcher_exec(vm, re, s, q, caps, MAL_REGEXP_FAST_CAPTURE_SLOTS);
@@ -3321,6 +3444,7 @@ static bool regexp_canonical_split(
         p = e;
         q = p;
     } while (q < size);
+rest:
     regexp_split_append(vm, pieces, &array, count++, regexp_substring(vm, s, (i32) p, (i32) size));
 finish:
     if (array == nullptr) {
@@ -3692,6 +3816,37 @@ static const MalNativeFunctionCallback regexp_exact_string_protocol_callbacks[] 
     regexp_proto_split,
 };
 
+#if !MAL_REALMS
+static __attribute__((noinline)) MalValue regexp_string_split(
+    MalVm *vm, MalRegExpObject *re, MalString *s, MalValue limit
+) {
+    MalValue pieces;
+    return regexp_canonical_split(vm, re, s, mal_value_is_undefined(limit) ? UINT32_MAX
+        : mal_ops_number_to_uint32(mal_ops_number_as_f64(limit)), &pieces) ? pieces : MAL_VALUE_EMPTY;
+}
+
+// `match`, or `replace` and `replaceAll` with an operand. The search of a global RegExp starts
+// by setting its lastIndex, whatever that holds.
+static __attribute__((noinline)) MalValue regexp_string_global(
+    MalVm *vm, MalRegExpObject *re, MalString *s, MalValue operand, bool replaces
+) {
+    // Short flat Latin-1 subjects bound the extra scan on a hit, and a miss then
+    // needs no room for matches.
+    if (re->matcher != nullptr && s->storage < MAL_STRING_STORAGE_DEPENDENT && s->latin1 && s->length <= 64 &&
+        mal_regexp_require_engine()->lacks_prefix_byte(
+            re->matcher, mal_string_flat_segment(s).latin1_units, s->length)) {
+        MAL_PERF_COUNT(regexp_exec_calls);
+        MAL_PERF_COUNT(regexp_fast_exec_calls);
+        MAL_PERF_COUNT(regexp_latin1_exec_calls);
+        regexp_reset_last_index(re);
+        return replaces ? mal_value_from_string(s) : mal_value_new_null();
+    }
+    if (!replaces) return regexp_canonical_match_global(vm, re, s);
+    return mal_value_is_string(operand)
+        ? regexp_canonical_replace(vm, re, s, mal_value_to_string(operand)) : MAL_VALUE_EMPTY;
+}
+#endif
+
 MalValue mal_regexp_string_method(
     MalVm *vm, MalRegExpStringMethod method, MalValue subject, MalValue regexp, MalValue operand
 ) {
@@ -3708,45 +3863,33 @@ MalValue mal_regexp_string_method(
     if (!mal_value_is_string(subject) || !regexp_canonical_instance(vm, regexp, &re)) return MAL_VALUE_EMPTY;
     MalString *s = mal_value_to_string(subject);
     bool global = (re->flag_bits & MAL_REGEXP_JS_GLOBAL) != 0;
-    bool replaces = false;
     switch (method) {
     case MAL_REGEXP_STRING_MATCH:
-        if (global) break;
+        if (global) return regexp_string_global(vm, re, s, operand, false);
         return regexp_last_index_is_plain(re) ? regexp_plain_exec(vm, re, s) : MAL_VALUE_EMPTY;
     case MAL_REGEXP_STRING_REPLACE_ALL:
         if (!global) return MAL_VALUE_EMPTY;
         [[fallthrough]];
-    case MAL_REGEXP_STRING_REPLACE:
-        // The search of a global RegExp starts by setting its lastIndex.
-        if (!mal_value_is_string(operand) || !(global || regexp_last_index_is_plain(re))) {
-            return MAL_VALUE_EMPTY;
-        }
-        replaces = true;
-        break;
+    case MAL_REGEXP_STRING_REPLACE: {
+        // A function is only answered for when nothing matches, since it isn't called then.
+        bool text = mal_value_is_string(operand);
+        if (!text && !mal_value_is_callable(operand)) return MAL_VALUE_EMPTY;
+        if (global) return regexp_string_global(vm, re, s, operand, true);
+        if (!regexp_last_index_is_plain(re)) return MAL_VALUE_EMPTY;
+        if (text) return regexp_plain_replace(vm, re, s, mal_value_to_string(operand));
+        usize start = regexp_plain_start(re);
+        if (!regexp_lacks_start(re, s, mal_string_contiguous_latin1(s), &start)) return MAL_VALUE_EMPTY;
+        regexp_plain_miss(re);
+        return subject;
+    }
     case MAL_REGEXP_STRING_SEARCH:
         return mal_ops_is_number(*regexp_last_index_slot(re)) ? regexp_canonical_search(vm, re, s)
             : MAL_VALUE_EMPTY;
-    case MAL_REGEXP_STRING_SPLIT: {
-        MalValue pieces;
-        if (!mal_value_is_undefined(operand) && !mal_ops_is_number(operand)) return MAL_VALUE_EMPTY;
-        return regexp_canonical_split(vm, re, s, mal_value_is_undefined(operand) ? UINT32_MAX
-            : mal_ops_number_to_uint32(mal_ops_number_as_f64(operand)), &pieces) ? pieces : MAL_VALUE_EMPTY;
+    case MAL_REGEXP_STRING_SPLIT:
+        return mal_value_is_undefined(operand) || mal_ops_is_number(operand)
+            ? regexp_string_split(vm, re, s, operand) : MAL_VALUE_EMPTY;
     }
-    }
-    // Short flat Latin-1 subjects bound the extra scan on a hit, and a miss then
-    // needs no room for matches.
-    if (global && re->matcher != nullptr &&
-        s->storage < MAL_STRING_STORAGE_DEPENDENT && s->latin1 && s->length <= 64 &&
-        mal_regexp_require_engine()->lacks_prefix_byte(
-            re->matcher, mal_string_flat_segment(s).latin1_units, s->length)) {
-        MAL_PERF_COUNT(regexp_exec_calls);
-        MAL_PERF_COUNT(regexp_fast_exec_calls);
-        MAL_PERF_COUNT(regexp_latin1_exec_calls);
-        mal_object_field_store_shaped(&re->object, 0, mal_value_from_i32(0));
-        return replaces ? subject : mal_value_new_null();
-    }
-    return replaces ? regexp_canonical_replace(vm, re, regexp, s, mal_value_to_string(operand))
-        : regexp_canonical_match_global(vm, re, regexp, s);
+    return MAL_VALUE_EMPTY;
 #endif
 }
 
@@ -3864,8 +4007,16 @@ bool mal_regexp_try_project_string_match(
         !regexp_last_index_is_plain(canonical)) return false;
 
     MalString *string = mal_value_to_string(subject);
+    const u8 *units = mal_string_contiguous_latin1(string);
+    usize start = regexp_plain_start(canonical);
+    if (regexp_lacks_start(canonical, string, units, &start)) {
+        regexp_plain_miss(canonical);
+        *out = MAL_VALUE_NULL;
+        return true;
+    }
     const i32 *caps;
-    i32 groups = regexp_plain_run(vm, canonical, string, &caps, regexp_moves_last_index(canonical));
+    i32 groups = regexp_plain_run(
+        vm, canonical, string, units, start, &caps, regexp_moves_last_index(canonical));
     bool truth_only = recipe[0] == '-';
     if (groups <= 0) {
         *out = groups < 0 ? MAL_VALUE_UNDEFINED : MAL_VALUE_NULL;

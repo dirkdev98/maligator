@@ -848,6 +848,17 @@ impl Places {
     }
 }
 
+/// Where a match in byte text can begin.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Starts {
+    /// Its first bytes, as a set of bits.
+    pub(super) set: [u64; 4],
+    /// Only where the text does.
+    pub(super) anchored: bool,
+    /// Also at the end of the text.
+    pub(super) at_end: bool,
+}
+
 /// Everything that a search reads is in one block, so that it only has to load where that is.
 pub(super) struct Program {
     code: Box<[u64]>,
@@ -2655,37 +2666,60 @@ impl Program {
         // Most searches of one place end at its first two units, which takes no frame.
         let groups = if self.anchored || only_start {
             if self.can_start(search, start) {
-                self.find_at(search, start, slots)
+                self.find_at(text, search.wide, start, slots)
             } else {
                 0
             }
         } else if search.word(place::HAS_STARTS) == place::ONE {
-            match search.one(start) {
-                Some(at) => {
-                    (slots[0], slots[1]) = (at as i32, at as i32 + 1);
-                    1
-                }
-                None => 0,
-            }
+            self.find_one(text, search.wide, start, slots)
+        } else if self.tail.is_empty() && self.can_start(search, start) {
+            self.find(text, search.wide, start, false, slots, None)
         } else {
-            let at = if self.tail.is_empty() && self.can_start(search, start) {
-                Some(start)
-            } else {
-                self.first(search, start)
-            };
-            at.map_or(0, |at| self.find(search, at, false, slots, None))
+            self.find_later(text, search.wide, start, slots)
         };
         (!past.strange.get()).then_some(groups)
+    }
+
+    // The searches below take the parts of a `Search`, which fit in registers, so that `search`
+    // needs no frame for the whole.
+
+    /// The first match from `at` of a pattern for which each unit in a set is a match.
+    #[inline(never)]
+    fn find_one<'a, U: Unit>(
+        &'a self,
+        text: &'a [U],
+        wide: U::Wide<'a>,
+        at: usize,
+        slots: &mut [i32; FAST_CAPTURE_SLOTS],
+    ) -> i32 {
+        let Some(at) = self.over(text, wide).one(at) else {
+            return 0;
+        };
+        (slots[0], slots[1]) = (at as i32, at as i32 + 1);
+        1
+    }
+
+    /// The first match from `at`, where none may be able to start.
+    #[inline(never)]
+    fn find_later<'a, U: Unit>(
+        &'a self,
+        text: &'a [U],
+        wide: U::Wide<'a>,
+        at: usize,
+        slots: &mut [i32; FAST_CAPTURE_SLOTS],
+    ) -> i32 {
+        self.first(text, wide, at)
+            .map_or(0, |at| self.find(text, wide, at, false, slots, None))
     }
 
     /// The first place from `at` where a match can start, as far as its first two units and the
     /// end of the text tell. Most texts have none, and then this is all that a search takes.
     #[inline(never)]
-    fn first<U: Unit>(&self, search: Search<'_, U>, at: usize) -> Option<usize> {
-        if !self.can_end(search.text) {
+    fn first<'a, U: Unit>(&'a self, text: &'a [U], wide: U::Wide<'a>, at: usize) -> Option<usize> {
+        if !self.can_end(text) {
             return None;
         }
-        search.start(at)
+        self.over(text, wide).start(at)
     }
 
     #[inline(always)]
@@ -2701,12 +2735,14 @@ impl Program {
 
     /// The match that starts at `at`, which the caller has looked at.
     #[inline(never)]
-    fn find_at<U: Unit>(
-        &self,
-        search: Search<'_, U>,
+    fn find_at<'a, U: Unit>(
+        &'a self,
+        text: &'a [U],
+        wide: U::Wide<'a>,
         at: usize,
         slots: &mut [i32; FAST_CAPTURE_SLOTS],
     ) -> i32 {
+        let search = self.over(text, wide);
         let mut automaton = self.automaton.borrow_mut();
         if let Some(made) = &mut *automaton {
             let mut registers = automaton::NO_REGISTERS;
@@ -2737,19 +2773,20 @@ impl Program {
 
     #[inline(always)]
     fn in_text<'a, U: Unit>(&'a self, text: &'a [U], past: &'a Past<'a>) -> Search<'a, U> {
+        self.over(text, U::wide(past))
+    }
+
+    #[inline(always)]
+    fn over<'a, U: Unit>(&'a self, text: &'a [U], wide: U::Wide<'a>) -> Search<'a, U> {
         Search {
             code: &self.code,
             text,
-            wide: U::wide(past),
+            wide,
         }
     }
 
-    /// The bytes that text with a match begins with, as a set of bits, for a pattern that only
-    /// matches from the start of the text.
-    pub(super) fn first_bytes(&self) -> Option<[u64; 4]> {
-        if !self.anchored {
-            return None;
-        }
+    /// The bytes that a match can begin with.
+    pub(super) fn starts(&self) -> Starts {
         let past = self.past();
         let search = self.in_text::<u8>(&[], &past);
         let bits = search.bits(search.word(place::START));
@@ -2757,7 +2794,11 @@ impl Program {
         for byte in 0..256 {
             set[byte / 64] |= u64::from(search.is(bits, byte)) << (byte % 64);
         }
-        Some(set)
+        Starts {
+            set,
+            anchored: self.anchored,
+            at_end: search.is(bits, EDGE),
+        }
     }
 
     /// Whether a match can start at `at`, as far as its first two units tell.
@@ -2769,14 +2810,16 @@ impl Program {
     /// The first match from `at`, which can start one, in a text that can end one. With
     /// `rows` all matches, as long as there is room, and then the result means nothing.
     #[inline(never)]
-    fn find<U: Unit>(
-        &self,
-        search: Search<'_, U>,
+    fn find<'a, U: Unit>(
+        &'a self,
+        text: &'a [U],
+        wide: U::Wide<'a>,
         at: usize,
         only_start: bool,
         slots: &mut [i32; FAST_CAPTURE_SLOTS],
         mut rows: Option<&mut Rows>,
     ) -> i32 {
+        let search = self.over(text, wide);
         let mut automaton = self.automaton.borrow_mut();
         if let Some(made) = &mut *automaton {
             match self.find_once(made, search, at, only_start, slots, rows.as_deref_mut()) {
@@ -2962,7 +3005,7 @@ impl Program {
             let first = if self.anchored || only_start {
                 (self.can_end(text) && self.can_start(search, start)).then_some(start)
             } else {
-                self.first(search, start)
+                self.first(text, search.wide, start)
             };
             let Some(mut at) = first else {
                 return (!past.strange.get()).then_some((0, text.len() + 1, 1));
@@ -2980,7 +3023,8 @@ impl Program {
                 }
                 rows.next = at + 1;
             } else {
-                self.find(search, at, only_start, &mut slots, Some(&mut rows));
+                let wide = search.wide;
+                self.find(text, wide, at, only_start, &mut slots, Some(&mut rows));
             }
         }
         (!past.strange.get()).then_some((rows.filled, rows.next, rows.searches))
@@ -3195,15 +3239,24 @@ mod tests {
         }
     }
 
-    /// A text whose first byte the pattern says it can't start with has no match.
-    fn first_bytes_agree(source: &str, program: &Program, text: &[u8]) {
-        let (Some(set), Some(&first)) = (program.first_bytes(), text.first()) else {
-            return;
-        };
-        if set[usize::from(first) / 64] >> (first % 64) & 1 == 0 {
-            let mut slots = [0; FAST_CAPTURE_SLOTS];
-            let groups = program.search(text, 0, false, &mut slots);
-            assert_eq!(groups, Some(0), "/{source}/ {text:?}");
+    /// Every match begins where the pattern says that one can.
+    fn starts_agree(source: &str, program: &Program, text: &[u8]) {
+        let starts = program.starts();
+        for start in 0..=text.len() {
+            for sticky in [false, true] {
+                let mut slots = [0; FAST_CAPTURE_SLOTS];
+                if program.search(text, start, sticky, &mut slots) == Some(0) {
+                    continue;
+                }
+                let at = slots[0] as usize;
+                let begins = text.get(at).map_or(starts.at_end, |&byte| {
+                    starts.set[usize::from(byte) / 64] >> (byte % 64) & 1 != 0
+                });
+                assert!(
+                    begins && (at == 0 || !starts.anchored),
+                    "/{source}/ {text:?} {start}"
+                );
+            }
         }
     }
 
@@ -3221,7 +3274,7 @@ mod tests {
             let narrow = text.iter().map(|&unit| u8::try_from(unit).ok());
             if let (Some(program), Some(narrow)) = (&bytes, narrow.collect::<Option<Vec<_>>>()) {
                 collection_agrees(source, program, &narrow);
-                first_bytes_agree(source, program, &narrow);
+                starts_agree(source, program, &narrow);
                 searches_agree(source, program, &re, &narrow, text);
             }
             if let Some(program) = &wide {

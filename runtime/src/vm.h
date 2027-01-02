@@ -1533,6 +1533,9 @@ typedef struct MalVm {
         u8 limit_slot;
         bool locked_limit;
     } error_shapes;
+    /** RegExp.prototype's `exec` and `test` as last called; compared while watched methods are intact. */
+    MalValue regexp_exec_method;
+    MalValue regexp_test_method;
 } MalVm;
 
 static inline bool mal_vm_is_dynamic_function(i32 index) {

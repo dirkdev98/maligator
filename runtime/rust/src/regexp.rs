@@ -32,7 +32,7 @@ mod words;
 use words::Words;
 
 /// Ownership and execution contract mirrored by `mal_regexp.h`.
-pub const MAL_REGEXP_ABI_VERSION: u32 = 20;
+pub const MAL_REGEXP_ABI_VERSION: u32 = 21;
 
 const EXEC_FAST: u32 = 1 << 0;
 const EXEC_LATIN1: u32 = 1 << 1;
@@ -79,8 +79,8 @@ struct BuiltPattern {
     /// The same for UTF-16 text.
     wide: OnceCell<Option<units::Program>>,
     general: OnceCell<Regex>,
-    /// The bytes that text with a match begins with, once `bytes` can tell.
-    first_bytes: OnceCell<Option<[u64; 4]>>,
+    /// Where a match can begin, once `bytes` can tell.
+    starts: OnceCell<Option<units::Starts>>,
 }
 
 impl BuiltPattern {
@@ -106,7 +106,7 @@ impl BuiltPattern {
             bytes: OnceCell::new(),
             wide: OnceCell::new(),
             general: OnceCell::new(),
-            first_bytes: OnceCell::new(),
+            starts: OnceCell::new(),
         }
     }
 
@@ -144,11 +144,14 @@ impl BuiltPattern {
 
     /// None while nothing has needed the matcher for byte text. Every RegExp made from the same
     /// text asks again.
-    fn first_bytes(&self) -> Option<[u64; 4]> {
-        let Some(Some(Bytes::Units(program))) = self.bytes.get() else {
-            return None;
-        };
-        *self.first_bytes.get_or_init(|| program.first_bytes())
+    fn starts(&self) -> Option<units::Starts> {
+        let bytes = self.bytes.get()?;
+        *self.starts.get_or_init(|| {
+            Some(match bytes.as_ref()? {
+                Bytes::Words(words) => words.starts(),
+                Bytes::Units(program) => program.starts(),
+            })
+        })
     }
 
     #[inline(always)]
@@ -206,6 +209,8 @@ struct CompiledPattern {
     refs: u32,
     built: Rc<BuiltPattern>,
     sticky: bool,
+    /// Whether `first_bytes` holds all that can be told.
+    told: bool,
     wide_scratch: WideScratch,
     accounted_scratch_bytes: usize,
     widened: Option<Widened>,
@@ -221,9 +226,12 @@ const SCRATCH_LIMIT: usize = 32 * 1024;
 #[repr(C)]
 #[derive(Default)]
 struct FirstBytes {
-    tells: bool,
+    place: u8,
     set: [u64; 4],
 }
+
+const STARTS_FIRST: u8 = 1;
+const STARTS_ANYWHERE: u8 = 2;
 
 impl CompiledPattern {
     fn fresh(built: Rc<BuiltPattern>, sticky: bool) -> Self {
@@ -233,6 +241,7 @@ impl CompiledPattern {
             refs: 1,
             built,
             sticky,
+            told: false,
             wide_scratch: WideScratch::default(),
             accounted_scratch_bytes: 0,
             widened: None,
@@ -244,9 +253,21 @@ impl CompiledPattern {
     }
 
     fn tell_first_bytes(&mut self) {
-        if let Some(set) = self.built.first_bytes() {
-            self.first_bytes = FirstBytes { tells: true, set };
-        }
+        self.told = self.built.bytes.get().is_some();
+        let Some(starts) = self.built.starts() else {
+            return;
+        };
+        let place = if starts.anchored || self.sticky {
+            STARTS_FIRST
+        } else if !starts.at_end {
+            STARTS_ANYWHERE
+        } else {
+            return;
+        };
+        self.first_bytes = FirstBytes {
+            place,
+            set: starts.set,
+        };
     }
 }
 

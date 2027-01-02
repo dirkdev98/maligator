@@ -1,4 +1,4 @@
-use super::units::Kinds;
+use super::units::{Kinds, Starts};
 use alloc::{boxed::Box, vec::Vec};
 use regress::ir::{AnchorType, Node, Quantifier};
 
@@ -12,6 +12,7 @@ const MAX_WORDS: usize = 64;
 pub(super) struct Words {
     lengths: Box<[WordLength]>,
     words: Box<[[Part; 2]]>,
+    starts: Starts,
 }
 
 /// The low nibble of one byte gives a range of words to compare with.
@@ -123,6 +124,21 @@ impl Words {
             word.get(at)
                 .map_or(0, |letter| usize::from(letter.byte & 15))
         };
+        let mut starts = Starts {
+            set: [0; 4],
+            anchored: true,
+            at_end: false,
+        };
+        for word in words {
+            match word.first() {
+                Some(letter) => {
+                    for byte in [letter.byte, letter.byte & !letter.fold] {
+                        starts.set[usize::from(byte) / 64] |= 1 << (byte % 64);
+                    }
+                }
+                None => starts.at_end = true,
+            }
+        }
         let mut lengths = Vec::with_capacity(longest + 1);
         let mut parts = Vec::with_capacity(words.len());
         for length in 0..=longest {
@@ -152,7 +168,12 @@ impl Words {
         Self {
             lengths: lengths.into(),
             words: parts.into(),
+            starts,
         }
+    }
+
+    pub(super) fn starts(&self) -> Starts {
+        self.starts
     }
 
     #[inline]
