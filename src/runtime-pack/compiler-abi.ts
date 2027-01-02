@@ -222,7 +222,6 @@ const REALM_TABLES: typeof TABLES = {
 		promise: "MAL_HEAP_PROMISE_OBJECT",
 		proxy: "MAL_HEAP_PROXY_OBJECT",
 		date: "MAL_HEAP_DATE_OBJECT",
-		regexp: "MAL_HEAP_REGEXP_OBJECT",
 		env: "MAL_HEAP_ENV",
 		accessors: "MAL_HEAP_PROPERTY_ACCESSORS",
 	}),

@@ -42,13 +42,17 @@ typedef struct MalRegExpGroupLayout {
 /**
  * A RegExp object: an ordinary object plus the [[RegExpMatcher]] (the compiled
  * regress handle, host-owned), [[OriginalSource]], and
- * [[OriginalFlags]]. `lastIndex` is a spec data property, stored in the object's
- * ordinary shaped/dictionary property storage (not a C field). See
- * builtin_regexp.c for the abstract ops.
+ * [[OriginalFlags]]. `lastIndex` is a spec data property and lives with the others.
+ * See builtin_regexp.c for the abstract ops.
+ *
+ * It starts as a compact cell: the prototype word, then the fields, of which the first is
+ * `lastIndex`. So a program reaches that like the field of an ordinary object, and the few
+ * properties that some put on a pattern need no storage of their own.
  */
 typedef struct MalRegExpObject {
     MalObject object;
-    MalObjectStorage object_storage;
+    MalObject *prototype;
+    MalValue fields[3];
     // [[RegExpMatcher]], a mal_regexp handle. Null until something matches with the object,
     // unless the constructor found the program in the pattern cache.
     void *matcher;
@@ -61,8 +65,6 @@ typedef struct MalRegExpObject {
     bool matcher_borrowed;
     // `source` has nothing to escape, as far as an earlier look at all of it tells.
     bool source_plain;
-    // The lastIndex slot's storage until another property grows the fields.
-    MalValue last_index_field;
     MalRegExpGroupLayout *group_layout;
 #if MAL_REALMS
     MalRealm *realm;

@@ -166,7 +166,6 @@ static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_SET == MAL_HEAP_SET_OBJECT, "mal_p
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_ARRAY_BUFFER == MAL_HEAP_ARRAY_BUFFER_OBJECT, "mal_poc.h buffer heap type");
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_PROMISE == MAL_HEAP_PROMISE_OBJECT, "mal_poc.h promise heap type");
 static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_DATE == MAL_HEAP_DATE_OBJECT, "mal_poc.h date heap type");
-static_assert(MAL_REALMS || MAL_POC_HEAP_TYPE_REGEXP == MAL_HEAP_REGEXP_OBJECT, "mal_poc.h regexp heap type");
 /* Generated code reads the named fields of all these types itself. */
 #define MAL_POC_TYPES_BETWEEN(first, last) ((UINT64_C(2) << (last)) - (UINT64_C(1) << (first)))
 static_assert(MAL_HEAP_NATIVE_FUNCTION_OBJECT == MAL_HEAP_FUNCTION_OBJECT + 1 &&
@@ -174,8 +173,7 @@ static_assert(MAL_HEAP_NATIVE_FUNCTION_OBJECT == MAL_HEAP_FUNCTION_OBJECT + 1 &&
         MAL_HEAP_ARRAY_OBJECT == MAL_HEAP_FUNCTION_OBJECT + 3 &&
         (MAL_POC_TYPES_BETWEEN(MAL_HEAP_ARRAY_OBJECT, MAL_HEAP_SET_OBJECT) & ~MAL_VM_OWN_SLOT_TYPES) == 0 &&
         (MAL_POC_TYPES_BETWEEN(MAL_HEAP_ARRAY_BUFFER_OBJECT, MAL_HEAP_PROMISE_OBJECT) & ~MAL_VM_OWN_SLOT_TYPES) == 0 &&
-        (MAL_VM_OWN_SLOT_TYPES >> MAL_HEAP_DATE_OBJECT & 1) != 0 &&
-        (MAL_VM_OWN_SLOT_TYPES >> MAL_HEAP_REGEXP_OBJECT & 1) != 0,
+        (MAL_VM_OWN_SLOT_TYPES >> MAL_HEAP_DATE_OBJECT & 1) != 0,
     "movedFields takes only types with named own slots");
 static_assert(MAL_POC_TYPEOF_ANSWERS == MAL_TYPEOF_RESULT_COUNT, "mal_poc.h typeof answers");
 static_assert(MAL_POC_PROXY_CALLABLE_OFFSET == offsetof(MalProxyObject, callable), "mal_poc.h callable proxy");
@@ -3493,7 +3491,7 @@ found:
 #if MAL_PERF_STATS
     if ((object & MAL_VALUE_CLASS_MASK) == MAL_VALUE_CALLABLE) MAL_PERF_COUNT(ic_load_callable_shape_hits);
 #endif
-    // Compact storage says that the object is an ordinary one or a callable.
+    // Compact storage says that the object is an ordinary one, a pattern or a callable.
     if (__builtin_expect(own->storage_kind == MAL_OBJECT_COMPACT, 1)) {
         mal_poc_note_loaded_field(site, own, slot);
         return MAL_OPERATION_RESULT(((const MalValue *) own)[site->own_field]);
@@ -3584,14 +3582,6 @@ static inline __attribute__((always_inline)) bool mal_poc_store_by_row(
     if (mal_vm_property_try_store_static(vm, object, value, cache)) {
         mal_poc_note_cached_field(site);
         return true;
-    }
-    // A tokenizer sets the `lastIndex` of each of its rules at every token.
-    if (cache->mode == MAL_IC_MODE_SHAPE && mal_value_is_heap_type(object, MAL_HEAP_REGEXP_OBJECT)) {
-        MalObject *regexp = (MalObject *) mal_value_to_heap(object);
-        if (mal_object_shape(regexp) == cache->shape && !regexp->is_prototype) {
-            mal_vm_object_store_hit(vm, regexp, cache->slot, value);
-            return true;
-        }
     }
     return false;
 }

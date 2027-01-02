@@ -338,16 +338,14 @@ static inline bool regexp_methods_intact(const MalVm *vm) {
 // changes, and deleted/re-added symbol/index properties. The monotonic protector
 // proves the current realm's RegExp prototype and constructor are still built-ins.
 // Every RegExp starts with the instance shape, so the VM holds it whenever a receiver
-// can; reading the field keeps the check free of calls and frames. The storage is part of
-// the cell from the start and stays the object's own.
+// can; reading the field keeps the check free of calls and frames. The prototype and the
+// fields leave the cell only for a property that doesn't fit, such as a private one.
 static inline __attribute__((always_inline)) bool regexp_is_canonical(
     const MalVm *vm, const MalRegExpObject *re
 ) {
-    assert(re->object.storage_kind == MAL_OBJECT_EMBEDDED);
     return regexp_methods_intact(vm) && mal_object_shape(&re->object) == vm->regexp_instance_shape &&
-        re->object_storage.overflow == nullptr &&
-        re->object_storage.prototype ==
-            mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_REGEXP_PROTOTYPE]);
+        re->object.storage_kind == MAL_OBJECT_COMPACT &&
+        re->prototype == mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_REGEXP_PROTOTYPE]);
 }
 
 static inline __attribute__((always_inline)) bool regexp_canonical_instance(
@@ -362,7 +360,7 @@ static inline __attribute__((always_inline)) bool regexp_canonical_instance(
 
 /* The slot of `lastIndex` in a RegExp with the instance shape, of which it is the only property. */
 static inline MalValue *regexp_last_index_slot(const MalRegExpObject *re) {
-    return (MalValue *) re->object_storage.fields;
+    return (MalValue *) mal_object_fields_nonempty(&re->object);
 }
 
 /* Whether that holds an index, as every match leaves it, of which the conversion runs no code. */
@@ -499,13 +497,11 @@ static void regexp_initialize_state(
     re->source_plain = false;
     re->flags = flags_str;
     re->flag_bits = bits;
-    // lastIndex is a { writable, !enumerable, !configurable } own data property,
-    // stored in the object's own cell so a RegExp needs no separate field array.
+    // lastIndex is a { writable, !enumerable, !configurable } own data property.
     MalObject *object = (MalObject *) re;
     assert(mal_object_shape(object)->inline_count == 0 && mal_object_fields(object) == nullptr);
-    re->last_index_field = mal_value_from_i32(0);
-    mal_object_set_fields_pointer(object, &re->last_index_field);
-    object->slot_capacity = 1;
+    re->fields[0] = mal_value_from_i32(0);
+    object->slot_capacity = countof(re->fields);
     mal_object_set_shape(object, regexp_instance_shape(vm));
 }
 

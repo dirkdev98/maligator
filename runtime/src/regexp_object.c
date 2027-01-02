@@ -36,7 +36,17 @@ usize mal_regexp_release_matcher(void *matcher) {
 }
 
 void mal_regexp_object_init(MalHeap *heap, MalRegExpObject *regexp, MalObject *prototype) {
-    mal_object_init(heap, &regexp->object, MAL_HEAP_REGEXP_OBJECT, prototype);
+    static_assert(offsetof(MalRegExpObject, fields) == sizeof(MalObject) + sizeof(void *));
+    mal_heap_header_retype(&regexp->object.header, MAL_HEAP_REGEXP_OBJECT);
+    mal_heap_copy_payload(&regexp->object, &(MalObject) {
+        .extensible = true,
+        .storage_kind = MAL_OBJECT_COMPACT,
+        // The state of the pattern follows, which growth must never reach.
+        .inline_payload_eights = countof(regexp->fields),
+        .shape_word = mal_object_shape_word(mal_shape_root(heap), MAL_OBJECT_COMPACT),
+    }, sizeof(MalObject));
+    regexp->prototype = prototype;
+    mal_object_mark_as_prototype(prototype);
     regexp->matcher = nullptr;
     regexp->source = nullptr;
     regexp->flags = nullptr;
@@ -44,7 +54,8 @@ void mal_regexp_object_init(MalHeap *heap, MalRegExpObject *regexp, MalObject *p
     regexp->legacy_features = true;
     regexp->matcher_borrowed = false;
     regexp->source_plain = false;
-    regexp->last_index_field = mal_value_new_undefined();
+    // Concurrent helpers may read spare slots, which must not hold stale heap bytes.
+    for (usize slot = 0; slot < countof(regexp->fields); slot++) regexp->fields[slot] = MAL_VALUE_UNDEFINED;
     regexp->group_layout = nullptr;
 #if MAL_REALMS
     regexp->realm = heap->current_realm;

@@ -682,7 +682,6 @@ export const HeapType = {
 	promise: 18,
 	proxy: 22,
 	date: 23,
-	regexp: 26,
 	env: 28,
 	accessors: 66,
 } as const;
@@ -700,7 +699,6 @@ export const RealmHeapType = {
 	promise: 19,
 	proxy: 23,
 	date: 24,
-	regexp: 27,
 	env: 29,
 	accessors: 67,
 } as const;

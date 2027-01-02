@@ -122,8 +122,9 @@ typedef struct MalObject {
  */
 #define MAL_OBJECT_HOLDS_FIELDS ((uptr) 1 << 61)
 /**
- * Set for an ordinary object or a callable with its record in its cell, which then says where
- * the fields are, all of which compiled code can read. It keeps that for as long as it lives.
+ * Set for an ordinary object, a pattern or a callable with its record in its cell, which then
+ * says where the fields are, all of which compiled code can read. It keeps that for as long as
+ * it lives.
  */
 #define MAL_OBJECT_FIELDS_BESIDE ((uptr) 1 << 60)
 /**

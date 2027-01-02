@@ -1324,8 +1324,6 @@ function loadRecordedFields(
 	asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
 	asm.lowBits32(TAG, LOADED, 8);
 	asm.branch32Immediate("eq", TAG, heapType.object, asm.near(ordinary));
-	// Its `lastIndex` is the field that programs use most on an object without the state bit.
-	asm.branch32Immediate("eq", TAG, heapType.regexp, asm.near(ordinary));
 	// Every callable, then `Array`, `Map` and `Set`. After those the buffers, their views and
 	// promises. The runtime is held to both ranges.
 	asm.sub32Immediate(TAG, TAG, heapType.function);
