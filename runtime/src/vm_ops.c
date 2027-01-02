@@ -248,7 +248,13 @@ static __attribute__((noinline)) bool mal_vm_string_parse_array_index(
 }
 
 static inline bool mal_vm_string_to_array_index(MalString *string, u32 *index_out) {
-    return !string->array_index_impossible && mal_vm_string_parse_array_index(string, index_out);
+    if (string->array_index_impossible) return false;
+    if (mal_vm_string_index_units_inline(string)) {
+        if (mal_vm_string_parse_inline_index(string, index_out)) return true;
+        string->array_index_impossible = true;
+        return false;
+    }
+    return mal_vm_string_parse_array_index(string, index_out);
 }
 
 static i32 mal_vm_string_table_index(
@@ -5996,8 +6002,8 @@ static __attribute__((noinline)) bool mal_vm_dictionary_read_string(
     const bool indexed = table->index_keys && !table->process_environment &&
         !string->array_index_impossible && mal_vm_string_try_short_index(string, &index);
     if (indexed || table->string_keys) {
-        const MalKey key = indexed ? mal_key_index(index) : (MalKey) {.kind = MAL_KEY_STRING, .value = key_value};
-        MalPropertyRead read = mal_property_read(table, key);
+        const MalPropertyRead read = indexed ? mal_property_read_index(table, index)
+            : mal_property_read(table, (MalKey) {.kind = MAL_KEY_STRING, .value = key_value});
         if (read.kind == MAL_PROPERTY_READ_DATA) {
             MAL_PERF_COUNT(ic_load_dictionary_direct_hits);
             *out = read.value;
@@ -6532,7 +6538,7 @@ static bool mal_vm_chain_lacks_numbers(const MalObject *at) {
 bool mal_vm_object_try_read_number(const MalObject *object, u32 index, MalValue *out) {
     const MalTable *table = mal_object_overflow(object);
     if (table != nullptr && table->index_keys) {
-        const MalPropertyRead read = mal_property_read(table, mal_key_index(index));
+        const MalPropertyRead read = mal_property_read_index(table, index);
         *out = read.value;
         if (read.kind == MAL_PROPERTY_READ_DATA) return true;
         if (read.kind != MAL_PROPERTY_READ_MISSING) return false;
@@ -6543,11 +6549,11 @@ bool mal_vm_object_try_read_number(const MalObject *object, u32 index, MalValue 
 
 bool mal_vm_object_try_store_number(MalObject *object, u32 index, MalValue value) {
     if (object->primordial_locked || object->watched_method_proto || object->fast_elements_proto ||
-        mal_object_is_observed(object) || mal_object_is_process_environment(object)) return false;
-    const MalKey key = mal_key_index(index);
+        mal_object_is_observed(object)) return false;
     MalTable *table = mal_object_overflow(object);
+    if (table != nullptr && table->process_environment) return false;
     if (table != nullptr && table->index_keys) {
-        const MalTableLookup own = mal_table_lookup(table, key);
+        const MalTableLookup own = mal_table_lookup_index(table, index);
         if (own.present) {
             if (!mal_vm_can_overwrite_data(mal_table_entry_property_flags(table, own.entry))) return false;
             mal_table_entry_set_value(table, own.entry, value);
@@ -6556,6 +6562,7 @@ bool mal_vm_object_try_store_number(MalObject *object, u32 index, MalValue value
         }
     }
     if (!object->extensible || !mal_vm_chain_lacks_numbers(mal_object_prototype(object))) return false;
+    const MalKey key = mal_key_index(index);
     if (table != nullptr && table->index_keys) {
         object->overflow_private_only = false;
         table->as_made = false;
@@ -6741,6 +6748,16 @@ void mal_vm_op_store_property_named(
     MalVm *vm, MalValue object_value, MalValue key_value, MalValue value, bool strict
 ) {
     MalObject *object = mal_value_to_object(object_value);
+    const bool is_string = mal_value_is_string(key_value);
+    if (is_string && !mal_value_to_string(key_value)->array_index_impossible) {
+        u32 index;
+        if (mal_vm_string_try_short_index(mal_value_to_string(key_value), &index) &&
+            mal_object_strings_shaped(object)) {
+            if (!mal_vm_object_try_store_number(object, index, value))
+                mal_vm_op_store_property_keyed(vm, object_value, mal_key_index(index), value, strict);
+            return;
+        }
+    }
     if (vm->property_stub != nullptr && !mal_object_is_observed(object) &&
         object_value != vm->intrinsics[MAL_INTRINSIC_GLOBAL_THIS]) {
         const MalPropertyStubEntry *own =
@@ -6750,7 +6767,7 @@ void mal_vm_op_store_property_named(
             mal_object_field_store_shaped(object, own->slot, value);
             return;
         }
-        if (mal_value_is_string(key_value) && !mal_ic_key_is_stable_string(key_value)) {
+        if (is_string && !mal_ic_key_is_stable_string(key_value)) {
             MalString *atom = mal_vm_memoized_atom(vm, mal_value_to_string(key_value));
             if (atom == nullptr) {
                 mal_vm_op_store_property_made(vm, object_value, key_value, value, strict);

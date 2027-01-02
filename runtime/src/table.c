@@ -528,8 +528,7 @@ MalValue *mal_table_private_value_slot(MalTable *table, MalSymbol *symbol) {
     return (entry->key & MAL_TABLE_OWNS_DATA) != 0 ? nullptr : &entry->payload.value;
 }
 
-static __attribute__((noinline)) MalTableLookup mal_table_lookup_other(const MalTable *table, MalKey key) {
-    const u64 encoded = mal_table_encode_key(key);
+static __attribute__((noinline)) MalTableLookup mal_table_lookup_other(const MalTable *table, u64 encoded) {
     const u64 hash = table->slot_capacity == 0 ? 0 : mal_table_key_hash(encoded);
     const i32 entry = mal_table_lookup_entry(table, encoded, hash);
     if (entry == MAL_TABLE_EMPTY) {
@@ -543,15 +542,16 @@ static __attribute__((noinline)) MalTableLookup mal_table_lookup_other(const Mal
 /* Answers without a call, so that it needs no stack frame: for a number in a table without an
  * index, and otherwise from the first group of the index when that tells. Another string may have
  * the same text, which takes a call to compare. */
-MalTableLookup mal_table_lookup(const MalTable *table, MalKey key) {
-    const u64 encoded = mal_table_encode_key(key);
+static inline __attribute__((always_inline)) MalTableLookup mal_table_lookup_encoded(
+    const MalTable *table, u64 encoded
+) {
     MAL_PERF_COUNT(table.lookups);
     if (table->size == 0) {
         MAL_PERF_COUNT(table.lookup_misses);
         return (MalTableLookup) {.present = false, .entry = nullptr};
     }
     const bool is_string = (encoded & MAL_TABLE_KIND_MASK) == MAL_TABLE_STRING;
-    if (key.kind == MAL_KEY_INDEX) {
+    if ((encoded & MAL_TABLE_KIND_MASK) == MAL_TABLE_INDEX) {
         u32 index = (u32) encoded;
         if (index < table->entry_count) {
             const MalTableEntry *entry = &table->entries[index];
@@ -564,7 +564,7 @@ MalTableLookup mal_table_lookup(const MalTable *table, MalKey key) {
     }
     if (mal_perf_stats_enabled || (is_string &&
         (table->slot_capacity == 0 || !((const MalString *) (uptr) (encoded & MAKS_PTR))->hash_valid)))
-        MAL_TAIL_RETURN mal_table_lookup_other(table, key);
+        return mal_table_lookup_other(table, encoded);
     if (table->slot_capacity == 0) {
         u64 probes = 0;
         const u32 row = mal_table_find_small_entry(table, encoded, &probes);
@@ -581,11 +581,19 @@ MalTableLookup mal_table_lookup(const MalTable *table, MalKey key) {
         if ((row & MAL_TABLE_HASH_MASK) != mal_table_hash_fingerprint(hash)) continue;
         if ((row & MAL_TABLE_IDENTITY_MASK) == encoded)
             return (MalTableLookup) {.present = true, .entry = mal_table_handle(index)};
-        if (is_string) MAL_TAIL_RETURN mal_table_lookup_other(table, key);
+        if (is_string) return mal_table_lookup_other(table, encoded);
     }
     if (mal_hash_group_match(controls, MAL_HASH_EMPTY) == 0)
-        MAL_TAIL_RETURN mal_table_lookup_other(table, key);
+        return mal_table_lookup_other(table, encoded);
     return (MalTableLookup) {.present = false, .entry = nullptr};
+}
+
+MalTableLookup mal_table_lookup(const MalTable *table, MalKey key) {
+    return mal_table_lookup_encoded(table, mal_table_encode_key(key));
+}
+
+MalTableLookup mal_table_lookup_index(const MalTable *table, u32 index) {
+    return mal_table_lookup_encoded(table, MAL_TABLE_INDEX | index);
 }
 
 static void *mal_table_append_row(

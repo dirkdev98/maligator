@@ -204,6 +204,9 @@ bool mal_table_reserve(MalTable *table, usize desired_size);
  */
 MalTableLookup mal_table_lookup(const MalTable *table, MalKey key);
 
+/** Look up a validated array index without first boxing it as a MalKey. */
+MalTableLookup mal_table_lookup_index(const MalTable *table, u32 index);
+
 // Private fields and compiler-managed brand markers always carry inline data values.
 bool mal_table_get_private_value(const MalTable *table, MalSymbol *symbol, MalValue *value);
 /** The value cell of an installed private data element, refreshing the symbol's hint; null otherwise. */

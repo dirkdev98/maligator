@@ -102,6 +102,11 @@ MalPropertyRead mal_property_read(const MalTable *table, MalKey key) {
     return mal_property_read_row(mal_table_handle_row(table, lookup.entry));
 }
 
+MalPropertyRead mal_property_read_index(const MalTable *table, u32 index) {
+    const MalTableLookup lookup = mal_table_lookup_index(table, index);
+    return mal_property_read_row(mal_table_handle_row(table, lookup.entry));
+}
+
 MalPropertyEnsure mal_property_ensure(
     MalTable *table, MalKey key, const MalPropertyDesc *initial
 ) {

@@ -146,9 +146,12 @@ static inline bool mal_vm_try_capture_exact_collection_method(
     return true;
 }
 
-/** An inline decimal property key can be read without opening a string segment. */
-static inline bool mal_vm_string_try_short_index(const MalString *text, u32 *index) {
-    if (text->storage != MAL_STRING_STORAGE_INLINE || !text->latin1 || text->length - 1 > 7) return false;
+/** Short inline text can be parsed without opening a string segment or overflowing a u32. */
+static inline bool mal_vm_string_index_units_inline(const MalString *text) {
+    return text->storage == MAL_STRING_STORAGE_INLINE && text->latin1 && text->length - 1 <= 7;
+}
+
+static inline bool mal_vm_string_parse_inline_index(const MalString *text, u32 *index) {
     const u8 *units = mal_string_inline_latin1(text);
     if (units[0] == '0' && text->length > 1) return false;
     u32 value = 0;
@@ -159,6 +162,10 @@ static inline bool mal_vm_string_try_short_index(const MalString *text, u32 *ind
     }
     *index = value;
     return true;
+}
+
+static inline bool mal_vm_string_try_short_index(const MalString *text, u32 *index) {
+    return mal_vm_string_index_units_inline(text) && mal_vm_string_parse_inline_index(text, index);
 }
 
 /**

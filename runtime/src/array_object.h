@@ -177,7 +177,7 @@ static inline bool mal_array_object_own_data_get(
     if (!array->dense_deopted) return mal_array_object_dense_get(array, index, out);
     const MalTable *table = mal_object_overflow(&array->object);
     if (table == nullptr) return false;
-    MalPropertyRead read = mal_property_read(table, mal_key_index(index));
+    const MalPropertyRead read = mal_property_read_index(table, index);
     if (read.kind != MAL_PROPERTY_READ_DATA) return false;
     *out = read.value;
     return true;
