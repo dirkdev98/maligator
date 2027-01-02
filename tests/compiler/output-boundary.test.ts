@@ -102,7 +102,7 @@ describe.each(["arm64/machine.ts", "x64/machine.ts"])("%s", (machine) => {
 			"INT32_CLASS",
 			"OBJECT_LAYOUT_OFFSET",
 			"STATIC_CLASS_HIGH",
-			"VM_ADDRESS_LOW",
+			"STRING_CLASS",
 			"Value",
 			"doubleBits",
 			"VM_ADDRESS_LOW",

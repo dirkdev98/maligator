@@ -8,6 +8,7 @@ import {
 	VM_ROOT_FRAME_HEAD_OFFSET,
 } from "../../src/compiler/abi.ts";
 import {
+	blr,
 	Cond,
 	decodeLocalBranch,
 	isAddImm,
@@ -83,6 +84,10 @@ export function helperOf(symbol: string | undefined): string | undefined {
 	return HELPER_SYMBOLS.has(plain) ? plain : symbol;
 }
 
+/** An arm64 call of what a register has, as that of a function that the code knows nothing of. */
+export const isRegisterCall = (word: number) =>
+	(word & ~(31 << 5)) >>> 0 === blr(0) >>> 0;
+
 function called(symbol: string): Step {
 	const calls = helperOf(symbol);
 	if (calls === undefined) return {};
@@ -145,13 +150,15 @@ function arm64Code(object: Uint8Array): Code {
 			if (word === readCompletion) return { tests: "exception" };
 			if (word === tstByte(0)) return { tests: "flag" };
 			const symbol = symbols.get(at);
-			if (isBl(word))
+			if (isBl(word) || isRegisterCall(word))
 				return {
 					names: positions.get(at + 1)?.entry,
 					lands: positions.get(at + 1)?.handler,
-					...(symbol === undefined
-						? { enters: at + (((word & 0x3ffffff) << 6) >> 6) }
-						: called(symbol)),
+					...(isRegisterCall(word)
+						? called(SHARED_CODE.dispatch)
+						: symbol === undefined
+							? { enters: at + (((word & 0x3ffffff) << 6) >> 6) }
+							: called(symbol)),
 				};
 			const target = decodeLocalBranch(word, at * 4);
 			if (target === undefined) return {};
@@ -227,7 +234,9 @@ function x64Code(object: Uint8Array): Code {
 				return {
 					names: positions.get(after(at))?.entry,
 					lands: positions.get(after(at))?.handler,
-					...(symbol === undefined ? { enters: target! } : called(symbol)),
+					...(symbol === undefined && target !== undefined
+						? { enters: target }
+						: called(symbol ?? SHARED_CODE.dispatch)),
 				};
 			}
 			if (target === undefined) return {};

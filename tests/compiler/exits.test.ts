@@ -41,6 +41,7 @@ import {
 import {
 	helperOf,
 	invertedTests,
+	isRegisterCall,
 	positionsOf,
 	testsCompletion,
 	walkExits,
@@ -104,13 +105,17 @@ function arm64Exits(object: Uint8Array): Array<Exit> {
 	};
 	const isJump = (word: number) => word >>> 26 === 0b000101;
 	const firstReturn = words.indexOf(RET);
-	const calls = [...words.keys()].filter(
-		(at) => isBl(words[at]!) && helpers.get(at) !== undefined,
-	);
+	const helperAt = (at: number) =>
+		isRegisterCall(words[at]!)
+			? HELPERS.callMethod
+			: isBl(words[at]!)
+				? helpers.get(at)
+				: undefined;
+	const calls = [...words.keys()].filter((at) => helperAt(at) !== undefined);
 	return calls.map((at, index) => {
 		const before = words.subarray((calls[index - 1] ?? -1) + 1, at);
 		const after = words.subarray(at + 1, calls[index + 1]);
-		const helper = helpers.get(at)!;
+		const helper = helperAt(at)!;
 		// A test reads the completion or compares a flag, and then branches.
 		const test = after.findIndex(
 			(word) =>
@@ -146,12 +151,15 @@ function x64Exits(object: Uint8Array): Array<Exit> {
 	const head = `qword ptr [r13 + 0x${VM_ROOT_FRAME_HEAD_OFFSET.toString(16)}]`;
 	const positions = positionsOf(object);
 	const firstReturn = instructions.findIndex(({ mnemonic }) => mnemonic === "ret");
+	const relocated = relocations.get(".text")!;
 	const helpers = new Map(
-		relocations
-			.get(".text")!
-			.map(({ offset, symbol }) => [offset, helperOf(`_${symbol}`)]),
+		relocated.map(({ offset, symbol }) => [offset, helperOf(`_${symbol}`)]),
 	);
-	const helperAt = (at: number) => helpers.get(instructions[at + 1]!.offset - 4);
+	const helperAt = (at: number) =>
+		instructions[at]!.target === undefined &&
+		!helpers.has(instructions[at + 1]!.offset - 4)
+			? HELPERS.callMethod
+			: helpers.get(instructions[at + 1]!.offset - 4);
 	const calls = [...instructions.keys()].filter(
 		(at) => instructions[at]!.mnemonic === "call" && helperAt(at) !== undefined,
 	);

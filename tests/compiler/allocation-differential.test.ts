@@ -117,6 +117,35 @@ describe.skipIf(!buildsNative)("mutable primordials", () => {
 		`,
 		],
 		[
+			"answers for the numbers that name properties of an object and for those around them",
+			`
+const read = (table, key) => table[key];
+const range = (from, step, size) => {
+	const table = {};
+	for (let at = 0; at < size; at++) table[from + at * step] = "v" + (from + at * step);
+	return table;
+};
+const tables = {
+	up: range(10, 1, 9), down: range(18, -1, 9), zero: range(0, 1, 6), apart: range(3, 2, 9), few: range(5, 1, 3),
+	last: range(4294967294, -1, 7), holed: range(10, 1, 9), headless: range(10, 1, 9), named: Object.assign(range(10, 1, 9), { name: 1 }),
+	bare: Object.setPrototypeOf(range(10, 1, 9), null), inheriting: Object.setPrototypeOf(range(10, 1, 9), { 9: "inherited", 30: "far" }),
+	behind: Object.setPrototypeOf(range(10, 1, 9), new Proxy({}, { get: (target, key) => "asked for " + key })),
+};
+delete tables.holed[14];
+delete tables.headless[10];
+const keys = [0, 1, 4, 5, 8, 9, 10, 14, 18, 19, 27, 30, -1, -10, 4294967287, 4294967288, 4294967294, 4294967295, 10.5];
+const show = (when) => {
+	for (const name in tables) console.log(when, name, keys.map((key) => String(read(tables[name], key))).join(" "));
+};
+show("first");
+show("again");
+Object.defineProperty(Object.prototype, 19, { configurable: true, get() { return "from " + Object.keys(this).length } });
+show("inherited");
+delete Object.prototype[19];
+show("without");
+`,
+		],
+		[
 			"reads what an array inherits for its holes, and asks the iteration of the moment",
 			`
 			const pair = ([a, b]) => a + ":" + b;
