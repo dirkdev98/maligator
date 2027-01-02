@@ -2104,6 +2104,7 @@ typedef struct MalStackCapture {
     /** The function whose innermost logical frame ends the skip, or -1 once none is pending. */
     i32 skip_until;
     i32 shown;
+    bool defer_inline_frames;
 } MalStackCapture;
 
 /* Frames before the skip ends show nothing, so a capture is full only once it shows the limit. */
@@ -2117,7 +2118,9 @@ static bool mal_stack_capture_full(const MalStackCapture *capture) {
  * The record that ends the skip shows only the frames after the skip target's, and
  * `skipped` receives how many precede them.
  */
-static i32 mal_stack_capture_shown(MalStackCapture *capture, i32 function_index, i32 pos_id, i32 *skipped) {
+static __attribute__((noinline)) i32 mal_stack_capture_expanded_count(
+    MalStackCapture *capture, i32 function_index, i32 pos_id, i32 *skipped
+) {
     const MalRuntimeImage *image = mal_vm_function_image(capture->vm, function_index);
     i32 logical = 0;
     i32 through_skip = 0;
@@ -2143,6 +2146,19 @@ static i32 mal_stack_capture_shown(MalStackCapture *capture, i32 function_index,
     capture->skip_until = -1;
     *skipped = through_skip;
     return logical - through_skip;
+}
+
+static inline i32 mal_stack_capture_shown(
+    MalStackCapture *capture, i32 function_index, i32 pos_id, i32 *skipped
+) {
+    if (!capture->defer_inline_frames)
+        return mal_stack_capture_expanded_count(capture, function_index, pos_id, skipped);
+    *skipped = 0;
+    // A valid source position guarantees that this record shows at least
+    // one logical frame. The formatter already expands and limits them.
+    const MalRuntimeImage *image = capture->vm->runtime_image;
+    if (pos_id >= 0 && pos_id < image->source_position_count) return 1;
+    return mal_vm_stack_frame_visible(image, mal_vm_function(capture->vm, function_index), false);
 }
 
 /* The trace's head carries the skip, which only the first record that shows frames can end. */
@@ -2249,12 +2265,15 @@ static bool mal_stack_capture_async(MalStackCapture *capture) {
     return true;
 }
 
-static MalStackTrace *mal_vm_capture_stack_frames(
+static __attribute__((noinline)) MalStackTrace *mal_vm_capture_stack_frames(
     MalVm *vm, i32 frame_limit, i32 skip_until, bool include_async) {
     MalStackCapture capture = {
         .vm = vm,
         .limit = frame_limit < 0 ? 0 : frame_limit,
         .skip_until = skip_until < 0 ? -1 : skip_until,
+        // A skip needs the inlined function identities before we can keep a
+        // frame. Keep the exact recording boundary for dynamic code as well.
+        .defer_inline_frames = skip_until < 0 && vm->dynamic_function_count == 0,
     };
     capture.capacity = capture.limit < 16 ? capture.limit : 16;
     capture.trace = mal_vm_stack_trace_new(vm, (usize) capture.capacity);

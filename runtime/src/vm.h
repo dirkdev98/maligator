@@ -1930,11 +1930,10 @@ static inline bool mal_vm_leaf_stack_available(const MalVm *vm) {
  * Capture the active JavaScript call chain from innermost to outermost, followed
  * by suspended async callers. Like V8 under Error.stackTraceLimit, it omits the
  * logical frames up to and including
- * the innermost one of function `skip_until` (none when negative) and keeps at most
- * `frame_limit` logical frames after them. It stops walking once it has those, so a
- * capture costs what it keeps, not the depth of the stack. The caller owns the
- * returned trace and must free it with mal_vm_free_stack_trace — except that
- * captures stored on an Error are owned by the VM's captured_traces table.
+ * the innermost one of function `skip_until` (none when negative) and shows
+ * at most `frame_limit` logical frames after them. The walk can retain physical
+ * frames whose inline expansion will reach the limit during formatting.
+ * The caller owns the trace unless the VM stores it on an Error.
  */
 MalStackTrace *mal_vm_capture_stack(MalVm *vm, i32 frame_limit, i32 skip_until);
 
