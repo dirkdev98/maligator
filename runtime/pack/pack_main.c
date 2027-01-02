@@ -240,6 +240,9 @@ static_assert(MAL_POC_VM_MAP_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[MAL_
 static_assert(MAL_POC_VM_SET_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_SET_PROTOTYPE]), "mal_poc.h vm_set_prototype_offset");
 static_assert(MAL_POC_VM_CODE_UNIT_STRINGS_OFFSET == offsetof(MalVm, code_unit_strings), "mal_poc.h vm_code_unit_strings_offset");
 static_assert(MAL_POC_CODE_UNIT_STRINGS == sizeof(((MalVm *) nullptr)->code_unit_strings) / sizeof(MalString *), "mal_poc.h code unit strings");
+static_assert(MAL_POC_VM_STRING_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_STRING_PROTOTYPE]), "mal_poc.h vm_string_prototype_offset");
+static_assert(MAL_POC_VM_NUMBER_PROTOTYPE_OFFSET == offsetof(MalVm, intrinsics[MAL_INTRINSIC_NUMBER_PROTOTYPE]), "mal_poc.h vm_number_prototype_offset");
+static_assert(MAL_POC_VM_MISSING_ROWS_OFFSET == offsetof(MalVm, builtin_missing_rows), "mal_poc.h vm_missing_rows_offset");
 static_assert(MAL_POC_VM_CHAIN_ROWS_OFFSET == offsetof(MalVm, inherited_property_stub), "mal_poc.h vm_chain_rows_offset");
 static_assert(MAL_POC_VM_PROPERTY_ROWS_OFFSET == offsetof(MalVm, property_stub), "mal_poc.h vm_property_rows_offset");
 static_assert(MAL_POC_VM_CONSTRUCTIONS_OFFSET == offsetof(MalVm, constructions), "mal_poc.h vm_constructions_offset");
@@ -285,8 +288,10 @@ static_assert(MAL_POC_LAYOUT_SPARE_END_OFFSET == offsetof(MalPocLayout, spare_en
 static_assert(MAL_POC_CACHE_CHILD_OFFSET == offsetof(MalInlineCache, child_word), "mal_poc.h cache_child_offset");
 static_assert(MAL_POC_OBJECT_SLOT_CAPACITY_OFFSET == offsetof(MalObject, slot_capacity), "mal_poc.h object_slot_capacity_offset");
 static_assert(MAL_POC_CACHE_MODE_WATCHED_VALUE == MAL_IC_MODE_WATCHED_VALUE, "mal_poc.h cache_mode_watched_value");
+static_assert(MAL_POC_CACHE_MODE_PRIMITIVE_VALUE == MAL_IC_MODE_PRIMITIVE_VALUE, "mal_poc.h primitive value cache mode");
 static_assert(MAL_POC_CACHE_MODE_TYPED_ARRAY_LENGTH == MAL_IC_MODE_TYPED_ARRAY_LENGTH, "mal_poc.h typed array length cache mode");
 static_assert(MAL_REALMS || MAL_POC_VM_WATCHED_METHODS_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.watched_methods), "mal_poc.h vm_watched_methods_epoch_offset");
+static_assert(MAL_REALMS || MAL_POC_VM_WATCHED_OBJECTS_EPOCH_OFFSET == offsetof(MalVm, semantic_epochs.watched_objects), "mal_poc.h vm_watched_objects_epoch_offset");
 static_assert(MAL_POC_VM_COMPLETION_KIND_OFFSET == offsetof(MalVm, completion.kind), "mal_poc.h completion kind");
 static_assert(sizeof(((MalVm *) nullptr)->completion.kind) == 1, "mal_poc.h completion kind size");
 static_assert(MAL_COMPLETION_NORMAL == 0, "mal_poc.h normal completion");

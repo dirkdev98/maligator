@@ -1027,8 +1027,8 @@ MalInlineCache *mal_vm_inherited_property_stub_cache(MalVm *vm);
 
 typedef struct MalBuiltinMissingRow {
     MalValue key;
-    // Realms use the same intrinsic slot for distinct prototype chains.
-    MalValue prototype;
+    /** Where the chain starts, which also tells realms apart. */
+    const MalObject *prototype;
     /**
      * The watched-objects epoch the absence was proven under: a new name on any
      * watched object can answer it. See mal_vm_epoch_row_fillable.
@@ -1097,9 +1097,13 @@ static inline __attribute__((always_inline)) i32 mal_vm_builtin_chain_slot(
         ? MAL_INTRINSIC_NODE_BUFFER_PROTOTYPE : -1;
 }
 
-static inline __attribute__((always_inline)) u32 mal_vm_builtin_missing_hash(i32 slot, MalValue key) {
-    u64 bits = (u64) key ^ ((u64) (u32) slot * 0x9E3779B97F4A7C15ULL);
-    return (u32) ((bits ^ (bits >> 29)) >> 4) & (MAL_BUILTIN_MISSING_ROW_COUNT - 1);
+/**
+ * The place of a name on the chain from `prototype`, which differs between prototypes that lie next
+ * to each other. Shared code computes the same.
+ */
+static inline __attribute__((always_inline)) u32 mal_vm_builtin_missing_hash(const MalObject *prototype, MalValue key) {
+    u64 bits = (u64) key ^ __builtin_rotateright64((u64) prototype, 1);
+    return (u32) ((bits ^ __builtin_rotateright64(bits, 29)) >> 4) & (MAL_BUILTIN_MISSING_ROW_COUNT - 1);
 }
 
 /**
@@ -1113,9 +1117,10 @@ static inline __attribute__((always_inline)) bool mal_vm_builtin_chain_missing(
     if (vm->builtin_missing_rows == nullptr) return false;
     i32 slot = mal_vm_builtin_chain_slot(vm, receiver);
     if (slot < 0) return false;
+    const MalObject *prototype = (const MalObject *) mal_value_to_heap(vm->intrinsics[slot]);
     const MalBuiltinMissingRow *row =
-        &vm->builtin_missing_rows[mal_vm_builtin_missing_hash(slot, key)];
-    return row->key == key && row->prototype == vm->intrinsics[slot] &&
+        &vm->builtin_missing_rows[mal_vm_builtin_missing_hash(prototype, key)];
+    return row->key == key && row->prototype == prototype &&
         row->watched_epoch == vm->semantic_epochs.watched_objects;
 }
 

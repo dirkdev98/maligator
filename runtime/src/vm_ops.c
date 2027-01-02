@@ -1505,10 +1505,11 @@ void mal_vm_builtin_chain_note_missing(MalVm *vm, MalValue receiver, MalValue ke
             calloc(MAL_BUILTIN_MISSING_ROW_COUNT, sizeof(MalBuiltinMissingRow));
         if (vm->builtin_missing_rows == nullptr) return;
     }
+    const MalObject *start = (const MalObject *) mal_value_to_heap(vm->intrinsics[slot]);
     MalBuiltinMissingRow *row =
-        &vm->builtin_missing_rows[mal_vm_builtin_missing_hash(slot, key)];
+        &vm->builtin_missing_rows[mal_vm_builtin_missing_hash(start, key)];
     row->key = key;
-    row->prototype = vm->intrinsics[slot];
+    row->prototype = start;
     row->watched_epoch = (u32) vm->semantic_epochs.watched_objects;
 }
 

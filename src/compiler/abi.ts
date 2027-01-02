@@ -567,6 +567,7 @@ export const SEMANTIC_EPOCH_INITIAL = 1;
 export const PlainVm = {
 	primordialEpoch: 78152,
 	watchedMethodsEpoch: 78104,
+	watchedObjectsEpoch: 78096,
 	arrayElementsEpoch: 78088,
 	arrayIterationEpoch: 78120,
 	cellCursors: 21448,
@@ -574,6 +575,7 @@ export const PlainVm = {
 	shapeRoot: 23448,
 	codeUnitStrings: 72280,
 	chainRows: 2520,
+	missingRows: 2528,
 	propertyRows: 2512,
 	constructions: 78160,
 	atomRows: 86352,
@@ -593,6 +595,7 @@ export const CoroutineFrame = {
 export const RealmVm = {
 	primordialEpoch: 75568,
 	watchedMethodsEpoch: 75520,
+	watchedObjectsEpoch: 75512,
 	arrayElementsEpoch: 75504,
 	arrayIterationEpoch: 75536,
 	cellCursors: 21432,
@@ -602,6 +605,7 @@ export const RealmVm = {
 	intrinsics: 24160,
 	currentRealm: 24176,
 	chainRows: 2504,
+	missingRows: 2512,
 	propertyRows: 2496,
 	atomRows: 83768,
 	heapEpoch: 24016,
@@ -611,6 +615,8 @@ export const RealmVm = {
 export const PlainIntrinsic = {
 	objectPrototype: 24176,
 	arrayPrototype: 24192,
+	stringPrototype: 24440,
+	numberPrototype: 24456,
 	arrayPush: 24200,
 	arrayPop: 26768,
 	functionCall: 24232,
@@ -625,6 +631,8 @@ export type Intrinsic = keyof typeof PlainIntrinsic;
 export const RealmIntrinsic = {
 	objectPrototype: 8,
 	arrayPrototype: 24,
+	stringPrototype: 272,
+	numberPrototype: 288,
 	arrayPush: 32,
 	arrayPop: 2_600,
 	functionCall: 64,
@@ -928,6 +936,7 @@ export const CACHE_WATCHED_EPOCH_OFFSET = 32;
 export const CACHE_POLY_COUNT_OFFSET = 66;
 export const CACHE_RECEIVER_TYPE_OFFSET = 68;
 export const CACHE_MODE_INHERITED_VALUE = 1;
+export const CACHE_MODE_PRIMITIVE_VALUE = 2;
 export const CACHE_MODE_TYPED_ARRAY_LENGTH = 10;
 export const CACHE_MODE_WATCHED_VALUE = 15;
 export const CACHE_MODE_OWN_TABLE = 9;
@@ -957,6 +966,13 @@ export const CACHE_SIZE = 72;
  * hash of a shape, a prototype and a name, the second so many rows behind the first.
  */
 export const CHAIN_ROWS_BITS = 12;
+
+/** `MalBuiltinMissingRow`: a name that nothing on a chain of built-in prototypes has. */
+export const MISSING_ROWS_BITS = 8;
+export const MISSING_ROW_SIZE = 24;
+export const MISSING_KEY_OFFSET = 0;
+export const MISSING_PROTOTYPE_OFFSET = 8;
+export const MISSING_EPOCH_OFFSET = 16;
 export const CHAIN_ROWS_SPREAD = 0x9e3779b97f4a7c15n;
 /**
  * The VM's rows for strings that were asked for as names, at `atomRows`, by their address. One

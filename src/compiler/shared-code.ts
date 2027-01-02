@@ -10,8 +10,10 @@ import {
 	ADDITION_SHAPE_OFFSET,
 	ADDITION_SLOT_OFFSET,
 	ARRAY_BUFFER_DATA_OFFSET,
+	ARRAY_CLASS,
 	ARRAY_ELEMENTS_OFFSET,
 	BoundFunction,
+	CACHE_MODE_PRIMITIVE_VALUE,
 	CALLABLE_CLASS,
 	CACHE_ACCESSOR_ROWS,
 	CACHE_ANSWERED_SHAPE_OFFSET,
@@ -90,6 +92,11 @@ import {
 	LITERAL_ROOMY_HEADER_OFFSET,
 	LITERAL_ROOMY_SIZE_OFFSET,
 	LITERAL_ROOM_SLOTS_OFFSET,
+	MISSING_EPOCH_OFFSET,
+	MISSING_KEY_OFFSET,
+	MISSING_PROTOTYPE_OFFSET,
+	MISSING_ROWS_BITS,
+	MISSING_ROW_SIZE,
 	NATIVE_DIRECT_ARGUMENTS,
 	NATIVE_DIRECT_OFFSET,
 	NATIVE_HAS_DIRECT_OFFSET,
@@ -133,6 +140,7 @@ import {
 	SITE_OWN_FIELD_OFFSET,
 	SITE_SIZE,
 	SITE_OWN_SHAPE_OFFSET,
+	STATIC_CLASS_HIGH,
 	STORAGE_FIELDS_OFFSET,
 	STORAGE_OVERFLOW_OFFSET,
 	STORAGE_PROTOTYPE_OFFSET,
@@ -170,6 +178,7 @@ import {
 	STRING_CLASS,
 	SYMBOL_CLASS,
 } from "./abi.ts";
+import type { Intrinsic } from "./abi.ts";
 import { EntryArgument } from "./machine.ts";
 import type { General, Label, Machine, Roles } from "./machine.ts";
 import {
@@ -858,15 +867,101 @@ export function emitNamedHelper(
 
 			// A name that is read from a count is its length, and no site keeps anything for one.
 			asm.bind(count);
+			const lacking = asm.label();
 			asm.shiftRight64(TAG, object, 32);
 			asm.constant32(LOADED, COUNT_HIGH | 0);
-			asm.branch32("ne", TAG, LOADED, miss);
+			asm.branch32("ne", TAG, LOADED, asm.near(lacking));
 			asm.boxInt32(roles.RET, object);
 			asm.returnFromShared();
+			asm.bind(lacking);
+			emitBuiltinRead(asm, { roles, realms }, { object, site }, miss);
 		}
 	}
 	asm.bind(other);
 	asm.continueAt(RUNTIME_HALVES[name]);
+}
+
+/**
+ * Returns what a string, a number or an array inherits under the name of a read, when the site
+ * keeps the method of such a primitive, or when the VM knows that nothing on the chain has the
+ * name. Neither holds a name that one of these has of its own, as `length`. What the site or the
+ * VM knows is for one prototype, which is of one realm and of one kind of primitive.
+ */
+function emitBuiltinRead(
+	asm: Machine,
+	{ roles, realms }: Pick<SharedCodeTarget, "roles" | "realms">,
+	{ object, site }: Readonly<Record<"object" | "site", General>>,
+	miss: Label,
+): void {
+	const { LOADED, RET, ROW: prototype, SPARE, T0, TAG, VM } = roles;
+	const vm = realms ? RealmVm : PlainVm;
+	const cache = (offset: number) => SITE_CACHE_OFFSET + offset;
+	const notText = asm.label();
+	const array = asm.label();
+	const primitive = asm.label();
+	const absent = asm.label();
+	const intrinsic = (name: Intrinsic) => {
+		if (realms) {
+			asm.loadFar64(prototype, VM, RealmVm.intrinsics);
+			asm.load64(prototype, prototype, RealmIntrinsic[name]);
+		} else asm.loadFar64(prototype, VM, PlainIntrinsic[name]);
+	};
+	asm.branchClass(object, OBJECT_CLASS, true, miss);
+	asm.branchClass(object, STRING_CLASS, false, asm.near(notText));
+	intrinsic("stringPrototype");
+	asm.jump(asm.near(primitive));
+	asm.bind(notText);
+	const numbersEnd = BigInt(STATIC_CLASS_HIGH) << 48n;
+	asm.branch64Constant("hs", object, numbersEnd, TAG, asm.near(array));
+	intrinsic("numberPrototype");
+
+	asm.bind(primitive);
+	asm.payload(prototype, prototype);
+	asm.load8(TAG, site, cache(CACHE_MODE_OFFSET));
+	asm.branch32Immediate("ne", TAG, CACHE_MODE_PRIMITIVE_VALUE, asm.near(absent));
+	asm.branch64At(
+		"ne",
+		prototype,
+		site,
+		cache(CACHE_SHAPE_OFFSET),
+		SPARE,
+		asm.near(absent),
+	);
+	asm.loadFar64(TAG, VM, vm.watchedMethodsEpoch);
+	asm.load32(LOADED, site, cache(CACHE_WATCHED_EPOCH_OFFSET));
+	asm.branch64("ne", TAG, LOADED, miss);
+	asm.load64(RET, site, cache(CACHE_VALUE_OFFSET));
+	asm.returnFromShared();
+
+	asm.bind(array);
+	asm.branchClass(object, ARRAY_CLASS, false, miss);
+	asm.payload(LOADED, object);
+	asm.load64(T0, LOADED, OBJECT_SHAPE_OFFSET);
+	// An array without a record has no names of its own but its length, which the VM can know to be
+	// missing from any prototype but the one of arrays.
+	asm.branchBit(T0, OBJECT_RECORDED_BIT, true, miss);
+	intrinsic("arrayPrototype");
+	asm.payload(prototype, prototype);
+	asm.branch64At("ne", prototype, LOADED, OBJECT_PROTOTYPE_OFFSET, SPARE, miss);
+
+	asm.bind(absent);
+	asm.load64(LOADED, site, SITE_KEY_OFFSET);
+	// The hash of `mal_vm_builtin_missing_hash`.
+	asm.xorRotated64(T0, LOADED, prototype, 1);
+	asm.xorRotated64(T0, T0, T0, 29);
+	asm.shiftRight64(T0, T0, 4);
+	asm.lowBits32(T0, T0, MISSING_ROWS_BITS);
+	asm.add64Shifted(T0, T0, T0, Math.log2(MISSING_ROW_SIZE / KEY_SIZE - 1));
+	asm.loadFar64(TAG, VM, vm.missingRows);
+	asm.branchZero64(TAG, true, miss);
+	asm.add64Shifted(T0, TAG, T0, Math.log2(KEY_SIZE));
+	asm.branch64At("ne", LOADED, T0, MISSING_KEY_OFFSET, SPARE, miss);
+	asm.branch64At("ne", prototype, T0, MISSING_PROTOTYPE_OFFSET, SPARE, miss);
+	asm.loadFar64(TAG, VM, vm.watchedObjectsEpoch);
+	asm.load32(LOADED, T0, MISSING_EPOCH_OFFSET);
+	asm.branch64("ne", TAG, LOADED, miss);
+	asm.constant64(RET, Value.undefined);
+	asm.returnFromShared();
 }
 
 /**

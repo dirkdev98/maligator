@@ -479,6 +479,76 @@ nowhere.push(
 );
 results["a name that was nowhere is found where it appears"] = nowhere;
 
+// Strings, numbers and arrays have no layout that says what they lack.
+const builtIns = ["text", "", 1, 2.5, -0, NaN, true, Symbol.iterator, 10n, [1], [], /a/];
+const readElsewhere = (receiver) => receiver.elsewhere;
+const nowhereBuiltIn = () => rounds(readElsewhere, builtIns, 3);
+const appearing = [nowhereBuiltIn()];
+for (const holder of [String, Number, Array, Object])
+	appearing.push(
+		redefined(
+			holder.prototype,
+			"elsewhere",
+			{ value: `on ${holder.name}` },
+			nowhereBuiltIn,
+		),
+		nowhereBuiltIn(),
+	);
+appearing.push(
+	redefined(
+		Number.prototype,
+		"elsewhere",
+		{
+			get() {
+				collect();
+				return `getter for ${this}`;
+			},
+		},
+		nowhereBuiltIn,
+	),
+);
+const named = Object.assign([1], { elsewhere: "own" });
+const reparentedArray = Object.setPrototypeOf([1], { elsewhere: "other prototype" });
+const bareArray = Object.setPrototypeOf([1], null);
+appearing.push(rounds(readElsewhere, [[2], named, reparentedArray, bareArray, [3]], 3));
+delete named.elsewhere;
+appearing.push(rounds(readElsewhere, [[2], named, [3]], 3));
+results["a name that a built-in chain lacks is found where it appears"] = appearing;
+
+const lengthOf = (receiver) => receiver.length;
+results["an array has its length whatever its prototype lacks"] = [new Map(), 1, /a/].map(
+	(receiver) => {
+		const lacking = rounds(lengthOf, [receiver], 3);
+		const long = Object.setPrototypeOf([], Object.getPrototypeOf(Object(receiver)));
+		long.length = 2 ** 32 - 1;
+		return [lacking, rounds(lengthOf, [long], 3)];
+	},
+);
+
+const readNamed = [
+	(receiver) => receiver.toString,
+	(receiver) => receiver.toString,
+	(receiver) => receiver.toString,
+	(receiver) => receiver.toString,
+];
+const holders = [String, Number, Boolean, Symbol, BigInt, Array, RegExp, Object];
+const ownerOf = (method) =>
+	holders.find((holder) => holder.prototype.toString === method)?.name ?? String(method);
+const firstKinds = ["text", 1, true, [1]];
+const owners = readNamed.map((read, at) => {
+	const own = (receivers) => receivers.map((receiver) => ownerOf(read(receiver)));
+	const usual = Array.from({ length: 4 }, () => firstKinds[at]);
+	return [
+		own([...usual, ...builtIns, ...usual]),
+		redefined(String.prototype, "toString", { value: "for text" }, () =>
+			own([...usual, ...builtIns]),
+		),
+		own([...usual, ...builtIns]),
+	];
+});
+results["a site that knows the method of one kind of primitive asks for the others"] =
+	owners;
+
 const readEnd = (receiver) => receiver.end;
 const ended = [1, 2, 3, 4].map((end) => Object.assign([end], { end }));
 const ends = [rounds(readEnd, ended)];
