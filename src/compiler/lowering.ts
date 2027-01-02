@@ -3079,6 +3079,10 @@ function encode<Relocation>(
 	let opened: Opened | undefined;
 	/** Where code goes on that gave an instance its first fields: behind the `last` store. */
 	let instance: { readonly last: number; readonly made: Label } | undefined;
+	/** The update whose guarded store rejoins after its generic write. */
+	let keptUpdate:
+		| { readonly store: number; readonly delta: number; readonly done: Label }
+		| undefined;
 	/** The same per block that is only entered from a branch right after an access. */
 	const openedIn = new Map<number, Opened>();
 
@@ -8424,6 +8428,12 @@ function encode<Relocation>(
 				asm.reserveWordScratch?.(reservesWord(ir, index));
 				emit(block, index);
 				requireAnswered();
+				if (keptUpdate?.store === index) {
+					asm.bind(keptUpdate.done);
+					opened = undefined;
+					ruledOut = undefined;
+					keptUpdate = undefined;
+				}
 				if (instance?.last === index) {
 					asm.bind(instance.made);
 					opened = undefined;
@@ -13546,6 +13556,48 @@ function encode<Relocation>(
 		asm.branchUnlessLayout(T1, typeSymbols(type.id), miss);
 		asm.bind(fine);
 	};
+	/** Finds a kept field whose integer update can share the presence test of the read and store. */
+	const keptUpdateAt = (block: number, read: number, proof: number) => {
+		if (current.loop !== undefined || instance !== undefined) return undefined;
+		const end = ir.blockStart[block + 1]!;
+		const afterLoad = read + 1;
+		const converts = ir.op[afterLoad] === Op.ToNumber && ir.a[afterLoad] === read;
+		const input = converts ? afterLoad : read;
+		const delta = literalInt32(input + 1);
+		const sum = input + 2;
+		const store = sum + 1;
+		if (
+			store >= end ||
+			delta === undefined ||
+			delta < target.int32Immediates.min ||
+			delta > target.immediates ||
+			ir.op[sum] !== Op.Add ||
+			ir.a[sum] !== input ||
+			ir.b[sum] !== input + 1 ||
+			(ir.op[store] !== Op.SetNamed && ir.op[store] !== Op.SetNamedSloppy) ||
+			ir.a[store] !== proof ||
+			ir.b[store] !== ir.b[read] ||
+			ir.c[store] !== sum
+		)
+			return undefined;
+		const { userStart, users } = analysis.uses;
+		const { takerStart } = analysis.takers;
+		const onlyUsedBy = (value: number, user: number) =>
+			takerStart[value] === takerStart[value + 1] &&
+			userStart[value + 1] === userStart[value]! + 1 &&
+			users[userStart[value]!] === user;
+		if (
+			!onlyUsedBy(input, sum) ||
+			!onlyUsedBy(sum, store) ||
+			(converts && !onlyUsedBy(read, input))
+		)
+			return undefined;
+
+		const layout = ir.names[ir.b[proof]!]!;
+		const name = ir.names[ir.b[read]!]!;
+		if (!writesBy(layout, name) || fieldTypes(layout).has(name)) return undefined;
+		return { store, delta, done: asm.label() };
+	};
 	/** A store to a slot that its object keeps, which has a value when that is plain data. */
 	const emitKeptWrite = (index: number, proof: number, stored: number) => {
 		const layout = ir.names[ir.b[proof]!]!;
@@ -14149,11 +14201,25 @@ function encode<Relocation>(
 					const to = free ? at : ROW;
 					const type = typeBehind(index, ir.names[b]!);
 					const other = type === undefined ? undefined : asm.label();
-					asm.load64(to, cell, provenField(a, ir.names[b]!));
+					const update = type === undefined ? keptUpdateAt(block, index, a) : undefined;
+					const slot = provenField(a, ir.names[b]!);
+					asm.load64(to, cell, slot);
 					const offset = asm.offset;
-					if (free) asm.bind(done);
+					const recheck = free && update === undefined;
+					if (recheck) asm.bind(done);
 					asm.branchZero64(to, true, vacant);
-					if (free)
+					if (update !== undefined) {
+						const slow = asm.label();
+						asm.branchInt32(to, false, slow);
+						asm.add32Immediate(LOADED, to, update.delta, slow);
+						asm.tagInt32(LOADED, LOADED);
+						// The old word gives the marker no edge to retain and the new word creates none.
+						asm.store64(LOADED, cell, slot);
+						asm.jump(update.done);
+						asm.bind(slow);
+						keptUpdate = update;
+					}
+					if (recheck)
 						ruledOut = {
 							value: index,
 							offset,
@@ -14162,10 +14228,10 @@ function encode<Relocation>(
 							isNullish: false,
 						};
 					resultBoxed(index, to);
-					if (!free) asm.bind(done);
+					if (!recheck) asm.bind(done);
 					laterAt(vacant, () => {
 						emitProperty(block, index, true);
-						if (free && other === undefined) {
+						if (recheck && other === undefined) {
 							// The runtime can have put +0 there as a double, whose word is that of a vacant
 							// slot: the test at `done` would send it back here for ever.
 							asm.branchZero64(to, false, done);
