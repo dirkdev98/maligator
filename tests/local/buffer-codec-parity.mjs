@@ -46,6 +46,24 @@ for (const offset of [15, 63, 127, 191]) {
 	}
 }
 
+const utf8Field = Buffer.from([
+	0x61, 0, 0x62, 0xc3, 0xa9, 0x63, 0xff, 0x64, 0x65, 0x66, 0x67,
+]);
+const decoded = [];
+for (const encoding of ["utf8", "UTF-8"]) {
+	for (const [start, end] of [
+		[-2, 3],
+		[1, 8],
+		[3, 4],
+		[3, 5],
+		[5, 17],
+		[8, 40],
+		[9, 8],
+	]) {
+		decoded.push(utf8Field.toString(encoding, start, end));
+	}
+}
+
 const typed = [];
 for (const alphabet of ["base64", "base64url"]) {
 	for (const tail of ["", "AA", "AR==", "AA = =", "A=", "ŁA==", "-_8=", "+/8="]) {
@@ -75,4 +93,4 @@ for (const encoding of ["base64", "base64url"]) {
 	}
 }
 
-console.log(JSON.stringify({ base64, utf8, typed, streamed }));
+console.log(JSON.stringify({ base64, utf8, decoded, typed, streamed }));

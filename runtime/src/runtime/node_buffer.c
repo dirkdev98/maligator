@@ -51,7 +51,7 @@ static __attribute__((noinline)) bool mal_buffer_encoding_matches_ci(
     return mal_string_equals_ascii_ci(string, name);
 }
 
-static inline bool mal_buffer_match_encoding(
+static inline __attribute__((always_inline)) bool mal_buffer_match_encoding(
     const MalString *string, const u8 *latin1, const char *name,
     MalBufferEncoding encoding, MalBufferEncoding *out
 ) {
@@ -380,6 +380,10 @@ static MalValue mal_buffer_string_from_bytes(
     MalVm *vm, const byte *bytes, usize length, MalBufferEncoding encoding
 ) {
     if (encoding == MAL_BUFFER_UTF8) {
+        if (length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS &&
+            mal_utf8_short_text_is_ascii((const u8 *) bytes, length)) {
+            return mal_value_from_string(mal_string_new_ascii(&vm->heap, bytes, length));
+        }
         MalUtf8DecodeStatus status;
         MalString *string = mal_string_from_utf8_report(
             &vm->heap, bytes, length, nullptr, &status);
@@ -518,11 +522,21 @@ static bool mal_buffer_relative(
     return true;
 }
 
+static inline u32 mal_buffer_clamp_int32(MalValue value, u32 length) {
+    i32 number = mal_value_to_i32(value);
+    u32 index = number < 0 ? 0u : (u32) number;
+    return index < length ? index : length;
+}
+
 static bool mal_buffer_clamped(
     MalVm *vm, MalValue value, u32 length, u32 fallback, u32 *out
 ) {
     if (mal_value_is_undefined(value)) {
         *out = fallback;
+        return true;
+    }
+    if (mal_value_is_int32(value)) {
+        *out = mal_buffer_clamp_int32(value, length);
         return true;
     }
     f64 number;
@@ -1727,23 +1741,34 @@ static MalValue mal_buffer_to_string(
     (void) callee;
     MalTypedArrayObject *array = mal_buffer_receiver(vm, self);
     if (array == nullptr) return mal_value_new_undefined();
-    u32 length = mal_typed_array_object_length(array);
+    MalValue start_value = argc >= 2 ? args[1] : MAL_VALUE_UNDEFINED;
+    MalValue end_value = argc >= 3 ? args[2] : MAL_VALUE_UNDEFINED;
+    MalTypedArraySpan span;
     u32 start;
     u32 end;
-    if (!mal_buffer_clamped(vm, argc >= 2 ? args[1] : mal_value_new_undefined(), length, 0,
-                            &start) ||
-        !mal_buffer_clamped(vm, argc >= 3 ? args[2] : mal_value_new_undefined(), length,
-                            length, &end)) {
-        return mal_value_new_undefined();
+    bool fixed_range = mal_value_is_int32(start_value) && mal_value_is_int32(end_value)
+        && mal_typed_array_object_fixed_span(array, &span);
+    if (fixed_range) {
+        start = mal_buffer_clamp_int32(start_value, span.length);
+        end = mal_buffer_clamp_int32(end_value, span.length);
+    } else {
+        u32 length = mal_typed_array_object_length(array);
+        if (!mal_buffer_clamped(vm, start_value, length, 0, &start) ||
+            !mal_buffer_clamped(vm, end_value, length, length, &end)) {
+            return mal_value_new_undefined();
+        }
+        // Coercion can run JavaScript that resizes or detaches the backing.
+        u32 current_length = mal_typed_array_object_length(array);
+        if (end > current_length) end = current_length;
     }
-    // start and end coercion can resize the backing before decoding its bytes.
-    u32 current_length = mal_typed_array_object_length(array);
-    if (end > current_length) end = current_length;
     if (end <= start) return mal_value_from_string(mal_intrinsic_ascii(vm, ""));
     MalBufferEncoding encoding;
     if (!mal_buffer_encoding(vm, argc >= 1 ? args[0] : mal_value_new_undefined(),
                              MAL_BUFFER_UTF8, false, false, &encoding)) {
         return mal_value_new_undefined();
+    }
+    if (fixed_range) {
+        return mal_buffer_string_from_bytes(vm, span.data + start, end - start, encoding);
     }
     byte *owned;
     const byte *data = mal_buffer_view_private(array, start, end - start, &owned);

@@ -8,6 +8,7 @@ import { nodeReferenceOutput } from "../helpers/node-reference.ts";
 interface CodecResults {
 	base64: Array<string | [number, string, string]>;
 	utf8: Array<boolean>;
+	decoded: Array<string>;
 	typed: Array<string>;
 	streamed: Array<Array<string>>;
 }
@@ -40,6 +41,10 @@ it("matches Node's forgiving Base64 output without writing past the limit", () =
 
 it("matches Node's UTF-8 validation across block boundaries and at end of input", () => {
 	expect(actual.utf8).toEqual(expected.utf8);
+});
+
+it("matches Node's UTF-8 decoding of short Buffer windows", () => {
+	expect(actual.decoded).toEqual(expected.decoded);
 });
 
 it("matches Node's Uint8Array Base64 alphabet and final-chunk rules", () => {

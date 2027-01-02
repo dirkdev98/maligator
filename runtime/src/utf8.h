@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string.h>
+
 #include "./defaults.h"
 
 typedef struct MalHeap MalHeap;
@@ -43,6 +45,26 @@ void mal_string_utf8_encode_into(
 
 /** Exact UTF-8 byte count for a complete engine string without flattening. */
 usize mal_string_utf8_length(const MalString *string);
+
+/** Whether up to 64 bytes are all ASCII. The reads overlap instead of finishing byte by byte. */
+static inline bool mal_utf8_short_text_is_ascii(const u8 *bytes, usize length) {
+    if (length >= 8) {
+        u64 seen = 0, word;
+        for (usize i = 0; i + 8 < length; i += 8) {
+            memcpy(&word, bytes + i, sizeof(word));
+            seen |= word;
+        }
+        memcpy(&word, bytes + length - sizeof(word), sizeof(word));
+        return ((seen | word) & UINT64_C(0x8080808080808080)) == 0;
+    }
+    if (length >= 4) {
+        u32 head, tail;
+        memcpy(&head, bytes, sizeof(head));
+        memcpy(&tail, bytes + length - sizeof(tail), sizeof(tail));
+        return ((head | tail) & 0x80808080u) == 0;
+    }
+    return length == 0 || ((bytes[0] | bytes[length / 2] | bytes[length - 1]) & 0x80) == 0;
+}
 
 typedef enum MalUtf8DecodeStatus : u8 {
     MAL_UTF8_DECODE_OK,
