@@ -609,6 +609,12 @@ typedef struct MalNativeReturn {
 } MalNativeReturn;
 
 #if MAL_NATIVE_FRAME_WALK
+/** The load-time address bounds of linked code that stays live for the VM. */
+typedef struct MalNativeTextRange {
+    uptr start;
+    usize size;
+} MalNativeTextRange;
+
 /** A portable activation uses a C frame that serves many functions. */
 typedef struct MalExecutorFrameRecord {
     /** The writer's descriptor, tagged in bit 0 for a class constructor. Null while absent. */
@@ -636,11 +642,23 @@ static inline bool mal_native_frame_hidden(const MalNativeFrame *frame) {
     return frame->function_index < 0;
 }
 
-/** One captured frame: the function and its source position (pos_id, -1 = none). */
+/**
+ * One captured frame: the function and its source position, -1 without one. A trace with
+ * `native_addresses` has where its frames return to instead.
+ */
 typedef struct MalStackFrameRecord {
-    i32 function_index;
-    i32 pos_id;
-    bool constructor;
+    union {
+        struct {
+            i32 function_index;
+            i32 pos_id;
+            bool constructor;
+        };
+        struct {
+            u32 return_offset;
+            u32 caller_offset;
+            i32 position_entry;
+        } native;
+    };
 } MalStackFrameRecord;
 
 /**
@@ -655,6 +673,7 @@ typedef struct MalStackFrameRecord {
  */
 typedef struct MalStackTrace {
     i32 frame_count;
+    bool native_addresses;
     struct MalStackTrace *async_parent;
     /** Logical frames of the first record that precede the shown ones. */
     i32 frame_skip;
@@ -1500,8 +1519,19 @@ typedef struct MalVm {
         u64 chain_epoch;
         u32 heap_epoch;
     } iterated_class;
+#if MAL_NATIVE_FRAME_WALK
+    MalNativeTextRange (*native_stack_text)(void);
+#endif
     /** The shape of what `Proxy.revocable` returns as `revoke`, once there was one. */
     struct MalShape *proxy_revoke_shape;
+    struct {
+        struct MalShape *message;
+        struct MalShape *stack;
+        struct MalShape *stack_message;
+        const struct MalShape *limit;
+        u8 limit_slot;
+        bool locked_limit;
+    } error_shapes;
 } MalVm;
 
 static inline bool mal_vm_is_dynamic_function(i32 index) {
@@ -1974,6 +2004,9 @@ static inline bool mal_vm_leaf_stack_available(const MalVm *vm) {
  * The caller owns the trace unless the VM stores it on an Error.
  */
 MalStackTrace *mal_vm_capture_stack(MalVm *vm, i32 frame_limit, i32 skip_until);
+
+/** A capture that can delay decoding linked return addresses until the Error is read. */
+MalStackTrace *mal_vm_capture_error_stack(MalVm *vm, i32 frame_limit, i32 skip_until);
 
 /** Capture only the active JavaScript call chain. The caller owns the trace. */
 MalStackTrace *mal_vm_capture_current_stack(MalVm *vm, i32 frame_limit);

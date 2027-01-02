@@ -755,13 +755,28 @@ struct MalPocKnownReturns {
 
 static MalPocIsolateState *mal_poc_state_of(MalVm *vm);
 
-static const MalNativeReturn *mal_poc_native_return(MalVm *vm, uptr address) {
+static inline const MalPocCode *mal_poc_program_code(void) {
     const MalPocCode *code = atomic_load_explicit(&program_code, memory_order_acquire);
     if (code == nullptr) {
         static pthread_once_t once = PTHREAD_ONCE_INIT;
         if (pthread_once(&once, mal_poc_load_program_code) != 0) abort();
         code = atomic_load_explicit(&program_code, memory_order_acquire);
     }
+    return code;
+}
+
+static MalNativeTextRange mal_poc_native_stack_text(void) {
+#if MAL_REALMS
+    // The optional component registers a second range whose position lookup takes precedence.
+    if (mal_poc_component.definitions_start != mal_poc_component.definitions_end)
+        return (MalNativeTextRange) {0};
+#endif
+    const MalPocCode *code = mal_poc_program_code();
+    return (MalNativeTextRange) {.start = code->start, .size = code->size < UINT32_MAX ? code->size : 0};
+}
+
+static const MalNativeReturn *mal_poc_native_return(MalVm *vm, uptr address) {
+    const MalPocCode *code = mal_poc_program_code();
 #if MAL_REALMS
     const MalPocCode *component = atomic_load_explicit(&component_code, memory_order_acquire);
     if (component != nullptr && address - component->start - 1 < component->size) code = component;
@@ -1624,6 +1639,7 @@ static void mal_poc_initialize_isolate(MalVm *vm) {
     memcpy(vm->compiled_words, words, sizeof words);
 #if MAL_NATIVE_FRAME_WALK
     vm->native_return = mal_poc_native_return;
+    vm->native_stack_text = mal_poc_native_stack_text;
     vm->native_boundary_polls = linked_row_count != 0;
 #endif
     mal_gc_register_root_source(mal_poc_mark_isolate_state, nullptr);

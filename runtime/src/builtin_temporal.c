@@ -5942,7 +5942,7 @@ static void temporal_install_plain_time(MalVm *vm, MalObject *temporal) {
     temporal_set_tag(vm, prototype, "Temporal.PlainTime");
 }
 
-void mal_temporal_install(MalVm *vm) {
+MAL_RARELY_RUN void mal_temporal_install(MalVm *vm) {
     MalObject *object_prototype =
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]);
     MalObject *function_prototype =

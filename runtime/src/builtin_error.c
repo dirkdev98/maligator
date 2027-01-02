@@ -42,13 +42,14 @@ static i32 mal_error_capture_id(MalValue value) {
 }
 
 void mal_builtin_error_finalize_object(MalVm *vm, MalObject *object) {
-    if (!object->has_captured_stack
-        || mal_value_is_undefined(vm->error_stack_marker)) {
-        return;
+    const MalShape *shape = mal_object_shape(object);
+    i32 id;
+    if (shape == vm->error_shapes.stack || shape == vm->error_shapes.stack_message) {
+        id = mal_error_capture_id(mal_object_field_load(object, 0));
+    } else {
+        MalPropertyLookup lookup = mal_object_get_own(object, mal_error_stack_key(vm));
+        id = lookup.present ? mal_error_capture_id(lookup.desc.value) : -1;
     }
-    MalPropertyLookup lookup =
-        mal_object_get_own(object, mal_error_stack_key(vm));
-    i32 id = lookup.present ? mal_error_capture_id(lookup.desc.value) : -1;
     if (id >= 0) mal_vm_release_stack_trace(vm, id);
     object->has_captured_stack = false;
 }
@@ -67,15 +68,20 @@ bool mal_builtin_value_has_error_data(MalVm *vm, MalValue value) {
 }
 
 i32 mal_builtin_error_stack_trace_limit(MalVm *vm) {
-    // V8 reads the limit as a data property: no getter runs, and an accessor reads
-    // as undefined. Node's locked hook keeps its value in an intrinsic slot instead.
-    MalPropertyLookup limit = mal_object_get_own_static(
-        vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ERROR_CONSTRUCTOR]), "stackTraceLimit");
+    const MalObject *constructor = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ERROR_CONSTRUCTOR]);
     MalValue value = MAL_VALUE_UNDEFINED;
-    if (limit.present && !(limit.desc.flags & MAL_PROPERTY_ACCESSOR)) {
-        value = limit.desc.value;
-    } else if (limit.present && (limit.desc.flags & MAL_PROPERTY_LOCKED_SETTER)) {
+    if (vm->error_shapes.locked_limit) {
         value = vm->intrinsics[MAL_INTRINSIC_ERROR_STACK_TRACE_LIMIT_VALUE];
+    } else if (mal_object_shape(constructor) == vm->error_shapes.limit) {
+        value = mal_object_field_load(constructor, vm->error_shapes.limit_slot);
+    } else {
+        // V8 uses the own data descriptor and ignores accessors, including inherited ones.
+        MalPropertyLookup limit = mal_object_get_own_static(vm, constructor, "stackTraceLimit");
+        if (limit.present && !(limit.desc.flags & MAL_PROPERTY_ACCESSOR)) value = limit.desc.value;
+    }
+    if (mal_value_is_int32(value)) {
+        i32 number = mal_value_to_i32(value);
+        return number > 0 ? number : 0;
     }
     if (!mal_ops_is_number(value)) return -1;
     f64 number = mal_ops_number_as_f64(value);
@@ -93,7 +99,7 @@ static bool mal_error_capture_value(MalVm *vm, i32 limit, i32 skip_until, MalVal
         *out = MAL_VALUE_UNDEFINED;
         return true;
     }
-    MalStackTrace *trace = mal_vm_capture_stack(vm, limit, skip_until);
+    MalStackTrace *trace = mal_vm_capture_error_stack(vm, limit, skip_until);
     if (trace == nullptr) return false;
     if (vm->dynamic_function_count > 0) {
         for (const MalStackTrace *segment = trace; segment != nullptr; segment = segment->async_parent) {
@@ -118,6 +124,13 @@ static bool mal_error_capture_value(MalVm *vm, i32 limit, i32 skip_until, MalVal
     return true;
 }
 
+static void mal_error_own_stack_value(MalObject *object, MalValue value) {
+    if (mal_error_capture_id(value) >= 0) {
+        object->has_captured_stack = true;
+        mal_heap_cell_needs_finalizer(&object->header);
+    }
+}
+
 /* Record a capture value under the private stack key; a rejected definition releases it. */
 static bool mal_error_define_stack_value(MalVm *vm, MalObject *object, MalValue value) {
     i32 id = mal_error_capture_id(value);
@@ -126,10 +139,7 @@ static bool mal_error_define_stack_value(MalVm *vm, MalObject *object, MalValue 
         if (id >= 0) mal_vm_release_stack_trace(vm, id);
         return false;
     }
-    if (id >= 0) {
-        object->has_captured_stack = true;
-        mal_heap_cell_needs_finalizer(&object->header);
-    }
+    mal_error_own_stack_value(object, value);
     return true;
 }
 
@@ -141,19 +151,38 @@ static bool mal_error_captures_stacks(const MalVm *vm) {
     return !mal_value_is_undefined(vm->error_stack_marker) && (vm->runtime_image->file_count > 0 || vm->dynamic_function_count > 0);
 }
 
-/**
- * Capture the current call stack at construction, at most Error.stackTraceLimit
- * frames as V8 does, and stash its id on the error under the private stack key;
- * the .stack getter formats it lazily.
- */
-static bool mal_error_capture_stack(MalVm *vm, MalObject *error) {
-    if (!mal_error_captures_stacks(vm)) return true;
-    i32 limit = mal_builtin_error_stack_trace_limit(vm);
-    // An error without frames formats as one without a capture, so it stores none.
-    if (limit == 0) return true;
-    MalValue value;
-    if (!mal_error_capture_value(vm, limit, -1, &value)) return false;
-    mal_error_define_stack_value(vm, error, value);
+/* The stack is the first private field. A message, when present, is the last field. */
+static __attribute__((noinline)) MalObject *mal_error_new(
+    MalVm *vm, MalObject *prototype, MalValue message, bool has_message
+) {
+    const i32 limit = mal_error_captures_stacks(vm) ? mal_builtin_error_stack_trace_limit(vm) : 0;
+    MalValue roots[3] = {prototype == nullptr ? MAL_VALUE_NULL : mal_value_from_object(prototype),
+                         MAL_VALUE_UNDEFINED, message};
+    MalRootSpan root;
+    mal_gc_root(&root, roots, countof(roots));
+    MalObject *error = nullptr;
+    if (limit != 0) {
+        if (mal_error_capture_value(vm, limit, -1, &roots[1])) {
+            error = has_message
+                ? mal_object_new_shaped(&vm->heap, prototype, vm->error_shapes.stack_message, roots + 1, 2)
+                : mal_object_new_shaped(&vm->heap, prototype, vm->error_shapes.stack, roots + 1, 1);
+            mal_error_own_stack_value(error, roots[1]);
+        }
+    } else {
+        error = has_message
+            ? mal_object_new_shaped(&vm->heap, prototype, vm->error_shapes.message, roots + 2, 1)
+            : mal_object_new(&vm->heap, prototype);
+    }
+    if (error != nullptr) mal_error_mark_error_data(error);
+    mal_gc_unroot(&root);
+    return error;
+}
+
+static __attribute__((noinline)) bool mal_error_convert_message(MalVm *vm, MalObject *error, MalValue message) {
+    if (mal_value_is_undefined(message)) return true;
+    MalString *string;
+    if (!mal_vm_to_string(vm, message, &string)) return false;
+    mal_object_field_store(error, mal_shape_last_slot(mal_object_shape(error)), mal_value_from_string(string));
     return true;
 }
 
@@ -223,20 +252,10 @@ static MalValue mal_builtin_error_make(
     MalRootSpan root_span;
     mal_gc_root(&root_span, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
-    MalObject *error = mal_object_new(&vm->heap, prototype);
+    MalObject *error = mal_error_new(vm, prototype, MAL_VALUE_UNDEFINED, !mal_value_is_undefined(roots[1]));
+    if (error == nullptr) goto done;
     roots[0] = mal_value_from_object(error);
-    mal_error_mark_error_data(error);
-    if (!mal_error_capture_stack(vm, error)) {
-        goto done;
-    }
-
-    if (!mal_value_is_undefined(roots[1])) {
-        MalString *message_string;
-        if (!mal_vm_to_string(vm, roots[1], &message_string)) {
-            goto done;
-        }
-        mal_intrinsic_define_data(vm, error, "message", mal_value_from_string(message_string), MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-    }
+    if (!mal_error_convert_message(vm, error, roots[1])) goto done;
 
     if (!mal_error_install_cause(vm, error, roots[2])) {
         goto done;
@@ -309,20 +328,10 @@ static MalValue mal_builtin_aggregate_error_make(
     MalRootSpan record_span;
     bool record_rooted = false;
     MalValue result = mal_value_new_undefined();
-    MalObject *error = mal_object_new(&vm->heap, prototype);
+    MalObject *error = mal_error_new(vm, prototype, MAL_VALUE_UNDEFINED, !mal_value_is_undefined(roots[2]));
+    if (error == nullptr) goto done;
     roots[0] = mal_value_from_object(error);
-    mal_error_mark_error_data(error);
-    if (!mal_error_capture_stack(vm, error)) {
-        goto done;
-    }
-
-    if (!mal_value_is_undefined(roots[2])) {
-        MalString *message_string;
-        if (!mal_vm_to_string(vm, roots[2], &message_string)) {
-            goto done;
-        }
-        mal_intrinsic_define_data(vm, error, "message", mal_value_from_string(message_string), MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-    }
+    if (!mal_error_convert_message(vm, error, roots[2])) goto done;
 
     if (!mal_error_install_cause(vm, error, roots[3])) {
         goto done;
@@ -404,26 +413,10 @@ static MalValue mal_builtin_suppressed_error_constructor(
     MalRootSpan root_span;
     mal_gc_root(&root_span, roots, countof(roots));
     MalValue result = mal_value_new_undefined();
-    MalObject *error = mal_object_new(&vm->heap, prototype);
+    MalObject *error = mal_error_new(vm, prototype, MAL_VALUE_UNDEFINED, !mal_value_is_undefined(roots[3]));
+    if (error == nullptr) goto done;
     roots[0] = mal_value_from_object(error);
-    mal_error_mark_error_data(error);
-    if (!mal_error_capture_stack(vm, error)) {
-        goto done;
-    }
-
-    if (!mal_value_is_undefined(roots[3])) {
-        MalString *message_string;
-        if (!mal_vm_to_string(vm, roots[3], &message_string)) {
-            goto done;
-        }
-        mal_intrinsic_define_data(
-            vm,
-            error,
-            "message",
-            mal_value_from_string(message_string),
-            MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE
-        );
-    }
+    if (!mal_error_convert_message(vm, error, roots[3])) goto done;
 
     mal_intrinsic_define_data(
         vm,
@@ -463,13 +456,12 @@ MalValue mal_builtin_new_aggregate_error(MalVm *vm, MalValue errors) {
     MalValue roots[2] = {errors, MAL_VALUE_UNDEFINED};
     MalRootSpan span;
     mal_gc_root(&span, roots, countof(roots));
-    MalObject *error = mal_object_new(
-        &vm->heap,
-        mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_AGGREGATE_ERROR_PROTOTYPE]));
-    roots[1] = mal_value_from_object(error);
-    mal_error_mark_error_data(error);
+    MalObject *error = mal_error_new(
+        vm, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_AGGREGATE_ERROR_PROTOTYPE]),
+        MAL_VALUE_UNDEFINED, false);
     MalValue result = MAL_VALUE_UNDEFINED;
-    if (mal_error_capture_stack(vm, error)) {
+    if (error != nullptr) {
+        roots[1] = mal_value_from_object(error);
         mal_intrinsic_define_data(
             vm, error, "errors", roots[0], MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
         result = roots[1];
@@ -1307,18 +1299,8 @@ void mal_vm_throw_error_value(MalVm *vm, MalIntrinsic prototype_slot, MalValue m
 }
 
 MalValue mal_builtin_new_error(MalVm *vm, MalObject *prototype, MalValue message) {
-    MalObject *error = mal_object_new(&vm->heap, prototype);
-    MalValue value = mal_value_from_object(error);
-    MalRootSpan root;
-    mal_gc_root(&root, &value, 1);
-    mal_error_mark_error_data(error);
-    if (!mal_error_capture_stack(vm, error)) {
-        value = MAL_VALUE_UNDEFINED;
-    } else if (!mal_value_is_undefined(message)) {
-        mal_intrinsic_define_data(vm, error, "message", message, MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE);
-    }
-    mal_gc_unroot(&root);
-    return value;
+    MalObject *error = mal_error_new(vm, prototype, message, !mal_value_is_undefined(message));
+    return error == nullptr ? MAL_VALUE_UNDEFINED : mal_value_from_object(error);
 }
 
 void mal_vm_throw_allocation_error(MalVm *vm) {
@@ -1412,6 +1394,12 @@ static bool mal_builtin_error_define_node_hooks(MalVm *vm, MalObject *error_cons
 MAL_RARELY_RUN void mal_builtin_error_install(MalVm *vm) {
     if (mal_value_is_undefined(vm->error_stack_marker)) {
         vm->error_stack_marker = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
+        MalShape *root = mal_shape_root(&vm->heap);
+        MalKey message = mal_intrinsic_string_key(vm, "message");
+        u8 attrs = MAL_PROPERTY_WRITABLE | MAL_PROPERTY_CONFIGURABLE;
+        vm->error_shapes.message = mal_shape_add_property(root, message, attrs);
+        vm->error_shapes.stack = mal_shape_add_property(root, mal_error_stack_key(vm), MAL_PROPERTY_CONFIGURABLE);
+        vm->error_shapes.stack_message = mal_shape_add_property(vm->error_shapes.stack, message, attrs);
     }
     if (mal_value_is_undefined(vm->error_callsite_marker)) {
         vm->error_callsite_marker = mal_value_from_symbol(mal_symbol_new_private(&vm->heap));
@@ -1444,11 +1432,18 @@ MAL_RARELY_RUN void mal_builtin_error_install(MalVm *vm) {
     );
     MalObject *error_constructor =
         mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_ERROR_CONSTRUCTOR]);
-    if (!mal_builtin_error_define_node_hooks(vm, error_constructor)) {
+    vm->error_shapes.locked_limit = mal_builtin_error_define_node_hooks(vm, error_constructor);
+    if (!vm->error_shapes.locked_limit) {
         mal_intrinsic_define_data(
             vm, error_constructor, "stackTraceLimit", mal_value_from_i32(10),
             MAL_PROPERTY_WRITABLE | MAL_PROPERTY_ENUMERABLE |
                 MAL_PROPERTY_CONFIGURABLE);
+        const MalShape *shape = mal_object_shape(error_constructor);
+        i32 field = mal_shape_find(shape, mal_intrinsic_string_key(vm, "stackTraceLimit"), MAL_SHAPE_FIND_GET_OWN);
+        if (field >= 0) {
+            vm->error_shapes.limit = shape;
+            vm->error_shapes.limit_slot = (u8) shape->props[field].slot;
+        }
     }
 
     // NativeError / AggregateError constructors have [[Prototype]] === %Error%

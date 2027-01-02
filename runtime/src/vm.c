@@ -350,6 +350,7 @@ static void mal_vm_init_engine_state(MalVm *vm) {
     vm->dynamic_function_capacity = 0;
     vm->dynamic_script_count = 0;
     vm->error_stack_marker = mal_value_new_undefined();
+    memset(&vm->error_shapes, 0, sizeof vm->error_shapes);
     vm->error_callsite_marker = mal_value_new_undefined();
     vm->blob_url_store = mal_value_new_undefined();
     vm->node_http_headers_marker = mal_value_new_undefined();
@@ -432,6 +433,7 @@ static void mal_vm_init_execution_state(MalVm *vm, const MalRuntimeImage *progra
     vm->for_in_lists = nullptr;
 #if MAL_NATIVE_FRAME_WALK
     vm->native_return = nullptr;
+    vm->native_stack_text = nullptr;
     vm->native_boundary_polls = false;
 #endif
     vm->launch = (MalHostLaunchContext) {0};
@@ -1869,6 +1871,7 @@ static MalStackTrace *mal_vm_stack_trace_new(MalVm *vm, usize frame_capacity) {
         return nullptr;
     }
     trace->frame_count = 0;
+    trace->native_addresses = false;
     trace->async_parent = nullptr;
     trace->frame_skip = 0;
     trace->frame_limit = 0;
@@ -2148,17 +2151,21 @@ static __attribute__((noinline)) i32 mal_stack_capture_expanded_count(
     return logical - through_skip;
 }
 
+static inline bool mal_stack_capture_visible(MalVm *vm, i32 function_index, i32 pos_id) {
+    // A valid source position guarantees that this record shows at least
+    // one logical frame. The formatter already expands and limits them.
+    const MalRuntimeImage *image = vm->runtime_image;
+    if (pos_id >= 0 && pos_id < image->source_position_count) return true;
+    return mal_vm_stack_frame_visible(image, mal_vm_function(vm, function_index), false);
+}
+
 static inline i32 mal_stack_capture_shown(
     MalStackCapture *capture, i32 function_index, i32 pos_id, i32 *skipped
 ) {
     if (!capture->defer_inline_frames)
         return mal_stack_capture_expanded_count(capture, function_index, pos_id, skipped);
     *skipped = 0;
-    // A valid source position guarantees that this record shows at least
-    // one logical frame. The formatter already expands and limits them.
-    const MalRuntimeImage *image = capture->vm->runtime_image;
-    if (pos_id >= 0 && pos_id < image->source_position_count) return 1;
-    return mal_vm_stack_frame_visible(image, mal_vm_function(capture->vm, function_index), false);
+    return mal_stack_capture_visible(capture->vm, function_index, pos_id);
 }
 
 /* The trace's head carries the skip, which only the first record that shows frames can end. */
@@ -2265,8 +2272,87 @@ static bool mal_stack_capture_async(MalStackCapture *capture) {
     return true;
 }
 
+#if MAL_NATIVE_FRAME_WALK
+static inline u32 mal_stack_return_offset(MalNativeTextRange text, uptr address) {
+    uptr offset = address - text.start;
+    return offset != 0 && offset <= text.size ? (u32) offset : 0;
+}
+
+/* A shallow native stack fits without identifying any frames. If it does not, the
+ * eager walk stops at the requested number of visible frames rather than scanning
+ * arbitrarily far. Portable and suspended frames need their live records. */
+static __attribute__((noinline, no_sanitize("address", "thread"))) bool mal_stack_capture_addresses(
+    MalStackCapture *capture
+) {
+    MalVm *vm = capture->vm;
+    if (vm->native_stack_text == nullptr || vm->resumed_async != nullptr) return false;
+    const MalNativeTextRange text = vm->native_stack_text();
+    if (text.size == 0) return false;
+    pthread_once(&g_compiled_frames_once, mal_compiled_frames_load);
+    for (usize i = 0; i < g_compiled_frame_count; i++) {
+        if (__atomic_load_n(&g_compiled_frames[i].record_offset, __ATOMIC_RELAXED) != 0) return false;
+    }
+
+    const uptr top = mal_vm_running_stack_top(vm);
+    uptr frame = (uptr) __builtin_frame_address(0);
+    const MalNativeCallPosition *position = vm->isolate->native_call_position;
+    while (position != nullptr && position->helper_frame < frame) position = position->previous;
+    MalStackTrace *trace = capture->trace;
+    i32 count = 0;
+    for (u32 walked = 0; walked < 64; walked++) {
+        const uptr *link = (const uptr *) frame;
+        uptr caller = link[0];
+        if (caller <= frame || caller >= top || (caller & (sizeof(uptr) - 1)) != 0) {
+            trace->frame_count = count;
+            trace->native_addresses = count != 0;
+            return true;
+        }
+        u32 offset = mal_stack_return_offset(text, link[1]);
+        if (offset != 0) {
+            if (count == capture->capacity) return false;
+            uptr returned_to = ((const uptr *) caller)[1];
+            // Runtime construct adapters are outside the linked code's position table.
+            u32 caller_offset = mal_vm_returns_to_construct(returned_to)
+                ? UINT32_MAX : mal_stack_return_offset(text, returned_to);
+            trace->frames[count++].native = (typeof(trace->frames[0].native)) {
+                .return_offset = offset,
+                .caller_offset = caller_offset,
+                .position_entry = position != nullptr && position->helper_frame == frame ? position->entry : 0,
+            };
+        }
+        if (position != nullptr && position->helper_frame == frame) position = position->previous;
+        frame = caller;
+    }
+    return false;
+}
+
+static __attribute__((noinline, cold)) void mal_stack_decode_addresses(MalVm *vm, MalStackTrace *trace) {
+    const uptr start = vm->native_stack_text().start;
+    MalCompiledFrameWalk walk = {.vm = vm};
+    i32 count = 0;
+    for (i32 i = 0; i < trace->frame_count; i++) {
+        MalStackFrameRecord record = trace->frames[i];
+        const MalNativeReturn *site = mal_vm_native_return(&walk, start + record.native.return_offset);
+        if (site == nullptr || mal_native_frame_hidden(&site->frame)) continue;
+        MalNativeFrame frame = site->frame;
+        if (record.native.position_entry != 0) frame.position_entry = record.native.position_entry;
+        i32 pos_id = mal_vm_native_frame_pos_id(vm, &frame);
+        if (!mal_stack_capture_visible(vm, frame.function_index, pos_id)) continue;
+        u32 caller_offset = record.native.caller_offset;
+        trace->frames[count++] = (MalStackFrameRecord) {
+            .function_index = frame.function_index,
+            .pos_id = pos_id,
+            .constructor = mal_vm_function(vm, frame.code_index)->is_class_constructor ||
+                caller_offset == UINT32_MAX || (caller_offset != 0 && mal_vm_called_by_new(&walk, start + caller_offset)),
+        };
+    }
+    trace->frame_count = count;
+    trace->native_addresses = false;
+}
+#endif
+
 static __attribute__((noinline)) MalStackTrace *mal_vm_capture_stack_frames(
-    MalVm *vm, i32 frame_limit, i32 skip_until, bool include_async) {
+    MalVm *vm, i32 frame_limit, i32 skip_until, bool include_async, bool defer_addresses) {
     MalStackCapture capture = {
         .vm = vm,
         .limit = frame_limit < 0 ? 0 : frame_limit,
@@ -2279,6 +2365,10 @@ static __attribute__((noinline)) MalStackTrace *mal_vm_capture_stack_frames(
     capture.trace = mal_vm_stack_trace_new(vm, (usize) capture.capacity);
     if (capture.trace == nullptr) return nullptr;
     capture.trace->frame_limit = capture.limit;
+#if MAL_NATIVE_FRAME_WALK
+    if (defer_addresses && capture.defer_inline_frames && capture.limit > 0 &&
+        mal_stack_capture_addresses(&capture)) return capture.trace;
+#endif
     if (!mal_stack_capture_synchronous(&capture) ||
         (include_async && !mal_stack_capture_async(&capture))) {
         mal_vm_free_stack_trace(capture.trace);
@@ -2288,11 +2378,15 @@ static __attribute__((noinline)) MalStackTrace *mal_vm_capture_stack_frames(
 }
 
 MalStackTrace *mal_vm_capture_stack(MalVm *vm, i32 frame_limit, i32 skip_until) {
-    return mal_vm_capture_stack_frames(vm, frame_limit, skip_until, true);
+    return mal_vm_capture_stack_frames(vm, frame_limit, skip_until, true, false);
+}
+
+MalStackTrace *mal_vm_capture_error_stack(MalVm *vm, i32 frame_limit, i32 skip_until) {
+    return mal_vm_capture_stack_frames(vm, frame_limit, skip_until, true, true);
 }
 
 MalStackTrace *mal_vm_capture_current_stack(MalVm *vm, i32 frame_limit) {
-    return mal_vm_capture_stack_frames(vm, frame_limit, -1, false);
+    return mal_vm_capture_stack_frames(vm, frame_limit, -1, false, false);
 }
 
 void mal_vm_free_stack_trace(MalStackTrace *trace) {
@@ -2372,7 +2466,11 @@ MalStackTrace *mal_vm_stored_stack_trace(MalVm *vm, i32 id) {
     if (id < 0 || id >= vm->captured_trace_count) {
         return nullptr;
     }
-    return vm->captured_traces[id];
+    MalStackTrace *trace = vm->captured_traces[id];
+#if MAL_NATIVE_FRAME_WALK
+    if (trace != nullptr && trace->native_addresses) mal_stack_decode_addresses(vm, trace);
+#endif
+    return trace;
 }
 
 void mal_vm_release_stack_trace(MalVm *vm, i32 id) {
