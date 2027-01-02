@@ -439,6 +439,14 @@ usize mal_typed_array_object_store_number_prefix(
 }
 
 void mal_typed_array_object_set(MalVm *vm, MalTypedArrayObject *array, u32 index, MalValue value) {
+    // A private fixed byte view and an int32 operand cannot call ToNumber.
+    // The backing pointer still has to be read because the buffer may detach.
+    if (array->inline_kind <= MAL_TA_UINT8 && mal_value_is_int32(value) && !array->buffer->immutable) {
+        byte *data = array->buffer->data;
+        if (data != nullptr && index < array->length)
+            data[(usize) array->byte_offset + index] = (u8) mal_value_to_i32(value);
+        return;
+    }
     if (array->buffer->immutable) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot write to an immutable buffer");
         return;
