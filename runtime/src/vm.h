@@ -17,16 +17,23 @@
 
 #define MAL_COROUTINE_POOL_CLASS_COUNT 14
 #define MAL_ASYNC_FUNCTION_STATE_POOL_LIMIT 64
-#define MAL_TINY_STRING_CACHE_CAPACITY 256
+#define MAL_TINY_STRING_CACHE_BITS 9
+#define MAL_TINY_STRING_CACHE_CAPACITY (1 << MAL_TINY_STRING_CACHE_BITS)
 #define MAL_SMALL_UINT_STRING_CACHE_CAPACITY 1024
 #define MAL_WIDE_CODE_UNIT_CACHE_CAPACITY 64
 #define MAL_SMALL_BIGINT_CACHE_MIN (-128)
 #define MAL_SMALL_BIGINT_CACHE_CAPACITY 384
 #define MAL_SHAPE_COPY_CACHE_CAPACITY 64
 
-static_assert((MAL_TINY_STRING_CACHE_CAPACITY
-               & (MAL_TINY_STRING_CACHE_CAPACITY - 1)) == 0,
-              "tiny string cache capacity must be a power of two");
+/** Repeated strings of up to eight units. A Latin-1 entry is found without reading its string. */
+typedef struct MalTinyStringCache {
+    struct MalString *strings[MAL_TINY_STRING_CACHE_CAPACITY];
+    /** The units of a Latin-1 entry, as `mal_tiny_string_pack` returns them. */
+    u64 units[MAL_TINY_STRING_CACHE_CAPACITY];
+    /** One more than the length of a Latin-1 entry, zero for any other. */
+    u8 sizes[MAL_TINY_STRING_CACHE_CAPACITY];
+} MalTinyStringCache;
+
 static_assert((MAL_SHAPE_COPY_CACHE_CAPACITY
                & (MAL_SHAPE_COPY_CACHE_CAPACITY - 1)) == 0,
               "shape copy cache capacity must be a power of two");
@@ -1380,7 +1387,7 @@ typedef struct MalVm {
      * this tail-only so enabling the optimization does not perturb offsets of
      * the VM's established hot fields.
      */
-    struct MalString **tiny_string_cache;
+    MalTinyStringCache *tiny_string_cache;
 
     /** Lazily allocated canonical decimal strings for int32 values 0..1023. */
     struct MalString **small_uint_string_cache;
@@ -1542,6 +1549,37 @@ static inline MalString *mal_vm_cached_code_unit(MalVm *vm, c16 unit) {
     if (unit <= UINT8_MAX) return vm->code_unit_strings[unit];
     MalString *cached = vm->wide_code_unit_strings[unit & (MAL_WIDE_CODE_UNIT_CACHE_CAPACITY - 1)];
     return cached != nullptr && mal_string_flat_code_unit_at(cached, 0) == unit ? cached : nullptr;
+}
+
+/** Up to eight units in one word, which differs for every two texts of the same length. */
+static inline u64 mal_tiny_string_pack(const u8 *units, usize length) {
+    if (length >= sizeof(u32)) {
+        u32 first, last;
+        memcpy(&first, units, sizeof(first));
+        memcpy(&last, units + length - sizeof(last), sizeof(last));
+        return (u64) first | (u64) last << 32;
+    }
+    if (length >= sizeof(u16)) {
+        u16 first, last;
+        memcpy(&first, units, sizeof(first));
+        memcpy(&last, units + length - sizeof(last), sizeof(last));
+        return (u64) first | (u64) last << 16;
+    }
+    return length == 0 ? 0 : units[0];
+}
+
+static inline usize mal_tiny_string_index(u64 packed, usize length) {
+    return (usize) ((packed + length) * UINT64_C(0x9e3779b97f4a7c15) >> (64 - MAL_TINY_STRING_CACHE_BITS));
+}
+
+/** The cached string of up to eight Latin-1 units, or null. */
+static inline MalString *mal_vm_cached_tiny_string(MalVm *vm, const u8 *units, usize length) {
+    const MalTinyStringCache *cache = vm->tiny_string_cache;
+    if (cache == nullptr) return nullptr;
+    u64 packed = mal_tiny_string_pack(units, length);
+    usize index = mal_tiny_string_index(packed, length);
+    return cache->units[index] == packed && cache->sizes[index] == length + 1
+        ? cache->strings[index] : nullptr;
 }
 
 static inline __attribute__((always_inline)) bool mal_vm_gc_poll_requested(const MalVm *vm) {

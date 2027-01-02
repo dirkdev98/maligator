@@ -35,18 +35,54 @@ ok("lone high surrogate", high.charCodeAt(0) === 0xd83d && high.length === 2);
 ok("lone low surrogate", low.charCodeAt(0) === 0xde00 && low.length === 2);
 ok("split surrogate pair", pair.length === 2 && [...pair][0] === "\ud83d\ude00");
 
-// "1a" and "mt" share a tiny-cache slot. Force
-// replacement, then atomize a fresh "1a" so the cache must promote the older
-// canonical property atom back into that slot.
+/** Distinct strings of two units, more than the cache holds, so that none stays in it. */
+function replaceCached(first) {
+	let units = 0;
+	for (let i = 0; i < 4096; i++) {
+		const text = concatenate(
+			String.fromCharCode(first + (i >> 6)),
+			String.fromCharCode(first + (i & 63)),
+		);
+		units += text.charCodeAt(0) * 64 + text.charCodeAt(1);
+	}
+	return units === 4096 * 65 * first + 4096 * 31.5 * 65;
+}
+
+// A fresh "1a" has to lead back to the property atom once the cache lost it.
 const canonical1a = concatenate("1", "a");
 const keyed = { [canonical1a]: 40 };
-const collidingMt = concatenate("m", "t");
-ok("collision value", collidingMt === "mt");
+ok("Latin-1 strings replace each other", replaceCached(0x80) && replaceCached(0x20));
 const fresh1a = concatenate("1", "a");
 if (typeof $262 !== "undefined") $262.gc();
-ok("collision never aliases content", fresh1a === "1a" && fresh1a !== collidingMt);
+ok("a replaced string is made again", fresh1a === "1a");
 keyed[fresh1a] += 2;
 ok("atom promotion preserves property", keyed["1a"] === 42);
+
+/** Whether a slice has `length` units of `base`, with an "x" at `at`. */
+function sliceMatches(base, length, at) {
+	const text = tinySlice(
+		`|${at < 0 ? base.slice(0, length) : `${base.slice(0, at)}x${base.slice(at + 1, length)}`}|`,
+		1,
+		1 + length,
+	);
+	if (text.length !== length) return false;
+	for (let i = 0; i < length; i++)
+		if (text.charCodeAt(i) !== (i === at ? 120 : base.charCodeAt(i))) return false;
+	return true;
+}
+let slicesMatch = true;
+// The second round finds what the first one made. The wide strings in between take its places.
+for (const between of [0x20, 0x4e00, 0x80]) {
+	for (let round = 0; round < 2; round++)
+		for (const base of ["\0".repeat(8), "ab".repeat(4), "\u00ff".repeat(8)])
+			for (let length = 2; length <= 8; length++)
+				for (let at = -1; at < length; at++)
+					slicesMatch &&= sliceMatches(base, length, at);
+	slicesMatch &&= replaceCached(between);
+	for (const key of ["ab", "\0\0", "\u00ff\u00ff"])
+		slicesMatch &&= tinySlice(`|${key}|`, 1, 3) === key;
+}
+ok("slices that share units stay apart", slicesMatch);
 
 const computed = {};
 for (let i = 0; i < 4000; i++) {

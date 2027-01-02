@@ -2946,7 +2946,7 @@ static void mal_gc_scan_roots(MalVm *vm) {
     }
     if (vm->tiny_string_cache != nullptr) {
         for (usize i = 0; i < MAL_TINY_STRING_CACHE_CAPACITY; ++i) {
-            mal_gc_mark_string(vm->tiny_string_cache[i]);
+            mal_gc_mark_string(vm->tiny_string_cache->strings[i]);
         }
     }
     if (vm->small_uint_string_cache != nullptr) {

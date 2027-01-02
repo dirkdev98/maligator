@@ -4903,18 +4903,36 @@ static __attribute__((noinline)) MalValue mal_string_leaf_character_declined(
     return mal_string_leaf_character_at(vm, string, mal_value_to_i32(args[0]), operation);
 }
 
-/** `offset` to `offset + length` of `string`, without a second look at a short flat range. */
-static MalValue mal_string_leaf_slice(MalVm *vm, MalString *string, usize offset, usize length) {
-    if (length > 1 && length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS && length != string->length) {
+static __attribute__((noinline)) MalValue mal_string_leaf_short_copy(MalVm *vm, const u8 *units, usize length) {
+    return mal_value_from_string(length <= MAL_STRING_INLINE_CODE_UNITS
+        ? mal_string_new_latin1_copy(&vm->heap, units, length)
+        : mal_string_new_inline_latin1(&vm->heap, units, length));
+}
+
+static __attribute__((noinline)) MalValue mal_string_leaf_other_slice(
+    MalVm *vm, MalString *string, usize offset, usize length
+) {
+    return mal_builtin_string_slice(vm, string, offset, length);
+}
+
+/**
+ * `offset` to `offset + length` of `string`, without a second look at a short flat range. What
+ * allocates is a function of its own, so a cached result takes no stack frame.
+ */
+static inline __attribute__((always_inline)) MalValue mal_string_leaf_slice(
+    MalVm *vm, MalString *string, usize offset, usize length
+) {
+    if (length == string->length) return mal_value_from_string(string);
+    if (length > 1 && length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS) {
         const u8 *units = mal_string_contiguous_latin1(string);
         if (units != nullptr) {
-            MalString *copy = length <= MAL_STRING_INLINE_CODE_UNITS
-                ? mal_string_new_latin1_copy(&vm->heap, units + offset, length)
-                : mal_string_new_inline_latin1(&vm->heap, units + offset, length);
-            return mal_value_from_string(copy);
+            MalString *cached = length <= MAL_STRING_INLINE_CODE_UNITS
+                ? mal_vm_cached_tiny_string(vm, units + offset, length) : nullptr;
+            if (cached != nullptr) return mal_value_from_string(cached);
+            return mal_string_leaf_short_copy(vm, units + offset, length);
         }
     }
-    return mal_builtin_string_slice(vm, string, offset, length);
+    return mal_string_leaf_other_slice(vm, string, offset, length);
 }
 
 static inline __attribute__((always_inline)) MalValue mal_string_leaf_range(
