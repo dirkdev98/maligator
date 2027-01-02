@@ -44,6 +44,20 @@ describe("Intl services linked by use", () => {
 	});
 });
 
+it("splits text into segments and keeps the place of each iterator", () => {
+	const fixture = "tests/local/intl-segments.mjs";
+	const expected = nodeReferenceOutput([fixture]);
+	const binary = buildNativeBinary({
+		fixture,
+		name: "intl-segments",
+		mainFile: HOST_MAIN,
+		outDir,
+	});
+	expect(JSON.parse(runToStdout(binary, { env: STRESS_ENV }))).toEqual(
+		JSON.parse(expected),
+	);
+});
+
 it("resolves locale hour cycles", () => {
 	const fixture = "tests/local/intl-hour-cycles.mjs";
 	const expected = nodeReferenceOutput([fixture]);

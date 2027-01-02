@@ -5,12 +5,14 @@
 #include "array_object.h"
 #include "builtin_array.h"
 #include "builtin_generator.h"
+#include "builtin_intl.h"
 #include "generator_object.h"
 #include "regexp_engine.h"
 #include "error_text.h"
 #include "function_object.h"
 #include "gc.h"
 #include "heap_string.h"
+#include "language_components.h"
 #include "map_object.h"
 #include "set_object.h"
 #include "perf_stats.h"
@@ -1599,6 +1601,12 @@ static __attribute__((noinline)) int mal_vm_iterator_builtin_step(
     if (mal_value_is_heap_type(record->iterator, MAL_HEAP_REGEXP_STRING_ITERATOR_OBJECT)) {
         return mal_regexp_require_engine()->exact_iterator_step(
             vm, record->iterator, record->next_method, value_out, done_out);
+    }
+    if (mal_value_is_heap_type(record->iterator, MAL_HEAP_INTL_OBJECT)) {
+        // Only Intl.Segmenter has iterators.
+        const MalIntlServiceOperations *segmenter =
+            mal_language_component_operations(MAL_LANGUAGE_COMPONENT_INTL_SEGMENTER);
+        return segmenter == nullptr ? 0 : segmenter->step_iterator(vm, record, value_out, done_out, skip);
     }
     return 0;
 }

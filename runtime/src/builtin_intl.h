@@ -5,6 +5,7 @@
 #include "unicode.h"
 
 typedef struct MalVm MalVm;
+typedef struct MalIteratorRecord MalIteratorRecord;
 
 /**
  * Entry points an installed Intl component offers to built-ins outside the Intl
@@ -19,6 +20,8 @@ typedef struct MalIntlServiceOperations {
     MalValue (*date_to_locale_string)(MalVm *vm, f64 time_value, MalValue locales, MalValue options, i32 which);
     /** A Temporal.Duration for DurationFormat, any other Temporal object for DateTimeFormat. */
     MalValue (*temporal_to_locale_string)(MalVm *vm, MalValue object, MalValue locales, MalValue options);
+    /** The step of an Intl iterator without its result object: 1 after a step, 0 when the caller still calls next. */
+    int (*step_iterator)(MalVm *vm, const MalIteratorRecord *record, MalValue *value, bool *done, bool skip);
 } MalIntlServiceOperations;
 
 /** Install the Intl namespace with its locale floor (Locale, getCanonicalLocales). */
@@ -42,6 +45,7 @@ extern const MalIntlServiceOperations mal_intl_plural_rules_operations;
 extern const MalIntlServiceOperations mal_intl_number_format_operations;
 extern const MalIntlServiceOperations mal_intl_date_time_format_operations;
 extern const MalIntlServiceOperations mal_intl_list_format_operations;
+extern const MalIntlServiceOperations mal_intl_segmenter_operations;
 extern const MalIntlServiceOperations mal_intl_display_names_operations;
 extern const MalIntlServiceOperations mal_intl_relative_time_format_operations;
 extern const MalIntlServiceOperations mal_intl_duration_format_operations;

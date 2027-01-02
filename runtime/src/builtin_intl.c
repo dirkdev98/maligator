@@ -1826,14 +1826,6 @@ void mal_intl_install_plural_rules(MalVm *vm) {
 
 // Exact decimal inputs share rounding and UTF-16 numeric parts across output paths.
 
-static i32 intl_data_int(MalVm *vm, MalValue data, const char *key, i32 fallback) {
-    MalValue value;
-    if (intl_data_get(vm, data, key, &value) && mal_ops_is_number(value)) {
-        return (i32) mal_ops_number_as_f64(value);
-    }
-    return fallback;
-}
-
 static MalString *intl_data_string(MalVm *vm, MalValue data, const char *key) {
     MalValue value;
     if (intl_data_get(vm, data, key, &value) && mal_value_is_string(value)) {
@@ -3625,56 +3617,94 @@ void mal_intl_install_relative_time_format(MalVm *vm) {
 // Intl.Segmenter — icu::segmenter (grapheme / word / sentence). The segment()
 // result is a Segments object (kind MAL_INTL_SEGMENTS) that is iterable and has
 // containing(); iteration yields Segment Iterators (kind MAL_INTL_SEGMENT_ITERATOR).
+// Both have the text as their `data`. `bound` is the granularity of a Segmenter and of
+// its Segments, and the Array below of an iterator, which no program sees.
 // ---------------------------------------------------------------------------
 
-static i32 intl_segment_granularity_code(const MalString *g) {
-    if (g != nullptr && intl_string_eq_ascii(g, "word")) {
-        return 1;
-    }
-    if (g != nullptr && intl_string_eq_ascii(g, "sentence")) {
-        return 2;
-    }
-    return 0; // grapheme
+typedef enum IntlGranularity {
+    INTL_GRAPHEMES,
+    INTL_WORDS,
+    INTL_SENTENCES,
+} IntlGranularity;
+
+/** What an iterator keeps in its Array: these, and then the end of each segment. */
+enum {
+    INTL_SEGMENTS_NEXT,
+    INTL_SEGMENTS_OF_WORDS,
+    INTL_SEGMENTS_ENDS,
+};
+
+/** Where segments end, as `mal_i18n_segment` tells. */
+typedef struct IntlSegmentEnds {
+    usize count;
+    i32 *ends;
+    i32 few[256];
+} IntlSegmentEnds;
+
+static void intl_segment_ends_free(IntlSegmentEnds *found) {
+    if (found->ends != found->few) free(found->ends);
 }
 
-/** Compute segment boundaries as UTF-16 indices. Caller frees both outputs.
- * Returns their count, or zero with a pending allocation exception. */
-static usize intl_segment_bounds(MalVm *vm, MalString *input, i32 gran, i32 **bounds_out, u8 **wordlike_out) {
-    usize len = mal_string_length(input);
-    // Endpoints fit signed indices; the boundary count can be one larger.
-    usize cap = len + 1;
-    usize bounds_bytes;
-    if (!mal_checked_size_multiply(sizeof(i32), cap, SIZE_MAX, &bounds_bytes)) {
-        mal_vm_throw_allocation_error(vm);
-        return 0;
+/** False with a pending exception. Otherwise the caller frees what was found. */
+static bool intl_segment_ends(MalVm *vm, MalString *input, IntlGranularity granularity, IntlSegmentEnds *found) {
+    usize length = mal_string_length(input);
+    found->count = 0;
+    found->ends = found->few;
+    if (length > countof(found->few)) {
+        usize bytes;
+        found->ends = mal_checked_size_multiply(sizeof(i32), length, SIZE_MAX, &bytes) ? malloc(bytes) : nullptr;
+        if (found->ends == nullptr) {
+            mal_vm_throw_allocation_error(vm);
+            return false;
+        }
     }
-    i32 *bounds = malloc(bounds_bytes);
-    u8 *wordlike = calloc(cap, sizeof(u8));
-    if (bounds == nullptr || wordlike == nullptr) {
-        free(bounds);
-        free(wordlike);
-        mal_vm_throw_allocation_error(vm);
-        return 0;
+    MalStringSegment text = mal_string_flat_segment(input);
+    if (text.latin1 && granularity == INTL_GRAPHEMES) {
+        // No Latin-1 character extends another one; only CR and LF stay together.
+        for (usize at = 0; at < length; at++) {
+            if (at != 0 && text.latin1_units[at] == '\n' && text.latin1_units[at - 1] == '\r') found->count--;
+            found->ends[found->count++] = (i32) at + 1;
+        }
+        return true;
     }
-    usize n = mal_i18n_segment(gran, (const uint16_t *) mal_string_code_units(input), len, bounds, wordlike, cap);
-    *bounds_out = bounds;
-    *wordlike_out = wordlike;
-    return n;
+    found->count = mal_i18n_segment(
+        granularity, (const uint16_t *) mal_string_code_units(input), length, found->ends);
+    if (found->count <= length) return true;
+    intl_segment_ends_free(found);
+    mal_vm_throw_allocation_error(vm);
+    return false;
 }
 
-/** Build a segment data object: { segment, index, input, [isWordLike] }. */
-static MalValue intl_make_segment_data(MalVm *vm, MalString *input, i32 start, i32 end, i32 gran, bool word_like) {
-    MalObject *data = mal_intrinsic_new_object(vm);
-    MalValue segment = mal_value_from_string(
-        mal_string_new_slice(&vm->heap, input, (usize) start, (usize) (end - start))
-    );
-    intl_resolved_set(vm, data, "segment", segment);
-    intl_resolved_set(vm, data, "index", mal_value_from_i32(start));
-    intl_resolved_set(vm, data, "input", mal_value_from_string(input));
-    if (gran == 1) {
-        intl_resolved_set(vm, data, "isWordLike", mal_value_new_boolean(word_like));
-    }
-    return mal_value_from_object(data);
+static i32 intl_segment_end(i32 end) {
+    return end < 0 ? ~end : end;
+}
+
+static __attribute__((cold, noinline)) MalShape *intl_segment_data_shape_create(MalVm *vm, bool of_words) {
+    MalString *keys[] = {
+        mal_intrinsic_ascii(vm, "segment"),
+        mal_intrinsic_ascii(vm, "index"),
+        mal_intrinsic_ascii(vm, "input"),
+        mal_intrinsic_ascii(vm, "isWordLike"),
+    };
+    MalShape *shape = mal_shape_from_string_keys(&vm->heap, keys, of_words ? 4 : 3);
+    vm->segment_data_shapes[of_words] = shape;
+    return shape;
+}
+
+/** The object for a segment: { segment, index, input, [isWordLike] }. */
+static MalValue intl_make_segment_data(MalVm *vm, MalString *input, i32 start, i32 end, bool of_words) {
+    usize length = (usize) (intl_segment_end(end) - start);
+    MalShape *shape = vm->segment_data_shapes[of_words];
+    if (shape == nullptr) shape = intl_segment_data_shape_create(vm, of_words);
+    MalValue fields[] = {
+        length == 1 ? mal_vm_string_index_value(vm, input, (usize) start)
+            : mal_value_from_string(mal_string_new_slice(&vm->heap, input, (usize) start, length)),
+        mal_value_from_i32(start),
+        mal_value_from_string(input),
+        mal_value_new_boolean(end < 0),
+    };
+    return mal_value_from_ordinary_object(mal_object_new_shaped(
+        &vm->heap, mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_OBJECT_PROTOTYPE]), shape, fields, of_words ? 4 : 3));
 }
 
 static MalValue intl_segmenter_constructor(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -3713,6 +3743,8 @@ static MalValue intl_segmenter_constructor(MalVm *vm, MalValue this_value, const
         return mal_value_new_undefined();
     }
     MalIntlObject *seg = mal_intl_object_new(&vm->heap, prototype, MAL_INTL_SEGMENTER, nullptr, mal_value_from_object(resolved));
+    seg->bound = mal_value_from_i32(intl_string_eq_ascii(granularity, "word") ? INTL_WORDS
+        : intl_string_eq_ascii(granularity, "sentence") ? INTL_SENTENCES : INTL_GRAPHEMES);
     return mal_value_from_intl_object(seg);
 }
 
@@ -3727,12 +3759,9 @@ static MalValue intl_segmenter_segment(MalVm *vm, MalValue this_value, const Mal
     if (!mal_vm_to_string(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined(), &input)) {
         return mal_value_new_undefined();
     }
-    // A Segments object stores the input + the resolved granularity/locale.
-    MalObject *segments_data = mal_intrinsic_new_object(vm);
-    intl_resolved_set(vm, segments_data, "input", mal_value_from_string(input));
-    intl_resolved_set(vm, segments_data, "granularity", mal_value_from_string(intl_data_string(vm, seg->data, "granularity")));
     MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_INTL_SEGMENTS_PROTOTYPE]);
-    MalIntlObject *segments = mal_intl_object_new(&vm->heap, prototype, MAL_INTL_SEGMENTS, nullptr, mal_value_from_object(segments_data));
+    MalIntlObject *segments = mal_intl_object_new(&vm->heap, prototype, MAL_INTL_SEGMENTS, nullptr, mal_value_from_string(input));
+    segments->bound = seg->bound;
     return mal_value_from_intl_object(segments);
 }
 
@@ -3765,8 +3794,8 @@ static MalValue intl_segments_containing(MalVm *vm, MalValue this_value, const M
     if (!intl_this(vm, this_value, MAL_INTL_SEGMENTS, &segments, "Intl.Segments.prototype.containing called on incompatible receiver")) {
         return mal_value_new_undefined();
     }
-    MalString *input = intl_data_string(vm, segments->data, "input");
-    i32 gran = intl_segment_granularity_code(intl_data_string(vm, segments->data, "granularity"));
+    MalString *input = mal_value_to_string(segments->data);
+    IntlGranularity granularity = (IntlGranularity) mal_value_to_i32(segments->bound);
     f64 index_f;
     if (!mal_vm_to_number(vm, arg_count >= 1 ? args[0] : mal_value_new_undefined(), &index_f)) {
         return mal_value_new_undefined();
@@ -3777,20 +3806,13 @@ static MalValue intl_segments_containing(MalVm *vm, MalValue this_value, const M
         return mal_value_new_undefined();
     }
     i32 index = (i32) index_f;
-    i32 *bounds;
-    u8 *wordlike;
-    usize count = intl_segment_bounds(vm, input, gran, &bounds, &wordlike);
-    if (count == 0) return mal_value_new_undefined();
-    MalValue result = mal_value_new_undefined();
-    for (usize i = 0; i + 1 < count; i++) {
-        if (index >= bounds[i] && index < bounds[i + 1]) {
-            result = intl_make_segment_data(vm, input, bounds[i], bounds[i + 1], gran, wordlike[i] != 0);
-            break;
-        }
-    }
-    free(bounds);
-    free(wordlike);
-    return result;
+    IntlSegmentEnds found;
+    if (!intl_segment_ends(vm, input, granularity, &found)) return mal_value_new_undefined();
+    usize at = 0;
+    while (intl_segment_end(found.ends[at]) <= index) at++;
+    i32 start = at == 0 ? 0 : intl_segment_end(found.ends[at - 1]), end = found.ends[at];
+    intl_segment_ends_free(&found);
+    return intl_make_segment_data(vm, input, start, end, granularity == INTL_WORDS);
 }
 
 static MalValue intl_segments_iterator(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
@@ -3802,38 +3824,44 @@ static MalValue intl_segments_iterator(MalVm *vm, MalValue this_value, const Mal
     if (!intl_this(vm, this_value, MAL_INTL_SEGMENTS, &segments, "Intl.Segments.prototype[@@iterator] called on incompatible receiver")) {
         return mal_value_new_undefined();
     }
-    MalString *input = intl_data_string(vm, segments->data, "input");
-    i32 gran = intl_segment_granularity_code(intl_data_string(vm, segments->data, "granularity"));
-    i32 *bounds;
-    u8 *wordlike;
-    usize count = intl_segment_bounds(vm, input, gran, &bounds, &wordlike);
-    if (count == 0) return mal_value_new_undefined();
-
-    MalArrayObject *bounds_array = mal_intrinsic_new_array(vm, 0);
-    MalArrayObject *wl_array = mal_intrinsic_new_array(vm, 0);
-    (void) mal_array_object_fresh_dense_reserve_exact(
-        bounds_array, (u32) count);
-    (void) mal_array_object_fresh_dense_reserve_exact(
-        wl_array, count > 0 ? (u32) count - 1 : 0);
-    for (usize i = 0; i < count; i++) {
-        intl_array_push(vm, bounds_array, (u32) i, mal_value_from_i32(bounds[i]));
+    MalString *input = mal_value_to_string(segments->data);
+    IntlGranularity granularity = (IntlGranularity) mal_value_to_i32(segments->bound);
+    IntlSegmentEnds found;
+    if (!intl_segment_ends(vm, input, granularity, &found)) return mal_value_new_undefined();
+    usize size = INTL_SEGMENTS_ENDS + found.count;
+    MalArrayObject *state = mal_intrinsic_new_array(vm, 0);
+    if (size > UINT32_MAX || !mal_array_object_try_fresh_dense_reserve_exact(state, (u32) size)) {
+        intl_segment_ends_free(&found);
+        mal_vm_throw_allocation_error(vm);
+        return mal_value_new_undefined();
     }
-    for (usize i = 0; i + 1 < count; i++) {
-        intl_array_push(vm, wl_array, (u32) i, mal_value_new_boolean(wordlike[i] != 0));
+    mal_array_object_fresh_dense_append_reserved(state, mal_value_from_i32(INTL_SEGMENTS_ENDS));
+    mal_array_object_fresh_dense_append_reserved(state, mal_value_new_boolean(granularity == INTL_WORDS));
+    for (usize i = 0; i < found.count; i++) {
+        mal_array_object_fresh_dense_append_reserved(state, mal_value_from_i32(found.ends[i]));
     }
-    free(bounds);
-    free(wordlike);
-
-    MalObject *iter_data = mal_intrinsic_new_object(vm);
-    intl_resolved_set(vm, iter_data, "input", mal_value_from_string(input));
-    intl_resolved_set(vm, iter_data, "granularity", intl_data_string(vm, segments->data, "granularity") != nullptr ? mal_value_from_string(intl_data_string(vm, segments->data, "granularity")) : mal_value_new_undefined());
-    intl_resolved_set(vm, iter_data, "bounds", mal_value_from_array_object(bounds_array));
-    intl_resolved_set(vm, iter_data, "wordlike", mal_value_from_array_object(wl_array));
-    intl_resolved_set(vm, iter_data, "pos", mal_value_from_i32(0));
+    intl_segment_ends_free(&found);
 
     MalObject *prototype = mal_value_to_object(vm->intrinsics[MAL_INTRINSIC_INTL_SEGMENT_ITERATOR_PROTOTYPE]);
-    MalIntlObject *iter = mal_intl_object_new(&vm->heap, prototype, MAL_INTL_SEGMENT_ITERATOR, nullptr, mal_value_from_object(iter_data));
+    MalIntlObject *iter = mal_intl_object_new(&vm->heap, prototype, MAL_INTL_SEGMENT_ITERATOR, nullptr, mal_value_from_string(input));
+    iter->bound = mal_value_from_array_object(state);
     return mal_value_from_intl_object(iter);
+}
+
+/** Goes on to the next segment and tells about it, unless `data` is null. False after the last one. */
+static bool intl_segment_iterator_advance(MalVm *vm, MalIntlObject *iter, MalValue *data) {
+    MalArrayObject *state = mal_value_to_array_object(iter->bound);
+    MalValue *slots = state->elements;
+    u32 at = (u32) mal_value_to_i32(slots[INTL_SEGMENTS_NEXT]);
+    if (at == state->dense_count) return false;
+    // One number takes the place of another, which is nothing to the collector.
+    slots[INTL_SEGMENTS_NEXT] = mal_value_from_i32((i32) at + 1);
+    if (data != nullptr) {
+        i32 start = at == INTL_SEGMENTS_ENDS ? 0 : intl_segment_end(mal_value_to_i32(slots[at - 1]));
+        *data = intl_make_segment_data(vm, mal_value_to_string(iter->data), start, mal_value_to_i32(slots[at]),
+            mal_value_is_truthy(slots[INTL_SEGMENTS_OF_WORDS]));
+    }
+    return true;
 }
 
 static MalValue intl_segment_iterator_next(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue nt, MalValue cl) {
@@ -3845,38 +3873,25 @@ static MalValue intl_segment_iterator_next(MalVm *vm, MalValue this_value, const
     if (!intl_this(vm, this_value, MAL_INTL_SEGMENT_ITERATOR, &iter, "Segment Iterator.prototype.next called on incompatible receiver")) {
         return mal_value_new_undefined();
     }
-    MalString *input = intl_data_string(vm, iter->data, "input");
-    i32 gran = intl_segment_granularity_code(intl_data_string(vm, iter->data, "granularity"));
-    u32 pos = (u32) intl_data_int(vm, iter->data, "pos", 0);
+    MalValue data = mal_value_new_undefined();
+    bool done = !intl_segment_iterator_advance(vm, iter, &data);
+    return mal_vm_create_iter_result(vm, data, done);
+}
 
-    MalValue bounds_value;
-    mal_vm_get_property(vm, iter->data, mal_intrinsic_string_key(vm, "bounds"), &bounds_value);
-    MalValue wl_value;
-    mal_vm_get_property(vm, iter->data, mal_intrinsic_string_key(vm, "wordlike"), &wl_value);
-
-    MalValue length_value;
-    mal_vm_get_property(vm, bounds_value, mal_intrinsic_string_key(vm, "length"), &length_value);
-    u32 count = mal_ops_is_number(length_value) ? (u32) mal_ops_number_as_f64(length_value) : 0;
-    if (pos + 1 >= count) {
-        return mal_vm_create_iter_result(vm, mal_value_new_undefined(), true);
+static int intl_segment_iterator_step(
+    MalVm *vm, const MalIteratorRecord *record, MalValue *value_out, bool *done_out, bool skip
+) {
+    MalIntlObject *iter = mal_value_to_intl_object(record->iterator);
+    if (iter->kind != MAL_INTL_SEGMENT_ITERATOR || !mal_value_is_native_function_object(record->next_method) ||
+        mal_native_function_object_callback(mal_value_to_native_function_object(record->next_method)) !=
+            intl_segment_iterator_next) {
+        return 0;
     }
-
-    MalKey start_key = mal_key_index(pos);
-    MalKey end_key = mal_key_index(pos + 1);
-    MalValue start_v, end_v;
-    mal_vm_get_property(vm, bounds_value, start_key, &start_v);
-    mal_vm_get_property(vm, bounds_value, end_key, &end_v);
-    i32 start = (i32) mal_ops_number_as_f64(start_v);
-    i32 end = (i32) mal_ops_number_as_f64(end_v);
-    bool word_like = false;
-    MalValue wl_elem;
-    if (mal_vm_get_property(vm, wl_value, start_key, &wl_elem)) {
-        word_like = mal_value_is_truthy(wl_elem);
-    }
-
-    MalValue data = intl_make_segment_data(vm, input, start, end, gran, word_like);
-    intl_resolved_set(vm, mal_value_to_object(iter->data), "pos", mal_value_from_i32((i32) (pos + 1)));
-    return mal_vm_create_iter_result(vm, data, false);
+#if MAL_REALMS
+    if (mal_vm_callee_realm(vm, record->next_method) != vm->current_realm) return 0;
+#endif
+    *done_out = !intl_segment_iterator_advance(vm, iter, skip ? nullptr : value_out);
+    return 1;
 }
 
 void mal_intl_install_segmenter(MalVm *vm) {
@@ -4392,4 +4407,8 @@ const MalIntlServiceOperations mal_intl_relative_time_format_operations = {
 const MalIntlServiceOperations mal_intl_duration_format_operations = {
     .release = mal_i18n_duration_free,
     .temporal_to_locale_string = intl_duration_format_to_locale_string,
+};
+
+const MalIntlServiceOperations mal_intl_segmenter_operations = {
+    .step_iterator = intl_segment_iterator_step,
 };

@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 /* Identifies the flat transport contract shared with lib.rs. */
-#define MAL_I18N_ABI_VERSION 21u
+#define MAL_I18N_ABI_VERSION 22u
 
 /* Status codes for fallible entry points; mapped to JS exceptions by the C side. */
 typedef enum MalI18nStatus {
@@ -297,11 +297,11 @@ typedef struct MalI18nListLiteral {
 int32_t mal_i18n_list_formatter_literals(const void *handle, const MalU16Str *items, size_t items_count, uint16_t *out, size_t out_cap, MalI18nListLiteral *spans, size_t spans_cap);
 
 /* ---- Intl.Segmenter ----
- * granularity: 0 grapheme, 1 word, 2 sentence. Writes segment boundary positions
- * (UTF-16 indices, including 0 and the end) into bounds_out, and a per-segment
- * isWordLike flag into wordlike_out. cap is bounds_out's element capacity.
- * Returns the number of boundaries (segment count + 1). */
-size_t mal_i18n_segment(int32_t granularity, const uint16_t *text, size_t text_len, int32_t *bounds_out, uint8_t *wordlike_out, size_t cap);
+ * granularity: 0 grapheme, 1 word, 2 sentence. Writes where each segment ends, as an
+ * index in the UTF-16 text, into ends_out, which has room for text_len of them. The end
+ * of a segment that is like a word is complemented. Returns the number of segments, or
+ * SIZE_MAX without a segmenter. */
+size_t mal_i18n_segment(int32_t granularity, const uint16_t *text, size_t text_len, int32_t *ends_out);
 
 /* ---- Intl.DisplayNames ----
  * kind: language/region/script/currency/calendar/dateTimeField = 0..5; style:

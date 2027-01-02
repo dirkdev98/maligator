@@ -1536,6 +1536,8 @@ typedef struct MalVm {
     /** RegExp.prototype's `exec` and `test` as last called; compared while watched methods are intact. */
     MalValue regexp_exec_method;
     MalValue regexp_test_method;
+    /** The shapes of what tells about a segment of text, without and with `isWordLike`. */
+    struct MalShape *segment_data_shapes[2];
 } MalVm;
 
 static inline bool mal_vm_is_dynamic_function(i32 index) {

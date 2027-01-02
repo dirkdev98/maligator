@@ -82,7 +82,7 @@ pub mod crypto_pkey;
 pub mod crypto_random;
 
 /// Identifies the flat transport contract shared with `mal_i18n.h`.
-pub const MAL_I18N_ABI_VERSION: u32 = 21;
+pub const MAL_I18N_ABI_VERSION: u32 = 22;
 
 /// Returns the ABI version baked into this archive.
 #[no_mangle]
@@ -992,46 +992,36 @@ impl Segmenters {
     }
 }
 
-/// Segment `text` (UTF-16) at the given granularity (0 grapheme, 1 word, 2
-/// sentence). Writes the segment boundary positions as UTF-16 indices into
-/// `bounds_out` (including 0 and the end, so segment count = returned-1), and a
-/// per-segment isWordLike flag (0/1) into `wordlike_out` (meaningful only for
-/// word granularity). `cap` is the capacity of `bounds_out` in i32 elements.
-/// Returns the number of boundaries written.
+/// Writes where each segment of `text` (UTF-16) ends at the given granularity (0 grapheme,
+/// 1 word, 2 sentence) into `ends_out`, which has room for an end at every unit. The end of a
+/// segment that is like a word is complemented. Returns the number of segments, or
+/// `usize::MAX` without a segmenter.
 #[no_mangle]
 pub unsafe extern "C" fn mal_i18n_segment(
     granularity: i32,
     text_ptr: *const u16,
     text_len: usize,
-    bounds_out: *mut i32,
-    wordlike_out: *mut u8,
-    cap: usize,
+    ends_out: *mut i32,
 ) -> usize {
-
     // ICU segmentation consumes scalar values, so malformed UTF-16 is lossy.
     let u = unsafe { nullable_u16_slice(text_ptr, text_len) };
     let s = String::from_utf16_lossy(u);
 
-    // Map each UTF-8 byte offset (on a char boundary) to a UTF-16 index in `s`.
-    #[cfg(any(feature = "std", test))]
-    use std::collections::HashMap;
-    #[cfg(not(any(feature = "std", test)))]
-    use hashbrown::HashMap;
-    let mut byte_to_utf16: HashMap<usize, i32> = HashMap::new();
-    let mut utf16: i32 = 0;
-    for (b, c) in s.char_indices() {
-        byte_to_utf16.insert(b, utf16);
-        utf16 += c.len_utf16() as i32;
-    }
-    byte_to_utf16.insert(s.len(), utf16);
-
-    let map = |b: usize| -> i32 { *byte_to_utf16.get(&b).unwrap_or(&0) };
-
-    let mut bounds: Vec<i32> = Vec::new();
-    let mut word_like: Vec<u8> = Vec::new();
+    let (mut count, mut start, mut unit) = (0, 0, 0);
+    // Takes the boundaries in order, of which the first is the start of the text.
+    let mut end_at = |end: usize, is_word: bool| {
+        if end == 0 {
+            return;
+        }
+        unit += s[start..end].chars().map(char::len_utf16).sum::<usize>() as i32;
+        start = end;
+        // SAFETY: a segment has a unit at least, and there is room for an end at each.
+        unsafe { *ends_out.add(count) = if is_word { !unit } else { unit } };
+        count += 1;
+    };
 
     if granularity == 1 {
-        let Some(segmenter) = segmenters().word() else { return 0 };
+        let Some(segmenter) = segmenters().word() else { return usize::MAX };
         let segmenter = segmenter.as_borrowed();
         // ICU4X forgets that a segment is a word at a combining mark. Such a mark belongs
         // to the character before it, so the first character decides.
@@ -1043,36 +1033,17 @@ pub unsafe extern "C" fn mal_i18n_segment(
         let mut it = segmenter.segment_str(&s);
         let mut start = 0;
         while let Some(end) = it.next() {
-            bounds.push(map(end));
-            if end > 0 {
-                word_like.push(u8::from(it.is_word_like() || starts_word(&s[start..end])));
-            }
+            end_at(end, end > 0 && (it.is_word_like() || starts_word(&s[start..end])));
             start = end;
         }
     } else if granularity == 2 {
-        let Some(segmenter) = segmenters().sentence() else { return 0 };
-        for b in segmenter.as_borrowed().segment_str(&s) {
-            bounds.push(map(b));
-        }
+        let Some(segmenter) = segmenters().sentence() else { return usize::MAX };
+        segmenter.as_borrowed().segment_str(&s).for_each(|end| end_at(end, false));
     } else {
-        let Some(segmenter) = segmenters().grapheme() else { return 0 };
-        for b in segmenter.as_borrowed().segment_str(&s) {
-            bounds.push(map(b));
-        }
+        let Some(segmenter) = segmenters().grapheme() else { return usize::MAX };
+        segmenter.as_borrowed().segment_str(&s).for_each(|end| end_at(end, false));
     }
-
-    let n = bounds.len().min(cap);
-    if !bounds_out.is_null() {
-        for (i, v) in bounds.iter().take(n).enumerate() {
-            unsafe { *bounds_out.add(i) = *v };
-        }
-    }
-    if !wordlike_out.is_null() {
-        for (i, v) in word_like.iter().take(n.saturating_sub(1)).enumerate() {
-            unsafe { *wordlike_out.add(i) = *v };
-        }
-    }
-    bounds.len()
+    count
 }
 
 } // mod intl

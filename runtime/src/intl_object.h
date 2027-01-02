@@ -32,7 +32,8 @@ typedef enum MalIntlKind {
  * the heap finalizer, and is null for services with no native state (e.g.
  * Locale). `data` is a per-kind MalValue: the canonical tag string for
  * Locale, or the resolved-options object for the formatters (so resolvedOptions
- * can copy from it). `bound` caches the bound `format` accessor function.
+ * can copy from it). `bound` caches the bound `format` accessor function, or is
+ * what a service keeps next to `data`.
  */
 typedef struct MalIntlObject {
     MalObject object;
