@@ -21,7 +21,7 @@ describe("x64 code ceilings", () => {
 	});
 
 	it.each<[string, number, (asm: Assembler) => void]>([
-		["a bit scan", 1, (asm) => asm.bsf(64, RAX, RCX)],
+		["a bit scan", 1, (asm) => asm.tzcnt(64, RAX, RCX)],
 		["the callee of a call", 1, (asm) => asm.callRegister(RCX)],
 		["a byte swap", 0, (asm) => asm.bswap(64, RCX)],
 	])("lets %s take %d loads from memory", (_, loads, use) => {

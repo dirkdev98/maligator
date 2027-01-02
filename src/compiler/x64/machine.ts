@@ -724,7 +724,7 @@ export class X64Machine implements Machine<X64Relocation> {
 	}
 
 	takeLowestBit64(index: number, bits: number): void {
-		this.#asm.bsf(64, index, bits);
+		this.#asm.tzcnt(64, index, bits);
 		this.#asm.leaAt(TAG, bits, -1);
 		this.#asm.alu("and", 64, bits, TAG);
 	}

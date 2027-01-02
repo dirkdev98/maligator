@@ -223,8 +223,8 @@ function cases(): Array<Case> {
 		add(`imul ${name(register, 32)}, ${name(15 - register, 32)}`, (asm) =>
 			asm.imul(32, register, 15 - register),
 		);
-		add(`bsf ${name(register, 64)}, ${name(15 - register, 64)}`, (asm) =>
-			asm.bsf(64, register, 15 - register),
+		add(`tzcnt ${name(register, 64)}, ${name(15 - register, 64)}`, (asm) =>
+			asm.tzcnt(64, register, 15 - register),
 		);
 		add(`bsr ${name(register, 64)}, ${name(15 - register, 64)}`, (asm) =>
 			asm.bsr(64, register, 15 - register),
@@ -572,7 +572,7 @@ describe("a word of the frame that a register gave it", () => {
 		["shl r, imm", (asm) => asm.shift("shl", 64, R12, 3)],
 		["shl r, cl", (asm) => asm.shiftCl("shl", 64, R12)],
 		["bswap r", (asm) => asm.bswap(64, R12)],
-		["bsf r, r", (asm) => asm.bsf(64, R12, RAX)],
+		["tzcnt r, r", (asm) => asm.tzcnt(64, R12, RAX)],
 		["bsr r, r", (asm) => asm.bsr(64, R12, RAX)],
 		["imul r, r", (asm) => asm.imul(64, R12, RAX)],
 		["imul r, r, imm8", (asm) => asm.imulImm(64, R12, RAX, 3)],
@@ -690,7 +690,7 @@ describe("the upper half of a register", () => {
 		["setcc r8", (asm) => asm.setcc(Cc.e, R12)],
 		["add r8, imm8", (asm) => asm.aluImm("add", 8, R12, 1)],
 		["shl r32, cl", (asm) => asm.shiftCl("shl", 32, R12)],
-		["bsf r32, r32", (asm) => asm.bsf(32, R12, RAX)],
+		["tzcnt r32, r32", (asm) => asm.tzcnt(32, R12, RAX)],
 		["bsr r32, r32", (asm) => asm.bsr(32, R12, RAX)],
 	])("is what it was after `%s`", (_, operation) => {
 		expect(isNarrow(operation)).toBe(false);

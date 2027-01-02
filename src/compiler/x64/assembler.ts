@@ -253,7 +253,7 @@ const FORMS = {
 	btr: intoRm(0x0fba, 1, 6, 0, true),
 	imul: intoReg(0x0faf),
 	// Neither do these when there is no bit to find.
-	bsf: intoReg(0x0fbc) | KEEPS_UPPER,
+	tzcnt: intoReg(0x0fbc, 0, -1, 0xf3) | KEEPS_UPPER,
 	bsr: intoReg(0x0fbd) | KEEPS_UPPER,
 	imulImm32: intoReg(0x69, 4),
 	imulImm8: intoReg(0x6b, 1),
@@ -865,9 +865,13 @@ export class Assembler {
 		encode(this.#out, FORMS.testImm32, 0, operand, imm);
 	}
 
-	/** dst = the position of the lowest set bit of `src`, which leaves `dst` alone when it is zero. */
-	bsf(width: 32 | 64, dst: Gpr, src: Gpr): void {
-		encode(this.#out, wide(FORMS.bsf, width), dst, src);
+	/**
+	 * dst = the position of the lowest set bit of `src`, which has one. A processor that
+	 * doesn't know this instruction runs it as `bsf`, which finds the same for any but zero,
+	 * and which is slow on many of those that do know it.
+	 */
+	tzcnt(width: 32 | 64, dst: Gpr, src: Gpr): void {
+		encode(this.#out, wide(FORMS.tzcnt, width), dst, src);
 	}
 
 	bsr(width: 32 | 64, dst: Gpr, src: Gpr): void {
