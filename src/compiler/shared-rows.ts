@@ -195,7 +195,8 @@ export function requireNumberedRow(
 ): void {
 	const embedded = asm.label();
 	const external = Math.log2(OBJECT_EXTERNAL_STORAGE) + 8 * OBJECT_FLAGS_OFFSET;
-	asm.branchInt32(key, false, unknown);
+	// Negative numbers name strings, even if their low bits match an indexed row.
+	asm.branchUnlessIndex(key, unknown);
 	asm.load64(LOADED, CELL, HEAP_TYPE_OFFSET);
 	asm.add64Immediate(ROW, CELL, OBJECT_STORAGE_OFFSET);
 	asm.branchBit(LOADED, external, false, asm.near(embedded));
