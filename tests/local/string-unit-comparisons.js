@@ -108,6 +108,38 @@ results["every unit inside the string is truthy"] = [
 	lacksUnit("abc", 2),
 ];
 
+function order(left, right) {
+	return [left < right, left <= right, left > right, left >= right].map(Number).join("");
+}
+
+const ordered = [
+	"",
+	"a",
+	"ab",
+	"abcdefghijklmnop",
+	"abcdefghijklmnoq",
+	"b",
+	"\u00e9",
+	"\u00e9a",
+	"\u2019",
+	"\ud83d\ude00",
+	rope,
+	rope.slice(0, 1),
+	rope.slice(3, 20),
+	"10",
+	"9",
+];
+results["strings order by their first different unit and then by length"] = ordered.map(
+	(left) => ordered.map((right) => order(left, right)).join(" "),
+);
+results["a string orders as a number next to one"] = [
+	order("10", 9),
+	order(9, "10"),
+	order("a", 1),
+	order("", 0),
+	order("2", { valueOf: () => "10" }),
+];
+
 results["a test outside the string finds nothing"] = [
 	hasUnit("", 0),
 	hasUnit("abc", 3),

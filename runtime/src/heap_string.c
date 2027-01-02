@@ -62,6 +62,44 @@ static MalString *mal_string_new_cell(MalHeap *heap, usize length, bool latin1) 
     return string;
 }
 
+static inline __attribute__((always_inline)) void mal_string_fill_short_text(
+    MalString *string, MalStringShortText text, usize length
+) {
+    u8 *units = mal_string_inline_latin1(string);
+    memcpy(units, &text.low, sizeof(text.low));
+    if (length > sizeof(text.low)) memcpy(units + sizeof(text.low), &text.high, sizeof(text.high));
+}
+
+/** Null when no cell is at hand, which takes no frame. */
+static inline __attribute__((always_inline)) MalString *mal_string_take_short_text(
+    MalHeap *heap, MalStringShortText text, usize length
+) {
+    MalString *string = (MalString *) (length <= sizeof(text.low)
+        ? mal_heap_cell_take_storage(heap, sizeof(MalString), MAL_HEAP_STRING, false)
+        : mal_heap_cell_take_storage(
+            heap, mal_string_inline_latin1_bytes(sizeof(text)), MAL_HEAP_STRING, false));
+    if (string == nullptr) return nullptr;
+    mal_string_init_flat(string, MAL_STRING_STORAGE_INLINE, true, length);
+    mal_string_fill_short_text(string, text, length);
+    MAL_PERF_COUNT(string_allocations);
+    MAL_PERF_COUNT(string_inline_allocations);
+    return string;
+}
+
+static __attribute__((noinline)) MalString *mal_string_new_short_text_slow(
+    MalHeap *heap, MalStringShortText text, usize length
+) {
+    MalString *string = mal_string_new_latin1_cell(heap, length);
+    mal_string_fill_short_text(string, text, length);
+    return string;
+}
+
+MalString *mal_string_new_short_text(MalHeap *heap, MalStringShortText text, usize length) {
+    MalString *string = mal_string_take_short_text(heap, text, length);
+    if (string == nullptr) MAL_TAIL_RETURN mal_string_new_short_text_slow(heap, text, length);
+    return string;
+}
+
 /** Copy UTF-16 units into a fresh in-cell string, narrowing them when they fit Latin-1. */
 static MalString *mal_string_new_cell_copy(
     MalHeap *heap, const c16 *code_units, usize length, bool latin1
@@ -1421,10 +1459,33 @@ static __attribute__((noinline)) MalValue mal_vm_concat_nonempty_other(
     return mal_value_from_string(result);
 }
 
+/** Two nonempty short cells. No frame, as a cell that isn't at hand is left to the general path. */
+static __attribute__((noinline)) MalValue mal_vm_concat_short_cells(MalVm *vm, MalString *left, MalString *right) {
+    const usize length = (usize) left->length + right->length;
+    const MalStringShortText text = mal_string_short_text_append(
+        (MalStringShortText) {.low = mal_string_short_units(left)}, mal_string_short_units(right), left->length);
+    MalString *string;
+    if (length <= 4) {
+        u8 units[sizeof(text.low)];
+        memcpy(units, &text.low, sizeof(units));
+        string = mal_vm_cached_tiny_string(vm, units, length);
+    } else {
+        string = mal_string_take_short_text(&vm->heap, text, length);
+    }
+    if (string == nullptr) MAL_TAIL_RETURN mal_vm_concat_nonempty_other(vm, left, right);
+    MAL_PERF_COUNT(string_inline_concat_results);
+    return mal_value_from_string(string);
+}
+
 MalValue mal_vm_concat_strings_known(MalVm *vm, MalString *left, MalString *right) {
     if (vm->completion.kind == MAL_COMPLETION_THROW) return MAL_VALUE_UNDEFINED;
     if (left->length == 0) return mal_value_from_string(right);
     if (right->length == 0) return mal_value_from_string(left);
+    if (left->storage == MAL_STRING_STORAGE_INLINE) {
+        if (mal_string_is_short_cell(left) && mal_string_is_short_cell(right))
+            MAL_TAIL_RETURN mal_vm_concat_short_cells(vm, left, right);
+        MAL_TAIL_RETURN mal_vm_concat_nonempty_other(vm, left, right);
+    }
     // A view whose reserved buffer can hold the pair also proves the String length limit.
     const usize length = (usize) left->length + right->length;
     MalString *result = mal_string_try_extend_prefix(&vm->heap, left, right, length);

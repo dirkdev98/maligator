@@ -74,6 +74,15 @@ for (let length = 0; length <= 70; length++) console.log(textOfLength(length).jo
 for (let length = 222; length <= 242; length++)
 	console.log(textOfLength(length).join("\n"));
 
+// Each part fits the cell of a short string or just doesn't, and so does what they make together.
+for (let left = 0; left <= 17; left++) {
+	for (let right = 0; right <= 17; right++) {
+		const head = distinctText.slice(0, left);
+		const tail = distinctText.slice(40, 40 + right);
+		console.log(head + tail, `${head}${right}${tail}`, `${-left * 1111}${head}:${tail}`);
+	}
+}
+
 function normalize(text) {
 	const trimmed = text.trim();
 	return trimmed + ":" + Math.abs(trimmed.length);

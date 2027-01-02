@@ -4,6 +4,9 @@
 #define MAL_STRING_CONCAT_MAX_INPUTS 64
 
 #include <string.h>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 #include "./defaults.h"
 #include "heap.h"
@@ -271,6 +274,54 @@ static inline void mal_string_copy_inline_latin1(u8 *destination, const u8 *sour
         destination[0] = source[0];
     }
 }
+
+/** The payload of a short cell in a register. */
+typedef u8 MalStringShortUnits __attribute__((vector_size(MAL_STRING_INLINE_LATIN1_CODE_UNITS)));
+
+#define MAL_STRING_SHORT_TEXT_MAX (2 * MAL_STRING_INLINE_LATIN1_CODE_UNITS)
+
+/** Text in registers. Assembled in memory it would be stored in parts that depend on lengths, and a wider read has to wait for those. */
+typedef struct MalStringShortText {
+    MalStringShortUnits low;
+    MalStringShortUnits high;
+} MalStringShortText;
+
+/** Flat Latin-1 text whose cell has a whole `MalStringShortUnits` to read. */
+static inline __attribute__((always_inline)) bool mal_string_is_short_cell(const MalString *string) {
+    return string->latin1 && string->storage == MAL_STRING_STORAGE_INLINE &&
+        string->length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS;
+}
+
+static inline MalStringShortUnits mal_string_short_units(const MalString *string) {
+    MalStringShortUnits units;
+    memcpy(&units, string->inline_latin1_units, sizeof(units));
+    return units;
+}
+
+/** Puts `next` behind the first `length` units of `text`, 0 to all of them, as far as it fits. Units past the two are unspecified. */
+static inline __attribute__((always_inline)) MalStringShortText mal_string_short_text_append(
+    MalStringShortText text, MalStringShortUnits next, usize length
+) {
+#if defined(__aarch64__) && defined(__ARM_NEON) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    // Which unit of `next` each place gets. One that `next` doesn't have keeps what is there.
+    static const u8 places[] = {
+        [0 ... 31] = UINT8_MAX, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, [48 ... 63] = UINT8_MAX,
+    };
+    text.low = (MalStringShortUnits) vqtbx1q_u8(
+        (uint8x16_t) text.low, (uint8x16_t) next, vld1q_u8(places + 32 - length));
+    text.high = (MalStringShortUnits) vqtbx1q_u8(
+        (uint8x16_t) text.high, (uint8x16_t) next, vld1q_u8(places + 48 - length));
+#else
+    u8 units[MAL_STRING_SHORT_TEXT_MAX + sizeof(next)];
+    memcpy(units, &text, sizeof(text));
+    memcpy(units + length, &next, sizeof(next));
+    memcpy(&text, units, sizeof(text));
+#endif
+    return text;
+}
+
+/** A fresh string of the first `length` units, 1 to `MAL_STRING_SHORT_TEXT_MAX`, in its own cell. */
+MalString *mal_string_new_short_text(MalHeap *heap, MalStringShortText text, usize length);
 
 /**
  * Copies units between ranges that don't overlap. Most text is short, where a libc call costs

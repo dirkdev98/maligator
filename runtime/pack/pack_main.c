@@ -1927,11 +1927,6 @@ static __attribute__((noinline)) MalValue mal_poc_binary_other(MalVm *vm, int32_
     }
     MalValue text;
     if (op == MAL_POC_ADD && mal_ops_try_add_string_int32(&vm->heap, left, right, &text)) return text;
-    if (op >= MAL_POC_LT && op <= MAL_POC_GE && strings) {
-        i32 order = mal_string_compare(mal_value_to_string(left), mal_value_to_string(right));
-        return mal_value_new_boolean(op == MAL_POC_LT ? order < 0 : op == MAL_POC_LE ? order <= 0
-            : op == MAL_POC_GT ? order > 0 : order >= 0);
-    }
     if (op < 0 || op >= (int32_t) countof(binary_ops)) abort();
     MalBinaryOp binary = binary_ops[op];
     MalValue result;
@@ -1942,11 +1937,29 @@ static __attribute__((noinline)) MalValue mal_poc_binary_other(MalVm *vm, int32_
     return mal_vm_binary_op(vm, binary, left, right);
 }
 
-/** The sum of two strings, by far the commonest, keeps no registers for the other operations. */
+static MalValue mal_poc_ordered(int32_t op, i64 left, i64 right) {
+    return mal_value_new_boolean(op == MAL_POC_LT ? left < right : op == MAL_POC_LE ? left <= right
+        : op == MAL_POC_GT ? left > right : left >= right);
+}
+
+static __attribute__((noinline)) MalValue mal_poc_order_strings(int32_t op, MalString *left, MalString *right) {
+    return mal_poc_ordered(op, mal_string_compare(left, right), 0);
+}
+
+/** The sum and the order of two strings, by far the commonest, keep no registers for the other operations. */
 MalValue mal_poc_binary(MalVm *vm, int32_t op, MalValue left, MalValue right) {
     MAL_POC_HELPER_VALUES(vm, binary, left, right);
     if (op == MAL_POC_ADD && mal_value_is_string(left) && mal_value_is_string(right)) {
         return MAL_OPERATION_RESULT(mal_vm_concat_strings_known(vm, mal_value_to_string(left), mal_value_to_string(right)));
+    }
+    if (op >= MAL_POC_LT && op <= MAL_POC_GE && mal_value_is_string(left) && mal_value_is_string(right)) {
+        MalString *a = mal_value_to_string(left), *b = mal_value_to_string(right);
+        const u8 *a_units = mal_string_contiguous_latin1(a), *b_units = mal_string_contiguous_latin1(b);
+        if (a_units == nullptr || b_units == nullptr) return MAL_OPERATION_RESULT(mal_poc_order_strings(op, a, b));
+        // The first unit settles most orders, and next to a text of one unit the length does the rest.
+        if (a_units[0] != b_units[0]) return MAL_OPERATION_RESULT(mal_poc_ordered(op, a_units[0], b_units[0]));
+        if (a->length == 1 || b->length == 1) return MAL_OPERATION_RESULT(mal_poc_ordered(op, a->length, b->length));
+        return MAL_OPERATION_RESULT(mal_poc_order_strings(op, a, b));
     }
     return MAL_OPERATION_RESULT(mal_poc_binary_other(vm, op, left, right));
 }

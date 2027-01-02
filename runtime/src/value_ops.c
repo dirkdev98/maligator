@@ -525,7 +525,9 @@ static __attribute__((noinline)) MalString *mal_ops_try_copy_int32_parts(
  * Most results fit on the stack. A short inline source has a full payload in
  * its cell, and the padding leaves space to copy that payload in one move.
  */
-MalString *mal_ops_try_concat_text_parts(MalHeap *heap, const MalValue *parts, i32 count, bool template) {
+static __attribute__((noinline)) MalString *mal_ops_try_concat_long_text_parts(
+    MalHeap *heap, const MalValue *parts, i32 count, bool template
+) {
     static_assert(MAL_NUMBER_ASCII_CAPACITY >= MAL_STRING_INLINE_LATIN1_CODE_UNITS);
     const usize limit = MAL_STRING_CELL_LATIN1_CODE_UNITS;
     u8 text[MAL_STRING_CELL_LATIN1_CODE_UNITS + MAL_NUMBER_ASCII_CAPACITY];
@@ -575,6 +577,37 @@ MalString *mal_ops_try_concat_text_parts(MalHeap *heap, const MalValue *parts, i
     if (length <= MAL_STRING_INLINE_LATIN1_CODE_UNITS) memcpy(units, text, MAL_STRING_INLINE_LATIN1_CODE_UNITS);
     else mal_string_copy_latin1_units(units, text, length);
     return result;
+}
+
+MalString *mal_ops_try_concat_text_parts(MalHeap *heap, const MalValue *parts, i32 count, bool template) {
+    MalStringShortText text = {0};
+    usize length = 0;
+    MalString *first = nullptr;
+    for (i32 i = 0; i < count; i++) {
+        const MalValue part = parts[i];
+        MalStringShortUnits units;
+        usize part_length;
+        if (mal_value_is_string(part) && mal_string_is_short_cell(mal_value_to_string(part))) {
+            MalString *string = mal_value_to_string(part);
+            units = mal_string_short_units(string);
+            part_length = string->length;
+            if (length == 0) first = string;
+        } else if (mal_value_is_int32(part)) {
+            u8 digits[11 + sizeof(units)];
+            const u8 *start = mal_number_write_int32_digits(mal_value_to_i32(part), digits + 11);
+            memcpy(&units, start, sizeof(units));
+            part_length = (usize) (digits + 11 - start);
+        } else {
+            MAL_TAIL_RETURN mal_ops_try_concat_long_text_parts(heap, parts, count, template);
+        }
+        if (part_length > MAL_STRING_SHORT_TEXT_MAX - length)
+            MAL_TAIL_RETURN mal_ops_try_concat_long_text_parts(heap, parts, count, template);
+        text = mal_string_short_text_append(text, units, length);
+        length += part_length;
+    }
+    // The other parts are empty.
+    if (first != nullptr && first->length == length) return first;
+    return mal_string_new_short_text(heap, text, length);
 }
 
 /*
