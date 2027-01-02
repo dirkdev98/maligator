@@ -29,6 +29,7 @@ describe("RegExp match collection", () => {
 				name: `regexp-batch-${primordials}`,
 				outDir,
 				mainFile: HOST_MAIN,
+				nativeStackRoots: "precise",
 				config: resolveBuildConfig({
 					engine: { primordials, eval: false, realms: false },
 				}),

@@ -54,6 +54,13 @@ replace("aabczabz", /(([a-c]{1,3})z)/g, "$2/$1");
 replace("xabccc", /((ab)(c+))$/g, "$3/$2/$1");
 replace("bab", /((a{0})b)/g, "$2/$1");
 replace("plain text", /%ab/gi, "$&");
+replace("a%b%c!", /[%!]/g, "\\$&");
+replace("café!", /[é!]/g, "<$&");
+replace("a;b", /(?=a|;|$)/g, "+$&");
+replace("a%b%c!", /[%!]/g, "$&");
+replace("a%b%c!", /[%!]/g, "$$&");
+replace("%a".repeat(90), /%/g, "\\$&");
+replace("Σ%😀", /%/gu, "\\$&");
 replace("a%Ab", /%ab/gi, "!");
 replace("ABC", /abc/gi, "!");
 replace("b", /a?b/g, "!");
@@ -65,7 +72,7 @@ Object.defineProperty(customExec, "exec", {
 		return execCalls === 1 ? { 0: "x", index: 0, length: 1 } : null;
 	},
 });
-observations.push("xyz".replace(customExec, "!"), execCalls);
+observations.push("xyz".replace(customExec, "!$&"), execCalls);
 let groupReads = 0;
 const customGroups = {
 	get leaf() {

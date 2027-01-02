@@ -2890,41 +2890,43 @@ static bool regexp_get_substitution(
     return regexp_builder_append_range(vm, out, replacement, literal_start, rlen - literal_start);
 }
 
-static bool regexp_template_has_dollar(MalString *replacement) {
+static usize regexp_template_first_dollar(MalString *replacement) {
     if (replacement->storage < MAL_STRING_STORAGE_DEPENDENT && replacement->latin1) {
         MalStringSegment segment = mal_string_flat_segment(replacement);
-        return segment.length != 0 && memchr(segment.latin1_units, '$', segment.length) != nullptr;
+        if (segment.length == 0) return 0;
+        const u8 *dollar = memchr(segment.latin1_units, '$', segment.length);
+        return dollar == nullptr ? segment.length : (usize) (dollar - segment.latin1_units);
     }
     usize length = mal_string_length(replacement);
     for (usize i = 0; i < length; i++) {
-        if (mal_string_code_unit_at(replacement, i) == '$') return true;
+        if (mal_string_code_unit_at(replacement, i) == '$') return i;
     }
-    return false;
+    return length;
 }
 
-// A short Latin-1 result without a template needs one bounds check per match, where each
-// append to a text buffer makes its own.
-static bool regexp_replace_literal_small(
-    MalVm *vm, MalString *s, MalString *replacement, const RegexpMatches *matches, MalValue *out
+// Canonical match starts are ordered and never overlap. A trailing `$&` leaves
+// the matched units in the same source run as the following unmatched units.
+static bool regexp_replace_small_latin1(
+    MalVm *vm, MalString *s, MalString *replacement, const RegexpMatches *matches,
+    usize literal_length, bool keep_match, MalValue *out
 ) {
     if (s->storage >= MAL_STRING_STORAGE_DEPENDENT ||
         replacement->storage >= MAL_STRING_STORAGE_DEPENDENT || !s->latin1 || !replacement->latin1) {
         return false;
     }
     MalStringSegment subject = mal_string_flat_segment(s);
-    MalStringSegment piece = mal_string_flat_segment(replacement);
+    const u8 *literal = mal_string_flat_segment(replacement).latin1_units;
     u8 units[256];
     usize length = 0;
     usize next_source_position = 0;
     for (usize at = 0; at < matches->count; at += 2 * (usize) matches->groups) {
         usize position = (usize) matches->pairs[at];
-        if (position < next_source_position) continue;
         usize kept = position - next_source_position;
-        if (kept + piece.length > sizeof(units) - length) return false;
+        if (kept + literal_length > sizeof(units) - length) return false;
         if (kept != 0) memcpy(units + length, subject.latin1_units + next_source_position, kept);
-        if (piece.length != 0) memcpy(units + length + kept, piece.latin1_units, piece.length);
-        length += kept + piece.length;
-        next_source_position = (usize) matches->pairs[at + 1];
+        if (literal_length != 0) memcpy(units + length + kept, literal, literal_length);
+        length += kept + literal_length;
+        next_source_position = keep_match ? position : (usize) matches->pairs[at + 1];
     }
     usize tail = subject.length - next_source_position;
     if (tail > sizeof(units) - length) return false;
@@ -2939,11 +2941,17 @@ static bool regexp_replace_literal_small(
 static __attribute__((noinline)) MalValue regexp_replace_matches(
     MalVm *vm, MalRegExpObject *re, MalString *s, MalString *replacement, const RegexpMatches *matches
 ) {
-    bool literal = !regexp_template_has_dollar(replacement);
+    usize dollar = regexp_template_first_dollar(replacement);
+    usize replacement_length = mal_string_length(replacement);
+    bool literal = dollar == replacement_length;
+    bool keep_match = replacement_length - dollar == 2 &&
+        mal_string_code_unit_at(replacement, dollar + 1) == '&';
+    if (keep_match && dollar == 0) return mal_value_from_string(s);
+    MalValue ret = mal_value_new_undefined();
+    if ((literal || keep_match) &&
+        regexp_replace_small_latin1(vm, s, replacement, matches, dollar, keep_match, &ret)) return ret;
     MalTextScratch scratch;
     RegexpBuilder accumulated = mal_text_buffer_in(&vm->heap, &scratch);
-    MalValue ret = mal_value_new_undefined();
-    if (literal && regexp_replace_literal_small(vm, s, replacement, matches, &ret)) goto done;
     mal_text_buffer_hint_capacity(&accumulated, mal_string_length(s));
     usize stride = 2 * (usize) matches->groups;
     usize next_source_position = 0;
