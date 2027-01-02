@@ -193,3 +193,59 @@ for (const at of [0, 1, 2, 3]) {
 	pattern.lastIndex = at;
 	print(pattern.test("abab"), pattern.lastIndex);
 }
+
+// What a numbered row goes through before its own methods run again, and while one does.
+class Ring {
+	constructor(size) {
+		this.size = size;
+		this.front = 0;
+		this.length = 0;
+	}
+	push(value) {
+		this[(this.front + this.length) & (this.size - 1)] = value;
+		this.length = this.length + 1;
+	}
+	shift(change) {
+		const front = this.front;
+		const value = this[front];
+		this[front] = undefined;
+		this.front = (front + 1) & (this.size - 1);
+		change?.(this);
+		this.length--;
+		return value;
+	}
+}
+const changes = {
+	nothing: () => {},
+	frozen: Object.freeze,
+	sealed: Object.seal,
+	"a parent": (ring) => Object.create(ring),
+	accessor: (ring) => {
+		let length = ring.length;
+		Object.defineProperty(ring, "length", {
+			get: () => length + 0.5,
+			set: (value) => void (length = value * 2),
+			configurable: true,
+		});
+	},
+	"without a field": (ring) => delete ring.length,
+	"another kind of value": (ring) => void (ring.length = "3"),
+	"more fields": (ring) => grow(ring, 24),
+};
+for (const [name, change] of Object.entries(changes))
+	for (const isInside of [false, true]) {
+		const ring = new Ring(8);
+		for (let at = 0; at < 6; at++) ring.push(`${name} ${at}`);
+		const answers = [ring.shift()];
+		try {
+			if (!isInside) change(ring);
+			answers.push(ring.shift(isInside ? change : undefined), ring.length, ring.front);
+			ring.push("last");
+			answers.push(ring.shift(), ring.length);
+		} catch (error) {
+			answers.push(error.constructor.name);
+		}
+		const child = Object.create(ring);
+		answers.push(child.length, child.front, Object.keys(ring).length);
+		print(name, isInside, ...answers);
+	}

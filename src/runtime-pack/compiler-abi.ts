@@ -412,6 +412,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	SHAPE_ADDRESS_SHIFT: "MAL_SHAPE_SIZE_BITS",
 	OBJECT_HOLDS_FIELDS_BIT: "__builtin_ctzll(MAL_OBJECT_HOLDS_FIELDS)",
 	OBJECT_FIELDS_BESIDE_BIT: "__builtin_ctzll(MAL_OBJECT_FIELDS_BESIDE)",
+	OBJECT_LAYOUT_BITS: "__builtin_ctz(MAL_LAYOUT_LIMIT)",
 	TABLE_SIZE_OFFSET: "offsetof(MalTable, size)",
 	TABLE_COUNT_OFFSET: "offsetof(MalTable, entry_count)",
 	TABLE_ENTRY_CAPACITY_OFFSET: "offsetof(MalTable, entry_capacity)",

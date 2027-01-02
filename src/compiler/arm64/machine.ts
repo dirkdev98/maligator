@@ -1,6 +1,7 @@
 import {
 	doubleBits,
 	INT32_CLASS,
+	OBJECT_LAYOUT_BITS,
 	OBJECT_LAYOUT_OFFSET,
 	STATIC_CLASS_HIGH,
 	Value,
@@ -615,6 +616,13 @@ export class Arm64Machine extends Assembler implements Machine<Relocation> {
 		this.subSymbol(TAG, TAG, number);
 		this.subSymbol(ZR, TAG, count, true);
 		this.#branchOn(Cond.HS, to);
+	}
+
+	branchIfOnlyState({ count }: { count: string }, to: Label): void {
+		// What a lower number left is a whole turn below it, which is past any count.
+		this.emit(andWLowBits(TAG, TAG, OBJECT_LAYOUT_BITS));
+		this.subSymbol(ZR, TAG, count, true);
+		this.#branchOn(Cond.LO, to);
 	}
 
 	load8(to: General, base: General, offset: number): void {

@@ -1,6 +1,7 @@
 import {
 	doubleBits,
 	INT32_CLASS,
+	OBJECT_LAYOUT_BITS,
 	OBJECT_LAYOUT_OFFSET,
 	STATIC_CLASS_HIGH,
 	STRING_CLASS,
@@ -439,6 +440,13 @@ export class X64Machine implements Machine<X64Relocation> {
 		this.#asm.aluSymbol("sub", TAG, number);
 		this.#asm.aluSymbol("cmp", TAG, count);
 		this.#asm.jcc(Cc.ae, to);
+	}
+
+	branchIfOnlyState({ count }: { count: string }, to: number): void {
+		// What a lower number left is a whole turn below it, which is past any count.
+		this.#asm.aluImm("and", 32, TAG, (1 << OBJECT_LAYOUT_BITS) - 1);
+		this.#asm.aluSymbol("cmp", TAG, count);
+		this.#asm.jcc(Cc.b, to);
 	}
 
 	load16(to: number, base: number, offset: number): void {

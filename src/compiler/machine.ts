@@ -286,6 +286,11 @@ export interface Machine<Relocation = unknown> {
 		layout: { readonly number: string; readonly count: string },
 		to: Label,
 	): void;
+	/**
+	 * Where that branched and TAG is as it left it: branches when only the state of the object,
+	 * which is above the number, kept it from being one of them. Clobbers TAG.
+	 */
+	branchIfOnlyState(layout: { readonly count: string }, to: Label): void;
 
 	// Memory: a base and a signed byte offset, or a base and an index
 	load8(to: General, base: General, offset: number): void;

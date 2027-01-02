@@ -129,6 +129,8 @@ typedef struct MalObject {
 /**
  * Compiled code compares the word with the one of a shape, or the bits above the shape with the
  * numbers of some layouts. Either proves that none of these is set, as no number comes near them.
+ * For a layout of kept slots it goes by the number alone after that, since an object has those
+ * whatever its state is.
  */
 #define MAL_OBJECT_STATE_BITS \
     (MAL_OBJECT_RECORDED | MAL_OBJECT_OBSERVED | MAL_OBJECT_HOLDS_FIELDS | MAL_OBJECT_FIELDS_BESIDE)

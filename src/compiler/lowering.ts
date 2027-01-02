@@ -13449,7 +13449,9 @@ function encode<Relocation>(
 		// Nothing but what comes in registers is in one at the entry, and this one is free then.
 		const to = isTaken ? CALLEE : isOwn ? at : CELL;
 		const symbols = layoutSymbols(ir.names[ir.b[index]!]!);
-		const look = (from: General, isObject: boolean, failed: Label, isTyped = false) => {
+		const failed = asm.label();
+		const otherWord = asm.label();
+		const look = (from: General, isObject: boolean, isTyped = false) => {
 			if (!isObject)
 				asm.branch64Constant(
 					"lo",
@@ -13459,9 +13461,8 @@ function encode<Relocation>(
 					failing(value, from, failed, true),
 				);
 			asm.payload(to, from);
-			if (!isTyped) asm.branchUnlessLayout(to, symbols, failed);
+			if (!isTyped) asm.branchUnlessLayout(to, symbols, otherWord);
 		};
-		const failed = asm.label();
 		const found = asm.label();
 		const done = asm.label();
 		if (isTaken) {
@@ -13471,7 +13472,7 @@ function encode<Relocation>(
 			if (isOwn) asm.move64(at, to);
 			else commitGeneral(index, to);
 			laterAt(unknown, () => {
-				look(readReceiver(index, to), false, failed);
+				look(readReceiver(index, to), false);
 				asm.bind(found);
 				asm.jump(done);
 			});
@@ -13482,15 +13483,15 @@ function encode<Relocation>(
 			asm.bind(done);
 			commitGeneral(index, to);
 			laterAt(unknown, () => {
-				look(readReceiver(index, T1), false, failed);
+				look(readReceiver(index, T1), false);
 				asm.bind(found);
 				asm.storeFrame(to, receivedSlot);
 				asm.jump(done);
 			});
 		} else if (ir.op[value] === Op.Cell) {
 			const cell = readBoxed(value, to);
-			asm.branchUnlessLayout(cell, symbols, failed);
 			asm.move64(to, cell);
+			asm.branchUnlessLayout(to, symbols, otherWord);
 			asm.bind(found);
 			commitGeneral(index, to);
 		} else {
@@ -13501,18 +13502,20 @@ function encode<Relocation>(
 			look(
 				readBoxed(value, T1),
 				isObject || typed?.isObject === true,
-				failed,
 				typed !== undefined,
 			);
 			asm.bind(found);
 			commitGeneral(index, to);
 			if (other !== undefined)
 				laterAt(other, () => {
-					look(readBoxed(value, T1), isObject, failed);
+					look(readBoxed(value, T1), isObject);
 					asm.jump(found);
 				});
 		}
-		laterAt(failed, () => {
+		laterAt(otherWord, () => {
+			// An object keeps the slots when it gets a storage record, such as for numbered properties.
+			if (asm.isUsed(otherWord)) asm.branchIfOnlyState(symbols, found);
+			asm.bind(failed);
 			asm.symbolAddress(to, VACANT_OBJECT);
 			asm.jump(found);
 		});

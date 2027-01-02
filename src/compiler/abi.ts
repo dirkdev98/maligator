@@ -783,6 +783,8 @@ const OBJECT_STATE = 0xfn << BigInt(OBJECT_FIELDS_BESIDE_BIT);
 export const OBJECT_LAYOUT_SHIFT = 48;
 /** Where the number of the layout and the state bits above it are, as a halfword. */
 export const OBJECT_LAYOUT_OFFSET = OBJECT_SHAPE_OFFSET + OBJECT_LAYOUT_SHIFT / 8;
+/** How many bits the number of a layout has, with the state of the object in those above. */
+export const OBJECT_LAYOUT_BITS = OBJECT_FIELDS_BESIDE_BIT - OBJECT_LAYOUT_SHIFT;
 /**
  * The parts of a shape word by what they keep. What a cache has is the address alone, and what
  * a site has of an own field, or a private name of itself, is a word with the layout.
