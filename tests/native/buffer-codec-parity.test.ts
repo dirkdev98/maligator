@@ -12,6 +12,7 @@ interface CodecResults {
 	typed: Array<string>;
 	encoded: Array<Array<string>>;
 	streamed: Array<Array<string>>;
+	hex: Array<[string, string]>;
 }
 
 let expected: CodecResults;
@@ -58,4 +59,8 @@ it("matches Node's Base64 round trips and slices for text of each storage", () =
 
 it("matches Node's StringDecoder Base64 output at each chunk boundary", () => {
 	expect(actual.streamed).toEqual(expected.streamed);
+});
+
+it("writes the hex digits that Node writes for bytes of each length", () => {
+	expect(actual.hex).toEqual(expected.hex);
 });

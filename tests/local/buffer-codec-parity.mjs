@@ -113,4 +113,12 @@ for (const encoding of ["base64", "base64url"]) {
 	}
 }
 
-console.log(JSON.stringify({ base64, utf8, decoded, typed, encoded, streamed }));
+const everyByte = Buffer.from(Array.from({ length: 256 }, (_, at) => (at * 167) & 0xff));
+const hex = [];
+for (const length of [...Array(70).keys(), 255])
+	hex.push([
+		everyByte.toString("hex", 1, 1 + length),
+		new Uint8Array(everyByte.subarray(0, length)).toHex(),
+	]);
+
+console.log(JSON.stringify({ base64, utf8, decoded, typed, encoded, streamed, hex }));
