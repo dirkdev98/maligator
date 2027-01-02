@@ -181,6 +181,16 @@ console.log(
 	zlib.crc32("123456789"),
 	zlib.crc32(Buffer.from("56789"), zlib.crc32("1234")),
 );
+const noise = Buffer.from(
+	Array.from({ length: 40_000 }, (_, at) => (at * at * 31) >>> 5),
+);
+let everyLength = 0;
+for (let length = 0; length < 300; length++)
+	everyLength = zlib.crc32(
+		noise.subarray(length % 17, (length % 17) + length),
+		everyLength,
+	);
+console.log("crc32 of every length", everyLength, zlib.crc32(noise.subarray(3)));
 console.log("codes", zlib.codes.Z_DATA_ERROR, zlib.codes["-5"], zlib.codes.Z_OK);
 console.log(
 	"constants",

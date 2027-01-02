@@ -518,7 +518,13 @@ pub unsafe extern "C" fn mal_zlib_crc32(value: u32, bytes: *const u8, length: us
     if length == 0 || bytes.is_null() {
         return value;
     }
-    crc32_update(value, unsafe { core::slice::from_raw_parts(bytes, length) })
+    let bytes = unsafe { core::slice::from_raw_parts(bytes, length) };
+    // zlib-rs computes input below this length, and any input where it can't ask for the
+    // instructions of the CPU, with a table that it copies for every word.
+    if cfg!(feature = "std") && length >= 64 {
+        return zlib_rs::crc32::crc32(value, bytes);
+    }
+    crc32_update(value, bytes)
 }
 
 /// Null and release an owned handle. Repeating this call on the same slot is safe.
