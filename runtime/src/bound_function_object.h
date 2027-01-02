@@ -49,18 +49,19 @@ typedef struct MalBoundResolution {
     bool args_merged;
 } MalBoundResolution;
 
-/**
- * Allocate a bound function and its bound arguments in one managed cell. It has no own
- * properties until mal_bound_function_object_init_metadata installs them.
- */
-static inline __attribute__((always_inline)) MalBoundFunctionObject *mal_bound_function_object_new(
+/** Allocate a bound function with its arguments and any metadata already read. */
+static inline __attribute__((always_inline)) MalBoundFunctionObject *mal_bound_function_object_allocate(
     MalHeap *heap,
     MalObject *prototype,
     MalValue target,
     MalValue bound_this,
     const MalValue *bound_args,
-    i32 bound_count
+    i32 bound_count,
+    MalShape *metadata_shape,
+    MalValue length,
+    MalValue name
 ) {
+    assert(metadata_shape == nullptr || metadata_shape->inline_count == 2);
     MalBoundFunctionObject *bound = mal_heap_alloc_uninitialized(
         heap,
         sizeof(MalBoundFunctionObject) + (usize) bound_count * sizeof(MalValue),
@@ -70,13 +71,14 @@ static inline __attribute__((always_inline)) MalBoundFunctionObject *mal_bound_f
         .storage_kind = MAL_OBJECT_COMPACT,
         // The metadata fields follow; bound state after them must never be grown into.
         .inline_payload_eights = 2,
-        .shape_word = mal_object_shape_word(mal_shape_root(heap), MAL_OBJECT_COMPACT),
+        .slot_capacity = metadata_shape != nullptr ? 2 : 0,
+        .shape_word = mal_object_shape_word(
+            metadata_shape != nullptr ? metadata_shape : mal_shape_root(heap), MAL_OBJECT_COMPACT),
     }, sizeof(MalObject));
     bound->prototype = prototype;
     mal_object_mark_as_prototype(prototype);
-    // Concurrent helpers may read spare slots, which must not hold stale heap bytes.
-    bound->metadata[0] = MAL_VALUE_UNDEFINED;
-    bound->metadata[1] = MAL_VALUE_UNDEFINED;
+    bound->metadata[0] = length;
+    bound->metadata[1] = name;
     bound->negated_call_entry = mal_shared_call_entries.bound;
     bound->target = target;
     bound->bound_this = bound_this;
@@ -86,6 +88,20 @@ static inline __attribute__((always_inline)) MalBoundFunctionObject *mal_bound_f
         args[i] = bound_args[i];
     }
     return bound;
+}
+
+/** Allocate a bound function whose metadata can be installed after reading the target. */
+static inline __attribute__((always_inline)) MalBoundFunctionObject *mal_bound_function_object_new(
+    MalHeap *heap,
+    MalObject *prototype,
+    MalValue target,
+    MalValue bound_this,
+    const MalValue *bound_args,
+    i32 bound_count
+) {
+    // Concurrent helpers may read spare slots, which must not hold stale heap bytes.
+    return mal_bound_function_object_allocate(heap, prototype, target, bound_this, bound_args, bound_count,
+        nullptr, MAL_VALUE_UNDEFINED, MAL_VALUE_UNDEFINED);
 }
 
 /**

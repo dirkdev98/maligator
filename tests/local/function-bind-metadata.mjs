@@ -32,6 +32,18 @@ describe("made/first", first);
 describe("made/second", second);
 log("made/call", first(2), second());
 
+function bindWithTransientPrototype() {
+	const target = make();
+	Object.setPrototypeOf(target, { marker: "original prototype" });
+	const bound = Reflect.apply(Function.prototype.bind, target, [null, 8]);
+	Object.setPrototypeOf(target, null);
+	return bound;
+}
+const customBound = bindWithTransientPrototype();
+const collect = globalThis.__mal_collect_garbage ?? globalThis.gc ?? (() => {});
+collect();
+log("bound prototype", Object.getPrototypeOf(customBound).marker, customBound(2, 3));
+
 describe("anonymous", [function () {}][0].bind());
 describe("arrow", ((a) => a).bind());
 const key = "computed" + Math.floor(Math.random() * 1);

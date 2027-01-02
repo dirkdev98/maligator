@@ -155,15 +155,15 @@ static MalString *mal_builtin_function_row_bound_name(MalVm *vm, MalClosureMetad
     return row->bound_name;
 }
 
-static MalValue mal_builtin_function_prototype_bind(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
+static __attribute__((noinline)) MalValue mal_builtin_function_bind_generic(
+    MalVm *vm, MalValue this_value, MalValue bound_this, const MalValue *bound_args, i32 bound_count
+) {
     if (!mal_value_is_callable(this_value)) {
         mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Bind must be called on a function");
         return mal_value_new_undefined();
     }
 
-    i32 bound_count = arg_count > 1 ? arg_count - 1 : 0;
-    // BoundFunctionCreate (10.4.1.3): the bound function's [[Prototype]] is the
-    // target's [[GetPrototypeOf]](), not unconditionally %Function.prototype%.
+    // BoundFunctionCreate reads [[GetPrototypeOf]] before the target's length and name.
     MalObject *bound_prototype;
     if (mal_value_is_proxy_object(this_value)) {
         MalValue prototype_value;
@@ -181,20 +181,6 @@ static MalValue mal_builtin_function_prototype_bind(MalVm *vm, MalValue this_val
     MalKey name_key = mal_intrinsic_hot_string_key(vm, MAL_HOT_KEY_NAME);
     MalShape *metadata_shape =
         mal_function_object_metadata_shape(&vm->heap, length_key, name_key, true);
-    MalValue bound_this = arg_count >= 1 ? args[0] : mal_value_new_undefined();
-    const MalValue *bound_args = arg_count > 1 ? args + 1 : nullptr;
-    MalClosureMetadata *row = mal_builtin_function_pristine_row(vm, this_value);
-    if (row != nullptr) {
-        MalString *name = mal_builtin_function_row_bound_name(vm, row);
-        if (name == nullptr) return mal_value_new_undefined();
-        MalBoundFunctionObject *bound = mal_bound_function_object_new(
-            &vm->heap, bound_prototype, this_value, bound_this, bound_args, bound_count);
-        mal_bound_function_object_init_metadata(
-            bound, metadata_shape, mal_builtin_function_bound_length(row->values[0], bound_count),
-            mal_value_from_string(name));
-        return mal_value_from_bound_function_object(bound);
-    }
-
     MalBoundFunctionObject *bound = mal_bound_function_object_new(
         &vm->heap, bound_prototype, this_value, bound_this, bound_args, bound_count);
     MalValue bound_value = mal_value_from_bound_function_object(bound);
@@ -269,6 +255,25 @@ static MalValue mal_builtin_function_prototype_bind(MalVm *vm, MalValue this_val
 
     mal_gc_unroot(&bound_root);
     return bound_value;
+}
+
+static MalValue mal_builtin_function_prototype_bind(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
+    MalValue bound_this = arg_count >= 1 ? args[0] : MAL_VALUE_UNDEFINED;
+    const MalValue *bound_args = arg_count > 1 ? args + 1 : nullptr;
+    i32 bound_count = arg_count > 1 ? arg_count - 1 : 0;
+    MalClosureMetadata *row = mal_builtin_function_pristine_row(vm, this_value);
+    if (row == nullptr) return mal_builtin_function_bind_generic(
+        vm, this_value, bound_this, bound_args, bound_count);
+
+    MalObject *prototype = mal_object_get_prototype(mal_value_to_object(this_value));
+    MalString *name = mal_builtin_function_row_bound_name(vm, row);
+    if (name == nullptr) return MAL_VALUE_UNDEFINED;
+    // The target already has the metadata shape and its own data properties need no callbacks.
+    MalBoundFunctionObject *bound = mal_bound_function_object_allocate(
+        &vm->heap, prototype, this_value, bound_this, bound_args, bound_count,
+        vm->closure_metadata_shape, mal_builtin_function_bound_length(row->values[0], bound_count),
+        mal_value_from_string(name));
+    return mal_value_from_bound_function_object(bound);
 }
 
 MalValue mal_builtin_function_prototype_has_instance(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {

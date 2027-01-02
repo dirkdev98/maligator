@@ -22,6 +22,7 @@ beforeAll(() => {
 		fixture,
 		name: "function-bind-metadata",
 		mainFile: HOST_MAIN,
+		nativeStackRoots: "precise",
 		outDir,
 		evalEnabled: false,
 		realmsEnabled: false,
@@ -31,7 +32,7 @@ beforeAll(() => {
 });
 
 it.each(["compiled", "interpreted"] as const)(
-	"matches Node for bound length, name and their observable reads with %s execution",
+	"matches Node for bound metadata, prototype and observable reads with %s execution",
 	(backend) => {
 		for (const env of [{}, STRESS_ENV])
 			expect(runToStdout(pair[backend], { env, timeoutMs: 60_000 })).toBe(expected);
