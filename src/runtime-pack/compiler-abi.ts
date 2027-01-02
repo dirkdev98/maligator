@@ -382,7 +382,7 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
 	MISSING_ROW_SIZE: "sizeof(MalBuiltinMissingRow)",
 	MISSING_KEY_OFFSET: "offsetof(MalBuiltinMissingRow, key)",
 	MISSING_PROTOTYPE_OFFSET: "offsetof(MalBuiltinMissingRow, prototype)",
-	MISSING_EPOCH_OFFSET: "offsetof(MalBuiltinMissingRow, watched_epoch)",
+	MISSING_EPOCH_OFFSET: "offsetof(MalBuiltinMissingRow, epoch)",
 	CHAIN_ROWS_SPREAD: "MAL_INHERITED_STUB_SPREAD",
 	PROPERTY_ROWS_BITS: "MAL_STUB_CACHE_BITS",
 	PROPERTY_ROWS_SPREAD: "MAL_STUB_SPREAD",

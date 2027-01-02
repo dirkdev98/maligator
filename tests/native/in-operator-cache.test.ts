@@ -47,7 +47,7 @@ describe("cached in-operator answers", () => {
 		});
 	}
 
-	it("answers repeated misses on a plain object from the cache", () => {
+	it("answers repeated misses on a plain object and on built-in prototypes from the cache", () => {
 		for (const binary of [counting, interpreted]) {
 			const invocation = resolveHarnessExecutionInvocation(binary);
 			// A row is picked by the addresses of the shape and the key, which differ per run. Two

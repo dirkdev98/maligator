@@ -109,4 +109,40 @@ for (let round = 0; round < 2; round++) {
 }
 ok("accessor", ask({ get own() {} }, "own") === "yyyyyyyy");
 
+// Symbols, of which classes and built-in objects have their own as well.
+const label = Symbol.for("label");
+class Labelled {
+	static [label] = 1;
+}
+class Inheriting extends Labelled {}
+class Computed {
+	static get [label]() {
+		throw new Error("read");
+	}
+}
+for (let round = 0; round < 2; round++) {
+	ok("own symbol", ask(Object.assign(child(), { [label]: 1 }), label) === "yyyyyyyy");
+	ok("missing symbol", ask(child(), label) === "nnnnnnnn");
+	for (const [name, value, answer] of [
+		["class", Labelled, "yyyyyyyy"],
+		["class that inherits it", Inheriting, "nnnnnnnn"],
+		["class with a getter", Computed, "yyyyyyyy"],
+		["built-in function", Math.max, "nnnnnnnn"],
+		["array", [1], "nnnnnnnn"],
+		["text", "text", "nnnnnnnn"],
+		[
+			"proxy that hides it",
+			new Proxy(Labelled, { getOwnPropertyDescriptor() {} }),
+			"nnnnnnnn",
+		],
+	])
+		ok(`symbol of a ${name}`, ask(Object(value), label) === answer);
+	Inheriting[label] = 2;
+	ok("symbol that a class gets", ask(Inheriting, label) === "yyyyyyyy");
+	delete Inheriting[label];
+	ok("symbol that a class loses", ask(Inheriting, label) === "nnnnnnnn");
+}
+ok("well-known symbol", ask(Function.prototype, Symbol.hasInstance) === "yyyyyyyy");
+ok("inherited well-known symbol", ask(Labelled, Symbol.hasInstance) === "nnnnnnnn");
+
 console.log("object-has-own-known PASS");

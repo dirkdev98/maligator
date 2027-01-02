@@ -2560,8 +2560,25 @@ static __attribute__((noinline)) MalValue mal_builtin_object_has_own_string(MalV
     return mal_value_new_boolean(mal_table_lookup(overflow, key).present);
 }
 
+/** As `mal_builtin_object_has_own_string`, for a symbol and any object whose own names are all in its storage. */
+static __attribute__((noinline)) MalValue mal_builtin_object_has_own_symbol(
+    MalVm *vm, const MalObject *object, MalValue symbol
+) {
+    if (vm->property_stub != nullptr) {
+        const MalStubAnswer known = mal_vm_stub_answer(
+            vm, object, symbol, &vm->property_stub[mal_stub_hash(mal_object_shape(object), symbol)]);
+        if (known != MAL_STUB_UNKNOWN) return mal_value_new_boolean(known == MAL_STUB_OWN);
+    }
+    mal_vm_stub_note(vm, object, symbol);
+    return mal_value_new_boolean(mal_object_get_own(object, mal_key_from_value(symbol)).present);
+}
+
 static inline bool mal_object_string_ownership_operands(MalValue object, MalValue key) {
     return mal_value_is_heap_type(object, MAL_HEAP_OBJECT) && mal_value_is_string(key);
+}
+
+static inline bool mal_object_symbol_ownership_operands(MalValue object, MalValue key) {
+    return mal_value_is_symbol(key) && mal_value_is_object(object) && mal_vm_has_own_slots(object);
 }
 
 static MalValue mal_builtin_object_has_own(MalVm *vm, MalValue this_value, const MalValue *args, i32 arg_count, MalValue new_target, MalValue callee) {
@@ -2573,6 +2590,8 @@ static MalValue mal_builtin_object_has_own(MalVm *vm, MalValue this_value, const
     MalValue name = mal_builtin_object_arg(args, arg_count, 1);
     if (mal_object_string_ownership_operands(target, name))
         return mal_builtin_object_has_own_string(vm, mal_value_to_object(target), name);
+    if (mal_object_symbol_ownership_operands(target, name))
+        return mal_builtin_object_has_own_symbol(vm, mal_value_to_object(target), name);
     if (!mal_value_is_object(target)) {
         if (mal_value_is_nil(target)) {
             mal_vm_throw_error(vm, MAL_INTRINSIC_TYPE_ERROR_PROTOTYPE, "Cannot convert undefined or null to object");
@@ -2601,6 +2620,8 @@ static MalValue mal_builtin_object_prototype_has_own_property(MalVm *vm, MalValu
     MalValue name = mal_builtin_object_arg(args, arg_count, 0);
     if (mal_object_string_ownership_operands(this_value, name))
         return mal_builtin_object_has_own_string(vm, mal_value_to_object(this_value), name);
+    if (mal_object_symbol_ownership_operands(this_value, name))
+        return mal_builtin_object_has_own_symbol(vm, mal_value_to_object(this_value), name);
     MalKey key;
     if (!mal_vm_to_property_query(vm, name, &key)) {
         return mal_value_new_undefined();
@@ -2622,14 +2643,16 @@ static MalValue mal_builtin_object_prototype_has_own_property(MalVm *vm, MalValu
 }
 
 MAL_DEFINE_NATIVE_DIRECT(mal_object_direct_has_own, mal_builtin_object_has_own, 2,
-    mal_object_string_ownership_operands(first, second))
+    mal_object_string_ownership_operands(first, second) || mal_object_symbol_ownership_operands(first, second))
 
 MAL_DEFINE_NATIVE_DIRECT(mal_object_direct_has_own_property, mal_builtin_object_prototype_has_own_property, 1,
-    mal_object_string_ownership_operands(receiver, first))
+    mal_object_string_ownership_operands(receiver, first) || mal_object_symbol_ownership_operands(receiver, first))
 
 MalValue mal_builtin_object_has_own_property_known(MalVm *vm, MalValue receiver, MalValue key) {
     if (mal_object_string_ownership_operands(receiver, key))
         return mal_builtin_object_has_own_string(vm, mal_value_to_object(receiver), key);
+    if (mal_object_symbol_ownership_operands(receiver, key))
+        return mal_builtin_object_has_own_symbol(vm, mal_value_to_object(receiver), key);
     return mal_vm_call_known_native(vm, mal_builtin_object_prototype_has_own_property, receiver, &key, 1);
 }
 

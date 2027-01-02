@@ -12,9 +12,14 @@ function knownOperators(value) {
 const condition = JSON.parse('{"gte":500}');
 const repeatedCalls = 2000;
 let repeated = "";
-for (let i = 0; i < repeatedCalls; i++) repeated = knownOperators(condition);
+const kind = Symbol.for("kind");
+const chainEnds = [Function.prototype, Object.prototype];
+for (let i = 0; i < repeatedCalls; i++) {
+	repeated = knownOperators(condition);
+	for (const end of chainEnds) if (kind in end) repeated += "|kind";
+}
 record("repeated", repeated);
-record("repeatedMisses", repeatedCalls * (OPERATORS.length - 1));
+record("repeatedMisses", repeatedCalls * (OPERATORS.length - 1 + chainEnds.length));
 
 function has(object, key) {
 	return key in object;
@@ -45,6 +50,36 @@ Base.prototype.extra = 2;
 record("classAfterBaseAdd", warm(instance, "extra"));
 delete Base.prototype.method;
 record("classAfterBaseDelete", warm(instance, "method"));
+
+class Labelled {
+	static [kind] = "labelled";
+}
+class Unlabelled {}
+function holdersOfKind() {
+	return [class extends Labelled {}, Unlabelled, Array, [], "text"].map((value) => {
+		let holders = "";
+		// Few rounds, since the test counts the answers from the cache that the loop above gets.
+		for (let round = 0; round < 3; round++) {
+			holders = "";
+			for (let link = Object(value); link !== null; link = Object.getPrototypeOf(link))
+				holders += has(link, kind) ? "y" : "n";
+		}
+		return holders;
+	});
+}
+record("kindBefore", holdersOfKind());
+for (const holder of [Object.prototype, Function.prototype, Array.prototype, Array]) {
+	holder[kind] = "added";
+	record("kindAdded", holdersOfKind());
+	delete holder[kind];
+	record("kindDeleted", holdersOfKind());
+}
+Object.setPrototypeOf(Function.prototype, Labelled.prototype);
+Object.setPrototypeOf(Labelled.prototype, { [kind]: "above" });
+record("kindAboveFunctions", warm(Function.prototype, kind));
+Object.setPrototypeOf(Labelled.prototype, null);
+record("kindGoneAboveFunctions", warm(Function.prototype, kind));
+Object.setPrototypeOf(Function.prototype, Object.prototype);
 
 const reparented = { own: 1 };
 record("beforeReparent", warm(reparented, "special"));

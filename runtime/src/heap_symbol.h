@@ -61,6 +61,11 @@ typedef struct MalSymbol {
 
 static_assert(sizeof(MalSymbol) <= 16, "MalSymbol outgrew its 16-byte size class");
 
+/** Whether the symbol lives as long as the VM for a reason of its own, so that an untraced row can know it by its address. */
+static inline bool mal_symbol_stays(const MalSymbol *symbol) {
+    return symbol->well_known || symbol->registered || symbol->shape_resident;
+}
+
 /** A private name with the atom that the program has for it, which lives as long as the heap. */
 typedef struct MalNamedSymbol {
     MalSymbol symbol;

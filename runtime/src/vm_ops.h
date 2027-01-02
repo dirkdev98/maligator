@@ -1030,10 +1030,10 @@ typedef struct MalBuiltinMissingRow {
     /** Where the chain starts, which also tells realms apart. */
     const MalObject *prototype;
     /**
-     * The watched-objects epoch the absence was proven under: a new name on any
-     * watched object can answer it. See mal_vm_epoch_row_fillable.
+     * The epoch the absence was proven under: for a read the one of the watched objects, any of
+     * which can get the name. See mal_vm_epoch_row_fillable.
      */
-    u32 watched_epoch;
+    u32 epoch;
 } MalBuiltinMissingRow;
 
 /** Compares the address, since the tag of an object's value takes its heap type to make. */
@@ -1121,7 +1121,7 @@ static inline __attribute__((always_inline)) bool mal_vm_builtin_chain_missing(
     const MalBuiltinMissingRow *row =
         &vm->builtin_missing_rows[mal_vm_builtin_missing_hash(prototype, key)];
     return row->key == key && row->prototype == prototype &&
-        row->watched_epoch == vm->semantic_epochs.watched_objects;
+        row->epoch == vm->semantic_epochs.watched_objects;
 }
 
 /**
